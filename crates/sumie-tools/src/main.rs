@@ -21,6 +21,7 @@ mod probe;
 mod probe_m2;
 mod probe_m3;
 mod probe_m3_cases;
+mod probe_m3_more;
 mod sizes;
 mod values;
 mod wellformed;

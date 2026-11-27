@@ -343,7 +343,7 @@ impl Texels {
         Texels { w, h, px }
     }
 
-    fn at(&self, x: i64, y: i64, wrap: bool) -> [f64; 4] {
+    pub(crate) fn at(&self, x: i64, y: i64, wrap: bool) -> [f64; 4] {
         let (w, h) = (i64::from(self.w), i64::from(self.h));
         let (x, y) = if wrap { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x.clamp(0, w - 1), y.clamp(0, h - 1)) };
         self.px[(y * w + x) as usize]
@@ -420,6 +420,30 @@ impl Texels {
                 out
             }
         }
+    }
+
+    /// 1/16 の重みの双線形を、Skia の CPU 描画と同じ固定小数の歩みで求める（2 回目のレビューが当てはめた形）：逆の倍率を
+    /// f32 で持ち、y は行ごとに (y + 0.5) × 逆の倍率を 32.32 に、x は始めの列 `start` の (start + 0.5) × 逆の倍率から 32.32 の
+    /// 刻みを足していく（列 x では 始め ＋ (x − start) × 刻み。閉じた式なので範囲に依らない）。刻みの上の 4 ビットが重み。
+    pub(crate) fn sample_fixed(&self, x: i64, y: i64, inv: (f32, f32), start: i64) -> [f64; 4] {
+        const ONE: f64 = 4294967296.0;
+        let fy = ((((y as f32) + 0.5) * inv.1) as f64 * ONE) as i64 - (1i64 << 31);
+        let dx = (f64::from(inv.0) * ONE) as i64;
+        let fx0 = ((((start as f32) + 0.5) * inv.0) as f64 * ONE) as i64 - (1i64 << 31);
+        let fx = fx0 + (x - start) * dx;
+        let (x0, y0) = (fx >> 32, fy >> 32);
+        let (sx, sy) = (((fx >> 28) & 0xF) as f64, ((fy >> 28) & 0xF) as f64);
+        let mut out = [0.0; 4];
+        for (dx, dy, w) in
+            [(0, 0, (16.0 - sx) * (16.0 - sy)), (1, 0, sx * (16.0 - sy)), (0, 1, (16.0 - sx) * sy), (1, 1, sx * sy)]
+        {
+            let p = self.at(x0 + dx, y0 + dy, false);
+            for k in 0..3 {
+                out[k] += p[k] * w;
+            }
+            out[3] += (p[3] * 255.0).round() * w;
+        }
+        [(out[0] / 256.0).floor(), (out[1] / 256.0).floor(), (out[2] / 256.0).floor(), (out[3] / 256.0).floor() / 255.0]
     }
 
     /// 2 × 2 の平均で半分の大きさにする（8 ビットの和を 4 で割って切り捨てる。mipmap の 1 段。Chrome の絵と同じ：単位 A の

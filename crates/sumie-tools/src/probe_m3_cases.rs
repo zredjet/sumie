@@ -577,13 +577,17 @@ fn mask_shots() -> Vec<Shot> {
                 20,
                 &body("", "fill-opacity=\".5\""),
             )
-            .model("sRGB の輝度 × α", {
-                let m = lum_model(srgb, false);
-                Box::new(move |x, y| {
-                    let a = m(x, y)[3];
-                    round_pm([0.0, 0.0, 0.0, f64::from(a) / 255.0 * 0.5])
-                })
-            }),
+            .model(
+                "描いた乗算済みの 8 ビット（α 128）の Rec.709 の輝度（丸めは 1 度）",
+                {
+                    Box::new(move |x, _| {
+                        let c = hex(cols[(x / 20).min(4) as usize], 1.0);
+                        let pm8 = |v: f64| ((v * 128.0 + 127.0) / 255.0).floor();
+                        let l = 0.2126 * pm8(c[0]) + 0.7152 * pm8(c[1]) + 0.0722 * pm8(c[2]);
+                        [0, 0, 0, l.round().clamp(0.0, 255.0) as u8]
+                    })
+                },
+            ),
         ),
     ]
 }
@@ -897,9 +901,15 @@ fn blend_shots() -> Vec<Shot> {
             Box::new(move |x, y| {
                 let b = hex(back[(x / 20).min(3) as usize].0, back[(x / 20).min(3) as usize].1);
                 let s = hex(src[(y / 20).min(3) as usize].0, src[(y / 20).min(3) as usize].1);
-                let (ab, as_) = (b[3], s[3]);
-                let cb = [b[0] / 255.0, b[1] / 255.0, b[2] / 255.0];
-                let cs = [s[0] / 255.0, s[1] / 255.0, s[2] / 255.0];
+                // 地と上は描いた値（乗算済みの 8 ビット：α は四捨五入、色は (c × α8 + 127) / 255 の切り捨て）から乗算しない色に
+                // 戻して使う（2 回目のレビュー：実数のまま使うと ±1 の外れが式の差に見えた）
+                let q = |p: Px| {
+                    let a8 = (p[3] * 255.0).round();
+                    let pm8 = |v: f64| ((v * a8 + 127.0) / 255.0).floor();
+                    let st = |v: f64| if a8 > 0.0 { pm8(v) / a8 } else { 0.0 };
+                    ([st(p[0]), st(p[1]), st(p[2])], a8 / 255.0)
+                };
+                let ((cb, ab), (cs, as_)) = (q(b), q(s));
                 let bl = blend(mode, cb, cs);
                 let ao = as_ + ab * (1.0 - as_);
                 let co: Vec<f64> = (0..3)
@@ -1000,7 +1010,7 @@ fn marker_shots() -> Vec<Shot> {
 }
 
 /// 画像の試しの 4 × 4 の画素（乗算しない）。
-fn tex4() -> Vec<[u8; 4]> {
+pub(crate) fn tex4() -> Vec<[u8; 4]> {
     let c = [
         [255, 0, 0, 255],
         [0, 255, 0, 255],
@@ -1015,7 +1025,7 @@ fn tex4() -> Vec<[u8; 4]> {
 }
 
 /// 縮める試しの 64 × 64 の画素（決まった模様）。
-fn tex64() -> Vec<[u8; 4]> {
+pub(crate) fn tex64() -> Vec<[u8; 4]> {
     (0..64 * 64)
         .map(|i| {
             let (x, y) = (i % 64, i / 64);
@@ -1082,6 +1092,11 @@ fn image_shots() -> Vec<Shot> {
             .model("最近傍", tex(Filter::Nearest))
             .model("双線形", tex(Filter::Bilinear))
             .model("双線形（重み 1/16）", tex(Filter::Bilinear16))
+            .model("1/16 の双線形（f32 の逆倍率・固定小数の歩み）", {
+                let t = Texels::from_straight(4, 4, &tex4());
+                let inv = 1.0f32 / 25.0;
+                Box::new(move |x, y| round_pm(t.sample_fixed(i64::from(x), i64::from(y), (inv, inv), 0)))
+            })
             .model("双 3 次（Mitchell 1/3・1/3）", tex(Filter::Bicubic(1.0 / 3.0, 1.0 / 3.0)))
             .model("双 3 次（Catmull-Rom）", tex(Filter::Bicubic(0.0, 0.5)))
     };
@@ -1460,13 +1475,20 @@ pub(crate) fn shots() -> Vec<Shot> {
     v.extend(image_shots());
     v.extend(hair_shots());
     v.extend(css_shots());
+    v.extend(crate::probe_m3_more::shots());
     v
 }
 
 // ---- 点の試し ----
 
 /// 赤い全面の上に中身を描き、点が `yes` なら効く。
-fn on_red(group: &'static str, name: &'static str, what: &'static str, body: &str, point: (u32, u32)) -> Probe {
+pub(crate) fn on_red(
+    group: &'static str,
+    name: &'static str,
+    what: &'static str,
+    body: &str,
+    point: (u32, u32),
+) -> Probe {
     Probe {
         group,
         name,
@@ -1479,14 +1501,20 @@ fn on_red(group: &'static str, name: &'static str, what: &'static str, body: &st
 }
 
 /// 効けば背景（赤）が見える点の試し。
-fn shows_red(group: &'static str, name: &'static str, what: &'static str, body: &str, point: (u32, u32)) -> Probe {
+pub(crate) fn shows_red(
+    group: &'static str,
+    name: &'static str,
+    what: &'static str,
+    body: &str,
+    point: (u32, u32),
+) -> Probe {
     let mut p = on_red(group, name, what, body, point);
     p.yes = RED;
     p.no = GREEN;
     p
 }
 
-fn yes_no(mut p: Probe, yes: [u8; 3], no: [u8; 3]) -> Probe {
+pub(crate) fn yes_no(mut p: Probe, yes: [u8; 3], no: [u8; 3]) -> Probe {
     p.yes = yes;
     p.no = no;
     p
@@ -2041,5 +2069,6 @@ pub(crate) fn points() -> Vec<Probe> {
         on_red(cs, "rect-inline-size", "rect の inline-size: 100px（width がない）", "<rect height=\"100\" fill=\"green\" style=\"inline-size:100px\"/>", (90, 50)),
         on_red(cs, "rect-block-size", "rect の block-size: 100px（height がない）", "<rect width=\"100\" fill=\"green\" style=\"block-size:100px\"/>", (50, 90)),
     ]);
+    v.extend(crate::probe_m3_more::points());
     v
 }
