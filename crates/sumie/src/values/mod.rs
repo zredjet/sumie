@@ -151,7 +151,7 @@ pub(crate) enum Fallback {
 }
 
 /// 変形の行列（`geom` に置く。ADR-89 (5)）。
-pub(crate) use crate::geom::Transform;
+pub(crate) use crate::geom::{Matrix4, Transform};
 
 /// `viewBox`。
 #[repr(C)]
@@ -786,41 +786,66 @@ fn has_byte(s: &[u8], range: Span, b: u8, budget: &Budget<'_>) -> Result<bool, E
     Ok(false)
 }
 
-/// CSS の `transform` プロパティの形が正しいか（CSS Transforms 1・2 の 2 次元の関数。長さはどの単位も受け、行列にするのは
-/// [`transform_css`] で文脈を使って行う。`viewport` が偽なら vw などの単位は壊れた値）。3 次元の関数は読まない（壊れた値。
-/// ADR-74）。
+/// CSS の `transform` プロパティの形が正しいか（CSS Transforms 1・2 の 2 次元と 3 次元の関数。長さはどの単位も受け、行列に
+/// するのは [`transform_css`] で文脈を使って行う。`viewport` が偽なら vw などの単位は壊れた値）。
 pub(crate) fn transform_css_valid(s: &[u8], range: Span, viewport: bool, budget: &Budget<'_>) -> Result<bool, Error> {
     Ok(transform_css(s, range, viewport, &mut |_, _| Some(0.0), budget)?.is_some())
 }
 
+/// CSS の変形（[`transform_css`] と個別の変形の結果）：行列と、3 次元の関数を含むか（含まなければ `m` は 2 次元の行列を
+/// そのまま埋めたもの）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CssTransform {
+    pub(crate) m: Matrix4,
+    pub(crate) is_3d: bool,
+}
+
+impl CssTransform {
+    pub(crate) const IDENTITY: CssTransform = CssTransform { m: Matrix4::IDENTITY, is_3d: false };
+}
+
+/// 関数の引数の種類。
+#[derive(Clone, Copy, PartialEq)]
+enum Arg {
+    /// 長さか割合
+    Lp,
+    /// 長さ（割合は書けない。z）
+    Len,
+    Ang,
+    /// 数か割合（scale）
+    NumPct,
+    Num,
+    /// `none` か負でない長さ（perspective）
+    LenOrNone,
+}
+
+const NUM6: [Arg; 6] = [Arg::Num; 6];
+const NUM16: [Arg; 16] = [Arg::Num; 16];
+
 /// CSS の `transform` プロパティを行列にする。長さと割合は `resolve`（長さ, 横の向きか）でユーザー単位に解く（割合は参照の
 /// 箱の幅か高さに対して）。形が壊れていれば None、形は正しいが解けない長さがあれば `Some((_, false))`（行列は解けない長さを
-/// 0 にしたもの）。行列が有限かは呼び手が見る（形の正しさに入れない）。
+/// 0 にしたもの）。行列が有限かは呼び手が見る（形の正しさに入れない）。3 次元の関数（`matrix3d`・`translate3d`・`translateZ`・
+/// `scale3d`・`scaleZ`・`rotate3d`・`rotateX`・`rotateY`・`perspective`）は 4 × 4 で掛け、呼び手が原点の移動まで含めてから
+/// 2 次元の 6 項を取る（Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。2 次元の関数だけなら、2 次元の行列で掛けたものを埋める
+/// （M2 の値を変えない）。
 pub(crate) fn transform_css(
     s: &[u8],
     range: Span,
     viewport: bool,
     resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
     budget: &Budget<'_>,
-) -> Result<Option<(Transform, bool)>, Error> {
+) -> Result<Option<(CssTransform, bool)>, Error> {
     let budget = budget_ref(budget);
     let mut v = Values::new(s, range, budget);
     if v.eat_ident(b"none")? {
-        return Ok(v.at_end()?.then_some((Transform::IDENTITY, true)));
+        return Ok(v.at_end()?.then_some((CssTransform::IDENTITY, true)));
     }
     if v.at_end()? {
         return Ok(None);
     }
-    #[derive(Clone, Copy, PartialEq)]
-    enum Arg {
-        /// 長さか割合
-        Lp,
-        Ang,
-        /// 数か割合（scale）
-        NumPct,
-        Num,
-    }
-    let mut m = Transform::IDENTITY;
+    let mut m2 = Transform::IDENTITY;
+    let mut m4 = Matrix4::IDENTITY;
+    let mut is_3d = false;
     let mut resolved = true;
     while !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
@@ -830,40 +855,62 @@ pub(crate) fn transform_css(
         }
         let is = |w: &[u8]| ident_is(s, f.inner, f.escaped, w);
         // 関数の番号：0 matrix、1 translate、2 translateX、3 translateY、4 scale、5 scaleX、6 scaleY、7 rotate、
-        // 8 skewX、9 skewY、10 skew
-        let (func, kind, min, max) = if is(b"matrix") {
-            (0u8, Arg::Num, 6usize, 6usize)
+        // 8 skewX、9 skewY、10 skew、11 matrix3d、12 translateZ、13 translate3d、14 scaleZ、15 scale3d、16 rotateX、
+        // 17 rotateY、18 rotate3d、19 perspective
+        let (func, kinds, min): (u8, &[Arg], usize) = if is(b"matrix") {
+            (0, &NUM6, 6)
         } else if is(b"translate") {
-            (1, Arg::Lp, 1, 2)
+            (1, &[Arg::Lp, Arg::Lp], 1)
         } else if is(b"translatex") {
-            (2, Arg::Lp, 1, 1)
+            (2, &[Arg::Lp], 1)
         } else if is(b"translatey") {
-            (3, Arg::Lp, 1, 1)
+            (3, &[Arg::Lp], 1)
         } else if is(b"scale") {
-            (4, Arg::NumPct, 1, 2)
+            (4, &[Arg::NumPct, Arg::NumPct], 1)
         } else if is(b"scalex") {
-            (5, Arg::NumPct, 1, 1)
+            (5, &[Arg::NumPct], 1)
         } else if is(b"scaley") {
-            (6, Arg::NumPct, 1, 1)
+            (6, &[Arg::NumPct], 1)
         } else if is(b"rotate") || is(b"rotatez") {
-            (7, Arg::Ang, 1, 1)
+            (7, &[Arg::Ang], 1)
         } else if is(b"skewx") {
-            (8, Arg::Ang, 1, 1)
+            (8, &[Arg::Ang], 1)
         } else if is(b"skewy") {
-            (9, Arg::Ang, 1, 1)
+            (9, &[Arg::Ang], 1)
         } else if is(b"skew") {
-            (10, Arg::Ang, 1, 2)
+            (10, &[Arg::Ang, Arg::Ang], 1)
+        } else if is(b"matrix3d") {
+            (11, &NUM16, 16)
+        } else if is(b"translatez") {
+            (12, &[Arg::Len], 1)
+        } else if is(b"translate3d") {
+            (13, &[Arg::Lp, Arg::Lp, Arg::Len], 3)
+        } else if is(b"scalez") {
+            (14, &[Arg::NumPct], 1)
+        } else if is(b"scale3d") {
+            (15, &[Arg::NumPct, Arg::NumPct, Arg::NumPct], 3)
+        } else if is(b"rotatex") {
+            (16, &[Arg::Ang], 1)
+        } else if is(b"rotatey") {
+            (17, &[Arg::Ang], 1)
+        } else if is(b"rotate3d") {
+            (18, &[Arg::Num, Arg::Num, Arg::Num, Arg::Ang], 4)
+        } else if is(b"perspective") {
+            (19, &[Arg::LenOrNone], 1)
         } else {
             return Ok(None);
         };
-        let mut a = [0.0f64; 6];
+        let mut a = [0.0f64; 16];
         let mut n = 0usize;
+        // perspective(none)
+        let mut none = false;
         loop {
             // 値の終わりで閉じない関数は閉じたものとする（CSS Syntax。Chrome と同じ）
             if v.eat(Kind::RParen)? || v.at_end()? {
                 break;
             }
-            if n >= max || (n > 0 && !v.eat(Kind::Comma)?) {
+            let Some(&kind) = kinds.get(n) else { return Ok(None) };
+            if n > 0 && !v.eat(Kind::Comma)? {
                 return Ok(None);
             }
             let x = match kind {
@@ -878,20 +925,29 @@ pub(crate) fn transform_css(
                         None
                     }
                 }
-                Arg::Lp => match v.length(false)?.filter(|l| viewport || !l.unit.viewport()) {
-                    Some(l) => {
-                        // translate の 2 つめと translateY は縦の向き
-                        let horizontal = !(func == 3 || (func == 1 && n == 1));
-                        match resolve(l, horizontal) {
-                            Some(x) => Some(x),
-                            None => {
-                                resolved = false;
-                                Some(0.0)
+                Arg::LenOrNone if v.eat_ident(b"none")? => {
+                    none = true;
+                    Some(0.0)
+                }
+                Arg::Lp | Arg::Len | Arg::LenOrNone => {
+                    match v.length(false)?.filter(|l| viewport || !l.unit.viewport()) {
+                        // z と perspective は割合を書けない。perspective は負も書けない
+                        Some(l) if kind != Arg::Lp && l.unit == Unit::Percent => None,
+                        Some(l) if kind == Arg::LenOrNone && l.value < 0.0 => None,
+                        Some(l) => {
+                            // translate の 2 つめと translateY は縦の向き
+                            let horizontal = !(func == 3 || ((func == 1 || func == 13) && n == 1));
+                            match resolve(l, horizontal) {
+                                Some(x) => Some(x),
+                                None => {
+                                    resolved = false;
+                                    Some(0.0)
+                                }
                             }
                         }
+                        None => None,
                     }
-                    None => None,
-                },
+                }
             };
             let Some(x) = x else { return Ok(None) };
             if let Some(slot) = a.get_mut(n) {
@@ -902,24 +958,189 @@ pub(crate) fn transform_css(
         if n < min {
             return Ok(None);
         }
-        let [a0, a1, a2, a3, a4, a5] = a;
         let tan = |deg: f64| math::tan(deg * math::DEG_TO_RAD);
-        let t = match func {
-            0 => Transform { a: a0, b: a1, c: a2, d: a3, e: a4, f: a5 },
-            1 => Transform { e: a0, f: if n > 1 { a1 } else { 0.0 }, ..Transform::IDENTITY },
-            2 => Transform { e: a0, ..Transform::IDENTITY },
-            3 => Transform { f: a0, ..Transform::IDENTITY },
-            4 => Transform { a: a0, d: if n > 1 { a1 } else { a0 }, ..Transform::IDENTITY },
-            5 => Transform { a: a0, ..Transform::IDENTITY },
-            6 => Transform { d: a0, ..Transform::IDENTITY },
-            7 => rotate(a0, None),
-            8 => Transform { c: tan(a0), ..Transform::IDENTITY },
-            9 => Transform { b: tan(a0), ..Transform::IDENTITY },
-            _ => Transform { c: tan(a0), b: if n > 1 { tan(a1) } else { 0.0 }, ..Transform::IDENTITY },
+        let at = |k: usize| a.get(k).copied().unwrap_or(0.0);
+        let (a0, a1, a2, a3) = (at(0), at(1), at(2), at(3));
+        let t2 = match func {
+            0 => Some(Transform { a: a0, b: a1, c: a2, d: a3, e: at(4), f: at(5) }),
+            1 => Some(Transform { e: a0, f: if n > 1 { a1 } else { 0.0 }, ..Transform::IDENTITY }),
+            2 => Some(Transform { e: a0, ..Transform::IDENTITY }),
+            3 => Some(Transform { f: a0, ..Transform::IDENTITY }),
+            4 => Some(Transform { a: a0, d: if n > 1 { a1 } else { a0 }, ..Transform::IDENTITY }),
+            5 => Some(Transform { a: a0, ..Transform::IDENTITY }),
+            6 => Some(Transform { d: a0, ..Transform::IDENTITY }),
+            7 => Some(rotate(a0, None)),
+            8 => Some(Transform { c: tan(a0), ..Transform::IDENTITY }),
+            9 => Some(Transform { b: tan(a0), ..Transform::IDENTITY }),
+            10 => Some(Transform { c: tan(a0), b: if n > 1 { tan(a1) } else { 0.0 }, ..Transform::IDENTITY }),
+            _ => None,
         };
-        m = m.then(&t);
+        let t4 = match (t2, func) {
+            (Some(t), _) => Matrix4::from_2d(&t),
+            // matrix3d の 16 の数は列の順
+            (None, 11) => Matrix4 {
+                m: core::array::from_fn(|r| core::array::from_fn(|c| at(c.saturating_mul(4).saturating_add(r)))),
+            },
+            (None, 12) => Matrix4::translate(0.0, 0.0, a0),
+            (None, 13) => Matrix4::translate(a0, a1, a2),
+            (None, 14) => Matrix4::scale(1.0, 1.0, a0),
+            (None, 15) => Matrix4::scale(a0, a1, a2),
+            (None, 16) => Matrix4::rotate(1.0, 0.0, 0.0, a0),
+            (None, 17) => Matrix4::rotate(0.0, 1.0, 0.0, a0),
+            (None, 18) => Matrix4::rotate(a0, a1, a2, a3),
+            (None, _) if none => Matrix4::IDENTITY,
+            (None, _) => Matrix4::perspective(a0),
+        };
+        if let Some(t) = t2 {
+            m2 = m2.then(&t);
+        } else {
+            is_3d = true;
+        }
+        m4 = m4.then(&t4);
     }
-    Ok(Some((m, resolved)))
+    let m = if is_3d { m4 } else { Matrix4::from_2d(&m2) };
+    Ok(Some((CssTransform { m, is_3d }, resolved)))
+}
+
+/// CSS の `translate` プロパティ（`none` か 長さか割合 [長さか割合 長さ?]?。CSS Transforms 2）。`resolve` は
+/// [`transform_css`] と同じ。形が壊れていれば None、`none` は `Some((None, true))`。
+pub(crate) fn translate_prop(
+    s: &[u8],
+    range: Span,
+    viewport: bool,
+    resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    budget: &Budget<'_>,
+) -> Result<Option<(Option<[f64; 3]>, bool)>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget));
+    if v.eat_ident(b"none")? {
+        return Ok(v.at_end()?.then_some((None, true)));
+    }
+    let mut xs = [0.0f64; 3];
+    let mut n = 0usize;
+    let mut resolved = true;
+    while !v.at_end()? {
+        budget.spend(cost::OP_STEP)?;
+        if n >= 3 {
+            return Ok(None);
+        }
+        let Some(l) = v.length(false)?.filter(|l| viewport || !l.unit.viewport()) else { return Ok(None) };
+        // z は割合を書けない
+        if n == 2 && l.unit == Unit::Percent {
+            return Ok(None);
+        }
+        let x = match resolve(l, n != 1) {
+            Some(x) => x,
+            None => {
+                resolved = false;
+                0.0
+            }
+        };
+        if let Some(slot) = xs.get_mut(n) {
+            *slot = x;
+        }
+        n = n.saturating_add(1);
+    }
+    if n == 0 {
+        return Ok(None);
+    }
+    Ok(Some((Some(xs), resolved)))
+}
+
+/// CSS の `rotate` プロパティ（`none` か 角度、か [`x` | `y` | `z` | 数 3 つ] と 角度（順はどちらでも）。CSS Transforms 2）。
+/// 値は [軸 x, 軸 y, 軸 z, 度]（角度だけなら軸は z）。`none` は `Some(None)`。
+pub(crate) fn rotate_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Option<[f64; 4]>>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget));
+    if v.eat_ident(b"none")? {
+        return Ok(v.at_end()?.then_some(None));
+    }
+    let mut angle: Option<f64> = None;
+    let mut axis: Option<(f64, f64, f64)> = None;
+    while !v.at_end()? {
+        budget.spend(cost::OP_STEP)?;
+        if angle.is_none()
+            && let Some(a) = v.angle(false)?
+        {
+            angle = Some(a);
+            continue;
+        }
+        if axis.is_some() {
+            return Ok(None);
+        }
+        axis = Some(if v.eat_ident(b"x")? {
+            (1.0, 0.0, 0.0)
+        } else if v.eat_ident(b"y")? {
+            (0.0, 1.0, 0.0)
+        } else if v.eat_ident(b"z")? {
+            (0.0, 0.0, 1.0)
+        } else {
+            let (Some(x), Some(y), Some(z)) = (v.number()?, v.number()?, v.number()?) else { return Ok(None) };
+            (x, y, z)
+        });
+    }
+    let Some(a) = angle else { return Ok(None) };
+    let (x, y, z) = axis.unwrap_or((0.0, 0.0, 1.0));
+    Ok(Some(Some([x, y, z, a])))
+}
+
+/// CSS の `scale` プロパティ（`none` か 数か割合を 1〜3 つ。CSS Transforms 2）。値は [x, y, z]（1 つなら y は x、z は 1）。
+pub(crate) fn scale_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Option<[f64; 3]>>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget));
+    if v.eat_ident(b"none")? {
+        return Ok(v.at_end()?.then_some(None));
+    }
+    let mut xs = [1.0f64; 3];
+    let mut n = 0usize;
+    while !v.at_end()? {
+        budget.spend(cost::OP_STEP)?;
+        if n >= 3 {
+            return Ok(None);
+        }
+        let t = v.next()?;
+        let x = match t.kind {
+            Kind::Number if t.finite => t.value,
+            Kind::Percentage if t.finite => t.value / 100.0,
+            _ => return Ok(None),
+        };
+        if let Some(slot) = xs.get_mut(n) {
+            *slot = x;
+        }
+        n = n.saturating_add(1);
+    }
+    if n == 0 {
+        return Ok(None);
+    }
+    let [x, y0, z] = xs;
+    Ok(Some(Some([x, if n == 1 { x } else { y0 }, z])))
+}
+
+/// `translate` の値の行列。
+pub(crate) fn translate_matrix(t: [f64; 3]) -> CssTransform {
+    let [x, y, z] = t;
+    if z == 0.0 {
+        CssTransform { m: Matrix4::from_2d(&Transform { e: x, f: y, ..Transform::IDENTITY }), is_3d: false }
+    } else {
+        CssTransform { m: Matrix4::translate(x, y, z), is_3d: true }
+    }
+}
+
+/// `rotate` の値の行列（軸が z なら 2 次元の回転。M2 の `rotate()` と同じ式）。
+pub(crate) fn rotate_matrix(r: [f64; 4]) -> CssTransform {
+    let [x, y, z, a] = r;
+    if x == 0.0 && y == 0.0 && z > 0.0 {
+        CssTransform { m: Matrix4::from_2d(&rotate(a, None)), is_3d: false }
+    } else {
+        CssTransform { m: Matrix4::rotate(x, y, z, a), is_3d: true }
+    }
+}
+
+/// `scale` の値の行列。
+pub(crate) fn scale_matrix(sv: [f64; 3]) -> CssTransform {
+    let [x, y, z] = sv;
+    if z == 1.0 {
+        CssTransform { m: Matrix4::from_2d(&Transform { a: x, d: y, ..Transform::IDENTITY }), is_3d: false }
+    } else {
+        CssTransform { m: Matrix4::scale(x, y, z), is_3d: true }
+    }
 }
 
 /// 表示の領域の `w` × `h` に `viewBox` を合わせる変形（SVG 2 §8.2 の「表示の領域の同じ変形」。表示の領域の原点は 0, 0。

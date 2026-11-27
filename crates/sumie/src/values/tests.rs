@@ -178,7 +178,7 @@ fn transform_attribute() {
     }
 }
 
-/// CSS の `transform` は CSS Transforms の 2 次元の関数（長さはどの単位も受ける）。
+/// CSS の `transform` は CSS Transforms の 2 次元と 3 次元の関数（長さはどの単位も受ける。ADR-113 (1)）。
 #[test]
 fn transform_property() {
     for good in [
@@ -191,6 +191,12 @@ fn transform_property() {
         "skew(10deg, 5deg) translateY(0)",
         "matrix(1, 0, 0, 1, 0, 0)",
         "translate(10vw)",
+        "rotateX(10deg)",
+        "translate3d(1px, 2px, 3px)",
+        "perspective(100px) rotateY(45deg)",
+        "perspective(none)",
+        "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)",
+        "rotate3d(1, 1, 0, 30deg) scale3d(1, 2, 3) scaleZ(2) translateZ(1em)",
     ] {
         assert!(tcss(good, true), "{good}");
     }
@@ -198,8 +204,12 @@ fn transform_property() {
         "translate(10 20)",
         "rotate(90)",
         "translate(10px 5px)",
-        "rotateX(10deg)",
-        "translate3d(1px, 2px, 3px)",
+        "translate3d(1px, 2px, 3%)",
+        "translateZ(10%)",
+        "perspective(-1px)",
+        "perspective(10%)",
+        "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0)",
+        "rotate3d(1, 1, 30deg)",
         "",
         "rotate(90deg) none",
         "translate(1px,)",

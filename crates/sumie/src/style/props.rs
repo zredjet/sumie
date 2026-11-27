@@ -74,6 +74,10 @@ pub(crate) enum Kind {
     Path,
     /// 細かく確かめない（空でなければ受ける。`@supports` では分からない。単位 3 の 8 回目のレビュー）
     Raw,
+    /// CSS の個別の変形 `translate`・`rotate`・`scale`（CSS Transforms 2。ADR-113 (1)）
+    Translate,
+    Rotate,
+    Scale,
     /// `offset` のまとめ（道のない形は Chrome の文法で確かめる。道のある形は確かめずに受け、効けば NotYet）
     Offset,
     /// CSS の箱のプロパティ（根の border・padding・margin など、要素の outline、rect の論理の大きさ）。値は細かく確かめず、
@@ -476,8 +480,8 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"mask-image", false, false, Kind::Raw),
     p(b"mask-type", false, true, Kind::Keywords(MASK_TYPE)),
     p(b"mix-blend-mode", false, false, Kind::Keywords(BLEND)),
-    // CSS の個別の変形と offset-path（CSS のプロパティとしてだけ。まだ描かないので、none でなければ NotYet。単位 3 の
-    // 4 回目のレビュー）
+    // offset-path（CSS のプロパティとしてだけ。まだ描かないので、none でなければ NotYet。単位 3 の 4 回目のレビュー。描くのは
+    // M7。ADR-113 (1)）
     p(b"offset", false, false, Kind::Offset),
     p(b"offset-path", false, false, Kind::Raw),
     p(b"opacity", false, true, Kind::Opacity),
@@ -502,10 +506,11 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"pointer-events", true, true, Kind::Keywords(POINTER_EVENTS)),
     p(b"position", false, false, Kind::CssBox(BoxRule::Keyword { words: POSITIONS, neutral: b"static" })),
     pu(b"r", false, true, Kind::LengthNonNeg),
-    p(b"rotate", false, false, Kind::Raw),
+    // CSS の個別の変形（CSS のプロパティとしてだけ。ADR-113 (1)）
+    p(b"rotate", false, false, Kind::Rotate),
     pu(b"rx", false, true, Kind::LengthAuto),
     pu(b"ry", false, true, Kind::LengthAuto),
-    p(b"scale", false, false, Kind::Raw),
+    p(b"scale", false, false, Kind::Scale),
     p(b"scrollbar-gutter", false, false, Kind::CssBox(BoxRule::Gutter)),
     p(b"shape-rendering", true, true, Kind::Keywords(RENDERING)),
     p(b"stop-color", false, true, Kind::Color),
@@ -524,7 +529,7 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"transform", false, false, Kind::Transform),
     p(b"transform-box", false, false, Kind::Keywords(TRANSFORM_BOX)),
     p(b"transform-origin", false, true, Kind::TransformOrigin),
-    p(b"translate", false, false, Kind::Raw),
+    p(b"translate", false, false, Kind::Translate),
     p(b"unicode-bidi", false, true, Kind::Keywords(UNICODE_BIDI)),
     p(b"vector-effect", false, true, Kind::Keywords(VECTOR_EFFECT)),
     p(b"visibility", true, true, Kind::Keywords(VISIBILITY)),

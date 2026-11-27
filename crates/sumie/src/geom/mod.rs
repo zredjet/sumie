@@ -79,6 +79,123 @@ impl Transform {
     }
 }
 
+/// 4 × 4 の行列（行の順。点は列ベクトル）。CSS の 3 次元の変形の関数を掛け合わせ、原点の移動まで含めてから 2 次元の 6 項を
+/// 取る（Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。成分は `get` で読む（添字で落ちない）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Matrix4 {
+    pub(crate) m: [[f64; 4]; 4],
+}
+
+impl Plain for Matrix4 {}
+
+impl Matrix4 {
+    pub(crate) const IDENTITY: Matrix4 =
+        Matrix4 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]] };
+
+    /// (i, j) の成分。
+    pub(crate) fn at(&self, i: usize, j: usize) -> f64 {
+        self.m.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0)
+    }
+
+    /// `self × o`（`o` を先に当てる）。和は k = 0〜3 の順に足す。
+    pub(crate) fn then(&self, o: &Matrix4) -> Matrix4 {
+        let m = core::array::from_fn(|i| {
+            core::array::from_fn(|j| {
+                let mut s = self.at(i, 0) * o.at(0, j);
+                s += self.at(i, 1) * o.at(1, j);
+                s += self.at(i, 2) * o.at(2, j);
+                s += self.at(i, 3) * o.at(3, j);
+                s
+            })
+        });
+        Matrix4 { m }
+    }
+
+    /// 2 次元の変形を埋める。
+    pub(crate) fn from_2d(t: &Transform) -> Matrix4 {
+        Matrix4 { m: [[t.a, t.c, 0.0, t.e], [t.b, t.d, 0.0, t.f], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]] }
+    }
+
+    /// 平行移動。
+    pub(crate) fn translate(x: f64, y: f64, z: f64) -> Matrix4 {
+        Matrix4 { m: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z], [0.0, 0.0, 0.0, 1.0]] }
+    }
+
+    /// 倍率。
+    pub(crate) fn scale(x: f64, y: f64, z: f64) -> Matrix4 {
+        Matrix4 { m: [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]] }
+    }
+
+    /// 遠近（CSS Transforms 2 の `perspective(d)`：w に −z/d を足す。d が 1 より小さければ 1）。
+    pub(crate) fn perspective(d: f64) -> Matrix4 {
+        let d = if d < 1.0 { 1.0 } else { d };
+        let mut m = Matrix4::IDENTITY;
+        if let Some(r) = m.m.get_mut(3)
+            && let Some(v) = r.get_mut(2)
+        {
+            *v = -1.0 / d;
+        }
+        m
+    }
+
+    /// 軸 (x, y, z) のまわりに `deg` 度回す（CSS Transforms 2 の `rotate3d`。軸の長さが 0 なら回さない）。
+    pub(crate) fn rotate(x: f64, y: f64, z: f64, deg: f64) -> Matrix4 {
+        let len = (x * x + y * y + z * z).sqrt();
+        if !(len > 0.0 && len.is_finite()) {
+            return Matrix4::IDENTITY;
+        }
+        let (x, y, z) = (x / len, y / len, z / len);
+        let half = deg * math::DEG_TO_RAD / 2.0;
+        let (s, c) = (math::sin(half), math::cos(half));
+        let sc = s * c;
+        let sq = s * s;
+        Matrix4 {
+            m: [
+                [1.0 - 2.0 * (y * y + z * z) * sq, 2.0 * (x * y * sq - z * sc), 2.0 * (x * z * sq + y * sc), 0.0],
+                [2.0 * (x * y * sq + z * sc), 1.0 - 2.0 * (x * x + z * z) * sq, 2.0 * (y * z * sq - x * sc), 0.0],
+                [2.0 * (x * z * sq - y * sc), 2.0 * (y * z * sq + x * sc), 1.0 - 2.0 * (x * x + y * y) * sq, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
+    /// 2 次元の 6 項（m00・m10・m01・m11・m03・m13）。w の行と z の列は捨てる。
+    pub(crate) fn flatten(&self) -> Transform {
+        Transform {
+            a: self.at(0, 0),
+            b: self.at(1, 0),
+            c: self.at(0, 1),
+            d: self.at(1, 1),
+            e: self.at(0, 3),
+            f: self.at(1, 3),
+        }
+    }
+
+    /// 原点 (ox, oy, oz) のまわりに掛けた `T(o) × self × T(−o)`。
+    pub(crate) fn about(&self, ox: f64, oy: f64, oz: f64) -> Matrix4 {
+        Matrix4::translate(ox, oy, oz).then(self).then(&Matrix4::translate(-ox, -oy, -oz))
+    }
+
+    /// 2 次元の変形と同じか（z と w に効く成分がない）。
+    pub(crate) fn is_2d(&self) -> bool {
+        self.at(0, 2) == 0.0
+            && self.at(1, 2) == 0.0
+            && self.at(2, 0) == 0.0
+            && self.at(2, 1) == 0.0
+            && self.at(2, 2) == 1.0
+            && self.at(2, 3) == 0.0
+            && self.at(3, 0) == 0.0
+            && self.at(3, 1) == 0.0
+            && self.at(3, 2) == 0.0
+            && self.at(3, 3) == 1.0
+    }
+
+    pub(crate) fn finite(&self) -> bool {
+        self.m.iter().all(|r| r.iter().all(|v| v.is_finite()))
+    }
+}
+
 /// 2 × 2 の行列 `[a b; c d]` の最大の特異値（`√((q + √(q² − 4Δ²)) / 2)`。q は成分の 2 乗の和、Δ は行列式）。有限で
 /// なければ ∞。
 pub(crate) fn max_singular(a: f64, b: f64, c: f64, d: f64) -> f64 {

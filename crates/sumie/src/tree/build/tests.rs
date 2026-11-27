@@ -160,7 +160,14 @@ fn content_size() {
     assert_eq!(t.nodes.len(), 0);
     let t = build(&doc("")).unwrap();
     assert_eq!((t.size().width, t.size().height), (100.0, 100.0));
-    assert!(matches!(build(&doc("<rect x=\"-10\" y=\"-10\" width=\"5\" height=\"5\"/>")), Err(Error::Invalid(_))));
+    // 右か下が 0 以下なら 100 × 100（resvg と同じ。ADR-113 (3)）
+    let t = build(&doc("<rect x=\"-10\" y=\"-10\" width=\"5\" height=\"5\"/>")).unwrap();
+    assert_eq!((t.size().width, t.size().height), (100.0, 100.0));
+    let t = build(&doc("<rect x=\"-10\" y=\"10\" width=\"5\" height=\"5\"/>")).unwrap();
+    assert_eq!((t.size().width, t.size().height), (100.0, 100.0));
+    let t =
+        build(&doc("<rect x=\"-10\" y=\"10\" width=\"5\" height=\"5\"/><rect width=\"1\" height=\"30\"/>")).unwrap();
+    assert_eq!((t.size().width, t.size().height), (1.0, 30.0));
     // 描かない移動の点は大きさに入れない（続く移動・区間のないパス）。末尾の移動は入れる（resvg と同じ。単位 3 の 2 回目の
     // レビュー）
     let rect = "<rect width=\"10\" height=\"10\"/>";
@@ -635,8 +642,10 @@ fn background_shorthand_is_checked_once_per_declaration() {
 #[test]
 fn more_not_yet_features() {
     let r = "<rect width=\"5\" height=\"5\"";
-    for css in ["translate: 10px 10px", "rotate: 90deg", "scale: 3", "offset-path: path('M0 0 L12 12')"] {
-        assert_eq!(not_yet(&format!("{r} style=\"{css}\"/>")), Later::CssTransform, "{css}");
+    assert_eq!(not_yet(&format!("{r} style=\"offset-path: path('M0 0 L12 12')\"/>")), Later::CssTransform);
+    // 個別の変形は描く（ADR-113 (1)）
+    for css in ["translate: 10px 10px", "rotate: 90deg", "scale: 3", "rotate: x 30deg", "translate: 1px 2px 3px"] {
+        assert_eq!(build(&svg(&format!("{r} style=\"{css}\"/>"))).unwrap().nodes.len(), 1, "{css}");
     }
     assert_eq!(not_yet("<g style=\"display: contents\"><rect width=\"5\" height=\"5\"/></g>"), Later::DisplayContents);
     assert_eq!(not_yet(&format!("{r} style=\"display: contents\"/>")), Later::DisplayContents);
@@ -999,10 +1008,9 @@ fn unit3_round8() {
         "(padding: 5foo)",
         "(margin: constant(safe-area-inset-top))",
         "(border-radius: 5px foo())",
-        "(rotate: banana)",
         "not (padding: 5foo)",
-        "(fill: red) and (rotate: 1deg)",
-        "(width: calc-size(auto, size + 1px)) or (rotate: 1deg)",
+        "(fill: red) and (offset-path: ray(45deg))",
+        "(width: calc-size(auto, size + 1px)) or (offset-path: ray(45deg))",
         // calc-size() の式は M7 まで読まないので、壊れた引数も分からない（単位 3 の 9 回目のレビュー）
         "(width: calc-size(auto, banana))",
     ] {
@@ -1023,7 +1031,9 @@ fn unit3_round8() {
         "(outline: 5px thick)",
         "(border: 5% solid)",
         "(offset: banana)",
-        "(fill: red) and (rotate: 1deg) and (fill: banana)",
+        "(fill: red) and (offset-path: ray(45deg)) and (fill: banana)",
+        // 個別の変形は確かめる（ADR-113 (1)）
+        "(rotate: banana)",
     ] {
         assert_eq!(fill(&format!("<style>@supports {cond} {{ rect {{ fill: red }} }}</style>{rect}")), green, "{cond}");
     }
@@ -1034,27 +1044,28 @@ fn unit3_round8() {
     assert_ne!(fill(&format!("<style>@supports (offset: 10px 20px) {{ rect {{ fill: red }} }}</style>{rect}")), green);
     // 当たらない規則・負ける宣言・偽の外の条件
     assert!(
-        build(&svg(&format!("<style>@supports (rotate: 1deg) {{ circle {{ fill: red }} }}</style>{rect}"))).is_ok()
+        build(&svg(&format!("<style>@supports (offset-path: ray(45deg)) {{ circle {{ fill: red }} }}</style>{rect}")))
+            .is_ok()
     );
     assert!(
-        build(&svg("<style>@supports (rotate: 1deg) { rect { fill: red } }</style><rect width=\"4\" height=\"4\" style=\"fill: green\"/>"))
+        build(&svg("<style>@supports (offset-path: ray(45deg)) { rect { fill: red } }</style><rect width=\"4\" height=\"4\" style=\"fill: green\"/>"))
             .is_ok()
     );
     assert!(
         build(&svg(&format!(
-            "<style>@media print {{ @supports (rotate: 1deg) {{ rect {{ fill: red }} }} }}</style>{rect}"
+            "<style>@media print {{ @supports (offset-path: ray(45deg)) {{ rect {{ fill: red }} }} }}</style>{rect}"
         )))
         .is_ok()
     );
     assert_eq!(
         not_yet(&format!(
-            "<style>@supports (rotate: 1deg) {{ @media screen {{ rect {{ fill: red }} }} }}</style>{rect}"
+            "<style>@supports (offset-path: ray(45deg)) {{ @media screen {{ rect {{ fill: red }} }} }}</style>{rect}"
         )),
         Later::Supports
     );
     // 分からない条件の中で層の名前を書いた文書は断る（層の順が条件で変わりうる）
     assert_eq!(
-        not_yet(&format!("<style>@supports (rotate: 1deg) {{ @layer a {{ }} }}</style>{rect}")),
+        not_yet(&format!("<style>@supports (offset-path: ray(45deg)) {{ @layer a {{ }} }}</style>{rect}")),
         Later::Supports
     );
     // 枠の太さの割合と、2 つ目の太さ・形・色は壊れた値（前の宣言が生きる）
@@ -1181,7 +1192,6 @@ fn unit3_round9() {
         "(fill: rgb(from red r g b))",
         "(stroke-width: calc(1px + 2px))",
         "(fill: var(--x))",
-        "(transform: translateZ(1px))",
         "(stroke-width: 1dvw)",
         "selector(:has(a))",
         "not selector(:has(a))",
@@ -1214,7 +1224,7 @@ fn unit3_round9() {
     }
     assert_eq!(
         not_yet(&format!(
-            "<style>@import url(a.css) layer(x) supports(rotate: 1deg); rect {{ fill: green }}</style>{rect}"
+            "<style>@import url(a.css) layer(x) supports(offset-path: ray(45deg)); rect {{ fill: green }}</style>{rect}"
         )),
         Later::Supports
     );

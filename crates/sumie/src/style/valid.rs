@@ -85,6 +85,12 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
     match kind {
         Kind::Transform if cx.attr => return Ok(Check::of(values::transform_attr(s, range, budget)?.is_some())),
         Kind::Transform => return Ok(Check::of(values::transform_css_valid(s, range, cx.viewport, budget)?)),
+        Kind::Translate => {
+            let ok = values::translate_prop(s, range, cx.viewport, &mut |_, _| Some(0.0), budget)?.is_some();
+            return Ok(Check::of(ok));
+        }
+        Kind::Rotate => return Ok(Check::of(values::rotate_prop(s, range, budget)?.is_some())),
+        Kind::Scale => return Ok(Check::of(values::scale_prop(s, range, budget)?.is_some())),
         // `d` 属性はパスの書き方（SVG 2 では壊れた所までを描くので、形はパスを作る段で確かめる）
         Kind::Path if cx.attr => return Ok(Check::Sure),
         Kind::Font => return Ok(Check::of(font_parts(s, range, cx, budget)?.is_some())),
@@ -333,9 +339,15 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
             }
             false
         }
-        Kind::Transform | Kind::Font | Kind::Background | Kind::BackgroundImage | Kind::CssBox(_) | Kind::Offset => {
-            false
-        }
+        Kind::Transform
+        | Kind::Translate
+        | Kind::Rotate
+        | Kind::Scale
+        | Kind::Font
+        | Kind::Background
+        | Kind::BackgroundImage
+        | Kind::CssBox(_)
+        | Kind::Offset => false,
     };
     if !(ok && v.at_end()?) {
         return Ok(Check::Bad);

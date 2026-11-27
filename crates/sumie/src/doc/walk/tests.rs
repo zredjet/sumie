@@ -134,6 +134,55 @@ fn transforms_and_viewports() {
     assert!(!get(&rows, "s0").1.rendered && !get(&rows, "in0").1.rendered);
 }
 
+/// CSS の個別の変形（translate → rotate → scale のあとに transform）と 3 次元の関数（原点の移動まで含めた 4 × 4 から 2 次元の
+/// 6 項。ADR-113 (1)・ADR-114 (8)。値は単位 A の照らしで Chrome と全画素が同じになった形）。
+#[test]
+fn css_individual_and_3d_transforms() {
+    let rows = run(&format!(
+        r##"<svg {X} width="100" height="100">
+        <rect id="t" style="translate: 50px 50px"/>
+        <rect id="r" style="rotate: 90deg; transform-origin: 0 0"/>
+        <rect id="s" style="scale: 2; transform-origin: 0 0"/>
+        <rect id="order" style="translate: 50px 50px; rotate: 90deg; scale: 2; transform-origin: 0 0"/>
+        <rect id="then" style="translate: 50px 0; transform: rotate(90deg); transform-origin: 0 0"/>
+        <rect id="pct" style="translate: 10% 20%"/>
+        <g style="translate: 5px 6px"><rect id="inh" style="translate: inherit"/></g>
+        <rect id="bad" style="translate: 10px 20px 30%; rotate: 1 2 deg; scale: a"/>
+        <rect id="ry" style="transform: rotateY(60deg); transform-origin: 0 0"/>
+        <rect id="pz" style="transform: perspective(100px) translateZ(50px); transform-origin: 0 0"/>
+        <rect id="pzo" style="transform: perspective(100px) translateZ(50px); transform-origin: 50px 50px"/>
+        <rect id="m3" style="transform: matrix3d(1,0.2,0,0, 0.1,1,0,0, 0,0,1,0, 5,10,30,1)"/>
+        <rect id="rx" style="rotate: x 60deg; transform-origin: 0 0"/>
+        <rect id="oz" style="transform: rotateY(90deg); transform-origin: 0 0 10px"/>
+        </svg>"##
+    ));
+    ctm_is(get(&rows, "t"), [1.0, 0.0, 0.0, 1.0, 50.0, 50.0]);
+    ctm_is(get(&rows, "r"), [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
+    ctm_is(get(&rows, "s"), [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    // T × R × S：(1, 0) → (2, 0) → (0, 2) → (50, 52)
+    ctm_is(get(&rows, "order"), [0.0, 2.0, -2.0, 0.0, 50.0, 50.0]);
+    ctm_is(get(&rows, "then"), [0.0, 1.0, -1.0, 0.0, 50.0, 0.0]);
+    // % は参照の箱（view-box：100 × 100）
+    ctm_is(get(&rows, "pct"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    ctm_is(get(&rows, "inh"), [1.0, 0.0, 0.0, 1.0, 10.0, 12.0]);
+    // 壊れた値は捨てる
+    ctm_is(get(&rows, "bad"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    // rotateY(60deg) は横が cos 60（0.5）
+    ctm_is(get(&rows, "ry"), [0.5, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    // 遠近は w の行を捨てる：原点 0 0 なら絵を変えず、原点 50 50 なら (−25, −25) ずれる
+    ctm_is(get(&rows, "pz"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    ctm_is(get(&rows, "pzo"), [1.0, 0.0, 0.0, 1.0, -25.0, -25.0]);
+    // matrix3d の 16 の数は列の順
+    ctm_is(get(&rows, "m3"), [1.0, 0.2, 0.1, 1.0, 5.0, 10.0]);
+    ctm_is(get(&rows, "rx"), [1.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
+    // transform-origin の z：rotateY(90deg) で (−10 の z を回して) x に −10 … T(0,0,10)·R·T(0,0,−10) の m03 は 10·sin 90 の向き
+    let oz = ctm(get(&rows, "oz"));
+    assert!(close(oz[0], 0.0) && close(oz[4], -10.0), "{oz:?}");
+    for id in ["t", "order", "pzo", "m3", "oz"] {
+        assert!(get(&rows, id).1.ctm_known, "{id}");
+    }
+}
+
 #[test]
 fn rendered_subtrees() {
     let rows = run(&format!(

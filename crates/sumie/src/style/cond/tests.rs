@@ -185,7 +185,13 @@ fn general_enclosed_and_feature_values() {
     assert!(!sp("(fill: red) and ((fill: banana)"));
     let tri =
         |q: &str| supports(q.as_bytes(), Span::new(0, q.len()), crate::css::select::NsTable::EMPTY, &budget).unwrap();
-    assert_eq!(tri("((rotate: 1deg)"), Tri::Unknown);
+    assert_eq!(tri("((offset-path: ray(45deg))"), Tri::Unknown);
+    // 個別の変形は形を確かめる（ADR-113 (1)）
+    assert_eq!(tri("((rotate: 1deg)"), Tri::True);
+    assert_eq!(tri("(rotate: banana)"), Tri::False);
+    assert_eq!(tri("(translate: 1px 2px 3px)"), Tri::True);
+    assert_eq!(tri("(translate: 1px 2px 3%)"), Tri::False);
+    assert_eq!(tri("(scale: 1 2 3 4)"), Tri::False);
     // @import の supports(…)：宣言の形・条件の形・どちらでもない形
     let imp = |q: &str| {
         supports_import(q.as_bytes(), Span::new(0, q.len()), crate::css::select::NsTable::EMPTY, &budget).unwrap()
@@ -193,8 +199,11 @@ fn general_enclosed_and_feature_values() {
     assert_eq!(imp("fill: red"), Tri::True);
     assert_eq!(imp("fill: banana"), Tri::False);
     assert_eq!(imp("foo: bar"), Tri::False);
-    assert_eq!(imp("rotate: 1deg"), Tri::Unknown);
-    assert_eq!(imp("(fill: red) and (rotate: 1deg)"), Tri::Unknown);
+    assert_eq!(imp("offset-path: ray(45deg)"), Tri::Unknown);
+    assert_eq!(imp("(fill: red) and (offset-path: ray(45deg))"), Tri::Unknown);
+    // 3 次元の変形の関数と個別の変形は確かめる（ADR-113 (1)）
+    assert_eq!(imp("rotate: 1deg"), Tri::True);
+    assert_eq!(imp("transform: translateZ(1px)"), Tri::True);
     assert_eq!(imp("fill red"), Tri::False);
     assert_eq!(imp("(fill: red) banana"), Tri::False);
 }

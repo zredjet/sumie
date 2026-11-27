@@ -25,7 +25,7 @@ use crate::style::cascade::{
     ORIGIN_ATTR, SRC_SHEET, SRC_STORE, Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_UNSET,
 };
 use crate::style::props::{PROPS, PropertyId, lookup};
-use crate::values::{self, Color, ColorValue, Fallback, Length, Paint, Transform, Unit, Values};
+use crate::values::{self, Color, ColorValue, Fallback, Length, Matrix4, Paint, Transform, Unit, Values};
 use crate::xml::lex::Span;
 
 /// 塗りの種類。
@@ -171,8 +171,29 @@ pub(crate) struct Computed {
     /// CSS の箱のプロパティの、初期の値と同じ絵にならない宣言の効く要素の印（受け継がない。`props::BOX_ROOT` など。
     /// 木を作る段が根・どの要素・rect で NotYet にする。ADR-103）
     pub(crate) css_box: u8,
-    pub(crate) pad: [u8; 5],
+    /// `transform_raw` が 3 次元の関数を含む（`raw3` を使う）
+    pub(crate) raw_3d: u8,
+    /// 個別の変形の値がある印（[`IND_TRANSLATE`]・[`IND_ROTATE`]・[`IND_SCALE`]。受け継がない。`inherit` が受け継ぐ）
+    pub(crate) indiv_set: u8,
+    /// 個別の変形の長さが解けた（`translate: inherit` が受け継ぐ）
+    pub(crate) indiv_known: u8,
+    pub(crate) pad: [u8; 2],
+    /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33。原点を掛けて 2 次元の 6 項を取るのに要る分。
+    /// ADR-114 (8)）
+    pub(crate) raw3: [f64; 6],
+    /// `transform-origin` の z（長さ。受け継がない。`inherit` が受け継ぐ）
+    pub(crate) origin_z: f64,
+    /// 個別の変形の値：translate の x・y・z、rotate の軸 x・y・z と度、scale の x・y・z（CSS Transforms 2）
+    pub(crate) indiv: [f64; 10],
 }
+
+/// 個別の変形の印（[`Computed::indiv_set`]）。
+pub(crate) const IND_TRANSLATE: u8 = 1;
+pub(crate) const IND_ROTATE: u8 = 2;
+pub(crate) const IND_SCALE: u8 = 4;
+
+/// 3 次元の成分の初期の値（2 次元の行列）。
+pub(crate) const RAW3_2D: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// 効果の印：`clip-path` が url でも none でもない（基本の形など）・`filter` が url でも none でもない（フィルタの関数）・
 /// `mask` が url でも none でもない・`mix-blend-mode` が normal でない・`isolation: isolate`。url の効果は参照の辺で見る
@@ -346,7 +367,13 @@ impl Computed {
             raw_known: 1,
             raw_pct: 0,
             css_box: 0,
-            pad: [0; 5],
+            raw_3d: 0,
+            indiv_set: 0,
+            indiv_known: 1,
+            pad: [0; 2],
+            raw3: RAW3_2D,
+            origin_z: 0.0,
+            indiv: [0.0; 10],
         }
     }
 }
@@ -700,6 +727,12 @@ pub(crate) fn compute(
         geo: Geo::INITIAL,
         fx: 0,
         css_box: 0,
+        raw_3d: 0,
+        indiv_set: 0,
+        indiv_known: 1,
+        raw3: RAW3_2D,
+        origin_z: 0.0,
+        indiv: [0.0; 10],
         ..*parent
     };
     let p = pick(specs, ids, budget)?;
@@ -1296,9 +1329,9 @@ fn effects(
             c.fx |= FX_CV_HIDDEN;
         }
     }
-    // CSS の個別の変形と offset-path・offset：none でなければ（offset は道があれば）まだ描かない（黙って変形なしで描かない。
-    // 単位 3 の 4 回目のレビュー）
-    for (k, sp) in p.css_transform.iter().enumerate() {
+    // offset-path・offset：none でなければ（offset は道があれば）まだ描かない（黙って変形なしで描かない。単位 3 の 4 回目の
+    // レビュー。描くのは M7。ADR-113 (1)）。個別の変形（translate・rotate・scale。0〜2 番）は `transform` で掛ける
+    for (k, sp) in p.css_transform.iter().enumerate().skip(3) {
         let Some(sp) = sp.as_ref() else { continue };
         budget.spend(cost::OP_STEP)?;
         let on = match wide(sp) {
@@ -1368,9 +1401,13 @@ fn transform(
             WIDE_INHERIT => {
                 og = parent.origin_spec;
                 og_known = parent.origin_known != 0;
+                c.origin_z = parent.origin_z;
             }
             WIDE_NONE => match origin(o, bufs, font, line, base, budget)? {
-                Some(v) => og = v,
+                Some((v, z)) => {
+                    og = v;
+                    c.origin_z = z;
+                }
                 None => {
                     og = [0.0; 4];
                     og_known = false;
@@ -1390,86 +1427,196 @@ fn transform(
     };
     c.origin_x = ox;
     c.origin_y = oy;
-    let Some(s) = p.transform.as_ref() else { return Ok(()) };
-    budget.spend(cost::OP_STEP)?;
-    // 計算した値：原点を掛ける前の行列と、割合の平行移動の係数（受け継いだ要素が自分の参照の箱で解く）
-    let mut raw = (Transform::IDENTITY, [0.0; 4], true, false);
-    let (m, mut known) = match s.wide {
-        WIDE_INHERIT => {
-            raw = (parent.transform_raw, parent.raw_coef, parent.raw_known != 0, parent.raw_pct != 0);
-            let (rm, coef, rk, pct) = raw;
-            match base.viewport {
-                _ if !pct => (rm, rk),
-                Some((w, h)) if view_box => {
-                    let e = rm.e + coef[0] * w + coef[1] * h;
-                    let f = rm.f + coef[2] * w + coef[3] * h;
-                    (Transform { e, f, ..rm }, rk)
-                }
-                _ => (rm, false),
+    // 個別の変形（translate・rotate・scale。CSS Transforms 2。transform の前に、translate → rotate → scale の順に掛ける。
+    // inherit は親の値。ADR-113 (1)）
+    let mut ind_known = true;
+    for k in 0..3usize {
+        let Some(sp) = p.css_transform.get(k).and_then(|x| x.as_ref()) else { continue };
+        budget.spend(cost::OP_STEP)?;
+        let (bit, lo, hi) = match k {
+            0 => (IND_TRANSLATE, 0usize, 3usize),
+            1 => (IND_ROTATE, 3, 7),
+            _ => (IND_SCALE, 7, 10),
+        };
+        let copy = |c: &mut Computed, from: &[f64]| {
+            for (d, v) in c.indiv.iter_mut().skip(lo).take(hi.saturating_sub(lo)).zip(from) {
+                *d = *v;
             }
-        }
-        WIDE_INITIAL | WIDE_UNSET => (Transform::IDENTITY, true),
-        _ if s.origin == ORIGIN_ATTR => {
-            let m = values::transform_attr(bufs.of(s.src), s.value, budget)?.unwrap_or(Transform::IDENTITY);
-            raw.0 = m;
-            (m, true)
-        }
-        _ => {
-            let mut saw_pct = false;
-            let mut res = |l: Length, horizontal: bool| {
-                let axis = if horizontal { Axis::X } else { Axis::Y };
-                if l.unit == Unit::Percent {
-                    saw_pct = true;
-                    if !view_box {
-                        return None;
+        };
+        match sp.wide {
+            WIDE_INHERIT => {
+                if parent.indiv_set & bit != 0 {
+                    c.indiv_set |= bit;
+                    copy(c, parent.indiv.get(lo..hi).unwrap_or(&[]));
+                    if k == 0 && parent.indiv_known == 0 {
+                        ind_known = false;
                     }
                 }
-                resolve(l, font, line, base, axis)
-            };
-            let (m, ok) = values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut res, budget)?
-                .unwrap_or((Transform::IDENTITY, true));
-            raw = (m, [0.0; 4], ok, false);
-            if saw_pct {
-                // 割合を 0・幅 1・高さ 1 で解いた行列から係数を求める
-                let eval = |wx: f64, hy: f64| {
-                    let mut r = |l: Length, horizontal: bool| {
-                        if l.unit == Unit::Percent {
-                            let k = if horizontal { wx } else { hy };
-                            return Some(l.value * k / 100.0);
+            }
+            WIDE_NONE => {
+                let buf = bufs.of(sp.src);
+                match k {
+                    0 => {
+                        let mut res = |l: Length, horizontal: bool| {
+                            if l.unit == Unit::Percent && !view_box {
+                                return None;
+                            }
+                            resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
+                        };
+                        if let Some((Some(t), ok)) =
+                            values::translate_prop(buf, sp.value, base.doc.is_some(), &mut res, budget)?
+                        {
+                            c.indiv_set |= bit;
+                            copy(c, &t);
+                            if !ok {
+                                ind_known = false;
+                            }
                         }
-                        resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
-                    };
-                    values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut r, budget)
-                };
-                if let (Some((m0, ok0)), Some((mx, _)), Some((my, _))) =
-                    (eval(0.0, 0.0)?, eval(1.0, 0.0)?, eval(0.0, 1.0)?)
-                {
-                    let coef = [mx.e - m0.e, my.e - m0.e, mx.f - m0.f, my.f - m0.f];
-                    raw = if m0.finite() && coef.iter().all(|x| x.is_finite()) {
-                        (m0, coef, ok0, true)
-                    } else {
-                        (Transform::IDENTITY, [0.0; 4], false, false)
-                    };
+                    }
+                    1 => {
+                        if let Some(Some(r)) = values::rotate_prop(buf, sp.value, budget)? {
+                            c.indiv_set |= bit;
+                            copy(c, &r);
+                        }
+                    }
+                    _ => {
+                        if let Some(Some(v)) = values::scale_prop(buf, sp.value, budget)? {
+                            c.indiv_set |= bit;
+                            copy(c, &v);
+                        }
+                    }
                 }
             }
-            (m, ok)
+            _ => {}
+        }
+    }
+    c.indiv_known = u8::from(ind_known);
+    // 個別の変形の行列（translate × rotate × scale）
+    let mut indiv = values::CssTransform::IDENTITY;
+    let part = |lo: usize, hi: usize| -> [f64; 4] {
+        let mut a = [0.0; 4];
+        for (d, v) in a.iter_mut().zip(c.indiv.get(lo..hi).unwrap_or(&[])) {
+            *d = *v;
+        }
+        a
+    };
+    let mul = |x: values::CssTransform, y: values::CssTransform| values::CssTransform {
+        m: x.m.then(&y.m),
+        is_3d: x.is_3d || y.is_3d,
+    };
+    if c.indiv_set & IND_TRANSLATE != 0 {
+        let [x, y, z, _] = part(0, 3);
+        indiv = mul(indiv, values::translate_matrix([x, y, z]));
+    }
+    if c.indiv_set & IND_ROTATE != 0 {
+        indiv = mul(indiv, values::rotate_matrix(part(3, 7)));
+    }
+    if c.indiv_set & IND_SCALE != 0 {
+        let [x, y, z, _] = part(7, 10);
+        indiv = mul(indiv, values::scale_matrix([x, y, z]));
+    }
+    // transform の計算した値：原点を掛ける前の行列と、割合の平行移動の係数
+    let mut raw = (Transform::IDENTITY, [0.0; 4], true, false);
+    let mut raw3 = (RAW3_2D, false);
+    let (m, mut known) = match p.transform.as_ref() {
+        None => (values::CssTransform::IDENTITY, true),
+        Some(s) => {
+            budget.spend(cost::OP_STEP)?;
+            match s.wide {
+                WIDE_INHERIT => {
+                    raw = (parent.transform_raw, parent.raw_coef, parent.raw_known != 0, parent.raw_pct != 0);
+                    raw3 = (parent.raw3, parent.raw_3d != 0);
+                    let (rm, coef, rk, pct) = raw;
+                    let (t2, k) = match base.viewport {
+                        _ if !pct => (rm, rk),
+                        Some((w, h)) if view_box => {
+                            let e = rm.e + coef[0] * w + coef[1] * h;
+                            let f = rm.f + coef[2] * w + coef[3] * h;
+                            (Transform { e, f, ..rm }, rk)
+                        }
+                        _ => (rm, false),
+                    };
+                    (unflatten(&t2, raw3.0, raw3.1), k)
+                }
+                WIDE_INITIAL | WIDE_UNSET => (values::CssTransform::IDENTITY, true),
+                _ if s.origin == ORIGIN_ATTR => {
+                    let m = values::transform_attr(bufs.of(s.src), s.value, budget)?.unwrap_or(Transform::IDENTITY);
+                    raw.0 = m;
+                    (values::CssTransform { m: Matrix4::from_2d(&m), is_3d: false }, true)
+                }
+                _ => {
+                    let mut saw_pct = false;
+                    let mut res = |l: Length, horizontal: bool| {
+                        let axis = if horizontal { Axis::X } else { Axis::Y };
+                        if l.unit == Unit::Percent {
+                            saw_pct = true;
+                            if !view_box {
+                                return None;
+                            }
+                        }
+                        resolve(l, font, line, base, axis)
+                    };
+                    let (m, ok) = values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut res, budget)?
+                        .unwrap_or((values::CssTransform::IDENTITY, true));
+                    raw = (m.m.flatten(), [0.0; 4], ok, false);
+                    raw3 = (rest3(&m.m), m.is_3d);
+                    // 割合の係数は 2 次元の行列のときだけ（3 次元の関数と割合を inherit で受け継ぐ形は、親の参照の箱で解いた
+                    // 値のまま受け継ぐ。珍しい形の限界）
+                    if saw_pct && !m.is_3d {
+                        // 割合を 0・幅 1・高さ 1 で解いた行列から係数を求める
+                        let eval = |wx: f64, hy: f64| {
+                            let mut r = |l: Length, horizontal: bool| {
+                                if l.unit == Unit::Percent {
+                                    let k = if horizontal { wx } else { hy };
+                                    return Some(l.value * k / 100.0);
+                                }
+                                resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
+                            };
+                            values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut r, budget)
+                        };
+                        if let (Some((m0, ok0)), Some((mx, _)), Some((my, _))) =
+                            (eval(0.0, 0.0)?, eval(1.0, 0.0)?, eval(0.0, 1.0)?)
+                        {
+                            let (m0, mx, my) = (m0.m.flatten(), mx.m.flatten(), my.m.flatten());
+                            let coef = [mx.e - m0.e, my.e - m0.e, mx.f - m0.f, my.f - m0.f];
+                            raw = if m0.finite() && coef.iter().all(|x| x.is_finite()) {
+                                (m0, coef, ok0, true)
+                            } else {
+                                (Transform::IDENTITY, [0.0; 4], false, false)
+                            };
+                        }
+                    }
+                    (m, ok)
+                }
+            }
         }
     };
-    if !m.finite() {
+    let reset = |c: &mut Computed| {
         c.transform = Transform::IDENTITY;
         c.transform_raw = Transform::IDENTITY;
         c.raw_coef = [0.0; 4];
         c.raw_known = 0;
         c.raw_pct = 0;
+        c.raw_3d = 0;
+        c.raw3 = RAW3_2D;
         c.transform_known = 0;
+    };
+    if !m.m.finite() || !indiv.m.finite() {
+        reset(c);
         return Ok(());
     }
     c.transform_raw = raw.0;
     c.raw_coef = raw.1;
     c.raw_known = u8::from(raw.2);
     c.raw_pct = u8::from(raw.3);
-    if m == Transform::IDENTITY {
-        c.transform = m;
+    c.raw3 = raw3.0;
+    c.raw_3d = u8::from(raw3.1);
+    if !ind_known {
+        known = false;
+    }
+    let total = values::CssTransform { m: indiv.m.then(&m.m), is_3d: indiv.is_3d || m.is_3d };
+    if total.m == Matrix4::IDENTITY {
+        c.transform = Transform::IDENTITY;
         c.transform_known = u8::from(known);
         return Ok(());
     }
@@ -1480,12 +1627,34 @@ fn transform(
     if !origin_known {
         known = false;
     }
-    let to = Transform { e: ox, f: oy, ..Transform::IDENTITY };
-    let back = Transform { e: -ox, f: -oy, ..Transform::IDENTITY };
-    let t = to.then(&m).then(&back);
+    let t = if total.is_3d {
+        // 3 次元：原点の移動まで含めた 4 × 4 から 2 次元の 6 項を取る（Chrome と同じ。ADR-114 (8)）
+        total.m.about(ox, oy, c.origin_z).flatten()
+    } else {
+        let to = Transform { e: ox, f: oy, ..Transform::IDENTITY };
+        let back = Transform { e: -ox, f: -oy, ..Transform::IDENTITY };
+        to.then(&total.m.flatten()).then(&back)
+    };
     c.transform = if t.finite() { t } else { Transform::IDENTITY };
     c.transform_known = u8::from(known && t.finite());
     Ok(())
+}
+
+/// 4 × 4 の行列の、2 次元の 6 項の外で原点を掛けるのに要る成分（m02・m12・m30・m31・m32・m33）。
+fn rest3(m: &Matrix4) -> [f64; 6] {
+    [m.at(0, 2), m.at(1, 2), m.at(3, 0), m.at(3, 1), m.at(3, 2), m.at(3, 3)]
+}
+
+/// 2 次元の 6 項と [`rest3`] から 4 × 4 の行列を作り直す（3 行目は原点を掛けて 2 次元の 6 項を取るのに使わないので単位の行）。
+fn unflatten(t: &Transform, r: [f64; 6], is_3d: bool) -> values::CssTransform {
+    if !is_3d {
+        return values::CssTransform { m: Matrix4::from_2d(t), is_3d: false };
+    }
+    let [m02, m12, m30, m31, m32, m33] = r;
+    values::CssTransform {
+        m: Matrix4 { m: [[t.a, t.c, m02, t.e], [t.b, t.d, m12, t.f], [0.0, 0.0, 1.0, 0.0], [m30, m31, m32, m33]] },
+        is_3d: true,
+    }
 }
 
 /// 原点の計算した値を参照の箱（幅・高さ）で解く（割合のない成分は箱が要らない）。有限でなければ None。
@@ -1503,8 +1672,8 @@ fn place(o: [f64; 4], viewport: Option<(f64, f64)>) -> Option<(f64, f64)> {
     (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
-/// `transform-origin` の計算した値（[横の長さ, 横の割合, 縦の長さ, 縦の割合]。割合は参照の箱で解く。3 つめ（z）は使わない）。
-/// 形が壊れているか長さが解けなければ None。
+/// `transform-origin` の計算した値（[横の長さ, 横の割合, 縦の長さ, 縦の割合]。割合は参照の箱で解く）と z（3 つめの長さ。
+/// 3 次元の変形だけが使う。ADR-114 (8)）。形が壊れているか長さが解けなければ None。
 fn origin(
     s: &Specified,
     bufs: &Bufs<'_>,
@@ -1512,7 +1681,7 @@ fn origin(
     line: f64,
     base: &Base,
     budget: &Budget<'_>,
-) -> Result<Option<[f64; 4]>, Error> {
+) -> Result<Option<([f64; 4], f64)>, Error> {
     let budget = budget_ref(budget);
     let mut v = Values::new(bufs.of(s.src), s.value, budget);
     let pct = |p: f64| Length::new(p, Unit::Percent);
@@ -1520,8 +1689,21 @@ fn origin(
     // 項：（向き：0 横の言葉・1 縦の言葉・2 center か長さ, 長さ）
     let mut items = [(2u8, pct(50.0)); 2];
     let mut n = 0usize;
+    let mut z = 0.0;
     while n < 3 && !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
+        // 3 つめは z の長さ（割合と言葉は書けない。確かめは valid が済ませている）
+        if n == 2 {
+            match v.length(unitless)? {
+                Some(l) if l.unit != Unit::Percent => match resolve(l, font, line, base, Axis::X) {
+                    Some(x) => z = x,
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+            n = n.saturating_add(1);
+            continue;
+        }
         let item = if v.eat_ident(b"left")? {
             (0, pct(0.0))
         } else if v.eat_ident(b"right")? {
@@ -1559,7 +1741,7 @@ fn origin(
         }
         resolve(l, font, line, base, axis).map(|a| (a, 0.0))
     };
-    Ok(split(x, Axis::X).zip(split(y, Axis::Y)).map(|((ax, px), (ay, py))| [ax, px, ay, py]))
+    Ok(split(x, Axis::X).zip(split(y, Axis::Y)).map(|((ax, px), (ay, py))| ([ax, px, ay, py], z)))
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

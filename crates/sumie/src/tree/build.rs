@@ -19,7 +19,7 @@ use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MARKER_END, EDGE_MARKER_MID, EDGE_MARKER_START, EDGE_MASK};
 use crate::doc::walk::{Used, WalkItem, WalkOptions, used_paint, walk_with};
 use crate::doc::{Document, Size};
-use crate::error::{Error, Feature, InvalidReason, Later, Stage, Unsupported};
+use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
@@ -225,7 +225,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     }
     let size = match d.size.known() {
         Some(s) => s,
-        None => content_size(&bbox)?,
+        None => content_size(&bbox),
     };
     let root = root.unwrap_or(Computed::initial(d.font_size));
     let background = if paint_background { background_of(d, &root, budget)? } else { [0.0; 4] };
@@ -288,16 +288,14 @@ fn background_of(d: &Document<'_>, root: &Computed, budget: &Budget<'_>) -> Resu
     Ok([0.0; 4])
 }
 
-/// 中身で決まる文書の大きさ（外接矩形の右下。中身がなければ 100 × 100。幅か高さが 0 以下なら `Invalid`。FR-OUT-01）。
-fn content_size(bbox: &Rect) -> Result<Size, Error> {
-    if bbox.is_empty() {
-        return Ok(Size { width: 100.0, height: 100.0 });
-    }
+/// 中身で決まる文書の大きさ（外接矩形の右下。中身がないか、右か下が 0 以下か有限でなければ 100 × 100。resvg と同じ。
+/// FR-OUT-01・ADR-113 (3)）。
+fn content_size(bbox: &Rect) -> Size {
     let (w, h) = (bbox.x1, bbox.y1);
-    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
-        return Err(Error::Invalid(crate::error::Invalid { reason: InvalidReason::Size, position: None }));
+    if bbox.is_empty() || !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        return Size { width: 100.0, height: 100.0 };
     }
-    Ok(Size { width: w, height: h })
+    Size { width: w, height: h }
 }
 
 /// 上限の容量で取った置き場を、使った長さに詰めて写す（木が持ち続ける量を実際の量にする）。
