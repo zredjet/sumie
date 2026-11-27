@@ -1099,6 +1099,11 @@ fn unit3_round8() {
         "(width: calc-size(auto, size + 1px)) or (offset-path: ray(45deg))",
         // calc-size() の式は M7 まで読まないので、壊れた引数も分からない（単位 3 の 9 回目のレビュー）
         "(width: calc-size(auto, banana))",
+        // 引数を確かめない画像の関数（C2b-B の 2 回目のレビュー。ADR-138）
+        "(mask-image: image-set(foo))",
+        "not (-webkit-mask-image: -webkit-cross-fade(foo))",
+        "(background-image: image-set(foo))",
+        "(mask: light-dark(url(#a), none))",
     ] {
         assert_eq!(
             not_yet(&format!("<style>@supports {cond} {{ rect {{ fill: red }} }}</style>{rect}")),
@@ -2933,4 +2938,22 @@ fn mask_review1_cases() {
         assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" style="{css}"/>"##)), Later::Mask, "{css}");
     }
     assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" mask="url(#m) calc(10)"/>"##)), Later::Mask);
+}
+
+/// C2b-B の 2 回目のレビューの形（ADR-138）：url( の関数の余計な字句は宣言ごと捨て（前の宣言が生きる）、mask の
+/// light-dark() はまだ描かない。
+#[test]
+fn mask_review2_cases() {
+    let m = r##"<rect width="100" height="100" fill="#fff"/><mask id="A" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="50" height="100" fill="#fff"/></mask><mask id="B" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="50" fill="#fff"/></mask>"##;
+    let p = pixel_at(&svg(&format!(
+        r##"{m}<rect width="100" height="100" fill="#008000" style="mask: url(#A); mask: url('#B' foo)"/>"##
+    )));
+    assert_eq!((p(25, 75)[0], p(75, 25)[0]), (0, 255));
+    for css in [
+        "mask: light-dark(url(#B), url(#A))",
+        "mask-image: light-dark(url(#B), url(#A))",
+        "-webkit-mask: light-dark(url(#B), none) alpha",
+    ] {
+        assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" style="{css}"/>"##)), Later::Mask, "{css}");
+    }
 }

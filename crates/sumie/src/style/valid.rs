@@ -101,14 +101,14 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         Kind::Background => {
             return Ok(match background_color(s, range, budget)? {
                 None => Check::Bad,
-                Some(b) if b.image & (IMAGE_GRADIENT | IMAGE_FUNCTION) != 0 => Check::Unsure,
+                Some(b) if b.image & (IMAGE_GRADIENT | IMAGE_FUNCTION | IMAGE_UNCHECKED) != 0 => Check::Unsure,
                 Some(_) => Check::Sure,
             });
         }
         Kind::BackgroundImage | Kind::MaskImage => {
-            return Ok(match image_list(s, range, budget)? {
+            return Ok(match image_list(s, range, kind == Kind::MaskImage, budget)? {
                 None => Check::Bad,
-                Some(f) if f & (IMAGE_GRADIENT | IMAGE_FUNCTION) != 0 => Check::Unsure,
+                Some(f) if f & (IMAGE_GRADIENT | IMAGE_FUNCTION | IMAGE_UNCHECKED) != 0 => Check::Unsure,
                 Some(_) => Check::Sure,
             });
         }
@@ -1336,6 +1336,9 @@ pub(crate) const IMAGE_GRADIENT: u8 = 1;
 pub(crate) const IMAGE_DATA: u8 = 2;
 /// 画像の層に `image()`（色の画像など。Chrome は描く）がある（単位 3 の 5 回目のレビュー）。
 pub(crate) const IMAGE_FUNCTION: u8 = 4;
+/// 画像の層に引数を確かめない関数（`image-set()` などの包む関数と、mask の `light-dark()`）がある（`@supports` では分からない。
+/// C2b-B の 2 回目のレビュー。ADR-138）。
+pub(crate) const IMAGE_UNCHECKED: u8 = 8;
 
 /// グラデーションの関数の名前。
 const GRADIENTS: &[&[u8]] = &[
@@ -1415,18 +1418,50 @@ fn image_flags(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<Option<u8>, Er
     if is_fn(&p.t, GRADIENTS) {
         return Ok(Some(IMAGE_GRADIENT));
     }
-    if p.t.kind == Tk::Url || is_fn(&p.t, &[b"url"]) {
+    if p.t.kind == Tk::Url {
         let mut lex = Lexer::over(s, p.span, budget);
         let t = lex.next()?;
         return Ok(Some(if data_url(&t, &mut lex)? { IMAGE_DATA } else { 0 }));
     }
+    // url( の関数は文字列 1 つだけ（前後の空白はよい。`url("#a" foo)` は壊れた値。Chrome と同じ。C2b-B の 2 回目のレビュー）
+    if is_fn(&p.t, &[b"url"]) {
+        let mut lex = Lexer::over(s, p.span, budget);
+        let _ = lex.next()?;
+        let mut next = || -> Result<crate::css::lex::Token, Error> {
+            loop {
+                budget.spend(cost::OP_STEP)?;
+                let t = lex.next()?;
+                if t.kind != Tk::Whitespace {
+                    return Ok(t);
+                }
+            }
+        };
+        let a = next()?;
+        if a.kind != Tk::Str {
+            return Ok(None);
+        }
+        let close = next()?;
+        let ok = match close.kind {
+            Tk::RParen => next()?.kind == Tk::Eof,
+            // 値の終わりで閉じない関数は閉じたものとする（CSS Syntax）
+            Tk::Eof => true,
+            _ => false,
+        };
+        if !ok {
+            return Ok(None);
+        }
+        let data =
+            a.escaped || starts_data(s.get(a.inner.start as usize..a.inner.end as usize).unwrap_or(&[]), budget)?;
+        return Ok(Some(if data { IMAGE_DATA } else { 0 }));
+    }
     if !is_fn(&p.t, IMAGE_WRAPPERS) {
         return Ok(None);
     }
-    // 包む関数：引数の中を字句ごとに見る（どの字句でも 1 つ進む）。`image()` はどこにあっても印にする（色の画像も描く）
+    // 包む関数：引数の中を字句ごとに見る（どの字句でも 1 つ進む）。`image()` はどこにあっても印にする（色の画像も描く）。
+    // 引数の形は確かめない（[`IMAGE_UNCHECKED`]）
     let mut lex = Lexer::over(s, p.span, budget);
     let head = lex.next()?;
-    let mut flags = if is_fn(&head, &[b"image"]) { IMAGE_FUNCTION } else { 0 };
+    let mut flags = IMAGE_UNCHECKED | if is_fn(&head, &[b"image"]) { IMAGE_FUNCTION } else { 0 };
     loop {
         budget.spend(cost::OP_STEP)?;
         let t = lex.next()?;
@@ -1444,9 +1479,10 @@ fn image_flags(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<Option<u8>, Er
     Ok(Some(flags))
 }
 
-/// `background-image` の値（`,` で分けた層ごとに画像 1 つ）を確かめ、画像の印（[`IMAGE_GRADIENT`]・[`IMAGE_DATA`]）を返す
-/// （壊れていれば None）。
-pub(crate) fn image_list(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
+/// `background-image`・`mask-image` の値（`,` で分けた層ごとに画像 1 つ）を確かめ、画像の印（[`IMAGE_GRADIENT`]・
+/// [`IMAGE_DATA`] など）を返す（壊れていれば None）。`mask` なら `light-dark()` も確かめずに画像として受ける（mask の層には色が
+/// ない。Chrome は受ける。ADR-138）。
+pub(crate) fn image_list(s: &[u8], range: Span, mask: bool, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
     let budget = budget_ref(budget);
     let mut lex = Lexer::over(s, range, budget);
     let mut flags = 0u8;
@@ -1495,12 +1531,21 @@ pub(crate) fn image_list(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<O
             }
         }
         let p = Part::of(s, Span { start: t.span.start, end }, budget)?;
-        match image_flags(s, &p, budget)? {
-            Some(f) => flags |= f,
-            None => return Ok(None),
+        if mask && light_dark(s, &p) {
+            flags |= IMAGE_UNCHECKED;
+        } else {
+            match image_flags(s, &p, budget)? {
+                Some(f) => flags |= f,
+                None => return Ok(None),
+            }
         }
         in_layer = true;
     }
+}
+
+/// 部分が `light-dark()` の関数か（mask の画像の位置では、引数を確かめずに画像として受ける）。
+fn light_dark(s: &[u8], p: &Part) -> bool {
+    p.t.kind == Tk::Function && ident_is(s, p.t.inner, p.t.escaped, b"light-dark")
 }
 
 /// まとめの部分（字句 1 つか、関数なら対応する `)` まで）と、その頭の字句（範囲から読み直す）。
@@ -1995,7 +2040,7 @@ fn mask_layer_of(
     let mut i = 0usize;
     while let Some(p) = part(i)? {
         budget.spend(cost::OP_STEP)?;
-        if image_flags(s, &p, budget)?.is_some() {
+        if light_dark(s, &p) || image_flags(s, &p, budget)?.is_some() {
             if image.is_some() {
                 return Ok(None);
             }

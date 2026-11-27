@@ -317,7 +317,37 @@ fn mask_review1_values() {
         assert_eq!(run("-webkit-mask", v, false), Check::Unsure, "-webkit-mask {v}");
     }
     assert_eq!(run("mask", "url(#B) calc(10)", true), Check::Unsure);
-    for v in ["red calc(round(up, 5px, 2px)) 0", "red clamp(none, 10px, none) 0", "red calc(round(nearest, 5px, 2px)) 0"] {
+    for v in
+        ["red calc(round(up, 5px, 2px)) 0", "red clamp(none, 10px, none) 0", "red calc(round(nearest, 5px, 2px)) 0"]
+    {
         assert_ne!(run("background", v, false), Check::Bad, "{v}");
     }
+}
+
+/// url( の関数は文字列 1 つだけ。引数を確かめない画像の関数（包む関数・mask の light-dark()）は `Unsure`（`@supports` で
+/// 分からない）。Chrome と同じ（C2b-B の 2 回目のレビュー。ADR-138）。
+#[test]
+fn image_functions_review2() {
+    let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
+    let run = |name: &str, v: &str| {
+        let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+        let cx = Ctx { attr: false, unitless: false, viewport: true };
+        super::check(kind(name), v.as_bytes(), Span::new(0, v.len()), cx, &budget).unwrap()
+    };
+    for name in ["mask", "mask-image", "background-image", "background"] {
+        for v in ["url(\"#B\" foo)", "url(\"#B\", \"#A\")", "url(foo \"#B\")"] {
+            assert_eq!(run(name, v), Check::Bad, "{name}: {v}");
+        }
+        for v in ["url( \"#B\" )", "url()", "url(#B)", "url('#B'"] {
+            assert_eq!(run(name, v), Check::Sure, "{name}: {v}");
+        }
+        for v in ["image-set(foo)", "image-set()", "-webkit-image-set(foo)", "-webkit-cross-fade(foo)"] {
+            assert_eq!(run(name, v), Check::Unsure, "{name}: {v}");
+        }
+    }
+    for name in ["mask", "mask-image", "-webkit-mask"] {
+        assert_eq!(run(name, "light-dark(url(#B), url(#A))"), Check::Unsure, "{name}");
+    }
+    assert_eq!(run("mask", "light-dark(url(#B), none) alpha"), Check::Unsure);
+    assert_eq!(run("background-image", "light-dark(url(#B), url(#A))"), Check::Bad);
 }

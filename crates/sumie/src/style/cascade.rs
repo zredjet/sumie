@@ -567,7 +567,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<
             if Some(info.prop) == background_image_id
                 && info.ok != 0
                 && info.wide == WIDE_NONE
-                && let Some(flags) = crate::style::valid::image_list(text, d.value, budget)?
+                && let Some(flags) = crate::style::valid::image_list(text, d.value, false, budget)?
             {
                 info.font = fonts.len() as u32;
                 fonts.push(FontRec::image(flags))?;
@@ -1194,7 +1194,7 @@ impl Out<'_, '_> {
             } else if self.short.background == Some(info.prop) && info.wide == WIDE_NONE {
                 crate::style::valid::background_color(buf, d.value, budget)?.map(FontRec::background)
             } else if self.short.background_image == Some(info.prop) && info.wide == WIDE_NONE {
-                crate::style::valid::image_list(buf, d.value, budget)?.map(FontRec::image)
+                crate::style::valid::image_list(buf, d.value, false, budget)?.map(FontRec::image)
             } else if info.wide == WIDE_NONE
                 && (Some(info.prop) == self.short.mask || Some(info.prop) == self.short.webkit_mask)
             {
