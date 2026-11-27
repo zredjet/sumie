@@ -487,7 +487,9 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 
 ### 6.3 塗りと合成
 
-- 画素は RGBA8 の乗算済み。合成（source-over・blend・opacity・mask）は整数で、255 で割る丸めを 1 つの関数に決める
+- 画素は RGBA8 の乗算済み。source-over・opacity・mask の合成は整数で、255 で割る丸めを 1 つの関数に決める。normal 以外の
+  混ぜ方（plus-lighter を除く）は、地と上の乗算済みの 8 ビットを乗算しない色に戻し、W3C の式を `f64` で求めて四捨五入する
+  （ADR-114 (8)・ADR-118）。plus-lighter は乗算済みの和を 255 で頭打ちにする
 - グラデーションは画素の中心の位置から `t` を `f64` で求め、乗算しない色で補間し（`color-interpolation="linearRGB"` なら
   linearRGB で）、乗算済みの r・g・b に 8 × 8 の順序ディザをキャンバスの画素の位置で足して四捨五入する（ADR-114 (1)(2)）。
   stop の数・同じ offset の stop は、並べた表を 1 度作ってから 2 分の探索で引く（Kura の S2・S3 のように stop の数に比例する
@@ -496,7 +498,7 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   格子の辺はタイルの辺 × 描く変形の線形の部分の列の長さの切り上げ、面積は 2048² まで。写すのは実数の重みの双線形
   （ADR-114 (3)）
 - 画像は 1/16 の重みの双線形を固定小数の歩みで、縮める比が 1/2 以下なら mipmap の段から写す（ADR-114 (5)）
-- 非分離の blend（hue・saturation・color・luminosity）は仕様の式を `f64` で計算する
+- 非分離の blend（hue・saturation・color・luminosity）も同じく仕様の式（SetLum・SetSat・ClipColor）を `f64` で計算する
 
 ### 6.4 フィルタ
 

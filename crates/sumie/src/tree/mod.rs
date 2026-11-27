@@ -83,9 +83,12 @@ pub(crate) struct Group {
     pub(crate) end: u32,
     /// 不透明度（0〜1。描く段は四捨五入して 8 ビットにする）
     pub(crate) opacity: f64,
+    /// 群の要素の根からの変形（`WalkItem::ctm`。α への畳み込みが中の節と比べる。clip-path の座標系にも使う）
+    pub(crate) transform: Transform,
     /// 混ぜ方（`style::computed::BLEND_NORMAL` など）
     pub(crate) blend: u8,
-    /// 隔てる（isolation: isolate で、中に混ぜ方がある）。不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
+    /// isolation: isolate（木を作る段が、不透明度 1・混ぜ方なしで中に隔てられない混ぜ方のない群は 0 に下ろす）。
+    /// 不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
     pub(crate) isolate: u8,
     pub(crate) pad: [u8; 6],
 }

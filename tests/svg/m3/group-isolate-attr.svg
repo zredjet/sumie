@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+  <rect width="120" height="40" fill="#3a8fd0"/>
+  <g isolation="isolate"><rect x="8" y="8" width="24" height="24" fill="#e07020" style="mix-blend-mode:multiply"/></g>
+  <g style="isolation:isolate"><rect x="48" y="8" width="24" height="24" fill="#e07020" style="mix-blend-mode:multiply"/></g>
+  <g><rect x="88" y="8" width="24" height="24" fill="#e07020" style="mix-blend-mode:multiply"/></g>
+</svg>

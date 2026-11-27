@@ -1900,6 +1900,11 @@ fn layers_follow_chrome() {
         "<rect width=\"100\" height=\"100\" fill=\"red\"/><g style=\"isolation:isolate\"><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/></g>",
     ));
     assert_eq!(p(50, 50), [0, 255, 0, 255]);
+    // isolation は属性としては読まない（Chrome と同じ。ADR-119 (1)）
+    let p = pixel_at(&svg(
+        "<rect width=\"100\" height=\"100\" fill=\"red\"/><g isolation=\"isolate\"><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/></g>",
+    ));
+    assert_eq!(p(50, 50), [0, 0, 0, 255]);
     // transform の g は隔てない
     let p = pixel_at(&svg(
         "<rect width=\"100\" height=\"100\" fill=\"red\"/><g transform=\"translate(0 0)\"><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/></g>",
@@ -1920,6 +1925,26 @@ fn layers_follow_chrome() {
         "<style>svg{background-color:#ff0000;opacity:.5}</style><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
     ));
     assert_eq!(p(50, 50), [127, 128, 0, 255]);
+    // α に畳むのは Chrome が畳む形（層・描く命令 1 つ・層を下ろす）だけ（C1 のレビュー 2 回目の Chrome の値。白の地に黒：
+    // 層なら 179 × 179 → 126 で 129、畳めば .49 → 125 で 130）
+    let white = |body: &str| pixel_at(&svg(&format!("<rect width=\"100\" height=\"100\" fill=\"#fff\"/>{body}")));
+    let r = "<rect width=\"100\" height=\"100\"/>";
+    let r7 = "<rect width=\"100\" height=\"100\" fill-opacity=\".7\"/>";
+    // 入れ子の opacity：内は畳み、外は層のまま
+    assert_eq!(white(&format!("<g opacity=\".7\"><g opacity=\".7\">{r}</g></g>"))(50, 50)[0], 129);
+    // 節や途中の要素に変形があれば畳まない
+    let shifted = "<rect width=\"100\" height=\"100\" fill-opacity=\".7\" transform=\"translate(1 0)\"/>";
+    assert_eq!(white(&format!("<g opacity=\".7\">{shifted}</g>"))(50, 50)[0], 129);
+    assert_eq!(white(&format!("<g opacity=\".7\"><g transform=\"translate(1 0)\">{r7}</g></g>"))(50, 50)[0], 129);
+    // 隔てと不透明度の群・use の x・y は畳む
+    assert_eq!(white(&format!("<g style=\"isolation:isolate\" opacity=\".7\">{r7}</g>"))(50, 50)[0], 130);
+    assert_eq!(white(&format!("<g opacity=\".7\" transform=\"translate(1 0)\">{r7}</g>"))(50, 50)[0], 130);
+    assert_eq!(
+        white(
+            "<defs><rect id=\"q\" width=\"100\" height=\"100\" fill-opacity=\".7\"/></defs><use href=\"#q\" x=\"1\" opacity=\".7\"/>"
+        )(50, 50)[0],
+        130
+    );
     // 不透明度 0 の群は何も描かない
     let p = pixel_at(&svg(
         "<g opacity=\"0\"><rect width=\"40\" height=\"40\" fill=\"#00ff00\"/><rect width=\"9\" height=\"9\"/></g>",

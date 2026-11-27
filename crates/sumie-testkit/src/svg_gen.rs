@@ -243,7 +243,7 @@ fn paint_props(s: &mut Src<'_>) -> Vec<(String, String)> {
                 if s.chance(4) {
                     "0.5".to_string()
                 } else {
-                    s.tail_pick(&["1", "1", "0.8", "0.5", "0.25"]).to_string()
+                    s.tail_pick(&["1", "1", "0.8", "0.5", "0.25", "0", "0.004", "0.998", "1", "0.7"]).to_string()
                 }
             }
             "visibility" => s.pick(&["visible", "hidden", "visible"]).to_string(),
@@ -364,8 +364,25 @@ impl Gen<'_, '_> {
         }
         // 群の混ぜ方と隔て（CSS のプロパティとしてだけ読む混ぜ方。M3 の C1 から描く）
         if self.s.tail_chance(32) {
-            let m =
-                self.s.tail_pick(&["multiply", "screen", "difference", "hue", "luminosity", "plus-lighter", "normal"]);
+            let m = self.s.tail_pick(&[
+                "normal",
+                "multiply",
+                "screen",
+                "overlay",
+                "darken",
+                "lighten",
+                "color-dodge",
+                "color-burn",
+                "hard-light",
+                "soft-light",
+                "difference",
+                "exclusion",
+                "hue",
+                "saturation",
+                "color",
+                "luminosity",
+                "plus-lighter",
+            ]);
             css.push(("mix-blend-mode".to_string(), m.to_string()));
         }
         if self.s.tail_chance(16) {

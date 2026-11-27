@@ -160,7 +160,8 @@ pub(crate) struct Computed {
     pub(crate) line: LineStyle,
     /// 幾何のプロパティ（受け継がない）
     pub(crate) geo: Geo,
-    /// M2 でまだ描かない効果の印（受け継がない。[`FX_CLIP`] など）
+    /// 効果の印（受け継がない。[`FX_CLIP`]・[`FX_ISOLATE`] など。M3 の C1 から隔てと混ぜ方は群に描き、clip・mask・filter は
+    /// まだ断る）
     pub(crate) fx: u8,
     /// `mix-blend-mode` の種類（受け継がない。[`BLEND_NORMAL`] など。`props` の言葉の表の順。ADR-114）
     pub(crate) blend: u8,
@@ -1290,7 +1291,7 @@ fn geometry(
     Ok(())
 }
 
-/// M2 でまだ描かない効果の印（[`FX_CLIP`] など）を求める。
+/// 効果の印（[`FX_CLIP`]・[`FX_ISOLATE`] など）を求める。
 #[allow(clippy::too_many_arguments, reason = "根かを足した")]
 fn effects(
     c: &mut Computed,

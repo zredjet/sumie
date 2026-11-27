@@ -466,7 +466,8 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"height", false, true, Kind::SizeAuto),
     p(b"image-rendering", true, true, Kind::Keywords(IMAGE_RENDERING)),
     p(b"inline-size", false, false, Kind::CssBox(BoxRule::Logical)),
-    p(b"isolation", false, true, Kind::Keywords(ISOLATION)),
+    // 属性としては読まない（Chrome と同じ。resvg の試験も style の中だけ。ADR-119）
+    p(b"isolation", false, false, Kind::Keywords(ISOLATION)),
     p(b"kerning", true, true, Kind::Raw),
     p(b"letter-spacing", true, true, Kind::Spacing),
     p(b"lighting-color", false, true, Kind::Color),

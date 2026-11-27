@@ -233,14 +233,22 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             let at = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
             let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
             let isolate = u8::from(isolate);
-            out.groups.push(Group { first, end: first, opacity: c.opacity, blend: c.blend, isolate, pad: [0; 6] })?;
+            out.groups.push(Group {
+                first,
+                end: first,
+                opacity: c.opacity,
+                transform: item.ctm,
+                blend: c.blend,
+                isolate,
+                pad: [0; 6],
+            })?;
             out.depth_now = out.depth_now.saturating_add(1);
             out.depth_max = out.depth_max.max(out.depth_now);
             at
         } else {
             crate::xml::NONE
         };
-        out.open.push(Open { node: item.node, group, isolate: u8::from(isolate), has_blend: 0, pad: [0; 2] })?;
+        out.open.push(Open { node: item.node, group, has_blend: 0, inner: 0, pad: [0; 2] })?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
     })?;
     while !out.open.is_empty() {
@@ -368,10 +376,10 @@ fn cap(n: u64) -> Result<usize, Error> {
 struct Open {
     node: u32,
     group: u32,
-    /// isolation: isolate の群か
-    isolate: u8,
     /// 部分木に混ぜ方の群がある（隔てだけの群は、混ぜ方を含まなければ層にしない）
     has_blend: u8,
+    /// 部分木に群を作った（畳んで消えたものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。C1 のレビュー 2 回目）
+    inner: u8,
     pad: [u8; 2],
 }
 
@@ -389,6 +397,7 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         out.depth_now = out.depth_now.saturating_sub(1);
         let gi = o.group as usize;
         let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+        // 表に中の群が残っている
         let inner = out.groups.len() > gi.saturating_add(1);
         let Some(g) = out.groups.get_mut(gi) else { return Ok(()) };
         g.end = end;
@@ -396,12 +405,13 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         let blend = g.blend != crate::style::computed::BLEND_NORMAL;
         let count = end.saturating_sub(g.first);
         let mut keep = count > 0;
-        if keep && !blend && o.isolate == 0 && !inner && count == 1 {
-            // 塗りか線の片方だけの節：不透明度を α に掛ける
+        if keep && !blend && o.inner == 0 && count == 1 {
+            // 塗りか線の片方だけの節で、群の要素から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く命令 1 つ・
+            // 層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。ADR-114 (8)・C1 のレビュー 2 回目）
             if let Some(n) = out.nodes.get_mut(g.first as usize) {
                 let fill = n.flags & HAS_FILL != 0;
                 let stroke = n.flags & HAS_STROKE != 0;
-                if fill != stroke {
+                if fill != stroke && n.transform == g.transform {
                     if fill {
                         n.fill[3] *= g.opacity;
                     } else {
@@ -435,8 +445,14 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     if o.node == 0 {
         out.root_blend = inner_blend && !layered;
     }
-    if has_blend && let Some(p) = out.open.last_mut() {
-        p.has_blend = 1;
+    if let Some(p) = out.open.last_mut() {
+        if has_blend {
+            p.has_blend = 1;
+        }
+        // 群を作った（畳んで消えたものも）ことを、外の群まで伝える
+        if o.group != crate::xml::NONE || o.inner != 0 {
+            p.inner = 1;
+        }
     }
     Ok(())
 }

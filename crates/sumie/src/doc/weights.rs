@@ -20,7 +20,7 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 /// 試験が同じことを確かめる）。
 pub(crate) const PATH_NODE_BYTES: u64 = 240;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
-pub(crate) const GROUP_BYTES: u64 = 24;
+pub(crate) const GROUP_BYTES: u64 = 72;
 pub(crate) const OPEN_BYTES: u64 = 12;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
