@@ -2828,13 +2828,18 @@ fn clip_shapes_review3_cases() {
         )));
         assert!(t.is_ok(), "{clip}");
     }
-    // url の clip-path は形と見なさない（線の箱の手間を足さない）。escape で書いた url の関数も
-    for clip in ["url(#c)", "\\75 rl(#c)", "URL( '#c' )", "none"] {
+    // url の clip-path は形と見なさない（線の箱の手間を足さない：形の文書より弧 400 つ分の手間だけ小さい）。escape で書いた
+    // url の関数も
+    let estimate = |clip: &str| {
         let src = svg(&format!(
             r##"<clipPath id="c"><rect width="9" height="9"/></clipPath><path d="M 20 50 {arcs}" stroke="green" style="clip-path: {clip}"/>"##
         ));
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        let e = d.estimate_build(&Never).unwrap();
-        assert!(e.work < 400 * crate::cost::SBOX_CURVE, "{clip}: {}", e.work);
+        d.estimate_build(&Never).unwrap().work
+    };
+    let shaped = estimate("circle(50%)");
+    for clip in ["url(#c)", "\\75 rl(#c)", "URL( '#c' )", "none"] {
+        let e = estimate(clip);
+        assert!(e + 400 * crate::cost::SBOX_ARC <= shaped, "{clip}: {e} {shaped}");
     }
 }

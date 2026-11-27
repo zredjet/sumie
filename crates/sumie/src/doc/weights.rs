@@ -134,33 +134,31 @@ const fn path_coords(bytes: u64) -> u64 {
 /// 割ったもの ＋ 1（`Z` のあとの暗黙の移動）。数は、数字か `.` で、前が数字でないものの数で数える（`1.5` を 2 つと数え、
 /// 多めになる）。弧は旗が次の数とつながりうるので 5 つで 1 つ。読むバイトを塊ずつ払う）。
 pub(crate) fn path_scan(v: &[u8], budget: &Budget<'_>) -> Result<PathCount, Error> {
-    // (引数の数, 命令 1 つの座標の数, 曲線・弧か)
-    let arity = |c: u8| -> (u64, u64, bool) {
+    // (引数の数, 命令 1 つの座標の数, 線の箱の曲線・弧の手間)
+    let arity = |c: u8| -> (u64, u64, u64) {
         match c.to_ascii_lowercase_checked() {
-            b'm' | b'l' => (2, 2, false),
-            b'h' | b'v' => (1, 2, false),
-            b't' => (2, 4, true),
-            b'q' => (4, 4, true),
-            b's' => (4, 6, true),
-            b'c' => (6, 6, true),
-            b'a' => (5, 10, true),
-            _ => (0, 0, false),
+            b'm' | b'l' => (2, 2, 0),
+            b'h' | b'v' => (1, 2, 0),
+            b't' => (2, 4, cost::SBOX_QUAD),
+            b'q' => (4, 4, cost::SBOX_QUAD),
+            b's' => (4, 6, cost::SBOX_CUBIC),
+            b'c' => (6, 6, cost::SBOX_CUBIC),
+            b'a' => (5, 10, cost::SBOX_ARC),
+            _ => (0, 0, 0),
         }
     };
     let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
-    let mut n = PathCount { verbs: 1, coords: 2, curves: 0 };
-    let mut cur: Option<(u64, u64, bool)> = None;
+    let mut n = PathCount { verbs: 1, coords: 2, curve_work: 0 };
+    let mut cur: Option<(u64, u64, u64)> = None;
     let mut nums = 0u64;
     let mut prev_digit = false;
-    let flush = |cur: Option<(u64, u64, bool)>, nums: u64, n: &mut PathCount| {
+    let flush = |cur: Option<(u64, u64, u64)>, nums: u64, n: &mut PathCount| {
         let Some((a, c, curve)) = cur else { return };
         let k = if a == 0 { 1 } else { nums.div_ceil_checked(a).max(1) };
         // 暗黙の移動（2 つの座標）を含めて
         n.verbs = n.verbs.saturating_add(k).saturating_add(1);
         n.coords = n.coords.saturating_add(k.saturating_mul(c)).saturating_add(2);
-        if curve {
-            n.curves = n.curves.saturating_add(k);
-        }
+        n.curve_work = n.curve_work.saturating_add(k.saturating_mul(curve));
     };
     for (k, &b) in v.iter().enumerate() {
         meter.pay(budget, k)?;
@@ -178,12 +176,13 @@ pub(crate) fn path_scan(v: &[u8], budget: &Budget<'_>) -> Result<PathCount, Erro
     Ok(n)
 }
 
-/// パスのデータが書く命令・座標と、そのうちの曲線・弧（2 次・3 次曲線と弧の区間）の数の上限（[`path_scan`]）。
+/// パスのデータが書く命令・座標の数と、線の箱で曲線・弧の区間に払う手間（2 次曲線 [`cost::SBOX_QUAD`]・3 次曲線
+/// [`cost::SBOX_CUBIC`]・弧 [`cost::SBOX_ARC`] を区間ごとに足したもの。`geom::sbox::curve_cost`）の上限（[`path_scan`]）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PathCount {
     pub(crate) verbs: u64,
     pub(crate) coords: u64,
-    pub(crate) curves: u64,
+    pub(crate) curve_work: u64,
 }
 
 /// `d` の宣言が書く命令と座標の上限（属性と、escape のない CSS の `path("…")` は字句をなめて数え（`path` の字も命令として
@@ -194,7 +193,12 @@ fn d_bound(buf: &[u8], value: Span, css: bool, budget: &Budget<'_>) -> Result<Pa
         return path_scan(v, budget);
     }
     let eff = (value.len() as u64).saturating_mul(2);
-    Ok(PathCount { verbs: path_verbs(eff), coords: path_coords(eff), curves: path_verbs(eff) })
+    // 解いた命令の種類は分からないので、どれも 3 次曲線（いちばん大きい手間）として
+    Ok(PathCount {
+        verbs: path_verbs(eff),
+        coords: path_coords(eff),
+        curve_work: path_verbs(eff).saturating_mul(cost::SBOX_CUBIC),
+    })
 }
 
 /// 値にバイト `c` があるか（読むバイトを塊ずつ払う）。
@@ -224,9 +228,9 @@ struct SheetDecl {
     end: u32,
     kind: u8,
     pad: [u8; 7],
-    /// `d` の命令の数と、そのうちの曲線・弧の数の上限
+    /// `d` の命令の数と、線の箱の曲線・弧の手間の上限
     verbs: u64,
-    curves: u64,
+    curve_work: u64,
 }
 
 impl Plain for SheetDecl {}
@@ -265,7 +269,7 @@ fn decl(
             let n = d_bound(buf, value, css, budget)?;
             let (verbs, coords) = (n.verbs, n.coords);
             max_d.verbs = max_d.verbs.max(verbs);
-            max_d.curves = max_d.curves.max(n.curves);
+            max_d.curve_work = max_d.curve_work.max(n.curve_work);
             if css {
                 g.max_css_d = g.max_css_d.max(eff);
             }
@@ -449,7 +453,7 @@ pub(crate) fn node_weights<'b>(
                     kind,
                     pad: [0; 7],
                     verbs: 0,
-                    curves: 0,
+                    curve_work: 0,
                 })?;
                 continue;
             }
@@ -479,7 +483,7 @@ pub(crate) fn node_weights<'b>(
             continue;
         }
         let n = decl(&mut g, &mut max_d, sheet, Span { start: x.start, end: x.end }, true, x.kind, budget)?;
-        (x.verbs, x.curves) = (n.verbs, n.curves);
+        (x.verbs, x.curve_work) = (n.verbs, n.curve_work);
         if x.kind == DECL_D || x.kind == DECL_DASH {
             g.sheet_keys_kept = g.sheet_keys_kept.saturating_add(1);
         }
@@ -596,7 +600,7 @@ pub(crate) fn node_weights<'b>(
                         sheet_decls
                             .get(j)
                             .filter(|x| x.start == s.value.start && x.kind == DECL_D)
-                            .map_or(max_d, |x| PathCount { verbs: x.verbs, coords: 0, curves: x.curves })
+                            .map_or(max_d, |x| PathCount { verbs: x.verbs, coords: 0, curve_work: x.curve_work })
                     } else {
                         d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?
                     });
@@ -605,9 +609,11 @@ pub(crate) fn node_weights<'b>(
             specs = specs.max(c_specs);
             spec_bytes = spec_bytes.max(c_bytes);
             own_d = match (own_d, c_d) {
-                (Some(a), Some(b)) => {
-                    Some(PathCount { verbs: a.verbs.max(b.verbs), coords: 0, curves: a.curves.max(b.curves) })
-                }
+                (Some(a), Some(b)) => Some(PathCount {
+                    verbs: a.verbs.max(b.verbs),
+                    coords: 0,
+                    curve_work: a.curve_work.max(b.curve_work),
+                }),
                 (a, b) => a.or(b),
             };
         }
@@ -663,10 +669,11 @@ pub(crate) fn node_weights<'b>(
             x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));
         }
         if shape(local) {
-            let (segs, curves) = if basic_shape(local) {
-                (cost::SHAPE_VERBS, cost::SHAPE_CURVES)
+            let (segs, curve_work) = if basic_shape(local) {
+                // 角の丸い rect・circle・ellipse は弧 4 つ、line は直線だけ
+                (cost::SHAPE_VERBS, if local == b"line" { 0 } else { cost::SHAPE_ARCS.saturating_mul(cost::SBOX_ARC) })
             } else if local == b"path" {
-                own_d.map_or((0, 0), |n| (n.verbs, n.curves))
+                own_d.map_or((0, 0), |n| (n.verbs, n.curve_work))
             } else {
                 let bytes = doc.attr(input, node, NS_NONE, b"points", budget)?.map_or(0, |v| v.len() as u64);
                 (points_verbs(bytes), 0)
@@ -678,7 +685,7 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
-                    segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curves.saturating_mul(cost::SBOX_CURVE))
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
                 } else {
                     0
                 })

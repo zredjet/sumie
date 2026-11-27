@@ -277,17 +277,9 @@ fn work_and_verbs_per_byte() {
         assert!(b.work() <= crate::cost::PATH_BYTE * s.len() as u64 + 64, "{u}: {}", b.work() as f64 / n);
         let n = crate::doc::weights::path_scan(s.as_bytes(), &b).unwrap();
         let path = crate::geom::PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-        let curves = path
-            .segments()
-            .filter(|s| {
-                matches!(
-                    s,
-                    crate::geom::PathSeg::Quad(..) | crate::geom::PathSeg::Cubic(..) | crate::geom::PathSeg::ArcTo(..)
-                )
-            })
-            .count() as u64;
+        let curves = path.segments().fold(0u64, |a, s| a + crate::geom::sbox::curve_cost(&s));
         assert!(
-            verbs.len() as u64 <= n.verbs && coords.len() as u64 <= n.coords && curves <= n.curves,
+            verbs.len() as u64 <= n.verbs && coords.len() as u64 <= n.coords && curves <= n.curve_work,
             "{u}: {} {} {curves} / {n:?}",
             verbs.len(),
             coords.len()
