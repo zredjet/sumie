@@ -136,6 +136,9 @@ pub enum Later {
     /// CSS の箱のプロパティの読めない部品・`offset` の道・`clip-path` と `filter` の関数）の規則の宣言が、要素の値を決める
     /// （値を描くマイルストーンで形を確かめる。単位 3 の 8 回目のレビュー）
     Supports,
+    /// switch の子の `display: contents`（Chrome は contents の子孫をそれぞれ switch の選び方に入れる。M7 の CSS の互換。
+    /// 単位 B の 3 回目のレビュー）
+    DisplayContents,
     /// 縦書き（`writing-mode`）の rect・image の論理の大きさ（inline-size・block-size。幅と高さの組が入れ替わる。文字の
     /// 組版と同じ M5。単位 B の 2 回目のレビュー）
     WritingMode,

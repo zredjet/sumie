@@ -141,3 +141,11 @@ fn inherited_display_contents_keeps_images() {
         "<g style=\"display:contents\"><g style=\"display:inherit;content-visibility:hidden\"><image href=\"{PNG}\"/></g></g>"
     )));
 }
+
+/// 条件の偽の display: contents の g の中の画像も数える（Chrome は条件を見ずに子を描く。単位 B の 3 回目のレビュー）。
+#[test]
+fn contents_conditions_keep_images() {
+    let raster = |b: &str| needs_of(b).raster_images;
+    assert!(raster(&format!("<g style=\"display:contents\" systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
+    assert!(!raster(&format!("<g systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
+}

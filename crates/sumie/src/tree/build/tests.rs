@@ -1597,13 +1597,17 @@ fn unit_b_round2() {
     .unwrap();
     assert_eq!(t.nodes.as_slice().len(), 1);
     build(&svg("<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\"/></g>")).unwrap();
-    // 表示の領域をまたぐ translate の % と 3 次元の関数の % の inherit は解けない（子は自分の参照の箱で解き直す）
-    assert_eq!(
-        not_yet(
-            "<svg width=\"50\" overflow=\"visible\" style=\"translate:20% 0\"><rect width=\"5\" height=\"5\" style=\"translate:inherit\"/></svg>"
-        ),
-        Later::TransformBox
-    );
+    // translate の % の inherit は子の表示の領域で解き直す（入れ子の svg の 20% = 20、子は幅 50 の 20% = 10。Chrome は x 30。
+    // 単位 B の 3 回目のレビュー）。3 次元の関数の % の inherit は解けない
+    let t = build(&svg(
+        "<svg width=\"50\" overflow=\"visible\" style=\"translate:20% 0\"><rect width=\"5\" height=\"5\" style=\"translate:inherit\"/></svg>",
+    ))
+    .unwrap();
+    assert!((t.nodes.as_slice()[0].transform.e - 30.0).abs() < 1e-9, "{:?}", t.nodes.as_slice()[0].transform);
+    let t =
+        build(&svg("<g style=\"translate:25% 0\"><rect width=\"5\" height=\"5\" style=\"translate:inherit\"/></g>"))
+            .unwrap();
+    assert!((t.nodes.as_slice()[0].transform.e - 50.0).abs() < 1e-9, "{:?}", t.nodes.as_slice()[0].transform);
     assert_eq!(
         not_yet(
             "<svg width=\"50\" overflow=\"visible\" style=\"transform:translate3d(20%,0,0)\"><rect width=\"5\" height=\"5\" style=\"transform:inherit\"/></svg>"
@@ -1624,6 +1628,88 @@ fn unit_b_round2() {
         doc.push_str(&format!("<use href=\"#g\" lang=\"l{k}\"/>"));
     }
     doc.push_str("</defs><use href=\"#g\" lang=\"zz\"/><use href=\"#g\"/>");
+    let text = svg(&doc);
+    let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert_eq!(d.styles.shadow.roots.len(), 2);
+}
+
+/// 単位 B の 3 回目のレビュー：contents の use の url の効果・writing-mode の別名・contents の条件と switch・論理の大きさの
+/// inherit・`-webkit-transform-origin-x` など・根でない `-webkit-mask-box-image`。
+#[test]
+fn unit_b_round3() {
+    // contents の use の url の効果は中身が inherit で受け継ぎうるので断る
+    let clip = "<clipPath id=\"c\"><rect width=\"5\" height=\"5\"/></clipPath>";
+    assert_eq!(
+        not_yet(&format!(
+            "<defs>{clip}<rect id=\"r\" width=\"9\" height=\"9\" style=\"clip-path:inherit\"/></defs><use href=\"#r\" style=\"display:contents\" clip-path=\"url(#c)\"/>"
+        )),
+        Later::Clip
+    );
+    // writing-mode の別名
+    for decl in ["-webkit-writing-mode:vertical-rl", "-epub-writing-mode:vertical-lr"] {
+        assert_eq!(
+            not_yet(&format!("<g style=\"{decl}\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>")),
+            Later::WritingMode,
+            "{decl}"
+        );
+    }
+    assert_eq!(
+        not_yet(
+            "<style>g{-webkit-writing-mode:vertical-rl}</style><g><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>"
+        ),
+        Later::WritingMode
+    );
+    // contents の要素の条件は子を隠さない。switch の子の contents は断る
+    let t = build(&svg("<g style=\"display:contents\" systemLanguage=\"zz\"><rect width=\"5\" height=\"5\"/></g>"))
+        .unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 1);
+    let t = build(&svg("<g systemLanguage=\"zz\"><rect width=\"5\" height=\"5\"/></g>")).unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 0);
+    assert_eq!(
+        not_yet(
+            "<switch><rect width=\"5\" height=\"5\"/><g style=\"display:contents\"><rect width=\"5\" height=\"5\"/></g></switch>"
+        ),
+        Later::DisplayContents
+    );
+    assert_eq!(
+        not_yet(
+            "<switch><g style=\"display:contents\"><rect width=\"5\" height=\"5\"/><rect width=\"6\" height=\"6\"/></g></switch>"
+        ),
+        Later::DisplayContents
+    );
+    // 祖先の論理の大きさを inherit で受け継ぐ（width: inherit も）
+    for rect in ["style=\"inline-size:inherit\"", "style=\"width:inherit\""] {
+        let t = build(&svg(&format!("<g style=\"inline-size:100px\"><rect height=\"100\" {rect}/></g>"))).unwrap();
+        assert_eq!(t.nodes.as_slice().len(), 1, "{rect}");
+        let b = t.nodes.as_slice()[0].bounds;
+        assert!((b.x1 - b.x0 - 100.0).abs() < 1e-9, "{rect}：{b:?}");
+    }
+    // 縦書きの祖先の論理の大きさを width: inherit で受け継ぐのも断る
+    assert_eq!(
+        not_yet(
+            "<g style=\"writing-mode:vertical-rl;inline-size:100px\"><rect height=\"100\" style=\"width:inherit\"/></g>"
+        ),
+        Later::WritingMode
+    );
+    // -webkit-transform-origin-x などは値を合わせないので、変形があれば断る
+    assert_eq!(
+        not_yet("<rect width=\"5\" height=\"5\" style=\"transform:rotate(90deg);-webkit-transform-origin-x:50px\"/>"),
+        Later::TransformBox
+    );
+    build(&svg("<rect width=\"5\" height=\"5\" style=\"-webkit-transform-origin-x:50px\"/>")).unwrap();
+    // 根でない要素の -webkit-mask-box-image は効かない（Chrome と同じ）
+    let t = build(&svg(
+        "<rect width=\"5\" height=\"5\" style=\"-webkit-mask-box-image:linear-gradient(black, transparent)\"/>",
+    ))
+    .unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 1);
+    // 言語の値が違っても :lang() への当たり方が同じなら影の根を共有する
+    let mut doc = String::from(
+        "<style>rect:lang(fr){fill:red}</style><defs><g id=\"g\"><rect width=\"1\" height=\"1\"/></g></defs>",
+    );
+    for v in ["fr", "fr-CA", "FR", "fr-x-a", "de", "en"] {
+        doc.push_str(&format!("<use href=\"#g\" lang=\"{v}\"/>"));
+    }
     let text = svg(&doc);
     let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     assert_eq!(d.styles.shadow.roots.len(), 2);

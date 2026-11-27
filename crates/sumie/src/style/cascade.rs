@@ -781,12 +781,13 @@ impl Out<'_, '_> {
         if name == b"background" {
             return self.offer_background(key, spec, font);
         }
-        // rect・image・foreignObject の論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組で
-        // カスケードする（論理と物理の組。横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。論理の名前の宣言も残し、縦書きの
-        // 要素は木を作る段が断る（組が高さと幅に入れ替わる。単位 B の 2 回目のレビュー）
+        // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
+        // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g などにも写す（子の
+        // `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3 回目のレビュー）。svg・use・symbol の width・height は
+        // 属性なので写さない。論理の名前の宣言も残し、縦書きの要素は木を作る段が断る（組が高さと幅に入れ替わる）
         if let Some(n) = self.node()
             && n.ns == NS_SVG
-            && matches!(n.local.of(self.input), b"rect" | b"image" | b"foreignObject")
+            && !matches!(n.local.of(self.input), b"svg" | b"use" | b"symbol")
         {
             let phys: &[u8] = match name {
                 b"inline-size" | b"-webkit-logical-width" => b"width",

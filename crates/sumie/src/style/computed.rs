@@ -176,7 +176,8 @@ pub(crate) struct Computed {
     pub(crate) indiv_known: u8,
     /// 書字の向きが縦（`writing-mode` の vertical-*・sideways-*・tb・tb-rl。受け継ぐ）
     pub(crate) vertical: u8,
-    /// 論理の大きさ（inline-size など）を書いた要素が縦書き（受け継がない。木を作る段が断る：組が入れ替わる）
+    /// 論理の大きさ（inline-size など）を書いた要素が縦書きか、その要素の width・height を `inherit` で受け継ぐ（受け継がない。
+    /// 木を作る段が rect・image で断る：組が入れ替わる）
     pub(crate) logical_vertical: u8,
     /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33 と 3 行目の m20・m21・m22・m23。2 次元の 6 項と合わせて
     /// 4 × 4 の全体。`transform: inherit` に 3 次元の個別の変形を重ねると 3 行目も要る。ADR-114 (8)・単位 B の 1 回目のレビュー）
@@ -185,6 +186,9 @@ pub(crate) struct Computed {
     pub(crate) origin_z: f64,
     /// 個別の変形の値：translate の x・y・z、rotate の軸 x・y・z と度、scale の x・y・z（CSS Transforms 2）
     pub(crate) indiv: [f64; 10],
+    /// translate の x・y の割合（参照の箱の幅・高さに対する %。`indiv` の translate は割合を除いた長さ。使う要素の参照の
+    /// 箱で解くので、`translate: inherit` の子は自分の表示の領域で解き直す。Chrome と同じ。単位 B の 3 回目のレビュー）
+    pub(crate) indiv_pct: [f64; 2],
 }
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
@@ -374,6 +378,7 @@ impl Computed {
             raw3: RAW3_2D,
             origin_z: 0.0,
             indiv: [0.0; 10],
+            indiv_pct: [0.0; 2],
         }
     }
 }
@@ -417,6 +422,7 @@ pub(crate) struct PropIds {
     css_transform: [Option<PropertyId>; 5],
     content_visibility: Option<PropertyId>,
     writing_mode: Option<PropertyId>,
+    origin_parts: [Option<PropertyId>; 3],
 }
 
 /// 幾何の欄のプロパティの名前（[`G_X`] などの順）。
@@ -473,6 +479,11 @@ impl PropIds {
             ],
             content_visibility: lookup(b"content-visibility", false),
             writing_mode: lookup(b"writing-mode", false),
+            origin_parts: [
+                lookup(b"-webkit-transform-origin-x", false),
+                lookup(b"-webkit-transform-origin-y", false),
+                lookup(b"-webkit-transform-origin-z", false),
+            ],
         }
     }
 }
@@ -516,6 +527,8 @@ struct Picked {
     writing_mode: Option<Specified>,
     /// 論理の大きさの宣言がある
     logical: bool,
+    /// `-webkit-transform-origin-x` などの成分の宣言がある（初期の値でない。変形の原点を解けないとみなす）
+    origin_part: bool,
 }
 
 fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picked, Error> {
@@ -590,6 +603,11 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.content_visibility
         } else if id == ids.writing_mode {
             &mut p.writing_mode
+        } else if ids.origin_parts.contains(&id) {
+            if !matches!(sp.wide, WIDE_INITIAL | WIDE_UNSET) {
+                p.origin_part = true;
+            }
+            continue;
         } else if let Some(k) = ids.css_transform.iter().position(|g| id == *g) {
             match p.css_transform.get_mut(k) {
                 Some(x) => x,
@@ -736,6 +754,7 @@ pub(crate) fn compute(
         raw3: RAW3_2D,
         origin_z: 0.0,
         indiv: [0.0; 10],
+        indiv_pct: [0.0; 2],
         logical_vertical: 0,
         ..*parent
     };
@@ -938,7 +957,11 @@ pub(crate) fn compute(
             None => u8::from(vertical_mode(bufs.of(s.src), s.value, budget)?),
         };
     }
-    c.logical_vertical = u8::from(p.logical && c.vertical != 0);
+    // 縦書きの論理の大きさの印は、width・height の `inherit` で子にも伝える（親の組が入れ替わっている）
+    let wh_inherit = [G_WIDTH, G_HEIGHT]
+        .iter()
+        .any(|&k| p.geo.get(k).and_then(|x| x.as_ref()).is_some_and(|s| s.wide == WIDE_INHERIT));
+    c.logical_vertical = u8::from((p.logical && c.vertical != 0) || (wh_inherit && parent.logical_vertical != 0));
     transform(&mut c, parent, &p, bufs, base, budget)?;
     Ok(c)
 }
@@ -1314,6 +1337,11 @@ fn effects(
     }
     for (k, sp) in p.prefixed.iter().enumerate() {
         let Some(s) = sp.as_ref() else { continue };
+        // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
+        // レビュー）
+        if k >= 5 && !root {
+            continue;
+        }
         budget.spend(cost::OP_STEP)?;
         let bit = match k {
             0 => FX_CLIP,
@@ -1430,6 +1458,11 @@ fn transform(
             _ => og = initial_origin,
         }
     }
+    // `-webkit-transform-origin-x` などの成分は値を合わせないので、書いてあれば原点を解けないとみなす（変形があれば断る。
+    // M7 の CSS の互換。単位 B の 3 回目のレビュー）
+    if p.origin_part {
+        og_known = false;
+    }
     c.origin_spec = og;
     c.origin_known = u8::from(og_known);
     // 使う点（割合は参照の箱で解く。view-box は最も近い表示の領域。解けなければ (0, 0) で、変形があれば「解けない」印）
@@ -1442,9 +1475,6 @@ fn transform(
     // 個別の変形（translate・rotate・scale。CSS Transforms 2。transform の前に、translate → rotate → scale の順に掛ける。
     // inherit は親の値。ADR-113 (1)）
     let mut ind_known = true;
-    // translate の % を解いた（子の `translate: inherit` は子の参照の箱で解き直すので、受け継ぐ子は解けないとみなす。単位 B の
-    // 2 回目のレビュー）
-    let mut ind_pct = false;
     for k in 0..3usize {
         let Some(sp) = p.css_transform.get(k).and_then(|x| x.as_ref()) else { continue };
         budget.spend(cost::OP_STEP)?;
@@ -1463,8 +1493,11 @@ fn transform(
                 if parent.indiv_set & bit != 0 {
                     c.indiv_set |= bit;
                     copy(c, parent.indiv.get(lo..hi).unwrap_or(&[]));
-                    if k == 0 && parent.indiv_known == 0 {
-                        ind_known = false;
+                    if k == 0 {
+                        c.indiv_pct = parent.indiv_pct;
+                        if parent.indiv_known == 0 {
+                            ind_known = false;
+                        }
                     }
                 }
             }
@@ -1472,12 +1505,14 @@ fn transform(
                 let buf = bufs.of(sp.src);
                 match k {
                     0 => {
+                        // 割合は長さから外して持つ（使うときにこの要素の参照の箱で解く）
+                        let mut pct = [0.0f64; 2];
                         let mut res = |l: Length, horizontal: bool| {
                             if l.unit == Unit::Percent {
-                                ind_pct = true;
-                                if !view_box {
-                                    return None;
+                                if let Some(p) = pct.get_mut(usize::from(!horizontal)) {
+                                    *p = l.value;
                                 }
+                                return Some(0.0);
                             }
                             resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
                         };
@@ -1486,6 +1521,7 @@ fn transform(
                         {
                             c.indiv_set |= bit;
                             copy(c, &t);
+                            c.indiv_pct = pct;
                             if !ok {
                                 ind_known = false;
                             }
@@ -1508,8 +1544,7 @@ fn transform(
             _ => {}
         }
     }
-    // 受け継ぐ子のための印（% を解いた値は受け継がせない）
-    c.indiv_known = u8::from(ind_known && !ind_pct);
+    c.indiv_known = u8::from(ind_known);
     // 個別の変形の行列（translate × rotate × scale）
     let mut indiv = values::CssTransform::IDENTITY;
     let part = |lo: usize, hi: usize| -> [f64; 4] {
@@ -1524,7 +1559,18 @@ fn transform(
         is_3d: x.is_3d || y.is_3d,
     };
     if c.indiv_set & IND_TRANSLATE != 0 {
-        let [x, y, z, _] = part(0, 3);
+        let [mut x, mut y, z, _] = part(0, 3);
+        // 割合はこの要素の参照の箱で解く（view-box でなければ、または表示の領域が決まらなければ解けない）
+        let [px, py] = c.indiv_pct;
+        if px != 0.0 || py != 0.0 {
+            match base.viewport.filter(|_| view_box) {
+                Some((w, h)) => {
+                    x += px * w / 100.0;
+                    y += py * h / 100.0;
+                }
+                None => ind_known = false,
+            }
+        }
         indiv = mul(indiv, values::translate_matrix([x, y, z]));
     }
     if c.indiv_set & IND_ROTATE != 0 {

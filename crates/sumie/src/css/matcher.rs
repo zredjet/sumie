@@ -775,21 +775,31 @@ impl<'a, 'b> Matcher<'a, 'b> {
     }
 }
 
-/// 言語 `lang` が、規則の並びの `:lang()` のそれぞれに当たるかの印を `out` に足す（単純な選択子の順に 1 バイトずつ）。
-/// どれかに当たれば真（影の根の言語を「当たり方」ごとにまとめる。単位 B の 2 回目のレビュー）。
+/// 規則の並びの `:lang()` の範囲（単純な選択子の順）。単純な選択子ごとに払う。
+pub(crate) fn lang_ranges<'b>(sheet: &Sheet, budget: &'b Budget<'b>) -> Result<MVec<'b, Span>, Error> {
+    let mut out: MVec<'b, Span> = MVec::new(budget);
+    for x in sheet.simples.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if x.kind == S_LANG {
+            out.push(x.a)?;
+        }
+    }
+    Ok(out)
+}
+
+/// 言語 `lang` が `:lang()` の範囲 `ranges`（[`lang_ranges`]）のそれぞれに当たるかの印を `out` に足す（1 つ 1 バイト）。
+/// どれかに当たれば真（影の根の言語を「当たり方」ごとにまとめる。単位 B の 2・3 回目のレビュー）。
 pub(crate) fn lang_signature(
     sheet: &Sheet,
+    ranges: &[Span],
     lang: &[u8],
     out: &mut MVec<'_, u8>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     let mut any = false;
-    for x in sheet.simples.as_slice() {
+    for r in ranges {
         budget.spend(cost::OP_STEP)?;
-        if x.kind != S_LANG {
-            continue;
-        }
-        let hit = !lang.is_empty() && lang_in_ranges(budget, lang, x.a.of(sheet.names.as_slice()))?;
+        let hit = !lang.is_empty() && lang_in_ranges(budget, lang, r.of(sheet.names.as_slice()))?;
         any |= hit;
         out.push(u8::from(hit))?;
     }

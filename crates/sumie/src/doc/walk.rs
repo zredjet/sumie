@@ -337,12 +337,13 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 1 回目のレビュー）
         use crate::doc::refs::{HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE};
         let in_use = top.ctx != NONE;
-        let hidden = if top.single != 0 {
-            mark & HIDDEN_SELF != 0
+        let self_hidden = mark & HIDDEN_SELF != 0;
+        let switch_hidden = if top.single != 0 {
+            false
         } else if in_use {
-            mark & (HIDDEN_SELF | HIDDEN_SWITCH_USE) != 0
+            mark & HIDDEN_SWITCH_USE != 0
         } else {
-            mark & (HIDDEN_SELF | HIDDEN_SWITCH) != 0
+            mark & HIDDEN_SWITCH != 0
         };
         let removed_in_use = in_use && !crate::css::matcher::kept_in_use_shadow(n, input);
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
@@ -370,6 +371,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.fx &=
                 !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
         }
+        // 自分の条件（systemLanguage など）が偽でも、箱を作らない要素は子を描く（Chrome と同じ。単位 B の 3 回目のレビュー）
+        let hidden = switch_hidden || (self_hidden && !box_less);
         // content-visibility: hidden は箱を作る要素でだけ中身を隠す
         let cv_hidden = comp.fx & crate::style::computed::FX_CV_HIDDEN != 0 && !box_less;
         let t = &own.transform;

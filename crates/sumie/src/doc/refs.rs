@@ -460,6 +460,18 @@ struct LangCanon {
 
 impl Plain for LangCanon {}
 
+/// 同じ値の言語の属性の群（値の順に並べた並びの中の始まりと数、`:lang()` のどれかに当たるか）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct LangGroup {
+    first: u32,
+    len: u32,
+    any: u8,
+    pad: [u8; 3],
+}
+
+impl Plain for LangGroup {}
+
 /// 言語の属性（`xml:lang` と SVG の要素の `lang`）の代表：規則の並びの `:lang()` への当たり方が同じ属性は、文書の順で最初の
 /// 属性を代表にし、どれにも当たらない属性は言語なし（NONE）と同じにする（影の木の照らし方が同じ。言語の数だけ影の根を
 /// 作らない。単位 B の 1・2 回目のレビュー）。属性の番号の順。属性と `:lang()` ごとに払う。
@@ -484,44 +496,81 @@ fn lang_canon<'b>(
             }
         }
     }
-    // 属性ごとの当たり方（`:lang()` の数のバイト）
+    let value = |k: u32| doc.attrs.as_slice().get(k as usize).map_or(&[][..], |a| doc.value(input, a));
+    // 値の順（同じ値は文書の順のまま）に並べ、値ごとに 1 度だけ当たり方を求める（単位 B の 3 回目のレビュー）
+    stable_sort_try(budget, all.as_mut_slice(), |x, y| {
+        Ok(crate::mem::bytes_cmp(budget, value(*x), value(*y))? == core::cmp::Ordering::Less)
+    })?;
+    let ranges = crate::css::matcher::lang_ranges(sheet, budget)?;
+    let width = ranges.len();
+    // 値の群（`all` の中の始まりと数、どれかに当たるか）と、群ごとの当たり方（`width` バイトずつ）
+    let mut groups: MVec<'b, LangGroup> = MVec::new(budget);
     let mut sigs: MVec<'b, u8> = MVec::new(budget);
-    let mut any: MVec<'b, u8> = MVec::with_capacity(budget, all.len())?;
-    for &k in all.as_slice() {
-        let v = doc.attrs.as_slice().get(k as usize).map_or(&[][..], |a| doc.value(input, a));
-        let hit = crate::css::matcher::lang_signature(sheet, v, &mut sigs, budget)?;
-        any.push(u8::from(hit))?;
-    }
-    let width = if all.is_empty() { 0 } else { sigs.len().checked_div(all.len()).unwrap_or(0) };
-    let sig = |j: usize| {
-        sigs.as_slice().get(j.saturating_mul(width)..j.saturating_add(1).saturating_mul(width)).unwrap_or(&[])
-    };
-    // 当たり方の順（同じものは文書の順のまま）に並べ、続く同じ当たり方の頭を代表にする
-    let mut order: MVec<'b, u32> = MVec::with_capacity(budget, all.len())?;
-    for j in 0..all.len() {
+    for (j, &k) in all.as_slice().iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        order.push(j as u32)?;
+        let same = match groups.last() {
+            Some(g) => {
+                let head = all.get(g.first as usize).copied().unwrap_or(NONE);
+                crate::mem::bytes_eq(budget, value(head), value(k))?
+            }
+            None => false,
+        };
+        if same {
+            if let Some(g) = groups.last_mut() {
+                g.len = g.len.saturating_add(1);
+            }
+            continue;
+        }
+        let any = crate::css::matcher::lang_signature(sheet, ranges.as_slice(), value(k), &mut sigs, budget)?;
+        groups.push(LangGroup { first: j as u32, len: 1, any: u8::from(any), pad: [0; 3] })?;
+    }
+    let sig = |g: usize| {
+        sigs.as_slice().get(g.saturating_mul(width)..g.saturating_add(1).saturating_mul(width)).unwrap_or(&[])
+    };
+    // 当たり方の順に群を並べ、続く同じ当たり方の群を 1 つにまとめる（代表はまとまりの中の最も小さい属性の番号。群の頭は
+    // 群の中で最も小さい）
+    let mut order: MVec<'b, u32> = MVec::with_capacity(budget, groups.len())?;
+    for g in 0..groups.len() {
+        budget.spend(cost::OP_STEP)?;
+        order.push(g as u32)?;
     }
     stable_sort_try(budget, order.as_mut_slice(), |x, y| {
         Ok(crate::mem::bytes_cmp(budget, sig(*x as usize), sig(*y as usize))? == core::cmp::Ordering::Less)
     })?;
     let mut out: MVec<'b, LangCanon> = MVec::with_capacity(budget, all.len())?;
-    let mut head = NONE;
-    let mut prev: Option<usize> = None;
-    for &j in order.as_slice() {
-        budget.spend(cost::OP_STEP)?;
-        let j = j as usize;
-        let k = all.get(j).copied().unwrap_or(NONE);
-        let same = match prev {
-            Some(p) => crate::mem::bytes_eq(budget, sig(p), sig(j))?,
-            None => false,
-        };
-        if !same {
-            head = k;
+    let os = order.as_slice();
+    let mut i = 0usize;
+    while i < os.len() {
+        // 同じ当たり方の続き [i, j)
+        let mut j = i.saturating_add(1);
+        let gi = os.get(i).copied().unwrap_or(0) as usize;
+        while let Some(&gj) = os.get(j) {
+            budget.spend(cost::OP_STEP)?;
+            if !crate::mem::bytes_eq(budget, sig(gi), sig(gj as usize))? {
+                break;
+            }
+            j = j.saturating_add(1);
         }
-        prev = Some(j);
-        let canon = if any.get(j).copied() == Some(1) { head } else { NONE };
-        out.push(LangCanon { attr: k, canon })?;
+        let run = os.get(i..j).unwrap_or(&[]);
+        let any = groups.get(gi).is_some_and(|g| g.any != 0);
+        let mut canon = NONE;
+        if any {
+            for &g in run {
+                budget.spend(cost::OP_STEP)?;
+                let head = groups.get(g as usize).and_then(|x| all.get(x.first as usize)).copied().unwrap_or(NONE);
+                canon = canon.min(head);
+            }
+        }
+        for &g in run {
+            let Some(x) = groups.get(g as usize).copied() else { continue };
+            for k in x.first..x.first.saturating_add(x.len) {
+                budget.spend(cost::OP_STEP)?;
+                if let Some(&attr) = all.get(k as usize) {
+                    out.push(LangCanon { attr, canon })?;
+                }
+            }
+        }
+        i = j;
     }
     stable_sort(budget, out.as_mut_slice(), |a, b| a.attr < b.attr)?;
     Ok(out)

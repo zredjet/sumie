@@ -202,6 +202,17 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 .first()
                 .is_some_and(|n| n.ns == crate::xml::NS_SVG && n.local.of(d.input) == b"svg");
         }
+        // switch の子の display: contents（Chrome は contents の子孫をそれぞれ switch の選び方に入れる。選ばれなかった子も
+        // 見る。単位 B の 3 回目のレビュー）
+        if item.computed.fx & crate::style::computed::FX_CONTENTS != 0
+            && d.xml.node(item.parent).is_some_and(|p| p.ns == crate::xml::NS_SVG && p.local.of(d.input) == b"switch")
+        {
+            let pos = d.xml.node(item.node).map(|n| u64::from(n.pos));
+            return Err(Error::Unsupported(Unsupported {
+                feature: Feature::NotYet(Later::DisplayContents),
+                position: pos,
+            }));
+        }
         if !item.rendered {
             return Ok(());
         }
@@ -450,9 +461,17 @@ fn visit(
     let effective = |t: u32| (t as usize) < xml_nodes || !d.refs.of(t).is_empty();
     for e in d.refs.of(item.node) {
         budget.spend(cost::OP_STEP)?;
-        // display: contents で箱を作らない要素は、clip-path・mask・filter を使わない（ADR-114 (8)）
+        // display: contents で箱を作らない要素は、clip-path・mask・filter を使わない（ADR-114 (8)）。ただし use の url の
+        // 効果は、中身が `inherit` で受け継ぎうる（参照の辺は文書の親から引くので中身に届かない）ので断る（単位 B の 3 回目の
+        // レビュー。中身の inherit は単位 D で use から引く）
         if item.contents && matches!(e.kind, EDGE_CLIP | EDGE_MASK | EDGE_FILTER) {
-            continue;
+            let is_use = n.ns == NS_SVG && n.local.of(input) == b"use";
+            match e.kind {
+                EDGE_CLIP if is_use && effective(e.target) => return not_yet(Later::Clip),
+                EDGE_MASK if is_use && effective(e.target) => return not_yet(Later::Mask),
+                EDGE_FILTER if is_use && effective(e.target) => return not_yet(Later::Filter),
+                _ => continue,
+            }
         }
         match e.kind {
             EDGE_CLIP if effective(e.target) => return not_yet(Later::Clip),

@@ -369,6 +369,11 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"-webkit-padding-before", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
     p(b"-webkit-padding-end", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
     p(b"-webkit-padding-start", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
+    // `-webkit-transform-origin` の成分ごとの名前（Chrome は読む。sumie は値を合わせずに変形を解けないとして断る：M7 の
+    // CSS の互換。単位 B の 3 回目のレビュー）
+    p(b"-webkit-transform-origin-x", false, false, Kind::Raw),
+    p(b"-webkit-transform-origin-y", false, false, Kind::Raw),
+    p(b"-webkit-transform-origin-z", false, false, Kind::Raw),
     p(b"alignment-baseline", false, true, Kind::Keywords(ALIGNMENT)),
     // 全体の言葉だけを受け、カスケードで長い名前（direction・unicode-bidi を除く）に分ける（Chrome と同じ。ユーザーの判断）
     p(b"all", false, false, Kind::Keywords(&[])),
@@ -576,6 +581,8 @@ const ALIASES: &[(&[u8], &[u8])] = &[
     (b"-webkit-opacity", b"opacity"),
     (b"-webkit-transform", b"transform"),
     (b"-webkit-transform-origin", b"transform-origin"),
+    (b"-webkit-writing-mode", b"writing-mode"),
+    (b"-epub-writing-mode", b"writing-mode"),
 ];
 
 /// 番号のプロパティ。

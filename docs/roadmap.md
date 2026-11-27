@@ -200,6 +200,8 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
 - [ ] 組版（addressable character への位置の割り当て・塊・`text-anchor`・spacing・`textLength`・組版の方式の選び方（OpenType・
   AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（`FontSet` の索引の組版の係数）
 - [ ] 和文の横書きとラテン系（FR-TX-09・10）
+- [ ] 縦書き（`writing-mode` の vertical-*・sideways-*・tb・tb-rl）の rect・image の論理の大きさ（inline-size が高さになる組）を
+  描く（M3 では `NotYet(WritingMode)`。単位 B の 2 回目のレビュー）
 - [ ] Unicode の表の生成（`gen-unicode`）
 - [ ] ファズの対象：フォントの各表・CFF・`morx`・`kerx`・組版
 
@@ -246,6 +248,8 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 - [ ] `offset`（Motion Path）と CSS の画像の層（根の背景のグラデーションと data: の画像・`mask-image` のグラデーションと画像・mask の層の
   位置・大きさ・繰り返し・合成）を描く（M3 では NotYet。2026-11-27、ユーザーの判断。ADR-113 (1)）
 - [ ] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
+- [ ] M3 の単位 B で断ることにした CSS の互換：`-webkit-transform-origin-x`・`-y`・`-z`（M3 は変形を解けないとして断る）、
+  switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）
 - [ ] ファズ：全部の対象の時間の合計で 24 時間以上（文書の全体を描く対象は、そのうち 8 時間以上）
 - [ ] Kura に渡す口の確定と、Kura の側の変更の案（`docs/kura-integration.md`：Kura の今の SVG の呼び出しの一覧と、そのすべての
   置き換え先の口。Kura のリポジトリには書かない）

@@ -141,13 +141,24 @@ pub(crate) fn needs(
         // 選ばないときだけ（どの文脈でも描かない。単位 B の 1 回目のレビュー）
         let switch_hidden = hidden & HIDDEN_SWITCH != 0
             && (hidden & HIDDEN_SWITCH_USE != 0 || !crate::css::matcher::kept_in_use_shadow(n, input));
-        let hidden = if referenced_container || root {
+        let mut hidden = if referenced_container || root {
             0
         } else if via_ref {
             hidden & HIDDEN_SELF
         } else {
             (hidden & HIDDEN_SELF) | if switch_hidden { HIDDEN_SWITCH } else { 0 }
         };
+        // 箱を作らない（display: contents かそれを受け継ぎうる）g・use・入れ子の svg は、自分の条件が偽でも子を描く（walk と
+        // 同じ。単位 B の 3 回目のレビュー）
+        if hidden == HIDDEN_SELF && matches!(local, b"g" | b"use" | b"svg") {
+            let contents = match flags.get(i as usize) {
+                Some(&f) => f & FLAG_CONTENTS != 0,
+                None => maybe_contents(styles.of(i), ids, bufs, budget)?,
+            };
+            if contents {
+                hidden = 0;
+            }
+        }
         if n.ns != NS_SVG || hidden != 0 || !known(local) {
             continue;
         }
@@ -212,9 +223,21 @@ pub(crate) fn needs(
     Ok(out)
 }
 
-/// 節の印：どの文脈でも display: none・content-visibility: hidden。
+/// 節の印：どの文脈でも display: none・content-visibility: hidden、どれかの文脈で display: contents かそれを受け継ぎうる。
 const FLAG_NONE: u8 = 1;
 const FLAG_CV_HIDDEN: u8 = 2;
+const FLAG_CONTENTS: u8 = 4;
+
+/// display が contents か、contents を受け継ぎうる `inherit` か。
+fn maybe_contents(
+    specs: &[Specified],
+    ids: [Option<u16>; 2],
+    bufs: [&[u8]; 3],
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    let inherits = specs.iter().any(|s| Some(s.prop) == ids[0] && s.wide == crate::style::cascade::WIDE_INHERIT);
+    Ok(inherits || read_word(specs, ids[0], b"contents", bufs, budget)?)
+}
 
 /// 指定の値の並びのプロパティ `id` の値が言葉 `word` か（`bufs` は入力・置き場・規則の並びの字）。
 fn read_word(
@@ -250,8 +273,7 @@ fn cv_effective(
         return Ok(true);
     }
     // display: inherit は親の contents を受け継ぎうるので、隠すとみなさない（安全側。単位 B の 2 回目のレビュー）
-    let inherits = specs.iter().any(|s| Some(s.prop) == ids[0] && s.wide == crate::style::cascade::WIDE_INHERIT);
-    Ok(!(inherits || read_word(specs, ids[0], b"contents", bufs, budget)?))
+    Ok(!maybe_contents(specs, ids, bufs, budget)?)
 }
 
 /// 指定の値の並びが display: none か・content-visibility: hidden が中身を隠すか（`ids` は display・content-visibility）。
@@ -285,13 +307,18 @@ fn shadow_flags<'b>(
         sweep.advance(&styles.shadow, i as u32)?;
         let local = doc.node(i as u32).filter(|x| x.ns == NS_SVG).map_or(&[][..], |x| x.local.of(bufs[0]));
         let (mut none, mut cv) = hidden_flags(styles.of(i as u32), local, ids, bufs, budget)?;
+        let mut contents = maybe_contents(styles.of(i as u32), ids, bufs, budget)?;
         for &r in sweep.active() {
-            let (a, b) = hidden_flags(styles.of_in(r, i as u32), local, ids, bufs, budget)?;
+            let specs = styles.of_in(r, i as u32);
+            let (a, b) = hidden_flags(specs, local, ids, bufs, budget)?;
             none &= a;
             cv &= b;
+            contents |= maybe_contents(specs, ids, bufs, budget)?;
         }
         if let Some(x) = out.get_mut(i) {
-            *x = if none { FLAG_NONE } else { 0 } | if cv { FLAG_CV_HIDDEN } else { 0 };
+            *x = if none { FLAG_NONE } else { 0 }
+                | if cv { FLAG_CV_HIDDEN } else { 0 }
+                | if contents { FLAG_CONTENTS } else { 0 };
         }
     }
     Ok(out)

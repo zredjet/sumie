@@ -329,8 +329,7 @@ impl<'s, 'b> Values<'s, 'b> {
         Ok(Some(l))
     }
 
-    /// 角度を度で（`unitless` なら単位のない数も度として受ける）。
-    /// 単位のある角度だけ（`rotate` プロパティ：単位のない 0 は角度でない。Chrome と同じ。単位 B の 2 回目のレビュー）。
+    /// 単位のある角度だけを度で（`rotate` プロパティ：単位のない 0 は角度でない。Chrome と同じ。単位 B の 2 回目のレビュー）。
     pub(crate) fn angle_dim(&mut self) -> Result<Option<f64>, Error> {
         if self.peek()?.kind != Kind::Dimension {
             return Ok(None);
@@ -338,6 +337,7 @@ impl<'s, 'b> Values<'s, 'b> {
         self.angle(false)
     }
 
+    /// 角度を度で（`unitless` なら単位のない数も度として受ける。単位のない 0 はいつも受ける）。
     pub(crate) fn angle(&mut self, unitless: bool) -> Result<Option<f64>, Error> {
         let t = self.peek()?;
         if !t.finite {
