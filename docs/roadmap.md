@@ -248,7 +248,8 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 - [ ] `offset`（Motion Path）と CSS の画像の層（根の背景のグラデーションと data: の画像・`mask-image` のグラデーションと画像・mask の層の
   位置・大きさ・繰り返し・合成）を描く（M3 では NotYet。2026-11-27、ユーザーの判断。ADR-113 (1)）
 - [ ] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
-- [ ] M3 の単位 B で断ることにした CSS の互換：`-webkit-transform-origin-x`・`-y`・`-z`（M3 は変形を解けないとして断る）、
+- [ ] M3 の単位 B で断ることにした CSS の互換：`-webkit-transform-origin-x`・`-y`・`-z`（M3 は直接書けば全体の言葉でも、変形を
+  解けないとして断る。`all` が置いたものは transform-origin と同じ）、
   switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）。
   前からの違いとして一覧にしたもの：use の影の木の中の `:host`・`:host()`・`:host-context()`（Chrome は use を主として当てる。
   M3 は当てない）、use・入れ子の svg の CSS の width・height と論理の大きさを子の `width: inherit` などが受け継ぐ形（Chrome は

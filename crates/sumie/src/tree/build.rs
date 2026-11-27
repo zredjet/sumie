@@ -459,8 +459,10 @@ fn visit(
     // 受け継がない参照（clip-path・mask・filter）の辺は値の並びの節へ張る：並びの節に参照先への辺があれば効く
     let xml_nodes = doc.nodes.len();
     let effective = |t: u32| (t as usize) < xml_nodes || !d.refs.of(t).is_empty();
-    // use の中身の参照先（href の辺は指定の値の辺より前に並ぶ）
+    // use の中身の参照先と、display: contents の use の効く url の効果（1 clip-path・2 mask・4 filter。辺の並びに依らずに、
+    // 辺を見終えてから決める）
     let mut use_target = crate::xml::NONE;
+    let mut contents_fx = 0u8;
     for e in d.refs.of(item.node) {
         budget.spend(cost::OP_STEP)?;
         if e.kind == crate::doc::refs::EDGE_USE {
@@ -470,16 +472,14 @@ fn visit(
         // 効果は、中身が `inherit` で受け継ぎうる（参照の辺は文書の親から引くので中身に届かない）ので断る（単位 B の 3 回目の
         // レビュー。中身の inherit は単位 D で use から引く）
         if item.contents && matches!(e.kind, EDGE_CLIP | EDGE_MASK | EDGE_FILTER) {
-            // 参照先（影の根の子）が `inherit` で受け継ぐときだけ（受け継がなければ効かない。単位 B の 4 回目のレビュー）
-            let is_use = n.ns == NS_SVG && n.local.of(input) == b"use";
-            let bits = d.refs.inherit_bits.as_slice().get(use_target as usize).copied().unwrap_or(0);
-            let inherits = |bit: u8| is_use && bits & bit != 0;
-            match e.kind {
-                EDGE_CLIP if inherits(1) && effective(e.target) => return not_yet(Later::Clip),
-                EDGE_MASK if inherits(2) && effective(e.target) => return not_yet(Later::Mask),
-                EDGE_FILTER if inherits(4) && effective(e.target) => return not_yet(Later::Filter),
-                _ => continue,
+            if n.ns == NS_SVG && n.local.of(input) == b"use" && effective(e.target) {
+                contents_fx |= match e.kind {
+                    EDGE_CLIP => 1,
+                    EDGE_MASK => 2,
+                    _ => 4,
+                };
             }
+            continue;
         }
         match e.kind {
             EDGE_CLIP if effective(e.target) => return not_yet(Later::Clip),
@@ -487,6 +487,20 @@ fn visit(
             EDGE_FILTER if effective(e.target) => return not_yet(Later::Filter),
             EDGE_MARKER_START | EDGE_MARKER_MID | EDGE_MARKER_END => return not_yet(Later::Marker),
             _ => {}
+        }
+    }
+    // display: contents の use の url の効果は、参照先（影の根の子）が `inherit` で受け継ぐときだけ効く（受け継がなければ
+    // 効かない。中身の inherit は単位 D で use から引く。単位 B の 3〜5 回目のレビュー）
+    if contents_fx != 0 {
+        let bits = d.refs.inherit_bits.as_slice().get(use_target as usize).copied().unwrap_or(0) & contents_fx;
+        if bits & 1 != 0 {
+            return not_yet(Later::Clip);
+        }
+        if bits & 2 != 0 {
+            return not_yet(Later::Mask);
+        }
+        if bits & 4 != 0 {
+            return not_yet(Later::Filter);
         }
     }
     if item.clips {

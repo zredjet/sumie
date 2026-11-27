@@ -123,6 +123,9 @@ pub(crate) const BG_IMAGE_FROM_SHORTHAND: u8 = 0x80;
 /// 値の分からない `@supports` の条件の規則の宣言の印（`pad[1]`）。
 pub(crate) const DECL_UNSURE: u8 = 1;
 
+/// `all` の全体の言葉から置いた宣言の印（`pad[2]`）。
+pub(crate) const FROM_ALL: u8 = 1;
+
 /// 条件の値（`cond_ok` と規則の `active`）：偽・真・分からない（分からない規則は真とみなして照らし、宣言に印を付ける）。
 const COND_FALSE: u8 = 0;
 const COND_TRUE: u8 = 1;
@@ -758,7 +761,9 @@ impl Out<'_, '_> {
                 if matches!(p.kind, crate::style::props::Kind::CssBox(_)) {
                     self.put(id, key, Specified { prop: id, ..spec })?;
                 } else {
-                    self.offer_one(id, key, Specified { prop: id, ..spec }, None)?;
+                    // `all` が置いた印（`-webkit-transform-origin-x` などは transform-origin と同じ言葉なので値を変えない）
+                    let [a, b, _] = spec.pad;
+                    self.offer_one(id, key, Specified { prop: id, pad: [a, b, FROM_ALL], ..spec }, None)?;
                 }
             }
             return Ok(());

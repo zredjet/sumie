@@ -604,8 +604,9 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
         } else if id == ids.writing_mode {
             &mut p.writing_mode
         } else if ids.origin_parts.contains(&id) {
-            // 値を書いたときだけ（全体の言葉は transform-origin と同じに受け継ぐか初期の値。単位 B の 4 回目のレビュー）
-            if sp.wide == WIDE_NONE {
+            // 直接書いた成分は、全体の言葉（inherit は親の成分・initial などは 50%）でも値を合わせない。`all` が置いたものは
+            // transform-origin と同じ言葉なので同じ値（単位 B の 4・5 回目のレビュー）
+            if sp.pad[2] & crate::style::cascade::FROM_ALL == 0 {
                 p.origin_part = true;
             }
             continue;

@@ -1751,12 +1751,26 @@ fn unit_b_round4() {
     )))
     .unwrap();
     assert_eq!(t.nodes.as_slice().len(), 1);
-    // -webkit-transform-origin-x の全体の言葉は値でない
-    build(&svg(
-        "<rect width=\"5\" height=\"5\" style=\"transform:rotate(90deg);-webkit-transform-origin-x:inherit\"/>",
-    ))
-    .unwrap();
+    // 直接書いた -webkit-transform-origin-x は全体の言葉でも断る（inherit は親の成分、initial などは 50%。Chrome と同じ値を
+    // 合わせない。5 回目のレビュー）。`all` が置いたものは transform-origin と同じなので断らない
+    for word in ["inherit", "initial", "unset", "revert"] {
+        assert_eq!(
+            not_yet(&format!(
+                "<g style=\"transform-origin:80px 0\"><rect width=\"5\" height=\"5\" style=\"transform:scale(.5);-webkit-transform-origin-x:{word}\"/></g>"
+            )),
+            Later::TransformBox,
+            "{word}"
+        );
+    }
     build(&svg("<rect width=\"5\" height=\"5\" style=\"all:revert;transform:rotate(90deg)\"/>")).unwrap();
+    build(&svg("<g style=\"transform-origin:80px 0\"><rect width=\"5\" height=\"5\" style=\"all:inherit;transform:scale(.5)\"/></g>")).unwrap();
+    // 親の成分を all: inherit で受け継ぐ子も、親の原点が解けないので断る
+    assert_eq!(
+        not_yet(
+            "<g style=\"-webkit-transform-origin-x:80px\"><rect width=\"5\" height=\"5\" style=\"all:inherit;transform:scale(.5)\"/></g>"
+        ),
+        Later::TransformBox
+    );
     // 条件の偽の display: contents の use・入れ子の svg も子を描く
     let t = build(&svg(
         "<defs><rect id=\"r\" width=\"5\" height=\"5\"/></defs><use href=\"#r\" style=\"display:contents\" systemLanguage=\"zz\"/>\
