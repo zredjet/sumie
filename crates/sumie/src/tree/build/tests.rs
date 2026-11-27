@@ -2509,3 +2509,54 @@ fn clip_mask_review3_cases() {
     ));
     assert_eq!(p(30, 20), [0, 0, 255, 255]);
 }
+
+/// C2a の 4 回目のレビューの形（Chrome の値。ADR-127）。
+#[test]
+fn clip_mask_review4_cases() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = r##"<rect width="100" height="100" fill="#fff"/>"##;
+    let blue = r##"<rect width="100" height="100" fill="#00f" clip-path="url(#c)"/>"##;
+    let clip30 = r##"<clipPath id="c"><rect width="30" height="100"/></clipPath>"##;
+    // objectBoundingBox の箱：続く移動は最後の 1 つ。末尾の移動は、描く区間がないか曲線があれば入れる
+    let obb = r##"<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>"##;
+    let edge = |d: &str| {
+        let p = c(&format!(
+            r##"{white}{obb}<g clip-path="url(#c)"><rect x="10" y="10" width="30" height="30" fill="#00f"/><path d="{d}"/></g>"##
+        ));
+        (10..41).find(|&x| p(x, 20) == [255, 255, 255, 255]).unwrap_or(41)
+    };
+    for (d, want) in [
+        ("M60 20 M20 20 L21 21", 25),
+        ("M60 20 M20 20 Q20 21 21 21", 25),
+        ("M10 10 Q25 10 40 40 M60 20 M50 20", 30),
+        ("M60 20 M50 20", 30),
+        ("M50 20 M60 20", 35),
+        ("M10 10 Q25 10 40 40 M60 20", 35),
+        ("M10 10 A5 5 0 0 1 20 20 M60 20", 35),
+        ("M10 10 L40 40 M60 20", 25),
+        ("M20 20 L21 21 Z M60 20", 25),
+        ("M90 90", 40),
+    ] {
+        assert_eq!(edge(d), want, "{d}");
+    }
+    // 入れ物でない要素の子の clipPath は使わない（display: none の g の中でも、外でも）
+    for wrap in [
+        format!(r##"<g display="none"><rect width="1" height="1">{clip30}</rect></g>"##),
+        format!(r##"<g display="none"><use href="#x">{clip30}</use></g>"##),
+        format!(r##"<g display="none"><linearGradient>{clip30}</linearGradient></g>"##),
+        format!(r##"<g display="none"><title>{clip30}</title></g>"##),
+        format!(r##"<rect width="1" height="1" fill="none">{clip30}</rect>"##),
+        format!(r##"<defs><linearGradient>{clip30}</linearGradient></defs>"##),
+    ] {
+        assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [0, 0, 255, 255], "{wrap}");
+    }
+    // 入れ物の中は使う
+    for wrap in [
+        format!(r##"<g display="none"><symbol>{clip30}</symbol></g>"##),
+        format!(r##"<g display="none"><a>{clip30}</a></g>"##),
+        format!(r##"<defs><pattern>{clip30}</pattern></defs>"##),
+        format!(r##"<defs><marker>{clip30}</marker></defs>"##),
+    ] {
+        assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [255, 255, 255, 255], "{wrap}");
+    }
+}

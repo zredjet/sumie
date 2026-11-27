@@ -552,7 +552,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
         let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
-        let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use;
+        // 親が SVG の子を置く入れ物（Chrome が子の clipPath・mask を作る要素。図形・use・グラデーション・title などの子は
+        // 作らない。ADR-127）
+        let in_container = doc.node(top.node).is_some_and(|p| p.ns == NS_SVG && container(p.local.of(input)));
+        let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use && in_container;
         let reach = reach_base && !hidden;
         // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none・contents の clipPath・mask は参照がないのと同じ
         // （Chrome と同じ。ADR-123・ADR-125）
@@ -572,8 +575,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && !rendered
             && reach
             && wanted & WANT_PATH != 0
-            && crate::doc::needs::known(local)
-            && (comp.display_none == 0 || (svg_ns && local == b"g"))
+            && container(local)
+            && (comp.display_none == 0 || local == b"g")
             && (box_less || !display_contents);
         let descends = !self.opts.build || rendered || pass || content_root != 0;
         f(&WalkItem {
@@ -806,6 +809,14 @@ pub(crate) fn attr_len(
 /// 入らない：根が SVG でない文書の長い viewBox でファズが見つけた）。
 pub(crate) fn bbox_only_root(d: &Document<'_>) -> bool {
     d.size.zero_view_box()
+}
+
+/// SVG の子を置く入れ物（型紙への道になり、子の clipPath・mask を型紙にする要素。Chrome と同じ。ADR-127）。
+fn container(local: &[u8]) -> bool {
+    matches!(
+        local,
+        b"svg" | b"g" | b"a" | b"switch" | b"defs" | b"symbol" | b"marker" | b"mask" | b"clipPath" | b"pattern"
+    )
 }
 
 /// 要素の `viewBox`（負の幅・高さの壊れたものは None。幅か高さが 0 のものは返し、呼び手が描かない）と
