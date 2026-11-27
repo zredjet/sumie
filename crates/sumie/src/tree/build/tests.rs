@@ -2957,3 +2957,44 @@ fn mask_review2_cases() {
         assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" style="{css}"/>"##)), Later::Mask, "{css}");
     }
 }
+
+/// C2b-B の 3 回目のレビューの形（ADR-139）：url の修飾子つきの mask と、確かめずに受けたまとめから分けた mask-mode が後の
+/// mask-image と組む形はまだ描かない（Chrome はまとめごと捨てうる：黙って違う mode にしない）。
+#[test]
+fn mask_review3_cases() {
+    let m = r##"<rect width="100" height="100" fill="#fff"/><mask id="A" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="50" height="100" fill="red"/></mask><mask id="B" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="50" fill="red"/></mask>"##;
+    for style in [
+        "mask: url(#A); mask: url('#B' cross-origin(anonymous))",
+        "mask-image: url(#A); mask-image: url('#B' integrity('x'))",
+        "mask: url(#B) alpha; mask: url(#B) calc(foo) luminance; mask-image: url(#B)",
+        "mask: url(#B) alpha; mask: url(#B) 0 0 / min(foo) luminance; -webkit-mask-image: url(#B)",
+        "mask: url(#B) alpha; mask: linear-gradient(foo) luminance; mask-image: url(#B)",
+        "mask: url(#B) alpha; mask: image-set(foo); mask-image: url(#B)",
+        "mask: url(#B) alpha; -webkit-mask: light-dark(foo) luminance; mask-image: url(#B)",
+    ] {
+        assert_eq!(
+            not_yet(&format!(r##"{m}<rect width="100" height="100" style="{style}"/>"##)),
+            Later::Mask,
+            "{style}"
+        );
+    }
+    assert_eq!(
+        not_yet(&format!(
+            r##"{m}<rect width="100" height="100" mask="url(#B) calc(foo) alpha" style="mask-image: url(#B)"/>"##
+        )),
+        Later::Mask
+    );
+    assert_eq!(
+        not_yet(&format!(
+            r##"<style>rect.k{{mask-image:url(#B) !important}}</style>{m}<rect class="k" width="100" height="100" style="mask: url(#B) alpha; mask: url(#B) calc(1px + red) luminance"/>"##
+        )),
+        Later::Mask
+    );
+    // mask のない要素は断らない（確かめずに受けたまとめの mode だけが残る）
+    assert!(
+        build(&svg(&format!(
+            r##"{m}<rect width="100" height="100" style="mask: image-set(foo) luminance; mask-image: none"/>"##
+        )))
+        .is_ok()
+    );
+}

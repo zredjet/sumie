@@ -200,6 +200,9 @@ impl FontRec {
         if m.layers > 1 || m.math {
             r.pad[0] = MASK_LAYERS;
         }
+        if m.unsure || m.math {
+            r.pad[0] |= MASK_UNSURE;
+        }
         r
     }
 
@@ -226,6 +229,13 @@ impl FontRec {
 /// mask のまとめの層が 2 つ以上か、位置・大きさに数学の関数がある（[`FontRec::mask`]。分けた `mask-image` は宣言の値の全体を
 /// 持つ：まだ描かない。ADR-137）。
 const MASK_LAYERS: u8 = 1;
+
+/// mask のまとめを確かめずに受けた（画像の関数か数学の関数がある。Chrome は捨てうる）。分けた `mask-mode` に
+/// [`MASK_MODE_UNSURE`] を置き、勝てば mask のある要素はまだ描かない（ADR-139）。
+const MASK_UNSURE: u8 = 2;
+
+/// 分けた `mask-mode` の `pad[0]` の印：確かめずに受けたまとめから来た（[`MASK_UNSURE`]）。
+pub(crate) const MASK_MODE_UNSURE: u8 = 1;
 
 /// `font` が決める長い名前（初めの 7 つは FontRec の順。残りは `font` が初期の値にするもの）。
 const FONT_LONGHANDS: [&[u8]; 11] = [
@@ -975,6 +985,13 @@ impl Out<'_, '_> {
         self.put(image_id, key, image)?;
         let mode =
             if r.present & 2 != 0 { Specified { prop: mode_id, value: r.spans[1], ..spec } } else { unset(mode_id) };
+        // 確かめずに受けたまとめの mode は、後の mask-image が勝っても残る：印を置く（ADR-139）
+        let mode = if r.pad[0] & MASK_UNSURE != 0 {
+            let [_, b, c] = mode.pad;
+            Specified { pad: [MASK_MODE_UNSURE, b, c], ..mode }
+        } else {
+            mode
+        };
         self.put(mode_id, key, mode)
     }
 

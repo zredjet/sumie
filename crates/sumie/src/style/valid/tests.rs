@@ -351,3 +351,25 @@ fn image_functions_review2() {
     assert_eq!(run("mask", "light-dark(url(#B), none) alpha"), Check::Unsure);
     assert_eq!(run("background-image", "light-dark(url(#B), url(#A))"), Check::Bad);
 }
+
+/// url の要求の修飾子（cross-origin()・integrity()・referrer-policy()）は確かめずに受ける（Chrome は受ける。C2b-B の 3 回目の
+/// レビュー。ADR-139）。
+#[test]
+fn url_modifiers_review3() {
+    let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
+    let run = |name: &str, v: &str| {
+        let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+        let cx = Ctx { attr: false, unitless: false, viewport: true };
+        super::check(kind(name), v.as_bytes(), Span::new(0, v.len()), cx, &budget).unwrap()
+    };
+    for name in ["mask", "mask-image", "background-image", "background", "-webkit-mask"] {
+        for v in [
+            "url(\"#B\" cross-origin(anonymous))",
+            "url('#B' referrer-policy(no-referrer))",
+            "url('#B' integrity('x') cross-origin(use-credentials))",
+        ] {
+            assert_eq!(run(name, v), Check::Unsure, "{name}: {v}");
+        }
+        assert_eq!(run(name, "url('#B' cross-origin(anonymous) foo)"), Check::Bad, "{name}");
+    }
+}

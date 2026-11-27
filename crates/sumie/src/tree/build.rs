@@ -551,7 +551,7 @@ impl Open {
             tmpl: 0,
             clip_set: u8::from(item.computed.clip_set()),
             shaped: 0,
-            mask_mode: item.computed.mask_mode,
+            mask_mode: item.computed.mask_mode & !crate::style::computed::MASK_MODE_UNSURE,
             pad: [0; 4],
             ctm: item.ctm,
             ctm_children: item.ctm_children,

@@ -182,8 +182,8 @@ pub(crate) struct Computed {
     /// 論理の大きさ（inline-size など）を書いた要素が縦書きか、その要素の width・height を `inherit` で受け継ぐ（受け継がない。
     /// 木を作る段が rect・image で断る：組が入れ替わる）
     pub(crate) logical_vertical: u8,
-    /// `mask-mode` の頭の層の値（[`MASK_MODE_MATCH`]・[`MASK_MODE_ALPHA`]・[`MASK_MODE_LUMINANCE`]。受け継がない。`inherit` は
-    /// 親の値。ADR-136）
+    /// `mask-mode` の頭の層の値（[`MASK_MODE_MATCH`]・[`MASK_MODE_ALPHA`]・[`MASK_MODE_LUMINANCE`] と印 [`MASK_MODE_UNSURE`]。
+    /// 受け継がない。`inherit` は親の値。ADR-136）
     pub(crate) mask_mode: u8,
     /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33 と 3 行目の m20・m21・m22・m23。2 次元の 6 項と合わせて
     /// 4 × 4 の全体。`transform: inherit` に 3 次元の個別の変形を重ねると 3 行目も要る。ADR-114 (8)・単位 B の 1 回目のレビュー）
@@ -228,6 +228,9 @@ impl CDecl {
 pub(crate) const MASK_MODE_MATCH: u8 = 0;
 pub(crate) const MASK_MODE_ALPHA: u8 = 1;
 pub(crate) const MASK_MODE_LUMINANCE: u8 = 2;
+/// [`Computed::mask_mode`] の上の位：確かめずに受けた mask のまとめから来た値（mask の要素を指す要素はまだ描かない。受け継ぐ
+/// `inherit` も印を受ける。ADR-139）。
+pub(crate) const MASK_MODE_UNSURE: u8 = 0x80;
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
 pub(crate) const IND_TRANSLATE: u8 = 1;
@@ -1484,24 +1487,30 @@ fn effects(
             c.mask_url = url;
         }
     }
-    // mask-mode の頭の層の値（受け継がない。inherit は親の値。ADR-136）
+    // mask-mode の頭の層の値（受け継がない。inherit は親の値。ADR-136）。確かめずに受けた mask のまとめから来た値（Chrome は
+    // まとめごと捨てうる）は印を持ち、mask の要素を指す要素はまだ描かない（ADR-139）
     if let Some(s) = p.mask_mode.as_ref() {
         budget.spend(cost::OP_STEP)?;
+        let unsure = if s.pad[0] & crate::style::cascade::MASK_MODE_UNSURE != 0 { MASK_MODE_UNSURE } else { 0 };
         c.mask_mode = match wide(s) {
             Some(true) => parent.mask_mode,
-            Some(false) => MASK_MODE_MATCH,
+            Some(false) => MASK_MODE_MATCH | unsure,
             None => {
                 let buf = bufs.of(s.src);
                 let t = Values::new(buf, s.value, budget).next()?;
-                if t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"alpha") {
+                let mode = if t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"alpha") {
                     MASK_MODE_ALPHA
                 } else if t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"luminance") {
                     MASK_MODE_LUMINANCE
                 } else {
                     MASK_MODE_MATCH
-                }
+                };
+                mode | unsure
             }
         };
+    }
+    if c.mask_mode & MASK_MODE_UNSURE != 0 && c.mask_url.kind == PAINT_URL {
+        c.fx |= FX_MASK;
     }
     // 混ぜ方の種類（受け継がない。inherit は親の値）
     if let Some(s) = p.blend.as_ref() {
