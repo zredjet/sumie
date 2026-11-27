@@ -253,10 +253,10 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         out.open.push(Open {
             node: item.node,
             group,
-            has_blend: 0,
             inner: 0,
             style_blend: 0,
             self_blend: u8::from(c.blend != crate::style::computed::BLEND_NORMAL),
+            pad: 0,
         })?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
     })?;
@@ -385,8 +385,6 @@ fn cap(n: u64) -> Result<usize, Error> {
 struct Open {
     node: u32,
     group: u32,
-    /// 部分木に混ぜ方の群がある（隔てだけの群は、混ぜ方を含まなければ層にしない）
-    has_blend: u8,
     /// 部分木に Chrome が層にする群がある（α に畳んだものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。
     /// ADR-120 (1)）
     inner: u8,
@@ -395,18 +393,20 @@ struct Open {
     style_blend: u8,
     /// 自分の mix-blend-mode が normal でない
     self_blend: u8,
+    pad: u8,
 }
 
 impl Plain for Open {}
 
-/// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（混ぜ方がなく、中身が塗りか線の片方だけの
-/// 1 つの節で、群の中身の座標系から節までに変形がなく、中に Chrome が層にする群がない）なら不透明度を α に掛けて消す
-/// （ADR-114 (8)・ADR-119 (3)・ADR-120）、混ぜ方を含まない隔てだけの群も消す。
+/// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（根の要素でなく、混ぜ方がなく、中身が塗りか
+/// 線の片方だけの 1 つの節で、群の中身の座標系から節までに変形がなく（non-scaling-stroke の線でなく）、中に Chrome が層に
+/// する群がない）なら不透明度を α に掛けて消す（ADR-114 (8)・ADR-119 (3)・ADR-120・ADR-121 (2)）。部分木に様式で混ぜ方の
+/// 要素がない隔てだけの群も消す（ADR-121 (1)・ADR-122 (1)）。
 fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let Some(o) = out.open.pop() else { return Ok(()) };
     budget.spend(cost::OP_STEP)?;
-    let mut has_blend = o.has_blend != 0;
-    let inner_blend = has_blend;
+    // 部分木に（様式で）混ぜ方の要素がある。隔ての群と根の層は、中身の有無に依らずこれで決める（Chrome と同じ。ADR-122 (1)）
+    let style_blend = o.style_blend != 0;
     let mut layered = false;
     let mut chrome_layer = false;
     if o.group != crate::xml::NONE {
@@ -440,9 +440,9 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
                 }
             }
         }
-        // 隔てだけ（不透明度 1・混ぜ方なし）で、中に混ぜ方がなければ層にしない（中の群が残るなら、表から消さずに隔ての
-        // 印を下ろす：計画が飛ばす。途中を消すと群の数の 2 乗の手間になる）
-        if keep && !blend && g.opacity >= 1.0 && !has_blend {
+        // 隔てだけ（不透明度 1・混ぜ方なし）で、部分木に混ぜ方の要素がなければ層にしない（中の群が残るなら、表から消さずに
+        // 隔ての印を下ろす：計画が飛ばす。途中を消すと群の数の 2 乗の手間になる）
+        if keep && !blend && g.opacity >= 1.0 && !style_blend {
             keep = false;
             if inner {
                 if let Some(x) = out.groups.get_mut(gi) {
@@ -456,21 +456,14 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         }
         // Chrome が層にする群（中身があり、不透明度 < 1・混ぜ方・様式で混ぜ方を含む隔てのどれか。α に畳んだものも：Chrome は
         // 層を出してから畳む）。外の群は、これが中にあれば α に畳まない（ADR-120 (1)・ADR-121 (1)）
-        chrome_layer = count > 0 && (g.opacity < 1.0 || blend || (g.isolate != 0 && o.style_blend != 0));
-        // 隔てた群の外へは、中の混ぜ方を伝えない
-        if keep {
-            has_blend = blend;
-        }
+        chrome_layer = count > 0 && (g.opacity < 1.0 || blend || (g.isolate != 0 && style_blend));
         layered = keep;
     }
-    // 根の要素：中の混ぜ方を根の要素の群が隔てなければ、根の層が要る
+    // 根の要素：部分木の混ぜ方の要素を根の要素の群が隔てなければ、根の層が要る
     if o.node == 0 {
-        out.root_blend = inner_blend && !layered;
+        out.root_blend = style_blend && !layered;
     }
     if let Some(p) = out.open.last_mut() {
-        if has_blend {
-            p.has_blend = 1;
-        }
         // Chrome が層にする群が中にあることを、外の群まで伝える
         if chrome_layer || o.inner != 0 {
             p.inner = 1;

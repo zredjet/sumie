@@ -1993,6 +1993,38 @@ fn layers_follow_chrome() {
     assert_eq!(root("viewBox=\"0 0 50 50\" style=\"background:#fff\" opacity=\".7\"", ".7")[0], 129);
     assert_eq!(root("opacity=\".7\"", ".7"), [0, 0, 0, 125]);
     assert_eq!(root("opacity=\".1\"", ".1"), [0, 0, 0, 2]);
+    // 様式だけの混ぜ方（中身のない混ぜ方の要素）でも、隔ての群と根は層に描く（ADR-122 (1)。C1 のレビュー 5 回目の Chrome の
+    // 値。半透明の 2 つの塗りが重なると、層に描くかで 1 違う）
+    let two = "<rect width=\"100\" height=\"100\" fill=\"#0ac8fa\" fill-opacity=\".5\"/><rect width=\"100\" height=\"100\" fill=\"#f00\" fill-opacity=\".5\"/>";
+    let mb = "<g style=\"mix-blend-mode:multiply\"/>";
+    let p = pixel_at(&svg(&format!(
+        "<rect width=\"100\" height=\"100\" fill=\"#c86432\"/><g style=\"isolation:isolate\">{two}{mb}</g>"
+    )));
+    assert_eq!(p(50, 50), [179, 75, 74, 255]);
+    let p = pixel_at(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" style=\"background:#c86432\">{two}{mb}</svg>"
+    ));
+    assert_eq!(p(50, 50), [179, 75, 74, 255]);
+    // 入れ子の層と根の不透明度（C1 のレビュー 5 回目の Chrome の値）
+    let p = white(
+        "<g opacity=\".6\"><rect width=\"100\" height=\"100\" fill=\"#c86432\" fill-opacity=\".5\"/><g opacity=\".3\"><rect width=\"100\" height=\"100\" fill=\"#0ac8fa\" fill-opacity=\".8\"/><rect width=\"1\" height=\"1\"/></g></g>",
+    );
+    assert_eq!(p(50, 50), [206, 211, 206, 255]);
+    let p = white(
+        "<g opacity=\".9\"><g opacity=\".8\"><g opacity=\".7\"><rect width=\"100\" height=\"100\" fill=\"#0ac8fa\" fill-opacity=\".8\"/><rect width=\"1\" height=\"1\"/></g><rect width=\"1\" height=\"1\"/></g><rect width=\"1\" height=\"1\"/></g>",
+    );
+    assert_eq!(p(50, 50), [156, 232, 253, 255]);
+    let p = pixel_at(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" style=\"opacity:.3;background:#c86432\"><rect width=\"100\" height=\"100\" fill=\"#0ac8fa\" fill-opacity=\".6\"/></svg>",
+    );
+    assert_eq!(p(50, 50), [165, 118, 86, 255]);
+    let p = pixel_at(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" opacity=\".5\"><rect width=\"100\" height=\"100\" fill=\"#0ac8fa\" fill-opacity=\".3\"/></svg>",
+    );
+    assert_eq!(p(50, 50)[3], 38);
+    // 既知の差（ADR-122 (2)）：描く木に入らない要素（defs などの中・逆にできない変形・大きさ 0 の svg）の混ぜ方は数えない
+    // （Chrome は 129）
+    assert_eq!(iso("<defs><rect width=\"9\" height=\"9\" style=\"mix-blend-mode:multiply\"/></defs>"), 130);
     // non-scaling-stroke の線だけの節は畳まない（Chrome は線の記録の中で変形を掛け直す）
     let ns = "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"none\" stroke=\"#000\" stroke-opacity=\".7\" stroke-width=\"20\" vector-effect=\"non-scaling-stroke\"/>";
     assert_eq!(white(&format!("<g opacity=\".7\">{ns}</g>"))(20, 50)[0], 129);
