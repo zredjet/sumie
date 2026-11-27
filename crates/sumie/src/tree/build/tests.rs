@@ -490,6 +490,9 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::Group>() as u64, crate::doc::weights::GROUP_BYTES);
     assert_eq!(size_of::<crate::tree::Template>() as u64, crate::doc::weights::TEMPLATE_BYTES);
     assert_eq!(size_of::<crate::tree::Effect>() as u64, crate::doc::weights::EFFECT_BYTES);
+    assert_eq!(size_of::<crate::tree::Op>() as u64, crate::doc::weights::OP_BYTES);
+    assert_eq!(size_of::<crate::tree::MaskInfo>() as u64, crate::doc::weights::MASK_BYTES);
+    assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
 }
 

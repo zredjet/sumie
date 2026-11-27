@@ -25,6 +25,11 @@ pub(crate) const OPEN_BYTES: u64 = 160;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
 pub(crate) const TEMPLATE_BYTES: u64 = 64;
 pub(crate) const EFFECT_BYTES: u64 = 88;
+/// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
+pub(crate) const OP_BYTES: u64 = 8;
+pub(crate) const MASK_BYTES: u64 = 88;
+/// 平らにする段の仕事 1 つ（`tree::flat::Task`）の大きさ
+pub(crate) const TASK_BYTES: u64 = 120;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -47,6 +52,9 @@ pub(crate) struct BuildWeights {
     pub(crate) groups: u64,
     /// 型紙の数の上限（ADR-123）
     pub(crate) templates: u64,
+    /// 表示の並びと mask の数の上限（ADR-123）
+    pub(crate) ops: u64,
+    pub(crate) masks: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -610,16 +618,23 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let groups = e.groups;
     let effects = groups.saturating_mul(2);
     let templates = g.content_roots;
+    // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）
+    let ops =
+        shapes.saturating_mul(3).saturating_add(groups.saturating_mul(2)).saturating_add(effects.saturating_mul(2));
     let out_bytes = shapes
         .saturating_mul(node_size)
         .saturating_add(groups.saturating_mul(GROUP_BYTES))
         .saturating_add(effects.saturating_mul(EFFECT_BYTES))
         .saturating_add(templates.saturating_mul(TEMPLATE_BYTES))
+        .saturating_add(ops.saturating_mul(OP_BYTES))
+        .saturating_add(effects.saturating_mul(MASK_BYTES))
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
     // たどる段の積み上げ：展開の深さまで（use の文脈の積み上げはその内）
     let frames = e.depth.saturating_add(1);
+    // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 4 つまで）
+    let tasks = frames.saturating_add(templates).saturating_mul(4);
     let ctxs = e.depth.saturating_add(1);
     let key_size = KEY_BYTES;
     let slot_size = SLOT_BYTES;
@@ -648,6 +663,14 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(g.edges.saturating_mul(cost::OP_STEP.saturating_mul(2)))
         .saturating_add(effects.saturating_mul(cost::search(templates)))
         .saturating_add(groups.saturating_add(templates).saturating_mul(cost::OP_STEP))
+        // 表示の並びに平らにする：節と群をなめ、並びを書き、型紙の写しの節を足し、仕事と開いた群を積む（ADR-123）
+        .saturating_add(shapes.saturating_add(groups).saturating_mul(cost::OP_STEP.saturating_mul(4)))
+        .saturating_add(ops.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(OP_BYTES))))
+        .saturating_add(shapes.saturating_mul(cost::OP_STEP.saturating_add(cost::copy(node_size))))
+        .saturating_add(effects.saturating_mul(cost::search(groups).saturating_add(cost::OP_STEP.saturating_mul(8))))
+        .saturating_add(grow_work(tasks, TASK_BYTES))
+        .saturating_add(grow_work(frames, 4))
+        .saturating_add(cost::fill(templates.saturating_mul(4)))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -660,6 +683,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(g.nodes)
         .saturating_add(grow_bytes(frames, frame))
         .saturating_add(grow_bytes(frames, OPEN_BYTES))
+        .saturating_add(grow_bytes(tasks, TASK_BYTES))
+        .saturating_add(grow_bytes(frames, 4))
+        .saturating_add(templates.saturating_mul(4))
         .saturating_add(grow_bytes(ctxs, ctx))
         .saturating_add(grow_bytes(g.max_css_d, 1))
         .saturating_add(grow_bytes(g.max_points, 16))
@@ -678,6 +704,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         raw_keys: raw,
         groups,
         templates: g.content_roots,
+        ops,
+        masks: effects,
     }
 }
 

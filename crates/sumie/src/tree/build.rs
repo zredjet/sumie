@@ -194,8 +194,6 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox: Rect::EMPTY,
         root: None,
         root_blend: false,
-        depth_now: 0,
-        depth_max: 0,
         bbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
     };
@@ -268,8 +266,6 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 pad: [0; 2],
                 owner,
             })?;
-            out.depth_now = out.depth_now.saturating_add(1);
-            out.depth_max = out.depth_max.max(out.depth_now);
             at
         } else {
             crate::xml::NONE
@@ -301,8 +297,6 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox,
         root,
         root_blend,
-        depth_now: _,
-        depth_max,
         bbox_need: _,
         bbox_only,
     } = out;
@@ -327,6 +321,17 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         coords.clear();
         dashes.clear();
     }
+    // 表示の並びに平らにする（型紙の写しの節は節の置き場の後ろ。ADR-123）
+    let w = &d.refs.weights;
+    let flat = crate::tree::flat::flatten(
+        &mut nodes,
+        groups.as_slice(),
+        templates.as_slice(),
+        effects.as_slice(),
+        cap(w.ops)?,
+        cap(w.masks)?,
+        budget,
+    )?;
     let size = match d.size.known() {
         Some(s) => s,
         None => content_size(&bbox),
@@ -340,7 +345,9 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         groups: exact(groups)?,
         templates: exact(templates)?,
         effects: exact(effects)?,
-        group_depth: if bbox_only { 0 } else { depth_max },
+        ops: exact(flat.ops)?,
+        masks: exact(flat.masks)?,
+        group_depth: flat.depth,
         verbs: exact(verbs)?,
         coords: exact(coords)?,
         dashes: exact(dashes)?,
@@ -517,7 +524,6 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let mut layered = false;
     let mut chrome_layer = false;
     if o.group != crate::xml::NONE {
-        out.depth_now = out.depth_now.saturating_sub(1);
         let gi = o.group as usize;
         let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
         // 表に中の群が残っている
@@ -856,9 +862,6 @@ struct Out<'b> {
     root: Option<Computed>,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
     root_blend: bool,
-    /// 開いている群の数とその最大（[`Tree::group_depth`]）
-    depth_now: u32,
-    depth_max: u32,
     /// 外接矩形の要る開いた要素の数（clip-path・mask の群。0 なら図形の外接矩形を求めない）
     bbox_need: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）

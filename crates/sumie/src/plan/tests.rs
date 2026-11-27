@@ -96,12 +96,19 @@ impl Builder {
         let mut dashes = MVec::new(&b);
         dashes.append_slice(&self.dashes).unwrap();
         let report = ReportBuilder::with_capacity(&b, 0, 0, 0).unwrap().finish().unwrap();
+        // 表示の並び：節を順に塗る
+        let mut ops = MVec::new(&b);
+        for i in 0..self.nodes.len() as u32 {
+            ops.push(crate::tree::Op { kind: crate::tree::OP_PAINT, mode: 0, pad: [0; 2], a: i }).unwrap();
+        }
         Tree {
             size: Size { width: w, height: h },
             nodes: nodes.freeze(),
             groups: MVec::new(&b).freeze(),
             templates: MVec::new(&b).freeze(),
             effects: MVec::new(&b).freeze(),
+            ops: ops.freeze(),
+            masks: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),

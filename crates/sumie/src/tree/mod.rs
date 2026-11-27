@@ -3,6 +3,7 @@
 //! 同じ範囲を指す）。何も借りない（`'static`・`Send + Sync`）。
 
 pub(crate) mod build;
+pub(crate) mod flat;
 
 use crate::doc::{PixelSize, Size};
 use crate::error::Error;
@@ -165,6 +166,60 @@ pub(crate) struct Effect {
 
 impl Plain for Effect {}
 
+/// 表示の並びの 1 つ（計画と描く段が順になめる。ADR-123）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Op {
+    /// [`OP_PAINT`] など
+    pub(crate) kind: u8,
+    /// [`OP_CLIP_BEGIN`] の和の型（[`CLIP_SUM`]）か子ごとの型（[`CLIP_EACH`]）
+    pub(crate) mode: u8,
+    pub(crate) pad: [u8; 2],
+    /// 節・群・mask の番号
+    pub(crate) a: u32,
+}
+
+impl Plain for Op {}
+
+/// 節 `a` を塗る（今の層に）。
+pub(crate) const OP_PAINT: u8 = 0;
+/// 群 `a` の層を積む・下ろして重ねる。
+pub(crate) const OP_PUSH: u8 = 1;
+pub(crate) const OP_POP: u8 = 2;
+/// clip の被覆の層（8 ビット）を積む。
+pub(crate) const OP_CLIP_BEGIN: u8 = 3;
+/// 子ごとの型で、子 1 つの被覆の層を積む。
+pub(crate) const OP_CLIP_CHILD_BEGIN: u8 = 4;
+/// 節 `a` の被覆を今の被覆の層に足す（255 で頭打ち）。
+pub(crate) const OP_CLIP_PAINT: u8 = 5;
+/// 子 1 つの被覆を下ろし、下の被覆と 1 − (1 − a)(1 − b) で重ねる。
+pub(crate) const OP_CLIP_CHILD_END: u8 = 6;
+/// clip の被覆を下ろし、下の層（RGBA か被覆）に掛ける。
+pub(crate) const OP_CLIP_END: u8 = 7;
+/// mask `a` の中身の層（RGBA）を積む・下ろして輝度か α に直し、領域で切って下の層に掛ける。
+pub(crate) const OP_MASK_BEGIN: u8 = 8;
+pub(crate) const OP_MASK_END: u8 = 9;
+
+/// clip の子の和の型（子の被覆を足して 255 で頭打ち：形の和）と、子ごとの型（1 − (1 − a)(1 − b)。ADR-114 (6)）。
+pub(crate) const CLIP_SUM: u8 = 0;
+pub(crate) const CLIP_EACH: u8 = 1;
+
+/// 描く mask 1 つ（領域と変換）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MaskInfo {
+    /// 領域の座標系から根のユーザー単位への変形
+    pub(crate) transform: Transform,
+    /// 領域（画素の中心で切る。ADR-114 (7)）
+    pub(crate) rect: Rect,
+    /// mask-type: alpha・color-interpolation: linearRGB
+    pub(crate) alpha: u8,
+    pub(crate) linear: u8,
+    pub(crate) pad: [u8; 6],
+}
+
+impl Plain for MaskInfo {}
+
 impl Plain for Group {}
 
 /// 木。
@@ -177,6 +232,9 @@ pub struct Tree {
     /// 型紙と、群に掛ける clip・mask（ADR-123）
     pub(crate) templates: Frozen<Template>,
     pub(crate) effects: Frozen<Effect>,
+    /// 表示の並びと mask（計画と描く段が順になめる。ADR-123）
+    pub(crate) ops: Frozen<Op>,
+    pub(crate) masks: Frozen<MaskInfo>,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -219,6 +277,8 @@ impl Tree {
             self.groups.bytes(),
             self.templates.bytes(),
             self.effects.bytes(),
+            self.ops.bytes(),
+            self.masks.bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),
