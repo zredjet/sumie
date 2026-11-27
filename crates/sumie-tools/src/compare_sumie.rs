@@ -5,7 +5,7 @@
 //! [--cache <dir>,…] [--out <dir>]`
 //!
 //! - 集まり：既定は照合の集まり（`corpus/index.jsonl` の `scope` が in のもの。`--all` ですべて）と、このリポジトリの試しの
-//!   SVG（`tests/svg/` の m0・m1-probe・m2-probe。倍率 1 で比べる：non-scaling の線などの試しは、Chrome の `<img>` の拡大と
+//!   SVG（`tests/svg/` の m0・m1-probe・m2-probe・m3-probe・m3。倍率 1 で比べる：non-scaling の線などの試しは、Chrome の `<img>` の拡大と
 //!   sumie の倍率の意味が違う。単位 4 の 3 回目のレビュー）。`--root` を渡せばそのフォルダの index.jsonl だけ
 //! - 比べに意味のない印（未定義の振る舞い・animation・script）のものは外す。後のマイルストーンの機能の印のものも sumie を
 //!   走らせ、`NotYet`・`Unsupported` を返せば理由ごとに数えて外し、描けば測る（ADR-89 (2)。印のあるものが黙って違う絵に
@@ -47,7 +47,8 @@ const SKIP_MARKS: &[&str] = &["ub", "animation", "script"];
 const EXPECTED_REFUSALS: &[&str] = &["MarkupEntity"];
 
 /// 関門に足す試しの SVG のフォルダ（ワークスペースからの道。倍率 1 で比べる）。
-const PROBE_DIRS: &[&str] = &["tests/svg/m0", "tests/svg/m1-probe", "tests/svg/m2-probe"];
+const PROBE_DIRS: &[&str] =
+    &["tests/svg/m0", "tests/svg/m1-probe", "tests/svg/m2-probe", "tests/svg/m3-probe", "tests/svg/m3"];
 
 /// 既知の差：道・理由（ADR）・認めたときの差の上限（sumie と Chrome、sumie と resvg の 8/255 を超える画素の割合、Chrome との
 /// 平らな所の差と大きな差の画素の数）。上限を超えれば理由のない候補に戻す（単位 4 の 3 回目のレビュー：道だけで認めると、
@@ -105,7 +106,21 @@ const KNOWN: &[Known] = &[
     rule("resvg/tests/shapes/rect/lh-values.svg", FONT_UNITS, 0.07850, 0.65617, 255, 3117),
     rule("resvg/tests/shapes/rect/rlh-values.svg", FONT_UNITS, 0.07850, 0.65617, 255, 3117),
     rule("tests/svg/m2-probe/thin-strokes.svg", THIN_PROBE, 0.03790, 0.03290, 0, 0),
+    rule("tests/svg/m3-probe/box-border.svg", BOX, 0.11640, 0.0, 204, 1164),
+    rule("tests/svg/m3-probe/box-margin.svg", BOX, 0.19000, 0.0, 255, 1900),
+    rule("tests/svg/m3-probe/box-outline.svg", BOX, 0.07560, 0.0, 255, 756),
+    rule("tests/svg/m3-probe/box-padding.svg", BOX, 0.19000, 0.0, 255, 1900),
+    rule("tests/svg/m3-probe/box-position.svg", BOX, 0.20000, 0.0, 255, 2000),
+    rule("tests/svg/m3-probe/box-radius.svg", BOX, 0.08820, 0.0, 255, 774),
+    rule("tests/svg/m3-probe/box-shadow-visible.svg", BOX, 0.29560, 0.0, 0, 68),
+    rule("tests/svg/m3-probe/hair-dense.svg", HAIR, 0.05020, 0.05020, 0, 0),
+    rule("tests/svg/m3-probe/hair-overlap.svg", HAIR, 0.03860, 0.03840, 0, 0),
 ];
+
+/// CSS の箱のプロパティ（ADR-113 (2)）。
+const BOX: &str = "ADR-113 (2)：根の border・padding・margin・角の丸み・position・box-shadow と要素の outline は描かずに警告する（Chrome は描くか中身をずらす）";
+/// 細い線（ADR-114 (8)。単位 F で式を照らす）。
+const HAIR: &str = "ADR-114 (8)：細い線は resvg と Chrome の同じ画素に合わせる（式は M3 の単位 F で照らす。それまでは今の細い線の描き方の差）";
 
 /// 曲線の上の破線の境（ユーザーの判断。ADR-103）。
 const DASH: &str = "ADR-103：曲線の上の破線の境の位置（Skia は粗い平坦化で長さを測るので、境が 0.5 画素ほど先にずれる。sumie は描く平坦化で測る。太い線の端の数画素）";

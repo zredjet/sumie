@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="60">
+  <defs><g id="p"><rect width="40" height="40" fill="#0080ff"/><rect x="15" y="15" width="40" height="40" fill="#ff4000"/></g></defs>
+  <use xlink:href="#p" x="2" y="2" opacity=".5"/>
+  <use xlink:href="#p" x="62" y="2" style="mix-blend-mode:luminosity;opacity:.7"/>
+</svg>
