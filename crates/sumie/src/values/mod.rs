@@ -127,9 +127,10 @@ pub(crate) const LINEAR8: [u8; 256] = [
 
 impl Color {
     pub(crate) const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    pub(crate) const TRANSPARENT: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
     /// r・g・b を 8 ビットに丸めて（四捨五入。0〜255 に切り詰める）linearRGB の 8 ビットの値にする（α はそのまま）。Chrome は
-    /// mask の中身を描くとき、color-interpolation が linearRGB の要素の色をこう直してから描く（C2a の 2 回目のレビュー）。
+    /// mask の中身を描くとき、color-interpolation が linearRGB の要素の色をこう直してから描く（ADR-125 (6)）。
     pub(crate) fn to_linear(self) -> Color {
         let ch = |v: f32| -> f32 {
             let i = if v.is_nan() || v <= 0.0 {
@@ -143,7 +144,6 @@ impl Color {
         };
         Color { r: ch(self.r), g: ch(self.g), b: ch(self.b), a: self.a }
     }
-    pub(crate) const TRANSPARENT: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
     const fn rgb24(v: u32) -> Color {
         Color { r: ((v >> 16) & 0xFF) as f32, g: ((v >> 8) & 0xFF) as f32, b: (v & 0xFF) as f32, a: 1.0 }

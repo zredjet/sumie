@@ -154,8 +154,8 @@ fn apply_effect(
 
 /// mask の層の画素 `s`（乗算済みの RGBA）の値（0〜255）。画素の中心が領域の外なら 0（画素の中心で切る。中心が縁に乗るときは
 /// 左と上の縁は外、右と下の縁は内：Chrome と同じ。ADR-114 (7)・ADR-124）。
-/// 輝度は Rec.709 の実数の重みで乗算済みの 8 ビットから 1 度だけ丸める。linearRGB は乗算しない色を linearRGB に直してから
-/// 輝度を求めて α を掛ける。mask-type: alpha は α（ADR-114 (8)）。
+/// 輝度は Rec.709 の実数の重みで乗算済みの 8 ビットから 1 度だけ丸める（linearRGB の mask は木を作る段が中身の色を直して
+/// 描いたので、ここでは直さない。ADR-125 (6)）。mask-type: alpha は α（ADR-114 (8)）。
 fn mask_value(s: &[u8], m: &PlanMask, x: i64, y: i64) -> u32 {
     if m.ok == 0 {
         return 0;

@@ -64,6 +64,8 @@ pub(crate) struct WalkItem {
     pub(crate) content_root: u8,
     /// 子へ降りる（描く要素・型紙の根・型紙への道）
     pub(crate) descends: bool,
+    /// clipPath の中で、変形が逆にできないことのほかは描く子（Chrome は clip の子の和の型を決める 42 の境に数える。ADR-126）
+    pub(crate) clip_counted: bool,
 }
 
 /// たどる文脈（[`WalkItem::mode`]）：描く木。
@@ -294,6 +296,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             mode: MODE_MAIN,
             content_root: 0,
             descends: true,
+            clip_counted: false,
         })?;
         let mut w = Walker {
             d,
@@ -428,6 +431,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.blend = crate::style::computed::BLEND_NORMAL;
             own.fx &=
                 !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
+            own.clip_url = crate::style::computed::CPaint::NONE;
+            own.mask_url = crate::style::computed::CPaint::NONE;
         }
         // 自分の条件（systemLanguage など）が偽でも、箱を作らない要素は子を描く（Chrome と同じ。単位 B の 3 回目のレビュー）
         let hidden = switch_hidden || (self_hidden && !box_less);
@@ -435,7 +440,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let cv_hidden = comp.fx & crate::style::computed::FX_CV_HIDDEN != 0 && !box_less;
         let t = &own.transform;
         let det = t.a * t.d - t.b * t.c;
-        let mut rendered = top.children_rendered != 0
+        let mut drawable = top.children_rendered != 0
             && svg_ns
             && known(local)
             && (!not_rendered(local) || symbol_instance)
@@ -443,16 +448,17 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && !hidden
             && !removed_in_use
             && comp.display_none == 0
-            && (box_less || !display_contents)
-            && det != 0.0
-            && det.is_finite();
-        // clipPath の中身は図形・文字と、図形・文字を指す use だけ（g などは使わない。Chrome と同じ）
+            && (box_less || !display_contents);
+        // clipPath の中身は図形・文字と、図形・文字を指す use だけ（g・display: contents の use などは使わない。Chrome と同じ。
+        // ADR-126）
         if top.mode == MODE_CLIP {
             let shape =
                 matches!(local, b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path")
                     || local == b"text";
-            rendered = rendered && (shape || (top.single == 0 && local == b"use"));
+            drawable = drawable && (shape || (top.single == 0 && local == b"use" && !box_less));
         }
+        let mut rendered = drawable && det != 0.0 && det.is_finite();
+        let clip_counted = top.mode == MODE_CLIP && drawable;
         let mut ctm = top.ctm_children.then(&own.transform);
         let mut known_ctm = top.known != 0 && own.transform_known != 0;
         let mut child_ctm = ctm;
@@ -560,12 +566,14 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             } else {
                 0
             };
+        // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
+        // 入れ子の svg・a などは作らない。ADR-126）
         let pass = content_root == 0
             && !rendered
             && reach
             && wanted & WANT_PATH != 0
             && crate::doc::needs::known(local)
-            && comp.display_none == 0
+            && (comp.display_none == 0 || (svg_ns && local == b"g"))
             && (box_less || !display_contents);
         let descends = !self.opts.build || rendered || pass || content_root != 0;
         f(&WalkItem {
@@ -584,6 +592,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             mode: top.mode,
             content_root,
             descends,
+            clip_counted,
         })?;
         // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
         if !descends {

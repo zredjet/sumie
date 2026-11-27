@@ -2440,3 +2440,72 @@ fn clip_mask_review2_cases() {
     };
     assert_eq!((m("linearRGB", "sRGB"), m("sRGB", "linearRGB")), ([114, 114, 114, 255], [176, 176, 176, 255]));
 }
+
+/// C2a の 3 回目のレビューの形（Chrome の値。ADR-126）。
+#[test]
+fn clip_mask_review3_cases() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = r##"<rect width="100" height="100" fill="#fff"/>"##;
+    let blue = r##"<rect width="100" height="100" fill="#00f" clip-path="url(#c)"/>"##;
+    let seam = r##"<rect width="50.5" height="100"/><rect x="50.5" width="49.5" height="100"/>"##;
+    let clip30 = r##"<clipPath id="c"><rect width="30" height="100"/></clipPath>"##;
+    // display: none の g の中の clipPath・mask は使う（中の入れ物も）。defs・入れ子の svg の display: none は使わない
+    for (wrap, cut) in [
+        (format!(r##"<g display="none">{clip30}</g>"##), true),
+        (format!(r##"<g style="display:none"><defs>{clip30}</defs></g>"##), true),
+        (format!(r##"<g display="none"><switch><g>{clip30}</g></switch></g>"##), true),
+        (format!(r##"<defs display="none">{clip30}</defs>"##), false),
+        (format!(r##"<svg display="none">{clip30}</svg>"##), false),
+    ] {
+        let p = c(&format!("{white}{wrap}{blue}"));
+        let want = if cut { [255, 255, 255, 255] } else { [0, 0, 255, 255] };
+        assert_eq!((p(40, 50), p(20, 50)), (want, [0, 0, 255, 255]), "{wrap}");
+    }
+    let p = c(&format!(
+        r##"{white}<g display="none"><mask id="m"><rect width="30" height="100" fill="#fff"/></mask></g><rect width="100" height="100" fill="#00f" mask="url(#m)"/>"##
+    ));
+    assert_eq!(p(40, 50), [255, 255, 255, 255]);
+    // 自身の clip-path の行き先が display: none の g の中でも引ける（和の型のまま）
+    let p = c(&format!(
+        r##"{white}<g display="none"><clipPath id="d"><rect width="100" height="100"/></clipPath></g><clipPath id="c" clip-path="url(#d)">{seam}</clipPath>{blue}"##
+    ));
+    assert_eq!(p(50, 50), [0, 0, 255, 255]);
+    // 鎖の途中が引けない・自身の clip-path が mask を指すなら子ごと
+    for own in [
+        r##"<clipPath id="d" clip-path="url(#nothere)"><rect width="100" height="100"/></clipPath><clipPath id="c" clip-path="url(#d)">"##,
+        r##"<mask id="m"><rect width="100" height="100" fill="#fff"/></mask><clipPath id="c" clip-path="url(#m)">"##,
+    ] {
+        assert_eq!(c(&format!("{white}{own}{seam}</clipPath>{blue}"))(50, 50), [63, 63, 255, 255], "{own}");
+    }
+    // 根の svg の clip-path は根の CSS の箱の座標系（viewBox の前）と箱
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="10 10 50 50" clip-path="url(#c)"><clipPath id="c"><rect x="10" y="10" width="25" height="50"/></clipPath><rect width="100" height="100" fill="#00f"/></svg>"##,
+    );
+    assert_eq!((p(40, 50), p(30, 30)), ([0, 0, 0, 0], [0, 0, 255, 255]));
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" clip-path="url(#c)"><clipPath id="c" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath><rect x="60" y="10" width="20" height="30" fill="#00f"/><rect x="10" y="10" width="20" height="30" fill="#00f"/></svg>"##,
+    );
+    assert_eq!((p(65, 20), p(20, 20)), ([0, 0, 0, 0], [0, 0, 255, 255]));
+    // clipPath の中の display: contents の use は使わず、数えない
+    let p = c(&format!(
+        r##"{white}<defs><rect id="r" width="30" height="100"/></defs><clipPath id="c"><use href="#r" style="display:contents"/></clipPath>{blue}"##
+    ));
+    assert_eq!(p(20, 50), [255, 255, 255, 255]);
+    let p = c(&format!(
+        r##"{white}<defs><rect id="r" x="200" width="1" height="1"/></defs><clipPath id="big"><rect width="100" height="100"/></clipPath><clipPath id="c">{seam}<use href="#r" style="display:contents" clip-path="url(#big)"/></clipPath>{blue}"##
+    ));
+    assert_eq!(p(50, 50), [0, 0, 255, 255]);
+    // 変形が逆にできない子も 42 の境に数える
+    let dots = r##"<rect x="200" width="1" height="1"/>"##.repeat(40);
+    for t in ["scale(0)", "matrix(1 2 2 4 0 0)"] {
+        let p = c(&format!(
+            r##"{white}<clipPath id="c">{seam}{dots}<rect width="1" height="1" transform="{t}"/></clipPath>{blue}"##
+        ));
+        assert_eq!(p(50, 50), [63, 63, 255, 255], "{t}");
+    }
+    // 移動だけの部分パスの点も objectBoundingBox に入る
+    let p = c(&format!(
+        r##"{white}<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath><g clip-path="url(#c)"><rect x="10" y="10" width="30" height="30" fill="#00f"/><path d="M90 90"/></g>"##
+    ));
+    assert_eq!(p(30, 20), [0, 0, 255, 255]);
+}

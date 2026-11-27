@@ -646,6 +646,11 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         if wrap {
             g.out.push_str("<g opacity=\".5\">");
         }
+        // display: none の g の中の型紙も使う（3 回目のレビュー。ADR-126）
+        let hide = g.s.tail_chance(96);
+        if hide {
+            g.out.push_str("<g display=\"none\">");
+        }
         let _ = write!(
             g.out,
             "<defs><clipPath id=\"gc2\"><circle cx=\"{h}\" cy=\"{h}\" r=\"{}\"/></clipPath><clipPath id=\"gc3\"><rect width=\"{}\" height=\"{}\"/>{}</clipPath><clipPath id=\"gc\"{units}{own} clip-rule=\"{rule}\">{kids}{child}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\">{head}<rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/>{inner}</mask></defs>",
@@ -655,6 +660,9 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
             "<rect x=\"-9\" width=\"1\" height=\"1\"/>".repeat(42),
             h * 2.0
         );
+        if hide {
+            g.out.push_str("</g>");
+        }
         if wrap {
             g.out.push_str("</g>");
         }

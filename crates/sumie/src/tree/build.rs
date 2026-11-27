@@ -193,6 +193,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         points: MVec::new(budget),
         bbox: Rect::EMPTY,
         root: None,
+        // 根の CSS の箱（大きさの決まる文書だけ。根の clip-path・mask の座標系と objectBoundingBox の箱。ADR-126）
+        root_box: d.size.known().map_or(Rect::EMPTY, |s| Rect { x0: 0.0, y0: 0.0, x1: s.width, y1: s.height }),
         root_blend: false,
         bbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
@@ -228,18 +230,10 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             budget.spend(cost::OP_STEP)?;
             close_open(&mut out, budget)?;
         }
-        if !item.descends {
-            return Ok(());
-        }
-        let owner = out.open.last().map_or(0, |o| o.owner);
-        // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
-        if item.content_root != 0 {
-            return start_template(d, item, &mut out, budget);
-        }
         // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
         // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
-        // （Chrome と同じ。ADR-124・ADR-125）
-        if item.mode == MODE_CLIP && item.rendered && item.computed.visibility == VISIBLE {
+        // （Chrome と同じ。変形が逆にできない子も数えるので、降りるかを見る前に。ADR-124〜ADR-126）
+        if item.mode == MODE_CLIP && item.clip_counted && item.computed.visibility == VISIBLE {
             let is_use = |node: u32| d.xml.node(node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"use");
             let len = out.open.len();
             let top = out.open.last().copied();
@@ -265,6 +259,14 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                     t.each = 1;
                 }
             }
+        }
+        if !item.descends {
+            return Ok(());
+        }
+        let owner = out.open.last().map_or(0, |o| o.owner);
+        // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
+        if item.content_root != 0 {
+            return start_template(d, item, &mut out, budget);
         }
         // 描かない入れ物の中の、型紙への道
         if !item.rendered {
@@ -327,6 +329,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         points,
         bbox,
         root,
+        root_box: _,
         root_blend,
         bbox_need: _,
         bbox_only,
@@ -635,21 +638,18 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
         if keep && has_fx {
-            let bbox = o.bbox;
+            // 根の svg の clip-path・mask は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
+            // 大きさを中身で決める文書は中身の座標系と外接矩形のまま。ADR-126）
+            let root_css = o.node == 0 && !out.root_box.is_empty();
+            let bbox = if root_css { out.root_box } else { o.bbox };
+            let transform = if root_css { o.ctm } else { o.ctm_children };
             for (k, kind) in [(0usize, TEMPLATE_CLIP), (1, TEMPLATE_MASK)] {
                 let target = o.fx.get(k).copied().unwrap_or(crate::xml::NONE);
                 if target == crate::xml::NONE {
                     continue;
                 }
                 let at = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
-                out.effects.push(Effect {
-                    template: target,
-                    kind,
-                    own: 0,
-                    pad: [0; 2],
-                    transform: o.ctm_children,
-                    bbox,
-                })?;
+                out.effects.push(Effect { template: target, kind, own: 0, pad: [0; 2], transform, bbox })?;
                 if let Some(x) = out.groups.get_mut(gi) {
                     if kind == TEMPLATE_CLIP {
                         x.clip = at;
@@ -777,7 +777,8 @@ fn url_target(d: &Document<'_>, p: &CPaint, budget: &Budget<'_>) -> Result<Optio
     d.ids.find(&d.xml, d.input, id, budget)
 }
 
-/// 型紙を始める（clipPath・mask の要素。単位・mask の領域・mask-type・color-interpolation を読む。ADR-123）。
+/// 型紙を始める（clipPath・mask の要素。単位・mask の領域・mask-type を読む。linearRGB は中身の要素ごとに色を直す。ADR-123・
+/// ADR-125）。
 fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let budget = budget_ref(budget);
     let doc = &d.xml;
@@ -944,6 +945,8 @@ struct Out<'b> {
     bbox: Rect,
     /// 根の要素の計算した値（破線の rem・rlh）
     root: Option<Computed>,
+    /// 根の svg の CSS の箱（viewBox の前の座標系。大きさを中身で決める文書は空）
+    root_box: Rect,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
     root_blend: bool,
     /// 外接矩形の要る開いた要素の数（clip-path・mask の群。0 なら図形の外接矩形を求めない）
@@ -1244,22 +1247,23 @@ fn visit(
             .get(coords[0] as usize..(coords[0] as usize).saturating_add(coords[1] as usize))
             .unwrap_or(&[]),
     };
-    let bounds = paid_bounds(path, &item.ctm, budget)?;
+    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。移動だけの部分パスの点も入れる：Chrome
+    // と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126）
+    if out.bbox_need > 0 {
+        let local = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
+        if let Some(o) = out.open.last_mut()
+            && [local.x0, local.y0, local.x1, local.y1].iter().all(|v| v.is_finite())
+        {
+            o.bbox = o.bbox.union(&local);
+        }
+    }
+    let bounds = paid_bounds(path, &item.ctm, false, budget)?;
     if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
     }
     // 中身で決める文書の大きさは描く木の図形だけ（型紙の中身は入れない）
     if item.mode == MODE_MAIN {
         out.bbox = out.bbox.union(&bounds);
-    }
-    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。ADR-123）
-    if out.bbox_need > 0 {
-        let local = paid_bounds(path, &Transform::IDENTITY, budget)?;
-        if let Some(o) = out.open.last_mut()
-            && [local.x0, local.y0, local.x1, local.y1].iter().all(|v| v.is_finite())
-        {
-            o.bbox = o.bbox.union(&local);
-        }
     }
     if c.visibility != VISIBLE || out.bbox_only {
         return Ok(());
@@ -1382,9 +1386,10 @@ fn visit(
 }
 
 /// 外接矩形（区間ごとに払う）。
-fn paid_bounds(path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<Rect, Error> {
+fn paid_bounds(path: PathRef<'_>, t: &Transform, moves: bool, budget: &Budget<'_>) -> Result<Rect, Error> {
     // 移動の点は、続く移動に置き換わるものと、描く区間のないパスのものを入れない（描く区間の始めの点は区間が入れる）。
-    // 末尾の移動は入れる（resvg の中身で決まる大きさと同じ。FR-OUT-01。単位 3 の 2 回目のレビュー）
+    // 末尾の移動は入れる（resvg の中身で決まる大きさと同じ。FR-OUT-01。単位 3 の 2 回目のレビュー）。`moves` なら移動の点を
+    // みな入れる（objectBoundingBox。Chrome は空の部分パスの点も入れる。ADR-126）
     let mut r = Rect::EMPTY;
     let mut pending: Option<Point> = None;
     let mut drawn = false;
@@ -1392,6 +1397,9 @@ fn paid_bounds(path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<
         budget.spend(cost::BOUNDS_SEGMENT)?;
         if let PathSeg::Move(p) = seg {
             pending = Some(t.apply(p));
+            if moves {
+                r.add(t.apply(p));
+            }
             continue;
         }
         drawn = true;

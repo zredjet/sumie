@@ -292,7 +292,6 @@ fn run_seq<'b>(
     }
 }
 
-/// clip・mask がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照がみな
 /// clip の型紙ごとの型の数（42 以下なら和の型。子ごとなら `u32::MAX`）：描く子の要素の数か、木を作る段の子ごとの印、または
 /// 自身の clip-path の鎖の先（引けた clipPath）が子ごと（Chrome と同じ。輪は取り除いてあるので鎖は有限。型紙ごとに 1 度だけ
 /// たどる。ADR-125）。
@@ -353,6 +352,7 @@ fn clip_kinds<'b>(templates: &[Template], effects: &[Effect], budget: &'b Budget
     Ok(each)
 }
 
+/// clip・mask がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照がみな
 /// 引けなかったときに畳む：群の持ち主の同じ 1 つの節の塗りか線の α に不透明度を掛け、群の不透明度を 1 にする（ADR-124）。
 fn fold_groups(
     nodes: &mut MVec<'_, PathNode>,
