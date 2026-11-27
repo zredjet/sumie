@@ -6,3 +6,5 @@
 | フォルダ | 中身 |
 |---|---|
 | `m0/` | 照合の道具を試す小さな例（大きさの決め方：width・height・viewBox だけ・どちらもない。`emoji.svg` は Kura の設定の resvg が絵文字を描かないことの確かめ（ADR-56 (2)。`sumie-tools` の無視にしてある試験 `emoji_is_not_drawn_by_resvg`）） |
+| `m1-probe/`・`m2-probe/` | M1・M2 の範囲を決めた照らし（`sumie-tools probe --set m1`・`--set m2` が書く。表は各フォルダの `README.md`） |
+| `m3-probe/` | M3 の描き方を決める照らし（`sumie-tools probe --set m3` が書く。表は `README.md`、読み取りは `FINDINGS.md`。ADR-113 (9)） |
