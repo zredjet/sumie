@@ -484,10 +484,17 @@ impl Plan {
                     if a == 0 {
                         return Ok(());
                     }
+                    // 区間は描く先の矩形で切る（塗るのは範囲の行の全体の幅で求めた被覆なので、層の矩形より広い形は区間が
+                    // 層の外へはみ出す。画素の値は位置だけで決まる。ADR-123）
+                    let x0 = x.max(b.x0);
+                    let x1 = x.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)).min(b.x1);
+                    if x1 <= x0 {
+                        return Ok(());
+                    }
                     let row = usize::try_from(y.saturating_sub(oy)).unwrap_or(0).saturating_mul(stride);
-                    let col = usize::try_from(x.saturating_sub(ox)).unwrap_or(0).saturating_mul(px_bytes);
+                    let col = usize::try_from(x0.saturating_sub(ox)).unwrap_or(0).saturating_mul(px_bytes);
                     let mut start = row.saturating_add(col);
-                    let mut left = usize::try_from(len).unwrap_or(0);
+                    let mut left = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
                     // 塊ごとに払ってから合成する（中止を見ない間を間隔の内に。掃く・副走査線の前払いと同時に残るので塊は
                     // 4 分の 1。単位 2 の 8 回目のレビュー）
                     let step = (crate::budget::chunk_len(cost::PAINT_PIXEL) / 4).max(1);

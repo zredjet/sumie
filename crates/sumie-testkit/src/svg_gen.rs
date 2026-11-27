@@ -7,7 +7,7 @@
 //! polyline・polygon・path（全命令・弧・極端な数）・g・defs・use・symbol・入れ子の svg・switch。値は transform（極端な倍率・
 //! 回転・skew）・塗り・線・不透明度・線の太さ・端・継ぎ目・miterlimit・破線・位相・pathLength・vector-effect・
 //! shape-rendering・fill-rule・paint-order・style 属性・CSS の transform・transform-origin・transform-box・% の長さ・
-//! 根の transform・長いパス・群（opacity・mix-blend-mode・isolation）。まだ描かない機能（グラデーションなど）はまれにしか
+//! 根の transform・長いパス・群（opacity・mix-blend-mode・isolation）・clipPath と mask の参照。まだ描かない機能（グラデーションなど）はまれにしか
 //! 出さない（描く段まで届く割合を保つ）。`chance` は上のバイトで真になるので、0 のバイト（libFuzzer がよく入れる）は普通の枝を選ぶ（ファズの作り直しの
 //! 2 回目のレビュー）。
 
@@ -321,6 +321,13 @@ impl Gen<'_, '_> {
             let c = self.s.pick(&["a", "b"]).to_string();
             self.attr("class", &c);
         }
+        // clip-path と mask（参照先がなければ参照がないのと同じ。末尾から読む）
+        if self.s.tail_chance(24) {
+            self.attr("clip-path", "url(#gc)");
+        }
+        if self.s.tail_chance(16) {
+            self.attr("mask", "url(#gm)");
+        }
         if self.s.chance(60) {
             let t = transform(self.s);
             self.attr("transform", &t);
@@ -588,6 +595,26 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         g.attr("style", &style);
     }
     g.out.push('>');
+    // clipPath と mask の参照先（M3 の C2 から描く。選択は末尾から読み、決めてある種の文書を変えない）
+    if g.s.tail_chance(64) {
+        let h = g.s.span / 2.0;
+        let obb = g.s.tail_chance(96);
+        let rule = g.s.tail_pick(&["nonzero", "evenodd"]);
+        let kids = if obb {
+            "<circle cx=\".5\" cy=\".5\" r=\".4\"/><rect width=\".5\" height=\"1\"/>".to_string()
+        } else {
+            format!("<circle cx=\"{h}\" cy=\"{h}\" r=\"{}\"/><rect width=\"{h}\" height=\"{}\"/>", h * 0.8, h * 2.0)
+        };
+        let units = if obb { " clipPathUnits=\"objectBoundingBox\"" } else { "" };
+        let mtype = g.s.tail_pick(&["luminance", "alpha", "luminance"]);
+        let interp = g.s.tail_pick(&["sRGB", "linearRGB", "auto"]);
+        let munits = g.s.tail_pick(&["objectBoundingBox", "userSpaceOnUse"]);
+        let _ = write!(
+            g.out,
+            "<defs><clipPath id=\"gc\"{units} clip-rule=\"{rule}\">{kids}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\"><rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/></mask></defs>",
+            h * 2.0
+        );
+    }
     if g.s.chance(24) {
         // まだ描かない塗り（グラデーション）の参照先
         g.out.push_str(

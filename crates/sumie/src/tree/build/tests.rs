@@ -2142,3 +2142,96 @@ fn layered_documents_pass_render_checks() {
     }
     assert!(reached >= 12, "{reached}");
 }
+
+/// clipPath と mask の値（Chrome と同じ形。ADR-114・ADR-123）。
+#[test]
+fn clip_and_mask_follow_chrome() {
+    let c = |body: &str| pixel_at(&svg(body));
+    // 半分を切る
+    let p = c(
+        "<clipPath id=\"c\"><rect width=\"50\" height=\"100\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!((p(25, 50), p(75, 50)), ([255, 0, 0, 255], [0, 0, 0, 0]));
+    // x = 50.5 で接する 2 つの子の継ぎ目は α 255（和の型）、子が 43 なら 1 − (1 − a)(1 − b) で 192（128 と 128。照らしの
+    // clip-seam-43 で Chrome と全画素が同じ）
+    let seam = "<rect width=\"50.5\" height=\"100\"/><rect x=\"50.5\" width=\"49.5\" height=\"100\"/>";
+    let p = c(&format!(
+        "<clipPath id=\"c\">{seam}</clipPath><rect width=\"100\" height=\"100\" fill=\"#00f\" clip-path=\"url(#c)\"/>"
+    ));
+    assert_eq!(p(50, 50), [0, 0, 255, 255]);
+    let many = "<rect x=\"200\" width=\"1\" height=\"1\"/>".repeat(41);
+    let p = c(&format!(
+        "<clipPath id=\"c\">{seam}{many}</clipPath><rect width=\"100\" height=\"100\" fill=\"#00f\" clip-path=\"url(#c)\"/>"
+    ));
+    assert_eq!(p(50, 50)[3], 192);
+    // clipPath の要素自身の clip-path は掛け合わせる（左の半分 ∩ 上の半分）
+    let p = c(
+        "<clipPath id=\"a\"><rect width=\"100\" height=\"50\"/></clipPath><clipPath id=\"c\" clip-path=\"url(#a)\"><rect width=\"50\" height=\"100\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!((p(25, 25), p(25, 75), p(75, 25)), ([255, 0, 0, 255], [0, 0, 0, 0], [0, 0, 0, 0]));
+    // objectBoundingBox と clipPath の変形（箱の外で掛ける）
+    let p = c(
+        "<clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\" transform=\"translate(10 0)\"><rect width=\".5\" height=\"1\"/></clipPath><rect x=\"20\" width=\"60\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!((p(45, 50), p(65, 50)), ([255, 0, 0, 255], [0, 0, 0, 0]));
+    // display: none の clipPath は参照がないのと同じ。clipPath の条件は見ない
+    let p = c(
+        "<clipPath id=\"c\" display=\"none\"><rect width=\"5\" height=\"5\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!(p(50, 50), [255, 0, 0, 255]);
+    let p = c(
+        "<clipPath id=\"c\" systemLanguage=\"xx\"><rect width=\"5\" height=\"5\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!(p(50, 50), [0, 0, 0, 0]);
+    // mask：輝度（灰 #808080 で 128）・linearRGB（55）・alpha（fill-opacity .5 で 128）
+    let mask = |attrs: &str, fill: &str| {
+        c(&format!(
+            "<mask id=\"m\" {attrs}><rect width=\"100\" height=\"100\" {fill}/></mask><rect width=\"100\" height=\"100\" fill=\"#00f\" mask=\"url(#m)\"/>"
+        ))(50, 50)
+    };
+    assert_eq!(mask("", "fill=\"#808080\""), [0, 0, 128, 128]);
+    assert_eq!(mask("color-interpolation=\"linearRGB\"", "fill=\"#808080\""), [0, 0, 55, 55]);
+    assert_eq!(mask("style=\"mask-type:alpha\"", "fill-opacity=\".5\""), [0, 0, 128, 128]);
+    // mask の領域は画素の中心で切る（userSpaceOnUse の x = 49.6：画素 49 の中心 49.5 は外）
+    let p = c(
+        "<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"49.6\" y=\"0\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"#fff\"/></mask><rect width=\"100\" height=\"100\" fill=\"#00f\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!((p(49, 50), p(50, 50)), ([0, 0, 0, 0], [0, 0, 255, 255]));
+    // mask の中身が要素より広くても、層の最後の行まで掛ける（塗りの区間を層の矩形で切る。変異の試験が見つけた）
+    let p = c(
+        "<mask id=\"m\"><rect width=\"100\" height=\"100\" fill=\"#fff\"/></mask><rect x=\"2\" y=\"2\" width=\"16\" height=\"16\" fill=\"#00f\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!((p(10, 17), p(2, 10), p(17, 10)), ([0, 0, 255, 255], [0, 0, 255, 255], [0, 0, 255, 255]));
+    // 自分を指す mask の参照（輪）は使わない
+    let p = c(
+        "<mask id=\"m\"><rect width=\"100\" height=\"100\" fill=\"#fff\" mask=\"url(#m)\"/></mask><rect width=\"100\" height=\"100\" fill=\"#00f\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!(p(50, 50), [0, 0, 255, 255]);
+}
+
+/// clip と mask のある文書で、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際（`fuzzing::render_ops` の確かめ）。
+#[test]
+fn effects_pass_render_checks() {
+    let many = "<circle cx=\"30\" cy=\"30\" r=\"9\"/>".repeat(44);
+    let docs = [
+        "<clipPath id=\"c\"><circle cx=\"50\" cy=\"50\" r=\"30\"/><rect x=\"10\" y=\"10\" width=\"20\" height=\"70\"/></clipPath><g opacity=\".7\" clip-path=\"url(#c)\"><rect width=\"100\" height=\"100\" fill=\"#08f\"/><circle cx=\"70\" cy=\"40\" r=\"30\" fill=\"#f80\" style=\"mix-blend-mode:multiply\"/></g>".to_string(),
+        format!("<clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\">{many}<rect width=\".5\" height=\".5\" clip-path=\"url(#d)\"/></clipPath><clipPath id=\"d\"><circle cx=\"40\" cy=\"40\" r=\"35\"/></clipPath><rect x=\"5\" y=\"5\" width=\"90\" height=\"80\" fill=\"red\" stroke=\"#000\" stroke-width=\"6\" clip-path=\"url(#c)\"/>"),
+        "<mask id=\"m\" maskContentUnits=\"objectBoundingBox\"><rect width=\"1\" height=\".6\" fill=\"#fff\" opacity=\".8\"/><g opacity=\".5\"><circle cx=\".5\" cy=\".5\" r=\".4\" fill=\"#888\"/><rect width=\".3\" height=\".9\" fill=\"#fff\" mask=\"url(#n)\"/></g></mask><mask id=\"n\" color-interpolation=\"linearRGB\"><rect width=\"100\" height=\"100\" fill=\"#ccc\"/></mask><g mask=\"url(#m)\" transform=\"rotate(10 50 50)\"><rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" fill=\"#0a0\"/><circle cx=\"30\" cy=\"70\" r=\"20\" fill=\"#a00\"/></g>".to_string(),
+        // clip の被覆の層も開いた層の並びに積む（層の深さに数える。生成器が見つけた）
+        "<clipPath id=\"gc\" clipPathUnits=\"objectBoundingBox\"><circle cx=\".5\" cy=\".5\" r=\".4\"/></clipPath><circle cx=\"24\" cy=\"57\" r=\"49\" id=\"i0\"/><use href=\"#i0\" x=\"3.4e38\" clip-path=\"url(#gc)\"/>".to_string(),
+        "<clipPath id=\"c\"><use href=\"#r\"/></clipPath><mask id=\"m\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><rect width=\"100\" height=\"100\" fill=\"#fff\" clip-path=\"url(#c)\"/></mask><defs><rect id=\"r\" x=\"20\" y=\"20\" width=\"60\" height=\"40\"/></defs><use href=\"#g\" x=\"3\"/><g id=\"g\" mask=\"url(#m)\" clip-path=\"url(#c)\"><rect width=\"100\" height=\"100\" fill=\"#55f\"/></g>".to_string(),
+    ];
+    let mut reached = 0;
+    for doc in &docs {
+        for head in
+            [[0u8, 0, 0, 0], [8, 0, 0, 0], [8, 128, 128, 0x33], [8, 255, 255, 0xff], [2, 9, 9, 9], [1, 40, 80, 0x77]]
+        {
+            let mut data = head.to_vec();
+            data.extend_from_slice(svg(doc).as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{} {head:?}", doc.get(..120).unwrap_or(doc));
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 20, "{reached}");
+}

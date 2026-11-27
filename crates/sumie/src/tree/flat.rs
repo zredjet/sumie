@@ -105,7 +105,7 @@ impl Task {
 pub(crate) struct Flat<'b> {
     pub(crate) ops: MVec<'b, Op>,
     pub(crate) masks: MVec<'b, MaskInfo>,
-    /// 群の層の入れ子の深さの最大（計画の開いた層の並びの容量）
+    /// 層（群・clip の被覆・mask）の入れ子の深さの最大（計画の開いた層の並びの容量）
     pub(crate) depth: u32,
 }
 
@@ -150,29 +150,26 @@ pub(crate) fn flatten<'b>(
     while let Some(task) = stack.pop() {
         budget.spend(cost::OP_STEP)?;
         match task.kind {
-            TASK_OP => {
-                if task.op.kind == OP_POP {
-                    depth = depth.saturating_sub(1);
-                }
-                ops.push(task.op)?;
-            }
+            TASK_OP => ops.push(task.op)?,
             TASK_EFFECT => {
                 effect(task, groups, templates, effects, each.as_slice(), &mut ops, &mut masks, &mut stack, open.len())?
             }
-            _ => {
-                let before = ops.len();
-                run_seq(task, nodes, groups, effects, &mut ops, &mut open, &mut stack, budget)?;
-                // 積んだ層の数だけ深くなる（下ろす OP_POP は仕事として出る）
-                for op in ops.as_slice().get(before..).unwrap_or(&[]) {
-                    if op.kind == OP_PUSH {
-                        depth = depth.saturating_add(1);
-                        max_depth = max_depth.max(depth);
-                    }
-                }
-            }
+            _ => run_seq(task, nodes, groups, effects, &mut ops, &mut open, &mut stack, budget)?,
         }
     }
     drop((open, stack, each));
+    // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）
+    for op in ops.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        match op.kind {
+            OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => {
+                depth = depth.saturating_add(1);
+                max_depth = max_depth.max(depth);
+            }
+            OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
     Ok(Flat { ops, masks, depth: max_depth })
 }
 
