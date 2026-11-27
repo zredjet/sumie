@@ -185,7 +185,8 @@
   要素（defs・グラデーション・style・ほかの名前空間など）は部分木ごと消える：兄弟と子に数えず、switch も選ばない
   （`use-shadow-removed-*`・`use-shadow-switch-removed`。title は残る。単位 B の 1 回目のレビュー）。resvg は元の位置で照らす
 - 個別の変形（translate・rotate・scale）は Chrome が translate → rotate → scale の順に掛け、そのあとに transform を掛ける
-  （`css-order`・`css-indiv-and-transform`。resvg は読まない）
+  （`css-order`・`css-indiv-and-transform`。resvg は読まない）。rotate の角度は単位が要り（`rotate: 0` は壊れた値）、軸の数 3 つは
+  0 で始まってもよい（`css-rotate-unitless-zero`・`css-rotate-axis-zero`。単位 B の 2 回目のレビュー）
 - 3 次元の関数：Chrome は原点の移動まで含めて 4 × 4 の行列を掛け、2 次元の 6 項（m00・m10・m01・m11・m03・m13）を取る（w の行は
   捨てる）。この決まりで書き下した matrix の基準の絵と、`css-3d-perspective`・`css-3d-rotatex`・`css-3d-matrix3d`・
   `css-3d-persp-origin`（原点 50 50 で (−25, −25) ずれる）・`css-3d-persp-rotatey-origin0` の全画素が同じ
@@ -196,9 +197,11 @@
   箱を作らない：その transform・opacity・use の x・入れ子の svg の viewBox と切り取りは効かない。受け継ぎは残る（g の fill は子に
   受け継ぐ。`display-contents-inherit`）。計算した値は contents のままで、子の `display: inherit` も contents（none と同じ。
   `display-contents-inherit-display`）。箱がないので content-visibility: hidden も効かない（`display-contents-cv`）。use の中の
-  symbol の contents は none と同じ（`display-contents-symbol`。単位 B の 1 回目のレビュー）
+  symbol の contents は none と同じ（`display-contents-symbol`。単位 B の 1 回目のレビュー）。contents の要素の不透明度と効果は
+  自分には効かないが、子の `inherit` はその値を受け継ぐ（`display-contents-opacity-inherit`。単位 B の 2 回目のレビュー）
 - rect の `inline-size`・`block-size` は幅・高さになる（Chrome）。width との勝ち負けはカスケードで決まる（論理と物理の組）：提示の
   属性の width より style の inline-size が勝ち、同じ style では後ろの宣言が勝つ（`rect-inline-size-then-width`・
-  `rect-width-then-inline-size`）
+  `rect-width-then-inline-size`）。縦書き（`writing-mode: vertical-rl` など）では inline-size が高さになる（`css-logical-vertical`・
+  `-below`。sumie は M5 まで断る：`NotYet(WritingMode)`）。image の inline-size も幅になる（単位 B の 2 回目のレビュー）
 - 根の border・padding・margin・border-radius・position・box-shadow（`box-shadow-visible` で内側の影）と rect の outline は、Chrome
   が描くか中身をずらすか切る（ADR-113 (2) で既知の差にすると決めたもの）

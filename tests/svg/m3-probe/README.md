@@ -571,6 +571,8 @@ Chrome：Google Chrome 158.0.8127.37
 |---|---|---|---|
 | `css-translate` | translate: 50px 50px | 効かない | 効く（違う） |
 | `css-rotate` | rotate: 90deg（原点 0 0） | 効かない | 効く（違う） |
+| `css-rotate-axis-zero` | rotate: 0 0 1 180deg（軸の数が 0 で始まる） | 効かない | 効く（違う） |
+| `css-rotate-unitless-zero` | rotate: 180deg のあとの rotate: 0 は壊れた値（180 度のまま） | 効かない | 効く（違う） |
 | `css-scale` | scale: 2 | 効かない | 効く（違う） |
 | `css-order` | translate → rotate → scale の順（translate: 50px 50px; rotate: 90deg; scale: 2。x=0..10・y=-10..0 の rect が 50..70 に来る） | 効かない | 効く（違う） |
 | `css-indiv-and-transform` | 個別の変形のあとに transform（translate: 50px 0 と transform: rotate(90deg)。正しい順なら 50..70 × 0..20） | 効かない | 効く（違う） |
@@ -590,7 +592,10 @@ Chrome：Google Chrome 158.0.8127.37
 | `display-contents-symbol` | use の中の symbol の display: contents（none と同じ？） | 効かない | 効く（違う） |
 | `display-contents-inherit-display` | display: contents の g の子の display: inherit（contents を受け継いで none と同じ？） | 効かない | 効く（違う） |
 | `display-contents-cv` | display: contents の g の content-visibility: hidden（箱がないので子を描く？） | 効く | 効く |
+| `display-contents-opacity-inherit` | display: contents の g の opacity 0 を子が inherit で受け継ぐ（子は消える？） | 効く | 効く |
 | `rect-inline-size` | rect の inline-size: 100px（width がない） | 効かない | 効く（違う） |
+| `css-logical-vertical` | 縦書き（vertical-rl）の rect の inline-size は高さ（30 の高さ・100 の幅） | 効く | 効く |
+| `css-logical-vertical-below` | 同じ形の高さ 30 より下は描かない（inline-size を読まなければ描く） | 効かない | 効く（違う） |
 | `rect-block-size` | rect の block-size: 100px（height がない） | 効かない | 効く（違う） |
 
 ## clip（足し）（点）
