@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="20">
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="20"><rect x="0" width="20" height="20" fill="#000028"/><rect x="20" width="20" height="20" fill="#3c6900"/><rect x="40" width="20" height="20" fill="#6cb6e6"/><rect x="60" width="20" height="20" fill="#96fce6"/><rect x="80" width="20" height="20" fill="#bdb6a0"/><rect x="100" width="20" height="20" fill="#e169e6"/></mask><rect width="120" height="20" mask="url(#m)"/>
+</svg>

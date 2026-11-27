@@ -209,6 +209,56 @@ pub(crate) fn grad_model(
     })
 }
 
+/// 8 × 8 の順序ディザの量（色の 0〜255 の単位。−63/128〜63/128）。x と x ^ y の下 3 ビットを互い違いに並べた 6 ビットの
+/// 番号 M から (2M − 63)/128（単位 A の 1 回目のレビューが Chrome の絵から当てはめた形）。
+pub(crate) fn dither(x: u32, y: u32) -> f64 {
+    let (a, b) = (x, x ^ y);
+    let m = ((b & 1) << 5) | ((a & 1) << 4) | ((b & 2) << 2) | ((a & 2) << 1) | ((b & 4) >> 1) | ((a & 4) >> 2);
+    (f64::from(m) * 2.0 - 63.0) / 128.0
+}
+
+/// ディザを足すグラデーションの候補（乗算済みの r・g・b にディザを足し、[0, α] に切り詰めて四捨五入）。
+pub(crate) fn grad_model_dither(
+    st: Vec<(f64, Px)>,
+    sp: Spread,
+    t_of: impl Fn(f64, f64) -> Option<f64> + Send + Sync + 'static,
+) -> PixelFn {
+    Box::new(move |x, y| {
+        let Some(t) = t_of(f64::from(x) + 0.5, f64::from(y) + 0.5) else { return [0; 4] };
+        let c = grad_color(&st, spread(t, sp), false);
+        let a = (c[3] * 255.0).round().clamp(0.0, 255.0);
+        let d = dither(x, y);
+        let q = |v: f64| (v + d).round().clamp(0.0, a) as u8;
+        [q(c[0]), q(c[1]), q(c[2]), a as u8]
+    })
+}
+
+/// linearRGB で補間するグラデーションの候補（stop の色を linearRGB に直して補間し、sRGB に戻す。α はそのまま）。
+pub(crate) fn grad_model_linear(
+    st: Vec<(f64, Px)>,
+    t_of: impl Fn(f64, f64) -> Option<f64> + Send + Sync + 'static,
+) -> PixelFn {
+    let to_lin = |v: f64| {
+        let v = v / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let to_srgb = |v: f64| {
+        let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        v * 255.0
+    };
+    let lin: Vec<(f64, Px)> = st.iter().map(|&(o, c)| (o, [to_lin(c[0]), to_lin(c[1]), to_lin(c[2]), c[3]])).collect();
+    Box::new(move |x, y| {
+        let Some(t) = t_of(f64::from(x) + 0.5, f64::from(y) + 0.5) else { return [0; 4] };
+        let p = grad_color(&lin, spread(t, Spread::Pad), false);
+        let a = p[3];
+        if a <= 0.0 {
+            return [0; 4];
+        }
+        let c = [to_srgb(p[0] / a), to_srgb(p[1] / a), to_srgb(p[2] / a), a];
+        round_pm(pm(c))
+    })
+}
+
 /// 2 つの円のグラデーション（焦点の円 `f`・`fr` から終わりの円 `c`・`r` へ）の t。半径が負でない解の大きい方。解がなければ None。
 pub(crate) fn conical(p: (f64, f64), f: (f64, f64), fr: f64, c: (f64, f64), r: f64) -> Option<f64> {
     let (cdx, cdy) = (c.0 - f.0, c.1 - f.1);
@@ -251,15 +301,21 @@ pub(crate) struct Texels {
 impl Texels {
     /// 理想の絵を `w × h` の格子に `n × n` の標本で写す（`scene` はタイルの座標で、`scale` 画素が 1 単位）。
     pub(crate) fn raster(w: u32, h: u32, scale: f64, n: u32, scene: impl Fn(f64, f64) -> Px) -> Texels {
+        Texels::raster_xy(w, h, scale, scale, n, scene)
+    }
+
+    /// 横と縦で倍率の違う [`Texels::raster`]（`sx`・`sy` 画素が 1 単位）。
+    pub(crate) fn raster_xy(w: u32, h: u32, sx: f64, sy: f64, n: u32, scene: impl Fn(f64, f64) -> Px) -> Texels {
+        let scale = (sx, sy);
         let mut px = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
                 let mut acc = [0.0; 4];
                 for j in 0..n {
                     for i in 0..n {
-                        let sx = (f64::from(x) + (f64::from(i) + 0.5) / f64::from(n)) / scale;
-                        let sy = (f64::from(y) + (f64::from(j) + 0.5) / f64::from(n)) / scale;
-                        let c = pm(scene(sx, sy));
+                        let qx = (f64::from(x) + (f64::from(i) + 0.5) / f64::from(n)) / scale.0;
+                        let qy = (f64::from(y) + (f64::from(j) + 0.5) / f64::from(n)) / scale.1;
+                        let c = pm(scene(qx, qy));
                         for k in 0..4 {
                             acc[k] += c[k];
                         }
@@ -366,7 +422,8 @@ impl Texels {
         }
     }
 
-    /// 2 × 2 の平均で半分の大きさにする（8 ビットに四捨五入。mipmap の 1 段）。
+    /// 2 × 2 の平均で半分の大きさにする（8 ビットの和を 4 で割って切り捨てる。mipmap の 1 段。Chrome の絵と同じ：単位 A の
+    /// 1 回目のレビュー）。
     pub(crate) fn half(&self) -> Texels {
         let (w, h) = ((self.w / 2).max(1), (self.h / 2).max(1));
         let mut px = Vec::with_capacity((w * h) as usize);
@@ -381,10 +438,10 @@ impl Texels {
                     acc[3] += p[3] * 255.0;
                 }
                 px.push([
-                    (acc[0] / 4.0).round(),
-                    (acc[1] / 4.0).round(),
-                    (acc[2] / 4.0).round(),
-                    (acc[3] / 4.0).round() / 255.0,
+                    (acc[0] / 4.0).floor(),
+                    (acc[1] / 4.0).floor(),
+                    (acc[2] / 4.0).floor(),
+                    (acc[3].round() / 4.0).floor() / 255.0,
                 ]);
             }
         }
@@ -490,6 +547,9 @@ struct Stats {
     exact: f64,
     le1: f64,
     gt8: f64,
+    /// 塗った画素（どちらかの α > 0）の数と、その中で同じ画素の割合（透明な地を数に入れない）
+    painted: usize,
+    painted_exact: f64,
 }
 
 fn stats(a: &Rgba, b: &Rgba) -> Option<Stats> {
@@ -498,7 +558,12 @@ fn stats(a: &Rgba, b: &Rgba) -> Option<Stats> {
     }
     let n = (a.w * a.h) as usize;
     let (mut max, mut sum, mut exact, mut le1, mut gt8) = (0u8, 0u64, 0usize, 0usize, 0usize);
+    let (mut painted, mut painted_exact) = (0usize, 0usize);
     for i in 0..n {
+        if a.px[i * 4 + 3] > 0 || b.px[i * 4 + 3] > 0 {
+            painted += 1;
+            painted_exact += usize::from(a.px[i * 4..i * 4 + 4] == b.px[i * 4..i * 4 + 4]);
+        }
         let mut m = 0u8;
         for k in 0..4 {
             let d = a.px[i * 4 + k].abs_diff(b.px[i * 4 + k]);
@@ -517,6 +582,8 @@ fn stats(a: &Rgba, b: &Rgba) -> Option<Stats> {
         exact: exact as f64 * 100.0 / nf,
         le1: le1 as f64 * 100.0 / nf,
         gt8: gt8 as f64 * 100.0 / nf,
+        painted,
+        painted_exact: if painted == 0 { 100.0 } else { painted_exact as f64 * 100.0 / painted as f64 },
     })
 }
 
@@ -525,7 +592,10 @@ fn fmt_stats(s: Option<Stats>) -> String {
         None => "大きさが違う".into(),
         Some(s) if s.max == 0 => "同じ".into(),
         Some(s) => {
-            format!("最大 {}・平均 {:.2}・同じ {:.1}%・±1 {:.1}%・8 超 {:.2}%", s.max, s.mean, s.exact, s.le1, s.gt8)
+            format!(
+                "最大 {}・平均 {:.2}・同じ {:.1}%・±1 {:.1}%・8 超 {:.2}%・塗った {} 画素で同じ {:.1}%",
+                s.max, s.mean, s.exact, s.le1, s.gt8, s.painted, s.painted_exact
+            )
         }
     }
 }
@@ -685,15 +755,14 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
                     };
                     let models = s.models.iter().map(|m| model_image(m, s.w, s.h)).collect();
                     let d = Done { resvg: r, chrome: c, resvg_ref: rr, chrome_ref: cr, models };
-                    if let Ok(mut v) = results.lock() {
-                        v[i] = Some(d);
-                    }
+                    let mut v = results.lock().unwrap_or_else(|e| e.into_inner());
+                    v[i] = Some(d);
                     eprintln!("{}", s.name);
                 }
             });
         }
     });
-    let results = results.into_inner().map_err(|_| "結果を読めない")?;
+    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
 
     let mut md = String::from(
         "# M3 の照らし（試しの SVG）\n\n`cargo run -p sumie-tools --release -- probe --set m3` が作って描いた結果（roadmap M3 の依頼文。\
@@ -730,6 +799,8 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
             need_head = false;
         }
         let save = |img: &Rgba, tag: &str| {
+            // 候補の名前の「/」は道の区切りになるので換える（1 回目のレビュー：絵が黙って書けなかった）
+            let tag = tag.replace(['/', '\\'], "-");
             let p = imgdir.join(format!("{}-{tag}.png", s.name));
             let _ = write_png(&p, img);
             p
@@ -783,6 +854,12 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
         }
         for (m, img) in s.models.iter().zip(&d.models) {
             figs += &img_tag(&save(img, m.name), &format!("候補：{}", m.name), s.w, s.h);
+        }
+        if let Some(Ok(i)) = &d.resvg_ref {
+            figs += &img_tag(&save(i, "resvg-ref"), "resvg の基準の絵", s.w, s.h);
+        }
+        if let Some(Ok(i)) = &d.chrome_ref {
+            figs += &img_tag(&save(i, "chrome-ref"), "Chrome の基準の絵", s.w, s.h);
         }
         let _ = write!(html, "{figs}");
         if !s.samples.is_empty() {
@@ -854,14 +931,13 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
                         Ok(img) => judge(&img, p),
                         Err(e) => format!("誤り（{e}）"),
                     };
-                    if let Ok(mut v) = judged.lock() {
-                        v[i] = Some((r, c));
-                    }
+                    let mut v = judged.lock().unwrap_or_else(|e| e.into_inner());
+                    v[i] = Some((r, c));
                 }
             });
         }
     });
-    let judged = judged.into_inner().map_err(|_| "結果を読めない")?;
+    let judged = judged.into_inner().unwrap_or_else(|e| e.into_inner());
     let _ =
         write!(html, "<h2>点の試し</h2><table><tr><th>試し</th><th>何を見るか</th><th>resvg</th><th>Chrome</th></tr>");
     for (p, j) in points.iter().zip(judged) {

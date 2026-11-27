@@ -729,6 +729,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m3-probe"));
         return crate::probe_m3::run(&out, &root, arg(args, "--filter"));
     }
+    if arg(args, "--filter").is_some() {
+        return Err("--filter は m3 の組だけで使える".into());
+    }
     let (list, default_out, title) = match set {
         "m1" => (probes(), "tests/svg/m1-probe", "# M1 の照らし（試しの SVG）"),
         "m2" => (crate::probe_m2::probes(), "tests/svg/m2-probe", "# M2 の照らし（試しの SVG）"),

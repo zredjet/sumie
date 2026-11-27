@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<pattern id="p" patternUnits="userSpaceOnUse" width="4.2" height="4.2"><rect width="2.1" height="2.1"/></pattern><rect width="100" height="100" fill="url(#p)"/>
+</svg>

@@ -3,12 +3,13 @@
 
 use crate::probe::{GREEN, Probe, RED, svg};
 use crate::probe_m3::{
-    Filter, PixelFn, Px, Shot, Spread, TRANSPARENT, Texels, conical, grad_model, hairline, hex, png_data_url, round_pm,
-    ss, stops,
+    Filter, PixelFn, Px, Shot, Spread, TRANSPARENT, Texels, conical, grad_model, grad_model_dither, grad_model_linear,
+    hairline, hex, png_data_url, round_pm, ss, stops,
 };
 
 const BLACK: [u8; 3] = [0, 0, 0];
 const LIME: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
 
 fn red_px() -> Px {
     hex("#ff0000", 1.0)
@@ -36,6 +37,7 @@ fn grad_shots() -> Vec<Shot> {
             .model("四捨五入", grad_model(rb(), Spread::Pad, false, None, false, lin_t(0.0, 256.0)))
             .model("切り捨て", grad_model(rb(), Spread::Pad, false, None, true, lin_t(0.0, 256.0)))
             .model("256 段の表", grad_model(rb(), Spread::Pad, false, Some(256.0), false, lin_t(0.0, 256.0)))
+            .model("四捨五入 ＋ 8 × 8 のディザ", grad_model_dither(rb(), Spread::Pad, lin_t(0.0, 256.0)))
             .rows()
             .sample("左端", 0, 4)
             .sample("1/4", 64, 4)
@@ -56,6 +58,7 @@ fn grad_shots() -> Vec<Shot> {
         )
         .model("乗算しない色で補間", grad_model(ra(), Spread::Pad, false, None, false, lin_t(0.0, 256.0)))
         .model("乗算済みで補間", grad_model(ra(), Spread::Pad, true, None, false, lin_t(0.0, 256.0)))
+        .model("乗算しない色 ＋ 8 × 8 のディザ", grad_model_dither(ra(), Spread::Pad, lin_t(0.0, 256.0)))
         .rows()
         .sample("1/4", 64, 4)
         .sample("真ん中", 128, 4)
@@ -67,6 +70,7 @@ fn grad_shots() -> Vec<Shot> {
         Shot::new(g, "grad-lin-semi", "半透明どうし（赤 .8 → 緑 .2）", 256, 8, &lin(sm_xml, "", 256))
             .model("乗算しない色で補間", grad_model(sm(), Spread::Pad, false, None, false, lin_t(0.0, 256.0)))
             .model("乗算済みで補間", grad_model(sm(), Spread::Pad, true, None, false, lin_t(0.0, 256.0)))
+            .model("乗算しない色 ＋ 8 × 8 のディザ", grad_model_dither(sm(), Spread::Pad, lin_t(0.0, 256.0)))
             .rows()
             .sample("真ん中", 128, 4),
     );
@@ -82,6 +86,7 @@ fn grad_shots() -> Vec<Shot> {
             &lin(dk_xml, "", 512),
         )
         .model("四捨五入", grad_model(dk(), Spread::Pad, false, None, false, lin_t(0.0, 512.0)))
+        .model("四捨五入 ＋ 8 × 8 のディザ", grad_model_dither(dk(), Spread::Pad, lin_t(0.0, 512.0)))
         .rows(),
     );
     let hard_xml = "<stop offset=\"0\" stop-color=\"#ff0000\"/><stop offset=\".5\" stop-color=\"#ff0000\"/><stop offset=\".5\" stop-color=\"#0000ff\"/><stop offset=\".3\" stop-color=\"#00ff00\"/><stop offset=\"1\" stop-color=\"#ffff00\"/>";
@@ -246,6 +251,46 @@ fn grad_shots() -> Vec<Shot> {
         )
         .model("式", grad_model(rb(), Spread::Pad, false, None, false, move |x, y| Some((x - tan30 * y) / 100.0))),
     );
+    // color-interpolation=linearRGB（ADR-17 は無視して sRGB と決めた。Chrome が読むかを見る）
+    let gy_xml = "<stop offset=\"0\" stop-color=\"#ff0000\"/><stop offset=\"1\" stop-color=\"#00ff00\"/>";
+    let gy = || stops(&[(0.0, red_px()), (1.0, hex("#00ff00", 1.0))]);
+    v.push(
+        Shot::new(
+            g,
+            "grad-linear-rgb",
+            "color-interpolation=linearRGB のグラデーション（赤 → 緑）",
+            256,
+            8,
+            &lin(gy_xml, "color-interpolation=\"linearRGB\"", 256),
+        )
+        .model("sRGB で補間", grad_model(gy(), Spread::Pad, false, None, false, lin_t(0.0, 256.0)))
+        .model("linearRGB で補間", grad_model_linear(gy(), lin_t(0.0, 256.0)))
+        .model("sRGB ＋ 8 × 8 のディザ", grad_model_dither(gy(), Spread::Pad, lin_t(0.0, 256.0)))
+        .sample("真ん中", 128, 4),
+    );
+    v.push(
+        Shot::new(
+            g,
+            "grad-rad-focal-edge",
+            "焦点がちょうど円の上（fx=90）",
+            100,
+            100,
+            &rad("cx=\"50\" cy=\"50\" r=\"40\" fx=\"90\" fy=\"50\"", "pad"),
+        )
+        .model("2 つの円（そのまま）", radial((90.0, 50.0), 0.0, (50.0, 50.0), 40.0, Spread::Pad))
+        .model("焦点を縁の 0.99 に寄せる", radial((89.6, 50.0), 0.0, (50.0, 50.0), 40.0, Spread::Pad))
+        .sample("右の外", 98, 50)
+        .sample("左の中", 20, 50),
+    );
+    for (name, what, sp, word) in [
+        ("grad-rad-focal-out-reflect", "焦点が円の外で reflect", Spread::Reflect, "reflect"),
+        ("grad-rad-focal-out-repeat", "焦点が円の外で repeat", Spread::Repeat, "repeat"),
+    ] {
+        v.push(
+            Shot::new(g, name, what, 100, 100, &rad("cx=\"50\" cy=\"50\" r=\"20\" fx=\"80\" fy=\"50\"", word))
+                .model("SVG 2 の円錐", radial((80.0, 50.0), 0.0, (50.0, 50.0), 20.0, sp)),
+        );
+    }
     v
 }
 
@@ -272,6 +317,26 @@ fn tile_model(tex: Texels, tex_scale: f64, deg: f64, k: f64, f: Filter) -> Pixel
     Box::new(move |x, y| {
         let (qx, qy) = inv(f64::from(x) + 0.5, f64::from(y) + 0.5, deg, k);
         round_pm(tex.sample(qx * tex_scale, qy * tex_scale, f, true))
+    })
+}
+
+/// タイル（`tw × th`、中身は `scene`）を `nx × ny` の格子で描き、線形の変形 `m`（SVG の matrix の a・b・c・d）の逆で
+/// 戻して写す候補。
+fn tile_lin(
+    scene: impl Fn(f64, f64) -> Px + Copy,
+    (tw, th): (f64, f64),
+    (nx, ny): (u32, u32),
+    m: [f64; 4],
+    f: Filter,
+) -> PixelFn {
+    let (kx, ky) = (f64::from(nx) / tw, f64::from(ny) / th);
+    let tex = Texels::raster_xy(nx, ny, kx, ky, 8, scene);
+    let det = m[0] * m[3] - m[1] * m[2];
+    Box::new(move |x, y| {
+        let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+        let qx = (m[3] * px - m[2] * py) / det;
+        let qy = (-m[1] * px + m[0] * py) / det;
+        round_pm(tex.sample(qx * kx, qy * ky, f, true))
     })
 }
 
@@ -362,6 +427,64 @@ fn pattern_shots() -> Vec<Shot> {
                     round_pm(t.sample((f64::from(x) + 0.5) * k, (f64::from(y) + 0.5) * k, Filter::Nearest, true))
                 })
             }),
+    );
+    // 整数でないタイルの大きさの丸め（切り上げか四捨五入か。1 回目のレビュー：3.5 では分けられない）
+    for (name, what, t) in [
+        ("pat-frac-33", "3.3 × 3.3 のタイル（切り上げなら 4、四捨五入なら 3 の格子）", 3.3f64),
+        ("pat-frac-42", "4.2 × 4.2 のタイル（切り上げなら 5、四捨五入なら 4 の格子）", 4.2),
+    ] {
+        let body = format!(
+            "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"{t}\" height=\"{t}\"><rect width=\"{h}\" height=\"{h}\"/></pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>",
+            h = t / 2.0
+        );
+        let scene = move |x: f64, y: f64| {
+            if x.rem_euclid(t) < t / 2.0 && y.rem_euclid(t) < t / 2.0 { hex("#000000", 1.0) } else { TRANSPARENT }
+        };
+        let (up, near) = (t.ceil() as u32, t.round() as u32);
+        v.push(
+            Shot::new(g, name, what, 100, 100, &body)
+                .model("理想（面積）", ss(8, scene))
+                .model(
+                    "切り上げた格子を双線形で",
+                    tile_lin(scene, (t, t), (up, up), [1.0, 0.0, 0.0, 1.0], Filter::Bilinear),
+                )
+                .model(
+                    "四捨五入した格子を双線形で",
+                    tile_lin(scene, (t, t), (near, near), [1.0, 0.0, 0.0, 1.0], Filter::Bilinear),
+                ),
+        );
+    }
+    // 縦横で倍率の違う変形と skew のタイルの解像度（1 回目のレビュー）
+    let tan30 = (30f64).to_radians().tan();
+    v.push(
+        Shot::new(
+            g,
+            "pat-scale-xy",
+            "円のタイルを scale(3 1.5)（縦横の倍率が違う）",
+            128,
+            128,
+            &fill(dot_tile, "patternTransform=\"scale(3 1.5)\"", 128),
+        )
+        .model("軸ごとの格子 12 × 6", tile_lin(dot, (4.0, 4.0), (12, 6), [3.0, 0.0, 0.0, 1.5], Filter::Bilinear))
+        .model(
+            "大きい方の倍率の格子 12 × 12",
+            tile_lin(dot, (4.0, 4.0), (12, 12), [3.0, 0.0, 0.0, 1.5], Filter::Bilinear),
+        )
+        .model("理想（面積）", ss(8, |x, y| dot(x / 3.0, y / 1.5))),
+    );
+    v.push(
+        Shot::new(
+            g,
+            "pat-skew",
+            "円のタイルを skewX(30)",
+            128,
+            128,
+            &fill(dot_tile, "patternTransform=\"skewX(30)\"", 128),
+        )
+        .model("列の長さの格子 4 × 5", tile_lin(dot, (4.0, 4.0), (4, 5), [1.0, 0.0, tan30, 1.0], Filter::Bilinear))
+        .model("行の長さの格子 5 × 4", tile_lin(dot, (4.0, 4.0), (5, 4), [1.0, 0.0, tan30, 1.0], Filter::Bilinear))
+        .model("格子 4 × 4", tile_lin(dot, (4.0, 4.0), (4, 4), [1.0, 0.0, tan30, 1.0], Filter::Bilinear))
+        .model("理想（面積）", ss(8, move |x, y| dot(x - tan30 * y, y))),
     );
     let off = "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" x=\"0.5\" y=\"0.25\" width=\"10\" height=\"10\"><rect width=\"5\" height=\"5\"/></pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>";
     v.push(Shot::new(g, "pat-offset", "タイルの原点が半端（x=0.5・y=0.25）", 100, 100, off).model(
@@ -465,6 +588,58 @@ fn mask_shots() -> Vec<Shot> {
     ]
 }
 
+/// 輝度の係数の組を見分ける試し（0.2125・0.7154・0.0721 と 0.2126・0.7152・0.0722 と 8 ビットの整数の重みで、四捨五入が
+/// 分かれる色。1 回目のレビュー）。
+fn mask_coef_shots() -> Vec<Shot> {
+    vec![
+        coef_shot(
+            "mask-lum-coef",
+            "輝度の係数の組を見分ける 6 色（0.2125 の組と 0.2126 の組で丸めが分かれる色）",
+            [[0, 65, 0], [17, 195, 255], [38, 255, 0], [63, 235, 0], [88, 255, 255], [126, 195, 128]],
+        ),
+        coef_shot(
+            "mask-lum-coef2",
+            "輝度の係数の組を見分ける 6 色（0.2126 の組と 8 ビットの整数の重みで丸めが分かれる色）",
+            [[0, 0, 40], [60, 105, 0], [108, 182, 230], [150, 252, 230], [189, 182, 160], [225, 105, 230]],
+        ),
+    ]
+}
+
+fn coef_shot(name: &'static str, what: &'static str, cols: [[u8; 3]; 6]) -> Shot {
+    let cols_c = cols;
+    let mut body =
+        String::from("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"120\" height=\"20\">");
+    for (i, c) in cols.iter().enumerate() {
+        body += &format!(
+            "<rect x=\"{}\" width=\"20\" height=\"20\" fill=\"#{:02x}{:02x}{:02x}\"/>",
+            i * 20,
+            c[0],
+            c[1],
+            c[2]
+        );
+    }
+    body += "</mask><rect width=\"120\" height=\"20\" mask=\"url(#m)\"/>";
+    let coef = |k: [f64; 3]| -> PixelFn {
+        Box::new(move |x, _| {
+            let c = cols_c[(x / 20).min(5) as usize];
+            let l = k[0] * f64::from(c[0]) + k[1] * f64::from(c[1]) + k[2] * f64::from(c[2]);
+            [0, 0, 0, l.round().clamp(0.0, 255.0) as u8]
+        })
+    };
+    let int: PixelFn = Box::new(move |x, _| {
+        let c = cols_c[(x / 20).min(5) as usize];
+        [0, 0, 0, ((54 * u32::from(c[0]) + 183 * u32::from(c[1]) + 19 * u32::from(c[2])) >> 8) as u8]
+    });
+    let mut s = Shot::new("mask", name, what, 120, 20, &body)
+        .model("0.2125・0.7154・0.0721", coef([0.2125, 0.7154, 0.0721]))
+        .model("0.2126・0.7152・0.0722", coef([0.2126, 0.7152, 0.0722]))
+        .model("整数の重み 54・183・19 ÷ 256", int);
+    for (i, n) in ["色 1", "色 2", "色 3", "色 4", "色 5", "色 6"].into_iter().enumerate() {
+        s = s.sample(n, i as u32 * 20 + 10, 10);
+    }
+    s
+}
+
 fn clip_shots() -> Vec<Shot> {
     let g = "clip";
     vec![
@@ -506,6 +681,43 @@ fn clip_shots() -> Vec<Shot> {
             "<svg x=\"10.5\" y=\"10.25\" width=\"50.25\" height=\"60.5\"><circle cx=\"30\" cy=\"30\" r=\"40\" fill=\"#008000\"/></svg>",
         )
         .reference("<clipPath id=\"c\"><rect x=\"10.5\" y=\"10.25\" width=\"50.25\" height=\"60.5\"/></clipPath><circle cx=\"40.5\" cy=\"40.25\" r=\"40\" fill=\"#008000\" clip-path=\"url(#c)\"/>"),
+        // 子の和を見分ける（1 回目のレビュー）：小数の位置で接する 2 つの rect は、1 つの形に合わせれば継ぎ目の α が 1、子ごとの
+        // 被覆を 1 − (1 − a)(1 − b) で重ねれば .75。同じ円を 2 つ重ねると、合わせれば縁は 1 つの円と同じ、重ねれば 2a − a²
+        Shot::new(
+            g,
+            "clip-seam",
+            "x=50.5 で接する 2 つの rect の clipPath（継ぎ目の列 50 の α。和なら 255、重ねれば 191 ほど）",
+            100,
+            100,
+            "<clipPath id=\"c\"><rect width=\"50.5\" height=\"100\"/><rect x=\"50.5\" width=\"49.5\" height=\"100\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"#008000\" clip-path=\"url(#c)\"/>",
+        )
+        .reference("<rect width=\"100\" height=\"100\" fill=\"#008000\"/>")
+        .model("和（1 つの形）", Box::new(|_, _| [0, 128, 0, 255]))
+        .model("子ごとの被覆を重ねる", Box::new(|x, _| if x == 50 { [0, 96, 0, 191] } else { [0, 128, 0, 255] }))
+        .sample("継ぎ目", 50, 50)
+        .sample("左", 20, 50),
+        Shot::new(
+            g,
+            "clip-seam-many",
+            "同じ継ぎ目に、キャンバスの外の小さな rect を 60 足す（子が多いと合わせ方が変わるか）",
+            100,
+            100,
+            &format!(
+                "<clipPath id=\"c\"><rect width=\"50.5\" height=\"100\"/><rect x=\"50.5\" width=\"49.5\" height=\"100\"/>{}</clipPath><rect width=\"100\" height=\"100\" fill=\"#008000\" clip-path=\"url(#c)\"/>",
+                (0..60).map(|i| format!("<rect x=\"{}\" y=\"200\" width=\"1\" height=\"1\"/>", i * 2)).collect::<String>()
+            ),
+        )
+        .reference("<rect width=\"100\" height=\"100\" fill=\"#008000\"/>")
+        .sample("継ぎ目", 50, 50),
+        Shot::new(
+            g,
+            "clip-twice",
+            "同じ円を 2 つ持つ clipPath（縁が 1 つの円と同じか）",
+            100,
+            100,
+            "<clipPath id=\"c\"><circle cx=\"50.3\" cy=\"49.6\" r=\"37.3\"/><circle cx=\"50.3\" cy=\"49.6\" r=\"37.3\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"#008000\" clip-path=\"url(#c)\"/>",
+        )
+        .reference("<clipPath id=\"c\"><circle cx=\"50.3\" cy=\"49.6\" r=\"37.3\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"#008000\" clip-path=\"url(#c)\"/>"),
     ]
 }
 
@@ -649,6 +861,15 @@ fn blend_shots() -> Vec<Shot> {
         .reference("<circle cx=\"50.3\" cy=\"49.7\" r=\"37.3\" fill=\"#00ff00\" fill-opacity=\".5\"/>"),
         Shot::new(
             g,
+            "opacity-stroke-only",
+            "線だけの折れ線の opacity .5（stroke-opacity .5 で描いた絵と比べる。継ぎ目の重なり）",
+            100,
+            100,
+            "<polyline points=\"10,80 40,20 60,80 90,20\" fill=\"none\" stroke=\"#00ff00\" stroke-width=\"12\" opacity=\".5\"/>",
+        )
+        .reference("<polyline points=\"10,80 40,20 60,80 90,20\" fill=\"none\" stroke=\"#00ff00\" stroke-width=\"12\" stroke-opacity=\".5\"/>"),
+        Shot::new(
+            g,
             "opacity-overlap",
             "g の opacity .5 の中の重なる 2 つの円（層：重なりも 1 度）",
             100,
@@ -721,7 +942,61 @@ fn marker_shots() -> Vec<Shot> {
         ("marker-css", "CSS の marker のまとめ", with("auto", "<polyline points=\"10,50 50,20 90,50\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\" style=\"marker:url(#m)\"/>")),
         ("marker-refx-keyword", "refX=center・refY=center（SVG 2 の言葉）", "<marker id=\"m\" viewBox=\"0 0 10 10\" refX=\"center\" refY=\"center\" markerWidth=\"10\" markerHeight=\"10\"><rect width=\"10\" height=\"10\" fill=\"#c00\"/></marker><polyline points=\"20,50 50,50 80,50\" fill=\"none\" stroke=\"#000\" marker-mid=\"url(#m)\"/>".into()),
     ];
-    cases.into_iter().map(|(name, what, body)| Shot::new(g, name, what, 100, 100, &body)).collect()
+    let mut v: Vec<Shot> =
+        cases.into_iter().map(|(name, what, body)| Shot::new(g, name, what, 100, 100, &body)).collect();
+    // 閉じた部分パスの頭と尻の向きは、閉じる区間と最初の区間の二等分（SVG 2 §13.7.2。1 回目のレビュー：Chrome はこう描き、
+    // resvg は頭を最初の区間・尻を閉じる区間に向ける）。基準の絵は矢を変形で置いたもの（線の太さ 2 × 6/10 = 1.2 倍）
+    let arrow_at = |x: f64, y: f64, deg: f64| {
+        format!(
+            "<path d=\"M0 0L10 5L0 10z\" fill=\"#c00\" transform=\"translate({x} {y}) rotate({deg}) scale(1.2) translate(-5 -5)\"/>"
+        )
+    };
+    let ang = |dx: f64, dy: f64| dy.atan2(dx).to_degrees();
+    let bis = |a: f64, b: f64| {
+        let b = if (b - a).abs() > 180.0 { if b < a { b + 360.0 } else { b - 360.0 } } else { b };
+        (a + b) / 2.0
+    };
+    let (first, second, closing) = (ang(60.0, 0.0), ang(-30.0, 60.0), ang(-30.0, -60.0));
+    let tri_ref = |shape: &str| {
+        format!(
+            "{shape}{}{}{}{}",
+            arrow_at(20.0, 20.0, bis(closing, first)),
+            arrow_at(80.0, 20.0, bis(first, second)),
+            arrow_at(50.0, 80.0, bis(second, closing)),
+            arrow_at(20.0, 20.0, bis(closing, first))
+        )
+    };
+    let stroke = "fill=\"none\" stroke=\"#000\" stroke-width=\"2\"";
+    for s in &mut v {
+        if s.name == "marker-closed" {
+            s.reference =
+                Some(crate::probe_m3::doc(100, 100, &tri_ref(&format!("<path d=\"M20 20L80 20L50 80z\" {stroke}/>"))));
+        }
+        if s.name == "marker-polygon" {
+            s.reference = Some(crate::probe_m3::doc(
+                100,
+                100,
+                &tri_ref(&format!("<polygon points=\"20,20 80,20 50,80\" {stroke}/>")),
+            ));
+        }
+    }
+    v.push(Shot::new(
+        g,
+        "marker-closed-two",
+        "閉じた部分パスが 2 つ（それぞれの頭と尻）",
+        100,
+        100,
+        &with("auto", &format!("<path d=\"M20 10L80 10L50 45zM20 55L80 55L50 90z\" {line}/>")),
+    ));
+    v.push(Shot::new(
+        g,
+        "marker-after-z",
+        "z のあとに続く区間（M20 20L80 20L50 80zL90 90：z のあとは始めの点から）",
+        100,
+        100,
+        &with("auto", &format!("<path d=\"M20 20L80 20L50 80zL90 90\" {line}/>")),
+    ));
+    v
 }
 
 /// 画像の試しの 4 × 4 の画素（乗算しない）。
@@ -749,6 +1024,42 @@ fn tex64() -> Vec<[u8; 4]> {
             [v, w, 255 - v, 255]
         })
         .collect()
+}
+
+/// 64 × 64 の模様を `level` 段（2 × 2 の平均を切り捨て）縮めた格子から、`w × h` に写す候補。
+fn down_model(w: u32, h: u32, level: u32, f: Filter) -> PixelFn {
+    let mut t = Texels::from_straight(64, 64, &tex64());
+    for _ in 0..level {
+        t = t.half();
+    }
+    let (kx, ky) = (f64::from(t.w) / f64::from(w), f64::from(t.h) / f64::from(h));
+    Box::new(move |x, y| round_pm(t.sample((f64::from(x) + 0.5) * kx, (f64::from(y) + 0.5) * ky, f, false)))
+}
+
+/// 64 × 64 の模様を最近傍で写す候補（比 64/w を 1/65536 の刻みに切り捨ててから掛ける）。
+fn nearest_fixed(w: u32, h: u32) -> PixelFn {
+    let t = Texels::from_straight(64, 64, &tex64());
+    let fix = |k: f64| (k * 65536.0).floor() / 65536.0;
+    let (kx, ky) = (fix(64.0 / f64::from(w)), fix(64.0 / f64::from(h)));
+    Box::new(move |x, y| {
+        round_pm(t.sample((f64::from(x) + 0.5) * kx, (f64::from(y) + 0.5) * ky, Filter::Nearest, false))
+    })
+}
+
+/// 4 × 4 の画像を (10,10) の 80 × 80 に置いて (50,50) のまわりに 30° 回した候補（画像の外は透明。縁の反エイリアスは
+/// 見ない）。
+fn rot_model(f: Filter) -> PixelFn {
+    let t = Texels::from_straight(4, 4, &tex4());
+    let (s, c) = 30f64.to_radians().sin_cos();
+    Box::new(move |x, y| {
+        let (px, py) = (f64::from(x) + 0.5 - 50.0, f64::from(y) + 0.5 - 50.0);
+        let (qx, qy) = (c * px + s * py + 50.0, -s * px + c * py + 50.0);
+        let (u, v) = ((qx - 10.0) * 4.0 / 80.0, (qy - 10.0) * 4.0 / 80.0);
+        if !(0.0..4.0).contains(&u) || !(0.0..4.0).contains(&v) {
+            return [0; 4];
+        }
+        round_pm(t.sample(u, v, f, false))
+    })
 }
 
 fn image_shots() -> Vec<Shot> {
@@ -826,8 +1137,34 @@ fn image_shots() -> Vec<Shot> {
         down("img-down-half", "64 × 64 を 32 × 32 に縮める", 32),
         down("img-down-odd", "64 × 64 を 24 × 24 に縮める（整数でない比）", 24),
         down("img-down-slight", "64 × 64 を 56 × 56 に縮める（少しだけ）", 56),
-        Shot::new(g, "img-rotate", "4 × 4 を 80 × 80 にして rotate(30)", 100, 100, &rot),
+        Shot::new(g, "img-rotate", "4 × 4 を 80 × 80 にして rotate(30)", 100, 100, &rot)
+            .model("1/16 の重みの双線形（外は透明）", rot_model(Filter::Bilinear16))
+            .model("実数の重みの双線形（外は透明）", rot_model(Filter::Bilinear)),
     ];
+    // 縮小の段の選び方（1 回目のレビュー）：比が 1/2 と 1/√2 の間（40・48）、縦横で比の違う縮小、pixelated の縮小
+    for (name, what, w, h, rendering) in [
+        ("img-down-40", "64 × 64 を 40 × 40 に（比 0.625：1/√2 を閾にすれば段 1、1/2 なら段 0）", 40u32, 40u32, ""),
+        ("img-down-48", "64 × 64 を 48 × 48 に（比 0.75：どちらの閾でも段 0）", 48, 48, ""),
+        ("img-down-xy", "64 × 64 を 24 × 48 に（縦横で比が違う）", 24, 48, ""),
+        ("img-down-pixelated", "64 × 64 を 24 × 24 に pixelated で", 24, 24, "style=\"image-rendering:pixelated\""),
+        (
+            "img-down-webkit-contrast",
+            "64 × 64 を 24 × 24 に -webkit-optimize-contrast で",
+            24,
+            24,
+            "style=\"image-rendering:-webkit-optimize-contrast\"",
+        ),
+    ] {
+        let body =
+            format!("<image width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" {rendering} href=\"{url64}\"/>");
+        v.push(
+            Shot::new(g, name, what, w, h, &body)
+                .model("段 0 から 1/16 の双線形", down_model(w, h, 0, Filter::Bilinear16))
+                .model("段 1 から 1/16 の双線形", down_model(w, h, 1, Filter::Bilinear16))
+                .model("最近傍", down_model(w, h, 0, Filter::Nearest))
+                .model("最近傍（比を 16.16 の固定小数に切り捨て）", nearest_fixed(w, h)),
+        );
+    }
     for (name, what, par, w, h) in [
         ("img-par-meet", "preserveAspectRatio=xMidYMid meet（横長の枠に正方形）", "xMidYMid meet", 100, 50),
         ("img-par-slice", "preserveAspectRatio=xMaxYMax slice", "xMaxYMax slice", 100, 50),
@@ -976,13 +1313,147 @@ fn css_shots() -> Vec<Shot> {
         ("box-outline", "rect の outline: 3px solid #c00", "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"#0a0\" style=\"outline:3px solid #c00\"/>".into()),
         ("box-position", "根の position: relative; left: 20px", format!("<style>svg{{position:relative;left:20px}}</style>{green}")),
     ];
-    cases.into_iter().map(|(name, what, body)| Shot::new(g, name, what, 100, 100, &body)).collect()
+    let mut v: Vec<Shot> =
+        cases.into_iter().map(|(name, what, body)| Shot::new(g, name, what, 100, 100, &body)).collect();
+    // 3 次元の関数：原点の移動まで含めて 4 × 4 を掛け、2 次元の 6 項（m00・m10・m01・m11・m03・m13）を取る（w の行は捨てる。
+    // 1 回目のレビューが Chrome の絵から当てはめた決まり）。基準の絵はその 6 項の matrix で描いた同じ rect
+    let rect = "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"#0a0\" TT/>";
+    let with_m = |m: [[f64; 4]; 4]| {
+        rect.replace(
+            "TT",
+            &format!("transform=\"matrix({} {} {} {} {} {})\"", m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]),
+        )
+    };
+    let refs: [(&str, [[f64; 4]; 4]); 3] = [
+        ("css-3d-perspective", m4_about(50.0, 50.0, mul4(persp4(200.0), roty4(45.0)))),
+        ("css-3d-rotatex", m4_about(50.0, 50.0, rotx4(60.0))),
+        (
+            "css-3d-matrix3d",
+            m4_about(
+                0.0,
+                0.0,
+                mat3d([1.0, 0.2, 0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 10.0, 30.0, 1.0]),
+            ),
+        ),
+    ];
+    for s in &mut v {
+        if let Some((_, m)) = refs.iter().find(|(n, _)| *n == s.name) {
+            s.reference = Some(crate::probe_m3::doc(100, 100, &with_m(*m)));
+        }
+        if s.name == "transform-box-stroke" {
+            // 線の箱の左上 (20,20) を原点に回したもの
+            s.reference = Some(crate::probe_m3::doc(
+                100,
+                100,
+                "<rect x=\"30\" y=\"30\" width=\"40\" height=\"20\" fill=\"#0a0\" stroke=\"#06c\" stroke-width=\"20\" stroke-opacity=\".5\" transform=\"rotate(20 20 20)\"/>",
+            ));
+        }
+    }
+    // 原点が 0 でない遠近（決まりでは w を捨てるので、原点の移動のぶんずれる）と、原点 0 の perspective と rotateY
+    for (name, what, origin, m) in [
+        (
+            "css-3d-persp-origin",
+            "perspective(100px) translateZ(50px)・原点 50px 50px（w を捨てる決まりなら (−25, −25) ずれる）",
+            (50.0, 50.0),
+            mul4(persp4(100.0), tr4(0.0, 0.0, 50.0)),
+        ),
+        (
+            "css-3d-persp-rotatey-origin0",
+            "perspective(200px) rotateY(45deg)・原点 0 0",
+            (0.0, 0.0),
+            mul4(persp4(200.0), roty4(45.0)),
+        ),
+    ] {
+        let css = if name == "css-3d-persp-origin" {
+            "perspective(100px) translateZ(50px)"
+        } else {
+            "perspective(200px) rotateY(45deg)"
+        };
+        let body =
+            rect.replace("TT", &format!("style=\"transform:{css};transform-origin:{}px {}px\"", origin.0, origin.1));
+        v.push(Shot::new(g, name, what, 100, 100, &body).reference(&with_m(m4_about(origin.0, origin.1, m))));
+    }
+    v
+}
+
+/// 4 × 4 の行列（行の順。点は列ベクトル）。
+type M4 = [[f64; 4]; 4];
+
+fn id4() -> M4 {
+    let mut m = [[0.0; 4]; 4];
+    for (i, r) in m.iter_mut().enumerate() {
+        r[i] = 1.0;
+    }
+    m
+}
+
+fn mul4(a: M4, b: M4) -> M4 {
+    let mut m = [[0.0; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            m[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    m
+}
+
+fn tr4(x: f64, y: f64, z: f64) -> M4 {
+    let mut m = id4();
+    m[0][3] = x;
+    m[1][3] = y;
+    m[2][3] = z;
+    m
+}
+
+fn persp4(d: f64) -> M4 {
+    let mut m = id4();
+    m[3][2] = -1.0 / d;
+    m
+}
+
+/// CSS の rotateY（matrix3d(cos,0,−sin,0, 0,1,0,0, sin,0,cos,0, 0,0,0,1) を行の順に）。
+fn roty4(deg: f64) -> M4 {
+    let (s, c) = deg.to_radians().sin_cos();
+    let mut m = id4();
+    m[0][0] = c;
+    m[0][2] = s;
+    m[2][0] = -s;
+    m[2][2] = c;
+    m
+}
+
+/// CSS の rotateX（matrix3d(1,0,0,0, 0,cos,sin,0, 0,−sin,cos,0, 0,0,0,1) を行の順に）。
+fn rotx4(deg: f64) -> M4 {
+    let (s, c) = deg.to_radians().sin_cos();
+    let mut m = id4();
+    m[1][1] = c;
+    m[1][2] = -s;
+    m[2][1] = s;
+    m[2][2] = c;
+    m
+}
+
+/// CSS の matrix3d（16 の数は列の順）。
+fn mat3d(a: [f64; 16]) -> M4 {
+    let mut m = [[0.0; 4]; 4];
+    for col in 0..4 {
+        for row in 0..4 {
+            m[row][col] = a[col * 4 + row];
+        }
+    }
+    m
+}
+
+/// 原点 (ox, oy) のまわりに掛ける（T(o) · M · T(−o)）。
+fn m4_about(ox: f64, oy: f64, m: M4) -> M4 {
+    mul4(mul4(tr4(ox, oy, 0.0), m), tr4(-ox, -oy, 0.0))
 }
 
 pub(crate) fn shots() -> Vec<Shot> {
     let mut v = grad_shots();
     v.extend(pattern_shots());
     v.extend(mask_shots());
+    v.extend(mask_coef_shots());
     v.extend(clip_shots());
     v.extend(blend_shots());
     v.extend(marker_shots());
@@ -1046,13 +1517,22 @@ pub(crate) fn points() -> Vec<Probe> {
             &format!("<linearGradient id=\"g\"/><rect {full} fill=\"url(#g) green\"/>"),
             (50, 50),
         ),
-        on_red(
-            gr,
-            "grad-obb-zero-fallback",
-            "objectBoundingBox の箱の高さが 0（水平の線）なら代わりの色",
-            &format!(
-                "{g_green}<line x1=\"10\" y1=\"50\" x2=\"90\" y2=\"50\" stroke=\"url(#g) green\" stroke-width=\"20\"/>"
+        yes_no(
+            on_red(
+                gr,
+                "grad-obb-zero-fallback",
+                "objectBoundingBox の箱の高さが 0（水平の線）なら代わりの色（青。グラデーションは緑の 2 つの stop）",
+                "<linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"green\"/><stop offset=\"1\" stop-color=\"green\"/></linearGradient><line x1=\"10\" y1=\"50\" x2=\"90\" y2=\"50\" stroke=\"url(#g) blue\" stroke-width=\"20\"/>",
+                (50, 50),
             ),
+            BLUE,
+            GREEN,
+        ),
+        shows_red(
+            gr,
+            "grad-obb-zero-onestop",
+            "箱の高さが 0 で stop が 1 つ（単色）・代わりの色なし（塗らないか、単色で塗るか）",
+            &format!("{g_green}<line x1=\"10\" y1=\"50\" x2=\"90\" y2=\"50\" stroke=\"url(#g)\" stroke-width=\"20\"/>"),
             (50, 50),
         ),
         shows_red(
@@ -1078,12 +1558,16 @@ pub(crate) fn points() -> Vec<Probe> {
             &format!("{g_green}<linearGradient id=\"h\" href=\"#g\" x2=\"0.5\"/><rect {full} fill=\"url(#h)\"/>"),
             (50, 50),
         ),
-        on_red(
-            gr,
-            "grad-href-attrs",
-            "href の先の属性（gradientUnits・x2）を受け継ぐ（左半分が緑）",
-            "<linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"100\"/><linearGradient id=\"h\" href=\"#g\"><stop offset=\".5\" stop-color=\"green\"/><stop offset=\".5\" stop-color=\"blue\"/></linearGradient><rect width=\"100\" height=\"100\" fill=\"url(#h)\"/>",
-            (25, 50),
+        yes_no(
+            on_red(
+                gr,
+                "grad-href-attrs",
+                "href の先の属性（gradientUnits=userSpaceOnUse・x2=40）を受け継ぐ（受け継げば x=30 は青、継がなければ緑）",
+                "<linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"40\"/><linearGradient id=\"h\" href=\"#g\"><stop offset=\".5\" stop-color=\"green\"/><stop offset=\".5\" stop-color=\"blue\"/></linearGradient><rect width=\"100\" height=\"100\" fill=\"url(#h)\"/>",
+                (30, 50),
+            ),
+            BLUE,
+            GREEN,
         ),
         on_red(
             gr,
@@ -1137,9 +1621,20 @@ pub(crate) fn points() -> Vec<Probe> {
         on_red(
             pa,
             "pat-obb",
-            "patternUnits の既定（objectBoundingBox）で幅 .5（タイルは箱の半分）",
-            "<pattern id=\"p\" width=\".5\" height=\".5\"><rect width=\"50\" height=\"50\" fill=\"green\"/></pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>",
-            (75, 75),
+            "patternUnits の既定（objectBoundingBox）で幅 .5（タイルは 50。中身 25 × 25 は x=60 に繰り返す）",
+            "<pattern id=\"p\" width=\".5\" height=\".5\"><rect width=\"25\" height=\"25\" fill=\"green\"/></pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>",
+            (60, 10),
+        ),
+        yes_no(
+            on_red(
+                pa,
+                "pat-obb-zero",
+                "objectBoundingBox の箱の高さが 0 の pattern（代わりの色の青を使うか）",
+                "<pattern id=\"p\" width=\".5\" height=\".5\"><rect width=\"1\" height=\"1\" fill=\"green\"/></pattern><line x1=\"10\" y1=\"50\" x2=\"90\" y2=\"50\" stroke=\"url(#p) blue\" stroke-width=\"20\"/>",
+                (50, 50),
+            ),
+            BLUE,
+            GREEN,
         ),
         on_red(
             pa,
@@ -1344,19 +1839,40 @@ pub(crate) fn points() -> Vec<Probe> {
             "<rect width=\"100\" height=\"100\" fill=\"green\" style=\"clip-path:shape(from 0 0, hline to 50px, vline to 100px, hline to 0, close)\"/>",
             (75, 50),
         ),
-        shows_red(
+        on_red(
             cl,
             "clip-css-percent-box",
-            "clip-path: inset(0 50% 0 0)（% は fill-box。rect が 50..100 なら 75 は消える）",
-            "<rect x=\"50\" width=\"50\" height=\"100\" fill=\"green\" style=\"clip-path:inset(0 50% 0 0)\"/><rect width=\"50\" height=\"100\" fill=\"green\"/>",
-            (80, 50),
+            "clip-path: inset(0 50% 0 0) の % は要素の箱（rect が 50..100 なら 50..75 が残る。表示の領域なら 0..50 で消える）",
+            "<rect x=\"50\" width=\"50\" height=\"100\" fill=\"green\" style=\"clip-path:inset(0 50% 0 0)\"/>",
+            (70, 50),
         ),
         shows_red(
             cl,
             "clip-css-view-box",
-            "clip-path: inset(0 50% 0 0) view-box（% は表示の領域）",
-            "<rect x=\"0\" width=\"100\" height=\"100\" fill=\"green\" style=\"clip-path:inset(0 50% 0 0) view-box\"/>",
-            (75, 50),
+            "clip-path: inset(0 50% 0 0) view-box（% は表示の領域：0..50 が残り、50..100 の rect は消える）",
+            "<rect x=\"50\" width=\"50\" height=\"100\" fill=\"green\" style=\"clip-path:inset(0 50% 0 0) view-box\"/>",
+            (70, 50),
+        ),
+        on_red(
+            cl,
+            "clip-css-default-box",
+            "箱を書かない clip-path: inset(0) の箱（線の外の半分が残れば stroke-box・border-box、消えれば fill-box）",
+            "<rect x=\"30\" y=\"30\" width=\"40\" height=\"40\" fill=\"green\" stroke=\"green\" stroke-width=\"20\" style=\"clip-path:inset(0)\"/>",
+            (25, 50),
+        ),
+        shows_red(
+            cl,
+            "clip-css-fill-box",
+            "clip-path: inset(0) fill-box は線の外の半分を切る",
+            "<rect x=\"30\" y=\"30\" width=\"40\" height=\"40\" fill=\"green\" stroke=\"green\" stroke-width=\"20\" style=\"clip-path:inset(0) fill-box\"/>",
+            (25, 50),
+        ),
+        on_red(
+            cl,
+            "clip-css-stroke-box",
+            "clip-path: inset(0) stroke-box は線の外の半分を残す",
+            "<rect x=\"30\" y=\"30\" width=\"40\" height=\"40\" fill=\"green\" stroke=\"green\" stroke-width=\"20\" style=\"clip-path:inset(0) stroke-box\"/>",
+            (25, 50),
         ),
     ];
     // 隔てた群：赤の上の g の中で multiply。隔てていれば緑のまま、隔てていなければ赤 × 緑で黒
@@ -1402,8 +1918,20 @@ pub(crate) fn points() -> Vec<Probe> {
         BLACK,
     ));
     // 影の木の照合（ADR-102 (3)）：Chrome と同じなら緑
+    // 地は path（rect の規則に当たらない。1 回目のレビュー：地の rect が規則で緑になり、中身を描かなくても効くに見えた）
+    let shadow_with = |name: &'static str, what: &'static str, css: &str, defs: &str, use_attrs: &str| Probe {
+        group: sh,
+        name,
+        what,
+        body: svg(&format!(
+            "<path d=\"M0 0H100V100H0z\" fill=\"red\"/><style>{css}</style><defs>{defs}</defs><use {use_attrs}/>"
+        )),
+        yes: GREEN,
+        no: RED,
+        point: (50, 50),
+    };
     let shadow = |name: &'static str, what: &'static str, css: &str, defs: &str, use_href: &str| {
-        on_red(sh, name, what, &format!("<style>{css}</style><defs>{defs}</defs><use href=\"{use_href}\"/>"), (50, 50))
+        shadow_with(name, what, css, defs, &format!("href=\"{use_href}\""))
     };
     let rr = |fill: &str| format!("<rect id=\"r\" width=\"100\" height=\"100\" fill=\"{fill}\"/>");
     v.extend([
@@ -1475,10 +2003,17 @@ pub(crate) fn points() -> Vec<Probe> {
             &format!("{}<g id=\"g\"><use href=\"#r\"/></g>", rr("green")),
             "#g",
         ),
-        shadow(
+        shadow_with(
             "use-shadow-use-attr",
-            "use の属性の規則（[data-x] rect）は中身に当たらない",
+            "use の属性の規則（[data-x] rect）は中身に当たらない（use に data-x がある）",
             "[data-x] rect{fill:red}",
+            &rr("green"),
+            "href=\"#r\" data-x=\"1\"",
+        ),
+        shadow(
+            "use-shadow-use-child",
+            "use > rect は中身に当たらない（影の根の親を use とみなさない）",
+            "use > rect{fill:red}",
             &rr("green"),
             "#r",
         ),
@@ -1488,8 +2023,8 @@ pub(crate) fn points() -> Vec<Probe> {
         on_red(cs, "css-translate", "translate: 50px 50px", "<rect width=\"50\" height=\"50\" fill=\"green\" style=\"translate:50px 50px\"/>", (75, 75)),
         on_red(cs, "css-rotate", "rotate: 90deg（原点 0 0）", "<rect y=\"-50\" width=\"50\" height=\"50\" fill=\"green\" style=\"rotate:90deg;transform-origin:0 0\"/>", (25, 25)),
         on_red(cs, "css-scale", "scale: 2", "<rect width=\"25\" height=\"25\" fill=\"green\" style=\"scale:2;transform-origin:0 0\"/>", (40, 40)),
-        on_red(cs, "css-order", "translate → rotate → scale → transform の順（translate: 50px 50px; rotate: 90deg）", "<rect y=\"-20\" width=\"20\" height=\"20\" fill=\"green\" style=\"translate:50px 50px;rotate:90deg;transform-origin:0 0\"/>", (60, 60)),
-        on_red(cs, "css-indiv-and-transform", "translate と transform を両方（足し合う）", "<rect width=\"20\" height=\"20\" fill=\"green\" style=\"translate:40px 0;transform:translate(10px,40px)\"/>", (60, 50)),
+        on_red(cs, "css-order", "translate → rotate → scale の順（translate: 50px 50px; rotate: 90deg; scale: 2。x=0..10・y=-10..0 の rect が 50..70 に来る）", "<rect y=\"-10\" width=\"10\" height=\"10\" fill=\"green\" style=\"translate:50px 50px;rotate:90deg;scale:2;transform-origin:0 0\"/>", (65, 65)),
+        on_red(cs, "css-indiv-and-transform", "個別の変形のあとに transform（translate: 50px 0 と transform: rotate(90deg)。正しい順なら 50..70 × 0..20）", "<rect y=\"-20\" width=\"20\" height=\"20\" fill=\"green\" style=\"translate:50px 0;transform:rotate(90deg);transform-origin:0 0\"/>", (60, 10)),
         on_red(cs, "css-3d-rotatey", "rotateY(60deg) は横が cos 60 倍（左半分は残る）", "<rect width=\"100\" height=\"100\" fill=\"green\" style=\"transform:rotateY(60deg);transform-origin:0 0\"/>", (25, 50)),
         shows_red(cs, "css-3d-rotatey-right", "同じ形の右半分は消える", "<rect width=\"100\" height=\"100\" fill=\"green\" style=\"transform:rotateY(60deg);transform-origin:0 0\"/>", (75, 50)),
         on_red(cs, "css-3d-translatez", "translateZ(50px) は平らな絵を変えない", "<rect width=\"100\" height=\"100\" fill=\"green\" style=\"transform:translateZ(50px)\"/>", (95, 95)),
