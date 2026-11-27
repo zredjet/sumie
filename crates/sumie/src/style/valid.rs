@@ -14,8 +14,9 @@ use crate::xml::lex::Span;
 pub(crate) enum Wide {
     Inherit,
     Initial,
-    /// `unset` と `revert`（利用者の段の規則を持たないので、`revert` は `unset` と同じ）
     Unset,
+    /// `revert`（SVG の既定の規則（UA の規則）に戻す。既定の規則のないプロパティは `unset` と同じ。ADR-116 (1)）
+    Revert,
     /// `revert-layer`（その宣言がないものとして、弱い宣言に戻す。ADR-74）
     RevertLayer,
 }
@@ -27,8 +28,10 @@ pub(crate) fn wide(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<
         Wide::Inherit
     } else if v.eat_ident(b"initial")? {
         Wide::Initial
-    } else if v.eat_ident(b"unset")? || v.eat_ident(b"revert")? {
+    } else if v.eat_ident(b"unset")? {
         Wide::Unset
+    } else if v.eat_ident(b"revert")? {
+        Wide::Revert
     } else if v.eat_ident(b"revert-layer")? {
         Wide::RevertLayer
     } else {

@@ -1785,3 +1785,43 @@ fn unit_b_round4() {
     .unwrap();
     assert_eq!(t.nodes.as_slice().len(), 2);
 }
+
+/// `revert` は SVG の既定の規則に戻し（根でない要素の transform-origin 0 0、入れ子の svg の overflow hidden）、既定の規則の
+/// ないプロパティは unset と同じ。`:link`・`:any-link` はどれにも当てない（ADR-116）。
+#[test]
+fn revert_and_link_follow_chrome_images() {
+    // transform-origin: revert は 0 0（unset なら 50% 50%）。0.5 倍で x 0..50
+    let t = build(&svg("<rect width=\"100\" height=\"100\" style=\"transform:scale(.5);transform-origin:revert\"/>"))
+        .unwrap();
+    let b = t.nodes.as_slice()[0].bounds;
+    assert!(b.x0.abs() < 1e-9 && (b.x1 - 50.0).abs() < 1e-9, "{b:?}");
+    let t = build(&svg("<rect width=\"100\" height=\"100\" style=\"transform:scale(.5);transform-origin:unset\"/>"))
+        .unwrap();
+    assert!((t.nodes.as_slice()[0].bounds.x0 - 25.0).abs() < 1e-9);
+    // 入れ子の svg の overflow: revert は hidden（切る。M3 は NotYet(Viewport)）。unset は visible
+    assert_eq!(
+        not_yet("<svg width=\"50\" style=\"overflow:visible;overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>"),
+        Later::Viewport
+    );
+    assert_eq!(
+        not_yet(
+            "<svg width=\"50\" overflow=\"visible\" style=\"overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>"
+        ),
+        Later::Viewport
+    );
+    build(&svg("<svg width=\"50\" style=\"overflow:unset\"><rect width=\"9\" height=\"9\"/></svg>")).unwrap();
+    // 既定の規則のないプロパティは unset と同じ（fill は受け継ぐ）。提示の属性にも勝つ
+    let t = build(&svg("<g fill=\"blue\"><rect width=\"5\" height=\"5\" fill=\"red\" style=\"fill:revert\"/></g>"))
+        .unwrap();
+    assert_eq!(t.nodes.as_slice()[0].fill, [0.0, 0.0, 255.0, 1.0]);
+    // all: revert も同じ
+    let t = build(&svg(
+        "<rect width=\"100\" height=\"100\" style=\"transform:scale(.5);all:revert;transform:scale(.5)\"/>",
+    ))
+    .unwrap();
+    assert!(t.nodes.as_slice().is_empty() || t.nodes.as_slice()[0].bounds.x0.abs() < 1e-9);
+    // :link・:any-link は当てない
+    let t = build(&svg("<style>:link > rect, :any-link > rect{fill:red} a:not(:link) > rect{stroke:blue}</style><a href=\"#x\"><rect width=\"5\" height=\"5\"/></a>")).unwrap();
+    assert_eq!(t.nodes.as_slice()[0].fill, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(t.nodes.as_slice()[0].stroke, [0.0, 0.0, 255.0, 1.0]);
+}

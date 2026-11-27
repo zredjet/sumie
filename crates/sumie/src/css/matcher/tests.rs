@@ -100,7 +100,8 @@ fn simple_selectors() {
         assert_eq!(hits(&out, r), ["r2"], "規則 {r}");
     }
     assert_eq!(hits(&out, 9), ["link"]);
-    assert_eq!(hits(&out, 10), ["link"]);
+    // :link・:any-link はどの要素にも当てない（画像として描く Chrome と同じ。ADR-116 (2)）
+    assert!(hits(&out, 10).is_empty());
     assert_eq!(hits(&out, 11), ["r3"]);
 }
 

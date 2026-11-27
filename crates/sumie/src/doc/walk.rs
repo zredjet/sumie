@@ -604,6 +604,8 @@ fn overflow_visible(
             match s.wide {
                 crate::style::cascade::WIDE_NONE => {}
                 crate::style::cascade::WIDE_INHERIT => return Ok(Some(false)),
+                // revert は既定の規則（入れ子の svg・symbol は hidden）：書いていないときと同じ（ADR-116 (1)）
+                crate::style::cascade::WIDE_REVERT => return Ok(None),
                 _ => return Ok(Some(true)),
             }
             let mut v = Values::new(bufs.of(s.src), s.value, budget);

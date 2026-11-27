@@ -9,7 +9,8 @@
 //!
 //! 複合は番号の順に決める（`:is()` などの中の選択子は外の複合より番号が小さいので、同じ要素で先に決まる）。要素ごとの
 //! 手間は「複合の数 ＋ 単純な選択子を照らす手間」で、後戻りがない。複合ごと・単純な選択子ごとに払い、属性を探す走査は
-//! 属性ごとに払う。要素の id・class・言語・`:link`・`:empty` は、使うときだけ要素ごとに 1 度だけ求める。後ろの兄弟を見る
+//! 属性ごとに払う。要素の id・class・言語・`:empty` は、使うときだけ要素ごとに 1 度だけ求める（`:link`・`:any-link` は SVG を
+//! 画像として描く Chrome と同じく、どの要素にも当てない。ADR-116 (2)）。後ろの兄弟を見る
 //! 擬似クラス（`:last-child` など）は、照合の前に兄弟の数を数えておく。確保は（深さ ＋ 1）× 複合の数のビットの 3 組と、
 //! 兄弟の数の表（使うときだけ）。
 //!
@@ -30,7 +31,7 @@ use crate::mem::{
     MVec, Plain, bytes_cmp, bytes_eq, bytes_eq_ignore_case, lower_bound_try, stable_sort, stable_sort_try,
 };
 use crate::xml::lex::{ScanMeter, Span};
-use crate::xml::{KIND_ELEMENT, NS_NONE, NS_SVG, NS_XLINK, NS_XML, Node, XmlDoc};
+use crate::xml::{KIND_ELEMENT, NS_NONE, NS_SVG, NS_XML, Node, XmlDoc};
 
 /// 照合の結果を受ける側（要素ごとに `element` のあと、当たった規則を規則の順に `rule`）。
 pub(crate) trait MatchSink {
@@ -59,7 +60,6 @@ struct Uses {
     id: bool,
     class: bool,
     lang: bool,
-    link: bool,
     empty: bool,
 }
 
@@ -77,7 +77,6 @@ fn uses(sheet: &Sheet, budget: &Budget<'_>) -> Result<Uses, Error> {
             S_ID => u.id = true,
             S_CLASS => u.class = true,
             S_LANG => u.lang = true,
-            S_LINK => u.link = true,
             S_EMPTY => u.empty = true,
             _ => {}
         }
@@ -92,7 +91,6 @@ struct Elem {
     class: u32,
     /// 言語の属性（自分か、受け継いだもの）
     lang: u32,
-    link: bool,
     empty: bool,
 }
 
@@ -106,11 +104,10 @@ fn elem_info(
     scoped: bool,
     budget: &Budget<'_>,
 ) -> Result<Elem, Error> {
-    let mut e = Elem { id: NONE, class: NONE, lang: NONE, link: false, empty: false };
+    let mut e = Elem { id: NONE, class: NONE, lang: NONE, empty: false };
     let mut xml_lang = NONE;
     let mut plain_lang = NONE;
-    let mut href = false;
-    if u.id || u.class || u.lang || u.link {
+    if u.id || u.class || u.lang {
         for k in n.attrs.start..n.attrs.end {
             budget.spend(cost::OP_STEP)?;
             let Some(a) = doc.attrs.as_slice().get(k as usize) else { break };
@@ -121,7 +118,6 @@ fn elem_info(
                 (NS_XML, b"lang") if xml_lang == NONE => xml_lang = k,
                 // 名前空間のない lang は SVG の要素のもの（SVG 2 §5.10。HTML と同じく、ほかの名前空間の要素は xml:lang だけ）
                 (NS_NONE, b"lang") if plain_lang == NONE && n.ns == NS_SVG => plain_lang = k,
-                (NS_NONE | NS_XLINK, b"href") => href = true,
                 _ => {}
             }
         }
@@ -134,7 +130,6 @@ fn elem_info(
     } else {
         parent_lang
     };
-    e.link = u.link && href && n.ns == NS_SVG && n.local.of(input) == b"a";
     if u.empty {
         // 子の要素も、長さのある文字もない（注釈と処理命令は節にならない。空の CDATA は数えない。Chrome と同じ）
         let mut empty = true;
@@ -1020,7 +1015,8 @@ impl Ctx<'_, '_> {
             }
             S_ROOT => n.parent == NONE,
             S_EMPTY => info.empty,
-            S_LINK => info.link,
+            // 画像として描くので、リンクの擬似クラスはどの要素にも当たらない（ADR-116 (2)）
+            S_LINK => false,
             S_NOT | S_IS => {
                 let mut any = false;
                 let mut sel = s.list;

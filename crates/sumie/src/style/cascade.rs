@@ -266,6 +266,13 @@ pub(crate) const WIDE_INITIAL: u8 = 2;
 pub(crate) const WIDE_UNSET: u8 = 3;
 /// `revert-layer`（候補にしない。弱い宣言に戻す）
 const WIDE_REVERT_LAYER: u8 = 4;
+/// `revert`（SVG の既定の規則に戻す。既定の規則のあるプロパティ（[`UA_RULED`]）だけに残し、ほかは `unset` にして置く。
+/// 使う側は「書いていない」と同じに扱う。ADR-116 (1)）
+pub(crate) const WIDE_REVERT: u8 = 5;
+
+/// SVG の既定の規則（Chrome の svg.css）が値を決めるプロパティ：根でない要素の `transform-origin: 0 0`、入れ子の svg・
+/// symbol などの `overflow: hidden`。
+const UA_RULED: [&[u8]; 4] = [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y"];
 
 const fn wide_code(w: Option<Wide>) -> u8 {
     match w {
@@ -273,6 +280,7 @@ const fn wide_code(w: Option<Wide>) -> u8 {
         Some(Wide::Inherit) => WIDE_INHERIT,
         Some(Wide::Initial) => WIDE_INITIAL,
         Some(Wide::Unset) => WIDE_UNSET,
+        Some(Wide::Revert) => WIDE_REVERT,
         Some(Wide::RevertLayer) => WIDE_REVERT_LAYER,
     }
 }
@@ -908,6 +916,13 @@ impl Out<'_, '_> {
     }
 
     fn put(&mut self, prop: PropertyId, key: Key, spec: Specified) -> Result<(), Error> {
+        // `revert` は既定の規則のないプロパティでは `unset` と同じ（ADR-116 (1)）
+        let spec =
+            if spec.wide == WIDE_REVERT && !PROPS.get(usize::from(prop)).is_some_and(|p| UA_RULED.contains(&p.name)) {
+                Specified { wide: WIDE_UNSET, ..spec }
+            } else {
+                spec
+            };
         let Some(s) = self.slots.get_mut(usize::from(prop)) else { return Ok(()) };
         if s.set != 0 && key < s.key() {
             return Ok(());

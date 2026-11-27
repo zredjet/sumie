@@ -137,7 +137,8 @@ fn css_wide_keywords() {
     let w = |s: &str| wide(s.as_bytes(), Span::new(0, s.len()), &budget).unwrap();
     assert_eq!(w(" inherit "), Some(Wide::Inherit));
     assert_eq!(w("INITIAL"), Some(Wide::Initial));
-    assert_eq!(w("revert"), Some(Wide::Unset));
+    assert_eq!(w("revert"), Some(Wide::Revert));
+    assert_eq!(w("unset"), Some(Wide::Unset));
     assert_eq!(w("revert-layer"), Some(Wide::RevertLayer));
     assert_eq!(w("inherit red"), None);
     assert_eq!(w("red"), None);

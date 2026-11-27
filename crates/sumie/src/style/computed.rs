@@ -769,7 +769,8 @@ pub(crate) fn compute(
             WIDE_NONE => None,
             WIDE_INHERIT => Some(true),
             WIDE_INITIAL => Some(false),
-            WIDE_UNSET => Some(inherited),
+            // revert は既定の規則のあるプロパティだけに残る（それぞれの所で扱う。ほかは unset と同じ）
+            WIDE_UNSET | crate::style::cascade::WIDE_REVERT => Some(inherited),
             _ => None,
         }
     };
@@ -1446,6 +1447,8 @@ fn transform(
                 og_known = parent.origin_known != 0;
                 c.origin_z = parent.origin_z;
             }
+            // revert は既定の規則（根でない要素の 0 0、根は初期の値）：書いていないときと同じ（ADR-116 (1)）
+            crate::style::cascade::WIDE_REVERT => {}
             WIDE_NONE => match origin(o, bufs, font, line, base, budget)? {
                 Some((v, z)) => {
                     og = v;
