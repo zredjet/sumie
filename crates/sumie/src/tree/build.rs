@@ -280,7 +280,11 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         let mut fx = effect_targets(d, item, budget)?;
         // 確かめずに受けた mask のまとめから来た mask-mode で mask の要素を指す要素はまだ描かない（Chrome はまとめごと捨てうるので
         // mode が違いうる。mask の要素を指さなければ mask はない。ADR-139・ADR-140）
-        if c.mask_mode & crate::style::computed::MASK_MODE_UNSURE != 0 && fx[1] != crate::xml::NONE && fx[1] != FX_DEAD
+        // clipPath の中身は群の mask を使わない（mode が絵に効かない。5 回目のレビュー）
+        if c.mask_mode & crate::style::computed::MASK_MODE_UNSURE != 0
+            && item.mode != MODE_CLIP
+            && fx[1] != crate::xml::NONE
+            && fx[1] != FX_DEAD
         {
             let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
             return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Mask), position }));

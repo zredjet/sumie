@@ -394,4 +394,8 @@ fn url_modifiers_review3() {
         }
     }
     assert_eq!(run("background", "url('#x' cross-origin(foo)) red"), Check::Bad);
+    // 正しい修飾子のあとの別の字句は壊れた値。値の終わりで閉じない修飾子は引数があれば受ける（Chrome と同じ。5 回目のレビュー）
+    assert_eq!(run("background-image", "url('#B' cross-origin(anonymous) foo)"), Check::Bad);
+    assert_eq!(run("background", "#ff0000 url('#x' cross-origin(anonymous"), Check::Sure);
+    assert_eq!(run("background", "#ff0000 url('#x' cross-origin("), Check::Bad);
 }

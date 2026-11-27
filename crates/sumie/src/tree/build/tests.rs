@@ -3001,6 +3001,13 @@ fn mask_review3_cases() {
             "{style}"
         );
     }
+    // clipPath の子は群の mask を使わないので断らない（5 回目のレビュー）
+    assert!(
+        build(&svg(&format!(
+            r##"{m}<clipPath id="cp"><rect width="100" height="50" style="mask: image-set(foo) luminance; mask-image: url(#A)"/></clipPath><rect width="100" height="100" style="clip-path: url(#cp)"/>"##
+        )))
+        .is_ok()
+    );
     // 根の背景：壊れた url の修飾子の宣言は捨て（前の宣言が生きる）、正しい修飾子は描く（Chrome と同じ）
     let root = |style: &str| {
         pixel_at(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" style="{style}"></svg>"##))(

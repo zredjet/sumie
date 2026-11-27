@@ -1326,7 +1326,7 @@ mod tests;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Background {
     pub(crate) color: Option<Span>,
-    /// 画像の層の印（[`IMAGE_GRADIENT`]・[`IMAGE_DATA`]）
+    /// 画像の層の印（[`IMAGE_GRADIENT`]・[`IMAGE_DATA`]・[`IMAGE_FUNCTION`]・[`IMAGE_UNCHECKED`]・[`IMAGE_MODIFIED`]）
     pub(crate) image: u8,
 }
 
