@@ -1002,6 +1002,9 @@ pub(crate) fn transform_css(
     Ok(Some((CssTransform { m, is_3d }, resolved)))
 }
 
+/// `translate` プロパティの読んだ値（平行移動の 3 成分か `none`、と % を解けたか）。
+pub(crate) type TranslateProp = (Option<[f64; 3]>, bool);
+
 /// CSS の `translate` プロパティ（`none` か 長さか割合 [長さか割合 長さ?]?。CSS Transforms 2）。`resolve` は
 /// [`transform_css`] と同じ。形が壊れていれば None、`none` は `Some((None, true))`。
 pub(crate) fn translate_prop(
@@ -1010,7 +1013,7 @@ pub(crate) fn translate_prop(
     viewport: bool,
     resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
     budget: &Budget<'_>,
-) -> Result<Option<(Option<[f64; 3]>, bool)>, Error> {
+) -> Result<Option<TranslateProp>, Error> {
     let mut v = Values::new(s, range, budget_ref(budget));
     if v.eat_ident(b"none")? {
         return Ok(v.at_end()?.then_some((None, true)));
