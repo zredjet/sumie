@@ -2990,11 +2990,23 @@ fn mask_review3_cases() {
         )),
         Later::Mask
     );
-    // mask のない要素は断らない（確かめずに受けたまとめの mode だけが残る）
-    assert!(
-        build(&svg(&format!(
-            r##"{m}<rect width="100" height="100" style="mask: image-set(foo) luminance; mask-image: none"/>"##
-        )))
-        .is_ok()
-    );
+    // mask のない要素・mask の要素を指さない要素は断らない（確かめずに受けたまとめの mode だけが残る。4 回目のレビュー）
+    for style in [
+        "mask: image-set(foo) luminance; mask-image: none",
+        "mask: image-set(foo) luminance; mask-image: url(#nothing)",
+        "mask: image-set(foo) luminance; mask-image: url(#r)",
+    ] {
+        assert!(
+            build(&svg(&format!(r##"{m}<rect id="r" width="100" height="100" style="{style}"/>"##))).is_ok(),
+            "{style}"
+        );
+    }
+    // 根の背景：壊れた url の修飾子の宣言は捨て（前の宣言が生きる）、正しい修飾子は描く（Chrome と同じ）
+    let root = |style: &str| {
+        pixel_at(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" style="{style}"></svg>"##))(
+            5, 5,
+        )
+    };
+    assert_eq!(root("background: #008000; background: url('#x' cross-origin(foo)) #ff0000"), [0, 128, 0, 255]);
+    assert_eq!(root("background: #008000; background: url('#x' cross-origin(anonymous)) #ff0000"), [255, 0, 0, 255]);
 }

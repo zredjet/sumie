@@ -1488,7 +1488,7 @@ fn effects(
         }
     }
     // mask-mode の頭の層の値（受け継がない。inherit は親の値。ADR-136）。確かめずに受けた mask のまとめから来た値（Chrome は
-    // まとめごと捨てうる）は印を持ち、mask の要素を指す要素はまだ描かない（ADR-139）
+    // まとめごと捨てうる）は印を持ち、mask の要素を指す要素は木を作る段がまだ描かない（ADR-139・ADR-140）
     if let Some(s) = p.mask_mode.as_ref() {
         budget.spend(cost::OP_STEP)?;
         let unsure = if s.pad[0] & crate::style::cascade::MASK_MODE_UNSURE != 0 { MASK_MODE_UNSURE } else { 0 };
@@ -1508,9 +1508,6 @@ fn effects(
                 mode | unsure
             }
         };
-    }
-    if c.mask_mode & MASK_MODE_UNSURE != 0 && c.mask_url.kind == PAINT_URL {
-        c.fx |= FX_MASK;
     }
     // 混ぜ方の種類（受け継がない。inherit は親の値）
     if let Some(s) = p.blend.as_ref() {

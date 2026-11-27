@@ -352,8 +352,8 @@ fn image_functions_review2() {
     assert_eq!(run("background-image", "light-dark(url(#B), url(#A))"), Check::Bad);
 }
 
-/// url の要求の修飾子（cross-origin()・integrity()・referrer-policy()）は確かめずに受ける（Chrome は受ける。C2b-B の 3 回目の
-/// レビュー。ADR-139）。
+/// url の要求の修飾子（`cross-origin(anonymous | use-credentials)`・`integrity(<文字列>)`・`referrer-policy(<言葉>)` を
+/// それぞれ 1 度まで）は受け、壊れた修飾子は捨てる（Chrome と同じ。C2b-B の 3・4 回目のレビュー。ADR-140）。
 #[test]
 fn url_modifiers_review3() {
     let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
@@ -366,10 +366,32 @@ fn url_modifiers_review3() {
         for v in [
             "url(\"#B\" cross-origin(anonymous))",
             "url('#B' referrer-policy(no-referrer))",
-            "url('#B' integrity('x') cross-origin(use-credentials))",
+            "url('#B' integrity('x') CROSS-ORIGIN(use-credentials))",
+            "url('#B'integrity('')referrer-policy(strict-origin-when-cross-origin))",
+            "url('#B' cross-origin(\\61nonymous))",
         ] {
-            assert_eq!(run(name, v), Check::Unsure, "{name}: {v}");
+            assert_eq!(run(name, v), Check::Sure, "{name}: {v}");
         }
-        assert_eq!(run(name, "url('#B' cross-origin(anonymous) foo)"), Check::Bad, "{name}");
+        for m in [
+            "foo",
+            "foo(bar)",
+            "src(x)",
+            "cross-origin(foo)",
+            "cross-origin()",
+            "cross-origin(none)",
+            "cross-origin(anonymous,)",
+            "integrity()",
+            "integrity(x)",
+            "integrity('a' 'b')",
+            "integrity(url(x))",
+            "referrer-policy(foo)",
+            "referrer-policy(default)",
+            "referrer-policy(no-referrer origin)",
+            "cross-origin(anonymous) cross-origin(anonymous)",
+        ] {
+            let v = format!("url('#B' {m})");
+            assert_eq!(run(name, &v), Check::Bad, "{name}: {v}");
+        }
     }
+    assert_eq!(run("background", "url('#x' cross-origin(foo)) red"), Check::Bad);
 }

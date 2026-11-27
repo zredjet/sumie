@@ -230,8 +230,9 @@ impl FontRec {
 /// 持つ：まだ描かない。ADR-137）。
 const MASK_LAYERS: u8 = 1;
 
-/// mask のまとめを確かめずに受けた（画像の関数か数学の関数がある。Chrome は捨てうる）。分けた `mask-mode` に
-/// [`MASK_MODE_UNSURE`] を置き、勝てば mask のある要素はまだ描かない（ADR-139）。
+/// mask のまとめを確かめずに受けた（引数を確かめない画像の関数（グラデーション・image-set・light-dark() など）か、位置と大きさの
+/// 数学の関数がある。Chrome は捨てうる）。分けた `mask-mode` に [`MASK_MODE_UNSURE`] を置き、勝てば mask の要素を指す要素は
+/// まだ描かない（ADR-139・ADR-140）。
 const MASK_UNSURE: u8 = 2;
 
 /// 分けた `mask-mode` の `pad[0]` の印：確かめずに受けたまとめから来た（[`MASK_UNSURE`]）。

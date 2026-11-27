@@ -1336,9 +1336,24 @@ pub(crate) const IMAGE_GRADIENT: u8 = 1;
 pub(crate) const IMAGE_DATA: u8 = 2;
 /// 画像の層に `image()`（色の画像など。Chrome は描く）がある（単位 3 の 5 回目のレビュー）。
 pub(crate) const IMAGE_FUNCTION: u8 = 4;
-/// 画像の層に引数を確かめない関数（`image-set()` などの包む関数・mask の `light-dark()`・url の修飾子）がある（`@supports` では
-/// 分からない。C2b-B の 2・3 回目のレビュー。ADR-138・ADR-139）。
+/// 画像の層に引数を確かめない関数（`image-set()` などの包む関数・mask の `light-dark()`）がある（`@supports` では分からない。
+/// C2b-B の 2 回目のレビュー。ADR-138）。
 pub(crate) const IMAGE_UNCHECKED: u8 = 8;
+/// 画像の url に URL の要求の修飾子（`cross-origin()` など）がある（形は確かめた。mask はまだ描かない：url ただ 1 つでない。
+/// ADR-140）。
+pub(crate) const IMAGE_MODIFIED: u8 = 16;
+
+/// `referrer-policy()` の言葉（Referrer Policy §3）。
+const REFERRER_POLICIES: &[&[u8]] = &[
+    b"no-referrer",
+    b"no-referrer-when-downgrade",
+    b"same-origin",
+    b"origin",
+    b"strict-origin",
+    b"origin-when-cross-origin",
+    b"strict-origin-when-cross-origin",
+    b"unsafe-url",
+];
 
 /// グラデーションの関数の名前。
 const GRADIENTS: &[&[u8]] = &[
@@ -1382,7 +1397,8 @@ pub(crate) fn starts_data(b: &[u8], budget: &Budget<'_>) -> Result<bool, Error> 
     Ok(n == 5 && head.eq_ignore_ascii_case(b"data:"))
 }
 
-/// 部分が画像（`none`・url・グラデーション・画像を包む関数）なら、その印（[`IMAGE_GRADIENT`]・[`IMAGE_DATA`]）。画像でなければ
+/// 部分が画像（`none`・url・グラデーション・画像を包む関数）なら、その印（[`IMAGE_GRADIENT`]・[`IMAGE_DATA`]・
+/// [`IMAGE_FUNCTION`]・[`IMAGE_UNCHECKED`]・[`IMAGE_MODIFIED`]）。画像でなければ
 /// None。包む関数は引数の中のグラデーションの関数と `data:` の url を探す。
 fn image_flags(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
     let budget = budget_ref(budget);
@@ -1423,9 +1439,9 @@ fn image_flags(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<Option<u8>, Er
         let t = lex.next()?;
         return Ok(Some(if data_url(&t, &mut lex)? { IMAGE_DATA } else { 0 }));
     }
-    // url( の関数は文字列 1 つと、URL の要求の修飾子（`cross-origin()`・`integrity()`・`referrer-policy()` など。関数の形は
-    // 確かめない：[`IMAGE_UNCHECKED`]）だけ（前後の空白はよい。`url("#a" foo)` は壊れた値。Chrome と同じ。C2b-B の 2・3 回目の
-    // レビュー。ADR-138・ADR-139）
+    // url( の関数は文字列 1 つと、URL の要求の修飾子（`cross-origin(anonymous | use-credentials)`・`integrity(<文字列>)`・
+    // `referrer-policy(<言葉>)` を、それぞれ 1 度まで・順は自由）だけ（前後の空白はよい。`url("#a" foo)`・壊れた修飾子は壊れた
+    // 値。Chrome と同じ。C2b-B の 2〜4 回目のレビュー。ADR-138〜ADR-140）。修飾子があれば [`IMAGE_MODIFIED`]
     if is_fn(&p.t, &[b"url"]) {
         let mut lex = Lexer::over(s, p.span, budget);
         let _ = lex.next()?;
@@ -1442,34 +1458,45 @@ fn image_flags(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<Option<u8>, Er
         if a.kind != Tk::Str {
             return Ok(None);
         }
-        let mut flags = 0u8;
+        let ident = |t: &crate::css::lex::Token, words: &[&[u8]]| {
+            t.kind == Tk::Ident && words.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+        };
+        let (mut seen, mut flags) = (0u8, 0u8);
         loop {
             let t = next()?;
-            match t.kind {
-                Tk::RParen => {
-                    if next()?.kind != Tk::Eof {
-                        return Ok(None);
-                    }
-                    break;
+            if t.kind == Tk::RParen {
+                if next()?.kind != Tk::Eof {
+                    return Ok(None);
                 }
-                // 値の終わりで閉じない関数は閉じたものとする（CSS Syntax）
-                Tk::Eof => break,
-                // 修飾子の関数（対応する `)` まで飛ばす）
-                Tk::Function => {
-                    flags |= IMAGE_UNCHECKED;
-                    let mut depth = 1u32;
-                    while depth > 0 {
-                        let u = next()?;
-                        match u.kind {
-                            Tk::Eof => break,
-                            Tk::Function | Tk::LParen | Tk::LBracket | Tk::LBrace => depth = depth.saturating_add(1),
-                            Tk::RParen | Tk::RBracket | Tk::RBrace => depth = depth.saturating_sub(1),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => return Ok(None),
+                break;
             }
+            // 値の終わりで閉じない関数は閉じたものとする（CSS Syntax）
+            if t.kind == Tk::Eof {
+                break;
+            }
+            let bit = if is_fn(&t, &[b"cross-origin"]) {
+                1u8
+            } else if is_fn(&t, &[b"integrity"]) {
+                2
+            } else if is_fn(&t, &[b"referrer-policy"]) {
+                4
+            } else {
+                return Ok(None);
+            };
+            if seen & bit != 0 {
+                return Ok(None);
+            }
+            seen |= bit;
+            let arg = next()?;
+            let ok = match bit {
+                1 => ident(&arg, &[b"anonymous", b"use-credentials"]),
+                2 => arg.kind == Tk::Str,
+                _ => ident(&arg, REFERRER_POLICIES),
+            };
+            if !ok || !matches!(next()?.kind, Tk::RParen | Tk::Eof) {
+                return Ok(None);
+            }
+            flags |= IMAGE_MODIFIED;
         }
         let data =
             a.escaped || starts_data(s.get(a.inner.start as usize..a.inner.end as usize).unwrap_or(&[]), budget)?;
@@ -1892,7 +1919,7 @@ pub(crate) struct MaskParts {
     pub(crate) mode: Option<Span>,
     /// 層の数
     pub(crate) layers: u32,
-    /// 引数を確かめない画像の関数（グラデーション・image-set など）がある
+    /// 引数を確かめない画像の関数（グラデーション・image-set・light-dark() など）がある
     pub(crate) unsure: bool,
     /// 位置か大きさに数学の関数（calc() など）がある（Chrome が受けるかは型と形で決まる：確かめずに受け、まだ描かない）
     pub(crate) math: bool,
@@ -2067,7 +2094,7 @@ fn mask_layer_of(
                 return Ok(None);
             }
             image = Some(p.span);
-            // url のほかの関数（グラデーション・包む関数・light-dark()）と url の修飾子は確かめずに受ける
+            // url のほかの関数（グラデーション・包む関数・light-dark()）は確かめずに受ける
             unsure |=
                 f & IMAGE_UNCHECKED != 0 || (p.t.kind == Tk::Function && !ident_is(s, p.t.inner, p.t.escaped, b"url"));
             i = i.saturating_add(1);

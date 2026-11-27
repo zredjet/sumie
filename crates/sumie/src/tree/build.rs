@@ -278,6 +278,13 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         // では不透明度・混ぜ方・隔てを使わない。ADR-114・ADR-117・ADR-123）
         let c = &item.computed;
         let mut fx = effect_targets(d, item, budget)?;
+        // 確かめずに受けた mask のまとめから来た mask-mode で mask の要素を指す要素はまだ描かない（Chrome はまとめごと捨てうるので
+        // mode が違いうる。mask の要素を指さなければ mask はない。ADR-139・ADR-140）
+        if c.mask_mode & crate::style::computed::MASK_MODE_UNSURE != 0 && fx[1] != crate::xml::NONE && fx[1] != FX_DEAD
+        {
+            let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
+            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Mask), position }));
+        }
         let in_clip = item.mode == MODE_CLIP;
         // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
         let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
