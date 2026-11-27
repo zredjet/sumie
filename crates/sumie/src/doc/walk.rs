@@ -553,13 +553,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
         let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
         // 親が SVG の子を置く入れ物（Chrome が子の clipPath・mask を作る要素。図形・use・グラデーション・title などの子は
-        // 作らない。ADR-127）
-        // foreignObject の直下の SVG の svg も（Chrome は外側の根として作る。ADR-128）
-        let in_container = doc.node(top.node).is_some_and(|p| {
-            p.ns == NS_SVG
-                && (container(p.local.of(input))
-                    || (p.local.of(input) == b"foreignObject" && svg_ns && local == b"svg"))
-        });
+        // 作らない。ADR-127）。foreignObject の中は使わない（foreignObject は対象外。Chrome は直下の svg を外側の根として
+        // 作るが、既知の差。ユーザーの判断。ADR-129）
+        let in_container = doc.node(top.node).is_some_and(|p| p.ns == NS_SVG && container(p.local.of(input)));
         let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use && in_container;
         let reach = reach_base && !hidden;
         // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none・contents の clipPath・mask は参照がないのと同じ
@@ -576,20 +572,13 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             };
         // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
         // 入れ子の svg・a などは作らない。ADR-126）
-        // foreignObject は、描く木の中で親が子を描く所にあれば、直下の svg の中の clipPath・mask を使う道になる（defs・mask・
-        // pattern・display: none の g の中と、content-visibility: hidden では作らない。Chrome と同じ。ADR-128）
-        let fo_pass = local == b"foreignObject"
-            && top.mode == MODE_MAIN
-            && top.children_rendered != 0
-            && comp.display_none == 0
-            && !cv_hidden
-            && !display_contents;
         let pass = content_root == 0
             && !rendered
             && reach
             && wanted & WANT_PATH != 0
-            && ((container(local) && (comp.display_none == 0 || local == b"g") && (box_less || !display_contents))
-                || fo_pass);
+            && container(local)
+            && (comp.display_none == 0 || local == b"g")
+            && (box_less || !display_contents);
         let descends = !self.opts.build || rendered || pass || content_root != 0;
         f(&WalkItem {
             node: next,

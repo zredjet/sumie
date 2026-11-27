@@ -2550,23 +2550,14 @@ fn clip_mask_review4_cases() {
     ] {
         assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [0, 0, 255, 255], "{wrap}");
     }
-    // foreignObject の直下の svg の中は、描く文脈なら使う（defs・mask の中・content-visibility: hidden では使わない。ADR-128）
-    for (wrap, cut) in [
-        (format!(r##"<foreignObject width="10" height="10"><svg>{clip30}</svg></foreignObject>"##), true),
-        (
-            format!(
-                r##"<foreignObject visibility="hidden" transform="scale(0)"><svg><g>{clip30}</g></svg></foreignObject>"##
-            ),
-            true,
-        ),
-        (format!(r##"<a><foreignObject><svg><defs>{clip30}</defs></svg></foreignObject></a>"##), true),
-        (format!(r##"<defs><foreignObject><svg>{clip30}</svg></foreignObject></defs>"##), false),
-        (format!(r##"<g display="none"><foreignObject><svg>{clip30}</svg></foreignObject></g>"##), false),
-        (format!(r##"<foreignObject style="content-visibility:hidden"><svg>{clip30}</svg></foreignObject>"##), false),
-        (format!(r##"<foreignObject>{clip30}</foreignObject>"##), false),
+    // foreignObject の中の clipPath・mask は使わない（foreignObject は対象外。Chrome は直下の svg の中を使うが既知の差。
+    // ユーザーの判断。ADR-129）
+    for wrap in [
+        format!(r##"<foreignObject width="10" height="10"><svg>{clip30}</svg></foreignObject>"##),
+        format!(r##"<a><foreignObject><svg><defs>{clip30}</defs></svg></foreignObject></a>"##),
+        format!(r##"<foreignObject>{clip30}</foreignObject>"##),
     ] {
-        let want = if cut { [255, 255, 255, 255] } else { [0, 0, 255, 255] };
-        assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), want, "{wrap}");
+        assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [0, 0, 255, 255], "{wrap}");
     }
     // 入れ物の中は使う
     for wrap in [
