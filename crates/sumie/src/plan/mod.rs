@@ -1556,6 +1556,10 @@ impl Tree {
         tot.plan_work =
             tot.plan_work.saturating_add((self.ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)));
         tot.active_rects = active.len() as u64;
+        // 据える被覆ごとの、矩形の並びと入れ子の積み上げに積む分（C2b-A・C2c の 2 回目のレビュー）
+        tot.plan_work = tot.plan_work.saturating_add((active.len() as u64).saturating_mul(
+            push_cost(size_of::<PixelBox>() as u64).saturating_mul(2).saturating_add(cost::OP_STEP.saturating_mul(8)),
+        ));
         // 表示の並びを順になめる（ADR-123）
         for op in self.ops.as_slice() {
             budget.spend(cost::OP_STEP)?;

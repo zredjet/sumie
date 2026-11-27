@@ -91,6 +91,8 @@ pub(crate) struct Globals {
     max_effect: u64,
     /// clip-path の値の最大のバイト数（CSS の基本の形のパスの命令・座標の上限と、読む手間。ADR-130）
     max_clip_shape: u64,
+    /// url でも none でもない clip-path の宣言がある（図形ごとに線の箱を求めうる。ADR-133）
+    any_shape_clip: bool,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
 }
@@ -378,6 +380,11 @@ pub(crate) fn node_weights<'b>(
             }
             if s.wide == WIDE_NONE && p == clip_ps {
                 g.max_clip_shape = g.max_clip_shape.max(s.value.len() as u64);
+                let buf = bufs.of(s.src);
+                let v = s.value.of(buf).trim_ascii();
+                if !has_url(buf, s.value, budget)? && !v.eq_ignore_ascii_case(b"none") {
+                    g.any_shape_clip = true;
+                }
             }
             let kind = if p == fill_id || p == stroke_id {
                 DECL_PAINT
@@ -617,7 +624,13 @@ pub(crate) fn node_weights<'b>(
             x = x
                 .saturating_add(paint_of(i).saturating_mul(2))
                 // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）
-                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(3))
+                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
+                // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線は内側の尖りも探す。ADR-133）
+                .saturating_add(if g.any_shape_clip {
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT.saturating_add(cost::SBOX_CURVE))
+                } else {
+                    0
+                })
                 .saturating_add(lookups)
                 .saturating_add(write)
                 .saturating_add(node_push);

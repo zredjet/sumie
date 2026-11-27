@@ -251,6 +251,9 @@ pub(crate) const SHAPE_COORDS: u64 = 50;
 pub(crate) const SHAPE_WRITE: u64 = 120;
 /// 外接矩形の区間 1 つの手間（写して、曲線は導関数の根を求める）。
 pub(crate) const BOUNDS_SEGMENT: u64 = 16;
+/// 線の箱の曲線・弧の区間 1 つで、内側の輪郭の尖りを探す手間（決まった刻み 16 ＋ 2 分 16 回 × 刻みの数まで、1 回 2 単位。
+/// `geom::sbox`。ADR-133）。
+pub(crate) const SBOX_CURVE: u64 = (17 + 16 * 16) * 2;
 /// パスのデータ・`points`・破線の宣言の 1 バイトを読む手間の上限（字句・数・置き場に書く分。パスのデータは敵対的な形で
 /// 1 バイトあたり 14.4 単位だった：`values::path` の試験 `work_and_verbs_per_byte`）。
 pub(crate) const DECL_BYTE: u64 = 32;

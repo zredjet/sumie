@@ -21,7 +21,8 @@ pub(crate) struct Pen {
     pub(crate) miter_limit: f64,
 }
 
-/// 線の箱を `r` に足す（区間ごとに [`cost::BOUNDS_SEGMENT`] を払う）。太さが 0 以下か有限でなければ何も足さない。
+/// 線の箱を `r` に足す（区間ごとに [`cost::BOUNDS_SEGMENT`] を、曲線と弧はさらに [`cost::SBOX_CURVE`] を払う）。太さが 0
+/// 以下か有限でなければ何も足さない。
 pub(crate) fn add_stroke_bounds(r: &mut Rect, path: PathRef<'_>, pen: &Pen, budget: &Budget<'_>) -> Result<(), Error> {
     if !(pen.half > 0.0 && pen.half.is_finite()) {
         return Ok(());
@@ -44,6 +45,10 @@ pub(crate) fn add_stroke_bounds(r: &mut Rect, path: PathRef<'_>, pen: &Pen, budg
                 if let Some((t0, t1)) = seg_tangents(&seg) {
                     let (u0, u1) = (unit(t0), unit(t1));
                     side_points(r, &seg, pen.half);
+                    if matches!(seg, PathSeg::Quad(..) | PathSeg::Cubic(..) | PathSeg::ArcTo(..)) {
+                        budget.spend(cost::SBOX_CURVE)?;
+                        cusp_points(r, &seg, pen.half);
+                    }
                     match sub.last {
                         Some(prev) => join(r, from, prev, u0, pen),
                         None => sub.first = Some(u0),
@@ -186,6 +191,90 @@ fn side_points(r: &mut Rect, seg: &PathSeg, h: f64) {
         _ => {}
     }
 }
+
+/// 曲線の内側の輪郭の尖り（太さの半分 × 曲率 = 1 の所。そこでは輪郭の向きが 0 になり、外接矩形の端になりうる）の点を足す。
+/// `g(t) = h²·(p′ × p″)² − |p′|⁶` の符号の変わる所を、決まった刻み（[`CUSP_STEPS`]）でなめて 2 分（[`CUSP_HALVINGS`] 回）で
+/// 絞り、そこの両側の輪郭の点を足す（2 乗して多項式にした式。Skia の線の輪郭の外接矩形に合わせる。ADR-133）。
+fn cusp_points(r: &mut Rect, seg: &PathSeg, h: f64) {
+    // 導関数（t か θ）
+    let d = |t: f64| -> Option<(Point, Point, Point)> {
+        match *seg {
+            PathSeg::Quad(p0, p1, p2) => {
+                let d1 = Point::new(
+                    2.0 * ((1.0 - t) * (p1.x - p0.x) + t * (p2.x - p1.x)),
+                    2.0 * ((1.0 - t) * (p1.y - p0.y) + t * (p2.y - p1.y)),
+                );
+                let d2 = Point::new(2.0 * (p2.x - 2.0 * p1.x + p0.x), 2.0 * (p2.y - 2.0 * p1.y + p0.y));
+                Some((crate::geom::quad_at(p0, p1, p2, t), d1, d2))
+            }
+            PathSeg::Cubic(p0, p1, p2, p3) => {
+                let u = 1.0 - t;
+                let d1 = Point::new(
+                    3.0 * (u * u * (p1.x - p0.x) + 2.0 * u * t * (p2.x - p1.x) + t * t * (p3.x - p2.x)),
+                    3.0 * (u * u * (p1.y - p0.y) + 2.0 * u * t * (p2.y - p1.y) + t * t * (p3.y - p2.y)),
+                );
+                let d2 = Point::new(
+                    6.0 * (u * (p2.x - 2.0 * p1.x + p0.x) + t * (p3.x - 2.0 * p2.x + p1.x)),
+                    6.0 * (u * (p2.y - 2.0 * p1.y + p0.y) + t * (p3.y - 2.0 * p2.y + p1.y)),
+                );
+                Some((crate::geom::cubic_at(p0, p1, p2, p3, t), d1, d2))
+            }
+            PathSeg::ArcTo(p, a) => {
+                let th = a.theta1 + a.dtheta * t;
+                let (sn, cs) = (math::sin(th), math::cos(th));
+                let [m0, m1, m2, m3] = a.m;
+                let k = a.dtheta;
+                let d1 = Point::new(k * (-m0 * sn + m1 * cs), k * (-m2 * sn + m3 * cs));
+                let d2 = Point::new(-k * k * (m0 * cs + m1 * sn), -k * k * (m2 * cs + m3 * sn));
+                Some((a.at_from(p, th), d1, d2))
+            }
+            _ => None,
+        }
+    };
+    let g = |t: f64| -> f64 {
+        let Some((_, d1, d2)) = d(t) else { return f64::NAN };
+        let cross = d1.x * d2.y - d1.y * d2.x;
+        let sq = d1.x * d1.x + d1.y * d1.y;
+        h * h * cross * cross - sq * sq * sq
+    };
+    let mut prev_t = 0.0f64;
+    let mut prev = g(0.0);
+    for i in 1..=CUSP_STEPS {
+        let t = f64::from(i) / f64::from(CUSP_STEPS);
+        let cur = g(t);
+        if prev.is_finite() && cur.is_finite() && (prev < 0.0) != (cur < 0.0) && prev != 0.0 {
+            let (mut lo, mut hi, mut glo) = (prev_t, t, prev);
+            for _ in 0..CUSP_HALVINGS {
+                let mid = (lo + hi) / 2.0;
+                let gm = g(mid);
+                if !gm.is_finite() {
+                    break;
+                }
+                if (gm < 0.0) == (glo < 0.0) {
+                    lo = mid;
+                    glo = gm;
+                } else {
+                    hi = mid;
+                }
+            }
+            if let Some((pt, d1, _)) = d((lo + hi) / 2.0) {
+                let n = left(unit(d1));
+                for k in [h, -h] {
+                    let q = off(pt, n, k);
+                    if q.finite() {
+                        r.add(q);
+                    }
+                }
+            }
+        }
+        prev_t = t;
+        prev = cur;
+    }
+}
+
+/// 尖りを探す刻みの数と、2 分の回数（[`cusp_points`]。手間は [`cost::SBOX_CURVE`] の内）。
+const CUSP_STEPS: u32 = 16;
+const CUSP_HALVINGS: u32 = 16;
 
 /// 頂点 `v` の角（入る向き `u`・出る向き `w`。単位の長さ）。
 fn join(r: &mut Rect, v: Point, u: Point, w: Point, pen: &Pen) {

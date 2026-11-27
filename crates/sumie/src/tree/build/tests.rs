@@ -2771,6 +2771,21 @@ fn clip_shapes_review1_cases() {
     assert!(
         build(&svg(r##"<clipPath id="c"><rect visibility="hidden" width="5" height="5" style="clip-path: circle(10px)"/><rect width="50" height="50"/></clipPath><rect width="100" height="100" clip-path="url(#c)"/>"##)).is_ok()
     );
+    // clipPath の中の hidden な use の CSS の形は断る（参照先が visible なら描く子：ADR-125 (1)。C2b-A・C2c の 2 回目のレビュー）
+    assert_eq!(
+        not_yet(
+            r##"<defs><rect id="r" width="100" height="100" visibility="visible"/></defs><clipPath id="c"><use href="#r" visibility="hidden" style="clip-path: inset(0 50% 0 0)"/></clipPath><rect width="100" height="100" clip-path="url(#c)"/>"##
+        ),
+        Later::Clip
+    );
+    // 曲線の線の箱は内側の尖りも入る（自分の線を切らない。Chrome は線の最後の行 62）
+    let p = pixel_at(&svg(&format!(
+        r##"{white}<path d="M 20 50 A 40 5 0 0 1 100 50" fill="none" stroke="#008000" stroke-width="30" style="clip-path: stroke-box"/>"##
+    )));
+    let q = pixel_at(&svg(&format!(
+        r##"{white}<path d="M 20 50 A 40 5 0 0 1 100 50" fill="none" stroke="#008000" stroke-width="30"/>"##
+    )));
+    assert!((55..64).all(|y| p(60, y) == q(60, y)));
     // polygon の点の長さが解けなければ描かない（ほかの形と同じ）
     assert_eq!(
         not_yet(r##"<rect width="9" height="9" style="clip-path: polygon(0 0, 1e308in 0, 0 100%)"/>"##),

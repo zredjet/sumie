@@ -197,6 +197,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         root_box: d.size.known().map_or(Rect::EMPTY, |s| Rect { x0: 0.0, y0: 0.0, x1: s.width, y1: s.height }),
         root_blend: false,
         bbox_need: 0,
+        sbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
         shapes: MVec::with_capacity(budget, cap(w.clip_shapes)?)?,
     };
@@ -333,6 +334,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             if let Some(rec) = shape {
                 o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
                 out.shapes.push(rec)?;
+                // 線の箱を求める（形の clip の群が開いている間だけ。ADR-133）
+                out.sbox_need = out.sbox_need.saturating_add(1);
             }
         }
         out.open.push(o)?;
@@ -359,6 +362,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         shapes: _,
         root_blend,
         bbox_need: _,
+        sbox_need: _,
         bbox_only,
     } = out;
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
@@ -568,6 +572,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     // 外接矩形の要る数は、効果の群のときだけ足したので、そのときだけ引く（型紙の根の clip-path は数えない）
     if has_fx && o.kind == 0 {
         out.bbox_need = out.bbox_need.saturating_sub(1);
+    }
+    if o.shape != crate::xml::NONE {
+        out.sbox_need = out.sbox_need.saturating_sub(1);
     }
     // 型紙の根：型紙を閉じる（clipPath の要素自身の clip-path は型紙の被覆に掛ける。mask の要素の mask は使わない：Chrome と
     // 同じ。ADR-114 (4)）
@@ -1095,6 +1102,8 @@ struct Out<'b> {
     root_blend: bool,
     /// 外接矩形の要る開いた要素の数（clip-path・mask の群。0 なら図形の外接矩形を求めない）
     bbox_need: u32,
+    /// 線の箱の要る開いた要素の数（CSS の基本の形の clip-path の群。0 なら線の箱を求めない。ADR-133）
+    sbox_need: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
 }
@@ -1205,7 +1214,7 @@ fn visit(
     // clip-path の形は群が描く（読めた形だけ。clipPath の中身は描かない。ADR-130）
     if c.fx & FX_CLIP != 0
         && !out.open.last().is_some_and(|o| o.node == item.node && o.shaped != 0)
-        && !(item.mode == MODE_CLIP && c.visibility != VISIBLE)
+        && !(item.mode == MODE_CLIP && c.visibility != VISIBLE && n.local.of(input) != b"use")
     {
         return not_yet(Later::Clip);
     }
@@ -1402,7 +1411,7 @@ fn visit(
         // 線の箱：線があれば（塗りの種類に依らず。太さ 0 は線がない）線の輪郭のちょうどの外接矩形（破線は見ない。Chrome と同じ。
         // ADR-130）
         let mut sbox = local;
-        if c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
+        if out.sbox_need > 0 && c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
             let l = &c.line;
             let pen = crate::geom::sbox::Pen {
                 half: c.stroke_width / 2.0,
