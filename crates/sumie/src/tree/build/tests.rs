@@ -2799,3 +2799,42 @@ fn clip_shapes_review1_cases() {
         Later::Clip
     );
 }
+
+/// C2b-A・C2c の 3 回目のレビューの形（ADR-134）。
+#[test]
+fn clip_shapes_review3_cases() {
+    // 刻みの間の近い 2 つの根の尖りも線の箱に入る（自分の線を切らない：clip のない絵と同じ。Chrome は x = 144 まで描く）
+    let page = |clip: &str| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><g transform="translate(40 40)"><path d="M2.76 24.59 C98.01 62.28 65.89 46.1 78.99 45.23" fill="none" stroke="#080" stroke-width="68.28"{clip}/></g></svg>"##
+        )
+    };
+    let p = pixel_at(&page(r#" style="clip-path: inset(0)""#));
+    let q = pixel_at(&page(""));
+    // 線の箱は (40 − 9.80, 40 − 7.16)–(40 + 107.62, 40 + 83.56)：その内は同じ（縁の画素だけが欠ける）
+    let mut drawn = 0;
+    for y in 33..123 {
+        for x in 110..147 {
+            assert_eq!(p(x, y), q(x, y), "({x}, {y})");
+            drawn += usize::from(q(x, y) != [255, 255, 255, 255] && x >= 120);
+        }
+    }
+    assert!(drawn > 90, "{drawn}");
+    // 値の中の注釈に url と書いた形も、線の箱の手間を見積もる（木を作る段の見積もり ≥ 実際：`build` が確かめる）
+    let arcs = "A 40 5 0 0 1 100 50 A 40 5 0 0 1 20 50 ".repeat(200);
+    for clip in ["circle(/* url */ 50%)", "circle(50%) /* url */ fill-box", "circle(50%) /* url */"] {
+        let t = build(&svg(&format!(
+            r##"<path d="M 20 50 {arcs}" fill="none" stroke="green" stroke-width="30" style="clip-path: {clip}"/>"##
+        )));
+        assert!(t.is_ok(), "{clip}");
+    }
+    // url の clip-path は形と見なさない（線の箱の手間を足さない）。escape で書いた url の関数も
+    for clip in ["url(#c)", "\\75 rl(#c)", "URL( '#c' )", "none"] {
+        let src = svg(&format!(
+            r##"<clipPath id="c"><rect width="9" height="9"/></clipPath><path d="M 20 50 {arcs}" stroke="green" style="clip-path: {clip}"/>"##
+        ));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let e = d.estimate_build(&Never).unwrap();
+        assert!(e.work < 400 * crate::cost::SBOX_CURVE, "{clip}: {}", e.work);
+    }
+}

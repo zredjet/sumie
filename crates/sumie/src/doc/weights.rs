@@ -133,37 +133,40 @@ const fn path_coords(bytes: u64) -> u64 {
 /// 属性のパスのデータが書く命令と座標の上限を、字句をなめて数える（命令の文字ごとに、続く数の個数を命令の引数の数で
 /// 割ったもの ＋ 1（`Z` のあとの暗黙の移動）。数は、数字か `.` で、前が数字でないものの数で数える（`1.5` を 2 つと数え、
 /// 多めになる）。弧は旗が次の数とつながりうるので 5 つで 1 つ。読むバイトを塊ずつ払う）。
-pub(crate) fn path_scan(v: &[u8], budget: &Budget<'_>) -> Result<(u64, u64), Error> {
-    // (引数の数, 命令 1 つの座標の数)
-    let arity = |c: u8| -> (u64, u64) {
+pub(crate) fn path_scan(v: &[u8], budget: &Budget<'_>) -> Result<PathCount, Error> {
+    // (引数の数, 命令 1 つの座標の数, 曲線・弧か)
+    let arity = |c: u8| -> (u64, u64, bool) {
         match c.to_ascii_lowercase_checked() {
-            b'm' | b'l' => (2, 2),
-            b'h' | b'v' => (1, 2),
-            b't' => (2, 4),
-            b'q' => (4, 4),
-            b's' => (4, 6),
-            b'c' => (6, 6),
-            b'a' => (5, 10),
-            _ => (0, 0),
+            b'm' | b'l' => (2, 2, false),
+            b'h' | b'v' => (1, 2, false),
+            b't' => (2, 4, true),
+            b'q' => (4, 4, true),
+            b's' => (4, 6, true),
+            b'c' => (6, 6, true),
+            b'a' => (5, 10, true),
+            _ => (0, 0, false),
         }
     };
     let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
-    let (mut verbs, mut coords) = (1u64, 2u64);
-    let mut cur: Option<(u64, u64)> = None;
+    let mut n = PathCount { verbs: 1, coords: 2, curves: 0 };
+    let mut cur: Option<(u64, u64, bool)> = None;
     let mut nums = 0u64;
     let mut prev_digit = false;
-    let flush = |cur: Option<(u64, u64)>, nums: u64, verbs: &mut u64, coords: &mut u64| {
-        let Some((a, c)) = cur else { return };
+    let flush = |cur: Option<(u64, u64, bool)>, nums: u64, n: &mut PathCount| {
+        let Some((a, c, curve)) = cur else { return };
         let k = if a == 0 { 1 } else { nums.div_ceil_checked(a).max(1) };
         // 暗黙の移動（2 つの座標）を含めて
-        *verbs = verbs.saturating_add(k).saturating_add(1);
-        *coords = coords.saturating_add(k.saturating_mul(c)).saturating_add(2);
+        n.verbs = n.verbs.saturating_add(k).saturating_add(1);
+        n.coords = n.coords.saturating_add(k.saturating_mul(c)).saturating_add(2);
+        if curve {
+            n.curves = n.curves.saturating_add(k);
+        }
     };
     for (k, &b) in v.iter().enumerate() {
         meter.pay(budget, k)?;
         let digit = b.is_ascii_digit();
         if b.is_ascii_alphabetic() && b != b'e' && b != b'E' {
-            flush(cur, nums, &mut verbs, &mut coords);
+            flush(cur, nums, &mut n);
             cur = Some(arity(b));
             nums = 0;
         } else if (digit || b == b'.') && !prev_digit {
@@ -171,19 +174,27 @@ pub(crate) fn path_scan(v: &[u8], budget: &Budget<'_>) -> Result<(u64, u64), Err
         }
         prev_digit = digit;
     }
-    flush(cur, nums, &mut verbs, &mut coords);
-    Ok((verbs, coords))
+    flush(cur, nums, &mut n);
+    Ok(n)
+}
+
+/// パスのデータが書く命令・座標と、そのうちの曲線・弧（2 次・3 次曲線と弧の区間）の数の上限（[`path_scan`]）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PathCount {
+    pub(crate) verbs: u64,
+    pub(crate) coords: u64,
+    pub(crate) curves: u64,
 }
 
 /// `d` の宣言が書く命令と座標の上限（属性と、escape のない CSS の `path("…")` は字句をなめて数え（`path` の字も命令として
 /// 数えるので多めになる）、escape のある CSS は解くと 1.5 倍まで長くなるのでバイト数の 2 倍から）。
-fn d_bound(buf: &[u8], value: Span, css: bool, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
+fn d_bound(buf: &[u8], value: Span, css: bool, budget: &Budget<'_>) -> Result<PathCount, Error> {
     let v = value.of(buf);
     if !css || !contains(v, b'\\', budget)? {
         return path_scan(v, budget);
     }
     let eff = (value.len() as u64).saturating_mul(2);
-    Ok((path_verbs(eff), path_coords(eff)))
+    Ok(PathCount { verbs: path_verbs(eff), coords: path_coords(eff), curves: path_verbs(eff) })
 }
 
 /// 値にバイト `c` があるか（読むバイトを塊ずつ払う）。
@@ -202,6 +213,8 @@ fn contains(v: &[u8], c: u8, budget: &Budget<'_>) -> Result<bool, Error> {
 const DECL_PAINT: u8 = 0;
 const DECL_D: u8 = 1;
 const DECL_DASH: u8 = 2;
+/// `clip-path`（CSS の基本の形になりうるかを見る）
+const DECL_CLIP: u8 = 3;
 
 /// 規則の並びの宣言（重なりを除いて 1 度だけ数える）。
 #[repr(C)]
@@ -211,22 +224,23 @@ struct SheetDecl {
     end: u32,
     kind: u8,
     pad: [u8; 7],
-    /// `d` の命令の数の上限
+    /// `d` の命令の数と、そのうちの曲線・弧の数の上限
     verbs: u64,
+    curves: u64,
 }
 
 impl Plain for SheetDecl {}
 
-/// 宣言 1 つを全体の量に足す（`d` なら命令の数の上限を返す）。
+/// 宣言 1 つを全体の量に足す（`d` なら命令の数と曲線・弧の数の上限を返す）。
 fn decl(
     g: &mut Globals,
-    max_d: &mut u64,
+    max_d: &mut PathCount,
     buf: &[u8],
     value: Span,
     css: bool,
     kind: u8,
     budget: &Budget<'_>,
-) -> Result<u64, Error> {
+) -> Result<PathCount, Error> {
     let bytes = value.len() as u64;
     match kind {
         DECL_PAINT => {
@@ -238,12 +252,20 @@ fn decl(
                 g.max_paint = g.max_paint.max(bytes);
                 g.paint_escaped |= escaped;
             }
-            Ok(0)
+            Ok(PathCount::default())
+        }
+        DECL_CLIP => {
+            if !g.any_shape_clip && shape_possible(buf, value, budget)? {
+                g.any_shape_clip = true;
+            }
+            Ok(PathCount::default())
         }
         DECL_D => {
             let eff = if css { bytes.saturating_mul(2) } else { bytes };
-            let (verbs, coords) = d_bound(buf, value, css, budget)?;
-            *max_d = (*max_d).max(verbs);
+            let n = d_bound(buf, value, css, budget)?;
+            let (verbs, coords) = (n.verbs, n.coords);
+            max_d.verbs = max_d.verbs.max(verbs);
+            max_d.curves = max_d.curves.max(n.curves);
             if css {
                 g.max_css_d = g.max_css_d.max(eff);
             }
@@ -252,14 +274,14 @@ fn decl(
                 g.decl_work.saturating_add(eff.saturating_mul(cost::PATH_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.decl_verbs = g.decl_verbs.saturating_add(verbs);
             g.decl_coords = g.decl_coords.saturating_add(coords);
-            Ok(verbs)
+            Ok(n)
         }
         _ => {
             g.keys = g.keys.saturating_add(1);
             g.decl_work =
                 g.decl_work.saturating_add(bytes.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.dashes = g.dashes.saturating_add(bytes);
-            Ok(0)
+            Ok(PathCount::default())
         }
     }
 }
@@ -326,6 +348,23 @@ fn has_url(buf: &[u8], span: crate::xml::lex::Span, budget: &Budget<'_>) -> Resu
     Ok(false)
 }
 
+/// `clip-path` の値が CSS の基本の形になりうるか（頭の字句が url の字句・`url(` の関数・`none` でない。注釈は字句を読む口が
+/// 飛ばすので、注釈の中の字に惑わされない。読むのは頭の字句まで。3 回目のレビュー）。
+fn shape_possible(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    use crate::css::lex::{Kind, Lexer, name_of};
+    let mut lx = Lexer::over(buf, value, budget);
+    loop {
+        let t = lx.next()?;
+        return Ok(match t.kind {
+            Kind::Whitespace => continue,
+            Kind::Eof | Kind::Url | Kind::BadUrl => false,
+            Kind::Function => !name_of(buf, t.inner, t.escaped, budget)?.is(b"url"),
+            Kind::Ident => !name_of(buf, t.inner, t.escaped, budget)?.is(b"none"),
+            _ => true,
+        });
+    }
+}
+
 /// 要素ごとの重み（展開した要素 1 つの手間）と、文書の全体の量を求める。`start` は要素ごとの辺の始まり（節の数 ＋ 1）。
 pub(crate) fn node_weights<'b>(
     doc: &XmlDoc,
@@ -348,7 +387,7 @@ pub(crate) fn node_weights<'b>(
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
-    let mut max_d = 0u64;
+    let mut max_d = PathCount::default();
     let mut sheet_decls: MVec<'_, SheetDecl> = MVec::new(budget);
     // use の中身の影の木の指定の値も、節を含む影の根ごとに数える（どの文脈の値でも足りるように。ADR-114 (8)）
     let mut sweep = Sweep::new(budget);
@@ -380,16 +419,17 @@ pub(crate) fn node_weights<'b>(
             }
             if s.wide == WIDE_NONE && p == clip_ps {
                 g.max_clip_shape = g.max_clip_shape.max(s.value.len() as u64);
-                let buf = bufs.of(s.src);
-                let v = s.value.of(buf).trim_ascii();
-                if !has_url(buf, s.value, budget)? && !v.eq_ignore_ascii_case(b"none") {
-                    g.any_shape_clip = true;
-                }
             }
             let kind = if p == fill_id || p == stroke_id {
                 DECL_PAINT
             } else if s.wide != WIDE_NONE {
                 continue;
+            } else if p == clip_ps {
+                // 形になりうるか（1 つ見つかれば、あとは読まない。規則の並びの宣言は 1 度だけ。3 回目のレビュー）
+                if g.any_shape_clip {
+                    continue;
+                }
+                DECL_CLIP
             } else if p == d_id {
                 DECL_D
             } else if p == dash_id {
@@ -400,10 +440,17 @@ pub(crate) fn node_weights<'b>(
             // 規則の並びの宣言は当たる要素で共有するので、宣言ごとに 1 度だけ数える（並べて重なりを除いてから。単位 3 の
             // レビュー）
             if s.src == SRC_SHEET {
-                if kind != DECL_PAINT {
+                if kind == DECL_D || kind == DECL_DASH {
                     g.sheet_keys_raw = g.sheet_keys_raw.saturating_add(1);
                 }
-                sheet_decls.push(SheetDecl { start: s.value.start, end: s.value.end, kind, pad: [0; 7], verbs: 0 })?;
+                sheet_decls.push(SheetDecl {
+                    start: s.value.start,
+                    end: s.value.end,
+                    kind,
+                    pad: [0; 7],
+                    verbs: 0,
+                    curves: 0,
+                })?;
                 continue;
             }
             decl(&mut g, &mut max_d, bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, kind, budget)?;
@@ -431,8 +478,9 @@ pub(crate) fn node_weights<'b>(
         if keep > 0 && sheet_decls.get(keep.saturating_sub(1)).is_some_and(|y| (y.start, y.kind) == (x.start, x.kind)) {
             continue;
         }
-        x.verbs = decl(&mut g, &mut max_d, sheet, Span { start: x.start, end: x.end }, true, x.kind, budget)?;
-        if x.kind != DECL_PAINT {
+        let n = decl(&mut g, &mut max_d, sheet, Span { start: x.start, end: x.end }, true, x.kind, budget)?;
+        (x.verbs, x.curves) = (n.verbs, n.curves);
+        if x.kind == DECL_D || x.kind == DECL_DASH {
             g.sheet_keys_kept = g.sheet_keys_kept.saturating_add(1);
         }
         if let Some(y) = sheet_decls.get_mut(keep) {
@@ -520,9 +568,9 @@ pub(crate) fn node_weights<'b>(
         let mut shaped = false;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
-        let mut own_d: Option<u64> = None;
+        let mut own_d: Option<PathCount> = None;
         for root in core::iter::once(NONE).chain(sweep.active().iter().copied()) {
-            let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<u64>);
+            let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<PathCount>);
             for s in styles.of_in(root, i as u32) {
                 budget.spend(cost::OP_STEP)?;
                 c_specs = c_specs.saturating_add(1);
@@ -548,16 +596,18 @@ pub(crate) fn node_weights<'b>(
                         sheet_decls
                             .get(j)
                             .filter(|x| x.start == s.value.start && x.kind == DECL_D)
-                            .map_or(max_d, |x| x.verbs)
+                            .map_or(max_d, |x| PathCount { verbs: x.verbs, coords: 0, curves: x.curves })
                     } else {
-                        d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?.0
+                        d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?
                     });
                 }
             }
             specs = specs.max(c_specs);
             spec_bytes = spec_bytes.max(c_bytes);
             own_d = match (own_d, c_d) {
-                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), Some(b)) => {
+                    Some(PathCount { verbs: a.verbs.max(b.verbs), coords: 0, curves: a.curves.max(b.curves) })
+                }
                 (a, b) => a.or(b),
             };
         }
@@ -613,21 +663,22 @@ pub(crate) fn node_weights<'b>(
             x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));
         }
         if shape(local) {
-            let segs = if basic_shape(local) {
-                cost::SHAPE_VERBS
+            let (segs, curves) = if basic_shape(local) {
+                (cost::SHAPE_VERBS, cost::SHAPE_CURVES)
             } else if local == b"path" {
-                own_d.unwrap_or(0)
+                own_d.map_or((0, 0), |n| (n.verbs, n.curves))
             } else {
-                points_verbs(doc.attr(input, node, NS_NONE, b"points", budget)?.map_or(0, |v| v.len() as u64))
+                let bytes = doc.attr(input, node, NS_NONE, b"points", budget)?.map_or(0, |v| v.len() as u64);
+                (points_verbs(bytes), 0)
             };
             let write = if basic_shape(local) { cost::SHAPE_WRITE } else { 0 };
             x = x
                 .saturating_add(paint_of(i).saturating_mul(2))
                 // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）
                 .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
-                // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線は内側の尖りも探す。ADR-133）
+                // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
-                    segs.saturating_mul(cost::BOUNDS_SEGMENT.saturating_add(cost::SBOX_CURVE))
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curves.saturating_mul(cost::SBOX_CURVE))
                 } else {
                     0
                 })

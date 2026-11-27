@@ -1022,7 +1022,7 @@ pub fn computed_values(d: &crate::Document<'_>, f: &mut dyn FnMut(&ComputedItem<
 
 /// パスのデータと `points` の読みと平坦化を通す（ファズの `path` の対象）。頭の 1 バイトで、読む口（下の 1 ビット：0 は
 /// パスのデータ、1 は `points`）と変形（次の 2 ビット）を選び、残りを値にする。確かめること：
-/// - 置き場に書く量は入力の 1 バイトあたり `cost::PATH_GEOMETRY_BYTES` 以下で、命令と座標の数は読む段の数え
+/// - 置き場に書く量は入力の 1 バイトあたり `cost::PATH_GEOMETRY_BYTES` 以下で、命令と座標と曲線・弧の数は読む段の数え
 ///   （`doc::weights::path_scan`）以下（`estimate_build` の上限）
 /// - 1 回の払いが中止の間隔を超えない・同じ入力で同じ結果
 /// - 平坦化で渡した点の数は区間ごとの分ける数の和（見積もりと同じ式）で、点は区間の厳密な外接矩形の中
@@ -1054,9 +1054,15 @@ pub fn path_ops(data: &[u8]) -> Check {
         };
         let bytes = (verbs.len() as u64).saturating_add((coords.len() as u64).saturating_mul(8));
         let limit = cost::PATH_GEOMETRY_BYTES.saturating_mul(text.len() as u64).saturating_add(64);
-        // 書いた命令と座標は、読む段の数え（`doc::weights::path_scan`。木を作る段の見積もりと置き場の容量）以下
-        let (sv, sc) = crate::doc::weights::path_scan(text, &b)?;
-        let over = head & 1 == 0 && (verbs.len() as u64 > sv || coords.len() as u64 > sc);
+        // 書いた命令と座標と曲線・弧は、読む段の数え（`doc::weights::path_scan`。木を作る段の見積もり（線の箱の手間）と
+        // 置き場の容量）以下
+        let n = crate::doc::weights::path_scan(text, &b)?;
+        let curves = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() }
+            .segments()
+            .filter(|s| matches!(s, PathSeg::Quad(..) | PathSeg::Cubic(..) | PathSeg::ArcTo(..)))
+            .count() as u64;
+        let over =
+            head & 1 == 0 && (verbs.len() as u64 > n.verbs || coords.len() as u64 > n.coords || curves > n.curves);
         if head & 1 == 0 && (bytes > limit || over) {
             return Err(Error::Limit(crate::error::LimitError {
                 resource: Resource::Memory,
