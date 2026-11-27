@@ -2738,3 +2738,49 @@ fn clips_apply_per_draw() {
     assert_eq!(p(50, 50)[..1], [195]);
     assert!(p(50, 50)[1] >= 126);
 }
+
+/// C2b-A・C2c の 1 回目のレビューの形（Chrome の値。ADR-132）。
+#[test]
+fn clip_shapes_review1_cases() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = r##"<rect width="100" height="100" fill="#fff"/>"##;
+    let green = [0, 128, 0, 255];
+    let w = [255, 255, 255, 255];
+    // 入れ物の線の箱に面積 0 の子（線のない横線・移動だけの path・use・入れ子の g）は入れない
+    for child in [
+        r##"<line x1="0" y1="5" x2="100" y2="5"/>"##,
+        r##"<g><line x1="0" y1="5" x2="100" y2="5"/></g>"##,
+        r##"<path d="M0 5" stroke="#000" stroke-width="2"/>"##,
+    ] {
+        let p = c(&format!(
+            r##"{white}<g style="clip-path: inset(0 0 0 50%)">{child}<rect x="50" y="10" width="40" height="80" fill="#008000"/></g>"##
+        ));
+        assert_eq!((p(60, 50), p(80, 50)), (w, green), "{child}");
+    }
+    // clip-path: inherit の em は親（宣言した要素）の文字の大きさで解く
+    let p = c(&format!(
+        r##"{white}<g style="font-size:10px; clip-path: circle(2em)"><rect width="100" height="100" fill="none"/><rect x="30" y="30" width="40" height="40" fill="#008000" style="font-size:2px; clip-path: inherit"/></g>"##
+    ));
+    assert_eq!((p(50, 35), p(35, 50)), (green, green));
+    // 折り返す round の角も線の箱（右端 10 が残る）
+    let p = c(&format!(
+        r##"{white}<polygon points="20,50 70,50" stroke="#008000" stroke-width="20" stroke-linejoin="round" style="clip-path: inset(0 0 0 50%)"/>"##
+    ));
+    assert_eq!((p(40, 50), p(76, 50)), (w, green));
+    // clipPath の隠れた子の CSS の形は断らない（使わない）
+    assert!(
+        build(&svg(r##"<clipPath id="c"><rect visibility="hidden" width="5" height="5" style="clip-path: circle(10px)"/><rect width="50" height="50"/></clipPath><rect width="100" height="100" clip-path="url(#c)"/>"##)).is_ok()
+    );
+    // polygon の点の長さが解けなければ描かない（ほかの形と同じ）
+    assert_eq!(
+        not_yet(r##"<rect width="9" height="9" style="clip-path: polygon(0 0, 1e308in 0, 0 100%)"/>"##),
+        Later::Clip
+    );
+    // -webkit-clip-path を書いた要素は url の clip-path も描かない（勝ち負けが分からない：断る）
+    assert_eq!(
+        not_yet(
+            r##"<clipPath id="c"><rect width="50" height="50"/></clipPath><rect width="100" height="100" style="clip-path: url(#c); -webkit-clip-path: none"/>"##
+        ),
+        Later::Clip
+    );
+}

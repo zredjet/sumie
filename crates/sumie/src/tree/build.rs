@@ -723,8 +723,10 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 Some(inv) => inv.map_or(Rect::EMPTY, |inv| b.transformed(&inv.then(&o.ctm_children))),
             };
             p.bbox = p.bbox.union(&map(o.bbox));
-            if !o.sbox.is_empty() {
-                p.sbox = p.sbox.union(&map(o.sbox));
+            // 線の箱は、写したあとに面積のある子の箱だけを足す（Chrome と同じ。塗りの箱は面積 0 も入れる。ADR-132）
+            let s = map(o.sbox);
+            if s.x1 > s.x0 && s.y1 > s.y0 {
+                p.sbox = p.sbox.union(&s);
             }
         }
         // Chrome が層にする群が中にあることを、外の群まで伝える
@@ -1201,7 +1203,10 @@ fn visit(
     };
     // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
     // clip-path の形は群が描く（読めた形だけ。clipPath の中身は描かない。ADR-130）
-    if c.fx & FX_CLIP != 0 && !out.open.last().is_some_and(|o| o.node == item.node && o.shaped != 0) {
+    if c.fx & FX_CLIP != 0
+        && !out.open.last().is_some_and(|o| o.node == item.node && o.shaped != 0)
+        && !(item.mode == MODE_CLIP && c.visibility != VISIBLE)
+    {
         return not_yet(Later::Clip);
     }
     if c.fx & FX_MASK != 0 {

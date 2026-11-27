@@ -202,6 +202,15 @@ fn join(r: &mut Rect, v: Point, u: Point, w: Point, pen: &Pen) {
     } else {
         (left(u), left(w))
     };
+    // ちょうど折り返す：round は外の半円（2 つの 4 分の 1 の弧）、miter は比が限りなく bevel（足すものはない）
+    if cross == 0.0 && dot < 0.0 {
+        if pen.join == 1 {
+            let n1 = left(u);
+            arc_axes(r, v, n1, u, h);
+            arc_axes(r, v, u, Point::new(-n1.x, -n1.y), h);
+        }
+        return;
+    }
     match pen.join {
         0 => {
             // 尖りの比 1 / cos(α/2)（α は曲がる角）が上限の内なら尖りの先

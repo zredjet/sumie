@@ -201,20 +201,24 @@ pub(crate) struct Computed {
     pub(crate) clip_shape: CDecl,
 }
 
-/// 宣言の場所（置き場 `src` と値の範囲。`set` が 0 ならない）。
+/// 宣言の場所（置き場 `src` と値の範囲。`set` が 0 ならない）と、宣言した要素の文字の大きさ・行の高さ（em などは宣言した
+/// 要素で解く：`inherit` は親の計算した値を受け継ぐ。Chrome と同じ。ADR-132）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CDecl {
     pub(crate) span: Span,
     pub(crate) src: u8,
     pub(crate) set: u8,
-    pub(crate) pad: [u8; 2],
+    pub(crate) pad: [u8; 6],
+    pub(crate) font_size: f64,
+    pub(crate) line_height: f64,
 }
 
 impl Plain for CDecl {}
 
 impl CDecl {
-    pub(crate) const NONE: CDecl = CDecl { span: Span { start: 0, end: 0 }, src: 0, set: 0, pad: [0; 2] };
+    pub(crate) const NONE: CDecl =
+        CDecl { span: Span { start: 0, end: 0 }, src: 0, set: 0, pad: [0; 6], font_size: 0.0, line_height: 0.0 };
 }
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
@@ -1417,7 +1421,14 @@ fn effects(
             c.clip_shape = match wide(s) {
                 Some(true) => parent.clip_shape,
                 Some(false) => CDecl::NONE,
-                None if on => CDecl { span: s.value, src: s.src, set: 1, pad: [0; 2] },
+                None if on => CDecl {
+                    span: s.value,
+                    src: s.src,
+                    set: 1,
+                    pad: [0; 6],
+                    font_size: c.font_size,
+                    line_height: c.line_height,
+                },
                 None => CDecl::NONE,
             };
         }
@@ -1466,6 +1477,12 @@ fn effects(
         // の形は NotYet。Chrome は同じプロパティの別名にする。ADR-130）
         if k == 0 {
             c.clip_shape = CDecl::NONE;
+            // url の clip-path も、勝ち負けが分からないので描かない（clip-path が none でなければ断る。C2b-A・C2c の 1 回目の
+            // レビュー）
+            if c.clip_url.kind == PAINT_URL {
+                c.clip_url = CPaint::NONE;
+                c.fx |= FX_CLIP;
+            }
         }
         // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
         // レビュー）

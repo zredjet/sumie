@@ -36,11 +36,11 @@ pub(crate) struct ShapeRec {
 
 impl Plain for ShapeRec {}
 
-/// 長さを px に解く（% と単位のない 0 はそのまま。解けなければ None）。
-fn fix(l: Length, c: &Computed, base: &Base, axis: Axis) -> Option<Length> {
+/// 長さを px に解く（% と単位のない 0 はそのまま。文字の大きさは宣言した要素のもの。解けなければ None）。
+fn fix(l: Length, font: (f64, f64), base: &Base, axis: Axis) -> Option<Length> {
     match l.unit {
         Unit::Percent | Unit::None => Some(l),
-        _ => resolve(l, c.font_size, c.line_height, base, axis).map(|v| Length::new(v, Unit::Px)),
+        _ => resolve(l, font.0, font.1, base, axis).map(|v| Length::new(v, Unit::Px)),
     }
 }
 
@@ -56,6 +56,8 @@ pub(crate) fn resolve_clip_shape(
         return Ok(None);
     }
     let Some(mut sh) = crate::values::shape::read_clip_shape(bufs.of(d.src), d.span, budget)? else { return Ok(None) };
+    // em などは宣言した要素の文字の大きさで（inherit は親の値：Chrome と同じ）
+    let font = (d.font_size, d.line_height);
     let axes: [Axis; 4] = match sh.kind {
         SHAPE_CIRCLE => [Axis::Diag; 4],
         SHAPE_ELLIPSE | SHAPE_XYWH => [Axis::X, Axis::Y, Axis::X, Axis::Y],
@@ -64,7 +66,7 @@ pub(crate) fn resolve_clip_shape(
     let mut ok = true;
     let mut lp = |p: &mut Lp, axis: Axis| {
         if p.kind == crate::values::shape::LP_LEN {
-            match fix(p.len, c, base, axis) {
+            match fix(p.len, font, base, axis) {
                 Some(l) => p.len = l,
                 None => ok = false,
             }
@@ -77,13 +79,28 @@ pub(crate) fn resolve_clip_shape(
     lp(ax, Axis::X);
     lp(ay, Axis::Y);
     for (k, r) in sh.radii.iter_mut().enumerate() {
-        match fix(*r, c, base, if k < 4 { Axis::X } else { Axis::Y }) {
+        match fix(*r, font, base, if k < 4 { Axis::X } else { Axis::Y }) {
             Some(l) => *r = l,
             None => ok = false,
         }
     }
     if !ok {
         return Ok(None);
+    }
+    // polygon の点の長さも解けるか（解けなければ描かない。ほかの形と同じ）
+    if sh.kind == SHAPE_POLYGON {
+        let budget = budget_ref(budget);
+        let mut vals = Values::new(bufs.of(d.src), sh.list, budget);
+        loop {
+            budget.spend(cost::OP_STEP)?;
+            let (Some(lx), Some(ly)) = (vals.length(false)?, vals.length(false)?) else { break };
+            if fix(lx, font, base, Axis::X).is_none() || fix(ly, font, base, Axis::Y).is_none() {
+                return Ok(None);
+            }
+            if !vals.eat(crate::css::lex::Kind::Comma)? {
+                break;
+            }
+        }
     }
     let (vw, vh, has_vp) = match base.viewport {
         Some((w, h)) => (w, h, 1),
@@ -92,8 +109,8 @@ pub(crate) fn resolve_clip_shape(
     Ok(Some(ShapeRec {
         shape: sh,
         vp: [vw, vh],
-        font_size: c.font_size,
-        line_height: c.line_height,
+        font_size: d.font_size,
+        line_height: d.line_height,
         src: d.src,
         has_vp,
         pad: [0; 6],
