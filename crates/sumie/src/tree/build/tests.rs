@@ -1924,7 +1924,8 @@ fn layers_follow_chrome() {
     let p = pixel_at(&svg(
         "<style>svg{background-color:#ff0000;opacity:.5}</style><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
     ));
-    assert_eq!(p(50, 50), [127, 128, 0, 255]);
+    // Chrome の値（normal の層の不透明度の重ね方。ADR-121 (3)）
+    assert_eq!(p(50, 50), [126, 128, 0, 255]);
     // α に畳むのは Chrome が畳む形（層・描く命令 1 つ・層を下ろす）だけ（C1 のレビュー 2 回目の Chrome の値。白の地に黒：
     // 層なら 179 × 179 → 126 で 129、畳めば .49 → 125 で 130）
     let white = |body: &str| pixel_at(&svg(&format!("<rect width=\"100\" height=\"100\" fill=\"#fff\"/>{body}")));
@@ -1971,6 +1972,27 @@ fn layers_follow_chrome() {
     assert_eq!(sym("opacity=\".7\"", ""), 130);
     // use の opacity と symbol の viewBox の組は層のまま（Chrome 129）
     assert_eq!(sym("", "opacity=\".7\""), 129);
+    // 隔ての層は様式で決まる：部分木に混ぜ方の要素があれば（塗らない・hidden・空の g でも）層にし、外の群は畳まない。
+    // display: none の要素と、群を作った要素の中の混ぜ方は数えない（ADR-121 (1)。C1 のレビュー 4 回目の Chrome の値）
+    let iso = |extra: &str| {
+        white(&format!("<g opacity=\".7\"><g style=\"isolation:isolate\">{r7}{extra}</g></g>"))(50, 50)[0]
+    };
+    assert_eq!(iso("<g style=\"mix-blend-mode:multiply\"/>"), 129);
+    assert_eq!(iso("<rect width=\"9\" height=\"9\" fill=\"none\" style=\"mix-blend-mode:multiply\"/>"), 129);
+    assert_eq!(iso("<rect width=\"9\" height=\"9\" visibility=\"hidden\" style=\"mix-blend-mode:multiply\"/>"), 129);
+    assert_eq!(iso("<g><rect width=\"9\" height=\"9\" fill=\"none\" style=\"mix-blend-mode:multiply\"/></g>"), 129);
+    assert_eq!(iso("<rect width=\"9\" height=\"9\" display=\"none\" style=\"mix-blend-mode:multiply\"/>"), 130);
+    assert_eq!(iso("<g opacity=\".5\"><g style=\"mix-blend-mode:multiply\"/></g>"), 130);
+    // 根の要素の不透明度はいつも層（ADR-121 (2)）：白の地で 129、透明の地で .7 × .7 は 125、.1 × .1 は 2
+    let root = |attrs: &str, fo: &str| {
+        pixel_at(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" {attrs}><rect width=\"100\" height=\"100\" fill-opacity=\"{fo}\"/></svg>"
+        ))(50, 50)
+    };
+    assert_eq!(root("style=\"background:#fff\" opacity=\".7\"", ".7")[0], 129);
+    assert_eq!(root("viewBox=\"0 0 50 50\" style=\"background:#fff\" opacity=\".7\"", ".7")[0], 129);
+    assert_eq!(root("opacity=\".7\"", ".7"), [0, 0, 0, 125]);
+    assert_eq!(root("opacity=\".1\"", ".1"), [0, 0, 0, 2]);
     // non-scaling-stroke の線だけの節は畳まない（Chrome は線の記録の中で変形を掛け直す）
     let ns = "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"none\" stroke=\"#000\" stroke-opacity=\".7\" stroke-width=\"20\" vector-effect=\"non-scaling-stroke\"/>";
     assert_eq!(white(&format!("<g opacity=\".7\">{ns}</g>"))(20, 50)[0], 129);

@@ -1,7 +1,10 @@
 //! 層の合成（不透明度と混ぜ方。W3C Compositing 1・2。ADR-114）。
 //!
-//! - 不透明度は四捨五入した 8 ビット（`op8`）で、層の乗算済みの画素に [`div255`] で掛けてから重ねる
-//! - normal は source-over（整数）。ほかの混ぜ方は、地と上の乗算済みの 8 ビットから乗算しない色に戻し、W3C の式
+//! - 不透明度は四捨五入した 8 ビット（`op8`）。0 は何も重ねない
+//! - normal で 0 < `op8` < 255 は、Chrome（`--disable-gpu`）の値から求めた 256 分の 1 の形で重ねる（ADR-121 (3)）：
+//!   `sc = op8 + 1`・`p = 0xFFFF − αs·sc`・`inv = (p + (p >> 8)) >> 8` として、どの成分も `(s·sc + d·inv) >> 8`
+//! - normal で `op8` = 255 は source-over（整数）。ほかの混ぜ方は、層の乗算済みの画素に [`div255`] で不透明度を掛け、
+//!   地と上の乗算済みの 8 ビットから乗算しない色に戻し、W3C の式
 //!   `co = αs(1 − αb)Cs + αsαb B(Cb, Cs) + (1 − αs)αb Cb`・`αo = αs + αb − αsαb` を `f64` で求めて四捨五入する（単位 A の
 //!   照らしで Chrome と全画素が同じ候補。difference と exclusion は ±1）
 //! - plus-lighter は乗算済みの和を 255 で頭打ちにする
@@ -18,6 +21,13 @@ pub(crate) fn composite(dst: &mut [u8], src: &[u8], op8: u8, blend: u8) {
         let (Some(d), Some(s)) = (dst.get_mut(at..at.saturating_add(4)), src.get(at..at.saturating_add(4))) else {
             break;
         };
+        if op8 == 0 {
+            break;
+        }
+        if blend == BLEND_NORMAL && op8 < 255 {
+            normal_with_opacity(d, s, op8);
+            continue;
+        }
         let mut sp = [0u32; 4];
         for (k, v) in sp.iter_mut().enumerate() {
             let x = u32::from(s.get(k).copied().unwrap_or(0));
@@ -44,6 +54,22 @@ pub(crate) fn composite(dst: &mut [u8], src: &[u8], op8: u8, blend: u8) {
         for (k, v) in d.iter_mut().enumerate() {
             *v = u8::try_from(out.get(k).copied().unwrap_or(0)).unwrap_or(u8::MAX);
         }
+    }
+}
+
+/// normal の層を不透明度 `op8`（1〜254）で重ねる（Chrome の値から求めた 256 分の 1 の形。ADR-121 (3)）。
+fn normal_with_opacity(d: &mut [u8], s: &[u8], op8: u8) {
+    let sc = u32::from(op8).saturating_add(1);
+    let sa = u32::from(s.get(3).copied().unwrap_or(0));
+    if sa == 0 {
+        return;
+    }
+    let p = 0xFFFFu32.saturating_sub(sa.saturating_mul(sc));
+    let inv = p.saturating_add(p >> 8) >> 8;
+    for (k, v) in d.iter_mut().enumerate() {
+        let sk = u32::from(s.get(k).copied().unwrap_or(0));
+        let o = sk.saturating_mul(sc).saturating_add(u32::from(*v).saturating_mul(inv)) >> 8;
+        *v = u8::try_from(o.min(255)).unwrap_or(u8::MAX);
     }
 }
 

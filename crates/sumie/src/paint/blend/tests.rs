@@ -121,3 +121,25 @@ fn blend_formulas_match_the_spec() {
         assert_eq!(got, want, "混ぜ方 {b}：地 {d:?}・上 {s:?}");
     }
 }
+
+/// normal の層を不透明度で重ねる値が Chrome（`--disable-gpu`）と同じ（C1 のレビュー 4 回目の照らし。ADR-121 (3)）。
+#[test]
+fn normal_opacity_matches_chrome() {
+    let over = |src: [u8; 4], o: f64, dst: [u8; 4]| {
+        let mut d = dst;
+        composite(&mut d, &src, crate::plan::opacity8(o), BLEND_NORMAL);
+        d
+    };
+    let black = [0, 0, 0, 255];
+    let white = [255, 255, 255, 255];
+    assert_eq!(over(black, 0.5, white)[0], 126);
+    assert_eq!(over(black, 0.7, white)[0], 75);
+    assert_eq!(over(black, 0.3, white)[0], 177);
+    assert_eq!(over(black, 0.9, white)[0], 24);
+    assert_eq!(over(black, 0.2, white)[0], 203);
+    assert_eq!(over(black, 0.5, [200, 200, 200, 255])[0], 99);
+    assert_eq!(over([64, 64, 64, 255], 0.5, white)[0], 158);
+    assert_eq!(over([255, 0, 0, 255], 0.5, white), [255, 126, 126, 255]);
+    // 不透明度 0 は何も重ねない
+    assert_eq!(over(black, 0.0, white), white);
+}
