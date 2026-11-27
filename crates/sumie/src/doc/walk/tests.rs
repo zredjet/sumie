@@ -183,6 +183,34 @@ fn css_individual_and_3d_transforms() {
     }
 }
 
+/// display: contents：g・use・入れ子の svg は箱を作らずに子を描き（変形・x・y・viewBox・切り取りは使わない。受け継ぎは残る）、
+/// ほかの要素は none と同じ（Chrome と同じ。ADR-114 (8)）。
+#[test]
+fn display_contents() {
+    let rows = run(&format!(
+        r##"<svg {X} width="100" height="100">
+        <g id="g" transform="translate(50 0)" fill="green" style="display:contents"><rect id="gr"/></g>
+        <defs><rect id="ref"/></defs><use id="u" href="#ref" x="50" style="display:contents"/>
+        <svg id="s" width="50" height="50" viewBox="0 0 10 10" style="display:contents"><rect id="sr" width="10%"/></svg>
+        <rect id="r" style="display:contents"/>
+        <a id="a" style="display:contents"><rect id="ar"/></a>
+        </svg>"##
+    ));
+    ctm_is(get(&rows, "gr"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert!(get(&rows, "g").1.contents && get(&rows, "gr").1.rendered);
+    // 受け継ぎは残る
+    assert_eq!(get(&rows, "gr").2, Used::Color(Color { r: 0.0, g: 128.0, b: 0.0, a: 1.0 }));
+    // use の x は使わない
+    ctm_is(get(&rows, "ref"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    // 入れ子の svg の viewBox と表示の領域は使わない（% は根の 100 × 100）
+    ctm_is(get(&rows, "sr"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(get(&rows, "sr").1.viewport, Some((100.0, 100.0)));
+    assert!(!get(&rows, "s").1.clips);
+    // ほかの要素は none と同じ
+    assert!(!get(&rows, "r").1.rendered);
+    assert!(!get(&rows, "a").1.rendered && !get(&rows, "ar").1.rendered);
+}
+
 #[test]
 fn rendered_subtrees() {
     let rows = run(&format!(

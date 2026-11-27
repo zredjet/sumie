@@ -23,8 +23,8 @@ use crate::doc::refs::{EDGE_FILL, EDGE_STROKE, fits, not_rendered, renders_child
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, FALLBACK_COLOR, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE,
-    PAINT_URL, PropIds, compute, resolve,
+    Axis, Base, Bufs, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE, FX_MASK,
+    G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds, compute, resolve,
 };
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
 use crate::xml::lex::Span;
@@ -50,6 +50,9 @@ pub(crate) struct WalkItem {
     pub(crate) clips: bool,
     /// 最も近い use の文脈の塗り（use の中身でなければ None）
     pub(crate) context: Option<UseContext>,
+    /// `display: contents` で自分の箱を作らない g・use・入れ子の svg（変形・位置・表示の領域・効果を使わずに子を描く。木を
+    /// 作る段は参照の辺の効果（clip-path・mask・filter）も使わない。ADR-114 (8)）
+    pub(crate) contents: bool,
 }
 
 /// たどり方。
@@ -229,6 +232,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             viewport: size,
             clips: false,
             context: None,
+            contents: false,
         })?;
         let mut w = Walker {
             d,
@@ -325,13 +329,24 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let hidden = if top.single != 0 { mark & crate::doc::refs::HIDDEN_SELF != 0 } else { mark != 0 };
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
-        let comp = compute(&top.computed, d.styles.of(next), &self.ids, &self.bufs, &b, budget)?;
+        let mut comp = compute(&top.computed, d.styles.of(next), &self.ids, &self.bufs, &b, budget)?;
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
-        let t = &comp.transform;
-        let det = t.a * t.d - t.b * t.c;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
         let symbol_instance = top.single != 0 && svg_ns && local == b"symbol";
+        // display: contents（CSS Display 3 §2.8・付録 B。Chrome と同じ。ADR-114 (8)）：g・use・入れ子の svg（と use の中の
+        // symbol）は自分の箱を作らずに子を描く（変形・use の x・y・viewBox・表示の領域と切り取り・不透明度と効果は使わない。
+        // 受け継ぎは残る）。ほかの要素は display: none と同じ
+        let display_contents = comp.fx & FX_CONTENTS != 0;
+        let box_less = display_contents && svg_ns && (matches!(local, b"g" | b"use" | b"svg") || symbol_instance);
+        if box_less {
+            comp.transform = Transform::IDENTITY;
+            comp.transform_known = 1;
+            comp.opacity = 1.0;
+            comp.fx &= !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | FX_CONTENTS);
+        }
+        let t = &comp.transform;
+        let det = t.a * t.d - t.b * t.c;
         let mut rendered = top.children_rendered != 0
             && svg_ns
             && known(local)
@@ -339,6 +354,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && fits(local, top.in_text != 0)
             && !hidden
             && comp.display_none == 0
+            && (box_less || !display_contents)
             && det != 0.0
             && det.is_finite();
         let mut ctm = top.ctm_children.then(&comp.transform);
@@ -356,7 +372,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
                 None => 0.0,
             })
         };
-        if svg_ns && local == b"use" {
+        if box_less {
+            // 箱を作らない：子は親の変形と表示の領域のまま
+        } else if svg_ns && local == b"use" {
             // 木を作るたどり方は x・y を CSS のプロパティ（計算した値）として読む（ADR-84 (6)。M1 の照合の道具は属性だけ）
             let (x, y) = if self.opts.build {
                 let gx = comp.geo.used(G_X, vp.map(|(w, _)| w));
@@ -425,6 +443,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         }
         // 表示の領域で切るか（入れ子の svg・use の中の symbol。overflow が visible・auto なら切らない）
         let clips = svg_ns
+            && !box_less
             && (local == b"svg" || symbol_instance)
             && !overflow_visible(d, next, self.overflow_ids, &self.bufs, budget)?;
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
@@ -438,6 +457,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             viewport: vp,
             clips,
             context,
+            contents: box_less,
         })?;
         // 木を作るたどり方は、描く木に入らない要素の部分木に降りない
         if self.opts.build && !rendered {

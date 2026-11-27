@@ -24,9 +24,9 @@ use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_CSS_TRANSFORM, FX_FILTER,
-    FX_ISOLATE, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL,
-    PAINT_CONTEXT_STROKE, VISIBLE, resolve,
+    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_BLEND, FX_CLIP, FX_CSS_TRANSFORM, FX_FILTER, FX_ISOLATE, FX_MASK,
+    G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE,
+    resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::{
@@ -436,9 +436,6 @@ fn visit(
     if c.fx & FX_CSS_TRANSFORM != 0 {
         return not_yet(Later::CssTransform);
     }
-    if c.fx & FX_CONTENTS != 0 {
-        return not_yet(Later::DisplayContents);
-    }
     // CSS の箱のプロパティ：根の箱（border・padding など）・どの要素の outline・rect の論理の大きさ（ADR-103）
     {
         use crate::style::props::{BOX_LOGICAL, BOX_OUTLINE, BOX_ROOT};
@@ -456,6 +453,10 @@ fn visit(
     let effective = |t: u32| (t as usize) < xml_nodes || !d.refs.of(t).is_empty();
     for e in d.refs.of(item.node) {
         budget.spend(cost::OP_STEP)?;
+        // display: contents で箱を作らない要素は、clip-path・mask・filter を使わない（ADR-114 (8)）
+        if item.contents && matches!(e.kind, EDGE_CLIP | EDGE_MASK | EDGE_FILTER) {
+            continue;
+        }
         match e.kind {
             EDGE_CLIP if effective(e.target) => return not_yet(Later::Clip),
             EDGE_MASK if effective(e.target) => return not_yet(Later::Mask),

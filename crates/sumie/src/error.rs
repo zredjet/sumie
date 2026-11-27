@@ -128,10 +128,8 @@ pub enum Later {
     Filter,
     /// 外接矩形の要る `transform-box`（fill-box など）の変形と、表示の領域の決まらない % の位置（M3）
     TransformBox,
-    /// CSS の個別の変形（`translate`・`rotate`・`scale`）と `offset-path`・道のある `offset`（M3）
+    /// `offset-path`・道のある `offset`（Motion Path。M7。ADR-113 (1)）
     CssTransform,
-    /// `display: contents`（M3）
-    DisplayContents,
     /// 根の背景の画像の層（`data:` の画像と `image()`。デコーダを渡す口と同じ M3）
     BackgroundImage,
     /// CSS の箱のプロパティ（根の `border`・`padding`・`margin`・`box-shadow`・`position` など、要素の `outline`、rect の

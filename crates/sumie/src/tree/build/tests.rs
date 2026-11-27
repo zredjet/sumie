@@ -647,8 +647,20 @@ fn more_not_yet_features() {
     for css in ["translate: 10px 10px", "rotate: 90deg", "scale: 3", "rotate: x 30deg", "translate: 1px 2px 3px"] {
         assert_eq!(build(&svg(&format!("{r} style=\"{css}\"/>"))).unwrap().nodes.len(), 1, "{css}");
     }
-    assert_eq!(not_yet("<g style=\"display: contents\"><rect width=\"5\" height=\"5\"/></g>"), Later::DisplayContents);
-    assert_eq!(not_yet(&format!("{r} style=\"display: contents\"/>")), Later::DisplayContents);
+    // display: contents：g は子を描き、rect は描かない（ADR-114 (8)）
+    assert_eq!(
+        build(&svg("<g style=\"display: contents\"><rect width=\"5\" height=\"5\"/></g>")).unwrap().nodes.len(),
+        1
+    );
+    assert_eq!(build(&svg(&format!("{r} style=\"display: contents\"/>"))).unwrap().nodes.len(), 0);
+    // 箱を作らない g の clip-path・mask・opacity は使わない
+    assert_eq!(
+        build(&svg("<clipPath id=\"c\"><rect/></clipPath><g style=\"display: contents\" opacity=\".5\" clip-path=\"url(#c)\"><rect width=\"5\" height=\"5\"/></g>"))
+            .unwrap()
+            .nodes
+            .len(),
+        1
+    );
     let m = "<mask id=\"m\"><rect width=\"5\" height=\"5\"/></mask>";
     for css in ["mask: url(#m) luminance", "mask: url(#m) no-repeat", "mask: linear-gradient(transparent, transparent)"]
     {
