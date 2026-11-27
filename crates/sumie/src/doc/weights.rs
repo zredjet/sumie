@@ -23,7 +23,7 @@ pub(crate) const PATH_NODE_BYTES: u64 = 240;
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 160;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
-pub(crate) const TEMPLATE_BYTES: u64 = 64;
+pub(crate) const TEMPLATE_BYTES: u64 = 112;
 pub(crate) const EFFECT_BYTES: u64 = 88;
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;

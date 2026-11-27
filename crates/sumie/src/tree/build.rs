@@ -729,6 +729,11 @@ fn start_template(
         linear: u8::from(linear),
         pad: [0; 3],
         region,
+        transform: if kind == TEMPLATE_CLIP && item.computed.transform.finite() {
+            item.computed.transform
+        } else {
+            Transform::IDENTITY
+        },
     })?;
     let mut o = Open::new(item, crate::xml::NONE, at.saturating_add(1), OPEN_ROOT);
     o.template = at;

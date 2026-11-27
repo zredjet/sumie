@@ -143,6 +143,8 @@ pub(crate) struct Template {
     pub(crate) pad: [u8; 3],
     /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
     pub(crate) region: [f64; 4],
+    /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）
+    pub(crate) transform: Transform,
 }
 
 impl Plain for Template {}

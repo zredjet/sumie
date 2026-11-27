@@ -546,8 +546,11 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
         let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
-        let reach = self.opts.build && !in_use && top.single == 0 && svg_ns && !hidden && !removed_in_use;
-        let content_root = if reach && wanted & WANT_ROOT != 0 {
+        let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use;
+        let reach = reach_base && !hidden;
+        // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none の clipPath・mask は参照がないのと同じ（Chrome と
+        // 同じ。ADR-123）
+        let content_root = if reach_base && !switch_hidden && comp.display_none == 0 && wanted & WANT_ROOT != 0 {
             match local {
                 b"clipPath" => MODE_CLIP,
                 b"mask" => MODE_MASK,
@@ -585,11 +588,11 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         if !descends {
             return Ok(true);
         }
-        // 型紙の根：clipPath の中身は clipPath の変形の座標系、mask の中身は mask の要素の座標系（参照ごとの変形は計画が掛ける）
+        // 型紙の根：中身は clipPath・mask の要素の座標系（clipPath の変形は objectBoundingBox の箱の外で、参照ごとに平らにする
+        // 段が掛ける。Chrome と同じ）。clipPath の変形が逆にできなければ中身を描かない
         let (mode, children_rendered, child_ctm, known_ctm) = if content_root == MODE_CLIP {
             let ok = det != 0.0 && det.is_finite() && own.transform.finite();
-            let t = if ok { own.transform } else { Transform::IDENTITY };
-            (MODE_CLIP, u8::from(ok), t, own.transform_known != 0)
+            (MODE_CLIP, u8::from(ok), Transform::IDENTITY, own.transform_known != 0)
         } else if content_root == MODE_MASK {
             (MODE_MASK, 1, Transform::IDENTITY, true)
         } else if pass {

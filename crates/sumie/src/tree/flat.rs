@@ -293,10 +293,12 @@ fn effect<'b>(
     let (bw, bh) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
     // objectBoundingBox の中身：箱の幅か高さが 0（空）なら中身を描かない（clip は何も残さず、mask は何も見せない）
     let degenerate = !(bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite());
+    // clipPath の変形は要素のユーザー座標系で、objectBoundingBox の箱の変形の外（Chrome と同じ）
+    let outer = base.then(&tp.transform);
     let content = if tp.units_obb != 0 {
-        base.then(&Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: bbox.x0, f: bbox.y0 })
+        outer.then(&Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: bbox.x0, f: bbox.y0 })
     } else {
-        base
+        outer
     };
     let skip = tp.units_obb != 0 && degenerate;
     let gi = u32::try_from(lower_bound(groups, |g| g.first < tp.first)).unwrap_or(u32::MAX);
