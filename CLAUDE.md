@@ -23,7 +23,8 @@ XML・CSS・パス・ラスタライズ・フォント・文字の組版まで�
 - Rust の edition 2024・stable（`rust-toolchain.toml` で 1.99.0 に固定）。ファズだけ nightly
 - 本番の依存：`libm = { version = "=0.2.16", default-features = false }` だけ。ほかを足すときは理由を書いて私に聞く
 - dev の依存（照合・計測の道具 `sumie-tools` と試験）：resvg `=0.48.1`（Kura と同じ feature：`text` だけ）・BLAKE3・確保を
-  数える確保器のクレートなど。ライブラリの `cargo test` には重い dev の依存を入れない。試験にも `unsafe` を書かない
+  数える確保器のクレート・照合の画像のデコーダ（道具だけ。Kura と同じ版。ADR-113 (6)）など。ライブラリの `cargo test` には
+  重い dev の依存を入れない。試験にも `unsafe` を書かない
 - OS に依存しない。Linux でも `cargo test` が通る。crates.io に公開しない（`publish = false`）
 - CI：GitHub Actions（公開のリポジトリ `zredjet/sumie`。ADR-54。`ubuntu-latest`・`ubuntu-24.04-arm`・`macos-15`（arm64）。ADR-22・ADR-44）。Kura は git の rev を
   固定した依存で取り込む（ADR-18）
@@ -148,7 +149,8 @@ docs/                      # 正本の文書
   `estimate_region`）の単位は、直前の回で「重大」が出た限り 4 回目・5 回目…と続ける（ADR-72・ADR-83・ADR-89）。単位は作業する Claude が決める（目安：docs の改訂・
   マイルストーンの計画・意味のまとまった実装の塊）。レビューのセッションは読むだけ（ファイルを変えない）で、指摘を重さ
   つきで返す。次の回も新しいセッションにし、前の回の指摘は渡さない。各回の指摘と、直したか・直さなかった理由を報告に書く。
-  重大の線引きと 3 回目以降の絞り方は ADR-100
+  重大の線引きと 3 回目以降の絞り方は ADR-100。M3 からは、4 回目からは前の回からの差分の後戻りだけを重大にする（ADR-108 (1)・
+  ADR-113 (7)）
 - 仕様の判断は推測せずに質問する（推奨を添える）。決まったら `docs/decisions.md` に追記する
 - コミットは小さく、`feat(path): 弧を 3 次曲線に分ける` の形（`feat`・`fix`・`test`・`docs`・`refactor`・`chore`、
   かっこの中はモジュール）。本文は日本語

@@ -149,9 +149,10 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 - [ ] `marker`（`orient`・単位・`viewBox`・`context-fill`・`context-stroke`）
 - [ ] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16）
 - [ ] 知らない要素と `foreignObject` の警告（FR-ST-02・requirements §4。M2 のレビューで見つけた漏れ。ADR-98 (11)）
-- [ ] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形と `offset-path`・`display: contents`・`mask` のまとめ・`shape()`・根の背景のグラデーションと data: の画像（M2 は NotYet。ADR-102 (6)(7)）
-- [ ] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline、rect の論理の大きさ）を
-  描くか既知の差にするかを決める（M2 は初期の値と同じ絵でなければ NotYet。ADR-103 (5)）
+- [ ] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形・3 次元の変形の関数（2 次元に潰す）・`display: contents`・`transform-box`・rect の論理の大きさ・`clip-path` の基本の形と `shape()`・`mask` のまとめの url の形（M2 は NotYet。ADR-102 (6)(7)・ADR-113 (1)。`offset` と CSS の画像の層は M7）
+- [ ] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline）は既知の差にして、描かずに
+  警告する（M2 は初期の値と同じ絵でなければ NotYet。resvg と今の Kura と同じ絵。2026-11-27、ユーザーの判断。ADR-113 (2)）
+- [ ] 中身の外接矩形の右か下が 0 以下の文書を resvg と同じ 100 × 100 にする（今は `Invalid`。ADR-113 (3)）
 - [ ] 細い線（太さ 1 画素以下）を区間ごとに Skia と同じ塗り方（主軸の列ごとの標本と src-over の重ね）で描く（M2 は区間を
   合わせた形の面積の被覆で、45° の線の鋭さ・継ぎ目・密な折れ線・重なりが既知の差。2026-11-24、ユーザーの判断。ADR-107 (7)(a)）
 
@@ -242,6 +243,8 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 - [ ] resvg との差の記録（`docs/differences.md`）
 - [ ] CSS の `calc()`・`var()`（カスタムプロパティ）・`attr()`（ADR-103 (5)(e)）と `@scope` を読む・当てる（M1 では壊れた値・飛ばすアットルールとして警告
   する。2026-11-23、ユーザーの判断。ADR-83 (3)）
+- [ ] `offset`（Motion Path）と CSS の画像の層（根の背景のグラデーションと data: の画像・`mask-image` のグラデーションと画像・mask の層の
+  位置・大きさ・繰り返し・合成）を描く（M3 では NotYet。2026-11-27、ユーザーの判断。ADR-113 (1)）
 - [ ] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
 - [ ] ファズ：全部の対象の時間の合計で 24 時間以上（文書の全体を描く対象は、そのうち 8 時間以上）
 - [ ] Kura に渡す口の確定と、Kura の側の変更の案（`docs/kura-integration.md`：Kura の今の SVG の呼び出しの一覧と、そのすべての
