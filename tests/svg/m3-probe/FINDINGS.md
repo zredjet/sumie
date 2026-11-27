@@ -198,10 +198,14 @@
   受け継ぐ。`display-contents-inherit`）。計算した値は contents のままで、子の `display: inherit` も contents（none と同じ。
   `display-contents-inherit-display`）。箱がないので content-visibility: hidden も効かない（`display-contents-cv`）。use の中の
   symbol の contents は none と同じ（`display-contents-symbol`。単位 B の 1 回目のレビュー）。contents の要素の不透明度と効果は
-  自分には効かないが、子の `inherit` はその値を受け継ぐ（`display-contents-opacity-inherit`。単位 B の 2 回目のレビュー）
+  自分には効かないが、子の `inherit` はその値を受け継ぐ（`display-contents-opacity-inherit`。単位 B の 2 回目のレビュー）。
+  contents の要素の条件（systemLanguage など）は見ずに子を描き（`display-contents-conditional`）、switch の子の contents は
+  その子孫が switch の選び方に入る（sumie は断る：`NotYet(DisplayContents)`。単位 B の 3 回目のレビュー）
 - rect の `inline-size`・`block-size` は幅・高さになる（Chrome）。width との勝ち負けはカスケードで決まる（論理と物理の組）：提示の
   属性の width より style の inline-size が勝ち、同じ style では後ろの宣言が勝つ（`rect-inline-size-then-width`・
   `rect-width-then-inline-size`）。縦書き（`writing-mode: vertical-rl` など）では inline-size が高さになる（`css-logical-vertical`・
-  `-below`。sumie は M5 まで断る：`NotYet(WritingMode)`）。image の inline-size も幅になる（単位 B の 2 回目のレビュー）
+  `-below`。sumie は M5 まで断る：`NotYet(WritingMode)`。`-webkit-writing-mode` も別名：`css-webkit-writing-mode`）。image の
+  inline-size も幅になる（単位 B の 2 回目のレビュー）。g の inline-size を rect の `inline-size: inherit`・`width: inherit` が受け
+  継ぐ（`css-logical-inherit`。単位 B の 3 回目のレビュー）
 - 根の border・padding・margin・border-radius・position・box-shadow（`box-shadow-visible` で内側の影）と rect の outline は、Chrome
   が描くか中身をずらすか切る（ADR-113 (2) で既知の差にすると決めたもの）
