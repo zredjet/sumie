@@ -2510,7 +2510,7 @@ fn clip_mask_review3_cases() {
     assert_eq!(p(30, 20), [0, 0, 255, 255]);
 }
 
-/// C2a の 4 回目のレビューの形（Chrome の値。ADR-127）。
+/// C2a の 4 回目のレビューの形（Chrome の値。ADR-127。foreignObject の中は ADR-129 の sumie の形）。
 #[test]
 fn clip_mask_review4_cases() {
     let c = |body: &str| pixel_at(&svg(body));
@@ -2556,9 +2556,16 @@ fn clip_mask_review4_cases() {
         format!(r##"<foreignObject width="10" height="10"><svg>{clip30}</svg></foreignObject>"##),
         format!(r##"<a><foreignObject><svg><defs>{clip30}</defs></svg></foreignObject></a>"##),
         format!(r##"<foreignObject>{clip30}</foreignObject>"##),
+        format!(r##"<defs><foreignObject><svg>{clip30}</svg></foreignObject></defs>"##),
+        format!(r##"<g display="none"><foreignObject><svg>{clip30}</svg></foreignObject></g>"##),
+        format!(r##"<switch><foreignObject><svg>{clip30}</svg></foreignObject><g/></switch>"##),
     ] {
         assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [0, 0, 255, 255], "{wrap}");
     }
+    let p = c(&format!(
+        r##"{white}<foreignObject><svg><mask id="m"><rect width="30" height="100" fill="#fff"/></mask></svg></foreignObject><rect width="100" height="100" fill="#00f" mask="url(#m)"/>"##
+    ));
+    assert_eq!(p(40, 50), [0, 0, 255, 255]);
     // 入れ物の中は使う
     for wrap in [
         format!(r##"<g display="none"><symbol>{clip30}</symbol></g>"##),
