@@ -5,9 +5,9 @@
 //!   [`OP_POP`] の前に、clip、mask の順に描く
 //! - 型紙（clipPath・mask の中身）は参照ごとに、型紙の座標系から根への変形を掛けた節の写しを節の置き場の後ろに足して描く
 //!   （幾何は共有する）。写しの数は木を作る段の重み（参照ごとの実体の数）の内
-//! - clip の型紙は、描く子が 42 以下で子に clip-path がなければ子の被覆の和（255 で頭打ち）、ほかは子ごとの被覆を
-//!   1 − (1 − a)(1 − b) で重ねる（Chrome と同じ。ADR-114 (6)）。clipPath の要素自身の clip-path は、参照する要素の座標系と箱で
-//!   被覆に掛ける
+//! - clip の型紙は、描く子が 42 以下で、子に none でない clip-path がなく、自身の clip-path が none か和の型の clipPath なら
+//!   子の被覆の和（255 で頭打ち。shape-rendering を見ない）、ほかは子ごとの被覆を 1 − (1 − a)(1 − b) で重ねる（Chrome と同じ。
+//!   ADR-114 (6)・ADR-125）。clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
 //! - 再帰しない：仕事の積み上げ（[`Task`]）で、節の並びの途中で効果を描くときは今の位置を積み直してから効果の仕事を積む
 
 use crate::budget::Budget;
@@ -16,8 +16,9 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
-    CLIP_EACH, CLIP_SUM, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END,
-    OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PathNode, TEMPLATE_CLIP, Template,
+    CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END,
+    OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PathNode, TEMPLATE_CLIP,
+    Template,
 };
 use crate::xml::NONE;
 
@@ -122,22 +123,9 @@ pub(crate) fn flatten<'b>(
     let main_end = u32::try_from(nodes.len()).map_err(|_| budget.too_large())?;
     let mut ops: MVec<'b, Op> = MVec::with_capacity(budget, ops_cap)?;
     let mut masks: MVec<'b, MaskInfo> = MVec::with_capacity(budget, masks_cap)?;
-    // clip の型紙ごとの型：描く子の要素の数（木を作る段が数えた。ADR-124）が 42 を超えるか、子に clip-path があれば子ごと
-    let mut each: MVec<'_, u32> = MVec::with_capacity(budget, templates.len())?;
-    each.resize_to(templates.len(), 0)?;
-    for (t, c) in templates.iter().zip(each.as_mut_slice().iter_mut()) {
-        budget.spend(cost::OP_STEP)?;
-        *c = t.children;
-    }
-    for g in groups.iter() {
-        budget.spend(cost::OP_STEP)?;
-        if g.owner != 0
-            && g.clip != NONE
-            && let Some(c) = each.as_mut_slice().get_mut(g.owner.saturating_sub(1) as usize)
-        {
-            *c = u32::MAX;
-        }
-    }
+    // clip の型紙ごとの型：描く子の要素の数（木を作る段が数えた。ADR-124）が 42 を超えるか、木を作る段が子ごとの印を付けた
+    // （子に none でない clip-path・自身の clip-path が引けない）か、自身の clip-path の鎖の先が子ごとなら子ごと（ADR-125）
+    let each = clip_kinds(templates, effects, budget)?;
     // clip・mask がなければ不透明度を α に畳める群：clip が和の型だけ（mask なし）か、参照がみな引けなかったなら畳む
     // （Chrome は形の clip を描くたびに掛け、不透明度は命令 1 つに畳む。ADR-124）
     fold_groups(nodes, groups, templates, effects, each.as_slice(), budget)?;
@@ -230,12 +218,14 @@ fn run_seq<'b>(
             }
             t.gi = t.gi.saturating_add(1);
         }
-        // 中に入った別の型紙の節と群は飛ばす（型紙は節と群の範囲が続いている。参照ごとになめない。始まる群を開いてから。ADR-124）
+        // 中に入った別の型紙の節と群は飛ばす（型紙は節と群の範囲が続いている。参照ごとになめない。始まる群を開いてから。
+        // 型紙の頭に別の型紙があっても、範囲の途中から終わりへ飛ぶ：範囲は入れ子なので、くり返せば外の型紙も飛ぶ。ADR-124・
+        // C2a の 2 回目のレビュー）
         if let Some(n) = nodes.as_slice().get(t.k as usize)
             && n.owner != t.owner
             && let Some(inner) = templates.get(n.owner.saturating_sub(1) as usize)
             && n.owner != 0
-            && inner.first == t.k
+            && inner.first <= t.k
             && inner.end > t.k
         {
             t.k = inner.end;
@@ -255,9 +245,13 @@ fn run_seq<'b>(
             k
         } else {
             let at = u32::try_from(nodes.len()).map_err(|_| budget.too_large())?;
+            // 和の型の clip の子は shape-rendering を見ずに反エイリアスで切る（Chrome と同じ。子ごとの型は crispEdges も使う。
+            // ADR-125）
+            let flags = if t.seq == SEQ_CLIP && t.mode == CLIP_SUM { n.flags & !CRISP } else { n.flags };
             nodes.push(PathNode {
                 transform: t.xform.then(&n.transform),
                 bounds: n.bounds.transformed(&t.xform),
+                flags,
                 ..n
             })?;
             at
@@ -299,6 +293,66 @@ fn run_seq<'b>(
 }
 
 /// clip・mask がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照がみな
+/// clip の型紙ごとの型の数（42 以下なら和の型。子ごとなら `u32::MAX`）：描く子の要素の数か、木を作る段の子ごとの印、または
+/// 自身の clip-path の鎖の先（引けた clipPath）が子ごと（Chrome と同じ。輪は取り除いてあるので鎖は有限。型紙ごとに 1 度だけ
+/// たどる。ADR-125）。
+fn clip_kinds<'b>(templates: &[Template], effects: &[Effect], budget: &'b Budget<'b>) -> Result<MVec<'b, u32>, Error> {
+    let n = templates.len();
+    let mut each: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
+    for t in templates {
+        budget.spend(cost::OP_STEP)?;
+        each.push(if t.each != 0 { u32::MAX } else { t.children })?;
+    }
+    // 0 まだ・1 決まった・2 たどっている
+    let mut state: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
+    state.resize_to(n, 0)?;
+    let mut path: MVec<'_, u32> = MVec::new(budget);
+    let next_of = |j: u32| -> Option<u32> {
+        let t = templates.get(j as usize)?;
+        let e = effects.get(t.clip as usize)?;
+        let u = e.template;
+        templates.get(u as usize).filter(|x| x.kind == TEMPLATE_CLIP).map(|_| u)
+    };
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if state.as_slice().get(i).copied() != Some(0) {
+            continue;
+        }
+        path.clear();
+        let mut j = i as u32;
+        let tail_each = loop {
+            budget.spend(cost::OP_STEP)?;
+            if let Some(s) = state.as_mut_slice().get_mut(j as usize) {
+                *s = 2;
+            }
+            path.push(j)?;
+            match next_of(j) {
+                None => break false,
+                Some(u) => match state.as_slice().get(u as usize).copied() {
+                    Some(0) => j = u,
+                    Some(1) => break each.as_slice().get(u as usize).is_some_and(|&c| c > CLIP_SUM_MAX),
+                    _ => break false,
+                },
+            }
+        };
+        // 鎖の後ろから決める
+        let mut next_each = tail_each;
+        while let Some(p) = path.pop() {
+            budget.spend(cost::OP_STEP)?;
+            if let Some(c) = each.as_mut_slice().get_mut(p as usize) {
+                if next_each {
+                    *c = u32::MAX;
+                }
+                next_each = *c > CLIP_SUM_MAX;
+            }
+            if let Some(s) = state.as_mut_slice().get_mut(p as usize) {
+                *s = 1;
+            }
+        }
+    }
+    Ok(each)
+}
+
 /// 引けなかったときに畳む：群の持ち主の同じ 1 つの節の塗りか線の α に不透明度を掛け、群の不透明度を 1 にする（ADR-124）。
 fn fold_groups(
     nodes: &mut MVec<'_, PathNode>,
@@ -416,7 +470,7 @@ fn effect<'b>(
     };
     let rect = if rect.x1 > rect.x0 && rect.y1 > rect.y0 { rect } else { Rect::EMPTY };
     let m = u32::try_from(masks.len()).unwrap_or(u32::MAX);
-    masks.push(MaskInfo { transform: base, rect, alpha: tp.alpha, linear: tp.linear, pad: [0; 6] })?;
+    masks.push(MaskInfo { transform: base, rect, alpha: tp.alpha, pad: [0; 7] })?;
     ops.push(Op { kind: OP_MASK_BEGIN, mode: 0, pad: [0; 2], a: m })?;
     stack.push(Task::op(OP_MASK_END, m))?;
     stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content))?;

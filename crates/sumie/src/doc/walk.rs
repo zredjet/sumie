@@ -548,17 +548,18 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
         let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use;
         let reach = reach_base && !hidden;
-        // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none の clipPath・mask は参照がないのと同じ（Chrome と
-        // 同じ。ADR-123）
-        let content_root = if reach_base && !switch_hidden && comp.display_none == 0 && wanted & WANT_ROOT != 0 {
-            match local {
-                b"clipPath" => MODE_CLIP,
-                b"mask" => MODE_MASK,
-                _ => 0,
-            }
-        } else {
-            0
-        };
+        // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none・contents の clipPath・mask は参照がないのと同じ
+        // （Chrome と同じ。ADR-123・ADR-125）
+        let content_root =
+            if reach_base && !switch_hidden && comp.display_none == 0 && !display_contents && wanted & WANT_ROOT != 0 {
+                match local {
+                    b"clipPath" => MODE_CLIP,
+                    b"mask" => MODE_MASK,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
         let pass = content_root == 0
             && !rendered
             && reach

@@ -23,7 +23,7 @@ pub(crate) const PATH_NODE_BYTES: u64 = 240;
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 168;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
-pub(crate) const TEMPLATE_BYTES: u64 = 120;
+pub(crate) const TEMPLATE_BYTES: u64 = 112;
 pub(crate) const EFFECT_BYTES: u64 = 88;
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
@@ -82,6 +82,9 @@ pub(crate) struct Globals {
     uses: u64,
     /// clipPath・mask の要素の数（型紙の表の上限）
     content_roots: u64,
+    /// clip-path・mask の値の最大のバイト数（木を作る段が要素の文脈の url を引き直す手間と、並びの節の辺の数の上限。
+    /// `inherit` の値は祖先の宣言なので、文書の全体の最大で数える。ADR-125）
+    max_effect: u64,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
 }
@@ -319,6 +322,7 @@ pub(crate) fn node_weights<'b>(
     let dash_id = lookup(b"stroke-dasharray", false);
     let fill_id = lookup(b"fill", false);
     let stroke_id = lookup(b"stroke", false);
+    let effect_ids = [lookup(b"clip-path", false), lookup(b"mask", false)];
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
@@ -349,6 +353,9 @@ pub(crate) fn node_weights<'b>(
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
             let p = Some(s.prop);
+            if s.wide == WIDE_NONE && effect_ids.contains(&p) {
+                g.max_effect = g.max_effect.max(s.value.len() as u64);
+            }
             let kind = if p == fill_id || p == stroke_id {
                 DECL_PAINT
             } else if s.wide != WIDE_NONE {
@@ -535,11 +542,18 @@ pub(crate) fn node_weights<'b>(
             .saturating_add(cost::copy(OPEN_BYTES))
             .saturating_add(edges.saturating_mul(cost::OP_STEP));
         if grp {
-            // 群の表に積む分と、clip・mask の効果を 2 つまで積む分（逆の変形で箱を写す）
+            // 群の表に積む分と、clip・mask の効果を 2 つまで積む分（逆の変形で箱を写す）。clip-path・mask の url を文脈の
+            // 計算した値から引き直し（escape を解いて id を引く）、要素の辺と並びの節の辺（url の数は値の 5 バイトに 1 つ
+            // まで）をなめる分（ADR-125）
+            let list = (g.max_effect / 5).saturating_add(1);
             x = x
                 .saturating_add(cost::OP_STEP.saturating_mul(7))
                 .saturating_add(cost::copy(GROUP_BYTES))
-                .saturating_add(cost::copy(EFFECT_BYTES).saturating_mul(2));
+                .saturating_add(cost::copy(EFFECT_BYTES).saturating_mul(2))
+                .saturating_add(cost::build_paint(g.max_effect, true, ids).saturating_mul(2))
+                .saturating_add(
+                    edges.saturating_mul(list.saturating_add(1)).saturating_mul(cost::OP_STEP).saturating_mul(2),
+                );
         }
         // 型紙の根：単位・領域・mask-type を読む（指定の値をなめる）
         if content_root {
@@ -670,6 +684,10 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_work(tasks, TASK_BYTES))
         .saturating_add(grow_work(frames, 4))
         .saturating_add(cost::fill(templates.saturating_mul(4)))
+        // clip の型紙ごとの型：型紙ごとに 4 つの手順と、鎖の一時の置き場（ADR-125）
+        .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(cost::copy(4))))
+        .saturating_add(cost::fill(templates))
+        .saturating_add(grow_work(templates, 4))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -683,11 +701,13 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(frames, OPEN_BYTES))
         .saturating_add(grow_bytes(tasks, TASK_BYTES))
         .saturating_add(grow_bytes(frames, 4))
-        .saturating_add(templates.saturating_mul(4))
+        .saturating_add(templates.saturating_mul(5))
+        .saturating_add(grow_bytes(templates, 4))
         .saturating_add(grow_bytes(ctxs, ctx))
         .saturating_add(grow_bytes(g.max_css_d, 1))
         .saturating_add(grow_bytes(g.max_points, 16))
         .saturating_add(grow_bytes(g.max_paint.saturating_mul(2), 1))
+        .saturating_add(grow_bytes(g.max_effect.saturating_mul(2), 1))
         .saturating_add(out_bytes.saturating_mul(2))
         .saturating_add(report_bytes);
     BuildWeights {

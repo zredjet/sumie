@@ -323,7 +323,9 @@ impl Gen<'_, '_> {
         }
         // clip-path と mask（参照先がなければ参照がないのと同じ。末尾から読む）
         if self.s.tail_chance(24) {
-            self.attr("clip-path", "url(#gc)");
+            // 引けない参照も（隔てる。ADR-125）
+            let v = self.s.tail_pick(&["url(#gc)", "url(#gc)", "url(#gc)", "url(#nothere)"]).to_string();
+            self.attr("clip-path", &v);
         }
         if self.s.tail_chance(16) {
             self.attr("mask", "url(#gm)");
@@ -610,9 +612,25 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         let interp = g.s.tail_pick(&["sRGB", "linearRGB", "auto"]);
         let munits = g.s.tail_pick(&["objectBoundingBox", "userSpaceOnUse"]);
         // 入れ子の形：clipPath 自身の clip-path・子の clip-path と use・mask の中の群と混ぜ方と clip・不透明度の群の中の型紙
-        let own = if g.s.tail_chance(96) { " clip-path=\"url(#gc2)\"" } else { "" };
+        // 自身の clip-path：和の型・引けない・子ごとの型（子 43）の鎖（ADR-125）
+        let own = if g.s.tail_chance(96) {
+            g.s.tail_pick(&[" clip-path=\"url(#gc2)\"", " clip-path=\"url(#nothere)\"", " clip-path=\"url(#gc3)\""])
+        } else {
+            ""
+        };
         let child = if g.s.tail_chance(96) {
             format!("<rect width=\"{h}\" height=\"{h}\" clip-path=\"url(#gc2)\"/><use href=\"#i0\"/>")
+        } else {
+            String::new()
+        };
+        // mask の中身の頭に入れ子の型紙を置き、参照する（型紙の中の型紙を写しごとに飛ばす。2 回目のレビュー）
+        let head = if g.s.tail_chance(128) {
+            format!(
+                "<mask id=\"gn\"><mask id=\"go\"><rect width=\"{h}\" height=\"{h}\" fill=\"#fff\"/></mask><rect width=\"{}\" height=\"{}\" fill=\"#ccc\" mask=\"url(#go)\"/></mask><rect width=\"{}\" height=\"{h}\" fill=\"#fff\" mask=\"url(#gn)\"/>",
+                h * 2.0,
+                h * 2.0,
+                h * 2.0
+            )
         } else {
             String::new()
         };
@@ -630,8 +648,11 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         }
         let _ = write!(
             g.out,
-            "<defs><clipPath id=\"gc2\"><circle cx=\"{h}\" cy=\"{h}\" r=\"{}\"/></clipPath><clipPath id=\"gc\"{units}{own} clip-rule=\"{rule}\">{kids}{child}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\"><rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/>{inner}</mask></defs>",
+            "<defs><clipPath id=\"gc2\"><circle cx=\"{h}\" cy=\"{h}\" r=\"{}\"/></clipPath><clipPath id=\"gc3\"><rect width=\"{}\" height=\"{}\"/>{}</clipPath><clipPath id=\"gc\"{units}{own} clip-rule=\"{rule}\">{kids}{child}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\">{head}<rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/>{inner}</mask></defs>",
             h * 1.2,
+            h * 2.0,
+            h * 2.0,
+            "<rect x=\"-9\" width=\"1\" height=\"1\"/>".repeat(42),
             h * 2.0
         );
         if wrap {
@@ -650,7 +671,11 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
             let sel =
                 g.s.pick(&["rect", "circle", "path", ".a", ".b", "#i1", "g > *", ":first-child", "*"]).to_string();
             let props = paint_props(g.s);
-            let decls: Vec<String> = props.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+            let mut decls: Vec<String> = props.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+            // 影の木の文脈だけで効きうる CSS の clip-path（ADR-125）
+            if g.s.tail_chance(64) {
+                decls.push("clip-path: url(#gc)".to_string());
+            }
             let _ = write!(g.out, "{sel} {{ {} }}", decls.join("; "));
         }
         g.out.push_str("</style>");

@@ -19,7 +19,7 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MARKER_END, EDGE_MARKER_MID, EDGE_MARKER_START, EDGE_MASK};
-use crate::doc::walk::{MODE_CLIP, MODE_MAIN, Used, WalkItem, used_paint, walk_build};
+use crate::doc::walk::{MODE_CLIP, MODE_MAIN, MODE_MASK, Used, WalkItem, used_paint, walk_build};
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
@@ -236,16 +236,35 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         if item.content_root != 0 {
             return start_template(d, item, &mut out, budget);
         }
-        // clipPath の描く子の要素を数える（visibility が visible の図形と use。形が空でも。Chrome と同じ。ADR-124）
-        if item.mode == MODE_CLIP
-            && item.rendered
-            && item.computed.visibility == VISIBLE
-            && let Some(p) = out.open.last()
-            && p.kind == OPEN_ROOT
-            && p.node == item.parent
-            && let Some(t) = out.templates.get_mut(p.template as usize)
-        {
-            t.children = t.children.saturating_add(1);
+        // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
+        // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
+        // （Chrome と同じ。ADR-124・ADR-125）
+        if item.mode == MODE_CLIP && item.rendered && item.computed.visibility == VISIBLE {
+            let is_use = |node: u32| d.xml.node(node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"use");
+            let len = out.open.len();
+            let top = out.open.last().copied();
+            let below = len.checked_sub(2).and_then(|i| out.open.get(i)).copied();
+            let hit = match (top, below) {
+                (Some(p), _) if p.kind == OPEN_ROOT && p.node == item.parent => {
+                    if is_use(item.node) {
+                        None
+                    } else {
+                        Some((p.template, false))
+                    }
+                }
+                (Some(u), Some(r)) if r.kind == OPEN_ROOT && u.node == item.parent && is_use(u.node) => {
+                    Some((r.template, u.clip_set != 0))
+                }
+                _ => None,
+            };
+            if let Some((ti, use_clip)) = hit
+                && let Some(t) = out.templates.get_mut(ti as usize)
+            {
+                t.children = t.children.saturating_add(1);
+                if use_clip || item.computed.clip_set() {
+                    t.each = 1;
+                }
+            }
         }
         // 描かない入れ物の中の、型紙への道
         if !item.rendered {
@@ -275,7 +294,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 blend,
                 isolate: u8::from(isolate),
                 fold: 0,
-                pad: 0,
+                sblend: 0,
                 owner,
             })?;
             at
@@ -457,7 +476,9 @@ struct Open {
     kind: u8,
     /// 部分木で型紙が始まった（群の範囲に型紙の節と群が入る：群を表から消さない）
     tmpl: u8,
-    pad: [u8; 3],
+    /// clip-path が none でない（clipPath の子の use：参照先とともに子ごとの型を決める。ADR-125）
+    clip_set: u8,
+    pad: [u8; 2],
     /// 根からの変形と、子に掛ける変形（外接矩形を親の子の座標系へ写す）
     ctm: Transform,
     ctm_children: Transform,
@@ -484,7 +505,8 @@ impl Open {
             self_blend: 0,
             kind,
             tmpl: 0,
-            pad: [0; 3],
+            clip_set: u8::from(item.computed.clip_set()),
+            pad: [0; 2],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
             bbox: Rect::EMPTY,
@@ -510,7 +532,6 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     // 同じ。ADR-114 (4)）
     if o.kind == OPEN_ROOT {
         let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
-        let gend = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
         let own = if o.fx[0] != crate::xml::NONE {
             let at = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
             out.effects.push(Effect {
@@ -527,7 +548,6 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         };
         if let Some(t) = out.templates.get_mut(o.template as usize) {
             t.end = end;
-            t.gend = gend;
             t.clip = own;
         }
         // 外の群の範囲に型紙が入った
@@ -606,7 +626,11 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         }
         // Chrome が層にする群（中身があり、不透明度 < 1・混ぜ方・様式で混ぜ方を含む隔てのどれか。α に畳んだものも：Chrome は
         // 層を出してから畳む）。外の群は、これが中にあれば α に畳まない（ADR-120 (1)・ADR-121 (1)）
-        chrome_layer = count > 0 && (has_fx || g.opacity < 1.0 || blend || (g.isolate != 0 && style_blend));
+        // 引けない url の効果だけの群は、層にしない（外の群は α に畳める。部分木に様式で混ぜ方があれば隔ての層。Chrome と同じ。
+        // ADR-125）
+        let live_fx = o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD);
+        chrome_layer =
+            count > 0 && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
         layered = keep;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
@@ -632,6 +656,7 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
                     } else {
                         x.mask = at;
                     }
+                    x.sblend = u8::from(style_blend);
                 }
             }
         }
@@ -672,46 +697,84 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// 要素の clip-path と mask の参照先（XML の節。効かなければ NONE）。display: contents で箱を作らない要素は使わない
-/// （ADR-114 (8)）。mask の層が 2 つ以上（並びの節の行き先が 2 つ以上）はまだ描かない。
+/// 引けない効果の印（clip-path・mask が none でないのに、参照先がない・種類が違う・輪で切った。型紙の番号に引くときに
+/// 外れ、群は効果なしで隔てる：Chrome と同じ。C2a の 2 回目のレビュー）。
+pub(crate) const FX_DEAD: u32 = u32::MAX - 1;
+
+/// 要素の clip-path と mask の参照先（XML の節。none なら NONE、none でなく引けなければ [`FX_DEAD`]）。参照先は要素の文脈
+/// （影の木）の計算した値の url で引き、その参照の辺が輪として取り除かれていないかを見る（参照の辺は文脈の和なので、辺を
+/// そのまま使うと別の文脈の値が効く。C2a の 2 回目のレビュー）。display: contents で箱を作らない要素は使わない（ADR-114 (8)）。
 fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<[u32; 2], Error> {
+    let budget = budget_ref(budget);
     let mut out = [crate::xml::NONE; 2];
     if item.contents {
         return Ok(out);
     }
+    let c = &item.computed;
     let xml_nodes = d.xml.nodes.len();
-    for e in d.refs.of(item.node) {
-        budget.spend(cost::OP_STEP)?;
-        let k = match e.kind {
-            EDGE_CLIP => 0usize,
-            EDGE_MASK => 1,
-            _ => continue,
-        };
-        // 輪として取り除いた参照は使わない（参照がないのと同じ。輪を切った所で止まる）
-        if e.removed != 0 {
+    for (k, set, url, edge, want) in [
+        (0usize, c.clip_set(), &c.clip_url, EDGE_CLIP, b"clipPath".as_slice()),
+        (1, c.mask_set(), &c.mask_url, EDGE_MASK, b"mask"),
+    ] {
+        if !set {
             continue;
         }
-        let target = if (e.target as usize) < xml_nodes {
-            e.target
-        } else {
-            let list = d.refs.of(e.target);
-            match list {
-                [] => continue,
-                [one] => one.target,
-                _ => {
-                    let pos = d.xml.node(item.node).map(|n| u64::from(n.pos));
-                    return Err(Error::Unsupported(Unsupported {
-                        feature: Feature::NotYet(Later::Mask),
-                        position: pos,
-                    }));
+        let target = url_target(d, url, budget)?.filter(|&t| {
+            d.xml.node(t).is_some_and(|x| x.kind == KIND_ELEMENT && x.ns == NS_SVG && x.local.of(d.input) == want)
+        });
+        let mut live = false;
+        if let Some(t) = target {
+            // 要素から行き先へ（並びの節を通して）取り除かれていない辺があるか
+            for e in d.refs.of(item.node) {
+                budget.spend(cost::OP_STEP)?;
+                if e.kind != edge || e.removed != 0 {
+                    continue;
+                }
+                if (e.target as usize) < xml_nodes {
+                    live = e.target == t;
+                } else {
+                    for le in d.refs.of(e.target) {
+                        budget.spend(cost::OP_STEP)?;
+                        if le.target == t && le.removed == 0 {
+                            live = true;
+                            break;
+                        }
+                    }
+                }
+                if live {
+                    break;
                 }
             }
-        };
+        }
         if let Some(x) = out.get_mut(k) {
-            *x = target;
+            *x = match target {
+                Some(t) if live => t,
+                _ => FX_DEAD,
+            };
         }
     }
     Ok(out)
+}
+
+/// 計算した値の url（`PAINT_URL` の [`CPaint`]）の参照先の要素（文書の中の `#id` だけ。なければ None）。
+fn url_target(d: &Document<'_>, p: &CPaint, budget: &Budget<'_>) -> Result<Option<u32>, Error> {
+    if p.kind != crate::style::computed::PAINT_URL {
+        return Ok(None);
+    }
+    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let buf = bufs.of(p.src);
+    let mut scratch: MVec<'_, u8> = MVec::new(budget);
+    if p.escaped != 0 {
+        for ch in decode_string(buf, p.href, budget) {
+            let (b, n) = crate::css::select::utf8_pub(ch?);
+            scratch.append_slice(b.get(..n).unwrap_or(&[]))?;
+        }
+    } else {
+        scratch.append_slice(p.href.of(buf))?;
+    }
+    let v = crate::doc::trim_ws(scratch.as_slice(), budget)?;
+    let Some(id) = v.strip_prefix(b"#") else { return Ok(None) };
+    d.ids.find(&d.xml, d.input, id, budget)
 }
 
 /// 型紙を始める（clipPath・mask の要素。単位・mask の領域・mask-type・color-interpolation を読む。ADR-123）。
@@ -764,22 +827,19 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         }
     }
     let alpha = kind == TEMPLATE_MASK && mask_type_alpha(d, item.node, budget)?;
-    let linear = kind == TEMPLATE_MASK && item.computed.line.interp_linear != 0;
     let at = u32::try_from(out.templates.len()).map_err(|_| too_big())?;
     out.templates.push(Template {
         node: item.node,
         first: u32::try_from(out.nodes.len()).map_err(|_| too_big())?,
         end: 0,
-        gfirst: u32::try_from(out.groups.len()).map_err(|_| too_big())?,
-        gend: 0,
         clip: crate::xml::NONE,
         children: 0,
         kind,
         units_obb: u8::from(units_obb),
         region_obb: u8::from(region_obb),
         alpha: u8::from(alpha),
-        linear: u8::from(linear),
-        pad: [0; 3],
+        each: 0,
+        pad: [0; 7],
         region,
         transform: if kind == TEMPLATE_CLIP && item.computed.transform.finite() {
             item.computed.transform
@@ -787,6 +847,13 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
             Transform::IDENTITY
         },
     })?;
+    // clipPath 自身の CSS の形の clip-path はまだ描かない（C2b。黙って子ごとの型にしない）
+    if kind == TEMPLATE_CLIP && item.computed.fx & FX_CLIP != 0 {
+        return Err(Error::Unsupported(Unsupported {
+            feature: Feature::NotYet(Later::Clip),
+            position: Some(u64::from(n.pos)),
+        }));
+    }
     let mut o = Open::new(item, crate::xml::NONE, at.saturating_add(1), OPEN_ROOT);
     o.template = at;
     // clipPath の要素自身の clip-path（mask の要素の mask は使わない）
@@ -830,19 +897,29 @@ fn resolve_effects(
     }
     let es = effects.as_slice();
     let dead = |i: u32| i != crate::xml::NONE && es.get(i as usize).is_none_or(|e| e.template == crate::xml::NONE);
+    // 引けない効果の群は、部分木に様式で混ぜ方があれば隔ての群にする（Chrome は none でない clip-path・mask の要素を隔てる。
+    // 不透明度はそのまま。ADR-125）
     for g in groups.as_mut_slice() {
         budget.spend(cost::OP_STEP)?;
+        let mut lost = false;
         if dead(g.clip) {
             g.clip = crate::xml::NONE;
+            lost = true;
         }
         if dead(g.mask) {
             g.mask = crate::xml::NONE;
+            lost = true;
+        }
+        if lost && g.sblend != 0 {
+            g.isolate = 1;
         }
     }
+    // clipPath 自身の clip-path が引けなければ子ごとの型（Chrome と同じ。ADR-125）
     for t in templates.as_mut_slice() {
         budget.spend(cost::OP_STEP)?;
         if dead(t.clip) {
             t.clip = crate::xml::NONE;
+            t.each = 1;
         }
     }
     Ok(())
@@ -1201,16 +1278,20 @@ fn visit(
     };
     let stroke =
         if c.stroke_width > 0.0 && !in_clip { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
+    // mask の中身は、color-interpolation が linearRGB の要素の色を 8 ビットの linearRGB に直してから描く（要素ごとの計算した
+    // 値。mask の要素の値は受け継ぎで効く。Chrome と同じ。C2a の 2 回目のレビュー）
+    let linear = item.mode == MODE_MASK && c.line.interp_linear != 0;
+    let tone = |col: Color| if linear { col.to_linear() } else { col };
     let fill = match fill {
         // line は塗らない（面がない。resvg・Chrome と同じ。ADR-90 (3)）
         _ if local == b"line" => None,
         Painted::NotYet(l) => return not_yet(l),
-        Painted::Color(col) => Some(with_opacity(col, if in_clip { 1.0 } else { c.fill_opacity })),
+        Painted::Color(col) => Some(with_opacity(tone(col), if in_clip { 1.0 } else { c.fill_opacity })),
         Painted::None => None,
     };
     let stroke = match stroke {
         Painted::NotYet(l) => return not_yet(l),
-        Painted::Color(col) if c.stroke_width > 0.0 => Some(with_opacity(col, c.stroke_opacity)),
+        Painted::Color(col) if c.stroke_width > 0.0 => Some(with_opacity(tone(col), c.stroke_opacity)),
         _ => None,
     };
     if fill.is_none() && stroke.is_none() {

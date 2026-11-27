@@ -192,6 +192,10 @@ pub(crate) struct Computed {
     /// translate の x・y の割合（参照の箱の幅・高さに対する %。`indiv` の translate は割合を除いた長さ。使う要素の参照の
     /// 箱で解くので、`translate: inherit` の子は自分の表示の領域で解き直す。Chrome と同じ。単位 B の 3 回目のレビュー）
     pub(crate) indiv_pct: [f64; 2],
+    /// `clip-path`・`mask` の url（値が url ただ 1 つのとき `PAINT_URL`。ほかは `PAINT_NONE`。受け継がない。`inherit` は親の値）。
+    /// 木を作る段が要素の文脈（影の木）の値で参照先を引く（参照の辺は文脈の和。C2a の 2 回目のレビュー）
+    pub(crate) clip_url: CPaint,
+    pub(crate) mask_url: CPaint,
 }
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
@@ -396,7 +400,19 @@ impl Computed {
             origin_z: 0.0,
             indiv: [0.0; 10],
             indiv_pct: [0.0; 2],
+            clip_url: CPaint::NONE,
+            mask_url: CPaint::NONE,
         }
+    }
+
+    /// `clip-path` が none でない（url でも形でも。参照先が引けるかに依らない）。
+    pub(crate) fn clip_set(&self) -> bool {
+        self.fx & FX_CLIP != 0 || self.clip_url.kind == PAINT_URL
+    }
+
+    /// `mask` が none でない（url でもほかの形でも。参照先が引けるかに依らない）。
+    pub(crate) fn mask_set(&self) -> bool {
+        self.fx & FX_MASK != 0 || self.mask_url.kind == PAINT_URL
     }
 }
 
@@ -759,13 +775,13 @@ pub(crate) fn compute(
     budget: &Budget<'_>,
 ) -> Result<Computed, Error> {
     let budget = budget_ref(budget);
-    let initial = Computed::initial(base.default_font);
-    // 受け継ぐものは親から、受け継がないものは初期の値から
+    // 受け継ぐものは親から、受け継がないものは初期の値から（[`Computed::initial`] と同じ値。積み上げの枠を小さくするため
+    // 初期の値の全体は作らない）
     let mut c = Computed {
-        opacity: initial.opacity,
-        display_none: initial.display_none,
-        transform: initial.transform,
-        transform_raw: initial.transform_raw,
+        opacity: 1.0,
+        display_none: 0,
+        transform: Transform::IDENTITY,
+        transform_raw: Transform::IDENTITY,
         raw_coef: [0.0; 4],
         origin_x: 0.0,
         origin_y: 0.0,
@@ -773,8 +789,8 @@ pub(crate) fn compute(
         origin_known: 1,
         raw_known: 1,
         raw_pct: 0,
-        transform_known: initial.transform_known,
-        box_vb: initial.box_vb,
+        transform_known: 1,
+        box_vb: 1,
         line: LineStyle { non_scaling: 0, ..parent.line },
         geo: Geo::INITIAL,
         fx: 0,
@@ -787,6 +803,8 @@ pub(crate) fn compute(
         indiv: [0.0; 10],
         indiv_pct: [0.0; 2],
         logical_vertical: 0,
+        clip_url: CPaint::NONE,
+        mask_url: CPaint::NONE,
         ..*parent
     };
     let p = pick(specs, ids, budget)?;
@@ -1372,6 +1390,36 @@ fn effects(
         };
         if on {
             c.fx |= bit;
+        }
+    }
+    // clip-path・mask の url ただ 1 つの値（受け継がない。inherit は親の値。根の mask は CSS の箱の mask なので持たない）
+    for (sp, is_clip) in [(p.clip_path, true), (p.mask, false)] {
+        let Some(s) = sp.as_ref() else { continue };
+        let url = match wide(s) {
+            Some(true) => {
+                if is_clip {
+                    parent.clip_url
+                } else {
+                    parent.mask_url
+                }
+            }
+            Some(false) => CPaint::NONE,
+            None if root && !is_clip => CPaint::NONE,
+            None => {
+                let buf = bufs.of(s.src);
+                let mut v = Values::new(buf, s.value, budget);
+                match v.paint()? {
+                    Some(Paint::Url { href, escaped, fallback: Fallback::Unset }) if v.at_end()? => {
+                        CPaint::of(Paint::Url { href, escaped, fallback: Fallback::Unset }, s.src)
+                    }
+                    _ => CPaint::NONE,
+                }
+            }
+        };
+        if is_clip {
+            c.clip_url = url;
+        } else {
+            c.mask_url = url;
         }
     }
     // 混ぜ方の種類（受け継がない。inherit は親の値）

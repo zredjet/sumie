@@ -25,7 +25,7 @@ use crate::math;
 use crate::mem::{Frozen, MVec, Plain, lower_bound_try, stable_sort};
 use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
-    CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, MaskInfo, NON_SCALING,
+    CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END,
     OP_PAINT, OP_POP, OP_PUSH, Op, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
@@ -106,12 +106,8 @@ pub(crate) const ITEM_MASK_BEGIN: u8 = 8;
 pub(crate) const ITEM_MASK_END: u8 = 9;
 
 /// clip・mask の層の 1 画素のバイト数と、画素ごとの手間（`kind` は始めの項目。ADR-123）。
-pub(crate) fn effect_layer(kind: u8, linear: bool) -> (u64, u64) {
-    if kind == ITEM_MASK_BEGIN {
-        (4, if linear { cost::MASK_LINEAR_PIXEL } else { cost::MASK_PIXEL })
-    } else {
-        (1, cost::CLIP_PIXEL)
-    }
+pub(crate) fn effect_layer(kind: u8) -> (u64, u64) {
+    if kind == ITEM_MASK_BEGIN { (4, cost::MASK_PIXEL) } else { (1, cost::CLIP_PIXEL) }
 }
 
 /// 描く mask 1 つ（描く座標系の画素の中心を領域の座標系へ戻す変形と、領域。ADR-114 (7)・ADR-123）。
@@ -121,10 +117,9 @@ pub(crate) struct PlanMask {
     pub(crate) inv: Transform,
     pub(crate) rect: Rect,
     pub(crate) alpha: u8,
-    pub(crate) linear: u8,
     /// 戻す変形がある（なければ領域は空）
     pub(crate) ok: u8,
-    pub(crate) pad: [u8; 5],
+    pub(crate) pad: [u8; 6],
 }
 
 impl Plain for PlanMask {}
@@ -1492,7 +1487,7 @@ impl Tree {
                 }
                 OP_PAINT | OP_CLIP_PAINT => {}
                 _ => {
-                    est_effect(op, self.masks.as_slice(), &mut open, &mut tot)?;
+                    est_effect(op, &mut open, &mut tot)?;
                     continue;
                 }
             }
@@ -1805,9 +1800,8 @@ impl Tree {
                 inv: inv.unwrap_or(Transform::IDENTITY),
                 rect: m.rect,
                 alpha: m.alpha,
-                linear: m.linear,
                 ok: u8::from(inv.is_some()),
-                pad: [0; 5],
+                pad: [0; 6],
             })?;
         }
         Ok(Plan {
@@ -1865,7 +1859,7 @@ fn est_layer(
 
 /// 見積もりの clip・mask の層の始めと終わり：始めに下の層の矩形の層を積んで手間を足し、終わりに積み上げの山を足す
 /// （ADR-123）。
-fn est_effect(op: &Op, masks: &[MaskInfo], open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Result<(), Error> {
+fn est_effect(op: &Op, open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Result<(), Error> {
     let begin = match op.kind {
         OP_CLIP_BEGIN => ITEM_CLIP_BEGIN,
         OP_CLIP_CHILD_BEGIN => ITEM_CLIP_CHILD_BEGIN,
@@ -1875,8 +1869,7 @@ fn est_effect(op: &Op, masks: &[MaskInfo], open: &mut MVec<'_, EstLayer>, tot: &
     if begin != 0 {
         let rect = open.last().map_or(PixelBox::EMPTY, |l| l.union);
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
-        let linear = begin == ITEM_MASK_BEGIN && masks.get(op.a as usize).is_some_and(|m| m.linear != 0);
-        let (bpp, per) = effect_layer(begin, linear);
+        let (bpp, per) = effect_layer(begin);
         tot.layer_work = tot.layer_work.saturating_add(LAYER_ITEM_WORK).saturating_add(cost::effect_work(
             rect.width(),
             rect.height(),

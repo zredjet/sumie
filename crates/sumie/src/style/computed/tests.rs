@@ -43,6 +43,10 @@ fn initial_values() {
     assert_eq!((c.stroke_width, c.opacity, c.font_size), (1.0, 1.0, 16.0));
     assert!((c.line_height - 19.2).abs() < 1e-9);
     assert_eq!(c.transform, Transform::IDENTITY);
+    // `compute` が受け継がない欄に置く初期の値は、初期の値の全体と同じ（`compute` は積み上げの枠のため全体を作らない）
+    assert_eq!((c.opacity, c.display_none, c.transform_known, c.box_vb), (1.0, 0, 1, 1));
+    assert_eq!(c.transform_raw, Transform::IDENTITY);
+    assert_eq!((c.clip_url, c.mask_url), (CPaint::NONE, CPaint::NONE));
 }
 
 /// 混ぜ方の番号が、言葉の表（props）・番号の定数・合成の式（`paint::blend` の分離できる 1〜11 と分離できない 12〜15）で

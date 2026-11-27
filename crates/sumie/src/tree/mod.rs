@@ -100,7 +100,9 @@ pub(crate) struct Group {
     /// clip・mask がなければ不透明度を α に畳める形（節 1 つ・塗りか線の片方など）。平らにする段が、和の型の clip だけなら
     /// 畳む（Chrome と同じ。ADR-124）
     pub(crate) fold: u8,
-    pub(crate) pad: u8,
+    /// 部分木に様式で混ぜ方の要素がある（clip-path・mask の群の効果が引けなければ、隔ての群にする：Chrome は none でない
+    /// clip-path・mask の要素を隔てる。ADR-125）
+    pub(crate) sblend: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]）
     pub(crate) owner: u32,
 }
@@ -127,14 +129,13 @@ pub(crate) const TEMPLATE_MASK: u8 = 2;
 pub(crate) struct Template {
     /// clipPath・mask の要素（XML の節）
     pub(crate) node: u32,
-    /// 節の範囲と群の範囲
+    /// 節の範囲
     pub(crate) first: u32,
     pub(crate) end: u32,
-    pub(crate) gfirst: u32,
-    pub(crate) gend: u32,
     /// clipPath の要素自身の clip-path（[`Tree::effects`] の番号。なければ NONE）
     pub(crate) clip: u32,
-    /// clipPath の描く子の要素の数（visibility が visible の図形と use。形が空でも数える。42 の境：Chrome と同じ。ADR-124）
+    /// clipPath の描く子の要素の数（visibility が visible の図形と、参照先が visible の図形の use。形が空でも数える。42 の境：
+    /// Chrome と同じ。ADR-124・ADR-125）
     pub(crate) children: u32,
     /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
     pub(crate) kind: u8,
@@ -144,9 +145,10 @@ pub(crate) struct Template {
     pub(crate) region_obb: u8,
     /// mask-type: alpha
     pub(crate) alpha: u8,
-    /// color-interpolation: linearRGB（mask）
-    pub(crate) linear: u8,
-    pub(crate) pad: [u8; 3],
+    /// clipPath を子ごとの型で描く：描く子（use はその参照先も）に none でない clip-path がある、または自身の clip-path が none
+    /// でなく clipPath に引けない（引けた先が子ごとの型かは平らにする段が鎖に沿って見る。Chrome と同じ。ADR-125）
+    pub(crate) each: u8,
+    pub(crate) pad: [u8; 7],
     /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
     pub(crate) region: [f64; 4],
     /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）
@@ -220,10 +222,9 @@ pub(crate) struct MaskInfo {
     pub(crate) transform: Transform,
     /// 領域（画素の中心で切る。ADR-114 (7)）
     pub(crate) rect: Rect,
-    /// mask-type: alpha・color-interpolation: linearRGB
+    /// mask-type: alpha（linearRGB は中身の色を直して描く。輝度は直さない。ADR-125）
     pub(crate) alpha: u8,
-    pub(crate) linear: u8,
-    pub(crate) pad: [u8; 6],
+    pub(crate) pad: [u8; 7],
 }
 
 impl Plain for MaskInfo {}

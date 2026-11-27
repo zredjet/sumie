@@ -102,10 +102,9 @@ pub(crate) const BLEND_PIXEL: u64 = 24;
 pub(crate) const BLEND_NONSEP_PIXEL: u64 = 48;
 
 /// clip の被覆の層（1 画素 1 バイト）の画素 1 つを重ねるか掛ける手間と、mask の層（RGBA）の画素 1 つを輝度か α に直して
-/// 領域で切って掛ける手間（linearRGB は冪を 3 つ。仮。G で校正する。ADR-123）。
+/// 領域で切って掛ける手間（linearRGB は中身の色を直して描くので同じ。仮。G で校正する。ADR-123・ADR-125）。
 pub(crate) const CLIP_PIXEL: u64 = 6;
 pub(crate) const MASK_PIXEL: u64 = 32;
-pub(crate) const MASK_LINEAR_PIXEL: u64 = 200;
 
 /// clip・mask の層 1 つ（幅 `w`・高さ `h`・1 画素 `bpp` バイト・画素ごと `per` の手間）：0 で埋める・行ごとの分・画素ごとの
 /// 分。全体の見積もり・範囲の見積もり・描く段が同じ式を払う（ADR-123）。

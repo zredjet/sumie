@@ -104,12 +104,7 @@ fn apply_effect(
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let w = usize::try_from(l.b.width()).unwrap_or(0);
-    let linear = mask.is_some_and(|m| m.linear != 0);
-    let per = if kind == ITEM_MASK_END {
-        if linear { cost::MASK_LINEAR_PIXEL } else { cost::MASK_PIXEL }
-    } else {
-        cost::CLIP_PIXEL
-    };
+    let per = if kind == ITEM_MASK_END { cost::MASK_PIXEL } else { cost::CLIP_PIXEL };
     let step = crate::budget::chunk_len(per).max(1);
     let src_bpp = usize::from(l.bpp);
     let dst_bpp = usize::from(target.bpp);
@@ -178,15 +173,8 @@ fn mask_value(s: &[u8], m: &PlanMask, x: i64, y: i64) -> u32 {
     if a <= 0.0 {
         return 0;
     }
-    let lum = if m.linear == 0 {
-        0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2)
-    } else {
-        let lin = |c: f64| {
-            let v = c / a;
-            if v <= 0.04045 { v / 12.92 } else { crate::math::pow((v + 0.055) / 1.055, 2.4) }
-        };
-        (0.2126 * lin(ch(0)) + 0.7152 * lin(ch(1)) + 0.0722 * lin(ch(2))) * a
-    };
+    // 乗算済みの値の輝度（linearRGB の mask は中身の色を直して描いた。ADR-125）
+    let lum = 0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2);
     let r = crate::math::clamp(lum, 0.0, 255.0).round();
     if r.is_nan() { 0 } else { r as u32 }
 }
@@ -231,8 +219,7 @@ impl Plan {
                     continue;
                 }
                 ITEM_CLIP_BEGIN | ITEM_CLIP_CHILD_BEGIN | ITEM_MASK_BEGIN => {
-                    let linear = self.masks.as_slice().get(it.edges[0] as usize).is_some_and(|m| m.linear != 0);
-                    let (bpp, per) = effect_layer(it.kind, it.kind == ITEM_MASK_BEGIN && linear);
+                    let (bpp, per) = effect_layer(it.kind);
                     work = work.saturating_add(crate::plan::LAYER_ITEM_WORK).saturating_add(cost::effect_work(
                         b.width(),
                         b.height(),

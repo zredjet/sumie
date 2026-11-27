@@ -255,3 +255,17 @@ fn view_box_transforms() {
     // 幅か高さが 0 の viewBox は描かない
     assert_eq!(view_box_transform(&ViewBox { w: 0.0, ..vb }, Aspect::DEFAULT, 1.0, 1.0), None);
 }
+
+/// linearRGB の表は sRGB の EOTF を `crate::math::pow` で求めて四捨五入したもの（丸めの境に近い値がない）。
+#[test]
+fn linear_table_matches_the_eotf() {
+    for (i, &v) in super::LINEAR8.iter().enumerate() {
+        let c = i as f64 / 255.0;
+        let lin = if c <= 0.04045 { c / 12.92 } else { crate::math::pow((c + 0.055) / 1.055, 2.4) };
+        let x = lin * 255.0;
+        assert_eq!(f64::from(v), x.round(), "{i}");
+        assert!((x - x.floor() - 0.5).abs() > 1e-6, "{i} は丸めの境に近い");
+    }
+    let c = Color { r: 51.4, g: 170.6, b: -3.0, a: 0.5 }.to_linear();
+    assert_eq!((c.r, c.g, c.b, c.a), (8.0, 104.0, 0.0, 0.5));
+}
