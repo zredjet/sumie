@@ -1422,3 +1422,79 @@ fn context_paint_current_color_uses_the_drawn_element() {
     let n = t.nodes.as_slice().first().copied().unwrap();
     assert_eq!(n.fill, [0.0, 0.0, 255.0, 1.0]);
 }
+
+/// use の中身の影の木だけで当たる宣言（`d`・破線・数の多い宣言）も、宣言の鍵と見積もりに入る（ADR-114 (8)）。
+#[test]
+fn shadow_tree_declarations_fit_the_estimate() {
+    // 文書の中では当たらない（参照先は 2 つ目の子）`:first-child` の `d` と破線：use の中身で描く
+    let t =
+        build(&svg("<style>path:first-child{d:path('M0 0 L50 0 L50 50 Z');stroke:red;stroke-dasharray:3 1}</style>\
+         <defs><circle r=\"1\"/><path id=\"p\"/></defs><use href=\"#p\"/><use href=\"#p\" x=\"10\"/>"))
+        .unwrap();
+    let n = t.nodes.as_slice();
+    assert_eq!(n.len(), 2);
+    assert!(n[0].verbs[1] > 0, "{:?}", n[0].verbs);
+    assert_eq!(n[0].verbs, n[1].verbs);
+    assert!(n[0].dashes[1] > 0);
+    // 影の木だけで当たる宣言の多い規則を、多くの use の中身に
+    let decls: String = (0..120).map(|k| format!("stroke-width:{k};")).collect();
+    let mut doc = format!(
+        "<style>rect:only-child{{{decls}fill:url(#none) blue;d:path('M0 0 L1 1')}} g > rect:first-child{{stroke-dasharray:{}}}</style>\
+         <defs><circle r=\"1\"/><rect id=\"r\" width=\"5\" height=\"5\"/><g id=\"g\"><circle r=\"1\"/><rect width=\"5\" height=\"5\"/></g></defs>",
+        "1 2 ".repeat(300)
+    );
+    for _ in 0..300 {
+        doc.push_str("<use href=\"#r\"/><use href=\"#g\"/>");
+    }
+    build(&svg(&doc)).unwrap();
+    // 乱数の文書に、文脈で当たり方の変わる規則を足して
+    let mut r = Rng(0x5eed_5ad0);
+    let mut built = 0;
+    for _ in 0..200 {
+        let src = random_doc(&mut r).replacen(
+            "<style>",
+            "<style>g > .a:first-child{stroke-width:3;stroke-dasharray:4 1} :first-child{d:path('M0 0 L1 1 L2 0')} \
+             symbol > ellipse:only-child{fill:url(#e1) red} g + rect{fill:context-fill}",
+            1,
+        );
+        if build(&src).is_ok() {
+            built += 1;
+        }
+    }
+    assert!(built >= 30, "{built}");
+}
+
+/// 影の木だけで当たる参照（受け継ぐ塗りと受け継がない clip-path）も参照の辺と展開の数に入る（ADR-114 (8)）。
+#[test]
+fn shadow_tree_references_are_counted() {
+    let opts = ParseOptions {
+        limits: crate::limits::Limits { instances: 0, ..crate::limits::Limits::DEFAULT },
+        ..ParseOptions::DEFAULT
+    };
+    let needed = |src: &str| -> u64 {
+        let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
+        match d.estimate_build(&Never) {
+            Err(Error::Limit(l)) => l.needed,
+            other => panic!("{other:?}"),
+        }
+    };
+    let pat: String = "<rect width=\"1\" height=\"1\"/>".repeat(50);
+    let body = |css: &str| {
+        svg(&format!(
+            "<style>{css}</style><defs><pattern id=\"p\" width=\"2\" height=\"2\">{pat}</pattern>\
+             <clipPath id=\"c\">{pat}</clipPath><g id=\"g\"><circle r=\"1\"/><g><rect width=\"5\" height=\"5\"/>\
+             <rect width=\"5\" height=\"5\"/></g></g></defs>{}",
+            "<use href=\"#g\"/>".repeat(20)
+        ))
+    };
+    let plain = needed(&body("rect{fill:blue}"));
+    // 影の根の子の g（文書の中では当たらない `:first-child`）が塗りを受け継がせ、clip-path を持つ
+    let fill = needed(&body("#g:first-child{fill:url(#p)}"));
+    let clip = needed(&body("#g:only-child{clip-path:url(#c)}"));
+    // 20 の use × 2 の rect × pattern の 50 の中身
+    assert!(fill >= plain + 20 * 2 * 50, "{fill} {plain}");
+    assert!(clip >= plain + 20 * 50, "{clip} {plain}");
+    // 文書の中の同じ要素には当たらないので、文書の中で同じ規則を当てたものと同じくらい
+    let doc_fill = needed(&body("#g{fill:url(#p)}"));
+    assert!(fill >= doc_fill, "{fill} {doc_fill}");
+}

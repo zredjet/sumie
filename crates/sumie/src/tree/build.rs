@@ -359,6 +359,20 @@ fn collect_keys<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b,
             }
         }
     }
+    // use の中身の影の木の指定の値も（ADR-114 (8)。重みは影の木の宣言も数えている）
+    for s in d.styles.shadow.specs.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if s.wide != WIDE_NONE {
+            continue;
+        }
+        let p = Some(s.prop);
+        if p == d_id {
+            let kind = if s.origin == ORIGIN_ATTR { KEY_D_ATTR } else { KEY_D_CSS };
+            keys.push(DeclKey::new(s.src, s.value, kind))?;
+        } else if p == dash_id {
+            keys.push(DeclKey::new(s.src, s.value, KEY_DASH))?;
+        }
+    }
     stable_sort(budget, keys.as_mut_slice(), |a, b| a.less(b))?;
     let mut keep = 0usize;
     for k in 0..keys.len() {

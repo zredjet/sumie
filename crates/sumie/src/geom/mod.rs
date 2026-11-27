@@ -81,13 +81,10 @@ impl Transform {
 
 /// 4 × 4 の行列（行の順。点は列ベクトル）。CSS の 3 次元の変形の関数を掛け合わせ、原点の移動まで含めてから 2 次元の 6 項を
 /// 取る（Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。成分は `get` で読む（添字で落ちない）。
-#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Matrix4 {
     pub(crate) m: [[f64; 4]; 4],
 }
-
-impl Plain for Matrix4 {}
 
 impl Matrix4 {
     pub(crate) const IDENTITY: Matrix4 =

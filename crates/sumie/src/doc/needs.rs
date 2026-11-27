@@ -16,8 +16,9 @@ use crate::doc::refs::{
 };
 use crate::error::Error;
 use crate::mem::MVec;
-use crate::style::cascade::{SRC_SHEET, SRC_STORE, Styles, WIDE_NONE};
+use crate::style::cascade::{SRC_SHEET, SRC_STORE, Specified, Styles, WIDE_NONE};
 use crate::style::props::lookup;
+use crate::style::shadow::Sweep;
 use crate::values::Values;
 use crate::xml::{self, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, XmlDoc};
 
@@ -84,8 +85,10 @@ pub(crate) fn needs(
     if !nodes.first().is_some_and(|n| n.kind == KIND_ELEMENT && n.ns == NS_SVG && n.local.of(input) == b"svg") {
         return Ok(out);
     }
-    let display = lookup(b"display", false);
-    let content_visibility = lookup(b"content-visibility", false);
+    let ids = [lookup(b"display", false), lookup(b"content-visibility", false)];
+    let bufs = [input, doc.store.as_slice(), sheet.text.as_slice()];
+    // 影の木があれば、節ごとに「どの文脈でも隠れる」印を文書の順に求めておく（なければ空で、節ごとに文書の値を読む）
+    let flags = shadow_flags(doc, styles, ids, bufs, budget)?;
     // 節（XML の節と、受け継がない参照の並びの節）
     let total = refs.start.len().saturating_sub(1);
     // 中をたどった印（文脈ごと）：1 子の辺で文字の外・4 子の辺で文字の中・2 参照の辺。印は確かめを通ったときだけ付ける
@@ -150,38 +153,22 @@ pub(crate) fn needs(
         if !via_ref && !in_filter && !fits(local, in_text) {
             continue;
         }
-        // display: none の部分木は描かない（値は walk と同じ読み方：escape を解いて大文字小文字を問わない）
-        if !referenced_container && !root {
-            let spec = styles.of(i).iter().find(|s| Some(s.prop) == display).copied();
-            if let Some(s) = spec
-                && s.wide == WIDE_NONE
-            {
-                let buf = match s.src {
-                    SRC_SHEET => sheet.text.as_slice(),
-                    SRC_STORE => doc.store.as_slice(),
-                    _ => input,
-                };
-                if Values::new(buf, s.value, budget).eat_ident(b"none")? {
-                    continue;
-                }
-            }
-        }
+        // display: none の部分木は描かない（値は walk と同じ読み方：escape を解いて大文字小文字を問わない）。
         // content-visibility: hidden の入れ物・use・参照される symbol の中身は描かない（walk と同じ。単位 3 の 6・7 回目の
-        // レビュー）
-        let mut cv_hidden = false;
-        {
-            let spec = styles.of(i).iter().find(|s| Some(s.prop) == content_visibility).copied();
-            if let Some(s) = spec
-                && s.wide == WIDE_NONE
-            {
-                let buf = match s.src {
-                    SRC_SHEET => sheet.text.as_slice(),
-                    SRC_STORE => doc.store.as_slice(),
-                    _ => input,
-                };
-                cv_hidden = Values::new(buf, s.value, budget).eat_ident(b"hidden")?;
+        // レビュー）。use の中身の影の木があれば、どの文脈でも隠れるときだけ（ADR-114 (8)）
+        if !referenced_container && !root {
+            let none = match flags.get(i as usize) {
+                Some(&f) => f & FLAG_NONE != 0,
+                None => read_word(styles.of(i), ids[0], b"none", bufs, budget)?,
+            };
+            if none {
+                continue;
             }
         }
+        let cv_hidden = match flags.get(i as usize) {
+            Some(&f) => f & FLAG_CV_HIDDEN != 0,
+            None => read_word(styles.of(i), ids[1], b"hidden", bufs, budget)?,
+        };
         if let Some(x) = seen.get_mut(i as usize) {
             *x = prev | bit;
         }
@@ -215,6 +202,69 @@ pub(crate) fn needs(
                 continue;
             }
             stack.push((u64::from(e.target) << 3) | 1)?;
+        }
+    }
+    Ok(out)
+}
+
+/// 節の印：どの文脈でも display: none・content-visibility: hidden。
+const FLAG_NONE: u8 = 1;
+const FLAG_CV_HIDDEN: u8 = 2;
+
+/// 指定の値の並びのプロパティ `id` の値が言葉 `word` か（`bufs` は入力・置き場・規則の並びの字）。
+fn read_word(
+    specs: &[Specified],
+    id: Option<u16>,
+    word: &[u8],
+    bufs: [&[u8]; 3],
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    let spec = specs.iter().find(|s| Some(s.prop) == id).copied();
+    let Some(s) = spec.filter(|s| s.wide == WIDE_NONE) else { return Ok(false) };
+    let buf = match s.src {
+        SRC_SHEET => bufs[2],
+        SRC_STORE => bufs[1],
+        _ => bufs[0],
+    };
+    Values::new(buf, s.value, budget).eat_ident(word)
+}
+
+/// 指定の値の並びが display: none か・content-visibility: hidden か（`ids` は display・content-visibility）。
+fn hidden_flags(
+    specs: &[Specified],
+    ids: [Option<u16>; 2],
+    bufs: [&[u8]; 3],
+    budget: &Budget<'_>,
+) -> Result<(bool, bool), Error> {
+    Ok((read_word(specs, ids[0], b"none", bufs, budget)?, read_word(specs, ids[1], b"hidden", bufs, budget)?))
+}
+
+/// 影の木があるとき、節ごとに「文書と、節を含むどの影の木でも隠れる」印（なければ空）。
+fn shadow_flags<'b>(
+    doc: &XmlDoc,
+    styles: &Styles,
+    ids: [Option<u16>; 2],
+    bufs: [&[u8]; 3],
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, u8>, Error> {
+    let mut out: MVec<'b, u8> = MVec::new(budget);
+    if styles.shadow.is_empty() {
+        return Ok(out);
+    }
+    let n = doc.nodes.len();
+    out.resize_to(n, 0)?;
+    let mut sweep = Sweep::new(budget);
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        sweep.advance(&styles.shadow, i as u32)?;
+        let (mut none, mut cv) = hidden_flags(styles.of(i as u32), ids, bufs, budget)?;
+        for &r in sweep.active() {
+            let (a, b) = hidden_flags(styles.of_in(r, i as u32), ids, bufs, budget)?;
+            none &= a;
+            cv &= b;
+        }
+        if let Some(x) = out.get_mut(i) {
+            *x = if none { FLAG_NONE } else { 0 } | if cv { FLAG_CV_HIDDEN } else { 0 };
         }
     }
     Ok(out)

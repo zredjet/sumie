@@ -72,7 +72,7 @@
 |---|---|---|
 | FR-ST-01 | M | `svg`：外側の `width`・`height`・`viewBox`・`preserveAspectRatio`。入れ子の `svg` は `x`・`y`・`width`・`height`・`viewBox`・`preserveAspectRatio` と表示の領域での切り取り（`overflow`） |
 | FR-ST-02 | M | `g`・`defs`・`a`（`g` と同じに描く）・`title`・`desc`・`metadata`（描かない）。知らない要素は子ごと描かない（警告。SVG の名前空間で SVG 1.1・2 の要素の表にない要素と `foreignObject` を、読む段で要素ごとに 1 度。子は見ない。ほかの名前空間の要素は警告しない。ADR-113 (4)） |
-| FR-ST-03 | M | `use`：要素・`symbol`・`svg` への参照、`x`・`y`（平行移動）、`symbol`・`svg` への `width`・`height`。参照先の中身は use の文脈で継承する。輪は FR-CO-05。外の文書への参照は FR-IN-08 |
+| FR-ST-03 | M | `use`：要素・`symbol`・`svg` への参照、`x`・`y`（平行移動）、`symbol`・`svg` への `width`・`height`。参照先の中身は use の文脈で継承する。中身への `<style>` の規則は影の木の中で照らす（参照先は影の根の子：`:first-child`・`:only-child` に当たり、結合子は影の根を越えず、`:root` に当たらない。symbol は symbol のまま。`:lang()` の言語は use の側から受け継ぐ。Chrome と同じ。ADR-114 (8)）。輪は FR-CO-05。外の文書への参照は FR-IN-08 |
 | FR-ST-04 | M | `symbol`：`viewBox`・`preserveAspectRatio`・`refX`・`refY`、SVG 2 の `x`・`y`・`width`・`height` |
 | FR-ST-05 | M | `switch`：`systemLanguage`（呼び手が渡す言語の並びで照らす。言語の頭で照らし、`en-US` は `en` で通る。空は偽）・`requiredExtensions`（属性がなければ真、空と知らない拡張は偽）で、通る最初の子だけを描く。`requiredFeatures` は無視する（SVG 2 で廃止。Chrome と同じ。ADR-66 (6)）。選ぶのは SVG の名前空間の子の要素で、条件の属性を持つ要素（描く要素・入れ物など）は条件が通れば、持たない要素（title・desc・知らない要素など）はそのまま選んで何も描かない。ほかの名前空間の要素と `foreignObject` は選ばない（Chrome と同じ。foreignObject は ADR-78 (6)。ADR-103 (4)） |
 | FR-ST-06 | M | `style` 要素（SVG の名前空間のもので、`type` がないか空か `text/css`。`media` 属性は `@media` と同じに照らす）と `style` 属性。CDATA の中も読む（ADR-66 (3)） |

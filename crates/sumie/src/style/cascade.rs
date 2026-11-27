@@ -12,7 +12,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::decl::{Decl, Item, parse_declarations};
 use crate::css::lex::{Lexer, decode};
-use crate::css::matcher::{MatchSink, match_rules};
+use crate::css::matcher::{MatchSink, Matcher};
 use crate::css::select::NONE;
 use crate::css::sheet::{COND_MEDIA, COND_SUPPORTS_IMPORT, Sheet};
 use crate::error::Error;
@@ -20,6 +20,7 @@ use crate::mem::{Frozen, MVec, Plain, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cond::{Env, Tri, media, supports, supports_import};
 use crate::style::props::{PROPS, PropertyId, lookup, lookup_css, prop};
+use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, NS_NONE, NS_SVG, Node, XmlDoc};
@@ -61,13 +62,27 @@ pub(crate) struct Styles {
     /// 警告（種類と位置）
     pub(crate) warnings: Frozen<Warn>,
     /// 値の分からない `@supports` の条件の規則の宣言が初めて効いた要素（なければ NONE。木を作る段が NotYet で断る。
-    /// 分からない条件の中で層の名前を書いた文書は根の 0。単位 3 の 8 回目のレビュー）
+    /// 分からない条件の中で層の名前を書いた文書は根の 0。影の木で効いたものも。単位 3 の 8 回目のレビュー）
     pub(crate) unsure: u32,
+    /// use の中身の影の木の指定の値（ADR-114 (8)。文脈で照らし方の変わる規則がなければ空）
+    pub(crate) shadow: Shadow,
 }
 
 impl Styles {
     pub(crate) fn bytes(&self) -> u64 {
-        self.specs.bytes().saturating_add(self.index.bytes()).saturating_add(self.warnings.bytes())
+        self.specs
+            .bytes()
+            .saturating_add(self.index.bytes())
+            .saturating_add(self.warnings.bytes())
+            .saturating_add(self.shadow.bytes())
+    }
+
+    /// 影の根 `root`（NONE なら文書）の文脈の、節の指定の値（部分木の外の節は文書のもの）。
+    pub(crate) fn of_in(&self, root: u32, node: u32) -> &[Specified] {
+        if root == NONE {
+            return self.of(node);
+        }
+        self.shadow.of(root, node).unwrap_or_else(|| self.of(node))
     }
 
     /// 節の指定の値。
@@ -278,6 +293,28 @@ fn geometry_ok(local: &[u8], name: &[u8], outer: bool) -> bool {
     }
 }
 
+/// カスケードの準備（条件・規則ごとに当てるか・層の順位・宣言の確かめ）。文書の全体と影の木で同じものを使う。
+struct Prep<'b> {
+    /// 規則ごとの条件の値（`COND_*`）
+    active: MVec<'b, u8>,
+    /// まとめた層ごとの順位
+    ranks: MVec<'b, u32>,
+    /// 分からない条件の中で層の名前を書いた文書は 0（根）。ほかは NONE
+    unsure: u32,
+    viewport: bool,
+    warns: MVec<'b, Warn>,
+    infos: MVec<'b, DeclInfo>,
+    fonts: MVec<'b, FontRec>,
+}
+
+/// 範囲ごとに足していく結果。
+struct Acc<'b> {
+    specs: MVec<'b, Specified>,
+    index: MVec<'b, u32>,
+    warns: MVec<'b, Warn>,
+    unsure: u32,
+}
+
 /// カスケードする。`env` は条件を照らす環境（明暗と文書の大きさ）。
 pub(crate) fn cascade(
     doc: &XmlDoc,
@@ -287,6 +324,76 @@ pub(crate) fn cascade(
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
+    let mut prep = prepare(sheet, env, budget)?;
+    let nodes = doc.nodes.len();
+    let matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let acc = Acc {
+        specs: MVec::new(budget),
+        index: MVec::with_capacity(budget, nodes.saturating_add(1))?,
+        warns: core::mem::replace(&mut prep.warns, MVec::new(budget)),
+        unsure: prep.unsure,
+    };
+    let out = cascade_scope(&prep, doc, input, sheet, &matcher, None, acc, false, budget)?;
+    drop(matcher);
+    // 指定の値をぴったりの容量に写す（伸ばしながら集めたので）
+    let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, out.specs.len())?;
+    exact.append_slice(out.specs.as_slice())?;
+    let mut w: MVec<'_, Warn> = MVec::with_capacity(budget, out.warns.len())?;
+    w.append_slice(out.warns.as_slice())?;
+    Ok(Styles {
+        specs: exact.freeze(),
+        index: out.index.freeze(),
+        warnings: w.freeze(),
+        unsure: out.unsure,
+        shadow: Shadow::empty(budget),
+    })
+}
+
+/// 影の根の鍵 `keys`（参照先と言語。鍵の順）ごとに、参照先の部分木を影の木として照らし直して `styles` に足す（`uses` は
+/// use ごとの中身の影の根の表。警告は文書の照合で出したものだけ。ADR-114 (8)）。
+#[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
+pub(crate) fn add_shadow(
+    styles: Styles,
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    keys: &[ShadowKey],
+    uses: &[UseRoot],
+    budget: &Budget<'_>,
+) -> Result<Styles, Error> {
+    let budget = budget_ref(budget);
+    let prep = prepare(sheet, env, budget)?;
+    let matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let mut roots: MVec<'_, ShadowRoot> = MVec::with_capacity(budget, keys.len())?;
+    let mut acc = Acc { specs: MVec::new(budget), index: MVec::new(budget), warns: MVec::new(budget), unsure: NONE };
+    let mut unsure = styles.unsure;
+    for k in keys {
+        budget.spend(cost::OP_STEP)?;
+        let end = subtree_end(doc, k.node, budget)?;
+        let at = acc.index.len() as u32;
+        acc.unsure = NONE;
+        acc = cascade_scope(&prep, doc, input, sheet, &matcher, Some((k.node, end, k.lang)), acc, true, budget)?;
+        if acc.unsure != NONE && (unsure == NONE || acc.unsure < unsure) {
+            unsure = acc.unsure;
+        }
+        roots.push(ShadowRoot { node: k.node, end, index: at, lang: k.lang })?;
+    }
+    drop(matcher);
+    drop(prep);
+    let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, acc.specs.len())?;
+    exact.append_slice(acc.specs.as_slice())?;
+    let mut index: MVec<'_, u32> = MVec::with_capacity(budget, acc.index.len())?;
+    index.append_slice(acc.index.as_slice())?;
+    drop(acc);
+    let mut table: MVec<'_, UseRoot> = MVec::with_capacity(budget, uses.len())?;
+    table.append_slice(uses)?;
+    let shadow = Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze() };
+    Ok(Styles { unsure, shadow, ..styles })
+}
+
+/// カスケードの準備をする。
+fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<'b>, Error> {
     let text = sheet.text.as_slice();
     // 条件を照らす（外の条件まで含めて真か。外の条件は中の条件より前にあるので、順に 1 度ずつ）
     let nconds = sheet.conds.len();
@@ -397,44 +504,60 @@ pub(crate) fn cascade(
             }
         }
     }
-    // 照合しながら要素ごとに決める
-    let nodes = doc.nodes.len();
+    Ok(Prep { active, ranks, unsure, viewport, warns, infos, fonts })
+}
+
+/// 範囲（`scope`。[`Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
+/// 足す。`quiet` なら警告を出さない）。
+#[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
+fn cascade_scope<'b>(
+    prep: &Prep<'b>,
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    matcher: &Matcher<'_, 'b>,
+    scope: Option<(u32, u32, u32)>,
+    acc: Acc<'b>,
+    quiet: bool,
+    budget: &'b Budget<'b>,
+) -> Result<Acc<'b>, Error> {
+    let (lo, hi) = scope.map_or((0, doc.nodes.len() as u32), |(r, e, _)| (r, e));
+    let idx_base = acc.index.len();
     let mut out = Out {
         short: Shorthands::new(),
         doc,
         input,
         sheet,
-        infos: infos.as_slice(),
-        fonts: fonts.as_slice(),
-        ranks: ranks.as_slice(),
-        active: active.as_slice(),
+        infos: prep.infos.as_slice(),
+        fonts: prep.fonts.as_slice(),
+        ranks: prep.ranks.as_slice(),
+        active: prep.active.as_slice(),
         rule_unsure: false,
-        unsure,
-        viewport,
+        unsure: acc.unsure,
+        viewport: prep.viewport,
         budget,
         slots: MVec::with_capacity(budget, PROPS.len())?,
         touched: MVec::with_capacity(budget, PROPS.len())?,
         cur: NONE,
-        specs: MVec::new(budget),
-        index: MVec::with_capacity(budget, nodes.saturating_add(1))?,
-        warns,
+        specs: acc.specs,
+        index: acc.index,
+        warns: acc.warns,
+        base: lo,
+        idx_base,
+        quiet,
     };
     out.slots.resize_to(PROPS.len(), Slot::empty())?;
-    match_rules(doc, input, sheet, active.as_slice(), budget, &mut out)?;
+    matcher.run(scope, &mut out)?;
     out.finish_element()?;
-    // 残りの節の始まり（終わりの印を含めて節の数 ＋ 1）
+    // 残りの節の始まり（終わりの印を含めて範囲の節の数 ＋ 1）
     let n = out.specs.len() as u32;
-    while out.index.len() <= nodes {
+    let last = idx_base.saturating_add(hi.saturating_sub(lo) as usize);
+    while out.index.len() <= last {
         budget.spend(cost::OP_STEP)?;
         out.index.push(n)?;
     }
-    // 指定の値をぴったりの容量に写す（伸ばしながら集めたので）
-    let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, out.specs.len())?;
-    exact.append_slice(out.specs.as_slice())?;
-    let mut w: MVec<'_, Warn> = MVec::with_capacity(budget, out.warns.len())?;
-    w.append_slice(out.warns.as_slice())?;
-    let index = core::mem::replace(&mut out.index, MVec::new(budget));
-    Ok(Styles { specs: exact.freeze(), index: index.freeze(), warnings: w.freeze(), unsure: out.unsure })
+    let Out { specs, index, warns, unsure, .. } = out;
+    Ok(Acc { specs, index, warns, unsure })
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
@@ -551,9 +674,21 @@ struct Out<'a, 'b> {
     specs: MVec<'b, Specified>,
     index: MVec<'b, u32>,
     warns: MVec<'b, Warn>,
+    /// 範囲の頭の節（`index` は `idx_base` から、この節からの位置で書く）
+    base: u32,
+    idx_base: usize,
+    /// 警告を出さない（影の木）
+    quiet: bool,
 }
 
 impl Out<'_, '_> {
+    fn warn(&mut self, w: Warn) -> Result<(), Error> {
+        if self.quiet {
+            return Ok(());
+        }
+        self.warns.push(w)
+    }
+
     fn node(&self) -> Option<&Node> {
         self.doc.node(self.cur)
     }
@@ -754,7 +889,8 @@ impl Out<'_, '_> {
         }
         // 節の始まりを書く（飛ばした文字の節を含めて、この要素まで）
         let start = self.specs.len() as u32;
-        while self.index.len() <= e as usize {
+        let at = self.idx_base.saturating_add(e.saturating_sub(self.base) as usize);
+        while self.index.len() <= at {
             self.budget.spend(cost::OP_STEP)?;
             self.index.push(start)?;
         }
@@ -780,7 +916,7 @@ impl Out<'_, '_> {
                     let applies = scope == crate::style::props::BOX_OUTLINE
                         || (scope == crate::style::props::BOX_ROOT && n.parent == NONE);
                     if applies {
-                        self.warns.push(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
+                        self.warn(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
                     }
                 }
                 self.specs.push(spec)?;
@@ -823,7 +959,7 @@ impl Out<'_, '_> {
             let w = wide(buf, a.value, self.budget)?;
             let cx = Ctx { attr: true, unitless: true, viewport: self.viewport };
             if w.is_none() && !valid(p.kind, buf, a.value, cx, self.budget)? {
-                self.warns.push(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                self.warn(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;
             }
             let spec = Specified {
@@ -855,7 +991,7 @@ impl Out<'_, '_> {
                 continue;
             }
             if info.ok == 0 {
-                self.warns.push(Warn { pos: n.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                self.warn(Warn { pos: n.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;
             }
             let tier = if d.important != 0 { 4 } else { 2 };

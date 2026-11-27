@@ -10,8 +10,9 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
-use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Styles, WIDE_NONE};
+use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Specified, Styles, WIDE_NONE};
 use crate::style::props::lookup;
+use crate::style::shadow::Sweep;
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
@@ -301,8 +302,11 @@ pub(crate) fn node_weights<'b>(
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
     let mut max_d = 0u64;
     let mut sheet_decls: MVec<'_, SheetDecl> = MVec::new(budget);
+    // use の中身の影の木の指定の値も、節を含む影の根ごとに数える（どの文脈の値でも足りるように。ADR-114 (8)）
+    let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
+        sweep.advance(&styles.shadow, i as u32)?;
         let dp = if node.parent == NONE { 0 } else { depth.get(node.parent as usize).copied().unwrap_or(0) };
         let me = dp.saturating_add(1);
         depth.push(me)?;
@@ -315,7 +319,7 @@ pub(crate) fn node_weights<'b>(
         if svg && local == b"use" {
             g.uses = g.uses.saturating_add(1);
         }
-        for s in styles.of(i as u32) {
+        for s in contexts(styles, &sweep, i as u32) {
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
             let p = Some(s.prop);
@@ -380,11 +384,13 @@ pub(crate) fn node_weights<'b>(
     let mut chain: MVec<'_, u64> = MVec::with_capacity(budget, if g.max_paint == 0 { 0 } else { n })?;
     let mut use_paint = 0u64;
     if g.max_paint > 0 {
+        let mut sweep = Sweep::new(budget);
         for (i, node) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
+            sweep.advance(&styles.shadow, i as u32)?;
             let mut own = if node.parent == NONE { 0 } else { chain.get(node.parent as usize).copied().unwrap_or(0) };
             if node.kind == KIND_ELEMENT {
-                for s in styles.of(i as u32) {
+                for s in contexts(styles, &sweep, i as u32) {
                     budget.spend(cost::OP_STEP)?;
                     let p = Some(s.prop);
                     if (p == fill_id || p == stroke_id) && s.wide == WIDE_NONE {
@@ -409,8 +415,10 @@ pub(crate) fn node_weights<'b>(
     let lookups = cost::search(g.keys).saturating_mul(2);
     let node_push = cost::OP_STEP.saturating_add(cost::copy(PATH_NODE_BYTES));
     let mut w: MVec<'_, u64> = MVec::with_capacity(budget, n)?;
+    let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
+        sweep.advance(&styles.shadow, i as u32)?;
         if node.kind != KIND_ELEMENT {
             w.push(0)?;
             continue;
@@ -436,31 +444,41 @@ pub(crate) fn node_weights<'b>(
                 }
             }
         }
+        // 文脈（文書と、節を含む影の木）ごとに数え、いちばん大きいものを使う（ADR-114 (8)）
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
         let mut own_d: Option<u64> = None;
-        for s in styles.of(i as u32) {
-            budget.spend(cost::OP_STEP)?;
-            specs = specs.saturating_add(1);
-            // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
-            if Some(s.prop) != d_id && Some(s.prop) != dash_id {
-                spec_bytes = spec_bytes.saturating_add(s.value.len() as u64);
+        for root in core::iter::once(NONE).chain(sweep.active().iter().copied()) {
+            let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<u64>);
+            for s in styles.of_in(root, i as u32) {
+                budget.spend(cost::OP_STEP)?;
+                c_specs = c_specs.saturating_add(1);
+                // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
+                if Some(s.prop) != d_id && Some(s.prop) != dash_id {
+                    c_bytes = c_bytes.saturating_add(s.value.len() as u64);
+                }
+                if Some(s.prop) == d_id {
+                    c_d = Some(if s.wide != WIDE_NONE {
+                        max_d
+                    } else if s.src == SRC_SHEET {
+                        let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| {
+                            Ok((x.start, x.kind) < (s.value.start, DECL_D))
+                        })?;
+                        sheet_decls
+                            .get(j)
+                            .filter(|x| x.start == s.value.start && x.kind == DECL_D)
+                            .map_or(max_d, |x| x.verbs)
+                    } else {
+                        d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?.0
+                    });
+                }
             }
-            if Some(s.prop) == d_id {
-                own_d = Some(if s.wide != WIDE_NONE {
-                    max_d
-                } else if s.src == SRC_SHEET {
-                    let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| {
-                        Ok((x.start, x.kind) < (s.value.start, DECL_D))
-                    })?;
-                    sheet_decls
-                        .get(j)
-                        .filter(|x| x.start == s.value.start && x.kind == DECL_D)
-                        .map_or(max_d, |x| x.verbs)
-                } else {
-                    d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?.0
-                });
-            }
+            specs = specs.max(c_specs);
+            spec_bytes = spec_bytes.max(c_bytes);
+            own_d = match (own_d, c_d) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
         }
         let a = start.get(i).copied().unwrap_or(0);
         let b = start.get(i.saturating_add(1)).copied().unwrap_or(a);
@@ -469,6 +487,10 @@ pub(crate) fn node_weights<'b>(
         let extra = u64::from(matches!(local, b"polyline" | b"polygon"));
         let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
         let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges);
+        // use は中身の影の根を表から引く（ADR-114 (8)）
+        if local == b"use" && !styles.shadow.is_empty() {
+            x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));
+        }
         if shape(local) {
             let segs = if basic_shape(local) {
                 cost::SHAPE_VERBS
@@ -488,6 +510,11 @@ pub(crate) fn node_weights<'b>(
         w.push(x)?;
     }
     Ok((w, g))
+}
+
+/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
+fn contexts<'s>(styles: &'s Styles, sweep: &'s Sweep<'_>, i: u32) -> impl Iterator<Item = &'s Specified> + 's {
+    core::iter::once(NONE).chain(sweep.active().iter().copied()).flat_map(move |r| styles.of_in(r, i).iter())
 }
 
 /// 根から展開したあとの和（`refs::count_instances` の根の数え）。

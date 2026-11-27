@@ -104,3 +104,22 @@ fn removed_cycle_edges_are_followed() {
     ));
     assert!(n.raster_images);
 }
+
+/// use の中身の影の木で display・content-visibility の当たり方が変われば、どこかの文脈で描く画像を数える（ADR-114 (8)）。
+#[test]
+fn shadow_tree_display_counts_images() {
+    let raster = |b: &str| needs_of(b).raster_images;
+    // 文書の中では `g > image` が当たって隠れるが、use の中身の参照先（影の根の子）には当たらない
+    assert!(raster(&format!(
+        "<style>g > image{{display:none}}</style><defs><g><image id=\"i\" href=\"{PNG}\"/></g></defs><use href=\"#i\"/>"
+    )));
+    assert!(raster(&format!(
+        "<style>defs > g{{content-visibility:hidden}}</style><defs><g id=\"g\"><image href=\"{PNG}\"/></g></defs>\
+         <use href=\"#g\"/>"
+    )));
+    // どの文脈でも隠れれば数えない
+    assert!(!raster(&format!(
+        "<style>g > image, image:first-child{{display:none}}</style><defs><g><image id=\"i\" href=\"{PNG}\"/></g></defs>\
+         <use href=\"#i\"/>"
+    )));
+}

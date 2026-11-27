@@ -152,9 +152,17 @@ fn elem_info(
     Ok(e)
 }
 
-/// 要素の兄弟の位置と数を数える（`with_type` なら同じ型（名前空間と局所名）の中の位置と数も）。
-fn siblings<'b>(doc: &XmlDoc, input: &[u8], with_type: bool, budget: &'b Budget<'b>) -> Result<MVec<'b, Sib>, Error> {
-    let nodes = doc.nodes.as_slice();
+/// 要素の兄弟の位置と数を数える（`with_type` なら同じ型（名前空間と局所名）の中の位置と数も）。範囲 `lo..hi` の節を親と
+/// して見て、結果は `lo` からの位置で引く。範囲の頭の要素（文書の根か、影の木の根）は兄弟がない（影の根の子。ADR-114 (8)）。
+fn siblings<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    with_type: bool,
+    (lo, hi): (usize, usize),
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, Sib>, Error> {
+    let nodes = doc.nodes.as_slice().get(lo..hi).unwrap_or(&[]);
+    let all = doc.nodes.as_slice();
     let mut out: MVec<'b, Sib> = MVec::with_capacity(budget, nodes.len())?;
     out.resize_to(nodes.len(), Sib::default())?;
     let mut kids: MVec<'b, u32> = MVec::new(budget);
@@ -166,16 +174,17 @@ fn siblings<'b>(doc: &XmlDoc, input: &[u8], with_type: bool, budget: &'b Budget<
         kids.clear();
         while c != NONE {
             budget.spend(cost::OP_STEP)?;
-            let Some(n) = nodes.get(c as usize) else { break };
+            let Some(n) = all.get(c as usize) else { break };
             if n.kind == KIND_ELEMENT {
                 kids.push(c)?;
             }
             c = n.next_sibling;
         }
         let count = kids.len() as u32;
+        let at = |id: u32| (id as usize).wrapping_sub(lo);
         for (k, &id) in kids.as_slice().iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            if let Some(x) = out.get_mut(id as usize) {
+            if let Some(x) = out.get_mut(at(id)) {
                 x.index = (k as u32).saturating_add(1);
                 x.count = count;
             }
@@ -183,7 +192,7 @@ fn siblings<'b>(doc: &XmlDoc, input: &[u8], with_type: bool, budget: &'b Budget<
         if with_type && kids.len() > 1 {
             // 名前で並べ（同じ名前は文書の順のまま）、続く同じ名前の並びで数える
             let key = |id: &u32| {
-                let n = nodes.get(*id as usize);
+                let n = all.get(*id as usize);
                 (n.map_or(0, |n| n.ns), n.map_or(&[][..], |n| n.local.of(input)))
             };
             // 名前のバイトは比べる中で塊ずつ払う
@@ -210,7 +219,7 @@ fn siblings<'b>(doc: &XmlDoc, input: &[u8], with_type: bool, budget: &'b Budget<
                 let run = (j.saturating_sub(i)) as u32;
                 for (k, id) in ks.get(i..j).unwrap_or(&[]).iter().enumerate() {
                     budget.spend(cost::OP_STEP)?;
-                    if let Some(x) = out.get_mut(*id as usize) {
+                    if let Some(x) = out.get_mut(at(*id)) {
                         x.type_index = (k as u32).saturating_add(1);
                         x.type_count = run;
                     }
@@ -218,16 +227,16 @@ fn siblings<'b>(doc: &XmlDoc, input: &[u8], with_type: bool, budget: &'b Budget<
                 i = j;
             }
         } else if let Some(&only) = kids.as_slice().first().filter(|_| kids.len() == 1)
-            && let Some(x) = out.get_mut(only as usize)
+            && let Some(x) = out.get_mut(at(only))
         {
             x.type_index = 1;
             x.type_count = 1;
         }
     }
-    // 根の要素
+    // 根の要素（影の木なら範囲の頭）
     for (i, n) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        if n.kind == KIND_ELEMENT && n.parent == NONE {
+        if n.kind == KIND_ELEMENT && (n.parent == NONE || lo > 0) {
             if let Some(x) = out.get_mut(i) {
                 *x = Sib { index: 1, count: 1, type_index: 1, type_count: 1 };
             }
@@ -345,333 +354,435 @@ fn match_rules_with(
     index: bool,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    if sheet.rules.is_empty() {
-        // 規則がなければ要素だけを知らせる
-        for (i, n) in doc.nodes.as_slice().iter().enumerate() {
+    Matcher::new(doc, input, sheet, active, budget, index)?.run(None, sink)
+}
+
+/// 照合の索引（規則の並びごとに 1 度だけ作り、文書の全体と影の木ごとに流す。ADR-114 (8)）。
+pub(crate) struct Matcher<'a, 'b> {
+    doc: &'a XmlDoc,
+    input: &'a [u8],
+    sheet: &'a Sheet,
+    budget: &'b Budget<'b>,
+    u: Uses,
+    keyed: MVec<'b, KeyEntry>,
+    keyless: MVec<'b, u32>,
+    subjects: MVec<'b, Subject>,
+    subj_start: MVec<'b, u32>,
+    words: usize,
+}
+
+impl<'a, 'b> Matcher<'a, 'b> {
+    /// 索引を作る（`active[r]` が 0 の規則は報告しない。`index` が偽なら、すべての複合を鍵のないものとして照らす）。
+    pub(crate) fn new(
+        doc: &'a XmlDoc,
+        input: &'a [u8],
+        sheet: &'a Sheet,
+        active: &[u8],
+        budget: &'b Budget<'b>,
+        index: bool,
+    ) -> Result<Matcher<'a, 'b>, Error> {
+        let mut m = Matcher {
+            doc,
+            input,
+            sheet,
+            budget,
+            u: Uses::default(),
+            keyed: MVec::new(budget),
+            keyless: MVec::new(budget),
+            subjects: MVec::new(budget),
+            subj_start: MVec::new(budget),
+            words: 0,
+        };
+        if sheet.rules.is_empty() {
+            return Ok(m);
+        }
+        let names = sheet.names.as_slice();
+        let ncomp = sheet.compounds.len();
+        let words = ncomp.saturating_add(63).checked_div(64).unwrap_or(0);
+        let mut u = uses(sheet, budget)?;
+        // 鍵の索引：id・class の索引を引くので、要素の id と class を求める
+        u.id = true;
+        u.class = true;
+        // 生きている複合（当てる規則の選択子から、左の複合と `:is()`・`:not()` などの中の並びをたどって届くもの）。条件が偽の
+        // 規則と、捨てた規則の残りの複合は照らさない（CSS の 4 回目のレビュー）
+        let live = live_compounds(sheet, active, budget)?;
+        // 複合の鍵
+        let mut keyed: MVec<'_, KeyEntry> = MVec::new(budget);
+        let mut keyless: MVec<'_, u32> = MVec::new(budget);
+        for (k, c) in sheet.compounds.as_slice().iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            if n.kind == KIND_ELEMENT {
-                sink.element(i as u32)?;
+            if live.get(k).copied() != Some(1) {
+                continue;
             }
-        }
-        return Ok(());
-    }
-    let nodes = doc.nodes.as_slice();
-    let names = sheet.names.as_slice();
-    let ncomp = sheet.compounds.len();
-    let words = ncomp.saturating_add(63).checked_div(64).unwrap_or(0);
-    let mut u = uses(sheet, budget)?;
-    // 鍵の索引：id・class の索引を引くので、要素の id と class を求める
-    u.id = true;
-    u.class = true;
-    let sib = if u.sib { Some(siblings(doc, input, u.ty, budget)?) } else { None };
-    // 生きている複合（当てる規則の選択子から、左の複合と `:is()`・`:not()` などの中の並びをたどって届くもの）。条件が偽の
-    // 規則と、捨てた規則の残りの複合は照らさない（CSS の 4 回目のレビュー）
-    let live = live_compounds(sheet, active, budget)?;
-    // 複合の鍵
-    let mut keyed: MVec<'_, KeyEntry> = MVec::new(budget);
-    let mut keyless: MVec<'_, u32> = MVec::new(budget);
-    for (k, c) in sheet.compounds.as_slice().iter().enumerate() {
-        budget.spend(cost::OP_STEP)?;
-        if live.get(k).copied() != Some(1) {
-            continue;
-        }
-        let mut best: Option<KeyEntry> = None;
-        let mut dead = false;
-        let mut sp = c.first;
-        while sp != NONE {
-            budget.spend(cost::OP_STEP)?;
-            let Some(x) = sheet.simples.as_slice().get(sp as usize) else { break };
-            let cand = match x.kind {
-                S_ID => Some(KEY_ID),
-                S_CLASS if x.flags & FLAG_NO_TOKEN != 0 => {
-                    dead = true;
-                    None
+            let mut best: Option<KeyEntry> = None;
+            let mut dead = false;
+            let mut sp = c.first;
+            while sp != NONE {
+                budget.spend(cost::OP_STEP)?;
+                let Some(x) = sheet.simples.as_slice().get(sp as usize) else { break };
+                let cand = match x.kind {
+                    S_ID => Some(KEY_ID),
+                    S_CLASS if x.flags & FLAG_NO_TOKEN != 0 => {
+                        dead = true;
+                        None
+                    }
+                    S_CLASS => Some(KEY_CLASS),
+                    S_TYPE => Some(KEY_TYPE),
+                    _ => None,
+                };
+                if let Some(kind) = cand
+                    && best.is_none_or(|b| kind < b.kind)
+                {
+                    best = Some(KeyEntry { name: x.a, compound: k as u32, kind, pad: [0; 3] });
                 }
-                S_CLASS => Some(KEY_CLASS),
-                S_TYPE => Some(KEY_TYPE),
-                _ => None,
-            };
-            if let Some(kind) = cand
-                && best.is_none_or(|b| kind < b.kind)
-            {
-                best = Some(KeyEntry { name: x.a, compound: k as u32, kind, pad: [0; 3] });
+                sp = x.next;
             }
-            sp = x.next;
-        }
-        if !index {
-            keyless.push(k as u32)?;
-            continue;
-        }
-        if dead {
-            continue;
-        }
-        match best {
-            Some(e) => keyed.push(e)?,
-            None => keyless.push(k as u32)?,
-        }
-    }
-    let key_less = |x: &KeyEntry, y: &KeyEntry| -> Result<bool, Error> {
-        if x.kind != y.kind {
-            return Ok(x.kind < y.kind);
-        }
-        match bytes_cmp(budget, x.name.of(names), y.name.of(names))? {
-            core::cmp::Ordering::Equal => Ok(x.compound < y.compound),
-            o => Ok(o.is_lt()),
-        }
-    };
-    stable_sort_try(budget, keyed.as_mut_slice(), key_less)?;
-    // 規則の右端の複合
-    let mut subjects: MVec<'_, Subject> = MVec::new(budget);
-    for (r, rule) in sheet.rules.as_slice().iter().enumerate() {
-        budget.spend(cost::OP_STEP)?;
-        if active.get(r).copied().unwrap_or(0) == 0 {
-            continue;
-        }
-        let mut sel = rule.selector;
-        while sel != NONE {
-            budget.spend(cost::OP_STEP)?;
-            let Some(s) = sheet.selectors.as_slice().get(sel as usize) else { break };
-            subjects.push(Subject { compound: s.subject, rule: r as u32, spec: s.spec })?;
-            sel = s.next;
-        }
-    }
-    stable_sort(budget, subjects.as_mut_slice(), |a, b| a.compound < b.compound)?;
-    // 複合ごとの subjects の始まり（当たるたびに 2 分で探さない。CSS の 3 回目のレビュー）
-    let mut subj_start: MVec<'_, u32> = MVec::with_capacity(budget, ncomp.saturating_add(1))?;
-    {
-        let list = subjects.as_slice();
-        let mut j = 0usize;
-        for k in 0..=ncomp {
-            budget.spend(cost::OP_STEP)?;
-            while list.get(j).is_some_and(|x| (x.compound as usize) < k) {
-                budget.spend(1)?;
-                j = j.saturating_add(1);
+            if !index {
+                keyless.push(k as u32)?;
+                continue;
             }
-            subj_start.push(j as u32)?;
+            if dead {
+                continue;
+            }
+            match best {
+                Some(e) => keyed.push(e)?,
+                None => keyless.push(k as u32)?,
+            }
         }
+        let key_less = |x: &KeyEntry, y: &KeyEntry| -> Result<bool, Error> {
+            if x.kind != y.kind {
+                return Ok(x.kind < y.kind);
+            }
+            match bytes_cmp(budget, x.name.of(names), y.name.of(names))? {
+                core::cmp::Ordering::Equal => Ok(x.compound < y.compound),
+                o => Ok(o.is_lt()),
+            }
+        };
+        stable_sort_try(budget, keyed.as_mut_slice(), key_less)?;
+        // 規則の右端の複合
+        let mut subjects: MVec<'_, Subject> = MVec::new(budget);
+        for (r, rule) in sheet.rules.as_slice().iter().enumerate() {
+            budget.spend(cost::OP_STEP)?;
+            if active.get(r).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut sel = rule.selector;
+            while sel != NONE {
+                budget.spend(cost::OP_STEP)?;
+                let Some(s) = sheet.selectors.as_slice().get(sel as usize) else { break };
+                subjects.push(Subject { compound: s.subject, rule: r as u32, spec: s.spec })?;
+                sel = s.next;
+            }
+        }
+        stable_sort(budget, subjects.as_mut_slice(), |a, b| a.compound < b.compound)?;
+        // 複合ごとの subjects の始まり（当たるたびに 2 分で探さない。CSS の 3 回目のレビュー）
+        let mut subj_start: MVec<'_, u32> = MVec::with_capacity(budget, ncomp.saturating_add(1))?;
+        {
+            let list = subjects.as_slice();
+            let mut j = 0usize;
+            for k in 0..=ncomp {
+                budget.spend(cost::OP_STEP)?;
+                while list.get(j).is_some_and(|x| (x.compound as usize) < k) {
+                    budget.spend(1)?;
+                    j = j.saturating_add(1);
+                }
+                subj_start.push(j as u32)?;
+            }
+        }
+        m.u = u;
+        m.keyed = keyed;
+        m.keyless = keyless;
+        m.subjects = subjects;
+        m.subj_start = subj_start;
+        m.words = words;
+        Ok(m)
     }
-    // 深さの上限（行きがけの順に親の深さを積む）
-    let mut max_depth = 0usize;
-    {
-        let mut stack: MVec<'_, u32> = MVec::new(budget);
+
+    /// 照らす。`scope` が `Some((root, end, lang))` なら、節 `root..end`（use の参照先の部分木）を影の木として照らす：根は
+    /// 親も兄弟もない影の根の子で（`:first-child` などに当たり、結合子は根を越えない。`:root` には当たらない）、言語は
+    /// `lang`（use の側から受け継ぐ言語の属性。なければ NONE）を受け継ぐ。`None` は文書の全体。
+    pub(crate) fn run(&self, scope: Option<(u32, u32, u32)>, sink: &mut dyn MatchSink) -> Result<(), Error> {
+        let (doc, input, sheet, budget) = (self.doc, self.input, self.sheet, self.budget);
+        let all = doc.nodes.as_slice();
+        let (lo, hi) = match scope {
+            Some((r, e, _)) => ((r as usize).min(all.len()), (e as usize).min(all.len())),
+            None => (0, all.len()),
+        };
+        let lo = lo.min(hi);
+        let nodes = all.get(lo..hi).unwrap_or(&[]);
+        if sheet.rules.is_empty() {
+            // 規則がなければ要素だけを知らせる
+            for (i, n) in nodes.iter().enumerate() {
+                budget.spend(cost::OP_STEP)?;
+                if n.kind == KIND_ELEMENT {
+                    sink.element(lo.saturating_add(i) as u32)?;
+                }
+            }
+            return Ok(());
+        }
+        let (u, words, names) = (self.u, self.words, sheet.names.as_slice());
+        let (keyed, keyless, subjects, subj_start) = (&self.keyed, &self.keyless, &self.subjects, &self.subj_start);
+        let sib = if u.sib { Some(siblings(doc, input, u.ty, (lo, hi), budget)?) } else { None };
+        // 影の根が受け継ぐ言語
+        let root_lang = match scope {
+            Some((_, _, lang)) => lang,
+            None => NONE,
+        };
+        // 深さの上限（行きがけの順に親の深さを積む）
+        let mut max_depth = 0usize;
+        {
+            let mut stack: MVec<'_, u32> = MVec::new(budget);
+            for (i, n) in nodes.iter().enumerate() {
+                budget.spend(cost::OP_STEP)?;
+                if n.kind != KIND_ELEMENT {
+                    continue;
+                }
+                while stack.last().is_some_and(|&t| t != n.parent) {
+                    budget.spend(1)?;
+                    stack.pop();
+                }
+                stack.push(lo.saturating_add(i) as u32)?;
+                max_depth = max_depth.max(stack.len());
+            }
+        }
+        let size = max_depth.saturating_add(1).saturating_mul(words);
+        let mut cur: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
+        cur.resize_to(size, 0)?;
+        let mut anc: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
+        anc.resize_to(size, 0)?;
+        let mut later: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
+        later.resize_to(size, 0)?;
+        let mut newm: MVec<'_, u64> = MVec::with_capacity(budget, words)?;
+        newm.resize_to(words, 0)?;
+        let mut levels: MVec<'_, Level> = MVec::with_capacity(budget, max_depth.saturating_add(1))?;
+        levels.resize_to(max_depth.saturating_add(1), Level { node: NONE, last_parent: NONE, lang: NONE, pad: 0 })?;
+        let mut path: MVec<'_, u32> = MVec::with_capacity(budget, max_depth.saturating_add(1))?;
+        let mut cands: MVec<'_, u32> = MVec::new(budget);
+        let mut keyed_c: MVec<'_, u32> = MVec::new(budget);
+        // 鍵の範囲（同じ鍵の並びの頭）ごとに、最後に候補に足した要素（同じ class の語が重なっても 1 度だけ足す。CSS の 4 回目の
+        // レビュー）
+        let mut range_seen: MVec<'_, u32> = MVec::with_capacity(budget, keyed.len())?;
+        range_seen.resize_to(keyed.len(), NONE)?;
+        let mut hits: MVec<'_, Hit> = MVec::new(budget);
+        let ctx = Ctx { doc, input, sheet, sib: sib.as_ref().map(MVec::as_slice), sib_base: lo as u32, budget };
         for (i, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             if n.kind != KIND_ELEMENT {
                 continue;
             }
-            while stack.last().is_some_and(|&t| t != n.parent) {
+            let e = lo.saturating_add(i) as u32;
+            while path.last().is_some_and(|&t| t != n.parent) {
                 budget.spend(1)?;
-                stack.pop();
+                path.pop();
             }
-            stack.push(i as u32)?;
-            max_depth = max_depth.max(stack.len());
-        }
-    }
-    let size = max_depth.saturating_add(1).saturating_mul(words);
-    let mut cur: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
-    cur.resize_to(size, 0)?;
-    let mut anc: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
-    anc.resize_to(size, 0)?;
-    let mut later: MVec<'_, u64> = MVec::with_capacity(budget, size)?;
-    later.resize_to(size, 0)?;
-    let mut newm: MVec<'_, u64> = MVec::with_capacity(budget, words)?;
-    newm.resize_to(words, 0)?;
-    let mut levels: MVec<'_, Level> = MVec::with_capacity(budget, max_depth.saturating_add(1))?;
-    levels.resize_to(max_depth.saturating_add(1), Level { node: NONE, last_parent: NONE, lang: NONE, pad: 0 })?;
-    let mut path: MVec<'_, u32> = MVec::with_capacity(budget, max_depth.saturating_add(1))?;
-    let mut cands: MVec<'_, u32> = MVec::new(budget);
-    let mut keyed_c: MVec<'_, u32> = MVec::new(budget);
-    // 鍵の範囲（同じ鍵の並びの頭）ごとに、最後に候補に足した要素（同じ class の語が重なっても 1 度だけ足す。CSS の 4 回目の
-    // レビュー）
-    let mut range_seen: MVec<'_, u32> = MVec::with_capacity(budget, keyed.len())?;
-    range_seen.resize_to(keyed.len(), NONE)?;
-    let mut hits: MVec<'_, Hit> = MVec::new(budget);
-    let ctx = Ctx { doc, input, sheet, sib: sib.as_ref().map(MVec::as_slice), budget };
-    for (i, n) in nodes.iter().enumerate() {
-        budget.spend(cost::OP_STEP)?;
-        if n.kind != KIND_ELEMENT {
-            continue;
-        }
-        let e = i as u32;
-        while path.last().is_some_and(|&t| t != n.parent) {
-            budget.spend(1)?;
-            path.pop();
-        }
-        let d = path.len();
-        path.push(e)?;
-        let same_parent = levels.get(d).is_some_and(|l| l.last_parent == n.parent && l.node != NONE);
-        let row = d.saturating_mul(words);
-        let prow = d.saturating_sub(1).saturating_mul(words);
-        if !same_parent && let Some(w) = later.as_mut_slice().get_mut(row..row.saturating_add(words)) {
-            clear_words(budget, w)?;
-        }
-        // 要素ごとに 1 度だけ求めるもの（言語は親から受け継ぐ）
-        let parent_lang = if d > 0 { levels.get(d.saturating_sub(1)).map_or(NONE, |l| l.lang) } else { NONE };
-        let info = elem_info(doc, input, n, u, parent_lang, budget)?;
-        // 照らす複合：鍵のないものと、要素の id・class・局所名を鍵にするもの（番号の順）
-        keyed_c.clear();
-        let add_key =
-            |kind: u8, name: &[u8], cands: &mut MVec<'_, u32>, seen: &mut MVec<'_, u32>| -> Result<(), Error> {
-                let list = keyed.as_slice();
-                let lo = lower_bound_try(budget, list, |x| {
-                    if x.kind != kind {
-                        return Ok(x.kind < kind);
-                    }
-                    Ok(bytes_cmp(budget, x.name.of(names), name)?.is_lt())
-                })?;
-                // この要素で足した範囲なら飛ばす（範囲の頭が同じ鍵のときだけ印を使う）
-                match list.get(lo) {
-                    Some(x) if x.kind == kind && bytes_eq(budget, x.name.of(names), name)? => {
-                        if seen.get(lo).copied() == Some(e) {
-                            return Ok(());
+            let d = path.len();
+            path.push(e)?;
+            let same_parent = levels.get(d).is_some_and(|l| l.last_parent == n.parent && l.node != NONE);
+            let row = d.saturating_mul(words);
+            let prow = d.saturating_sub(1).saturating_mul(words);
+            if !same_parent && let Some(w) = later.as_mut_slice().get_mut(row..row.saturating_add(words)) {
+                clear_words(budget, w)?;
+            }
+            // 要素ごとに 1 度だけ求めるもの（言語は親から受け継ぐ）
+            let parent_lang = if d > 0 { levels.get(d.saturating_sub(1)).map_or(NONE, |l| l.lang) } else { root_lang };
+            let info = elem_info(doc, input, n, u, parent_lang, budget)?;
+            // 照らす複合：鍵のないものと、要素の id・class・局所名を鍵にするもの（番号の順）
+            keyed_c.clear();
+            let add_key =
+                |kind: u8, name: &[u8], cands: &mut MVec<'_, u32>, seen: &mut MVec<'_, u32>| -> Result<(), Error> {
+                    let list = keyed.as_slice();
+                    let lo = lower_bound_try(budget, list, |x| {
+                        if x.kind != kind {
+                            return Ok(x.kind < kind);
                         }
-                        if let Some(s) = seen.get_mut(lo) {
-                            *s = e;
+                        Ok(bytes_cmp(budget, x.name.of(names), name)?.is_lt())
+                    })?;
+                    // この要素で足した範囲なら飛ばす（範囲の頭が同じ鍵のときだけ印を使う）
+                    match list.get(lo) {
+                        Some(x) if x.kind == kind && bytes_eq(budget, x.name.of(names), name)? => {
+                            if seen.get(lo).copied() == Some(e) {
+                                return Ok(());
+                            }
+                            if let Some(s) = seen.get_mut(lo) {
+                                *s = e;
+                            }
                         }
+                        _ => return Ok(()),
                     }
-                    _ => return Ok(()),
+                    for x in list.get(lo..).unwrap_or(&[]) {
+                        budget.spend(cost::OP_STEP)?;
+                        if x.kind != kind || !bytes_eq(budget, x.name.of(names), name)? {
+                            break;
+                        }
+                        cands.push(x.compound)?;
+                    }
+                    Ok(())
+                };
+            add_key(KEY_TYPE, n.local.of(input), &mut keyed_c, &mut range_seen)?;
+            if let Some(v) = ctx.attr_value(info.id) {
+                add_key(KEY_ID, v, &mut keyed_c, &mut range_seen)?;
+            }
+            if let Some(v) = ctx.attr_value(info.class) {
+                // 空白で区切った語ごと（読むバイトを払う）
+                let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
+                let mut a = 0usize;
+                for k in 0..=v.len() {
+                    meter.pay(budget, k)?;
+                    if v.get(k).is_some_and(|&c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
+                        continue;
+                    }
+                    if k > a {
+                        add_key(KEY_CLASS, v.get(a..k).unwrap_or(&[]), &mut keyed_c, &mut range_seen)?;
+                    }
+                    a = k.saturating_add(1);
                 }
-                for x in list.get(lo..).unwrap_or(&[]) {
+            }
+            // 鍵で引いたもの（短い）を並べ、鍵のないもの（並んでいる）と合わせて番号の順にする
+            stable_sort(budget, keyed_c.as_mut_slice(), |a, b| a < b)?;
+            cands.clear();
+            {
+                let (xs, ys) = (keyless.as_slice(), keyed_c.as_slice());
+                let (mut p, mut q) = (0usize, 0usize);
+                loop {
                     budget.spend(cost::OP_STEP)?;
-                    if x.kind != kind || !bytes_eq(budget, x.name.of(names), name)? {
-                        break;
+                    let next = match (xs.get(p), ys.get(q)) {
+                        (Some(&x), Some(&y)) if x <= y => {
+                            p = p.saturating_add(1);
+                            x
+                        }
+                        (_, Some(&y)) => {
+                            q = q.saturating_add(1);
+                            y
+                        }
+                        (Some(&x), None) => {
+                            p = p.saturating_add(1);
+                            x
+                        }
+                        (None, None) => break,
+                    };
+                    if cands.last() != Some(&next) {
+                        cands.push(next)?;
                     }
-                    cands.push(x.compound)?;
                 }
-                Ok(())
-            };
-        add_key(KEY_TYPE, n.local.of(input), &mut keyed_c, &mut range_seen)?;
-        if let Some(v) = ctx.attr_value(info.id) {
-            add_key(KEY_ID, v, &mut keyed_c, &mut range_seen)?;
-        }
-        if let Some(v) = ctx.attr_value(info.class) {
-            // 空白で区切った語ごと（読むバイトを払う）
-            let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
-            let mut a = 0usize;
-            for k in 0..=v.len() {
-                meter.pay(budget, k)?;
-                if v.get(k).is_some_and(|&c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
+            }
+            // 旗を番号の順に決める（照らす複合ごとに払う。同じ番号は 1 度だけ）
+            clear_words(budget, newm.as_mut_slice())?;
+            for &k in cands.as_slice() {
+                budget.spend(cost::OP_STEP)?;
+                let Some(c) = sheet.compounds.as_slice().get(k as usize) else { continue };
+                // 型のない複合に効く既定の名前空間
+                if c.ns != NS_ANY && c.ns != n.ns {
                     continue;
                 }
-                if k > a {
-                    add_key(KEY_CLASS, v.get(a..k).unwrap_or(&[]), &mut keyed_c, &mut range_seen)?;
+                if !ctx.compound(e, n, c.first, &info, newm.as_slice())? {
+                    continue;
                 }
-                a = k.saturating_add(1);
-            }
-        }
-        // 鍵で引いたもの（短い）を並べ、鍵のないもの（並んでいる）と合わせて番号の順にする
-        stable_sort(budget, keyed_c.as_mut_slice(), |a, b| a < b)?;
-        cands.clear();
-        {
-            let (xs, ys) = (keyless.as_slice(), keyed_c.as_slice());
-            let (mut p, mut q) = (0usize, 0usize);
-            loop {
-                budget.spend(cost::OP_STEP)?;
-                let next = match (xs.get(p), ys.get(q)) {
-                    (Some(&x), Some(&y)) if x <= y => {
-                        p = p.saturating_add(1);
-                        x
+                let prev_ok = if c.prev == NONE {
+                    true
+                } else {
+                    let p = c.prev as usize;
+                    let get = |v: &MVec<'_, u64>, base: usize| bit(v.as_slice(), base, p);
+                    match c.comb {
+                        COMB_DESC => d > 0 && get(&anc, prow),
+                        COMB_CHILD => d > 0 && get(&cur, prow),
+                        COMB_NEXT => same_parent && get(&cur, row),
+                        COMB_LATER => same_parent && get(&later, row),
+                        _ => false,
                     }
-                    (_, Some(&y)) => {
-                        q = q.saturating_add(1);
-                        y
-                    }
-                    (Some(&x), None) => {
-                        p = p.saturating_add(1);
-                        x
-                    }
-                    (None, None) => break,
                 };
-                if cands.last() != Some(&next) {
-                    cands.push(next)?;
+                let (wi, m) = word_bit(k as usize);
+                if prev_ok && let Some(w) = newm.as_mut_slice().get_mut(wi) {
+                    *w |= m;
                 }
             }
-        }
-        // 旗を番号の順に決める（照らす複合ごとに払う。同じ番号は 1 度だけ）
-        clear_words(budget, newm.as_mut_slice())?;
-        for &k in cands.as_slice() {
-            budget.spend(cost::OP_STEP)?;
-            let Some(c) = sheet.compounds.as_slice().get(k as usize) else { continue };
-            // 型のない複合に効く既定の名前空間
-            if c.ns != NS_ANY && c.ns != n.ns {
-                continue;
-            }
-            if !ctx.compound(e, n, c.first, &info, newm.as_slice())? {
-                continue;
-            }
-            let prev_ok = if c.prev == NONE {
-                true
-            } else {
-                let p = c.prev as usize;
-                let get = |v: &MVec<'_, u64>, base: usize| bit(v.as_slice(), base, p);
-                match c.comb {
-                    COMB_DESC => d > 0 && get(&anc, prow),
-                    COMB_CHILD => d > 0 && get(&cur, prow),
-                    COMB_NEXT => same_parent && get(&cur, row),
-                    COMB_LATER => same_parent && get(&later, row),
-                    _ => false,
+            // 深さ d の旗を書き換える（塊ずつ払う）
+            let nm = newm.as_slice();
+            let mut j = 0usize;
+            while j < words {
+                let end = j.saturating_add(WORDS_CHUNK).min(words);
+                budget.spend(cost::fill((end.saturating_sub(j) as u64).saturating_mul(8)).saturating_mul(3))?;
+                while j < end {
+                    let m = nm.get(j).copied().unwrap_or(0);
+                    let pa = if d > 0 { anc.as_slice().get(prow.saturating_add(j)).copied().unwrap_or(0) } else { 0 };
+                    if let Some(x) = cur.as_mut_slice().get_mut(row.saturating_add(j)) {
+                        *x = m;
+                    }
+                    if let Some(x) = anc.as_mut_slice().get_mut(row.saturating_add(j)) {
+                        *x = pa | m;
+                    }
+                    if let Some(x) = later.as_mut_slice().get_mut(row.saturating_add(j)) {
+                        *x |= m;
+                    }
+                    j = j.saturating_add(1);
                 }
-            };
-            let (wi, m) = word_bit(k as usize);
-            if prev_ok && let Some(w) = newm.as_mut_slice().get_mut(wi) {
-                *w |= m;
             }
-        }
-        // 深さ d の旗を書き換える（塊ずつ払う）
-        let nm = newm.as_slice();
-        let mut j = 0usize;
-        while j < words {
-            let end = j.saturating_add(WORDS_CHUNK).min(words);
-            budget.spend(cost::fill((end.saturating_sub(j) as u64).saturating_mul(8)).saturating_mul(3))?;
-            while j < end {
-                let m = nm.get(j).copied().unwrap_or(0);
-                let pa = if d > 0 { anc.as_slice().get(prow.saturating_add(j)).copied().unwrap_or(0) } else { 0 };
-                if let Some(x) = cur.as_mut_slice().get_mut(row.saturating_add(j)) {
-                    *x = m;
-                }
-                if let Some(x) = anc.as_mut_slice().get_mut(row.saturating_add(j)) {
-                    *x = pa | m;
-                }
-                if let Some(x) = later.as_mut_slice().get_mut(row.saturating_add(j)) {
-                    *x |= m;
-                }
-                j = j.saturating_add(1);
+            if let Some(l) = levels.get_mut(d) {
+                *l = Level { node: e, last_parent: n.parent, lang: info.lang, pad: 0 };
             }
-        }
-        if let Some(l) = levels.get_mut(d) {
-            *l = Level { node: e, last_parent: n.parent, lang: info.lang, pad: 0 };
-        }
-        // 当たった右端の複合から規則を引き、規則の順に知らせる（同じ規則はいちばん高い詳細度）
-        sink.element(e)?;
-        hits.clear();
-        for &k in cands.as_slice() {
-            budget.spend(cost::OP_STEP)?;
-            if !bit(nm, 0, k as usize) {
-                continue;
-            }
-            let lo = subj_start.get(k as usize).copied().unwrap_or(0) as usize;
-            let hi = subj_start.get((k as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
-            for x in subjects.as_slice().get(lo..hi).unwrap_or(&[]) {
+            // 当たった右端の複合から規則を引き、規則の順に知らせる（同じ規則はいちばん高い詳細度）
+            sink.element(e)?;
+            hits.clear();
+            for &k in cands.as_slice() {
                 budget.spend(cost::OP_STEP)?;
-                hits.push(Hit { rule: x.rule, spec: x.spec })?;
+                if !bit(nm, 0, k as usize) {
+                    continue;
+                }
+                let lo = subj_start.get(k as usize).copied().unwrap_or(0) as usize;
+                let hi = subj_start.get((k as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
+                for x in subjects.as_slice().get(lo..hi).unwrap_or(&[]) {
+                    budget.spend(cost::OP_STEP)?;
+                    hits.push(Hit { rule: x.rule, spec: x.spec })?;
+                }
+            }
+            stable_sort(budget, hits.as_mut_slice(), |a, b| a.rule < b.rule)?;
+            let mut k = 0usize;
+            let hs = hits.as_slice();
+            while let Some(h) = hs.get(k) {
+                budget.spend(cost::OP_STEP)?;
+                let mut best = h.spec;
+                let mut j = k.saturating_add(1);
+                while let Some(x) = hs.get(j).filter(|x| x.rule == h.rule) {
+                    best = best.max(x.spec);
+                    j = j.saturating_add(1);
+                }
+                sink.rule(h.rule, best)?;
+                k = j;
             }
         }
-        stable_sort(budget, hits.as_mut_slice(), |a, b| a.rule < b.rule)?;
-        let mut k = 0usize;
-        let hs = hits.as_slice();
-        while let Some(h) = hs.get(k) {
-            budget.spend(cost::OP_STEP)?;
-            let mut best = h.spec;
-            let mut j = k.saturating_add(1);
-            while let Some(x) = hs.get(j).filter(|x| x.rule == h.rule) {
-                best = best.max(x.spec);
-                j = j.saturating_add(1);
-            }
-            sink.rule(h.rule, best)?;
-            k = j;
+        Ok(())
+    }
+}
+
+/// 影の木の中で照らすと文書の中と当たり方が変わりうる規則があるか（結合子か、兄弟の位置・`:root`・`:lang()` の擬似
+/// クラスを持つ複合。`:is()`・`:not()` の中も複合として並ぶ。ADR-114 (8)）と、`:lang()` があるか（影の根は言語を use の
+/// 側から受け継ぐので、言語ごとに照らす）。複合と単純な選択子ごとに払う。
+pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bool), Error> {
+    if sheet.rules.is_empty() {
+        return Ok((false, false));
+    }
+    let mut any = false;
+    for c in sheet.compounds.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if c.prev != NONE {
+            any = true;
+            break;
         }
     }
-    Ok(())
+    let mut lang = false;
+    for x in sheet.simples.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        match x.kind {
+            S_LANG => {
+                lang = true;
+                any = true;
+                break;
+            }
+            S_FIRST_CHILD | S_LAST_CHILD | S_ONLY_CHILD | S_NTH_CHILD | S_NTH_LAST_CHILD | S_FIRST_OF_TYPE
+            | S_LAST_OF_TYPE | S_ONLY_OF_TYPE | S_NTH_OF_TYPE | S_NTH_LAST_OF_TYPE | S_ROOT => any = true,
+            _ => {}
+        }
+    }
+    Ok((any, lang))
 }
 
 /// 生きている複合の印（複合の数の長さ。1 が生きている）。中の並びの複合と左の複合は外の複合より番号が小さいので、番号の
@@ -741,7 +852,9 @@ struct Ctx<'a, 'b> {
     doc: &'a XmlDoc,
     input: &'a [u8],
     sheet: &'a Sheet,
+    /// 兄弟の数（`sib_base` からの位置で引く）
     sib: Option<&'a [Sib]>,
+    sib_base: u32,
     budget: &'b Budget<'b>,
 }
 
@@ -773,7 +886,7 @@ impl Ctx<'_, '_> {
     fn simple(&self, e: u32, n: &Node, s: &Simple, info: &Elem, newm: &[u64]) -> Result<bool, Error> {
         let input = self.input;
         let ns_ok = |ns: u8| s.ns == NS_ANY || s.ns == ns;
-        let sib = || self.sib.and_then(|v| v.get(e as usize)).copied().unwrap_or_default();
+        let sib = || self.sib.and_then(|v| v.get(e.wrapping_sub(self.sib_base) as usize)).copied().unwrap_or_default();
         Ok(match s.kind {
             S_TYPE => ns_ok(n.ns) && bytes_eq(self.budget, n.local.of(input), self.name(s))?,
             S_UNIVERSAL => ns_ok(n.ns),

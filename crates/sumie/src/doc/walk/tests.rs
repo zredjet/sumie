@@ -455,3 +455,158 @@ fn percentages_inherit_as_percentages() {
     ));
     assert!(!get(&rows, "r").1.ctm_known);
 }
+
+/// 木を作るたどり方（use を展開する）で、use の中身（影の木の文脈）の要素の（id, 使う fill）を集める。
+fn run_instances(svg: &str) -> Vec<(String, Used)> {
+    let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut out = Vec::new();
+    walk_with(&d, WalkOptions { build: true }, &b, &mut |v| {
+        let n = d.xml().node(v.node).unwrap();
+        let id = d.xml().attr(d.input(), n, NS_NONE, b"id", &b)?.map(|x| String::from_utf8_lossy(x).to_string());
+        let fill = used_paint(&d, v.node, &v.computed.fill, true, v.computed.color, &b)?;
+        if let Some(id) = id
+            && v.context.is_some()
+        {
+            out.push((id, fill));
+        }
+        Ok(())
+    })
+    .unwrap();
+    out
+}
+
+/// use の中身への CSS は影の木の中で照らす（参照先は影の根の子。結合子は影の根を越えない。`:root` に当たらない。symbol は
+/// symbol のまま。入れ子の use の中身は内の影の木。Chrome と同じ。照らしの `use-shadow-*`。ADR-114 (8)）。
+#[test]
+fn use_contents_match_in_shadow_tree() {
+    const GREEN: Used = Used::Color(Color { r: 0.0, g: 128.0, b: 0.0, a: 1.0 });
+    const RED: Used = Used::Color(Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 });
+    let r_green = r##"<defs><rect id="r" fill="green"/></defs><use href="#r"/>"##;
+    let r_red = r##"<defs><rect id="r" fill="red"/></defs><use href="#r"/>"##;
+    let cases: [(&str, String, Used); 16] = [
+        ("svg rect{fill:red}", r_green.to_string(), GREEN),
+        ("defs > rect{fill:red}", r_green.to_string(), GREEN),
+        (":root rect{fill:red}", r_green.to_string(), GREEN),
+        ("#r{fill:green}", r_red.to_string(), GREEN),
+        ("rect{fill:green}", r_red.to_string(), GREEN),
+        (
+            "rect:first-child{fill:green}",
+            r##"<defs><circle r="1"/><rect id="r" fill="red"/></defs><use href="#r"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "rect:only-child{fill:green}",
+            r##"<defs><circle r="1"/><rect id="r" fill="red"/></defs><use href="#r"/>"##.to_string(),
+            GREEN,
+        ),
+        (":not(defs) > rect{fill:green}", r_red.to_string(), RED),
+        (
+            "#g > rect{fill:green}",
+            r##"<defs><g id="g"><rect id="r" fill="red"/></g></defs><use href="#g"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "svg #g rect{fill:red}",
+            r##"<defs><g id="g"><rect id="r" fill="green"/></g></defs><use href="#g"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "circle + rect{fill:green}",
+            r##"<defs><g id="g"><circle r="1"/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "svg > rect{fill:green}",
+            r##"<defs><symbol id="s"><rect id="r" fill="red"/></symbol></defs><use href="#s"/>"##.to_string(),
+            RED,
+        ),
+        (
+            "symbol > rect{fill:green}",
+            r##"<defs><symbol id="s"><rect id="r" fill="red"/></symbol></defs><use href="#s"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "#g rect{fill:red}",
+            r##"<defs><rect id="r" fill="green"/><g id="g"><use href="#r"/></g></defs><use href="#g"/>"##.to_string(),
+            GREEN,
+        ),
+        (
+            "[data-x] rect{fill:red}",
+            r##"<defs><rect id="r" fill="green"/></defs><use href="#r" data-x="1"/>"##.to_string(),
+            GREEN,
+        ),
+        ("use > rect{fill:red}", r_green.to_string(), GREEN),
+    ];
+    for (css, body, want) in cases {
+        let rows = run_instances(&format!(r#"<svg {X} width="100" height="100"><style>{css}</style>{body}</svg>"#));
+        let got: Vec<_> = rows.iter().filter(|r| r.0 == "r").map(|r| r.1).collect();
+        assert!(!got.is_empty(), "{css}：use の中身がない");
+        assert!(got.iter().all(|&g| g == want), "{css}：{got:?} ≠ {want:?}");
+    }
+}
+
+/// 同じ要素でも、文書の中と use の中身で当たる規則が違う（文書の値は変えない）。影の木の中の入れ子の文脈と、`:lang` は参照先の
+/// 祖先から受け継ぐこと。
+#[test]
+fn shadow_tree_keeps_document_values() {
+    let svg = format!(
+        r##"<svg {X} xml:lang="en" width="100" height="100"><style>svg g > rect{{fill:red}} rect:first-child{{stroke:blue}}
+        rect:lang(en){{opacity:0.5}}</style><g id="g"><circle r="1"/><rect id="r" fill="green"/></g><use href="#r"/></svg>"##
+    );
+    let rows = run(&svg);
+    // 文書の中：`svg g > rect` が当たり、`:first-child` は当たらない
+    assert_eq!(get(&rows, "r").2, Used::Color(Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 }));
+    assert_eq!(get(&rows, "r").3, Used::None);
+    let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert!(!d.styles.shadow.is_empty());
+    let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut seen = Vec::new();
+    walk_with(&d, WalkOptions { build: true }, &b, &mut |v| {
+        if v.context.is_some() {
+            let fill = used_paint(&d, v.node, &v.computed.fill, true, v.computed.color, &b)?;
+            let stroke = used_paint(&d, v.node, &v.computed.stroke, false, v.computed.color, &b)?;
+            seen.push((v.shadow != NONE, fill, stroke, v.computed.opacity));
+        }
+        Ok(())
+    })
+    .unwrap();
+    // use の中身：`svg g > rect` は当たらず（属性の緑）、`:first-child` が当たる。言語は参照先の祖先から
+    assert_eq!(
+        seen,
+        [(
+            true,
+            Used::Color(Color { r: 0.0, g: 128.0, b: 0.0, a: 1.0 }),
+            Used::Color(Color { r: 0.0, g: 0.0, b: 255.0, a: 1.0 }),
+            0.5
+        )]
+    );
+}
+
+/// 影の木の `:lang()` は、影の根の主の use の側から受け継ぐ（参照先の祖先からではない。Chrome で確かめた。入れ子の use は
+/// 外の影の木の中の祖先と、外の影の根の言語から。ADR-114 (8)）。
+#[test]
+fn shadow_tree_language_comes_from_the_use() {
+    const GREEN: Used = Used::Color(Color { r: 0.0, g: 128.0, b: 0.0, a: 1.0 });
+    const RED: Used = Used::Color(Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 });
+    let fill_of = |css: &str, body: &str| -> Vec<Used> {
+        run_instances(&format!(r#"<svg {X} width="100" height="100"><style>{css}</style>{body}</svg>"#))
+            .into_iter()
+            .filter(|r| r.0 == "r")
+            .map(|r| r.1)
+            .collect()
+    };
+    let body = r##"<g xml:lang="en"><defs><rect id="r" fill="red"/></defs></g><g xml:lang="fr"><use href="#r"/></g>"##;
+    assert_eq!(fill_of("rect:lang(fr){fill:green}", body), [GREEN]);
+    assert_eq!(fill_of("rect:lang(en){fill:green}", body), [RED]);
+    // 同じ参照先を言語の違う use から：use ごとに
+    let two =
+        r##"<defs><rect id="r" fill="red"/></defs><use href="#r" xml:lang="fr"/><g lang="de"><use href="#r"/></g>"##;
+    assert_eq!(fill_of("rect:lang(fr){fill:green}", two), [GREEN, RED]);
+    assert_eq!(fill_of("rect:lang(de){fill:green}", two), [RED, GREEN]);
+    // 入れ子：外の use の言語が内の use を通って届く。外の参照先の中で書いた言語はそれに勝つ
+    let nested = r##"<defs><rect id="r" fill="red"/><g id="g"><use href="#r"/><g xml:lang="de"><use href="#r"/></g></g></defs>
+        <use href="#g" xml:lang="fr"/>"##;
+    assert_eq!(fill_of("rect:lang(fr){fill:green}", nested), [GREEN, RED]);
+    assert_eq!(fill_of("rect:lang(de){fill:green}", nested), [RED, GREEN]);
+}

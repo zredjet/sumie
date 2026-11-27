@@ -53,6 +53,9 @@ pub(crate) struct WalkItem {
     /// `display: contents` で自分の箱を作らない g・use・入れ子の svg（変形・位置・表示の領域・効果を使わずに子を描く。木を
     /// 作る段は参照の辺の効果（clip-path・mask・filter）も使わない。ADR-114 (8)）
     pub(crate) contents: bool,
+    /// 指定の値の文脈（use の中身なら影の根の番号 `Shadow::roots`。文書なら NONE。`Styles::of_in`）
+    #[allow(dead_code, reason = "木を作る段が参照の効果（単位 C・D）を文脈の値で読む。今は試験が見る")]
+    pub(crate) shadow: u32,
 }
 
 /// たどり方。
@@ -104,6 +107,8 @@ struct Frame {
     /// 輪として取り除いた参照の先を描き直している中
     redraw: u8,
     pad: [u8; 2],
+    /// 子の指定の値の文脈（影の根の番号。文書なら NONE。ADR-114 (8)）
+    shadow: u32,
 }
 
 impl Plain for Frame {}
@@ -233,6 +238,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             clips: false,
             context: None,
             contents: false,
+            shadow: NONE,
         })?;
         let mut w = Walker {
             d,
@@ -275,6 +281,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             single: 0,
             redraw: 0,
             pad: [0; 2],
+            shadow: NONE,
         })?;
         Ok(Some(w))
     }
@@ -329,7 +336,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let hidden = if top.single != 0 { mark & crate::doc::refs::HIDDEN_SELF != 0 } else { mark != 0 };
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
-        let mut comp = compute(&top.computed, d.styles.of(next), &self.ids, &self.bufs, &b, budget)?;
+        // use の中身は影の木の指定の値（ADR-114 (8)）
+        let specs = d.styles.of_in(top.shadow, next);
+        let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, &b, budget)?;
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
@@ -445,7 +454,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let clips = svg_ns
             && !box_less
             && (local == b"svg" || symbol_instance)
-            && !overflow_visible(d, next, self.overflow_ids, &self.bufs, budget)?;
+            && !overflow_visible(specs, self.overflow_ids, &self.bufs, budget)?;
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
         f(&WalkItem {
             node: next,
@@ -458,6 +467,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             clips,
             context,
             contents: box_less,
+            shadow: top.shadow,
         })?;
         // 木を作るたどり方は、描く木に入らない要素の部分木に降りない
         if self.opts.build && !rendered {
@@ -488,6 +498,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             single: 0,
             redraw: top.redraw,
             pad: [0; 2],
+            shadow: top.shadow,
         };
         self.stack.push(frame)?;
         if let Some(x) = self.on_stack.get_mut(next as usize) {
@@ -534,12 +545,15 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let (stroke, stroke_node) = pick(c.stroke);
         let at = self.ctx.len();
         self.ctx.push(UseContext { fill, stroke, fill_node, stroke_node })?;
+        // 参照先の部分木は影の木の指定の値で（use のいる文脈から引く。照らし直していなければ文書のもの）
+        let shadow = self.d.styles.shadow.use_root(frame.shadow, frame.node, budget)?;
         self.stack.push(Frame {
             child: e.target,
             ctx: at as u32,
             children_rendered: u8::from(frame.computed.fx & crate::style::computed::FX_CV_HIDDEN == 0),
             single: 1,
             redraw: redraw | u8::from(removed),
+            shadow,
             ..*frame
         })?;
         Ok(())
@@ -547,9 +561,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
 }
 
 /// 要素の `overflow` が visible か auto か（受け継がない。書いていなければ偽：UA の規則で入れ子の svg と symbol は hidden）。
+/// `specs` は要素の指定の値（文脈のもの）。
 fn overflow_visible(
-    d: &Document<'_>,
-    node: u32,
+    specs: &[crate::style::cascade::Specified],
     ids: [Option<crate::style::props::PropertyId>; 3],
     bufs: &Bufs<'_>,
     budget: &Budget<'_>,
@@ -558,7 +572,7 @@ fn overflow_visible(
     // 書いた宣言の値が見えるか（書いていなければ None）。initial・unset は初期の値 visible（受け継がない）。inherit は切ると
     // みなす（M2 は描かない側に倒す）。言葉はどれも visible か auto なら見える
     let read = |id: Option<crate::style::props::PropertyId>| -> Result<Option<bool>, Error> {
-        for s in d.styles.of(node) {
+        for s in specs {
             budget.spend(cost::OP_STEP)?;
             if Some(s.prop) != id {
                 continue;

@@ -186,6 +186,19 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let root_font = root_font_size(&doc, svg, &sheet, &styles, opts.style.font_size, env.size, budget)?;
     let size = if root_font == opts.style.font_size { media_size } else { size_rule(&doc, svg, root_font, budget)? };
     let ids = Ids::build(&doc, svg, budget)?;
+    // use の中身は影の木の中で照らす（文脈で当たり方の変わる規則があるときだけ照らし直す。ADR-114 (8)）
+    let (contextual, lang) = crate::css::matcher::contextual(&sheet, budget)?;
+    let styles = if contextual {
+        let (keys, uses) = refs::shadow_plan(&doc, svg, &ids, lang, budget)?;
+        if keys.is_empty() {
+            styles
+        } else {
+            let (k, u) = (keys.as_slice(), uses.as_slice());
+            crate::style::cascade::add_shadow(styles, &doc, svg, &sheet, &env, k, u, budget)?
+        }
+    } else {
+        styles
+    };
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let needs = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
