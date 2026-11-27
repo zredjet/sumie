@@ -1519,7 +1519,8 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
                 && plw2 == plw => {}
         _ => return bad("同じ入力で計画が違う", &m, &b),
     }
-    let reached = !plan.items.as_slice().is_empty();
+    // 塗る項目まで届いたか（層の項目だけでは数えない）
+    let reached = plan.items.as_slice().iter().any(|it| it.kind == crate::plan::ITEM_PAINT);
     let (w, h) = (plan.width, plan.height);
     let full_rect = PixelRect { x: 0, y: 0, width: w, height: h };
     // 範囲の見積もりは描く前に照らす（描く段の断りと理由を分ける）

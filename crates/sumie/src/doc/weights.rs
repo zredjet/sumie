@@ -502,9 +502,14 @@ pub(crate) fn node_weights<'b>(
         // polyline・polygon は points も引く（値は宣言ごとに 1 度だけ読む）
         let extra = u64::from(matches!(local, b"polyline" | b"polygon"));
         let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
-        // 開いた要素の積み上げに積んで下ろす分と、群を開け閉めする分（ADR-117）
+        // 開いた要素の積み上げに積む分（`Open` の push）と、閉じるときの 2 つの `OP_STEP`（下ろすループと `close_open`）。
+        // 群になりうる要素は群の表に積む分も（ADR-117）
         let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges)
-            .saturating_add(cost::OP_STEP.saturating_mul(4));
+            .saturating_add(cost::OP_STEP.saturating_mul(3))
+            .saturating_add(cost::copy(OPEN_BYTES));
+        if grp {
+            x = x.saturating_add(cost::OP_STEP).saturating_add(cost::copy(GROUP_BYTES));
+        }
         // use は中身の影の根を表から引く（ADR-114 (8)）
         if local == b"use" && !styles.shadow.is_empty() {
             x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));

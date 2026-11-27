@@ -1927,6 +1927,82 @@ fn layers_follow_chrome() {
     assert_eq!(p(5, 5), [0, 0, 0, 0]);
 }
 
+/// 層の勘定の端（C1 の 1 回目のレビュー）：範囲の外の群・中身のない層・小さな範囲・群の多い文書・隔てだけの群の長い入れ子で、
+/// 見積もりが通れば計画と描く段が断らず、範囲の見積もり ≤ 全体の見積もり（`fuzzing::render_ops` の確かめ）。
+#[test]
+fn layer_accounting_edges() {
+    let mut docs = vec![
+        // キャンバスの外の群が 1 つだけ（計画の群の置き場）
+        svg(
+            "<style>svg{background:#fff}</style><g opacity=\".5\"><circle cx=\"300\" cy=\"300\" r=\"20\" fill=\"red\"/><circle cx=\"320\" cy=\"300\" r=\"20\" fill=\"blue\"/></g>",
+        ),
+        // 群が畳まれて表が空になり、深さの上限だけが残る（見積もりの段の層の並びも計画の見張りが数える。生成器が見つけた）
+        svg("<line x2=\"50\" y2=\"50\" stroke=\"red\" visibility=\"hidden\" style=\"mix-blend-mode:hue\"/>"),
+        // 入れ子の群の中のキャンバスの外の節（全体の見積もりと範囲の見積もりの層の項目の手間）
+        svg(
+            "<g opacity=\".5\"><g opacity=\".5\"><rect x=\"-50\" width=\"5\" height=\"5\" fill=\"red\" stroke=\"blue\"/></g></g>",
+        ),
+    ];
+    // 範囲の外の層の項目が 100 個
+    docs.push(svg(
+        &"<g opacity=\".5\"><rect x=\"-50\" width=\"5\" height=\"5\" fill=\"red\" stroke=\"blue\"/></g>".repeat(100)
+    ));
+    // 隔てだけの群の 60 段の入れ子を use で 200 回（層にしない群もカーソルがなめる）
+    let mut chain = String::from("<defs><g id=\"a\">");
+    chain.push_str(&"<g style=\"isolation:isolate\">".repeat(60));
+    chain.push_str("<g opacity=\".5\"><rect x=\"-50\" width=\"5\" height=\"5\" fill=\"red\" stroke=\"blue\"/></g>");
+    chain.push_str(&"</g>".repeat(60));
+    chain.push_str("</g></defs>");
+    chain.push_str(&"<use href=\"#a\"/>".repeat(200));
+    docs.push(svg(&chain));
+    // 小さなアイコンの群を 900 個並べた大きな文書（タイルの範囲）
+    let mut grid = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"600\">");
+    for k in 0..900 {
+        let (x, y) = ((k % 30) * 20, (k / 30) * 20);
+        grid.push_str(&format!(
+            "<g opacity=\".8\" transform=\"translate({x} {y})\"><circle cx=\"10\" cy=\"10\" r=\"7\" fill=\"#08f\"/><path d=\"M3 3L17 17\" stroke=\"#000\"/></g>"
+        ));
+    }
+    grid.push_str("</svg>");
+    docs.push(grid);
+    for doc in &docs {
+        for head in
+            [[0u8, 0, 0, 0], [8, 0, 0, 0], [8, 128, 128, 0x33], [8, 255, 255, 0xff], [8, 64, 200, 0xf0], [2, 9, 9, 9]]
+        {
+            let mut data = head.to_vec();
+            data.extend_from_slice(doc.as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{} {head:?}", doc.get(..200).unwrap_or(doc));
+        }
+        // 既定の上限で、計画と描く手間の上限を見積もりちょうどにしても計画と全体の描画が通り（FR-OUT-06）、小さな範囲の
+        // 描画も範囲の見積もりの内で全体の切り出しと同じ
+        use crate::plan::RenderOptions;
+        use crate::render::{PixelRect, PixmapMut};
+        let t = build(doc).unwrap();
+        let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+        let mut limits = RenderOptions::DEFAULT.limits;
+        limits.plan_work = est.plan.work;
+        limits.render_work = est.render.work;
+        let opts = RenderOptions { limits, ..RenderOptions::DEFAULT };
+        let plan = t.plan(&opts, &Never).unwrap();
+        let (w, h) = (plan.width, plan.height);
+        let mut full = vec![0u8; (w * h * 4) as usize];
+        plan.render(&mut PixmapMut::new(&mut full, w, h, (w * 4) as usize).unwrap(), &Never).unwrap();
+        for (x, y, rw, rh) in [(0, 0, 1, 1), (7, 3, 16, 16), (w - 16, h - 16, 16, 16), (0, 0, w, 1), (40, 40, 3, 50)] {
+            let rect = PixelRect { x, y, width: rw.min(w - x), height: rh.min(h - y) };
+            let mut px = vec![0u8; (rect.width * rect.height * 4) as usize];
+            let mut out = PixmapMut::new(&mut px, rect.width, rect.height, (rect.width * 4) as usize).unwrap();
+            plan.render_region(rect, &mut out, &Never).unwrap();
+            for yy in 0..rect.height {
+                let a = ((yy * rect.width) * 4) as usize;
+                let b = (((rect.y + yy) * w + rect.x) * 4) as usize;
+                let n = (rect.width * 4) as usize;
+                assert_eq!(&px[a..a + n], &full[b..b + n], "{rect:?}");
+            }
+        }
+    }
+}
+
 /// 層のある文書で、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際（`fuzzing::render_ops` の確かめ）。
 #[test]
 fn layered_documents_pass_render_checks() {

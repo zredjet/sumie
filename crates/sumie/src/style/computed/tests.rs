@@ -44,3 +44,42 @@ fn initial_values() {
     assert!((c.line_height - 19.2).abs() < 1e-9);
     assert_eq!(c.transform, Transform::IDENTITY);
 }
+
+/// 混ぜ方の番号が、言葉の表（props）・番号の定数・合成の式（`paint::blend` の分離できる 1〜11 と分離できない 12〜15）で
+/// ずれない。
+#[test]
+fn blend_numbers_agree() {
+    let entry = crate::style::props::PROPS.iter().find(|p| p.name == b"mix-blend-mode").unwrap();
+    let crate::style::props::Kind::Keywords(words) = entry.kind else { panic!("mix-blend-mode は言葉の表") };
+    assert_eq!(words, &BLEND_MODES[..]);
+    assert_eq!(BLEND_MODES[usize::from(BLEND_NORMAL)], b"normal");
+    assert_eq!(BLEND_MODES[usize::from(BLEND_HUE)], b"hue");
+    assert_eq!(BLEND_MODES[usize::from(BLEND_PLUS_LIGHTER)], b"plus-lighter");
+    let separable: [&[u8]; 11] = [
+        b"multiply",
+        b"screen",
+        b"overlay",
+        b"darken",
+        b"lighten",
+        b"color-dodge",
+        b"color-burn",
+        b"hard-light",
+        b"soft-light",
+        b"difference",
+        b"exclusion",
+    ];
+    for (k, w) in separable.iter().enumerate() {
+        assert_eq!(BLEND_MODES[k + 1], *w);
+    }
+    assert_eq!(&BLEND_MODES[12..16], &[&b"hue"[..], b"saturation", b"color", b"luminosity"]);
+    // 手間の式（cost は下の層なので数で書いている）
+    use crate::cost::{BLEND_NONSEP_PIXEL, BLEND_PIXEL, LAYER_PIXEL, composite_pixel};
+    assert_eq!(composite_pixel(BLEND_NORMAL), LAYER_PIXEL);
+    for k in 1..BLEND_HUE {
+        assert_eq!(composite_pixel(k), BLEND_PIXEL);
+    }
+    for k in BLEND_HUE..BLEND_PLUS_LIGHTER {
+        assert_eq!(composite_pixel(k), BLEND_NONSEP_PIXEL);
+    }
+    assert_eq!(composite_pixel(BLEND_PLUS_LIGHTER), BLEND_PIXEL);
+}

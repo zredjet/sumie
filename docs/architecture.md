@@ -354,6 +354,9 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
 - 描く木の節は 1 本の `Frozen` の配列（§5.1）。`Group { transform, opacity, blend, isolate, clip, mask, filters,
   children: 範囲 }`・`Path { geometry: PathId, fill, stroke, paint_order, anti_alias, bbox }`・`Image`（呼び手のデコーダで
   読んだもの。ADR-16）
+  - M3 の C1 の形（ADR-118）：描くパスの節の平らな並び（`PathNode`。変形は根までを掛けたもの）と、層に描く群の表
+    `Group { first, end, opacity, blend, isolate }`（節の番号の範囲。入れ子の範囲で、始まりの順）。群の入れ子の深さの上限
+    （`group_depth`）と、根の要素の群の外の混ぜ方の印（`root_blend`）も持つ。clip・mask・filter は C2 から群に足す
 - 幾何（パスのデータ）は別の置き場に詰め、use で展開した節は同じ `PathId` を指す（写さない）
 - clipPath・mask・pattern・marker・filter の中身は、それぞれ木の中の部分の範囲として持ち、参照は番号で指す
 - 文字は字形の輪郭（書体と字形の番号ごとに 1 度だけ作り、置き場で共有）と、字形ごとの変形を持つ `Group` になる
@@ -363,10 +366,10 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
 ### 4.5 計画と描画（段 5・6。ADR-38）
 
 - 計画（`Tree::plan`）：倍率から、パスごとの平坦化した点・線の外形・破線（§6.1）、節ごとの画素の外接矩形、層の要る節
-  （opacity・blend・isolation・clip・mask・filter）の層の矩形と、層の積み上げの深さごとの最大のバイト数を決めて、`Plan` に
-  持つ。`Plan` は変わらないので、タイルごとに作り直さない（平坦化はタイルの数だけくり返さない）
-- 描画（`Plan::render_region`）：範囲と交わる節だけを選び（§8）、一時の画像の最大の分の領域を最初に 1 度だけ確保して、
-  層はその中に積む（描く途中で確保しない）
+  （opacity・blend・isolation・clip・mask・filter）の層の矩形（描く項目の並びに、層を積む項目と下ろす項目として入れる）を
+  決めて、`Plan` に持つ。`Plan` は変わらないので、タイルごとに作り直さない（平坦化はタイルの数だけくり返さない）
+- 描画（`Plan::render_region`）：範囲と交わる節だけを選び（§8）、範囲の見積もりが数えた「範囲で切った層の積み上げの山」の
+  領域を最初に 1 度だけ確保して、層はその中に積む（描く途中で確保しない。ADR-118 (4)）
 - 木のたどりは明示の積み上げ。clip・mask・pattern・feImage の中身を描くのも同じ積み上げに積む（再帰しない）
 
 ---

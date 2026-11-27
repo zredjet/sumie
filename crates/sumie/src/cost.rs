@@ -101,7 +101,8 @@ pub(crate) const LAYER_PIXEL: u64 = 3;
 pub(crate) const BLEND_PIXEL: u64 = 24;
 pub(crate) const BLEND_NONSEP_PIXEL: u64 = 48;
 
-/// 混ぜ方 `blend`（`style::computed::BLEND_*`）で画素 1 つを重ねる手間。
+/// 混ぜ方 `blend`（`style::computed::BLEND_*`：0 normal・12〜15 分離できないもの・16 plus-lighter。cost は下の層なので
+/// 数で書き、`style::computed` の試験 `blend_numbers_agree` が定数と照らす）で画素 1 つを重ねる手間。
 pub(crate) const fn composite_pixel(blend: u8) -> u64 {
     if blend == 0 {
         LAYER_PIXEL

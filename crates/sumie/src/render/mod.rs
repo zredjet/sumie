@@ -70,6 +70,13 @@ impl OpenLayer {
     }
 }
 
+/// 範囲で切った層の積み上げの山（バイト）と深さ。
+#[derive(Debug, Clone, Copy)]
+struct LayerNeeds {
+    peak: u64,
+    depth: u64,
+}
+
 fn argument() -> Error {
     Error::Invalid(Invalid { reason: InvalidReason::Argument, position: None })
 }
@@ -78,6 +85,11 @@ impl Plan {
     /// 範囲を描く見積もり（範囲が全体に含まれるなら `RenderEstimate.render` を超えない。FR-OUT-06）。
     pub fn estimate_region(&self, rect: PixelRect, cancel: &dyn Cancel) -> Result<Estimate, Error> {
         let r = self.region(rect)?;
+        Ok(self.estimate_in(r, cancel)?.0)
+    }
+
+    /// 範囲 `r` を描く見積もりと、範囲で切った層の積み上げの山（バイト）と深さ（描く段が置き場を取る大きさ）。
+    fn estimate_in(&self, r: PixelBox, cancel: &dyn Cancel) -> Result<(Estimate, LayerNeeds), Error> {
         let budget = Budget::new(Stage::Estimate, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
         let mut work = 0u64;
         // 層：範囲で切った層の積み上げの山と深さ（積む項目と下ろす項目は同じ矩形を持つ）
@@ -87,8 +99,7 @@ impl Plan {
             let b = it.pixel_box().intersect(&r);
             match it.kind {
                 ITEM_PUSH => {
-                    // 描く段が層の山を数え直す分（`layer_needs`）
-                    work = work.saturating_add(2);
+                    work = work.saturating_add(crate::plan::LAYER_ITEM_WORK);
                     cur = cur.saturating_add(b.area().saturating_mul(4));
                     peak = peak.max(cur);
                     depth = depth.saturating_add(1);
@@ -146,11 +157,12 @@ impl Plan {
             crate::plan::render_frame(r.width(), r.height(), self.max_item_edges, self.items.len() as u64);
         let bg = crate::plan::background_work(self.background, r.width().saturating_mul(r.height()));
         let (lw, lb) = crate::plan::layer_frame(peak, max_depth);
-        Ok(Estimate {
+        let est = Estimate {
             work: work.saturating_add(frame).saturating_add(bg).saturating_add(lw),
             peak_bytes: peak_bytes.saturating_add(lb),
             result_bytes: 0,
-        })
+        };
+        Ok((est, LayerNeeds { peak, depth: max_depth }))
     }
 
     /// 全体を描く（出力は計画の大きさ）。
@@ -176,7 +188,7 @@ impl Plan {
         if out.width != rect.width || out.height != rect.height {
             return Err(argument());
         }
-        let est = self.estimate_region(rect, cancel)?;
+        let (est, needs) = self.estimate_in(r, cancel)?;
         if est.work > self.limits.render_work {
             return Err(Error::limit(crate::error::Resource::Work, est.work, self.limits.render_work, Stage::Render));
         }
@@ -189,13 +201,19 @@ impl Plan {
             ));
         }
         let budget = Budget::new(Stage::Render, est.work, est.peak_bytes, cancel);
-        let res = self.render_in(&budget, r, out);
+        let res = self.render_in(&budget, r, needs, out);
         *watch = crate::doc::Watch::of(&budget);
         res
     }
 
     /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの）。
-    fn render_in(&self, budget: &Budget<'_>, r: PixelBox, out: &mut PixmapMut<'_>) -> Result<(), Error> {
+    fn render_in(
+        &self,
+        budget: &Budget<'_>,
+        r: PixelBox,
+        needs: LayerNeeds,
+        out: &mut PixmapMut<'_>,
+    ) -> Result<(), Error> {
         let budget = budget_of(budget);
         // 出力を透明にする（行ごとに、塊に分けて払う）
         let row_len = (out.width as usize).saturating_mul(4);
@@ -236,8 +254,8 @@ impl Plan {
         let width = usize::try_from(r.width()).map_err(|_| argument())?;
         let max_edges = usize::try_from(self.max_item_edges).map_err(|_| budget.too_large())?;
         let mut scan = Scan::new(r.x0, width, max_edges, budget)?;
-        // 層の置き場（範囲で切った層の積み上げの山を 1 度だけ取る。範囲の見積もりと同じ数え方）
-        let (peak, max_depth) = self.layer_needs(r, budget)?;
+        // 層の置き場（範囲の見積もりが数えた、範囲で切った層の積み上げの山を 1 度だけ取る）
+        let LayerNeeds { peak, depth: max_depth } = needs;
         let mut arena: MVec<'_, u8> = MVec::new(budget);
         let mut live: MVec<'_, OpenLayer> = MVec::new(budget);
         if peak > 0 || max_depth > 0 {
@@ -331,29 +349,6 @@ impl Plan {
             )?;
         }
         Ok(())
-    }
-
-    /// 範囲で切った層の積み上げの山（バイト）と深さ（範囲の見積もりと同じ数え方）。
-    fn layer_needs(&self, r: PixelBox, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
-        let (mut cur, mut peak, mut depth, mut max_depth) = (0u64, 0u64, 0u64, 0u64);
-        for it in self.items.as_slice() {
-            match it.kind {
-                ITEM_PUSH => {
-                    budget.spend(1)?;
-                    cur = cur.saturating_add(it.pixel_box().intersect(&r).area().saturating_mul(4));
-                    peak = peak.max(cur);
-                    depth = depth.saturating_add(1);
-                    max_depth = max_depth.max(depth);
-                }
-                ITEM_POP => {
-                    budget.spend(1)?;
-                    cur = cur.saturating_sub(it.pixel_box().intersect(&r).area().saturating_mul(4));
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
-        }
-        Ok((peak, max_depth))
     }
 
     /// 層 `l` を、1 つ下の層 `parent`（なければ出力）に、不透明度と混ぜ方で行ごとに重ねる（塊ごとに払う）。

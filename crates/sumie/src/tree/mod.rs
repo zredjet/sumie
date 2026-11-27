@@ -106,6 +106,8 @@ pub struct Tree {
     pub(crate) nodes: Frozen<PathNode>,
     /// 層に描く群（範囲の始まりの順）
     pub(crate) groups: Frozen<Group>,
+    /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
+    pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
     pub(crate) coords: Frozen<f64>,
     /// 破線の並び（宣言ごとに 1 度、解かない長さで。use で展開した節は同じ範囲を指す）

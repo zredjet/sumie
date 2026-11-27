@@ -112,13 +112,13 @@ pub enum Later {
     Gradient,
     /// pattern の塗り（M3）
     Pattern,
-    /// `opacity` < 1（層。M3）
+    /// `opacity` < 1（層。M3 の C1 から描くので出ない。値の並びを変えないために残す）
     Opacity,
     /// `clip-path`（M3）
     Clip,
     /// `mask`（M3）
     Mask,
-    /// `mix-blend-mode`・`isolation`（M3）
+    /// `mix-blend-mode`・`isolation`（M3 の C1 から描くので出ない。値の並びを変えないために残す）
     Blend,
     /// marker（M3）
     Marker,

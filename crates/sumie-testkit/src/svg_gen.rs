@@ -7,8 +7,8 @@
 //! polyline・polygon・path（全命令・弧・極端な数）・g・defs・use・symbol・入れ子の svg・switch。値は transform（極端な倍率・
 //! 回転・skew）・塗り・線・不透明度・線の太さ・端・継ぎ目・miterlimit・破線・位相・pathLength・vector-effect・
 //! shape-rendering・fill-rule・paint-order・style 属性・CSS の transform・transform-origin・transform-box・% の長さ・
-//! 根の transform・長いパス。まだ描かない機能（グラデーション・opacity < 1 など）はまれにしか出さない（描く段まで届く割合を
-//! 保つ）。`chance` は上のバイトで真になるので、0 のバイト（libFuzzer がよく入れる）は普通の枝を選ぶ（ファズの作り直しの
+//! 根の transform・長いパス・群（opacity・mix-blend-mode・isolation）。まだ描かない機能（グラデーションなど）はまれにしか
+//! 出さない（描く段まで届く割合を保つ）。`chance` は上のバイトで真になるので、0 のバイト（libFuzzer がよく入れる）は普通の枝を選ぶ（ファズの作り直しの
 //! 2 回目のレビュー）。
 
 use std::fmt::Write as _;
@@ -17,6 +17,9 @@ use std::fmt::Write as _;
 struct Src<'a> {
     d: &'a [u8],
     i: usize,
+    /// 後から足した選択（群）を読む、列の末尾から逆向きのカーソル（前からの選び方をずらさない：決めてある種の文書が
+    /// 変わらない。C1 のレビュー 1 回目の直し）
+    j: usize,
     /// キャンバスの大きさ（座標と大きさをこれに合わせる。描く段まで届き、画素を描く文書の割合を保つ）
     span: f64,
 }
@@ -39,6 +42,22 @@ impl Src<'_> {
 
     fn pick<'b>(&mut self, xs: &'b [&'b str]) -> &'b str {
         xs.get(self.below(xs.len())).copied().unwrap_or("")
+    }
+
+    /// 末尾から逆向きに 1 バイト（尽きたら 0）。
+    fn tail(&mut self) -> u8 {
+        let b = self.d.len().checked_sub(self.j + 1).and_then(|k| self.d.get(k)).copied().unwrap_or(0);
+        self.j += 1;
+        b
+    }
+
+    fn tail_chance(&mut self, k: u8) -> bool {
+        u16::from(self.tail()) + u16::from(k) > 255
+    }
+
+    fn tail_pick<'b>(&mut self, xs: &'b [&'b str]) -> &'b str {
+        let n = xs.len();
+        if n == 0 { "" } else { xs.get(usize::from(self.tail()) % n).copied().unwrap_or("") }
     }
 
     fn done(&self) -> bool {
@@ -219,12 +238,12 @@ fn paint_props(s: &mut Src<'_>) -> Vec<(String, String)> {
             "shape-rendering" => s.pick(&["crispEdges", "optimizeSpeed", "geometricPrecision", "auto"]).to_string(),
             "fill-rule" => s.pick(&["evenodd", "nonzero"]).to_string(),
             "fill-opacity" | "stroke-opacity" => s.pick(&["0.5", "1", "0", "0.25"]).to_string(),
-            // 1 未満はまだ描かない（NotYet）ので、まれに
+            // 群の層（M3 の C1 から描く。ほかの値は末尾から読む）
             "opacity" => {
                 if s.chance(4) {
                     "0.5".to_string()
                 } else {
-                    "1".to_string()
+                    s.tail_pick(&["1", "1", "0.8", "0.5", "0.25"]).to_string()
                 }
             }
             "visibility" => s.pick(&["visible", "hidden", "visible"]).to_string(),
@@ -342,6 +361,15 @@ impl Gen<'_, '_> {
         if self.s.chance(24) {
             let t = self.s.pick(&["rotate(30deg)", "translate(5px, 3px)", "scale(2)", "skewX(10deg)", "none"]);
             css.push(("transform".to_string(), t.to_string()));
+        }
+        // 群の混ぜ方と隔て（CSS のプロパティとしてだけ読む混ぜ方。M3 の C1 から描く）
+        if self.s.tail_chance(32) {
+            let m =
+                self.s.tail_pick(&["multiply", "screen", "difference", "hue", "luminosity", "plus-lighter", "normal"]);
+            css.push(("mix-blend-mode".to_string(), m.to_string()));
+        }
+        if self.s.tail_chance(16) {
+            css.push(("isolation".to_string(), "isolate".to_string()));
         }
         // 外接矩形の要る箱はまだ描かない（NotYet）ので、まれに
         if self.s.chance(6) {
@@ -507,7 +535,7 @@ impl Gen<'_, '_> {
 
 /// バイト列から、整った SVG のバイト列を作る（キャンバスは 128 × 128 以内）。
 pub fn svg(data: &[u8]) -> Vec<u8> {
-    let mut src = Src { d: data, i: 0, span: 100.0 };
+    let mut src = Src { d: data, i: 0, j: 0, span: 100.0 };
     let mut g = Gen { s: &mut src, ids: 0, count: 0, out: String::new() };
     let wn = *[16u32, 32, 64, 100, 128, 50, 20].get(g.s.below(7)).unwrap_or(&64);
     let hn = *[16u32, 32, 64, 100, 128, 40, 25].get(g.s.below(7)).unwrap_or(&64);

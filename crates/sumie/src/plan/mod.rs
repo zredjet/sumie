@@ -101,15 +101,17 @@ pub(crate) enum GroupEvent {
     Close,
 }
 
-/// 節の順に、層に描く群（`Group::layered`。中身のあるもの）を開け閉めする。見積もりと計画が同じに使う。
+/// 節の順に、層に描く群（`Group::layered`。中身のあるもの）を開け閉めする。見積もりと計画が同じに使う。手間は表の群
+/// ごとに `OP_STEP`、層に描く群ごとにさらに `OP_STEP` と積む分（[`cursor_work`]）。
 pub(crate) struct GroupCursor<'b> {
     next: usize,
     stack: MVec<'b, u32>,
 }
 
 impl<'b> GroupCursor<'b> {
-    pub(crate) fn new(budget: &'b Budget<'b>) -> GroupCursor<'b> {
-        GroupCursor { next: 0, stack: MVec::new(budget) }
+    /// 積み上げを群の入れ子の深さの上限 `depth`（`Tree::group_depth`）の容量で取る（伸ばさない）。
+    pub(crate) fn new(budget: &'b Budget<'b>, depth: u32) -> Result<GroupCursor<'b>, Error> {
+        Ok(GroupCursor { next: 0, stack: MVec::with_capacity(budget, depth as usize)? })
     }
 
     /// 節 `k` の前に閉じる群と開く群を `f` に知らせる（節は 0 から順に、飛ばさずに渡す。終わりは節の数で渡す）。
@@ -148,6 +150,25 @@ impl<'b> GroupCursor<'b> {
 pub(crate) fn opacity8(o: f64) -> u8 {
     crate::paint::premultiply([0.0, 0.0, 0.0, o])[3]
 }
+
+/// 群のカーソルの手間（表の群 `groups` 個、層に描く群 `layered` 個）。
+const fn cursor_work(groups: u64, layered: u64) -> u64 {
+    groups
+        .saturating_mul(cost::OP_STEP)
+        .saturating_add(layered.saturating_mul(cost::OP_STEP.saturating_add(push_cost(4))))
+}
+
+/// 群の入れ子の深さ `depth` の、カーソルの積み上げと開いた層の並び（1 つ `layer` バイト）の確保と、取る手間。
+const fn group_scratch(depth: u64, layer: u64) -> (u64, u64) {
+    if depth == 0 {
+        return (0, 0);
+    }
+    (cost::ALLOC_STEP.saturating_mul(2), depth.saturating_mul(layer.saturating_add(4)))
+}
+
+/// 描く段の、層 1 つの面積に依らない手間（開いた層の並びに積む分。`render` の `OpenLayer` は [`LIVE_BYTES`] 以下）。
+/// 全体の見積もり・範囲の見積もり・描く段が同じに払う。
+pub(crate) const LAYER_ITEM_WORK: u64 = push_cost(LIVE_BYTES);
 
 /// 根を層にするか（背景があり、根の要素の群の外に混ぜ方の群がある：根の svg は隔てた群で、背景は中の混ぜ方の地に
 /// しない。根の要素の混ぜ方は背景を地にする。Chrome と同じ。ADR-114）。
@@ -1322,8 +1343,6 @@ pub(crate) struct Totals {
     layer_depth: u64,
     layer_items: u64,
     layer_groups: u64,
-    /// 見積もり自身の勘定（群の積み上げの確保。計画の見張りと確かめの関数が数えに入れる）
-    pub(crate) est_watch: crate::doc::Watch,
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
@@ -1347,9 +1366,6 @@ struct PlanLayer {
 }
 
 impl Plain for PlanLayer {}
-
-/// 計画と見積もりの、群ごとの一時の置き場の大きさ（開け閉めの積み上げと開いた層）。
-const GROUP_SCRATCH_BYTES: u64 = 4 + 48;
 
 /// 層の項目を作る。
 fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
@@ -1434,8 +1450,7 @@ impl Tree {
         let budget = Budget::new(Stage::Estimate, lim.estimate_work, lim.estimate_bytes, cancel);
         let r = self.estimate_body(opts, q, px, pixels, &budget);
         *watch = crate::doc::Watch::of(&budget);
-        let (est, mut tot) = r?;
-        tot.est_watch = *watch;
+        let (est, tot) = r?;
         Ok((est, px, tot))
     }
 
@@ -1454,8 +1469,8 @@ impl Tree {
         let mut tot = Totals::default();
         let groups = self.groups.as_slice();
         let est_budget = budget_ref(budget);
-        let mut cursor = GroupCursor::new(est_budget);
-        let mut open: MVec<'_, EstLayer> = MVec::new(est_budget);
+        let mut cursor = GroupCursor::new(est_budget, self.group_depth)?;
+        let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
         let nodes = self.nodes.as_slice();
         for (k, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
@@ -1485,14 +1500,24 @@ impl Tree {
         // 根の層（背景と混ぜ方の群があるとき。キャンバスの全体）
         if root_layer(self) {
             let area = canvas.area();
-            tot.layer_work = tot.layer_work.saturating_add(cost::layer_work(canvas.width(), canvas.height(), 0));
+            tot.layer_work = tot
+                .layer_work
+                .saturating_add(cost::layer_work(canvas.width(), canvas.height(), 0))
+                .saturating_add(LAYER_ITEM_WORK);
             tot.layer_peak = tot.layer_peak.saturating_add(area.saturating_mul(4));
             tot.layer_depth = tot.layer_depth.saturating_add(1);
             tot.layer_items = tot.layer_items.saturating_add(2);
         }
         tot.items = tot.items.saturating_add(tot.layer_items);
-        let group_scratch = tot.layer_groups.saturating_mul(GROUP_SCRATCH_BYTES).saturating_mul(3);
-        tot.plan_work = tot.plan_work.saturating_add(tot.layer_groups.saturating_mul(cost::OP_STEP.saturating_mul(8)));
+        // 群のカーソル（表の群をすべてなめる）と、開いた層の並び（入れ子の深さの容量で 1 度だけ取る）。計画の見張りは
+        // 見積もりの段の山（`EstLayer` の並び）も数えるので、大きい方の型で数える
+        let layer_size = (size_of::<PlanLayer>() as u64).max(size_of::<EstLayer>() as u64);
+        let (gw, group_bytes) = group_scratch(u64::from(self.group_depth), layer_size);
+        tot.plan_work = tot
+            .plan_work
+            .saturating_add(cursor_work(self.groups.len() as u64, tot.layer_groups))
+            .saturating_add(tot.layer_groups.saturating_mul(push_cost(size_of::<PlanLayer>() as u64)))
+            .saturating_add(gw);
         let edge_bytes = tot.edges.saturating_mul(size_of::<Edge>() as u64);
         let item_bytes = tot.items.saturating_mul(size_of::<DrawItem>() as u64);
         // 計画の一時の置き場：部分パスの点・まとめた点・破線の部分の点（どれも点の最大の分。点と滑らかな点の印 1 バイト）と、
@@ -1517,7 +1542,7 @@ impl Tree {
                 .saturating_add(scratch)
                 .saturating_add(sort)
                 .saturating_add(edge_bytes)
-                .saturating_add(group_scratch),
+                .saturating_add(group_bytes),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号
@@ -1547,6 +1572,7 @@ impl Tree {
         // 足す：辺の最大の項目で掛けると、項目の多い文書を断った。単位 2 の 5 回目のレビュー）
         let region_self = tot
             .region_self
+            .saturating_add(tot.layer_items.saturating_mul(cost::OP_STEP))
             .saturating_add(tot.edges.saturating_mul(cost::OP_STEP))
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         check(region_self, lim.estimate_work, Resource::Work, Stage::Estimate)?;
@@ -1623,8 +1649,8 @@ impl Tree {
         let mut dash_scaled: MVec<'_, f64> = MVec::with_capacity(b, cap(tot.max_dashes)?)?;
         let mut max_item = 0u64;
         let groups = self.groups.as_slice();
-        let mut cursor = GroupCursor::new(b);
-        let mut layers: MVec<'_, PlanLayer> = MVec::new(b);
+        let mut cursor = GroupCursor::new(b, self.group_depth)?;
+        let mut layers: MVec<'_, PlanLayer> = MVec::with_capacity(b, self.group_depth as usize)?;
         let root = root_layer(self);
         if root {
             items.push(layer_item(ITEM_PUSH, canvas, 255, 0))?;
@@ -1760,6 +1786,7 @@ fn est_layer(
         GroupEvent::Close => {
             let Some(l) = open.pop() else { return Ok(()) };
             let blend = groups.get(gi as usize).map_or(0, |g| g.blend);
+            tot.layer_work = tot.layer_work.saturating_add(LAYER_ITEM_WORK);
             if !l.union.is_empty() {
                 tot.layer_work =
                     tot.layer_work.saturating_add(cost::layer_work(l.union.width(), l.union.height(), blend));

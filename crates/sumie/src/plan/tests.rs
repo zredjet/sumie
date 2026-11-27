@@ -108,6 +108,7 @@ impl Builder {
             doc_size: None,
             background: [0.0; 4],
             root_blend: false,
+            group_depth: 0,
             report,
         }
     }
@@ -337,10 +338,8 @@ fn layouts_and_threads() {
     send_sync::<Tree>();
 }
 
-/// 計画・見積もり・描く段の層の置き場の大きさが、見積もりの定数に収まる（C1）。
+/// 描く段の開いた層の大きさが、見積もりの定数（層の並びの確保と、層の項目の手間 `LAYER_ITEM_WORK`）に収まる（C1）。
 #[test]
 fn layer_scratch_sizes_fit() {
-    assert!((size_of::<super::PlanLayer>() as u64 + 4) <= super::GROUP_SCRATCH_BYTES);
-    assert!((size_of::<super::EstLayer>() as u64 + 4) <= super::GROUP_SCRATCH_BYTES);
     assert!(size_of::<crate::render::OpenLayer>() as u64 <= super::LIVE_BYTES);
 }

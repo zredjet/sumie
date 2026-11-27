@@ -1731,29 +1731,32 @@ fn transform(
     Ok(())
 }
 
+/// `mix-blend-mode` の言葉の並び（番号が [`BLEND_NORMAL`] などと `paint::blend` の式の番号。`props` の言葉の表と同じ順。
+/// 試験が照らす）。
+pub(crate) const BLEND_MODES: [&[u8]; 17] = [
+    b"normal",
+    b"multiply",
+    b"screen",
+    b"overlay",
+    b"darken",
+    b"lighten",
+    b"color-dodge",
+    b"color-burn",
+    b"hard-light",
+    b"soft-light",
+    b"difference",
+    b"exclusion",
+    b"hue",
+    b"saturation",
+    b"color",
+    b"luminosity",
+    b"plus-lighter",
+];
+
 /// `mix-blend-mode` の言葉の番号（表の順。読めなければ normal：形は読む段が確かめた）。
 fn blend_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<u8, Error> {
-    const MODES: [&[u8]; 17] = [
-        b"normal",
-        b"multiply",
-        b"screen",
-        b"overlay",
-        b"darken",
-        b"lighten",
-        b"color-dodge",
-        b"color-burn",
-        b"hard-light",
-        b"soft-light",
-        b"difference",
-        b"exclusion",
-        b"hue",
-        b"saturation",
-        b"color",
-        b"luminosity",
-        b"plus-lighter",
-    ];
     let mut v = Values::new(buf, value, budget);
-    for (k, w) in MODES.iter().enumerate() {
+    for (k, w) in BLEND_MODES.iter().enumerate() {
         if v.eat_ident(w)? {
             return Ok(k as u8);
         }

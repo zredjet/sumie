@@ -189,6 +189,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox: Rect::EMPTY,
         root: None,
         root_blend: false,
+        depth_now: 0,
+        depth_max: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
     };
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -228,10 +230,12 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         let isolate = c.fx & crate::style::computed::FX_ISOLATE != 0;
         let group = if !out.bbox_only && (c.opacity < 1.0 || c.blend != crate::style::computed::BLEND_NORMAL || isolate)
         {
-            let at = out.groups.len() as u32;
+            let at = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
             let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
             let isolate = u8::from(isolate);
             out.groups.push(Group { first, end: first, opacity: c.opacity, blend: c.blend, isolate, pad: [0; 6] })?;
+            out.depth_now = out.depth_now.saturating_add(1);
+            out.depth_max = out.depth_max.max(out.depth_now);
             at
         } else {
             crate::xml::NONE
@@ -255,6 +259,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox,
         root,
         root_blend,
+        depth_now: _,
+        depth_max,
         bbox_only,
     } = out;
     drop((open, scratch, points, slots, keys));
@@ -277,6 +283,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         size,
         nodes: exact(nodes)?,
         groups: exact(groups)?,
+        group_depth: if bbox_only { 0 } else { depth_max },
         verbs: exact(verbs)?,
         coords: exact(coords)?,
         dashes: exact(dashes)?,
@@ -379,6 +386,7 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let inner_blend = has_blend;
     let mut layered = false;
     if o.group != crate::xml::NONE {
+        out.depth_now = out.depth_now.saturating_sub(1);
         let gi = o.group as usize;
         let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
         let inner = out.groups.len() > gi.saturating_add(1);
@@ -451,6 +459,9 @@ struct Out<'b> {
     root: Option<Computed>,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
     root_blend: bool,
+    /// 開いている群の数とその最大（[`Tree::group_depth`]）
+    depth_now: u32,
+    depth_max: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
 }
