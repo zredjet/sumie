@@ -103,13 +103,23 @@ pub(crate) struct Refs {
     pub(crate) weights: crate::doc::weights::BuildWeights,
     /// 輪の警告と、読まなかった参照（位置の順）
     pub(crate) notes: Frozen<RefNote>,
+    /// 節ごとの、木を作る段が型紙にする clipPath・mask（`walk::WANT_ROOT`）とそこへの道（`walk::WANT_PATH`）の印。展開の数えが
+    /// 届いた要素の clip-path・mask の参照（輪として取り除いた辺を除く）の行き先と、その祖先（ADR-123）
+    pub(crate) wants: Frozen<u8>,
 }
 
 impl Refs {
     pub(crate) fn bytes(&self) -> u64 {
-        [self.start.bytes(), self.edges.bytes(), self.hidden.bytes(), self.inherit_bits.bytes(), self.notes.bytes()]
-            .iter()
-            .fold(0u64, |a, &b| a.saturating_add(b))
+        [
+            self.start.bytes(),
+            self.edges.bytes(),
+            self.hidden.bytes(),
+            self.inherit_bits.bytes(),
+            self.notes.bytes(),
+            self.wants.bytes(),
+        ]
+        .iter()
+        .fold(0u64, |a, &b| a.saturating_add(b))
     }
 
     /// 節 `n` の辺。
@@ -1157,7 +1167,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
     // 輪を取り除き、展開の数を求める
     let start = start.freeze();
     remove_cycles(doc, start.as_slice(), &mut edges, &mut notes, list_pos.as_slice(), budget)?;
-    let root = count_instances(
+    let (root, wants) = count_instances(
         doc,
         input,
         start.as_slice(),
@@ -1165,7 +1175,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         inherit_bits.as_slice(),
         weights.as_slice(),
         groupish.as_slice(),
-        budget,
+        budget_ref(budget),
     )?;
     drop((weights, groupish));
     let instances = root.instances;
@@ -1184,6 +1194,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         instances,
         weights,
         notes: exact_notes.freeze(),
+        wants: wants.freeze(),
     })
 }
 
@@ -1583,7 +1594,7 @@ impl Plain for CountFrame {}
 /// 輪として取り除いた辺の先は、M2 が 1 段だけ描き直す（その中で取り除いた辺にまた当たったら描かない）ので、2 度数える：
 /// 1 度目は取り除いた辺を飛ばし、2 度目は取り除いた辺の先を 1 度目の数で足す（ADR-86 (1)）。
 #[allow(clippy::too_many_arguments, reason = "数えの材料をまとめて渡す")]
-fn count_instances(
+fn count_instances<'b>(
     doc: &XmlDoc,
     input: &[u8],
     start: &[u32],
@@ -1591,8 +1602,8 @@ fn count_instances(
     inherit_bits: &[u8],
     weights: &[u64],
     groupish: &[u8],
-    budget: &Budget<'_>,
-) -> Result<crate::doc::weights::Expanded, Error> {
+    budget: &'b Budget<'b>,
+) -> Result<(crate::doc::weights::Expanded, MVec<'b, u8>), Error> {
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
@@ -1653,14 +1664,67 @@ fn count_instances(
     };
     let second = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, Some(&prev), budget)?;
     let root = second.as_slice().first().copied().unwrap_or(Tally::ZERO);
-    Ok(crate::doc::weights::Expanded {
+    // 型紙にする clipPath・mask とそこへの道：数えが届いた要素の clip-path・mask の参照の行き先（ADR-123）
+    let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
+    wants.resize_to(n, 0)?;
+    let reached = |i: usize| second.as_slice().get(i).is_some_and(|t| t.count != NOT_YET);
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if !reached(i) {
+            continue;
+        }
+        let a = start.get(i).copied().unwrap_or(0) as usize;
+        let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
+        for e in edges.get(a..b).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if !matches!(e.kind, EDGE_CLIP | EDGE_MASK) || e.removed != 0 {
+                continue;
+            }
+            if (e.target as usize) < n {
+                mark_want(nodes, &mut wants, e.target, budget)?;
+                continue;
+            }
+            let la = start.get(e.target as usize).copied().unwrap_or(0) as usize;
+            let lb = start.get((e.target as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
+            for f in edges.get(la..lb).unwrap_or(&[]) {
+                budget.spend(cost::OP_STEP)?;
+                if f.removed == 0 {
+                    mark_want(nodes, &mut wants, f.target, budget)?;
+                }
+            }
+        }
+    }
+    drop(second);
+    let expanded = crate::doc::weights::Expanded {
         instances: root.count,
         work: root.work,
         shapes: root.paints,
         groups: root.groups,
         basic: root.basic,
         depth: root.depth,
-    })
+    };
+    Ok((expanded, wants))
+}
+
+/// 型紙の根 `t` に印を付け、親をたどって道の印を付ける（同じ祖先は 1 度だけ）。
+fn mark_want(nodes: &[Node], w: &mut MVec<'_, u8>, t: u32, budget: &Budget<'_>) -> Result<(), Error> {
+    use crate::doc::walk::{WANT_PATH, WANT_ROOT};
+    let Some(x) = w.as_mut_slice().get_mut(t as usize) else { return Ok(()) };
+    if *x & WANT_ROOT != 0 {
+        return Ok(());
+    }
+    *x |= WANT_ROOT;
+    let mut p = nodes.get(t as usize).map_or(NONE, |x| x.parent);
+    while p != NONE {
+        budget.spend(cost::OP_STEP)?;
+        let Some(x) = w.as_mut_slice().get_mut(p as usize) else { break };
+        if *x & WANT_PATH != 0 {
+            break;
+        }
+        *x |= WANT_PATH;
+        p = nodes.get(p as usize).map_or(NONE, |x| x.parent);
+    }
+    Ok(())
 }
 
 /// 2 度目の数えに渡す、取り除いた辺の行き先の 1 度目の数と、本当の輪を見分ける表。
@@ -1825,6 +1889,8 @@ fn count_pass<'b>(
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
+            // clip・mask の中身の節：型紙の 1 つと参照ごとの写し（木を作る段が平らにして足す。ADR-123）
+            a.paints = cap_add(a.paints, cap_mul(t.paints, mult.saturating_mul(2)));
         }
     };
     let add = |a: &mut Tally, t: Tally, link: u8, mult: u64, mult2: u64, pb: u8| {

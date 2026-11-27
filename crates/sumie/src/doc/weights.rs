@@ -82,8 +82,8 @@ pub(crate) struct Globals {
     uses: u64,
     /// clipPath・mask の要素の数（型紙の表の上限）
     content_roots: u64,
-    /// 参照の辺の数（型紙の根とそこへの道の印を付ける手間）
-    edges: u64,
+    /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
+    all_work: u64,
 }
 
 /// 図形の要素（宣言でなく節ごとに書くもの）。
@@ -522,7 +522,6 @@ pub(crate) fn node_weights<'b>(
         let a = start.get(i).copied().unwrap_or(0);
         let b = start.get(i.saturating_add(1)).copied().unwrap_or(a);
         let edges = u64::from(b.saturating_sub(a));
-        g.edges = g.edges.saturating_add(edges);
         // polyline・polygon は points も引く（値は宣言ごとに 1 度だけ読む）
         let content_root = svg && matches!(local, b"clipPath" | b"mask");
         let extra =
@@ -568,6 +567,7 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(node_push);
         }
         w.push(x)?;
+        g.all_work = g.all_work.saturating_add(x);
         groupish.push(u8::from(grp))?;
     }
     Ok((w, g, groupish))
@@ -631,8 +631,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
-    // たどる段の積み上げ：展開の深さまで（use の文脈の積み上げはその内）
-    let frames = e.depth.saturating_add(1);
+    // たどる段の積み上げ：展開の深さまでと、型紙への道の文書の深さまで（use の文脈の積み上げはその内）
+    let frames = e.depth.max(g.max_depth).saturating_add(1);
     // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 4 つまで）
     let tasks = frames.saturating_add(templates).saturating_mul(4);
     let ctxs = e.depth.saturating_add(1);
@@ -657,10 +657,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_work(ctxs, ctx))
         .saturating_add(grow_work(g.max_css_d, 1))
         .saturating_add(grow_work(g.max_points, 16))
-        // 型紙の根とそこへの道の印（要素ごとに辺をなめ、親をたどる）と、効果の参照先を型紙に引く（ADR-123）
-        .saturating_add(cost::fill(g.nodes).saturating_add(cost::ALLOC_STEP))
-        .saturating_add(g.nodes.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-        .saturating_add(g.edges.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+        // 描かない入れ物の中を型紙への道に沿ってたどる分（道の入れ物の子を 1 度ずつ見る：文書の要素ごとの重みの和の内）と、
+        // 効果の参照先を型紙に引く（ADR-123）
+        .saturating_add(g.all_work)
         .saturating_add(effects.saturating_mul(cost::search(templates)))
         .saturating_add(groups.saturating_add(templates).saturating_mul(cost::OP_STEP))
         // 表示の並びに平らにする：節と群をなめ、並びを書き、型紙の写しの節を足し、仕事と開いた群を積む（ADR-123）
@@ -680,7 +679,6 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(cost::stable_sort_bytes(raw, key_size))
         .saturating_add(keys.saturating_mul(slot_size))
         .saturating_add(g.nodes.saturating_mul(4))
-        .saturating_add(g.nodes)
         .saturating_add(grow_bytes(frames, frame))
         .saturating_add(grow_bytes(frames, OPEN_BYTES))
         .saturating_add(grow_bytes(tasks, TASK_BYTES))

@@ -101,6 +101,22 @@ pub(crate) const LAYER_PIXEL: u64 = 3;
 pub(crate) const BLEND_PIXEL: u64 = 24;
 pub(crate) const BLEND_NONSEP_PIXEL: u64 = 48;
 
+/// clip の被覆の層（1 画素 1 バイト）の画素 1 つを重ねるか掛ける手間と、mask の層（RGBA）の画素 1 つを輝度か α に直して
+/// 領域で切って掛ける手間（linearRGB は冪を 3 つ。仮。G で校正する。ADR-123）。
+pub(crate) const CLIP_PIXEL: u64 = 6;
+pub(crate) const MASK_PIXEL: u64 = 32;
+pub(crate) const MASK_LINEAR_PIXEL: u64 = 200;
+
+/// clip・mask の層 1 つ（幅 `w`・高さ `h`・1 画素 `bpp` バイト・画素ごと `per` の手間）：0 で埋める・行ごとの分・画素ごとの
+/// 分。全体の見積もり・範囲の見積もり・描く段が同じ式を払う（ADR-123）。
+pub(crate) const fn effect_work(w: u64, h: u64, bpp: u64, per: u64) -> u64 {
+    let px = w.saturating_mul(h);
+    fill(px.saturating_mul(bpp))
+        .saturating_add(h.saturating_mul(OP_STEP.saturating_mul(2)))
+        .saturating_add(px.saturating_mul(per))
+        .saturating_add(OP_STEP.saturating_mul(4))
+}
+
 /// 混ぜ方 `blend`（`style::computed::BLEND_*`：0 normal・12〜15 分離できないもの・16 plus-lighter。cost は下の層なので
 /// 数で書き、`style::computed` の試験 `blend_numbers_agree` が定数と照らす）で画素 1 つを重ねる手間。
 pub(crate) const fn composite_pixel(blend: u8) -> u64 {

@@ -7,7 +7,10 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::error::{Error, Invalid, InvalidReason, Stage};
 use crate::mem::{MVec, Plain};
-use crate::plan::{ITEM_POP, ITEM_PUSH, Plan, RenderOptions};
+use crate::plan::{
+    ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END, ITEM_CLIP_PAINT, ITEM_MASK_BEGIN,
+    ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
+};
 use crate::raster::{PixelBox, Scan, coverage_alpha, fill_region};
 use crate::tree::Tree;
 
@@ -58,7 +61,11 @@ pub(crate) struct OpenLayer {
     b: PixelBox,
     op8: u8,
     blend: u8,
-    pad: [u8; 6],
+    /// 1 画素のバイト数（群と mask の層 4、clip の被覆の層 1）と、積んだ項目の種類
+    bpp: u8,
+    kind: u8,
+    /// mask の番号（[`Plan::masks`]）
+    mask: u32,
 }
 
 impl Plain for OpenLayer {}
@@ -68,6 +75,119 @@ impl OpenLayer {
         let off = usize::try_from(self.off).unwrap_or(usize::MAX);
         off..off.saturating_add(usize::try_from(self.len).unwrap_or(0))
     }
+}
+
+/// 置き場の `off` から `len` バイトを 0 で埋める（塊ごとに払う）。
+fn zero(arena: &mut [u8], off: usize, len: usize, budget: &Budget<'_>) -> Result<(), Error> {
+    let step = crate::budget::chunk_len(1).saturating_mul(cost::FILL_BYTES_PER_UNIT as usize);
+    let mut i = 0usize;
+    while i < len {
+        let end = i.saturating_add(step).min(len);
+        budget.spend(cost::fill((end.saturating_sub(i)) as u64))?;
+        if let Some(part) = arena.get_mut(off.saturating_add(i)..off.saturating_add(end)) {
+            part.fill(0);
+        }
+        i = end;
+    }
+    Ok(())
+}
+
+/// clip・mask の層 `l` を下ろして、1 つ下の層 `target`（同じ矩形）に掛ける（ADR-123）：子 1 つの被覆は下の被覆と
+/// 1 − (1 − a)(1 − b) で重ね、clip の被覆は下の層の各成分に掛け、mask は輝度か α に直して領域で切ってから掛ける。行ごとに、
+/// 画素は塊ごとに払う。
+fn apply_effect(
+    kind: u8,
+    l: &OpenLayer,
+    target: &OpenLayer,
+    mask: Option<PlanMask>,
+    arena: &mut [u8],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let w = usize::try_from(l.b.width()).unwrap_or(0);
+    let linear = mask.is_some_and(|m| m.linear != 0);
+    let per = if kind == ITEM_MASK_END {
+        if linear { cost::MASK_LINEAR_PIXEL } else { cost::MASK_PIXEL }
+    } else {
+        cost::CLIP_PIXEL
+    };
+    let step = crate::budget::chunk_len(per).max(1);
+    let src_bpp = usize::from(l.bpp);
+    let dst_bpp = usize::from(target.bpp);
+    let r_l = l.range();
+    let (head, tail) = arena.split_at_mut_checked(r_l.start).unwrap_or((&mut [], &mut []));
+    let src = tail.get(..r_l.len()).unwrap_or(&[]);
+    let dst = head.get_mut(target.range()).unwrap_or(&mut []);
+    for (k, y) in (l.b.y0..l.b.y1).enumerate() {
+        budget.spend(cost::OP_STEP.saturating_mul(2))?;
+        let row = k.saturating_mul(w);
+        let mut x = 0usize;
+        while x < w {
+            let n = step.min(w.saturating_sub(x));
+            budget.spend((n as u64).saturating_mul(per))?;
+            for i in x..x.saturating_add(n) {
+                let p = row.saturating_add(i);
+                let s = src
+                    .get(p.saturating_mul(src_bpp)..p.saturating_mul(src_bpp).saturating_add(src_bpp))
+                    .unwrap_or(&[]);
+                let d = dst.get_mut(p.saturating_mul(dst_bpp)..p.saturating_mul(dst_bpp).saturating_add(dst_bpp));
+                let Some(d) = d else { continue };
+                let v = match kind {
+                    ITEM_MASK_END => match mask {
+                        Some(m) => mask_value(s, &m, l.b.x0.saturating_add(i as i64), y),
+                        None => 0,
+                    },
+                    _ => u32::from(s.first().copied().unwrap_or(0)),
+                };
+                if kind == ITEM_CLIP_CHILD_END {
+                    // 子 1 つの被覆を下の被覆と重ねる（下は被覆の層）
+                    if let Some(a) = d.first_mut() {
+                        let b = u32::from(*a);
+                        let o = b.saturating_add(v).saturating_sub(crate::paint::div255(b.saturating_mul(v)));
+                        *a = u8::try_from(o.min(255)).unwrap_or(u8::MAX);
+                    }
+                } else {
+                    for c in d.iter_mut() {
+                        *c = u8::try_from(crate::paint::div255(u32::from(*c).saturating_mul(v))).unwrap_or(u8::MAX);
+                    }
+                }
+            }
+            x = x.saturating_add(n);
+        }
+    }
+    Ok(())
+}
+
+/// mask の層の画素 `s`（乗算済みの RGBA）の値（0〜255）。画素の中心が領域の外なら 0（画素の中心で切る。ADR-114 (7)）。
+/// 輝度は Rec.709 の実数の重みで乗算済みの 8 ビットから 1 度だけ丸める。linearRGB は乗算しない色を linearRGB に直してから
+/// 輝度を求めて α を掛ける。mask-type: alpha は α（ADR-114 (8)）。
+fn mask_value(s: &[u8], m: &PlanMask, x: i64, y: i64) -> u32 {
+    if m.ok == 0 {
+        return 0;
+    }
+    let p = m.inv.apply(crate::geom::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+    let inside = p.x >= m.rect.x0 && p.x < m.rect.x1 && p.y >= m.rect.y0 && p.y < m.rect.y1;
+    if !inside {
+        return 0;
+    }
+    let ch = |k: usize| f64::from(s.get(k).copied().unwrap_or(0));
+    let a = ch(3);
+    if m.alpha != 0 {
+        return a as u32;
+    }
+    if a <= 0.0 {
+        return 0;
+    }
+    let lum = if m.linear == 0 {
+        0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2)
+    } else {
+        let lin = |c: f64| {
+            let v = c / a;
+            if v <= 0.04045 { v / 12.92 } else { crate::math::pow((v + 0.055) / 1.055, 2.4) }
+        };
+        (0.2126 * lin(ch(0)) + 0.7152 * lin(ch(1)) + 0.0722 * lin(ch(2))) * a
+    };
+    let r = crate::math::clamp(lum, 0.0, 255.0).round();
+    if r.is_nan() { 0 } else { r as u32 }
 }
 
 /// 範囲で切った層の積み上げの山（バイト）と深さ。
@@ -109,8 +229,28 @@ impl Plan {
                     }
                     continue;
                 }
-                ITEM_POP => {
+                ITEM_CLIP_BEGIN | ITEM_CLIP_CHILD_BEGIN | ITEM_MASK_BEGIN => {
+                    let linear = self.masks.as_slice().get(it.edges[0] as usize).is_some_and(|m| m.linear != 0);
+                    let (bpp, per) = effect_layer(it.kind, it.kind == ITEM_MASK_BEGIN && linear);
+                    work = work.saturating_add(crate::plan::LAYER_ITEM_WORK).saturating_add(cost::effect_work(
+                        b.width(),
+                        b.height(),
+                        bpp,
+                        per,
+                    ));
+                    cur = cur.saturating_add(b.area().saturating_mul(bpp));
+                    peak = peak.max(cur);
+                    depth = depth.saturating_add(1);
+                    max_depth = max_depth.max(depth);
+                    continue;
+                }
+                ITEM_POP | ITEM_MASK_END => {
                     cur = cur.saturating_sub(b.area().saturating_mul(4));
+                    depth = depth.saturating_sub(1);
+                    continue;
+                }
+                ITEM_CLIP_CHILD_END | ITEM_CLIP_END => {
+                    cur = cur.saturating_sub(b.area());
                     depth = depth.saturating_sub(1);
                     continue;
                 }
@@ -267,27 +407,35 @@ impl Plan {
             budget.spend(cost::OP_STEP)?;
             let b = it.pixel_box().intersect(&r);
             match it.kind {
-                ITEM_PUSH => {
-                    let len = usize::try_from(b.area().saturating_mul(4)).map_err(|_| budget.too_large())?;
+                ITEM_PUSH | ITEM_CLIP_BEGIN | ITEM_CLIP_CHILD_BEGIN | ITEM_MASK_BEGIN => {
+                    let bpp: u64 = if it.kind == ITEM_PUSH || it.kind == ITEM_MASK_BEGIN { 4 } else { 1 };
+                    let len = usize::try_from(b.area().saturating_mul(bpp)).map_err(|_| budget.too_large())?;
                     let off = live.last().map_or(0, |l| l.off.saturating_add(l.len));
                     let off_u = usize::try_from(off).map_err(|_| budget.too_large())?;
                     if !b.is_empty() {
                         budget.spend(cost::OP_STEP.saturating_mul(2))?;
-                        // 0 で埋める（塊ごとに払う）
-                        let step = crate::budget::chunk_len(1).saturating_mul(cost::FILL_BYTES_PER_UNIT as usize);
-                        let mut i = 0usize;
-                        while i < len {
-                            let end = i.saturating_add(step).min(len);
-                            budget.spend(cost::fill((end.saturating_sub(i)) as u64))?;
-                            if let Some(part) =
-                                arena.as_mut_slice().get_mut(off_u.saturating_add(i)..off_u.saturating_add(end))
-                            {
-                                part.fill(0);
-                            }
-                            i = end;
-                        }
+                        zero(arena.as_mut_slice(), off_u, len, budget)?;
                     }
-                    live.push(OpenLayer { off, len: len as u64, b, op8: it.color[3], blend: it.rule, pad: [0; 6] })?;
+                    live.push(OpenLayer {
+                        off,
+                        len: len as u64,
+                        b,
+                        op8: it.color[3],
+                        blend: it.rule,
+                        bpp: bpp as u8,
+                        kind: it.kind,
+                        mask: it.edges[0],
+                    })?;
+                    continue;
+                }
+                ITEM_CLIP_CHILD_END | ITEM_CLIP_END | ITEM_MASK_END => {
+                    let Some(l) = live.pop() else { continue };
+                    let Some(target) = live.last().copied() else { continue };
+                    if l.len > 0 {
+                        budget.spend(cost::OP_STEP.saturating_mul(2))?;
+                        let mask = self.masks.as_slice().get(l.mask as usize).copied();
+                        apply_effect(it.kind, &l, &target, mask, arena.as_mut_slice(), budget)?;
+                    }
                     continue;
                 }
                 ITEM_POP => {
@@ -304,11 +452,20 @@ impl Plan {
                 continue;
             }
             let color = it.color;
-            // 描く先：開いた層（なければ出力）
+            // 描く先：開いた層（なければ出力）。層の矩形で切る（mask の層の中身は層の外へ描かない。ADR-123）
+            let b = match live.last() {
+                Some(l) => b.intersect(&l.b),
+                None => b,
+            };
+            if b.is_empty() {
+                continue;
+            }
+            let clip_paint = it.kind == ITEM_CLIP_PAINT;
+            let px_bytes = if clip_paint { 1usize } else { 4 };
             let (data, stride, ox, oy): (&mut [u8], usize, i64, i64) = match live.last() {
                 Some(l) => (
                     arena.as_mut_slice().get_mut(l.range()).unwrap_or(&mut []),
-                    usize::try_from(l.b.width()).unwrap_or(0).saturating_mul(4),
+                    usize::try_from(l.b.width()).unwrap_or(0).saturating_mul(usize::from(l.bpp)),
                     l.b.x0,
                     l.b.y0,
                 ),
@@ -328,7 +485,7 @@ impl Plan {
                         return Ok(());
                     }
                     let row = usize::try_from(y.saturating_sub(oy)).unwrap_or(0).saturating_mul(stride);
-                    let col = usize::try_from(x.saturating_sub(ox)).unwrap_or(0).saturating_mul(4);
+                    let col = usize::try_from(x.saturating_sub(ox)).unwrap_or(0).saturating_mul(px_bytes);
                     let mut start = row.saturating_add(col);
                     let mut left = usize::try_from(len).unwrap_or(0);
                     // 塊ごとに払ってから合成する（中止を見ない間を間隔の内に。掃く・副走査線の前払いと同時に残るので塊は
@@ -337,9 +494,16 @@ impl Plan {
                     while left > 0 {
                         let k = left.min(step);
                         budget.spend((k as u64).saturating_mul(cost::PAINT_PIXEL))?;
-                        let n = k.saturating_mul(4);
+                        let n = k.saturating_mul(px_bytes);
                         if let Some(px) = data.get_mut(start..start.saturating_add(n)) {
-                            crate::paint::blend_span(px, color, a);
+                            if clip_paint {
+                                // clip の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
+                                for v in px.iter_mut() {
+                                    *v = v.saturating_add(a);
+                                }
+                            } else {
+                                crate::paint::blend_span(px, color, a);
+                            }
                         }
                         start = start.saturating_add(n);
                         left = left.saturating_sub(k);

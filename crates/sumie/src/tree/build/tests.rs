@@ -134,11 +134,12 @@ fn context_paint_in_use() {
 fn not_yet_features() {
     assert_eq!(not_yet("<linearGradient id=\"g\"/><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/>"), Later::Gradient);
     assert_eq!(not_yet("<pattern id=\"g\"/><rect width=\"5\" height=\"5\" stroke=\"url(#g)\"/>"), Later::Pattern);
-    assert_eq!(
-        not_yet(
+    // url の clip-path は描く（M3 の C2。ADR-123）
+    assert!(
+        build(&svg(
             "<clipPath id=\"c\"><rect width=\"1\" height=\"1\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"
-        ),
-        Later::Clip
+        ))
+        .is_ok()
     );
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>"), Later::Clip);
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
@@ -708,7 +709,8 @@ fn more_not_yet_features() {
     {
         assert_eq!(not_yet(&format!("{m}{r} style=\"{css}\"/>")), Later::Mask, "{css}");
     }
-    assert_eq!(not_yet(&format!("{m}{r} style=\"mask: url(#m)\"/>")), Later::Mask);
+    // url だけの mask は描く（M3 の C2。ADR-123）
+    assert!(build(&svg(&format!("{m}{r} style=\"mask: url(#m)\"/>"))).is_ok());
     for p in ["clip-path", "-webkit-clip-path"] {
         let css = format!("{p}: shape(from 0 0, line to 20px 0, line to 0 20px, close)");
         assert_eq!(not_yet(&format!("{r} style=\"{css}\"/>")), Later::Clip, "{css}");

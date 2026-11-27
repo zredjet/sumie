@@ -19,7 +19,7 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MARKER_END, EDGE_MARKER_MID, EDGE_MARKER_START, EDGE_MASK};
-use crate::doc::walk::{MODE_CLIP, MODE_MAIN, Used, WANT_PATH, WANT_ROOT, WalkItem, used_paint, walk_build};
+use crate::doc::walk::{MODE_CLIP, MODE_MAIN, Used, WalkItem, used_paint, walk_build};
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
@@ -197,12 +197,12 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
     };
-    // 参照される clipPath・mask（型紙の根）と、そこへの道（ADR-123）
-    let wants = content_wants(d, budget)?;
+
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
     // 描かない根も。Chrome と同じ。ADR-101 (8)・ADR-102）
     let mut paint_background = false;
-    walk_build(d, wants.as_slice(), budget, &mut |item| {
+    // 参照される clipPath・mask（型紙の根）と、そこへの道は文書の段が数えた（ADR-123）
+    walk_build(d, d.refs.wants.as_slice(), budget, &mut |item| {
         if item.node == 0 {
             out.root = Some(item.computed);
             paint_background = d
@@ -302,14 +302,6 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     } = out;
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut templates, &mut effects, &mut groups, budget)?;
-    // 計画と描く段が効果を描くまでは断る（作業中の守り。C2 の計画・描く段で外す）
-    for g in groups.as_slice() {
-        budget.spend(cost::OP_STEP)?;
-        if g.clip != crate::xml::NONE || g.mask != crate::xml::NONE {
-            let l = if g.clip != crate::xml::NONE { Later::Clip } else { Later::Mask };
-            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: None }));
-        }
-    }
     drop((open, scratch, points, slots, keys));
     // 大きさを中身で決める文書で根の viewBox の幅か高さが 0：外接矩形だけを使い、何も描かない（ADR-78 (7)）
     if bbox_only {
@@ -623,51 +615,6 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// 参照される clipPath・mask（[`WANT_ROOT`]）と、その祖先（[`WANT_PATH`]）の印（ADR-123）。clip-path・mask の参照の辺の
-/// 行き先（並びの節なら、その辺の行き先）に印を付け、親をたどる（同じ祖先は 1 度だけ）。
-fn content_wants<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, Error> {
-    let nodes = d.xml.nodes.as_slice();
-    let n = nodes.len();
-    let mut w: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
-    w.resize_to(n, 0)?;
-    let mark = |t: u32, w: &mut MVec<'_, u8>| -> Result<(), Error> {
-        let Some(x) = w.as_mut_slice().get_mut(t as usize) else { return Ok(()) };
-        if *x & WANT_ROOT != 0 {
-            return Ok(());
-        }
-        *x |= WANT_ROOT;
-        let mut p = nodes.get(t as usize).map_or(crate::xml::NONE, |x| x.parent);
-        while p != crate::xml::NONE {
-            budget.spend(cost::OP_STEP)?;
-            let Some(x) = w.as_mut_slice().get_mut(p as usize) else { break };
-            if *x & WANT_PATH != 0 {
-                break;
-            }
-            *x |= WANT_PATH;
-            p = nodes.get(p as usize).map_or(crate::xml::NONE, |x| x.parent);
-        }
-        Ok(())
-    };
-    for i in 0..n {
-        budget.spend(cost::OP_STEP)?;
-        for e in d.refs.of(i as u32) {
-            budget.spend(cost::OP_STEP)?;
-            if !matches!(e.kind, EDGE_CLIP | EDGE_MASK) {
-                continue;
-            }
-            if (e.target as usize) < n {
-                mark(e.target, &mut w)?;
-            } else {
-                for f in d.refs.of(e.target) {
-                    budget.spend(cost::OP_STEP)?;
-                    mark(f.target, &mut w)?;
-                }
-            }
-        }
-    }
-    Ok(w)
-}
-
 /// 要素の clip-path と mask の参照先（XML の節。効かなければ NONE）。display: contents で箱を作らない要素は使わない
 /// （ADR-114 (8)）。mask の層が 2 つ以上（並びの節の行き先が 2 つ以上）はまだ描かない。
 fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<[u32; 2], Error> {
@@ -683,6 +630,10 @@ fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
             EDGE_MASK => 1,
             _ => continue,
         };
+        // 輪として取り除いた参照は使わない（参照がないのと同じ。輪を切った所で止まる）
+        if e.removed != 0 {
+            continue;
+        }
         let target = if (e.target as usize) < xml_nodes {
             e.target
         } else {
