@@ -14,6 +14,7 @@
 #![allow(dead_code, reason = "試験と M3 の外接矩形（objectBoundingBox）から使う口がある")]
 
 pub(crate) mod flatten;
+pub(crate) mod sbox;
 pub(crate) mod stroke;
 
 use crate::error::Error;
@@ -816,7 +817,7 @@ pub(crate) fn add_bounds(r: &mut Rect, seg: &PathSeg) {
 }
 
 /// 角 `th` を、`from` から `from + sweep` の間に入る同じ向きの角に直す（入らなければ None。端は含めない）。
-fn angle_in_sweep(th: f64, from: f64, sweep: f64) -> Option<f64> {
+pub(crate) fn angle_in_sweep(th: f64, from: f64, sweep: f64) -> Option<f64> {
     let tau = 2.0 * core::f64::consts::PI;
     let (lo, hi) = if sweep >= 0.0 { (from, from + sweep) } else { (from + sweep, from) };
     // lo 以上の最小の同じ向きの角
@@ -826,7 +827,7 @@ fn angle_in_sweep(th: f64, from: f64, sweep: f64) -> Option<f64> {
 }
 
 /// 2 次曲線の 1 つの軸の極の t（0 と 1 の間にあれば）。
-fn quad_extremum(a: f64, b: f64, c: f64) -> Option<f64> {
+pub(crate) fn quad_extremum(a: f64, b: f64, c: f64) -> Option<f64> {
     let den = a - 2.0 * b + c;
     if den == 0.0 {
         return None;
@@ -836,7 +837,7 @@ fn quad_extremum(a: f64, b: f64, c: f64) -> Option<f64> {
 }
 
 /// 3 次曲線の 1 つの軸の極の t（0 と 1 の間のもの、多くて 2 つ）。導関数 3[(b−a)(1−t)² + 2(c−b)(1−t)t + (d−c)t²] の根。
-fn cubic_extrema(a: f64, b: f64, c: f64, d: f64) -> [Option<f64>; 2] {
+pub(crate) fn cubic_extrema(a: f64, b: f64, c: f64, d: f64) -> [Option<f64>; 2] {
     // 差の大きさの最大で割ってから解く（2 乗があふれない）
     let (p, q, r) = (b / 2.0 - a / 2.0, c / 2.0 - b / 2.0, d / 2.0 - c / 2.0);
     let m = math::max(math::max(p.abs(), q.abs()), r.abs());

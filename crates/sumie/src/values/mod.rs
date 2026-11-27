@@ -12,6 +12,7 @@
 
 pub(crate) mod names;
 pub(crate) mod path;
+pub(crate) mod shape;
 
 use crate::budget::Budget;
 use crate::cost;
