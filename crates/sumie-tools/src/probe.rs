@@ -704,7 +704,7 @@ fn dist(a: [u8; 3], b: [u8; 3]) -> u32 {
 }
 
 /// 点の色が yes・no のどちらに近いか。
-fn judge(img: &crate::image::Rgba, p: &Probe) -> String {
+pub(crate) fn judge(img: &crate::image::Rgba, p: &Probe) -> String {
     let (x, y) = p.point;
     let i = ((y * img.w + x) * 4) as usize;
     let Some(px) = img.px.get(i..i + 4) else { return "（範囲の外）".into() };
@@ -720,14 +720,19 @@ fn judge(img: &crate::image::Rgba, p: &Probe) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--out", "--set"], &[], 0)?;
+    check_args(args, &["--out", "--set", "--filter"], &[], 0)?;
     let root = workspace_root();
     // 試しの組：m1（既定。セレクタ・カスケード・値・大きさ）か m2（パスの文法と図形。ADR-89）
     let set = arg(args, "--set").unwrap_or("m1");
+    if set == "m3" {
+        // M3 の照らし（絵の試しと点の試し。ADR-113 (9)）
+        let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m3-probe"));
+        return crate::probe_m3::run(&out, &root, arg(args, "--filter"));
+    }
     let (list, default_out, title) = match set {
         "m1" => (probes(), "tests/svg/m1-probe", "# M1 の照らし（試しの SVG）"),
         "m2" => (crate::probe_m2::probes(), "tests/svg/m2-probe", "# M2 の照らし（試しの SVG）"),
-        other => return Err(format!("知らない組：{other}（m1・m2）")),
+        other => return Err(format!("知らない組：{other}（m1・m2・m3）")),
     };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join(default_out));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;

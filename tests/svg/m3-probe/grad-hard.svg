@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="8">
+<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="256" y2="0" ><stop offset="0" stop-color="#ff0000"/><stop offset=".5" stop-color="#ff0000"/><stop offset=".5" stop-color="#0000ff"/><stop offset=".3" stop-color="#00ff00"/><stop offset="1" stop-color="#ffff00"/></linearGradient><rect width="256" height="8" fill="url(#g)"/>
+</svg>

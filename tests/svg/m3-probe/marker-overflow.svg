@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2" markerUnits="userSpaceOnUse"><circle cx="2" cy="2" r="8" fill="#c00"/></marker><marker id="v" markerWidth="4" markerHeight="4" refX="2" refY="2" markerUnits="userSpaceOnUse" overflow="visible"><circle cx="2" cy="2" r="8" fill="#00c"/></marker><line x1="25" y1="50" x2="75" y2="50" stroke="#000" marker-start="url(#m)" marker-end="url(#v)"/>
+</svg>
