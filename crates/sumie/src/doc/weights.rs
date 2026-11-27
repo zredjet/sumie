@@ -21,9 +21,9 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 pub(crate) const PATH_NODE_BYTES: u64 = 240;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
-pub(crate) const OPEN_BYTES: u64 = 160;
+pub(crate) const OPEN_BYTES: u64 = 168;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
-pub(crate) const TEMPLATE_BYTES: u64 = 112;
+pub(crate) const TEMPLATE_BYTES: u64 = 120;
 pub(crate) const EFFECT_BYTES: u64 = 88;
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
@@ -631,8 +631,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
-    // たどる段の積み上げ：展開の深さまでと、型紙への道の文書の深さまで（use の文脈の積み上げはその内）
-    let frames = e.depth.max(g.max_depth).saturating_add(1);
+    // たどる段の積み上げ：型紙の根の文書の深さと、その中身の展開の深さの和まで（use の文脈の積み上げはその内。ADR-124）
+    let frames = e.depth.saturating_add(g.max_depth).saturating_add(1);
     // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 4 つまで）
     let tasks = frames.saturating_add(templates).saturating_mul(4);
     let ctxs = e.depth.saturating_add(1);

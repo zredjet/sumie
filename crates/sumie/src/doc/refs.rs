@@ -1668,6 +1668,10 @@ fn count_instances<'b>(
     let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     wants.resize_to(n, 0)?;
     let reached = |i: usize| second.as_slice().get(i).is_some_and(|t| t.count != NOT_YET);
+    // 型紙そのものの節（型紙ごとに 1 度。中の参照の写しを含む数えでも、型紙の数だけ足すので指数にならない）
+    let mut template_paints = 0u64;
+    let tally_paints =
+        |t: u32| second.as_slice().get(t as usize).map_or(0, |x| if x.count == NOT_YET { 0 } else { x.paints });
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
         if !reached(i) {
@@ -1681,15 +1685,17 @@ fn count_instances<'b>(
                 continue;
             }
             if (e.target as usize) < n {
-                mark_want(nodes, &mut wants, e.target, budget)?;
+                if mark_want(nodes, &mut wants, e.target, budget)? {
+                    template_paints = cap_add(template_paints, tally_paints(e.target));
+                }
                 continue;
             }
             let la = start.get(e.target as usize).copied().unwrap_or(0) as usize;
             let lb = start.get((e.target as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
             for f in edges.get(la..lb).unwrap_or(&[]) {
                 budget.spend(cost::OP_STEP)?;
-                if f.removed == 0 {
-                    mark_want(nodes, &mut wants, f.target, budget)?;
+                if f.removed == 0 && mark_want(nodes, &mut wants, f.target, budget)? {
+                    template_paints = cap_add(template_paints, tally_paints(f.target));
                 }
             }
         }
@@ -1698,7 +1704,7 @@ fn count_instances<'b>(
     let expanded = crate::doc::weights::Expanded {
         instances: root.count,
         work: root.work,
-        shapes: root.paints,
+        shapes: cap_add(root.paints, template_paints),
         groups: root.groups,
         basic: root.basic,
         depth: root.depth,
@@ -1706,12 +1712,12 @@ fn count_instances<'b>(
     Ok((expanded, wants))
 }
 
-/// 型紙の根 `t` に印を付け、親をたどって道の印を付ける（同じ祖先は 1 度だけ）。
-fn mark_want(nodes: &[Node], w: &mut MVec<'_, u8>, t: u32, budget: &Budget<'_>) -> Result<(), Error> {
+/// 型紙の根 `t` に印を付け、親をたどって道の印を付ける（同じ祖先は 1 度だけ）。新しく付けたら真。
+fn mark_want(nodes: &[Node], w: &mut MVec<'_, u8>, t: u32, budget: &Budget<'_>) -> Result<bool, Error> {
     use crate::doc::walk::{WANT_PATH, WANT_ROOT};
-    let Some(x) = w.as_mut_slice().get_mut(t as usize) else { return Ok(()) };
+    let Some(x) = w.as_mut_slice().get_mut(t as usize) else { return Ok(false) };
     if *x & WANT_ROOT != 0 {
-        return Ok(());
+        return Ok(false);
     }
     *x |= WANT_ROOT;
     let mut p = nodes.get(t as usize).map_or(NONE, |x| x.parent);
@@ -1724,7 +1730,7 @@ fn mark_want(nodes: &[Node], w: &mut MVec<'_, u8>, t: u32, budget: &Budget<'_>) 
         *x |= WANT_PATH;
         p = nodes.get(p as usize).map_or(NONE, |x| x.parent);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// 2 度目の数えに渡す、取り除いた辺の行き先の 1 度目の数と、本当の輪を見分ける表。
@@ -1889,8 +1895,9 @@ fn count_pass<'b>(
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
-            // clip・mask の中身の節：型紙の 1 つと参照ごとの写し（木を作る段が平らにして足す。ADR-123）
-            a.paints = cap_add(a.paints, cap_mul(t.paints, mult.saturating_mul(2)));
+            // clip・mask の中身の節の参照ごとの写し（木を作る段が平らにして足す。型紙そのものは型紙ごとに 1 度だけ、根の印を
+            // 付けるときに足す。ADR-123・ADR-124）
+            a.paints = cap_add(a.paints, cap_mul(t.paints, mult));
         }
     };
     let add = |a: &mut Tally, t: Tally, link: u8, mult: u64, mult2: u64, pb: u8| {

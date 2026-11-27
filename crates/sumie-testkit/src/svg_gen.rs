@@ -609,11 +609,34 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         let mtype = g.s.tail_pick(&["luminance", "alpha", "luminance"]);
         let interp = g.s.tail_pick(&["sRGB", "linearRGB", "auto"]);
         let munits = g.s.tail_pick(&["objectBoundingBox", "userSpaceOnUse"]);
+        // 入れ子の形：clipPath 自身の clip-path・子の clip-path と use・mask の中の群と混ぜ方と clip・不透明度の群の中の型紙
+        let own = if g.s.tail_chance(96) { " clip-path=\"url(#gc2)\"" } else { "" };
+        let child = if g.s.tail_chance(96) {
+            format!("<rect width=\"{h}\" height=\"{h}\" clip-path=\"url(#gc2)\"/><use href=\"#i0\"/>")
+        } else {
+            String::new()
+        };
+        let inner = if g.s.tail_chance(128) {
+            format!(
+                "<g opacity=\".7\"><rect width=\"{}\" height=\"{h}\" fill=\"#fff\" style=\"mix-blend-mode:multiply\" clip-path=\"url(#gc2)\"/></g>",
+                h * 1.5
+            )
+        } else {
+            String::new()
+        };
+        let wrap = g.s.tail_chance(64);
+        if wrap {
+            g.out.push_str("<g opacity=\".5\">");
+        }
         let _ = write!(
             g.out,
-            "<defs><clipPath id=\"gc\"{units} clip-rule=\"{rule}\">{kids}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\"><rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/></mask></defs>",
+            "<defs><clipPath id=\"gc2\"><circle cx=\"{h}\" cy=\"{h}\" r=\"{}\"/></clipPath><clipPath id=\"gc\"{units}{own} clip-rule=\"{rule}\">{kids}{child}</clipPath><mask id=\"gm\" maskUnits=\"{munits}\" style=\"mask-type: {mtype}\" color-interpolation=\"{interp}\"><rect width=\"{}\" height=\"{h}\" fill=\"#fff\"/><circle cx=\"{h}\" cy=\"{h}\" r=\"{h}\" fill=\"#888\" fill-opacity=\".6\"/>{inner}</mask></defs>",
+            h * 1.2,
             h * 2.0
         );
+        if wrap {
+            g.out.push_str("</g>");
+        }
     }
     if g.s.chance(24) {
         // まだ描かない塗り（グラデーション）の参照先

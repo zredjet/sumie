@@ -112,7 +112,7 @@ pub(crate) struct Flat<'b> {
 /// 描く木と効果を表示の並びに平らにする（型紙の写しの節は `nodes` の後ろに足す。`ops_cap`・`masks_cap` は重みの上限）。
 pub(crate) fn flatten<'b>(
     nodes: &mut MVec<'b, PathNode>,
-    groups: &[Group],
+    groups: &mut [Group],
     templates: &[Template],
     effects: &[Effect],
     ops_cap: usize,
@@ -122,18 +122,14 @@ pub(crate) fn flatten<'b>(
     let main_end = u32::try_from(nodes.len()).map_err(|_| budget.too_large())?;
     let mut ops: MVec<'b, Op> = MVec::with_capacity(budget, ops_cap)?;
     let mut masks: MVec<'b, MaskInfo> = MVec::with_capacity(budget, masks_cap)?;
-    // clip の型紙ごとの型：描く子の数と、子の clip-path
+    // clip の型紙ごとの型：描く子の要素の数（木を作る段が数えた。ADR-124）が 42 を超えるか、子に clip-path があれば子ごと
     let mut each: MVec<'_, u32> = MVec::with_capacity(budget, templates.len())?;
     each.resize_to(templates.len(), 0)?;
-    for n in nodes.as_slice() {
+    for (t, c) in templates.iter().zip(each.as_mut_slice().iter_mut()) {
         budget.spend(cost::OP_STEP)?;
-        if n.owner != 0
-            && let Some(c) = each.as_mut_slice().get_mut(n.owner.saturating_sub(1) as usize)
-        {
-            *c = c.saturating_add(1);
-        }
+        *c = t.children;
     }
-    for g in groups {
+    for g in groups.iter() {
         budget.spend(cost::OP_STEP)?;
         if g.owner != 0
             && g.clip != NONE
@@ -142,6 +138,10 @@ pub(crate) fn flatten<'b>(
             *c = u32::MAX;
         }
     }
+    // clip・mask がなければ不透明度を α に畳める群：clip が和の型だけ（mask なし）か、参照がみな引けなかったなら畳む
+    // （Chrome は形の clip を描くたびに掛け、不透明度は命令 1 つに畳む。ADR-124）
+    fold_groups(nodes, groups, templates, effects, each.as_slice(), budget)?;
+    let groups: &[Group] = groups;
     let mut open: MVec<'_, u32> = MVec::new(budget);
     let mut stack: MVec<'_, Task> = MVec::new(budget);
     stack.push(Task::seq(SEQ_MAIN, 0, 0, 0, main_end, 0, 0, Transform::IDENTITY))?;
@@ -154,7 +154,7 @@ pub(crate) fn flatten<'b>(
             TASK_EFFECT => {
                 effect(task, groups, templates, effects, each.as_slice(), &mut ops, &mut masks, &mut stack, open.len())?
             }
-            _ => run_seq(task, nodes, groups, effects, &mut ops, &mut open, &mut stack, budget)?,
+            _ => run_seq(task, nodes, groups, templates, effects, &mut ops, &mut open, &mut stack, budget)?,
         }
     }
     drop((open, stack, each));
@@ -179,6 +179,7 @@ fn run_seq<'b>(
     mut t: Task,
     nodes: &mut MVec<'b, PathNode>,
     groups: &[Group],
+    templates: &[Template],
     effects: &[Effect],
     ops: &mut MVec<'b, Op>,
     open: &mut MVec<'_, u32>,
@@ -209,8 +210,9 @@ fn run_seq<'b>(
         if t.k >= t.end {
             return Ok(());
         }
-        // 始まる群を開く（clip の中身は層にしない：子の clip-path だけを覚える）
-        let mut child_clip = NONE;
+        // 始まる群を開く（clip の中身は層にしない：子の clip-path は、節を描いてから掛ける）
+        let mut child_clips = 0u32;
+        let gi_start = t.gi;
         while let Some(g) = groups.get(t.gi as usize) {
             if g.first > t.k {
                 break;
@@ -219,7 +221,7 @@ fn run_seq<'b>(
             if g.first == t.k && g.owner == t.owner && g.end > g.first && g.layered() {
                 if t.seq == SEQ_CLIP {
                     if g.clip != NONE {
-                        child_clip = g.clip;
+                        child_clips = child_clips.saturating_add(1);
                     }
                 } else {
                     open.push(t.gi)?;
@@ -227,6 +229,20 @@ fn run_seq<'b>(
                 }
             }
             t.gi = t.gi.saturating_add(1);
+        }
+        // 中に入った別の型紙の節と群は飛ばす（型紙は節と群の範囲が続いている。参照ごとになめない。始まる群を開いてから。ADR-124）
+        if let Some(n) = nodes.as_slice().get(t.k as usize)
+            && n.owner != t.owner
+            && let Some(inner) = templates.get(n.owner.saturating_sub(1) as usize)
+            && n.owner != 0
+            && inner.first == t.k
+            && inner.end > t.k
+        {
+            t.k = inner.end;
+            budget.spend(cost::search(groups.len() as u64))?;
+            let gi = lower_bound(groups, |g| g.first < inner.end);
+            t.gi = u32::try_from(gi).unwrap_or(u32::MAX).max(t.gi);
+            continue;
         }
         let k = t.k;
         t.k = t.k.saturating_add(1);
@@ -254,19 +270,85 @@ fn run_seq<'b>(
             ops.push(Op { kind: OP_CLIP_PAINT, mode: 0, pad: [0; 2], a: at })?;
             continue;
         }
-        // 子ごとの型：子の被覆を積み、子の clip-path を掛けてから重ねる
+        // 子ごとの型：子の被覆を積み、子の clip-path（use とその参照先の両方なら両方）を順に掛けてから重ねる
         ops.push(Op { kind: OP_CLIP_CHILD_BEGIN, mode: 0, pad: [0; 2], a: 0 })?;
         ops.push(Op { kind: OP_CLIP_PAINT, mode: 0, pad: [0; 2], a: at })?;
-        match effects.get(child_clip as usize) {
-            Some(x) => {
-                stack.push(t)?;
-                stack.push(Task::op(OP_CLIP_CHILD_END, 0))?;
-                stack.push(Task::effect(child_clip, t.xform.then(&x.transform), x.bbox))?;
-                return Ok(());
+        if child_clips == 0 {
+            ops.push(Op { kind: OP_CLIP_CHILD_END, mode: 0, pad: [0; 2], a: 0 })?;
+            continue;
+        }
+        // 今の位置と子の終わりを積み、その上に節で始まる群の clip を積む（掛け合わせは順に依らない）
+        let k = t.k.saturating_sub(1);
+        let gi_end = t.gi;
+        stack.push(t)?;
+        stack.push(Task::op(OP_CLIP_CHILD_END, 0))?;
+        for gi in gi_start..gi_end {
+            budget.spend(cost::OP_STEP)?;
+            let Some(g) = groups.get(gi as usize) else { break };
+            if g.first == k
+                && g.owner == t.owner
+                && g.end > g.first
+                && g.layered()
+                && let Some(x) = effects.get(g.clip as usize)
+            {
+                stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox))?;
             }
-            None => ops.push(Op { kind: OP_CLIP_CHILD_END, mode: 0, pad: [0; 2], a: 0 })?,
+        }
+        return Ok(());
+    }
+}
+
+/// clip・mask がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照がみな
+/// 引けなかったときに畳む：群の持ち主の同じ 1 つの節の塗りか線の α に不透明度を掛け、群の不透明度を 1 にする（ADR-124）。
+fn fold_groups(
+    nodes: &mut MVec<'_, PathNode>,
+    groups: &mut [Group],
+    templates: &[Template],
+    effects: &[Effect],
+    each: &[u32],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    for g in groups.iter_mut() {
+        budget.spend(cost::OP_STEP)?;
+        if g.fold == 0 {
+            continue;
+        }
+        g.fold = 0;
+        if g.mask != NONE {
+            continue;
+        }
+        let sum_clip = match effects.get(g.clip as usize) {
+            None => true,
+            Some(e) => {
+                let ok = templates.get(e.template as usize).is_some_and(|t| t.kind == TEMPLATE_CLIP);
+                ok && each.get(e.template as usize).is_some_and(|&c| c <= CLIP_SUM_MAX)
+            }
+        };
+        if !sum_clip {
+            continue;
+        }
+        // 群の持ち主の同じ節（ただ 1 つ）を探す（範囲に入った型紙の節は飛ばす）
+        let mut found = false;
+        for k in g.first..g.end {
+            budget.spend(cost::OP_STEP)?;
+            let Some(n) = nodes.as_mut_slice().get_mut(k as usize) else { break };
+            if n.owner != g.owner {
+                continue;
+            }
+            if n.flags & crate::tree::HAS_FILL != 0 {
+                n.fill[3] *= g.opacity;
+            } else {
+                n.stroke[3] *= g.opacity;
+            }
+            found = true;
+            break;
+        }
+        if found {
+            g.opacity = 1.0;
+            g.isolate = 0;
         }
     }
+    Ok(())
 }
 
 /// 効果 1 つを始める（始めの印を出し、終わりの印・clipPath 自身の clip-path・型紙の節の並びを積む）。`t.xform` は要素の

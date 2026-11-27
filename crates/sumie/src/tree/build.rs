@@ -234,7 +234,18 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         let owner = out.open.last().map_or(0, |o| o.owner);
         // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
         if item.content_root != 0 {
-            return start_template(d, item, owner, &mut out, budget);
+            return start_template(d, item, &mut out, budget);
+        }
+        // clipPath の描く子の要素を数える（visibility が visible の図形と use。形が空でも。Chrome と同じ。ADR-124）
+        if item.mode == MODE_CLIP
+            && item.rendered
+            && item.computed.visibility == VISIBLE
+            && let Some(p) = out.open.last()
+            && p.kind == OPEN_ROOT
+            && p.node == item.parent
+            && let Some(t) = out.templates.get_mut(p.template as usize)
+        {
+            t.children = t.children.saturating_add(1);
         }
         // 描かない入れ物の中の、型紙への道
         if !item.rendered {
@@ -263,7 +274,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 mask: crate::xml::NONE,
                 blend,
                 isolate: u8::from(isolate),
-                pad: [0; 2],
+                fold: 0,
+                pad: 0,
                 owner,
             })?;
             at
@@ -317,7 +329,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     let w = &d.refs.weights;
     let flat = crate::tree::flat::flatten(
         &mut nodes,
-        groups.as_slice(),
+        groups.as_mut_slice(),
         templates.as_slice(),
         effects.as_slice(),
         cap(w.ops)?,
@@ -430,6 +442,9 @@ struct Open {
     template: u32,
     /// clip-path・mask の参照先（XML の節。なければ NONE）
     fx: [u32; 2],
+    /// 部分木で作った、持ち主の同じ節の数と、その最後の節の番号（型紙の節は数えない。ADR-124）
+    nodes: u32,
+    last: u32,
     /// 部分木に Chrome が層にする群がある（α に畳んだものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。
     /// ADR-120 (1)）
     inner: u8,
@@ -440,7 +455,9 @@ struct Open {
     self_blend: u8,
     /// [`OPEN_PASS`]・[`OPEN_ROOT`]（外接矩形を親へ伝えない）か 0
     kind: u8,
-    pad: [u8; 4],
+    /// 部分木で型紙が始まった（群の範囲に型紙の節と群が入る：群を表から消さない）
+    tmpl: u8,
+    pad: [u8; 3],
     /// 根からの変形と、子に掛ける変形（外接矩形を親の子の座標系へ写す）
     ctm: Transform,
     ctm_children: Transform,
@@ -460,11 +477,14 @@ impl Open {
             owner,
             template: crate::xml::NONE,
             fx: [crate::xml::NONE; 2],
+            nodes: 0,
+            last: crate::xml::NONE,
             inner: 0,
             style_blend: 0,
             self_blend: 0,
             kind,
-            pad: [0; 4],
+            tmpl: 0,
+            pad: [0; 3],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
             bbox: Rect::EMPTY,
@@ -482,7 +502,8 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let Some(o) = out.open.pop() else { return Ok(()) };
     budget.spend(cost::OP_STEP)?;
     let has_fx = o.fx[0] != crate::xml::NONE || o.fx[1] != crate::xml::NONE;
-    if has_fx {
+    // 外接矩形の要る数は、効果の群のときだけ足したので、そのときだけ引く（型紙の根の clip-path は数えない）
+    if has_fx && o.kind == 0 {
         out.bbox_need = out.bbox_need.saturating_sub(1);
     }
     // 型紙の根：型紙を閉じる（clipPath の要素自身の clip-path は型紙の被覆に掛ける。mask の要素の mask は使わない：Chrome と
@@ -509,6 +530,10 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
             t.gend = gend;
             t.clip = own;
         }
+        // 外の群の範囲に型紙が入った
+        if let Some(p) = out.open.last_mut() {
+            p.tmpl = 1;
+        }
         return Ok(());
     }
     // 部分木に（様式で）混ぜ方の要素がある。隔ての群と根の層は、中身の有無に依らずこれで決める（Chrome と同じ。ADR-122 (1)）
@@ -524,29 +549,49 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         g.end = end;
         let g = *g;
         let blend = g.blend != crate::style::computed::BLEND_NORMAL;
-        let count = end.saturating_sub(g.first);
+        // 持ち主の同じ節の数（群の範囲に入った型紙の節は数えない。ADR-124）
+        let count = o.nodes;
         let mut keep = count > 0;
-        // 根の要素の不透明度は Chrome がいつも層に描く（ADR-121 (2)）。clip-path・mask の群は畳まない
-        if keep && !blend && !has_fx && o.inner == 0 && count == 1 && o.node != 0 {
+        // 根の要素の不透明度は Chrome がいつも層に描く（ADR-121 (2)）
+        if keep && !blend && o.inner == 0 && count == 1 && o.node != 0 {
             // 塗りか線の片方だけの節で、群の中身の座標系から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く
             // 命令 1 つ・層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。non-scaling-stroke の線は Chrome が線の
-            // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）
-            if let Some(n) = out.nodes.get_mut(g.first as usize) {
+            // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）。clip-path・mask の群は、平らにする段が
+            // 和の型の clip だけと分かってから畳む（ADR-124）
+            if let Some(n) = out.nodes.get_mut(o.last as usize) {
                 let fill = n.flags & HAS_FILL != 0;
                 let stroke = n.flags & HAS_STROKE != 0;
                 let non_scaling = stroke && n.flags & NON_SCALING != 0;
                 if fill != stroke && !non_scaling && n.transform == g.transform {
-                    if fill {
-                        n.fill[3] *= g.opacity;
+                    if has_fx {
+                        if let Some(x) = out.groups.get_mut(gi) {
+                            x.fold = 1;
+                        }
                     } else {
-                        n.stroke[3] *= g.opacity;
+                        if fill {
+                            n.fill[3] *= g.opacity;
+                        } else {
+                            n.stroke[3] *= g.opacity;
+                        }
+                        keep = false;
                     }
-                    keep = false;
                 }
             }
         }
         // 隔てだけ（不透明度 1・混ぜ方なし）で、部分木に混ぜ方の要素がなければ層にしない（中の群が残るなら、表から消さずに
         // 隔ての印を下ろす：計画が飛ばす。途中を消すと群の数の 2 乗の手間になる）
+        // 範囲に型紙が入った群は表から消さず、層にしない印にする（型紙の群を消さない。ADR-124）
+        let drop_group = |out: &mut Out<'_>| {
+            if o.tmpl != 0 {
+                if let Some(x) = out.groups.get_mut(gi) {
+                    x.opacity = 1.0;
+                    x.blend = crate::style::computed::BLEND_NORMAL;
+                    x.isolate = 0;
+                }
+            } else {
+                out.groups.truncate(gi);
+            }
+        };
         if keep && !blend && !has_fx && g.opacity >= 1.0 && !style_blend {
             keep = false;
             if inner {
@@ -554,29 +599,33 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
                     x.isolate = 0;
                 }
             } else {
-                out.groups.truncate(gi);
+                drop_group(out);
             }
         } else if !keep {
-            out.groups.truncate(gi);
+            drop_group(out);
         }
         // Chrome が層にする群（中身があり、不透明度 < 1・混ぜ方・様式で混ぜ方を含む隔てのどれか。α に畳んだものも：Chrome は
         // 層を出してから畳む）。外の群は、これが中にあれば α に畳まない（ADR-120 (1)・ADR-121 (1)）
         chrome_layer = count > 0 && (has_fx || g.opacity < 1.0 || blend || (g.isolate != 0 && style_blend));
         layered = keep;
-        // clip-path・mask：要素のユーザー座標系の外接矩形と変形で効果を積む（参照先はたどり終えてから型紙に引く）
+        // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
+        // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
         if keep && has_fx {
-            let bbox = if o.ctm == o.ctm_children {
-                o.bbox
-            } else {
-                o.ctm.invert().map_or(Rect::EMPTY, |inv| o.bbox.transformed(&inv.then(&o.ctm_children)))
-            };
+            let bbox = o.bbox;
             for (k, kind) in [(0usize, TEMPLATE_CLIP), (1, TEMPLATE_MASK)] {
                 let target = o.fx.get(k).copied().unwrap_or(crate::xml::NONE);
                 if target == crate::xml::NONE {
                     continue;
                 }
                 let at = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
-                out.effects.push(Effect { template: target, kind, own: 0, pad: [0; 2], transform: o.ctm, bbox })?;
+                out.effects.push(Effect {
+                    template: target,
+                    kind,
+                    own: 0,
+                    pad: [0; 2],
+                    transform: o.ctm_children,
+                    bbox,
+                })?;
                 if let Some(x) = out.groups.get_mut(gi) {
                     if kind == TEMPLATE_CLIP {
                         x.clip = at;
@@ -605,6 +654,14 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         // Chrome が層にする群が中にあることを、外の群まで伝える
         if chrome_layer || o.inner != 0 {
             p.inner = 1;
+        }
+        // 持ち主の同じ節の数と最後の節、型紙が入ったことを外へ伝える
+        if o.nodes > 0 {
+            p.nodes = p.nodes.saturating_add(o.nodes);
+            p.last = o.last;
+        }
+        if o.tmpl != 0 {
+            p.tmpl = 1;
         }
         // 様式の混ぜ方：群を作った要素は自分の混ぜ方だけを、ほかの要素は部分木の印を伝える
         let up = if o.group != crate::xml::NONE { o.self_blend } else { o.style_blend };
@@ -658,13 +715,7 @@ fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
 }
 
 /// 型紙を始める（clipPath・mask の要素。単位・mask の領域・mask-type・color-interpolation を読む。ADR-123）。
-fn start_template(
-    d: &Document<'_>,
-    item: &WalkItem,
-    owner: u32,
-    out: &mut Out<'_>,
-    budget: &Budget<'_>,
-) -> Result<(), Error> {
+fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let budget = budget_ref(budget);
     let doc = &d.xml;
     let input = d.input;
@@ -722,6 +773,7 @@ fn start_template(
         gfirst: u32::try_from(out.groups.len()).map_err(|_| too_big())?,
         gend: 0,
         clip: crate::xml::NONE,
+        children: 0,
         kind,
         units_obb: u8::from(units_obb),
         region_obb: u8::from(region_obb),
@@ -741,7 +793,6 @@ fn start_template(
     if kind == TEMPLATE_CLIP {
         o.fx[0] = effect_targets(d, item, budget)?[0];
     }
-    let _ = owner;
     out.open.push(o)
 }
 
@@ -1239,7 +1290,14 @@ fn visit(
         },
         shape,
         owner: out.open.last().map_or(0, |o| o.owner),
-    })
+    })?;
+    // 群の節の数（持ち主の同じ節だけ。ADR-124）
+    let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
+    if let Some(o) = out.open.last_mut() {
+        o.nodes = o.nodes.saturating_add(1);
+        o.last = at;
+    }
+    Ok(())
 }
 
 /// 外接矩形（区間ごとに払う）。

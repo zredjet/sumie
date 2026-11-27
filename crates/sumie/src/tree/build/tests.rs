@@ -2217,6 +2217,8 @@ fn effects_pass_render_checks() {
         "<clipPath id=\"c\"><circle cx=\"50\" cy=\"50\" r=\"30\"/><rect x=\"10\" y=\"10\" width=\"20\" height=\"70\"/></clipPath><g opacity=\".7\" clip-path=\"url(#c)\"><rect width=\"100\" height=\"100\" fill=\"#08f\"/><circle cx=\"70\" cy=\"40\" r=\"30\" fill=\"#f80\" style=\"mix-blend-mode:multiply\"/></g>".to_string(),
         format!("<clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\">{many}<rect width=\".5\" height=\".5\" clip-path=\"url(#d)\"/></clipPath><clipPath id=\"d\"><circle cx=\"40\" cy=\"40\" r=\"35\"/></clipPath><rect x=\"5\" y=\"5\" width=\"90\" height=\"80\" fill=\"red\" stroke=\"#000\" stroke-width=\"6\" clip-path=\"url(#c)\"/>"),
         "<mask id=\"m\" maskContentUnits=\"objectBoundingBox\"><rect width=\"1\" height=\".6\" fill=\"#fff\" opacity=\".8\"/><g opacity=\".5\"><circle cx=\".5\" cy=\".5\" r=\".4\" fill=\"#888\"/><rect width=\".3\" height=\".9\" fill=\"#fff\" mask=\"url(#n)\"/></g></mask><mask id=\"n\" color-interpolation=\"linearRGB\"><rect width=\"100\" height=\"100\" fill=\"#ccc\"/></mask><g mask=\"url(#m)\" transform=\"rotate(10 50 50)\"><rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" fill=\"#0a0\"/><circle cx=\"30\" cy=\"70\" r=\"20\" fill=\"#a00\"/></g>".to_string(),
+        // mask の中の clip と入れ子の群（mask の層の矩形で切る。1 回目のレビュー）
+        "<clipPath id=\"c\"><rect width=\"40\" height=\"100\"/></clipPath><mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"white\" clip-path=\"url(#c)\"/><g opacity=\".8\"><g opacity=\".8\"><rect width=\"100\" height=\"100\" fill=\"#888\"/><rect width=\"30\" height=\"100\"/></g></g></mask><rect x=\"20\" y=\"20\" width=\"40\" height=\"40\" fill=\"blue\" mask=\"url(#m)\"/>".to_string(),
         // clip の被覆の層も開いた層の並びに積む（層の深さに数える。生成器が見つけた）
         "<clipPath id=\"gc\" clipPathUnits=\"objectBoundingBox\"><circle cx=\".5\" cy=\".5\" r=\".4\"/></clipPath><circle cx=\"24\" cy=\"57\" r=\"49\" id=\"i0\"/><use href=\"#i0\" x=\"3.4e38\" clip-path=\"url(#gc)\"/>".to_string(),
         "<clipPath id=\"c\"><use href=\"#r\"/></clipPath><mask id=\"m\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><rect width=\"100\" height=\"100\" fill=\"#fff\" clip-path=\"url(#c)\"/></mask><defs><rect id=\"r\" x=\"20\" y=\"20\" width=\"60\" height=\"40\"/></defs><use href=\"#g\" x=\"3\"/><g id=\"g\" mask=\"url(#m)\" clip-path=\"url(#c)\"><rect width=\"100\" height=\"100\" fill=\"#55f\"/></g>".to_string(),
@@ -2234,4 +2236,72 @@ fn effects_pass_render_checks() {
         }
     }
     assert!(reached >= 20, "{reached}");
+}
+
+/// C2a の 1 回目のレビューの形（Chrome の値。ADR-124）。
+#[test]
+fn clip_mask_review_cases() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = "<rect width=\"100\" height=\"100\" fill=\"#fff\"/>";
+    // mask の中の clip の層は mask の層の矩形で切る（要素より広い mask の中身）
+    let p = c(
+        "<clipPath id=\"c\"><rect width=\"40\" height=\"100\"/></clipPath><mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"white\" clip-path=\"url(#c)\"/></mask><rect x=\"20\" y=\"20\" width=\"40\" height=\"40\" fill=\"blue\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!((p(45, 30), p(30, 30)), ([0, 0, 0, 0], [0, 0, 255, 255]));
+    // 根の群の最初の節が型紙の節でも、根の群を開いてから型紙を飛ばす（2 回目の直しの後戻り）
+    let p = pixel_at(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" clip-path=\"url(#c)\"><clipPath id=\"c\"><rect width=\"50\" height=\"100\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"#0f0\"/></svg>",
+    );
+    assert_eq!((p(25, 50), p(75, 50)), ([0, 255, 0, 255], [0, 0, 0, 0]));
+    // 群の範囲に入った型紙の節は群の節に数えない（畳まない・消さない）
+    let p = c(
+        "<g opacity=\"0.5\"><mask id=\"m\"><rect width=\"100\" height=\"100\" fill=\"white\"/></mask></g><rect width=\"100\" height=\"100\" fill=\"blue\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!(p(50, 50), [0, 0, 255, 255]);
+    let p = c(&format!(
+        "{white}<g opacity=\"0.5\"><clipPath id=\"c\"><rect width=\"50\" height=\"100\"/></clipPath><rect width=\"100\" height=\"100\"/></g><rect y=\"80\" width=\"100\" height=\"20\" fill=\"blue\" clip-path=\"url(#c)\"/>"
+    ));
+    assert_eq!(p(25, 40)[0], 127);
+    // 型紙の根の clip-path は外接矩形の要る数に数えない（あとの兄弟の箱が足される）
+    let p = c(
+        "<clipPath id=\"a\"><rect width=\"100\" height=\"100\"/></clipPath><mask id=\"o\"><rect width=\"100\" height=\"100\" fill=\"white\"/></mask><g mask=\"url(#o)\"><rect x=\"10\" y=\"10\" width=\"20\" height=\"20\" fill=\"blue\"/><clipPath id=\"c\" clip-path=\"url(#a)\"><rect width=\"5\" height=\"5\"/></clipPath><rect x=\"60\" y=\"60\" width=\"30\" height=\"30\" fill=\"#0f0\"/></g><rect x=\"0\" y=\"90\" width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!(p(75, 75), [0, 255, 0, 255]);
+    // clipPath の子の use とその参照先の両方の clip-path を掛ける
+    let p = c(
+        "<clipPath id=\"a\"><rect width=\"100\" height=\"50\"/></clipPath><clipPath id=\"b\"><rect width=\"50\" height=\"100\"/></clipPath><defs><rect id=\"r\" width=\"100\" height=\"100\" clip-path=\"url(#b)\"/></defs><clipPath id=\"c\"><use href=\"#r\" clip-path=\"url(#a)\"/></clipPath><rect width=\"100\" height=\"100\" fill=\"red\" clip-path=\"url(#c)\"/>",
+    );
+    assert_eq!((p(25, 25), p(25, 75), p(75, 25)), ([255, 0, 0, 255], [0, 0, 0, 0], [0, 0, 0, 0]));
+    // 入れ子の svg の clip-path は x・y と viewBox のあとの座標系で掛ける
+    let p = c(
+        "<clipPath id=\"c\"><rect width=\"30\" height=\"30\"/></clipPath><svg x=\"20\" y=\"20\" width=\"60\" height=\"60\" viewBox=\"0 0 30 30\" clip-path=\"url(#c)\" overflow=\"visible\"><rect x=\"-20\" y=\"-20\" width=\"100\" height=\"100\" fill=\"blue\"/></svg>",
+    );
+    assert_eq!((p(50, 50), p(10, 10), p(85, 50)), ([0, 0, 255, 255], [0, 0, 0, 0], [0, 0, 0, 0]));
+    // mask の領域の縁が画素の中心に乗るとき：左と上は外、右と下は内
+    let p = c(
+        "<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"20.5\" y=\"20.5\" width=\"40\" height=\"40\"><rect width=\"100\" height=\"100\" fill=\"white\"/></mask><rect width=\"100\" height=\"100\" fill=\"blue\" mask=\"url(#m)\"/>",
+    );
+    assert_eq!((p(20, 40)[3], p(21, 40)[3], p(60, 40)[3], p(61, 40)[3]), (0, 255, 255, 0));
+    // 和の型の clip と不透明度は α に畳む（127）。mask や子 43 の clip とは畳まない（126）
+    let op = |fx: &str, defs: &str| {
+        c(&format!("{white}{defs}<rect width=\"100\" height=\"100\" opacity=\".5\" {fx}/>"))(30, 30)[0]
+    };
+    let clip = "<clipPath id=\"c\"><rect width=\"60\" height=\"60\"/></clipPath>";
+    assert_eq!(op("clip-path=\"url(#c)\"", clip), 127);
+    let mask = "<mask id=\"m\"><rect width=\"100\" height=\"100\" fill=\"#fff\"/></mask>";
+    assert_eq!(op("mask=\"url(#m)\"", mask), 126);
+    let many = format!(
+        "<clipPath id=\"c\"><rect width=\"60\" height=\"60\"/>{}</clipPath>",
+        "<rect x=\"200\" width=\"1\" height=\"1\"/>".repeat(42)
+    );
+    assert_eq!(op("clip-path=\"url(#c)\"", &many), 126);
+    // 42 の境は描く子の要素で数える（形が空の rect・line も数える）
+    let seam = "<rect width=\"50.5\" height=\"100\"/><rect x=\"50.5\" width=\"49.5\" height=\"100\"/>";
+    let small = "<rect x=\"200\" width=\"1\" height=\"1\"/>".repeat(40);
+    for extra in ["<rect width=\"0\" height=\"5\"/>", "<line x2=\"5\"/>"] {
+        let p = c(&format!(
+            "<clipPath id=\"c\">{seam}{small}{extra}</clipPath><rect width=\"100\" height=\"100\" fill=\"#00f\" clip-path=\"url(#c)\"/>"
+        ));
+        assert_eq!(p(50, 50)[3], 192, "{extra}");
+    }
 }

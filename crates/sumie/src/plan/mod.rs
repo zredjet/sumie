@@ -1340,6 +1340,8 @@ struct EstLayer {
     /// 群の層なら 0、clip・mask の層は 1 画素のバイト数（矩形は積んだときの下の層のもの）
     bpp: u8,
     pad: [u8; 7],
+    /// 和の矩形の上限（いちばん近い clip・mask の層の矩形。なければ限りなし。ADR-124）
+    limit: PixelBox,
 }
 
 impl Plain for EstLayer {}
@@ -1352,9 +1354,23 @@ struct PlanLayer {
     /// 群の層なら 0、clip・mask の層なら 1（矩形は積んだときの下の層のもの）
     effect: u32,
     union: PixelBox,
+    /// 和の矩形の上限（いちばん近い clip・mask の層の矩形。なければ限りなし。ADR-124）
+    limit: PixelBox,
 }
 
 impl Plain for PlanLayer {}
+
+/// 限りのない矩形（層の和の上限の既定）。
+const UNLIMITED: PixelBox = PixelBox { x0: i64::MIN, y0: i64::MIN, x1: i64::MAX, y1: i64::MAX };
+
+/// 群の層の和の上限：下の層が群ならその上限、clip・mask の層ならその矩形（ADR-124）。
+fn child_limit(parent: Option<(bool, PixelBox, PixelBox)>) -> PixelBox {
+    match parent {
+        Some((true, union, _)) => union,
+        Some((false, _, limit)) => limit,
+        None => UNLIMITED,
+    }
+}
 
 /// 層の項目を作る。
 fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
@@ -1485,7 +1501,7 @@ impl Tree {
             if let Some(l) = open.last_mut()
                 && l.bpp == 0
             {
-                l.union = l.union.union(&b.bbox);
+                l.union = l.union.union(&b.bbox.intersect(&l.limit));
             }
             tot.plan_work = tot.plan_work.saturating_add(b.plan_work);
             tot.edges = tot.edges.saturating_add(b.edges);
@@ -1765,7 +1781,7 @@ impl Tree {
                 if let Some(l) = layers.last_mut()
                     && l.effect == 0
                 {
-                    l.union = l.union.union(&bbox);
+                    l.union = l.union.union(&bbox.intersect(&l.limit));
                 }
             }
         }
@@ -1818,19 +1834,14 @@ fn est_layer(
     match ev {
         GroupEvent::Open => {
             let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
-            open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, pad: [0; 7] })?;
+            let limit = child_limit(open.last().map(|p| (p.bpp != 0, p.union, p.limit)));
+            open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, pad: [0; 7], limit })?;
             tot.layer_groups = tot.layer_groups.saturating_add(1);
             tot.layer_items = tot.layer_items.saturating_add(2);
             tot.layer_depth = tot.layer_depth.max(depth);
         }
         GroupEvent::Close => {
-            let Some(mut l) = open.pop() else { return Ok(()) };
-            // mask の層の中の群は mask の層の矩形で切る（ADR-123）
-            if let Some(p) = open.last()
-                && p.bpp != 0
-            {
-                l.union = l.union.intersect(&p.union);
-            }
+            let Some(l) = open.pop() else { return Ok(()) };
             let blend = groups.get(gi as usize).map_or(0, |g| g.blend);
             tot.layer_work = tot.layer_work.saturating_add(LAYER_ITEM_WORK);
             if !l.union.is_empty() {
@@ -1875,7 +1886,7 @@ fn est_effect(op: &Op, masks: &[MaskInfo], open: &mut MVec<'_, EstLayer>, tot: &
         tot.layer_groups = tot.layer_groups.saturating_add(1);
         tot.layer_items = tot.layer_items.saturating_add(2);
         tot.layer_depth = tot.layer_depth.max(depth);
-        open.push(EstLayer { union: rect, child_peak: 0, depth, bpp: bpp as u8, pad: [0; 7] })?;
+        open.push(EstLayer { union: rect, child_peak: 0, depth, bpp: bpp as u8, pad: [0; 7], limit: rect })?;
         return Ok(());
     }
     if !matches!(op.kind, OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END) {
@@ -1908,7 +1919,7 @@ fn plan_effect(op: &Op, items: &mut MVec<'_, DrawItem>, layers: &mut MVec<'_, Pl
         let mut it = layer_item(begin, rect, 255, op.mode);
         it.edges = [op.a, 0];
         items.push(it)?;
-        layers.push(PlanLayer { push, effect: 1, union: rect })?;
+        layers.push(PlanLayer { push, effect: 1, union: rect, limit: rect })?;
         return Ok(());
     }
     let Some(l) = layers.pop() else { return Ok(()) };
@@ -1933,16 +1944,11 @@ fn plan_layer(
             let push = u32::try_from(items.len())
                 .map_err(|_| Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan))?;
             items.push(layer_item(ITEM_PUSH, PixelBox::EMPTY, op8, g.blend))?;
-            layers.push(PlanLayer { push, effect: 0, union: PixelBox::EMPTY })?;
+            let limit = child_limit(layers.last().map(|p| (p.effect != 0, p.union, p.limit)));
+            layers.push(PlanLayer { push, effect: 0, union: PixelBox::EMPTY, limit })?;
         }
         GroupEvent::Close => {
-            let Some(mut l) = layers.pop() else { return Ok(()) };
-            // mask の層の中の群は mask の層の矩形で切る（ADR-123）
-            if let Some(p) = layers.last()
-                && p.effect != 0
-            {
-                l.union = l.union.intersect(&p.union);
-            }
+            let Some(l) = layers.pop() else { return Ok(()) };
             if let Some(it) = items.get_mut(l.push as usize) {
                 it.bbox = [l.union.x0, l.union.y0, l.union.x1, l.union.y1];
             }

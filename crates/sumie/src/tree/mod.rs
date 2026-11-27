@@ -47,7 +47,8 @@ pub(crate) const SHAPE_RECT: u8 = 1;
 pub(crate) struct PathNode {
     /// 節の座標から根のユーザー単位（倍率 1 の描く座標系）への変形
     pub(crate) transform: Transform,
-    /// 幾何の厳密な外接矩形（根のユーザー単位。線の太さを含まない）
+    /// 幾何の外接矩形（根のユーザー単位。線の太さを含まない。描く木の節は厳密、型紙の写しは型紙の節の矩形を変形で写した緩い
+    /// 矩形）
     pub(crate) bounds: Rect,
     /// 塗りと線の色（r・g・b は 0〜255、α は 0〜1。不透明度を掛けたもの。乗算しない）
     pub(crate) fill: [f64; 4],
@@ -96,7 +97,10 @@ pub(crate) struct Group {
     /// isolation: isolate（木を作る段が、不透明度 1・混ぜ方なしで中に隔てられない混ぜ方のない群は 0 に下ろす）。
     /// 不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
     pub(crate) isolate: u8,
-    pub(crate) pad: [u8; 2],
+    /// clip・mask がなければ不透明度を α に畳める形（節 1 つ・塗りか線の片方など）。平らにする段が、和の型の clip だけなら
+    /// 畳む（Chrome と同じ。ADR-124）
+    pub(crate) fold: u8,
+    pub(crate) pad: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]）
     pub(crate) owner: u32,
 }
@@ -130,6 +134,8 @@ pub(crate) struct Template {
     pub(crate) gend: u32,
     /// clipPath の要素自身の clip-path（[`Tree::effects`] の番号。なければ NONE）
     pub(crate) clip: u32,
+    /// clipPath の描く子の要素の数（visibility が visible の図形と use。形が空でも数える。42 の境：Chrome と同じ。ADR-124）
+    pub(crate) children: u32,
     /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
     pub(crate) kind: u8,
     /// 中身の単位が objectBoundingBox（clipPathUnits・maskContentUnits）
