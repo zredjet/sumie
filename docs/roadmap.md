@@ -249,7 +249,10 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
   位置・大きさ・繰り返し・合成）を描く（M3 では NotYet。2026-11-27、ユーザーの判断。ADR-113 (1)）
 - [ ] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
 - [ ] M3 の単位 B で断ることにした CSS の互換：`-webkit-transform-origin-x`・`-y`・`-z`（M3 は変形を解けないとして断る）、
-  switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）
+  switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）。
+  前からの違いとして一覧にしたもの：use の影の木の中の `:host`・`:host()`・`:host-context()`（Chrome は use を主として当てる。
+  M3 は当てない）、use・入れ子の svg の CSS の width・height と論理の大きさを子の `width: inherit` などが受け継ぐ形（Chrome は
+  受け継ぐ。M3 は捨てる。単位 B の 4 回目のレビュー）
 - [ ] ファズ：全部の対象の時間の合計で 24 時間以上（文書の全体を描く対象は、そのうち 8 時間以上）
 - [ ] Kura に渡す口の確定と、Kura の側の変更の案（`docs/kura-integration.md`：Kura の今の SVG の呼び出しの一覧と、そのすべての
   置き換え先の口。Kura のリポジトリには書かない）

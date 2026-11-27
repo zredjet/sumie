@@ -1714,3 +1714,54 @@ fn unit_b_round3() {
     let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     assert_eq!(d.styles.shadow.roots.len(), 2);
 }
+
+/// 単位 B の 4 回目のレビュー：接頭辞つきの writing-mode の言葉・根の svg の論理の大きさ・contents の use の url の効果・
+/// `-webkit-transform-origin-x` の全体の言葉・条件の偽の contents の use と入れ子の svg。
+#[test]
+fn unit_b_round4() {
+    let r30 = "<rect width=\"100\" height=\"100\" style=\"inline-size:30px\"/>";
+    // -webkit-writing-mode は Chrome の 3 つの言葉だけ（ほかは捨てて前の宣言のまま）
+    assert_eq!(
+        not_yet(&format!("<g style=\"writing-mode:vertical-rl;-webkit-writing-mode:lr\">{r30}</g>")),
+        Later::WritingMode
+    );
+    assert_eq!(
+        not_yet(&format!("<g style=\"writing-mode:vertical-rl;-epub-writing-mode:tb-rl\">{r30}</g>")),
+        Later::WritingMode
+    );
+    build(&svg(&format!("<g style=\"-webkit-writing-mode:tb\">{r30}</g>"))).unwrap();
+    assert_eq!(not_yet(&format!("<g style=\"-webkit-writing-mode:vertical-lr\">{r30}</g>")), Later::WritingMode);
+    let sup = |q: &str| {
+        let src = svg(&format!(
+            "<style>@supports ({q}) {{ rect {{ fill: red }} }}</style><rect id=\"r\" width=\"5\" height=\"5\"/>"
+        ));
+        build(&src).unwrap().nodes.as_slice()[0].fill
+    };
+    assert_eq!(sup("-webkit-writing-mode: lr"), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(sup("-webkit-writing-mode: vertical-rl"), [255.0, 0.0, 0.0, 1.0]);
+    // 根の svg の論理の大きさも子が受け継ぐ（根の幅の属性に勝つ）
+    let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" style=\"inline-size:50px\"><rect height=\"100\" style=\"width:inherit\"/></svg>";
+    let t = build(src).unwrap();
+    let b = t.nodes.as_slice()[0].bounds;
+    assert!((b.x1 - b.x0 - 50.0).abs() < 1e-9, "{b:?}");
+    // contents の use の url の効果は、参照先が inherit で受け継がなければ効かない（断らない）
+    let clip = "<clipPath id=\"c\"><rect width=\"5\" height=\"5\"/></clipPath>";
+    let t = build(&svg(&format!(
+        "<defs>{clip}<rect id=\"r\" width=\"9\" height=\"9\"/></defs><use href=\"#r\" style=\"display:contents\" clip-path=\"url(#c)\"/>"
+    )))
+    .unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 1);
+    // -webkit-transform-origin-x の全体の言葉は値でない
+    build(&svg(
+        "<rect width=\"5\" height=\"5\" style=\"transform:rotate(90deg);-webkit-transform-origin-x:inherit\"/>",
+    ))
+    .unwrap();
+    build(&svg("<rect width=\"5\" height=\"5\" style=\"all:revert;transform:rotate(90deg)\"/>")).unwrap();
+    // 条件の偽の display: contents の use・入れ子の svg も子を描く
+    let t = build(&svg(
+        "<defs><rect id=\"r\" width=\"5\" height=\"5\"/></defs><use href=\"#r\" style=\"display:contents\" systemLanguage=\"zz\"/>\
+         <svg style=\"display:contents\" requiredExtensions=\"urn:zz\"><rect width=\"6\" height=\"6\"/></svg>",
+    ))
+    .unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 2);
+}

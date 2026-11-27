@@ -94,6 +94,9 @@ pub(crate) struct Refs {
     /// どの文脈でも描かない）・`HIDDEN_SWITCH`（親の switch が選ばない。参照の辺で入ったときは効かない。文書の 1 回目の
     /// レビュー）
     pub(crate) hidden: Frozen<u8>,
+    /// 節ごとの、受け継がない参照（1 clip-path・2 mask・4 filter）の `inherit` の印（どれかの文脈で。木を作る段が、
+    /// display: contents の use の中身が use の url の効果を受け継ぐかを見る）
+    pub(crate) inherit_bits: Frozen<u8>,
     /// 根から展開したあとの要素の数（飽和する）
     pub(crate) instances: u64,
     /// 木を作る段の見積もり（ADR-93）
@@ -104,7 +107,7 @@ pub(crate) struct Refs {
 
 impl Refs {
     pub(crate) fn bytes(&self) -> u64 {
-        [self.start.bytes(), self.edges.bytes(), self.hidden.bytes(), self.notes.bytes()]
+        [self.start.bytes(), self.edges.bytes(), self.hidden.bytes(), self.inherit_bits.bytes(), self.notes.bytes()]
             .iter()
             .fold(0u64, |a, &b| a.saturating_add(b))
     }
@@ -1176,6 +1179,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         start,
         edges: exact_edges.freeze(),
         hidden: hidden.freeze(),
+        inherit_bits: inherit_bits.freeze(),
         instances,
         weights,
         notes: exact_notes.freeze(),

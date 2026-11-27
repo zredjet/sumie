@@ -769,6 +769,13 @@ impl Out<'_, '_> {
     /// `all` のほかの名前の候補を置く（`offer` の続き）。
     fn offer_one(&mut self, prop: PropertyId, key: Key, spec: Specified, font: Option<FontRec>) -> Result<(), Error> {
         let name = PROPS.get(usize::from(prop)).map_or(&[][..], |p| p.name);
+        // writing-mode の接頭辞つきの名前は writing-mode の欄に置く（値は自分の言葉の表で確かめた。単位 B の 4 回目の
+        // レビュー）
+        if matches!(name, b"-webkit-writing-mode" | b"-epub-writing-mode")
+            && let Some(id) = lookup(b"writing-mode", false)
+        {
+            return self.put(id, key, Specified { prop: id, ..spec });
+        }
         if name == b"marker" {
             for id in self.short.markers.into_iter().flatten() {
                 self.put(id, key, Specified { prop: id, ..spec })?;
@@ -782,12 +789,13 @@ impl Out<'_, '_> {
             return self.offer_background(key, spec, font);
         }
         // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
-        // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g などにも写す（子の
-        // `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3 回目のレビュー）。svg・use・symbol の width・height は
-        // 属性なので写さない。論理の名前の宣言も残し、縦書きの要素は木を作る段が断る（組が高さと幅に入れ替わる）
+        // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
+        // （子の `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3・4 回目のレビュー）。入れ子の svg・use・symbol
+        // の width・height は属性なので写さない。論理の名前の宣言も残し、縦書きの要素は木を作る段が断る（組が高さと幅に入れ替わる）
         if let Some(n) = self.node()
             && n.ns == NS_SVG
-            && !matches!(n.local.of(self.input), b"svg" | b"use" | b"symbol")
+            && !(matches!(n.local.of(self.input), b"use" | b"symbol")
+                || (n.local.of(self.input) == b"svg" && n.parent != NONE))
         {
             let phys: &[u8] = match name {
                 b"inline-size" | b"-webkit-logical-width" => b"width",

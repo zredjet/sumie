@@ -459,17 +459,25 @@ fn visit(
     // 受け継がない参照（clip-path・mask・filter）の辺は値の並びの節へ張る：並びの節に参照先への辺があれば効く
     let xml_nodes = doc.nodes.len();
     let effective = |t: u32| (t as usize) < xml_nodes || !d.refs.of(t).is_empty();
+    // use の中身の参照先（href の辺は指定の値の辺より前に並ぶ）
+    let mut use_target = crate::xml::NONE;
     for e in d.refs.of(item.node) {
         budget.spend(cost::OP_STEP)?;
+        if e.kind == crate::doc::refs::EDGE_USE {
+            use_target = e.target;
+        }
         // display: contents で箱を作らない要素は、clip-path・mask・filter を使わない（ADR-114 (8)）。ただし use の url の
         // 効果は、中身が `inherit` で受け継ぎうる（参照の辺は文書の親から引くので中身に届かない）ので断る（単位 B の 3 回目の
         // レビュー。中身の inherit は単位 D で use から引く）
         if item.contents && matches!(e.kind, EDGE_CLIP | EDGE_MASK | EDGE_FILTER) {
+            // 参照先（影の根の子）が `inherit` で受け継ぐときだけ（受け継がなければ効かない。単位 B の 4 回目のレビュー）
             let is_use = n.ns == NS_SVG && n.local.of(input) == b"use";
+            let bits = d.refs.inherit_bits.as_slice().get(use_target as usize).copied().unwrap_or(0);
+            let inherits = |bit: u8| is_use && bits & bit != 0;
             match e.kind {
-                EDGE_CLIP if is_use && effective(e.target) => return not_yet(Later::Clip),
-                EDGE_MASK if is_use && effective(e.target) => return not_yet(Later::Mask),
-                EDGE_FILTER if is_use && effective(e.target) => return not_yet(Later::Filter),
+                EDGE_CLIP if inherits(1) && effective(e.target) => return not_yet(Later::Clip),
+                EDGE_MASK if inherits(2) && effective(e.target) => return not_yet(Later::Mask),
+                EDGE_FILTER if inherits(4) && effective(e.target) => return not_yet(Later::Filter),
                 _ => continue,
             }
         }

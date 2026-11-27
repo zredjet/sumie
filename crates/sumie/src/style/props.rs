@@ -261,6 +261,8 @@ const WRITING_MODE: &[&[u8]] = &[
     b"tb",
     b"tb-rl",
 ];
+/// `-webkit-writing-mode`・`-epub-writing-mode` の言葉（Chrome が受けるもの）。
+const WEBKIT_WRITING_MODE: &[&[u8]] = &[b"horizontal-tb", b"vertical-rl", b"vertical-lr"];
 const DIRECTION: &[&[u8]] = &[b"ltr", b"rtl"];
 pub(crate) const FONT_STRETCH: &[&[u8]] = &[
     b"normal",
@@ -335,6 +337,9 @@ const POINTER_EVENTS: &[&[u8]] = &[
 
 /// 表（名前のバイトの順）。
 pub(crate) const PROPS: &[Prop] = &[
+    // writing-mode の接頭辞つきの名前（Chrome は horizontal-tb・vertical-rl・vertical-lr だけを受け、writing-mode の欄に置く。
+    // カスケードが writing-mode に置き換える。単位 B の 4 回目のレビュー）
+    p(b"-epub-writing-mode", true, false, Kind::Keywords(WEBKIT_WRITING_MODE)),
     p(b"-webkit-border-after", false, false, Kind::CssBox(BoxRule::BorderLine)),
     p(b"-webkit-border-after-style", false, false, Kind::CssBox(BoxRule::Styles(1))),
     p(b"-webkit-border-before", false, false, Kind::CssBox(BoxRule::BorderLine)),
@@ -374,6 +379,7 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"-webkit-transform-origin-x", false, false, Kind::Raw),
     p(b"-webkit-transform-origin-y", false, false, Kind::Raw),
     p(b"-webkit-transform-origin-z", false, false, Kind::Raw),
+    p(b"-webkit-writing-mode", true, false, Kind::Keywords(WEBKIT_WRITING_MODE)),
     p(b"alignment-baseline", false, true, Kind::Keywords(ALIGNMENT)),
     // 全体の言葉だけを受け、カスケードで長い名前（direction・unicode-bidi を除く）に分ける（Chrome と同じ。ユーザーの判断）
     p(b"all", false, false, Kind::Keywords(&[])),
@@ -581,8 +587,6 @@ const ALIASES: &[(&[u8], &[u8])] = &[
     (b"-webkit-opacity", b"opacity"),
     (b"-webkit-transform", b"transform"),
     (b"-webkit-transform-origin", b"transform-origin"),
-    (b"-webkit-writing-mode", b"writing-mode"),
-    (b"-epub-writing-mode", b"writing-mode"),
 ];
 
 /// 番号のプロパティ。

@@ -604,7 +604,8 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
         } else if id == ids.writing_mode {
             &mut p.writing_mode
         } else if ids.origin_parts.contains(&id) {
-            if !matches!(sp.wide, WIDE_INITIAL | WIDE_UNSET) {
+            // 値を書いたときだけ（全体の言葉は transform-origin と同じに受け継ぐか初期の値。単位 B の 4 回目のレビュー）
+            if sp.wide == WIDE_NONE {
                 p.origin_part = true;
             }
             continue;
