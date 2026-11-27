@@ -1763,7 +1763,13 @@ fn unit_b_round4() {
         );
     }
     build(&svg("<rect width=\"5\" height=\"5\" style=\"all:revert;transform:rotate(90deg)\"/>")).unwrap();
-    build(&svg("<g style=\"transform-origin:80px 0\"><rect width=\"5\" height=\"5\" style=\"all:inherit;transform:scale(.5)\"/></g>")).unwrap();
+    let t = build(&svg(
+        "<g style=\"transform-origin:80px 0\"><rect style=\"all:inherit;width:100px;height:100px;transform:scale(.5)\"/></g>",
+    ))
+    .unwrap();
+    // 原点 80 で 0.5 倍：x は 40..90（Chrome と同じ）
+    let b = t.nodes.as_slice()[0].bounds;
+    assert!((b.x0 - 40.0).abs() < 1e-9 && (b.x1 - 90.0).abs() < 1e-9, "{b:?}");
     // 親の成分を all: inherit で受け継ぐ子も、親の原点が解けないので断る
     assert_eq!(
         not_yet(

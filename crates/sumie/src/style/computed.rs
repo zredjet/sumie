@@ -527,7 +527,8 @@ struct Picked {
     writing_mode: Option<Specified>,
     /// 論理の大きさの宣言がある
     logical: bool,
-    /// `-webkit-transform-origin-x` などの成分の宣言がある（初期の値でない。変形の原点を解けないとみなす）
+    /// 直接書いた `-webkit-transform-origin-x` などの成分の宣言がある（全体の言葉も。`all` が置いたものは除く。変形の原点を
+    /// 解けないとみなす）
     origin_part: bool,
 }
 
@@ -604,7 +605,7 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
         } else if id == ids.writing_mode {
             &mut p.writing_mode
         } else if ids.origin_parts.contains(&id) {
-            // 直接書いた成分は、全体の言葉（inherit は親の成分・initial などは 50%）でも値を合わせない。`all` が置いたものは
+            // 直接書いた成分は、全体の言葉（inherit は親の成分・initial などは初期の値）でも値を合わせない。`all` が置いたものは
             // transform-origin と同じ言葉なので同じ値（単位 B の 4・5 回目のレビュー）
             if sp.pad[2] & crate::style::cascade::FROM_ALL == 0 {
                 p.origin_part = true;
