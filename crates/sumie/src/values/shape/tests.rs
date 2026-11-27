@@ -5,7 +5,7 @@ use crate::cancel::Never;
 
 fn read(src: &str) -> Option<Shape> {
     let b = crate::budget::Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &Never);
-    parse(src.as_bytes(), Span::new(0, src.len()), &b).unwrap()
+    read_clip_shape(src.as_bytes(), Span::new(0, src.len()), &b).unwrap()
 }
 
 /// Chrome 158 が有効にする形と無効にする形（scratchpad の 72 通りの照らし。ADR-130）。読めない有効な形（calc など）は None。

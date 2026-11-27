@@ -101,7 +101,7 @@ impl Shape {
 
 /// `clip-path` の値（`range`）を読む（形の関数と箱の言葉をそれぞれ 1 つまで、順は問わない。どちらかは要る）。読めなければ
 /// None（壊れた値と、まだ描かない形）。
-pub(crate) fn parse(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Shape>, Error> {
+pub(crate) fn read_clip_shape(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Shape>, Error> {
     let budget = budget_ref(budget);
     let mut v = Values::new(s, range, budget);
     let mut out = Shape::EMPTY;

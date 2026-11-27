@@ -8,8 +8,8 @@ use crate::cost;
 use crate::error::{Error, Invalid, InvalidReason, Stage};
 use crate::mem::{MVec, Plain};
 use crate::plan::{
-    ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END, ITEM_CLIP_PAINT, ITEM_MASK_BEGIN,
-    ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
+    ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END, ITEM_CLIP_PAINT, ITEM_CLIP_POP,
+    ITEM_CLIP_SET, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
 };
 use crate::raster::{PixelBox, Scan, coverage_alpha, fill_region};
 use crate::tree::Tree;
@@ -75,6 +75,27 @@ impl OpenLayer {
         let off = usize::try_from(self.off).unwrap_or(usize::MAX);
         off..off.saturating_add(usize::try_from(self.len).unwrap_or(0))
     }
+
+    /// 被覆の層の画素 (x, y) の値（矩形の外は 0）。
+    fn coverage(&self, buf: &[u8], x: i64, y: i64) -> u32 {
+        if x < self.b.x0 || x >= self.b.x1 || y < self.b.y0 || y >= self.b.y1 {
+            return 0;
+        }
+        let w = usize::try_from(self.b.width()).unwrap_or(0);
+        let i = usize::try_from(y.saturating_sub(self.b.y0))
+            .unwrap_or(0)
+            .saturating_mul(w)
+            .saturating_add(usize::try_from(x.saturating_sub(self.b.x0)).unwrap_or(0));
+        u32::from(buf.get(i).copied().unwrap_or(0))
+    }
+}
+
+/// 据えた clip の被覆の層を上から飛ばした描く先（なければ出力）と、掛ける被覆（いちばん上の据えた層。下の据えた層と掛け
+/// 合わせてある。ADR-131）。
+fn target_of(live: &[OpenLayer]) -> (Option<OpenLayer>, Option<OpenLayer>) {
+    let clip = live.last().copied().filter(|l| l.kind == ITEM_CLIP_SET);
+    let target = live.iter().rev().find(|l| l.kind != ITEM_CLIP_SET).copied();
+    (target, clip)
 }
 
 /// 置き場の `off` から `len` バイトを 0 で埋める（塊ごとに払う）。
@@ -88,6 +109,34 @@ fn zero(arena: &mut [u8], off: usize, len: usize, budget: &Budget<'_>) -> Result
             part.fill(0);
         }
         i = end;
+    }
+    Ok(())
+}
+
+/// 据える被覆 `top` に、下の据えた被覆 `below`（同じ描く先）を掛け合わせる（矩形の外の下の被覆は 0。行ごとに塊で払う。
+/// ADR-131）。
+fn combine_clip(top: &OpenLayer, below: &OpenLayer, arena: &mut [u8], budget: &Budget<'_>) -> Result<(), Error> {
+    let w = usize::try_from(top.b.width()).unwrap_or(0);
+    let r_t = top.range();
+    let (head, tail) = arena.split_at_mut_checked(r_t.start).unwrap_or((&mut [], &mut []));
+    let low = head.get(below.range()).unwrap_or(&[]);
+    let dst = tail.get_mut(..r_t.len()).unwrap_or(&mut []);
+    let step = crate::budget::chunk_len(cost::CLIP_PIXEL).max(1);
+    for (k, y) in (top.b.y0..top.b.y1).enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let mut x = 0usize;
+        while x < w {
+            let n = step.min(w.saturating_sub(x));
+            budget.spend((n as u64).saturating_mul(cost::CLIP_PIXEL))?;
+            for i in x..x.saturating_add(n) {
+                let at = k.saturating_mul(w).saturating_add(i);
+                let m = below.coverage(low, top.b.x0.saturating_add(i as i64), y);
+                if let Some(v) = dst.get_mut(at) {
+                    *v = u8::try_from(crate::paint::div255(u32::from(*v).saturating_mul(m))).unwrap_or(u8::MAX);
+                }
+            }
+            x = x.saturating_add(n);
+        }
     }
     Ok(())
 }
@@ -235,14 +284,31 @@ impl Plan {
                 ITEM_POP | ITEM_MASK_END => {
                     cur = cur.saturating_sub(b.area().saturating_mul(4));
                     depth = depth.saturating_sub(1);
+                    // 据えた clip の下の合成は画素ごとに被覆を掛ける（ADR-131）
+                    if it.under_clip != 0 {
+                        work = work.saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL));
+                    }
                     continue;
                 }
-                ITEM_CLIP_CHILD_END | ITEM_CLIP_END => {
+                ITEM_CLIP_CHILD_END | ITEM_CLIP_END | ITEM_CLIP_POP => {
                     cur = cur.saturating_sub(b.area());
                     depth = depth.saturating_sub(1);
                     continue;
                 }
+                // 据える：残す（下の据えた被覆と掛け合わせる手間。ADR-131）
+                ITEM_CLIP_SET => {
+                    work = work.saturating_add(cost::OP_STEP.saturating_mul(4)).saturating_add(
+                        b.height()
+                            .saturating_mul(cost::OP_STEP)
+                            .saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL)),
+                    );
+                    continue;
+                }
                 _ => {}
+            }
+            // 据えた clip の下の塗りは画素ごとに被覆を掛ける（ADR-131）
+            if it.under_clip != 0 {
+                work = work.saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL));
             }
             if b.is_empty() {
                 continue;
@@ -430,8 +496,29 @@ impl Plan {
                     let Some(l) = live.pop() else { continue };
                     if l.len > 0 {
                         budget.spend(cost::OP_STEP.saturating_mul(2))?;
-                        self.composite_layer(&l, live.last().copied(), arena.as_mut_slice(), out, r, budget)?;
+                        let (target, clip) = target_of(live.as_slice());
+                        self.composite_layer(&l, target, clip, arena.as_mut_slice(), out, r, budget)?;
                     }
+                    continue;
+                }
+                // 据える：下の据えた被覆（同じ描く先）と掛け合わせて残す（ADR-131）
+                ITEM_CLIP_SET => {
+                    let n = live.len();
+                    if let Some(top) = live.as_mut_slice().last_mut() {
+                        top.kind = ITEM_CLIP_SET;
+                    }
+                    let (Some(&top), Some(&below)) =
+                        (live.as_slice().get(n.saturating_sub(1)), live.as_slice().get(n.saturating_sub(2)))
+                    else {
+                        continue;
+                    };
+                    if n >= 2 && below.kind == ITEM_CLIP_SET && top.len > 0 {
+                        combine_clip(&top, &below, arena.as_mut_slice(), budget)?;
+                    }
+                    continue;
+                }
+                ITEM_CLIP_POP => {
+                    live.pop();
                     continue;
                 }
                 _ => {}
@@ -440,9 +527,15 @@ impl Plan {
                 continue;
             }
             let color = it.color;
-            // 描く先：開いた層（なければ出力）。層の矩形で切る（mask の層の中身は層の外へ描かない。ADR-123）
-            let b = match live.last() {
+            // 描く先：開いた層（据えた clip の被覆の層は飛ばす。なければ出力）。層の矩形で切る（mask の層の中身は層の外へ
+            // 描かない。ADR-123）。据えた被覆があれば、その矩形で切り、画素ごとに掛ける（ADR-131）
+            let (target, clip) = target_of(live.as_slice());
+            let b = match target {
                 Some(l) => b.intersect(&l.b),
+                None => b,
+            };
+            let b = match clip {
+                Some(c) => b.intersect(&c.b),
                 None => b,
             };
             if b.is_empty() {
@@ -450,9 +543,16 @@ impl Plan {
             }
             let clip_paint = it.kind == ITEM_CLIP_PAINT;
             let px_bytes = if clip_paint { 1usize } else { 4 };
-            let (data, stride, ox, oy): (&mut [u8], usize, i64, i64) = match live.last() {
+            // 据えた被覆は描く先より上（置き場の後ろ）にある
+            let split = clip.map_or(arena.len(), |c| usize::try_from(c.off).unwrap_or(usize::MAX).min(arena.len()));
+            let (lo, hi) = arena.as_mut_slice().split_at_mut_checked(split).unwrap_or((&mut [], &mut []));
+            let mask_buf: &[u8] = match clip {
+                Some(c) => hi.get(..usize::try_from(c.len).unwrap_or(0)).unwrap_or(&[]),
+                None => &[],
+            };
+            let (data, stride, ox, oy): (&mut [u8], usize, i64, i64) = match target {
                 Some(l) => (
-                    arena.as_mut_slice().get_mut(l.range()).unwrap_or(&mut []),
+                    lo.get_mut(l.range()).unwrap_or(&mut []),
                     usize::try_from(l.b.width()).unwrap_or(0).saturating_mul(usize::from(l.bpp)),
                     l.b.x0,
                     l.b.y0,
@@ -485,10 +585,16 @@ impl Plan {
                     let mut left = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
                     // 塊ごとに払ってから合成する（中止を見ない間を間隔の内に。掃く・副走査線の前払いと同時に残るので塊は
                     // 4 分の 1。単位 2 の 8 回目のレビュー）
-                    let step = (crate::budget::chunk_len(cost::PAINT_PIXEL) / 4).max(1);
+                    let per = if clip.is_some() {
+                        cost::PAINT_PIXEL.saturating_add(cost::CLIP_PIXEL)
+                    } else {
+                        cost::PAINT_PIXEL
+                    };
+                    let step = (crate::budget::chunk_len(per) / 4).max(1);
+                    let mut px_x = x0;
                     while left > 0 {
                         let k = left.min(step);
-                        budget.spend((k as u64).saturating_mul(cost::PAINT_PIXEL))?;
+                        budget.spend((k as u64).saturating_mul(per))?;
                         let n = k.saturating_mul(px_bytes);
                         if let Some(px) = data.get_mut(start..start.saturating_add(n)) {
                             if clip_paint {
@@ -496,12 +602,25 @@ impl Plan {
                                 for v in px.iter_mut() {
                                     *v = v.saturating_add(a);
                                 }
+                            } else if let Some(c) = clip {
+                                // 据えた被覆を画素ごとに掛ける（Chrome は描くたびに掛ける。ADR-131）
+                                for i in 0..k {
+                                    let m = c.coverage(mask_buf, px_x.saturating_add(i as i64), y);
+                                    let a2 = crate::paint::div255(u32::from(a).saturating_mul(m));
+                                    let at = i.saturating_mul(4);
+                                    if a2 > 0
+                                        && let Some(one) = px.get_mut(at..at.saturating_add(4))
+                                    {
+                                        crate::paint::blend_span(one, color, u8::try_from(a2).unwrap_or(u8::MAX));
+                                    }
+                                }
                             } else {
                                 crate::paint::blend_span(px, color, a);
                             }
                         }
                         start = start.saturating_add(n);
                         left = left.saturating_sub(k);
+                        px_x = px_x.saturating_add(k as i64);
                     }
                     Ok(())
                 },
@@ -511,10 +630,12 @@ impl Plan {
     }
 
     /// 層 `l` を、1 つ下の層 `parent`（なければ出力）に、不透明度と混ぜ方で行ごとに重ねる（塊ごとに払う）。
+    #[allow(clippy::too_many_arguments, reason = "据えた clip の被覆を足した")]
     fn composite_layer(
         &self,
         l: &OpenLayer,
         parent: Option<OpenLayer>,
+        clip: Option<OpenLayer>,
         arena: &mut [u8],
         out: &mut PixmapMut<'_>,
         r: PixelBox,
@@ -528,6 +649,14 @@ impl Plan {
         let r_l = l.range();
         let (head, tail) = arena.split_at_mut_checked(r_l.start).unwrap_or((&mut [], &mut []));
         let src = tail.get(..r_l.len()).unwrap_or(&[]);
+        // 据えた被覆は描く先とこの層の間にある（ADR-131）
+        let split = clip.map_or(head.len(), |c| usize::try_from(c.off).unwrap_or(usize::MAX).min(head.len()));
+        let (head, mid) = head.split_at_mut_checked(split).unwrap_or((&mut [], &mut []));
+        let mask_buf: &[u8] = match clip {
+            Some(c) => mid.get(..usize::try_from(c.len).unwrap_or(0)).unwrap_or(&[]),
+            None => &[],
+        };
+        let per = if clip.is_some() { per.saturating_add(cost::CLIP_PIXEL) } else { per };
         let (dst, stride, ox, oy): (&mut [u8], usize, i64, i64) = match parent {
             Some(p) => (
                 head.get_mut(p.range()).unwrap_or(&mut []),
@@ -554,7 +683,57 @@ impl Plan {
                     dst.get_mut(d0.saturating_add(a)..d0.saturating_add(a).saturating_add(bytes)),
                     src.get(s0.saturating_add(a)..s0.saturating_add(a).saturating_add(bytes)),
                 ) {
-                    crate::paint::blend::composite(dp, sp, l.op8, l.blend);
+                    match clip {
+                        None => crate::paint::blend::composite(dp, sp, l.op8, l.blend),
+                        Some(c) => {
+                            // 画素ごとに、重ねた値と元の値を被覆で混ぜる（lerp。ADR-131）
+                            let gx = l.b.x0.saturating_add(x as i64);
+                            for i in 0..n {
+                                let at = i.saturating_mul(4);
+                                let (Some(d1), Some(s1)) =
+                                    (dp.get_mut(at..at.saturating_add(4)), sp.get(at..at.saturating_add(4)))
+                                else {
+                                    break;
+                                };
+                                let m = c.coverage(mask_buf, gx.saturating_add(i as i64), y);
+                                if m == 0 {
+                                    continue;
+                                }
+                                let mut t = [0u8; 4];
+                                if let Some(src4) = d1.get(..4) {
+                                    for (tv, dv) in t.iter_mut().zip(src4) {
+                                        *tv = *dv;
+                                    }
+                                }
+                                if l.blend == crate::style::computed::BLEND_NORMAL {
+                                    // Chrome は被覆のある合成を 255 で割る丸めで（不透明度を掛けてから source-over）
+                                    let sa = crate::paint::div255(
+                                        u32::from(s1.get(3).copied().unwrap_or(0)).saturating_mul(u32::from(l.op8)),
+                                    );
+                                    for (k2, tv) in t.iter_mut().enumerate() {
+                                        let sv = crate::paint::div255(
+                                            u32::from(s1.get(k2).copied().unwrap_or(0))
+                                                .saturating_mul(u32::from(l.op8)),
+                                        );
+                                        let v = sv.saturating_add(crate::paint::div255(
+                                            u32::from(*tv).saturating_mul(255u32.saturating_sub(sa)),
+                                        ));
+                                        *tv = u8::try_from(v).unwrap_or(u8::MAX);
+                                    }
+                                } else {
+                                    crate::paint::blend::composite(&mut t, s1, l.op8, l.blend);
+                                }
+                                for (dv, tv) in d1.iter_mut().zip(t) {
+                                    let v = crate::paint::div255(
+                                        u32::from(tv)
+                                            .saturating_mul(m)
+                                            .saturating_add(u32::from(*dv).saturating_mul(255u32.saturating_sub(m))),
+                                    );
+                                    *dv = u8::try_from(v).unwrap_or(u8::MAX);
+                                }
+                            }
+                        }
+                    }
                 }
                 x = x.saturating_add(n);
             }

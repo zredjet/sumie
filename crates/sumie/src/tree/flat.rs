@@ -16,9 +16,9 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
-    CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END,
-    OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode,
-    TEMPLATE_CLIP, TEMPLATE_SHAPE, Template,
+    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
+    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
+    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode, TEMPLATE_CLIP, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -29,6 +29,9 @@ const CLIP_SUM_MAX: u32 = 42;
 const TASK_SEQ: u8 = 0;
 const TASK_OP: u8 = 1;
 const TASK_EFFECT: u8 = 2;
+
+/// 効果の仕事の印（[`Task::mode`]）：据える clip（ADR-131）。
+const EFFECT_SET: u8 = 1;
 
 /// 節の並びの種類。
 const SEQ_MAIN: u8 = 0;
@@ -100,6 +103,11 @@ impl Task {
     fn effect(e: u32, xform: Transform, bbox: Rect) -> Task {
         Task { kind: TASK_EFFECT, effect: e, xform, bbox, ..Task::seq(0, 0, 0, 0, 0, 0, 0, Transform::IDENTITY) }
     }
+
+    /// 据える clip の効果（和の型の被覆を据えて、群の中身を描く前に出す。ADR-131）。
+    fn effect_set(e: u32, xform: Transform, bbox: Rect) -> Task {
+        Task { mode: EFFECT_SET, ..Task::effect(e, xform, bbox) }
+    }
 }
 
 /// 平らにした結果。
@@ -142,7 +150,16 @@ pub(crate) fn flatten<'b>(
             TASK_EFFECT => {
                 effect(task, groups, templates, effects, each.as_slice(), &mut ops, &mut masks, &mut stack, open.len())?
             }
-            _ => run_seq(task, nodes, groups, templates, effects, &mut ops, &mut open, &mut stack, budget)?,
+            _ => run_seq(
+                task,
+                nodes,
+                groups,
+                Ctx { templates, effects, each: each.as_slice() },
+                &mut ops,
+                &mut open,
+                &mut stack,
+                budget,
+            )?,
         }
     }
     drop((open, stack, each));
@@ -154,7 +171,7 @@ pub(crate) fn flatten<'b>(
                 depth = depth.saturating_add(1);
                 max_depth = max_depth.max(depth);
             }
-            OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END => depth = depth.saturating_sub(1),
+            OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -167,16 +184,16 @@ fn run_seq<'b>(
     mut t: Task,
     nodes: &mut MVec<'b, PathNode>,
     groups: &[Group],
-    templates: &[Template],
-    effects: &[Effect],
+    cx: Ctx<'_>,
     ops: &mut MVec<'b, Op>,
     open: &mut MVec<'_, u32>,
     stack: &mut MVec<'_, Task>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
+    let Ctx { templates, effects, each: _ } = cx;
     loop {
         budget.spend(cost::OP_STEP)?;
-        // 終わった群を閉じる：clip と mask を描いてから層を下ろす
+        // 終わった群を閉じる：clip と mask を描いてから層を下ろす（据えた clip の群は外すだけ。ADR-131）
         if open.len() > t.gbase as usize
             && let Some(&gi) = open.last()
             && groups.get(gi as usize).is_none_or(|g| g.end <= t.k)
@@ -184,6 +201,10 @@ fn run_seq<'b>(
             open.pop();
             let g = groups.get(gi as usize).copied();
             stack.push(t)?;
+            if g.is_some_and(|g| clip_only(&g, cx)) {
+                stack.push(Task::op(OP_CLIP_POP, gi))?;
+                return Ok(());
+            }
             stack.push(Task::op(OP_POP, gi))?;
             if let Some(g) = g {
                 // 仕事は積んだ逆の順に進むので、mask を先に積む（clip を先に描く）
@@ -211,6 +232,16 @@ fn run_seq<'b>(
                     if g.clip != NONE {
                         child_clips = child_clips.saturating_add(1);
                     }
+                } else if clip_only(g, cx)
+                    && let Some(x) = effects.get(g.clip as usize)
+                {
+                    // 層の要らない clip の群：被覆を据えてから中身を描く（Chrome は描くたびに掛ける。ADR-131）
+                    open.push(t.gi)?;
+                    let e = g.clip;
+                    t.gi = t.gi.saturating_add(1);
+                    stack.push(t)?;
+                    stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox))?;
+                    return Ok(());
                 } else {
                     open.push(t.gi)?;
                     ops.push(Op { kind: OP_PUSH, mode: 0, pad: [0; 2], a: t.gi })?;
@@ -289,6 +320,31 @@ fn run_seq<'b>(
             }
         }
         return Ok(());
+    }
+}
+
+/// 平らにする段が引く型紙・効果・clip の型の数。
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    templates: &'a [Template],
+    effects: &'a [Effect],
+    each: &'a [u32],
+}
+
+/// 層の要らない clip の群か（不透明度 1・混ぜ方なし・隔てなし・mask なしで、clip が CSS の基本の形か和の型の clipPath）。
+/// Chrome は層を作らず、clip を描くたびに掛ける（ADR-131）。
+fn clip_only(g: &Group, cx: Ctx<'_>) -> bool {
+    // 隔ては、部分木に様式で混ぜ方があるときだけ層が要る（混ぜ方のある clip の群も隔てる：Chrome と同じ）
+    if g.mask != NONE || g.opacity < 1.0 || g.blend != crate::style::computed::BLEND_NORMAL || g.sblend != 0 {
+        return false;
+    }
+    match cx.effects.get(g.clip as usize) {
+        Some(e) if e.kind == TEMPLATE_SHAPE => true,
+        Some(e) => {
+            cx.templates.get(e.template as usize).is_some_and(|t| t.kind == TEMPLATE_CLIP)
+                && cx.each.get(e.template as usize).is_some_and(|&c| c <= CLIP_SUM_MAX)
+        }
+        None => false,
     }
 }
 
@@ -426,8 +482,9 @@ fn effect<'b>(
     if e.kind == TEMPLATE_SHAPE {
         let k = e.template;
         let gi = u32::try_from(lower_bound(groups, |g| g.first < k)).unwrap_or(u32::MAX);
-        ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: 0 })?;
-        stack.push(Task::op(OP_CLIP_END, 0))?;
+        let set = t.mode == EFFECT_SET;
+        ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: if set { CLIP_BEGIN_SET } else { 0 } })?;
+        stack.push(Task::op(if set { OP_CLIP_SET } else { OP_CLIP_END }, 0))?;
         stack.push(Task::seq(
             SEQ_CLIP,
             CLIP_SUM,
@@ -462,8 +519,9 @@ fn effect<'b>(
     if tp.kind == TEMPLATE_CLIP {
         let count = each.get(e.template as usize).copied().unwrap_or(0);
         let mode = if count > CLIP_SUM_MAX { CLIP_EACH } else { CLIP_SUM };
-        ops.push(Op { kind: OP_CLIP_BEGIN, mode, pad: [0; 2], a: 0 })?;
-        stack.push(Task::op(OP_CLIP_END, 0))?;
+        let set = t.mode == EFFECT_SET && mode == CLIP_SUM;
+        ops.push(Op { kind: OP_CLIP_BEGIN, mode, pad: [0; 2], a: if set { CLIP_BEGIN_SET } else { 0 } })?;
+        stack.push(Task::op(if set { OP_CLIP_SET } else { OP_CLIP_END }, 0))?;
         // clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
         if tp.clip != NONE {
             stack.push(Task::effect(tp.clip, base, bbox))?;

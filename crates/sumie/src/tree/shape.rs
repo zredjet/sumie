@@ -1,5 +1,5 @@
-//! CSS の基本の形の clip（`clip-path` の `circle()` など。ADR-130）：要素の文脈で長さを解き（[`prepare`]）、参照の箱で
-//! パスを書く（[`emit`]）。
+//! CSS の基本の形の clip（`clip-path` の `circle()` など。ADR-130）：要素の文脈で長さを解き（[`resolve_clip_shape`]）、参照の箱で
+//! パスを書く（[`write_clip_shape`]）。
 //!
 //! - % は参照の箱に対して（circle の半径は √(幅² ＋ 高さ²) / √2、角の丸みも箱の幅・高さ）、位置の既定は中央、`right 5px` は
 //!   右の端から。closest-side・farthest-side は中心から箱の辺まで
@@ -45,7 +45,7 @@ fn fix(l: Length, c: &Computed, base: &Base, axis: Axis) -> Option<Length> {
 }
 
 /// 要素の clip-path の形を読み、% のほかの長さを要素の文脈で解く（読めない値・解けない長さは None：描かない）。
-pub(crate) fn prepare(
+pub(crate) fn resolve_clip_shape(
     bufs: &Bufs<'_>,
     c: &Computed,
     base: &Base,
@@ -55,7 +55,7 @@ pub(crate) fn prepare(
     if d.set == 0 {
         return Ok(None);
     }
-    let Some(mut sh) = crate::values::shape::parse(bufs.of(d.src), d.span, budget)? else { return Ok(None) };
+    let Some(mut sh) = crate::values::shape::read_clip_shape(bufs.of(d.src), d.span, budget)? else { return Ok(None) };
     let axes: [Axis; 4] = match sh.kind {
         SHAPE_CIRCLE => [Axis::Diag; 4],
         SHAPE_ELLIPSE | SHAPE_XYWH => [Axis::X, Axis::Y, Axis::X, Axis::Y],
@@ -110,7 +110,7 @@ fn px(l: Length, basis: f64) -> f64 {
 
 /// 形のパスを参照の箱 `rbox` で書き、パスの節の変形（`path()` は箱の左上へ動かす。ほかは恒等）を返す。`buf` は宣言の置き場、
 /// `base` は polygon の点の長さを解く文脈（表示の領域と文字の大きさは `rec` のもの）。
-pub(crate) fn emit(
+pub(crate) fn write_clip_shape(
     rec: &ShapeRec,
     buf: &[u8],
     rbox: Rect,

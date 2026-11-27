@@ -290,7 +290,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 outermost: false,
                 content_sized: false,
             };
-            crate::tree::shape::prepare(&bufs, c, &base, budget)?
+            crate::tree::shape::resolve_clip_shape(&bufs, c, &base, budget)?
         } else {
             None
         };
@@ -678,6 +678,13 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         if keep && o.shape != crate::xml::NONE {
             shape_clip(d, out, &o, gi, budget)?;
         }
+        // 効果の群：部分木の様式の混ぜ方（引けない効果の隔てと、据える clip の群かを決める。ADR-125・ADR-131）
+        if keep
+            && has_fx
+            && let Some(x) = out.groups.get_mut(gi)
+        {
+            x.sblend = u8::from(style_blend);
+        }
         if keep && has_fx {
             // 根の svg の clip-path・mask は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
             // 大きさを中身で決める文書は中身の座標系と外接矩形のまま。ADR-126）
@@ -775,7 +782,7 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
     let (v0, c0) = (out.verbs.len(), out.coords.len());
     let node_t = {
         let mut w = PathWriter::new(&mut out.verbs, &mut out.coords);
-        crate::tree::shape::emit(&rec, bufs.of(rec.src), rbox, &base, &mut w, budget)?
+        crate::tree::shape::write_clip_shape(&rec, bufs.of(rec.src), rbox, &base, &mut w, budget)?
     };
     let range = |a: usize, b: usize| -> Result<[u32; 2], Error> {
         Ok([u32::try_from(a).map_err(|_| too_big())?, u32::try_from(b.saturating_sub(a)).map_err(|_| too_big())?])

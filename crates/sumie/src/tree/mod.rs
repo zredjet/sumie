@@ -215,6 +215,12 @@ pub(crate) const OP_CLIP_END: u8 = 7;
 /// mask `a` の中身の層（RGBA）を積む・下ろして輝度か α に直し、領域で切って下の層に掛ける。
 pub(crate) const OP_MASK_BEGIN: u8 = 8;
 pub(crate) const OP_MASK_END: u8 = 9;
+/// 和の型の clip の被覆を据える（下ろさずに残し、描く先への書き込み（塗りと子の層の合成）ごとに掛ける。層の要らない群の
+/// clip：Chrome は描くたびに掛ける。ADR-131）・外す。
+pub(crate) const OP_CLIP_SET: u8 = 10;
+pub(crate) const OP_CLIP_POP: u8 = 11;
+/// 据える clip の被覆の層の始め（[`OP_CLIP_BEGIN`] の `a`。ほかは 0）。
+pub(crate) const CLIP_BEGIN_SET: u32 = 1;
 
 /// clip の子の和の型（子の被覆を足して 255 で頭打ち：形の和）と、子ごとの型（1 − (1 − a)(1 − b)。ADR-114 (6)）。
 pub(crate) const CLIP_SUM: u8 = 0;

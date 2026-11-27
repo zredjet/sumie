@@ -26,8 +26,8 @@ use crate::mem::{Frozen, MVec, Plain, lower_bound_try, stable_sort};
 use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
-    OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END,
-    OP_PAINT, OP_POP, OP_PUSH, Op, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
+    OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
+    OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
 
 /// 平坦化の許容の誤差（画素。仮。ADR-89 (4) で差の例を見てから決める）。
@@ -82,7 +82,8 @@ pub(crate) struct DrawItem {
     /// 項目の種類（[`ITEM_PAINT`]・[`ITEM_PUSH`]・[`ITEM_POP`]）。層の項目は `bbox` が層の矩形、`color[3]` が不透明度
     /// （8 ビット）、`rule` が混ぜ方
     pub(crate) kind: u8,
-    pub(crate) pad: u8,
+    /// 据えた clip の下の塗り・層の合成（描く段が画素ごとに被覆を掛ける。手間を足す。ADR-131）なら 1
+    pub(crate) under_clip: u8,
     /// 辺の高さ（固定小数）の最大（範囲にかかりうる辺の始めを 2 分の探索で求める。§6.1）
     pub(crate) max_dy: u32,
     pub(crate) pad2: [u8; 4],
@@ -104,6 +105,10 @@ pub(crate) const ITEM_CLIP_END: u8 = 7;
 /// mask の中身の層（RGBA）を積む・下ろして下の層に掛ける（`edges[0]` は [`Plan::masks`] の番号）。
 pub(crate) const ITEM_MASK_BEGIN: u8 = 8;
 pub(crate) const ITEM_MASK_END: u8 = 9;
+/// 和の型の clip の被覆を据える（下の据えた被覆と掛け合わせ、以後の描く先への書き込みに掛ける）・外す（ADR-131）。矩形は
+/// 被覆の層のもの。
+pub(crate) const ITEM_CLIP_SET: u8 = 10;
+pub(crate) const ITEM_CLIP_POP: u8 = 11;
 
 /// clip・mask の層の 1 画素のバイト数と、画素ごとの手間（`kind` は始めの項目。ADR-123）。
 pub(crate) fn effect_layer(kind: u8) -> (u64, u64) {
@@ -1323,6 +1328,8 @@ pub(crate) struct Totals {
     layer_depth: u64,
     layer_items: u64,
     layer_groups: u64,
+    /// 据える clip の被覆の数（前もってなめる矩形の置き場。ADR-131）
+    active_rects: u64,
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
@@ -1334,7 +1341,9 @@ struct EstLayer {
     depth: u64,
     /// 群の層なら 0、clip・mask の層は 1 画素のバイト数（矩形は積んだときの下の層のもの）
     bpp: u8,
-    pad: [u8; 7],
+    /// 据えた clip の被覆の層（塗りと子の層の和は飛ばして下の描く先に、この矩形で切って足す。ADR-131）
+    active: u8,
+    pad: [u8; 6],
     /// 和の矩形の上限（いちばん近い clip・mask の層の矩形。なければ限りなし。ADR-124）
     limit: PixelBox,
 }
@@ -1346,7 +1355,7 @@ impl Plain for EstLayer {}
 #[derive(Debug, Clone, Copy)]
 struct PlanLayer {
     push: u32,
-    /// 群の層なら 0、clip・mask の層なら 1（矩形は積んだときの下の層のもの）
+    /// 群の層なら 0、clip・mask の層なら 1（矩形は積んだときの下の層のもの）、据えた clip の被覆の層なら 2（ADR-131）
     effect: u32,
     union: PixelBox,
     /// 和の矩形の上限（いちばん近い clip・mask の層の矩形。なければ限りなし。ADR-124）
@@ -1357,6 +1366,76 @@ impl Plain for PlanLayer {}
 
 /// 限りのない矩形（層の和の上限の既定）。
 const UNLIMITED: PixelBox = PixelBox { x0: i64::MIN, y0: i64::MIN, x1: i64::MAX, y1: i64::MAX };
+
+/// 据える clip の被覆の矩形の元の置き場（矩形を 1 つずつ足して伸ばす並びと、入れ子の深さの積み上げ。ADR-131）。
+fn active_bytes(n: u64, depth: u64) -> u64 {
+    n.saturating_add(4)
+        .saturating_mul(2)
+        .saturating_mul(size_of::<PixelBox>() as u64)
+        .saturating_add(depth.saturating_add(4).saturating_mul(2).saturating_mul(4))
+}
+
+/// 据えた clip の被覆の層を上から飛ばした描く先の番号と、飛ばした層の矩形の交わり（描く先がなければ None。ADR-131）。
+fn est_target(open: &[EstLayer]) -> (Option<usize>, PixelBox) {
+    let mut clip = UNLIMITED;
+    for (i, l) in open.iter().enumerate().rev() {
+        if l.active != 0 {
+            clip = clip.intersect(&l.union);
+            continue;
+        }
+        return (Some(i), clip);
+    }
+    (None, clip)
+}
+
+/// [`est_target`] の計画の層の版。
+fn plan_target(layers: &[PlanLayer]) -> (Option<usize>, PixelBox) {
+    let mut clip = UNLIMITED;
+    for (i, l) in layers.iter().enumerate().rev() {
+        if l.effect == 2 {
+            clip = clip.intersect(&l.union);
+            continue;
+        }
+        return (Some(i), clip);
+    }
+    (None, clip)
+}
+
+/// 据える clip の被覆の層の矩形の元（その中の CLIP_PAINT の節の画素の箱の和。始めの順に並べる。見積もりと計画が同じに
+/// 前もって並びをなめる。ADR-131）。
+fn active_rects<'b>(
+    ops: &[Op],
+    nodes: &[PathNode],
+    scale: f64,
+    canvas: PixelBox,
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, PixelBox>, Error> {
+    let mut out: MVec<'b, PixelBox> = MVec::new(budget);
+    let mut stack: MVec<'_, u32> = MVec::new(budget);
+    for op in ops {
+        budget.spend(cost::OP_STEP)?;
+        match op.kind {
+            OP_CLIP_BEGIN if op.a == crate::tree::CLIP_BEGIN_SET => {
+                stack.push(u32::try_from(out.len()).unwrap_or(u32::MAX))?;
+                out.push(PixelBox::EMPTY)?;
+            }
+            OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => stack.push(u32::MAX)?,
+            OP_CLIP_END | OP_CLIP_CHILD_END | OP_MASK_END | OP_CLIP_SET => {
+                stack.pop();
+            }
+            OP_CLIP_PAINT => {
+                if let Some(&top) = stack.last()
+                    && let Some(r) = out.as_mut_slice().get_mut(top as usize)
+                    && let Some(n) = nodes.get(op.a as usize)
+                {
+                    *r = r.union(&node_box(n, scale, 0.0, canvas));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
 
 /// 群の層の和の上限：下の層が群ならその上限、clip・mask の層ならその矩形（ADR-124）。
 fn child_limit(parent: Option<(bool, PixelBox, PixelBox)>) -> PixelBox {
@@ -1379,7 +1458,7 @@ fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
         rule: blend,
         aa: 0,
         kind,
-        pad: 0,
+        under_clip: 0,
         max_dy: 0,
         pad2: [0; 4],
     }
@@ -1471,6 +1550,12 @@ impl Tree {
         let est_budget = budget_ref(budget);
         let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
         let nodes = self.nodes.as_slice();
+        // 据える clip の被覆の矩形の元（計画と同じに前もってなめる。ADR-131）
+        let active = active_rects(self.ops.as_slice(), nodes, scale, canvas, est_budget)?;
+        let mut ai = 0usize;
+        tot.plan_work =
+            tot.plan_work.saturating_add((self.ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)));
+        tot.active_rects = active.len() as u64;
         // 表示の並びを順になめる（ADR-123）
         for op in self.ops.as_slice() {
             budget.spend(cost::OP_STEP)?;
@@ -1487,16 +1572,26 @@ impl Tree {
                 }
                 OP_PAINT | OP_CLIP_PAINT => {}
                 _ => {
-                    est_effect(op, &mut open, &mut tot)?;
+                    est_effect(op, &mut open, &mut tot, active.as_slice(), &mut ai)?;
                     continue;
                 }
             }
             let Some(n) = nodes.get(op.a as usize) else { continue };
             let b = bound_node(self, n, scale, canvas, q, budget)?;
-            if let Some(l) = open.last_mut()
+            // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
+            let under = op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0);
+            let (t, clip) = est_target(open.as_slice());
+            if let Some(l) = t.and_then(|i| open.as_mut_slice().get_mut(i))
                 && l.bpp == 0
             {
-                l.union = l.union.union(&b.bbox.intersect(&l.limit));
+                l.union = l.union.union(&b.bbox.intersect(&l.limit).intersect(&clip));
+            }
+            if under {
+                // 塗りと線は別の項目（どちらも被覆を掛ける）
+                let parts = u64::from(n.flags & HAS_FILL != 0).saturating_add(u64::from(n.flags & HAS_STROKE != 0));
+                tot.render_work = tot
+                    .render_work
+                    .saturating_add(b.bbox.area().saturating_mul(cost::CLIP_PIXEL).saturating_mul(parts));
             }
             tot.plan_work = tot.plan_work.saturating_add(b.plan_work);
             tot.edges = tot.edges.saturating_add(b.edges);
@@ -1513,7 +1608,7 @@ impl Tree {
                 .plan_work
                 .saturating_add(nd.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(POINT_WORK)));
         }
-        drop(open);
+        drop((open, active));
         // 根の層（背景と混ぜ方の群があるとき。キャンバスの全体）
         if root_layer(self) {
             let area = canvas.area();
@@ -1563,7 +1658,8 @@ impl Tree {
                 .saturating_add(scratch)
                 .saturating_add(sort)
                 .saturating_add(edge_bytes)
-                .saturating_add(group_bytes),
+                .saturating_add(group_bytes)
+                .saturating_add(active_bytes(tot.active_rects, u64::from(self.group_depth))),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号
@@ -1671,6 +1767,9 @@ impl Tree {
         let mut max_item = 0u64;
         let groups = self.groups.as_slice();
         let mut layers: MVec<'_, PlanLayer> = MVec::with_capacity(b, self.group_depth as usize)?;
+        // 据える clip の被覆の矩形の元（見積もりと同じに前もってなめる。ADR-131）
+        let active = active_rects(self.ops.as_slice(), self.nodes.as_slice(), opts.scale, canvas, b)?;
+        let mut ai = 0usize;
         let root = root_layer(self);
         if root {
             items.push(layer_item(ITEM_PUSH, canvas, 255, 0))?;
@@ -1689,11 +1788,13 @@ impl Tree {
                 }
                 OP_PAINT | OP_CLIP_PAINT => {}
                 _ => {
-                    plan_effect(op, &mut items, &mut layers)?;
+                    plan_effect(op, &mut items, &mut layers, active.as_slice(), &mut ai)?;
                     continue;
                 }
             }
             let paint_kind = if op.kind == OP_CLIP_PAINT { ITEM_CLIP_PAINT } else { ITEM_PAINT };
+            // 据えた clip の下の塗り（描く段が画素ごとに被覆を掛ける。ADR-131）
+            let under = op.kind == OP_PAINT && layers.last().is_some_and(|l| l.effect == 2);
             let Some(n) = nodes.get(op.a as usize) else { continue };
             let Some(t) = drawable(n, opts.scale) else { continue };
             let mode = stroke_mode(n, &t, opts.scale);
@@ -1768,22 +1869,24 @@ impl Tree {
                     rule,
                     aa,
                     kind: paint_kind,
-                    pad: 0,
+                    under_clip: u8::from(under),
                     max_dy,
                     pad2: [0; 4],
                 })?;
-                // 開いた群の層の矩形に足す（clip・mask の層の矩形は決まっている）
-                if let Some(l) = layers.last_mut()
+                // 開いた群の層の矩形に足す（clip・mask の層の矩形は決まっている。据えた clip の被覆の層は飛ばし、その矩形で
+                // 切る。ADR-131）
+                let (t, clip) = plan_target(layers.as_slice());
+                if let Some(l) = t.and_then(|i| layers.as_mut_slice().get_mut(i))
                     && l.effect == 0
                 {
-                    l.union = l.union.union(&bbox.intersect(&l.limit));
+                    l.union = l.union.union(&bbox.intersect(&l.limit).intersect(&clip));
                 }
             }
         }
         if root {
             items.push(layer_item(ITEM_POP, canvas, 255, 0))?;
         }
-        drop((poly, scratch, dashbuf, devbuf, head, dash_scaled, layers));
+        drop((poly, scratch, dashbuf, devbuf, head, dash_scaled, layers, active));
         // 上限の容量で取った置き場を、使った長さに詰めて写す（計画が持ち続ける量を実際の量にする。単位 2 のレビュー）
         let exact = |v: MVec<'_, Edge>| -> Result<Frozen<Edge>, Error> {
             let mut e: MVec<'_, Edge> = MVec::with_capacity(b, v.len())?;
@@ -1829,7 +1932,15 @@ fn est_layer(
         GroupEvent::Open => {
             let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
             let limit = child_limit(open.last().map(|p| (p.bpp != 0, p.union, p.limit)));
-            open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, pad: [0; 7], limit })?;
+            open.push(EstLayer {
+                union: PixelBox::EMPTY,
+                child_peak: 0,
+                depth,
+                bpp: 0,
+                active: 0,
+                pad: [0; 6],
+                limit,
+            })?;
             tot.layer_groups = tot.layer_groups.saturating_add(1);
             tot.layer_items = tot.layer_items.saturating_add(2);
             tot.layer_depth = tot.layer_depth.max(depth);
@@ -1843,14 +1954,20 @@ fn est_layer(
                     tot.layer_work.saturating_add(cost::layer_work(l.union.width(), l.union.height(), blend));
             }
             let peak = l.union.area().saturating_mul(4).saturating_add(l.child_peak);
+            // 据えた clip の下なら合成に被覆を掛ける手間（ADR-131）
+            if open.last().is_some_and(|p| p.active != 0) {
+                tot.layer_work = tot.layer_work.saturating_add(l.union.area().saturating_mul(cost::CLIP_PIXEL));
+            }
             match open.last_mut() {
-                Some(p) => {
-                    p.child_peak = p.child_peak.max(peak);
-                    if p.bpp == 0 {
-                        p.union = p.union.union(&l.union);
-                    }
-                }
+                Some(p) => p.child_peak = p.child_peak.max(peak),
                 None => tot.layer_peak = tot.layer_peak.max(peak),
+            }
+            // 和は据えた被覆の層を飛ばした描く先へ（群の層なら。据えた矩形で切る）
+            let (t, clip) = est_target(open.as_slice());
+            if let Some(p) = t.and_then(|i| open.as_mut_slice().get_mut(i))
+                && p.bpp == 0
+            {
+                p.union = p.union.union(&l.union.intersect(&clip));
             }
         }
     }
@@ -1859,7 +1976,29 @@ fn est_layer(
 
 /// 見積もりの clip・mask の層の始めと終わり：始めに下の層の矩形の層を積んで手間を足し、終わりに積み上げの山を足す
 /// （ADR-123）。
-fn est_effect(op: &Op, open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Result<(), Error> {
+fn est_effect(
+    op: &Op,
+    open: &mut MVec<'_, EstLayer>,
+    tot: &mut Totals,
+    active: &[PixelBox],
+    ai: &mut usize,
+) -> Result<(), Error> {
+    // 据える：被覆の層を残し、下の据えた被覆と掛け合わせる手間を足す（ADR-131）
+    if op.kind == OP_CLIP_SET {
+        // 据える項目（始め・据える・外すの 3 つ。始めの 2 つに 1 つ足す）
+        tot.layer_items = tot.layer_items.saturating_add(1);
+        if let Some(l) = open.last_mut() {
+            l.active = 1;
+            // 描く段の範囲の見積もりと同じ式（決まった分・行ごと・画素ごと）
+            tot.layer_work = tot.layer_work.saturating_add(cost::OP_STEP.saturating_mul(4)).saturating_add(
+                l.union
+                    .height()
+                    .saturating_mul(cost::OP_STEP)
+                    .saturating_add(l.union.area().saturating_mul(cost::CLIP_PIXEL)),
+            );
+        }
+        return Ok(());
+    }
     let begin = match op.kind {
         OP_CLIP_BEGIN => ITEM_CLIP_BEGIN,
         OP_CLIP_CHILD_BEGIN => ITEM_CLIP_CHILD_BEGIN,
@@ -1867,7 +2006,18 @@ fn est_effect(op: &Op, open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Resul
         _ => 0,
     };
     if begin != 0 {
-        let rect = open.last().map_or(PixelBox::EMPTY, |l| l.union);
+        let rect = if op.kind == OP_CLIP_BEGIN && op.a == crate::tree::CLIP_BEGIN_SET {
+            // 据える被覆：中の節の箱の和 ∩ 描く先の上限 ∩ 下に据えた被覆の矩形
+            let pre = active.get(*ai).copied().unwrap_or(PixelBox::EMPTY);
+            *ai = ai.saturating_add(1);
+            let (t, clip) = est_target(open.as_slice());
+            let bound = t
+                .and_then(|i| open.as_slice().get(i))
+                .map_or(UNLIMITED, |l| if l.bpp == 0 { l.limit } else { l.union });
+            pre.intersect(&bound).intersect(&clip)
+        } else {
+            open.last().map_or(PixelBox::EMPTY, |l| l.union)
+        };
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         let (bpp, per) = effect_layer(begin);
         tot.layer_work = tot.layer_work.saturating_add(LAYER_ITEM_WORK).saturating_add(cost::effect_work(
@@ -1879,10 +2029,10 @@ fn est_effect(op: &Op, open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Resul
         tot.layer_groups = tot.layer_groups.saturating_add(1);
         tot.layer_items = tot.layer_items.saturating_add(2);
         tot.layer_depth = tot.layer_depth.max(depth);
-        open.push(EstLayer { union: rect, child_peak: 0, depth, bpp: bpp as u8, pad: [0; 7], limit: rect })?;
+        open.push(EstLayer { union: rect, child_peak: 0, depth, bpp: bpp as u8, active: 0, pad: [0; 6], limit: rect })?;
         return Ok(());
     }
-    if !matches!(op.kind, OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END) {
+    if !matches!(op.kind, OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP) {
         return Ok(());
     }
     let Some(l) = open.pop() else { return Ok(()) };
@@ -1895,8 +2045,26 @@ fn est_effect(op: &Op, open: &mut MVec<'_, EstLayer>, tot: &mut Totals) -> Resul
 }
 
 /// 計画の clip・mask の層の始めと終わりの項目（矩形は積んだときの下の層の和の矩形。ADR-123）。
-fn plan_effect(op: &Op, items: &mut MVec<'_, DrawItem>, layers: &mut MVec<'_, PlanLayer>) -> Result<(), Error> {
+fn plan_effect(
+    op: &Op,
+    items: &mut MVec<'_, DrawItem>,
+    layers: &mut MVec<'_, PlanLayer>,
+    active: &[PixelBox],
+    ai: &mut usize,
+) -> Result<(), Error> {
     let too_many = || Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan);
+    // 据える・外す（ADR-131）
+    if op.kind == OP_CLIP_SET {
+        if let Some(l) = layers.last_mut() {
+            l.effect = 2;
+            return items.push(layer_item(ITEM_CLIP_SET, l.union, 255, op.mode));
+        }
+        return Ok(());
+    }
+    if op.kind == OP_CLIP_POP {
+        let Some(l) = layers.pop() else { return Ok(()) };
+        return items.push(layer_item(ITEM_CLIP_POP, l.union, 255, op.mode));
+    }
     let (begin, end) = match op.kind {
         OP_CLIP_BEGIN => (ITEM_CLIP_BEGIN, 0),
         OP_CLIP_CHILD_BEGIN => (ITEM_CLIP_CHILD_BEGIN, 0),
@@ -1907,7 +2075,18 @@ fn plan_effect(op: &Op, items: &mut MVec<'_, DrawItem>, layers: &mut MVec<'_, Pl
         _ => return Ok(()),
     };
     if begin != 0 {
-        let rect = layers.last().map_or(PixelBox::EMPTY, |l| l.union);
+        let rect = if op.kind == OP_CLIP_BEGIN && op.a == crate::tree::CLIP_BEGIN_SET {
+            // 据える被覆：中の節の箱の和 ∩ 描く先の上限 ∩ 下に据えた被覆の矩形（見積もりと同じ）
+            let pre = active.get(*ai).copied().unwrap_or(PixelBox::EMPTY);
+            *ai = ai.saturating_add(1);
+            let (t, clip) = plan_target(layers.as_slice());
+            let bound = t
+                .and_then(|i| layers.as_slice().get(i))
+                .map_or(UNLIMITED, |l| if l.effect == 0 { l.limit } else { l.union });
+            pre.intersect(&bound).intersect(&clip)
+        } else {
+            layers.last().map_or(PixelBox::EMPTY, |l| l.union)
+        };
         let push = u32::try_from(items.len()).map_err(|_| too_many())?;
         let mut it = layer_item(begin, rect, 255, op.mode);
         it.edges = [op.a, 0];
@@ -1945,11 +2124,15 @@ fn plan_layer(
             if let Some(it) = items.get_mut(l.push as usize) {
                 it.bbox = [l.union.x0, l.union.y0, l.union.x1, l.union.y1];
             }
-            items.push(layer_item(ITEM_POP, l.union, op8, g.blend))?;
-            if let Some(p) = layers.last_mut()
+            let mut pop = layer_item(ITEM_POP, l.union, op8, g.blend);
+            // 据えた clip の下の合成（描く段が被覆を掛ける。ADR-131）
+            pop.under_clip = u8::from(layers.last().is_some_and(|p| p.effect == 2));
+            items.push(pop)?;
+            let (t, clip) = plan_target(layers.as_slice());
+            if let Some(p) = t.and_then(|i| layers.as_mut_slice().get_mut(i))
                 && p.effect == 0
             {
-                p.union = p.union.union(&l.union);
+                p.union = p.union.union(&l.union.intersect(&clip));
             }
         }
     }

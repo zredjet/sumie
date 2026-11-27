@@ -2250,6 +2250,11 @@ fn effects_pass_render_checks() {
             "M0 0L40 5L5 40Z".repeat(30)
         ),
         "<svg width=\"100\" height=\"100\" viewBox=\"0 0 50 50\" style=\"clip-path:ellipse(closest-side farthest-side at 30% 70%)\"><rect width=\"50\" height=\"50\" fill=\"#06f\"/></svg>".to_string(),
+        // 据える clip：入れ子・子の層・mask の中・CSS の形と url の和・子ごとの型の中（ADR-131）
+        format!(
+            "<clipPath id=\"c\"><circle cx=\"40\" cy=\"40\" r=\"35\"/><rect x=\"50\" width=\"30\" height=\"90\"/></clipPath><clipPath id=\"e\">{}<rect width=\"60\" height=\"60\"/></clipPath><mask id=\"m\"><g clip-path=\"url(#c)\"><rect width=\"100\" height=\"100\" fill=\"#fff\"/><rect width=\"50\" height=\"50\" fill=\"#888\"/></g></mask><g clip-path=\"url(#c)\"><g style=\"clip-path:circle(45%)\"><rect width=\"90\" height=\"90\" fill=\"#06f\" stroke=\"#f00\" stroke-width=\"8\"/><g opacity=\".6\"><circle cx=\"30\" cy=\"60\" r=\"30\" fill=\"#0a0\"/></g><g clip-path=\"url(#e)\"><rect width=\"100\" height=\"100\" fill=\"#a0a\"/></g></g><rect y=\"60\" width=\"100\" height=\"40\" fill=\"#880\" mask=\"url(#m)\"/></g>",
+            "<rect x=\"200\" width=\"1\" height=\"1\"/>".repeat(43)
+        ),
         // 引けない効果の隔て・子ごとの型の鎖・影の木の文脈の CSS の clip-path（2 回目のレビュー）
         format!(
             "<style>g > rect {{ clip-path: url(#c) }}</style><clipPath id=\"big\"><rect width=\"100\" height=\"100\"/>{}</clipPath><clipPath id=\"c\" clip-path=\"url(#big)\"><rect width=\"50.5\" height=\"100\"/><use href=\"#r\"/></clipPath><g opacity=\".6\"><rect id=\"r\" x=\"50.5\" width=\"40\" height=\"90\" fill=\"#f0f\"/></g><use href=\"#r\" y=\"5\"/><g clip-path=\"url(#nothere)\"><rect width=\"30\" height=\"30\" fill=\"#0ff\" style=\"mix-blend-mode:screen\"/></g>",
@@ -2691,4 +2696,45 @@ fn clip_shapes_follow_chrome() {
         r##"{white}<rect width="100" height="100" fill="#000" opacity=".5" style="clip-path:inset(10px)"/>"##
     ));
     assert_eq!((p(50, 50), p(5, 5)), ([127, 127, 127, 255], w));
+}
+
+/// 層の要らない群の和の型の clip は描くたびに掛ける（Chrome の値：scratchpad の c2c。ADR-131）。
+#[test]
+fn clips_apply_per_draw() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = r##"<rect width="100" height="100" fill="#fff"/>"##;
+    let clip = r##"<clipPath id="c"><rect width="50.5" height="100"/></clipPath>"##;
+    let two = r##"<rect width="80" height="100" fill="#000"/><rect x="20" width="80" height="100" fill="#000"/>"##;
+    let gray = |v: u8| [v, v, v, 255];
+    // 重なる 2 つの描画：継ぎ目の画素は 1 − (1 − 0.5)² = 0.75（隔てだけの群・CSS の形も）
+    for g in [r##"<g clip-path="url(#c)">"##, r##"<g clip-path="url(#c)" style="isolation:isolate">"##] {
+        assert_eq!(c(&format!("{white}{clip}{g}{two}</g>"))(50, 50), gray(63), "{g}");
+    }
+    assert_eq!(
+        c(&format!(r##"{white}<g style="clip-path:inset(0 49.5px 0 0) view-box">{two}</g>"##))(50, 50),
+        gray(63)
+    );
+    // 入れ子：被覆の積（直交する縁）
+    let p = c(&format!(
+        r##"{white}{clip}<clipPath id="c2"><rect width="100" height="50.5"/></clipPath><g clip-path="url(#c)"><g clip-path="url(#c2)">{two}</g></g>"##
+    ));
+    assert_eq!((p(50, 50), p(30, 50)), (gray(143), gray(63)));
+    // 群に層があれば層に描いてから掛ける（不透明度：0.5 × 0.5）。子の層の合成には 1 度だけ
+    assert_eq!(c(&format!(r##"{white}{clip}<g clip-path="url(#c)" opacity=".5">{two}</g>"##))(50, 50), gray(191));
+    let p = c(&format!(
+        r##"{white}{clip}<g clip-path="url(#c)"><g opacity=".5"><rect width="100" height="100" fill="#000"/><rect x="200" width="1" height="1"/></g></g>"##
+    ));
+    assert_eq!((p(50, 50), p(30, 50)), (gray(191), gray(127)));
+    // 子ごとの型の clip は今のまま（層に描いてから掛ける）
+    let each = format!(
+        r##"<clipPath id="c"><rect width="50.5" height="100"/>{}</clipPath>"##,
+        r##"<rect x="200" width="1" height="1"/>"##.repeat(43)
+    );
+    assert_eq!(c(&format!(r##"{white}{each}<g clip-path="url(#c)">{two}</g>"##))(50, 50), gray(127));
+    // 部分木に混ぜ方のある clip の群は隔てて層に描く（Chrome 126・sumie 127：前からの ±1）
+    let p = c(&format!(
+        r##"{white}{clip}<g clip-path="url(#c)"><rect width="100" height="100" fill="#888"/><rect width="100" height="100" fill="#f00" style="mix-blend-mode:multiply"/></g>"##
+    ));
+    assert_eq!(p(50, 50)[..1], [195]);
+    assert!(p(50, 50)[1] >= 126);
 }
