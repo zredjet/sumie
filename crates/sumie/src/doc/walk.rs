@@ -333,7 +333,18 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 自分の条件が偽なら描かない。親の switch が選ばない印は、use の参照先として入ったときは効かない（Chrome・usvg と
         // 同じ。refs の HIDDEN_SWITCH。単位 3 のレビュー）
         let mark = d.refs.hidden.as_slice().get(next as usize).copied().unwrap_or(0);
-        let hidden = if top.single != 0 { mark & crate::doc::refs::HIDDEN_SELF != 0 } else { mark != 0 };
+        // use の中身（影の木）では、影の木の switch の選び方を使い、影の木から消える要素を描かない（Chrome と同じ。単位 B の
+        // 1 回目のレビュー）
+        use crate::doc::refs::{HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE};
+        let in_use = top.ctx != NONE;
+        let hidden = if top.single != 0 {
+            mark & HIDDEN_SELF != 0
+        } else if in_use {
+            mark & (HIDDEN_SELF | HIDDEN_SWITCH_USE) != 0
+        } else {
+            mark & (HIDDEN_SELF | HIDDEN_SWITCH) != 0
+        };
+        let removed_in_use = in_use && !crate::css::matcher::kept_in_use_shadow(n, input);
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
         // use の中身は影の木の指定の値（ADR-114 (8)）
@@ -343,17 +354,20 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
         let symbol_instance = top.single != 0 && svg_ns && local == b"symbol";
-        // display: contents（CSS Display 3 §2.8・付録 B。Chrome と同じ。ADR-114 (8)）：g・use・入れ子の svg（と use の中の
-        // symbol）は自分の箱を作らずに子を描く（変形・use の x・y・viewBox・表示の領域と切り取り・不透明度と効果は使わない。
-        // 受け継ぎは残る）。ほかの要素は display: none と同じ
+        // display: contents（CSS Display 3 §2.8・付録 B。Chrome と同じ。ADR-114 (8)）：g・use・入れ子の svg は自分の箱を
+        // 作らずに子を描く（変形・use の x・y・viewBox・表示の領域と切り取り・不透明度と効果・content-visibility は使わない。
+        // 受け継ぎは残り、計算した値も contents のまま：子の `display: inherit` は contents）。ほかの要素（use の中の symbol も）
+        // は display: none と同じ（単位 B の 1 回目のレビュー）
         let display_contents = comp.fx & FX_CONTENTS != 0;
-        let box_less = display_contents && svg_ns && (matches!(local, b"g" | b"use" | b"svg") || symbol_instance);
+        let box_less = display_contents && svg_ns && matches!(local, b"g" | b"use" | b"svg");
         if box_less {
             comp.transform = Transform::IDENTITY;
             comp.transform_known = 1;
             comp.opacity = 1.0;
-            comp.fx &= !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | FX_CONTENTS);
+            comp.fx &= !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE);
         }
+        // content-visibility: hidden は箱を作る要素でだけ中身を隠す
+        let cv_hidden = comp.fx & crate::style::computed::FX_CV_HIDDEN != 0 && !box_less;
         let t = &comp.transform;
         let det = t.a * t.d - t.b * t.c;
         let mut rendered = top.children_rendered != 0
@@ -362,6 +376,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && (!not_rendered(local) || symbol_instance)
             && fits(local, top.in_text != 0)
             && !hidden
+            && !removed_in_use
             && comp.display_none == 0
             && (box_less || !display_contents)
             && det != 0.0
@@ -488,11 +503,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             has_vp,
             // use の中の symbol は子を描く（SVG 2 §5.5。ほかの文脈の symbol は描く木に入らない）
             // content-visibility: hidden の入れ物は中身を描かない（Chrome と同じ）
-            children_rendered: u8::from(
-                rendered
-                    && (renders_children(local) || symbol_instance)
-                    && comp.fx & crate::style::computed::FX_CV_HIDDEN == 0,
-            ),
+            children_rendered: u8::from(rendered && (renders_children(local) || symbol_instance) && !cv_hidden),
             known: u8::from(known_ctm),
             in_text: u8::from(top.in_text != 0 || (svg_ns && local == b"text")),
             single: 0,
@@ -505,14 +516,20 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             *x = x.saturating_add(1);
         }
         if self.opts.build && svg_ns && local == b"use" {
-            self.expand_use(&frame, top.redraw, context)?;
+            self.expand_use(&frame, top.redraw, context, cv_hidden)?;
         }
         Ok(true)
     }
 
     /// use の参照先を use の文脈で展開する段を積む（参照先が積み上げにあれば輪：積まない。取り除いた参照は、描き直しの
     /// 中でなければ 1 段だけ描き直す）。
-    fn expand_use(&mut self, frame: &Frame, redraw: u8, outer: Option<UseContext>) -> Result<(), Error> {
+    fn expand_use(
+        &mut self,
+        frame: &Frame,
+        redraw: u8,
+        outer: Option<UseContext>,
+        cv_hidden: bool,
+    ) -> Result<(), Error> {
         let budget = self.budget;
         let nodes = self.d.xml.nodes.as_slice();
         let mut edge = None;
@@ -550,7 +567,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         self.stack.push(Frame {
             child: e.target,
             ctx: at as u32,
-            children_rendered: u8::from(frame.computed.fx & crate::style::computed::FX_CV_HIDDEN == 0),
+            children_rendered: u8::from(!cv_hidden),
             single: 1,
             redraw: redraw | u8::from(removed),
             shadow,

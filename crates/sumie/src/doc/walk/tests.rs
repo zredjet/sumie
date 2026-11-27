@@ -546,8 +546,8 @@ fn use_contents_match_in_shadow_tree() {
     }
 }
 
-/// 同じ要素でも、文書の中と use の中身で当たる規則が違う（文書の値は変えない）。影の木の中の入れ子の文脈と、`:lang` は参照先の
-/// 祖先から受け継ぐこと。
+/// 同じ要素でも、文書の中と use の中身で当たる規則が違う（文書の値は変えない）。`:lang` は use の側から受け継ぐ（ここでは根の
+/// xml:lang が use と参照先の両方の祖先。分けた形は `shadow_tree_language_comes_from_the_use`）。
 #[test]
 fn shadow_tree_keeps_document_values() {
     let svg = format!(
@@ -571,7 +571,7 @@ fn shadow_tree_keeps_document_values() {
         Ok(())
     })
     .unwrap();
-    // use の中身：`svg g > rect` は当たらず（属性の緑）、`:first-child` が当たる。言語は参照先の祖先から
+    // use の中身：`svg g > rect` は当たらず（属性の緑）、`:first-child` が当たる。言語は use の側（根の xml:lang）から
     assert_eq!(
         seen,
         [(
@@ -609,4 +609,121 @@ fn shadow_tree_language_comes_from_the_use() {
         <use href="#g" xml:lang="fr"/>"##;
     assert_eq!(fill_of("rect:lang(fr){fill:green}", nested), [GREEN, RED]);
     assert_eq!(fill_of("rect:lang(de){fill:green}", nested), [RED, GREEN]);
+}
+
+/// 木を作るたどり方で、use の中身の要素の（id, 描く木に入るか, 使う fill）を集める。
+fn run_instances_rendered(svg: &str) -> Vec<(String, bool, Used)> {
+    let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut out = Vec::new();
+    walk_with(&d, WalkOptions { build: true }, &b, &mut |v| {
+        let n = d.xml().node(v.node).unwrap();
+        let id = d.xml().attr(d.input(), n, NS_NONE, b"id", &b)?.map(|x| String::from_utf8_lossy(x).to_string());
+        let fill = used_paint(&d, v.node, &v.computed.fill, true, v.computed.color, &b)?;
+        if let Some(id) = id {
+            out.push((id, v.rendered, fill));
+        }
+        Ok(())
+    })
+    .unwrap();
+    out
+}
+
+/// use の影の木から消える要素（許す要素の外とほかの名前空間）は、兄弟・子に数えず、`:empty` を変えず、switch も選ばない
+/// （Chrome と同じ。単位 B の 1 回目のレビュー）。
+#[test]
+fn shadow_tree_drops_disallowed_elements() {
+    const GREEN: Used = Used::Color(Color { r: 0.0, g: 128.0, b: 0.0, a: 1.0 });
+    const RED: Used = Used::Color(Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 });
+    let fill_of = |css: &str, body: &str| -> Vec<Used> {
+        run_instances(&format!(r#"<svg {X} xmlns:x="urn:x" width="100" height="100"><style>{css}</style>{body}</svg>"#))
+            .into_iter()
+            .filter(|r| r.0 == "r")
+            .map(|r| r.1)
+            .collect()
+    };
+    let cases: [(&str, &str, Used); 6] = [
+        (
+            "rect:first-child{fill:green}",
+            r##"<defs><g id="g"><linearGradient/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            GREEN,
+        ),
+        (
+            "circle + rect{fill:green}",
+            r##"<defs><g id="g"><circle r="1"/><defs/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            GREEN,
+        ),
+        (
+            "rect:first-child{fill:green}",
+            r##"<defs><g id="g"><style/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            GREEN,
+        ),
+        (
+            "rect:first-child{fill:green}",
+            r##"<defs><g id="g"><x:foo/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            GREEN,
+        ),
+        // title は残る
+        (
+            "rect:first-child{fill:green}",
+            r##"<defs><g id="g"><title/><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            RED,
+        ),
+        // 消える要素だけを持つ g は :empty
+        (
+            "g:empty + rect{fill:green}",
+            r##"<defs><g id="g"><g><linearGradient/></g><rect id="r" fill="red"/></g></defs><use href="#g"/>"##,
+            GREEN,
+        ),
+    ];
+    for (css, body, want) in cases {
+        let got = fill_of(css, body);
+        assert!(!got.is_empty() && got.iter().all(|&g| g == want), "{css} {body}：{got:?} ≠ {want:?}");
+    }
+    // switch は影の木で消える要素を飛ばして選ぶ（文書の中の同じ switch は linearGradient を選んで何も描かない）
+    let svg = format!(
+        r##"<svg {X} width="100" height="100"><switch id="sw"><linearGradient/><rect id="r" fill="green"/></switch>
+        <defs><switch id="sw2"><linearGradient/><rect id="r2" fill="green"/></switch></defs><use href="#sw2"/></svg>"##
+    );
+    let rows = run_instances_rendered(&svg);
+    assert!(rows.iter().any(|r| r.0 == "r2" && r.1), "{rows:?}");
+    assert!(rows.iter().filter(|r| r.0 == "r").all(|r| !r.1), "{rows:?}");
+    // use の中身の、影の木から消える要素は描かない（ほかの名前空間の要素の中の rect なども）
+    let svg = format!(
+        r##"<svg {X} width="100" height="100"><defs><g id="g"><rect id="in" width="5" height="5"/></g></defs><use href="#g"/></svg>"##
+    );
+    assert!(run_instances_rendered(&svg).iter().any(|r| r.0 == "in" && r.1));
+}
+
+/// display: contents は g・use・入れ子の svg だけが箱を作らずに子を描き、計算した値は contents のまま子の `inherit` に渡り、
+/// content-visibility は効かない。use の中の symbol の contents は none と同じ（Chrome と同じ。単位 B の 1 回目のレビュー）。
+#[test]
+fn display_contents_details() {
+    let svg = format!(
+        r##"<svg {X} width="100" height="100"><style>symbol{{display:contents}}</style>
+        <g style="display:contents"><rect id="inh" width="5" height="5" style="display:inherit"/></g>
+        <g style="display:contents;content-visibility:hidden"><rect id="cv" width="5" height="5"/></g>
+        <use id="u" href="#cvr" style="display:contents;content-visibility:hidden"/><defs><rect id="cvr" width="5" height="5"/></defs>
+        <defs><symbol id="s"><rect id="sr" width="5" height="5"/></symbol></defs><use href="#s"/></svg>"##
+    );
+    let rows = run_instances_rendered(&svg);
+    let r = |id: &str| rows.iter().find(|x| x.0 == id).map(|x| x.1);
+    assert_eq!(r("inh"), Some(false));
+    assert_eq!(r("cv"), Some(true));
+    assert_eq!(r("cvr"), Some(true));
+    assert_eq!(r("sr"), None);
+    assert_eq!(rows.iter().find(|x| x.0 == "s").map(|x| x.1), Some(false));
+}
+
+/// 3 次元の `transform: inherit` に 3 次元の個別の変形を重ねると、受け継いだ行列の 3 行目も効く（単位 B の 1 回目のレビュー）。
+#[test]
+fn inherited_3d_transform_keeps_the_third_row() {
+    let rows = run(&format!(
+        r##"<svg {X} width="100" height="100"><g style="transform:rotateX(60deg)">
+        <rect id="r" width="10" height="10" style="transform:inherit;rotate:y 30deg"/></g></svg>"##
+    ));
+    let t = get(&rows, "r").1.computed.transform;
+    let got = [t.a, t.b, t.c, t.d, t.e, t.f];
+    let want = [0.75f64.sqrt(), 0.0, 0.5 * 0.75f64.sqrt(), 0.5, 0.0, 0.0];
+    assert!(got.iter().zip(want).all(|(&a, b)| close(a, b)), "{got:?} ≠ {want:?}");
 }

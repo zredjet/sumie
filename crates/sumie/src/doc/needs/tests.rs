@@ -123,3 +123,11 @@ fn shadow_tree_display_counts_images() {
          <use href=\"#i\"/>"
     )));
 }
+
+/// display: contents の g・use の content-visibility: hidden は中身を隠さない（walk と同じ。単位 B の 1 回目のレビュー）。
+#[test]
+fn display_contents_ignores_content_visibility() {
+    let raster = |b: &str| needs_of(b).raster_images;
+    assert!(raster(&format!("<g style=\"display:contents;content-visibility:hidden\"><image href=\"{PNG}\"/></g>")));
+    assert!(!raster(&format!("<g style=\"content-visibility:hidden\"><image href=\"{PNG}\"/></g>")));
+}

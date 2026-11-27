@@ -326,14 +326,14 @@ pub(crate) fn cascade(
     let budget = budget_ref(budget);
     let mut prep = prepare(sheet, env, budget)?;
     let nodes = doc.nodes.len();
-    let matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let acc = Acc {
         specs: MVec::new(budget),
         index: MVec::with_capacity(budget, nodes.saturating_add(1))?,
         warns: core::mem::replace(&mut prep.warns, MVec::new(budget)),
         unsure: prep.unsure,
     };
-    let out = cascade_scope(&prep, doc, input, sheet, &matcher, None, acc, false, budget)?;
+    let out = cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, false, budget)?;
     drop(matcher);
     // 指定の値をぴったりの容量に写す（伸ばしながら集めたので）
     let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, out.specs.len())?;
@@ -364,7 +364,7 @@ pub(crate) fn add_shadow(
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
     let prep = prepare(sheet, env, budget)?;
-    let matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let mut roots: MVec<'_, ShadowRoot> = MVec::with_capacity(budget, keys.len())?;
     let mut acc = Acc { specs: MVec::new(budget), index: MVec::new(budget), warns: MVec::new(budget), unsure: NONE };
     let mut unsure = styles.unsure;
@@ -373,7 +373,7 @@ pub(crate) fn add_shadow(
         let end = subtree_end(doc, k.node, budget)?;
         let at = acc.index.len() as u32;
         acc.unsure = NONE;
-        acc = cascade_scope(&prep, doc, input, sheet, &matcher, Some((k.node, end, k.lang)), acc, true, budget)?;
+        acc = cascade_scope(&prep, doc, input, sheet, &mut matcher, Some((k.node, end, k.lang)), acc, true, budget)?;
         if acc.unsure != NONE && (unsure == NONE || acc.unsure < unsure) {
             unsure = acc.unsure;
         }
@@ -381,6 +381,9 @@ pub(crate) fn add_shadow(
     }
     drop(matcher);
     drop(prep);
+    // 影の木だけで効く箱のプロパティの警告を、文書の警告に重ねずに足す（文書の箱の警告は要素の順＝位置の順。単位 B の
+    // 1 回目のレビュー）
+    let warnings = merge_box_warnings(&styles.warnings, &mut acc.warns, budget)?;
     let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, acc.specs.len())?;
     exact.append_slice(acc.specs.as_slice())?;
     let mut index: MVec<'_, u32> = MVec::with_capacity(budget, acc.index.len())?;
@@ -389,7 +392,43 @@ pub(crate) fn add_shadow(
     let mut table: MVec<'_, UseRoot> = MVec::with_capacity(budget, uses.len())?;
     table.append_slice(uses)?;
     let shadow = Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze() };
-    Ok(Styles { unsure, shadow, ..styles })
+    Ok(Styles { unsure, shadow, warnings, ..styles })
+}
+
+/// 文書の警告 `doc` に、影の木の箱のプロパティの警告 `extra` のうち、文書にない位置のものを位置の順に 1 度ずつ足す。
+fn merge_box_warnings(
+    doc: &Frozen<Warn>,
+    extra: &mut MVec<'_, Warn>,
+    budget: &Budget<'_>,
+) -> Result<Frozen<Warn>, Error> {
+    let budget = budget_ref(budget);
+    stable_sort(budget, extra.as_mut_slice(), |a, b| a.pos < b.pos)?;
+    let mut have: MVec<'_, u32> = MVec::new(budget);
+    for w in doc.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if w.kind == WarningKind::IgnoredProperty {
+            have.push(w.pos)?;
+        }
+    }
+    stable_sort(budget, have.as_mut_slice(), |a, b| a < b)?;
+    let mut out: MVec<'_, Warn> = MVec::new(budget);
+    out.append_slice(doc.as_slice())?;
+    let mut last = None;
+    for w in extra.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if last == Some(w.pos) {
+            continue;
+        }
+        last = Some(w.pos);
+        let k = crate::mem::lower_bound_try(budget, have.as_slice(), |&x| Ok(x < w.pos))?;
+        if have.get(k) == Some(&w.pos) {
+            continue;
+        }
+        out.push(*w)?;
+    }
+    let mut exact: MVec<'_, Warn> = MVec::with_capacity(budget, out.len())?;
+    exact.append_slice(out.as_slice())?;
+    Ok(exact.freeze())
 }
 
 /// カスケードの準備をする。
@@ -515,7 +554,7 @@ fn cascade_scope<'b>(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &Sheet,
-    matcher: &Matcher<'_, 'b>,
+    matcher: &mut Matcher<'_, 'b>,
     scope: Option<(u32, u32, u32)>,
     acc: Acc<'b>,
     quiet: bool,
@@ -545,7 +584,9 @@ fn cascade_scope<'b>(
         base: lo,
         idx_base,
         quiet,
+        box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
     };
+    out.box_bits.resize_to(hi.saturating_sub(lo) as usize, 0)?;
     out.slots.resize_to(PROPS.len(), Slot::empty())?;
     matcher.run(scope, &mut out)?;
     out.finish_element()?;
@@ -677,12 +718,14 @@ struct Out<'a, 'b> {
     /// 範囲の頭の節（`index` は `idx_base` から、この節からの位置で書く）
     base: u32,
     idx_base: usize,
-    /// 警告を出さない（影の木）
+    /// 壊れた値の警告を出さない（影の木：属性の値は文書の照合で確かめた。箱のプロパティの警告は出す）
     quiet: bool,
+    /// 範囲の節ごとの、CSS の箱のプロパティの効く印（`props::BOX_ROOT` など。`inherit` が親の印を受け継ぐ）
+    box_bits: MVec<'b, u8>,
 }
 
 impl Out<'_, '_> {
-    fn warn(&mut self, w: Warn) -> Result<(), Error> {
+    fn warn_invalid(&mut self, w: Warn) -> Result<(), Error> {
         if self.quiet {
             return Ok(());
         }
@@ -896,6 +939,14 @@ impl Out<'_, '_> {
         }
         // 候補を置いたプロパティだけを、番号の順に書き出す
         stable_sort(self.budget, self.touched.as_mut_slice(), |a, b| a < b)?;
+        // CSS の箱のプロパティの効く印（`inherit` は親の印。範囲の外の親は影の根の主の use で、分からないので効くとみなす）
+        let parent_bits = match n.parent {
+            NONE => 0,
+            p if p >= self.base => self.box_bits.get(p.saturating_sub(self.base) as usize).copied().unwrap_or(0),
+            _ if self.quiet => u8::MAX,
+            _ => 0,
+        };
+        let mut bits = 0u8;
         for k in 0..self.touched.len() {
             self.budget.spend(cost::OP_STEP)?;
             let Some(&id) = self.touched.get(k) else { continue };
@@ -906,23 +957,28 @@ impl Out<'_, '_> {
                 if spec.pad[1] & DECL_UNSURE != 0 && self.unsure == NONE {
                     self.unsure = e;
                 }
-                // CSS の箱のプロパティで初期の値と同じ絵にならない値は、描かずに警告する（根の箱は根でだけ効き、outline は
-                // どの要素にも効く。ADR-113 (2)）
-                if spec.wide == WIDE_NONE
-                    && spec.pad[0] & BOX_ON != 0
-                    && let Some(crate::style::props::Kind::CssBox(rule)) = prop(spec.prop).map(|p| p.kind)
-                {
+                // CSS の箱のプロパティで初期の値と同じ絵にならない値（と、それを `inherit` で受け継ぐもの）の印
+                if let Some(crate::style::props::Kind::CssBox(rule)) = prop(spec.prop).map(|p| p.kind) {
                     let scope = rule.scope();
-                    let applies = scope == crate::style::props::BOX_OUTLINE
-                        || (scope == crate::style::props::BOX_ROOT && n.parent == NONE);
-                    if applies {
-                        self.warn(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
+                    if spec.wide == WIDE_NONE && spec.pad[0] & BOX_ON != 0 {
+                        bits |= scope;
+                    } else if spec.wide == WIDE_INHERIT {
+                        bits |= scope & parent_bits;
                     }
                 }
                 self.specs.push(spec)?;
             }
         }
         self.touched.clear();
+        if let Some(x) = self.box_bits.get_mut(e.saturating_sub(self.base) as usize) {
+            *x = bits;
+        }
+        // 描かずに警告する（根の箱は根でだけ効き、outline はどの要素にも効く。要素ごとに 1 度。ADR-113 (2)）
+        let applies = bits & crate::style::props::BOX_OUTLINE != 0
+            || (bits & crate::style::props::BOX_ROOT != 0 && n.parent == NONE);
+        if n.ns == NS_SVG && applies {
+            self.warns.push(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
+        }
         self.cur = NONE;
         Ok(())
     }
@@ -959,7 +1015,7 @@ impl Out<'_, '_> {
             let w = wide(buf, a.value, self.budget)?;
             let cx = Ctx { attr: true, unitless: true, viewport: self.viewport };
             if w.is_none() && !valid(p.kind, buf, a.value, cx, self.budget)? {
-                self.warn(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;
             }
             let spec = Specified {
@@ -991,7 +1047,7 @@ impl Out<'_, '_> {
                 continue;
             }
             if info.ok == 0 {
-                self.warn(Warn { pos: n.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                self.warn_invalid(Warn { pos: n.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;
             }
             let tier = if d.important != 0 { 4 } else { 2 };

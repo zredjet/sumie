@@ -1498,3 +1498,52 @@ fn shadow_tree_references_are_counted() {
     let doc_fill = needed(&body("#g{fill:url(#p)}"));
     assert!(fill >= doc_fill, "{fill} {doc_fill}");
 }
+
+/// 影の木だけで効く outline と、`outline: inherit` で受け継ぐ outline も、描かずに警告する（要素ごとに 1 度。単位 B の
+/// 1 回目のレビュー）。
+#[test]
+fn box_warnings_cover_shadow_trees_and_inherit() {
+    let count = |src: &str| {
+        let text = svg(src);
+        let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        d.report().warnings().filter(|w| w.kind == crate::report::WarningKind::IgnoredProperty).count()
+    };
+    assert_eq!(
+        count(
+            "<style>rect:first-child{outline:10px solid blue}</style><defs><circle r=\"0\"/><rect id=\"r\" width=\"5\" height=\"5\"/></defs><use href=\"#r\"/><use href=\"#r\"/>"
+        ),
+        1
+    );
+    assert_eq!(
+        count("<g style=\"outline:2px solid red\"><rect width=\"5\" height=\"5\" style=\"outline:inherit\"/></g>"),
+        2
+    );
+    assert_eq!(count("<g><rect width=\"5\" height=\"5\" style=\"outline:inherit\"/></g>"), 0);
+    // 同じ要素の箱のプロパティが幾つあっても 1 度
+    assert_eq!(
+        count("<rect width=\"5\" height=\"5\" style=\"outline:1px solid red;outline-offset:2px;outline-color:blue\"/>"),
+        1
+    );
+}
+
+/// 言語の値が同じ use は影の根を共有し、属性から来た参照の並びは文脈ごとに作り直さない（use の数 × 部分木で読む段が
+/// Limit にならない。単位 B の 1 回目のレビュー）。
+#[test]
+fn shadow_roots_share_languages_and_attribute_lists() {
+    let rects = "<rect width=\"1\" height=\"1\" clip-path=\"url(#c)\"/>".repeat(300);
+    let mut doc = format!(
+        "<style>rect:lang(fr){{fill:blue}} defs > g > rect{{clip-path:none}}</style><defs><clipPath id=\"c\"><rect width=\"1\" height=\"1\"/></clipPath><g id=\"g\">{rects}</g></defs>"
+    );
+    for _ in 0..2000 {
+        doc.push_str("<use href=\"#g\" xml:lang=\"fr\"/>");
+    }
+    let src = svg(&doc);
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert_eq!(d.styles.shadow.roots.len(), 1);
+    // 値の違う言語は別の根
+    let two = svg(
+        "<style>rect:lang(fr){fill:blue}</style><defs><rect id=\"r\"/></defs><use href=\"#r\" xml:lang=\"fr\"/><use href=\"#r\" xml:lang=\"de\"/><use href=\"#r\" xml:lang=\"fr\"/>",
+    );
+    let d = crate::doc::parse(two.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert_eq!(d.styles.shadow.roots.len(), 2);
+}

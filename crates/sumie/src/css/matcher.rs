@@ -103,6 +103,7 @@ fn elem_info(
     n: &Node,
     u: Uses,
     parent_lang: u32,
+    scoped: bool,
     budget: &Budget<'_>,
 ) -> Result<Elem, Error> {
     let mut e = Elem { id: NONE, class: NONE, lang: NONE, link: false, empty: false };
@@ -141,7 +142,9 @@ fn elem_info(
         while c != NONE {
             budget.spend(cost::OP_STEP)?;
             let Some(ch) = doc.node(c) else { break };
-            if ch.kind == KIND_ELEMENT || !doc.text(input, ch).is_empty() {
+            // 影の木では消える要素は子でない
+            let element = ch.kind == KIND_ELEMENT && (!scoped || kept_in_use_shadow(ch, input));
+            if element || (ch.kind != KIND_ELEMENT && !doc.text(input, ch).is_empty()) {
                 empty = false;
                 break;
             }
@@ -159,6 +162,7 @@ fn siblings<'b>(
     input: &[u8],
     with_type: bool,
     (lo, hi): (usize, usize),
+    scoped: bool,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, Sib>, Error> {
     let nodes = doc.nodes.as_slice().get(lo..hi).unwrap_or(&[]);
@@ -175,7 +179,8 @@ fn siblings<'b>(
         while c != NONE {
             budget.spend(cost::OP_STEP)?;
             let Some(n) = all.get(c as usize) else { break };
-            if n.kind == KIND_ELEMENT {
+            // 影の木では消える要素を数えない
+            if n.kind == KIND_ELEMENT && (!scoped || kept_in_use_shadow(n, input)) {
                 kids.push(c)?;
             }
             c = n.next_sibling;
@@ -369,6 +374,10 @@ pub(crate) struct Matcher<'a, 'b> {
     subjects: MVec<'b, Subject>,
     subj_start: MVec<'b, u32>,
     words: usize,
+    /// 鍵の範囲（同じ鍵の並びの頭）ごとに、最後に候補に足した（回・要素）の印（回は `run` ごとに進める。範囲ごとに取り
+    /// 直さない：影の根が多いと鍵の数 × 根の数になる。単位 B の 1 回目のレビュー）
+    range_seen: MVec<'b, u64>,
+    runs: u32,
 }
 
 impl<'a, 'b> Matcher<'a, 'b> {
@@ -392,6 +401,8 @@ impl<'a, 'b> Matcher<'a, 'b> {
             subjects: MVec::new(budget),
             subj_start: MVec::new(budget),
             words: 0,
+            range_seen: MVec::new(budget),
+            runs: 0,
         };
         if sheet.rules.is_empty() {
             return Ok(m);
@@ -495,13 +506,15 @@ impl<'a, 'b> Matcher<'a, 'b> {
         m.subjects = subjects;
         m.subj_start = subj_start;
         m.words = words;
+        m.range_seen = MVec::with_capacity(budget, m.keyed.len())?;
+        m.range_seen.resize_to(m.keyed.len(), u64::MAX)?;
         Ok(m)
     }
 
     /// 照らす。`scope` が `Some((root, end, lang))` なら、節 `root..end`（use の参照先の部分木）を影の木として照らす：根は
     /// 親も兄弟もない影の根の子で（`:first-child` などに当たり、結合子は根を越えない。`:root` には当たらない）、言語は
     /// `lang`（use の側から受け継ぐ言語の属性。なければ NONE）を受け継ぐ。`None` は文書の全体。
-    pub(crate) fn run(&self, scope: Option<(u32, u32, u32)>, sink: &mut dyn MatchSink) -> Result<(), Error> {
+    pub(crate) fn run(&mut self, scope: Option<(u32, u32, u32)>, sink: &mut dyn MatchSink) -> Result<(), Error> {
         let (doc, input, sheet, budget) = (self.doc, self.input, self.sheet, self.budget);
         let all = doc.nodes.as_slice();
         let (lo, hi) = match scope {
@@ -511,7 +524,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
         let lo = lo.min(hi);
         let nodes = all.get(lo..hi).unwrap_or(&[]);
         if sheet.rules.is_empty() {
-            // 規則がなければ要素だけを知らせる
+            // 規則がなければ要素だけを知らせる（影の木は照らし直さないので文書の全体だけ）
             for (i, n) in nodes.iter().enumerate() {
                 budget.spend(cost::OP_STEP)?;
                 if n.kind == KIND_ELEMENT {
@@ -522,7 +535,8 @@ impl<'a, 'b> Matcher<'a, 'b> {
         }
         let (u, words, names) = (self.u, self.words, sheet.names.as_slice());
         let (keyed, keyless, subjects, subj_start) = (&self.keyed, &self.keyless, &self.subjects, &self.subj_start);
-        let sib = if u.sib { Some(siblings(doc, input, u.ty, (lo, hi), budget)?) } else { None };
+        let scoped = scope.is_some();
+        let sib = if u.sib { Some(siblings(doc, input, u.ty, (lo, hi), scoped, budget)?) } else { None };
         // 影の根が受け継ぐ言語
         let root_lang = match scope {
             Some((_, _, lang)) => lang,
@@ -561,16 +575,23 @@ impl<'a, 'b> Matcher<'a, 'b> {
         let mut keyed_c: MVec<'_, u32> = MVec::new(budget);
         // 鍵の範囲（同じ鍵の並びの頭）ごとに、最後に候補に足した要素（同じ class の語が重なっても 1 度だけ足す。CSS の 4 回目の
         // レビュー）
-        let mut range_seen: MVec<'_, u32> = MVec::with_capacity(budget, keyed.len())?;
-        range_seen.resize_to(keyed.len(), NONE)?;
+        self.runs = self.runs.saturating_add(1);
+        let run_tag = u64::from(self.runs) << 32;
+        let range_seen = &mut self.range_seen;
         let mut hits: MVec<'_, Hit> = MVec::new(budget);
         let ctx = Ctx { doc, input, sheet, sib: sib.as_ref().map(MVec::as_slice), sib_base: lo as u32, budget };
+        // 影の木で消える要素の部分木の終わり（範囲の頭からの位置）
+        let mut skip_until = 0usize;
         for (i, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            if n.kind != KIND_ELEMENT {
+            if i < skip_until || n.kind != KIND_ELEMENT {
                 continue;
             }
             let e = lo.saturating_add(i) as u32;
+            if scoped && !kept_in_use_shadow(n, input) {
+                skip_until = after_subtree(doc, e, hi, budget)?.saturating_sub(lo);
+                continue;
+            }
             while path.last().is_some_and(|&t| t != n.parent) {
                 budget.spend(1)?;
                 path.pop();
@@ -585,11 +606,11 @@ impl<'a, 'b> Matcher<'a, 'b> {
             }
             // 要素ごとに 1 度だけ求めるもの（言語は親から受け継ぐ）
             let parent_lang = if d > 0 { levels.get(d.saturating_sub(1)).map_or(NONE, |l| l.lang) } else { root_lang };
-            let info = elem_info(doc, input, n, u, parent_lang, budget)?;
+            let info = elem_info(doc, input, n, u, parent_lang, scoped, budget)?;
             // 照らす複合：鍵のないものと、要素の id・class・局所名を鍵にするもの（番号の順）
             keyed_c.clear();
             let add_key =
-                |kind: u8, name: &[u8], cands: &mut MVec<'_, u32>, seen: &mut MVec<'_, u32>| -> Result<(), Error> {
+                |kind: u8, name: &[u8], cands: &mut MVec<'_, u32>, seen: &mut MVec<'_, u64>| -> Result<(), Error> {
                     let list = keyed.as_slice();
                     let lo = lower_bound_try(budget, list, |x| {
                         if x.kind != kind {
@@ -600,11 +621,12 @@ impl<'a, 'b> Matcher<'a, 'b> {
                     // この要素で足した範囲なら飛ばす（範囲の頭が同じ鍵のときだけ印を使う）
                     match list.get(lo) {
                         Some(x) if x.kind == kind && bytes_eq(budget, x.name.of(names), name)? => {
-                            if seen.get(lo).copied() == Some(e) {
+                            let tag = run_tag | u64::from(e);
+                            if seen.get(lo).copied() == Some(tag) {
                                 return Ok(());
                             }
                             if let Some(s) = seen.get_mut(lo) {
-                                *s = e;
+                                *s = tag;
                             }
                         }
                         _ => return Ok(()),
@@ -618,9 +640,9 @@ impl<'a, 'b> Matcher<'a, 'b> {
                     }
                     Ok(())
                 };
-            add_key(KEY_TYPE, n.local.of(input), &mut keyed_c, &mut range_seen)?;
+            add_key(KEY_TYPE, n.local.of(input), &mut keyed_c, range_seen)?;
             if let Some(v) = ctx.attr_value(info.id) {
-                add_key(KEY_ID, v, &mut keyed_c, &mut range_seen)?;
+                add_key(KEY_ID, v, &mut keyed_c, range_seen)?;
             }
             if let Some(v) = ctx.attr_value(info.class) {
                 // 空白で区切った語ごと（読むバイトを払う）
@@ -632,7 +654,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
                         continue;
                     }
                     if k > a {
-                        add_key(KEY_CLASS, v.get(a..k).unwrap_or(&[]), &mut keyed_c, &mut range_seen)?;
+                        add_key(KEY_CLASS, v.get(a..k).unwrap_or(&[]), &mut keyed_c, range_seen)?;
                     }
                     a = k.saturating_add(1);
                 }
@@ -753,8 +775,52 @@ impl<'a, 'b> Matcher<'a, 'b> {
     }
 }
 
-/// 影の木の中で照らすと文書の中と当たり方が変わりうる規則があるか（結合子か、兄弟の位置・`:root`・`:lang()` の擬似
-/// クラスを持つ複合。`:is()`・`:not()` の中も複合として並ぶ。ADR-114 (8)）と、`:lang()` があるか（影の根は言語を use の
+/// use の影の木に写して残る要素か（Chrome は写したあと、ほかの要素を部分木ごと消す。消えた要素は兄弟・子に数えず、照らさず、
+/// 描かず、switch も選ばない。SVG の名前空間の a・circle・desc・ellipse・g・image・line・metadata・path・polygon・polyline・
+/// rect・svg・switch・symbol・text・textPath・title・tspan・use だけ。単位 B の 1 回目のレビュー）。
+pub(crate) fn kept_in_use_shadow(n: &Node, input: &[u8]) -> bool {
+    n.kind == KIND_ELEMENT
+        && n.ns == NS_SVG
+        && matches!(
+            n.local.of(input),
+            b"a" | b"circle"
+                | b"desc"
+                | b"ellipse"
+                | b"g"
+                | b"image"
+                | b"line"
+                | b"metadata"
+                | b"path"
+                | b"polygon"
+                | b"polyline"
+                | b"rect"
+                | b"svg"
+                | b"switch"
+                | b"symbol"
+                | b"text"
+                | b"textPath"
+                | b"title"
+                | b"tspan"
+                | b"use"
+        )
+}
+
+/// 節 `x` の部分木のあとの最初の節（`hi` を超えない）。祖先の段ごとに払う。
+fn after_subtree(doc: &XmlDoc, x: u32, hi: usize, budget: &Budget<'_>) -> Result<usize, Error> {
+    let mut x = x;
+    while x != NONE {
+        budget.spend(cost::OP_STEP)?;
+        let Some(n) = doc.node(x) else { break };
+        if n.next_sibling != NONE {
+            return Ok((n.next_sibling as usize).min(hi));
+        }
+        x = n.parent;
+    }
+    Ok(hi)
+}
+
+/// 影の木の中で照らすと文書の中と当たり方が変わりうる規則があるか（結合子か、兄弟の位置・`:root`・`:empty`・`:lang()` の
+/// 擬似クラスを持つ複合。`:is()`・`:not()` の中も複合として並ぶ。ADR-114 (8)）と、`:lang()` があるか（影の根は言語を use の
 /// 側から受け継ぐので、言語ごとに照らす）。複合と単純な選択子ごとに払う。
 pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bool), Error> {
     if sheet.rules.is_empty() {
@@ -778,7 +844,7 @@ pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bo
                 break;
             }
             S_FIRST_CHILD | S_LAST_CHILD | S_ONLY_CHILD | S_NTH_CHILD | S_NTH_LAST_CHILD | S_FIRST_OF_TYPE
-            | S_LAST_OF_TYPE | S_ONLY_OF_TYPE | S_NTH_OF_TYPE | S_NTH_LAST_OF_TYPE | S_ROOT => any = true,
+            | S_LAST_OF_TYPE | S_ONLY_OF_TYPE | S_NTH_OF_TYPE | S_NTH_LAST_OF_TYPE | S_ROOT | S_EMPTY => any = true,
             _ => {}
         }
     }

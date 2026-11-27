@@ -22,7 +22,7 @@ use crate::css::lex::{Kind, Lexer, decode_string, ident_is};
 use crate::css::sheet::Sheet;
 use crate::doc::ids::Ids;
 use crate::error::Error;
-use crate::mem::{Frozen, MVec, Plain, stable_sort};
+use crate::mem::{Frozen, MVec, Plain, stable_sort, stable_sort_try};
 use crate::style::cascade::{
     SRC_SHEET, SRC_STORE, Specified, Styles, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_UNSET,
 };
@@ -35,6 +35,9 @@ use crate::xml::{self, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, Node, XmlD
 pub(crate) const HIDDEN_SELF: u8 = 1;
 /// 親の `switch` が選ばない（参照の辺で入れば描く。Chrome・usvg と同じ）。
 pub(crate) const HIDDEN_SWITCH: u8 = 2;
+/// use の中身（影の木）で親の `switch` が選ばない（影の木から消える要素を飛ばして選ぶ。Chrome と同じ。単位 B の 1 回目の
+/// レビュー）。たどる段は use の中身でこちらを、文書の中では [`HIDDEN_SWITCH`] を使う。
+pub(crate) const HIDDEN_SWITCH_USE: u8 = 4;
 
 /// 辺の種類。
 /// 中身を作らない `href`（グラデーション・textPath・tref）
@@ -258,47 +261,64 @@ fn pass_through(shadow: &Shadow, sstate: &mut [CtxState], active: &[u32], i: u32
     }
 }
 
-/// 辺を足す（`dedupe` が `Some(from)` なら、`from` からの同じ辺があれば足さない。影の木の文脈の辺を重ねない）。
-fn push_edge(edges: &mut MVec<'_, Edge>, dedupe: Option<usize>, e: Edge, budget: &Budget<'_>) -> Result<(), Error> {
-    if let Some(from) = dedupe {
-        for x in edges.as_slice().get(from..).unwrap_or(&[]) {
-            budget.spend(cost::OP_STEP)?;
-            if x.target == e.target && x.kind == e.kind {
-                return Ok(());
-            }
+/// 節ごとに 1 度だけ引いた値（属性と style 属性の宣言の置き場の位置・プロパティと、引いた先か並びの番号）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct SpecHit {
+    start: u32,
+    prop: u16,
+    src: u8,
+    pad: u8,
+    result: u32,
+}
+
+impl Plain for SpecHit {}
+
+impl SpecHit {
+    fn of(s: &Specified, result: u32) -> SpecHit {
+        SpecHit { start: s.value.start, prop: s.prop, src: s.src, pad: 0, result }
+    }
+}
+
+/// 節の覚え `cache` から、宣言 `s` の引いた結果を探す（覚えごとに払う。覚えは節の宣言の数まで）。
+fn find_hit(cache: &MVec<'_, SpecHit>, s: &Specified, budget: &Budget<'_>) -> Result<Option<u32>, Error> {
+    for h in cache.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if h.start == s.value.start && h.prop == s.prop && h.src == s.src {
+            return Ok(Some(h.result));
         }
+    }
+    Ok(None)
+}
+
+/// 辺の重なりを除く鍵（参照先と種類）。
+fn edge_key(e: Edge) -> u64 {
+    (u64::from(e.target) << 8) | u64::from(e.kind)
+}
+
+/// 鍵を並べた表に足す（あれば偽）。2 分で探し、差し込みのずらしを払う。
+fn add_edge_key(keys: &mut MVec<'_, u64>, e: Edge, budget: &Budget<'_>) -> Result<bool, Error> {
+    let key = edge_key(e);
+    let k = crate::mem::lower_bound_try(budget, keys.as_slice(), |&x| Ok(x < key))?;
+    if keys.get(k) == Some(&key) {
+        return Ok(false);
+    }
+    keys.insert(k, key)?;
+    Ok(true)
+}
+
+/// 辺を足す（影の木の文脈 `in_shadow` なら、節の辺の鍵 `keys` にある辺は足さない。影の木の文脈の辺を重ねない）。
+fn push_edge(
+    edges: &mut MVec<'_, Edge>,
+    keys: &mut MVec<'_, u64>,
+    in_shadow: bool,
+    e: Edge,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if in_shadow && !add_edge_key(keys, e, budget)? {
+        return Ok(());
     }
     edges.push(e)
-}
-
-/// 影の木の文脈で足した覚え（`mark` から）のうち、節の覚え（`from` から）にもうあるものを除く。
-fn dedupe_notes(notes: &mut MVec<'_, RefNote>, from: usize, mark: usize, budget: &Budget<'_>) -> Result<(), Error> {
-    let mut keep = mark;
-    for j in mark..notes.len() {
-        let Some(x) = notes.get(j).copied() else { break };
-        let mut dup = false;
-        for y in notes.as_slice().get(from..keep).unwrap_or(&[]) {
-            budget.spend(cost::OP_STEP)?;
-            if *y == x {
-                dup = true;
-                break;
-            }
-        }
-        if !dup {
-            if let Some(z) = notes.get_mut(keep) {
-                *z = x;
-            }
-            keep = keep.saturating_add(1);
-        }
-    }
-    notes.truncate(keep);
-    Ok(())
-}
-
-/// 文書の文脈の指定の値（プロパティの番号の順）に、同じ宣言 `s` があるか（2 分で探して払う）。
-fn same_spec(doc_specs: &[Specified], s: &Specified, budget: &Budget<'_>) -> Result<bool, Error> {
-    let k = crate::mem::lower_bound_try(budget, doc_specs, |x| Ok(x.prop < s.prop))?;
-    Ok(doc_specs.get(k).is_some_and(|x| x == s))
 }
 
 /// 読む口の共通の部分。
@@ -430,6 +450,55 @@ fn use_target(cx: &mut Cx<'_, '_>, notes: &mut MVec<'_, RefNote>, node: &Node) -
         .filter(|&t| target_kind_ok(doc.nodes.as_slice(), input, t, href_targets(b"use"))))
 }
 
+/// 言語の属性とその値の代表。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct LangCanon {
+    attr: u32,
+    canon: u32,
+}
+
+impl Plain for LangCanon {}
+
+/// 言語の属性（`xml:lang` と SVG の要素の `lang`）の、値ごとの代表（文書の順で最初の属性）。属性の番号の順。属性と値の
+/// バイトごとに払う。
+fn lang_canon<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, LangCanon>, Error> {
+    let mut all: MVec<'b, u32> = MVec::new(budget);
+    for n in doc.nodes.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if n.kind != KIND_ELEMENT {
+            continue;
+        }
+        for k in n.attrs.start..n.attrs.end {
+            budget.spend(cost::OP_STEP)?;
+            let Some(a) = doc.attrs.as_slice().get(k as usize) else { break };
+            let lang = a.local.of(input) == b"lang" && (a.ns == xml::NS_XML || (a.ns == NS_NONE && n.ns == NS_SVG));
+            if lang {
+                all.push(k)?;
+            }
+        }
+    }
+    let value = |k: u32| doc.attrs.as_slice().get(k as usize).map_or(&[][..], |a| doc.value(input, a));
+    // 値の順（同じ値は文書の順のまま）に並べ、続く同じ値の頭を代表にする
+    stable_sort_try(budget, all.as_mut_slice(), |x, y| {
+        Ok(crate::mem::bytes_cmp(budget, value(*x), value(*y))? == core::cmp::Ordering::Less)
+    })?;
+    let mut out: MVec<'b, LangCanon> = MVec::with_capacity(budget, all.len())?;
+    let mut head = NONE;
+    let mut prev = NONE;
+    for &k in all.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        let same = prev != NONE && crate::mem::bytes_eq(budget, value(prev), value(k))?;
+        if !same {
+            head = k;
+        }
+        prev = k;
+        out.push(LangCanon { attr: k, canon: head })?;
+    }
+    stable_sort(budget, out.as_mut_slice(), |a, b| a.attr < b.attr)?;
+    Ok(out)
+}
+
 /// 影の木の計画（ADR-114 (8)）：use の中身の影の根の鍵（参照先と、`lang` なら use の側から受け継ぐ言語の属性。鍵の順）と、
 /// use ごとの、use のいる文脈（影の根の番号。文書は NONE）から引く影の根の表（文脈・use の節の順）。文書の use から始め、
 /// 鍵ごとに 1 度だけ参照先の部分木の use を見て、入れ子の use の鍵を足していく（鍵の数は参照先の数 ×（言語の属性の数 ＋
@@ -457,11 +526,20 @@ pub(crate) fn shadow_plan<'b>(
     let mut keys: crate::mem::SortedVec<'_, ShadowKey> = crate::mem::SortedVec::new(budget);
     let mut work: MVec<'_, ShadowKey> = MVec::new(budget);
     let mut raw: MVec<'_, Raw> = MVec::new(budget);
+    // 言語の属性は値ごとの代表にする（同じ値の言語の use は影の根を共有する。単位 B の 1 回目のレビュー）
+    let canon = if lang { lang_canon(doc, input, budget)? } else { MVec::new(budget) };
+    let canon_of = |a: u32| -> Result<u32, Error> {
+        if a == NONE {
+            return Ok(NONE);
+        }
+        let k = crate::mem::lower_bound_try(budget, canon.as_slice(), |x| Ok(x.attr < a))?;
+        Ok(canon.get(k).filter(|x| x.attr == a).map_or(a, |x| x.canon))
+    };
     // 文書の文脈の use（言語は use と祖先から）
     for (i, node) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         let Some(t) = use_target(&mut cx, &mut notes, node)? else { continue };
-        let l = if lang { lang_attr(doc, input, i as u32, NONE, NONE, budget)? } else { NONE };
+        let l = if lang { canon_of(lang_attr(doc, input, i as u32, NONE, NONE, budget)?)? } else { NONE };
         let k = ShadowKey { node: t, lang: l };
         if keys.insert_unique(k)? {
             work.push(k)?;
@@ -475,7 +553,7 @@ pub(crate) fn shadow_plan<'b>(
             budget.spend(cost::OP_STEP)?;
             let Some(node) = nodes.get(i as usize) else { break };
             let Some(t) = use_target(&mut cx, &mut notes, node)? else { continue };
-            let l = if lang { lang_attr(doc, input, i, k.node, k.lang, budget)? } else { NONE };
+            let l = if lang { canon_of(lang_attr(doc, input, i, k.node, k.lang, budget)?)? } else { NONE };
             let k2 = ShadowKey { node: t, lang: l };
             if keys.insert_unique(k2)? {
                 work.push(k2)?;
@@ -483,7 +561,7 @@ pub(crate) fn shadow_plan<'b>(
             raw.push(Raw { ctx: k, node: i, target: k2 })?;
         }
     }
-    drop((cx, notes, work));
+    drop((cx, notes, work, canon));
     // 鍵を番号に直す（鍵はみな表にある）
     let roots = keys.as_slice();
     let find = |k: ShadowKey| -> Result<u32, Error> {
@@ -552,9 +630,13 @@ pub(crate) fn build(
     // switch の子：選んだか（親ごとに 1 つ目の通る子）
     let mut switch_chosen: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
     switch_chosen.resize_to(n, 0)?;
+    let mut switch_chosen_use: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
+    switch_chosen_use.resize_to(n, 0)?;
     // 影の木の文脈ごとの受け継ぎの状態（影の根ごとの部分木の節の数 ＋ 1 を `Shadow::index` と同じ位置に。ADR-114 (8)）
     let mut sweep = Sweep::new(budget);
     let mut sstate: MVec<'_, CtxState> = MVec::new(budget);
+    let mut cache: MVec<'_, SpecHit> = MVec::new(budget);
+    let mut edge_keys: MVec<'_, u64> = MVec::new(budget);
     if !styles.shadow.is_empty() {
         sstate.resize_to(styles.shadow.index.len(), CtxState::EMPTY)?;
     }
@@ -578,8 +660,8 @@ pub(crate) fn build(
         let pos = node.pos;
         let svg = node.ns == NS_SVG;
         let local = node.local.of(input);
-        // 条件と switch
-        // 条件と switch（自分の印。switch の選び方は switch が描かれるかに依らない：use から参照されても同じ子を選ぶ）
+        // 条件と switch（自分の印。switch の選び方は switch が描かれるかに依らない。use の中身の影の木では、影の木から消える
+        // 要素を飛ばして選び直す：HIDDEN_SWITCH_USE）
         let own_false = svg && !conditions_pass(doc, input, node, languages, budget)?;
         let mut bits = if own_false { HIDDEN_SELF } else { 0 };
         // switch は SVG の名前空間の子の要素から最初の 1 つを選ぶ：条件の属性を持つ要素（描く要素・入れ物など）は条件が
@@ -600,6 +682,16 @@ pub(crate) fn build(
                 }
             } else {
                 bits |= HIDDEN_SWITCH;
+            }
+            // 影の木の選び方（消える要素は選ばない）
+            if crate::css::matcher::kept_in_use_shadow(node, input) {
+                if switch_chosen_use.get(parent as usize).copied().unwrap_or(0) == 0 {
+                    if let Some(c) = switch_chosen_use.get_mut(parent as usize) {
+                        *c = 1;
+                    }
+                } else {
+                    bits |= HIDDEN_SWITCH_USE;
+                }
             }
         }
         hidden.push(bits)?;
@@ -655,6 +747,8 @@ pub(crate) fn build(
                 inh: &mut inh,
                 own_lists: &mut own_lists,
                 sstate: &mut sstate,
+                cache: &mut cache,
+                edge_keys: &mut edge_keys,
                 sheet,
                 styles,
                 inh_keys: &inh_keys,
@@ -673,7 +767,20 @@ pub(crate) fn build(
     }
     start.push(edges.len() as u32)?;
     // 要素の辺を作るだけの入れ物は、輪の取り除きと数えの前に捨てる（確保の山を小さくする。文書の 6 回目のレビュー）
-    drop((cx, inh, inh_cache, own_lists, switch_chosen, sheet_keys, inh_keys, sweep, sstate));
+    drop((
+        cx,
+        inh,
+        inh_cache,
+        own_lists,
+        switch_chosen,
+        switch_chosen_use,
+        sheet_keys,
+        inh_keys,
+        sweep,
+        sstate,
+        cache,
+        edge_keys,
+    ));
     let parts = Parts {
         start,
         edges,
@@ -700,6 +807,9 @@ struct NodeWork<'s, 'a, 'b> {
     inh: &'s mut MVec<'b, Inherited>,
     own_lists: &'s mut MVec<'b, Lists>,
     sstate: &'s mut MVec<'b, CtxState>,
+    /// 節ごとの覚え（引いた値と辺の鍵。節ごとに空にする）
+    cache: &'s mut MVec<'b, SpecHit>,
+    edge_keys: &'s mut MVec<'b, u64>,
     sheet: &'a Sheet,
     styles: &'a Styles,
     inh_keys: &'s MVec<'b, u32>,
@@ -734,6 +844,8 @@ fn node_specs(
         inh,
         own_lists,
         sstate,
+        cache,
+        edge_keys,
         sheet,
         styles,
         inh_keys,
@@ -752,9 +864,12 @@ fn node_specs(
         own_lists.get(parent as usize).copied().unwrap_or(Lists { t: [NONE; 3] })
     };
     let node_edges = edges.len();
-    let node_notes = notes.len();
-    let mut doc_state = CtxState::EMPTY;
     let nctx = active.len().saturating_add(1);
+    // 影の木の文脈があれば、属性と style 属性の値は節ごとに 1 度だけ引き（どの文脈でも同じ並びの節・同じ先。読まなかった
+    // 参照を重ねない）、辺は並べた鍵で重なりを除く（単位 B の 1 回目のレビュー）
+    let shared = nctx > 1;
+    cache.clear();
+    edge_keys.clear();
     for c in 0..nctx {
         let root = if c == 0 { NONE } else { active.get(c.saturating_sub(1)).copied().unwrap_or(NONE) };
         let in_shadow = root != NONE;
@@ -764,21 +879,26 @@ fn node_specs(
         } else {
             (doc_specs, doc_parent_inh, doc_parent_lists)
         };
-        let dedupe = in_shadow.then_some(node_edges);
-        let notes_mark = notes.len();
+        if c == 1 {
+            // 文書の文脈で張った辺を鍵にする
+            for e in edges.as_slice().get(node_edges..).unwrap_or(&[]) {
+                add_edge_key(edge_keys, *e, budget)?;
+            }
+        }
         let mut own = parent_inh;
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
             budget.spend(cost::OP_STEP)?;
             let buf = value_buf(doc, input, sheet, s.src);
-            // 影の木の文脈で文書と同じ宣言（値）なら、文書の文脈で引いた先を使う（引き直して読まなかった参照を重ねない）
-            let same = in_shadow && s.wide == WIDE_NONE && same_spec(doc_specs, s, budget)?;
+            // 節ごとに 1 度だけ引く値（属性と style 属性。規則の値は値ごとに覚えている）
+            let once = shared && s.src != SRC_SHEET && s.wide == WIDE_NONE;
+            let cached = if once { find_hit(cache, s, budget)? } else { None };
             if let Some(k) = inh_ids.iter().position(|&x| x == Some(s.prop)) {
                 // 受け継ぐ参照：inherit・unset は親のまま、initial は なし、値なら最初の url を引く
                 let target = match s.wide {
                     WIDE_INHERIT | WIDE_UNSET => continue,
                     WIDE_INITIAL => NONE,
-                    _ if same => doc_state.inh.t.get(k).copied().unwrap_or(NONE),
+                    _ if cached.is_some() => cached.unwrap_or(NONE),
                     _ => {
                         let want: &[&[u8]] = if k < 2 { PAINT_SERVERS } else { &[b"marker"] };
                         let slot = if s.src == SRC_SHEET {
@@ -811,6 +931,9 @@ fn node_specs(
                         }
                     }
                 };
+                if once && cached.is_none() {
+                    cache.push(SpecHit::of(s, target))?;
+                }
                 if let Some(x) = own.t.get_mut(k) {
                     *x = target;
                 }
@@ -838,7 +961,7 @@ fn node_specs(
             let list = match s.wide {
                 // 受け継がない参照の `inherit` は親の計算した値：親の並びを指す（輪を見落とさず、展開を数え漏らさない）
                 WIDE_INHERIT => parent_lists.t.get(slot).copied().unwrap_or(NONE),
-                WIDE_NONE if same => doc_state.lists.t.get(slot).copied().unwrap_or(NONE),
+                WIDE_NONE if cached.is_some() => cached.unwrap_or(NONE),
                 WIDE_NONE => {
                     // 規則の値は当たる要素で共有する。属性と style 属性の値は要素ごと
                     let id = if s.src == SRC_SHEET {
@@ -884,21 +1007,22 @@ fn node_specs(
                 }
                 _ => NONE,
             };
+            if once && cached.is_none() {
+                cache.push(SpecHit::of(s, list))?;
+            }
             if let Some(x) = mine.t.get_mut(slot) {
                 *x = list;
             }
             if list != NONE {
                 let target = u32::try_from(n).unwrap_or(NONE).saturating_add(list);
-                push_edge(edges, dedupe, Edge { target, kind, removed: 0, pad: [0; 2] }, budget)?;
+                push_edge(edges, edge_keys, in_shadow, Edge { target, kind, removed: 0, pad: [0; 2] }, budget)?;
             }
         }
         if in_shadow {
-            dedupe_notes(notes, node_notes, notes_mark, budget)?;
             ctx_set(&styles.shadow, sstate.as_mut_slice(), root, i as u32, CtxState { inh: own, lists: mine });
         } else {
             own_lists.push(mine)?;
             inh.push(own)?;
-            doc_state = CtxState { inh: own, lists: mine };
         }
         // 受け継いだ参照の辺（塗る要素・marker を付ける要素）。marker の辺を塗りの辺より先に張る（marker の中の
         // context-fill・context-stroke が要素の塗りを使うので、展開の数で塗りの倍率を決めるときに marker を数え終えている。
@@ -911,7 +1035,7 @@ fn node_specs(
                 }
                 let (Some(&t), Some(&kind)) = (own.t.get(k), INH_KINDS.get(k)) else { continue };
                 if t != NONE {
-                    push_edge(edges, dedupe, Edge { target: t, kind, removed: 0, pad: [0; 2] }, budget)?;
+                    push_edge(edges, edge_keys, in_shadow, Edge { target: t, kind, removed: 0, pad: [0; 2] }, budget)?;
                 }
             }
         }

@@ -168,9 +168,6 @@ pub(crate) struct Computed {
     pub(crate) raw_known: u8,
     /// `transform_raw` に割合の平行移動がある（`raw_coef` を使う）
     pub(crate) raw_pct: u8,
-    /// CSS の箱のプロパティの、初期の値と同じ絵にならない宣言の効く要素の印（受け継がない。`props::BOX_ROOT` など。
-    /// 木を作る段が根・どの要素・rect で NotYet にする。ADR-103）
-    pub(crate) css_box: u8,
     /// `transform_raw` が 3 次元の関数を含む（`raw3` を使う）
     pub(crate) raw_3d: u8,
     /// 個別の変形の値がある印（[`IND_TRANSLATE`]・[`IND_ROTATE`]・[`IND_SCALE`]。受け継がない。`inherit` が受け継ぐ）
@@ -178,9 +175,9 @@ pub(crate) struct Computed {
     /// 個別の変形の長さが解けた（`translate: inherit` が受け継ぐ）
     pub(crate) indiv_known: u8,
     pub(crate) pad: [u8; 2],
-    /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33。原点を掛けて 2 次元の 6 項を取るのに要る分。
-    /// ADR-114 (8)）
-    pub(crate) raw3: [f64; 6],
+    /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33 と 3 行目の m20・m21・m22・m23。2 次元の 6 項と合わせて
+    /// 4 × 4 の全体。`transform: inherit` に 3 次元の個別の変形を重ねると 3 行目も要る。ADR-114 (8)・単位 B の 1 回目のレビュー）
+    pub(crate) raw3: [f64; 10],
     /// `transform-origin` の z（長さ。受け継がない。`inherit` が受け継ぐ）
     pub(crate) origin_z: f64,
     /// 個別の変形の値：translate の x・y・z、rotate の軸 x・y・z と度、scale の x・y・z（CSS Transforms 2）
@@ -193,7 +190,7 @@ pub(crate) const IND_ROTATE: u8 = 2;
 pub(crate) const IND_SCALE: u8 = 4;
 
 /// 3 次元の成分の初期の値（2 次元の行列）。
-pub(crate) const RAW3_2D: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+pub(crate) const RAW3_2D: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
 
 /// 効果の印：`clip-path` が url でも none でもない（基本の形など）・`filter` が url でも none でもない（フィルタの関数）・
 /// `mask` が url でも none でもない・`mix-blend-mode` が normal でない・`isolation: isolate`。url の効果は参照の辺で見る
@@ -366,7 +363,6 @@ impl Computed {
             origin_known: 1,
             raw_known: 1,
             raw_pct: 0,
-            css_box: 0,
             raw_3d: 0,
             indiv_set: 0,
             indiv_known: 1,
@@ -509,9 +505,6 @@ struct Picked {
     prefixed: [Option<Specified>; 5],
     css_transform: [Option<Specified>; 5],
     content_visibility: Option<Specified>,
-    /// CSS の箱のプロパティの、同じ絵にならない宣言の効く要素の印（`props::BOX_ROOT` など）と、`inherit` の印
-    css_box: u8,
-    css_box_inherit: u8,
 }
 
 fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picked, Error> {
@@ -595,14 +588,7 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
                 None => continue,
             }
         } else {
-            // CSS の箱のプロパティ：宣言の印（カスケードが宣言ごとに 1 度だけ求めたもの）を効く要素ごとに集める
-            if let Some(crate::style::props::Kind::CssBox(rule)) = PROPS.get(usize::from(sp.prop)).map(|q| q.kind) {
-                if sp.pad[0] & crate::style::cascade::BOX_ON != 0 {
-                    p.css_box |= rule.scope();
-                } else if sp.wide == WIDE_INHERIT {
-                    p.css_box_inherit |= rule.scope();
-                }
-            }
+            // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）
             continue;
         };
         *slot = Some(sp);
@@ -726,7 +712,6 @@ pub(crate) fn compute(
         line: LineStyle { non_scaling: 0, ..parent.line },
         geo: Geo::INITIAL,
         fx: 0,
-        css_box: 0,
         raw_3d: 0,
         indiv_set: 0,
         indiv_known: 1,
@@ -886,8 +871,6 @@ pub(crate) fn compute(
     line_style(&mut c, parent, &p, bufs, &wide, budget)?;
     geometry(&mut c, parent, &p, bufs, base, &wide, budget)?;
     effects(&mut c, parent, &p, bufs, &wide, base.outermost, budget)?;
-    // CSS の箱のプロパティ（受け継がない。`inherit` は親の印）
-    c.css_box = p.css_box | (parent.css_box & p.css_box_inherit);
     if let Some(s) = p.visibility.as_ref() {
         budget.spend(cost::OP_STEP)?;
         c.visibility = match wide(s) {
@@ -916,8 +899,8 @@ pub(crate) fn compute(
             Some(false) => 0,
             None => u8::from(Values::new(bufs.of(s.src), s.value, budget).eat_ident(b"none")?),
         };
-        // display: contents は要素の箱（変形・位置・効果）を捨てて子を描く（CSS Display 3 §2.8）。まだ描かない（NotYet。
-        // 黙って箱を残して描かない。単位 3 の 4 回目のレビュー）
+        // display: contents は要素の箱（変形・位置・効果）を捨てて子を描く（CSS Display 3 §2.8。たどる段が g・use・入れ子の
+        // svg で箱を作らず、ほかの要素は none と同じにする。ADR-114 (8)）。計算した値は contents のまま受け継ぐ（`inherit`）
         let contents = match wide(s) {
             Some(true) => parent.fx & FX_CONTENTS != 0,
             Some(false) => false,
@@ -1640,19 +1623,30 @@ fn transform(
     Ok(())
 }
 
-/// 4 × 4 の行列の、2 次元の 6 項の外で原点を掛けるのに要る成分（m02・m12・m30・m31・m32・m33）。
-fn rest3(m: &Matrix4) -> [f64; 6] {
-    [m.at(0, 2), m.at(1, 2), m.at(3, 0), m.at(3, 1), m.at(3, 2), m.at(3, 3)]
+/// 4 × 4 の行列の、2 次元の 6 項の外の成分（m02・m12・m30・m31・m32・m33・m20・m21・m22・m23）。
+fn rest3(m: &Matrix4) -> [f64; 10] {
+    [
+        m.at(0, 2),
+        m.at(1, 2),
+        m.at(3, 0),
+        m.at(3, 1),
+        m.at(3, 2),
+        m.at(3, 3),
+        m.at(2, 0),
+        m.at(2, 1),
+        m.at(2, 2),
+        m.at(2, 3),
+    ]
 }
 
-/// 2 次元の 6 項と [`rest3`] から 4 × 4 の行列を作り直す（3 行目は原点を掛けて 2 次元の 6 項を取るのに使わないので単位の行）。
-fn unflatten(t: &Transform, r: [f64; 6], is_3d: bool) -> values::CssTransform {
+/// 2 次元の 6 項と [`rest3`] から 4 × 4 の行列を作り直す。
+fn unflatten(t: &Transform, r: [f64; 10], is_3d: bool) -> values::CssTransform {
     if !is_3d {
         return values::CssTransform { m: Matrix4::from_2d(t), is_3d: false };
     }
-    let [m02, m12, m30, m31, m32, m33] = r;
+    let [m02, m12, m30, m31, m32, m33, m20, m21, m22, m23] = r;
     values::CssTransform {
-        m: Matrix4 { m: [[t.a, t.c, m02, t.e], [t.b, t.d, m12, t.f], [0.0, 0.0, 1.0, 0.0], [m30, m31, m32, m33]] },
+        m: Matrix4 { m: [[t.a, t.c, m02, t.e], [t.b, t.d, m12, t.f], [m20, m21, m22, m23], [m30, m31, m32, m33]] },
         is_3d: true,
     }
 }

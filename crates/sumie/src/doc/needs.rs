@@ -12,7 +12,8 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::sheet::Sheet;
 use crate::doc::refs::{
-    EDGE_CLIP, EDGE_HREF, EDGE_TEXT, EDGE_USE, HIDDEN_SELF, Refs, fits, not_rendered, renders_children,
+    EDGE_CLIP, EDGE_HREF, EDGE_TEXT, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE, Refs, fits, not_rendered,
+    renders_children,
 };
 use crate::error::Error;
 use crate::mem::MVec;
@@ -136,12 +137,16 @@ pub(crate) fn needs(
         let hidden = refs.hidden.as_slice().get(i as usize).copied().unwrap_or(0);
         // 根は display: none と偽の条件でも描く（Chrome と同じ。ADR-102 (1)。単位 3 の 5 回目のレビュー）
         let root = i == 0;
+        // switch が選ばないのは、文書の中でも use の中身（影の木の選び方。影の木から消える要素は use の中身で描かない）でも
+        // 選ばないときだけ（どの文脈でも描かない。単位 B の 1 回目のレビュー）
+        let switch_hidden = hidden & HIDDEN_SWITCH != 0
+            && (hidden & HIDDEN_SWITCH_USE != 0 || !crate::css::matcher::kept_in_use_shadow(n, input));
         let hidden = if referenced_container || root {
             0
         } else if via_ref {
             hidden & HIDDEN_SELF
         } else {
-            hidden
+            (hidden & HIDDEN_SELF) | if switch_hidden { HIDDEN_SWITCH } else { 0 }
         };
         if n.ns != NS_SVG || hidden != 0 || !known(local) {
             continue;
@@ -167,7 +172,7 @@ pub(crate) fn needs(
         }
         let cv_hidden = match flags.get(i as usize) {
             Some(&f) => f & FLAG_CV_HIDDEN != 0,
-            None => read_word(styles.of(i), ids[1], b"hidden", bufs, budget)?,
+            None => cv_effective(styles.of(i), local, ids, bufs, budget)?,
         };
         if let Some(x) = seen.get_mut(i as usize) {
             *x = prev | bit;
@@ -229,14 +234,30 @@ fn read_word(
     Values::new(buf, s.value, budget).eat_ident(word)
 }
 
-/// 指定の値の並びが display: none か・content-visibility: hidden か（`ids` は display・content-visibility）。
+/// content-visibility: hidden が中身を隠すか（display: contents の g・use・入れ子の svg は箱を作らないので隠さない。walk と
+/// 同じ。単位 B の 1 回目のレビュー）。
+fn cv_effective(
+    specs: &[Specified],
+    local: &[u8],
+    ids: [Option<u16>; 2],
+    bufs: [&[u8]; 3],
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    if !read_word(specs, ids[1], b"hidden", bufs, budget)? {
+        return Ok(false);
+    }
+    Ok(!(matches!(local, b"g" | b"use" | b"svg") && read_word(specs, ids[0], b"contents", bufs, budget)?))
+}
+
+/// 指定の値の並びが display: none か・content-visibility: hidden が中身を隠すか（`ids` は display・content-visibility）。
 fn hidden_flags(
     specs: &[Specified],
+    local: &[u8],
     ids: [Option<u16>; 2],
     bufs: [&[u8]; 3],
     budget: &Budget<'_>,
 ) -> Result<(bool, bool), Error> {
-    Ok((read_word(specs, ids[0], b"none", bufs, budget)?, read_word(specs, ids[1], b"hidden", bufs, budget)?))
+    Ok((read_word(specs, ids[0], b"none", bufs, budget)?, cv_effective(specs, local, ids, bufs, budget)?))
 }
 
 /// 影の木があるとき、節ごとに「文書と、節を含むどの影の木でも隠れる」印（なければ空）。
@@ -257,9 +278,10 @@ fn shadow_flags<'b>(
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
         sweep.advance(&styles.shadow, i as u32)?;
-        let (mut none, mut cv) = hidden_flags(styles.of(i as u32), ids, bufs, budget)?;
+        let local = doc.node(i as u32).filter(|x| x.ns == NS_SVG).map_or(&[][..], |x| x.local.of(bufs[0]));
+        let (mut none, mut cv) = hidden_flags(styles.of(i as u32), local, ids, bufs, budget)?;
         for &r in sweep.active() {
-            let (a, b) = hidden_flags(styles.of_in(r, i as u32), ids, bufs, budget)?;
+            let (a, b) = hidden_flags(styles.of_in(r, i as u32), local, ids, bufs, budget)?;
             none &= a;
             cv &= b;
         }
