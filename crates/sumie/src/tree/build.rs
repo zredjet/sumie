@@ -1247,8 +1247,8 @@ fn visit(
             .get(coords[0] as usize..(coords[0] as usize).saturating_add(coords[1] as usize))
             .unwrap_or(&[]),
     };
-    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。移動だけのパスの最後の移動の点も入れる：
-    // Chrome と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126・ADR-127）
+    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。末尾の移動の点は、描く区間がないか曲線の
+    // あるパスで入れる：Chrome と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126・ADR-127）
     if out.bbox_need > 0 {
         let local = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
         if let Some(o) = out.open.last_mut()
@@ -1386,9 +1386,9 @@ fn visit(
 }
 
 /// 外接矩形（区間ごとに払う）。
-fn paid_bounds(path: PathRef<'_>, t: &Transform, moves: bool, budget: &Budget<'_>) -> Result<Rect, Error> {
+fn paid_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>) -> Result<Rect, Error> {
     // 移動の点は、続く移動に置き換わるものを入れない（描く区間の始めの点は区間が入れる）。末尾の移動は、中身で決める文書の
-    // 大きさでは描く区間があれば入れ（resvg と同じ。FR-OUT-01。単位 3 の 2 回目のレビュー）、objectBoundingBox（`moves`）
+    // 大きさでは描く区間があれば入れ（resvg と同じ。FR-OUT-01。単位 3 の 2 回目のレビュー）、objectBoundingBox（`obb`）
     // では描く区間がないか曲線（2 次・3 次・弧）があれば入れる（Chrome の外接矩形と同じ。ADR-126・ADR-127）
     let mut r = Rect::EMPTY;
     let mut pending: Option<Point> = None;
@@ -1408,7 +1408,7 @@ fn paid_bounds(path: PathRef<'_>, t: &Transform, moves: bool, budget: &Budget<'_
         pending = None;
         geom::add_bounds(&mut r, &geom::transform_seg(&seg, t));
     }
-    let tail = if moves { !drawn || curved } else { drawn };
+    let tail = if obb { !drawn || curved } else { drawn };
     if let (true, Some(p)) = (tail, pending) {
         r.add(p);
     }
