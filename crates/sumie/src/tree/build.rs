@@ -7,8 +7,10 @@
 //!   use で展開した節も同じ範囲を指す（写さない）。宣言の鍵は先に数えて並べておく（値の置き場と範囲。同じ規則の宣言を
 //!   当てた要素は同じ鍵）
 //! - 図形（rect・circle・ellipse・line）は、節ごとに長さを解いて書く（% や em は要素の文脈に依る）
-//! - M2 でまだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：グラデーション・pattern の塗り・`opacity` < 1・
-//!   clip・mask・filter・blend・isolation・marker・切り取りの要る入れ子の svg と symbol
+//! - 層に描く群（`opacity` < 1・`mix-blend-mode`・`isolation`）は、描く節の範囲の群の表に積む（M3 の C1。ADR-118・ADR-119・
+//!   ADR-120）
+//! - まだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：グラデーション・pattern の塗り・clip・mask・filter・
+//!   marker・切り取りの要る入れ子の svg と symbol
 //! - 文書の大きさが中身で決まるときは、描く図形の幾何の外接矩形（線の太さを含まない。`visibility: hidden` は含める）の
 //!   右下（FR-OUT-01）
 
@@ -237,7 +239,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 first,
                 end: first,
                 opacity: c.opacity,
-                transform: item.ctm,
+                transform: item.ctm_children,
                 blend: c.blend,
                 isolate,
                 pad: [0; 6],
@@ -378,21 +380,24 @@ struct Open {
     group: u32,
     /// 部分木に混ぜ方の群がある（隔てだけの群は、混ぜ方を含まなければ層にしない）
     has_blend: u8,
-    /// 部分木に群を作った（畳んで消えたものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。C1 のレビュー 2 回目）
+    /// 部分木に Chrome が層にする群がある（α に畳んだものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。
+    /// ADR-120 (1)）
     inner: u8,
     pad: [u8; 2],
 }
 
 impl Plain for Open {}
 
-/// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、混ぜ方・隔てのない群の中身が塗りか線の片方だけの 1 つの節なら
-/// 不透明度を α に掛けて消す（層に描いたのと同じ画素。Chrome と同じ。ADR-114）、混ぜ方を含まない隔てだけの群も消す。
+/// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（混ぜ方がなく、中身が塗りか線の片方だけの
+/// 1 つの節で、群の中身の座標系から節までに変形がなく、中に Chrome が層にする群がない）なら不透明度を α に掛けて消す
+/// （ADR-114 (8)・ADR-119 (3)・ADR-120）、混ぜ方を含まない隔てだけの群も消す。
 fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let Some(o) = out.open.pop() else { return Ok(()) };
     budget.spend(cost::OP_STEP)?;
     let mut has_blend = o.has_blend != 0;
     let inner_blend = has_blend;
     let mut layered = false;
+    let mut chrome_layer = false;
     if o.group != crate::xml::NONE {
         out.depth_now = out.depth_now.saturating_sub(1);
         let gi = o.group as usize;
@@ -406,12 +411,14 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         let count = end.saturating_sub(g.first);
         let mut keep = count > 0;
         if keep && !blend && o.inner == 0 && count == 1 {
-            // 塗りか線の片方だけの節で、群の要素から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く命令 1 つ・
-            // 層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。ADR-114 (8)・C1 のレビュー 2 回目）
+            // 塗りか線の片方だけの節で、群の中身の座標系から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く
+            // 命令 1 つ・層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。non-scaling-stroke の線は Chrome が線の
+            // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）
             if let Some(n) = out.nodes.get_mut(g.first as usize) {
                 let fill = n.flags & HAS_FILL != 0;
                 let stroke = n.flags & HAS_STROKE != 0;
-                if fill != stroke && n.transform == g.transform {
+                let non_scaling = stroke && n.flags & NON_SCALING != 0;
+                if fill != stroke && !non_scaling && n.transform == g.transform {
                     if fill {
                         n.fill[3] *= g.opacity;
                     } else {
@@ -435,6 +442,9 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         } else if !keep {
             out.groups.truncate(gi);
         }
+        // Chrome が層にする群（中身があり、不透明度 < 1・混ぜ方・中に混ぜ方のある隔てのどれか。α に畳んだものも：Chrome は
+        // 層を出してから畳む）。外の群は、これが中にあれば α に畳まない（ADR-120 (1)）
+        chrome_layer = count > 0 && (g.opacity < 1.0 || blend || (g.isolate != 0 && has_blend));
         // 隔てた群の外へは、中の混ぜ方を伝えない
         if keep {
             has_blend = blend;
@@ -449,8 +459,8 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         if has_blend {
             p.has_blend = 1;
         }
-        // 群を作った（畳んで消えたものも）ことを、外の群まで伝える
-        if o.group != crate::xml::NONE || o.inner != 0 {
+        // Chrome が層にする群が中にあることを、外の群まで伝える
+        if chrome_layer || o.inner != 0 {
             p.inner = 1;
         }
     }

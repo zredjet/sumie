@@ -39,6 +39,8 @@ pub(crate) struct WalkItem {
     pub(crate) computed: Computed,
     /// 根からの変形（自分の変形まで。use は x・y を含み、svg は表示の領域の変形を含まない）
     pub(crate) ctm: Transform,
+    /// 子に掛ける変形（svg・use の中の symbol は表示の領域の変形を含む。群の中身の座標系）
+    pub(crate) ctm_children: Transform,
     /// 変形が解けた（外接矩形の要る `transform-box` の変形が途中になければ真）
     pub(crate) ctm_known: bool,
     /// 描く木に入る
@@ -232,6 +234,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             parent: NONE,
             computed: c0,
             ctm: root_own,
+            ctm_children: root_child,
             ctm_known: root_known,
             rendered: root_ok,
             viewport: size,
@@ -484,6 +487,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             parent: top.node,
             computed: own,
             ctm,
+            ctm_children: child_ctm,
             ctm_known: known_ctm,
             rendered,
             viewport: vp,

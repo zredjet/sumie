@@ -83,7 +83,8 @@ pub(crate) struct Group {
     pub(crate) end: u32,
     /// 不透明度（0〜1。描く段は四捨五入して 8 ビットにする）
     pub(crate) opacity: f64,
-    /// 群の要素の根からの変形（`WalkItem::ctm`。α への畳み込みが中の節と比べる。clip-path の座標系にも使う）
+    /// 群の中身の座標系（群の要素が子に掛ける根からの変形。svg・use の中の symbol は表示の領域の変形を含む。
+    /// `WalkItem::ctm_children`）。α への畳み込みが中の節と比べる（ADR-120 (2)）
     pub(crate) transform: Transform,
     /// 混ぜ方（`style::computed::BLEND_NORMAL` など）
     pub(crate) blend: u8,

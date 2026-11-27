@@ -1945,6 +1945,35 @@ fn layers_follow_chrome() {
         )(50, 50)[0],
         130
     );
+    // Chrome が層にしない子の群（隔てだけ・中身のない群・塗らない中身・節自身の隔て）は外の群の畳み込みを止めない
+    // （ADR-120 (1)。C1 のレビュー 3 回目の Chrome の値）
+    assert_eq!(white(&format!("<g opacity=\".7\"><g style=\"isolation:isolate\">{r7}</g></g>"))(50, 50)[0], 130);
+    assert_eq!(white(&format!("<g opacity=\".7\">{r7}<g opacity=\".5\"/></g>"))(50, 50)[0], 130);
+    assert_eq!(
+        white(&format!(
+            "<g opacity=\".7\">{r7}<g opacity=\".5\"><rect width=\"9\" height=\"9\" fill=\"none\"/></g></g>"
+        ))(50, 50)[0],
+        130
+    );
+    let r7i = "<rect width=\"100\" height=\"100\" fill-opacity=\".7\" style=\"isolation:isolate\"/>";
+    assert_eq!(white(&format!("<g opacity=\".7\">{r7i}</g>"))(50, 50)[0], 130);
+    // 表示の領域を作る要素の群は、自分の表示の領域の変形ごと畳む（ADR-120 (2)）
+    let p = pixel_at(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 50 50\" opacity=\".7\"><rect width=\"50\" height=\"50\" fill-opacity=\".7\"/></svg>",
+    );
+    assert_eq!(p(50, 50), [0, 0, 0, 125]);
+    assert_eq!(white(&format!("<svg opacity=\".7\" overflow=\"visible\" x=\"1\">{r7}</svg>"))(50, 50)[0], 130);
+    let sym = |own: &str, at_use: &str| {
+        white(&format!(
+            "<defs><symbol id=\"s\" viewBox=\"0 0 50 50\" overflow=\"visible\" {own}><rect width=\"50\" height=\"50\" fill-opacity=\".7\"/></symbol></defs><use href=\"#s\" width=\"100\" height=\"100\" {at_use}/>"
+        ))(50, 50)[0]
+    };
+    assert_eq!(sym("opacity=\".7\"", ""), 130);
+    // use の opacity と symbol の viewBox の組は層のまま（Chrome 129）
+    assert_eq!(sym("", "opacity=\".7\""), 129);
+    // non-scaling-stroke の線だけの節は畳まない（Chrome は線の記録の中で変形を掛け直す）
+    let ns = "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"none\" stroke=\"#000\" stroke-opacity=\".7\" stroke-width=\"20\" vector-effect=\"non-scaling-stroke\"/>";
+    assert_eq!(white(&format!("<g opacity=\".7\">{ns}</g>"))(20, 50)[0], 129);
     // 不透明度 0 の群は何も描かない
     let p = pixel_at(&svg(
         "<g opacity=\"0\"><rect width=\"40\" height=\"40\" fill=\"#00ff00\"/><rect width=\"9\" height=\"9\"/></g>",

@@ -355,7 +355,8 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
   children: 範囲 }`・`Path { geometry: PathId, fill, stroke, paint_order, anti_alias, bbox }`・`Image`（呼び手のデコーダで
   読んだもの。ADR-16）
   - M3 の C1 の形（ADR-118）：描くパスの節の平らな並び（`PathNode`。変形は根までを掛けたもの）と、層に描く群の表
-    `Group { first, end, opacity, blend, isolate }`（節の番号の範囲。入れ子の範囲で、始まりの順）。群の入れ子の深さの上限
+    `Group { first, end, opacity, transform, blend, isolate }`（節の番号の範囲。入れ子の範囲で、始まりの順。`transform` は
+    群の中身の座標系。ADR-119 (4)・ADR-120 (2)）。群の入れ子の深さの上限
     （`group_depth`）と、根の要素の群の外の混ぜ方の印（`root_blend`）も持つ。clip・mask・filter は C2 から群に足す
 - 幾何（パスのデータ）は別の置き場に詰め、use で展開した節は同じ `PathId` を指す（写さない）
 - clipPath・mask・pattern・marker・filter の中身は、それぞれ木の中の部分の範囲として持ち、参照は番号で指す
