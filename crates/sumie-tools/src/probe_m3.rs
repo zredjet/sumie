@@ -793,7 +793,7 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
          ADR-113 (9)）。resvg は Kura の設定の 0.48.1（画像は描かない）、Chrome はヘッドレス（`--disable-gpu`）。試しの SVG は\n\
          このリポジトリのために書いたもの（MIT OR Apache-2.0）。絵を並べた頁は `local/decide/m3-diff-examples.html`（git の外）。\n\n\
          絵の試しの差は乗算済みの RGBA8 の成分の差：最大・平均・同じ画素の割合・どの成分も ±1 の内の割合・8/255 を超える画素の割合。\
-         「候補」は道具の中で画素ごとに求めた式（`crates/sumie-tools/src/probe_m3.rs`）。\n",
+         「候補」は道具の中で画素ごとに求めた式（`crates/sumie-tools/src/probe_m3.rs`・`probe_m3_cases.rs`・`probe_m3_more.rs`）。\n",
     );
     let _ = writeln!(md, "\nChrome：{version}\n");
     let mut html = String::from(

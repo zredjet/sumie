@@ -11,7 +11,8 @@
   中心で切る切り取りは CPU 描画の振る舞いで、GPU で描く Chrome とは違いうる。照合の相手（ADR-57 (2)）と同じ描き方に寄せる
   という意味で「Chrome」と書く
 - resvg は Kura の設定の 0.48.1（画像を描かない）
-- 1 回目のレビュー（重大 4・中 10・軽微 11）と 2 回目のレビュー（重大 2・中 11・軽微 4）を受けて試しと候補を足した
+- 1 回目のレビュー（重大 4・中 10・軽微 11）・2 回目（重大 2・中 11・軽微 4）・3 回目（重大 1・中 9・軽微 4）を受けて試しと候補を
+  足した
 
 ## グラデーション
 
@@ -22,17 +23,20 @@
   乗算済みの r・g・b に足し、[0, α] に切り詰めて四捨五入する。この候補と `grad-lin-opaque`・`grad-lin-alpha`・
   `grad-rad-dither`（放射）は全画素が同じ、`grad-lin-semi` は 99.9%、`grad-dither`（黒 → #202020）は 93.8% が同じ（残りは ±1）
   - 位置はキャンバスの画素の位置：isolation の g の中で (3,5) から描いた形（`grad-layer-dither`）は、キャンバスの位置の候補と
-    塗った所の 98% が同じで、中身の箱の左上からの位置の候補とは 48%
-  - fill-opacity .5（`grad-fill-opacity`）は「α .5 の stop にディザ」の候補と ±1（50% が同じ）。不透明度を掛ける所と丸めの
-    順は決まらない
+    塗った所の 99.9% が同じで、中身の箱の左上からの位置の候補とは 49%。clip-path で層を小さくした g（`grad-layer-clip-dither`）
+    もキャンバスの位置の候補と全画素が同じ
+  - fill-opacity .5（`grad-fill-opacity`）は、α を先に 8 ビット（128）にし、色 × 128/255 にディザを足して四捨五入し、[0, 128] に
+    切り詰める候補と全画素が同じ（実数の α .5 の stop にディザを足す候補は 50%）
   - resvg は揺らさない
 - `color-interpolation="linearRGB"`（`grad-linear-rgb`）：Chrome は linearRGB で補間する（候補と ±1）。resvg は無視して sRGB で
   補間する（Chrome と最大 74）。ADR-17 の「グラデーションの color-interpolation は無視する（resvg・Chrome と同じ）」の前提は
   Chrome については誤り
 - 焦点が円の外（`grad-rad-focal-out`・reflect・repeat の版）と円の上（`grad-rad-focal-edge`）：resvg・Chrome とも SVG 2 の
   2 つの円の円錐（円錐の外は透明）と同じ（±1）。焦点を円の縁や内に寄せる形とは最大 255 違う。`fr` も 2 つの円の式どおり
-- 退化した形（点の試し。両方とも同じ）：x1 = x2・y1 = y2 の linearGradient と r = 0 の radialGradient は最後の stop の色。
-  同じ中心で fr = r は最初の stop の色に近い色（`grad-degenerate-fr`）
+- 退化した形（点の試し）：
+  - x1 = x2・y1 = y2 の linearGradient と r = 0 の radialGradient は、pad なら最後の stop の色（両方とも）。repeat と reflect は
+    stop の平均の色（青と緑で (0,64,128)。linearGradient は両方とも、r = 0 の repeat は Chrome が平均・resvg が最後の stop）
+  - 同じ中心で fr = r は、円の内が最初の stop の色、外が最後の stop の色（両方とも。`grad-degenerate-fr`・`grad-degenerate-fr-out`）
 - stop の決まり（同じ offset の境・前より小さい offset を前の値に）は両方とも同じ
 - 塗らない場合（点の試し）：
   - stop が 0 なら、Chrome は代わりの色も使わず塗らない（resvg は代わりの色を使う）
@@ -57,7 +61,8 @@
     6 × 6 とは平均 3.0）
   - 縮小 scale(0.3)（`pat-down`。タイル 1.2 画素）は切り上げた 2 × 2 と ±1（ユーザー単位の 4 × 4 とは平均 11）
   - 3000 × 3000 画素のタイル（`pat-huge`）は、2048 × 2048 に縮めた格子を双線形で写す候補と ±1（等倍の理想とは最大 91）。
-    大きなタイルは格子を 2048 に抑えて描く
+    4000 × 1000 のタイル（`pat-huge-wide`。面積は 2048² より小さい）は縮めない候補と ±1（横だけ 2048 に縮める候補とは最大 67）。
+    抑えるのは格子の面積（2048 × 2048 まで。超えれば縦横を同じ比で縮めると見られる）
 - 円の中身の試し（`pat-scale-xy`・`pat-skew`）は、円の縁の反エイリアスの差が格子の差より大きく、見分けに使えない（矩形の試しに
   代えた）。`pat-rot-scale` は描く座標系の 12 × 12 の格子の候補と平均 1.7
 - resvg は違う：画素に揃えて描くので、`pat-frac` では大きさのそろわない四角（理想との平均 21）、`pat-offset` では鋭い四角
@@ -92,12 +97,13 @@
   - 子が 42 以下なら、Chrome は 1 つの形に合わせる。x=50.5 で接する 2 つの rect（`clip-seam`）の継ぎ目は α 255 で、全面の rect と
     全画素が同じ。同じ円を 2 つ持つ clipPath（`clip-twice`）は、1 つの円の clipPath と全画素が同じ。重なる 2 つの円（`clip-union`）
     は 1 つのパスにした塗りと最大 49（8 超は 0.30%。形を合わせる計算の丸めと見られる）。外に小さな rect を足して子 42 でも合わせる
-    （`clip-seam-42`）。中の use も合わせる（`clip-seam-use`）
+    （`clip-seam-42`）。中の use も合わせる（`clip-seam-use`）。display: none の子は数えない（子 43 のうち 1 つが display: none
+    なら合わせる。`clip-seam-43-hidden`）
   - 子が 43 以上か、clip-path を持つ子があると、子ごとの被覆を重ねる（継ぎ目は α 191 ほど。`clip-seam-43`・`clip-seam-many`・
     `clip-seam-clipchild`）
   - resvg はいつも子ごとに重ねる
 - 表示の領域と画像の切り取りの縁（Chrome）：
-  - 入れ子の svg（`viewport-clip-edge`・回した `clip-aa-pattern-viewport`）と use の symbol（`clip-aa-symbol`）は面積で切る
+  - 入れ子の svg（`viewport-clip-edge`・回した `clip-aa-rotated-svg`）と use の symbol（`clip-aa-symbol`）は面積で切る
     （反エイリアスあり。面積の候補と最大 22〜32、画素の中心の候補とは最大 128〜138）
   - image の slice の箱（`clip-aa-image-slice`）は面積で切る（最大 6）
   - marker の箱（`clip-aa-marker`）は画素の中心で切る（全画素が同じ。面積の候補とは最大 125）
@@ -127,8 +133,9 @@
 - 閉じた部分パスの頭と尻（`marker-closed`・`marker-polygon`）：Chrome は頭も尻も、閉じる区間と最初の区間の二等分に向ける
   （基準の絵と、塗った所の 91% が同じ）。resvg は頭を最初の区間・尻を閉じる区間に向ける
   - 閉じた部分パスが 2 つ（`marker-closed-two-ref`）：それぞれの頭と閉じる頂点を二等分に向けた基準の絵と、塗った所の 97% が同じ
-  - `z` のあとに続く区間（`marker-after-z-*`）：続く部分パスの頭も、閉じた部分パスの二等分に向ける基準の絵がいちばん近い（塗った
-    所の 91%。出る向きの基準は 87%、二等分の基準は 90%）。差は 3 つとも小さく、決めきれない
+  - `z` のあとに続く区間（`marker-after-z-*`）：Chrome は続く部分パスの暗黙の頭には marker を描かない（頭と z の頂点の 2 つは
+    閉じた部分パスの二等分）。暗黙の頭に描かない 5 個の基準の絵（`marker-after-z-five`）がいちばん近く（塗った所の 91.7%）、中身を
+    fill-opacity .5 にして重なりを濃さに出した版でも、5 個の基準（91.7%・最大 104）が 6 個の基準（86.2%・最大 139）より近い
   - 残りの差は、矢の後ろの辺を marker の箱で画素の中心で切ること（clip の節）と、回した矢の斜めの縁（±20 ほど。原因は未確かめ）
 - 弧（`marker-arc`）：resvg は弧を分けた 3 次曲線のつなぎ目にも mid の marker を描き、Chrome は命令の頂点だけ（SVG 2 のとおり）
 - viewBox と `preserveAspectRatio` の slice（`marker-viewbox-par`）：Chrome は marker の箱で切り、resvg は切らない
@@ -141,19 +148,21 @@
   固定小数の歩み：逆の倍率を f32 で持ち、y は行ごとに (y + 0.5) × 逆の倍率を 32.32 の固定小数に、x は始めの列の (始め + 0.5) ×
   逆の倍率から 32.32 の刻みを足していく。刻みの上の 4 ビットが重みで、8 ビットの整数で混ぜて切り捨てる。始めの列を画像の左の
   縁（ここでは 0）にすると、`img-up-auto` で全画素が同じ（実数の位置で 1/16 に丸める候補は 97%）
-  - Chrome の始めの列は、Chrome が描く span の左（タイルと切り取りで変わる）。sumie が寄せるなら、始めを決まった所（画像の左の
-    縁など）に決めて閉じた式（始め ＋ (x − 始め) × 刻み）で求めれば、範囲の描画と両立する
+  - 試しはどれも画像が (0,0) にあり、移動の項（画像の x・y と変形の移動）の入り方は照らしていない
+  - Chrome の始めの列が何で決まるか（描く span の左がタイルや切り取りで変わるか）は、表の数からは言えない（推測）。sumie が
+    寄せるなら、始めを決まった所（画像の左の縁など）に決めて閉じた式（始め ＋ (x − 始め) × 刻み）で求めれば、範囲の描画と両立する
   - 回したとき（`img-rotate`）も 1/16 の双線形の候補と塗った所の 95% が同じ（残りは画像の縁）
-  - 小数の位置に等倍で置いた画像（`img-frac-pos`）は、1/16 の双線形の候補と塗った所の 61%。画像の縁の扱い（面積で切るか）は
-    決まらない
+  - 小数の位置に等倍で置いた画像（`img-frac-pos`）は、画像の箱の面積の被覆 × 端の画素を延ばす 1/16 の双線形の候補と ±1（塗った
+    所の 74% が同じ）。画像の縁は面積で切り、外は端の画素を延ばして標本を取る
 - `pixelated`・`crisp-edges` の拡大は最近傍（全画素が同じ）
 - 縮小：
   - 元 ÷ 描く大きさ（縦横の小さい方）が 2 以上なら、2 × 2 の和を 4 で割って切り捨てる段（mipmap）を選び、そこから 1/16 の
     双線形で写す。16・24・32 画素への縮小、α のある画像（`img-down-alpha`）、`-webkit-optimize-contrast` の縮小は全画素が同じ
   - 2 未満なら段を選ばない：40・48・56・34（1.88）・33（1.94）画素と、縦横で比の違う 24 × 48・16 × 56（`img-down-xy2`：縦横の
     比 4 と 1.14。相乗平均の 2.14 なら段 1 のはずが段 0）は全画素が同じ。段は縮みの少ない軸の比で選ぶ
-  - 2 の冪でない大きさは合わない：100 → 30（段 1 の候補と塗った所の 70%、最大 16）、63 → 16（どの段の候補とも平均 11 以上）。
-    奇数の辺の段の作り方が違うと見られる
+  - 縮小も拡大と同じ固定小数の歩みで写す：100 → 30 は段 1（50 × 50）から固定小数の歩み（逆の倍率は f32 の 50/30）で全画素が
+    同じ（実数の位置で 1/16 に丸める候補は 70%）。合わないのは奇数の辺の段（63 → 16：どの候補とも平均 11 以上）で、奇数の辺の
+    段の作り方が違うと見られる
   - 回した縮小（`img-down-rotate`）は絵だけで、候補はない
 - `pixelated` の縮小は段を選ばない最近傍：標本の位置は floor((x + 0.5) × 比) で、比を 1/65536 の刻みに切り捨ててから掛ける
   （全画素が同じ。実数の比のままだと 44% しか同じでない）
@@ -177,9 +186,13 @@
   捨てる）。この決まりで書き下した matrix の基準の絵と、`css-3d-perspective`・`css-3d-rotatex`・`css-3d-matrix3d`・
   `css-3d-persp-origin`（原点 50 50 で (−25, −25) ずれる）・`css-3d-persp-rotatey-origin0` の全画素が同じ
 - `transform-box`（fill-box・content-box・view-box・stroke-box・border-box・g の fill-box）は Chrome が描く。stroke-box は線の箱の
-  左上（20,20）を原点にした基準の絵と全画素が同じ。border-box は stroke-box と同じ
-- `display: contents`：g・use・入れ子の svg は子を描き、rect・a は描かない（Chrome。resvg は rect も a も描く）。子を描く要素の
-  transform・opacity・use の x・入れ子の svg の viewBox と切り取りは効かない（Chrome。子は親がないものとして描く）
-- rect の `inline-size`・`block-size` は幅・高さになる。width を書いても inline-size が勝つ（Chrome）
+  左上（20,20）を原点にした基準の絵と全画素が同じ。border-box は stroke-box と同じ（`transform-box-border-b` の点 (30,60) が
+  線の箱なら塗らず、Chrome は塗らない）
+- `display: contents`：g・use・入れ子の svg は子を描き、rect・a は描かない（Chrome。resvg は rect も a も描く）。子を描く要素は
+  箱を作らない：その transform・opacity・use の x・入れ子の svg の viewBox と切り取りは効かない。受け継ぎは残る（g の fill は子に
+  受け継ぐ。`display-contents-inherit`）
+- rect の `inline-size`・`block-size` は幅・高さになる（Chrome）。width との勝ち負けはカスケードで決まる（論理と物理の組）：提示の
+  属性の width より style の inline-size が勝ち、同じ style では後ろの宣言が勝つ（`rect-inline-size-then-width`・
+  `rect-width-then-inline-size`）
 - 根の border・padding・margin・border-radius・position・box-shadow（`box-shadow-visible` で内側の影）と rect の outline は、Chrome
   が描くか中身をずらすか切る（ADR-113 (2) で既知の差にすると決めたもの）

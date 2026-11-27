@@ -89,7 +89,7 @@ fn clip_shots() -> Vec<Shot> {
         .model("面積で切る", area_cut(red, move |x, y| in_rect(x, y, r1))),
         Shot::new(
             g,
-            "clip-aa-pattern-viewport",
+            "clip-aa-rotated-svg",
             "入れ子の svg を 30° 回した表示の領域（中心 50.3,50.6・20 × 20）",
             100,
             100,
@@ -123,6 +123,17 @@ fn down_src(sw: u32, sh: u32, alpha: bool, w: u32, h: u32, level: u32, f: Filter
     Box::new(move |x, y| round_pm(t.sample((f64::from(x) + 0.5) * kx, (f64::from(y) + 0.5) * ky, f, false)))
 }
 
+/// [`down_src`] と同じ段から、Skia の CPU 描画の固定小数の歩み（逆の倍率は f32 の 段の大きさ ÷ 描く大きさ、始めは 0）で
+/// 写す候補（3 回目のレビュー）。
+fn down_fixed(sw: u32, sh: u32, alpha: bool, w: u32, h: u32, level: u32) -> PixelFn {
+    let mut t = Texels::from_straight(sw, sh, &tex_n(sw, sh, alpha));
+    for _ in 0..level {
+        t = t.half();
+    }
+    let inv = ((t.w as f32) / (w as f32), (t.h as f32) / (h as f32));
+    Box::new(move |x, y| round_pm(t.sample_fixed(i64::from(x), i64::from(y), inv, 0)))
+}
+
 /// 画像の縮小の段の選び方の残り（2 回目のレビュー）。
 fn image_shots() -> Vec<Shot> {
     let g = "画像（足し）";
@@ -149,7 +160,9 @@ fn image_shots() -> Vec<Shot> {
             Shot::new(g, name, what, w, h, &body)
                 .model("段 0 から 1/16 の双線形", down_src(sw, sh, alpha, w, h, 0, Filter::Bilinear16))
                 .model("段 1 から 1/16 の双線形", down_src(sw, sh, alpha, w, h, 1, Filter::Bilinear16))
-                .model("段 2 から 1/16 の双線形", down_src(sw, sh, alpha, w, h, 2, Filter::Bilinear16)),
+                .model("段 2 から 1/16 の双線形", down_src(sw, sh, alpha, w, h, 2, Filter::Bilinear16))
+                .model("段 0 から固定小数の歩み", down_fixed(sw, sh, alpha, w, h, 0))
+                .model("段 1 から固定小数の歩み", down_fixed(sw, sh, alpha, w, h, 1)),
         );
     }
     let url64 = png_data_url(64, 64, &tex_n(64, 64, false));
@@ -181,6 +194,20 @@ fn image_shots() -> Vec<Shot> {
                     return [0; 4];
                 }
                 round_pm(t.sample(u, v, Filter::Bilinear16, false))
+            })
+        })
+        .model("面積の被覆 × 端を延ばす 1/16 の双線形", {
+            let t = Texels::from_straight(8, 8, &tex_n(8, 8, false));
+            Box::new(move |x, y| {
+                let (px, py) = (f64::from(x), f64::from(y));
+                let ox = ((px + 1.0).min(18.3) - px.max(10.3)).max(0.0);
+                let oy = ((py + 1.0).min(18.6) - py.max(10.6)).max(0.0);
+                let cov = ox * oy;
+                if cov <= 0.0 {
+                    return [0; 4];
+                }
+                let s = t.sample(px + 0.5 - 10.3, py + 0.5 - 10.6, Filter::Bilinear16, false);
+                round_pm([s[0] * cov, s[1] * cov, s[2] * cov, s[3] * cov])
             })
         }),
     );
@@ -274,6 +301,37 @@ fn pattern_shots() -> Vec<Shot> {
     // 描く座標系で 3000 画素のタイル（Skia・cc は大きなタイルを 2048 などに縮めて描くと見られる。Kura の巨大なタイルに関わる）
     let big = (0.0, 0.0, 3000.0, 3000.0);
     let rr = (10.3, 10.6, 30.25, 20.5);
+    let wide = (10.3, 10.6, 30.25, 20.5);
+    let wide_model = |kx: f64, ky: f64| -> PixelFn {
+        Box::new(move |x, y| {
+            let (u, v) = ((f64::from(x) + 0.5) * kx - 0.5, (f64::from(y) + 0.5) * ky - 0.5);
+            let (x0, y0) = (u.floor(), v.floor());
+            let (fx, fy) = (u - x0, v - y0);
+            let mut a = 0.0;
+            for (dx, dy, w) in [
+                (0.0, 0.0, (1.0 - fx) * (1.0 - fy)),
+                (1.0, 0.0, fx * (1.0 - fy)),
+                (0.0, 1.0, (1.0 - fx) * fy),
+                (1.0, 1.0, fx * fy),
+            ] {
+                let c = (rect_cov(wide, (x0 + dx, y0 + dy), (kx, ky)) * 255.0).round() / 255.0;
+                a += c * w;
+            }
+            round_pm([0.0, 0.0, 0.0, a])
+        })
+    };
+    v.push(
+        Shot::new(
+            g,
+            "pat-huge-wide",
+            "4000 × 1000 のタイル（面積は 2048² より小さい。辺の上限なら横だけ縮める）",
+            100,
+            100,
+            "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"4000\" height=\"1000\"><rect x=\"10.3\" y=\"10.6\" width=\"30.25\" height=\"20.5\"/></pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>",
+        )
+        .model("縮めない（面積の上限）", wide_model(1.0, 1.0))
+        .model("横だけ 2048 に縮める（辺の上限）", wide_model(2048.0 / 4000.0, 1.0)),
+    );
     v.push(
         Shot::new(
             g,
@@ -318,11 +376,11 @@ fn grad_shots() -> Vec<Shot> {
     // 層の原点で位相がずれるか：中身を isolation: isolate の g に入れ、g の中で (3, 5) から描く
     let shifted: PixelFn = {
         let d = grad_model_dither(rb(), Spread::Pad, lt);
-        Box::new(move |x, y| if x >= 3 && (5..21).contains(&y) { d(x - 3, y - 5) } else { [0; 4] })
+        Box::new(move |x, y| if (3..259).contains(&x) && (5..21).contains(&y) { d(x - 3, y - 5) } else { [0; 4] })
     };
     let canvas_pos: PixelFn = {
         let d = grad_model_dither(rb(), Spread::Pad, move |x, _| Some((x - 3.0) / 256.0));
-        Box::new(move |x, y| if x >= 3 && (5..21).contains(&y) { d(x, y) } else { [0; 4] })
+        Box::new(move |x, y| if (3..259).contains(&x) && (5..21).contains(&y) { d(x, y) } else { [0; 4] })
     };
     vec![
         Shot::new(
@@ -336,8 +394,18 @@ fn grad_shots() -> Vec<Shot> {
             ),
         )
         .model("2 つの円 ＋ 8 × 8 のディザ", grad_model_dither(rb(), Spread::Pad, |x, y| conical((x, y), (50.0, 50.0), 0.0, (50.0, 50.0), 40.0))),
-        Shot::new(g, "grad-fill-opacity", "fill-opacity .5 のグラデーション（不透明度を掛けてからディザ）", 256, 16, &lin("", "fill-opacity=\".5\""))
-            .model("α .5 の stop ＋ 8 × 8 のディザ", grad_model_dither(half(), Spread::Pad, lt)),
+        Shot::new(g, "grad-fill-opacity", "fill-opacity .5 のグラデーション（不透明度とディザの順）", 256, 16, &lin("", "fill-opacity=\".5\""))
+            .model("α .5 の stop ＋ 8 × 8 のディザ", grad_model_dither(half(), Spread::Pad, lt))
+            .model("α を先に 8 ビット（128）にし、色 × 128/255 にディザ", {
+                let st = rb();
+                Box::new(move |x, y| {
+                    let t = (f64::from(x) + 0.5) / 256.0;
+                    let c = crate::probe_m3::grad_color(&st, t, false);
+                    let d = crate::probe_m3::dither(x, y);
+                    let q = |v: f64| (v * 128.0 / 255.0 + d).round().clamp(0.0, 128.0) as u8;
+                    [q(c[0]), q(c[1]), q(c[2]), 128]
+                })
+            }),
         Shot::new(
             g,
             "grad-layer-dither",
@@ -348,6 +416,22 @@ fn grad_shots() -> Vec<Shot> {
         )
         .model("ディザはキャンバスの位置で", canvas_pos)
         .model("ディザは中身の箱の左上からの位置で", shifted),
+        Shot::new(
+            g,
+            "grad-layer-clip-dither",
+            "clip-path（x=101..201）と isolation の g の中のグラデーション（層が小さくてもディザの位置が変わらないか）",
+            264,
+            24,
+            "<linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x1=\"3\" x2=\"259\"><stop offset=\"0\" stop-color=\"#ff0000\"/><stop offset=\"1\" stop-color=\"#0000ff\"/></linearGradient><clipPath id=\"c\"><rect x=\"101\" y=\"0\" width=\"100\" height=\"24\"/></clipPath><g style=\"isolation:isolate\" clip-path=\"url(#c)\"><rect x=\"3\" y=\"5\" width=\"256\" height=\"16\" fill=\"url(#g)\"/></g>",
+        )
+        .model("ディザはキャンバスの位置で", {
+            let d = grad_model_dither(rb(), Spread::Pad, move |x, _| Some((x - 3.0) / 256.0));
+            Box::new(move |x, y| if (101..201).contains(&x) && (5..21).contains(&y) { d(x, y) } else { [0; 4] })
+        })
+        .model("ディザは切った層の左上（101, 5）からの位置で", {
+            let d = grad_model_dither(rb(), Spread::Pad, move |x, _| Some((x + 98.0) / 256.0));
+            Box::new(move |x, y| if (101..201).contains(&x) && (5..21).contains(&y) { d(x - 101, y - 5) } else { [0; 4] })
+        }),
     ]
 }
 
@@ -387,25 +471,45 @@ fn marker_shots() -> Vec<Shot> {
         )
         .reference(&two),
     ];
-    // z のあとに続く区間：(20,20) の頭と閉じる頂点は二等分。続く部分パスの頭の向きを 3 通りの基準の絵で
+    // z のあとに続く区間：(20,20) の頭と閉じる頂点は二等分。続く部分パスの頭（暗黙の頭）の向きを 3 通りと、暗黙の頭に描かない
+    // 形（5 個）の基準の絵で。中身を fill-opacity .5 にした版は、重なりの数が濃さに出る（3 回目のレビュー：Chrome は暗黙の頭に
+    // 描かないと見られる）
     let (f, s2, cl) = (ang(60.0, 0.0), ang(-30.0, 60.0), ang(-30.0, -60.0));
     let out = ang(70.0, 70.0);
-    for (name, what, v4) in [
-        ("marker-after-z-out", "z のあと：続く部分パスの頭は出る向き（45°）", out),
-        ("marker-after-z-bis", "z のあと：続く部分パスの頭は閉じる区間と出る向きの二等分", bis(cl, out)),
-        ("marker-after-z-closed", "z のあと：続く部分パスの頭も閉じた部分パスの二等分", bis(cl, f)),
+    let arrow_op = |x: f64, y: f64, deg: f64, half: bool| {
+        let op = if half { " fill-opacity=\".5\"" } else { "" };
+        format!(
+            "<path d=\"M0 0L10 5L0 10z\" fill=\"#c00\"{op} transform=\"translate({x} {y}) rotate({deg}) scale(1.2) translate(-5 -5)\"/>"
+        )
+    };
+    for (name, what, v4, half) in [
+        ("marker-after-z-out", "z のあと：暗黙の頭は出る向き（45°。6 個）", Some(out), false),
+        ("marker-after-z-bis", "z のあと：暗黙の頭は閉じる区間と出る向きの二等分（6 個）", Some(bis(cl, out)), false),
+        ("marker-after-z-closed", "z のあと：暗黙の頭も閉じた部分パスの二等分（6 個）", Some(bis(cl, f)), false),
+        ("marker-after-z-five", "z のあと：暗黙の頭には描かない（5 個）", None, false),
+        ("marker-after-z-five-half", "中身を fill-opacity .5 にした形：暗黙の頭に描かない 5 個の基準", None, true),
+        (
+            "marker-after-z-six-half",
+            "中身を fill-opacity .5 にした形：暗黙の頭も二等分の 6 個の基準",
+            Some(bis(cl, f)),
+            true,
+        ),
     ] {
-        let body = format!(
-            "<path d=\"M20 20L80 20L50 80zL90 90\" {stroke}/>{}{}{}{}{}{}",
-            arrow_at(20.0, 20.0, bis(cl, f)),
-            arrow_at(80.0, 20.0, bis(f, s2)),
-            arrow_at(50.0, 80.0, bis(s2, cl)),
-            arrow_at(20.0, 20.0, bis(cl, f)),
-            arrow_at(20.0, 20.0, v4),
-            arrow_at(90.0, 90.0, out)
+        let mut body = format!(
+            "<path d=\"M20 20L80 20L50 80zL90 90\" {stroke}/>{}{}{}{}",
+            arrow_op(20.0, 20.0, bis(cl, f), half),
+            arrow_op(80.0, 20.0, bis(f, s2), half),
+            arrow_op(50.0, 80.0, bis(s2, cl), half),
+            arrow_op(20.0, 20.0, bis(cl, f), half)
         );
+        if let Some(a) = v4 {
+            body += &arrow_op(20.0, 20.0, a, half);
+        }
+        body += &arrow_op(90.0, 90.0, out, half);
+        let marker =
+            if half { arrow.replace("fill=\"#c00\"", "fill=\"#c00\" fill-opacity=\".5\"") } else { arrow.to_string() };
         v.push(
-            Shot::new(g, name, what, 100, 100, &format!("{arrow}<path d=\"M20 20L80 20L50 80zL90 90\" {line}/>"))
+            Shot::new(g, name, what, 100, 100, &format!("{marker}<path d=\"M20 20L80 20L50 80zL90 90\" {line}/>"))
                 .reference(&body),
         );
     }
@@ -577,5 +681,81 @@ pub(crate) fn points() -> Vec<Probe> {
     };
     v.push(iso("iso-css-transform", "CSS の transform: translate(0px) の g", "transform:translate(0px)"));
     v.push(iso("iso-3d-transform", "3 次元の transform: translateZ(0) の g", "transform:translateZ(0)"));
+    // 3 回目のレビューの足し
+    let extra = |extra_children: usize, hidden: &str| {
+        format!(
+            "<clipPath id=\"c\"><rect width=\"50.5\" height=\"100\"/><rect x=\"50.5\" width=\"49.5\" height=\"100\"/>{hidden}{}</clipPath><rect width=\"100\" height=\"100\" fill=\"green\" clip-path=\"url(#c)\"/>",
+            (0..extra_children)
+                .map(|i| format!("<rect x=\"{}\" y=\"200\" width=\"1\" height=\"1\"/>", i * 2))
+                .collect::<String>()
+        )
+    };
+    let mut p = on_red(
+        cl,
+        "clip-seam-43-hidden",
+        "子 43 のうち 1 つが display: none（数えなければ 42 で 1 つの形に合わせる）",
+        &extra(40, "<rect x=\"300\" y=\"300\" width=\"1\" height=\"1\" style=\"display:none\"/>"),
+        (50, 50),
+    );
+    p.no = [96, 96, 0];
+    v.push(p);
+    v.extend([
+        shows_red(
+            cs,
+            "transform-box-border-b",
+            "transform-box: border-box の原点が線の箱なら (30,60) は塗らず、図形の箱なら塗る",
+            "<rect x=\"30\" y=\"40\" width=\"40\" height=\"20\" fill=\"green\" stroke=\"green\" stroke-width=\"20\" style=\"transform-box:border-box;transform-origin:0 0;transform:rotate(90deg)\"/>",
+            (30, 60),
+        ),
+        shows_red(
+            cs,
+            "rect-inline-size-then-width",
+            "style に inline-size: 100px のあとに width: 30px（あとの宣言が勝てば幅 30）",
+            "<rect height=\"100\" fill=\"green\" style=\"inline-size:100px;width:30px\"/>",
+            (90, 50),
+        ),
+        on_red(
+            cs,
+            "rect-width-then-inline-size",
+            "style に width: 30px のあとに inline-size: 100px（あとの宣言が勝てば幅 100）",
+            "<rect height=\"100\" fill=\"green\" style=\"width:30px;inline-size:100px\"/>",
+            (90, 50),
+        ),
+        on_red(
+            cs,
+            "display-contents-inherit",
+            "display: contents の g の fill は子に受け継ぐ",
+            "<g fill=\"green\" style=\"display:contents\"><rect width=\"100\" height=\"100\"/></g>",
+            (50, 50),
+        ),
+        on_red(
+            gr,
+            "grad-degenerate-lin-repeat",
+            "x1 = x2 の linearGradient の repeat（最後の stop の緑か、平均の色か）",
+            "<linearGradient id=\"g\" x1=\".5\" x2=\".5\" spreadMethod=\"repeat\"><stop offset=\"0\" stop-color=\"blue\"/><stop offset=\"1\" stop-color=\"green\"/></linearGradient><rect width=\"100\" height=\"100\" fill=\"url(#g)\"/>",
+            (50, 50),
+        ),
+        on_red(
+            gr,
+            "grad-degenerate-lin-reflect",
+            "x1 = x2 の linearGradient の reflect",
+            "<linearGradient id=\"g\" x1=\".5\" x2=\".5\" spreadMethod=\"reflect\"><stop offset=\"0\" stop-color=\"blue\"/><stop offset=\"1\" stop-color=\"green\"/></linearGradient><rect width=\"100\" height=\"100\" fill=\"url(#g)\"/>",
+            (50, 50),
+        ),
+        on_red(
+            gr,
+            "grad-degenerate-rad-repeat",
+            "r = 0 の radialGradient の repeat",
+            "<radialGradient id=\"g\" r=\"0\" spreadMethod=\"repeat\"><stop offset=\"0\" stop-color=\"blue\"/><stop offset=\"1\" stop-color=\"green\"/></radialGradient><rect width=\"100\" height=\"100\" fill=\"url(#g)\"/>",
+            (50, 50),
+        ),
+        on_red(
+            gr,
+            "grad-degenerate-fr-out",
+            "同じ中心で fr = r の円の外（角の (5,5)。緑なら最後の stop）",
+            "<radialGradient id=\"g\" r=\".4\" fr=\".4\"><stop offset=\"0\" stop-color=\"blue\"/><stop offset=\"1\" stop-color=\"green\"/></radialGradient><rect width=\"100\" height=\"100\" fill=\"url(#g)\"/>",
+            (5, 5),
+        ),
+    ]);
     v
 }
