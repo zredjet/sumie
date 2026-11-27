@@ -115,7 +115,21 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m3-probe/box-shadow-visible.svg", BOX, 0.29560, 0.0, 0, 68),
     rule("tests/svg/m3-probe/hair-dense.svg", HAIR, 0.05020, 0.05020, 0, 0),
     rule("tests/svg/m3-probe/hair-overlap.svg", HAIR, 0.03860, 0.03840, 0, 0),
+    rule("resvg/tests/masking/clipPath/recursive-on-child.svg", CLIP_CYCLE, 0.09607, 0.09660, 255, 3552),
+    rule("resvg/tests/masking/clipPath/recursive-on-self.svg", CLIP_CYCLE, 0.09607, 0.09660, 255, 3552),
+    rule("tests/svg/m3-probe/clip-twice.svg", CLIP_SUM_EDGE, 0.02420, 0.01670, 0, 10),
+    rule("real/flag-icons/flags/4x3/ba.svg", SLIVER, 0.00582, 0.00746, 0, 103),
+    rule("real/flag-icons/flags/4x3/im.svg", SLIVER, 0.01211, 0.00963, 0, 2),
+    rule("real/flag-icons/flags/4x3/pf.svg", SLIVER, 0.01016, 0.01000, 0, 4),
 ];
+
+/// clip・mask の参照の輪（ADR-123 (7)）。
+const CLIP_CYCLE: &str = "ADR-123 (7)：clip・mask の参照の輪は、輪に入る参照をすべて使わない（M2 の輪の扱い。Chrome と resvg は参照する要素から入って戻る参照だけを切る）";
+/// clip の子の和の近似（ADR-123 (4)）。
+const CLIP_SUM_EDGE: &str =
+    "ADR-114 (6)・ADR-123 (4)：clip の子の和は被覆の和を 255 で頭打ちにして近似する（同じ縁が重なると Chrome の形の和より濃い）";
+/// 前からの塗りの差で、clip を描くようになって見えたもの（ADR-123 (7)）。
+const SLIVER: &str = "ADR-123 (7)：前からの塗りの差（Chrome は副走査線より細いくさびや細い形を描かない。clip を外しても同じ差で、C2 で clip を描くようになって見えた）";
 
 /// CSS の箱のプロパティ（ADR-113 (2)）。
 const BOX: &str = "ADR-113 (2)：根の border・padding・margin・角の丸み・position・box-shadow と要素の outline は描かずに警告する（Chrome は描くか中身をずらす）";
