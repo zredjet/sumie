@@ -1463,6 +1463,14 @@ fn effects(
                 let buf = bufs.of(s.src);
                 let mut v = Values::new(buf, s.value, budget);
                 match v.paint()? {
+                    // mask の画像の url で data: のもの（と、escape のあるもの）は文書の中の mask の要素でない画像：まだ描かない
+                    // （NotYet。M7。黙って mask なしにしない。C2b-B の 1 回目のレビュー。ADR-137）
+                    Some(Paint::Url { href, escaped, .. })
+                        if !is_clip && (escaped || crate::style::valid::starts_data(href.of(buf), budget)?) =>
+                    {
+                        c.fx |= FX_MASK;
+                        CPaint::NONE
+                    }
                     Some(Paint::Url { href, escaped, fallback: Fallback::Unset }) if v.at_end()? => {
                         CPaint::of(Paint::Url { href, escaped, fallback: Fallback::Unset }, s.src)
                     }

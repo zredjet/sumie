@@ -2909,3 +2909,28 @@ fn mask_shorthand_and_mode_follow_chrome() {
         assert_eq!(pixel_at(&svg(&format!("{}{el}", red(0))))(50, 75)[0], 0, "{el}");
     }
 }
+
+/// C2b-B の 1 回目のレビューの形（ADR-137）：属性の mask の単位のない数は描き、位置・大きさの数学の関数と data: の画像の
+/// mask はまだ描かない（黙って mask なしにしない）。
+#[test]
+fn mask_review1_cases() {
+    let m = r##"<rect width="100" height="100" fill="#fff"/><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="50" fill="#fff"/></mask>"##;
+    for el in [
+        r##"<rect width="100" height="100" fill="#008000" mask="url(#m) 10 20"/>"##,
+        r##"<rect width="100" height="100" fill="#008000" mask="url(#m) 0 0 / 10 20 alpha"/>"##,
+    ] {
+        let p = pixel_at(&svg(&format!("{m}{el}")));
+        assert_eq!((p(50, 25)[0], p(50, 75)[0]), (0, 255), "{el}");
+    }
+    for css in [
+        "mask: url(#m) calc(10px + 5px)",
+        "mask: url(#m) 0 0 / round(up, 5px, 2px)",
+        "-webkit-mask: url(#m) min(10px, 5%)",
+        "mask: url(&quot;data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E&quot;)",
+        "-webkit-mask-image: url(&quot;data:image/png;base64,AAAA&quot;)",
+        "mask-image: url(data:image/png;base64,AAAA)",
+    ] {
+        assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" style="{css}"/>"##)), Later::Mask, "{css}");
+    }
+    assert_eq!(not_yet(&format!(r##"{m}<rect width="100" height="100" mask="url(#m) calc(10)"/>"##)), Later::Mask);
+}

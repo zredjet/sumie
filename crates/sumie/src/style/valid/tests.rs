@@ -217,7 +217,6 @@ fn mask_values_follow_chrome() {
         "url(#B) bogus",
         "url(#B) url(#A)",
         "url(#B) 10",
-        "url(#B) calc(10px + red)",
         "url(#B) 10px / 10px 20px 30px",
         "url(#B) add add",
         "url(#B) xor",
@@ -278,5 +277,47 @@ fn mask_values_follow_chrome() {
         for v in bad {
             assert!(!ok(name, v), "{name}: {v}");
         }
+    }
+}
+
+/// mask のまとめの属性は単位のない数も受け、位置・大きさの数学の関数は確かめずに受けて（`Unsure`）まだ描かない。CSS の
+/// 有限でない単位のない数は壊れた値。background の calc の中の round() の丸め方・clamp() の none は受ける（C2b-B の 1 回目の
+/// レビュー。ADR-137）。
+#[test]
+fn mask_review1_values() {
+    let cx = |attr: bool| Ctx { attr, unitless: attr, viewport: true };
+    let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
+    let run = |name: &str, v: &str, attr: bool| {
+        let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+        super::check(kind(name), v.as_bytes(), Span::new(0, v.len()), cx(attr), &budget).unwrap()
+    };
+    for v in [
+        "url(#B) 10 20",
+        "url(#B) 0 0 / 10 20",
+        "url(#B) alpha 10",
+        "url(#B) left 10 top 20 alpha",
+        "url(#B) +10 alpha",
+        "url(#B) 10e1",
+    ] {
+        assert_eq!(run("mask", v, true), Check::Sure, "属性 {v}");
+        assert_eq!(run("mask", v, false), Check::Bad, "CSS {v}");
+    }
+    for v in ["url(#B) 1e400 alpha", "url(#B) -1e400 alpha", "url(#B) 0 0 / 1e400 alpha", "url(#B) 1e400%"] {
+        assert_eq!(run("mask", v, false), Check::Bad, "{v}");
+    }
+    for v in [
+        "url(#B) calc(10px + 5)",
+        "url(#B) calc(10px + red)",
+        "url(#B) calc(round(up, 5px, 2px))",
+        "url(#B) clamp(none, 10px, none)",
+        "url(#B) 0 0 / calc(10px)",
+        "url(#B) abs(-10px) alpha",
+    ] {
+        assert_eq!(run("mask", v, false), Check::Unsure, "{v}");
+        assert_eq!(run("-webkit-mask", v, false), Check::Unsure, "-webkit-mask {v}");
+    }
+    assert_eq!(run("mask", "url(#B) calc(10)", true), Check::Unsure);
+    for v in ["red calc(round(up, 5px, 2px)) 0", "red clamp(none, 10px, none) 0", "red calc(round(nearest, 5px, 2px)) 0"] {
+        assert_ne!(run("background", v, false), Check::Bad, "{v}");
     }
 }

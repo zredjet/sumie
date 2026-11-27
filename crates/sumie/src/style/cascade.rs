@@ -197,7 +197,7 @@ impl FontRec {
             r.spans[1] = sp;
             r.present |= 2;
         }
-        if m.layers > 1 {
+        if m.layers > 1 || m.math {
             r.pad[0] = MASK_LAYERS;
         }
         r
@@ -223,7 +223,8 @@ impl FontRec {
     }
 }
 
-/// mask のまとめの層が 2 つ以上（[`FontRec::mask`]。分けた `mask-image` は宣言の値の全体を持つ：まだ描かない）。
+/// mask のまとめの層が 2 つ以上か、位置・大きさに数学の関数がある（[`FontRec::mask`]。分けた `mask-image` は宣言の値の全体を
+/// 持つ：まだ描かない。ADR-137）。
 const MASK_LAYERS: u8 = 1;
 
 /// `font` が決める長い名前（初めの 7 つは FontRec の順。残りは `font` が初期の値にするもの）。
@@ -556,7 +557,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<
             // mask のまとめの画像と mode も宣言ごとに 1 度だけ
             if info.ok != 0
                 && info.wide == WIDE_NONE
-                && let Some(rec) = short.mask_rec(info.prop, text, d.value, budget)?
+                && let Some(rec) = short.mask_rec(info.prop, text, d.value, false, budget)?
             {
                 info.font = fonts.len() as u32;
                 fonts.push(rec)?;
@@ -736,12 +737,20 @@ impl Shorthands {
         }
     }
 
-    /// まとめの `mask`・`-webkit-mask` の頭の層の画像と mode（宣言ごとに 1 度だけ求める。`-webkit-mask` は箱の言葉が違う）。
-    fn mask_rec(&self, id: PropertyId, s: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<FontRec>, Error> {
+    /// まとめの `mask`・`-webkit-mask` の頭の層の画像と mode（宣言ごとに 1 度だけ求める。`-webkit-mask` は箱の言葉が違う。
+    /// `attr`（プレゼンテーション属性）なら単位のない数も受ける）。
+    fn mask_rec(
+        &self,
+        id: PropertyId,
+        s: &[u8],
+        value: Span,
+        attr: bool,
+        budget: &Budget<'_>,
+    ) -> Result<Option<FontRec>, Error> {
         if Some(id) != self.mask && Some(id) != self.webkit_mask {
             return Ok(None);
         }
-        Ok(crate::style::valid::mask_parts(s, value, Some(id) == self.webkit_mask, budget)?.map(FontRec::mask))
+        Ok(crate::style::valid::mask_parts(s, value, Some(id) == self.webkit_mask, attr, budget)?.map(FontRec::mask))
     }
 }
 
@@ -1144,7 +1153,7 @@ impl Out<'_, '_> {
                 pad: [0; 3],
             };
             // 属性の mask はまとめの文法（頭の層の画像と mode を分ける）
-            let rec = if w.is_none() { self.short.mask_rec(id, buf, a.value, self.budget)? } else { None };
+            let rec = if w.is_none() { self.short.mask_rec(id, buf, a.value, true, self.budget)? } else { None };
             self.offer(id, Key { tier: 0, idx: k as u32, ..Key::default() }, spec, rec)?;
         }
         Ok(())
@@ -1189,7 +1198,7 @@ impl Out<'_, '_> {
             } else if info.wide == WIDE_NONE
                 && (Some(info.prop) == self.short.mask || Some(info.prop) == self.short.webkit_mask)
             {
-                self.short.mask_rec(info.prop, buf, d.value, budget)?
+                self.short.mask_rec(info.prop, buf, d.value, false, budget)?
             } else if info.wide == WIDE_NONE {
                 box_flag(info.prop, buf, d.value, budget)?.map(FontRec::image)
             } else {

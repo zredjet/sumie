@@ -114,9 +114,9 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         }
         // mask のまとめ（画像の関数は引数を確かめずに受ける）
         Kind::Mask | Kind::WebkitMask => {
-            return Ok(match mask_parts(s, range, kind == Kind::WebkitMask, budget)? {
+            return Ok(match mask_parts(s, range, kind == Kind::WebkitMask, cx.unitless, budget)? {
                 None => Check::Bad,
-                Some(m) if m.unsure => Check::Unsure,
+                Some(m) if m.unsure || m.math => Check::Unsure,
                 Some(_) => Check::Sure,
             });
         }
@@ -1358,7 +1358,7 @@ const IMAGE_WRAPPERS: &[&[u8]] = &[b"image", b"image-set", b"-webkit-image-set",
 
 /// URL が `data:` で始まるか（Chrome の URL の読みと同じく、頭の C0 の制御の字と空白を除き、どこにある ASCII の tab・LF・CR も
 /// 除いてから見る。単位 3 の 5 回目・6 回目のレビュー）。
-fn starts_data(b: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+pub(crate) fn starts_data(b: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
     let mut head = [0u8; 5];
     let mut n = 0usize;
     let mut leading = true;
@@ -1586,8 +1586,8 @@ pub(crate) fn background_color(s: &[u8], range: Span, budget: &Budget<'_>) -> Re
 }
 
 /// 位置と大きさの長さの部分か：長さか割合（負でもよい）・0 の数か、長さか割合の calc()・min()・max()・clamp()（中に長さでない
-/// 次元・数学の定数でない言葉・文字列があれば壊れた値。単位 3 の 4 回目のレビュー・C2b-B）。`background` と `mask` のまとめが
-/// 使う。
+/// 次元があれば壊れた値。字句をなめるだけの緩い確かめ。単位 3 の 4 回目のレビュー）。`background` のまとめが使う（`mask` の
+/// まとめは数学の関数を確かめずに受けてまだ描かない：[`mask_layer_of`]）。
 fn position_length(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
     let fname = |p: &Part, w: &[u8]| p.t.kind == Tk::Function && ident_is(s, p.t.inner, p.t.escaped, w);
@@ -1608,22 +1608,14 @@ fn position_length(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<bool, Erro
                     }
                     length = true;
                 }
-                // 数学の定数でない言葉・文字列・色の hash は壊れた値（`calc(10px + red)`。Chrome と同じ。C2b-B の照らし）
-                Tk::Ident
-                    if ![b"e".as_slice(), b"pi", b"infinity", b"-infinity", b"nan"]
-                        .iter()
-                        .any(|w| ident_is(s, t.inner, t.escaped, w)) =>
-                {
-                    return Ok(false);
-                }
-                Tk::Str | Tk::Hash | Tk::Url | Tk::BadUrl | Tk::BadString => return Ok(false),
                 _ => {}
             }
         }
     }
+    // 有限でない数（`1e400`）は壊れた値（FR-ST-15。Chrome と同じ。C2b-B の 1 回目のレビュー）
     match p.t.kind {
-        Tk::Percentage => Ok(true),
-        Tk::Number => Ok(p.t.value == 0.0),
+        Tk::Percentage => Ok(p.t.finite),
+        Tk::Number => Ok(p.t.finite && p.t.value == 0.0),
         Tk::Dimension => {
             let mut v = Values::new(s, p.span, budget);
             Ok(v.length(false)?.is_some() && v.at_end()?)
@@ -1836,18 +1828,27 @@ pub(crate) struct MaskParts {
     pub(crate) layers: u32,
     /// 引数を確かめない画像の関数（グラデーション・image-set など）がある
     pub(crate) unsure: bool,
+    /// 位置か大きさに数学の関数（calc() など）がある（Chrome が受けるかは型と形で決まる：確かめずに受け、まだ描かない）
+    pub(crate) math: bool,
 }
 
 /// `mask`（と属性）・`-webkit-mask` のまとめ（CSS Masking 1 §7.1）の形を確かめる（壊れていれば None）。層は `,` で分け、層
 /// ごとに 画像（`none`・`url()`・画像の関数）・位置（続いた `<bg-position>`）と直後の `/` と大きさ・繰り返し・箱 2 つまで・
 /// 合成（add・subtract・intersect・exclude）・mode（alpha・luminance・match-source）を、それぞれ 1 度まで（順は問わない）。
 /// 箱は `mask` が border-box・padding-box・content-box・fill-box・stroke-box・view-box と no-clip（1 つまで）、`-webkit-mask`
-/// が border-box・padding-box・content-box・border・padding・content と text（1 つまで）。Chrome と同じ（scratchpad の
-/// c2bb-gram の照らし。ADR-136）。
-pub(crate) fn mask_parts(s: &[u8], range: Span, webkit: bool, budget: &Budget<'_>) -> Result<Option<MaskParts>, Error> {
+/// が border-box・padding-box・content-box・border・padding・content と text（1 つまで）。`unitless`（プレゼンテーション属性）
+/// なら位置と大きさに単位のない数も受ける。位置と大きさの数学の関数は確かめずに受ける（[`MaskParts::math`]）。Chrome と同じ
+/// （scratchpad の c2bb-gram の照らし。ADR-136・ADR-137）。
+pub(crate) fn mask_parts(
+    s: &[u8],
+    range: Span,
+    webkit: bool,
+    unitless: bool,
+    budget: &Budget<'_>,
+) -> Result<Option<MaskParts>, Error> {
     let budget = budget_ref(budget);
     let mut lex = Lexer::over(s, range, budget);
-    let mut out = MaskParts { image: None, mode: None, layers: 0, unsure: false };
+    let mut out = MaskParts { image: None, mode: None, layers: 0, unsure: false, math: false };
     let mut layer: crate::mem::MVec<'_, Span> = crate::mem::MVec::new(budget);
     let mut ended = false;
     while !ended {
@@ -1892,26 +1893,61 @@ pub(crate) fn mask_parts(s: &[u8], range: Span, webkit: bool, budget: &Budget<'_
             }
             layer.push(Span { start: t.span.start, end })?;
         }
-        let Some((image, mode, unsure)) = mask_layer_of(s, layer.as_slice(), webkit, budget)? else {
+        let Some(l) = mask_layer_of(s, layer.as_slice(), webkit, unitless, budget)? else {
             return Ok(None);
         };
         if out.layers == 0 {
-            (out.image, out.mode) = (image, mode);
+            (out.image, out.mode) = (l.image, l.mode);
         }
-        out.unsure |= unsure;
+        out.unsure |= l.unsure;
+        out.math |= l.math;
         out.layers = out.layers.saturating_add(1);
     }
     Ok(Some(out))
 }
 
-/// mask の層 1 つを確かめる（画像と mode の範囲と、引数を確かめない画像の関数があるか。壊れていれば None）。
-#[allow(clippy::type_complexity, reason = "層の 3 つの値")]
+/// 位置と大きさに書ける CSS の数学の関数（CSS Values 4。mask のまとめでは確かめずに受ける）。
+const MATH_FUNCTIONS: &[&[u8]] = &[
+    b"calc",
+    b"-webkit-calc",
+    b"min",
+    b"max",
+    b"clamp",
+    b"round",
+    b"mod",
+    b"rem",
+    b"abs",
+    b"sign",
+    b"sin",
+    b"cos",
+    b"tan",
+    b"asin",
+    b"acos",
+    b"atan",
+    b"atan2",
+    b"pow",
+    b"sqrt",
+    b"hypot",
+    b"log",
+    b"exp",
+];
+
+/// mask の層 1 つ（[`mask_layer_of`]）。
+struct MaskLayer {
+    image: Option<Span>,
+    mode: Option<Span>,
+    unsure: bool,
+    math: bool,
+}
+
+/// mask の層 1 つを確かめる（画像と mode の範囲と、引数を確かめない画像の関数・数学の関数があるか。壊れていれば None）。
 fn mask_layer_of(
     s: &[u8],
     spans: &[Span],
     webkit: bool,
+    unitless: bool,
     budget: &Budget<'_>,
-) -> Result<Option<(Option<Span>, Option<Span>, bool)>, Error> {
+) -> Result<Option<MaskLayer>, Error> {
     let budget = budget_ref(budget);
     if spans.is_empty() {
         return Ok(None);
@@ -1924,7 +1960,23 @@ fn mask_layer_of(
     };
     let is = |p: &Part, w: &[u8]| p.t.kind == Tk::Ident && ident_is(s, p.t.inner, p.t.escaped, w);
     let isany = |p: &Part, ws: &[&[u8]]| ws.iter().any(|w| is(p, w));
-    let lp = |p: &Part| position_length(s, p, budget);
+    let math_fn =
+        |p: &Part| p.t.kind == Tk::Function && MATH_FUNCTIONS.iter().any(|w| ident_is(s, p.t.inner, p.t.escaped, w));
+    // 長さか割合（数学の関数は確かめずに受ける。属性なら有限の単位のない数も。負でもよい：位置）
+    let lp = |p: &Part| -> Result<bool, Error> {
+        if math_fn(p) || (unitless && p.t.kind == Tk::Number && p.t.finite) {
+            return Ok(true);
+        }
+        match p.t.kind {
+            Tk::Percentage => Ok(p.t.finite),
+            Tk::Number => Ok(p.t.finite && p.t.value == 0.0),
+            Tk::Dimension => {
+                let mut v = Values::new(s, p.span, budget);
+                Ok(v.length(false)?.is_some() && v.at_end()?)
+            }
+            _ => Ok(false),
+        }
+    };
     let h = |p: &Part| is(p, b"left") || is(p, b"right");
     let vt = |p: &Part| is(p, b"top") || is(p, b"bottom");
     let c = |p: &Part| is(p, b"center");
@@ -1939,6 +1991,7 @@ fn mask_layer_of(
     let (mut image, mut mode) = (None::<Span>, None::<Span>);
     let (mut position, mut repeat, mut composite, mut boxes, mut once, mut unsure) =
         (false, false, false, 0u8, false, false);
+    let mut math = false;
     let mut i = 0usize;
     while let Some(p) = part(i)? {
         budget.spend(cost::OP_STEP)?;
@@ -1962,6 +2015,7 @@ fn mask_layer_of(
             while n < 4 {
                 match part(i)? {
                     Some(q) if pos_token(&q)? => {
+                        math |= math_fn(&q);
                         if let Some(slot) = run.get_mut(n) {
                             *slot = Some(q);
                         }
@@ -1984,6 +2038,7 @@ fn mask_layer_of(
                 while k < 2 {
                     match part(i)? {
                         Some(q) if is(&q, b"auto") || (lp(&q)? && q.t.value >= 0.0) => {
+                            math |= math_fn(&q);
                             k = k.saturating_add(1);
                             i = i.saturating_add(1);
                         }
@@ -2036,7 +2091,7 @@ fn mask_layer_of(
         }
         return Ok(None);
     }
-    Ok(Some((image, mode, unsure)))
+    Ok(Some(MaskLayer { image, mode, unsure, math }))
 }
 
 /// `mask-mode` の形か（alpha・luminance・match-source の `,` で分けた並び。1 つ以上）。
