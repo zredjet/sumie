@@ -126,8 +126,7 @@ const KNOWN: &[Known] = &[
 /// clip・mask の参照の輪（ADR-123 (7)）。
 const CLIP_CYCLE: &str = "ADR-123 (7)：clip・mask の参照の輪は、輪に入る参照をすべて使わない（M2 の輪の扱い。Chrome と resvg は参照する要素から入って戻る参照だけを切る）";
 /// clip の子の和の近似（ADR-123 (4)）。
-const CLIP_SUM_EDGE: &str =
-    "ADR-114 (6)・ADR-123 (4)：clip の子の和は被覆の和を 255 で頭打ちにして近似する（同じ縁が重なると Chrome の形の和より濃い）";
+const CLIP_SUM_EDGE: &str = "ADR-114 (6)・ADR-123 (4)：clip の子の和は被覆の和を 255 で頭打ちにして近似する（同じ縁が重なると Chrome の形の和より濃い）";
 /// 前からの塗りの差で、clip を描くようになって見えたもの（ADR-123 (7)）。
 const SLIVER: &str = "ADR-123 (7)：前からの塗りの差（Chrome は副走査線より細いくさびや細い形を描かない。clip を外しても同じ差で、C2 で clip を描くようになって見えた）";
 
