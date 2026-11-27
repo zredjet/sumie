@@ -549,7 +549,13 @@ fn effect<'b>(
     };
     let rect = if rect.x1 > rect.x0 && rect.y1 > rect.y0 { rect } else { Rect::EMPTY };
     let m = u32::try_from(masks.len()).unwrap_or(u32::MAX);
-    masks.push(MaskInfo { transform: base, rect, alpha: tp.alpha, pad: [0; 7] })?;
+    // 参照する要素の mask-mode（alpha・luminance）は mask の要素の mask-type に勝つ（ADR-136）
+    let alpha = match e.mode {
+        crate::style::computed::MASK_MODE_ALPHA => 1,
+        crate::style::computed::MASK_MODE_LUMINANCE => 0,
+        _ => tp.alpha,
+    };
+    masks.push(MaskInfo { transform: base, rect, alpha, pad: [0; 7] })?;
     ops.push(Op { kind: OP_MASK_BEGIN, mode: 0, pad: [0; 2], a: m })?;
     stack.push(Task::op(OP_MASK_END, m))?;
     stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content))?;

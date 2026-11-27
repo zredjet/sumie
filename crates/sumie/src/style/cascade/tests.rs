@@ -311,3 +311,37 @@ fn fourth_review_cascade_cases() {
     let out = run(&svg, "::slotted(*)::first-line, #a {opacity:.5}");
     assert_eq!(get(&out, "a", "opacity"), None);
 }
+
+/// `mask`・`-webkit-mask` のまとめは `mask-image` と `mask-mode` に分ける（書かなければ initial）。`-webkit-mask-image` は
+/// `mask-image` の別名、`!important` の mask-mode は後のまとめに勝つ（Chrome と同じ。ADR-136）。
+#[test]
+fn mask_shorthand_expands() {
+    let cases = [
+        ("a", "mask: url(#m) alpha", "url(#m)", "alpha"),
+        ("b", "mask-mode: alpha; -webkit-mask: url(#m)", "url(#m)", "initial"),
+        ("c", "mask: url(#m); mask-mode: alpha", "url(#m)", "alpha"),
+        ("d", "mask: url(#m) alpha; -webkit-mask-image: url(#n)", "url(#n)", "alpha"),
+        ("e", "-webkit-mask-image: url(#n); mask: url(#m) 0 0 / 10px no-repeat", "url(#m)", "initial"),
+        ("f", "mask: url(#m); mask-mode: alpha !important; mask: url(#m) luminance", "url(#m)", "alpha"),
+        ("g", "mask: alpha", "initial", "alpha"),
+        ("h", "mask: inherit", "inherit", "inherit"),
+        ("i", "mask: url(#m), url(#n) alpha", "url(#m), url(#n) alpha", "initial"),
+        ("j", "mask: url(#m) luminance; mask: url(#n) bogus", "url(#m)", "luminance"),
+    ];
+    let mut body = String::new();
+    for (id, style, _, _) in cases {
+        body.push_str(&format!("<rect id=\"{id}\" style=\"{style}\"/>"));
+    }
+    // 属性の mask もまとめの文法（mode は書かなければ initial。CSS の mask-mode が勝つ）
+    body.push_str(
+        "<rect id=\"k\" mask=\"url(#m) alpha\"/><rect id=\"l\" mask=\"url(#m) alpha\" style=\"mask-mode: luminance\"/>",
+    );
+    let out = run(&format!("<svg {SVG}>{body}</svg>"), "");
+    for (id, style, image, mode) in cases {
+        assert_eq!(get(&out, id, "mask-image"), Some(image), "{style}");
+        assert_eq!(get(&out, id, "mask-mode"), Some(mode), "{style}");
+        assert_eq!(get(&out, id, "mask"), None, "{style}");
+    }
+    assert_eq!((get(&out, "k", "mask-image"), get(&out, "k", "mask-mode")), (Some("url(#m)"), Some("alpha")));
+    assert_eq!(get(&out, "l", "mask-mode"), Some("luminance"));
+}

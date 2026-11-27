@@ -105,13 +105,22 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
                 Some(_) => Check::Sure,
             });
         }
-        Kind::BackgroundImage => {
+        Kind::BackgroundImage | Kind::MaskImage => {
             return Ok(match image_list(s, range, budget)? {
                 None => Check::Bad,
                 Some(f) if f & (IMAGE_GRADIENT | IMAGE_FUNCTION) != 0 => Check::Unsure,
                 Some(_) => Check::Sure,
             });
         }
+        // mask のまとめ（画像の関数は引数を確かめずに受ける）
+        Kind::Mask | Kind::WebkitMask => {
+            return Ok(match mask_parts(s, range, kind == Kind::WebkitMask, budget)? {
+                None => Check::Bad,
+                Some(m) if m.unsure => Check::Unsure,
+                Some(_) => Check::Sure,
+            });
+        }
+        Kind::MaskMode => return Ok(Check::of(mask_mode_list(s, range, budget)?)),
         Kind::CssBox(rule) => {
             return Ok(match css_box(rule, s, range, cx, budget)? {
                 None => Check::Bad,
@@ -349,6 +358,10 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         | Kind::Font
         | Kind::Background
         | Kind::BackgroundImage
+        | Kind::MaskImage
+        | Kind::Mask
+        | Kind::WebkitMask
+        | Kind::MaskMode
         | Kind::CssBox(_)
         | Kind::Offset => false,
     };
@@ -1572,6 +1585,53 @@ pub(crate) fn background_color(s: &[u8], range: Span, budget: &Budget<'_>) -> Re
     Ok(Some(out))
 }
 
+/// 位置と大きさの長さの部分か：長さか割合（負でもよい）・0 の数か、長さか割合の calc()・min()・max()・clamp()（中に長さでない
+/// 次元・数学の定数でない言葉・文字列があれば壊れた値。単位 3 の 4 回目のレビュー・C2b-B）。`background` と `mask` のまとめが
+/// 使う。
+fn position_length(s: &[u8], p: &Part, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let fname = |p: &Part, w: &[u8]| p.t.kind == Tk::Function && ident_is(s, p.t.inner, p.t.escaped, w);
+    if [b"calc".as_slice(), b"min", b"max", b"clamp"].iter().any(|w| fname(p, w)) {
+        let mut lex = Lexer::over(s, p.span, budget);
+        let _ = lex.next()?;
+        let mut length = false;
+        loop {
+            budget.spend(cost::OP_STEP)?;
+            let t = lex.next()?;
+            match t.kind {
+                Tk::Eof => return Ok(length),
+                Tk::Percentage => length = true,
+                Tk::Dimension => {
+                    let mut v = Values::new(s, t.span, budget);
+                    if v.length(false)?.is_none() {
+                        return Ok(false);
+                    }
+                    length = true;
+                }
+                // 数学の定数でない言葉・文字列・色の hash は壊れた値（`calc(10px + red)`。Chrome と同じ。C2b-B の照らし）
+                Tk::Ident
+                    if ![b"e".as_slice(), b"pi", b"infinity", b"-infinity", b"nan"]
+                        .iter()
+                        .any(|w| ident_is(s, t.inner, t.escaped, w)) =>
+                {
+                    return Ok(false);
+                }
+                Tk::Str | Tk::Hash | Tk::Url | Tk::BadUrl | Tk::BadString => return Ok(false),
+                _ => {}
+            }
+        }
+    }
+    match p.t.kind {
+        Tk::Percentage => Ok(true),
+        Tk::Number => Ok(p.t.value == 0.0),
+        Tk::Dimension => {
+            let mut v = Values::new(s, p.span, budget);
+            Ok(v.length(false)?.is_some() && v.at_end()?)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// 1 つの層を確かめる（色の範囲と画像の印。壊れていれば None）。部分は範囲で受け、頭の字句をその都度読み直す。
 fn layer_of(s: &[u8], spans: &[Span], last: bool, budget: &Budget<'_>) -> Result<Option<(Option<Span>, u8)>, Error> {
     let budget = budget_ref(budget);
@@ -1585,41 +1645,7 @@ fn layer_of(s: &[u8], spans: &[Span], last: bool, budget: &Budget<'_>) -> Result
         }
     };
     let is = |p: &Part, w: &[u8]| p.t.kind == Tk::Ident && ident_is(s, p.t.inner, p.t.escaped, w);
-    let fname = |p: &Part, w: &[u8]| p.t.kind == Tk::Function && ident_is(s, p.t.inner, p.t.escaped, w);
-    // 長さか割合（負でもよい：位置）か、長さか割合の calc()・min()・max()・clamp()（中に長さでない次元があれば壊れた値。
-    // 単位 3 の 4 回目のレビュー）
-    let lp = |p: &Part| -> Result<bool, Error> {
-        if [b"calc".as_slice(), b"min", b"max", b"clamp"].iter().any(|w| fname(p, w)) {
-            let mut lex = Lexer::over(s, p.span, budget);
-            let _ = lex.next()?;
-            let mut length = false;
-            loop {
-                budget.spend(cost::OP_STEP)?;
-                let t = lex.next()?;
-                match t.kind {
-                    Tk::Eof => return Ok(length),
-                    Tk::Percentage => length = true,
-                    Tk::Dimension => {
-                        let mut v = Values::new(s, t.span, budget);
-                        if v.length(false)?.is_none() {
-                            return Ok(false);
-                        }
-                        length = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        match p.t.kind {
-            Tk::Percentage => Ok(true),
-            Tk::Number => Ok(p.t.value == 0.0),
-            Tk::Dimension => {
-                let mut v = Values::new(s, p.span, budget);
-                Ok(v.length(false)?.is_some() && v.at_end()?)
-            }
-            _ => Ok(false),
-        }
-    };
+    let lp = |p: &Part| position_length(s, p, budget);
     let h = |p: &Part| is(p, b"left") || is(p, b"right");
     let vt = |p: &Part| is(p, b"top") || is(p, b"bottom");
     let c = |p: &Part| is(p, b"center");
@@ -1795,6 +1821,245 @@ fn position_ok(
             }
             let [a, b] = kinds;
             Ok(count == 2 && (a != b || a == 3))
+        }
+    }
+}
+
+/// `mask`・`-webkit-mask` のまとめの値（[`mask_parts`]）。範囲は頭の層のもの。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MaskParts {
+    /// 画像（`none`・url・画像の関数）の範囲（書かなければ None）
+    pub(crate) image: Option<Span>,
+    /// mask-mode の言葉（alpha・luminance・match-source）の範囲（書かなければ None）
+    pub(crate) mode: Option<Span>,
+    /// 層の数
+    pub(crate) layers: u32,
+    /// 引数を確かめない画像の関数（グラデーション・image-set など）がある
+    pub(crate) unsure: bool,
+}
+
+/// `mask`（と属性）・`-webkit-mask` のまとめ（CSS Masking 1 §7.1）の形を確かめる（壊れていれば None）。層は `,` で分け、層
+/// ごとに 画像（`none`・`url()`・画像の関数）・位置（続いた `<bg-position>`）と直後の `/` と大きさ・繰り返し・箱 2 つまで・
+/// 合成（add・subtract・intersect・exclude）・mode（alpha・luminance・match-source）を、それぞれ 1 度まで（順は問わない）。
+/// 箱は `mask` が border-box・padding-box・content-box・fill-box・stroke-box・view-box と no-clip（1 つまで）、`-webkit-mask`
+/// が border-box・padding-box・content-box・border・padding・content と text（1 つまで）。Chrome と同じ（scratchpad の
+/// c2bb-gram の照らし。ADR-136）。
+pub(crate) fn mask_parts(s: &[u8], range: Span, webkit: bool, budget: &Budget<'_>) -> Result<Option<MaskParts>, Error> {
+    let budget = budget_ref(budget);
+    let mut lex = Lexer::over(s, range, budget);
+    let mut out = MaskParts { image: None, mode: None, layers: 0, unsure: false };
+    let mut layer: crate::mem::MVec<'_, Span> = crate::mem::MVec::new(budget);
+    let mut ended = false;
+    while !ended {
+        // 層を 1 つ集める（`background` のまとめと同じ分け方）
+        layer.clear();
+        loop {
+            let t = lex.next()?;
+            match t.kind {
+                Tk::Eof => {
+                    ended = true;
+                    break;
+                }
+                Tk::Comma => break,
+                Tk::Whitespace => continue,
+                Tk::BadString | Tk::BadUrl => return Ok(None),
+                _ => {}
+            }
+            let mut end = t.span.end;
+            if t.kind == Tk::Function {
+                let mut depth = 1u32;
+                loop {
+                    let u = lex.next()?;
+                    match u.kind {
+                        Tk::Eof => {
+                            end = range.end;
+                            break;
+                        }
+                        Tk::Function | Tk::LParen | Tk::LBracket | Tk::LBrace => depth = depth.saturating_add(1),
+                        Tk::RParen | Tk::RBracket | Tk::RBrace => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                end = u.span.end;
+                                break;
+                            }
+                        }
+                        Tk::BadString | Tk::BadUrl => return Ok(None),
+                        _ => {}
+                    }
+                }
+            } else if matches!(t.kind, Tk::LParen | Tk::LBracket | Tk::LBrace) {
+                return Ok(None);
+            }
+            layer.push(Span { start: t.span.start, end })?;
+        }
+        let Some((image, mode, unsure)) = mask_layer_of(s, layer.as_slice(), webkit, budget)? else {
+            return Ok(None);
+        };
+        if out.layers == 0 {
+            (out.image, out.mode) = (image, mode);
+        }
+        out.unsure |= unsure;
+        out.layers = out.layers.saturating_add(1);
+    }
+    Ok(Some(out))
+}
+
+/// mask の層 1 つを確かめる（画像と mode の範囲と、引数を確かめない画像の関数があるか。壊れていれば None）。
+#[allow(clippy::type_complexity, reason = "層の 3 つの値")]
+fn mask_layer_of(
+    s: &[u8],
+    spans: &[Span],
+    webkit: bool,
+    budget: &Budget<'_>,
+) -> Result<Option<(Option<Span>, Option<Span>, bool)>, Error> {
+    let budget = budget_ref(budget);
+    if spans.is_empty() {
+        return Ok(None);
+    }
+    let part = |i: usize| -> Result<Option<Part>, Error> {
+        match spans.get(i) {
+            Some(&sp) => Ok(Some(Part::of(s, sp, budget)?)),
+            None => Ok(None),
+        }
+    };
+    let is = |p: &Part, w: &[u8]| p.t.kind == Tk::Ident && ident_is(s, p.t.inner, p.t.escaped, w);
+    let isany = |p: &Part, ws: &[&[u8]]| ws.iter().any(|w| is(p, w));
+    let lp = |p: &Part| position_length(s, p, budget);
+    let h = |p: &Part| is(p, b"left") || is(p, b"right");
+    let vt = |p: &Part| is(p, b"top") || is(p, b"bottom");
+    let c = |p: &Part| is(p, b"center");
+    let pos_token = |p: &Part| -> Result<bool, Error> { Ok(h(p) || vt(p) || c(p) || lp(p)?) };
+    let boxes_ok: &[&[u8]] = if webkit {
+        &[b"border-box", b"padding-box", b"content-box", b"border", b"padding", b"content"]
+    } else {
+        &[b"border-box", b"padding-box", b"content-box", b"fill-box", b"stroke-box", b"view-box"]
+    };
+    // 1 度だけの言葉の箱（mask は no-clip、-webkit-mask は text）
+    let once_box: &[u8] = if webkit { b"text" } else { b"no-clip" };
+    let (mut image, mut mode) = (None::<Span>, None::<Span>);
+    let (mut position, mut repeat, mut composite, mut boxes, mut once, mut unsure) =
+        (false, false, false, 0u8, false, false);
+    let mut i = 0usize;
+    while let Some(p) = part(i)? {
+        budget.spend(cost::OP_STEP)?;
+        if image_flags(s, &p, budget)?.is_some() {
+            if image.is_some() {
+                return Ok(None);
+            }
+            image = Some(p.span);
+            unsure |= p.t.kind == Tk::Function && !ident_is(s, p.t.inner, p.t.escaped, b"url");
+            i = i.saturating_add(1);
+            continue;
+        }
+        // 位置（続いた 4 つまでの字句）と、直後の `/` と大きさ
+        if pos_token(&p)? {
+            if position {
+                return Ok(None);
+            }
+            position = true;
+            let mut run: [Option<Part>; 4] = [None; 4];
+            let mut n = 0usize;
+            while n < 4 {
+                match part(i)? {
+                    Some(q) if pos_token(&q)? => {
+                        if let Some(slot) = run.get_mut(n) {
+                            *slot = Some(q);
+                        }
+                        n = n.saturating_add(1);
+                        i = i.saturating_add(1);
+                    }
+                    _ => break,
+                }
+            }
+            if !position_ok(run.get(..n).unwrap_or(&[]), &h, &vt, &c, &lp)? {
+                return Ok(None);
+            }
+            if part(i)?.is_some_and(|q| q.t.kind == Tk::Delim && q.t.is_delim(b'/')) {
+                i = i.saturating_add(1);
+                if part(i)?.is_some_and(|q| is(&q, b"cover") || is(&q, b"contain")) {
+                    i = i.saturating_add(1);
+                    continue;
+                }
+                let mut k = 0u32;
+                while k < 2 {
+                    match part(i)? {
+                        Some(q) if is(&q, b"auto") || (lp(&q)? && q.t.value >= 0.0) => {
+                            k = k.saturating_add(1);
+                            i = i.saturating_add(1);
+                        }
+                        _ => break,
+                    }
+                }
+                if k == 0 {
+                    return Ok(None);
+                }
+            }
+            continue;
+        }
+        // 繰り返し（repeat-x・repeat-y は 1 つで、ほかは続いた 2 つまで）
+        let rep = |q: &Part| isany(q, &[b"repeat", b"space", b"round", b"no-repeat"]);
+        if is(&p, b"repeat-x") || is(&p, b"repeat-y") || rep(&p) {
+            if repeat {
+                return Ok(None);
+            }
+            repeat = true;
+            i = i.saturating_add(1);
+            if rep(&p) && part(i)?.is_some_and(|q| rep(&q)) {
+                i = i.saturating_add(1);
+            }
+            continue;
+        }
+        if isany(&p, boxes_ok) || is(&p, once_box) {
+            if boxes >= 2 || (is(&p, once_box) && once) {
+                return Ok(None);
+            }
+            once |= is(&p, once_box);
+            boxes = boxes.saturating_add(1);
+            i = i.saturating_add(1);
+            continue;
+        }
+        if isany(&p, &[b"add", b"subtract", b"intersect", b"exclude"]) {
+            if composite {
+                return Ok(None);
+            }
+            composite = true;
+            i = i.saturating_add(1);
+            continue;
+        }
+        if isany(&p, &[b"alpha", b"luminance", b"match-source"]) {
+            if mode.is_some() {
+                return Ok(None);
+            }
+            mode = Some(p.span);
+            i = i.saturating_add(1);
+            continue;
+        }
+        return Ok(None);
+    }
+    Ok(Some((image, mode, unsure)))
+}
+
+/// `mask-mode` の形か（alpha・luminance・match-source の `,` で分けた並び。1 つ以上）。
+fn mask_mode_list(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let mut lex = Lexer::over(s, range, budget);
+    let mut want_word = true;
+    loop {
+        budget.spend(cost::OP_STEP)?;
+        let t = lex.next()?;
+        match t.kind {
+            Tk::Whitespace => continue,
+            Tk::Eof => return Ok(!want_word),
+            Tk::Comma if !want_word => want_word = true,
+            Tk::Ident
+                if want_word
+                    && [b"alpha".as_slice(), b"luminance", b"match-source"]
+                        .iter()
+                        .any(|w| ident_is(s, t.inner, t.escaped, w)) =>
+            {
+                want_word = false;
+            }
+            _ => return Ok(false),
         }
     }
 }

@@ -330,7 +330,17 @@ impl Gen<'_, '_> {
             clipped = true;
         }
         if self.s.tail_chance(16) {
-            self.attr("mask", "url(#gm)");
+            // まとめの文法の mode と、層 1 つなら効かない言葉も（ADR-136）
+            let v = self
+                .s
+                .tail_pick(&[
+                    "url(#gm)",
+                    "url(#gm)",
+                    "url(#gm) alpha",
+                    "url(#gm) luminance 0 0 / 10px no-repeat fill-box",
+                ])
+                .to_string();
+            self.attr("mask", &v);
         }
         // CSS の基本の形の clip-path（ADR-130。属性を 2 度書かない）
         if !clipped && self.s.tail_chance(32) {

@@ -185,6 +185,24 @@ impl FontRec {
         r
     }
 
+    /// `mask`・`-webkit-mask` のまとめの頭の層の画像（`spans[0]`。書けば `present` の 1）と mode（`spans[1]`。`present` の 2）、
+    /// 層が 2 つ以上の印（`pad[0]` の [`MASK_LAYERS`]。ADR-136）。
+    fn mask(m: crate::style::valid::MaskParts) -> FontRec {
+        let mut r = FontRec::default();
+        if let Some(sp) = m.image {
+            r.spans[0] = sp;
+            r.present |= 1;
+        }
+        if let Some(sp) = m.mode {
+            r.spans[1] = sp;
+            r.present |= 2;
+        }
+        if m.layers > 1 {
+            r.pad[0] = MASK_LAYERS;
+        }
+        r
+    }
+
     /// 長い名前の `background-image` の画像の層の印（`pad[0]`）。
     fn image(flags: u8) -> FontRec {
         let mut r = FontRec::default();
@@ -204,6 +222,9 @@ impl FontRec {
         r
     }
 }
+
+/// mask のまとめの層が 2 つ以上（[`FontRec::mask`]。分けた `mask-image` は宣言の値の全体を持つ：まだ描かない）。
+const MASK_LAYERS: u8 = 1;
 
 /// `font` が決める長い名前（初めの 7 つは FontRec の順。残りは `font` が初期の値にするもの）。
 const FONT_LONGHANDS: [&[u8]; 11] = [
@@ -501,6 +522,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<
     let font_id = lookup(b"font", false);
     let background_id = lookup(b"background", false);
     let background_image_id = lookup(b"background-image", false);
+    let short = Shorthands::new();
     for (ri, r) in sheet.rules.as_slice().iter().enumerate() {
         // 当たらない規則（条件が偽）の宣言は確かめない（警告も出さない）
         if active.get(ri).copied().unwrap_or(0) == 0 {
@@ -530,6 +552,14 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<
             {
                 info.font = fonts.len() as u32;
                 fonts.push(FontRec::background(c))?;
+            }
+            // mask のまとめの画像と mode も宣言ごとに 1 度だけ
+            if info.ok != 0
+                && info.wide == WIDE_NONE
+                && let Some(rec) = short.mask_rec(info.prop, text, d.value, budget)?
+            {
+                info.font = fonts.len() as u32;
+                fonts.push(rec)?;
             }
             // 長い名前の `background-image` の画像の層の印も宣言ごとに 1 度だけ求める（木を作る段で読み直さない：読み直すと
             // 木を作る段の見積もりに入らない。単位 3 の 5 回目のレビュー）
@@ -683,6 +713,11 @@ struct Shorthands {
     background: Option<PropertyId>,
     background_color: Option<PropertyId>,
     background_image: Option<PropertyId>,
+    /// `mask`・`-webkit-mask` と、分けた長い名前
+    mask: Option<PropertyId>,
+    webkit_mask: Option<PropertyId>,
+    mask_image: Option<PropertyId>,
+    mask_mode: Option<PropertyId>,
 }
 
 impl Shorthands {
@@ -694,7 +729,19 @@ impl Shorthands {
             background: lookup(b"background", false),
             background_color: lookup(b"background-color", false),
             background_image: lookup(b"background-image", false),
+            mask: lookup(b"mask", false),
+            webkit_mask: lookup(b"-webkit-mask", false),
+            mask_image: lookup(b"mask-image", false),
+            mask_mode: lookup(b"mask-mode", false),
         }
+    }
+
+    /// まとめの `mask`・`-webkit-mask` の頭の層の画像と mode（宣言ごとに 1 度だけ求める。`-webkit-mask` は箱の言葉が違う）。
+    fn mask_rec(&self, id: PropertyId, s: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<FontRec>, Error> {
+        if Some(id) != self.mask && Some(id) != self.webkit_mask {
+            return Ok(None);
+        }
+        Ok(crate::style::valid::mask_parts(s, value, Some(id) == self.webkit_mask, budget)?.map(FontRec::mask))
     }
 }
 
@@ -760,7 +807,17 @@ impl Out<'_, '_> {
         if PROPS.get(usize::from(prop)).is_some_and(|p| p.name == b"all") {
             for (i, p) in PROPS.iter().enumerate() {
                 self.budget.spend(cost::OP_STEP)?;
-                if matches!(p.name, b"all" | b"direction" | b"unicode-bidi" | b"font" | b"background" | b"marker") {
+                if matches!(
+                    p.name,
+                    b"all"
+                        | b"direction"
+                        | b"unicode-bidi"
+                        | b"font"
+                        | b"background"
+                        | b"marker"
+                        | b"mask"
+                        | b"-webkit-mask"
+                ) {
                     continue;
                 }
                 let Ok(id) = PropertyId::try_from(i) else { continue };
@@ -800,6 +857,9 @@ impl Out<'_, '_> {
         }
         if name == b"background" {
             return self.offer_background(key, spec, font);
+        }
+        if name == b"mask" || name == b"-webkit-mask" {
+            return self.offer_mask(key, spec, font);
         }
         // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
         // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
@@ -881,6 +941,32 @@ impl Out<'_, '_> {
             self.put(id, key, s)?;
         }
         Ok(())
+    }
+
+    /// `mask`・`-webkit-mask` を `mask-image` と `mask-mode` に分ける（書いていなければ `initial`。層が 2 つ以上なら `mask-image`
+    /// は値の全体：まだ描かない。全体の言葉はそのまま。ほかの長い名前（位置・大きさ・繰り返し・箱・合成）は層 1 つなら効かない
+    /// ので置かない。範囲は宣言ごとに 1 度だけ求めたもの（`rec`）。Chrome と同じ。ADR-136）。
+    fn offer_mask(&mut self, key: Key, spec: Specified, rec: Option<FontRec>) -> Result<(), Error> {
+        let (Some(image_id), Some(mode_id)) = (self.short.mask_image, self.short.mask_mode) else {
+            return Ok(());
+        };
+        if spec.wide != WIDE_NONE {
+            self.put(image_id, key, Specified { prop: image_id, ..spec })?;
+            return self.put(mode_id, key, Specified { prop: mode_id, ..spec });
+        }
+        let Some(r) = rec else { return Ok(()) };
+        let unset = |id: PropertyId| Specified { prop: id, value: Span::default(), wide: WIDE_INITIAL, ..spec };
+        let image = if r.pad[0] & MASK_LAYERS != 0 {
+            Specified { prop: image_id, ..spec }
+        } else if r.present & 1 != 0 {
+            Specified { prop: image_id, value: r.spans[0], ..spec }
+        } else {
+            unset(image_id)
+        };
+        self.put(image_id, key, image)?;
+        let mode =
+            if r.present & 2 != 0 { Specified { prop: mode_id, value: r.spans[1], ..spec } } else { unset(mode_id) };
+        self.put(mode_id, key, mode)
     }
 
     /// `background` を `background-color` と `background-image` に分ける（色は最後の層の色の範囲。色がなければ `initial`。
@@ -1057,7 +1143,9 @@ impl Out<'_, '_> {
                 wide: wide_code(w),
                 pad: [0; 3],
             };
-            self.offer(id, Key { tier: 0, idx: k as u32, ..Key::default() }, spec, None)?;
+            // 属性の mask はまとめの文法（頭の層の画像と mode を分ける）
+            let rec = if w.is_none() { self.short.mask_rec(id, buf, a.value, self.budget)? } else { None };
+            self.offer(id, Key { tier: 0, idx: k as u32, ..Key::default() }, spec, rec)?;
         }
         Ok(())
     }
@@ -1098,6 +1186,10 @@ impl Out<'_, '_> {
                 crate::style::valid::background_color(buf, d.value, budget)?.map(FontRec::background)
             } else if self.short.background_image == Some(info.prop) && info.wide == WIDE_NONE {
                 crate::style::valid::image_list(buf, d.value, budget)?.map(FontRec::image)
+            } else if info.wide == WIDE_NONE
+                && (Some(info.prop) == self.short.mask || Some(info.prop) == self.short.webkit_mask)
+            {
+                self.short.mask_rec(info.prop, buf, d.value, budget)?
             } else if info.wide == WIDE_NONE {
                 box_flag(info.prop, buf, d.value, budget)?.map(FontRec::image)
             } else {

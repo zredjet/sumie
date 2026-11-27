@@ -182,6 +182,9 @@ pub(crate) struct Computed {
     /// 論理の大きさ（inline-size など）を書いた要素が縦書きか、その要素の width・height を `inherit` で受け継ぐ（受け継がない。
     /// 木を作る段が rect・image で断る：組が入れ替わる）
     pub(crate) logical_vertical: u8,
+    /// `mask-mode` の頭の層の値（[`MASK_MODE_MATCH`]・[`MASK_MODE_ALPHA`]・[`MASK_MODE_LUMINANCE`]。受け継がない。`inherit` は
+    /// 親の値。ADR-136）
+    pub(crate) mask_mode: u8,
     /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33 と 3 行目の m20・m21・m22・m23。2 次元の 6 項と合わせて
     /// 4 × 4 の全体。`transform: inherit` に 3 次元の個別の変形を重ねると 3 行目も要る。ADR-114 (8)・単位 B の 1 回目のレビュー）
     pub(crate) raw3: [f64; 10],
@@ -220,6 +223,11 @@ impl CDecl {
     pub(crate) const NONE: CDecl =
         CDecl { span: Span { start: 0, end: 0 }, src: 0, set: 0, pad: [0; 6], font_size: 0.0, line_height: 0.0 };
 }
+
+/// `mask-mode`（[`Computed::mask_mode`]）：match-source（mask の要素の mask-type）・alpha・luminance。
+pub(crate) const MASK_MODE_MATCH: u8 = 0;
+pub(crate) const MASK_MODE_ALPHA: u8 = 1;
+pub(crate) const MASK_MODE_LUMINANCE: u8 = 2;
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
 pub(crate) const IND_TRANSLATE: u8 = 1;
@@ -419,6 +427,7 @@ impl Computed {
             indiv_known: 1,
             vertical: 0,
             logical_vertical: 0,
+            mask_mode: MASK_MODE_MATCH,
             raw3: RAW3_2D,
             origin_z: 0.0,
             indiv: [0.0; 10],
@@ -472,11 +481,13 @@ pub(crate) struct PropIds {
     d: Option<PropertyId>,
     clip_path: Option<PropertyId>,
     filter: Option<PropertyId>,
-    mask: Option<PropertyId>,
+    /// `mask-image`・`mask-mode`（`mask`・`-webkit-mask` のまとめはカスケードで分ける。ADR-136）
+    mask_image: Option<PropertyId>,
+    mask_mode: Option<PropertyId>,
     blend: Option<PropertyId>,
     isolation: Option<PropertyId>,
-    /// 接頭辞つきの効果と `mask-image`・`-webkit-mask-box-image`（none でなければまだ描かない。ADR-101）
-    prefixed: [Option<PropertyId>; 7],
+    /// 接頭辞つきの効果と `-webkit-mask-box-image`（none でなければまだ描かない。ADR-101）
+    prefixed: [Option<PropertyId>; 4],
     /// CSS の個別の変形と offset-path・offset（none でなければまだ描かない）
     css_transform: [Option<PropertyId>; 5],
     content_visibility: Option<PropertyId>,
@@ -519,15 +530,13 @@ impl PropIds {
             d: lookup(b"d", false),
             clip_path: lookup(b"clip-path", false),
             filter: lookup(b"filter", false),
-            mask: lookup(b"mask", false),
+            mask_image: lookup(b"mask-image", false),
+            mask_mode: lookup(b"mask-mode", false),
             blend: lookup(b"mix-blend-mode", false),
             isolation: lookup(b"isolation", false),
             prefixed: [
                 lookup(b"-webkit-clip-path", false),
                 lookup(b"-webkit-filter", false),
-                lookup(b"-webkit-mask", false),
-                lookup(b"-webkit-mask-image", false),
-                lookup(b"mask-image", false),
                 lookup(b"-webkit-mask-box-image", false),
                 lookup(b"-webkit-mask-box-image-source", false),
             ],
@@ -581,10 +590,11 @@ struct Picked {
     d: Option<Specified>,
     clip_path: Option<Specified>,
     filter: Option<Specified>,
-    mask: Option<Specified>,
+    mask_image: Option<Specified>,
+    mask_mode: Option<Specified>,
     blend: Option<Specified>,
     isolation: Option<Specified>,
-    prefixed: [Option<Specified>; 7],
+    prefixed: [Option<Specified>; 4],
     css_transform: [Option<Specified>; 5],
     content_visibility: Option<Specified>,
     writing_mode: Option<Specified>,
@@ -656,8 +666,10 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.clip_path
         } else if id == ids.filter {
             &mut p.filter
-        } else if id == ids.mask {
-            &mut p.mask
+        } else if id == ids.mask_image {
+            &mut p.mask_image
+        } else if id == ids.mask_mode {
+            &mut p.mask_mode
         } else if id == ids.blend {
             &mut p.blend
         } else if id == ids.isolation {
@@ -827,6 +839,7 @@ pub(crate) fn compute(
         indiv: [0.0; 10],
         indiv_pct: [0.0; 2],
         logical_vertical: 0,
+        mask_mode: MASK_MODE_MATCH,
         clip_url: CPaint::NONE,
         mask_url: CPaint::NONE,
         clip_shape: CDecl::NONE,
@@ -1399,7 +1412,7 @@ fn effects(
     for (sp, bit, keep) in [
         (p.clip_path, FX_CLIP, b"none".as_slice()),
         (p.filter, FX_FILTER, b"none"),
-        (p.mask, FX_MASK, b"none"),
+        (p.mask_image, FX_MASK, b"none"),
         (p.blend, FX_BLEND, b"normal"),
         (p.isolation, FX_ISOLATE, b"auto"),
     ] {
@@ -1434,7 +1447,7 @@ fn effects(
         }
     }
     // clip-path・mask の url ただ 1 つの値（受け継がない。inherit は親の値。根の mask は CSS の箱の mask なので持たない）
-    for (sp, is_clip) in [(p.clip_path, true), (p.mask, false)] {
+    for (sp, is_clip) in [(p.clip_path, true), (p.mask_image, false)] {
         let Some(s) = sp.as_ref() else { continue };
         let url = match wide(s) {
             Some(true) => {
@@ -1463,6 +1476,25 @@ fn effects(
             c.mask_url = url;
         }
     }
+    // mask-mode の頭の層の値（受け継がない。inherit は親の値。ADR-136）
+    if let Some(s) = p.mask_mode.as_ref() {
+        budget.spend(cost::OP_STEP)?;
+        c.mask_mode = match wide(s) {
+            Some(true) => parent.mask_mode,
+            Some(false) => MASK_MODE_MATCH,
+            None => {
+                let buf = bufs.of(s.src);
+                let t = Values::new(buf, s.value, budget).next()?;
+                if t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"alpha") {
+                    MASK_MODE_ALPHA
+                } else if t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"luminance") {
+                    MASK_MODE_LUMINANCE
+                } else {
+                    MASK_MODE_MATCH
+                }
+            }
+        };
+    }
     // 混ぜ方の種類（受け継がない。inherit は親の値）
     if let Some(s) = p.blend.as_ref() {
         c.blend = match wide(s) {
@@ -1486,7 +1518,7 @@ fn effects(
         }
         // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
         // レビュー）
-        if k >= 5 && !root {
+        if k >= 2 && !root {
             continue;
         }
         budget.spend(cost::OP_STEP)?;

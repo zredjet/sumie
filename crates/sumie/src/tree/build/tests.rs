@@ -719,12 +719,20 @@ fn more_not_yet_features() {
         1
     );
     let m = "<mask id=\"m\"><rect width=\"5\" height=\"5\"/></mask>";
-    for css in ["mask: url(#m) luminance", "mask: url(#m) no-repeat", "mask: linear-gradient(transparent, transparent)"]
-    {
+    // グラデーションの画像と層 2 つ以上の mask はまだ描かない（M7。ADR-136）
+    for css in [
+        "mask: linear-gradient(transparent, transparent)",
+        "mask: url(#m), url(#m)",
+        "mask-image: url(#m), none",
+        "-webkit-mask-image: radial-gradient(red, blue)",
+    ] {
         assert_eq!(not_yet(&format!("{m}{r} style=\"{css}\"/>")), Later::Mask, "{css}");
     }
-    // url だけの mask は描く（M3 の C2。ADR-123）
-    assert!(build(&svg(&format!("{m}{r} style=\"mask: url(#m)\"/>"))).is_ok());
+    // url だけの mask は描く（M3 の C2。ADR-123）。まとめの言葉のある層 1 つの url も（C2b-B。ADR-136）
+    for css in ["mask: url(#m)", "mask: url(#m) luminance", "mask: url(#m) no-repeat", "-webkit-mask: url(#m) padding"]
+    {
+        assert!(build(&svg(&format!("{m}{r} style=\"{css}\"/>"))).is_ok(), "{css}");
+    }
     for p in ["clip-path", "-webkit-clip-path"] {
         let css = format!("{p}: shape(from 0 0, line to 20px 0, line to 0 20px, close)");
         assert_eq!(not_yet(&format!("{r} style=\"{css}\"/>")), Later::Clip, "{css}");
@@ -2841,5 +2849,63 @@ fn clip_shapes_review3_cases() {
     for clip in ["url(#c)", "\\75 rl(#c)", "URL( '#c' )", "none"] {
         let e = estimate(clip);
         assert!(e + 400 * crate::cost::SBOX_ARC <= shaped, "{clip}: {e} {shaped}");
+    }
+}
+
+/// mask のまとめの形と mask-mode（Chrome の値：赤の mask は luminance で 255 − 54、alpha で 0。scratchpad の c2bb-gram。
+/// ADR-136）。
+#[test]
+fn mask_shorthand_and_mode_follow_chrome() {
+    let red = |r: u8| -> String {
+        let t = ["", " mask-type=\"alpha\""][usize::from(r)];
+        format!(
+            r##"<rect width="100" height="100" fill="#fff"/><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"{t}><rect width="100" height="50" fill="red"/></mask>"##
+        )
+    };
+    let at = |head: &str, el: &str| pixel_at(&svg(&format!("{head}{el}")))(50, 25)[0];
+    let (lum, alpha) = (at(&red(0), r##"<rect width="100" height="100" fill="#008000" mask="url(#m)"/>"##), 0u8);
+    assert!((195..=205).contains(&lum), "{lum}");
+    for (mask_type, el, want) in [
+        // まとめの mode と長い名前の mask-mode は mask-type に勝つ。match-source は mask-type
+        (0, r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m) alpha"/>"##, alpha),
+        (0, r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m); mask-mode: alpha"/>"##, alpha),
+        (1, r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m) luminance"/>"##, lum),
+        (1, r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m) match-source"/>"##, alpha),
+        (1, r##"<rect width="100" height="100" fill="#008000" mask="url(#m)"/>"##, alpha),
+        // 属性の mask もまとめの文法・まとめは mask-mode を初期の値に戻す・mask-mode は層の頭の値
+        (0, r##"<rect width="100" height="100" fill="#008000" mask="url(#m) alpha"/>"##, alpha),
+        (0, r##"<rect width="100" height="100" fill="#008000" style="mask-mode: alpha; mask: url(#m)"/>"##, lum),
+        (
+            0,
+            r##"<rect width="100" height="100" fill="#008000" style="mask-image: url(#m); mask-mode: alpha, luminance"/>"##,
+            alpha,
+        ),
+        // 層 1 つなら位置・大きさ・繰り返し・箱・合成は効かない。-webkit-mask は古い箱の言葉も受ける
+        (
+            0,
+            r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m) 30px 0 / 20px 20px no-repeat fill-box add"/>"##,
+            lum,
+        ),
+        (0, r##"<rect width="100" height="100" fill="#008000" style="-webkit-mask: url(#m) padding alpha"/>"##, alpha),
+        // 壊れた値は宣言ごと捨てる（前の宣言が生きる）・mask-mode: inherit は親の値
+        (
+            0,
+            r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m) alpha; mask: url(#m) bogus"/>"##,
+            alpha,
+        ),
+        (
+            0,
+            r##"<g style="mask-mode: alpha"><rect width="100" height="100" fill="#008000" style="mask: url(#m); mask-mode: inherit"/></g>"##,
+            alpha,
+        ),
+    ] {
+        assert_eq!(at(&red(mask_type), el), want, "{el}");
+    }
+    // 画像が none の層（まとめの言葉だけ）は mask なし
+    for el in [
+        r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m); mask: alpha"/>"##,
+        r##"<rect width="100" height="100" fill="#008000" style="mask: url(#m); mask-image: none"/>"##,
+    ] {
+        assert_eq!(pixel_at(&svg(&format!("{}{el}", red(0))))(50, 75)[0], 0, "{el}");
     }
 }

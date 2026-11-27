@@ -516,7 +516,9 @@ struct Open {
     clip_set: u8,
     /// clip-path の形を読めた（visit が断らない。群を作らなくても。ADR-130）
     shaped: u8,
-    pad: [u8; 5],
+    /// 要素の `mask-mode`（mask の効果に載せる。ADR-136）
+    mask_mode: u8,
+    pad: [u8; 4],
     /// 根からの変形と、子に掛ける変形（外接矩形を親の子の座標系へ写す）
     ctm: Transform,
     ctm_children: Transform,
@@ -549,7 +551,8 @@ impl Open {
             tmpl: 0,
             clip_set: u8::from(item.computed.clip_set()),
             shaped: 0,
-            pad: [0; 5],
+            mask_mode: item.computed.mask_mode,
+            pad: [0; 4],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
             bbox: Rect::EMPTY,
@@ -586,7 +589,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 template: o.fx[0],
                 kind: TEMPLATE_CLIP,
                 own: 1,
-                pad: [0; 2],
+                mode: 0,
+                pad: [0; 1],
                 transform: Transform::IDENTITY,
                 bbox: Rect::EMPTY,
             })?;
@@ -704,7 +708,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                     continue;
                 }
                 let at = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
-                out.effects.push(Effect { template: target, kind, own: 0, pad: [0; 2], transform, bbox })?;
+                let mode = if kind == TEMPLATE_MASK { o.mask_mode } else { 0 };
+                out.effects.push(Effect { template: target, kind, own: 0, mode, pad: [0; 1], transform, bbox })?;
                 if let Some(x) = out.groups.get_mut(gi) {
                     if kind == TEMPLATE_CLIP {
                         x.clip = at;
@@ -832,7 +837,8 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
         template: at,
         kind: TEMPLATE_SHAPE,
         own: 0,
-        pad: [0; 2],
+        mode: 0,
+        pad: [0; 1],
         transform: if root_css { o.ctm } else { o.ctm_children },
         bbox: rbox,
     })?;

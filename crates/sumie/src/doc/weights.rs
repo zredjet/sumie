@@ -386,7 +386,7 @@ pub(crate) fn node_weights<'b>(
     let dash_id = lookup(b"stroke-dasharray", false);
     let fill_id = lookup(b"fill", false);
     let stroke_id = lookup(b"stroke", false);
-    let effect_ids = [lookup(b"clip-path", false), lookup(b"mask", false)];
+    let effect_ids = [lookup(b"clip-path", false), lookup(b"mask-image", false)];
     let clip_ps = lookup(b"clip-path", false);
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
@@ -535,7 +535,7 @@ pub(crate) fn node_weights<'b>(
     let blend_id = lookup(b"mix-blend-mode", false);
     let isolation_id = lookup(b"isolation", false);
     let clip_id = lookup(b"clip-path", false);
-    let mask_id = lookup(b"mask", false);
+    let mask_id = lookup(b"mask-image", false);
     let mut groupish: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {

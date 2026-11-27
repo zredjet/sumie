@@ -694,7 +694,7 @@ pub(crate) fn build(
     let mut hidden: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
     // 受け継がない参照のプロパティの番号
     let clip = lookup(b"clip-path", false);
-    let mask = lookup(b"mask", false);
+    let mask = lookup(b"mask-image", false);
     let filter = lookup(b"filter", false);
     let inh_ids: [Option<u16>; 5] = [
         lookup(INH_PROPS[0], false),

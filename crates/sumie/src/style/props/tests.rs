@@ -35,6 +35,7 @@ fn values_fuzz_seeds_point_at_their_properties() {
         ("dasharray", "stroke-dasharray"),
         ("font", "font"),
         ("font-family", "font-family"),
+        ("mask", "mask"),
         ("media", "fill"),
         ("numbers", "stroke-width"),
         ("offset", "offset"),

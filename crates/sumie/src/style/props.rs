@@ -58,6 +58,13 @@ pub(crate) enum Kind {
     Background,
     /// `background-image`（層ごとに 1 つの画像。根の背景の画像の層を NotYet にするために読む）
     BackgroundImage,
+    /// `mask` のまとめ（と属性）・`-webkit-mask` のまとめ（カスケードで `mask-image` と `mask-mode` に分ける。ADR-136）
+    Mask,
+    WebkitMask,
+    /// `mask-image`（層ごとに 1 つの画像。`-webkit-mask-image` はその別名）
+    MaskImage,
+    /// `mask-mode`（alpha・luminance・match-source の並び）
+    MaskMode,
     /// `baseline`・`sub`・`super` か長さか割合
     BaselineShift,
     /// CSS の `transform`
@@ -365,11 +372,10 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"-webkit-margin-before", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-margin-end", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-margin-start", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
-    p(b"-webkit-mask", false, false, Kind::Raw),
+    p(b"-webkit-mask", false, false, Kind::WebkitMask),
     // mask の一種（none でなければ根を切るので、箱のプロパティにせず mask として断る。単位 B の 2 回目のレビュー）
     p(b"-webkit-mask-box-image", false, false, Kind::Raw),
     p(b"-webkit-mask-box-image-source", false, false, Kind::Raw),
-    p(b"-webkit-mask-image", false, false, Kind::Raw),
     p(b"-webkit-padding-after", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
     p(b"-webkit-padding-before", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
     p(b"-webkit-padding-end", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
@@ -487,10 +493,11 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"marker-end", true, true, Kind::UrlOrNone),
     p(b"marker-mid", true, true, Kind::UrlOrNone),
     p(b"marker-start", true, true, Kind::UrlOrNone),
-    // CSS のまとめ（url のあとの言葉・画像・層）も受ける。none と url ただ 1 つのほかはまだ描かない（NotYet。単位 3 の
-    // 4 回目のレビュー）
-    p(b"mask", false, true, Kind::Raw),
-    p(b"mask-image", false, false, Kind::Raw),
+    // CSS のまとめ（属性も同じ文法）。カスケードで mask-image と mask-mode に分ける。層 1 つの none と url のほかはまだ描かない
+    // （NotYet。ADR-136）
+    p(b"mask", false, true, Kind::Mask),
+    p(b"mask-image", false, false, Kind::MaskImage),
+    p(b"mask-mode", false, false, Kind::MaskMode),
     p(b"mask-type", false, true, Kind::Keywords(MASK_TYPE)),
     p(b"mix-blend-mode", false, false, Kind::Keywords(BLEND)),
     // offset-path（CSS のプロパティとしてだけ。まだ描かないので、none でなければ NotYet。単位 3 の 4 回目のレビュー。描くのは
@@ -588,6 +595,7 @@ const ALIASES: &[(&[u8], &[u8])] = &[
     (b"-webkit-opacity", b"opacity"),
     (b"-webkit-transform", b"transform"),
     (b"-webkit-transform-origin", b"transform-origin"),
+    (b"-webkit-mask-image", b"mask-image"),
 ];
 
 /// 番号のプロパティ。

@@ -7,7 +7,9 @@ use crate::style::props::{lookup, prop};
 
 fn check(name: &str, value: &str, attr: bool, viewport: bool) -> bool {
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-    let p = prop(lookup(name.as_bytes(), true).unwrap()).unwrap();
+    // Chrome の別名（`-webkit-mask-image` など）も引く
+    let p = prop(lookup(name.as_bytes(), true).or_else(|| crate::style::props::lookup_css(name.as_bytes())).unwrap())
+        .unwrap();
     let s = value.as_bytes();
     let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
     valid(p.kind, s, Span::new(0, s.len()), cx, &budget).unwrap()
@@ -166,4 +168,115 @@ fn attributes_and_viewport() {
     // 値の終わりで閉じない関数は閉じたもの（Chrome と同じ）
     assert!(check("transform", "translate(10px", false, true));
     assert!(check("marker-start", "url(\"#m\"", false, true));
+}
+
+/// mask のまとめ・長い名前の形（Chrome で確かめた有効・無効。scratchpad の c2bb-gram。ADR-136）。
+#[test]
+fn mask_values_follow_chrome() {
+    let good = [
+        "url(#B)",
+        "url(#B) alpha",
+        "alpha url(#B)",
+        "url(#B) match-source",
+        "url(#B) 10px 20px",
+        "url(#B) left 10px top",
+        "url(#B) 10px top",
+        "url(#B) top left 10px",
+        "url(#B) 10px 20px / 30px 40px",
+        "url(#B) 0 0 / cover",
+        "url(#B) 0 0 / 10px auto",
+        "url(#B) center/10px",
+        "url(#B) repeat space",
+        "url(#B) no-repeat no-repeat",
+        "url(#B) fill-box stroke-box",
+        "url(#B) fill-box fill-box",
+        "url(#B) no-clip view-box",
+        "url(#B) view-box no-clip",
+        "url(#B) exclude",
+        "url(#B) calc(10px + 5%)",
+        "10px url(#B) alpha no-repeat fill-box add",
+        "none",
+        "none alpha",
+        "alpha",
+        "fill-box",
+        "linear-gradient(red, blue)",
+        "url(#B), url(#A)",
+        "URL(#B) ALPHA",
+    ];
+    let bad = [
+        "",
+        "url(#B),",
+        "url(#B) alpha luminance",
+        "url(#B) alpha alpha",
+        "url(#B) / 10px",
+        "url(#B) repeat repeat-x",
+        "url(#B) margin-box",
+        "url(#B) border-box border-box border-box",
+        "url(#B) no-clip no-clip",
+        "url(#B) fill-box view-box no-clip",
+        "url(#B) bogus",
+        "url(#B) url(#A)",
+        "url(#B) 10",
+        "url(#B) calc(10px + red)",
+        "url(#B) 10px / 10px 20px 30px",
+        "url(#B) add add",
+        "url(#B) xor",
+        "url(#B) source-over",
+        "url(#B) linear-gradient(red, blue)",
+        "url(#B) padding",
+        "url(#B) text",
+        "url(#B) border-area",
+        "url(#B) 10px 20px 30px 40px",
+        "url(#B) auto",
+        "url(#B) 0 0/-10px",
+        "url(#B) top 10px",
+        "url(#B) 10px left",
+        "url(#B) left left",
+        "url(#B) inherit",
+    ];
+    for v in good {
+        assert!(ok("mask", v), "mask: {v}");
+        assert!(check("mask", v, true, true), "mask 属性: {v}");
+    }
+    for v in bad {
+        assert!(!ok("mask", v), "mask: {v}");
+    }
+    // -webkit-mask：箱は古い言葉（border・padding・content・text）も受け、fill-box などは受けない
+    for v in
+        ["url(#B) padding", "url(#B) border text", "url(#B) padding padding", "url(#B) content-box", "url(#B) subtract"]
+    {
+        assert!(ok("-webkit-mask", v), "-webkit-mask: {v}");
+    }
+    for v in [
+        "url(#B) fill-box",
+        "url(#B) view-box",
+        "url(#B) no-clip",
+        "url(#B) text text",
+        "url(#B) padding border content",
+        "url(#B) clear",
+        "url(#B) xor",
+    ] {
+        assert!(!ok("-webkit-mask", v), "-webkit-mask: {v}");
+    }
+    // mask-image（-webkit-mask-image は別名）・mask-mode
+    for (name, good, bad) in [
+        (
+            "mask-image",
+            &["url(#B)", "none", "url(#B), url(#A)", "linear-gradient(red, blue)"][..],
+            &["url(#B) alpha", "bogus", "url(#B),"][..],
+        ),
+        ("-webkit-mask-image", &["url(#B)"], &["url(#B) alpha"]),
+        (
+            "mask-mode",
+            &["alpha", "luminance", "match-source", "alpha, luminance", "ALPHA"],
+            &["bogus", "alpha luminance", "", "alpha,"],
+        ),
+    ] {
+        for v in good {
+            assert!(ok(name, v), "{name}: {v}");
+        }
+        for v in bad {
+            assert!(!ok(name, v), "{name}: {v}");
+        }
+    }
 }

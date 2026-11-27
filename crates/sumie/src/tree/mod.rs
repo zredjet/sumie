@@ -173,7 +173,10 @@ pub(crate) struct Effect {
     pub(crate) kind: u8,
     /// clipPath の要素自身の clip-path（参照する要素の座標系と箱を使う）
     pub(crate) own: u8,
-    pub(crate) pad: [u8; 2],
+    /// mask の効果の、参照する要素の `mask-mode`（`style::computed::MASK_MODE_*`。match-source なら mask の要素の mask-type。
+    /// ADR-136）
+    pub(crate) mode: u8,
+    pub(crate) pad: [u8; 1],
     /// 要素のユーザー座標系（描く木なら根まで、型紙の中ならその型紙の座標系まで）
     pub(crate) transform: Transform,
     /// 要素の外接矩形（ユーザー座標系。objectBoundingBox の箱）
