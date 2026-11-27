@@ -2045,6 +2045,20 @@ pub(crate) fn points() -> Vec<Probe> {
             &rr("green"),
             "#r",
         ),
+        shadow_with(
+            "use-shadow-lang-host",
+            ":lang は影の根の主の use の側から受け継ぐ（use が fr、参照先の祖先が en。rect:lang(fr) に当たるか）",
+            "rect:lang(fr){fill:green}",
+            &format!("<g xml:lang=\"en\">{}</g>", rr("red")),
+            "href=\"#r\" xml:lang=\"fr\"",
+        ),
+        shadow_with(
+            "use-shadow-lang-target",
+            "参照先の祖先の言語（en）は受け継がない（rect:lang(en) に当たるか）",
+            "rect:lang(en){fill:green}",
+            &format!("<g xml:lang=\"en\">{}</g>", rr("red")),
+            "href=\"#r\" xml:lang=\"fr\"",
+        ),
     ]);
     // CSS の変形・display・論理の大きさ
     v.extend([

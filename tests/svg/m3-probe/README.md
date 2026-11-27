@@ -558,6 +558,8 @@ Chrome：Google Chrome 158.0.8127.37
 | `use-shadow-nested` | use の中の use の中身に外の g の規則は当たらない | 効く | 効く |
 | `use-shadow-use-attr` | use の属性の規則（[data-x] rect）は中身に当たらない（use に data-x がある） | 効く | 効く |
 | `use-shadow-use-child` | use > rect は中身に当たらない（影の根の親を use とみなさない） | 効く | 効く |
+| `use-shadow-lang-host` | :lang は影の根の主の use の側から受け継ぐ（use が fr、参照先の祖先が en。rect:lang(fr) に当たるか） | 効かない | 効く（違う） |
+| `use-shadow-lang-target` | 参照先の祖先の言語（en）は受け継がない（rect:lang(en) に当たるか） | 効かない | 効かない |
 
 ## CSS（点）
 

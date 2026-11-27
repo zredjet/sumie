@@ -179,7 +179,8 @@
 - use の中身への CSS（Chrome。地は規則に当たらない path にした）：参照先は影の根の子として照らす（`:first-child`・
   `:only-child` に当たる、`svg rect`・`defs > rect`・`svg #g rect`・`:not(defs) > rect`（親が要素でない）・`use > rect`・use に書いた
   属性の規則（`[data-x] rect`）は当たらない、写した g の中の `>`・`+` は当たる、symbol は `symbol > rect` に当たり
-  `svg > rect` には当たらない）。resvg は元の位置で照らす
+  `svg > rect` には当たらない）。`:lang()` の言語は影の根の主の use の側（use と祖先）から受け継ぎ、参照先の祖先からは
+  受け継がない（`use-shadow-lang-host`・`use-shadow-lang-target`。単位 B で足した）。resvg は元の位置で照らす
 - 個別の変形（translate・rotate・scale）は Chrome が translate → rotate → scale の順に掛け、そのあとに transform を掛ける
   （`css-order`・`css-indiv-and-transform`。resvg は読まない）
 - 3 次元の関数：Chrome は原点の移動まで含めて 4 × 4 の行列を掛け、2 次元の 6 項（m00・m10・m01・m11・m03・m13）を取る（w の行は
