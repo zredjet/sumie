@@ -603,6 +603,23 @@ impl Out<'_, '_> {
         if name == b"background" {
             return self.offer_background(key, spec, font);
         }
+        // rect の論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と
+        // 物理の組。横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）
+        if let Some(n) = self.node()
+            && n.ns == NS_SVG
+            && n.local.of(self.input) == b"rect"
+        {
+            let phys: &[u8] = match name {
+                b"inline-size" | b"-webkit-logical-width" => b"width",
+                b"block-size" | b"-webkit-logical-height" => b"height",
+                _ => b"",
+            };
+            if !phys.is_empty()
+                && let Some(id) = lookup(phys, false)
+            {
+                return self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec });
+            }
+        }
         // CSS の箱のプロパティ：同じ絵にならない印を置く（求めていなければ同じ絵にならないとみなす。値は読み直さない）。
         // rect の論理の大きさは全体の言葉（initial・unset・revert・inherit）でも幅・高さの属性に勝つので印を置く（Chrome と
         // 同じ。単位 3 の 6 回目のレビュー）
@@ -752,6 +769,19 @@ impl Out<'_, '_> {
             if n.ns == NS_SVG {
                 if spec.pad[1] & DECL_UNSURE != 0 && self.unsure == NONE {
                     self.unsure = e;
+                }
+                // CSS の箱のプロパティで初期の値と同じ絵にならない値は、描かずに警告する（根の箱は根でだけ効き、outline は
+                // どの要素にも効く。ADR-113 (2)）
+                if spec.wide == WIDE_NONE
+                    && spec.pad[0] & BOX_ON != 0
+                    && let Some(crate::style::props::Kind::CssBox(rule)) = prop(spec.prop).map(|p| p.kind)
+                {
+                    let scope = rule.scope();
+                    let applies = scope == crate::style::props::BOX_OUTLINE
+                        || (scope == crate::style::props::BOX_ROOT && n.parent == NONE);
+                    if applies {
+                        self.warns.push(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
+                    }
                 }
                 self.specs.push(spec)?;
             }

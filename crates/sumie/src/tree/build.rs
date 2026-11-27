@@ -194,13 +194,6 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     let mut paint_background = false;
     walk_with(d, WalkOptions { build: true }, budget, &mut |item| {
         if item.node == 0 {
-            // 根の箱のプロパティは、根の中身を描かない文書（viewBox の幅か高さが 0 など）でも Chrome は描く（単位 3 の 6 回目の
-            // レビュー）
-            use crate::style::props::{BOX_OUTLINE, BOX_ROOT};
-            if item.computed.css_box & (BOX_ROOT | BOX_OUTLINE) != 0 {
-                let pos = d.xml.nodes.as_slice().first().map(|n| u64::from(n.pos));
-                return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::CssBox), position: pos }));
-            }
             out.root = Some(item.computed);
             paint_background = d
                 .xml
@@ -436,18 +429,8 @@ fn visit(
     if c.fx & FX_CSS_TRANSFORM != 0 {
         return not_yet(Later::CssTransform);
     }
-    // CSS の箱のプロパティ：根の箱（border・padding など）・どの要素の outline・rect の論理の大きさ（ADR-103）
-    {
-        use crate::style::props::{BOX_LOGICAL, BOX_OUTLINE, BOX_ROOT};
-        let rect = n.ns == NS_SVG && n.local.of(d.input) == b"rect";
-        // 何も描かない文書（幅 0 の viewBox）の子の outline は描かない（Chrome と同じ。ADR-103 (6) と同じ考え）
-        if (c.css_box & BOX_OUTLINE != 0 && !out.bbox_only)
-            || (item.node == 0 && c.css_box & BOX_ROOT != 0)
-            || (rect && c.css_box & BOX_LOGICAL != 0)
-        {
-            return not_yet(Later::CssBox);
-        }
-    }
+    // CSS の箱のプロパティ（根の箱・outline）は描かずに警告する（読む段のカスケードが警告を出す。ADR-113 (2)）。rect の論理の
+    // 大きさは width・height と同じ組でカスケードした（ADR-113 (1)）
     // 受け継がない参照（clip-path・mask・filter）の辺は値の並びの節へ張る：並びの節に参照先への辺があれば効く
     let xml_nodes = doc.nodes.len();
     let effective = |t: u32| (t as usize) < xml_nodes || !d.refs.of(t).is_empty();

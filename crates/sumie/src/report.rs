@@ -30,6 +30,9 @@ pub enum WarningKind {
     UnsupportedSelector,
     /// 規則の中の入れ子の規則・アットルール（CSS Nesting。読まずに捨てた。ADR-66 (4)）
     NestedRule,
+    /// 描かないプロパティ（CSS の箱のプロパティ：根の border・padding・margin・角の丸み・box-shadow・position など、要素の
+    /// outline。初期の値と同じ絵にならない値を描かずに無視した。resvg と同じ絵。ADR-113 (2)）
+    IgnoredProperty,
 }
 
 impl Plain for WarningKind {}

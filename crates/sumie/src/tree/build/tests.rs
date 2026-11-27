@@ -46,6 +46,16 @@ fn build(src: &str) -> Result<Tree, Error> {
     }
 }
 
+/// 木を作れて、CSS の箱のプロパティを描かずに無視した警告がある（ADR-113 (2)）。
+fn box_warned(r: &Result<Tree, Error>) -> bool {
+    matches!(r, Ok(t) if t.report().warnings().any(|w| w.kind == crate::report::WarningKind::IgnoredProperty))
+}
+
+/// 木を作れて、その警告がない。
+fn box_plain(r: &Result<Tree, Error>) -> bool {
+    matches!(r, Ok(t) if !t.report().warnings().any(|w| w.kind == crate::report::WarningKind::IgnoredProperty))
+}
+
 fn not_yet(src: &str) -> Later {
     match build(&svg(src)) {
         Err(Error::Unsupported(u)) => match u.feature {
@@ -764,7 +774,7 @@ fn css_box_properties() {
         "outline: auto",
         "border-image: linear-gradient(red, red) 1",
     ] {
-        assert_eq!(refused(root(style)), Some(Later::CssBox), "{style}");
+        assert!(box_warned(&root(style)), "{style}");
     }
     assert_eq!(refused(root("mask: url(#missing)")), Some(Later::Mask));
     for style in [
@@ -781,26 +791,24 @@ fn css_box_properties() {
         "padding: initial",
         "margin: inherit",
     ] {
-        assert!(root(style).is_ok(), "{style}");
+        assert!(box_plain(&root(style)), "{style}");
     }
     // 規則で書いても同じ
-    assert_eq!(
-        refused(build(&svg("<style>svg { margin: 4px }</style><rect width=\"5\" height=\"5\"/>"))),
-        Some(Later::CssBox)
-    );
+    assert!(box_warned(&build(&svg("<style>svg { margin: 4px }</style><rect width=\"5\" height=\"5\"/>"))));
     // 根でない要素の箱のプロパティは効かない（Chrome と同じ）。outline はどの要素も、論理の大きさは rect だけ
     let r = "<rect width=\"5\" height=\"5\"";
-    assert!(build(&svg(&format!("<g style=\"padding: 10px; border: 2px solid; margin: 3px\">{r}/></g>"))).is_ok());
-    assert_eq!(not_yet(&format!("{r} style=\"outline: 1px solid red\"/>")), Later::CssBox);
-    assert_eq!(not_yet(&format!("<g style=\"outline-style: auto\">{r}/></g>")), Later::CssBox);
-    assert_eq!(not_yet(&format!("{r} style=\"inline-size: auto\"/>")), Later::CssBox);
-    assert_eq!(not_yet(&format!("{r} style=\"-webkit-logical-height: 3px\"/>")), Later::CssBox);
+    assert!(box_plain(&build(&svg(&format!("<g style=\"padding: 10px; border: 2px solid; margin: 3px\">{r}/></g>")))));
+    assert!(box_warned(&build(&svg(&format!("{r} style=\"outline: 1px solid red\"/>")))));
+    assert!(box_warned(&build(&svg(&format!("<g style=\"outline-style: auto\">{r}/></g>")))));
+    // rect の論理の大きさは width・height と同じ組（ADR-113 (1)）
+    assert_eq!(build(&svg(&format!("{r} style=\"inline-size: auto\"/>"))).unwrap().nodes.len(), 0);
+    let t = build(&svg(&format!("{r} style=\"-webkit-logical-height: 3px\"/>"))).unwrap();
+    assert_eq!(t.nodes.as_slice()[0].bounds.y1, 3.0);
     assert!(build(&svg(&format!("<g style=\"inline-size: 5px; outline: none\">{r}/></g>"))).is_ok());
     // outline: inherit は親の印
-    assert_eq!(
-        not_yet(&format!("<g style=\"outline: 1px solid\"><g style=\"outline: inherit\">{r}/></g></g>")),
-        Later::CssBox
-    );
+    assert!(box_warned(&build(&svg(&format!(
+        "<g style=\"outline: 1px solid\"><g style=\"outline: inherit\">{r}/></g></g>"
+    )))));
     // Chrome の別名
     assert_eq!(not_yet(&format!("{r} style=\"-webkit-opacity: 0.5\"/>")), Later::Opacity);
     let t = build(&svg(&format!("{r} style=\"-webkit-transform: translate(10px, 0)\"/>"))).unwrap();
@@ -872,7 +880,7 @@ fn unit3_round6() {
         "-webkit-mask-box-image-source: linear-gradient(black, transparent)",
         "outline: thick dashed",
     ] {
-        assert_eq!(notyet(root(&format!("style=\"{style}\""))), Some(Later::CssBox), "{style}");
+        assert!(box_warned(&root(&format!("style=\"{style}\""))), "{style}");
     }
     for style in [
         "padding: banana",
@@ -885,13 +893,15 @@ fn unit3_round6() {
         assert!(root(&format!("style=\"{style}\"")).is_ok(), "{style}");
     }
     // 根の中身を描かない文書（viewBox の幅が 0）でも根の箱を確かめる
-    assert_eq!(notyet(root("viewBox=\"0 0 0 10\" style=\"border: 5px solid red\"")), Some(Later::CssBox));
-    assert_eq!(notyet(root("viewBox=\"0 0 0 10\" style=\"outline: 5px solid red\"")), Some(Later::CssBox));
-    // 論理の大きさは全体の言葉でも幅の属性に勝つ。all の分けたものは勝たない
+    assert!(box_warned(&root("viewBox=\"0 0 0 10\" style=\"border: 5px solid red\"")));
+    assert!(box_warned(&root("viewBox=\"0 0 0 10\" style=\"outline: 5px solid red\"")));
+    let _ = notyet;
+    // 論理の大きさは全体の言葉でも幅の属性に勝つ（width と同じ組。初期の値は auto で描かない）。all の分けたものは勝たない
     let r = "<rect width=\"5\" height=\"5\"";
-    for w in ["initial", "inherit", "unset", "revert"] {
-        assert_eq!(not_yet(&format!("{r} style=\"inline-size: {w}\"/>")), Later::CssBox, "{w}");
+    for w in ["initial", "unset", "revert"] {
+        assert_eq!(build(&svg(&format!("{r} style=\"inline-size: {w}\"/>"))).unwrap().nodes.len(), 0, "{w}");
     }
+    assert!(build(&svg(&format!("{r} style=\"inline-size: inherit\"/>"))).is_ok());
     assert_eq!(build(&svg(&format!("{r} style=\"all: initial; width: 5px; height: 5px\"/>"))).unwrap().nodes.len(), 1);
     // offset は道があるときだけ
     for css in ["offset: auto", "offset: normal", "offset: 30px 30px none", "offset: none"] {
@@ -945,8 +955,7 @@ fn unit3_round7() {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" style=\"{style}\"><rect width=\"5\" height=\"5\"/></svg>"
         ))
     };
-    let css_box =
-        |r: Result<Tree, Error>| matches!(r, Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::CssBox));
+    let css_box = |r: Result<Tree, Error>| box_warned(&r);
     for style in [
         "border: 5px solid red; border: -5px red",
         "border: 5px solid oklch(0 0 0)",
@@ -968,7 +977,7 @@ fn unit3_round7() {
         build(&svg("<style>@supports (border: 1px solid oklch(0 0 0)) { svg { border: 5px solid red } }</style>")),
         Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::Supports)
     ));
-    assert_eq!(not_yet(&format!("{r} style=\"outline: 5px solid red; outline: -1px red\"/>")), Later::CssBox);
+    assert!(box_warned(&build(&svg(&format!("{r} style=\"outline: 5px solid red; outline: -1px red\"/>")))));
     for css in ["offset: border-box", "offset: view-box 50%", "offset: fill-box 30%"] {
         assert!(build(&svg(&format!("{r} style=\"{css}\"/>"))).is_ok(), "{css}");
     }
@@ -1093,8 +1102,9 @@ fn unit3_round8() {
         },
         _ => None,
     };
-    assert_eq!(refused(root("border: 5px solid red; border: 5% none")), Some(Later::CssBox));
-    assert_eq!(not_yet(&format!("{r} style=\"outline: 4px solid red; outline: 10% none\"/>")), Later::CssBox);
+    let _ = refused;
+    assert!(box_warned(&root("border: 5px solid red; border: 5% none")));
+    assert!(box_warned(&build(&svg(&format!("{r} style=\"outline: 4px solid red; outline: 10% none\"/>")))));
     for style in [
         "border: none; border: 5px thick",
         "border: none; border: solid dashed",
