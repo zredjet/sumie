@@ -57,3 +57,97 @@ fn stroke_boxes_follow_chrome() {
     // 太さ 0 は何も足さない
     assert!(sbox(tri, 0.0, 0, 0, 4.0).is_empty());
 }
+
+/// 区間 1 つの両側の線（中心の線を法線の向きに ±h 動かしたもの）を `n` に分けて密になめた点の外接矩形。
+fn dense(seg: &PathSeg, h: f64, n: u32) -> Rect {
+    let mut r = Rect::EMPTY;
+    for i in 0..=n {
+        let t = f64::from(i) / f64::from(n);
+        let (p, d) = match *seg {
+            PathSeg::Quad(p0, p1, p2) => (
+                crate::geom::quad_at(p0, p1, p2, t),
+                Point::new(
+                    (1.0 - t) * (p1.x - p0.x) + t * (p2.x - p1.x),
+                    (1.0 - t) * (p1.y - p0.y) + t * (p2.y - p1.y),
+                ),
+            ),
+            PathSeg::Cubic(p0, p1, p2, p3) => {
+                let u = 1.0 - t;
+                let k = |a: f64, b: f64, c: f64, d: f64| u * u * (b - a) + 2.0 * u * t * (c - b) + t * t * (d - c);
+                (
+                    crate::geom::cubic_at(p0, p1, p2, p3, t),
+                    Point::new(k(p0.x, p1.x, p2.x, p3.x), k(p0.y, p1.y, p2.y, p3.y)),
+                )
+            }
+            PathSeg::ArcTo(p, a) => {
+                let th = a.theta1 + a.dtheta * t;
+                let [m0, m1, m2, m3] = a.m;
+                let (sn, cs) = (math::sin(th), math::cos(th));
+                (a.at_from(p, th), Point::new(-m0 * sn + m1 * cs, -m2 * sn + m3 * cs))
+            }
+            _ => return r,
+        };
+        let l = math::hypot(d.x, d.y);
+        if l > 0.0 {
+            r.add(Point::new(p.x - d.y / l * h, p.y + d.x / l * h));
+            r.add(Point::new(p.x + d.y / l * h, p.y - d.x / l * h));
+        }
+    }
+    r
+}
+
+/// 内側の輪郭の尖りを確かに拾う：刻みの間の近い 2 つの根（3 回目のレビューの例。厳密な値 107.6156）と、乱数の 2 次・3 次
+/// 曲線と弧で、密になめた両側の線の箱を外さず（1e-4 の内）、はみ出さない（0.05 の内）（ADR-134）。
+#[test]
+fn cusps_are_found_exactly() {
+    let a = sbox("M2.76 24.59 C98.01 62.28 65.89 46.1 78.99 45.23", 68.28, 0, 0, 4.0);
+    assert!((a.x1 - 107.6156).abs() < 0.001, "{a:?}");
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(7);
+    let mut uni = |lo: f64, hi: f64| lo + (hi - lo) * ((rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64);
+    let mut worst = (0.0f64, String::new());
+    for case in 0..1800u32 {
+        let mut c = [0.0f64; 8];
+        for v in &mut c {
+            *v = uni(0.0, 100.0);
+        }
+        let h = uni(0.5, 40.0);
+        let d = match case % 3 {
+            0 => format!("M{} {}C{} {} {} {} {} {}", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]),
+            1 => format!("M{} {}Q{} {} {} {}", c[0], c[1], c[2], c[3], c[4], c[5]),
+            _ => format!(
+                "M{} {}A{} {} {} {} {} {} {}",
+                c[0],
+                c[1],
+                1.0 + c[2] / 2.0,
+                1.0 + c[3] / 2.0,
+                c[4] * 3.6,
+                u8::from(c[5] < 50.0),
+                u8::from(c[6] < 50.0),
+                c[7],
+                c[2]
+            ),
+        };
+        let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let mut verbs = MVec::new(&b);
+        let mut coords = MVec::new(&b);
+        let mut pw = crate::geom::PathWriter::new(&mut verbs, &mut coords);
+        crate::values::path::path_data(d.as_bytes(), &mut pw, &b).unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let mut want = Rect::EMPTY;
+        for seg in path.segments() {
+            want = want.union(&dense(&seg, h, 20000));
+        }
+        let got = sbox(&d, 2.0 * h, 0, 0, 4.0);
+        let miss = [got.x0 - want.x0, got.y0 - want.y0, want.x1 - got.x1, want.y1 - got.y1];
+        let over = [want.x0 - got.x0, want.y0 - got.y0, got.x1 - want.x1, got.y1 - want.y1];
+        for m in miss {
+            assert!(m < 1e-4, "{d} h={h}: {got:?} ⊉ {want:?}");
+        }
+        for o in over {
+            if o > worst.0 {
+                worst = (o, d.clone());
+            }
+        }
+    }
+    assert!(worst.0 < 0.05, "{worst:?}");
+}

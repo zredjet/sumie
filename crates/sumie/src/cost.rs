@@ -246,14 +246,21 @@ pub(crate) const BUILD_PAINT_COLOR: u64 = 2 * OP_STEP;
 /// 図形（rect・circle・ellipse・line）の節ごとに書く命令と座標の上限（角の丸い rect：移動・線 4・弧 4・閉じ）。
 pub(crate) const SHAPE_VERBS: u64 = 10;
 pub(crate) const SHAPE_COORDS: u64 = 50;
+/// そのうちの弧の数の上限（角の丸い rect・circle・ellipse の 4 つ）。
+pub(crate) const SHAPE_CURVES: u64 = 4;
 /// 図形を置き場に書く手間の上限（`append` の式で、角の丸い rect：移動 10・線 4 × 10・弧 4 × 14・閉じ 9 ＝ 115。命令 1 つは
 /// 決まった分 2 つと 1 バイトと座標の写し）。
 pub(crate) const SHAPE_WRITE: u64 = 120;
 /// 外接矩形の区間 1 つの手間（写して、曲線は導関数の根を求める）。
 pub(crate) const BOUNDS_SEGMENT: u64 = 16;
-/// 線の箱の曲線・弧の区間 1 つで、内側の輪郭の尖りを探す手間（決まった刻み 16 ＋ 2 分 16 回 × 刻みの数まで、1 回 2 単位。
-/// `geom::sbox`。ADR-133）。
-pub(crate) const SBOX_CURVE: u64 = (17 + 16 * 16) * 2;
+/// 線の箱の曲線・弧の区間 1 つで、軸に沿う所と内側の輪郭の尖りを求める手間（`geom::sbox`。2 次曲線と弧は閉じた式、3 次
+/// 曲線は Bernstein の形を分ける。ADR-134）。M4 Max・release で測った区間 1 つの時間（線の箱のない同じ文書との差）は、尖り
+/// 2 つの 2 次曲線 128 ns、軸に沿う所 4 つと尖り 4 つの弧 392 ns、区間 63・根 6 の 3 次曲線 1.57 µs（区間の上限 96・根 8 まで
+/// 延ばして約 2.3 µs）。`SBOX_CURVE` はそのいちばん大きいもの（見積もりの重み。曲線・弧の数に掛ける）。
+pub(crate) const SBOX_QUAD: u64 = 192;
+pub(crate) const SBOX_ARC: u64 = 512;
+pub(crate) const SBOX_CUBIC: u64 = 2048;
+pub(crate) const SBOX_CURVE: u64 = SBOX_CUBIC;
 /// パスのデータ・`points`・破線の宣言の 1 バイトを読む手間の上限（字句・数・置き場に書く分。パスのデータは敵対的な形で
 /// 1 バイトあたり 14.4 単位だった：`values::path` の試験 `work_and_verbs_per_byte`）。
 pub(crate) const DECL_BYTE: u64 = 32;
