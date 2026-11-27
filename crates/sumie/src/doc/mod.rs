@@ -377,6 +377,12 @@ fn report(
             warns = warns.saturating_add(1);
         }
     }
+    let mut unknown = 0usize;
+    unknown_elements(doc, input, budget, &mut |_| {
+        unknown = unknown.saturating_add(1);
+        Ok(())
+    })?;
+    let warns = warns.saturating_add(unknown);
     let mut r = ReportBuilder::with_capacity(budget, warns, unread, href_bytes)?;
     // 規則の並びの読まなかった参照の href は escape を解いて名前の置き場にある
     let names = sheet.names.as_slice();
@@ -416,7 +422,143 @@ fn report(
         budget.spend(cost::OP_STEP)?;
         r.warn(w.kind, Some(u64::from(w.pos)))?;
     }
+    unknown_elements(doc, input, budget, &mut |pos| {
+        r.warn(crate::report::WarningKind::UnknownElement, Some(u64::from(pos)))
+    })?;
     r.finish()
+}
+
+/// SVG 1.1・SVG 2 の要素の名前（大文字小文字を区別する）。
+fn svg_element(local: &[u8]) -> bool {
+    matches!(
+        local,
+        b"a" | b"altGlyph"
+            | b"altGlyphDef"
+            | b"altGlyphItem"
+            | b"animate"
+            | b"animateColor"
+            | b"animateMotion"
+            | b"animateTransform"
+            | b"circle"
+            | b"clipPath"
+            | b"color-profile"
+            | b"cursor"
+            | b"defs"
+            | b"desc"
+            | b"discard"
+            | b"ellipse"
+            | b"feBlend"
+            | b"feColorMatrix"
+            | b"feComponentTransfer"
+            | b"feComposite"
+            | b"feConvolveMatrix"
+            | b"feDiffuseLighting"
+            | b"feDisplacementMap"
+            | b"feDistantLight"
+            | b"feDropShadow"
+            | b"feFlood"
+            | b"feFuncA"
+            | b"feFuncB"
+            | b"feFuncG"
+            | b"feFuncR"
+            | b"feGaussianBlur"
+            | b"feImage"
+            | b"feMerge"
+            | b"feMergeNode"
+            | b"feMorphology"
+            | b"feOffset"
+            | b"fePointLight"
+            | b"feSpecularLighting"
+            | b"feSpotLight"
+            | b"feTile"
+            | b"feTurbulence"
+            | b"filter"
+            | b"font"
+            | b"font-face"
+            | b"font-face-format"
+            | b"font-face-name"
+            | b"font-face-src"
+            | b"font-face-uri"
+            | b"foreignObject"
+            | b"g"
+            | b"glyph"
+            | b"glyphRef"
+            | b"hkern"
+            | b"image"
+            | b"line"
+            | b"linearGradient"
+            | b"marker"
+            | b"mask"
+            | b"metadata"
+            | b"missing-glyph"
+            | b"mpath"
+            | b"path"
+            | b"pattern"
+            | b"polygon"
+            | b"polyline"
+            | b"radialGradient"
+            | b"rect"
+            | b"script"
+            | b"set"
+            | b"stop"
+            | b"style"
+            | b"svg"
+            | b"switch"
+            | b"symbol"
+            | b"text"
+            | b"textPath"
+            | b"title"
+            | b"tref"
+            | b"tspan"
+            | b"use"
+            | b"view"
+            | b"vkern"
+    )
+}
+
+/// 知らない要素と `foreignObject` の位置を文書の順に渡す（FR-ST-02・ADR-113 (4)）：SVG の名前空間で SVG 1.1・2 の要素の
+/// 表にない要素と `foreignObject` を要素ごとに 1 度。その子は見ない。ほかの名前空間の要素は渡さず、その子も見ない（作図
+/// ソフトの要素の中）。親をたどって戻るので積み上げは要らない。
+fn unknown_elements(
+    doc: &XmlDoc,
+    input: &[u8],
+    budget: &Budget<'_>,
+    f: &mut dyn FnMut(u32) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut cur = if doc.nodes.is_empty() { xml::NONE } else { 0 };
+    while cur != xml::NONE {
+        budget.spend(cost::OP_STEP)?;
+        let Some(n) = doc.node(cur) else { break };
+        let mut descend = n.kind == KIND_ELEMENT;
+        if n.kind == KIND_ELEMENT {
+            if n.ns != NS_SVG {
+                descend = false;
+            } else {
+                let local = n.local.of(input);
+                if local == b"foreignObject" || !svg_element(local) {
+                    f(n.pos)?;
+                    descend = false;
+                }
+            }
+        }
+        // 次の節：子（降りるなら）か、自分か祖先の次の兄弟
+        if descend && n.first_child != xml::NONE {
+            cur = n.first_child;
+            continue;
+        }
+        let mut at = cur;
+        cur = xml::NONE;
+        while at != xml::NONE {
+            budget.spend(cost::OP_STEP)?;
+            let Some(k) = doc.node(at) else { break };
+            if k.next_sibling != xml::NONE {
+                cur = k.next_sibling;
+                break;
+            }
+            at = k.parent;
+        }
+    }
+    Ok(())
 }
 
 /// 読む段の見積もり（architecture.md §3）。読む段の道を `parse` と同じ上限で走らせ、払った手間・確保の山・持ち続ける量を

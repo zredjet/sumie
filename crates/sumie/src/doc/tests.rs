@@ -65,6 +65,25 @@ fn styles_and_report() {
     assert_eq!(unread, [b"a).css".as_slice()]);
 }
 
+/// 知らない要素と foreignObject は要素ごとに 1 度警告する（子は見ない）。ほかの名前空間の要素とその子は警告しない
+/// （FR-ST-02・ADR-113 (4)）。
+#[test]
+fn unknown_elements_are_warned() {
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\"><bogus><blah/><rect/></bogus><defs><feFoo/></defs><foreignObject><div xmlns=\"http://www.w3.org/1999/xhtml\"><bogus/></div></foreignObject><x:meta><bogus xmlns=\"http://www.w3.org/2000/svg\"/></x:meta><g><animate/><font-face/><discard/><mesh/></g><rect/></svg>";
+    let doc = parse(svg, &ParseOptions::DEFAULT, &Never).unwrap();
+    let pos = |pat: &[u8]| svg.windows(pat.len()).position(|w| w == pat).unwrap() as u64;
+    let got: Vec<_> = doc
+        .report()
+        .warnings()
+        .filter(|w| w.kind == crate::report::WarningKind::UnknownElement)
+        .map(|w| w.position.unwrap())
+        .collect();
+    assert_eq!(got, [pos(b"<bogus><blah"), pos(b"<feFoo"), pos(b"<foreignObject"), pos(b"<mesh")]);
+    // 見積もりと実際は同じ（警告の数も読む段の道で数える）
+    let est = estimate_parse(svg, &ParseOptions::DEFAULT, &Never).unwrap();
+    assert_eq!(est.result_bytes, doc.held_bytes());
+}
+
 #[test]
 fn bad_options_are_argument_errors() {
     for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
