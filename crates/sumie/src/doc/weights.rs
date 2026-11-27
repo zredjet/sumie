@@ -19,6 +19,9 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 /// 木のパスの節（`tree::PathNode`）と、木を作る段の宣言の鍵と読んだ結果の大きさ（doc は層の下なので木の型を見ない。木の
 /// 試験が同じことを確かめる）。
 pub(crate) const PATH_NODE_BYTES: u64 = 240;
+/// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
+pub(crate) const GROUP_BYTES: u64 = 24;
+pub(crate) const OPEN_BYTES: u64 = 12;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -37,6 +40,8 @@ pub(crate) struct BuildWeights {
     /// 重なりを除く前の鍵の数（木を作る段は、規則の並びの宣言も当たる要素ごとに積んでから並べて除く。置き場の容量と
     /// 並べ替えの上限。単位 3 の 2 回目のレビュー）
     pub(crate) raw_keys: u64,
+    /// 作る群の数の上限（ADR-117）
+    pub(crate) groups: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -289,7 +294,7 @@ pub(crate) fn node_weights<'b>(
     start: &[u32],
     ids: u64,
     budget: &'b Budget<'b>,
-) -> Result<(MVec<'b, u64>, Globals), Error> {
+) -> Result<(MVec<'b, u64>, Globals, MVec<'b, u8>), Error> {
     let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet };
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
@@ -415,12 +420,18 @@ pub(crate) fn node_weights<'b>(
     let lookups = cost::search(g.keys).saturating_mul(2);
     let node_push = cost::OP_STEP.saturating_add(cost::copy(PATH_NODE_BYTES));
     let mut w: MVec<'_, u64> = MVec::with_capacity(budget, n)?;
+    // 群になりうる節の印（opacity・mix-blend-mode・isolation の宣言がどれかの文脈にある。木を作る段の群の表の上限。ADR-117）
+    let opacity_id = lookup(b"opacity", false);
+    let blend_id = lookup(b"mix-blend-mode", false);
+    let isolation_id = lookup(b"isolation", false);
+    let mut groupish: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         sweep.advance(&styles.shadow, i as u32)?;
         if node.kind != KIND_ELEMENT {
             w.push(0)?;
+            groupish.push(0)?;
             continue;
         }
         let mut children = 0u64;
@@ -445,6 +456,7 @@ pub(crate) fn node_weights<'b>(
             }
         }
         // 文脈（文書と、節を含む影の木）ごとに数え、いちばん大きいものを使う（ADR-114 (8)）
+        let mut grp = false;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
         let mut own_d: Option<u64> = None;
@@ -453,6 +465,10 @@ pub(crate) fn node_weights<'b>(
             for s in styles.of_in(root, i as u32) {
                 budget.spend(cost::OP_STEP)?;
                 c_specs = c_specs.saturating_add(1);
+                let p = Some(s.prop);
+                if p == opacity_id || p == blend_id || p == isolation_id {
+                    grp = true;
+                }
                 // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
                 if Some(s.prop) != d_id && Some(s.prop) != dash_id {
                     c_bytes = c_bytes.saturating_add(s.value.len() as u64);
@@ -486,7 +502,9 @@ pub(crate) fn node_weights<'b>(
         // polyline・polygon は points も引く（値は宣言ごとに 1 度だけ読む）
         let extra = u64::from(matches!(local, b"polyline" | b"polygon"));
         let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
-        let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges);
+        // 開いた要素の積み上げに積んで下ろす分と、群を開け閉めする分（ADR-117）
+        let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges)
+            .saturating_add(cost::OP_STEP.saturating_mul(4));
         // use は中身の影の根を表から引く（ADR-114 (8)）
         if local == b"use" && !styles.shadow.is_empty() {
             x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));
@@ -508,8 +526,9 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(node_push);
         }
         w.push(x)?;
+        groupish.push(u8::from(grp))?;
     }
-    Ok((w, g))
+    Ok((w, g, groupish))
 }
 
 /// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
@@ -527,6 +546,8 @@ pub(crate) struct Expanded {
     pub(crate) basic: u64,
     /// たどる段の積み上げの深さの上限（use の中身は use の段と参照先の段で 2 つ深くなる）
     pub(crate) depth: u64,
+    /// 群になりうる要素の数（木の群の表の上限。ADR-117）
+    pub(crate) groups: u64,
 }
 
 /// 置き場を伸ばす手間の上限（`n` 個まで 1 つずつ足す。伸ばすたびの確保と写し）。
@@ -552,8 +573,10 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let coords = g.decl_coords.saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS));
     let dashes = g.dashes;
     let length_size = size_of::<crate::values::Length>() as u64;
+    let groups = e.groups;
     let out_bytes = shapes
         .saturating_mul(node_size)
+        .saturating_add(groups.saturating_mul(GROUP_BYTES))
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
@@ -577,6 +600,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // 積み上げにある数の表・たどる段と use の文脈の積み上げ・一時の置き場
         .saturating_add(cost::fill(g.nodes.saturating_mul(4)))
         .saturating_add(grow_work(frames, frame))
+        .saturating_add(grow_work(frames, OPEN_BYTES))
         .saturating_add(grow_work(ctxs, ctx))
         .saturating_add(grow_work(g.max_css_d, 1))
         .saturating_add(grow_work(g.max_points, 16))
@@ -590,6 +614,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(keys.saturating_mul(slot_size))
         .saturating_add(g.nodes.saturating_mul(4))
         .saturating_add(grow_bytes(frames, frame))
+        .saturating_add(grow_bytes(frames, OPEN_BYTES))
         .saturating_add(grow_bytes(ctxs, ctx))
         .saturating_add(grow_bytes(g.max_css_d, 1))
         .saturating_add(grow_bytes(g.max_points, 16))
@@ -606,6 +631,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         dashes,
         keys,
         raw_keys: raw,
+        groups,
     }
 }
 

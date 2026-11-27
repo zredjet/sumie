@@ -25,7 +25,7 @@ use crate::math;
 use crate::mem::{Frozen, MVec, Plain, lower_bound_try, stable_sort};
 use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
-    CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
+    CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
     PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
 
@@ -75,16 +75,85 @@ pub(crate) struct DrawItem {
     pub(crate) crossings: u64,
     /// 乗算済みの色
     pub(crate) color: [u8; 4],
-    /// 塗りの規則（0 非ゼロ・1 偶奇）と反エイリアス（1 あり）
+    /// 塗りの規則（0 非ゼロ・1 偶奇。層の項目は混ぜ方）と反エイリアス（1 あり）
     pub(crate) rule: u8,
     pub(crate) aa: u8,
-    pub(crate) pad: [u8; 2],
+    /// 項目の種類（[`ITEM_PAINT`]・[`ITEM_PUSH`]・[`ITEM_POP`]）。層の項目は `bbox` が層の矩形、`color[3]` が不透明度
+    /// （8 ビット）、`rule` が混ぜ方
+    pub(crate) kind: u8,
+    pub(crate) pad: u8,
     /// 辺の高さ（固定小数）の最大（範囲にかかりうる辺の始めを 2 分の探索で求める。§6.1）
     pub(crate) max_dy: u32,
     pub(crate) pad2: [u8; 4],
 }
 
 impl Plain for DrawItem {}
+
+/// 描く項目の種類：塗る・層を積む（以後の塗りは層に描く）・層を下ろす（層を下に重ねる）。
+pub(crate) const ITEM_PAINT: u8 = 0;
+pub(crate) const ITEM_PUSH: u8 = 1;
+pub(crate) const ITEM_POP: u8 = 2;
+
+/// 群の開け閉めの知らせ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupEvent {
+    Open,
+    Close,
+}
+
+/// 節の順に、層に描く群（`Group::layered`。中身のあるもの）を開け閉めする。見積もりと計画が同じに使う。
+pub(crate) struct GroupCursor<'b> {
+    next: usize,
+    stack: MVec<'b, u32>,
+}
+
+impl<'b> GroupCursor<'b> {
+    pub(crate) fn new(budget: &'b Budget<'b>) -> GroupCursor<'b> {
+        GroupCursor { next: 0, stack: MVec::new(budget) }
+    }
+
+    /// 節 `k` の前に閉じる群と開く群を `f` に知らせる（節は 0 から順に、飛ばさずに渡す。終わりは節の数で渡す）。
+    pub(crate) fn advance(
+        &mut self,
+        groups: &[Group],
+        k: u32,
+        f: &mut dyn FnMut(GroupEvent, u32) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let budget = self.stack.budget();
+        while let Some(&g) = self.stack.last() {
+            if groups.get(g as usize).is_some_and(|x| x.end > k) {
+                break;
+            }
+            budget.spend(cost::OP_STEP)?;
+            self.stack.pop();
+            f(GroupEvent::Close, g)?;
+        }
+        while let Some(g) = groups.get(self.next) {
+            if g.first > k {
+                break;
+            }
+            budget.spend(cost::OP_STEP)?;
+            let at = self.next as u32;
+            self.next = self.next.saturating_add(1);
+            if g.first == k && g.end > g.first && g.layered() {
+                self.stack.push(at)?;
+                f(GroupEvent::Open, at)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 群の不透明度の 8 ビット（四捨五入。単位 A）。
+pub(crate) fn opacity8(o: f64) -> u8 {
+    crate::paint::premultiply([0.0, 0.0, 0.0, o])[3]
+}
+
+/// 根を層にするか（背景があり、根の要素の群の外に混ぜ方の群がある：根の svg は隔てた群で、背景は中の混ぜ方の地に
+/// しない。根の要素の混ぜ方は背景を地にする。Chrome と同じ。ADR-114）。
+fn root_layer(tree: &Tree) -> bool {
+    tree.root_blend && crate::paint::premultiply(tree.background)[3] != 0
+}
 
 impl DrawItem {
     pub(crate) fn pixel_box(&self) -> PixelBox {
@@ -682,6 +751,8 @@ struct Bounds {
     buffers: u8,
     /// 範囲の見積もり自身の手間のうち、項目ごとの分（決まった分と自分の辺の 2 分の探索）
     region_self: u64,
+    /// 節の項目の画素の外接矩形の上限（キャンバスの中。描かない節は空。層の矩形の上限）
+    bbox: PixelBox,
 }
 
 /// 計画の一時の置き場の印：線（まとめた点）・描く座標系で作る線（写した点）・破線（部分と最初の部分）。
@@ -1021,6 +1092,7 @@ fn bound_node(
     // 描く段の行と列の上限は、計画と同じ変形で写した区間の外接矩形で（外接矩形 × 倍率は項の打ち消し合う変形で計画の点と
     // ずれる。単位 2 の 9 回目のレビュー）
     let bx = extent_box(&c, reach_dev, canvas).unwrap_or_else(|| node_box(n, scale, reach_dev, canvas));
+    out.bbox = bx;
     let (rows, width) = (bx.height(), bx.width());
     // 箱の境で辺が分かれうるか（x の箱の外に出る節だけ。y は切っても分かれない）。左右の外の部分はどちらも縦の辺に
     // なるので、左と右の両方へ出る節の線分は 3 本まで（ADR-105 (2)。単位 1 の 10 回目・単位 2 の 8 回目のレビュー）。写した
@@ -1244,7 +1316,61 @@ pub(crate) struct Totals {
     region_self: u64,
     /// 計画が要る一時の置き場の印
     buffers: u8,
+    /// 層：描く手間・置き場の山（積み上げの最大）・積み上げの深さ・層の項目の数・層に描く群の数
+    layer_work: u64,
+    layer_peak: u64,
+    layer_depth: u64,
+    layer_items: u64,
+    layer_groups: u64,
+    /// 見積もり自身の勘定（群の積み上げの確保。計画の見張りと確かめの関数が数えに入れる）
+    pub(crate) est_watch: crate::doc::Watch,
 }
+
+/// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct EstLayer {
+    union: PixelBox,
+    child_peak: u64,
+    depth: u64,
+}
+
+impl Plain for EstLayer {}
+
+/// 計画の開いた層（積んだ項目の番号と、中の塗りの和の矩形）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct PlanLayer {
+    push: u32,
+    pad: u32,
+    union: PixelBox,
+}
+
+impl Plain for PlanLayer {}
+
+/// 計画と見積もりの、群ごとの一時の置き場の大きさ（開け閉めの積み上げと開いた層）。
+const GROUP_SCRATCH_BYTES: u64 = 4 + 48;
+
+/// 層の項目を作る。
+fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
+    DrawItem {
+        edges: [0, 0],
+        bbox: [bbox.x0, bbox.y0, bbox.x1, bbox.y1],
+        cells: 0,
+        edge_rows: 0,
+        crossings: 0,
+        color: [0, 0, 0, op8],
+        rule: blend,
+        aa: 0,
+        kind,
+        pad: 0,
+        max_dy: 0,
+        pad2: [0; 4],
+    }
+}
+
+/// 描く段の、層の置き場の 1 段（`render` の `Live`）の大きさ。
+pub(crate) const LIVE_BYTES: u64 = 64;
 
 impl Tree {
     /// 計画と全体を 1 度描く分の見積もり（ADR-37。決定的な関数）。キャンバスの大きさ・描く節の数のほか、計画の手間と
@@ -1255,12 +1381,34 @@ impl Tree {
         Ok(est)
     }
 
+    /// [`Tree::estimate`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（確かめの関数が数えに入れる）。
+    pub(crate) fn estimate_watch(
+        &self,
+        opts: &RenderOptions,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<RenderEstimate, Error> {
+        let (est, _, _) = self.estimate_with_watch(opts, Quality::DEFAULT, cancel, watch)?;
+        Ok(est)
+    }
+
     /// 見積もりと、キャンバスの大きさと、置き場の大きさ。
     pub(crate) fn estimate_with(
         &self,
         opts: &RenderOptions,
         q: Quality,
         cancel: &dyn Cancel,
+    ) -> Result<(RenderEstimate, PixelSize, Totals), Error> {
+        self.estimate_with_watch(opts, q, cancel, &mut crate::doc::Watch::default())
+    }
+
+    /// [`Tree::estimate_with`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（断った道でも）。
+    pub(crate) fn estimate_with_watch(
+        &self,
+        opts: &RenderOptions,
+        q: Quality,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
     ) -> Result<(RenderEstimate, PixelSize, Totals), Error> {
         let scale = opts.scale;
         if !(scale.is_finite() && scale > 0.0) {
@@ -1284,11 +1432,38 @@ impl Tree {
             return Err(Error::limit(Resource::RenderNodes, nodes, lim.render_nodes, Stage::Estimate));
         }
         let budget = Budget::new(Stage::Estimate, lim.estimate_work, lim.estimate_bytes, cancel);
+        let r = self.estimate_body(opts, q, px, pixels, &budget);
+        *watch = crate::doc::Watch::of(&budget);
+        let (est, mut tot) = r?;
+        tot.est_watch = *watch;
+        Ok((est, px, tot))
+    }
+
+    /// 見積もりの本体（`budget` は見積もりの段のもの）。
+    fn estimate_body(
+        &self,
+        opts: &RenderOptions,
+        q: Quality,
+        px: PixelSize,
+        pixels: u64,
+        budget: &Budget<'_>,
+    ) -> Result<(RenderEstimate, Totals), Error> {
+        let scale = opts.scale;
+        let lim = &opts.limits;
         let canvas = PixelBox { x0: 0, y0: 0, x1: i64::from(px.width), y1: i64::from(px.height) };
         let mut tot = Totals::default();
-        for n in self.nodes.as_slice() {
+        let groups = self.groups.as_slice();
+        let est_budget = budget_ref(budget);
+        let mut cursor = GroupCursor::new(est_budget);
+        let mut open: MVec<'_, EstLayer> = MVec::new(est_budget);
+        let nodes = self.nodes.as_slice();
+        for (k, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            let b = bound_node(self, n, scale, canvas, q, &budget)?;
+            cursor.advance(groups, k as u32, &mut |ev, gi| est_layer(ev, gi, groups, &mut open, &mut tot))?;
+            let b = bound_node(self, n, scale, canvas, q, budget)?;
+            if let Some(l) = open.last_mut() {
+                l.union = l.union.union(&b.bbox);
+            }
             // 計画が節ごとに払う分（描かない節も）
             tot.plan_work = tot.plan_work.saturating_add(b.plan_work).saturating_add(cost::OP_STEP);
             tot.edges = tot.edges.saturating_add(b.edges);
@@ -1305,6 +1480,19 @@ impl Tree {
                 .plan_work
                 .saturating_add(nd.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(POINT_WORK)));
         }
+        cursor.advance(groups, nodes.len() as u32, &mut |ev, gi| est_layer(ev, gi, groups, &mut open, &mut tot))?;
+        drop((cursor, open));
+        // 根の層（背景と混ぜ方の群があるとき。キャンバスの全体）
+        if root_layer(self) {
+            let area = canvas.area();
+            tot.layer_work = tot.layer_work.saturating_add(cost::layer_work(canvas.width(), canvas.height(), 0));
+            tot.layer_peak = tot.layer_peak.saturating_add(area.saturating_mul(4));
+            tot.layer_depth = tot.layer_depth.saturating_add(1);
+            tot.layer_items = tot.layer_items.saturating_add(2);
+        }
+        tot.items = tot.items.saturating_add(tot.layer_items);
+        let group_scratch = tot.layer_groups.saturating_mul(GROUP_SCRATCH_BYTES).saturating_mul(3);
+        tot.plan_work = tot.plan_work.saturating_add(tot.layer_groups.saturating_mul(cost::OP_STEP.saturating_mul(8)));
         let edge_bytes = tot.edges.saturating_mul(size_of::<Edge>() as u64);
         let item_bytes = tot.items.saturating_mul(size_of::<DrawItem>() as u64);
         // 計画の一時の置き場：部分パスの点・まとめた点・破線の部分の点（どれも点の最大の分。点と滑らかな点の印 1 バイト）と、
@@ -1325,14 +1513,27 @@ impl Tree {
                 .saturating_add(cost::ALLOC_STEP.saturating_add(cost::OP_STEP).saturating_add(cost::copy(edge_bytes)))
                 .saturating_add(PLAN_FRAME),
             // 詰めて写す間は上限の容量と写しの両方が生きる
-            peak_bytes: held.saturating_add(scratch).saturating_add(sort).saturating_add(edge_bytes),
+            peak_bytes: held
+                .saturating_add(scratch)
+                .saturating_add(sort)
+                .saturating_add(edge_bytes)
+                .saturating_add(group_scratch),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号
         let (work, peak_bytes) = render_frame(u64::from(px.width), u64::from(px.height), tot.max_item_edges, tot.items);
         let bg = background_work(crate::paint::premultiply(self.background), pixels);
-        let render =
-            Estimate { work: tot.render_work.saturating_add(work).saturating_add(bg), peak_bytes, result_bytes: 0 };
+        let (lw, lb) = layer_frame(tot.layer_peak, tot.layer_depth);
+        let render = Estimate {
+            work: tot
+                .render_work
+                .saturating_add(work)
+                .saturating_add(bg)
+                .saturating_add(tot.layer_work)
+                .saturating_add(lw),
+            peak_bytes: peak_bytes.saturating_add(lb),
+            result_bytes: 0,
+        };
         // 上限と比べる（architecture.md §3.1 の「計画と描く手間」。これが通れば、同じ設定の plan・render は Limit に
         // ならない。plan_bytes は Plan が持ち続ける量）
         check(plan.work, lim.plan_work, Resource::Work, Stage::Plan)?;
@@ -1350,7 +1551,7 @@ impl Tree {
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         check(region_self, lim.estimate_work, Resource::Work, Stage::Estimate)?;
         let tot = Totals { self_work: budget.work(), ..tot };
-        Ok((RenderEstimate { plan, render }, px, tot))
+        Ok((RenderEstimate { plan, render }, tot))
     }
 
     /// 計画を作る（見積もりが上限の内なら、見積もりを上限にして作る）。
@@ -1372,10 +1573,27 @@ impl Tree {
         watch: &mut crate::doc::Watch,
     ) -> Result<Plan, Error> {
         // 見積もりが上限と比べる（超えれば Limit）
-        let (est, px, tot) = self.estimate_with(opts, q, cancel)?;
+        let mut ew = crate::doc::Watch::default();
+        let estimated = self.estimate_with_watch(opts, q, cancel, &mut ew);
+        let (est, px, tot) = match estimated {
+            Ok(x) => x,
+            Err(e) => {
+                *watch = ew;
+                return Err(e);
+            }
+        };
         let budget = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, cancel);
         let r = self.plan_in(&budget, px, tot, opts, q);
-        *watch = crate::doc::Watch::of(&budget);
+        // 見積もりの確保（計画の前に返し終えている）も数えに入れる
+        let pw = crate::doc::Watch::of(&budget);
+        *watch = crate::doc::Watch {
+            peak: pw.peak.max(ew.peak),
+            charged: pw.charged.saturating_add(ew.charged),
+            charges: pw.charges.saturating_add(ew.charges),
+            max_spend: pw.max_spend.max(ew.max_spend),
+            over_released: pw.over_released || ew.over_released,
+            ..pw
+        };
         r
     }
 
@@ -1404,8 +1622,17 @@ impl Tree {
         let mut head = buf(need(BUF_DASH))?;
         let mut dash_scaled: MVec<'_, f64> = MVec::with_capacity(b, cap(tot.max_dashes)?)?;
         let mut max_item = 0u64;
-        for n in self.nodes.as_slice() {
+        let groups = self.groups.as_slice();
+        let mut cursor = GroupCursor::new(b);
+        let mut layers: MVec<'_, PlanLayer> = MVec::new(b);
+        let root = root_layer(self);
+        if root {
+            items.push(layer_item(ITEM_PUSH, canvas, 255, 0))?;
+        }
+        let nodes = self.nodes.as_slice();
+        for (k, n) in nodes.iter().enumerate() {
             b.spend(cost::OP_STEP)?;
+            cursor.advance(groups, k as u32, &mut |ev, gi| plan_layer(ev, gi, groups, &mut items, &mut layers))?;
             let Some(t) = drawable(n, opts.scale) else { continue };
             let mode = stroke_mode(n, &t, opts.scale);
             if off_canvas(n, &t, &mode, q, opts.scale, canvas) {
@@ -1478,13 +1705,23 @@ impl Tree {
                     color: crate::paint::premultiply(color),
                     rule,
                     aa,
-                    pad: [0; 2],
+                    kind: ITEM_PAINT,
+                    pad: 0,
                     max_dy,
                     pad2: [0; 4],
                 })?;
+                // 開いた層の矩形に足す
+                if let Some(l) = layers.last_mut() {
+                    l.union = l.union.union(&bbox);
+                }
             }
         }
-        drop((poly, scratch, dashbuf, devbuf, head, dash_scaled));
+        cursor
+            .advance(groups, nodes.len() as u32, &mut |ev, gi| plan_layer(ev, gi, groups, &mut items, &mut layers))?;
+        if root {
+            items.push(layer_item(ITEM_POP, canvas, 255, 0))?;
+        }
+        drop((poly, scratch, dashbuf, devbuf, head, dash_scaled, cursor, layers));
         // 上限の容量で取った置き場を、使った長さに詰めて写す（計画が持ち続ける量を実際の量にする。単位 2 のレビュー）
         let exact = |v: MVec<'_, Edge>| -> Result<Frozen<Edge>, Error> {
             let mut e: MVec<'_, Edge> = MVec::with_capacity(b, v.len())?;
@@ -1502,6 +1739,84 @@ impl Tree {
             background: crate::paint::premultiply(self.background),
         })
     }
+}
+
+/// 見積もりの群の開け閉め：閉じるときに、和の矩形の面積の層の手間と、積み上げの山（自分 ＋ 子の山の最大）を足す。
+fn est_layer(
+    ev: GroupEvent,
+    gi: u32,
+    groups: &[Group],
+    open: &mut MVec<'_, EstLayer>,
+    tot: &mut Totals,
+) -> Result<(), Error> {
+    match ev {
+        GroupEvent::Open => {
+            let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
+            open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth })?;
+            tot.layer_groups = tot.layer_groups.saturating_add(1);
+            tot.layer_items = tot.layer_items.saturating_add(2);
+            tot.layer_depth = tot.layer_depth.max(depth);
+        }
+        GroupEvent::Close => {
+            let Some(l) = open.pop() else { return Ok(()) };
+            let blend = groups.get(gi as usize).map_or(0, |g| g.blend);
+            if !l.union.is_empty() {
+                tot.layer_work =
+                    tot.layer_work.saturating_add(cost::layer_work(l.union.width(), l.union.height(), blend));
+            }
+            let peak = l.union.area().saturating_mul(4).saturating_add(l.child_peak);
+            match open.last_mut() {
+                Some(p) => {
+                    p.child_peak = p.child_peak.max(peak);
+                    p.union = p.union.union(&l.union);
+                }
+                None => tot.layer_peak = tot.layer_peak.max(peak),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 計画の群の開け閉め：開くときに層を積む項目を足し（矩形はあとで書く）、閉じるときに中の塗りの和の矩形を書いて層を
+/// 下ろす項目を足す。
+fn plan_layer(
+    ev: GroupEvent,
+    gi: u32,
+    groups: &[Group],
+    items: &mut MVec<'_, DrawItem>,
+    layers: &mut MVec<'_, PlanLayer>,
+) -> Result<(), Error> {
+    let Some(g) = groups.get(gi as usize) else { return Ok(()) };
+    let op8 = opacity8(g.opacity);
+    match ev {
+        GroupEvent::Open => {
+            let push = u32::try_from(items.len())
+                .map_err(|_| Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan))?;
+            items.push(layer_item(ITEM_PUSH, PixelBox::EMPTY, op8, g.blend))?;
+            layers.push(PlanLayer { push, pad: 0, union: PixelBox::EMPTY })?;
+        }
+        GroupEvent::Close => {
+            let Some(l) = layers.pop() else { return Ok(()) };
+            if let Some(it) = items.get_mut(l.push as usize) {
+                it.bbox = [l.union.x0, l.union.y0, l.union.x1, l.union.y1];
+            }
+            items.push(layer_item(ITEM_POP, l.union, op8, g.blend))?;
+            if let Some(p) = layers.last_mut() {
+                p.union = p.union.union(&l.union);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 描く段の、層の置き場の手間と確保（積み上げの山の置き場を 1 度だけ取って 0 で埋めるのと、開いた層の並び）。範囲の
+/// 見積もりも同じ式。
+pub(crate) fn layer_frame(peak: u64, depth: u64) -> (u64, u64) {
+    if peak == 0 && depth == 0 {
+        return (0, 0);
+    }
+    let work = cost::fill(peak).saturating_add(cost::ALLOC_STEP.saturating_mul(2)).saturating_add(cost::OP_STEP);
+    (work, peak.saturating_add(depth.saturating_mul(LIVE_BYTES)))
 }
 
 /// 描く段の、項目に依らない手間と確保（出力を行ごとに透明にする・行の置き場（セルの cover と area）・行にかかる辺の番号・

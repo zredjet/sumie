@@ -99,6 +99,7 @@ impl Builder {
         Tree {
             size: Size { width: w, height: h },
             nodes: nodes.freeze(),
+            groups: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),
@@ -106,6 +107,7 @@ impl Builder {
             root_line: 19.2,
             doc_size: None,
             background: [0.0; 4],
+            root_blend: false,
             report,
         }
     }
@@ -333,4 +335,12 @@ fn layouts_and_threads() {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<Plan>();
     send_sync::<Tree>();
+}
+
+/// 計画・見積もり・描く段の層の置き場の大きさが、見積もりの定数に収まる（C1）。
+#[test]
+fn layer_scratch_sizes_fit() {
+    assert!((size_of::<super::PlanLayer>() as u64 + 4) <= super::GROUP_SCRATCH_BYTES);
+    assert!((size_of::<super::EstLayer>() as u64 + 4) <= super::GROUP_SCRATCH_BYTES);
+    assert!(size_of::<crate::render::OpenLayer>() as u64 <= super::LIVE_BYTES);
 }

@@ -462,13 +462,22 @@ impl<'a> Payer<'a> {
     }
 }
 
-/// 画素の矩形（`x0 ≤ x < x1`・`y0 ≤ y < y1`）。
+/// 画素の矩形（`x0 ≤ x < x1`・`y0 ≤ y < y1`）。既定は空。
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelBox {
     pub(crate) x0: i64,
     pub(crate) y0: i64,
     pub(crate) x1: i64,
     pub(crate) y1: i64,
+}
+
+impl crate::mem::Plain for PixelBox {}
+
+impl Default for PixelBox {
+    fn default() -> PixelBox {
+        PixelBox::EMPTY
+    }
 }
 
 impl PixelBox {
@@ -478,6 +487,25 @@ impl PixelBox {
 
     pub(crate) fn intersect(&self, o: &PixelBox) -> PixelBox {
         PixelBox { x0: self.x0.max(o.x0), y0: self.y0.max(o.y0), x1: self.x1.min(o.x1), y1: self.y1.min(o.y1) }
+    }
+
+    /// 空の矩形（和の始まり）。
+    pub(crate) const EMPTY: PixelBox = PixelBox { x0: i64::MAX, y0: i64::MAX, x1: i64::MIN, y1: i64::MIN };
+
+    /// 和の外接矩形（空の矩形は除く）。
+    pub(crate) fn union(&self, o: &PixelBox) -> PixelBox {
+        if o.is_empty() {
+            return *self;
+        }
+        if self.is_empty() {
+            return *o;
+        }
+        PixelBox { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+
+    /// 画素の数（空なら 0）。
+    pub(crate) fn area(&self) -> u64 {
+        if self.is_empty() { 0 } else { self.width().saturating_mul(self.height()) }
     }
 
     pub(crate) fn width(&self) -> u64 {

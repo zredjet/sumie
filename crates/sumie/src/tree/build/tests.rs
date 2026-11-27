@@ -132,8 +132,6 @@ fn context_paint_in_use() {
 
 #[test]
 fn not_yet_features() {
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" opacity=\"0.5\"/>"), Later::Opacity);
-    assert_eq!(not_yet("<g opacity=\"0\"><rect width=\"5\" height=\"5\"/></g>"), Later::Opacity);
     assert_eq!(not_yet("<linearGradient id=\"g\"/><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/>"), Later::Gradient);
     assert_eq!(not_yet("<pattern id=\"g\"/><rect width=\"5\" height=\"5\" stroke=\"url(#g)\"/>"), Later::Pattern);
     assert_eq!(
@@ -144,8 +142,6 @@ fn not_yet_features() {
     );
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>"), Later::Clip);
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"mix-blend-mode: multiply\"/>"), Later::Blend);
-    assert_eq!(not_yet("<g style=\"isolation: isolate\"/>"), Later::Blend);
     assert_eq!(
         not_yet("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>"),
         Later::Marker
@@ -490,6 +486,37 @@ fn adversarial_estimates_hold() {
 fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<super::DeclKey>() as u64, crate::doc::weights::KEY_BYTES);
     assert_eq!(size_of::<super::DeclSlot>() as u64, crate::doc::weights::SLOT_BYTES);
+    // 群の表と開いた要素の積み上げ（C1）
+    assert_eq!(size_of::<crate::tree::Group>() as u64, crate::doc::weights::GROUP_BYTES);
+    assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
+}
+
+/// 群の多い文書（use で 400 回写した不透明度の群）も、木を作る段の見積もりの内で作る（群の表の上限。C1）。
+#[test]
+fn many_groups_fit_the_estimate() {
+    let mut doc = String::from(
+        "<defs><g id=\"g\" opacity=\".5\"><rect width=\"5\" height=\"5\" fill=\"red\" stroke=\"blue\"/><g style=\"mix-blend-mode:multiply\"><rect width=\"3\" height=\"3\"/></g></g></defs>",
+    );
+    for k in 0..400 {
+        doc.push_str(&format!("<use href=\"#g\" x=\"{}\" style=\"isolation:isolate\"/>", k % 90));
+    }
+    let t = build(&svg(&doc)).unwrap();
+    assert_eq!(t.groups.as_slice().len(), 1200);
+}
+
+/// `all: inherit` で親の opacity・mix-blend-mode・isolation を受け継ぐ要素も、群の表の上限に数える。
+#[test]
+fn all_inherit_groups_fit_the_estimate() {
+    let mut doc = String::from("<g opacity=\".5\" style=\"mix-blend-mode:multiply\">");
+    for k in 0..400 {
+        doc.push_str(&format!(
+            "<g style=\"all:inherit\"><rect x=\"{}\" width=\"5\" height=\"5\"/><rect width=\"3\" height=\"3\"/></g>",
+            k % 90
+        ));
+    }
+    doc.push_str("</g>");
+    let t = build(&svg(&doc)).unwrap();
+    assert_eq!(t.groups.as_slice().len(), 401);
 }
 
 /// 根の svg の `background` のまとめは、最後の層の色を `background-color` として描く（Chrome と同じ。外の url の画像は描かない。
@@ -810,7 +837,9 @@ fn css_box_properties() {
         "<g style=\"outline: 1px solid\"><g style=\"outline: inherit\">{r}/></g></g>"
     )))));
     // Chrome の別名
-    assert_eq!(not_yet(&format!("{r} style=\"-webkit-opacity: 0.5\"/>")), Later::Opacity);
+    // 塗りだけの rect の不透明度は α に掛ける（C1）
+    let t = build(&svg(&format!("{r} style=\"-webkit-opacity: 0.5\"/>"))).unwrap();
+    assert_eq!(t.nodes.as_slice()[0].fill[3], 0.5);
     let t = build(&svg(&format!("{r} style=\"-webkit-transform: translate(10px, 0)\"/>"))).unwrap();
     assert_eq!(t.nodes.as_slice()[0].transform.e, 10.0);
     // CSS の width・height の大きさの言葉は auto と同じ（rect を描かない。Chrome と同じ）。属性では壊れた値
@@ -1564,18 +1593,17 @@ fn unit_b_round2() {
         "<g style=\"display:contents;opacity:.5;mix-blend-mode:multiply\"><rect width=\"5\" height=\"5\"/></g>",
     ))
     .unwrap();
-    assert_eq!(
-        not_yet(
-            "<g style=\"display:contents;opacity:.5\"><rect width=\"5\" height=\"5\" style=\"opacity:inherit\"/></g>"
-        ),
-        Later::Opacity
-    );
-    assert_eq!(
-        not_yet(
-            "<g style=\"display:contents;mix-blend-mode:multiply\"><rect width=\"5\" height=\"5\" style=\"mix-blend-mode:inherit\"/></g>"
-        ),
-        Later::Blend
-    );
+    let t = build(&svg(
+        "<g style=\"display:contents;opacity:.5\"><rect width=\"5\" height=\"5\" style=\"opacity:inherit\"/></g>",
+    ))
+    .unwrap();
+    assert_eq!(t.nodes.as_slice()[0].fill[3], 0.5);
+    let t = build(&svg(
+        "<g style=\"display:contents;mix-blend-mode:multiply\"><rect width=\"5\" height=\"5\" style=\"mix-blend-mode:inherit\"/></g>",
+    ))
+    .unwrap();
+    assert_eq!(t.groups.as_slice().len(), 1);
+    assert_eq!(t.groups.as_slice()[0].blend, 1);
     assert_eq!(
         not_yet(
             "<g style=\"display:contents;filter:opacity(0)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
@@ -1824,4 +1852,101 @@ fn revert_and_link_follow_chrome_images() {
     let t = build(&svg("<style>:link > rect, :any-link > rect{fill:red} a:not(:link) > rect{stroke:blue}</style><a href=\"#x\"><rect width=\"5\" height=\"5\"/></a>")).unwrap();
     assert_eq!(t.nodes.as_slice()[0].fill, [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(t.nodes.as_slice()[0].stroke, [0.0, 0.0, 255.0, 1.0]);
+}
+
+/// 描いた画素（RGBA8 乗算済み）。
+fn pixel_at(src: &str) -> impl Fn(u32, u32) -> [u8; 4] + use<> {
+    use crate::plan::RenderOptions;
+    use crate::render::PixmapMut;
+    let t = build(src).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let (w, h) = (plan.pixel_size().width, plan.pixel_size().height);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    plan.render(&mut PixmapMut::new(&mut px, w, h, (w * 4) as usize).unwrap(), &Never).unwrap();
+    move |x, y| {
+        let i = ((y * w + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    }
+}
+
+/// C1：群の不透明度・混ぜ方・隔て（単位 A の照らしの値。ADR-114・ADR-117）。
+#[test]
+fn layers_follow_chrome() {
+    // g の opacity .5 で α 128、入れ子の .5 × .5 で 64（1 つの節なので α に掛ける）
+    let p = pixel_at(&svg("<g opacity=\".5\"><rect width=\"40\" height=\"40\" fill=\"#00ff00\"/></g>"));
+    assert_eq!(p(20, 20), [0, 128, 0, 128]);
+    let p = pixel_at(&svg(
+        "<g opacity=\".5\"><g opacity=\".5\"><rect width=\"40\" height=\"40\" fill=\"#00ff00\"/></g></g>",
+    ));
+    assert_eq!(p(20, 20), [0, 64, 0, 64]);
+    // 重なる 2 つの円の g の opacity は層：重なりも 1 度
+    let p = pixel_at(&svg(
+        "<g opacity=\".5\"><circle cx=\"40\" cy=\"50\" r=\"25\" fill=\"#00ff00\"/><circle cx=\"60\" cy=\"50\" r=\"25\" fill=\"#0000ff\"/></g>",
+    ));
+    assert_eq!(p(50, 50), [0, 0, 128, 128]);
+    assert_eq!(p(25, 50), [0, 128, 0, 128]);
+    // 塗りと線のあるパスの opacity は層（線の内側は線だけの色）
+    let p = pixel_at(&svg(
+        "<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"#00ff00\" stroke=\"#0000ff\" stroke-width=\"20\" opacity=\".5\"/>",
+    ));
+    assert_eq!(p(25, 50), [0, 0, 128, 128]);
+    assert_eq!(p(50, 50), [0, 128, 0, 128]);
+    // multiply：赤 × 緑 = 黒。隔てた群の中では地にならない
+    let p = pixel_at(&svg(
+        "<rect width=\"100\" height=\"100\" fill=\"red\"/><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
+    ));
+    assert_eq!(p(50, 50), [0, 0, 0, 255]);
+    let p = pixel_at(&svg(
+        "<rect width=\"100\" height=\"100\" fill=\"red\"/><g style=\"isolation:isolate\"><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/></g>",
+    ));
+    assert_eq!(p(50, 50), [0, 255, 0, 255]);
+    // transform の g は隔てない
+    let p = pixel_at(&svg(
+        "<rect width=\"100\" height=\"100\" fill=\"red\"/><g transform=\"translate(0 0)\"><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/></g>",
+    ));
+    assert_eq!(p(50, 50), [0, 0, 0, 255]);
+    // 根の背景は混ぜ方の地にしない
+    let p = pixel_at(&svg(
+        "<style>svg{background-color:#ff0000}</style><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
+    ));
+    assert_eq!(p(50, 50), [0, 255, 0, 255]);
+    // 根の要素の混ぜ方は背景を地にする（根の svg の群が背景に重なる）。中の混ぜ方は根の群の中だけ
+    let p = pixel_at(&svg(
+        "<style>svg{background-color:#ff0000;mix-blend-mode:multiply}</style><rect width=\"50\" height=\"100\" fill=\"#00ff00\"/><rect x=\"50\" width=\"50\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
+    ));
+    assert_eq!(p(25, 50), [0, 0, 0, 255]);
+    assert_eq!(p(75, 50), [0, 0, 0, 255]);
+    let p = pixel_at(&svg(
+        "<style>svg{background-color:#ff0000;opacity:.5}</style><rect width=\"100\" height=\"100\" fill=\"#00ff00\" style=\"mix-blend-mode:multiply\"/>",
+    ));
+    assert_eq!(p(50, 50), [127, 128, 0, 255]);
+    // 不透明度 0 の群は何も描かない
+    let p = pixel_at(&svg(
+        "<g opacity=\"0\"><rect width=\"40\" height=\"40\" fill=\"#00ff00\"/><rect width=\"9\" height=\"9\"/></g>",
+    ));
+    assert_eq!(p(5, 5), [0, 0, 0, 0]);
+}
+
+/// 層のある文書で、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際（`fuzzing::render_ops` の確かめ）。
+#[test]
+fn layered_documents_pass_render_checks() {
+    let docs = [
+        "<g opacity=\".5\"><circle cx=\"40\" cy=\"50\" r=\"25\" fill=\"#00ff00\"/><circle cx=\"60\" cy=\"50\" r=\"25\" fill=\"#0000ff\"/></g>",
+        "<rect width=\"100\" height=\"100\" fill=\"#f80\"/><g opacity=\".7\" style=\"mix-blend-mode:screen\"><rect x=\"10\" width=\"50\" height=\"90\" fill=\"#08f\" stroke=\"#000\" stroke-width=\"7\"/><g style=\"mix-blend-mode:hue\"><circle cx=\"60\" cy=\"40\" r=\"30\" fill=\"#c4f\" fill-opacity=\".6\"/></g></g>",
+        "<style>svg{background-color:#123}</style><g style=\"isolation:isolate\"><rect width=\"60\" height=\"60\" fill=\"#ff0\"/><rect x=\"30\" y=\"30\" width=\"60\" height=\"60\" fill=\"#0ff\" style=\"mix-blend-mode:difference\"/></g><rect x=\"5\" y=\"70\" width=\"90\" height=\"20\" fill=\"#f0f\" style=\"mix-blend-mode:plus-lighter\"/>",
+        "<defs><g id=\"u\" opacity=\".5\"><rect width=\"30\" height=\"30\" fill=\"red\" stroke=\"blue\" stroke-width=\"4\"/></g></defs><use href=\"#u\"/><use href=\"#u\" x=\"40\" y=\"40\" opacity=\".5\"/>",
+        "<g opacity=\".5\" style=\"mix-blend-mode:multiply\"><g style=\"all:inherit\"><g style=\"all:inherit\"><rect width=\"50\" height=\"50\" fill=\"red\"/><rect x=\"30\" y=\"30\" width=\"50\" height=\"50\" fill=\"blue\"/></g></g></g>",
+        "<style>svg{background-color:#8cf;mix-blend-mode:color-dodge}</style><rect width=\"60\" height=\"60\" fill=\"#f80\"/><rect x=\"30\" y=\"30\" width=\"60\" height=\"60\" fill=\"#0aa\" style=\"mix-blend-mode:multiply\"/>",
+    ];
+    let mut reached = 0;
+    for doc in docs {
+        for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [3, 2, 0, 9]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(svg(doc).as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{doc} {head:?}");
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 12, "{reached}");
 }

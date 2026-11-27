@@ -162,6 +162,8 @@ pub(crate) struct Computed {
     pub(crate) geo: Geo,
     /// M2 でまだ描かない効果の印（受け継がない。[`FX_CLIP`] など）
     pub(crate) fx: u8,
+    /// `mix-blend-mode` の種類（受け継がない。[`BLEND_NORMAL`] など。`props` の言葉の表の順。ADR-114）
+    pub(crate) blend: u8,
     /// `transform-origin` の計算した値の長さが解けた（`transform-origin: inherit` が受け継ぐ。文書の 5 回目のレビュー）
     pub(crate) origin_known: u8,
     /// `transform_raw` の長さが解けた（割合を除く。`transform: inherit` が受け継ぐ）
@@ -206,6 +208,13 @@ pub(crate) const FX_CLIP: u8 = 1;
 pub(crate) const FX_FILTER: u8 = 2;
 pub(crate) const FX_MASK: u8 = 4;
 pub(crate) const FX_BLEND: u8 = 8;
+
+/// 混ぜ方の種類（`mix-blend-mode` の言葉の表の順。W3C Compositing 1・2）。
+pub(crate) const BLEND_NORMAL: u8 = 0;
+/// 分離できない混ぜ方の始まり（hue・saturation・color・luminosity は 12〜15）
+pub(crate) const BLEND_HUE: u8 = 12;
+/// `plus-lighter`（足して 1 で頭を打つ合成）
+pub(crate) const BLEND_PLUS_LIGHTER: u8 = 16;
 pub(crate) const FX_ISOLATE: u8 = 16;
 /// CSS の個別の変形（`translate`・`rotate`・`scale`）か `offset-path` が none でない
 pub(crate) const FX_CSS_TRANSFORM: u8 = 32;
@@ -367,6 +376,7 @@ impl Computed {
             line: LineStyle::INITIAL,
             geo: Geo::INITIAL,
             fx: 0,
+            blend: BLEND_NORMAL,
             origin_known: 1,
             raw_known: 1,
             raw_pct: 0,
@@ -751,6 +761,7 @@ pub(crate) fn compute(
         line: LineStyle { non_scaling: 0, ..parent.line },
         geo: Geo::INITIAL,
         fx: 0,
+        blend: BLEND_NORMAL,
         raw_3d: 0,
         indiv_set: 0,
         indiv_known: 1,
@@ -1339,6 +1350,14 @@ fn effects(
             c.fx |= bit;
         }
     }
+    // 混ぜ方の種類（受け継がない。inherit は親の値）
+    if let Some(s) = p.blend.as_ref() {
+        c.blend = match wide(s) {
+            Some(true) => parent.blend,
+            Some(false) => BLEND_NORMAL,
+            None => blend_mode(bufs.of(s.src), s.value, budget)?,
+        };
+    }
     for (k, sp) in p.prefixed.iter().enumerate() {
         let Some(s) = sp.as_ref() else { continue };
         // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
@@ -1710,6 +1729,36 @@ fn transform(
     c.transform = if t.finite() { t } else { Transform::IDENTITY };
     c.transform_known = u8::from(known && t.finite());
     Ok(())
+}
+
+/// `mix-blend-mode` の言葉の番号（表の順。読めなければ normal：形は読む段が確かめた）。
+fn blend_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<u8, Error> {
+    const MODES: [&[u8]; 17] = [
+        b"normal",
+        b"multiply",
+        b"screen",
+        b"overlay",
+        b"darken",
+        b"lighten",
+        b"color-dodge",
+        b"color-burn",
+        b"hard-light",
+        b"soft-light",
+        b"difference",
+        b"exclusion",
+        b"hue",
+        b"saturation",
+        b"color",
+        b"luminosity",
+        b"plus-lighter",
+    ];
+    let mut v = Values::new(buf, value, budget);
+    for (k, w) in MODES.iter().enumerate() {
+        if v.eat_ident(w)? {
+            return Ok(k as u8);
+        }
+    }
+    Ok(BLEND_NORMAL)
 }
 
 /// `writing-mode` の値が縦書きか（vertical-*・sideways-*・SVG 1.1 の tb・tb-rl）。

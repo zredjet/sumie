@@ -94,6 +94,33 @@ pub(crate) const fn raster_row(width: u64) -> u64 {
 
 /// 塗り：画素 1 つを合成する手間。
 pub(crate) const PAINT_PIXEL: u64 = 2;
+
+/// 層：画素 1 つを不透明度つきの source-over で重ねる手間と、混ぜ方（分離できるもの・できないもの）で重ねる手間（仮。G で
+/// 校正する。ADR-117）。
+pub(crate) const LAYER_PIXEL: u64 = 3;
+pub(crate) const BLEND_PIXEL: u64 = 24;
+pub(crate) const BLEND_NONSEP_PIXEL: u64 = 48;
+
+/// 混ぜ方 `blend`（`style::computed::BLEND_*`）で画素 1 つを重ねる手間。
+pub(crate) const fn composite_pixel(blend: u8) -> u64 {
+    if blend == 0 {
+        LAYER_PIXEL
+    } else if blend >= 12 && blend < 16 {
+        BLEND_NONSEP_PIXEL
+    } else {
+        BLEND_PIXEL
+    }
+}
+
+/// 層 1 つ（幅 `w`・高さ `h` の画素）の手間：0 で埋める・行ごとの決まった分・重ねる。計画の見積もり・範囲の見積もり・
+/// 描く段が同じ式を払う。
+pub(crate) const fn layer_work(w: u64, h: u64, blend: u8) -> u64 {
+    let px = w.saturating_mul(h);
+    fill(px.saturating_mul(4))
+        .saturating_add(h.saturating_mul(OP_STEP.saturating_mul(2)))
+        .saturating_add(px.saturating_mul(composite_pixel(blend)))
+        .saturating_add(OP_STEP.saturating_mul(4))
+}
 /// 2 分の探索の 1 歩の手間。
 pub(crate) const SEARCH_STEP: u64 = 8;
 /// id の表の 2 分の探索で、表が大きいとき 1 歩に足す手間（1 歩で表・属性・入力の 3 か所を散らばって読み、表が大きいと

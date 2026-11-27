@@ -24,14 +24,13 @@ use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_BLEND, FX_CLIP, FX_CSS_TRANSFORM, FX_FILTER, FX_ISOLATE, FX_MASK,
-    G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE,
-    resolve,
+    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_FILTER, FX_MASK, G_CX, G_CY, G_HEIGHT,
+    G_R, G_RX, G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::{
-    CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL, JOIN_MITER, JOIN_ROUND,
-    NON_SCALING, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
+    CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL, JOIN_MITER,
+    JOIN_ROUND, NON_SCALING, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
 use crate::values::{Color, Length, Values, path};
 use crate::xml::lex::Span;
@@ -180,6 +179,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     let w = &d.refs.weights;
     let mut out = Out {
         nodes: MVec::with_capacity(budget, cap(w.shapes)?)?,
+        groups: MVec::with_capacity(budget, cap(w.groups)?)?,
+        open: MVec::new(budget),
         verbs: MVec::with_capacity(budget, cap(w.verbs)?)?,
         coords: MVec::with_capacity(budget, cap(w.coords)?)?,
         dashes: MVec::with_capacity(budget, cap(w.dashes)?)?,
@@ -187,6 +188,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         points: MVec::new(budget),
         bbox: Rect::EMPTY,
         root: None,
+        root_blend: false,
         bbox_only: crate::doc::walk::bbox_only_root(d),
     };
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -213,16 +215,53 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 position: pos,
             }));
         }
+        // 親でなくなった開いた要素を下ろす（群を閉じる）
+        while out.open.last().is_some_and(|o| o.node != item.parent) {
+            budget.spend(cost::OP_STEP)?;
+            close_open(&mut out, budget)?;
+        }
         if !item.rendered {
             return Ok(());
         }
+        // 層に描く群（不透明度 < 1・混ぜ方・isolation: isolate。何も描かない文書は作らない。ADR-114・ADR-117）
+        let c = &item.computed;
+        let isolate = c.fx & crate::style::computed::FX_ISOLATE != 0;
+        let group = if !out.bbox_only && (c.opacity < 1.0 || c.blend != crate::style::computed::BLEND_NORMAL || isolate)
+        {
+            let at = out.groups.len() as u32;
+            let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+            let isolate = u8::from(isolate);
+            out.groups.push(Group { first, end: first, opacity: c.opacity, blend: c.blend, isolate, pad: [0; 6] })?;
+            at
+        } else {
+            crate::xml::NONE
+        };
+        out.open.push(Open { node: item.node, group, isolate: u8::from(isolate), has_blend: 0, pad: [0; 2] })?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
     })?;
-    let Out { mut nodes, mut verbs, mut coords, mut dashes, scratch, points, bbox, root, bbox_only } = out;
-    drop((scratch, points, slots, keys));
+    while !out.open.is_empty() {
+        budget.spend(cost::OP_STEP)?;
+        close_open(&mut out, budget)?;
+    }
+    let Out {
+        mut nodes,
+        mut groups,
+        open,
+        mut verbs,
+        mut coords,
+        mut dashes,
+        scratch,
+        points,
+        bbox,
+        root,
+        root_blend,
+        bbox_only,
+    } = out;
+    drop((open, scratch, points, slots, keys));
     // 大きさを中身で決める文書で根の viewBox の幅か高さが 0：外接矩形だけを使い、何も描かない（ADR-78 (7)）
     if bbox_only {
         nodes.clear();
+        groups.clear();
         verbs.clear();
         coords.clear();
         dashes.clear();
@@ -237,6 +276,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
     Ok(Tree {
         size,
         nodes: exact(nodes)?,
+        groups: exact(groups)?,
         verbs: exact(verbs)?,
         coords: exact(coords)?,
         dashes: exact(dashes)?,
@@ -244,6 +284,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         root_line: root.line_height,
         doc_size: d.media_size,
         background,
+        root_blend: root_blend && !bbox_only,
         report,
     })
 }
@@ -314,9 +355,89 @@ fn cap(n: u64) -> Result<usize, Error> {
     usize::try_from(n).map_err(|_| Error::limit(crate::error::Resource::Memory, n, u64::MAX, Stage::Build))
 }
 
+/// 開いた要素の積み上げの 1 段（描く木に入る要素ごと。群を開いたなら群の番号）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    node: u32,
+    group: u32,
+    /// isolation: isolate の群か
+    isolate: u8,
+    /// 部分木に混ぜ方の群がある（隔てだけの群は、混ぜ方を含まなければ層にしない）
+    has_blend: u8,
+    pad: [u8; 2],
+}
+
+impl Plain for Open {}
+
+/// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、混ぜ方・隔てのない群の中身が塗りか線の片方だけの 1 つの節なら
+/// 不透明度を α に掛けて消す（層に描いたのと同じ画素。Chrome と同じ。ADR-114）、混ぜ方を含まない隔てだけの群も消す。
+fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let Some(o) = out.open.pop() else { return Ok(()) };
+    budget.spend(cost::OP_STEP)?;
+    let mut has_blend = o.has_blend != 0;
+    let inner_blend = has_blend;
+    let mut layered = false;
+    if o.group != crate::xml::NONE {
+        let gi = o.group as usize;
+        let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+        let inner = out.groups.len() > gi.saturating_add(1);
+        let Some(g) = out.groups.get_mut(gi) else { return Ok(()) };
+        g.end = end;
+        let g = *g;
+        let blend = g.blend != crate::style::computed::BLEND_NORMAL;
+        let count = end.saturating_sub(g.first);
+        let mut keep = count > 0;
+        if keep && !blend && o.isolate == 0 && !inner && count == 1 {
+            // 塗りか線の片方だけの節：不透明度を α に掛ける
+            if let Some(n) = out.nodes.get_mut(g.first as usize) {
+                let fill = n.flags & HAS_FILL != 0;
+                let stroke = n.flags & HAS_STROKE != 0;
+                if fill != stroke {
+                    if fill {
+                        n.fill[3] *= g.opacity;
+                    } else {
+                        n.stroke[3] *= g.opacity;
+                    }
+                    keep = false;
+                }
+            }
+        }
+        // 隔てだけ（不透明度 1・混ぜ方なし）で、中に混ぜ方がなければ層にしない（中の群が残るなら、表から消さずに隔ての
+        // 印を下ろす：計画が飛ばす。途中を消すと群の数の 2 乗の手間になる）
+        if keep && !blend && g.opacity >= 1.0 && !has_blend {
+            keep = false;
+            if inner {
+                if let Some(x) = out.groups.get_mut(gi) {
+                    x.isolate = 0;
+                }
+            } else {
+                out.groups.truncate(gi);
+            }
+        } else if !keep {
+            out.groups.truncate(gi);
+        }
+        // 隔てた群の外へは、中の混ぜ方を伝えない
+        if keep {
+            has_blend = blend;
+        }
+        layered = keep;
+    }
+    // 根の要素：中の混ぜ方を根の要素の群が隔てなければ、根の層が要る
+    if o.node == 0 {
+        out.root_blend = inner_blend && !layered;
+    }
+    if has_blend && let Some(p) = out.open.last_mut() {
+        p.has_blend = 1;
+    }
+    Ok(())
+}
+
 /// 作る途中の置き場。
 struct Out<'b> {
     nodes: MVec<'b, PathNode>,
+    groups: MVec<'b, Group>,
+    open: MVec<'b, Open>,
     verbs: MVec<'b, u8>,
     coords: MVec<'b, f64>,
     dashes: MVec<'b, Length>,
@@ -328,6 +449,8 @@ struct Out<'b> {
     bbox: Rect,
     /// 根の要素の計算した値（破線の rem・rlh）
     root: Option<Computed>,
+    /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
+    root_blend: bool,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
 }
@@ -434,11 +557,7 @@ fn visit(
     let not_yet = |l: Later| {
         Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(n.pos)) }))
     };
-    // M2 でまだ描かない効果（ADR-89 (1)）。何も描かない文書（`bbox_only`）では、幾何に効かないもの（不透明度・混ぜ方・
-    // 塗りの種類）で断らない（Chrome は背景だけを描く。単位 3 の 5 回目のレビュー。幾何や外接矩形に効きうるものは断る）
-    if c.opacity < 1.0 && !out.bbox_only {
-        return not_yet(Later::Opacity);
-    }
+    // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
     if c.fx & FX_CLIP != 0 {
         return not_yet(Later::Clip);
     }
@@ -447,9 +566,6 @@ fn visit(
     }
     if c.fx & FX_FILTER != 0 {
         return not_yet(Later::Filter);
-    }
-    if c.fx & (FX_BLEND | FX_ISOLATE) != 0 && !out.bbox_only {
-        return not_yet(Later::Blend);
     }
     if c.fx & FX_CSS_TRANSFORM != 0 {
         return not_yet(Later::CssTransform);

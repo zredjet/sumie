@@ -1,6 +1,6 @@
-//! 段 4：木（architecture.md §4.4）。M2 の木は、描くパスの節の平らな並び（塗りと線は単色。層を持つ群・clip・mask・
-//! pattern などは M3。ADR-89 (1)）。幾何は命令と座標の置き場に詰め、節は範囲で指す（use で展開した節は同じ範囲を指す）。
-//! 何も借りない（`'static`・`Send + Sync`）。
+//! 段 4：木（architecture.md §4.4）。描くパスの節の平らな並び（描く順）と、層に描く群の表（節の範囲。入れ子は範囲の
+//! 入れ子。M3 の C1：不透明度・混ぜ方・隔て。ADR-117）。幾何は命令と座標の置き場に詰め、節は範囲で指す（use で展開した節は
+//! 同じ範囲を指す）。何も借りない（`'static`・`Send + Sync`）。
 
 pub(crate) mod build;
 
@@ -74,11 +74,38 @@ pub(crate) struct PathNode {
 
 impl Plain for PathNode {}
 
+/// 層に描いて重ねる群（節の範囲 `first..end` を層に描き、不透明度と混ぜ方で下の層に重ねる。隔てた群。ADR-114）。表は
+/// 範囲の始まりの順で、同じ始まりは外の群が先（入れ子は範囲の入れ子）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Group {
+    pub(crate) first: u32,
+    pub(crate) end: u32,
+    /// 不透明度（0〜1。描く段は四捨五入して 8 ビットにする）
+    pub(crate) opacity: f64,
+    /// 混ぜ方（`style::computed::BLEND_NORMAL` など）
+    pub(crate) blend: u8,
+    /// 隔てる（isolation: isolate で、中に混ぜ方がある）。不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
+    pub(crate) isolate: u8,
+    pub(crate) pad: [u8; 6],
+}
+
+impl Group {
+    /// 層に描くか。
+    pub(crate) fn layered(&self) -> bool {
+        self.opacity < 1.0 || self.blend != crate::style::computed::BLEND_NORMAL || self.isolate != 0
+    }
+}
+
+impl Plain for Group {}
+
 /// 木。
 #[derive(Debug)]
 pub struct Tree {
     pub(crate) size: Size,
     pub(crate) nodes: Frozen<PathNode>,
+    /// 層に描く群（範囲の始まりの順）
+    pub(crate) groups: Frozen<Group>,
     pub(crate) verbs: Frozen<u8>,
     pub(crate) coords: Frozen<f64>,
     /// 破線の並び（宣言ごとに 1 度、解かない長さで。use で展開した節は同じ範囲を指す）
@@ -89,6 +116,9 @@ pub struct Tree {
     pub(crate) doc_size: Option<(f64, f64)>,
     /// 根の svg の背景の色（r・g・b は 0〜255、α は 0〜1。乗算しない。なければ透明。ADR-97 (4)）
     pub(crate) background: [f64; 4],
+    /// 根の要素の群の外で（層に描く群に隔てられずに）混ぜ方の群がある。根の svg は隔てた群なので、背景があれば根の層に
+    /// 描いてから重ねる（根の要素の群があればそれが隔てる。根の要素の混ぜ方は背景を地にする。Chrome と同じ）
+    pub(crate) root_blend: bool,
     pub(crate) report: Report,
 }
 
@@ -110,9 +140,16 @@ impl Tree {
 
     /// 木が持ち続ける量。
     pub fn held_bytes(&self) -> u64 {
-        [self.nodes.bytes(), self.verbs.bytes(), self.coords.bytes(), self.dashes.bytes(), self.report.bytes()]
-            .iter()
-            .fold(0u64, |a, &b| a.saturating_add(b))
+        [
+            self.nodes.bytes(),
+            self.groups.bytes(),
+            self.verbs.bytes(),
+            self.coords.bytes(),
+            self.dashes.bytes(),
+            self.report.bytes(),
+        ]
+        .iter()
+        .fold(0u64, |a, &b| a.saturating_add(b))
     }
 
     /// 節のパス。

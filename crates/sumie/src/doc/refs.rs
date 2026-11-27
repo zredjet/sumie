@@ -1142,7 +1142,7 @@ struct Parts<'b> {
 fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budget: &Budget<'_>) -> Result<Refs, Error> {
     let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids } = parts;
     // 要素ごとの木を作る段の重み（並びの節の辺を足す前の、要素の辺の数で）
-    let (weights, globals) =
+    let (weights, globals, groupish) =
         crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
     // 並びの節の辺（並びの番号の順）
     let mut list_pos: MVec<'_, u32> = MVec::with_capacity(budget, lists.len())?;
@@ -1164,9 +1164,10 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         edges.as_slice(),
         inherit_bits.as_slice(),
         weights.as_slice(),
+        groupish.as_slice(),
         budget,
     )?;
-    drop(weights);
+    drop((weights, groupish));
     let instances = root.instances;
     // 覚えは位置の順（足した順は節の順なので、位置の順になっている）
     let mut exact_notes: MVec<'_, RefNote> = MVec::with_capacity(budget, notes.len())?;
@@ -1520,11 +1521,23 @@ struct Tally {
     basic: u64,
     /// 展開した部分木の深さ（子と use の中身で深くなる。木を作る段のたどる積み上げの上限）
     depth: u64,
+    /// 群になりうる要素の数（`count` と同じに数える）
+    groups: u64,
 }
 
 impl Tally {
-    const ZERO: Tally =
-        Tally { count: 0, paints: 0, marks: 0, users: 0, mpaint: 0, inh: [0; 3], work: 0, basic: 0, depth: 0 };
+    const ZERO: Tally = Tally {
+        count: 0,
+        paints: 0,
+        marks: 0,
+        users: 0,
+        mpaint: 0,
+        inh: [0; 3],
+        work: 0,
+        basic: 0,
+        depth: 0,
+        groups: 0,
+    };
 }
 
 impl Plain for Tally {}
@@ -1569,6 +1582,7 @@ impl Plain for CountFrame {}
 ///
 /// 輪として取り除いた辺の先は、M2 が 1 段だけ描き直す（その中で取り除いた辺にまた当たったら描かない）ので、2 度数える：
 /// 1 度目は取り除いた辺を飛ばし、2 度目は取り除いた辺の先を 1 度目の数で足す（ADR-86 (1)）。
+#[allow(clippy::too_many_arguments, reason = "数えの材料をまとめて渡す")]
 fn count_instances(
     doc: &XmlDoc,
     input: &[u8],
@@ -1576,12 +1590,13 @@ fn count_instances(
     edges: &[Edge],
     inherit_bits: &[u8],
     weights: &[u64],
+    groupish: &[u8],
     budget: &Budget<'_>,
 ) -> Result<crate::doc::weights::Expanded, Error> {
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
-    let first = count_pass(doc, input, start, edges, inherit_bits, weights, None, budget)?;
+    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, None, budget)?;
     // 2 度目に要るのは取り除いた辺の行き先の 1 度目の数だけ（1 度目の表を先に捨てて確保の山を小さくする）
     let mut targets: MVec<'_, u32> = MVec::new(budget);
     for e in edges {
@@ -1636,12 +1651,13 @@ fn count_instances(
         edges,
         n,
     };
-    let second = count_pass(doc, input, start, edges, inherit_bits, weights, Some(&prev), budget)?;
+    let second = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, Some(&prev), budget)?;
     let root = second.as_slice().first().copied().unwrap_or(Tally::ZERO);
     Ok(crate::doc::weights::Expanded {
         instances: root.count,
         work: root.work,
         shapes: root.paints,
+        groups: root.groups,
         basic: root.basic,
         depth: root.depth,
     })
@@ -1713,6 +1729,7 @@ fn count_pass<'b>(
     edges: &[Edge],
     inherit_bits: &[u8],
     weights: &[u64],
+    groupish: &[u8],
     prev: Option<&Prev<'_>>,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, Tally>, Error> {
@@ -1753,6 +1770,7 @@ fn count_pass<'b>(
                     work: weight(i),
                     basic: u64::from(matches!(l, b"rect" | b"circle" | b"ellipse" | b"line")),
                     depth: 1,
+                    groups: u64::from(groupish.get(i as usize).copied().unwrap_or(0) != 0),
                 }
             }
         }
@@ -1768,6 +1786,7 @@ fn count_pass<'b>(
     let add_counts = |a: &mut Tally, t: Tally, link: u8, mult: u64, mult2: u64, pb: u8| match link {
         0 | 1 => {
             a.count = cap_add(a.count, t.count);
+            a.groups = cap_add(a.groups, t.groups);
             a.work = cap_add(a.work, t.work);
             a.basic = cap_add(a.basic, t.basic);
             a.paints = cap_add(a.paints, t.paints);
@@ -1787,6 +1806,7 @@ fn count_pass<'b>(
             // stroke: context-fill`）ので 2 倍
             let ctx = cap_mul(t.paints, 2);
             a.count = cap_add(a.count, cap_mul(t.count, mult));
+            a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             a.count = cap_add(a.count, cap_mul(ctx, mult2));
@@ -1795,12 +1815,14 @@ fn count_pass<'b>(
         }
         4 => {
             a.count = cap_add(a.count, cap_mul(t.count, mult));
+            a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             a.mpaint = cap_add(a.mpaint, cap_mul(t.count, mult2));
         }
         _ => {
             a.count = cap_add(a.count, cap_mul(t.count, mult));
+            a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
         }

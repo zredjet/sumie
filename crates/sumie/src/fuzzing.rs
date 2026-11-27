@@ -1478,7 +1478,10 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
     let ropts = RenderOptions { scale, limits: FUZZ_RENDER_LIMITS };
     let Ok(px) = tree.pixel_size(scale) else { return none(&m, &b) };
     let big = u64::from(px.width).saturating_mul(u64::from(px.height)) > FUZZ_FULL_PIXELS;
-    let est = match tree.estimate(&ropts, &Never) {
+    let mut ew = Watch::default();
+    let estimated = tree.estimate_watch(&ropts, &Never, &mut ew);
+    m.stage(&ew, 0);
+    let est = match estimated {
         Ok(e) => e,
         Err(e) => {
             let mut w = Watch::default();

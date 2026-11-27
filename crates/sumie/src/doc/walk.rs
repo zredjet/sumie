@@ -368,6 +368,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.transform = Transform::IDENTITY;
             own.transform_known = 1;
             own.opacity = 1.0;
+            own.blend = crate::style::computed::BLEND_NORMAL;
             own.fx &=
                 !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
         }
