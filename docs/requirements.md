@@ -106,8 +106,8 @@
 | FR-PT-04 | M | `paint-order`・`vector-effect: non-scaling-stroke`・`shape-rendering`（`crispEdges` は反エイリアスなし。`optimizeSpeed` は resvg と同じ扱い。M2 で照らす） |
 | FR-PT-04b | M | 描く座標系の太さが 1 画素以下の反エイリアスの線は、描く座標系の 1 画素の線を太さの α で描く（太さは Skia と同じく変形した太さを max ＋ min/2 で測る。Chrome・resvg の細い線と同じ。ADR-97 (2)・ADR-106 (1)）。round の端は π/8 延ばし、長さ 0 の round の点は描く座標系の横向きの π/4 × 1 の帯（ADR-106 (1)(b)・ADR-107 (6)）。破線は要素の座標系の長さで区切る（ADR-107 (2)）。区間の主軸の方向に 1 画素の太さで、継ぎ目は作らない（区間ごとの線を合わせた形。Skia と同じ。ADR-105 (1)。角の丸みのない rect で miter・miterlimit ≥ √2・破線なし・軸にそった変形のものは、Chrome の枠の描き方と同じく書いた miter で継ぐ。ADR-103 (3)） |
 | FR-PT-04c | M | 曲がりの半径より太い線は、曲線の縁を曲線のまま写したものとして描く（円の中に半径「太さの半分 − 半径」の穴が残る。多角形の頂点は頂点を通す。resvg・Chrome と同じ。ADR-99 (2)） |
-| FR-PT-05 | M | `linearGradient`・`radialGradient`：`gradientUnits`・`gradientTransform`・`spreadMethod`（pad・reflect・repeat）・`href` の鎖での属性と stop の受け継ぎ（輪は FR-CO-05）・焦点（`fx`・`fy`・SVG 2 の `fr`）・stop の offset の切り詰めと単調化・`stop-color`・`stop-opacity`。stop が 1 つなら単色、0 なら塗らない。stop が多くても・同じ offset が多くても、画素ごとの仕事は stop の数に比例しない（Kura の S2・S3） |
-| FR-PT-06 | M | `pattern`：`patternUnits`・`patternContentUnits`・`patternTransform`・`viewBox`・`preserveAspectRatio`・`x`・`y`・`width`・`height`・`href` の鎖での受け継ぎ・入れ子の pattern |
+| FR-PT-05 | M | `linearGradient`・`radialGradient`：`gradientUnits`・`gradientTransform`・`spreadMethod`（pad・reflect・repeat）・`href` の鎖での属性と stop の受け継ぎ（輪は FR-CO-05）・焦点（`fx`・`fy`・SVG 2 の `fr`）・stop の offset の切り詰めと単調化・`stop-color`・`stop-opacity`。stop が 1 つなら単色、0 なら塗らない。stop が多くても・同じ offset が多くても、画素ごとの仕事は stop の数に比例しない（Kura の S2・S3）。補間は乗算しない色（`color-interpolation="linearRGB"` なら linearRGB）、Chrome と同じ 8 × 8 の順序ディザ、退化した形と塗らない場合は ADR-114 (1)(2) |
+| FR-PT-06 | M | `pattern`：`patternUnits`・`patternContentUnits`・`patternTransform`・`viewBox`・`preserveAspectRatio`・`x`・`y`・`width`・`height`・`href` の鎖での受け継ぎ・入れ子の pattern。タイルは描く座標系の格子（辺の切り上げ・面積 2048² まで）で描き、実数の重みの双線形で写す（Chrome と同じ。ADR-114 (3)） |
 | FR-PT-07 | M | `marker`：`marker-start`・`marker-mid`・`marker-end` と CSS の `marker`、`orient`（角度・`auto`・`auto-start-reverse`）・`markerUnits`・`refX`・`refY`・`viewBox`・`preserveAspectRatio`・`markerWidth`・`markerHeight`・切り取り。付ける図形は SVG 2・resvg と同じ図形のすべて（`path`・`line`・`polyline`・`polygon`・`rect`・`circle`・`ellipse`。Chrome は前の 4 つだけ。ADR-87 (3)）。marker の中の marker は描かない |
 
 ### 2.5 合成（FR-CO）
@@ -115,8 +115,8 @@
 | ID | 優先 | 要件 |
 |---|---|---|
 | FR-CO-01 | M | グループの `opacity`（層に描いてから掛ける） |
-| FR-CO-02 | M | `clipPath`：`clipPathUnits`・`clip-rule`・clipPath と子の `transform`・clipPath への `clip-path`・中の `use`・`text`。中の塗り・線・不透明度は見ない |
-| FR-CO-03 | M | `mask`：`maskUnits`・`maskContentUnits`・`x`・`y`・`width`・`height`・`mask-type`（`luminance`・`alpha`。SVG 2）・mask への `mask` |
+| FR-CO-02 | M | `clipPath`：`clipPathUnits`・`clip-rule`・clipPath と子の `transform`・clipPath への `clip-path`・中の `use`・`text`。中の塗り・線・不透明度は見ない。子の和は、描く子が 42 以下で clip-path を持つ子がなければ 1 つの形、ほかは子ごとの被覆を重ねる（Chrome と同じ。ADR-114 (6)） |
+| FR-CO-03 | M | `mask`：`maskUnits`・`maskContentUnits`・`x`・`y`・`width`・`height`・`mask-type`（`luminance`・`alpha`。SVG 2）・`color-interpolation`（linearRGB）。`<mask>` 要素の `mask` 属性は使わない（Chrome と同じ。ADR-114 (4)）。輝度は Rec.709 の重み、領域の縁は画素の中心で切る（ADR-114 (7)(8)） |
 | FR-CO-04 | M | `mix-blend-mode`（16 種）・`isolation` |
 | FR-CO-05 | M | 参照の輪（clip・mask・pattern・filter・marker・use・gradient の href・祖先から受け継いだ塗りで自分を描き直す pattern）は、保守的に作った参照の辺（architecture.md §4.3）の上で明示の積み上げで見つけ、resvg と同じ扱いにする（usvg は輪になる参照を取り除いて残りを描く。M1 で照らして決め、警告を出す）。保守的な辺で取り除いた参照のうち use の文脈では輪でないものは、M2 が先を 1 段だけ描き直す（ADR-78 (8)・ADR-86 (1)） |
 | FR-CO-06 | M | 今の Kura は輪を前段で `Unsupported` にしているが、この描画器は受ける側に倒す（ADR-24） |
@@ -171,7 +171,7 @@
 | ID | 優先 | 要件 |
 |---|---|---|
 | FR-IMG-01 | M | 呼び手がデコーダを渡さなければ、描く木に入りうる `<image>`（外部・`data:` のラスター・入れ子の SVG。pattern・mask・feImage の中も）は `Unsupported`（今の Kura と同じ。Kura は次の段のデコーダへ回す）。参照されない `defs`・`display: none` の部分木・通らない `switch` の枝の中の `<image>` は数えない（今の Kura は usvg が実際に解いた `<image>` だけで断る。architecture.md §3.1。M1 で Kura の一覧と照らす） |
-| FR-IMG-02 | M | 呼び手がデコーダを渡したとき：`data:` のラスターの画像は、そのデコーダで読み、`preserveAspectRatio`・`image-rendering` に従って決定的に拡大・縮小して描く。報告に呼び手のデコーダの識別子を入れる。外を指す `<image>` は描かずに「読まなかった参照」に載せる。`data:image/svg+xml` は `Unsupported`（FR-IMG-03 まで）（M3。ADR-16） |
+| FR-IMG-02 | M | 呼び手がデコーダを渡したとき：`data:` のラスターの画像は、そのデコーダで読み、`preserveAspectRatio`・`image-rendering` に従って決定的に拡大・縮小して描く。報告に呼び手のデコーダの識別子を入れる。外を指す `<image>` は描かずに「読まなかった参照」に載せる。`data:image/svg+xml` は `Unsupported`（FR-IMG-03 まで）（M3。ADR-16）。拡大縮小は Chrome（CPU 描画）と同じ 1/16 の重みの双線形と mipmap、`pixelated`・`crisp-edges` は最近傍（ADR-114 (5)） |
 | FR-IMG-03 | C | `data:image/svg+xml` の入れ子の SVG を、上限と手間を親と分け合って自前で描く |
 
 ### 2.10 上限・見積もり・中止（FR-LIM）
