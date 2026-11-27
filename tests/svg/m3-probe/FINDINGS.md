@@ -204,7 +204,8 @@
 - rect の `inline-size`・`block-size` は幅・高さになる（Chrome）。width との勝ち負けはカスケードで決まる（論理と物理の組）：提示の
   属性の width より style の inline-size が勝ち、同じ style では後ろの宣言が勝つ（`rect-inline-size-then-width`・
   `rect-width-then-inline-size`）。縦書き（`writing-mode: vertical-rl` など）では inline-size が高さになる（`css-logical-vertical`・
-  `-below`。sumie は M5 まで断る：`NotYet(WritingMode)`。`-webkit-writing-mode` も別名：`css-webkit-writing-mode`）。image の
+  `-below`。sumie は M5 まで断る：`NotYet(WritingMode)`。`-webkit-writing-mode`・`-epub-writing-mode` も writing-mode の欄に置くが、受ける言葉は horizontal-tb・vertical-rl・
+  vertical-lr だけで、ほかは捨てる：`css-webkit-writing-mode`・`-top`・`-lr`。単位 B の 4 回目のレビュー）。image の
   inline-size も幅になる（単位 B の 2 回目のレビュー）。g の inline-size を rect の `inline-size: inherit`・`width: inherit` が受け
   継ぐ（`css-logical-inherit`。単位 B の 3 回目のレビュー）
 - 根の border・padding・margin・border-radius・position・box-shadow（`box-shadow-visible` で内側の影）と rect の outline は、Chrome
