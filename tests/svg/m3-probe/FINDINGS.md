@@ -180,7 +180,10 @@
   `:only-child` に当たる、`svg rect`・`defs > rect`・`svg #g rect`・`:not(defs) > rect`（親が要素でない）・`use > rect`・use に書いた
   属性の規則（`[data-x] rect`）は当たらない、写した g の中の `>`・`+` は当たる、symbol は `symbol > rect` に当たり
   `svg > rect` には当たらない）。`:lang()` の言語は影の根の主の use の側（use と祖先）から受け継ぎ、参照先の祖先からは
-  受け継がない（`use-shadow-lang-host`・`use-shadow-lang-target`。単位 B で足した）。resvg は元の位置で照らす
+  受け継がない（`use-shadow-lang-host`・`use-shadow-lang-target`。単位 B で足した）。影の木には a・circle・desc・ellipse・g・
+  image・line・metadata・path・polygon・polyline・rect・svg・switch・symbol・text・textPath・title・tspan・use だけが残り、ほかの
+  要素（defs・グラデーション・style・ほかの名前空間など）は部分木ごと消える：兄弟と子に数えず、switch も選ばない
+  （`use-shadow-removed-*`・`use-shadow-switch-removed`。title は残る。単位 B の 1 回目のレビュー）。resvg は元の位置で照らす
 - 個別の変形（translate・rotate・scale）は Chrome が translate → rotate → scale の順に掛け、そのあとに transform を掛ける
   （`css-order`・`css-indiv-and-transform`。resvg は読まない）
 - 3 次元の関数：Chrome は原点の移動まで含めて 4 × 4 の行列を掛け、2 次元の 6 項（m00・m10・m01・m11・m03・m13）を取る（w の行は
@@ -191,7 +194,9 @@
   線の箱なら塗らず、Chrome は塗らない）
 - `display: contents`：g・use・入れ子の svg は子を描き、rect・a は描かない（Chrome。resvg は rect も a も描く）。子を描く要素は
   箱を作らない：その transform・opacity・use の x・入れ子の svg の viewBox と切り取りは効かない。受け継ぎは残る（g の fill は子に
-  受け継ぐ。`display-contents-inherit`）
+  受け継ぐ。`display-contents-inherit`）。計算した値は contents のままで、子の `display: inherit` も contents（none と同じ。
+  `display-contents-inherit-display`）。箱がないので content-visibility: hidden も効かない（`display-contents-cv`）。use の中の
+  symbol の contents は none と同じ（`display-contents-symbol`。単位 B の 1 回目のレビュー）
 - rect の `inline-size`・`block-size` は幅・高さになる（Chrome）。width との勝ち負けはカスケードで決まる（論理と物理の組）：提示の
   属性の width より style の inline-size が勝ち、同じ style では後ろの宣言が勝つ（`rect-inline-size-then-width`・
   `rect-width-then-inline-size`）

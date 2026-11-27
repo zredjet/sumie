@@ -560,6 +560,10 @@ Chrome：Google Chrome 158.0.8127.37
 | `use-shadow-use-child` | use > rect は中身に当たらない（影の根の親を use とみなさない） | 効く | 効く |
 | `use-shadow-lang-host` | :lang は影の根の主の use の側から受け継ぐ（use が fr、参照先の祖先が en。rect:lang(fr) に当たるか） | 効かない | 効く（違う） |
 | `use-shadow-lang-target` | 参照先の祖先の言語（en）は受け継がない（rect:lang(en) に当たるか） | 効かない | 効かない |
+| `use-shadow-removed-gradient` | 影の木から消える要素（linearGradient）は兄弟に数えない（rect:first-child に当たるか） | 効かない | 効く（違う） |
+| `use-shadow-removed-defs` | 影の木から消える defs は兄弟に数えない（circle + rect に当たるか） | 効かない | 効く（違う） |
+| `use-shadow-removed-title` | title は影の木に残る（rect:first-child に当たらないか） | 効く | 効く |
+| `use-shadow-switch-removed` | 影の木の switch は消える要素（linearGradient）を飛ばして rect を選ぶか | 効かない | 効く（違う） |
 
 ## CSS（点）
 
@@ -583,6 +587,9 @@ Chrome：Google Chrome 158.0.8127.37
 | `display-contents-use` | use の display: contents | 効く | 効く |
 | `display-contents-svg` | 入れ子の svg の display: contents | 効く | 効く |
 | `display-contents-a` | a の display: contents | 効く | 効かない（違う） |
+| `display-contents-symbol` | use の中の symbol の display: contents（none と同じ？） | 効かない | 効く（違う） |
+| `display-contents-inherit-display` | display: contents の g の子の display: inherit（contents を受け継いで none と同じ？） | 効かない | 効く（違う） |
+| `display-contents-cv` | display: contents の g の content-visibility: hidden（箱がないので子を描く？） | 効く | 効く |
 | `rect-inline-size` | rect の inline-size: 100px（width がない） | 効かない | 効く（違う） |
 | `rect-block-size` | rect の block-size: 100px（height がない） | 効かない | 効く（違う） |
 
