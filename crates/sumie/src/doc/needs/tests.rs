@@ -131,3 +131,13 @@ fn display_contents_ignores_content_visibility() {
     assert!(raster(&format!("<g style=\"display:contents;content-visibility:hidden\"><image href=\"{PNG}\"/></g>")));
     assert!(!raster(&format!("<g style=\"content-visibility:hidden\"><image href=\"{PNG}\"/></g>")));
 }
+
+/// display: inherit で contents を受け継ぎうる g の content-visibility: hidden は中身を隠さない（安全側。単位 B の 2 回目の
+/// レビュー）。
+#[test]
+fn inherited_display_contents_keeps_images() {
+    let raster = |b: &str| needs_of(b).raster_images;
+    assert!(raster(&format!(
+        "<g style=\"display:contents\"><g style=\"display:inherit;content-visibility:hidden\"><image href=\"{PNG}\"/></g></g>"
+    )));
+}

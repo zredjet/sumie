@@ -246,7 +246,12 @@ fn cv_effective(
     if !read_word(specs, ids[1], b"hidden", bufs, budget)? {
         return Ok(false);
     }
-    Ok(!(matches!(local, b"g" | b"use" | b"svg") && read_word(specs, ids[0], b"contents", bufs, budget)?))
+    if !matches!(local, b"g" | b"use" | b"svg") {
+        return Ok(true);
+    }
+    // display: inherit は親の contents を受け継ぎうるので、隠すとみなさない（安全側。単位 B の 2 回目のレビュー）
+    let inherits = specs.iter().any(|s| Some(s.prop) == ids[0] && s.wide == crate::style::cascade::WIDE_INHERIT);
+    Ok(!(inherits || read_word(specs, ids[0], b"contents", bufs, budget)?))
 }
 
 /// 指定の値の並びが display: none か・content-visibility: hidden が中身を隠すか（`ids` は display・content-visibility）。

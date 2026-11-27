@@ -189,7 +189,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     // use の中身は影の木の中で照らす（文脈で当たり方の変わる規則があるときだけ照らし直す。ADR-114 (8)）
     let (contextual, lang) = crate::css::matcher::contextual(&sheet, budget)?;
     let styles = if contextual {
-        let (keys, uses) = refs::shadow_plan(&doc, svg, &ids, lang, budget)?;
+        let (keys, uses) = refs::shadow_plan(&doc, svg, &sheet, &ids, lang, budget)?;
         if keys.is_empty() {
             styles
         } else {

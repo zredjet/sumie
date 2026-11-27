@@ -775,6 +775,27 @@ impl<'a, 'b> Matcher<'a, 'b> {
     }
 }
 
+/// 言語 `lang` が、規則の並びの `:lang()` のそれぞれに当たるかの印を `out` に足す（単純な選択子の順に 1 バイトずつ）。
+/// どれかに当たれば真（影の根の言語を「当たり方」ごとにまとめる。単位 B の 2 回目のレビュー）。
+pub(crate) fn lang_signature(
+    sheet: &Sheet,
+    lang: &[u8],
+    out: &mut MVec<'_, u8>,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    let mut any = false;
+    for x in sheet.simples.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if x.kind != S_LANG {
+            continue;
+        }
+        let hit = !lang.is_empty() && lang_in_ranges(budget, lang, x.a.of(sheet.names.as_slice()))?;
+        any |= hit;
+        out.push(u8::from(hit))?;
+    }
+    Ok(any)
+}
+
 /// use の影の木に写して残る要素か（Chrome は写したあと、ほかの要素を部分木ごと消す。消えた要素は兄弟・子に数えず、照らさず、
 /// 描かず、switch も選ばない。SVG の名前空間の a・circle・desc・ellipse・g・image・line・metadata・path・polygon・polyline・
 /// rect・svg・switch・symbol・text・textPath・title・tspan・use だけ。単位 B の 1 回目のレビュー）。

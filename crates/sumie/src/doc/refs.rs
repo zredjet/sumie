@@ -460,9 +460,15 @@ struct LangCanon {
 
 impl Plain for LangCanon {}
 
-/// 言語の属性（`xml:lang` と SVG の要素の `lang`）の、値ごとの代表（文書の順で最初の属性）。属性の番号の順。属性と値の
-/// バイトごとに払う。
-fn lang_canon<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, LangCanon>, Error> {
+/// 言語の属性（`xml:lang` と SVG の要素の `lang`）の代表：規則の並びの `:lang()` への当たり方が同じ属性は、文書の順で最初の
+/// 属性を代表にし、どれにも当たらない属性は言語なし（NONE）と同じにする（影の木の照らし方が同じ。言語の数だけ影の根を
+/// 作らない。単位 B の 1・2 回目のレビュー）。属性の番号の順。属性と `:lang()` ごとに払う。
+fn lang_canon<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, LangCanon>, Error> {
     let mut all: MVec<'b, u32> = MVec::new(budget);
     for n in doc.nodes.as_slice() {
         budget.spend(cost::OP_STEP)?;
@@ -478,22 +484,44 @@ fn lang_canon<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<
             }
         }
     }
-    let value = |k: u32| doc.attrs.as_slice().get(k as usize).map_or(&[][..], |a| doc.value(input, a));
-    // 値の順（同じ値は文書の順のまま）に並べ、続く同じ値の頭を代表にする
-    stable_sort_try(budget, all.as_mut_slice(), |x, y| {
-        Ok(crate::mem::bytes_cmp(budget, value(*x), value(*y))? == core::cmp::Ordering::Less)
+    // 属性ごとの当たり方（`:lang()` の数のバイト）
+    let mut sigs: MVec<'b, u8> = MVec::new(budget);
+    let mut any: MVec<'b, u8> = MVec::with_capacity(budget, all.len())?;
+    for &k in all.as_slice() {
+        let v = doc.attrs.as_slice().get(k as usize).map_or(&[][..], |a| doc.value(input, a));
+        let hit = crate::css::matcher::lang_signature(sheet, v, &mut sigs, budget)?;
+        any.push(u8::from(hit))?;
+    }
+    let width = if all.is_empty() { 0 } else { sigs.len().checked_div(all.len()).unwrap_or(0) };
+    let sig = |j: usize| {
+        sigs.as_slice().get(j.saturating_mul(width)..j.saturating_add(1).saturating_mul(width)).unwrap_or(&[])
+    };
+    // 当たり方の順（同じものは文書の順のまま）に並べ、続く同じ当たり方の頭を代表にする
+    let mut order: MVec<'b, u32> = MVec::with_capacity(budget, all.len())?;
+    for j in 0..all.len() {
+        budget.spend(cost::OP_STEP)?;
+        order.push(j as u32)?;
+    }
+    stable_sort_try(budget, order.as_mut_slice(), |x, y| {
+        Ok(crate::mem::bytes_cmp(budget, sig(*x as usize), sig(*y as usize))? == core::cmp::Ordering::Less)
     })?;
     let mut out: MVec<'b, LangCanon> = MVec::with_capacity(budget, all.len())?;
     let mut head = NONE;
-    let mut prev = NONE;
-    for &k in all.as_slice() {
+    let mut prev: Option<usize> = None;
+    for &j in order.as_slice() {
         budget.spend(cost::OP_STEP)?;
-        let same = prev != NONE && crate::mem::bytes_eq(budget, value(prev), value(k))?;
+        let j = j as usize;
+        let k = all.get(j).copied().unwrap_or(NONE);
+        let same = match prev {
+            Some(p) => crate::mem::bytes_eq(budget, sig(p), sig(j))?,
+            None => false,
+        };
         if !same {
             head = k;
         }
-        prev = k;
-        out.push(LangCanon { attr: k, canon: head })?;
+        prev = Some(j);
+        let canon = if any.get(j).copied() == Some(1) { head } else { NONE };
+        out.push(LangCanon { attr: k, canon })?;
     }
     stable_sort(budget, out.as_mut_slice(), |a, b| a.attr < b.attr)?;
     Ok(out)
@@ -506,6 +534,7 @@ fn lang_canon<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<
 pub(crate) fn shadow_plan<'b>(
     doc: &XmlDoc,
     input: &[u8],
+    sheet: &Sheet,
     ids: &Ids,
     lang: bool,
     budget: &'b Budget<'b>,
@@ -527,7 +556,7 @@ pub(crate) fn shadow_plan<'b>(
     let mut work: MVec<'_, ShadowKey> = MVec::new(budget);
     let mut raw: MVec<'_, Raw> = MVec::new(budget);
     // 言語の属性は値ごとの代表にする（同じ値の言語の use は影の根を共有する。単位 B の 1 回目のレビュー）
-    let canon = if lang { lang_canon(doc, input, budget)? } else { MVec::new(budget) };
+    let canon = if lang { lang_canon(doc, input, sheet, budget)? } else { MVec::new(budget) };
     let canon_of = |a: u32| -> Result<u32, Error> {
         if a == NONE {
             return Ok(NONE);

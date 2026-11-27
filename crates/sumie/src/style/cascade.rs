@@ -781,11 +781,12 @@ impl Out<'_, '_> {
         if name == b"background" {
             return self.offer_background(key, spec, font);
         }
-        // rect の論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と
-        // 物理の組。横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）
+        // rect・image・foreignObject の論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組で
+        // カスケードする（論理と物理の組。横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。論理の名前の宣言も残し、縦書きの
+        // 要素は木を作る段が断る（組が高さと幅に入れ替わる。単位 B の 2 回目のレビュー）
         if let Some(n) = self.node()
             && n.ns == NS_SVG
-            && n.local.of(self.input) == b"rect"
+            && matches!(n.local.of(self.input), b"rect" | b"image" | b"foreignObject")
         {
             let phys: &[u8] = match name {
                 b"inline-size" | b"-webkit-logical-width" => b"width",
@@ -795,7 +796,7 @@ impl Out<'_, '_> {
             if !phys.is_empty()
                 && let Some(id) = lookup(phys, false)
             {
-                return self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec });
+                self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
             }
         }
         // CSS の箱のプロパティ：同じ絵にならない印を置く（求めていなければ同じ絵にならないとみなす。値は読み直さない）。

@@ -132,10 +132,13 @@ pub enum Later {
     CssTransform,
     /// 根の背景の画像の層（`data:` の画像と `image()`。デコーダを渡す口と同じ M3）
     BackgroundImage,
-    /// 値の分からない `@supports` の条件（sumie が形を確かめずに受ける値の宣言。`rotate`・`mask` などの細かく確かめない
-    /// プロパティ・CSS の箱のプロパティの読めない部品・`offset` の道）の規則の宣言が、要素の値を決める（値を描く
-    /// マイルストーンで形を確かめる。単位 3 の 8 回目のレビュー）
+    /// 値の分からない `@supports` の条件（sumie が形を確かめずに受ける値の宣言。`mask` などの細かく確かめないプロパティ・
+    /// CSS の箱のプロパティの読めない部品・`offset` の道・`clip-path` と `filter` の関数）の規則の宣言が、要素の値を決める
+    /// （値を描くマイルストーンで形を確かめる。単位 3 の 8 回目のレビュー）
     Supports,
+    /// 縦書き（`writing-mode`）の rect・image の論理の大きさ（inline-size・block-size。幅と高さの組が入れ替わる。文字の
+    /// 組版と同じ M5。単位 B の 2 回目のレビュー）
+    WritingMode,
 }
 
 /// 壊れた入力・呼び手の誤り。

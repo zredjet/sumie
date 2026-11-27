@@ -189,6 +189,11 @@ fn general_enclosed_and_feature_values() {
     // 個別の変形は形を確かめる（ADR-113 (1)）
     assert_eq!(tri("((rotate: 1deg)"), Tri::True);
     assert_eq!(tri("(rotate: banana)"), Tri::False);
+    // 軸の数 3 つは 0 で始まってもよく、単位のない 0 は角度でない（Chrome と同じ。単位 B の 2 回目のレビュー）
+    assert_eq!(tri("(rotate: 0 0 1 45deg)"), Tri::True);
+    assert_eq!(tri("(rotate: 45deg 0 1 0)"), Tri::True);
+    assert_eq!(tri("(rotate: 0)"), Tri::False);
+    assert_eq!(tri("(rotate: x 0)"), Tri::False);
     assert_eq!(tri("(translate: 1px 2px 3px)"), Tri::True);
     assert_eq!(tri("(translate: 1px 2px 3%)"), Tri::False);
     assert_eq!(tri("(scale: 1 2 3 4)"), Tri::False);

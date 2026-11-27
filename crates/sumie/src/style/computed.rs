@@ -174,7 +174,10 @@ pub(crate) struct Computed {
     pub(crate) indiv_set: u8,
     /// 個別の変形の長さが解けた（`translate: inherit` が受け継ぐ）
     pub(crate) indiv_known: u8,
-    pub(crate) pad: [u8; 2],
+    /// 書字の向きが縦（`writing-mode` の vertical-*・sideways-*・tb・tb-rl。受け継ぐ）
+    pub(crate) vertical: u8,
+    /// 論理の大きさ（inline-size など）を書いた要素が縦書き（受け継がない。木を作る段が断る：組が入れ替わる）
+    pub(crate) logical_vertical: u8,
     /// `transform_raw` の 3 次元の成分（m02・m12・m30・m31・m32・m33 と 3 行目の m20・m21・m22・m23。2 次元の 6 項と合わせて
     /// 4 × 4 の全体。`transform: inherit` に 3 次元の個別の変形を重ねると 3 行目も要る。ADR-114 (8)・単位 B の 1 回目のレビュー）
     pub(crate) raw3: [f64; 10],
@@ -366,7 +369,8 @@ impl Computed {
             raw_3d: 0,
             indiv_set: 0,
             indiv_known: 1,
-            pad: [0; 2],
+            vertical: 0,
+            logical_vertical: 0,
             raw3: RAW3_2D,
             origin_z: 0.0,
             indiv: [0.0; 10],
@@ -407,11 +411,12 @@ pub(crate) struct PropIds {
     mask: Option<PropertyId>,
     blend: Option<PropertyId>,
     isolation: Option<PropertyId>,
-    /// 接頭辞つきの効果と `mask-image`（none でなければまだ描かない。ADR-101）
-    prefixed: [Option<PropertyId>; 5],
+    /// 接頭辞つきの効果と `mask-image`・`-webkit-mask-box-image`（none でなければまだ描かない。ADR-101）
+    prefixed: [Option<PropertyId>; 7],
     /// CSS の個別の変形と offset-path・offset（none でなければまだ描かない）
     css_transform: [Option<PropertyId>; 5],
     content_visibility: Option<PropertyId>,
+    writing_mode: Option<PropertyId>,
 }
 
 /// 幾何の欄のプロパティの名前（[`G_X`] などの順）。
@@ -456,6 +461,8 @@ impl PropIds {
                 lookup(b"-webkit-mask", false),
                 lookup(b"-webkit-mask-image", false),
                 lookup(b"mask-image", false),
+                lookup(b"-webkit-mask-box-image", false),
+                lookup(b"-webkit-mask-box-image-source", false),
             ],
             css_transform: [
                 lookup(b"translate", false),
@@ -465,6 +472,7 @@ impl PropIds {
                 lookup(b"offset", false),
             ],
             content_visibility: lookup(b"content-visibility", false),
+            writing_mode: lookup(b"writing-mode", false),
         }
     }
 }
@@ -502,9 +510,12 @@ struct Picked {
     mask: Option<Specified>,
     blend: Option<Specified>,
     isolation: Option<Specified>,
-    prefixed: [Option<Specified>; 5],
+    prefixed: [Option<Specified>; 7],
     css_transform: [Option<Specified>; 5],
     content_visibility: Option<Specified>,
+    writing_mode: Option<Specified>,
+    /// 論理の大きさの宣言がある
+    logical: bool,
 }
 
 fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picked, Error> {
@@ -577,6 +588,8 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             }
         } else if id == ids.content_visibility {
             &mut p.content_visibility
+        } else if id == ids.writing_mode {
+            &mut p.writing_mode
         } else if let Some(k) = ids.css_transform.iter().position(|g| id == *g) {
             match p.css_transform.get_mut(k) {
                 Some(x) => x,
@@ -588,7 +601,12 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
                 None => continue,
             }
         } else {
-            // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）
+            // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）。論理の大きさの宣言は印だけ
+            if let Some(crate::style::props::Kind::CssBox(crate::style::props::BoxRule::Logical)) =
+                PROPS.get(usize::from(sp.prop)).map(|q| q.kind)
+            {
+                p.logical = true;
+            }
             continue;
         };
         *slot = Some(sp);
@@ -718,6 +736,7 @@ pub(crate) fn compute(
         raw3: RAW3_2D,
         origin_z: 0.0,
         indiv: [0.0; 10],
+        logical_vertical: 0,
         ..*parent
     };
     let p = pick(specs, ids, budget)?;
@@ -910,6 +929,16 @@ pub(crate) fn compute(
             c.fx |= FX_CONTENTS;
         }
     }
+    // 書字の向き（受け継ぐ）と、論理の大きさを書いた縦書きの要素の印
+    if let Some(s) = p.writing_mode.as_ref() {
+        budget.spend(cost::OP_STEP)?;
+        c.vertical = match wide(s) {
+            Some(true) => parent.vertical,
+            Some(false) => 0,
+            None => u8::from(vertical_mode(bufs.of(s.src), s.value, budget)?),
+        };
+    }
+    c.logical_vertical = u8::from(p.logical && c.vertical != 0);
     transform(&mut c, parent, &p, bufs, base, budget)?;
     Ok(c)
 }
@@ -1413,6 +1442,9 @@ fn transform(
     // 個別の変形（translate・rotate・scale。CSS Transforms 2。transform の前に、translate → rotate → scale の順に掛ける。
     // inherit は親の値。ADR-113 (1)）
     let mut ind_known = true;
+    // translate の % を解いた（子の `translate: inherit` は子の参照の箱で解き直すので、受け継ぐ子は解けないとみなす。単位 B の
+    // 2 回目のレビュー）
+    let mut ind_pct = false;
     for k in 0..3usize {
         let Some(sp) = p.css_transform.get(k).and_then(|x| x.as_ref()) else { continue };
         budget.spend(cost::OP_STEP)?;
@@ -1441,8 +1473,11 @@ fn transform(
                 match k {
                     0 => {
                         let mut res = |l: Length, horizontal: bool| {
-                            if l.unit == Unit::Percent && !view_box {
-                                return None;
+                            if l.unit == Unit::Percent {
+                                ind_pct = true;
+                                if !view_box {
+                                    return None;
+                                }
                             }
                             resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
                         };
@@ -1473,7 +1508,8 @@ fn transform(
             _ => {}
         }
     }
-    c.indiv_known = u8::from(ind_known);
+    // 受け継ぐ子のための印（% を解いた値は受け継がせない）
+    c.indiv_known = u8::from(ind_known && !ind_pct);
     // 個別の変形の行列（translate × rotate × scale）
     let mut indiv = values::CssTransform::IDENTITY;
     let part = |lo: usize, hi: usize| -> [f64; 4] {
@@ -1541,10 +1577,11 @@ fn transform(
                     };
                     let (m, ok) = values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut res, budget)?
                         .unwrap_or((values::CssTransform::IDENTITY, true));
-                    raw = (m.m.flatten(), [0.0; 4], ok, false);
+                    // 3 次元の関数の % は係数を持たないので、受け継ぐ子は解けないとみなす（子は自分の参照の箱で解き直す。単位 B の
+                    // 2 回目のレビュー）
+                    raw = (m.m.flatten(), [0.0; 4], ok && !(saw_pct && m.is_3d), false);
                     raw3 = (rest3(&m.m), m.is_3d);
-                    // 割合の係数は 2 次元の行列のときだけ（3 次元の関数と割合を inherit で受け継ぐ形は、親の参照の箱で解いた
-                    // 値のまま受け継ぐ。珍しい形の限界）
+                    // 割合の係数は 2 次元の行列のときだけ（3 次元の関数と割合を inherit で受け継ぐ子は解けない：上）
                     if saw_pct && !m.is_3d {
                         // 割合を 0・幅 1・高さ 1 で解いた行列から係数を求める
                         let eval = |wx: f64, hy: f64| {
@@ -1621,6 +1658,17 @@ fn transform(
     c.transform = if t.finite() { t } else { Transform::IDENTITY };
     c.transform_known = u8::from(known && t.finite());
     Ok(())
+}
+
+/// `writing-mode` の値が縦書きか（vertical-*・sideways-*・SVG 1.1 の tb・tb-rl）。
+fn vertical_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    let mut v = Values::new(buf, value, budget);
+    for w in [&b"vertical-rl"[..], b"vertical-lr", b"sideways-rl", b"sideways-lr", b"tb-rl", b"tb"] {
+        if v.eat_ident(w)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 4 × 4 の行列の、2 次元の 6 項の外の成分（m02・m12・m30・m31・m32・m33・m20・m21・m22・m23）。

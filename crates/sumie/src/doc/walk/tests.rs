@@ -727,3 +727,14 @@ fn inherited_3d_transform_keeps_the_third_row() {
     let want = [0.75f64.sqrt(), 0.0, 0.5 * 0.75f64.sqrt(), 0.5, 0.0, 0.0];
     assert!(got.iter().zip(want).all(|(&a, b)| close(a, b)), "{got:?} ≠ {want:?}");
 }
+
+/// image の論理の大きさも width・height と同じ組（Chrome と同じ。単位 B の 2 回目のレビュー）。
+#[test]
+fn image_logical_sizes() {
+    let rows = run(&format!(
+        r##"<svg {X} width="100" height="100"><image id="i" width="30" height="20" style="inline-size:50px"/></svg>"##
+    ));
+    let g = get(&rows, "i").1.computed.geo;
+    assert_eq!(g.used(crate::style::computed::G_WIDTH, Some(100.0)), Some(50.0));
+    assert_eq!(g.used(crate::style::computed::G_HEIGHT, Some(100.0)), Some(20.0));
+}

@@ -349,7 +349,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let b = Base { viewport: vp, ..self.base };
         // use の中身は影の木の指定の値（ADR-114 (8)）
         let specs = d.styles.of_in(top.shadow, next);
-        let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, &b, budget)?;
+        let comp = compute(&top.computed, specs, &self.ids, &self.bufs, &b, budget)?;
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
@@ -360,15 +360,19 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // は display: none と同じ（単位 B の 1 回目のレビュー）
         let display_contents = comp.fx & FX_CONTENTS != 0;
         let box_less = display_contents && svg_ns && matches!(local, b"g" | b"use" | b"svg");
+        // 箱を作らない要素は自分の変形・不透明度・効果・offset を使わない。変えるのは木を作る段に渡す値だけで、子が受け継ぐ
+        // 計算した値はそのまま（`opacity: inherit` などは contents の要素の値。Chrome と同じ。単位 B の 2 回目のレビュー）
+        let mut own = comp;
         if box_less {
-            comp.transform = Transform::IDENTITY;
-            comp.transform_known = 1;
-            comp.opacity = 1.0;
-            comp.fx &= !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE);
+            own.transform = Transform::IDENTITY;
+            own.transform_known = 1;
+            own.opacity = 1.0;
+            own.fx &=
+                !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
         }
         // content-visibility: hidden は箱を作る要素でだけ中身を隠す
         let cv_hidden = comp.fx & crate::style::computed::FX_CV_HIDDEN != 0 && !box_less;
-        let t = &comp.transform;
+        let t = &own.transform;
         let det = t.a * t.d - t.b * t.c;
         let mut rendered = top.children_rendered != 0
             && svg_ns
@@ -381,8 +385,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && (box_less || !display_contents)
             && det != 0.0
             && det.is_finite();
-        let mut ctm = top.ctm_children.then(&comp.transform);
-        let mut known_ctm = top.known != 0 && comp.transform_known != 0;
+        let mut ctm = top.ctm_children.then(&own.transform);
+        let mut known_ctm = top.known != 0 && own.transform_known != 0;
         let mut child_ctm = ctm;
         let mut child_vp = vp;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
@@ -474,7 +478,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         f(&WalkItem {
             node: next,
             parent: top.node,
-            computed: comp,
+            computed: own,
             ctm,
             ctm_known: known_ctm,
             rendered,

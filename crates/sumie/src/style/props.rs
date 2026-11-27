@@ -361,8 +361,9 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"-webkit-margin-end", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-margin-start", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-mask", false, false, Kind::Raw),
-    p(b"-webkit-mask-box-image", false, false, Kind::CssBox(BoxRule::NoneOnly)),
-    p(b"-webkit-mask-box-image-source", false, false, Kind::CssBox(BoxRule::NoneOnly)),
+    // mask の一種（none でなければ根を切るので、箱のプロパティにせず mask として断る。単位 B の 2 回目のレビュー）
+    p(b"-webkit-mask-box-image", false, false, Kind::Raw),
+    p(b"-webkit-mask-box-image-source", false, false, Kind::Raw),
     p(b"-webkit-mask-image", false, false, Kind::Raw),
     p(b"-webkit-padding-after", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),
     p(b"-webkit-padding-before", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: false, neg: false })),

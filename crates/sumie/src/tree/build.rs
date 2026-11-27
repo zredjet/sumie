@@ -473,6 +473,10 @@ fn visit(
         return Ok(());
     }
     let local = n.local.of(input);
+    // 縦書きの論理の大きさ（幅と高さの組が入れ替わる。黙って横書きの組で描かない。単位 B の 2 回目のレビュー）
+    if c.logical_vertical != 0 && matches!(local, b"rect" | b"image") {
+        return not_yet(Later::WritingMode);
+    }
     let base = Base {
         default_font: d.font_size,
         root_font: out.root.map_or(d.font_size, |r| r.font_size),

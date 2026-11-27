@@ -877,11 +877,18 @@ fn unit3_round6() {
         "border-radius: 4px / 2px",
         "scrollbar-gutter: stable both-edges",
         "border-image-source: linear-gradient(red, red)",
-        "-webkit-mask-box-image-source: linear-gradient(black, transparent)",
         "outline: thick dashed",
     ] {
         assert!(box_warned(&root(&format!("style=\"{style}\""))), "{style}");
     }
+    // -webkit-mask-box-image は mask の一種として断る（Chrome は根を切る。単位 B の 2 回目のレビュー）
+    for style in [
+        "-webkit-mask-box-image-source: linear-gradient(black, transparent)",
+        "-webkit-mask-box-image: linear-gradient(black, transparent)",
+    ] {
+        assert_eq!(notyet(root(&format!("style=\"{style}\""))), Some(Later::Mask), "{style}");
+    }
+    assert!(box_plain(&root("style=\"-webkit-mask-box-image: none\"")));
     for style in [
         "padding: banana",
         "border-radius: 0 / 0",
@@ -1545,5 +1552,79 @@ fn shadow_roots_share_languages_and_attribute_lists() {
         "<style>rect:lang(fr){fill:blue}</style><defs><rect id=\"r\"/></defs><use href=\"#r\" xml:lang=\"fr\"/><use href=\"#r\" xml:lang=\"de\"/><use href=\"#r\" xml:lang=\"fr\"/>",
     );
     let d = crate::doc::parse(two.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert_eq!(d.styles.shadow.roots.len(), 2);
+}
+
+/// 単位 B の 2 回目のレビュー：display: contents の要素の値を子の `inherit` が受け継ぐ・縦書きの論理の大きさは断る・
+/// 表示の領域をまたぐ % の inherit は解けない・`rotate` の数 3 つの軸。
+#[test]
+fn unit_b_round2() {
+    // contents の要素の不透明度と効果は自分には使わない（断らない）が、子の inherit は受け継ぐ
+    build(&svg(
+        "<g style=\"display:contents;opacity:.5;mix-blend-mode:multiply\"><rect width=\"5\" height=\"5\"/></g>",
+    ))
+    .unwrap();
+    assert_eq!(
+        not_yet(
+            "<g style=\"display:contents;opacity:.5\"><rect width=\"5\" height=\"5\" style=\"opacity:inherit\"/></g>"
+        ),
+        Later::Opacity
+    );
+    assert_eq!(
+        not_yet(
+            "<g style=\"display:contents;mix-blend-mode:multiply\"><rect width=\"5\" height=\"5\" style=\"mix-blend-mode:inherit\"/></g>"
+        ),
+        Later::Blend
+    );
+    assert_eq!(
+        not_yet(
+            "<g style=\"display:contents;filter:opacity(0)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
+        ),
+        Later::Filter
+    );
+    // 縦書きの rect・image の論理の大きさ（属性の書き方も）
+    assert_eq!(
+        not_yet("<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>"),
+        Later::WritingMode
+    );
+    assert_eq!(
+        not_yet("<g writing-mode=\"tb\"><rect width=\"9\" height=\"9\" style=\"width:4px;block-size:3px\"/></g>"),
+        Later::WritingMode
+    );
+    let t = build(&svg(
+        "<g style=\"writing-mode:horizontal-tb\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>",
+    ))
+    .unwrap();
+    assert_eq!(t.nodes.as_slice().len(), 1);
+    build(&svg("<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\"/></g>")).unwrap();
+    // 表示の領域をまたぐ translate の % と 3 次元の関数の % の inherit は解けない（子は自分の参照の箱で解き直す）
+    assert_eq!(
+        not_yet(
+            "<svg width=\"50\" overflow=\"visible\" style=\"translate:20% 0\"><rect width=\"5\" height=\"5\" style=\"translate:inherit\"/></svg>"
+        ),
+        Later::TransformBox
+    );
+    assert_eq!(
+        not_yet(
+            "<svg width=\"50\" overflow=\"visible\" style=\"transform:translate3d(20%,0,0)\"><rect width=\"5\" height=\"5\" style=\"transform:inherit\"/></svg>"
+        ),
+        Later::TransformBox
+    );
+    build(&svg("<g style=\"translate:20px 0\"><rect width=\"5\" height=\"5\" style=\"translate:inherit\"/></g>"))
+        .unwrap();
+    // rotate: 0 0 1 180deg は回し、rotate: 0 は壊れた値（前の宣言のまま）
+    let t = build(&svg("<rect width=\"5\" height=\"5\" style=\"rotate:0 0 1 180deg\"/>")).unwrap();
+    assert!((t.nodes.as_slice()[0].transform.a + 1.0).abs() < 1e-9, "{:?}", t.nodes.as_slice()[0].transform);
+    let t = build(&svg("<rect width=\"5\" height=\"5\" style=\"rotate:180deg;rotate:0\"/>")).unwrap();
+    assert!((t.nodes.as_slice()[0].transform.a + 1.0).abs() < 1e-9);
+    // :lang() のどれにも当たらない言語の use は言語なしと同じ影の根（言語の数だけ照らさない）
+    let mut doc =
+        String::from("<style>rect:lang(zz){fill:red}</style><defs><g id=\"g\"><rect width=\"1\" height=\"1\"/></g>");
+    for k in 0..300 {
+        doc.push_str(&format!("<use href=\"#g\" lang=\"l{k}\"/>"));
+    }
+    doc.push_str("</defs><use href=\"#g\" lang=\"zz\"/><use href=\"#g\"/>");
+    let text = svg(&doc);
+    let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     assert_eq!(d.styles.shadow.roots.len(), 2);
 }
