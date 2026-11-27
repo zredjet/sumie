@@ -58,6 +58,36 @@ pub(crate) struct WalkItem {
     /// 指定の値の文脈（use の中身なら影の根の番号 `Shadow::roots`。文書なら NONE。`Styles::of_in`）
     #[allow(dead_code, reason = "木を作る段が参照の効果（単位 C・D）を文脈の値で読む。今は試験が見る")]
     pub(crate) shadow: u32,
+    /// たどる文脈（[`MODE_MAIN`] など。要素のいる所の文脈）
+    pub(crate) mode: u8,
+    /// 型紙の根（参照される clipPath・mask。[`MODE_CLIP`]・[`MODE_MASK`]。ほかは 0。ADR-123）
+    pub(crate) content_root: u8,
+    /// 子へ降りる（描く要素・型紙の根・型紙への道）
+    pub(crate) descends: bool,
+}
+
+/// たどる文脈（[`WalkItem::mode`]）：描く木。
+pub(crate) const MODE_MAIN: u8 = 0;
+/// 描かない入れ物（defs など）の中を、参照される clipPath・mask へ降りる道（何も描かない。ADR-123）。
+pub(crate) const MODE_PASS: u8 = 1;
+/// clipPath の中身（型紙。clipPath の変形の座標系。ADR-123）。
+pub(crate) const MODE_CLIP: u8 = 2;
+/// mask の中身（型紙。mask の要素の座標系）。
+pub(crate) const MODE_MASK: u8 = 3;
+/// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask への道にある。
+pub(crate) const WANT_PATH: u8 = 1;
+/// 木を作るたどり方に渡す要素ごとの印：参照される clipPath・mask そのもの。
+pub(crate) const WANT_ROOT: u8 = 2;
+
+/// 子の段の欄（[`Walker::push_frame`] に渡す）。
+#[derive(Debug, Clone, Copy)]
+struct ChildFrame {
+    mode: u8,
+    children_rendered: u8,
+    ctm: Transform,
+    known: bool,
+    vp: Option<(f64, f64)>,
+    in_text: u8,
 }
 
 /// たどり方。
@@ -108,7 +138,9 @@ struct Frame {
     single: u8,
     /// 輪として取り除いた参照の先を描き直している中
     redraw: u8,
-    pad: [u8; 2],
+    /// 子のたどる文脈（[`MODE_MAIN`] など）
+    mode: u8,
+    pad: u8,
     /// 子の指定の値の文脈（影の根の番号。文書なら NONE。ADR-114 (8)）
     shadow: u32,
 }
@@ -128,6 +160,20 @@ pub(crate) fn walk(
     walk_with(d, WalkOptions::default(), budget, f)
 }
 
+/// 木を作るたどり方で、参照される clipPath・mask の中身（型紙）にも降りる（`wants` は要素ごとの [`WANT_PATH`]・
+/// [`WANT_ROOT`]。ADR-123）。
+pub(crate) fn walk_build(
+    d: &Document<'_>,
+    wants: &[u8],
+    budget: &Budget<'_>,
+    f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, wants, budget, f)? else { return Ok(()) };
+    while w.step(f)? {}
+    Ok(())
+}
+
 /// [`walk`] に、たどり方を選べるようにしたもの。
 pub(crate) fn walk_with(
     d: &Document<'_>,
@@ -136,7 +182,7 @@ pub(crate) fn walk_with(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, opts, budget, f)? else { return Ok(()) };
+    let Some(mut w) = Walker::start(d, opts, &[], budget, f)? else { return Ok(()) };
     while w.step(f)? {}
     Ok(())
 }
@@ -155,6 +201,8 @@ struct Walker<'a, 'd, 'b> {
     /// use の文脈の積み上げ
     ctx: MVec<'b, UseContext>,
     overflow_ids: [Option<crate::style::props::PropertyId>; 3],
+    /// 要素ごとの [`WANT_PATH`]・[`WANT_ROOT`]（木を作るたどり方だけ。空なら型紙に降りない）
+    wants: &'a [u8],
 }
 
 impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
@@ -162,6 +210,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     fn start(
         d: &'a Document<'d>,
         opts: WalkOptions,
+        wants: &'a [u8],
         budget: &'b Budget<'b>,
         f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
     ) -> Result<Option<Walker<'a, 'd, 'b>>, Error> {
@@ -242,6 +291,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             context: None,
             contents: false,
             shadow: NONE,
+            mode: MODE_MAIN,
+            content_root: 0,
+            descends: true,
         })?;
         let mut w = Walker {
             d,
@@ -255,6 +307,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             ctx: MVec::new(budget),
             overflow_ids: [b"overflow".as_slice(), b"overflow-x", b"overflow-y"]
                 .map(|n| crate::style::props::lookup(n, false)),
+            wants,
         };
         if opts.build {
             if !root_ok {
@@ -283,7 +336,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             in_text: 0,
             single: 0,
             redraw: 0,
-            pad: [0; 2],
+            mode: MODE_MAIN,
+            pad: 0,
             shadow: NONE,
         })?;
         Ok(Some(w))
@@ -392,6 +446,13 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && (box_less || !display_contents)
             && det != 0.0
             && det.is_finite();
+        // clipPath の中身は図形・文字と、図形・文字を指す use だけ（g などは使わない。Chrome と同じ）
+        if top.mode == MODE_CLIP {
+            let shape =
+                matches!(local, b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path")
+                    || local == b"text";
+            rendered = rendered && (shape || (top.single == 0 && local == b"use"));
+        }
         let mut ctm = top.ctm_children.then(&own.transform);
         let mut known_ctm = top.known != 0 && own.transform_known != 0;
         let mut child_ctm = ctm;
@@ -482,6 +543,27 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && (local == b"svg" || symbol_instance)
             && !overflow_visible(specs, self.overflow_ids, &self.bufs, budget)?;
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
+        // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
+        // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
+        let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
+        let reach = self.opts.build && !in_use && top.single == 0 && svg_ns && !hidden && !removed_in_use;
+        let content_root = if reach && wanted & WANT_ROOT != 0 {
+            match local {
+                b"clipPath" => MODE_CLIP,
+                b"mask" => MODE_MASK,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        let pass = content_root == 0
+            && !rendered
+            && reach
+            && wanted & WANT_PATH != 0
+            && crate::doc::needs::known(local)
+            && comp.display_none == 0
+            && (box_less || !display_contents);
+        let descends = !self.opts.build || rendered || pass || content_root != 0;
         f(&WalkItem {
             node: next,
             parent: top.node,
@@ -495,42 +577,86 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             context,
             contents: box_less,
             shadow: top.shadow,
+            mode: top.mode,
+            content_root,
+            descends,
         })?;
-        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない
-        if self.opts.build && !rendered {
+        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
+        if !descends {
             return Ok(true);
         }
-        let (vp_w, vp_h, has_vp) = match child_vp {
+        // 型紙の根：clipPath の中身は clipPath の変形の座標系、mask の中身は mask の要素の座標系（参照ごとの変形は計画が掛ける）
+        let (mode, children_rendered, child_ctm, known_ctm) = if content_root == MODE_CLIP {
+            let ok = det != 0.0 && det.is_finite() && own.transform.finite();
+            let t = if ok { own.transform } else { Transform::IDENTITY };
+            (MODE_CLIP, u8::from(ok), t, own.transform_known != 0)
+        } else if content_root == MODE_MASK {
+            (MODE_MASK, 1, Transform::IDENTITY, true)
+        } else if pass {
+            (MODE_PASS, 0, child_ctm, known_ctm)
+        } else {
+            (
+                top.mode,
+                // use の中の symbol は子を描く（SVG 2 §5.5。ほかの文脈の symbol は描く木に入らない）
+                // content-visibility: hidden の入れ物は中身を描かない（Chrome と同じ）
+                u8::from(rendered && (renders_children(local) || symbol_instance) && !cv_hidden),
+                child_ctm,
+                known_ctm,
+            )
+        };
+        let child = ChildFrame {
+            mode,
+            children_rendered,
+            ctm: child_ctm,
+            known: known_ctm,
+            vp: child_vp,
+            in_text: u8::from(top.in_text != 0 || (svg_ns && local == b"text")),
+        };
+        let expand = self.opts.build && rendered && svg_ns && local == b"use";
+        self.push_frame(&top, next, n.first_child, &comp, child, expand.then_some((context, cv_hidden)))?;
+        Ok(true)
+    }
+
+    /// 子の段を積む（use なら参照先の段も。`step` の積み上げの大きさを抑えるために分けた）。
+    fn push_frame(
+        &mut self,
+        top: &Frame,
+        next: u32,
+        first_child: u32,
+        comp: &Computed,
+        child: ChildFrame,
+        expand: Option<(Option<UseContext>, bool)>,
+    ) -> Result<(), Error> {
+        let (vp_w, vp_h, has_vp) = match child.vp {
             Some((w, h)) => (w, h, 1),
             None => (0.0, 0.0, 0),
         };
         let frame = Frame {
-            computed: comp,
-            ctm_children: child_ctm,
+            computed: *comp,
+            ctm_children: child.ctm,
             vp_w,
             vp_h,
             node: next,
-            child: n.first_child,
+            child: first_child,
             ctx: top.ctx,
             has_vp,
-            // use の中の symbol は子を描く（SVG 2 §5.5。ほかの文脈の symbol は描く木に入らない）
-            // content-visibility: hidden の入れ物は中身を描かない（Chrome と同じ）
-            children_rendered: u8::from(rendered && (renders_children(local) || symbol_instance) && !cv_hidden),
-            known: u8::from(known_ctm),
-            in_text: u8::from(top.in_text != 0 || (svg_ns && local == b"text")),
+            children_rendered: child.children_rendered,
+            known: u8::from(child.known),
+            in_text: child.in_text,
             single: 0,
             redraw: top.redraw,
-            pad: [0; 2],
+            mode: child.mode,
+            pad: 0,
             shadow: top.shadow,
         };
         self.stack.push(frame)?;
         if let Some(x) = self.on_stack.get_mut(next as usize) {
             *x = x.saturating_add(1);
         }
-        if self.opts.build && svg_ns && local == b"use" {
+        if let Some((context, cv_hidden)) = expand {
             self.expand_use(&frame, top.redraw, context, cv_hidden)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// use の参照先を use の文脈で展開する段を積む（参照先が積み上げにあれば輪：積まない。取り除いた参照は、描き直しの
@@ -641,7 +767,7 @@ fn overflow_visible(
 /// 属性の長さ（単位のない数も受ける）をユーザー単位に解く。書いていない・`auto`・壊れた値は None、基準がなく解けない
 /// （表示の領域のない % など）なら `Some(None)`。
 #[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
-fn attr_len(
+pub(crate) fn attr_len(
     doc: &XmlDoc,
     input: &[u8],
     n: &Node,

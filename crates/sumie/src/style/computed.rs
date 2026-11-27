@@ -314,6 +314,10 @@ pub(crate) struct LineStyle {
     pub(crate) crisp: u8,
     /// vector-effect: non-scaling-stroke（受け継がない）
     pub(crate) non_scaling: u8,
+    /// clip-rule：0 非ゼロ・1 偶奇（受け継ぐ。ADR-123）
+    pub(crate) clip_rule: u8,
+    /// color-interpolation: linearRGB（受け継ぐ。mask とグラデーションが読む。ADR-114 (2)）
+    pub(crate) interp_linear: u8,
 }
 
 impl Plain for LineStyle {}
@@ -334,6 +338,8 @@ impl LineStyle {
         stroke_first: 0,
         crisp: 0,
         non_scaling: 0,
+        clip_rule: 0,
+        interp_linear: 0,
     };
 }
 
@@ -412,6 +418,8 @@ pub(crate) struct PropIds {
     transform_origin: Option<PropertyId>,
     visibility: Option<PropertyId>,
     fill_rule: Option<PropertyId>,
+    clip_rule: Option<PropertyId>,
+    color_interpolation: Option<PropertyId>,
     linecap: Option<PropertyId>,
     linejoin: Option<PropertyId>,
     miterlimit: Option<PropertyId>,
@@ -457,6 +465,8 @@ impl PropIds {
             transform_origin: lookup(b"transform-origin", false),
             visibility: lookup(b"visibility", false),
             fill_rule: lookup(b"fill-rule", false),
+            clip_rule: lookup(b"clip-rule", false),
+            color_interpolation: lookup(b"color-interpolation", false),
             linecap: lookup(b"stroke-linecap", false),
             linejoin: lookup(b"stroke-linejoin", false),
             miterlimit: lookup(b"stroke-miterlimit", false),
@@ -517,6 +527,8 @@ struct Picked {
     transform_origin: Option<Specified>,
     visibility: Option<Specified>,
     fill_rule: Option<Specified>,
+    clip_rule: Option<Specified>,
+    color_interpolation: Option<Specified>,
     linecap: Option<Specified>,
     linejoin: Option<Specified>,
     miterlimit: Option<Specified>,
@@ -578,6 +590,10 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.visibility
         } else if id == ids.fill_rule {
             &mut p.fill_rule
+        } else if id == ids.clip_rule {
+            &mut p.clip_rule
+        } else if id == ids.color_interpolation {
+            &mut p.color_interpolation
         } else if id == ids.linecap {
             &mut p.linecap
         } else if id == ids.linejoin {
@@ -1100,6 +1116,13 @@ fn line_style(
         Ok(())
     };
     kw(p.fill_rule, &[b"nonzero", b"evenodd"], |l| l.fill_rule, |l, v| l.fill_rule = v)?;
+    kw(p.clip_rule, &[b"nonzero", b"evenodd"], |l| l.clip_rule, |l, v| l.clip_rule = v)?;
+    kw(
+        p.color_interpolation,
+        &[b"auto", b"srgb", b"linearrgb"],
+        |l| if l.interp_linear != 0 { 2 } else { 0 },
+        |l, v| l.interp_linear = u8::from(v == 2),
+    )?;
     kw(p.linecap, &[b"butt", b"round", b"square"], |l| l.cap, |l, v| l.cap = v)?;
     kw(p.linejoin, &[b"miter", b"round", b"bevel"], |l| l.join, |l, v| l.join = v)?;
     // shape-rendering：crispEdges と optimizeSpeed は反エイリアスなし（ADR-91 (4)）

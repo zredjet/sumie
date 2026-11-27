@@ -49,7 +49,7 @@ fn node() -> PathNode {
         cap: CAP_BUTT,
         join: JOIN_MITER,
         shape: 0,
-        pad: [0; 4],
+        owner: 0,
     }
 }
 
@@ -100,6 +100,8 @@ impl Builder {
             size: Size { width: w, height: h },
             nodes: nodes.freeze(),
             groups: MVec::new(&b).freeze(),
+            templates: MVec::new(&b).freeze(),
+            effects: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),

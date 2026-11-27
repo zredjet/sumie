@@ -488,6 +488,8 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<super::DeclSlot>() as u64, crate::doc::weights::SLOT_BYTES);
     // 群の表と開いた要素の積み上げ（C1）
     assert_eq!(size_of::<crate::tree::Group>() as u64, crate::doc::weights::GROUP_BYTES);
+    assert_eq!(size_of::<crate::tree::Template>() as u64, crate::doc::weights::TEMPLATE_BYTES);
+    assert_eq!(size_of::<crate::tree::Effect>() as u64, crate::doc::weights::EFFECT_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
 }
 
@@ -1778,7 +1780,8 @@ fn unit_b_round4() {
         "<defs>{clip}<rect id=\"r\" width=\"9\" height=\"9\"/></defs><use href=\"#r\" style=\"display:contents\" clip-path=\"url(#c)\"/>"
     )))
     .unwrap();
-    assert_eq!(t.nodes.as_slice().len(), 1);
+    // 描く木の節は 1 つ（clipPath の型紙の節は数えない。ADR-123）
+    assert_eq!(t.nodes.as_slice().iter().filter(|n| n.owner == 0).count(), 1);
     // 直接書いた -webkit-transform-origin-x は全体の言葉でも断る（inherit は親の成分、initial などは 50%。Chrome と同じ値を
     // 合わせない。5 回目のレビュー）。`all` が置いたものは transform-origin と同じなので断らない
     for word in ["inherit", "initial", "unset", "revert"] {

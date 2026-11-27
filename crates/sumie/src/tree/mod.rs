@@ -69,7 +69,8 @@ pub(crate) struct PathNode {
     pub(crate) join: u8,
     /// 図形の種類（[`SHAPE_RECT`] か 0）
     pub(crate) shape: u8,
-    pub(crate) pad: [u8; 4],
+    /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]。ADR-123）
+    pub(crate) owner: u32,
 }
 
 impl Plain for PathNode {}
@@ -86,20 +87,83 @@ pub(crate) struct Group {
     /// 群の中身の座標系（群の要素が子に掛ける根からの変形。svg・use の中の symbol は表示の領域の変形を含む。
     /// `WalkItem::ctm_children`）。α への畳み込みが中の節と比べる（ADR-120 (2)）
     pub(crate) transform: Transform,
+    /// 掛ける clip と mask（[`Tree::effects`] の番号。なければ NONE。ADR-123）
+    pub(crate) clip: u32,
+    pub(crate) mask: u32,
     /// 混ぜ方（`style::computed::BLEND_NORMAL` など）
     pub(crate) blend: u8,
     /// isolation: isolate（木を作る段が、不透明度 1・混ぜ方なしで中に隔てられない混ぜ方のない群は 0 に下ろす）。
     /// 不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
     pub(crate) isolate: u8,
-    pub(crate) pad: [u8; 6],
+    pub(crate) pad: [u8; 2],
+    /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]）
+    pub(crate) owner: u32,
 }
 
 impl Group {
     /// 層に描くか。
     pub(crate) fn layered(&self) -> bool {
-        self.opacity < 1.0 || self.blend != crate::style::computed::BLEND_NORMAL || self.isolate != 0
+        self.opacity < 1.0
+            || self.blend != crate::style::computed::BLEND_NORMAL
+            || self.isolate != 0
+            || self.clip != crate::xml::NONE
+            || self.mask != crate::xml::NONE
     }
 }
+
+/// 型紙の種類（[`Template::kind`]・[`Effect::kind`]）。
+pub(crate) const TEMPLATE_CLIP: u8 = 1;
+pub(crate) const TEMPLATE_MASK: u8 = 2;
+
+/// 型紙（参照される clipPath・mask の中身。1 度だけ作り、参照ごとに変形を掛けて描く。節と群は描く木と同じ置き場で、
+/// `owner` がこの型紙の番号 ＋ 1。ほかの型紙の節・群が範囲の間に入りうる。ADR-123）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Template {
+    /// clipPath・mask の要素（XML の節）
+    pub(crate) node: u32,
+    /// 節の範囲と群の範囲
+    pub(crate) first: u32,
+    pub(crate) end: u32,
+    pub(crate) gfirst: u32,
+    pub(crate) gend: u32,
+    /// clipPath の要素自身の clip-path（[`Tree::effects`] の番号。なければ NONE）
+    pub(crate) clip: u32,
+    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
+    pub(crate) kind: u8,
+    /// 中身の単位が objectBoundingBox（clipPathUnits・maskContentUnits）
+    pub(crate) units_obb: u8,
+    /// mask の領域の単位が objectBoundingBox（maskUnits。既定）
+    pub(crate) region_obb: u8,
+    /// mask-type: alpha
+    pub(crate) alpha: u8,
+    /// color-interpolation: linearRGB（mask）
+    pub(crate) linear: u8,
+    pub(crate) pad: [u8; 3],
+    /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
+    pub(crate) region: [f64; 4],
+}
+
+impl Plain for Template {}
+
+/// 群に掛ける clip・mask の参照 1 つ（ADR-123）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Effect {
+    /// 参照先の型紙（[`Tree::templates`] の番号。引けなければ NONE）
+    pub(crate) template: u32,
+    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
+    pub(crate) kind: u8,
+    /// clipPath の要素自身の clip-path（参照する要素の座標系と箱を使う）
+    pub(crate) own: u8,
+    pub(crate) pad: [u8; 2],
+    /// 要素のユーザー座標系（描く木なら根まで、型紙の中ならその型紙の座標系まで）
+    pub(crate) transform: Transform,
+    /// 要素の外接矩形（ユーザー座標系。objectBoundingBox の箱）
+    pub(crate) bbox: Rect,
+}
+
+impl Plain for Effect {}
 
 impl Plain for Group {}
 
@@ -110,6 +174,9 @@ pub struct Tree {
     pub(crate) nodes: Frozen<PathNode>,
     /// 層に描く群（範囲の始まりの順）
     pub(crate) groups: Frozen<Group>,
+    /// 型紙と、群に掛ける clip・mask（ADR-123）
+    pub(crate) templates: Frozen<Template>,
+    pub(crate) effects: Frozen<Effect>,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -150,6 +217,8 @@ impl Tree {
         [
             self.nodes.bytes(),
             self.groups.bytes(),
+            self.templates.bytes(),
+            self.effects.bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),

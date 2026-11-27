@@ -137,7 +137,7 @@ impl<'b> GroupCursor<'b> {
             budget.spend(cost::OP_STEP)?;
             let at = self.next as u32;
             self.next = self.next.saturating_add(1);
-            if g.first == k && g.end > g.first && g.layered() {
+            if g.first == k && g.end > g.first && g.layered() && g.owner == 0 {
                 self.stack.push(at)?;
                 f(GroupEvent::Open, at)?;
             }
@@ -1475,6 +1475,10 @@ impl Tree {
         for (k, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             cursor.advance(groups, k as u32, &mut |ev, gi| est_layer(ev, gi, groups, &mut open, &mut tot))?;
+            // 型紙の節は参照ごとに描く（描く木では飛ばす。ADR-123）
+            if n.owner != 0 {
+                continue;
+            }
             let b = bound_node(self, n, scale, canvas, q, budget)?;
             if let Some(l) = open.last_mut() {
                 l.union = l.union.union(&b.bbox);
@@ -1659,6 +1663,9 @@ impl Tree {
         for (k, n) in nodes.iter().enumerate() {
             b.spend(cost::OP_STEP)?;
             cursor.advance(groups, k as u32, &mut |ev, gi| plan_layer(ev, gi, groups, &mut items, &mut layers))?;
+            if n.owner != 0 {
+                continue;
+            }
             let Some(t) = drawable(n, opts.scale) else { continue };
             let mode = stroke_mode(n, &t, opts.scale);
             if off_canvas(n, &t, &mode, q, opts.scale, canvas) {

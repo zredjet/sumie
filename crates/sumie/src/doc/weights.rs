@@ -20,8 +20,11 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 /// 試験が同じことを確かめる）。
 pub(crate) const PATH_NODE_BYTES: u64 = 240;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
-pub(crate) const GROUP_BYTES: u64 = 72;
-pub(crate) const OPEN_BYTES: u64 = 12;
+pub(crate) const GROUP_BYTES: u64 = 80;
+pub(crate) const OPEN_BYTES: u64 = 160;
+/// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
+pub(crate) const TEMPLATE_BYTES: u64 = 64;
+pub(crate) const EFFECT_BYTES: u64 = 88;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -42,6 +45,8 @@ pub(crate) struct BuildWeights {
     pub(crate) raw_keys: u64,
     /// 作る群の数の上限（ADR-117）
     pub(crate) groups: u64,
+    /// 型紙の数の上限（ADR-123）
+    pub(crate) templates: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -67,6 +72,10 @@ pub(crate) struct Globals {
     paint_escaped: bool,
     max_depth: u64,
     uses: u64,
+    /// clipPath・mask の要素の数（型紙の表の上限）
+    content_roots: u64,
+    /// 参照の辺の数（型紙の根とそこへの道の印を付ける手間）
+    edges: u64,
 }
 
 /// 図形の要素（宣言でなく節ごとに書くもの）。
@@ -324,6 +333,10 @@ pub(crate) fn node_weights<'b>(
         if svg && local == b"use" {
             g.uses = g.uses.saturating_add(1);
         }
+        // 型紙になりうる要素（clipPath・mask。型紙は文書の位置で 1 度だけ作る。ADR-123）
+        if svg && matches!(local, b"clipPath" | b"mask") {
+            g.content_roots = g.content_roots.saturating_add(1);
+        }
         for s in contexts(styles, &sweep, i as u32) {
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
@@ -424,6 +437,8 @@ pub(crate) fn node_weights<'b>(
     let opacity_id = lookup(b"opacity", false);
     let blend_id = lookup(b"mix-blend-mode", false);
     let isolation_id = lookup(b"isolation", false);
+    let clip_id = lookup(b"clip-path", false);
+    let mask_id = lookup(b"mask", false);
     let mut groupish: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {
@@ -466,7 +481,7 @@ pub(crate) fn node_weights<'b>(
                 budget.spend(cost::OP_STEP)?;
                 c_specs = c_specs.saturating_add(1);
                 let p = Some(s.prop);
-                if p == opacity_id || p == blend_id || p == isolation_id {
+                if p == opacity_id || p == blend_id || p == isolation_id || p == clip_id || p == mask_id {
                     grp = true;
                 }
                 // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
@@ -499,16 +514,29 @@ pub(crate) fn node_weights<'b>(
         let a = start.get(i).copied().unwrap_or(0);
         let b = start.get(i.saturating_add(1)).copied().unwrap_or(a);
         let edges = u64::from(b.saturating_sub(a));
+        g.edges = g.edges.saturating_add(edges);
         // polyline・polygon は points も引く（値は宣言ごとに 1 度だけ読む）
-        let extra = u64::from(matches!(local, b"polyline" | b"polygon"));
+        let content_root = svg && matches!(local, b"clipPath" | b"mask");
+        let extra =
+            u64::from(matches!(local, b"polyline" | b"polygon")).saturating_add(if content_root { 8 } else { 0 });
         let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
         // 開いた要素の積み上げに積む分（`Open` の push）と、閉じるときの 2 つの `OP_STEP`（下ろすループと `close_open`）。
         // 群になりうる要素は群の表に積む分も（ADR-117）
+        // 閉じるときに外接矩形を親へ写す分と、clip-path・mask の参照先を辺から引く分（ADR-123）
         let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges)
-            .saturating_add(cost::OP_STEP.saturating_mul(3))
-            .saturating_add(cost::copy(OPEN_BYTES));
+            .saturating_add(cost::OP_STEP.saturating_mul(7))
+            .saturating_add(cost::copy(OPEN_BYTES))
+            .saturating_add(edges.saturating_mul(cost::OP_STEP));
         if grp {
-            x = x.saturating_add(cost::OP_STEP).saturating_add(cost::copy(GROUP_BYTES));
+            // 群の表に積む分と、clip・mask の効果を 2 つまで積む分（逆の変形で箱を写す）
+            x = x
+                .saturating_add(cost::OP_STEP.saturating_mul(7))
+                .saturating_add(cost::copy(GROUP_BYTES))
+                .saturating_add(cost::copy(EFFECT_BYTES).saturating_mul(2));
+        }
+        // 型紙の根：単位・領域・mask-type を読む（指定の値をなめる）
+        if content_root {
+            x = x.saturating_add(cost::OP_STEP.saturating_mul(64)).saturating_add(specs.saturating_mul(cost::OP_STEP));
         }
         // use は中身の影の根を表から引く（ADR-114 (8)）
         if local == b"use" && !styles.shadow.is_empty() {
@@ -525,7 +553,8 @@ pub(crate) fn node_weights<'b>(
             let write = if basic_shape(local) { cost::SHAPE_WRITE } else { 0 };
             x = x
                 .saturating_add(paint_of(i).saturating_mul(2))
-                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT))
+                // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）
+                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
                 .saturating_add(lookups)
                 .saturating_add(write)
                 .saturating_add(node_push);
@@ -579,9 +608,13 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let dashes = g.dashes;
     let length_size = size_of::<crate::values::Length>() as u64;
     let groups = e.groups;
+    let effects = groups.saturating_mul(2);
+    let templates = g.content_roots;
     let out_bytes = shapes
         .saturating_mul(node_size)
         .saturating_add(groups.saturating_mul(GROUP_BYTES))
+        .saturating_add(effects.saturating_mul(EFFECT_BYTES))
+        .saturating_add(templates.saturating_mul(TEMPLATE_BYTES))
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
@@ -609,6 +642,12 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_work(ctxs, ctx))
         .saturating_add(grow_work(g.max_css_d, 1))
         .saturating_add(grow_work(g.max_points, 16))
+        // 型紙の根とそこへの道の印（要素ごとに辺をなめ、親をたどる）と、効果の参照先を型紙に引く（ADR-123）
+        .saturating_add(cost::fill(g.nodes).saturating_add(cost::ALLOC_STEP))
+        .saturating_add(g.nodes.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+        .saturating_add(g.edges.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+        .saturating_add(effects.saturating_mul(cost::search(templates)))
+        .saturating_add(groups.saturating_add(templates).saturating_mul(cost::OP_STEP))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -618,6 +657,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(cost::stable_sort_bytes(raw, key_size))
         .saturating_add(keys.saturating_mul(slot_size))
         .saturating_add(g.nodes.saturating_mul(4))
+        .saturating_add(g.nodes)
         .saturating_add(grow_bytes(frames, frame))
         .saturating_add(grow_bytes(frames, OPEN_BYTES))
         .saturating_add(grow_bytes(ctxs, ctx))
@@ -637,6 +677,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         keys,
         raw_keys: raw,
         groups,
+        templates: g.content_roots,
     }
 }
 

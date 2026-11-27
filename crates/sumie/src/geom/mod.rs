@@ -68,6 +68,23 @@ impl Transform {
         self.a * self.d - self.b * self.c
     }
 
+    /// 逆の変形（逆にできないか有限でなければ None）。
+    pub(crate) fn invert(&self) -> Option<Transform> {
+        let det = self.det();
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let t = Transform {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+            e: (self.c * self.f - self.d * self.e) / det,
+            f: (self.b * self.e - self.a * self.f) / det,
+        };
+        if t.finite() { Some(t) } else { None }
+    }
+
     /// 一様な倍率の `s` 倍（描く座標系 = ユーザー単位 × 倍率。FR-OUT-03）。
     pub(crate) fn scaled(&self, s: f64) -> Transform {
         Transform { a: self.a * s, b: self.b * s, c: self.c * s, d: self.d * s, e: self.e * s, f: self.f * s }
