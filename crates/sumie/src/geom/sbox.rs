@@ -45,13 +45,7 @@ pub(crate) fn add_stroke_bounds(r: &mut Rect, path: PathRef<'_>, pen: &Pen, budg
                 sub.drawn = true;
                 if let Some((t0, t1)) = seg_tangents(&seg) {
                     let (u0, u1) = (unit(t0), unit(t1));
-                    let curve = match seg {
-                        PathSeg::Quad(..) => cost::SBOX_QUAD,
-                        PathSeg::Cubic(..) => cost::SBOX_CUBIC,
-                        PathSeg::ArcTo(..) => cost::SBOX_ARC,
-                        _ => 0,
-                    };
-                    budget.spend(curve)?;
+                    budget.spend(curve_cost(&seg))?;
                     side_points(r, &seg, (u0, u1), pen.half);
                     cusp_points(r, &seg, pen.half);
                     match sub.last {
@@ -74,6 +68,16 @@ pub(crate) fn add_stroke_bounds(r: &mut Rect, path: PathRef<'_>, pen: &Pen, budg
     }
     sub.finish(r, pen);
     Ok(())
+}
+
+/// 区間 1 つの線の箱で、曲線・弧の区間に払う手間（直線は 0。見積もりの重み `doc::weights::path_scan` も同じ値を足す）。
+pub(crate) fn curve_cost(seg: &PathSeg) -> u64 {
+    match seg {
+        PathSeg::Quad(..) => cost::SBOX_QUAD,
+        PathSeg::Cubic(..) => cost::SBOX_CUBIC,
+        PathSeg::ArcTo(..) => cost::SBOX_ARC,
+        _ => 0,
+    }
 }
 
 /// 部分パスの途中の状態。
@@ -152,42 +156,49 @@ fn side_points(r: &mut Rect, seg: &PathSeg, (u0, u1): (Point, Point), h: f64) {
         r.add(off(p, n, h));
         r.add(off(p, n, -h));
     }
-    // 接線が縦（x の極）なら横へ、横（y の極）なら縦へ
-    let mut axis_pt = |p: Point, vertical: bool| {
-        if p.finite() {
-            if vertical {
-                r.add(Point::new(p.x - h, p.y));
-                r.add(Point::new(p.x + h, p.y));
-            } else {
-                r.add(Point::new(p.x, p.y - h));
-                r.add(Point::new(p.x, p.y + h));
-            }
+    // 接線が軸に沿う所（x・y の極）の両側の点。向きはその所の本当の接線から（取っ手が端点に重なると、端で導関数が 0 に
+    // なって極の t が端の近くに出る：そこは接線が軸に沿わないので、軸の向きに足すと箱が輪郭を超える。導関数がほぼ 0 の所は
+    // 飛ばす：端は両端の点で足りる。C2b-A・C2c の 4 回目のレビューの試験で見つけた）
+    let mut axis_pt = |p: Point, d: Point, scale: f64| {
+        if p.finite() && math::hypot(d.x, d.y) > 1e-12 * scale {
+            add_sides(r, p, d, h);
         }
     };
+    let big = |v: &[Point]| v.iter().fold(0.0f64, |m, d| math::max(m, math::max(d.x.abs(), d.y.abs())));
     match *seg {
         PathSeg::Quad(p0, p1, p2) => {
-            for (t, vertical) in [
-                (crate::geom::quad_extremum(p0.x, p1.x, p2.x), true),
-                (crate::geom::quad_extremum(p0.y, p1.y, p2.y), false),
-            ] {
-                if let Some(t) = t {
-                    axis_pt(crate::geom::quad_at(p0, p1, p2, t), vertical);
-                }
+            let (a, b) = (Point::new(p1.x - p0.x, p1.y - p0.y), Point::new(p2.x - p1.x, p2.y - p1.y));
+            let scale = big(&[a, b]);
+            for t in [crate::geom::quad_extremum(p0.x, p1.x, p2.x), crate::geom::quad_extremum(p0.y, p1.y, p2.y)]
+                .into_iter()
+                .flatten()
+            {
+                let d = Point::new((1.0 - t) * a.x + t * b.x, (1.0 - t) * a.y + t * b.y);
+                axis_pt(crate::geom::quad_at(p0, p1, p2, t), d, scale);
             }
         }
         PathSeg::Cubic(p0, p1, p2, p3) => {
-            for (axis, vertical) in [((p0.x, p1.x, p2.x, p3.x), true), ((p0.y, p1.y, p2.y, p3.y), false)] {
+            let diff = |u: Point, v: Point| Point::new(v.x - u.x, v.y - u.y);
+            let (a, b, c) = (diff(p0, p1), diff(p1, p2), diff(p2, p3));
+            let scale = big(&[a, b, c]);
+            for axis in [(p0.x, p1.x, p2.x, p3.x), (p0.y, p1.y, p2.y, p3.y)] {
                 for t in crate::geom::cubic_extrema(axis.0, axis.1, axis.2, axis.3).into_iter().flatten() {
-                    axis_pt(crate::geom::cubic_at(p0, p1, p2, p3, t), vertical);
+                    let u = 1.0 - t;
+                    let (k0, k1, k2) = (u * u, 2.0 * u * t, t * t);
+                    let d = Point::new(k0 * a.x + k1 * b.x + k2 * c.x, k0 * a.y + k1 * b.y + k2 * c.y);
+                    axis_pt(crate::geom::cubic_at(p0, p1, p2, p3, t), d, scale);
                 }
             }
         }
         PathSeg::ArcTo(p, a) => {
             let [m0, m1, m2, m3] = a.m;
-            for (base, vertical) in [(math::atan2(m1, m0), true), (math::atan2(m3, m2), false)] {
+            let scale = math::max(math::max(m0.abs(), m1.abs()), math::max(m2.abs(), m3.abs()));
+            for base in [math::atan2(m1, m0), math::atan2(m3, m2)] {
                 for k in [0.0, core::f64::consts::PI] {
                     if let Some(th) = crate::geom::angle_in_sweep(base + k, a.theta1, a.dtheta) {
-                        axis_pt(a.at_from(p, th), vertical);
+                        let (sn, cs) = (math::sin(th), math::cos(th));
+                        let d = Point::new(-m0 * sn + m1 * cs, -m2 * sn + m3 * cs);
+                        axis_pt(a.at_from(p, th), d, scale);
                     }
                 }
             }
@@ -376,7 +387,8 @@ fn sign_changes(c: &[f64]) -> u32 {
 /// 3 次曲線：g の Bernstein の係数（次数 12）を、符号の変わりが 1 回で両端の符号が違う区間（根がちょうど 1 つ）か、
 /// 変わりのない区間（根がない）になるまで真ん中で分ける（明示の積み上げ。深さ [`CUSP_DEPTH`]・区間 [`CUSP_PIECES`]・
 /// 根 [`CUSP_ROOTS`] まで）。根を囲んだ区間は g を直に求めて [`CUSP_HALVINGS`] 回の 2 分で絞る。深さの上限まで分けても
-/// 囲めない（近い根か接する根）区間は真ん中の点を足す。座標は導関数の大きさで割ってから（あふれない）。
+/// 囲めない（近い根か接する根）区間と、区間・根の上限で止めたときに残った符号の変わる区間は、真ん中の点を足す。座標は
+/// 導関数の大きさで割ってから（あふれない）。
 fn cubic_cusps(r: &mut Rect, p: [Point; 4], h: f64) {
     let [p0, p1, p2, p3] = p;
     let diff = |a: Point, b: Point| Point::new(3.0 * (b.x - a.x), 3.0 * (b.y - a.y));
@@ -452,12 +464,12 @@ fn cubic_cusps(r: &mut Rect, p: [Point; 4], h: f64) {
     }
     let (mut len, mut pieces, mut roots) = (1usize, 0u32, 0u32);
     while let Some(k) = len.checked_sub(1) {
+        if pieces >= CUSP_PIECES || roots >= CUSP_ROOTS {
+            break;
+        }
         len = k;
         let Some(&piece) = stack.get(k) else { break };
         pieces = pieces.saturating_add(1);
-        if pieces > CUSP_PIECES || roots >= CUSP_ROOTS {
-            break;
-        }
         let v = sign_changes(&piece.c);
         if v == 0 {
             continue;
@@ -491,6 +503,13 @@ fn cubic_cusps(r: &mut Rect, p: [Point; 4], h: f64) {
                 *slot = half;
                 len = len.saturating_add(1);
             }
+        }
+    }
+    // 上限で止めたら、積み上げに残った区間のうち符号の変わるものの真ん中の点を足す（右の側の尖りを黙って落とさない。
+    // 多くて深さ ＋ 1 個。C2b-A・C2c の 4 回目のレビュー）
+    for piece in stack.get(..len).unwrap_or(&[]) {
+        if sign_changes(&piece.c) > 0 {
+            add(r, (piece.lo + piece.hi) * 0.5);
         }
     }
 }
