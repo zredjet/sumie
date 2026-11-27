@@ -141,7 +141,20 @@ fn not_yet_features() {
         ))
         .is_ok()
     );
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>"), Later::Clip);
+    // CSS の基本の形は描く（C2b。ADR-130）。まだ読まない形（calc・polygon の round・shape()）と、clipPath の中身の形は断る
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(calc(5px + 1%))\"/>"), Later::Clip);
+    assert_eq!(
+        not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: shape(from 0 0, line to 5px 5px)\"/>"),
+        Later::Clip
+    );
+    assert_eq!(
+        not_yet(
+            "<clipPath id=\"c\"><rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"
+        ),
+        Later::Clip
+    );
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
+    assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
     assert_eq!(
         not_yet("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>"),
@@ -495,6 +508,7 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::MaskInfo>() as u64, crate::doc::weights::MASK_BYTES);
     assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
+    assert_eq!(size_of::<crate::tree::shape::ShapeRec>() as u64, crate::doc::weights::SHAPE_REC_BYTES);
 }
 
 /// 群の多い文書（use で 400 回写した不透明度の群）も、木を作る段の見積もりの内で作る（群の表の上限。C1）。
@@ -2228,6 +2242,14 @@ fn effects_pass_render_checks() {
             "<rect width=\"1\" height=\"1\" fill=\"#fff\"/>".repeat(60),
             "<rect width=\"40\" height=\"40\" fill=\"#0a0\" mask=\"url(#a)\"/>".repeat(60)
         ),
+        // CSS の基本の形の clip-path：use で写す・mask の中・群の和・長い polygon と path・根（ADR-130）
+        format!(
+            "<defs><g id=\"s\" style=\"clip-path:circle(40%) fill-box\"><rect width=\"20\" height=\"20\" fill=\"#0a0\" stroke=\"#000\" stroke-width=\"3\"/></g></defs>{}<mask id=\"m\"><rect width=\"100\" height=\"100\" fill=\"#fff\" style=\"clip-path:inset(10% round 20%)\"/></mask><g mask=\"url(#m)\" style=\"clip-path:polygon(evenodd, {})\"><rect width=\"100\" height=\"100\" fill=\"#a0a\"/></g><path d=\"M0 0H50V50Z\" style=\"clip-path:path('{}') view-box\"/>",
+            "<use href=\"#s\" x=\"7\" y=\"9\" transform=\"rotate(10)\"/>".repeat(30),
+            "0 0, 100% 0, 50% 100%, ".repeat(40).trim_end_matches(", "),
+            "M0 0L40 5L5 40Z".repeat(30)
+        ),
+        "<svg width=\"100\" height=\"100\" viewBox=\"0 0 50 50\" style=\"clip-path:ellipse(closest-side farthest-side at 30% 70%)\"><rect width=\"50\" height=\"50\" fill=\"#06f\"/></svg>".to_string(),
         // 引けない効果の隔て・子ごとの型の鎖・影の木の文脈の CSS の clip-path（2 回目のレビュー）
         format!(
             "<style>g > rect {{ clip-path: url(#c) }}</style><clipPath id=\"big\"><rect width=\"100\" height=\"100\"/>{}</clipPath><clipPath id=\"c\" clip-path=\"url(#big)\"><rect width=\"50.5\" height=\"100\"/><use href=\"#r\"/></clipPath><g opacity=\".6\"><rect id=\"r\" x=\"50.5\" width=\"40\" height=\"90\" fill=\"#f0f\"/></g><use href=\"#r\" y=\"5\"/><g clip-path=\"url(#nothere)\"><rect width=\"30\" height=\"30\" fill=\"#0ff\" style=\"mix-blend-mode:screen\"/></g>",
@@ -2575,4 +2597,98 @@ fn clip_mask_review4_cases() {
     ] {
         assert_eq!(c(&format!("{white}{wrap}{blue}"))(40, 50), [255, 255, 255, 255], "{wrap}");
     }
+}
+
+/// CSS の基本の形の clip-path（Chrome の値：scratchpad の c2b-probe の照らしで全画素が同じ形の、縁から離れた点。ADR-130）。
+#[test]
+fn clip_shapes_follow_chrome() {
+    let c = |body: &str| pixel_at(&svg(body));
+    let white = r##"<rect width="100" height="100" fill="white"/>"##;
+    let r = |clip: &str| {
+        format!(
+            r##"{white}<rect x="20" y="20" width="60" height="40" fill="#008000" stroke="#008000" stroke-width="10" style="clip-path:{clip}"/>"##
+        )
+    };
+    let green = [0, 128, 0, 255];
+    let w = [255, 255, 255, 255];
+    // 箱：既定・border-box・margin-box は線の箱（15〜85）、fill-box・padding-box・content-box は塗りの箱（20〜80）、view-box は
+    // 表示の領域（切らない）
+    for (clip, inner) in [
+        ("inset(0)", false),
+        ("inset(0) border-box", false),
+        ("inset(0) margin-box", false),
+        ("stroke-box", false),
+        ("view-box", false),
+        ("fill-box", true),
+        ("inset(0) padding-box", true),
+        ("inset(0) content-box", true),
+        ("fill-box inset(0)", true),
+    ] {
+        let p = c(&r(clip));
+        assert_eq!((p(17, 40), p(50, 17)), if inner { (w, w) } else { (green, green) }, "{clip}");
+        assert_eq!(p(50, 40), green, "{clip}");
+    }
+    // circle()：既定は closest-side（線の箱 70×50 で半径 25）、% は √(w²+h²)/√2 に対して
+    let p = c(&r("circle()"));
+    assert_eq!((p(50, 40), p(50, 17), p(22, 40)), (green, green, w));
+    let p = c(&r("circle(farthest-side)"));
+    assert_eq!((p(17, 40), p(50, 17)), (green, green));
+    // ellipse(20px 10px at left top)：中心は箱の左上（15, 15）
+    let p = c(&r("ellipse(20px 10px at left top)"));
+    assert_eq!((p(20, 18), p(40, 30), p(50, 40)), (green, w, w));
+    // rect(t r b l)：辺の位置（右・下も左・上から）、auto は 0・100%
+    let p = c(&r("rect(5px 50px 30px 10px)"));
+    assert_eq!((p(30, 30), p(70, 30), p(30, 50)), (green, w, w));
+    let p = c(&r("rect(auto auto 30px auto)"));
+    assert_eq!((p(17, 30), p(17, 50)), (green, w));
+    // xywh・polygon（% は箱）・path（原点は箱の左上。偶奇）
+    let p = c(&r("xywh(0 0 50% 50%)"));
+    assert_eq!((p(30, 30), p(60, 30), p(30, 50)), (green, w, w));
+    let p = c(&r("polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 50% 0, 50% 100%, 0 100%)"));
+    assert_eq!((p(30, 40), p(70, 40)), (w, green));
+    let p = c(&r("path(evenodd, 'M0 0H60V40H0zM10 10H30V30H10z')"));
+    assert_eq!((p(20, 20), p(35, 35), p(80, 40)), (green, w, w));
+    // inset の round の % は参照の箱の幅・高さ（inset(0 0 50% 0 round 25%) は半径 25 の角）
+    let p = pixel_at(&svg(&format!(
+        r##"{white}<rect width="100" height="100" fill="#00f" style="clip-path:inset(0 0 50% 0 round 25%)"/>"##
+    )));
+    assert_eq!((p(2, 2), p(10, 10), p(50, 25), p(50, 60)), (w, [0, 0, 255, 255], [0, 0, 255, 255], w));
+    // 要素の変形のあとの座標系・g は子の箱の和・use は x・y のあと
+    let p = c(&format!(
+        r##"{white}<rect x="10" y="10" width="40" height="40" fill="#008000" transform="scale(2)" style="clip-path:inset(0 50% 0 0) fill-box"/>"##
+    ));
+    assert_eq!((p(30, 50), p(70, 50)), (green, w));
+    let p = c(&format!(
+        r##"{white}<g style="clip-path:inset(0) fill-box"><rect x="10" y="10" width="40" height="40" fill="#008000"/><rect x="60" y="60" width="30" height="30" fill="#008000" stroke="#008000" stroke-width="10"/></g>"##
+    ));
+    assert_eq!((p(88, 75), p(93, 75)), (green, w));
+    let p = c(&format!(
+        r##"{white}<defs><rect id="u" x="20" y="20" width="60" height="40" fill="#008000"/></defs><use href="#u" x="5" style="clip-path:inset(0 50% 0 0)"/>"##
+    ));
+    assert_eq!((p(40, 40), p(60, 40)), (green, w));
+    // 線の箱は破線を見ず、線がなければ塗りの箱（stroke-opacity 0 の線は入れる）
+    let line = |extra: &str, clip: &str| {
+        c(&format!(
+            r##"{white}<line x1="10" y1="50" x2="90" y2="50" stroke="#008000" stroke-width="20" {extra} style="clip-path:{clip} stroke-box"/>"##
+        ))
+    };
+    // 線の箱 0〜100（square の端。破線を見ない）の 25% から
+    for extra in [r##"stroke-linecap="square""##, r##"stroke-linecap="square" stroke-dasharray="1 1""##] {
+        let p = line(extra, "inset(0 0 0 25%)");
+        assert_eq!((p(20, 50), p(30, 50)), (w, green), "{extra}");
+    }
+    let p = c(&format!(
+        r##"{white}<rect x="20" y="20" width="60" height="60" fill="#008000" stroke="none" stroke-width="20" style="clip-path:inset(0 0 0 75%) stroke-box"/>"##
+    ));
+    assert_eq!((p(60, 50), p(70, 50)), (w, green));
+    // 根の svg の形は根の CSS の箱
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50" style="clip-path:inset(0 50% 0 0)"><rect width="50" height="50" fill="#00f"/></svg>"##,
+    );
+    assert_eq!((p(40, 50), p(60, 50)), ([0, 0, 255, 255], [0, 0, 0, 0]));
+    // 不透明度は α に畳む（和の型）
+    let p = c(&format!(
+        r##"{white}<rect width="100" height="100" fill="#000" opacity=".5" style="clip-path:inset(10px)"/>"##
+    ));
+    assert_eq!((p(50, 50), p(5, 5)), ([127, 127, 127, 255], w));
 }

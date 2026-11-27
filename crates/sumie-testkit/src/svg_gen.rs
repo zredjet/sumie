@@ -322,13 +322,34 @@ impl Gen<'_, '_> {
             self.attr("class", &c);
         }
         // clip-path と mask（参照先がなければ参照がないのと同じ。末尾から読む）
+        let mut clipped = false;
         if self.s.tail_chance(24) {
             // 引けない参照も（隔てる。ADR-125）
             let v = self.s.tail_pick(&["url(#gc)", "url(#gc)", "url(#gc)", "url(#nothere)"]).to_string();
             self.attr("clip-path", &v);
+            clipped = true;
         }
         if self.s.tail_chance(16) {
             self.attr("mask", "url(#gm)");
+        }
+        // CSS の基本の形の clip-path（ADR-130。属性を 2 度書かない）
+        if !clipped && self.s.tail_chance(32) {
+            let v = self
+                .s
+                .tail_pick(&[
+                    "circle(40%)",
+                    "circle(closest-side at right 3px top 2px)",
+                    "ellipse(30% 20% at 40% 60%) fill-box",
+                    "inset(10% 5px round 4px 20% / 3px)",
+                    "rect(auto 80% 90% 5px round 10%)",
+                    "xywh(5% 10% 60% 50%) view-box",
+                    "polygon(evenodd, 0 0, 100% 10%, 30% 100%, 80% 70%)",
+                    "path(evenodd, 'M0 0H40V40ZM5 5H20V20Z')",
+                    "stroke-box",
+                    "margin-box circle()",
+                ])
+                .to_string();
+            self.attr("clip-path", &v);
         }
         if self.s.chance(60) {
             let t = transform(self.s);

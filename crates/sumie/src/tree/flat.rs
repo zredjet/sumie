@@ -17,8 +17,8 @@ use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
     CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END,
-    OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PathNode, TEMPLATE_CLIP,
-    Template,
+    OP_CLIP_END, OP_CLIP_PAINT, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode,
+    TEMPLATE_CLIP, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -308,7 +308,7 @@ fn clip_kinds<'b>(templates: &[Template], effects: &[Effect], budget: &'b Budget
     let mut path: MVec<'_, u32> = MVec::new(budget);
     let next_of = |j: u32| -> Option<u32> {
         let t = templates.get(j as usize)?;
-        let e = effects.get(t.clip as usize)?;
+        let e = effects.get(t.clip as usize).filter(|e| e.kind == TEMPLATE_CLIP)?;
         let u = e.template;
         templates.get(u as usize).filter(|x| x.kind == TEMPLATE_CLIP).map(|_| u)
     };
@@ -373,6 +373,8 @@ fn fold_groups(
         }
         let sum_clip = match effects.get(g.clip as usize) {
             None => true,
+            // CSS の基本の形はいつも和の型（ADR-130）
+            Some(e) if e.kind == TEMPLATE_SHAPE => true,
             Some(e) => {
                 let ok = templates.get(e.template as usize).is_some_and(|t| t.kind == TEMPLATE_CLIP);
                 ok && each.get(e.template as usize).is_some_and(|&c| c <= CLIP_SUM_MAX)
@@ -420,6 +422,24 @@ fn effect<'b>(
     gbase: usize,
 ) -> Result<(), Error> {
     let Some(e) = effects.get(t.effect as usize) else { return Ok(()) };
+    // CSS の基本の形：clip の節 1 つを和の型で描く（節の写しの変形は効果の変形。ADR-130）
+    if e.kind == TEMPLATE_SHAPE {
+        let k = e.template;
+        let gi = u32::try_from(lower_bound(groups, |g| g.first < k)).unwrap_or(u32::MAX);
+        ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: 0 })?;
+        stack.push(Task::op(OP_CLIP_END, 0))?;
+        stack.push(Task::seq(
+            SEQ_CLIP,
+            CLIP_SUM,
+            OWNER_SHAPE,
+            k,
+            k.saturating_add(1),
+            gi,
+            u32::try_from(gbase).unwrap_or(u32::MAX),
+            t.xform,
+        ))?;
+        return Ok(());
+    }
     let Some(tp) = templates.get(e.template as usize) else { return Ok(()) };
     let base = t.xform;
     let bbox = t.bbox;

@@ -196,6 +196,25 @@ pub(crate) struct Computed {
     /// 木を作る段が要素の文脈（影の木）の値で参照先を引く（参照の辺は文脈の和。C2a の 2 回目のレビュー）
     pub(crate) clip_url: CPaint,
     pub(crate) mask_url: CPaint,
+    /// `clip-path` の url でも none でもない値の宣言の場所（CSS の基本の形。木を作る段が読む。`-webkit-clip-path` のものは
+    /// 持たない：描かない。受け継がない。`inherit` は親の値。ADR-130）
+    pub(crate) clip_shape: CDecl,
+}
+
+/// 宣言の場所（置き場 `src` と値の範囲。`set` が 0 ならない）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CDecl {
+    pub(crate) span: Span,
+    pub(crate) src: u8,
+    pub(crate) set: u8,
+    pub(crate) pad: [u8; 2],
+}
+
+impl Plain for CDecl {}
+
+impl CDecl {
+    pub(crate) const NONE: CDecl = CDecl { span: Span { start: 0, end: 0 }, src: 0, set: 0, pad: [0; 2] };
 }
 
 /// 個別の変形の印（[`Computed::indiv_set`]）。
@@ -402,6 +421,7 @@ impl Computed {
             indiv_pct: [0.0; 2],
             clip_url: CPaint::NONE,
             mask_url: CPaint::NONE,
+            clip_shape: CDecl::NONE,
         }
     }
 
@@ -805,6 +825,7 @@ pub(crate) fn compute(
         logical_vertical: 0,
         clip_url: CPaint::NONE,
         mask_url: CPaint::NONE,
+        clip_shape: CDecl::NONE,
         ..*parent
     };
     let p = pick(specs, ids, budget)?;
@@ -1391,6 +1412,15 @@ fn effects(
         if on {
             c.fx |= bit;
         }
+        // clip-path の形の値の宣言の場所（受け継ぐなら親の場所）
+        if bit == FX_CLIP {
+            c.clip_shape = match wide(s) {
+                Some(true) => parent.clip_shape,
+                Some(false) => CDecl::NONE,
+                None if on => CDecl { span: s.value, src: s.src, set: 1, pad: [0; 2] },
+                None => CDecl::NONE,
+            };
+        }
     }
     // clip-path・mask の url ただ 1 つの値（受け継がない。inherit は親の値。根の mask は CSS の箱の mask なので持たない）
     for (sp, is_clip) in [(p.clip_path, true), (p.mask, false)] {
@@ -1432,6 +1462,11 @@ fn effects(
     }
     for (k, sp) in p.prefixed.iter().enumerate() {
         let Some(s) = sp.as_ref() else { continue };
+        // `-webkit-clip-path` を書いた要素は（none でも）clip-path とカスケードの勝ち負けが分からないので、形を描かない（clip-path
+        // の形は NotYet。Chrome は同じプロパティの別名にする。ADR-130）
+        if k == 0 {
+            c.clip_shape = CDecl::NONE;
+        }
         // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
         // レビュー）
         if k >= 5 && !root {

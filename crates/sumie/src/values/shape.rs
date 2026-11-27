@@ -47,6 +47,9 @@ pub(crate) struct Lp {
 impl Plain for Lp {}
 
 impl Lp {
+    /// 0（長さ）。
+    pub(crate) const ZERO: Lp = Lp { len: Length::new(0.0, Unit::None), kind: LP_LEN, end: 0, pad: [0; 6] };
+
     const fn len_of(len: Length) -> Lp {
         Lp { len, kind: LP_LEN, end: 0, pad: [0; 6] }
     }

@@ -21,13 +21,15 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 pub(crate) const PATH_NODE_BYTES: u64 = 240;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
-pub(crate) const OPEN_BYTES: u64 = 168;
+pub(crate) const OPEN_BYTES: u64 = 208;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
 pub(crate) const TEMPLATE_BYTES: u64 = 112;
 pub(crate) const EFFECT_BYTES: u64 = 88;
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
 pub(crate) const MASK_BYTES: u64 = 88;
+/// CSS の基本の形の clip-path の表の 1 つ（`tree::shape::ShapeRec`。ADR-130）
+pub(crate) const SHAPE_REC_BYTES: u64 = 328;
 /// 平らにする段の仕事 1 つ（`tree::flat::Task`）の大きさ
 pub(crate) const TASK_BYTES: u64 = 120;
 pub(crate) const KEY_BYTES: u64 = 12;
@@ -55,6 +57,8 @@ pub(crate) struct BuildWeights {
     /// 表示の並びと mask の数の上限（ADR-123）
     pub(crate) ops: u64,
     pub(crate) masks: u64,
+    /// CSS の基本の形の clip-path の表の上限（ADR-130）
+    pub(crate) clip_shapes: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -85,8 +89,23 @@ pub(crate) struct Globals {
     /// clip-path・mask の値の最大のバイト数（木を作る段が要素の文脈の url を引き直す手間と、並びの節の辺の数の上限。
     /// `inherit` の値は祖先の宣言なので、文書の全体の最大で数える。ADR-125）
     max_effect: u64,
+    /// clip-path の値の最大のバイト数（CSS の基本の形のパスの命令・座標の上限と、読む手間。ADR-130）
+    max_clip_shape: u64,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
+}
+
+/// CSS の基本の形の clip のパスの命令の数の上限（値 `b` バイト：path() の文字列は escape を解いて 2 倍まで、polygon の点は
+/// 値の 2 バイトに 1 つまで、ほかは角の丸みの矩形の 10 まで。ADR-130）。
+const fn shape_verbs(b: u64) -> u64 {
+    let v = path_verbs(b.saturating_mul(2));
+    if v < 16 { 16 } else { v }
+}
+
+/// CSS の基本の形の clip のパスの座標の数の上限（弧は 10 の座標。角の丸みの矩形は 50 まで）。
+const fn shape_coords(b: u64) -> u64 {
+    let c = path_coords(b.saturating_mul(2)).saturating_add(b.saturating_mul(2));
+    if c < 64 { 64 } else { c }
 }
 
 /// 図形の要素（宣言でなく節ごとに書くもの）。
@@ -323,6 +342,7 @@ pub(crate) fn node_weights<'b>(
     let fill_id = lookup(b"fill", false);
     let stroke_id = lookup(b"stroke", false);
     let effect_ids = [lookup(b"clip-path", false), lookup(b"mask", false)];
+    let clip_ps = lookup(b"clip-path", false);
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
@@ -355,6 +375,9 @@ pub(crate) fn node_weights<'b>(
             let p = Some(s.prop);
             if s.wide == WIDE_NONE && effect_ids.contains(&p) {
                 g.max_effect = g.max_effect.max(s.value.len() as u64);
+            }
+            if s.wide == WIDE_NONE && p == clip_ps {
+                g.max_clip_shape = g.max_clip_shape.max(s.value.len() as u64);
             }
             let kind = if p == fill_id || p == stroke_id {
                 DECL_PAINT
@@ -487,6 +510,7 @@ pub(crate) fn node_weights<'b>(
         }
         // 文脈（文書と、節を含む影の木）ごとに数え、いちばん大きいものを使う（ADR-114 (8)）
         let mut grp = false;
+        let mut shaped = false;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
         let mut own_d: Option<u64> = None;
@@ -498,6 +522,10 @@ pub(crate) fn node_weights<'b>(
                 let p = Some(s.prop);
                 if p == opacity_id || p == blend_id || p == isolation_id || p == clip_id || p == mask_id {
                     grp = true;
+                }
+                // CSS の基本の形の clip-path になりうる（url の値も数える：安全側。ADR-130）
+                if p == clip_id {
+                    shaped = true;
                 }
                 // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
                 if Some(s.prop) != d_id && Some(s.prop) != dash_id {
@@ -555,6 +583,20 @@ pub(crate) fn node_weights<'b>(
                     edges.saturating_mul(list.saturating_add(1)).saturating_mul(cost::OP_STEP).saturating_mul(2),
                 );
         }
+        // CSS の基本の形の clip-path：値を 2 度読み（要素の文脈と閉じるとき）、パスを書き、外接矩形を求め、clip の節・効果・
+        // 形の表に積む（ADR-130）
+        if shaped {
+            let b = g.max_clip_shape;
+            let sv = shape_verbs(b);
+            x = x
+                .saturating_add(cost::OP_STEP.saturating_mul(b.saturating_add(16)).saturating_mul(4))
+                .saturating_add(sv.saturating_mul(cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT)))
+                .saturating_add(cost::copy(sv.saturating_add(shape_coords(b).saturating_mul(8))))
+                .saturating_add(cost::copy(
+                    PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES),
+                ))
+                .saturating_add(cost::OP_STEP.saturating_mul(16));
+        }
         // 型紙の根：単位・領域・mask-type を読む（指定の値をなめる）
         if content_root {
             x = x.saturating_add(cost::OP_STEP.saturating_mul(64)).saturating_add(specs.saturating_mul(cost::OP_STEP));
@@ -575,14 +617,14 @@ pub(crate) fn node_weights<'b>(
             x = x
                 .saturating_add(paint_of(i).saturating_mul(2))
                 // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）
-                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
+                .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(3))
                 .saturating_add(lookups)
                 .saturating_add(write)
                 .saturating_add(node_push);
         }
         w.push(x)?;
         g.all_work = g.all_work.saturating_add(x);
-        groupish.push(u8::from(grp))?;
+        groupish.push(u8::from(grp) | (u8::from(shaped) << 1))?;
     }
     Ok((w, g, groupish))
 }
@@ -604,6 +646,8 @@ pub(crate) struct Expanded {
     pub(crate) depth: u64,
     /// 群になりうる要素の数（木の群の表の上限。ADR-117）
     pub(crate) groups: u64,
+    /// CSS の基本の形の clip-path になりうる要素の数（clip の節と形の表の上限。ADR-130）
+    pub(crate) clip_shapes: u64,
 }
 
 /// 置き場を伸ばす手間の上限（`n` 個まで 1 つずつ足す。伸ばすたびの確保と写し）。
@@ -624,9 +668,17 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let node_size = PATH_NODE_BYTES;
     let frame = crate::doc::walk::FRAME_BYTES as u64;
     let ctx = crate::doc::walk::CONTEXT_BYTES as u64;
-    let shapes = e.shapes;
-    let verbs = g.decl_verbs.saturating_add(e.basic.saturating_mul(cost::SHAPE_VERBS));
-    let coords = g.decl_coords.saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS));
+    // CSS の基本の形の clip の節は要素ごとに 1 つと、平らにする段の写し（ADR-130）
+    let clip_shapes = e.clip_shapes;
+    let shapes = e.shapes.saturating_add(clip_shapes.saturating_mul(2));
+    let verbs = g
+        .decl_verbs
+        .saturating_add(e.basic.saturating_mul(cost::SHAPE_VERBS))
+        .saturating_add(clip_shapes.saturating_mul(shape_verbs(g.max_clip_shape)));
+    let coords = g
+        .decl_coords
+        .saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS))
+        .saturating_add(clip_shapes.saturating_mul(shape_coords(g.max_clip_shape)));
     let dashes = g.dashes;
     let length_size = size_of::<crate::values::Length>() as u64;
     let groups = e.groups;
@@ -642,6 +694,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(templates.saturating_mul(TEMPLATE_BYTES))
         .saturating_add(ops.saturating_mul(OP_BYTES))
         .saturating_add(effects.saturating_mul(MASK_BYTES))
+        .saturating_add(clip_shapes.saturating_mul(SHAPE_REC_BYTES))
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
@@ -708,6 +761,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(g.max_points, 16))
         .saturating_add(grow_bytes(g.max_paint.saturating_mul(2), 1))
         .saturating_add(grow_bytes(g.max_effect.saturating_mul(2), 1))
+        .saturating_add(grow_bytes(g.max_clip_shape.saturating_mul(2), 1))
         .saturating_add(out_bytes.saturating_mul(2))
         .saturating_add(report_bytes);
     BuildWeights {
@@ -724,6 +778,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         templates: g.content_roots,
         ops,
         masks: effects,
+        clip_shapes: e.clip_shapes,
     }
 }
 

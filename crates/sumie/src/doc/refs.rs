@@ -1534,6 +1534,8 @@ struct Tally {
     depth: u64,
     /// 群になりうる要素の数（`count` と同じに数える）
     groups: u64,
+    /// CSS の基本の形の clip-path になりうる要素の数（`groups` と同じに数える。ADR-130）
+    shaped: u64,
 }
 
 impl Tally {
@@ -1548,6 +1550,7 @@ impl Tally {
         basic: 0,
         depth: 0,
         groups: 0,
+        shaped: 0,
     };
 }
 
@@ -1706,6 +1709,7 @@ fn count_instances<'b>(
         work: root.work,
         shapes: cap_add(root.paints, template_paints),
         groups: root.groups,
+        clip_shapes: root.shaped,
         basic: root.basic,
         depth: root.depth,
     };
@@ -1841,6 +1845,7 @@ fn count_pass<'b>(
                     basic: u64::from(matches!(l, b"rect" | b"circle" | b"ellipse" | b"line")),
                     depth: 1,
                     groups: u64::from(groupish.get(i as usize).copied().unwrap_or(0) != 0),
+                    shaped: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 2 != 0),
                 }
             }
         }
@@ -1857,6 +1862,7 @@ fn count_pass<'b>(
         0 | 1 => {
             a.count = cap_add(a.count, t.count);
             a.groups = cap_add(a.groups, t.groups);
+            a.shaped = cap_add(a.shaped, t.shaped);
             a.work = cap_add(a.work, t.work);
             a.basic = cap_add(a.basic, t.basic);
             a.paints = cap_add(a.paints, t.paints);
@@ -1877,6 +1883,7 @@ fn count_pass<'b>(
             let ctx = cap_mul(t.paints, 2);
             a.count = cap_add(a.count, cap_mul(t.count, mult));
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
+            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             a.count = cap_add(a.count, cap_mul(ctx, mult2));
@@ -1886,6 +1893,7 @@ fn count_pass<'b>(
         4 => {
             a.count = cap_add(a.count, cap_mul(t.count, mult));
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
+            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             a.mpaint = cap_add(a.mpaint, cap_mul(t.count, mult2));
@@ -1893,6 +1901,7 @@ fn count_pass<'b>(
         _ => {
             a.count = cap_add(a.count, cap_mul(t.count, mult));
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
+            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             // clip・mask の中身の節の参照ごとの写し（木を作る段が平らにして足す。型紙そのものは型紙ごとに 1 度だけ、根の印を

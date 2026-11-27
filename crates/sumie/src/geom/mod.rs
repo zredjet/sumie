@@ -697,6 +697,53 @@ pub(crate) fn rect(
     w.close()
 }
 
+/// 角ごとの丸み（`radii` は横の半径 4 つと縦の半径 4 つ。左上・右上・右下・左下。CSS の border-radius の縮めは呼び手が
+/// 済ませたもの）の矩形のパス（左上の丸みの終わりから時計回り。CSS の基本の形の `inset()` など。ADR-130）。大きさが 0 以下か
+/// 有限でなければ何も書かない。半径のどちらかが 0 の角は直角。
+pub(crate) fn round_rect(
+    w: &mut PathWriter<'_, '_>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radii: [f64; 8],
+) -> Result<(), Error> {
+    let (x1, y1) = (x + width, y + height);
+    if !(width > 0.0 && height > 0.0 && x1.is_finite() && y1.is_finite() && x.is_finite() && y.is_finite()) {
+        return Ok(());
+    }
+    let [a, b, c, d, e, f, g, h] = radii;
+    // 角ごとの (横, 縦)。どちらかが 0 以下なら直角
+    let corner =
+        |rx: f64, ry: f64| if rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite() { (rx, ry) } else { (0.0, 0.0) };
+    let (tl, tr, br, bl) = (corner(a, e), corner(b, f), corner(c, g), corner(d, h));
+    w.move_to(Point::new(x + tl.0, y))?;
+    w.line_to(Point::new(x1 - tr.0, y))?;
+    if tr.0 > 0.0 {
+        w.arc(axis_arc(Point::new(x1 - tr.0, y + tr.1), tr.0, tr.1, -QUARTER, 0.0, Point::new(x1, y + tr.1)))?;
+    }
+    w.line_to(Point::new(x1, y1 - br.1))?;
+    if br.0 > 0.0 {
+        w.arc(axis_arc(Point::new(x1 - br.0, y1 - br.1), br.0, br.1, 0.0, QUARTER, Point::new(x1 - br.0, y1)))?;
+    }
+    w.line_to(Point::new(x + bl.0, y1))?;
+    if bl.0 > 0.0 {
+        w.arc(axis_arc(Point::new(x + bl.0, y1 - bl.1), bl.0, bl.1, QUARTER, 2.0 * QUARTER, Point::new(x, y1 - bl.1)))?;
+    }
+    w.line_to(Point::new(x, y + tl.1))?;
+    if tl.0 > 0.0 {
+        w.arc(axis_arc(
+            Point::new(x + tl.0, y + tl.1),
+            tl.0,
+            tl.1,
+            2.0 * QUARTER,
+            3.0 * QUARTER,
+            Point::new(x + tl.0, y),
+        ))?;
+    }
+    w.close()
+}
+
 /// `circle`・`ellipse` の同じ形のパス（SVG 2 §10.4・§10.5：`(cx + rx, cy)` から時計回りに 4 つの弧）。半径が 0 以下なら
 /// 何も書かない。
 pub(crate) fn ellipse(w: &mut PathWriter<'_, '_>, cx: f64, cy: f64, rx: f64, ry: f64) -> Result<(), Error> {

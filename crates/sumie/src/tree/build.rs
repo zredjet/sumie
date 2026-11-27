@@ -32,8 +32,8 @@ use crate::style::computed::{
 use crate::style::props::lookup;
 use crate::tree::{
     CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Effect, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL,
-    JOIN_MITER, JOIN_ROUND, NON_SCALING, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, TEMPLATE_CLIP, TEMPLATE_MASK,
-    Template, Tree,
+    JOIN_MITER, JOIN_ROUND, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, TEMPLATE_CLIP,
+    TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
 };
 use crate::values::{Color, Length, Values, path};
 use crate::xml::lex::Span;
@@ -198,6 +198,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         root_blend: false,
         bbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
+        shapes: MVec::with_capacity(budget, cap(w.clip_shapes)?)?,
     };
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -228,7 +229,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         // 親でなくなった開いた要素を下ろす（群を閉じる）
         while out.open.last().is_some_and(|o| o.node != item.parent) {
             budget.spend(cost::OP_STEP)?;
-            close_open(&mut out, budget)?;
+            close_open(d, &mut out, budget)?;
         }
         // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
         // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
@@ -275,12 +276,32 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         // 層に描く群（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。何も描かない文書は作らない。clipPath の中身
         // では不透明度・混ぜ方・隔てを使わない。ADR-114・ADR-117・ADR-123）
         let c = &item.computed;
-        let fx = effect_targets(d, item, budget)?;
+        let mut fx = effect_targets(d, item, budget)?;
         let in_clip = item.mode == MODE_CLIP;
+        // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
+        let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
+            let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+            let base = Base {
+                default_font: d.font_size,
+                root_font: out.root.map_or(d.font_size, |r| r.font_size),
+                root_line: out.root.map_or(c.line_height, |r| r.line_height),
+                viewport: item.viewport,
+                doc: d.media_size,
+                outermost: false,
+                content_sized: false,
+            };
+            crate::tree::shape::prepare(&bufs, c, &base, budget)?
+        } else {
+            None
+        };
+        if shape.is_some() {
+            // url の参照はない（形の値）
+            fx[0] = crate::xml::NONE;
+        }
         let isolate = !in_clip && c.fx & crate::style::computed::FX_ISOLATE != 0;
         let opacity = if in_clip { 1.0 } else { c.opacity };
         let blend = if in_clip { crate::style::computed::BLEND_NORMAL } else { c.blend };
-        let has_fx = fx[0] != crate::xml::NONE || fx[1] != crate::xml::NONE;
+        let has_fx = fx[0] != crate::xml::NONE || fx[1] != crate::xml::NONE || shape.is_some();
         let group = if !out.bbox_only
             && (has_fx || opacity < 1.0 || blend != crate::style::computed::BLEND_NORMAL || isolate)
         {
@@ -305,16 +326,21 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         };
         let mut o = Open::new(item, group, owner, 0);
         o.self_blend = u8::from(blend != crate::style::computed::BLEND_NORMAL);
+        o.shaped = u8::from(shape.is_some());
         if group != crate::xml::NONE && has_fx {
             o.fx = fx;
             out.bbox_need = out.bbox_need.saturating_add(1);
+            if let Some(rec) = shape {
+                o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
+                out.shapes.push(rec)?;
+            }
         }
         out.open.push(o)?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
     })?;
     while !out.open.is_empty() {
         budget.spend(cost::OP_STEP)?;
-        close_open(&mut out, budget)?;
+        close_open(d, &mut out, budget)?;
     }
     let Out {
         mut nodes,
@@ -330,6 +356,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox,
         root,
         root_box: _,
+        shapes: _,
         root_blend,
         bbox_need: _,
         bbox_only,
@@ -467,6 +494,8 @@ struct Open {
     /// 部分木で作った、持ち主の同じ節の数と、その最後の節の番号（型紙の節は数えない。ADR-124）
     nodes: u32,
     last: u32,
+    /// CSS の基本の形の clip-path（[`Out::shapes`] の番号。なければ NONE。ADR-130）
+    shape: u32,
     /// 部分木に Chrome が層にする群がある（α に畳んだものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。
     /// ADR-120 (1)）
     inner: u8,
@@ -481,12 +510,17 @@ struct Open {
     tmpl: u8,
     /// clip-path が none でない（clipPath の子の use：参照先とともに子ごとの型を決める。ADR-125）
     clip_set: u8,
-    pad: [u8; 2],
+    /// clip-path の形を読めた（visit が断らない。群を作らなくても。ADR-130）
+    shaped: u8,
+    pad: [u8; 5],
     /// 根からの変形と、子に掛ける変形（外接矩形を親の子の座標系へ写す）
     ctm: Transform,
     ctm_children: Transform,
     /// 外接矩形（子の座標系。図形は幾何、入れ物は子の箱を写した和：Chrome と同じ。clip-path・mask の objectBoundingBox）
     bbox: Rect,
+    /// 線の箱（子の座標系。図形は線の輪郭のちょうどの外接矩形、線がなければ外接矩形。入れ物は子の箱を写した和。clip-path の
+    /// stroke-box。ADR-130）
+    sbox: Rect,
 }
 
 /// 開いた要素の種類：型紙への道・型紙の根。
@@ -503,16 +537,19 @@ impl Open {
             fx: [crate::xml::NONE; 2],
             nodes: 0,
             last: crate::xml::NONE,
+            shape: crate::xml::NONE,
             inner: 0,
             style_blend: 0,
             self_blend: 0,
             kind,
             tmpl: 0,
             clip_set: u8::from(item.computed.clip_set()),
-            pad: [0; 2],
+            shaped: 0,
+            pad: [0; 5],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
             bbox: Rect::EMPTY,
+            sbox: Rect::EMPTY,
         }
     }
 }
@@ -523,10 +560,11 @@ impl Plain for Open {}
 /// 線の片方だけの 1 つの節で、群の中身の座標系から節までに変形がなく（non-scaling-stroke の線でなく）、中に Chrome が層に
 /// する群がない）なら不透明度を α に掛けて消す（ADR-114 (8)・ADR-119 (3)・ADR-120・ADR-121 (2)）。部分木に様式で混ぜ方の
 /// 要素がない隔てだけの群も消す（ADR-121 (1)・ADR-122 (1)）。
-fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let Some(o) = out.open.pop() else { return Ok(()) };
     budget.spend(cost::OP_STEP)?;
-    let has_fx = o.fx[0] != crate::xml::NONE || o.fx[1] != crate::xml::NONE;
+    // 効果（url の clip-path・mask と CSS の基本の形。ADR-130）
+    let has_fx = o.fx[0] != crate::xml::NONE || o.fx[1] != crate::xml::NONE || o.shape != crate::xml::NONE;
     // 外接矩形の要る数は、効果の群のときだけ足したので、そのときだけ引く（型紙の根の clip-path は数えない）
     if has_fx && o.kind == 0 {
         out.bbox_need = out.bbox_need.saturating_sub(1);
@@ -631,12 +669,15 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         // 層を出してから畳む）。外の群は、これが中にあれば α に畳まない（ADR-120 (1)・ADR-121 (1)）
         // 引けない url の効果だけの群は、層にしない（外の群は α に畳める。部分木に様式で混ぜ方があれば隔ての層。Chrome と同じ。
         // ADR-125）
-        let live_fx = o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD);
+        let live_fx = o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE;
         chrome_layer =
             count > 0 && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
         layered = keep;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
+        if keep && o.shape != crate::xml::NONE {
+            shape_clip(d, out, &o, gi, budget)?;
+        }
         if keep && has_fx {
             // 根の svg の clip-path・mask は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
             // 大きさを中身で決める文書は中身の座標系と外接矩形のまま。ADR-126）
@@ -668,13 +709,16 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     if let Some(p) = out.open.last_mut() {
         // 外接矩形を親の子の座標系へ写して足す（型紙への道は伝えない。Chrome と同じく子の箱を写した和）
         if o.kind == 0 && out.bbox_need > 0 && !o.bbox.is_empty() {
-            budget.spend(cost::OP_STEP.saturating_mul(4))?;
-            let r = if p.ctm_children == o.ctm_children {
-                o.bbox
-            } else {
-                p.ctm_children.invert().map_or(Rect::EMPTY, |inv| o.bbox.transformed(&inv.then(&o.ctm_children)))
+            budget.spend(cost::OP_STEP.saturating_mul(8))?;
+            let to = if p.ctm_children == o.ctm_children { None } else { Some(p.ctm_children.invert()) };
+            let map = |b: Rect| match to {
+                None => b,
+                Some(inv) => inv.map_or(Rect::EMPTY, |inv| b.transformed(&inv.then(&o.ctm_children))),
             };
-            p.bbox = p.bbox.union(&r);
+            p.bbox = p.bbox.union(&map(o.bbox));
+            if !o.sbox.is_empty() {
+                p.sbox = p.sbox.union(&map(o.sbox));
+            }
         }
         // Chrome が層にする群が中にあることを、外の群まで伝える
         if chrome_layer || o.inner != 0 {
@@ -693,6 +737,91 @@ fn close_open(out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         if up != 0 {
             p.style_blend = 1;
         }
+    }
+    Ok(())
+}
+
+/// CSS の基本の形の clip-path（群 `gi`）：参照の箱（根の svg は根の CSS の箱）で形のパスを書き、clip の節（持ち主は
+/// [`OWNER_SHAPE`]。描く並びは飛ばす）と効果を積む（ADR-130）。
+fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: &Budget<'_>) -> Result<(), Error> {
+    let Some(rec) = out.shapes.get(o.shape as usize).copied() else { return Ok(()) };
+    let root_css = o.node == 0 && !out.root_box.is_empty();
+    let rbox = if root_css {
+        out.root_box
+    } else {
+        match rec.shape.reference {
+            crate::values::shape::BOX_FILL => o.bbox,
+            crate::values::shape::BOX_VIEW => {
+                if rec.has_vp != 0 {
+                    Rect { x0: 0.0, y0: 0.0, x1: rec.vp[0], y1: rec.vp[1] }
+                } else {
+                    Rect::EMPTY
+                }
+            }
+            _ if o.sbox.is_empty() => o.bbox,
+            _ => o.sbox,
+        }
+    };
+    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let base = Base {
+        default_font: d.font_size,
+        root_font: out.root.map_or(d.font_size, |r| r.font_size),
+        root_line: out.root.map_or(rec.line_height, |r| r.line_height),
+        viewport: (rec.has_vp != 0).then_some((rec.vp[0], rec.vp[1])),
+        doc: d.media_size,
+        outermost: false,
+        content_sized: false,
+    };
+    let (v0, c0) = (out.verbs.len(), out.coords.len());
+    let node_t = {
+        let mut w = PathWriter::new(&mut out.verbs, &mut out.coords);
+        crate::tree::shape::emit(&rec, bufs.of(rec.src), rbox, &base, &mut w, budget)?
+    };
+    let range = |a: usize, b: usize| -> Result<[u32; 2], Error> {
+        Ok([u32::try_from(a).map_err(|_| too_big())?, u32::try_from(b.saturating_sub(a)).map_err(|_| too_big())?])
+    };
+    let verbs = range(v0, out.verbs.len())?;
+    let coords = range(c0, out.coords.len())?;
+    let path = PathRef {
+        verbs: out.verbs.as_slice().get(v0..).unwrap_or(&[]),
+        coords: out.coords.as_slice().get(c0..).unwrap_or(&[]),
+    };
+    let bounds = paid_bounds(path, &node_t, false, budget)?;
+    let bounds =
+        if [bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) { bounds } else { Rect::EMPTY };
+    let at = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.nodes.push(PathNode {
+        transform: node_t,
+        bounds,
+        fill: [0.0, 0.0, 0.0, 1.0],
+        stroke: [0.0; 4],
+        stroke_width: 0.0,
+        miter_limit: 4.0,
+        dash_offset: 0.0,
+        path_length: 0.0,
+        font_size: rec.font_size,
+        line_height: rec.line_height,
+        viewport: rec.vp,
+        verbs,
+        coords,
+        dashes: [0, 0],
+        flags: HAS_FILL | if rec.shape.evenodd != 0 { EVEN_ODD } else { 0 },
+        cap: CAP_BUTT,
+        join: JOIN_MITER,
+        shape: 0,
+        owner: OWNER_SHAPE,
+    })?;
+    let e = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
+    out.effects.push(Effect {
+        template: at,
+        kind: TEMPLATE_SHAPE,
+        own: 0,
+        pad: [0; 2],
+        transform: if root_css { o.ctm } else { o.ctm_children },
+        bbox: rbox,
+    })?;
+    if let Some(g) = out.groups.get_mut(gi) {
+        g.clip = e;
     }
     Ok(())
 }
@@ -890,6 +1019,10 @@ fn resolve_effects(
     let ts = templates.as_slice();
     for e in effects.as_mut_slice() {
         budget.spend(cost::search(ts.len() as u64))?;
+        // 形の clip の効果は節の番号を持つ（型紙に引かない。ADR-130）
+        if e.kind == TEMPLATE_SHAPE {
+            continue;
+        }
         let at = lower_bound(ts, |t| t.node < e.template);
         e.template = match ts.get(at) {
             Some(t) if t.node == e.template && t.kind == e.kind => at as u32,
@@ -945,6 +1078,8 @@ struct Out<'b> {
     bbox: Rect,
     /// 根の要素の計算した値（破線の rem・rlh）
     root: Option<Computed>,
+    /// CSS の基本の形の clip-path（要素ごと。閉じるときにパスを書く。ADR-130）
+    shapes: MVec<'b, crate::tree::shape::ShapeRec>,
     /// 根の svg の CSS の箱（viewBox の前の座標系。大きさを中身で決める文書は空）
     root_box: Rect,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
@@ -1058,7 +1193,8 @@ fn visit(
         Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(n.pos)) }))
     };
     // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
-    if c.fx & FX_CLIP != 0 {
+    // clip-path の形は群が描く（読めた形だけ。clipPath の中身は描かない。ADR-130）
+    if c.fx & FX_CLIP != 0 && !out.open.last().is_some_and(|o| o.node == item.node && o.shaped != 0) {
         return not_yet(Later::Clip);
     }
     if c.fx & FX_MASK != 0 {
@@ -1251,10 +1387,26 @@ fn visit(
     // あるパスで入れる：Chrome と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126・ADR-127）
     if out.bbox_need > 0 {
         let local = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
+        // 線の箱：線があれば（塗りの種類に依らず。太さ 0 は線がない）線の輪郭のちょうどの外接矩形（破線は見ない。Chrome と同じ。
+        // ADR-130）
+        let mut sbox = local;
+        if c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
+            let l = &c.line;
+            let pen = crate::geom::sbox::Pen {
+                half: c.stroke_width / 2.0,
+                cap: l.cap,
+                join: l.join,
+                miter_limit: l.miter_limit,
+            };
+            crate::geom::sbox::add_stroke_bounds(&mut sbox, path, &pen, budget)?;
+        }
         if let Some(o) = out.open.last_mut()
             && [local.x0, local.y0, local.x1, local.y1].iter().all(|v| v.is_finite())
         {
             o.bbox = o.bbox.union(&local);
+            if [sbox.x0, sbox.y0, sbox.x1, sbox.y1].iter().all(|v| v.is_finite()) {
+                o.sbox = o.sbox.union(&sbox);
+            }
         }
     }
     let bounds = paid_bounds(path, &item.ctm, false, budget)?;

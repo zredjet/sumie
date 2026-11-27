@@ -1,0 +1,1 @@
+			<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 20 15" style="clip-path:xywh(5% 10% 60% 50% round 2px)"><defs><g id="g" style="clip-path:rect(auto 80% 90% 5px)"><rect width="9" height="9" fill="#08f" stroke="red" stroke-width="2" stroke-linecap="square"/></g></defs><use href="#g"/><use href="#g" x="9" transform="rotate(20)"/></svg>

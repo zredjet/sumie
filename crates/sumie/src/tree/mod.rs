@@ -4,6 +4,7 @@
 
 pub(crate) mod build;
 pub(crate) mod flat;
+pub(crate) mod shape;
 
 use crate::doc::{PixelSize, Size};
 use crate::error::Error;
@@ -121,6 +122,11 @@ impl Group {
 /// 型紙の種類（[`Template::kind`]・[`Effect::kind`]）。
 pub(crate) const TEMPLATE_CLIP: u8 = 1;
 pub(crate) const TEMPLATE_MASK: u8 = 2;
+/// CSS の基本の形の clip-path（[`Effect::template`] は clip の節の番号。ADR-130）
+pub(crate) const TEMPLATE_SHAPE: u8 = 3;
+
+/// CSS の基本の形の clip の節の持ち主（描く並び・型紙の並びのどれにも入らない。効果が節の番号で描く。ADR-130）
+pub(crate) const OWNER_SHAPE: u32 = u32::MAX;
 
 /// 型紙（参照される clipPath・mask の中身。1 度だけ作り、参照ごとに変形を掛けて描く。節と群は描く木と同じ置き場で、
 /// `owner` がこの型紙の番号 ＋ 1。ほかの型紙の節・群が範囲の間に入りうる。ADR-123）。
