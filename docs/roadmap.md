@@ -163,8 +163,9 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   照らしてから。ADR-167 (4)）と、3 次元の関数を含む transform の並びの中の割合を参照の箱で解く図形（4 × 4 で割合の係数を求めて解く。ADR-168 (4)）
 - [ ] G：要素自身の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫を外の表示の領域で切る（子孫の群を
   開く前に切り取りの群で包む。M3 は `NotYet`（Viewport）。ADR-167 (2)）。`overflow: inherit` とまとめと overflow-x の食い違う書き方を
-  親の計算した overflow-x とカスケードの勝ち負けで解く（M3 は `NotYet`（Viewport）。marker の inherit の親が g・根の svg の形（ADR-158 (5)）も
-  まとめて。ADR-167 (1)）
+  親の計算した overflow-x とカスケードの勝ち負けで解く（M3 は `NotYet`（Viewport）。marker の inherit の親が g・根の svg・文書に置いた symbol・
+  pattern・display: contents の svg の形（ADR-158 (5)・ADR-169 (5)）もまとめて。ADR-167 (1)）。use に書いて読めない width・height の
+  切らない形（Chrome は値で描き方が違う。M3 は `NotYet`（Viewport）。ADR-169 (2)）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
   要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
