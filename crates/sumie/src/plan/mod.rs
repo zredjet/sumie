@@ -12,6 +12,7 @@
 //!   (|Δx| + |Δy|) / 1 画素 + 4 と 行の数 × (幅 + 3) の小さい方）から求める。
 //!   同じ形の式なので、全体に含まれる範囲の見積もりは `RenderEstimate.render` を超えない（FR-OUT-06）
 
+mod marks;
 pub(crate) mod tile;
 
 use crate::budget::{Budget, Estimate};
@@ -1396,8 +1397,12 @@ pub(crate) struct Totals {
     tile_deps: u64,
     /// 描く節の数（タイルの中身の描き直しを含む。上限の render_nodes と比べる。ADR-150）
     drawn: u64,
-    /// marker の頂点の数の最大（計画の頂点の置き場。C5）
+    /// marker の歩きの置き場の長さの山（頂点・据える clip の矩形・その入れ子の積み上げ・段。計画が仕事ごとに取る容量。C5・
+    /// 入れ子の marker）
     max_verts: u64,
+    mark_rects: u64,
+    mark_rstack: u64,
+    mark_steps: u64,
 }
 
 /// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・箱・外のタイル）。
@@ -1419,8 +1424,106 @@ struct EstAt<'x> {
     marker: bool,
 }
 
-/// marker の頂点 1 つの大きさ（見積もりと計画の置き場）。
-const VERTEX_BYTES: u64 = size_of::<crate::tree::marker::Vertex>() as u64;
+/// marker の歩きの置き場の山（頂点・据える clip の矩形・その入れ子の積み上げ・段の伸ばす置き場と、型紙の印。C5・入れ子の
+/// marker）。
+fn marks_bytes(tot: &Totals, templates: u64, any: bool) -> u64 {
+    if !any {
+        return 0;
+    }
+    let g = crate::doc::weights::grow_bytes;
+    g(tot.max_verts, marks::VERTEX_BYTES)
+        .saturating_add(g(tot.mark_rects, size_of::<PixelBox>() as u64))
+        .saturating_add(g(tot.mark_rstack, 4))
+        .saturating_add(g(tot.mark_steps, marks::MARK_STEP_BYTES))
+        .saturating_add(templates)
+}
+
+/// 計画が仕事ごとに取る marker の歩きの置き場の容量（見積もりの山。積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn mark_caps(tot: &Totals, b: &Budget<'_>) -> Result<[usize; 4], Error> {
+    let c = |n: u64| usize::try_from(n).map_err(|_| b.too_large());
+    Ok([c(tot.max_verts)?, c(tot.mark_rects)?, c(tot.mark_rstack)?, c(tot.mark_steps)?])
+}
+
+/// 見積もりの marker の歩きの見張り（計画の手間に足し、置き場の山を覚え、型紙の並びの 1 つを見積もる。入れ子の marker）。
+struct EstMarks<'x, 'o, 'e> {
+    tree: &'x Tree,
+    open: &'x mut MVec<'o, EstLayer>,
+    q: Quality,
+    budget: &'x Budget<'x>,
+    tot: &'x mut Totals,
+    et: &'x mut EstTiles<'e>,
+    canvas: PixelBox,
+    outer: Option<usize>,
+}
+
+impl marks::MarkVisit for EstMarks<'_, '_, '_> {
+    fn charge(&mut self, work: u64) -> Result<(), Error> {
+        self.budget.spend(cost::OP_STEP)?;
+        self.tot.plan_work = self.tot.plan_work.saturating_add(work);
+        Ok(())
+    }
+
+    fn shared(&mut self, work: u64) {
+        self.tot.plan_work = self.tot.plan_work.saturating_add(work);
+    }
+
+    fn peaks(&mut self, bufs: &marks::MarkBufs<'_>, rstack_need: usize) {
+        let t = &mut *self.tot;
+        t.max_verts = t.max_verts.max(bufs.verts.len() as u64);
+        t.mark_rects = t.mark_rects.max(bufs.rects.len() as u64);
+        t.mark_rstack = t.mark_rstack.max(rstack_need as u64);
+        t.mark_steps = t.mark_steps.max(bufs.steps.len() as u64);
+    }
+
+    fn op(
+        &mut self,
+        op: &Op,
+        frame: DrawFrame,
+        active: &[PixelBox],
+        ai: &mut usize,
+        _ctx: &crate::tree::MarkerUse,
+    ) -> Result<(), Error> {
+        let mut st = EstAt { frame, canvas: self.canvas, outer: self.outer, active, ai: *ai, marker: true };
+        self.tree.est_op(op, &mut st, self.open, self.q, self.budget, self.tot, self.et)?;
+        *ai = st.ai;
+        Ok(())
+    }
+}
+
+/// 計画の marker の歩きの見張り（払い、型紙の並びの 1 つを計画する。入れ子の marker）。
+struct PlanMarks<'x, 'a, 'b> {
+    tree: &'x Tree,
+    cx: &'x mut PlanCx<'a, 'b>,
+    tile: Option<usize>,
+    cbox: PixelBox,
+    q: Quality,
+    b: &'x Budget<'x>,
+}
+
+impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
+    fn charge(&mut self, work: u64) -> Result<(), Error> {
+        self.b.spend(work)
+    }
+
+    fn shared(&mut self, _work: u64) {}
+
+    fn peaks(&mut self, _bufs: &marks::MarkBufs<'_>, _rstack_need: usize) {}
+
+    fn op(
+        &mut self,
+        op: &Op,
+        frame: DrawFrame,
+        active: &[PixelBox],
+        ai: &mut usize,
+        ctx: &crate::tree::MarkerUse,
+    ) -> Result<(), Error> {
+        let mut st = PlanAt { frame, cbox: self.cbox, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
+        self.tree.plan_op(self.cx, &mut st, op, self.q, self.b)?;
+        *ai = st.ai;
+        Ok(())
+    }
+}
 
 /// 見積もりのタイル（計画と同じ鍵の表）。
 struct EstTiles<'b> {
@@ -1456,6 +1559,9 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.tile_deps = tot.tile_deps.saturating_add(tt.tile_deps);
     tot.drawn = tot.drawn.saturating_add(tt.drawn);
     tot.max_verts = tot.max_verts.max(tt.max_verts);
+    tot.mark_rects = tot.mark_rects.max(tt.mark_rects);
+    tot.mark_rstack = tot.mark_rstack.max(tt.mark_rstack);
+    tot.mark_steps = tot.mark_steps.max(tt.mark_steps);
     tot.scratch_points = tot.scratch_points.max(tt.scratch_points);
     tot.max_item_edges = tot.max_item_edges.max(tt.max_item_edges);
     tot.max_dashes = tot.max_dashes.max(tt.max_dashes);
@@ -1864,12 +1970,8 @@ impl Tree {
                 // タイル（C4）：鍵の表・依存の辺・描く順の置き場と、タイルを描く間の行と層の置き場
                 .saturating_add(tile_tables)
                 .saturating_add(est_tables)
-                // marker の頂点の置き場（見積もりの段が伸ばすものと、計画が前もって取るもの。C5）
-                .saturating_add(if tot.max_verts == 0 {
-                    0
-                } else {
-                    crate::doc::weights::grow_bytes(tot.max_verts, VERTEX_BYTES)
-                })
+                // marker の歩きの置き場（見積もりの段が伸ばすものと、計画が前もって取るもの。型紙の印。C5・入れ子の marker）
+                .saturating_add(marks_bytes(&tot, self.templates.len() as u64, !self.markers.is_empty()))
                 .saturating_add(dep_bytes)
                 .saturating_add(order_bytes)
                 .saturating_add(tile_peak),
@@ -1929,12 +2031,18 @@ impl Tree {
         // 据える clip の被覆の矩形の元（計画と同じに前もってなめる。ADR-131）
         let active = active_rects(job_ops, nodes, &frame, canvas, est_budget)?;
         let mut ai = 0usize;
-        // 並びの 1 つごとの分と、marker の頂点の置き場を仕事ごとに 1 度取る分（C5 の 1 回目のレビュー）
+        // 並びの 1 つごとの分と、marker の歩きの置き場（5 つ）を仕事ごとに 1 度取る分（型紙の印は 0 で埋める。C5・入れ子の marker）
+        let any = !self.markers.is_empty();
         tot.plan_work = tot
             .plan_work
             .saturating_add((job_ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
-            .saturating_add(cost::ALLOC_STEP);
+            .saturating_add(if any {
+                cost::ALLOC_STEP.saturating_mul(5).saturating_add(cost::fill(self.templates.len() as u64))
+            } else {
+                0
+            });
         tot.active_rects = active.len() as u64;
+        let mut mbufs = marks::MarkBufs::new(est_budget, [0; 4], self.templates.len(), any)?;
         // 据える被覆ごとの、矩形の並びと入れ子の積み上げに積む分（C2b-A・C2c の 2 回目のレビュー）
         tot.plan_work = tot.plan_work.saturating_add((active.len() as u64).saturating_mul(
             push_cost(size_of::<PixelBox>() as u64).saturating_mul(2).saturating_add(cost::OP_STEP.saturating_mul(8)),
@@ -1944,101 +2052,18 @@ impl Tree {
             budget.spend(cost::OP_STEP)?;
             // 計画が並びの 1 つごとに払う分（描かない節も）
             tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP);
-            // marker：頂点ごとの描く先で型紙の並びをなめる（C5）
+            // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。計画と同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
-                let at = EstAt { frame, canvas, outer, active: active.as_slice(), ai: 0, marker: false };
-                self.est_marker(op, &at, &mut open, q, budget, tot, et)?;
+                let mut vis =
+                    EstMarks { tree: self, open: &mut open, q, budget, tot: &mut *tot, et: &mut *et, canvas, outer };
+                self.walk_marks(op, &frame, canvas, &mut mbufs, &mut vis, est_budget)?;
                 continue;
             }
             let mut at = EstAt { frame, canvas, outer, active: active.as_slice(), ai, marker: false };
             self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
             ai = at.ai;
         }
-        drop((open, active));
-        Ok(())
-    }
-
-    /// marker の見積もり（計画と同じに頂点を求め、種類ごとの marker を頂点ごとの描く先で型紙の並びをなめる。marker の中身の
-    /// marker はない。C5）。
-    #[allow(clippy::too_many_arguments, reason = "見積もりの途中の置き場をまとめて渡す")]
-    fn est_marker(
-        &self,
-        op: &Op,
-        at: &EstAt<'_>,
-        open: &mut MVec<'_, EstLayer>,
-        q: Quality,
-        budget: &Budget<'_>,
-        tot: &mut Totals,
-        et: &mut EstTiles<'_>,
-    ) -> Result<(), Error> {
-        use crate::tree::marker::{
-            VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, marker_scale, vertex_transform, vertices,
-        };
-        let nodes = self.nodes.as_slice();
-        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
-        let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
-        let est_budget = budget_ref(budget);
-        // 頂点（計画は前もって最大の数で取った置き場に書く）
-        let mut verts: MVec<'_, Vertex> = MVec::new(est_budget);
-        vertices(self.path(n), &mut verts, est_budget)?;
-        let nv = verts.len() as u64;
-        tot.max_verts = tot.max_verts.max(nv);
-        tot.plan_work = tot
-            .plan_work
-            .saturating_add(u64::from(n.verbs[1]).saturating_add(1).saturating_mul(cost::OP_STEP.saturating_mul(4)))
-            .saturating_add(nv.saturating_mul(push_cost(VERTEX_BYTES)));
-        for (k, kind) in [(0usize, VERTEX_START), (1, VERTEX_MID), (2, VERTEX_END)] {
-            tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP.saturating_mul(4));
-            let Some(rec) = u.markers.get(k).and_then(|&m| self.markers.as_slice().get(m as usize)) else { continue };
-            let Some(tp) = self.templates.as_slice().get(rec.template as usize) else { continue };
-            if rec.ok == 0 {
-                continue;
-            }
-            let start = tp.ops[0] as usize;
-            let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
-            let scale = marker_scale(rec, u.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
-            for v in verts.as_slice() {
-                budget.spend(cost::OP_STEP)?;
-                tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP.saturating_mul(8));
-                if v.kinds & kind == 0 {
-                    continue;
-                }
-                let pre = at.frame.pre.then(&n.transform).then(&vertex_transform(rec, v, kind, scale));
-                if !pre.finite() {
-                    continue;
-                }
-                let frame = DrawFrame { pre, scale: at.frame.scale, uniform: false };
-                // 頂点ごとの据える clip の矩形（計画も頂点ごとに前もってなめる）
-                let active = active_rects(tops, nodes, &frame, at.canvas, est_budget)?;
-                // 計画は頂点ごとに矩形の並びと入れ子の積み上げの 2 つの置き場を取り、clip・mask の始めごとに積み上げへ積む
-                // （C5 の 1 回目のレビュー）
-                tot.plan_work = tot
-                    .plan_work
-                    .saturating_add(
-                        (tops.len() as u64)
-                            .saturating_mul(cost::OP_STEP.saturating_mul(2).saturating_add(push_cost(4))),
-                    )
-                    .saturating_add(
-                        (active.len() as u64).saturating_mul(
-                            push_cost(size_of::<PixelBox>() as u64)
-                                .saturating_mul(2)
-                                .saturating_add(cost::OP_STEP.saturating_mul(8)),
-                        ),
-                    )
-                    .saturating_add(cost::ALLOC_STEP.saturating_mul(2));
-                tot.active_rects = tot.active_rects.max((at.active.len() as u64).saturating_add(active.len() as u64));
-                let mut st =
-                    EstAt { frame, canvas: at.canvas, outer: at.outer, active: active.as_slice(), ai: 0, marker: true };
-                for op in tops {
-                    budget.spend(cost::OP_STEP)?;
-                    tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP);
-                    if op.kind == OP_MARKER {
-                        continue;
-                    }
-                    self.est_op(op, &mut st, open, q, budget, tot, et)?;
-                }
-            }
-        }
+        drop((open, active, mbufs));
         Ok(())
     }
 
@@ -2162,79 +2187,24 @@ impl Tree {
         &self,
         cx: &mut PlanCx<'_, '_>,
         job: &mut PlanJob<'_, '_>,
-        verts_cap: usize,
+        caps: [usize; 4],
         q: Quality,
         b: &Budget<'_>,
     ) -> Result<(), Error> {
-        // marker の頂点の置き場（見積もりの最大の数で仕事ごとに 1 度取る。C5）
-        let mut verts: MVec<'_, crate::tree::marker::Vertex> = MVec::with_capacity(budget_ref(b), verts_cap)?;
+        // marker の歩きの置き場（見積もりの山の容量で仕事ごとに 1 度取る。C5・入れ子の marker）
+        let mut mbufs = marks::MarkBufs::new(budget_ref(b), caps, self.templates.len(), !self.markers.is_empty())?;
         for op in job.ops {
             b.spend(cost::OP_STEP)?;
-            // marker：頂点ごとの描く先で型紙の並びをなめる（C5）
+            // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。見積もりと同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
-                let at =
-                    PlanAt { frame: job.frame, cbox: job.cbox, tile: job.tile, active: job.active, ai: 0, ctx: None };
-                self.plan_marker(cx, &mut verts, op, &at, q, b)?;
+                let mut vis = PlanMarks { tree: self, cx: &mut *cx, tile: job.tile, cbox: job.cbox, q, b };
+                self.walk_marks(op, &job.frame, job.cbox, &mut mbufs, &mut vis, budget_ref(b))?;
                 continue;
             }
             let mut st =
                 PlanAt { frame: job.frame, cbox: job.cbox, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
             self.plan_op(cx, &mut st, op, q, b)?;
             job.ai = st.ai;
-        }
-        Ok(())
-    }
-
-    /// marker を描く（見積もりと同じに頂点を求め、種類ごとの marker を頂点ごとの描く先で型紙の並びをなめる。C5）。
-    #[allow(clippy::too_many_arguments, reason = "計画の途中の置き場をまとめて渡す")]
-    #[inline(never)]
-    fn plan_marker(
-        &self,
-        cx: &mut PlanCx<'_, '_>,
-        verts: &mut MVec<'_, crate::tree::marker::Vertex>,
-        op: &Op,
-        at: &PlanAt<'_, '_>,
-        q: Quality,
-        b: &Budget<'_>,
-    ) -> Result<(), Error> {
-        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, marker_scale, vertex_transform, vertices};
-        let nodes = self.nodes.as_slice();
-        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
-        let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
-        vertices(self.path(n), verts, b)?;
-        for (k, kind) in [(0usize, VERTEX_START), (1, VERTEX_MID), (2, VERTEX_END)] {
-            b.spend(cost::OP_STEP.saturating_mul(4))?;
-            let Some(rec) = u.markers.get(k).and_then(|&m| self.markers.as_slice().get(m as usize)) else { continue };
-            let Some(tp) = self.templates.as_slice().get(rec.template as usize) else { continue };
-            if rec.ok == 0 {
-                continue;
-            }
-            let start = tp.ops[0] as usize;
-            let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
-            let scale = marker_scale(rec, u.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
-            let mut vi = 0usize;
-            while let Some(v) = verts.as_slice().get(vi).copied() {
-                vi = vi.saturating_add(1);
-                b.spend(cost::OP_STEP.saturating_mul(8))?;
-                if v.kinds & kind == 0 {
-                    continue;
-                }
-                let pre = at.frame.pre.then(&n.transform).then(&vertex_transform(rec, &v, kind, scale));
-                if !pre.finite() {
-                    continue;
-                }
-                let frame = DrawFrame { pre, scale: at.frame.scale, uniform: false };
-                let active = active_rects(tops, nodes, &frame, at.cbox, budget_ref(b))?;
-                let mut st =
-                    PlanAt { frame, cbox: at.cbox, tile: at.tile, active: active.as_slice(), ai: 0, ctx: Some(u) };
-                for op in tops {
-                    b.spend(cost::OP_STEP)?;
-                    if op.kind == OP_MARKER {
-                        continue;
-                    }
-                    self.plan_op(cx, &mut st, op, q, b)?;
-                }
-            }
         }
         Ok(())
     }
@@ -2466,7 +2436,7 @@ impl Tree {
                     max_item: &mut max_item,
                 };
                 let mut pj = PlanJob { ops: job_ops, frame, cbox, tile: tile_i, active: active.as_slice(), ai: 0 };
-                self.plan_ops(&mut cx, &mut pj, cap(tot.max_verts)?, q, b)?;
+                self.plan_ops(&mut cx, &mut pj, mark_caps(&tot, b)?, q, b)?;
             }
             if job == 0 && root {
                 items.push(layer_item(ITEM_POP, canvas, 255, 0))?;

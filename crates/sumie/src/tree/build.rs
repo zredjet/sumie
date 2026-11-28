@@ -406,6 +406,7 @@ fn finish_tree<'b>(
         templates.as_mut_slice(),
         effects.as_slice(),
         muses.as_slice(),
+        markers.as_slice(),
         cap(w.ops)?,
         cap(w.masks)?,
         budget,
@@ -1933,6 +1934,16 @@ fn attach_marks(
     ctx: Option<&[(u8, [f64; 4]); 2]>,
     c: &Computed,
 ) -> Result<(), Error> {
+    // 入れ子の marker の文脈が外の文脈を使うなら、その側も型紙の印にする（外の文脈がグラデーション・pattern なら型紙を使う所で
+    // 断る：入れ子の marker の単位）
+    let outer_bits = ctx.map_or(0u8, |c| {
+        c.iter().fold(0u8, |b, &(k, _)| match k {
+            crate::tree::CTX_OUTER_FILL => b | 1,
+            crate::tree::CTX_OUTER_STROKE => b | 2,
+            _ => b,
+        })
+    });
+    let ctx_bits = ctx_bits | outer_bits;
     if ctx_bits != 0
         && let Some(t) =
             out.open.last().and_then(|o| o.owner.checked_sub(1)).and_then(|t| out.templates.get_mut(t as usize))
@@ -2215,8 +2226,8 @@ fn marker_targets(
     let c = &item.computed;
     let mut mark_targets = [crate::xml::NONE; 3];
     // marker の要素のない文書では url を引かない（木を作る段の見積もりは marker の要素のある文書でだけ数える。C5 の 2 回目の
-    // レビュー）
-    if d.refs.weights.markers > 0 && crate::doc::refs::markable(local) && !in_clip && item.mode != MODE_MARKER {
+    // レビュー）。marker の中身の図形にも付ける（入れ子の marker：Chrome と同じ。輪は参照の段が切る）
+    if d.refs.weights.markers > 0 && crate::doc::refs::markable(local) && !in_clip {
         for (k, x) in mark_targets.iter_mut().enumerate() {
             *x = crate::doc::walk::used_marker(d, item.node, &c.markers, k, budget)?;
         }
@@ -2251,7 +2262,10 @@ fn context_of(d: &Document<'_>, p: &Painted, cp: &CPaint) -> (u8, [f64; 4]) {
         }
         Painted::NotYet(Later::Pattern) => (CTX_PATTERN, [0.0; 4]),
         Painted::NotYet(_) => (CTX_GRADIENT, [0.0; 4]),
-        Painted::Context(_) | Painted::None => (CTX_NONE, [0.0; 4]),
+        // marker の中身の付けた要素の文脈の塗り：外の marker の文脈で解く（入れ子の marker）
+        Painted::Context(0) => (crate::tree::CTX_OUTER_FILL, [0.0; 4]),
+        Painted::Context(_) => (crate::tree::CTX_OUTER_STROKE, [0.0; 4]),
+        Painted::None => (CTX_NONE, [0.0; 4]),
     }
 }
 

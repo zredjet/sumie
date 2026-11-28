@@ -819,6 +819,9 @@ pub(crate) const fn grow_work(n: u64, size: u64) -> u64 {
 }
 
 /// 1 つずつ足して `n` 個まで伸ばす置き場の確保の山（倍々で伸ばすので、伸ばす途中は古い領域と新しい領域が生きる）。
+/// 平らにする段の入れ子の marker の鎖の深さを求める積み上げの 1 段（`tree::flat::ChainStep`）の大きさ。
+pub(crate) const CHAIN_STEP_BYTES: u64 = 16;
+
 pub(crate) const fn grow_bytes(n: u64, size: u64) -> u64 {
     n.saturating_add(4).saturating_mul(size).saturating_mul(3)
 }
@@ -984,6 +987,18 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         .saturating_add(cost::fill(templates.saturating_mul(5)))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
+        // 入れ子の marker の鎖に沿った層の深さ（型紙の並びを 1 度ずつなめ、OP_MARKER ごとに 3 つの marker を引く。型紙ごとの
+        // 状態と深さ・積み上げ。入れ子の marker の単位）
+        .saturating_add(if g.markers > 0 {
+            ops.saturating_mul(cost::OP_STEP.saturating_mul(3))
+                .saturating_add(marked.saturating_mul(cost::OP_STEP.saturating_mul(8)))
+                .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(8)))
+                .saturating_add(cost::fill(templates.saturating_mul(5)))
+                .saturating_add(cost::ALLOC_STEP.saturating_mul(3))
+                .saturating_add(grow_work(templates, CHAIN_STEP_BYTES))
+        } else {
+            0
+        })
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -1017,6 +1032,12 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(templates.saturating_mul(5))
         .saturating_add(grow_bytes(marked, MARKER_USE_BYTES))
         .saturating_add(grow_bytes(g.max_marker.saturating_mul(2), 1))
+        // 入れ子の marker の鎖の深さ（型紙ごとの状態と深さ・積み上げ）
+        .saturating_add(if g.markers > 0 {
+            templates.saturating_mul(5).saturating_add(grow_bytes(templates, CHAIN_STEP_BYTES))
+        } else {
+            0
+        })
         .saturating_add(report_bytes);
     BuildWeights {
         work,

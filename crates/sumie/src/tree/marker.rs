@@ -210,12 +210,13 @@ fn bisect(a: f64, b: f64) -> f64 {
     (a + b) / 2.0
 }
 
-/// パスの marker の頂点を `out` に書く（SVG 2 の頂点：部分パスの始め・区間の終わり・閉じる区間の終わり。弧は分けない。Chrome と
+/// パスの marker の頂点を `out` の後ろに足す（SVG 2 の頂点：部分パスの始め・区間の終わり・閉じる区間の終わり。弧は分けない。Chrome と
 /// 同じに：部分パスの始めの移動は、区間が続けば出の向きだけ、続かなければ前の点（最初は原点）からの向き。閉じた部分パスの頭と尻は
 /// 閉じる区間と最初の区間の二等分、z のあとに移動なしで続く部分パスの暗黙の頭（閉じた直後の、閉じた部分パスの始めの点への移動。
-/// 読む段が足す）は頂点にしない。頂点が 1 つなら終わりだけ。ADR-114 (8)・ADR-156）。
+/// 読む段が足す）は頂点にしない。頂点が 1 つなら終わりだけ。ADR-114 (8)・ADR-156〜ADR-159）。
 pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &Budget<'_>) -> Result<(), Error> {
-    out.clear();
+    // 置き場の後ろに足す（入れ子の marker は 1 つの置き場を積み上げで使う）
+    let base = out.len();
     let mut open: Option<Draft> = None;
     // 部分パスの始めの頂点（out の番号）と、その最初の区間の出の向き。閉じた直後か。今の点（最初は原点）
     let mut sub_start: Option<usize> = None;
@@ -299,13 +300,13 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
         }
         flush(&o, out)?;
     }
-    let n = out.len();
+    let n = out.len().saturating_sub(base);
     if n > 1
-        && let Some(v) = out.as_mut_slice().first_mut()
+        && let Some(v) = out.as_mut_slice().get_mut(base)
     {
         v.kinds = VERTEX_START;
     }
-    if let Some(v) = n.checked_sub(1).and_then(|k| out.as_mut_slice().get_mut(k)) {
+    if let Some(v) = out.len().checked_sub(1).filter(|_| n > 0).and_then(|k| out.as_mut_slice().get_mut(k)) {
         v.kinds = VERTEX_END;
     }
     Ok(())

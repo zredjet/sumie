@@ -16,10 +16,10 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
-    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MarkerUse, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
-    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END,
-    OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_MARKER,
-    TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
+    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MarkerRec, MarkerUse, MaskInfo, OP_CLIP_BEGIN,
+    OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MARKER,
+    OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode,
+    TEMPLATE_CLIP, TEMPLATE_MARKER, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -47,8 +47,7 @@ struct Task {
     seq: u8,
     /// clip の型（[`CLIP_SUM`]・[`CLIP_EACH`]）
     mode: u8,
-    /// marker の中身の並び（中の marker は描かない。効果の中身へ伝える。C5）
-    in_marker: u8,
+    pad1: u8,
     /// 節の並び：持ち主・次の節・終わり・次に見る群・開いた群の積み上げの底
     owner: u32,
     k: u32,
@@ -80,7 +79,7 @@ impl Task {
             kind: TASK_SEQ,
             seq,
             mode,
-            in_marker: 0,
+            pad1: 0,
             owner,
             k,
             end,
@@ -104,11 +103,6 @@ impl Task {
 
     fn effect(e: u32, xform: Transform, bbox: Rect) -> Task {
         Task { kind: TASK_EFFECT, effect: e, xform, bbox, ..Task::seq(0, 0, 0, 0, 0, 0, 0, Transform::IDENTITY) }
-    }
-
-    /// marker の中身の印を写す（C5）。
-    fn within(self, t: &Task) -> Task {
-        Task { in_marker: t.in_marker, ..self }
     }
 
     /// 据える clip の効果（和の型の被覆を据えて、群の中身を描く前に出す。ADR-131）。
@@ -135,6 +129,7 @@ pub(crate) fn flatten<'b>(
     templates: &mut [Template],
     effects: &[Effect],
     muses: &[MarkerUse],
+    markers: &[MarkerRec],
     ops_cap: usize,
     masks_cap: usize,
     budget: &'b Budget<'b>,
@@ -169,17 +164,16 @@ pub(crate) fn flatten<'b>(
             let owner = u32::try_from(job).map_err(|_| budget.too_large())?;
             let seq = Task::seq(SEQ_MAIN, 0, owner, t.first, t.end, gi, 0, Transform::IDENTITY);
             if t.kind == TEMPLATE_MARKER {
-                // marker の中身：中の marker は描かない。箱の切り取りは被覆を据えてから中身を描く（画素の中心で切る節。C5）
+                // marker の中身：箱の切り取りは被覆を据えてから中身を描く（画素の中心で切る節。C5）。中の marker も描く（入れ子の
+                // marker。Chrome と同じ）
                 if t.clip != NONE {
                     ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: CLIP_BEGIN_SET })?;
                     ops.push(Op { kind: OP_CLIP_PAINT, mode: 0, pad: [0; 2], a: t.clip })?;
                     ops.push(Op { kind: OP_CLIP_SET, mode: 0, pad: [0; 2], a: 0 })?;
                     stack.push(Task::op(OP_CLIP_POP, 0))?;
                 }
-                Task { in_marker: 1, ..seq }
-            } else {
-                seq
             }
+            seq
         };
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
@@ -235,13 +229,132 @@ pub(crate) fn flatten<'b>(
         }
         Ok(max_depth)
     };
-    let mut marker_depth = 0u32;
-    for t in templates.iter().filter(|t| t.kind == TEMPLATE_MARKER) {
-        let r = (t.ops[0] as usize)..(t.ops[0] as usize).saturating_add(t.ops[1] as usize);
-        marker_depth = marker_depth.max(depth_of(ops.as_slice().get(r).unwrap_or(&[]))?);
-    }
+    let marker_depth =
+        marker_chain_depth(templates, ops.as_slice(), nodes.as_slice(), muses, markers, &depth_of, budget)?;
     let max_depth = depth_of(ops.as_slice())?.saturating_add(marker_depth);
     Ok(Flat { ops, main_ops, masks, depth: max_depth })
+}
+
+/// [`marker_chain_depth`] の積み上げの 1 段：型紙・次に見る並びの位置・その `OP_MARKER` の次の種類・降りる先の鎖の深さの最大。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct ChainStep {
+    t: u32,
+    pos: u32,
+    k: u32,
+    below: u32,
+}
+
+impl Plain for ChainStep {}
+
+/// [`ChainStep`] の大きさ（木を作る段の重みの `CHAIN_STEP_BYTES` と照らす試験のため）。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) const fn chain_step_size() -> u64 {
+    size_of::<ChainStep>() as u64
+}
+
+/// 入れ子の marker の鎖に沿った型紙の層の深さの和の最大（型紙の並びの `OP_MARKER` が付けた marker の型紙へ降りる。輪は参照の段が
+/// 切るが、念のため積み上げの上にある型紙へは降りない：計画と同じ。明示の積み上げ。入れ子の marker の単位）。
+fn marker_chain_depth(
+    templates: &[Template],
+    ops: &[Op],
+    nodes: &[PathNode],
+    muses: &[MarkerUse],
+    markers: &[MarkerRec],
+    depth_of: &dyn Fn(&[Op]) -> Result<u32, Error>,
+    budget: &Budget<'_>,
+) -> Result<u32, Error> {
+    let n = templates.len();
+    // 型紙ごとの状態（0 まだ・1 積み上げの上・2 済み）と、鎖の深さ（済みなら自分の深さ ＋ 降りる先の最大）
+    let mut state: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
+    state.resize_to(n, 0)?;
+    let mut chain: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
+    chain.resize_to(n, 0)?;
+    let mut stack: MVec<'_, ChainStep> = MVec::new(budget);
+    let range = |t: usize| {
+        templates
+            .get(t)
+            .map_or(0..0, |tp| (tp.ops[0] as usize)..(tp.ops[0] as usize).saturating_add(tp.ops[1] as usize))
+    };
+    let mut best = 0u32;
+    for root in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if templates.get(root).is_none_or(|t| t.kind != TEMPLATE_MARKER) || state.get(root) != Some(&0) {
+            continue;
+        }
+        if let Some(x) = state.as_mut_slice().get_mut(root) {
+            *x = 1;
+        }
+        stack.push(ChainStep { t: root as u32, pos: range(root).start as u32, k: 0, below: 0 })?;
+        while let Some(top) = stack.last().copied() {
+            budget.spend(cost::OP_STEP)?;
+            let ChainStep { t, pos, k, below } = top;
+            let r = range(t as usize);
+            // 次の OP_MARKER の次の種類の marker の型紙
+            let mut next: Option<(u32, u32, u32)> = None;
+            let (mut p, mut kk) = (pos as usize, k);
+            while p < r.end {
+                budget.spend(cost::OP_STEP)?;
+                let Some(op) = ops.get(p) else { break };
+                if op.kind == OP_MARKER && kk < 3 {
+                    let child = nodes
+                        .get(op.a as usize)
+                        .and_then(|nd| muses.get(nd.marks as usize))
+                        .and_then(|u| u.markers.get(kk as usize))
+                        .and_then(|&m| markers.get(m as usize))
+                        .filter(|rec| rec.ok != 0)
+                        .map(|rec| rec.template);
+                    kk = kk.saturating_add(1);
+                    if let Some(c) = child {
+                        next = Some((c, p as u32, kk));
+                        break;
+                    }
+                    continue;
+                }
+                p = p.saturating_add(1);
+                kk = 0;
+            }
+            match next {
+                Some((c, p, kk)) => {
+                    if let Some(x) = stack.as_mut_slice().last_mut() {
+                        *x = ChainStep { t, pos: p, k: kk, below };
+                    }
+                    match state.get(c as usize).copied() {
+                        Some(0) => {
+                            if let Some(x) = state.as_mut_slice().get_mut(c as usize) {
+                                *x = 1;
+                            }
+                            stack.push(ChainStep { t: c, pos: range(c as usize).start as u32, k: 0, below: 0 })?;
+                        }
+                        Some(2) => {
+                            let d = chain.get(c as usize).copied().unwrap_or(0);
+                            if let Some(x) = stack.as_mut_slice().last_mut() {
+                                x.below = x.below.max(d);
+                            }
+                        }
+                        // 積み上げの上（輪）・表の外は降りない
+                        _ => {}
+                    }
+                }
+                None => {
+                    let own = depth_of(ops.get(r).unwrap_or(&[]))?;
+                    let d = own.saturating_add(below);
+                    if let Some(x) = chain.as_mut_slice().get_mut(t as usize) {
+                        *x = d;
+                    }
+                    if let Some(x) = state.as_mut_slice().get_mut(t as usize) {
+                        *x = 2;
+                    }
+                    best = best.max(d);
+                    stack.pop();
+                    if let Some(x) = stack.as_mut_slice().last_mut() {
+                        x.below = x.below.max(d);
+                    }
+                }
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// 節の並びを進める（効果を描くところで、今の位置を積み直して効果の仕事を積み、戻る）。
@@ -276,7 +389,7 @@ fn run_seq<'b>(
                 // 仕事は積んだ逆の順に進むので、mask を先に積む（clip を先に描く）
                 for e in [g.mask, g.clip] {
                     if let Some(x) = effects.get(e as usize) {
-                        stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox).within(&t))?;
+                        stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox))?;
                     }
                 }
             }
@@ -306,7 +419,7 @@ fn run_seq<'b>(
                     let e = g.clip;
                     t.gi = t.gi.saturating_add(1);
                     stack.push(t)?;
-                    stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox).within(&t))?;
+                    stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox))?;
                     return Ok(());
                 } else {
                     open.push(t.gi)?;
@@ -354,12 +467,8 @@ fn run_seq<'b>(
             at
         };
         if t.seq != SEQ_CLIP {
-            // marker（paint-order の位置。marker の中身の中の marker は描かない。C5）
-            let at_mark = (t.in_marker == 0)
-                .then(|| muses.get(n.marks as usize))
-                .flatten()
-                .filter(|u| u.markers.iter().any(|&m| m != NONE))
-                .map(|u| u.at);
+            // marker（paint-order の位置。marker の中身の中の marker も。C5・入れ子の marker）
+            let at_mark = muses.get(n.marks as usize).filter(|u| u.markers.iter().any(|&m| m != NONE)).map(|u| u.at);
             let paint = |mode: u8| Op { kind: OP_PAINT, mode, pad: [0; 2], a: at };
             let mark = Op { kind: OP_MARKER, mode: 0, pad: [0; 2], a: at };
             match at_mark {
@@ -405,7 +514,7 @@ fn run_seq<'b>(
                 && g.layered()
                 && let Some(x) = effects.get(g.clip as usize)
             {
-                stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox).within(&t))?;
+                stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox))?;
             }
         }
         return Ok(());
@@ -618,9 +727,9 @@ fn effect<'b>(
         stack.push(Task::op(if set { OP_CLIP_SET } else { OP_CLIP_END }, 0))?;
         // clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
         if tp.clip != NONE {
-            stack.push(Task::effect(tp.clip, base, bbox).within(&t))?;
+            stack.push(Task::effect(tp.clip, base, bbox))?;
         }
-        stack.push(Task::seq(SEQ_CLIP, mode, owner, tp.first, end, gi, gbase, content).within(&t))?;
+        stack.push(Task::seq(SEQ_CLIP, mode, owner, tp.first, end, gi, gbase, content))?;
         return Ok(());
     }
     // mask の領域（objectBoundingBox なら箱に対する割合）
@@ -651,6 +760,6 @@ fn effect<'b>(
     masks.push(MaskInfo { transform: base, rect, alpha, pad: [0; 7] })?;
     ops.push(Op { kind: OP_MASK_BEGIN, mode: 0, pad: [0; 2], a: m })?;
     stack.push(Task::op(OP_MASK_END, m))?;
-    stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content).within(&t))?;
+    stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content))?;
     Ok(())
 }

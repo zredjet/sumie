@@ -135,7 +135,8 @@ pub(crate) struct MarkerUse {
     pub(crate) stroke_width: f64,
     /// marker-start・marker-mid・marker-end（[`Tree::markers`] の番号。なければ NONE）
     pub(crate) markers: [u32; 3],
-    /// 文脈の塗りと線の種類（[`CTX_NONE`]・[`CTX_COLOR`]・[`CTX_CURRENT`]）
+    /// 文脈の塗りと線の種類（[`CTX_NONE`]・[`CTX_COLOR`]・[`CTX_CURRENT`]・[`CTX_GRADIENT`]・[`CTX_PATTERN`]・
+    /// [`CTX_OUTER_FILL`]・[`CTX_OUTER_STROKE`]）
     pub(crate) ctx_kind: [u8; 2],
     /// 描く位置（paint-order。`style::computed::MARKERS_*`）
     pub(crate) at: u8,
@@ -151,6 +152,10 @@ pub(crate) const CTX_CURRENT: u8 = 2;
 /// 付けた要素の塗りがグラデーション・pattern（文脈の要素の座標系と箱：まだ描かない。使われたら断る。ADR-142 (5)）
 pub(crate) const CTX_GRADIENT: u8 = 3;
 pub(crate) const CTX_PATTERN: u8 = 4;
+/// marker の中身の付けた要素（入れ子の marker）の塗り・線が文脈の塗り：外の marker の文脈の塗り（[`CTX_OUTER_FILL`]）か線で解く
+/// （計画が外の解いた記録で置き換える。Chrome と同じ。入れ子の marker の単位）
+pub(crate) const CTX_OUTER_FILL: u8 = 5;
+pub(crate) const CTX_OUTER_STROKE: u8 = 6;
 
 impl Plain for PathNode {}
 

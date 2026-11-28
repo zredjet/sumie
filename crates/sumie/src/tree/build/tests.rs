@@ -533,6 +533,7 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::Op>() as u64, crate::doc::weights::OP_BYTES);
     assert_eq!(size_of::<crate::tree::MaskInfo>() as u64, crate::doc::weights::MASK_BYTES);
     assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
+    assert_eq!(crate::tree::flat::chain_step_size(), crate::doc::weights::CHAIN_STEP_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
     assert_eq!(size_of::<crate::tree::shape::ShapeRec>() as u64, crate::doc::weights::SHAPE_REC_BYTES);
 }
@@ -5105,4 +5106,146 @@ fn template_units_follow_chrome() {
     );
     let o = crate::fuzzing::build_ops(doc.as_bytes());
     assert!(o.check == crate::fuzzing::Check::Ok && o.reached, "{:?} {}", o.check, o.reached);
+}
+
+/// 入れ子の marker（marker の中身の図形の marker）を描く（Chrome と同じ。輪は参照の段が文書の順に後ろ向きの参照を切る。文脈の
+/// 塗りは外の文脈で順に解く。入れ子の marker の単位。照らしは scratchpad の c5n/p・c5n/q）。
+#[test]
+fn nested_markers_follow_chrome() {
+    for (doc, pts) in [
+        // 鎖（A → B → C）は 3 段とも描く
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="white"/><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#ff0000"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#B)"/></marker><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#00ff00"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#C)"/></marker><marker id="C" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#0000ff"/></marker><path d="M 5 5 L 10 5" fill="none" marker-start="url(#A)"/><path d="M 105 5 L 110 5" fill="none" marker-start="url(#B)"/></svg>"##,
+            vec![
+                ((10, 10), [255, 0, 0, 255]),
+                ((25, 25), [0, 255, 0, 255]),
+                ((40, 40), [0, 0, 255, 255]),
+                ((110, 10), [0, 255, 0, 255]),
+                ((125, 25), [0, 0, 255, 255]),
+                ((140, 40), [255, 255, 255, 255]),
+            ],
+        ),
+        // 互いに指す（A が先）：A の下に B、B の下は B だけ（文書の順に後ろ向きの B → A を切る。refs と同じ）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="white"/><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#ff0000"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#B)"/></marker><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#00ff00"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#A)"/></marker><path d="M 5 5 L 10 5" fill="none" marker-start="url(#A)"/><path d="M 105 5 L 110 5" fill="none" marker-start="url(#B)"/></svg>"##,
+            vec![
+                ((10, 10), [255, 0, 0, 255]),
+                ((25, 25), [0, 255, 0, 255]),
+                ((40, 40), [255, 255, 255, 255]),
+                ((110, 10), [0, 255, 0, 255]),
+                ((125, 25), [255, 255, 255, 255]),
+            ],
+        ),
+        // 自分を指す：1 段
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="white"/><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#ff0000"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#A)"/></marker><path d="M 5 5 L 10 5" fill="none" marker-start="url(#A)"/></svg>"##,
+            vec![((10, 10), [255, 0, 0, 255]), ((25, 25), [255, 255, 255, 255])],
+        ),
+        // 3 つの輪：C → A を切る
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="white"/><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#ff0000"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#B)"/></marker><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#00ff00"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#C)"/></marker><marker id="C" markerUnits="userSpaceOnUse" overflow="visible" refX="0" refY="0" markerWidth="10" markerHeight="10" orient="0"><rect x="0" y="0" width="10" height="10" fill="#0000ff"/><path d="M 15 15 L 20 15" fill="none" marker-start="url(#A)"/></marker><path d="M 5 5 L 10 5" fill="none" marker-start="url(#A)"/><path d="M 105 5 L 110 5" fill="none" marker-start="url(#B)"/><path d="M 5 105 L 10 105" fill="none" marker-start="url(#C)"/></svg>"##,
+            vec![
+                ((10, 10), [255, 0, 0, 255]),
+                ((25, 25), [0, 255, 0, 255]),
+                ((40, 40), [0, 0, 255, 255]),
+                ((55, 55), [255, 255, 255, 255]),
+            ],
+        ),
+        // 文脈の塗りは外の文脈で順に解く（中の付けた要素の stroke が context-fill：外の fill の緑）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="10" height="10" fill="context-stroke" /></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="red" stroke="context-fill" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="blue" marker-start="url(#A)"/></svg>"##,
+            vec![((75, 75), [0, 128, 0, 255])],
+        ),
+        // 外が currentColor なら最後に塗る要素（中身）の color（中の付けた要素の color でない）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="10" height="10" fill="context-stroke" /></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="red" stroke="context-fill" color="purple" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="currentColor" color="orange" stroke="blue" marker-start="url(#A)"/></svg>"##,
+            vec![((75, 75), [0, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="10" height="10" fill="context-fill" /></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="context-stroke" stroke="none" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="blue" marker-start="url(#A)"/></svg>"##,
+            vec![((75, 75), [0, 0, 255, 255])],
+        ),
+        // 外の marker の不透明度の群の中に中の marker
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="10" height="10" fill="blue" /></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" opacity="0.5"><path d="M20 20 L40 20" fill="red" stroke="none" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="black" marker-start="url(#A)"/></svg>"##,
+            vec![((75, 75), [126, 126, 255, 255])],
+        ),
+        // 中の marker の markerUnits=strokeWidth は中の付けた要素の stroke-width
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="1" height="1" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="red" stroke="black" stroke-width="5" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="black" stroke-width="3" marker-start="url(#A)"/></svg>"##,
+            vec![((72, 72), [0, 0, 255, 255]), ((78, 78), [255, 255, 255, 255])],
+        ),
+    ] {
+        let p = pixel_at(doc);
+        for ((x, y), want) in pts {
+            assert_eq!(p(x, y), want, "{doc} ({x}, {y})");
+        }
+    }
+}
+
+/// 入れ子の marker の見積もり ≥ 実際（倍率の頭 8 通りの描く段まで）：鎖・中身の mask・clip・不透明度・pattern の中・use の中・
+/// 爆発する鎖（見積もりが断れば計画も同じに断る）。外の文脈がグラデーションなら、中の marker が外の文脈を使うときに断る。
+#[test]
+fn nested_marker_estimates_hold() {
+    let h = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">"##;
+    let zig = |n: usize| {
+        let mut d = String::from("M0 0");
+        for i in 1..n {
+            d.push_str(&format!(" L{} {}", i * 3, (i % 2) * 3));
+        }
+        d
+    };
+    let chain = |levels: usize, verts: usize| {
+        let mut s = String::new();
+        for l in 0..levels {
+            let inner = if l + 1 < levels {
+                format!(
+                    r##"<path d="{}" fill="none" stroke="red" stroke-width="0.5" marker-mid="url(#k{})"/>"##,
+                    zig(verts),
+                    l + 1
+                )
+            } else {
+                r##"<rect width="2" height="2" fill="blue"/>"##.to_string()
+            };
+            s.push_str(&format!(
+                r##"<marker id="k{l}" markerUnits="userSpaceOnUse" overflow="visible" orient="auto" markerWidth="4" markerHeight="4">{inner}</marker>"##
+            ));
+        }
+        s
+    };
+    let bodies = [
+        format!(r##"{}<path d="{}" fill="none" stroke="black" marker-mid="url(#k0)"/>"##, chain(4, 6), zig(10)),
+        r##"<mask id="mk"><rect width="5" height="5" fill="#888"/></mask><clipPath id="cp"><circle cx="2" cy="2" r="2"/></clipPath><marker id="b" markerUnits="userSpaceOnUse" overflow="visible" opacity="0.5" clip-path="url(#cp)"><rect width="4" height="4" fill="green" mask="url(#mk)"/></marker><marker id="a" markerUnits="userSpaceOnUse" overflow="visible"><g opacity="0.5"><path d="M0 0L10 0L10 10" stroke="red" marker-mid="url(#b)" marker-end="url(#b)"/></g></marker><path d="M10 10L60 10L60 60L110 60" stroke="black" marker-mid="url(#a)" marker-start="url(#a)"/>"##.to_string(),
+        r##"<marker id="b" markerUnits="userSpaceOnUse"><rect width="3" height="3" fill="context-stroke"/></marker><marker id="a" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 0L8 0L8 8" stroke="context-fill" marker-mid="url(#b)"/></marker><pattern id="pp" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M5 5L30 30L5 30z" fill="lime" stroke="red" marker-mid="url(#a)"/></pattern><rect width="120" height="120" fill="url(#pp)"/>"##.to_string(),
+        r##"<marker id="b" markerUnits="userSpaceOnUse"><rect width="3" height="3" fill="blue"/></marker><path id="u" d="M0 0L6 0L6 6" stroke="red" marker-mid="url(#b)"/><marker id="a" markerUnits="userSpaceOnUse" overflow="visible"><use href="#u"/><use href="#u" x="3"/></marker><path d="M10 10L60 60L110 10" fill="none" stroke="black" marker-mid="url(#a)" marker-end="url(#a)"/>"##.to_string(),
+        format!(r##"{}<path d="{}" fill="none" stroke="black" marker-mid="url(#k0)"/>"##, chain(8, 12), zig(40)),
+    ];
+    for body in &bodies {
+        let doc = format!("{h}{body}</svg>");
+        assert!(build(&doc).is_ok(), "{body}");
+        assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok, "{body}");
+        for hd in 0u8..8 {
+            let mut data = vec![hd, 0, 0, 0];
+            data.extend_from_slice(doc.as_bytes());
+            let o = crate::fuzzing::render_ops(&data);
+            assert_eq!(o.check, crate::fuzzing::Check::Ok, "{hd} {body}");
+        }
+    }
+    // 爆発する鎖は見積もりの段で断る
+    let doc = format!("{h}{}</svg>", bodies[4]);
+    let t = build(&doc).unwrap();
+    let r = t.estimate(&crate::plan::RenderOptions::DEFAULT, &crate::cancel::Never);
+    assert!(matches!(r, Err(Error::Limit(_))), "{r:?}");
+    // 外の文脈がグラデーション：中の付けた要素が外の文脈を使えば断る（自分は線を描かなくても）。使わなければ描く
+    let g = r##"<linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient><marker id="b" markerUnits="userSpaceOnUse"><rect width="3" height="3" fill="context-stroke"/></marker>"##;
+    assert_eq!(
+        not_yet(&format!(
+            r##"{g}<marker id="a" markerUnits="userSpaceOnUse"><path d="M0 0L5 0" stroke="context-fill" stroke-width="0" marker-start="url(#b)"/></marker><path d="M10 10L50 10" fill="url(#g)" stroke="black" marker-start="url(#a)"/>"##
+        )),
+        Later::Gradient
+    );
+    assert!(build(&svg(&format!(
+        r##"{g}<marker id="a" markerUnits="userSpaceOnUse"><path d="M0 0L5 0" stroke="red" marker-start="url(#b)"/></marker><path d="M10 10L50 10" fill="url(#g)" stroke="black" marker-start="url(#a)"/>"##
+    )))
+    .is_ok());
 }
