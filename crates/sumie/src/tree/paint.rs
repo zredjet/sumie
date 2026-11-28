@@ -69,7 +69,7 @@ pub(crate) struct GradRec {
     pub(crate) inh: [u8; 2],
     /// 直下の stop に、inherit が決まらないものがある（[`GStop::unsure`]。この stop を使う塗りはまだ描かない）
     pub(crate) stop_unsure: u8,
-    /// 変形が決まらない（この変形を使う塗りはまだ描かない。ADR-145）
+    /// 変形が決まらない（この変形を使う塗りはまだ描かない。ADR-145・ADR-146・ADR-147）
     pub(crate) tf_unsure: u8,
     pub(crate) pad: [u8; 3],
 }
@@ -197,15 +197,17 @@ pub(crate) fn gradient_root(
     // 変形：transform-box が view-box でなければ、参照の箱は原点にある大きさ 0 の箱（transform-origin の % と言葉、transform・
     // translate の % は 0。長さと z は残る。透視の項も 4 × 4 で掛ける。Chrome と同じ。ADR-144 (1)・ADR-146）。計算した値の部品から
     // 作り直す。決まらない変形（使う塗りはまだ描かない：NotYet（TransformBox））：view-box なら計算した変形が解けない（原点・長さ・
-    // あふれ）、view-box でなければ解けない原点（直接書いた -webkit-transform-origin-x など）・transform の長さ（3 次元の関数と % の組も
-    // 区別しない）・個別の変形の % でない長さ（% と組むと区別できない）か、作り直した変形があふれる形
+    // あふれ）、view-box でなければ解けない原点（直接書いた -webkit-transform-origin-x など。恒等の変形は除く）・transform の長さ
+    // （3 次元の関数と % の組も区別しない）・個別の変形の % でない長さか、作り直した変形があふれる形（ADR-146・ADR-147）
     let (transform, tf_unsure) = if has_transform == 0 {
         (Transform::IDENTITY, false)
     } else if c.box_vb != 0 {
         (c.transform, c.transform_known == 0)
     } else {
         let rebuilt = crate::style::computed::transform_at_zero_box(c);
-        let unknown = c.origin_known == 0 || c.raw_known == 0 || (c.indiv_known == 0 && c.indiv_pct == [0.0, 0.0]);
+        // 個別の変形の印は % を含まない（% は大きさ 0 の箱で 0）。解けない原点は恒等の変形なら効かない（ADR-147）
+        let identity = rebuilt == Some(Transform::IDENTITY);
+        let unknown = (c.origin_known == 0 && !identity) || c.raw_known == 0 || c.indiv_known == 0;
         (rebuilt.unwrap_or(Transform::IDENTITY), unknown || rebuilt.is_none())
     };
     grads.push(GradRec {
@@ -763,7 +765,6 @@ fn paint_of(
     if !geom.iter().all(|v| v.is_finite()) {
         return Ok(Use::None);
     }
-    // 変形（逆にできなければ代わりの色）と、objectBoundingBox の箱（幅か高さが 0 なら代わりの色）
     // objectBoundingBox の空の箱は変形に依らず代わりの色（空かどうかは Chrome と同じく f32 に丸めた点で見る：浮動小数の雑音ほどの
     // 高さの箱は 0。ADR-144）。決まらない変形はそのあとで断る（ADR-146）
     let b = p.bbox;

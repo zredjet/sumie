@@ -3744,6 +3744,165 @@ fn gradients_follow_chrome_review4() {
     assert_eq!(pixel_at(&svg(line))(50, 50), [0, 255, 0, 255]);
 }
 
+/// C3 の 5 回目のレビューの照らし（ADR-147。値は Chrome の乗算済みの画素で、±1 まで）：view-box でない箱で作り直す個別の変形の
+/// 3 次元（z・軸）と受け継ぎ。決まらない変形の道（view-box でない箱の解けない原点・3 次元の関数と % の組・あふれ・% と組んだ解けない
+/// translate、view-box の箱のあふれ）はまだ描かず、恒等の変形の解けない原点は断らない。
+#[test]
+fn gradients_follow_chrome_review5() {
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+    type Case = (&'static str, &'static str, (u32, u32), [u8; 4]);
+    let cases: [Case; 21] = [
+        (
+            "fill-box の個別の変形（translate・rotate・scale）",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10px 5px;rotate:20deg;scale:1.2"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [231, 23, 0, 255],
+        ),
+        (
+            "fill-box の個別の変形（translate・rotate・scale）",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10px 5px;rotate:20deg;scale:1.2"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [40, 214, 0, 255],
+        ),
+        (
+            "fill-box の個別の変形（translate・rotate・scale）",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10px 5px;rotate:20deg;scale:1.2"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 119, 136, 255],
+        ),
+        (
+            "fill-box の y 軸の rotate と原点の z",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:50% 50% 10px;rotate:y 30deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [179, 76, 0, 255],
+        ),
+        (
+            "fill-box の y 軸の rotate と原点の z",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:50% 50% 10px;rotate:y 30deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 188, 66, 255],
+        ),
+        (
+            "fill-box の y 軸の rotate と原点の z",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:50% 50% 10px;rotate:y 30deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 0, 255, 255],
+        ),
+        (
+            "fill-box の z の translate と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;translate:10px 0 20px;transform:perspective(200px) rotateY(20deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [252, 2, 0, 255],
+        ),
+        (
+            "fill-box の z の translate と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;translate:10px 0 20px;transform:perspective(200px) rotateY(20deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [30, 224, 0, 255],
+        ),
+        (
+            "fill-box の z の translate と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;translate:10px 0 20px;transform:perspective(200px) rotateY(20deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 86, 169, 255],
+        ),
+        (
+            "fill-box の transform と原点の inherit",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><g style="transform:rotate(20deg) translate(10%,5px);transform-origin:50% 50% 0"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform:inherit;transform-origin:inherit"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [197, 57, 0, 255],
+        ),
+        (
+            "fill-box の transform と原点の inherit",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><g style="transform:rotate(20deg) translate(10%,5px);transform-origin:50% 50% 0"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform:inherit;transform-origin:inherit"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 224, 31, 255],
+        ),
+        (
+            "fill-box の transform と原点の inherit",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><g style="transform:rotate(20deg) translate(10%,5px);transform-origin:50% 50% 0"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform:inherit;transform-origin:inherit"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 13, 243, 255],
+        ),
+        (
+            "fill-box の軸の rotate",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 30px;rotate:1 1 0 45deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [210, 44, 0, 255],
+        ),
+        (
+            "fill-box の軸の rotate",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 30px;rotate:1 1 0 45deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 226, 28, 255],
+        ),
+        (
+            "fill-box の軸の rotate",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 30px;rotate:1 1 0 45deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 15, 240, 255],
+        ),
+        (
+            "fill-box の translate の % は 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10% 5px;rotate:20deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [211, 43, 0, 255],
+        ),
+        (
+            "fill-box の translate の % は 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10% 5px;rotate:20deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 238, 16, 255],
+        ),
+        (
+            "fill-box の translate の % は 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;translate:10% 5px;rotate:20deg"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 27, 229, 255],
+        ),
+        (
+            "fill-box の z の scale と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;scale:1 1 3;transform:perspective(100px) rotateY(10deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [207, 47, 0, 255],
+        ),
+        (
+            "fill-box の z の scale と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;scale:1 1 3;transform:perspective(100px) rotateY(10deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [2, 252, 0, 255],
+        ),
+        (
+            "fill-box の z の scale と透視",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform-box:fill-box;transform-origin:30px 10px;scale:1 1 3;transform:perspective(100px) rotateY(10deg)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (105, 52),
+            [0, 73, 182, 255],
+        ),
+    ];
+    for (name, doc, (x, y), want) in cases {
+        let got = pixel_at(doc)(x, y);
+        assert!(near(got, want), "{name}: {got:?} != {want:?}");
+    }
+    let g = |style: &str| {
+        format!(
+            r##"<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="{style}"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="100" height="60" fill="url(#g) yellow"/>"##
+        )
+    };
+    for style in [
+        "transform-box:fill-box;-webkit-transform-origin-x:60px;transform:rotate(30deg)",
+        "transform-box:fill-box;transform:translate3d(10%,5px,0) perspective(90px) rotateY(20deg)",
+        "transform-box:fill-box;transform-origin:1e300px 0;transform:scale(1e10)",
+        "transform-box:fill-box;font-size:20px;translate:1e307em 10%",
+        "transform-origin:50% 50%;transform:matrix(1e307,0,0,1,0,0)",
+    ] {
+        assert_eq!(not_yet(&g(style)), Later::TransformBox, "{style}");
+    }
+    // 恒等の変形なら、解けない原点は効かない（view-box でない箱も）
+    let id = pixel_at(&svg(&g("transform-box:fill-box;-webkit-transform-origin-x:60px;transform:scale(1)")));
+    let plain = pixel_at(&svg(&g("")));
+    assert_eq!(id(30, 30), plain(30, 30));
+}
+
 /// 見積もりが敵対的なグラデーションの文書の実際を下回らない（多くの stop × 多くの参照・長い href の鎖・同じグラデーションを
 /// 多くの図形が指す。C3 の 1 回目のレビュー）。
 #[test]
