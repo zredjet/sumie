@@ -5594,16 +5594,42 @@ fn viewports_follow_chrome_round3() {
     assert_eq!((p(25, 25), p(40, 40)), (blue, blue));
     let p = pixel_at(&defs(""));
     assert_eq!((p(25, 25), p(40, 40)), (blue, white));
-    // 大きさ 0 で切り、自分の clip-path・mask がある svg はまだ描かない（効けば Chrome は切らずに描く）
-    for attr in [r##"clip-path="url(#c)""##, r##"mask="url(#c)""##, r##"style="clip-path:inset(1px)""##] {
-        assert_eq!(
-            nyet_of(&svg(&format!(
-                r##"<clipPath id="c"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="0" height="30" {attr}><rect width="20" height="20" fill="red"/></svg>"##
-            ))),
-            Later::Viewport,
-            "{attr}"
-        );
+    // 大きさ 0 で切り、自分の clip-path・mask がある svg：効けば切らない形と同じに描き（x・y だけ動かす）、効かなければ何も描かない
+    // （照らしの review-c6-5 の zv・t2・mi で Chrome と同じ。C6 の 5 回目のレビュー）
+    let zclip = |defs: &str, attr: &str| {
+        pixel_at(&svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/>{defs}<svg x="10" y="10" width="0" height="30" {attr}><rect width="20" height="20" fill="blue"/><rect x="20" y="40" width="10" height="10" fill="red"/></svg>"##
+        )))
+    };
+    let live = r##"<clipPath id="c"><rect width="100" height="100"/></clipPath>"##;
+    let p = zclip(live, r##"clip-path="url(#c)""##);
+    assert_eq!((p(15, 15), p(35, 55)), (blue, [255, 0, 0, 255]));
+    let p = zclip("", r##"style="clip-path:inset(-5px)""##);
+    assert_eq!((p(15, 15), p(35, 55)), (blue, [255, 0, 0, 255]));
+    for (defs, attr) in [
+        ("", r##"clip-path="url(#nope)""##),
+        (live, r##"mask="url(#c)""##),
+        (
+            r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath>"##,
+            r##"clip-path="url(#c)""##,
+        ),
+    ] {
+        let p = zclip(defs, attr);
+        assert_eq!((p(15, 15), p(35, 55)), (white, white), "{attr}");
     }
+    // pattern の中の同じ形と、中身が defs だけの大きさ 0 の入れ物（グラデーション・marker を定める）
+    let p = pixel_at(&svg(
+        r##"<rect width="100" height="100" fill="#fff"/><defs><pattern id="p" width="50" height="50" patternUnits="userSpaceOnUse"><clipPath id="c"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="0" height="30" clip-path="url(#c)"><rect width="20" height="20" fill="red"/></svg><rect width="5" height="5" fill="blue"/></pattern></defs><rect width="100" height="100" fill="url(#p)"/>"##,
+    ));
+    assert_eq!((p(15, 15), p(2, 2), p(65, 65)), ([255, 0, 0, 255], blue, [255, 0, 0, 255]));
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/>{live}<svg width="0" height="0" clip-path="url(#c)"><defs><linearGradient id="g"><stop stop-color="red"/></linearGradient></defs></svg><rect x="10" y="10" width="30" height="30" fill="url(#g)"/>"##
+    )));
+    assert_eq!((p(10, 10), p(60, 60)), ([255, 0, 0, 255], white));
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/>{live}<defs><svg width="0" height="0" clip-path="url(#c)"><marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="overflow:inherit"><rect width="30" height="30" fill="blue"/></marker></svg></defs><path d="M20 20L80 20" stroke="#000" marker-start="url(#m)"/>"##
+    )));
+    assert_eq!((p(25, 25), p(40, 40)), (blue, white));
     // 自分の clip-path が効く svg・symbol の不透明度は α に畳む（中の切り取りの群は外す。照らしの review-c6-4/t1 で Chrome と同じ）。
     // 行き先が効かなければ切り取りが残り、畳まない
     let fold = |defs: &str, attr: &str| {
@@ -5624,6 +5650,19 @@ fn viewports_follow_chrome_round3() {
         [126, 126, 126, 255]
     );
     assert_eq!(fold("", ""), [126, 126, 126, 255]);
+    // use の中の symbol の自分の clip-path も畳み、自分の mask は畳まない。外の g の不透明度は畳まない（中に層がある）
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/>{live}<defs><symbol id="s" clip-path="url(#c)" opacity="0.5"><rect x="-50" y="-50" width="300" height="300" fill="#000"/></symbol></defs><use href="#s" x="10" y="10" width="40" height="40"/>"##
+    )));
+    assert_eq!(p(20, 20), [127, 127, 127, 255]);
+    assert_eq!(
+        fold(r##"<mask id="k"><rect width="100" height="100" fill="#fff"/></mask>"##, r##"mask="url(#k)""##),
+        [126, 126, 126, 255]
+    );
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/>{live}<g opacity="0.5"><svg x="10" y="10" width="40" height="40" clip-path="url(#c)" opacity="0.5"><rect x="-50" y="-50" width="300" height="300" fill="#000"/></svg></g>"##
+    )));
+    assert_eq!(p(20, 20), [191, 191, 191, 255]);
 }
 
 /// C6 の 2 回目のレビュー：transform-box の宣言が 1 つあっても、自分の変形の指定のない図形の木を作る見積もりを膨らませない
@@ -5664,7 +5703,7 @@ fn viewports_pass_render_checks() {
     // C6 の 2 回目のレビュー）
     let moved = r##"<style>path,rect{transform-box:stroke-box;transform-origin:50% 50%}</style><path transform="rotate(20)" d="M10 10C30 0 60 40 80 20Q90 60 40 90" stroke="#000" stroke-width="6" fill="#0af"/><g transform="rotate(5)"><rect x="20" y="20" width="30" height="20" stroke="#f00" stroke-width="3" style="transform:inherit;scale:1.2"/></g>"##;
     // 行き先の効かない clip-path の svg（表示の領域で切る）と、大きさ 0 の切らない svg（C6 の 3 回目のレビュー）
-    let dead = r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="40" height="40" clip-path="url(#c)"><rect x="-50" y="-50" width="300" height="300" fill="#08f"/><circle cx="20" cy="20" r="30" fill="#f80"/></svg><svg x="60" y="60" width="0" height="20" viewBox="0 0 10 10" overflow="visible"><rect width="50%" height="20" fill="#0a0"/></svg>"##;
+    let dead = r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="40" height="40" clip-path="url(#c)"><rect x="-50" y="-50" width="300" height="300" fill="#08f"/><circle cx="20" cy="20" r="30" fill="#f80"/></svg><svg x="60" y="60" width="0" height="20" viewBox="0 0 10 10" overflow="visible"><rect width="50%" height="20" fill="#0a0"/></svg><clipPath id="z"><rect x="-5" y="-5" width="30" height="30"/></clipPath><svg x="70" y="10" width="0" height="30" clip-path="url(#z)"><rect width="20" height="20" fill="#f0f"/></svg><svg x="70" y="50" width="0" height="30" clip-path="url(#nope)"><rect width="20" height="20" fill="#f0f"/></svg>"##;
     let mut reached = 0;
     for doc in docs.iter().copied().chain([moved, dead]) {
         for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [3, 2, 0, 9], [8, 40, 40, 0]] {

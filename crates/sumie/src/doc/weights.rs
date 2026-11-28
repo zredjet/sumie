@@ -972,7 +972,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_work(g.max_css_d, 1))
         .saturating_add(grow_work(g.max_points, 16))
         // 描かない入れ物の中を型紙への道に沿ってたどる分（道の入れ物の子を 1 度ずつ見る：文書の要素ごとの重みの和の内）と、
-        // 効果の参照先を型紙に引く（ADR-123）。群は 2 度なめる（表示の領域の切り取りを外すかと、引けない効果。ADR-169 (1)）
+        // 効果の参照先を型紙に引く（ADR-123）。群は 2 度なめる（表示の領域の切り取りを外すかと、引けない効果。ADR-170 (3)）
         .saturating_add(g.all_work)
         .saturating_add(effects.saturating_mul(cost::search(templates)))
         .saturating_add(groups.saturating_mul(2).saturating_add(templates).saturating_mul(cost::OP_STEP))

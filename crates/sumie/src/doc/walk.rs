@@ -478,7 +478,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // まとめと overflow-x の食い違う書き方はまだ描かない。ADR-167 (1)）。表示の領域の大きさが 0 以下のときの描き方も決める
         // marker の要素は箱で切るか（同じ規則。overflow-x の inherit は親の値：親が表示の領域で切るか。Chrome と同じ。木を作る段が
         // marker の型紙の根で読む。C5）
-        let (clips, mut clip_unsure) =
+        let (clips, overflow_unsure) =
             if svg_ns && !box_less && (local == b"svg" || symbol_instance || local == b"marker") {
                 match overflow_x(specs, self.overflow_ids, &self.bufs, budget)? {
                     OverflowX::Clip(c) => (c, false),
@@ -492,6 +492,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             } else {
                 (false, false)
             };
+        // 描き方が決まらない（overflow のほか、use の読めない大きさ。marker が受け継ぐのは overflow の決まらなさだけ。C6 の 5 回目の
+        // レビュー）
+        let mut clip_unsure = overflow_unsure;
         let mut ctm = top.ctm_children.then(&own_transform);
         let mut known_ctm = top.known != 0 && own_known != 0;
         let mut child_ctm = ctm;
@@ -706,7 +709,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             known: known_ctm,
             vp: child_vp,
             in_text: u8::from(top.in_text != 0 || (svg_ns && local == b"text")),
-            clips: if clip_unsure { CLIPS_UNSURE } else { u8::from(clips) },
+            clips: if overflow_unsure { CLIPS_UNSURE } else { u8::from(clips) },
         };
         let expand = self.opts.build && rendered && svg_ns && local == b"use";
         self.push_frame(&top, next, n.first_child, &comp, child, expand.then_some((context, cv_hidden)))?;
@@ -825,13 +828,15 @@ struct ViewportOf {
     vrect: crate::geom::Rect,
     rendered: bool,
     known: bool,
-    /// 描き方が決まらない（切らない形の、use の読めない width・height。木を作る段がまだ描かない。C6 の 3 回目のレビュー）
+    /// 描き方が決まらない（切らない形か自分の clip-path・mask のある形の、use の読めない width・height。木を作る段がまだ描かない。
+    /// C6 の 3 回目のレビュー）
     unsure: bool,
 }
 
 /// 入れ子の svg・use の中の symbol の表示の領域：x・y・width・height（既定 100%）と viewBox。use の参照先は use の width・height が
 /// 勝つ（SVG 2 §5.6）。viewBox が壊れていれば描かない。大きさが 0 以下なら、切る（`clips`）か正しくない viewBox があれば描かず、
-/// ほかは viewBox の変形を使わずに描く。% の基準がなければ解けない印（積み上げの枠を小さくするため分ける。C6）。
+/// ほかは viewBox の変形を使わずに描く。切って自分の clip-path・mask がある形も切らない形と同じに描き、幅 0 の表示の領域を返す
+/// （木を作る段が全部を切るか、自分の効果が引ければ外す）。% の基準がなければ解けない印（積み上げの枠を小さくするため分ける。C6）。
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
 fn viewport_of(
@@ -914,15 +919,17 @@ fn viewport_of(
         // 動かして中身を描く。% の基準は正しい viewBox があればその大きさ、なければ 0 以上にした width・height（Chrome と同じ。
         // marker の ADR-165 (1) と同じ形。C6 の 3 回目のレビュー）
         (Some(w), Some(h)) => {
-            // 自分の clip-path・mask が効けば Chrome は切らずに描くので、まだ描かない（行き先が効くかは木の終わりに決まる。C6 の
-            // 4 回目のレビュー。G）
-            if clips && (comp.clip_set() || comp.mask_set()) {
-                v.unsure = true;
-            } else if clips {
+            // 切って自分の clip-path・mask がある形：自分の効果が効けば Chrome は切らずに切らない形と同じに描くので、同じ変形で子を
+            // 描き、幅 0 の表示の領域（全部を切る）を渡す。木を作る段は自分の効果が引ければ切り取りを外す（C6 の 5 回目のレビュー）
+            let own = clips && (comp.clip_set() || comp.mask_set());
+            if clips && !own {
                 v.rendered = false;
             } else if bad_w || bad_h {
                 v.unsure = true;
             } else {
+                if own {
+                    v.vrect = crate::geom::Rect { x0: x, y0: y, x1: x, y1: y };
+                }
                 v.child_ctm = to;
                 match view_box_of(doc, input, n, budget)? {
                     Some((vb, _)) if vb.w > 0.0 && vb.h > 0.0 => v.child_vp = Some((vb.w, vb.h)),
