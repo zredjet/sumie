@@ -404,12 +404,18 @@ pub(crate) enum PatUse {
 /// 解いた属性から pattern の塗りを作る（`g` は塗りが指した pattern（鎖の頭）：長さを解く文脈。`bbox` は節の座標の箱、
 /// `opacity` は塗りの不透明度）。Chrome と同じ順に、中身がない・タイルの幅か高さが 0 以下・viewBox の幅か高さが 0・決まらない
 /// 変形・逆にできない変形は代わりの色、中身の変形が逆にできなければ塗らない。
-pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, base: &Base) -> Result<PatUse, Error> {
+pub(crate) fn paint_of(
+    g: &PatRec,
+    r: &PatResolved,
+    bbox: Rect,
+    box32: [f32; 4],
+    opacity: f64,
+    base: &Base,
+) -> Result<PatUse, Error> {
     if r.has_children == 0 || r.template == NONE {
         return Ok(PatUse::Fallback);
     }
     let obb = r.units != 1;
-    let (bw, bh) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
     let base = Base {
         viewport: if obb {
             Some((1.0, 1.0))
@@ -434,12 +440,12 @@ pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, ba
     if obb && !(f32r(bbox.x1) - f32r(bbox.x0) > 0.0 && f32r(bbox.y1) - f32r(bbox.y0) > 0.0) {
         return Ok(PatUse::Fallback);
     }
-    // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）。Chrome と同じに、箱の点と割合を f32 に丸めて
-    // f32 で求める（0.3 × 100 は f32 で 30.000002：格子の辺が f64 の 30 と違う。ADR-153）
+    // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）。Chrome と同じに、形ごとの f32 の箱と f32 に丸めた
+    // 割合で f32 で求める（0.3 × 100 は f32 で 30.000002：格子の辺が f64 の 30 と違う。rect は属性の幅そのもの、道の形は点の
+    // 両端の差。ADR-153・ADR-154）
+    let [bx, by, bw32, bh32] = box32;
     let (x, y, w, h) = if obb {
         let f = |v: f64| v as f32;
-        let (bx, by) = (f(bbox.x0), f(bbox.y0));
-        let (bw32, bh32) = (f(bbox.x1) - bx, f(bbox.y1) - by);
         (f64::from(bx + f(x) * bw32), f64::from(by + f(y) * bh32), f64::from(f(w) * bw32), f64::from(f(h) * bh32))
     } else {
         (x, y, w, h)
@@ -479,7 +485,8 @@ pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, ba
             None => return Ok(PatUse::Fallback),
         }
     } else if r.content_units == 2 {
-        Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: 0.0, f: 0.0 }
+        // 中身の倍率もタイルと同じ f32 の箱（Chrome と同じ。ADR-154）
+        Transform { a: f64::from(bw32), b: 0.0, c: 0.0, d: f64::from(bh32), e: 0.0, f: 0.0 }
     } else {
         Transform::IDENTITY
     };

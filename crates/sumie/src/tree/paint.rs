@@ -99,6 +99,9 @@ pub(crate) struct Pending {
     pub(crate) fallback: [f64; 4],
     /// 塗りの不透明度（fill-opacity・stroke-opacity。ADR-143）
     pub(crate) opacity: f64,
+    /// objectBoundingBox の pattern のタイルと中身に使う f32 の箱（x・y・幅・高さ。Chrome と同じに形ごとに作る：rect は属性の
+    /// 値、circle・ellipse は中心 − 半径と半径の 2 倍、ほかは外接矩形の点の f32 の両端の差。ADR-154）
+    pub(crate) box32: [f32; 4],
     pub(crate) node: u32,
     pub(crate) target: u32,
     /// 0 塗り・1 線
@@ -622,7 +625,7 @@ pub(crate) fn resolve_paints(
                         Use::Later(crate::error::Later::Pattern)
                     } else {
                         match pats.get(pi as usize) {
-                            Some(g) => match pattern_paint(g, &r, p.bbox, p.opacity, parts.base)? {
+                            Some(g) => match pattern_paint(g, &r, p.bbox, p.box32, p.opacity, parts.base)? {
                                 PatUse::None => Use::None,
                                 PatUse::Fallback => Use::Fallback,
                                 PatUse::Later(l) => Use::Later(l),

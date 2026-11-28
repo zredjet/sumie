@@ -4767,3 +4767,26 @@ fn patterns_follow_review5() {
     let p = pixel_at(C6);
     assert_eq!((p(1671, 0), p(1672, 0)), ([0, 0, 167, 167], [0, 0, 89, 89]));
 }
+
+const B1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><pattern id="p" width="0.25" height="0.25"><rect x="8.1" y="8.1" width="15" height="30" fill="blue"/></pattern><rect x="8.1" y="8.1" width="120" height="120" fill="url(#p)"/></svg>"##;
+const B2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><pattern id="p" width="0.25" height="0.25"><rect x="8.1" y="8.1" width="15" height="30" fill="blue"/></pattern><path d="M8.1 8.1H128.1V128.1H8.1Z" fill="url(#p)"/></svg>"##;
+const B3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><pattern id="p" width="0.25" height="0.25"><rect x="8.1" y="8.1" width="15" height="30" fill="blue"/></pattern><circle cx="68.1" cy="68.1" r="60" fill="url(#p)"/></svg>"##;
+
+/// C4 の 6 回目のレビューの照らし（ADR-154）：objectBoundingBox の pattern の f32 の箱は形ごと（rect は属性の幅：0.25 × 120 で
+/// 30。同じ形の path は点の両端の差：0.25 × (f32(128.1) − f32(8.1)) で 30.000002 なので 31。circle は 2·f32(r)）。値は Chrome の
+/// 乗算済みの画素（双線形の重みがちょうど半分の点の丸めで 1 違う：前からの差。ADR-154 (3)）。
+#[test]
+fn patterns_follow_review6() {
+    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 1);
+    let b = |v: u8| [0, 0, v, v];
+    for (doc, y, xs, want) in [
+        (B1, 20, [15, 16, 30, 31], [0, 207, 255, 49]),
+        (B2, 20, [15, 16, 30, 31], [24, 178, 234, 71]),
+        (B3, 50, [46, 47, 60, 61], [207, 253, 255, 49]),
+    ] {
+        let p = pixel_at(doc);
+        for (x, w) in xs.into_iter().zip(want) {
+            assert!(near(p(x, y), b(w)), "{doc} ({x}, {y}) {:?} {w}", p(x, y));
+        }
+    }
+}

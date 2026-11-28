@@ -25,7 +25,7 @@ pub(crate) const PAINT_REC_BYTES: u64 = 136;
 pub(crate) const STOP_REC_BYTES: u64 = 40;
 pub(crate) const GRAD_REC_BYTES: u64 = 232;
 pub(crate) const GSTOP_BYTES: u64 = 48;
-pub(crate) const PENDING_BYTES: u64 = 88;
+pub(crate) const PENDING_BYTES: u64 = 104;
 pub(crate) const RESOLVED_BYTES: u64 = 272;
 /// pattern の要素の表と、鎖の覚えの大きさ（C4）
 pub(crate) const PAT_REC_BYTES: u64 = 208;

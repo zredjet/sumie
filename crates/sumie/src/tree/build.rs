@@ -1437,6 +1437,8 @@ fn visit(
     // 幾何：宣言ごとに読むもの（パスのデータと points）は置き場の範囲、図形は節ごとに書く
     let mut shared: Option<Ranges> = None;
     let mut shape = 0u8;
+    // objectBoundingBox の pattern の f32 の箱（rect・circle・ellipse は形の値から。ほかは外接矩形から。ADR-154）
+    let mut obb32: Option<[f32; 4]> = None;
     match local {
         b"path" => {
             if g.d_src == DASH_NONE {
@@ -1455,6 +1457,7 @@ fn visit(
         b"rect" => {
             let (x, y) = (v0(G_X, Axis::X), v0(G_Y, Axis::Y));
             let (w, h) = (v0(G_WIDTH, Axis::X), v0(G_HEIGHT, Axis::Y));
+            obb32 = Some([f32x(x), f32x(y), f32x(w), f32x(h)]);
             let rx = g.used(G_RX, basis(Axis::X));
             let ry = g.used(G_RY, basis(Axis::Y));
             // auto は他方の値、両方 auto なら 0。幅・高さの半分に切り詰める（SVG 2 §10.2）
@@ -1478,6 +1481,7 @@ fn visit(
         b"circle" => {
             let (cx, cy) = (v0(G_CX, Axis::X), v0(G_CY, Axis::Y));
             let r = v0(G_R, Axis::Diag);
+            obb32 = Some(round_box(cx, cy, r, r));
             budget.spend(cost::OP_STEP)?;
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, r, r)?;
@@ -1492,6 +1496,7 @@ fn visit(
                 (None, Some(b)) => (b, b),
                 (Some(a), Some(b)) => (a, b),
             };
+            obb32 = Some(round_box(cx, cy, rx, ry));
             budget.spend(cost::OP_STEP)?;
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, rx, ry)?;
@@ -1678,6 +1683,10 @@ fn visit(
     // グラデーションの塗り：節の座標の箱（objectBoundingBox）と、木の終わりに解く印
     if grads.iter().any(Option::is_some) {
         let bbox = grad_bbox;
+        let box32 = obb32.unwrap_or_else(|| {
+            let (x0, y0) = (f32x(bbox.x0), f32x(bbox.y0));
+            [x0, y0, f32x(bbox.x1) - x0, f32x(bbox.y1) - y0]
+        });
         let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
         for (side, g) in grads.iter().enumerate() {
             let Some((target, fb, opacity)) = *g else { continue };
@@ -1685,6 +1694,7 @@ fn visit(
                 bbox,
                 fallback: fb.map_or([0.0; 4], |col| with_opacity(col, 1.0)),
                 opacity,
+                box32,
                 node,
                 target,
                 side: u8::from(side == 1),
@@ -1865,6 +1875,17 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
             }
         }
     })
+}
+
+/// f32 に丸める（Chrome の objectBoundingBox の箱。ADR-154）。
+fn f32x(v: f64) -> f32 {
+    v as f32
+}
+
+/// circle・ellipse の objectBoundingBox の f32 の箱（中心 − 半径と半径の 2 倍を f32 で。Chrome と同じ。ADR-154）。
+fn round_box(cx: f64, cy: f64, rx: f64, ry: f64) -> [f32; 4] {
+    let (rx, ry) = (f32x(rx), f32x(ry));
+    [f32x(cx) - rx, f32x(cy) - ry, rx * 2.0, ry * 2.0]
 }
 
 /// 「使われたら断る」の印（印にできない種類はここで断る。ADR-150）。

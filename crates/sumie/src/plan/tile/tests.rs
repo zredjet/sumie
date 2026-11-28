@@ -84,6 +84,14 @@ fn grids_ceil_shrink_and_refuse() {
     // 2048² の縮めも f32：3344² は 2049²（f64 なら 2048²）
     let g = grid_of(&pattern_rec([3344.0, 3344.0], Transform::IDENTITY), &Transform::IDENTITY).unwrap();
     assert_eq!((g.w, g.h), (2049, 2049));
+    // 列の長さの 2 乗が f32 で下にあふれて 0 になる倍率も f64 で求める（2⁻⁸⁰ の 2 乗は f32 で 0。2⁸² × 2⁻⁸⁰ = 4）
+    let tiny = 1.0 / 1_208_925_819_614_629_174_706_176.0;
+    let g = grid_of(
+        &pattern_rec([4_835_703_278_458_516_698_824_704.0, 4_835_703_278_458_516_698_824_704.0], Transform::IDENTITY),
+        &scale(tiny, tiny),
+    )
+    .unwrap();
+    assert_eq!((g.w, g.h), (4, 4));
     // 列の長さの 2 乗が f32 であふれる倍率は f64 で求める
     // （2⁻⁵⁰ × 2⁷⁰ = 2²⁰。2⁷⁰ の 2 乗は f32 の最大を超える）
     let g = grid_of(
