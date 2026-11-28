@@ -266,8 +266,9 @@ impl Tree {
                 if vert.kinds & kind == 0 || bufs.on.get(rec.template as usize).is_some_and(|&x| x != 0) {
                     continue;
                 }
-                // non-scaling-stroke の付けた要素は描く木の節だけ（型紙の中の節は木を作る段が断る：入れ子の marker の 3 回目の
-                // レビュー）。描く木の節の変形は根からの変形
+                // non-scaling-stroke の付けた要素は描く木の並びの節だけ（型紙の中の節は木を作る段が断る：入れ子の marker の 3 回目の
+                // レビュー）。描く木の節の変形は根からの変形（描く木の並びに写した mask の中身の節は参照する要素の変形込みで、Chrome の
+                // mask の要素の置き場所の変形と違う：前からの違い。G）
                 let s = marker_scale(rec, top.ctx.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
                 let pre = top.pre.then(&n.transform).then(&vertex_transform(rec, &vert, kind, s));
                 if !pre.finite() {

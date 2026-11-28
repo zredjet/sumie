@@ -71,12 +71,22 @@ pub(crate) fn marker_root(
             }
         }
     }
-    if !(mw > 0.0 && mh > 0.0 && mw.is_finite() && mh.is_finite()) {
+    // 表示の領域が空（markerWidth・markerHeight が 0 以下）：overflow が hidden・scroll なら描かない。visible・auto なら Chrome は
+    // viewBox を使わず（単位の変形。refX・refY は中身の座標）、切り取らずに描く（入れ子の marker の 4 回目のレビュー。ADR-156 (5)
+    // の「0 以下は描かない」は改め）
+    let sized = mw > 0.0 && mh > 0.0;
+    if !(mw.is_finite() && mh.is_finite()) || (!sized && item.clips) {
         return Ok((rec, None));
     }
-    // viewBox → 表示の領域（0, 0, markerWidth, markerHeight）
+    // viewBox → 表示の領域（0, 0, markerWidth, markerHeight）。空の viewBox は描かない
     let view_box = crate::doc::walk::view_box_of(doc, input, n, budget)?;
     let vbt = match view_box {
+        Some((vb, _)) if !sized => {
+            if !(vb.w > 0.0 && vb.h > 0.0) {
+                return Ok((rec, None));
+            }
+            Transform::IDENTITY
+        }
         Some((vb, aspect)) => match crate::values::view_box_transform(&vb, aspect, mw, mh) {
             Some(t) => t,
             None => return Ok((rec, None)),

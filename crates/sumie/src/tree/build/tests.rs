@@ -5022,6 +5022,21 @@ fn markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><marker id="a" orient="45deg/**/" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 -8L40 0L0 8z" fill="red"/></marker><path d="M100 100" marker-end="url(#a)"/></svg>"##,
             vec![((120, 100), [255, 0, 0, 255]), ((115, 115), [0, 0, 0, 0])],
         ),
+        // 表示の領域が空の marker（markerWidth・markerHeight が 0 以下）も overflow が visible・auto なら描く：viewBox を使わず、
+        // refX・refY は中身の座標、切り取らない（Chrome と同じ。入れ子の marker の 4 回目のレビュー）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="a" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="0" markerHeight="20" viewBox="0 0 12 12" refX="3" refY="3"><rect width="6" height="6" fill="red"/></marker><marker id="b" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="-2" markerHeight="20" viewBox="0 0 12 12"><rect width="6" height="6" fill="green"/></marker><marker id="c" overflow="visible" markerWidth="0" refX="1"><rect width="2" height="2" fill="blue"/></marker><marker id="d" markerUnits="userSpaceOnUse" overflow="auto" markerWidth="0"><rect width="6" height="6" fill="purple"/></marker><path d="M50 20L100 20" stroke="#ccc" marker-start="url(#a)"/><path d="M50 60L100 60" stroke="#ccc" marker-start="url(#b)"/><path d="M50 100L100 100" stroke="#ccc" stroke-width="4" marker-start="url(#c)"/><path d="M50 140L100 140" stroke="#ccc" marker-start="url(#d)"/></svg>"##,
+            vec![
+                ((48, 18), [255, 0, 0, 255]),
+                ((46, 16), [255, 255, 255, 255]),
+                ((53, 62), [0, 128, 0, 255]),
+                ((57, 62), [255, 255, 255, 255]),
+                ((51, 101), [0, 0, 255, 255]),
+                ((46, 96), [255, 255, 255, 255]),
+                ((53, 142), [128, 0, 128, 255]),
+                ((57, 142), [255, 255, 255, 255]),
+            ],
+        ),
     ] {
         let p = pixel_at(doc);
         for ((x, y), want) in pts {
@@ -5181,9 +5196,10 @@ fn nested_markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" overflow="visible"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
             vec![((45, 45), [0, 255, 0, 255])],
         ),
-        // 表示の領域が空の中の marker の文脈の側も外へ伝えない（入れ子の marker の 3 回目のレビュー）
+        // 表示の領域が空で切る（overflow が既定の hidden）中の marker は描かず、文脈の側も外へ伝えない（入れ子の marker の 3 回目・
+        // 4 回目のレビュー）
         (
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="0"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" markerUnits="userSpaceOnUse" markerWidth="0"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
             vec![((45, 45), [0, 255, 0, 255])],
         ),
     ] {
@@ -5311,5 +5327,19 @@ fn nested_marker_estimates_hold() {
             Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::NotYet(Later::Marker), "{d}"),
             r => panic!("{:?} {d}", r.map(|t| t.nodes.len())),
         }
+    }
+    // pattern の中身でも同じに断る。userSpaceOnUse の marker・太さ 0・描かない marker は断らない
+    let pat = |attrs: &str, mk: &str| {
+        format!(
+            r##"<marker id="B" {mk}><rect width="2" height="2" fill="blue"/></marker><pattern id="p" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M10 10 L50 10" stroke="none" vector-effect="non-scaling-stroke" marker-start="url(#B)" {attrs}/></pattern><rect width="100" height="100" fill="url(#p)"/>"##
+        )
+    };
+    assert_eq!(not_yet(&pat(r##"stroke-width="4""##, "")), Later::Marker);
+    for (attrs, mk) in [
+        (r##"stroke-width="4""##, r##"markerUnits="userSpaceOnUse""##),
+        (r##"stroke-width="0""##, ""),
+        (r##"stroke-width="4""##, r##"markerHeight="0""##),
+    ] {
+        assert!(build(&svg(&pat(attrs, mk))).is_ok(), "{attrs} {mk}");
     }
 }
