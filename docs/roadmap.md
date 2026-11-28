@@ -159,7 +159,8 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   marker の輪をまとめて Chrome で照らしてから refs の `remove_cycles` を変える。clip・mask の輪の既知の差（ADR-123 (7)）と入れ子の
   marker の段の数の差。2026-11-29、ユーザーの判断。ADR-164 (2)）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
-  要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く（ADR-164 (1)）
+  要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
+  （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
 
 **完了条件**：ここまでの機能の集まりで基準を満たす／Kura の pattern・mask の爆弾（巨大なタイル・objectBoundingBox の
 入れ子 24 段・曲線をタイルいっぱいに 3,000 回描き直す形・0.0001 の破線 1,000 本）を描く前に断るか、上限の内で描く／Kura の
