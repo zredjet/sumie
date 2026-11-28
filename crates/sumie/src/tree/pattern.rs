@@ -434,8 +434,16 @@ pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, ba
     if obb && !(f32r(bbox.x1) - f32r(bbox.x0) > 0.0 && f32r(bbox.y1) - f32r(bbox.y0) > 0.0) {
         return Ok(PatUse::Fallback);
     }
-    // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）
-    let (x, y, w, h) = if obb { (bbox.x0 + x * bw, bbox.y0 + y * bh, w * bw, h * bh) } else { (x, y, w, h) };
+    // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）。Chrome と同じに、箱の点と割合を f32 に丸めて
+    // f32 で求める（0.3 × 100 は f32 で 30.000002：格子の辺が f64 の 30 と違う。ADR-153）
+    let (x, y, w, h) = if obb {
+        let f = |v: f64| v as f32;
+        let (bx, by) = (f(bbox.x0), f(bbox.y0));
+        let (bw32, bh32) = (f(bbox.x1) - bx, f(bbox.y1) - by);
+        (f64::from(bx + f(x) * bw32), f64::from(by + f(y) * bh32), f64::from(f(w) * bw32), f64::from(f(h) * bh32))
+    } else {
+        (x, y, w, h)
+    };
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) {
         return Ok(PatUse::Fallback);
     }

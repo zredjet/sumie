@@ -4741,3 +4741,29 @@ fn every_later_has_a_template_code() {
     assert_eq!(crate::tree::code_later(0), None);
     assert_eq!(crate::tree::code_later(16), None);
 }
+
+const C1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 100 100"><pattern id="p" patternUnits="userSpaceOnUse" width="100" height="100" patternTransform="scale(0.4)"><rect width="50" height="100" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;
+const C2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><pattern id="i" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(30)"><rect width="10" height="20" fill="red"/></pattern><pattern id="o" patternUnits="userSpaceOnUse" width="100" height="100" patternTransform="scale(0.7)"><rect width="100" height="100" fill="url(#i)"/></pattern><rect width="100" height="100" fill="url(#o)"/></svg>"##;
+const C3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="70" viewBox="0 0 100 100"><pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(30)"><rect width="10" height="20" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;
+const C4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><pattern id="p" width="0.3" height="0.3"><rect width="15" height="30" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;
+const C5: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(30) scale(0.7)"><rect width="10" height="20" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;
+const C6: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="10"><pattern id="p" patternUnits="userSpaceOnUse" width="3344" height="3344"><rect width="1672" height="3344" fill="blue"/></pattern><rect width="1700" height="10" fill="url(#p)"/></svg>"##;
+
+/// C4 の 5 回目のレビューの照らし（ADR-153）：格子の線形の部分は因子を f32 に丸めて項ごとに倍精度で掛けて足し f32 に丸める
+/// （根の viewBox × patternTransform・入れ子・回転）、objectBoundingBox のタイルは箱の点と割合を f32 にして f32 で求める、2048² の
+/// 縮めも f32（3344² は 2049²）（値は Chrome の乗算済みの画素）。
+#[test]
+fn patterns_follow_review5() {
+    let p = pixel_at(C1);
+    assert_eq!((p(7, 0), p(8, 0)), ([0, 0, 195, 195], [0, 0, 60, 60]));
+    let p = pixel_at(C2);
+    assert_eq!((p(7, 0), p(8, 0)), ([192, 0, 0, 192], [0; 4]));
+    let p = pixel_at(C3);
+    assert_eq!((p(7, 0), p(8, 0)), ([0, 0, 192, 192], [0; 4]));
+    let p = pixel_at(C4);
+    assert_eq!((p(14, 0), p(15, 0)), ([0, 0, 194, 194], [0, 0, 62, 62]));
+    let p = pixel_at(C5);
+    assert_eq!((p(7, 0), p(8, 0)), ([0, 0, 163, 163], [0, 0, 44, 44]));
+    let p = pixel_at(C6);
+    assert_eq!((p(1671, 0), p(1672, 0)), ([0, 0, 167, 167], [0, 0, 89, 89]));
+}

@@ -1,7 +1,7 @@
 //! pattern のタイル（M3 の C4。ADR-114 (3)・ADR-113 (5)・ADR-148）。
 //!
 //! タイルは描く座標系の解像度の格子で描く：格子の辺はタイルの辺 × 描く変形（節 → 描く座標 × タイル → 節）の線形の部分の列の
-//! 長さを切り上げ（面積が 2048² を超えれば縦横を同じ比で縮めてから。どれも Chrome と同じに f32 で。ADR-152）、中身は格子に
+//! 長さを切り上げ（面積が 2048² を超えれば縦横を同じ比で縮めてから。Chrome と同じ丸めの f32 で。ADR-152・ADR-153）、中身は格子に
 //! 合うように引き伸ばして描く。同じ型紙・同じ格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が
 //! 使う区間）に抑える：参照が 1 つ（同じ節で格子への写しも同じ参照は 1 つ。ADR-150。空の箱の参照は数えない。ADR-151）ならその
 //! 項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
@@ -31,7 +31,7 @@ pub(crate) fn grid_of(rec: &PaintRec, t: &Transform) -> Option<Grid> {
     if !(tw > 0.0 && th > 0.0) {
         return None;
     }
-    let (w, h) = match grid_side_f32(&tt, tw, th) {
+    let (w, h) = match grid_side_f32(&linear_f32(t, &rec.to_node), tw, th) {
         Some(wh) => wh,
         None => grid_side_f64(&tt, tw, th)?,
     };
@@ -45,15 +45,25 @@ pub(crate) fn grid_of(rec: &PaintRec, t: &Transform) -> Option<Grid> {
     (g.finite() && inv.finite()).then_some(Grid { g, inv, w: w as u32, h: h as u32 })
 }
 
-/// 格子の辺（最小 1）を f32 で求める（Chrome の格子と同じ丸め：変形の線形の部分とタイルの辺を f32 にし、列の長さ・辺の長さ・
-/// 面積・縮めの比・切り上げを f32 で。実数の積がちょうど整数になる辺で f64 と 1 違いうる。ADR-152）。f32 であふれるか描けない形
-/// なら None（f64 で求め直す）。
-fn grid_side_f32(tt: &Transform, tw: f64, th: f64) -> Option<(f64, f64)> {
+/// 描く変形 `t` × タイル → 節の変形 `n` の線形の部分の 4 項（a・b・c・d）を Chrome と同じ丸めで求める：どちらの因子も f32 に
+/// 丸め、項ごとに倍精度で掛けて足し（f32 どうしの積は倍精度でちょうど）、f32 に丸める（倍率の組み合わせ（viewBox ×
+/// patternTransform・入れ子・要素の変形）でも Chrome の格子と同じ辺になる。ADR-153）。
+fn linear_f32(t: &Transform, n: &Transform) -> [f32; 4] {
+    let f = |v: f64| f64::from(v as f32);
+    let (ta, tb, tc, td) = (f(t.a), f(t.b), f(t.c), f(t.d));
+    let (na, nb, nc, nd) = (f(n.a), f(n.b), f(n.c), f(n.d));
+    [(ta * na + tc * nb) as f32, (tb * na + td * nb) as f32, (ta * nc + tc * nd) as f32, (tb * nc + td * nd) as f32]
+}
+
+/// 格子の辺（最小 1）を f32 で求める（Chrome の格子と同じ丸め：線形の部分の 4 項 `m`（[`linear_f32`]）とタイルの辺を f32 にし、
+/// 列の長さ（2 乗の和の平方根）・辺の長さ・面積・縮めの比・切り上げを f32 で。実数の積がちょうど整数になる辺で f64 と 1 違いうる。
+/// ADR-152・ADR-153）。f32 で上か下にあふれる（列の長さの 2 乗・面積が無限か 0）か描けない形なら None（f64 で求め直す）。
+fn grid_side_f32(m: &[f32; 4], tw: f64, th: f64) -> Option<(f64, f64)> {
     let f = |v: f64| v as f32;
-    let (a, b, c, d) = (f(tt.a), f(tt.b), f(tt.c), f(tt.d));
+    let [a, b, c, d] = *m;
     let sx = (a * a + b * b).sqrt();
     let sy = (c * c + d * d).sqrt();
-    let (mut fw, mut fh) = ((sx * f(tw)).abs(), (sy * f(th)).abs());
+    let (mut fw, mut fh) = (sx * f(tw), sy * f(th));
     let area = fw * fh;
     if !(fw > 0.0 && fh > 0.0 && area.is_finite()) {
         return None;
@@ -64,11 +74,11 @@ fn grid_side_f32(tt: &Transform, tw: f64, th: f64) -> Option<(f64, f64)> {
         fw *= k;
         fh *= k;
     }
-    let side = |v: f32| -> Option<f64> {
+    let side = |v: f32| {
         let c = f64::from(v.ceil());
-        c.is_finite().then_some(if c >= 1.0 { c } else { 1.0 })
+        if c >= 1.0 { c } else { 1.0 }
     };
-    Some((side(fw)?, side(fh)?))
+    Some((side(fw), side(fh)))
 }
 
 /// 格子の辺（最小 1）を f64 で求める（f32 であふれる大きさの変形だけ）。

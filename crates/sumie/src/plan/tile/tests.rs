@@ -77,6 +77,13 @@ fn grids_ceil_shrink_and_refuse() {
     // f32 で 7 ちょうど
     let g = grid_of(&pattern_rec([50.0, 25.0], Transform::IDENTITY), &scale(0.6, 0.28)).unwrap();
     assert_eq!((g.w, g.h), (31, 7));
+    // 倍率の組み合わせは、因子を f32 に丸めて項ごとに倍精度で掛けて足し f32 に丸める：0.4 × 0.4 は 0.16000001 なので
+    // 100 の辺は 16.000002 で 17（f64 で掛けてから丸めると 0.16 で 16）
+    let g = grid_of(&pattern_rec([100.0, 100.0], scale(0.4, 0.4)), &scale(0.4, 0.4)).unwrap();
+    assert_eq!((g.w, g.h), (17, 17));
+    // 2048² の縮めも f32：3344² は 2049²（f64 なら 2048²）
+    let g = grid_of(&pattern_rec([3344.0, 3344.0], Transform::IDENTITY), &Transform::IDENTITY).unwrap();
+    assert_eq!((g.w, g.h), (2049, 2049));
     // 列の長さの 2 乗が f32 であふれる倍率は f64 で求める
     // （2⁻⁵⁰ × 2⁷⁰ = 2²⁰。2⁷⁰ の 2 乗は f32 の最大を超える）
     let g = grid_of(
