@@ -5452,6 +5452,87 @@ fn viewports_follow_chrome() {
     );
 }
 
+/// C6 の 2 回目のレビュー：revert・inherit とまとめ・長い名前の組、use の中の svg・mask と pattern の中の入れ子の svg、
+/// transform-box の図形の objectBoundingBox の clip-path を Chrome と照らす（照らしは scratchpad の c6/r2）。
+#[test]
+fn viewports_follow_chrome_round2() {
+    let white = [255, 255, 255, 255];
+    let blue = [0, 0, 255, 255];
+    // revert は UA の規則の hidden を書いたのと同じ：1 つなら切り、もう一方と食い違えばまだ描かない（順に依らずに勝たせない）
+    let nested = |style: &str| {
+        svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/><svg x="10" y="10" width="40" height="40" style="{style}"><rect x="-5" y="-5" width="80" height="80" fill="blue"/></svg>"##
+        ))
+    };
+    assert_eq!(pixel_at(&nested("overflow:revert"))(60, 60), white);
+    assert_eq!(pixel_at(&nested("overflow-x:revert"))(60, 60), white);
+    for style in ["overflow-x:visible;overflow:revert", "overflow:visible;overflow-x:revert"] {
+        assert_eq!(nyet_of(&nested(style)), Later::Viewport, "{style}");
+    }
+    // marker の inherit は overflow-x の値だけ（overflow-y: inherit は見ない：UA の hidden で切る）。根の svg・overflow が visible の
+    // 入れ子の svg の子の inherit は切らない
+    let marker = |style: &str, wrap: bool| {
+        let m = format!(
+            r##"<marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="{style}"><rect width="30" height="30" fill="blue"/></marker><path d="M20 20L80 20" marker-start="url(#m)"/>"##
+        );
+        let body = if wrap { format!(r##"<svg width="100" height="100" overflow="visible">{m}</svg>"##) } else { m };
+        svg(&format!(r##"<rect width="100" height="100" fill="#fff"/>{body}"##))
+    };
+    assert_eq!(pixel_at(&marker("overflow-y: inherit", false))(40, 40), white);
+    assert_eq!(pixel_at(&marker("overflow-x: inherit", false))(40, 40), blue);
+    assert_eq!(pixel_at(&marker("overflow: inherit", true))(40, 40), blue);
+    for style in [
+        "overflow: hidden; overflow-x: inherit",
+        "overflow: inherit; overflow-x: clip",
+        "overflow-x:visible;overflow:revert",
+    ] {
+        assert_eq!(nyet_of(&marker(style, false)), Later::Viewport, "{style}");
+    }
+    // use の中の svg も use の幅と高さの表示の領域で切る
+    let p = pixel_at(&svg(
+        r##"<rect width="100" height="100" fill="#fff"/><defs><svg id="s" viewBox="0 0 10 10"><rect width="20" height="20" fill="blue"/></svg></defs><use href="#s" x="10" y="10" width="20" height="20"/>"##,
+    ));
+    assert_eq!((p(25, 25), p(35, 35)), (blue, white));
+    // mask と pattern の中の入れ子の svg も切る
+    let p = pixel_at(&svg(
+        r##"<rect width="100" height="100" fill="#fff"/><mask id="k"><svg x="10" y="10" width="30" height="30"><rect width="100" height="100" fill="#fff"/></svg></mask><rect width="100" height="100" fill="red" mask="url(#k)"/><pattern id="p" width="40" height="40" patternUnits="userSpaceOnUse"><svg x="5" y="5" width="10" height="10"><rect width="40" height="40" fill="green"/></svg></pattern><rect x="50" y="50" width="40" height="40" fill="url(#p)"/>"##,
+    ));
+    assert_eq!(
+        (p(5, 5), p(20, 20), p(52, 52), p(57, 57), p(62, 62)),
+        (white, [255, 0, 0, 255], [0, 128, 0, 255], white, white)
+    );
+    // transform-box の図形の objectBoundingBox の clip-path は、図形の箱（変形の前）の左半分を回したもの（親の g の移動も掛ける）
+    let p = pixel_at(&svg(
+        r##"<rect width="100" height="100" fill="#fff"/><clipPath id="c" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath><g transform="translate(10 10)"><rect x="10" y="10" width="40" height="20" fill="blue" clip-path="url(#c)" style="transform-box:fill-box;transform-origin:center;transform:rotate(90deg)"/></g>"##,
+    ));
+    assert_eq!((p(40, 25), p(40, 35), p(30, 30)), (blue, white, white));
+}
+
+/// C6 の 2 回目のレビュー：transform-box の宣言が 1 つあっても、自分の変形の指定のない図形の木を作る見積もりを膨らませない
+/// （fill-box は線の箱を数えない）。
+#[test]
+fn transform_box_does_not_inflate_estimates() {
+    let paths =
+        "<path d=\"M0 0C10 20 30 40 50 60C70 80 90 10 20 30C40 50 60 70 80 90\" stroke=\"#000\"/>".repeat(2_000);
+    let work = |extra: &str| {
+        let doc = svg(&format!("{paths}{extra}"));
+        let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        d.estimate_build(&Never).unwrap().work
+    };
+    let base = work("");
+    let fill = work(r##"<rect width="1" height="1" fill="none" style="transform-box:fill-box"/>"##);
+    let stroke =
+        work(r##"<rect width="1" height="1" fill="none" style="transform-box:stroke-box;transform:rotate(1deg)"/>"##);
+    assert!(fill <= base + base / 50, "{fill} {base}");
+    assert!(stroke <= base + base / 50, "{stroke} {base}");
+    // 変形の指定のある図形は数える（見積もり ≥ 実際は fuzzing の確かめ）
+    let moved = paths.replace("stroke=", "style=\"transform-box:stroke-box;transform:rotate(10deg)\" stroke=");
+    let doc = svg(&moved);
+    let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert!(d.estimate_build(&Never).unwrap().work > base, "{base}");
+    build(&doc).unwrap();
+}
+
 /// C6 の 1 回目のレビュー：表示の領域の切り取りと transform-box の文書で、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際
 /// （`fuzzing::render_ops` の確かめ。倍率と範囲を変える）。
 #[test]
@@ -5461,8 +5542,11 @@ fn viewports_pass_render_checks() {
         r##"<symbol id="s" viewBox="0 0 10 10"><rect x="-5" y="-5" width="20" height="20" fill="red" style="mix-blend-mode:multiply"/></symbol><rect width="100" height="100" fill="#0f0"/><use href="#s" x="15" y="15" width="30" height="30" transform="rotate(20 30 30)"/><use href="#s" x="55" y="55" width="30" height="20" opacity=".5"/>"##,
         r##"<clipPath id="c"><rect x="5" y="5" width="60" height="60" style="transform-box:fill-box;transform-origin:center;transform:rotate(30deg)"/></clipPath><svg x="20" y="20" width="60" height="60" clip-path="url(#c)"><rect x="-20" y="-20" width="200" height="200" fill="#08f"/></svg><rect x="10" y="70" width="30" height="10" stroke="#000" stroke-width="3" fill="#f0f" style="transform-box:stroke-box;transform-origin:50% 50%;transform:rotate(15deg) translate(10%, 0)"/>"##,
     ];
+    // 規則の transform-box と属性の transform・transform: inherit の図形（木を作る段の見積もりが要素ごとの変形の指定で数える。
+    // C6 の 2 回目のレビュー）
+    let moved = r##"<style>path,rect{transform-box:stroke-box;transform-origin:50% 50%}</style><path transform="rotate(20)" d="M10 10C30 0 60 40 80 20Q90 60 40 90" stroke="#000" stroke-width="6" fill="#0af"/><g transform="rotate(5)"><rect x="20" y="20" width="30" height="20" stroke="#f00" stroke-width="3" style="transform:inherit;scale:1.2"/></g>"##;
     let mut reached = 0;
-    for doc in docs {
+    for doc in docs.iter().copied().chain([moved]) {
         for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [3, 2, 0, 9], [8, 40, 40, 0]] {
             let mut data = head.to_vec();
             data.extend_from_slice(svg(doc).as_bytes());
@@ -5471,7 +5555,7 @@ fn viewports_pass_render_checks() {
             reached += usize::from(out.reached);
         }
     }
-    assert!(reached >= 15, "{reached}");
+    assert!(reached >= 20, "{reached}");
 }
 
 fn nyet_of(doc: &str) -> Later {

@@ -124,8 +124,11 @@ pub(crate) struct Globals {
     max_clip_shape: u64,
     /// url でも none でもない clip-path の宣言がある（図形ごとに線の箱を求めうる。ADR-133）
     any_shape_clip: bool,
-    /// `transform-box` を書いた要素がある（view-box でない参照の箱の図形は、木を作る段が外接矩形と線の箱を求める。C6）
+    /// `transform-box` を書いた要素がある（view-box でない参照の箱で変形を解く図形は、木を作る段が外接矩形を求める。C6）
     any_tbox: bool,
+    /// stroke-box・border-box になりうる `transform-box` の宣言がある（fill-box・content-box・view-box でない値か、全体の言葉。
+    /// 木を作る段が線の箱も求める。C6 の 2 回目のレビュー）
+    any_sbox: bool,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
 }
@@ -485,6 +488,9 @@ pub(crate) fn node_weights<'b>(
             }
             if p == tbox_id {
                 g.any_tbox = true;
+                if !g.any_sbox {
+                    g.any_sbox = stroke_box_possible(&bufs, s, budget)?;
+                }
             }
             if s.wide == WIDE_NONE && marker_ids.contains(&p) {
                 g.max_marker = g.max_marker.max(s.value.len() as u64);
@@ -601,6 +607,9 @@ pub(crate) fn node_weights<'b>(
     let isolation_id = lookup(b"isolation", false);
     let clip_id = lookup(b"clip-path", false);
     let mask_id = lookup(b"mask-image", false);
+    // 自分の変形の指定（属性の transform も。全体の言葉も）：transform-box の参照の箱で解くのはこれのある図形だけ（C6 の 2 回目の
+    // レビュー）
+    let moves = [b"transform".as_slice(), b"translate", b"rotate", b"scale"].map(|n| lookup(n, false));
     let mut groupish: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     let mut sweep = Sweep::new(budget);
     for (i, node) in nodes.iter().enumerate() {
@@ -635,6 +644,7 @@ pub(crate) fn node_weights<'b>(
         // 文脈（文書と、節を含む影の木）ごとに数え、いちばん大きいものを使う（ADR-114 (8)）
         let mut grp = false;
         let mut shaped = false;
+        let mut moved = false;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
         let mut own_d: Option<PathCount> = None;
@@ -650,6 +660,9 @@ pub(crate) fn node_weights<'b>(
                 // CSS の基本の形の clip-path になりうる（url の値も数える：安全側。ADR-130）
                 if p == clip_id {
                     shaped = true;
+                }
+                if moves.contains(&p) {
+                    moved = true;
                 }
                 // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
                 if Some(s.prop) != d_id && Some(s.prop) != dash_id {
@@ -793,10 +806,11 @@ pub(crate) fn node_weights<'b>(
                 } else {
                     0
                 })
-                // transform-box の参照の箱（外接矩形と線の箱。transform-box を書いた文書だけ。C6）
-                .saturating_add(if g.any_tbox {
-                    segs.saturating_mul(cost::BOUNDS_SEGMENT.saturating_mul(2))
-                        .saturating_add(curve_work)
+                // transform-box の参照の箱（外接矩形と、stroke-box・border-box なら線の箱。transform-box を書いた文書の、自分の変形の
+                // 指定がある図形だけ。C6・C6 の 2 回目のレビュー）
+                .saturating_add(if g.any_tbox && moved {
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT.saturating_mul(if g.any_sbox { 2 } else { 1 }))
+                        .saturating_add(if g.any_sbox { curve_work } else { 0 })
                         .saturating_add(cost::OP_STEP.saturating_mul(32))
                 } else {
                     0
@@ -815,6 +829,29 @@ pub(crate) fn node_weights<'b>(
 }
 
 /// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
+/// `transform-box` の宣言 `s` が stroke-box・border-box になりうるか（fill-box・content-box・view-box でない値か全体の言葉。C6 の
+/// 2 回目のレビュー）。
+#[inline(never)]
+fn stroke_box_possible(
+    bufs: &crate::style::computed::Bufs<'_>,
+    s: &Specified,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    if s.wide != WIDE_NONE {
+        return Ok(true);
+    }
+    let budget = budget_ref(budget);
+    let mut v = crate::values::Values::new(bufs.of(s.src), s.value, budget);
+    let plain =
+        (v.eat_ident(b"fill-box")? || v.eat_ident(b"content-box")? || v.eat_ident(b"view-box")?) && v.at_end()?;
+    Ok(!plain)
+}
+
+/// 借りの長さを揃える（`Values` は `&'b Budget<'b>` を受ける）。
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
+}
+
 fn contexts<'s>(styles: &'s Styles, sweep: &'s Sweep<'_>, i: u32) -> impl Iterator<Item = &'s Specified> + 's {
     core::iter::once(NONE).chain(sweep.active().iter().copied()).flat_map(move |r| styles.of_in(r, i).iter())
 }
@@ -909,6 +946,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let frames = e.depth.saturating_add(g.max_depth).saturating_add(1);
     // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 4 つまで）
     let tasks = frames.saturating_add(templates).saturating_mul(4);
+    // 開いた要素の積み上げ：段ごとに 1 つと、表示の領域の切り取りの群（群の内）と、marker の型紙の根の上の marker の群（型紙の内）
+    // （C6 の 2 回目のレビュー）
+    let opens = frames.saturating_add(groups).saturating_add(templates);
     let ctxs = e.depth.saturating_add(1);
     let key_size = KEY_BYTES;
     let slot_size = SLOT_BYTES;
@@ -927,7 +967,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // 積み上げにある数の表・たどる段と use の文脈の積み上げ・一時の置き場
         .saturating_add(cost::fill(g.nodes.saturating_mul(4)))
         .saturating_add(grow_work(frames, frame))
-        .saturating_add(grow_work(frames, OPEN_BYTES))
+        .saturating_add(grow_work(opens, OPEN_BYTES))
         .saturating_add(grow_work(ctxs, ctx))
         .saturating_add(grow_work(g.max_css_d, 1))
         .saturating_add(grow_work(g.max_points, 16))
@@ -1051,7 +1091,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(keys.saturating_mul(slot_size))
         .saturating_add(g.nodes.saturating_mul(4))
         .saturating_add(grow_bytes(frames, frame))
-        .saturating_add(grow_bytes(frames, OPEN_BYTES))
+        .saturating_add(grow_bytes(opens, OPEN_BYTES))
         .saturating_add(grow_bytes(tasks, TASK_BYTES))
         .saturating_add(grow_bytes(frames, 4))
         .saturating_add(templates.saturating_mul(5))

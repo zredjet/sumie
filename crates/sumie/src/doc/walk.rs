@@ -47,11 +47,11 @@ pub(crate) struct WalkItem {
     pub(crate) rendered: bool,
     /// 要素の長さの % の基準（最も近い表示の領域。決まらなければ None）
     pub(crate) viewport: Option<(f64, f64)>,
-    /// 子を表示の領域で切る（入れ子の svg・use の中の symbol で、`overflow` が visible・auto でないもの。marker は型紙の根の
-    /// 箱の切り取り。ADR-89 (1)・C6）
+    /// 子を表示の領域で切る（入れ子の svg・use の中の symbol で、計算した `overflow-x` が hidden・scroll・clip のもの。marker は
+    /// 型紙の根の箱の切り取り。ADR-89 (1)・ADR-167 (1)）
     pub(crate) clips: bool,
-    /// overflow で切るかが決まらない（まとめと overflow-x の両方を書いて食い違う・inherit。木を作る段がまだ描かない。C6 の 1 回目の
-    /// レビュー）
+    /// overflow で切るかが決まらない（まとめと overflow-x の両方を書いて食い違う・inherit（marker の inherit は除く）。木を作る段が
+    /// まだ描かない。ADR-167 (1)）
     pub(crate) clip_unsure: bool,
     /// 入れ子の svg・use の中の symbol の表示の領域（`ctm` の座標系の x・y・x ＋ width・y ＋ height。決まらなければ空。C6）
     pub(crate) vrect: crate::geom::Rect,
@@ -524,18 +524,16 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             known_ctm = false;
             rendered = false;
         }
-        // 表示の領域で切るか（入れ子の svg・use の中の symbol。overflow が visible・auto なら切らない）
-        // marker の要素は箱で切るか（UA の規則で hidden。overflow: inherit は親の値：親が表示の領域で切るか。Chrome と同じ。木を
-        // 作る段が marker の型紙の根で読む。C5）
+        // 表示の領域で切るか（入れ子の svg・use の中の symbol。計算した overflow-x が hidden・scroll・clip なら切る。inherit と、
+        // まとめと overflow-x の食い違う書き方はまだ描かない。ADR-167 (1)）
+        // marker の要素は箱で切るか（同じ規則。overflow-x の inherit は親の値：親が表示の領域で切るか。Chrome と同じ。木を作る段が
+        // marker の型紙の根で読む。C5）
         let (clips, clip_unsure) = if svg_ns && !box_less && (local == b"svg" || symbol_instance || local == b"marker")
         {
-            if local == b"marker" && overflow_inherits(specs, self.overflow_ids, budget)? {
-                (top.clips != 0, false)
-            } else {
-                match overflow_x(specs, self.overflow_ids, &self.bufs, budget)? {
-                    Some(c) => (c, false),
-                    None => (false, true),
-                }
+            match overflow_x(specs, self.overflow_ids, &self.bufs, budget)? {
+                OverflowX::Clip(c) => (c, false),
+                OverflowX::Inherit if local == b"marker" => (top.clips != 0, false),
+                OverflowX::Inherit | OverflowX::Unsure => (false, true),
             }
         } else {
             (false, false)
@@ -908,32 +906,27 @@ fn viewport_of(
     Ok(v)
 }
 
-/// 要素の `overflow`・`overflow-x`・`overflow-y` のどれかが `inherit` か（C5）。
-fn overflow_inherits(
-    specs: &[crate::style::cascade::Specified],
-    ids: [Option<crate::style::props::PropertyId>; 3],
-    budget: &Budget<'_>,
-) -> Result<bool, Error> {
-    for s in specs {
-        budget.spend(cost::OP_STEP)?;
-        if ids.contains(&Some(s.prop)) && s.wide == crate::style::cascade::WIDE_INHERIT {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// 計算した overflow-x から決まる切り取り（[`overflow_x`]。C6 の 1・2 回目のレビュー）。
+#[derive(Clone, Copy)]
+enum OverflowX {
+    /// 切るか（hidden・scroll・clip なら真）
+    Clip(bool),
+    /// 計算した値が親の値（まとめか overflow-x の inherit で、もう一方が書いていないか inherit）
+    Inherit,
+    /// まとめと overflow-x の両方を書いて食い違う（勝ち負けが節の勝った宣言に残らない）
+    Unsure,
 }
 
 /// 要素が overflow で切るか（Chrome と同じに計算した overflow-x だけを見る：hidden・scroll・clip なら切り、visible・auto・overlay は
 /// 切らない。overflow-y は見ない（visible は他の軸に合わせて auto になるだけ））。overflow-x はまとめの最初の言葉か長い名前の値で、
-/// どちらも書いていなければ UA の規則の hidden。まとめと長い名前の両方を書いて切るかが食い違えば勝ち負けが残らないので None、
-/// inherit も None（木を作る段がまだ描かない）。initial・unset は visible、revert は UA の規則。`specs` は要素の指定の値（C6 の
-/// 1 回目のレビュー）。
+/// どちらも書いていなければ UA の規則の hidden。initial・unset は visible、revert は UA の規則の hidden を書いたのと同じ（ADR-116 (1)。
+/// 書いていないのと同じにすると、もう一方の書き方が順に依らず勝つ）。`specs` は要素の指定の値（C6 の 1・2 回目のレビュー）。
 fn overflow_x(
     specs: &[crate::style::cascade::Specified],
     ids: [Option<crate::style::props::PropertyId>; 3],
     bufs: &Bufs<'_>,
     budget: &Budget<'_>,
-) -> Result<Option<bool>, Error> {
+) -> Result<OverflowX, Error> {
     let budget = budget_ref(budget);
     // 書いた宣言の x の値が切るか（書いていなければ None、inherit は Some(None)）
     let read = |id: Option<crate::style::props::PropertyId>| -> Result<Option<Option<bool>>, Error> {
@@ -945,8 +938,8 @@ fn overflow_x(
             match s.wide {
                 crate::style::cascade::WIDE_NONE => {}
                 crate::style::cascade::WIDE_INHERIT => return Ok(Some(None)),
-                // revert は既定の規則（入れ子の svg・symbol・marker は hidden）：書いていないときと同じ（ADR-116 (1)）
-                crate::style::cascade::WIDE_REVERT => return Ok(None),
+                // revert は既定の規則（入れ子の svg・symbol・marker は hidden）
+                crate::style::cascade::WIDE_REVERT => return Ok(Some(Some(true))),
                 _ => return Ok(Some(Some(false))),
             }
             let mut v = Values::new(bufs.of(s.src), s.value, budget);
@@ -956,12 +949,13 @@ fn overflow_x(
         }
         Ok(None)
     };
+    let of = |v: Option<bool>| v.map_or(OverflowX::Inherit, OverflowX::Clip);
     let [all, x, _] = ids;
     Ok(match (read(all)?, read(x)?) {
-        (Some(Some(a)), Some(Some(b))) if a == b => Some(a),
-        (Some(_), Some(_)) => None,
-        (Some(v), None) | (None, Some(v)) => v,
-        (None, None) => Some(true),
+        (Some(a), Some(b)) if a == b => of(a),
+        (Some(_), Some(_)) => OverflowX::Unsure,
+        (Some(v), None) | (None, Some(v)) => of(v),
+        (None, None) => OverflowX::Clip(true),
     })
 }
 
