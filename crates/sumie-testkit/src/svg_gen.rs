@@ -761,6 +761,9 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
                 "<defs><marker id=\"gk\" viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"context-stroke\"/></marker></defs>",
                 "<defs><marker id=\"gk\" markerWidth=\"12\" markerHeight=\"8\" markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\" overflow=\"visible\" opacity=\".6\"><circle cx=\"3\" cy=\"3\" r=\"5\" fill=\"url(#grad) orange\"/></marker></defs>",
                 "<defs><marker id=\"gk\" viewBox=\"0 0 4 4\" preserveAspectRatio=\"xMidYMid slice\" markerWidth=\"3\" markerHeight=\"5\" refX=\"2\" refY=\"2\" orient=\"45deg\" clip-path=\"url(#gc)\"><rect width=\"4\" height=\"4\" fill=\"context-fill\" mask=\"url(#gm)\"/></marker></defs>",
+                // 入れ子の marker（鎖・文脈の塗りの受け渡し・自分への輪・use の中身が受け継ぐ輪。入れ子の marker の単位）
+                "<defs><marker id=\"gk2\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\" orient=\"auto\"><rect width=\"2\" height=\"2\" fill=\"context-stroke\" opacity=\".8\"/></marker><marker id=\"gk\" viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"red\" stroke=\"context-fill\" marker-start=\"url(#gk2)\" marker-mid=\"url(#gk2)\" marker-end=\"url(#gk)\"/></marker></defs>",
+                "<defs><path id=\"gku\" d=\"M0 0L4 2L0 4\" fill=\"none\" stroke=\"blue\"/><marker id=\"gk\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\" opacity=\".7\"><use href=\"#gku\" marker-mid=\"url(#gk)\"/><g opacity=\".5\"><use href=\"#gku\" x=\"3\" marker-end=\"url(#gk)\"/></g></marker></defs>",
             ])
             .to_string();
         g.out.push_str(&v);

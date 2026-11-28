@@ -1682,28 +1682,7 @@ fn active_rects<'b>(
 ) -> Result<MVec<'b, PixelBox>, Error> {
     let mut out: MVec<'b, PixelBox> = MVec::new(budget);
     let mut stack: MVec<'_, u32> = MVec::new(budget);
-    for op in ops {
-        budget.spend(cost::OP_STEP)?;
-        match op.kind {
-            OP_CLIP_BEGIN if op.a == crate::tree::CLIP_BEGIN_SET => {
-                stack.push(u32::try_from(out.len()).unwrap_or(u32::MAX))?;
-                out.push(PixelBox::EMPTY)?;
-            }
-            OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => stack.push(u32::MAX)?,
-            OP_CLIP_END | OP_CLIP_CHILD_END | OP_MASK_END | OP_CLIP_SET => {
-                stack.pop();
-            }
-            OP_CLIP_PAINT => {
-                if let Some(&top) = stack.last()
-                    && let Some(r) = out.as_mut_slice().get_mut(top as usize)
-                    && let Some(n) = nodes.get(op.a as usize)
-                {
-                    *r = r.union(&node_box(n, f, 0.0, canvas));
-                }
-            }
-            _ => {}
-        }
-    }
+    marks::active_rects_into(ops, nodes, f, canvas, &mut out, &mut stack, budget)?;
     Ok(out)
 }
 

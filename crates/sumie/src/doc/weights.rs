@@ -999,21 +999,20 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                 .saturating_add(cost::fill(templates.saturating_mul(5)))
                 .saturating_add(cost::ALLOC_STEP.saturating_mul(3))
                 .saturating_add(grow_work(templates, CHAIN_STEP_BYTES))
-                // 使われたら断る前に、型紙ごとの使う文脈の側を中の marker から外へ伝える（辺は OP_MARKER ごとに 3 つまで。
-                // 型紙は 3 度まで積み直す。入れ子の marker の 1 回目のレビュー）
-                .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(1))))
+                // 使われたら断る前に、型紙ごとの使う文脈の側を中の marker から外へ伝える（辺は OP_MARKER ごとに 3 つまで、中の
+                // 型紙ごとに数えて置く。型紙は 3 度まで積み直し、辺は 1 つの中の型紙につき 3 度までなめる。入れ子の marker の
+                // 1 回目・2 回目のレビュー）
+                .saturating_add(templates.saturating_mul(
+                    cost::OP_STEP.saturating_mul(8).saturating_add(cost::copy(9)).saturating_add(cost::fill(4)),
+                ))
                 .saturating_add(ops.saturating_mul(cost::OP_STEP))
-                .saturating_add(marked.saturating_mul(
-                    cost::OP_STEP.saturating_mul(4).saturating_add(cost::copy(CTX_EDGE_BYTES)).saturating_mul(3),
+                .saturating_add(marked.saturating_mul(3).saturating_mul(
+                    cost::OP_STEP.saturating_mul(7).saturating_add(cost::copy(CTX_EDGE_BYTES).saturating_mul(3)),
                 ))
                 .saturating_add(grow_work(marked.saturating_mul(3), CTX_EDGE_BYTES))
-                .saturating_add(cost::stable_sort(marked.saturating_mul(3), CTX_EDGE_BYTES))
-                .saturating_add(templates.saturating_mul(3).saturating_mul(
-                    cost::search(marked.saturating_mul(3)).saturating_add(cost::OP_STEP.saturating_mul(2)),
-                ))
-                .saturating_add(marked.saturating_mul(9).saturating_mul(cost::OP_STEP))
+                .saturating_add(cost::fill(marked.saturating_mul(3).saturating_mul(CTX_EDGE_BYTES)))
                 .saturating_add(grow_work(templates.saturating_mul(3), 4))
-                .saturating_add(cost::ALLOC_STEP.saturating_mul(4))
+                .saturating_add(cost::ALLOC_STEP.saturating_mul(6))
         } else {
             0
         })
@@ -1056,7 +1055,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                 .saturating_mul(6)
                 .saturating_add(grow_bytes(templates, CHAIN_STEP_BYTES))
                 .saturating_add(grow_bytes(marked.saturating_mul(3), CTX_EDGE_BYTES))
-                .saturating_add(cost::stable_sort_bytes(marked.saturating_mul(3), CTX_EDGE_BYTES))
+                .saturating_add(marked.saturating_mul(3).saturating_mul(CTX_EDGE_BYTES))
+                .saturating_add(templates.saturating_add(1).saturating_mul(8))
                 .saturating_add(grow_bytes(templates.saturating_mul(3), 4))
         } else {
             0

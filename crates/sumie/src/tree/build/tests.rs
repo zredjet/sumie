@@ -5176,6 +5176,21 @@ fn nested_markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="1" height="1" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="red" stroke="black" stroke-width="5" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="black" stroke-width="3" marker-start="url(#A)"/></svg>"##,
             vec![((72, 72), [0, 0, 255, 255]), ((78, 78), [255, 255, 255, 255])],
         ),
+        // 入れ子の段の non-scaling-stroke の付けた要素は、節のいる marker の中身の変形（viewBox）· 節の変形の倍率で割る（Chrome と
+        // 同じ。入れ子の marker の 2 回目のレビュー）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="B" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="40" markerHeight="40" overflow="visible" orient="0"><path d="M1 1 L5 1" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/><g transform="translate(0 100) scale(0.5)"><path d="M40 40 L360 40" fill="none" stroke="#ccc" marker-start="url(#A)"/></g></svg>"##,
+            vec![((25, 25), [0, 0, 255, 255]), ((30, 24), [255, 255, 255, 255]), ((28, 28), [255, 255, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="C" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="B" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="30" markerHeight="30" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#C)"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="20" markerHeight="20" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/></svg>"##,
+            vec![((22, 22), [0, 0, 255, 255]), ((26, 22), [0, 0, 255, 255]), ((30, 22), [255, 255, 255, 255])],
+        ),
+        // 描かない中の marker（strokeWidth の倍率 0）の文脈の側は外へ伝えない：外の文脈がグラデーションでも断らない
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" overflow="visible"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
+            vec![((45, 45), [0, 255, 0, 255])],
+        ),
     ] {
         let p = pixel_at(doc);
         for ((x, y), want) in pts {
@@ -5221,7 +5236,7 @@ fn nested_marker_estimates_hold() {
         r##"<marker id="b" markerUnits="userSpaceOnUse"><rect width="3" height="3" fill="blue"/></marker><path id="u" d="M0 0L6 0L6 6" stroke="red" marker-mid="url(#b)"/><marker id="a" markerUnits="userSpaceOnUse" overflow="visible"><use href="#u"/><use href="#u" x="3"/></marker><path d="M10 10L60 60L110 10" fill="none" stroke="black" marker-mid="url(#a)" marker-end="url(#a)"/>"##.to_string(),
         format!(r##"{}<path d="{}" fill="none" stroke="black" marker-mid="url(#k0)"/>"##, chain(8, 12), zig(40)),
     ];
-    for body in &bodies {
+    for (bi, body) in bodies.iter().enumerate() {
         let doc = format!("{h}{body}</svg>");
         assert!(build(&doc).is_ok(), "{body}");
         assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok, "{body}");
@@ -5230,6 +5245,10 @@ fn nested_marker_estimates_hold() {
             data.extend_from_slice(doc.as_bytes());
             let o = crate::fuzzing::render_ops(&data);
             assert_eq!(o.check, crate::fuzzing::Check::Ok, "{hd} {body}");
+            // 爆発する鎖（最後）のほかは確かめの終わりまで届く（入れ子の marker の 2 回目のレビュー）
+            if bi + 1 < bodies.len() {
+                assert!(o.reached, "{hd} {body}");
+            }
         }
     }
     // use の中身が受け継ぐ marker の輪（参照の段が切らない）：層の深さは型紙の深さの総和で抑える（入れ子の marker の 1 回目の
@@ -5261,7 +5280,8 @@ fn nested_marker_estimates_hold() {
     for hd in 0u8..8 {
         let mut data = vec![hd, 0, 0, 0];
         data.extend_from_slice(cyc.as_bytes());
-        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{hd}");
+        let o = crate::fuzzing::render_ops(&data);
+        assert!(o.check == crate::fuzzing::Check::Ok && o.reached, "{hd} {:?}", o.check);
     }
     // 爆発する鎖は見積もりの段で断る
     let doc = format!("{h}{}</svg>", bodies[4]);

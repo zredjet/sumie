@@ -2137,8 +2137,9 @@ pub(crate) const fn ctx_edge_size() -> u64 {
 }
 
 /// 型紙ごとの、使う文脈の塗りの側の印：自分の節の文脈の塗りの印（`Template::ctx`）に、中の marker が使う側のうち付けた要素の
-/// 塗り・線が外の文脈（`CTX_OUTER_*`）であるものの外の側を足す（中の marker が使わない側では断らない：ADR-151。輪があっても
-/// 決まるまで伝える。印は型紙ごとに 2 つなので、型紙を積み直すのは 3 度まで。入れ子の marker の 1 回目のレビュー）。
+/// 塗り・線が外の文脈（`CTX_OUTER_*`）であるものの外の側を足す（中の marker が使わない側・描かない中の marker（表示の領域が空・
+/// strokeWidth の倍率が 0）からは伝えない：ADR-151。輪があっても決まるまで伝える。印は型紙ごとに 2 つなので、型紙を積み直すのは
+/// 3 度まで。辺は中の型紙ごとに数えて置く。marker のない木は何もしない。入れ子の marker の 1 回目・2 回目のレビュー）。
 #[inline(never)]
 fn effective_ctx<'b>(
     ops: &[crate::tree::Op],
@@ -2147,7 +2148,11 @@ fn effective_ctx<'b>(
 ) -> Result<MVec<'b, u8>, Error> {
     use crate::tree::{CTX_OUTER_FILL, CTX_OUTER_STROKE, OP_MARKER, TEMPLATE_MARKER};
     let UsedParts { nodes, templates, markers, muses, .. } = *parts;
-    let mut eff: MVec<'b, u8> = MVec::with_capacity(budget, templates.len())?;
+    if markers.is_empty() {
+        return Ok(MVec::new(budget));
+    }
+    let n = templates.len();
+    let mut eff: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     for t in templates {
         budget.spend(cost::OP_STEP)?;
         eff.push(t.ctx)?;
@@ -2157,14 +2162,17 @@ fn effective_ctx<'b>(
         CTX_OUTER_STROKE => 1,
         _ => 2,
     };
+    // 辺（中の型紙 → 外の型紙）を集め、中の型紙ごとの数を数える
     let mut edges: MVec<'_, CtxEdge> = MVec::new(budget);
+    let mut start: MVec<'_, u32> = MVec::with_capacity(budget, n.saturating_add(1))?;
+    start.resize_to(n.saturating_add(1), 0)?;
     for (ti, t) in templates.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         if t.kind != TEMPLATE_MARKER {
             continue;
         }
-        let start = t.ops[0] as usize;
-        for op in ops.get(start..start.saturating_add(t.ops[1] as usize)).unwrap_or(&[]) {
+        let first = t.ops[0] as usize;
+        for op in ops.get(first..first.saturating_add(t.ops[1] as usize)).unwrap_or(&[]) {
             budget.spend(cost::OP_STEP)?;
             if op.kind != OP_MARKER {
                 continue;
@@ -2176,13 +2184,40 @@ fn effective_ctx<'b>(
             }
             for &m in &u.markers {
                 budget.spend(cost::OP_STEP)?;
-                let Some(r) = markers.get(m as usize).filter(|r| r.ok != 0) else { continue };
+                let Some(r) =
+                    markers.get(m as usize).filter(|r| r.ok != 0 && !(r.stroke_units != 0 && u.stroke_width <= 0.0))
+                else {
+                    continue;
+                };
                 let parent = u32::try_from(ti).unwrap_or(crate::xml::NONE);
                 edges.push(CtxEdge { child: r.template, parent, map, pad: [0; 2] })?;
+                if let Some(c) = start.as_mut_slice().get_mut((r.template as usize).saturating_add(1)) {
+                    *c = c.saturating_add(1);
+                }
             }
         }
     }
-    stable_sort(budget, edges.as_mut_slice(), |a, b| a.child < b.child)?;
+    // 中の型紙ごとの始めの位置（数えて置く：並べ替えの log の手間を避ける）
+    for k in 1..start.len() {
+        budget.spend(cost::OP_STEP)?;
+        let prev = start.get(k.saturating_sub(1)).copied().unwrap_or(0);
+        if let Some(x) = start.as_mut_slice().get_mut(k) {
+            *x = x.saturating_add(prev);
+        }
+    }
+    let mut next: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
+    next.append_slice(start.as_slice().get(..n).unwrap_or(&[]))?;
+    let mut placed: MVec<'_, CtxEdge> = MVec::with_capacity(budget, edges.len())?;
+    placed.resize_to(edges.len(), CtxEdge { child: 0, parent: 0, map: [2, 2], pad: [0; 2] })?;
+    for e in edges.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(k) = next.as_mut_slice().get_mut(e.child as usize) else { continue };
+        if let Some(x) = placed.as_mut_slice().get_mut(*k as usize) {
+            *x = *e;
+        }
+        *k = k.saturating_add(1);
+    }
+    drop((edges, next));
     // 印の増えた型紙から、外の型紙へ伝える
     let mut work: MVec<'_, u32> = MVec::new(budget);
     for (t, &e) in eff.as_slice().iter().enumerate() {
@@ -2191,16 +2226,13 @@ fn effective_ctx<'b>(
             work.push(u32::try_from(t).unwrap_or(crate::xml::NONE))?;
         }
     }
-    let es = edges.as_slice();
     while let Some(c) = work.pop() {
-        budget.spend(cost::search(es.len() as u64))?;
+        budget.spend(cost::OP_STEP)?;
         let bits = eff.get(c as usize).copied().unwrap_or(0);
-        let lo = crate::mem::lower_bound(es, |e| e.child < c);
-        for e in es.get(lo..).unwrap_or(&[]) {
+        let lo = start.get(c as usize).copied().unwrap_or(0) as usize;
+        let hi = start.get((c as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
+        for e in placed.as_slice().get(lo..hi).unwrap_or(&[]) {
             budget.spend(cost::OP_STEP)?;
-            if e.child != c {
-                break;
-            }
             let mut add = 0u8;
             for (k, &x) in e.map.iter().enumerate() {
                 if bits & 1u8.checked_shl(k as u32).unwrap_or(0) != 0 && x < 2 {
@@ -2215,7 +2247,7 @@ fn effective_ctx<'b>(
             }
         }
     }
-    drop((edges, work));
+    drop((start, placed, work));
     Ok(eff)
 }
 
@@ -2319,7 +2351,7 @@ fn marker_targets(
     let c = &item.computed;
     let mut mark_targets = [crate::xml::NONE; 3];
     // marker の要素のない文書では url を引かない（木を作る段の見積もりは marker の要素のある文書でだけ数える。C5 の 2 回目の
-    // レビュー）。marker の中身の図形にも付ける（入れ子の marker：Chrome と同じ。輪は参照の段が切る）
+    // レビュー）。marker の中身の図形にも付ける（入れ子の marker：Chrome と同じ。輪は参照の段が切り、use の中身が受け継ぐ輪は計画の歩きが同じ型紙へ二度降りずに止める。ADR-162）
     if d.refs.weights.markers > 0 && crate::doc::refs::markable(local) && !in_clip {
         for (k, x) in mark_targets.iter_mut().enumerate() {
             *x = crate::doc::walk::used_marker(d, item.node, &c.markers, k, budget)?;

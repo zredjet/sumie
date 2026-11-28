@@ -213,7 +213,7 @@ pub(crate) fn flatten<'b>(
     }
     drop((open, stack, each));
     // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）。marker の型紙の並びは付けた
-    // 節の所の層の上に積むので、marker の型紙の深さの最大を足す（C5）
+    // 節の所の層の上に積むので、入れ子の鎖に沿った marker の型紙の深さの和の最大を足す（輪があれば総和。C5・ADR-162）
     let depth_of = |range: &[Op]| -> Result<u32, Error> {
         let (mut depth, mut max_depth) = (0u32, 0u32);
         for op in range {
@@ -266,6 +266,9 @@ fn marker_chain_depth(
     depth_of: &dyn Fn(&[Op]) -> Result<u32, Error>,
     budget: &Budget<'_>,
 ) -> Result<u32, Error> {
+    if markers.is_empty() {
+        return Ok(0);
+    }
     let n = templates.len();
     // 型紙ごとの状態（0 まだ・1 積み上げの上・2 済み）と、鎖の深さ（済みなら自分の深さ ＋ 降りる先の最大）
     let mut state: MVec<'_, u8> = MVec::with_capacity(budget, n)?;
