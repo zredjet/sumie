@@ -86,6 +86,36 @@ impl Plain for PathNode {}
 /// 単色の塗り（[`PathNode::paints`]）。
 pub(crate) const NO_PAINT: u32 = u32::MAX;
 
+/// 塗りの欄の「描く木から使われたら断る」の印（[`PathNode::paints`]。まだ描かない塗り：輪で取り除いた塗り・文脈の塗りの参照先・
+/// linearRGB の mask の中身の参照先・href の鎖の輪・2 段の stop の受け継ぎ・決まらない変形。使われない pattern の中身（上書き
+/// された鎖の元・代わりの色になる pattern）では断らない。ADR-150）。描く木と、そこから使われる pattern の型紙の表示の並びだけを
+/// 木の終わりに見て断る（[`crate::error::Later`] の種類ごと）。
+pub(crate) const LATER_PATTERN: u32 = u32::MAX - 1;
+pub(crate) const LATER_GRADIENT: u32 = u32::MAX - 2;
+pub(crate) const LATER_TRANSFORM_BOX: u32 = u32::MAX - 3;
+
+/// 「使われたら断る」の印（印にできない種類は None）。
+pub(crate) fn later_mark(l: crate::error::Later) -> Option<u32> {
+    use crate::error::Later;
+    match l {
+        Later::Pattern => Some(LATER_PATTERN),
+        Later::Gradient => Some(LATER_GRADIENT),
+        Later::TransformBox => Some(LATER_TRANSFORM_BOX),
+        _ => None,
+    }
+}
+
+/// 塗りの欄の印の種類（印でなければ None）。
+pub(crate) fn marked_later(p: u32) -> Option<crate::error::Later> {
+    use crate::error::Later;
+    match p {
+        LATER_PATTERN => Some(Later::Pattern),
+        LATER_GRADIENT => Some(Later::Gradient),
+        LATER_TRANSFORM_BOX => Some(Later::TransformBox),
+        _ => None,
+    }
+}
+
 /// グラデーションの塗り（節ごとの塗りか線。グラデーションの座標は objectBoundingBox の箱と gradientTransform を掛ける前の座標。
 /// ADR-142）。
 #[repr(C)]

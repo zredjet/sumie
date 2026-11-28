@@ -1393,6 +1393,8 @@ pub(crate) struct Totals {
     tiles: u64,
     tile_masks: u64,
     tile_deps: u64,
+    /// 描く節の数（タイルの中身の描き直しを含む。上限の render_nodes と比べる。ADR-150）
+    drawn: u64,
 }
 
 /// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・箱・外のタイル）。
@@ -1435,6 +1437,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.tiles = tot.tiles.saturating_add(tt.tiles);
     tot.tile_masks = tot.tile_masks.saturating_add(tt.tile_masks);
     tot.tile_deps = tot.tile_deps.saturating_add(tt.tile_deps);
+    tot.drawn = tot.drawn.saturating_add(tt.drawn);
     tot.scratch_points = tot.scratch_points.max(tt.scratch_points);
     tot.max_item_edges = tot.max_item_edges.max(tt.max_item_edges);
     tot.max_dashes = tot.max_dashes.max(tt.max_dashes);
@@ -1732,10 +1735,27 @@ impl Tree {
             tile_px = tile_px.saturating_add(px);
         }
         drop(ests);
-        let tile_tables = (et.tiles.len() as u64).saturating_mul(
-            (size_of::<tile::PlanTile>() as u64).saturating_add(size_of::<(tile::TileKey, u32)>() as u64),
-        );
+        let n_tiles = et.tiles.len() as u64;
+        let tile_tables =
+            n_tiles.saturating_mul(
+                (size_of::<tile::PlanTile>() as u64).saturating_add(size_of::<(tile::TileKey, u32)>() as u64),
+            );
+        // 見積もりの段自身が 1 つずつ足して伸ばすタイルの表・鍵の表・窓に依る分の元の山（計画の見張りは見積もりの段の山も
+        // 数える。ADR-150）
+        let est_tables = if n_tiles == 0 {
+            0
+        } else {
+            use crate::doc::weights::grow_bytes;
+            grow_bytes(n_tiles, size_of::<tile::PlanTile>() as u64)
+                .saturating_add(grow_bytes(n_tiles, size_of::<(tile::TileKey, u32)>() as u64))
+                .saturating_add(grow_bytes(n_tiles, size_of::<TileEst>() as u64))
+        };
         drop(et);
+        // 描く節の数（pattern のタイルの中身の描き直しを含む。見積もりのタイル ⊇ 計画のタイル。requirements.md の上限の
+        // 「描く節の数」。ADR-150）
+        if tot.drawn > lim.render_nodes {
+            return Err(Error::limit(Resource::RenderNodes, tot.drawn, lim.render_nodes, Stage::Estimate));
+        }
         // 根の層（背景と混ぜ方の群があるとき。キャンバスの全体）
         if root_layer(self) {
             let area = canvas.area();
@@ -1825,6 +1845,7 @@ impl Tree {
                 .saturating_add(active_bytes(tot.active_rects, u64::from(self.group_depth)))
                 // タイル（C4）：鍵の表・依存の辺・描く順の置き場と、タイルを描く間の行と層の置き場
                 .saturating_add(tile_tables)
+                .saturating_add(est_tables)
                 .saturating_add(dep_bytes)
                 .saturating_add(order_bytes)
                 .saturating_add(tile_peak),
@@ -1920,6 +1941,7 @@ impl Tree {
                 }
             }
             let Some(n) = nodes.get(op.a as usize) else { continue };
+            tot.drawn = tot.drawn.saturating_add(1);
             let b = bound_node(self, n, &frame, canvas, q, budget)?;
             let t_node = drawable(n, &frame);
             // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
@@ -1954,11 +1976,10 @@ impl Tree {
                         && let Some(grid) = tile::grid_of(rec, &t)
                     {
                         let key = tile::TileKey::of(rec.stops[0], &grid);
-                        tot.plan_work = tot.plan_work.saturating_add(TILE_REQ_WORK).saturating_add(
-                            cost::search(et.tiles.len() as u64).saturating_add(cost::copy(
-                                (et.tiles.len() as u64).saturating_mul(size_of::<(tile::TileKey, u32)>() as u64),
-                            )),
-                        );
+                        tot.plan_work = tot
+                            .plan_work
+                            .saturating_add(TILE_REQ_WORK)
+                            .saturating_add(cost::search(et.tiles.len() as u64));
                         if outer.is_some() {
                             tot.tile_deps = tot.tile_deps.saturating_add(1);
                             tot.plan_work = tot.plan_work.saturating_add(push_cost(size_of::<tile::TileDep>() as u64));
@@ -1972,6 +1993,10 @@ impl Tree {
                             }
                             None => {
                                 let k = u32::try_from(et.tiles.len()).map_err(|_| budget.too_large())?;
+                                // 計画の鍵の表に挿し込む（後ろを 1 つずらす。新しいタイルだけ）
+                                tot.plan_work = tot.plan_work.saturating_add(cost::copy(
+                                    (et.tiles.len() as u64).saturating_mul(size_of::<(tile::TileKey, u32)>() as u64),
+                                ));
                                 et.tiles.push(tile::new_tile(&grid, rec.stops[0], id, &b.bbox))?;
                                 et.keys.insert_first(key, k)?;
                                 tot.tiles = tot.tiles.saturating_add(1);

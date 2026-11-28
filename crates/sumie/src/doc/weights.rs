@@ -920,6 +920,11 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(pendings.saturating_mul(cost::search(g.patterns)))
         .saturating_add(grow_work(g.patterns, 4))
         .saturating_add(grow_work(pendings, PENDING_BYTES))
+        // 描く木と使われる pattern の型紙の並びを 1 度ずつなめて、使われたら断る印を見る（型紙の印と積み上げ。ADR-150）
+        .saturating_add(ops.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+        .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4)))
+        .saturating_add(cost::fill(templates.saturating_mul(5)))
+        .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -950,6 +955,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(g.gradients, 4))
         .saturating_add(g.patterns.saturating_mul(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
         .saturating_add(grow_bytes(g.patterns, 4))
+        .saturating_add(templates.saturating_mul(5))
         .saturating_add(report_bytes);
     BuildWeights {
         work,

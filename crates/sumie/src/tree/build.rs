@@ -472,19 +472,9 @@ fn finish_tree<'b>(
         cap(w.masks)?,
         budget,
     )?;
-    // pattern の中身から描く節（中身の mask・clip の型紙の写しも）の非スケーリングの線はまだ描かない（タイルの格子と描く先の
-    // どちらの倍率か：Chrome は中身の座標系に対して描く。G。ADR-149）
-    for op in flat.ops.as_slice().get(flat.main_ops as usize..).unwrap_or(&[]) {
-        budget.spend(cost::OP_STEP)?;
-        if op.kind == crate::tree::OP_PAINT
-            && let Some(n) = nodes.as_slice().get(op.a as usize)
-            && n.flags & NON_SCALING != 0
-            && n.flags & HAS_STROKE != 0
-            && n.stroke_width > 0.0
-        {
-            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Pattern), position: None }));
-        }
-    }
+    // 描く木と、そこから使われる pattern の型紙だけを見て、まだ描かない塗りと pattern の中身の非スケーリングの線で断る
+    // （ADR-149・ADR-150）
+    refuse_used(flat.ops.as_slice(), flat.main_ops, nodes.as_slice(), templates.as_slice(), paints.as_slice(), budget)?;
     let size = match d.size.known() {
         Some(s) => s,
         None => content_size(&bbox),
@@ -1581,11 +1571,19 @@ fn visit(
     let tone = |col: Color| if linear { col.to_linear() } else { col };
     // グラデーションの塗りは木の終わりに解く（節の α は塗りの不透明度。linearRGB の mask の中身はまだ描かない。C3）
     let mut grads: [Option<(u32, Option<Color>, f64)>; 2] = [None, None];
+    // まだ描かない塗りは、使われたら断る印にする（描く木から使われる節だけを木の終わりに見る。ADR-150）
+    let mut later = [NO_PAINT; 2];
     let fill = match fill {
         // line は塗らない（面がない。resvg・Chrome と同じ。ADR-90 (3)）
         _ if local == b"line" => None,
-        Painted::NotYet(l) => return not_yet(l),
-        Painted::Gradient(t, _) if linear => return not_yet(server_later(d, t)),
+        Painted::NotYet(l) => {
+            later[0] = later_or(l)?;
+            Some([0.0, 0.0, 0.0, c.fill_opacity])
+        }
+        Painted::Gradient(t, _) if linear => {
+            later[0] = later_or(server_later(d, t))?;
+            Some([0.0, 0.0, 0.0, c.fill_opacity])
+        }
         Painted::Gradient(t, fb) => {
             grads[0] = Some((t, fb, c.fill_opacity));
             Some([0.0, 0.0, 0.0, c.fill_opacity])
@@ -1594,8 +1592,14 @@ fn visit(
         Painted::None => None,
     };
     let stroke = match stroke {
-        Painted::NotYet(l) => return not_yet(l),
-        Painted::Gradient(t, _) if linear && c.stroke_width > 0.0 => return not_yet(server_later(d, t)),
+        Painted::NotYet(l) if c.stroke_width > 0.0 => {
+            later[1] = later_or(l)?;
+            Some([0.0, 0.0, 0.0, c.stroke_opacity])
+        }
+        Painted::Gradient(t, _) if linear && c.stroke_width > 0.0 => {
+            later[1] = later_or(server_later(d, t))?;
+            Some([0.0, 0.0, 0.0, c.stroke_opacity])
+        }
         Painted::Gradient(t, fb) if c.stroke_width > 0.0 => {
             grads[1] = Some((t, fb, c.stroke_opacity));
             Some([0.0, 0.0, 0.0, c.stroke_opacity])
@@ -1629,11 +1633,8 @@ fn visit(
     if l.crisp != 0 {
         flags |= CRISP;
     }
+    // pattern の中身の非スケーリングの線は、使われる型紙だけを木の終わりに見て断る（ADR-149・ADR-150）
     if l.non_scaling != 0 {
-        // pattern の中身の非スケーリングの線は、タイルの格子と描く先のどちらの倍率で描くかを照らしていない：まだ描かない（C4）
-        if item.mode == MODE_PATTERN && c.stroke_width > 0.0 {
-            return not_yet(Later::Pattern);
-        }
         flags |= NON_SCALING;
     }
     if vp.is_some() {
@@ -1708,13 +1709,66 @@ fn visit(
         },
         shape,
         owner: out.open.last().map_or(0, |o| o.owner),
-        paints: [NO_PAINT; 2],
+        paints: later,
     })?;
     // 群の節の数（持ち主の同じ節だけ。ADR-124）
     let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
     if let Some(o) = out.open.last_mut() {
         o.nodes = o.nodes.saturating_add(1);
         o.last = at;
+    }
+    Ok(())
+}
+
+/// 描く木の表示の並び（`ops[..main_ops]`）と、そこから塗りでたどれる pattern の型紙の表示の並びだけを 1 度ずつ見て断る（明示の
+/// 積み上げ）：塗りの欄の「使われたら断る」の印と、pattern の中身から描く節（中身の mask・clip の型紙の写しも）の非スケーリングの
+/// 線（タイルの格子と描く先のどちらの倍率か：Chrome は中身の座標系に対して描く。G）。使われない中身（上書きされた鎖の元・代わりの
+/// 色になる pattern・輪で取り除いた塗りしか持たない元）では断らない（Chrome は描く。ADR-150）。
+fn refuse_used(
+    ops: &[crate::tree::Op],
+    main_ops: u32,
+    nodes: &[PathNode],
+    templates: &[crate::tree::Template],
+    paints: &[crate::tree::PaintRec],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let refuse = |l: Later| Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: None }));
+    let mut used: MVec<'_, u8> = MVec::with_capacity(budget, templates.len())?;
+    used.resize_to(templates.len(), 0)?;
+    // 型紙は 1 度だけ積むので、容量は型紙の数で足りる
+    let mut stack: MVec<'_, u32> = MVec::with_capacity(budget, templates.len())?;
+    let mut range = (0usize, main_ops as usize);
+    let mut in_pattern = false;
+    loop {
+        for op in ops.get(range.0..range.1).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if op.kind != crate::tree::OP_PAINT {
+                continue;
+            }
+            let Some(n) = nodes.get(op.a as usize) else { continue };
+            if in_pattern && n.flags & NON_SCALING != 0 && n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0 {
+                return refuse(Later::Pattern);
+            }
+            for (side, flag) in [(0usize, HAS_FILL), (1, HAS_STROKE)] {
+                let Some(p) = n.paints.get(side).copied().filter(|_| n.flags & flag != 0) else { continue };
+                if let Some(l) = crate::tree::marked_later(p) {
+                    return refuse(l);
+                }
+                if let Some(rec) = paints.get(p as usize)
+                    && rec.kind == crate::tree::GRAD_PATTERN
+                    && let Some(u) = used.as_mut_slice().get_mut(rec.stops[0] as usize)
+                    && *u == 0
+                {
+                    *u = 1;
+                    stack.push(rec.stops[0])?;
+                }
+            }
+        }
+        let Some(t) = stack.pop() else { break };
+        let Some(tp) = templates.get(t as usize) else { continue };
+        let start = tp.ops[0] as usize;
+        range = (start, start.saturating_add(tp.ops[1] as usize));
+        in_pattern = true;
     }
     Ok(())
 }
@@ -1792,6 +1846,11 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
             }
         }
     })
+}
+
+/// 「使われたら断る」の印（印にできない種類はここで断る。ADR-150）。
+fn later_or(l: Later) -> Result<u32, Error> {
+    crate::tree::later_mark(l).ok_or(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: None }))
 }
 
 /// 塗りの参照先の種類の「まだ描かない」の印（pattern か、グラデーション）。

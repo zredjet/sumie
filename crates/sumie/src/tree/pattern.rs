@@ -329,12 +329,16 @@ pub(crate) fn resolve_chain(
     }
     chain.clear();
     let mut cur = gi;
+    // href だけの輪（自分の子を持つ pattern の href は参照の辺の段が輪として取り除かない。ADR-150）：鎖の長さが pattern の数を
+    // 超えれば輪。鎖の全体を輪で切ったものにする（まだ描かない。G）
+    let mut looped = false;
     loop {
         budget.spend(cost::OP_STEP)?;
         chain.push(cur)?;
         let Some(g) = pats.get(cur as usize) else { break };
         let Some(next) = (if g.href == NONE { None } else { find(pats, g.href, budget)? }) else { break };
-        if chain.len() > pats.len() || res.get(next as usize).is_some_and(|r| r.done != 0) {
+        looped = chain.len() > pats.len();
+        if looped || res.get(next as usize).is_some_and(|r| r.done != 0) {
             if res.get(next as usize).is_some_and(|r| r.done != 0) {
                 chain.push(next)?;
             }
@@ -355,7 +359,8 @@ pub(crate) fn resolve_chain(
             ch.get(j.saturating_add(1)).and_then(|&p| res.get(p as usize)).copied().unwrap_or(PatResolved::EMPTY);
         let parent = if parent.done != 0 { parent } else { PatResolved::EMPTY };
         let Some(g) = pats.get(idx as usize) else { continue };
-        let merged = PatResolved::merge(g, &parent);
+        let mut merged = PatResolved::merge(g, &parent);
+        merged.cut |= u8::from(looped);
         if let Some(r) = res.get_mut(idx as usize) {
             *r = merged;
         }
@@ -369,6 +374,8 @@ pub(crate) enum PatUse {
     None,
     /// 代わりの色（なければ塗らない）
     Fallback,
+    /// まだ描かない（使われたら断る。ADR-150）
+    Later(crate::error::Later),
     Paint(PaintRec),
 }
 
@@ -414,10 +421,7 @@ pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, ba
         return Ok(PatUse::Fallback);
     }
     if r.has_transform != 0 && r.tf_unsure != 0 {
-        return Err(Error::Unsupported(crate::error::Unsupported {
-            feature: crate::error::Feature::NotYet(crate::error::Later::TransformBox),
-            position: None,
-        }));
+        return Ok(PatUse::Later(crate::error::Later::TransformBox));
     }
     let gt = if r.has_transform != 0 { r.transform } else { Transform::IDENTITY };
     if gt.invert().is_none() {

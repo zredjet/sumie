@@ -4464,3 +4464,105 @@ fn patterns_follow_review1() {
     assert_eq!(pixel_at(R7)(7, 2), [0, 0, 0, 0]);
     assert_eq!(pixel_at(R7)(2, 2), [255, 0, 0, 255]);
 }
+
+const S1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><defs><pattern id="b" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="20" height="20" fill="red"/><rect x="20" y="20" width="20" height="20" fill="blue"/><rect x="20" width="20" height="20" fill="lime"/><rect y="20" width="20" height="20" fill="yellow"/></pattern><pattern id="p1" href="#b"/><pattern id="p2" href="#b" x="17" y="11"/></defs><rect x="30" y="30" width="15" height="15" fill="url(#p1)" stroke="url(#p2)" stroke-width="2"/></svg>"##;
+const S2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="b" patternUnits="userSpaceOnUse" width="40" height="40"><rect width="20" height="20" fill="red"/><rect x="20" y="20" width="20" height="20" fill="blue"/></pattern><pattern id="p" href="#b" patternTransform="translate(9 5)"/><rect x="10" y="10" width="20" height="15" fill="url(#p)" stroke="url(#b)" stroke-width="3"/></svg>"##;
+const NSU1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" fill="none" stroke="black" vector-effect="non-scaling-stroke"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect x="0" y="0" width="60" height="40" fill="url(#p)"/></svg>"##;
+const NSU2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="p" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" fill="none" stroke="black" vector-effect="non-scaling-stroke"/></pattern><rect x="0" y="0" width="60" height="40" fill="url(#p) green"/></svg>"##;
+const NSU3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" fill="url(#base) blue"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect x="0" y="0" width="60" height="40" fill="url(#p)"/></svg>"##;
+const NSU4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" fill="url(#p) blue"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect x="0" y="0" width="60" height="40" fill="url(#p)"/></svg>"##;
+
+/// C4 の 2 回目のレビューの照らし（ADR-150）：同じ節の塗りと線が同じ鍵のタイルを違う写しで使う窓、使われない中身（上書きされた
+/// 鎖の元・代わりの色になる pattern）の非スケーリングの線と輪で取り除いた塗りでは断らない（使われれば断る）、見積もりの段の
+/// 表の山（倍率の頭 8 通りの描く段まで：見積もり ≥ 実際）、描く節の数はタイルの描き直しを含む（値は Chrome の乗算済みの画素）。
+#[test]
+fn patterns_follow_review2() {
+    let p = pixel_at(S1);
+    assert_eq!(p(35, 35), [0, 0, 255, 255]);
+    assert_eq!(p(40, 40), [255, 0, 0, 255]);
+    assert_eq!(p(31, 31), [0, 0, 255, 255]);
+    assert_eq!(p(30, 38), [255, 255, 0, 255]);
+    let p = pixel_at(S2);
+    assert_eq!(p(12, 12), [255, 0, 0, 255]);
+    assert_eq!(p(20, 20), [255, 0, 0, 255]);
+    assert_eq!(p(25, 22), [255, 0, 0, 255]);
+    for doc in [NSU1, NSU3, NSU4] {
+        let p = pixel_at(doc);
+        assert_eq!(p(2, 2), [255, 0, 0, 255], "{doc}");
+        assert_eq!(p(7, 7), [0, 0, 0, 0], "{doc}");
+    }
+    assert_eq!(pixel_at(NSU2)(30, 20), [0, 128, 0, 255]);
+    // 使われる中身なら断る
+    let nyet = |doc: &str| match build(doc) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
+    };
+    assert_eq!(
+        nyet(&NSU1.replace("href=\"#base\"><rect width=\"5\" height=\"5\" fill=\"red\"/>", "href=\"#base\">")),
+        Later::Pattern
+    );
+    assert_eq!(nyet(&NSU3.replace("url(#p)", "url(#base)")), Later::Pattern);
+    assert_eq!(nyet(&NSU2.replace("width=\"0\"", "width=\"10\"")), Later::Pattern);
+    // 描く木の輪で取り除いた塗り・まだ描かない塗りは、使われない型紙に置いても描く木の節なら断る
+    assert_eq!(
+        nyet(&svg(
+            "<linearGradient id=\"g\"><stop/></linearGradient><mask id=\"m\" color-interpolation=\"linearRGB\"><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/></mask><pattern id=\"q\" width=\"0\" height=\"1\"><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/></pattern><rect width=\"5\" height=\"5\" fill=\"url(#q) red\" mask=\"url(#m)\"/>"
+        )),
+        Later::Gradient
+    );
+    assert!(
+        build(&svg(
+            "<linearGradient id=\"g\"><stop/></linearGradient><mask id=\"m\" color-interpolation=\"linearRGB\"><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/></mask><pattern id=\"q\" width=\"0\" height=\"1\"><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/></pattern><rect width=\"5\" height=\"5\" fill=\"url(#q) red\"/>"
+        ))
+        .is_ok()
+    );
+    // 見積もりの段の表の山：キャンバスの外の項目が違う倍率で同じ pattern を塗る（タイルが多い）
+    for n in [33usize, 513] {
+        let mut doc = String::from(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="50" y="50" width="5" height="5"/></pattern></defs>"##,
+        );
+        for i in 0..n {
+            doc.push_str(&format!(
+                "<rect x=\"-500\" y=\"-500\" width=\"5\" height=\"5\" fill=\"url(#p)\" transform=\"scale({})\"/>",
+                1.0 + i as f64 * 0.1
+            ));
+        }
+        doc.push_str("</svg>");
+        for head in 0u8..8 {
+            let mut data = vec![head, 0, 0, 0];
+            data.extend_from_slice(doc.as_bytes());
+            assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{n} {head}");
+        }
+    }
+    // 描く節の数：中身 50 節の pattern を違う倍率で 30 回使うと、木の節は 130 でも描く節は 1530
+    let mut doc = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">"##,
+    );
+    for i in 0..50 {
+        doc.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"1\" height=\"1\"/>", i % 7, i / 7));
+    }
+    doc.push_str("</pattern></defs>");
+    for i in 0..30 {
+        doc.push_str(&format!(
+            "<rect width=\"5\" height=\"5\" fill=\"url(#p)\" transform=\"translate({} {}) scale({})\"/>",
+            (i % 6) * 50,
+            (i / 6) * 50,
+            1.0 + i as f64 * 0.2
+        ));
+    }
+    doc.push_str("</svg>");
+    let t = build(&doc).unwrap();
+    assert_eq!(t.nodes.len(), 130);
+    let opts = |render_nodes: u64| crate::plan::RenderOptions {
+        limits: crate::limits::RenderLimits { render_nodes, ..crate::limits::RenderLimits::DEFAULT },
+        ..crate::plan::RenderOptions::DEFAULT
+    };
+    match t.estimate(&opts(200), &Never) {
+        Err(Error::Limit(l)) => assert_eq!((l.resource, l.needed), (crate::error::Resource::RenderNodes, 1530)),
+        r => panic!("{r:?}"),
+    }
+    assert!(t.estimate(&opts(1530), &Never).is_ok());
+}

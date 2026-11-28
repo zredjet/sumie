@@ -1,9 +1,10 @@
 //! pattern のタイル（M3 の C4。ADR-114 (3)・ADR-113 (5)・ADR-148）。
 //!
 //! タイルは描く座標系の解像度の格子で描く：格子の辺はタイルの辺 × 描く変形（節 → 描く座標 × タイル → 節）の線形の部分の列の
-//! 長さを切り上げ（面積が 2048² を超えれば縦横を同じ比で縮めてから）、中身は格子に合うように引き伸ばして描く。同じ型紙・同じ
-//! 格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が使う区間）に抑える：参照が 1 つならその
-//! 項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
+//! 長さを切り上げ（実数の面積が 2048² を超えれば縦横を同じ比で縮めてから）、中身は格子に合うように引き伸ばして描く。同じ型紙・
+//! 同じ格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が使う区間）に抑える：参照が 1 つ（同じ
+//! 節で格子への写しも同じ参照は 1 つ。ADR-150）ならその項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は
+//! 計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
 //! 窓は値に効かない（タイルの画素は格子の位置と中身だけで決まる：範囲の描画と同じ）。
 
 use crate::geom::{Point, Transform};
@@ -84,15 +85,18 @@ impl TileKey {
 pub(crate) struct PlanTile {
     /// 中身 → 格子の変形
     pub(crate) g: Transform,
+    /// ただ 1 つの参照の、描く座標 → 格子の変形（同じ節の塗りと線でも `to_node` の平行移動が違えば違う。窓の元。ADR-150）
+    pub(crate) ref_inv: Transform,
     /// 格子の幅・高さ
     pub(crate) w: u32,
     pub(crate) h: u32,
     /// 中身の型紙（[`crate::tree::Tree::templates`]）
     pub(crate) template: u32,
-    /// 参照の数（違う節から 2 つ以上なら窓は全体。同じ節の塗りと線は 1 つ）と、ただ 1 つの参照の節と画素の箱（窓の元）
+    /// 参照の数（2 つ以上なら窓は全体。同じ節で格子への写しがビット単位で同じ参照は 1 つ）と、ただ 1 つの参照の節と画素の箱
+    /// （窓の元）
     pub(crate) refs: u32,
     pub(crate) pad: u32,
-    /// ただ 1 つの参照の目印（仕事の番号 × 2³² ＋ 節の番号。同じ仕事の同じ節なら描く変形が同じ）
+    /// ただ 1 つの参照の目印（仕事の番号 × 2³² ＋ 節の番号）
     pub(crate) ref_node: u64,
     pub(crate) ref_box: [i64; 4],
     /// 窓（格子の座標：横の始めと幅、縦の始めと高さ。始めは格子の内に写した値）
@@ -279,10 +283,11 @@ pub(crate) fn order<'b>(
     Ok(out)
 }
 
-/// タイルに参照を 1 つ足す（`node` の画素の箱 `b`。同じ節の参照は箱を合わせて窓を求め直し、違う節の参照が来れば窓は全体。
-/// 見積もりは節の箱（計画の項目の箱を含む）で同じに足すので、見積もりの窓 ⊇ 計画の窓）。
+/// タイルに参照を 1 つ足す（`node` の画素の箱 `b`、描く座標 → 格子の変形 `inv`）。同じ節で `inv` がビット単位で同じ参照は箱を
+/// 合わせて窓を求め直し、それ以外の参照が来れば窓は全体（同じ鍵でも塗りと線の `to_node` の平行移動が違えば `inv` が違う。
+/// ADR-150）。見積もりは節の箱（計画の項目の箱を含む）で同じに足すので、見積もりの窓 ⊇ 計画の窓。
 pub(crate) fn add_ref(t: &mut PlanTile, node: u64, b: &PixelBox, inv: &Transform) {
-    if t.refs == 1 && t.ref_node == node {
+    if t.refs == 1 && t.ref_node == node && same_bits(&t.ref_inv, inv) {
         let prev = PixelBox { x0: t.ref_box[0], y0: t.ref_box[1], x1: t.ref_box[2], y1: t.ref_box[3] };
         let u = if prev.is_empty() {
             *b
@@ -299,6 +304,11 @@ pub(crate) fn add_ref(t: &mut PlanTile, node: u64, b: &PixelBox, inv: &Transform
     }
 }
 
+/// 2 つの変形の 6 項がビット単位で同じか。
+fn same_bits(a: &Transform, b: &Transform) -> bool {
+    [a.a, a.b, a.c, a.d, a.e, a.f].iter().zip([b.a, b.b, b.c, b.d, b.e, b.f]).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
 /// 参照の目印（仕事 `job`（描く木は 0、タイル k の中身は k ＋ 1）と節）。
 pub(crate) fn ref_id(job: Option<usize>, node: u32) -> u64 {
     let j = job.map_or(0u64, |k| (k as u64).saturating_add(1));
@@ -309,6 +319,7 @@ pub(crate) fn ref_id(job: Option<usize>, node: u32) -> u64 {
 pub(crate) fn new_tile(grid: &Grid, template: u32, node: u64, b: &PixelBox) -> PlanTile {
     PlanTile {
         g: grid.g,
+        ref_inv: grid.inv,
         w: grid.w,
         h: grid.h,
         template,

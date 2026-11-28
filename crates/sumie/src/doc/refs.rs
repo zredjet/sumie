@@ -1407,6 +1407,26 @@ fn remove_cycles(
         })
     };
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
+    // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐ（中身は自分の子）ので、描くときの輪を作らない：辺を張らない
+    // （上書きした鎖の元の中身が自分を指しても輪でない。Chrome と同じに描く。href だけの輪は鎖を解く段が見る。ADR-150）
+    let attrs_only = |src: usize, e: &Edge| -> Result<bool, Error> {
+        if e.kind != EDGE_USE {
+            return Ok(false);
+        }
+        let Some(x) = nodes.get(src) else { return Ok(false) };
+        if !(x.kind == KIND_ELEMENT && x.ns == NS_SVG && x.local.of(input) == b"pattern") {
+            return Ok(false);
+        }
+        let mut ch = x.first_child;
+        while let Some(c) = nodes.get(ch as usize) {
+            budget.spend(cost::OP_STEP)?;
+            if c.kind == KIND_ELEMENT {
+                return Ok(true);
+            }
+            ch = c.next_sibling;
+        }
+        Ok(false)
+    };
     let mut index: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
     index.resize_to(total, NONE)?;
     let mut low: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
@@ -1451,6 +1471,7 @@ fn remove_cycles(
                     if let Some(e) = edges.get(k as usize)
                         && e.removed == 0
                         && e.kind != EDGE_TEXT
+                        && !attrs_only(top.node as usize, e)?
                     {
                         next = e.target;
                         break;
@@ -1520,7 +1541,11 @@ fn remove_cycles(
         for k in a..b {
             budget.spend(cost::OP_STEP)?;
             let Some(e) = edges.get(k).copied() else { continue };
-            if e.removed != 0 || e.kind == EDGE_TEXT || comp.get(e.target as usize).copied() != Some(cs) {
+            if e.removed != 0
+                || e.kind == EDGE_TEXT
+                || comp.get(e.target as usize).copied() != Some(cs)
+                || attrs_only(src, &e)?
+            {
                 continue;
             }
             let t = e.target as usize;

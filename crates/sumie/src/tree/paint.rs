@@ -600,16 +600,14 @@ pub(crate) fn resolve_paints(
         let paint = match find(grads, p.target, budget)? {
             Some(gi) => {
                 resolve_chain(gi, grads, res.as_mut_slice(), &mut chain, budget)?;
-                // href の鎖の輪はまだ描かない（黙って違う絵にしない。G。ADR-142）
+                // href の鎖の輪はまだ描かない（黙って違う絵にしない。使われたら断る。G。ADR-142・ADR-150）
                 if res.as_slice().get(gi as usize).is_some_and(|r| r.cut != 0) {
-                    return Err(Error::Unsupported(crate::error::Unsupported {
-                        feature: crate::error::Feature::NotYet(crate::error::Later::Gradient),
-                        position: None,
-                    }));
-                }
-                match grads.get(gi as usize) {
-                    Some(g) => paint_of(g, gi, res.as_mut_slice(), p, parts, budget)?,
-                    None => Use::None,
+                    Use::Later(crate::error::Later::Gradient)
+                } else {
+                    match grads.get(gi as usize) {
+                        Some(g) => paint_of(g, gi, res.as_mut_slice(), p, parts, budget)?,
+                        None => Use::None,
+                    }
                 }
             }
             None => match crate::tree::pattern::find(pats, p.target, budget)? {
@@ -619,20 +617,19 @@ pub(crate) fn resolve_paints(
                     pattern_chain(pi, pats, pres.as_mut_slice(), &mut chain, budget)?;
                     let r =
                         pres.as_slice().get(pi as usize).copied().unwrap_or(crate::tree::pattern::PatResolved::EMPTY);
-                    // href の鎖の輪はまだ描かない（グラデーションと同じ。G）
+                    // href の鎖の輪はまだ描かない（グラデーションと同じ。使われたら断る。G）
                     if r.cut() {
-                        return Err(Error::Unsupported(crate::error::Unsupported {
-                            feature: crate::error::Feature::NotYet(crate::error::Later::Pattern),
-                            position: None,
-                        }));
-                    }
-                    match pats.get(pi as usize) {
-                        Some(g) => match pattern_paint(g, &r, p.bbox, p.opacity, parts.base)? {
-                            PatUse::None => Use::None,
-                            PatUse::Fallback => Use::Fallback,
-                            PatUse::Paint(rec) => Use::Paint(rec),
-                        },
-                        None => Use::None,
+                        Use::Later(crate::error::Later::Pattern)
+                    } else {
+                        match pats.get(pi as usize) {
+                            Some(g) => match pattern_paint(g, &r, p.bbox, p.opacity, parts.base)? {
+                                PatUse::None => Use::None,
+                                PatUse::Fallback => Use::Fallback,
+                                PatUse::Later(l) => Use::Later(l),
+                                PatUse::Paint(rec) => Use::Paint(rec),
+                            },
+                            None => Use::None,
+                        }
                     }
                 }
                 // 使えない置き場所のグラデーション・pattern（自身が display: none など）は参照先がないのと同じ
@@ -646,8 +643,23 @@ pub(crate) fn resolve_paints(
             Use::Fallback if p.has_fallback != 0 => Some(with(p.fallback)),
             Use::Fallback | Use::None => None,
             Use::Solid(c) => Some(with(c)),
+            // 使われたら断る印（描く木から使われる節だけを木の終わりに見る。ADR-150）
+            Use::Later(l) => {
+                let mark = crate::tree::later_mark(l).ok_or(Error::Unsupported(crate::error::Unsupported {
+                    feature: crate::error::Feature::NotYet(l),
+                    position: None,
+                }))?;
+                if let Some(x) = node.paints.get_mut(side) {
+                    *x = mark;
+                }
+                Some([0.0, 0.0, 0.0, opacity])
+            }
             Use::Paint(rec) => {
-                let at = u32::try_from(paints.len()).map_err(|_| budget.too_large())?;
+                // 番号は印と重ならない
+                let at = u32::try_from(paints.len())
+                    .ok()
+                    .filter(|&i| i < crate::tree::LATER_TRANSFORM_BOX)
+                    .ok_or_else(|| budget.too_large())?;
                 paints.push(rec)?;
                 if let Some(x) = node.paints.get_mut(side) {
                     *x = at;
@@ -674,6 +686,8 @@ enum Use {
     Fallback,
     /// 単色（退化した形。乗算しない色。不透明度を掛ける前）
     Solid([f64; 4]),
+    /// まだ描かない（使われたら断る。ADR-150）
+    Later(crate::error::Later),
     Paint(PaintRec),
 }
 
@@ -817,10 +831,7 @@ fn paint_of(
         }
     }
     if r.has_transform != 0 && r.tf_unsure != 0 {
-        return Err(Error::Unsupported(crate::error::Unsupported {
-            feature: crate::error::Feature::NotYet(crate::error::Later::TransformBox),
-            position: None,
-        }));
+        return Ok(Use::Later(crate::error::Later::TransformBox));
     }
     let gt = if r.has_transform != 0 { r.transform } else { Transform::IDENTITY };
     if gt.invert().is_none() {
@@ -836,10 +847,7 @@ fn paint_of(
         return Ok(Use::None);
     }
     if r.unsure != 0 {
-        return Err(Error::Unsupported(crate::error::Unsupported {
-            feature: crate::error::Feature::NotYet(crate::error::Later::Gradient),
-            position: None,
-        }));
+        return Ok(Use::Later(crate::error::Later::Gradient));
     }
     // 退化した形の判定（Chrome と同じ。ADR-143）：線形は長さ、放射は中心の間の長さと半径の差で決める
     let (kind, geom) = match shape_of(kind, geom, spread) {

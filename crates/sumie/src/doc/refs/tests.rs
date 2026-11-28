@@ -425,9 +425,21 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
             }
         }
         let mut removed = Vec::new();
+        // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐので図に入れない（ADR-150）
+        let attrs_only = |i: usize, kind: u8| {
+            let n = &doc.nodes.as_slice()[i];
+            let mut c = n.first_child;
+            let mut has = false;
+            while c != NONE {
+                let x = doc.node(c).unwrap();
+                has |= x.kind == KIND_ELEMENT;
+                c = x.next_sibling;
+            }
+            kind == EDGE_USE && n.kind == KIND_ELEMENT && n.local.of(svg.as_bytes()) == b"pattern" && has
+        };
         for (i, adj) in live.iter_mut().enumerate() {
             for e in refs.of(i as u32) {
-                if e.kind == EDGE_TEXT {
+                if e.kind == EDGE_TEXT || (i < doc.nodes.len() && attrs_only(i, e.kind)) {
                     continue;
                 }
                 all[i].push(e.target as usize);
