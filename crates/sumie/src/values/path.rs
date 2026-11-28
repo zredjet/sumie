@@ -10,7 +10,8 @@
 //! - 弧の旗は 1 字（`0` か `1`）。`1190` は旗 1・1 と 90
 //! - 誤り：そこを含む命令の前まで（引数の足りない命令は、最後の正しい区間まで）を描く（SVG 2 §9.5.4）。初めの命令が `M`・
 //!   `m` でなければ何も描かない。`Z` のあとの数は誤り
-//! - `Z` のあとに `M` 以外の命令が来れば、部分パスの始めの点から新しい部分パスを始める（書き手は MOVE を足す）
+//! - `Z` のあとに `M` 以外の命令が来れば、部分パスの始めの点から新しい部分パスを始める（書き手は暗黙の移動 MOVE_IMPLICIT を
+//!   足す。marker の頂点にしない）
 //! - `points`：数の組の並び。途中に誤りがあれば何も描かない（Chrome と同じ。ADR-90）。数が奇数なら最後を捨てる
 //!   （SVG 2 §10.6。resvg・Chrome と同じ）。終わりの `,` は受ける（resvg・Chrome と同じ。ADR-92 (3)）
 //!
@@ -243,7 +244,7 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
         let pt = |x: f64, y: f64| if rel { Point::new(cur.x + x, cur.y + y) } else { Point::new(x, y) };
         let upper = cmd.upper();
         if after_close && !matches!(upper, b'M' | b'Z') {
-            w.move_to(w.subpath_start())?;
+            w.move_implicit()?;
         }
         after_close = false;
         let [a0, a1, a2, a3, a4, a5, a6] = a;

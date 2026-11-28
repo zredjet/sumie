@@ -5001,6 +5001,20 @@ fn markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" orient="auto " markerWidth="10" markerHeight="4" refX="0" refY="2" markerUnits="userSpaceOnUse"><rect width="10" height="4" fill="blue"/></marker><path d="M50 50 L50 90" stroke="black" marker-start="url(#m)"/></svg>"##,
             vec![((55, 50), [0, 0, 255, 255])],
         ),
+        // C5 の 2 回目のレビュー：markerUnits の前後の空白は許さない（既定の strokeWidth）。f32 であふれる orient は 0。z のあとの
+        // 明示の同じ点への M は頂点
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerUnits=" userSpaceOnUse " markerWidth="10" markerHeight="10" refX="0" refY="0"><rect width="10" height="10" fill="blue"/></marker><path d="M20 20 L80 20" stroke="none" stroke-width="4" marker-start="url(#m)"/></svg>"##,
+            vec![((35, 27), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" orient="1e300" markerWidth="20" markerHeight="20" refX="0" refY="0" markerUnits="userSpaceOnUse"><rect width="20" height="20" fill="blue"/></marker><path d="M50 50 L80 50" stroke="#000" marker-start="url(#m)"/></svg>"##,
+            vec![((55, 55), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="a" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10z" fill="#c00"/></marker><path d="M20 20 L80 20 L50 80 Z M20 20 L90 90" fill="none" marker-mid="url(#a)"/></svg>"##,
+            vec![((20, 20), [204, 0, 0, 255])],
+        ),
     ] {
         let p = pixel_at(doc);
         for ((x, y), want) in pts {
@@ -5027,6 +5041,20 @@ fn marker_estimates_hold() {
         r##"<g transform="scale(30)"><path d="M0.5 0.5L3 3L0.5 3" fill="none" stroke="red" stroke-width="0.2" marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/></g>"##.to_string(),
         r##"<g opacity="0.5"><circle cx="60" cy="60" r="40" fill="none" stroke="green" stroke-width="3" marker-start="url(#m)" marker-mid="url(#m)"/></g><rect x="10" y="10" width="50" height="30" rx="5" marker-start="url(#o)" marker-mid="url(#m)"/>"##.to_string(),
     ];
+    // marker の要素のない文書の長い url の marker と、移動だけのパス（C5 の 2 回目のレビュー：木を作る段は marker の要素のない
+    // 文書では url を引かない）
+    let long = "a".repeat(2000);
+    let mut nomarker = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><g marker-start="url(#{long})" marker-end="url(#{long})">"##
+    );
+    for i in 0..50 {
+        nomarker.push_str(&format!(r##"<path d="M{i} 1 L{i} 9 M{i} 20"/><path d="M{i} 30 M{i} 40"/>"##));
+    }
+    nomarker.push_str("</g></svg>");
+    assert_eq!(crate::fuzzing::build_ops(nomarker.as_bytes()).check, crate::fuzzing::Check::Ok);
+    let mut data = vec![0u8, 0, 0, 0];
+    data.extend_from_slice(nomarker.as_bytes());
+    assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok);
     for body in &bodies {
         let doc = format!("{head}{body}</svg>");
         assert!(build(&doc).is_ok(), "{body}");

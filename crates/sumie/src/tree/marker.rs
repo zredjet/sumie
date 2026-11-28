@@ -47,9 +47,9 @@ pub(crate) fn marker_root(
         })
     };
     let (mw, mh) = (side(b"markerWidth", Axis::X)?, side(b"markerHeight", Axis::Y)?);
-    // markerUnits（既定 strokeWidth）
+    // markerUnits（既定 strokeWidth。前後の空白は許さない：Chrome と同じ。C5 の 2 回目のレビュー）
     if let Some(v) = doc.attr(input, n, NS_NONE, b"markerUnits", budget)?
-        && v.trim_ascii() == b"userSpaceOnUse"
+        && v == b"userSpaceOnUse"
     {
         rec.stroke_units = 0;
     }
@@ -60,11 +60,12 @@ pub(crate) fn marker_root(
             rec.orient = ORIENT_AUTO;
         } else if v == b"auto-start-reverse" {
             rec.orient = ORIENT_AUTO_REVERSE;
-        } else if angle_unit_ok(v.trim_ascii()) {
+        } else if angle_unit_ok(crate::doc::trim_ws(v, budget)?) {
+            // f32 であふれる角度は壊れた値（0。Chrome と同じ。C5 の 2 回目のレビュー）
             let mut vals = Values::new(v, Span::new(0, v.len()), budget);
             if let Some(deg) = vals.angle(true)?
                 && vals.at_end()?
-                && deg.is_finite()
+                && (deg as f32).is_finite()
             {
                 rec.angle = f64::from(deg as f32);
             }
@@ -114,12 +115,15 @@ pub(crate) fn marker_root(
 }
 
 /// orient の角度の単位が Chrome の読む形か（末尾の英字の並びが空か deg・rad・grad・turn の小文字。CSS の escape は読まない）。
+/// 見るのは末尾の 32 バイトだけ（数の字句に escape はなく、単位の escape は 4 文字 × 7 バイトの内。長い値を払わずに
+/// 走査しない。C5 の 2 回目のレビュー）。
 fn angle_unit_ok(t: &[u8]) -> bool {
-    if t.contains(&b'\\') {
+    let tail = t.get(t.len().saturating_sub(32)..).unwrap_or(t);
+    if tail.contains(&b'\\') {
         return false;
     }
-    let k = t.iter().rposition(|b| !b.is_ascii_alphabetic()).map_or(0, |k| k.saturating_add(1));
-    matches!(t.get(k..), Some(b"" | b"deg" | b"rad" | b"grad" | b"turn"))
+    let k = tail.iter().rposition(|b| !b.is_ascii_alphabetic()).map_or(0, |k| k.saturating_add(1));
+    matches!(tail.get(k..), Some(b"" | b"deg" | b"rad" | b"grad" | b"turn"))
 }
 
 /// marker の頂点（節の座標。`angle` は orient: auto の向き（度。Chrome と同じに f32 に丸めた値）。`kinds` は [`VERTEX_START`]・
@@ -208,9 +212,8 @@ fn bisect(a: f64, b: f64) -> f64 {
 pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &Budget<'_>) -> Result<(), Error> {
     out.clear();
     let mut open: Option<Draft> = None;
-    // 部分パスの始めの頂点（out の番号）と始めの点、その最初の区間の出の向き。閉じた直後か。今の点（最初は原点）
+    // 部分パスの始めの頂点（out の番号）と、その最初の区間の出の向き。閉じた直後か。今の点（最初は原点）
     let mut sub_start: Option<usize> = None;
-    let mut start_pt = Point::new(0.0, 0.0);
     let mut first_out: Option<f64> = None;
     let mut closed = false;
     let mut cur = Point::new(0.0, 0.0);
@@ -224,7 +227,7 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
         };
         out.push(Vertex { x: o.x, y: o.y, angle, kinds: VERTEX_MID, pad: [0; 7] })
     };
-    for seg in path.segments() {
+    for (k, seg) in path.segments().enumerate() {
         budget.spend(crate::cost::OP_STEP.saturating_mul(4))?;
         let is_close = matches!(seg, PathSeg::Close(..));
         // 閉じた頂点の出の向き：次も閉じる区間ならその向き、ほかは部分パスの最初の区間の向き
@@ -239,8 +242,9 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
             if let Some(o) = open.take() {
                 flush(&o, out)?;
             }
-            // z のあとの暗黙の頭：頂点にせず、閉じた頂点の向きも変えない
-            if closed && p == start_pt {
+            // z のあとの暗黙の頭（読む段が足した移動。明示の M は同じ点でも頂点：Chrome と同じ。C5 の 2 回目のレビュー）：
+            // 頂点にせず、閉じた頂点の向きも変えない
+            if path.implicit_move(k) {
                 sub_start = None;
                 first_out = None;
                 closed = false;
@@ -250,7 +254,6 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
             let din = Some(angle_of(p.x - cur.x, p.y - cur.y));
             open = Some(Draft { x: p.x, y: p.y, din, dout: None, mov: true });
             sub_start = Some(out.len());
-            start_pt = p;
             cur = p;
             first_out = None;
             closed = false;

@@ -1162,9 +1162,14 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         _ => TEMPLATE_MASK,
     };
     let units = |name: &[u8], default_obb: bool| -> Result<bool, Error> {
-        Ok(match doc.attr(input, n, NS_NONE, name, budget)? {
-            Some(v) if v.trim_ascii() == b"objectBoundingBox" => true,
-            Some(v) if v.trim_ascii() == b"userSpaceOnUse" => false,
+        // 前後の空白は払って切る（長い値を払わずに走査しない。C5 の 2 回目のレビュー）
+        let v = match doc.attr(input, n, NS_NONE, name, budget)? {
+            Some(v) => Some(crate::doc::trim_ws(v, budget)?),
+            None => None,
+        };
+        Ok(match v {
+            Some(b"objectBoundingBox") => true,
+            Some(b"userSpaceOnUse") => false,
             _ => default_obb,
         })
     };
@@ -1697,7 +1702,7 @@ fn visit(
             }
         }
     }
-    let (bounds, only_moves) = node_bounds(path, item, local, budget)?;
+    let (bounds, only_moves) = node_bounds(path, item, local, d.refs.weights.markers > 0, budget)?;
     if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
     }
@@ -2083,9 +2088,16 @@ fn refuse_used(
 /// 節の外接矩形（描く座標系）と、移動だけのパスか。描く区間のないパス（移動だけ）は塗りも線もないが、marker は描く（Chrome と
 /// 同じ。外接矩形は移動の点。積み上げの枠を小さくするため分ける。C5 の 1 回目のレビュー）。
 #[inline(never)]
-fn node_bounds(path: PathRef<'_>, item: &WalkItem, local: &[u8], budget: &Budget<'_>) -> Result<(Rect, bool), Error> {
+fn node_bounds(
+    path: PathRef<'_>,
+    item: &WalkItem,
+    local: &[u8],
+    any_marker: bool,
+    budget: &Budget<'_>,
+) -> Result<(Rect, bool), Error> {
     let bounds = paid_bounds(path, &item.ctm, false, budget)?;
     let only_moves = bounds.is_empty()
+        && any_marker
         && crate::doc::refs::markable(local)
         && item.computed.markers.set.iter().any(|&x| x != 0)
         && !path.is_empty();
@@ -2206,7 +2218,9 @@ fn marker_targets(
 ) -> Result<([u32; 3], Option<[(u8, [f64; 4]); 2]>), Error> {
     let c = &item.computed;
     let mut mark_targets = [crate::xml::NONE; 3];
-    if crate::doc::refs::markable(local) && !in_clip && item.mode != MODE_MARKER {
+    // marker の要素のない文書では url を引かない（木を作る段の見積もりは marker の要素のある文書でだけ数える。C5 の 2 回目の
+    // レビュー）
+    if d.refs.weights.markers > 0 && crate::doc::refs::markable(local) && !in_clip && item.mode != MODE_MARKER {
         for (k, x) in mark_targets.iter_mut().enumerate() {
             *x = crate::doc::walk::used_marker(d, item.node, &c.markers, k, budget)?;
         }

@@ -1,8 +1,8 @@
 //! 層 1：幾何の型（architecture.md §6.1・ADR-30・ADR-38）。変形・点・矩形・パス（命令と座標の置き場）・弧・図形のパス・
 //! 厳密な外接矩形。字句を知らない（パスのデータの読みは `values`）。
 //!
-//! - パスはユーザー単位の `f64` で持つ。命令は `MOVE`・`LINE`・`QUAD`・`CUBIC`・`ARC`・`CLOSE` で、命令ごとに決まった数の
-//!   座標を持つ（[`coords_of`]）。命令と座標は別の並びに詰める（木の幾何の置き場をそのまま使う。use で展開した節は同じ
+//! - パスはユーザー単位の `f64` で持つ。命令は `MOVE`・`LINE`・`QUAD`・`CUBIC`・`ARC`・`CLOSE`（と `Z` のあとの暗黙の
+//!   移動 `MOVE_IMPLICIT`）で、命令ごとに決まった数の座標を持つ（[`coords_of`]）。命令と座標は別の並びに詰める（木の幾何の置き場をそのまま使う。use で展開した節は同じ
 //!   範囲を指す）
 //! - 弧は 3 次曲線に分けず、中心と 2 × 2 の行列（x 軸の回転と半径を掛けたもの）・始めの角・回る角・終わりの点で持つ
 //!   （SVG 1.1 付録 F.6.5 の式で中心の形に直す。半径が足りなければ F.6.6 のとおり広げる）。平坦化は角を均等に分けて点を
@@ -321,11 +321,14 @@ pub(crate) const QUAD: u8 = 2;
 pub(crate) const CUBIC: u8 = 3;
 pub(crate) const ARC: u8 = 4;
 pub(crate) const CLOSE: u8 = 5;
+/// `Z` のあとに `M` 以外の命令が来たときに読む段が足す、部分パスの始めの点への暗黙の移動（描くときは [`MOVE`] と同じ。
+/// marker の頂点にしない。明示の M と見分ける。C5 の 2 回目のレビュー）。
+pub(crate) const MOVE_IMPLICIT: u8 = 6;
 
 /// 命令が持つ座標（`f64`）の数。知らない命令は 0。
 pub(crate) const fn coords_of(verb: u8) -> usize {
     match verb {
-        MOVE | LINE => 2,
+        MOVE | LINE | MOVE_IMPLICIT => 2,
         QUAD => 4,
         CUBIC => 6,
         ARC => 10,
@@ -436,6 +439,11 @@ impl<'a> PathRef<'a> {
     pub(crate) fn is_empty(&self) -> bool {
         self.verbs.is_empty()
     }
+
+    /// `k` 番目の命令（[`PathRef::segments`] の `k` 番目の区間）が暗黙の移動か（[`MOVE_IMPLICIT`]）。
+    pub(crate) fn implicit_move(&self, k: usize) -> bool {
+        self.verbs.get(k) == Some(&MOVE_IMPLICIT)
+    }
 }
 
 /// [`PathRef::segments`] の歩き。
@@ -461,7 +469,7 @@ impl Iterator for Segments<'_> {
             |i: usize| Point::new(c.get(i).copied().unwrap_or(0.0), c.get(i.saturating_add(1)).copied().unwrap_or(0.0));
         let from = self.cur;
         let seg = match v {
-            MOVE => {
+            MOVE | MOVE_IMPLICIT => {
                 self.start = p(0);
                 PathSeg::Move(p(0))
             }
@@ -522,6 +530,15 @@ impl<'v, 'b> PathWriter<'v, 'b> {
         self.put(MOVE, &[p.x, p.y])?;
         self.cur = p;
         self.start = p;
+        self.open = true;
+        Ok(())
+    }
+
+    /// `Z` のあとの暗黙の移動（部分パスの始めの点へ。[`MOVE_IMPLICIT`]）。
+    pub(crate) fn move_implicit(&mut self) -> Result<(), Error> {
+        let p = self.start;
+        self.put(MOVE_IMPLICIT, &[p.x, p.y])?;
+        self.cur = p;
         self.open = true;
         Ok(())
     }
