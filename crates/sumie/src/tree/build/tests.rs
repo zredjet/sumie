@@ -788,20 +788,28 @@ fn more_not_yet_features() {
 fn unit3_round5_properties() {
     let nested =
         |style: &str| format!("<svg width=\"5\" height=\"5\" style=\"{style}\"><rect width=\"9\" height=\"9\"/></svg>");
-    for style in [
-        "overflow: visible; overflow-x: hidden",
-        "overflow-y: scroll",
-        "overflow-x: visible",
-        "overflow: hidden; overflow-x: visible; overflow-y: visible",
-    ] {
-        // 切る（C6）
+    // 切るかは計算した overflow-x だけで決まる（overflow-y は見ない。書いていなければ UA の hidden。Chrome と同じ。C6 の 1 回目の
+    // レビュー）
+    for style in ["overflow-y: scroll", "overflow-y: visible", "overflow: hidden visible", "overflow: clip"] {
         let p = pixel_at(&svg(&nested(style)));
         assert_eq!((p(2, 2)[3], p(7, 7)[3]), (255, 0), "{style}");
     }
-    for style in
-        ["overflow: visible", "overflow-x: visible; overflow-y: auto", "overflow: visible; overflow-x: visible"]
+    for style in [
+        "overflow: visible",
+        "overflow-x: visible; overflow-y: auto",
+        "overflow: visible; overflow-x: visible",
+        "overflow-x: visible",
+        "overflow: visible hidden",
+        "overflow: auto hidden",
+        "overflow: visible; overflow-y: hidden",
+    ] {
+        let p = pixel_at(&svg(&nested(style)));
+        assert_eq!((p(2, 2)[3], p(7, 7)[3]), (255, 255), "{style}");
+    }
+    // まとめと overflow-x の両方を書いて切るかが食い違う（勝ち負けが残らない）と inherit はまだ描かない
+    for style in ["overflow: visible; overflow-x: hidden", "overflow: hidden; overflow-x: visible", "overflow: inherit"]
     {
-        assert_eq!(build(&svg(&nested(style))).unwrap().nodes.len(), 1, "{style}");
+        assert_eq!(not_yet(&nested(style)), Later::Viewport, "{style}");
     }
     let count = |src: &str| build(src).unwrap().nodes.len();
     let r = "<rect width=\"5\" height=\"5\"/>";
@@ -5351,5 +5359,127 @@ fn nested_marker_estimates_hold() {
         (r##"stroke-width="4""##, r##"markerHeight="0""##),
     ] {
         assert!(build(&svg(&pat(attrs, mk))).is_ok(), "{attrs} {mk}");
+    }
+}
+
+/// C6 の 1 回目のレビュー：入れ子の svg の切り取りと図形の transform-box を Chrome と照らす。
+#[test]
+fn viewports_follow_chrome() {
+    // 要素自身に効く clip-path があれば表示の領域で切らない
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200"><rect width="200" height="200" fill="#fff"/><clipPath id="c"><rect x="-10" y="-10" width="150" height="150"/></clipPath><svg x="20" y="20" width="60" height="60" clip-path="url(#c)"><rect x="-20" y="-20" width="200" height="200" fill="#08f"/></svg></svg>"##,
+    );
+    assert_eq!((p(120, 50), p(5, 50)), ([0, 136, 255, 255], [255, 255, 255, 255]));
+    // 切り取りは中の混ぜ方を隔てない（下の赤と multiply して黒）
+    assert_eq!(
+        pixel_at(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100"><rect width="100" height="100" fill="red"/><svg width="100" height="100"><g ><rect width="100" height="100" fill="#00ff00" style="mix-blend-mode:multiply"/></g></svg></svg>"##
+        )(50, 50),
+        [0, 0, 0, 255]
+    );
+    // その svg の中で効果を作る子孫は、Chrome が外の表示の領域で切るのでまだ描かない
+    assert_eq!(
+        nyet_of(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><defs><clipPath id="c"><rect x="-1000" y="-1000" width="3000" height="3000"/></clipPath><rect id="rr" x="-5" y="-5" width="70" height="70" fill="blue"/></defs><svg x="10" y="10" width="30" height="30" clip-path="url(#c)"><rect x="-5" y="-5" width="70" height="70" fill="blue" opacity=".5"/></svg></svg>"##
+        ),
+        Later::Viewport
+    );
+    // その svg の中で定めた clipPath・mask・pattern の中身は使う所で描くので、外の表示の領域に縛られない（中の効果も描く。
+    // 照らしの c6/r1b の tpl で Chrome と同じ画素）
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#fff"/><clipPath id="c"><rect x="-100" y="-100" width="300" height="300"/></clipPath><svg x="10" y="10" width="30" height="30" clip-path="url(#c)"><clipPath id="d"><rect width="50" height="50" clip-path="url(#e)"/></clipPath><clipPath id="e"><rect width="25" height="100"/></clipPath><mask id="k"><rect width="100" height="100" fill="#fff" opacity=".5"/></mask><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#0f0" opacity=".5"/></pattern><rect x="5" y="5" width="10" height="10" fill="#f00"/></svg><rect width="100" height="100" fill="blue" clip-path="url(#d)" mask="url(#k)"/><rect x="60" y="60" width="30" height="30" fill="url(#p)"/></svg>"##,
+    );
+    assert_eq!(
+        (p(5, 5), p(20, 20), p(30, 30), p(70, 70)),
+        ([127, 127, 255, 255], [127, 0, 128, 255], [255, 255, 255, 255], [127, 255, 127, 255])
+    );
+    // 表示の領域の矩形があふれれば描かない
+    assert_eq!(
+        pixel_at(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><svg x="1e308" width="1e308" height="100" viewBox="0 0 1 100" preserveAspectRatio="none"><rect x="-1" width="0.5" height="50" fill="blue"/></svg></svg>"##
+        )(10, 10)[3],
+        0
+    );
+    // clipPath の直下の図形の transform-box は clipPath の座標系で解く（置き場所の変形を二重に掛けない）
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50"><clipPath id="c"><rect x="10" y="10" width="20" height="20" style="transform-box:fill-box;transform-origin:center;transform:rotate(45deg)"/></clipPath><rect width="50" height="50" fill="blue" clip-path="url(#c)"/></svg>"##,
+    );
+    assert_eq!((p(50, 50), p(80, 80)), ([0, 0, 255, 255], [0, 0, 0, 0]));
+    // clipPath 自身の fill-box の変形はまだ描かない（子は解けない親を受け継ぐ）
+    assert_eq!(
+        nyet_of(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><clipPath id="c" style="transform-box:fill-box;transform-origin:50% 50%;transform:rotate(45deg)"><rect x="20" y="20" width="40" height="40" style="transform-box:fill-box"/></clipPath><rect width="100" height="100" fill="blue" clip-path="url(#c)"/></svg>"##
+        ),
+        Later::TransformBox
+    );
+    // 線のある non-scaling-stroke の stroke-box はまだ描かない
+    assert_eq!(
+        nyet_of(&svg(
+            r##"<rect x="10" y="10" width="20" height="10" stroke="black" stroke-width="4" vector-effect="non-scaling-stroke" style="transform-box:stroke-box;transform:translateX(100%)"/>"##
+        )),
+        Later::TransformBox
+    );
+    // marker の箱の切り取りも計算した overflow-x だけで決まる（visible hidden は切らず、hidden visible は切る。食い違う書き方は
+    // まだ描かない）
+    let mk = |style: &str| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="{style}"><rect width="30" height="30" fill="blue"/></marker><path d="M20 20L80 20" marker-start="url(#m)"/></svg>"##
+        )
+    };
+    let p = pixel_at(&mk("overflow: visible hidden"));
+    assert_eq!((p(25, 25), p(40, 40)), ([0, 0, 255, 255], [0, 0, 255, 255]));
+    let p = pixel_at(&mk("overflow: hidden visible"));
+    assert_eq!((p(25, 25), p(40, 40)), ([0, 0, 255, 255], [0, 0, 0, 0]));
+    assert_eq!(nyet_of(&mk("overflow: visible; overflow-x: hidden")), Later::Viewport);
+    // use の中の symbol は use の幅と高さの表示の領域で切り、overflow: visible なら切らない
+    let sym = |o: &str| {
+        pixel_at(&svg(&format!(
+            r##"<symbol id="s" viewBox="0 0 10 10"{o}><rect width="20" height="20" fill="blue"/></symbol><use href="#s" x="10" y="10" width="20" height="20"/>"##
+        )))
+    };
+    let p = sym("");
+    assert_eq!((p(25, 25), p(35, 35)), ([0, 0, 255, 255], [0, 0, 0, 0]));
+    let p = sym(r##" overflow="visible""##);
+    assert_eq!((p(25, 25), p(35, 35)), ([0, 0, 255, 255], [0, 0, 255, 255]));
+    // stroke-box は線の輪郭の外接矩形（太さ 4 で幅 24）で割合を解く：translateX(100%) で 24 ずれる（線は 32〜36 と 52〜56。
+    // 塗りの箱の 20 なら 53 は外）
+    let p = pixel_at(&svg(
+        r##"<rect x="10" y="10" width="20" height="10" fill="blue" stroke="black" stroke-width="4" style="transform-box:stroke-box;transform:translateX(100%)"/>"##,
+    ));
+    assert_eq!(
+        (p(33, 15), p(45, 15), p(53, 15), p(57, 15)),
+        ([0, 0, 0, 255], [0, 0, 255, 255], [0, 0, 0, 255], [0, 0, 0, 0])
+    );
+}
+
+/// C6 の 1 回目のレビュー：表示の領域の切り取りと transform-box の文書で、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際
+/// （`fuzzing::render_ops` の確かめ。倍率と範囲を変える）。
+#[test]
+fn viewports_pass_render_checks() {
+    let docs = [
+        r##"<svg x="10" y="10" width="50" height="40" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice"><circle cx="5" cy="5" r="8" fill="#08f"/><svg x="2" y="2" width="5" height="5"><rect x="-3" y="-3" width="20" height="20" fill="#f80" opacity=".6"/></svg></svg>"##,
+        r##"<symbol id="s" viewBox="0 0 10 10"><rect x="-5" y="-5" width="20" height="20" fill="red" style="mix-blend-mode:multiply"/></symbol><rect width="100" height="100" fill="#0f0"/><use href="#s" x="15" y="15" width="30" height="30" transform="rotate(20 30 30)"/><use href="#s" x="55" y="55" width="30" height="20" opacity=".5"/>"##,
+        r##"<clipPath id="c"><rect x="5" y="5" width="60" height="60" style="transform-box:fill-box;transform-origin:center;transform:rotate(30deg)"/></clipPath><svg x="20" y="20" width="60" height="60" clip-path="url(#c)"><rect x="-20" y="-20" width="200" height="200" fill="#08f"/></svg><rect x="10" y="70" width="30" height="10" stroke="#000" stroke-width="3" fill="#f0f" style="transform-box:stroke-box;transform-origin:50% 50%;transform:rotate(15deg) translate(10%, 0)"/>"##,
+    ];
+    let mut reached = 0;
+    for doc in docs {
+        for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [3, 2, 0, 9], [8, 40, 40, 0]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(svg(doc).as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{doc} {head:?}");
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 15, "{reached}");
+}
+
+fn nyet_of(doc: &str) -> Later {
+    match build(doc) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
     }
 }

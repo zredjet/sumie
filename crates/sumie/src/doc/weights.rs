@@ -738,8 +738,9 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(cost::OP_STEP.saturating_mul(16))
                 .saturating_add(cost::copy(MARKER_USE_BYTES));
         }
-        // 入れ子の svg・symbol の表示の領域で切る群：矩形のパスを書き、形の clip の節・効果・群・開いた要素を積む（C6）
-        if svg && matches!(local, b"svg" | b"symbol") {
+        // 入れ子の svg・symbol の表示の領域で切る群：矩形のパスを書き、形の clip の節・効果・群・開いた要素を積む（根の svg は
+        // 切らない。C6）
+        if svg && matches!(local, b"svg" | b"symbol") && i != 0 {
             x = x.saturating_add(cost::OP_STEP.saturating_mul(16)).saturating_add(cost::SHAPE_WRITE).saturating_add(
                 cost::copy(
                     PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(GROUP_BYTES).saturating_add(OPEN_BYTES),
@@ -806,8 +807,8 @@ pub(crate) fn node_weights<'b>(
         }
         w.push(x)?;
         g.all_work = g.all_work.saturating_add(x);
-        // 入れ子の svg・symbol は表示の領域で切る群と形の clip の節を作りうる（C6）
-        let vp_clip = svg && matches!(local, b"svg" | b"symbol");
+        // 入れ子の svg・symbol は表示の領域で切る群と形の clip の節を作りうる（根の svg は切らない。C6）
+        let vp_clip = svg && matches!(local, b"svg" | b"symbol") && i != 0;
         groupish.push(u8::from(grp) | (u8::from(shaped) << 1) | (u8::from(vp_clip) << 2))?;
     }
     Ok((w, g, groupish))

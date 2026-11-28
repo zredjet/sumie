@@ -50,8 +50,15 @@ pub(crate) struct WalkItem {
     /// 子を表示の領域で切る（入れ子の svg・use の中の symbol で、`overflow` が visible・auto でないもの。marker は型紙の根の
     /// 箱の切り取り。ADR-89 (1)・C6）
     pub(crate) clips: bool,
+    /// overflow で切るかが決まらない（まとめと overflow-x の両方を書いて食い違う・inherit。木を作る段がまだ描かない。C6 の 1 回目の
+    /// レビュー）
+    pub(crate) clip_unsure: bool,
     /// 入れ子の svg・use の中の symbol の表示の領域（`ctm` の座標系の x・y・x ＋ width・y ＋ height。決まらなければ空。C6）
     pub(crate) vrect: crate::geom::Rect,
+    /// 親の子に掛ける変形（型紙の中身なら型紙の座標系）と、それが解けたか（transform-box の図形が自分の変形を掛ける元。C6 の
+    /// 1 回目のレビュー）
+    pub(crate) parent_ctm: Transform,
+    pub(crate) parent_known: bool,
     /// 最も近い use の文脈の塗り（use の中身でなければ None）
     pub(crate) context: Option<UseContext>,
     /// `display: contents` で自分の箱を作らない g・use・入れ子の svg（変形・位置・表示の領域・効果を使わずに子を描く。木を
@@ -300,7 +307,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             rendered: root_ok,
             viewport: size,
             clips: false,
+            clip_unsure: false,
             vrect: crate::geom::Rect::EMPTY,
+            parent_ctm: Transform::IDENTITY,
+            parent_known: true,
             context: None,
             contents: false,
             shadow: NONE,
@@ -517,14 +527,19 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 表示の領域で切るか（入れ子の svg・use の中の symbol。overflow が visible・auto なら切らない）
         // marker の要素は箱で切るか（UA の規則で hidden。overflow: inherit は親の値：親が表示の領域で切るか。Chrome と同じ。木を
         // 作る段が marker の型紙の根で読む。C5）
-        let clips = svg_ns
-            && !box_less
-            && (local == b"svg" || symbol_instance || local == b"marker")
-            && if local == b"marker" && overflow_inherits(specs, self.overflow_ids, budget)? {
-                top.clips != 0
+        let (clips, clip_unsure) = if svg_ns && !box_less && (local == b"svg" || symbol_instance || local == b"marker")
+        {
+            if local == b"marker" && overflow_inherits(specs, self.overflow_ids, budget)? {
+                (top.clips != 0, false)
             } else {
-                !overflow_visible(specs, self.overflow_ids, &self.bufs, budget)?
-            };
+                match overflow_x(specs, self.overflow_ids, &self.bufs, budget)? {
+                    Some(c) => (c, false),
+                    None => (false, true),
+                }
+            }
+        } else {
+            (false, false)
+        };
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
         // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
@@ -622,7 +637,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             rendered,
             viewport: vp,
             clips,
+            clip_unsure,
             vrect,
+            parent_ctm: top.ctm_children,
+            parent_known: top.known != 0,
             context,
             contents: box_less,
             shadow: top.shadow,
@@ -856,6 +874,10 @@ fn viewport_of(
         known,
     };
     match (w, h) {
+        // 表示の領域の矩形があふれれば描かない（Chrome と同じ。C6 の 1 回目のレビュー）
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 && !((x + w).is_finite() && (y + h).is_finite()) => {
+            v.rendered = false;
+        }
         (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
             v.vrect = crate::geom::Rect { x0: x, y0: y, x1: x + w, y1: y + h };
             match view_box_of(doc, input, n, budget)? {
@@ -901,18 +923,20 @@ fn overflow_inherits(
     Ok(false)
 }
 
-/// 要素の `overflow` が visible か auto か（受け継がない。書いていなければ偽：UA の規則で入れ子の svg と symbol は hidden）。
-/// `specs` は要素の指定の値（文脈のもの）。
-fn overflow_visible(
+/// 要素が overflow で切るか（Chrome と同じに計算した overflow-x だけを見る：hidden・scroll・clip なら切り、visible・auto・overlay は
+/// 切らない。overflow-y は見ない（visible は他の軸に合わせて auto になるだけ））。overflow-x はまとめの最初の言葉か長い名前の値で、
+/// どちらも書いていなければ UA の規則の hidden。まとめと長い名前の両方を書いて切るかが食い違えば勝ち負けが残らないので None、
+/// inherit も None（木を作る段がまだ描かない）。initial・unset は visible、revert は UA の規則。`specs` は要素の指定の値（C6 の
+/// 1 回目のレビュー）。
+fn overflow_x(
     specs: &[crate::style::cascade::Specified],
     ids: [Option<crate::style::props::PropertyId>; 3],
     bufs: &Bufs<'_>,
     budget: &Budget<'_>,
-) -> Result<bool, Error> {
+) -> Result<Option<bool>, Error> {
     let budget = budget_ref(budget);
-    // 書いた宣言の値が見えるか（書いていなければ None）。initial・unset は初期の値 visible（受け継がない）。inherit は切ると
-    // みなす（M2 は描かない側に倒す）。言葉はどれも visible か auto なら見える
-    let read = |id: Option<crate::style::props::PropertyId>| -> Result<Option<bool>, Error> {
+    // 書いた宣言の x の値が切るか（書いていなければ None、inherit は Some(None)）
+    let read = |id: Option<crate::style::props::PropertyId>| -> Result<Option<Option<bool>>, Error> {
         for s in specs {
             budget.spend(cost::OP_STEP)?;
             if Some(s.prop) != id {
@@ -920,34 +944,25 @@ fn overflow_visible(
             }
             match s.wide {
                 crate::style::cascade::WIDE_NONE => {}
-                crate::style::cascade::WIDE_INHERIT => return Ok(Some(false)),
-                // revert は既定の規則（入れ子の svg・symbol は hidden）：書いていないときと同じ（ADR-116 (1)）
+                crate::style::cascade::WIDE_INHERIT => return Ok(Some(None)),
+                // revert は既定の規則（入れ子の svg・symbol・marker は hidden）：書いていないときと同じ（ADR-116 (1)）
                 crate::style::cascade::WIDE_REVERT => return Ok(None),
-                _ => return Ok(Some(true)),
+                _ => return Ok(Some(Some(false))),
             }
             let mut v = Values::new(bufs.of(s.src), s.value, budget);
-            let mut any = false;
-            while !v.at_end()? {
-                budget.spend(cost::OP_STEP)?;
-                // overlay は auto と同じ（Chrome と同じ。単位 3 の 6 回目のレビュー）
-                if !(v.eat_ident(b"visible")? || v.eat_ident(b"auto")? || v.eat_ident(b"overlay")?) {
-                    return Ok(Some(false));
-                }
-                any = true;
-            }
-            return Ok(Some(any));
+            // overlay は auto と同じ（Chrome と同じ。単位 3 の 6 回目のレビュー）
+            let visible = v.eat_ident(b"visible")? || v.eat_ident(b"auto")? || v.eat_ident(b"overlay")?;
+            return Ok(Some(Some(!visible)));
         }
         Ok(None)
     };
-    let [all, x, y] = ids;
-    let (all, x, y) = (read(all)?, read(x)?, read(y)?);
-    // どれかが見えない値なら切る側（まとめと長い名前の勝ち負けは節ごとの勝った宣言に残らないので、`overflow: hidden` の
-    // あとの `overflow-x: visible` のような書き方も切る側にして NotYet に倒す。単位 3 の 5 回目のレビュー）。書いていない
-    // 軸は既定の hidden
-    if all == Some(false) || x == Some(false) || y == Some(false) {
-        return Ok(false);
-    }
-    Ok(all == Some(true) || (x == Some(true) && y == Some(true)))
+    let [all, x, _] = ids;
+    Ok(match (read(all)?, read(x)?) {
+        (Some(Some(a)), Some(Some(b))) if a == b => Some(a),
+        (Some(_), Some(_)) => None,
+        (Some(v), None) | (None, Some(v)) => v,
+        (None, None) => Some(true),
+    })
 }
 
 /// 属性の長さ（単位のない数も受ける）をユーザー単位に解く。書いていない・`auto`・壊れた値は None、基準がなく解けない

@@ -331,8 +331,26 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             o.node == item.node
                 && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
         });
+        // 自分の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫（不透明度 < 1・混ぜ方・clip-path・
+        // mask・表示の領域で切る入れ子の svg）：Chrome はそれを外の表示の領域で切るので、まだ描かない（G。型紙（clipPath・mask・
+        // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
+        let inside = out.open.last().is_some_and(|o| o.node == item.node && o.vsupp != 0);
+        if inside && (creates_fx(&out, item.node) || (item.clips && !own_fx)) {
+            let t = if item.mode == MODE_PATTERN || item.mode == MODE_MARKER {
+                out.open.last().and_then(|o| o.owner.checked_sub(1))
+            } else {
+                None
+            };
+            let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
+            later_in(out.templates.as_mut_slice(), t, Later::Viewport, pos)?;
+        }
         if item.clips && !own_fx {
             open_viewport(item, &mut out)?;
+        } else if item.clips
+            && let Some(o) = out.open.as_mut_slice().last_mut()
+            && o.node == item.node
+        {
+            o.vsupp = 1;
         }
         Ok(())
     })?;
@@ -570,7 +588,10 @@ struct Open {
     shaped: u8,
     /// 要素の `mask-mode`（mask の効果に載せる。ADR-136）
     mask_mode: u8,
-    pad: [u8; 4],
+    /// 自分か祖先（同じ型紙の中か、型紙の外の描く木）が、自分の clip-path・mask のために表示の領域で切らない入れ子の svg・symbol
+    /// （中で効果を作る子孫はまだ描かない。開くときに親から受け継ぎ、型紙の根は 0。C6 の 1 回目のレビュー）
+    vsupp: u8,
+    pad: [u8; 3],
     /// 根からの変形と、子に掛ける変形（外接矩形を親の子の座標系へ写す）
     ctm: Transform,
     ctm_children: Transform,
@@ -604,7 +625,8 @@ impl Open {
             clip_set: u8::from(item.computed.clip_set()),
             shaped: 0,
             mask_mode: item.computed.mask_mode & !crate::style::computed::MASK_MODE_UNSURE,
-            pad: [0; 4],
+            vsupp: 0,
+            pad: [0; 3],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
             bbox: Rect::EMPTY,
@@ -654,10 +676,33 @@ fn marker_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget:
     {
         t.later = code;
     }
+    // overflow で切るかが決まらない marker（C6 の 1 回目のレビュー）
+    if item.clip_unsure
+        && let Some(t) = out.templates.get_mut(at as usize)
+        && t.later == 0
+        && let Some(code) = crate::tree::later_code(Later::Viewport)
+    {
+        t.later = code;
+    }
     let mut it = WalkItem { ctm: Transform::IDENTITY, ctm_children: Transform::IDENTITY, ..*item };
     it.computed.blend = crate::style::computed::BLEND_NORMAL;
     it.computed.fx &= !crate::style::computed::FX_ISOLATE;
     open_group(d, &it, out, budget)
+}
+
+/// 親の開いた要素から受け継ぐ [`Open::vsupp`]（C6 の 1 回目のレビュー）。
+fn inherited_vsupp(out: &Out<'_>) -> u8 {
+    out.open.last().map_or(0, |p| p.vsupp)
+}
+
+/// 要素 `node` の開いた要素が、効果を作る群（不透明度 < 1・混ぜ方・効く clip-path・mask）を開いたか（C6 の 1 回目のレビュー）。
+fn creates_fx(out: &Out<'_>, node: u32) -> bool {
+    let Some(o) = out.open.last().filter(|o| o.node == node) else { return false };
+    let Some(g) = out.groups.get(o.group as usize) else { return false };
+    g.opacity < 1.0
+        || g.blend != crate::style::computed::BLEND_NORMAL
+        || o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD)
+        || o.shape != crate::xml::NONE
 }
 
 /// 表示の領域で切る群の印（[`Open::shape`]。効果は群を開くときに作った。C6）。
@@ -731,7 +776,7 @@ fn open_viewport(item: &WalkItem, out: &mut Out<'_>) -> Result<(), Error> {
     })?;
     let mut o = Open::new(item, gi, owner, 0);
     o.shape = SHAPE_VIEWPORT;
-    out.bbox_need = out.bbox_need.saturating_add(1);
+    o.vsupp = inherited_vsupp(out);
     out.open.push(o)
 }
 
@@ -842,6 +887,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
             crate::xml::NONE
         };
     let mut o = Open::new(item, group, owner, 0);
+    o.vsupp = inherited_vsupp(out);
     o.self_blend = u8::from(blend != crate::style::computed::BLEND_NORMAL);
     o.shaped = u8::from(shape.is_some());
     if group != crate::xml::NONE && has_fx {
@@ -868,7 +914,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     // 効果（url の clip-path・mask と CSS の基本の形。ADR-130）
     let has_fx = o.fx[0] != crate::xml::NONE || o.fx[1] != crate::xml::NONE || o.shape != crate::xml::NONE;
     // 外接矩形の要る数は、効果の群のときだけ足したので、そのときだけ引く（型紙の根の clip-path は数えない）
-    if has_fx && o.kind == 0 {
+    // 表示の領域の切り取りの群は外接矩形を要らない（数えていない。C6 の 1 回目のレビュー）
+    if has_fx && o.kind == 0 && o.shape != SHAPE_VIEWPORT {
         out.bbox_need = out.bbox_need.saturating_sub(1);
     }
     if o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
@@ -1622,6 +1669,10 @@ fn visit(
     if !item.ctm_known && !boxed_shape {
         return not_yet(Later::TransformBox);
     }
+    // overflow で切るかが決まらない入れ子の svg・symbol（C6 の 1 回目のレビュー）
+    if item.clip_unsure {
+        return not_yet(Later::Viewport);
+    }
     if n.ns != NS_SVG {
         return Ok(());
     }
@@ -2265,17 +2316,19 @@ fn box_ctm(
     budget: &Budget<'_>,
 ) -> Result<Option<Transform>, Error> {
     let c = &item.computed;
-    let n = open.len();
-    let Some(parent) =
-        n.checked_sub(2).and_then(|i| open.get(i)).filter(|p| p.node == item.parent).map(|p| p.ctm_children)
-    else {
+    // 親の子の変形が解けていなければ解けない（clipPath 自身の transform-box など。型紙の中身の親の変形は型紙の座標系。C6 の
+    // 1 回目のレビュー）
+    if !item.parent_known {
         return Ok(None);
-    };
+    }
+    let parent = item.parent_ctm;
+    let stroked = c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0;
+    // non-scaling-stroke の線の stroke-box は描く座標系の太さ：まだ解かない（C6 の 1 回目のレビュー）
+    if c.box_vb == crate::style::computed::TBOX_STROKE && stroked && c.line.non_scaling != 0 {
+        return Ok(None);
+    }
     let mut b = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
-    if c.box_vb == crate::style::computed::TBOX_STROKE
-        && c.stroke.kind != crate::style::computed::PAINT_NONE
-        && c.stroke_width > 0.0
-    {
+    if c.box_vb == crate::style::computed::TBOX_STROKE && stroked {
         let l = &c.line;
         let pen =
             crate::geom::sbox::Pen { half: c.stroke_width / 2.0, cap: l.cap, join: l.join, miter_limit: l.miter_limit };
