@@ -253,8 +253,10 @@ pub(crate) const fn chain_step_size() -> u64 {
     size_of::<ChainStep>() as u64
 }
 
-/// 入れ子の marker の鎖に沿った型紙の層の深さの和の最大（型紙の並びの `OP_MARKER` が付けた marker の型紙へ降りる。輪は参照の段が
-/// 切るが、念のため積み上げの上にある型紙へは降りない：計画と同じ。明示の積み上げ。入れ子の marker の単位）。
+/// 入れ子の marker の鎖に沿った型紙の層の深さの和の最大（型紙の並びの `OP_MARKER` が付けた marker の型紙へ降りる。明示の
+/// 積み上げ。入れ子の marker の単位）。型紙の間に輪がなければ型紙ごとに覚えた深さで決まる。use の中身が受け継ぐ marker の輪は
+/// 参照の段が切らずに残りうる：計画の歩きは 1 つの道の上で同じ型紙へ二度降りないので、輪に当たったら marker の型紙の自分の
+/// 深さの総和を上限にする（覚えた深さは入り口に依るので使い回せない。入れ子の marker の 1 回目のレビュー）。
 fn marker_chain_depth(
     templates: &[Template],
     ops: &[Op],
@@ -277,6 +279,9 @@ fn marker_chain_depth(
             .map_or(0..0, |tp| (tp.ops[0] as usize)..(tp.ops[0] as usize).saturating_add(tp.ops[1] as usize))
     };
     let mut best = 0u32;
+    // marker の型紙の自分の深さの総和と、輪に当たったか
+    let mut total = 0u32;
+    let mut cyclic = false;
     for root in 0..n {
         budget.spend(cost::OP_STEP)?;
         if templates.get(root).is_none_or(|t| t.kind != TEMPLATE_MARKER) || state.get(root) != Some(&0) {
@@ -285,7 +290,12 @@ fn marker_chain_depth(
         if let Some(x) = state.as_mut_slice().get_mut(root) {
             *x = 1;
         }
-        stack.push(ChainStep { t: root as u32, pos: range(root).start as u32, k: 0, below: 0 })?;
+        stack.push(ChainStep {
+            t: u32::try_from(root).unwrap_or(NONE),
+            pos: u32::try_from(range(root).start).unwrap_or(NONE),
+            k: 0,
+            below: 0,
+        })?;
         while let Some(top) = stack.last().copied() {
             budget.spend(cost::OP_STEP)?;
             let ChainStep { t, pos, k, below } = top;
@@ -306,7 +316,7 @@ fn marker_chain_depth(
                         .map(|rec| rec.template);
                     kk = kk.saturating_add(1);
                     if let Some(c) = child {
-                        next = Some((c, p as u32, kk));
+                        next = Some((c, u32::try_from(p).unwrap_or(NONE), kk));
                         break;
                     }
                     continue;
@@ -324,7 +334,12 @@ fn marker_chain_depth(
                             if let Some(x) = state.as_mut_slice().get_mut(c as usize) {
                                 *x = 1;
                             }
-                            stack.push(ChainStep { t: c, pos: range(c as usize).start as u32, k: 0, below: 0 })?;
+                            stack.push(ChainStep {
+                                t: c,
+                                pos: u32::try_from(range(c as usize).start).unwrap_or(NONE),
+                                k: 0,
+                                below: 0,
+                            })?;
                         }
                         Some(2) => {
                             let d = chain.get(c as usize).copied().unwrap_or(0);
@@ -332,12 +347,14 @@ fn marker_chain_depth(
                                 x.below = x.below.max(d);
                             }
                         }
-                        // 積み上げの上（輪）・表の外は降りない
+                        // 積み上げの上（輪）：降りない（上限は総和）。表の外も降りない
+                        Some(1) => cyclic = true,
                         _ => {}
                     }
                 }
                 None => {
                     let own = depth_of(ops.get(r).unwrap_or(&[]))?;
+                    total = total.saturating_add(own);
                     let d = own.saturating_add(below);
                     if let Some(x) = chain.as_mut_slice().get_mut(t as usize) {
                         *x = d;
@@ -354,7 +371,7 @@ fn marker_chain_depth(
             }
         }
     }
-    Ok(best)
+    Ok(if cyclic { best.max(total) } else { best })
 }
 
 /// 節の並びを進める（効果を描くところで、今の位置を積み直して効果の仕事を積み、戻る）。

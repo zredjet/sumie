@@ -818,10 +818,13 @@ pub(crate) const fn grow_work(n: u64, size: u64) -> u64 {
         .saturating_add(cost::copy(n.saturating_mul(size)).saturating_mul(2))
 }
 
-/// 1 つずつ足して `n` 個まで伸ばす置き場の確保の山（倍々で伸ばすので、伸ばす途中は古い領域と新しい領域が生きる）。
 /// 平らにする段の入れ子の marker の鎖の深さを求める積み上げの 1 段（`tree::flat::ChainStep`）の大きさ。
 pub(crate) const CHAIN_STEP_BYTES: u64 = 16;
 
+/// 入れ子の marker の文脈の辺（`tree::build::CtxEdge`）の大きさ。
+pub(crate) const CTX_EDGE_BYTES: u64 = 12;
+
+/// 1 つずつ足して `n` 個まで伸ばす置き場の確保の山（倍々で伸ばすので、伸ばす途中は古い領域と新しい領域が生きる）。
 pub(crate) const fn grow_bytes(n: u64, size: u64) -> u64 {
     n.saturating_add(4).saturating_mul(size).saturating_mul(3)
 }
@@ -996,6 +999,21 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                 .saturating_add(cost::fill(templates.saturating_mul(5)))
                 .saturating_add(cost::ALLOC_STEP.saturating_mul(3))
                 .saturating_add(grow_work(templates, CHAIN_STEP_BYTES))
+                // 使われたら断る前に、型紙ごとの使う文脈の側を中の marker から外へ伝える（辺は OP_MARKER ごとに 3 つまで。
+                // 型紙は 3 度まで積み直す。入れ子の marker の 1 回目のレビュー）
+                .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(1))))
+                .saturating_add(ops.saturating_mul(cost::OP_STEP))
+                .saturating_add(marked.saturating_mul(
+                    cost::OP_STEP.saturating_mul(4).saturating_add(cost::copy(CTX_EDGE_BYTES)).saturating_mul(3),
+                ))
+                .saturating_add(grow_work(marked.saturating_mul(3), CTX_EDGE_BYTES))
+                .saturating_add(cost::stable_sort(marked.saturating_mul(3), CTX_EDGE_BYTES))
+                .saturating_add(templates.saturating_mul(3).saturating_mul(
+                    cost::search(marked.saturating_mul(3)).saturating_add(cost::OP_STEP.saturating_mul(2)),
+                ))
+                .saturating_add(marked.saturating_mul(9).saturating_mul(cost::OP_STEP))
+                .saturating_add(grow_work(templates.saturating_mul(3), 4))
+                .saturating_add(cost::ALLOC_STEP.saturating_mul(4))
         } else {
             0
         })
@@ -1034,7 +1052,12 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(g.max_marker.saturating_mul(2), 1))
         // 入れ子の marker の鎖の深さ（型紙ごとの状態と深さ・積み上げ）
         .saturating_add(if g.markers > 0 {
-            templates.saturating_mul(5).saturating_add(grow_bytes(templates, CHAIN_STEP_BYTES))
+            templates
+                .saturating_mul(6)
+                .saturating_add(grow_bytes(templates, CHAIN_STEP_BYTES))
+                .saturating_add(grow_bytes(marked.saturating_mul(3), CTX_EDGE_BYTES))
+                .saturating_add(cost::stable_sort_bytes(marked.saturating_mul(3), CTX_EDGE_BYTES))
+                .saturating_add(grow_bytes(templates.saturating_mul(3), 4))
         } else {
             0
         })

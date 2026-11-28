@@ -1934,16 +1934,6 @@ fn attach_marks(
     ctx: Option<&[(u8, [f64; 4]); 2]>,
     c: &Computed,
 ) -> Result<(), Error> {
-    // 入れ子の marker の文脈が外の文脈を使うなら、その側も型紙の印にする（外の文脈がグラデーション・pattern なら型紙を使う所で
-    // 断る：入れ子の marker の単位）
-    let outer_bits = ctx.map_or(0u8, |c| {
-        c.iter().fold(0u8, |b, &(k, _)| match k {
-            crate::tree::CTX_OUTER_FILL => b | 1,
-            crate::tree::CTX_OUTER_STROKE => b | 2,
-            _ => b,
-        })
-    });
-    let ctx_bits = ctx_bits | outer_bits;
     if ctx_bits != 0
         && let Some(t) =
             out.open.last().and_then(|o| o.owner.checked_sub(1)).and_then(|t| out.templates.get_mut(t as usize))
@@ -2017,6 +2007,8 @@ fn refuse_used(
 ) -> Result<(), Error> {
     let UsedParts { nodes, templates, paints, markers, muses } = *parts;
     let refuse = |l: Later| Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: None }));
+    // 型紙ごとの使う文脈の側（中の marker が外の文脈で使う側も。入れ子の marker の 1 回目のレビュー）
+    let eff = effective_ctx(ops, &UsedParts { nodes, templates, paints, markers, muses }, budget)?;
     let mut used: MVec<'_, u8> = MVec::with_capacity(budget, templates.len())?;
     used.resize_to(templates.len(), 0)?;
     // 型紙は 1 度だけ積むので、容量は型紙の数で足りる
@@ -2050,7 +2042,7 @@ fn refuse_used(
                     if r.ok == 0 || (r.stroke_units != 0 && u.stroke_width <= 0.0) {
                         continue;
                     }
-                    let ctx = templates.get(r.template as usize).map_or(0, |t| t.ctx);
+                    let ctx = eff.get(r.template as usize).copied().unwrap_or(0);
                     for (side, k) in u.ctx_kind.iter().enumerate() {
                         if ctx & 1u8.checked_shl(side as u32).unwrap_or(0) != 0 {
                             match *k {
@@ -2124,6 +2116,107 @@ fn move_bounds(path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<
         }
     }
     Ok(r)
+}
+
+/// 入れ子の marker の文脈の辺（中の marker の型紙・それを付けた節のいる外の型紙・中の側 0 と 1 が使う外の側。2 は使わない）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct CtxEdge {
+    child: u32,
+    parent: u32,
+    map: [u8; 2],
+    pad: [u8; 2],
+}
+
+impl Plain for CtxEdge {}
+
+/// [`CtxEdge`] の大きさ（木を作る段の重みと照らす試験のため）。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) const fn ctx_edge_size() -> u64 {
+    size_of::<CtxEdge>() as u64
+}
+
+/// 型紙ごとの、使う文脈の塗りの側の印：自分の節の文脈の塗りの印（`Template::ctx`）に、中の marker が使う側のうち付けた要素の
+/// 塗り・線が外の文脈（`CTX_OUTER_*`）であるものの外の側を足す（中の marker が使わない側では断らない：ADR-151。輪があっても
+/// 決まるまで伝える。印は型紙ごとに 2 つなので、型紙を積み直すのは 3 度まで。入れ子の marker の 1 回目のレビュー）。
+#[inline(never)]
+fn effective_ctx<'b>(
+    ops: &[crate::tree::Op],
+    parts: &UsedParts<'_>,
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, u8>, Error> {
+    use crate::tree::{CTX_OUTER_FILL, CTX_OUTER_STROKE, OP_MARKER, TEMPLATE_MARKER};
+    let UsedParts { nodes, templates, markers, muses, .. } = *parts;
+    let mut eff: MVec<'b, u8> = MVec::with_capacity(budget, templates.len())?;
+    for t in templates {
+        budget.spend(cost::OP_STEP)?;
+        eff.push(t.ctx)?;
+    }
+    let side = |k: u8| match k {
+        CTX_OUTER_FILL => 0u8,
+        CTX_OUTER_STROKE => 1,
+        _ => 2,
+    };
+    let mut edges: MVec<'_, CtxEdge> = MVec::new(budget);
+    for (ti, t) in templates.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if t.kind != TEMPLATE_MARKER {
+            continue;
+        }
+        let start = t.ops[0] as usize;
+        for op in ops.get(start..start.saturating_add(t.ops[1] as usize)).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if op.kind != OP_MARKER {
+                continue;
+            }
+            let Some(u) = nodes.get(op.a as usize).and_then(|n| muses.get(n.marks as usize)) else { continue };
+            let map = [side(u.ctx_kind[0]), side(u.ctx_kind[1])];
+            if map == [2, 2] {
+                continue;
+            }
+            for &m in &u.markers {
+                budget.spend(cost::OP_STEP)?;
+                let Some(r) = markers.get(m as usize).filter(|r| r.ok != 0) else { continue };
+                let parent = u32::try_from(ti).unwrap_or(crate::xml::NONE);
+                edges.push(CtxEdge { child: r.template, parent, map, pad: [0; 2] })?;
+            }
+        }
+    }
+    stable_sort(budget, edges.as_mut_slice(), |a, b| a.child < b.child)?;
+    // 印の増えた型紙から、外の型紙へ伝える
+    let mut work: MVec<'_, u32> = MVec::new(budget);
+    for (t, &e) in eff.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if e != 0 {
+            work.push(u32::try_from(t).unwrap_or(crate::xml::NONE))?;
+        }
+    }
+    let es = edges.as_slice();
+    while let Some(c) = work.pop() {
+        budget.spend(cost::search(es.len() as u64))?;
+        let bits = eff.get(c as usize).copied().unwrap_or(0);
+        let lo = crate::mem::lower_bound(es, |e| e.child < c);
+        for e in es.get(lo..).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if e.child != c {
+                break;
+            }
+            let mut add = 0u8;
+            for (k, &x) in e.map.iter().enumerate() {
+                if bits & 1u8.checked_shl(k as u32).unwrap_or(0) != 0 && x < 2 {
+                    add |= 1u8.checked_shl(u32::from(x)).unwrap_or(0);
+                }
+            }
+            if let Some(p) = eff.as_mut_slice().get_mut(e.parent as usize)
+                && *p & add != add
+            {
+                *p |= add;
+                work.push(e.parent)?;
+            }
+        }
+    }
+    drop((edges, work));
+    Ok(eff)
 }
 
 /// 外接矩形（区間ごとに払う）。

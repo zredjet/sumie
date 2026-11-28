@@ -534,6 +534,7 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::MaskInfo>() as u64, crate::doc::weights::MASK_BYTES);
     assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
     assert_eq!(crate::tree::flat::chain_step_size(), crate::doc::weights::CHAIN_STEP_BYTES);
+    assert_eq!(super::ctx_edge_size(), crate::doc::weights::CTX_EDGE_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
     assert_eq!(size_of::<crate::tree::shape::ShapeRec>() as u64, crate::doc::weights::SHAPE_REC_BYTES);
 }
@@ -5231,6 +5232,37 @@ fn nested_marker_estimates_hold() {
             assert_eq!(o.check, crate::fuzzing::Check::Ok, "{hd} {body}");
         }
     }
+    // use の中身が受け継ぐ marker の輪（参照の段が切らない）：層の深さは型紙の深さの総和で抑える（入れ子の marker の 1 回目の
+    // レビュー：覚えた深さを別の入り口で使い回して計画が見積もりの層の容量を超えた）
+    let gs = |n: usize, inner: &str| {
+        let mut x = String::new();
+        for _ in 0..n {
+            x.push_str(r##"<g opacity="0.9">"##);
+        }
+        x.push_str(inner);
+        for _ in 0..n {
+            x.push_str("</g>");
+        }
+        x
+    };
+    let m = |id: &str, fill: &str, inner: &str| {
+        format!(
+            r##"<marker id="{id}" markerUnits="userSpaceOnUse" overflow="visible" orient="0" opacity="0.9"><rect width="10" height="10" marker-start="none" fill="{fill}"/>{inner}</marker>"##
+        )
+    };
+    let cyc = format!(
+        r##"{h}<defs><path id="p" d="M15 15 L20 15" fill="none"/></defs>{}{}{}<path d="M5 5 L10 5" fill="none" marker-start="url(#A)"/>{}</svg>"##,
+        m("A", "red", &gs(100, r##"<use href="#p" marker-start="url(#B)"/>"##)),
+        m("B", "lime", r##"<use href="#p" marker-start="url(#A)"/>"##),
+        m("X", "blue", &gs(101, r##"<path d="M15 15 L20 15" fill="none" marker-start="url(#B)"/>"##)),
+        gs(102, r##"<path d="M5 105 L10 105" fill="none" marker-start="url(#X)"/>"##),
+    );
+    assert_eq!(crate::fuzzing::build_ops(cyc.as_bytes()).check, crate::fuzzing::Check::Ok);
+    for hd in 0u8..8 {
+        let mut data = vec![hd, 0, 0, 0];
+        data.extend_from_slice(cyc.as_bytes());
+        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{hd}");
+    }
     // 爆発する鎖は見積もりの段で断る
     let doc = format!("{h}{}</svg>", bodies[4]);
     let t = build(&doc).unwrap();
@@ -5248,4 +5280,10 @@ fn nested_marker_estimates_hold() {
         r##"{g}<marker id="a" markerUnits="userSpaceOnUse"><path d="M0 0L5 0" stroke="red" marker-start="url(#b)"/></marker><path d="M10 10L50 10" fill="url(#g)" stroke="black" marker-start="url(#a)"/>"##
     )))
     .is_ok());
+    // 中の marker が使わない側の外の文脈がグラデーションでも断らない（中の marker は中の付けた要素の fill の緑だけを使う。Chrome
+    // と同じ。入れ子の marker の 1 回目のレビュー）
+    let p = pixel_at(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" markerUnits="userSpaceOnUse" overflow="visible"><rect width="6" height="6" fill="context-fill"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 0L20 0" fill="green" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
+    );
+    assert_eq!(p(42, 42), [0, 128, 0, 255]);
 }

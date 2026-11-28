@@ -2037,7 +2037,10 @@ impl Tree {
             .plan_work
             .saturating_add((job_ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
             .saturating_add(if any {
-                cost::ALLOC_STEP.saturating_mul(5).saturating_add(cost::fill(self.templates.len() as u64))
+                cost::ALLOC_STEP
+                    .saturating_mul(5)
+                    .saturating_add(cost::fill(self.templates.len() as u64))
+                    .saturating_add(cost::OP_STEP)
             } else {
                 0
             });
