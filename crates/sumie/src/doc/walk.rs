@@ -11,8 +11,9 @@
 //! - 描く木に入るか：SVG の名前空間の知っている要素で、子を描く入れ物（svg・g・a・switch と文字の要素）の子であり、内容の
 //!   モデルに合い（文字の中は文字の中身の要素と a だけ、文字の外では tspan・stop・fe… を描かない。`refs::fits`）、描かない
 //!   入れ物（defs など）の中でなく、条件が偽・switch で選ばれない要素の部分木（refs の `hidden`）でなく、`display: none` の
-//!   部分木の中でない。変形が逆にできない（行列式が 0）要素と、幅か高さが 0 以下の入れ子の svg と、幅か高さが 0 の viewBox
-//!   の svg（根なら文書の全体）は、部分木ごと描かない（CSS Transforms 1 §6・SVG 2 §8.2。ADR-78 (7)）
+//!   部分木の中でない。変形が逆にできない（行列式が 0）要素と、幅か高さが 0 の viewBox の svg（根なら文書の全体）と、overflow で
+//!   切る幅か高さが 0 以下の入れ子の svg・use の中の symbol は、部分木ごと描かない（切らないものは viewBox の変形を使わずに描く。
+//!   CSS Transforms 1 §6・SVG 2 §8.2。ADR-78 (7)・ADR-169 (4)）
 
 use crate::budget::Budget;
 use crate::cost;
@@ -913,7 +914,11 @@ fn viewport_of(
         // 動かして中身を描く。% の基準は正しい viewBox があればその大きさ、なければ 0 以上にした width・height（Chrome と同じ。
         // marker の ADR-165 (1) と同じ形。C6 の 3 回目のレビュー）
         (Some(w), Some(h)) => {
-            if clips {
+            // 自分の clip-path・mask が効けば Chrome は切らずに描くので、まだ描かない（行き先が効くかは木の終わりに決まる。C6 の
+            // 4 回目のレビュー。G）
+            if clips && (comp.clip_set() || comp.mask_set()) {
+                v.unsure = true;
+            } else if clips {
                 v.rendered = false;
             } else if bad_w || bad_h {
                 v.unsure = true;

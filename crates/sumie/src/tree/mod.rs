@@ -378,7 +378,8 @@ pub(crate) struct Effect {
     pub(crate) template: u32,
     /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
     pub(crate) kind: u8,
-    /// clipPath の要素自身の clip-path（参照する要素の座標系と箱を使う）
+    /// 1 は clipPath の要素自身の clip-path（参照する要素の座標系と箱を使う）。2 は入れ子の svg・symbol の表示の領域の切り取りで、
+    /// 要素自身の clip-path・mask が引ければ木を作る段が外すもの（描く段は読まない。ADR-169 (1)）
     pub(crate) own: u8,
     /// mask の効果の、参照する要素の `mask-mode`（`style::computed::MASK_MODE_*`。match-source なら mask の要素の mask-type。
     /// ADR-136）

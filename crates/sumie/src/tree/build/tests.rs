@@ -5581,19 +5581,49 @@ fn viewports_follow_chrome_round3() {
         r##"<rect width="100" height="100" fill="#fff"/><defs><symbol id="s" viewBox="0 0 10 10" overflow="visible"><rect width="20" height="20" fill="blue"/></symbol></defs><use href="#s" x="10" y="10" width="0" height="30"/>"##,
     ));
     assert_eq!((p(25, 25), p(35, 35)), (blue, white));
-    // 決まらない切り取りの親（描かない大きさ 0 の svg）の marker の inherit はまだ描かない
-    for inner in [
-        r##"width="0" height="0" overflow="inherit""##,
-        r##"width="0" height="0" style="overflow:hidden;overflow-x:visible""##,
-    ] {
+    // 決まらない切り取りの親（描かない defs の中の svg：自分は断られない）の marker の inherit はまだ描かない。決まる親なら描く
+    let defs = |inner: &str| {
+        svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/><defs><svg {inner}><marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="overflow:inherit"><rect width="30" height="30" fill="blue"/></marker></svg></defs><path d="M20 20L80 20" stroke="#000" marker-start="url(#m)"/>"##
+        ))
+    };
+    for inner in [r##"overflow="inherit""##, r##"style="overflow:hidden;overflow-x:visible""##] {
+        assert_eq!(nyet_of(&defs(inner)), Later::Viewport, "{inner}");
+    }
+    let p = pixel_at(&defs(r##"overflow="visible""##));
+    assert_eq!((p(25, 25), p(40, 40)), (blue, blue));
+    let p = pixel_at(&defs(""));
+    assert_eq!((p(25, 25), p(40, 40)), (blue, white));
+    // 大きさ 0 で切り、自分の clip-path・mask がある svg はまだ描かない（効けば Chrome は切らずに描く）
+    for attr in [r##"clip-path="url(#c)""##, r##"mask="url(#c)""##, r##"style="clip-path:inset(1px)""##] {
         assert_eq!(
             nyet_of(&svg(&format!(
-                r##"<svg width="100" height="100"><svg {inner}><marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="overflow:inherit"><rect width="30" height="30" fill="blue"/></marker></svg></svg><path d="M20 20L80 20" marker-start="url(#m)"/>"##
+                r##"<clipPath id="c"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="0" height="30" {attr}><rect width="20" height="20" fill="red"/></svg>"##
             ))),
             Later::Viewport,
-            "{inner}"
+            "{attr}"
         );
     }
+    // 自分の clip-path が効く svg・symbol の不透明度は α に畳む（中の切り取りの群は外す。照らしの review-c6-4/t1 で Chrome と同じ）。
+    // 行き先が効かなければ切り取りが残り、畳まない
+    let fold = |defs: &str, attr: &str| {
+        pixel_at(&svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/>{defs}<svg x="10" y="10" width="40" height="40" {attr} opacity="0.5"><rect x="-50" y="-50" width="300" height="300" fill="#000"/></svg>"##
+        )))(20, 20)
+    };
+    assert_eq!(
+        fold(r##"<clipPath id="c"><rect width="100" height="100"/></clipPath>"##, r##"clip-path="url(#c)""##),
+        [127, 127, 127, 255]
+    );
+    assert_eq!(fold("", r##"style="clip-path:inset(5px)""##), [127, 127, 127, 255]);
+    assert_eq!(
+        fold(
+            r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath>"##,
+            r##"clip-path="url(#c)""##
+        ),
+        [126, 126, 126, 255]
+    );
+    assert_eq!(fold("", ""), [126, 126, 126, 255]);
 }
 
 /// C6 の 2 回目のレビュー：transform-box の宣言が 1 つあっても、自分の変形の指定のない図形の木を作る見積もりを膨らませない

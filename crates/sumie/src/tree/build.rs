@@ -1045,8 +1045,13 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // 引けない url の効果だけの群は、層にしない（外の群は α に畳める。部分木に様式で混ぜ方があれば隔ての層。Chrome と同じ。
         // ADR-125）
         let live_fx = o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE;
-        chrome_layer =
-            count > 0 && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
+        // 自分の効果に譲る表示の領域の切り取りの群は、外の群（自分の群）の α への畳みを止めない（切り取りが残れば
+        // `resolve_effects` が自分の群の畳みを止める。C6 の 4 回目のレビュー）
+        let yields =
+            out.effects.get(g.clip as usize).is_some_and(|e| e.kind == TEMPLATE_SHAPE && e.own == EFFECT_YIELDS);
+        chrome_layer = count > 0
+            && !yields
+            && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
         layered = keep;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
@@ -1435,18 +1440,21 @@ fn resolve_effects(
     }
     // 入れ子の svg・symbol の表示の領域の切り取りは、要素自身の clip-path・mask が引ければ外す（Chrome と同じ。C6 の 3 回目の
     // レビュー）
-    let gs = groups.as_slice();
-    for (i, g) in gs.iter().enumerate() {
+    // 切り取りが残れば、中に Chrome が層にする群があるので自分の群は α に畳まない（C6 の 4 回目のレビュー）
+    for i in 0..groups.len() {
         budget.spend(cost::OP_STEP)?;
+        let Some(g) = groups.get(i).copied() else { break };
         let yields = effects.get(g.clip as usize).is_some_and(|e| e.kind == TEMPLATE_SHAPE && e.own == EFFECT_YIELDS);
-        if !yields {
-            continue;
-        }
+        let Some(j) = i.checked_sub(1).filter(|_| yields) else { continue };
         let es = effects.as_slice();
         let live = |x: u32| es.get(x as usize).is_some_and(|e| e.template != crate::xml::NONE);
-        let own = i.checked_sub(1).and_then(|j| gs.get(j)).is_some_and(|o| live(o.clip) || live(o.mask));
-        if own && let Some(e) = effects.get_mut(g.clip as usize) {
-            e.template = crate::xml::NONE;
+        let own = groups.get(j).is_some_and(|o| live(o.clip) || live(o.mask));
+        if own {
+            if let Some(e) = effects.get_mut(g.clip as usize) {
+                e.template = crate::xml::NONE;
+            }
+        } else if let Some(o) = groups.get_mut(j) {
+            o.fold = 0;
         }
     }
     let es = effects.as_slice();
