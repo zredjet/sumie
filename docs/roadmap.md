@@ -160,7 +160,7 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   marker の段の数の差。2026-11-29、ユーザーの判断。ADR-164 (2)）
 - [ ] G：入れ物（g・a・switch・use・svg・symbol・text）の transform-box（view-box でない参照の箱。子孫の外接矩形を求める前の歩きが要る。
   M3 は `NotYet`（TransformBox）。図形は描く。ADR-166 (3)）と、線のある non-scaling-stroke の図形の stroke-box・border-box（Chrome の規則を
-  照らしてから。ADR-167 (4)）
+  照らしてから。ADR-167 (4)）と、3 次元の関数を含む transform の並びの中の割合を参照の箱で解く図形（4 × 4 で割合の係数を求めて解く。ADR-168 (4)）
 - [ ] G：要素自身の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫を外の表示の領域で切る（子孫の群を
   開く前に切り取りの群で包む。M3 は `NotYet`（Viewport）。ADR-167 (2)）。`overflow: inherit` とまとめと overflow-x の食い違う書き方を
   親の計算した overflow-x とカスケードの勝ち負けで解く（M3 は `NotYet`（Viewport）。marker の inherit の親が g・根の svg の形（ADR-158 (5)）も
