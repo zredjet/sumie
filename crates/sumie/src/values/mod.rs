@@ -723,6 +723,20 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     (f(0.0), f(8.0), f(4.0))
 }
 
+/// `transform` の値が none か（CSS の `none`。属性（`attr`）は空の値と `none`）。グラデーションの href の鎖が変形を受け継ぐかを
+/// 決める（Chrome と同じ。ADR-143 (5)・ADR-145）。
+pub(crate) fn transform_none(s: &[u8], range: Span, attr: bool, budget: &Budget<'_>) -> Result<bool, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget));
+    if v.at_end()? {
+        return Ok(true);
+    }
+    let t = v.next()?;
+    let name = t.inner.of(s);
+    let none =
+        t.kind == Kind::Ident && !t.escaped && if attr { name == b"none" } else { name.eq_ignore_ascii_case(b"none") };
+    Ok(none && v.at_end()?)
+}
+
 /// `transform` 属性（SVG 1.1 の書き方。CSS Transforms 1 §7.2）を行列にする。関数は `matrix`・`translate`・`scale`・
 /// `rotate`・`skewX`・`skewY`（名前は大文字小文字を区別する）、引数は単位のない数で `,` は省いてよく、名前と `(` の間に
 /// 空白を書ける。CSS の注釈（`/` を含むもの）は書けない。空の値と `none` は単位の行列。読めなければ None。

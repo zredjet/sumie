@@ -81,7 +81,8 @@ fn stops_collapse_runs() {
         has_vp: 0,
         inh: [0; 2],
         stop_unsure: 0,
-        pad: [0; 4],
+        tf_unsure: 0,
+        pad: [0; 3],
     }];
     let mut out = crate::mem::MVec::new(&b);
     finish_stops(&mut grads, &mut gs, &mut out, &b).unwrap();

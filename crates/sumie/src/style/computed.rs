@@ -156,6 +156,9 @@ pub(crate) struct Computed {
     pub(crate) sw_is_pct: u8,
     /// `transform-box` が view-box（初期の値。ほかは外接矩形が要る）
     pub(crate) box_vb: u8,
+    /// `transform` の計算した値が none でない（恒等の `scale(1)` も。受け継がない。`inherit` は親の値。グラデーションの href の
+    /// 鎖が変形を受け継ぐかを決める。Chrome と同じ。ADR-145）
+    pub(crate) transform_some: u8,
     /// 線と塗りの細部
     pub(crate) line: LineStyle,
     /// 幾何のプロパティ（受け継がない）
@@ -415,6 +418,7 @@ impl Computed {
             visibility: VISIBLE,
             display_none: 0,
             transform_known: 1,
+            transform_some: 0,
             lh_number: 1,
             sw_is_pct: 0,
             box_vb: 1,
@@ -829,6 +833,7 @@ pub(crate) fn compute(
         raw_known: 1,
         raw_pct: 0,
         transform_known: 1,
+        transform_some: 0,
         box_vb: 1,
         line: LineStyle { non_scaling: 0, ..parent.line },
         geo: Geo::INITIAL,
@@ -1778,6 +1783,15 @@ fn transform(
     // transform の計算した値：原点を掛ける前の行列と、割合の平行移動の係数
     let mut raw = (Transform::IDENTITY, [0.0; 4], true, false);
     let mut raw3 = (RAW3_2D, false);
+    // 計算した値が none でないか（none・空の属性・初期の値は none。inherit は親の値）
+    c.transform_some = match p.transform.as_ref() {
+        None => 0,
+        Some(s) => match s.wide {
+            WIDE_INHERIT => parent.transform_some,
+            WIDE_NONE => u8::from(!values::transform_none(bufs.of(s.src), s.value, s.origin == ORIGIN_ATTR, budget)?),
+            _ => 0,
+        },
+    };
     let (m, mut known) = match p.transform.as_ref() {
         None => (values::CssTransform::IDENTITY, true),
         Some(s) => {

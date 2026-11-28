@@ -3515,6 +3515,131 @@ fn gradients_follow_chrome_review2() {
     assert_ne!(one(0, 0), one(1, 0));
 }
 
+/// C3 の 3 回目のレビューの照らし（ADR-145。値は Chrome の乗算済みの画素で、±1 まで）：transform-box の原点の形・`transform: inherit`
+/// の「書いた」・グラデーション自身の効果の参照。決まらない変形はその変形を使う塗りだけを断る。
+#[test]
+fn gradients_follow_chrome_review3() {
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+    type Case = (&'static str, &'static str, (u32, u32), [u8; 4]);
+    let cases: [Case; 16] = [
+        (
+            "fill-box と長さの原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:30px 10px}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [198, 56, 0, 255],
+        ),
+        (
+            "fill-box と長さの原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:30px 10px}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 226, 28, 255],
+        ),
+        (
+            "view-box の % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:view-box;transform-origin:50% 50%}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [223, 31, 0, 255],
+        ),
+        (
+            "view-box の % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:view-box;transform-origin:50% 50%}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 252, 3, 255],
+        ),
+        (
+            "fill-box の % の平行移動は 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform:translate(50%,10px) rotate(20deg)}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [212, 42, 0, 255],
+        ),
+        (
+            "fill-box の % の平行移動は 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform:translate(50%,10px) rotate(20deg)}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 238, 16, 255],
+        ),
+        (
+            "objectBoundingBox と fill-box の % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:50% 50%}</style><linearGradient id="g" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect x="10" y="5" width="100" height="50" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [224, 30, 0, 255],
+        ),
+        (
+            "objectBoundingBox と fill-box の % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:50% 50%}</style><linearGradient id="g" gradientTransform="rotate(30)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect x="10" y="5" width="100" height="50" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 157, 98, 255],
+        ),
+        (
+            "透視のない 3 次元と % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:50% 50% 20px;transform:rotateY(40deg) rotate(10deg)}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (10, 10),
+            [119, 135, 0, 255],
+        ),
+        (
+            "透視のない 3 次元と % の原点",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><style>linearGradient{transform-box:fill-box;transform-origin:50% 50% 20px;transform:rotateY(40deg) rotate(10deg)}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 30),
+            [0, 86, 168, 255],
+        ),
+        (
+            "transform: inherit の % の平行移動",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><g style="transform:translateX(30%)"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform:inherit"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (36, 30),
+            [253, 2, 0, 255],
+        ),
+        (
+            "transform: inherit の % の平行移動",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><g style="transform:translateX(30%)"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="transform:inherit"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="120" height="60" fill="url(#g)"/></svg>"##,
+            (60, 2),
+            [151, 104, 0, 255],
+        ),
+        (
+            "transform: inherit の恒等は書いた変形",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="b" gradientTransform="rotate(90 .5 .5)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><g style="transform:translate(0)"><linearGradient id="a" href="#b" style="transform:inherit"/></g><rect width="120" height="60" fill="url(#a)"/></svg>"##,
+            (60, 2),
+            [0, 253, 2, 255],
+        ),
+        (
+            "transform: inherit の scale(1)",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="b" gradientTransform="rotate(90 .5 .5)"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><g style="transform:scale(1)"><linearGradient id="a" href="#b" style="transform:inherit"/></g><rect width="120" height="60" fill="url(#a)"/></svg>"##,
+            (60, 2),
+            [0, 253, 2, 255],
+        ),
+        (
+            "グラデーション自身の mask は輪を作らない",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" mask="url(#m)"><stop offset="0" stop-color="white"/><stop offset="0.5" stop-color="gray"/><stop offset="1" stop-color="black"/></linearGradient><mask id="m"><rect width="120" height="60" fill="url(#g)"/></mask><rect width="120" height="60" fill="#0066ff" mask="url(#m)"/></svg>"##,
+            (5, 30),
+            [0, 98, 244, 244],
+        ),
+        (
+            "グラデーション自身の mask は輪を作らない",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><linearGradient id="g" mask="url(#m)"><stop offset="0" stop-color="white"/><stop offset="0.5" stop-color="gray"/><stop offset="1" stop-color="black"/></linearGradient><mask id="m"><rect width="120" height="60" fill="url(#g)"/></mask><rect width="120" height="60" fill="#0066ff" mask="url(#m)"/></svg>"##,
+            (60, 30),
+            [0, 51, 127, 127],
+        ),
+    ];
+    for (name, doc, (x, y), want) in cases {
+        let got = pixel_at(doc)(x, y);
+        assert!(near(got, want), "{name}: {got:?} != {want:?}");
+    }
+    // 決まらない変形：付け替えの要る原点で透視の項・直接書いた -webkit-transform-origin-x（Chrome は描くが、まだ描かない）
+    let s3 = r##"<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>"##;
+    let persp = format!(
+        r##"<style>linearGradient{{transform-box:fill-box;transform-origin:50% 50%;transform:matrix3d(1,0,0,0.002, 0,1,0,0.001, 0,0,1,0, 0,0,0,1)}}</style><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120">{s3}</linearGradient><rect width="100" height="60" fill="url(#g)"/>"##
+    );
+    assert_eq!(not_yet(&persp), Later::TransformBox);
+    let webkit = format!(
+        r##"<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="120" style="-webkit-transform-origin-x:60px;transform:rotate(30deg)">{s3}</linearGradient><rect width="100" height="60" fill="url(#g)"/>"##
+    );
+    assert_eq!(not_yet(&webkit), Later::TransformBox);
+    // 使わないグラデーションの決まらない変形では断らない
+    let unused = format!(
+        r##"<linearGradient id="g" style="-webkit-transform-origin-x:60px;transform:rotate(30deg)">{s3}</linearGradient><rect width="100" height="60" fill="red"/>"##
+    );
+    assert_eq!(pixel_at(&svg(&unused))(50, 30), [255, 0, 0, 255]);
+}
+
 /// 見積もりが敵対的なグラデーションの文書の実際を下回らない（多くの stop × 多くの参照・長い href の鎖・同じグラデーションを
 /// 多くの図形が指す。C3 の 1 回目のレビュー）。
 #[test]

@@ -14,7 +14,7 @@ use crate::doc::walk::WalkItem;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
-use crate::style::cascade::{ORIGIN_ATTR, Specified, WIDE_INHERIT, WIDE_NONE};
+use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_NONE};
 use crate::style::computed::{Axis, Base, resolve};
 use crate::tree::{
     GRAD_LINEAR, GRAD_RADIAL, GRAD_RADIAL_EDGE, HAS_FILL, HAS_STROKE, PaintRec, PathNode, SPREAD_PAD, SPREAD_REFLECT,
@@ -69,7 +69,9 @@ pub(crate) struct GradRec {
     pub(crate) inh: [u8; 2],
     /// 直下の stop に、inherit が決まらないものがある（[`GStop::unsure`]。この stop を使う塗りはまだ描かない）
     pub(crate) stop_unsure: u8,
-    pub(crate) pad: [u8; 4],
+    /// 変形が決まらない（この変形を使う塗りはまだ描かない。ADR-145）
+    pub(crate) tf_unsure: u8,
+    pub(crate) pad: [u8; 3],
 }
 
 impl Plain for GradRec {}
@@ -175,14 +177,9 @@ pub(crate) fn gradient_root(
             break;
         }
     }
-    // 指定の値：変形（計算した値が none なら書いていない。個別の変形も変形。Chrome と同じ。ADR-143）と、stop の inherit が
-    // 受ける stop-color・stop-opacity（1 度だけなめる）
-    let ids = [
-        crate::style::props::lookup(b"transform", false),
-        crate::style::props::lookup(b"stop-color", false),
-        crate::style::props::lookup(b"stop-opacity", false),
-    ];
-    let mut found: [Option<Specified>; 3] = [None; 3];
+    // 指定の値：stop の inherit が受ける stop-color・stop-opacity（1 度だけなめる）
+    let ids = [crate::style::props::lookup(b"stop-color", false), crate::style::props::lookup(b"stop-opacity", false)];
+    let mut found: [Option<Specified>; 2] = [None; 2];
     for s in d.styles.of(item.node) {
         budget.spend(cost::OP_STEP)?;
         if let Some(k) = ids.iter().position(|id| *id == Some(s.prop))
@@ -191,24 +188,31 @@ pub(crate) fn gradient_root(
             *f = Some(*s);
         }
     }
-    let [tf, sc, so] = found;
-    let has_transform = if c.indiv_set != 0 {
-        1
-    } else {
-        match tf {
-            None => 0,
-            Some(s) if s.wide == WIDE_INHERIT => u8::from(c.transform_raw != Transform::IDENTITY),
-            Some(s) if s.wide == WIDE_NONE => u8::from(!transform_none(d, &s, budget)?),
-            Some(_) => 0,
-        }
-    };
+    let [sc, so] = found;
+    // 計算した値が none でなければ書いた変形（inherit は親の値。恒等の scale(1) も。個別の変形も。Chrome と同じ。ADR-145）
+    let has_transform = u8::from(c.transform_some != 0 || c.indiv_set != 0);
     let (inh_c, inh_color) = inherit_color(d, sc, budget)?;
     let (inh_o, inh_opacity) = inherit_opacity(d, so, budget)?;
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
     // transform-box が view-box でなければ、参照の箱は原点の大きさ 0 の箱（transform-origin の % と言葉は 0、長さは残る。
     // Chrome と同じ。ADR-144）：表示の領域で解いた原点を長さだけの原点に置き換える
+    // view-box でない参照の箱は原点の大きさ 0 の箱：% の平行移動は計算した値で 0 になっている（解けない長さは 0 の行列）。
+    // 原点の % と言葉の分だけ原点を付け替える。決まらない変形（使う塗りはまだ描かない：NotYet（TransformBox）。ADR-145）：
+    // 解けない原点・長さ（calc() など）、付け替えが要る原点で透視の項がある形（2 次元の行列で付け替えられない）
+    let (dx, dy) = (c.origin_spec[0] - c.origin_x, c.origin_spec[2] - c.origin_y);
+    let perspective = c.raw_3d != 0
+        && (c.raw3.get(2).is_some_and(|v| *v != 0.0)
+            || c.raw3.get(3).is_some_and(|v| *v != 0.0)
+            || c.raw3.get(5).is_some_and(|v| *v != 1.0));
+    let tf_unsure = has_transform != 0
+        && (c.origin_known == 0
+            || c.raw_known == 0
+            || if c.box_vb == 0 {
+                (perspective && (dx != 0.0 || dy != 0.0)) || (c.indiv_known == 0 && c.indiv_pct == [0.0, 0.0])
+            } else {
+                c.transform_known == 0
+            });
     let transform = if c.box_vb == 0 && c.transform != Transform::IDENTITY {
-        let (dx, dy) = (c.origin_spec[0] - c.origin_x, c.origin_spec[2] - c.origin_y);
         let to = Transform { e: dx, f: dy, ..Transform::IDENTITY };
         let back = Transform { e: -dx, f: -dy, ..Transform::IDENTITY };
         to.then(&c.transform).then(&back)
@@ -237,28 +241,9 @@ pub(crate) fn gradient_root(
         has_vp: u8::from(base.viewport.is_some()),
         inh: [inh_c, inh_o],
         stop_unsure: 0,
-        pad: [0; 4],
+        tf_unsure: u8::from(tf_unsure),
+        pad: [0; 3],
     })
-}
-
-/// 指定の値の `transform` が none か（CSS の `none`、属性の空の値と `none`）。
-fn transform_none(d: &Document<'_>, s: &Specified, budget: &Budget<'_>) -> Result<bool, Error> {
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
-    let buf = bufs.of(s.src);
-    let mut v = Values::new(buf, s.value, budget);
-    if v.at_end()? {
-        return Ok(true);
-    }
-    let t = v.next()?;
-    let none = t.kind == Tk::Ident
-        && !t.escaped
-        && if s.origin == ORIGIN_ATTR {
-            t.inner.of(buf) == b"none"
-        } else {
-            t.inner.of(buf).eq_ignore_ascii_case(b"none")
-        };
-    Ok(none && v.at_end()?)
 }
 
 /// グラデーションの `stop-color` の指定の値から、stop の `inherit` が受ける値（全体の言葉は初期の値、`inherit` は決まらない）。
@@ -436,7 +421,9 @@ struct Resolved {
     avg_done: u8,
     /// 使う stop に inherit の決まらないものがある（[`GradRec::stop_unsure`]）
     unsure: u8,
-    pad: [u8; 4],
+    /// 使う変形が決まらない（[`GradRec::tf_unsure`]）
+    tf_unsure: u8,
+    pad: [u8; 3],
     avg: [f64; 4],
 }
 
@@ -465,7 +452,8 @@ impl Resolved {
         cut: 0,
         avg_done: 0,
         unsure: 0,
-        pad: [0; 4],
+        tf_unsure: 0,
+        pad: [0; 3],
         avg: [0.0; 4],
     };
 
@@ -494,7 +482,7 @@ impl Resolved {
             r.spread = g.spread;
         }
         if g.has_transform != 0 {
-            (r.transform, r.has_transform) = (g.transform, 1);
+            (r.transform, r.has_transform, r.tf_unsure) = (g.transform, 1, g.tf_unsure);
         }
         if g.stops[1] > 0 {
             (r.stops, r.has_stops, r.owner, r.unsure) = (g.stops, 1, idx, g.stop_unsure);
@@ -787,6 +775,12 @@ fn paint_of(
         return Ok(Use::None);
     }
     // 変形（逆にできなければ代わりの色）と、objectBoundingBox の箱（幅か高さが 0 なら代わりの色）
+    if r.has_transform != 0 && r.tf_unsure != 0 {
+        return Err(Error::Unsupported(crate::error::Unsupported {
+            feature: crate::error::Feature::NotYet(crate::error::Later::TransformBox),
+            position: None,
+        }));
+    }
     let gt = if r.has_transform != 0 { r.transform } else { Transform::IDENTITY };
     if gt.invert().is_none() {
         return Ok(Use::Fallback);

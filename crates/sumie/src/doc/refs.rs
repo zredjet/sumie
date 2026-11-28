@@ -947,6 +947,8 @@ fn node_specs(
     } = w;
     let (doc, input, budget) = (cx.doc, cx.input, cx.budget);
     let nodes = doc.nodes.as_slice();
+    let gradient_el =
+        nodes.get(i).is_some_and(|x| x.ns == NS_SVG) && matches!(local, b"linearGradient" | b"radialGradient");
     let doc_specs = styles.of(i as u32);
     let doc_parent_inh = parent_inh;
     let doc_parent_lists = if parent == NONE {
@@ -1028,6 +1030,11 @@ fn node_specs(
                 if let Some(x) = own.t.get_mut(k) {
                     *x = target;
                 }
+                continue;
+            }
+            // グラデーションの要素の clip-path・mask・filter は使わない（グラデーションは描かない：Chrome と同じ）。辺を張らない
+            // （ありもしない輪で塗りの辺を取り除かない。ADR-145）
+            if gradient_el && (Some(s.prop) == clip || Some(s.prop) == mask || Some(s.prop) == filter) {
                 continue;
             }
             let kind = if Some(s.prop) == clip {
