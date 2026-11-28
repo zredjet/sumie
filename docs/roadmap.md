@@ -155,6 +155,11 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 - [ ] 中身の外接矩形の右か下が 0 以下の文書を resvg と同じ 100 × 100 にする（今は `Invalid`。ADR-113 (3)）
 - [ ] 細い線（太さ 1 画素以下）を区間ごとに Skia と同じ塗り方（主軸の列ごとの標本と src-over の重ね）で描く（M2 は区間を
   合わせた形の面積の被覆で、45° の線の鋭さ・継ぎ目・密な折れ線・重なりが既知の差。2026-11-24、ユーザーの判断。ADR-107 (7)(a)）
+- [ ] G：参照の輪の切り方を Chrome と同じにする（文書の順の深さ優先の歩きの後ろ辺だけを切る。use・clip・mask・filter・pattern・
+  marker の輪をまとめて Chrome で照らしてから refs の `remove_cycles` を変える。clip・mask の輪の既知の差（ADR-123 (7)）と入れ子の
+  marker の段の数の差。2026-11-29、ユーザーの判断。ADR-164 (2)）
+- [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
+  要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く（ADR-164 (1)）
 
 **完了条件**：ここまでの機能の集まりで基準を満たす／Kura の pattern・mask の爆弾（巨大なタイル・objectBoundingBox の
 入れ子 24 段・曲線をタイルいっぱいに 3,000 回描き直す形・0.0001 の破線 1,000 本）を描く前に断るか、上限の内で描く／Kura の
