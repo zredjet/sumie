@@ -104,10 +104,16 @@ fn crisp_edges_sample_the_centre() {
     // 中心 1.5 は 1.3 より右 → 中。行 1 の中心 1.5 は 1.6 より上 → 外
     assert_eq!(at(1, 2), FULL);
     assert_eq!(at(1, 1), 0);
-    // 中心 3.5 はちょうど右の縁：縁は外（中心が縁以上の画素から足し、右の縁で引く）
-    assert_eq!(at(3, 2), 0);
+    // 中心 3.5 はちょうど右の縁：右の縁は内（中心が縁より右の画素から足し、右の縁で引く。Skia と同じ。C5 の 1 回目のレビュー）
+    assert_eq!(at(3, 2), FULL);
     assert_eq!(at(2, 3), 0);
     assert!(g.iter().all(|&c| c == 0 || c == FULL));
+    // 中心がちょうど縁に乗る：左と上の縁は外、右と下の縁は内（mask の領域と同じ）
+    let tie: &[(f64, f64)] = &[(1.5, 1.5), (3.5, 1.5), (3.5, 3.5), (1.5, 3.5)];
+    let e = edges_of(&[tie], &budget);
+    let g = grid(&e, rect_px(0, 0, 5, 5), FillRule::NonZero, false);
+    let at = |x: usize, y: usize| g[y * 5 + x];
+    assert_eq!((at(1, 2), at(2, 1), at(2, 2), at(3, 2), at(2, 3), at(3, 3)), (0, 0, FULL, FULL, FULL, FULL));
 }
 
 #[test]

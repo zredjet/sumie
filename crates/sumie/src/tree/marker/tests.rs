@@ -13,10 +13,7 @@ fn verts_of(d: &str) -> Vec<(f64, f64, f64, u8)> {
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
     let mut out = MVec::new(&b);
     vertices(path, &mut out, &b).unwrap();
-    out.as_slice()
-        .iter()
-        .map(|v| (v.x, v.y, (v.angle * crate::math::RAD_TO_DEG * 1000.0).round() / 1000.0, v.kinds))
-        .collect()
+    out.as_slice().iter().map(|v| (v.x, v.y, (v.angle * 1000.0).round() / 1000.0, v.kinds)).collect()
 }
 
 /// 頂点：部分パスの始め・区間の終わり・閉じる区間の終わり。閉じた部分パスの頭と尻は閉じる区間と最初の区間の二等分、z のあとの
@@ -69,16 +66,30 @@ fn vertices_follow_chrome() {
             (50.0, 160.0, -65.556, e)
         ]
     );
-    // ちょうど正反対の向きの二等分：中の頂点は 180° 回った側（Chrome は角を f32 で持つので差が半周をわずかに超える）、閉じた部分
-    // パスの頭と尻は回らない側（Chrome と同じ）
+    // ちょうど正反対の向きの二等分：出から見た入りの差を [−180°, 180°) に畳む（入りの向きから −90°。中の頂点も閉じた部分パスの
+    // 頭と尻も同じ。Chrome と同じ：C5 の 1 回目のレビュー）
     assert_eq!(
         verts_of("M30 100L170 100Z"),
         [(30.0, 100.0, 90.0, s), (170.0, 100.0, 270.0, m), (30.0, 100.0, 90.0, e)]
     );
     assert_eq!(verts_of("M40 155C95 140 100 105 100 40C100 105 105 140 160 160")[1].2, 180.0);
+    assert_eq!(verts_of("M140 100L100 100L140 100")[1].2, 90.0);
+    assert_eq!(verts_of("M50 5L50 50L50 5")[1].2, 0.0);
+    assert_eq!(verts_of("M100 100L60 100Z")[0].2, 270.0);
+    // 軸でない向き：Chrome は角を f32 の度で持つので、差が半周をわずかに超えるかで決まる（照らしの 72 件と同じ）
+    assert_eq!(verts_of("M80 90L100 100L80 90")[1].2, 116.565);
+    assert_eq!(verts_of("M90 80L100 100L90 80")[1].2, -26.565);
     // 明示の M で始める次の部分パスは頂点（閉じた点と違う点）
     assert_eq!(verts_of("M0 0L10 0zM5 5L5 9").len(), 5);
-    // 1 つの頂点は始めでも終わりでもある。曲線は制御点の向き、弧は分けない
+    // 区間の続かない移動の頂点は前の点（最初は原点）からの向き、頂点が 1 つなら終わりだけ（Chrome と同じ。C5 の 1 回目のレビュー）
+    assert_eq!(verts_of("M100 100"), [(100.0, 100.0, 45.0, e)]);
+    assert_eq!(verts_of("M40 40M60 60"), [(40.0, 40.0, 45.0, s), (60.0, 60.0, 45.0, e)]);
+    assert_eq!(verts_of("M60 100L100 100M100 40")[2], (100.0, 40.0, -90.0, e));
+    assert_eq!(
+        verts_of("M60 100M100 100L140 140"),
+        [(60.0, 100.0, 59.036, s), (100.0, 100.0, 45.0, m), (140.0, 140.0, 45.0, e)]
+    );
+    // 曲線は制御点の向き、弧は分けない
     assert_eq!(verts_of("M1 1L1 1").first().map(|v| v.3), Some(s));
     assert_eq!(verts_of("M0 0C0 10 10 10 10 0"), [(0.0, 0.0, 90.0, s), (10.0, 0.0, -90.0, e)]);
     assert_eq!(verts_of("M0 0A10 10 0 0 1 20 0").len(), 2);
@@ -90,7 +101,7 @@ fn vertices_follow_chrome() {
 fn vertex_transforms() {
     let rec = MarkerRec {
         content: Transform { e: -5.0, f: -5.0, ..Transform::IDENTITY },
-        angle: core::f64::consts::FRAC_PI_2,
+        angle: 90.0,
         template: 0,
         node: 0,
         orient: ORIENT_ANGLE,

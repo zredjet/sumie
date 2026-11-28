@@ -1483,6 +1483,9 @@ fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option
     if bw.work > be.work || bw.peak > be.peak_bytes || tree.held_bytes() > be.result_bytes {
         return Err(Some("木を作る段の見積もりが実際を下回る"));
     }
+    // 文書はここで捨てる：あとの段の生きている量に入れない（C5 の 1 回目のレビュー）
+    drop(d);
+    m.live = 0;
     Ok(tree)
 }
 

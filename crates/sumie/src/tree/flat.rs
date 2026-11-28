@@ -538,10 +538,13 @@ fn fold_groups(
             if n.owner != g.owner {
                 continue;
             }
+            // marker の中身の文脈の塗りの不透明度にも掛ける（計画が付けた要素の色に掛ける。C5 の 1 回目のレビュー）
             if n.flags & crate::tree::HAS_FILL != 0 {
                 n.fill[3] *= g.opacity;
+                n.ctx_opacity[0] *= g.opacity;
             } else {
                 n.stroke[3] *= g.opacity;
+                n.ctx_opacity[1] *= g.opacity;
             }
             found = true;
             break;

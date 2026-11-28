@@ -101,7 +101,7 @@ pub(crate) const CTX_STROKE: u32 = u32::MAX - 5;
 pub(crate) struct MarkerRec {
     /// 中身の座標系（viewBox の座標）→ 頂点の座標系（refX・refY が原点、markerUnits の倍率と向きの前）：translate(−vbt(ref)) · vbt
     pub(crate) content: Transform,
-    /// orient が角度のときの角度（ラジアン）
+    /// orient が角度のときの角度（度。Chrome と同じに f32 に丸めた値）
     pub(crate) angle: f64,
     /// 中身の型紙（[`Tree::templates`] の番号）
     pub(crate) template: u32,

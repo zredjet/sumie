@@ -1929,8 +1929,11 @@ impl Tree {
         // 据える clip の被覆の矩形の元（計画と同じに前もってなめる。ADR-131）
         let active = active_rects(job_ops, nodes, &frame, canvas, est_budget)?;
         let mut ai = 0usize;
-        tot.plan_work =
-            tot.plan_work.saturating_add((job_ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)));
+        // 並びの 1 つごとの分と、marker の頂点の置き場を仕事ごとに 1 度取る分（C5 の 1 回目のレビュー）
+        tot.plan_work = tot
+            .plan_work
+            .saturating_add((job_ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
+            .saturating_add(cost::ALLOC_STEP);
         tot.active_rects = active.len() as u64;
         // 据える被覆ごとの、矩形の並びと入れ子の積み上げに積む分（C2b-A・C2c の 2 回目のレビュー）
         tot.plan_work = tot.plan_work.saturating_add((active.len() as u64).saturating_mul(
@@ -1968,7 +1971,9 @@ impl Tree {
         tot: &mut Totals,
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
-        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, vertex_transform, vertices};
+        use crate::tree::marker::{
+            VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, marker_scale, vertex_transform, vertices,
+        };
         let nodes = self.nodes.as_slice();
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
@@ -1991,7 +1996,7 @@ impl Tree {
             }
             let start = tp.ops[0] as usize;
             let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
-            let scale = if rec.stroke_units != 0 { u.stroke_width } else { 1.0 };
+            let scale = marker_scale(rec, u.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
             for v in verts.as_slice() {
                 budget.spend(cost::OP_STEP)?;
                 tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP.saturating_mul(8));
@@ -2005,9 +2010,14 @@ impl Tree {
                 let frame = DrawFrame { pre, scale: at.frame.scale, uniform: false };
                 // 頂点ごとの据える clip の矩形（計画も頂点ごとに前もってなめる）
                 let active = active_rects(tops, nodes, &frame, at.canvas, est_budget)?;
+                // 計画は頂点ごとに矩形の並びと入れ子の積み上げの 2 つの置き場を取り、clip・mask の始めごとに積み上げへ積む
+                // （C5 の 1 回目のレビュー）
                 tot.plan_work = tot
                     .plan_work
-                    .saturating_add((tops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                    .saturating_add(
+                        (tops.len() as u64)
+                            .saturating_mul(cost::OP_STEP.saturating_mul(2).saturating_add(push_cost(4))),
+                    )
                     .saturating_add(
                         (active.len() as u64).saturating_mul(
                             push_cost(size_of::<PixelBox>() as u64)
@@ -2015,7 +2025,7 @@ impl Tree {
                                 .saturating_add(cost::OP_STEP.saturating_mul(8)),
                         ),
                     )
-                    .saturating_add(cost::ALLOC_STEP);
+                    .saturating_add(cost::ALLOC_STEP.saturating_mul(2));
                 tot.active_rects = tot.active_rects.max((at.active.len() as u64).saturating_add(active.len() as u64));
                 let mut st =
                     EstAt { frame, canvas: at.canvas, outer: at.outer, active: active.as_slice(), ai: 0, marker: true };
@@ -2187,7 +2197,7 @@ impl Tree {
         q: Quality,
         b: &Budget<'_>,
     ) -> Result<(), Error> {
-        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, vertex_transform, vertices};
+        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, marker_scale, vertex_transform, vertices};
         let nodes = self.nodes.as_slice();
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
@@ -2201,7 +2211,7 @@ impl Tree {
             }
             let start = tp.ops[0] as usize;
             let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
-            let scale = if rec.stroke_units != 0 { u.stroke_width } else { 1.0 };
+            let scale = marker_scale(rec, u.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
             let mut vi = 0usize;
             while let Some(v) = verts.as_slice().get(vi).copied() {
                 vi = vi.saturating_add(1);

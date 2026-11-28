@@ -7,8 +7,8 @@
 //! - 反エイリアス：行ごとに、辺がかかる画素（セル）に整数の `cover`（縦の通過）と `area`（面積の重み）を積み、左から掃いて
 //!   被覆を決める。行の境と列の境を横切る点は、辺の元の両端から整数の閉じた式（床の割り算）で求めるので、どの行・列から
 //!   始めても同じ値になる。範囲の左の外のセルは、左の 1 列に cover だけを足す（和は同じ整数）。右の外は落とす
-//! - `crispEdges`（反エイリアスなし）：画素の中心の行（y + 1/2）を辺が横切る点を閉じた式で求め、中心がその点以上の画素から
-//!   巻き数を足す
+//! - `crispEdges`（反エイリアスなし）：画素の中心の行（y + 1/2）を辺が横切る点を閉じた式で求め、中心がその点より右の画素から
+//!   巻き数を足す（中心が辺の端の行にちょうど乗るときは上の端は外・下の端は内。Skia の反エイリアスなしの走査と同じ丸め）
 //! - 被覆の値は `2 · ONE · Σcover − area`（全面で `FULL`）。非ゼロは `min(|v|, FULL)`、偶奇は `|v|` を `2 · FULL` で折り返す
 
 use crate::error::Error;
@@ -390,15 +390,17 @@ impl<'b> RowCells<'b> {
         Ok(count)
     }
 
-    /// 辺が画素の中心の行を横切れば、その点より右の画素から巻き数を足す（crispEdges）。
+    /// 辺が画素の中心の行を横切れば、その点より右の画素から巻き数を足す（crispEdges。中心が辺にちょうど乗るときは、上の端の
+    /// 行と左の辺の画素は外、下の端の行は内：Skia の反エイリアスなしの走査と同じ丸め。mask の領域と同じ。C5 の 1 回目の
+    /// レビュー）。
     pub(crate) fn add_edge_center(&mut self, e: &Edge, row: i64) -> u64 {
         let yc = row.saturating_mul(ONE).saturating_add(HALF);
-        if yc < i64::from(e.y0) || yc >= i64::from(e.y1) {
+        if yc <= i64::from(e.y0) || yc > i64::from(e.y1) {
             return 0;
         }
         let xc = x_at(e, yc);
-        // 中心（px + 1/2）が xc 以上の最初の画素：⌈(xc − ONE/2) / ONE⌉
-        let px = floor_div(xc.saturating_sub(HALF).saturating_add(ONE - 1), ONE);
+        // 中心（px + 1/2）が xc より右の最初の画素：⌊(xc + ONE/2) / ONE⌋
+        let px = floor_div(xc.saturating_add(HALF), ONE);
         if let Some(i) = self.index(px) {
             self.add(i, i64::from(e.dir), 0);
         }

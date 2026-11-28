@@ -787,12 +787,15 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         {
             return Ok(());
         }
-        // use の中身の context-fill・context-stroke が使う塗り（use の塗りがまた文脈の塗りなら、外の use の文脈から）
+        // use の中身の context-fill・context-stroke が使う塗り（use の塗りがまた文脈の塗りなら、外の use の文脈から。marker の
+        // 中身の use なら文脈の塗りのまま：木を作る段が付けた要素の塗りにする。C5 の 1 回目のレビュー）
         let c = &frame.computed;
+        let in_marker = frame.mode == MODE_MARKER;
         let pick = |p: CPaint| -> (CPaint, u32) {
             match (p.kind, outer) {
                 (PAINT_CONTEXT_FILL, Some(o)) => (o.fill, o.fill_node),
                 (PAINT_CONTEXT_STROKE, Some(o)) => (o.stroke, o.stroke_node),
+                (PAINT_CONTEXT_FILL | PAINT_CONTEXT_STROKE, None) if in_marker => (p, frame.node),
                 (PAINT_CONTEXT_FILL | PAINT_CONTEXT_STROKE, None) => (CPaint::NONE, frame.node),
                 _ => (p, frame.node),
             }

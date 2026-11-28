@@ -53,20 +53,20 @@ pub(crate) fn marker_root(
     {
         rec.stroke_units = 0;
     }
-    // orient（auto・auto-start-reverse・角度。単位のない数は度。壊れた値は 0）
+    // orient（auto・auto-start-reverse・角度（度。f32 に丸める）。単位のない数は度。壊れた値は 0。Chrome と同じに、言葉は前後の
+    // 空白も許さず、角度の単位は小文字だけ（数の前後の空白は許す。C5 の 1 回目のレビュー）
     if let Some(v) = doc.attr(input, n, NS_NONE, b"orient", budget)? {
-        let t = v.trim_ascii();
-        if t == b"auto" {
+        if v == b"auto" {
             rec.orient = ORIENT_AUTO;
-        } else if t == b"auto-start-reverse" {
+        } else if v == b"auto-start-reverse" {
             rec.orient = ORIENT_AUTO_REVERSE;
-        } else {
+        } else if angle_unit_ok(v.trim_ascii()) {
             let mut vals = Values::new(v, Span::new(0, v.len()), budget);
             if let Some(deg) = vals.angle(true)?
                 && vals.at_end()?
                 && deg.is_finite()
             {
-                rec.angle = deg * crate::math::DEG_TO_RAD;
+                rec.angle = f64::from(deg as f32);
             }
         }
     }
@@ -113,8 +113,17 @@ pub(crate) fn marker_root(
     Ok((rec, clip))
 }
 
-/// marker の頂点（節の座標。`angle` は orient: auto の向き（ラジアン）。`kinds` は [`VERTEX_START`]・[`VERTEX_MID`]・
-/// [`VERTEX_END`] の和）。
+/// orient の角度の単位が Chrome の読む形か（末尾の英字の並びが空か deg・rad・grad・turn の小文字。CSS の escape は読まない）。
+fn angle_unit_ok(t: &[u8]) -> bool {
+    if t.contains(&b'\\') {
+        return false;
+    }
+    let k = t.iter().rposition(|b| !b.is_ascii_alphabetic()).map_or(0, |k| k.saturating_add(1));
+    matches!(t.get(k..), Some(b"" | b"deg" | b"rad" | b"grad" | b"turn"))
+}
+
+/// marker の頂点（節の座標。`angle` は orient: auto の向き（度。Chrome と同じに f32 に丸めた値）。`kinds` は [`VERTEX_START`]・
+/// [`VERTEX_MID`]・[`VERTEX_END`] の和）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Vertex {
@@ -139,17 +148,24 @@ struct Draft {
     y: f64,
     din: Option<f64>,
     dout: Option<f64>,
-    /// 閉じる区間の終わりの頂点（二等分は差が半周を超えたときだけ 1 周を足す）
-    closing: bool,
+    /// 移動の頂点（区間が続けば出の向きだけ、続かなければ前の点からの向き）
+    mov: bool,
 }
 
-/// 2 点の向き（長さ 0 なら None）。
+/// 向き（度）：Chrome と同じに atan2 を f32 に丸め、f32 の 180/π を f32 で掛ける（ちょうど正反対の向きの二等分がこの丸めで
+/// 決まる。C5 の 1 回目のレビュー）。長さ 0 は 0（atan2(0, 0)）。
+fn angle_of(dx: f64, dy: f64) -> f64 {
+    let t = crate::math::atan2(dy, dx) as f32;
+    f64::from(t * (180.0f32 / core::f32::consts::PI))
+}
+
+/// 2 点の向き（度。長さ 0 なら None）。
 fn dir(from: Point, to: Point) -> Option<f64> {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
-    (dx != 0.0 || dy != 0.0).then(|| crate::math::atan2(dy, dx))
+    (dx != 0.0 || dy != 0.0).then(|| angle_of(dx, dy))
 }
 
-/// 区間の始めと終わりの接線の向き（曲線は制御点が端と重なれば次の点。長さ 0 の区間の向きは 0：Chrome は atan2(0, 0) で
+/// 区間の始めと終わりの接線の向き（度。曲線は制御点が端と重なれば次の点。長さ 0 の区間の向きは 0：Chrome は atan2(0, 0) で
 /// 求める。C5 の照らし）。
 fn seg_dirs(seg: &PathSeg) -> (Point, f64, f64) {
     let (b, sd, ed) = match *seg {
@@ -167,7 +183,7 @@ fn seg_dirs(seg: &PathSeg) -> (Point, f64, f64) {
                 let (s, c) = (crate::math::sin(theta), crate::math::cos(theta));
                 let k = if arc.dtheta < 0.0 { -1.0 } else { 1.0 };
                 let (tx, ty) = ((m0 * -s + m1 * c) * k, (m2 * -s + m3 * c) * k);
-                ((tx != 0.0 || ty != 0.0) && tx.is_finite() && ty.is_finite()).then(|| crate::math::atan2(ty, tx))
+                ((tx != 0.0 || ty != 0.0) && tx.is_finite() && ty.is_finite()).then(|| angle_of(tx, ty))
             };
             let d = dir(a, arc.end);
             (arc.end, tangent(arc.theta1).or(d), tangent(arc.theta1 + arc.dtheta).or(d))
@@ -177,37 +193,30 @@ fn seg_dirs(seg: &PathSeg) -> (Point, f64, f64) {
     (b, sd.unwrap_or(0.0), ed.unwrap_or(0.0))
 }
 
-/// 入りと出の向きの二等分（差が半周以上なら片方に 1 周を足して平均：Chrome は中の頂点の角を f32 で持つので、ちょうど正反対の
-/// 向きは差が半周をわずかに超えて 180° 回った側になる。閉じた部分パスの頭と尻の二等分は差が半周を超えたときだけ足す（Chrome と
-/// 同じ。C5 の照らし））。
+/// 入りと出の向き（度）の二等分：出から見た入りの差を [−180°, 180°) に畳んで半分にする（差がちょうど半周なら入りの向きから
+/// −90°。中の頂点も閉じた部分パスの頭と尻も同じ。Chrome と同じ：C5 の 1 回目のレビューの照らしの 72 件がすべて合う）。
 fn bisect(a: f64, b: f64) -> f64 {
-    let pi = core::f64::consts::PI;
-    let a = if (a - b).abs() >= pi { a + 2.0 * pi } else { a };
-    (a + b) / 2.0
-}
-
-/// 閉じた部分パスの頭と尻の二等分（差が半周を超えたときだけ 1 周を足す）。
-fn bisect_closing(a: f64, b: f64) -> f64 {
-    let pi = core::f64::consts::PI;
-    let a = if (a - b).abs() > pi { a + 2.0 * pi } else { a };
+    let d = a - b;
+    let a = if d > 180.0 || d <= -180.0 { a + 360.0 } else { a };
     (a + b) / 2.0
 }
 
 /// パスの marker の頂点を `out` に書く（SVG 2 の頂点：部分パスの始め・区間の終わり・閉じる区間の終わり。弧は分けない。Chrome と
-/// 同じに：部分パスの始めの移動は出の向きだけ、閉じた部分パスの頭と尻は閉じる区間と最初の区間の二等分、z のあとに移動なしで
-/// 続く部分パスの暗黙の頭（閉じた直後の、閉じた部分パスの始めの点への移動。読む段が足す）は頂点にしない。ADR-114 (8)・
-/// ADR-156）。
+/// 同じに：部分パスの始めの移動は、区間が続けば出の向きだけ、続かなければ前の点（最初は原点）からの向き。閉じた部分パスの頭と尻は
+/// 閉じる区間と最初の区間の二等分、z のあとに移動なしで続く部分パスの暗黙の頭（閉じた直後の、閉じた部分パスの始めの点への移動。
+/// 読む段が足す）は頂点にしない。頂点が 1 つなら終わりだけ。ADR-114 (8)・ADR-156）。
 pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &Budget<'_>) -> Result<(), Error> {
     out.clear();
     let mut open: Option<Draft> = None;
-    // 部分パスの始めの頂点（out の番号）と始めの点、その最初の区間の出の向き。閉じた直後か
+    // 部分パスの始めの頂点（out の番号）と始めの点、その最初の区間の出の向き。閉じた直後か。今の点（最初は原点）
     let mut sub_start: Option<usize> = None;
     let mut start_pt = Point::new(0.0, 0.0);
     let mut first_out: Option<f64> = None;
     let mut closed = false;
+    let mut cur = Point::new(0.0, 0.0);
     let flush = |o: &Draft, out: &mut MVec<'_, Vertex>| -> Result<(), Error> {
         let angle = match (o.din, o.dout) {
-            (Some(a), Some(b)) if o.closing => bisect_closing(a, b),
+            (_, Some(b)) if o.mov => b,
             (Some(a), Some(b)) => bisect(a, b),
             (Some(a), None) => a,
             (None, Some(b)) => b,
@@ -237,9 +246,12 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
                 closed = false;
                 continue;
             }
-            open = Some(Draft { x: p.x, y: p.y, din: None, dout: None, closing: false });
+            // 区間が続かない移動の頂点の向きは、前の点から移動先への向き（長さ 0 は 0）
+            let din = Some(angle_of(p.x - cur.x, p.y - cur.y));
+            open = Some(Draft { x: p.x, y: p.y, din, dout: None, mov: true });
             sub_start = Some(out.len());
             start_pt = p;
+            cur = p;
             first_out = None;
             closed = false;
             continue;
@@ -268,11 +280,12 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
         if let Some(o) = open.take() {
             flush(&o, out)?;
         }
-        open = Some(Draft { x: b.x, y: b.y, din: Some(ed), dout: None, closing: is_close });
+        open = Some(Draft { x: b.x, y: b.y, din: Some(ed), dout: None, mov: false });
+        cur = b;
         if is_close {
             // 閉じた部分パス：頭は最後の閉じる区間と最初の区間の二等分（尻は次の区間で決める）
             if let Some(v) = sub_start.and_then(|k| out.as_mut_slice().get_mut(k)) {
-                v.angle = first_out.map_or(ed, |f| bisect_closing(ed, f));
+                v.angle = first_out.map_or(ed, |f| bisect(ed, f));
             }
             closed = true;
         }
@@ -284,23 +297,42 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
         flush(&o, out)?;
     }
     let n = out.len();
-    if let Some(v) = out.as_mut_slice().first_mut() {
+    if n > 1
+        && let Some(v) = out.as_mut_slice().first_mut()
+    {
         v.kinds = VERTEX_START;
     }
     if let Some(v) = n.checked_sub(1).and_then(|k| out.as_mut_slice().get_mut(k)) {
-        v.kinds = if n == 1 { VERTEX_START | VERTEX_END } else { VERTEX_END };
+        v.kinds = VERTEX_END;
     }
     Ok(())
 }
 
+/// markerUnits の倍率：userSpaceOnUse は 1、strokeWidth は付けた要素の stroke-width。付けた要素が non-scaling-stroke なら、節の
+/// 変形 `t` の倍率 √((a² + b² + c² + d²) / 2) で割る（変形が逆にならなければ 0。Chrome と同じ。C5 の 1 回目のレビュー）。
+pub(crate) fn marker_scale(rec: &MarkerRec, stroke_width: f64, non_scaling: bool, t: &Transform) -> f64 {
+    if rec.stroke_units == 0 {
+        return 1.0;
+    }
+    if !non_scaling {
+        return stroke_width;
+    }
+    if t.invert().is_none() {
+        return 0.0;
+    }
+    let k = ((t.a * t.a + t.b * t.b + t.c * t.c + t.d * t.d) / 2.0).sqrt();
+    if k > 0.0 && k.is_finite() { stroke_width / k } else { 0.0 }
+}
+
 /// 頂点の marker の変形（頂点 → 中身の座標系の逆：translate(頂点) · rotate(向き) · scale(倍率) · `rec.content`）。
 pub(crate) fn vertex_transform(rec: &MarkerRec, v: &Vertex, kind: u8, scale: f64) -> Transform {
-    let angle = match rec.orient {
+    let deg = match rec.orient {
         ORIENT_AUTO => v.angle,
-        ORIENT_AUTO_REVERSE if kind == VERTEX_START => v.angle + core::f64::consts::PI,
+        ORIENT_AUTO_REVERSE if kind == VERTEX_START => v.angle + 180.0,
         ORIENT_AUTO_REVERSE => v.angle,
         _ => rec.angle,
     };
+    let angle = deg * crate::math::DEG_TO_RAD;
     let (s, c) = (crate::math::sin(angle), crate::math::cos(angle));
     let place = Transform { a: c * scale, b: s * scale, c: -s * scale, d: c * scale, e: v.x, f: v.y };
     place.then(&rec.content)

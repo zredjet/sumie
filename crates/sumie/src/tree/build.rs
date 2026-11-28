@@ -626,7 +626,26 @@ fn marker_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget:
             t.clip = node;
         }
     }
-    let it = WalkItem { ctm: Transform::IDENTITY, ctm_children: Transform::IDENTITY, ..*item };
+    // marker の要素の filter（url は効く参照の辺、ほかは効果の印）はまだ描かない（使われたら断る印。ADR-151）。
+    // mix-blend-mode・isolation は使わない（Chrome と同じ。C5 の 1 回目のレビュー）
+    let xml_nodes = d.xml.nodes.len();
+    let mut filtered = item.computed.fx & FX_FILTER != 0;
+    for e in d.refs.of(item.node) {
+        budget.spend(cost::OP_STEP)?;
+        if e.kind == EDGE_FILTER && ((e.target as usize) < xml_nodes || !d.refs.of(e.target).is_empty()) {
+            filtered = true;
+        }
+    }
+    if filtered
+        && let Some(t) = out.templates.get_mut(at as usize)
+        && t.later == 0
+        && let Some(code) = crate::tree::later_code(Later::Filter)
+    {
+        t.later = code;
+    }
+    let mut it = WalkItem { ctm: Transform::IDENTITY, ctm_children: Transform::IDENTITY, ..*item };
+    it.computed.blend = crate::style::computed::BLEND_NORMAL;
+    it.computed.fx &= !crate::style::computed::FX_ISOLATE;
     open_group(d, &it, out, budget)
 }
 
@@ -822,21 +841,25 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             // 塗りか線の片方だけの節で、群の中身の座標系から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く
             // 命令 1 つ・層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。non-scaling-stroke の線は Chrome が線の
             // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）。clip-path・mask の群は、平らにする段が
-            // 和の型の clip だけと分かってから畳む（ADR-124）
+            // 和の型の clip だけと分かってから畳む（ADR-124）。marker を付けた節は畳まない（marker も群の中で描く。ADR-156 (2)）
             if let Some(n) = out.nodes.get_mut(o.last as usize) {
                 let fill = n.flags & HAS_FILL != 0;
                 let stroke = n.flags & HAS_STROKE != 0;
                 let non_scaling = stroke && n.flags & NON_SCALING != 0;
-                if fill != stroke && !non_scaling && n.transform == g.transform {
+                let marked = n.marks != crate::tree::NO_MARKS;
+                if fill != stroke && !non_scaling && !marked && n.transform == g.transform {
                     if has_fx {
                         if let Some(x) = out.groups.get_mut(gi) {
                             x.fold = 1;
                         }
                     } else {
+                        // marker の中身の文脈の塗りの不透明度にも掛ける（計画が付けた要素の色に掛ける。C5 の 1 回目のレビュー）
                         if fill {
                             n.fill[3] *= g.opacity;
+                            n.ctx_opacity[0] *= g.opacity;
                         } else {
                             n.stroke[3] *= g.opacity;
+                            n.ctx_opacity[1] *= g.opacity;
                         }
                         keep = false;
                     }
@@ -1431,12 +1454,16 @@ fn visit(
     let input = d.input;
     let Some(n) = doc.node(item.node) else { return Ok(()) };
     let c = &item.computed;
-    // まだ描かない要素：pattern の中身なら型紙に最初の種類の印を付けて描かずに続ける（使われたら木の終わりに断る。使われない
-    // 中身では断らない：Chrome は描く。ADR-151）。ほかはここで断る
-    let pattern_t = if item.mode == MODE_PATTERN { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+    // まだ描かない要素：pattern・marker の中身なら型紙に最初の種類の印を付けて描かずに続ける（使われたら木の終わりに断る。
+    // 使われない中身では断らない：Chrome は描く。ADR-151・C5 の 1 回目のレビュー）。ほかはここで断る
+    let pattern_t = if item.mode == MODE_PATTERN || item.mode == MODE_MARKER {
+        out.open.last().and_then(|o| o.owner.checked_sub(1))
+    } else {
+        None
+    };
     let mut not_yet = |l: Later| -> Result<(), Error> {
         if let Some(t) = pattern_t.and_then(|t| out.templates.as_mut_slice().get_mut(t as usize))
-            && t.kind == crate::tree::TEMPLATE_PATTERN
+            && (t.kind == crate::tree::TEMPLATE_PATTERN || t.kind == crate::tree::TEMPLATE_MARKER)
             && let Some(code) = crate::tree::later_code(l)
         {
             if t.later == 0 {
@@ -1670,12 +1697,12 @@ fn visit(
             }
         }
     }
-    let bounds = paid_bounds(path, &item.ctm, false, budget)?;
+    let (bounds, only_moves) = node_bounds(path, item, local, budget)?;
     if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
     }
-    // 中身で決める文書の大きさは描く木の図形だけ（型紙の中身は入れない）
-    if item.mode == MODE_MAIN {
+    // 中身で決める文書の大きさは描く木の図形だけ（型紙の中身は入れない。移動だけのパスは入れない）
+    if item.mode == MODE_MAIN && !only_moves {
         out.bbox = out.bbox.union(&bounds);
     }
     if c.visibility != VISIBLE || out.bbox_only {
@@ -1686,19 +1713,27 @@ fn visit(
     // 単位 3 の 3 回目のレビュー）
     // clipPath の中身は形だけ（塗り・線・不透明度を見ない。clip-rule で塗る。ADR-123）
     let in_clip = item.mode == MODE_CLIP;
-    let fill = if local == b"line" {
+    let mut fill = if local == b"line" {
         Painted::None
     } else if in_clip {
         Painted::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })
     } else {
         paint(d, item, c.fill, true, budget)?
     };
-    let stroke =
+    let mut stroke =
         if c.stroke_width > 0.0 && !in_clip { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
     // marker（付ける図形の marker-start・mid・end。clipPath・marker の中身では付けない。visibility: hidden の要素は上で返した：
     // Chrome は描かない）と、marker の中身の文脈の塗り（付けた要素の色だけ。fill-opacity・stroke-opacity は掛けない。C5）
     let (mark_targets, mark_ctx) = marker_targets(d, item, local, in_clip, &fill, &stroke, budget)?;
     let marked = mark_ctx.is_some();
+    if only_moves && !marked {
+        return Ok(());
+    }
+    // 移動だけのパスは塗りも線も描かない（文脈の塗りは上で取った）
+    if only_moves {
+        fill = Painted::None;
+        stroke = Painted::None;
+    }
     // marker の中身の文脈の塗りの印（型紙に使う印を、節を積むときに付ける）
     let mut ctx_paint = [NO_PAINT; 2];
     let mut ctx_bits = 0u8;
@@ -1998,6 +2033,11 @@ fn refuse_used(
                 let Some(u) = nodes.get(op.a as usize).and_then(|n| muses.get(n.marks as usize)) else { continue };
                 for &m in &u.markers {
                     let Some(r) = markers.get(m as usize) else { continue };
+                    // 描かない marker（表示の領域が空・strokeWidth の倍率が 0。stroke-width は有限で負でない）は使わない（C5 の
+                    // 1 回目のレビュー）
+                    if r.ok == 0 || (r.stroke_units != 0 && u.stroke_width <= 0.0) {
+                        continue;
+                    }
                     let ctx = templates.get(r.template as usize).map_or(0, |t| t.ctx);
                     for (side, k) in u.ctx_kind.iter().enumerate() {
                         if ctx & 1u8.checked_shl(side as u32).unwrap_or(0) != 0 {
@@ -2038,6 +2078,33 @@ fn refuse_used(
         kind = tp.kind;
     }
     Ok(())
+}
+
+/// 節の外接矩形（描く座標系）と、移動だけのパスか。描く区間のないパス（移動だけ）は塗りも線もないが、marker は描く（Chrome と
+/// 同じ。外接矩形は移動の点。積み上げの枠を小さくするため分ける。C5 の 1 回目のレビュー）。
+#[inline(never)]
+fn node_bounds(path: PathRef<'_>, item: &WalkItem, local: &[u8], budget: &Budget<'_>) -> Result<(Rect, bool), Error> {
+    let bounds = paid_bounds(path, &item.ctm, false, budget)?;
+    let only_moves = bounds.is_empty()
+        && crate::doc::refs::markable(local)
+        && item.computed.markers.set.iter().any(|&x| x != 0)
+        && !path.is_empty();
+    if only_moves {
+        return Ok((move_bounds(path, &item.ctm, budget)?, true));
+    }
+    Ok((bounds, false))
+}
+
+/// 移動の点の外接矩形（描く区間のないパスの marker の節の箱。C5 の 1 回目のレビュー）。
+fn move_bounds(path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<Rect, Error> {
+    let mut r = Rect::EMPTY;
+    for seg in path.segments() {
+        budget.spend(cost::BOUNDS_SEGMENT)?;
+        if let PathSeg::Move(p) = seg {
+            r.add(t.apply(p));
+        }
+    }
+    Ok(r)
 }
 
 /// 外接矩形（区間ごとに払う）。
@@ -2098,6 +2165,9 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
         _ => (p, item.node, is_fill),
     };
     Ok(match used_paint(d, node, &p, side, c.color, budget)? {
+        // marker の中身の use の塗りが文脈の塗りなら、付けた要素の塗り（Chrome と同じ。C5 の 1 回目のレビュー）
+        Used::ContextFill if item.mode == MODE_MARKER => Painted::Context(0),
+        Used::ContextStroke if item.mode == MODE_MARKER => Painted::Context(1),
         Used::None | Used::ContextFill | Used::ContextStroke => Painted::None,
         Used::Color(col) => Painted::Color(col),
         Used::Server(t) => {
@@ -2143,8 +2213,10 @@ fn marker_targets(
     }
     let marked = mark_targets.iter().any(|&t| t != crate::xml::NONE);
     let mark_ctx = if marked {
-        // line の塗りは描かないが、文脈の塗りには使う
+        // line の塗りと太さ 0 の線は描かないが、文脈の塗りには使う（C5 の 1 回目のレビュー）
         let line_fill = if local == b"line" { paint(d, item, c.fill, true, budget)? } else { Painted::None };
+        let zero_stroke = if c.stroke_width > 0.0 { Painted::None } else { paint(d, item, c.stroke, false, budget)? };
+        let stroke = if c.stroke_width > 0.0 { stroke } else { &zero_stroke };
         let eff = |cp: CPaint| match (cp.kind, item.context) {
             (PAINT_CONTEXT_FILL, Some(x)) => x.fill,
             (PAINT_CONTEXT_STROKE, Some(x)) => x.stroke,
@@ -2270,8 +2342,9 @@ fn geometry_slot(
             if path::points(span.of(buf), &mut out.points, budget)? {
                 let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
                 let pts = out.points.as_slice();
-                // 点が 1 つなら描かない（線分が要る。SVG 2 §10.6）
-                if pts.len() >= 2 {
+                // 点が 1 つの polyline は移動だけ（描かないが marker の頂点になる）、polygon は移動と閉じる区間（長さ 0 の閉じた
+                // 部分パス：線の端を描く）。Chrome と同じ（C5 の 1 回目のレビュー）
+                if !pts.is_empty() {
                     for (k, &p) in pts.iter().enumerate() {
                         budget.spend(cost::OP_STEP)?;
                         if k == 0 {

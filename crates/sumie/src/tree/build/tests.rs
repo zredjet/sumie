@@ -166,6 +166,26 @@ fn not_yet_features() {
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
     // marker は描く（M3 の C5）
     assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
+    // marker の要素の filter と中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
+    // strokeWidth の倍率 0・表示の領域が空）では断らない（C5 の 1 回目のレビュー）
+    let f = "<filter id=\"f\"><feFlood flood-color=\"red\"/></filter>";
+    let p = "<path d=\"M10 10 L50 10\" stroke=\"black\" marker-start=\"url(#m)\"";
+    assert_eq!(
+        not_yet(&format!("{f}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>")),
+        Later::Filter
+    );
+    let inner = format!("{f}<marker id=\"m\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>");
+    assert_eq!(not_yet(&format!("{inner}{p}/>")), Later::Filter);
+    for user in [
+        format!("<clipPath id=\"c\">{p}/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"),
+        format!("{p} visibility=\"hidden\"/>"),
+        format!("{p} stroke-width=\"0\"/>"),
+    ] {
+        assert!(build(&svg(&format!("{inner}{user}"))).is_ok(), "{user}");
+    }
+    let empty =
+        format!("{f}<marker id=\"m\" markerWidth=\"0\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>");
+    assert!(build(&svg(&format!("{empty}{p}/>"))).is_ok());
     assert_eq!(not_yet("<svg width=\"5\" height=\"5\"><rect width=\"9\" height=\"9\"/></svg>"), Later::Viewport);
     // 正しくない参照は効かない（そのまま描く）・overflow: visible の入れ子の svg は切らない
     let t = build(&svg("<rect width=\"5\" height=\"5\" clip-path=\"url(#none)\" fill=\"url(#none) red\"/>\
@@ -4907,6 +4927,79 @@ fn markers_follow_chrome() {
         (
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><rect x="20" y="20" width="60" height="60" fill="lime" stroke="red" stroke-width="20" paint-order="fill markers"/><path d="M20 50 L80 50" stroke="red" stroke-width="12" fill="lime" paint-order="fill markers" marker-start="url(#m)"/></svg>"##,
             vec![((20, 50), [255, 0, 0, 255]), ((17, 47), [0, 0, 255, 255])],
+        ),
+        // C5 の 1 回目のレビュー：片方だけの塗りの付けた要素の不透明度は畳まない（marker も群の中）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse"><rect width="20" height="20" fill="blue"/></marker><path d="M20 20 L80 20" fill="none" stroke="red" stroke-width="4" opacity="0.5" marker-end="url(#m)"/></svg>"##,
+            vec![((80, 20), [0, 0, 128, 128]), ((50, 20), [128, 0, 0, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse"><rect width="20" height="20" fill="blue"/></marker><g opacity="0.5"><path d="M20 20 L80 20" fill="none" stroke="red" stroke-width="4" marker-end="url(#m)"/></g></svg>"##,
+            vec![((80, 20), [0, 0, 128, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse"><rect width="20" height="20" fill="blue"/></marker><defs><path id="p" d="M20 20 L80 20" fill="none" stroke="red" stroke-width="4" marker-end="url(#m)"/></defs><use href="#p" opacity="0.5"/></svg>"##,
+            vec![((80, 20), [0, 0, 128, 128])],
+        ),
+        // 文脈の塗りの節に畳んだ不透明度（marker の要素・中の g・節自身）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" opacity="0.5" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-stroke"/></marker><path d="M20 50 L80 50" stroke="red" fill="green" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [128, 0, 0, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><g opacity="0.5"><rect width="10" height="10" fill="context-stroke"/></g></marker><path d="M20 50 L80 50" stroke="red" fill="green" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [128, 0, 0, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" opacity="0.5" fill="context-stroke"/></marker><path d="M20 50 L80 50" stroke="red" fill="green" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [128, 0, 0, 128])],
+        ),
+        // 箱の切り取りの縁にちょうど乗る画素の中心：左と上は外、右と下は内（Skia と同じ）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="20" markerHeight="10" refX="0" refY="0" markerUnits="userSpaceOnUse"><rect x="-5" y="-5" width="40" height="30" fill="blue"/></marker><path d="M30.5 40.5 L80 40.5" marker-start="url(#m)"/></svg>"##,
+            vec![
+                ((30, 40), [0, 0, 0, 0]),
+                ((31, 41), [0, 0, 255, 255]),
+                ((50, 50), [0, 0, 255, 255]),
+                ((51, 51), [0, 0, 0, 0]),
+            ],
+        ),
+        // 移動だけのパスと点 1 つの polyline・polygon の marker（頂点 1 つは終わりだけ。polygon は閉じる区間で 2 つ）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M40 40 M60 60" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((40, 40), [0, 0, 255, 255]), ((60, 60), [0, 0, 255, 255]), ((50, 50), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="s" markerWidth="6" markerHeight="6" refX="3" refY="3" markerUnits="userSpaceOnUse"><rect width="6" height="6" fill="green"/></marker><marker id="e" markerWidth="6" markerHeight="6" refX="0" refY="3" markerUnits="userSpaceOnUse" orient="auto"><rect width="6" height="6" fill="blue"/></marker><polyline points="30,70" marker-start="url(#s)" marker-end="url(#e)"/></svg>"##,
+            vec![((28, 70), [0, 0, 0, 0]), ((31, 72), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="s" markerWidth="6" markerHeight="6" refX="3" refY="3" markerUnits="userSpaceOnUse"><rect width="6" height="6" fill="green"/></marker><marker id="e" markerWidth="6" markerHeight="6" refX="0" refY="3" markerUnits="userSpaceOnUse" orient="auto"><rect width="6" height="6" fill="blue"/></marker><polygon points="70,70" marker-start="url(#s)" marker-end="url(#e)"/></svg>"##,
+            vec![((68, 70), [0, 128, 0, 255]), ((71, 72), [0, 0, 255, 255])],
+        ),
+        // non-scaling-stroke の付けた要素：stroke-width を変形の倍率で割る
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4" fill="blue"/></marker><path d="M10 10 L40 20 L20 40" fill="none" stroke="black" stroke-width="2" transform="scale(2)" vector-effect="non-scaling-stroke" marker-end="url(#m)"/></svg>"##,
+            vec![((40, 80), [0, 0, 255, 255]), ((45, 80), [0, 0, 0, 0]), ((36, 80), [0, 0, 255, 255])],
+        ),
+        // marker の要素の mix-blend-mode は使わない
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="yellow"/><marker id="m" style="mix-blend-mode:difference" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255])],
+        ),
+        // 太さ 0 の線も文脈の塗り。marker の中身の use の文脈の塗りは付けた要素の塗り
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-stroke"/></marker><path d="M20 50 L80 50" stroke="red" stroke-width="0" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [255, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><rect id="r" width="10" height="10" fill="context-fill"/></defs><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><use href="#r" fill="context-stroke"/></marker><path d="M20 50 L80 50" stroke="red" fill="green" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [255, 0, 0, 255])],
+        ),
+        // orient の言葉は前後の空白を許さない
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" orient="auto " markerWidth="10" markerHeight="4" refX="0" refY="2" markerUnits="userSpaceOnUse"><rect width="10" height="4" fill="blue"/></marker><path d="M50 50 L50 90" stroke="black" marker-start="url(#m)"/></svg>"##,
+            vec![((55, 50), [0, 0, 255, 255])],
         ),
     ] {
         let p = pixel_at(doc);

@@ -716,7 +716,7 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(cost::OP_STEP.saturating_mul(16));
         }
         // marker を付けうる要素：3 つの marker の url を計算した値から引き（escape を解いて id を引く）、要素の辺をなめ、付けた
-        // marker の記録を積み、文脈の塗りに line の塗りを解く（marker の要素のある文書だけ。C5）
+        // marker の記録を積み、文脈の塗りに line の塗りと太さ 0 の線の塗りを解く（marker の要素のある文書だけ。C5）
         if g.markers > 0 && crate::doc::refs::markable(local) {
             x = x
                 .saturating_add(
@@ -724,14 +724,15 @@ pub(crate) fn node_weights<'b>(
                         .saturating_add(edges.saturating_mul(cost::OP_STEP))
                         .saturating_mul(3),
                 )
-                .saturating_add(paint_of(i))
+                .saturating_add(paint_of(i).saturating_mul(2))
                 .saturating_add(cost::OP_STEP.saturating_mul(16))
                 .saturating_add(cost::copy(MARKER_USE_BYTES));
         }
-        // marker の要素：属性を名前で引いて読み（9 つまで）、表と箱の切り取りの節を積む（C5）
+        // marker の要素：属性を名前で引いて読み（9 つまで）、表と箱の切り取りの節を積み、filter の辺をなめる（C5）
         if svg && local == b"marker" {
             x = x
                 .saturating_add(cost::OP_STEP.saturating_mul(64))
+                .saturating_add(edges.saturating_mul(cost::OP_STEP))
                 .saturating_add(probes.saturating_mul(9))
                 .saturating_add(cost::copy(MARKER_REC_BYTES.saturating_add(PATH_NODE_BYTES)))
                 .saturating_add(cost::SHAPE_WRITE);
@@ -765,6 +766,8 @@ pub(crate) fn node_weights<'b>(
                 } else {
                     0
                 })
+                // 移動だけのパスの marker の節の箱（移動の点。marker の要素のある文書だけ。C5 の 1 回目のレビュー）
+                .saturating_add(if g.markers > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
                     segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
