@@ -4429,3 +4429,38 @@ fn pattern_refusals_and_estimates() {
     let inner = r##"<mask id="m"><rect width="20" height="20" fill="#fff" fill-opacity=".5"/></mask><clipPath id="c"><circle cx="10" cy="10" r="8"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(15) scale(1.3)"><g opacity=".7"><rect width="12" height="12" fill="#f00"/><rect x="6" y="6" width="12" height="12" fill="#00f"/></g><rect width="20" height="20" fill="#0f0" mask="url(#m)" clip-path="url(#c)"/></pattern><rect x="3" y="7" width="90" height="80" fill="url(#p)" stroke="url(#p)" stroke-width="6"/>"##;
     check(&svg(inner));
 }
+
+/// C4 の 1 回目のレビューの再現の文書（scratchpad の review-c4-1/repro）。
+const R1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"> <defs> <pattern id="P" patternUnits="userSpaceOnUse" width="1000" height="1000"> <rect width="500" height="500" fill="red"/> </pattern> </defs> <rect x="-10.5" y="10" width="10.3" height="10" fill="url(#P)"/> </svg>"##;
+const R2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"> <defs><pattern id="P" patternUnits="userSpaceOnUse" width="300" height="300"><rect width="150" height="150" fill="red"/></pattern> <pattern id="Q" patternUnits="userSpaceOnUse" width="300" height="300"><rect width="300" height="300" fill="url(#P)"/></pattern></defs> <rect width="3" height="3" fill="url(#P)"/><rect x="10" y="10" width="3" height="3" fill="url(#Q)"/></svg>"##;
+const R3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><defs><clipPath id="c"><circle cx="30" cy="30" r="25"/></clipPath><mask id="m"><rect width="60" height="60" fill="#888"/></mask><pattern id="p0" width="0.11" height="0.88" x="27.75" y="-23.13"><rect x="10.18" y="18.31" width="45.24" height="19.00" fill="url(#p1)" stroke="none" stroke-width="5.63" transform="matrix(-1.65 -0.50 0.91 0.83 36.38 -8.63)" fill-opacity="0.55"/><path d="M54.08 31.58 L43.20 9.87 Q50.64 24.87 39.69 18.22 Z" fill="url(#p1) #0f0" stroke="none" stroke-width="2.23" transform="translate(35.42 16.86) skewX(-5.93)"/></pattern><pattern id="p1" patternUnits="userSpaceOnUse" width="10.44" height="47.15" patternContentUnits="objectBoundingBox" patternTransform="rotate(80.75) scale(2.91 2.00)"></pattern><pattern id="p2" width="0.84" height="0.51" x="-13.78" y="3.33"><rect x="0.65" y="22.76" width="68.84" height="52.03" fill="#0a0" stroke="none" stroke-width="5.67" transform="translate(-20.93 -22.50) skewX(-9.83)" opacity="0.39"/><rect x="32.87" y="36.83" width="33.88" height="18.76" fill="#0a0" stroke="#00f" stroke-width="2.60" transform="scale(1.11 0.29)"/><circle cx="42.40" cy="63.86" r="11.86" fill="none" stroke="none" stroke-width="6.68" /></pattern></defs><ellipse cx="29.90" cy="15.08" rx="39.64" ry="6.29" fill="url(#p0)" stroke="none" stroke-width="1.18" /></svg>"##;
+const R4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"> <defs> <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="40" height="40"> <rect x="5" y="5" width="30" height="30" fill="none" stroke="white" stroke-width="2" vector-effect="non-scaling-stroke"/> </mask> <pattern id="p" patternUnits="userSpaceOnUse" width="40" height="40" patternTransform="scale(3)"> <rect width="40" height="40" fill="blue" mask="url(#m)"/> </pattern> </defs> <rect width="120" height="120" fill="url(#p)"/> </svg>"##;
+const R5: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"> <defs> <pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(30)" style="transform-origin: 50% 50%; transform-box: fill-box"><rect width="10" height="20" fill="#f00"/></pattern> </defs> <rect x="10" y="10" width="80" height="80" fill="url(#p) #0f0"/> </svg>"##;
+const R6: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"> <defs> <pattern id="p" width="1" height="1"><rect x="-500" y="-500" width="1000" height="1000" fill="red"/></pattern> </defs> <path d="M10 50 L90 50.0000001" stroke="url(#p) green" stroke-width="10"/> <path d="M10 20 L90 20" stroke="url(#p) blue" stroke-width="10"/> <path d="M10 80 L90 80.001" stroke="url(#p) blue" stroke-width="10"/> </svg>"##;
+const R7: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"> <defs> <pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><g clip-path="url(#c)"><rect width="10" height="20" fill="#f00"/></g> <clipPath id="c"><rect width="5" height="5"/><rect y="10" width="5" height="5" fill="url(#p)"/></clipPath></pattern> </defs> <rect x="0" y="0" width="100" height="100" fill="url(#p)"/> </svg>"##;
+
+/// C4 の 1 回目のレビューの照らし（ADR-149）：キャンバスの外の項目の空の窓・あとの参照で全体になる窓・タイルの中身の辺の最大
+/// （倍率の頭 8 通りの描く段まで：見積もり ≥ 実際）、中身から使う mask の非スケーリングの線と view-box でない箱の変形はまだ描かない、
+/// objectBoundingBox の f32 の空の箱は代わりの色、clipPath の子の塗りはありもしない輪を作らない（値は Chrome の乗算済みの画素）。
+#[test]
+fn patterns_follow_review1() {
+    for doc in [R1, R2, R3] {
+        for head in 0u8..8 {
+            let mut data = vec![head, 0, 0, 0];
+            data.extend_from_slice(doc.as_bytes());
+            assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{head} {doc}");
+        }
+    }
+    let nyet = |doc: &str| match build(doc) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
+    };
+    assert_eq!(nyet(R4), Later::Pattern);
+    assert_eq!(nyet(R5), Later::TransformBox);
+    assert_eq!(pixel_at(R6)(50, 50), [0, 128, 0, 255]);
+    assert_eq!(pixel_at(R7)(7, 2), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(R7)(2, 2), [255, 0, 0, 255]);
+}

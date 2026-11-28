@@ -1529,6 +1529,10 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
                 && p.masks.as_slice() == plan.masks.as_slice()
                 && p.shaders.as_slice() == plan.shaders.as_slice()
                 && p.stops.as_slice() == plan.stops.as_slice()
+                && p.tiles.as_slice() == plan.tiles.as_slice()
+                && p.tile_px.as_slice() == plan.tile_px.as_slice()
+                && p.tile_order.as_slice() == plan.tile_order.as_slice()
+                && p.main_items == plan.main_items
                 && p.background == plan.background
                 && (p.width, p.height, p.max_item_edges) == (plan.width, plan.height, plan.max_item_edges)
                 && plw2 == plw => {}

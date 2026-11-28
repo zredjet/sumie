@@ -887,7 +887,7 @@ impl Tree {
         };
         let budget = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, cancel);
         let r = self.plan_in(&budget, px, tot, opts, q).and_then(|mut plan| {
-            render_tiles(&mut plan, budget_of(&budget))?;
+            render_tiles(&mut plan, budget_of(&budget), cancel)?;
             Ok(plan)
         });
         // 見積もりの確保（計画の前に返し終えている）も数えに入れる
@@ -917,7 +917,7 @@ fn budget_of<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 
 /// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
 /// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
-fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
+fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn Cancel) -> Result<(), Error> {
     if plan.tiles.as_slice().is_empty() {
         return Ok(());
     }
@@ -934,15 +934,22 @@ fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
         let at = usize::try_from(t.px).map_err(|_| b.too_large())?;
         let (lo, hi) = px.as_mut_slice().split_at_mut_checked(at).unwrap_or((&mut [], &mut []));
         let range = (t.items[0] as usize)..(t.items[0] as usize).saturating_add(t.items[1] as usize);
+        let items = plan.items.as_slice().get(range).unwrap_or(&[]);
+        // 行の置き場はタイルの中身の項目の辺の最大で取る（見積もりと同じ）
+        let mut max_edges = 0u64;
+        for it in items {
+            b.spend(cost::OP_STEP)?;
+            max_edges = max_edges.max(u64::from(it.edges[1]));
+        }
         let view = View {
-            items: plan.items.as_slice().get(range).unwrap_or(&[]),
+            items,
             edges: plan.edges.as_slice(),
             masks: plan.masks.as_slice(),
             shaders: plan.shaders.as_slice(),
             stops: plan.stops.as_slice(),
             tiles: plan.tiles.as_slice(),
             tile_px: lo,
-            max_item_edges: plan.max_item_edges,
+            max_item_edges: max_edges,
             background: [0; 4],
             limits: plan.limits,
         };
@@ -967,7 +974,7 @@ fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
                 let off = (ry as usize).saturating_mul(stride).saturating_add((rx as usize).saturating_mul(4));
                 let data = hi.get_mut(off..).unwrap_or(&mut []);
                 let mut out = PixmapMut::new(data, x1.saturating_sub(x0), y1.saturating_sub(y0), stride)?;
-                let (_, needs) = view.estimate_in(r, &crate::cancel::Never)?;
+                let (_, needs) = view.estimate_in(r, cancel)?;
                 view.render_in(b, r, needs, &mut out)?;
             }
         }

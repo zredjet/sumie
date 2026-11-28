@@ -68,7 +68,7 @@ pub(crate) struct PatRec {
     pub(crate) has_vp: u8,
     /// 要素の子（名前空間を問わない）を持つ：鎖の中身はこれを持つ最初の pattern
     pub(crate) has_children: u8,
-    pub(crate) pad: [u8; 3],
+    pub(crate) pad: [u8; 7],
 }
 
 impl Plain for PatRec {}
@@ -184,6 +184,11 @@ pub(crate) fn pattern_root(
         ch = x.next_sibling;
     }
     let (has_transform, transform, tf_unsure) = crate::tree::paint::server_transform(c);
+    // transform-box が view-box でなければ、Chrome は pattern の中身の子の外接矩形を参照の箱にする（グラデーションの大きさ 0 の
+    // 箱と違う）：箱に依る変形（線形の部分か % の平行移動のあるもの）はまだ描かない（G。ADR-149）
+    let lin_id = transform.a == 1.0 && transform.b == 0.0 && transform.c == 0.0 && transform.d == 1.0;
+    let box_free = lin_id && c.raw_pct == 0 && c.indiv_pct == [0.0, 0.0];
+    let tf_unsure = tf_unsure || (c.box_vb == 0 && has_transform != 0 && !box_free);
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
     pats.push(PatRec {
         transform,
@@ -208,7 +213,7 @@ pub(crate) fn pattern_root(
         cut,
         has_vp: u8::from(base.viewport.is_some()),
         has_children,
-        pad: [0; 3],
+        pad: [0; 7],
     })
 }
 
@@ -395,6 +400,11 @@ pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, ba
         resolve(r.lens.get(k).copied().unwrap_or(ZERO), g.font, g.line, &base, axis).unwrap_or(0.0)
     };
     let (x, y, w, h) = (len(0), len(1), len(2), len(3));
+    // objectBoundingBox の箱が空かは Chrome と同じく f32 に丸めた点で見る（ADR-144 (5)・ADR-149）
+    let f32r = |v: f64| f64::from(v as f32);
+    if obb && !(f32r(bbox.x1) - f32r(bbox.x0) > 0.0 && f32r(bbox.y1) - f32r(bbox.y0) > 0.0) {
+        return Ok(PatUse::Fallback);
+    }
     // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）
     let (x, y, w, h) = if obb { (bbox.x0 + x * bw, bbox.y0 + y * bh, w * bw, h * bh) } else { (x, y, w, h) };
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) {

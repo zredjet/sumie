@@ -89,8 +89,12 @@ pub(crate) struct PlanTile {
     pub(crate) h: u32,
     /// 中身の型紙（[`crate::tree::Tree::templates`]）
     pub(crate) template: u32,
-    /// 参照の数（2 つ以上なら窓は全体）
+    /// 参照の数（違う節から 2 つ以上なら窓は全体。同じ節の塗りと線は 1 つ）と、ただ 1 つの参照の節と画素の箱（窓の元）
     pub(crate) refs: u32,
+    pub(crate) pad: u32,
+    /// ただ 1 つの参照の目印（仕事の番号 × 2³² ＋ 節の番号。同じ仕事の同じ節なら描く変形が同じ）
+    pub(crate) ref_node: u64,
+    pub(crate) ref_box: [i64; 4],
     /// 窓（格子の座標：横の始めと幅、縦の始めと高さ。始めは格子の内に写した値）
     pub(crate) win: [u32; 4],
     /// 中身の項目の範囲（[`crate::plan::Plan`] の項目の始めと数）
@@ -137,10 +141,11 @@ fn arc(lo: f64, hi: f64, n: u32) -> (u32, u32) {
     (start, len as u32)
 }
 
-/// 描く座標の画素の箱 `b` を、描く座標 → 格子の変形 `inv` で格子に写した窓（参照が 1 つのとき）。
+/// 描く座標の画素の箱 `b` を、描く座標 → 格子の変形 `inv` で格子に写した窓（参照が 1 つのとき。空の箱は空の窓：描く画素が
+/// ない）。
 pub(crate) fn window_of(b: &PixelBox, inv: &Transform, w: u32, h: u32) -> [u32; 4] {
     if b.is_empty() {
-        return [0, w, 0, h];
+        return [0, 0, 0, 0];
     }
     let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
@@ -272,4 +277,47 @@ pub(crate) fn order<'b>(
         }
     }
     Ok(out)
+}
+
+/// タイルに参照を 1 つ足す（`node` の画素の箱 `b`。同じ節の参照は箱を合わせて窓を求め直し、違う節の参照が来れば窓は全体。
+/// 見積もりは節の箱（計画の項目の箱を含む）で同じに足すので、見積もりの窓 ⊇ 計画の窓）。
+pub(crate) fn add_ref(t: &mut PlanTile, node: u64, b: &PixelBox, inv: &Transform) {
+    if t.refs == 1 && t.ref_node == node {
+        let prev = PixelBox { x0: t.ref_box[0], y0: t.ref_box[1], x1: t.ref_box[2], y1: t.ref_box[3] };
+        let u = if prev.is_empty() {
+            *b
+        } else if b.is_empty() {
+            prev
+        } else {
+            prev.union(b)
+        };
+        t.ref_box = [u.x0, u.y0, u.x1, u.y1];
+        t.win = window_of(&u, inv, t.w, t.h);
+    } else {
+        t.refs = t.refs.saturating_add(1);
+        t.win = [0, t.w, 0, t.h];
+    }
+}
+
+/// 参照の目印（仕事 `job`（描く木は 0、タイル k の中身は k ＋ 1）と節）。
+pub(crate) fn ref_id(job: Option<usize>, node: u32) -> u64 {
+    let j = job.map_or(0u64, |k| (k as u64).saturating_add(1));
+    j.checked_shl(32).unwrap_or(u64::MAX) | u64::from(node)
+}
+
+/// 新しいタイル（参照 1 つ）。
+pub(crate) fn new_tile(grid: &Grid, template: u32, node: u64, b: &PixelBox) -> PlanTile {
+    PlanTile {
+        g: grid.g,
+        w: grid.w,
+        h: grid.h,
+        template,
+        refs: 1,
+        pad: 0,
+        ref_node: node,
+        ref_box: [b.x0, b.y0, b.x1, b.y1],
+        win: window_of(b, &grid.inv, grid.w, grid.h),
+        items: [0, 0],
+        px: 0,
+    }
 }

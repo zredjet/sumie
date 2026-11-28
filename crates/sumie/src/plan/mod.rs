@@ -1412,9 +1412,22 @@ struct EstTiles<'b> {
 /// タイルを描く切れ端の数の上限（窓が格子の端を縦横ともにまたぐと 2 × 2。C4）。
 const TILE_PIECES: u64 = 4;
 
-/// タイル 1 枚の仕事の見積もり `tt` を、計画の手間と表に足す（タイルは計画の段が描く）。返すのは描く間の一時の山（行の置き場と
-/// 層の置き場）と、窓の画素のバイト数と、範囲の見積もり 1 回の手間（描く前に切れ端ごとに求める）。
-fn merge_tile(tot: &mut Totals, tt: &Totals, t: &tile::PlanTile) -> (u64, u64, u64) {
+/// タイル 1 枚の仕事の見積もりのうち、窓に依る分を求めるのに覚えるもの（窓はすべての仕事を見てから決まる。C4）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct TileEst {
+    items: u64,
+    max_item_edges: u64,
+    layer_peak: u64,
+    layer_depth: u64,
+    region_self: u64,
+}
+
+impl Plain for TileEst {}
+
+/// タイル 1 枚の仕事の見積もり `tt` のうち、窓に依らない分を計画の手間と表に足す（タイルは計画の段が描く。中身を描く手間は
+/// 格子の全体で数えたもの）。窓に依る分の元を返す。
+fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     let items = tt.items.saturating_add(tt.layer_items);
     tot.items = tot.items.saturating_add(items);
     tot.edges = tot.edges.saturating_add(tt.edges);
@@ -1428,27 +1441,38 @@ fn merge_tile(tot: &mut Totals, tt: &Totals, t: &tile::PlanTile) -> (u64, u64, u
     tot.buffers |= tt.buffers;
     tot.layer_groups = tot.layer_groups.saturating_add(tt.layer_groups);
     tot.active_rects = tot.active_rects.max(tt.active_rects);
-    let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
-    let (fw, fb) = render_frame(ww, wh, tt.max_item_edges, items);
-    let (lw, lb) = layer_frame(tt.layer_peak, tt.layer_depth);
-    // 切れ端ごとに、範囲の見積もり（項目をなめる）・描く段の頭（行の置き場・出力を透明に）・項目ごとの決まった手間と辺の 2 分の探索
-    let per_piece = fw.saturating_add(lw).saturating_add(
-        items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(tt.max_item_edges))),
-    );
-    let region_self = tt
-        .region_self
-        .saturating_add(tt.layer_items.saturating_mul(cost::OP_STEP))
-        .saturating_add(tt.edges.saturating_mul(cost::OP_STEP))
-        .saturating_add(cost::OP_STEP.saturating_mul(4));
     tot.plan_work = tot
         .plan_work
         .saturating_add(tt.plan_work)
         .saturating_add(items.saturating_mul(push_cost(size_of::<DrawItem>() as u64)))
         .saturating_add(tt.render_work)
         .saturating_add(tt.layer_work)
-        .saturating_add(per_piece.saturating_mul(TILE_PIECES))
         .saturating_add(cost::OP_STEP.saturating_mul(8));
-    (fb.saturating_add(lb), t.bytes(), region_self)
+    let region_self = tt
+        .region_self
+        .saturating_add(tt.layer_items.saturating_mul(cost::OP_STEP))
+        .saturating_add(tt.edges.saturating_mul(cost::OP_STEP))
+        .saturating_add(cost::OP_STEP.saturating_mul(4));
+    TileEst {
+        items,
+        max_item_edges: tt.max_item_edges,
+        layer_peak: tt.layer_peak,
+        layer_depth: tt.layer_depth,
+        region_self,
+    }
+}
+
+/// タイル 1 枚の窓に依る分（最後の窓で）：切れ端ごとの範囲の見積もり・描く段の頭（行の置き場・出力を透明に）・項目ごとの決まった
+/// 手間と辺の 2 分の探索を計画の手間に足し、描く間の一時の山（行の置き場と層の置き場）と窓の画素のバイト数を返す。
+fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
+    let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
+    let (fw, fb) = render_frame(ww, wh, e.max_item_edges, e.items);
+    let (lw, lb) = layer_frame(e.layer_peak, e.layer_depth);
+    let per_piece = fw.saturating_add(lw).saturating_add(
+        e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
+    );
+    tot.plan_work = tot.plan_work.saturating_add(per_piece.saturating_mul(TILE_PIECES));
+    (fb.saturating_add(lb), t.bytes())
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
@@ -1678,6 +1702,7 @@ impl Tree {
         let mut tile_px = 0u64;
         let mut tile_peak = 0u64;
         let mut tile_region = 0u64;
+        let mut ests: MVec<'_, TileEst> = MVec::new(est_budget);
         let mut k = 0usize;
         while let Some(t) = et.tiles.as_slice().get(k).copied() {
             budget.spend(cost::OP_STEP)?;
@@ -1694,14 +1719,19 @@ impl Tree {
             };
             let mut tt = Totals::default();
             self.est_ops(job, q, budget, &mut tt, &mut et)?;
-            // 窓は最後に決まる（参照が 2 つ以上なら全体）
-            let t = et.tiles.as_slice().get(k).copied().unwrap_or(t);
-            let (peak, px, region) = merge_tile(&mut tot, &tt, &t);
-            tile_peak = tile_peak.max(peak);
-            tile_px = tile_px.saturating_add(px);
-            tile_region = tile_region.max(region);
+            let e = merge_tile(&mut tot, &tt);
+            tile_region = tile_region.max(e.region_self);
+            ests.push(e)?;
             k = k.saturating_add(1);
         }
+        // 窓はすべての仕事を見てから決まる（あとの仕事の参照で全体になりうる）：最後の窓で数える
+        for (e, t) in ests.as_slice().iter().zip(et.tiles.as_slice()) {
+            budget.spend(cost::OP_STEP)?;
+            let (peak, px) = tile_window_cost(&mut tot, e, t);
+            tile_peak = tile_peak.max(peak);
+            tile_px = tile_px.saturating_add(px);
+        }
+        drop(ests);
         let tile_tables = (et.tiles.len() as u64).saturating_mul(
             (size_of::<tile::PlanTile>() as u64).saturating_add(size_of::<(tile::TileKey, u32)>() as u64),
         );
@@ -1777,7 +1807,8 @@ impl Tree {
             .saturating_add(shader_bytes)
             .saturating_add(stop_bytes)
             .saturating_add(tile_bytes)
-            .saturating_add(tile_px);
+            .saturating_add(tile_px)
+            .saturating_add(tot.tiles.saturating_mul(4));
         let plan = Estimate {
             work: tot
                 .plan_work
@@ -1932,25 +1963,16 @@ impl Tree {
                             tot.tile_deps = tot.tile_deps.saturating_add(1);
                             tot.plan_work = tot.plan_work.saturating_add(push_cost(size_of::<tile::TileDep>() as u64));
                         }
+                        let id = tile::ref_id(outer, op.a);
                         match et.keys.get(&key)?.copied() {
                             Some(k) => {
                                 if let Some(x) = et.tiles.as_mut_slice().get_mut(k as usize) {
-                                    x.refs = x.refs.saturating_add(1);
-                                    x.win = [0, x.w, 0, x.h];
+                                    tile::add_ref(x, id, &b.bbox, &grid.inv);
                                 }
                             }
                             None => {
                                 let k = u32::try_from(et.tiles.len()).map_err(|_| budget.too_large())?;
-                                et.tiles.push(tile::PlanTile {
-                                    g: grid.g,
-                                    w: grid.w,
-                                    h: grid.h,
-                                    template: rec.stops[0],
-                                    refs: 1,
-                                    win: tile::window_of(&b.bbox, &grid.inv, grid.w, grid.h),
-                                    items: [0, 0],
-                                    px: 0,
-                                })?;
+                                et.tiles.push(tile::new_tile(&grid, rec.stops[0], id, &b.bbox))?;
                                 et.keys.insert_first(key, k)?;
                                 tot.tiles = tot.tiles.saturating_add(1);
                             }
@@ -2080,7 +2102,7 @@ impl Tree {
                 let side = usize::from(what == HAS_STROKE);
                 let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
                     Some(rec) if rec.kind == crate::tree::GRAD_PATTERN => {
-                        let req = TileReq { rec, t: &t, alpha: color[3], bbox, outer: job.tile };
+                        let req = TileReq { rec, t: &t, alpha: color[3], bbox, outer: job.tile, node: op.a };
                         match push_pattern(req, &mut *cx.tiles, &mut *cx.keys, &mut *cx.deps, &mut *cx.shaders, b)? {
                             Some(at) => at,
                             None => {
@@ -2353,6 +2375,7 @@ struct TileReq<'a> {
     alpha: f64,
     bbox: PixelBox,
     outer: Option<usize>,
+    node: u32,
 }
 
 /// pattern の塗りのタイルを引くか足し（窓と参照の数と依存の辺を記す）、塗りを表に積む（描けない形は None：項目を作らない）。
@@ -2368,26 +2391,17 @@ fn push_pattern(
     b.spend(TILE_REQ_WORK)?;
     let Some(grid) = tile::grid_of(req.rec, req.t) else { return Ok(None) };
     let key = tile::TileKey::of(req.rec.stops[0], &grid);
+    let id = tile::ref_id(req.outer, req.node);
     let k = match keys.get(&key)?.copied() {
         Some(k) => {
             if let Some(t) = tiles.as_mut_slice().get_mut(k as usize) {
-                t.refs = t.refs.saturating_add(1);
-                t.win = [0, t.w, 0, t.h];
+                tile::add_ref(t, id, &req.bbox, &grid.inv);
             }
             k
         }
         None => {
             let k = u32::try_from(tiles.len()).map_err(|_| b.too_large())?;
-            tiles.push(tile::PlanTile {
-                g: grid.g,
-                w: grid.w,
-                h: grid.h,
-                template: req.rec.stops[0],
-                refs: 1,
-                win: tile::window_of(&req.bbox, &grid.inv, grid.w, grid.h),
-                items: [0, 0],
-                px: 0,
-            })?;
+            tiles.push(tile::new_tile(&grid, req.rec.stops[0], id, &req.bbox))?;
             keys.insert_first(key, k)?;
             k
         }

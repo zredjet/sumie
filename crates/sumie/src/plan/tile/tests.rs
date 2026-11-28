@@ -14,8 +14,19 @@ fn arcs_wrap_and_saturate() {
 /// 双線形：画素の中心では画素そのもの、真ん中の点は 4 点の平均。端は繰り返す。
 #[test]
 fn sample_is_bilinear_with_wrap() {
-    let t =
-        PlanTile { g: Transform::IDENTITY, w: 2, h: 1, template: 0, refs: 2, win: [0, 2, 0, 1], items: [0, 0], px: 0 };
+    let t = PlanTile {
+        g: Transform::IDENTITY,
+        w: 2,
+        h: 1,
+        template: 0,
+        refs: 2,
+        pad: 0,
+        ref_node: 0,
+        ref_box: [0; 4],
+        win: [0, 2, 0, 1],
+        items: [0, 0],
+        px: 0,
+    };
     let px = [255u8, 0, 0, 255, 0, 0, 255, 255];
     assert_eq!(sample(&t, &px, 0.5, 0.5), [255.0, 0.0, 0.0, 255.0]);
     assert_eq!(sample(&t, &px, 1.0, 0.5), [127.5, 0.0, 127.5, 255.0]);

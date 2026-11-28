@@ -226,6 +226,9 @@ impl Plain for Lists {}
 #[derive(Debug, Clone, Copy)]
 struct Inherited {
     t: [u32; 5],
+    /// clipPath の中（clipPath 自身の子孫。影の木では影の道の上で。clip は形だけを使うので塗りと線の辺を張らない：ありもしない輪で
+    /// 参照を取り除かない。Chrome と同じ。ADR-149）
+    clip: u32,
 }
 
 impl Plain for Inherited {}
@@ -241,7 +244,7 @@ struct CtxState {
 impl Plain for CtxState {}
 
 impl CtxState {
-    const EMPTY: CtxState = CtxState { inh: Inherited { t: [NONE; 5] }, lists: Lists { t: [NONE; 3] } };
+    const EMPTY: CtxState = CtxState { inh: Inherited { t: [NONE; 5], clip: 0 }, lists: Lists { t: [NONE; 3] } };
 }
 
 /// 影の根 `r` の文脈の、節 `i` の親の状態（影の根そのものは影の根の子で、受け継ぐものは use の辺が持つので空）。
@@ -736,9 +739,9 @@ pub(crate) fn build(
         start.push(edges.len() as u32)?;
         let parent = node.parent;
         let parent_inh = if parent == NONE {
-            Inherited { t: [NONE; 5] }
+            Inherited { t: [NONE; 5], clip: 0 }
         } else {
-            inh.get(parent as usize).copied().unwrap_or(Inherited { t: [NONE; 5] })
+            inh.get(parent as usize).copied().unwrap_or(Inherited { t: [NONE; 5], clip: 0 })
         };
         sweep.advance(&styles.shadow, i as u32)?;
         if node.kind != KIND_ELEMENT {
@@ -979,6 +982,9 @@ fn node_specs(
             }
         }
         let mut own = parent_inh;
+        if local == b"clipPath" {
+            own.clip = 1;
+        }
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
             budget.spend(cost::OP_STEP)?;
@@ -1129,6 +1135,10 @@ fn node_specs(
             for k in [2usize, 3, 4, 0, 1] {
                 let marker = k >= 2;
                 if marker && !markable(local) {
+                    continue;
+                }
+                // clipPath の中の塗りと線は使わない（形だけ）
+                if !marker && own.clip != 0 {
                     continue;
                 }
                 let (Some(&t), Some(&kind)) = (own.t.get(k), INH_KINDS.get(k)) else { continue };

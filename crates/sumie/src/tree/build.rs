@@ -472,6 +472,19 @@ fn finish_tree<'b>(
         cap(w.masks)?,
         budget,
     )?;
+    // pattern の中身から描く節（中身の mask・clip の型紙の写しも）の非スケーリングの線はまだ描かない（タイルの格子と描く先の
+    // どちらの倍率か：Chrome は中身の座標系に対して描く。G。ADR-149）
+    for op in flat.ops.as_slice().get(flat.main_ops as usize..).unwrap_or(&[]) {
+        budget.spend(cost::OP_STEP)?;
+        if op.kind == crate::tree::OP_PAINT
+            && let Some(n) = nodes.as_slice().get(op.a as usize)
+            && n.flags & NON_SCALING != 0
+            && n.flags & HAS_STROKE != 0
+            && n.stroke_width > 0.0
+        {
+            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Pattern), position: None }));
+        }
+    }
     let size = match d.size.known() {
         Some(s) => s,
         None => content_size(&bbox),
@@ -1036,8 +1049,11 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
     };
     let (units_obb, region_obb) = if kind == TEMPLATE_CLIP {
         (units(b"clipPathUnits", false)?, false)
-    } else {
+    } else if kind == TEMPLATE_MASK {
         (units(b"maskContentUnits", false)?, units(b"maskUnits", true)?)
+    } else {
+        // pattern の単位は pattern の表（tree::pattern）が読む
+        (false, false)
     };
     let mut region = [0.0f64; 4];
     if kind == TEMPLATE_MASK {
