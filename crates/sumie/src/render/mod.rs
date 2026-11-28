@@ -66,6 +66,8 @@ pub(crate) struct OpenLayer {
     kind: u8,
     /// mask の番号（[`Plan::masks`]）
     mask: u32,
+    /// 範囲で切る前の層の矩形の左上（グラデーションのディザの位置の原点。範囲に依らない。ADR-143）
+    origin: [i64; 2],
 }
 
 impl Plain for OpenLayer {}
@@ -485,6 +487,7 @@ impl Plan {
                         bpp: bpp as u8,
                         kind: it.kind,
                         mask: it.edges[0],
+                        origin: [it.bbox[0], it.bbox[1]],
                     })?;
                     continue;
                 }
@@ -558,6 +561,8 @@ impl Plan {
                 Some(c) => hi.get(..usize::try_from(c.len).unwrap_or(0)).unwrap_or(&[]),
                 None => &[],
             };
+            // グラデーションのディザの位置の原点（描く先の層の左上。出力ならキャンバスの原点。ADR-143）
+            let origin = target.map_or((0, 0), |l| (l.origin[0], l.origin[1]));
             let (data, stride, ox, oy): (&mut [u8], usize, i64, i64) = match target {
                 Some(l) => (
                     lo.get_mut(l.range()).unwrap_or(&mut []),
@@ -628,7 +633,7 @@ impl Plan {
                                     };
                                     let at = i.saturating_mul(4);
                                     if cov > 0
-                                        && let Some(src) = crate::paint::grad::shade(sh, stops, color[3], xi, y)
+                                        && let Some(src) = crate::paint::grad::shade(sh, stops, origin, xi, y)
                                         && let Some(one) = px.get_mut(at..at.saturating_add(4))
                                     {
                                         crate::paint::blend_span(one, src, u8::try_from(cov).unwrap_or(u8::MAX));

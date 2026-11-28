@@ -21,12 +21,12 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 pub(crate) const PATH_NODE_BYTES: u64 = 248;
 /// グラデーションの塗り・stop（木）と、木を作る段の一時の表（グラデーションの要素・集めた stop・解く塗り・鎖の覚え）の大きさ
 /// （C3）
-pub(crate) const PAINT_REC_BYTES: u64 = 112;
+pub(crate) const PAINT_REC_BYTES: u64 = 120;
 pub(crate) const STOP_REC_BYTES: u64 = 40;
-pub(crate) const GRAD_REC_BYTES: u64 = 184;
+pub(crate) const GRAD_REC_BYTES: u64 = 232;
 pub(crate) const GSTOP_BYTES: u64 = 48;
-pub(crate) const PENDING_BYTES: u64 = 80;
-pub(crate) const RESOLVED_BYTES: u64 = 264;
+pub(crate) const PENDING_BYTES: u64 = 88;
+pub(crate) const RESOLVED_BYTES: u64 = 272;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 208;
@@ -787,8 +787,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let groups = e.groups;
     let effects = groups.saturating_mul(2);
     let templates = g.content_roots;
-    // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで。木に塗りと stop を持つ
-    let pendings = shapes.saturating_mul(2);
+    // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで（グラデーションのない文書は 0）。木に塗りと stop を持つ
+    let pendings = if g.gradients == 0 { 0 } else { shapes.saturating_mul(2) };
     let grad_out = pendings.saturating_mul(PAINT_REC_BYTES).saturating_add(g.stops.saturating_mul(STOP_REC_BYTES));
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）
     let ops =
@@ -849,7 +849,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(cost::fill(templates))
         .saturating_add(grow_work(templates, 4))
         // グラデーション（C3）：要素と stop の属性を名前で引いて読み（12 の名前まで）、表に積み、stop を並べて畳み、塗りを鎖で
-        // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色も 1 度：linearRGB は stop ごとに pow 4 つ）
+        // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色は stop を持つグラデーションごとに 1 度）
         .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
         .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
         .saturating_add(g.specs.saturating_mul(cost::OP_STEP))
@@ -867,7 +867,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                     .saturating_mul(12)
                     .saturating_add(cost::copy(GSTOP_BYTES.saturating_add(STOP_REC_BYTES)))
                     .saturating_add(cost::search(g.gradients))
-                    .saturating_add(cost::POW.saturating_mul(4)),
+                    // 退化の平均の色（stop を持つグラデーションごとに 1 度）
+                    .saturating_add(cost::OP_STEP.saturating_mul(2)),
             ),
         )
         .saturating_add(cost::stable_sort(g.stops, GSTOP_BYTES))

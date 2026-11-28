@@ -3112,6 +3112,333 @@ fn gradients_follow_chrome() {
     assert_eq!(p(5, 50)[3], 64);
 }
 
+/// C3 の 1 回目のレビューの照らし（ADR-143。値は Chrome の乗算済みの画素で、±1 まで）：鎖の長さは頭の文脈・none の変形は
+/// 書いていない・個別の変形・壊れた値も書いたもの・退化の閾値と判定・焦点が縁の上・linearRGB の平均は sRGB・offset の注釈。
+#[test]
+fn gradients_follow_chrome_review1() {
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+    let h = |w: u32, ht: u32, extra: &str, body: &str| {
+        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{ht}" {extra}>{body}</svg>"##)
+    };
+    let s3 = r##"<stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/>"##;
+    let s2 = r##"<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>"##;
+    type Case<'a> = (&'a str, String, (u32, u32), [u8; 4]);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "鎖の em は頭の文字の大きさ",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" gradientUnits="userSpaceOnUse" x2="5em" style="font-size:10px">{s2}</linearGradient><g font-size="30"><linearGradient id="a" href="#b"/></g><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (60, 25),
+            [152, 0, 103, 255],
+        ),
+        (
+            "none の変形は書いていない",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" gradientTransform="rotate(90 0.5 0.5)">{s2}</linearGradient><linearGradient id="a" href="#b" style="transform:none"/><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (10, 60),
+            [100, 0, 154, 255],
+        ),
+        (
+            "空の gradientTransform も",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" gradientTransform="rotate(90 0.5 0.5)">{s2}</linearGradient><linearGradient id="a" href="#b" gradientTransform=""/><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (10, 60),
+            [100, 0, 154, 255],
+        ),
+        (
+            "個別の rotate",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="a" style="rotate:90deg">{s2}</linearGradient><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (10, 60),
+            [100, 0, 154, 255],
+        ),
+        (
+            "個別の translate",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="a" style="translate:0.5px">{s2}</linearGradient><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (50, 50),
+            [255, 0, 0, 255],
+        ),
+        (
+            "壊れた x2 は既定の値",
+            h(
+                200,
+                20,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" x2="0.3">{s2}</linearGradient><linearGradient id="a" href="#b" x2="foo"/><rect width="200" height="20" fill="url(#a)"/>"##
+                ),
+            ),
+            (60, 10),
+            [178, 0, 77, 255],
+        ),
+        (
+            "壊れた gradientUnits は objectBoundingBox",
+            h(
+                200,
+                20,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" gradientUnits="userSpaceOnUse" x2="60">{s2}</linearGradient><linearGradient id="a" href="#b" gradientUnits="foo"/><rect width="200" height="20" fill="url(#a)"/>"##
+                ),
+            ),
+            (60, 10),
+            [253, 0, 1, 255],
+        ),
+        (
+            "壊れた spreadMethod は pad",
+            h(
+                200,
+                20,
+                "",
+                &format!(
+                    r##"<linearGradient id="b" spreadMethod="repeat" x2="0.3">{s2}</linearGradient><linearGradient id="a" href="#b" spreadMethod="Repeat"/><rect width="200" height="20" fill="url(#a)"/>"##
+                ),
+            ),
+            (60, 10),
+            [0, 0, 255, 255],
+        ),
+        (
+            "壊れた r は 50%",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="b" r="0.2">{s3}</radialGradient><radialGradient id="a" href="#b" r="x"/><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (89, 25),
+            [0, 254, 0, 255],
+        ),
+        (
+            "壊れた fx は 50%（cx でない）",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="b" fx="0.2">{s3}</radialGradient><radialGradient id="a" href="#b" fx="x"/><rect width="200" height="100" fill="url(#a)"/>"##
+                ),
+            ),
+            (20, 50),
+            [0, 104, 150, 255],
+        ),
+        (
+            "r = 0 で fr > 0 は逆向きの円",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" r="0" fr="0.3">{s3}</radialGradient><rect width="200" height="100" fill="url(#g)"/>"##
+                ),
+            ),
+            (10, 10),
+            [255, 0, 0, 255],
+        ),
+        (
+            "r = 0 で焦点が違えば塗らない",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" r="0" fx="0.2">{s3}</radialGradient><rect width="200" height="100" fill="url(#g)"/>"##
+                ),
+            ),
+            (50, 50),
+            [0, 0, 0, 0],
+        ),
+        (
+            "同心で fr = r の repeat は平均",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" fr="0.3" r="0.3" spreadMethod="repeat">{s3}</radialGradient><rect width="200" height="100" fill="url(#g)"/>"##
+                ),
+            ),
+            (100, 50),
+            [64, 128, 64, 255],
+        ),
+        (
+            "linearRGB の平均も sRGB",
+            h(
+                200,
+                100,
+                "",
+                r##"<linearGradient id="g" x1="0.5" x2="0.5" spreadMethod="repeat" color-interpolation="linearRGB"><stop offset="0.1" stop-color="red"/><stop offset="0.5" stop-color="lime" stop-opacity="0.3"/><stop offset="0.8" stop-color="blue"/></linearGradient><rect width="200" height="100" fill="url(#g)"/>"##,
+            ),
+            (50, 50),
+            [58, 67, 67, 193],
+        ),
+        (
+            "1/32768 より短い線形は退化",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<linearGradient id="g" x1="0.5" x2="0.50001">{s3}</linearGradient><rect width="200" height="100" fill="url(#g)"/>"##
+                ),
+            ),
+            (20, 50),
+            [0, 0, 255, 255],
+        ),
+        (
+            "ほぼ同心で fr = r は同心",
+            h(
+                200,
+                100,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" r="0.3" fx="0.50001" fr="0.3">{s3}</radialGradient><rect width="200" height="100" fill="url(#g)"/>"##
+                ),
+            ),
+            (0, 0),
+            [0, 0, 255, 255],
+        ),
+        (
+            "焦点がほぼ縁の上（中）",
+            h(
+                200,
+                200,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" fx="-0.0001" fy="0.5">{s3}</radialGradient><rect width="200" height="200" fill="url(#g)"/>"##
+                ),
+            ),
+            (100, 100),
+            [0, 253, 1, 255],
+        ),
+        (
+            "焦点がほぼ縁の上（隅）",
+            h(
+                200,
+                200,
+                "",
+                &format!(
+                    r##"<radialGradient id="g" fx="-0.0001" fy="0.5">{s3}</radialGradient><rect width="200" height="200" fill="url(#g)"/>"##
+                ),
+            ),
+            (0, 0),
+            [0, 0, 255, 255],
+        ),
+        (
+            "大きな座標の放射の桁落ち",
+            h(
+                400,
+                200,
+                r#"viewBox="1000 0 400 200""#,
+                r##"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="1300.3" cy="100" r="300.3" fx="1000" fy="100"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient><rect x="1000" width="400" height="200" fill="url(#g)"/>"##,
+            ),
+            (300, 40),
+            [122, 0, 132, 255],
+        ),
+        (
+            "offset の CSS の注釈は壊れた値",
+            h(
+                100,
+                10,
+                "",
+                r##"<linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="/**/0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="100" height="10" fill="url(#g)"/>"##,
+            ),
+            (50, 5),
+            [0, 126, 129, 255],
+        ),
+    ];
+    for (name, doc, (x, y), want) in cases {
+        let got = pixel_at(&doc)(x, y);
+        assert!(near(got, want), "{name}: {got:?} != {want:?}");
+    }
+    // 2 段の stop-color: inherit はまだ描かない（G）
+    let two = String::from(
+        r##"<g style="stop-color:lime"><linearGradient id="g" style="stop-color:inherit"><stop offset="0" style="stop-color:inherit"/><stop offset="1" stop-color="blue"/></linearGradient></g><rect width="100" height="100" fill="url(#g)"/>"##,
+    );
+    assert_eq!(not_yet(&two), Later::Gradient);
+    // 層の中のディザの位置は層の矩形の左上から（opacity の群。Chrome と同じ）：原点が 8 の倍数だけずれた群は同じ画素
+    let layer = |x: u32| {
+        svg(&format!(
+            r##"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="64"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><g opacity="0.999" transform="translate({x} 0)"><rect width="64" height="16" fill="url(#g)"/><rect width="64" height="16" fill="url(#g)" fill-opacity="0.001"/></g>"##
+        ))
+    };
+    let (a, b) = (pixel_at(&layer(3)), pixel_at(&layer(11)));
+    for y in 0..16 {
+        for x in 0..64 {
+            assert_eq!(a(x + 3, y), b(x + 11, y), "{x} {y}");
+        }
+    }
+}
+
+/// 見積もりが敵対的なグラデーションの文書の実際を下回らない（多くの stop × 多くの参照・長い href の鎖・同じグラデーションを
+/// 多くの図形が指す。C3 の 1 回目のレビュー）。
+#[test]
+fn adversarial_gradient_estimates_hold() {
+    let stops: String = (0..300)
+        .map(|k| format!(r##"<stop offset="{}" stop-color="#{:06x}"/>"##, f64::from(k) / 300.0, k * 997))
+        .collect();
+    // 退化の平均：stop を持つ 1 つを 200 のグラデーションが指し、それぞれを図形が使う
+    let mut a = format!(r##"<linearGradient id="s" x1=".5" x2=".5" spreadMethod="repeat">{stops}</linearGradient>"##);
+    for k in 0..200 {
+        a.push_str(&format!(
+            r##"<linearGradient id="g{k}" href="#s"/><rect width="5" height="5" fill="url(#g{k})"/>"##
+        ));
+    }
+    build(&svg(&a)).unwrap();
+    // 長い href の鎖を、鎖のどこからでも指す
+    let mut b = String::new();
+    for k in 0..400 {
+        b.push_str(&format!(r##"<radialGradient id="c{k}" href="#c{}" r="{}"/>"##, k + 1, 0.1 + f64::from(k) / 1000.0));
+    }
+    b.push_str(&format!(r##"<radialGradient id="c400">{stops}</radialGradient>"##));
+    for k in 0..400 {
+        b.push_str(&format!(r##"<circle r="3" fill="url(#c{k})" stroke="url(#c{k})"/>"##));
+    }
+    build(&svg(&b)).unwrap();
+    // 同じグラデーションを多くの図形が指す（描く段まで：形の約束・範囲の一致）
+    let mut c = format!(r##"<linearGradient id="g" color-interpolation="linearRGB">{stops}</linearGradient>"##);
+    for k in 0..300 {
+        c.push_str(&format!(r##"<rect x="{}" width="40" height="40" fill="url(#g)" opacity=".7"/>"##, k % 60));
+    }
+    let doc = svg(&c);
+    build(&doc).unwrap();
+    let mut data = vec![0u8, 0, 0, 0];
+    data.extend_from_slice(doc.as_bytes());
+    assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok);
+}
+
 /// グラデーションの表の型の大きさが、見積もりの数と同じ（C3）。
 #[test]
 fn gradient_sizes_match_the_estimate() {

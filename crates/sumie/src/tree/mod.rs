@@ -103,6 +103,9 @@ pub(crate) struct PaintRec {
     /// linearRGB で補間する（`color-interpolation`。ADR-114 (2)）
     pub(crate) linear_rgb: u8,
     pub(crate) pad: [u8; 5],
+    /// 塗りの不透明度（fill-opacity・stroke-opacity。計画が 8 ビットにし、節の α ÷ これを畳んだ群の不透明度として実数で
+    /// 掛ける。Chrome と同じ。ADR-143）
+    pub(crate) opacity: f64,
 }
 
 impl Plain for PaintRec {}

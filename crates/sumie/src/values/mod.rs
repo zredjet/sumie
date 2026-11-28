@@ -814,7 +814,7 @@ fn rotate(deg: f64, center: Option<(f64, f64)>) -> Transform {
 }
 
 /// `range` の中に `b` があるか（読むバイトを塊ずつ払う）。
-fn has_byte(s: &[u8], range: Span, b: u8, budget: &Budget<'_>) -> Result<bool, Error> {
+pub(crate) fn has_byte(s: &[u8], range: Span, b: u8, budget: &Budget<'_>) -> Result<bool, Error> {
     let bytes = range.of(s);
     let mut meter = crate::xml::lex::ScanMeter::new(0, bytes.len());
     for (i, &c) in bytes.iter().enumerate() {

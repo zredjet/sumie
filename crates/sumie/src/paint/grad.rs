@@ -1,8 +1,9 @@
-//! グラデーションの画素の色（M3 の C3。ADR-114 (1)(2)・ADR-142）。描く座標の画素の中心をグラデーションの座標へ戻して t を
-//! 求め、spread で 0〜1 に写し、stop の表を 2 分で引いて乗算しない色で補間する（linearRGB なら linearRGB で補間して sRGB に
-//! 戻す）。塗りの不透明度（8 ビット）を掛けた α を先に 8 ビットにし、乗算済みの r・g・b にキャンバスの画素の位置の 8 × 8 の
-//! 順序ディザを足して四捨五入し、[0, α] に切り詰める（Chrome の `--disable-gpu` と同じ。単位 A の照らし）。値は画素の位置と
-//! 塗りだけで決まる（範囲の描画と同じ）。
+//! グラデーションの画素の色（M3 の C3。ADR-114 (1)(2)・ADR-142・ADR-143）。描く座標の画素の中心をグラデーションの座標へ戻して
+//! t を求め、spread で 0〜1 に写し、stop の表を 2 分で引いて乗算しない色で補間する（linearRGB なら linearRGB で補間して sRGB に
+//! 戻す）。塗りの不透明度（fill-opacity・stroke-opacity を 8 ビットにしたもの）と、畳んだ群の不透明度（実数）を掛けた α を先に
+//! 8 ビットにし、乗算済みの r・g・b に 8 × 8 の順序ディザを足して四捨五入し、[0, α] に切り詰める（Chrome の `--disable-gpu` と
+//! 同じ。単位 A の照らし）。ディザの位置は描く先（層があれば層の矩形の左上、なければキャンバス）からの画素の位置。値は画素の位置と
+//! 塗りと層の矩形（範囲に依らない）だけで決まる（範囲の描画と同じ）。
 
 use crate::geom::Transform;
 use crate::mem::Plain;
@@ -21,7 +22,11 @@ pub(crate) struct Shader {
     pub(crate) kind: u8,
     pub(crate) spread: u8,
     pub(crate) linear_rgb: u8,
-    pub(crate) pad: [u8; 5],
+    /// 塗りの不透明度（fill-opacity・stroke-opacity）を 8 ビットにしたもの
+    pub(crate) alpha8: u8,
+    pub(crate) pad: [u8; 4],
+    /// 畳んだ群の不透明度と細い線の α の倍率（実数。Chrome は 8 ビットにせずに掛ける。ADR-143）
+    pub(crate) opacity: f64,
 }
 
 impl Plain for Shader {}
@@ -45,32 +50,41 @@ pub(crate) fn dither(x: i64, y: i64) -> f64 {
     ((m as f64) * 2.0 - 63.0) / 128.0
 }
 
+/// 焦点が円の縁の上とみなす許し（中心の間の長さと半径の差の比が 1 から離れる量。Chrome と同じ。ADR-143）。
+const ON_CIRCLE: f64 = 1.0 / 4096.0;
+
 /// 2 つの円（焦点の円 `f`・`fr` から終わりの円 `c`・`r`）の点 `p` の t（半径が負でない解の大きい方。なければ None）。
-fn conical(p: (f64, f64), f: (f64, f64), fr: f64, c: (f64, f64), r: f64) -> Option<f64> {
+/// a·t² − 2b·t + cc = 0 の根を、桁落ちしない形（q = b + sign(b)·√判別式、q/a と cc/q）で求める。中心の間の長さと半径の差が
+/// ほぼ同じ（焦点が縁の上）なら 2 次の項を 0 とみなす。
+pub(crate) fn conical(p: (f64, f64), f: (f64, f64), fr: f64, c: (f64, f64), r: f64) -> Option<f64> {
     let (cdx, cdy) = (c.0 - f.0, c.1 - f.1);
     let (pdx, pdy) = (p.0 - f.0, p.1 - f.1);
     let dr = r - fr;
-    let a = cdx * cdx + cdy * cdy - dr * dr;
+    let cd2 = cdx * cdx + cdy * cdy;
+    let a = cd2 - dr * dr;
     let b = pdx * cdx + pdy * cdy + fr * dr;
     let cc = pdx * pdx + pdy * pdy - fr * fr;
     let ok = |t: f64| fr + t * dr >= 0.0;
-    if a.abs() < 1e-12 {
-        if b.abs() < 1e-12 {
+    let on_circle = cd2 > 0.0 && (1.0 - dr.abs() / cd2.sqrt()).abs() < ON_CIRCLE;
+    if on_circle || a == 0.0 {
+        if b == 0.0 {
             return None;
         }
         let t = cc / (2.0 * b);
-        return ok(t).then_some(t);
+        return (t.is_finite() && ok(t)).then_some(t);
     }
     let disc = b * b - a * cc;
-    if disc < 0.0 {
+    if disc.is_nan() || disc < 0.0 {
         return None;
     }
     let s = disc.sqrt();
-    let (t1, t2) = ((b + s) / a, (b - s) / a);
+    let q = if b >= 0.0 { b + s } else { b - s };
+    let t1 = q / a;
+    let t2 = if q == 0.0 { t1 } else { cc / q };
     let (hi, lo) = if t1 > t2 { (t1, t2) } else { (t2, t1) };
-    if ok(hi) {
+    if hi.is_finite() && ok(hi) {
         Some(hi)
-    } else if ok(lo) {
+    } else if lo.is_finite() && ok(lo) {
         Some(lo)
     } else {
         None
@@ -78,7 +92,7 @@ fn conical(p: (f64, f64), f: (f64, f64), fr: f64, c: (f64, f64), r: f64) -> Opti
 }
 
 /// spread で t を 0〜1 に写す。
-fn spread(t: f64, s: u8) -> f64 {
+pub(crate) fn spread(t: f64, s: u8) -> f64 {
     if s == SPREAD_PAD {
         crate::math::clamp(t, 0.0, 1.0)
     } else if s == SPREAD_REFLECT {
@@ -89,8 +103,9 @@ fn spread(t: f64, s: u8) -> f64 {
     }
 }
 
-/// 画素 (`x`, `y`)（キャンバスの位置）の乗算済みの色（塗らない所は None）。`alpha8` は塗りの不透明度（8 ビット）。
-pub(crate) fn shade(sh: &Shader, stops: &[PlanStop], alpha8: u8, x: i64, y: i64) -> Option<[u8; 4]> {
+/// 画素 (`x`, `y`)（キャンバスの位置）の乗算済みの色（塗らない所は None）。`origin` は描く先の左上（ディザの位置の原点：層の
+/// 矩形の左上か、キャンバスの (0, 0)）。
+pub(crate) fn shade(sh: &Shader, stops: &[PlanStop], origin: (i64, i64), x: i64, y: i64) -> Option<[u8; 4]> {
     let p = sh.inv.apply(crate::geom::Point::new(x as f64 + 0.5, y as f64 + 0.5));
     let g = sh.geom;
     let t = if sh.kind == GRAD_LINEAR {
@@ -143,9 +158,9 @@ pub(crate) fn shade(sh: &Shader, stops: &[PlanStop], alpha8: u8, x: i64, y: i64)
     } else {
         [c[0], c[1], c[2]]
     };
-    let a = c[3] * f64::from(alpha8) / 255.0;
+    let a = c[3] * f64::from(sh.alpha8) / 255.0 * sh.opacity;
     let a8 = crate::math::clamp((a * 255.0).round(), 0.0, 255.0);
-    let d = dither(x, y);
+    let d = dither(x.wrapping_sub(origin.0), y.wrapping_sub(origin.1));
     let q = |v: f64| crate::math::clamp((v * a + d).round(), 0.0, a8) as u8;
     Some([q(rgb[0]), q(rgb[1]), q(rgb[2]), a8 as u8])
 }

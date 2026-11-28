@@ -1,9 +1,10 @@
-//! グラデーションの塗り（M3 の C3。ADR-114 (1)(2)・ADR-142）。
+//! グラデーションの塗り（M3 の C3。ADR-114 (1)(2)・ADR-142・ADR-143）。
 //!
 //! グラデーションの要素と stop は、文書の位置で 1 度ずつたどって表に集める（`doc::walk` の `MODE_GRADIENT`。使える置き場所
 //! だけ：Chrome と同じ）。図形の塗りが指すグラデーションは、たどり終えてから href の鎖をたどって解く（属性は鎖の先の値を
 //! 受け継ぎ、線形・放射に固有の属性は同じ種類の要素からだけ。stop は鎖で最初に stop を持つもの。鎖は覚えつきで 1 度ずつ）。
-//! userSpaceOnUse の % と em は、属性を書いたグラデーションの要素の表示の領域と文字の大きさで解く（Chrome と同じ）。
+//! 属性は書いてあれば（壊れた値でも）書いたものとし、壊れた値は既定の値にする。長さは書いたまま持ち、userSpaceOnUse の % と
+//! em は、鎖の頭（塗りが指したグラデーション）の表示の領域と文字の大きさで解く（Chrome と同じ。ADR-143）。
 
 use crate::budget::Budget;
 use crate::cost;
@@ -13,44 +14,60 @@ use crate::doc::walk::WalkItem;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
+use crate::style::cascade::{ORIGIN_ATTR, Specified, WIDE_INHERIT, WIDE_NONE};
 use crate::style::computed::{Axis, Base, resolve};
 use crate::tree::{
     GRAD_LINEAR, GRAD_RADIAL, GRAD_RADIAL_EDGE, HAS_FILL, HAS_STROKE, PaintRec, PathNode, SPREAD_PAD, SPREAD_REFLECT,
     SPREAD_REPEAT, StopRec,
 };
-use crate::values::Values;
+use crate::values::{Color, Length, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{NONE, NS_NONE};
+
+/// stop の `inherit` が受ける値の種類（[`GradRec::inh`]）：初期の値・書いた値・currentColor（stop の color で解く）・決まらない
+/// （グラデーション自身も `inherit`：まだ描かない。G）。
+const INH_INITIAL: u8 = 0;
+const INH_VALUE: u8 = 1;
+const INH_CURRENT: u8 = 2;
+const INH_UNSURE: u8 = 3;
 
 /// 集めたグラデーションの要素（文書の順。節の番号で引く）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GradRec {
-    /// 要素の変形（`gradientTransform` か CSS の `transform`。`has_transform` が 0 なら書いていない）
+    /// 要素の変形（`gradientTransform` か CSS の `transform`・個別の変形。`has_transform` が 0 なら書いていない）
     pub(crate) transform: Transform,
-    /// 幾何の属性（線形 x1・y1・x2・y2、放射 cx・cy・r・fx・fy・fr）の、userSpaceOnUse と objectBoundingBox での値
-    pub(crate) user: [f64; 6],
-    pub(crate) obb: [f64; 6],
-    /// 要素の表示の領域（userSpaceOnUse の % の既定の値の基準）
+    /// 幾何の属性（線形 x1・y1・x2・y2、放射 cx・cy・r・fx・fy・fr）の書いたままの長さ（`ok` のビットが立つものだけ）
+    pub(crate) lens: [Length; 6],
+    /// stop の `stop-color: inherit` が受ける色（`inh` の 0 番が [`INH_VALUE`] のとき）と `stop-opacity: inherit` の値
+    pub(crate) inh_color: Color,
+    pub(crate) inh_opacity: f64,
+    /// 要素の表示の領域（`has_vp`）と文字の大きさ・行の高さ（鎖の頭になったとき % と em を解く基準）
     pub(crate) vp: [f64; 2],
+    pub(crate) font: f64,
+    pub(crate) line: f64,
     pub(crate) node: u32,
     /// href の行き先（グラデーションの節。なければ NONE）
     pub(crate) href: u32,
     /// stop の範囲（[`crate::tree::Tree::stops`] の始めと数。集め終えて並べたあと）
     pub(crate) stops: [u32; 2],
-    /// 書いた幾何の属性のビット
+    /// 書いた幾何の属性のビット（壊れた値も）と、読めたもののビット
     pub(crate) set: u8,
+    pub(crate) ok: u8,
     /// [`GRAD_LINEAR`]・[`GRAD_RADIAL`]
     pub(crate) kind: u8,
-    /// 0 書いていない・1 userSpaceOnUse・2 objectBoundingBox
+    /// 0 書いていない・1 userSpaceOnUse・2 objectBoundingBox（壊れた値も 2）
     pub(crate) units: u8,
-    /// 0 書いていない・ほかは [`SPREAD_PAD`] ＋ 1 など
+    /// 0 書いていない・ほかは [`SPREAD_PAD`] ＋ 1 など（壊れた値は pad）
     pub(crate) spread: u8,
     pub(crate) linear_rgb: u8,
     pub(crate) has_transform: u8,
     /// href の辺が輪として取り除かれた（Chrome は鎖をたどり始めた所から同じ要素に戻るまでを使う。まだ描かない。ADR-142）
     pub(crate) cut: u8,
-    pub(crate) pad: u8,
+    pub(crate) has_vp: u8,
+    /// stop の inherit が受ける値の種類（stop-color・stop-opacity。[`INH_INITIAL`] など）
+    pub(crate) inh: [u8; 2],
+    pub(crate) pad: [u8; 5],
 }
 
 impl Plain for GradRec {}
@@ -67,14 +84,16 @@ pub(crate) struct GStop {
 
 impl Plain for GStop {}
 
-/// 木の終わりに解く塗り（節の番号・塗りか線か・指すグラデーションの節・代わりの色・節の座標の箱）。塗りの不透明度は節の
-/// α（fill-opacity か stroke-opacity に、木を作る段が畳んだ opacity を掛けたもの。線の α の倍率は計画が掛ける）。
+/// 木の終わりに解く塗り（節の番号・塗りか線か・指すグラデーションの節・代わりの色・節の座標の箱・塗りの不透明度）。節の α は
+/// 塗りの不透明度に、木を作る段が畳んだ opacity を掛けたもの（線の α の倍率は計画が掛ける）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pending {
     pub(crate) bbox: Rect,
     /// 代わりの色（乗算しない。不透明度を掛ける前。`has_fallback` が 0 ならない）
     pub(crate) fallback: [f64; 4],
+    /// 塗りの不透明度（fill-opacity・stroke-opacity。ADR-143）
+    pub(crate) opacity: f64,
     pub(crate) node: u32,
     pub(crate) target: u32,
     /// 0 塗り・1 線
@@ -85,10 +104,13 @@ pub(crate) struct Pending {
 
 impl Plain for Pending {}
 
-/// 線形・放射の幾何の属性の名前（[`GradRec::user`] の順）。
+/// 線形・放射の幾何の属性の名前（[`GradRec::lens`] の順）。
 const LINEAR_ATTRS: [(&[u8], Axis); 4] = [(b"x1", Axis::X), (b"y1", Axis::Y), (b"x2", Axis::X), (b"y2", Axis::Y)];
 const RADIAL_ATTRS: [(&[u8], Axis); 6] =
     [(b"cx", Axis::X), (b"cy", Axis::Y), (b"r", Axis::Diag), (b"fx", Axis::X), (b"fy", Axis::Y), (b"fr", Axis::Diag)];
+
+/// 長さ 0。
+const ZERO: Length = Length { value: 0.0, unit: Unit::None, pad: [0; 7] };
 
 /// グラデーションの要素を集める（`base` は要素の文脈。表は文書の順）。
 #[inline(never)]
@@ -104,37 +126,33 @@ pub(crate) fn gradient_root(
     let kind = if local == b"radialGradient" { GRAD_RADIAL } else { GRAD_LINEAR };
     let c = &item.computed;
     let attr = |name: &[u8]| d.xml.attr(d.input, n, NS_NONE, name, budget);
+    // 書いてあれば（壊れた値でも）書いたもの。壊れた値は既定の値（Chrome と同じ。ADR-143）
     let units = match attr(b"gradientUnits")? {
         Some(b"userSpaceOnUse") => 1,
-        Some(b"objectBoundingBox") => 2,
-        _ => 0,
+        Some(_) => 2,
+        None => 0,
     };
     let spread = match attr(b"spreadMethod")? {
-        Some(b"pad") => SPREAD_PAD.saturating_add(1),
         Some(b"reflect") => SPREAD_REFLECT.saturating_add(1),
         Some(b"repeat") => SPREAD_REPEAT.saturating_add(1),
-        _ => 0,
+        Some(_) => SPREAD_PAD.saturating_add(1),
+        None => 0,
     };
-    let unit_base = Base { viewport: Some((1.0, 1.0)), ..*base };
     let names: &[(&[u8], Axis)] = if kind == GRAD_RADIAL { &RADIAL_ATTRS } else { &LINEAR_ATTRS };
-    let (mut user, mut obb, mut set) = ([0.0f64; 6], [0.0f64; 6], 0u8);
-    for (k, &(name, axis)) in names.iter().enumerate() {
+    let (mut lens, mut set, mut ok) = ([ZERO; 6], 0u8, 0u8);
+    for (k, &(name, _)) in names.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         let Some(v) = attr(name)? else { continue };
+        let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+        set |= bit;
         let mut vals = Values::new(v, Span::new(0, v.len()), budget);
         let Some(l) = vals.length(true)? else { continue };
         if !vals.at_end()? {
             continue;
         }
-        let (Some(u), Some(o)) = (
-            resolve(l, c.font_size, c.line_height, base, axis),
-            resolve(l, c.font_size, c.line_height, &unit_base, axis),
-        ) else {
-            continue;
-        };
-        if let (Some(a), Some(b)) = (user.get_mut(k), obb.get_mut(k)) {
-            (*a, *b) = (u, o);
-            set |= 1u8.checked_shl(k as u32).unwrap_or(0);
+        if let Some(x) = lens.get_mut(k) {
+            *x = l;
+            ok |= bit;
         }
     }
     // href（行き先がグラデーションの要素で、輪として取り除いていない辺。href が xlink:href に勝つのは参照の辺の段が決める）
@@ -154,32 +172,123 @@ pub(crate) fn gradient_root(
             break;
         }
     }
-    // 変形を書いたか（gradientTransform 属性か CSS の transform。none も。href の鎖で受け継ぐかを決める）
-    let transform_id = crate::style::props::lookup(b"transform", false);
-    let mut has_transform = 0u8;
+    // 指定の値：変形（計算した値が none なら書いていない。個別の変形も変形。Chrome と同じ。ADR-143）と、stop の inherit が
+    // 受ける stop-color・stop-opacity（1 度だけなめる）
+    let ids = [
+        crate::style::props::lookup(b"transform", false),
+        crate::style::props::lookup(b"stop-color", false),
+        crate::style::props::lookup(b"stop-opacity", false),
+    ];
+    let mut found: [Option<Specified>; 3] = [None; 3];
     for s in d.styles.of(item.node) {
         budget.spend(cost::OP_STEP)?;
-        if Some(s.prop) == transform_id {
-            has_transform = 1;
+        if let Some(k) = ids.iter().position(|id| *id == Some(s.prop))
+            && let Some(f) = found.get_mut(k)
+        {
+            *f = Some(*s);
         }
     }
+    let [tf, sc, so] = found;
+    let has_transform = if c.indiv_set != 0 {
+        1
+    } else {
+        match tf {
+            None => 0,
+            Some(s) if s.wide == WIDE_INHERIT => u8::from(c.transform_raw != Transform::IDENTITY),
+            Some(s) if s.wide == WIDE_NONE => u8::from(!transform_none(d, &s, budget)?),
+            Some(_) => 0,
+        }
+    };
+    let (inh_c, inh_color) = inherit_color(d, sc, budget)?;
+    let (inh_o, inh_opacity) = inherit_opacity(d, so, budget)?;
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
     grads.push(GradRec {
         transform: c.transform,
-        user,
-        obb,
+        lens,
+        inh_color,
+        inh_opacity,
         vp: [w, h],
+        font: c.font_size,
+        line: c.line_height,
         node: item.node,
         href,
         stops: [0, 0],
         set,
+        ok,
         kind,
         units,
         spread,
         linear_rgb: c.line.interp_linear,
         has_transform,
         cut,
-        pad: 0,
+        has_vp: u8::from(base.viewport.is_some()),
+        inh: [inh_c, inh_o],
+        pad: [0; 5],
+    })
+}
+
+/// 指定の値の `transform` が none か（CSS の `none`、属性の空の値と `none`）。
+fn transform_none(d: &Document<'_>, s: &Specified, budget: &Budget<'_>) -> Result<bool, Error> {
+    let bufs =
+        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let buf = bufs.of(s.src);
+    let mut v = Values::new(buf, s.value, budget);
+    if v.at_end()? {
+        return Ok(true);
+    }
+    let t = v.next()?;
+    let none = t.kind == Tk::Ident
+        && !t.escaped
+        && if s.origin == ORIGIN_ATTR {
+            t.inner.of(buf) == b"none"
+        } else {
+            t.inner.of(buf).eq_ignore_ascii_case(b"none")
+        };
+    Ok(none && v.at_end()?)
+}
+
+/// グラデーションの `stop-color` の指定の値から、stop の `inherit` が受ける値（全体の言葉は初期の値、`inherit` は決まらない）。
+fn inherit_color(d: &Document<'_>, s: Option<Specified>, budget: &Budget<'_>) -> Result<(u8, Color), Error> {
+    let Some(s) = s else { return Ok((INH_INITIAL, Color::BLACK)) };
+    if s.wide == WIDE_INHERIT {
+        return Ok((INH_UNSURE, Color::BLACK));
+    }
+    if s.wide != WIDE_NONE {
+        return Ok((INH_INITIAL, Color::BLACK));
+    }
+    let bufs =
+        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    Ok(match Values::new(bufs.of(s.src), s.value, budget).color()? {
+        Some(crate::values::ColorValue::Color(c)) => (INH_VALUE, c),
+        Some(crate::values::ColorValue::CurrentColor) => (INH_CURRENT, Color::BLACK),
+        None => (INH_INITIAL, Color::BLACK),
+    })
+}
+
+/// グラデーションの `stop-opacity` の指定の値から、stop の `inherit` が受ける値。
+fn inherit_opacity(d: &Document<'_>, s: Option<Specified>, budget: &Budget<'_>) -> Result<(u8, f64), Error> {
+    let Some(s) = s else { return Ok((INH_INITIAL, 1.0)) };
+    if s.wide == WIDE_INHERIT {
+        return Ok((INH_UNSURE, 1.0));
+    }
+    if s.wide != WIDE_NONE {
+        return Ok((INH_INITIAL, 1.0));
+    }
+    Ok(match opacity_value(d, &s, budget)? {
+        Some(o) => (INH_VALUE, o),
+        None => (INH_INITIAL, 1.0),
+    })
+}
+
+/// `stop-opacity` の値（数か %。0〜1 に切る）。
+fn opacity_value(d: &Document<'_>, s: &Specified, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
+    let bufs =
+        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let t = Values::new(bufs.of(s.src), s.value, budget).next()?;
+    Ok(match t.kind {
+        Tk::Number if t.finite => Some(crate::math::clamp(t.value, 0.0, 1.0)),
+        Tk::Percentage if t.finite => Some(crate::math::clamp(t.value / 100.0, 0.0, 1.0)),
+        _ => None,
     })
 }
 
@@ -197,69 +306,86 @@ pub(crate) fn gradient_stop(
     let Some(n) = d.xml.node(item.node) else { return Ok(()) };
     let mut offset = 0.0f64;
     if let Some(v) = d.xml.attr(d.input, n, NS_NONE, b"offset", budget)? {
-        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-        let t = vals.next()?;
-        let x = match t.kind {
-            Tk::Number if t.finite => Some(t.value),
-            Tk::Percentage if t.finite => Some(t.value / 100.0),
-            _ => None,
-        };
-        if let Some(x) = x
-            && vals.at_end()?
-        {
-            offset = crate::math::clamp(x, 0.0, 1.0);
+        // CSS の注釈（`/`）は SVG の数の書き方にない（CSS の字句は注釈を黙って飛ばすので、先にバイトで見る。Chrome と同じ）
+        let range = Span::new(0, v.len());
+        if !crate::values::has_byte(v, range, b'/', budget)? {
+            let mut vals = Values::new(v, range, budget);
+            let t = vals.next()?;
+            let x = match t.kind {
+                Tk::Number if t.finite => Some(t.value),
+                Tk::Percentage if t.finite => Some(t.value / 100.0),
+                _ => None,
+            };
+            if let Some(x) = x
+                && vals.at_end()?
+            {
+                offset = crate::math::clamp(x, 0.0, 1.0);
+            }
         }
     }
-    let (col, opacity) = stop_values(d, item.node, item.parent, item.computed.color, budget)?;
+    let Some(rec) = grads.get(g as usize) else { return Ok(()) };
+    let (col, opacity) = stop_values(d, item.node, rec, item.computed.color, budget)?;
     let a = f64::from(col.a) * opacity;
     gstops.push(GStop { grad: g, pad: 0, offset, color: [f64::from(col.r), f64::from(col.g), f64::from(col.b), a] })
 }
 
-/// stop の `stop-color` と `stop-opacity`（受け継がない。`inherit` は親（グラデーションの要素）の指定の値で、それも全体の言葉
-/// なら初期の値。`currentColor` は stop の `color` で解く。指定の値から直に求める：stop の欄を計算した値に持たない）。
+/// stop の `stop-color` と `stop-opacity`（受け継がない。`inherit` は親（グラデーションの要素）の値（[`GradRec::inh`]）で、
+/// それも `inherit` ならまだ描かない（G）。`currentColor` は stop の `color` で解く。指定の値から直に求める：stop の欄を計算した
+/// 値に持たない）。
 fn stop_values(
     d: &Document<'_>,
     node: u32,
-    parent: u32,
-    color: crate::values::Color,
+    grad: &GradRec,
+    color: Color,
     budget: &Budget<'_>,
-) -> Result<(crate::values::Color, f64), Error> {
-    use crate::style::cascade::{WIDE_INHERIT, WIDE_NONE};
+) -> Result<(Color, f64), Error> {
     let bufs =
         crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
     let ids = [crate::style::props::lookup(b"stop-color", false), crate::style::props::lookup(b"stop-opacity", false)];
-    let find = |n: u32, k: usize| -> Result<Option<crate::style::cascade::Specified>, Error> {
-        let id = ids.get(k).copied().flatten();
-        for s in d.styles.of(n) {
-            budget.spend(cost::OP_STEP)?;
-            if Some(s.prop) == id {
-                return Ok(Some(*s));
-            }
+    let mut found: [Option<Specified>; 2] = [None; 2];
+    for s in d.styles.of(node) {
+        budget.spend(cost::OP_STEP)?;
+        if let Some(k) = ids.iter().position(|id| *id == Some(s.prop))
+            && let Some(f) = found.get_mut(k)
+        {
+            *f = Some(*s);
         }
-        Ok(None)
-    };
-    let value = |k: usize| -> Result<Option<crate::style::cascade::Specified>, Error> {
-        Ok(match find(node, k)? {
-            Some(s) if s.wide == WIDE_INHERIT => find(parent, k)?.filter(|p| p.wide == WIDE_NONE),
-            other => other.filter(|s| s.wide == WIDE_NONE),
+    }
+    let unsure = || {
+        Error::Unsupported(crate::error::Unsupported {
+            feature: crate::error::Feature::NotYet(crate::error::Later::Gradient),
+            position: None,
         })
     };
-    let mut col = crate::values::Color::BLACK;
-    if let Some(s) = value(0)? {
-        match Values::new(bufs.of(s.src), s.value, budget).color()? {
+    let [sc, so] = found;
+    let mut col = Color::BLACK;
+    match sc {
+        Some(s) if s.wide == WIDE_INHERIT => match grad.inh[0] {
+            INH_VALUE => col = grad.inh_color,
+            INH_CURRENT => col = color,
+            INH_UNSURE => return Err(unsure()),
+            _ => {}
+        },
+        Some(s) if s.wide == WIDE_NONE => match Values::new(bufs.of(s.src), s.value, budget).color()? {
             Some(crate::values::ColorValue::Color(c)) => col = c,
             Some(crate::values::ColorValue::CurrentColor) => col = color,
             None => {}
-        }
+        },
+        _ => {}
     }
     let mut opacity = 1.0f64;
-    if let Some(s) = value(1)? {
-        let t = Values::new(bufs.of(s.src), s.value, budget).next()?;
-        match t.kind {
-            Tk::Number if t.finite => opacity = crate::math::clamp(t.value, 0.0, 1.0),
-            Tk::Percentage if t.finite => opacity = crate::math::clamp(t.value / 100.0, 0.0, 1.0),
+    match so {
+        Some(s) if s.wide == WIDE_INHERIT => match grad.inh[1] {
+            INH_VALUE => opacity = grad.inh_opacity,
+            INH_UNSURE => return Err(unsure()),
             _ => {}
+        },
+        Some(s) if s.wide == WIDE_NONE => {
+            if let Some(o) = opacity_value(d, &s, budget)? {
+                opacity = o;
+            }
         }
+        _ => {}
     }
     Ok((col, opacity))
 }
@@ -275,13 +401,16 @@ fn find(grads: &[GradRec], node: u32, budget: &Budget<'_>) -> Result<Option<u32>
 #[derive(Debug, Clone, Copy)]
 struct Resolved {
     transform: Transform,
-    lin_user: [f64; 4],
-    lin_obb: [f64; 4],
-    rad_user: [f64; 6],
-    rad_obb: [f64; 6],
+    /// 線形・放射の書いた長さ（解かずに持つ。鎖の頭の文脈で解く）
+    lin: [Length; 4],
+    rad: [Length; 6],
     stops: [u32; 2],
+    /// stop を持つグラデーションの番号（平均の色の覚えの置き場）
+    owner: u32,
     lin_set: u8,
+    lin_ok: u8,
     rad_set: u8,
+    rad_ok: u8,
     units: u8,
     spread: u8,
     has_transform: u8,
@@ -289,8 +418,9 @@ struct Resolved {
     done: u8,
     /// 鎖に輪で取り除いた href がある（[`GradRec::cut`]）
     cut: u8,
-    /// 平均の色を求めた（[`average`]。塗りが指したグラデーションごとに 1 度）
+    /// 平均の色を求めた（[`average`]。stop を持つグラデーションの置き場に、1 度だけ）
     avg_done: u8,
+    pad: [u8; 5],
     avg: [f64; 4],
 }
 
@@ -303,13 +433,14 @@ pub(crate) const RESOLVED_SIZE: usize = size_of::<Resolved>();
 impl Resolved {
     const EMPTY: Resolved = Resolved {
         transform: Transform::IDENTITY,
-        lin_user: [0.0; 4],
-        lin_obb: [0.0; 4],
-        rad_user: [0.0; 6],
-        rad_obb: [0.0; 6],
+        lin: [ZERO; 4],
+        rad: [ZERO; 6],
         stops: [0, 0],
+        owner: 0,
         lin_set: 0,
+        lin_ok: 0,
         rad_set: 0,
+        rad_ok: 0,
         units: 0,
         spread: 0,
         has_transform: 0,
@@ -317,29 +448,27 @@ impl Resolved {
         done: 0,
         cut: 0,
         avg_done: 0,
+        pad: [0; 5],
         avg: [0.0; 4],
     };
 
-    /// 自分の属性（書いたもの）を、鎖の先で受け継いだ `parent` の上に重ねる。
-    fn merge(g: &GradRec, parent: &Resolved) -> Resolved {
+    /// 自分の属性（書いたもの）を、鎖の先で受け継いだ `parent` の上に重ねる（`idx` は `g` の表の番号）。
+    fn merge(g: &GradRec, idx: u32, parent: &Resolved) -> Resolved {
         let mut r = *parent;
-        let pick = |own: &[f64; 6], set: u8, dst: &mut [f64], bits: &mut u8| {
+        let pick = |dst: &mut [Length], set: &mut u8, ok: &mut u8| {
             for (k, d) in dst.iter_mut().enumerate() {
                 let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
-                if set & bit != 0 {
-                    *d = own.get(k).copied().unwrap_or(0.0);
-                    *bits |= bit;
+                if g.set & bit != 0 {
+                    *d = g.lens.get(k).copied().unwrap_or(ZERO);
+                    *set |= bit;
+                    *ok = (*ok & !bit) | (g.ok & bit);
                 }
             }
         };
         if g.kind == GRAD_LINEAR {
-            pick(&g.user, g.set, &mut r.lin_user, &mut r.lin_set);
-            let mut bits = r.lin_set;
-            pick(&g.obb, g.set, &mut r.lin_obb, &mut bits);
+            pick(&mut r.lin, &mut r.lin_set, &mut r.lin_ok);
         } else {
-            pick(&g.user, g.set, &mut r.rad_user, &mut r.rad_set);
-            let mut bits = r.rad_set;
-            pick(&g.obb, g.set, &mut r.rad_obb, &mut bits);
+            pick(&mut r.rad, &mut r.rad_set, &mut r.rad_ok);
         }
         if g.units != 0 {
             r.units = g.units;
@@ -351,7 +480,7 @@ impl Resolved {
             (r.transform, r.has_transform) = (g.transform, 1);
         }
         if g.stops[1] > 0 {
-            (r.stops, r.has_stops) = (g.stops, 1);
+            (r.stops, r.has_stops, r.owner) = (g.stops, 1, idx);
         }
         r.done = 1;
         r.cut |= g.cut;
@@ -361,7 +490,7 @@ impl Resolved {
 }
 
 /// 集めた stop を並べて木の stop の表にし、塗りを解く（[`finish_stops`]・[`resolve_paints`]。木を作る段の積み上げの枠を
-/// 小さくするため分ける）。
+/// 小さくするため分ける）。`base` は文書の長さの基準（表示の領域は鎖の頭のもので置き換える）。
 #[inline(never)]
 #[allow(clippy::type_complexity, reason = "塗りと stop の表")]
 pub(crate) fn finish<'b>(
@@ -369,14 +498,23 @@ pub(crate) fn finish<'b>(
     grads: &mut MVec<'_, GradRec>,
     mut gstops: MVec<'_, GStop>,
     pending: MVec<'_, Pending>,
+    base: &Base,
     budget: &'b Budget<'b>,
 ) -> Result<(MVec<'b, PaintRec>, MVec<'b, StopRec>), Error> {
     let mut stops: MVec<'b, StopRec> = MVec::with_capacity(budget, gstops.len())?;
     finish_stops(grads.as_mut_slice(), &mut gstops, &mut stops, budget)?;
     drop(gstops);
     let mut paints: MVec<'b, PaintRec> = MVec::with_capacity(budget, pending.len())?;
-    resolve_paints(nodes.as_mut_slice(), pending.as_slice(), grads.as_slice(), stops.as_slice(), &mut paints, budget)?;
+    let parts = Parts { grads: grads.as_slice(), stops: stops.as_slice(), base };
+    resolve_paints(nodes.as_mut_slice(), pending.as_slice(), &parts, &mut paints, budget)?;
     Ok((paints, stops))
+}
+
+/// 塗りを解くのに読む表。
+pub(crate) struct Parts<'a> {
+    pub(crate) grads: &'a [GradRec],
+    pub(crate) stops: &'a [StopRec],
+    pub(crate) base: &'a Base,
 }
 
 /// 集めた stop を並べて木の stop の表にする（グラデーションごとに文書の順。offset は前より小さければ前の値にし、同じ
@@ -424,15 +562,15 @@ pub(crate) fn finish_stops(
 }
 
 /// 図形の塗りが指すグラデーションを解いて、塗りの表（[`PaintRec`]）にする（使えないグラデーションは代わりの色か塗らない、
-/// stop のないものは塗らない、退化した形は単色。ADR-114 (1)）。
+/// stop のないものは塗らない、退化した形は単色。ADR-114 (1)・ADR-143）。
 pub(crate) fn resolve_paints(
     nodes: &mut [PathNode],
     pending: &[Pending],
-    grads: &[GradRec],
-    stops: &[StopRec],
+    parts: &Parts<'_>,
     paints: &mut MVec<'_, PaintRec>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
+    let grads = parts.grads;
     let mut res: MVec<'_, Resolved> = MVec::with_capacity(budget, grads.len())?;
     res.resize_to(grads.len(), Resolved::EMPTY)?;
     let mut chain: MVec<'_, u32> = MVec::new(budget);
@@ -451,9 +589,9 @@ pub(crate) fn resolve_paints(
                         position: None,
                     }));
                 }
-                match (grads.get(gi as usize), res.as_mut_slice().get_mut(gi as usize)) {
-                    (Some(g), Some(r)) => paint_of(g, r, p, stops, budget)?,
-                    _ => Use::None,
+                match grads.get(gi as usize) {
+                    Some(g) => paint_of(g, gi, res.as_mut_slice(), p, parts, budget)?,
+                    None => Use::None,
                 }
             }
             // 使えない置き場所のグラデーション（グラデーション自身が display: none など）は参照先がないのと同じ
@@ -488,7 +626,7 @@ pub(crate) fn resolve_paints(
 
 /// 解いた塗り。
 enum Use {
-    /// 塗らない（stop がない・逆にできない変形で代わりの色もない）
+    /// 塗らない（stop がない・中心が違って半径がともに 0 などの描くもののない形）
     None,
     /// 代わりの色（なければ塗らない）
     Fallback,
@@ -537,7 +675,7 @@ fn resolve_chain(
         let parent = ch.get(j.saturating_add(1)).and_then(|&p| res.get(p as usize)).copied().unwrap_or(Resolved::EMPTY);
         let parent = if parent.done != 0 { parent } else { Resolved::EMPTY };
         let Some(g) = grads.get(idx as usize) else { continue };
-        let merged = Resolved::merge(g, &parent);
+        let merged = Resolved::merge(g, idx, &parent);
         if let Some(r) = res.get_mut(idx as usize) {
             *r = merged;
         }
@@ -545,40 +683,82 @@ fn resolve_chain(
     Ok(())
 }
 
-/// 解いた属性から塗りを作る（`g` は塗りが指したグラデーション：種類・既定の値の基準・補間の空間）。
-fn paint_of(g: &GradRec, r: &mut Resolved, p: &Pending, stops: &[StopRec], budget: &Budget<'_>) -> Result<Use, Error> {
+/// 退化とみなす長さ（グラデーションの座標。Chrome は座標を f32 で持ち、これ以下の長さ・半径・差を退化にする。ADR-143）。
+const DEGENERATE: f64 = 1.0 / 32768.0;
+
+/// Chrome と同じく f32 に丸めた値（退化の判定だけに使う）。
+fn f32r(v: f64) -> f64 {
+    f64::from(v as f32)
+}
+
+/// 解いた属性から塗りを作る（`g` は塗りが指したグラデーション（鎖の頭）：種類・長さを解く文脈・補間の空間。`gi` はその番号）。
+fn paint_of(
+    g: &GradRec,
+    gi: u32,
+    res: &mut [Resolved],
+    p: &Pending,
+    parts: &Parts<'_>,
+    budget: &Budget<'_>,
+) -> Result<Use, Error> {
+    let Some(r) = res.get(gi as usize).copied() else { return Ok(Use::None) };
     if r.has_stops == 0 || r.stops[1] == 0 {
         return Ok(Use::None);
     }
     let range = (r.stops[0] as usize)..(r.stops[0] as usize).saturating_add(r.stops[1] as usize);
-    let st = stops.get(range).unwrap_or(&[]);
+    let st = parts.stops.get(range).unwrap_or(&[]);
     let obb = r.units != 1;
     let (w, h) = (g.vp[0], g.vp[1]);
-    let pick = |vals: &[f64], set: u8, k: usize, default: f64| -> f64 {
-        if set & 1u8.checked_shl(k as u32).unwrap_or(0) != 0 {
-            vals.get(k).copied().unwrap_or(default)
+    // 長さは鎖の頭の文脈で解く：userSpaceOnUse は頭の表示の領域、objectBoundingBox は箱の割合（Chrome と同じ。ADR-143）
+    let base = Base {
+        viewport: if obb {
+            Some((1.0, 1.0))
+        } else if g.has_vp != 0 {
+            Some((w, h))
         } else {
-            default
+            None
+        },
+        ..*parts.base
+    };
+    let pct = |v: f64, axis: Axis| -> f64 {
+        let (bw, bh) = if obb { (1.0, 1.0) } else { (w, h) };
+        let len = match axis {
+            Axis::X => bw,
+            Axis::Y => bh,
+            Axis::Diag => ((bw * bw + bh * bh) / 2.0).sqrt(),
+        };
+        v * len / 100.0
+    };
+    // 書いて読めた長さ（読めない・解けない長さは `default`）。書いていなければ None
+    let length = |lens: &[Length], set: u8, ok: u8, k: usize, axis: Axis, default: f64| -> Option<f64> {
+        let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+        if set & bit == 0 {
+            return None;
         }
+        if ok & bit == 0 {
+            return Some(default);
+        }
+        let l = lens.get(k).copied().unwrap_or(ZERO);
+        Some(resolve(l, g.font, g.line, &base, axis).unwrap_or(default))
     };
     let spread = r.spread.saturating_sub(1).min(SPREAD_REPEAT);
-    // 1 つの stop は単色
-    let solid = Use::Solid;
     let (kind, geom) = if g.kind == GRAD_LINEAR {
-        let (vals, set) = if obb { (&r.lin_obb, r.lin_set) } else { (&r.lin_user, r.lin_set) };
-        let def = if obb { [0.0, 0.0, 1.0, 0.0] } else { [0.0, 0.0, w, 0.0] };
-        let v: [f64; 4] = core::array::from_fn(|k| pick(vals, set, k, def.get(k).copied().unwrap_or(0.0)));
-        (GRAD_LINEAR, [v[0], v[1], v[2], v[3], 0.0, 0.0])
+        let (l, set, ok) = (&r.lin, r.lin_set, r.lin_ok);
+        let x1 = length(l, set, ok, 0, Axis::X, 0.0).unwrap_or(0.0);
+        let y1 = length(l, set, ok, 1, Axis::Y, 0.0).unwrap_or(0.0);
+        let x2d = pct(100.0, Axis::X);
+        let x2 = length(l, set, ok, 2, Axis::X, x2d).unwrap_or(x2d);
+        let y2 = length(l, set, ok, 3, Axis::Y, 0.0).unwrap_or(0.0);
+        (GRAD_LINEAR, [x1, y1, x2, y2, 0.0, 0.0])
     } else {
-        let (vals, set) = if obb { (&r.rad_obb, r.rad_set) } else { (&r.rad_user, r.rad_set) };
-        let diag = ((w * w + h * h) / 2.0).sqrt();
-        let (cx, cy, rr) = if obb { (0.5, 0.5, 0.5) } else { (w / 2.0, h / 2.0, diag / 2.0) };
-        let cx = pick(vals, set, 0, cx);
-        let cy = pick(vals, set, 1, cy);
-        let rr = pick(vals, set, 2, rr);
-        let fx = pick(vals, set, 3, cx);
-        let fy = pick(vals, set, 4, cy);
-        let fr = pick(vals, set, 5, 0.0);
+        let (l, set, ok) = (&r.rad, r.rad_set, r.rad_ok);
+        let (dcx, dcy, dr) = (pct(50.0, Axis::X), pct(50.0, Axis::Y), pct(50.0, Axis::Diag));
+        let cx = length(l, set, ok, 0, Axis::X, dcx).unwrap_or(dcx);
+        let cy = length(l, set, ok, 1, Axis::Y, dcy).unwrap_or(dcy);
+        let rr = length(l, set, ok, 2, Axis::Diag, dr).unwrap_or(dr);
+        // fx・fy は書いていなければ cx・cy、書いて壊れていれば既定の 50%（Chrome と同じ。ADR-143）
+        let fx = length(l, set, ok, 3, Axis::X, dcx).unwrap_or(cx);
+        let fy = length(l, set, ok, 4, Axis::Y, dcy).unwrap_or(cy);
+        let fr = length(l, set, ok, 5, Axis::Diag, 0.0).unwrap_or(0.0);
         // 負の半径は 0（Chrome と同じ）
         let rr = if rr > 0.0 { rr } else { 0.0 };
         let fr = if fr > 0.0 { fr } else { 0.0 };
@@ -606,58 +786,106 @@ fn paint_of(g: &GradRec, r: &mut Resolved, p: &Pending, stops: &[StopRec], budge
         return Ok(Use::Fallback);
     }
     if st.len() == 1 {
-        return Ok(st.first().map_or(Use::None, |s| solid(s.color)));
+        return Ok(st.first().map_or(Use::None, |s| Use::Solid(s.color)));
     }
-    // 退化した形：pad は最後の stop、repeat・reflect は stop の平均の色（ADR-114 (1)）
-    let degenerate = if kind == GRAD_LINEAR { geom[0] == geom[2] && geom[1] == geom[3] } else { geom[2] == 0.0 };
-    if degenerate {
-        let c = if spread == SPREAD_PAD {
-            st.last().map_or([0.0; 4], |s| s.color)
-        } else {
-            if r.avg_done == 0 {
-                budget.spend(
-                    (st.len() as u64).saturating_mul(cost::OP_STEP.saturating_add(cost::POW.saturating_mul(4))),
-                )?;
-                (r.avg, r.avg_done) = (average(st, g.linear_rgb != 0), 1);
-            }
-            r.avg
-        };
-        return Ok(solid(c));
-    }
-    // 同じ中心で fr = r は円の内が最初・外が最後の stop
-    let kind = if kind == GRAD_RADIAL && geom[3] == geom[0] && geom[4] == geom[1] && geom[5] == geom[2] {
-        GRAD_RADIAL_EDGE
-    } else {
-        kind
+    // 退化した形の判定（Chrome と同じ。ADR-143）：線形は長さ、放射は中心の間の長さと半径の差で決める
+    let (kind, geom) = match shape_of(kind, geom, spread) {
+        Form::Degenerate => {
+            // pad は最後の stop、repeat・reflect は stop の平均の色（いつも sRGB。Chrome と同じ）
+            let c = if spread == SPREAD_PAD {
+                st.last().map_or([0.0; 4], |s| s.color)
+            } else {
+                let o = r.owner as usize;
+                match res.get(o) {
+                    Some(m) if m.avg_done != 0 => m.avg,
+                    _ => {
+                        let avg = average(st, budget)?;
+                        if let Some(m) = res.get_mut(o) {
+                            (m.avg, m.avg_done) = (avg, 1);
+                        }
+                        avg
+                    }
+                }
+            };
+            return Ok(Use::Solid(c));
+        }
+        Form::Draw(kind, geom) => (kind, geom),
     };
-    Ok(Use::Paint(PaintRec { to_node, geom, stops: r.stops, kind, spread, linear_rgb: g.linear_rgb, pad: [0; 5] }))
+    Ok(Use::Paint(PaintRec {
+        to_node,
+        geom,
+        stops: r.stops,
+        kind,
+        spread,
+        linear_rgb: g.linear_rgb,
+        pad: [0; 5],
+        opacity: p.opacity,
+    }))
 }
 
-/// stop の色の平均（0〜1 の積分。区間は端の色の真ん中。`linear` なら linearRGB で平均して sRGB に戻す）。
-fn average(st: &[StopRec], linear: bool) -> [f64; 4] {
-    let conv = |c: [f64; 4]| -> [f64; 4] {
-        if linear { [to_linear(c[0]), to_linear(c[1]), to_linear(c[2]), c[3]] } else { c }
-    };
-    let (Some(first), Some(last)) = (st.first(), st.last()) else { return [0.0; 4] };
+/// 退化の判定の結果。
+enum Form {
+    /// 単色（pad は最後の stop、ほかは平均）
+    Degenerate,
+    /// 描く種類と幾何
+    Draw(u8, [f64; 6]),
+}
+
+/// 線形・放射の退化の判定（Chrome と同じ。グラデーションの座標で f32 に丸めた値で、[`DEGENERATE`] 以下を 0 とみなす）：
+/// - 線形：長さが 0 なら退化
+/// - 放射：中心が同じで半径が同じなら、pad で半径が正なら円の内が最初・外が最後の stop、ほかは退化。中心が同じで焦点の半径が
+///   0 なら中心から半径 r の円（r も 0 なら退化）。中心が同じなら中心をそろえる。中心が違えば 2 つの円のまま（半径がともに 0
+///   なら塗る所がない）
+fn shape_of(kind: u8, geom: [f64; 6], spread: u8) -> Form {
+    let [x0, y0, x1, y1, a4, a5] = geom;
+    if kind == GRAD_LINEAR {
+        let (dx, dy) = (f32r(x1) - f32r(x0), f32r(y1) - f32r(y0));
+        return if (dx * dx + dy * dy).sqrt() <= DEGENERATE { Form::Degenerate } else { Form::Draw(kind, geom) };
+    }
+    let (cx, cy, r, fx, fy, fr) = (x0, y0, x1, y1, a4, a5);
+    let (dx, dy) = (f32r(cx) - f32r(fx), f32r(cy) - f32r(fy));
+    if (dx * dx + dy * dy).sqrt() > DEGENERATE {
+        return Form::Draw(GRAD_RADIAL, geom);
+    }
+    if (f32r(r) - f32r(fr)).abs() <= DEGENERATE {
+        return if spread == SPREAD_PAD && r > 0.0 {
+            Form::Draw(GRAD_RADIAL_EDGE, [cx, cy, r, cx, cy, r])
+        } else {
+            Form::Degenerate
+        };
+    }
+    if f32r(fr) <= DEGENERATE {
+        return if f32r(r) <= DEGENERATE {
+            Form::Degenerate
+        } else {
+            Form::Draw(GRAD_RADIAL, [cx, cy, r, cx, cy, 0.0])
+        };
+    }
+    Form::Draw(GRAD_RADIAL, [cx, cy, r, cx, cy, fr])
+}
+
+/// stop の色の平均（0〜1 の積分。区間は端の色の真ん中。いつも sRGB の乗算しない色で平均する：Chrome と同じ。stop ごとに払う）。
+fn average(st: &[StopRec], budget: &Budget<'_>) -> Result<[f64; 4], Error> {
+    let (Some(first), Some(last)) = (st.first(), st.last()) else { return Ok([0.0; 4]) };
     let mut acc = [0.0f64; 4];
     let mut add = |c: [f64; 4], w: f64| {
         for (a, v) in acc.iter_mut().zip(c) {
             *a += v * w;
         }
     };
-    add(conv(first.color), first.offset);
+    add(first.color, first.offset);
     for k in 1..st.len() {
+        budget.spend(cost::OP_STEP)?;
         let (Some(a), Some(b)) = (st.get(k.saturating_sub(1)), st.get(k)) else { continue };
         let w = b.offset - a.offset;
-        let (ca, cb) = (conv(a.color), conv(b.color));
         let mut mid = [0.0f64; 4];
-        for ((m, x), y) in mid.iter_mut().zip(ca).zip(cb) {
+        for ((m, x), y) in mid.iter_mut().zip(a.color).zip(b.color) {
             *m = (x + y) / 2.0;
         }
         add(mid, w);
     }
-    add(conv(last.color), 1.0 - last.offset);
-    if linear { [to_srgb(acc[0]), to_srgb(acc[1]), to_srgb(acc[2]), acc[3]] } else { acc }
+    add(last.color, 1.0 - last.offset);
+    Ok(acc)
 }
 
 /// sRGB の 0〜255 の成分を linearRGB の 0〜1 に。

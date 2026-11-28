@@ -1479,7 +1479,7 @@ fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
 }
 
 /// 描く段の、層の置き場の 1 段（`render` の `Live`）の大きさ。
-pub(crate) const LIVE_BYTES: u64 = 64;
+pub(crate) const LIVE_BYTES: u64 = 80;
 
 impl Tree {
     /// 計画と全体を 1 度描く分の見積もり（ADR-37。決定的な関数）。キャンバスの大きさ・描く節の数のほか、計画の手間と
@@ -1903,9 +1903,13 @@ impl Tree {
                 // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
                 let side = usize::from(what == HAS_STROKE);
                 let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
-                    Some(rec) => match push_shader(rec, &t, &mut shaders, b)? {
+                    Some(rec) => match push_shader(rec, &t, color[3], &mut shaders, b)? {
                         Some(at) => at,
-                        None => continue,
+                        None => {
+                            // 使わない辺を残さない
+                            edges.truncate(start);
+                            continue;
+                        }
                     },
                     None => NO_SHADER,
                 };
@@ -2028,14 +2032,19 @@ fn plan_stops<'b>(tree: &Tree, b: &'b Budget<'b>) -> Result<MVec<'b, crate::pain
 /// 描く変形 `t`（節 → キャンバス）の項目のグラデーションを表に積む（描く座標からグラデーションの座標へ戻す変形。逆にでき
 /// なければ None：項目を作らない）。
 #[inline(never)]
+/// `alpha` は節の α（塗りの不透明度 × 畳んだ群の不透明度 × 細い線の倍率）。塗りの不透明度を 8 ビットにし、残りを実数の倍率に
+/// する（Chrome と同じ。ADR-143）。
 fn push_shader(
     rec: &crate::tree::PaintRec,
     t: &Transform,
+    alpha: f64,
     shaders: &mut MVec<'_, crate::paint::grad::Shader>,
     b: &Budget<'_>,
 ) -> Result<Option<u32>, Error> {
     b.spend(SHADER_WORK)?;
     let Some(inv) = t.then(&rec.to_node).invert() else { return Ok(None) };
+    let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
+    let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
     let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
     shaders.push(crate::paint::grad::Shader {
         inv,
@@ -2044,13 +2053,18 @@ fn push_shader(
         kind: rec.kind,
         spread: rec.spread,
         linear_rgb: rec.linear_rgb,
-        pad: [0; 5],
+        alpha8: opacity8(fo),
+        pad: [0; 4],
+        opacity,
     })?;
     Ok(Some(at))
 }
 
 /// グラデーションの塗りの項目を作る手間（変形を掛けて逆にし、表に積む）。
-const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(112);
+const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(SHADER_BYTES);
+
+/// [`crate::paint::grad::Shader`] の大きさ。
+pub(crate) const SHADER_BYTES: u64 = size_of::<crate::paint::grad::Shader>() as u64;
 
 /// 見積もりの群の開け閉め：閉じるときに、和の矩形の面積の層の手間と、積み上げの山（自分 ＋ 子の山の最大）を足す。
 fn est_layer(

@@ -418,7 +418,16 @@ fn finish_tree<'b>(
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut templates, &mut effects, &mut groups, budget)?;
     // グラデーションの塗りを解く（型紙の写しの前に。写しは節の塗りの番号を写す。C3）
-    let (paints, stops) = crate::tree::paint::finish(&mut nodes, &mut grads, gstops, pending, budget)?;
+    let base = Base {
+        default_font: d.font_size,
+        root_font: root.map_or(d.font_size, |r| r.font_size),
+        root_line: root.map_or(Computed::initial(d.font_size).line_height, |r| r.line_height),
+        viewport: None,
+        doc: d.media_size,
+        outermost: false,
+        content_sized: false,
+    };
+    let (paints, stops) = crate::tree::paint::finish(&mut nodes, &mut grads, gstops, pending, &base, budget)?;
     drop(grads);
     drop((open, scratch, points));
     // 大きさを中身で決める文書で根の viewBox の幅か高さが 0：外接矩形だけを使い、何も描かない（ADR-78 (7)）
@@ -1608,10 +1617,11 @@ fn visit(
         let bbox = grad_bbox;
         let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
         for (side, g) in grads.iter().enumerate() {
-            let Some((target, fb, _)) = *g else { continue };
+            let Some((target, fb, opacity)) = *g else { continue };
             out.pending.push(crate::tree::paint::Pending {
                 bbox,
                 fallback: fb.map_or([0.0; 4], |col| with_opacity(col, 1.0)),
+                opacity,
                 node,
                 target,
                 side: u8::from(side == 1),
