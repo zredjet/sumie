@@ -18,7 +18,7 @@ use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
     OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
-    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode, TEMPLATE_CLIP, TEMPLATE_SHAPE, Template,
+    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode, TEMPLATE_CLIP, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -113,6 +113,8 @@ impl Task {
 /// 平らにした結果。
 pub(crate) struct Flat<'b> {
     pub(crate) ops: MVec<'b, Op>,
+    /// 描く木の並びの数（後ろは pattern の中身の並び。C4）
+    pub(crate) main_ops: u32,
     pub(crate) masks: MVec<'b, MaskInfo>,
     /// 層（群・clip の被覆・mask）の入れ子の深さの最大（計画の開いた層の並びの容量）
     pub(crate) depth: u32,
@@ -122,7 +124,7 @@ pub(crate) struct Flat<'b> {
 pub(crate) fn flatten<'b>(
     nodes: &mut MVec<'b, PathNode>,
     groups: &mut [Group],
-    templates: &[Template],
+    templates: &mut [Template],
     effects: &[Effect],
     ops_cap: usize,
     masks_cap: usize,
@@ -140,29 +142,63 @@ pub(crate) fn flatten<'b>(
     let groups: &[Group] = groups;
     let mut open: MVec<'_, u32> = MVec::new(budget);
     let mut stack: MVec<'_, Task> = MVec::new(budget);
-    stack.push(Task::seq(SEQ_MAIN, 0, 0, 0, main_end, 0, 0, Transform::IDENTITY))?;
-    let mut depth = 0u32;
-    let mut max_depth = 0u32;
-    while let Some(task) = stack.pop() {
+    // 描く木の並び、続けて pattern の型紙ごとの中身の並び（中身の座標系。タイルへの変形は計画が掛ける。C4）
+    let mut main_ops = 0u32;
+    for job in 0..=templates.len() {
         budget.spend(cost::OP_STEP)?;
-        match task.kind {
-            TASK_OP => ops.push(task.op)?,
-            TASK_EFFECT => {
-                effect(task, groups, templates, effects, each.as_slice(), &mut ops, &mut masks, &mut stack, open.len())?
+        let start = u32::try_from(ops.len()).map_err(|_| budget.too_large())?;
+        let seq = if job == 0 {
+            Task::seq(SEQ_MAIN, 0, 0, 0, main_end, 0, 0, Transform::IDENTITY)
+        } else {
+            let ti = job.saturating_sub(1);
+            let Some(t) = templates.get(ti) else { continue };
+            if t.kind != TEMPLATE_PATTERN {
+                continue;
             }
-            _ => run_seq(
-                task,
-                nodes,
-                groups,
-                Ctx { templates, effects, each: each.as_slice() },
-                &mut ops,
-                &mut open,
-                &mut stack,
-                budget,
-            )?,
+            budget.spend(cost::search(groups.len() as u64))?;
+            let gi = u32::try_from(lower_bound(groups, |g| g.first < t.first)).unwrap_or(u32::MAX);
+            let owner = u32::try_from(job).map_err(|_| budget.too_large())?;
+            Task::seq(SEQ_MAIN, 0, owner, t.first, t.end, gi, 0, Transform::IDENTITY)
+        };
+        stack.push(seq)?;
+        let templates_ro: &[Template] = templates;
+        while let Some(task) = stack.pop() {
+            budget.spend(cost::OP_STEP)?;
+            match task.kind {
+                TASK_OP => ops.push(task.op)?,
+                TASK_EFFECT => effect(
+                    task,
+                    groups,
+                    templates_ro,
+                    effects,
+                    each.as_slice(),
+                    &mut ops,
+                    &mut masks,
+                    &mut stack,
+                    open.len(),
+                )?,
+                _ => run_seq(
+                    task,
+                    nodes,
+                    groups,
+                    Ctx { templates: templates_ro, effects, each: each.as_slice() },
+                    &mut ops,
+                    &mut open,
+                    &mut stack,
+                    budget,
+                )?,
+            }
+        }
+        let end = u32::try_from(ops.len()).map_err(|_| budget.too_large())?;
+        if job == 0 {
+            main_ops = end;
+        } else if let Some(t) = templates.get_mut(job.saturating_sub(1)) {
+            t.ops = [start, end.saturating_sub(start)];
         }
     }
     drop((open, stack, each));
+    let mut depth = 0u32;
+    let mut max_depth = 0u32;
     // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）
     for op in ops.as_slice() {
         budget.spend(cost::OP_STEP)?;
@@ -175,7 +211,7 @@ pub(crate) fn flatten<'b>(
             _ => {}
         }
     }
-    Ok(Flat { ops, masks, depth: max_depth })
+    Ok(Flat { ops, main_ops, masks, depth: max_depth })
 }
 
 /// 節の並びを進める（効果を描くところで、今の位置を積み直して効果の仕事を積み、戻る）。

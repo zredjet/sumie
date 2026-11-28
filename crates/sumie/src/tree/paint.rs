@@ -189,27 +189,10 @@ pub(crate) fn gradient_root(
         }
     }
     let [sc, so] = found;
-    // 計算した値が none でなければ書いた変形（inherit は親の値。恒等の scale(1) も。個別の変形も。Chrome と同じ。ADR-145）
-    let has_transform = u8::from(c.transform_some != 0 || c.indiv_set != 0);
+    let (has_transform, transform, tf_unsure) = server_transform(c);
     let (inh_c, inh_color) = inherit_color(d, sc, budget)?;
     let (inh_o, inh_opacity) = inherit_opacity(d, so, budget)?;
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
-    // 変形：transform-box が view-box でなければ、参照の箱は原点にある大きさ 0 の箱（transform-origin の % と言葉、transform・
-    // translate の % は 0。長さと z は残る。透視の項も 4 × 4 で掛ける。Chrome と同じ。ADR-144 (1)・ADR-146）。計算した値の部品から
-    // 作り直す。決まらない変形（使う塗りはまだ描かない：NotYet（TransformBox））：view-box なら計算した変形が解けない（原点・長さ・
-    // あふれ）、view-box でなければ解けない原点（直接書いた -webkit-transform-origin-x など。恒等の変形は除く）・transform の長さ
-    // （3 次元の関数と % の組も区別しない）・個別の変形の % でない長さか、作り直した変形があふれる形（ADR-146・ADR-147）
-    let (transform, tf_unsure) = if has_transform == 0 {
-        (Transform::IDENTITY, false)
-    } else if c.box_vb != 0 {
-        (c.transform, c.transform_known == 0)
-    } else {
-        let rebuilt = crate::style::computed::transform_at_zero_box(c);
-        // 個別の変形の印は % を含まない（% は大きさ 0 の箱で 0）。解けない原点は恒等の変形なら効かない（ADR-147）
-        let identity = rebuilt == Some(Transform::IDENTITY);
-        let unknown = (c.origin_known == 0 && !identity) || c.raw_known == 0 || c.indiv_known == 0;
-        (rebuilt.unwrap_or(Transform::IDENTITY), unknown || rebuilt.is_none())
-    };
     grads.push(GradRec {
         transform,
         lens,
@@ -235,6 +218,29 @@ pub(crate) fn gradient_root(
         tf_unsure: u8::from(tf_unsure),
         pad: [0; 3],
     })
+}
+
+/// 塗りの参照先（グラデーション・pattern）の要素の変形：書いたか・変形・決まらないか（グラデーションと pattern で同じ。
+/// Chrome と同じ）。計算した値が none でなければ書いた変形（inherit は親の値。恒等の scale(1) も。個別の変形も。ADR-145）。
+/// transform-box が view-box でなければ、参照の箱は原点にある大きさ 0 の箱（transform-origin の % と言葉、transform・translate の %
+/// は 0。長さと z は残る。透視の項も 4 × 4 で掛ける。ADR-144 (1)・ADR-146）で、計算した値の部品から作り直す。決まらない変形
+/// （使う塗りはまだ描かない：NotYet（TransformBox））：view-box なら計算した変形が解けない（原点・長さ・あふれ）、view-box でなければ
+/// 解けない原点（直接書いた -webkit-transform-origin-x など。恒等の変形は除く）・transform の長さ（3 次元の関数と % の組も区別
+/// しない）・個別の変形の % でない長さか、作り直した変形があふれる形（ADR-146・ADR-147）。
+pub(crate) fn server_transform(c: &crate::style::computed::Computed) -> (u8, Transform, bool) {
+    let has_transform = u8::from(c.transform_some != 0 || c.indiv_set != 0);
+    let (transform, tf_unsure) = if has_transform == 0 {
+        (Transform::IDENTITY, false)
+    } else if c.box_vb != 0 {
+        (c.transform, c.transform_known == 0)
+    } else {
+        let rebuilt = crate::style::computed::transform_at_zero_box(c);
+        // 個別の変形の印は % を含まない（% は大きさ 0 の箱で 0）。解けない原点は恒等の変形なら効かない（ADR-147）
+        let identity = rebuilt == Some(Transform::IDENTITY);
+        let unknown = (c.origin_known == 0 && !identity) || c.raw_known == 0 || c.indiv_known == 0;
+        (rebuilt.unwrap_or(Transform::IDENTITY), unknown || rebuilt.is_none())
+    };
+    (has_transform, transform, tf_unsure)
 }
 
 /// グラデーションの `stop-color` の指定の値から、stop の `inherit` が受ける値（全体の言葉は初期の値、`inherit` は決まらない）。
@@ -491,24 +497,32 @@ impl Resolved {
 #[allow(clippy::type_complexity, reason = "塗りと stop の表")]
 pub(crate) fn finish<'b>(
     nodes: &mut MVec<'_, PathNode>,
-    grads: &mut MVec<'_, GradRec>,
+    servers: Servers<'_, '_>,
     mut gstops: MVec<'_, GStop>,
     pending: MVec<'_, Pending>,
     base: &Base,
     budget: &'b Budget<'b>,
 ) -> Result<(MVec<'b, PaintRec>, MVec<'b, StopRec>), Error> {
+    let Servers { grads, pats } = servers;
     let mut stops: MVec<'b, StopRec> = MVec::with_capacity(budget, gstops.len())?;
     finish_stops(grads.as_mut_slice(), &mut gstops, &mut stops, budget)?;
     drop(gstops);
     let mut paints: MVec<'b, PaintRec> = MVec::with_capacity(budget, pending.len())?;
-    let parts = Parts { grads: grads.as_slice(), stops: stops.as_slice(), base };
+    let parts = Parts { grads: grads.as_slice(), pats, stops: stops.as_slice(), base };
     resolve_paints(nodes.as_mut_slice(), pending.as_slice(), &parts, &mut paints, budget)?;
     Ok((paints, stops))
+}
+
+/// 集めた塗りの参照先の表（グラデーションと pattern）。
+pub(crate) struct Servers<'a, 'g> {
+    pub(crate) grads: &'a mut MVec<'g, GradRec>,
+    pub(crate) pats: &'a [crate::tree::pattern::PatRec],
 }
 
 /// 塗りを解くのに読む表。
 pub(crate) struct Parts<'a> {
     pub(crate) grads: &'a [GradRec],
+    pub(crate) pats: &'a [crate::tree::pattern::PatRec],
     pub(crate) stops: &'a [StopRec],
     pub(crate) base: &'a Base,
 }
@@ -574,6 +588,9 @@ pub(crate) fn resolve_paints(
     let grads = parts.grads;
     let mut res: MVec<'_, Resolved> = MVec::with_capacity(budget, grads.len())?;
     res.resize_to(grads.len(), Resolved::EMPTY)?;
+    let pats = parts.pats;
+    let mut pres: MVec<'_, crate::tree::pattern::PatResolved> = MVec::with_capacity(budget, pats.len())?;
+    pres.resize_to(pats.len(), crate::tree::pattern::PatResolved::EMPTY)?;
     let mut chain: MVec<'_, u32> = MVec::new(budget);
     for p in pending {
         budget.spend(cost::OP_STEP)?;
@@ -595,8 +612,32 @@ pub(crate) fn resolve_paints(
                     None => Use::None,
                 }
             }
-            // 使えない置き場所のグラデーション（グラデーション自身が display: none など）は参照先がないのと同じ
-            None => Use::Fallback,
+            None => match crate::tree::pattern::find(pats, p.target, budget)? {
+                // pattern（C4）
+                Some(pi) => {
+                    use crate::tree::pattern::{PatUse, paint_of as pattern_paint, resolve_chain as pattern_chain};
+                    pattern_chain(pi, pats, pres.as_mut_slice(), &mut chain, budget)?;
+                    let r =
+                        pres.as_slice().get(pi as usize).copied().unwrap_or(crate::tree::pattern::PatResolved::EMPTY);
+                    // href の鎖の輪はまだ描かない（グラデーションと同じ。G）
+                    if r.cut() {
+                        return Err(Error::Unsupported(crate::error::Unsupported {
+                            feature: crate::error::Feature::NotYet(crate::error::Later::Pattern),
+                            position: None,
+                        }));
+                    }
+                    match pats.get(pi as usize) {
+                        Some(g) => match pattern_paint(g, &r, p.bbox, p.opacity, parts.base)? {
+                            PatUse::None => Use::None,
+                            PatUse::Fallback => Use::Fallback,
+                            PatUse::Paint(rec) => Use::Paint(rec),
+                        },
+                        None => Use::None,
+                    }
+                }
+                // 使えない置き場所のグラデーション・pattern（自身が display: none など）は参照先がないのと同じ
+                None => Use::Fallback,
+            },
         };
         let dst = if p.side == 0 { &mut node.fill } else { &mut node.stroke };
         let opacity = dst[3];
@@ -832,6 +873,7 @@ fn paint_of(
         linear_rgb: g.linear_rgb,
         pad: [0; 5],
         opacity: p.opacity,
+        tile: [0.0; 2],
     }))
 }
 

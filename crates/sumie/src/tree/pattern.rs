@@ -1,0 +1,459 @@
+//! pattern の塗り（M3 の C4。ADR-114 (3)・ADR-148）。
+//!
+//! pattern の要素は、参照された鎖のものを文書の位置で 1 度ずつたどって表に集め、中身を型紙（[`crate::tree::TEMPLATE_PATTERN`]。
+//! 中身の座標系で 1 度だけ）に作る。使える置き場所はグラデーションと同じ（Chrome と同じ）。図形の塗りが指す pattern は、
+//! たどり終えてから href の鎖をたどって解く：x・y・width・height・patternUnits・patternContentUnits・変形・viewBox・
+//! preserveAspectRatio は鎖の先の値を受け継ぎ、中身は鎖で最初に要素の子（名前空間を問わない）を持つもの。属性は書いてあれば
+//! 壊れた値でも書いたもの（既定の値）にし、壊れた viewBox だけは書いていないものにする。長さは鎖の頭（塗りが指した pattern）の
+//! 表示の領域と文字の大きさで解く（Chrome と同じ。C4 の照らし）。
+
+use crate::budget::Budget;
+use crate::cost;
+use crate::doc::Document;
+use crate::doc::walk::WalkItem;
+use crate::error::Error;
+use crate::geom::{Rect, Transform};
+use crate::mem::{MVec, Plain, lower_bound_try};
+use crate::style::computed::{Axis, Base, resolve};
+use crate::tree::{GRAD_PATTERN, PaintRec, SPREAD_PAD};
+use crate::values::{Align, Aspect, Length, Unit, Values, ViewBox};
+use crate::xml::lex::Span;
+use crate::xml::{KIND_ELEMENT, NONE, NS_NONE};
+
+/// 長さ 0。
+const ZERO: Length = Length { value: 0.0, unit: Unit::None, pad: [0; 7] };
+
+/// viewBox の状態（[`PatRec::vb_state`]）：書いていない（壊れた値・負の大きさも）・使う・幅か高さが 0（pattern を使わない：
+/// 代わりの色）。
+const VB_UNSET: u8 = 0;
+const VB_OK: u8 = 1;
+const VB_ZERO: u8 = 2;
+
+/// 集めた pattern の要素（文書の順。節の番号で引く）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PatRec {
+    /// 要素の変形（`patternTransform` か CSS の `transform`・個別の変形。`has_transform` が 0 なら書いていない）
+    pub(crate) transform: Transform,
+    /// x・y・width・height の書いたままの長さ（`ok` のビットが立つものだけ）
+    pub(crate) lens: [Length; 4],
+    /// viewBox（x・y・幅・高さ）
+    pub(crate) vb: [f64; 4],
+    /// 要素の表示の領域（`has_vp`）と文字の大きさ・行の高さ（鎖の頭になったとき % と em を解く基準）
+    pub(crate) vp: [f64; 2],
+    pub(crate) font: f64,
+    pub(crate) line: f64,
+    pub(crate) node: u32,
+    /// href の行き先（pattern の節。なければ NONE）
+    pub(crate) href: u32,
+    /// 中身の型紙の番号（[`crate::tree::Tree::templates`]）
+    pub(crate) template: u32,
+    /// 書いた長さのビット（壊れた値も）と、読めたもののビット
+    pub(crate) set: u8,
+    pub(crate) ok: u8,
+    /// 0 書いていない・1 userSpaceOnUse・2 objectBoundingBox（壊れた値は既定の値）
+    pub(crate) units: u8,
+    pub(crate) content_units: u8,
+    /// [`VB_UNSET`]・[`VB_OK`]・[`VB_ZERO`]
+    pub(crate) vb_state: u8,
+    /// preserveAspectRatio（書いたか・合わせ方の番号・slice）
+    pub(crate) par_set: u8,
+    pub(crate) par_align: u8,
+    pub(crate) par_slice: u8,
+    pub(crate) has_transform: u8,
+    /// 変形が決まらない（この変形を使う塗りはまだ描かない。ADR-146・ADR-147）
+    pub(crate) tf_unsure: u8,
+    /// href の辺が輪として取り除かれた（まだ描かない：グラデーションと同じ。ADR-142 (5)・ADR-148）
+    pub(crate) cut: u8,
+    pub(crate) has_vp: u8,
+    /// 要素の子（名前空間を問わない）を持つ：鎖の中身はこれを持つ最初の pattern
+    pub(crate) has_children: u8,
+    pub(crate) pad: [u8; 3],
+}
+
+impl Plain for PatRec {}
+
+/// [`PatRec`] の大きさ（見積もりの数と照らす試験のため）。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) const PAT_REC_SIZE: usize = size_of::<PatRec>();
+
+/// x・y・width・height の名前と向き（[`PatRec::lens`] の順）。
+const ATTRS: [(&[u8], Axis); 4] = [(b"x", Axis::X), (b"y", Axis::Y), (b"width", Axis::X), (b"height", Axis::Y)];
+
+/// 合わせ方の番号（[`PatRec::par_align`]）と [`Align`] の行き来。
+const ALIGNS: [Align; 10] = [
+    Align::None,
+    Align::XMinYMin,
+    Align::XMidYMin,
+    Align::XMaxYMin,
+    Align::XMinYMid,
+    Align::XMidYMid,
+    Align::XMaxYMid,
+    Align::XMinYMax,
+    Align::XMidYMax,
+    Align::XMaxYMax,
+];
+
+fn align_index(a: Align) -> u8 {
+    ALIGNS.iter().position(|x| *x == a).and_then(|i| u8::try_from(i).ok()).unwrap_or(5)
+}
+
+/// pattern の要素を集める（`base` は要素の文脈。`template` は中身の型紙の番号。表は文書の順）。
+#[inline(never)]
+pub(crate) fn pattern_root(
+    d: &Document<'_>,
+    item: &WalkItem,
+    base: &Base,
+    template: u32,
+    pats: &mut MVec<'_, PatRec>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let Some(n) = d.xml.node(item.node) else { return Ok(()) };
+    let c = &item.computed;
+    let attr = |name: &[u8]| d.xml.attr(d.input, n, NS_NONE, name, budget);
+    // 書いてあれば（壊れた値でも）書いたもの。壊れた値は既定の値（Chrome と同じ）
+    let units = |v: Option<&[u8]>, default_obb: bool| match v {
+        Some(b"userSpaceOnUse") => 1u8,
+        Some(b"objectBoundingBox") => 2,
+        Some(_) => {
+            if default_obb {
+                2
+            } else {
+                1
+            }
+        }
+        None => 0,
+    };
+    let pu = units(attr(b"patternUnits")?, true);
+    let cu = units(attr(b"patternContentUnits")?, false);
+    let (mut lens, mut set, mut ok) = ([ZERO; 4], 0u8, 0u8);
+    for (k, &(name, _)) in ATTRS.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(v) = attr(name)? else { continue };
+        let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+        set |= bit;
+        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+        let Some(l) = vals.length(true)? else { continue };
+        if !vals.at_end()? {
+            continue;
+        }
+        if let Some(x) = lens.get_mut(k) {
+            *x = l;
+            ok |= bit;
+        }
+    }
+    // viewBox：壊れた値と負の大きさは書いていない（鎖の先を使う）、幅か高さが 0 は pattern を使わない（Chrome と同じ）
+    let (mut vb, mut vb_state) = ([0.0f64; 4], VB_UNSET);
+    if let Some(v) = attr(b"viewBox")?
+        && let Some(b) = crate::values::view_box(v, Span::new(0, v.len()), budget)?
+    {
+        vb = [b.x, b.y, b.w, b.h];
+        vb_state = if b.w > 0.0 && b.h > 0.0 { VB_OK } else { VB_ZERO };
+    }
+    let (mut par_set, mut par_align, mut par_slice) = (0u8, 5u8, 0u8);
+    if let Some(v) = attr(b"preserveAspectRatio")?
+        && let Some(a) = crate::values::aspect(v, Span::new(0, v.len()), budget)?
+    {
+        (par_set, par_align, par_slice) = (1, align_index(a.align), u8::from(a.slice));
+    }
+    // href（行き先が pattern の要素で、輪として取り除いていない辺。href が xlink:href に勝つのは参照の辺の段が決める）
+    let (mut href, mut cut) = (NONE, 0u8);
+    for e in d.refs.of(item.node) {
+        budget.spend(cost::OP_STEP)?;
+        // pattern の href は中身を受け継ぐので EDGE_USE の辺（参照の辺の段）
+        if e.kind == crate::doc::refs::EDGE_USE
+            && d.xml.node(e.target).is_some_and(|x| x.ns == crate::xml::NS_SVG && x.local.of(d.input) == b"pattern")
+        {
+            if e.removed == 0 {
+                href = e.target;
+            } else {
+                cut = 1;
+            }
+            break;
+        }
+    }
+    // 要素の子（文字だけは数えない。名前空間を問わず desc・知らない要素も子。Chrome と同じ）
+    let mut has_children = 0u8;
+    let mut ch = n.first_child;
+    while let Some(x) = d.xml.node(ch) {
+        budget.spend(cost::OP_STEP)?;
+        if x.kind == KIND_ELEMENT {
+            has_children = 1;
+            break;
+        }
+        ch = x.next_sibling;
+    }
+    let (has_transform, transform, tf_unsure) = crate::tree::paint::server_transform(c);
+    let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
+    pats.push(PatRec {
+        transform,
+        lens,
+        vb,
+        vp: [w, h],
+        font: c.font_size,
+        line: c.line_height,
+        node: item.node,
+        href,
+        template,
+        set,
+        ok,
+        units: pu,
+        content_units: cu,
+        vb_state,
+        par_set,
+        par_align,
+        par_slice,
+        has_transform,
+        tf_unsure: u8::from(tf_unsure),
+        cut,
+        has_vp: u8::from(base.viewport.is_some()),
+        has_children,
+        pad: [0; 3],
+    })
+}
+
+/// 節の番号 `node` の pattern の表の番号。
+pub(crate) fn find(pats: &[PatRec], node: u32, budget: &Budget<'_>) -> Result<Option<u32>, Error> {
+    let i = lower_bound_try(budget, pats, |g| Ok(g.node < node))?;
+    Ok(pats.get(i).filter(|g| g.node == node).and_then(|_| u32::try_from(i).ok()))
+}
+
+/// 鎖で受け継いだ属性（[`resolve`] の覚え）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PatResolved {
+    transform: Transform,
+    lens: [Length; 4],
+    vb: [f64; 4],
+    /// 中身の型紙（鎖で最初に要素の子を持つ pattern のもの。なければ NONE）
+    template: u32,
+    set: u8,
+    ok: u8,
+    units: u8,
+    content_units: u8,
+    vb_state: u8,
+    par_set: u8,
+    par_align: u8,
+    par_slice: u8,
+    has_transform: u8,
+    tf_unsure: u8,
+    cut: u8,
+    done: u8,
+    has_children: u8,
+    pad: [u8; 7],
+}
+
+impl Plain for PatResolved {}
+
+/// [`PatResolved`] の大きさ（見積もりの数と照らす試験のため）。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) const PAT_RESOLVED_SIZE: usize = size_of::<PatResolved>();
+
+impl PatResolved {
+    /// 鎖に輪で取り除いた href がある。
+    pub(crate) fn cut(&self) -> bool {
+        self.cut != 0
+    }
+
+    pub(crate) const EMPTY: PatResolved = PatResolved {
+        transform: Transform::IDENTITY,
+        lens: [ZERO; 4],
+        vb: [0.0; 4],
+        template: NONE,
+        set: 0,
+        ok: 0,
+        units: 0,
+        content_units: 0,
+        vb_state: VB_UNSET,
+        par_set: 0,
+        par_align: 5,
+        par_slice: 0,
+        has_transform: 0,
+        tf_unsure: 0,
+        cut: 0,
+        done: 0,
+        has_children: 0,
+        pad: [0; 7],
+    };
+
+    /// 自分の属性（書いたもの）を、鎖の先で受け継いだ `parent` の上に重ねる。
+    fn merge(g: &PatRec, parent: &PatResolved) -> PatResolved {
+        let mut r = *parent;
+        for (k, d) in r.lens.iter_mut().enumerate() {
+            let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+            if g.set & bit != 0 {
+                *d = g.lens.get(k).copied().unwrap_or(ZERO);
+                r.set |= bit;
+                r.ok = (r.ok & !bit) | (g.ok & bit);
+            }
+        }
+        if g.units != 0 {
+            r.units = g.units;
+        }
+        if g.content_units != 0 {
+            r.content_units = g.content_units;
+        }
+        if g.vb_state != VB_UNSET {
+            (r.vb, r.vb_state) = (g.vb, g.vb_state);
+        }
+        if g.par_set != 0 {
+            (r.par_set, r.par_align, r.par_slice) = (1, g.par_align, g.par_slice);
+        }
+        if g.has_transform != 0 {
+            (r.transform, r.has_transform, r.tf_unsure) = (g.transform, 1, g.tf_unsure);
+        }
+        if g.has_children != 0 {
+            (r.template, r.has_children) = (g.template, 1);
+        }
+        r.done = 1;
+        r.cut |= g.cut;
+        r
+    }
+}
+
+/// 鎖をたどって `gi` の属性を解く（覚えがあればそこまで。明示の積み上げ）。
+pub(crate) fn resolve_chain(
+    gi: u32,
+    pats: &[PatRec],
+    res: &mut [PatResolved],
+    chain: &mut MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if res.get(gi as usize).is_some_and(|r| r.done != 0) {
+        return Ok(());
+    }
+    chain.clear();
+    let mut cur = gi;
+    loop {
+        budget.spend(cost::OP_STEP)?;
+        chain.push(cur)?;
+        let Some(g) = pats.get(cur as usize) else { break };
+        let Some(next) = (if g.href == NONE { None } else { find(pats, g.href, budget)? }) else { break };
+        if chain.len() > pats.len() || res.get(next as usize).is_some_and(|r| r.done != 0) {
+            if res.get(next as usize).is_some_and(|r| r.done != 0) {
+                chain.push(next)?;
+            }
+            break;
+        }
+        cur = next;
+    }
+    let ch = chain.as_slice();
+    let mut k = ch.len();
+    while let Some(j) = k.checked_sub(1) {
+        k = j;
+        budget.spend(cost::OP_STEP)?;
+        let Some(&idx) = ch.get(j) else { continue };
+        if res.get(idx as usize).is_some_and(|r| r.done != 0) {
+            continue;
+        }
+        let parent =
+            ch.get(j.saturating_add(1)).and_then(|&p| res.get(p as usize)).copied().unwrap_or(PatResolved::EMPTY);
+        let parent = if parent.done != 0 { parent } else { PatResolved::EMPTY };
+        let Some(g) = pats.get(idx as usize) else { continue };
+        let merged = PatResolved::merge(g, &parent);
+        if let Some(r) = res.get_mut(idx as usize) {
+            *r = merged;
+        }
+    }
+    Ok(())
+}
+
+/// 解いた pattern の塗り。
+pub(crate) enum PatUse {
+    /// 塗らない（中身の変形が逆にできない：objectBoundingBox の中身と空の箱など）
+    None,
+    /// 代わりの色（なければ塗らない）
+    Fallback,
+    Paint(PaintRec),
+}
+
+/// 解いた属性から pattern の塗りを作る（`g` は塗りが指した pattern（鎖の頭）：長さを解く文脈。`bbox` は節の座標の箱、
+/// `opacity` は塗りの不透明度）。Chrome と同じ順に、中身がない・タイルの幅か高さが 0 以下・viewBox の幅か高さが 0・決まらない
+/// 変形・逆にできない変形は代わりの色、中身の変形が逆にできなければ塗らない。
+pub(crate) fn paint_of(g: &PatRec, r: &PatResolved, bbox: Rect, opacity: f64, base: &Base) -> Result<PatUse, Error> {
+    if r.has_children == 0 || r.template == NONE {
+        return Ok(PatUse::Fallback);
+    }
+    let obb = r.units != 1;
+    let (bw, bh) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
+    let base = Base {
+        viewport: if obb {
+            Some((1.0, 1.0))
+        } else if g.has_vp != 0 {
+            Some((g.vp[0], g.vp[1]))
+        } else {
+            None
+        },
+        ..*base
+    };
+    let len = |k: usize| -> f64 {
+        let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+        if r.set & bit == 0 || r.ok & bit == 0 {
+            return 0.0;
+        }
+        let axis = ATTRS.get(k).map_or(Axis::X, |a| a.1);
+        resolve(r.lens.get(k).copied().unwrap_or(ZERO), g.font, g.line, &base, axis).unwrap_or(0.0)
+    };
+    let (x, y, w, h) = (len(0), len(1), len(2), len(3));
+    // objectBoundingBox のタイルは箱の割合（箱の幅か高さが 0 ならタイルも 0）
+    let (x, y, w, h) = if obb { (bbox.x0 + x * bw, bbox.y0 + y * bh, w * bw, h * bh) } else { (x, y, w, h) };
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) {
+        return Ok(PatUse::Fallback);
+    }
+    if r.vb_state == VB_ZERO {
+        return Ok(PatUse::Fallback);
+    }
+    if r.has_transform != 0 && r.tf_unsure != 0 {
+        return Err(Error::Unsupported(crate::error::Unsupported {
+            feature: crate::error::Feature::NotYet(crate::error::Later::TransformBox),
+            position: None,
+        }));
+    }
+    let gt = if r.has_transform != 0 { r.transform } else { Transform::IDENTITY };
+    if gt.invert().is_none() {
+        return Ok(PatUse::Fallback);
+    }
+    // タイルの座標（原点はタイルの左上）→ 節の座標
+    let to_node = gt.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
+    if !to_node.finite() || to_node.invert().is_none() {
+        return Ok(PatUse::Fallback);
+    }
+    // 中身 → タイルの座標：viewBox があれば viewBox をタイルに合わせ（patternContentUnits は使わない）、なければ
+    // objectBoundingBox の中身は箱の幅・高さの倍率（箱の x・y は足さない：Chrome と同じ）
+    let content = if r.vb_state == VB_OK {
+        let vb = ViewBox { x: r.vb[0], y: r.vb[1], w: r.vb[2], h: r.vb[3] };
+        let aspect = if r.par_set != 0 {
+            Aspect {
+                align: ALIGNS.get(usize::from(r.par_align)).copied().unwrap_or(Align::XMidYMid),
+                slice: r.par_slice != 0,
+            }
+        } else {
+            Aspect::DEFAULT
+        };
+        match crate::values::view_box_transform(&vb, aspect, w, h) {
+            Some(t) => t,
+            None => return Ok(PatUse::Fallback),
+        }
+    } else if r.content_units == 2 {
+        Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: 0.0, f: 0.0 }
+    } else {
+        Transform::IDENTITY
+    };
+    if !content.finite() || content.invert().is_none() {
+        return Ok(PatUse::None);
+    }
+    Ok(PatUse::Paint(PaintRec {
+        to_node,
+        geom: [content.a, content.b, content.c, content.d, content.e, content.f],
+        stops: [r.template, 0],
+        kind: GRAD_PATTERN,
+        spread: SPREAD_PAD,
+        linear_rgb: 0,
+        pad: [0; 5],
+        opacity,
+        tile: [w, h],
+    }))
+}
+
+#[cfg(test)]
+mod tests;

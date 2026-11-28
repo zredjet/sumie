@@ -102,6 +102,7 @@ impl Builder {
         for i in 0..self.nodes.len() as u32 {
             ops.push(crate::tree::Op { kind: crate::tree::OP_PAINT, mode: 0, pad: [0; 2], a: i }).unwrap();
         }
+        let main_ops = ops.len() as u32;
         Tree {
             size: Size { width: w, height: h },
             nodes: nodes.freeze(),
@@ -109,6 +110,7 @@ impl Builder {
             templates: MVec::new(&b).freeze(),
             effects: MVec::new(&b).freeze(),
             ops: ops.freeze(),
+            main_ops,
             masks: MVec::new(&b).freeze(),
             paints: MVec::new(&b).freeze(),
             stops: MVec::new(&b).freeze(),

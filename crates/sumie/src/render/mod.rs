@@ -232,7 +232,7 @@ fn mask_value(s: &[u8], m: &PlanMask, x: i64, y: i64) -> u32 {
 
 /// 範囲で切った層の積み上げの山（バイト）と深さ。
 #[derive(Debug, Clone, Copy)]
-struct LayerNeeds {
+pub(crate) struct LayerNeeds {
     peak: u64,
     depth: u64,
 }
@@ -241,20 +241,69 @@ fn argument() -> Error {
     Error::Invalid(Invalid { reason: InvalidReason::Argument, position: None })
 }
 
+/// 描く段が読む計画の表（描く木の項目か、タイル 1 枚の中身の項目。タイルの画素は描き終えたものだけ。C4）。
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    pub(crate) items: &'a [crate::plan::DrawItem],
+    pub(crate) edges: &'a [crate::raster::Edge],
+    pub(crate) masks: &'a [PlanMask],
+    pub(crate) shaders: &'a [crate::paint::grad::Shader],
+    pub(crate) stops: &'a [crate::paint::grad::PlanStop],
+    pub(crate) tiles: &'a [crate::plan::tile::PlanTile],
+    pub(crate) tile_px: &'a [u8],
+    pub(crate) max_item_edges: u64,
+    pub(crate) background: [u8; 4],
+    pub(crate) limits: crate::limits::RenderLimits,
+}
+
 impl Plan {
+    /// 描く木の項目の表。
+    pub(crate) fn view(&self) -> View<'_> {
+        View {
+            items: self.items.as_slice().get(..self.main_items as usize).unwrap_or(&[]),
+            edges: self.edges.as_slice(),
+            masks: self.masks.as_slice(),
+            shaders: self.shaders.as_slice(),
+            stops: self.stops.as_slice(),
+            tiles: self.tiles.as_slice(),
+            tile_px: self.tile_px.as_slice(),
+            max_item_edges: self.max_item_edges,
+            background: self.background,
+            limits: self.limits,
+        }
+    }
+
     /// 範囲を描く見積もり（範囲が全体に含まれるなら `RenderEstimate.render` を超えない。FR-OUT-06）。
     pub fn estimate_region(&self, rect: PixelRect, cancel: &dyn Cancel) -> Result<Estimate, Error> {
         let r = self.region(rect)?;
-        Ok(self.estimate_in(r, cancel)?.0)
+        Ok(self.view().estimate_in(r, cancel)?.0)
+    }
+}
+
+impl View<'_> {
+    /// 項目の辺。
+    pub(crate) fn edges_of(&self, it: &crate::plan::DrawItem) -> &[crate::raster::Edge] {
+        let start = it.edges[0] as usize;
+        self.edges.get(start..start.saturating_add(it.edges[1] as usize)).unwrap_or(&[])
+    }
+
+    /// 項目の辺のうち、画素の行の範囲 `b` にかかりうるもの（[`Plan::region_edges`] と同じ）。
+    pub(crate) fn region_edges(
+        &self,
+        it: &crate::plan::DrawItem,
+        b: &PixelBox,
+        budget: &Budget<'_>,
+    ) -> Result<&[crate::raster::Edge], Error> {
+        crate::plan::region_edges_of(self.edges_of(it), it, b, budget)
     }
 
     /// 範囲 `r` を描く見積もりと、範囲で切った層の積み上げの山（バイト）と深さ（描く段が置き場を取る大きさ）。
-    fn estimate_in(&self, r: PixelBox, cancel: &dyn Cancel) -> Result<(Estimate, LayerNeeds), Error> {
+    pub(crate) fn estimate_in(&self, r: PixelBox, cancel: &dyn Cancel) -> Result<(Estimate, LayerNeeds), Error> {
         let budget = Budget::new(Stage::Estimate, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
         let mut work = 0u64;
         // 層：範囲で切った層の積み上げの山と深さ（積む項目と下ろす項目は同じ矩形を持つ）
         let (mut cur, mut peak, mut depth, mut max_depth) = (0u64, 0u64, 0u64, 0u64);
-        for it in self.items.as_slice() {
+        for it in self.items {
             budget.spend(cost::OP_STEP)?;
             let b = it.pixel_box().intersect(&r);
             match it.kind {
@@ -313,10 +362,12 @@ impl Plan {
                 work = work.saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL));
             }
             // グラデーションの塗りは画素ごとに色を求める（C3）
-            if let Some(sh) = self.shaders.as_slice().get(it.shader as usize) {
-                work = work.saturating_add(
-                    b.area().saturating_mul(cost::shade_pixel(u64::from(sh.stops[1]), sh.linear_rgb != 0)),
-                );
+            if let Some(sh) = self.shaders.get(it.shader as usize) {
+                work = work.saturating_add(b.area().saturating_mul(cost::shader_pixel(
+                    sh.kind == crate::tree::GRAD_PATTERN,
+                    u64::from(sh.stops[1]),
+                    sh.linear_rgb != 0,
+                )));
             }
             if b.is_empty() {
                 continue;
@@ -366,7 +417,9 @@ impl Plan {
         };
         Ok((est, LayerNeeds { peak, depth: max_depth }))
     }
+}
 
+impl Plan {
     /// 全体を描く（出力は計画の大きさ）。
     pub fn render(&self, out: &mut PixmapMut<'_>, cancel: &dyn Cancel) -> Result<(), Error> {
         let rect = PixelRect { x: 0, y: 0, width: self.width, height: self.height };
@@ -390,7 +443,8 @@ impl Plan {
         if out.width != rect.width || out.height != rect.height {
             return Err(argument());
         }
-        let (est, needs) = self.estimate_in(r, cancel)?;
+        let view = self.view();
+        let (est, needs) = view.estimate_in(r, cancel)?;
         if est.work > self.limits.render_work {
             return Err(Error::limit(crate::error::Resource::Work, est.work, self.limits.render_work, Stage::Render));
         }
@@ -403,13 +457,25 @@ impl Plan {
             ));
         }
         let budget = Budget::new(Stage::Render, est.work, est.peak_bytes, cancel);
-        let res = self.render_in(&budget, r, needs, out);
+        let res = view.render_in(&budget, r, needs, out);
         *watch = crate::doc::Watch::of(&budget);
         res
     }
 
+    /// 範囲を確かめて画素の矩形にする（空・キャンバスの外は呼び手の誤り）。
+    fn region(&self, rect: PixelRect) -> Result<PixelBox, Error> {
+        let x1 = u64::from(rect.x).saturating_add(u64::from(rect.width));
+        let y1 = u64::from(rect.y).saturating_add(u64::from(rect.height));
+        if rect.width == 0 || rect.height == 0 || x1 > u64::from(self.width) || y1 > u64::from(self.height) {
+            return Err(argument());
+        }
+        Ok(PixelBox { x0: i64::from(rect.x), y0: i64::from(rect.y), x1: x1 as i64, y1: y1 as i64 })
+    }
+}
+
+impl View<'_> {
     /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの）。
-    fn render_in(
+    pub(crate) fn render_in(
         &self,
         budget: &Budget<'_>,
         r: PixelBox,
@@ -465,7 +531,7 @@ impl Plan {
             arena.resize_to(arena.capacity(), 0)?;
             live = MVec::with_capacity(budget, usize::try_from(max_depth).map_err(|_| budget.too_large())?)?;
         }
-        for it in self.items.as_slice() {
+        for it in self.items {
             budget.spend(cost::OP_STEP)?;
             let b = it.pixel_box().intersect(&r);
             match it.kind {
@@ -496,7 +562,7 @@ impl Plan {
                     let Some(target) = live.last().copied() else { continue };
                     if l.len > 0 {
                         budget.spend(cost::OP_STEP.saturating_mul(2))?;
-                        let mask = self.masks.as_slice().get(l.mask as usize).copied();
+                        let mask = self.masks.get(l.mask as usize).copied();
                         apply_effect(it.kind, &l, &target, mask, arena.as_mut_slice(), budget)?;
                     }
                     continue;
@@ -551,8 +617,8 @@ impl Plan {
                 continue;
             }
             let clip_paint = it.kind == ITEM_CLIP_PAINT;
-            let shader = self.shaders.as_slice().get(it.shader as usize);
-            let stops = self.stops.as_slice();
+            let shader = self.shaders.get(it.shader as usize);
+            let stops = self.stops;
             let px_bytes = if clip_paint { 1usize } else { 4 };
             // 据えた被覆は描く先より上（置き場の後ろ）にある
             let split = clip.map_or(arena.len(), |c| usize::try_from(c.off).unwrap_or(usize::MAX).min(arena.len()));
@@ -604,9 +670,11 @@ impl Plan {
                         cost::PAINT_PIXEL
                     };
                     let per = match shader {
-                        Some(sh) if !clip_paint => {
-                            per.saturating_add(cost::shade_pixel(u64::from(sh.stops[1]), sh.linear_rgb != 0))
-                        }
+                        Some(sh) if !clip_paint => per.saturating_add(cost::shader_pixel(
+                            sh.kind == crate::tree::GRAD_PATTERN,
+                            u64::from(sh.stops[1]),
+                            sh.linear_rgb != 0,
+                        )),
                         _ => per,
                     };
                     let step = (crate::budget::chunk_len(per) / 4).max(1);
@@ -633,7 +701,11 @@ impl Plan {
                                     };
                                     let at = i.saturating_mul(4);
                                     if cov > 0
-                                        && let Some(src) = crate::paint::grad::shade(sh, stops, origin, xi, y)
+                                        && let Some(src) = if sh.kind == crate::tree::GRAD_PATTERN {
+                                            crate::plan::tile::shade(sh, self.tiles, self.tile_px, xi, y)
+                                        } else {
+                                            crate::paint::grad::shade(sh, stops, origin, xi, y)
+                                        }
                                         && let Some(one) = px.get_mut(at..at.saturating_add(4))
                                     {
                                         crate::paint::blend_span(one, src, u8::try_from(cov).unwrap_or(u8::MAX));
@@ -777,19 +849,60 @@ impl Plan {
         }
         Ok(())
     }
-
-    /// 範囲を確かめて画素の矩形にする（空・キャンバスの外は呼び手の誤り）。
-    fn region(&self, rect: PixelRect) -> Result<PixelBox, Error> {
-        let x1 = u64::from(rect.x).saturating_add(u64::from(rect.width));
-        let y1 = u64::from(rect.y).saturating_add(u64::from(rect.height));
-        if rect.width == 0 || rect.height == 0 || x1 > u64::from(self.width) || y1 > u64::from(self.height) {
-            return Err(argument());
-        }
-        Ok(PixelBox { x0: i64::from(rect.x), y0: i64::from(rect.y), x1: x1 as i64, y1: y1 as i64 })
-    }
 }
 
 impl Tree {
+    /// 計画を作る（見積もりが上限の内なら、見積もりを上限にして作る）。pattern のタイルは計画の終わりにここで描いて持つ（C4）。
+    pub fn plan(&self, opts: &RenderOptions, cancel: &dyn Cancel) -> Result<Plan, Error> {
+        self.plan_with(opts, crate::plan::Quality::DEFAULT, cancel)
+    }
+
+    pub(crate) fn plan_with(
+        &self,
+        opts: &RenderOptions,
+        q: crate::plan::Quality,
+        cancel: &dyn Cancel,
+    ) -> Result<Plan, Error> {
+        self.plan_watch(opts, q, cancel, &mut crate::doc::Watch::default())
+    }
+
+    /// [`Tree::plan`] と同じに作り、計画の段の勘定の見張りの値（手間・確保の山・1 回の払い・返しすぎ）を `watch` に書く
+    /// （試験とファズが実際の山で照らす）。
+    pub(crate) fn plan_watch(
+        &self,
+        opts: &RenderOptions,
+        q: crate::plan::Quality,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<Plan, Error> {
+        // 見積もりが上限と比べる（超えれば Limit）
+        let mut ew = crate::doc::Watch::default();
+        let estimated = self.estimate_with_watch(opts, q, cancel, &mut ew);
+        let (est, px, tot) = match estimated {
+            Ok(x) => x,
+            Err(e) => {
+                *watch = ew;
+                return Err(e);
+            }
+        };
+        let budget = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, cancel);
+        let r = self.plan_in(&budget, px, tot, opts, q).and_then(|mut plan| {
+            render_tiles(&mut plan, budget_of(&budget))?;
+            Ok(plan)
+        });
+        // 見積もりの確保（計画の前に返し終えている）も数えに入れる
+        let pw = crate::doc::Watch::of(&budget);
+        *watch = crate::doc::Watch {
+            peak: pw.peak.max(ew.peak),
+            charged: pw.charged.saturating_add(ew.charged),
+            charges: pw.charges.saturating_add(ew.charges),
+            max_spend: pw.max_spend.max(ew.max_spend),
+            over_released: pw.over_released || ew.over_released,
+            ..pw
+        };
+        r
+    }
+
     /// 計画して全体を描く（出力は `pixel_size(scale)` の大きさ）。
     pub fn render(&self, opts: &RenderOptions, out: &mut PixmapMut<'_>, cancel: &dyn Cancel) -> Result<(), Error> {
         let plan = self.plan(opts, cancel)?;
@@ -800,4 +913,65 @@ impl Tree {
 
 fn budget_of<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
+}
+
+/// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
+/// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
+fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
+    if plan.tiles.as_slice().is_empty() {
+        return Ok(());
+    }
+    let mut total = 0u64;
+    for t in plan.tiles.as_slice() {
+        b.spend(cost::OP_STEP)?;
+        total = total.saturating_add(t.bytes());
+    }
+    let mut px: MVec<'_, u8> = MVec::with_capacity(b, usize::try_from(total).map_err(|_| b.too_large())?)?;
+    px.resize_to(px.capacity(), 0)?;
+    for &k in plan.tile_order.as_slice() {
+        b.spend(cost::OP_STEP)?;
+        let Some(t) = plan.tiles.as_slice().get(k as usize).copied() else { continue };
+        let at = usize::try_from(t.px).map_err(|_| b.too_large())?;
+        let (lo, hi) = px.as_mut_slice().split_at_mut_checked(at).unwrap_or((&mut [], &mut []));
+        let range = (t.items[0] as usize)..(t.items[0] as usize).saturating_add(t.items[1] as usize);
+        let view = View {
+            items: plan.items.as_slice().get(range).unwrap_or(&[]),
+            edges: plan.edges.as_slice(),
+            masks: plan.masks.as_slice(),
+            shaders: plan.shaders.as_slice(),
+            stops: plan.stops.as_slice(),
+            tiles: plan.tiles.as_slice(),
+            tile_px: lo,
+            max_item_edges: plan.max_item_edges,
+            background: [0; 4],
+            limits: plan.limits,
+        };
+        let (ww, wh) = (t.win[1], t.win[3]);
+        let stride = (ww as usize).saturating_mul(4);
+        // 軸ごとの切れ端（格子の座標の区間と、窓の中の位置）
+        let pieces = |start: u32, len: u32, n: u32| -> [(u32, u32, u32); 2] {
+            let end = start.saturating_add(len);
+            if end <= n {
+                [(start, end, 0), (0, 0, 0)]
+            } else {
+                let first = n.saturating_sub(start);
+                [(start, n, 0), (0, end.saturating_sub(n).min(n), first)]
+            }
+        };
+        for (y0, y1, ry) in pieces(t.win[2], wh, t.h) {
+            for (x0, x1, rx) in pieces(t.win[0], ww, t.w) {
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let r = PixelBox { x0: i64::from(x0), y0: i64::from(y0), x1: i64::from(x1), y1: i64::from(y1) };
+                let off = (ry as usize).saturating_mul(stride).saturating_add((rx as usize).saturating_mul(4));
+                let data = hi.get_mut(off..).unwrap_or(&mut []);
+                let mut out = PixmapMut::new(data, x1.saturating_sub(x0), y1.saturating_sub(y0), stride)?;
+                let (_, needs) = view.estimate_in(r, &crate::cancel::Never)?;
+                view.render_in(b, r, needs, &mut out)?;
+            }
+        }
+    }
+    plan.tile_px = px.freeze();
+    Ok(())
 }

@@ -21,17 +21,20 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 pub(crate) const PATH_NODE_BYTES: u64 = 248;
 /// グラデーションの塗り・stop（木）と、木を作る段の一時の表（グラデーションの要素・集めた stop・解く塗り・鎖の覚え）の大きさ
 /// （C3）
-pub(crate) const PAINT_REC_BYTES: u64 = 120;
+pub(crate) const PAINT_REC_BYTES: u64 = 136;
 pub(crate) const STOP_REC_BYTES: u64 = 40;
 pub(crate) const GRAD_REC_BYTES: u64 = 232;
 pub(crate) const GSTOP_BYTES: u64 = 48;
 pub(crate) const PENDING_BYTES: u64 = 88;
 pub(crate) const RESOLVED_BYTES: u64 = 272;
+/// pattern の要素の表と、鎖の覚えの大きさ（C4）
+pub(crate) const PAT_REC_BYTES: u64 = 208;
+pub(crate) const PAT_RESOLVED_BYTES: u64 = 168;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 208;
 /// 木の型紙（`tree::Template`）と効果（`tree::Effect`）の大きさ（ADR-123）
-pub(crate) const TEMPLATE_BYTES: u64 = 112;
+pub(crate) const TEMPLATE_BYTES: u64 = 120;
 pub(crate) const EFFECT_BYTES: u64 = 88;
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
@@ -70,6 +73,8 @@ pub(crate) struct BuildWeights {
     /// グラデーションの要素と stop の要素の数（C3）
     pub(crate) gradients: u64,
     pub(crate) stops: u64,
+    /// pattern の要素の数（C4）
+    pub(crate) patterns: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -87,6 +92,8 @@ pub(crate) struct Globals {
     stops: u64,
     grad_attrs: u64,
     grad_attr_bytes: u64,
+    /// pattern の要素の数（C4。属性の数とバイト数はグラデーションと一緒に数える）
+    patterns: u64,
     /// 宣言ごとに 1 度だけ読む手間と、置き場に書く命令・座標・破線の上限
     decl_work: u64,
     decl_verbs: u64,
@@ -426,15 +433,18 @@ pub(crate) fn node_weights<'b>(
         if svg && local == b"use" {
             g.uses = g.uses.saturating_add(1);
         }
-        // 型紙になりうる要素（clipPath・mask。型紙は文書の位置で 1 度だけ作る。ADR-123）
-        if svg && matches!(local, b"clipPath" | b"mask") {
+        // 型紙になりうる要素（clipPath・mask・pattern。型紙は文書の位置で 1 度だけ作る。ADR-123・C4）
+        if svg && matches!(local, b"clipPath" | b"mask" | b"pattern") {
             g.content_roots = g.content_roots.saturating_add(1);
         }
-        // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）
+        // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）と pattern の要素（C4）
         let grad = svg && matches!(local, b"linearGradient" | b"radialGradient");
-        if grad || (svg && local == b"stop") {
+        let pat = svg && local == b"pattern";
+        if grad || pat || (svg && local == b"stop") {
             if grad {
                 g.gradients = g.gradients.saturating_add(1);
+            } else if pat {
+                g.patterns = g.patterns.saturating_add(1);
             } else {
                 g.stops = g.stops.saturating_add(1);
             }
@@ -714,7 +724,11 @@ pub(crate) fn node_weights<'b>(
                 // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）と、グラデーションの objectBoundingBox
                 // の箱（グラデーションのある文書だけ。C3）
                 .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
-                .saturating_add(if g.gradients > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
+                .saturating_add(if g.gradients.saturating_add(g.patterns) > 0 {
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT)
+                } else {
+                    0
+                })
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
                     segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
@@ -754,7 +768,7 @@ pub(crate) struct Expanded {
 }
 
 /// 置き場を伸ばす手間の上限（`n` 個まで 1 つずつ足す。伸ばすたびの確保と写し）。
-const fn grow_work(n: u64, size: u64) -> u64 {
+pub(crate) const fn grow_work(n: u64, size: u64) -> u64 {
     let steps = cost::ceil_log2(n.saturating_add(1)).saturating_add(1);
     n.saturating_mul(cost::OP_STEP.saturating_add(cost::copy(size)))
         .saturating_add(steps.saturating_mul(cost::ALLOC_STEP))
@@ -762,7 +776,7 @@ const fn grow_work(n: u64, size: u64) -> u64 {
 }
 
 /// 1 つずつ足して `n` 個まで伸ばす置き場の確保の山（倍々で伸ばすので、伸ばす途中は古い領域と新しい領域が生きる）。
-const fn grow_bytes(n: u64, size: u64) -> u64 {
+pub(crate) const fn grow_bytes(n: u64, size: u64) -> u64 {
     n.saturating_add(4).saturating_mul(size).saturating_mul(3)
 }
 
@@ -788,7 +802,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let effects = groups.saturating_mul(2);
     let templates = g.content_roots;
     // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで（グラデーションのない文書は 0）。木に塗りと stop を持つ
-    let pendings = if g.gradients == 0 { 0 } else { shapes.saturating_mul(2) };
+    let servers = g.gradients.saturating_add(g.patterns);
+    let pendings = if servers == 0 { 0 } else { shapes.saturating_mul(2) };
     let grad_out = pendings.saturating_mul(PAINT_REC_BYTES).saturating_add(g.stops.saturating_mul(STOP_REC_BYTES));
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）
     let ops =
@@ -852,7 +867,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色は stop を持つグラデーションごとに 1 度）
         .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
         .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
-        .saturating_add(if g.gradients == 0 { 0 } else { g.specs.saturating_mul(cost::OP_STEP) })
+        .saturating_add(if servers == 0 { 0 } else { g.specs.saturating_mul(cost::OP_STEP) })
         .saturating_add(
             g.gradients.saturating_mul(
                 cost::OP_STEP
@@ -890,6 +905,20 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         )
         .saturating_add(cost::fill(g.gradients.saturating_mul(RESOLVED_BYTES)))
         .saturating_add(grow_work(g.gradients, 4))
+        // pattern（C4）：要素を表に積み（属性を名前で引いて読み、子をなめる）、鎖を覚えつきで解く
+        .saturating_add(
+            g.patterns.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(40)
+                    .saturating_add(cost::copy(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
+                    .saturating_add(cost::search(g.patterns).saturating_mul(2)),
+            ),
+        )
+        .saturating_add(cost::fill(g.patterns.saturating_mul(PAT_RESOLVED_BYTES)))
+        // 要素の子があるかを見る（節はどれもただ 1 つの親の子なので、なめる子は節の数まで）
+        .saturating_add(if g.patterns > 0 { g.nodes.saturating_mul(cost::OP_STEP) } else { 0 })
+        .saturating_add(pendings.saturating_mul(cost::search(g.patterns)))
+        .saturating_add(grow_work(g.patterns, 4))
         .saturating_add(grow_work(pendings, PENDING_BYTES))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
@@ -919,6 +948,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(cost::stable_sort_bytes(g.stops, GSTOP_BYTES))
         .saturating_add(grow_bytes(pendings, PENDING_BYTES))
         .saturating_add(grow_bytes(g.gradients, 4))
+        .saturating_add(g.patterns.saturating_mul(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
+        .saturating_add(grow_bytes(g.patterns, 4))
         .saturating_add(report_bytes);
     BuildWeights {
         work,
@@ -937,6 +968,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         clip_shapes: e.clip_shapes,
         gradients: g.gradients,
         stops: g.stops,
+        patterns: g.patterns,
     }
 }
 

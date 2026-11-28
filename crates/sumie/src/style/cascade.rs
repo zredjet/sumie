@@ -1144,19 +1144,22 @@ impl Out<'_, '_> {
                 self.style_attribute(e, n, buf, a.value, src)?;
                 continue;
             }
-            // transform 属性は transform プロパティのプレゼンテーション属性（SVG の書き方）。グラデーションでは gradientTransform
-            // 属性がそれで、transform 属性は読まない（SVG 2 §14.2.2。Chrome と同じ。C3）
+            // transform 属性は transform プロパティのプレゼンテーション属性（SVG の書き方）。グラデーションでは gradientTransform、
+            // pattern では patternTransform 属性がそれで、transform 属性は読まない（SVG 2 §14.2.2・§14.3.4。Chrome と同じ。C3・C4）
             let gradient = n.ns == NS_SVG && matches!(local, b"linearGradient" | b"radialGradient");
+            let pattern = n.ns == NS_SVG && local == b"pattern";
+            let server_transform =
+                (gradient && name == b"gradientTransform") || (pattern && name == b"patternTransform");
             let id = match name {
-                b"transform" if gradient => None,
-                b"gradientTransform" if gradient => lookup(b"transform", false),
+                b"transform" if gradient || pattern => None,
+                _ if server_transform => lookup(b"transform", false),
                 b"transform" => lookup(b"transform", false),
                 _ => lookup(name, false),
             };
             let Some(id) = id else { continue };
             let Some(p) = prop(id) else { continue };
             let outer = n.parent == NONE;
-            let name: &[u8] = if gradient && name == b"gradientTransform" { b"transform" } else { name };
+            let name: &[u8] = if server_transform { b"transform" } else { name };
             if !(p.attr || name == b"transform")
                 || !geometry_ok(local, name, outer)
                 || (name == b"fill" && animation(local))

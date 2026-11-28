@@ -1724,6 +1724,44 @@ fn count_instances<'b>(
             }
         }
     }
+    // pattern：数えが届いた要素の塗り・線の参照先の pattern と、その href の鎖（輪として取り除いていない辺）に型紙の印を付ける
+    // （中身は型紙として 1 度だけ作る。型紙の節を重みに足す。C4）
+    let is_pattern =
+        |t: u32| nodes.get(t as usize).is_some_and(|x| x.ns == crate::xml::NS_SVG && x.local.of(input) == b"pattern");
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if !reached(i) {
+            continue;
+        }
+        let a = start.get(i).copied().unwrap_or(0) as usize;
+        let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
+        for e in edges.get(a..b).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if !matches!(e.kind, EDGE_FILL | EDGE_STROKE) || e.removed != 0 || !is_pattern(e.target) {
+                continue;
+            }
+            // 鎖をたどる（印を新しく付けた間だけ。付いていれば先も付いている）
+            let mut cur = e.target;
+            while mark_want(nodes, &mut wants, cur, budget)? {
+                template_paints = cap_add(template_paints, tally_paints(cur));
+                let ca = start.get(cur as usize).copied().unwrap_or(0) as usize;
+                let cb = start.get((cur as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
+                let mut next = None;
+                for f in edges.get(ca..cb).unwrap_or(&[]) {
+                    budget.spend(cost::OP_STEP)?;
+                    // pattern の href は中身を受け継ぐので EDGE_USE の辺（use と同じ）
+                    if f.kind == EDGE_USE && f.removed == 0 && is_pattern(f.target) {
+                        next = Some(f.target);
+                        break;
+                    }
+                }
+                match next {
+                    Some(t) => cur = t,
+                    None => break,
+                }
+            }
+        }
+    }
     // グラデーションの要素：どれも文書の位置で 1 度ずつたどり、stop と計算した値を集める（参照の辺に依らない。href の鎖の
     // 先もそろう。C3）
     for (i, x) in nodes.iter().enumerate() {

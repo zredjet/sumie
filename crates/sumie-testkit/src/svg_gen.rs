@@ -735,6 +735,19 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
             break;
         }
     }
+    // pattern の参照先（M3 の C4 から描く。末尾から最後に読み、決めてある種の文書のそれまでの読みを変えない。グラデーションの
+    // grad があれば文書の順でそちらが勝つ）
+    if g.s.tail_chance(24) {
+        let v = g
+            .s
+            .tail_pick(&[
+                "<defs><pattern id=\"grad\" patternUnits=\"userSpaceOnUse\" width=\"7\" height=\"5\"><rect width=\"4\" height=\"3\" fill=\"teal\"/></pattern></defs>",
+                "<defs><pattern id=\"grad\" width=\".3\" height=\".25\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMinYMid slice\" patternTransform=\"rotate(25) scale(1.5)\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"crimson\" opacity=\".7\"/></pattern></defs>",
+                "<defs><pattern id=\"pin\" patternUnits=\"userSpaceOnUse\" width=\"3\" height=\"3\"><rect width=\"2\" height=\"2\" fill=\"gold\"/></pattern><pattern id=\"pbase\" patternContentUnits=\"objectBoundingBox\" width=\".5\" height=\".5\"><rect width=\".4\" height=\".4\" fill=\"url(#pin) black\"/></pattern><pattern id=\"grad\" href=\"#pbase\" x=\"0.1\"/></defs>",
+            ])
+            .to_string();
+        g.out.push_str(&v);
+    }
     g.out.push_str("</svg>");
     g.out.into_bytes()
 }

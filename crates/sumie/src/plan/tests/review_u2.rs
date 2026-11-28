@@ -190,7 +190,7 @@ fn r5_item_box_vs_node_box() {
         let canvas = PixelBox { x0: 0, y0: 0, x1: i64::from(plan.width), y1: i64::from(plan.height) };
         // 塗りだけの節は項目 1 つ：項目の矩形 ⊆ 節の箱
         for (it, n) in plan.items.as_slice().iter().zip(t.nodes.as_slice()) {
-            let nb = node_box(n, s, 0.0, canvas);
+            let nb = node_box(n, &super::super::DrawFrame::canvas(s), 0.0, canvas);
             let ib = it.pixel_box();
             assert!(
                 ib.x0 >= nb.x0 && ib.y0 >= nb.y0 && ib.x1 <= nb.x1 && ib.y1 <= nb.y1,

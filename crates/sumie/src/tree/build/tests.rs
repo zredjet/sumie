@@ -140,7 +140,8 @@ fn not_yet_features() {
         ),
         Later::Gradient
     );
-    assert_eq!(not_yet("<pattern id=\"g\"/><rect width=\"5\" height=\"5\" stroke=\"url(#g)\"/>"), Later::Pattern);
+    // pattern は木を作る（中身のない pattern は代わりの色。C4）
+    build(&svg("<pattern id=\"g\"/><rect width=\"5\" height=\"5\" stroke=\"url(#g)\"/>")).unwrap();
     // url の clip-path は描く（M3 の C2。ADR-123）
     assert!(
         build(&svg(
@@ -3950,4 +3951,481 @@ fn gradient_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::paint::GStop>() as u64, w::GSTOP_BYTES);
     assert_eq!(size_of::<crate::tree::paint::Pending>() as u64, w::PENDING_BYTES);
     assert_eq!(crate::tree::paint::RESOLVED_SIZE as u64, w::RESOLVED_BYTES);
+    assert_eq!(crate::tree::pattern::PAT_REC_SIZE as u64, w::PAT_REC_BYTES);
+    assert_eq!(crate::tree::pattern::PAT_RESOLVED_SIZE as u64, w::PAT_RESOLVED_BYTES);
+}
+
+/// pattern の行の画素の種類（R・G・B・K（黒）・透明・ほか）。
+fn row_kinds(px: &dyn Fn(u32, u32) -> [u8; 4], y: u32) -> String {
+    (0..100)
+        .map(|x| match px(x, y) {
+            [_, _, _, 0] => '.',
+            [255, 0, 0, 255] => 'R',
+            [0, 255, 0, 255] => 'G',
+            [0, 0, 255, 255] => 'B',
+            [0, 0, 0, 255] => 'K',
+            _ => '?',
+        })
+        .collect()
+}
+
+/// 連長（「数 ＋ 文字」の並び）を開く。
+fn unrle(s: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0usize;
+    for c in s.chars() {
+        if let Some(d) = c.to_digit(10) {
+            n = n * 10 + d as usize;
+        } else {
+            out.extend(std::iter::repeat_n(c, n));
+            n = 0;
+        }
+    }
+    out
+}
+
+/// pattern が Chrome と同じに描く（C4 の照らし。scratchpad の c4-probe。y = 50 の行の画素の種類を Chrome の行と比べる）：
+/// 置き場所・href の鎖の受け継ぎ（中身・属性・変形・viewBox）・壊れた値・% と em の基準（鎖の頭）・中身の様式・単位・viewBox と
+/// preserveAspectRatio・代わりの色の場合・objectBoundingBox の箱・中身の clip・mask の中の pattern・use。
+#[test]
+fn patterns_follow_chrome() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "base",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "x-offset",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" x="10"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "10.25R25.25R15.",
+        ),
+        (
+            "x-pct",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" x="10%"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "10.25R25.25R15.",
+        ),
+        (
+            "stroke-box",
+            r##"<pattern id="p" width=".5" height="1" patternContentUnits="objectBoundingBox"><rect width=".25" height="1" fill="#ff0000"/></pattern><rect x="20" y="20" width="60" height="60" fill="none" stroke="url(#p) #00ff00" stroke-width="40"/>"##,
+            "5R15.15R25.5R15.15R5.",
+        ),
+        (
+            "inherit-fill",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" fill="#0000ff"><rect width="25" height="100"/></pattern><g fill="#ffff00"><rect width="100" height="100" fill="url(#p) #00ff00"/></g>"##,
+            "25B25.25B25.",
+        ),
+        (
+            "inherit-from-ref",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" ><rect width="25" height="100"/></pattern><g fill="#0000ff" color="#ffff00"><rect width="100" height="100" fill="url(#p) #00ff00"/></g>"##,
+            "25K25.25K25.",
+        ),
+        (
+            "href-attrs",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="20" height="100" x="5"><rect width="5" height="100" fill="#ff0000"/></pattern><pattern id="p" xlink:href="#b"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "5.5R15.5R15.5R15.5R15.5R10.",
+        ),
+        (
+            "href-own-children",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="20" height="100"><rect width="5" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b"><rect width="10" height="100" fill="#0000ff"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "10B10.10B10.10B10.10B10.10B10.",
+        ),
+        (
+            "href-override-w",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="20" height="100"><rect width="5" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" width="40"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "5R35.5R35.5R15.",
+        ),
+        (
+            "href-children-style",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="20" height="100" fill="#0000ff"><rect width="5" height="100"/></pattern><pattern id="p" href="#b" fill="#ffff00"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "5B15.5B15.5B15.5B15.5B15.",
+        ),
+        (
+            "href-transform",
+            r##"<pattern id="b" patternTransform="translate(25 0)" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25.25R25.25R",
+        ),
+        (
+            "href-vb",
+            r##"<pattern id="b" viewBox="0 0 1 1" preserveAspectRatio="none"><rect width=".5" height="1" fill="#ff0000"/></pattern><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "href-grad",
+            r##"<linearGradient id="b"><stop stop-color="#0000ff"/></linearGradient><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "obb-content-vb",
+            r##"<pattern id="p" width=".5" height="1" patternContentUnits="objectBoundingBox" viewBox="0 0 50 100"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "obb-units-pct",
+            r##"<pattern id="p" width="50%" height="100%"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "content-clip",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" ><clipPath id="c"><rect width="10" height="100"/></clipPath><rect width="25" height="100" fill="#ff0000" clip-path="url(#c)"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "10R40.10R40.",
+        ),
+        (
+            "content-pct",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" ><rect width="25%" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "content-pct-vb",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" viewBox="0 0 10 100" preserveAspectRatio="none"><rect width="50%" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100R",
+        ),
+        (
+            "content-switch",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" ><switch><rect systemLanguage="xx" width="25" height="100" fill="#0000ff"/><rect width="25" height="100" fill="#ff0000"/></switch></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "child-dn",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" ><rect width="25" height="100" fill="#ff0000" style="display:none"/><rect x="25" width="5" height="100" fill="#0000ff"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25.5B45.5B20.",
+        ),
+        (
+            "vis-hidden-pat",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" visibility="hidden"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "vis-child-visible",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" visibility="hidden"><rect width="25" height="100" fill="#ff0000" visibility="visible"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "cv-hidden",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" style="content-visibility:hidden"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "w-zero",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="0" height="100" ><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "w-neg",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="-50" height="100" ><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "vb-zero",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" viewBox="0 0 0 10"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "vb-neg",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" viewBox="0 0 -10 10"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "pt-singular",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" patternTransform="scale(0 1)"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "no-children",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "only-dn-children",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000" style="display:none"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "dn-g",
+            r##"<g style="display:none"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></g><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "dn-self",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" style="display:none"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "in-clip",
+            r##"<clipPath id="c"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></clipPath><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-mask",
+            r##"<mask id="m"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></mask><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-symbol",
+            r##"<symbol><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></symbol><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-marker",
+            r##"<marker id="mk"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></marker><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-grad",
+            r##"<linearGradient id="o"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></linearGradient><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-a",
+            r##"<a><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></a><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "in-defs-dn",
+            r##"<defs style="display:none"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></defs><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "in-switch-false",
+            r##"<switch><g systemLanguage="xx"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></g><g/></switch><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "in-unknown",
+            r##"<foo><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></foo><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "in-rect",
+            r##"<rect width="0" height="0"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></rect><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "bad-w",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" width="foo"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "bad-x",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" x="10" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" x="foo"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "bad-units",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" patternUnits="foo"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "2?20R7?71.",
+        ),
+        (
+            "em-chain",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="5em" height="100" style="font-size:10px"><rect width="25" height="100" fill="#ff0000"/></pattern><g font-size="20"><pattern id="p" href="#b"/></g><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R75.",
+        ),
+        (
+            "em-w",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="5em" height="100" style="font-size:10px"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00" style="font-size:20px"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "pct-w",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50%" height="100" ><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "bad-vb",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="50" viewBox="0 0 10 100" preserveAspectRatio="none" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" viewBox="foo"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100R",
+        ),
+        (
+            "cunits-bad",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="50" height="100" patternContentUnits="objectBoundingBox"><rect width=".25" height="1" fill="#ff0000"/></pattern><pattern id="p" href="#b" patternContentUnits="foo"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "pt-css",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" style="transform:translate(25px,0)" patternTransform="translate(10 0)"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25.25R25.25R",
+        ),
+        (
+            "pt-none",
+            r##"<pattern id="b" patternUnits="userSpaceOnUse" width="50" height="100" patternTransform="translate(25 0)"><rect width="25" height="100" fill="#ff0000"/></pattern><pattern id="p" href="#b" style="transform:none"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25.25R25.25R",
+        ),
+        (
+            "pat-css-transform",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" style="transform:translate(25px,0)"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25.25R25.25R",
+        ),
+        (
+            "pat-css-and-attr",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" patternTransform="translate(25 0)" style="transform:none"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "pat-transform-attr",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" transform="translate(25 0)"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "pat-opacity",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" opacity="0.5"><rect width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "vb-x",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" x="10" width="50" height="100" viewBox="5 0 10 100" preserveAspectRatio="none"><rect x="5" width="5" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "10.25R25.25R15.",
+        ),
+        (
+            "vb-meet",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" viewBox="0 0 10 10"><rect x="-100" y="-100" width="200" height="200" fill="#0000ff"/><rect width="10" height="10" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100R",
+        ),
+        (
+            "vb-slice",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" viewBox="0 0 10 10" preserveAspectRatio="xMinYMin slice"><rect width="5" height="10" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100R",
+        ),
+        (
+            "overflow-vis",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100" overflow="visible"><rect x="-10" width="25" height="100" fill="#ff0000"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "15R35.15R35.",
+        ),
+        (
+            "mask-content",
+            r##"<mask id="m"><rect width="100" height="100" fill="url(#p)"/></mask><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ffffff"/></pattern><rect width="100" height="100" fill="#ff0000" mask="url(#m)"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "clip-content",
+            r##"<clipPath id="c"><rect width="100" height="100" fill="url(#p)"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ffffff"/></pattern><rect width="100" height="100" fill="#ff0000" clip-path="url(#c)"/>"##,
+            "100R",
+        ),
+        (
+            "href-children-text",
+            r##"<pattern id="b"><rect width="25" height="100" fill="#0000ff"/></pattern><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"> </pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25B25.25B25.",
+        ),
+        (
+            "href-children-desc",
+            r##"<pattern id="b"><rect width="25" height="100" fill="#0000ff"/></pattern><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"><desc>x</desc></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "href-children-unknown",
+            r##"<pattern id="b"><rect width="25" height="100" fill="#0000ff"/></pattern><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"><foo/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100.",
+        ),
+        (
+            "href-dn-pat",
+            r##"<pattern id="b" style="display:none"><rect width="25" height="100" fill="#0000ff"/></pattern><pattern id="p" href="#b" patternUnits="userSpaceOnUse" width="50" height="100"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "100G",
+        ),
+        (
+            "obb-zero-line",
+            r##"<pattern id="p" width=".5" height=".5"><rect width="1" height="1" fill="#ff0000"/></pattern><line x1="10" y1="50" x2="90" y2="50" stroke="url(#p) #00ff00" stroke-width="20"/>"##,
+            "10.80G10.",
+        ),
+        (
+            "obb-zero-line-nofb",
+            r##"<pattern id="p" width=".5" height=".5"><rect width="1" height="1" fill="#ff0000"/></pattern><line x1="10" y1="50" x2="90" y2="50" stroke="url(#p)" stroke-width="20"/>"##,
+            "100.",
+        ),
+        (
+            "obb-zero-user",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="50"><rect width="25" height="100" fill="#ff0000"/></pattern><line x1="10" y1="50" x2="90" y2="50" stroke="url(#p) #00ff00" stroke-width="20"/>"##,
+            "10.15R25.25R25.",
+        ),
+        (
+            "obb-zero-content",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="50" patternContentUnits="objectBoundingBox"><rect width="1" height="1" fill="#ff0000"/></pattern><line x1="10" y1="50" x2="90" y2="50" stroke="url(#p) #00ff00" stroke-width="20"/>"##,
+            "100.",
+        ),
+        (
+            "use-ref",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><defs><rect id="r" width="100" height="100" fill="url(#p)"/></defs><use href="#r" x="10"/>"##,
+            "10.25R25.25R15.",
+        ),
+        (
+            "in-use-shadow",
+            r##"<defs><g id="g"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern></g></defs><use href="#g"/><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25R25.25R25.",
+        ),
+        (
+            "content-use-out",
+            r##"<rect id="u" width="25" height="100" fill="#ff0000" style="display:none"/><g id="v"><rect width="25" height="100" fill="#0000ff"/></g><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><use href="#v"/></pattern><rect width="100" height="100" fill="url(#p) #00ff00"/>"##,
+            "25B25.25B25.",
+        ),
+        (
+            "stroke-pattern",
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="#ff0000"/></pattern><line x1="0" y1="50" x2="100" y2="50" stroke="url(#p)" stroke-width="20"/>"##,
+            "25R25.25R25.",
+        ),
+    ];
+    for (name, body, want) in cases {
+        let got = row_kinds(&pixel_at(&svg(body)), 50);
+        assert_eq!(got, unrle(want), "{name}");
+    }
+}
+
+/// pattern のまだ描かない形と、敵対的な文書の見積もり ≥ 実際・範囲の描画 ＝ 全体の切り出し（`fuzzing::render_ops`。C4）。
+#[test]
+fn pattern_refusals_and_estimates() {
+    // href の鎖の輪・中身から自分を参照・中身の非スケーリングの線・文脈の塗りの pattern はまだ描かない
+    let cycle = r##"<pattern id="b" href="#p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="red"/></pattern><pattern id="p" href="#b"/><rect width="100" height="100" fill="url(#p)"/>"##;
+    assert_eq!(not_yet(cycle), Later::Pattern);
+    let selfref = r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><rect width="25" height="100" fill="url(#p) blue"/></pattern><rect width="100" height="100" fill="url(#p)"/>"##;
+    assert_eq!(not_yet(selfref), Later::Pattern);
+    let ns = r##"<pattern id="p" patternUnits="userSpaceOnUse" width="50" height="100"><line x2="50" y2="50" stroke="red" vector-effect="non-scaling-stroke"/></pattern><rect width="100" height="100" fill="url(#p)"/>"##;
+    assert_eq!(not_yet(ns), Later::Pattern);
+    let ctx = r##"<defs><pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5"/></pattern><rect id="r" width="10" height="10" fill="context-fill"/></defs><use href="#r" fill="url(#p)"/>"##;
+    assert_eq!(not_yet(ctx), Later::Pattern);
+    let run = |doc: &str| {
+        let mut data = vec![0u8, 0, 0, 0];
+        data.extend_from_slice(doc.as_bytes());
+        let o = crate::fuzzing::render_ops(&data);
+        assert_eq!(o.check, crate::fuzzing::Check::Ok, "{doc}");
+        o.reached
+    };
+    let check = |doc: &str| assert!(run(doc), "描く段まで届かない：{doc}");
+    // 同じ pattern を多くの図形が指す（タイルを共有する）
+    let mut many = String::from(
+        r##"<pattern id="p" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(30)"><circle cx="3" cy="3" r="2.5" fill="#08f"/></pattern>"##,
+    );
+    for k in 0..400 {
+        many.push_str(&format!(
+            r##"<rect x="{}" y="{}" width="9" height="9" fill="url(#p)"/>"##,
+            (k * 7) % 90,
+            (k * 13) % 90
+        ));
+    }
+    check(&svg(&many));
+    // objectBoundingBox の入れ子：同じ大きさの参照は鍵が同じ（段ごとに 1 枚）、違う大きさは段ごとに倍になる
+    for same in [true, false] {
+        let mut nest = String::new();
+        // 展開の数は参照ごとに倍になる（木を作る段の重み）ので、ファズの上限の内に収まる段の数で
+        let levels = if same { 8 } else { 6 };
+        for k in 0..levels {
+            let w2 = if same { 0.5 } else { 0.3 };
+            nest.push_str(&format!(
+                r##"<pattern id="p{k}" width=".5" height=".5" patternContentUnits="objectBoundingBox"><rect width=".5" height=".5" fill="url(#p{n}) #f00"/><rect x=".5" y=".5" width="{w2}" height=".5" fill="url(#p{n}) #00f"/></pattern>"##,
+                n = k + 1
+            ));
+        }
+        nest.push_str(&format!(
+            r##"<pattern id="p{levels}" width="1" height="1"><rect width="1" height="1" fill="#0a0"/></pattern>"##
+        ));
+        nest.push_str(r##"<rect width="100" height="100" fill="url(#p0)"/>"##);
+        check(&svg(&nest));
+    }
+    // 巨大なタイル（objectBoundingBox の pattern を大きな楕円に）：格子は 2048² に縮め、タイルの画素は窓に抑える
+    // （楕円の縁がキャンバスの外にあるので、キャンバスを覆う矩形で塗る：中身の円は格子いっぱい）
+    let huge = r##"<pattern id="p" width="1" height="1" patternContentUnits="objectBoundingBox"><circle cx=".5" cy=".5" r=".5" fill="#f80"/></pattern><rect x="-46616" y="-46616" width="93333" height="93333" fill="url(#p)"/>"##;
+    // （見積もりはタイルの中身を描く手間を格子の全体で数えるので、ファズの上限では断りうる：断っても同じに断る）
+    run(&svg(huge));
+    let t = build(&svg(huge)).unwrap();
+    let plan = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+    assert!(plan.held_bytes() < 1 << 20, "{}", plan.held_bytes());
+    // タイルの中の群・mask・clip と、範囲の境をまたぐタイル
+    let inner = r##"<mask id="m"><rect width="20" height="20" fill="#fff" fill-opacity=".5"/></mask><clipPath id="c"><circle cx="10" cy="10" r="8"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20" patternTransform="rotate(15) scale(1.3)"><g opacity=".7"><rect width="12" height="12" fill="#f00"/><rect x="6" y="6" width="12" height="12" fill="#00f"/></g><rect width="20" height="20" fill="#0f0" mask="url(#m)" clip-path="url(#c)"/></pattern><rect x="3" y="7" width="90" height="80" fill="url(#p)" stroke="url(#p)" stroke-width="6"/>"##;
+    check(&svg(inner));
 }

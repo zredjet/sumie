@@ -5,6 +5,7 @@
 pub(crate) mod build;
 pub(crate) mod flat;
 pub(crate) mod paint;
+pub(crate) mod pattern;
 pub(crate) mod shape;
 
 use crate::doc::{PixelSize, Size};
@@ -106,6 +107,8 @@ pub(crate) struct PaintRec {
     /// 塗りの不透明度（fill-opacity・stroke-opacity。計画が 8 ビットにし、節の α ÷ これを畳んだ群の不透明度として実数で
     /// 掛ける。Chrome と同じ。ADR-143）
     pub(crate) opacity: f64,
+    /// pattern のタイルの幅・高さ（pattern の座標。[`GRAD_PATTERN`] だけ。ほかは 0）
+    pub(crate) tile: [f64; 2],
 }
 
 impl Plain for PaintRec {}
@@ -115,6 +118,9 @@ impl Plain for PaintRec {}
 pub(crate) const GRAD_LINEAR: u8 = 0;
 pub(crate) const GRAD_RADIAL: u8 = 1;
 pub(crate) const GRAD_RADIAL_EDGE: u8 = 2;
+/// pattern（`to_node` はタイルの座標（原点はタイルの左上）→ 節の座標、`geom` は中身 → タイルの座標の変形の 6 項、`stops[0]` は
+/// 中身の型紙の番号、`tile` はタイルの幅・高さ。C4）
+pub(crate) const GRAD_PATTERN: u8 = 3;
 /// spreadMethod（[`PaintRec::spread`]）。
 pub(crate) const SPREAD_PAD: u8 = 0;
 pub(crate) const SPREAD_REFLECT: u8 = 1;
@@ -177,6 +183,8 @@ pub(crate) const TEMPLATE_CLIP: u8 = 1;
 pub(crate) const TEMPLATE_MASK: u8 = 2;
 /// CSS の基本の形の clip-path（[`Effect::template`] は clip の節の番号。ADR-130）
 pub(crate) const TEMPLATE_SHAPE: u8 = 3;
+/// pattern の中身（中身の座標系で 1 度だけ作り、計画がタイルの格子に描く。C4）
+pub(crate) const TEMPLATE_PATTERN: u8 = 4;
 
 /// CSS の基本の形の clip の節の持ち主（描く並び・型紙の並びのどれにも入らない。効果が節の番号で描く。ADR-130）
 pub(crate) const OWNER_SHAPE: u32 = u32::MAX;
@@ -212,6 +220,8 @@ pub(crate) struct Template {
     pub(crate) region: [f64; 4],
     /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）
     pub(crate) transform: Transform,
+    /// pattern の中身の表示の並びの範囲（[`Tree::ops`] の始めと数。描く木の並びのあと。ほかの型紙は 0。C4）
+    pub(crate) ops: [u32; 2],
 }
 
 impl Plain for Template {}
@@ -309,8 +319,10 @@ pub struct Tree {
     /// 型紙と、群に掛ける clip・mask（ADR-123）
     pub(crate) templates: Frozen<Template>,
     pub(crate) effects: Frozen<Effect>,
-    /// 表示の並びと mask（計画と描く段が順になめる。ADR-123）
+    /// 表示の並びと mask（計画と描く段が順になめる。ADR-123）。描く木の並びは頭の `main_ops` 個で、後ろに pattern の中身の
+    /// 並びが型紙ごとに続く（[`Template::ops`]。C4）
     pub(crate) ops: Frozen<Op>,
+    pub(crate) main_ops: u32,
     pub(crate) masks: Frozen<MaskInfo>,
     /// グラデーションの塗りと stop（C3）
     pub(crate) paints: Frozen<PaintRec>,

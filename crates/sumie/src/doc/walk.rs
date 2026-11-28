@@ -78,6 +78,8 @@ pub(crate) const MODE_CLIP: u8 = 2;
 pub(crate) const MODE_MASK: u8 = 3;
 /// グラデーションの中身（stop を集める。何も描かない。C3）。
 pub(crate) const MODE_GRADIENT: u8 = 4;
+/// pattern の中身（型紙。pattern の中身の座標系。C4）。
+pub(crate) const MODE_PATTERN: u8 = 5;
 /// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask への道にある。
 pub(crate) const WANT_PATH: u8 = 1;
 /// 木を作るたどり方に渡す要素ごとの印：参照される clipPath・mask そのもの。
@@ -596,6 +598,24 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         } else {
             content_root
         };
+        // pattern（参照された鎖のもの。使える置き場所はグラデーションと同じ：Chrome と同じ。C4）
+        let content_root = if content_root == 0
+            && svg_ns
+            && local == b"pattern"
+            && in_gradient_parent
+            && self.opts.build
+            && !in_use
+            && top.single == 0
+            && !removed_in_use
+            && !switch_hidden
+            && comp.display_none == 0
+            && !display_contents
+            && wanted & WANT_ROOT != 0
+        {
+            MODE_PATTERN
+        } else {
+            content_root
+        };
         // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
         // 入れ子の svg・a などは作らない。ADR-126）
         let pass = content_root == 0
@@ -637,6 +657,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             (MODE_MASK, 1, Transform::IDENTITY, true)
         } else if content_root == MODE_GRADIENT {
             (MODE_GRADIENT, 0, Transform::IDENTITY, true)
+        } else if content_root == MODE_PATTERN {
+            // 中身は pattern の中身の座標系（タイルへの変形は計画が掛ける）。content-visibility: hidden の pattern は中身を描かない
+            // （透明のタイル：Chrome と同じ）
+            (MODE_PATTERN, u8::from(!cv_hidden), Transform::IDENTITY, true)
         } else if pass {
             (MODE_PASS, 0, child_ctm, known_ctm)
         } else {

@@ -105,6 +105,14 @@ pub(crate) const fn shade_pixel(stops: u64, linear: bool) -> u64 {
     if linear { base.saturating_add(POW.saturating_mul(3)) } else { base }
 }
 
+/// pattern の画素 1 つの色を求める手間（座標を戻し、窓の 4 点を実数の重みで混ぜて丸める。C4。G で校正する）。
+pub(crate) const PATTERN_PIXEL: u64 = 32;
+
+/// 塗りの画素 1 つの色を求める手間（pattern か、グラデーション）。
+pub(crate) const fn shader_pixel(pattern: bool, stops: u64, linear: bool) -> u64 {
+    if pattern { PATTERN_PIXEL } else { shade_pixel(stops, linear) }
+}
+
 /// 層：画素 1 つを不透明度つきの source-over で重ねる手間と、混ぜ方（分離できるもの・できないもの）で重ねる手間（仮。G で
 /// 校正する。ADR-117）。
 pub(crate) const LAYER_PIXEL: u64 = 3;
