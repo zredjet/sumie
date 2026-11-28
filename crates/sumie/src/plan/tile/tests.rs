@@ -73,6 +73,18 @@ fn grids_ceil_shrink_and_refuse() {
     assert!(grid_of(&pattern_rec([0.0, 4.0], Transform::IDENTITY), &Transform::IDENTITY).is_none());
     assert!(grid_of(&pattern_rec([4.0, 4.0], Transform::IDENTITY), &scale(0.0, 1.0)).is_none());
     assert!(grid_of(&pattern_rec([4.0, 4.0], Transform::IDENTITY), &scale(f64::INFINITY, 1.0)).is_none());
+    // 辺は f32 で切り上げる（Chrome と同じ）：50 × 0.6 は f64 で 30 ちょうど、f32 で 30.000001。25 × 0.28 は f64 で 7.000…01、
+    // f32 で 7 ちょうど
+    let g = grid_of(&pattern_rec([50.0, 25.0], Transform::IDENTITY), &scale(0.6, 0.28)).unwrap();
+    assert_eq!((g.w, g.h), (31, 7));
+    // 列の長さの 2 乗が f32 であふれる倍率は f64 で求める
+    // （2⁻⁵⁰ × 2⁷⁰ = 2²⁰。2⁷⁰ の 2 乗は f32 の最大を超える）
+    let g = grid_of(
+        &pattern_rec([1.0 / 1_125_899_906_842_624.0, 1.0], Transform::IDENTITY),
+        &scale(1_180_591_620_717_411_303_424.0, 1.0),
+    )
+    .unwrap();
+    assert_eq!((g.w, g.h), (1_048_576, 1));
     // to_node の平行移動は格子の大きさと g に効かず、inv にだけ効く
     let a = grid_of(&pattern_rec([4.0, 4.0], Transform::IDENTITY), &Transform::IDENTITY).unwrap();
     let mv = Transform { e: 17.0, f: 11.0, ..Transform::IDENTITY };

@@ -1,10 +1,10 @@
 //! pattern のタイル（M3 の C4。ADR-114 (3)・ADR-113 (5)・ADR-148）。
 //!
 //! タイルは描く座標系の解像度の格子で描く：格子の辺はタイルの辺 × 描く変形（節 → 描く座標 × タイル → 節）の線形の部分の列の
-//! 長さを切り上げ（実数の面積が 2048² を超えれば縦横を同じ比で縮めてから）、中身は格子に合うように引き伸ばして描く。同じ型紙・
-//! 同じ格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が使う区間）に抑える：参照が 1 つ（同じ
-//! 節で格子への写しも同じ参照は 1 つ。ADR-150）ならその項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は
-//! 計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
+//! 長さを切り上げ（面積が 2048² を超えれば縦横を同じ比で縮めてから。どれも Chrome と同じに f32 で。ADR-152）、中身は格子に
+//! 合うように引き伸ばして描く。同じ型紙・同じ格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が
+//! 使う区間）に抑える：参照が 1 つ（同じ節で格子への写しも同じ参照は 1 つ。ADR-150。空の箱の参照は数えない。ADR-151）ならその
+//! 項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
 //! 窓は値に効かない（タイルの画素は格子の位置と中身だけで決まる：範囲の描画と同じ）。
 
 use crate::geom::{Point, Transform};
@@ -27,11 +27,56 @@ pub(crate) struct Grid {
 /// 描く変形 `t`（節 → 描く座標）の pattern の塗り `rec` の格子（描けない形は None）。
 pub(crate) fn grid_of(rec: &PaintRec, t: &Transform) -> Option<Grid> {
     let tt = t.then(&rec.to_node);
+    let (tw, th) = (rec.tile[0], rec.tile[1]);
+    if !(tw > 0.0 && th > 0.0) {
+        return None;
+    }
+    let (w, h) = match grid_side_f32(&tt, tw, th) {
+        Some(wh) => wh,
+        None => grid_side_f64(&tt, tw, th)?,
+    };
+    if !(w <= f64::from(u32::MAX) && h <= f64::from(u32::MAX)) {
+        return None;
+    }
+    let s = Transform { a: w / tw, b: 0.0, c: 0.0, d: h / th, e: 0.0, f: 0.0 };
+    let [a, b, c, d, e, f] = rec.geom;
+    let g = s.then(&Transform { a, b, c, d, e, f });
+    let inv = s.then(&tt.invert()?);
+    (g.finite() && inv.finite()).then_some(Grid { g, inv, w: w as u32, h: h as u32 })
+}
+
+/// 格子の辺（最小 1）を f32 で求める（Chrome の格子と同じ丸め：変形の線形の部分とタイルの辺を f32 にし、列の長さ・辺の長さ・
+/// 面積・縮めの比・切り上げを f32 で。実数の積がちょうど整数になる辺で f64 と 1 違いうる。ADR-152）。f32 であふれるか描けない形
+/// なら None（f64 で求め直す）。
+fn grid_side_f32(tt: &Transform, tw: f64, th: f64) -> Option<(f64, f64)> {
+    let f = |v: f64| v as f32;
+    let (a, b, c, d) = (f(tt.a), f(tt.b), f(tt.c), f(tt.d));
+    let sx = (a * a + b * b).sqrt();
+    let sy = (c * c + d * d).sqrt();
+    let (mut fw, mut fh) = ((sx * f(tw)).abs(), (sy * f(th)).abs());
+    let area = fw * fh;
+    if !(fw > 0.0 && fh > 0.0 && area.is_finite()) {
+        return None;
+    }
+    let max = TILE_AREA_MAX as f32;
+    if area > max {
+        let k = (max / area).sqrt();
+        fw *= k;
+        fh *= k;
+    }
+    let side = |v: f32| -> Option<f64> {
+        let c = f64::from(v.ceil());
+        c.is_finite().then_some(if c >= 1.0 { c } else { 1.0 })
+    };
+    Some((side(fw)?, side(fh)?))
+}
+
+/// 格子の辺（最小 1）を f64 で求める（f32 であふれる大きさの変形だけ）。
+fn grid_side_f64(tt: &Transform, tw: f64, th: f64) -> Option<(f64, f64)> {
     let sx = crate::math::hypot(tt.a, tt.b);
     let sy = crate::math::hypot(tt.c, tt.d);
-    let (tw, th) = (rec.tile[0], rec.tile[1]);
     let (mut fw, mut fh) = (tw * sx, th * sy);
-    if !(fw > 0.0 && fh > 0.0 && fw.is_finite() && fh.is_finite() && tw > 0.0 && th > 0.0) {
+    if !(fw > 0.0 && fh > 0.0 && fw.is_finite() && fh.is_finite()) {
         return None;
     }
     let area = fw * fh;
@@ -41,16 +86,7 @@ pub(crate) fn grid_of(rec: &PaintRec, t: &Transform) -> Option<Grid> {
         fh *= k;
     }
     let (cw, ch) = (fw.ceil(), fh.ceil());
-    let w = if cw >= 1.0 { cw } else { 1.0 };
-    let h = if ch >= 1.0 { ch } else { 1.0 };
-    if !(w <= f64::from(u32::MAX) && h <= f64::from(u32::MAX)) {
-        return None;
-    }
-    let s = Transform { a: w / tw, b: 0.0, c: 0.0, d: h / th, e: 0.0, f: 0.0 };
-    let [a, b, c, d, e, f] = rec.geom;
-    let g = s.then(&Transform { a, b, c, d, e, f });
-    let inv = s.then(&tt.invert()?);
-    (g.finite() && inv.finite()).then_some(Grid { g, inv, w: w as u32, h: h as u32 })
+    Some((if cw >= 1.0 { cw } else { 1.0 }, if ch >= 1.0 { ch } else { 1.0 }))
 }
 
 /// タイルの鍵（型紙・格子の大きさ・中身 → 格子の変形の 6 項のビット）。

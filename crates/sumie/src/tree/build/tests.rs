@@ -4637,3 +4637,107 @@ fn patterns_follow_review3() {
         assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok);
     }
 }
+
+const G1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><pattern id="p" patternUnits="userSpaceOnUse" width="50" height="50"><rect width="25.0" height="50" fill="blue"/></pattern><rect width="133.33333333333334" height="66.66666666666667" fill="url(#p)" transform="scale(0.6)"/></svg>"##;
+const G2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><pattern id="p" patternUnits="userSpaceOnUse" width="25" height="25"><rect width="7.5" height="25" fill="blue"/></pattern><rect width="1000" height="1000" fill="url(#p)" transform="scale(0.28)"/></svg>"##;
+const G3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="100"><pattern id="p" patternUnits="userSpaceOnUse" width="400" height="300" patternTransform="scale(0.3)"><rect width="200" height="150" fill="blue"/></pattern><rect width="130" height="100" fill="url(#p)"/></svg>"##;
+
+/// C4 の 4 回目のレビューの照らし（ADR-152）：格子の辺は f32 で切り上げる（50 × 0.6 は f32 で 30.000001 なので 31、25 × 0.28 は
+/// f32 で 7 ちょうどなので 7。Chrome と同じ）。型紙の印は描く木の mask の中身・入れ子の pattern・use から使われても断り、visit の
+/// ほかの種類も使われない中身では断らない（値は Chrome の乗算済みの画素）。
+#[test]
+fn patterns_follow_review4() {
+    let p = pixel_at(G1);
+    assert_eq!([p(13, 5), p(14, 5), p(15, 5), p(16, 5)], [[0, 0, 255, 255], [0, 0, 194, 194], [0, 0, 62, 62], [0; 4]]);
+    let p = pixel_at(G2);
+    assert_eq!([p(1, 5), p(2, 5), p(3, 5)], [[0, 0, 255, 255], [0, 0, 26, 26], [0; 4]]);
+    let p = pixel_at(G3);
+    assert_eq!([p(59, 5), p(60, 5), p(61, 5)], [[0, 0, 192, 192], [0, 0, 63, 63], [0; 4]]);
+    assert_eq!((p(5, 89), p(5, 90)), ([0; 4], [0, 0, 255, 255]));
+    let nyet = |doc: &str| match build(doc) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
+    };
+    let checked = |doc: &str| assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok);
+    // 印のある型紙（U1 の base）を、描く木の mask の中身・入れ子の pattern の中身・use の中身・直接から使う
+    let uses = [
+        r##"<mask id="m"><rect width="60" height="40" fill="url(#base)"/></mask><rect width="60" height="40" fill="red" mask="url(#m)"/>"##,
+        r##"<pattern id="q" patternUnits="userSpaceOnUse" width="20" height="20"><rect width="20" height="20" fill="url(#base)"/></pattern><rect width="60" height="40" fill="url(#q)"/>"##,
+        r##"<defs><rect id="r" width="60" height="40" fill="url(#base)"/></defs><use href="#r"/>"##,
+        r##"<rect width="60" height="40" fill="url(#base)"/>"##,
+    ];
+    for u in uses {
+        let doc = U1.replace(r##"<rect width="60" height="40" fill="url(#p)"/>"##, u);
+        assert_eq!(nyet(&doc), Later::Filter, "{u}");
+        checked(&doc);
+    }
+    // visit のほかの種類：上書きされた鎖の元の中身なら描き、直接使えば断る
+    let m = r##"<mask id="mm" maskUnits="userSpaceOnUse" x="0" y="0" width="10" height="10"><rect width="10" height="10" fill="#fff"/></mask>"##;
+    for (el, l) in [
+        (r##"<rect width="5" height="5" style="clip-path: circle(calc(5px + 1%))"/>"##, Later::Clip),
+        (r##"<rect width="5" height="5" style="offset-path: path('M0 0 L12 12')"/>"##, Later::CssTransform),
+        (
+            r##"<g style="writing-mode:vertical-rl"><rect width="9" height="9" style="inline-size:3px"/></g>"##,
+            Later::WritingMode,
+        ),
+        (r##"<rect width="5" height="5" mask="url(#mm) calc(10)"/>"##, Later::Mask),
+    ] {
+        let doc = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">{m}<pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10">{el}</pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##
+        );
+        assert_eq!(pixel_at(&doc)(2, 2), [255, 0, 0, 255], "{el}");
+        checked(&doc);
+        let direct = doc.replace("fill=\"url(#p)\"", "fill=\"url(#base)\"");
+        assert_eq!(nyet(&direct), l, "{el}");
+        checked(&direct);
+    }
+}
+
+/// 型紙の印の符号：`Later` のどの種類にも符号があり、符号から同じ種類に戻る（種類が増えたら表に足す）。
+#[test]
+fn every_later_has_a_template_code() {
+    let all = [
+        Later::Gradient,
+        Later::Pattern,
+        Later::Opacity,
+        Later::Clip,
+        Later::Mask,
+        Later::Blend,
+        Later::Marker,
+        Later::Viewport,
+        Later::Filter,
+        Later::TransformBox,
+        Later::CssTransform,
+        Later::BackgroundImage,
+        Later::Supports,
+        Later::DisplayContents,
+        Later::WritingMode,
+    ];
+    // 種類が増えたらこの match が組めなくなる（表と試験を足す）
+    for l in all {
+        match l {
+            Later::Gradient
+            | Later::Pattern
+            | Later::Opacity
+            | Later::Clip
+            | Later::Mask
+            | Later::Blend
+            | Later::Marker
+            | Later::Viewport
+            | Later::Filter
+            | Later::TransformBox
+            | Later::CssTransform
+            | Later::BackgroundImage
+            | Later::Supports
+            | Later::DisplayContents
+            | Later::WritingMode => {}
+        }
+        let c = crate::tree::later_code(l).unwrap();
+        assert_eq!(crate::tree::code_later(c), Some(l));
+    }
+    assert_eq!(crate::tree::code_later(0), None);
+    assert_eq!(crate::tree::code_later(16), None);
+}
