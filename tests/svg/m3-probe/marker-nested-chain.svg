@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+<rect width="200" height="200" fill="#fff"/>
+<marker id="A" markerUnits="userSpaceOnUse" overflow="visible" orient="0"><rect width="10" height="10" fill="#f00"/><path d="M15 15 L20 15" fill="none" marker-start="url(#B)"/></marker>
+<marker id="B" markerUnits="userSpaceOnUse" overflow="visible" orient="0"><rect width="10" height="10" fill="#0c0"/><path d="M15 15 L20 15" fill="none" marker-start="url(#C)"/></marker>
+<marker id="C" markerUnits="userSpaceOnUse" overflow="visible" orient="0"><rect width="10" height="10" fill="#00f"/><path d="M15 15 L20 15" fill="none" marker-start="url(#A)"/></marker>
+<path d="M5 5 L10 5" fill="none" marker-start="url(#A)"/>
+<path d="M105 5 L110 5" fill="none" marker-start="url(#B)"/>
+<path d="M5 105 L10 105" fill="none" marker-start="url(#C)"/>
+<marker id="s" markerUnits="userSpaceOnUse" overflow="visible" refX="1" refY="1"><rect width="2" height="2" fill="#000"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="12" markerHeight="12" orient="auto" opacity="0.8"><path d="M0 0L10 5L0 10z" fill="#fa0" stroke="#000" stroke-width="0.5" marker-start="url(#s)" marker-mid="url(#s)" marker-end="url(#s)"/></marker>
+<path d="M110 110 L180 130 L130 180 Z" fill="none" stroke="#888" marker-start="url(#r)" marker-mid="url(#r)" marker-end="url(#r)"/>
+</svg>

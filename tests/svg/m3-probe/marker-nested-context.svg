@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+<rect width="200" height="200" fill="#fff"/>
+<marker id="B" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="context-stroke"/></marker>
+<marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><path d="M20 20 L40 20" fill="red" stroke="context-fill" marker-start="url(#B)"/></marker>
+<marker id="A2" markerUnits="userSpaceOnUse" overflow="visible"><path d="M20 20 L40 20" fill="red" stroke="context-fill" color="purple" marker-start="url(#B)"/></marker>
+<marker id="B3" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="context-fill"/></marker>
+<marker id="A3" markerUnits="userSpaceOnUse" overflow="visible" opacity="0.5"><path d="M20 20 L40 20" fill="context-stroke" stroke="none" marker-start="url(#B3)"/></marker>
+<path d="M10 10 L60 10" fill="green" stroke="blue" marker-start="url(#A)"/>
+<path d="M110 10 L160 10" fill="currentColor" color="orange" stroke="blue" marker-start="url(#A2)"/>
+<path d="M10 110 L60 110" fill="none" stroke="blue" marker-start="url(#A)"/>
+<path d="M110 110 L160 110" fill="green" stroke="#c0c" marker-start="url(#A3)"/>
+</svg>

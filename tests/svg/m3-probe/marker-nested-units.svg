@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+<rect width="200" height="200" fill="#fff"/>
+<marker id="B" overflow="visible" refX="0.5" refY="0.5" orient="auto"><path d="M0 0L1 0.5L0 1z" fill="#00f"/></marker>
+<marker id="A" overflow="visible" viewBox="0 0 20 20" markerWidth="10" markerHeight="10" refX="10" refY="10" orient="auto-start-reverse"><path d="M2 10 L10 2 L18 10" fill="none" stroke="#0a0" stroke-width="3" marker-start="url(#B)" marker-mid="url(#B)" marker-end="url(#B)"/></marker>
+<path d="M30 30 L170 60 L60 170" fill="none" stroke="#000" stroke-width="2" marker-start="url(#A)" marker-mid="url(#A)" marker-end="url(#A)"/>
+</svg>
