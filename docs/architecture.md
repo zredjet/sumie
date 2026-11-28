@@ -67,7 +67,7 @@ RGBA8（乗算済み）
 
 | 層 | モジュール |
 |---|---|
-| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表） |
+| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
 | 1 幾何の型 | `geom`（変形・パス・平坦化・線の外形・破線。字句を知らない） |
 | 2 読み取り | `xml` → `css` → `values`（`geom` の型を作る）→ `style` → `doc` |
 | 3 フォントと文字 | `font` → `text` |
@@ -135,11 +135,11 @@ impl<'s> Document<'s> {
     pub fn pixel_size(&self, scale: f64) -> Result<Option<PixelSize>, Error>;
     pub fn needs(&self) -> Needs;                       // 文字があるか・描く木に入りうる <image> の種類（§3.1）
     pub fn report(&self) -> &Report;                    // この段までの警告・読まなかった参照
-    pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M1・M2 は res なし（画像・文字は Unsupported。M3・M5 で足す）
+    pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）。文字は M5
     pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error>;
 }
-pub struct Resources<'a> {
-    pub fonts: &'a FontSet,
+pub struct Resources<'a> {                             // Resources::NONE・Resources::with_images（M3 の C7。ADR-172）
+    pub fonts: &'a FontSet,                            // M5 で足す
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01）
 }
 
@@ -159,7 +159,8 @@ pub trait ImageDecoder: Sync {
     fn size(&self, mime: &str, data: &[u8]) -> Result<PixelSize, ImageError>;   // estimate_build が使う
     fn decode(&self, mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError>;  // RGBA8 乗算済み
 }
-pub enum ImageError { Unsupported, Invalid, Limit }    // Unsupported・Invalid・Limit にそのまま移す
+pub enum ImageError { Unsupported, Invalid, Limit }    // Unsupported（ImageFormat）・Invalid（Image）・Limit（ImageDecoder）に移す。位置は <image>（ADR-172 (2)）
+// PixmapMut・PixelSize は層 0 の pixmap に置く（デコーダの出力に使う）。PixmapMut::stride・row_mut でデコーダが書く
 // デコーダの中の手間・確保・中止は呼び手の責め（勘定の外。FR-LIM-05）。出力のバッファはこちらで確保して数える
 // data: の URL の base64 は自前で解く。拡大縮小は自前で決定的に（preserveAspectRatio・image-rendering）
 
@@ -531,7 +532,9 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   全体。空の箱の参照は数えない。ADR-150・ADR-151）に抑える。
   入れ子は内のタイルを先に描く。写すのは実数の重みの双線形（ADR-114 (3)）。plan は render を使えないので、タイルの画素は
   `Tree::plan`（render のモジュール）が計画の終わりに描く
-- 画像は 1/16 の重みの双線形を固定小数の歩みで、縮める比が 1/2 以下なら mipmap の段から写す（ADR-114 (5)）
+- 画像は 1/16 の重みの双線形を固定小数の歩み（回すときは画素ごとの f32 の位置）で、段（mipmap）から写す（ADR-114 (5)・ADR-172 (1)）。
+  段は「段の大きさ ≥ 描く大きさ」の最大で選び、計画が元の画像から前もって縮めて持つ（同じ画像・写す部分・段は 1 度だけ。
+  段 0 も木の画素の写し）。slice は見える部分を外へ丸めた矩形を 1 枚の画像として写す。pattern のタイルの中は実数の重みの双線形
 - 非分離の blend（hue・saturation・color・luminosity）も同じく仕様の式（SetLum・SetSat・ClipColor）を `f64` で計算する
 
 ### 6.4 フィルタ

@@ -171,7 +171,7 @@
 | ID | 優先 | 要件 |
 |---|---|---|
 | FR-IMG-01 | M | 呼び手がデコーダを渡さなければ、描く木に入りうる `<image>`（外部・`data:` のラスター・入れ子の SVG。pattern・mask・feImage の中も）は `Unsupported`（今の Kura と同じ。Kura は次の段のデコーダへ回す）。参照されない `defs`・`display: none` の部分木・通らない `switch` の枝の中の `<image>` は数えない（今の Kura は usvg が実際に解いた `<image>` だけで断る。architecture.md §3.1。M1 で Kura の一覧と照らす） |
-| FR-IMG-02 | M | 呼び手がデコーダを渡したとき：`data:` のラスターの画像は、そのデコーダで読み、`preserveAspectRatio`・`image-rendering` に従って決定的に拡大・縮小して描く。報告に呼び手のデコーダの識別子を入れる。外を指す `<image>` は描かずに「読まなかった参照」に載せる。`data:image/svg+xml` は `Unsupported`（FR-IMG-03 まで）（M3。ADR-16）。拡大縮小は Chrome（CPU 描画）と同じ 1/16 の重みの双線形と mipmap、`pixelated`・`crisp-edges` は最近傍（ADR-114 (5)） |
+| FR-IMG-02 | M | 呼び手がデコーダを渡したとき：`data:` のラスターの画像は、そのデコーダで読み、`preserveAspectRatio`・`image-rendering` に従って決定的に拡大・縮小して描く。報告に呼び手のデコーダの識別子を入れる。外を指す `<image>` は描かずに「読まなかった参照」に載せる。`data:image/svg+xml` は `Unsupported`（FR-IMG-03 まで）（M3。ADR-16）。拡大縮小は Chrome（CPU 描画）と同じ 1/16 の重みの双線形と mipmap、`pixelated`・`crisp-edges` は最近傍（ADR-114 (5)）。段の選び方・段の画素の作り方・slice の切り出し・壊れた data: の URL（`Invalid`）・デコーダの誤りの移し・同じ href の値は 1 度だけ読むことは ADR-172 |
 | FR-IMG-03 | C | `data:image/svg+xml` の入れ子の SVG を、上限と手間を親と分け合って自前で描く |
 
 ### 2.10 上限・見積もり・中止（FR-LIM）
