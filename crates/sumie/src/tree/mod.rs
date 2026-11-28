@@ -105,6 +105,38 @@ pub(crate) fn later_mark(l: crate::error::Later) -> Option<u32> {
     }
 }
 
+/// 型紙の「使われたら断る」の種類の符号（[`Template::later`]。表にない種類は None：その場で断る）。
+pub(crate) fn later_code(l: crate::error::Later) -> Option<u8> {
+    LATERS.iter().position(|&x| x == l).and_then(|i| u8::try_from(i).ok()).and_then(|i| i.checked_add(1))
+}
+
+/// [`later_code`] の符号の種類（0 か表の外は None）。
+pub(crate) fn code_later(c: u8) -> Option<crate::error::Later> {
+    LATERS.get(usize::from(c.checked_sub(1)?)).copied()
+}
+
+/// 型紙の印にできる種類の表（符号は位置 ＋ 1。版の中で並びを変えない）。
+const LATERS: [crate::error::Later; 15] = {
+    use crate::error::Later::*;
+    [
+        Gradient,
+        Pattern,
+        Opacity,
+        Clip,
+        Mask,
+        Blend,
+        Marker,
+        Viewport,
+        Filter,
+        TransformBox,
+        CssTransform,
+        BackgroundImage,
+        Supports,
+        DisplayContents,
+        WritingMode,
+    ]
+};
+
 /// 塗りの欄の印の種類（印でなければ None）。
 pub(crate) fn marked_later(p: u32) -> Option<crate::error::Later> {
     use crate::error::Later;
@@ -245,7 +277,9 @@ pub(crate) struct Template {
     /// clipPath を子ごとの型で描く：描く子（use はその参照先も）に none でない clip-path がある、または自身の clip-path が none
     /// でなく clipPath に引けない（引けた先が子ごとの型かは平らにする段が鎖に沿って見る。Chrome と同じ。ADR-125）
     pub(crate) each: u8,
-    pub(crate) pad: [u8; 7],
+    /// pattern の中身の、まだ描かない要素の最初の種類（[`later_code`]。0 はない。使われたら木の終わりに断る。ADR-151）
+    pub(crate) later: u8,
+    pub(crate) pad: [u8; 6],
     /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
     pub(crate) region: [f64; 4],
     /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）

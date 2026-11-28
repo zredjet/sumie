@@ -1088,7 +1088,8 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         region_obb: u8::from(region_obb),
         alpha: u8::from(alpha),
         each: 0,
-        pad: [0; 7],
+        later: 0,
+        pad: [0; 6],
         ops: [0, 0],
         region,
         transform: if kind == TEMPLATE_CLIP && item.computed.transform.finite() {
@@ -1317,7 +1318,19 @@ fn visit(
     let input = d.input;
     let Some(n) = doc.node(item.node) else { return Ok(()) };
     let c = &item.computed;
-    let not_yet = |l: Later| {
+    // まだ描かない要素：pattern の中身なら型紙に最初の種類の印を付けて描かずに続ける（使われたら木の終わりに断る。使われない
+    // 中身では断らない：Chrome は描く。ADR-151）。ほかはここで断る
+    let pattern_t = if item.mode == MODE_PATTERN { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+    let mut not_yet = |l: Later| -> Result<(), Error> {
+        if let Some(t) = pattern_t.and_then(|t| out.templates.as_mut_slice().get_mut(t as usize))
+            && t.kind == crate::tree::TEMPLATE_PATTERN
+            && let Some(code) = crate::tree::later_code(l)
+        {
+            if t.later == 0 {
+                t.later = code;
+            }
+            return Ok(());
+        }
         Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(n.pos)) }))
     };
     // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
@@ -1721,9 +1734,10 @@ fn visit(
 }
 
 /// 描く木の表示の並び（`ops[..main_ops]`）と、そこから塗りでたどれる pattern の型紙の表示の並びだけを 1 度ずつ見て断る（明示の
-/// 積み上げ）：塗りの欄の「使われたら断る」の印と、pattern の中身から描く節（中身の mask・clip の型紙の写しも）の非スケーリングの
-/// 線（タイルの格子と描く先のどちらの倍率か：Chrome は中身の座標系に対して描く。G）。使われない中身（上書きされた鎖の元・代わりの
-/// 色になる pattern・輪で取り除いた塗りしか持たない元）では断らない（Chrome は描く。ADR-150）。
+/// 積み上げ）：塗りの欄の「使われたら断る」の印、型紙の中身のまだ描かない要素の印（ADR-151）と、pattern の中身から描く節（中身の
+/// mask・clip の型紙の写しも）の非スケーリングの線（タイルの格子と描く先のどちらの倍率か：Chrome は中身の座標系に対して描く。G）。
+/// 使われない中身（上書きされた鎖の元・代わりの色になる pattern・輪で取り除いた塗りしか持たない元）では断らない（Chrome は描く。
+/// ADR-150）。
 fn refuse_used(
     ops: &[crate::tree::Op],
     main_ops: u32,
@@ -1759,6 +1773,11 @@ fn refuse_used(
                     && let Some(u) = used.as_mut_slice().get_mut(rec.stops[0] as usize)
                     && *u == 0
                 {
+                    // 使われる中身のまだ描かない要素（ADR-151）
+                    if let Some(l) = templates.get(rec.stops[0] as usize).and_then(|t| crate::tree::code_later(t.later))
+                    {
+                        return refuse(l);
+                    }
                     *u = 1;
                     stack.push(rec.stops[0])?;
                 }

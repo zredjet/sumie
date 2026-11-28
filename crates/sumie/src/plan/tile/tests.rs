@@ -123,4 +123,13 @@ fn refs_merge_only_with_the_same_mapping() {
     assert_eq!((t.refs, t.win), (2, [0, 40, 0, 40]));
     // 違う仕事の同じ番号の節
     assert_ne!(ref_id(Some(0), 3), ref_id(None, 3));
+    // 空の箱の参照は数えない（窓も変えない）。空の箱で始めたタイルは、次の空でない参照がただ 1 つの参照になる
+    let mut t = new_tile(&grid, 0, id, &PixelBox::EMPTY);
+    assert_eq!((t.refs, t.win), (0, [0, 0, 0, 0]));
+    add_ref(&mut t, ref_id(None, 9), &PixelBox::EMPTY, &moved.inv);
+    assert_eq!((t.refs, t.win), (0, [0, 0, 0, 0]));
+    add_ref(&mut t, ref_id(None, 4), &bx(30, 30, 45, 45), &grid.inv);
+    assert_eq!((t.refs, t.ref_node, t.win), (1, ref_id(None, 4), [29, 17, 29, 17]));
+    add_ref(&mut t, ref_id(None, 5), &PixelBox::EMPTY, &grid.inv);
+    assert_eq!((t.refs, t.win), (1, [29, 17, 29, 17]));
 }

@@ -4520,7 +4520,7 @@ fn patterns_follow_review2() {
         .is_ok()
     );
     // 見積もりの段の表の山：キャンバスの外の項目が違う倍率で同じ pattern を塗る（タイルが多い）
-    for n in [33usize, 513] {
+    for n in [33usize, 257] {
         let mut doc = String::from(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="50" y="50" width="5" height="5"/></pattern></defs>"##,
         );
@@ -4531,6 +4531,12 @@ fn patterns_follow_review2() {
             ));
         }
         doc.push_str("</svg>");
+        // ファズの上限の内（見積もりで断ると計画の山を照らさない）
+        let t = build(&doc).unwrap();
+        for s in [1.0, 2.0] {
+            let opts = crate::plan::RenderOptions { scale: s, limits: crate::fuzzing::FUZZ_RENDER_LIMITS };
+            assert!(t.estimate(&opts, &Never).is_ok(), "{n} {s}");
+        }
         for head in 0u8..8 {
             let mut data = vec![head, 0, 0, 0];
             data.extend_from_slice(doc.as_bytes());
@@ -4565,4 +4571,69 @@ fn patterns_follow_review2() {
         r => panic!("{r:?}"),
     }
     assert!(t.estimate(&opts(1530), &Never).is_ok());
+}
+
+const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feGaussianBlur stdDeviation="1"/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+const U2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="z" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" style="transform-box: fill-box; transform: rotate(10deg)"/></pattern><rect width="60" height="40" fill="url(#z) green"/></svg>"##;
+const U3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><marker id="mk"><rect width="3" height="3"/></marker><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 0 L5 5" stroke="black" marker-end="url(#mk)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><svg width="3" height="3" overflow="hidden"><rect width="5" height="5"/></svg></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+
+/// C4 の 3 回目のレビューの照らし（ADR-151）：使われない pattern の中身のまだ描かない要素（filter・transform-box・marker・切り取りの
+/// ある入れ子の svg）では断らない（使われれば同じ種類で断る）、子を持つ pattern どうしの href だけの輪は pattern の数に比例する
+/// 手間で見つけて断る（見積もりの内。前の rev と同じ NotYet）（値は Chrome の乗算済みの画素）。
+#[test]
+fn patterns_follow_review3() {
+    for doc in [U1, U3, U4] {
+        let p = pixel_at(doc);
+        assert_eq!(p(2, 2), [255, 0, 0, 255], "{doc}");
+        assert_eq!(p(7, 7), [0, 0, 0, 0], "{doc}");
+    }
+    assert_eq!(pixel_at(U2)(30, 20), [0, 128, 0, 255]);
+    let nyet = |doc: &str| match build(doc) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
+    };
+    // 使われる中身なら同じ種類で断る
+    let direct = |doc: &str| doc.replace("fill=\"url(#p)\"", "fill=\"url(#base)\"");
+    assert_eq!(nyet(&direct(U1)), Later::Filter);
+    assert_eq!(nyet(&direct(U3)), Later::Marker);
+    assert_eq!(nyet(&direct(U4)), Later::Viewport);
+    assert_eq!(nyet(&U2.replace("width=\"0\"", "width=\"10\"")), Later::TransformBox);
+    // 描く木のまだ描かない要素は前と同じにその場で断る
+    assert_eq!(nyet(&svg("<filter id=\"f\"/><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")), Later::Filter);
+    // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）
+    let mut loops = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>"##);
+    for i in 0..100 {
+        loops.push_str(&format!(
+            "<pattern id=\"a{i}\" href=\"#b{i}\" width=\"10\" height=\"10\" patternUnits=\"userSpaceOnUse\"><rect width=\"5\" height=\"5\"/></pattern><pattern id=\"b{i}\" href=\"#a{i}\"><rect width=\"5\" height=\"5\"/></pattern>"
+        ));
+    }
+    loops.push_str("</defs>");
+    for i in 0..100 {
+        loops.push_str(&format!("<rect width=\"5\" height=\"5\" fill=\"url(#a{i}) red\"/>"));
+    }
+    loops.push_str("</svg>");
+    let mut selfs = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>"##);
+    for i in 0..1000 {
+        selfs.push_str(&format!(
+            "<pattern id=\"a{i}\" href=\"#a{i}\" width=\"10\" height=\"10\" patternUnits=\"userSpaceOnUse\"><rect width=\"5\" height=\"5\"/></pattern>"
+        ));
+    }
+    selfs.push_str("</defs>");
+    for i in 0..1000 {
+        selfs.push_str(&format!("<rect width=\"5\" height=\"5\" fill=\"url(#a{i}) red\"/>"));
+    }
+    selfs.push_str("</svg>");
+    for doc in [&loops, &selfs] {
+        let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert!(d.estimate_build(&Never).is_ok());
+        match d.build(&Never) {
+            Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::NotYet(Later::Pattern)),
+            r => panic!("{:?}", r.map(|t| t.nodes.len())),
+        }
+        assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok);
+    }
 }

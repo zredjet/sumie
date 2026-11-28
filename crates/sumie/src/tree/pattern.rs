@@ -310,7 +310,7 @@ impl PatResolved {
         if g.has_children != 0 {
             (r.template, r.has_children) = (g.template, 1);
         }
-        r.done = 1;
+        r.done = DONE;
         r.cut |= g.cut;
         r
     }
@@ -329,19 +329,32 @@ pub(crate) fn resolve_chain(
     }
     chain.clear();
     let mut cur = gi;
-    // href だけの輪（自分の子を持つ pattern の href は参照の辺の段が輪として取り除かない。ADR-150）：鎖の長さが pattern の数を
-    // 超えれば輪。鎖の全体を輪で切ったものにする（まだ描かない。G）
+    // href だけの輪（自分の子を持つ pattern の href は参照の辺の段が輪として取り除かない。ADR-150）：鎖に積んだ pattern に印を
+    // 付け、行き先に印があれば輪。鎖の全体を輪で切ったものにする（まだ描かない。G）。積んだ pattern は解き終えるので、どの
+    // pattern も通して 1 度だけ積む（手間は pattern の数に比例する。C4 の 3 回目のレビュー）
     let mut looped = false;
     loop {
         budget.spend(cost::OP_STEP)?;
         chain.push(cur)?;
+        if let Some(r) = res.get_mut(cur as usize) {
+            r.done = ON_CHAIN;
+        }
         let Some(g) = pats.get(cur as usize) else { break };
         let Some(next) = (if g.href == NONE { None } else { find(pats, g.href, budget)? }) else { break };
-        looped = chain.len() > pats.len();
-        if looped || res.get(next as usize).is_some_and(|r| r.done != 0) {
-            if res.get(next as usize).is_some_and(|r| r.done != 0) {
-                chain.push(next)?;
+        match res.get(next as usize).map(|r| r.done) {
+            Some(ON_CHAIN) => {
+                looped = true;
+                break;
             }
+            Some(DONE) => {
+                chain.push(next)?;
+                break;
+            }
+            _ => {}
+        }
+        // 念のため（印があるので届かない）
+        if chain.len() > pats.len() {
+            looped = true;
             break;
         }
         cur = next;
@@ -352,21 +365,30 @@ pub(crate) fn resolve_chain(
         k = j;
         budget.spend(cost::OP_STEP)?;
         let Some(&idx) = ch.get(j) else { continue };
-        if res.get(idx as usize).is_some_and(|r| r.done != 0) {
+        if res.get(idx as usize).is_some_and(|r| r.done == DONE) {
             continue;
         }
         let parent =
             ch.get(j.saturating_add(1)).and_then(|&p| res.get(p as usize)).copied().unwrap_or(PatResolved::EMPTY);
-        let parent = if parent.done != 0 { parent } else { PatResolved::EMPTY };
-        let Some(g) = pats.get(idx as usize) else { continue };
-        let mut merged = PatResolved::merge(g, &parent);
-        merged.cut |= u8::from(looped);
+        let parent = if parent.done == DONE { parent } else { PatResolved::EMPTY };
+        let merged = match pats.get(idx as usize) {
+            Some(g) => {
+                let mut m = PatResolved::merge(g, &parent);
+                m.cut |= u8::from(looped);
+                m
+            }
+            None => PatResolved { done: DONE, cut: 1, ..PatResolved::EMPTY },
+        };
         if let Some(r) = res.get_mut(idx as usize) {
             *r = merged;
         }
     }
     Ok(())
 }
+
+/// [`PatResolved::done`]：解き終えた・鎖に積んだ（解く途中）。
+const DONE: u8 = 1;
+const ON_CHAIN: u8 = 2;
 
 /// 解いた pattern の塗り。
 pub(crate) enum PatUse {

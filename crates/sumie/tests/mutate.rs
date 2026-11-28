@@ -548,8 +548,9 @@ fn stage_cases(
     (reached, all.len())
 }
 
-/// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種）。
-const TREE_UNREACHED: &[&str] = &["supports-unknown"];
+/// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種。patterns-href-loops は href だけの輪の
+/// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151）。
+const TREE_UNREACHED: &[&str] = &["patterns-href-loops", "supports-unknown"];
 
 /// 描く段の種のうち、確かめの終わりまで届かないもの（見積もりが上限で安全に断る種）。
 const RENDER_UNREACHED: &[&str] = &[];

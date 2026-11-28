@@ -1395,7 +1395,20 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
                 return out(Check::Violation("同じ入力で断りが違う"), &m, false);
             }
             match x {
-                Error::Unsupported(_) | Error::Invalid(_) => out(Check::Ok, &m, false),
+                Error::Unsupported(_) | Error::Invalid(_) => {
+                    // 断った道でも、断るまでの手間・山 ≤ 見積もりで、見積もりを上限にして作っても同じに断る（まだ描かない塗りの
+                    // 断りは木を作り終えてから。ADR-150。C4 の 3 回目のレビュー）
+                    if wa.work > est.work || wa.peak > est.peak_bytes {
+                        return out(Check::Violation("木を作る段の見積もりが断るまでの実際を下回る"), &m, false);
+                    }
+                    let mut w = Watch::default();
+                    let v = d.build_limited(&Never, &mut w);
+                    m.stage(&w, 0);
+                    match v {
+                        Err(z) if &z == x => out(Check::Ok, &m, false),
+                        _ => out(Check::Violation("見積もりの上限で作ると断りが違う"), &m, false),
+                    }
+                }
                 _ => out(Check::Violation("見積もりが通ったのに上限か中止で断った"), &m, false),
             }
         }
@@ -1406,7 +1419,7 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
 /// ファズと変異で使う、計画と描く段の上限（時間切れを避ける）。
 /// 見積もりの段の手間も下げる（`Tree::estimate` を 1 回の確かめで 3 度呼ぶので、既定の 2²⁸ では遅い入力で時間切れになる。
 /// 単位 4 の 2 回目のレビュー。既定と同じく計画と描く段の上限より小さくする：ファズの作り直しの 1 回目のレビュー）。
-const FUZZ_RENDER_LIMITS: crate::limits::RenderLimits = crate::limits::RenderLimits {
+pub(crate) const FUZZ_RENDER_LIMITS: crate::limits::RenderLimits = crate::limits::RenderLimits {
     plan_work: 1 << 23,
     // 描く段は副走査線の重なりの確かめ（ADR-103）の分を見込んで 2²⁴
     render_work: 1 << 24,
@@ -1477,7 +1490,13 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
     }
     let tree = match built {
         Ok(t) => t,
-        Err(Error::Unsupported(_) | Error::Invalid(_)) => return none(&m, &b),
+        Err(Error::Unsupported(_) | Error::Invalid(_)) => {
+            // 断った道でも、断るまでの手間・山 ≤ 見積もり（ADR-150。C4 の 3 回目のレビュー）
+            if bw.work > be.work || bw.peak > be.peak_bytes {
+                return bad("木を作る段の見積もりが断るまでの実際を下回る", &m, &b);
+            }
+            return none(&m, &b);
+        }
         Err(_) => return bad("木を作る段の見積もりが通ったのに build が上限か中止で断った", &m, &b),
     };
     if bw.work > be.work || bw.peak > be.peak_bytes || tree.held_bytes() > be.result_bytes {

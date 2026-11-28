@@ -92,8 +92,8 @@ pub(crate) struct PlanTile {
     pub(crate) h: u32,
     /// 中身の型紙（[`crate::tree::Tree::templates`]）
     pub(crate) template: u32,
-    /// 参照の数（2 つ以上なら窓は全体。同じ節で格子への写しがビット単位で同じ参照は 1 つ）と、ただ 1 つの参照の節と画素の箱
-    /// （窓の元）
+    /// 参照の数（2 つ以上なら窓は全体。同じ節で格子への写しがビット単位で同じ参照は 1 つ。空の箱の参照は数えない）と、ただ 1 つの
+    /// 参照の節と画素の箱（窓の元）
     pub(crate) refs: u32,
     pub(crate) pad: u32,
     /// ただ 1 つの参照の目印（仕事の番号 × 2³² ＋ 節の番号）
@@ -283,19 +283,23 @@ pub(crate) fn order<'b>(
     Ok(out)
 }
 
-/// タイルに参照を 1 つ足す（`node` の画素の箱 `b`、描く座標 → 格子の変形 `inv`）。同じ節で `inv` がビット単位で同じ参照は箱を
-/// 合わせて窓を求め直し、それ以外の参照が来れば窓は全体（同じ鍵でも塗りと線の `to_node` の平行移動が違えば `inv` が違う。
-/// ADR-150）。見積もりは節の箱（計画の項目の箱を含む）で同じに足すので、見積もりの窓 ⊇ 計画の窓。
+/// タイルに参照を 1 つ足す（`node` の画素の箱 `b`、描く座標 → 格子の変形 `inv`）。空の箱の参照（キャンバスや格子の外：描く画素が
+/// ない）は数えない。同じ節で `inv` がビット単位で同じ参照は箱を合わせて窓を求め直し、それ以外の参照が来れば窓は全体（同じ鍵でも
+/// 塗りと線の `to_node` の平行移動が違えば `inv` が違う。ADR-150・ADR-151）。見積もりは節の箱（計画の項目の箱を含む：計画の空で
+/// ない箱は見積もりでも空でない）で同じに足すので、見積もりの窓 ⊇ 計画の窓。
 pub(crate) fn add_ref(t: &mut PlanTile, node: u64, b: &PixelBox, inv: &Transform) {
-    if t.refs == 1 && t.ref_node == node && same_bits(&t.ref_inv, inv) {
+    if b.is_empty() {
+        return;
+    }
+    if t.refs == 0 {
+        t.refs = 1;
+        t.ref_node = node;
+        t.ref_inv = *inv;
+        t.ref_box = [b.x0, b.y0, b.x1, b.y1];
+        t.win = window_of(b, inv, t.w, t.h);
+    } else if t.refs == 1 && t.ref_node == node && same_bits(&t.ref_inv, inv) {
         let prev = PixelBox { x0: t.ref_box[0], y0: t.ref_box[1], x1: t.ref_box[2], y1: t.ref_box[3] };
-        let u = if prev.is_empty() {
-            *b
-        } else if b.is_empty() {
-            prev
-        } else {
-            prev.union(b)
-        };
+        let u = prev.union(b);
         t.ref_box = [u.x0, u.y0, u.x1, u.y1];
         t.win = window_of(&u, inv, t.w, t.h);
     } else {
@@ -315,20 +319,22 @@ pub(crate) fn ref_id(job: Option<usize>, node: u32) -> u64 {
     j.checked_shl(32).unwrap_or(u64::MAX) | u64::from(node)
 }
 
-/// 新しいタイル（参照 1 つ）。
+/// 新しいタイル（参照 1 つ。空の箱なら参照 0 で窓も空）。
 pub(crate) fn new_tile(grid: &Grid, template: u32, node: u64, b: &PixelBox) -> PlanTile {
-    PlanTile {
+    let mut t = PlanTile {
         g: grid.g,
         ref_inv: grid.inv,
         w: grid.w,
         h: grid.h,
         template,
-        refs: 1,
+        refs: 0,
         pad: 0,
         ref_node: node,
-        ref_box: [b.x0, b.y0, b.x1, b.y1],
-        win: window_of(b, &grid.inv, grid.w, grid.h),
+        ref_box: [0; 4],
+        win: [0, 0, 0, 0],
         items: [0, 0],
         px: 0,
-    }
+    };
+    add_ref(&mut t, node, b, &grid.inv);
+    t
 }
