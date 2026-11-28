@@ -22,6 +22,8 @@ pub(crate) const PATH_NODE_BYTES: u64 = 272;
 /// グラデーションの塗り・stop（木）と、木を作る段の一時の表（グラデーションの要素・集めた stop・解く塗り・鎖の覚え）の大きさ
 /// （C3）
 pub(crate) const PAINT_REC_BYTES: u64 = 136;
+/// 木を作る段の画像の節の塗りの待ち（`tree::build::ImgPaint`。C7）
+pub(crate) const IMG_PAINT_BYTES: u64 = PAINT_REC_BYTES + 8;
 pub(crate) const STOP_REC_BYTES: u64 = 40;
 pub(crate) const GRAD_REC_BYTES: u64 = 232;
 pub(crate) const GSTOP_BYTES: u64 = 48;
@@ -99,6 +101,8 @@ pub(crate) struct Globals {
     grad_attr_bytes: u64,
     /// pattern の要素の数（C4。属性の数とバイト数はグラデーションと一緒に数える）
     patterns: u64,
+    /// image の要素の数（C7。あれば図形の節ごとに画像の塗りを数える）
+    images: u64,
     /// marker の要素の数と、marker-start・mid・end の宣言の値の長さの最大（C5）
     markers: u64,
     max_marker: u64,
@@ -449,6 +453,10 @@ pub(crate) fn node_weights<'b>(
         if svg && local == b"use" {
             g.uses = g.uses.saturating_add(1);
         }
+        // 画像の要素（C7）
+        if svg && local == b"image" {
+            g.images = g.images.saturating_add(1);
+        }
         // 型紙になりうる要素（clipPath・mask・pattern。型紙は文書の位置で 1 度だけ作る。ADR-123・C4）
         if svg && matches!(local, b"clipPath" | b"mask" | b"pattern" | b"marker") {
             g.content_roots = g.content_roots.saturating_add(1);
@@ -777,6 +785,11 @@ pub(crate) fn node_weights<'b>(
         if local == b"use" && !styles.shadow.is_empty() {
             x = x.saturating_add(cost::search(styles.shadow.uses.len() as u64));
         }
+        // 画像の要素：読んだ画像を引き（要素の数まで 2 分の探索）、表示の領域と preserveAspectRatio を求め（属性を名前で引いて
+        // 読む）、矩形のパスを書き、外接矩形を求め、節と画像の塗りを積む（C7。ADR-172）
+        if svg && local == b"image" {
+            x = x.saturating_add(image_visit_work(n as u64, probes, attr_bytes, node_push));
+        }
         if shape(local) {
             let (segs, curve_work) = if basic_shape(local) {
                 // 角の丸い rect・circle・ellipse は弧 4 つ、line は直線だけ
@@ -826,6 +839,20 @@ pub(crate) fn node_weights<'b>(
         groupish.push(u8::from(grp) | (u8::from(shaped) << 1) | (u8::from(vp_clip) << 2))?;
     }
     Ok((w, g, groupish))
+}
+
+/// 画像の要素 1 つを木にする手間（`n` は節の数：読んだ画像を引く 2 分の探索の上限。積み上げの枠を小さくするため分ける。C7）。
+#[inline(never)]
+fn image_visit_work(n: u64, probes: u64, attr_bytes: u64, node_push: u64) -> u64 {
+    cost::OP_STEP
+        .saturating_mul(48)
+        .saturating_add(cost::search(n))
+        .saturating_add(probes.saturating_mul(2))
+        .saturating_add(attr_bytes)
+        .saturating_add(cost::SHAPE_WRITE)
+        .saturating_add(cost::SHAPE_VERBS.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
+        .saturating_add(cost::copy(IMG_PAINT_BYTES))
+        .saturating_add(node_push)
 }
 
 /// `transform-box` の宣言 `s` が stroke-box・border-box になりうるか（fill-box・content-box・view-box でない値か全体の言葉。C6 の
@@ -921,6 +948,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let servers = g.gradients.saturating_add(g.patterns);
     let pendings = if servers == 0 { 0 } else { shapes.saturating_mul(2) };
     let grad_out = pendings.saturating_mul(PAINT_REC_BYTES).saturating_add(g.stops.saturating_mul(STOP_REC_BYTES));
+    // 画像の節の塗り（C7）：画像の要素のある文書は節ごとに 1 つまで（塗りの表と、木の終わりまでの待ちの並び）
+    let img_paints = if g.images == 0 { 0 } else { shapes };
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）。marker の型紙の
     // 箱の切り取りの 4 つ（C5）。節の marker と、間に描く marker で分ける塗りは節ごとの 3 つの内
     let ops = shapes
@@ -937,6 +966,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(effects.saturating_mul(MASK_BYTES))
         .saturating_add(clip_shapes.saturating_mul(SHAPE_REC_BYTES))
         .saturating_add(grad_out)
+        .saturating_add(img_paints.saturating_mul(PAINT_REC_BYTES))
         .saturating_add(g.markers.saturating_mul(MARKER_REC_BYTES))
         .saturating_add(marked.saturating_mul(MARKER_USE_BYTES))
         .saturating_add(verbs)
@@ -1081,6 +1111,11 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         } else {
             0
         })
+        // 画像の節の塗りを待ちの並びに積み、木の終わりに塗りの表へ写す（C7）
+        .saturating_add(img_paints.saturating_mul(
+            cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(IMG_PAINT_BYTES.saturating_add(PAINT_REC_BYTES))),
+        ))
+        .saturating_add(grow_work(img_paints, IMG_PAINT_BYTES))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -1108,6 +1143,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(g.stops.saturating_mul(GSTOP_BYTES))
         .saturating_add(cost::stable_sort_bytes(g.stops, GSTOP_BYTES))
         .saturating_add(grow_bytes(pendings, PENDING_BYTES))
+        .saturating_add(grow_bytes(img_paints, IMG_PAINT_BYTES))
         .saturating_add(grow_bytes(g.gradients, 4))
         .saturating_add(g.patterns.saturating_mul(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
         .saturating_add(grow_bytes(g.patterns, 4))

@@ -18,6 +18,10 @@ sumie-testkit = { path = "../sumie-testkit" }
 resvg = { version = "=0.48.1", default-features = false, features = ["text"] }
 # PNG の読み書き（Chrome の出力と、確かめる人のための絵）
 png = "=0.17.16"
+# 画像のデコーダ（Kura と同じ版。照合の道具だけ。ADR-113 (6)・ADR-172）
+png18 = { package = "png", version = "=0.18.1" }
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 # 照合の集まりのダイジェスト
 blake3 = "=1.8.7"
 # bench の確保の山（スレッドごとに数える。testkit の count-alloc と同じ確保器。ADR-46）

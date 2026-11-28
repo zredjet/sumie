@@ -86,7 +86,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         });
         let s = sumie::parse(&data, &opts, &sumie::Never);
         if let Ok(d) = &s
-            && let Err(e) = d.estimate_build(&sumie::Never)
+            && let Err(e) = d.estimate_build(&crate::decoder::resources(), &sumie::Never)
         {
             // 上限の断りだけが NFR-10 の照らしの相手。未対応（後のマイルストーンで描く機能）は数だけ載せる
             let key = match &e {

@@ -80,8 +80,8 @@ fn parse_small(src: String, limits: Limits) -> Stages {
         let e = sumie::estimate_parse(src.as_bytes(), &opts, &sumie::Never).map(|_| ());
         let p = sumie::parse(src.as_bytes(), &opts, &sumie::Never);
         let b = p.as_ref().ok().map(|d| {
-            d.estimate_build(&sumie::Never)?;
-            let t = d.build(&sumie::Never)?;
+            d.estimate_build(&sumie::Resources::NONE, &sumie::Never)?;
+            let t = d.build(&sumie::Resources::NONE, &sumie::Never)?;
             let plan = t.plan(&sumie::RenderOptions::DEFAULT, &sumie::Never)?;
             let size = plan.pixel_size();
             let rect = sumie::PixelRect { x: 0, y: 0, width: size.width.min(4), height: size.height.min(4) };
@@ -203,8 +203,8 @@ fn render_small(src: String, limits: Limits) -> Result<usize, sumie::Error> {
     on_small_stack(move || {
         sumie::estimate_parse(src.as_bytes(), &opts, &sumie::Never)?;
         let d = sumie::parse(src.as_bytes(), &opts, &sumie::Never)?;
-        d.estimate_build(&sumie::Never)?;
-        let t = d.build(&sumie::Never)?;
+        d.estimate_build(&sumie::Resources::NONE, &sumie::Never)?;
+        let t = d.build(&sumie::Resources::NONE, &sumie::Never)?;
         let plan = t.plan(&sumie::RenderOptions::DEFAULT, &sumie::Never)?;
         let size = plan.pixel_size();
         let mut px = vec![0u8; size.width as usize * size.height as usize * 4];

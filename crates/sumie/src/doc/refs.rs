@@ -795,6 +795,20 @@ pub(crate) fn build(
             pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent);
             continue;
         }
+        // 画像の href：外を指せば読まなかった参照に載せる（辺は張らない：`#` の参照は描かない。data: は木を作る段が呼び手の
+        // デコーダで読む。FR-IMG-02・ADR-172）
+        if local == b"image" {
+            let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
+                Some(a) => Some(a),
+                None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
+            };
+            if let Some(a) = a {
+                let (buf, span, src) = attr_buf(doc, input, a);
+                if !starts_with_hash(span.of(buf), budget)? {
+                    let _ = cx.resolve(buf, span, false, src, pos, &mut notes)?;
+                }
+            }
+        }
         // href
         if href_element(local) {
             let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
@@ -1958,7 +1972,8 @@ fn count_pass<'b>(
             None => Tally::ZERO,
             Some(_) => {
                 let l = local_of(i).unwrap_or(&[]);
-                let shape = paints(l) && !matches!(l, b"use" | b"feImage");
+                // 画像の要素も節を 1 つ作る（矩形のパス。C7）
+                let shape = (paints(l) && !matches!(l, b"use" | b"feImage")) || l == b"image";
                 let mark = markable(l) && !matches!(l, b"use" | b"feImage");
                 let b = bits(i);
                 Tally {
@@ -1969,7 +1984,7 @@ fn count_pass<'b>(
                     mpaint: 0,
                     inh: [u64::from(b & 1 != 0), u64::from(b & 2 != 0), u64::from(b & 4 != 0)],
                     work: weight(i),
-                    basic: u64::from(matches!(l, b"rect" | b"circle" | b"ellipse" | b"line")),
+                    basic: u64::from(matches!(l, b"rect" | b"circle" | b"ellipse" | b"line" | b"image")),
                     depth: 1,
                     // 群は自分の群と表示の領域の切り取りの群（入れ子の svg・symbol。C6）、形の clip も同じ
                     groups: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 3 != 0)

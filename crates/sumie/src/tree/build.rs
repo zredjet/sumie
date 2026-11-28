@@ -25,6 +25,7 @@ use crate::doc::walk::{
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
+use crate::image::Resources;
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
@@ -34,7 +35,7 @@ use crate::style::computed::{
 use crate::style::props::lookup;
 use crate::tree::{
     CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Effect, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL,
-    JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST,
+    JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PaintRec, PathNode, STROKE_FIRST,
     TEMPLATE_CLIP, TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
 };
 use crate::values::{Color, Length, Values, path};
@@ -86,24 +87,62 @@ impl Plain for DeclSlot {}
 const SLOT_EMPTY: DeclSlot = DeclSlot { a: [0, 0], b: [0, 0], done: 0, pad: [0; 3] };
 
 impl<'s> Document<'s> {
-    /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（今は画像のデコーダと
-    /// フォントの集まりを受けないので、ラスターの画像は `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、
-    /// 文字は `Unsupported`（`TextWithoutFonts`））、展開の数を `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。
-    /// 手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、宣言ごとに 1 度だけ読む
-    /// 分の和。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・`Memory`。段は
-    /// `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書の `build` は `Limit`
-    /// にならない（確保器の失敗と中止を除く））。
-    pub fn estimate_build(&self, cancel: &dyn Cancel) -> Result<Estimate, Error> {
+    /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（ラスターの画像は
+    /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は今は
+    /// フォントの集まりを受けないので `Unsupported`（`TextWithoutFonts`））、展開の数を `Limits::instances` と比べる（超えれば
+    /// `Limit`（`Instances`））。手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、
+    /// 宣言ごとに 1 度だけ読む分の和と、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：見積もりの段で
+    /// 読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・`Memory`。段は
+    /// `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じデコーダの `build`
+    /// は `Limit` にならない（確保器の失敗と中止とデコーダの誤りを除く））。
+    pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error> {
+        self.estimate_build_watch(res, cancel, &mut crate::doc::Watch::default())
+    }
+
+    /// [`Document::estimate_build`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（画像の data: の URL を
+    /// 見積もりの段で読むので、試験とファズが確保の合計を照らす。C7）。
+    pub(crate) fn estimate_build_watch(
+        &self,
+        res: &Resources<'_>,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<Estimate, Error> {
         let budget = Budget::new(Stage::EstimateBuild, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
+        let r = self.estimate_build_in(res, &budget);
+        *watch = crate::doc::Watch::of(&budget);
+        r
+    }
+
+    fn estimate_build_in(&self, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Estimate, Error> {
+        let budget = budget_ref(budget);
         budget.spend(cost::OP_STEP)?;
-        self.check_build()?;
+        self.check_build(res)?;
         let w = &self.refs.weights;
         let r = self.report.bytes();
-        let work = w.work.saturating_add(self.report.copy_work()).saturating_add(BUILD_FIXED);
+        let img = match res.images {
+            Some(dec) if !self.images.is_empty() => crate::tree::image::estimate(self, dec, budget)?,
+            _ => crate::tree::image::ImageCost::default(),
+        };
+        // 報告のデコーダの識別子（画像を読んだときだけ）
+        let id = match res.images {
+            Some(dec) if img.held > 0 => dec.id().len() as u64,
+            _ => 0,
+        };
+        let work = w
+            .work
+            .saturating_add(self.report.copy_work())
+            .saturating_add(BUILD_FIXED)
+            .saturating_add(img.work)
+            .saturating_add(cost::copy(id).saturating_add(cost::ALLOC_STEP));
         let est = Estimate {
             work,
-            peak_bytes: w.peak_bytes.saturating_add(r).saturating_add(BUILD_FIXED_BYTES),
-            result_bytes: w.result_bytes.saturating_add(r),
+            peak_bytes: w
+                .peak_bytes
+                .saturating_add(r)
+                .saturating_add(BUILD_FIXED_BYTES)
+                .saturating_add(img.peak)
+                .saturating_add(id),
+            result_bytes: w.result_bytes.saturating_add(r).saturating_add(img.held).saturating_add(id),
         };
         let limits = &self.limits;
         if est.work > limits.build_work {
@@ -115,33 +154,60 @@ impl<'s> Document<'s> {
         Ok(est)
     }
 
-    /// 木を作る（architecture.md §3）。見積もり（上限を超えれば `Limit`）の値を上限にして作る。
-    pub fn build(&self, cancel: &dyn Cancel) -> Result<Tree, Error> {
-        self.build_limited(cancel, &mut crate::doc::Watch::default())
+    /// 木を作る（architecture.md §3）。見積もり（上限を超えれば `Limit`）の値を上限にして作る。画像は `res.images` の
+    /// デコーダで読む（ADR-172）。
+    pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error> {
+        self.build_limited(res, cancel, &mut crate::doc::Watch::default())
     }
 
     /// [`Document::build`] と同じに（見積もりを上限にして）作り、勘定の見張りの値を `watch` に書く（試験とファズが
     /// 確保の合計と山を照らす）。
-    pub(crate) fn build_limited(&self, cancel: &dyn Cancel, watch: &mut crate::doc::Watch) -> Result<Tree, Error> {
-        let est = self.estimate_build(cancel)?;
+    pub(crate) fn build_limited(
+        &self,
+        res: &Resources<'_>,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<Tree, Error> {
+        // 見積もりの段の確保（画像の data: の URL を読む。C7）も見張りの値に入れる（計画の段と同じ）
+        let mut ew = crate::doc::Watch::default();
+        let est = match self.estimate_build_watch(res, cancel, &mut ew) {
+            Ok(e) => e,
+            Err(e) => {
+                *watch = ew;
+                return Err(e);
+            }
+        };
         let budget = Budget::new(Stage::Build, est.work, est.peak_bytes, cancel);
-        let r = build_tree(self, &budget);
-        *watch = crate::doc::Watch::of(&budget);
+        let r = build_tree(self, res, &budget);
+        let bw = crate::doc::Watch::of(&budget);
+        *watch = crate::doc::Watch {
+            peak: bw.peak.max(ew.peak),
+            charged: bw.charged.saturating_add(ew.charged),
+            charges: bw.charges.saturating_add(ew.charges),
+            max_spend: bw.max_spend.max(ew.max_spend),
+            over_released: bw.over_released || ew.over_released,
+            ..bw
+        };
         r
     }
 
     /// [`Document::build`] と同じに、見積もりの上限を外して作り、勘定の見張りの値を `watch` に書く（試験とファズが
     /// 見積もり ≥ 実際を確かめる）。
-    pub(crate) fn build_watch(&self, cancel: &dyn Cancel, watch: &mut crate::doc::Watch) -> Result<Tree, Error> {
-        self.check_build()?;
+    pub(crate) fn build_watch(
+        &self,
+        res: &Resources<'_>,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<Tree, Error> {
+        self.check_build(res)?;
         let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
-        let r = build_tree(self, &budget);
+        let r = build_tree(self, res, &budget);
         *watch = crate::doc::Watch::of(&budget);
         r
     }
 
     /// 木を作る前に決まる断り（展開の数・画像・文字）。
-    fn check_build(&self) -> Result<(), Error> {
+    fn check_build(&self, res: &Resources<'_>) -> Result<(), Error> {
         let n = self.refs.instances;
         if n > self.limits.instances {
             return Err(Error::limit(
@@ -155,7 +221,7 @@ impl<'s> Document<'s> {
         if self.needs.svg_images {
             return unsupported(Feature::NestedSvg);
         }
-        if self.needs.raster_images {
+        if self.needs.raster_images && res.images.is_none() {
             return unsupported(Feature::Image);
         }
         if self.needs.text {
@@ -170,7 +236,7 @@ const BUILD_FIXED: u64 = 64 * cost::ALLOC_STEP;
 const BUILD_FIXED_BYTES: u64 = 4096;
 
 /// 木を作る（`budget` は見積もりの値を上限にしたもの）。
-pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
+pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
     // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
     let unsure = d.styles.unsure;
@@ -178,6 +244,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
         return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
     }
+    // 画像を読む（描く木に入りうる data: のラスターの画像。同じ値は 1 度だけ。C7。ADR-172）
+    let images = crate::tree::image::decode_all(d, res.images, budget)?;
     let keys = collect_keys(d, budget)?;
     let mut slots: MVec<'_, DeclSlot> = MVec::with_capacity(budget, keys.len())?;
     slots.resize_to(keys.len(), SLOT_EMPTY)?;
@@ -208,6 +276,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         pending: MVec::new(budget),
         markers: MVec::with_capacity(budget, cap(w.markers)?)?,
         muses: MVec::new(budget),
+        images,
+        img_paints: MVec::new(budget),
     };
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -362,13 +432,14 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         close_open(d, &mut out, budget)?;
     }
     drop((slots, keys));
-    finish_tree(d, out, paint_background, budget)
+    finish_tree(d, res, out, paint_background, budget)
 }
 
 /// たどり終えた木を閉じる（効果の参照先・グラデーションの塗り・表示の並び・大きさ・背景。積み上げの枠を小さくするため分ける）。
 #[inline(never)]
 fn finish_tree<'b>(
     d: &Document<'_>,
+    res: &Resources<'_>,
     out: Out<'b>,
     paint_background: bool,
     budget: &'b Budget<'b>,
@@ -398,6 +469,8 @@ fn finish_tree<'b>(
         pending,
         markers,
         mut muses,
+        images,
+        img_paints,
     } = out;
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut templates, &mut effects, &mut groups, budget)?;
@@ -412,7 +485,21 @@ fn finish_tree<'b>(
         content_sized: false,
     };
     let servers = crate::tree::paint::Servers { grads: &mut grads, pats: pats.as_slice() };
-    let (paints, stops) = crate::tree::paint::finish(&mut nodes, servers, gstops, pending, &base, budget)?;
+    let (mut paints, stops) =
+        crate::tree::paint::finish(&mut nodes, servers, gstops, pending, img_paints.len(), &base, budget)?;
+    // 画像の節の塗り（番号は印と重ならない。C7）
+    for ip in img_paints.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        let at = u32::try_from(paints.len())
+            .ok()
+            .filter(|&i| i < crate::tree::LATER_TRANSFORM_BOX)
+            .ok_or_else(|| budget.too_large())?;
+        paints.push(ip.rec)?;
+        if let Some(n) = nodes.get_mut(ip.node as usize) {
+            n.paints[0] = at;
+        }
+    }
+    drop(img_paints);
     drop(pats);
     drop(grads);
     drop((open, scratch, points));
@@ -463,7 +550,13 @@ fn finish_tree<'b>(
     };
     let (root_font, root_line) =
         root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
-    let report = d.report.copy_in(budget)?;
+    let mut report = d.report.copy_in(budget)?;
+    if images.used
+        && let Some(dec) = res.images
+    {
+        report.set_decoder(dec.id(), budget)?;
+    }
+    let crate::tree::image::Images { recs: image_recs, px: image_px, .. } = images;
     Ok(Tree {
         size,
         nodes: exact(nodes)?,
@@ -477,6 +570,9 @@ fn finish_tree<'b>(
         stops: exact(stops)?,
         markers: exact(markers)?,
         marker_uses: exact(muses)?,
+        images: exact(image_recs)?,
+        // 画素の置き場は読む前に大きさの和で 1 度だけ取った（詰めて写さない：写すと画素が 2 倍の山になる）
+        image_px: image_px.freeze(),
         group_depth: flat.depth,
         verbs: exact(verbs)?,
         coords: exact(coords)?,
@@ -1528,7 +1624,21 @@ struct Out<'b> {
     /// marker の要素（文書の順）と、節に付けた marker（参照先は XML の節。木の終わりに marker の番号に引く。C5）
     markers: MVec<'b, crate::tree::MarkerRec>,
     muses: MVec<'b, crate::tree::MarkerUse>,
+    /// 読んだ画像と、画像の節の塗り（木の終わりに塗りの表へ足す。C7）
+    images: crate::tree::image::Images<'b>,
+    img_paints: MVec<'b, ImgPaint>,
 }
+
+/// 画像の節の塗り（節の番号と塗り。C7）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct ImgPaint {
+    rec: PaintRec,
+    node: u32,
+    pad: u32,
+}
+
+impl Plain for ImgPaint {}
 
 /// 宣言ごとに 1 度だけ読むものの鍵を数えて並べる（重なりを除く）。
 fn collect_keys<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, DeclKey>, Error> {
@@ -1719,6 +1829,10 @@ fn visit(
     // 縦書きの論理の大きさ（幅と高さの組が入れ替わる。黙って横書きの組で描かない。単位 B の 2 回目のレビュー）
     if c.logical_vertical != 0 && matches!(local, b"rect" | b"image") {
         return not_yet(Later::WritingMode);
+    }
+    // 画像（C7。ADR-172）
+    if local == b"image" {
+        return visit_image(d, item, out, budget);
     }
     let base = Base {
         default_font: d.font_size,
@@ -2073,6 +2187,163 @@ fn visit(
     if let Some(o) = out.open.last_mut() {
         o.nodes = o.nodes.saturating_add(1);
         o.last = at;
+    }
+    Ok(())
+}
+
+/// 画像の要素の節（C7。ADR-172）：表示の領域（x・y・width・height。auto は画像の大きさ、片方だけなら画像の縦横の比）に
+/// preserveAspectRatio で画像を合わせ、表示の領域との交わりの矩形を画像の塗りで塗る節を 1 つ作る（slice は表示の領域で切る。
+/// overflow は効かない：Chrome と同じ）。外接矩形は表示の領域（clip-path・mask の objectBoundingBox）。clipPath の中の画像と、
+/// 読んでいない画像（外を指す・href がない）は描かない。
+#[inline(never)]
+fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let c = &item.computed;
+    if item.mode == MODE_CLIP {
+        return Ok(());
+    }
+    let Some(ri) = out.images.of(item.node) else { return Ok(()) };
+    let Some(rec) = out.images.recs.get(ri as usize).copied() else { return Ok(()) };
+    budget.spend(cost::OP_STEP.saturating_mul(16))?;
+    let vp = item.viewport;
+    let basis = |axis: Axis| -> Option<f64> {
+        let (w, h) = vp?;
+        Some(if axis == Axis::X { w } else { h })
+    };
+    let g = &c.geo;
+    let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
+    let y = g.used(G_Y, basis(Axis::Y)).unwrap_or(0.0);
+    let (iw, ih) = (f64::from(rec.w), f64::from(rec.h));
+    let (w, h) = match (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y))) {
+        (None, None) => (iw, ih),
+        (Some(w), None) => (w, w * ih / iw),
+        (None, Some(h)) => (h * iw / ih, h),
+        (Some(w), Some(h)) => (w, h),
+    };
+    if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+        return Ok(());
+    }
+    let n = d.xml.node(item.node);
+    let aspect = match n {
+        Some(n) => match d.xml.attr(d.input, n, NS_NONE, b"preserveAspectRatio", budget)? {
+            Some(a) => {
+                crate::values::aspect(a, Span::new(0, a.len()), budget)?.unwrap_or(crate::values::Aspect::DEFAULT)
+            }
+            None => crate::values::Aspect::DEFAULT,
+        },
+        None => crate::values::Aspect::DEFAULT,
+    };
+    let vb = crate::values::ViewBox { x: 0.0, y: 0.0, w: iw, h: ih };
+    let Some(vbt) = crate::values::view_box_transform(&vb, aspect, w, h) else { return Ok(()) };
+    let to_node = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y }.then(&vbt);
+    if !to_node.finite() {
+        return Ok(());
+    }
+    let view = Rect { x0: x, y0: y, x1: x + w, y1: y + h };
+    let p0 = to_node.apply(Point::new(0.0, 0.0));
+    let p1 = to_node.apply(Point::new(iw, ih));
+    let img = Rect {
+        x0: crate::math::min(p0.x, p1.x),
+        y0: crate::math::min(p0.y, p1.y),
+        x1: crate::math::max(p0.x, p1.x),
+        y1: crate::math::max(p0.y, p1.y),
+    };
+    let r = Rect {
+        x0: crate::math::max(img.x0, view.x0),
+        y0: crate::math::max(img.y0, view.y0),
+        x1: crate::math::min(img.x1, view.x1),
+        y1: crate::math::min(img.y1, view.y1),
+    };
+    // clip-path・mask の objectBoundingBox の箱は表示の領域（hidden も入る）
+    if out.bbox_need > 0
+        && let Some(o) = out.open.as_mut_slice().last_mut()
+        && [view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite())
+    {
+        o.bbox = o.bbox.union(&view);
+        o.sbox = o.sbox.union(&view);
+    }
+    if !(r.x1 > r.x0 && r.y1 > r.y0) {
+        return Ok(());
+    }
+    let start_v = out.verbs.len();
+    let start_c = out.coords.len();
+    {
+        let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
+        geom::rect(&mut pw, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0.0, 0.0)?;
+    }
+    let (verbs, coords) = (range_of(start_v, out.verbs.len())?, range_of(start_c, out.coords.len())?);
+    let path = PathRef {
+        verbs: out.verbs.as_slice().get(start_v..).unwrap_or(&[]),
+        coords: out.coords.as_slice().get(start_c..).unwrap_or(&[]),
+    };
+    let ctm = item.ctm;
+    let (bounds, _) = node_bounds(path, item, &ctm, b"rect", false, budget)?;
+    if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
+        return Ok(());
+    }
+    if item.mode == MODE_MAIN {
+        out.bbox = out.bbox.union(&bounds);
+    }
+    if c.visibility != VISIBLE || out.bbox_only {
+        return Ok(());
+    }
+    // 写す部分：描く矩形を画像の画素へ戻して外へ丸めた整数の矩形（slice の見える部分。Chrome はこれを 1 枚の画像として写す）
+    // （画像の行列は軸に沿う正の倍率と移動だけなので、(x − e) / a で直に戻して f32 に丸める。一般の逆の行列の丸めで整数の端が
+    // 外へ 1 つずれない。Chrome は f32 で求める）
+    let back = |v: f64, e: f64, k: f64| f64::from(((v - e) / k) as f32);
+    let (u0, u1) = (back(r.x0, to_node.e, to_node.a), back(r.x1, to_node.e, to_node.a));
+    let (v0, v1) = (back(r.y0, to_node.f, to_node.d), back(r.y1, to_node.f, to_node.d));
+    let lo = |a: f64, n: f64| crate::math::clamp(a.floor(), 0.0, n);
+    let hi = |a: f64, n: f64| crate::math::clamp(a.ceil(), 0.0, n);
+    let (x0, y0, x1, y1) = (lo(u0, iw), lo(v0, ih), hi(u1, iw), hi(v1, ih));
+    let src = [x0, y0, x1 - x0, y1 - y0];
+    if !(src[2] > 0.0 && src[3] > 0.0) {
+        return Ok(());
+    }
+    let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.img_paints.push(ImgPaint {
+        rec: PaintRec {
+            to_node,
+            geom: [src[0], src[1], src[2], src[3], 0.0, 0.0],
+            stops: [ri, 0],
+            kind: crate::tree::GRAD_IMAGE,
+            spread: if c.line.pixelated != 0 { crate::tree::IMAGE_PIXELATED } else { crate::tree::IMAGE_SMOOTH },
+            linear_rgb: 0,
+            pad: [0; 5],
+            opacity: 1.0,
+            tile: [iw, ih],
+        },
+        node,
+        pad: 0,
+    })?;
+    out.nodes.push(PathNode {
+        transform: ctm,
+        bounds,
+        fill: [0.0, 0.0, 0.0, 1.0],
+        stroke: [0.0; 4],
+        stroke_width: 0.0,
+        miter_limit: 4.0,
+        dash_offset: 0.0,
+        path_length: 0.0,
+        font_size: c.font_size,
+        line_height: c.line_height,
+        viewport: [0.0; 2],
+        verbs,
+        coords,
+        dashes: [0, 0],
+        flags: HAS_FILL,
+        cap: CAP_BUTT,
+        join: JOIN_MITER,
+        shape: crate::tree::SHAPE_RECT,
+        owner: out.open.last().map_or(0, |o| o.owner),
+        paints: [NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
+    })?;
+    if let Some(o) = out.open.last_mut() {
+        o.nodes = o.nodes.saturating_add(1);
+        o.last = node;
     }
     Ok(())
 }

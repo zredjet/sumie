@@ -10,6 +10,7 @@
 //! - [`corpus`]：照合の集まりの一覧（index.jsonl）の読み込み
 //! - [`rustscan`]：Rust のソースの字句（`tests/rules.rs`・`gen-disallowed`）
 //! - [`svg_gen`]：構造から整った SVG を組み立てる生成器（ファズの `render_gen` と試験。ADR-100 (3)）
+//! - [`png_stored`]：無圧縮の PNG だけを読み書きする試験の画像のデコーダ（M3 の C7。ADR-172）
 
 #[cfg(feature = "count-alloc")]
 pub mod alloc;
@@ -17,6 +18,7 @@ pub mod chacha;
 pub mod corpus;
 pub mod jsonl;
 pub mod mutate;
+pub mod png_stored;
 pub mod rustscan;
 pub mod stack;
 pub mod svg_gen;

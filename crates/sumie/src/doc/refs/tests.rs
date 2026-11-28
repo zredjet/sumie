@@ -259,7 +259,7 @@ fn saturated_counts_are_not_recounted() {
     assert!(e.work < 10_000_000, "{}", e.work);
     let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     assert!(
-        matches!(d.estimate_build(&Never), Err(crate::error::Error::Limit(l)) if l.resource == crate::error::Resource::Instances)
+        matches!(d.estimate_build(&crate::Resources::NONE, &Never), Err(crate::error::Error::Limit(l)) if l.resource == crate::error::Resource::Instances)
     );
 }
 

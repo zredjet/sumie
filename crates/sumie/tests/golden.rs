@@ -68,6 +68,37 @@ fn is_canonical_scale(s: &str) -> bool {
     s.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0 && format!("{v}") == s)
 }
 
+/// 試験の画像のデコーダ（testkit の無圧縮の PNG だけを読む。同じ SVG を Chrome でも描ける。ADR-172 (7)）。
+struct TestPng;
+
+impl sumie::ImageDecoder for TestPng {
+    fn id(&self) -> &str {
+        sumie_testkit::png_stored::ID
+    }
+
+    fn size(&self, _mime: &str, data: &[u8]) -> Result<sumie::PixelSize, sumie::ImageError> {
+        let (width, height) = sumie_testkit::png_stored::size(data).ok_or(sumie::ImageError::Invalid)?;
+        Ok(sumie::PixelSize { width, height })
+    }
+
+    fn decode(&self, _mime: &str, data: &[u8], out: &mut sumie::PixmapMut<'_>) -> Result<(), sumie::ImageError> {
+        let (w, h) = (out.width(), out.height());
+        let mut px = vec![0u8; w as usize * h as usize * 4];
+        sumie_testkit::png_stored::decode(data, &mut px, w as usize * 4).ok_or(sumie::ImageError::Invalid)?;
+        for y in 0..h {
+            let row = out.row_mut(y).ok_or(sumie::ImageError::Invalid)?;
+            let at = y as usize * w as usize * 4;
+            row.copy_from_slice(&px[at..at + w as usize * 4]);
+        }
+        Ok(())
+    }
+}
+
+/// ゴールデンの資源（試験の画像のデコーダ）。
+fn res() -> sumie::Resources<'static> {
+    sumie::Resources::with_images(&TestPng)
+}
+
 /// 入力の場所を引く表（BLAKE3 → 相対の道）。`tests/svg/` と `corpus/` の下の SVG。
 fn input_index(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -372,7 +403,7 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
         Ok(d) => {
             // M2 の段：木を作る段の断り（NotYet は build で決まる）・倍率 1 の Tree::estimate・左上の 64 × 64 の範囲の見積もり
             // （単位 4 の 2 回目のレビュー）
-            match d.build(&sumie::Never) {
+            match d.build(&res(), &sumie::Never) {
                 Ok(t) => {
                     tree = format!("ok {} {}", t.size().width, t.size().height);
                     let ropts = sumie::RenderOptions::DEFAULT;
@@ -408,7 +439,7 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
             let nd = d.needs();
             let bit = |b: bool| if b { '1' } else { '0' };
             (
-                estimate_text(d.estimate_build(&sumie::Never)),
+                estimate_text(d.estimate_build(&res(), &sumie::Never)),
                 format!("{n} {}", blake3::hash(text.as_bytes()).to_hex()),
                 format!("{}{}{}", bit(nd.text), bit(nd.raster_images), bit(nd.svg_images)),
                 match d.size() {
@@ -499,15 +530,15 @@ fn regenerate_estimates() {
 }
 
 /// 版に入る報告のダイジェスト（README の並べ方：使ったフォントの数（u32 LE）と各 32 バイトの鍵と u32 の書体の番号・
-/// 見つからなかった文字の数と各 u32 の符号位置・デコーダの識別子の長さ（u32）とバイト列。M2 はフォントもデコーダもなく、
-/// 12 バイトの 0）。文書が文字も画像も要らないことを確かめてから使う（M3・M5 で中身が入るとき、見落とさずにここで落ちる）。
-fn report_digest(doc: &sumie::Document<'_>) -> String {
+/// 見つからなかった文字の数と各 u32 の符号位置・デコーダの識別子の長さ（u32 LE）とバイト列。M3 はフォントがなく、デコーダは
+/// 画像を読んだときだけ）。文書が文字を要らないことを確かめてから使う（M5 で中身が入るとき、見落とさずにここで落ちる）。
+fn report_digest(doc: &sumie::Document<'_>, decoder: &str) -> String {
     let n = doc.needs();
-    assert!(
-        !n.text && !n.raster_images && !n.svg_images,
-        "報告に中身が入る文書（{n:?}）：report のダイジェストを並べ方どおりに作る"
-    );
-    blake3::hash(&[0u8; 12]).to_hex().to_string()
+    assert!(!n.text && !n.svg_images, "報告に中身が入る文書（{n:?}）：report のダイジェストを並べ方どおりに作る");
+    let mut b = vec![0u8; 8];
+    b.extend_from_slice(&(decoder.len() as u32).to_le_bytes());
+    b.extend_from_slice(decoder.as_bytes());
+    blake3::hash(&b).to_hex().to_string()
 }
 
 /// 描いた画素のダイジェスト（幅・高さの u32 LE と、行を詰めた RGBA8 乗算済み）。
@@ -519,10 +550,16 @@ fn pixels_digest(w: u32, h: u32, px: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。
-fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Result<(u32, u32, Vec<u8>), String> {
+/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。使った画像のデコーダの識別子も返す。
+#[allow(clippy::type_complexity, reason = "大きさと画素と識別子")]
+fn render(
+    data: &[u8],
+    scale: f64,
+    region: Option<(u32, u32, u32, u32)>,
+) -> Result<(u32, u32, Vec<u8>, String), String> {
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    let tree = doc.build(&sumie::Never).map_err(|e| format!("{e:?}"))?;
+    let tree = doc.build(&res(), &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    let decoder = tree.report().image_decoder().unwrap_or("").to_string();
     let opts = sumie::RenderOptions { scale, ..sumie::RenderOptions::DEFAULT };
     let plan = tree.plan(&opts, &sumie::Never).map_err(|e| format!("{e:?}"))?;
     let size = plan.pixel_size();
@@ -534,12 +571,12 @@ fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Resu
     let mut out = sumie::PixmapMut::new(&mut px, rect.width, rect.height, rect.width as usize * 4)
         .map_err(|e| format!("{e:?}"))?;
     plan.render_region(rect, &mut out, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    Ok((rect.width, rect.height, px))
+    Ok((rect.width, rect.height, px, decoder))
 }
 
 /// 描いた行。
 fn render_line(name: &str, path: &str, data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Option<Line> {
-    let (w, h, px) = render(data, scale, region).ok()?;
+    let (w, h, px, decoder) = render(data, scale, region).ok()?;
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
     let region_text = region.map_or(String::new(), |(x, y, w, h)| format!("{x},{y},{w},{h}"));
     Some(
@@ -548,14 +585,14 @@ fn render_line(name: &str, path: &str, data: &[u8], scale: f64, region: Option<(
             .str("input", blake3::hash(data).to_hex().to_string())
             .str("path", path)
             .str("fonts", "")
-            .str("decoder", "")
+            .str("decoder", decoder.as_str())
             .str("style", "default")
             .str("scale", format!("{scale}"))
             .str("region", region_text)
             .int("width", i128::from(w))
             .int("height", i128::from(h))
             .str("pixels", pixels_digest(w, h, &px))
-            .str("report", report_digest(&doc)),
+            .str("report", report_digest(&doc, &decoder)),
     )
 }
 
@@ -645,7 +682,7 @@ fn regenerate_renders() {
                 Err(_) => continue,
             }
             let doc = sumie::parse(&data, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
-            let tree = doc.build(&sumie::Never).unwrap();
+            let tree = doc.build(&res(), &sumie::Never).unwrap();
             let px = tree.pixel_size(1.0).unwrap();
             if px.width > 512 || px.height > 512 {
                 continue;

@@ -177,7 +177,7 @@ fn control_b_uniform() {
 fn svg_plan(src: &str) -> String {
     use crate::style::ParseOptions;
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let t = d.build(&Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
     let opts = RenderOptions::DEFAULT;
     let est = match t.estimate(&opts, &Never) {
         Ok(e) => e,
@@ -299,7 +299,7 @@ fn random_round_joins_fit() {
 fn svg_pixels(src: &str) -> (u32, Vec<u8>) {
     use crate::style::ParseOptions;
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let t = d.build(&Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
     let opts = RenderOptions::DEFAULT;
     let plan = t.plan(&opts, &Never).unwrap();
     let (w, h) = (plan.width, plan.height);
@@ -525,7 +525,7 @@ fn box_shortcut_dash_phase() {
     use crate::style::ParseOptions;
     let src = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><path d="M 0 40 L 5e6 40 Q 6000005 40 5e6 60 L 0 60" fill="none" stroke="black" stroke-width="4" stroke-dasharray="10 10"/></svg>"#;
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let t = d.build(&Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
     for scale in [1.0f64, 0.5] {
         let opts = RenderOptions { scale, ..RenderOptions::DEFAULT };
         let plan = t.plan(&opts, &Never).unwrap();
@@ -604,7 +604,7 @@ fn two_point_closed_subpaths_cover_once() {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><path d=\"{d}\" fill=\"none\" stroke=\"black\" stroke-width=\"1.5\"/></svg>"
         );
         let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-        let t = doc.build(&Never).unwrap();
+        let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
         let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
         let mut px = vec![0u8; 20 * 20 * 4];
         plan.render(&mut PixmapMut::new(&mut px, 20, 20, 80).unwrap(), &Never).unwrap();
@@ -623,7 +623,7 @@ fn thick_strokes_on_tight_curves_leave_a_hole() {
     let center = |shape: &str| {
         let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\">{shape}</svg>");
         let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-        let t = doc.build(&Never).unwrap();
+        let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
         let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
         let mut px = vec![0u8; 40 * 40 * 4];
         plan.render(&mut PixmapMut::new(&mut px, 40, 40, 160).unwrap(), &Never).unwrap();

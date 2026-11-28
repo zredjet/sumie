@@ -16,7 +16,7 @@ use crate::doc::refs::{
     renders_children,
 };
 use crate::error::Error;
-use crate::mem::MVec;
+use crate::mem::{Frozen, MVec, stable_sort};
 use crate::style::cascade::{SRC_SHEET, SRC_STORE, Specified, Styles, WIDE_NONE};
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
@@ -62,13 +62,44 @@ pub(crate) fn known(local: &[u8]) -> bool {
         || local.starts_with(b"fe")
 }
 
-/// 文書の要るものを決める。
-pub(crate) fn needs(
+/// 文書の要るものを決める。描く木に入りうる `<image>` のうち href が data: のラスターの画像の要素（文書の順で重なりなし。
+/// 木を作る段が呼び手のデコーダで読む。ADR-172）も返す。
+pub(crate) fn needs<'b>(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &Sheet,
     styles: &Styles,
     refs: &Refs,
+    budget: &'b Budget<'b>,
+) -> Result<(Needs, Frozen<u32>), Error> {
+    let mut images: MVec<'b, u32> = MVec::new(budget);
+    let out = needs_into(doc, input, sheet, styles, refs, &mut images, budget)?;
+    // 同じ要素は文脈ごとに来うるので、並べて重なりを除く
+    stable_sort(budget, images.as_mut_slice(), |a, b| a < b)?;
+    let mut keep = 0usize;
+    for k in 0..images.len() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(x) = images.get(k).copied() else { break };
+        if keep > 0 && images.get(keep.saturating_sub(1)) == Some(&x) {
+            continue;
+        }
+        if let Some(y) = images.get_mut(keep) {
+            *y = x;
+        }
+        keep = keep.saturating_add(1);
+    }
+    images.truncate(keep);
+    Ok((out, images.freeze()))
+}
+
+/// [`needs`] の中身（`images` に data: のラスターの画像の要素を積む）。
+fn needs_into(
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    styles: &Styles,
+    refs: &Refs,
+    images: &mut MVec<'_, u32>,
     budget: &Budget<'_>,
 ) -> Result<Needs, Error> {
     let budget = budget_ref(budget);
@@ -188,8 +219,11 @@ pub(crate) fn needs(
         if let Some(x) = seen.get_mut(i as usize) {
             *x = prev | bit;
         }
-        if matches!(local, b"image" | b"feImage") {
-            classify(doc, input, n, local, &mut out, budget)?;
+        if matches!(local, b"image" | b"feImage")
+            && classify(doc, input, n, local, &mut out, budget)?
+            && local == b"image"
+        {
+            images.push(i)?;
         }
         // 子（描かない入れ物は参照の辺で入ったときだけ。clipPath の中の画像は描かないので入らない。図形などの子は描かない）
         let into = if not_rendered(local) {
@@ -324,7 +358,7 @@ fn shadow_flags<'b>(
     Ok(out)
 }
 
-/// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。
+/// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。data: のラスターの画像なら真。
 fn classify(
     doc: &XmlDoc,
     input: &[u8],
@@ -332,21 +366,18 @@ fn classify(
     local: &[u8],
     out: &mut Needs,
     budget: &Budget<'_>,
-) -> Result<(), Error> {
-    let a = match doc.attr(input, n, NS_NONE, b"href", budget)? {
-        Some(v) => Some(v),
-        None => doc.attr(input, n, NS_XLINK, b"href", budget)?,
-    };
-    let Some(v) = a else { return Ok(()) };
+) -> Result<bool, Error> {
+    let Some(v) = image_href(doc, input, n, budget)? else { return Ok(false) };
     let v = super::trim_ws(v, budget)?;
     if v.is_empty() || (local == b"feImage" && v.starts_with(b"#")) {
-        return Ok(());
+        return Ok(false);
     }
     let lower_starts = |p: &[u8]| v.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
     if lower_starts(b"data:image/svg+xml") {
         out.svg_images = true;
-    } else if lower_starts(b"data:") {
+    } else if crate::image::data_url::is_data(v, budget)? {
         out.raster_images = true;
+        return Ok(true);
     } else {
         // 外の画像：拡張子 .svg・.svgz は SVG の画像（`?`・`#` の前まで。読むバイトを払う）
         let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
@@ -368,7 +399,20 @@ fn classify(
             out.raster_images = true;
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// 画像の要素の href（`href` が `xlink:href` に勝つ。SVG 2）。
+pub(crate) fn image_href<'a>(
+    doc: &'a XmlDoc,
+    input: &'a [u8],
+    n: &xml::Node,
+    budget: &Budget<'_>,
+) -> Result<Option<&'a [u8]>, Error> {
+    Ok(match doc.attr(input, n, NS_NONE, b"href", budget)? {
+        Some(v) => Some(v),
+        None => doc.attr(input, n, NS_XLINK, b"href", budget)?,
+    })
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

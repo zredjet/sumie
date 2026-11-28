@@ -88,11 +88,11 @@ fn run(src: impl Into<Vec<u8>>) -> Seen {
                 warnings: d.report().warnings().map(|w| w.kind).collect(),
                 size: d.size().map(|s| (s.width, s.height)),
                 build: Some({
-                    let e = d.estimate_build(&Never);
+                    let e = d.estimate_build(&sumie::Resources::NONE, &Never);
                     // 見積もりが通れば、木を作る段そのものも 128 KiB のスタックで通り、上限で断らない（単位 3 の 2 回目の
                     // レビュー）
                     if e.is_ok() {
-                        let b = d.build(&Never);
+                        let b = d.build(&sumie::Resources::NONE, &Never);
                         assert!(
                             matches!(b, Ok(_) | Err(sumie::Error::Unsupported(_) | sumie::Error::Invalid(_))),
                             "{head_in}：見積もりが通ったのに {b:?}"

@@ -12,10 +12,10 @@ use super::*;
 use crate::cancel::Never;
 use crate::doc::Size;
 use crate::geom::{PathWriter, Rect, bounds, ellipse, rect};
-use crate::render::{PixelRect, PixmapMut};
 use crate::report::ReportBuilder;
 use crate::tree::{CAP_BUTT, JOIN_MITER, PathNode};
 use crate::values::Length;
+use crate::{PixelRect, PixmapMut};
 
 mod adversarial;
 mod review_u1;
@@ -119,6 +119,8 @@ impl Builder {
             stops: MVec::new(&b).freeze(),
             markers: MVec::new(&b).freeze(),
             marker_uses: MVec::new(&b).freeze(),
+            images: MVec::new(&b).freeze(),
+            image_px: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),

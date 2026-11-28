@@ -26,9 +26,9 @@ fn svg(body: &str) -> String {
 /// 読んで木を作る（見積もり ≥ 実際と、1 回の払いが中止の間隔の内を確かめる）。
 fn build(src: &str) -> Result<Tree, Error> {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let est = d.estimate_build(&Never);
+    let est = d.estimate_build(&crate::Resources::NONE, &Never);
     let mut w = Watch::default();
-    let r = d.build_watch(&Never, &mut w);
+    let r = d.build_watch(&crate::Resources::NONE, &Never, &mut w);
     if let (Ok(e), Ok(_)) = (&est, &r) {
         assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
         assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);
@@ -37,7 +37,7 @@ fn build(src: &str) -> Result<Tree, Error> {
         let t = r.as_ref().unwrap();
         assert!(t.held_bytes() <= e.result_bytes, "結果の見積もり {} < 実際 {}", e.result_bytes, t.held_bytes());
         // 見積もりの上限で作っても同じ
-        let t2 = d.build(&Never).unwrap();
+        let t2 = d.build(&crate::Resources::NONE, &Never).unwrap();
         assert_eq!(t2.nodes.as_slice(), t.nodes.as_slice());
     }
     match (est, r) {
@@ -277,9 +277,9 @@ fn estimate_covers_random_documents() {
         let r = build(&src);
         if r.is_ok() {
             built += 1;
-            let e = d.estimate_build(&Never).unwrap();
+            let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
             let mut w = Watch::default();
-            d.build_watch(&Never, &mut w).unwrap();
+            d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
             ratio_w = ratio_w.max(w.work as f64 / e.work as f64);
             ratio_b = ratio_b.max(w.peak as f64 / e.peak_bytes as f64);
             min_w = min_w.min(w.work as f64 / e.work as f64);
@@ -328,9 +328,9 @@ fn estimate_is_tight_on_large_documents() {
     cases.push(("uses", svg(&c)));
     for (name, src) in &cases {
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        let e = d.estimate_build(&Never).unwrap();
+        let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
         let mut w = Watch::default();
-        let t = d.build_watch(&Never, &mut w).unwrap();
+        let t = d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
         let rw = w.work as f64 / e.work as f64;
         let rb = w.peak as f64 / e.peak_bytes as f64;
         let rr = t.held_bytes() as f64 / e.result_bytes as f64;
@@ -350,8 +350,8 @@ fn node_size_matches_the_estimate() {
 
 /// 読む → 木 → 計画 → 描く（倍率 1）。画素の α を返す口。
 fn alpha_at(src: &str) -> impl Fn(u32, u32) -> u8 + use<> {
+    use crate::pixmap::PixmapMut;
     use crate::plan::RenderOptions;
-    use crate::render::PixmapMut;
     let t = build(src).unwrap();
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
     let (w, h) = (plan.pixel_size().width, plan.pixel_size().height);
@@ -440,7 +440,7 @@ fn render_ops_on_random_documents() {
         data.extend_from_slice(src.as_bytes());
         assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{src}");
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        drawn += usize::from(d.build(&Never).is_ok());
+        drawn += usize::from(d.build(&crate::Resources::NONE, &Never).is_ok());
     }
     assert!(drawn > 150, "{drawn}");
 }
@@ -510,7 +510,7 @@ fn adversarial_estimates_hold() {
         let doc = svg(&format!("<style>{rule}</style>{}", el.repeat(n)));
         build(&doc).unwrap();
         let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        d.build(&Never).unwrap();
+        d.build(&crate::Resources::NONE, &Never).unwrap();
     }
     // 長い url の塗りが 1 つだけなら、ほかの図形の手間はその長さで数えない（単位 3 の 2 回目のレビュー）
     let long: String = "a".repeat(20_000);
@@ -520,7 +520,7 @@ fn adversarial_estimates_hold() {
     ));
     build(&doc).unwrap();
     let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let e = d.estimate_build(&Never).unwrap();
+    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
     assert!(e.work < 200_000_000, "{}", e.work);
     // use の中身は use から受け継ぐ（祖先の並びの外の url も数える）
     let doc = svg(&format!(
@@ -582,8 +582,8 @@ fn all_inherit_groups_fit_the_estimate() {
 /// （viewBox の幅が 0・display: none など）ときも背景は塗る（Chrome と同じ。ADR-102）。
 #[test]
 fn background_shorthand() {
+    use crate::pixmap::PixmapMut;
     use crate::plan::RenderOptions;
-    use crate::render::PixmapMut;
     let pixel = |attrs: &str| -> Result<[u8; 4], Error> {
         let t = build(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" {attrs}><rect width=\"1\" height=\"1\"/></svg>"
@@ -1590,7 +1590,7 @@ fn shadow_tree_references_are_counted() {
     };
     let needed = |src: &str| -> u64 {
         let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
-        match d.estimate_build(&Never) {
+        match d.estimate_build(&crate::Resources::NONE, &Never) {
             Err(Error::Limit(l)) => l.needed,
             other => panic!("{other:?}"),
         }
@@ -1935,8 +1935,8 @@ fn revert_and_link_follow_chrome_images() {
 
 /// 描いた画素（RGBA8 乗算済み）。
 fn pixel_at(src: &str) -> impl Fn(u32, u32) -> [u8; 4] + use<> {
+    use crate::pixmap::PixmapMut;
     use crate::plan::RenderOptions;
-    use crate::render::PixmapMut;
     let t = build(src).unwrap();
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
     let (w, h) = (plan.pixel_size().width, plan.pixel_size().height);
@@ -2164,7 +2164,7 @@ fn layer_accounting_edges() {
         // 既定の上限で、計画と描く手間の上限を見積もりちょうどにしても計画と全体の描画が通り（FR-OUT-06）、小さな範囲の
         // 描画も範囲の見積もりの内で全体の切り出しと同じ
         use crate::plan::RenderOptions;
-        use crate::render::{PixelRect, PixmapMut};
+        use crate::{PixelRect, PixmapMut};
         let t = build(doc).unwrap();
         let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
         let mut limits = RenderOptions::DEFAULT.limits;
@@ -2892,7 +2892,7 @@ fn clip_shapes_review3_cases() {
             r##"<clipPath id="c"><rect width="9" height="9"/></clipPath><path d="M 20 50 {arcs}" stroke="green" style="clip-path: {clip}"/>"##
         ));
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        d.estimate_build(&Never).unwrap().work
+        d.estimate_build(&crate::Resources::NONE, &Never).unwrap().work
     };
     let shaped = estimate("circle(50%)");
     for clip in ["url(#c)", "\\75 rl(#c)", "URL( '#c' )", "none"] {
@@ -4670,8 +4670,8 @@ fn patterns_follow_review3() {
     selfs.push_str("</svg>");
     for doc in [&loops, &selfs] {
         let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        assert!(d.estimate_build(&Never).is_ok());
-        match d.build(&Never) {
+        assert!(d.estimate_build(&crate::Resources::NONE, &Never).is_ok());
+        match d.build(&crate::Resources::NONE, &Never) {
             Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::NotYet(Later::Pattern)),
             r => panic!("{:?}", r.map(|t| t.nodes.len())),
         }
@@ -5674,7 +5674,7 @@ fn transform_box_does_not_inflate_estimates() {
     let work = |extra: &str| {
         let doc = svg(&format!("{paths}{extra}"));
         let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        d.estimate_build(&Never).unwrap().work
+        d.estimate_build(&crate::Resources::NONE, &Never).unwrap().work
     };
     let base = work("");
     let fill = work(r##"<rect width="1" height="1" fill="none" style="transform-box:fill-box"/>"##);
@@ -5686,7 +5686,7 @@ fn transform_box_does_not_inflate_estimates() {
     let moved = paths.replace("stroke=", "style=\"transform-box:stroke-box;transform:rotate(10deg)\" stroke=");
     let doc = svg(&moved);
     let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    assert!(d.estimate_build(&Never).unwrap().work > base, "{base}");
+    assert!(d.estimate_build(&crate::Resources::NONE, &Never).unwrap().work > base, "{base}");
     build(&doc).unwrap();
 }
 

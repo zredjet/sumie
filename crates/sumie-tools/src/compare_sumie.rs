@@ -229,6 +229,9 @@ struct Outcome {
     sr: Option<Metrics>,
     sc: Option<Metrics>,
     rc: Option<Metrics>,
+    /// sumie が画像を読んで描いた（Chrome とだけ比べ、基準は 16/255・1%。resvg と Chrome が通る数と sumie と resvg の数から
+    /// 外す：Kura の設定の resvg は画像を描かない。ADR-113 (6)・ADR-172）
+    images: bool,
     /// sumie と Chrome の大きな差の画素の数（大きさが違えば None）
     big: Option<u64>,
     scale: u32,
@@ -245,17 +248,22 @@ fn ratio8(m: &Metrics) -> f64 {
     if m.n_all == 0 { 0.0 } else { m.over8 as f64 / m.n_all as f64 }
 }
 
+/// 画像を含むものの基準（差が 16/255 を超える画素が全画素の 1% 以下。ADR-56 (1) のフィルタ・グラデーションと同じ）。
+fn passes_image(m: &Metrics) -> bool {
+    m.n_all == 0 || m.over16 as f64 / m.n_all as f64 <= 0.01
+}
+
 impl Outcome {
     fn sr_pass(&self) -> bool {
-        self.sr.as_ref().is_some_and(passes)
+        !self.images && self.sr.as_ref().is_some_and(passes)
     }
 
     fn sc_pass(&self) -> bool {
-        self.sc.as_ref().is_some_and(passes)
+        if self.images { self.sc.as_ref().is_some_and(passes_image) } else { self.sc.as_ref().is_some_and(passes) }
     }
 
     fn rc_pass(&self) -> bool {
-        self.rc.as_ref().is_some_and(passes)
+        !self.images && self.rc.as_ref().is_some_and(passes)
     }
 
     /// 不具合の候補の理由（候補でなければ空）。
@@ -268,11 +276,18 @@ impl Outcome {
         if !self.size_mismatch.is_empty() {
             why.push("大きさが resvg と違う");
         }
-        if self.rc_pass() && !self.sr_pass() && !self.sc_pass() {
-            why.push("resvg と Chrome は近いのに両方から外れる");
-        }
-        if self.sc.as_ref().is_some_and(|m| m.flat_max > 2) {
-            why.push("Chrome と平らな所で違う");
+        if self.images {
+            // 画像を含むもの：Chrome とだけ画像の基準で比べる（平らな所の ±1 は双線形の丸めの差）
+            if self.sc.is_some() && !self.sc_pass() {
+                why.push("Chrome と画像の基準（16/255・1%）で外れる");
+            }
+        } else {
+            if self.rc_pass() && !self.sr_pass() && !self.sc_pass() {
+                why.push("resvg と Chrome は近いのに両方から外れる");
+            }
+            if self.sc.as_ref().is_some_and(|m| m.flat_max > 2) {
+                why.push("Chrome と平らな所で違う");
+            }
         }
         if self.big.is_some_and(|b| b > 0) {
             why.push("Chrome と大きな差の画素がある");
@@ -439,7 +454,8 @@ fn load_cache(dirs: &[PathBuf]) -> Result<BTreeMap<String, Vec<Cached>>, String>
 
 /// sumie で描いた結果。
 pub(crate) enum Drawn {
-    Image(Rgba),
+    /// 描いた絵と、画像を 1 つでも読んだか（画像を含む文書は Chrome とだけ比べる。ADR-113 (6)・ADR-172）
+    Image(Rgba, bool),
     /// まだ描かない・描かない機能（外す）
     Excluded(String),
     /// ほかの断り（外れ。例外の断りは外す）
@@ -460,20 +476,32 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
         Err(sumie::Error::Unsupported(u)) => return refused(format!("sumie：未対応：{:?}", u.feature)),
         Err(e) => return Drawn::Refused(format!("sumie：{e:?}")),
     };
-    let tree = match doc.build(&sumie::Never) {
+    let tree = match doc.build(&crate::decoder::resources(), &sumie::Never) {
         Ok(t) => t,
         Err(sumie::Error::Unsupported(u)) => {
             return match u.feature {
                 sumie::Feature::NotYet(l) => Drawn::Excluded(format!("NotYet：{l:?}")),
                 // 文字・画像・入れ子の SVG（後の機能）は描かないものとして外す
-                f @ (sumie::Feature::TextWithoutFonts | sumie::Feature::Image | sumie::Feature::NestedSvg) => {
-                    Drawn::Excluded(format!("描かない機能：{f:?}"))
-                }
+                f @ (sumie::Feature::TextWithoutFonts
+                | sumie::Feature::Image
+                | sumie::Feature::NestedSvg
+                | sumie::Feature::ImageFormat) => Drawn::Excluded(format!("描かない機能：{f:?}")),
                 f => refused(format!("sumie：未対応：{f:?}")),
             };
         }
         Err(e) => return Drawn::Refused(format!("sumie：{e:?}")),
     };
+    // 外を指す画像（sumie は読まずに読まなかった参照に載せ、Kura の設定の resvg も読まず、Chrome はネットから読みうる）は、
+    // デコーダを渡す前と同じに外す（ADR-172 (7)）
+    // （描く木に入りうる画像があるときだけ。clipPath の中の画像は描かない）
+    let external_image = doc.needs().raster_images
+        && tree.report().unread_refs().any(|u| {
+            svg.get(usize::try_from(u.position).unwrap_or(usize::MAX)..).is_some_and(|s| s.starts_with(b"<image"))
+        });
+    if external_image {
+        return Drawn::Excluded("描かない機能：外を指す画像".to_string());
+    }
+    let images = tree.report().image_decoder().is_some();
     let opts = sumie::RenderOptions { scale: f64::from(k), ..sumie::RenderOptions::DEFAULT };
     let plan = match tree.plan(&opts, &sumie::Never) {
         Ok(p) => p,
@@ -484,7 +512,7 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
     let drawn = sumie::PixmapMut::new(&mut px, size.width, size.height, size.width as usize * 4)
         .and_then(|mut out| plan.render(&mut out, &sumie::Never));
     match drawn {
-        Ok(()) => Drawn::Image(Rgba { w: size.width, h: size.height, px }),
+        Ok(()) => Drawn::Image(Rgba { w: size.width, h: size.height, px }, images),
         Err(e) => Drawn::Refused(format!("sumie：{e:?}")),
     }
 }
@@ -626,7 +654,8 @@ fn one(
         Err(e) => {
             // resvg が断った：sumie が描けば Chrome と比べる（倍率 1・sumie の大きさで）
             match render_sumie(&svg, 1) {
-                Drawn::Image(c) => {
+                Drawn::Image(c, imgs) => {
+                    o.images = imgs;
                     o.refusal = Refusal::ResvgOnly;
                     o.error = format!("resvg だけが断る：{e}");
                     let _ = image::write_png(&img.join(format!("{id}-s.png")), &c);
@@ -648,7 +677,10 @@ fn one(
     o.scale = k;
     // sumie だけが断っても resvg と Chrome は撮る（resvg と Chrome の差を測って候補を決める。単位 4 の 4 回目のレビュー）
     let c = match render_sumie(&svg, k) {
-        Drawn::Image(c) => Some(c),
+        Drawn::Image(c, imgs) => {
+            o.images = imgs;
+            Some(c)
+        }
         Drawn::Excluded(reason) => {
             o.excluded = reason;
             return o;
@@ -749,6 +781,7 @@ fn write_outputs(
             .str("error", o.error.as_str())
             .str("size_mismatch", o.size_mismatch.as_str())
             .str("chrome_error", o.chrome_error.as_str())
+            .bool("images", o.images)
             .int("chrome_attempts", u64::from(o.chrome_attempts))
             .bool("fractional_size", o.fractional);
         jsonl.push_str(&l.to_json());
@@ -785,7 +818,7 @@ fn write_outputs(
     let (both, resvg_only, sumie_only) = (by(Refusal::Both), by(Refusal::ResvgOnly), by(Refusal::SumieOnly));
     // sumie と resvg：resvg が描いたもの（sumie だけの断り・大きさの違いは外れ）
     let with_resvg: Vec<&&Outcome> =
-        set.iter().filter(|o| matches!(o.refusal, Refusal::None | Refusal::SumieOnly)).collect();
+        set.iter().filter(|o| !o.images && matches!(o.refusal, Refusal::None | Refusal::SumieOnly)).collect();
     let _ = writeln!(
         s,
         "\n## sumie と resvg（ADR-15 の図形と単色の基準：8/255 を超える画素が 2% 以下・平らな所の差 2/255 以下）"

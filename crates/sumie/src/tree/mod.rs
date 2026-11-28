@@ -4,6 +4,7 @@
 
 pub(crate) mod build;
 pub(crate) mod flat;
+pub(crate) mod image;
 pub(crate) mod marker;
 pub(crate) mod paint;
 pub(crate) mod pattern;
@@ -259,6 +260,13 @@ pub(crate) const GRAD_RADIAL_EDGE: u8 = 2;
 /// pattern（`to_node` はタイルの座標（原点はタイルの左上）→ 節の座標、`geom` は中身 → タイルの座標の変形の 6 項、`stops[0]` は
 /// 中身の型紙の番号、`tile` はタイルの幅・高さ。C4）
 pub(crate) const GRAD_PATTERN: u8 = 3;
+/// 画像（`to_node` は画像の画素の座標（原点は画像の左上、1 画素が 1）→ 節の座標、`stops[0]` は画像の番号（[`Tree::images`]）、
+/// `geom` の頭の 4 つは写す部分（画像の画素の整数の矩形 x・y・幅・高さ。slice の見える部分）、`tile` は画像の幅・高さ、`spread` は
+/// [`IMAGE_SMOOTH`]・[`IMAGE_PIXELATED`]。C7。ADR-172）
+pub(crate) const GRAD_IMAGE: u8 = 4;
+/// 画像の写し方（[`PaintRec::spread`]）：1/16 の重みの双線形と段（mipmap）・段を使わない最近傍。
+pub(crate) const IMAGE_SMOOTH: u8 = 0;
+pub(crate) const IMAGE_PIXELATED: u8 = 1;
 /// spreadMethod（[`PaintRec::spread`]）。
 pub(crate) const SPREAD_PAD: u8 = 0;
 pub(crate) const SPREAD_REFLECT: u8 = 1;
@@ -480,6 +488,9 @@ pub struct Tree {
     /// marker の要素と、節に付けた marker（C5）
     pub(crate) markers: Frozen<MarkerRec>,
     pub(crate) marker_uses: Frozen<MarkerUse>,
+    /// 画像と、その画素（RGBA8 の乗算済み。C7。ADR-172）
+    pub(crate) images: Frozen<image::ImageRec>,
+    pub(crate) image_px: Frozen<u8>,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -528,6 +539,8 @@ impl Tree {
             self.stops.bytes(),
             self.markers.bytes(),
             self.marker_uses.bytes(),
+            self.images.bytes(),
+            self.image_px.bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),

@@ -1,5 +1,5 @@
-//! 報告（requirements.md FR-REP-03・04）：警告（種類と位置）と、読まなかった参照（href と要素の位置）。使ったフォント・
-//! 見つからなかった文字・使った画像のデコーダは、それを作る段（M3・M5）で足す。
+//! 報告（requirements.md FR-REP-03・04）：警告（種類と位置）と、読まなかった参照（href と要素の位置）と、使った画像のデコーダの
+//! 識別子（画像を 1 つでも読んだときだけ。版に入る。M3 の C7）。使ったフォント・見つからなかった文字は M5 で足す。
 //!
 //! - 並びは入力の位置の順（同じ位置は足した順、位置のない警告は最後。D2。determinism.md §1.1）。段は足す順を気にしなくて
 //!   よい（終わりに並べる）
@@ -86,6 +86,8 @@ pub struct Report {
     warnings: Frozen<WarningEntry>,
     unread: Frozen<UnreadEntry>,
     store: Frozen<u8>,
+    /// 使った画像のデコーダの識別子（UTF-8。なければ空）
+    decoder: Frozen<u8>,
 }
 
 impl Report {
@@ -106,9 +108,28 @@ impl Report {
         })
     }
 
+    /// 使った画像のデコーダの識別子（画像を 1 つでも読んだときだけ。版に入る。determinism.md §8.1）。
+    pub fn image_decoder(&self) -> Option<&str> {
+        let s = self.decoder.as_slice();
+        if s.is_empty() { None } else { core::str::from_utf8(s).ok() }
+    }
+
     /// 持ち続ける量。
     pub(crate) fn bytes(&self) -> u64 {
-        self.warnings.bytes().saturating_add(self.unread.bytes()).saturating_add(self.store.bytes())
+        self.warnings
+            .bytes()
+            .saturating_add(self.unread.bytes())
+            .saturating_add(self.store.bytes())
+            .saturating_add(self.decoder.bytes())
+    }
+
+    /// 使った画像のデコーダの識別子を書く（木を作る段。`budget` で取る）。
+    pub(crate) fn set_decoder(&mut self, id: &str, budget: &Budget<'_>) -> Result<(), Error> {
+        let budget = budget_ref(budget);
+        let mut v: MVec<'_, u8> = MVec::with_capacity(budget, id.len())?;
+        v.append_slice(id.as_bytes())?;
+        self.decoder = v.freeze();
+        Ok(())
     }
 
     /// 写し（次の段の報告の始まり。`budget` で取る。手間は [`Report::copy_work`]）。
@@ -118,7 +139,14 @@ impl Report {
         r.warnings.append_slice(self.warnings.as_slice())?;
         r.unread.append_slice(self.unread.as_slice())?;
         r.store.append_slice(self.store.as_slice())?;
-        Ok(Report { warnings: r.warnings.freeze(), unread: r.unread.freeze(), store: r.store.freeze() })
+        let mut decoder: MVec<'_, u8> = MVec::with_capacity(budget, self.decoder.len())?;
+        decoder.append_slice(self.decoder.as_slice())?;
+        Ok(Report {
+            warnings: r.warnings.freeze(),
+            unread: r.unread.freeze(),
+            store: r.store.freeze(),
+            decoder: decoder.freeze(),
+        })
     }
 
     /// [`Report::copy_in`] の手間の上限（確保 3 回と写し）。
@@ -127,7 +155,8 @@ impl Report {
             cost::append(0, self.warnings.len() as u64, self.warnings.len() as u64, size_of::<WarningEntry>() as u64).0;
         let u = cost::append(0, self.unread.len() as u64, self.unread.len() as u64, size_of::<UnreadEntry>() as u64).0;
         let s = cost::append(0, self.store.len() as u64, self.store.len() as u64, 1).0;
-        cost::ALLOC_STEP.saturating_mul(3).saturating_add(w).saturating_add(u).saturating_add(s)
+        let d = cost::append(0, self.decoder.len() as u64, self.decoder.len() as u64, 1).0;
+        cost::ALLOC_STEP.saturating_mul(4).saturating_add(w).saturating_add(u).saturating_add(s).saturating_add(d)
     }
 }
 
@@ -180,7 +209,12 @@ impl<'b> ReportBuilder<'b> {
     pub(crate) fn finish(mut self) -> Result<Report, Error> {
         stable_sort(self.budget, self.warnings.as_mut_slice(), |x, y| x.position < y.position)?;
         stable_sort(self.budget, self.unread.as_mut_slice(), |x, y| x.position < y.position)?;
-        Ok(Report { warnings: self.warnings.freeze(), unread: self.unread.freeze(), store: self.store.freeze() })
+        Ok(Report {
+            warnings: self.warnings.freeze(),
+            unread: self.unread.freeze(),
+            store: self.store.freeze(),
+            decoder: MVec::new(self.budget).freeze(),
+        })
     }
 }
 

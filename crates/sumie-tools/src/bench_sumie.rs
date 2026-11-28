@@ -103,19 +103,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
         let parse_work = pe.map(|e| e.work).unwrap_or(0);
         l = estimate_stage(l, "estimate_parse", repeat, |c| sumie::estimate_parse(&svg, &popts, c));
-        l = estimate_stage(l, "estimate_build", repeat, |c| doc.estimate_build(c));
+        l = estimate_stage(l, "estimate_build", repeat, |c| doc.estimate_build(&crate::decoder::resources(), c));
         l = l
             .int("parse_work", parse_work)
             .str("parse_ms", format!("{parse_ms:.3}"))
             .str("parse_ns_per_unit", format!("{:.3}", parse_ms * 1e6 / parse_work.max(1) as f64));
-        let be = match doc.estimate_build(&sumie::Never) {
+        let be = match doc.estimate_build(&crate::decoder::resources(), &sumie::Never) {
             Ok(e) => e,
             Err(e) => {
                 println!("{}", l.str("refused", format!("estimate_build：{e:?}")).to_json());
                 continue;
             }
         };
-        let (tree, build_ms) = match min_time(repeat, || doc.build(&sumie::Never).map_err(|e| format!("{e:?}"))) {
+        let (tree, build_ms) = match min_time(repeat, || {
+            doc.build(&crate::decoder::resources(), &sumie::Never).map_err(|e| format!("{e:?}"))
+        }) {
             Ok(x) => x,
             Err(e) => {
                 println!("{}", l.int("build_work", be.work).str("refused", format!("build：{e}")).to_json());

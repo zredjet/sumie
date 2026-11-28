@@ -552,7 +552,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Some("B") if f.len() == 4 => {
                 let svg = unb64(f[2])?;
                 let sumie = match render_sumie(&svg, 1) {
-                    Drawn::Image(img) => Some(img),
+                    Drawn::Image(img, _) => Some(img),
                     _ => None,
                 };
                 base.push((f[1].to_string(), chrome_rgba(&unb64(f[3])?), sumie));
@@ -578,7 +578,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for (i, (prop, pos, value, d, svg, chrome_img)) in rows.iter().enumerate() {
         let verdict = match render_sumie(svg, 1) {
             Drawn::Excluded(r) | Drawn::Refused(r) => Verdict::Refused(r),
-            Drawn::Image(img) => {
+            Drawn::Image(img, _) => {
                 let gap = diff(&img, chrome_img, 16);
                 if gap <= base_gap(pos) + 8 {
                     Verdict::Same

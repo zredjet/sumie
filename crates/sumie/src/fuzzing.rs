@@ -851,7 +851,7 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
             }
             out.peak = out.peak.max(d.held_bytes().saturating_add(wb.peak()));
             // 木の見積もり（展開の数・要るもの）は、同じ文書なら同じで、断るなら上限か未対応（文書の 5 回目のレビュー）
-            let b1 = d.estimate_build(cancel);
+            let b1 = d.estimate_build(&fuzz_resources(), cancel);
             let needs = d.needs();
             match &b1 {
                 Ok(_) | Err(Error::Cancelled | Error::Unsupported(_)) => {}
@@ -861,7 +861,9 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
                     return out;
                 }
             }
-            if !matches!(b1, Err(Error::Cancelled)) && (d.estimate_build(&Never) != b1 || d.needs() != needs) {
+            if !matches!(b1, Err(Error::Cancelled))
+                && (d.estimate_build(&fuzz_resources(), &Never) != b1 || d.needs() != needs)
+            {
                 out.check = Check::Violation("木の見積もりか要るものが呼ぶたびに違う");
                 return out;
             }
@@ -1306,6 +1308,63 @@ fn broken(w: &crate::doc::Watch) -> bool {
     w.max_spend >= CANCEL_INTERVAL || w.over_released
 }
 
+/// data: の URL の読み（ファズの `data_url` の対象。M3 の C7。ADR-172）。確かめること：勘定が崩れない（1 回の払いが中止の
+/// 間隔を超えない・返しすぎない・確保をすべて返す）、手間と確保の山が値の長さの式以下、同じ入力で同じ結果、data: の URL かの
+/// 判定（`is_data`）と読みの結果が合う、MIME の型の本体が小文字の `type/subtype`、本体が値より長くならない。
+pub fn data_url_ops(data: &[u8]) -> Check {
+    use crate::image::data_url::{Parsed, bytes_bound, is_data, parse, work_bound};
+    fn tie<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+        b
+    }
+    let once = |b: &Budget<'_>| -> Result<(u8, u64, u64, [u64; 2]), Error> {
+        let r = parse(data, tie(b))?;
+        Ok(match r {
+            Parsed::NotData => (0, 0, 0, [0; 2]),
+            Parsed::Bad => (1, 0, 0, [0; 2]),
+            Parsed::Data(u) => {
+                let m = u.mime.as_slice();
+                let ok_mime = m.iter().filter(|&&c| c == b'/').count() == 1
+                    && m.iter().all(|&c| !c.is_ascii_uppercase() && c > 0x20 && c < 0x7F);
+                let h = m
+                    .iter()
+                    .chain(u.body.as_slice())
+                    .fold(0xcbf2_9ce4_8422_2325u64, |h, &c| (h ^ u64::from(c)).wrapping_mul(0x0000_0100_0000_01b3));
+                (if ok_mime { 2 } else { 3 }, u.body.len() as u64, m.len() as u64, [h, 0])
+            }
+        })
+    };
+    let b1 = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let r1 = once(&b1);
+    let b2 = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let r2 = once(&b2);
+    let (Ok(a), Ok(b)) = (r1, r2) else { return Check::Violation("data: の URL の読みが誤りを返した") };
+    if a != b || b1.work() != b2.work() || b1.peak() != b2.peak() {
+        return Check::Violation("同じ入力で data: の URL の読みが違う");
+    }
+    if b1.max_spend() >= CANCEL_INTERVAL || b1.over_released() || b1.bytes() != 0 {
+        return Check::Violation("data: の URL の読みの勘定が崩れた");
+    }
+    let len = data.len() as u64;
+    let bound = work_bound(len);
+    if b1.work() > bound || b1.peak() > bytes_bound(len) {
+        return Check::Violation("data: の URL の読みの手間か確保が値の長さの式を超えた");
+    }
+    let b3 = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let Ok(data_like) = is_data(data, tie(&b3)) else {
+        return Check::Violation("data: の URL かの判定が誤りを返した");
+    };
+    if (a.0 == 0) == data_like {
+        return Check::Violation("data: の URL かの判定と読みが合わない");
+    }
+    if a.0 == 3 {
+        return Check::Violation("MIME の型の本体が小文字の type/subtype でない");
+    }
+    if a.1 > len {
+        return Check::Violation("data: の URL の本体が値より長い");
+    }
+    Check::Ok
+}
+
 /// 2 つの木が同じか（節・命令・座標・破線の並びと報告）。
 fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
     a.nodes.as_slice() == b.nodes.as_slice()
@@ -1319,8 +1378,79 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
         && a.verbs.as_slice() == b.verbs.as_slice()
         && a.coords.as_slice() == b.coords.as_slice()
         && a.dashes.as_slice() == b.dashes.as_slice()
+        && a.images.as_slice() == b.images.as_slice()
+        && a.image_px.as_slice() == b.image_px.as_slice()
         && a.report.warnings().eq(b.report.warnings())
         && a.report.unread_refs().eq(b.report.unread_refs())
+        && a.report.image_decoder() == b.report.image_decoder()
+}
+
+/// ファズと変異の画像のデコーダ（M3 の C7。ADR-172）：MIME の型 `image/x-sumie-fuzz` だけを読む（ほかは `Unsupported`）。
+/// 本体の頭の 3 バイトが幅・高さ（1〜24）と誤りの道（1 は `size` が `Invalid`、2 は `decode` が `Invalid`、3 は `Limit`、
+/// 4 は r・g・b が α を超える画素を書く、5 は `decode` が `Unsupported`）、残りを RGBA8 の乗算済みとしてくり返し書く。
+pub struct FuzzDecoder;
+
+/// ファズの画像のデコーダの識別子。
+pub const FUZZ_DECODER_ID: &str = "sumie-fuzz/1";
+
+impl crate::ImageDecoder for FuzzDecoder {
+    fn id(&self) -> &str {
+        FUZZ_DECODER_ID
+    }
+
+    fn size(&self, mime: &str, data: &[u8]) -> Result<crate::PixelSize, crate::ImageError> {
+        if mime != "image/x-sumie-fuzz" {
+            return Err(crate::ImageError::Unsupported);
+        }
+        let (Some(&w), Some(&h), Some(&mode)) = (data.first(), data.get(1), data.get(2)) else {
+            return Err(crate::ImageError::Invalid);
+        };
+        match mode {
+            1 => Err(crate::ImageError::Invalid),
+            3 => Err(crate::ImageError::Limit),
+            _ => Ok(crate::PixelSize {
+                width: u32::from(w % 24).saturating_add(1),
+                height: u32::from(h % 24).saturating_add(1),
+            }),
+        }
+    }
+
+    fn decode(&self, _mime: &str, data: &[u8], out: &mut crate::PixmapMut<'_>) -> Result<(), crate::ImageError> {
+        let mode = data.get(2).copied().unwrap_or(0);
+        match mode {
+            2 => return Err(crate::ImageError::Invalid),
+            5 => return Err(crate::ImageError::Unsupported),
+            _ => {}
+        }
+        let body = data.get(3..).unwrap_or(&[]);
+        let mut k = 0usize;
+        for y in 0..out.height() {
+            let Some(row) = out.row_mut(y) else { break };
+            for px in row.iter_mut() {
+                *px = body.get(k.checked_rem(body.len().max(1)).unwrap_or(0)).copied().unwrap_or(128);
+                k = k.saturating_add(1);
+            }
+            // 乗算済みに整える（4 なら整えない：木を作る段が切り詰める）
+            if mode != 4 {
+                let mut i = 0usize;
+                while let Some(p) = row.get_mut(i..i.saturating_add(4)) {
+                    let a = p.get(3).copied().unwrap_or(0);
+                    for c in p.iter_mut().take(3) {
+                        if *c > a {
+                            *c = a;
+                        }
+                    }
+                    i = i.saturating_add(4);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// ファズの資源（[`FuzzDecoder`]）。
+pub fn fuzz_resources() -> crate::Resources<'static> {
+    crate::Resources::with_images(&FuzzDecoder)
 }
 
 /// ファズと変異で使う、木を作る段の上限（時間切れを避ける。見積もりが上限を超えれば作らずに同じ断りを確かめる）。
@@ -1334,6 +1464,11 @@ pub(crate) const FUZZ_LIMITS: crate::limits::Limits =
 /// 返しすぎない・同じ断り（Unsupported・Invalid）か木を返す・同じ入力で同じ結果（木の置き場と報告の全部）・見積もりの
 /// 上限で作っても同じ。数えた山と確保の合計・回数は段ごとの実際の値で足す。
 pub fn build_ops(data: &[u8]) -> StageOutcome {
+    build_ops_with(data, &fuzz_resources())
+}
+
+/// [`build_ops`] の、画像のデコーダを渡せるもの（試験が testkit のデコーダを渡す）。
+pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
     use crate::doc::{Watch, parse_watch};
     let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
     let mut pw = Watch::default();
@@ -1346,11 +1481,17 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
     }
     let Ok(d) = parsed else { return out(Check::Ok, &m, false) };
     m.live = d.held_bytes();
-    let est = match d.estimate_build(&Never) {
+    let mut ew = Watch::default();
+    let estimated = d.estimate_build_watch(res, &Never, &mut ew);
+    m.stage(&ew, 0);
+    if broken(&ew) {
+        return out(Check::Violation("木を作る段の見積もりの勘定が崩れた"), &m, false);
+    }
+    let est = match estimated {
         Ok(e) => e,
         Err(e) => {
             let mut w = Watch::default();
-            let r = d.build_limited(&Never, &mut w);
+            let r = d.build_limited(res, &Never, &mut w);
             m.stage(&w, 0);
             let c = match r {
                 Err(x) if x == e => Check::Ok,
@@ -1361,7 +1502,7 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
     };
     let run = |m: &mut Live| {
         let mut w = Watch::default();
-        let t = d.build_watch(&Never, &mut w);
+        let t = d.build_watch(res, &Never, &mut w);
         m.stage(&w, t.as_ref().map_or(0, |t| t.held_bytes()));
         (t, w)
     };
@@ -1383,7 +1524,7 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
             }
             // 見積もりを上限にして作っても同じ（実際の山で数える）
             let mut w = Watch::default();
-            let v = d.build_limited(&Never, &mut w);
+            let v = d.build_limited(res, &Never, &mut w);
             m.stage(&w, 0);
             match v {
                 Ok(v) if same_tree(&v, t) => out(Check::Ok, &m, true),
@@ -1402,7 +1543,7 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
                         return out(Check::Violation("木を作る段の見積もりが断るまでの実際を下回る"), &m, false);
                     }
                     let mut w = Watch::default();
-                    let v = d.build_limited(&Never, &mut w);
+                    let v = d.build_limited(res, &Never, &mut w);
                     m.stage(&w, 0);
                     match v {
                         Err(z) if &z == x => out(Check::Ok, &m, false),
@@ -1437,7 +1578,11 @@ const FUZZ_FULL_PIXELS: u64 = 256 * 256;
 /// [`render_ops`] の読む段と木を作る段（積み上げの枠を小さくするため分ける。`Err(None)` は確かめの終わりまで行かない Ok、
 /// `Err(Some(違反))` は違反。C5）。
 #[inline(never)]
-fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option<&'static str>> {
+fn render_ops_tree(
+    svg: &[u8],
+    res: &crate::Resources<'_>,
+    m: &mut Live,
+) -> Result<crate::tree::Tree, Option<&'static str>> {
     use crate::doc::{Watch, parse_watch};
     let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
     let mut pw = Watch::default();
@@ -1450,11 +1595,17 @@ fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option
     m.live = d.held_bytes();
     // 木を作る段：見積もりが断れば build も同じ誤りで断る。通れば build は上限か中止で断らず、手間・山・持ち続ける量
     // ≤ 見積もり（ファズの作り直しの 1 回目のレビュー）
-    let be = match d.estimate_build(&Never) {
+    let mut ew = Watch::default();
+    let estimated = d.estimate_build_watch(res, &Never, &mut ew);
+    m.stage(&ew, 0);
+    if broken(&ew) {
+        return Err(Some("木を作る段の見積もりの勘定が崩れた"));
+    }
+    let be = match estimated {
         Ok(e) => e,
         Err(e) => {
             let mut w = Watch::default();
-            let r = d.build_limited(&Never, &mut w);
+            let r = d.build_limited(res, &Never, &mut w);
             m.stage(&w, 0);
             return match r {
                 Err(x) if x == e => Err(None),
@@ -1463,7 +1614,7 @@ fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option
         }
     };
     let mut bw = Watch::default();
-    let built = d.build_watch(&Never, &mut bw);
+    let built = d.build_watch(res, &Never, &mut bw);
     m.stage(&bw, 0);
     // 断った道でも勘定を見る（ファズの作り直しの 2 回目のレビュー）
     if broken(&bw) {
@@ -1502,6 +1653,11 @@ fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option
 /// 大きなキャンバス（256 × 256 を超えるもの）は全体を描かず、見積もり・計画と、128 × 128 までの範囲を 7 画素ずつ広げた範囲の
 /// 中の同じ矩形と照らす。
 pub fn render_ops(data: &[u8]) -> StageOutcome {
+    render_ops_with(data, &fuzz_resources())
+}
+
+/// [`render_ops`] の、画像のデコーダを渡せるもの（試験が testkit のデコーダを渡す）。
+pub fn render_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
     use crate::doc::Watch;
     use crate::plan::{Quality, RenderOptions};
     use crate::render::PixelRect;
@@ -1513,7 +1669,7 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
     let bad = |what: &'static str, m: &Live, b: &Budget<'_>| m.outcome(Check::Violation(what), false, b.charged());
     let Some((head, svg)) = data.split_first_chunk::<4>() else { return none(&m, &b) };
     let scale = FUZZ_SCALES.get(usize::from(head[0] & 7)).copied().unwrap_or(1.0);
-    let tree = match render_ops_tree(svg, &mut m) {
+    let tree = match render_ops_tree(svg, res, &mut m) {
         Ok(t) => t,
         Err(None) => return none(&m, &b),
         Err(Some(what)) => return bad(what, &m, &b),
@@ -1696,7 +1852,7 @@ fn draw_rect<'b>(
     let mut buf: MVec<'_, u8> = MVec::with_capacity(b, n).map_err(|_| "出力の置き場を取れない")?;
     buf.resize_to(n, 0).map_err(|_| "出力の置き場を取れない")?;
     let stride = (rect.width as usize).saturating_mul(4);
-    let mut out = crate::render::PixmapMut::new(buf.as_mut_slice(), rect.width, rect.height, stride)
+    let mut out = crate::pixmap::PixmapMut::new(buf.as_mut_slice(), rect.width, rect.height, stride)
         .map_err(|_| "出力の形が違う")?;
     let mut w = crate::doc::Watch::default();
     let r = plan.render_region_watch(rect, &mut out, &Never, &mut w);

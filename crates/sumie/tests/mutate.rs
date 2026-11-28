@@ -384,6 +384,42 @@ fn values_survive_seeded_mutations() {
     }
 }
 
+/// data: の URL の語彙（C7）。
+const DATA_URL_DICT: &[&[u8]] = &[
+    b"data:",
+    b";base64,",
+    b"base64",
+    b";",
+    b",",
+    b"%",
+    b"%2C",
+    b"%4",
+    b"=",
+    b"==",
+    b"#",
+    b"?",
+    b" ",
+    b"\t",
+    b"\n",
+    b"image/png",
+    b"image/svg+xml",
+    b"text/plain",
+    b";charset=utf-8",
+    b"QQ",
+    b"iVBORw0KGgo",
+];
+
+#[test]
+fn data_url_survives_seeded_mutations() {
+    let seeds = fuzz_seeds("data_url");
+    let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+    for (n, case) in cases(0x5eed_00d7, 6000, &refs, DATA_URL_DICT, 512).iter().enumerate() {
+        let (out, heap) = measure(|| sumie::fuzzing::data_url_ops(case));
+        assert_eq!(out, Check::Ok, "{n} 件目 {:?}", String::from_utf8_lossy(case));
+        assert_eq!(heap.current, 0, "{n} 件目：返していない確保");
+    }
+}
+
 /// 読む段の全体を途中で中止しても（数える段でも本体でも）、勘定が崩れず、確保をすべて返す。
 #[test]
 fn document_survives_cancellation() {
@@ -549,8 +585,9 @@ fn stage_cases(
 }
 
 /// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種。patterns-href-loops は href だけの輪の
-/// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151）。
-const TREE_UNREACHED: &[&str] = &["patterns-href-loops", "supports-unknown"];
+/// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151。images-decoder-invalid は
+/// ファズの画像のデコーダの `size` が `Invalid` を返す道を通す：見積もりと作る段が同じに断るのを見る。C7）。
+const TREE_UNREACHED: &[&str] = &["images-decoder-invalid", "patterns-href-loops", "supports-unknown"];
 
 /// 描く段の種のうち、確かめの終わりまで届かないもの（見積もりが上限で安全に断る種）。
 const RENDER_UNREACHED: &[&str] = &[];

@@ -183,7 +183,7 @@ fn r5_item_box_vs_node_box() {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"100\"><g transform=\"translate({e},0)\">{body}</g></svg>"
         );
         let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-        let t = d.build(&Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
         let opts = RenderOptions { scale: s, ..RenderOptions::DEFAULT };
         let est = t.estimate(&opts, &Never).unwrap();
         let plan = t.plan(&opts, &Never).unwrap();
@@ -346,7 +346,7 @@ fn r7_offcanvas_dashes_are_skipped() {
     }
     let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><line x1=\"-1e8\" y1=\"10\" x2=\"1e8\" y2=\"10\" stroke=\"black\" stroke-dasharray=\"2 2\" stroke-width=\"2\"/></svg>";
     let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-    let t = doc.build(&Never).unwrap();
+    let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
     let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
     assert!(est.plan.work < 1 << 20, "{}", est.plan.work);
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
@@ -519,7 +519,7 @@ fn r11_repeated_closes_are_paid() {
         "Z".repeat(n)
     );
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-    let t = d.build(&Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
     let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
     // 塗りと線の 2 度の歩きの分
     assert!(est.plan.work >= 2 * n as u64 * cost::OP_STEP, "{}", est.plan.work);
@@ -566,7 +566,7 @@ fn estimate_time_per_unit() {
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"1000\"><path {paint} d=\"M0 0 {d}\"/></svg>"
             );
             let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-            let t = doc.build(&Never).unwrap();
+            let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
             let opts = RenderOptions {
                 limits: RenderLimits { plan_work: u64::MAX, render_work: u64::MAX, ..RenderLimits::DEFAULT },
                 ..RenderOptions::DEFAULT
@@ -592,7 +592,7 @@ fn off_canvas_nodes_are_skipped() {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\"><rect width=\"10\" height=\"10\" fill=\"green\"/><path d=\"M5000 5000 {d}\" fill=\"none\" stroke=\"black\" stroke-width=\"20\" stroke-linejoin=\"round\"/></svg>"
     );
     let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-    let t = doc.build(&Never).unwrap();
+    let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
     let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
     assert!(est.plan.work < 1_000_000, "{:?}", est.plan);
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
@@ -616,7 +616,7 @@ fn region_estimates_fit_the_estimate_limit() {
     }
     let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"128\">{body}</svg>");
     let doc = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-    let t = doc.build(&Never).unwrap();
+    let t = doc.build(&crate::Resources::NONE, &Never).unwrap();
     let open = RenderOptions {
         limits: RenderLimits { estimate_work: u64::MAX, ..RenderLimits::DEFAULT },
         ..RenderOptions::DEFAULT

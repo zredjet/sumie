@@ -495,7 +495,8 @@ impl Resolved {
 }
 
 /// 集めた stop を並べて木の stop の表にし、塗りを解く（[`finish_stops`]・[`resolve_paints`]。木を作る段の積み上げの枠を
-/// 小さくするため分ける）。`base` は文書の長さの基準（表示の領域は鎖の頭のもので置き換える）。
+/// 小さくするため分ける）。`base` は文書の長さの基準（表示の領域は鎖の頭のもので置き換える）。塗りの表は画像の節の塗り `extra` 個
+/// の容量も取る。
 #[inline(never)]
 #[allow(clippy::type_complexity, reason = "塗りと stop の表")]
 pub(crate) fn finish<'b>(
@@ -503,6 +504,7 @@ pub(crate) fn finish<'b>(
     servers: Servers<'_, '_>,
     mut gstops: MVec<'_, GStop>,
     pending: MVec<'_, Pending>,
+    extra: usize,
     base: &Base,
     budget: &'b Budget<'b>,
 ) -> Result<(MVec<'b, PaintRec>, MVec<'b, StopRec>), Error> {
@@ -510,7 +512,8 @@ pub(crate) fn finish<'b>(
     let mut stops: MVec<'b, StopRec> = MVec::with_capacity(budget, gstops.len())?;
     finish_stops(grads.as_mut_slice(), &mut gstops, &mut stops, budget)?;
     drop(gstops);
-    let mut paints: MVec<'b, PaintRec> = MVec::with_capacity(budget, pending.len())?;
+    // 塗りの表（画像の節の塗り `extra` 個を呼び手があとに足す。C7）
+    let mut paints: MVec<'b, PaintRec> = MVec::with_capacity(budget, pending.len().saturating_add(extra))?;
     let parts = Parts { grads: grads.as_slice(), pats, stops: stops.as_slice(), base };
     resolve_paints(nodes.as_mut_slice(), pending.as_slice(), &parts, &mut paints, budget)?;
     Ok((paints, stops))

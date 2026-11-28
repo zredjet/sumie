@@ -51,6 +51,8 @@ const LAYERS: &[(&str, u32, u32)] = &[
     ("limits", 0, 0),
     ("report", 0, 0),
     ("unicode", 0, 0),
+    ("pixmap", 0, 0),
+    ("image", 0, 0),
     ("geom", 1, 0),
     ("xml", 2, 0),
     ("css", 2, 1),

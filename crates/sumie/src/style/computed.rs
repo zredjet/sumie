@@ -358,6 +358,8 @@ pub(crate) struct LineStyle {
     pub(crate) markers_at: u8,
     /// 反エイリアスなし（crispEdges・optimizeSpeed。ADR-91 (4)）
     pub(crate) crisp: u8,
+    /// 画像を最近傍で写す（`image-rendering` が pixelated・crisp-edges。受け継ぐ。ADR-172）
+    pub(crate) pixelated: u8,
     /// vector-effect: non-scaling-stroke（受け継がない）
     pub(crate) non_scaling: u8,
     /// clip-rule：0 非ゼロ・1 偶奇（受け継ぐ。ADR-123）
@@ -408,6 +410,7 @@ impl LineStyle {
         stroke_first: 0,
         markers_at: MARKERS_LAST,
         crisp: 0,
+        pixelated: 0,
         non_scaling: 0,
         clip_rule: 0,
         interp_linear: 0,
@@ -514,6 +517,7 @@ pub(crate) struct PropIds {
     dashoffset: Option<PropertyId>,
     paint_order: Option<PropertyId>,
     shape_rendering: Option<PropertyId>,
+    image_rendering: Option<PropertyId>,
     vector_effect: Option<PropertyId>,
     geo: [Option<PropertyId>; GEO_SLOTS],
     d: Option<PropertyId>,
@@ -565,6 +569,7 @@ impl PropIds {
             dashoffset: lookup(b"stroke-dashoffset", false),
             paint_order: lookup(b"paint-order", false),
             shape_rendering: lookup(b"shape-rendering", false),
+            image_rendering: lookup(b"image-rendering", false),
             vector_effect: lookup(b"vector-effect", false),
             geo: GEO_NAMES.map(|n| lookup(n, false)),
             d: lookup(b"d", false),
@@ -626,6 +631,7 @@ struct Picked {
     dashoffset: Option<Specified>,
     paint_order: Option<Specified>,
     shape_rendering: Option<Specified>,
+    image_rendering: Option<Specified>,
     vector_effect: Option<Specified>,
     geo: [Option<Specified>; GEO_SLOTS],
     d: Option<Specified>,
@@ -700,6 +706,8 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.paint_order
         } else if id == ids.shape_rendering {
             &mut p.shape_rendering
+        } else if id == ids.image_rendering {
+            &mut p.image_rendering
         } else if id == ids.vector_effect {
             &mut p.vector_effect
         } else if id == ids.d {
@@ -1236,6 +1244,13 @@ fn line_style(
         &[b"auto", b"geometricPrecision", b"crispEdges", b"optimizeSpeed"],
         |l| l.crisp,
         |l, v| l.crisp = u8::from(v >= 2),
+    )?;
+    // image-rendering：pixelated と crisp-edges は最近傍（optimizeSpeed などは読む段で捨てた壊れた値。ADR-107・ADR-172）
+    kw(
+        p.image_rendering,
+        &[b"auto", b"crisp-edges", b"pixelated", b"-webkit-optimize-contrast"],
+        |l| l.pixelated,
+        |l, v| l.pixelated = u8::from(v == 1 || v == 2),
     )?;
     if let Some(s) = p.vector_effect.as_ref() {
         budget.spend(cost::OP_STEP)?;

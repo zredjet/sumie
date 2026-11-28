@@ -1,0 +1,329 @@
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::indexing_slicing,
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation
+)]
+
+//! 画像の試験（M3 の C7。ADR-172）：デコーダの口・data: の URL・同じ値の重なり・報告・誤りの移し・描く段の確かめ。
+
+use crate::cancel::Never;
+use crate::doc::Watch;
+use crate::error::{Error, Feature, InvalidReason, Later};
+use crate::style::ParseOptions;
+use crate::{ImageDecoder, ImageError, PixelSize, PixmapMut, Resources};
+use sumie_testkit::png_stored;
+
+/// testkit の無圧縮の PNG のデコーダ（呼んだ回数を数える）。
+struct TestPng {
+    calls: std::sync::atomic::AtomicU32,
+}
+
+impl TestPng {
+    fn new() -> TestPng {
+        TestPng { calls: std::sync::atomic::AtomicU32::new(0) }
+    }
+}
+
+impl ImageDecoder for TestPng {
+    fn id(&self) -> &str {
+        png_stored::ID
+    }
+
+    fn size(&self, mime: &str, data: &[u8]) -> Result<PixelSize, ImageError> {
+        if mime == "image/x-unsupported" {
+            return Err(ImageError::Unsupported);
+        }
+        if mime == "image/x-limit" {
+            return Err(ImageError::Limit);
+        }
+        let (width, height) = png_stored::size(data).ok_or(ImageError::Invalid)?;
+        Ok(PixelSize { width, height })
+    }
+
+    fn decode(&self, _mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stride = out.stride();
+        png_stored::decode(data, out.data, stride).ok_or(ImageError::Invalid)
+    }
+}
+
+fn tex(w: u32, h: u32) -> Vec<[u8; 4]> {
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = ((x * 37 + y * 91 + x * y * 7 + 13) % 256) as u8;
+            [v, (((x / 3) + (y / 2)) % 2 * 255) as u8, 255 - v, 255]
+        })
+        .collect()
+}
+
+fn url(w: u32, h: u32) -> String {
+    png_stored::data_url(w, h, &tex(w, h))
+}
+
+fn svg(body: &str) -> String {
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"60\">{body}</svg>")
+}
+
+/// 読んで木を作る（見積もり ≥ 実際と、見積もりの上限で作っても同じを確かめる）。
+fn build_with(src: &str, res: &Resources<'_>) -> Result<crate::tree::Tree, Error> {
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let est = d.estimate_build(res, &Never);
+    let mut w = Watch::default();
+    let r = d.build_watch(res, &Never, &mut w);
+    if let (Ok(e), Ok(t)) = (&est, &r) {
+        assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
+        assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);
+        assert!(t.held_bytes() <= e.result_bytes, "結果の見積もり {} < 実際 {}", e.result_bytes, t.held_bytes());
+        assert!(w.max_spend < crate::budget::CANCEL_INTERVAL);
+        let t2 = d.build(res, &Never).unwrap();
+        assert_eq!(t2.image_px.as_slice(), t.image_px.as_slice());
+    }
+    if let (Err(a), Err(b)) = (&est, &r) {
+        assert_eq!(a, b);
+    }
+    match (est, r) {
+        (Err(e), _) => Err(e),
+        (Ok(_), r) => r,
+    }
+}
+
+#[test]
+fn images_need_a_decoder_and_report_it() {
+    let doc = svg(&format!("<image href=\"{}\" width=\"20\" height=\"20\"/>", url(4, 4)));
+    let d = crate::doc::parse(doc.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert!(matches!(
+        d.estimate_build(&Resources::NONE, &Never),
+        Err(Error::Unsupported(u)) if u.feature == Feature::Image
+    ));
+    let dec = TestPng::new();
+    let t = build_with(&doc, &Resources::with_images(&dec)).unwrap();
+    assert_eq!(t.report().image_decoder(), Some(png_stored::ID));
+    assert_eq!(t.images.len(), 1);
+    assert_eq!(t.image_px.len(), 4 * 4 * 4);
+    assert_eq!(t.nodes.len(), 1);
+    // 画像のない文書は、デコーダを渡しても識別子を載せない
+    let t = build_with(&svg("<rect width=\"5\" height=\"5\"/>"), &Resources::with_images(&dec)).unwrap();
+    assert_eq!(t.report().image_decoder(), None);
+    // 外を指す href はデコーダがあっても描かずに、読まなかった参照に載せる
+    let t =
+        build_with(&svg("<image href=\"a.png\" width=\"20\" height=\"20\"/>"), &Resources::with_images(&dec)).unwrap();
+    assert_eq!(t.nodes.len(), 0);
+    assert_eq!(t.report().image_decoder(), None);
+    assert_eq!(t.report().unread_refs().map(|u| u.href.to_vec()).collect::<Vec<_>>(), vec![b"a.png".to_vec()]);
+    // 描く木に入らない画像（defs・display: none）は読まない
+    let lone = svg(&format!(
+        "<defs><image href=\"{0}\"/></defs><g style=\"display:none\"><image href=\"{0}\"/></g>",
+        "data:image/png;base64,AAAA"
+    ));
+    let t = build_with(&lone, &Resources::NONE).unwrap();
+    assert_eq!(t.nodes.len(), 0);
+}
+
+/// 大きな画像でも木を作る段の確保の山が見積もりの内（画素を詰めて写さない。C7 の照合で見つけた）。
+#[test]
+fn large_images_fit_build_estimates() {
+    let dec = TestPng::new();
+    let doc = svg(&format!(
+        "<image href=\"{}\" width=\"60\" height=\"60\"/><symbol id=\"s\"><image href=\"{}\" width=\"100%\" height=\"100%\"/></symbol><use href=\"#s\" width=\"30\" height=\"30\"/>",
+        url(128, 128),
+        url(200, 160)
+    ));
+    let t = build_with(&doc, &Resources::with_images(&dec)).unwrap();
+    assert_eq!(t.image_px.len(), (128 * 128 + 200 * 160) * 4);
+}
+
+#[test]
+fn same_data_is_decoded_once() {
+    let u = url(5, 3);
+    let doc = svg(&format!(
+        "<image id=\"a\" href=\"{u}\" width=\"10\" height=\"6\"/><use href=\"#a\" x=\"20\"/><use href=\"#a\" y=\"20\"/>\
+         <image href=\"{u}\" x=\"30\" width=\"10\" height=\"6\"/><image href=\"{}\" y=\"40\"/>",
+        url(2, 2)
+    ));
+    let dec = TestPng::new();
+    let t = build_with(&doc, &Resources::with_images(&dec)).unwrap();
+    assert_eq!(t.images.len(), 2);
+    assert_eq!(t.nodes.len(), 5);
+    // 見積もりは読まない（size だけ）。build の見張りつきと見積もりの上限つきで 1 度ずつ
+    assert_eq!(dec.calls.load(std::sync::atomic::Ordering::Relaxed), 4);
+}
+
+#[test]
+fn image_errors_map_to_document_errors() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let err = |href: &str| build_with(&svg(&format!("<image href=\"{href}\" width=\"9\" height=\"9\"/>")), &res).err();
+    let invalid = |e: Option<Error>| matches!(e, Some(Error::Invalid(i)) if i.reason == InvalidReason::Image && i.position.is_some());
+    // 壊れた data: の URL（base64 が解けない・`,` がない）と壊れた画像
+    assert!(invalid(err("data:image/png;base64,Q")));
+    assert!(invalid(err("data:image/png;base64")));
+    assert!(invalid(err("data:image/png;base64,AAAA")));
+    // MIME の型が SVG（頭の空白で needs の判定をすり抜けても）は入れ子の SVG
+    assert!(
+        matches!(err("data: image/svg+xml,%3Csvg/%3E"), Some(Error::Unsupported(u)) if u.feature == Feature::NestedSvg)
+    );
+    assert!(
+        matches!(err("data:image/svg+xml,%3Csvg/%3E"), Some(Error::Unsupported(u)) if u.feature == Feature::NestedSvg)
+    );
+    // デコーダの誤り
+    assert!(
+        matches!(err("data:image/x-unsupported,x"), Some(Error::Unsupported(u)) if u.feature == Feature::ImageFormat)
+    );
+    assert!(
+        matches!(err("data:image/x-limit,x"), Some(Error::Limit(l)) if l.resource == crate::Resource::ImageDecoder)
+    );
+}
+
+#[test]
+fn image_geometry_follows_chrome() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let bounds = |body: &str| {
+        let t = build_with(&svg(body), &res).unwrap();
+        t.nodes.as_slice().iter().map(|n| [n.bounds.x0, n.bounds.y0, n.bounds.x1, n.bounds.y1]).collect::<Vec<_>>()
+    };
+    let u = url(8, 4);
+    // auto は画像の大きさ、片方だけなら縦横の比（Chrome と同じ）
+    assert_eq!(bounds(&format!("<image href=\"{u}\" x=\"3\" y=\"4\"/>")), vec![[3.0, 4.0, 11.0, 8.0]]);
+    assert_eq!(bounds(&format!("<image href=\"{u}\" width=\"16\"/>")), vec![[0.0, 0.0, 16.0, 8.0]]);
+    // meet は表示の領域の中の画像の矩形、slice は表示の領域
+    assert_eq!(bounds(&format!("<image href=\"{u}\" width=\"20\" height=\"20\"/>")), vec![[0.0, 5.0, 20.0, 15.0]]);
+    assert_eq!(
+        bounds(&format!("<image href=\"{u}\" width=\"20\" height=\"20\" preserveAspectRatio=\"xMinYMin slice\"/>")),
+        vec![[0.0, 0.0, 20.0, 20.0]]
+    );
+    // 幅か高さが 0・負は描かない。CSS の width・height も効く。overflow は効かない
+    assert!(bounds(&format!("<image href=\"{u}\" width=\"0\" height=\"20\"/>")).is_empty());
+    assert_eq!(
+        bounds(&format!("<image href=\"{u}\" style=\"width:4px;height:4px\" preserveAspectRatio=\"none\"/>")),
+        vec![[0.0, 0.0, 4.0, 4.0]]
+    );
+    assert_eq!(
+        bounds(&format!(
+            "<image href=\"{u}\" width=\"20\" height=\"20\" preserveAspectRatio=\"xMidYMid slice\" overflow=\"visible\"/>"
+        )),
+        vec![[0.0, 0.0, 20.0, 20.0]]
+    );
+    // slice の写す部分は見える部分を外へ丸めた整数の矩形
+    let t = build_with(
+        &svg(&format!(
+            "<image href=\"{}\" x=\"3\" y=\"4\" width=\"20\" height=\"10\" preserveAspectRatio=\"xMidYMid slice\"/>",
+            url(64, 64)
+        )),
+        &res,
+    )
+    .unwrap();
+    assert_eq!(&t.paints.as_slice()[0].geom[..4], &[0.0, 16.0, 64.0, 32.0]);
+    // clipPath の中の画像は描かない。transform-box の要る変形はまだ描かない
+    let t = build_with(
+        &svg(&format!(
+            "<clipPath id=\"c\"><image href=\"{u}\" width=\"9\" height=\"9\"/></clipPath><rect width=\"9\" height=\"9\" clip-path=\"url(#c)\"/>"
+        )),
+        &res,
+    );
+    assert!(t.is_ok());
+    let r = build_with(
+        &svg(&format!(
+            "<image href=\"{u}\" width=\"9\" height=\"9\" style=\"transform-box:fill-box;transform:rotate(9deg)\"/>"
+        )),
+        &res,
+    );
+    assert!(matches!(r, Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::TransformBox)));
+}
+
+/// 描く段までの確かめ（見積もり ≥ 実際・範囲の描画が全体の切り出しと同じ・同じ入力で同じ画素）を、拡大・縮小（偶数と奇数の
+/// 段）・回す・斜め・反転・slice・pixelated・pattern・mask・marker・不透明度・clip-path の画像で。
+#[test]
+fn images_pass_render_checks() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let (u9, u8_, u63, u64_) = (url(9, 9), url(8, 8), url(63, 63), url(64, 64));
+    let docs = [
+        format!("<image href=\"{u9}\" x=\"3.3\" y=\"5.7\" width=\"50\" height=\"45\" preserveAspectRatio=\"none\"/>"),
+        format!(
+            "<image href=\"{u63}\" width=\"31\" height=\"31\" preserveAspectRatio=\"none\"/><image href=\"{u63}\" x=\"32\" width=\"16\" height=\"16\" preserveAspectRatio=\"none\"/>"
+        ),
+        format!(
+            "<image href=\"{u64_}\" x=\"3.3\" y=\"5.6\" width=\"24\" height=\"24\" preserveAspectRatio=\"none\" opacity=\".5\"/>"
+        ),
+        format!(
+            "<g transform=\"rotate(30 30 30)\"><image href=\"{u64_}\" x=\"14\" y=\"14\" width=\"32\" height=\"32\" preserveAspectRatio=\"none\"/></g>"
+        ),
+        format!(
+            "<g transform=\"matrix(0.25 0 0.4 0.3 5 5)\"><image href=\"{u64_}\" width=\"64\" height=\"64\" preserveAspectRatio=\"none\"/></g><g transform=\"translate(58 2) scale(-1 1)\"><image href=\"{u8_}\" width=\"20\" height=\"10\" preserveAspectRatio=\"none\"/></g>"
+        ),
+        format!(
+            "<image href=\"{u63}\" x=\"3\" y=\"4\" width=\"20\" height=\"10\" preserveAspectRatio=\"xMidYMid slice\"/><image href=\"{u9}\" x=\"25\" y=\"25\" width=\"30\" height=\"30\" style=\"image-rendering:pixelated\"/>"
+        ),
+        format!(
+            "<pattern id=\"p\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><image href=\"{u8_}\" width=\"20\" height=\"20\" preserveAspectRatio=\"none\"/></pattern><rect width=\"50\" height=\"50\" fill=\"url(#p)\"/>"
+        ),
+        format!(
+            "<mask id=\"m\"><image href=\"{u8_}\" width=\"40\" height=\"40\" preserveAspectRatio=\"none\"/></mask><rect width=\"40\" height=\"40\" fill=\"#06c\" mask=\"url(#m)\"/><clipPath id=\"c\"><circle cx=\"45\" cy=\"45\" r=\"12\"/></clipPath><image href=\"{u9}\" x=\"30\" y=\"30\" width=\"30\" height=\"30\" clip-path=\"url(#c)\"/>"
+        ),
+        format!(
+            "<marker id=\"k\" markerWidth=\"10\" markerHeight=\"10\" refX=\"5\" refY=\"5\"><image href=\"{u8_}\" width=\"10\" height=\"10\"/></marker><path d=\"M10 10L50 30L20 50\" stroke=\"#000\" marker-mid=\"url(#k)\" marker-end=\"url(#k)\"/>"
+        ),
+    ];
+    let mut reached = 0;
+    for doc in &docs {
+        for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [4, 2, 0, 9], [8, 40, 40, 0], [6, 13, 3, 2]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(svg(doc).as_bytes());
+            let out = crate::fuzzing::render_ops_with(&data, &res);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{doc} {head:?}");
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 45, "{reached}");
+}
+
+/// ファズの画像のデコーダの誤りの道（Invalid・Limit・Unsupported と、α を超える画素の切り詰め）も確かめの終わりまで落ちない。
+#[test]
+fn fuzz_decoder_paths_are_checked() {
+    for mode in 0u8..6 {
+        let body = [5u8, 7, mode, 200, 10, 30, 100, 0, 0, 0, 255];
+        let href = format!("data:image/x-sumie-fuzz;base64,{}", png_stored::base64(&body));
+        let doc = svg(&format!(
+            "<image href=\"{href}\" x=\"2\" y=\"3\" width=\"40\" height=\"30\" preserveAspectRatio=\"none\"/>"
+        ));
+        let mut data = vec![1u8, 2, 3, 4];
+        data.extend_from_slice(doc.as_bytes());
+        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{mode}");
+        assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok, "{mode}");
+    }
+}
+
+/// 行の多い画像の段 0（写す部分の写しは行ごとに払う）と、全体でない部分の段でも、計画の手間・山・持ち続ける量が見積もりの内
+/// （C7 の大きな画像の計測で見つけた）。
+#[test]
+fn tall_images_fit_plan_estimates() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let tall = url(2, 3000);
+    for body in [
+        format!("<image href=\"{tall}\" width=\"4\" height=\"60\" preserveAspectRatio=\"none\"/>"),
+        format!("<image href=\"{tall}\" width=\"4\" height=\"3000\" preserveAspectRatio=\"none\"/>"),
+        format!("<image href=\"{tall}\" width=\"20\" height=\"10\" preserveAspectRatio=\"xMidYMid slice\"/>"),
+        format!(
+            "<g transform=\"rotate(10)\"><image href=\"{tall}\" x=\"20\" width=\"4\" height=\"40\" preserveAspectRatio=\"none\"/></g>"
+        ),
+    ] {
+        let doc = svg(&body);
+        let t = build_with(&doc, &res).unwrap();
+        let opts = crate::plan::RenderOptions::DEFAULT;
+        let e = t.estimate(&opts, &Never).unwrap();
+        let mut w = Watch::default();
+        let p = t.plan_watch(&opts, crate::plan::Quality::DEFAULT, &Never, &mut w).unwrap();
+        assert!(w.work <= e.plan.work, "計画の手間 {} > 見積もり {}: {body}", w.work, e.plan.work);
+        assert!(w.peak <= e.plan.peak_bytes, "計画の山 {} > 見積もり {}: {body}", w.peak, e.plan.peak_bytes);
+        assert!(p.held_bytes() <= e.plan.result_bytes, "{body}");
+    }
+}

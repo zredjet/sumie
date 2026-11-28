@@ -21,12 +21,7 @@ pub struct Size {
     pub height: f64,
 }
 
-/// 画素の大きさ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PixelSize {
-    pub width: u32,
-    pub height: u32,
-}
+pub use crate::pixmap::PixelSize;
 
 /// 文書の大きさの決まり方。
 #[derive(Debug, Clone, Copy, PartialEq)]

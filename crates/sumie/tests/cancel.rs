@@ -121,11 +121,11 @@ fn stages_stop_when_cancelled() {
     let svg = heavy_svg();
     let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let opts = RenderOptions::DEFAULT;
-    let tree: Tree = doc.build(&Never).unwrap();
+    let tree: Tree = doc.build(&sumie::Resources::NONE, &Never).unwrap();
     let plan = tree.plan(&opts, &Never).unwrap();
     let region = PixelRect { x: 50, y: 30, width: 120, height: 90 };
     check_stage("木を作る段", &|c| {
-        let t = doc.build(c)?;
+        let t = doc.build(&sumie::Resources::NONE, c)?;
         draw(&t.plan(&opts, &Never)?, None, &Never)
     });
     check_stage("見積もりと計画", &|c| draw(&tree.plan(&opts, c)?, None, &Never));
@@ -140,7 +140,7 @@ fn raised_flag_on_small_documents() {
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"4\" height=\"4\" fill=\"red\"/></svg>";
     let flag = std::sync::atomic::AtomicBool::new(true);
     let doc = sumie::parse(svg, &ParseOptions::DEFAULT, &flag).unwrap();
-    let tree = doc.build(&flag).unwrap();
+    let tree = doc.build(&sumie::Resources::NONE, &flag).unwrap();
     let plan = tree.plan(&RenderOptions::DEFAULT, &flag).unwrap();
     let (px, heap) = measure(|| draw(&plan, None, &flag).map(|px| digest(&px)));
     assert_eq!(heap.current, 0);

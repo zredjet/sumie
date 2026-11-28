@@ -7,41 +7,13 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::error::{Error, Invalid, InvalidReason, Stage};
 use crate::mem::{MVec, Plain};
+use crate::pixmap::PixmapMut;
 use crate::plan::{
     ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END, ITEM_CLIP_PAINT, ITEM_CLIP_POP,
     ITEM_CLIP_SET, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
 };
 use crate::raster::{PixelBox, Scan, coverage_alpha, fill_region};
 use crate::tree::Tree;
-
-/// 出力の画素（RGBA8 の乗算済み。行のバイト数 `stride` ≥ 幅 × 4）。描く前に全体を透明にする（FR-OUT-04）。
-#[derive(Debug)]
-pub struct PixmapMut<'a> {
-    data: &'a mut [u8],
-    width: u32,
-    height: u32,
-    stride: usize,
-}
-
-impl<'a> PixmapMut<'a> {
-    /// 画素の並びを包む（大きさと行のバイト数が合わなければ `Invalid`（呼び手の誤り））。
-    pub fn new(data: &'a mut [u8], width: u32, height: u32, stride: usize) -> Result<PixmapMut<'a>, Error> {
-        let row = (width as usize).checked_mul(4).ok_or_else(argument)?;
-        let need = stride.checked_mul(height as usize).ok_or_else(argument)?;
-        if width == 0 || height == 0 || stride < row || data.len() < need {
-            return Err(argument());
-        }
-        Ok(PixmapMut { data, width, height, stride })
-    }
-
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-}
 
 /// 画素の範囲（`x`・`y` から幅 `width`・高さ `height`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +223,9 @@ pub(crate) struct View<'a> {
     pub(crate) stops: &'a [crate::paint::grad::PlanStop],
     pub(crate) tiles: &'a [crate::plan::tile::PlanTile],
     pub(crate) tile_px: &'a [u8],
+    /// 画像の段とその画素（C7）
+    pub(crate) levels: &'a [crate::plan::image::PlanLevel],
+    pub(crate) level_px: &'a [u8],
     pub(crate) max_item_edges: u64,
     pub(crate) background: [u8; 4],
     pub(crate) limits: crate::limits::RenderLimits,
@@ -267,6 +242,8 @@ impl Plan {
             stops: self.stops.as_slice(),
             tiles: self.tiles.as_slice(),
             tile_px: self.tile_px.as_slice(),
+            levels: self.levels.as_slice(),
+            level_px: self.level_px.as_slice(),
             max_item_edges: self.max_item_edges,
             background: self.background,
             limits: self.limits,
@@ -363,8 +340,8 @@ impl View<'_> {
             }
             // グラデーションの塗りは画素ごとに色を求める（C3）
             if let Some(sh) = self.shaders.get(it.shader as usize) {
-                work = work.saturating_add(b.area().saturating_mul(cost::shader_pixel(
-                    sh.kind == crate::tree::GRAD_PATTERN,
+                work = work.saturating_add(b.area().saturating_mul(crate::plan::shader_cost(
+                    sh.kind,
                     u64::from(sh.stops[1]),
                     sh.linear_rgb != 0,
                 )));
@@ -670,8 +647,8 @@ impl View<'_> {
                         cost::PAINT_PIXEL
                     };
                     let per = match shader {
-                        Some(sh) if !clip_paint => per.saturating_add(cost::shader_pixel(
-                            sh.kind == crate::tree::GRAD_PATTERN,
+                        Some(sh) if !clip_paint => per.saturating_add(crate::plan::shader_cost(
+                            sh.kind,
                             u64::from(sh.stops[1]),
                             sh.linear_rgb != 0,
                         )),
@@ -703,6 +680,8 @@ impl View<'_> {
                                     if cov > 0
                                         && let Some(src) = if sh.kind == crate::tree::GRAD_PATTERN {
                                             crate::plan::tile::shade(sh, self.tiles, self.tile_px, xi, y)
+                                        } else if sh.kind == crate::tree::GRAD_IMAGE {
+                                            crate::plan::image::shade(sh, self.levels, self.level_px, xi, y)
                                         } else {
                                             crate::paint::grad::shade(sh, stops, origin, xi, y)
                                         }
@@ -949,6 +928,8 @@ fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn Cancel) -> 
             stops: plan.stops.as_slice(),
             tiles: plan.tiles.as_slice(),
             tile_px: lo,
+            levels: plan.levels.as_slice(),
+            level_px: plan.level_px.as_slice(),
             max_item_edges: max_edges,
             background: [0; 4],
             limits: plan.limits,

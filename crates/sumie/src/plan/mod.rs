@@ -12,6 +12,7 @@
 //!   (|Δx| + |Δy|) / 1 画素 + 4 と 行の数 × (幅 + 3) の小さい方）から求める。
 //!   同じ形の式なので、全体に含まれる範囲の見積もりは `RenderEstimate.render` を超えない（FR-OUT-06）
 
+pub(crate) mod image;
 mod marks;
 pub(crate) mod tile;
 
@@ -201,6 +202,18 @@ pub struct Plan {
     pub(crate) tile_px: Frozen<u8>,
     /// タイルを描く順（内のタイルが先。描く段の口が計画の終わりに描く。C4）
     pub(crate) tile_order: Frozen<u32>,
+    /// 画像の段と、その画素（乗算済みの RGBA8。段 0 は木の画像の写し。C7。ADR-172）
+    pub(crate) levels: Frozen<image::PlanLevel>,
+    pub(crate) level_px: Frozen<u8>,
+}
+
+/// 塗りの画素 1 つの色を求める手間（グラデーション・pattern・画像。描く段・範囲の見積もり・全体の見積もりが同じ式を払う）。
+pub(crate) fn shader_cost(kind: u8, stops: u64, linear: bool) -> u64 {
+    if kind == crate::tree::GRAD_IMAGE {
+        image::PIXEL
+    } else {
+        cost::shader_pixel(kind == crate::tree::GRAD_PATTERN, stops, linear)
+    }
 }
 
 /// 背景を塗る手間（`pixels` 画素。透明なら 0。描く段と範囲の見積もりの式）。
@@ -220,6 +233,8 @@ impl Plan {
             .saturating_add(self.tiles.bytes())
             .saturating_add(self.tile_px.bytes())
             .saturating_add(self.tile_order.bytes())
+            .saturating_add(self.levels.bytes())
+            .saturating_add(self.level_px.bytes())
     }
 
     /// 画素の大きさ。
@@ -1403,6 +1418,8 @@ pub(crate) struct Totals {
     mark_rects: u64,
     mark_rstack: u64,
     mark_steps: u64,
+    /// 画像の段の数（見積もりの鍵の数。計画の段の表と鍵の表の容量。C7）
+    levels: u64,
 }
 
 /// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・箱・外のタイル）。
@@ -1529,7 +1546,13 @@ impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
 struct EstTiles<'b> {
     keys: SortedMap<'b, tile::TileKey, u32>,
     tiles: MVec<'b, tile::PlanTile>,
+    /// 画像の段の鍵（計画と同じに引くか足す。C7）
+    levels: SortedMap<'b, image::LevelKey, u32>,
 }
+
+/// 画像の塗りの項目 1 つの手間（段を選び、鍵を引くか足し、塗りを積む）。鍵の表の挿し込みは段の数ぶんずらしうるので、見積もり
+/// が段の数で足す。
+const LEVEL_REQ_WORK: u64 = cost::OP_STEP * 32 + cost::copy(SHADER_BYTES) + push_cost(SHADER_BYTES);
 
 /// タイルを描く切れ端の数の上限（窓が格子の端を縦横ともにまたぐと 2 × 2。C4）。
 const TILE_PIECES: u64 = 4;
@@ -1797,7 +1820,11 @@ impl Tree {
         let mut tot = Totals::default();
         let est_budget = budget_ref(budget);
         // 描く木の仕事と、pattern のタイルの仕事（タイルの中身の入れ子は仕事を足す。計画と同じ。C4）
-        let mut et = EstTiles { keys: SortedMap::new(est_budget), tiles: MVec::new(est_budget) };
+        let mut et = EstTiles {
+            keys: SortedMap::new(est_budget),
+            tiles: MVec::new(est_budget),
+            levels: SortedMap::new(est_budget),
+        };
         let main = EstJob {
             ops: self.ops.as_slice().get(..self.main_ops as usize).unwrap_or(&[]),
             frame: DrawFrame::canvas(scale),
@@ -1853,6 +1880,37 @@ impl Tree {
                 .saturating_add(grow_bytes(n_tiles, size_of::<(tile::TileKey, u32)>() as u64))
                 .saturating_add(grow_bytes(n_tiles, size_of::<TileEst>() as u64))
         };
+        // 画像の段（C7）：段ごとに前もって縮める手間・一時の山・持ち続ける画素と、段の表と鍵の表（見積もりの段が 1 つずつ足して
+        // 伸ばす分も）
+        let (mut level_work, mut level_peak, mut level_px) = (0u64, 0u64, 0u64);
+        for key in et.levels.keys() {
+            budget.spend(cost::OP_STEP)?;
+            let Some(img) = self.images.as_slice().get(key.image as usize) else { continue };
+            let (w, p, o) = image::level_cost(img, &key.src, key.k);
+            level_work = level_work.saturating_add(w);
+            level_peak = level_peak.max(p);
+            level_px = level_px.saturating_add(o);
+        }
+        let n_levels = et.levels.len() as u64;
+        tot.levels = n_levels;
+        let level_tables = if n_levels == 0 {
+            0
+        } else {
+            use crate::doc::weights::grow_bytes;
+            n_levels
+                .saturating_mul(
+                    (size_of::<image::PlanLevel>() as u64).saturating_add(size_of::<(image::LevelKey, u32)>() as u64),
+                )
+                .saturating_add(grow_bytes(n_levels, size_of::<(image::LevelKey, u32)>() as u64))
+        };
+        if n_levels > 0 {
+            tot.plan_work = tot
+                .plan_work
+                .saturating_add(level_work)
+                .saturating_add(n_levels.saturating_mul(cost::OP_STEP.saturating_mul(4)))
+                .saturating_add(cost::fill(level_px))
+                .saturating_add(cost::ALLOC_STEP.saturating_mul(4));
+        }
         drop(et);
         // 描く節の数（pattern のタイルの中身の描き直しを含む。見積もりのタイル ⊇ 計画のタイル。requirements.md の上限の
         // 「描く節の数」。ADR-150）
@@ -1931,7 +1989,9 @@ impl Tree {
             .saturating_add(stop_bytes)
             .saturating_add(tile_bytes)
             .saturating_add(tile_px)
-            .saturating_add(tot.tiles.saturating_mul(4));
+            .saturating_add(tot.tiles.saturating_mul(4))
+            .saturating_add(level_px)
+            .saturating_add(n_levels.saturating_mul(size_of::<image::PlanLevel>() as u64));
         let plan = Estimate {
             work: tot
                 .plan_work
@@ -1953,7 +2013,10 @@ impl Tree {
                 .saturating_add(marks_bytes(&tot, self.templates.len() as u64, !self.markers.is_empty()))
                 .saturating_add(dep_bytes)
                 .saturating_add(order_bytes)
-                .saturating_add(tile_peak),
+                .saturating_add(tile_peak)
+                // 画像の段（C7）：鍵の表と、前もって縮める一時の山
+                .saturating_add(level_tables)
+                .saturating_add(level_peak),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号
@@ -2108,11 +2171,32 @@ impl Tree {
                 let Some(rec) = paint_rec(self, n, side, flag) else { continue };
                 tot.shaders = tot.shaders.saturating_add(1);
                 tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK);
-                tot.render_work = tot.render_work.saturating_add(b.bbox.area().saturating_mul(cost::shader_pixel(
-                    rec.kind == crate::tree::GRAD_PATTERN,
+                tot.render_work = tot.render_work.saturating_add(b.bbox.area().saturating_mul(shader_cost(
+                    rec.kind,
                     u64::from(rec.stops[1]),
                     rec.linear_rgb != 0,
                 )));
+                // 画像：計画と同じ鍵で段を引くか足す（C7）
+                if rec.kind == crate::tree::GRAD_IMAGE
+                    && let Some(t) = t_node
+                    && let Some(img) = self.images.as_slice().get(rec.stops[0] as usize)
+                    && let Some(src) = image::src_of(rec, img)
+                {
+                    let m = image::src_matrix(&t, rec, &src);
+                    let k = image::select(&src, &m, rec.spread == crate::tree::IMAGE_PIXELATED);
+                    let key = image::LevelKey { image: rec.stops[0], k, src };
+                    let n_levels = et.levels.len() as u64;
+                    tot.plan_work = tot
+                        .plan_work
+                        .saturating_add(LEVEL_REQ_WORK)
+                        .saturating_add(cost::search(n_levels))
+                        .saturating_add(cost::copy(n_levels.saturating_mul(size_of::<(image::LevelKey, u32)>() as u64)))
+                        .saturating_add(push_cost(size_of::<image::PlanLevel>() as u64));
+                    if et.levels.get(&key)?.is_none() {
+                        let at = u32::try_from(n_levels).map_err(|_| budget.too_large())?;
+                        et.levels.insert_first(key, at)?;
+                    }
+                }
                 // pattern：計画と同じ鍵でタイルを引くか足す（窓は節の箱から：計画の項目の箱を含む。C4）
                 if rec.kind == crate::tree::GRAD_PATTERN
                     && let Some(t) = t_node
@@ -2291,6 +2375,16 @@ impl Tree {
             let rule = u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0);
             // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
             let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
+                Some(rec) if rec.kind == crate::tree::GRAD_IMAGE => {
+                    let lv = LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
+                    match push_image(self, rec, &t, color[3], (bbox.x0, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
+                        Some(at) => at,
+                        None => {
+                            cx.edges.truncate(start);
+                            continue;
+                        }
+                    }
+                }
                 Some(rec) if rec.kind == crate::tree::GRAD_PATTERN => {
                     let req = TileReq { rec, t: &t, alpha: color[3], bbox, outer: st.tile, node: op.a };
                     match push_pattern(req, &mut *cx.tiles, &mut *cx.keys, &mut *cx.deps, &mut *cx.shaders, b)? {
@@ -2373,6 +2467,8 @@ impl Tree {
         let mut keys: SortedMap<'_, tile::TileKey, u32> = SortedMap::with_capacity(b, cap(tot.tiles)?)?;
         let mut deps: MVec<'_, tile::TileDep> = MVec::with_capacity(b, cap(tot.tile_deps)?)?;
         let mut masks = plan_masks(self, opts.scale, cap(tot.tile_masks)?, b)?;
+        // 画像の段と鍵（C7。容量は見積もりの鍵の数：計画の段はその内）
+        let (mut levels, mut level_keys) = level_tables(b, tot.levels)?;
         let root = root_layer(self);
         let nodes = self.nodes.as_slice();
         let ops_all = self.ops.as_slice();
@@ -2409,6 +2505,8 @@ impl Tree {
                     tiles: &mut tiles,
                     keys: &mut keys,
                     deps: &mut deps,
+                    levels: &mut levels,
+                    level_keys: &mut level_keys,
                     poly: &mut poly,
                     scratch: &mut scratch,
                     dashbuf: &mut dashbuf,
@@ -2431,7 +2529,16 @@ impl Tree {
             }
             job = job.saturating_add(1);
         }
-        drop((poly, scratch, dashbuf, devbuf, head, dash_scaled, layers, keys));
+        // 1 つずつ捨てる（組にすると積み上げの枠に組の写しが乗る）
+        drop(poly);
+        drop(scratch);
+        drop(dashbuf);
+        drop(devbuf);
+        drop(head);
+        drop(dash_scaled);
+        drop(layers);
+        drop(keys);
+        drop(level_keys);
         // 上限の容量で取った置き場を、使った長さに詰めて写す（計画が持ち続ける量を実際の量にする。単位 2 のレビュー）
         let exact = |v: MVec<'_, Edge>| -> Result<Frozen<Edge>, Error> {
             let mut e: MVec<'_, Edge> = MVec::with_capacity(b, v.len())?;
@@ -2439,7 +2546,7 @@ impl Tree {
             Ok(e.freeze())
         };
         let edges = exact(edges)?;
-        let parts = PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps };
+        let parts = PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels };
         self.finish_plan(parts, px, opts, b)
     }
 
@@ -2452,7 +2559,8 @@ impl Tree {
         opts: &RenderOptions,
         b: &Budget<'_>,
     ) -> Result<Plan, Error> {
-        let PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps } = parts;
+        let PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels } = parts;
+        let (levels, level_px) = self.build_levels(levels, b)?;
         // タイルを描く順（内のタイルが先）と、窓の画素の置き場の位置（描く順に足す。画素は描く段の口が描く。C4）
         let mut tiles = tiles;
         let order = tile::order(tiles.len(), deps.as_slice(), b)?;
@@ -2480,7 +2588,40 @@ impl Tree {
             tiles: tiles.freeze(),
             tile_px: MVec::new(b).freeze(),
             tile_order: order.freeze(),
+            levels,
+            level_px,
         })
+    }
+
+    /// 画像の段の画素を作る（段の表の順に置き場に詰める。段 0 は木の画像の写し、ほかは前もって縮める。C7）。
+    #[inline(never)]
+    fn build_levels(
+        &self,
+        mut levels: MVec<'_, image::PlanLevel>,
+        b: &Budget<'_>,
+    ) -> Result<(Frozen<image::PlanLevel>, Frozen<u8>), Error> {
+        let b = budget_ref(b);
+        let mut total = 0u64;
+        for l in levels.as_mut_slice() {
+            b.spend(cost::OP_STEP)?;
+            l.off = total;
+            total = total.saturating_add(u64::from(l.w).saturating_mul(u64::from(l.h)).saturating_mul(4));
+        }
+        let mut px: MVec<'_, u8> = MVec::with_capacity(b, usize::try_from(total).map_err(|_| b.too_large())?)?;
+        px.resize_to(px.capacity(), 0)?;
+        let src = self.image_px.as_slice();
+        for l in levels.as_slice() {
+            b.spend(cost::OP_STEP)?;
+            let Some(img) = self.images.as_slice().get(l.image as usize) else { continue };
+            let s0 = usize::try_from(img.off).unwrap_or(usize::MAX);
+            let n0 = usize::try_from(u64::from(img.w).saturating_mul(u64::from(img.h)).saturating_mul(4)).unwrap_or(0);
+            let Some(s) = src.get(s0..s0.saturating_add(n0)) else { continue };
+            let o0 = usize::try_from(l.off).unwrap_or(usize::MAX);
+            let n = usize::try_from(u64::from(l.w).saturating_mul(u64::from(l.h)).saturating_mul(4)).unwrap_or(0);
+            let Some(out) = px.as_mut_slice().get_mut(o0..o0.saturating_add(n)) else { continue };
+            image::build(s, img, &l.src, l.k, out, b)?;
+        }
+        Ok((levels.freeze(), px.freeze()))
     }
 }
 
@@ -2494,6 +2635,9 @@ struct PlanCx<'a, 'b> {
     tiles: &'a mut MVec<'b, tile::PlanTile>,
     keys: &'a mut SortedMap<'b, tile::TileKey, u32>,
     deps: &'a mut MVec<'b, tile::TileDep>,
+    /// 画像の段と鍵（C7）
+    levels: &'a mut MVec<'b, image::PlanLevel>,
+    level_keys: &'a mut SortedMap<'b, image::LevelKey, u32>,
     poly: &'a mut PolyBuf<'b>,
     scratch: &'a mut PolyBuf<'b>,
     dashbuf: &'a mut PolyBuf<'b>,
@@ -2555,6 +2699,7 @@ struct PlanParts<'b> {
     main_items: u32,
     tiles: MVec<'b, tile::PlanTile>,
     deps: MVec<'b, tile::TileDep>,
+    levels: MVec<'b, image::PlanLevel>,
 }
 
 /// 描く木の mask（描く座標系の画素の中心を領域の座標系へ戻す変形。ADR-123）。タイルの中身の mask の分（`extra`）の容量も取る。
@@ -2646,6 +2791,64 @@ fn push_pattern(
 /// pattern の塗りの項目 1 つの手間（格子を求めて鍵を引くか足し、依存の辺と塗りを積む）。鍵の表の挿し込みはタイルの数ぶん
 /// ずらしうるので、見積もりがタイルの数で足す。
 const TILE_REQ_WORK: u64 = cost::OP_STEP * 24 + cost::copy(SHADER_BYTES) + push_cost(SHADER_BYTES);
+
+/// 画像の段の表と鍵の表（容量 `n`。計画の積み上げの枠を小さくするため分ける。C7）。
+#[inline(never)]
+#[allow(clippy::type_complexity, reason = "段の表と鍵の表")]
+fn level_tables<'b>(
+    b: &'b Budget<'b>,
+    n: u64,
+) -> Result<(MVec<'b, image::PlanLevel>, SortedMap<'b, image::LevelKey, u32>), Error> {
+    let n = usize::try_from(n).map_err(|_| b.too_large())?;
+    Ok((MVec::with_capacity(b, n)?, SortedMap::with_capacity(b, n)?))
+}
+
+/// 画像の段の表と鍵（[`push_image`]）。
+struct LevelParts<'a, 'b> {
+    levels: &'a mut MVec<'b, image::PlanLevel>,
+    keys: &'a mut SortedMap<'b, image::LevelKey, u32>,
+}
+
+/// 画像の塗りの項目（段を選んで引くか足し、塗りを積む。`t` は節の座標 → 描く画素、`alpha` は節の α（畳んだ不透明度）、
+/// `at` は項目の箱の左（固定小数の歩みの始めの列）と pattern のタイルの中か。描くものがなければ None。C7）。
+#[allow(clippy::too_many_arguments, reason = "段の表と塗りの表")]
+fn push_image(
+    tree: &Tree,
+    rec: &crate::tree::PaintRec,
+    t: &Transform,
+    alpha: f64,
+    at: (i64, bool),
+    lv: LevelParts<'_, '_>,
+    shaders: &mut MVec<'_, crate::paint::grad::Shader>,
+    b: &Budget<'_>,
+) -> Result<Option<u32>, Error> {
+    b.spend(LEVEL_REQ_WORK)?;
+    let Some(img) = tree.images.as_slice().get(rec.stops[0] as usize) else { return Ok(None) };
+    let Some(src) = image::src_of(rec, img) else { return Ok(None) };
+    let m = image::src_matrix(t, rec, &src);
+    if !m.finite() {
+        return Ok(None);
+    }
+    let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
+    let k = image::select(&src, &m, nearest);
+    let key = image::LevelKey { image: rec.stops[0], k, src };
+    let (w, h) = image::level_dims(src.w, src.h, k);
+    let li = match lv.keys.get(&key)?.copied() {
+        Some(i) => i,
+        None => {
+            let i = u32::try_from(lv.levels.len()).map_err(|_| b.too_large())?;
+            lv.levels.push(image::PlanLevel { off: 0, w, h, image: rec.stops[0], k, src })?;
+            lv.keys.insert_first(key, i)?;
+            i
+        }
+    };
+    let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
+    let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
+    let Some(sh) = image::shader(&m, &src, (li, w, h), nearest, at.1, at.0, opacity) else { return Ok(None) };
+    let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
+    shaders.push(sh)?;
+    Ok(Some(at))
+}
 
 /// 節の塗りか線のグラデーション（塗るときだけ。単色なら None）。
 fn paint_rec<'a>(tree: &'a Tree, n: &PathNode, side: usize, flag: u8) -> Option<&'a crate::tree::PaintRec> {

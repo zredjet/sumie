@@ -9,6 +9,7 @@ mod compare_sumie;
 mod corpus;
 mod corpus_real;
 mod css_sweep;
+mod decoder;
 mod gen_disallowed;
 mod gen_heavy;
 mod image;
@@ -98,7 +99,7 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
     let scale = corpus::num_arg::<u32>(args, "--scale", 1)?.max(1);
     let svg = std::fs::read(&input).map_err(|e| e.to_string())?;
     match compare_sumie::render_sumie(&svg, scale) {
-        compare_sumie::Drawn::Image(img) => {
+        compare_sumie::Drawn::Image(img, _) => {
             image::write_png(&output, &img)?;
             println!("{}×{}", img.w, img.h);
             Ok(())

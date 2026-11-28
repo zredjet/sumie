@@ -19,7 +19,7 @@ use crate::cost;
 use crate::css::sheet::{Sheet, SheetBuilder};
 use crate::error::{Error, Stage};
 use crate::limits::Limits;
-use crate::mem::MVec;
+use crate::mem::{Frozen, MVec};
 use crate::report::{Report, ReportBuilder};
 use crate::style::ParseOptions;
 use crate::style::cascade::{SRC_SHEET, SRC_STORE};
@@ -41,6 +41,8 @@ pub struct Document<'s> {
     pub(crate) ids: Ids,
     pub(crate) refs: Refs,
     pub(crate) needs: Needs,
+    /// 描く木に入りうる data: のラスターの画像の要素（文書の順。ADR-172）
+    pub(crate) images: Frozen<u32>,
     pub(crate) size: SizeRule,
     pub(crate) limits: Limits,
     /// 既定の文字の大きさ（`StyleDefaults::font_size`。計算した値の `medium` と根の要素の親の文字の大きさ）
@@ -100,6 +102,7 @@ impl<'s> Document<'s> {
             self.styles.bytes(),
             self.ids.bytes(),
             self.refs.bytes(),
+            self.images.bytes(),
             self.report.bytes(),
         ]
         .iter()
@@ -200,7 +203,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         styles
     };
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
-    let needs = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
+    let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
     Ok(Document {
         input: svg,
@@ -210,6 +213,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         ids,
         refs,
         needs,
+        images,
         size,
         limits: opts.limits,
         font_size: opts.style.font_size,

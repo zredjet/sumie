@@ -201,7 +201,7 @@ fn estimate_build_checks_instances_and_needs() {
     let est = |body: &str| {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">{body}</svg>");
         let doc = parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        doc.estimate_build(&Never)
+        doc.estimate_build(&crate::Resources::NONE, &Never)
     };
     assert!(est("<rect/>").is_ok());
     // use の爆弾（2^25 を超える展開）
@@ -238,7 +238,7 @@ fn estimate_build_checks_instances_and_needs() {
         let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {attrs}><image href=\"a.png\"/></svg>");
         let doc = parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
         assert!(
-            matches!(doc.estimate_build(&Never), Err(Error::Unsupported(u)) if u.feature == crate::error::Feature::Image),
+            matches!(doc.estimate_build(&crate::Resources::NONE, &Never), Err(Error::Unsupported(u)) if u.feature == crate::error::Feature::Image),
             "{attrs}"
         );
     }

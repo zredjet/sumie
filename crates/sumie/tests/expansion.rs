@@ -285,7 +285,7 @@ fn write_def(d: &Def, i: usize, out: &mut String) {
 fn sumie_instances(svg: &str) -> u64 {
     let opts = ParseOptions { limits: Limits { instances: 0, ..Limits::DEFAULT }, ..ParseOptions::DEFAULT };
     let d = sumie::parse(svg.as_bytes(), &opts, &Never).unwrap();
-    match d.estimate_build(&Never) {
+    match d.estimate_build(&sumie::Resources::NONE, &Never) {
         Err(Error::Limit(l)) if l.resource == Resource::Instances => l.needed,
         other => panic!("{other:?}"),
     }

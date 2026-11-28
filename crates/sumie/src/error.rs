@@ -56,6 +56,8 @@ pub enum Resource {
     CanvasPixels,
     /// 描く節の数（`RenderLimits::render_nodes`）
     RenderNodes,
+    /// 呼び手の画像のデコーダの上限（[`crate::ImageError::Limit`]。`needed`・`allowed` は 0。ADR-172）
+    ImageDecoder,
 }
 
 /// 段（どこで断ったか）。
@@ -98,6 +100,8 @@ pub enum Feature {
     Image,
     /// `data:image/svg+xml` の入れ子の SVG
     NestedSvg,
+    /// 呼び手の画像のデコーダが読めない形式（[`crate::ImageError::Unsupported`]。ADR-172）
+    ImageFormat,
     /// 文字があるのにフォントの集まりが空
     TextWithoutFonts,
     /// まだ描かない機能（M2〜M6 の一時の印。M7 までになくす。ADR-89 (1)）
@@ -130,7 +134,7 @@ pub enum Later {
     TransformBox,
     /// `offset-path`・道のある `offset`（Motion Path。M7。ADR-113 (1)）
     CssTransform,
-    /// 根の背景の画像の層（`data:` の画像と `image()`。デコーダを渡す口と同じ M3）
+    /// 根の背景の画像の層（`data:` の画像と `image()`。CSS の画像の層と同じ M7。ADR-113 (1)。`<image>` は M3 の C7 で描く）
     BackgroundImage,
     /// 値の分からない `@supports` の条件（sumie が形を確かめずに受ける値の宣言。`mask` などの細かく確かめないプロパティ・
     /// CSS の箱のプロパティの読めない部品・`offset` の道・`clip-path` と `filter` の関数）の規則の宣言が、要素の値を決める
@@ -164,6 +168,8 @@ pub enum InvalidReason {
     Xml,
     /// 外側の svg の幅か高さが 0 か負（ADR-64 (8)）
     Size,
+    /// 壊れた画像（`data:` の URL が解けない・呼び手の画像のデコーダが壊れていると言う。ADR-172）
+    Image,
 }
 
 impl Error {
