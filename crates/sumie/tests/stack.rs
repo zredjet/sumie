@@ -101,7 +101,10 @@ fn reference_chains_on_a_small_stack() {
     let x = "xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"";
     let mut uses = format!("<svg {x}><defs><rect id=\"u0\"/>");
     let mut pats = format!("<svg {x}><defs><pattern id=\"p0\"/>");
-    let mut grads = format!("<svg {x}><defs><linearGradient id=\"g0\"/>");
+    // グラデーションの鎖は先に stop を置き、大きさのある図形で塗る（木を作る段が 10 万段の鎖を解く）
+    let mut grads = format!(
+        "<svg {x}><defs><linearGradient id=\"g0\"><stop offset=\"0\" stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient>"
+    );
     for i in 1..n {
         uses.push_str(&format!("<g id=\"u{i}\"><use href=\"#u{}\"/></g>", i - 1));
         pats.push_str(&format!("<pattern id=\"p{i}\"><rect fill=\"url(#p{})\"/></pattern>", i - 1));
@@ -109,7 +112,7 @@ fn reference_chains_on_a_small_stack() {
     }
     uses.push_str(&format!("</defs><use href=\"#u{}\"/></svg>", n - 1));
     pats.push_str(&format!("</defs><rect fill=\"url(#p{})\"/></svg>", n - 1));
-    grads.push_str(&format!("</defs><rect fill=\"url(#g{})\"/></svg>", n - 1));
+    grads.push_str(&format!("</defs><rect width=\"4\" height=\"4\" fill=\"url(#g{})\"/></svg>", n - 1));
     // defs の中の鎖は描く参照の分だけ数えるので、展開の数は 2n ほどで上限の内
     for src in [uses, pats, grads] {
         assert_eq!(parse_small(src, Limits::DEFAULT), (Ok(()), Ok(()), Some(Ok(()))));

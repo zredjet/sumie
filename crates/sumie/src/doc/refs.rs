@@ -1166,7 +1166,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
     }
     // 輪を取り除き、展開の数を求める
     let start = start.freeze();
-    remove_cycles(doc, start.as_slice(), &mut edges, &mut notes, list_pos.as_slice(), budget)?;
+    remove_cycles(doc, input, start.as_slice(), &mut edges, &mut notes, list_pos.as_slice(), budget)?;
     let (root, wants) = count_instances(
         doc,
         input,
@@ -1361,6 +1361,7 @@ impl Plain for SccFrame {}
 /// - 並びの節から出る辺は取り除かない（並びは要素で共有するので、輪の上の要素の、並びに入る辺を取り除く）
 fn remove_cycles(
     doc: &XmlDoc,
+    input: &[u8],
     start: &[u32],
     edges: &mut MVec<'_, Edge>,
     notes: &mut MVec<'_, RefNote>,
@@ -1374,7 +1375,20 @@ fn remove_cycles(
     if n == 0 {
         return Ok(());
     }
-    let first_child = |i: u32| nodes.get(i as usize).map_or(NONE, |x| x.first_child);
+    // グラデーションの子は描かない（stop と入れ子のグラデーションを集めるだけ）ので、子の辺を張らない（グラデーションの子が
+    // グラデーションを指しても輪でない。Chrome と同じに描く。ADR-144）
+    let first_child = |i: u32| {
+        nodes.get(i as usize).map_or(NONE, |x| {
+            if x.kind == KIND_ELEMENT
+                && x.ns == NS_SVG
+                && matches!(x.local.of(input), b"linearGradient" | b"radialGradient")
+            {
+                NONE
+            } else {
+                x.first_child
+            }
+        })
+    };
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
     let mut index: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
     index.resize_to(total, NONE)?;

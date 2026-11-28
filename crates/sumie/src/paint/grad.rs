@@ -120,14 +120,18 @@ pub(crate) fn shade(sh: &Shader, stops: &[PlanStop], origin: (i64, i64), x: i64,
     if !t.is_finite() {
         return None;
     }
-    let t = spread(t, sh.spread);
+    // pad は切らない：最初の stop より前は最初、最後の stop 以後は最後（offset がみな 1 の stop も最後の stop。Chrome と同じ。
+    // ADR-144）
+    let t = if sh.spread == SPREAD_PAD { t } else { spread(t, sh.spread) };
     let range = (sh.stops[0] as usize)..(sh.stops[0] as usize).saturating_add(sh.stops[1] as usize);
     let st = stops.get(range)?;
     let (first, last) = (st.first()?, st.last()?);
     let linear = sh.linear_rgb != 0;
     let pick = |s: &PlanStop| if linear { [s.lin[0], s.lin[1], s.lin[2], s.color[3]] } else { s.color };
-    let c = if t <= first.offset {
+    let c = if t < first.offset {
         pick(first)
+    } else if t >= last.offset {
+        pick(last)
     } else {
         // t より大きい最初の stop（2 分の探索）
         let (mut lo, mut hi) = (0usize, st.len());

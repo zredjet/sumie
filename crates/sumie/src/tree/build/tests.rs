@@ -3402,6 +3402,119 @@ fn gradients_follow_chrome_review1() {
     }
 }
 
+/// C3 の 2 回目のレビューの照らし（ADR-144。値は Chrome の乗算済みの画素で、±1 まで）：view-box でない transform-box の
+/// 原点・offset がみな 1 の pad・stop 1 つの円錐・stop 0 の代わりの色の順・f32 の空の箱・グラデーションの子を通る参照・使わない
+/// グラデーションの 2 段の inherit。
+#[test]
+fn gradients_follow_chrome_review2() {
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+    let red = [255, 0, 0, 255];
+    type Case = (&'static str, &'static str, (u32, u32), [u8; 4]);
+    let cases: [Case; 14] = [
+        (
+            "transform-box: fill-box の原点は大きさ 0 の箱",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><style>* { transform-box: fill-box; transform-origin: center; }</style><defs><linearGradient id="paint0" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="translate(10 30) rotate(-20) scale(100 100)"><stop stop-color="#FF5C00"/><stop offset="1" stop-color="#2D00F7"/></linearGradient></defs><rect x="5" y="5" width="110" height="50" rx="8" fill="url(#paint0)"/></svg>"##,
+            (10, 30),
+            [254, 91, 0, 255],
+        ),
+        (
+            "同（真ん中）",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><style>* { transform-box: fill-box; transform-origin: center; }</style><defs><linearGradient id="paint0" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="translate(10 30) rotate(-20) scale(100 100)"><stop stop-color="#FF5C00"/><stop offset="1" stop-color="#2D00F7"/></linearGradient></defs><rect x="5" y="5" width="110" height="50" rx="8" fill="url(#paint0)"/></svg>"##,
+            (60, 30),
+            [155, 48, 116, 255],
+        ),
+        (
+            "offset がみな 1 の pad は最後の stop",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="70"><linearGradient id="g2" x1="0" x2="0.5"><stop offset="1" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="60" height="60" fill="url(#g2)"/></svg>"##,
+            (45, 30),
+            [0, 0, 255, 255],
+        ),
+        (
+            "3 つとも 1",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="70"><linearGradient id="g2" x1="0" x2="0.5"><stop offset="1" stop-color="lime"/><stop offset="1" stop-color="blue"/><stop offset="1" stop-color="red"/></linearGradient><rect width="60" height="60" fill="url(#g2)"/></svg>"##,
+            (45, 30),
+            [255, 0, 0, 255],
+        ),
+        (
+            "x1 = 2",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="70"><linearGradient id="g2" x1="2"><stop offset="1" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="60" height="60" fill="url(#g2)"/></svg>"##,
+            (45, 30),
+            [0, 0, 255, 255],
+        ),
+        (
+            "stop 1 つの放射は円錐の内だけ",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="70"><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="100" cy="1" fx="0" r="20"><stop offset="0" stop-color="blue"/></radialGradient><circle cx="4" cy="9" r="48" fill="url(#g)"/></svg>"##,
+            (0, 0),
+            [0, 0, 0, 0],
+        ),
+        (
+            "stop 1 つで半径がともに 0",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="70"><radialGradient id="g" r="0" fx="0.2"><stop offset="0.3" stop-color="blue"/></radialGradient><rect width="100" height="50" fill="url(#g)"/></svg>"##,
+            (50, 25),
+            [0, 0, 0, 0],
+        ),
+        (
+            "stop 0 でも逆にできない変形は代わりの色",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><linearGradient id="g" gradientTransform="scale(0)"/><rect width="40" height="20" fill="url(#g) red"/></svg>"##,
+            (20, 10),
+            red,
+        ),
+        (
+            "stop 0 でも空の箱は代わりの色",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><linearGradient id="g"/><line x1="0" y1="10" x2="40" y2="10" stroke="url(#g) red" stroke-width="10"/></svg>"##,
+            (20, 10),
+            red,
+        ),
+        (
+            "f32 で空の箱は塗らない",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><defs><linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><path d="M10 20H90.0V20.0000003" fill="none" stroke="url(#g)" stroke-width="8"/><path d="M10 32.0000001L90 32" fill="none" stroke="url(#g) #00ff00" stroke-width="4"/></svg>"##,
+            (50, 20),
+            [0, 0, 0, 0],
+        ),
+        (
+            "f32 で空の箱は代わりの色",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><defs><linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><path d="M10 20H90.0V20.0000003" fill="none" stroke="url(#g)" stroke-width="8"/><path d="M10 32.0000001L90 32" fill="none" stroke="url(#g) #00ff00" stroke-width="4"/></svg>"##,
+            (50, 32),
+            [0, 255, 0, 255],
+        ),
+        (
+            "グラデーションの子の参照は輪でない",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><linearGradient id="b"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/><rect fill="url(#a)" width="5" height="5"/></linearGradient><linearGradient id="a" href="#b"/><rect width="100" height="40" fill="url(#a) yellow"/></svg>"##,
+            (5, 20),
+            [227, 28, 0, 255],
+        ),
+        (
+            "グラデーションの子の use も",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><linearGradient id="a"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/><use href="#x"/></linearGradient><g id="x"><rect width="100" height="40" fill="url(#a) yellow"/></g></svg>"##,
+            (5, 20),
+            [227, 28, 0, 255],
+        ),
+        (
+            "使わないグラデーションの 2 段の inherit で断らない",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><defs><linearGradient id="unused" style="stop-color:inherit"><stop offset="0" stop-color="inherit"/></linearGradient></defs><rect width="40" height="20" fill="red"/></svg>"##,
+            (20, 10),
+            red,
+        ),
+    ];
+    for (name, doc, (x, y), want) in cases {
+        let got = pixel_at(doc)(x, y);
+        assert!(near(got, want), "{name}: {got:?} != {want:?}");
+    }
+    // 半透明の stop 1 つもディザを掛ける（同じ色の stop 2 つと同じ画素。Chrome と同じ）
+    let one = pixel_at(&svg(
+        r##"<linearGradient id="g"><stop offset="0.3" stop-color="#ff8040" stop-opacity="0.3"/></linearGradient><rect width="64" height="16" fill="url(#g)"/>"##,
+    ));
+    let two = pixel_at(&svg(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#ff8040" stop-opacity="0.3"/><stop offset="1" stop-color="#ff8040" stop-opacity="0.3"/></linearGradient><rect width="64" height="16" fill="url(#g)"/>"##,
+    ));
+    for y in 0..16 {
+        for x in 0..64 {
+            assert_eq!(one(x, y), two(x, y), "{x} {y}");
+        }
+    }
+    assert_ne!(one(0, 0), one(1, 0));
+}
+
 /// 見積もりが敵対的なグラデーションの文書の実際を下回らない（多くの stop × 多くの参照・長い href の鎖・同じグラデーションを
 /// 多くの図形が指す。C3 の 1 回目のレビュー）。
 #[test]

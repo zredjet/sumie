@@ -67,7 +67,9 @@ pub(crate) struct GradRec {
     pub(crate) has_vp: u8,
     /// stop の inherit が受ける値の種類（stop-color・stop-opacity。[`INH_INITIAL`] など）
     pub(crate) inh: [u8; 2],
-    pub(crate) pad: [u8; 5],
+    /// 直下の stop に、inherit が決まらないものがある（[`GStop::unsure`]。この stop を使う塗りはまだ描かない）
+    pub(crate) stop_unsure: u8,
+    pub(crate) pad: [u8; 4],
 }
 
 impl Plain for GradRec {}
@@ -77,7 +79,8 @@ impl Plain for GradRec {}
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GStop {
     pub(crate) grad: u32,
-    pub(crate) pad: u32,
+    /// stop の inherit が決まらない（グラデーションも inherit。使うときだけまだ描かない。ADR-143 (6)・ADR-144）
+    pub(crate) unsure: u32,
     pub(crate) offset: f64,
     pub(crate) color: [f64; 4],
 }
@@ -202,8 +205,18 @@ pub(crate) fn gradient_root(
     let (inh_c, inh_color) = inherit_color(d, sc, budget)?;
     let (inh_o, inh_opacity) = inherit_opacity(d, so, budget)?;
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
+    // transform-box が view-box でなければ、参照の箱は原点の大きさ 0 の箱（transform-origin の % と言葉は 0、長さは残る。
+    // Chrome と同じ。ADR-144）：表示の領域で解いた原点を長さだけの原点に置き換える
+    let transform = if c.box_vb == 0 && c.transform != Transform::IDENTITY {
+        let (dx, dy) = (c.origin_spec[0] - c.origin_x, c.origin_spec[2] - c.origin_y);
+        let to = Transform { e: dx, f: dy, ..Transform::IDENTITY };
+        let back = Transform { e: -dx, f: -dy, ..Transform::IDENTITY };
+        to.then(&c.transform).then(&back)
+    } else {
+        c.transform
+    };
     grads.push(GradRec {
-        transform: c.transform,
+        transform,
         lens,
         inh_color,
         inh_opacity,
@@ -223,7 +236,8 @@ pub(crate) fn gradient_root(
         cut,
         has_vp: u8::from(base.viewport.is_some()),
         inh: [inh_c, inh_o],
-        pad: [0; 5],
+        stop_unsure: 0,
+        pad: [0; 4],
     })
 }
 
@@ -324,21 +338,26 @@ pub(crate) fn gradient_stop(
         }
     }
     let Some(rec) = grads.get(g as usize) else { return Ok(()) };
-    let (col, opacity) = stop_values(d, item.node, rec, item.computed.color, budget)?;
+    let (col, opacity, unsure) = stop_values(d, item.node, rec, item.computed.color, budget)?;
     let a = f64::from(col.a) * opacity;
-    gstops.push(GStop { grad: g, pad: 0, offset, color: [f64::from(col.r), f64::from(col.g), f64::from(col.b), a] })
+    gstops.push(GStop {
+        grad: g,
+        unsure: u32::from(unsure),
+        offset,
+        color: [f64::from(col.r), f64::from(col.g), f64::from(col.b), a],
+    })
 }
 
 /// stop の `stop-color` と `stop-opacity`（受け継がない。`inherit` は親（グラデーションの要素）の値（[`GradRec::inh`]）で、
-/// それも `inherit` ならまだ描かない（G）。`currentColor` は stop の `color` で解く。指定の値から直に求める：stop の欄を計算した
-/// 値に持たない）。
+/// それも `inherit` なら決まらない印（使う塗りがまだ描かない。G）。`currentColor` は stop の `color` で解く。指定の値から直に
+/// 求める：stop の欄を計算した値に持たない）。
 fn stop_values(
     d: &Document<'_>,
     node: u32,
     grad: &GradRec,
     color: Color,
     budget: &Budget<'_>,
-) -> Result<(Color, f64), Error> {
+) -> Result<(Color, f64, bool), Error> {
     let bufs =
         crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
     let ids = [crate::style::props::lookup(b"stop-color", false), crate::style::props::lookup(b"stop-opacity", false)];
@@ -351,19 +370,14 @@ fn stop_values(
             *f = Some(*s);
         }
     }
-    let unsure = || {
-        Error::Unsupported(crate::error::Unsupported {
-            feature: crate::error::Feature::NotYet(crate::error::Later::Gradient),
-            position: None,
-        })
-    };
+    let mut unsure = false;
     let [sc, so] = found;
     let mut col = Color::BLACK;
     match sc {
         Some(s) if s.wide == WIDE_INHERIT => match grad.inh[0] {
             INH_VALUE => col = grad.inh_color,
             INH_CURRENT => col = color,
-            INH_UNSURE => return Err(unsure()),
+            INH_UNSURE => unsure = true,
             _ => {}
         },
         Some(s) if s.wide == WIDE_NONE => match Values::new(bufs.of(s.src), s.value, budget).color()? {
@@ -377,7 +391,7 @@ fn stop_values(
     match so {
         Some(s) if s.wide == WIDE_INHERIT => match grad.inh[1] {
             INH_VALUE => opacity = grad.inh_opacity,
-            INH_UNSURE => return Err(unsure()),
+            INH_UNSURE => unsure = true,
             _ => {}
         },
         Some(s) if s.wide == WIDE_NONE => {
@@ -387,7 +401,7 @@ fn stop_values(
         }
         _ => {}
     }
-    Ok((col, opacity))
+    Ok((col, opacity, unsure))
 }
 
 /// 節の番号 `node` のグラデーションの表の番号。
@@ -420,7 +434,9 @@ struct Resolved {
     cut: u8,
     /// 平均の色を求めた（[`average`]。stop を持つグラデーションの置き場に、1 度だけ）
     avg_done: u8,
-    pad: [u8; 5],
+    /// 使う stop に inherit の決まらないものがある（[`GradRec::stop_unsure`]）
+    unsure: u8,
+    pad: [u8; 4],
     avg: [f64; 4],
 }
 
@@ -448,7 +464,8 @@ impl Resolved {
         done: 0,
         cut: 0,
         avg_done: 0,
-        pad: [0; 5],
+        unsure: 0,
+        pad: [0; 4],
         avg: [0.0; 4],
     };
 
@@ -480,7 +497,7 @@ impl Resolved {
             (r.transform, r.has_transform) = (g.transform, 1);
         }
         if g.stops[1] > 0 {
-            (r.stops, r.has_stops, r.owner) = (g.stops, 1, idx);
+            (r.stops, r.has_stops, r.owner, r.unsure) = (g.stops, 1, idx, g.stop_unsure);
         }
         r.done = 1;
         r.cut |= g.cut;
@@ -532,8 +549,12 @@ pub(crate) fn finish_stops(
         let g = first.grad;
         let start = u32::try_from(stops.len()).map_err(|_| budget.too_large())?;
         let mut last = 0.0f64;
+        let mut unsure = 0u8;
         while let Some(s) = all.get(i).filter(|s| s.grad == g) {
             budget.spend(cost::OP_STEP)?;
+            if s.unsure != 0 {
+                unsure = 1;
+            }
             let o = if s.offset < last { last } else { s.offset };
             last = o;
             // 同じ offset の 3 つ目からは、並びの真ん中を最後の値で置き換える（端の 2 つだけを残す）
@@ -556,6 +577,7 @@ pub(crate) fn finish_stops(
         let count = u32::try_from(stops.len()).map_err(|_| budget.too_large())?.saturating_sub(start);
         if let Some(r) = grads.get_mut(g as usize) {
             r.stops = [start, count];
+            r.stop_unsure = unsure;
         }
     }
     Ok(())
@@ -701,9 +723,6 @@ fn paint_of(
     budget: &Budget<'_>,
 ) -> Result<Use, Error> {
     let Some(r) = res.get(gi as usize).copied() else { return Ok(Use::None) };
-    if r.has_stops == 0 || r.stops[1] == 0 {
-        return Ok(Use::None);
-    }
     let range = (r.stops[0] as usize)..(r.stops[0] as usize).saturating_add(r.stops[1] as usize);
     let st = parts.stops.get(range).unwrap_or(&[]);
     let obb = r.units != 1;
@@ -775,7 +794,9 @@ fn paint_of(
     let to_node = if obb {
         let b = p.bbox;
         let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
-        if !(bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite()) {
+        // 空かどうかは Chrome と同じく f32 に丸めた点で見る（浮動小数の雑音ほどの高さの箱は 0。ADR-144）
+        let (w32, h32) = (f32r(b.x1) - f32r(b.x0), f32r(b.y1) - f32r(b.y0));
+        if !(bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite() && w32 > 0.0 && h32 > 0.0) {
             return Ok(Use::Fallback);
         }
         Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: b.x0, f: b.y0 }.then(&gt)
@@ -785,8 +806,16 @@ fn paint_of(
     if to_node.invert().is_none() {
         return Ok(Use::Fallback);
     }
-    if st.len() == 1 {
-        return Ok(st.first().map_or(Use::None, |s| Use::Solid(s.color)));
+    // stop がなければ塗らない（代わりの色も使わない。逆にできない変形と空の箱の代わりの色が先。Chrome と同じ。ADR-144）。
+    // stop が 1 つでもグラデーションとして描く（放射の円錐の外は塗らず、ディザも掛ける。ADR-144）
+    if r.has_stops == 0 || r.stops[1] == 0 {
+        return Ok(Use::None);
+    }
+    if r.unsure != 0 {
+        return Err(Error::Unsupported(crate::error::Unsupported {
+            feature: crate::error::Feature::NotYet(crate::error::Later::Gradient),
+            position: None,
+        }));
     }
     // 退化した形の判定（Chrome と同じ。ADR-143）：線形は長さ、放射は中心の間の長さと半径の差で決める
     let (kind, geom) = match shape_of(kind, geom, spread) {

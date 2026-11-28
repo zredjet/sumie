@@ -2030,10 +2030,9 @@ fn plan_stops<'b>(tree: &Tree, b: &'b Budget<'b>) -> Result<MVec<'b, crate::pain
 }
 
 /// 描く変形 `t`（節 → キャンバス）の項目のグラデーションを表に積む（描く座標からグラデーションの座標へ戻す変形。逆にでき
-/// なければ None：項目を作らない）。
+/// なければ None：項目を作らない）。`alpha` は節の α（塗りの不透明度 × 畳んだ群の不透明度 × 細い線の倍率）。塗りの不透明度を
+/// 8 ビットにし、残りを実数の倍率にする（Chrome と同じ。ADR-143）。
 #[inline(never)]
-/// `alpha` は節の α（塗りの不透明度 × 畳んだ群の不透明度 × 細い線の倍率）。塗りの不透明度を 8 ビットにし、残りを実数の倍率に
-/// する（Chrome と同じ。ADR-143）。
 fn push_shader(
     rec: &crate::tree::PaintRec,
     t: &Transform,
@@ -2060,8 +2059,8 @@ fn push_shader(
     Ok(Some(at))
 }
 
-/// グラデーションの塗りの項目を作る手間（変形を掛けて逆にし、表に積む）。
-const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(SHADER_BYTES);
+/// グラデーションの塗りの項目を作る手間（変形を掛けて逆にし、表に積む。積む口の払いを含む）。
+const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(SHADER_BYTES) + push_cost(SHADER_BYTES);
 
 /// [`crate::paint::grad::Shader`] の大きさ。
 pub(crate) const SHADER_BYTES: u64 = size_of::<crate::paint::grad::Shader>() as u64;

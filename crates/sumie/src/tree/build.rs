@@ -1736,7 +1736,14 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
                 Painted::NotYet(Later::Pattern)
             }
         }
-        Used::Cut => Painted::NotYet(Later::Pattern),
+        // 輪で取り除いた塗り：参照先の種類の名で断る
+        Used::Cut(t) => {
+            if d.xml.node(t).is_some_and(|x| x.local.of(d.input) == b"pattern") {
+                Painted::NotYet(Later::Pattern)
+            } else {
+                Painted::NotYet(Later::Gradient)
+            }
+        }
     })
 }
 

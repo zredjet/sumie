@@ -49,3 +49,43 @@ fn average_is_the_integral() {
     let a = average(&st, &b).unwrap();
     assert_eq!(a, [127.5, 0.0, 127.5, 0.75]);
 }
+
+/// stop の並べ方：offset は前より小さければ前の値、同じ offset の 3 つ目からは端の 2 つに畳む（硬い境は 2 つ残る）。
+#[test]
+fn stops_collapse_runs() {
+    let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &crate::cancel::Never);
+    let st = |offset: f64, r: f64| GStop { grad: 0, unsure: 0, offset, color: [r, 0.0, 0.0, 1.0] };
+    let mut gs = crate::mem::MVec::new(&b);
+    for s in [st(0.0, 1.0), st(0.5, 2.0), st(0.5, 3.0), st(0.5, 4.0), st(0.5, 5.0), st(0.25, 6.0), st(1.0, 7.0)] {
+        gs.push(s).unwrap();
+    }
+    let mut grads = [GradRec {
+        transform: Transform::IDENTITY,
+        lens: [ZERO; 6],
+        inh_color: Color::BLACK,
+        inh_opacity: 1.0,
+        vp: [0.0; 2],
+        font: 16.0,
+        line: 16.0,
+        node: 0,
+        href: NONE,
+        stops: [0, 0],
+        set: 0,
+        ok: 0,
+        kind: GRAD_LINEAR,
+        units: 0,
+        spread: 0,
+        linear_rgb: 0,
+        has_transform: 0,
+        cut: 0,
+        has_vp: 0,
+        inh: [0; 2],
+        stop_unsure: 0,
+        pad: [0; 4],
+    }];
+    let mut out = crate::mem::MVec::new(&b);
+    finish_stops(&mut grads, &mut gs, &mut out, &b).unwrap();
+    let got: Vec<(f64, f64)> = out.as_slice().iter().map(|s| (s.offset, s.color[0])).collect();
+    assert_eq!(got, [(0.0, 1.0), (0.5, 2.0), (0.5, 6.0), (1.0, 7.0)]);
+    assert_eq!(grads[0].stops, [0, 4]);
+}

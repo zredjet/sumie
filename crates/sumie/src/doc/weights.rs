@@ -852,7 +852,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色は stop を持つグラデーションごとに 1 度）
         .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
         .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
-        .saturating_add(g.specs.saturating_mul(cost::OP_STEP))
+        .saturating_add(if g.gradients == 0 { 0 } else { g.specs.saturating_mul(cost::OP_STEP) })
         .saturating_add(
             g.gradients.saturating_mul(
                 cost::OP_STEP

@@ -252,7 +252,7 @@ fn paint_servers_and_fallbacks() {
     // escape を解いて引く
     assert!(matches!(get(&rows, "e").2, Used::Server(_)));
     // 輪で取り除いた塗り
-    assert_eq!(get(&rows, "self").2, Used::Cut);
+    assert!(matches!(get(&rows, "self").2, Used::Cut(_)));
 }
 
 /// 根の要素が名前空間のない `svg` の文書は、名前空間のない要素を SVG の要素として読む（usvg と同じ。ADR-78 (2)）。

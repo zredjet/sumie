@@ -870,8 +870,8 @@ pub(crate) enum Used {
     Color(Color),
     /// 塗りの参照先（グラデーションか pattern の要素）
     Server(u32),
-    /// 参照の輪で取り除いた塗り
-    Cut,
+    /// 参照の輪で取り除いた塗り（参照先のグラデーションか pattern の要素）
+    Cut(u32),
     ContextFill,
     ContextStroke,
 }
@@ -927,7 +927,7 @@ pub(crate) fn used_paint(
             break;
         }
     }
-    Ok(if cut { Used::Cut } else { Used::Server(t) })
+    Ok(if cut { Used::Cut(t) } else { Used::Server(t) })
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

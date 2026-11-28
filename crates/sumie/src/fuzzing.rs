@@ -988,7 +988,7 @@ pub fn computed_values(d: &crate::Document<'_>, f: &mut dyn FnMut(&ComputedItem<
                     local: doc.node(t).map_or(&[][..], |x| x.local.of(input)),
                     id: attr_id(t)?.unwrap_or(&[]),
                 },
-                Used::Cut => UsedPaint::Cut,
+                Used::Cut(_) => UsedPaint::Cut,
                 // 描く木の要素（walk は use・marker の中身を展開しない）には文脈の要素がないので none（FR-PT-01。文書の
                 // 6 回目のレビュー）。描かない要素（marker の中など）は文脈の印のまま
                 Used::ContextFill | Used::ContextStroke if v.rendered => UsedPaint::None,
@@ -1309,6 +1309,13 @@ fn broken(w: &crate::doc::Watch) -> bool {
 /// 2 つの木が同じか（節・命令・座標・破線の並びと報告）。
 fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
     a.nodes.as_slice() == b.nodes.as_slice()
+        && a.groups.as_slice() == b.groups.as_slice()
+        && a.templates.as_slice() == b.templates.as_slice()
+        && a.effects.as_slice() == b.effects.as_slice()
+        && a.ops.as_slice() == b.ops.as_slice()
+        && a.masks.as_slice() == b.masks.as_slice()
+        && a.paints.as_slice() == b.paints.as_slice()
+        && a.stops.as_slice() == b.stops.as_slice()
         && a.verbs.as_slice() == b.verbs.as_slice()
         && a.coords.as_slice() == b.coords.as_slice()
         && a.dashes.as_slice() == b.dashes.as_slice()
@@ -1519,6 +1526,9 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
         Ok(p)
             if p.items.as_slice() == plan.items.as_slice()
                 && p.edges.as_slice() == plan.edges.as_slice()
+                && p.masks.as_slice() == plan.masks.as_slice()
+                && p.shaders.as_slice() == plan.shaders.as_slice()
+                && p.stops.as_slice() == plan.stops.as_slice()
                 && p.background == plan.background
                 && (p.width, p.height, p.max_item_edges) == (plan.width, plan.height, plan.max_item_edges)
                 && plw2 == plw => {}
