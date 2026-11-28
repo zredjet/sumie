@@ -115,8 +115,9 @@ pub(crate) fn marker_root(
 }
 
 /// orient の角度の単位が Chrome の読む形か（末尾の英字の並びが空か deg・rad・grad・turn の小文字。CSS の escape は読まない）。
-/// 見るのは末尾の 32 バイトだけ（数の字句に escape はなく、単位の escape は 4 文字 × 7 バイトの内。長い値を払わずに
-/// 走査しない。C5 の 2 回目のレビュー）。
+/// 見るのは末尾の 32 バイトだけ（数の字句に escape はなく、escape のある単位なら最後の文字の escape（`\` と 16 進 6 桁と
+/// 空白で 8 バイト、CRLF で 9 バイトまで）の `\` は必ず末尾 32 バイトに入る。長い値を払わずに走査しない。C5 の 2 回目・
+/// 3 回目のレビュー）。
 fn angle_unit_ok(t: &[u8]) -> bool {
     let tail = t.get(t.len().saturating_sub(32)..).unwrap_or(t);
     if tail.contains(&b'\\') {
@@ -245,8 +246,8 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
             // z のあとの暗黙の頭（読む段が足した移動。明示の M は同じ点でも頂点：Chrome と同じ。C5 の 2 回目のレビュー）：
             // 頂点にせず、閉じた頂点の向きも変えない
             if path.implicit_move(k) {
-                sub_start = None;
-                first_out = None;
+                // 暗黙の頭は新しい部分パスの記録を始めない（あとの Z のたびに頭の向きを元の最初の区間との二等分で決め直し、
+                // 閉じた頂点の出と長さ 0 の閉じる区間も元の最初の区間を使う。Chrome と同じ。C5 の 3 回目のレビュー）
                 closed = false;
                 continue;
             }
@@ -266,11 +267,6 @@ pub(crate) fn vertices(path: PathRef<'_>, out: &mut MVec<'_, Vertex>, budget: &B
             Some(f) if zero_close => (f, f),
             _ => (sd, ed),
         };
-        if closed && !is_close {
-            // z のあとに移動なしで続く区間：部分パスの最初の区間は新しく数え直す
-            sub_start = None;
-            first_out = None;
-        }
         closed = false;
         if let Some(o) = open.as_mut()
             && o.dout.is_none()

@@ -358,9 +358,22 @@ const fn points_coords(bytes: u64) -> u64 {
 
 /// 要素ごとに名前で引く属性（たどる段：use の x・y と、use の中の symbol が引く use の width・height、入れ子の svg と
 /// symbol の x・y・width・height・viewBox・preserveAspectRatio。木を作る段：line の x1・y1・x2・y2、図形の pathLength、
-/// polyline・polygon の points（値は宣言ごとに 1 度だけ読むので、引く回数だけ））。
+/// polyline・polygon の points（値は宣言ごとに 1 度だけ読むので、引く回数だけ）、型紙の根の clipPath・mask の単位と mask の
+/// 領域、marker の属性（C5 の 3 回目のレビュー：長い値を読む手間が見積もりの外だった））。
 fn looked_up(local: &[u8]) -> &'static [&'static [u8]] {
     match local {
+        b"clipPath" => &[b"clipPathUnits"],
+        b"mask" => &[b"maskUnits", b"maskContentUnits", b"x", b"y", b"width", b"height"],
+        b"marker" => &[
+            b"markerWidth",
+            b"markerHeight",
+            b"markerUnits",
+            b"orient",
+            b"refX",
+            b"refY",
+            b"viewBox",
+            b"preserveAspectRatio",
+        ],
         b"use" => &[b"x", b"y", b"width", b"height"],
         b"svg" | b"symbol" => &[b"x", b"y", b"width", b"height", b"viewBox", b"preserveAspectRatio"],
         b"line" => &[b"x1", b"y1", b"x2", b"y2", b"pathLength"],

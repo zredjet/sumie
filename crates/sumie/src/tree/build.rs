@@ -1162,12 +1162,8 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         _ => TEMPLATE_MASK,
     };
     let units = |name: &[u8], default_obb: bool| -> Result<bool, Error> {
-        // 前後の空白は払って切る（長い値を払わずに走査しない。C5 の 2 回目のレビュー）
-        let v = match doc.attr(input, n, NS_NONE, name, budget)? {
-            Some(v) => Some(crate::doc::trim_ws(v, budget)?),
-            None => None,
-        };
-        Ok(match v {
+        // 前後の空白は許さない（壊れた値で既定。Chrome と同じ。走査もしない。C5 の 3 回目のレビュー）
+        Ok(match doc.attr(input, n, NS_NONE, name, budget)? {
             Some(b"objectBoundingBox") => true,
             Some(b"userSpaceOnUse") => false,
             _ => default_obb,

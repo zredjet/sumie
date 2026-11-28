@@ -5070,3 +5070,28 @@ fn marker_estimates_hold() {
         }
     }
 }
+
+/// C5 の 3 回目のレビュー：型紙の根の単位の属性は前後の空白を許さない（壊れた値で既定。Chrome と同じ）。長い単位の値と mask の
+/// 領域の値を読む手間も木を作る段の見積もりの内。
+#[test]
+fn template_units_follow_chrome() {
+    let h = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">"##;
+    let p = pixel_at(&format!(
+        r##"{h}<clipPath id="c" clipPathUnits=" objectBoundingBox "><rect width="0.5" height="0.5"/></clipPath><rect x="20" y="20" width="60" height="60" fill="green" clip-path="url(#c)"/></svg>"##
+    ));
+    assert_eq!((p(30, 30), p(50, 50)), ([0, 0, 0, 0], [0, 0, 0, 0]));
+    let p = pixel_at(&format!(
+        r##"{h}<mask id="m" maskUnits=" userSpaceOnUse " x="0" y="0" width="30" height="30"><rect width="100" height="100" fill="white"/></mask><rect x="20" y="20" width="60" height="60" fill="green" mask="url(#m)"/></svg>"##
+    ));
+    assert_eq!((p(25, 25), p(70, 70)), ([0, 128, 0, 255], [0, 128, 0, 255]));
+    let long = "x".repeat(30_000);
+    let num = format!("{}1", "0".repeat(30_000));
+    let mut doc = format!(
+        r##"{h}<clipPath id="c" clipPathUnits="{long}"><rect width="5" height="5"/></clipPath><mask id="k" maskUnits="{long}" maskContentUnits="{long}"><rect width="5" height="5" fill="white"/></mask>"##
+    );
+    for i in 0..20 {
+        doc.push_str(&format!(r##"<mask id="m{i}" x="{num}" y="{num}" width="{num}" height="{num}"/>"##));
+    }
+    doc.push_str(r##"<rect width="9" height="9" clip-path="url(#c)" mask="url(#k)"/></svg>"##);
+    assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok);
+}
