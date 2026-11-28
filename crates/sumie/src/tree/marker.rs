@@ -54,13 +54,13 @@ pub(crate) fn marker_root(
         rec.stroke_units = 0;
     }
     // orient（auto・auto-start-reverse・角度（度。f32 に丸める）。単位のない数は度。壊れた値は 0。Chrome と同じに、言葉は前後の
-    // 空白も許さず、角度の単位は小文字だけ（数の前後の空白は許す。C5 の 1 回目のレビュー）
+    // 空白も許さず、角度の単位は小文字だけ、数の前後の空白は許し、CSS の注釈・escape は読まない。C5 の 1 回目・4 回目のレビュー）
     if let Some(v) = doc.attr(input, n, NS_NONE, b"orient", budget)? {
         if v == b"auto" {
             rec.orient = ORIENT_AUTO;
         } else if v == b"auto-start-reverse" {
             rec.orient = ORIENT_AUTO_REVERSE;
-        } else if angle_unit_ok(crate::doc::trim_ws(v, budget)?) {
+        } else if orient_chars_ok(crate::doc::trim_ws(v, budget)?, budget)? {
             // f32 であふれる角度は壊れた値（0。Chrome と同じ。C5 の 2 回目のレビュー）
             let mut vals = Values::new(v, Span::new(0, v.len()), budget);
             if let Some(deg) = vals.angle(true)?
@@ -114,17 +114,21 @@ pub(crate) fn marker_root(
     Ok((rec, clip))
 }
 
-/// orient の角度の単位が Chrome の読む形か（末尾の英字の並びが空か deg・rad・grad・turn の小文字。CSS の escape は読まない）。
-/// 見るのは末尾の 32 バイトだけ（数の字句に escape はなく、escape のある単位なら最後の文字の escape（`\` と 16 進 6 桁と
-/// 空白で 8 バイト、CRLF で 9 バイトまで）の `\` は必ず末尾 32 バイトに入る。長い値を払わずに走査しない。C5 の 2 回目・
-/// 3 回目のレビュー）。
-fn angle_unit_ok(t: &[u8]) -> bool {
-    let tail = t.get(t.len().saturating_sub(32)..).unwrap_or(t);
-    if tail.contains(&b'\\') {
-        return false;
+/// orient の角度の字句が Chrome の読む形か（Chrome の角度の読み手は CSS の字句でないので、数と小文字の単位の字だけを受ける：
+/// 注釈・escape・中の空白は壊れた値。字を払って走査し、末尾の英字の並び（単位）は空か deg・rad・grad・turn の小文字。
+/// C5 の 1 回目・4 回目のレビュー）。
+fn orient_chars_ok(t: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    let mut meter = crate::xml::lex::ScanMeter::new(0, t.len());
+    for (k, &c) in t.iter().enumerate() {
+        meter.pay(budget, k)?;
+        if !(c.is_ascii_digit() || c.is_ascii_lowercase() || matches!(c, b'+' | b'-' | b'.' | b'E')) {
+            return Ok(false);
+        }
     }
+    // 字を限ったので単位は 4 字までの英字の並び（末尾の 8 バイトに入る）
+    let tail = t.get(t.len().saturating_sub(8)..).unwrap_or(t);
     let k = tail.iter().rposition(|b| !b.is_ascii_alphabetic()).map_or(0, |k| k.saturating_add(1));
-    matches!(tail.get(k..), Some(b"" | b"deg" | b"rad" | b"grad" | b"turn"))
+    Ok(matches!(tail.get(k..), Some(b"" | b"deg" | b"rad" | b"grad" | b"turn")))
 }
 
 /// marker の頂点（節の座標。`angle` は orient: auto の向き（度。Chrome と同じに f32 に丸めた値）。`kinds` は [`VERTEX_START`]・

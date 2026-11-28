@@ -5015,6 +5015,11 @@ fn markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="a" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10z" fill="#c00"/></marker><path d="M20 20 L80 20 L50 80 Z M20 20 L90 90" fill="none" marker-mid="url(#a)"/></svg>"##,
             vec![((20, 20), [204, 0, 0, 255])],
         ),
+        // C5 の 4 回目のレビュー：orient の CSS の注釈は読まない（壊れた値で 0）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><marker id="a" orient="45deg/**/" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 -8L40 0L0 8z" fill="red"/></marker><path d="M100 100" marker-end="url(#a)"/></svg>"##,
+            vec![((120, 100), [255, 0, 0, 255]), ((115, 115), [0, 0, 0, 0])],
+        ),
     ] {
         let p = pixel_at(doc);
         for ((x, y), want) in pts {
@@ -5084,14 +5089,20 @@ fn template_units_follow_chrome() {
         r##"{h}<mask id="m" maskUnits=" userSpaceOnUse " x="0" y="0" width="30" height="30"><rect width="100" height="100" fill="white"/></mask><rect x="20" y="20" width="60" height="60" fill="green" mask="url(#m)"/></svg>"##
     ));
     assert_eq!((p(25, 25), p(70, 70)), ([0, 128, 0, 255], [0, 128, 0, 255]));
-    let long = "x".repeat(30_000);
-    let num = format!("{}1", "0".repeat(30_000));
+    // 見積もりの段で断らない大きさで、木を作る段まで届いて確かめる（C5 の 4 回目のレビュー）。使われる mask の領域の長い数と、
+    // marker の要素の長い属性（orient の空白・長い数・長い単位、refX・markerWidth・viewBox）も
+    let long = "x".repeat(3000);
+    let num = format!("{}1", "0".repeat(3000));
+    let ws = " ".repeat(3000);
     let mut doc = format!(
-        r##"{h}<clipPath id="c" clipPathUnits="{long}"><rect width="5" height="5"/></clipPath><mask id="k" maskUnits="{long}" maskContentUnits="{long}"><rect width="5" height="5" fill="white"/></mask>"##
+        r##"{h}<clipPath id="c" clipPathUnits="{long}"><rect width="5" height="5"/></clipPath><mask id="k" maskUnits="{long}" maskContentUnits="{long}" x="{num}" y="{num}" width="{num}" height="{num}"><rect width="5" height="5" fill="white"/></mask><mask id="m2" x="{num}" y="{num}" width="{num}" height="{num}"/>"##
     );
-    for i in 0..20 {
-        doc.push_str(&format!(r##"<mask id="m{i}" x="{num}" y="{num}" width="{num}" height="{num}"/>"##));
-    }
-    doc.push_str(r##"<rect width="9" height="9" clip-path="url(#c)" mask="url(#k)"/></svg>"##);
-    assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok);
+    doc.push_str(&format!(
+        r##"<marker id="a" orient="{ws}{num}deg{ws}" refX="{num}" markerWidth="{num}" viewBox="0 0 {num} {num}"><rect width="5" height="5"/></marker><marker id="b" orient="{long}"><rect width="5" height="5"/></marker>"##
+    ));
+    doc.push_str(
+        r##"<rect width="9" height="9" clip-path="url(#c)" mask="url(#k)"/><path d="M1 1L9 9" stroke="red" marker-start="url(#a)" marker-end="url(#b)"/></svg>"##,
+    );
+    let o = crate::fuzzing::build_ops(doc.as_bytes());
+    assert!(o.check == crate::fuzzing::Check::Ok && o.reached, "{:?} {}", o.check, o.reached);
 }

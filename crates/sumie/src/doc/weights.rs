@@ -358,22 +358,10 @@ const fn points_coords(bytes: u64) -> u64 {
 
 /// 要素ごとに名前で引く属性（たどる段：use の x・y と、use の中の symbol が引く use の width・height、入れ子の svg と
 /// symbol の x・y・width・height・viewBox・preserveAspectRatio。木を作る段：line の x1・y1・x2・y2、図形の pathLength、
-/// polyline・polygon の points（値は宣言ごとに 1 度だけ読むので、引く回数だけ）、型紙の根の clipPath・mask の単位と mask の
-/// 領域、marker の属性（C5 の 3 回目のレビュー：長い値を読む手間が見積もりの外だった））。
+/// polyline・polygon の points（値は宣言ごとに 1 度だけ読むので、引く回数だけ）。型紙の根の clipPath・mask・marker の属性は
+/// 型紙を作る文書の位置で 1 度だけ読むので、参照ごとでなく要素ごとに 1 度数える（`grad_attr_bytes`。C5 の 4 回目のレビュー））。
 fn looked_up(local: &[u8]) -> &'static [&'static [u8]] {
     match local {
-        b"clipPath" => &[b"clipPathUnits"],
-        b"mask" => &[b"maskUnits", b"maskContentUnits", b"x", b"y", b"width", b"height"],
-        b"marker" => &[
-            b"markerWidth",
-            b"markerHeight",
-            b"markerUnits",
-            b"orient",
-            b"refX",
-            b"refY",
-            b"viewBox",
-            b"preserveAspectRatio",
-        ],
         b"use" => &[b"x", b"y", b"width", b"height"],
         b"svg" | b"symbol" => &[b"x", b"y", b"width", b"height", b"viewBox", b"preserveAspectRatio"],
         b"line" => &[b"x1", b"y1", b"x2", b"y2", b"pathLength"],
@@ -459,18 +447,21 @@ pub(crate) fn node_weights<'b>(
         if svg && matches!(local, b"clipPath" | b"mask" | b"pattern" | b"marker") {
             g.content_roots = g.content_roots.saturating_add(1);
         }
-        // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）と pattern の要素（C4）
+        // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）と pattern の要素（C4）・
+        // marker の要素（C5）。clipPath・mask の型紙の根も単位と領域の属性を文書の位置で 1 度読む（長い値を読む手間。C5 の 3 回目・
+        // 4 回目のレビュー）
         let grad = svg && matches!(local, b"linearGradient" | b"radialGradient");
         let pat = svg && local == b"pattern";
         let mk = svg && local == b"marker";
-        if grad || pat || mk || (svg && local == b"stop") {
+        let tmpl = svg && matches!(local, b"clipPath" | b"mask");
+        if grad || pat || mk || tmpl || (svg && local == b"stop") {
             if grad {
                 g.gradients = g.gradients.saturating_add(1);
             } else if pat {
                 g.patterns = g.patterns.saturating_add(1);
             } else if mk {
                 g.markers = g.markers.saturating_add(1);
-            } else {
+            } else if !tmpl {
                 g.stops = g.stops.saturating_add(1);
             }
             g.grad_attrs = g.grad_attrs.saturating_add(node.attrs.len() as u64);
