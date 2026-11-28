@@ -828,7 +828,6 @@ pub(crate) fn node_weights<'b>(
     Ok((w, g, groupish))
 }
 
-/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
 /// `transform-box` の宣言 `s` が stroke-box・border-box になりうるか（fill-box・content-box・view-box でない値か全体の言葉。C6 の
 /// 2 回目のレビュー）。
 #[inline(never)]
@@ -852,6 +851,7 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
+/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
 fn contexts<'s>(styles: &'s Styles, sweep: &'s Sweep<'_>, i: u32) -> impl Iterator<Item = &'s Specified> + 's {
     core::iter::once(NONE).chain(sweep.active().iter().copied()).flat_map(move |r| styles.of_in(r, i).iter())
 }

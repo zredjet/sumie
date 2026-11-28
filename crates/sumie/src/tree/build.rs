@@ -326,7 +326,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         open_group(d, item, &mut out, budget)?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)?;
         // 入れ子の svg・use の中の symbol の表示の領域で子を切る（自分の効果の群の内側）。自分に効く clip-path（url か基本の形）か
-        // mask があれば切らない（Chrome と同じ。引けない url は効かないので切る。C6）
+        // mask があれば切らない（Chrome と同じ。引けない url・型紙にならない clipPath・mask は効かないので切る：参照先は木の終わりに
+        // 引くので、切り取りの群はいつも開き、自分の効果が生き残れば `resolve_effects` が切り取りを外す。C6・C6 の 3 回目のレビュー）
         let own_fx = out.open.last().is_some_and(|o| {
             o.node == item.node
                 && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
@@ -335,7 +336,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         // mask・表示の領域で切る入れ子の svg）：Chrome はそれを外の表示の領域で切るので、まだ描かない（G。型紙（clipPath・mask・
         // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
         let inside = out.open.last().is_some_and(|o| o.node == item.node && o.vsupp != 0);
-        if inside && (creates_fx(&out, item.node) || (item.clips && !own_fx)) {
+        if inside && (creates_fx(&out, item.node) || item.clips) {
             let t = if item.mode == MODE_PATTERN || item.mode == MODE_MARKER {
                 out.open.last().and_then(|o| o.owner.checked_sub(1))
             } else {
@@ -344,13 +345,15 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
             later_in(out.templates.as_mut_slice(), t, Later::Viewport, pos)?;
         }
-        if item.clips && !own_fx {
-            open_viewport(item, &mut out)?;
-        } else if item.clips
-            && let Some(o) = out.open.as_mut_slice().last_mut()
-            && o.node == item.node
-        {
-            o.vsupp = 1;
+        if item.clips {
+            open_viewport(d, item, &mut out, own_fx)?;
+            // 自分の効果が生き残れば切らないので、中の効果を作る子孫はまだ描かない（G。ADR-167 (2)）
+            if own_fx
+                && let Some(o) = out.open.as_mut_slice().last_mut()
+                && o.node == item.node
+            {
+                o.vsupp = 1;
+            }
         }
         Ok(())
     })?;
@@ -708,14 +711,26 @@ fn creates_fx(out: &Out<'_>, node: u32) -> bool {
 /// 表示の領域で切る群の印（[`Open::shape`]。効果は群を開くときに作った。C6）。
 const SHAPE_VIEWPORT: u32 = u32::MAX - 2;
 
+/// 表示の領域の切り取りの効果のうち、要素自身の効果（1 つ前の群の clip・mask）が引ければ外すもの（[`Effect::own`]。描く段は
+/// 読まない。C6 の 3 回目のレビュー）。
+const EFFECT_YIELDS: u8 = 2;
+
 /// 入れ子の svg・use の中の symbol の表示の領域で子を切る群を開く：表示の領域の矩形（要素のユーザー座標系。viewBox の前）を
 /// 形の clip（和の型・反エイリアスの面積の被覆）で切る（Chrome と同じ。要素自身の opacity・clip-path・mask の群の内側。C6）。
-fn open_viewport(item: &WalkItem, out: &mut Out<'_>) -> Result<(), Error> {
+fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: bool) -> Result<(), Error> {
     let r = item.vrect;
     if out.bbox_only || r.is_empty() || ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
     }
     let owner = out.open.last().map_or(0, |o| o.owner);
+    // 自分の効果に譲る切り取りは、自分の群のすぐあとの群（`resolve_effects` が 1 つ前の群の効果を見る）。そうでなければまだ描かない
+    if yields {
+        let own = out.open.last().filter(|o| o.node == item.node).map(|o| o.group);
+        if own.and_then(|g| g.checked_add(1)) != u32::try_from(out.groups.len()).ok() {
+            let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
+            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Viewport), position }));
+        }
+    }
     let (v0, c0) = (out.verbs.len(), out.coords.len());
     {
         let mut w = PathWriter::new(&mut out.verbs, &mut out.coords);
@@ -753,7 +768,7 @@ fn open_viewport(item: &WalkItem, out: &mut Out<'_>) -> Result<(), Error> {
     out.effects.push(Effect {
         template: at,
         kind: TEMPLATE_SHAPE,
-        own: 0,
+        own: if yields { EFFECT_YIELDS } else { 0 },
         mode: 0,
         pad: [0; 1],
         transform: item.ctm,
@@ -1417,6 +1432,22 @@ fn resolve_effects(
             Some(t) if t.node == e.template && t.kind == e.kind => at as u32,
             _ => crate::xml::NONE,
         };
+    }
+    // 入れ子の svg・symbol の表示の領域の切り取りは、要素自身の clip-path・mask が引ければ外す（Chrome と同じ。C6 の 3 回目の
+    // レビュー）
+    let gs = groups.as_slice();
+    for (i, g) in gs.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let yields = effects.get(g.clip as usize).is_some_and(|e| e.kind == TEMPLATE_SHAPE && e.own == EFFECT_YIELDS);
+        if !yields {
+            continue;
+        }
+        let es = effects.as_slice();
+        let live = |x: u32| es.get(x as usize).is_some_and(|e| e.template != crate::xml::NONE);
+        let own = i.checked_sub(1).and_then(|j| gs.get(j)).is_some_and(|o| live(o.clip) || live(o.mask));
+        if own && let Some(e) = effects.get_mut(g.clip as usize) {
+            e.template = crate::xml::NONE;
+        }
     }
     let es = effects.as_slice();
     let dead = |i: u32| i != crate::xml::NONE && es.get(i as usize).is_none_or(|e| e.template == crate::xml::NONE);

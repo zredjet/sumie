@@ -5508,6 +5508,94 @@ fn viewports_follow_chrome_round2() {
     assert_eq!((p(40, 25), p(40, 35), p(30, 30)), (blue, white, white));
 }
 
+/// C6 の 3 回目のレビュー：型紙にならない clipPath・mask を指す要素自身の効果、use の読めない width・height、大きさ 0 以下の
+/// 切らない svg、決まらない親の marker の inherit を Chrome と照らす（照らしは scratchpad の review-c6-3 と c6/r3）。
+#[test]
+fn viewports_follow_chrome_round3() {
+    let white = [255, 255, 255, 255];
+    let blue = [0, 0, 255, 255];
+    let wide = r##"<rect x="-50" y="-50" width="300" height="300" fill="blue"/>"##;
+    // 自分の clip-path・mask の行き先が型紙にならなければ効かないので、表示の領域で切る
+    for (defs, attr) in [
+        (
+            r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath>"##,
+            "clip-path=\"url(#c)\"",
+        ),
+        (
+            r##"<mask id="k" style="display:none"><rect width="120" height="120" fill="#fff"/></mask>"##,
+            "mask=\"url(#k)\"",
+        ),
+        (r##"<foo><clipPath id="c"><rect width="100" height="100"/></clipPath></foo>"##, "clip-path=\"url(#c)\""),
+        (
+            r##"<rect width="0" height="0"><clipPath id="c"><rect width="100" height="100"/></clipPath></rect>"##,
+            "clip-path=\"url(#c)\"",
+        ),
+    ] {
+        let p = pixel_at(&svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/>{defs}<svg x="10" y="10" width="40" height="40" {attr}>{wide}</svg>"##
+        )));
+        assert_eq!((p(5, 5), p(20, 20), p(55, 55)), (white, blue, white), "{defs}");
+    }
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/><defs><symbol id="s" clip-path="url(#c)">{wide}</symbol></defs><clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath><use href="#s" x="10" y="10" width="40" height="40"/>"##
+    )));
+    assert_eq!((p(5, 5), p(20, 20), p(55, 55)), (white, blue, white));
+    // 効く clip-path なら切らない（前のまま。clip-path は svg の中の座標系で効くので (5, 5) は外）
+    let p = pixel_at(&svg(&format!(
+        r##"<rect width="100" height="100" fill="#fff"/><clipPath id="c"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="40" height="40" clip-path="url(#c)">{wide}</svg>"##
+    )));
+    assert_eq!((p(5, 5), p(55, 55)), (white, blue));
+    // use に書いて読めない width・height は 0：切るなら描かない（参照先の大きさに落とさない）。切らない形はまだ描かない
+    for (target, attrs) in [
+        (r##"<symbol id="s" viewBox="0 0 20 20">"##, r##"width="auto" height="30""##),
+        (r##"<symbol id="s" viewBox="0 0 20 20">"##, r##"width="abc" height="30""##),
+        (r##"<symbol id="s" viewBox="0 0 20 20">"##, r##"width="20" height="1e999""##),
+        (r##"<svg id="s" width="40" height="40">"##, r##"width="" height="30""##),
+    ] {
+        let close = if target.starts_with("<symbol") { "</symbol>" } else { "</svg>" };
+        let p = pixel_at(&svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/><defs>{target}{wide}{close}</defs><use href="#s" x="10" y="10" {attrs}/>"##
+        )));
+        assert_eq!((p(15, 15), p(50, 30)), (white, white), "{target} {attrs}");
+    }
+    assert_eq!(
+        nyet_of(&svg(&format!(
+            r##"<defs><symbol id="s" viewBox="0 0 20 20" overflow="visible">{wide}</symbol></defs><use href="#s" x="10" y="10" width="auto" height="30"/>"##
+        ))),
+        Later::Viewport
+    );
+    // 大きさ 0 以下で切らない svg は viewBox の変形を使わずに描く（% の基準は正しい viewBox の大きさ、なければ 0 以上の大きさ）。
+    // 正しくない viewBox なら描かない。切るなら描かない
+    let zero = |attrs: &str| {
+        pixel_at(&svg(&format!(
+            r##"<rect width="100" height="100" fill="#fff"/><svg x="10" y="10" {attrs}><rect width="50%" height="50%" fill="blue"/><rect x="20" y="40" width="10" height="10" fill="red"/></svg>"##
+        )))
+    };
+    let p = zero(r##"width="0" height="30" overflow="visible""##);
+    assert_eq!((p(12, 12), p(35, 55)), (white, [255, 0, 0, 255]));
+    let p = zero(r##"width="-5" height="30" viewBox="0 0 10 10" overflow="visible""##);
+    assert_eq!((p(12, 12), p(17, 12), p(35, 55)), (blue, white, [255, 0, 0, 255]));
+    assert_eq!(zero(r##"width="0" height="30" viewBox="0 0 0 10" overflow="visible""##)(35, 55), white);
+    assert_eq!(zero(r##"width="0" height="30""##)(35, 55), white);
+    let p = pixel_at(&svg(
+        r##"<rect width="100" height="100" fill="#fff"/><defs><symbol id="s" viewBox="0 0 10 10" overflow="visible"><rect width="20" height="20" fill="blue"/></symbol></defs><use href="#s" x="10" y="10" width="0" height="30"/>"##,
+    ));
+    assert_eq!((p(25, 25), p(35, 35)), (blue, white));
+    // 決まらない切り取りの親（描かない大きさ 0 の svg）の marker の inherit はまだ描かない
+    for inner in [
+        r##"width="0" height="0" overflow="inherit""##,
+        r##"width="0" height="0" style="overflow:hidden;overflow-x:visible""##,
+    ] {
+        assert_eq!(
+            nyet_of(&svg(&format!(
+                r##"<svg width="100" height="100"><svg {inner}><marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" style="overflow:inherit"><rect width="30" height="30" fill="blue"/></marker></svg></svg><path d="M20 20L80 20" marker-start="url(#m)"/>"##
+            ))),
+            Later::Viewport,
+            "{inner}"
+        );
+    }
+}
+
 /// C6 の 2 回目のレビュー：transform-box の宣言が 1 つあっても、自分の変形の指定のない図形の木を作る見積もりを膨らませない
 /// （fill-box は線の箱を数えない）。
 #[test]
@@ -5545,8 +5633,10 @@ fn viewports_pass_render_checks() {
     // 規則の transform-box と属性の transform・transform: inherit の図形（木を作る段の見積もりが要素ごとの変形の指定で数える。
     // C6 の 2 回目のレビュー）
     let moved = r##"<style>path,rect{transform-box:stroke-box;transform-origin:50% 50%}</style><path transform="rotate(20)" d="M10 10C30 0 60 40 80 20Q90 60 40 90" stroke="#000" stroke-width="6" fill="#0af"/><g transform="rotate(5)"><rect x="20" y="20" width="30" height="20" stroke="#f00" stroke-width="3" style="transform:inherit;scale:1.2"/></g>"##;
+    // 行き先の効かない clip-path の svg（表示の領域で切る）と、大きさ 0 の切らない svg（C6 の 3 回目のレビュー）
+    let dead = r##"<clipPath id="c" style="display:none"><rect width="100" height="100"/></clipPath><svg x="10" y="10" width="40" height="40" clip-path="url(#c)"><rect x="-50" y="-50" width="300" height="300" fill="#08f"/><circle cx="20" cy="20" r="30" fill="#f80"/></svg><svg x="60" y="60" width="0" height="20" viewBox="0 0 10 10" overflow="visible"><rect width="50%" height="20" fill="#0a0"/></svg>"##;
     let mut reached = 0;
-    for doc in docs.iter().copied().chain([moved]) {
+    for doc in docs.iter().copied().chain([moved, dead]) {
         for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [3, 2, 0, 9], [8, 40, 40, 0]] {
             let mut data = head.to_vec();
             data.extend_from_slice(svg(doc).as_bytes());
@@ -5555,7 +5645,7 @@ fn viewports_pass_render_checks() {
             reached += usize::from(out.reached);
         }
     }
-    assert!(reached >= 20, "{reached}");
+    assert!(reached >= 25, "{reached}");
 }
 
 fn nyet_of(doc: &str) -> Later {
