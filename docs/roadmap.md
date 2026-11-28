@@ -158,6 +158,8 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 - [ ] G：参照の輪の切り方を Chrome と同じにする（文書の順の深さ優先の歩きの後ろ辺だけを切る。use・clip・mask・filter・pattern・
   marker の輪をまとめて Chrome で照らしてから refs の `remove_cycles` を変える。clip・mask の輪の既知の差（ADR-123 (7)）と入れ子の
   marker の段の数の差。2026-11-29、ユーザーの判断。ADR-164 (2)）
+- [ ] G：入れ物（g・use・svg・symbol・text）の transform-box（view-box でない参照の箱。子孫の外接矩形を求める前の歩きが要る。M3 は
+  `NotYet`（TransformBox）。図形は描く。ADR-166 (3)）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
   要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
