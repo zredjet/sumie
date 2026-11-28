@@ -165,7 +165,8 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   開く前に切り取りの群で包む。M3 は `NotYet`（Viewport）。ADR-167 (2)）。`overflow: inherit` とまとめと overflow-x の食い違う書き方を
   親の計算した overflow-x とカスケードの勝ち負けで解く（M3 は `NotYet`（Viewport）。marker の inherit の親が g・根の svg・文書に置いた symbol・
   pattern・display: contents の svg の形（ADR-158 (5)・ADR-169 (5)）もまとめて。ADR-167 (1)）。use に書いて読めない width・height の
-  切らない形（Chrome は値で描き方が違う。M3 は `NotYet`（Viewport）。ADR-169 (2)）
+  切らない形（Chrome は値で描き方が違う。M3 は `NotYet`（Viewport）。ADR-169 (2)）と、大きさ 0 で切り、自分の clip-path・mask のある svg・symbol
+  （効けば Chrome は切らずに描く。M3 は `NotYet`（Viewport）。ADR-170 (2)）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
   要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
