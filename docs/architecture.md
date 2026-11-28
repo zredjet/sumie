@@ -504,7 +504,8 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 - 塗りの規則（非ゼロ・偶奇）は、積んだ巻き数の値に当てる。積む幅はあふれない整数にする（多く重なる辺でも）
 - 手間はセルの数と行の幅で決まり、辺どうしの交わりの数に依らない（Kura が見た「長い辺が多く交わる形で見積もりの 5 倍」が
   起きない）
-- `shape-rendering: crispEdges` は画素の中心で内外を決める（反エイリアスなし）。`optimizeSpeed` と文字の `text-rendering`
+- `shape-rendering: crispEdges` は画素の中心で内外を決める（反エイリアスなし。中心が上の端・左の辺にちょうど乗れば外、下の端・
+  右の辺なら内：Skia と同じ。ADR-157 (4)）。`optimizeSpeed` と文字の `text-rendering`
   は resvg と同じ扱いにする（M2・M5 で照らす）
 
 ### 6.3 塗りと合成
