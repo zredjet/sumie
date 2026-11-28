@@ -76,6 +76,8 @@ pub(crate) const MODE_PASS: u8 = 1;
 pub(crate) const MODE_CLIP: u8 = 2;
 /// mask の中身（型紙。mask の要素の座標系）。
 pub(crate) const MODE_MASK: u8 = 3;
+/// グラデーションの中身（stop を集める。何も描かない。C3）。
+pub(crate) const MODE_GRADIENT: u8 = 4;
 /// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask への道にある。
 pub(crate) const WANT_PATH: u8 = 1;
 /// 木を作るたどり方に渡す要素ごとの印：参照される clipPath・mask そのもの。
@@ -557,6 +559,12 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 作るが、既知の差。ユーザーの判断。ADR-129）
         let in_container = doc.node(top.node).is_some_and(|p| p.ns == NS_SVG && container(p.local.of(input)));
         let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use && in_container;
+        // グラデーションは入れ物とグラデーションの子なら使える（Chrome と同じ。C3 の照らし）
+        let gradient = svg_ns && matches!(local, b"linearGradient" | b"radialGradient");
+        let in_gradient_parent = in_container
+            || doc
+                .node(top.node)
+                .is_some_and(|p| p.ns == NS_SVG && matches!(p.local.of(input), b"linearGradient" | b"radialGradient"));
         let reach = reach_base && !hidden;
         // 型紙の根は自分の条件（systemLanguage など）を見ない。display: none・contents の clipPath・mask は参照がないのと同じ
         // （Chrome と同じ。ADR-123・ADR-125）
@@ -570,6 +578,24 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             } else {
                 0
             };
+        // グラデーション（文書のどれも。使える置き場所：入れ物かグラデーションの子で、自分が display: none・contents でなく、
+        // switch で選ばれた枝の中。祖先は描かない入れ物の道の決まりと同じ。C3）
+        let content_root = if content_root == 0
+            && gradient
+            && in_gradient_parent
+            && self.opts.build
+            && !in_use
+            && top.single == 0
+            && !removed_in_use
+            && !switch_hidden
+            && comp.display_none == 0
+            && !display_contents
+            && wanted & WANT_ROOT != 0
+        {
+            MODE_GRADIENT
+        } else {
+            content_root
+        };
         // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
         // 入れ子の svg・a などは作らない。ADR-126）
         let pass = content_root == 0
@@ -609,6 +635,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             (MODE_CLIP, u8::from(ok), Transform::IDENTITY, own.transform_known != 0)
         } else if content_root == MODE_MASK {
             (MODE_MASK, 1, Transform::IDENTITY, true)
+        } else if content_root == MODE_GRADIENT {
+            (MODE_GRADIENT, 0, Transform::IDENTITY, true)
         } else if pass {
             (MODE_PASS, 0, child_ctm, known_ctm)
         } else {

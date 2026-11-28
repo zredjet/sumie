@@ -50,6 +50,7 @@ fn node() -> PathNode {
         join: JOIN_MITER,
         shape: 0,
         owner: 0,
+        paints: [crate::tree::NO_PAINT; 2],
     }
 }
 
@@ -109,6 +110,8 @@ impl Builder {
             effects: MVec::new(&b).freeze(),
             ops: ops.freeze(),
             masks: MVec::new(&b).freeze(),
+            paints: MVec::new(&b).freeze(),
+            stops: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),
@@ -341,7 +344,7 @@ fn bad_arguments() {
 fn layouts_and_threads() {
     assert_eq!(size_of::<Edge>(), 20);
     assert_eq!(size_of::<DrawItem>(), 80);
-    assert_eq!(size_of::<crate::tree::PathNode>(), 240);
+    assert_eq!(size_of::<crate::tree::PathNode>(), 248);
     fn send_sync<T: Send + Sync>() {}
     send_sync::<Plan>();
     send_sync::<Tree>();

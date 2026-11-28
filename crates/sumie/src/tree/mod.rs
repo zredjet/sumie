@@ -4,6 +4,7 @@
 
 pub(crate) mod build;
 pub(crate) mod flat;
+pub(crate) mod paint;
 pub(crate) mod shape;
 
 use crate::doc::{PixelSize, Size};
@@ -74,9 +75,58 @@ pub(crate) struct PathNode {
     pub(crate) shape: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]。ADR-123）
     pub(crate) owner: u32,
+    /// 塗りと線のグラデーション（[`Tree::paints`] の番号。単色なら [`NO_PAINT`]。グラデーションなら `fill`・`stroke` の α は
+    /// 塗りの不透明度で、r・g・b は使わない。C3）
+    pub(crate) paints: [u32; 2],
 }
 
 impl Plain for PathNode {}
+
+/// 単色の塗り（[`PathNode::paints`]）。
+pub(crate) const NO_PAINT: u32 = u32::MAX;
+
+/// グラデーションの塗り（節ごとの塗りか線。グラデーションの座標は objectBoundingBox の箱と gradientTransform を掛ける前の座標。
+/// ADR-142）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PaintRec {
+    /// グラデーションの座標から節の座標への変形（objectBoundingBox の箱 × gradientTransform。逆にできる）
+    pub(crate) to_node: Transform,
+    /// 線形は x1・y1・x2・y2（残りは 0）、放射は cx・cy・r・fx・fy・fr
+    pub(crate) geom: [f64; 6],
+    /// stop の範囲（[`Tree::stops`] の始めと数。2 つ以上）
+    pub(crate) stops: [u32; 2],
+    /// [`GRAD_LINEAR`]・[`GRAD_RADIAL`]・[`GRAD_RADIAL_EDGE`]
+    pub(crate) kind: u8,
+    /// [`SPREAD_PAD`]・[`SPREAD_REFLECT`]・[`SPREAD_REPEAT`]
+    pub(crate) spread: u8,
+    /// linearRGB で補間する（`color-interpolation`。ADR-114 (2)）
+    pub(crate) linear_rgb: u8,
+    pub(crate) pad: [u8; 5],
+}
+
+impl Plain for PaintRec {}
+
+/// グラデーションの種類（[`PaintRec::kind`]）：線形・放射（2 つの円）・同じ中心で fr = r の放射（円の内が最初の stop、外が
+/// 最後の stop）。
+pub(crate) const GRAD_LINEAR: u8 = 0;
+pub(crate) const GRAD_RADIAL: u8 = 1;
+pub(crate) const GRAD_RADIAL_EDGE: u8 = 2;
+/// spreadMethod（[`PaintRec::spread`]）。
+pub(crate) const SPREAD_PAD: u8 = 0;
+pub(crate) const SPREAD_REFLECT: u8 = 1;
+pub(crate) const SPREAD_REPEAT: u8 = 2;
+
+/// グラデーションの stop（offset は 0〜1 で前より小さくない。色は乗算しない r・g・b（0〜255）と α（0〜1。stop-opacity を
+/// 掛けたもの））。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StopRec {
+    pub(crate) offset: f64,
+    pub(crate) color: [f64; 4],
+}
+
+impl Plain for StopRec {}
 
 /// 層に描いて重ねる群（節の範囲 `first..end` を層に描き、不透明度と混ぜ方で下の層に重ねる。隔てた群。ADR-114）。表は
 /// 範囲の始まりの順で、同じ始まりは外の群が先（入れ子は範囲の入れ子）。
@@ -259,6 +309,9 @@ pub struct Tree {
     /// 表示の並びと mask（計画と描く段が順になめる。ADR-123）
     pub(crate) ops: Frozen<Op>,
     pub(crate) masks: Frozen<MaskInfo>,
+    /// グラデーションの塗りと stop（C3）
+    pub(crate) paints: Frozen<PaintRec>,
+    pub(crate) stops: Frozen<StopRec>,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -303,6 +356,8 @@ impl Tree {
             self.effects.bytes(),
             self.ops.bytes(),
             self.masks.bytes(),
+            self.paints.bytes(),
+            self.stops.bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),

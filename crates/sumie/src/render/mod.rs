@@ -310,6 +310,12 @@ impl Plan {
             if it.under_clip != 0 {
                 work = work.saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL));
             }
+            // グラデーションの塗りは画素ごとに色を求める（C3）
+            if let Some(sh) = self.shaders.as_slice().get(it.shader as usize) {
+                work = work.saturating_add(
+                    b.area().saturating_mul(cost::shade_pixel(u64::from(sh.stops[1]), sh.linear_rgb != 0)),
+                );
+            }
             if b.is_empty() {
                 continue;
             }
@@ -542,6 +548,8 @@ impl Plan {
                 continue;
             }
             let clip_paint = it.kind == ITEM_CLIP_PAINT;
+            let shader = self.shaders.as_slice().get(it.shader as usize);
+            let stops = self.stops.as_slice();
             let px_bytes = if clip_paint { 1usize } else { 4 };
             // 据えた被覆は描く先より上（置き場の後ろ）にある
             let split = clip.map_or(arena.len(), |c| usize::try_from(c.off).unwrap_or(usize::MAX).min(arena.len()));
@@ -590,6 +598,12 @@ impl Plan {
                     } else {
                         cost::PAINT_PIXEL
                     };
+                    let per = match shader {
+                        Some(sh) if !clip_paint => {
+                            per.saturating_add(cost::shade_pixel(u64::from(sh.stops[1]), sh.linear_rgb != 0))
+                        }
+                        _ => per,
+                    };
                     let step = (crate::budget::chunk_len(per) / 4).max(1);
                     let mut px_x = x0;
                     while left > 0 {
@@ -601,6 +615,24 @@ impl Plan {
                                 // clip の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
                                 for v in px.iter_mut() {
                                     *v = v.saturating_add(a);
+                                }
+                            } else if let Some(sh) = shader {
+                                // グラデーション：画素ごとの色（据えた被覆があれば掛ける。C3）
+                                for i in 0..k {
+                                    let xi = px_x.saturating_add(i as i64);
+                                    let cov = match clip {
+                                        Some(c) => crate::paint::div255(
+                                            u32::from(a).saturating_mul(c.coverage(mask_buf, xi, y)),
+                                        ),
+                                        None => u32::from(a),
+                                    };
+                                    let at = i.saturating_mul(4);
+                                    if cov > 0
+                                        && let Some(src) = crate::paint::grad::shade(sh, stops, color[3], xi, y)
+                                        && let Some(one) = px.get_mut(at..at.saturating_add(4))
+                                    {
+                                        crate::paint::blend_span(one, src, u8::try_from(cov).unwrap_or(u8::MAX));
+                                    }
                                 }
                             } else if let Some(c) = clip {
                                 // 据えた被覆を画素ごとに掛ける（Chrome は描くたびに掛ける。ADR-131）

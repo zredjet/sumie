@@ -1144,11 +1144,19 @@ impl Out<'_, '_> {
                 self.style_attribute(e, n, buf, a.value, src)?;
                 continue;
             }
-            // transform 属性は transform プロパティのプレゼンテーション属性（SVG の書き方）
-            let id = if name == b"transform" { lookup(b"transform", false) } else { lookup(name, false) };
+            // transform 属性は transform プロパティのプレゼンテーション属性（SVG の書き方）。グラデーションでは gradientTransform
+            // 属性がそれで、transform 属性は読まない（SVG 2 §14.2.2。Chrome と同じ。C3）
+            let gradient = n.ns == NS_SVG && matches!(local, b"linearGradient" | b"radialGradient");
+            let id = match name {
+                b"transform" if gradient => None,
+                b"gradientTransform" if gradient => lookup(b"transform", false),
+                b"transform" => lookup(b"transform", false),
+                _ => lookup(name, false),
+            };
             let Some(id) = id else { continue };
             let Some(p) = prop(id) else { continue };
             let outer = n.parent == NONE;
+            let name: &[u8] = if gradient && name == b"gradientTransform" { b"transform" } else { name };
             if !(p.attr || name == b"transform")
                 || !geometry_ok(local, name, outer)
                 || (name == b"fill" && animation(local))

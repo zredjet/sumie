@@ -18,7 +18,15 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
 /// 木のパスの節（`tree::PathNode`）と、木を作る段の宣言の鍵と読んだ結果の大きさ（doc は層の下なので木の型を見ない。木の
 /// 試験が同じことを確かめる）。
-pub(crate) const PATH_NODE_BYTES: u64 = 240;
+pub(crate) const PATH_NODE_BYTES: u64 = 248;
+/// グラデーションの塗り・stop（木）と、木を作る段の一時の表（グラデーションの要素・集めた stop・解く塗り・鎖の覚え）の大きさ
+/// （C3）
+pub(crate) const PAINT_REC_BYTES: u64 = 112;
+pub(crate) const STOP_REC_BYTES: u64 = 40;
+pub(crate) const GRAD_REC_BYTES: u64 = 184;
+pub(crate) const GSTOP_BYTES: u64 = 48;
+pub(crate) const PENDING_BYTES: u64 = 80;
+pub(crate) const RESOLVED_BYTES: u64 = 264;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 208;
@@ -59,6 +67,9 @@ pub(crate) struct BuildWeights {
     pub(crate) masks: u64,
     /// CSS の基本の形の clip-path の表の上限（ADR-130）
     pub(crate) clip_shapes: u64,
+    /// グラデーションの要素と stop の要素の数（C3）
+    pub(crate) gradients: u64,
+    pub(crate) stops: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -71,6 +82,11 @@ pub(crate) struct Globals {
     sheet_keys_raw: u64,
     sheet_keys_kept: u64,
     poly_attrs: u64,
+    /// グラデーションの要素と stop の要素の数、その属性の数と値のバイト数（C3）
+    gradients: u64,
+    stops: u64,
+    grad_attrs: u64,
+    grad_attr_bytes: u64,
     /// 宣言ごとに 1 度だけ読む手間と、置き場に書く命令・座標・破線の上限
     decl_work: u64,
     decl_verbs: u64,
@@ -414,6 +430,20 @@ pub(crate) fn node_weights<'b>(
         if svg && matches!(local, b"clipPath" | b"mask") {
             g.content_roots = g.content_roots.saturating_add(1);
         }
+        // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）
+        let grad = svg && matches!(local, b"linearGradient" | b"radialGradient");
+        if grad || (svg && local == b"stop") {
+            if grad {
+                g.gradients = g.gradients.saturating_add(1);
+            } else {
+                g.stops = g.stops.saturating_add(1);
+            }
+            g.grad_attrs = g.grad_attrs.saturating_add(node.attrs.len() as u64);
+            for a in doc.attrs_of(node) {
+                budget.spend(cost::OP_STEP)?;
+                g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(a.value.len() as u64);
+            }
+        }
         for s in contexts(styles, &sweep, i as u32) {
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
@@ -681,8 +711,10 @@ pub(crate) fn node_weights<'b>(
             let write = if basic_shape(local) { cost::SHAPE_WRITE } else { 0 };
             x = x
                 .saturating_add(paint_of(i).saturating_mul(2))
-                // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）
+                // 外接矩形は描く座標系と、clip・mask の箱の図形の座標系の 2 度（ADR-123）と、グラデーションの objectBoundingBox
+                // の箱（グラデーションのある文書だけ。C3）
                 .saturating_add(segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
+                .saturating_add(if g.gradients > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
                     segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
@@ -755,6 +787,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let groups = e.groups;
     let effects = groups.saturating_mul(2);
     let templates = g.content_roots;
+    // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで。木に塗りと stop を持つ
+    let pendings = shapes.saturating_mul(2);
+    let grad_out = pendings.saturating_mul(PAINT_REC_BYTES).saturating_add(g.stops.saturating_mul(STOP_REC_BYTES));
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）
     let ops =
         shapes.saturating_mul(3).saturating_add(groups.saturating_mul(2)).saturating_add(effects.saturating_mul(2));
@@ -766,6 +801,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(ops.saturating_mul(OP_BYTES))
         .saturating_add(effects.saturating_mul(MASK_BYTES))
         .saturating_add(clip_shapes.saturating_mul(SHAPE_REC_BYTES))
+        .saturating_add(grad_out)
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
@@ -812,6 +848,48 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(cost::copy(4))))
         .saturating_add(cost::fill(templates))
         .saturating_add(grow_work(templates, 4))
+        // グラデーション（C3）：要素と stop の属性を名前で引いて読み（12 の名前まで）、表に積み、stop を並べて畳み、塗りを鎖で
+        // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色も 1 度：linearRGB は stop ごとに pow 4 つ）
+        .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
+        .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
+        .saturating_add(g.specs.saturating_mul(cost::OP_STEP))
+        .saturating_add(
+            g.gradients.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(24)
+                    .saturating_add(cost::copy(GRAD_REC_BYTES))
+                    .saturating_add(cost::search(g.gradients)),
+            ),
+        )
+        .saturating_add(
+            g.stops.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(12)
+                    .saturating_add(cost::copy(GSTOP_BYTES.saturating_add(STOP_REC_BYTES)))
+                    .saturating_add(cost::search(g.gradients))
+                    .saturating_add(cost::POW.saturating_mul(4)),
+            ),
+        )
+        .saturating_add(cost::stable_sort(g.stops, GSTOP_BYTES))
+        .saturating_add(
+            pendings.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(16)
+                    .saturating_add(cost::search(g.gradients))
+                    .saturating_add(cost::copy(PENDING_BYTES.saturating_add(PAINT_REC_BYTES))),
+            ),
+        )
+        .saturating_add(
+            g.gradients.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(8)
+                    .saturating_add(cost::search(g.gradients))
+                    .saturating_add(cost::copy(RESOLVED_BYTES)),
+            ),
+        )
+        .saturating_add(cost::fill(g.gradients.saturating_mul(RESOLVED_BYTES)))
+        .saturating_add(grow_work(g.gradients, 4))
+        .saturating_add(grow_work(pendings, PENDING_BYTES))
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -834,6 +912,12 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(g.max_effect.saturating_mul(2), 1))
         .saturating_add(grow_bytes(g.max_clip_shape.saturating_mul(2), 1))
         .saturating_add(out_bytes.saturating_mul(2))
+        // グラデーションの一時の表（C3）
+        .saturating_add(g.gradients.saturating_mul(GRAD_REC_BYTES.saturating_add(RESOLVED_BYTES)))
+        .saturating_add(g.stops.saturating_mul(GSTOP_BYTES))
+        .saturating_add(cost::stable_sort_bytes(g.stops, GSTOP_BYTES))
+        .saturating_add(grow_bytes(pendings, PENDING_BYTES))
+        .saturating_add(grow_bytes(g.gradients, 4))
         .saturating_add(report_bytes);
     BuildWeights {
         work,
@@ -850,6 +934,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         ops,
         masks: effects,
         clip_shapes: e.clip_shapes,
+        gradients: g.gradients,
+        stops: g.stops,
     }
 }
 

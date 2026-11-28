@@ -132,7 +132,14 @@ fn context_paint_in_use() {
 
 #[test]
 fn not_yet_features() {
-    assert_eq!(not_yet("<linearGradient id=\"g\"/><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/>"), Later::Gradient);
+    // グラデーションは描く（M3 の C3。ADR-142）。linearRGB の mask の中身のグラデーションはまだ描かない
+    assert!(build(&svg("<linearGradient id=\"g\"/><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/>")).is_ok());
+    assert_eq!(
+        not_yet(
+            "<linearGradient id=\"g\"><stop/></linearGradient><mask id=\"m\" color-interpolation=\"linearRGB\"><rect width=\"5\" height=\"5\" fill=\"url(#g)\"/></mask><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/>"
+        ),
+        Later::Gradient
+    );
     assert_eq!(not_yet("<pattern id=\"g\"/><rect width=\"5\" height=\"5\" stroke=\"url(#g)\"/>"), Later::Pattern);
     // url の clip-path は描く（M3 の C2。ADR-123）
     assert!(
@@ -3016,4 +3023,103 @@ fn mask_review3_cases() {
     };
     assert_eq!(root("background: #008000; background: url('#x' cross-origin(foo)) #ff0000"), [0, 128, 0, 255]);
     assert_eq!(root("background: #008000; background: url('#x' cross-origin(anonymous)) #ff0000"), [255, 0, 0, 255]);
+}
+
+/// グラデーション（Chrome 158 の `--disable-gpu` で撮った値。scratchpad の c3-probe。ADR-114 (1)(2)・ADR-142）：置き場所・
+/// href の鎖・stop の currentColor と inherit・退化した形・塗らない場合・不透明度。
+#[test]
+fn gradients_follow_chrome() {
+    let g = r##"<linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>"##;
+    let r = r##"<rect width="100" height="100" fill="url(#g) #00ff00"/>"##;
+    let at = |body: &str, x: u32, y: u32| pixel_at(&svg(body))(x, y);
+    let base = [[241, 0, 14, 255], [190, 0, 65, 255], [126, 0, 128, 255], [63, 0, 193, 255], [12, 0, 244, 255]];
+    let row = |body: &str| [5, 25, 50, 75, 95].map(|x| at(body, x, 50));
+    let green = [[0, 255, 0, 255]; 5];
+    // 使える置き場所：display: none の g の中・symbol・clipPath・mask・pattern・marker・a・グラデーションの中
+    for (name, body) in [
+        ("defs", format!("<defs>{g}</defs>{r}")),
+        ("dn-g", format!(r##"<g style="display:none">{g}</g>{r}"##)),
+        ("symbol", format!("<symbol>{g}</symbol>{r}")),
+        ("clip", format!(r##"<clipPath id="c">{g}</clipPath>{r}"##)),
+        ("mask", format!(r##"<mask id="m">{g}</mask>{r}"##)),
+        ("in-grad", format!(r##"<linearGradient id="o">{g}</linearGradient>{r}"##)),
+        ("a", format!("<a>{g}</a>{r}")),
+    ] {
+        assert_eq!(row(&body), base, "{name}");
+    }
+    // 使えない置き場所は代わりの色（グラデーション自身の display: none・display: none の defs・図形の子・switch の選ばれない枝）
+    for (name, body) in [
+        ("dn-self", format!("{}{r}", g.replace(r#"id="g""#, r#"id="g" style="display:none""#))),
+        ("defs-dn", format!(r##"<defs style="display:none">{g}</defs>{r}"##)),
+        ("in-rect", format!(r##"<rect width="0" height="0">{g}</rect>{r}"##)),
+        ("switch", format!(r##"<switch><g systemLanguage="xx">{g}</g><g/></switch>{r}"##)),
+        ("kind", format!(r##"<rect id="g"/>{r}"##)),
+    ] {
+        assert_eq!(row(&body), green, "{name}");
+    }
+    // href の鎖：属性は鎖の先から（種類が違っても共通の属性）、stop は最初に stop を持つもの
+    let chain3 = r##"<linearGradient id="c" x1="0" x2="0.5"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><linearGradient id="b" href="#c" spreadMethod="repeat"/><linearGradient id="g" href="#b" x1="0.25"/><rect width="100" height="100" fill="url(#g)"/>"##;
+    assert_eq!(
+        row(chain3),
+        [[199, 0, 57, 255], [250, 0, 5, 255], [249, 0, 5, 255], [250, 0, 5, 255], [46, 0, 209, 255]]
+    );
+    let own = r##"<linearGradient id="b"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><linearGradient id="g" href="#b"><stop offset="0" stop-color="#00ff00"/><stop offset="1" stop-color="#ffff00"/></linearGradient><rect width="100" height="100" fill="url(#g) #00ff00"/>"##;
+    assert_eq!(at(own, 5, 50), [14, 255, 0, 255]);
+    // stop のない鎖は代わりの色も使わず塗らない。href の輪はまだ描かない（Chrome はたどり始めた所から戻るまでを使う。G）
+    let none = r##"<linearGradient id="g"/><rect width="100" height="100" fill="url(#g) #00ff00"/>"##;
+    assert_eq!(at(none, 50, 50), [0, 0, 0, 0]);
+    let cycle = r##"<linearGradient id="b" href="#g"/><linearGradient id="g" href="#b"/><rect width="100" height="100" fill="url(#g) #00ff00"/>"##;
+    assert_eq!(not_yet(cycle), Later::Gradient);
+    // 文脈の塗りのグラデーションはまだ描かない（Chrome は文脈の要素の座標系と箱。G）
+    let ctx = r##"<defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect id="r" width="10" height="10" fill="context-fill"/></defs><use href="#r" fill="url(#g)"/>"##;
+    assert_eq!(not_yet(ctx), Later::Gradient);
+    // stop の currentColor は stop の color、inherit はグラデーションの stop-color。stop-opacity は % も
+    let cur = r##"<g color="#ffff00"><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="currentColor" color="#00ffff"/><stop offset="1" stop-color="currentColor"/></linearGradient></g><rect width="100" height="100" fill="url(#g)" color="#ff00ff"/>"##;
+    assert_eq!(at(cur, 5, 50), [14, 255, 241, 255]);
+    let inh = r##"<linearGradient id="g" x1="0" x2="1" stop-color="#00ff00"><stop offset="0" style="stop-color:inherit"/><stop offset="1" stop-color="#0000ff"/></linearGradient><rect width="100" height="100" fill="url(#g)"/>"##;
+    assert_eq!(at(inh, 5, 50), [0, 241, 14, 255]);
+    let op = r##"<linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#ff0000" stop-opacity=".5"/><stop offset="1" stop-color="#0000ff" style="stop-opacity:25%"/></linearGradient><rect width="100" height="100" fill="url(#g)"/>"##;
+    // Chrome は乗算しない (126, 0, 129, 95)：乗算済みで (47, 0, 48, 95)
+    let px = at(op, 50, 50);
+    assert!(px[3] == 95 && px[0].abs_diff(47) <= 1 && px[2].abs_diff(48) <= 1, "{px:?}");
+    // 退化した形：pad は最後の stop、repeat・reflect は stop の平均の色（積分）
+    let same = |spread: &str, stops: &str| {
+        format!(
+            r##"<linearGradient id="g" x1=".5" x2=".5" spreadMethod="{spread}">{stops}</linearGradient><rect width="100" height="100" fill="url(#g)"/>"##
+        )
+    };
+    let rgb = r##"<stop offset="0" stop-color="#ff0000"/><stop offset=".25" stop-color="#00ff00"/><stop offset="1" stop-color="#0000ff"/>"##;
+    assert_eq!(at(&same("pad", rgb), 50, 50), [0, 0, 255, 255]);
+    assert_eq!(at(&same("repeat", rgb), 50, 50), [32, 128, 96, 255]);
+    let two = r##"<stop offset=".5" stop-color="#ff0000"/><stop offset=".75" stop-color="#0000ff"/>"##;
+    assert_eq!(at(&same("reflect", two), 50, 50), [159, 0, 96, 255]);
+    // 逆にできない gradientTransform と objectBoundingBox の高さ 0 は代わりの色（なければ塗らない。stop 1 つも）
+    let gt = g.replace(r#"x1="0""#, r#"gradientTransform="scale(0)" x1="0""#);
+    assert_eq!(at(&format!("{gt}{r}"), 50, 50), [0, 255, 0, 255]);
+    assert_eq!(at(&format!(r##"{gt}<rect width="100" height="100" fill="url(#g)"/>"##), 50, 50), [0, 0, 0, 0]);
+    let line =
+        |paint: &str| format!(r##"{g}<line x1="0" y1="50" x2="100" y2="50" stroke="{paint}" stroke-width="40"/>"##);
+    assert_eq!(at(&line("url(#g) #00ff00"), 50, 50), [0, 255, 0, 255]);
+    assert_eq!(at(&line("url(#g)"), 50, 50), [0, 0, 0, 0]);
+    // em と % は グラデーションの要素の文字の大きさと表示の領域。CSS の transform は gradientTransform に勝つ
+    let em = r##"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="5em" style="font-size:10px"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><rect width="100" height="100" fill="url(#g)" style="font-size:20px"/>"##;
+    assert_eq!(at(em, 5, 50), [227, 0, 28, 255]);
+    let css = g.replace(r#"x1="0""#, r#"gradientTransform="rotate(90 .5 .5)" style="transform:none" x1="0""#);
+    assert_eq!(row(&format!("{css}{r}")), base);
+    // fill-opacity と opacity（α を先に 8 ビットにする。opacity は α に畳む）
+    let fo = format!(r##"{g}<rect width="100" height="100" fill="url(#g)" fill-opacity=".5" opacity=".5"/>"##);
+    let p = pixel_at(&svg(&fo));
+    assert_eq!(p(5, 50)[3], 64);
+}
+
+/// グラデーションの表の型の大きさが、見積もりの数と同じ（C3）。
+#[test]
+fn gradient_sizes_match_the_estimate() {
+    use crate::doc::weights as w;
+    assert_eq!(size_of::<crate::tree::PaintRec>() as u64, w::PAINT_REC_BYTES);
+    assert_eq!(size_of::<crate::tree::StopRec>() as u64, w::STOP_REC_BYTES);
+    assert_eq!(size_of::<crate::tree::paint::GradRec>() as u64, w::GRAD_REC_BYTES);
+    assert_eq!(size_of::<crate::tree::paint::GStop>() as u64, w::GSTOP_BYTES);
+    assert_eq!(size_of::<crate::tree::paint::Pending>() as u64, w::PENDING_BYTES);
+    assert_eq!(crate::tree::paint::RESOLVED_SIZE as u64, w::RESOLVED_BYTES);
 }

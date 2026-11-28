@@ -19,7 +19,7 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MARKER_END, EDGE_MARKER_MID, EDGE_MARKER_START, EDGE_MASK};
-use crate::doc::walk::{MODE_CLIP, MODE_MAIN, MODE_MASK, Used, WalkItem, used_paint, walk_build};
+use crate::doc::walk::{MODE_CLIP, MODE_GRADIENT, MODE_MAIN, MODE_MASK, Used, WalkItem, used_paint, walk_build};
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
@@ -32,8 +32,8 @@ use crate::style::computed::{
 use crate::style::props::lookup;
 use crate::tree::{
     CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Effect, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL,
-    JOIN_MITER, JOIN_ROUND, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, TEMPLATE_CLIP,
-    TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
+    JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST,
+    TEMPLATE_CLIP, TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
 };
 use crate::values::{Color, Length, Values, path};
 use crate::xml::lex::Span;
@@ -200,6 +200,9 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         sbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
         shapes: MVec::with_capacity(budget, cap(w.clip_shapes)?)?,
+        grads: MVec::with_capacity(budget, cap(w.gradients)?)?,
+        gstops: MVec::with_capacity(budget, cap(w.stops)?)?,
+        pending: MVec::new(budget),
     };
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -262,10 +265,31 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
                 }
             }
         }
+        // グラデーションの直下の stop を集める（C3）
+        if item.mode == MODE_GRADIENT
+            && d.xml.node(item.node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"stop")
+            && out.open.last().is_some_and(|o| o.node == item.parent)
+        {
+            crate::tree::paint::gradient_stop(d, item, out.grads.as_slice(), &mut out.gstops, budget)?;
+        }
         if !item.descends {
             return Ok(());
         }
         let owner = out.open.last().map_or(0, |o| o.owner);
+        // グラデーションの要素：表に集めて、直下の stop を集める（何も描かない。C3）
+        if item.content_root == MODE_GRADIENT {
+            let base = Base {
+                default_font: d.font_size,
+                root_font: out.root.map_or(d.font_size, |r| r.font_size),
+                root_line: out.root.map_or(item.computed.line_height, |r| r.line_height),
+                viewport: item.viewport,
+                doc: d.media_size,
+                outermost: false,
+                content_sized: false,
+            };
+            crate::tree::paint::gradient_root(d, item, &base, &mut out.grads, budget)?;
+            return out.open.push(Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
+        }
         // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
         if item.content_root != 0 {
             return start_template(d, item, &mut out, budget);
@@ -356,6 +380,18 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         budget.spend(cost::OP_STEP)?;
         close_open(d, &mut out, budget)?;
     }
+    drop((slots, keys));
+    finish_tree(d, out, paint_background, budget)
+}
+
+/// たどり終えた木を閉じる（効果の参照先・グラデーションの塗り・表示の並び・大きさ・背景。積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn finish_tree<'b>(
+    d: &Document<'_>,
+    out: Out<'b>,
+    paint_background: bool,
+    budget: &'b Budget<'b>,
+) -> Result<Tree, Error> {
     let Out {
         mut nodes,
         mut groups,
@@ -375,10 +411,16 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         bbox_need: _,
         sbox_need: _,
         bbox_only,
+        mut grads,
+        gstops,
+        pending,
     } = out;
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut templates, &mut effects, &mut groups, budget)?;
-    drop((open, scratch, points, slots, keys));
+    // グラデーションの塗りを解く（型紙の写しの前に。写しは節の塗りの番号を写す。C3）
+    let (paints, stops) = crate::tree::paint::finish(&mut nodes, &mut grads, gstops, pending, budget)?;
+    drop(grads);
+    drop((open, scratch, points));
     // 大きさを中身で決める文書で根の viewBox の幅か高さが 0：外接矩形だけを使い、何も描かない（ADR-78 (7)）
     if bbox_only {
         nodes.clear();
@@ -415,6 +457,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         effects: exact(effects)?,
         ops: exact(flat.ops)?,
         masks: exact(flat.masks)?,
+        paints: exact(paints)?,
+        stops: exact(stops)?,
         group_depth: flat.depth,
         verbs: exact(verbs)?,
         coords: exact(coords)?,
@@ -842,6 +886,7 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
         join: JOIN_MITER,
         shape: 0,
         owner: OWNER_SHAPE,
+        paints: [NO_PAINT; 2],
     })?;
     let e = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
     out.effects.push(Effect {
@@ -1123,6 +1168,10 @@ struct Out<'b> {
     sbox_need: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
+    /// グラデーションの要素と stop と、木の終わりに解く塗り（C3）
+    grads: MVec<'b, crate::tree::paint::GradRec>,
+    gstops: MVec<'b, crate::tree::paint::GStop>,
+    pending: MVec<'b, crate::tree::paint::Pending>,
 }
 
 /// 宣言ごとに 1 度だけ読むものの鍵を数えて並べる（重なりを除く）。
@@ -1476,21 +1525,39 @@ fn visit(
     // 値。mask の要素の値は受け継ぎで効く。Chrome と同じ。C2a の 2 回目のレビュー）
     let linear = item.mode == MODE_MASK && c.line.interp_linear != 0;
     let tone = |col: Color| if linear { col.to_linear() } else { col };
+    // グラデーションの塗りは木の終わりに解く（節の α は塗りの不透明度。linearRGB の mask の中身はまだ描かない。C3）
+    let mut grads: [Option<(u32, Option<Color>, f64)>; 2] = [None, None];
     let fill = match fill {
         // line は塗らない（面がない。resvg・Chrome と同じ。ADR-90 (3)）
         _ if local == b"line" => None,
         Painted::NotYet(l) => return not_yet(l),
+        Painted::Gradient(..) if linear => return not_yet(Later::Gradient),
+        Painted::Gradient(t, fb) => {
+            grads[0] = Some((t, fb, c.fill_opacity));
+            Some([0.0, 0.0, 0.0, c.fill_opacity])
+        }
         Painted::Color(col) => Some(with_opacity(tone(col), if in_clip { 1.0 } else { c.fill_opacity })),
         Painted::None => None,
     };
     let stroke = match stroke {
         Painted::NotYet(l) => return not_yet(l),
+        Painted::Gradient(..) if linear && c.stroke_width > 0.0 => return not_yet(Later::Gradient),
+        Painted::Gradient(t, fb) if c.stroke_width > 0.0 => {
+            grads[1] = Some((t, fb, c.stroke_opacity));
+            Some([0.0, 0.0, 0.0, c.stroke_opacity])
+        }
         Painted::Color(col) if c.stroke_width > 0.0 => Some(with_opacity(tone(col), c.stroke_opacity)),
         _ => None,
     };
     if fill.is_none() && stroke.is_none() {
         return Ok(());
     }
+    // グラデーションの objectBoundingBox の箱（節の座標の外接矩形）
+    let grad_bbox = if grads.iter().any(Option::is_some) {
+        paid_bounds(path, &Transform::IDENTITY, true, budget)?
+    } else {
+        Rect::EMPTY
+    };
     let l = &c.line;
     let mut flags = 0u8;
     if fill.is_some() {
@@ -1536,6 +1603,23 @@ fn visit(
         flags |= PATH_LENGTH_ZERO;
     }
     let path_length = if path_length > 0.0 { path_length } else { 0.0 };
+    // グラデーションの塗り：節の座標の箱（objectBoundingBox）と、木の終わりに解く印
+    if grads.iter().any(Option::is_some) {
+        let bbox = grad_bbox;
+        let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+        for (side, g) in grads.iter().enumerate() {
+            let Some((target, fb, _)) = *g else { continue };
+            out.pending.push(crate::tree::paint::Pending {
+                bbox,
+                fallback: fb.map_or([0.0; 4], |col| with_opacity(col, 1.0)),
+                node,
+                target,
+                side: u8::from(side == 1),
+                has_fallback: u8::from(fb.is_some()),
+                pad: [0; 6],
+            })?;
+        }
+    }
     let (w, h) = vp.unwrap_or((0.0, 0.0));
     out.nodes.push(PathNode {
         transform: item.ctm,
@@ -1565,6 +1649,7 @@ fn visit(
         },
         shape,
         owner: out.open.last().map_or(0, |o| o.owner),
+        paints: [NO_PAINT; 2],
     })?;
     // 群の節の数（持ち主の同じ節だけ。ADR-124）
     let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
@@ -1609,6 +1694,8 @@ fn paid_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>)
 enum Painted {
     None,
     Color(Color),
+    /// グラデーション（指す節と代わりの色。木の終わりに解く。C3）
+    Gradient(u32, Option<Color>),
     NotYet(Later),
 }
 
@@ -1617,6 +1704,7 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
     let c = &item.computed;
     // 文脈の塗りは、使う側の種類（use の fill か stroke か）で解く（輪で切った塗りの辺を正しく見る。単位 3 の 3 回目の
     // レビュー）。use の塗りの currentColor は、描く要素（中身）の color で解く（Chrome と同じ。ADR-102）
+    let context = matches!(p.kind, PAINT_CONTEXT_FILL | PAINT_CONTEXT_STROKE);
     let (p, node, side) = match (p.kind, item.context) {
         (PAINT_CONTEXT_FILL, Some(x)) => (x.fill, x.fill_node, true),
         (PAINT_CONTEXT_STROKE, Some(x)) => (x.stroke, x.stroke_node, false),
@@ -1628,7 +1716,15 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
         Used::Color(col) => Painted::Color(col),
         Used::Server(t) => {
             let grad = d.xml.node(t).is_some_and(|x| x.local.of(d.input) != b"pattern");
-            Painted::NotYet(if grad { Later::Gradient } else { Later::Pattern })
+            if grad && context {
+                // 文脈の塗りのグラデーションは文脈の要素の座標系と箱（Chrome）：まだ描かない（G。ADR-142）
+                Painted::NotYet(Later::Gradient)
+            } else if grad {
+                let fb = (p.fallback == crate::style::computed::FALLBACK_COLOR).then(|| p.used_color(c.color));
+                Painted::Gradient(t, fb)
+            } else {
+                Painted::NotYet(Later::Pattern)
+            }
         }
         Used::Cut => Painted::NotYet(Later::Pattern),
     })

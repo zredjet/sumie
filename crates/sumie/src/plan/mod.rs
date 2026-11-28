@@ -86,8 +86,12 @@ pub(crate) struct DrawItem {
     pub(crate) under_clip: u8,
     /// 辺の高さ（固定小数）の最大（範囲にかかりうる辺の始めを 2 分の探索で求める。§6.1）
     pub(crate) max_dy: u32,
-    pub(crate) pad2: [u8; 4],
+    /// グラデーションの塗り（[`Plan::shaders`] の番号。単色なら [`NO_SHADER`]。`color[3]` は塗りの不透明度。C3）
+    pub(crate) shader: u32,
 }
+
+/// 単色の項目（[`DrawItem::shader`]）。
+pub(crate) const NO_SHADER: u32 = u32::MAX;
 
 impl Plain for DrawItem {}
 
@@ -183,6 +187,9 @@ pub struct Plan {
     pub(crate) background: [u8; 4],
     /// mask（[`ITEM_MASK_BEGIN`] の `edges[0]` の番号。ADR-123）
     pub(crate) masks: Frozen<PlanMask>,
+    /// グラデーションの塗りと stop（C3）
+    pub(crate) shaders: Frozen<crate::paint::grad::Shader>,
+    pub(crate) stops: Frozen<crate::paint::grad::PlanStop>,
 }
 
 /// 背景を塗る手間（`pixels` 画素。透明なら 0。描く段と範囲の見積もりの式）。
@@ -193,7 +200,12 @@ pub(crate) const fn background_work(background: [u8; 4], pixels: u64) -> u64 {
 impl Plan {
     /// 計画が持ち続ける量。
     pub fn held_bytes(&self) -> u64 {
-        self.items.bytes().saturating_add(self.edges.bytes()).saturating_add(self.masks.bytes())
+        self.items
+            .bytes()
+            .saturating_add(self.edges.bytes())
+            .saturating_add(self.masks.bytes())
+            .saturating_add(self.shaders.bytes())
+            .saturating_add(self.stops.bytes())
     }
 
     /// 画素の大きさ。
@@ -1330,6 +1342,8 @@ pub(crate) struct Totals {
     layer_groups: u64,
     /// 据える clip の被覆の数（前もってなめる矩形の置き場。ADR-131）
     active_rects: u64,
+    /// グラデーションの塗りの項目の数（C3）
+    shaders: u64,
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
@@ -1460,7 +1474,7 @@ fn layer_item(kind: u8, bbox: PixelBox, op8: u8, blend: u8) -> DrawItem {
         kind,
         under_clip: 0,
         max_dy: 0,
-        pad2: [0; 4],
+        shader: NO_SHADER,
     }
 }
 
@@ -1597,6 +1611,17 @@ impl Tree {
                     .render_work
                     .saturating_add(b.bbox.area().saturating_mul(cost::CLIP_PIXEL).saturating_mul(parts));
             }
+            // グラデーションの塗り：項目の箱の画素ごとに色を求める（clip の被覆は塗りを使わない。C3）
+            if op.kind == OP_PAINT {
+                for (side, flag) in [(0usize, HAS_FILL), (1, HAS_STROKE)] {
+                    let Some(rec) = paint_rec(self, n, side, flag) else { continue };
+                    tot.shaders = tot.shaders.saturating_add(1);
+                    tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK);
+                    tot.render_work = tot.render_work.saturating_add(
+                        b.bbox.area().saturating_mul(cost::shade_pixel(u64::from(rec.stops[1]), rec.linear_rgb != 0)),
+                    );
+                }
+            }
             tot.plan_work = tot.plan_work.saturating_add(b.plan_work);
             tot.edges = tot.edges.saturating_add(b.edges);
             tot.items = tot.items.saturating_add(b.items);
@@ -1649,7 +1674,21 @@ impl Tree {
             tot.plan_work.saturating_add((self.masks.len() as u64).saturating_mul(
                 cost::OP_STEP.saturating_mul(8).saturating_add(push_cost(size_of::<PlanMask>() as u64)),
             ));
-        let held = edge_bytes.saturating_add(item_bytes).saturating_add(mask_bytes);
+        // グラデーション（C3）：塗りの項目ごとの塗りと、木の stop の写し（linearRGB の成分を求める）
+        let shader_bytes = tot.shaders.saturating_mul(size_of::<crate::paint::grad::Shader>() as u64);
+        let stop_bytes = (self.stops.len() as u64).saturating_mul(size_of::<crate::paint::grad::PlanStop>() as u64);
+        tot.plan_work = tot.plan_work.saturating_add(
+            (self.stops.len() as u64).saturating_mul(
+                cost::OP_STEP
+                    .saturating_add(cost::POW.saturating_mul(3))
+                    .saturating_add(push_cost(size_of::<crate::paint::grad::PlanStop>() as u64)),
+            ),
+        );
+        let held = edge_bytes
+            .saturating_add(item_bytes)
+            .saturating_add(mask_bytes)
+            .saturating_add(shader_bytes)
+            .saturating_add(stop_bytes);
         let plan = Estimate {
             work: tot
                 .plan_work
@@ -1758,6 +1797,9 @@ impl Tree {
         let cap = |n: u64| usize::try_from(n).map_err(|_| b.too_large());
         let mut edges: MVec<'_, Edge> = MVec::with_capacity(b, cap(tot.edges)?)?;
         let mut items: MVec<'_, DrawItem> = MVec::with_capacity(b, cap(tot.items)?)?;
+        // グラデーション（C3）：木の stop の写しと linearRGB の成分、項目ごとの塗り
+        let stops = plan_stops(self, b)?;
+        let mut shaders: MVec<'_, crate::paint::grad::Shader> = MVec::with_capacity(b, cap(tot.shaders)?)?;
         let sp = cap(tot.scratch_points)?;
         // 置き場は見積もりと同じ印で、要るものだけ取る
         let need = |bit: u8| tot.buffers & bit != 0;
@@ -1858,6 +1900,15 @@ impl Tree {
                 max_item = max_item.max(count);
                 let aa = u8::from(n.flags & CRISP == 0);
                 let rule = u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0);
+                // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
+                let side = usize::from(what == HAS_STROKE);
+                let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
+                    Some(rec) => match push_shader(rec, &t, &mut shaders, b)? {
+                        Some(at) => at,
+                        None => continue,
+                    },
+                    None => NO_SHADER,
+                };
                 // 辺の番号は u32 に入る（入らなければ上限を上げすぎた：黙って違う絵にしない。単位 2 のレビュー）
                 let too_many = || Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan);
                 items.push(DrawItem {
@@ -1875,7 +1926,7 @@ impl Tree {
                     kind: paint_kind,
                     under_clip: u8::from(under),
                     max_dy,
-                    pad2: [0; 4],
+                    shader,
                 })?;
                 // 開いた群の層の矩形に足す（clip・mask の層の矩形は決まっている。据えた clip の被覆の層は飛ばし、その矩形で
                 // 切る。ADR-131）
@@ -1898,6 +1949,20 @@ impl Tree {
             Ok(e.freeze())
         };
         let edges = exact(edges)?;
+        let parts = PlanParts { items, edges, max_item, shaders, stops };
+        self.finish_plan(parts, px, opts, b)
+    }
+
+    /// 計画を閉じる（mask の変形を求め、表を詰める。積み上げの枠を小さくするため分ける）。
+    #[inline(never)]
+    fn finish_plan(
+        &self,
+        parts: PlanParts<'_>,
+        px: PixelSize,
+        opts: &RenderOptions,
+        b: &Budget<'_>,
+    ) -> Result<Plan, Error> {
+        let PlanParts { items, edges, max_item, shaders, stops } = parts;
         // mask：描く座標系の画素の中心を領域の座標系へ戻す変形（ADR-123）
         let mut masks: MVec<'_, PlanMask> = MVec::with_capacity(b, self.masks.len())?;
         for m in self.masks.as_slice() {
@@ -1920,9 +1985,72 @@ impl Tree {
             limits: opts.limits,
             background: crate::paint::premultiply(self.background),
             masks: masks.freeze(),
+            shaders: shaders.freeze(),
+            stops: stops.freeze(),
         })
     }
 }
+
+/// 計画の終わりに渡す表（[`Tree::finish_plan`]）。
+struct PlanParts<'b> {
+    items: MVec<'b, DrawItem>,
+    edges: Frozen<Edge>,
+    max_item: u64,
+    shaders: MVec<'b, crate::paint::grad::Shader>,
+    stops: MVec<'b, crate::paint::grad::PlanStop>,
+}
+
+/// 節の塗りか線のグラデーション（塗るときだけ。単色なら None）。
+fn paint_rec<'a>(tree: &'a Tree, n: &PathNode, side: usize, flag: u8) -> Option<&'a crate::tree::PaintRec> {
+    if n.flags & flag == 0 {
+        return None;
+    }
+    let i = n.paints.get(side).copied().filter(|&i| i != crate::tree::NO_PAINT)?;
+    tree.paints.as_slice().get(i as usize)
+}
+
+/// 木の stop を計画に写す（linearRGB の成分を求める。計画の積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn plan_stops<'b>(tree: &Tree, b: &'b Budget<'b>) -> Result<MVec<'b, crate::paint::grad::PlanStop>, Error> {
+    let mut stops: MVec<'b, crate::paint::grad::PlanStop> = MVec::with_capacity(b, tree.stops.len())?;
+    for s in tree.stops.as_slice() {
+        b.spend(cost::OP_STEP.saturating_add(cost::POW.saturating_mul(3)))?;
+        let lin = |v: f64| crate::tree::paint::to_linear(v);
+        stops.push(crate::paint::grad::PlanStop {
+            offset: s.offset,
+            color: s.color,
+            lin: [lin(s.color[0]), lin(s.color[1]), lin(s.color[2])],
+        })?;
+    }
+    Ok(stops)
+}
+
+/// 描く変形 `t`（節 → キャンバス）の項目のグラデーションを表に積む（描く座標からグラデーションの座標へ戻す変形。逆にでき
+/// なければ None：項目を作らない）。
+#[inline(never)]
+fn push_shader(
+    rec: &crate::tree::PaintRec,
+    t: &Transform,
+    shaders: &mut MVec<'_, crate::paint::grad::Shader>,
+    b: &Budget<'_>,
+) -> Result<Option<u32>, Error> {
+    b.spend(SHADER_WORK)?;
+    let Some(inv) = t.then(&rec.to_node).invert() else { return Ok(None) };
+    let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
+    shaders.push(crate::paint::grad::Shader {
+        inv,
+        geom: rec.geom,
+        stops: rec.stops,
+        kind: rec.kind,
+        spread: rec.spread,
+        linear_rgb: rec.linear_rgb,
+        pad: [0; 5],
+    })?;
+    Ok(Some(at))
+}
+
+/// グラデーションの塗りの項目を作る手間（変形を掛けて逆にし、表に積む）。
+const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(112);
 
 /// 見積もりの群の開け閉め：閉じるときに、和の矩形の面積の層の手間と、積み上げの山（自分 ＋ 子の山の最大）を足す。
 fn est_layer(

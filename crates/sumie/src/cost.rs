@@ -95,6 +95,16 @@ pub(crate) const fn raster_row(width: u64) -> u64 {
 /// 塗り：画素 1 つを合成する手間。
 pub(crate) const PAINT_PIXEL: u64 = 2;
 
+/// libm の pow 1 回の手間（linearRGB と sRGB の直し。C3。G で校正する）。
+pub(crate) const POW: u64 = 64;
+
+/// グラデーションの画素 1 つの色を求める手間（座標を戻し、t と spread、stop を 2 分で引いて補間し、ディザを足して丸める。
+/// linearRGB は sRGB に戻す pow 3 つ。C3。G で校正する）。
+pub(crate) const fn shade_pixel(stops: u64, linear: bool) -> u64 {
+    let base = search(stops).saturating_add(24);
+    if linear { base.saturating_add(POW.saturating_mul(3)) } else { base }
+}
+
 /// 層：画素 1 つを不透明度つきの source-over で重ねる手間と、混ぜ方（分離できるもの・できないもの）で重ねる手間（仮。G で
 /// 校正する。ADR-117）。
 pub(crate) const LAYER_PIXEL: u64 = 3;

@@ -2,6 +2,7 @@
 //! 単色の source-over と、層の合成（不透明度と混ぜ方。[`blend`]）。
 
 pub(crate) mod blend;
+pub(crate) mod grad;
 
 /// `x / 255` の四捨五入（`x ≤ 255 · 255`。`(x + 128 + ((x + 128) >> 8)) >> 8` はこの範囲で正しく丸める）。
 pub(crate) fn div255(x: u32) -> u32 {

@@ -150,7 +150,7 @@ fn color(s: &mut Src<'_>) -> String {
         2 => format!("#{:02x}{:02x}{:02x}{:02x}", s.byte(), s.byte(), s.byte(), s.byte()),
         3 => format!("rgb({},{},{})", s.byte(), s.byte(), s.byte()),
         4 => "transparent".to_string(),
-        // まだ描かない（グラデーションの参照）か、壊れた参照の代わりの色
+        // グラデーションの参照（M3 の C3 から描く）か、壊れた参照の代わりの色
         5 if s.chance(24) => s.pick(&["url(#grad)", "url(#i0) red", "url(#none) blue"]).to_string(),
         _ => s.pick(&["black", "red", "green", "blue", "lime", "navy", "purple", "orange", "#808080"]).to_string(),
     }
@@ -699,10 +699,17 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         }
     }
     if g.s.chance(24) {
-        // まだ描かない塗り（グラデーション）の参照先
-        g.out.push_str(
-            "<defs><linearGradient id=\"grad\"><stop offset=\"0\" stop-color=\"red\"/></linearGradient></defs>",
-        );
+        // グラデーションの参照先（M3 の C3 から描く。選択は末尾から読み、決めてある種の文書を変えない）
+        let v = g
+            .s
+            .tail_pick(&[
+                "<defs><linearGradient id=\"grad\"><stop offset=\"0\" stop-color=\"red\"/></linearGradient></defs>",
+                "<defs><linearGradient id=\"grad\" x1=\"0.1\" y1=\"0.2\" x2=\"0.6\" y2=\"0.9\" spreadMethod=\"reflect\" gradientTransform=\"rotate(20 .5 .5)\"><stop offset=\"0\" stop-color=\"red\"/><stop offset=\"0.4\" stop-color=\"lime\" stop-opacity=\".5\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient></defs>",
+                "<defs><radialGradient id=\"grad\" cx=\"0.4\" cy=\"0.5\" r=\"0.3\" fx=\"0.9\" fy=\"0.5\" fr=\"0.05\" spreadMethod=\"repeat\"><stop offset=\"0\" stop-color=\"orange\"/><stop offset=\"1\" stop-color=\"navy\" stop-opacity=\"0.7\"/></radialGradient></defs>",
+                "<defs><linearGradient id=\"base\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"50%\" color-interpolation=\"linearRGB\"><stop offset=\"0\" stop-color=\"currentColor\" color=\"purple\"/><stop offset=\"60%\" stop-color=\"yellow\"/></linearGradient><linearGradient id=\"grad\" href=\"#base\" y2=\"30%\" color-interpolation=\"linearRGB\"/></defs>",
+            ])
+            .to_string();
+        g.out.push_str(&v);
     }
     if g.s.chance(64) {
         g.out.push_str("<style>");

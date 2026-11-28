@@ -1703,6 +1703,17 @@ fn count_instances<'b>(
             }
         }
     }
+    // グラデーションの要素：どれも文書の位置で 1 度ずつたどり、stop と計算した値を集める（参照の辺に依らない。href の鎖の
+    // 先もそろう。C3）
+    for (i, x) in nodes.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if x.kind == crate::xml::KIND_ELEMENT
+            && x.ns == crate::xml::NS_SVG
+            && matches!(x.local.of(input), b"linearGradient" | b"radialGradient")
+        {
+            mark_want(nodes, &mut wants, i as u32, budget)?;
+        }
+    }
     drop(second);
     let expanded = crate::doc::weights::Expanded {
         instances: root.count,
