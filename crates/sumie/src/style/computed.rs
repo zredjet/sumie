@@ -202,6 +202,8 @@ pub(crate) struct Computed {
     /// 木を作る段が要素の文脈（影の木）の値で参照先を引く（参照の辺は文脈の和。C2a の 2 回目のレビュー）
     pub(crate) clip_url: CPaint,
     pub(crate) mask_url: CPaint,
+    /// `marker-start`・`marker-mid`・`marker-end` の url ただ 1 つの値（受け継ぐ。`marker` のまとめはカスケードで分ける。C5）
+    pub(crate) markers: MarkerUrls,
     /// `clip-path` の url でも none でもない値の宣言の場所（CSS の基本の形。木を作る段が読む。`-webkit-clip-path` のものは
     /// 持たない：描かない。受け継がない。`inherit` は親の値。ADR-130）
     pub(crate) clip_shape: CDecl,
@@ -351,6 +353,8 @@ pub(crate) struct LineStyle {
     pub(crate) join: u8,
     /// 線を塗りより先に描く（paint-order）
     pub(crate) stroke_first: u8,
+    /// marker を描く位置（paint-order。[`MARKERS_LAST`]・[`MARKERS_FIRST`]・[`MARKERS_BETWEEN`]。C5）
+    pub(crate) markers_at: u8,
     /// 反エイリアスなし（crispEdges・optimizeSpeed。ADR-91 (4)）
     pub(crate) crisp: u8,
     /// vector-effect: non-scaling-stroke（受け継がない）
@@ -366,6 +370,30 @@ impl Plain for LineStyle {}
 /// 実線（破線の宣言がない）。
 pub(crate) const DASH_NONE: u8 = 0xFF;
 
+/// marker の url（[`Computed::markers`]。start・mid・end の順。積み上げの枠を小さくするため `CPaint` より小さく持つ。C5）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MarkerUrls {
+    /// url の中身の範囲（`src` の置き場の中。`set` が 0 なら none）
+    pub(crate) href: [Span; 3],
+    pub(crate) src: [u8; 3],
+    pub(crate) escaped: [u8; 3],
+    pub(crate) set: [u8; 3],
+    pub(crate) pad: [u8; 3],
+}
+
+impl Plain for MarkerUrls {}
+
+impl MarkerUrls {
+    pub(crate) const NONE: MarkerUrls =
+        MarkerUrls { href: [Span { start: 0, end: 0 }; 3], src: [0; 3], escaped: [0; 3], set: [0; 3], pad: [0; 3] };
+}
+
+/// marker を描く位置（[`LineStyle::markers_at`]）：塗りと線のあと・前・間。
+pub(crate) const MARKERS_LAST: u8 = 0;
+pub(crate) const MARKERS_FIRST: u8 = 1;
+pub(crate) const MARKERS_BETWEEN: u8 = 2;
+
 impl LineStyle {
     pub(crate) const INITIAL: LineStyle = LineStyle {
         miter_limit: 4.0,
@@ -377,6 +405,7 @@ impl LineStyle {
         cap: 0,
         join: 0,
         stroke_first: 0,
+        markers_at: MARKERS_LAST,
         crisp: 0,
         non_scaling: 0,
         clip_rule: 0,
@@ -441,6 +470,7 @@ impl Computed {
             indiv_pct: [0.0; 2],
             clip_url: CPaint::NONE,
             mask_url: CPaint::NONE,
+            markers: MarkerUrls::NONE,
             clip_shape: CDecl::NONE,
         }
     }
@@ -491,6 +521,8 @@ pub(crate) struct PropIds {
     /// `mask-image`・`mask-mode`（`mask`・`-webkit-mask` のまとめはカスケードで分ける。ADR-136）
     mask_image: Option<PropertyId>,
     mask_mode: Option<PropertyId>,
+    /// marker-start・marker-mid・marker-end（C5）
+    markers: [Option<PropertyId>; 3],
     blend: Option<PropertyId>,
     isolation: Option<PropertyId>,
     /// 接頭辞つきの効果と `-webkit-mask-box-image`（none でなければまだ描かない。ADR-101）
@@ -539,6 +571,7 @@ impl PropIds {
             filter: lookup(b"filter", false),
             mask_image: lookup(b"mask-image", false),
             mask_mode: lookup(b"mask-mode", false),
+            markers: [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false)),
             blend: lookup(b"mix-blend-mode", false),
             isolation: lookup(b"isolation", false),
             prefixed: [
@@ -599,6 +632,7 @@ struct Picked {
     filter: Option<Specified>,
     mask_image: Option<Specified>,
     mask_mode: Option<Specified>,
+    markers: [Option<Specified>; 3],
     blend: Option<Specified>,
     isolation: Option<Specified>,
     prefixed: [Option<Specified>; 4],
@@ -681,6 +715,11 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.blend
         } else if id == ids.isolation {
             &mut p.isolation
+        } else if let Some(k) = ids.markers.iter().position(|g| id == *g) {
+            match p.markers.get_mut(k) {
+                Some(x) => x,
+                None => continue,
+            }
         } else if let Some(k) = ids.prefixed.iter().position(|g| id == *g) {
             match p.prefixed.get_mut(k) {
                 Some(x) => x,
@@ -942,6 +981,7 @@ pub(crate) fn compute(
             c.stroke = p;
         }
     }
+    marker_urls(&mut c.markers, &parent.markers, &p.markers, bufs, &wide, budget)?;
     for (sp, which) in [(p.fill_opacity, 0u8), (p.stroke_opacity, 1), (p.opacity, 2)] {
         let Some(s) = sp.as_ref() else { continue };
         budget.spend(cost::OP_STEP)?;
@@ -1247,22 +1287,24 @@ fn line_style(
     }
     if let Some(s) = p.paint_order.as_ref() {
         budget.spend(cost::OP_STEP)?;
-        c.line.stroke_first = match wide(s) {
-            Some(true) => pl.stroke_first,
-            Some(false) => 0,
-            None => paint_order_stroke_first(s, bufs, budget)?.unwrap_or(pl.stroke_first),
+        (c.line.stroke_first, c.line.markers_at) = match wide(s) {
+            Some(true) => (pl.stroke_first, pl.markers_at),
+            Some(false) => (0, MARKERS_LAST),
+            None => paint_order(s, bufs, budget)?.unwrap_or((pl.stroke_first, pl.markers_at)),
         };
     }
     Ok(())
 }
 
-/// `paint-order` の値で線が塗りより先か（`normal` は偽。書いていない言葉は塗り・線・marker の順で後ろに足す。壊れた値は None）。
-fn paint_order_stroke_first(s: &Specified, bufs: &Bufs<'_>, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
+/// `paint-order` の値の、線が塗りより先かと marker の位置（`normal` は塗り・線・marker。書いていない言葉は塗り・線・marker の順で
+/// 後ろに足す。壊れた値は None）。
+fn paint_order(s: &Specified, bufs: &Bufs<'_>, budget: &Budget<'_>) -> Result<Option<(u8, u8)>, Error> {
     let budget = budget_ref(budget);
     let buf = bufs.of(s.src);
     let mut v = Values::new(buf, s.value, budget);
-    let mut first: Option<u8> = None;
-    let mut any = false;
+    // 書いた順の言葉（0 塗り・1 線・2 marker）
+    let mut order = [u8::MAX; 3];
+    let mut n = 0usize;
     while !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
         let t = v.next()?;
@@ -1270,21 +1312,99 @@ fn paint_order_stroke_first(s: &Specified, bufs: &Bufs<'_>, budget: &Budget<'_>)
             return Ok(None);
         }
         let is = |w: &[u8]| ident_is(buf, t.inner, t.escaped, w);
-        any = true;
-        if is(b"normal") {
-            return Ok(Some(0));
-        } else if is(b"stroke") {
-            first.get_or_insert(1);
+        let word = if is(b"normal") {
+            return Ok(Some((0, MARKERS_LAST)));
         } else if is(b"fill") {
-            first.get_or_insert(0);
-        } else if !is(b"markers") {
+            0u8
+        } else if is(b"stroke") {
+            1
+        } else if is(b"markers") {
+            2
+        } else {
+            return Ok(None);
+        };
+        // 同じ言葉の 2 度目は壊れた値（Chrome と同じ。C5 の照らし）
+        if order.contains(&word) {
             return Ok(None);
         }
+        if let Some(x) = order.get_mut(n) {
+            *x = word;
+        }
+        n = n.saturating_add(1);
     }
-    if !any {
+    if n == 0 {
         return Ok(None);
     }
-    Ok(Some(first.unwrap_or(0)))
+    // 書いていない言葉を塗り・線・marker の順で後ろに足す
+    for w in 0u8..3 {
+        if !order.contains(&w)
+            && let Some(x) = order.iter_mut().find(|x| **x == u8::MAX)
+        {
+            *x = w;
+        }
+    }
+    let pos = |w: u8| order.iter().position(|&x| x == w).unwrap_or(0);
+    let stroke_first = u8::from(pos(1) < pos(0));
+    let markers_at = match pos(2) {
+        0 => MARKERS_FIRST,
+        1 => MARKERS_BETWEEN,
+        _ => MARKERS_LAST,
+    };
+    Ok(Some((stroke_first, markers_at)))
+}
+
+/// marker の url（受け継ぐ。inherit は親の値、initial は none。url ただ 1 つの値だけを使う。積み上げの枠を小さくするため分ける。C5）。
+#[inline(never)]
+fn marker_urls(
+    out: &mut MarkerUrls,
+    parent: &MarkerUrls,
+    specs: &[Option<Specified>; 3],
+    bufs: &Bufs<'_>,
+    wide: &dyn Fn(&Specified) -> Option<bool>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    for (k, sp) in specs.iter().enumerate() {
+        let Some(s) = sp.as_ref() else { continue };
+        budget.spend(cost::OP_STEP)?;
+        let url = match wide(s) {
+            Some(true) => parent.set.get(k).copied().filter(|&x| x != 0).map(|_| {
+                (
+                    parent.href.get(k).copied().unwrap_or(Span { start: 0, end: 0 }),
+                    parent.src.get(k).copied().unwrap_or(0),
+                    parent.escaped.get(k).copied().unwrap_or(0),
+                )
+            }),
+            Some(false) => None,
+            None => {
+                let buf = bufs.of(s.src);
+                let mut v = Values::new(buf, s.value, budget);
+                match v.paint()? {
+                    Some(Paint::Url { href, escaped, fallback: Fallback::Unset }) if v.at_end()? => {
+                        Some((href, s.src, u8::from(escaped)))
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let (href, src, escaped, set) = match url {
+            Some((h, s, e)) => (h, s, e, 1),
+            None => (Span { start: 0, end: 0 }, 0, 0, 0),
+        };
+        if let Some(x) = out.href.get_mut(k) {
+            *x = href;
+        }
+        if let Some(x) = out.src.get_mut(k) {
+            *x = src;
+        }
+        if let Some(x) = out.escaped.get_mut(k) {
+            *x = escaped;
+        }
+        if let Some(x) = out.set.get_mut(k) {
+            *x = set;
+        }
+    }
+    Ok(())
 }
 
 /// 幾何のプロパティ（[`Geo`]）を求める。壊れた値・負の大きさと半径・解けない長さの宣言は初期の値（受け継がないので

@@ -18,9 +18,9 @@ use crate::budget::{Budget, Estimate};
 use crate::cancel::Cancel;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
-use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MARKER_END, EDGE_MARKER_MID, EDGE_MARKER_START, EDGE_MASK};
+use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MASK};
 use crate::doc::walk::{
-    MODE_CLIP, MODE_GRADIENT, MODE_MAIN, MODE_MASK, MODE_PATTERN, Used, WalkItem, used_paint, walk_build,
+    MODE_CLIP, MODE_GRADIENT, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, Used, WalkItem, used_paint, walk_build,
 };
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
@@ -206,6 +206,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         pats: MVec::with_capacity(budget, cap(w.patterns)?)?,
         gstops: MVec::with_capacity(budget, cap(w.stops)?)?,
         pending: MVec::new(budget),
+        markers: MVec::with_capacity(budget, cap(w.markers)?)?,
+        muses: MVec::new(budget),
     };
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
@@ -283,8 +285,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         if item.content_root == MODE_GRADIENT {
             let base = Base {
                 default_font: d.font_size,
-                root_font: out.root.map_or(d.font_size, |r| r.font_size),
-                root_line: out.root.map_or(item.computed.line_height, |r| r.line_height),
+                root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+                root_line: out.root.as_ref().map_or(item.computed.line_height, |r| r.line_height),
                 viewport: item.viewport,
                 doc: d.media_size,
                 outermost: false,
@@ -297,8 +299,8 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         if item.content_root == MODE_PATTERN {
             let base = Base {
                 default_font: d.font_size,
-                root_font: out.root.map_or(d.font_size, |r| r.font_size),
-                root_line: out.root.map_or(item.computed.line_height, |r| r.line_height),
+                root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+                root_line: out.root.as_ref().map_or(item.computed.line_height, |r| r.line_height),
                 viewport: item.viewport,
                 doc: d.media_size,
                 outermost: false,
@@ -308,6 +310,11 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             crate::tree::pattern::pattern_root(d, item, &base, at, &mut out.pats, budget)?;
             return start_template(d, item, &mut out, budget);
         }
+        // marker の要素：表に集めて、中身の型紙を始め、marker の要素の不透明度・clip-path・mask の群を開く（中身の座標系。
+        // 箱の切り取りは平らにする段が型紙の並びを包む。C5）
+        if item.content_root == MODE_MARKER {
+            return marker_template(d, item, &mut out, budget);
+        }
         // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
         if item.content_root != 0 {
             return start_template(d, item, &mut out, budget);
@@ -316,82 +323,7 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
         if !item.rendered {
             return out.open.push(Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
         }
-        // 層に描く群（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。何も描かない文書は作らない。clipPath の中身
-        // では不透明度・混ぜ方・隔てを使わない。ADR-114・ADR-117・ADR-123）
-        let c = &item.computed;
-        let mut fx = effect_targets(d, item, budget)?;
-        // 確かめずに受けた mask のまとめから来た mask-mode で mask の要素を指す要素はまだ描かない（Chrome はまとめごと捨てうるので
-        // mode が違いうる。mask の要素を指さなければ mask はない。ADR-139・ADR-140）
-        // clipPath の中身は群の mask を使わない（mode が絵に効かない。5 回目のレビュー）
-        if c.mask_mode & crate::style::computed::MASK_MODE_UNSURE != 0
-            && item.mode != MODE_CLIP
-            && fx[1] != crate::xml::NONE
-            && fx[1] != FX_DEAD
-        {
-            let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
-            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Mask), position }));
-        }
-        let in_clip = item.mode == MODE_CLIP;
-        // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
-        let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
-            let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
-            let base = Base {
-                default_font: d.font_size,
-                root_font: out.root.map_or(d.font_size, |r| r.font_size),
-                root_line: out.root.map_or(c.line_height, |r| r.line_height),
-                viewport: item.viewport,
-                doc: d.media_size,
-                outermost: false,
-                content_sized: false,
-            };
-            crate::tree::shape::resolve_clip_shape(&bufs, c, &base, budget)?
-        } else {
-            None
-        };
-        if shape.is_some() {
-            // url の参照はない（形の値）
-            fx[0] = crate::xml::NONE;
-        }
-        let isolate = !in_clip && c.fx & crate::style::computed::FX_ISOLATE != 0;
-        let opacity = if in_clip { 1.0 } else { c.opacity };
-        let blend = if in_clip { crate::style::computed::BLEND_NORMAL } else { c.blend };
-        let has_fx = fx[0] != crate::xml::NONE || fx[1] != crate::xml::NONE || shape.is_some();
-        let group = if !out.bbox_only
-            && (has_fx || opacity < 1.0 || blend != crate::style::computed::BLEND_NORMAL || isolate)
-        {
-            let at = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
-            let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
-            out.groups.push(Group {
-                first,
-                end: first,
-                opacity,
-                transform: item.ctm_children,
-                clip: crate::xml::NONE,
-                mask: crate::xml::NONE,
-                blend,
-                isolate: u8::from(isolate),
-                fold: 0,
-                sblend: 0,
-                owner,
-            })?;
-            at
-        } else {
-            crate::xml::NONE
-        };
-        let mut o = Open::new(item, group, owner, 0);
-        o.self_blend = u8::from(blend != crate::style::computed::BLEND_NORMAL);
-        o.shaped = u8::from(shape.is_some());
-        if group != crate::xml::NONE && has_fx {
-            o.fx = fx;
-            out.bbox_need = out.bbox_need.saturating_add(1);
-            if let Some(rec) = shape {
-                o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
-                out.shapes.push(rec)?;
-                // 線の箱を求める（形の clip の群が開いている間だけ。ADR-133）
-                out.sbox_need = out.sbox_need.saturating_add(1);
-            }
-        }
-        out.open.push(o)?;
+        open_group(d, item, &mut out, budget)?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
     })?;
     while !out.open.is_empty() {
@@ -433,14 +365,16 @@ fn finish_tree<'b>(
         pats,
         gstops,
         pending,
+        markers,
+        mut muses,
     } = out;
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut templates, &mut effects, &mut groups, budget)?;
     // グラデーションの塗りを解く（型紙の写しの前に。写しは節の塗りの番号を写す。C3）
     let base = Base {
         default_font: d.font_size,
-        root_font: root.map_or(d.font_size, |r| r.font_size),
-        root_line: root.map_or(Computed::initial(d.font_size).line_height, |r| r.line_height),
+        root_font: root.as_ref().map_or(d.font_size, |r| r.font_size),
+        root_line: root.as_ref().map_or_else(|| initial_line(d.font_size), |r| r.line_height),
         viewport: None,
         doc: d.media_size,
         outermost: false,
@@ -451,6 +385,9 @@ fn finish_tree<'b>(
     drop(pats);
     drop(grads);
     drop((open, scratch, points));
+    // 付けた marker の参照先（XML の節）を marker の番号に引く（marker の表は文書の順。型紙にしなかった marker は付けない：
+    // Chrome と同じ。C5）
+    resolve_marker_uses(muses.as_mut_slice(), markers.as_slice(), budget)?;
     // 大きさを中身で決める文書で根の viewBox の幅か高さが 0：外接矩形だけを使い、何も描かない（ADR-78 (7)）
     if bbox_only {
         nodes.clear();
@@ -468,19 +405,32 @@ fn finish_tree<'b>(
         groups.as_mut_slice(),
         templates.as_mut_slice(),
         effects.as_slice(),
+        muses.as_slice(),
         cap(w.ops)?,
         cap(w.masks)?,
         budget,
     )?;
-    // 描く木と、そこから使われる pattern の型紙だけを見て、まだ描かない塗りと pattern の中身の非スケーリングの線で断る
-    // （ADR-149・ADR-150）
-    refuse_used(flat.ops.as_slice(), flat.main_ops, nodes.as_slice(), templates.as_slice(), paints.as_slice(), budget)?;
+    // 描く木と、そこから使われる pattern・marker の型紙だけを見て、まだ描かない塗りと pattern・marker の中身の非スケーリングの
+    // 線で断る（ADR-149・ADR-150・C5）
+    let parts = UsedParts {
+        nodes: nodes.as_slice(),
+        templates: templates.as_slice(),
+        paints: paints.as_slice(),
+        markers: markers.as_slice(),
+        muses: muses.as_slice(),
+    };
+    refuse_used(flat.ops.as_slice(), flat.main_ops, &parts, budget)?;
     let size = match d.size.known() {
         Some(s) => s,
         None => content_size(&bbox),
     };
-    let root = root.unwrap_or(Computed::initial(d.font_size));
-    let background = if paint_background { background_of(d, &root, budget)? } else { [0.0; 4] };
+    let background = match (paint_background, root.as_ref()) {
+        (true, Some(r)) => background_of(d, r, budget)?,
+        (true, None) => background_of(d, &Computed::initial(d.font_size), budget)?,
+        _ => [0.0; 4],
+    };
+    let (root_font, root_line) =
+        root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
     let report = d.report.copy_in(budget)?;
     Ok(Tree {
         size,
@@ -493,12 +443,14 @@ fn finish_tree<'b>(
         masks: exact(flat.masks)?,
         paints: exact(paints)?,
         stops: exact(stops)?,
+        markers: exact(markers)?,
+        marker_uses: exact(muses)?,
         group_depth: flat.depth,
         verbs: exact(verbs)?,
         coords: exact(coords)?,
         dashes: exact(dashes)?,
-        root_font: root.font_size,
-        root_line: root.line_height,
+        root_font,
+        root_line,
         doc_size: d.media_size,
         background,
         root_blend: root_blend && !bbox_only,
@@ -652,6 +604,155 @@ impl Open {
 
 impl Plain for Open {}
 
+/// marker の型紙の根（C5）：属性を読んで表に積み、型紙を始め、箱の切り取りの節（持ち主は番兵。反エイリアスなし）を作り、
+/// marker の要素の不透明度・clip-path・mask の群を中身の座標系で開く（marker の要素の transform は使わない：Chrome と同じ）。
+fn marker_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let base = Base {
+        default_font: d.font_size,
+        root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+        root_line: out.root.as_ref().map_or(item.computed.line_height, |r| r.line_height),
+        viewport: item.viewport,
+        doc: d.media_size,
+        outermost: false,
+        content_sized: false,
+    };
+    let at = u32::try_from(out.templates.len()).map_err(|_| too_big())?;
+    let (rec, clip) = crate::tree::marker::marker_root(d, item, &base, at, budget)?;
+    out.markers.push(rec)?;
+    start_template(d, item, out, budget)?;
+    if let Some(r) = clip {
+        let node = box_node(out, &r, &item.computed)?;
+        if let Some(t) = out.templates.get_mut(at as usize) {
+            t.clip = node;
+        }
+    }
+    let it = WalkItem { ctm: Transform::IDENTITY, ctm_children: Transform::IDENTITY, ..*item };
+    open_group(d, &it, out, budget)
+}
+
+/// marker の箱の切り取りの節（中身の座標系の矩形。持ち主は番兵。画素の中心で切る：反エイリアスなし。ADR-114 (7)）。
+fn box_node(out: &mut Out<'_>, r: &Rect, c: &Computed) -> Result<u32, Error> {
+    let (v0, c0) = (out.verbs.len(), out.coords.len());
+    {
+        let mut w = PathWriter::new(&mut out.verbs, &mut out.coords);
+        geom::rect(&mut w, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0.0, 0.0)?;
+    }
+    let range = |a: usize, b: usize| -> Result<[u32; 2], Error> {
+        Ok([u32::try_from(a).map_err(|_| too_big())?, u32::try_from(b.saturating_sub(a)).map_err(|_| too_big())?])
+    };
+    let verbs = range(v0, out.verbs.len())?;
+    let coords = range(c0, out.coords.len())?;
+    let at = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.nodes.push(PathNode {
+        transform: Transform::IDENTITY,
+        bounds: *r,
+        fill: [0.0, 0.0, 0.0, 1.0],
+        stroke: [0.0; 4],
+        stroke_width: 0.0,
+        miter_limit: 4.0,
+        dash_offset: 0.0,
+        path_length: 0.0,
+        font_size: c.font_size,
+        line_height: c.line_height,
+        viewport: [0.0; 2],
+        verbs,
+        coords,
+        dashes: [0, 0],
+        flags: HAS_FILL | CRISP,
+        cap: CAP_BUTT,
+        join: JOIN_MITER,
+        shape: 0,
+        owner: OWNER_SHAPE,
+        paints: [NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
+    })?;
+    Ok(at)
+}
+
+/// 層に描く群を開く（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。開いた要素を積む）。marker の型紙の根も、marker の
+/// 要素の不透明度・clip-path・mask をこれで開く（C5）。
+fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let owner = out.open.last().map_or(0, |o| o.owner);
+    // 層に描く群（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。何も描かない文書は作らない。clipPath の中身
+    // では不透明度・混ぜ方・隔てを使わない。ADR-114・ADR-117・ADR-123）
+    let c = &item.computed;
+    let mut fx = effect_targets(d, item, budget)?;
+    // 確かめずに受けた mask のまとめから来た mask-mode で mask の要素を指す要素はまだ描かない（Chrome はまとめごと捨てうるので
+    // mode が違いうる。mask の要素を指さなければ mask はない。ADR-139・ADR-140）
+    // clipPath の中身は群の mask を使わない（mode が絵に効かない。5 回目のレビュー）
+    if c.mask_mode & crate::style::computed::MASK_MODE_UNSURE != 0
+        && item.mode != MODE_CLIP
+        && fx[1] != crate::xml::NONE
+        && fx[1] != FX_DEAD
+    {
+        let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
+        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Mask), position }));
+    }
+    let in_clip = item.mode == MODE_CLIP;
+    // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
+    let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
+        let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let base = Base {
+            default_font: d.font_size,
+            root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+            root_line: out.root.as_ref().map_or(c.line_height, |r| r.line_height),
+            viewport: item.viewport,
+            doc: d.media_size,
+            outermost: false,
+            content_sized: false,
+        };
+        crate::tree::shape::resolve_clip_shape(&bufs, c, &base, budget)?
+    } else {
+        None
+    };
+    if shape.is_some() {
+        // url の参照はない（形の値）
+        fx[0] = crate::xml::NONE;
+    }
+    let isolate = !in_clip && c.fx & crate::style::computed::FX_ISOLATE != 0;
+    let opacity = if in_clip { 1.0 } else { c.opacity };
+    let blend = if in_clip { crate::style::computed::BLEND_NORMAL } else { c.blend };
+    let has_fx = fx[0] != crate::xml::NONE || fx[1] != crate::xml::NONE || shape.is_some();
+    let group =
+        if !out.bbox_only && (has_fx || opacity < 1.0 || blend != crate::style::computed::BLEND_NORMAL || isolate) {
+            let at = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
+            let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+            out.groups.push(Group {
+                first,
+                end: first,
+                opacity,
+                transform: item.ctm_children,
+                clip: crate::xml::NONE,
+                mask: crate::xml::NONE,
+                blend,
+                isolate: u8::from(isolate),
+                fold: 0,
+                sblend: 0,
+                owner,
+            })?;
+            at
+        } else {
+            crate::xml::NONE
+        };
+    let mut o = Open::new(item, group, owner, 0);
+    o.self_blend = u8::from(blend != crate::style::computed::BLEND_NORMAL);
+    o.shaped = u8::from(shape.is_some());
+    if group != crate::xml::NONE && has_fx {
+        o.fx = fx;
+        out.bbox_need = out.bbox_need.saturating_add(1);
+        if let Some(rec) = shape {
+            o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
+            out.shapes.push(rec)?;
+            // 線の箱を求める（形の clip の群が開いている間だけ。ADR-133）
+            out.sbox_need = out.sbox_need.saturating_add(1);
+        }
+    }
+    out.open.push(o)?;
+    Ok(())
+}
+
 /// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（根の要素でなく、混ぜ方がなく、中身が塗りか
 /// 線の片方だけの 1 つの節で、群の中身の座標系から節までに変形がなく（non-scaling-stroke の線でなく）、中に Chrome が層に
 /// する群がない）なら不透明度を α に掛けて消す（ADR-114 (8)・ADR-119 (3)・ADR-120・ADR-121 (2)）。部分木に様式で混ぜ方の
@@ -689,7 +790,10 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         };
         if let Some(t) = out.templates.get_mut(o.template as usize) {
             t.end = end;
-            t.clip = own;
+            // marker の型紙の clip は箱の切り取りの節（marker の要素の clip-path は中の群が持つ。C5）
+            if t.kind != crate::tree::TEMPLATE_MARKER {
+                t.clip = own;
+            }
         }
         // 外の群の範囲に型紙が入った
         if let Some(p) = out.open.last_mut() {
@@ -875,8 +979,8 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
     let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
     let base = Base {
         default_font: d.font_size,
-        root_font: out.root.map_or(d.font_size, |r| r.font_size),
-        root_line: out.root.map_or(rec.line_height, |r| r.line_height),
+        root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+        root_line: out.root.as_ref().map_or(rec.line_height, |r| r.line_height),
         viewport: (rec.has_vp != 0).then_some((rec.vp[0], rec.vp[1])),
         doc: d.media_size,
         outermost: false,
@@ -921,6 +1025,9 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
         shape: 0,
         owner: OWNER_SHAPE,
         paints: [NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
     })?;
     let e = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
     out.effects.push(Effect {
@@ -1028,6 +1135,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
     let kind = match item.content_root {
         MODE_CLIP => TEMPLATE_CLIP,
         MODE_PATTERN => crate::tree::TEMPLATE_PATTERN,
+        MODE_MARKER => crate::tree::TEMPLATE_MARKER,
         _ => TEMPLATE_MASK,
     };
     let units = |name: &[u8], default_obb: bool| -> Result<bool, Error> {
@@ -1051,8 +1159,8 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         // objectBoundingBox の領域は箱に対する割合（% は 1 に対して）、userSpaceOnUse は mask のいる所の表示の領域で解く
         let base = Base {
             default_font: d.font_size,
-            root_font: out.root.map_or(d.font_size, |r| r.font_size),
-            root_line: out.root.map_or(c.line_height, |r| r.line_height),
+            root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+            root_line: out.root.as_ref().map_or(c.line_height, |r| r.line_height),
             viewport: if region_obb { Some((1.0, 1.0)) } else { item.viewport },
             doc: d.media_size,
             outermost: false,
@@ -1089,7 +1197,8 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
         alpha: u8::from(alpha),
         each: 0,
         later: 0,
-        pad: [0; 6],
+        ctx: 0,
+        pad: [0; 5],
         ops: [0, 0],
         region,
         transform: if kind == TEMPLATE_CLIP && item.computed.transform.finite() {
@@ -1169,10 +1278,11 @@ fn resolve_effects(
             g.isolate = 1;
         }
     }
-    // clipPath 自身の clip-path が引けなければ子ごとの型（Chrome と同じ。ADR-125）
+    // clipPath 自身の clip-path が引けなければ子ごとの型（Chrome と同じ。ADR-125）。marker の型紙の clip は箱の切り取りの節
+    // （効果でない。C5）
     for t in templates.as_mut_slice() {
         budget.spend(cost::OP_STEP)?;
-        if dead(t.clip) {
+        if t.kind != crate::tree::TEMPLATE_MARKER && dead(t.clip) {
             t.clip = crate::xml::NONE;
             t.each = 1;
         }
@@ -1217,6 +1327,9 @@ struct Out<'b> {
     pats: MVec<'b, crate::tree::pattern::PatRec>,
     gstops: MVec<'b, crate::tree::paint::GStop>,
     pending: MVec<'b, crate::tree::paint::Pending>,
+    /// marker の要素（文書の順）と、節に付けた marker（参照先は XML の節。木の終わりに marker の番号に引く。C5）
+    markers: MVec<'b, crate::tree::MarkerRec>,
+    muses: MVec<'b, crate::tree::MarkerUse>,
 }
 
 /// 宣言ごとに 1 度だけ読むものの鍵を数えて並べる（重なりを除く）。
@@ -1377,10 +1490,9 @@ fn visit(
             }
             continue;
         }
-        match e.kind {
-            EDGE_FILTER if effective(e.target) => return not_yet(Later::Filter),
-            EDGE_MARKER_START | EDGE_MARKER_MID | EDGE_MARKER_END => return not_yet(Later::Marker),
-            _ => {}
+        // marker は描く（C5。計算した値の url で引く）
+        if e.kind == EDGE_FILTER && effective(e.target) {
+            return not_yet(Later::Filter);
         }
     }
     // display: contents の use の url の効果は、参照先（影の根の子）が `inherit` で受け継ぐときだけ効く（受け継がなければ
@@ -1414,8 +1526,8 @@ fn visit(
     }
     let base = Base {
         default_font: d.font_size,
-        root_font: out.root.map_or(d.font_size, |r| r.font_size),
-        root_line: out.root.map_or(c.line_height, |r| r.line_height),
+        root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+        root_line: out.root.as_ref().map_or(c.line_height, |r| r.line_height),
         viewport: item.viewport,
         doc: d.media_size,
         outermost: false,
@@ -1583,6 +1695,17 @@ fn visit(
     };
     let stroke =
         if c.stroke_width > 0.0 && !in_clip { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
+    // marker（付ける図形の marker-start・mid・end。clipPath・marker の中身では付けない。visibility: hidden の要素は上で返した：
+    // Chrome は描かない）と、marker の中身の文脈の塗り（付けた要素の色だけ。fill-opacity・stroke-opacity は掛けない。C5）
+    let (mark_targets, mark_ctx) = marker_targets(d, item, local, in_clip, &fill, &stroke, budget)?;
+    let marked = mark_ctx.is_some();
+    // marker の中身の文脈の塗りの印（型紙に使う印を、節を積むときに付ける）
+    let mut ctx_paint = [NO_PAINT; 2];
+    let mut ctx_bits = 0u8;
+    let mut ctx_mark = |cs: u8| {
+        ctx_bits |= 1u8.checked_shl(u32::from(cs)).unwrap_or(0);
+        if cs == 0 { crate::tree::CTX_FILL } else { crate::tree::CTX_STROKE }
+    };
     // mask の中身は、color-interpolation が linearRGB の要素の色を 8 ビットの linearRGB に直してから描く（要素ごとの計算した
     // 値。mask の要素の値は受け継ぎで効く。Chrome と同じ。C2a の 2 回目のレビュー）
     let linear = item.mode == MODE_MASK && c.line.interp_linear != 0;
@@ -1607,6 +1730,10 @@ fn visit(
             Some([0.0, 0.0, 0.0, c.fill_opacity])
         }
         Painted::Color(col) => Some(with_opacity(tone(col), if in_clip { 1.0 } else { c.fill_opacity })),
+        Painted::Context(cs) => {
+            ctx_paint[0] = ctx_mark(cs);
+            Some(with_opacity(c.color, c.fill_opacity))
+        }
         Painted::None => None,
     };
     let stroke = match stroke {
@@ -1623,9 +1750,19 @@ fn visit(
             Some([0.0, 0.0, 0.0, c.stroke_opacity])
         }
         Painted::Color(col) if c.stroke_width > 0.0 => Some(with_opacity(tone(col), c.stroke_opacity)),
+        Painted::Context(cs) if c.stroke_width > 0.0 => {
+            ctx_paint[1] = ctx_mark(cs);
+            Some(with_opacity(c.color, c.stroke_opacity))
+        }
         _ => None,
     };
-    if fill.is_none() && stroke.is_none() {
+    for (p, cp) in later.iter_mut().zip(ctx_paint) {
+        if cp != NO_PAINT {
+            *p = cp;
+        }
+    }
+    // marker だけの節（塗りも線もない）も作る（頂点を求める）
+    if fill.is_none() && stroke.is_none() && !marked {
         return Ok(());
     }
     // グラデーションの objectBoundingBox の箱（節の座標の外接矩形）
@@ -1733,7 +1870,14 @@ fn visit(
         shape,
         owner: out.open.last().map_or(0, |o| o.owner),
         paints: later,
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [
+            if ctx_paint[0] != NO_PAINT { c.fill_opacity } else { 0.0 },
+            if ctx_paint[1] != NO_PAINT { c.stroke_opacity } else { 0.0 },
+        ],
     })?;
+    attach_marks(out, ctx_bits, mark_targets, mark_ctx.as_ref(), c)?;
     // 群の節の数（持ち主の同じ節だけ。ADR-124）
     let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
     if let Some(o) = out.open.last_mut() {
@@ -1743,35 +1887,137 @@ fn visit(
     Ok(())
 }
 
-/// 描く木の表示の並び（`ops[..main_ops]`）と、そこから塗りでたどれる pattern の型紙の表示の並びだけを 1 度ずつ見て断る（明示の
-/// 積み上げ）：塗りの欄の「使われたら断る」の印、型紙の中身のまだ描かない要素の印（ADR-151）と、pattern の中身から描く節（中身の
-/// mask・clip の型紙の写しも）の非スケーリングの線（タイルの格子と描く先のどちらの倍率か：Chrome は中身の座標系に対して描く。G）。
-/// 使われない中身（上書きされた鎖の元・代わりの色になる pattern・輪で取り除いた塗りしか持たない元）では断らない（Chrome は描く。
-/// ADR-150）。
+/// 積んだ節に、marker の中身の文脈の塗りの型紙の印と、付けた marker の記録を付ける（参照先は XML の節。木の終わりに marker の
+/// 番号に引く。積み上げの枠を小さくするため分ける。C5）。
+#[inline(never)]
+fn attach_marks(
+    out: &mut Out<'_>,
+    ctx_bits: u8,
+    targets: [u32; 3],
+    ctx: Option<&[(u8, [f64; 4]); 2]>,
+    c: &Computed,
+) -> Result<(), Error> {
+    if ctx_bits != 0
+        && let Some(t) =
+            out.open.last().and_then(|o| o.owner.checked_sub(1)).and_then(|t| out.templates.get_mut(t as usize))
+    {
+        t.ctx |= ctx_bits;
+    }
+    let Some(&[(kf, cf), (ks, cs)]) = ctx else { return Ok(()) };
+    let mu = u32::try_from(out.muses.len()).map_err(|_| too_big())?;
+    out.muses.push(crate::tree::MarkerUse {
+        ctx_fill: cf,
+        ctx_stroke: cs,
+        stroke_width: c.stroke_width,
+        markers: targets,
+        ctx_kind: [kf, ks],
+        at: c.line.markers_at,
+        pad: 0,
+    })?;
+    if let Some(n) = out.nodes.as_mut_slice().last_mut() {
+        n.marks = mu;
+    }
+    Ok(())
+}
+
+/// 初期の値の行の高さ（積み上げの枠に計算した値の写しを作らない）。
+#[inline(never)]
+fn initial_line(font_size: f64) -> f64 {
+    Computed::initial(font_size).line_height
+}
+
+/// 付けた marker の参照先（XML の節）を marker の番号に引く（marker の表は文書の順。C5）。
+#[inline(never)]
+fn resolve_marker_uses(
+    muses: &mut [crate::tree::MarkerUse],
+    markers: &[crate::tree::MarkerRec],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    for u in muses {
+        for m in u.markers.iter_mut() {
+            budget.spend(cost::search(markers.len() as u64).saturating_add(cost::OP_STEP))?;
+            let t = *m;
+            let k = crate::mem::lower_bound(markers, |r| r.node < t);
+            *m = match markers.get(k) {
+                Some(r) if t != crate::xml::NONE && r.node == t => u32::try_from(k).unwrap_or(crate::xml::NONE),
+                _ => crate::xml::NONE,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// [`refuse_used`] が見る木の表。
+struct UsedParts<'a> {
+    nodes: &'a [PathNode],
+    templates: &'a [crate::tree::Template],
+    paints: &'a [crate::tree::PaintRec],
+    markers: &'a [crate::tree::MarkerRec],
+    muses: &'a [crate::tree::MarkerUse],
+}
+
+/// 描く木の表示の並び（`ops[..main_ops]`）と、そこから塗りでたどれる pattern の型紙・marker でたどれる marker の型紙の表示の
+/// 並びだけを 1 度ずつ見て断る（明示の積み上げ）：塗りの欄の「使われたら断る」の印、型紙の中身のまだ描かない要素の印
+/// （ADR-151）、marker の文脈の塗りの参照先（C5）と、pattern・marker の中身から描く節（中身の mask・clip の型紙の写しも）の
+/// 非スケーリングの線（タイルの格子と描く先のどちらの倍率か：Chrome は中身の座標系に対して描く。G）。使われない中身（上書きされた
+/// 鎖の元・代わりの色になる pattern・輪で取り除いた塗りしか持たない元）では断らない（Chrome は描く。ADR-150）。
+#[inline(never)]
 fn refuse_used(
     ops: &[crate::tree::Op],
     main_ops: u32,
-    nodes: &[PathNode],
-    templates: &[crate::tree::Template],
-    paints: &[crate::tree::PaintRec],
+    parts: &UsedParts<'_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
+    let UsedParts { nodes, templates, paints, markers, muses } = *parts;
     let refuse = |l: Later| Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: None }));
     let mut used: MVec<'_, u8> = MVec::with_capacity(budget, templates.len())?;
     used.resize_to(templates.len(), 0)?;
     // 型紙は 1 度だけ積むので、容量は型紙の数で足りる
     let mut stack: MVec<'_, u32> = MVec::with_capacity(budget, templates.len())?;
     let mut range = (0usize, main_ops as usize);
-    let mut in_pattern = false;
+    // 今なめている並びの型紙の種類（描く木は 0）
+    let mut kind = 0u8;
+    // 型紙を使う印を付けて積む（まだ描かない要素の印があれば断る。ADR-151）
+    let take = |t: u32, used: &mut MVec<'_, u8>, stack: &mut MVec<'_, u32>| -> Result<(), Error> {
+        if let Some(u) = used.as_mut_slice().get_mut(t as usize)
+            && *u == 0
+        {
+            if let Some(l) = templates.get(t as usize).and_then(|x| crate::tree::code_later(x.later)) {
+                return refuse(l);
+            }
+            *u = 1;
+            stack.push(t)?;
+        }
+        Ok(())
+    };
     loop {
         for op in ops.get(range.0..range.1).unwrap_or(&[]) {
             budget.spend(cost::OP_STEP)?;
+            // marker：付けた記録の marker の型紙を使い、文脈の塗りの参照先（グラデーション・pattern）を中身が使えば断る（C5）
+            if op.kind == crate::tree::OP_MARKER {
+                let Some(u) = nodes.get(op.a as usize).and_then(|n| muses.get(n.marks as usize)) else { continue };
+                for &m in &u.markers {
+                    let Some(r) = markers.get(m as usize) else { continue };
+                    let ctx = templates.get(r.template as usize).map_or(0, |t| t.ctx);
+                    for (side, k) in u.ctx_kind.iter().enumerate() {
+                        if ctx & 1u8.checked_shl(side as u32).unwrap_or(0) != 0 {
+                            match *k {
+                                crate::tree::CTX_GRADIENT => return refuse(Later::Gradient),
+                                crate::tree::CTX_PATTERN => return refuse(Later::Pattern),
+                                _ => {}
+                            }
+                        }
+                    }
+                    take(r.template, &mut used, &mut stack)?;
+                }
+                continue;
+            }
             if op.kind != crate::tree::OP_PAINT {
                 continue;
             }
             let Some(n) = nodes.get(op.a as usize) else { continue };
-            if in_pattern && n.flags & NON_SCALING != 0 && n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0 {
-                return refuse(Later::Pattern);
+            if kind != 0 && n.flags & NON_SCALING != 0 && n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0 {
+                return refuse(if kind == crate::tree::TEMPLATE_MARKER { Later::Marker } else { Later::Pattern });
             }
             for (side, flag) in [(0usize, HAS_FILL), (1, HAS_STROKE)] {
                 let Some(p) = n.paints.get(side).copied().filter(|_| n.flags & flag != 0) else { continue };
@@ -1780,16 +2026,8 @@ fn refuse_used(
                 }
                 if let Some(rec) = paints.get(p as usize)
                     && rec.kind == crate::tree::GRAD_PATTERN
-                    && let Some(u) = used.as_mut_slice().get_mut(rec.stops[0] as usize)
-                    && *u == 0
                 {
-                    // 使われる中身のまだ描かない要素（ADR-151）
-                    if let Some(l) = templates.get(rec.stops[0] as usize).and_then(|t| crate::tree::code_later(t.later))
-                    {
-                        return refuse(l);
-                    }
-                    *u = 1;
-                    stack.push(rec.stops[0])?;
+                    take(rec.stops[0], &mut used, &mut stack)?;
                 }
             }
         }
@@ -1797,7 +2035,7 @@ fn refuse_used(
         let Some(tp) = templates.get(t as usize) else { continue };
         let start = tp.ops[0] as usize;
         range = (start, start.saturating_add(tp.ops[1] as usize));
-        in_pattern = true;
+        kind = tp.kind;
     }
     Ok(())
 }
@@ -1839,9 +2077,12 @@ enum Painted {
     /// 塗りの参照先（グラデーションか pattern。指す節と代わりの色。木の終わりに解く。C3・C4）
     Gradient(u32, Option<Color>),
     NotYet(Later),
+    /// marker の中身の文脈の塗り（0 付けた要素の塗り・1 線。計画が置き換える。C5）
+    Context(u8),
 }
 
 /// 要素の塗り（use の中身の context-fill・context-stroke は use の塗りで。ほかの文脈の塗りは none）。
+#[inline(never)]
 fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &Budget<'_>) -> Result<Painted, Error> {
     let c = &item.computed;
     // 文脈の塗りは、使う側の種類（use の fill か stroke か）で解く（輪で切った塗りの辺を正しく見る。単位 3 の 3 回目の
@@ -1850,6 +2091,9 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
     let (p, node, side) = match (p.kind, item.context) {
         (PAINT_CONTEXT_FILL, Some(x)) => (x.fill, x.fill_node, true),
         (PAINT_CONTEXT_STROKE, Some(x)) => (x.stroke, x.stroke_node, false),
+        // marker の中身の文脈の塗りは付けた要素の塗り（型紙は marker ごとに 1 つなので、計画が置き換える。C5）
+        (PAINT_CONTEXT_FILL, None) if item.mode == MODE_MARKER => return Ok(Painted::Context(0)),
+        (PAINT_CONTEXT_STROKE, None) if item.mode == MODE_MARKER => return Ok(Painted::Context(1)),
         (PAINT_CONTEXT_FILL | PAINT_CONTEXT_STROKE, None) => return Ok(Painted::None),
         _ => (p, item.node, is_fill),
     };
@@ -1875,6 +2119,58 @@ fn paint(d: &Document<'_>, item: &WalkItem, p: CPaint, is_fill: bool, budget: &B
             }
         }
     })
+}
+
+/// 付ける図形の marker の参照先（XML の節）と、付けた要素の文脈の塗り（marker がなければ None。積み上げの枠を小さくするため
+/// 分ける。C5）。
+#[inline(never)]
+#[allow(clippy::type_complexity, reason = "参照先と文脈の塗りの組")]
+fn marker_targets(
+    d: &Document<'_>,
+    item: &WalkItem,
+    local: &[u8],
+    in_clip: bool,
+    fill: &Painted,
+    stroke: &Painted,
+    budget: &Budget<'_>,
+) -> Result<([u32; 3], Option<[(u8, [f64; 4]); 2]>), Error> {
+    let c = &item.computed;
+    let mut mark_targets = [crate::xml::NONE; 3];
+    if crate::doc::refs::markable(local) && !in_clip && item.mode != MODE_MARKER {
+        for (k, x) in mark_targets.iter_mut().enumerate() {
+            *x = crate::doc::walk::used_marker(d, item.node, &c.markers, k, budget)?;
+        }
+    }
+    let marked = mark_targets.iter().any(|&t| t != crate::xml::NONE);
+    let mark_ctx = if marked {
+        // line の塗りは描かないが、文脈の塗りには使う
+        let line_fill = if local == b"line" { paint(d, item, c.fill, true, budget)? } else { Painted::None };
+        let eff = |cp: CPaint| match (cp.kind, item.context) {
+            (PAINT_CONTEXT_FILL, Some(x)) => x.fill,
+            (PAINT_CONTEXT_STROKE, Some(x)) => x.stroke,
+            _ => cp,
+        };
+        let f = if local == b"line" { &line_fill } else { fill };
+        Some([context_of(d, f, &eff(c.fill)), context_of(d, stroke, &eff(c.stroke))])
+    } else {
+        None
+    };
+    Ok((mark_targets, mark_ctx))
+}
+
+/// marker の中身の文脈の塗りの種類と色（付けた要素の塗り `p` と、その計算した値 `cp`。C5）。
+fn context_of(d: &Document<'_>, p: &Painted, cp: &CPaint) -> (u8, [f64; 4]) {
+    use crate::tree::{CTX_COLOR, CTX_CURRENT, CTX_GRADIENT, CTX_NONE, CTX_PATTERN};
+    match p {
+        Painted::Color(_) if cp.current != 0 => (CTX_CURRENT, [0.0; 4]),
+        Painted::Color(col) => (CTX_COLOR, with_opacity(*col, 1.0)),
+        Painted::Gradient(t, _) => {
+            (if server_later(d, *t) == Later::Pattern { CTX_PATTERN } else { CTX_GRADIENT }, [0.0; 4])
+        }
+        Painted::NotYet(Later::Pattern) => (CTX_PATTERN, [0.0; 4]),
+        Painted::NotYet(_) => (CTX_GRADIENT, [0.0; 4]),
+        Painted::Context(_) | Painted::None => (CTX_NONE, [0.0; 4]),
+    }
 }
 
 /// f32 に丸める（Chrome の objectBoundingBox の箱。ADR-154）。

@@ -16,9 +16,10 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
-    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
-    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
-    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PathNode, TEMPLATE_CLIP, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
+    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MarkerUse, MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
+    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END,
+    OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_MARKER,
+    TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -46,7 +47,8 @@ struct Task {
     seq: u8,
     /// clip の型（[`CLIP_SUM`]・[`CLIP_EACH`]）
     mode: u8,
-    pad: u8,
+    /// marker の中身の並び（中の marker は描かない。効果の中身へ伝える。C5）
+    in_marker: u8,
     /// 節の並び：持ち主・次の節・終わり・次に見る群・開いた群の積み上げの底
     owner: u32,
     k: u32,
@@ -78,7 +80,7 @@ impl Task {
             kind: TASK_SEQ,
             seq,
             mode,
-            pad: 0,
+            in_marker: 0,
             owner,
             k,
             end,
@@ -104,6 +106,11 @@ impl Task {
         Task { kind: TASK_EFFECT, effect: e, xform, bbox, ..Task::seq(0, 0, 0, 0, 0, 0, 0, Transform::IDENTITY) }
     }
 
+    /// marker の中身の印を写す（C5）。
+    fn within(self, t: &Task) -> Task {
+        Task { in_marker: t.in_marker, ..self }
+    }
+
     /// 据える clip の効果（和の型の被覆を据えて、群の中身を描く前に出す。ADR-131）。
     fn effect_set(e: u32, xform: Transform, bbox: Rect) -> Task {
         Task { mode: EFFECT_SET, ..Task::effect(e, xform, bbox) }
@@ -120,12 +127,14 @@ pub(crate) struct Flat<'b> {
     pub(crate) depth: u32,
 }
 
+#[allow(clippy::too_many_arguments, reason = "平らにする段の入力の表をそのまま受ける")]
 /// 描く木と効果を表示の並びに平らにする（型紙の写しの節は `nodes` の後ろに足す。`ops_cap`・`masks_cap` は重みの上限）。
 pub(crate) fn flatten<'b>(
     nodes: &mut MVec<'b, PathNode>,
     groups: &mut [Group],
     templates: &mut [Template],
     effects: &[Effect],
+    muses: &[MarkerUse],
     ops_cap: usize,
     masks_cap: usize,
     budget: &'b Budget<'b>,
@@ -152,13 +161,25 @@ pub(crate) fn flatten<'b>(
         } else {
             let ti = job.saturating_sub(1);
             let Some(t) = templates.get(ti) else { continue };
-            if t.kind != TEMPLATE_PATTERN {
+            if t.kind != TEMPLATE_PATTERN && t.kind != TEMPLATE_MARKER {
                 continue;
             }
             budget.spend(cost::search(groups.len() as u64))?;
             let gi = u32::try_from(lower_bound(groups, |g| g.first < t.first)).unwrap_or(u32::MAX);
             let owner = u32::try_from(job).map_err(|_| budget.too_large())?;
-            Task::seq(SEQ_MAIN, 0, owner, t.first, t.end, gi, 0, Transform::IDENTITY)
+            let seq = Task::seq(SEQ_MAIN, 0, owner, t.first, t.end, gi, 0, Transform::IDENTITY);
+            if t.kind == TEMPLATE_MARKER {
+                // marker の中身：中の marker は描かない。箱の切り取りは被覆を据えてから中身を描く（画素の中心で切る節。C5）
+                if t.clip != NONE {
+                    ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: CLIP_BEGIN_SET })?;
+                    ops.push(Op { kind: OP_CLIP_PAINT, mode: 0, pad: [0; 2], a: t.clip })?;
+                    ops.push(Op { kind: OP_CLIP_SET, mode: 0, pad: [0; 2], a: 0 })?;
+                    stack.push(Task::op(OP_CLIP_POP, 0))?;
+                }
+                Task { in_marker: 1, ..seq }
+            } else {
+                seq
+            }
         };
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
@@ -181,7 +202,7 @@ pub(crate) fn flatten<'b>(
                     task,
                     nodes,
                     groups,
-                    Ctx { templates: templates_ro, effects, each: each.as_slice() },
+                    Ctx { templates: templates_ro, effects, each: each.as_slice(), muses },
                     &mut ops,
                     &mut open,
                     &mut stack,
@@ -197,20 +218,29 @@ pub(crate) fn flatten<'b>(
         }
     }
     drop((open, stack, each));
-    let mut depth = 0u32;
-    let mut max_depth = 0u32;
-    // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）
-    for op in ops.as_slice() {
-        budget.spend(cost::OP_STEP)?;
-        match op.kind {
-            OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => {
-                depth = depth.saturating_add(1);
-                max_depth = max_depth.max(depth);
+    // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）。marker の型紙の並びは付けた
+    // 節の所の層の上に積むので、marker の型紙の深さの最大を足す（C5）
+    let depth_of = |range: &[Op]| -> Result<u32, Error> {
+        let (mut depth, mut max_depth) = (0u32, 0u32);
+        for op in range {
+            budget.spend(cost::OP_STEP)?;
+            match op.kind {
+                OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => {
+                    depth = depth.saturating_add(1);
+                    max_depth = max_depth.max(depth);
+                }
+                OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP => depth = depth.saturating_sub(1),
+                _ => {}
             }
-            OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP => depth = depth.saturating_sub(1),
-            _ => {}
         }
+        Ok(max_depth)
+    };
+    let mut marker_depth = 0u32;
+    for t in templates.iter().filter(|t| t.kind == TEMPLATE_MARKER) {
+        let r = (t.ops[0] as usize)..(t.ops[0] as usize).saturating_add(t.ops[1] as usize);
+        marker_depth = marker_depth.max(depth_of(ops.as_slice().get(r).unwrap_or(&[]))?);
     }
+    let max_depth = depth_of(ops.as_slice())?.saturating_add(marker_depth);
     Ok(Flat { ops, main_ops, masks, depth: max_depth })
 }
 
@@ -226,7 +256,7 @@ fn run_seq<'b>(
     stack: &mut MVec<'_, Task>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let Ctx { templates, effects, each: _ } = cx;
+    let Ctx { templates, effects, each: _, muses } = cx;
     loop {
         budget.spend(cost::OP_STEP)?;
         // 終わった群を閉じる：clip と mask を描いてから層を下ろす（据えた clip の群は外すだけ。ADR-131）
@@ -246,7 +276,7 @@ fn run_seq<'b>(
                 // 仕事は積んだ逆の順に進むので、mask を先に積む（clip を先に描く）
                 for e in [g.mask, g.clip] {
                     if let Some(x) = effects.get(e as usize) {
-                        stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox))?;
+                        stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox).within(&t))?;
                     }
                 }
             }
@@ -276,7 +306,7 @@ fn run_seq<'b>(
                     let e = g.clip;
                     t.gi = t.gi.saturating_add(1);
                     stack.push(t)?;
-                    stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox))?;
+                    stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox).within(&t))?;
                     return Ok(());
                 } else {
                     open.push(t.gi)?;
@@ -324,7 +354,30 @@ fn run_seq<'b>(
             at
         };
         if t.seq != SEQ_CLIP {
-            ops.push(Op { kind: OP_PAINT, mode: 0, pad: [0; 2], a: at })?;
+            // marker（paint-order の位置。marker の中身の中の marker は描かない。C5）
+            let at_mark = (t.in_marker == 0)
+                .then(|| muses.get(n.marks as usize))
+                .flatten()
+                .filter(|u| u.markers.iter().any(|&m| m != NONE))
+                .map(|u| u.at);
+            let paint = |mode: u8| Op { kind: OP_PAINT, mode, pad: [0; 2], a: at };
+            let mark = Op { kind: OP_MARKER, mode: 0, pad: [0; 2], a: at };
+            match at_mark {
+                None => ops.push(paint(0))?,
+                Some(crate::style::computed::MARKERS_FIRST) => {
+                    ops.push(mark)?;
+                    ops.push(paint(0))?;
+                }
+                Some(crate::style::computed::MARKERS_BETWEEN) => {
+                    ops.push(paint(PAINT_FIRST))?;
+                    ops.push(mark)?;
+                    ops.push(paint(PAINT_SECOND))?;
+                }
+                Some(_) => {
+                    ops.push(paint(0))?;
+                    ops.push(mark)?;
+                }
+            }
             continue;
         }
         if t.mode == CLIP_SUM {
@@ -352,16 +405,17 @@ fn run_seq<'b>(
                 && g.layered()
                 && let Some(x) = effects.get(g.clip as usize)
             {
-                stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox))?;
+                stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox).within(&t))?;
             }
         }
         return Ok(());
     }
 }
 
-/// 平らにする段が引く型紙・効果・clip の型の数。
+/// 平らにする段が引く型紙・効果・clip の型の数・節に付けた marker。
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
+    muses: &'a [MarkerUse],
     templates: &'a [Template],
     effects: &'a [Effect],
     each: &'a [u32],
@@ -561,9 +615,9 @@ fn effect<'b>(
         stack.push(Task::op(if set { OP_CLIP_SET } else { OP_CLIP_END }, 0))?;
         // clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
         if tp.clip != NONE {
-            stack.push(Task::effect(tp.clip, base, bbox))?;
+            stack.push(Task::effect(tp.clip, base, bbox).within(&t))?;
         }
-        stack.push(Task::seq(SEQ_CLIP, mode, owner, tp.first, end, gi, gbase, content))?;
+        stack.push(Task::seq(SEQ_CLIP, mode, owner, tp.first, end, gi, gbase, content).within(&t))?;
         return Ok(());
     }
     // mask の領域（objectBoundingBox なら箱に対する割合）
@@ -594,6 +648,6 @@ fn effect<'b>(
     masks.push(MaskInfo { transform: base, rect, alpha, pad: [0; 7] })?;
     ops.push(Op { kind: OP_MASK_BEGIN, mode: 0, pad: [0; 2], a: m })?;
     stack.push(Task::op(OP_MASK_END, m))?;
-    stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content))?;
+    stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content).within(&t))?;
     Ok(())
 }

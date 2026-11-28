@@ -51,6 +51,9 @@ fn node() -> PathNode {
         shape: 0,
         owner: 0,
         paints: [crate::tree::NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
     }
 }
 
@@ -114,6 +117,8 @@ impl Builder {
             masks: MVec::new(&b).freeze(),
             paints: MVec::new(&b).freeze(),
             stops: MVec::new(&b).freeze(),
+            markers: MVec::new(&b).freeze(),
+            marker_uses: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),
@@ -346,7 +351,7 @@ fn bad_arguments() {
 fn layouts_and_threads() {
     assert_eq!(size_of::<Edge>(), 20);
     assert_eq!(size_of::<DrawItem>(), 80);
-    assert_eq!(size_of::<crate::tree::PathNode>(), 248);
+    assert_eq!(size_of::<crate::tree::PathNode>(), 272);
     fn send_sync<T: Send + Sync>() {}
     send_sync::<Plan>();
     send_sync::<Tree>();

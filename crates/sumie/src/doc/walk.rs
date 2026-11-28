@@ -80,6 +80,8 @@ pub(crate) const MODE_MASK: u8 = 3;
 pub(crate) const MODE_GRADIENT: u8 = 4;
 /// pattern の中身（型紙。pattern の中身の座標系。C4）。
 pub(crate) const MODE_PATTERN: u8 = 5;
+/// marker の中身（型紙。marker の中身の座標系＝viewBox の座標。C5）。
+pub(crate) const MODE_MARKER: u8 = 6;
 /// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask への道にある。
 pub(crate) const WANT_PATH: u8 = 1;
 /// 木を作るたどり方に渡す要素ごとの印：参照される clipPath・mask そのもの。
@@ -94,6 +96,7 @@ struct ChildFrame {
     known: bool,
     vp: Option<(f64, f64)>,
     in_text: u8,
+    clips: u8,
 }
 
 /// たどり方。
@@ -146,7 +149,8 @@ struct Frame {
     redraw: u8,
     /// 子のたどる文脈（[`MODE_MAIN`] など）
     mode: u8,
-    pad: u8,
+    /// この要素が表示の領域で切る（入れ子の svg・use の中の symbol・marker。子の marker の overflow: inherit が受け継ぐ。C5）
+    clips: u8,
     /// 子の指定の値の文脈（影の根の番号。文書なら NONE。ADR-114 (8)）
     shadow: u32,
 }
@@ -344,7 +348,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             single: 0,
             redraw: 0,
             mode: MODE_MAIN,
-            pad: 0,
+            clips: 0,
             shadow: NONE,
         })?;
         Ok(Some(w))
@@ -427,22 +431,14 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let box_less = display_contents && svg_ns && matches!(local, b"g" | b"use" | b"svg");
         // 箱を作らない要素は自分の変形・不透明度・効果・offset を使わない。変えるのは木を作る段に渡す値だけで、子が受け継ぐ
         // 計算した値はそのまま（`opacity: inherit` などは contents の要素の値。Chrome と同じ。単位 B の 2 回目のレビュー）
-        let mut own = comp;
-        if box_less {
-            own.transform = Transform::IDENTITY;
-            own.transform_known = 1;
-            own.opacity = 1.0;
-            own.blend = crate::style::computed::BLEND_NORMAL;
-            own.fx &=
-                !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
-            own.clip_url = crate::style::computed::CPaint::NONE;
-            own.mask_url = crate::style::computed::CPaint::NONE;
-        }
+        // （計算した値の写しを積み上げの枠に重ねて持たないよう、変えるのは渡す直前の `WalkItem` の中だけ。C5）
+        let (own_transform, own_known) =
+            if box_less { (Transform::IDENTITY, 1u8) } else { (comp.transform, comp.transform_known) };
         // 自分の条件（systemLanguage など）が偽でも、箱を作らない要素は子を描く（Chrome と同じ。単位 B の 3 回目のレビュー）
         let hidden = switch_hidden || (self_hidden && !box_less);
         // content-visibility: hidden は箱を作る要素でだけ中身を隠す
         let cv_hidden = comp.fx & crate::style::computed::FX_CV_HIDDEN != 0 && !box_less;
-        let t = &own.transform;
+        let t = &own_transform;
         let det = t.a * t.d - t.b * t.c;
         let mut drawable = top.children_rendered != 0
             && svg_ns
@@ -463,8 +459,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         }
         let mut rendered = drawable && det != 0.0 && det.is_finite();
         let clip_counted = top.mode == MODE_CLIP && drawable;
-        let mut ctm = top.ctm_children.then(&own.transform);
-        let mut known_ctm = top.known != 0 && own.transform_known != 0;
+        let mut ctm = top.ctm_children.then(&own_transform);
+        let mut known_ctm = top.known != 0 && own_known != 0;
         let mut child_ctm = ctm;
         let mut child_vp = vp;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
@@ -548,10 +544,16 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             rendered = false;
         }
         // 表示の領域で切るか（入れ子の svg・use の中の symbol。overflow が visible・auto なら切らない）
+        // marker の要素は箱で切るか（UA の規則で hidden。overflow: inherit は親の値：親が表示の領域で切るか。Chrome と同じ。木を
+        // 作る段が marker の型紙の根で読む。C5）
         let clips = svg_ns
             && !box_less
-            && (local == b"svg" || symbol_instance)
-            && !overflow_visible(specs, self.overflow_ids, &self.bufs, budget)?;
+            && (local == b"svg" || symbol_instance || local == b"marker")
+            && if local == b"marker" && overflow_inherits(specs, self.overflow_ids, budget)? {
+                top.clips != 0
+            } else {
+                !overflow_visible(specs, self.overflow_ids, &self.bufs, budget)?
+            };
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
         // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
@@ -616,6 +618,19 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         } else {
             content_root
         };
+        // marker（参照されたもの。使える置き場所は clipPath・mask と同じ入れ物の子。自分の display: none・contents は見ない：
+        // Chrome は描く。C5 の照らし）
+        let content_root = if content_root == 0
+            && reach_base
+            && svg_ns
+            && local == b"marker"
+            && !switch_hidden
+            && wanted & WANT_ROOT != 0
+        {
+            MODE_MARKER
+        } else {
+            content_root
+        };
         // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
         // 入れ子の svg・a などは作らない。ADR-126）
         let pass = content_root == 0
@@ -626,10 +641,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && (comp.display_none == 0 || local == b"g")
             && (box_less || !display_contents);
         let descends = !self.opts.build || rendered || pass || content_root != 0;
-        f(&WalkItem {
+        let mut item = WalkItem {
             node: next,
             parent: top.node,
-            computed: own,
+            computed: comp,
             ctm,
             ctm_children: child_ctm,
             ctm_known: known_ctm,
@@ -643,7 +658,19 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             content_root,
             descends,
             clip_counted,
-        })?;
+        };
+        if box_less {
+            let own = &mut item.computed;
+            own.transform = Transform::IDENTITY;
+            own.transform_known = 1;
+            own.opacity = 1.0;
+            own.blend = crate::style::computed::BLEND_NORMAL;
+            own.fx &=
+                !(FX_CLIP | FX_MASK | FX_FILTER | FX_BLEND | FX_ISOLATE | crate::style::computed::FX_CSS_TRANSFORM);
+            own.clip_url = crate::style::computed::CPaint::NONE;
+            own.mask_url = crate::style::computed::CPaint::NONE;
+        }
+        f(&item)?;
         // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
         if !descends {
             return Ok(true);
@@ -651,8 +678,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 型紙の根：中身は clipPath・mask の要素の座標系（clipPath の変形は objectBoundingBox の箱の外で、参照ごとに平らにする
         // 段が掛ける。Chrome と同じ）。clipPath の変形が逆にできなければ中身を描かない
         let (mode, children_rendered, child_ctm, known_ctm) = if content_root == MODE_CLIP {
-            let ok = det != 0.0 && det.is_finite() && own.transform.finite();
-            (MODE_CLIP, u8::from(ok), Transform::IDENTITY, own.transform_known != 0)
+            let ok = det != 0.0 && det.is_finite() && own_transform.finite();
+            (MODE_CLIP, u8::from(ok), Transform::IDENTITY, own_known != 0)
         } else if content_root == MODE_MASK {
             (MODE_MASK, 1, Transform::IDENTITY, true)
         } else if content_root == MODE_GRADIENT {
@@ -661,6 +688,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             // 中身は pattern の中身の座標系（タイルへの変形は計画が掛ける）。content-visibility: hidden の pattern は中身を描かない
             // （透明のタイル：Chrome と同じ）
             (MODE_PATTERN, u8::from(!cv_hidden), Transform::IDENTITY, true)
+        } else if content_root == MODE_MARKER {
+            // 中身は marker の中身の座標系（頂点ごとの変形は計画が掛ける）。content-visibility: hidden の marker は中身を描かない
+            // （Chrome と同じ。C5 の照らし）
+            (MODE_MARKER, u8::from(!cv_hidden), Transform::IDENTITY, true)
         } else if pass {
             (MODE_PASS, 0, child_ctm, known_ctm)
         } else {
@@ -680,6 +711,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             known: known_ctm,
             vp: child_vp,
             in_text: u8::from(top.in_text != 0 || (svg_ns && local == b"text")),
+            clips: u8::from(clips),
         };
         let expand = self.opts.build && rendered && svg_ns && local == b"use";
         self.push_frame(&top, next, n.first_child, &comp, child, expand.then_some((context, cv_hidden)))?;
@@ -715,7 +747,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             single: 0,
             redraw: top.redraw,
             mode: child.mode,
-            pad: 0,
+            clips: child.clips,
             shadow: top.shadow,
         };
         self.stack.push(frame)?;
@@ -782,6 +814,21 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         })?;
         Ok(())
     }
+}
+
+/// 要素の `overflow`・`overflow-x`・`overflow-y` のどれかが `inherit` か（C5）。
+fn overflow_inherits(
+    specs: &[crate::style::cascade::Specified],
+    ids: [Option<crate::style::props::PropertyId>; 3],
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    for s in specs {
+        budget.spend(cost::OP_STEP)?;
+        if ids.contains(&Some(s.prop)) && s.wide == crate::style::cascade::WIDE_INHERIT {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 要素の `overflow` が visible か auto か（受け継がない。書いていなければ偽：UA の規則で入れ子の svg と symbol は hidden）。
@@ -874,7 +921,12 @@ fn container(local: &[u8]) -> bool {
 
 /// 要素の `viewBox`（負の幅・高さの壊れたものは None。幅か高さが 0 のものは返し、呼び手が描かない）と
 /// `preserveAspectRatio`。
-fn view_box_of(doc: &XmlDoc, input: &[u8], n: &Node, budget: &Budget<'_>) -> Result<Option<(ViewBox, Aspect)>, Error> {
+pub(crate) fn view_box_of(
+    doc: &XmlDoc,
+    input: &[u8],
+    n: &Node,
+    budget: &Budget<'_>,
+) -> Result<Option<(ViewBox, Aspect)>, Error> {
     let budget = budget_ref(budget);
     let Some(v) = doc.attr(input, n, NS_NONE, b"viewBox", budget)? else { return Ok(None) };
     let Some(vb) = values::view_box(v, Span::new(0, v.len()), budget)? else {
@@ -952,6 +1004,52 @@ pub(crate) fn used_paint(
         }
     }
     Ok(if cut { Used::Cut(t) } else { Used::Server(t) })
+}
+
+/// 要素 `node` の marker（`k` は 0 start・1 mid・2 end）の参照先の marker の要素（XML の節。none・壊れた url・marker でない
+/// 行き先・参照の輪で取り除いた辺は NONE。C5）。
+pub(crate) fn used_marker(
+    d: &Document<'_>,
+    node: u32,
+    urls: &crate::style::computed::MarkerUrls,
+    k: usize,
+    budget: &Budget<'_>,
+) -> Result<u32, Error> {
+    let budget = budget_ref(budget);
+    if urls.set.get(k).copied() != Some(1) {
+        return Ok(NONE);
+    }
+    let href = urls.href.get(k).copied().unwrap_or(Span::new(0, 0));
+    let doc = &d.xml;
+    let bufs = Bufs { input: d.input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let buf = bufs.of(urls.src.get(k).copied().unwrap_or(0));
+    let mut scratch: MVec<'_, u8> = MVec::new(budget);
+    if urls.escaped.get(k).copied() == Some(1) {
+        for c in decode_string(buf, href, budget) {
+            let (b, n) = crate::css::select::utf8_pub(c?);
+            scratch.append_slice(b.get(..n).unwrap_or(&[]))?;
+        }
+    } else {
+        scratch.append_slice(href.of(buf))?;
+    }
+    let v = super::trim_ws(scratch.as_slice(), budget)?;
+    let Some(id) = v.strip_prefix(b"#") else { return Ok(NONE) };
+    let Some(t) = d.ids.find(doc, d.input, id, budget)? else { return Ok(NONE) };
+    if !doc.node(t).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"marker") {
+        return Ok(NONE);
+    }
+    let kind = match k {
+        0 => crate::doc::refs::EDGE_MARKER_START,
+        1 => crate::doc::refs::EDGE_MARKER_MID,
+        _ => crate::doc::refs::EDGE_MARKER_END,
+    };
+    for e in d.refs.of(node) {
+        budget.spend(cost::OP_STEP)?;
+        if e.kind == kind && e.target == t && e.removed != 0 {
+            return Ok(NONE);
+        }
+    }
+    Ok(t)
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

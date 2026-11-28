@@ -1434,6 +1434,58 @@ const FUZZ_SCALES: [f64; 8] = [1.0, 0.5, 2.0, 0.25, 0.3, 0.7, 1.1, 2.5];
 /// 全体を描くキャンバスの画素の数の上限（速さのため。超えるものは見積もり・計画・範囲の描画までを確かめる）。
 const FUZZ_FULL_PIXELS: u64 = 256 * 256;
 
+/// [`render_ops`] の読む段と木を作る段（積み上げの枠を小さくするため分ける。`Err(None)` は確かめの終わりまで行かない Ok、
+/// `Err(Some(違反))` は違反。C5）。
+#[inline(never)]
+fn render_ops_tree(svg: &[u8], m: &mut Live) -> Result<crate::tree::Tree, Option<&'static str>> {
+    use crate::doc::{Watch, parse_watch};
+    let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
+    let mut pw = Watch::default();
+    let parsed = parse_watch(svg, &opts, &Never, &mut pw);
+    m.stage(&pw, 0);
+    if broken(&pw) {
+        return Err(Some("読む段の勘定が崩れた"));
+    }
+    let Ok(d) = parsed else { return Err(None) };
+    m.live = d.held_bytes();
+    // 木を作る段：見積もりが断れば build も同じ誤りで断る。通れば build は上限か中止で断らず、手間・山・持ち続ける量
+    // ≤ 見積もり（ファズの作り直しの 1 回目のレビュー）
+    let be = match d.estimate_build(&Never) {
+        Ok(e) => e,
+        Err(e) => {
+            let mut w = Watch::default();
+            let r = d.build_limited(&Never, &mut w);
+            m.stage(&w, 0);
+            return match r {
+                Err(x) if x == e => Err(None),
+                _ => Err(Some("木を作る段の見積もりが断ったのに build が同じに断らない")),
+            };
+        }
+    };
+    let mut bw = Watch::default();
+    let built = d.build_watch(&Never, &mut bw);
+    m.stage(&bw, 0);
+    // 断った道でも勘定を見る（ファズの作り直しの 2 回目のレビュー）
+    if broken(&bw) {
+        return Err(Some("木を作る段の勘定が崩れた"));
+    }
+    let tree = match built {
+        Ok(t) => t,
+        Err(Error::Unsupported(_) | Error::Invalid(_)) => {
+            // 断った道でも、断るまでの手間・山 ≤ 見積もり（ADR-150。C4 の 3 回目のレビュー）
+            if bw.work > be.work || bw.peak > be.peak_bytes {
+                return Err(Some("木を作る段の見積もりが断るまでの実際を下回る"));
+            }
+            return Err(None);
+        }
+        Err(_) => return Err(Some("木を作る段の見積もりが通ったのに build が上限か中止で断った")),
+    };
+    if bw.work > be.work || bw.peak > be.peak_bytes || tree.held_bytes() > be.result_bytes {
+        return Err(Some("木を作る段の見積もりが実際を下回る"));
+    }
+    Ok(tree)
+}
+
 /// 描く段までを通す（ファズの `render` の対象）。頭の 4 バイトで倍率と範囲を選び、残りを SVG として読む。確かめること：
 /// - 読む段の勘定が崩れない。木を作る段：見積もりが断れば `build` も同じ誤りで断る。通れば `build` が上限か中止で断らない
 /// - 見積もりが断れば計画も同じ誤りで断る（D2・architecture.md §3.1）。通れば計画と描画が上限で断らない（形の約束。ADR-37）
@@ -1447,7 +1499,7 @@ const FUZZ_FULL_PIXELS: u64 = 256 * 256;
 /// 大きなキャンバス（256 × 256 を超えるもの）は全体を描かず、見積もり・計画と、128 × 128 までの範囲を 7 画素ずつ広げた範囲の
 /// 中の同じ矩形と照らす。
 pub fn render_ops(data: &[u8]) -> StageOutcome {
-    use crate::doc::{Watch, parse_watch};
+    use crate::doc::Watch;
     use crate::plan::{Quality, RenderOptions};
     use crate::render::PixelRect;
     use crate::tree::HAS_STROKE;
@@ -1458,50 +1510,11 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
     let bad = |what: &'static str, m: &Live, b: &Budget<'_>| m.outcome(Check::Violation(what), false, b.charged());
     let Some((head, svg)) = data.split_first_chunk::<4>() else { return none(&m, &b) };
     let scale = FUZZ_SCALES.get(usize::from(head[0] & 7)).copied().unwrap_or(1.0);
-    let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
-    let mut pw = Watch::default();
-    let parsed = parse_watch(svg, &opts, &Never, &mut pw);
-    m.stage(&pw, 0);
-    if broken(&pw) {
-        return bad("読む段の勘定が崩れた", &m, &b);
-    }
-    let Ok(d) = parsed else { return none(&m, &b) };
-    m.live = d.held_bytes();
-    // 木を作る段：見積もりが断れば build も同じ誤りで断る。通れば build は上限か中止で断らず、手間・山・持ち続ける量
-    // ≤ 見積もり（ファズの作り直しの 1 回目のレビュー）
-    let be = match d.estimate_build(&Never) {
-        Ok(e) => e,
-        Err(e) => {
-            let mut w = Watch::default();
-            let r = d.build_limited(&Never, &mut w);
-            m.stage(&w, 0);
-            return match r {
-                Err(x) if x == e => none(&m, &b),
-                _ => bad("木を作る段の見積もりが断ったのに build が同じに断らない", &m, &b),
-            };
-        }
-    };
-    let mut bw = Watch::default();
-    let built = d.build_watch(&Never, &mut bw);
-    m.stage(&bw, 0);
-    // 断った道でも勘定を見る（ファズの作り直しの 2 回目のレビュー）
-    if broken(&bw) {
-        return bad("木を作る段の勘定が崩れた", &m, &b);
-    }
-    let tree = match built {
+    let tree = match render_ops_tree(svg, &mut m) {
         Ok(t) => t,
-        Err(Error::Unsupported(_) | Error::Invalid(_)) => {
-            // 断った道でも、断るまでの手間・山 ≤ 見積もり（ADR-150。C4 の 3 回目のレビュー）
-            if bw.work > be.work || bw.peak > be.peak_bytes {
-                return bad("木を作る段の見積もりが断るまでの実際を下回る", &m, &b);
-            }
-            return none(&m, &b);
-        }
-        Err(_) => return bad("木を作る段の見積もりが通ったのに build が上限か中止で断った", &m, &b),
+        Err(None) => return none(&m, &b),
+        Err(Some(what)) => return bad(what, &m, &b),
     };
-    if bw.work > be.work || bw.peak > be.peak_bytes || tree.held_bytes() > be.result_bytes {
-        return bad("木を作る段の見積もりが実際を下回る", &m, &b);
-    }
     m.live = m.live.saturating_add(tree.held_bytes());
     let lines = || tree.nodes.as_slice().iter().filter(|n| n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0);
     let stroked = lines().next().is_some();

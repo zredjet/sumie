@@ -29,7 +29,8 @@ use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
-    OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
+    OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PAINT_FIRST, PAINT_SECOND, PATH_LENGTH_ZERO,
+    PathNode, STROKE_FIRST, Tree,
 };
 
 /// 平坦化の許容の誤差（画素。仮。ADR-89 (4) で差の例を見てから決める）。
@@ -1395,6 +1396,8 @@ pub(crate) struct Totals {
     tile_deps: u64,
     /// 描く節の数（タイルの中身の描き直しを含む。上限の render_nodes と比べる。ADR-150）
     drawn: u64,
+    /// marker の頂点の数の最大（計画の頂点の置き場。C5）
+    max_verts: u64,
 }
 
 /// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・箱・外のタイル）。
@@ -1404,6 +1407,20 @@ struct EstJob<'a> {
     cbox: PixelBox,
     outer: Option<usize>,
 }
+
+/// 見積もりの並びの 1 つをなめる所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置。C5）。
+struct EstAt<'x> {
+    frame: DrawFrame,
+    canvas: PixelBox,
+    outer: Option<usize>,
+    active: &'x [PixelBox],
+    ai: usize,
+    /// marker の中身（中の mask は頂点ごとに計画の mask の表に足す）
+    marker: bool,
+}
+
+/// marker の頂点 1 つの大きさ（見積もりと計画の置き場）。
+const VERTEX_BYTES: u64 = size_of::<crate::tree::marker::Vertex>() as u64;
 
 /// 見積もりのタイル（計画と同じ鍵の表）。
 struct EstTiles<'b> {
@@ -1438,6 +1455,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.tile_masks = tot.tile_masks.saturating_add(tt.tile_masks);
     tot.tile_deps = tot.tile_deps.saturating_add(tt.tile_deps);
     tot.drawn = tot.drawn.saturating_add(tt.drawn);
+    tot.max_verts = tot.max_verts.max(tt.max_verts);
     tot.scratch_points = tot.scratch_points.max(tt.scratch_points);
     tot.max_item_edges = tot.max_item_edges.max(tt.max_item_edges);
     tot.max_dashes = tot.max_dashes.max(tt.max_dashes);
@@ -1846,6 +1864,12 @@ impl Tree {
                 // タイル（C4）：鍵の表・依存の辺・描く順の置き場と、タイルを描く間の行と層の置き場
                 .saturating_add(tile_tables)
                 .saturating_add(est_tables)
+                // marker の頂点の置き場（見積もりの段が伸ばすものと、計画が前もって取るもの。C5）
+                .saturating_add(if tot.max_verts == 0 {
+                    0
+                } else {
+                    crate::doc::weights::grow_bytes(tot.max_verts, VERTEX_BYTES)
+                })
                 .saturating_add(dep_bytes)
                 .saturating_add(order_bytes)
                 .saturating_add(tile_peak),
@@ -1899,7 +1923,6 @@ impl Tree {
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
         let EstJob { ops: job_ops, frame, cbox: canvas, outer } = job;
-        let groups = self.groups.as_slice();
         let est_budget = budget_ref(budget);
         let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
         let nodes = self.nodes.as_slice();
@@ -1918,109 +1941,207 @@ impl Tree {
             budget.spend(cost::OP_STEP)?;
             // 計画が並びの 1 つごとに払う分（描かない節も）
             tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP);
-            match op.kind {
-                OP_PUSH => {
-                    est_layer(GroupEvent::Open, op.a, groups, &mut open, tot)?;
-                    continue;
-                }
-                OP_POP => {
-                    est_layer(GroupEvent::Close, op.a, groups, &mut open, tot)?;
-                    continue;
-                }
-                OP_PAINT | OP_CLIP_PAINT => {}
-                _ => {
-                    est_effect(op, &mut open, tot, active.as_slice(), &mut ai)?;
-                    // タイルの中身の mask は仕事ごとに足す（C4）
-                    if op.kind == OP_MASK_BEGIN && outer.is_some() {
-                        tot.tile_masks = tot.tile_masks.saturating_add(1);
-                        tot.plan_work = tot.plan_work.saturating_add(
-                            cost::OP_STEP.saturating_mul(8).saturating_add(push_cost(size_of::<PlanMask>() as u64)),
-                        );
-                    }
-                    continue;
-                }
+            // marker：頂点ごとの描く先で型紙の並びをなめる（C5）
+            if op.kind == OP_MARKER {
+                let at = EstAt { frame, canvas, outer, active: active.as_slice(), ai: 0, marker: false };
+                self.est_marker(op, &at, &mut open, q, budget, tot, et)?;
+                continue;
             }
-            let Some(n) = nodes.get(op.a as usize) else { continue };
-            tot.drawn = tot.drawn.saturating_add(1);
-            let b = bound_node(self, n, &frame, canvas, q, budget)?;
-            let t_node = drawable(n, &frame);
-            // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
-            let under = op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0);
-            let (t, clip) = est_target(open.as_slice());
-            if let Some(l) = t.and_then(|i| open.as_mut_slice().get_mut(i))
-                && l.bpp == 0
-            {
-                l.union = l.union.union(&b.bbox.intersect(&l.limit).intersect(&clip));
-            }
-            if under {
-                // 塗りと線は別の項目（どちらも被覆を掛ける）
-                let parts = u64::from(n.flags & HAS_FILL != 0).saturating_add(u64::from(n.flags & HAS_STROKE != 0));
-                tot.render_work = tot
-                    .render_work
-                    .saturating_add(b.bbox.area().saturating_mul(cost::CLIP_PIXEL).saturating_mul(parts));
-            }
-            // グラデーションの塗り：項目の箱の画素ごとに色を求める（clip の被覆は塗りを使わない。C3）
-            if op.kind == OP_PAINT {
-                for (side, flag) in [(0usize, HAS_FILL), (1, HAS_STROKE)] {
-                    let Some(rec) = paint_rec(self, n, side, flag) else { continue };
-                    tot.shaders = tot.shaders.saturating_add(1);
-                    tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK);
-                    tot.render_work = tot.render_work.saturating_add(b.bbox.area().saturating_mul(cost::shader_pixel(
-                        rec.kind == crate::tree::GRAD_PATTERN,
-                        u64::from(rec.stops[1]),
-                        rec.linear_rgb != 0,
-                    )));
-                    // pattern：計画と同じ鍵でタイルを引くか足す（窓は節の箱から：計画の項目の箱を含む。C4）
-                    if rec.kind == crate::tree::GRAD_PATTERN
-                        && let Some(t) = t_node
-                        && let Some(grid) = tile::grid_of(rec, &t)
-                    {
-                        let key = tile::TileKey::of(rec.stops[0], &grid);
-                        tot.plan_work = tot
-                            .plan_work
-                            .saturating_add(TILE_REQ_WORK)
-                            .saturating_add(cost::search(et.tiles.len() as u64));
-                        if outer.is_some() {
-                            tot.tile_deps = tot.tile_deps.saturating_add(1);
-                            tot.plan_work = tot.plan_work.saturating_add(push_cost(size_of::<tile::TileDep>() as u64));
-                        }
-                        let id = tile::ref_id(outer, op.a);
-                        match et.keys.get(&key)?.copied() {
-                            Some(k) => {
-                                if let Some(x) = et.tiles.as_mut_slice().get_mut(k as usize) {
-                                    tile::add_ref(x, id, &b.bbox, &grid.inv);
-                                }
-                            }
-                            None => {
-                                let k = u32::try_from(et.tiles.len()).map_err(|_| budget.too_large())?;
-                                // 計画の鍵の表に挿し込む（後ろを 1 つずらす。新しいタイルだけ）
-                                tot.plan_work = tot.plan_work.saturating_add(cost::copy(
-                                    (et.tiles.len() as u64).saturating_mul(size_of::<(tile::TileKey, u32)>() as u64),
-                                ));
-                                et.tiles.push(tile::new_tile(&grid, rec.stops[0], id, &b.bbox))?;
-                                et.keys.insert_first(key, k)?;
-                                tot.tiles = tot.tiles.saturating_add(1);
-                            }
-                        }
-                    }
-                }
-            }
-            tot.plan_work = tot.plan_work.saturating_add(b.plan_work);
-            tot.edges = tot.edges.saturating_add(b.edges);
-            tot.items = tot.items.saturating_add(b.items);
-            tot.scratch_points = tot.scratch_points.max(b.scratch_points);
-            tot.render_work = tot.render_work.saturating_add(b.render_work);
-            tot.region_self = tot.region_self.saturating_add(b.region_self);
-            tot.max_item_edges = tot.max_item_edges.max(b.max_item_edges);
-            tot.buffers |= b.buffers;
-            // 破線の並び：解いて写す・奇数個なら 2 度並べる・型を作るときになめる（2 倍の長さまで）
-            let nd = u64::from(n.dashes[1]).saturating_mul(2);
-            tot.max_dashes = tot.max_dashes.max(nd);
-            tot.plan_work = tot
-                .plan_work
-                .saturating_add(nd.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(POINT_WORK)));
+            let mut at = EstAt { frame, canvas, outer, active: active.as_slice(), ai, marker: false };
+            self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
+            ai = at.ai;
         }
         drop((open, active));
+        Ok(())
+    }
+
+    /// marker の見積もり（計画と同じに頂点を求め、種類ごとの marker を頂点ごとの描く先で型紙の並びをなめる。marker の中身の
+    /// marker はない。C5）。
+    #[allow(clippy::too_many_arguments, reason = "見積もりの途中の置き場をまとめて渡す")]
+    fn est_marker(
+        &self,
+        op: &Op,
+        at: &EstAt<'_>,
+        open: &mut MVec<'_, EstLayer>,
+        q: Quality,
+        budget: &Budget<'_>,
+        tot: &mut Totals,
+        et: &mut EstTiles<'_>,
+    ) -> Result<(), Error> {
+        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, vertex_transform, vertices};
+        let nodes = self.nodes.as_slice();
+        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
+        let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
+        let est_budget = budget_ref(budget);
+        // 頂点（計画は前もって最大の数で取った置き場に書く）
+        let mut verts: MVec<'_, Vertex> = MVec::new(est_budget);
+        vertices(self.path(n), &mut verts, est_budget)?;
+        let nv = verts.len() as u64;
+        tot.max_verts = tot.max_verts.max(nv);
+        tot.plan_work = tot
+            .plan_work
+            .saturating_add(u64::from(n.verbs[1]).saturating_add(1).saturating_mul(cost::OP_STEP.saturating_mul(4)))
+            .saturating_add(nv.saturating_mul(push_cost(VERTEX_BYTES)));
+        for (k, kind) in [(0usize, VERTEX_START), (1, VERTEX_MID), (2, VERTEX_END)] {
+            tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP.saturating_mul(4));
+            let Some(rec) = u.markers.get(k).and_then(|&m| self.markers.as_slice().get(m as usize)) else { continue };
+            let Some(tp) = self.templates.as_slice().get(rec.template as usize) else { continue };
+            if rec.ok == 0 {
+                continue;
+            }
+            let start = tp.ops[0] as usize;
+            let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
+            let scale = if rec.stroke_units != 0 { u.stroke_width } else { 1.0 };
+            for v in verts.as_slice() {
+                budget.spend(cost::OP_STEP)?;
+                tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP.saturating_mul(8));
+                if v.kinds & kind == 0 {
+                    continue;
+                }
+                let pre = at.frame.pre.then(&n.transform).then(&vertex_transform(rec, v, kind, scale));
+                if !pre.finite() {
+                    continue;
+                }
+                let frame = DrawFrame { pre, scale: at.frame.scale, uniform: false };
+                // 頂点ごとの据える clip の矩形（計画も頂点ごとに前もってなめる）
+                let active = active_rects(tops, nodes, &frame, at.canvas, est_budget)?;
+                tot.plan_work = tot
+                    .plan_work
+                    .saturating_add((tops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                    .saturating_add(
+                        (active.len() as u64).saturating_mul(
+                            push_cost(size_of::<PixelBox>() as u64)
+                                .saturating_mul(2)
+                                .saturating_add(cost::OP_STEP.saturating_mul(8)),
+                        ),
+                    )
+                    .saturating_add(cost::ALLOC_STEP);
+                tot.active_rects = tot.active_rects.max((at.active.len() as u64).saturating_add(active.len() as u64));
+                let mut st =
+                    EstAt { frame, canvas: at.canvas, outer: at.outer, active: active.as_slice(), ai: 0, marker: true };
+                for op in tops {
+                    budget.spend(cost::OP_STEP)?;
+                    tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP);
+                    if op.kind == OP_MARKER {
+                        continue;
+                    }
+                    self.est_op(op, &mut st, open, q, budget, tot, et)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 見積もりの並びの 1 つ（描く木・タイルの中身・marker の中身で同じ。C5 で [`Tree::est_ops`] から分けた）。
+    #[allow(clippy::too_many_arguments, reason = "見積もりの途中の置き場をまとめて渡す")]
+    fn est_op(
+        &self,
+        op: &Op,
+        st: &mut EstAt<'_>,
+        open: &mut MVec<'_, EstLayer>,
+        q: Quality,
+        budget: &Budget<'_>,
+        tot: &mut Totals,
+        et: &mut EstTiles<'_>,
+    ) -> Result<(), Error> {
+        let groups = self.groups.as_slice();
+        let nodes = self.nodes.as_slice();
+        let (frame, canvas, outer) = (st.frame, st.canvas, st.outer);
+        match op.kind {
+            OP_PUSH => {
+                return est_layer(GroupEvent::Open, op.a, groups, open, tot);
+            }
+            OP_POP => {
+                return est_layer(GroupEvent::Close, op.a, groups, open, tot);
+            }
+            OP_PAINT | OP_CLIP_PAINT => {}
+            _ => {
+                est_effect(op, open, tot, st.active, &mut st.ai)?;
+                // タイルの中身の mask は仕事ごとに、marker の中身の mask は頂点ごとに足す（C4・C5）
+                if op.kind == OP_MASK_BEGIN && (outer.is_some() || st.marker) {
+                    tot.tile_masks = tot.tile_masks.saturating_add(1);
+                    tot.plan_work = tot.plan_work.saturating_add(
+                        cost::OP_STEP.saturating_mul(8).saturating_add(push_cost(size_of::<PlanMask>() as u64)),
+                    );
+                }
+                return Ok(());
+            }
+        }
+        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
+        tot.drawn = tot.drawn.saturating_add(1);
+        let b = bound_node(self, n, &frame, canvas, q, budget)?;
+        let t_node = drawable(n, &frame);
+        // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
+        let under = op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0);
+        let (t, clip) = est_target(open.as_slice());
+        if let Some(l) = t.and_then(|i| open.as_mut_slice().get_mut(i))
+            && l.bpp == 0
+        {
+            l.union = l.union.union(&b.bbox.intersect(&l.limit).intersect(&clip));
+        }
+        if under {
+            // 塗りと線は別の項目（どちらも被覆を掛ける）
+            let parts = u64::from(n.flags & HAS_FILL != 0).saturating_add(u64::from(n.flags & HAS_STROKE != 0));
+            tot.render_work =
+                tot.render_work.saturating_add(b.bbox.area().saturating_mul(cost::CLIP_PIXEL).saturating_mul(parts));
+        }
+        // グラデーションの塗り：項目の箱の画素ごとに色を求める（clip の被覆は塗りを使わない。C3）
+        if op.kind == OP_PAINT {
+            for (side, flag) in [(0usize, HAS_FILL), (1, HAS_STROKE)] {
+                let Some(rec) = paint_rec(self, n, side, flag) else { continue };
+                tot.shaders = tot.shaders.saturating_add(1);
+                tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK);
+                tot.render_work = tot.render_work.saturating_add(b.bbox.area().saturating_mul(cost::shader_pixel(
+                    rec.kind == crate::tree::GRAD_PATTERN,
+                    u64::from(rec.stops[1]),
+                    rec.linear_rgb != 0,
+                )));
+                // pattern：計画と同じ鍵でタイルを引くか足す（窓は節の箱から：計画の項目の箱を含む。C4）
+                if rec.kind == crate::tree::GRAD_PATTERN
+                    && let Some(t) = t_node
+                    && let Some(grid) = tile::grid_of(rec, &t)
+                {
+                    let key = tile::TileKey::of(rec.stops[0], &grid);
+                    tot.plan_work =
+                        tot.plan_work.saturating_add(TILE_REQ_WORK).saturating_add(cost::search(et.tiles.len() as u64));
+                    if outer.is_some() {
+                        tot.tile_deps = tot.tile_deps.saturating_add(1);
+                        tot.plan_work = tot.plan_work.saturating_add(push_cost(size_of::<tile::TileDep>() as u64));
+                    }
+                    let id = tile::ref_id(outer, op.a);
+                    match et.keys.get(&key)?.copied() {
+                        Some(k) => {
+                            if let Some(x) = et.tiles.as_mut_slice().get_mut(k as usize) {
+                                tile::add_ref(x, id, &b.bbox, &grid.inv);
+                            }
+                        }
+                        None => {
+                            let k = u32::try_from(et.tiles.len()).map_err(|_| budget.too_large())?;
+                            // 計画の鍵の表に挿し込む（後ろを 1 つずらす。新しいタイルだけ）
+                            tot.plan_work = tot.plan_work.saturating_add(cost::copy(
+                                (et.tiles.len() as u64).saturating_mul(size_of::<(tile::TileKey, u32)>() as u64),
+                            ));
+                            et.tiles.push(tile::new_tile(&grid, rec.stops[0], id, &b.bbox))?;
+                            et.keys.insert_first(key, k)?;
+                            tot.tiles = tot.tiles.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+        tot.plan_work = tot.plan_work.saturating_add(b.plan_work);
+        tot.edges = tot.edges.saturating_add(b.edges);
+        tot.items = tot.items.saturating_add(b.items);
+        tot.scratch_points = tot.scratch_points.max(b.scratch_points);
+        tot.render_work = tot.render_work.saturating_add(b.render_work);
+        tot.region_self = tot.region_self.saturating_add(b.region_self);
+        tot.max_item_edges = tot.max_item_edges.max(b.max_item_edges);
+        tot.buffers |= b.buffers;
+        // 破線の並び：解いて写す・奇数個なら 2 度並べる・型を作るときになめる（2 倍の長さまで）
+        let nd = u64::from(n.dashes[1]).saturating_mul(2);
+        tot.max_dashes = tot.max_dashes.max(nd);
+        tot.plan_work =
+            tot.plan_work.saturating_add(nd.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(POINT_WORK)));
         Ok(())
     }
 
@@ -2031,148 +2152,226 @@ impl Tree {
         &self,
         cx: &mut PlanCx<'_, '_>,
         job: &mut PlanJob<'_, '_>,
+        verts_cap: usize,
+        q: Quality,
+        b: &Budget<'_>,
+    ) -> Result<(), Error> {
+        // marker の頂点の置き場（見積もりの最大の数で仕事ごとに 1 度取る。C5）
+        let mut verts: MVec<'_, crate::tree::marker::Vertex> = MVec::with_capacity(budget_ref(b), verts_cap)?;
+        for op in job.ops {
+            b.spend(cost::OP_STEP)?;
+            // marker：頂点ごとの描く先で型紙の並びをなめる（C5）
+            if op.kind == OP_MARKER {
+                let at =
+                    PlanAt { frame: job.frame, cbox: job.cbox, tile: job.tile, active: job.active, ai: 0, ctx: None };
+                self.plan_marker(cx, &mut verts, op, &at, q, b)?;
+                continue;
+            }
+            let mut st =
+                PlanAt { frame: job.frame, cbox: job.cbox, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
+            self.plan_op(cx, &mut st, op, q, b)?;
+            job.ai = st.ai;
+        }
+        Ok(())
+    }
+
+    /// marker を描く（見積もりと同じに頂点を求め、種類ごとの marker を頂点ごとの描く先で型紙の並びをなめる。C5）。
+    #[allow(clippy::too_many_arguments, reason = "計画の途中の置き場をまとめて渡す")]
+    #[inline(never)]
+    fn plan_marker(
+        &self,
+        cx: &mut PlanCx<'_, '_>,
+        verts: &mut MVec<'_, crate::tree::marker::Vertex>,
+        op: &Op,
+        at: &PlanAt<'_, '_>,
+        q: Quality,
+        b: &Budget<'_>,
+    ) -> Result<(), Error> {
+        use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, vertex_transform, vertices};
+        let nodes = self.nodes.as_slice();
+        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
+        let Some(u) = self.marker_uses.as_slice().get(n.marks as usize) else { return Ok(()) };
+        vertices(self.path(n), verts, b)?;
+        for (k, kind) in [(0usize, VERTEX_START), (1, VERTEX_MID), (2, VERTEX_END)] {
+            b.spend(cost::OP_STEP.saturating_mul(4))?;
+            let Some(rec) = u.markers.get(k).and_then(|&m| self.markers.as_slice().get(m as usize)) else { continue };
+            let Some(tp) = self.templates.as_slice().get(rec.template as usize) else { continue };
+            if rec.ok == 0 {
+                continue;
+            }
+            let start = tp.ops[0] as usize;
+            let tops = self.ops.as_slice().get(start..start.saturating_add(tp.ops[1] as usize)).unwrap_or(&[]);
+            let scale = if rec.stroke_units != 0 { u.stroke_width } else { 1.0 };
+            let mut vi = 0usize;
+            while let Some(v) = verts.as_slice().get(vi).copied() {
+                vi = vi.saturating_add(1);
+                b.spend(cost::OP_STEP.saturating_mul(8))?;
+                if v.kinds & kind == 0 {
+                    continue;
+                }
+                let pre = at.frame.pre.then(&n.transform).then(&vertex_transform(rec, &v, kind, scale));
+                if !pre.finite() {
+                    continue;
+                }
+                let frame = DrawFrame { pre, scale: at.frame.scale, uniform: false };
+                let active = active_rects(tops, nodes, &frame, at.cbox, budget_ref(b))?;
+                let mut st =
+                    PlanAt { frame, cbox: at.cbox, tile: at.tile, active: active.as_slice(), ai: 0, ctx: Some(u) };
+                for op in tops {
+                    b.spend(cost::OP_STEP)?;
+                    if op.kind == OP_MARKER {
+                        continue;
+                    }
+                    self.plan_op(cx, &mut st, op, q, b)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 計画の並びの 1 つ（描く木・タイルの中身・marker の中身で同じ。C5 で [`Tree::plan_ops`] から分けた）。
+    #[inline(never)]
+    fn plan_op(
+        &self,
+        cx: &mut PlanCx<'_, '_>,
+        st: &mut PlanAt<'_, '_>,
+        op: &Op,
         q: Quality,
         b: &Budget<'_>,
     ) -> Result<(), Error> {
         let groups = self.groups.as_slice();
         let nodes = self.nodes.as_slice();
-        for op in job.ops {
-            b.spend(cost::OP_STEP)?;
-            match op.kind {
-                OP_PUSH => {
-                    plan_layer(GroupEvent::Open, op.a, groups, &mut *cx.items, &mut *cx.layers)?;
-                    continue;
-                }
-                OP_POP => {
-                    plan_layer(GroupEvent::Close, op.a, groups, &mut *cx.items, &mut *cx.layers)?;
-                    continue;
-                }
-                OP_PAINT | OP_CLIP_PAINT => {}
-                _ => {
-                    plan_effect(op, &mut *cx.items, &mut *cx.layers, job.active, &mut job.ai)?;
-                    // タイルの中身の mask は格子の座標系の領域で（番号を付け替える。C4）
-                    if op.kind == OP_MASK_BEGIN && job.tile.is_some() {
-                        let at = u32::try_from(cx.masks.len()).map_err(|_| b.too_large())?;
-                        cx.masks.push(plan_mask(self.masks.as_slice().get(op.a as usize), &job.frame, b)?)?;
-                        if let Some(it) = cx.items.as_mut_slice().last_mut() {
-                            it.edges[0] = at;
-                        }
-                    }
-                    continue;
-                }
+        match op.kind {
+            OP_PUSH => {
+                return plan_layer(GroupEvent::Open, op.a, groups, &mut *cx.items, &mut *cx.layers);
             }
-            let paint_kind = if op.kind == OP_CLIP_PAINT { ITEM_CLIP_PAINT } else { ITEM_PAINT };
-            // 据えた clip の下の塗り（描く段が画素ごとに被覆を掛ける。ADR-131）
-            let under = op.kind == OP_PAINT && cx.layers.last().is_some_and(|l| l.effect == 2);
-            let Some(n) = nodes.get(op.a as usize) else { continue };
-            let Some(t) = drawable(n, &job.frame) else { continue };
-            let mode = stroke_mode(n, &t, job.frame.scale);
-            if off_canvas(n, &t, &mode, q, &job.frame, job.cbox) {
+            OP_POP => {
+                return plan_layer(GroupEvent::Close, op.a, groups, &mut *cx.items, &mut *cx.layers);
+            }
+            OP_PAINT | OP_CLIP_PAINT => {}
+            _ => {
+                plan_effect(op, &mut *cx.items, &mut *cx.layers, st.active, &mut st.ai)?;
+                // タイルの中身・marker の中身の mask は描く先の座標系の領域で（番号を付け替える。C4・C5）
+                if op.kind == OP_MASK_BEGIN && (st.tile.is_some() || st.ctx.is_some()) {
+                    let at = u32::try_from(cx.masks.len()).map_err(|_| b.too_large())?;
+                    cx.masks.push(plan_mask(self.masks.as_slice().get(op.a as usize), &st.frame, b)?)?;
+                    if let Some(it) = cx.items.as_mut_slice().last_mut() {
+                        it.edges[0] = at;
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let paint_kind = if op.kind == OP_CLIP_PAINT { ITEM_CLIP_PAINT } else { ITEM_PAINT };
+        // 据えた clip の下の塗り（描く段が画素ごとに被覆を掛ける。ADR-131）
+        let under = op.kind == OP_PAINT && cx.layers.last().is_some_and(|l| l.effect == 2);
+        let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
+        let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
+        let mode = stroke_mode(n, &t, st.frame.scale);
+        if off_canvas(n, &t, &mode, q, &st.frame, st.cbox) {
+            return Ok(());
+        }
+        let order: [u8; 2] = if n.flags & STROKE_FIRST != 0 { [HAS_STROKE, HAS_FILL] } else { [HAS_FILL, HAS_STROKE] };
+        // paint-order の間に marker を描く塗りは、前の部分か後の部分だけ（C5）
+        let parts: &[u8] = match op.mode {
+            PAINT_FIRST => order.get(..1).unwrap_or(&[]),
+            PAINT_SECOND => order.get(1..).unwrap_or(&[]),
+            _ => &order,
+        };
+        for &what in parts {
+            let start = cx.edges.len();
+            let side = usize::from(what == HAS_STROKE);
+            // marker の中身の文脈の塗り：付けた要素の色（α は自分の不透明度を掛ける）か、currentColor なら自分の色（C5）
+            let Some(base) = context_color(n, side, st.ctx) else { continue };
+            let color = if what == HAS_FILL { base } else { [base[0], base[1], base[2], base[3] * mode.alpha] };
+            if n.flags & what == 0 || color[3].is_nan() || color[3] <= 0.0 {
                 continue;
             }
-            let order: [u8; 2] =
-                if n.flags & STROKE_FIRST != 0 { [HAS_STROKE, HAS_FILL] } else { [HAS_FILL, HAS_STROKE] };
-            for what in order {
-                let start = cx.edges.len();
-                let color = if what == HAS_FILL {
-                    n.fill
-                } else {
-                    let c = n.stroke;
-                    [c[0], c[1], c[2], c[3] * mode.alpha]
+            if what == HAS_FILL {
+                fill_edges(self.path(n), &t, q, &mut *cx.poly, &mut *cx.edges, b)?;
+            } else {
+                if n.stroke_width.is_nan() || n.stroke_width <= 0.0 {
+                    continue;
+                }
+                let parts = StrokeParts {
+                    poly: &mut *cx.poly,
+                    scratch: &mut *cx.scratch,
+                    dashbuf: &mut *cx.dashbuf,
+                    devbuf: &mut *cx.devbuf,
+                    head: &mut *cx.head,
+                    dash_scaled: &mut *cx.dash_scaled,
+                    canvas: st.cbox,
                 };
-                if n.flags & what == 0 || color[3].is_nan() || color[3] <= 0.0 {
-                    continue;
-                }
-                if what == HAS_FILL {
-                    fill_edges(self.path(n), &t, q, &mut *cx.poly, &mut *cx.edges, b)?;
-                } else {
-                    if n.stroke_width.is_nan() || n.stroke_width <= 0.0 {
-                        continue;
-                    }
-                    let parts = StrokeParts {
-                        poly: &mut *cx.poly,
-                        scratch: &mut *cx.scratch,
-                        dashbuf: &mut *cx.dashbuf,
-                        devbuf: &mut *cx.devbuf,
-                        head: &mut *cx.head,
-                        dash_scaled: &mut *cx.dash_scaled,
-                        canvas: job.cbox,
-                    };
-                    stroke_edges(self, n, &t, &mode, q, parts, &mut *cx.edges, b)?;
-                }
-                let end = cx.edges.len();
-                if end == start {
-                    continue;
-                }
-                // 項目の画素の矩形は辺の固定小数の端から（点の浮動小数から求めると、見積もりの節の箱と丸めが 1 ulp ずれて
-                // 1 画素はみ出しうる。単位 2 の 3 回目のレビュー）
-                let (bbox, max_dy) = edges_box(cx.edges.as_slice().get(start..end).unwrap_or(&[]), b)?;
-                let bbox = bbox.intersect(&job.cbox);
-                let slice = cx.edges.as_mut_slice().get_mut(start..end).unwrap_or(&mut []);
-                stable_sort(b, slice, |x, y| x.y0 < y.y0)?;
-                // 範囲の見積もりの行とセルの上限（辺ごと。項目の矩形の中の行だけ。払う）
-                let (mut cells, mut rows, mut crossings) = (0u64, 0u64, 0u64);
-                for e in cx.edges.as_slice().get(start..end).unwrap_or(&[]) {
-                    b.spend(cost::OP_STEP)?;
-                    let (r, c, x) = item_bounds(e, &bbox);
-                    cells = cells.saturating_add(c);
-                    rows = rows.saturating_add(r);
-                    crossings = crossings.saturating_add(x);
-                }
-                let count = end.saturating_sub(start) as u64;
-                *cx.max_item = (*cx.max_item).max(count);
-                let aa = u8::from(n.flags & CRISP == 0);
-                let rule = u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0);
-                // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
-                let side = usize::from(what == HAS_STROKE);
-                let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
-                    Some(rec) if rec.kind == crate::tree::GRAD_PATTERN => {
-                        let req = TileReq { rec, t: &t, alpha: color[3], bbox, outer: job.tile, node: op.a };
-                        match push_pattern(req, &mut *cx.tiles, &mut *cx.keys, &mut *cx.deps, &mut *cx.shaders, b)? {
-                            Some(at) => at,
-                            None => {
-                                cx.edges.truncate(start);
-                                continue;
-                            }
-                        }
-                    }
-                    Some(rec) => match push_shader(rec, &t, color[3], &mut *cx.shaders, b)? {
+                stroke_edges(self, n, &t, &mode, q, parts, &mut *cx.edges, b)?;
+            }
+            let end = cx.edges.len();
+            if end == start {
+                continue;
+            }
+            // 項目の画素の矩形は辺の固定小数の端から（点の浮動小数から求めると、見積もりの節の箱と丸めが 1 ulp ずれて
+            // 1 画素はみ出しうる。単位 2 の 3 回目のレビュー）
+            let (bbox, max_dy) = edges_box(cx.edges.as_slice().get(start..end).unwrap_or(&[]), b)?;
+            let bbox = bbox.intersect(&st.cbox);
+            let slice = cx.edges.as_mut_slice().get_mut(start..end).unwrap_or(&mut []);
+            stable_sort(b, slice, |x, y| x.y0 < y.y0)?;
+            // 範囲の見積もりの行とセルの上限（辺ごと。項目の矩形の中の行だけ。払う）
+            let (mut cells, mut rows, mut crossings) = (0u64, 0u64, 0u64);
+            for e in cx.edges.as_slice().get(start..end).unwrap_or(&[]) {
+                b.spend(cost::OP_STEP)?;
+                let (r, c, x) = item_bounds(e, &bbox);
+                cells = cells.saturating_add(c);
+                rows = rows.saturating_add(r);
+                crossings = crossings.saturating_add(x);
+            }
+            let count = end.saturating_sub(start) as u64;
+            *cx.max_item = (*cx.max_item).max(count);
+            let aa = u8::from(n.flags & CRISP == 0);
+            let rule = u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0);
+            // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
+            let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
+                Some(rec) if rec.kind == crate::tree::GRAD_PATTERN => {
+                    let req = TileReq { rec, t: &t, alpha: color[3], bbox, outer: st.tile, node: op.a };
+                    match push_pattern(req, &mut *cx.tiles, &mut *cx.keys, &mut *cx.deps, &mut *cx.shaders, b)? {
                         Some(at) => at,
                         None => {
-                            // 使わない辺を残さない
                             cx.edges.truncate(start);
                             continue;
                         }
-                    },
-                    None => NO_SHADER,
-                };
-                // 辺の番号は u32 に入る（入らなければ上限を上げすぎた：黙って違う絵にしない。単位 2 のレビュー）
-                let too_many = || Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan);
-                cx.items.push(DrawItem {
-                    edges: [
-                        u32::try_from(start).map_err(|_| too_many())?,
-                        u32::try_from(count).map_err(|_| too_many())?,
-                    ],
-                    bbox: [bbox.x0, bbox.y0, bbox.x1, bbox.y1],
-                    cells,
-                    edge_rows: rows,
-                    crossings,
-                    color: crate::paint::premultiply(color),
-                    rule,
-                    aa,
-                    kind: paint_kind,
-                    under_clip: u8::from(under),
-                    max_dy,
-                    shader,
-                })?;
-                // 開いた群の層の矩形に足す（clip・mask の層の矩形は決まっている。据えた clip の被覆の層は飛ばし、その矩形で
-                // 切る。ADR-131）
-                let (t, clip) = plan_target(cx.layers.as_slice());
-                if let Some(l) = t.and_then(|i| cx.layers.as_mut_slice().get_mut(i))
-                    && l.effect == 0
-                {
-                    l.union = l.union.union(&bbox.intersect(&l.limit).intersect(&clip));
+                    }
                 }
+                Some(rec) => match push_shader(rec, &t, color[3], &mut *cx.shaders, b)? {
+                    Some(at) => at,
+                    None => {
+                        // 使わない辺を残さない
+                        cx.edges.truncate(start);
+                        continue;
+                    }
+                },
+                None => NO_SHADER,
+            };
+            // 辺の番号は u32 に入る（入らなければ上限を上げすぎた：黙って違う絵にしない。単位 2 のレビュー）
+            let too_many = || Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan);
+            cx.items.push(DrawItem {
+                edges: [u32::try_from(start).map_err(|_| too_many())?, u32::try_from(count).map_err(|_| too_many())?],
+                bbox: [bbox.x0, bbox.y0, bbox.x1, bbox.y1],
+                cells,
+                edge_rows: rows,
+                crossings,
+                color: crate::paint::premultiply(color),
+                rule,
+                aa,
+                kind: paint_kind,
+                under_clip: u8::from(under),
+                max_dy,
+                shader,
+            })?;
+            // 開いた群の層の矩形に足す（clip・mask の層の矩形は決まっている。据えた clip の被覆の層は飛ばし、その矩形で
+            // 切る。ADR-131）
+            let (t, clip) = plan_target(cx.layers.as_slice());
+            if let Some(l) = t.and_then(|i| cx.layers.as_mut_slice().get_mut(i))
+                && l.effect == 0
+            {
+                l.union = l.union.union(&bbox.intersect(&l.limit).intersect(&clip));
             }
         }
         Ok(())
@@ -2257,7 +2456,7 @@ impl Tree {
                     max_item: &mut max_item,
                 };
                 let mut pj = PlanJob { ops: job_ops, frame, cbox, tile: tile_i, active: active.as_slice(), ai: 0 };
-                self.plan_ops(&mut cx, &mut pj, q, b)?;
+                self.plan_ops(&mut cx, &mut pj, cap(tot.max_verts)?, q, b)?;
             }
             if job == 0 && root {
                 items.push(layer_item(ITEM_POP, canvas, 255, 0))?;
@@ -2340,6 +2539,37 @@ struct PlanCx<'a, 'b> {
     head: &'a mut PolyBuf<'b>,
     dash_scaled: &'a mut MVec<'b, f64>,
     max_item: &'a mut u64,
+}
+
+/// 計画の並びの 1 つを描く所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置・marker の中身なら付けた記録。C5）。
+struct PlanAt<'p, 'u> {
+    frame: DrawFrame,
+    cbox: PixelBox,
+    tile: Option<usize>,
+    active: &'p [PixelBox],
+    ai: usize,
+    ctx: Option<&'u crate::tree::MarkerUse>,
+}
+
+/// 節の塗りか線（`side`）の色（乗算しない。不透明度を掛けたもの）。marker の中身の文脈の塗りは付けた要素の色に自分の不透明度を
+/// 掛け、currentColor なら自分の色。文脈の塗りがない・グラデーションなどなら塗らない（None。C5）。
+fn context_color(n: &PathNode, side: usize, ctx: Option<&crate::tree::MarkerUse>) -> Option<[f64; 4]> {
+    use crate::tree::{CTX_COLOR, CTX_CURRENT, CTX_FILL, CTX_STROKE};
+    let own = if side == 0 { n.fill } else { n.stroke };
+    let p = n.paints.get(side).copied().unwrap_or(crate::tree::NO_PAINT);
+    if p != CTX_FILL && p != CTX_STROKE {
+        return Some(own);
+    }
+    let u = ctx?;
+    let cs = usize::from(p == CTX_STROKE);
+    match u.ctx_kind.get(cs).copied() {
+        Some(CTX_COLOR) => {
+            let c = if cs == 0 { u.ctx_fill } else { u.ctx_stroke };
+            Some([c[0], c[1], c[2], c[3] * n.ctx_opacity.get(side).copied().unwrap_or(0.0)])
+        }
+        Some(CTX_CURRENT) => Some(own),
+        _ => None,
+    }
 }
 
 /// 計画の仕事 1 つ（表示の並びの範囲・描く先の座標系と箱・外のタイル・据える clip の矩形とその位置）。

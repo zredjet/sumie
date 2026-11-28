@@ -164,10 +164,8 @@ fn not_yet_features() {
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
-    assert_eq!(
-        not_yet("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>"),
-        Later::Marker
-    );
+    // marker は描く（M3 の C5）
+    assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
     assert_eq!(not_yet("<svg width=\"5\" height=\"5\"><rect width=\"9\" height=\"9\"/></svg>"), Later::Viewport);
     // 正しくない参照は効かない（そのまま描く）・overflow: visible の入れ子の svg は切らない
     let t = build(&svg("<rect width=\"5\" height=\"5\" clip-path=\"url(#none)\" fill=\"url(#none) red\"/>\
@@ -3950,6 +3948,8 @@ fn gradient_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::paint::GradRec>() as u64, w::GRAD_REC_BYTES);
     assert_eq!(size_of::<crate::tree::paint::GStop>() as u64, w::GSTOP_BYTES);
     assert_eq!(size_of::<crate::tree::paint::Pending>() as u64, w::PENDING_BYTES);
+    assert_eq!(size_of::<crate::tree::MarkerRec>() as u64, w::MARKER_REC_BYTES);
+    assert_eq!(size_of::<crate::tree::MarkerUse>() as u64, w::MARKER_USE_BYTES);
     assert_eq!(crate::tree::paint::RESOLVED_SIZE as u64, w::RESOLVED_BYTES);
     assert_eq!(crate::tree::pattern::PAT_REC_SIZE as u64, w::PAT_REC_BYTES);
     assert_eq!(crate::tree::pattern::PAT_RESOLVED_SIZE as u64, w::PAT_RESOLVED_BYTES);
@@ -4599,7 +4599,8 @@ fn patterns_follow_review3() {
     // 使われる中身なら同じ種類で断る
     let direct = |doc: &str| doc.replace("fill=\"url(#p)\"", "fill=\"url(#base)\"");
     assert_eq!(nyet(&direct(U1)), Later::Filter);
-    assert_eq!(nyet(&direct(U3)), Later::Marker);
+    // marker は描く（C5）
+    assert!(build(&direct(U3)).is_ok());
     assert_eq!(nyet(&direct(U4)), Later::Viewport);
     assert_eq!(nyet(&U2.replace("width=\"0\"", "width=\"10\"")), Later::TransformBox);
     // 描く木のまだ描かない要素は前と同じにその場で断る
@@ -4808,4 +4809,143 @@ fn pattern_boxes_follow_review7() {
     let rec = t.paints.as_slice().iter().find(|r| r.kind == crate::tree::GRAD_PATTERN).unwrap();
     assert_eq!((rec.geom[0], rec.geom[3]), (f64::from(0.1f32), f64::from(0.1f32)));
     assert_eq!(rec.tile, [f64::from(0.1f32), f64::from(0.1f32)]);
+}
+
+/// C5（marker）：Chrome の照らし（scratchpad の c5-probe。ADR-156）。文脈の塗りは付けた要素の色だけ（fill-opacity は掛けない。
+/// 中身の fill-opacity は掛ける。currentColor は中身の color）、marker の要素の clip-path・opacity は効き transform は効かない、
+/// 付けた要素の不透明度の群に marker も入る、paint-order の markers、markerUnits=strokeWidth は線が none でも stroke-width、
+/// visibility: hidden の要素は描かない、置き場所（display: none の marker は描き、display: none の defs・選ばれない switch の中は
+/// 描かない）、clipPath の中は使わない、中身の継承は marker の文書の位置から、paint-order の 2 度書きは壊れた値（値は乗算済み）。
+#[test]
+#[allow(clippy::type_complexity)]
+fn markers_follow_chrome() {
+    for (doc, pts) in [
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-fill" /></marker><path d="M20 50 L80 50" fill="red" fill-opacity="0.5" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [255, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-fill" fill-opacity="0.5"/></marker><path d="M20 50 L80 50" fill="red" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [128, 0, 0, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-fill" /></marker><path d="M20 50 L80 50" fill="currentColor" color="green" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="context-stroke" /></marker><path d="M20 50 L80 50" fill="red" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><clipPath id="cc"><rect width="5" height="10"/></clipPath><marker id="m" clip-path="url(#cc)" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255]), ((23, 53), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" opacity="0.5" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 128, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" transform="translate(30 30)" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue" fill-opacity="1"/></marker><path d="M20 50 L80 50" stroke="red" stroke-width="10" opacity="0.5" marker-start="url(#m)"/></svg>"##,
+            vec![((20, 50), [0, 0, 128, 128])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="red" stroke-width="12" paint-order="markers stroke" marker-start="url(#m)"/></svg>"##,
+            vec![((20, 50), [255, 0, 0, 255]), ((17, 47), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4" fill="blue"/></marker><path d="M20 50 L80 50" stroke="none" stroke-width="5" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" stroke-width="0" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path visibility="hidden" d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" style="display:none" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs style="display:none"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker></defs><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><switch><g systemLanguage="xx"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker></g><g/></switch><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g visibility="hidden"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker></g><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 0, 0])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><symbol id="s"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker></symbol><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 0, 255, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><clipPath id="c"><path d="M0 0 H100 V60 H0Z" marker-start="url(#m)"/></clipPath><rect width="100" height="100" fill="lime" clip-path="url(#c)"/></svg>"##,
+            vec![((17, 47), [0, 255, 0, 255]), ((50, 50), [0, 255, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g fill="green"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" /></marker></g><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>"##,
+            vec![((17, 47), [0, 128, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" /></marker><g fill="green"><path d="M20 50 L80 50" stroke="black" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></g></svg>"##,
+            vec![((17, 47), [0, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><rect x="20" y="20" width="60" height="60" fill="lime" stroke="red" stroke-width="20" paint-order="stroke stroke"/><path d="M20 50 L80 50" stroke="red" stroke-width="12" fill="lime" paint-order="stroke stroke" marker-start="url(#m)"/></svg>"##,
+            vec![((25, 40), [255, 0, 0, 255])],
+        ),
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse"><rect width="10" height="10" fill="blue"/></marker><rect x="20" y="20" width="60" height="60" fill="lime" stroke="red" stroke-width="20" paint-order="fill markers"/><path d="M20 50 L80 50" stroke="red" stroke-width="12" fill="lime" paint-order="fill markers" marker-start="url(#m)"/></svg>"##,
+            vec![((20, 50), [255, 0, 0, 255]), ((17, 47), [0, 0, 255, 255])],
+        ),
+    ] {
+        let p = pixel_at(doc);
+        for ((x, y), want) in pts {
+            assert_eq!(p(x, y), want, "{doc} ({x}, {y})");
+        }
+    }
+}
+
+/// C5：marker の見積もり ≥ 実際（倍率の頭 8 通りの描く段まで）。頂点の多いパス・中身に mask・グラデーション・pattern・clip の
+/// ある marker・pattern と mask の中の図形の marker・use の中身の marker・paint-order の間・大きな倍率。
+#[test]
+fn marker_estimates_hold() {
+    let head = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><mask id="k"><rect width="10" height="10" fill="#888"/></mask><clipPath id="c"><circle cx="5" cy="5" r="4"/></clipPath><pattern id="pt" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="2" fill="green"/></pattern><marker id="m" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="url(#g)" mask="url(#k)"/><rect width="4" height="4" fill="url(#pt)" clip-path="url(#c)"/><circle cx="5" cy="5" r="2" fill="context-stroke" stroke="context-fill"/></marker><marker id="o" markerWidth="8" markerHeight="8" opacity="0.5" clip-path="url(#c)" overflow="visible"><rect width="12" height="12" fill="blue"/></marker></defs>"##;
+    let mut many = String::from("M5 5");
+    for i in 0..60 {
+        many.push_str(&format!(" L{} {}", 5 + (i * 7) % 110, 5 + (i * 13) % 110));
+    }
+    let bodies = [
+        format!(r##"<path d="{many}" fill="none" stroke="black" marker-mid="url(#m)" marker-start="url(#o)" marker-end="url(#o)"/>"##),
+        r##"<pattern id="pp" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M5 5L30 30L5 30z" stroke="red" marker-mid="url(#m)"/></pattern><rect width="120" height="120" fill="url(#pp)"/>"##.to_string(),
+        r##"<mask id="mm"><polyline points="10,10 60,60 110,10" stroke="white" stroke-width="4" marker-mid="url(#m)"/></mask><rect width="120" height="120" fill="red" mask="url(#mm)"/>"##.to_string(),
+        r##"<path id="u" d="M10 10L50 50L90 10" fill="none" stroke="red" marker-mid="url(#m)"/><use href="#u" x="5" y="40"/><use href="#u" x="10" y="70" stroke="blue"/>"##.to_string(),
+        r##"<path d="M10 60L60 60L110 60" stroke="red" stroke-width="12" paint-order="fill markers stroke" marker-mid="url(#m)" marker-end="url(#o)"/>"##.to_string(),
+        r##"<g transform="scale(30)"><path d="M0.5 0.5L3 3L0.5 3" fill="none" stroke="red" stroke-width="0.2" marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/></g>"##.to_string(),
+        r##"<g opacity="0.5"><circle cx="60" cy="60" r="40" fill="none" stroke="green" stroke-width="3" marker-start="url(#m)" marker-mid="url(#m)"/></g><rect x="10" y="10" width="50" height="30" rx="5" marker-start="url(#o)" marker-mid="url(#m)"/>"##.to_string(),
+    ];
+    for body in &bodies {
+        let doc = format!("{head}{body}</svg>");
+        assert!(build(&doc).is_ok(), "{body}");
+        assert_eq!(crate::fuzzing::build_ops(doc.as_bytes()).check, crate::fuzzing::Check::Ok, "{body}");
+        for h in 0u8..8 {
+            let mut data = vec![h, 0, 0, 0];
+            data.extend_from_slice(doc.as_bytes());
+            let o = crate::fuzzing::render_ops(&data);
+            assert_eq!(o.check, crate::fuzzing::Check::Ok, "{h} {body}");
+            if h == 0 {
+                assert!(o.reached && o.drew, "{} {body}", o.reached);
+            }
+        }
+    }
 }

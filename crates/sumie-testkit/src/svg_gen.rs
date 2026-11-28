@@ -342,6 +342,11 @@ impl Gen<'_, '_> {
                 .to_string();
             self.attr("mask", &v);
         }
+        // marker（M3 の C5 から描く。末尾から読む。参照先は文書の終わりの gk）
+        if self.s.tail_chance(20) {
+            let v = self.s.tail_pick(&["marker-start", "marker-mid", "marker-end", "marker"]).to_string();
+            self.attr(&v, "url(#gk)");
+        }
         // CSS の基本の形の clip-path（ADR-130。属性を 2 度書かない）
         if !clipped && self.s.tail_chance(32) {
             let v = self
@@ -744,6 +749,18 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
                 "<defs><pattern id=\"grad\" patternUnits=\"userSpaceOnUse\" width=\"7\" height=\"5\"><rect width=\"4\" height=\"3\" fill=\"teal\"/></pattern></defs>",
                 "<defs><pattern id=\"grad\" width=\".3\" height=\".25\" viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMinYMid slice\" patternTransform=\"rotate(25) scale(1.5)\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"crimson\" opacity=\".7\"/></pattern></defs>",
                 "<defs><pattern id=\"pin\" patternUnits=\"userSpaceOnUse\" width=\"3\" height=\"3\"><rect width=\"2\" height=\"2\" fill=\"gold\"/></pattern><pattern id=\"pbase\" patternContentUnits=\"objectBoundingBox\" width=\".5\" height=\".5\"><rect width=\".4\" height=\".4\" fill=\"url(#pin) black\"/></pattern><pattern id=\"grad\" href=\"#pbase\" x=\"0.1\"/></defs>",
+            ])
+            .to_string();
+        g.out.push_str(&v);
+    }
+    // marker の参照先（M3 の C5 から描く。末尾から最後に読む）
+    if g.s.tail_chance(24) {
+        let v = g
+            .s
+            .tail_pick(&[
+                "<defs><marker id=\"gk\" viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"context-stroke\"/></marker></defs>",
+                "<defs><marker id=\"gk\" markerWidth=\"12\" markerHeight=\"8\" markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\" overflow=\"visible\" opacity=\".6\"><circle cx=\"3\" cy=\"3\" r=\"5\" fill=\"url(#grad) orange\"/></marker></defs>",
+                "<defs><marker id=\"gk\" viewBox=\"0 0 4 4\" preserveAspectRatio=\"xMidYMid slice\" markerWidth=\"3\" markerHeight=\"5\" refX=\"2\" refY=\"2\" orient=\"45deg\" clip-path=\"url(#gc)\"><rect width=\"4\" height=\"4\" fill=\"context-fill\" mask=\"url(#gm)\"/></marker></defs>",
             ])
             .to_string();
         g.out.push_str(&v);

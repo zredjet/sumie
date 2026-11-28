@@ -161,7 +161,7 @@ fn paints(local: &[u8]) -> bool {
 }
 
 /// marker を付ける要素。
-fn markable(local: &[u8]) -> bool {
+pub(crate) fn markable(local: &[u8]) -> bool {
     // 図形のすべて（SVG 2・resvg と同じ。Chrome は path・line・polyline・polygon だけ。ADR-87 (3)）と、中身が受け継ぐ use・feImage
     matches!(
         local,
@@ -1794,6 +1794,28 @@ fn count_instances<'b>(
                     Some(t) => cur = t,
                     None => break,
                 }
+            }
+        }
+    }
+    // marker：数えが届いた要素の marker-start・marker-mid・marker-end の参照先の marker に型紙の印を付ける（中身は型紙として
+    // 1 度だけ作る。中身の数えは付ける要素ごとに倍で入っている。C5）
+    let is_marker =
+        |t: u32| nodes.get(t as usize).is_some_and(|x| x.ns == crate::xml::NS_SVG && x.local.of(input) == b"marker");
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if !reached(i) {
+            continue;
+        }
+        let a = start.get(i).copied().unwrap_or(0) as usize;
+        let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
+        for e in edges.get(a..b).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if matches!(e.kind, EDGE_MARKER_START | EDGE_MARKER_MID | EDGE_MARKER_END)
+                && e.removed == 0
+                && is_marker(e.target)
+                && mark_want(nodes, &mut wants, e.target, budget)?
+            {
+                template_paints = cap_add(template_paints, tally_paints(e.target));
             }
         }
     }

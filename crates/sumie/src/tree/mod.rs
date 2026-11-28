@@ -4,6 +4,7 @@
 
 pub(crate) mod build;
 pub(crate) mod flat;
+pub(crate) mod marker;
 pub(crate) mod paint;
 pub(crate) mod pattern;
 pub(crate) mod shape;
@@ -77,9 +78,79 @@ pub(crate) struct PathNode {
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]。ADR-123）
     pub(crate) owner: u32,
     /// 塗りと線のグラデーション（[`Tree::paints`] の番号。単色なら [`NO_PAINT`]。グラデーションなら `fill`・`stroke` の α は
-    /// 塗りの不透明度で、r・g・b は使わない。C3）
+    /// 塗りの不透明度で、r・g・b は使わない。C3）。marker の中身の文脈の塗りは [`CTX_FILL`]・[`CTX_STROKE`]（C5）
     pub(crate) paints: [u32; 2],
+    /// 付けた marker（[`Tree::marker_uses`] の番号。なければ [`NO_MARKS`]。型紙の写しも同じ番号を持つ。C5）
+    pub(crate) marks: u32,
+    pub(crate) pad: u32,
+    /// 文脈の塗り（[`CTX_FILL`]・[`CTX_STROKE`]）の自分の fill-opacity・stroke-opacity（`fill`・`stroke` は中身の color に
+    /// これを掛けたもの：付けた要素の塗りが currentColor なら中身の color で描く。C5）
+    pub(crate) ctx_opacity: [f64; 2],
 }
+
+/// marker を付けていない節（[`PathNode::marks`]）。
+pub(crate) const NO_MARKS: u32 = u32::MAX;
+
+/// marker の中身の文脈の塗りの印（[`PathNode::paints`]。計画が付けた要素の塗りに置き換える。C5）。
+pub(crate) const CTX_FILL: u32 = u32::MAX - 4;
+pub(crate) const CTX_STROKE: u32 = u32::MAX - 5;
+
+/// marker の要素（型紙ごとに 1 つ。C5）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MarkerRec {
+    /// 中身の座標系（viewBox の座標）→ 頂点の座標系（refX・refY が原点、markerUnits の倍率と向きの前）：translate(−vbt(ref)) · vbt
+    pub(crate) content: Transform,
+    /// orient が角度のときの角度（ラジアン）
+    pub(crate) angle: f64,
+    /// 中身の型紙（[`Tree::templates`] の番号）
+    pub(crate) template: u32,
+    /// marker の要素（XML の節。付ける要素の参照を引く）
+    pub(crate) node: u32,
+    /// [`ORIENT_ANGLE`]・[`ORIENT_AUTO`]・[`ORIENT_AUTO_REVERSE`]
+    pub(crate) orient: u8,
+    /// markerUnits が strokeWidth（既定）
+    pub(crate) stroke_units: u8,
+    /// 描く（markerWidth・markerHeight が正で viewBox が解ける）
+    pub(crate) ok: u8,
+    pub(crate) pad: [u8; 5],
+}
+
+impl Plain for MarkerRec {}
+
+/// orient（[`MarkerRec::orient`]）：角度・auto・auto-start-reverse。
+pub(crate) const ORIENT_ANGLE: u8 = 0;
+pub(crate) const ORIENT_AUTO: u8 = 1;
+pub(crate) const ORIENT_AUTO_REVERSE: u8 = 2;
+
+/// 節に付けた marker（節ごとに 1 つ。C5）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MarkerUse {
+    /// 文脈の塗りと線の色（乗算しない r・g・b は 0〜255、α は色の α。付けた要素の fill-opacity・stroke-opacity は掛けない：
+    /// Chrome と同じ）
+    pub(crate) ctx_fill: [f64; 4],
+    pub(crate) ctx_stroke: [f64; 4],
+    /// markerUnits が strokeWidth の倍率（付けた要素の stroke-width。線が none でも）
+    pub(crate) stroke_width: f64,
+    /// marker-start・marker-mid・marker-end（[`Tree::markers`] の番号。なければ NONE）
+    pub(crate) markers: [u32; 3],
+    /// 文脈の塗りと線の種類（[`CTX_NONE`]・[`CTX_COLOR`]・[`CTX_CURRENT`]）
+    pub(crate) ctx_kind: [u8; 2],
+    /// 描く位置（paint-order。`style::computed::MARKERS_*`）
+    pub(crate) at: u8,
+    pub(crate) pad: u8,
+}
+
+impl Plain for MarkerUse {}
+
+/// 文脈の塗りの種類（[`MarkerUse::ctx_kind`]）：塗らない・色・付けた要素の currentColor（中身の color で描く）。
+pub(crate) const CTX_NONE: u8 = 0;
+pub(crate) const CTX_COLOR: u8 = 1;
+pub(crate) const CTX_CURRENT: u8 = 2;
+/// 付けた要素の塗りがグラデーション・pattern（文脈の要素の座標系と箱：まだ描かない。使われたら断る。ADR-142 (5)）
+pub(crate) const CTX_GRADIENT: u8 = 3;
+pub(crate) const CTX_PATTERN: u8 = 4;
 
 impl Plain for PathNode {}
 
@@ -247,6 +318,8 @@ pub(crate) const TEMPLATE_MASK: u8 = 2;
 pub(crate) const TEMPLATE_SHAPE: u8 = 3;
 /// pattern の中身（中身の座標系で 1 度だけ作り、計画がタイルの格子に描く。C4）
 pub(crate) const TEMPLATE_PATTERN: u8 = 4;
+/// marker の中身（中身の座標系で 1 度だけ作り、計画が頂点ごとの変形で描く。`clip` は箱の切り取りの節の番号か NONE。C5）
+pub(crate) const TEMPLATE_MARKER: u8 = 5;
 
 /// CSS の基本の形の clip の節の持ち主（描く並び・型紙の並びのどれにも入らない。効果が節の番号で描く。ADR-130）
 pub(crate) const OWNER_SHAPE: u32 = u32::MAX;
@@ -279,7 +352,9 @@ pub(crate) struct Template {
     pub(crate) each: u8,
     /// pattern の中身の、まだ描かない要素の最初の種類（[`later_code`]。0 はない。使われたら木の終わりに断る。ADR-151）
     pub(crate) later: u8,
-    pub(crate) pad: [u8; 6],
+    /// marker の中身が文脈の塗り（1）・文脈の線（2）を使う（C5）
+    pub(crate) ctx: u8,
+    pub(crate) pad: [u8; 5],
     /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
     pub(crate) region: [f64; 4],
     /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）
@@ -349,6 +424,11 @@ pub(crate) const OP_MASK_END: u8 = 9;
 /// clip：Chrome は描くたびに掛ける。ADR-131）・外す。
 pub(crate) const OP_CLIP_SET: u8 = 10;
 pub(crate) const OP_CLIP_POP: u8 = 11;
+/// 節 `a` の marker を描く（節の [`PathNode::marks`] の記録の marker ごとに、頂点ごとの変形で型紙の並びをなめる。C5）。
+pub(crate) const OP_MARKER: u8 = 12;
+/// [`OP_PAINT`] の `mode`：paint-order の前の部分だけ・後の部分だけ（間に marker を描く。0 は両方。C5）。
+pub(crate) const PAINT_FIRST: u8 = 1;
+pub(crate) const PAINT_SECOND: u8 = 2;
 /// 据える clip の被覆の層の始め（[`OP_CLIP_BEGIN`] の `a`。ほかは 0）。
 pub(crate) const CLIP_BEGIN_SET: u32 = 1;
 
@@ -391,6 +471,9 @@ pub struct Tree {
     /// グラデーションの塗りと stop（C3）
     pub(crate) paints: Frozen<PaintRec>,
     pub(crate) stops: Frozen<StopRec>,
+    /// marker の要素と、節に付けた marker（C5）
+    pub(crate) markers: Frozen<MarkerRec>,
+    pub(crate) marker_uses: Frozen<MarkerUse>,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -437,6 +520,8 @@ impl Tree {
             self.masks.bytes(),
             self.paints.bytes(),
             self.stops.bytes(),
+            self.markers.bytes(),
+            self.marker_uses.bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),

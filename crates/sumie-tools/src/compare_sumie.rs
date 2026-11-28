@@ -124,7 +124,24 @@ const KNOWN: &[Known] = &[
     rule("real/flag-icons/flags/4x3/ba.svg", SLIVER, 0.00582, 0.00746, 0, 103),
     rule("real/flag-icons/flags/4x3/im.svg", SLIVER, 0.01211, 0.00963, 0, 2),
     rule("real/flag-icons/flags/4x3/pf.svg", SLIVER, 0.01016, 0.01000, 0, 4),
+    // marker を描くようになって集まりに入った（M3 の C5）
+    rule("resvg/tests/painting/marker/marker-on-circle.svg", SHAPE_MARKER, 0.02145, 0.00790, 251, 464),
+    rule("resvg/tests/painting/marker/marker-on-rect.svg", SHAPE_MARKER, 0.01400, 0.00018, 239, 460),
+    rule("resvg/tests/painting/marker/marker-on-rounded-rect.svg", SHAPE_MARKER, 0.03010, 0.00208, 251, 912),
+    rule("tests/svg/m3-probe/marker-on-rect.svg", SHAPE_MARKER, 0.03490, 0.01370, 255, 295),
+    rule("resvg/tests/painting/context/in-nested-marker.svg", NESTED_MARKER, 0.03075, 0.02923, 0, 666),
+    rule("resvg/tests/painting/marker/nested.svg", NESTED_MARKER, 0.01350, 0.01465, 179, 476),
+    rule("resvg/tests/painting/marker/recursive-5.svg", NESTED_MARKER, 0.00620, 0.02688, 255, 134),
+    rule("tests/svg/m3-probe/marker-zero-length.svg", ARROW_EDGE, 0.01100, 0.00550, 0, 2),
 ];
+
+/// rect・circle・ellipse の marker（ADR-87 (3)）。
+const SHAPE_MARKER: &str = "ADR-87 (3)・ADR-156 (7)：marker は SVG 2・resvg と同じく図形のすべてに付ける（Chrome は path・line・polyline・polygon だけ）";
+/// marker の中の marker（ADR-156 (7)）。
+const NESTED_MARKER: &str = "FR-PT-07・ADR-156 (7)：marker の中の図形の marker は描かない（Chrome と resvg は描く）";
+/// 回した marker の斜めの縁（ADR-156 (7)）。
+const ARROW_EDGE: &str =
+    "ADR-156 (7)：回した marker の斜めの縁の反エイリアス（単位 A の照らしで原因は未確かめ。縁の数画素）";
 
 /// clip・mask の参照の輪（ADR-123 (7)）。
 const CLIP_CYCLE: &str = "ADR-123 (7)：clip・mask の参照の輪は、輪に入る参照をすべて使わない（M2 の輪の扱い。Chrome と resvg は参照する要素から入って戻る参照だけを切る）";

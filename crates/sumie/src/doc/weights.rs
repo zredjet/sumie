@@ -18,7 +18,7 @@ use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
 /// 木のパスの節（`tree::PathNode`）と、木を作る段の宣言の鍵と読んだ結果の大きさ（doc は層の下なので木の型を見ない。木の
 /// 試験が同じことを確かめる）。
-pub(crate) const PATH_NODE_BYTES: u64 = 248;
+pub(crate) const PATH_NODE_BYTES: u64 = 272;
 /// グラデーションの塗り・stop（木）と、木を作る段の一時の表（グラデーションの要素・集めた stop・解く塗り・鎖の覚え）の大きさ
 /// （C3）
 pub(crate) const PAINT_REC_BYTES: u64 = 136;
@@ -30,6 +30,9 @@ pub(crate) const RESOLVED_BYTES: u64 = 272;
 /// pattern の要素の表と、鎖の覚えの大きさ（C4）
 pub(crate) const PAT_REC_BYTES: u64 = 208;
 pub(crate) const PAT_RESOLVED_BYTES: u64 = 168;
+/// marker の要素と、節に付けた marker の記録の大きさ（C5。木の型の大きさと照らす試験がある）
+pub(crate) const MARKER_REC_BYTES: u64 = 72;
+pub(crate) const MARKER_USE_BYTES: u64 = 88;
 /// 木の群（`tree::Group`）と、木を作る段の開いた要素の積み上げの 1 段（`tree::build::Open`）の大きさ
 pub(crate) const GROUP_BYTES: u64 = 80;
 pub(crate) const OPEN_BYTES: u64 = 208;
@@ -75,6 +78,8 @@ pub(crate) struct BuildWeights {
     pub(crate) stops: u64,
     /// pattern の要素の数（C4）
     pub(crate) patterns: u64,
+    /// marker の要素の数（C5）
+    pub(crate) markers: u64,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -94,6 +99,9 @@ pub(crate) struct Globals {
     grad_attr_bytes: u64,
     /// pattern の要素の数（C4。属性の数とバイト数はグラデーションと一緒に数える）
     patterns: u64,
+    /// marker の要素の数と、marker-start・mid・end の宣言の値の長さの最大（C5）
+    markers: u64,
+    max_marker: u64,
     /// 宣言ごとに 1 度だけ読む手間と、置き場に書く命令・座標・破線の上限
     decl_work: u64,
     decl_verbs: u64,
@@ -411,6 +419,7 @@ pub(crate) fn node_weights<'b>(
     let stroke_id = lookup(b"stroke", false);
     let effect_ids = [lookup(b"clip-path", false), lookup(b"mask-image", false)];
     let clip_ps = lookup(b"clip-path", false);
+    let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
@@ -434,17 +443,20 @@ pub(crate) fn node_weights<'b>(
             g.uses = g.uses.saturating_add(1);
         }
         // 型紙になりうる要素（clipPath・mask・pattern。型紙は文書の位置で 1 度だけ作る。ADR-123・C4）
-        if svg && matches!(local, b"clipPath" | b"mask" | b"pattern") {
+        if svg && matches!(local, b"clipPath" | b"mask" | b"pattern" | b"marker") {
             g.content_roots = g.content_roots.saturating_add(1);
         }
         // グラデーションの要素と stop（どれも文書の位置で 1 度ずつ集める。属性を名前で引き、値を読む。C3）と pattern の要素（C4）
         let grad = svg && matches!(local, b"linearGradient" | b"radialGradient");
         let pat = svg && local == b"pattern";
-        if grad || pat || (svg && local == b"stop") {
+        let mk = svg && local == b"marker";
+        if grad || pat || mk || (svg && local == b"stop") {
             if grad {
                 g.gradients = g.gradients.saturating_add(1);
             } else if pat {
                 g.patterns = g.patterns.saturating_add(1);
+            } else if mk {
+                g.markers = g.markers.saturating_add(1);
             } else {
                 g.stops = g.stops.saturating_add(1);
             }
@@ -463,6 +475,9 @@ pub(crate) fn node_weights<'b>(
             }
             if s.wide == WIDE_NONE && p == clip_ps {
                 g.max_clip_shape = g.max_clip_shape.max(s.value.len() as u64);
+            }
+            if s.wide == WIDE_NONE && marker_ids.contains(&p) {
+                g.max_marker = g.max_marker.max(s.value.len() as u64);
             }
             let kind = if p == fill_id || p == stroke_id {
                 DECL_PAINT
@@ -661,7 +676,7 @@ pub(crate) fn node_weights<'b>(
         let b = start.get(i.saturating_add(1)).copied().unwrap_or(a);
         let edges = u64::from(b.saturating_sub(a));
         // polyline・polygon は points も引く（値は宣言ごとに 1 度だけ読む）
-        let content_root = svg && matches!(local, b"clipPath" | b"mask");
+        let content_root = svg && matches!(local, b"clipPath" | b"mask" | b"marker");
         let extra =
             u64::from(matches!(local, b"polyline" | b"polygon")).saturating_add(if content_root { 8 } else { 0 });
         let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
@@ -699,6 +714,27 @@ pub(crate) fn node_weights<'b>(
                     PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES),
                 ))
                 .saturating_add(cost::OP_STEP.saturating_mul(16));
+        }
+        // marker を付けうる要素：3 つの marker の url を計算した値から引き（escape を解いて id を引く）、要素の辺をなめ、付けた
+        // marker の記録を積み、文脈の塗りに line の塗りを解く（marker の要素のある文書だけ。C5）
+        if g.markers > 0 && crate::doc::refs::markable(local) {
+            x = x
+                .saturating_add(
+                    cost::build_paint(g.max_marker, true, ids)
+                        .saturating_add(edges.saturating_mul(cost::OP_STEP))
+                        .saturating_mul(3),
+                )
+                .saturating_add(paint_of(i))
+                .saturating_add(cost::OP_STEP.saturating_mul(16))
+                .saturating_add(cost::copy(MARKER_USE_BYTES));
+        }
+        // marker の要素：属性を名前で引いて読み（9 つまで）、表と箱の切り取りの節を積む（C5）
+        if svg && local == b"marker" {
+            x = x
+                .saturating_add(cost::OP_STEP.saturating_mul(64))
+                .saturating_add(probes.saturating_mul(9))
+                .saturating_add(cost::copy(MARKER_REC_BYTES.saturating_add(PATH_NODE_BYTES)))
+                .saturating_add(cost::SHAPE_WRITE);
         }
         // 型紙の根：単位・領域・mask-type を読む（指定の値をなめる）
         if content_root {
@@ -787,27 +823,36 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let ctx = crate::doc::walk::CONTEXT_BYTES as u64;
     // CSS の基本の形の clip の節は要素ごとに 1 つと、平らにする段の写し（ADR-130）
     let clip_shapes = e.clip_shapes;
-    let shapes = e.shapes.saturating_add(clip_shapes.saturating_mul(2));
+    // marker の要素ごとの箱の切り取りの節（C5）
+    let shapes = e.shapes.saturating_add(clip_shapes.saturating_mul(2)).saturating_add(g.markers);
     let verbs = g
         .decl_verbs
         .saturating_add(e.basic.saturating_mul(cost::SHAPE_VERBS))
-        .saturating_add(clip_shapes.saturating_mul(shape_verbs(g.max_clip_shape)));
+        .saturating_add(clip_shapes.saturating_mul(shape_verbs(g.max_clip_shape)))
+        .saturating_add(g.markers.saturating_mul(cost::SHAPE_VERBS));
     let coords = g
         .decl_coords
         .saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS))
-        .saturating_add(clip_shapes.saturating_mul(shape_coords(g.max_clip_shape)));
+        .saturating_add(clip_shapes.saturating_mul(shape_coords(g.max_clip_shape)))
+        .saturating_add(g.markers.saturating_mul(cost::SHAPE_COORDS));
     let dashes = g.dashes;
     let length_size = size_of::<crate::values::Length>() as u64;
-    let groups = e.groups;
+    // marker の要素の群（不透明度・clip-path・mask）と、節に付けた marker の記録（節ごとに 1 つまで。C5）
+    let groups = e.groups.saturating_add(g.markers);
+    let marked = if g.markers == 0 { 0 } else { shapes };
     let effects = groups.saturating_mul(2);
     let templates = g.content_roots;
     // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで（グラデーションのない文書は 0）。木に塗りと stop を持つ
     let servers = g.gradients.saturating_add(g.patterns);
     let pendings = if servers == 0 { 0 } else { shapes.saturating_mul(2) };
     let grad_out = pendings.saturating_mul(PAINT_REC_BYTES).saturating_add(g.stops.saturating_mul(STOP_REC_BYTES));
-    // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）
-    let ops =
-        shapes.saturating_mul(3).saturating_add(groups.saturating_mul(2)).saturating_add(effects.saturating_mul(2));
+    // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）。marker の型紙の
+    // 箱の切り取りの 4 つ（C5）。節の marker と、間に描く marker で分ける塗りは節ごとの 3 つの内
+    let ops = shapes
+        .saturating_mul(3)
+        .saturating_add(groups.saturating_mul(2))
+        .saturating_add(effects.saturating_mul(2))
+        .saturating_add(g.markers.saturating_mul(4));
     let out_bytes = shapes
         .saturating_mul(node_size)
         .saturating_add(groups.saturating_mul(GROUP_BYTES))
@@ -817,6 +862,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(effects.saturating_mul(MASK_BYTES))
         .saturating_add(clip_shapes.saturating_mul(SHAPE_REC_BYTES))
         .saturating_add(grad_out)
+        .saturating_add(g.markers.saturating_mul(MARKER_REC_BYTES))
+        .saturating_add(marked.saturating_mul(MARKER_USE_BYTES))
         .saturating_add(verbs)
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
@@ -920,8 +967,13 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(pendings.saturating_mul(cost::search(g.patterns)))
         .saturating_add(grow_work(g.patterns, 4))
         .saturating_add(grow_work(pendings, PENDING_BYTES))
-        // 描く木と使われる pattern の型紙の並びを 1 度ずつなめて、使われたら断る印を見る（型紙の印と積み上げ。ADR-150）
+        // 描く木と使われる pattern・marker の型紙の並びを 1 度ずつなめて、使われたら断る印を見る（型紙の印と積み上げ。
+        // marker は付けた記録を引いて文脈の塗りを見る。ADR-150・C5）
         .saturating_add(ops.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+        .saturating_add(marked.saturating_mul(cost::OP_STEP.saturating_mul(12)))
+        // 付けた marker の参照先を marker の番号に引く（C5）
+        .saturating_add(marked.saturating_mul(cost::search(g.markers).saturating_add(cost::OP_STEP).saturating_mul(3)))
+        .saturating_add(grow_work(marked, MARKER_USE_BYTES))
         .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         .saturating_add(cost::fill(templates.saturating_mul(5)))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
@@ -956,6 +1008,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(g.patterns.saturating_mul(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
         .saturating_add(grow_bytes(g.patterns, 4))
         .saturating_add(templates.saturating_mul(5))
+        .saturating_add(grow_bytes(marked, MARKER_USE_BYTES))
+        .saturating_add(grow_bytes(g.max_marker.saturating_mul(2), 1))
         .saturating_add(report_bytes);
     BuildWeights {
         work,
@@ -975,6 +1029,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         gradients: g.gradients,
         stops: g.stops,
         patterns: g.patterns,
+        markers: g.markers,
     }
 }
 
