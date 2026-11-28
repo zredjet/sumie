@@ -401,8 +401,9 @@ pub(crate) enum PatUse {
     Paint(PaintRec),
 }
 
-/// 解いた属性から pattern の塗りを作る（`g` は塗りが指した pattern（鎖の頭）：長さを解く文脈。`bbox` は節の座標の箱、
-/// `opacity` は塗りの不透明度）。Chrome と同じ順に、中身がない・タイルの幅か高さが 0 以下・viewBox の幅か高さが 0・決まらない
+/// 解いた属性から pattern の塗りを作る（`g` は塗りが指した pattern（鎖の頭）：長さを解く文脈。`bbox` は節の座標の箱（空の箱の
+/// 判定）、`box32` は objectBoundingBox のタイルと中身の倍率に使う形ごとの f32 の箱（x・y・幅・高さ。ADR-154）、`opacity` は塗りの
+/// 不透明度）。Chrome と同じ順に、中身がない・タイルの幅か高さが 0 以下・viewBox の幅か高さが 0・決まらない
 /// 変形・逆にできない変形は代わりの色、中身の変形が逆にできなければ塗らない。
 pub(crate) fn paint_of(
     g: &PatRec,

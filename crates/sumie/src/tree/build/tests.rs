@@ -4790,3 +4790,22 @@ fn patterns_follow_review6() {
         }
     }
 }
+
+/// objectBoundingBox の f32 の箱の続き（C4 の 7 回目のレビュー。ADR-155）：ellipse は横と縦の半径をそれぞれ使い（内側の画素は
+/// Chrome と ±1）、中身の倍率（patternContentUnits）もタイルと同じ f32 の箱（幅 0.1 の rect は f32 の 0.1）。
+#[test]
+fn pattern_boxes_follow_review7() {
+    let doc = r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><pattern id="p" width="0.25" height="0.25"><rect x="8.1" y="8.1" width="15" height="30" fill="blue"/></pattern><ellipse cx="68.1" cy="68.1" rx="60" ry="40.1" fill="url(#p)"/></svg>"##;
+    let p = pixel_at(doc);
+    for (y, want) in [(35u32, 47u8), (36, 182), (55, 40), (56, 175)] {
+        let got = p(60, y);
+        assert!(got[3].abs_diff(want) <= 1 && got[2] == got[3], "(60, {y}) {got:?} {want}");
+    }
+    let t = build(&svg(
+        r##"<pattern id="p" width="1" height="1" patternContentUnits="objectBoundingBox"><rect width="0.5" height="0.5"/></pattern><rect width="0.1" height="0.1" fill="url(#p)"/>"##,
+    ))
+    .unwrap();
+    let rec = t.paints.as_slice().iter().find(|r| r.kind == crate::tree::GRAD_PATTERN).unwrap();
+    assert_eq!((rec.geom[0], rec.geom[3]), (f64::from(0.1f32), f64::from(0.1f32)));
+    assert_eq!(rec.tile, [f64::from(0.1f32), f64::from(0.1f32)]);
+}
