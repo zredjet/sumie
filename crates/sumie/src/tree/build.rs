@@ -324,7 +324,17 @@ pub(crate) fn build_tree(d: &Document<'_>, budget: &Budget<'_>) -> Result<Tree, 
             return out.open.push(Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
         }
         open_group(d, item, &mut out, budget)?;
-        visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)
+        visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)?;
+        // 入れ子の svg・use の中の symbol の表示の領域で子を切る（自分の効果の群の内側）。自分に効く clip-path（url か基本の形）か
+        // mask があれば切らない（Chrome と同じ。引けない url は効かないので切る。C6）
+        let own_fx = out.open.last().is_some_and(|o| {
+            o.node == item.node
+                && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
+        });
+        if item.clips && !own_fx {
+            open_viewport(item, &mut out)?;
+        }
+        Ok(())
     })?;
     while !out.open.is_empty() {
         budget.spend(cost::OP_STEP)?;
@@ -650,6 +660,81 @@ fn marker_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget:
     open_group(d, &it, out, budget)
 }
 
+/// 表示の領域で切る群の印（[`Open::shape`]。効果は群を開くときに作った。C6）。
+const SHAPE_VIEWPORT: u32 = u32::MAX - 2;
+
+/// 入れ子の svg・use の中の symbol の表示の領域で子を切る群を開く：表示の領域の矩形（要素のユーザー座標系。viewBox の前）を
+/// 形の clip（和の型・反エイリアスの面積の被覆）で切る（Chrome と同じ。要素自身の opacity・clip-path・mask の群の内側。C6）。
+fn open_viewport(item: &WalkItem, out: &mut Out<'_>) -> Result<(), Error> {
+    let r = item.vrect;
+    if out.bbox_only || r.is_empty() || ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
+        return Ok(());
+    }
+    let owner = out.open.last().map_or(0, |o| o.owner);
+    let (v0, c0) = (out.verbs.len(), out.coords.len());
+    {
+        let mut w = PathWriter::new(&mut out.verbs, &mut out.coords);
+        geom::rect(&mut w, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0.0, 0.0)?;
+    }
+    let verbs = range_of(v0, out.verbs.len())?;
+    let coords = range_of(c0, out.coords.len())?;
+    let at = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.nodes.push(PathNode {
+        transform: Transform::IDENTITY,
+        bounds: r,
+        fill: [0.0, 0.0, 0.0, 1.0],
+        stroke: [0.0; 4],
+        stroke_width: 0.0,
+        miter_limit: 4.0,
+        dash_offset: 0.0,
+        path_length: 0.0,
+        font_size: item.computed.font_size,
+        line_height: item.computed.line_height,
+        viewport: [0.0; 2],
+        verbs,
+        coords,
+        dashes: [0, 0],
+        flags: HAS_FILL,
+        cap: CAP_BUTT,
+        join: JOIN_MITER,
+        shape: 0,
+        owner: OWNER_SHAPE,
+        paints: [NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
+    })?;
+    let e = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
+    out.effects.push(Effect {
+        template: at,
+        kind: TEMPLATE_SHAPE,
+        own: 0,
+        mode: 0,
+        pad: [0; 1],
+        transform: item.ctm,
+        bbox: r,
+    })?;
+    let gi = u32::try_from(out.groups.len()).map_err(|_| too_big())?;
+    let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.groups.push(Group {
+        first,
+        end: first,
+        opacity: 1.0,
+        transform: item.ctm_children,
+        clip: e,
+        mask: crate::xml::NONE,
+        blend: crate::style::computed::BLEND_NORMAL,
+        isolate: 0,
+        fold: 0,
+        sblend: 0,
+        owner,
+    })?;
+    let mut o = Open::new(item, gi, owner, 0);
+    o.shape = SHAPE_VIEWPORT;
+    out.bbox_need = out.bbox_need.saturating_add(1);
+    out.open.push(o)
+}
+
 /// marker の箱の切り取りの節（中身の座標系の矩形。持ち主は番兵。画素の中心で切る：反エイリアスなし。ADR-114 (7)）。
 fn box_node(out: &mut Out<'_>, r: &Rect, c: &Computed) -> Result<u32, Error> {
     let (v0, c0) = (out.verbs.len(), out.coords.len());
@@ -786,7 +871,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     if has_fx && o.kind == 0 {
         out.bbox_need = out.bbox_need.saturating_sub(1);
     }
-    if o.shape != crate::xml::NONE {
+    if o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
         out.sbox_need = out.sbox_need.saturating_sub(1);
     }
     // 型紙の根：型紙を閉じる（clipPath の要素自身の clip-path は型紙の被覆に掛ける。mask の要素の mask は使わない：Chrome と
@@ -903,15 +988,16 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         layered = keep;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
-        if keep && o.shape != crate::xml::NONE {
+        if keep && o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
             shape_clip(d, out, &o, gi, budget)?;
         }
         // 効果の群：部分木の様式の混ぜ方（引けない効果の隔てと、据える clip の群かを決める。ADR-125・ADR-131）
+        // 表示の領域の切り取りは隔てない（Chrome は描くたびに切り、中の混ぜ方は外の地と混ぜる。C6）
         if keep
             && has_fx
             && let Some(x) = out.groups.get_mut(gi)
         {
-            x.sblend = u8::from(style_blend);
+            x.sblend = u8::from(style_blend && o.shape != SHAPE_VIEWPORT);
         }
         if keep && has_fx {
             // 根の svg の clip-path・mask は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
@@ -970,8 +1056,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         if o.tmpl != 0 {
             p.tmpl = 1;
         }
-        // 様式の混ぜ方：群を作った要素は自分の混ぜ方だけを、ほかの要素は部分木の印を伝える
-        let up = if o.group != crate::xml::NONE { o.self_blend } else { o.style_blend };
+        // 様式の混ぜ方：群を作った要素は自分の混ぜ方だけを、ほかの要素は部分木の印を伝える（表示の領域の切り取りの群は隔てない
+        // ので部分木の印を伝える。C6）
+        let up = if o.group != crate::xml::NONE && o.shape != SHAPE_VIEWPORT { o.self_blend } else { o.style_blend };
         if up != 0 {
             p.style_blend = 1;
         }
@@ -1463,18 +1550,7 @@ fn visit(
     } else {
         None
     };
-    let mut not_yet = |l: Later| -> Result<(), Error> {
-        if let Some(t) = pattern_t.and_then(|t| out.templates.as_mut_slice().get_mut(t as usize))
-            && (t.kind == crate::tree::TEMPLATE_PATTERN || t.kind == crate::tree::TEMPLATE_MARKER)
-            && let Some(code) = crate::tree::later_code(l)
-        {
-            if t.later == 0 {
-                t.later = code;
-            }
-            return Ok(());
-        }
-        Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(n.pos)) }))
-    };
+    let mut not_yet = |l: Later| later_in(out.templates.as_mut_slice(), pattern_t, l, n.pos);
     // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
     // clip-path の形は群が描く（読めた形だけ。clipPath の中身は描かない。ADR-130）
     if c.fx & FX_CLIP != 0
@@ -1538,11 +1614,12 @@ fn visit(
             return not_yet(Later::Filter);
         }
     }
-    if item.clips {
-        return not_yet(Later::Viewport);
-    }
-    // 変形が解けない（外接矩形の要る transform-box・表示の領域の決まらない %）：黙って違う所に描かない（単位 3 のレビュー）
-    if !item.ctm_known {
+    // 変形が解けない（外接矩形の要る transform-box・表示の領域の決まらない %）：黙って違う所に描かない（単位 3 のレビュー）。
+    // transform-box が view-box でない図形は、あとで自分の外接矩形か線の箱で解く（入れ物は子孫の箱が要るのでまだ描かない。C6）
+    let boxed_shape = n.ns == NS_SVG
+        && matches!(n.local.of(input), b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path")
+        && c.box_vb != crate::style::computed::TBOX_VIEW;
+    if !item.ctm_known && !boxed_shape {
         return not_yet(Later::TransformBox);
     }
     if n.ns != NS_SVG {
@@ -1673,33 +1750,19 @@ fn visit(
             .get(coords[0] as usize..(coords[0] as usize).saturating_add(coords[1] as usize))
             .unwrap_or(&[]),
     };
-    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。末尾の移動の点は、描く区間がないか曲線の
-    // あるパスで入れる：Chrome と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126・ADR-127）
-    if out.bbox_need > 0 {
-        let local = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
-        // 線の箱：線があれば（塗りの種類に依らず。太さ 0 は線がない）線の輪郭のちょうどの外接矩形（破線は見ない。Chrome と同じ。
-        // ADR-130）
-        let mut sbox = local;
-        if out.sbox_need > 0 && c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
-            let l = &c.line;
-            let pen = crate::geom::sbox::Pen {
-                half: c.stroke_width / 2.0,
-                cap: l.cap,
-                join: l.join,
-                miter_limit: l.miter_limit,
-            };
-            crate::geom::sbox::add_stroke_bounds(&mut sbox, path, &pen, budget)?;
-        }
-        if let Some(o) = out.open.last_mut()
-            && [local.x0, local.y0, local.x1, local.y1].iter().all(|v| v.is_finite())
-        {
-            o.bbox = o.bbox.union(&local);
-            if [sbox.x0, sbox.y0, sbox.x1, sbox.y1].iter().all(|v| v.is_finite()) {
-                o.sbox = o.sbox.union(&sbox);
-            }
-        }
-    }
-    let (bounds, only_moves) = node_bounds(path, item, local, d.refs.weights.markers > 0, budget)?;
+    let geo = shape_geometry(
+        path,
+        item,
+        local,
+        &mut out.open,
+        &mut out.groups,
+        [out.bbox_need, out.sbox_need],
+        d.refs.weights.markers > 0,
+        budget,
+    )?;
+    let Some((ctm, bounds, only_moves)) = geo else {
+        return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
+    };
     if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
     }
@@ -1879,7 +1942,7 @@ fn visit(
     }
     let (w, h) = vp.unwrap_or((0.0, 0.0));
     out.nodes.push(PathNode {
-        transform: item.ctm,
+        transform: ctm,
         bounds,
         fill: fill.unwrap_or([0.0; 4]),
         stroke: stroke.unwrap_or([0.0; 4]),
@@ -2102,20 +2165,140 @@ fn refuse_used(
 fn node_bounds(
     path: PathRef<'_>,
     item: &WalkItem,
+    ctm: &Transform,
     local: &[u8],
     any_marker: bool,
     budget: &Budget<'_>,
 ) -> Result<(Rect, bool), Error> {
-    let bounds = paid_bounds(path, &item.ctm, false, budget)?;
+    let bounds = paid_bounds(path, ctm, false, budget)?;
     let only_moves = bounds.is_empty()
         && any_marker
         && crate::doc::refs::markable(local)
         && item.computed.markers.set.iter().any(|&x| x != 0)
         && !path.is_empty();
     if only_moves {
-        return Ok((move_bounds(path, &item.ctm, budget)?, true));
+        return Ok((move_bounds(path, ctm, budget)?, true));
     }
     Ok((bounds, false))
+}
+
+/// 図形の外接矩形を開いた要素に足し（clip-path・mask の objectBoundingBox と線の箱）、transform-box が view-box でなければ参照の箱で
+/// 変形を解き（C6）、描く座標系の外接矩形を求める（`need` は外接矩形と線の箱を求める群の数。積み上げの枠を小さくするため分ける）。
+/// transform-box が解けなければ None。
+#[inline(never)]
+#[allow(clippy::too_many_arguments, reason = "置き場の欄を分けて渡す（パスが命令と座標の置き場を借りている）")]
+fn shape_geometry(
+    path: PathRef<'_>,
+    item: &WalkItem,
+    local: &[u8],
+    open: &mut MVec<'_, Open>,
+    groups: &mut MVec<'_, Group>,
+    need: [u32; 2],
+    any_marker: bool,
+    budget: &Budget<'_>,
+) -> Result<Option<(Transform, Rect, bool)>, Error> {
+    let c = &item.computed;
+    // clip-path・mask の objectBoundingBox の箱：図形の座標の外接矩形（hidden も入る。末尾の移動の点は、描く区間がないか曲線の
+    // あるパスで入れる：Chrome と同じ。描く区間がなく何も描かないパスも。ADR-123・ADR-126・ADR-127）
+    if need[0] > 0 {
+        let local_b = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
+        // 線の箱：線があれば（塗りの種類に依らず。太さ 0 は線がない）線の輪郭のちょうどの外接矩形（破線は見ない。Chrome と同じ。
+        // ADR-130）
+        let mut sbox = local_b;
+        if need[1] > 0 && c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
+            let l = &c.line;
+            let pen = crate::geom::sbox::Pen {
+                half: c.stroke_width / 2.0,
+                cap: l.cap,
+                join: l.join,
+                miter_limit: l.miter_limit,
+            };
+            crate::geom::sbox::add_stroke_bounds(&mut sbox, path, &pen, budget)?;
+        }
+        if let Some(o) = open.as_mut_slice().last_mut()
+            && [local_b.x0, local_b.y0, local_b.x1, local_b.y1].iter().all(|v| v.is_finite())
+        {
+            o.bbox = o.bbox.union(&local_b);
+            if [sbox.x0, sbox.y0, sbox.x1, sbox.y1].iter().all(|v| v.is_finite()) {
+                o.sbox = o.sbox.union(&sbox);
+            }
+        }
+    }
+    // transform-box が view-box でない図形の変形：外接矩形（fill-box）か線の箱（stroke-box）で解く（Chrome と同じ。C6）
+    let ctm = if item.ctm_known {
+        item.ctm
+    } else {
+        match box_ctm(path, item, open, groups, budget)? {
+            Some(t) => t,
+            None => return Ok(None),
+        }
+    };
+    let (bounds, only_moves) = node_bounds(path, item, &ctm, local, any_marker, budget)?;
+    Ok(Some((ctm, bounds, only_moves)))
+}
+
+/// まだ描かない要素：pattern・marker の中身（`pattern_t` はその型紙）なら型紙に最初の種類の印を付けて描かずに続け（使われたら
+/// 木の終わりに断る。ADR-151）、ほかはここで断る（`pos` は要素の位置）。
+#[inline(never)]
+fn later_in(templates: &mut [Template], pattern_t: Option<u32>, l: Later, pos: u32) -> Result<(), Error> {
+    if let Some(t) = pattern_t.and_then(|t| templates.get_mut(t as usize))
+        && (t.kind == crate::tree::TEMPLATE_PATTERN || t.kind == crate::tree::TEMPLATE_MARKER)
+        && let Some(code) = crate::tree::later_code(l)
+    {
+        if t.later == 0 {
+            t.later = code;
+        }
+        return Ok(());
+    }
+    Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(pos)) }))
+}
+
+/// transform-box が view-box でない図形の根からの変形：参照の箱（fill-box はパスの外接矩形、stroke-box は線の輪郭の外接矩形。
+/// 線がなければ外接矩形）で計算した値の変形を解き、親の子の座標系に掛ける。自分の開いた要素と群の変形も直す（clip-path・mask と
+/// 外接矩形を写す座標系）。親の開いた要素が並びにない・解けないなら None（C6）。
+#[inline(never)]
+fn box_ctm(
+    path: PathRef<'_>,
+    item: &WalkItem,
+    open: &mut MVec<'_, Open>,
+    groups: &mut MVec<'_, Group>,
+    budget: &Budget<'_>,
+) -> Result<Option<Transform>, Error> {
+    let c = &item.computed;
+    let n = open.len();
+    let Some(parent) =
+        n.checked_sub(2).and_then(|i| open.get(i)).filter(|p| p.node == item.parent).map(|p| p.ctm_children)
+    else {
+        return Ok(None);
+    };
+    let mut b = paid_bounds(path, &Transform::IDENTITY, true, budget)?;
+    if c.box_vb == crate::style::computed::TBOX_STROKE
+        && c.stroke.kind != crate::style::computed::PAINT_NONE
+        && c.stroke_width > 0.0
+    {
+        let l = &c.line;
+        let pen =
+            crate::geom::sbox::Pen { half: c.stroke_width / 2.0, cap: l.cap, join: l.join, miter_limit: l.miter_limit };
+        crate::geom::sbox::add_stroke_bounds(&mut b, path, &pen, budget)?;
+    }
+    if b.is_empty() {
+        return Ok(None);
+    }
+    let Some(t) = crate::style::computed::transform_in_box(c, b) else { return Ok(None) };
+    let ctm = parent.then(&t);
+    if !ctm.finite() {
+        return Ok(None);
+    }
+    if let Some(o) = open.as_mut_slice().last_mut()
+        && o.node == item.node
+    {
+        o.ctm = ctm;
+        o.ctm_children = ctm;
+        if let Some(g) = groups.as_mut_slice().get_mut(o.group as usize) {
+            g.transform = ctm;
+        }
+    }
+    Ok(Some(ctm))
 }
 
 /// 移動の点の外接矩形（描く区間のないパスの marker の節の箱。C5 の 1 回目のレビュー）。

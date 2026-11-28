@@ -1971,8 +1971,11 @@ fn count_pass<'b>(
                     work: weight(i),
                     basic: u64::from(matches!(l, b"rect" | b"circle" | b"ellipse" | b"line")),
                     depth: 1,
-                    groups: u64::from(groupish.get(i as usize).copied().unwrap_or(0) != 0),
-                    shaped: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 2 != 0),
+                    // 群は自分の群と表示の領域の切り取りの群（入れ子の svg・symbol。C6）、形の clip も同じ
+                    groups: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 3 != 0)
+                        .saturating_add(u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 4 != 0)),
+                    shaped: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 2 != 0)
+                        .saturating_add(u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 4 != 0)),
                 }
             }
         }

@@ -234,7 +234,7 @@ pub(crate) fn server_transform(c: &crate::style::computed::Computed) -> (u8, Tra
     let has_transform = u8::from(c.transform_some != 0 || c.indiv_set != 0);
     let (transform, tf_unsure) = if has_transform == 0 {
         (Transform::IDENTITY, false)
-    } else if c.box_vb != 0 {
+    } else if c.box_vb == crate::style::computed::TBOX_VIEW {
         (c.transform, c.transform_known == 0)
     } else {
         let rebuilt = crate::style::computed::transform_at_zero_box(c);

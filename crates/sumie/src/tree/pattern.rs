@@ -188,7 +188,7 @@ pub(crate) fn pattern_root(
     // 箱と違う）：箱に依る変形（線形の部分か % の平行移動のあるもの）はまだ描かない（G。ADR-149）
     let lin_id = transform.a == 1.0 && transform.b == 0.0 && transform.c == 0.0 && transform.d == 1.0;
     let box_free = lin_id && c.raw_pct == 0 && c.indiv_pct == [0.0, 0.0];
-    let tf_unsure = tf_unsure || (c.box_vb == 0 && has_transform != 0 && !box_free);
+    let tf_unsure = tf_unsure || (c.box_vb != crate::style::computed::TBOX_VIEW && has_transform != 0 && !box_free);
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
     pats.push(PatRec {
         transform,

@@ -124,6 +124,8 @@ pub(crate) struct Globals {
     max_clip_shape: u64,
     /// url でも none でもない clip-path の宣言がある（図形ごとに線の箱を求めうる。ADR-133）
     any_shape_clip: bool,
+    /// `transform-box` を書いた要素がある（view-box でない参照の箱の図形は、木を作る段が外接矩形と線の箱を求める。C6）
+    any_tbox: bool,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
 }
@@ -420,6 +422,7 @@ pub(crate) fn node_weights<'b>(
     let stroke_id = lookup(b"stroke", false);
     let effect_ids = [lookup(b"clip-path", false), lookup(b"mask-image", false)];
     let clip_ps = lookup(b"clip-path", false);
+    let tbox_id = lookup(b"transform-box", false);
     let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
@@ -479,6 +482,9 @@ pub(crate) fn node_weights<'b>(
             }
             if s.wide == WIDE_NONE && p == clip_ps {
                 g.max_clip_shape = g.max_clip_shape.max(s.value.len() as u64);
+            }
+            if p == tbox_id {
+                g.any_tbox = true;
             }
             if s.wide == WIDE_NONE && marker_ids.contains(&p) {
                 g.max_marker = g.max_marker.max(s.value.len() as u64);
@@ -732,6 +738,14 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(cost::OP_STEP.saturating_mul(16))
                 .saturating_add(cost::copy(MARKER_USE_BYTES));
         }
+        // 入れ子の svg・symbol の表示の領域で切る群：矩形のパスを書き、形の clip の節・効果・群・開いた要素を積む（C6）
+        if svg && matches!(local, b"svg" | b"symbol") {
+            x = x.saturating_add(cost::OP_STEP.saturating_mul(16)).saturating_add(cost::SHAPE_WRITE).saturating_add(
+                cost::copy(
+                    PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(GROUP_BYTES).saturating_add(OPEN_BYTES),
+                ),
+            );
+        }
         // marker の要素：属性を名前で引いて読み（9 つまで）、表と箱の切り取りの節を積み、filter の辺をなめる（C5）
         if svg && local == b"marker" {
             x = x
@@ -778,13 +792,23 @@ pub(crate) fn node_weights<'b>(
                 } else {
                     0
                 })
+                // transform-box の参照の箱（外接矩形と線の箱。transform-box を書いた文書だけ。C6）
+                .saturating_add(if g.any_tbox {
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT.saturating_mul(2))
+                        .saturating_add(curve_work)
+                        .saturating_add(cost::OP_STEP.saturating_mul(32))
+                } else {
+                    0
+                })
                 .saturating_add(lookups)
                 .saturating_add(write)
                 .saturating_add(node_push);
         }
         w.push(x)?;
         g.all_work = g.all_work.saturating_add(x);
-        groupish.push(u8::from(grp) | (u8::from(shaped) << 1))?;
+        // 入れ子の svg・symbol は表示の領域で切る群と形の clip の節を作りうる（C6）
+        let vp_clip = svg && matches!(local, b"svg" | b"symbol");
+        groupish.push(u8::from(grp) | (u8::from(shaped) << 1) | (u8::from(vp_clip) << 2))?;
     }
     Ok((w, g, groupish))
 }

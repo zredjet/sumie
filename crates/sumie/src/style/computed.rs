@@ -154,7 +154,8 @@ pub(crate) struct Computed {
     pub(crate) transform_known: u8,
     pub(crate) lh_number: u8,
     pub(crate) sw_is_pct: u8,
-    /// `transform-box` が view-box（初期の値。ほかは外接矩形が要る）
+    /// `transform-box` の参照の箱（[`TBOX_VIEW`]（初期の値）・[`TBOX_FILL`]（fill-box・content-box）・[`TBOX_STROKE`]（stroke-box・
+    /// border-box）。view-box でなければ外接矩形が要る：図形は木を作る段で解く。C6）
     pub(crate) box_vb: u8,
     /// `transform` の計算した値が none でない（恒等の `scale(1)` も。受け継がない。`inherit` は親の値。グラデーションの href の
     /// 鎖が変形を受け継ぐかを決める。Chrome と同じ。ADR-145）
@@ -1730,7 +1731,7 @@ fn transform(
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    // 参照の箱（view-box のときだけ解ける。受け継がない）
+    // 参照の箱（view-box のときだけここで解ける。ほかは図形なら木を作る段が外接矩形で解く。受け継がない）
     if let Some(b) = p.transform_box.as_ref() {
         budget.spend(cost::OP_STEP)?;
         c.box_vb = match b.wide {
@@ -1738,12 +1739,19 @@ fn transform(
             WIDE_NONE => {
                 let buf = bufs.of(b.src);
                 let t = Values::new(buf, b.value, budget).next()?;
-                u8::from(t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, b"view-box"))
+                let is = |w: &[u8]| t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, w);
+                if is(b"view-box") {
+                    TBOX_VIEW
+                } else if is(b"stroke-box") || is(b"border-box") {
+                    TBOX_STROKE
+                } else {
+                    TBOX_FILL
+                }
             }
-            _ => 1,
+            _ => TBOX_VIEW,
         };
     }
-    let view_box = c.box_vb != 0 || base.outermost;
+    let view_box = c.box_vb == TBOX_VIEW || base.outermost;
     let font = c.font_size;
     let line = c.line_height;
     // 変形の原点の計算した値（長さと割合。受け継がない。inherit は親の計算した値で、割合はこの要素の参照の箱で解く。
@@ -2077,6 +2085,66 @@ fn vertical_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, E
         }
     }
     Ok(false)
+}
+
+/// `transform-box` の参照の箱の種類（[`Computed::box_vb`]）：fill-box と content-box（SVG の要素は fill-box）・view-box・stroke-box と
+/// border-box（SVG の要素は stroke-box）。
+pub(crate) const TBOX_FILL: u8 = 0;
+pub(crate) const TBOX_VIEW: u8 = 1;
+pub(crate) const TBOX_STROKE: u8 = 2;
+
+/// 参照の箱 `b`（要素のユーザー座標系の外接矩形か線の箱）で、計算した値から要素の変形を作る（transform-box が view-box でない
+/// 図形。transform-origin の長さと割合は箱の左上から、transform と translate の割合は箱の幅と高さで解く。CSS Transforms 1・
+/// Chrome と同じ。C6）。長さが解けていない・有限でなければ None。
+pub(crate) fn transform_in_box(c: &Computed, b: crate::geom::Rect) -> Option<Transform> {
+    if c.raw_known == 0 || c.origin_known == 0 || c.indiv_known == 0 {
+        return None;
+    }
+    let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
+    if !(w.is_finite() && h.is_finite() && b.x0.is_finite() && b.y0.is_finite()) {
+        return None;
+    }
+    let part = |lo: usize, hi: usize| -> [f64; 4] {
+        let mut a = [0.0; 4];
+        for (d, v) in a.iter_mut().zip(c.indiv.get(lo..hi).unwrap_or(&[])) {
+            *d = *v;
+        }
+        a
+    };
+    let mul = |x: values::CssTransform, y: values::CssTransform| values::CssTransform {
+        m: x.m.then(&y.m),
+        is_3d: x.is_3d || y.is_3d,
+    };
+    let mut total = values::CssTransform::IDENTITY;
+    if c.indiv_set & IND_TRANSLATE != 0 {
+        let [x, y, z, _] = part(0, 3);
+        let [px, py] = c.indiv_pct;
+        total = mul(total, values::translate_matrix([x + px * w / 100.0, y + py * h / 100.0, z]));
+    }
+    if c.indiv_set & IND_ROTATE != 0 {
+        total = mul(total, values::rotate_matrix(part(3, 7)));
+    }
+    if c.indiv_set & IND_SCALE != 0 {
+        let [x, y, z, _] = part(7, 10);
+        total = mul(total, values::scale_matrix([x, y, z]));
+    }
+    let mut raw = c.transform_raw;
+    if c.raw_pct != 0 {
+        raw.e += c.raw_coef[0] * w + c.raw_coef[1] * h;
+        raw.f += c.raw_coef[2] * w + c.raw_coef[3] * h;
+    }
+    let total = mul(total, unflatten(&raw, c.raw3, c.raw_3d != 0));
+    let [ax, px, ay, py] = c.origin_spec;
+    let comp = |a: f64, p: f64, r: f64| if p == 0.0 { a } else { a + p * r / 100.0 };
+    let (ox, oy, oz) = (b.x0 + comp(ax, px, w), b.y0 + comp(ay, py, h), c.origin_z);
+    let t = if total.is_3d {
+        total.m.about(ox, oy, oz).flatten()
+    } else {
+        let to = Transform { e: ox, f: oy, ..Transform::IDENTITY };
+        let back = Transform { e: -ox, f: -oy, ..Transform::IDENTITY };
+        to.then(&total.m.flatten()).then(&back)
+    };
+    t.finite().then_some(t)
 }
 
 /// 参照の箱を原点にある大きさ 0 の箱として、計算した値から要素の変形を作り直す（view-box でない参照の箱のグラデーション：

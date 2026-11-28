@@ -186,7 +186,9 @@ fn not_yet_features() {
     let empty =
         format!("{f}<marker id=\"m\" markerWidth=\"0\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>");
     assert!(build(&svg(&format!("{empty}{p}/>"))).is_ok());
-    assert_eq!(not_yet("<svg width=\"5\" height=\"5\"><rect width=\"9\" height=\"9\"/></svg>"), Later::Viewport);
+    // 入れ子の svg は表示の領域で切る（C6）
+    let p = pixel_at(&svg("<svg width=\"5\" height=\"5\"><rect width=\"9\" height=\"9\"/></svg>"));
+    assert_eq!((p(2, 2), p(7, 7)), ([0, 0, 0, 255], [0, 0, 0, 0]));
     // 正しくない参照は効かない（そのまま描く）・overflow: visible の入れ子の svg は切らない
     let t = build(&svg("<rect width=\"5\" height=\"5\" clip-path=\"url(#none)\" fill=\"url(#none) red\"/>\
          <svg width=\"5\" height=\"5\" overflow=\"visible\"><rect width=\"9\" height=\"9\"/></svg>\
@@ -458,9 +460,16 @@ fn walk_follows_use_context() {
     assert_eq!(n.len(), 3);
     assert_eq!(n[0].bounds.x1, 50.0);
     assert_eq!((n[2].bounds.x0, n[2].bounds.y0), (20.0, 30.0));
+    // transform-box が view-box でない図形は自分の外接矩形で解く（中心で 90° 回すと同じ箱。C6）。入れ物はまだ描かない
+    let t = build(&svg(
+        "<rect x=\"10\" y=\"10\" width=\"20\" height=\"20\" style=\"transform-box: fill-box; transform-origin: center; transform: rotate(90deg)\"/>",
+    ))
+    .unwrap();
+    let b = t.nodes.as_slice()[0].bounds;
+    assert!((b.x0 - 10.0).abs() < 1e-9 && (b.y0 - 10.0).abs() < 1e-9 && (b.x1 - 30.0).abs() < 1e-9, "{b:?}");
     assert_eq!(
         not_yet(
-            "<rect x=\"10\" y=\"10\" width=\"20\" height=\"20\" style=\"transform-box: fill-box; transform-origin: center; transform: rotate(90deg)\"/>"
+            "<g style=\"transform-box: fill-box; transform-origin: center; transform: rotate(90deg)\"><rect x=\"10\" y=\"10\" width=\"20\" height=\"20\"/></g>"
         ),
         Later::TransformBox
     );
@@ -785,7 +794,9 @@ fn unit3_round5_properties() {
         "overflow-x: visible",
         "overflow: hidden; overflow-x: visible; overflow-y: visible",
     ] {
-        assert_eq!(not_yet(&nested(style)), Later::Viewport, "{style}");
+        // 切る（C6）
+        let p = pixel_at(&svg(&nested(style)));
+        assert_eq!((p(2, 2)[3], p(7, 7)[3]), (255, 0), "{style}");
     }
     for style in
         ["overflow: visible", "overflow-x: visible; overflow-y: auto", "overflow: visible; overflow-x: visible"]
@@ -1889,17 +1900,14 @@ fn revert_and_link_follow_chrome_images() {
     let t = build(&svg("<rect width=\"100\" height=\"100\" style=\"transform:scale(.5);transform-origin:unset\"/>"))
         .unwrap();
     assert!((t.nodes.as_slice()[0].bounds.x0 - 25.0).abs() < 1e-9);
-    // 入れ子の svg の overflow: revert は hidden（切る。M3 は NotYet(Viewport)）。unset は visible
-    assert_eq!(
-        not_yet("<svg width=\"50\" style=\"overflow:visible;overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>"),
-        Later::Viewport
-    );
-    assert_eq!(
-        not_yet(
-            "<svg width=\"50\" overflow=\"visible\" style=\"overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>"
-        ),
-        Later::Viewport
-    );
+    // 入れ子の svg の overflow: revert は hidden（切る。C6）。unset は visible
+    for doc in [
+        "<svg width=\"5\" height=\"5\" style=\"overflow:visible;overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>",
+        "<svg width=\"5\" height=\"5\" overflow=\"visible\" style=\"overflow:revert\"><rect width=\"9\" height=\"9\"/></svg>",
+    ] {
+        let p = pixel_at(&svg(doc));
+        assert_eq!((p(2, 2)[3], p(7, 7)[3]), (255, 0), "{doc}");
+    }
     build(&svg("<svg width=\"50\" style=\"overflow:unset\"><rect width=\"9\" height=\"9\"/></svg>")).unwrap();
     // 既定の規則のないプロパティは unset と同じ（fill は受け継ぐ）。提示の属性にも勝つ
     let t = build(&svg("<g fill=\"blue\"><rect width=\"5\" height=\"5\" fill=\"red\" style=\"fill:revert\"/></g>"))
@@ -4623,8 +4631,10 @@ fn patterns_follow_review3() {
     assert_eq!(nyet(&direct(U1)), Later::Filter);
     // marker は描く（C5）
     assert!(build(&direct(U3)).is_ok());
-    assert_eq!(nyet(&direct(U4)), Later::Viewport);
-    assert_eq!(nyet(&U2.replace("width=\"0\"", "width=\"10\"")), Later::TransformBox);
+    // 入れ子の svg の切り取りは描く（C6）
+    assert!(build(&direct(U4)).is_ok());
+    // pattern の中身の図形の transform-box も描く（C6）
+    assert!(build(&U2.replace("width=\"0\"", "width=\"10\"")).is_ok());
     // 描く木のまだ描かない要素は前と同じにその場で断る
     assert_eq!(nyet(&svg("<filter id=\"f\"/><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")), Later::Filter);
     // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）

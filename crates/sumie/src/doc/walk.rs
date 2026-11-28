@@ -47,9 +47,11 @@ pub(crate) struct WalkItem {
     pub(crate) rendered: bool,
     /// 要素の長さの % の基準（最も近い表示の領域。決まらなければ None）
     pub(crate) viewport: Option<(f64, f64)>,
-    /// 子を表示の領域で切る（入れ子の svg・use の中の symbol で、`overflow` が visible・auto でないもの。M2 は描かない。
-    /// ADR-89 (1)）
+    /// 子を表示の領域で切る（入れ子の svg・use の中の symbol で、`overflow` が visible・auto でないもの。marker は型紙の根の
+    /// 箱の切り取り。ADR-89 (1)・C6）
     pub(crate) clips: bool,
+    /// 入れ子の svg・use の中の symbol の表示の領域（`ctm` の座標系の x・y・x ＋ width・y ＋ height。決まらなければ空。C6）
+    pub(crate) vrect: crate::geom::Rect,
     /// 最も近い use の文脈の塗り（use の中身でなければ None）
     pub(crate) context: Option<UseContext>,
     /// `display: contents` で自分の箱を作らない g・use・入れ子の svg（変形・位置・表示の領域・効果を使わずに子を描く。木を
@@ -298,6 +300,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             rendered: root_ok,
             viewport: size,
             clips: false,
+            vrect: crate::geom::Rect::EMPTY,
             context: None,
             contents: false,
             shadow: NONE,
@@ -463,6 +466,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut known_ctm = top.known != 0 && own_known != 0;
         let mut child_ctm = ctm;
         let mut child_vp = vp;
+        let mut vrect = crate::geom::Rect::EMPTY;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
         let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
             Ok(match attr_len(doc, input, n, name, &comp, &b, axis, budget)? {
@@ -493,48 +497,15 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             child_ctm = ctm;
         } else if svg_ns && (local == b"svg" || symbol_instance) {
             // 入れ子の svg：x・y・width・height（既定 100%）と viewBox。use の中の symbol は use の width・height が勝つ
-            let x = len0(b"x", Axis::X)?;
-            let y = len0(b"y", Axis::Y)?;
-            let full =
-                |axis: Axis| resolve(Length::new(100.0, Unit::Percent), comp.font_size, comp.line_height, &b, axis);
-            // use の参照先の svg と symbol は use の width・height が勝つ（SVG 2 §5.6）
             let use_node = if top.single != 0 { nodes.get(top.node as usize) } else { None };
-            let size_of = |name: &[u8], axis: Axis| -> Result<Option<f64>, Error> {
-                if let Some(u) = use_node
-                    && let Some(v) = attr_len(doc, input, u, name, &comp, &b, axis, budget)?
-                {
-                    return Ok(v);
-                }
-                Ok(match attr_len(doc, input, n, name, &comp, &b, axis, budget)? {
-                    Some(v) => v,
-                    None => full(axis),
-                })
-            };
-            let w = size_of(b"width", Axis::X)?;
-            let h = size_of(b"height", Axis::Y)?;
-            let to = ctm.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
-            match (w, h) {
-                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => match view_box_of(doc, input, n, budget)? {
-                    Some((vb, aspect)) => match view_box_transform(&vb, aspect, w, h) {
-                        Some(t) => {
-                            child_ctm = to.then(&t);
-                            child_vp = Some((vb.w, vb.h));
-                        }
-                        None => rendered = false,
-                    },
-                    None => {
-                        child_ctm = to;
-                        child_vp = Some((w, h));
-                    }
-                },
-                (Some(_), Some(_)) => rendered = false,
-                // 表示の領域が決まらない（% の基準がない）
-                _ => {
-                    child_ctm = to;
-                    child_vp = None;
-                    known_ctm = false;
-                }
+            let v = viewport_of(doc, input, n, use_node, &comp, &b, &ctm, budget)?;
+            child_ctm = v.child_ctm;
+            if v.sized {
+                child_vp = v.child_vp;
             }
+            vrect = v.vrect;
+            rendered = rendered && v.rendered;
+            known_ctm = known_ctm && v.known;
         }
         // 根からの変形があふれたら（大きな変形の入れ子）、描かず、解けない印にして有限に保つ（文書の 4 回目のレビュー）
         if !ctm.finite() || !child_ctm.finite() {
@@ -651,6 +622,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             rendered,
             viewport: vp,
             clips,
+            vrect,
             context,
             contents: box_less,
             shadow: top.shadow,
@@ -817,6 +789,101 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         })?;
         Ok(())
     }
+}
+
+/// 入れ子の svg・use の中の symbol の表示の領域（[`viewport_of`]）。
+struct ViewportOf {
+    /// 子に掛ける変形（表示の領域の変形まで。決まらなければ x・y の平行移動まで）
+    child_ctm: Transform,
+    /// 子の % の基準（`sized` のときだけ使う）
+    child_vp: Option<(f64, f64)>,
+    sized: bool,
+    /// 表示の領域の矩形（`ctm` の座標系。決まらなければ空。C6）
+    vrect: crate::geom::Rect,
+    rendered: bool,
+    known: bool,
+}
+
+/// 入れ子の svg・use の中の symbol の表示の領域：x・y・width・height（既定 100%）と viewBox。use の参照先は use の width・height が
+/// 勝つ（SVG 2 §5.6）。大きさが 0 以下か viewBox が壊れていれば描かない、% の基準がなければ解けない印（積み上げの枠を小さくする
+/// ため分ける。C6）。
+#[inline(never)]
+#[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
+fn viewport_of(
+    doc: &XmlDoc,
+    input: &[u8],
+    n: &Node,
+    use_node: Option<&Node>,
+    comp: &Computed,
+    b: &Base,
+    ctm: &Transform,
+    budget: &Budget<'_>,
+) -> Result<ViewportOf, Error> {
+    let mut known = true;
+    let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
+        Ok(match attr_len(doc, input, n, name, comp, b, axis, budget)? {
+            Some(Some(v)) => v,
+            Some(None) => {
+                known = false;
+                0.0
+            }
+            None => 0.0,
+        })
+    };
+    let x = len0(b"x", Axis::X)?;
+    let y = len0(b"y", Axis::Y)?;
+    let full = |axis: Axis| resolve(Length::new(100.0, Unit::Percent), comp.font_size, comp.line_height, b, axis);
+    let size_of = |name: &[u8], axis: Axis| -> Result<Option<f64>, Error> {
+        if let Some(u) = use_node
+            && let Some(v) = attr_len(doc, input, u, name, comp, b, axis, budget)?
+        {
+            return Ok(v);
+        }
+        Ok(match attr_len(doc, input, n, name, comp, b, axis, budget)? {
+            Some(v) => v,
+            None => full(axis),
+        })
+    };
+    let w = size_of(b"width", Axis::X)?;
+    let h = size_of(b"height", Axis::Y)?;
+    let to = ctm.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
+    let mut v = ViewportOf {
+        child_ctm: *ctm,
+        child_vp: None,
+        sized: false,
+        vrect: crate::geom::Rect::EMPTY,
+        rendered: true,
+        known,
+    };
+    match (w, h) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+            v.vrect = crate::geom::Rect { x0: x, y0: y, x1: x + w, y1: y + h };
+            match view_box_of(doc, input, n, budget)? {
+                Some((vb, aspect)) => match view_box_transform(&vb, aspect, w, h) {
+                    Some(t) => {
+                        v.child_ctm = to.then(&t);
+                        v.child_vp = Some((vb.w, vb.h));
+                        v.sized = true;
+                    }
+                    None => v.rendered = false,
+                },
+                None => {
+                    v.child_ctm = to;
+                    v.child_vp = Some((w, h));
+                    v.sized = true;
+                }
+            }
+        }
+        (Some(_), Some(_)) => v.rendered = false,
+        // 表示の領域が決まらない（% の基準がない）
+        _ => {
+            v.child_ctm = to;
+            v.sized = true;
+            v.child_vp = None;
+            v.known = false;
+        }
+    }
+    Ok(v)
 }
 
 /// 要素の `overflow`・`overflow-x`・`overflow-y` のどれかが `inherit` か（C5）。
