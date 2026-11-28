@@ -731,9 +731,13 @@ pub(crate) fn transform_none(s: &[u8], range: Span, attr: bool, budget: &Budget<
         return Ok(true);
     }
     let t = v.next()?;
-    let name = t.inner.of(s);
-    let none =
-        t.kind == Kind::Ident && !t.escaped && if attr { name == b"none" } else { name.eq_ignore_ascii_case(b"none") };
+    // 属性（SVG の書き方）はエスケープを書けない。CSS はエスケープを解いて大小を問わない（`n\6f ne` も none。Chrome と同じ）
+    let none = t.kind == Kind::Ident
+        && if attr {
+            !t.escaped && t.inner.of(s) == b"none"
+        } else {
+            crate::css::lex::ident_is(s, t.inner, t.escaped, b"none")
+        };
     Ok(none && v.at_end()?)
 }
 

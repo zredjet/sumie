@@ -1959,6 +1959,47 @@ fn vertical_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, E
     Ok(false)
 }
 
+/// 参照の箱を原点にある大きさ 0 の箱として、計算した値から要素の変形を作り直す（view-box でない参照の箱のグラデーション：
+/// `transform-origin` の % と言葉は 0、長さと z は残る。`transform`・`translate` の % も 0。Chrome と同じ。ADR-146）。透視の項も
+/// 4 × 4 のまま原点のまわりに掛ける。有限でなければ None。
+pub(crate) fn transform_at_zero_box(c: &Computed) -> Option<Transform> {
+    let part = |lo: usize, hi: usize| -> [f64; 4] {
+        let mut a = [0.0; 4];
+        for (d, v) in a.iter_mut().zip(c.indiv.get(lo..hi).unwrap_or(&[])) {
+            *d = *v;
+        }
+        a
+    };
+    let mul = |x: values::CssTransform, y: values::CssTransform| values::CssTransform {
+        m: x.m.then(&y.m),
+        is_3d: x.is_3d || y.is_3d,
+    };
+    // 個別の変形（translate の % は除いた長さ：大きさ 0 の箱で 0）
+    let mut total = values::CssTransform::IDENTITY;
+    if c.indiv_set & IND_TRANSLATE != 0 {
+        let [x, y, z, _] = part(0, 3);
+        total = mul(total, values::translate_matrix([x, y, z]));
+    }
+    if c.indiv_set & IND_ROTATE != 0 {
+        total = mul(total, values::rotate_matrix(part(3, 7)));
+    }
+    if c.indiv_set & IND_SCALE != 0 {
+        let [x, y, z, _] = part(7, 10);
+        total = mul(total, values::scale_matrix([x, y, z]));
+    }
+    // transform の計算した値（% の平行移動は 0 にした行列と 3 次元の成分）
+    let total = mul(total, unflatten(&c.transform_raw, c.raw3, c.raw_3d != 0));
+    let (ox, oy, oz) = (c.origin_spec[0], c.origin_spec[2], c.origin_z);
+    let t = if total.is_3d {
+        total.m.about(ox, oy, oz).flatten()
+    } else {
+        let to = Transform { e: ox, f: oy, ..Transform::IDENTITY };
+        let back = Transform { e: -ox, f: -oy, ..Transform::IDENTITY };
+        to.then(&total.m.flatten()).then(&back)
+    };
+    t.finite().then_some(t)
+}
+
 /// 4 × 4 の行列の、2 次元の 6 項の外の成分（m02・m12・m30・m31・m32・m33・m20・m21・m22・m23）。
 fn rest3(m: &Matrix4) -> [f64; 10] {
     [

@@ -194,30 +194,19 @@ pub(crate) fn gradient_root(
     let (inh_c, inh_color) = inherit_color(d, sc, budget)?;
     let (inh_o, inh_opacity) = inherit_opacity(d, so, budget)?;
     let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
-    // transform-box が view-box でなければ、参照の箱は原点の大きさ 0 の箱（transform-origin の % と言葉は 0、長さは残る。
-    // Chrome と同じ。ADR-144）：表示の領域で解いた原点を長さだけの原点に置き換える
-    // view-box でない参照の箱は原点の大きさ 0 の箱：% の平行移動は計算した値で 0 になっている（解けない長さは 0 の行列）。
-    // 原点の % と言葉の分だけ原点を付け替える。決まらない変形（使う塗りはまだ描かない：NotYet（TransformBox）。ADR-145）：
-    // 解けない原点・長さ（calc() など）、付け替えが要る原点で透視の項がある形（2 次元の行列で付け替えられない）
-    let (dx, dy) = (c.origin_spec[0] - c.origin_x, c.origin_spec[2] - c.origin_y);
-    let perspective = c.raw_3d != 0
-        && (c.raw3.get(2).is_some_and(|v| *v != 0.0)
-            || c.raw3.get(3).is_some_and(|v| *v != 0.0)
-            || c.raw3.get(5).is_some_and(|v| *v != 1.0));
-    let tf_unsure = has_transform != 0
-        && (c.origin_known == 0
-            || c.raw_known == 0
-            || if c.box_vb == 0 {
-                (perspective && (dx != 0.0 || dy != 0.0)) || (c.indiv_known == 0 && c.indiv_pct == [0.0, 0.0])
-            } else {
-                c.transform_known == 0
-            });
-    let transform = if c.box_vb == 0 && c.transform != Transform::IDENTITY {
-        let to = Transform { e: dx, f: dy, ..Transform::IDENTITY };
-        let back = Transform { e: -dx, f: -dy, ..Transform::IDENTITY };
-        to.then(&c.transform).then(&back)
+    // 変形：transform-box が view-box でなければ、参照の箱は原点にある大きさ 0 の箱（transform-origin の % と言葉、transform・
+    // translate の % は 0。長さと z は残る。透視の項も 4 × 4 で掛ける。Chrome と同じ。ADR-144 (1)・ADR-146）。計算した値の部品から
+    // 作り直す。決まらない変形（使う塗りはまだ描かない：NotYet（TransformBox））：view-box なら計算した変形が解けない（原点・長さ・
+    // あふれ）、view-box でなければ解けない原点（直接書いた -webkit-transform-origin-x など）・transform の長さ（3 次元の関数と % の組も
+    // 区別しない）・個別の変形の % でない長さ（% と組むと区別できない）か、作り直した変形があふれる形
+    let (transform, tf_unsure) = if has_transform == 0 {
+        (Transform::IDENTITY, false)
+    } else if c.box_vb != 0 {
+        (c.transform, c.transform_known == 0)
     } else {
-        c.transform
+        let rebuilt = crate::style::computed::transform_at_zero_box(c);
+        let unknown = c.origin_known == 0 || c.raw_known == 0 || (c.indiv_known == 0 && c.indiv_pct == [0.0, 0.0]);
+        (rebuilt.unwrap_or(Transform::IDENTITY), unknown || rebuilt.is_none())
     };
     grads.push(GradRec {
         transform,
@@ -775,6 +764,16 @@ fn paint_of(
         return Ok(Use::None);
     }
     // 変形（逆にできなければ代わりの色）と、objectBoundingBox の箱（幅か高さが 0 なら代わりの色）
+    // objectBoundingBox の空の箱は変形に依らず代わりの色（空かどうかは Chrome と同じく f32 に丸めた点で見る：浮動小数の雑音ほどの
+    // 高さの箱は 0。ADR-144）。決まらない変形はそのあとで断る（ADR-146）
+    let b = p.bbox;
+    let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
+    if obb {
+        let (w32, h32) = (f32r(b.x1) - f32r(b.x0), f32r(b.y1) - f32r(b.y0));
+        if !(bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite() && w32 > 0.0 && h32 > 0.0) {
+            return Ok(Use::Fallback);
+        }
+    }
     if r.has_transform != 0 && r.tf_unsure != 0 {
         return Err(Error::Unsupported(crate::error::Unsupported {
             feature: crate::error::Feature::NotYet(crate::error::Later::TransformBox),
@@ -785,18 +784,7 @@ fn paint_of(
     if gt.invert().is_none() {
         return Ok(Use::Fallback);
     }
-    let to_node = if obb {
-        let b = p.bbox;
-        let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
-        // 空かどうかは Chrome と同じく f32 に丸めた点で見る（浮動小数の雑音ほどの高さの箱は 0。ADR-144）
-        let (w32, h32) = (f32r(b.x1) - f32r(b.x0), f32r(b.y1) - f32r(b.y0));
-        if !(bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite() && w32 > 0.0 && h32 > 0.0) {
-            return Ok(Use::Fallback);
-        }
-        Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: b.x0, f: b.y0 }.then(&gt)
-    } else {
-        gt
-    };
+    let to_node = if obb { Transform { a: bw, b: 0.0, c: 0.0, d: bh, e: b.x0, f: b.y0 }.then(&gt) } else { gt };
     if to_node.invert().is_none() {
         return Ok(Use::Fallback);
     }
