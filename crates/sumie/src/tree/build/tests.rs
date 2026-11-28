@@ -5176,19 +5176,14 @@ fn nested_markers_follow_chrome() {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><marker id="B" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0"><rect x="0" y="0" width="1" height="1" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="10" markerHeight="10" refX="0" refY="0" ><path d="M20 20 L40 20" fill="red" stroke="black" stroke-width="5" marker-start="url(#B)"/></marker><path d="M50 50 L150 50" fill="green" stroke="black" stroke-width="3" marker-start="url(#A)"/></svg>"##,
             vec![((72, 72), [0, 0, 255, 255]), ((78, 78), [255, 255, 255, 255])],
         ),
-        // 入れ子の段の non-scaling-stroke の付けた要素は、節のいる marker の中身の変形（viewBox）· 節の変形の倍率で割る（Chrome と
-        // 同じ。入れ子の marker の 2 回目のレビュー）
-        (
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="B" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="40" markerHeight="40" overflow="visible" orient="0"><path d="M1 1 L5 1" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/><g transform="translate(0 100) scale(0.5)"><path d="M40 40 L360 40" fill="none" stroke="#ccc" marker-start="url(#A)"/></g></svg>"##,
-            vec![((25, 25), [0, 0, 255, 255]), ((30, 24), [255, 255, 255, 255]), ((28, 28), [255, 255, 255, 255])],
-        ),
-        (
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="C" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="B" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="30" markerHeight="30" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#C)"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="20" markerHeight="20" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/></svg>"##,
-            vec![((22, 22), [0, 0, 255, 255]), ((26, 22), [0, 0, 255, 255]), ((30, 22), [255, 255, 255, 255])],
-        ),
         // 描かない中の marker（strokeWidth の倍率 0）の文脈の側は外へ伝えない：外の文脈がグラデーションでも断らない
         (
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" overflow="visible"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
+            vec![((45, 45), [0, 255, 0, 255])],
+        ),
+        // 表示の領域が空の中の marker の文脈の側も外へ伝えない（入れ子の marker の 3 回目のレビュー）
+        (
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" markerUnits="userSpaceOnUse" overflow="visible" markerWidth="0"><rect width="6" height="6" fill="context-stroke"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><rect width="10" height="10" fill="lime"/><path d="M0 0L20 0" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
             vec![((45, 45), [0, 255, 0, 255])],
         ),
     ] {
@@ -5306,4 +5301,15 @@ fn nested_marker_estimates_hold() {
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><marker id="B" markerUnits="userSpaceOnUse" overflow="visible"><rect width="6" height="6" fill="context-fill"/></marker><marker id="A" markerUnits="userSpaceOnUse" overflow="visible"><path d="M0 0L20 0" fill="green" stroke="context-fill" stroke-width="0" marker-start="url(#B)"/></marker><path d="M40 40L160 40" fill="url(#g)" stroke="black" stroke-width="4" marker-start="url(#A)"/></svg>"##,
     );
     assert_eq!(p(42, 42), [0, 128, 0, 255]);
+    // 型紙の中の non-scaling-stroke の付けた要素の strokeWidth の marker はまだ描かない（Chrome は marker の要素の置き場所の CTM
+    // （defs と display: none の要素の transform を除く）· viewBox · 節の変形で割る：G。入れ子の marker の 3 回目のレビュー）
+    for d in [
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="B" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="40" markerHeight="40" overflow="visible" orient="0"><path d="M1 1 L5 1" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/><g transform="translate(0 100) scale(0.5)"><path d="M40 40 L360 40" fill="none" stroke="#ccc" marker-start="url(#A)"/></g></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><marker id="C" overflow="visible" orient="0"><rect width="2" height="2" fill="blue"/></marker><marker id="B" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="30" markerHeight="30" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" stroke-width="2" vector-effect="non-scaling-stroke" marker-start="url(#C)"/></marker><marker id="A" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" markerWidth="20" markerHeight="20" overflow="visible" orient="0"><path d="M0 0 L5 0" fill="none" stroke="none" marker-start="url(#B)"/></marker><path d="M20 20 L180 20" fill="none" stroke="#ccc" marker-start="url(#A)"/></svg>"##,
+    ] {
+        match build(d) {
+            Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::NotYet(Later::Marker), "{d}"),
+            r => panic!("{:?} {d}", r.map(|t| t.nodes.len())),
+        }
+    }
 }

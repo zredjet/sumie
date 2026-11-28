@@ -32,11 +32,6 @@ pub(super) struct MarkStep {
     pre: Transform,
     /// 今なめている型紙の並びの描く先の変形（頂点ごと）
     run: Transform,
-    /// 付けた節のいる marker の中身の変形（marker の viewBox の変形。描く木・タイルの中身の節は単位の変形）と、今なめている
-    /// 型紙の中身の変形（中の段に渡す。non-scaling-stroke の倍率は「中身の変形 · 節の変形」で割る：Chrome と同じ。入れ子の marker
-    /// の 2 回目のレビュー）
-    inner: Transform,
-    run_content: Transform,
     /// 外の段の文脈で解いた付けた記録
     ctx: MarkerUse,
     node: u32,
@@ -204,7 +199,7 @@ impl Tree {
         let nodes = self.nodes.as_slice();
         let ops = self.ops.as_slice();
         let scale = base.scale;
-        self.push_mark(op.a, &base.pre, None, &Transform::IDENTITY, bufs, v, b)?;
+        self.push_mark(op.a, &base.pre, None, bufs, v, b)?;
         while let Some(top) = bufs.steps.last().copied() {
             v.charge(cost::OP_STEP)?;
             let ti = bufs.steps.len().saturating_sub(1);
@@ -215,7 +210,7 @@ impl Tree {
                     }
                     let Some(&o) = ops.get(top.pos as usize) else { continue };
                     if o.kind == OP_MARKER {
-                        self.push_mark(o.a, &top.run, Some(&top.ctx), &top.run_content, bufs, v, b)?;
+                        self.push_mark(o.a, &top.run, Some(&top.ctx), bufs, v, b)?;
                         continue;
                     }
                     let frame = DrawFrame { pre: top.run, scale, uniform: false };
@@ -271,8 +266,9 @@ impl Tree {
                 if vert.kinds & kind == 0 || bufs.on.get(rec.template as usize).is_some_and(|&x| x != 0) {
                     continue;
                 }
-                let s =
-                    marker_scale(rec, top.ctx.stroke_width, n.flags & NON_SCALING != 0, &top.inner.then(&n.transform));
+                // non-scaling-stroke の付けた要素は描く木の節だけ（型紙の中の節は木を作る段が断る：入れ子の marker の 3 回目の
+                // レビュー）。描く木の節の変形は根からの変形
+                let s = marker_scale(rec, top.ctx.stroke_width, n.flags & NON_SCALING != 0, &n.transform);
                 let pre = top.pre.then(&n.transform).then(&vertex_transform(rec, &vert, kind, s));
                 if !pre.finite() {
                     continue;
@@ -295,7 +291,6 @@ impl Tree {
                     x.pos = u32::try_from(start).unwrap_or(u32::MAX);
                     x.end = u32::try_from(end).unwrap_or(u32::MAX);
                     x.run = pre;
-                    x.run_content = rec.content;
                     x.a0 = u32::try_from(a0).unwrap_or(u32::MAX);
                     x.a1 = u32::try_from(a1).unwrap_or(u32::MAX);
                     x.ai = 0;
@@ -313,14 +308,12 @@ impl Tree {
         Ok(())
     }
 
-    /// 付けた節 `node` の段を積む（頂点を置き場の後ろに足し、文脈を外の段で解く。`inner` は節のいる marker の中身の変形）。
-    #[allow(clippy::too_many_arguments, reason = "段の元をまとめて渡す")]
+    /// 付けた節 `node` の段を積む（頂点を置き場の後ろに足し、文脈を外の段で解く）。
     fn push_mark(
         &self,
         node: u32,
         pre: &Transform,
         outer: Option<&MarkerUse>,
-        inner: &Transform,
         bufs: &mut MarkBufs<'_>,
         v: &mut dyn MarkVisit,
         b: &Budget<'_>,
@@ -342,8 +335,6 @@ impl Tree {
         bufs.steps.push(MarkStep {
             pre: *pre,
             run: Transform::IDENTITY,
-            inner: *inner,
-            run_content: Transform::IDENTITY,
             ctx,
             node,
             v0: u32::try_from(v0).unwrap_or(u32::MAX),

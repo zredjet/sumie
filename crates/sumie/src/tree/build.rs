@@ -2034,9 +2034,21 @@ fn refuse_used(
             budget.spend(cost::OP_STEP)?;
             // marker：付けた記録の marker の型紙を使い、文脈の塗りの参照先（グラデーション・pattern）を中身が使えば断る（C5）
             if op.kind == crate::tree::OP_MARKER {
-                let Some(u) = nodes.get(op.a as usize).and_then(|n| muses.get(n.marks as usize)) else { continue };
+                let Some(n) = nodes.get(op.a as usize) else { continue };
+                let Some(u) = muses.get(n.marks as usize) else { continue };
                 for &m in &u.markers {
                     let Some(r) = markers.get(m as usize) else { continue };
+                    // 型紙（pattern・marker の中身）の non-scaling-stroke の付けた要素の strokeWidth の倍率はまだ求めない：Chrome は
+                    // marker・pattern の要素の置き場所の CTM（defs と display: none の要素の transform を除く祖先の変形）· 中身の変形
+                    // · 節の変形で割る（G。入れ子の marker の 3 回目のレビュー）
+                    if kind != 0
+                        && n.flags & NON_SCALING != 0
+                        && r.ok != 0
+                        && r.stroke_units != 0
+                        && u.stroke_width > 0.0
+                    {
+                        return refuse(Later::Marker);
+                    }
                     // 描かない marker（表示の領域が空・strokeWidth の倍率が 0。stroke-width は有限で負でない）は使わない（C5 の
                     // 1 回目のレビュー）
                     if r.ok == 0 || (r.stroke_units != 0 && u.stroke_width <= 0.0) {
