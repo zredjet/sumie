@@ -40,7 +40,7 @@ determinism.md §10。入力と画素のダイジェストを版つきで凍結�
 | `input` | 入力の SVG のバイト列の BLAKE3 |
 | `parse` | 既定の設定（`ParseOptions::DEFAULT`）の `estimate_parse` の結果：`ok 手間 山 持ち続ける量` か `err 誤り`（誤りは `Debug` の字句。`parse` も同じ誤りを返す） |
 | `build` | `estimate_build` の結果（同じ書き方。読めなければ `-`） |
-| `report` | 警告（`w 種類 位置` を位置の順）と読まなかった参照（`u 中身の 16 進 位置`）の行の数と、行をつないだものの BLAKE3 |
+| `report` | 警告（`w 種類 位置` を位置の順）と読まなかった参照（`u 中身の 16 進 位置`）の行の数と、行をつないだものの BLAKE3（木を作れたら木の報告：木を作る段の警告を含む。作れなければ文書の報告。ADR-182 (1)） |
 | `needs` | 要るもの（文字・ラスターの画像・SVG の画像を `0`・`1` で） |
 | `size` | `Document::size`（Rust の `{}` の字句で `幅 高さ`）か、中身で決まるなら `content` |
 | `tree` | `build` の結果：`ok 幅 高さ`（`Tree::size`）か `err 誤り`（NotYet は木を作る段で決まる。読めなければ `-`） |
