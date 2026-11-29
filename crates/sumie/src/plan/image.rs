@@ -9,9 +9,9 @@
 //!   のと同じ。ADR-173 (3)）。pattern のタイルの中は前もって縮めず、Skia の段（「4ᵏ × 列の長さの積 ≤ 1」の最大の k）から実数の
 //!   重みの双線形で写す
 //! - **写し**：段の画素から 1/16 の重みの双線形（重みを切り捨て、乗算済みの 8 ビットに掛けた和を 256 で割って切り捨てる。
-//!   縁は延ばす）。軸に沿った正の倍率は Skia の固定小数の歩み（逆の倍率は f32、32.32 の固定小数。全部覆われた最初の列から
-//!   [`STEP_CHUNK`] 画素ごとに始めの位置を求め直し、覆われきらない列はその列から。始めの列 ＋ (x − 始め) × 刻みの閉じた式なので
-//!   範囲の描画と両立する）、回す・斜め・反転・90° も行ごとに項目の箱の左から [`STEP_CHUNK`] 画素ごとに始めの位置を f32 で求めて
+//!   縁は延ばす）。軸に沿った正の倍率は Skia の固定小数の歩み（逆の倍率は f32、32.32 の固定小数。Chrome のラスターのタイル
+//!   （[`RASTER_TILE`]）ごとに原点を移し、タイルの内の全部覆われた最初の列から [`FIXED_CHUNK`] 画素ごとに始めの位置を求め直し、
+//!   覆われきらない列はその列から。始めの列 ＋ (x − 始め) × 刻みの閉じた式なので範囲の描画と両立する。ADR-175）、回す・斜め・反転・90° も行ごとに項目の箱の左から [`STEP_CHUNK`] 画素ごとに始めの位置を f32 で求めて
 //!   32.32 で歩む（逆の行列は項を f32 に丸めて f64 で求める。ADR-173 (2)）。最近傍は軸に沿った形なら比を 1/65536 に切り捨てて
 //!   floor((x + 0.5 − tx) × 比)、ほかは位置を 2⁻¹⁶ だけ下へ寄せる
 //! - **不透明度**：乗算済みの値 × (α₈ + 1) >> 8（α₈ は畳んだ不透明度を 255 倍して四捨五入）
@@ -93,34 +93,63 @@ pub(crate) fn skia_dims(w: u32, h: u32, k: u32) -> (u32, u32) {
     (w, h)
 }
 
-/// 段の鍵（pattern のタイルの中は Skia の段をそのまま、ほかは前もって縮める段。`nearest` は段 0）。
-pub(crate) fn level_key(image: u32, src: &Src, m: &Transform, nearest: bool, in_tile: bool) -> LevelKey {
-    if in_tile {
-        LevelKey { image, k: select_tile(src, m, nearest), src: *src, skia: u32::from(!nearest) }
-    } else {
-        LevelKey { image, k: select(src, m, nearest), src: *src, skia: 0 }
+/// 画像の塗りの段の選び（段の鍵 1 つか 2 つと、2 つ目の重み）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LevelPick {
+    keys: [LevelKey; 2],
+    /// 使う鍵の数（1 か 2）
+    count: usize,
+    /// 2 つ目の段の重み（pattern のタイルの中の 3 線形。鍵が 1 つなら 0）
+    pub(crate) t: f64,
+}
+
+impl LevelPick {
+    /// 使う段の鍵（1 つか 2 つ）。
+    pub(crate) fn keys(&self) -> &[LevelKey] {
+        self.keys.get(..self.count).unwrap_or(&[])
     }
 }
 
-/// pattern のタイルの中の段（Skia の段の番号：4ᵏ × 描く幅 × 描く高さ ≤ 元の幅 × 元の高さ の最大。描く大きさは列の長さ ×
-/// 元の辺。`nearest` なら 0。Chrome と同じ。C7 の 1 回目のレビュー）。
-pub(crate) fn select_tile(src: &Src, m: &Transform, nearest: bool) -> u32 {
-    if nearest {
-        return 0;
+/// 段の選び（pattern のタイルの中は Skia の段の 3 線形、ほかは前もって縮める段。`nearest` は段 0）。タイルの外で描く大きさが
+/// 整数に丸めて 0 なら描かない（None。Chrome と同じ。C7 の 3 回目のレビュー）。
+pub(crate) fn level_pick(image: u32, src: &Src, m: &Transform, nearest: bool, in_tile: bool) -> Option<LevelPick> {
+    let one = |key: LevelKey| LevelPick { keys: [key, key], count: 1, t: 0.0 };
+    if !in_tile {
+        let k = select(src, m, nearest)?;
+        return Some(one(LevelKey { image, k, src: *src, skia: 0 }));
     }
+    if nearest {
+        return Some(one(LevelKey { image, k: 0, src: *src, skia: 0 }));
+    }
+    let key = |k: u32| LevelKey { image, k, src: *src, skia: 1 };
+    let (k, t) = tile_levels(src, m);
+    Some(if t > 0.0 { LevelPick { keys: [key(k), key(k.saturating_add(1))], count: 2, t } } else { one(key(k)) })
+}
+
+/// pattern のタイルの中の段（Skia の段の 3 線形）：L = −log₂(√(列の長さの積)) − 0.5（f32。縦横の倍率の相乗平均）が正なら、段
+/// floor(L) と次の段を端数 L − floor(L) で混ぜる（段は floor の半分を 1 × 1 までくり返したもの。最後の段より先は最後の段だけ）。
+/// L が 0 以下なら段 0 だけ。Chrome の絵と同じ（1 画素の市松を 0.69〜0.44 倍にした振れ幅の比が予測と ±0.006。C7 の 3 回目の
+/// レビュー）。
+fn tile_levels(src: &Src, m: &Transform) -> (u32, f64) {
     let sx = f32r(crate::math::hypot(m.a, m.b));
     let sy = f32r(crate::math::hypot(m.c, m.d));
-    let area = sx * sy;
-    if !(area.is_finite() && area > 0.0) {
-        return 0;
+    let scale = f32r(f32r(sx * sy).sqrt());
+    if !(scale.is_finite() && scale > 0.0 && scale < 1.0) {
+        return (0, 0.0);
     }
-    let (mut w, mut h, mut k) = (src.w, src.h, 0u32);
-    let mut q = 4.0f64;
-    while (w > 1 || h > 1) && k < 32 && q * area <= 1.0 {
-        (w, h, k) = (floor_half(w), floor_half(h), k.saturating_add(1));
-        q *= 4.0;
+    let l = f32r(f32r(-f32r(crate::math::log2(scale))) - 0.5);
+    if !(l > 0.0 && l.is_finite()) {
+        return (0, 0.0);
     }
-    k
+    let (mut w, mut h, mut last) = (src.w, src.h, 0u32);
+    while (w > 1 || h > 1) && last < 32 {
+        (w, h, last) = (floor_half(w), floor_half(h), last.saturating_add(1));
+    }
+    let n = l.floor();
+    if n >= f64::from(last) {
+        return (last, 0.0);
+    }
+    (n as u32, l - n)
 }
 
 impl Plain for LevelKey {}
@@ -130,8 +159,9 @@ pub(crate) const MODE_FIXED: u8 = 0;
 pub(crate) const MODE_GENERAL: u8 = 1;
 pub(crate) const MODE_FIXED_NEAREST: u8 = 2;
 pub(crate) const MODE_GENERAL_NEAREST: u8 = 3;
-/// pattern のタイルの中の画像：実数の重みの双線形（位置は f64、四捨五入。Chrome はタイルの中身を別の道で描く：照らした形で
-/// 全画素が ±1。`img-pattern`）
+/// pattern のタイルの中の画像：段ごとに実数の重みの双線形（位置は f64）で、2 つの段を混ぜる 3 線形（四捨五入。Chrome はタイルの
+/// 中身を別の道で描く：照らした形で全画素が ±1。`img-pattern`。[`Shader::inv`] は描く画素 → 写す部分の画素、`geom[0]` は 2 つ目の
+/// 段の重み、`stops` は 2 つの段の番号）
 pub(crate) const MODE_FLOAT: u8 = 4;
 
 /// 画素 1 つを写す手間（座標を戻し、4 点を 1/16 の重みで混ぜる。G で校正する）。
@@ -204,28 +234,35 @@ pub(crate) fn src_matrix(t: &Transform, rec: &crate::tree::PaintRec) -> Transfor
     }
 }
 
-/// 段の番号（`m` は写す部分の画素 → 描く画素。`nearest` なら 0）。
-pub(crate) fn select(src: &Src, m: &Transform, nearest: bool) -> u32 {
-    if nearest {
-        return 0;
-    }
+/// 段の番号（`m` は写す部分の画素 → 描く画素。`nearest` なら 0）。描く大きさ（列の長さ × 写す部分の辺。f32）を、0.5 を f32 で
+/// 足して floor した整数に丸めて段の大きさと比べる（Chrome と同じ。丸めて 0 なら描かない：None。最近傍も同じ。C7 の 3 回目の
+/// レビュー）。
+pub(crate) fn select(src: &Src, m: &Transform, nearest: bool) -> Option<u32> {
     let sx = f32r(crate::math::hypot(m.a, m.b));
     let sy = f32r(crate::math::hypot(m.c, m.d));
     let dw = f32r(f64::from(src.w) * sx);
     let dh = f32r(f64::from(src.h) * sy);
     if !(dw.is_finite() && dh.is_finite()) {
-        return 0;
+        return Some(0);
+    }
+    let tw = f32r(dw + 0.5).floor();
+    let th = f32r(dh + 0.5).floor();
+    if !(tw >= 1.0 && th >= 1.0) {
+        return None;
+    }
+    if nearest {
+        return Some(0);
     }
     let (mut w, mut h, mut k) = (src.w, src.h, 0u32);
     while (w > 1 || h > 1) && k < 32 {
         let (nw, nh) = (ceil_half(w), ceil_half(h));
-        if f64::from(nw) >= dw && f64::from(nh) >= dh {
+        if f64::from(nw) >= tw && f64::from(nh) >= th {
             (w, h, k) = (nw, nh, k.saturating_add(1));
         } else {
             break;
         }
     }
-    k
+    Some(k)
 }
 
 /// Skia の段の数（4ʲ × 段の幅 × 段の高さ ≤ 元の幅 × 元の高さ の最大の j：縦横の倍率の相乗平均。段 k までで止める。ADR-173 (3)）。
@@ -522,22 +559,29 @@ pub(crate) struct StepSpan {
     pub(crate) full: [i64; 2],
 }
 
-/// 固定小数の歩みを求め直す画素の数（Chrome の絵と同じ。C7 の 1 回目のレビュー）。
+/// 回す・斜め・反転・90° の固定小数の歩みを求め直す画素の数（Chrome の絵と同じ。C7 の 1 回目のレビュー）。
 pub(crate) const STEP_CHUNK: i64 = 128;
 
-/// 画像の塗りの項目（`m` は写す部分の画素 → 描く画素。`level` は段の表の番号と大きさ。`opacity` は畳んだ不透明度。逆にできなければ
-/// None）。
+/// 軸に沿う固定小数の歩みを求め直す画素の数（Skia の画像の写しの 1 回の数：(512 − 4) ÷ 2 ÷ 2。C7 の 3 回目のレビュー）。
+const FIXED_CHUNK: i64 = 127;
+
+/// Chrome のラスターのタイルの幅（256 の両側の縁 1 を除いた 254。タイル i（1 から）は i × 254 の列から描き、i × 254 ＋ 1 の
+/// 列からの画素を出す。軸に沿う歩みはタイルごとに原点を移して求め直す。C7 の 3 回目のレビュー）。
+const RASTER_TILE: i64 = 254;
+
+/// 画像の塗りの項目（`m` は写す部分の画素 → 描く画素。`level` は段の大きさ（タイルの中の 3 線形は 2 つ目の段の重み）。
+/// `opacity` は畳んだ不透明度。段の表の番号は呼び手が `stops` に入れる。逆にできなければ None）。
 #[allow(clippy::too_many_arguments, reason = "段・写し方・歩みの列")]
 pub(crate) fn shader(
     m: &Transform,
     src: &Src,
-    level: (u32, u32, u32),
+    level: (u32, u32, f64),
     nearest: bool,
     in_tile: bool,
     span: StepSpan,
     opacity: f64,
 ) -> Option<Shader> {
-    let (index, lw, lh) = level;
+    let (lw, lh, t) = level;
     // 段の画素 → 描く画素（段は元の全体に引き伸ばす）
     let ml = m.then(&Transform {
         a: f64::from(src.w) / f64::from(lw),
@@ -548,10 +592,11 @@ pub(crate) fn shader(
         f: 0.0,
     });
     let axis = ml.b == 0.0 && ml.c == 0.0 && ml.a > 0.0 && ml.d > 0.0;
-    let inv32 = invert32(&ml)?;
-    let inv64 = ml.invert()?;
+    let mut inv32 = invert32(&ml)?;
     let (mode, geom) = if in_tile && !nearest {
-        (MODE_FLOAT, [inv64.a, inv64.b, inv64.c, inv64.d, inv64.e, inv64.f])
+        // 段ごとの位置は写す部分の画素から段の比で求める（2 つの段を同じ位置で引く）
+        inv32 = m.invert()?;
+        (MODE_FLOAT, [t, 0.0, 0.0, 0.0, 0.0, 0.0])
     } else if axis && nearest {
         // 比（元 ÷ 描く）を 1/65536 に切り捨てる
         let fix = |s: f64| (65536.0 / s).floor() / 65536.0;
@@ -559,9 +604,9 @@ pub(crate) fn shader(
     } else if axis {
         let ix = f32r(1.0 / f32r(ml.a));
         let iy = f32r(1.0 / f32r(ml.d));
-        let tx = f32r(-f32r(ml.e) * ix);
         let ty = f32r(-f32r(ml.f) * iy);
-        (MODE_FIXED, [ix, tx, iy, ty, span.full[0] as f64, span.full[1] as f64])
+        // 横の逆の移動は描くときにラスターのタイルの原点から求める（`geom[1]` は移動）
+        (MODE_FIXED, [ix, f32r(ml.e), iy, ty, span.full[0] as f64, span.full[1] as f64])
     } else if nearest {
         (MODE_GENERAL_NEAREST, [span.left as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
     } else {
@@ -574,7 +619,7 @@ pub(crate) fn shader(
     Some(Shader {
         inv: inv32,
         geom,
-        stops: [index, 0],
+        stops: [0, 0],
         kind: crate::tree::GRAD_IMAGE,
         spread: mode,
         linear_rgb: 0,
@@ -585,9 +630,19 @@ pub(crate) fn shader(
 }
 
 /// 行列の項を f32 に丸め、行列式とその逆数を f64 で求めて逆にし、項を f32 に丸める（Chrome の絵と同じ：斜めの形で全画素が
-/// 同じ。逆にできなければ None）。
+/// 同じ。倍率と移動だけなら軸ごとの逆数。逆にできなければ None）。
 fn invert32(m: &Transform) -> Option<Transform> {
     let (a, b, c, d, e, f) = (f32r(m.a), f32r(m.b), f32r(m.c), f32r(m.d), f32r(m.e), f32r(m.f));
+    // 倍率と移動だけ（反転を含む）は軸ごとに f32 の逆数と移動（Chrome の絵と同じ：上下の反転の内側の全画素。C7 の 3 回目の
+    // レビュー）
+    if b == 0.0 && c == 0.0 {
+        if a == 0.0 || d == 0.0 {
+            return None;
+        }
+        let (ia, id) = (f32r(1.0 / a), f32r(1.0 / d));
+        let t = Transform { a: ia, b: 0.0, c: 0.0, d: id, e: f32r(-e * ia), f: f32r(-f * id) };
+        return t.finite().then_some(t);
+    }
     let det = a * d - b * c;
     if det == 0.0 || !det.is_finite() {
         return None;
@@ -621,9 +676,12 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
         MODE_FIXED => {
             let half = 1i64 << 31;
             let fy = fixed(f32r(f32r((y as f64 + 0.5) * g[2]) + g[3])).saturating_sub(half);
-            // 歩みの始め：全部覆われた列は最初の列から STEP_CHUNK 画素ごと、覆われきらない列はその列
-            let st = chunk_start(x, g[4] as i64, g[5] as i64);
-            let fx0 = fixed(f32r(f32r((st as f64 + 0.5) * g[0]) + g[1])).saturating_sub(half);
+            // 歩みの始め：ラスターのタイルごとに、全部覆われた列はタイルの内の最初の列から FIXED_CHUNK 画素ごと、覆われきらない列
+            // はその列。位置はタイルの原点へ移した行列で求める（逆の移動 = −(移動 − 原点) × 逆の倍率。f32）
+            let tile = raster_tile(x);
+            let st = fixed_start(x, g[4] as i64, g[5] as i64, tile);
+            let tx = f32r(-f32r(g[1] - tile as f64) * g[0]);
+            let fx0 = fixed(f32r(f32r((st.saturating_sub(tile) as f64 + 0.5) * g[0]) + tx)).saturating_sub(half);
             let fx = fx0.saturating_add(x.saturating_sub(st).saturating_mul(fixed(g[0])));
             bilinear16(s, w, h, fx.wrapping_shr(32), fy.wrapping_shr(32), (fx.wrapping_shr(28) & 15) as u32, {
                 (fy.wrapping_shr(28) & 15) as u32
@@ -635,13 +693,29 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
             texel(s, w, h, u, v)
         }
         MODE_FLOAT => {
-            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-            let u = g[0] * px + g[2] * py + g[4] - 0.5;
-            let v = g[1] * px + g[3] * py + g[5] - 0.5;
+            let t = &sh.inv;
+            let (px_, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let u = t.a * px_ + t.c * py + t.e;
+            let v = t.b * px_ + t.d * py + t.f;
             if !(u.is_finite() && v.is_finite()) {
                 return None;
             }
-            bilinear_float(s, w, h, u, v)
+            let lo = level_float(s, l, u, v);
+            let wt = g[0];
+            let acc = if wt > 0.0 {
+                let l2 = levels.get(sh.stops[1] as usize)?;
+                let start2 = usize::try_from(l2.off).ok()?;
+                let len2 = usize::try_from(u64::from(l2.w).checked_mul(u64::from(l2.h))?.checked_mul(4)?).ok()?;
+                let hi = level_float(px.get(start2..start2.checked_add(len2)?)?, l2, u, v);
+                let mut acc = [0.0f64; 4];
+                for ((c, a), b) in acc.iter_mut().zip(lo).zip(hi) {
+                    *c = a * (1.0 - wt) + b * wt;
+                }
+                acc
+            } else {
+                lo
+            };
+            round_premul(acc)
         }
         mode => {
             // 行ごとに、項目の箱の左から STEP_CHUNK 画素ごとの始めの位置を f32 で求め、32.32 の固定小数で歩む（回す・斜め・反転も
@@ -676,7 +750,7 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
 }
 
 /// 実数の重みの双線形（`u`・`v` は画素の中心を 0 にした位置。四捨五入）。
-fn bilinear_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [u32; 4] {
+fn bilinear_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [f64; 4] {
     let (u0, v0) = (u.floor(), v.floor());
     let (fx, fy) = (u - u0, v - v0);
     let (x0, y0) = (u0 as i64, v0 as i64);
@@ -689,9 +763,40 @@ fn bilinear_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [u32; 4] {
             *c += f64::from(val) * wt;
         }
     }
+    acc
+}
+
+/// 段 `l` の画素 `s` を、写す部分の画素の位置 (u, v) で実数の重みの双線形で引く（段の位置は段の比を掛けて 0.5 を引く）。
+fn level_float(s: &[u8], l: &PlanLevel, u: f64, v: f64) -> [f64; 4] {
+    let kx = f64::from(l.w) / f64::from(l.src.w.max(1));
+    let ky = f64::from(l.h) / f64::from(l.src.h.max(1));
+    bilinear_float(s, l.w, l.h, u * kx - 0.5, v * ky - 0.5)
+}
+
+/// 乗算済みの実数の色を四捨五入して 8 ビットにする（r・g・b は α を超えない）。
+fn round_premul(acc: [f64; 4]) -> [u32; 4] {
     let a = crate::math::clamp((acc[3] + 0.5).floor(), 0.0, 255.0);
     let q = |c: f64| crate::math::min(crate::math::clamp((c + 0.5).floor(), 0.0, 255.0), a) as u32;
     [q(acc[0]), q(acc[1]), q(acc[2]), a as u32]
+}
+
+/// 列 `x` を描くラスターのタイルの原点の列（[`RASTER_TILE`]：0〜254 は 0、255〜508 は 254、…）。
+fn raster_tile(x: i64) -> i64 {
+    if x <= RASTER_TILE {
+        return 0;
+    }
+    x.saturating_sub(1).checked_div(RASTER_TILE).unwrap_or(0).saturating_mul(RASTER_TILE)
+}
+
+/// 軸に沿う歩みの列 `x` の始め：`first`〜`end`（全部覆われた連なり）の内は、タイルの原点 `tile` と `first` の右の方から
+/// [`FIXED_CHUNK`] 画素ごと、外はその列。
+fn fixed_start(x: i64, first: i64, end: i64, tile: i64) -> i64 {
+    if x < first || x >= end {
+        return x;
+    }
+    let lo = first.max(tile);
+    let k = x.saturating_sub(lo).checked_div(FIXED_CHUNK).unwrap_or(0);
+    lo.saturating_add(k.saturating_mul(FIXED_CHUNK))
 }
 
 /// 列 `x` の歩みの始め：`first`〜`end`（全部覆われた連なり）の内は `first` から [`STEP_CHUNK`] 画素ごと、外はその列。

@@ -2184,17 +2184,23 @@ impl Tree {
                 {
                     let m = image::src_matrix(&t, rec);
                     let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
-                    let key = image::level_key(rec.stops[0], &src, &m, nearest, outer.is_some());
-                    let n_levels = et.levels.len() as u64;
-                    tot.plan_work = tot
-                        .plan_work
-                        .saturating_add(LEVEL_REQ_WORK)
-                        .saturating_add(cost::search(n_levels))
-                        .saturating_add(cost::copy(n_levels.saturating_mul(size_of::<(image::LevelKey, u32)>() as u64)))
-                        .saturating_add(push_cost(size_of::<image::PlanLevel>() as u64));
-                    if et.levels.get(&key)?.is_none() {
-                        let at = u32::try_from(n_levels).map_err(|_| budget.too_large())?;
-                        et.levels.insert_first(key, at)?;
+                    // 描かない極小の画像は段を作らない（計画と同じ）。タイルの中の 3 線形は段を 2 つ引く
+                    tot.plan_work = tot.plan_work.saturating_add(LEVEL_REQ_WORK);
+                    if let Some(pick) = image::level_pick(rec.stops[0], &src, &m, nearest, outer.is_some()) {
+                        for key in pick.keys() {
+                            let n_levels = et.levels.len() as u64;
+                            tot.plan_work = tot
+                                .plan_work
+                                .saturating_add(cost::search(n_levels))
+                                .saturating_add(cost::copy(
+                                    n_levels.saturating_mul(size_of::<(image::LevelKey, u32)>() as u64),
+                                ))
+                                .saturating_add(push_cost(size_of::<image::PlanLevel>() as u64));
+                            if et.levels.get(key)?.is_none() {
+                                let at = u32::try_from(n_levels).map_err(|_| budget.too_large())?;
+                                et.levels.insert_first(*key, at)?;
+                            }
+                        }
                     }
                 }
                 // pattern：計画と同じ鍵でタイルを引くか足す（窓は節の箱から：計画の項目の箱を含む。C4）
@@ -2845,22 +2851,39 @@ fn push_image(
         return Ok(None);
     }
     let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
-    let key = image::level_key(rec.stops[0], &src, &m, nearest, at.1);
-    let (w, h) = key.dims();
+    // 描く大きさが丸めて 0 なら描かない（Chrome と同じ。C7 の 3 回目のレビュー）
+    let Some(pick) = image::level_pick(rec.stops[0], &src, &m, nearest, at.1) else { return Ok(None) };
+    let Some(first) = pick.keys().first().copied() else { return Ok(None) };
+    let (w, h) = first.dims();
     let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
     let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
-    // 項目を先に作り（逆にできなければ段を作らない）、段の表の番号はあとで入れる
-    let Some(mut sh) = image::shader(&m, &src, (0, w, h), nearest, at.1, at.0, opacity) else { return Ok(None) };
-    let li = match lv.keys.get(&key)?.copied() {
-        Some(i) => i,
-        None => {
-            let i = u32::try_from(lv.levels.len()).map_err(|_| b.too_large())?;
-            lv.levels.push(image::PlanLevel { off: 0, w, h, image: rec.stops[0], k: key.k, src, skia: key.skia })?;
-            lv.keys.insert_first(key, i)?;
-            i
+    // 項目を先に作り（逆にできなければ段を作らない）、段の表の番号はあとで入れる（3 線形は 2 つ。1 つなら同じ番号）
+    let Some(mut sh) = image::shader(&m, &src, (w, h, pick.t), nearest, at.1, at.0, opacity) else { return Ok(None) };
+    for (j, key) in pick.keys().iter().enumerate() {
+        let li = match lv.keys.get(key)?.copied() {
+            Some(i) => i,
+            None => {
+                let i = u32::try_from(lv.levels.len()).map_err(|_| b.too_large())?;
+                let (kw, kh) = key.dims();
+                lv.levels.push(image::PlanLevel {
+                    off: 0,
+                    w: kw,
+                    h: kh,
+                    image: rec.stops[0],
+                    k: key.k,
+                    src,
+                    skia: key.skia,
+                })?;
+                lv.keys.insert_first(*key, i)?;
+                i
+            }
+        };
+        if j == 0 {
+            sh.stops = [li, li];
+        } else if let Some(x) = sh.stops.get_mut(1) {
+            *x = li;
         }
-    };
-    sh.stops[0] = li;
+    }
     let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
     shaders.push(sh)?;
     Ok(Some(at))
