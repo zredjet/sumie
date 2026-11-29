@@ -1,19 +1,21 @@
 //! 画像の写し（M3 の C7。ADR-114 (5)・ADR-172。Chrome の `--disable-gpu`（Skia の CPU 描画）の絵から決めた式）。
 //!
-//! - **段（mipmap）の選び方**：画像の画素 → 描く画素の行列の列の長さ（x は √(a² + b²)、y は √(c² + d²)。f32）× 画像の辺が
-//!   描く大きさ。段 k の辺は ceil の半分をくり返したもの。k は「段の幅 ≥ 描く幅、かつ段の高さ ≥ 描く高さ」の最大（拡大する
-//!   軸があれば 0）。`pixelated`・`crisp-edges` は段を使わない
+//! - **段（mipmap）の選び方**：画像の画素 → 描く画素の行列の列の長さ（x は √(a² + b²)、y は √(c² + d²)。f32）× 画像の辺を
+//!   描く大きさとし、0.5 を f32 で足して floor した整数に丸める（丸めた幅か高さが 0 なら描かない）。段 k の辺は ceil の半分を
+//!   くり返したもの。k は「段の幅 ≥ 丸めた幅、かつ段の高さ ≥ 丸めた高さ」の最大（拡大する軸があれば 0）。`pixelated`・
+//!   `crisp-edges` は段を使わない（ADR-175 (1)）
 //! - **段の画素**：元の画像から段 k の大きさ (W, H) へ前もって縮める。Skia の段 j は「4ʲ × W × H ≤ w × h」の最大（縦横の
 //!   倍率の相乗平均。段 k まで。辺は floor の半分、軸ごとに偶数は 2 つ・奇数は 1・2・1 の重みの和を重みの和で割って切り捨てる）
 //!   を作り、大きさが (W, H) と違えば実数の重みの双線形で写して四捨五入する（偶数の辺だけなら 2 × 2 の和を 4 で割って切り捨てる
-//!   のと同じ。ADR-173 (3)）。pattern のタイルの中は前もって縮めず、Skia の段（「4ᵏ × 列の長さの積 ≤ 1」の最大の k）から実数の
-//!   重みの双線形で写す
+//!   のと同じ。ADR-173 (3)）。pattern のタイルの中は前もって縮めず、Skia の段 2 つを実数の重みの双線形で引いて混ぜる 3 線形
+//!   （[`tile_levels`]。ADR-175 (3)・ADR-176 (1)）
 //! - **写し**：段の画素から 1/16 の重みの双線形（重みを切り捨て、乗算済みの 8 ビットに掛けた和を 256 で割って切り捨てる。
-//!   縁は延ばす）。軸に沿った正の倍率は Skia の固定小数の歩み（逆の倍率は f32、32.32 の固定小数。Chrome のラスターのタイル
-//!   （[`RASTER_TILE`]）ごとに原点を移し、タイルの内の全部覆われた最初の列から [`FIXED_CHUNK`] 画素ごとに始めの位置を求め直し、
-//!   覆われきらない列はその列から。始めの列 ＋ (x − 始め) × 刻みの閉じた式なので範囲の描画と両立する。ADR-175）、回す・斜め・反転・90° も行ごとに項目の箱の左から [`STEP_CHUNK`] 画素ごとに始めの位置を f32 で求めて
-//!   32.32 で歩む（逆の行列は項を f32 に丸めて f64 で求める。ADR-173 (2)）。最近傍は軸に沿った形なら比を 1/65536 に切り捨てて
-//!   floor((x + 0.5 − tx) × 比)、ほかは位置を 2⁻¹⁶ だけ下へ寄せる
+//!   縁は延ばす）。軸に沿った形（反転を含む）は Skia の固定小数の歩み（[`fixed_pos`]：逆の倍率は f32、32.32 の固定小数。Chrome
+//!   のラスターのタイル（[`RASTER_TILE`]）ごとに縦横の原点を移し、タイルの内の全部覆われた最初の列から [`FIXED_CHUNK`] 画素
+//!   （縦に覆われきらない行は [`HLINE_CHUNK`] 画素）ごとに始めの位置を求め直し、覆われきらない列はその列から。始めの列 ＋
+//!   (x − 始め) × 刻みの閉じた式なので範囲の描画と両立する。ADR-175 (2)・ADR-176 (2)）、回す・斜め・90° は行ごとに項目の箱の
+//!   左から [`STEP_CHUNK`] 画素ごとに始めの位置を f32 で求めて 32.32 で歩む（逆の行列は項を f32 に丸めて f64 で求める。
+//!   ADR-173 (2)）。最近傍は軸に沿った正の倍率なら同じ歩み、ほかは画素ごとの位置で、どちらも 2⁻¹⁶ だけ下へ寄せる
 //! - **不透明度**：乗算済みの値 × (α₈ + 1) >> 8（α₈ は畳んだ不透明度を 255 倍して四捨五入）
 //!
 //! 照らしは共有のメモ `m3-c7-image-scaling-probe.md` と `tests/svg/m3/img-*.svg`。
@@ -126,14 +128,20 @@ pub(crate) fn level_pick(image: u32, src: &Src, m: &Transform, nearest: bool, in
     Some(if t > 0.0 { LevelPick { keys: [key(k), key(k.saturating_add(1))], count: 2, t } } else { one(key(k)) })
 }
 
-/// pattern のタイルの中の段（Skia の段の 3 線形）：L = −log₂(√(列の長さの積)) − 0.5（f32。縦横の倍率の相乗平均）が正なら、段
-/// floor(L) と次の段を端数 L − floor(L) で混ぜる（段は floor の半分を 1 × 1 までくり返したもの。最後の段より先は最後の段だけ）。
+/// pattern のタイルの中の段（Skia の段の 3 線形）：L = −log₂(√(倍率の積)) − 0.5（f32。倍率は逆の行列の列の長さの逆数で、縦横の
+/// 相乗平均）が正なら、段 floor(L) と次の段を端数 L − floor(L) で混ぜる（段は floor の半分を 1 × 1 までくり返したもの。floor(L)
+/// が最後の段ちょうどなら最後の段だけ、その先は段 0）。
 /// L が 0 以下なら段 0 だけ。Chrome の絵と同じ（1 画素の市松を 0.69〜0.44 倍にした振れ幅の比が予測と ±0.006。C7 の 3 回目の
 /// レビュー）。
 fn tile_levels(src: &Src, m: &Transform) -> (u32, f64) {
-    let sx = f32r(crate::math::hypot(m.a, m.b));
-    let sy = f32r(crate::math::hypot(m.c, m.d));
-    let scale = f32r(f32r(sx * sy).sqrt());
+    // 倍率は逆の行列（項を f32 に丸める）の列の長さの逆数（回す・斜めで前向きの列の長さと違う。C7 の 4 回目のレビュー）
+    let Some(inv) = m.invert() else { return (0, 0.0) };
+    let isx = f32r(crate::math::hypot(f32r(inv.a), f32r(inv.b)));
+    let isy = f32r(crate::math::hypot(f32r(inv.c), f32r(inv.d)));
+    if !(isx > 0.0 && isy > 0.0) {
+        return (0, 0.0);
+    }
+    let scale = f32r(f32r(f32r(1.0 / isx) * f32r(1.0 / isy)).sqrt());
     if !(scale.is_finite() && scale > 0.0 && scale < 1.0) {
         return (0, 0.0);
     }
@@ -146,6 +154,10 @@ fn tile_levels(src: &Src, m: &Transform) -> (u32, f64) {
         (w, h, last) = (floor_half(w), floor_half(h), last.saturating_add(1));
     }
     let n = l.floor();
+    // 最後の段ちょうどなら最後の段だけ、その先は段を使わない（段 0。Skia と同じ。C7 の 4 回目のレビュー）
+    if n > f64::from(last) {
+        return (0, 0.0);
+    }
     if n >= f64::from(last) {
         return (last, 0.0);
     }
@@ -551,12 +563,14 @@ fn bilerp(src: &[u8], w: u32, h: u32, out: &mut [u8], nw: u32, nh: u32, budget: 
     Ok(())
 }
 
-/// 画素の歩みの列（[`shader`]）：項目の箱の左、全部覆われた最初の列と、その次の覆われきらない列（軸に沿う形。Chrome は覆いの
-/// 同じ連なりごとに歩み、全部覆われた連なりは [`STEP_CHUNK`] 画素ごとに求め直す）。
+/// 画素の歩みの列（[`shader`]）：項目の箱の左（回す形は [`STEP_CHUNK`] 画素ごとに求め直す）、軸に沿う形の全部覆われた列と行の
+/// 範囲（[`fixed_pos`]）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StepSpan {
     pub(crate) left: i64,
     pub(crate) full: [i64; 2],
+    /// 全部覆われた最初の行と、その次の覆われきらない行（縦に覆われきらない行は [`HLINE_CHUNK`] 画素ごとに求め直す）
+    pub(crate) rows: [i64; 2],
 }
 
 /// 回す・斜め・反転・90° の固定小数の歩みを求め直す画素の数（Chrome の絵と同じ。C7 の 1 回目のレビュー）。
@@ -564,6 +578,10 @@ pub(crate) const STEP_CHUNK: i64 = 128;
 
 /// 軸に沿う固定小数の歩みを求め直す画素の数（Skia の画像の写しの 1 回の数：(512 − 4) ÷ 2 ÷ 2。C7 の 3 回目のレビュー）。
 const FIXED_CHUNK: i64 = 127;
+
+/// 縦に覆われきらない行（上と下の縁の行）の歩みを求め直す画素の数（Skia は縁の行の覆いを 100 画素ずつ描く。C7 の 4 回目の
+/// レビュー）。
+const HLINE_CHUNK: i64 = 100;
 
 /// Chrome のラスターのタイルの幅（256 の両側の縁 1 を除いた 254。タイル i（1 から）は i × 254 の列から描き、i × 254 ＋ 1 の
 /// 列からの画素を出す。軸に沿う歩みはタイルごとに原点を移して求め直す。C7 の 3 回目のレビュー）。
@@ -591,22 +609,23 @@ pub(crate) fn shader(
         e: 0.0,
         f: 0.0,
     });
-    let axis = ml.b == 0.0 && ml.c == 0.0 && ml.a > 0.0 && ml.d > 0.0;
+    // 軸に沿う形（反転を含む）は固定小数の歩み。最近傍は正の倍率だけ
+    let axis = ml.b == 0.0 && ml.c == 0.0 && ml.a != 0.0 && ml.d != 0.0;
+    let axis_pos = axis && ml.a > 0.0 && ml.d > 0.0;
     let mut inv32 = invert32(&ml)?;
+    // 軸に沿う歩みの項目は逆の行列を使わず、`inv.a`・`inv.b` に全部覆われた行の範囲を入れる
+    let rows = Transform { a: span.rows[0] as f64, b: span.rows[1] as f64, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
     let (mode, geom) = if in_tile && !nearest {
         // 段ごとの位置は写す部分の画素から段の比で求める（2 つの段を同じ位置で引く）
         inv32 = m.invert()?;
         (MODE_FLOAT, [t, 0.0, 0.0, 0.0, 0.0, 0.0])
-    } else if axis && nearest {
-        // 比（元 ÷ 描く）を 1/65536 に切り捨てる
-        let fix = |s: f64| (65536.0 / s).floor() / 65536.0;
-        (MODE_FIXED_NEAREST, [fix(ml.a), ml.e, fix(ml.d), ml.f, 0.0, 0.0])
-    } else if axis {
+    } else if (axis_pos && nearest) || (axis && !nearest) {
+        // 逆の移動は描くときにラスターのタイルの原点から求める（`geom[1]`・`geom[3]` は移動）
         let ix = f32r(1.0 / f32r(ml.a));
         let iy = f32r(1.0 / f32r(ml.d));
-        let ty = f32r(-f32r(ml.f) * iy);
-        // 横の逆の移動は描くときにラスターのタイルの原点から求める（`geom[1]` は移動）
-        (MODE_FIXED, [ix, f32r(ml.e), iy, ty, span.full[0] as f64, span.full[1] as f64])
+        inv32 = rows;
+        let mode = if nearest { MODE_FIXED_NEAREST } else { MODE_FIXED };
+        (mode, [ix, f32r(ml.e), iy, f32r(ml.f), span.full[0] as f64, span.full[1] as f64])
     } else if nearest {
         (MODE_GENERAL_NEAREST, [span.left as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
     } else {
@@ -675,22 +694,16 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
     let p = match sh.spread {
         MODE_FIXED => {
             let half = 1i64 << 31;
-            let fy = fixed(f32r(f32r((y as f64 + 0.5) * g[2]) + g[3])).saturating_sub(half);
-            // 歩みの始め：ラスターのタイルごとに、全部覆われた列はタイルの内の最初の列から FIXED_CHUNK 画素ごと、覆われきらない列
-            // はその列。位置はタイルの原点へ移した行列で求める（逆の移動 = −(移動 − 原点) × 逆の倍率。f32）
-            let tile = raster_tile(x);
-            let st = fixed_start(x, g[4] as i64, g[5] as i64, tile);
-            let tx = f32r(-f32r(g[1] - tile as f64) * g[0]);
-            let fx0 = fixed(f32r(f32r((st.saturating_sub(tile) as f64 + 0.5) * g[0]) + tx)).saturating_sub(half);
-            let fx = fx0.saturating_add(x.saturating_sub(st).saturating_mul(fixed(g[0])));
+            let (fx, fy) = fixed_pos(sh, x, y);
+            let (fx, fy) = (fx.saturating_sub(half), fy.saturating_sub(half));
             bilinear16(s, w, h, fx.wrapping_shr(32), fy.wrapping_shr(32), (fx.wrapping_shr(28) & 15) as u32, {
                 (fy.wrapping_shr(28) & 15) as u32
             })
         }
         MODE_FIXED_NEAREST => {
-            let u = ((x as f64 + 0.5 - g[1]) * g[0]).floor() as i64;
-            let v = ((y as f64 + 0.5 - g[3]) * g[2]).floor() as i64;
-            texel(s, w, h, u, v)
+            let (fx, fy) = fixed_pos(sh, x, y);
+            let bias = 1i64 << 16;
+            texel(s, w, h, fx.saturating_sub(bias).wrapping_shr(32), fy.saturating_sub(bias).wrapping_shr(32))
         }
         MODE_FLOAT => {
             let t = &sh.inv;
@@ -780,6 +793,23 @@ fn round_premul(acc: [f64; 4]) -> [u32; 4] {
     [q(acc[0]), q(acc[1]), q(acc[2]), a as u32]
 }
 
+/// 軸に沿う歩みの画素 (x, y) の位置（32.32 の固定小数。画素の中心）。ラスターのタイルごとに行列の原点を移し（逆の移動 =
+/// −f32(移動 − 原点) × 逆の倍率）、横は全部覆われた列をタイルの内の最初の列から [`FIXED_CHUNK`] 画素ごと（縦に覆われきらない行は
+/// [`HLINE_CHUNK`] 画素ごと）に f32 で始めの位置を求めて歩み、覆われきらない列はその列から。縦は行ごとに f32 で求める（Chrome と
+/// 同じ。C7 の 3 回目・4 回目のレビュー）。
+fn fixed_pos(sh: &Shader, x: i64, y: i64) -> (i64, i64) {
+    let g = sh.geom;
+    let (tile_x, tile_y) = (raster_tile(x), raster_tile(y));
+    let ty = f32r(-f32r(g[3] - tile_y as f64) * g[2]);
+    let fy = fixed(f32r(f32r((y.saturating_sub(tile_y) as f64 + 0.5) * g[2]) + ty));
+    let full_row = y >= sh.inv.a as i64 && y < sh.inv.b as i64;
+    let chunk = if full_row { FIXED_CHUNK } else { HLINE_CHUNK };
+    let st = fixed_start(x, g[4] as i64, g[5] as i64, tile_x, chunk);
+    let tx = f32r(-f32r(g[1] - tile_x as f64) * g[0]);
+    let fx0 = fixed(f32r(f32r((st.saturating_sub(tile_x) as f64 + 0.5) * g[0]) + tx));
+    (fx0.saturating_add(x.saturating_sub(st).saturating_mul(fixed(g[0]))), fy)
+}
+
 /// 列 `x` を描くラスターのタイルの原点の列（[`RASTER_TILE`]：0〜254 は 0、255〜508 は 254、…）。
 fn raster_tile(x: i64) -> i64 {
     if x <= RASTER_TILE {
@@ -789,14 +819,14 @@ fn raster_tile(x: i64) -> i64 {
 }
 
 /// 軸に沿う歩みの列 `x` の始め：`first`〜`end`（全部覆われた連なり）の内は、タイルの原点 `tile` と `first` の右の方から
-/// [`FIXED_CHUNK`] 画素ごと、外はその列。
-fn fixed_start(x: i64, first: i64, end: i64, tile: i64) -> i64 {
+/// `chunk` 画素ごと、外はその列。
+fn fixed_start(x: i64, first: i64, end: i64, tile: i64, chunk: i64) -> i64 {
     if x < first || x >= end {
         return x;
     }
     let lo = first.max(tile);
-    let k = x.saturating_sub(lo).checked_div(FIXED_CHUNK).unwrap_or(0);
-    lo.saturating_add(k.saturating_mul(FIXED_CHUNK))
+    let k = x.saturating_sub(lo).checked_div(chunk).unwrap_or(0);
+    lo.saturating_add(k.saturating_mul(chunk))
 }
 
 /// 列 `x` の歩みの始め：`first`〜`end`（全部覆われた連なり）の内は `first` から [`STEP_CHUNK`] 画素ごと、外はその列。

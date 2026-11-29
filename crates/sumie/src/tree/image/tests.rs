@@ -285,6 +285,61 @@ fn images_pass_render_checks() {
     assert!(reached >= 45, "{reached}");
 }
 
+/// 広いキャンバスの画像（ラスターのタイルの境目・縁の行の歩み・縦のタイル・左右の反転・最近傍の歩み）、pattern のタイルの中の
+/// 3 線形（2 つの段）と最後の段より先、丸めて 0 の画像も、範囲の描画が全体の切り出しと同じで、見積もり ≥ 実際（C7 の 4 回目の
+/// レビュー）。
+#[test]
+fn wide_images_pass_render_checks() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let (wide, tall, u64_, u8_) = (url(300, 3), url(3, 300), url(64, 64), url(8, 8));
+    let wrap =
+        |body: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"600\">{body}</svg>");
+    let docs = [
+        format!(
+            "<image href=\"{wide}\" x=\"3.3\" y=\"5.25\" width=\"590\" height=\"30.5\" preserveAspectRatio=\"none\"/><image href=\"{tall}\" x=\"5.25\" y=\"100.7\" width=\"40\" height=\"490\" preserveAspectRatio=\"none\"/>"
+        ),
+        format!(
+            "<g transform=\"translate(596.6 0) scale(-1 1)\"><image href=\"{wide}\" x=\"3.3\" y=\"5\" width=\"590\" height=\"30\" preserveAspectRatio=\"none\"/></g><image href=\"{wide}\" x=\"3.3\" y=\"300.5\" width=\"590.7\" height=\"30\" preserveAspectRatio=\"none\" style=\"image-rendering:pixelated\"/>"
+        ),
+        format!(
+            "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"70\" height=\"70\"><image href=\"{u64_}\" x=\"10\" y=\"10\" width=\"64\" height=\"64\" transform=\"rotate(30 30 30) scale(0.8 0.25)\" preserveAspectRatio=\"none\"/><image href=\"{u8_}\" x=\"0.335\" y=\"0.335\" width=\"0.2\" height=\"0.2\" preserveAspectRatio=\"none\"/></pattern><rect width=\"600\" height=\"300\" fill=\"url(#p)\"/><image href=\"{u8_}\" x=\"4.25\" y=\"400\" width=\"0.4\" height=\"10\" preserveAspectRatio=\"none\"/>"
+        ),
+    ];
+    let mut reached = 0;
+    for doc in &docs {
+        for head in [[0u8, 0, 0, 0], [1, 1, 2, 3], [2, 5, 7, 1], [4, 2, 0, 9], [8, 40, 40, 0], [6, 13, 3, 2]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(wrap(doc).as_bytes());
+            let out = crate::fuzzing::render_ops_with(&data, &res);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{doc} {head:?}");
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 15, "{reached}");
+    // ラスターのタイルの境目（254・255・508・509）と縁の行をまたぐ範囲が、全体の切り出しとビット単位で同じ
+    for doc in &docs[..2] {
+        let src = wrap(doc);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&res, &Never).unwrap();
+        let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+        let mut full = vec![0u8; 600 * 600 * 4];
+        p.render(&mut PixmapMut::new(&mut full, 600, 600, 600 * 4).unwrap(), &Never).unwrap();
+        for (x, y, w, h) in
+            [(250u32, 0u32, 10u32, 40u32), (253, 250, 4, 12), (300, 4, 211, 3), (505, 298, 6, 40), (1, 5, 599, 2)]
+        {
+            let mut part = vec![0u8; (w * h * 4) as usize];
+            let rect = crate::render::PixelRect { x, y, width: w, height: h };
+            p.render_region(rect, &mut PixmapMut::new(&mut part, w, h, (w * 4) as usize).unwrap(), &Never).unwrap();
+            for r in 0..h {
+                let a = ((y + r) * 600 + x) as usize * 4;
+                let b = (r * w) as usize * 4;
+                assert_eq!(&full[a..a + w as usize * 4], &part[b..b + w as usize * 4], "{x} {y} {w} {h} row {r}");
+            }
+        }
+    }
+}
+
 /// ファズの画像のデコーダの誤りの道（Invalid・Limit・Unsupported と、α を超える画素の切り詰め）も確かめの終わりまで落ちない。
 #[test]
 fn fuzz_decoder_paths_are_checked() {
@@ -393,6 +448,31 @@ fn images_follow_chrome_at_weight_boundaries() {
         (
             "flip-y",
             &[((50, 17), [149, 240, 81, 255]), ((64, 32), [197, 170, 46, 255]), ((71, 32), [219, 170, 55, 255])],
+        ),
+        // C7 の 4 回目のレビュー：縁の行は 100 画素ごと（行 5・35）、左右の反転も軸に沿う歩み（行 56・57）
+        (
+            "wide-edges",
+            &[
+                ((385, 5), [179, 185, 203, 255]),
+                ((229, 35), [180, 171, 178, 255]),
+                ((309, 57), [110, 203, 67, 255]),
+                ((722, 56), [144, 139, 96, 255]),
+            ],
+        ),
+        // 縦のラスターのタイルも原点を移す
+        (
+            "tall-tile",
+            &[((39, 524), [238, 97, 197, 255]), ((24, 303), [126, 117, 117, 255]), ((31, 303), [114, 131, 140, 255])],
+        ),
+        // 最近傍の軸に沿う形もタイルごとに 127 画素ずつ歩む
+        (
+            "wide-nearest",
+            &[((499, 15), [141, 124, 230, 255]), ((308, 25), [197, 10, 27, 255]), ((499, 22), [141, 124, 230, 255])],
+        ),
+        // pattern のタイルの中の 3 線形の倍率は逆の行列の列の長さから
+        (
+            "pattern-rotated",
+            &[((34, 4), [113, 138, 114, 255]), ((104, 4), [113, 138, 114, 255]), ((34, 74), [113, 138, 114, 255])],
         ),
     ];
     for (name, pts) in cases {

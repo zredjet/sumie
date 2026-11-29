@@ -2814,14 +2814,18 @@ fn level_tables<'b>(
 fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::StepSpan {
     let p = tree.path(n);
     let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut it = p.coords.iter();
     while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
         let q = t.apply(Point::new(x, y));
         x0 = crate::math::min(x0, q.x);
         x1 = crate::math::max(x1, q.x);
+        y0 = crate::math::min(y0, q.y);
+        y1 = crate::math::max(y1, q.y);
     }
     let full = if x0.is_finite() && x1.is_finite() { [x0.ceil() as i64, x1.floor() as i64] } else { [left, left] };
-    image::StepSpan { left, full }
+    let rows = if y0.is_finite() && y1.is_finite() { [y0.ceil() as i64, y1.floor() as i64] } else { [0, 0] };
+    image::StepSpan { left, full, rows }
 }
 
 /// 画像の段の表と鍵（[`push_image`]）。
