@@ -168,7 +168,7 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   切らない形（Chrome は値で描き方が違う。M3 は `NotYet`（Viewport）。ADR-169 (2)）
 - [ ] G：不透明度の畳みの Chrome との差：自分の塗りが none でない line（Chrome は塗りと線の両方とみなして畳まない）、行き先の効かない
   clip-path の群の外の群（Chrome は畳む）、表示の領域で切る svg の中の畳まない層の丸め（段の数で積もる。7 段で 3）（ADR-169 (5)・ADR-171 (4)）
-- [ ] G：画像（C7。ADR-172）：計画の段 0 の画素を木と共有するか見える範囲に切る（今は写す。描く段は木を借りない）・transform-box の要る画像（今は `NotYet`）・画素ごとの写しと前もって縮める手間の係数の校正・slice の前もって縮める丸めの 1 列 ±8 と 45° の内側の 3% の差（既知の差）・1 列だけが 1/16 の境目でずれる形と patternTransform で拡大した pattern の中の画像（ADR-173）・壊れた data: の URL を Chrome のように描かずに警告にするか（今は `Invalid`。Kura の扱いと合わせて決める）
+- [ ] G：画像（C7。ADR-172）：計画の段 0 の画素を木と共有するか見える範囲に切る（今は写す。描く段は木を借りない）・transform-box の要る画像（今は `NotYet`）・画素ごとの写しと前もって縮める手間の係数の校正・slice の前もって縮める丸めの 1 列 ±8 と 45° の内側の 3% の差（既知の差）・1 列だけが 1/16 の境目でずれる形と patternTransform で拡大した pattern の中の画像（ADR-173）・壊れた画像の扱い（Chrome は壊れた data: の URL・読めない中身・`#` の href に壊れた画像のアイコンを描く。今は前の 2 つを `Invalid` で断り、`#` は描かない。断るか描かずに警告にするかを Kura の扱いと合わせてユーザーが決める。ADR-174 (4)）・照合の道具が外を指す画像の文書を外す範囲（参照されない defs・display:none の中の画像でも外す。道具だけ）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
   要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）

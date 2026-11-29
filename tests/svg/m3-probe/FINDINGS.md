@@ -180,6 +180,9 @@
   - C7 の 1 回目のレビューの照らし（ADR-173）：preserveAspectRatio の縮めた幅は f32 の 高さ ÷ (高さ ÷ 幅)（逆の比を掛けると 1 ulp
     ずれて 4/3 倍の境目の列がまるごと違う）。歩みは全部覆われた最初の列から 128 画素ごとに求め直す。回す形も 32.32 で歩む。細い画像の
     Skia の段は相乗平均。pattern のタイルの中は Skia の段から実数の双線形。属性の width・height が `auto`・壊れた値なら描かない
+  - C7 の 2 回目のレビューの照らし（ADR-174）：読まない画像（外を指す・`#` の・href のない）も width・height があれば群の
+    objectBoundingBox に入る（`tests/svg/m3/img-bbox-unread.svg`）。壊れた data: の URL・読めない中身・`#` の href には壊れた画像の
+    アイコンを描く（外を指す href・空・href なしは描かない）
 
 ## 細い線
 

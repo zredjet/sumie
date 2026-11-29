@@ -138,6 +138,7 @@ impl<'s> Document<'s> {
     pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）。文字は M5
     pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error>;
 }
+#[non_exhaustive]                                      // 外では Resources::NONE・with_images・default で作る（C7 の 2 回目のレビュー）
 pub struct Resources<'a> {                             // Resources::NONE・Resources::with_images（M3 の C7。ADR-172）
     pub fonts: &'a FontSet,                            // M5 で足す
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01）
