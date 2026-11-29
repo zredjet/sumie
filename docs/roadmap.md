@@ -147,7 +147,7 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 - [ ] 層の計画（積み上げの最大）・描く途中で確保しない
 - [ ] グループの `opacity`・`clipPath`・`mask`（輝度・アルファ）・`mix-blend-mode`・`isolation`
 - [ ] `marker`（`orient`・単位・`viewBox`・`context-fill`・`context-stroke`）
-- [x] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16・ADR-172〜ADR-179。レビュー 7 回）。壊れた画像は描かずに警告（ADR-180）
+- [x] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16・ADR-172〜ADR-179。レビュー 7 回）。壊れた画像は描かずに警告（ADR-180・ADR-181）
 - [ ] 知らない要素と `foreignObject` の警告（FR-ST-02・requirements §4。M2 のレビューで見つけた漏れ。ADR-98 (11)）
 - [ ] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形・3 次元の変形の関数（2 次元に潰す）・`display: contents`・`transform-box`・rect の論理の大きさ・`clip-path` の基本の形と `shape()`・`mask` のまとめの url の形（M2 は NotYet。ADR-102 (6)(7)・ADR-113 (1)。`offset` と CSS の画像の層は M7）
 - [ ] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline）は既知の差にして、描かずに
@@ -168,7 +168,7 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   切らない形（Chrome は値で描き方が違う。M3 は `NotYet`（Viewport）。ADR-169 (2)）
 - [ ] G：不透明度の畳みの Chrome との差：自分の塗りが none でない line（Chrome は塗りと線の両方とみなして畳まない）、行き先の効かない
   clip-path の群の外の群（Chrome は畳む）、表示の領域で切る svg の中の畳まない層の丸め（段の数で積もる。7 段で 3）（ADR-169 (5)・ADR-171 (4)）
-- [ ] G：画像（C7。ADR-172）：計画の段 0 の画素を木と共有するか見える範囲に切る（今は写す。描く段は木を借りない）・transform-box の要る画像（今は `NotYet`）・画素ごとの写しと前もって縮める手間の係数の校正・slice の前もって縮める丸めの 1 列 ±8 と 45° の内側の 3% の差（既知の差）・1/16 の境目でずれる残りの形（不透明度の層・viewBox で 2 倍した meet など：最大 7〜11。ADR-173・ADR-175）・変形を重ねた形（use の x・y と transform、入れ子の svg の viewBox、g の translate の中の画像など）のラスターのタイルの原点の丸め（Chrome は原点を行列のいちばん外で足す：最大 15。ADR-177 (3)）と clip-path で切った画像の歩みの始め（Chrome は clip の全部覆われた最初の列から歩み直す。矩形は最大 15、円などの反エイリアスの clip は中の画素も変わり最大 23：丸く切ったアイコンでよく出る）（ADR-176 (5)・ADR-178 (5)）・画像の縁の部分の被覆の ±1（Chrome は画像の塗りの縁を別の式で混ぜる）・回す画像の歩みとラスターのタイルの関わり（未確認）・照らしの窓の大きさとラスターのタイルの大きさ（800×600 以上で 256。ほかは未確認）（ADR-175・ADR-176）・照合の道具が外を指す画像の文書を外す範囲（参照されない defs・display:none の中の画像でも外す。道具だけ）・SVG の transform 属性の数をすべて f32 で読むか（Chrome は f32。今は rotate の角度だけ f32。画像に限らずすべての図形の値に効くのでユーザーが決める。ADR-179 (2)）・照合の道具のデコーダの gAMA・iCCP・EXIF の向き（Chrome は直す。道具だけ。Kura のデコーダの扱いと合わせて決める。ADR-179 (5)）
+- [ ] G：画像（C7。ADR-172）：計画の段 0 の画素を木と共有するか見える範囲に切る（今は写す。描く段は木を借りない）・transform-box の要る画像（今は `NotYet`）・画素ごとの写しと前もって縮める手間の係数の校正・slice の前もって縮める丸めの 1 列 ±8 と 45° の内側の 3% の差（既知の差）・1/16 の境目でずれる残りの形（不透明度の層・viewBox で 2 倍した meet など：最大 7〜11。ADR-173・ADR-175）・変形を重ねた形（use の x・y と transform、入れ子の svg の viewBox、g の translate の中の画像など）のラスターのタイルの原点の丸め（Chrome は原点を行列のいちばん外で足す：最大 15。ADR-177 (3)）と clip-path で切った画像の歩みの始め（Chrome は clip の全部覆われた最初の列から歩み直す。矩形は最大 15、円などの反エイリアスの clip は中の画素も変わり最大 23：丸く切ったアイコンでよく出る）（ADR-176 (5)・ADR-178 (5)）・画像の縁の部分の被覆の ±1（Chrome は画像の塗りの縁を別の式で混ぜる）・回す画像の歩みとラスターのタイルの関わり（未確認）・照らしの窓の大きさとラスターのタイルの大きさ（800×600 以上で 256。ほかは未確認）（ADR-175・ADR-176）・照合の道具が外を指す画像の文書を外す範囲（参照されない defs・display:none の中の画像でも外す。道具だけ）・SVG の transform 属性の数をすべて f32 で読むか（Chrome は f32。今は rotate の角度だけ f32。画像に限らずすべての図形の値に効くのでユーザーが決める。ADR-179 (2)）・デコーダの `Invalid` と `Unsupported` の分け方（照合の道具のデコーダは PNG・JPEG・GIF の頭でない中身を `Unsupported` にして文書全体を断る。Kura のデコーダと合わせて M7 で決める。ADR-181 (5)）・照合の道具のデコーダの gAMA・iCCP・EXIF の向き（Chrome は直す。道具だけ。Kura のデコーダの扱いと合わせて決める。ADR-179 (5)）
 - [ ] G：型紙（marker・pattern の中身）の non-scaling-stroke の付けた要素の strokeWidth の marker（M3 は `NotYet`）を、marker・pattern の
   要素の置き場所の CTM（defs と display: none の要素自身の transform を除く祖先の変形）で割って描く。mask の中身の non-scaling-stroke
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
