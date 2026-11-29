@@ -1404,8 +1404,8 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
 
 /// ファズと変異の画像のデコーダ（M3 の C7。ADR-172）：MIME の型 `image/x-sumie-fuzz` だけを読む（ほかは `Unsupported`）。
 /// 本体の頭の 3 バイトが幅・高さ（1〜24。道 6 は 300〜555 × 256〜511 の大きな画像：塊ごとの払いを通す）と誤りの道（1 は `size`
-/// が `Invalid`、2 は `decode` が `Invalid`、3 は `Limit`、4 は r・g・b が α を超える画素を書く、5 は `decode` が
-/// `Unsupported`）、残りを RGBA8 の乗算済みとしてくり返し書く。
+/// が `Invalid`、2 は `decode` が書きかけてから `Invalid`、3 は `Limit`、4 は r・g・b が α を超える画素を書く、5 は `decode` が
+/// `Unsupported`、7 は `size` が幅 0、8 は `decode` が `Limit`）、残りを RGBA8 の乗算済みとしてくり返し書く。
 pub struct FuzzDecoder;
 
 /// ファズの画像のデコーダの識別子。
@@ -1426,6 +1426,7 @@ impl crate::ImageDecoder for FuzzDecoder {
         match mode {
             1 => Err(crate::ImageError::Invalid),
             3 => Err(crate::ImageError::Limit),
+            7 => Ok(crate::PixelSize { width: 0, height: u32::from(h % 24).saturating_add(1) }),
             6 => Ok(crate::PixelSize {
                 width: u32::from(w).saturating_add(300),
                 height: u32::from(h).saturating_add(256),
@@ -1440,8 +1441,15 @@ impl crate::ImageDecoder for FuzzDecoder {
     fn decode(&self, _mime: &str, data: &[u8], out: &mut crate::PixmapMut<'_>) -> Result<(), crate::ImageError> {
         let mode = data.get(2).copied().unwrap_or(0);
         match mode {
-            2 => return Err(crate::ImageError::Invalid),
+            2 => {
+                // 書きかけの画素は描かれない（壊れた画像。ADR-180）
+                if let Some(row) = out.row_mut(0) {
+                    row.fill(255);
+                }
+                return Err(crate::ImageError::Invalid);
+            }
             5 => return Err(crate::ImageError::Unsupported),
+            8 => return Err(crate::ImageError::Limit),
             _ => {}
         }
         let body = data.get(3..).unwrap_or(&[]);
@@ -1558,7 +1566,10 @@ pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
                 return out(Check::Violation("同じ入力で断りが違う"), &m, false);
             }
             match x {
-                Error::Unsupported(_) | Error::Invalid(_) => {
+                // デコーダの `decode` の上限は見積もりの約束の外（デコーダの誤り。ADR-172 (2)）
+                Error::Unsupported(_)
+                | Error::Invalid(_)
+                | Error::Limit(crate::error::LimitError { resource: crate::error::Resource::ImageDecoder, .. }) => {
                     // 断った道でも、断るまでの手間・山 ≤ 見積もりで、見積もりを上限にして作っても同じに断る（まだ描かない塗りの
                     // 断りは木を作り終えてから。ADR-150。C4 の 3 回目のレビュー）
                     if wa.work > est.work || wa.peak > est.peak_bytes {
@@ -1644,7 +1655,12 @@ fn render_ops_tree(
     }
     let tree = match built {
         Ok(t) => t,
-        Err(Error::Unsupported(_) | Error::Invalid(_)) => {
+        // デコーダの `decode` の上限は見積もりの約束の外（デコーダの誤り。ADR-172 (2)）
+        Err(
+            Error::Unsupported(_)
+            | Error::Invalid(_)
+            | Error::Limit(crate::error::LimitError { resource: crate::error::Resource::ImageDecoder, .. }),
+        ) => {
             // 断った道でも、断るまでの手間・山 ≤ 見積もり（ADR-150。C4 の 3 回目のレビュー）
             if bw.work > be.work || bw.peak > be.peak_bytes {
                 return Err(Some("木を作る段の見積もりが断るまでの実際を下回る"));

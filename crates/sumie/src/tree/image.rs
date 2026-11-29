@@ -40,9 +40,10 @@ struct ImageEntry {
     len: u32,
     /// 同じ値の先頭の要素の記録の番号（自分が先頭なら自分）
     rep: u32,
-    /// 画像の番号（[`ImageRec`]。読むまでと壊れた画像は NONE）
+    /// 画像の番号（[`ImageRec`]。読むまでと、大きさの分からない壊れた画像は NONE）
     rec: u32,
-    /// 壊れた画像なら 1（同じ値の続きは先頭と同じ。描かずに警告）
+    /// 壊れた画像なら 1（同じ値の続きは先頭と同じ。描かずに警告。`decode` が壊れていると言った画像は `rec` の大きさを外接
+    /// 矩形に使う）
     broken: u32,
     pad: u32,
 }
@@ -81,11 +82,23 @@ pub(crate) struct Images<'b> {
 }
 
 impl Images<'_> {
-    /// 要素 `node` の画像の番号（読んでいなければ None）。
-    pub(crate) fn of(&self, node: u32) -> Option<u32> {
+    /// 要素 `node` の記録（なければ None）。
+    fn entry(&self, node: u32) -> Option<&ImageEntry> {
         let e = self.entries.as_slice();
         let i = lower_bound(e, |x| x.node < node);
-        e.get(i).filter(|x| x.node == node).map(|x| x.rec).filter(|&r| r != NONE)
+        e.get(i).filter(|x| x.node == node)
+    }
+
+    /// 要素 `node` の画像の番号（読んでいない・壊れた画像なら None）。
+    pub(crate) fn of(&self, node: u32) -> Option<u32> {
+        self.entry(node).filter(|x| x.broken == 0).map(|x| x.rec).filter(|&r| r != NONE)
+    }
+
+    /// 要素 `node` の、大きさの分かる壊れた画像（デコーダが大きさを言い、`decode` で壊れていると言った）の大きさ（Chrome は
+    /// 描かないが、width・height の auto をこの大きさにした表示の領域を外接矩形に入れる。ADR-181 (1)）。
+    pub(crate) fn broken_size(&self, node: u32) -> Option<(u32, u32)> {
+        let e = self.entry(node).filter(|x| x.broken != 0 && x.rec != NONE)?;
+        self.recs.get(e.rec as usize).map(|r| (r.w, r.h))
     }
 }
 
@@ -161,7 +174,7 @@ fn entries<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, Imag
     Ok(out)
 }
 
-/// 画像 1 つの大きさ（バイト数。0 と幅か高さの 0 は読まない：デコーダの誤り）。
+/// 画像 1 つの大きさ（バイト数。幅か高さが 0 の画像は壊れた画像として読まない）。
 fn image_bytes(w: u32, h: u32) -> Option<u64> {
     u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)
 }
@@ -341,9 +354,8 @@ pub(crate) fn decode_all<'b>(
                 if let Some(err) = error_of(err, pos, Stage::Build) {
                     return Err(err);
                 }
-                // 壊れた画像：画素の置き場は残るが、どの要素も指さない
+                // 壊れた画像：描かない（画素の置き場と大きさは残る。大きさは外接矩形に使う）
                 if let Some(x) = list.get_mut(i) {
-                    x.rec = NONE;
                     x.broken = 1;
                 }
             }

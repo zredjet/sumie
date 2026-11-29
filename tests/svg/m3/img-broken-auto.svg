@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="128">
+  <rect width="100%" height="100%" fill="#7f7f7f"/>
+  <clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>
+  <mask id="m" maskUnits="objectBoundingBox" x="0" y="0" width="0.5" height="1"><rect width="96" height="128" fill="white"/></mask>
+  <g clip-path="url(#c)"><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAYAAAA7MK6iAAAAKklEQVR4nP/////////////////////////////////////////////////////eVtY4AAAAAElFTkSuQmCC" x="40" y="0"/><rect x="0" y="0" width="40" height="28" fill="blue"/></g>
+  <g clip-path="url(#c)"><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAYAAAA7MK6iAAAAKklEQVR4nP/////////////////////////////////////////////////////eVtY4AAAAAElFTkSuQmCC" x="40" y="32" width="15"/><rect x="0" y="32" width="40" height="28" fill="blue"/></g>
+  <g mask="url(#m)"><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAYAAAA7MK6iAAAAKklEQVR4nP/////////////////////////////////////////////////////eVtY4AAAAAElFTkSuQmCC" x="40" y="64" height="60"/><rect x="0" y="64" width="40" height="28" fill="blue"/></g>
+  <g clip-path="url(#c)"><image href="data:image/png;base64,Q" x="40" y="96"/><rect x="0" y="96" width="40" height="28" fill="blue"/></g>
+</svg>

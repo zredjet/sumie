@@ -2227,25 +2227,26 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     }
     let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
     let y = g.used(G_Y, basis(Axis::Y)).unwrap_or(0.0);
-    // 読まない画像（外を指す・href のない）と壊れた画像（`#` の href を含む。ADR-180）は描かないが、width と height があれば
-    // 表示の領域を群の外接矩形に入れる（Chrome と同じ。auto は画像の大きさが分からないので入れない。C7 の 2 回目のレビュー）
+    let (uw, uh) = (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y)));
+    let shown = |w: f64, h: f64| w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite();
+    // 読まない画像（外を指す・href のない）と壊れた画像（`#` の href を含む。ADR-180）は描かないが、表示の領域を群の外接矩形に
+    // 入れる（Chrome と同じ）：width と height があればその大きさ、`decode` で壊れていると言われた画像は auto を画像の大きさに
+    // して（ADR-181 (1)）。ほかの auto は画像の大きさが分からないので入れない（C7 の 2 回目のレビュー）
     let Some((ri, rec)) = read else {
-        if let (Some(w), Some(h)) = (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y)))
-            && w > 0.0
-            && h > 0.0
+        let size = match out.images.broken_size(item.node) {
+            Some((iw, ih)) => Some(used_image_size(uw, uh, f64::from(iw), f64::from(ih))),
+            None => uw.zip(uh),
+        };
+        if let Some((w, h)) = size
+            && shown(w, h)
         {
             image_bbox(out, Rect { x0: x, y0: y, x1: x + w, y1: y + h });
         }
         return Ok(());
     };
     let (iw, ih) = (f64::from(rec.w), f64::from(rec.h));
-    let (w, h) = match (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y))) {
-        (None, None) => (iw, ih),
-        (Some(w), None) => (w, w * ih / iw),
-        (None, Some(h)) => (h * iw / ih, h),
-        (Some(w), Some(h)) => (w, h),
-    };
-    if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+    let (w, h) = used_image_size(uw, uh, iw, ih);
+    if !shown(w, h) {
         return Ok(());
     }
     let n = d.xml.node(item.node);
@@ -2381,6 +2382,17 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
         }
     }
     Ok(false)
+}
+
+/// 画像の width・height（None は auto）を画像の大きさ `iw` × `ih` で決める（両方 auto は画像の大きさ、片方だけなら縦横の比。
+/// Chrome と同じ）。
+fn used_image_size(w: Option<f64>, h: Option<f64>, iw: f64, ih: f64) -> (f64, f64) {
+    match (w, h) {
+        (None, None) => (iw, ih),
+        (Some(w), None) => (w, w * ih / iw),
+        (None, Some(h)) => (h * iw / ih, h),
+        (Some(w), Some(h)) => (w, h),
+    }
 }
 
 /// 画像の表示の領域を、開いた群の clip-path・mask の objectBoundingBox の箱に入れる（hidden も入る。値が有限のときだけ）。

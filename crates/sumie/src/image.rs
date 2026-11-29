@@ -1,7 +1,8 @@
 //! 画像のデコーダの口と、`data:` の URL の読み（層 0。ADR-16・ADR-172・FR-IMG-01・02）。
 //!
 //! - 呼び手が [`ImageDecoder`] を [`Resources`] で渡す。渡さなければ、描く木に入りうる `<image>` は `Unsupported`（今の Kura と
-//!   同じ）。デコーダの中の手間・確保・中止は呼び手の責め（勘定の外。FR-LIM-05）。出力の置き場はこちらで確保して数える
+//!   同じ。href が `#` で始まるものは壊れた画像として警告にするので除く。ADR-180）。デコーダの中の手間・確保・中止は呼び手の
+//!   責め（勘定の外。FR-LIM-05）。出力の置き場はこちらで確保して数える
 //! - `data:` の URL は WHATWG の URL と Fetch の data: URL の決まりで自前で読む（[`data_url`]）。外を指す href は読まない
 
 pub(crate) mod data_url;
@@ -14,7 +15,7 @@ pub trait ImageDecoder: Sync {
     /// 報告に入る識別子（版に入る。例 `png-rs-dec/1`）。同じ識別子なら、同じ入力から同じ画素を返すこと（D1）
     fn id(&self) -> &str;
     /// 画像の大きさ（`mime` は data: の URL の MIME の型の本体（小文字の `type/subtype`）、`data` は URL を解いたバイト列）。
-    /// `estimate_build` と `build` が呼ぶ
+    /// `estimate_build` と `build` が呼ぶ。幅か高さが 0 なら壊れた画像（[`ImageError::Invalid`] と同じに描かずに警告）
     fn size(&self, mime: &str, data: &[u8]) -> Result<PixelSize, ImageError>;
     /// 読む。`out` は [`ImageDecoder::size`] の大きさで、透明にしてある。RGBA8 の乗算済みで書く（r・g・b が α を超える画素は
     /// 木を作る段が α に切り詰める）

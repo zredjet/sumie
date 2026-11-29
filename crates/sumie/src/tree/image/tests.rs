@@ -47,7 +47,7 @@ impl ImageDecoder for TestPng {
         if mime == "image/x-zero" {
             return Ok(PixelSize { width: 0, height: 3 });
         }
-        if mime == "image/x-bad-decode" {
+        if mime == "image/x-bad-decode" || mime == "image/x-decode-limit" {
             return Ok(PixelSize { width: 2, height: 2 });
         }
         let (width, height) = png_stored::size(data).ok_or(ImageError::Invalid)?;
@@ -60,6 +60,9 @@ impl ImageDecoder for TestPng {
             // 途中まで書いてから壊れていると言う（書いた画素を描かない）
             out.data.fill(255);
             return Err(ImageError::Invalid);
+        }
+        if mime == "image/x-decode-limit" {
+            return Err(ImageError::Limit);
         }
         let stride = out.stride();
         png_stored::decode(data, out.data, stride).ok_or(ImageError::Invalid)
@@ -266,6 +269,11 @@ fn image_errors_map_to_document_errors() {
     assert!(
         matches!(err("data:image/x-limit,x"), Some(Error::Limit(l)) if l.resource == crate::Resource::ImageDecoder)
     );
+    // `decode` の上限は木を作る段の誤り（見積もりは通る）
+    assert!(matches!(
+        err("data:image/x-decode-limit,x"),
+        Some(Error::Limit(l)) if l.resource == crate::Resource::ImageDecoder && l.stage == crate::Stage::Build
+    ));
 }
 
 #[test]
@@ -430,7 +438,7 @@ fn wide_images_pass_render_checks() {
 /// ファズの画像のデコーダの誤りの道（Invalid・Limit・Unsupported と、α を超える画素の切り詰め）も確かめの終わりまで落ちない。
 #[test]
 fn fuzz_decoder_paths_are_checked() {
-    for mode in 0u8..7 {
+    for mode in 0u8..9 {
         let body = [5u8, 7, mode, 200, 10, 30, 100, 0, 0, 0, 255];
         let href = format!("data:image/x-sumie-fuzz;base64,{}", png_stored::base64(&body));
         let doc = svg(&format!(
@@ -725,4 +733,36 @@ fn many_broken_images_fit_build_estimates() {
     let only = svg(&"<image href=\"#a\" width=\"2\" height=\"2\"/>".repeat(400));
     let t = build_with(&only, &Resources::NONE).unwrap();
     assert_eq!(t.report().warnings().count(), 400);
+}
+
+/// `decode` で壊れていると言われた画像（大きさは読める）は描かないが、width・height の auto を画像の大きさにした表示の領域を
+/// 外接矩形に入れる。大きさの分からない壊れた画像の auto は入れない（Chrome の画素。`tests/svg/m3/img-broken-auto.svg`。
+/// ADR-181 (1)）。
+#[test]
+fn broken_images_with_known_size_count_in_bounding_boxes() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let path = format!("{}/../../tests/svg/m3/img-broken-auto.svg", env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(&path).unwrap();
+    let t = build_with(&src, &res).unwrap();
+    assert_eq!(t.report().warnings().filter(|w| w.kind == WarningKind::BrokenImage).count(), 4);
+    let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+    let (w, h) = (96usize, 128usize);
+    let mut px = vec![0u8; w * h * 4];
+    p.render(&mut PixmapMut::new(&mut px, w as u32, h as u32, w * 4).unwrap(), &Never).unwrap();
+    let (blue, gray) = ([0, 0, 255, 255], [127, 127, 127, 255]);
+    for ((x, y), want) in [
+        ((34, 10), blue),
+        ((35, 10), gray),
+        ((26, 40), blue),
+        ((27, 40), [63, 63, 191, 255]),
+        ((28, 40), gray),
+        ((39, 70), blue),
+        ((40, 70), gray),
+        ((19, 100), blue),
+        ((20, 100), gray),
+    ] {
+        let i = (y * w + x) * 4;
+        assert_eq!(&px[i..i + 4], &want, "({x}, {y})");
+    }
 }
