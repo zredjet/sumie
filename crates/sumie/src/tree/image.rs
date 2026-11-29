@@ -174,7 +174,7 @@ fn entries<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, Imag
     Ok(out)
 }
 
-/// 画像 1 つの大きさ（バイト数。幅か高さが 0 の画像は壊れた画像として読まない）。
+/// 画像 1 つの大きさ（バイト数。あふれれば None。幅か高さが 0 の画像は [`size_of_image`] が壊れた画像にした）。
 fn image_bytes(w: u32, h: u32) -> Option<u64> {
     u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)
 }

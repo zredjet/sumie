@@ -355,8 +355,8 @@ fn shadow_flags<'b>(
     Ok(out)
 }
 
-/// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。data: のラスターの画像と、`#` で始まる href
-/// （image なら壊れた画像。Chrome は壊れた画像のアイコンを描く。ADR-174 (4)・ADR-180）なら真。
+/// 画像の種類を決める（feImage の `#` の参照は要素への辺で数えるので、ここでは要るものにしない）。data: のラスターの画像と、
+/// `#` で始まる href（image なら壊れた画像。ADR-174 (4)・ADR-180）なら真。
 fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: &Budget<'_>) -> Result<bool, Error> {
     let Some(v) = image_href(doc, input, n, budget)? else { return Ok(false) };
     let v = super::trim_ws(v, budget)?;

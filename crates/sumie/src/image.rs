@@ -39,7 +39,7 @@ pub enum ImageError {
 #[derive(Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct Resources<'a> {
-    /// 画像のデコーダ（なければ `<image>` は `Unsupported`。ADR-16・FR-IMG-01）
+    /// 画像のデコーダ（なければ `<image>` は `Unsupported`。href が `#` で始まるものは壊れた画像の警告。ADR-16・FR-IMG-01・ADR-180）
     pub images: Option<&'a dyn ImageDecoder>,
 }
 

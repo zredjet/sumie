@@ -2204,7 +2204,8 @@ fn visit(
 /// 画像の要素の節（C7。ADR-172）：表示の領域（x・y・width・height。auto は画像の大きさ、片方だけなら画像の縦横の比）に
 /// preserveAspectRatio で画像を合わせ、表示の領域との交わりの矩形を画像の塗りで塗る節を 1 つ作る（slice は表示の領域で切る。
 /// overflow は効かない：Chrome と同じ）。外接矩形は表示の領域（clip-path・mask の objectBoundingBox）。clipPath の中の画像と、
-/// 読んでいない画像（外を指す・href がない）は描かない。
+/// 読んでいない画像（外を指す・href がない）と壊れた画像（`#` の href を含む。報告の警告は木を作る段の初めに積んだ。ADR-180・
+/// ADR-181）は描かない。
 #[inline(never)]
 fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let budget = budget_ref(budget);

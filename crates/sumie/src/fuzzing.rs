@@ -1566,10 +1566,15 @@ pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
                 return out(Check::Violation("同じ入力で断りが違う"), &m, false);
             }
             match x {
-                // デコーダの `decode` の上限は見積もりの約束の外（デコーダの誤り。ADR-172 (2)）
+                // デコーダの `decode` の上限（木を作る段）は見積もりの約束の外（デコーダの誤り。ADR-172 (2)。`size` の上限は見積もりの段で
+                // 決まるので、木を作る段で出れば崩れ）
                 Error::Unsupported(_)
                 | Error::Invalid(_)
-                | Error::Limit(crate::error::LimitError { resource: crate::error::Resource::ImageDecoder, .. }) => {
+                | Error::Limit(crate::error::LimitError {
+                    resource: crate::error::Resource::ImageDecoder,
+                    stage: crate::error::Stage::Build,
+                    ..
+                }) => {
                     // 断った道でも、断るまでの手間・山 ≤ 見積もりで、見積もりを上限にして作っても同じに断る（まだ描かない塗りの
                     // 断りは木を作り終えてから。ADR-150。C4 の 3 回目のレビュー）
                     if wa.work > est.work || wa.peak > est.peak_bytes {
@@ -1655,11 +1660,16 @@ fn render_ops_tree(
     }
     let tree = match built {
         Ok(t) => t,
-        // デコーダの `decode` の上限は見積もりの約束の外（デコーダの誤り。ADR-172 (2)）
+        // デコーダの `decode` の上限（木を作る段）は見積もりの約束の外（デコーダの誤り。ADR-172 (2)。`size` の上限は見積もりの段で
+        // 決まるので、木を作る段で出れば崩れ）
         Err(
             Error::Unsupported(_)
             | Error::Invalid(_)
-            | Error::Limit(crate::error::LimitError { resource: crate::error::Resource::ImageDecoder, .. }),
+            | Error::Limit(crate::error::LimitError {
+                resource: crate::error::Resource::ImageDecoder,
+                stage: crate::error::Stage::Build,
+                ..
+            }),
         ) => {
             // 断った道でも、断るまでの手間・山 ≤ 見積もり（ADR-150。C4 の 3 回目のレビュー）
             if bw.work > be.work || bw.peak > be.peak_bytes {

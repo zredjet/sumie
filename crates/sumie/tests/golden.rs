@@ -403,7 +403,8 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
         Ok(d) => {
             // M2 の段：木を作る段の断り（NotYet は build で決まる）・倍率 1 の Tree::estimate・左上の 64 × 64 の範囲の見積もり
             // （単位 4 の 2 回目のレビュー）
-            match d.build(&res(), &sumie::Never) {
+            let built = d.build(&res(), &sumie::Never);
+            match &built {
                 Ok(t) => {
                     tree = format!("ok {} {}", t.size().width, t.size().height);
                     let ropts = sumie::RenderOptions::DEFAULT;
@@ -425,13 +426,18 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
                 }
                 Err(e) => tree = format!("err {e:?}"),
             }
+            // 木を作れたら木の報告（文書の段の報告に木を作る段の警告を足したもの。壊れた画像。ADR-182 (1)）
+            let rep = match &built {
+                Ok(t) => t.report(),
+                Err(_) => d.report(),
+            };
             let mut text = String::new();
             let mut n = 0usize;
-            for w in d.report().warnings() {
+            for w in rep.warnings() {
                 text.push_str(&format!("w {:?} {:?}\n", w.kind, w.position));
                 n += 1;
             }
-            for u in d.report().unread_refs() {
+            for u in rep.unread_refs() {
                 let hex: String = u.href.iter().map(|b| format!("{b:02x}")).collect();
                 text.push_str(&format!("u {hex} {}\n", u.position));
                 n += 1;

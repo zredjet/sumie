@@ -35,7 +35,7 @@ pub enum WarningKind {
     IgnoredProperty,
     /// 壊れた画像（描く木に入りうる `<image>` の data: の URL が解けない・呼び手のデコーダが壊れていると言うか大きさを 0 と
     /// 言う・href が `#` で始まる。描かなかった。位置は `<image>` の要素。要素ごとに 1 つ。描く木に「入りうる」で数えるので、
-    /// 大きさ 0 などで木が描かない画像にも載りうる。ADR-180・ADR-181）
+    /// 大きさ 0・`visibility: hidden` など、木が描かない画像にも載りうる。ADR-180・ADR-181）
     BrokenImage,
 }
 
