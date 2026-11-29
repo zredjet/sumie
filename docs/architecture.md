@@ -128,7 +128,7 @@ impl Report {
 }
 pub struct Warning { pub kind: WarningKind, pub position: Option<u64> }        // #[non_exhaustive]
 pub struct UnreadRef<'a> { pub href: &'a [u8], pub position: u64 }            // #[non_exhaustive]
-pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, … }
+pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, …, BrokenImage }  // 壊れた画像（ADR-180）
 
 impl<'s> Document<'s> {
     pub fn size(&self) -> Option<Size>;                 // ユーザー単位の幅・高さ（None は中身で決まる＝木が要る。ADR-63 (3)）
@@ -160,7 +160,7 @@ pub trait ImageDecoder: Sync {
     fn size(&self, mime: &str, data: &[u8]) -> Result<PixelSize, ImageError>;   // estimate_build が使う
     fn decode(&self, mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError>;  // RGBA8 乗算済み
 }
-pub enum ImageError { Unsupported, Invalid, Limit }    // Unsupported（ImageFormat）・Invalid（Image）・Limit（ImageDecoder）に移す。位置は <image>（ADR-172 (2)）
+pub enum ImageError { Unsupported, Invalid, Limit }    // Unsupported（ImageFormat）・Limit（ImageDecoder）に移す。Invalid は描かずに警告（BrokenImage）。位置は <image>（ADR-172 (2)・ADR-180）
 // PixmapMut・PixelSize は層 0 の pixmap に置く（デコーダの出力に使う）。PixmapMut::stride・row_mut でデコーダが書く
 // デコーダの中の手間・確保・中止は呼び手の責め（勘定の外。FR-LIM-05）。出力のバッファはこちらで確保して数える
 // data: の URL の base64 は自前で解く。拡大縮小は自前で決定的に（preserveAspectRatio・image-rendering）
