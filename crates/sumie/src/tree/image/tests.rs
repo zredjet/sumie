@@ -378,3 +378,35 @@ fn images_follow_chrome_at_weight_boundaries() {
         }
     }
 }
+
+/// 読まない画像（外を指す・`#` の・href のない）も、width と height があれば群の objectBoundingBox に入る（Chrome と同じ：
+/// 青の矩形は外接矩形 60 × 44 の半分で切られ、x 10〜29・y 10〜21 だけが見える。C7 の 2 回目のレビュー）。
+#[test]
+fn unread_images_count_in_bounding_boxes() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    for href in [" href=\"nonexistent.png\"", " href=\"#nonexistent\"", ""] {
+        let src = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"48\"><rect width=\"100%\" height=\"100%\" \
+             fill=\"#7f7f7f\"/><clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\"><rect width=\"0.5\" \
+             height=\"0.5\"/></clipPath><g clip-path=\"url(#c)\"><image{href} width=\"60\" height=\"44\"/><rect x=\"10\" \
+             y=\"10\" width=\"20\" height=\"20\" fill=\"blue\"/></g></svg>"
+        );
+        let t = build_with(&src, &res).unwrap();
+        let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+        let mut px = vec![0u8; 64 * 48 * 4];
+        let mut out = PixmapMut::new(&mut px, 64, 48, 64 * 4).unwrap();
+        p.render(&mut out, &Never).unwrap();
+        for ((x, y), want) in [
+            ((10, 10), [0, 0, 255, 255]),
+            ((29, 21), [0, 0, 255, 255]),
+            ((30, 21), [127, 127, 127, 255]),
+            ((29, 22), [127, 127, 127, 255]),
+        ] {
+            let i = (y * 64 + x) * 4;
+            assert_eq!(&px[i..i + 4], &want, "{href} ({x}, {y})");
+        }
+        // 読んでいないのでデコーダの識別子は報告に載らない
+        assert!(t.report().image_decoder().is_none(), "{href}");
+    }
+}

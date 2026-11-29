@@ -69,7 +69,7 @@ pub(crate) struct Images<'b> {
     entries: MVec<'b, ImageEntry>,
     pub(crate) recs: MVec<'b, ImageRec>,
     pub(crate) px: MVec<'b, u8>,
-    /// 読んだ画像があればデコーダの識別子
+    /// 画像を 1 つでも読んだか（報告にデコーダの識別子を載せる）
     pub(crate) used: bool,
 }
 

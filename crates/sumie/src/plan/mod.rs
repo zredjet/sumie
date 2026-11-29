@@ -2847,6 +2847,10 @@ fn push_image(
     let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
     let key = image::level_key(rec.stops[0], &src, &m, nearest, at.1);
     let (w, h) = key.dims();
+    let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
+    let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
+    // 項目を先に作り（逆にできなければ段を作らない）、段の表の番号はあとで入れる
+    let Some(mut sh) = image::shader(&m, &src, (0, w, h), nearest, at.1, at.0, opacity) else { return Ok(None) };
     let li = match lv.keys.get(&key)?.copied() {
         Some(i) => i,
         None => {
@@ -2856,9 +2860,7 @@ fn push_image(
             i
         }
     };
-    let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
-    let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
-    let Some(sh) = image::shader(&m, &src, (li, w, h), nearest, at.1, at.0, opacity) else { return Ok(None) };
+    sh.stops[0] = li;
     let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
     shaders.push(sh)?;
     Ok(Some(at))

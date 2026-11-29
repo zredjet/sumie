@@ -2,7 +2,7 @@
 
 //! data: の URL の読みの試験（WHATWG の Fetch の data: URL processor の例と、壊れた形）。
 
-use super::data_url::{Parsed, bytes_bound, is_data, parse, work_bound};
+use super::data_url::{BYTE_WORK, Parsed, bytes_bound, is_data, mime_is_svg, parse, work_bound};
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::error::Stage;
@@ -92,4 +92,76 @@ fn work_and_bytes_within_bounds() {
         assert!(budget.peak() <= bytes_bound(v.len() as u64), "{:?}", v);
         drop(r);
     }
+}
+
+/// `mime_is_svg`（読む段。確保しない 1 度のなめ）と `parse` の MIME の型の本体が、空白・FF・`;`・base64 の印・大文字の混ざった
+/// 形で同じ答えを返す（C7 の 2 回目のレビュー）。
+#[test]
+fn svg_mime_matches_parse() {
+    let parts: &[&str] = &[
+        "image/svg+xml",
+        "IMAGE/SVG+XML",
+        " ",
+        "\x0c",
+        "\t",
+        ";",
+        "base64",
+        ";base64",
+        " ;base64",
+        "x",
+        "image/",
+        "svg+xml",
+        "=",
+    ];
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut seen = 0usize;
+    let mut stack: Vec<Vec<usize>> = vec![vec![]];
+    while let Some(ix) = stack.pop() {
+        let mime: String = ix.iter().map(|&i| parts[i]).collect();
+        let v = format!("data:{mime},");
+        let want =
+            matches!(parse(v.as_bytes(), &budget).unwrap(), Parsed::Data(d) if d.mime.as_slice() == b"image/svg+xml");
+        assert_eq!(mime_is_svg(v.as_bytes(), &budget).unwrap(), want, "{v:?}");
+        seen += 1;
+        if ix.len() < 4 {
+            for i in 0..parts.len() {
+                let mut next = ix.clone();
+                next.push(i);
+                stack.push(next);
+            }
+        }
+    }
+    assert!(seen > 30_000);
+    // 長い引数・長い頭の空白でも決まる（前は 128 バイトを超えると偽だった）
+    let long = format!("data:image/svg+xml;charset=utf-8;x={},<svg/>", "a".repeat(150));
+    assert!(mime_is_svg(long.as_bytes(), &budget).unwrap());
+    let lead = format!("data:{}image/svg+xml,<svg/>", " ".repeat(300));
+    assert!(mime_is_svg(lead.as_bytes(), &budget).unwrap());
+    // `,` がない・`#` が先なら偽
+    assert!(!mime_is_svg(b"data:image/svg+xml", &budget).unwrap());
+    assert!(!mime_is_svg(b"data:image/svg+xml#,x", &budget).unwrap());
+}
+
+/// スキームの中のタブと改行・長い MIME の型の走査も払う（1 回の払いは中止の間隔の内。C7 の 2 回目のレビュー）。
+#[test]
+fn long_scans_are_paid() {
+    let n = 100_000usize;
+    let tabs = format!("d{}ata:,x", "\t".repeat(n));
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    assert!(is_data(tabs.as_bytes(), &budget).unwrap());
+    assert!(budget.work() >= n as u64 * BYTE_WORK, "{}", budget.work());
+    assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
+    // 型が合わなければすぐ偽（長く走査しない）。`;` のあとの長い引数は `,` まで払いながら走査する
+    let params = format!("data:image/svg+xml;{},x", "a".repeat(n));
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    assert!(mime_is_svg(params.as_bytes(), &budget).unwrap());
+    assert!(budget.work() >= n as u64 * BYTE_WORK);
+    assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
+    let mime = format!("data:{}/{},x", "a".repeat(n), "a".repeat(n));
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    assert!(matches!(parse(mime.as_bytes(), &budget).unwrap(), Parsed::Data(_)));
+    // 型と副型の token の確かめ・`/` と `;` の探しも払う（頭と尻の空白の 2 回を超える）
+    assert!(budget.work() >= 4 * n as u64 * BYTE_WORK, "{}", budget.work());
+    assert!(budget.work() <= work_bound(mime.len() as u64));
+    assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
 }

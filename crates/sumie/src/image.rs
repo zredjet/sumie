@@ -33,8 +33,10 @@ pub enum ImageError {
     Limit,
 }
 
-/// 木を作る段に渡す資源（M5 でフォントの集まりを足す）。
+/// 木を作る段に渡す資源（M5 でフォントの集まりを足す。欄を足しても呼び手が壊れないよう、外では `NONE`・`with_images`・
+/// `default` で作る）。
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct Resources<'a> {
     /// 画像のデコーダ（なければ `<image>` は `Unsupported`。ADR-16・FR-IMG-01）
     pub images: Option<&'a dyn ImageDecoder>,

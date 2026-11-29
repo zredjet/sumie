@@ -2202,8 +2202,7 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     if item.mode == MODE_CLIP {
         return Ok(());
     }
-    let Some(ri) = out.images.of(item.node) else { return Ok(()) };
-    let Some(rec) = out.images.recs.get(ri as usize).copied() else { return Ok(()) };
+    let read = out.images.of(item.node).and_then(|ri| out.images.recs.get(ri as usize).copied().map(|r| (ri, r)));
     budget.spend(cost::OP_STEP.saturating_mul(16))?;
     let vp = item.viewport;
     let basis = |axis: Axis| -> Option<f64> {
@@ -2218,6 +2217,17 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     }
     let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
     let y = g.used(G_Y, basis(Axis::Y)).unwrap_or(0.0);
+    // 読まない画像（外を指す・`#` の・href のない）は描かないが、width と height があれば表示の領域を群の外接矩形に入れる
+    // （Chrome と同じ。auto は画像の大きさが分からないので入れない。C7 の 2 回目のレビュー）
+    let Some((ri, rec)) = read else {
+        if let (Some(w), Some(h)) = (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y)))
+            && w > 0.0
+            && h > 0.0
+        {
+            image_bbox(out, Rect { x0: x, y0: y, x1: x + w, y1: y + h });
+        }
+        return Ok(());
+    };
     let (iw, ih) = (f64::from(rec.w), f64::from(rec.h));
     let (w, h) = match (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y))) {
         (None, None) => (iw, ih),
@@ -2249,14 +2259,7 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
         x1: f64::from(dst[0] + dst[2]),
         y1: f64::from(dst[1] + dst[3]),
     };
-    // clip-path・mask の objectBoundingBox の箱は表示の領域（hidden も入る）
-    if out.bbox_need > 0
-        && let Some(o) = out.open.as_mut_slice().last_mut()
-        && [view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite())
-    {
-        o.bbox = o.bbox.union(&view);
-        o.sbox = o.sbox.union(&view);
-    }
+    image_bbox(out, view);
     if !(r.x1 > r.x0 && r.y1 > r.y0) {
         return Ok(());
     }
@@ -2365,6 +2368,17 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
         }
     }
     Ok(false)
+}
+
+/// 画像の表示の領域を、開いた群の clip-path・mask の objectBoundingBox の箱に入れる（hidden も入る。値が有限のときだけ）。
+fn image_bbox(out: &mut Out<'_>, view: Rect) {
+    if out.bbox_need > 0
+        && let Some(o) = out.open.as_mut_slice().last_mut()
+        && [view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite())
+    {
+        o.bbox = o.bbox.union(&view);
+        o.sbox = o.sbox.union(&view);
+    }
 }
 
 /// 画像の描く矩形と写す元の矩形（x・y・幅・高さ。f32）を preserveAspectRatio で合わせる（`view` は表示の領域、`img` は画像の

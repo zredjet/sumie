@@ -1310,9 +1310,10 @@ fn broken(w: &crate::doc::Watch) -> bool {
 
 /// data: の URL の読み（ファズの `data_url` の対象。M3 の C7。ADR-172）。確かめること：勘定が崩れない（1 回の払いが中止の
 /// 間隔を超えない・返しすぎない・確保をすべて返す）、手間と確保の山が値の長さの式以下、同じ入力で同じ結果、data: の URL かの
-/// 判定（`is_data`）と読みの結果が合う、MIME の型の本体が小文字の `type/subtype`、本体が値より長くならない。
+/// 判定（`is_data`）と読みの結果が合う、MIME の型が SVG かの判定（`mime_is_svg`）と読んだ型の本体が合う、MIME の型の本体が
+/// 小文字の `type/subtype`、本体が値より長くならない。
 pub fn data_url_ops(data: &[u8]) -> Check {
-    use crate::image::data_url::{Parsed, bytes_bound, is_data, parse, work_bound};
+    use crate::image::data_url::{Parsed, bytes_bound, is_data, mime_is_svg, parse, work_bound};
     fn tie<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
         b
     }
@@ -1329,7 +1330,12 @@ pub fn data_url_ops(data: &[u8]) -> Check {
                     .iter()
                     .chain(u.body.as_slice())
                     .fold(0xcbf2_9ce4_8422_2325u64, |h, &c| (h ^ u64::from(c)).wrapping_mul(0x0000_0100_0000_01b3));
-                (if ok_mime { 2 } else { 3 }, u.body.len() as u64, m.len() as u64, [h, 0])
+                (
+                    if ok_mime { 2 } else { 3 },
+                    u.body.len() as u64,
+                    m.len() as u64,
+                    [h, u64::from(m == b"image/svg+xml")],
+                )
             }
         })
     };
@@ -1358,6 +1364,17 @@ pub fn data_url_ops(data: &[u8]) -> Check {
     }
     if a.0 == 3 {
         return Check::Violation("MIME の型の本体が小文字の type/subtype でない");
+    }
+    let b4 = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let Ok(svg_like) = mime_is_svg(data, tie(&b4)) else {
+        return Check::Violation("MIME の型が SVG かの判定が誤りを返した");
+    };
+    if b4.max_spend() >= CANCEL_INTERVAL || b4.over_released() || b4.bytes() != 0 {
+        return Check::Violation("MIME の型が SVG かの判定の勘定が崩れた");
+    }
+    // 壊れた URL（base64 が解けない）は型の本体を返さないので比べない
+    if (a.0 == 0 && svg_like) || (a.0 == 2 && svg_like != (a.3[1] == 1)) {
+        return Check::Violation("MIME の型が SVG かの判定と読みが合わない");
     }
     if a.1 > len {
         return Check::Violation("data: の URL の本体が値より長い");

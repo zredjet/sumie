@@ -1,6 +1,7 @@
 //! 中止の間と手間の係数の計測（`sumie-tools latency`）。敵対的な入力を作って `sumie::parse` に通し、手間（単位）・実時間・
 //! 1 単位あたりの実時間・中止の印を読む間の実時間の最大を表にする（FR-LIM-04・FR-LIM-05・NFR-05・NFR-06）。払わない長い
-//! ループは、単位で見る検査では見えず、ここで「中止の印を読む間」が延びて見える（レビューで見つかった形を集めた）。
+//! ループは、単位で見る検査では見えず、ここで「中止の印を読む間」が延びて見える（レビューで見つかった形を集めた）。画像の形は
+//! 読む段から計画の段まで通し、段ごとに測る（C7）。
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -251,6 +252,126 @@ fn cases(scale: usize) -> Vec<(&'static str, Vec<u8>)> {
     out
 }
 
+/// 画像の形の計測のデコーダ（本体の「幅x高さ」を大きさとして返し、画素は書かない。デコーダの中の手間は勘定の外なので、
+/// 計る間に入れない。C7 の 2 回目のレビュー）。
+struct FlatDecoder;
+
+impl sumie::ImageDecoder for FlatDecoder {
+    fn id(&self) -> &str {
+        "sumie-tools/latency-flat/1"
+    }
+
+    fn size(&self, _mime: &str, data: &[u8]) -> Result<sumie::PixelSize, sumie::ImageError> {
+        let s = std::str::from_utf8(data).map_err(|_| sumie::ImageError::Invalid)?;
+        let (w, h) = s.split_once('x').ok_or(sumie::ImageError::Invalid)?;
+        let n = |v: &str| v.parse::<u32>().map_err(|_| sumie::ImageError::Invalid);
+        Ok(sumie::PixelSize { width: n(w)?, height: n(h)? })
+    }
+
+    fn decode(&self, _mime: &str, _data: &[u8], _out: &mut sumie::PixmapMut<'_>) -> Result<(), sumie::ImageError> {
+        Ok(())
+    }
+}
+
+/// 画像の形（読む・木の見積もり・木・計画の段を通す。C7 の 2 回目のレビューの形：スキームの中の長いタブ・長い MIME の型・
+/// MIME の型の中の長いタブ・大きな画像の段 0 と段 1 の写し・slice の写す部分）。
+fn image_cases(scale: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let n = |base: usize| base.saturating_mul(scale).max(1);
+    let doc = |w: u32, h: u32, body: &str| {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">{body}</svg>").into_bytes()
+    };
+    let img = |href: &str, attrs: &str| format!("<image href=\"{href}\" {attrs}/>");
+    vec![
+        (
+            "画像：スキームの中の長いタブ",
+            doc(
+                8,
+                8,
+                &img(&format!("d{}ata:image/x-flat,8x8", "&#9;".repeat(n(3_500_000))), "width=\"8\" height=\"8\""),
+            ),
+        ),
+        (
+            "画像：長い MIME の型",
+            doc(
+                8,
+                8,
+                &img(&format!("data:{}/{},8x8", "a".repeat(n(3_000_000)), "a".repeat(n(3_000_000))), "width=\"8\""),
+            ),
+        ),
+        (
+            "画像：MIME の型の中の長いタブ",
+            doc(8, 8, &img(&format!("data:image/x-flat{},8x8", "&#9;".repeat(n(3_500_000))), "width=\"8\"")),
+        ),
+        ("画像：4000×3000 を 1:1（段 0 の写し）", doc(100, 100, &img("data:image/x-flat,4000x3000", ""))),
+        (
+            "画像：4096² を半分（段 1 の写し）",
+            doc(100, 100, &img("data:image/x-flat,4096x4096", "width=\"2048\" height=\"2048\"")),
+        ),
+        (
+            "画像：slice の写す部分",
+            doc(
+                100,
+                100,
+                &img(
+                    "data:image/x-flat,4000x3000",
+                    "width=\"4000\" height=\"300\" preserveAspectRatio=\"xMidYMid slice\"",
+                ),
+            ),
+        ),
+    ]
+}
+
+/// `f` を走らせ、中止の印を読む間の最大（ms）を返す（終わりまでの間も締める）。
+fn gap_of<T>(meter: &GapMeter, f: impl FnOnce(&GapMeter) -> T) -> (T, f64) {
+    if let Ok(mut s) = meter.state.lock() {
+        *s = (Instant::now(), 0.0);
+    }
+    let r = f(meter);
+    sumie::Cancel::cancelled(meter);
+    (r, meter.state.lock().map(|s| s.1).unwrap_or(0.0))
+}
+
+/// 画像の形を読む段から計画の段まで通し、段ごとの中止を読む間の最大を表にする。
+fn run_images(scale: usize, filter: Option<&str>) {
+    let opts = sumie::ParseOptions::DEFAULT;
+    let res = sumie::Resources::with_images(&FlatDecoder);
+    println!();
+    println!("| 画像の入力 | バイト | 読む（ms） | 木の見積もり（ms） | 木（ms） | 計画（ms） | 結果 |");
+    println!("|---|---|---|---|---|---|---|");
+    for (name, data) in image_cases(scale) {
+        if filter.is_some_and(|f| !name.contains(f)) {
+            continue;
+        }
+        let meter = GapMeter { state: Mutex::new((Instant::now(), 0.0)) };
+        let mut gaps = [0.0f64; 4];
+        let result = (|| {
+            let (doc, g) = gap_of(&meter, |m| sumie::parse(&data, &opts, m));
+            gaps[0] = g;
+            let doc = doc.map_err(|e| format!("読む：{e:?}"))?;
+            let (est, g) = gap_of(&meter, |m| doc.estimate_build(&res, m));
+            gaps[1] = g;
+            est.map_err(|e| format!("木の見積もり：{e:?}"))?;
+            let (tree, g) = gap_of(&meter, |m| doc.build(&res, m));
+            gaps[2] = g;
+            let tree = tree.map_err(|e| format!("木：{e:?}"))?;
+            let (plan, g) = gap_of(&meter, |m| tree.plan(&sumie::RenderOptions::DEFAULT, m));
+            gaps[3] = g;
+            plan.map_err(|e| format!("計画：{e:?}"))?;
+            Ok::<String, String>("計画まで".to_string())
+        })()
+        .unwrap_or_else(|e| e);
+        println!(
+            "| {name} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {} |",
+            data.len(),
+            gaps[0],
+            gaps[1],
+            gaps[2],
+            gaps[3],
+            result.chars().take(60).collect::<String>()
+        );
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     check_args(args, &["--scale", "--filter"], &[], 0)?;
     let scale = num_arg::<usize>(args, "--scale", 1)?;
@@ -285,5 +406,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             result.chars().take(60).collect::<String>()
         );
     }
+    run_images(scale, filter);
     Ok(())
 }

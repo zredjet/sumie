@@ -816,8 +816,8 @@ pub(crate) fn build(
                 Some(a) => Some(a),
                 None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
             };
-            // feImage の外の画像は、<image> と同じに読まなかった参照でなく要るもの（呼び手の画像のデコーダ）にする
-            // （文書の 1 回目のレビュー）
+            // feImage の外の画像は、読まなかった参照でなく要るもの（呼び手の画像のデコーダ）にする（文書の 1 回目のレビュー。
+            // <image> の外の画像は C7 から読まなかった参照：上の画像の href の枝）
             let a = match a {
                 Some(a)
                     if local == b"feImage"

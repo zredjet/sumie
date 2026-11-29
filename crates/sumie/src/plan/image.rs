@@ -3,13 +3,17 @@
 //! - **段（mipmap）の選び方**：画像の画素 → 描く画素の行列の列の長さ（x は √(a² + b²)、y は √(c² + d²)。f32）× 画像の辺が
 //!   描く大きさ。段 k の辺は ceil の半分をくり返したもの。k は「段の幅 ≥ 描く幅、かつ段の高さ ≥ 描く高さ」の最大（拡大する
 //!   軸があれば 0）。`pixelated`・`crisp-edges` は段を使わない
-//! - **段の画素**：元の画像から段 k の大きさ (W, H) へ前もって縮める。Skia の段 j = floor(log2(min(w/W, h/H)))（2 未満なら 0。
-//!   辺は floor の半分、軸ごとに偶数は 2 つ・奇数は 1・2・1 の重みの和を重みの和で割って切り捨てる）を作り、大きさが (W, H) と
-//!   違えば実数の重みの双線形で写して四捨五入する（偶数の辺だけなら 2 × 2 の和を 4 で割って切り捨てるのと同じ）
+//! - **段の画素**：元の画像から段 k の大きさ (W, H) へ前もって縮める。Skia の段 j は「4ʲ × W × H ≤ w × h」の最大（縦横の
+//!   倍率の相乗平均。段 k まで。辺は floor の半分、軸ごとに偶数は 2 つ・奇数は 1・2・1 の重みの和を重みの和で割って切り捨てる）
+//!   を作り、大きさが (W, H) と違えば実数の重みの双線形で写して四捨五入する（偶数の辺だけなら 2 × 2 の和を 4 で割って切り捨てる
+//!   のと同じ。ADR-173 (3)）。pattern のタイルの中は前もって縮めず、Skia の段（「4ᵏ × 列の長さの積 ≤ 1」の最大の k）から実数の
+//!   重みの双線形で写す
 //! - **写し**：段の画素から 1/16 の重みの双線形（重みを切り捨て、乗算済みの 8 ビットに掛けた和を 256 で割って切り捨てる。
-//!   縁は延ばす）。軸に沿った正の倍率は Skia の固定小数の歩み（逆の倍率は f32、32.32 の固定小数、始めの列 ＋ (x − 始め) ×
-//!   刻みの閉じた式。範囲の描画と両立する）、ほかは画素ごとに f32 の位置（逆の行列は f64 で求めて f32 に丸める）。最近傍は
-//!   軸に沿った形なら比を 1/65536 に切り捨てて floor((x + 0.5 − tx) × 比)
+//!   縁は延ばす）。軸に沿った正の倍率は Skia の固定小数の歩み（逆の倍率は f32、32.32 の固定小数。全部覆われた最初の列から
+//!   [`STEP_CHUNK`] 画素ごとに始めの位置を求め直し、覆われきらない列はその列から。始めの列 ＋ (x − 始め) × 刻みの閉じた式なので
+//!   範囲の描画と両立する）、回す・斜め・反転・90° も行ごとに項目の箱の左から [`STEP_CHUNK`] 画素ごとに始めの位置を f32 で求めて
+//!   32.32 で歩む（逆の行列は項を f32 に丸めて f64 で求める。ADR-173 (2)）。最近傍は軸に沿った形なら比を 1/65536 に切り捨てて
+//!   floor((x + 0.5 − tx) × 比)、ほかは位置を 2⁻¹⁶ だけ下へ寄せる
 //! - **不透明度**：乗算済みの値 × (α₈ + 1) >> 8（α₈ は畳んだ不透明度を 255 倍して四捨五入）
 //!
 //! 照らしは共有のメモ `m3-c7-image-scaling-probe.md` と `tests/svg/m3/img-*.svg`。
@@ -224,7 +228,7 @@ pub(crate) fn select(src: &Src, m: &Transform, nearest: bool) -> u32 {
     k
 }
 
-/// Skia の段の数（2^j × 段の辺 ≤ 元の辺の最大の j。段 k までで止める）。
+/// Skia の段の数（4ʲ × 段の幅 × 段の高さ ≤ 元の幅 × 元の高さ の最大の j：縦横の倍率の相乗平均。段 k までで止める。ADR-173 (3)）。
 fn skia_levels(w0: u32, h0: u32, w: u32, h: u32, k: u32) -> u32 {
     // 4ʲ × 段の幅 × 段の高さ ≤ 元の幅 × 元の高さ の最大（縦横の倍率の相乗平均。片方の軸が 1 に張り付く細い画像でも Chrome と同じ）
     let (big, small) = (u128::from(w0).saturating_mul(u128::from(h0)), u128::from(w).saturating_mul(u128::from(h)));
@@ -286,23 +290,44 @@ pub(crate) fn key_cost(rec: &ImageRec, key: &LevelKey) -> (u64, u64, u64) {
     (work, peak, out)
 }
 
-/// `bytes` バイトを写す手間を、塊ごとに累計の差で払う（合計は `cost::copy(bytes)` とぴったり同じ。1 回の払いが中止の間隔に
-/// 届かない）。
-fn pay_copy(budget: &Budget<'_>, bytes: u64) -> Result<(), Error> {
-    const PIECE: u64 = 1 << 18;
-    let mut done = 0u64;
-    while done < bytes {
-        let next = done.saturating_add(PIECE).min(bytes);
-        budget.spend(cost::copy(next).saturating_sub(cost::copy(done)))?;
-        done = next;
+/// 写したバイトの累計で手間を払う写し（塊を払ってから写す：払いと写しが交互で、中止の印を写しの途中でも読む。合計は
+/// `cost::copy(写した全体)` とぴったり同じ。C7 の 2 回目のレビュー）。
+struct CopyMeter {
+    done: u64,
+}
+
+impl CopyMeter {
+    /// 1 回に払って写すバイト数（1 回の払いが中止の間隔に届かない）。
+    const PIECE: usize = 1 << 18;
+
+    fn new() -> CopyMeter {
+        CopyMeter { done: 0 }
     }
-    Ok(())
+
+    /// `s` を `d` に写す（短い方の長さ）。
+    fn copy(&mut self, d: &mut [u8], s: &[u8], budget: &Budget<'_>) -> Result<(), Error> {
+        let n = d.len().min(s.len());
+        let mut k = 0usize;
+        while k < n {
+            let e = k.saturating_add(Self::PIECE).min(n);
+            let next = self.done.saturating_add(e.saturating_sub(k) as u64);
+            budget.spend(cost::copy(next).saturating_sub(cost::copy(self.done)))?;
+            self.done = next;
+            if let (Some(dd), Some(ss)) = (d.get_mut(k..e), s.get(k..e)) {
+                for (x, &v) in dd.iter_mut().zip(ss.iter()) {
+                    *x = v;
+                }
+            }
+            k = e;
+        }
+        Ok(())
+    }
 }
 
 /// 写す部分の画素を `out` に写す（行ごと）。
 fn copy_src(img: &[u8], rec: &ImageRec, src: &Src, out: &mut [u8], budget: &Budget<'_>) -> Result<(), Error> {
     let row = (src.w as usize).saturating_mul(4);
-    pay_copy(budget, (row as u64).saturating_mul(u64::from(src.h)))?;
+    let mut meter = CopyMeter::new();
     for y in 0..src.h {
         budget.spend(cost::OP_STEP)?;
         let at = (u64::from(src.y.saturating_add(y)).saturating_mul(u64::from(rec.w)).saturating_add(u64::from(src.x)))
@@ -312,9 +337,7 @@ fn copy_src(img: &[u8], rec: &ImageRec, src: &Src, out: &mut [u8], budget: &Budg
         let (Some(s), Some(d)) = (img.get(at..at.saturating_add(row)), out.get_mut(o..o.saturating_add(row))) else {
             continue;
         };
-        for (x, &v) in d.iter_mut().zip(s.iter()) {
-            *x = v;
-        }
+        meter.copy(d, s, budget)?;
     }
     Ok(())
 }
@@ -363,10 +386,7 @@ pub(crate) fn build(
     let (sw, sh) = cur.as_ref().map_or((rec.w, rec.h), |c| (c.1, c.2));
     let s = cur.as_ref().map_or(img, |c| c.0.as_slice());
     if (sw, sh) == (w, h) {
-        pay_copy(budget, out.len() as u64)?;
-        for (o, &v) in out.iter_mut().zip(s.iter()) {
-            *o = v;
-        }
+        CopyMeter::new().copy(out, s, budget)?;
     } else {
         bilerp(s, sw, sh, out, w, h, budget)?;
     }

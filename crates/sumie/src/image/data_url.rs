@@ -51,122 +51,130 @@ fn pay(budget: &Budget<'_>, n: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// 値の頭と尻の C0 の制御文字と空白を除いたもの（読むバイトを塊ごとに払う。頭から探して尻は残りの中だけ）。
-fn trim_c0<'a>(v: &'a [u8], budget: &Budget<'_>) -> Result<&'a [u8], Error> {
-    let mut start = v.len();
+/// `m` の中で `f` が真になる最初の位置（頭から塊ごとに、払ってから走査する）。
+fn find(m: &[u8], budget: &Budget<'_>, f: impl Fn(u8) -> bool) -> Result<Option<usize>, Error> {
     let mut k = 0usize;
-    while k < v.len() {
-        let e = k.saturating_add(CHUNK).min(v.len());
+    while k < m.len() {
+        let e = k.saturating_add(CHUNK).min(m.len());
         pay(budget, e.saturating_sub(k))?;
-        if let Some(j) = v.get(k..e).unwrap_or(&[]).iter().position(|&c| c > 0x20) {
-            start = k.saturating_add(j);
-            break;
+        if let Some(j) = m.get(k..e).unwrap_or(&[]).iter().position(|&c| f(c)) {
+            return Ok(Some(k.saturating_add(j)));
         }
         k = e;
     }
-    let rest = v.get(start..).unwrap_or(&[]);
-    let mut end = 0usize;
-    let mut e = rest.len();
+    Ok(None)
+}
+
+/// `m` の中で `f` が真になる最後の位置（尻から塊ごとに、払ってから走査する）。
+fn rfind(m: &[u8], budget: &Budget<'_>, f: impl Fn(u8) -> bool) -> Result<Option<usize>, Error> {
+    let mut e = m.len();
     while e > 0 {
         let b = e.saturating_sub(CHUNK);
         pay(budget, e.saturating_sub(b))?;
-        if let Some(j) = rest.get(b..e).unwrap_or(&[]).iter().rposition(|&c| c > 0x20) {
-            end = b.saturating_add(j).saturating_add(1);
-            break;
+        if let Some(j) = m.get(b..e).unwrap_or(&[]).iter().rposition(|&c| f(c)) {
+            return Ok(Some(b.saturating_add(j)));
         }
         e = b;
     }
+    Ok(None)
+}
+
+/// 値の頭と尻の C0 の制御文字と空白を除いたもの（読むバイトを塊ごとに払う。頭から探して尻は残りの中だけ）。
+fn trim_c0<'a>(v: &'a [u8], budget: &Budget<'_>) -> Result<&'a [u8], Error> {
+    let start = find(v, budget, |c| c > 0x20)?.unwrap_or(v.len());
+    let rest = v.get(start..).unwrap_or(&[]);
+    let end = rfind(rest, budget, |c| c > 0x20)?.map_or(0, |j| j.saturating_add(1));
     Ok(rest.get(..end).unwrap_or(&[]))
 }
 
-/// `s` の頭が `data:` か（タブと改行を除いて。大文字小文字を問わない。URL の読みと同じ）。合えば `:` の次の位置。
-fn data_scheme(s: &[u8]) -> Option<usize> {
+/// `s` の頭が `data:` か（タブと改行を除いて。大文字小文字を問わない。URL の読みと同じ）。合えば `:` の次の位置。除くバイトが
+/// 長く続いても塊ごとに払ってから走査する（C7 の 2 回目のレビュー）。
+fn data_scheme(s: &[u8], budget: &Budget<'_>) -> Result<Option<usize>, Error> {
     let mut k = 0usize;
-    for (i, &c) in s.iter().enumerate() {
-        if dropped(c) {
-            continue;
+    let mut at = 0usize;
+    while at < s.len() {
+        let e = at.saturating_add(CHUNK).min(s.len());
+        pay(budget, e.saturating_sub(at))?;
+        for (j, &c) in s.get(at..e).unwrap_or(&[]).iter().enumerate() {
+            if dropped(c) {
+                continue;
+            }
+            let Some(want) = b"data:".get(k) else { return Ok(None) };
+            if !c.eq_ignore_ascii_case(want) {
+                return Ok(None);
+            }
+            k = k.saturating_add(1);
+            if k == 5 {
+                return Ok(Some(at.saturating_add(j).saturating_add(1)));
+            }
         }
-        let want = b"data:".get(k)?;
-        if !c.eq_ignore_ascii_case(want) {
-            return None;
-        }
-        k = k.saturating_add(1);
-        if k == 5 {
-            return Some(i.saturating_add(1));
-        }
+        at = e;
     }
-    None
+    Ok(None)
 }
 
 /// 値が data: の URL か（頭と尻の C0 の制御文字と空白を除き、タブと改行を除いて `data:` で始まる。大文字小文字を問わない）。
 pub(crate) fn is_data(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
-    Ok(data_scheme(trim_c0(v, budget)?).is_some())
+    Ok(data_scheme(trim_c0(v, budget)?, budget)?.is_some())
 }
 
-/// data: の URL の MIME の型の本体が `image/svg+xml` か（本体は解かない。`Document::needs` が入れ子の SVG を数える）。
+/// data: の URL の MIME の型の本体が `image/svg+xml` か（本体は解かず、確保しない。`Document::needs` が入れ子の SVG を数える）。
+/// [`parse`] の MIME の型の読み（頭と尻の空白・base64 の印・型と副型）と同じ答えを、MIME の型を頭から 1 度なめて決める：
+/// 頭の ASCII の空白を飛ばし、`image/svg+xml`（大文字小文字を問わない）と合い、そのあとが空白と `;` か、空白（FF を含む）
+/// だけなら真（FF のあとに `;` が来れば副型が token でないので偽）。走査は塊ごとに払ってから行う（C7 の 2 回目のレビュー）。
 pub(crate) fn mime_is_svg(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    const WANT: &[u8] = b"image/svg+xml";
+    /// 頭の空白・型の本体と比べる・本体のあとの空白・FF のあとの尻の空白
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum St {
+        Lead,
+        Match(usize),
+        After,
+        Tail,
+    }
     let budget = budget_ref(budget);
     let s = trim_c0(v, budget)?;
-    let Some(at) = data_scheme(s) else { return Ok(false) };
+    let Some(at) = data_scheme(s, budget)? else { return Ok(false) };
     let rest = s.get(at..).unwrap_or(&[]);
-    // 最初の `,` か `#` まで（払いながら）
-    let mut end = rest.len();
+    let mut st = St::Lead;
+    // 決まった答え（`;` を見て真。`,` がなければ偽なので `,` か `#` まで走査を続ける）
+    let mut decided = false;
     let mut k = 0usize;
-    'scan: while k < rest.len() {
+    while k < rest.len() {
         let e = k.saturating_add(CHUNK).min(rest.len());
         pay(budget, e.saturating_sub(k))?;
-        for (j, &c) in rest.get(k..e).unwrap_or(&[]).iter().enumerate() {
-            if c == b',' || c == b'#' {
-                end = k.saturating_add(j);
-                break 'scan;
+        for &c in rest.get(k..e).unwrap_or(&[]) {
+            if c == b'#' {
+                return Ok(false);
             }
+            if c == b',' {
+                return Ok(decided || matches!(st, St::After | St::Tail));
+            }
+            if decided || dropped(c) {
+                continue;
+            }
+            st = match st {
+                St::Lead if ascii_ws(c) => St::Lead,
+                St::Lead | St::Match(_) => {
+                    let i = if let St::Match(i) = st { i } else { 0 };
+                    if WANT.get(i).is_none_or(|w| !c.eq_ignore_ascii_case(w)) {
+                        return Ok(false);
+                    }
+                    let i = i.saturating_add(1);
+                    if i == WANT.len() { St::After } else { St::Match(i) }
+                }
+                St::After if c == b' ' => St::After,
+                St::After if c == b';' => {
+                    decided = true;
+                    St::After
+                }
+                St::After | St::Tail if c == b' ' || c == 0x0C => St::Tail,
+                St::After | St::Tail => return Ok(false),
+            };
         }
         k = e;
     }
-    if rest.get(end) != Some(&b',') {
-        return Ok(false);
-    }
-    let head = rest.get(..end).unwrap_or(&[]);
-    // タブと改行を除き、頭と尻の空白を除いた MIME の型（base64 の印は除く）の本体を比べる
-    pay(budget, head.len().saturating_mul(MIME_SCANS))?;
-    let mut buf = [0u8; 128];
-    let mut n = 0usize;
-    for &c in head {
-        if dropped(c) {
-            continue;
-        }
-        match buf.get_mut(n) {
-            Some(x) => *x = c,
-            None => return Ok(false),
-        }
-        n = n.saturating_add(1);
-    }
-    let m = buf.get(..n).unwrap_or(&[]);
-    let m = strip_base64(trim_ascii_ws(m));
-    Ok(m.first() != Some(&b';')
-        && parse_essence(m)
-            .is_some_and(|(t, st)| t.eq_ignore_ascii_case(b"image") && st.eq_ignore_ascii_case(b"svg+xml")))
-}
-
-/// 頭と尻の ASCII の空白を除く。
-fn trim_ascii_ws(m: &[u8]) -> &[u8] {
-    let a = m.iter().position(|&c| !ascii_ws(c)).unwrap_or(m.len());
-    let b = m.iter().rposition(|&c| !ascii_ws(c)).map_or(a, |i| i.saturating_add(1));
-    m.get(a..b).unwrap_or(&[])
-}
-
-/// `;`・空白・`base64` で終われば除いたもの。
-fn strip_base64(mime: &[u8]) -> &[u8] {
-    if let Some(i) = mime.len().checked_sub(6)
-        && mime.get(i..).is_some_and(|t| t.eq_ignore_ascii_case(b"base64"))
-    {
-        let before = mime.get(..i).unwrap_or(&[]);
-        let kept = before.iter().rposition(|&c| c != b' ').map_or(0, |j| j.saturating_add(1));
-        if kept > 0 && before.get(kept.saturating_sub(1)) == Some(&b';') {
-            return before.get(..kept.saturating_sub(1)).unwrap_or(&[]);
-        }
-    }
-    mime
+    Ok(false)
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
@@ -274,7 +282,7 @@ impl<'a, 'b> Stream<'a, 'b> {
 /// data: の URL を読む（`v` は href の属性の値）。手間は [`work_bound`]、確保の山は [`bytes_bound`] 以下。
 pub(crate) fn parse<'b>(v: &[u8], budget: &'b Budget<'b>) -> Result<Parsed<'b>, Error> {
     let s = trim_c0(v, budget)?;
-    let Some(at) = data_scheme(s) else { return Ok(Parsed::NotData) };
+    let Some(at) = data_scheme(s, budget)? else { return Ok(Parsed::NotData) };
     budget.spend(cost::OP_STEP)?;
     let rest = s.get(at..).unwrap_or(&[]);
     // 断片（最初の `#`）を捨て、最初の `,` を探す（タブと改行は除くので、その前後を問わない）
@@ -318,10 +326,10 @@ pub(crate) fn parse<'b>(v: &[u8], budget: &'b Budget<'b>) -> Result<Parsed<'b>, 
     }
     mime_raw.truncate(w);
     let m = mime_raw.as_slice();
-    // MIME の型の走査（頭と尻の空白・base64 の言葉・型と副型の読み。どれも MIME の型の長さの数回の内）
-    pay(budget, m.len().saturating_mul(MIME_SCANS))?;
-    let m_start = m.iter().position(|&c| !ascii_ws(c)).unwrap_or(m.len());
-    let m_end = m.iter().rposition(|&c| !ascii_ws(c)).map_or(m_start, |i| i.saturating_add(1));
+    // MIME の型の走査（頭と尻の空白・base64 の言葉・型と副型の読み。合わせて [`MIME_SCANS`] 回の内。どれも塊ごとに払って
+    // から走査する：C7 の 2 回目のレビュー）
+    let m_start = find(m, budget, |c| !ascii_ws(c))?.unwrap_or(m.len());
+    let m_end = rfind(m, budget, |c| !ascii_ws(c))?.map_or(m_start, |i| i.saturating_add(1));
     let mut mime = m.get(m_start..m_end).unwrap_or(&[]);
     // `;`・空白・`base64` で終わるか（終われば MIME の型からその部分を除く）
     let mut base64 = false;
@@ -329,7 +337,7 @@ pub(crate) fn parse<'b>(v: &[u8], budget: &'b Budget<'b>) -> Result<Parsed<'b>, 
         && mime.get(i..).is_some_and(|t| t.eq_ignore_ascii_case(b"base64"))
     {
         let before = mime.get(..i).unwrap_or(&[]);
-        let kept = before.iter().rposition(|&c| c != b' ').map_or(0, |j| j.saturating_add(1));
+        let kept = rfind(before, budget, |c| c != b' ')?.map_or(0, |j| j.saturating_add(1));
         if kept > 0 && before.get(kept.saturating_sub(1)) == Some(&b';') {
             mime = before.get(..kept.saturating_sub(1)).unwrap_or(&[]);
             base64 = true;
@@ -354,7 +362,7 @@ pub(crate) const fn work_bound(len: u64) -> u64 {
         .saturating_add(ESSENCE_MAX.saturating_mul(BYTE_WORK))
 }
 
-/// MIME の型を走査する回数の上限（[`parse`] が前払いする）。
+/// MIME の型を走査する回数の上限（[`parse`]：頭と尻の空白 2・base64 の印 1・型と副型 7）。
 const MIME_SCANS: usize = 10;
 
 /// [`parse`] の確保の山の上限（MIME の写しと型の本体と出力。本体の出力は値の長さ以下）。
@@ -369,7 +377,7 @@ pub(crate) const ESSENCE_MAX: u64 = 16;
 fn essence_of<'b>(mime: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, Error> {
     budget.spend(cost::OP_STEP)?;
     const PLAIN: (&[u8], &[u8]) = (b"text", b"plain");
-    let (t, st) = if mime.first() == Some(&b';') { PLAIN } else { parse_essence(mime).unwrap_or(PLAIN) };
+    let (t, st) = if mime.first() == Some(&b';') { PLAIN } else { parse_essence(mime, budget)?.unwrap_or(PLAIN) };
     let n = t.len().saturating_add(st.len()).saturating_add(1);
     let mut out: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     out.resize_to(n, b'/')?;
@@ -383,24 +391,30 @@ fn essence_of<'b>(mime: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, E
     Ok(out)
 }
 
+/// MIME の型の型と副型。
+type Essence<'a> = (&'a [u8], &'a [u8]);
+
 /// MIME の型の型と副型（WHATWG MIME Sniffing の「MIME の型を読む」。HTTP の空白を除き、型は `/` まで、副型は `;` まで（尻の
-/// HTTP の空白を除く）。どちらも空でない token の字だけ）。
-fn parse_essence(m: &[u8]) -> Option<(&[u8], &[u8])> {
+/// HTTP の空白を除く）。どちらも空でない token の字だけ）。走査は 7 回で、どれも塊ごとに払ってから行う。
+fn parse_essence<'a>(m: &'a [u8], budget: &Budget<'_>) -> Result<Option<Essence<'a>>, Error> {
     let http_ws = |c: u8| matches!(c, b'\t' | b'\n' | b'\r' | b' ');
-    let start = m.iter().position(|&c| !http_ws(c))?;
-    let end = m.iter().rposition(|&c| !http_ws(c))?.checked_add(1)?;
-    let m = m.get(start..end)?;
-    let slash = m.iter().position(|&c| c == b'/')?;
-    let t = m.get(..slash)?;
-    let after = m.get(slash.checked_add(1)?..)?;
-    let semi = after.iter().position(|&c| c == b';').unwrap_or(after.len());
-    let st = after.get(..semi)?;
-    let st_end = st.iter().rposition(|&c| !http_ws(c)).map_or(0, |i| i.saturating_add(1));
-    let st = st.get(..st_end)?;
-    if t.is_empty() || st.is_empty() || !t.iter().all(|&c| token(c)) || !st.iter().all(|&c| token(c)) {
-        return None;
+    let Some(start) = find(m, budget, |c| !http_ws(c))? else { return Ok(None) };
+    let Some(last) = rfind(m, budget, |c| !http_ws(c))? else { return Ok(None) };
+    let m = m.get(start..last.saturating_add(1)).unwrap_or(&[]);
+    let Some(slash) = find(m, budget, |c| c == b'/')? else { return Ok(None) };
+    let t = m.get(..slash).unwrap_or(&[]);
+    let after = m.get(slash.saturating_add(1)..).unwrap_or(&[]);
+    let semi = find(after, budget, |c| c == b';')?.unwrap_or(after.len());
+    let st = after.get(..semi).unwrap_or(&[]);
+    let st_end = rfind(st, budget, |c| !http_ws(c))?.map_or(0, |i| i.saturating_add(1));
+    let st = st.get(..st_end).unwrap_or(&[]);
+    if t.is_empty() || st.is_empty() {
+        return Ok(None);
     }
-    Some((t, st))
+    if find(t, budget, |c| !token(c))?.is_some() || find(st, budget, |c| !token(c))?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some((t, st)))
 }
 
 /// % を戻した本体（base64 でない）。出力は本体の長さで取り、書いた分に切り詰める。
