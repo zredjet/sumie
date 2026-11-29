@@ -2211,6 +2211,11 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
         Some(if axis == Axis::X { w } else { h })
     };
     let g = &c.geo;
+    // 属性の width・height が長さとして読めない（`auto`・壊れた値）なら描かない（Chrome と同じ。CSS の auto は画像の大きさ）。
+    // 壊れた属性はカスケードの前に捨てたので、CSS の宣言がなければ属性の生の値を見る
+    if g.bad_attr != 0 || bad_size_attr(d, item.node, budget)? {
+        return Ok(());
+    }
     let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
     let y = g.used(G_Y, basis(Axis::Y)).unwrap_or(0.0);
     let (iw, ih) = (f64::from(rec.w), f64::from(rec.h));
@@ -2233,26 +2238,16 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
         },
         None => crate::values::Aspect::DEFAULT,
     };
-    let vb = crate::values::ViewBox { x: 0.0, y: 0.0, w: iw, h: ih };
-    let Some(vbt) = crate::values::view_box_transform(&vb, aspect, w, h) else { return Ok(()) };
-    let to_node = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y }.then(&vbt);
-    if !to_node.finite() {
-        return Ok(());
-    }
+    // 画像の矩形と写す元の矩形を f32 で合わせる（meet は描く矩形を縮め、slice は元の矩形を縮める。Chrome と同じに f32 で求めて
+    // 1/16 の重みの境目まで合わせる。C7 の 1 回目のレビュー）
+    let Some((dst, src_rect)) = image_rects([x, y, w, h], [iw, ih], aspect) else { return Ok(()) };
     let view = Rect { x0: x, y0: y, x1: x + w, y1: y + h };
-    let p0 = to_node.apply(Point::new(0.0, 0.0));
-    let p1 = to_node.apply(Point::new(iw, ih));
-    let img = Rect {
-        x0: crate::math::min(p0.x, p1.x),
-        y0: crate::math::min(p0.y, p1.y),
-        x1: crate::math::max(p0.x, p1.x),
-        y1: crate::math::max(p0.y, p1.y),
-    };
+    // 描く矩形（slice・none は表示の領域、meet は縮めた矩形。右と下は f32 の左 ＋ 幅）
     let r = Rect {
-        x0: crate::math::max(img.x0, view.x0),
-        y0: crate::math::max(img.y0, view.y0),
-        x1: crate::math::min(img.x1, view.x1),
-        y1: crate::math::min(img.y1, view.y1),
+        x0: f64::from(dst[0]),
+        y0: f64::from(dst[1]),
+        x1: f64::from(dst[0] + dst[2]),
+        y1: f64::from(dst[1] + dst[3]),
     };
     // clip-path・mask の objectBoundingBox の箱は表示の領域（hidden も入る）
     if out.bbox_need > 0
@@ -2287,16 +2282,19 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     if c.visibility != VISIBLE || out.bbox_only {
         return Ok(());
     }
-    // 写す部分：描く矩形を画像の画素へ戻して外へ丸めた整数の矩形（slice の見える部分。Chrome はこれを 1 枚の画像として写す）
-    // （画像の行列は軸に沿う正の倍率と移動だけなので、(x − e) / a で直に戻して f32 に丸める。一般の逆の行列の丸めで整数の端が
-    // 外へ 1 つずれない。Chrome は f32 で求める）
-    let back = |v: f64, e: f64, k: f64| f64::from(((v - e) / k) as f32);
-    let (u0, u1) = (back(r.x0, to_node.e, to_node.a), back(r.x1, to_node.e, to_node.a));
-    let (v0, v1) = (back(r.y0, to_node.f, to_node.d), back(r.y1, to_node.f, to_node.d));
-    let lo = |a: f64, n: f64| crate::math::clamp(a.floor(), 0.0, n);
-    let hi = |a: f64, n: f64| crate::math::clamp(a.ceil(), 0.0, n);
-    let (x0, y0, x1, y1) = (lo(u0, iw), lo(v0, ih), hi(u1, iw), hi(v1, ih));
+    // 写す部分：元の矩形を外へ丸めた整数の矩形（slice の見える部分。Chrome はこれを 1 枚の画像として写す）
+    let lo = |a: f32, n: f64| crate::math::clamp(f64::from(a).floor(), 0.0, n);
+    let hi = |a: f32, n: f64| crate::math::clamp(f64::from(a).ceil(), 0.0, n);
+    let (x0, y0) = (lo(src_rect[0], iw), lo(src_rect[1], ih));
+    let (x1, y1) = (hi(src_rect[0] + src_rect[2], iw), hi(src_rect[1] + src_rect[3], ih));
     let src = [x0, y0, x1 - x0, y1 - y0];
+    // 写す部分の画素 → 節の座標の行列（元の矩形を写す部分の左上からにして、矩形から矩形へ写す。f32。Chrome と同じ順）
+    let (sx, tx) = rect_to_rect(src_rect[0] - x0 as f32, src_rect[2], dst[0], dst[2]);
+    let (sy, ty) = rect_to_rect(src_rect[1] - y0 as f32, src_rect[3], dst[1], dst[3]);
+    let to_node = Transform { a: f64::from(sx), b: 0.0, c: 0.0, d: f64::from(sy), e: f64::from(tx), f: f64::from(ty) };
+    if !to_node.finite() || !(to_node.a > 0.0 && to_node.d > 0.0) {
+        return Ok(());
+    }
     if !(src[2] > 0.0 && src[3] > 0.0) {
         return Ok(());
     }
@@ -2346,6 +2344,102 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
         o.last = node;
     }
     Ok(())
+}
+
+/// 画像の width・height の属性が長さとして読めず、要素にその CSS の宣言がない（属性の値は捨てられて初期の値の auto になった：
+/// Chrome は描かない。C7 の 1 回目のレビュー）。
+#[inline(never)]
+fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let Some(n) = d.xml.node(node) else { return Ok(false) };
+    for name in [b"width".as_slice(), b"height"] {
+        let Some(v) = d.xml.attr(d.input, n, NS_NONE, name, budget)? else { continue };
+        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+        let ok = vals.length(true)?.is_some() && vals.at_end()?;
+        if ok {
+            continue;
+        }
+        let id = lookup(name, false);
+        if !d.styles.of(node).iter().any(|s| Some(s.prop) == id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 画像の描く矩形と写す元の矩形（x・y・幅・高さ。f32）を preserveAspectRatio で合わせる（`view` は表示の領域、`img` は画像の
+/// 大きさ）。meet は描く矩形の縦か横を縦横の比で縮めて寄せ、slice は元の矩形を縮めて寄せる（none はそのまま）。縦横の比は
+/// f32 の高さ ÷ 幅 1 つ（縦は掛け、横は割る）で、寄せる位置は左 ＋ 幅 ÷ 2 − 新しい幅 ÷ 2 の順に f32 で求める（Chrome の絵と 1/16 の重みの境目まで
+/// 同じ。C7 の 1 回目のレビュー）。値が有限でなければ None。
+#[allow(clippy::type_complexity, reason = "2 つの矩形")]
+fn image_rects(view: [f64; 4], img: [f64; 2], aspect: crate::values::Aspect) -> Option<([f32; 4], [f32; 4])> {
+    use crate::values::Align;
+    let [dx, dy, dw, dh] = view.map(|v| v as f32);
+    let [sw, sh] = img.map(|v| v as f32);
+    let mut dst = [dx, dy, dw, dh];
+    let mut src = [0.0f32, 0.0, sw, sh];
+    let (xpart, ypart) = match aspect.align {
+        Align::None => (3u8, 3u8),
+        Align::XMinYMin => (0, 0),
+        Align::XMidYMin => (1, 0),
+        Align::XMaxYMin => (2, 0),
+        Align::XMinYMid => (0, 1),
+        Align::XMidYMid => (1, 1),
+        Align::XMaxYMid => (2, 1),
+        Align::XMinYMax => (0, 2),
+        Align::XMidYMax => (1, 2),
+        Align::XMaxYMax => (2, 2),
+    };
+    // 寄せる位置（左 ＋ 幅 ÷ 2 − 新しい幅 ÷ 2、左 ＋ 幅 − 新しい幅）
+    let place = |at: f32, len: f32, new: f32, part: u8| match part {
+        1 => (at + len / 2.0) - new / 2.0,
+        2 => (at + len) - new,
+        _ => at,
+    };
+    if xpart != 3 {
+        // 高さ ÷ 幅の比 1 つで、縦は掛け、横は割る（逆の比を掛けると 1 ulp ずれて 1/16 の境目で列がずれる：Chrome の絵と照らした）
+        let w2h = sh / sw;
+        if !aspect.slice {
+            if dh > dw * w2h {
+                let nh = dw * w2h;
+                dst[1] = place(dy, dh, nh, ypart);
+                dst[3] = nh;
+            }
+            if dw > dh / w2h {
+                let nw = dh / w2h;
+                dst[0] = place(dx, dw, nw, xpart);
+                dst[2] = nw;
+            }
+        } else {
+            if dh < dw * w2h {
+                let k = sw / dw;
+                let nh = dh * k;
+                src[1] = place(0.0, sh, nh, ypart);
+                src[3] = nh;
+            }
+            if dw < dh / w2h {
+                let k = sh / dh;
+                let nw = dw * k;
+                src[0] = place(0.0, sw, nw, xpart);
+                src[2] = nw;
+            }
+        }
+    }
+    (dst.iter().chain(src.iter()).all(|v| v.is_finite())
+        && dst[2] > 0.0
+        && dst[3] > 0.0
+        && src[2] > 0.0
+        && src[3] > 0.0)
+        .then_some((dst, src))
+}
+
+/// 元の区間（左 `s0`・幅 `sw`）を描く区間（左 `d0`・幅 `dw`）に写す 1 軸の倍率と移動（区間の幅は f32 の右 − 左。倍率は
+/// 描く幅 ÷ 元の幅、移動は 描く左 − 元の左 × 倍率。f32）。
+fn rect_to_rect(s0: f32, sw: f32, d0: f32, dw: f32) -> (f32, f32) {
+    let swid = (s0 + sw) - s0;
+    let dwid = (d0 + dw) - d0;
+    let k = dwid / swid;
+    (k, d0 - s0 * k)
 }
 
 /// 積んだ節に、marker の中身の文脈の塗りの型紙の印と、付けた marker の記録を付ける（参照先は XML の節。木の終わりに marker の

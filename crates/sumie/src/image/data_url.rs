@@ -79,9 +79,98 @@ fn trim_c0<'a>(v: &'a [u8], budget: &Budget<'_>) -> Result<&'a [u8], Error> {
     Ok(rest.get(..end).unwrap_or(&[]))
 }
 
-/// 値が data: の URL か（頭と尻の C0 の制御文字と空白を除いて `data:` で始まる。大文字小文字を問わない）。
+/// `s` の頭が `data:` か（タブと改行を除いて。大文字小文字を問わない。URL の読みと同じ）。合えば `:` の次の位置。
+fn data_scheme(s: &[u8]) -> Option<usize> {
+    let mut k = 0usize;
+    for (i, &c) in s.iter().enumerate() {
+        if dropped(c) {
+            continue;
+        }
+        let want = b"data:".get(k)?;
+        if !c.eq_ignore_ascii_case(want) {
+            return None;
+        }
+        k = k.saturating_add(1);
+        if k == 5 {
+            return Some(i.saturating_add(1));
+        }
+    }
+    None
+}
+
+/// 値が data: の URL か（頭と尻の C0 の制御文字と空白を除き、タブと改行を除いて `data:` で始まる。大文字小文字を問わない）。
 pub(crate) fn is_data(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
-    Ok(trim_c0(v, budget)?.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"data:")))
+    Ok(data_scheme(trim_c0(v, budget)?).is_some())
+}
+
+/// data: の URL の MIME の型の本体が `image/svg+xml` か（本体は解かない。`Document::needs` が入れ子の SVG を数える）。
+pub(crate) fn mime_is_svg(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let s = trim_c0(v, budget)?;
+    let Some(at) = data_scheme(s) else { return Ok(false) };
+    let rest = s.get(at..).unwrap_or(&[]);
+    // 最初の `,` か `#` まで（払いながら）
+    let mut end = rest.len();
+    let mut k = 0usize;
+    'scan: while k < rest.len() {
+        let e = k.saturating_add(CHUNK).min(rest.len());
+        pay(budget, e.saturating_sub(k))?;
+        for (j, &c) in rest.get(k..e).unwrap_or(&[]).iter().enumerate() {
+            if c == b',' || c == b'#' {
+                end = k.saturating_add(j);
+                break 'scan;
+            }
+        }
+        k = e;
+    }
+    if rest.get(end) != Some(&b',') {
+        return Ok(false);
+    }
+    let head = rest.get(..end).unwrap_or(&[]);
+    // タブと改行を除き、頭と尻の空白を除いた MIME の型（base64 の印は除く）の本体を比べる
+    pay(budget, head.len().saturating_mul(MIME_SCANS))?;
+    let mut buf = [0u8; 128];
+    let mut n = 0usize;
+    for &c in head {
+        if dropped(c) {
+            continue;
+        }
+        match buf.get_mut(n) {
+            Some(x) => *x = c,
+            None => return Ok(false),
+        }
+        n = n.saturating_add(1);
+    }
+    let m = buf.get(..n).unwrap_or(&[]);
+    let m = strip_base64(trim_ascii_ws(m));
+    Ok(m.first() != Some(&b';')
+        && parse_essence(m)
+            .is_some_and(|(t, st)| t.eq_ignore_ascii_case(b"image") && st.eq_ignore_ascii_case(b"svg+xml")))
+}
+
+/// 頭と尻の ASCII の空白を除く。
+fn trim_ascii_ws(m: &[u8]) -> &[u8] {
+    let a = m.iter().position(|&c| !ascii_ws(c)).unwrap_or(m.len());
+    let b = m.iter().rposition(|&c| !ascii_ws(c)).map_or(a, |i| i.saturating_add(1));
+    m.get(a..b).unwrap_or(&[])
+}
+
+/// `;`・空白・`base64` で終われば除いたもの。
+fn strip_base64(mime: &[u8]) -> &[u8] {
+    if let Some(i) = mime.len().checked_sub(6)
+        && mime.get(i..).is_some_and(|t| t.eq_ignore_ascii_case(b"base64"))
+    {
+        let before = mime.get(..i).unwrap_or(&[]);
+        let kept = before.iter().rposition(|&c| c != b' ').map_or(0, |j| j.saturating_add(1));
+        if kept > 0 && before.get(kept.saturating_sub(1)) == Some(&b';') {
+            return before.get(..kept.saturating_sub(1)).unwrap_or(&[]);
+        }
+    }
+    mime
+}
+
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
 }
 
 /// URL の読みが除くバイト（ASCII のタブと改行）。
@@ -185,11 +274,9 @@ impl<'a, 'b> Stream<'a, 'b> {
 /// data: の URL を読む（`v` は href の属性の値）。手間は [`work_bound`]、確保の山は [`bytes_bound`] 以下。
 pub(crate) fn parse<'b>(v: &[u8], budget: &'b Budget<'b>) -> Result<Parsed<'b>, Error> {
     let s = trim_c0(v, budget)?;
-    if !s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"data:")) {
-        return Ok(Parsed::NotData);
-    }
+    let Some(at) = data_scheme(s) else { return Ok(Parsed::NotData) };
     budget.spend(cost::OP_STEP)?;
-    let rest = s.get(5..).unwrap_or(&[]);
+    let rest = s.get(at..).unwrap_or(&[]);
     // 断片（最初の `#`）を捨て、最初の `,` を探す（タブと改行は除くので、その前後を問わない）
     let mut end = rest.len();
     let mut comma = None;
@@ -286,7 +373,7 @@ fn essence_of<'b>(mime: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, E
     let n = t.len().saturating_add(st.len()).saturating_add(1);
     let mut out: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     out.resize_to(n, b'/')?;
-    budget.spend((n as u64).saturating_mul(BYTE_WORK))?;
+    pay(budget, n)?;
     for (x, &c) in out.as_mut_slice().iter_mut().zip(t.iter()) {
         *x = lower(c);
     }

@@ -293,10 +293,17 @@ pub(crate) struct Geo {
     /// `d` の置き場（[`DASH_NONE`] と同じ 0xFF ならなし）・`d` が属性（パスのデータ）か CSS（`path("…")`）か
     pub(crate) d_src: u8,
     pub(crate) d_attr: u8,
-    pub(crate) pad: [u8; 2],
+    /// width（1）・height（2）の勝った宣言が属性で、長さとして読めない（`auto` か壊れた値）。image はこれを 0 とみなして描かない
+    /// （Chrome と同じ。ほかの要素は初期の値のまま。C7 の 1 回目のレビュー）
+    pub(crate) bad_attr: u8,
+    pub(crate) pad: u8,
 }
 
 impl Plain for Geo {}
+
+/// [`Geo::bad_attr`] の印。
+pub(crate) const BAD_WIDTH: u8 = 1;
+pub(crate) const BAD_HEIGHT: u8 = 2;
 
 impl Geo {
     /// 初期の値（width・height・rx・ry は auto、ほかは 0、d は none）。
@@ -307,7 +314,8 @@ impl Geo {
         auto: (1 << G_WIDTH) | (1 << G_HEIGHT) | (1 << G_RX) | (1 << G_RY),
         d_src: DASH_NONE,
         d_attr: 0,
-        pad: [0; 2],
+        bad_attr: 0,
+        pad: 0,
     };
 
     fn copy_slot(&mut self, from: &Geo, k: usize) {
@@ -317,6 +325,8 @@ impl Geo {
         let bit = 1u16.checked_shl(k as u32).unwrap_or(0);
         self.pct = (self.pct & !bit) | (from.pct & bit);
         self.auto = (self.auto & !bit) | (from.auto & bit);
+        let bad = bad_bit(k);
+        self.bad_attr = (self.bad_attr & !bad) | (from.bad_attr & bad);
     }
 
     /// 欄 `k` の使う値（割合は `basis` に対して。`auto` は None）。
@@ -1423,6 +1433,23 @@ fn marker_urls(
     Ok(())
 }
 
+/// [`Geo::bad_attr`] の欄 `k` の印（width・height のほかは 0）。
+fn bad_bit(k: usize) -> u8 {
+    match k {
+        G_WIDTH => BAD_WIDTH,
+        G_HEIGHT => BAD_HEIGHT,
+        _ => 0,
+    }
+}
+
+/// 属性の値が SVG の長さとして読めるか（単位のない数・単位つき・%。負でもよい：負は捨てて初期の値。`auto` などの言葉と壊れた
+/// 値は読めない）。
+fn attr_length_ok(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let mut v = Values::new(buf, value, budget);
+    Ok(v.length(true)?.is_some() && v.at_end()?)
+}
+
 /// 幾何のプロパティ（[`Geo`]）を求める。壊れた値・負の大きさと半径・解けない長さの宣言は初期の値（受け継がないので
 /// 書かなかったのと同じ。SVG 2 §10.2・ADR-90 (3)）。
 fn geometry(
@@ -1445,6 +1472,12 @@ fn geometry(
             None => {
                 let buf = bufs.of(s.src);
                 let bit = 1u16.checked_shl(k as u32).unwrap_or(0);
+                // 属性の width・height が長さとして読めなければ印を付ける（image は描かない。勝った宣言ごとに付け直す）
+                let attr_size = s.origin == ORIGIN_ATTR && matches!(k, G_WIDTH | G_HEIGHT);
+                c.geo.bad_attr &= !bad_bit(k);
+                if attr_size && !attr_length_ok(buf, s.value, budget)? {
+                    c.geo.bad_attr |= bad_bit(k);
+                }
                 let can_auto = matches!(k, G_WIDTH | G_HEIGHT | G_RX | G_RY);
                 let mut v = Values::new(buf, s.value, budget);
                 let sizing = matches!(k, G_WIDTH | G_HEIGHT) && s.origin != ORIGIN_ATTR;

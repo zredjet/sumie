@@ -197,10 +197,14 @@ pub(crate) fn estimate(d: &Document<'_>, dec: &dyn ImageDecoder, budget: &Budget
         if e.rep as usize != i {
             continue;
         }
+        // 木を作る段は先頭の要素ごとに href を 2 度引いて読む（引く手間も測る）
+        let w1 = budget.work();
         let v = href_of(d, e.node, budget)?;
         let pos = pos_of(d, e.node);
-        let w1 = budget.work();
-        let Some(u) = read(v, pos, budget)? else { continue };
+        let Some(u) = read(v, pos, budget)? else {
+            w_read = w_read.saturating_add(budget.work().saturating_sub(w1));
+            continue;
+        };
         let (w, h) = size_of_image(dec, &u, pos, Stage::EstimateBuild)?;
         drop(u);
         w_read = w_read.saturating_add(budget.work().saturating_sub(w1));
@@ -309,11 +313,12 @@ pub(crate) fn decode_all<'b>(
 
 /// 乗算済みの r・g・b を α に切り詰める（デコーダの誤りで値が式の外へ出ない）。塊ごとに払う。
 fn clamp_premultiplied(buf: &mut [u8], budget: &Budget<'_>) -> Result<(), Error> {
-    let per = crate::budget::chunk_len(CLAMP_PIXEL).saturating_mul(4).max(4);
+    // 塊は中止の間隔の半分の画素（1 回の払いが間隔に届かない）
+    let per = (crate::budget::chunk_len(CLAMP_PIXEL) / 2).saturating_mul(4).max(4);
     let mut k = 0usize;
     while k < buf.len() {
         let e = k.saturating_add(per).min(buf.len());
-        budget.spend((e.saturating_sub(k) as u64 / 4).saturating_add(1).saturating_mul(CLAMP_PIXEL))?;
+        budget.spend((e.saturating_sub(k) as u64 / 4).max(1).saturating_mul(CLAMP_PIXEL))?;
         let mut i = k;
         while i.saturating_add(4) <= e {
             if let Some(p) = buf.get_mut(i..i.saturating_add(4)) {

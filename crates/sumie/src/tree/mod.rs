@@ -260,7 +260,7 @@ pub(crate) const GRAD_RADIAL_EDGE: u8 = 2;
 /// pattern（`to_node` はタイルの座標（原点はタイルの左上）→ 節の座標、`geom` は中身 → タイルの座標の変形の 6 項、`stops[0]` は
 /// 中身の型紙の番号、`tile` はタイルの幅・高さ。C4）
 pub(crate) const GRAD_PATTERN: u8 = 3;
-/// 画像（`to_node` は画像の画素の座標（原点は画像の左上、1 画素が 1）→ 節の座標、`stops[0]` は画像の番号（[`Tree::images`]）、
+/// 画像（`to_node` は写す部分の画素の座標（原点は写す部分の左上、1 画素が 1）→ 節の座標（f32 の値）、`stops[0]` は画像の番号（[`Tree::images`]）、
 /// `geom` の頭の 4 つは写す部分（画像の画素の整数の矩形 x・y・幅・高さ。slice の見える部分）、`tile` は画像の幅・高さ、`spread` は
 /// [`IMAGE_SMOOTH`]・[`IMAGE_PIXELATED`]。C7。ADR-172）
 pub(crate) const GRAD_IMAGE: u8 = 4;

@@ -371,7 +371,7 @@ impl Cx<'_, '_> {
         if let Some(id) = v.strip_prefix(b"#") {
             return self.ids.find(self.doc, self.input, id, self.budget);
         }
-        if v.is_empty() || v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"data:")) {
+        if v.is_empty() || crate::image::data_url::is_data(v, self.budget)? {
             return Ok(None);
         }
         // 外の文書：読まない（範囲は置き場の中の生のもの。報告は解いた形にする）
@@ -804,7 +804,8 @@ pub(crate) fn build(
             };
             if let Some(a) = a {
                 let (buf, span, src) = attr_buf(doc, input, a);
-                if !starts_with_hash(span.of(buf), budget)? {
+                // data: の URL は写さずに飛ばす（数 MB でも読む段で写さない）
+                if !starts_with_hash(span.of(buf), budget)? && !crate::image::data_url::is_data(span.of(buf), budget)? {
                     let _ = cx.resolve(buf, span, false, src, pos, &mut notes)?;
                 }
             }

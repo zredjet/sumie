@@ -288,7 +288,7 @@ fn images_pass_render_checks() {
 /// ファズの画像のデコーダの誤りの道（Invalid・Limit・Unsupported と、α を超える画素の切り詰め）も確かめの終わりまで落ちない。
 #[test]
 fn fuzz_decoder_paths_are_checked() {
-    for mode in 0u8..6 {
+    for mode in 0u8..7 {
         let body = [5u8, 7, mode, 200, 10, 30, 100, 0, 0, 0, 255];
         let href = format!("data:image/x-sumie-fuzz;base64,{}", png_stored::base64(&body));
         let doc = svg(&format!(
@@ -325,5 +325,56 @@ fn tall_images_fit_plan_estimates() {
         assert!(w.work <= e.plan.work, "計画の手間 {} > 見積もり {}: {body}", w.work, e.plan.work);
         assert!(w.peak <= e.plan.peak_bytes, "計画の山 {} > 見積もり {}: {body}", w.peak, e.plan.peak_bytes);
         assert!(p.held_bytes() <= e.plan.result_bytes, "{body}");
+    }
+}
+
+/// `tests/svg/m3/img-*.svg` を testkit のデコーダで描いて、Chrome（`--disable-gpu`）と照らした画素の値と比べる（1/16 の重みの
+/// 境目に乗る列・4/3 倍・細い画像の段・pattern のタイルの中の縮小・読めない大きさの属性・反転の最近傍。C7 の 1 回目のレビュー）。
+#[test]
+fn images_follow_chrome_at_weight_boundaries() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let draw = |name: &str| {
+        let path = format!("{}/../../tests/svg/m3/img-{name}.svg", env!("CARGO_MANIFEST_DIR"));
+        let src = std::fs::read(&path).unwrap();
+        let d = crate::doc::parse(&src, &ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&res, &Never).unwrap();
+        let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+        let s = p.pixel_size();
+        let mut px = vec![0u8; s.width as usize * s.height as usize * 4];
+        let mut out = PixmapMut::new(&mut px, s.width, s.height, s.width as usize * 4).unwrap();
+        p.render(&mut out, &Never).unwrap();
+        (s.width, px)
+    };
+    type Points = &'static [((u32, u32), [u8; 4])];
+    let cases: &[(&str, Points)] = &[
+        (
+            "meet-boundary",
+            &[((19, 10), [105, 79, 149, 255]), ((19, 20), [154, 255, 100, 255]), ((30, 8), [139, 31, 115, 255])],
+        ),
+        (
+            "scale-4-3",
+            &[((17, 10), [171, 159, 83, 255]), ((40, 30), [89, 223, 165, 255]), ((63, 50), [110, 151, 144, 255])],
+        ),
+        ("thin", &[((2, 3), [163, 128, 91, 255]), ((2, 6), [107, 128, 147, 255]), ((6, 4), [121, 127, 134, 255])]),
+        (
+            "pattern-down",
+            &[((5, 5), [126, 127, 128, 255]), ((40, 30), [118, 127, 136, 255]), ((55, 45), [128, 127, 126, 255])],
+        ),
+        (
+            "auto-attr",
+            &[((5, 5), [127, 127, 127, 255]), ((25, 4), [127, 127, 127, 255]), ((8, 25), [146, 255, 109, 255])],
+        ),
+        (
+            "flip-nearest",
+            &[((65, 47), [251, 0, 4, 255]), ((65, 37), [192, 0, 63, 255]), ((50, 40), [40, 255, 215, 255])],
+        ),
+    ];
+    for (name, pts) in cases {
+        let (w, px) = draw(name);
+        for &((x, y), want) in *pts {
+            let i = (y * w + x) as usize * 4;
+            assert_eq!(&px[i..i + 4], &want, "{name} ({x}, {y})");
+        }
     }
 }

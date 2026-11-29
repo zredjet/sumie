@@ -42,13 +42,21 @@ pub(crate) struct PlanLevel {
     pub(crate) off: u64,
     pub(crate) w: u32,
     pub(crate) h: u32,
-    /// 木の画像の番号・写す部分・段
+    /// 木の画像の番号・写す部分・段・Skia の段か（pattern のタイルの中。floor の半分の段をそのまま使う）
     pub(crate) image: u32,
     pub(crate) k: u32,
     pub(crate) src: Src,
+    pub(crate) skia: u32,
 }
 
 impl Plain for PlanLevel {}
+
+impl PlanLevel {
+    /// 鍵。
+    pub(crate) fn key(&self) -> LevelKey {
+        LevelKey { image: self.image, k: self.k, src: self.src, skia: self.skia }
+    }
+}
 
 /// 段の鍵（木の画像の番号・写す部分・段）。
 #[repr(C)]
@@ -57,6 +65,58 @@ pub(crate) struct LevelKey {
     pub(crate) image: u32,
     pub(crate) k: u32,
     pub(crate) src: Src,
+    /// 1 なら Skia の段（floor の半分を k 段。pattern のタイルの中）、0 なら前もって縮める段（ceil の半分を k 段）
+    pub(crate) skia: u32,
+}
+
+impl LevelKey {
+    /// 段の大きさ。
+    pub(crate) fn dims(&self) -> (u32, u32) {
+        if self.skia != 0 {
+            skia_dims(self.src.w, self.src.h, self.k)
+        } else {
+            level_dims(self.src.w, self.src.h, self.k)
+        }
+    }
+}
+
+/// Skia の段 k の大きさ（floor の半分のくり返し。1 より小さくしない）。
+pub(crate) fn skia_dims(w: u32, h: u32, k: u32) -> (u32, u32) {
+    let (mut w, mut h) = (w, h);
+    for _ in 0..k {
+        (w, h) = (floor_half(w), floor_half(h));
+    }
+    (w, h)
+}
+
+/// 段の鍵（pattern のタイルの中は Skia の段をそのまま、ほかは前もって縮める段。`nearest` は段 0）。
+pub(crate) fn level_key(image: u32, src: &Src, m: &Transform, nearest: bool, in_tile: bool) -> LevelKey {
+    if in_tile {
+        LevelKey { image, k: select_tile(src, m, nearest), src: *src, skia: u32::from(!nearest) }
+    } else {
+        LevelKey { image, k: select(src, m, nearest), src: *src, skia: 0 }
+    }
+}
+
+/// pattern のタイルの中の段（Skia の段の番号：4ᵏ × 描く幅 × 描く高さ ≤ 元の幅 × 元の高さ の最大。描く大きさは列の長さ ×
+/// 元の辺。`nearest` なら 0。Chrome と同じ。C7 の 1 回目のレビュー）。
+pub(crate) fn select_tile(src: &Src, m: &Transform, nearest: bool) -> u32 {
+    if nearest {
+        return 0;
+    }
+    let sx = f32r(crate::math::hypot(m.a, m.b));
+    let sy = f32r(crate::math::hypot(m.c, m.d));
+    let area = sx * sy;
+    if !(area.is_finite() && area > 0.0) {
+        return 0;
+    }
+    let (mut w, mut h, mut k) = (src.w, src.h, 0u32);
+    let mut q = 4.0f64;
+    while (w > 1 || h > 1) && k < 32 && q * area <= 1.0 {
+        (w, h, k) = (floor_half(w), floor_half(h), k.saturating_add(1));
+        q *= 4.0;
+    }
+    k
 }
 
 impl Plain for LevelKey {}
@@ -114,9 +174,30 @@ pub(crate) fn src_of(rec: &crate::tree::PaintRec, img: &ImageRec) -> Option<Src>
     (w > 0 && h > 0).then_some(Src { x, y, w, h })
 }
 
-/// 写す部分の画素 → 描く画素（`t` は節の座標 → 描く画素）。
-pub(crate) fn src_matrix(t: &Transform, rec: &crate::tree::PaintRec, src: &Src) -> Transform {
-    t.then(&rec.to_node).then(&Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: f64::from(src.x), f: f64::from(src.y) })
+/// 写す部分の画素 → 描く画素（`t` は節の座標 → 描く画素、塗りの `to_node` は写す部分の画素 → 節の座標）。描く変形の項を f32 に
+/// 丸めて掛ける：軸に沿う倍率と移動どうしは項ごとに f32 で、ほかは 2 つの積の和を f64 で求めて f32 に丸め、移動は丸めてから
+/// 足す（Chrome（Skia）の行列の掛け方と同じ。1/16 の重みの境目まで合わせる。C7 の 1 回目のレビュー）。
+pub(crate) fn src_matrix(t: &Transform, rec: &crate::tree::PaintRec) -> Transform {
+    let c = Transform { a: f32r(t.a), b: f32r(t.b), c: f32r(t.c), d: f32r(t.d), e: f32r(t.e), f: f32r(t.f) };
+    let m = &rec.to_node;
+    if c.b == 0.0 && c.c == 0.0 && m.b == 0.0 && m.c == 0.0 {
+        return Transform {
+            a: f32r(c.a * m.a),
+            b: 0.0,
+            c: 0.0,
+            d: f32r(c.d * m.d),
+            e: f32r(f32r(c.a * m.e) + c.e),
+            f: f32r(f32r(c.d * m.f) + c.f),
+        };
+    }
+    Transform {
+        a: f32r(c.a * m.a + c.c * m.b),
+        b: f32r(c.b * m.a + c.d * m.b),
+        c: f32r(c.a * m.c + c.c * m.d),
+        d: f32r(c.b * m.c + c.d * m.d),
+        e: f32r(f32r(c.a * m.e + c.c * m.f) + c.e),
+        f: f32r(f32r(c.b * m.e + c.d * m.f) + c.f),
+    }
 }
 
 /// 段の番号（`m` は写す部分の画素 → 描く画素。`nearest` なら 0）。
@@ -145,11 +226,13 @@ pub(crate) fn select(src: &Src, m: &Transform, nearest: bool) -> u32 {
 
 /// Skia の段の数（2^j × 段の辺 ≤ 元の辺の最大の j。段 k までで止める）。
 fn skia_levels(w0: u32, h0: u32, w: u32, h: u32, k: u32) -> u32 {
+    // 4ʲ × 段の幅 × 段の高さ ≤ 元の幅 × 元の高さ の最大（縦横の倍率の相乗平均。片方の軸が 1 に張り付く細い画像でも Chrome と同じ）
+    let (big, small) = (u128::from(w0).saturating_mul(u128::from(h0)), u128::from(w).saturating_mul(u128::from(h)));
     let mut j = 0u32;
     while j < k {
         let n = j.saturating_add(1);
-        let fits = |s: u32, o: u32| u64::from(s).checked_shl(n).is_some_and(|v| v <= u64::from(o));
-        if fits(w, w0) && fits(h, h0) {
+        let need = small.checked_shl(n.saturating_mul(2)).unwrap_or(u128::MAX);
+        if need <= big {
             j = n;
         } else {
             break;
@@ -158,20 +241,21 @@ fn skia_levels(w0: u32, h0: u32, w: u32, h: u32, k: u32) -> u32 {
     j
 }
 
-/// 段を作る手間・一時の置き場の山・持ち続ける画素のバイト数（段 0 は写す部分の写し。部分が画像の全体でなければ、段 1 から
-/// 先は部分を一時の置き場へ写してから作る）。
-pub(crate) fn level_cost(rec: &ImageRec, src: &Src, k: u32) -> (u64, u64, u64) {
-    let (w, h) = level_dims(src.w, src.h, k);
+/// 鍵の段を作る手間・一時の置き場の山・持ち続ける画素のバイト数（段 0 は写す部分の写し。部分が画像の全体でなければ、段 1 から
+/// 先は部分を一時の置き場へ写してから作る。前もって縮める段は Skia の段の鎖のあと実数の双線形、Skia の段は鎖だけ）。
+pub(crate) fn key_cost(rec: &ImageRec, key: &LevelKey) -> (u64, u64, u64) {
+    let src = &key.src;
+    let (w, h) = key.dims();
     let out = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
     let sub = u64::from(src.w).saturating_mul(u64::from(src.h)).saturating_mul(4);
     // 写す部分の写しは行ごとに払う（段 0 と、全体でない部分の段 1 から先）
     let rows = u64::from(src.h).saturating_mul(cost::OP_STEP);
-    if k == 0 {
-        return (cost::copy(out).saturating_add(cost::OP_STEP.saturating_mul(2)).saturating_add(rows), 0, out);
+    let copy = cost::copy(out).saturating_add(cost::OP_STEP.saturating_mul(2)).saturating_add(rows);
+    if key.k == 0 {
+        return (copy, 0, out);
     }
     let whole = src.x == 0 && src.y == 0 && src.w == rec.w && src.h == rec.h;
-    let j = skia_levels(src.w, src.h, w, h, k);
-    let (mut cw, mut ch) = (src.w, src.h);
+    let j = if key.skia != 0 { key.k } else { skia_levels(src.w, src.h, w, h, key.k) };
     let mut work = cost::OP_STEP.saturating_mul(6);
     let mut peak = 0u64;
     let mut prev = 0u64;
@@ -184,6 +268,7 @@ pub(crate) fn level_cost(rec: &ImageRec, src: &Src, k: u32) -> (u64, u64, u64) {
         peak = sub;
         prev = sub;
     }
+    let (mut cw, mut ch) = (src.w, src.h);
     for _ in 0..j {
         (cw, ch) = (floor_half(cw), floor_half(ch));
         let px = u64::from(cw).saturating_mul(u64::from(ch));
@@ -195,15 +280,29 @@ pub(crate) fn level_cost(rec: &ImageRec, src: &Src, k: u32) -> (u64, u64, u64) {
         peak = peak.max(prev.saturating_add(bytes));
         prev = bytes;
     }
+    // 最後に段の大きさへ写す（双線形）か写す
     let px = u64::from(w).saturating_mul(u64::from(h));
-    work = work.saturating_add(px.saturating_mul(BILERP_PIXEL)).saturating_add(cost::copy(out));
+    work = work.saturating_add(px.saturating_mul(BILERP_PIXEL)).saturating_add(cost::copy(out)).saturating_add(copy);
     (work, peak, out)
+}
+
+/// `bytes` バイトを写す手間を、塊ごとに累計の差で払う（合計は `cost::copy(bytes)` とぴったり同じ。1 回の払いが中止の間隔に
+/// 届かない）。
+fn pay_copy(budget: &Budget<'_>, bytes: u64) -> Result<(), Error> {
+    const PIECE: u64 = 1 << 18;
+    let mut done = 0u64;
+    while done < bytes {
+        let next = done.saturating_add(PIECE).min(bytes);
+        budget.spend(cost::copy(next).saturating_sub(cost::copy(done)))?;
+        done = next;
+    }
+    Ok(())
 }
 
 /// 写す部分の画素を `out` に写す（行ごと）。
 fn copy_src(img: &[u8], rec: &ImageRec, src: &Src, out: &mut [u8], budget: &Budget<'_>) -> Result<(), Error> {
     let row = (src.w as usize).saturating_mul(4);
-    budget.spend(cost::copy((row as u64).saturating_mul(u64::from(src.h))))?;
+    pay_copy(budget, (row as u64).saturating_mul(u64::from(src.h)))?;
     for y in 0..src.h {
         budget.spend(cost::OP_STEP)?;
         let at = (u64::from(src.y.saturating_add(y)).saturating_mul(u64::from(rec.w)).saturating_add(u64::from(src.x)))
@@ -220,18 +319,18 @@ fn copy_src(img: &[u8], rec: &ImageRec, src: &Src, out: &mut [u8], budget: &Budg
     Ok(())
 }
 
-/// 段 k の画素を `out`（`w × h × 4` バイト）に書く（`img` は木の画像の画素、`src` は写す部分）。
+/// 鍵の段の画素を `out`（段の大きさ × 4 バイト）に書く（`img` は木の画像の画素）。
 pub(crate) fn build(
     img: &[u8],
     rec: &ImageRec,
-    src: &Src,
-    k: u32,
+    key: &LevelKey,
     out: &mut [u8],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
     budget.spend(cost::OP_STEP)?;
-    let (w, h) = level_dims(src.w, src.h, k);
+    let (src, k) = (&key.src, key.k);
+    let (w, h) = key.dims();
     if k == 0 {
         return copy_src(img, rec, src, out, budget);
     }
@@ -247,7 +346,7 @@ pub(crate) fn build(
         copy_src(img, rec, src, part.as_mut_slice(), budget)?;
         cur = Some((part, src.w, src.h));
     }
-    let j = skia_levels(src.w, src.h, w, h, k);
+    let j = if key.skia != 0 { k } else { skia_levels(src.w, src.h, w, h, k) };
     for _ in 0..j {
         let (pw, ph) = cur.as_ref().map_or((rec.w, rec.h), |c| (c.1, c.2));
         let (nw, nh) = (floor_half(pw), floor_half(ph));
@@ -264,7 +363,7 @@ pub(crate) fn build(
     let (sw, sh) = cur.as_ref().map_or((rec.w, rec.h), |c| (c.1, c.2));
     let s = cur.as_ref().map_or(img, |c| c.0.as_slice());
     if (sw, sh) == (w, h) {
-        budget.spend(cost::copy(out.len() as u64))?;
+        pay_copy(budget, out.len() as u64)?;
         for (o, &v) in out.iter_mut().zip(s.iter()) {
             *o = v;
         }
@@ -395,15 +494,27 @@ fn bilerp(src: &[u8], w: u32, h: u32, out: &mut [u8], nw: u32, nh: u32, budget: 
     Ok(())
 }
 
+/// 画素の歩みの列（[`shader`]）：項目の箱の左、全部覆われた最初の列と、その次の覆われきらない列（軸に沿う形。Chrome は覆いの
+/// 同じ連なりごとに歩み、全部覆われた連なりは [`STEP_CHUNK`] 画素ごとに求め直す）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StepSpan {
+    pub(crate) left: i64,
+    pub(crate) full: [i64; 2],
+}
+
+/// 固定小数の歩みを求め直す画素の数（Chrome の絵と同じ。C7 の 1 回目のレビュー）。
+pub(crate) const STEP_CHUNK: i64 = 128;
+
 /// 画像の塗りの項目（`m` は写す部分の画素 → 描く画素。`level` は段の表の番号と大きさ。`opacity` は畳んだ不透明度。逆にできなければ
 /// None）。
+#[allow(clippy::too_many_arguments, reason = "段・写し方・歩みの列")]
 pub(crate) fn shader(
     m: &Transform,
     src: &Src,
     level: (u32, u32, u32),
     nearest: bool,
     in_tile: bool,
-    start_x: i64,
+    span: StepSpan,
     opacity: f64,
 ) -> Option<Shader> {
     let (index, lw, lh) = level;
@@ -430,11 +541,11 @@ pub(crate) fn shader(
         let iy = f32r(1.0 / f32r(ml.d));
         let tx = f32r(-f32r(ml.e) * ix);
         let ty = f32r(-f32r(ml.f) * iy);
-        (MODE_FIXED, [ix, tx, iy, ty, start_x as f64, 0.0])
+        (MODE_FIXED, [ix, tx, iy, ty, span.full[0] as f64, span.full[1] as f64])
     } else if nearest {
-        (MODE_GENERAL_NEAREST, [0.0; 6])
+        (MODE_GENERAL_NEAREST, [span.left as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
     } else {
-        (MODE_GENERAL, [0.0; 6])
+        (MODE_GENERAL, [span.left as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
     };
     if !geom.iter().all(|v| v.is_finite()) || !inv32.finite() {
         return None;
@@ -490,7 +601,8 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
         MODE_FIXED => {
             let half = 1i64 << 31;
             let fy = fixed(f32r(f32r((y as f64 + 0.5) * g[2]) + g[3])).saturating_sub(half);
-            let st = g[4] as i64;
+            // 歩みの始め：全部覆われた列は最初の列から STEP_CHUNK 画素ごと、覆われきらない列はその列
+            let st = chunk_start(x, g[4] as i64, g[5] as i64);
             let fx0 = fixed(f32r(f32r((st as f64 + 0.5) * g[0]) + g[1])).saturating_sub(half);
             let fx = fx0.saturating_add(x.saturating_sub(st).saturating_mul(fixed(g[0])));
             bilinear16(s, w, h, fx.wrapping_shr(32), fy.wrapping_shr(32), (fx.wrapping_shr(28) & 15) as u32, {
@@ -512,21 +624,28 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
             bilinear_float(s, w, h, u, v)
         }
         mode => {
+            // 行ごとに、項目の箱の左から STEP_CHUNK 画素ごとの始めの位置を f32 で求め、32.32 の固定小数で歩む（回す・斜め・反転も
+            // Skia と同じ歩み。C7 の 1 回目のレビュー）
             let t = &sh.inv;
-            let (px, py) = (f32r(x as f64 + 0.5), f32r(y as f64 + 0.5));
-            let u = f32r(f32r(f32r(t.a * px) + f32r(t.c * py)) + t.e);
-            let v = f32r(f32r(f32r(t.b * px) + f32r(t.d * py)) + t.f);
+            let st = chunk_start(x, g[0] as i64, i64::MAX);
+            let (px, py) = (f32r(st as f64 + 0.5), f32r(y as f64 + 0.5));
+            let u = f32r(f32r(t.a * px) + f32r(f32r(t.c * py) + t.e));
+            let v = f32r(f32r(t.b * px) + f32r(f32r(t.d * py) + t.f));
             if !(u.is_finite() && v.is_finite()) {
                 return None;
             }
+            let k = x.saturating_sub(st);
+            let fx = fixed(u).saturating_add(k.saturating_mul(fixed(t.a)));
+            let fy = fixed(v).saturating_add(k.saturating_mul(fixed(t.b)));
             if mode == MODE_GENERAL_NEAREST {
-                texel(s, w, h, u.floor() as i64, v.floor() as i64)
+                // 最近傍は 1/65536 だけ下へ寄せる（Skia と同じ。境目にちょうど乗る位置で前の画素を取る）
+                let bias = 1i64 << 16;
+                texel(s, w, h, fx.saturating_sub(bias).wrapping_shr(32), fy.saturating_sub(bias).wrapping_shr(32))
             } else {
-                let (u, v) = (f32r(u - 0.5), f32r(v - 0.5));
-                let (u0, v0) = (u.floor(), v.floor());
-                let wx = ((u - u0) * 16.0) as u32;
-                let wy = ((v - v0) * 16.0) as u32;
-                bilinear16(s, w, h, u0 as i64, v0 as i64, wx.min(15), wy.min(15))
+                let half = 1i64 << 31;
+                let (fx, fy) = (fx.saturating_sub(half), fy.saturating_sub(half));
+                let (wx, wy) = ((fx.wrapping_shr(28) & 15) as u32, (fy.wrapping_shr(28) & 15) as u32);
+                bilinear16(s, w, h, fx.wrapping_shr(32), fy.wrapping_shr(32), wx, wy)
             }
         }
     };
@@ -553,6 +672,15 @@ fn bilinear_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [u32; 4] {
     let a = crate::math::clamp((acc[3] + 0.5).floor(), 0.0, 255.0);
     let q = |c: f64| crate::math::min(crate::math::clamp((c + 0.5).floor(), 0.0, 255.0), a) as u32;
     [q(acc[0]), q(acc[1]), q(acc[2]), a as u32]
+}
+
+/// 列 `x` の歩みの始め：`first`〜`end`（全部覆われた連なり）の内は `first` から [`STEP_CHUNK`] 画素ごと、外はその列。
+fn chunk_start(x: i64, first: i64, end: i64) -> i64 {
+    if x < first || x >= end {
+        return x;
+    }
+    let k = x.saturating_sub(first).checked_div(STEP_CHUNK).unwrap_or(0);
+    first.saturating_add(k.saturating_mul(STEP_CHUNK))
 }
 
 /// 1/16 の重みの双線形（左上の画素 (x0, y0) と重み sx・sy（0〜15））。

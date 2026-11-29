@@ -376,6 +376,8 @@ fn looked_up(local: &[u8]) -> &'static [&'static [u8]] {
         b"line" => &[b"x1", b"y1", b"x2", b"y2", b"pathLength"],
         b"polyline" | b"polygon" => &[b"pathLength"],
         b"rect" | b"circle" | b"ellipse" | b"path" => &[b"pathLength"],
+        // 画像は表示の領域の属性の生の値を見る（壊れた width・height は描かない。C7 の 1 回目のレビュー）
+        b"image" => &[b"width", b"height", b"preserveAspectRatio"],
         _ => &[],
     }
 }
@@ -735,16 +737,7 @@ pub(crate) fn node_weights<'b>(
         // CSS の基本の形の clip-path：値を 2 度読み（要素の文脈と閉じるとき）、パスを書き、外接矩形を求め、clip の節・効果・
         // 形の表に積む（ADR-130）
         if shaped {
-            let b = g.max_clip_shape;
-            let sv = shape_verbs(b);
-            x = x
-                .saturating_add(cost::OP_STEP.saturating_mul(b.saturating_add(16)).saturating_mul(4))
-                .saturating_add(sv.saturating_mul(cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT)))
-                .saturating_add(cost::copy(sv.saturating_add(shape_coords(b).saturating_mul(8))))
-                .saturating_add(cost::copy(
-                    PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES),
-                ))
-                .saturating_add(cost::OP_STEP.saturating_mul(16));
+            x = x.saturating_add(shaped_work(g.max_clip_shape));
         }
         // marker を付けうる要素：3 つの marker の url を計算した値から引き（escape を解いて id を引く）、要素の辺をなめ、付けた
         // marker の記録を積み、文脈の塗りに line の塗りと太さ 0 の線の塗りを解く（marker の要素のある文書だけ。C5）
@@ -788,7 +781,7 @@ pub(crate) fn node_weights<'b>(
         // 画像の要素：読んだ画像を引き（要素の数まで 2 分の探索）、表示の領域と preserveAspectRatio を求め（属性を名前で引いて
         // 読む）、矩形のパスを書き、外接矩形を求め、節と画像の塗りを積む（C7。ADR-172）
         if svg && local == b"image" {
-            x = x.saturating_add(image_visit_work(n as u64, probes, attr_bytes, node_push));
+            x = x.saturating_add(image_visit_work(n as u64, probes, attr_bytes, specs, node_push));
         }
         if shape(local) {
             let (segs, curve_work) = if basic_shape(local) {
@@ -841,14 +834,30 @@ pub(crate) fn node_weights<'b>(
     Ok((w, g, groupish))
 }
 
+/// CSS の基本の形の clip-path の要素 1 つの手間（値を 2 度読み、パスを書き、外接矩形を求め、節・効果・形の表に積む。`b` は値の
+/// バイト数の最大。積み上げの枠を小さくするため分ける。ADR-130）。
+#[inline(never)]
+fn shaped_work(b: u64) -> u64 {
+    let sv = shape_verbs(b);
+    cost::OP_STEP
+        .saturating_mul(b.saturating_add(16))
+        .saturating_mul(4)
+        .saturating_add(sv.saturating_mul(cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT)))
+        .saturating_add(cost::copy(sv.saturating_add(shape_coords(b).saturating_mul(8))))
+        .saturating_add(cost::copy(PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES)))
+        .saturating_add(cost::OP_STEP.saturating_mul(16))
+}
+
 /// 画像の要素 1 つを木にする手間（`n` は節の数：読んだ画像を引く 2 分の探索の上限。積み上げの枠を小さくするため分ける。C7）。
 #[inline(never)]
-fn image_visit_work(n: u64, probes: u64, attr_bytes: u64, node_push: u64) -> u64 {
+fn image_visit_work(n: u64, probes: u64, attr_bytes: u64, specs: u64, node_push: u64) -> u64 {
     cost::OP_STEP
         .saturating_mul(48)
         .saturating_add(cost::search(n))
-        .saturating_add(probes.saturating_mul(2))
-        .saturating_add(attr_bytes)
+        // 属性を名前で引き（preserveAspectRatio・width・height）、値を長さとして読み、要素の宣言をなめる
+        .saturating_add(probes.saturating_mul(4))
+        .saturating_add(attr_bytes.saturating_mul(cost::DECL_BYTE))
+        .saturating_add(specs.saturating_mul(cost::OP_STEP.saturating_mul(2)))
         .saturating_add(cost::SHAPE_WRITE)
         .saturating_add(cost::SHAPE_VERBS.saturating_mul(cost::BOUNDS_SEGMENT).saturating_mul(2))
         .saturating_add(cost::copy(IMG_PAINT_BYTES))
@@ -1115,7 +1124,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(img_paints.saturating_mul(
             cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(IMG_PAINT_BYTES.saturating_add(PAINT_REC_BYTES))),
         ))
-        .saturating_add(grow_work(img_paints, IMG_PAINT_BYTES))
+        .saturating_add(if img_paints == 0 { 0 } else { grow_work(img_paints, IMG_PAINT_BYTES) })
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -1143,7 +1152,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(g.stops.saturating_mul(GSTOP_BYTES))
         .saturating_add(cost::stable_sort_bytes(g.stops, GSTOP_BYTES))
         .saturating_add(grow_bytes(pendings, PENDING_BYTES))
-        .saturating_add(grow_bytes(img_paints, IMG_PAINT_BYTES))
+        .saturating_add(if img_paints == 0 { 0 } else { grow_bytes(img_paints, IMG_PAINT_BYTES) })
         .saturating_add(grow_bytes(g.gradients, 4))
         .saturating_add(g.patterns.saturating_mul(PAT_REC_BYTES.saturating_add(PAT_RESOLVED_BYTES)))
         .saturating_add(grow_bytes(g.patterns, 4))

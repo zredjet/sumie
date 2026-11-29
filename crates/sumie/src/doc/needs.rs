@@ -219,10 +219,7 @@ fn needs_into(
         if let Some(x) = seen.get_mut(i as usize) {
             *x = prev | bit;
         }
-        if matches!(local, b"image" | b"feImage")
-            && classify(doc, input, n, local, &mut out, budget)?
-            && local == b"image"
-        {
+        if matches!(local, b"image" | b"feImage") && classify(doc, input, n, &mut out, budget)? && local == b"image" {
             images.push(i)?;
         }
         // 子（描かない入れ物は参照の辺で入ったときだけ。clipPath の中の画像は描かないので入らない。図形などの子は描かない）
@@ -359,23 +356,17 @@ fn shadow_flags<'b>(
 }
 
 /// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。data: のラスターの画像なら真。
-fn classify(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &xml::Node,
-    local: &[u8],
-    out: &mut Needs,
-    budget: &Budget<'_>,
-) -> Result<bool, Error> {
+fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: &Budget<'_>) -> Result<bool, Error> {
     let Some(v) = image_href(doc, input, n, budget)? else { return Ok(false) };
     let v = super::trim_ws(v, budget)?;
-    if v.is_empty() || (local == b"feImage" && v.starts_with(b"#")) {
+    // `#` の参照は要素への辺で数える（feImage）か描かない（image。Chrome と同じ）
+    if v.is_empty() || v.starts_with(b"#") {
         return Ok(false);
     }
-    let lower_starts = |p: &[u8]| v.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
-    if lower_starts(b"data:image/svg+xml") {
+    let data = crate::image::data_url::is_data(v, budget)?;
+    if data && crate::image::data_url::mime_is_svg(v, budget)? {
         out.svg_images = true;
-    } else if crate::image::data_url::is_data(v, budget)? {
+    } else if data {
         out.raster_images = true;
         return Ok(true);
     } else {

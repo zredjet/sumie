@@ -1886,7 +1886,7 @@ impl Tree {
         for key in et.levels.keys() {
             budget.spend(cost::OP_STEP)?;
             let Some(img) = self.images.as_slice().get(key.image as usize) else { continue };
-            let (w, p, o) = image::level_cost(img, &key.src, key.k);
+            let (w, p, o) = image::key_cost(img, key);
             level_work = level_work.saturating_add(w);
             level_peak = level_peak.max(p);
             level_px = level_px.saturating_add(o);
@@ -2182,9 +2182,9 @@ impl Tree {
                     && let Some(img) = self.images.as_slice().get(rec.stops[0] as usize)
                     && let Some(src) = image::src_of(rec, img)
                 {
-                    let m = image::src_matrix(&t, rec, &src);
-                    let k = image::select(&src, &m, rec.spread == crate::tree::IMAGE_PIXELATED);
-                    let key = image::LevelKey { image: rec.stops[0], k, src };
+                    let m = image::src_matrix(&t, rec);
+                    let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
+                    let key = image::level_key(rec.stops[0], &src, &m, nearest, outer.is_some());
                     let n_levels = et.levels.len() as u64;
                     tot.plan_work = tot
                         .plan_work
@@ -2377,7 +2377,8 @@ impl Tree {
             let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
                 Some(rec) if rec.kind == crate::tree::GRAD_IMAGE => {
                     let lv = LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
-                    match push_image(self, rec, &t, color[3], (bbox.x0, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
+                    let span = image_span(self, n, &t, bbox.x0);
+                    match push_image(self, rec, &t, color[3], (span, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
                         Some(at) => at,
                         None => {
                             cx.edges.truncate(start);
@@ -2619,7 +2620,7 @@ impl Tree {
             let o0 = usize::try_from(l.off).unwrap_or(usize::MAX);
             let n = usize::try_from(u64::from(l.w).saturating_mul(u64::from(l.h)).saturating_mul(4)).unwrap_or(0);
             let Some(out) = px.as_mut_slice().get_mut(o0..o0.saturating_add(n)) else { continue };
-            image::build(s, img, &l.src, l.k, out, b)?;
+            image::build(s, img, &l.key(), out, b)?;
         }
         Ok((levels.freeze(), px.freeze()))
     }
@@ -2803,6 +2804,20 @@ fn level_tables<'b>(
     Ok((MVec::with_capacity(b, n)?, SortedMap::with_capacity(b, n)?))
 }
 
+/// 画像の節の歩みの列（項目の箱の左と、描く画素に写した矩形の全部覆われた列の範囲。範囲に依らない。C7）。
+fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::StepSpan {
+    let p = tree.path(n);
+    let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut it = p.coords.iter();
+    while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
+        let q = t.apply(Point::new(x, y));
+        x0 = crate::math::min(x0, q.x);
+        x1 = crate::math::max(x1, q.x);
+    }
+    let full = if x0.is_finite() && x1.is_finite() { [x0.ceil() as i64, x1.floor() as i64] } else { [left, left] };
+    image::StepSpan { left, full }
+}
+
 /// 画像の段の表と鍵（[`push_image`]）。
 struct LevelParts<'a, 'b> {
     levels: &'a mut MVec<'b, image::PlanLevel>,
@@ -2810,14 +2825,14 @@ struct LevelParts<'a, 'b> {
 }
 
 /// 画像の塗りの項目（段を選んで引くか足し、塗りを積む。`t` は節の座標 → 描く画素、`alpha` は節の α（畳んだ不透明度）、
-/// `at` は項目の箱の左（固定小数の歩みの始めの列）と pattern のタイルの中か。描くものがなければ None。C7）。
+/// `at` は歩みの列（[`image::StepSpan`]）と pattern のタイルの中か。描くものがなければ None。C7）。
 #[allow(clippy::too_many_arguments, reason = "段の表と塗りの表")]
 fn push_image(
     tree: &Tree,
     rec: &crate::tree::PaintRec,
     t: &Transform,
     alpha: f64,
-    at: (i64, bool),
+    at: (image::StepSpan, bool),
     lv: LevelParts<'_, '_>,
     shaders: &mut MVec<'_, crate::paint::grad::Shader>,
     b: &Budget<'_>,
@@ -2825,19 +2840,18 @@ fn push_image(
     b.spend(LEVEL_REQ_WORK)?;
     let Some(img) = tree.images.as_slice().get(rec.stops[0] as usize) else { return Ok(None) };
     let Some(src) = image::src_of(rec, img) else { return Ok(None) };
-    let m = image::src_matrix(t, rec, &src);
+    let m = image::src_matrix(t, rec);
     if !m.finite() {
         return Ok(None);
     }
     let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
-    let k = image::select(&src, &m, nearest);
-    let key = image::LevelKey { image: rec.stops[0], k, src };
-    let (w, h) = image::level_dims(src.w, src.h, k);
+    let key = image::level_key(rec.stops[0], &src, &m, nearest, at.1);
+    let (w, h) = key.dims();
     let li = match lv.keys.get(&key)?.copied() {
         Some(i) => i,
         None => {
             let i = u32::try_from(lv.levels.len()).map_err(|_| b.too_large())?;
-            lv.levels.push(image::PlanLevel { off: 0, w, h, image: rec.stops[0], k, src })?;
+            lv.levels.push(image::PlanLevel { off: 0, w, h, image: rec.stops[0], k: key.k, src, skia: key.skia })?;
             lv.keys.insert_first(key, i)?;
             i
         }

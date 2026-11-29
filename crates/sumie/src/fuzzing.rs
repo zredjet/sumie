@@ -1386,8 +1386,9 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
 }
 
 /// ファズと変異の画像のデコーダ（M3 の C7。ADR-172）：MIME の型 `image/x-sumie-fuzz` だけを読む（ほかは `Unsupported`）。
-/// 本体の頭の 3 バイトが幅・高さ（1〜24）と誤りの道（1 は `size` が `Invalid`、2 は `decode` が `Invalid`、3 は `Limit`、
-/// 4 は r・g・b が α を超える画素を書く、5 は `decode` が `Unsupported`）、残りを RGBA8 の乗算済みとしてくり返し書く。
+/// 本体の頭の 3 バイトが幅・高さ（1〜24。道 6 は 300〜555 × 256〜511 の大きな画像：塊ごとの払いを通す）と誤りの道（1 は `size`
+/// が `Invalid`、2 は `decode` が `Invalid`、3 は `Limit`、4 は r・g・b が α を超える画素を書く、5 は `decode` が
+/// `Unsupported`）、残りを RGBA8 の乗算済みとしてくり返し書く。
 pub struct FuzzDecoder;
 
 /// ファズの画像のデコーダの識別子。
@@ -1408,6 +1409,10 @@ impl crate::ImageDecoder for FuzzDecoder {
         match mode {
             1 => Err(crate::ImageError::Invalid),
             3 => Err(crate::ImageError::Limit),
+            6 => Ok(crate::PixelSize {
+                width: u32::from(w).saturating_add(300),
+                height: u32::from(h).saturating_add(256),
+            }),
             _ => Ok(crate::PixelSize {
                 width: u32::from(w % 24).saturating_add(1),
                 height: u32::from(h % 24).saturating_add(1),
@@ -1723,6 +1728,8 @@ pub fn render_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome 
                 && p.tiles.as_slice() == plan.tiles.as_slice()
                 && p.tile_px.as_slice() == plan.tile_px.as_slice()
                 && p.tile_order.as_slice() == plan.tile_order.as_slice()
+                && p.levels.as_slice() == plan.levels.as_slice()
+                && p.level_px.as_slice() == plan.level_px.as_slice()
                 && p.main_items == plan.main_items
                 && p.background == plan.background
                 && (p.width, p.height, p.max_item_edges) == (plan.width, plan.height, plan.max_item_edges)
