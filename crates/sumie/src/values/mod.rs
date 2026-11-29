@@ -804,7 +804,8 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
             b"matrix" => Transform { a: a0, b: a1, c: a2, d: a3, e: a4, f: a5 },
             b"translate" => Transform { e: a0, f: if n > 1 { a1 } else { 0.0 }, ..Transform::IDENTITY },
             b"scale" => Transform { a: a0, d: if n > 1 { a1 } else { a0 }, ..Transform::IDENTITY },
-            b"rotate" => rotate(a0, if n == 3 { Some((a1, a2)) } else { None }),
+            // 属性の角度は Chrome と同じに f32 で読む（rotate(180.000001) は rotate(180) と同じ絵。C7 の 7 回目のレビュー）
+            b"rotate" => rotate(f64::from(a0 as f32), if n == 3 { Some((a1, a2)) } else { None }),
             b"skewX" => Transform { c: math::tan(a0 * math::DEG_TO_RAD), ..Transform::IDENTITY },
             _ => Transform { b: math::tan(a0 * math::DEG_TO_RAD), ..Transform::IDENTITY },
         };
@@ -816,22 +817,24 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
     }
 }
 
-/// `deg` 度の sin と cos（90 の倍数はちょうどの 0・±1。Chrome と同じ：`rotate(180)` は `matrix(-1 0 0 -1 0 0)` と全画素が
-/// 同じ絵。C7 の 6 回目のレビュー）。
+/// `deg` 度の sin と cos（先に 360 で割った余りをとり、90 の倍数はちょうどの 0・±1。Chrome と同じ：`rotate(180)` は
+/// `matrix(-1 0 0 -1 0 0)` と全画素が同じ絵。C7 の 6 回目・7 回目のレビュー）。
 fn sin_cos_deg(deg: f64) -> (f64, f64) {
-    if deg.is_finite() {
-        let r = deg % 360.0;
-        if r % 90.0 == 0.0 {
-            let q = ((r / 90.0) as i64).checked_rem_euclid(4).unwrap_or(0);
-            return match q {
-                0 => (0.0, 1.0),
-                1 => (1.0, 0.0),
-                2 => (0.0, -1.0),
-                _ => (-1.0, 0.0),
-            };
-        }
+    if !deg.is_finite() {
+        let rad = deg * math::DEG_TO_RAD;
+        return (math::sin(rad), math::cos(rad));
     }
-    let rad = deg * math::DEG_TO_RAD;
+    let r = deg % 360.0;
+    if r % 90.0 == 0.0 {
+        let q = ((r / 90.0) as i64).checked_rem_euclid(4).unwrap_or(0);
+        return match q {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    let rad = r * math::DEG_TO_RAD;
     (math::sin(rad), math::cos(rad))
 }
 

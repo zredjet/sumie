@@ -2383,7 +2383,7 @@ impl Tree {
             let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
                 Some(rec) if rec.kind == crate::tree::GRAD_IMAGE => {
                     let lv = LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
-                    let span = image_span(self, n, &t, bbox.x0);
+                    let span = image_span(self, n, &t, bbox.x0, cx.canvas_h);
                     match push_image(self, rec, &t, color[3], (span, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
                         Some(at) => at,
                         None => {
@@ -2521,6 +2521,7 @@ impl Tree {
                     head: &mut head,
                     dash_scaled: &mut dash_scaled,
                     max_item: &mut max_item,
+                    canvas_h: canvas.y1,
                 };
                 let mut pj = PlanJob { ops: job_ops, frame, cbox, tile: tile_i, active: active.as_slice(), ai: 0 };
                 self.plan_ops(&mut cx, &mut pj, mark_caps(&tot, b)?, q, b)?;
@@ -2652,6 +2653,8 @@ struct PlanCx<'a, 'b> {
     head: &'a mut PolyBuf<'b>,
     dash_scaled: &'a mut MVec<'b, f64>,
     max_item: &'a mut u64,
+    /// キャンバスの高さ（画素。画像の 1 つの行に収まる矩形の見分けで、矩形をキャンバスで切る。C7）
+    canvas_h: i64,
 }
 
 /// 計画の並びの 1 つを描く所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置・marker の中身なら付けた記録。C5）。
@@ -2813,10 +2816,11 @@ fn level_tables<'b>(
 /// 画像の節の歩みの列（項目の箱の左と、描く画素に写した矩形の全部覆われた列と行の範囲。範囲に依らない。C7）。軸に沿う形は
 /// Chrome（Skia）と同じに、矩形の角を f32 で写し（`f32(f32(倍率 × x) ＋ 移動)`）、16.16 を経て 24.8 に丸めた縁から、全部覆われた
 /// 列と行を決める（左と上は切り上げ、右と下は切り捨て。整数から 1/512 未満の縁は整数の縁。C7 の 5 回目のレビュー）。
-fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::StepSpan {
+fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64, canvas_h: i64) -> image::StepSpan {
     let p = tree.path(n);
     let f32r = |v: f64| f64::from(v as f32);
-    // 軸に沿うかは描く変形の項を f32 に丸めて決める（`image::src_matrix`・`image::shader` と同じ）
+    // 軸に沿うかは描く変形の項を f32 に丸めて決める（`image::src_matrix` と同じ。`image::shader` は写しの行列の項で決めるので、
+    // 下へあふれる極小の項では違いうる）
     let axis = f32r(t.b) == 0.0 && f32r(t.c) == 0.0;
     let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -2845,12 +2849,15 @@ fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::Ste
     };
     let full = span(x0, x1).unwrap_or([left, left]);
     // 上と下が 1 つの行に収まる矩形（24.8 で上の行 = (下 − 1) の行。高さがちょうど 1 で上が整数の形を含む）は、Skia は縁の行と
-    // 同じに描く（全部覆われた行はない）
-    let rows = match (y0.is_finite() && y1.is_finite()).then(|| (dot8(y0), dot8(y1))) {
-        Some((t8, b8)) if t8.wrapping_shr(8) == b8.saturating_sub(1).wrapping_shr(8) => [0, 0],
-        Some(_) => span(y0, y1).unwrap_or([0, 0]),
-        None => [0, 0],
-    };
+    // 同じに描く（全部覆われた行はない）。Skia は先に矩形を clip と交わらせるので、キャンバスの上と下で切ってから見分ける（範囲に
+    // 依らない箱。C7 の 7 回目のレビュー）
+    let bottom = canvas_h.saturating_mul(256);
+    let rows =
+        match (y0.is_finite() && y1.is_finite()).then(|| (dot8(y0).max(0).min(bottom), dot8(y1).max(0).min(bottom))) {
+            Some((t8, b8)) if t8.wrapping_shr(8) == b8.saturating_sub(1).wrapping_shr(8) => [0, 0],
+            Some(_) => span(y0, y1).unwrap_or([0, 0]),
+            None => [0, 0],
+        };
     image::StepSpan { left, full, rows }
 }
 
