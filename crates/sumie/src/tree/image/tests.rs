@@ -486,6 +486,22 @@ fn images_follow_chrome_at_weight_boundaries() {
                 ((308, 120), [212, 70, 189, 255]),
             ],
         ),
+        // C7 の 6 回目のレビュー：1 つの行に収まる矩形（高さちょうど 1・0.999）は縁の行と同じ 100 画素ごと、rotate(180) は
+        // ちょうどの −1 で軸に沿う歩み
+        (
+            "edge-round2",
+            &[
+                ((109, 5), [86, 228, 76, 255]),
+                ((404, 5), [183, 197, 106, 255]),
+                ((109, 10), [86, 228, 76, 255]),
+                ((547, 139), [172, 128, 205, 255]),
+            ],
+        ),
+        // slice は元の画像の座標で矩形から矩形への行列を作ってから写す部分の左上へ移す
+        (
+            "slice-align",
+            &[((47, 27), [88, 87, 47, 255]), ((11, 27), [171, 67, 68, 255]), ((18, 27), [171, 67, 68, 255])],
+        ),
     ];
     for (name, pts) in cases {
         let (w, px) = draw(name);
@@ -547,5 +563,35 @@ fn tiny_tile_images_beyond_last_level_use_level_zero() {
         for (c, want) in px[i..i + 4].iter().zip([118u8, 136, 130, 255]) {
             assert!(c.abs_diff(want) <= 1, "({x}, {y}) {:?}", &px[i..i + 4]);
         }
+    }
+}
+
+/// キャンバスの辺の上限を上げた 40000 画素の幅でも、全部覆われた列は 32768 で飽和しない（Chrome は 40000 幅でも 33861・35194
+/// 列を全部覆われた列の歩みで描く。C7 の 6 回目のレビュー）。
+#[test]
+fn wide_canvas_spans_do_not_saturate() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let u = url(300, 3);
+    let src = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40000\" height=\"8\"><rect width=\"40000\" height=\"8\" \
+         fill=\"#808080\"/><image href=\"{u}\" x=\"3.3\" y=\"1\" width=\"39990\" height=\"6\" preserveAspectRatio=\"none\"/></svg>"
+    );
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&res, &Never).unwrap();
+    let mut o = crate::plan::RenderOptions::DEFAULT;
+    o.limits.canvas_side = 40000;
+    let p = t.plan(&o, &Never).unwrap();
+    let w = 40000u32;
+    let mut px = vec![0u8; (w * 8 * 4) as usize];
+    p.render(&mut PixmapMut::new(&mut px, w, 8, (w * 4) as usize).unwrap(), &Never).unwrap();
+    for ((x, y), want) in [
+        ((35194u32, 1u32), [32u8, 143, 222, 255]),
+        ((35194, 2), [67, 143, 187, 255]),
+        ((33861, 3), [144, 0, 110, 255]),
+        ((1000, 3), [122, 0, 132, 255]),
+    ] {
+        let i = ((y * w + x) * 4) as usize;
+        assert_eq!(&px[i..i + 4], &want, "({x}, {y})");
     }
 }

@@ -2816,7 +2816,8 @@ fn level_tables<'b>(
 fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::StepSpan {
     let p = tree.path(n);
     let f32r = |v: f64| f64::from(v as f32);
-    let axis = t.b == 0.0 && t.c == 0.0;
+    // 軸に沿うかは描く変形の項を f32 に丸めて決める（`image::src_matrix`・`image::shader` と同じ）
+    let axis = f32r(t.b) == 0.0 && f32r(t.c) == 0.0;
     let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut it = p.coords.iter();
@@ -2831,9 +2832,11 @@ fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::Ste
         y0 = crate::math::min(y0, q.y);
         y1 = crate::math::max(y1, q.y);
     }
-    // 24.8 の固定小数の縁（16.16 は 0 に向けて切って i32 に飽和させ、0x80 を足して 8 ビット右へ）
+    // 24.8 の固定小数の縁（16.16 は 0 に向けて切り、0x80 を足して 8 ビット右へ。Skia は先に矩形をラスターのタイルの clip と
+    // 交わらせるので飽和しない：i32 に飽和させず、キャンバスの辺の上限より十分外の ±2³¹ に切ってから i64 で求める。C7 の
+    // 6 回目のレビュー）
     let dot8 = |v: f64| -> i64 {
-        let fx = crate::math::clamp((v * 65536.0).trunc(), f64::from(i32::MIN), f64::from(i32::MAX)) as i64;
+        let fx = (crate::math::clamp(v, -2_147_483_648.0, 2_147_483_648.0) * 65536.0).trunc() as i64;
         fx.saturating_add(0x80).wrapping_shr(8)
     };
     let span = |a: f64, b: f64| -> Option<[i64; 2]> {
@@ -2841,7 +2844,13 @@ fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::Ste
             .then(|| [dot8(a).saturating_add(0xFF).wrapping_shr(8), dot8(b).wrapping_shr(8)])
     };
     let full = span(x0, x1).unwrap_or([left, left]);
-    let rows = span(y0, y1).unwrap_or([0, 0]);
+    // 上と下が 1 つの行に収まる矩形（24.8 で上の行 = (下 − 1) の行。高さがちょうど 1 で上が整数の形を含む）は、Skia は縁の行と
+    // 同じに描く（全部覆われた行はない）
+    let rows = match (y0.is_finite() && y1.is_finite()).then(|| (dot8(y0), dot8(y1))) {
+        Some((t8, b8)) if t8.wrapping_shr(8) == b8.saturating_sub(1).wrapping_shr(8) => [0, 0],
+        Some(_) => span(y0, y1).unwrap_or([0, 0]),
+        None => [0, 0],
+    };
     image::StepSpan { left, full, rows }
 }
 

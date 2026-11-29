@@ -816,10 +816,28 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
     }
 }
 
+/// `deg` 度の sin と cos（90 の倍数はちょうどの 0・±1。Chrome と同じ：`rotate(180)` は `matrix(-1 0 0 -1 0 0)` と全画素が
+/// 同じ絵。C7 の 6 回目のレビュー）。
+fn sin_cos_deg(deg: f64) -> (f64, f64) {
+    if deg.is_finite() {
+        let r = deg % 360.0;
+        if r % 90.0 == 0.0 {
+            let q = ((r / 90.0) as i64).checked_rem_euclid(4).unwrap_or(0);
+            return match q {
+                0 => (0.0, 1.0),
+                1 => (1.0, 0.0),
+                2 => (0.0, -1.0),
+                _ => (-1.0, 0.0),
+            };
+        }
+    }
+    let rad = deg * math::DEG_TO_RAD;
+    (math::sin(rad), math::cos(rad))
+}
+
 /// `deg` 度の回転（`center` があればその点のまわり）。
 fn rotate(deg: f64, center: Option<(f64, f64)>) -> Transform {
-    let rad = deg * math::DEG_TO_RAD;
-    let (sn, cs) = (math::sin(rad), math::cos(rad));
+    let (sn, cs) = sin_cos_deg(deg);
     let r = Transform { a: cs, b: sn, c: -sn, d: cs, e: 0.0, f: 0.0 };
     match center {
         Some((cx, cy)) => {

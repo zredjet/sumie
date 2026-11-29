@@ -2291,9 +2291,12 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     let (x0, y0) = (lo(src_rect[0], iw), lo(src_rect[1], ih));
     let (x1, y1) = (hi(src_rect[0] + src_rect[2], iw), hi(src_rect[1] + src_rect[3], ih));
     let src = [x0, y0, x1 - x0, y1 - y0];
-    // 写す部分の画素 → 節の座標の行列（元の矩形を写す部分の左上からにして、矩形から矩形へ写す。f32。Chrome と同じ順）
-    let (sx, tx) = rect_to_rect(src_rect[0] - x0 as f32, src_rect[2], dst[0], dst[2]);
-    let (sy, ty) = rect_to_rect(src_rect[1] - y0 as f32, src_rect[3], dst[1], dst[3]);
+    // 写す部分の画素 → 節の座標の行列（f32。Chrome と同じ順）
+    // Skia と同じに、元の画像の座標の矩形から描く矩形への行列を作ってから、写す部分の左上へ移す（移動 ＋ f32(倍率 × 左)。
+    // C7 の 6 回目のレビュー）
+    let (sx, tx) = rect_to_rect(src_rect[0], src_rect[2], dst[0], dst[2]);
+    let (sy, ty) = rect_to_rect(src_rect[1], src_rect[3], dst[1], dst[3]);
+    let (tx, ty) = (tx + sx * x0 as f32, ty + sy * y0 as f32);
     let to_node = Transform { a: f64::from(sx), b: 0.0, c: 0.0, d: f64::from(sy), e: f64::from(tx), f: f64::from(ty) };
     if !to_node.finite() || !(to_node.a > 0.0 && to_node.d > 0.0) {
         return Ok(());

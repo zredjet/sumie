@@ -269,3 +269,25 @@ fn linear_table_matches_the_eotf() {
     let c = Color { r: 51.4, g: 170.6, b: -3.0, a: 0.5 }.to_linear();
     assert_eq!((c.r, c.g, c.b, c.a), (8.0, 104.0, 0.0, 0.5));
 }
+
+/// 90° の倍数の回転はちょうどの 0・±1（Chrome と同じ：`rotate(180)` は `matrix(-1 0 0 -1 0 0)` と全画素が同じ絵。C7 の 6 回目の
+/// レビュー）。ほかの角度は libm の sin・cos。
+#[test]
+fn right_angle_rotations_are_exact() {
+    for (s, want) in [
+        ("rotate(90)", [0.0, 1.0, -1.0, 0.0]),
+        ("rotate(180)", [-1.0, 0.0, 0.0, -1.0]),
+        ("rotate(270)", [0.0, -1.0, 1.0, 0.0]),
+        ("rotate(-90)", [0.0, -1.0, 1.0, 0.0]),
+        ("rotate(360)", [1.0, 0.0, 0.0, 1.0]),
+        ("rotate(540)", [-1.0, 0.0, 0.0, -1.0]),
+        ("rotate(-180)", [-1.0, 0.0, 0.0, -1.0]),
+    ] {
+        let m = tf(s).unwrap();
+        assert_eq!([m[0], m[1], m[2], m[3]], want, "{s}");
+    }
+    let m = tf("rotate(180 300 100)").unwrap();
+    assert_eq!(m, [-1.0, 0.0, 0.0, -1.0, 600.0, 200.0]);
+    let m = tf("rotate(45)").unwrap();
+    assert!(m[1] > 0.7 && m[1] < 0.71 && (m[0] - m[1]).abs() < 1e-15);
+}
