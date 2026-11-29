@@ -14,7 +14,8 @@
 
 use crate::cancel::Never;
 use crate::doc::Watch;
-use crate::error::{Error, Feature, InvalidReason, Later};
+use crate::error::{Error, Feature, Later};
+use crate::report::WarningKind;
 use crate::style::ParseOptions;
 use crate::{ImageDecoder, ImageError, PixelSize, PixmapMut, Resources};
 use sumie_testkit::png_stored;
@@ -42,12 +43,24 @@ impl ImageDecoder for TestPng {
         if mime == "image/x-limit" {
             return Err(ImageError::Limit);
         }
+        // 大きさを 0 と言う・大きさは言うが読めない
+        if mime == "image/x-zero" {
+            return Ok(PixelSize { width: 0, height: 3 });
+        }
+        if mime == "image/x-bad-decode" {
+            return Ok(PixelSize { width: 2, height: 2 });
+        }
         let (width, height) = png_stored::size(data).ok_or(ImageError::Invalid)?;
         Ok(PixelSize { width, height })
     }
 
-    fn decode(&self, _mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError> {
+    fn decode(&self, mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if mime == "image/x-bad-decode" {
+            // 途中まで書いてから壊れていると言う（書いた画素を描かない）
+            out.data.fill(255);
+            return Err(ImageError::Invalid);
+        }
         let stride = out.stride();
         png_stored::decode(data, out.data, stride).ok_or(ImageError::Invalid)
     }
@@ -155,16 +168,90 @@ fn same_data_is_decoded_once() {
     assert_eq!(dec.calls.load(std::sync::atomic::Ordering::Relaxed), 4);
 }
 
+/// 報告の警告（種類と位置）。
+fn warnings(t: &crate::tree::Tree) -> Vec<(WarningKind, Option<u64>)> {
+    t.report().warnings().map(|w| (w.kind, w.position)).collect()
+}
+
+/// `<image` の入力の位置（`k` 番目）。
+fn image_pos(src: &str, k: usize) -> u64 {
+    src.match_indices("<image").nth(k).unwrap().0 as u64
+}
+
+/// 壊れた画像は描かずに、要素ごとに警告を載せる（ADR-180）。
+#[test]
+fn broken_images_warn_without_drawing() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let one = |href: &str| svg(&format!("<image href=\"{href}\" width=\"9\" height=\"9\"/>"));
+    // 壊れた data: の URL（base64 が解けない・`,` がない）はデコーダに渡さない。デコーダが壊れていると言う・大きさを 0 と
+    // 言う・大きさは言うが読めない画像はデコーダに渡した（識別子を載せる）
+    for (href, called) in [
+        ("data:image/png;base64,Q", false),
+        ("data:image/png;base64", false),
+        ("data:image/png;base64,AAAA", true),
+        ("data:image/x-zero,x", true),
+        ("data:image/x-bad-decode,x", true),
+        ("#a", false),
+        (" #", false),
+    ] {
+        let src = one(href);
+        let t = build_with(&src, &res).unwrap();
+        assert_eq!(t.nodes.len(), 0, "{href}");
+        assert_eq!(warnings(&t), vec![(WarningKind::BrokenImage, Some(image_pos(&src, 0)))], "{href}");
+        assert_eq!(t.report().image_decoder().is_some(), called, "{href}");
+        let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+        let mut px = vec![0u8; 60 * 60 * 4];
+        p.render(&mut PixmapMut::new(&mut px, 60, 60, 60 * 4).unwrap(), &Never).unwrap();
+        assert!(px.iter().all(|&c| c == 0), "{href}");
+    }
+    // `#` の href はデコーダがなくても警告（デコーダに渡さない）
+    let src = one("#a");
+    let t = build_with(&src, &Resources::NONE).unwrap();
+    assert_eq!(warnings(&t), vec![(WarningKind::BrokenImage, Some(image_pos(&src, 0)))]);
+    // 同じ値の要素はそれぞれに警告し、use の展開ごとには重ねない。描ける画像は描く。文書の段の警告と位置の順に並ぶ
+    let u = url(2, 2);
+    let src = svg(&format!(
+        "<image id=\"a\" href=\"data:,x\" width=\"5\" height=\"5\"/><use href=\"#a\"/><use href=\"#a\"/>\
+         <foo/><image href=\"{u}\" width=\"5\" height=\"5\"/><image href=\"data:,x\" x=\"9\" width=\"5\" height=\"5\"/>\
+         <image href=\"#z\"/>"
+    ));
+    let t = build_with(&src, &res).unwrap();
+    assert_eq!(t.nodes.len(), 1);
+    let foo = src.find("<foo").unwrap() as u64;
+    assert_eq!(
+        warnings(&t),
+        vec![
+            (WarningKind::BrokenImage, Some(image_pos(&src, 0))),
+            (WarningKind::UnknownElement, Some(foo)),
+            (WarningKind::BrokenImage, Some(image_pos(&src, 2))),
+            (WarningKind::BrokenImage, Some(image_pos(&src, 3))),
+        ]
+    );
+    // 大きさは言うが読めない画像と同じ値の要素も描かない（先頭の印を受け継ぐ）。読めた画像はそのまま
+    let src = svg(&format!(
+        "<image href=\"data:image/x-bad-decode,x\" width=\"5\" height=\"5\"/><image href=\"{u}\" width=\"5\" \
+         height=\"5\"/><image href=\"data:image/x-bad-decode,x\" y=\"9\" width=\"5\" height=\"5\"/>"
+    ));
+    let t = build_with(&src, &res).unwrap();
+    assert_eq!(t.nodes.len(), 1);
+    assert_eq!(
+        warnings(&t),
+        vec![
+            (WarningKind::BrokenImage, Some(image_pos(&src, 0))),
+            (WarningKind::BrokenImage, Some(image_pos(&src, 2))),
+        ]
+    );
+    // 描く木に入らない壊れた画像は警告しない
+    let t = build_with(&svg("<defs><image href=\"#a\"/><image href=\"data:,\"/></defs>"), &res).unwrap();
+    assert!(warnings(&t).is_empty());
+}
+
 #[test]
 fn image_errors_map_to_document_errors() {
     let dec = TestPng::new();
     let res = Resources::with_images(&dec);
     let err = |href: &str| build_with(&svg(&format!("<image href=\"{href}\" width=\"9\" height=\"9\"/>")), &res).err();
-    let invalid = |e: Option<Error>| matches!(e, Some(Error::Invalid(i)) if i.reason == InvalidReason::Image && i.position.is_some());
-    // 壊れた data: の URL（base64 が解けない・`,` がない）と壊れた画像
-    assert!(invalid(err("data:image/png;base64,Q")));
-    assert!(invalid(err("data:image/png;base64")));
-    assert!(invalid(err("data:image/png;base64,AAAA")));
     // MIME の型が SVG（頭の空白で needs の判定をすり抜けても）は入れ子の SVG
     assert!(
         matches!(err("data: image/svg+xml,%3Csvg/%3E"), Some(Error::Unsupported(u)) if u.feature == Feature::NestedSvg)
@@ -530,7 +617,7 @@ fn images_follow_chrome_at_weight_boundaries() {
 fn unread_images_count_in_bounding_boxes() {
     let dec = TestPng::new();
     let res = Resources::with_images(&dec);
-    for href in [" href=\"nonexistent.png\"", " href=\"#nonexistent\"", ""] {
+    for href in [" href=\"nonexistent.png\"", " href=\"#nonexistent\"", "", " href=\"data:,x\""] {
         let src = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"48\"><rect width=\"100%\" height=\"100%\" \
              fill=\"#7f7f7f\"/><clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\"><rect width=\"0.5\" \
@@ -551,8 +638,8 @@ fn unread_images_count_in_bounding_boxes() {
             let i = (y * 64 + x) * 4;
             assert_eq!(&px[i..i + 4], &want, "{href} ({x}, {y})");
         }
-        // 読んでいないのでデコーダの識別子は報告に載らない
-        assert!(t.report().image_decoder().is_none(), "{href}");
+        // 読んでいないのでデコーダの識別子は報告に載らない（壊れた data: の画像はデコーダに渡したので載る）
+        assert_eq!(t.report().image_decoder().is_some(), href.contains("data:"), "{href}");
     }
 }
 
@@ -606,4 +693,36 @@ fn wide_canvas_spans_do_not_saturate() {
         let i = ((y * w + x) * 4) as usize;
         assert_eq!(&px[i..i + 4], &want, "({x}, {y})");
     }
+}
+
+/// 壊れた画像の要素が多くても見積もり ≥ 実際（警告の写しと並べ直し・位置の置き場・壊れた data: の URL の読み。ADR-180 (5)）。
+#[test]
+fn many_broken_images_fit_build_estimates() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let u = url(3, 3);
+    let mut body = String::from("<foo/>");
+    for i in 0..600 {
+        match i % 6 {
+            0 => body.push_str(&format!(
+                "<image href=\"data:image/png;base64,{}Q\" width=\"2\" height=\"2\"/>",
+                "A".repeat(i)
+            )),
+            1 => body.push_str("<image href=\"#a\" width=\"2\" height=\"2\"/>"),
+            2 => body.push_str(&format!("<image href=\"data:image/x-bad-decode,{i}\" width=\"2\" height=\"2\"/>")),
+            3 => body.push_str("<image href=\"data:image/x-zero,x\" width=\"2\" height=\"2\"/>"),
+            4 => body.push_str(&format!("<image href=\"{u}\" x=\"{}\" width=\"2\" height=\"2\"/><bar/>", i % 50)),
+            _ => body.push_str("<image href=\"data:,\" width=\"2\" height=\"2\"/>"),
+        }
+    }
+    let src = svg(&body);
+    let t = build_with(&src, &res).unwrap();
+    assert_eq!(t.report().warnings().filter(|w| w.kind == WarningKind::BrokenImage).count(), 500);
+    // 位置の順（知らない要素の警告と混ざる）
+    let pos: Vec<u64> = t.report().warnings().map(|w| w.position.unwrap()).collect();
+    assert!(pos.windows(2).all(|w| w[0] <= w[1]));
+    // `#` の画像だけならデコーダがなくても見積もりの内
+    let only = svg(&"<image href=\"#a\" width=\"2\" height=\"2\"/>".repeat(400));
+    let t = build_with(&only, &Resources::NONE).unwrap();
+    assert_eq!(t.report().warnings().count(), 400);
 }

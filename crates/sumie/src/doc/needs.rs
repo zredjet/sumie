@@ -62,8 +62,8 @@ pub(crate) fn known(local: &[u8]) -> bool {
         || local.starts_with(b"fe")
 }
 
-/// 文書の要るものを決める。描く木に入りうる `<image>` のうち href が data: のラスターの画像の要素（文書の順で重なりなし。
-/// 木を作る段が呼び手のデコーダで読む。ADR-172）も返す。
+/// 文書の要るものを決める。描く木に入りうる `<image>` のうち href が data: のラスターの画像か `#` で始まるものの要素（文書の
+/// 順で重なりなし。木を作る段が呼び手のデコーダで読むか、壊れた画像として警告にする。ADR-172・ADR-180）も返す。
 pub(crate) fn needs<'b>(
     doc: &XmlDoc,
     input: &[u8],
@@ -92,7 +92,7 @@ pub(crate) fn needs<'b>(
     Ok((out, images.freeze()))
 }
 
-/// [`needs`] の中身（`images` に data: のラスターの画像の要素を積む）。
+/// [`needs`] の中身（`images` に data: のラスターの画像と `#` で始まる href の画像の要素を積む）。
 fn needs_into(
     doc: &XmlDoc,
     input: &[u8],
@@ -355,13 +355,17 @@ fn shadow_flags<'b>(
     Ok(out)
 }
 
-/// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。data: のラスターの画像なら真。
+/// 画像の種類を決める（`#` の参照は要素への辺で数えるので、ここでは数えない）。data: のラスターの画像と、`#` で始まる href
+/// （image なら壊れた画像。Chrome は壊れた画像のアイコンを描く。ADR-174 (4)・ADR-180）なら真。
 fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: &Budget<'_>) -> Result<bool, Error> {
     let Some(v) = image_href(doc, input, n, budget)? else { return Ok(false) };
     let v = super::trim_ws(v, budget)?;
-    // `#` の参照は要素への辺で数える（feImage）か描かない（image。Chrome と同じ）
-    if v.is_empty() || v.starts_with(b"#") {
+    // `#` の参照は要素への辺で数える（feImage）か、デコーダに渡さずに壊れた画像にする（image）
+    if v.is_empty() {
         return Ok(false);
+    }
+    if v.starts_with(b"#") {
+        return Ok(true);
     }
     let data = crate::image::data_url::is_data(v, budget)?;
     if data && crate::image::data_url::mime_is_svg(v, budget)? {

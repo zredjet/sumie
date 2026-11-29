@@ -119,18 +119,20 @@ impl<'s> Document<'s> {
         self.check_build(res)?;
         let w = &self.refs.weights;
         let r = self.report.bytes();
-        let img = match res.images {
-            Some(dec) if !self.images.is_empty() => crate::tree::image::estimate(self, dec, budget)?,
-            _ => crate::tree::image::ImageCost::default(),
+        let img = if self.images.is_empty() {
+            crate::tree::image::ImageCost::default()
+        } else {
+            crate::tree::image::estimate(self, res.images, budget)?
         };
-        // 報告のデコーダの識別子（画像を読んだときだけ）
+        // 報告のデコーダの識別子（デコーダに画像を渡したときだけ）と、壊れた画像の警告（要素ごと。ADR-180）
         let id = match res.images {
-            Some(dec) if img.held > 0 => dec.id().len() as u64,
+            Some(dec) if img.used => dec.id().len() as u64,
             _ => 0,
         };
+        let (warn_held, warn_sort) = self.report.extra_bytes(img.warns);
         let work = w
             .work
-            .saturating_add(self.report.copy_work())
+            .saturating_add(self.report.copy_work(img.warns))
             .saturating_add(BUILD_FIXED)
             .saturating_add(img.work)
             .saturating_add(cost::copy(id).saturating_add(cost::ALLOC_STEP));
@@ -141,8 +143,15 @@ impl<'s> Document<'s> {
                 .saturating_add(r)
                 .saturating_add(BUILD_FIXED_BYTES)
                 .saturating_add(img.peak)
-                .saturating_add(id),
-            result_bytes: w.result_bytes.saturating_add(r).saturating_add(img.held).saturating_add(id),
+                .saturating_add(id)
+                .saturating_add(warn_held)
+                .saturating_add(warn_sort),
+            result_bytes: w
+                .result_bytes
+                .saturating_add(r)
+                .saturating_add(img.held)
+                .saturating_add(id)
+                .saturating_add(warn_held),
         };
         let limits = &self.limits;
         if est.work > limits.build_work {
@@ -244,7 +253,8 @@ pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
         return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
     }
-    // 画像を読む（描く木に入りうる data: のラスターの画像。同じ値は 1 度だけ。C7。ADR-172）
+    // 画像を読む（描く木に入りうる data: のラスターの画像。同じ値は 1 度だけ。C7。ADR-172。壊れた画像は描かずに警告：
+    // ADR-180）
     let images = crate::tree::image::decode_all(d, res.images, budget)?;
     let keys = collect_keys(d, budget)?;
     let mut slots: MVec<'_, DeclSlot> = MVec::with_capacity(budget, keys.len())?;
@@ -550,7 +560,7 @@ fn finish_tree<'b>(
     };
     let (root_font, root_line) =
         root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
-    let mut report = d.report.copy_in(budget)?;
+    let mut report = d.report.copy_in(budget, images.broken.as_slice(), crate::report::WarningKind::BrokenImage)?;
     if images.used
         && let Some(dec) = res.images
     {
@@ -2217,8 +2227,8 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     }
     let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
     let y = g.used(G_Y, basis(Axis::Y)).unwrap_or(0.0);
-    // 読まない画像（外を指す・`#` の・href のない）は描かないが、width と height があれば表示の領域を群の外接矩形に入れる
-    // （Chrome と同じ。auto は画像の大きさが分からないので入れない。C7 の 2 回目のレビュー）
+    // 読まない画像（外を指す・href のない）と壊れた画像（`#` の href を含む。ADR-180）は描かないが、width と height があれば
+    // 表示の領域を群の外接矩形に入れる（Chrome と同じ。auto は画像の大きさが分からないので入れない。C7 の 2 回目のレビュー）
     let Some((ri, rec)) = read else {
         if let (Some(w), Some(h)) = (g.used(G_WIDTH, basis(Axis::X)), g.used(G_HEIGHT, basis(Axis::Y)))
             && w > 0.0

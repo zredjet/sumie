@@ -1,5 +1,5 @@
 //! 報告（requirements.md FR-REP-03・04）：警告（種類と位置）と、読まなかった参照（href と要素の位置）と、使った画像のデコーダの
-//! 識別子（画像を 1 つでも読んだときだけ。版に入る。M3 の C7）。使ったフォント・見つからなかった文字は M5 で足す。
+//! 識別子（デコーダに画像を 1 つでも渡したときだけ。版に入る。M3 の C7・ADR-180）。使ったフォント・見つからなかった文字は M5 で足す。
 //!
 //! - 並びは入力の位置の順（同じ位置は足した順、位置のない警告は最後。D2。determinism.md §1.1）。段は足す順を気にしなくて
 //!   よい（終わりに並べる）
@@ -33,6 +33,9 @@ pub enum WarningKind {
     /// 描かないプロパティ（CSS の箱のプロパティ：根の border・padding・margin・角の丸み・box-shadow・position など、要素の
     /// outline。初期の値と同じ絵にならない値を描かずに無視した。resvg と同じ絵。ADR-113 (2)）
     IgnoredProperty,
+    /// 壊れた画像（描く木に入りうる `<image>` の data: の URL が解けない・呼び手のデコーダが壊れていると言うか大きさを 0 と
+    /// 言う・href が `#` で始まる。描かなかった。Chrome は壊れた画像のアイコンを描く。位置は `<image>` の要素。ADR-180）
+    BrokenImage,
 }
 
 impl Plain for WarningKind {}
@@ -108,7 +111,8 @@ impl Report {
         })
     }
 
-    /// 使った画像のデコーダの識別子（画像を 1 つでも読んだときだけ。版に入る。determinism.md §8.1）。
+    /// 使った画像のデコーダの識別子（デコーダに画像を 1 つでも渡したときだけ：壊れていると言われても。版に入る。
+    /// determinism.md §8.1・ADR-180 (4)）。
     pub fn image_decoder(&self) -> Option<&str> {
         let s = self.decoder.as_slice();
         if s.is_empty() { None } else { core::str::from_utf8(s).ok() }
@@ -132,11 +136,20 @@ impl Report {
         Ok(())
     }
 
-    /// 写し（次の段の報告の始まり。`budget` で取る。手間は [`Report::copy_work`]）。
-    pub(crate) fn copy_in(&self, budget: &Budget<'_>) -> Result<Report, Error> {
+    /// 写し（次の段の報告の始まり。`budget` で取る。手間は [`Report::copy_work`]）。`extra` の位置ごとに種類 `kind` の警告を
+    /// 足し、警告を位置の順に並べ直す（同じ位置は写した警告が先で、足した警告は `extra` の順）。
+    pub(crate) fn copy_in(&self, budget: &Budget<'_>, extra: &[u64], kind: WarningKind) -> Result<Report, Error> {
         let budget = budget_ref(budget);
-        let mut r = ReportBuilder::with_capacity(budget, self.warnings.len(), self.unread.len(), self.store.len())?;
+        let warnings = self.warnings.len().saturating_add(extra.len());
+        let mut r = ReportBuilder::with_capacity(budget, warnings, self.unread.len(), self.store.len())?;
         r.warnings.append_slice(self.warnings.as_slice())?;
+        // 1 つずつ足す（push が 1 つずつ払う）
+        for &position in extra {
+            r.warnings.push(WarningEntry { position, kind, pad: [0; 6] })?;
+        }
+        if !extra.is_empty() {
+            stable_sort(budget, r.warnings.as_mut_slice(), |x, y| x.position < y.position)?;
+        }
         r.unread.append_slice(self.unread.as_slice())?;
         r.store.append_slice(self.store.as_slice())?;
         let mut decoder: MVec<'_, u8> = MVec::with_capacity(budget, self.decoder.len())?;
@@ -149,14 +162,36 @@ impl Report {
         })
     }
 
-    /// [`Report::copy_in`] の手間の上限（確保 3 回と写し）。
-    pub(crate) fn copy_work(&self) -> u64 {
-        let w =
-            cost::append(0, self.warnings.len() as u64, self.warnings.len() as u64, size_of::<WarningEntry>() as u64).0;
+    /// [`Report::copy_in`] の手間の上限（足す警告が `extra` 個まで。確保 4 回と写しと、足せば並べ直し）。
+    pub(crate) fn copy_work(&self, extra: u64) -> u64 {
+        let size = size_of::<WarningEntry>() as u64;
+        let n = (self.warnings.len() as u64).saturating_add(extra);
+        let w = cost::append(0, n, self.warnings.len() as u64, size).0;
         let u = cost::append(0, self.unread.len() as u64, self.unread.len() as u64, size_of::<UnreadEntry>() as u64).0;
         let s = cost::append(0, self.store.len() as u64, self.store.len() as u64, 1).0;
         let d = cost::append(0, self.decoder.len() as u64, self.decoder.len() as u64, 1).0;
-        cost::ALLOC_STEP.saturating_mul(4).saturating_add(w).saturating_add(u).saturating_add(s).saturating_add(d)
+        let add = if extra == 0 {
+            0
+        } else {
+            extra
+                .saturating_mul(cost::OP_STEP.saturating_add(cost::copy(size)))
+                .saturating_add(cost::stable_sort(n, size))
+        };
+        cost::ALLOC_STEP
+            .saturating_mul(4)
+            .saturating_add(w)
+            .saturating_add(u)
+            .saturating_add(s)
+            .saturating_add(d)
+            .saturating_add(add)
+    }
+
+    /// [`Report::copy_in`] で足す警告 `extra` 個の持ち続ける量と、並べ直しの作業の領域（確保の山の増え）。
+    pub(crate) fn extra_bytes(&self, extra: u64) -> (u64, u64) {
+        let size = size_of::<WarningEntry>() as u64;
+        let n = (self.warnings.len() as u64).saturating_add(extra);
+        let sort = if extra == 0 { 0 } else { cost::stable_sort_bytes(n, size) };
+        (extra.saturating_mul(size), sort)
     }
 }
 

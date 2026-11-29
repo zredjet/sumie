@@ -585,9 +585,9 @@ fn stage_cases(
 }
 
 /// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種。patterns-href-loops は href だけの輪の
-/// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151。images-decoder-invalid は
-/// ファズの画像のデコーダの `size` が `Invalid` を返す道を通す：見積もりと作る段が同じに断るのを見る。C7）。
-const TREE_UNREACHED: &[&str] = &["images-decoder-invalid", "patterns-href-loops", "supports-unknown"];
+/// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151。images-decoder-invalid
+/// （ファズの画像のデコーダの `size` が `Invalid` を返す）は壊れた画像の警告にして作り終えるので届く。ADR-180）。
+const TREE_UNREACHED: &[&str] = &["patterns-href-loops", "supports-unknown"];
 
 /// 描く段の種のうち、確かめの終わりまで届かないもの（見積もりが上限で安全に断る種）。
 const RENDER_UNREACHED: &[&str] = &[];

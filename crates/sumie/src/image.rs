@@ -6,7 +6,7 @@
 
 pub(crate) mod data_url;
 
-use crate::error::{Error, Feature, Invalid, InvalidReason, LimitError, Resource, Stage, Unsupported};
+use crate::error::{Error, Feature, LimitError, Resource, Stage, Unsupported};
 use crate::pixmap::{PixelSize, PixmapMut};
 
 /// 画像のデコーダ（呼び手が渡す。Kura は版つきの PNG・JPEG・GIF のデコーダを持つ）。
@@ -21,13 +21,13 @@ pub trait ImageDecoder: Sync {
     fn decode(&self, mime: &str, data: &[u8], out: &mut PixmapMut<'_>) -> Result<(), ImageError>;
 }
 
-/// デコーダの誤り（そのまま `Unsupported`・`Invalid`・`Limit` に移す。位置は `<image>` の要素）。
+/// デコーダの誤り（`Unsupported`・`Limit` はそのまま移す。`Invalid` は描かずに警告。位置は `<image>` の要素）。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageError {
     /// 読めない形式（[`Feature::ImageFormat`]）
     Unsupported,
-    /// 壊れた画像（[`InvalidReason::Image`]）
+    /// 壊れた画像（その画像を描かずに、報告に [`crate::WarningKind::BrokenImage`] を載せる。ADR-180）
     Invalid,
     /// デコーダの上限（[`Resource::ImageDecoder`]）
     Limit,
@@ -60,22 +60,18 @@ impl core::fmt::Debug for Resources<'_> {
     }
 }
 
-/// デコーダの誤りを木を作る段の誤りに移す（`position` は `<image>` の要素の入力の位置）。
-pub(crate) fn error_of(e: ImageError, position: u64, stage: Stage) -> Error {
+/// デコーダの誤りを木を作る段の誤りに移す（`position` は `<image>` の要素の入力の位置）。壊れた画像は None（描かずに警告。
+/// ADR-180）。
+pub(crate) fn error_of(e: ImageError, position: u64, stage: Stage) -> Option<Error> {
     match e {
         ImageError::Unsupported => {
-            Error::Unsupported(Unsupported { feature: Feature::ImageFormat, position: Some(position) })
+            Some(Error::Unsupported(Unsupported { feature: Feature::ImageFormat, position: Some(position) }))
         }
-        ImageError::Invalid => bad_image(position),
+        ImageError::Invalid => None,
         ImageError::Limit => {
-            Error::Limit(LimitError { resource: Resource::ImageDecoder, needed: 0, allowed: 0, stage })
+            Some(Error::Limit(LimitError { resource: Resource::ImageDecoder, needed: 0, allowed: 0, stage }))
         }
     }
-}
-
-/// 壊れた画像（data: の URL が解けない・デコーダが壊れていると言う）。
-pub(crate) fn bad_image(position: u64) -> Error {
-    Error::Invalid(Invalid { reason: InvalidReason::Image, position: Some(position) })
 }
 
 #[cfg(test)]

@@ -168,8 +168,6 @@ pub enum InvalidReason {
     Xml,
     /// 外側の svg の幅か高さが 0 か負（ADR-64 (8)）
     Size,
-    /// 壊れた画像（`data:` の URL が解けない・呼び手の画像のデコーダが壊れていると言う。ADR-172）
-    Image,
 }
 
 impl Error {

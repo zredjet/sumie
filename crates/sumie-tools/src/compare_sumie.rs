@@ -501,6 +501,10 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
     if external_image {
         return Drawn::Excluded("描かない機能：外を指す画像".to_string());
     }
+    // 壊れた画像（sumie は描かずに警告し、Chrome は壊れた画像のアイコン（ブラウザの UI の絵）を描く）は外す（ADR-180）
+    if tree.report().warnings().any(|w| w.kind == sumie::WarningKind::BrokenImage) {
+        return Drawn::Excluded("描かない機能：壊れた画像".to_string());
+    }
     let images = tree.report().image_decoder().is_some();
     let opts = sumie::RenderOptions { scale: f64::from(k), ..sumie::RenderOptions::DEFAULT };
     let plan = match tree.plan(&opts, &sumie::Never) {

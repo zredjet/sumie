@@ -1,6 +1,8 @@
 //! 木の画像（M3 の C7。ADR-16・ADR-172・FR-IMG-02）。
 //!
 //! 描く木に入りうる data: のラスターの画像の要素（`Document::images`）を、呼び手のデコーダで木を作る段の初めに 1 度だけ読む。
+//! 壊れた画像（data: の URL が解けない・デコーダが壊れていると言うか大きさを 0 と言う・href が `#` で始まる。一覧に入る）は
+//! 描かずに、要素ごとに警告を報告に載せる（ADR-180）。
 //! href の値が同じ要素は 1 度だけ読む（値の FNV-1a の 64 ビットと長さで並べ、同じ鍵の続きは先頭とバイトで比べる。比べは
 //! 続きの先頭とだけ：同じ鍵で違う値が多くても手間は値の長さの和に比例する）。画素は RGBA8 の乗算済みで木が持つ（r・g・b は α に
 //! 切り詰める）。
@@ -13,7 +15,7 @@ use crate::cost;
 use crate::doc::Document;
 use crate::error::{Error, Feature, Stage, Unsupported};
 use crate::image::data_url::{self, Parsed};
-use crate::image::{ImageDecoder, bad_image, error_of};
+use crate::image::{ImageDecoder, error_of};
 use crate::mem::{MVec, Plain, bytes_eq, lower_bound, stable_sort};
 use crate::pixmap::PixmapMut;
 use crate::xml::NONE;
@@ -38,8 +40,11 @@ struct ImageEntry {
     len: u32,
     /// 同じ値の先頭の要素の記録の番号（自分が先頭なら自分）
     rep: u32,
-    /// 画像の番号（[`ImageRec`]。読むまでは NONE）
+    /// 画像の番号（[`ImageRec`]。読むまでと壊れた画像は NONE）
     rec: u32,
+    /// 壊れた画像なら 1（同じ値の続きは先頭と同じ。描かずに警告）
+    broken: u32,
+    pad: u32,
 }
 
 impl Plain for ImageEntry {}
@@ -69,8 +74,10 @@ pub(crate) struct Images<'b> {
     entries: MVec<'b, ImageEntry>,
     pub(crate) recs: MVec<'b, ImageRec>,
     pub(crate) px: MVec<'b, u8>,
-    /// 画像を 1 つでも読んだか（報告にデコーダの識別子を載せる）
+    /// デコーダに画像を 1 つでも渡したか（報告にデコーダの識別子を載せる。壊れていると言われても：描くかがデコーダに依る）
     pub(crate) used: bool,
+    /// 壊れた画像の要素の入力の位置（要素の順。報告の警告）
+    pub(crate) broken: MVec<'b, u64>,
 }
 
 impl Images<'_> {
@@ -82,12 +89,15 @@ impl Images<'_> {
     }
 }
 
-/// 木を作る段の画像の見積もり（手間・確保の山・持ち続ける量）。
+/// 木を作る段の画像の見積もり（手間・確保の山・持ち続ける量・壊れた画像の警告の数の上限・デコーダに渡すか）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ImageCost {
     pub(crate) work: u64,
     pub(crate) peak: u64,
     pub(crate) held: u64,
+    /// 警告の数の上限（要素の数。読むまで壊れているか分からない画像がある）
+    pub(crate) warns: u64,
+    pub(crate) used: bool,
 }
 
 /// FNV-1a の 64 ビット（塊ごとに手間を払う）。
@@ -127,7 +137,7 @@ fn entries<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, Imag
         let len = u32::try_from(v.len()).map_err(|_| budget.too_large())?;
         let at = u32::try_from(i).map_err(|_| budget.too_large())?;
         let h = hash(v, budget)?;
-        out.push(ImageEntry { hash: h, node, len, rep: at, rec: NONE })?;
+        out.push(ImageEntry { hash: h, node, len, rep: at, rec: NONE, broken: 0, pad: 0 })?;
         keys.push(HrefKey { hash: h, len, at })?;
     }
     stable_sort(budget, keys.as_mut_slice(), |a, b| (a.hash, a.len) < (b.hash, b.len))?;
@@ -156,11 +166,11 @@ fn image_bytes(w: u32, h: u32) -> Option<u64> {
     u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)
 }
 
-/// data: の URL を読み、MIME の型（SVG なら `Unsupported`）と本体を返す（壊れていれば `Invalid`）。
+/// data: の URL を読み、MIME の型（SVG なら `Unsupported`）と本体を返す。壊れた data: の URL と data: でない href（一覧には
+/// data: と `#` で始まるものしか入らない）は None（壊れた画像）。
 fn read<'b>(v: &[u8], position: u64, budget: &'b Budget<'b>) -> Result<Option<data_url::DataUrl<'b>>, Error> {
     match data_url::parse(v, budget)? {
-        Parsed::NotData => Ok(None),
-        Parsed::Bad => Err(bad_image(position)),
+        Parsed::NotData | Parsed::Bad => Ok(None),
         Parsed::Data(u) => {
             if u.mime.as_slice() == b"image/svg+xml" {
                 return Err(Error::Unsupported(Unsupported { feature: Feature::NestedSvg, position: Some(position) }));
@@ -170,54 +180,73 @@ fn read<'b>(v: &[u8], position: u64, budget: &'b Budget<'b>) -> Result<Option<da
     }
 }
 
-/// デコーダの大きさ（幅か高さが 0 なら壊れた画像）。
+/// デコーダの大きさ（デコーダが壊れていると言うか、幅か高さが 0 なら None：壊れた画像）。
 fn size_of_image(
     dec: &dyn ImageDecoder,
     u: &data_url::DataUrl<'_>,
     position: u64,
     stage: Stage,
-) -> Result<(u32, u32), Error> {
+) -> Result<Option<(u32, u32)>, Error> {
     let mime = core::str::from_utf8(u.mime.as_slice()).unwrap_or("text/plain");
-    let s = dec.size(mime, u.body.as_slice()).map_err(|e| error_of(e, position, stage))?;
-    if s.width == 0 || s.height == 0 {
-        return Err(bad_image(position));
+    match dec.size(mime, u.body.as_slice()) {
+        Ok(s) if s.width != 0 && s.height != 0 => Ok(Some((s.width, s.height))),
+        Ok(_) => Ok(None),
+        Err(e) => error_of(e, position, stage).map_or(Ok(None), Err),
     }
-    Ok((s.width, s.height))
 }
 
-/// 木を作る段の画像の見積もり（デコーダがあり、画像の要素があるときだけ呼ぶ）。並べと 1 度目の読みは見積もりの段で走らせて
-/// 払った手間をそのまま使う。
-pub(crate) fn estimate(d: &Document<'_>, dec: &dyn ImageDecoder, budget: &Budget<'_>) -> Result<ImageCost, Error> {
+/// 1 度目の読み：href を読み、data: の URL ならデコーダに大きさを聞く（None は壊れた画像。デコーダがなければ、画像の要素の
+/// data: のラスターの画像は見積もりの段が `Unsupported` を返した）。`used` はデコーダに渡したら真にする。
+fn first_read(
+    d: &Document<'_>,
+    dec: Option<&dyn ImageDecoder>,
+    node: u32,
+    used: &mut bool,
+    budget: &Budget<'_>,
+) -> Result<Option<(u32, u32)>, Error> {
+    let budget = budget_ref(budget);
+    let v = href_of(d, node, budget)?;
+    let pos = pos_of(d, node);
+    let Some(u) = read(v, pos, budget)? else { return Ok(None) };
+    let Some(dec) = dec else {
+        return Err(Error::Unsupported(Unsupported { feature: Feature::Image, position: Some(pos) }));
+    };
+    *used = true;
+    // 大きさの誤りは見積もりの段と同じ誤りにする（D2）
+    size_of_image(dec, &u, pos, Stage::EstimateBuild)
+}
+
+/// 木を作る段の画像の見積もり（画像の要素があるときだけ呼ぶ）。並べと 1 度目の読みは見積もりの段で走らせて払った手間を
+/// そのまま使う。
+pub(crate) fn estimate(
+    d: &Document<'_>,
+    dec: Option<&dyn ImageDecoder>,
+    budget: &Budget<'_>,
+) -> Result<ImageCost, Error> {
     let budget = budget_ref(budget);
     let w0 = budget.work();
     let list = entries(d, budget)?;
     let w_entries = budget.work().saturating_sub(w0);
-    let (mut w_read, mut total, mut max_len, mut reps) = (0u64, 0u64, 0u64, 0u64);
+    let (mut w_read, mut total, mut max_len, mut reps, mut used) = (0u64, 0u64, 0u64, 0u64, false);
     for (i, e) in list.as_slice().iter().enumerate() {
         if e.rep as usize != i {
             continue;
         }
-        // 木を作る段は先頭の要素ごとに href を 2 度引いて読む（引く手間も測る）
+        // 木を作る段は先頭の要素ごとに href を 2 度引いて読む（引く手間も測る）。壊れた data: の URL も読む途中まで確保する
         let w1 = budget.work();
-        let v = href_of(d, e.node, budget)?;
-        let pos = pos_of(d, e.node);
-        let Some(u) = read(v, pos, budget)? else {
-            w_read = w_read.saturating_add(budget.work().saturating_sub(w1));
-            continue;
-        };
-        let (w, h) = size_of_image(dec, &u, pos, Stage::EstimateBuild)?;
-        drop(u);
+        max_len = max_len.max(u64::from(e.len));
+        let size = first_read(d, dec, e.node, &mut used, budget)?;
         w_read = w_read.saturating_add(budget.work().saturating_sub(w1));
+        let Some((w, h)) = size else { continue };
         let bytes = image_bytes(w, h).ok_or_else(|| budget.too_large())?;
         total = total.saturating_add(bytes);
-        max_len = max_len.max(v.len() as u64);
         reps = reps.saturating_add(1);
     }
     let n = list.len() as u64;
     let entry = size_of::<ImageEntry>() as u64;
     let rec = size_of::<ImageRec>() as u64;
     // 木を作る段：並べ・1 度目の読みと大きさ（同じ手間）・2 度目の読み・画素の置き場の埋め・デコーダの呼び出し・切り詰め・
-    // 表に積む分
+    // 表に積む分・先頭の印を続きに移す分・壊れた画像の位置を集める分
     let work = w_entries
         .saturating_add(w_read.saturating_mul(2))
         .saturating_add(reps.saturating_mul(CALL_WORK.saturating_mul(2).saturating_add(cost::ALLOC_STEP)))
@@ -226,8 +255,9 @@ pub(crate) fn estimate(d: &Document<'_>, dec: &dyn ImageDecoder, budget: &Budget
         .saturating_add(reps.saturating_mul(cost::OP_STEP.saturating_add(cost::copy(rec).saturating_mul(2))))
         .saturating_add(crate::doc::weights::grow_work(reps, rec))
         .saturating_add(n.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-        .saturating_add(cost::ALLOC_STEP.saturating_mul(4));
-    // 確保の山：記録と並べの鍵（並べの作業の領域を含む）・画像の表・画素・1 つの data: の URL の読み
+        .saturating_add(n.saturating_mul(cost::OP_STEP.saturating_mul(2).saturating_add(cost::copy(8))))
+        .saturating_add(cost::ALLOC_STEP.saturating_mul(5));
+    // 確保の山：記録と並べの鍵（並べの作業の領域を含む）・画像の表・画素・1 つの data: の URL の読み・壊れた画像の位置
     let keys = n.saturating_mul(size_of::<HrefKey>() as u64);
     // 画像の表は 1 つずつ伸ばし、木の終わりに詰めて写す
     let recs = crate::doc::weights::grow_bytes(reps, rec).saturating_add(reps.saturating_mul(rec));
@@ -236,35 +266,45 @@ pub(crate) fn estimate(d: &Document<'_>, dec: &dyn ImageDecoder, budget: &Budget
         .saturating_add(keys.saturating_mul(2))
         .saturating_add(recs)
         .saturating_add(total)
-        .saturating_add(data_url::bytes_bound(max_len));
+        .saturating_add(data_url::bytes_bound(max_len))
+        .saturating_add(n.saturating_mul(8));
     let held = reps.saturating_mul(rec).saturating_add(total);
-    Ok(ImageCost { work, peak, held })
+    Ok(ImageCost { work, peak, held, warns: n, used })
 }
 
-/// 画像を読む（デコーダがなければ何も読まない：画像の要素があれば見積もりの段が `Unsupported` を返した）。
+/// 画像を読む（画像の要素がなければ何もしない。デコーダがなければ、data: のラスターの画像の要素は見積もりの段が
+/// `Unsupported` を返したので、`#` で始まる href の画像だけ）。
 pub(crate) fn decode_all<'b>(
     d: &Document<'_>,
     dec: Option<&dyn ImageDecoder>,
     budget: &'b Budget<'b>,
 ) -> Result<Images<'b>, Error> {
-    let Some(dec) = dec.filter(|_| !d.images.is_empty()) else {
-        return Ok(Images { entries: MVec::new(budget), recs: MVec::new(budget), px: MVec::new(budget), used: false });
-    };
+    if d.images.is_empty() {
+        return Ok(Images {
+            entries: MVec::new(budget),
+            recs: MVec::new(budget),
+            px: MVec::new(budget),
+            used: false,
+            broken: MVec::new(budget),
+        });
+    }
     let mut list = entries(d, budget)?;
     // 1 度目：大きさ（先頭の要素だけ）
     let mut recs: MVec<'b, ImageRec> = MVec::new(budget);
     let mut total = 0u64;
+    let mut used = false;
     for i in 0..list.len() {
         let Some(e) = list.get(i).copied() else { break };
         if e.rep as usize != i {
             continue;
         }
-        let v = href_of(d, e.node, budget)?;
-        let pos = pos_of(d, e.node);
-        let Some(u) = read(v, pos, budget)? else { continue };
-        // 大きさの誤りは見積もりの段と同じ誤りにする（D2）
-        let (w, h) = size_of_image(dec, &u, pos, Stage::EstimateBuild)?;
-        drop(u);
+        let size = first_read(d, dec, e.node, &mut used, budget)?;
+        let Some((w, h)) = size else {
+            if let Some(x) = list.get_mut(i) {
+                x.broken = 1;
+            }
+            continue;
+        };
         let bytes = image_bytes(w, h).ok_or_else(|| budget.too_large())?;
         let at = u32::try_from(recs.len()).map_err(|_| budget.too_large())?;
         recs.push(ImageRec { off: total, w, h })?;
@@ -275,12 +315,13 @@ pub(crate) fn decode_all<'b>(
     }
     let mut px: MVec<'b, u8> = MVec::with_capacity(budget, usize::try_from(total).map_err(|_| budget.too_large())?)?;
     px.resize_to(px.capacity(), 0)?;
-    // 2 度目：読む
+    // 2 度目：読む（大きさを返した画像だけ。デコーダが壊れていると言えば描かない）
     for i in 0..list.len() {
         let Some(e) = list.get(i).copied() else { break };
         if e.rep as usize != i || e.rec == NONE {
             continue;
         }
+        let Some(dec) = dec else { break };
         let Some(r) = recs.get(e.rec as usize).copied() else { continue };
         let v = href_of(d, e.node, budget)?;
         let pos = pos_of(d, e.node);
@@ -292,23 +333,46 @@ pub(crate) fn decode_all<'b>(
         let Some(buf) = px.as_mut_slice().get_mut(start..start.saturating_add(len)) else { continue };
         let stride = (r.w as usize).saturating_mul(4);
         let mut out = PixmapMut::new(buf, r.w, r.h, stride)?;
-        dec.decode(mime, u.body.as_slice(), &mut out).map_err(|e| error_of(e, pos, Stage::Build))?;
+        let decoded = dec.decode(mime, u.body.as_slice(), &mut out);
         drop(u);
-        clamp_premultiplied(buf, budget)?;
-    }
-    // 同じ値の要素は先頭の画像を指す
-    for i in 0..list.len() {
-        budget.spend(cost::OP_STEP)?;
-        let Some(e) = list.get(i).copied() else { break };
-        if e.rep as usize != i {
-            let rec = list.get(e.rep as usize).map_or(NONE, |x| x.rec);
-            if let Some(x) = list.get_mut(i) {
-                x.rec = rec;
+        match decoded {
+            Ok(()) => clamp_premultiplied(buf, budget)?,
+            Err(err) => {
+                if let Some(err) = error_of(err, pos, Stage::Build) {
+                    return Err(err);
+                }
+                // 壊れた画像：画素の置き場は残るが、どの要素も指さない
+                if let Some(x) = list.get_mut(i) {
+                    x.rec = NONE;
+                    x.broken = 1;
+                }
             }
         }
     }
-    let used = !recs.is_empty();
-    Ok(Images { entries: list, recs, px, used })
+    // 同じ値の要素は先頭の画像と印を受け継ぐ。壊れた画像の要素の位置を数える
+    let mut n_broken = 0usize;
+    for i in 0..list.len() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(e) = list.get(i).copied() else { break };
+        let (rec, broken) = if e.rep as usize != i {
+            list.get(e.rep as usize).map_or((NONE, 0), |x| (x.rec, x.broken))
+        } else {
+            (e.rec, e.broken)
+        };
+        if let Some(x) = list.get_mut(i) {
+            x.rec = rec;
+            x.broken = broken;
+        }
+        n_broken = n_broken.saturating_add(broken as usize);
+    }
+    let mut broken: MVec<'b, u64> = MVec::with_capacity(budget, n_broken)?;
+    for e in list.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if e.broken != 0 {
+            broken.push(pos_of(d, e.node))?;
+        }
+    }
+    Ok(Images { entries: list, recs, px, used, broken })
 }
 
 /// 乗算済みの r・g・b を α に切り詰める（デコーダの誤りで値が式の外へ出ない）。塊ごとに払う。
