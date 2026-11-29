@@ -141,7 +141,7 @@ impl<'s> Document<'s> {
 #[non_exhaustive]                                      // 外では Resources::NONE・with_images・default で作る（C7 の 2 回目のレビュー）
 pub struct Resources<'a> {                             // Resources::NONE・Resources::with_images（M3 の C7。ADR-172）
     pub fonts: &'a FontSet,                            // M5 で足す
-    pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01）
+    pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01。href が # で始まるものは壊れた画像の警告：ADR-180）
 }
 
 // ---- フォント（ADR-23・ADR-34・ADR-40）----
@@ -246,7 +246,7 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
 |---|---|
 | 入力のバイト数・符号化・svgz・DTD のパラメタ実体と外部の実体・XML の整形式 | `estimate_parse`・`parse` |
 | 実体の展開・節の数・深さ・読む手間 | `estimate_parse`（読む段の道を走らせて測る。ADR-70）・`parse` |
-| `<image>` があるのにデコーダがない・`data:image/svg+xml` | `parse` で `Document::needs` に載り、`estimate_build` が `Unsupported` を返す |
+| `<image>` があるのにデコーダがない（href が `#` で始まるものを除く：壊れた画像の警告。ADR-180）・`data:image/svg+xml` | `parse` で `Document::needs` に載り、`estimate_build` が `Unsupported` を返す |
 | 文字があるのにフォントの集まりが空 | 同上 |
 | 展開の数・木を作る手間（組版を含む）・木を作る確保 | `estimate_build` |
 | キャンバスの大きさ・描く節の数・一時の画像・計画と描く手間 | `Tree::estimate` |

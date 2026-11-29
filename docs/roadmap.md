@@ -147,7 +147,7 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 - [ ] 層の計画（積み上げの最大）・描く途中で確保しない
 - [ ] グループの `opacity`・`clipPath`・`mask`（輝度・アルファ）・`mix-blend-mode`・`isolation`
 - [ ] `marker`（`orient`・単位・`viewBox`・`context-fill`・`context-stroke`）
-- [x] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16・ADR-172〜ADR-179。レビュー 7 回）。壊れた画像は描かずに警告（ADR-180・ADR-181）
+- [x] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16・ADR-172〜ADR-179。レビュー 7 回）。壊れた画像は描かずに警告（ADR-180〜ADR-182。レビュー 2 回）
 - [ ] 知らない要素と `foreignObject` の警告（FR-ST-02・requirements §4。M2 のレビューで見つけた漏れ。ADR-98 (11)）
 - [ ] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形・3 次元の変形の関数（2 次元に潰す）・`display: contents`・`transform-box`・rect の論理の大きさ・`clip-path` の基本の形と `shape()`・`mask` のまとめの url の形（M2 は NotYet。ADR-102 (6)(7)・ADR-113 (1)。`offset` と CSS の画像の層は M7）
 - [ ] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline）は既知の差にして、描かずに
