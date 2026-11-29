@@ -2810,21 +2810,38 @@ fn level_tables<'b>(
     Ok((MVec::with_capacity(b, n)?, SortedMap::with_capacity(b, n)?))
 }
 
-/// 画像の節の歩みの列（項目の箱の左と、描く画素に写した矩形の全部覆われた列の範囲。範囲に依らない。C7）。
+/// 画像の節の歩みの列（項目の箱の左と、描く画素に写した矩形の全部覆われた列と行の範囲。範囲に依らない。C7）。軸に沿う形は
+/// Chrome（Skia）と同じに、矩形の角を f32 で写し（`f32(f32(倍率 × x) ＋ 移動)`）、16.16 を経て 24.8 に丸めた縁から、全部覆われた
+/// 列と行を決める（左と上は切り上げ、右と下は切り捨て。整数から 1/512 未満の縁は整数の縁。C7 の 5 回目のレビュー）。
 fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64) -> image::StepSpan {
     let p = tree.path(n);
+    let f32r = |v: f64| f64::from(v as f32);
+    let axis = t.b == 0.0 && t.c == 0.0;
     let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut it = p.coords.iter();
     while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
-        let q = t.apply(Point::new(x, y));
+        let q = if axis {
+            Point::new(f32r(f32r(f32r(t.a) * f32r(x)) + f32r(t.e)), f32r(f32r(f32r(t.d) * f32r(y)) + f32r(t.f)))
+        } else {
+            t.apply(Point::new(x, y))
+        };
         x0 = crate::math::min(x0, q.x);
         x1 = crate::math::max(x1, q.x);
         y0 = crate::math::min(y0, q.y);
         y1 = crate::math::max(y1, q.y);
     }
-    let full = if x0.is_finite() && x1.is_finite() { [x0.ceil() as i64, x1.floor() as i64] } else { [left, left] };
-    let rows = if y0.is_finite() && y1.is_finite() { [y0.ceil() as i64, y1.floor() as i64] } else { [0, 0] };
+    // 24.8 の固定小数の縁（16.16 は 0 に向けて切って i32 に飽和させ、0x80 を足して 8 ビット右へ）
+    let dot8 = |v: f64| -> i64 {
+        let fx = crate::math::clamp((v * 65536.0).trunc(), f64::from(i32::MIN), f64::from(i32::MAX)) as i64;
+        fx.saturating_add(0x80).wrapping_shr(8)
+    };
+    let span = |a: f64, b: f64| -> Option<[i64; 2]> {
+        (a.is_finite() && b.is_finite())
+            .then(|| [dot8(a).saturating_add(0xFF).wrapping_shr(8), dot8(b).wrapping_shr(8)])
+    };
+    let full = span(x0, x1).unwrap_or([left, left]);
+    let rows = span(y0, y1).unwrap_or([0, 0]);
     image::StepSpan { left, full, rows }
 }
 

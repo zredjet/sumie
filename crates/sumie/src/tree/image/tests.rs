@@ -474,6 +474,18 @@ fn images_follow_chrome_at_weight_boundaries() {
             "pattern-rotated",
             &[((34, 4), [113, 138, 114, 255]), ((104, 4), [113, 138, 114, 255]), ((34, 74), [113, 138, 114, 255])],
         ),
+        // C7 の 5 回目のレビュー：縁は 24.8 に丸めて全部覆われた行と列を決める（y = 5.0015 の行 5 は全部覆われた行、
+        // scale(100) の x = 0.05 は f32 で 5）。反転と最近傍の縁の行も 100 画素ごと
+        (
+            "edge-round",
+            &[
+                ((109, 5), [138, 177, 70, 255]),
+                ((211, 45), [95, 129, 167, 255]),
+                ((152, 30), [164, 170, 149, 255]),
+                ((342, 70), [89, 165, 152, 255]),
+                ((308, 120), [212, 70, 189, 255]),
+            ],
+        ),
     ];
     for (name, pts) in cases {
         let (w, px) = draw(name);
@@ -513,5 +525,27 @@ fn unread_images_count_in_bounding_boxes() {
         }
         // 読んでいないのでデコーダの識別子は報告に載らない
         assert!(t.report().image_decoder().is_none(), "{href}");
+    }
+}
+
+/// pattern のタイルの中で floor(L) が最後の段より先の極小の画像は段を使わない（段 0。Chrome の (2, 132) は 118・136・130、
+/// 最後の段（1 × 1 の平均）なら 127 ほど。タイルの中は Chrome と ±1。C7 の 5 回目のレビュー）。
+#[test]
+fn tiny_tile_images_beyond_last_level_use_level_zero() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let path = format!("{}/../../tests/svg/m3/img-edge-round.svg", env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read(&path).unwrap();
+    let d = crate::doc::parse(&src, &ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&res, &Never).unwrap();
+    let p = t.plan(&crate::plan::RenderOptions::DEFAULT, &Never).unwrap();
+    let (w, h) = (800u32, 160u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    p.render(&mut PixmapMut::new(&mut px, w, h, (w * 4) as usize).unwrap(), &Never).unwrap();
+    for (x, y) in [(2u32, 132u32), (12, 142), (52, 152)] {
+        let i = ((y * w + x) * 4) as usize;
+        for (c, want) in px[i..i + 4].iter().zip([118u8, 136, 130, 255]) {
+            assert!(c.abs_diff(want) <= 1, "({x}, {y}) {:?}", &px[i..i + 4]);
+        }
     }
 }

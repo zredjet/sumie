@@ -14,7 +14,8 @@ use crate::tree::{GRAD_LINEAR, GRAD_RADIAL_EDGE, SPREAD_PAD, SPREAD_REFLECT};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Shader {
-    /// 描く座標（キャンバスの画素の単位）からグラデーションの座標への変形
+    /// 描く座標（キャンバスの画素の単位）からグラデーションの座標への変形（画像の軸に沿う歩みの項目は逆の変形を使わず、
+    /// `a`・`b` に全部覆われた行の範囲を入れる：`plan::image::shader`）
     pub(crate) inv: Transform,
     /// 線形は x1・y1・x2・y2、放射は cx・cy・r・fx・fy・fr（`tree::PaintRec::geom`）
     pub(crate) geom: [f64; 6],
