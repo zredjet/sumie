@@ -1149,7 +1149,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
         1 => Cap::Round,
         _ => Cap::Square,
     };
-    // 継ぎ目なし（細い線：区間の主軸の方向の太さと細い線の端。ADR-105 (1)・ADR-106）も選ぶ（単位 2 の 8 回目のレビュー）
+    // 継ぎ目なし（外形の作り方の 1 つ。細い線は外形を作らずに区間ごとに描く：ADR-183）も選ぶ（単位 2 の 8 回目のレビュー）
     let join = match (head[0] / 3) % 4 {
         0 => Join::Miter,
         1 => Join::Round,
@@ -1186,7 +1186,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
             crate::values::path::path_data(text, &mut w, &b)?;
         }
         // 計画と同じ許し（ADR-97 (1)）と、計画と同じ部分パスの集め方（滑らかな点の印とつなぎ目の判定を含む）
-        let pen = Pen { half, cap, join, miter_limit: limit, scale: 1.0, tol: 0.1, major: join == Join::None };
+        let pen = Pen { half, cap, join, miter_limit: limit, scale: 1.0, tol: 0.1, major: false };
         let dashes = Dashes::new(dash, offset, &b)?;
         let mut poly = PolyBuf::new(&b);
         let mut scratch = PolyBuf::new(&b);
@@ -1204,7 +1204,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
         crate::plan::subpaths(
             path,
             &Transform::IDENTITY,
-            q,
+            crate::geom::flatten::Flat::Tol(q.tol),
             reach,
             &mut poly,
             Some(&Transform::IDENTITY),

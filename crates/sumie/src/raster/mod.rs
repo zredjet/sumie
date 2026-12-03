@@ -16,6 +16,8 @@ use crate::geom::Point;
 use crate::geom::flatten::BOX;
 use crate::mem::{MVec, Plain};
 
+pub(crate) mod hair;
+
 /// 1 画素の固定小数の単位。
 pub(crate) const ONE: i64 = 256;
 /// 全面の被覆の値（`2 · ONE · ONE`）。

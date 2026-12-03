@@ -195,8 +195,9 @@ pub(crate) struct Pen {
     pub(crate) scale: f64,
     /// 許容の誤差（画素）
     pub(crate) tol: f64,
-    /// 細い線（Skia の細い線と同じく、区間の主軸の方向に太さ 2 × `half` の帯。区間ごとに垂直の太さを変える。ユーザーの
-    /// 判断。ADR-105）。継ぎ目は [`Join::None`]
+    /// 細い線（外形を作らず、区間ごとに画素を置く：[`hair_polyline`]。ADR-183）。継ぎ目は [`Join::None`]。外形の作り方には
+    /// 効かず、外形の届く幅（round の端も √2 倍まで。ADR-105 の帯の名残で、計画の見る箱と見積もりの見る箱をそろえる）だけに
+    /// 効く
     pub(crate) major: bool,
 }
 
@@ -206,11 +207,6 @@ impl Pen {
     /// 式も使う。
     pub(crate) fn pieces_per_radian(&self) -> f64 {
         if self.half * self.scale >= 0.5 { ROUND_PIECES_PER_RADIAN } else { 0.0 }
-    }
-
-    /// 向き `d`（単位の長さ）の区間の、垂直の太さの半分（細い線は主軸の方向に `half`：`half × max(|dx|, |dy|)`）。
-    fn half_for(&self, d: Point) -> f64 {
-        if self.major { self.half * math::max(d.x.abs(), d.y.abs()) } else { self.half }
     }
 
     /// 角 `angle`（ラジアン）の円弧を分ける数（1 以上）。平坦化の弧と同じ式（`⌈|θ| √(r / (8 tol))⌉`）と、半径が 0.5 画素
@@ -501,7 +497,7 @@ pub(crate) fn stroke_polyline(
         .or_else(|| curve_end_dir(view, true))
         .or_else(|| direction(first, second))
         .unwrap_or(Point::new(1.0, 0.0));
-    e.point(add(first, normal(d0), pen.half_for(d0)))?;
+    e.point(add(first, normal(d0), pen.half))?;
     for i in 1..n.saturating_sub(1) {
         let (Some(&a), Some(&p), Some(&b)) = (v.get(ring_prev(i, n)), v.get(i), v.get(ring_next(i, n))) else {
             continue;
@@ -522,6 +518,87 @@ pub(crate) fn stroke_polyline(
         vertex(&mut e, pen, a, p, b, false, view.smooth_at(i), tan)?;
     }
     cap(&mut e, pen, first, Point::new(-d0.x, -d0.y))?;
+    Ok(())
+}
+
+/// 細い線の端を延ばす長さ（描く座標系の画素。butt は 0、round は π/8、square は 1/2。Chrome（Skia の細い線）と同じ。
+/// ADR-106・ADR-183）。
+pub(crate) fn hair_cap_ext(pen: &Pen) -> f64 {
+    match pen.cap {
+        Cap::Butt => 0.0,
+        Cap::Round => pen.half * core::f64::consts::FRAC_PI_4,
+        Cap::Square => pen.half,
+    }
+}
+
+/// 細い線の 1 本の部分パスの折れ線 `line`（描く座標系。`closed` なら閉じる）を区間に分けて `seg(a, b)` に渡す（ADR-183）。
+/// 続く同じ点はまとめる（`scratch` は置き場）。開いた折れ線は始めの点を始めの向きの逆へ、終わりの点を終わりの向きへ
+/// [`hair_cap_ext`] だけ延ばす（向きは [`stroke_polyline`] の端と同じ）。閉じた折れ線は閉じの区間を足し、端を作らない。点が
+/// 1 つにまとまる部分パス（長さ 0）は、端が butt でなければ横の区間 `p ± 延ばす長さ`。継ぎ目は作らない。区間ごとに
+/// `cost::OP_STEP` を払う（`seg` の中の手間は呼び手が払う）。
+pub(crate) fn hair_polyline(
+    line: Poly<'_>,
+    closed: bool,
+    pen: &Pen,
+    scratch: &mut PolyBuf<'_>,
+    budget: &Budget<'_>,
+    seg: &mut dyn FnMut(Point, Point) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let pts = line.pts;
+    if pts.is_empty() || (pts.len() == 1 && !closed) {
+        return Ok(());
+    }
+    dedup(line, scratch, budget)?;
+    if closed && scratch.len() > 1 && scratch.pts.last() == scratch.pts.as_slice().first() {
+        let n = scratch.len().saturating_sub(1);
+        scratch.truncate(n);
+    }
+    scratch.start_dir = line.start_dir;
+    scratch.end_dir = line.end_dir;
+    let view = scratch.view();
+    let v = view.pts;
+    let n = v.len();
+    let ext = hair_cap_ext(pen);
+    let Some(&first) = v.first() else { return Ok(()) };
+    if n == 1 {
+        if ext > 0.0 {
+            budget.spend(cost::OP_STEP)?;
+            seg(Point::new(first.x - ext, first.y), Point::new(first.x + ext, first.y))?;
+        }
+        return Ok(());
+    }
+    if closed {
+        for i in 0..n {
+            budget.spend(cost::OP_STEP)?;
+            let (Some(&a), Some(&b)) = (v.get(i), v.get(ring_next(i, n))) else { continue };
+            seg(a, b)?;
+        }
+        return Ok(());
+    }
+    // 端の向き（[`stroke_polyline`] と同じ：書いた向き・曲線の弦から外挿した向き・端の区間の向き）
+    budget.spend(cost::OP_STEP.saturating_mul(2))?;
+    let second = v.get(1).copied().unwrap_or(first);
+    let last = v.last().copied().unwrap_or(first);
+    let before_last = v.get(n.saturating_sub(2)).copied().unwrap_or(last);
+    let unit = |d: Option<Point>| d.and_then(|d| direction(Point::new(0.0, 0.0), d));
+    let d0 = unit(view.start_dir)
+        .or_else(|| curve_end_dir(view, true))
+        .or_else(|| direction(first, second))
+        .unwrap_or(Point::new(1.0, 0.0));
+    let dn = unit(view.end_dir)
+        .or_else(|| curve_end_dir(view, false))
+        .or_else(|| direction(before_last, last))
+        .unwrap_or(d0);
+    let start = add(first, d0, -ext);
+    let end = add(last, dn, ext);
+    let last_i = n.saturating_sub(1);
+    for i in 0..last_i {
+        budget.spend(cost::OP_STEP)?;
+        let a = if i == 0 { start } else { v.get(i).copied().unwrap_or(first) };
+        let j = i.saturating_add(1);
+        let b = if j == last_i { end } else { v.get(j).copied().unwrap_or(last) };
+        seg(a, b)?;
+    }
     Ok(())
 }
 
@@ -552,22 +629,12 @@ fn vertex(
     e.budget.spend(cost::OP_STEP)?;
     let (Some(d1), Some(d2)) = (direction(a, p), direction(p, b)) else { return Ok(()) };
     let (n1, n2) = (normal(d1), normal(d2));
-    let end_in = add(p, n1, pen.half_for(d1));
-    let start_out = add(p, n2, pen.half_for(d2));
+    let end_in = add(p, n1, pen.half);
+    let start_out = add(p, n2, pen.half);
     // 曲がる向き：外積が負なら左が外側（y が下向きの座標で、左の縁が外）
     let cross = d1.x * d2.y - d1.y * d2.x;
     let dot = d1.x * d2.x + d1.y * d2.y;
-    if cross > 0.0 && pen.major {
-        // 細い線は区間ごとに太さが違うので、内側の縁の 2 本の線の交わる点を一般の式で求める（両側の区間の半分の長さの
-        // 内に収まれば、その 1 点にする）
-        let (bx, by) = (start_out.x - end_in.x, start_out.y - end_in.y);
-        let t = (bx * d2.y - by * d2.x) / cross;
-        let s = (bx * d1.y - by * d1.x) / cross;
-        let room = 0.5 * math::min(seg_len(a, p), seg_len(p, b));
-        if t.is_finite() && s.is_finite() && t <= 0.0 && -t <= room && s >= 0.0 && s <= room {
-            return e.point(Point::new(end_in.x + d1.x * t, end_in.y + d1.y * t));
-        }
-    } else if cross > 0.0 {
+    if cross > 0.0 {
         // 左は内側：両側の縁の線の交わる点（内側の miter の点）が、両側の区間の半分の長さの内に収まれば、その 1 点にする
         // （頂点を通すと縁の近くに巻き数 2 の重なりができ、面積の被覆が縁の画素を濃くする。隣の頂点の点とも交わらない）
         let k = pen.half * cross / (1.0 + dot);
@@ -578,8 +645,7 @@ fn vertex(
         }
     }
     e.point(end_in)?;
-    // 細い線は滑らかな点でも区間ごとの帯の和（頂点を通す。近道は帯の和からずれる。単位 1 の 10 回目のレビュー）
-    if cross > 0.0 && smooth && !pen.major {
+    if cross > 0.0 && smooth {
         // 曲線の内側の点で交わる点が区間に収まらない（曲がりの半径が太さの半分より小さい）：頂点を通さずに縁の点どうしを
         // つなぐ（縁は曲線を写したものになり、折り返した所の巻き数で中に穴が残る。Chrome・resvg（Skia）は曲線の縁を曲線の
         // まま写すので同じ。ADR-99 (2)）
@@ -645,21 +711,12 @@ fn vertex(
 /// 点 `p` で向き `d` に終わる端（左の縁の点から右の縁の点まで）。
 fn cap(e: &mut Emit<'_, '_>, pen: &Pen, p: Point, d: Point) -> Result<(), Error> {
     let n = normal(d);
-    let h = pen.half_for(d);
+    let h = pen.half;
     let left = add(p, n, h);
     let right = add(p, n, -h);
     match pen.cap {
         Cap::Butt => {
             e.point(left)?;
-            e.point(right)
-        }
-        // 細い線の端は Skia の細い線と同じく延ばす：square は太さの半分、round は π/8（太さ 1 の画素の円の面積 π/4 を
-        // 両端で分けた長さ。ADR-106）
-        Cap::Square | Cap::Round if pen.major => {
-            let ext = if pen.cap == Cap::Round { pen.half * core::f64::consts::FRAC_PI_4 } else { pen.half };
-            e.point(left)?;
-            e.point(add(left, d, ext))?;
-            e.point(add(right, d, ext))?;
             e.point(right)
         }
         Cap::Square => {
@@ -687,15 +744,6 @@ fn zero_length(e: &mut Emit<'_, '_>, pen: &Pen, p: Point) -> Result<(), Error> {
             e.point(Point::new(p.x + h, p.y - h))?;
             e.point(Point::new(p.x + h, p.y + h))?;
             e.point(Point::new(p.x - h, p.y + h))
-        }
-        // 細い線の長さ 0 の round の点は、Skia の細い線と同じく横向きの帯（長さ π/4・太さ 1。ADR-106）
-        Cap::Round if pen.major => {
-            e.begin()?;
-            let (hx, hy) = (pen.half * core::f64::consts::FRAC_PI_4, pen.half);
-            e.point(Point::new(p.x - hx, p.y - hy))?;
-            e.point(Point::new(p.x + hx, p.y - hy))?;
-            e.point(Point::new(p.x + hx, p.y + hy))?;
-            e.point(Point::new(p.x - hx, p.y + hy))
         }
         Cap::Round => {
             e.begin()?;

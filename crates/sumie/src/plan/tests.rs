@@ -18,6 +18,7 @@ use crate::values::Length;
 use crate::{PixelRect, PixmapMut};
 
 mod adversarial;
+mod hairline;
 mod review_u1;
 mod review_u2;
 

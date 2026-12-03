@@ -75,10 +75,8 @@ const fn rule(path: &'static str, reason: &'static str, sc: f64, sr: f64, flat: 
 
 /// 既知の差（ADR-101 (5)・ADR-103）。ここにない不具合の候補が 1 つでもあれば、M2 の合否は不合格。
 const KNOWN: &[Known] = &[
-    edge("real/flag-icons/flags/4x3/eac.svg", THIN, 0.02525, 0.02461),
-    // グラデーションを描くようになって集まりに入った（M3 の C3。グラデーションを単色にしても同じ差：縁だけ）
-    edge("real/flag-icons/flags/4x3/bz.svg", THIN, 0.02900, 0.02446),
-    rule("real/flag-icons/flags/4x3/fk.svg", THIN, 0.01397, 0.01270, 0, 1),
+    edge("real/flag-icons/flags/4x3/eac.svg", THIN, 0.02195, 0.02213),
+    rule("real/flag-icons/flags/4x3/fk.svg", THIN, 0.01198, 0.01058, 0, 1),
     edge("real/tabler-icons/icons/outline/brand-doctrine.svg", THICK, 0.02105, 0.02002),
     edge("real/tabler-icons/icons/outline/creative-commons-off.svg", THICK, 0.02737, 0.02411),
     edge("real/tabler-icons/icons/outline/fish-off.svg", THICK, 0.02028, 0.02058),
@@ -108,7 +106,6 @@ const KNOWN: &[Known] = &[
     rule("resvg/tests/shapes/rect/ex-values.svg", FONT_UNITS, 0.15040, 0.00375, 255, 5571),
     rule("resvg/tests/shapes/rect/lh-values.svg", FONT_UNITS, 0.07850, 0.65617, 255, 3117),
     rule("resvg/tests/shapes/rect/rlh-values.svg", FONT_UNITS, 0.07850, 0.65617, 255, 3117),
-    rule("tests/svg/m2-probe/thin-strokes.svg", THIN_PROBE, 0.03790, 0.03290, 0, 0),
     rule("tests/svg/m3-probe/box-border.svg", BOX, 0.11640, 0.0, 204, 1164),
     rule("tests/svg/m3-probe/box-margin.svg", BOX, 0.19000, 0.0, 255, 1900),
     rule("tests/svg/m3-probe/box-outline.svg", BOX, 0.07560, 0.0, 255, 756),
@@ -116,8 +113,6 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m3-probe/box-position.svg", BOX, 0.20000, 0.0, 255, 2000),
     rule("tests/svg/m3-probe/box-radius.svg", BOX, 0.08820, 0.0, 255, 774),
     rule("tests/svg/m3-probe/box-shadow-visible.svg", BOX, 0.29560, 0.0, 0, 68),
-    rule("tests/svg/m3-probe/hair-dense.svg", HAIR, 0.05020, 0.05020, 0, 0),
-    rule("tests/svg/m3-probe/hair-overlap.svg", HAIR, 0.03860, 0.03840, 0, 0),
     rule("resvg/tests/masking/clipPath/recursive-on-child.svg", CLIP_CYCLE, 0.09607, 0.09660, 255, 3552),
     rule("resvg/tests/masking/clipPath/recursive-on-self.svg", CLIP_CYCLE, 0.09607, 0.09660, 255, 3552),
     rule("tests/svg/m3-probe/clip-twice.svg", CLIP_SUM_EDGE, 0.02420, 0.01670, 0, 10),
@@ -150,17 +145,12 @@ const SLIVER: &str = "ADR-123 (7)：前からの塗りの差（Chrome は副走�
 
 /// CSS の箱のプロパティ（ADR-113 (2)）。
 const BOX: &str = "ADR-113 (2)：根の border・padding・margin・角の丸み・position・box-shadow と要素の outline は描かずに警告する（Chrome は描くか中身をずらす）";
-/// 細い線（ADR-114 (8)。単位 F で式を照らす）。
-const HAIR: &str = "ADR-114 (8)：細い線は resvg と Chrome の同じ画素に合わせる（式は M3 の単位 F で照らす。それまでは今の細い線の描き方の差）";
 
 /// 曲線の上の破線の境（ユーザーの判断。ADR-103）。
 const DASH: &str = "ADR-103：曲線の上の破線の境の位置（Skia は粗い平坦化で長さを測るので、境が 0.5 画素ほど先にずれる。sumie は描く平坦化で測る。太い線の端の数画素）";
 /// フォントの寸法に依る単位（ユーザーの判断。ADR-103）。
 const FONT_UNITS: &str =
     "ADR-103：ex・ch・lh・rlh はフォントなしの既定（0.5em・1.2）で解く（Chrome は書体の寸法。M5 でフォントから解く）";
-/// 細い線の試し（ADR-97 (2)）。
-const THIN_PROBE: &str =
-    "ADR-97 (2)：細い線を描く座標系の 1 画素の線を太さの α で描く（Skia の細い線の反エイリアスと縁の画素が違う）";
 
 /// 寄せた制御点（ADR-101 (6)）。
 const CLAMP: &str =

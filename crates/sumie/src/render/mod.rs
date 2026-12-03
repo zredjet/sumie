@@ -334,6 +334,42 @@ impl View<'_> {
                 }
                 _ => {}
             }
+            // 細い線：範囲にかかりうる区間ごとの決まった手間、範囲の中で回る列ごとの手間、列ごとに 2 画素まで置く手間（据えた
+            // clip の被覆とグラデーションの色は置く回ごと。ADR-183）。全体の範囲なら計画が数えた列の数
+            if it.is_hair() {
+                if b.is_empty() {
+                    continue;
+                }
+                let mut per = cost::PAINT_PIXEL;
+                if it.under_clip != 0 {
+                    per = per.saturating_add(cost::CLIP_PIXEL);
+                }
+                if let Some(sh) = self.shaders.get(it.shader as usize) {
+                    per = per.saturating_add(crate::plan::shader_cost(
+                        sh.kind,
+                        u64::from(sh.stops[1]),
+                        sh.linear_rgb != 0,
+                    ));
+                }
+                let whole = b == it.pixel_box();
+                let edges = if whole { self.edges_of(it) } else { self.region_edges(it, &b, &budget)? };
+                let steps = if whole {
+                    it.cells
+                } else {
+                    let mut steps = 0u64;
+                    for e in edges {
+                        budget.spend(crate::raster::hair::HAIR_SEGMENT)?;
+                        steps = steps.saturating_add(crate::raster::hair::hair_steps(e, &b));
+                    }
+                    steps
+                };
+                work = work
+                    .saturating_add((edges.len() as u64).saturating_mul(crate::raster::hair::HAIR_SEGMENT))
+                    .saturating_add(steps.saturating_mul(crate::raster::hair::HAIR_STEP))
+                    .saturating_add(steps.saturating_mul(2).saturating_mul(per))
+                    .saturating_add(crate::plan::region_search(u64::from(it.edges[1])));
+                continue;
+            }
             // 据えた clip の下の塗りは画素ごとに被覆を掛ける（ADR-131）
             if it.under_clip != 0 {
                 work = work.saturating_add(b.area().saturating_mul(cost::CLIP_PIXEL));
@@ -616,6 +652,97 @@ impl View<'_> {
                 None => (&mut *out.data, out.stride, r.x0, r.y0),
             };
 
+            // 行 y の x から len 画素に α `a` で塗る（塗りの被覆の区間と、細い線の画素の両方。ADR-183）
+            let mut paint = |x: i64, y: i64, len: u64, a: u8| -> Result<(), Error> {
+                // 区間は描く先の矩形で切る（塗るのは範囲の行の全体の幅で求めた被覆なので、層の矩形より広い形は区間が
+                // 層の外へはみ出す。画素の値は位置だけで決まる。ADR-123）
+                let x0 = x.max(b.x0);
+                let x1 = x.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)).min(b.x1);
+                if x1 <= x0 {
+                    return Ok(());
+                }
+                let row = usize::try_from(y.saturating_sub(oy)).unwrap_or(0).saturating_mul(stride);
+                let col = usize::try_from(x0.saturating_sub(ox)).unwrap_or(0).saturating_mul(px_bytes);
+                let mut start = row.saturating_add(col);
+                let mut left = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
+                // 塊ごとに払ってから合成する（中止を見ない間を間隔の内に。掃く・副走査線の前払いと同時に残るので塊は
+                // 4 分の 1。単位 2 の 8 回目のレビュー）
+                let per =
+                    if clip.is_some() { cost::PAINT_PIXEL.saturating_add(cost::CLIP_PIXEL) } else { cost::PAINT_PIXEL };
+                let per = match shader {
+                    Some(sh) if !clip_paint => per.saturating_add(crate::plan::shader_cost(
+                        sh.kind,
+                        u64::from(sh.stops[1]),
+                        sh.linear_rgb != 0,
+                    )),
+                    _ => per,
+                };
+                let step = (crate::budget::chunk_len(per) / 4).max(1);
+                let mut px_x = x0;
+                while left > 0 {
+                    let k = left.min(step);
+                    budget.spend((k as u64).saturating_mul(per))?;
+                    let n = k.saturating_mul(px_bytes);
+                    if let Some(px) = data.get_mut(start..start.saturating_add(n)) {
+                        if clip_paint {
+                            // clip の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
+                            for v in px.iter_mut() {
+                                *v = v.saturating_add(a);
+                            }
+                        } else if let Some(sh) = shader {
+                            // グラデーション：画素ごとの色（据えた被覆があれば掛ける。C3）
+                            for i in 0..k {
+                                let xi = px_x.saturating_add(i as i64);
+                                let cov = match clip {
+                                    Some(c) => {
+                                        crate::paint::div255(u32::from(a).saturating_mul(c.coverage(mask_buf, xi, y)))
+                                    }
+                                    None => u32::from(a),
+                                };
+                                let at = i.saturating_mul(4);
+                                if cov > 0
+                                    && let Some(src) = if sh.kind == crate::tree::GRAD_PATTERN {
+                                        crate::plan::tile::shade(sh, self.tiles, self.tile_px, xi, y)
+                                    } else if sh.kind == crate::tree::GRAD_IMAGE {
+                                        crate::plan::image::shade(sh, self.levels, self.level_px, xi, y)
+                                    } else {
+                                        crate::paint::grad::shade(sh, stops, origin, xi, y)
+                                    }
+                                    && let Some(one) = px.get_mut(at..at.saturating_add(4))
+                                {
+                                    crate::paint::blend_span(one, src, u8::try_from(cov).unwrap_or(u8::MAX));
+                                }
+                            }
+                        } else if let Some(c) = clip {
+                            // 据えた被覆を画素ごとに掛ける（Chrome は描くたびに掛ける。ADR-131）
+                            for i in 0..k {
+                                let m = c.coverage(mask_buf, px_x.saturating_add(i as i64), y);
+                                let a2 = crate::paint::div255(u32::from(a).saturating_mul(m));
+                                let at = i.saturating_mul(4);
+                                if a2 > 0
+                                    && let Some(one) = px.get_mut(at..at.saturating_add(4))
+                                {
+                                    crate::paint::blend_span(one, color, u8::try_from(a2).unwrap_or(u8::MAX));
+                                }
+                            }
+                        } else {
+                            crate::paint::blend_span(px, color, a);
+                        }
+                    }
+                    start = start.saturating_add(n);
+                    left = left.saturating_sub(k);
+                    px_x = px_x.saturating_add(k as i64);
+                }
+                Ok(())
+            };
+            if it.is_hair() {
+                // 細い線：範囲にかかりうる区間ごとに、範囲の中の画素を順に重ねる（ADR-183）
+                for e in self.region_edges(it, &b, budget)? {
+                    budget.spend(crate::raster::hair::HAIR_SEGMENT)?;
+                    crate::raster::hair::hair_segment(e, &b, budget, &mut |x, y, a| paint(x, y, 1, a))?;
+                }
+                continue;
+            }
             fill_region(
                 self.region_edges(it, &b, budget)?,
                 it.fill_rule(),
@@ -628,89 +755,7 @@ impl View<'_> {
                     if a == 0 {
                         return Ok(());
                     }
-                    // 区間は描く先の矩形で切る（塗るのは範囲の行の全体の幅で求めた被覆なので、層の矩形より広い形は区間が
-                    // 層の外へはみ出す。画素の値は位置だけで決まる。ADR-123）
-                    let x0 = x.max(b.x0);
-                    let x1 = x.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)).min(b.x1);
-                    if x1 <= x0 {
-                        return Ok(());
-                    }
-                    let row = usize::try_from(y.saturating_sub(oy)).unwrap_or(0).saturating_mul(stride);
-                    let col = usize::try_from(x0.saturating_sub(ox)).unwrap_or(0).saturating_mul(px_bytes);
-                    let mut start = row.saturating_add(col);
-                    let mut left = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
-                    // 塊ごとに払ってから合成する（中止を見ない間を間隔の内に。掃く・副走査線の前払いと同時に残るので塊は
-                    // 4 分の 1。単位 2 の 8 回目のレビュー）
-                    let per = if clip.is_some() {
-                        cost::PAINT_PIXEL.saturating_add(cost::CLIP_PIXEL)
-                    } else {
-                        cost::PAINT_PIXEL
-                    };
-                    let per = match shader {
-                        Some(sh) if !clip_paint => per.saturating_add(crate::plan::shader_cost(
-                            sh.kind,
-                            u64::from(sh.stops[1]),
-                            sh.linear_rgb != 0,
-                        )),
-                        _ => per,
-                    };
-                    let step = (crate::budget::chunk_len(per) / 4).max(1);
-                    let mut px_x = x0;
-                    while left > 0 {
-                        let k = left.min(step);
-                        budget.spend((k as u64).saturating_mul(per))?;
-                        let n = k.saturating_mul(px_bytes);
-                        if let Some(px) = data.get_mut(start..start.saturating_add(n)) {
-                            if clip_paint {
-                                // clip の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
-                                for v in px.iter_mut() {
-                                    *v = v.saturating_add(a);
-                                }
-                            } else if let Some(sh) = shader {
-                                // グラデーション：画素ごとの色（据えた被覆があれば掛ける。C3）
-                                for i in 0..k {
-                                    let xi = px_x.saturating_add(i as i64);
-                                    let cov = match clip {
-                                        Some(c) => crate::paint::div255(
-                                            u32::from(a).saturating_mul(c.coverage(mask_buf, xi, y)),
-                                        ),
-                                        None => u32::from(a),
-                                    };
-                                    let at = i.saturating_mul(4);
-                                    if cov > 0
-                                        && let Some(src) = if sh.kind == crate::tree::GRAD_PATTERN {
-                                            crate::plan::tile::shade(sh, self.tiles, self.tile_px, xi, y)
-                                        } else if sh.kind == crate::tree::GRAD_IMAGE {
-                                            crate::plan::image::shade(sh, self.levels, self.level_px, xi, y)
-                                        } else {
-                                            crate::paint::grad::shade(sh, stops, origin, xi, y)
-                                        }
-                                        && let Some(one) = px.get_mut(at..at.saturating_add(4))
-                                    {
-                                        crate::paint::blend_span(one, src, u8::try_from(cov).unwrap_or(u8::MAX));
-                                    }
-                                }
-                            } else if let Some(c) = clip {
-                                // 据えた被覆を画素ごとに掛ける（Chrome は描くたびに掛ける。ADR-131）
-                                for i in 0..k {
-                                    let m = c.coverage(mask_buf, px_x.saturating_add(i as i64), y);
-                                    let a2 = crate::paint::div255(u32::from(a).saturating_mul(m));
-                                    let at = i.saturating_mul(4);
-                                    if a2 > 0
-                                        && let Some(one) = px.get_mut(at..at.saturating_add(4))
-                                    {
-                                        crate::paint::blend_span(one, color, u8::try_from(a2).unwrap_or(u8::MAX));
-                                    }
-                                }
-                            } else {
-                                crate::paint::blend_span(px, color, a);
-                            }
-                        }
-                        start = start.saturating_add(n);
-                        left = left.saturating_sub(k);
-                        px_x = px_x.saturating_add(k as i64);
-                    }
-                    Ok(())
+                    paint(x, y, len, a)
                 },
             )?;
         }

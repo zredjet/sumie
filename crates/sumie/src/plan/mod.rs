@@ -21,12 +21,17 @@ use crate::cancel::Cancel;
 use crate::cost;
 use crate::doc::PixelSize;
 use crate::error::{Error, Invalid, InvalidReason, Resource, Stage};
-use crate::geom::flatten::{BOX, flatten_seg, pieces};
-use crate::geom::stroke::{Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, stroke_polyline};
+use crate::geom::flatten::{
+    BOX, Flat, HAIR_ARC_QUAD, flatten_seg_with, hair_huge, hair_pieces, hair_point, hair_slack, pieces,
+};
+use crate::geom::stroke::{
+    Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, hair_polyline, stroke_polyline,
+};
 use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
 use crate::limits::RenderLimits;
 use crate::math;
 use crate::mem::{Frozen, MVec, Plain, SortedMap, lower_bound_try, stable_sort};
+use crate::raster::hair::{HAIR_SEGMENT, HAIR_STEP};
 use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
@@ -75,13 +80,14 @@ pub(crate) struct DrawItem {
     pub(crate) edges: [u32; 2],
     /// 画素の外接矩形（キャンバスの中。x0・y0・x1・y1）
     pub(crate) bbox: [i64; 4],
-    /// セルの数と、辺が行にかかる数と、副走査線の交わりの数の上限（どの範囲でも）
+    /// セルの数と、辺が行にかかる数と、副走査線の交わりの数の上限（どの範囲でも）。細い線は項目の矩形の中で回る列の数
+    /// （[`crate::raster::hair::hair_steps`] の和）で、ほかは 0
     pub(crate) cells: u64,
     pub(crate) edge_rows: u64,
     pub(crate) crossings: u64,
     /// 乗算済みの色
     pub(crate) color: [u8; 4],
-    /// 塗りの規則（0 非ゼロ・1 偶奇。層の項目は混ぜ方）と反エイリアス（1 あり）
+    /// 塗りの規則（0 非ゼロ・1 偶奇・[`RULE_HAIR`] 細い線。層の項目は混ぜ方）と反エイリアス（1 あり）
     pub(crate) rule: u8,
     pub(crate) aa: u8,
     /// 項目の種類（[`ITEM_PAINT`]・[`ITEM_PUSH`]・[`ITEM_POP`]）。層の項目は `bbox` が層の矩形、`color[3]` が不透明度
@@ -89,7 +95,7 @@ pub(crate) struct DrawItem {
     pub(crate) kind: u8,
     /// 据えた clip の下の塗り・層の合成（描く段が画素ごとに被覆を掛ける。手間を足す。ADR-131）なら 1
     pub(crate) under_clip: u8,
-    /// 辺の高さ（固定小数）の最大（範囲にかかりうる辺の始めを 2 分の探索で求める。§6.1）
+    /// 辺の高さ（固定小数。細い線は 1/64 画素）の最大（範囲にかかりうる辺の始めを 2 分の探索で求める。§6.1）
     pub(crate) max_dy: u32,
     /// グラデーションの塗り（[`Plan::shaders`] の番号。単色なら [`NO_SHADER`]。`color[3]` は塗りの不透明度。C3）
     pub(crate) shader: u32,
@@ -97,6 +103,9 @@ pub(crate) struct DrawItem {
 
 /// 単色の項目（[`DrawItem::shader`]）。
 pub(crate) const NO_SHADER: u32 = u32::MAX;
+
+/// 細い線の項目の塗りの規則（[`DrawItem::rule`]。辺は細い線の区間で、描く段は区間ごとに画素を重ねる。ADR-183）。
+pub(crate) const RULE_HAIR: u8 = 2;
 
 impl Plain for DrawItem {}
 
@@ -150,6 +159,21 @@ pub(crate) fn opacity8(o: f64) -> u8 {
     crate::paint::premultiply([0.0, 0.0, 0.0, o])[3]
 }
 
+/// 細い線の色の α（0〜1）：塗りの α の 8 ビットに、太さの α を 256 分の倍（床）にして掛け、8 ビット右へずらした値を
+/// 255 で割ったもの（Chrome の細い線と同じ：太さ 0.5 → 127、0.3 → 75。ADR-183）。
+pub(crate) fn hair_alpha(paint: f64, width: f64) -> f64 {
+    let w = (width * 256.0).floor();
+    let w = if w.is_nan() || w <= 0.0 {
+        0
+    } else if w >= 256.0 {
+        256
+    } else {
+        w as u32
+    };
+    let a = u32::from(opacity8(paint)).saturating_mul(w) >> 8;
+    f64::from(a) / 255.0
+}
+
 /// 層の入れ子の深さ `depth` の、開いた層の並び（1 つ `layer` バイト）の確保と、取る手間。
 const fn group_scratch(depth: u64, layer: u64) -> (u64, u64) {
     if depth == 0 {
@@ -175,6 +199,11 @@ impl DrawItem {
 
     pub(crate) fn fill_rule(&self) -> FillRule {
         if self.rule == 1 { FillRule::EvenOdd } else { FillRule::NonZero }
+    }
+
+    /// 細い線の項目か（ADR-183）。
+    pub(crate) fn is_hair(&self) -> bool {
+        self.kind == ITEM_PAINT && self.rule == RULE_HAIR
     }
 }
 
@@ -244,14 +273,16 @@ impl Plan {
 }
 
 /// 項目の辺 `all` のうち、画素の行の範囲 `b` にかかりうるもの（y0 の順に並んだ辺の、y0 ≥ 範囲の上 − 高さの最大 から y0 < 範囲の下 まで。2 分の探索を 2 度払う。[`crate::render::View::region_edges`]）。
+/// 細い線の区間は 1/64 画素で、画素が区間の上下の 1 画素まで届くので、範囲を上下に 1 画素広げて選ぶ（ADR-183）。
 pub(crate) fn region_edges_of<'e>(
     all: &'e [Edge],
     it: &DrawItem,
     b: &PixelBox,
     budget: &Budget<'_>,
 ) -> Result<&'e [Edge], Error> {
-    let top = b.y0.saturating_mul(ONE).saturating_sub(i64::from(it.max_dy));
-    let bottom = b.y1.saturating_mul(ONE);
+    let (one, pad) = if it.is_hair() { (crate::raster::hair::HAIR_ONE, 1) } else { (ONE, 0) };
+    let top = b.y0.saturating_sub(pad).saturating_mul(one).saturating_sub(i64::from(it.max_dy));
+    let bottom = b.y1.saturating_add(pad).saturating_mul(one);
     let start = lower_bound_try(budget, all, |e| Ok(i64::from(e.y0) < top))?;
     let end = lower_bound_try(budget, all, |e| Ok(i64::from(e.y0) < bottom))?;
     Ok(all.get(start..end.max(start)).unwrap_or(&[]))
@@ -300,6 +331,14 @@ struct Counts {
     /// 弧は長さ）。辺の行と副走査線の交わりの上限（長さで抑えると横長の辺の多い文書で 15〜80 倍緩い。単位 2 の 9 回目の
     /// レビュー）
     dy_dev_band: f64,
+    /// 見る箱にかかる弦の数（線分・閉じは 1、箱に収まる曲線は分ける数、またがる曲線は箱にかかる弦ごと。細い線の列の数の
+    /// 上限。ADR-183）
+    pts_in: u64,
+    /// 細い線の弧の、部分と小さな弧の払いの数（[`crate::geom::flatten::HAIR_ARC_QUAD`] の回数。ADR-183）
+    hair_arc: u64,
+    /// 細い線の、決まった箱で切ると丸めで形を失いうる巨大な区間（[`hair_huge`]）の弦の数。弦の長さを信じず、弦ごとに
+    /// 節の箱の長い辺の列を回るとみなす（ADR-183）
+    hair_huge: u64,
     /// 描く座標系の区間の外接矩形（変形の項の大きさに比べた丸めの余白を足したもの。外接矩形 × 倍率は、項の打ち消し合う
     /// 変形で計画の点と数千画素ずれた。単位 2 の 9 回目のレビュー）。空なら x0 > x1
     ext_x0: f64,
@@ -536,12 +575,12 @@ fn arc_turning(pen: &Pen, t: &Turning) -> f64 {
 }
 
 /// 節を数える。`t` は描く座標系への変形、`stroke_space` は線を作る座標系への変形（ユーザー単位なら単位の行列）。
-#[allow(clippy::too_many_arguments, reason = "数えの箱を分けて渡す")]
+#[allow(clippy::too_many_arguments, reason = "数えの箱と平坦化の仕方を分けて渡す")]
 fn count(
     path: PathRef<'_>,
     t: &Transform,
     stroke_space: &Transform,
-    q: Quality,
+    flat: Flat,
     reach: f64,
     view: &View,
     band: &View,
@@ -628,14 +667,21 @@ fn count(
                 c.len_dev += len(a, b, t);
                 c.len_user += len(a, b, &Transform::IDENTITY);
                 c.len_stroke += len(a, b, stroke_space);
-                in_view(&mut c, &seg, 1, t, stroke_space, view, band, q.tol, reach, budget)?;
+                in_view(&mut c, &seg, 1, t, stroke_space, view, band, flat, reach, budget)?;
                 close_sub(&mut c, &mut sub);
                 continue;
             }
             PathSeg::Line(..) => 1,
             _ => {
                 c.curves = c.curves.saturating_add(1);
-                let n = pieces(&seg, t, q.tol, reach);
+                let n = match flat {
+                    Flat::Tol(tol) => pieces(&seg, t, tol, reach),
+                    Flat::Hair => {
+                        let (n, arc) = hair_pieces(&seg, t, reach, budget)?;
+                        c.hair_arc = c.hair_arc.saturating_add(arc);
+                        n
+                    }
+                };
                 c.curve_points = c.curve_points.saturating_add(n);
                 n
             }
@@ -643,7 +689,7 @@ fn count(
         c.points = c.points.saturating_add(n);
         sub = sub.saturating_add(n);
         // 見る箱にかかる長さ（線分は箱の中の割合、曲線は厳密な外接矩形が箱にかかれば全体）
-        in_view(&mut c, &seg, n, t, stroke_space, view, band, q.tol, reach, budget)?;
+        in_view(&mut c, &seg, n, t, stroke_space, view, band, flat, reach, budget)?;
         // 制御多角形の長さ（要素の座標系と線を作る座標系の長さは線のときだけ：pathLength の倍と破線の数に使う）
         let s = stroke_space;
         let id = Transform::IDENTITY;
@@ -698,7 +744,7 @@ fn in_view(
     s: &Transform,
     view: &View,
     band: &View,
-    tol: f64,
+    flat: Flat,
     reach: f64,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -706,14 +752,17 @@ fn in_view(
         let (p, r) = (m.apply(a), m.apply(b));
         math::hypot(r.x - p.x, r.y - p.y)
     };
-    // 線分（か弦）1 本の分
-    let chord = |c: &mut Counts, a: Point, b: Point, pts: u64| {
+    // 線分（か弦）1 本の分（`t`・`s` は点を描く座標系・線を作る座標系へ写す変形。細い線の平坦化の弦は描く座標系の点なので
+    // 恒等の変形で渡す：細い線は線を作る座標系が描く座標系）
+    let chord_in = |c: &mut Counts, a: Point, b: Point, pts: u64, t: &Transform, s: &Transform| {
         let (p, r) = (t.apply(a), t.apply(b));
         let f = view.inside_fraction(p, r);
         if f > 0.0 {
             c.len_stroke_in += f * len_in(a, b, s);
             c.segs_in = c.segs_in.saturating_add(1);
+            c.pts_in = c.pts_in.saturating_add(pts);
         }
+        let seen = f > 0.0;
         // 帯の中で見る箱の横の外の部分は y の差だけ（描く段の行とセル。[`raster_part`]）。線を作る座標系の長さは同じ倍で。
         // 描く座標系でちょうど水平な弦は、塗りの辺も線の縁の辺も計画が落とすので長さを数えない（横縞で描く見積もりが 40 倍
         // 緩かった。単位 2 の 9 回目のレビュー）
@@ -728,9 +777,22 @@ fn in_view(
             c.dy_dev_band += dy;
             c.pts_band = c.pts_band.saturating_add(pts);
         }
+        seen
     };
+    let chord = |c: &mut Counts, a: Point, b: Point, pts: u64| chord_in(c, a, b, pts, t, s);
+    // 細い線の点は f32 で求めるので、見る箱にかかる弦ごとに f64 の長さとのずれの上限を足す（平坦化の点で数える、またがる
+    // 曲線の弦は計画と同じ点なので要らない）。巨大な区間は弦の長さを信じず、弦の数を別に数える（ADR-183）
+    let hair = flat == Flat::Hair;
+    if hair && hair_huge(seg, t) {
+        c.hair_huge = c.hair_huge.saturating_add(n);
+    }
+    let slack = if hair { hair_slack(seg, t) } else { 0.0 };
     match *seg {
-        PathSeg::Line(a, b) | PathSeg::Close(a, b) => chord(c, a, b, n),
+        PathSeg::Line(a, b) | PathSeg::Close(a, b) => {
+            if chord(c, a, b, n) {
+                c.len_stroke_in += slack;
+            }
+        }
         PathSeg::Move(_) => {}
         _ => {
             let mut r = crate::geom::Rect::EMPTY;
@@ -744,21 +806,25 @@ fn in_view(
             let (mv, mb) = (view.meets(r.x0, r.y0, r.x1, r.y1), band.meets(r.x0, r.y0, r.x1, r.y1));
             let (cv, cb) = (view.contains(&r), band.contains(&r));
             if (mv && !cv) || (mb && !cb) {
-                // またがる：平坦化した弦ごと（計画と同じ点）
-                let mut prev = match *seg {
+                // またがる：平坦化した弦ごと（計画と同じ点。細い線は描く座標系の点）
+                let start = match *seg {
                     PathSeg::Quad(a, ..) | PathSeg::Cubic(a, ..) | PathSeg::ArcTo(a, _) => a,
                     _ => return Ok(()),
                 };
-                flatten_seg(seg, t, tol, reach, budget, &mut |p| {
-                    chord(c, prev, p, 1);
+                let id = Transform::IDENTITY;
+                let (ct, cs) = if hair { (&id, &id) } else { (t, s) };
+                let mut prev = if hair { hair_point(t.apply(start)) } else { start };
+                flatten_seg_with(seg, t, flat, reach, budget, &mut |p| {
+                    chord_in(c, prev, p, 1, ct, cs);
                     prev = p;
                     Ok(())
                 })?;
                 return Ok(());
             }
             if mv {
-                c.len_stroke_in += lens(s);
+                c.len_stroke_in += lens(s) + n as f64 * slack;
                 c.segs_in = c.segs_in.saturating_add(1);
+                c.pts_in = c.pts_in.saturating_add(n);
             }
             if mb {
                 // 見る箱の外の曲線は、描く段の行とセルに y の変化だけかかる（2 次・3 次は制御多角形の y の差の和で抑え、
@@ -797,6 +863,10 @@ struct Bounds {
     region_self: u64,
     /// 節の項目の画素の外接矩形の上限（キャンバスの中。描かない節は空。層の矩形の上限）
     bbox: PixelBox,
+    /// 線が細い線の項目か（ADR-183）と、その画素を置く回数の上限（据えた clip の被覆とグラデーションの色は、矩形の画素で
+    /// なく置く回ごとに求める。区間の重なりは同じ画素に 2 度置く）
+    hair: bool,
+    hair_puts: u64,
 }
 
 /// 計画の一時の置き場の印：線（まとめた点）・描く座標系で作る線（写した点）・破線（部分と最初の部分）。
@@ -843,9 +913,9 @@ pub(crate) struct StrokeMode {
     pub(crate) hair: bool,
 }
 
-/// 節の線の形を決める（`t` は描く座標系への変形）。描く座標系の太さが 1 画素以下の反エイリアスの線は、描く座標系の 1 画素の
-/// 線を太さ（2 つの軸の太さの平均）の α で、継ぎ目を作らずに描く（Chrome・resvg の細い線と同じ。ADR-97 (2)・ADR-103）。細い線の破線の長さは、変形の
-/// 面積の倍の平方根（相似の変形なら倍率そのもの）で描く座標系の長さにする。
+/// 節の線の形を決める（`t` は描く座標系への変形）。描く座標系の太さが 1 画素以下の反エイリアスの線は細い線：外形を作らず、
+/// 区間ごとに Skia と同じ塗り方で太さの α で描く（Chrome・resvg の細い線と同じ。ADR-183。太さの測り方は ADR-106 (1)(a)）。
+/// 細い線の破線は要素の座標系の長さで区切る（ADR-107 (2)）。
 pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode {
     let w = n.stroke_width;
     let aa = n.flags & CRISP == 0;
@@ -1168,7 +1238,17 @@ fn bound_node(
     // 平坦化の点は外形の届く距離で数える（塗りの点の数以上なので、塗りの上限にも使える）
     let view = View::new(canvas, reach_dev);
     let band = View::band(canvas, reach_dev);
-    let c = count(path, &t, &stroke_space, q, reach_dev, &view, &band, has_stroke, budget)?;
+    // 細い線は Chrome と同じ数に分ける（ADR-183）。塗りと pathLength の長さを測る平坦化は許容の誤差で分けるので別に数える
+    let hair = has_stroke && mode.hair;
+    let flat = if hair { Flat::Hair } else { Flat::Tol(q.tol) };
+    let c = count(path, &t, &stroke_space, flat, reach_dev, &view, &band, has_stroke, budget)?;
+    // 計画（[`stroke_edges`]）が pathLength の倍を測る条件と同じ
+    let measure = has_stroke && n.path_length > 0.0 && !tree.dash_list(n).is_empty();
+    let ct = if hair && (has_fill || measure) {
+        count(path, &t, &stroke_space, Flat::Tol(q.tol), reach_dev, &view, &band, false, budget)?
+    } else {
+        c
+    };
     // 描く段の行と列の上限は、計画と同じ変形で写した区間の外接矩形で（外接矩形 × 倍率は項の打ち消し合う変形で計画の点と
     // ずれる。単位 2 の 9 回目のレビュー）
     let bx = extent_box(&c, reach_dev, canvas).unwrap_or_else(|| node_box(n, f, reach_dev, canvas));
@@ -1182,7 +1262,7 @@ fn bound_node(
     let left_out = empty || c.ext_x0 - reach_dev < -edge;
     let right_out = empty || c.ext_x1 + reach_dev > edge;
     let split: u64 = 1u64.saturating_add(u64::from(left_out)).saturating_add(u64::from(right_out));
-    out.scratch_points = c.max_sub.saturating_add(4);
+    out.scratch_points = c.max_sub.max(ct.max_sub).saturating_add(4);
     if has_stroke {
         out.buffers |= BUF_STROKE;
         if mode.device {
@@ -1193,16 +1273,16 @@ fn bound_node(
         }
     }
     if has_fill {
-        let e = c.points.saturating_add(c.subpaths).saturating_mul(split);
+        let e = ct.points.saturating_add(ct.subpaths).saturating_mul(split);
         // 描く段の行とセル：行の帯にかかる辺だけ（区間と暗黙の閉じの帯の中の長さ）
         // 続く閉じは帯の点を数えても辺を作らないので、辺の数を超えない
-        let e_band = c.pts_band.saturating_add(c.subpaths).saturating_mul(split).min(e);
-        let (edge_rows, cells, crossings) = raster_bounds(c.len_dev_band, c.dy_dev_band, e_band, rows, width);
+        let e_band = ct.pts_band.saturating_add(ct.subpaths).saturating_mul(split).min(e);
+        let (edge_rows, cells, crossings) = raster_bounds(ct.len_dev_band, ct.dy_dev_band, e_band, rows, width);
         out.plan_work = out
             .plan_work
-            .saturating_add(c.points.saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK)))
-            .saturating_add(c.curves.saturating_mul(cost::FLATTEN_CURVE))
-            .saturating_add(c.segs.saturating_mul(cost::OP_STEP))
+            .saturating_add(ct.points.saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK)))
+            .saturating_add(ct.curves.saturating_mul(cost::FLATTEN_CURVE))
+            .saturating_add(ct.segs.saturating_mul(cost::OP_STEP))
             .saturating_add(e.saturating_mul(EDGE_WORK))
             .saturating_add(cost::stable_sort(e, size_of::<Edge>() as u64));
         out.edges = out.edges.saturating_add(e);
@@ -1280,99 +1360,189 @@ fn bound_node(
         };
         // 計画が破線の並びを断って実線にしても足りるように、部分パスの数を下限にする
         let pieces_n = if dash_pieces > 0 { dash_vis.max(s) } else { s };
-        // 外形の点：部分パス（か破線）ごとに輪 2 つと端 2 つと長さ 0 の円、頂点ごとに 6、round の継ぎ目の円弧
-        let per_piece = 2u64.saturating_add(cap_pts.saturating_mul(2)).saturating_add(r2).saturating_add(16);
-        // 曲線に接する角の外側は、向きの法線の点を 2 つ足す（曲線の端ごとに角 1 つ・2 つ。ADR-101 (7)(f)）
-        let curve_corner_pts = c.curves.saturating_mul(4);
-        let out_pts = pieces_n
-            .saturating_mul(per_piece)
-            .saturating_add(v.saturating_mul(6))
-            .saturating_add(k_join)
-            .saturating_add(curve_corner_pts);
-        let e = out_pts.saturating_add(pieces_n.saturating_mul(2)).saturating_mul(split);
-        // 外形の辺の長さの和（線を作る座標系。描く座標系へは σ を掛ける）：縁の 2 本と、頂点ごとの継ぎ目（外側は miter なら
-        // 2r × miterlimit、ほかは 2r。内側で頂点を通す分 2r）、部分（か破線）ごとの端・長さ 0 の円・輪の継ぎ（2r × 12 で
-        // 2 つの丸い端と円と四角い端の延びを覆う）、round の継ぎ目の円弧（r × 曲がる角の和）。外形の点ごとに数えると、頂点の
-        // 多い太い線を 50 倍に見積もった（単位 2 の 3 回目のレビュー）
-        let outer = if pen.join == Join::Miter && pen.miter_limit > 1.0 { pen.miter_limit } else { 1.0 };
-        let per_vertex = 2.0 * pen.half * (outer + 1.0);
-        let piece_len = 2.0 * pen.half * 12.0;
-        // round の継ぎ目と滑らかな点の外側の円弧（ADR-101）
-        let round_len = pen.half * arc_turn;
-        // 描く段の行とセル：行の帯にかかる外形の辺だけ（帯の外の頂点の外形は線の届く幅の内なので帯の外）
-        let out_band = pieces_n
-            .saturating_mul(per_piece)
-            .saturating_add(c.pts_band.saturating_mul(6))
-            .saturating_add(k_join)
-            .saturating_add(curve_corner_pts)
-            .min(out_pts);
-        let e_band = out_band.saturating_add(pieces_n.saturating_mul(2)).saturating_mul(split);
-        // 曲線に接する角の、弦の法線の点と向きの法線の点の間の辺（角ごとに 2 本、長さ 2r まで）
-        let curve_corner_len = (c.curves as f64) * 8.0 * pen.half;
-        let l_dev = sigma
-            * (2.0 * c.len_stroke_band
-                + (c.pts_band as f64) * per_vertex
-                + (pieces_n as f64) * piece_len
-                + round_len
-                + curve_corner_len);
-        // 外形の辺の縦の差の和：縁の 2 本は中心の線の縦の差（区間の法線は区間の中で変わらない）と、頂点・端・円弧の分（長さで
-        // 抑える。単位 2 の 9 回目のレビュー）
-        let dy_dev = 2.0 * c.dy_dev_band
-            + sigma * ((c.pts_band as f64) * per_vertex + (pieces_n as f64) * piece_len + round_len + curve_corner_len);
-        let (edge_rows, cells, crossings) = raster_bounds(l_dev, dy_dev, e_band, rows, width);
-        // pathLength の長さを測る平坦化（計画と同じ条件：破線の並びがあり pathLength がある）
-        let passes: u64 = if !dashes.is_empty() && n.path_length > 0.0 { 2 } else { 1 };
-        // 破線の部分の点（区間の境の 2 つと、部分の中の頂点）と、まとめる写し（部分ごとに端の 2 つ）
-        let dash_pts = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(4)) } else { 0 };
-        let dedup = v.saturating_add(dash_vis.saturating_mul(2)).saturating_add(s.saturating_mul(2));
-        // 破線の部分が見る箱にかかるかを、部分の点ごとに見る
-        let cull = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(4)) } else { 0 };
-        // 頂点の継ぎ目を見る回（両側）と、破線の区間ごとの払い・閉じた部分パスの最初の部分をつなぐ写し
-        let vertex_calls = dedup.saturating_mul(2);
-        let dash_segs = if dash_pieces > 0 { v.saturating_add(s).saturating_mul(passes) } else { 0 };
-        let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
-        // 位相を進める手間と、区間ごとに見えない所を飛ばす手間（前と後ろで 2 度まで）
-        let phase_steps =
-            s.saturating_add(dash_pieces).saturating_add(if dash_pieces > 0 { v.saturating_mul(2) } else { 0 });
-        // 破線の部分の端の向き（境ごとに 1 つと、部分パスごとに始めと終わり。ADR-101）
-        let dash_tangents =
-            if dash_pieces > 0 { dash_pieces.saturating_mul(2).saturating_add(s.saturating_mul(2)) } else { 0 };
-        out.plan_work = out
-            .plan_work
-            .saturating_add(v.saturating_mul(passes).saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK)))
-            .saturating_add(c.curves.saturating_mul(passes).saturating_mul(cost::FLATTEN_CURVE))
-            .saturating_add(c.segs.saturating_mul(passes).saturating_mul(cost::OP_STEP))
-            .saturating_add(c.segs.saturating_mul(cost::TURN_SEGMENT))
-            .saturating_add(c.segs.saturating_mul(cost::JOIN_TANGENT))
-            .saturating_add(if mode.device { v.saturating_mul(POINT_WORK) } else { 0 })
-            .saturating_add(dash_pts.saturating_mul(cost::OUTLINE_POINT.saturating_add(POINT_WORK)))
-            .saturating_add(dedup.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
-            .saturating_add(vertex_calls.saturating_mul(cost::OP_STEP))
-            .saturating_add(dash_segs.saturating_mul(cost::OP_STEP))
-            .saturating_add(joins.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
-            .saturating_add(phase_steps.saturating_mul(cost::OP_STEP))
-            .saturating_add(dash_tangents.saturating_mul(cost::DASH_TANGENT))
-            // 曲線に接する角の曲線の側の向き（角ごとに前へと後ろへの 2 回 × 両側。曲線の端ごとに 4 回）と、破線の部分の頭と
-            // 尻の角の向き（部分ごとに 2 回まで）
-            .saturating_add(c.curves.saturating_mul(8).saturating_mul(cost::CURVE_SIDE))
-            .saturating_add(if c.curves > 0 {
-                dash_pieces.saturating_mul(2).saturating_mul(cost::CURVE_SIDE)
-            } else {
+        if hair {
+            // 細い線（ADR-183）：区間ごとに画素を置く。区間の数は、部分パスごとに点の数（閉じの区間を含む）と、長さ 0 の
+            // 部分パスの横の区間、破線の部分ごとに境の 2 つ
+            let e = v.saturating_add(s.saturating_mul(2)).saturating_add(dash_pieces.saturating_mul(2));
+            // 回る列：見る箱にかかる弦の長さ（描く座標系）と端の延び（部分ごとに 1 画素まで）と、見る箱にかかる区間ごとに端の
+            // 列と丸めの 3。見る箱（キャンバスから 2 画素より外）にかからない区間は、キャンバスの画素を置かない。破線の部分は
+            // 弦を 2 か所で切るので、見える部分ごとに区間が 2 つ増える
+            // 区間の数も超えない（続く閉じは弦に数えても区間を作らない）
+            let edges_in = c
+                .pts_in
+                .saturating_add(s.saturating_mul(2))
+                .saturating_add(dash_vis.saturating_mul(2))
+                .saturating_add(pieces_n)
+                .min(e);
+            // 巨大な区間（[`hair_huge`]）は、箱で切る丸めで形を失って弦の長さと違う区間になりうるので、区間ごとに節の箱の
+            // 長い辺の列と端の 3 を回るとみなす（区間の列は項目の矩形の内）。破線の部分の数は弦の長さで抑えられないので、
+            // 巨大な区間のある破線の線はすべての区間で
+            let huge = if c.hair_huge == 0 {
                 0
-            })
-            .saturating_add(cull.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-            .saturating_add(out_pts.saturating_mul(cost::OUTLINE_POINT.saturating_add(cost::OP_STEP)))
-            .saturating_add(pieces_n.saturating_mul(2).saturating_mul(cost::OP_STEP))
-            .saturating_add(e.saturating_mul(EDGE_WORK))
-            .saturating_add(cost::stable_sort(e, size_of::<Edge>() as u64));
-        out.edges = out.edges.saturating_add(e);
-        out.items = out.items.saturating_add(1);
-        out.max_item_edges = out.max_item_edges.max(e);
-        out.render_work = out
-            .render_work
-            .saturating_add(render_work(rows, width, e, cells, edge_rows, crossings))
-            .saturating_add(region_search(e));
-        out.region_self = out.region_self.saturating_add(cost::OP_STEP.saturating_add(region_search(e)));
+            } else if dash_pieces > 0 {
+                e
+            } else {
+                c.hair_huge.min(e)
+            };
+            let steps = up(c.len_stroke_in + pieces_n as f64)
+                .saturating_add(edges_in.saturating_mul(3))
+                .saturating_add(huge.saturating_mul(rows.max(width).saturating_add(3)));
+            // 列ごとに 2 画素まで置く
+            let puts = steps.saturating_mul(2);
+            // pathLength の長さを測る平坦化（許容の誤差で分ける：`ct`）
+            let measured = u64::from(measure);
+            let dash_pts = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(4)) } else { 0 };
+            let dedup = v.saturating_add(dash_vis.saturating_mul(2)).saturating_add(s.saturating_mul(2));
+            let dash_segs = if dash_pieces > 0 { v.saturating_add(s) } else { 0 };
+            let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
+            let phase_steps =
+                s.saturating_add(dash_pieces).saturating_add(if dash_pieces > 0 { v.saturating_mul(2) } else { 0 });
+            let dash_tangents =
+                if dash_pieces > 0 { dash_pieces.saturating_mul(2).saturating_add(s.saturating_mul(2)) } else { 0 };
+            out.plan_work = out
+                .plan_work
+                .saturating_add(
+                    ct.points
+                        .saturating_mul(measured)
+                        .saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK).saturating_add(cost::OP_STEP)),
+                )
+                .saturating_add(ct.curves.saturating_mul(measured).saturating_mul(cost::FLATTEN_CURVE))
+                .saturating_add(ct.segs.saturating_mul(measured).saturating_mul(cost::OP_STEP))
+                // 細い線の平坦化（弧は小さな弧ごとに払う）と部分パスを集める手間
+                .saturating_add(v.saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK)))
+                .saturating_add(c.curves.saturating_mul(cost::FLATTEN_CURVE))
+                .saturating_add(c.hair_arc.saturating_mul(HAIR_ARC_QUAD))
+                .saturating_add(c.segs.saturating_mul(cost::OP_STEP.saturating_add(cost::JOIN_TANGENT)))
+                // 破線（外形の線と同じ式）
+                .saturating_add(dash_pts.saturating_mul(cost::OUTLINE_POINT.saturating_add(POINT_WORK)))
+                .saturating_add(dedup.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
+                .saturating_add(dash_segs.saturating_mul(cost::OP_STEP))
+                .saturating_add(joins.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
+                .saturating_add(phase_steps.saturating_mul(cost::OP_STEP))
+                .saturating_add(dash_tangents.saturating_mul(cost::DASH_TANGENT))
+                .saturating_add(if c.curves > 0 {
+                    dash_pieces.saturating_mul(2).saturating_mul(cost::CURVE_SIDE)
+                } else {
+                    0
+                })
+                .saturating_add(dash_pts.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                // 部分ごとの端の向き、区間ごとの払いと辺の足し、項目の矩形と回る列の数、並べ替え
+                .saturating_add(pieces_n.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                .saturating_add(e.saturating_mul(EDGE_WORK.saturating_add(cost::OP_STEP).saturating_add(HAIR_SEGMENT)))
+                .saturating_add(cost::stable_sort(e, size_of::<Edge>() as u64));
+            out.edges = out.edges.saturating_add(e);
+            out.items = out.items.saturating_add(1);
+            out.max_item_edges = out.max_item_edges.max(e);
+            out.hair = true;
+            out.hair_puts = puts;
+            // 描く段：区間ごとの決まった手間、列ごとの手間、置く画素ごとの合成（据えた clip とグラデーションの分は呼び手が
+            // 置く回ごとに足す）
+            out.render_work = out
+                .render_work
+                .saturating_add(e.saturating_mul(HAIR_SEGMENT))
+                .saturating_add(steps.saturating_mul(HAIR_STEP))
+                .saturating_add(puts.saturating_mul(cost::PAINT_PIXEL))
+                .saturating_add(region_search(e));
+            out.region_self = out
+                .region_self
+                .saturating_add(cost::OP_STEP.saturating_add(region_search(e)))
+                .saturating_add(e.saturating_mul(HAIR_SEGMENT));
+        } else {
+            // 外形の点：部分パス（か破線）ごとに輪 2 つと端 2 つと長さ 0 の円、頂点ごとに 6、round の継ぎ目の円弧
+            let per_piece = 2u64.saturating_add(cap_pts.saturating_mul(2)).saturating_add(r2).saturating_add(16);
+            // 曲線に接する角の外側は、向きの法線の点を 2 つ足す（曲線の端ごとに角 1 つ・2 つ。ADR-101 (7)(f)）
+            let curve_corner_pts = c.curves.saturating_mul(4);
+            let out_pts = pieces_n
+                .saturating_mul(per_piece)
+                .saturating_add(v.saturating_mul(6))
+                .saturating_add(k_join)
+                .saturating_add(curve_corner_pts);
+            let e = out_pts.saturating_add(pieces_n.saturating_mul(2)).saturating_mul(split);
+            // 外形の辺の長さの和（線を作る座標系。描く座標系へは σ を掛ける）：縁の 2 本と、頂点ごとの継ぎ目（外側は miter なら
+            // 2r × miterlimit、ほかは 2r。内側で頂点を通す分 2r）、部分（か破線）ごとの端・長さ 0 の円・輪の継ぎ（2r × 12 で
+            // 2 つの丸い端と円と四角い端の延びを覆う）、round の継ぎ目の円弧（r × 曲がる角の和）。外形の点ごとに数えると、頂点の
+            // 多い太い線を 50 倍に見積もった（単位 2 の 3 回目のレビュー）
+            let outer = if pen.join == Join::Miter && pen.miter_limit > 1.0 { pen.miter_limit } else { 1.0 };
+            let per_vertex = 2.0 * pen.half * (outer + 1.0);
+            let piece_len = 2.0 * pen.half * 12.0;
+            // round の継ぎ目と滑らかな点の外側の円弧（ADR-101）
+            let round_len = pen.half * arc_turn;
+            // 描く段の行とセル：行の帯にかかる外形の辺だけ（帯の外の頂点の外形は線の届く幅の内なので帯の外）
+            let out_band = pieces_n
+                .saturating_mul(per_piece)
+                .saturating_add(c.pts_band.saturating_mul(6))
+                .saturating_add(k_join)
+                .saturating_add(curve_corner_pts)
+                .min(out_pts);
+            let e_band = out_band.saturating_add(pieces_n.saturating_mul(2)).saturating_mul(split);
+            // 曲線に接する角の、弦の法線の点と向きの法線の点の間の辺（角ごとに 2 本、長さ 2r まで）
+            let curve_corner_len = (c.curves as f64) * 8.0 * pen.half;
+            let l_dev = sigma
+                * (2.0 * c.len_stroke_band
+                    + (c.pts_band as f64) * per_vertex
+                    + (pieces_n as f64) * piece_len
+                    + round_len
+                    + curve_corner_len);
+            // 外形の辺の縦の差の和：縁の 2 本は中心の線の縦の差（区間の法線は区間の中で変わらない）と、頂点・端・円弧の分（長さで
+            // 抑える。単位 2 の 9 回目のレビュー）
+            let dy_dev = 2.0 * c.dy_dev_band
+                + sigma
+                    * ((c.pts_band as f64) * per_vertex + (pieces_n as f64) * piece_len + round_len + curve_corner_len);
+            let (edge_rows, cells, crossings) = raster_bounds(l_dev, dy_dev, e_band, rows, width);
+            // pathLength の長さを測る平坦化（計画と同じ条件：破線の並びがあり pathLength がある）
+            let passes: u64 = if !dashes.is_empty() && n.path_length > 0.0 { 2 } else { 1 };
+            // 破線の部分の点（区間の境の 2 つと、部分の中の頂点）と、まとめる写し（部分ごとに端の 2 つ）
+            let dash_pts = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(4)) } else { 0 };
+            let dedup = v.saturating_add(dash_vis.saturating_mul(2)).saturating_add(s.saturating_mul(2));
+            // 破線の部分が見る箱にかかるかを、部分の点ごとに見る
+            let cull = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(4)) } else { 0 };
+            // 頂点の継ぎ目を見る回（両側）と、破線の区間ごとの払い・閉じた部分パスの最初の部分をつなぐ写し
+            let vertex_calls = dedup.saturating_mul(2);
+            let dash_segs = if dash_pieces > 0 { v.saturating_add(s).saturating_mul(passes) } else { 0 };
+            let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
+            // 位相を進める手間と、区間ごとに見えない所を飛ばす手間（前と後ろで 2 度まで）
+            let phase_steps =
+                s.saturating_add(dash_pieces).saturating_add(if dash_pieces > 0 { v.saturating_mul(2) } else { 0 });
+            // 破線の部分の端の向き（境ごとに 1 つと、部分パスごとに始めと終わり。ADR-101）
+            let dash_tangents =
+                if dash_pieces > 0 { dash_pieces.saturating_mul(2).saturating_add(s.saturating_mul(2)) } else { 0 };
+            out.plan_work = out
+                .plan_work
+                .saturating_add(v.saturating_mul(passes).saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK)))
+                .saturating_add(c.curves.saturating_mul(passes).saturating_mul(cost::FLATTEN_CURVE))
+                .saturating_add(c.segs.saturating_mul(passes).saturating_mul(cost::OP_STEP))
+                .saturating_add(c.segs.saturating_mul(cost::TURN_SEGMENT))
+                .saturating_add(c.segs.saturating_mul(cost::JOIN_TANGENT))
+                .saturating_add(if mode.device { v.saturating_mul(POINT_WORK) } else { 0 })
+                .saturating_add(dash_pts.saturating_mul(cost::OUTLINE_POINT.saturating_add(POINT_WORK)))
+                .saturating_add(dedup.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
+                .saturating_add(vertex_calls.saturating_mul(cost::OP_STEP))
+                .saturating_add(dash_segs.saturating_mul(cost::OP_STEP))
+                .saturating_add(joins.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
+                .saturating_add(phase_steps.saturating_mul(cost::OP_STEP))
+                .saturating_add(dash_tangents.saturating_mul(cost::DASH_TANGENT))
+                // 曲線に接する角の曲線の側の向き（角ごとに前へと後ろへの 2 回 × 両側。曲線の端ごとに 4 回）と、破線の部分の頭と
+                // 尻の角の向き（部分ごとに 2 回まで）
+                .saturating_add(c.curves.saturating_mul(8).saturating_mul(cost::CURVE_SIDE))
+                .saturating_add(if c.curves > 0 {
+                    dash_pieces.saturating_mul(2).saturating_mul(cost::CURVE_SIDE)
+                } else {
+                    0
+                })
+                .saturating_add(cull.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                .saturating_add(out_pts.saturating_mul(cost::OUTLINE_POINT.saturating_add(cost::OP_STEP)))
+                .saturating_add(pieces_n.saturating_mul(2).saturating_mul(cost::OP_STEP))
+                .saturating_add(e.saturating_mul(EDGE_WORK))
+                .saturating_add(cost::stable_sort(e, size_of::<Edge>() as u64));
+            out.edges = out.edges.saturating_add(e);
+            out.items = out.items.saturating_add(1);
+            out.max_item_edges = out.max_item_edges.max(e);
+            out.render_work = out
+                .render_work
+                .saturating_add(render_work(rows, width, e, cells, edge_rows, crossings))
+                .saturating_add(region_search(e));
+            out.region_self = out.region_self.saturating_add(cost::OP_STEP.saturating_add(region_search(e)));
+        }
     }
     out.plan_work = out.plan_work.saturating_add(c.subpaths.saturating_mul(cost::OP_STEP)).saturating_add(64);
     Ok(out)
@@ -2159,11 +2329,14 @@ impl Tree {
         {
             l.union = l.union.union(&b.bbox.intersect(&l.limit).intersect(&clip));
         }
+        // 項目の画素ごとの手間の回数（塗りは矩形の画素、細い線は置く回。ADR-183）
+        let px_of = |side: usize| if side == 1 && b.hair { b.hair_puts } else { b.bbox.area() };
         if under {
             // 塗りと線は別の項目（どちらも被覆を掛ける）
-            let parts = u64::from(n.flags & HAS_FILL != 0).saturating_add(u64::from(n.flags & HAS_STROKE != 0));
+            let fill = if n.flags & HAS_FILL != 0 { px_of(0) } else { 0 };
+            let stroke = if n.flags & HAS_STROKE != 0 { px_of(1) } else { 0 };
             tot.render_work =
-                tot.render_work.saturating_add(b.bbox.area().saturating_mul(cost::CLIP_PIXEL).saturating_mul(parts));
+                tot.render_work.saturating_add(fill.saturating_add(stroke).saturating_mul(cost::CLIP_PIXEL));
         }
         // グラデーションの塗り：項目の箱の画素ごとに色を求める（clip の被覆は塗りを使わない。C3）
         if op.kind == OP_PAINT {
@@ -2171,7 +2344,7 @@ impl Tree {
                 let Some(rec) = paint_rec(self, n, side, flag) else { continue };
                 tot.shaders = tot.shaders.saturating_add(1);
                 tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK);
-                tot.render_work = tot.render_work.saturating_add(b.bbox.area().saturating_mul(shader_cost(
+                tot.render_work = tot.render_work.saturating_add(px_of(side).saturating_mul(shader_cost(
                     rec.kind,
                     u64::from(rec.stops[1]),
                     rec.linear_rgb != 0,
@@ -2335,7 +2508,15 @@ impl Tree {
             let side = usize::from(what == HAS_STROKE);
             // marker の中身の文脈の塗り：付けた要素の色（α は自分の不透明度を掛ける）か、currentColor なら自分の色（C5）
             let Some(base) = context_color(n, side, st.ctx) else { continue };
-            let color = if what == HAS_FILL { base } else { [base[0], base[1], base[2], base[3] * mode.alpha] };
+            // 細い線の項目（ADR-183）
+            let hair = what == HAS_STROKE && mode.hair;
+            let color = if what == HAS_FILL {
+                base
+            } else if hair {
+                [base[0], base[1], base[2], hair_alpha(base[3], mode.alpha)]
+            } else {
+                [base[0], base[1], base[2], base[3] * mode.alpha]
+            };
             if n.flags & what == 0 || color[3].is_nan() || color[3] <= 0.0 {
                 continue;
             }
@@ -2361,14 +2542,20 @@ impl Tree {
                 continue;
             }
             // 項目の画素の矩形は辺の固定小数の端から（点の浮動小数から求めると、見積もりの節の箱と丸めが 1 ulp ずれて
-            // 1 画素はみ出しうる。単位 2 の 3 回目のレビュー）
-            let (bbox, max_dy) = edges_box(cx.edges.as_slice().get(start..end).unwrap_or(&[]), b)?;
+            // 1 画素はみ出しうる。単位 2 の 3 回目のレビュー）。細い線は区間ごとの画素の届く矩形の和（ADR-183）
+            let all = cx.edges.as_slice().get(start..end).unwrap_or(&[]);
+            let (bbox, max_dy) = if hair { crate::raster::hair::hair_edges_box(all, b)? } else { edges_box(all, b)? };
             let bbox = bbox.intersect(&st.cbox);
             let slice = cx.edges.as_mut_slice().get_mut(start..end).unwrap_or(&mut []);
             stable_sort(b, slice, |x, y| x.y0 < y.y0)?;
-            // 範囲の見積もりの行とセルの上限（辺ごと。項目の矩形の中の行だけ。払う）
+            // 範囲の見積もりの行とセルの上限（辺ごと。項目の矩形の中の行だけ。払う）。細い線は回る列の数（ADR-183）
             let (mut cells, mut rows, mut crossings) = (0u64, 0u64, 0u64);
             for e in cx.edges.as_slice().get(start..end).unwrap_or(&[]) {
+                if hair {
+                    b.spend(HAIR_SEGMENT)?;
+                    cells = cells.saturating_add(crate::raster::hair::hair_steps(e, &bbox));
+                    continue;
+                }
                 b.spend(cost::OP_STEP)?;
                 let (r, c, x) = item_bounds(e, &bbox);
                 cells = cells.saturating_add(c);
@@ -2378,7 +2565,7 @@ impl Tree {
             let count = end.saturating_sub(start) as u64;
             *cx.max_item = (*cx.max_item).max(count);
             let aa = u8::from(n.flags & CRISP == 0);
-            let rule = u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0);
+            let rule = if hair { RULE_HAIR } else { u8::from(what == HAS_FILL && n.flags & EVEN_ODD != 0) };
             // グラデーションの塗り：描く座標からグラデーションの座標へ戻す変形（clip の被覆は塗りを使わない。C3）
             let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
                 Some(rec) if rec.kind == crate::tree::GRAD_IMAGE => {
@@ -3273,7 +3460,7 @@ pub(crate) type SubpathFn<'a> = dyn FnMut(Poly<'_>, bool) -> Result<(), Error> +
 pub(crate) fn subpaths(
     path: PathRef<'_>,
     t: &Transform,
-    q: Quality,
+    flat: Flat,
     reach: f64,
     poly: &mut PolyBuf<'_>,
     join_space: Option<&Transform>,
@@ -3310,7 +3497,8 @@ pub(crate) fn subpaths(
                     emit(poly, false, drew, f)?;
                 }
                 poly.clear();
-                poly.push(p, false)?;
+                // 細い線の点は描く座標系（[`flatten_seg_with`] と同じ）
+                poly.push(if flat == Flat::Hair { hair_point(t.apply(p)) } else { p }, false)?;
                 open = true;
                 last = None;
                 first = None;
@@ -3352,7 +3540,7 @@ pub(crate) fn subpaths(
                 open = false;
             }
             _ if !smooth => {
-                flatten_seg(&seg, t, q.tol, reach, budget, &mut |p| poly.push(p, false))?;
+                flatten_seg_with(&seg, t, flat, reach, budget, &mut |p| poly.push(p, false))?;
             }
             _ => {
                 budget.spend(cost::JOIN_TANGENT)?;
@@ -3369,7 +3557,7 @@ pub(crate) fn subpaths(
                 {
                     poly.set_last_smooth(true);
                 }
-                flatten_seg(&seg, t, q.tol, reach, budget, &mut |p| poly.push(p, curve))?;
+                flatten_seg_with(&seg, t, flat, reach, budget, &mut |p| poly.push(p, curve))?;
                 poly.set_last_smooth(false);
                 if first.is_none() {
                     first = Some((st, curve));
@@ -3393,7 +3581,7 @@ fn fill_edges(
     edges: &mut MVec<'_, Edge>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    subpaths(path, t, q, 0.0, poly, None, budget, &mut |line, _| {
+    subpaths(path, t, Flat::Tol(q.tol), 0.0, poly, None, budget, &mut |line, _| {
         let pts = line.pts;
         let Some(&first) = pts.first() else { return Ok(()) };
         let mut prev = t.apply(first);
@@ -3485,7 +3673,7 @@ fn stroke_edges(
     let mut factor = 1.0;
     if n.path_length > 0.0 && !dashes_src.is_empty() {
         let mut total = 0.0;
-        subpaths(path, t, q, reach, parts.poly, None, budget, &mut |line, closed| {
+        subpaths(path, t, Flat::Tol(q.tol), reach, parts.poly, None, budget, &mut |line, closed| {
             let pts = line.pts;
             let m = |p: Point| p;
             let mut a = match pts.first() {
@@ -3533,9 +3721,13 @@ fn stroke_edges(
     }
     let dashes = Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)?
         .map(|d| d.with_metric(mode.dash_metric));
-    let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
     // 破線の部分は見る箱にかかるものだけを作る（ADR-30 (4)。見積もりと同じ箱）
     let cull = Cull { to_dev, view: View::new(canvas, reach) };
+    if mode.hair {
+        let hp = HairParts { pen: &pen, dashes: dashes.as_ref(), cull: &cull, canvas, reach };
+        return hair_edges(path, t, hp, [poly, scratch, dashbuf, head], edges, budget);
+    }
+    let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
     // round の継ぎ目の点の残り：制御多角形の曲がる角の和から、見積もりと同じ式で（区間ごとに払う）
     // （滑らかな点の外側は継ぎ目の形に依らず円弧なので、どの継ぎ目でも求める。ADR-101）
     let stroke_space = if device { *t } else { Transform::IDENTITY };
@@ -3546,7 +3738,7 @@ fn stroke_edges(
     }
     let mut round_left = round_join_extra(&pen, arc_turning(&pen, &turn));
     let round_left = &mut round_left;
-    subpaths(path, t, q, reach, poly, Some(&stroke_space), budget, &mut |line, closed| {
+    subpaths(path, t, Flat::Tol(q.tol), reach, poly, Some(&stroke_space), budget, &mut |line, closed| {
         if device {
             // non-scaling と細い線は描く座標系の点にしてから線を作る（印はそのまま）
             devbuf.clear();
@@ -3579,6 +3771,56 @@ fn stroke_edges(
         }
     })?;
     sink.close_loop()
+}
+
+/// 細い線の区間を作る条件（ペン・破線・破線の部分を落とす箱・キャンバス・平坦化の届く幅）。
+struct HairParts<'a, 'd> {
+    pen: &'a Pen,
+    dashes: Option<&'a Dashes<'d>>,
+    cull: &'a Cull,
+    canvas: PixelBox,
+    reach: f64,
+}
+
+/// 細い線の区間（ADR-183）：部分パスを Chrome と同じ数に分けて描く座標系の点にし（[`Flat::Hair`]）、破線があれば見る箱に
+/// かかる部分ごとに、折れ線を区間に分けて（[`crate::geom::stroke::hair_polyline`]）辺の置き場に足す。画素がキャンバスに
+/// かからない区間は足さない（範囲に依らない）。区間ごとに `cost::PLAN_EDGE` を払う。
+fn hair_edges(
+    path: PathRef<'_>,
+    t: &Transform,
+    hp: HairParts<'_, '_>,
+    bufs: [&mut PolyBuf<'_>; 4],
+    edges: &mut MVec<'_, Edge>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let [poly, scratch, dashbuf, head] = bufs;
+    let HairParts { pen, dashes, cull, canvas, reach } = hp;
+    let mut push = |a: Point, b: Point| -> Result<(), Error> {
+        budget.spend(cost::PLAN_EDGE)?;
+        match crate::raster::hair::hair_edge(a, b) {
+            Some(e) if !crate::raster::hair::hair_box(&e).intersect(&canvas).is_empty() => edges.push(e),
+            _ => Ok(()),
+        }
+    };
+    // 部分パスの点は描く座標系（[`Flat::Hair`]）
+    subpaths(path, t, Flat::Hair, reach, poly, Some(t), budget, &mut |line, closed| match dashes {
+        None => hair_polyline(line, closed, pen, scratch, budget, &mut push),
+        Some(d) => dash_polyline(
+            line,
+            closed,
+            d,
+            dashbuf,
+            head,
+            budget,
+            Some(&|a, b| cull.range(a, b)),
+            &mut |piece, piece_closed| {
+                if !cull.visible(piece.pts, piece_closed, budget)? {
+                    return Ok(());
+                }
+                hair_polyline(piece, piece_closed, pen, scratch, budget, &mut push)
+            },
+        ),
+    })
 }
 
 /// 破線の部分を落とすかを決める箱（線を作る座標系から描く座標系への変形と、見る箱）。
