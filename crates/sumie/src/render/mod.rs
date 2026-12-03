@@ -652,7 +652,9 @@ impl View<'_> {
                 None => (&mut *out.data, out.stride, r.x0, r.y0),
             };
 
-            // 行 y の x から len 画素に α `a` で塗る（塗りの被覆の区間と、細い線の画素の両方。ADR-183）
+            // 行 y の x から len 画素に α `a` で塗る（塗りの被覆の区間と、細い線の画素の両方。ADR-183。細い線の単色は
+            // Chrome の細い線の合成の式で重ねる。ADR-185）
+            let blend = if it.is_hair() { crate::paint::blend_span_hair } else { crate::paint::blend_span };
             let mut paint = |x: i64, y: i64, len: u64, a: u8| -> Result<(), Error> {
                 // 区間は描く先の矩形で切る（塗るのは範囲の行の全体の幅で求めた被覆なので、層の矩形より広い形は区間が
                 // 層の外へはみ出す。画素の値は位置だけで決まる。ADR-123）
@@ -722,11 +724,11 @@ impl View<'_> {
                                 if a2 > 0
                                     && let Some(one) = px.get_mut(at..at.saturating_add(4))
                                 {
-                                    crate::paint::blend_span(one, color, u8::try_from(a2).unwrap_or(u8::MAX));
+                                    blend(one, color, u8::try_from(a2).unwrap_or(u8::MAX));
                                 }
                             }
                         } else {
-                            crate::paint::blend_span(px, color, a);
+                            blend(px, color, a);
                         }
                     }
                     start = start.saturating_add(n);

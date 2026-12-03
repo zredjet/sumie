@@ -1,5 +1,6 @@
 //! 段 6 の一部：塗り（architecture.md §6.3）。画素は RGBA8 の乗算済み。合成は整数で、255 で割る丸めは [`div255`] の 1 つ。
-//! 単色の source-over と、層の合成（不透明度と混ぜ方。[`blend`]）。
+//! 単色の source-over と、細い線の単色の画素の合成（256 分の 1 の形。[`blend_span_hair`]。ADR-185 (4)）と、層の合成（不透明度と
+//! 混ぜ方。[`blend`]）。
 
 pub(crate) mod blend;
 pub(crate) mod grad;
@@ -38,6 +39,40 @@ pub(crate) fn blend_span(dst: &mut [u8], src: [u8; 4], cov: u8) {
     for (i, d) in dst.iter_mut().enumerate() {
         let sk = s.get(i & 3).copied().unwrap_or(0);
         let v = sk.saturating_add(div255(u32::from(*d).saturating_mul(inv)));
+        *d = u8::try_from(v).unwrap_or(u8::MAX);
+    }
+}
+
+/// 細い線の単色の画素（ADR-185）。Chrome の細い線の 1 画素ずつの合成を画素から求めた式で、色によって 2 つに分かれる：
+/// - 不透明で黒でない色（`src_a = 255` で `src ≠ (0, 0, 0, 255)`）：被覆を `X = cov + ⌊cov / 128⌋`（0〜256）にして、
+///   どの成分も `d' = ⌊(src_k × X + d_k × (256 − X)) / 256⌋` で寄せる（`X = 256` で `src`、`X = 0` で `d`）
+/// - そのほか（不透明の黒と、半透明の色）：`s_k = ⌊src_k × (cov + 1) / 256⌋` に掛け、`d' = s + ⌊d × (256 − s_a) / 256⌋`
+///   で重ねる（255 を超えない：`s_k ≤ s_a` で、`d ≤ 255` なら `⌊255 × (256 − s_a) / 256⌋ = 255 − s_a`）
+///
+/// どちらも乗算済みのまま（色 ≤ α）を保つ。
+pub(crate) fn blend_span_hair(dst: &mut [u8], src: [u8; 4], cov: u8) {
+    if cov == 0 {
+        return;
+    }
+    if src[3] == u8::MAX && src != [0, 0, 0, u8::MAX] {
+        let x = u32::from(cov).saturating_add(u32::from(cov >> 7));
+        let inv = 256u32.saturating_sub(x);
+        for (i, d) in dst.iter_mut().enumerate() {
+            let sk = u32::from(src.get(i & 3).copied().unwrap_or(0));
+            let v = sk.saturating_mul(x).saturating_add(u32::from(*d).saturating_mul(inv)) >> 8;
+            *d = u8::try_from(v).unwrap_or(u8::MAX);
+        }
+        return;
+    }
+    let c = u32::from(cov).saturating_add(1);
+    let s = src.map(|v| u32::from(v).saturating_mul(c) >> 8);
+    if s[3] == 0 {
+        return;
+    }
+    let inv = 256u32.saturating_sub(s[3]);
+    for (i, d) in dst.iter_mut().enumerate() {
+        let sk = s.get(i & 3).copied().unwrap_or(0);
+        let v = sk.saturating_add(u32::from(*d).saturating_mul(inv) >> 8);
         *d = u8::try_from(v).unwrap_or(u8::MAX);
     }
 }

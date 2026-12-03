@@ -2,12 +2,15 @@
 //! ものを照らして決めた。Skia のコードは読んでいない）。
 //!
 //! - 区間は描く座標系の 1/64 画素の整数（床）で持つ。決まった箱（±2²² 画素）で切ってから直す
-//! - 主軸は `|dx| > |dy|` なら x、ほかは y（45° は y）。主軸の列（y が主軸なら行）ごとに、列の中心での線の副軸の座標から
-//!   1/2 を引いた値 `v` を 1/256 画素の床で求め、`r = ⌊v⌋` の画素に `255 − a`、`r + 1` の画素に `a`（`a` は `v` の端数 ×
-//!   256）を置く。区間の端の列は、区間がその列にかかる長さ（1/64 画素）の 4 倍を 256 分の倍として掛ける（切り捨て）。長さが
-//!   0 の区間は何も置かない
-//! - 位置は区間の両端から整数の閉じた式（床の割り算）で求めるので、どの列から・どの範囲から描いても同じ値（ADR-30）
-//! - 描く段は区間ごと・画素ごとに、この α で塗りを src-over で重ねる（重なる区間は 2 度塗る。区間の継ぎ目の列は両側の
+//! - 主軸は `|dx| > |dy|` なら x、ほかは y（45° は y）。主軸の列（y が主軸なら行）ごとに、列の中心での線の副軸の座標 `y`
+//!   を 16.16 の固定小数で求め（ADR-185：傾き `s = (dn · 2¹⁶) / dm` は 0 へ切り捨て、最初の列 `c₀ = ⌊m0 / 64⌋` は
+//!   `(n0 · 2¹⁰) + ⌊(s · off + 32) / 64⌋`（`off = 64c₀ + 32 − m0`）、列 `c` は `y(c₀) + (c − c₀) · s`）、
+//!   `v = ⌊y / 256⌋ − 128`（1/256 画素）の `r = ⌊v / 256⌋` の画素に `255 − a`、`r + 1` の画素に `a`（`a = v − 256r`）を
+//!   置く。区間の端の列は、区間がその列にかかる長さ（1/64 画素）の 4 倍を 256 分の倍として掛ける（切り捨て）。長さが 0 の
+//!   区間は何も置かない（Chrome の画素と、傾きの切り捨てと最初の列の丸めまで同じ）
+//! - 位置は区間の両端から整数の閉じた式で求めるので、どの列から・どの範囲から描いても同じ値（ADR-30）
+//! - 描く段は区間ごと・画素ごとに、この α で塗りを重ねる（単色は Chrome の細い線の合成の式 `paint::blend_span_hair`、
+//!   グラデーションは src-over。ADR-185 (4)。重なる区間は 2 度塗る。区間の継ぎ目の列は両側の
 //!   端の端数で 2 度塗るので Chrome と同じに薄くなる）
 //! - 範囲を描くとき、区間ごとに回る主軸の列は、範囲の主軸の幅と、副軸の画素が範囲の行（列）にかかる列だけ（両端から閉じた
 //!   式で求める）。見積もりは同じ口（[`hair_steps`]）で数える
@@ -99,6 +102,42 @@ fn oriented(e: &Edge) -> (bool, [i64; 4]) {
     }
 }
 
+/// 細い線の区間の列の位置の式（ADR-185）。主軸の列 `c` の中心の副軸の座標（16.16 の固定小数）は `base + c · slope`。
+#[derive(Debug, Clone, Copy)]
+struct HairLine {
+    major_x: bool,
+    /// 主軸の両端（1/64 画素。`m0 < m1`）
+    m0: i64,
+    m1: i64,
+    /// 傾き（16.16。0 へ切り捨て。|slope| ≤ 2¹⁶）と、列 0 に延ばした位置（16.16）
+    slope: i64,
+    base: i64,
+}
+
+impl HairLine {
+    /// 区間の式（主軸の長さが 0 なら None）。最初の列 `c₀ = ⌊m0 / 64⌋` の中心の位置を
+    /// `(n0 · 2¹⁰) + ⌊(slope · off + 32) / 64⌋`（`off = 64c₀ + 32 − m0`）にし、そこから列ごとに `slope` を足す。
+    fn of(e: &Edge) -> Option<HairLine> {
+        let (major_x, [m0, n0, m1, n1]) = oriented(e);
+        let dm = m1.saturating_sub(m0);
+        if dm <= 0 {
+            return None;
+        }
+        // |dn| ≤ dm ≤ 2²⁹、2¹⁶ 倍しても i64 に収まる
+        let slope = n1.saturating_sub(n0).saturating_mul(1 << 16).checked_div(dm).unwrap_or(0);
+        let c0 = super::floor_div(m0, HAIR_ONE);
+        let off = c0.saturating_mul(HAIR_ONE).saturating_add(HAIR_ONE / 2).saturating_sub(m0);
+        let first = n0.saturating_mul(1 << 10).saturating_add(slope.saturating_mul(off).saturating_add(32) >> 6);
+        let base = first.saturating_sub(c0.saturating_mul(slope));
+        Some(HairLine { major_x, m0, m1, slope, base })
+    }
+
+    /// 列 `c` の中心の副軸の位置 − 1/2（1/256 画素）。
+    fn v(&self, c: i64) -> i64 {
+        (self.base.saturating_add(c.saturating_mul(self.slope)) >> 8).saturating_sub(128)
+    }
+}
+
 /// 床の割り算（i128。`d > 0`）。
 fn floor_div128(n: i128, d: i128) -> i128 {
     n.checked_div_euclid(d).unwrap_or(0)
@@ -112,26 +151,24 @@ fn ceil_div128(n: i128, d: i128) -> i128 {
 /// 区間の範囲 `b` の中で回る主軸の列（行）の範囲 `[lo, hi)` と主軸の向き。範囲の主軸の幅と区間の列の共通部分のうち、
 /// 副軸の 2 画素のどちらかが範囲の副軸の幅にかかる列だけ（列の中心の副軸の位置は単調なので、閉じた式で端を求める）。
 fn hair_range(e: &Edge, b: &PixelBox) -> (bool, i64, i64) {
-    let (major_x, [m0, n0, m1, n1]) = oriented(e);
+    let Some(l) = HairLine::of(e) else { return (oriented(e).0, 0, 0) };
+    let major_x = l.major_x;
     let (bm0, bm1, bn0, bn1) = if major_x { (b.x0, b.x1, b.y0, b.y1) } else { (b.y0, b.y1, b.x0, b.x1) };
-    let dm = m1.saturating_sub(m0);
-    if dm <= 0 || b.is_empty() {
+    if b.is_empty() {
         return (major_x, 0, 0);
     }
-    let lo = super::floor_div(m0, HAIR_ONE).max(bm0);
-    let hi = super::floor_div(m1.saturating_add(HAIR_ONE - 1), HAIR_ONE).min(bm1);
+    let lo = super::floor_div(l.m0, HAIR_ONE).max(bm0);
+    let hi = super::floor_div(l.m1.saturating_add(HAIR_ONE - 1), HAIR_ONE).min(bm1);
     if hi <= lo {
         return (major_x, 0, 0);
     }
-    // 列 c の v（1/256 画素）は ⌊N(c) / dm⌋ − 128、N(c) = A + B·c（A = 4·(n0·dm + dn·(32 − m0))、B = 256·dn）。
+    // 列 c の v（1/256 画素）は ⌊N(c) / 256⌋ − 128、N(c) = A + B·c（A = base、B = slope。16.16）。
     // 副軸の画素 ⌊v / 256⌋ と次の画素のどちらかが [bn0, bn1) にかかる ⟺ v ∈ [256·(bn0 − 1), 256·bn1)
-    // ⟺ N ∈ [(256·(bn0 − 1) + 128)·dm, (256·bn1 + 128)·dm)
-    let dn = i128::from(n1.saturating_sub(n0));
-    let (dm, m0, n0) = (i128::from(dm), i128::from(m0), i128::from(n0));
-    let a = n0.saturating_mul(dm).saturating_add(dn.saturating_mul(32i128.saturating_sub(m0))).saturating_mul(4);
-    let bb = dn.saturating_mul(256);
-    let lo_n = i128::from(bn0.saturating_sub(1)).saturating_mul(256).saturating_add(128).saturating_mul(dm);
-    let hi_n = i128::from(bn1).saturating_mul(256).saturating_add(128).saturating_mul(dm);
+    // ⟺ N ∈ [(256·(bn0 − 1) + 128)·256, (256·bn1 + 128)·256)
+    let a = i128::from(l.base);
+    let bb = i128::from(l.slope);
+    let lo_n = i128::from(bn0.saturating_sub(1)).saturating_mul(256).saturating_add(128).saturating_mul(256);
+    let hi_n = i128::from(bn1).saturating_mul(256).saturating_add(128).saturating_mul(256);
     let (c_lo, c_hi) = if bb == 0 {
         if a >= lo_n && a < hi_n { (i128::from(lo), i128::from(hi)) } else { (0, 0) }
     } else if bb > 0 {
@@ -173,9 +210,8 @@ pub(crate) fn hair_segment(
     if hi <= lo {
         return Ok(());
     }
-    let (_, [m0, n0, m1, n1]) = oriented(e);
-    let dm = m1.saturating_sub(m0);
-    let dn = n1.saturating_sub(n0);
+    let Some(l) = HairLine::of(e) else { return Ok(()) };
+    let (m0, m1) = (l.m0, l.m1);
     let (bn0, bn1) = if major_x { (b.y0, b.y1) } else { (b.x0, b.x1) };
     let step = i64::try_from(crate::budget::chunk_len(HAIR_STEP)).unwrap_or(1).max(1);
     let mut c = lo;
@@ -188,11 +224,7 @@ pub(crate) fn hair_segment(
             let cover = m1.min(start.saturating_add(HAIR_ONE)).saturating_sub(m0.max(start)).saturating_mul(4);
             if cover > 0 {
                 // 列の中心での副軸の位置 − 1/2（1/256 画素の床）
-                let num = n0
-                    .saturating_mul(dm)
-                    .saturating_add(dn.saturating_mul(start.saturating_add(HAIR_ONE / 2).saturating_sub(m0)))
-                    .saturating_mul(4);
-                let v = super::floor_div(num, dm).saturating_sub(128);
+                let v = l.v(c);
                 let r = super::floor_div(v, 256);
                 let a = v.saturating_sub(r.saturating_mul(256));
                 let near = 255i64.saturating_sub(a).saturating_mul(cover) >> 8;

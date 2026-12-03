@@ -14,6 +14,7 @@
 //!   長さ 0 の部分パスとして端を描く
 
 use super::Point;
+use super::hairline::hair_point;
 use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
@@ -32,7 +33,9 @@ pub(crate) const JOINT: u8 = 2;
 /// 接線の向き。resvg・Chrome と同じ。ADR-101）。
 /// 破線の部分が曲線の最後の弦の中で始まる（最初の弦の中で終わる）と、2 つ目の点（終わりから 2 つ目の点）の角の曲線の側は
 /// 部分の中の弦から外挿できない。`first_behind`・`last_ahead` は、その角から曲線にそって後ろへ（前へ）出る向きを元の折れ線で
-/// 求めたもの（開いた折れ線だけで使う。単位 1 の 7 回目のレビュー）。
+/// 求めたもの（開いた折れ線だけで使う。単位 1 の 7 回目のレビュー）。`at_vertex` は、破線の部分が区間の頭の角でちょうど
+/// 始まる（前の区間の終わりの境で始まる）こと（[`dash_polyline`] が部分ごとに決める。置き場は持たない）。Chrome はその部分を前の区間の長さ 0 の切れ端から始めるので、細い線は
+/// 始めの点を長さ 0 の区間として延ばす（[`hair_polyline`]。ADR-185）。外形の線は使わない。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Poly<'a> {
     pub(crate) pts: &'a [Point],
@@ -41,12 +44,21 @@ pub(crate) struct Poly<'a> {
     pub(crate) end_dir: Option<Point>,
     pub(crate) first_behind: Option<Point>,
     pub(crate) last_ahead: Option<Point>,
+    pub(crate) at_vertex: bool,
 }
 
 impl<'a> Poly<'a> {
     /// どの点も角の折れ線。
     pub(crate) fn corners(pts: &'a [Point]) -> Poly<'a> {
-        Poly { pts, smooth: &[], start_dir: None, end_dir: None, first_behind: None, last_ahead: None }
+        Poly {
+            pts,
+            smooth: &[],
+            start_dir: None,
+            end_dir: None,
+            first_behind: None,
+            last_ahead: None,
+            at_vertex: false,
+        }
     }
 
     fn smooth_at(&self, i: usize) -> bool {
@@ -153,6 +165,7 @@ impl<'b> PolyBuf<'b> {
             end_dir: self.end_dir,
             first_behind: self.first_behind,
             last_ahead: self.last_ahead,
+            at_vertex: false,
         }
     }
 
@@ -347,6 +360,12 @@ fn same32(p: Point, q: Point) -> bool {
     p.x as f32 == q.x as f32 && p.y as f32 == q.y as f32
 }
 
+/// 部分パスの頭からの長さ `x`・`y` が f32 に丸めると同じか（Chrome の Skia は破線の長さを f32 で足すので、角からの長さが
+/// f32 の刻みより短い境は角の境になる。細い線の角で始まる部分を決める。ADR-185）。
+fn same_len32(x: f64, y: f64) -> bool {
+    x as f32 == y as f32
+}
+
 /// 逆の向き。
 fn neg(d: Point) -> Point {
     Point::new(-d.x, -d.y)
@@ -534,8 +553,10 @@ pub(crate) fn hair_cap_ext(pen: &Pen) -> f64 {
 /// 細い線の破線の部分の折れ線 `line`（描く座標系）を区間に分けて `seg(a, b)` に渡す（ADR-183・ADR-184）。続く同じ点は
 /// まとめる（`scratch` は置き場）。始めの点を始めの向きの逆へ、終わりの点を終わりの向きへ [`hair_cap_ext`] だけ延ばす
 /// （向きは [`stroke_polyline`] の端と同じ：破線が求めた接線・曲線の弦から外挿した向き・端の区間の向き）。点が 1 つに
-/// まとまる部分（長さ 0）は、端が butt でなければ横の区間 `p ± 延ばす長さ`。継ぎ目は作らない。区間ごとに `cost::OP_STEP`
-/// を払う（`seg` の中の手間は呼び手が払う）。
+/// まとまる部分（長さ 0）は、端が butt でなければ横の区間 `p ± 延ばす長さ`。角でちょうど始まる部分（[`Poly::at_vertex`]）
+/// は、始めの点を延ばさず、端が butt でなければ区間 `p + (延ばす長さ, 0)` → `p` を先に足す（Chrome は前の区間の長さ 0 の
+/// 切れ端から始め、長さ 0 の区間の始めの端は +x に延びる。[`crate::geom::hairline::hair_caps`] と同じ。ADR-185）。延ばした
+/// 点は f32 に丸める（[`hair_point`]）。継ぎ目は作らない。区間ごとに `cost::OP_STEP` を払う（`seg` の中の手間は呼び手が払う）。
 pub(crate) fn hair_polyline(
     line: Poly<'_>,
     pen: &Pen,
@@ -557,7 +578,7 @@ pub(crate) fn hair_polyline(
     if n == 1 {
         if ext > 0.0 {
             budget.spend(cost::OP_STEP)?;
-            seg(Point::new(first.x - ext, first.y), Point::new(first.x + ext, first.y))?;
+            seg(hair_point(Point::new(first.x - ext, first.y)), hair_point(Point::new(first.x + ext, first.y)))?;
         }
         return Ok(());
     }
@@ -574,8 +595,16 @@ pub(crate) fn hair_polyline(
         .or_else(|| curve_end_dir(view, false))
         .or_else(|| direction(before_last, last))
         .unwrap_or(d0);
-    let start = add(first, d0, -ext);
-    let end = add(last, dn, ext);
+    let start = if line.at_vertex {
+        if ext > 0.0 {
+            budget.spend(cost::OP_STEP)?;
+            seg(hair_point(Point::new(first.x + ext, first.y)), first)?;
+        }
+        first
+    } else {
+        hair_point(add(first, d0, -ext))
+    };
+    let end = hair_point(add(last, dn, ext));
     let last_i = n.saturating_sub(1);
     for i in 0..last_i {
         budget.spend(cost::OP_STEP)?;
@@ -862,6 +891,8 @@ pub(crate) fn dash_polyline(
     let mut holding = hold_head;
     head.clear();
     buf.clear();
+    // 今の部分が区間の頭の角で始まるか（[`Poly::at_vertex`]。部分を渡すときに折れ線に付ける）
+    let mut buf_vertex = false;
     let np = pts.len();
     let count = if closed { np } else { np.saturating_sub(1) };
     // 破線の部分の端の向き：区間 k の割合 u の所の向きを、両端の頂点の向き（滑らかな点は前後の弦の二等分の向き、開いた
@@ -928,6 +959,8 @@ pub(crate) fn dash_polyline(
     // 実線で描く。単位 1 の 3 回目のレビュー。ADR-97 (5)）
     let mut stall = 0usize;
     let on_sum_positive = dashes.on_positive;
+    // 区間の頭までの長さ（角で始まる部分を f32 の長さで決める）
+    let mut acc = 0.0f64;
     for k in 0..count {
         budget.spend(cost::OP_STEP)?;
         let (Some(&a), Some(&b)) = (pts.get(k), pts.get(ring_next(k, pts.len()))) else { continue };
@@ -971,6 +1004,7 @@ pub(crate) fn dash_polyline(
                     if on {
                         let u = t0 / seg;
                         buf.clear();
+                        buf_vertex = false;
                         buf.push(Point::new(a.x + dx * u, a.y + dy * u), false)?;
                         buf.start_dir = tangent(k, u)?;
                         buf.first_behind = behind_of(k)?;
@@ -984,9 +1018,12 @@ pub(crate) fn dash_polyline(
             at_boundary = true;
             let next_t = t0 + remain;
             // f32 で区間の終わりの点と同じになる境は、次の区間の頭（角）の境にする（Chrome は座標を f32 で持つので、角に
-            // ごく近い境はごく短い部分を作らない。ユーザーの判断。ADR-104）
+            // ごく近い境はごく短い部分を作らない。ユーザーの判断。ADR-104）。部分パスの頭からの長さが f32 で角と同じ境も
+            // 同じ（Chrome は長さも f32 で足す。ADR-185）
             let un = next_t / seg;
-            if next_t > t0 && same32(Point::new(a.x + dx * un, a.y + dy * un), b) {
+            if next_t > t0
+                && (same32(Point::new(a.x + dx * un, a.y + dy * un), b) || same_len32(acc + next_t, acc + seg))
+            {
                 remain = seg - t0;
                 break;
             }
@@ -1003,8 +1040,10 @@ pub(crate) fn dash_polyline(
                         buf.push(at, false)?;
                         buf.start_dir = tangent(k, u)?;
                         buf.first_behind = behind_of(k)?;
+                        buf_vertex = k > 0 && (u == 0.0 || same_len32(acc + t0, acc));
                     } else if !on_sum_positive {
                         buf.clear();
+                        buf_vertex = false;
                     }
                     on = on_sum_positive;
                     remain = f64::INFINITY;
@@ -1014,8 +1053,9 @@ pub(crate) fn dash_polyline(
             t0 = next_t;
             let mut u = t0 / seg;
             let mut at = Point::new(a.x + dx * u, a.y + dy * u);
-            // f32 で区間の頭の点と同じになる境は、角の境にする（上と同じ）
-            if u > 0.0 && same32(at, a) {
+            // f32 で区間の頭の点と同じになる境と、部分パスの頭からの長さが f32 で角と同じ境は、角の境にする（上と同じ。
+            // 部分パスの始めの点は除く）
+            if u > 0.0 && (same32(at, a) || (k > 0 && same_len32(acc + t0, acc))) {
                 u = 0.0;
                 at = a;
             }
@@ -1035,14 +1075,17 @@ pub(crate) fn dash_polyline(
                     head.last_ahead = buf.last_ahead;
                     holding = false;
                 } else {
-                    piece(buf.view(), false)?;
+                    piece(with_vertex(buf.view(), buf_vertex), false)?;
                 }
                 buf.clear();
+                buf_vertex = false;
             } else {
                 buf.clear();
                 buf.push(at, false)?;
                 buf.start_dir = tangent(k, u)?;
                 buf.first_behind = behind_of(k)?;
+                // 区間の頭の角で始まる部分（前の区間の終わりの境。閉じた部分パスの始めの点は除く）
+                buf_vertex = u == 0.0 && k > 0;
             }
             on = !on;
             idx = ring_next(idx, n);
@@ -1054,6 +1097,7 @@ pub(crate) fn dash_polyline(
             stall = 0;
         }
         remain -= seg - t0;
+        acc += seg;
         if on {
             budget.spend(cost::OUTLINE_POINT)?;
             buf.push_flag(b, line.flag_at(ring_next(k, pts.len())))?;
@@ -1069,9 +1113,9 @@ pub(crate) fn dash_polyline(
         if buf.len() > 1 {
             if ends_at_start || whole_open {
                 buf.end_dir = tangent(np.saturating_sub(1), 1.0)?;
-                piece(buf.view(), false)?;
+                piece(with_vertex(buf.view(), buf_vertex), false)?;
             } else {
-                piece(buf.view(), true)?;
+                piece(with_vertex(buf.view(), buf_vertex), true)?;
             }
         }
         return Ok(());
@@ -1085,12 +1129,19 @@ pub(crate) fn dash_polyline(
             buf.last_ahead = head.last_ahead;
             head.clear();
         }
-        piece(buf.view(), false)?;
+        piece(with_vertex(buf.view(), buf_vertex), false)?;
     }
+    // 最初の部分は部分パスの始めの点で始まる（角で始まらない）
     if !head.is_empty() {
         piece(head.view(), false)?;
     }
     Ok(())
+}
+
+/// 折れ線に、角で始まる部分かの印（[`Poly::at_vertex`]）を付ける。
+fn with_vertex(mut v: Poly<'_>, at: bool) -> Poly<'_> {
+    v.at_vertex = at;
+    v
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

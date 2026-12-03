@@ -45,6 +45,13 @@ pub(crate) const HAIR_ARC_PART_WORK: u64 = 256;
 pub(crate) const HAIR_CONIC_NODE: u64 = 32;
 /// conic を割る木の明示の積み上げの深さ（段の上限 ＋ 1 の 6 を超える）。
 const CONIC_STACK: usize = 8;
+/// 素直でない 3 次曲線を分ける t の数の上限（`B'(t)·B''(t)` は t の 3 次の式で、(0, 1) の根は 3 つまで。分けた曲線は 4 つ
+/// までで、[`HairCurves`] に収まる）。
+const HAIR_CUBIC_SPLITS: usize = 3;
+/// 3 次曲線の根を挟む区間ごとの二分法の回数（f64 の t の桁を尽くす）。
+const HAIR_BISECT: u32 = 64;
+/// 3 次曲線が素直かを見て、素直でなければ分ける t を求めて分ける手間（3 つの区間の二分法で式を 200 回ほど）。
+pub(crate) const HAIR_CUBIC_SPLIT_WORK: u64 = 1024;
 
 /// 細い線の点を f32 で求める座標の大きさの上限（描く座標系の画素。2¹³）。これ以下の制御点の点の f32 の誤差は、1 つの点で
 /// 0.2 画素・1 本の弦の長さで [`hair_curve_slack`] 以下（見積もりの見る箱の余白 2.5 画素と画素の届く 1.5 画素の差の内）。
@@ -381,9 +388,148 @@ fn conic_walk(
     Ok(nodes)
 }
 
-/// 細い線の曲線を分ける数（弦の数）と、conic の木の節の数（[`HAIR_CONIC_NODE`] を払う回数）。制御点がみな決まった箱を
-/// `reach` だけ広げた矩形の外の同じ側にある曲線は分けない（1）。
-pub(crate) fn hair_curve_pieces(c: &HairCurve, reach: f64, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
+/// 3 次曲線が素直か（制御点が、両端を結ぶ向きで両端の外へ出ない：`(P1 − P0)·(P3 − P0)`・`(P2 − P0)·(P3 − P0)`・
+/// `(P1 − P3)·(P0 − P3)`・`(P2 − P3)·(P0 − P3)` がみな 0 以上。NaN は素直でない。ADR-185）。
+fn cubic_nice(p: &[Point; 4]) -> bool {
+    let [p0, p1, p2, p3] = *p;
+    let dot = |a: Point, o: Point, b: Point| (a.x - o.x) * (b.x - o.x) + (a.y - o.y) * (b.y - o.y);
+    dot(p1, p0, p3) >= 0.0 && dot(p2, p0, p3) >= 0.0 && dot(p1, p3, p0) >= 0.0 && dot(p2, p3, p0) >= 0.0
+}
+
+/// 3 次曲線の曲がりの極の t（`B'(t)·B''(t) = 0` の (0, 1) の根。小さい順に `out` へ。数を返す）。式は、`A = P1 − P0`・
+/// `B = P2 − 2P1 + P0`・`C = P3 + 3(P1 − P2) − P0` で `(C·C)t³ + 3(B·C)t² + (2B·B + C·A)t + A·B`（始めの点を引いて成分の
+/// 絶対値の最大で割ってから求める。大きな座標であふれない）。根は、導関数（2 次）の根で分けた単調な区間のうち、両端の値の
+/// 符号がはっきり違う（0 でない）ものごとに、決まった回数の二分法で求める（端にちょうど乗る根と重根は拾わない）。
+fn cubic_max_curv(p: &[Point; 4], out: &mut [f64; HAIR_CUBIC_SPLITS]) -> usize {
+    let [p0, p1, p2, p3] = *p;
+    let mut s = 0.0f64;
+    for q in [p1, p2, p3] {
+        s = math::max(s, math::max((q.x - p0.x).abs(), (q.y - p0.y).abs()));
+    }
+    if !(s > 0.0 && s.is_finite()) {
+        return 0;
+    }
+    let [q1, q2, q3] = [p1, p2, p3].map(|q| Point::new((q.x - p0.x) / s, (q.y - p0.y) / s));
+    let a = q1;
+    let b = Point::new(q2.x - 2.0 * q1.x, q2.y - 2.0 * q1.y);
+    let c = Point::new(q3.x + 3.0 * (q1.x - q2.x), q3.y + 3.0 * (q1.y - q2.y));
+    let dot = |u: Point, v: Point| u.x * v.x + u.y * v.y;
+    let (k3, k2, k1, k0) = (dot(c, c), 3.0 * dot(b, c), 2.0 * dot(b, b) + dot(c, a), dot(a, b));
+    let f = |t: f64| ((k3 * t + k2) * t + k1) * t + k0;
+    // 導関数 3k3 t² + 2k2 t + k1 の根（2 次の式の桁を失わない形。NaN は無い根）
+    let (qa, qb, qc) = (3.0 * k3, 2.0 * k2, k1);
+    let mut roots = [f64::NAN; 2];
+    if qa != 0.0 {
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            let q = if qb < 0.0 { -(qb - sq) / 2.0 } else { -(qb + sq) / 2.0 };
+            roots = [q / qa, if q != 0.0 { qc / q } else { f64::NAN }];
+        }
+    } else if qb != 0.0 {
+        roots = [-qc / qb, f64::NAN];
+    }
+    let [r0, r1] = roots;
+    let sorted = if r1 < r0 { [r1, r0] } else { [r0, r1] };
+    // (0, 1) の導関数の根で [0, 1] を単調な区間に分ける（区切りは小さい順）
+    let mut cuts = [0.0f64; 4];
+    let mut nc = 1usize;
+    for r in sorted.into_iter().chain([1.0]) {
+        let prev = nc.checked_sub(1).and_then(|j| cuts.get(j)).copied().unwrap_or(0.0);
+        if r > prev
+            && r <= 1.0
+            && let Some(slot) = cuts.get_mut(nc)
+        {
+            *slot = r;
+            nc = nc.saturating_add(1);
+        }
+    }
+    let mut n = 0usize;
+    for i in 0..nc.saturating_sub(1) {
+        let (Some(&lo0), Some(&hi0)) = (cuts.get(i), cuts.get(i.saturating_add(1))) else { break };
+        let (mut lo, mut hi) = (lo0, hi0);
+        let (mut flo, fhi) = (f(lo), f(hi));
+        if !((flo < 0.0 && fhi > 0.0) || (flo > 0.0 && fhi < 0.0)) {
+            continue;
+        }
+        let mut root = f64::NAN;
+        for _ in 0..HAIR_BISECT {
+            let mid = 0.5 * (lo + hi);
+            if !(mid > lo && mid < hi) {
+                break;
+            }
+            let fm = f(mid);
+            if fm == 0.0 {
+                root = mid;
+                break;
+            }
+            if (fm < 0.0) == (flo < 0.0) {
+                lo = mid;
+                flo = fm;
+            } else {
+                hi = mid;
+            }
+        }
+        if root.is_nan() {
+            root = 0.5 * (lo + hi);
+        }
+        let after = match n.checked_sub(1) {
+            Some(j) => out.get(j).is_some_and(|&l| root > l),
+            None => true,
+        };
+        if root > 0.0
+            && root < 1.0
+            && after
+            && let Some(slot) = out.get_mut(n)
+        {
+            *slot = root;
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
+
+/// 3 次曲線を t で 2 つに分ける（f64 の de Casteljau。新しい点は [`hair_point`] で丸め、両端の点はそのまま）。
+fn cubic_chop(p: &[Point; 4], t: f64) -> ([Point; 4], [Point; 4]) {
+    let [a, b, c, d] = *p;
+    let lerp = |u: Point, v: Point| Point::new(u.x + (v.x - u.x) * t, u.y + (v.y - u.y) * t);
+    let (ab, bc, cd) = (lerp(a, b), lerp(b, c), lerp(c, d));
+    let (abc, bcd) = (lerp(ab, bc), lerp(bc, cd));
+    let m = hair_point(lerp(abc, bcd));
+    ([a, hair_point(ab), hair_point(abc), m], [m, hair_point(bcd), hair_point(cd), d])
+}
+
+/// 細い線の曲線を、分ける数を決める前に分けた曲線の並び（ADR-185）。3 次曲線（端を延ばしたあとの点）は
+/// [`HAIR_CUBIC_SPLIT_WORK`] を払い、素直でなければ（[`cubic_nice`]）曲がりの極の t（[`cubic_max_curv`]）で順に分ける
+/// （2 つめからの t は、残りの曲線の上の t `(t − 前の t) / (1 − 前の t)`）。ほかの曲線と、制御点がみな決まった箱を `reach`
+/// だけ広げた矩形の外の同じ側にある 3 次曲線は、そのまま 1 つ。
+pub(crate) fn hair_split(c: &HairCurve, reach: f64, budget: &Budget<'_>) -> Result<HairCurves, Error> {
+    let mut out = HairCurves::EMPTY;
+    let HairCurve::Cubic(p) = *c else {
+        out.push(*c);
+        return Ok(out);
+    };
+    budget.spend(HAIR_CUBIC_SPLIT_WORK)?;
+    if outside_one_side(&p, reach) || cubic_nice(&p) {
+        out.push(*c);
+        return Ok(out);
+    }
+    let mut ts = [0.0f64; HAIR_CUBIC_SPLITS];
+    let n = cubic_max_curv(&p, &mut ts);
+    let (mut cur, mut last) = (p, 0.0f64);
+    for &t in ts.iter().take(n) {
+        let (l, r) = cubic_chop(&cur, (t - last) / (1.0 - last));
+        out.push(HairCurve::Cubic(l));
+        cur = r;
+        last = t;
+    }
+    out.push(HairCurve::Cubic(cur));
+    Ok(out)
+}
+
+/// 分けた細い線の曲線（[`hair_split`] の 1 つ）を分ける数（弦の数）と、conic の木の節の数（[`HAIR_CONIC_NODE`] を払う
+/// 回数）。制御点がみな決まった箱を `reach` だけ広げた矩形の外の同じ側にある曲線は分けない（1）。
+pub(crate) fn hair_piece_count(c: &HairCurve, reach: f64, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
     if matches!(c, HairCurve::Line(_)) || outside_one_side(c.pts(), reach) {
         return Ok((1, 0));
     }
@@ -426,9 +572,22 @@ fn emit_uniform(
     Ok(())
 }
 
-/// 細い線の曲線を分けた点を、始めの点を除いて順に `out` に渡す（最後は終わりの点。分ける数は [`hair_curve_pieces`]）。点
-/// ごとに `cost::FLATTEN_POINT` を、conic は木の節ごとに [`HAIR_CONIC_NODE`] を払う。
+/// 細い線の曲線を [`hair_split`] で分け、分けた曲線ごとに [`hair_piece_flatten`] で分けた点を順に `out` に渡す。
 pub(crate) fn hair_curve_flatten(
+    c: &HairCurve,
+    reach: f64,
+    budget: &Budget<'_>,
+    out: &mut dyn FnMut(Point) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for pc in hair_split(c, reach, budget)?.as_slice() {
+        hair_piece_flatten(pc, reach, budget, out)?;
+    }
+    Ok(())
+}
+
+/// 分けた細い線の曲線（[`hair_split`] の 1 つ）を分けた点を、始めの点を除いて順に `out` に渡す（最後は終わりの点。分ける
+/// 数は [`hair_piece_count`]）。点ごとに `cost::FLATTEN_POINT` を、conic は木の節ごとに [`HAIR_CONIC_NODE`] を払う。
+pub(crate) fn hair_piece_flatten(
     c: &HairCurve,
     reach: f64,
     budget: &Budget<'_>,
@@ -499,39 +658,43 @@ pub(crate) fn hair_curve_huge(c: &HairCurve) -> bool {
     c.pts().iter().any(|p| !(p.x.abs() <= WELL && p.y.abs() <= WELL))
 }
 
-/// 細い線の部分パスの端（ADR-184）。部分パスの頭で先を読み、最初と最後の描く区間と、端を付けるか（開いた部分パスと、点が
-/// みな同じ閉じた部分パス。延ばす長さが 0 なら付けない）を決める。
+/// 細い線の部分パスの端（ADR-184・ADR-185）。部分パスの頭で先を読み、最初と最後の描く区間と、それぞれに端を付けるかを
+/// 決める。開いた部分パスは最初の区間の始めと最後の区間の終わりに付ける。閉じた部分パスは、最初の描く区間が長さ 0（描く
+/// 座標系の丸めた点がみな区間の始めの点と同じ）なら始めに、最後の描く区間が長さ 0 なら終わりに付ける。描く区間のない閉じた
+/// 部分パス（`M p Z`）は閉じの区間の両端に付ける。延ばす長さが 0 なら付けない。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HairEnds {
     ext: f64,
     /// 今の部分パスの描く区間の番号（最初が 1）と、最後の描く区間の番号（0 なら描く区間がない）
     k: u64,
     last: u64,
-    caps: bool,
+    /// 最初と最後の描く区間に端を付けるか
+    first_cap: bool,
+    last_cap: bool,
 }
 
 impl HairEnds {
     pub(crate) fn new(ext: f64) -> HairEnds {
-        HairEnds { ext, k: 0, last: 0, caps: false }
+        HairEnds { ext, k: 0, last: 0, first_cap: false, last_cap: false }
     }
 
-    /// 部分パスの頭（`Move(start)` の次からの歩き `ahead`）で、部分パスを先に読む（区間ごとに `cost::OP_STEP` を払う。
-    /// 点がみな同じかを見るのに弧の conic を求めるときは、その手間も）。
-    pub(crate) fn begin(
-        &mut self,
-        ahead: Segments<'_>,
-        start: Point,
-        t: &Transform,
-        budget: &Budget<'_>,
-    ) -> Result<(), Error> {
+    fn on(&self) -> bool {
+        self.ext > 0.0
+    }
+
+    /// 部分パスの頭（`Move` の次からの歩き `ahead`）で、部分パスを先に読む（区間ごとに `cost::OP_STEP` を払う。
+    /// 閉じた部分パスは最初と最後の描く区間が長さ 0 かを 1 度ずつ見る（同じ区間なら 1 度）。弧は両端が同じときだけ conic を
+    /// 求め、その手間も払う）。
+    pub(crate) fn begin(&mut self, ahead: Segments<'_>, t: &Transform, budget: &Budget<'_>) -> Result<(), Error> {
         self.k = 0;
         self.last = 0;
-        self.caps = false;
-        if self.ext <= 0.0 || self.ext.is_nan() {
+        self.first_cap = false;
+        self.last_cap = false;
+        if !self.on() {
             return Ok(());
         }
-        let s = hair_point(t.apply(start));
-        let (mut same, mut closed, mut k) = (true, false, 0u64);
+        let (mut closed, mut k) = (false, 0u64);
+        let (mut first, mut last) = (None, None);
         for seg in ahead {
             budget.spend(cost::OP_STEP)?;
             match seg {
@@ -542,26 +705,39 @@ impl HairEnds {
                 }
                 _ => {
                     k = k.saturating_add(1);
-                    if same && !all_at(&seg, s, t, budget)? {
-                        same = false;
+                    if first.is_none() {
+                        first = Some(seg);
                     }
+                    last = Some(seg);
                 }
             }
         }
         self.last = k;
-        self.caps = !closed || same;
+        if !closed {
+            self.first_cap = true;
+            self.last_cap = true;
+            return Ok(());
+        }
+        if let Some(f) = first {
+            self.first_cap = zero_length(&f, t, budget)?;
+        }
+        self.last_cap = match last {
+            Some(_) if k == 1 => self.first_cap,
+            Some(l) => zero_length(&l, t, budget)?,
+            None => false,
+        };
         Ok(())
     }
 
     /// 次の描く区間（`Move`・`Close` でない）の始めと終わりの端を付けるか。
     pub(crate) fn next(&mut self) -> (bool, bool) {
         self.k = self.k.saturating_add(1);
-        (self.caps && self.k == 1, self.caps && self.k == self.last)
+        (self.first_cap && self.k == 1, self.last_cap && self.k == self.last)
     }
 
     /// 描く区間のない閉じた部分パス（`M p Z`）の閉じの区間の両端を付けるか。
     pub(crate) fn bare_close(&self) -> bool {
-        self.caps && self.last == 0
+        self.on() && self.last == 0
     }
 
     /// 端を延ばす長さ。
@@ -570,18 +746,23 @@ impl HairEnds {
     }
 }
 
-/// 区間の描く座標系の点がみな `s` か（弧は両端が `s` のときだけ conic を求めて見る）。
-fn all_at(seg: &PathSeg, s: Point, t: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
-    let at = |p: Point| hair_point(t.apply(p)) == s;
+/// 描く区間が長さ 0 か（描く座標系の丸めた点がみな区間の始めの点と同じか。弧は両端が同じときだけ conic を求めて見る）。
+fn zero_length(seg: &PathSeg, t: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
+    let dev = |p: Point| hair_point(t.apply(p));
     Ok(match *seg {
-        PathSeg::Move(p) => at(p),
-        PathSeg::Line(a, b) | PathSeg::Close(a, b) => at(a) && at(b),
-        PathSeg::Quad(a, b, c) => at(a) && at(b) && at(c),
-        PathSeg::Cubic(a, b, c, d) => at(a) && at(b) && at(c) && at(d),
+        PathSeg::Move(_) => true,
+        PathSeg::Line(a, b) | PathSeg::Close(a, b) => dev(a) == dev(b),
+        PathSeg::Quad(a, b, c) => {
+            let s = dev(a);
+            dev(b) == s && dev(c) == s
+        }
+        PathSeg::Cubic(a, b, c, d) => {
+            let s = dev(a);
+            dev(b) == s && dev(c) == s && dev(d) == s
+        }
         PathSeg::ArcTo(from, a) => {
-            at(from)
-                && at(a.end)
-                && hair_curves(seg, t, budget)?.as_slice().iter().all(|c| c.pts().iter().all(|&p| p == s))
+            let s = dev(from);
+            dev(a.end) == s && hair_curves(seg, t, budget)?.as_slice().iter().all(|c| c.pts().iter().all(|&p| p == s))
         }
     })
 }

@@ -47,8 +47,8 @@ fn ends_trace(t: &Transform, ext: f64, f: impl FnOnce(&mut PathWriter<'_, '_>) -
     let mut it = path.segments();
     while let Some(seg) = it.next() {
         match seg {
-            PathSeg::Move(m) => {
-                ends.begin(it.ahead(), m, t, &budget).unwrap();
+            PathSeg::Move(_) => {
+                ends.begin(it.ahead(), t, &budget).unwrap();
                 out.push("M".to_string());
             }
             PathSeg::Close(..) => out.push(format!("Z{}", u8::from(ends.bare_close()))),
@@ -278,4 +278,100 @@ fn hair_ends_read_each_subpath() {
         w.close()
     });
     assert_eq!(round, ["M", "L00", "Z0"]);
+    // 閉じた部分パスの最初（最後）の描く区間が長さ 0 なら、その区間に始め（終わり）の端を付ける（ADR-185）
+    let zfirst = ends_trace(&id, 0.5, |w| {
+        w.move_to(p(0.0, 0.0))?;
+        w.line_to(p(0.0, 0.0))?;
+        w.line_to(p(10.0, 0.0))?;
+        w.line_to(p(10.0, 10.0))?;
+        w.close()
+    });
+    assert_eq!(zfirst, ["M", "L10", "L00", "L00", "Z0"]);
+    let zlast = ends_trace(&id, 0.5, |w| {
+        w.move_to(p(0.0, 0.0))?;
+        w.line_to(p(10.0, 0.0))?;
+        w.line_to(p(10.0, 10.0))?;
+        w.line_to(p(10.0, 10.0))?;
+        w.close()
+    });
+    assert_eq!(zlast, ["M", "L00", "L00", "L01", "Z0"]);
+    // 描く座標系で長さ 0 になる区間も同じ（倍率で潰れる 2 次曲線）
+    let squash = Transform { a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
+    let zsq = ends_trace(&squash, 0.5, |w| {
+        w.move_to(p(0.0, 0.0))?;
+        w.quad_to(p(0.0, 5.0), p(0.0, 9.0))?;
+        w.line_to(p(10.0, 0.0))?;
+        w.line_to(p(20.0, 10.0))?;
+        w.close()
+    });
+    assert_eq!(zsq, ["M", "L10", "L00", "L00", "Z0"]);
+    // 延ばさない（butt）なら付けない
+    let zbutt = ends_trace(&id, 0.0, |w| {
+        w.move_to(p(0.0, 0.0))?;
+        w.line_to(p(0.0, 0.0))?;
+        w.line_to(p(10.0, 0.0))?;
+        w.close()
+    });
+    assert_eq!(zbutt, ["M", "L00", "L00", "Z0"]);
+}
+
+/// 3 次曲線は、素直でなければ（制御点が両端の外へ出る）曲がりの極（`B′·B″ = 0` の (0, 1) の根）で順に割る（ADR-185）。
+#[test]
+fn cubics_split_at_curvature_extremes() {
+    let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let mut ts = [0.0f64; HAIR_CUBIC_SPLITS];
+    // 素直な曲線は割らない
+    let nice = [p(0.0, 0.0), p(10.0, 10.0), p(20.0, 10.0), p(30.0, 0.0)];
+    assert!(cubic_nice(&nice));
+    assert_eq!(hair_split(&HairCurve::Cubic(nice), 1e9, &budget).unwrap().as_slice().len(), 1);
+    // 2 次曲線・直線・conic はそのまま
+    let q = HairCurve::Quad([p(0.0, 0.0), p(50.0, -40.0), p(10.0, 0.0)]);
+    assert_eq!(hair_split(&q, 1e9, &budget).unwrap().as_slice().len(), 1);
+    // 両端の外へ出る制御点：根は 0.0518・0.5・0.9483（Chrome の画素で確かめた割り方。plan/tests/hairline.rs）
+    // 描く座標系の点は f32 に丸めた点（[`hair_curves`]）
+    let u = [p(10.3, 100.3), p(8.3, 45.3), p(192.3, 45.3), p(190.3, 100.3)].map(hair_point);
+    assert!(!cubic_nice(&u));
+    assert_eq!(cubic_max_curv(&u, &mut ts), 3);
+    for (got, want) in ts.iter().zip([0.0518, 0.5, 0.9483]) {
+        assert!((got - want).abs() < 1e-3, "{ts:?}");
+    }
+    let parts = hair_split(&HairCurve::Cubic(u), 1e9, &budget).unwrap();
+    let parts = parts.as_slice();
+    assert_eq!(parts.len(), 4);
+    // 割った曲線はつながり、両端はもとの点、新しい点は f32 に丸めた点
+    assert_eq!(parts[0].pts()[0], u[0]);
+    assert_eq!(parts[3].pts()[3], u[3]);
+    for w in parts.windows(2) {
+        assert_eq!(w[0].pts()[3], w[1].pts()[0]);
+    }
+    for c in parts {
+        for q in c.pts() {
+            assert_eq!(hair_point(*q), *q);
+        }
+    }
+    // 割った点はもとの曲線の上（t = 0.5 の点）
+    let mid = parts[1].pts()[3];
+    assert!(near(mid, p(100.3, 59.05), 0.01), "{mid:?}");
+    // 輪になる曲線：根は (0, 1) の内で増える
+    let lp = [p(0.0, 0.0), p(30.0, 30.0), p(-10.0, 30.0), p(20.0, 0.0)];
+    assert!(!cubic_nice(&lp));
+    let n = cubic_max_curv(&lp, &mut ts);
+    assert!((1..=3).contains(&n), "{n}");
+    for i in 0..n {
+        assert!(ts[i] > 0.0 && ts[i] < 1.0);
+        if i > 0 {
+            assert!(ts[i] > ts[i - 1]);
+        }
+    }
+    // 点がみな同じ・NaN・巨大な座標は根を返さないか (0, 1) の内
+    assert_eq!(cubic_max_curv(&[p(1.0, 1.0); 4], &mut ts), 0);
+    let nan = [p(f64::NAN, 0.0), p(1.0, 1.0), p(2.0, 0.0), p(3.0, 0.0)];
+    assert!(!cubic_nice(&nan));
+    assert_eq!(cubic_max_curv(&nan, &mut ts), 0);
+    let huge = [p(0.0, 0.0), p(-1e300, 1e300), p(1e300, 1e300), p(1.0, 0.0)];
+    let n = cubic_max_curv(&huge, &mut ts);
+    assert!(ts.iter().take(n).all(|&t| t > 0.0 && t < 1.0));
+    // 決まった箱を広げた矩形の外の同じ側にある曲線は割らない
+    let far = [p(1e12, 0.0), p(1e12 - 5.0, 9.0), p(1e12 + 50.0, 9.0), p(1e12 + 1.0, 0.0)];
+    assert_eq!(hair_split(&HairCurve::Cubic(far), 10.0, &budget).unwrap().as_slice().len(), 1);
 }

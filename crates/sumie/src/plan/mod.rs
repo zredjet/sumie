@@ -23,8 +23,9 @@ use crate::doc::PixelSize;
 use crate::error::{Error, Invalid, InvalidReason, Resource, Stage};
 use crate::geom::flatten::{BOX, Flat, flatten_seg_with, pieces};
 use crate::geom::hairline::{
-    HAIR_ARC_PART_WORK, HAIR_CONIC_NODE, HairCurve, HairCurves, HairEnds, hair_caps, hair_curve_flatten,
-    hair_curve_huge, hair_curve_pieces, hair_curve_slack, hair_curves, hair_point,
+    HAIR_ARC_PART_WORK, HAIR_CONIC_NODE, HAIR_CUBIC_SPLIT_WORK, HairCurve, HairCurves, HairEnds, hair_caps,
+    hair_curve_flatten, hair_curve_huge, hair_curve_slack, hair_curves, hair_piece_count, hair_piece_flatten,
+    hair_point, hair_split,
 };
 use crate::geom::stroke::{
     Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, hair_cap_ext, hair_polyline, stroke_polyline,
@@ -663,7 +664,7 @@ fn count(
             PathSeg::Move(p) => {
                 if hair {
                     // 計画と同じく部分パスの端を先に決める
-                    ends.begin(it.ahead(), p, t, budget)?;
+                    ends.begin(it.ahead(), t, budget)?;
                 }
                 implicit_close(&mut c, sub_end, sub_start);
                 sub_start = Some(p);
@@ -908,9 +909,13 @@ fn hair_seg_count(
 ) -> Result<u64, Error> {
     let cs = hair_curves(seg, t, budget)?;
     if matches!(seg, PathSeg::ArcTo(..)) {
-        // 計画が弧を conic にする手間と、部分パスの先読みが点がみな同じかを見る手間（弧の部分ごと）
+        // 計画が弧を conic にする手間と、部分パスの先読みが長さ 0 かを見る手間（弧の部分ごと）
         let parts = cs.as_slice().len() as u64;
         c.hair_work = c.hair_work.saturating_add(parts.saturating_mul(HAIR_ARC_PART_WORK).saturating_mul(2));
+    }
+    if matches!(seg, PathSeg::Cubic(..)) {
+        // 計画が 3 次曲線を素直か見て分ける手間（ADR-185）
+        c.hair_work = c.hair_work.saturating_add(HAIR_CUBIC_SPLIT_WORK);
     }
     let (st, en, ext) = caps;
     let mut tally = hair_tally(c, &cs, view, reach, budget)?;
@@ -936,48 +941,50 @@ fn hair_tally(
     budget: &Budget<'_>,
 ) -> Result<HairTally, Error> {
     let mut tally = HairTally::default();
-    for cv in cs.as_slice() {
-        let (n, nodes) = hair_curve_pieces(cv, reach, budget)?;
-        tally.n = tally.n.saturating_add(n);
-        tally.nodes = tally.nodes.saturating_add(nodes);
-        if hair_curve_huge(cv) {
-            tally.huge = tally.huge.saturating_add(n);
-        }
-        let pts = cv.pts();
-        if let HairCurve::Line([a, b]) = *cv {
-            tally.chord(view, a, b);
-            continue;
-        }
-        let mut r = Rect::EMPTY;
-        for &p in pts {
-            r.add(p);
-        }
-        if let HairCurve::Conic(..) = cv
-            && !r.is_empty()
-        {
-            let m =
-                (math::max(math::max(r.x0.abs(), r.x1.abs()), math::max(r.y0.abs(), r.y1.abs())) + 1.0) * EXTENT_PREC;
-            c.ext_x0 = math::min(c.ext_x0, r.x0 - m);
-            c.ext_y0 = math::min(c.ext_y0, r.y0 - m);
-            c.ext_x1 = math::max(c.ext_x1, r.x1 + m);
-            c.ext_y1 = math::max(c.ext_y1, r.y1 + m);
-        }
-        let meets = view.meets(r.x0, r.y0, r.x1, r.y1);
-        if meets && !view.contains(&r) {
-            let mut prev = cv.start_pt();
-            hair_curve_flatten(cv, reach, budget, &mut |p| {
-                tally.chord(view, prev, p);
-                prev = p;
-                Ok(())
-            })?;
-        } else if meets {
-            let mut poly = 0.0;
-            for w in pts.iter().zip(pts.iter().skip(1)) {
-                poly += math::hypot(w.1.x - w.0.x, w.1.y - w.0.y);
+    for whole in cs.as_slice() {
+        for cv in hair_split(whole, reach, budget)?.as_slice() {
+            let (n, nodes) = hair_piece_count(cv, reach, budget)?;
+            tally.n = tally.n.saturating_add(n);
+            tally.nodes = tally.nodes.saturating_add(nodes);
+            if hair_curve_huge(cv) {
+                tally.huge = tally.huge.saturating_add(n);
             }
-            tally.len_in += poly + n as f64 * hair_curve_slack(cv);
-            tally.segs_in = tally.segs_in.saturating_add(1);
-            tally.pts_in = tally.pts_in.saturating_add(n);
+            let pts = cv.pts();
+            if let HairCurve::Line([a, b]) = *cv {
+                tally.chord(view, a, b);
+                continue;
+            }
+            let mut r = Rect::EMPTY;
+            for &p in pts {
+                r.add(p);
+            }
+            if let HairCurve::Conic(..) = cv
+                && !r.is_empty()
+            {
+                let m = (math::max(math::max(r.x0.abs(), r.x1.abs()), math::max(r.y0.abs(), r.y1.abs())) + 1.0)
+                    * EXTENT_PREC;
+                c.ext_x0 = math::min(c.ext_x0, r.x0 - m);
+                c.ext_y0 = math::min(c.ext_y0, r.y0 - m);
+                c.ext_x1 = math::max(c.ext_x1, r.x1 + m);
+                c.ext_y1 = math::max(c.ext_y1, r.y1 + m);
+            }
+            let meets = view.meets(r.x0, r.y0, r.x1, r.y1);
+            if meets && !view.contains(&r) {
+                let mut prev = cv.start_pt();
+                hair_piece_flatten(cv, reach, budget, &mut |p| {
+                    tally.chord(view, prev, p);
+                    prev = p;
+                    Ok(())
+                })?;
+            } else if meets {
+                let mut poly = 0.0;
+                for w in pts.iter().zip(pts.iter().skip(1)) {
+                    poly += math::hypot(w.1.x - w.0.x, w.1.y - w.0.y);
+                }
+                tally.len_in += poly + n as f64 * hair_curve_slack(cv);
+                tally.segs_in = tally.segs_in.saturating_add(1);
+                tally.pts_in = tally.pts_in.saturating_add(n);
+            }
         }
     }
     Ok(tally)
@@ -3989,7 +3996,7 @@ fn hair_solid(
         budget.spend(cost::OP_STEP)?;
         match seg {
             PathSeg::Move(p) => {
-                ends.begin(it.ahead(), p, t, budget)?;
+                ends.begin(it.ahead(), t, budget)?;
                 first = hair_point(t.apply(p));
                 cur = first;
                 open = true;
