@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="520" fill="none" stroke="#000">
+  <!-- 細い線を Chrome のタイル（256 画素・縁 1 画素、中身は 254 画素ごと）の境と角で切る（ADR-186・ADR-187）。青い線は Chrome と α が 1 違う画素がある（ADR-187 (5)） -->
+  <path d="M245.127 247.182 L264.873 262.818 M477.216 231.565 L540.784 277.435" stroke-linecap="round"/>
+  <path d="M-7.7 -7.1 L607.3 523.9 M-100000 10.3 L100000 500.9 M0.3 30.3 L590.7 290.9"/>
+  <path d="M254.5 3 V517 M3 508.7 H597 M509.2 20 L508.6 500" stroke="#3080c0"/>
+  <path d="M254 254 L254 254 M251 254.5 L258 254.9 M509 509 Z" stroke-linecap="square"/>
+  <path d="M5 300.3 L595 515.7 M300.2 5 L310.9 515 M20 250.4 L590 262.6" stroke-dasharray="7 3" stroke-linecap="round"/>
+  <g transform="translate(-100000 0)"><path d="M100101.43 100 V400 M100150.61 100 L100470.67 400" stroke-opacity="0.6"/></g>
+</svg>
