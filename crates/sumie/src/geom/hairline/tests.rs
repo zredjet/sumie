@@ -375,3 +375,33 @@ fn cubics_split_at_curvature_extremes() {
     let far = [p(1e12, 0.0), p(1e12 - 5.0, 9.0), p(1e12 + 50.0, 9.0), p(1e12 + 1.0, 0.0)];
     assert_eq!(hair_split(&HairCurve::Cubic(far), 10.0, &budget).unwrap().as_slice().len(), 1);
 }
+
+/// 細い線の点は点と変形の成分を f32 にして f32 で写し、3 次曲線が素直かは f32 の内積で決める（ADR-186 (2)）。手が弦に
+/// 直角な曲線（内積がちょうど 0）を回すと、f64 で写して f64 の内積では負になり、f32 では 0 で素直（Chrome は割らない。
+/// plan/tests/hairline.rs の画素）。
+#[test]
+fn rotated_cubics_decide_with_f32() {
+    let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let r = 17.0f64.to_radians();
+    let (c, s) = (crate::math::cos(r) * 0.7, crate::math::sin(r) * 0.7);
+    let t = Transform { a: c, b: s, c: -s, d: c, e: 60.0, f: 60.0 };
+    let user = [p(-50.0, -50.0), p(0.0, -100.0), p(50.0, 0.0), p(50.0, 50.0)];
+    let f32map = user.map(|q| hair_map(&t, q));
+    assert!(cubic_nice(&f32map));
+    assert_eq!(hair_split(&HairCurve::Cubic(f32map), 1e9, &budget).unwrap().as_slice().len(), 1);
+    // f64 で写して f64 の内積なら負（境に乗る入力）
+    let f64map = user.map(|q| t.apply(q));
+    let (p0, p1, p3) = (f64map[0], f64map[1], f64map[3]);
+    let dot = (p1.x - p0.x) * (p3.x - p0.x) + (p1.y - p0.y) * (p3.y - p0.y);
+    assert!(dot < 0.0, "{dot}");
+    // 写した点は f32 の値で、f64 の式を丸めた点と 1 ulp ほどしか違わない。箱の外は f64 の式を丸めない
+    for (a, b) in f32map.iter().zip(f64map.iter()) {
+        assert_eq!(hair_point(*a), *a);
+        assert!(near(*a, *b, 1e-4), "{a:?} {b:?}");
+    }
+    let big = hair_map(&Transform { a: 1e6, b: 0.0, c: 0.0, d: 1e6, e: 0.0, f: 0.0 }, p(0.1, 0.3));
+    assert_eq!(big, Transform { a: 1e6, b: 0.0, c: 0.0, d: 1e6, e: 0.0, f: 0.0 }.apply(p(0.1, 0.3)));
+    // f32 にすると有限でない点は f64 の式で
+    let inf = hair_map(&Transform { a: 1e-300, b: 0.0, c: 0.0, d: 1e-300, e: 0.0, f: 0.0 }, p(1e300, 1e300));
+    assert!(inf.finite());
+}

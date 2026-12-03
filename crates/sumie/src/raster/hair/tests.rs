@@ -12,12 +12,11 @@ use crate::cancel::Never;
 use crate::error::Stage;
 use crate::mem::MVec;
 
-/// [`hair_edge`] の区間を `out` に足す（None なら足さない）。
-fn push_hair(a: Point, b: Point, out: &mut MVec<'_, Edge>) -> Result<(), Error> {
-    match hair_edge(a, b) {
-        Some(e) => out.push(e),
-        None => Ok(()),
-    }
+/// 1 枚の格子（`w × h`）で [`hair_tile_edges`] の区間を `out` に足す。
+fn push_hair(a: Point, b: Point, w: i64, h: i64, out: &mut MVec<'_, Edge>) -> Result<(), Error> {
+    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, false);
+    let b2 = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    hair_tile_edges(a, b, &g, &b2, &mut |e| out.push(e))
 }
 
 /// 区間（両端の x・y）。
@@ -28,7 +27,7 @@ fn draw(segs: &[Seg], w: i64, h: i64) -> Vec<Vec<u8>> {
     let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut edges = MVec::new(&b);
     for &((ax, ay), (bx, by)) in segs {
-        push_hair(Point::new(ax, ay), Point::new(bx, by), &mut edges).unwrap();
+        push_hair(Point::new(ax, ay), Point::new(bx, by), w, h, &mut edges).unwrap();
     }
     let mut img = vec![vec![0u8; w as usize]; h as usize];
     let r = PixelBox { x0: 0, y0: 0, x1: w, y1: h };
@@ -50,7 +49,7 @@ fn puts(segs: &[Seg], r: PixelBox) -> Vec<Vec<(i64, i64, u8)>> {
     let mut out = Vec::new();
     for &((ax, ay), (bx, by)) in segs {
         let mut edges = MVec::new(&b);
-        push_hair(Point::new(ax, ay), Point::new(bx, by), &mut edges).unwrap();
+        push_hair(Point::new(ax, ay), Point::new(bx, by), r.x1, r.y1, &mut edges).unwrap();
         let mut v = Vec::new();
         for e in edges.as_slice() {
             hair_segment(e, &r, &b, &mut |x, y, a| {
@@ -171,7 +170,7 @@ fn regions_match_the_whole() {
         let mut img = vec![vec![0u8; 96]; 80];
         for &((ax, ay), (bx, by)) in &segs {
             let mut edges = MVec::new(&b);
-            push_hair(Point::new(ax, ay), Point::new(bx, by), &mut edges).unwrap();
+            push_hair(Point::new(ax, ay), Point::new(bx, by), 96, 80, &mut edges).unwrap();
             for e in edges.as_slice() {
                 let steps = hair_steps(e, &r);
                 let mut n = 0u64;
@@ -203,7 +202,7 @@ fn regions_match_the_whole() {
 fn steps_skip_rows_outside() {
     let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut edges = MVec::new(&b);
-    push_hair(Point::new(0.5, 0.5), Point::new(1000.5, 100.5), &mut edges).unwrap();
+    push_hair(Point::new(0.5, 0.5), Point::new(1000.5, 100.5), 1001, 210, &mut edges).unwrap();
     let e = edges.as_slice()[0];
     // y が 50 の近く（x が 500 の近く）だけ
     let r = PixelBox { x0: 0, y0: 50, x1: 1001, y1: 51 };
@@ -213,13 +212,230 @@ fn steps_skip_rows_outside() {
     assert_eq!(hair_steps(&e, &r), 0);
     // 箱の外の巨大な点も切ってから直す
     let mut edges = MVec::new(&b);
-    push_hair(Point::new(-1e30, 5.5), Point::new(1e30, 5.5), &mut edges).unwrap();
+    push_hair(Point::new(-1e30, 5.5), Point::new(1e30, 5.5), 100, 10, &mut edges).unwrap();
     let r = PixelBox { x0: 0, y0: 0, x1: 100, y1: 10 };
     assert_eq!(hair_steps(&edges.as_slice()[0], &r), 100);
     // 長さ 0・有限でない点は足さない
     let mut edges = MVec::new(&b);
-    push_hair(Point::new(3.0, 3.0), Point::new(3.0, 3.0), &mut edges).unwrap();
-    push_hair(Point::new(f64::NAN, 3.0), Point::new(3.0, 3.0), &mut edges).unwrap();
-    push_hair(Point::new(3.001, 3.0), Point::new(3.002, 3.0), &mut edges).unwrap();
+    push_hair(Point::new(3.0, 3.0), Point::new(3.0, 3.0), 100, 10, &mut edges).unwrap();
+    push_hair(Point::new(f64::NAN, 3.0), Point::new(3.0, 3.0), 100, 10, &mut edges).unwrap();
+    push_hair(Point::new(3.001, 3.0), Point::new(3.002, 3.0), 100, 10, &mut edges).unwrap();
     assert!(edges.is_empty());
+}
+
+/// 試験の乱数（線形合同。0〜1）。
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.next()
+    }
+}
+
+/// タイルの境の近く・境に沿う・巨大・長さ 0・45° を混ぜた区間（[`hair_point`] で丸めた点）。
+fn chord(r: &mut Lcg, w: f64, h: f64) -> (Point, Point) {
+    let anywhere = |r: &mut Lcg, m: f64| Point::new(r.range(-m, w + m), r.range(-m, h + m));
+    let seam = |r: &mut Lcg| [254.0, 255.0, 508.0, 509.0][(r.next() * 4.0) as usize] + r.range(-3.0, 3.0);
+    let (a, b) = match (r.next() * 9.0) as u32 {
+        0 => (anywhere(r, 60.0), anywhere(r, 60.0)),
+        1 => {
+            let a = anywhere(r, 4.0);
+            (a, Point::new(a.x + r.range(-12.0, 12.0), a.y + r.range(-12.0, 12.0)))
+        }
+        2 => {
+            let y = seam(r);
+            (Point::new(r.range(-10.0, w + 10.0), y), Point::new(r.range(-10.0, w + 10.0), y + r.range(-2.0, 2.0)))
+        }
+        3 => {
+            let x = seam(r);
+            (Point::new(x, r.range(-10.0, h + 10.0)), Point::new(x + r.range(-2.0, 2.0), r.range(-10.0, h + 10.0)))
+        }
+        4 => (Point::new(r.range(-1e7, -1e6), r.range(-1e6, 1e6)), Point::new(r.range(1e6, 1e7), r.range(-1e6, 1e6))),
+        5 => {
+            let a = Point::new(seam(r), seam(r));
+            (a, Point::new(a.x + r.range(-4.0, 4.0), a.y + r.range(-4.0, 4.0)))
+        }
+        6 => {
+            let a = Point::new(seam(r), seam(r));
+            (a, a)
+        }
+        7 => {
+            let (x, y, d) = (r.range(-20.0, w), r.range(-20.0, h), r.range(-600.0, 600.0));
+            (Point::new(x, y), Point::new(x + d, y + d))
+        }
+        _ => {
+            let a = anywhere(r, 2.0);
+            (a, Point::new(r.range(-2000.0, w + 2000.0), a.y + r.range(-0.6, 0.6)))
+        }
+    };
+    (hair_point(a), hair_point(b))
+}
+
+/// Chrome のタイル（ADR-186 (1)）：中身は 0〜254・255〜508…（254 画素ごと）、描く矩形は 254i から 256 画素で、どちらも
+/// キャンバスの端で切る。中身の始めがキャンバスの内にあるタイルだけ（幅 256・510・764 は最後のタイルの中身が 1 画素。
+/// Chrome の画素で確かめた。scratchpad の f/r5/edge）。pattern のタイルの中身は 1 枚。
+#[test]
+fn chrome_tiles_follow_the_canvas() {
+    let grid = |w: i64, h: i64, tiled: bool| HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, tiled);
+    for (n, k) in [(1, 1), (255, 1), (256, 2), (509, 2), (510, 3), (763, 3), (764, 4)] {
+        assert_eq!(grid(n, 10, true).tile_of(n - 1) + 1, k, "{n}");
+    }
+    let g = grid(600, 520, true);
+    assert_eq!((g.interior(0, 600), g.raster(0, 600)), ((0, 255), (0, 256)));
+    assert_eq!((g.interior(1, 600), g.raster(1, 600)), ((255, 509), (254, 510)));
+    assert_eq!((g.interior(2, 600), g.raster(2, 600)), ((509, 600), (508, 600)));
+    assert_eq!(tile_interior(g.code(2, 1)), PixelBox { x0: 509, y0: 255, x1: 763, y1: 509 });
+    assert_eq!(tile_interior(g.code(0, 0)), PixelBox { x0: -FAR, y0: -FAR, x1: 255, y1: 255 });
+    let one = grid(600, 520, false);
+    assert_eq!(
+        (one.tile_of(599), one.interior(0, 600), one.raster(0, 600), one.code(0, 0)),
+        (0, (0, 600), (0, 600), 0)
+    );
+    assert_eq!(tile_interior(0), PixelBox { x0: -FAR, y0: -FAR, x1: FAR, y1: FAR });
+    // 1 つのタイルに収まる矩形
+    assert!(g.one_cell([10.0, 10.0, 240.0, 240.0], 3.0));
+    assert!(!g.one_cell([10.0, 10.0, 253.0, 240.0], 3.0));
+    assert!(g.one_cell([-500.0, 300.0, 100.0, 400.0], 3.0));
+    assert!(!g.one_cell([f64::NAN, 0.0, 1.0, 1.0], 3.0));
+    assert!(one.one_cell([-1e9, -1e9, 1e9, 1e9], 3.0));
+}
+
+/// 選んだタイルだけで描いた画素は、すべてのタイルで切って描いた画素と同じ（タイルの選び方が画素の届くタイルを落とさない）。
+/// 画素はどれも 1 つのタイルの区間だけが置く。
+#[test]
+fn chosen_tiles_cover_every_pixel() {
+    let (w, h) = (700i64, 560i64);
+    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let canvas = PixelBox { x0: 0, y0: 0, x1: w, y1: h };
+    let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Lcg(7);
+    for _ in 0..4000 {
+        let (a, c) = chord(&mut r, w as f64, h as f64);
+        let mut got = Vec::new();
+        hair_tile_edges(a, c, &g, &b, &mut |e| {
+            hair_segment(&e, &canvas, &b, &mut |x, y, al| {
+                got.push((x, y, al));
+                Ok(())
+            })
+        })
+        .unwrap();
+        let mut want = Vec::new();
+        for tx in 0..=g.tile_of(w - 1) {
+            for ty in 0..=g.tile_of(h - 1) {
+                if let Some(e) = tile_edge(a, c, &g, tx, ty) {
+                    hair_segment(&e, &canvas, &b, &mut |x, y, al| {
+                        want.push((x, y, al));
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }
+        }
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "{a:?} {c:?}");
+        let mut at: Vec<_> = want.iter().map(|&(x, y, _)| (x, y)).collect();
+        at.dedup();
+        assert_eq!(at.len(), want.len(), "{a:?} {c:?}");
+    }
+}
+
+/// 見積もりの数（[`hair_tile_more`]）は、計画が選ぶタイルの数 − 1 以上（端を 0.5 画素まで延ばした区間と、長さ 0 の区間の
+/// 横の区間でも）。1 本ずつ見ない区間の上限（[`hair_tile_generic`]）も、キャンバスを 1.1 画素広げた箱の中の長さで超えない。
+#[test]
+fn tile_counts_bound_the_plan() {
+    let (w, h) = (900i64, 780i64);
+    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let b = B::new(Stage::Estimate, u64::MAX, u64::MAX, &Never);
+    let count = |a: Point, c: Point| {
+        let mut n = 0u64;
+        let major_x = (c.x - a.x).abs() > (c.y - a.y).abs();
+        for_tiles(a, c, &g, &PLAN_MARGINS, major_x, &mut |_, k0, k1| {
+            n += (k1 - k0 + 1) as u64;
+            Ok(())
+        })
+        .unwrap();
+        n
+    };
+    let inside = |a: Point, c: Point| {
+        let m = PLAN_MARGINS.clip;
+        let Some((p, q)) = crate::raster::clip_y(a, c, -m, h as f64 + m) else { return 0.0 };
+        let Some((p, q)) = crate::raster::clip_x(p, q, -m, w as f64 + m) else { return 0.0 };
+        ((q.x - p.x).powi(2) + (q.y - p.y).powi(2)).sqrt()
+    };
+    let mut r = Lcg(11);
+    let mut multi = 0;
+    for _ in 0..20000 {
+        let (a, c) = chord(&mut r, w as f64, h as f64);
+        let more = hair_tile_more(a, c, &g, &b).unwrap();
+        let n = count(a, c);
+        multi += usize::from(n > 1);
+        assert!(n <= 1 + more, "{a:?} {c:?} {n} {more}");
+        assert!(n <= 1 + hair_tile_generic(1, inside(a, c)), "{a:?} {c:?} {n}");
+        // 端を延ばした区間（長さ 0 の区間は横に延ばす）
+        let len = ((c.x - a.x).powi(2) + (c.y - a.y).powi(2)).sqrt();
+        let (ux, uy) = if len > 0.0 { ((c.x - a.x) / len, (c.y - a.y) / len) } else { (1.0, 0.0) };
+        let (s0, s1) = (r.range(0.0, 0.5), r.range(0.0, 0.5));
+        let a2 = hair_point(Point::new(a.x - ux * s0, a.y - uy * s0));
+        let c2 = hair_point(Point::new(c.x + ux * s1, c.y + uy * s1));
+        assert!(count(a2, c2) <= 1 + more, "{a:?} {c:?} → {a2:?} {c2:?}");
+    }
+    assert!(multi > 2000, "{multi}");
+    // 1 枚の格子は 1 本
+    let one = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, false);
+    assert_eq!(hair_tile_more(Point::new(-5.0, 3.0), Point::new(5000.0, 700.0), &one, &b).unwrap(), 0);
+    assert_eq!(hair_tile_generic(3, 250.0), 15);
+}
+
+/// タイルで切った区間の範囲の描画：どの範囲で切っても全体を描いた値の切り出しと同じで、回る列は範囲とタイルの中身に
+/// かかる列だけ（ADR-30）。
+#[test]
+fn tiled_regions_match_the_whole() {
+    let (w, h) = (600i64, 520i64);
+    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Lcg(3);
+    let mut edges = MVec::new(&b);
+    for _ in 0..60 {
+        let (a, c) = chord(&mut r, w as f64, h as f64);
+        hair_tile_edges(a, c, &g, &b, &mut |e| edges.push(e)).unwrap();
+    }
+    let paint = |r: &PixelBox, img: &mut Vec<Vec<u8>>| {
+        for e in edges.as_slice() {
+            let steps = hair_steps(e, r);
+            let mut n = 0u64;
+            let mut cols = std::collections::BTreeSet::new();
+            hair_segment(e, r, &b, &mut |x, y, a| {
+                assert!(x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1);
+                let d = &mut img[y as usize][x as usize];
+                let inv = 255 - u32::from(a);
+                *d = (u32::from(a) + (u32::from(*d) * inv + 127) / 255) as u8;
+                n += 1;
+                cols.insert(if (e.x1 - e.x0).unsigned_abs() > (e.y1 - e.y0).unsigned_abs() { x } else { y });
+                Ok(())
+            })
+            .unwrap();
+            assert!(cols.len() as u64 <= steps && n <= 2 * steps, "{e:?} {r:?}");
+        }
+    };
+    let whole_box = PixelBox { x0: 0, y0: 0, x1: w, y1: h };
+    let mut whole = vec![vec![0u8; w as usize]; h as usize];
+    paint(&whole_box, &mut whole);
+    for (x0, y0, x1, y1) in
+        [(250, 250, 260, 260), (240, 500, 520, 520), (254, 0, 256, 520), (100, 253, 600, 257), (508, 508, 511, 511)]
+    {
+        let rb = PixelBox { x0, y0, x1, y1 };
+        let mut img = vec![vec![0u8; w as usize]; h as usize];
+        paint(&rb, &mut img);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                assert_eq!(img[y as usize][x as usize], whole[y as usize][x as usize], "{x} {y} {rb:?}");
+            }
+        }
+    }
 }

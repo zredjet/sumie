@@ -574,7 +574,9 @@ pub(crate) fn hair_polyline(
     let v = view.pts;
     let n = v.len();
     let ext = hair_cap_ext(pen);
-    let Some(&first) = v.first() else { return Ok(()) };
+    // 破線の部分の両端は区間の途中の点（f64）でありうるので、延ばす前に f32 に丸める（Chrome は破線の点を f32 で持つ。
+    // 角の点はもう丸めてある。ADR-186 (3)）
+    let Some(first) = v.first().map(|&p| hair_point(p)) else { return Ok(()) };
     if n == 1 {
         if ext > 0.0 {
             budget.spend(cost::OP_STEP)?;
@@ -584,7 +586,7 @@ pub(crate) fn hair_polyline(
     }
     budget.spend(cost::OP_STEP.saturating_mul(2))?;
     let second = v.get(1).copied().unwrap_or(first);
-    let last = v.last().copied().unwrap_or(first);
+    let last = v.last().map(|&p| hair_point(p)).unwrap_or(first);
     let before_last = v.get(n.saturating_sub(2)).copied().unwrap_or(last);
     let unit = |d: Option<Point>| d.and_then(|d| direction(Point::new(0.0, 0.0), d));
     let d0 = unit(view.start_dir)

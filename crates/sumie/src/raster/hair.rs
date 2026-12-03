@@ -1,38 +1,42 @@
 //! 細い線（描く座標系の太さが 1 画素以下の反エイリアスの線）の画素（ADR-183。Chrome（Skia の CPU の描き方）の描いた
 //! ものを照らして決めた。Skia のコードは読んでいない）。
 //!
-//! - 区間は描く座標系の 1/64 画素の整数（床）で持つ。決まった箱（±2²² 画素）で切ってから直す
+//! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの）ごとに、タイルの描く矩形を
+//!   1 画素広げた箱で切ってから（y、x の順。切った端の座標は f32 に丸める）、描く座標系の 1/64 画素の整数（0 への切り捨て）にし、
+//!   そのタイルの中身の画素だけを置く（ADR-186 (1)）。pattern のタイルの中身は全体を 1 枚のタイルにする
 //! - 主軸は `|dx| > |dy|` なら x、ほかは y（45° は y）。主軸の列（y が主軸なら行）ごとに、列の中心での線の副軸の座標 `y`
 //!   を 16.16 の固定小数で求め（ADR-185：傾き `s = (dn · 2¹⁶) / dm` は 0 へ切り捨て、最初の列 `c₀ = ⌊m0 / 64⌋` は
 //!   `(n0 · 2¹⁰) + ⌊(s · off + 32) / 64⌋`（`off = 64c₀ + 32 − m0`）、列 `c` は `y(c₀) + (c − c₀) · s`）、
 //!   `v = ⌊y / 256⌋ − 128`（1/256 画素）の `r = ⌊v / 256⌋` の画素に `255 − a`、`r + 1` の画素に `a`（`a = v − 256r`）を
 //!   置く。区間の端の列は、区間がその列にかかる長さ（1/64 画素）の 4 倍を 256 分の倍として掛ける（切り捨て）。長さが 0 の
 //!   区間は何も置かない（Chrome の画素と、傾きの切り捨てと最初の列の丸めまで同じ）
-//! - 位置は区間の両端から整数の閉じた式で求めるので、どの列から・どの範囲から描いても同じ値（ADR-30）
+//! - 位置は区間の両端から整数の閉じた式で求め、タイルはキャンバスの大きさだけで決まるので、どの列から・どの範囲から
+//!   描いても同じ値（ADR-30）
 //! - 描く段は区間ごと・画素ごとに、この α で塗りを重ねる（単色は Chrome の細い線の合成の式 `paint::blend_span_hair`、
 //!   グラデーションは src-over。ADR-185 (4)。重なる区間は 2 度塗る。区間の継ぎ目の列は両側の
 //!   端の端数で 2 度塗るので Chrome と同じに薄くなる）
-//! - 範囲を描くとき、区間ごとに回る主軸の列は、範囲の主軸の幅と、副軸の画素が範囲の行（列）にかかる列だけ（両端から閉じた
-//!   式で求める）。見積もりは同じ口（[`hair_steps`]）で数える
+//! - 範囲を描くとき、区間ごとに回る主軸の列は、範囲（とタイルの中身）の主軸の幅と、副軸の画素が範囲の行（列）にかかる列
+//!   だけ（両端から閉じた式で求める）。見積もりは同じ口（[`hair_steps`]）で数える
 
 use super::{Edge, PixelBox};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::geom::Point;
-use crate::geom::flatten::BOX;
+use crate::geom::hairline::hair_point;
 
 /// 1 画素の 1/64 の単位。
 pub(crate) const HAIR_ONE: i64 = 64;
-/// 決まった箱の 1/64 画素の値（2²⁸）。
-const HAIR_BOX: f64 = BOX * HAIR_ONE as f64;
 
-/// 描く座標系の座標を 1/64 画素の整数に（床。箱で切ったあとなので ±2²⁸ に収まる）。
+/// 描く座標系の座標を 1/64 画素の整数に（0 への切り捨て。Chrome と同じ：負の座標は床でなく 0 の側へ。タイルの箱で切った
+/// あとなので負になるのは [−1, 0) だけ。ADR-186 (4)。キャンバスの辺（2²² 画素以下）の内で ±2²⁸ に収まる。念のため ±2³⁰ で
+/// 頭打ち）。
 fn hair_fixed(v: f64) -> i32 {
-    let f = (v * HAIR_ONE as f64).floor();
-    let c = if f < -HAIR_BOX {
-        -HAIR_BOX
-    } else if f > HAIR_BOX {
-        HAIR_BOX
+    const LIM: f64 = (1u64 << 30) as f64;
+    let f = (v * HAIR_ONE as f64).trunc();
+    let c = if f < -LIM {
+        -LIM
+    } else if f > LIM {
+        LIM
     } else if f.is_nan() {
         0.0
     } else {
@@ -41,26 +45,248 @@ fn hair_fixed(v: f64) -> i32 {
     c as i32
 }
 
-/// 描く座標系の区間 a → b を、決まった箱で切った細い線の区間（y0 ≤ y1 にそろえる。y が同じなら x0 ≤ x1）。有限でない点・
-/// 箱にかからない区間・長さが 0 になる区間は None。区間の向きは描き方を変えない（列の中心の位置は両端から対称な式で求める）。
-pub(crate) fn hair_edge(a: Point, b: Point) -> Option<Edge> {
-    if !a.finite() || !b.finite() {
-        return None;
+/// Chrome のタイルの中身の幅（画素。ADR-186 (1)）。タイル i の中身は `[254i + 1, 254i + 255)`（i = 0 は `[0, 255)`）。
+const TILE_STEP: i64 = 254;
+/// タイルの描く矩形の幅（`[254i, 254i + 256)`。中身と両側の縁の 1 画素）。
+const TILE_SIZE: i64 = 256;
+/// 辺の向きの欄に入れるタイルの符号の、y の番号の幅（2¹⁵。キャンバスの辺は 2²² 画素以下なので番号は 2¹⁵ 未満）。
+const TILE_CODE: i64 = 1 << 15;
+/// タイルの中身の、限らない側の端。
+const FAR: i64 = 1 << 40;
+
+/// 細い線を切るタイルの格子（ADR-186 (1)）。キャンバスは Chrome（GPU なし）のタイル：256 画素の正方形に縁 1 画素を付け、
+/// 中身を 254 画素ごとに並べたもの（どちらの軸もキャンバスの端で切る。中身の始めがキャンバスの内にあるタイルだけ）。
+/// pattern のタイルの中身は全体を 1 枚のタイルにする（Chrome は型紙を 1 枚の画像に描く）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HairGrid {
+    w: i64,
+    h: i64,
+    /// Chrome のタイルで切る（キャンバス）。偽なら全体を 1 枚
+    tiled: bool,
+}
+
+impl HairGrid {
+    /// 画素の矩形 `canvas`（左上は 0）の格子。`tiled` が偽なら 1 枚。
+    pub(crate) fn new(canvas: PixelBox, tiled: bool) -> HairGrid {
+        HairGrid { w: canvas.x1.max(0), h: canvas.y1.max(0), tiled }
     }
-    let (p, q) = super::clip_y(a, b, -BOX, BOX)?;
-    let (p, q) = super::clip_x(p, q, -BOX, BOX)?;
+
+    /// 軸の画素 `p`（0 以上）のタイルの番号。
+    fn tile_of(&self, p: i64) -> i64 {
+        if !self.tiled || p <= TILE_STEP { 0 } else { p.saturating_sub(1).checked_div(TILE_STEP).unwrap_or(0) }
+    }
+
+    /// 長さ `n` の軸のタイル `i` の描く矩形 `[lo, hi)`。
+    fn raster(&self, i: i64, n: i64) -> (i64, i64) {
+        if !self.tiled {
+            return (0, n);
+        }
+        let lo = i.saturating_mul(TILE_STEP);
+        (lo, lo.saturating_add(TILE_SIZE).min(n))
+    }
+
+    /// 長さ `n` の軸のタイル `i` の中身 `[lo, hi)`。
+    fn interior(&self, i: i64, n: i64) -> (i64, i64) {
+        if !self.tiled {
+            return (0, n);
+        }
+        let lo = if i == 0 { 0 } else { i.saturating_mul(TILE_STEP).saturating_add(1) };
+        (lo, i.saturating_mul(TILE_STEP).saturating_add(TILE_STEP + 1).min(n))
+    }
+
+    /// 辺の向きの欄に入れるタイルの符号（0 は限らない。ほかは `1 + tx · 2¹⁵ + ty`）。
+    fn code(&self, tx: i64, ty: i64) -> i32 {
+        if !self.tiled {
+            return 0;
+        }
+        i32::try_from(tx.saturating_mul(TILE_CODE).saturating_add(ty).saturating_add(1)).unwrap_or(0)
+    }
+
+    /// 描く座標系の矩形（x0・y0・x1・y1）を `m` 画素広げたものが、どちらの軸も 1 つのタイルの中身に収まるか（キャンバスに
+    /// かからない側は収まるとみなす。有限でなければ偽）。収まる項目の区間は、どれもタイルを 1 つしか選ばない。
+    pub(crate) fn one_cell(&self, r: [f64; 4], m: f64) -> bool {
+        if !self.tiled {
+            return true;
+        }
+        if !r.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let one = |lo: f64, hi: f64, n: i64| self.tile_of(pixel(lo - m, n)) == self.tile_of(pixel(hi + m, n));
+        one(r[0], r[2], self.w) && one(r[1], r[3], self.h)
+    }
+}
+
+/// 座標 `v` の画素を `[0, n − 1]` に切り詰めたもの（NaN は 0）。
+fn pixel(v: f64, n: i64) -> i64 {
+    let top = n.saturating_sub(1).max(0);
+    if v.is_nan() || v < 0.0 {
+        0
+    } else if v >= top as f64 {
+        top
+    } else {
+        v.floor() as i64
+    }
+}
+
+/// 辺のタイルの中身（[`HairGrid::code`] の符号から。限らない側は ±2⁴⁰。最後のタイルの中身はキャンバスの端を越えうるので、
+/// 呼び手が範囲（キャンバスの内）と交わる）。
+fn tile_interior(dir: i32) -> PixelBox {
+    let k = i64::from(dir).saturating_sub(1);
+    if k < 0 {
+        return PixelBox { x0: -FAR, y0: -FAR, x1: FAR, y1: FAR };
+    }
+    let (tx, ty) = (k >> 15, k & (TILE_CODE - 1));
+    let lo = |i: i64| if i == 0 { -FAR } else { i.saturating_mul(TILE_STEP).saturating_add(1) };
+    let hi = |i: i64| i.saturating_mul(TILE_STEP).saturating_add(TILE_STEP + 1);
+    PixelBox { x0: lo(tx), y0: lo(ty), x1: hi(tx), y1: hi(ty) }
+}
+
+/// タイルを選ぶ余白（画素）。区間の画素 (c, r) は、主軸の列 c に区間の点 (x′, y′)（x′ ∈ [c, c + 1]）があり、副軸の画素
+/// r は y′ − 2 〜 y′ + 1 に入る（列の中心の位置は区間の端から主軸に 0.5 画素まで延び（傾きは 1 以下）、近い画素は位置
+/// − 1.5、遠い画素は + 0.5）。帯の軸が主軸でも副軸でも済むように、帯の軸に 1、横切る軸に 2 をとり、丸め（1/64 の切り捨て・f32・
+/// 傾きの切り捨て。0.03 以下）の 0.1 を足す。キャンバスから 1 画素より外の部分は画素を置かないので、区間はキャンバスを
+/// `clip` 広げた箱で切ってから選ぶ。
+struct TileMargins {
+    clip: f64,
+    band: f64,
+    cross: f64,
+}
+
+/// 計画の余白。
+const PLAN_MARGINS: TileMargins = TileMargins { clip: 1.1, band: 1.1, cross: 2.1 };
+/// 見積もりの余白（計画の区間は、見積もりの数える区間を端で 0.5 画素まで延ばしたものと f32 の丸めの内なので 0.6 広い）。
+const WIDE_MARGINS: TileMargins = TileMargins { clip: 1.7, band: 1.7, cross: 2.7 };
+
+/// 区間 a → b（描く座標系）の画素が届きうるタイルを、帯（`major_x` なら x のタイルの列、偽なら y のタイルの行）ごとに
+/// `f(帯の番号, 横切る軸の番号の最小, 最大)` に渡す。区間をキャンバスを `m.clip` 広げた箱で切り、帯は切った区間の帯の軸の
+/// 範囲を `m.band` 広げたものにかかるタイル、帯ごとの横切る軸は、帯の中身を `m.band` 広げた範囲の区間の横切る軸の
+/// 範囲を `m.cross` 広げたものにかかるタイル（どちらもキャンバスの内に切り詰める）。有限でない点・箱にかからない区間は
+/// 何も渡さない。
+fn for_tiles(
+    a: Point,
+    b: Point,
+    g: &HairGrid,
+    m: &TileMargins,
+    major_x: bool,
+    f: &mut dyn FnMut(i64, i64, i64) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if !a.finite() || !b.finite() || g.w <= 0 || g.h <= 0 {
+        return Ok(());
+    }
+    let (w, h) = (g.w as f64, g.h as f64);
+    let Some((p, q)) = super::clip_y(a, b, -m.clip, h + m.clip) else { return Ok(()) };
+    let Some((p, q)) = super::clip_x(p, q, -m.clip, w + m.clip) else { return Ok(()) };
+    // 帯の軸の座標・横切る軸の座標・帯の軸の長さ・横切る軸の長さ
+    let (pu, pv, qu, qv, nu, nv) =
+        if major_x { (p.x, p.y, q.x, q.y, g.w, g.h) } else { (p.y, p.x, q.y, q.x, g.h, g.w) };
+    let (lo, hi) = if pu <= qu { (pu, qu) } else { (qu, pu) };
+    let cross_at = |u: f64| {
+        if major_x { super::at_x(p, q, u).y } else { super::at_y(p, q, u).x }
+    };
+    let (first, last) = (g.tile_of(pixel(lo - m.band, nu)), g.tile_of(pixel(hi + m.band, nu)));
+    let mut t = first;
+    while t <= last {
+        let (ilo, ihi) = g.interior(t, nu);
+        let s0 = crate::math::max(lo, ilo as f64 - m.band);
+        let s1 = crate::math::min(hi, ihi as f64 + m.band);
+        let (v0, v1) = if pu == qu || s0 > s1 {
+            (crate::math::min(pv, qv), crate::math::max(pv, qv))
+        } else {
+            let (c0, c1) = (cross_at(s0), cross_at(s1));
+            (crate::math::min(c0, c1), crate::math::max(c0, c1))
+        };
+        let (k0, k1) = (g.tile_of(pixel(v0 - m.cross, nv)), g.tile_of(pixel(v1 + m.cross, nv)));
+        f(t, k0, k1)?;
+        t = t.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// 区間 a → b をタイル (tx, ty) の描く矩形を 1 画素広げた箱で切った細い線の区間（y、x の順に切り、切った端の座標は
+/// [`hair_point`] で f32 に丸める。y0 ≤ y1 にそろえ、y が同じなら x0 ≤ x1）。箱にかからない区間・長さが 0 になる区間・
+/// 画素がタイルの中身とキャンバスにかからない区間は None。区間の向きは描き方を変えない。
+fn tile_edge(a: Point, b: Point, g: &HairGrid, tx: i64, ty: i64) -> Option<Edge> {
+    let (x0, x1) = g.raster(tx, g.w);
+    let (y0, y1) = g.raster(ty, g.h);
+    let (p, q) = super::clip_y(a, b, y0 as f64 - 1.0, y1 as f64 + 1.0)?;
+    let (p, q) = super::clip_x(hair_point(p), hair_point(q), x0 as f64 - 1.0, x1 as f64 + 1.0)?;
+    let (p, q) = (hair_point(p), hair_point(q));
     let (x0, y0, x1, y1) = (hair_fixed(p.x), hair_fixed(p.y), hair_fixed(q.x), hair_fixed(q.y));
     if x0 == x1 && y0 == y1 {
         return None;
     }
-    Some(if (y0, x0) <= (y1, x1) {
-        Edge { x0, y0, x1, y1, dir: 0 }
-    } else {
-        Edge { x0: x1, y0: y1, x1: x0, y1: y0, dir: 0 }
+    let dir = g.code(tx, ty);
+    let e =
+        if (y0, x0) <= (y1, x1) { Edge { x0, y0, x1, y1, dir } } else { Edge { x0: x1, y0: y1, x1: x0, y1: y0, dir } };
+    let canvas = PixelBox { x0: 0, y0: 0, x1: g.w, y1: g.h };
+    if hair_box(&e).intersect(&canvas).is_empty() { None } else { Some(e) }
+}
+
+/// 区間 a → b（描く座標系の、[`hair_point`] で丸めた点）を、画素が届きうるタイルごとに切った細い線の区間にして `out` に
+/// 渡す（ADR-186 (1)。帯は区間の `|dx| > |dy|` なら x のタイルの列）。選んだタイルごとに [`HAIR_TILE`] を払う（帯ごとに
+/// タイルを 1 つは選ぶので、帯の手間もその内）。
+pub(crate) fn hair_tile_edges(
+    a: Point,
+    b: Point,
+    g: &HairGrid,
+    budget: &Budget<'_>,
+    out: &mut dyn FnMut(Edge) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let major_x = (b.x - a.x).abs() > (b.y - a.y).abs();
+    for_tiles(a, b, g, &PLAN_MARGINS, major_x, &mut |t, k0, k1| {
+        let mut k = k0;
+        while k <= k1 {
+            budget.spend(HAIR_TILE)?;
+            let (tx, ty) = if major_x { (t, k) } else { (k, t) };
+            if let Some(e) = tile_edge(a, b, g, tx, ty) {
+                out(e)?;
+            }
+            k = k.saturating_add(1);
+        }
+        Ok(())
     })
 }
 
-/// 区間の画素の外接矩形（端の列と、副軸の 2 画素が届く 1 画素の余白を含む）。
+/// 見積もり：区間 a → b を計画が切る辺の数（選ぶタイルの数）の、1 を超える分の上限（ADR-186 (1)）。余白を広くとり
+/// （[`WIDE_MARGINS`]。端の延びと丸めの分）、帯をどちらの軸にとっても足りるように両方で数えた大きい方。帯ごとに
+/// `cost::OP_STEP` を払う。1 枚の格子は 0。
+pub(crate) fn hair_tile_more(a: Point, b: Point, g: &HairGrid, budget: &Budget<'_>) -> Result<u64, Error> {
+    if !g.tiled {
+        return Ok(0);
+    }
+    let mut best = 0u64;
+    for major_x in [true, false] {
+        let mut n = 0u64;
+        for_tiles(a, b, g, &WIDE_MARGINS, major_x, &mut |_, k0, k1| {
+            budget.spend(crate::cost::OP_STEP)?;
+            n = n.saturating_add(u64::try_from(k1.saturating_sub(k0).saturating_add(1)).unwrap_or(0));
+            Ok(())
+        })?;
+        best = best.max(n);
+    }
+    Ok(best.saturating_sub(1))
+}
+
+/// 見積もり：区間を 1 本ずつ見ない `n` 本（キャンバスを 1.1 画素広げた箱の中の長さの和 `len` 以下）の、計画が切る辺の
+/// 数の 1 本を超える分の上限 `4n + ⌈len / 100⌉`（ADR-186 (1)）。帯の数は `(X + 2.2) / 254 + 2` 以下、帯ごとのタイルは
+/// `(帯の横切る軸の幅 + 4.2) / 254 + 2` 以下、帯の横切る軸の幅の和は `Y + 2.2 × 帯の数` 以下（X・Y は箱の中の部分の
+/// 帯の軸と横切る軸の幅。X ≥ Y）なので、1 本の辺の数は `4.07 + (2.03X + Y) / 254 ≤ 4.07 + 長さ / 112` 以下。
+pub(crate) fn hair_tile_generic(n: u64, len: f64) -> u64 {
+    let l = len / 100.0;
+    let up = if l.is_nan() || l >= 1.8e19 {
+        u64::MAX
+    } else if l <= 0.0 {
+        0
+    } else {
+        l.ceil() as u64
+    };
+    n.saturating_mul(4).saturating_add(up)
+}
+
+/// 選んだタイル 1 つの手間（タイルの箱で切り、固定小数にして、画素の矩形を求める。帯の手間を含む）。
+pub(crate) const HAIR_TILE: u64 = 48;
+
+/// 区間の画素の外接矩形（端の列と、副軸の 2 画素が届く 1 画素の余白を含み、区間のタイルの中身と交わったもの）。
 pub(crate) fn hair_box(e: &Edge) -> PixelBox {
     let floor = |v: i32| super::floor_div(i64::from(v), HAIR_ONE);
     PixelBox {
@@ -69,6 +295,7 @@ pub(crate) fn hair_box(e: &Edge) -> PixelBox {
         x1: floor(e.x0.max(e.x1)).saturating_add(2),
         y1: floor(e.y1).saturating_add(2),
     }
+    .intersect(&tile_interior(e.dir))
 }
 
 /// 細い線の項目の画素の外接矩形（区間ごとの [`hair_box`] の和）と、区間の高さ（1/64 画素）の最大（範囲にかかりうる区間を
@@ -148,8 +375,9 @@ fn ceil_div128(n: i128, d: i128) -> i128 {
     floor_div128(n.saturating_add(d.saturating_sub(1)), d)
 }
 
-/// 区間の範囲 `b` の中で回る主軸の列（行）の範囲 `[lo, hi)` と主軸の向き。範囲の主軸の幅と区間の列の共通部分のうち、
-/// 副軸の 2 画素のどちらかが範囲の副軸の幅にかかる列だけ（列の中心の副軸の位置は単調なので、閉じた式で端を求める）。
+/// 区間の範囲 `b`（区間のタイルの中身と交わったもの。[`hair_clip`]）の中で回る主軸の列（行）の範囲 `[lo, hi)` と主軸の
+/// 向き。範囲の主軸の幅と区間の列の共通部分のうち、副軸の 2 画素のどちらかが範囲の副軸の幅にかかる列だけ（列の中心の
+/// 副軸の位置は単調なので、閉じた式で端を求める）。
 fn hair_range(e: &Edge, b: &PixelBox) -> (bool, i64, i64) {
     let Some(l) = HairLine::of(e) else { return (oriented(e).0, 0, 0) };
     let major_x = l.major_x;
@@ -187,9 +415,14 @@ fn hair_range(e: &Edge, b: &PixelBox) -> (bool, i64, i64) {
     if t <= s { (major_x, 0, 0) } else { (major_x, s, t) }
 }
 
+/// 範囲 `b` を区間のタイルの中身に限ったもの（区間はそのタイルの画素だけを置く。ADR-186 (1)）。
+fn hair_clip(e: &Edge, b: &PixelBox) -> PixelBox {
+    b.intersect(&tile_interior(e.dir))
+}
+
 /// 区間が範囲 `b` の中で回る主軸の列の数（描く段の手間と見積もりが同じに数える）。
 pub(crate) fn hair_steps(e: &Edge, b: &PixelBox) -> u64 {
-    let (_, lo, hi) = hair_range(e, b);
+    let (_, lo, hi) = hair_range(e, &hair_clip(e, b));
     u64::try_from(hi.saturating_sub(lo)).unwrap_or(0)
 }
 
@@ -198,14 +431,15 @@ pub(crate) const HAIR_STEP: u64 = 8;
 /// 区間 1 つの決まった手間（向きと回る範囲を求める）。
 pub(crate) const HAIR_SEGMENT: u64 = 64;
 
-/// 区間 `e` の、範囲 `b` の中の画素を `put(x, y, α)` に渡す（α は 1〜255。主軸の列の順に、副軸の小さい画素が先）。列の
-/// 手間を塊ごとに前払いする（[`HAIR_SEGMENT`] は呼び手が払う）。
+/// 区間 `e` の、範囲 `b` とタイルの中身の中の画素を `put(x, y, α)` に渡す（α は 1〜255。主軸の列の順に、副軸の小さい
+/// 画素が先）。列の手間を塊ごとに前払いする（[`HAIR_SEGMENT`] は呼び手が払う）。
 pub(crate) fn hair_segment(
     e: &Edge,
     b: &PixelBox,
     budget: &Budget<'_>,
     put: &mut dyn FnMut(i64, i64, u8) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let b = &hair_clip(e, b);
     let (major_x, lo, hi) = hair_range(e, b);
     if hi <= lo {
         return Ok(());

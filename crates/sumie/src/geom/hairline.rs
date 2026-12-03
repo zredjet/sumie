@@ -1,9 +1,11 @@
-//! 細い線の区間（ADR-183・ADR-184）。描く座標系の太さが 1 画素以下の反エイリアスの線は、区間を描く座標系の曲線（線・
-//! 2 次・3 次・弧の部分の conic）にし、Chrome（Skia の細い線）と同じ数に分けて、弦を 1 本ずつ描く。式は Skia のコードで
-//! なく Chrome の画素から求めた。
+//! 細い線の区間（ADR-183・ADR-184・ADR-185・ADR-186）。描く座標系の太さが 1 画素以下の反エイリアスの線は、区間を描く
+//! 座標系の曲線（線・2 次・3 次・弧の部分の conic）にし、Chrome（Skia の細い線）と同じ数に分けて、弦を 1 本ずつ描く。式は
+//! Skia のコードでなく Chrome の画素から求めた。
 //!
-//! - 点は描く座標系に写して f32 に丸める（[`hair_point`]。|座標| が [`HAIR_F32`] を超えるものは f64 のまま。determinism.md
-//!   §2.6 の f32 の注釈）
+//! - 点は、点と変形の成分を f32 にして f32 で描く座標系に写す（[`hair_map`]。写した |座標| が [`HAIR_F32`] を超えるものは
+//!   f64 で写して丸めない。determinism.md §2.6 の f32 の注釈）
+//! - 3 次曲線は、素直でなければ（制御点が両端を結ぶ向きで両端の外へ出る。f32 の内積で決める）、分ける数を決める前に曲がりの
+//!   極（`B'(t)·B''(t)` の (0, 1) の根。3 つまで）で割る（[`hair_split`]。割った点は f32 に丸める。ADR-185 (1)）
 //! - 2 次曲線：始めと終わりの中点と制御点の差の、軸ごとの天井 `ix`・`iy` の安い距離 `d = 大 ＋ 小 / 2`（整数）から、段
 //!   `ℓ = ⌈d の 2 進の桁の数 / 2⌉`（5 まで）。`2^ℓ` に分ける
 //! - 3 次曲線：`P1 − (2P0 + P3)/3` と `P2 − (P0 + 2P3)/3` の成分の絶対値の最大 `δ` が `4^ℓ / 8` 未満になる最小の段 `ℓ`
@@ -15,9 +17,10 @@
 //! - 点は t を均等に分けた位置を f32 の係数の式（2 次は `(A t + B) t + C`、3 次は `((A t + B) t + C) t + D`）で求める
 //!   （Chrome の Skia は座標を f32 で持ち、点を同じ形の式で求める。1/64 画素の境にちょうど乗る点の床が Chrome と同じに
 //!   なる）
-//! - 端（ADR-184）：開いた部分パスと、点がみな同じ閉じた部分パスは、最初の区間の始めと最後の区間の終わりを平坦化の前に
-//!   延ばす（[`hair_caps`]・[`HairEnds`]）。区間の点のうち端の点と違う最初の点から端の点への向き（違う点がなければ、始めは
-//!   +x、終わりは −x）に、端の点と、それと同じ続く制御点を動かす
+//! - 端（ADR-184・ADR-185 (2)）：開いた部分パスは最初の区間の始めと最後の区間の終わりを、閉じた部分パスは長さ 0 の最初の
+//!   描く区間の始めと長さ 0 の最後の描く区間の終わり（描く区間のない `M p Z` は閉じの区間の両端）を、平坦化の前に延ばす
+//!   （[`hair_caps`]・[`HairEnds`]）。区間の点のうち端の点と違う最初の点から端の点への向き（違う点がなければ、始めは +x、
+//!   終わりは −x）に、端の点と、それと同じ続く制御点を動かす
 
 use super::flatten::outside_one_side;
 use super::stroke::direction;
@@ -79,6 +82,21 @@ pub(crate) fn hair_round(v: f64) -> f64 {
 /// [`hair_round`] を点の両方の成分に。
 pub(crate) fn hair_point(p: Point) -> Point {
     Point::new(hair_round(p.x), hair_round(p.y))
+}
+
+/// 細い線のユーザー単位の点 `p` を描く座標系に写す（ADR-186 (2)）。Chrome の Skia と同じく、点と変形の成分を f32 にし、
+/// `(a x + c y) + e`・`(b x + d y) + f` を f32 で求める（f32 にするので f64 の値と違いうるのは承知のうえ：determinism.md
+/// §2.6）。f64 で写した点の |座標| が [`HAIR_F32`] を超えるか、f32 の値が有限でなければ、f64 で写して [`hair_point`] で丸める。
+pub(crate) fn hair_map(t: &Transform, p: Point) -> Point {
+    let q = t.apply(p);
+    if !(q.x.abs() <= HAIR_F32 && q.y.abs() <= HAIR_F32) {
+        return hair_point(q);
+    }
+    let k = |v: f64| v as f32;
+    let (x, y) = (k(p.x), k(p.y));
+    let fx = (k(t.a) * x + k(t.c) * y) + k(t.e);
+    let fy = (k(t.b) * x + k(t.d) * y) + k(t.f);
+    if fx.is_finite() && fy.is_finite() { Point::new(f64::from(fx), f64::from(fy)) } else { hair_point(q) }
 }
 
 /// 制御点がどれも [`HAIR_F32`] の内か（f32 の係数の式で求める条件）。
@@ -250,7 +268,7 @@ impl HairCurves {
 /// ユーザー単位の区間を、描く座標系の曲線にする（変形 `t`。`Move` は空、`Close` は今の点から始めの点への線）。弧は
 /// 部分ごとに [`HAIR_ARC_PART_WORK`] を払う。
 pub(crate) fn hair_curves(seg: &PathSeg, t: &Transform, budget: &Budget<'_>) -> Result<HairCurves, Error> {
-    let dev = |p: Point| hair_point(t.apply(p));
+    let dev = |p: Point| hair_map(t, p);
     let mut out = HairCurves::EMPTY;
     match *seg {
         PathSeg::Move(_) => {}
@@ -281,7 +299,7 @@ fn arc_conics(from: Point, a: &ArcSeg, t: &Transform, budget: &Budget<'_>, out: 
     let k = (1.0 + ch) / ch;
     let k = if k.is_finite() { k } else { 1.0 };
     let w = hair_round(ch);
-    let dev = |p: Point| hair_point(t.apply(p));
+    let dev = |p: Point| hair_map(t, p);
     let mut p0 = from;
     for j in 0..parts {
         budget.spend(HAIR_ARC_PART_WORK)?;
@@ -389,9 +407,19 @@ fn conic_walk(
 }
 
 /// 3 次曲線が素直か（制御点が、両端を結ぶ向きで両端の外へ出ない：`(P1 − P0)·(P3 − P0)`・`(P2 − P0)·(P3 − P0)`・
-/// `(P1 − P3)·(P0 − P3)`・`(P2 − P3)·(P0 − P3)` がみな 0 以上。NaN は素直でない。ADR-185）。
+/// `(P1 − P3)·(P0 − P3)`・`(P2 − P3)·(P0 − P3)` がみな 0 以上。NaN は素直でない。ADR-185）。制御点がみな [`HAIR_F32`] の
+/// 内なら、差と内積を f32 で `dx₁ dx₂ + dy₁ dy₂` の順に求める（Chrome の Skia と同じ丸めで、ちょうど 0 の内積の符号が
+/// Chrome と同じになる。ADR-186 (2)。f32 にするので f64 の値と違いうるのは承知のうえ：determinism.md §2.6）。外なら f64。
 fn cubic_nice(p: &[Point; 4]) -> bool {
     let [p0, p1, p2, p3] = *p;
+    if in_box(p) {
+        let k = |q: Point| (q.x as f32, q.y as f32);
+        let dot = |a: Point, o: Point, b: Point| {
+            let ((ax, ay), (ox, oy), (bx, by)) = (k(a), k(o), k(b));
+            (ax - ox) * (bx - ox) + (ay - oy) * (by - oy)
+        };
+        return dot(p1, p0, p3) >= 0.0 && dot(p2, p0, p3) >= 0.0 && dot(p1, p3, p0) >= 0.0 && dot(p2, p3, p0) >= 0.0;
+    }
     let dot = |a: Point, o: Point, b: Point| (a.x - o.x) * (b.x - o.x) + (a.y - o.y) * (b.y - o.y);
     dot(p1, p0, p3) >= 0.0 && dot(p2, p0, p3) >= 0.0 && dot(p1, p3, p0) >= 0.0 && dot(p2, p3, p0) >= 0.0
 }
@@ -627,7 +655,7 @@ pub(crate) fn flatten_seg_hair(
         PathSeg::Move(_) | PathSeg::Close(..) => return Ok(()),
         PathSeg::Line(_, b) => {
             budget.spend(cost::FLATTEN_POINT)?;
-            return out(hair_point(t.apply(b)));
+            return out(hair_map(t, b));
         }
         _ => budget.spend(cost::FLATTEN_CURVE)?,
     }
@@ -748,7 +776,7 @@ impl HairEnds {
 
 /// 描く区間が長さ 0 か（描く座標系の丸めた点がみな区間の始めの点と同じか。弧は両端が同じときだけ conic を求めて見る）。
 fn zero_length(seg: &PathSeg, t: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
-    let dev = |p: Point| hair_point(t.apply(p));
+    let dev = |p: Point| hair_map(t, p);
     Ok(match *seg {
         PathSeg::Move(_) => true,
         PathSeg::Line(a, b) | PathSeg::Close(a, b) => dev(a) == dev(b),

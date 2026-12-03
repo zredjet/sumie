@@ -265,6 +265,54 @@ fn hairline_cubic_chops_and_positions_follow_chrome() {
     );
 }
 
+/// 3 回目のレビューからの決め（ADR-186 (2)(3)）が Chrome の画素と同じ（scratchpad の f/r4/rot・f/r4/dsq）：
+/// 細い線の点は点と変形の成分を f32 にして f32 で写し、3 次曲線が素直かは f32 の内積で決める（手が弦に直角な曲線を回すと、
+/// f64 では内積が負になって割り、Chrome は 0 で割らない。前は最大 59 違った）。破線の部分の区間の途中の始めの点は、延ばす前に
+/// f32 に丸める（前は ±2）。
+#[test]
+fn hairline_mapping_and_dash_ends_follow_chrome() {
+    let r17 = "<g transform=\"translate(60 60) rotate(17) scale(0.7)\"><path d=\"M-50 -50 C 0 -100 50 0 50 50\" \
+               stroke-width=\"1.2\"/></g>";
+    check_rows(
+        120,
+        120,
+        r17,
+        64,
+        15,
+        &[
+            &[149, 0, 0, 0, 0, 0],
+            &[87, 218, 47, 0, 0, 0],
+            &[0, 18, 151, 72, 0, 0],
+            &[0, 0, 0, 164, 89, 0],
+            &[0, 0, 0, 0, 165, 50],
+        ],
+    );
+    let r3 = "<g transform=\"rotate(3 60 60)\"><path d=\"M20 70 C20 30 100 30 100 70\" stroke-width=\"0.8\"/></g>";
+    check_rows(
+        120,
+        120,
+        r3,
+        89,
+        51,
+        &[&[0, 118, 115, 0, 0], &[0, 0, 85, 123, 0], &[0, 0, 0, 82, 105], &[0, 0, 0, 0, 138]],
+    );
+    exact_rows(
+        50,
+        50,
+        "<path d=\"M45.3 10.3 L5.3 40.3\" stroke-dasharray=\"0 10 40\" stroke-linecap=\"square\" \
+         stroke-width=\"0.5\"/>",
+        31,
+        16,
+        &[
+            &[0, 0, 0, 0, 0, 79],
+            &[0, 0, 0, 15, 111, 48],
+            &[0, 0, 47, 111, 16, 0],
+            &[0, 79, 79, 0, 0, 0],
+            &[111, 48, 0, 0, 0, 0],
+        ],
+    );
+}
+
 /// 破線の部分が角でちょうど始まると、Chrome は前の区間の長さ 0 の切れ端から始める（ADR-185）：始めの点は延ばさず、
 /// 角から +x へ端の長さの区間を足す。部分パスの頭からの長さが f32 で角と同じ境（5.3 から 45.3 の 40 は f64 で 40 に
 /// 足りない）も角の境にする。隙間 0 で角で終わる部分は前の区間の向きに延ばす。
@@ -422,4 +470,130 @@ fn overlapping_hairlines_pay_per_put() {
     assert!(w.work <= est.render.work, "{} > {}", w.work, est.render.work);
     let region = plan.estimate_region(rect, &Never).unwrap();
     assert!(w.work <= region.work, "{} > {}", w.work, region.work);
+}
+
+/// Chrome のタイル（中身は 254 画素ごと・描く矩形は 1 画素の縁つき。ADR-186 (1)）で切った長い細い線が Chrome の画素と
+/// ちょうど同じ（scratchpad の f/r4/long）：キャンバスの外から長く入る線は、タイルの描く矩形 ± 1 で切ってから 16.16 の
+/// 傾きで進める（キャンバスの外の遠い点からでなく）。タイルの境（x = 254・255）では、両側のタイルがそれぞれの中身だけを
+/// 置く。
+#[test]
+fn long_hairlines_follow_chrome_tiles() {
+    exact_rows(
+        100,
+        100,
+        "<path d=\"M-100000 10.3 L100000 90.9\"/>",
+        0,
+        49,
+        &[&[0; 17], &[231, 231, 231, 231, 231, 231, 231, 231, 230, 230, 230, 230, 230, 230, 230, 230, 229]],
+    );
+    exact_rows(
+        800,
+        800,
+        "<path d=\"M-3000.3 -2000.7 L3000.9 2600.2\"/>",
+        645,
+        795,
+        &[
+            &[0, 173, 142, 0, 0, 0, 0, 0, 0, 0],
+            &[0, 0, 113, 201, 5, 0, 0, 0, 0, 0],
+            &[0, 0, 0, 54, 250, 65, 0, 0, 0, 0],
+            &[0, 0, 0, 0, 0, 190, 125, 0, 0, 0],
+            &[0, 0, 0, 0, 0, 0, 130, 184, 0, 0],
+        ],
+    );
+    exact_rows(
+        1200,
+        100,
+        "<path d=\"M0.3 10.3 L300.7 90.9\"/>",
+        249,
+        76,
+        &[
+            &[87, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[168, 236, 206, 137, 69, 0, 0, 0, 0, 0, 0, 0],
+            &[0, 0, 49, 118, 186, 255, 188, 119, 50, 0, 0, 0],
+            &[0, 0, 0, 0, 0, 0, 67, 136, 205, 238, 169, 100],
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 86, 155],
+        ],
+    );
+}
+
+/// タイルの境をまたぐ細い線（長い線・境に沿う線・境の上の長さ 0・破線・曲線・弧・巨大な区間・pattern の中）でも、見積もり
+/// ≥ 実際と範囲の描画が全体と同じ（ADR-186 (1)。キャンバスは 3 × 3 のタイル）。
+#[test]
+fn tiled_hairlines_fit_estimates_and_regions() {
+    let mut seams = String::new();
+    for i in 0..200 {
+        let v = [254.0, 254.5, 255.0, 508.7, 509.0][i % 5] + f64::from(i as u32 % 7) * 0.013;
+        seams.push_str(&format!("M{v} {v} L{v} {v} M{} {v} L{} {} M{v} 3 V600 ", v - 3.0, v + 2.0, v + 0.4));
+    }
+    let docs = [
+        format!("<path d=\"{seams}\" stroke-linecap=\"round\"/>"),
+        format!("<path d=\"{seams}\" stroke-linecap=\"square\" stroke-dasharray=\"0.7 0.4\"/>"),
+        "<path d=\"M-100000 10.3 L100000 590.9 M0.3 10.3 L600.7 500.9 M-3e9 -2e9 L3e9 2.6e9 M254.5 -1e9 L255.5 1e9\"/>".into(),
+        "<path d=\"M5 5 C900 0 -300 600 595 515 M10 500 Q300 -400 590 500 M300 260 A250 250 0 1 1 300.1 260\" stroke-dasharray=\"13 7\" stroke-linecap=\"round\"/>".into(),
+        "<path d=\"M-1e30 -1e30 L1e30 1e30 M-1e30 254.6 Q50 254.6 1e30 255.4 M-5 -5 L605 525\" stroke-dasharray=\"3 2\" stroke-linecap=\"square\"/>".into(),
+        "<g transform=\"rotate(17 300 260) scale(1.3)\"><path d=\"M10 10 Q150 300 290 10 T 10 290 M200 195 H400\" stroke-width=\"0.7\" stroke-dasharray=\"5 3\"/></g><rect width=\"600\" height=\"520\" fill=\"url(#p)\" stroke=\"none\"/>".into(),
+    ];
+    let defs = "<defs><pattern id=\"p\" width=\"300\" height=\"300\" patternUnits=\"userSpaceOnUse\"><path d=\"M0 0 L300 300 M0 300 L300 0 M0 254.5 H300\" stroke=\"#000\" stroke-width=\"0.4\"/></pattern></defs>";
+    for body in &docs {
+        let src = doc(600, 520, &format!("{defs}{body}"));
+        for head in
+            [[0u8, 0, 0, 0], [1, 3, 5, 7], [2, 40, 3, 20], [3, 0, 60, 9], [4, 7, 7, 7], [5, 90, 90, 1], [7, 1, 1, 50]]
+        {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {body}");
+        }
+    }
+}
+
+/// 3 回目のレビューの照らし（ADR-186。scratchpad の f/r6）：キャンバスの外を通る遠い線は何も描かない（タイルの箱で切って
+/// から傾きを求める。前は遠い端からの傾きの切り捨てが積もり、y = 45 に 200 画素を描いた）。太い線の破線の境が f32 の長さで
+/// 角に寄る（ADR-185 (5)。489.50001 は角の手前で終わり、Chrome は角の継ぎ目を描かない。前は描いて 255 違った）。
+#[test]
+fn far_lines_and_thick_dash_corners_follow_chrome() {
+    let a = alpha_at(&doc(100, 100, "<path d=\"M-4194000 45 L4194000 171.7\"/>"));
+    for y in 0..100 {
+        assert_eq!(row(&a, y, 0, 100), vec![0; 100], "行 {y}");
+    }
+    let full = [0, 128, 255, 255, 255, 255, 255, 255, 255];
+    let foot = [0, 128, 255, 255, 255, 255, 255, 128, 0];
+    for (cap, top) in [("butt", [0, 0, 0, 0, 128, 255, 255, 255, 255]), ("square", full)] {
+        let body = format!(
+            "<path d=\"M500 10 H10.5 V50\" stroke-dasharray=\"489.50001 10\" stroke-width=\"6\" stroke-linecap=\"{cap}\"/>"
+        );
+        exact_rows(60, 60, &body, 6, 6, &[&[0; 9], &top, &top, &top, &top, &top, &top, &[0; 9]]);
+        let first = if cap == "butt" { 20 } else { 17 };
+        exact_rows(60, 60, &body, 6, first - 1, &[&[0; 9], &foot, &foot]);
+    }
+}
+
+/// 1/64 画素の整数は 0 への切り捨て（ADR-186 (4)。scratchpad の f/r6/neg・f/r6/in）：タイルの箱で切った端や、square の端で
+/// 延ばした端が [−1, 0) に来ると、床とは 1/64 画素違う（前は ±2〜4）。
+#[test]
+fn negative_hairline_ends_truncate_like_chrome() {
+    exact_rows(
+        100,
+        100,
+        "<path d=\"M-7.7 -7.1 L107.3 103.9\"/>",
+        0,
+        0,
+        &[&[173, 0, 0, 0, 0], &[82, 182, 0, 0, 0], &[0, 73, 191, 0, 0], &[0, 0, 64, 200, 0]],
+    );
+    exact_rows(
+        100,
+        100,
+        "<path d=\"M-0.3 10.3 L50.7 30.1\" stroke-linecap=\"square\"/>",
+        0,
+        9,
+        &[&[0; 5], &[230, 130, 31, 0, 0], &[25, 125, 224, 188, 88]],
+    );
+    exact_rows(
+        100,
+        100,
+        "<path d=\"M10.3 -0.37 L30.1 50.7\" stroke-linecap=\"square\"/>",
+        9,
+        0,
+        &[&[0, 224, 31, 0], &[0, 124, 131, 0], &[0, 25, 230, 0]],
+    );
 }

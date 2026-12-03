@@ -24,8 +24,8 @@ use crate::error::{Error, Invalid, InvalidReason, Resource, Stage};
 use crate::geom::flatten::{BOX, Flat, flatten_seg_with, pieces};
 use crate::geom::hairline::{
     HAIR_ARC_PART_WORK, HAIR_CONIC_NODE, HAIR_CUBIC_SPLIT_WORK, HairCurve, HairCurves, HairEnds, hair_caps,
-    hair_curve_flatten, hair_curve_huge, hair_curve_slack, hair_curves, hair_piece_count, hair_piece_flatten,
-    hair_point, hair_split,
+    hair_curve_flatten, hair_curve_huge, hair_curve_slack, hair_curves, hair_map, hair_piece_count, hair_piece_flatten,
+    hair_split,
 };
 use crate::geom::stroke::{
     Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, hair_cap_ext, hair_polyline, stroke_polyline,
@@ -34,7 +34,7 @@ use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
 use crate::limits::RenderLimits;
 use crate::math;
 use crate::mem::{Frozen, MVec, Plain, SortedMap, lower_bound_try, stable_sort};
-use crate::raster::hair::{HAIR_SEGMENT, HAIR_STEP};
+use crate::raster::hair::{HAIR_SEGMENT, HAIR_STEP, HAIR_TILE, HairGrid};
 use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
@@ -342,6 +342,11 @@ struct Counts {
     /// 細い線の、決まった箱で切ると丸めで形を失いうる巨大な曲線（[`hair_curve_huge`]）の弦の数。弦の長さを信じず、弦ごとに
     /// 節の箱の長い辺の列を回るとみなす（ADR-183）
     hair_huge: u64,
+    /// 細い線の区間をタイルで切った辺の、1 本を超える分（弦と、長さ 0 の部分パスの横の区間ごとの
+    /// [`crate::raster::hair::hair_tile_more`]。ADR-186 (1)）と、2 つ以上のタイルを選ぶ弦の見る箱の中の長さ（その弦の
+    /// 主軸の列は 2 つのタイルで回りうる）
+    hair_more: u64,
+    hair_len_more: f64,
     /// 描く座標系の区間の外接矩形（変形の項の大きさに比べた丸めの余白を足したもの。外接矩形 × 倍率は、項の打ち消し合う
     /// 変形で計画の点と数千画素ずれた。単位 2 の 9 回目のレビュー）。空なら x0 > x1
     ext_x0: f64,
@@ -353,6 +358,13 @@ struct Counts {
 /// 変形の項の大きさに比べた丸めの余白の倍（写した座標の丸めは項の絶対値の和 × 2⁻⁵² ほど。計画は別の順の演算で写すので
 /// 大きめに）。
 const EXTENT_PREC: f64 = 1.0 / (1u64 << 44) as f64;
+
+/// 細い線の弦がどれも 1 つのタイルしか選ばないとみなす、弦を囲む矩形を広げる幅（画素）：計画のタイルを選ぶ横切る軸の
+/// 余白 2.1 と、端の延び 0.5 と、丸めの余白（ADR-186 (1)）。
+const HAIR_CELL_SLACK: f64 = 3.0;
+/// 項目の区間の外接矩形（[`Counts`] の `ext_*`）を広げる幅：[`HAIR_CELL_SLACK`] と、曲線の弦の f32 のずれ
+/// （[`hair_curve_slack`]。0.5 以下）。
+const HAIR_ITEM_SLACK: f64 = HAIR_CELL_SLACK + 0.5;
 
 /// 見る箱（描く座標系。キャンバスを広げたもの）。破線の部分はこの箱にかかるものだけを作る（範囲に依らない）。
 #[derive(Debug, Clone, Copy)]
@@ -578,20 +590,23 @@ fn arc_turning(pen: &Pen, t: &Turning) -> f64 {
 }
 
 /// 節を数える。`t` は描く座標系への変形、`stroke_space` は線を作る座標系への変形（ユーザー単位なら単位の行列）。細い線
-/// （`flat` が [`Flat::Hair`]）は区間を描く座標系の曲線にして数え（[`hair_seg_count`]）、`hair_ext` はその端を延ばす長さ。
+/// （`flat` が [`Flat::Hair`]）は区間を描く座標系の曲線にして数え（[`hair_seg_count`]）、`hair` はその端を延ばす長さと
+/// タイルの格子。
 #[allow(clippy::too_many_arguments, reason = "数えの箱と平坦化の仕方を分けて渡す")]
 fn count(
     path: PathRef<'_>,
     t: &Transform,
     stroke_space: &Transform,
     flat: Flat,
-    hair_ext: f64,
+    hair: (f64, &HairGrid),
     reach: f64,
     view: &View,
     band: &View,
     stroke: bool,
     budget: &Budget<'_>,
 ) -> Result<Counts, Error> {
+    let (hair_ext, grid) = hair;
+    let sp = HairSpace { view, grid, reach };
     let hair = flat == Flat::Hair;
     let mut ends = HairEnds::new(hair_ext);
     let mut c = Counts::default();
@@ -665,6 +680,13 @@ fn count(
                 if hair {
                     // 計画と同じく部分パスの端を先に決める
                     ends.begin(it.ahead(), t, budget)?;
+                    // 長さ 0 の部分パスの横の区間（部分パスごとに 2 つまで。始めの点から 0.5 画素の内）のタイル（ADR-186 (1)）
+                    let q = hair_map(t, p);
+                    let m = crate::raster::hair::hair_tile_more(q, q, grid, budget)?;
+                    if m > 0 {
+                        c.hair_more = c.hair_more.saturating_add(m.saturating_mul(2));
+                        c.hair_len_more += 4.0;
+                    }
                 }
                 implicit_close(&mut c, sub_end, sub_start);
                 sub_start = Some(p);
@@ -682,7 +704,7 @@ fn count(
                 if hair {
                     // 閉じの区間は延ばさない形で数える（端を延ばす長さ 0 の閉じた部分パスで延びる分は、部分パスごとの端の
                     // 延びの 1 画素の内。見る箱の余白は延びる分より広い）
-                    hair_seg_count(&mut c, &seg, t, (false, false, 0.0), view, reach, budget)?;
+                    hair_seg_count(&mut c, &seg, t, (false, false, 0.0), &sp, budget)?;
                 } else {
                     in_view(&mut c, &seg, 1, t, stroke_space, view, band, flat, reach, budget)?;
                 }
@@ -691,7 +713,7 @@ fn count(
             }
             _ if hair => {
                 let (st, en) = ends.next();
-                let n = hair_seg_count(&mut c, &seg, t, (st, en, ends.ext()), view, reach, budget)?;
+                let n = hair_seg_count(&mut c, &seg, t, (st, en, ends.ext()), &sp, budget)?;
                 if curve {
                     c.curves = c.curves.saturating_add(1);
                     c.curve_points = c.curve_points.saturating_add(n);
@@ -857,7 +879,15 @@ fn in_view(
     Ok(())
 }
 
-/// 細い線の曲線の数え（分ける数・conic の木の節・見る箱にかかる弦の長さと数・巨大な曲線の弦）。
+/// 細い線の数えの箱（見る箱・タイルの格子・平坦化の届く幅）。
+struct HairSpace<'a> {
+    view: &'a View,
+    grid: &'a HairGrid,
+    reach: f64,
+}
+
+/// 細い線の曲線の数え（分ける数・conic の木の節・見る箱にかかる弦の長さと数・巨大な曲線の弦・タイルで切った辺の 1 本を
+/// 超える分）。
 #[derive(Debug, Clone, Copy, Default)]
 struct HairTally {
     n: u64,
@@ -866,17 +896,31 @@ struct HairTally {
     segs_in: u64,
     pts_in: u64,
     huge: u64,
+    more: u64,
+    len_more: f64,
 }
 
 impl HairTally {
-    /// 弦 1 本（描く座標系）の見る箱の中の分。
-    fn chord(&mut self, view: &View, a: Point, b: Point) {
-        let f = view.inside_fraction(a, b);
+    /// 弦 1 本（描く座標系）の見る箱の中の分と、タイルで切った辺の 1 本を超える分（見る箱の外の弦も数える）。
+    fn chord(&mut self, sp: &HairSpace<'_>, a: Point, b: Point, budget: &Budget<'_>) -> Result<(), Error> {
+        let f = sp.view.inside_fraction(a, b);
+        let len = f * math::hypot(b.x - a.x, b.y - a.y);
         if f > 0.0 {
-            self.len_in += f * math::hypot(b.x - a.x, b.y - a.y);
+            self.len_in += len;
             self.segs_in = self.segs_in.saturating_add(1);
             self.pts_in = self.pts_in.saturating_add(1);
         }
+        self.tiles(sp, a, b, len, budget)
+    }
+
+    /// 弦 1 本（見る箱の中の長さ `len`）のタイルで切った辺の 1 本を超える分と、2 つ以上のタイルを選ぶ弦の長さ。
+    fn tiles(&mut self, sp: &HairSpace<'_>, a: Point, b: Point, len: f64, budget: &Budget<'_>) -> Result<(), Error> {
+        let m = crate::raster::hair::hair_tile_more(a, b, sp.grid, budget)?;
+        if m > 0 {
+            self.more = self.more.saturating_add(m);
+            self.len_more += len;
+        }
+        Ok(())
     }
 
     /// 項目ごとの大きい方（計画はどちらか一方の形で描く）。
@@ -888,6 +932,8 @@ impl HairTally {
             segs_in: self.segs_in.max(o.segs_in),
             pts_in: self.pts_in.max(o.pts_in),
             huge: self.huge.max(o.huge),
+            more: self.more.max(o.more),
+            len_more: math::max(self.len_more, o.len_more),
         }
     }
 }
@@ -903,8 +949,7 @@ fn hair_seg_count(
     seg: &PathSeg,
     t: &Transform,
     caps: (bool, bool, f64),
-    view: &View,
-    reach: f64,
+    sp: &HairSpace<'_>,
     budget: &Budget<'_>,
 ) -> Result<u64, Error> {
     let cs = hair_curves(seg, t, budget)?;
@@ -918,28 +963,25 @@ fn hair_seg_count(
         c.hair_work = c.hair_work.saturating_add(HAIR_CUBIC_SPLIT_WORK);
     }
     let (st, en, ext) = caps;
-    let mut tally = hair_tally(c, &cs, view, reach, budget)?;
+    let mut tally = hair_tally(c, &cs, sp, budget)?;
     if st || en {
         let mut capped = cs;
         capped.cap(ext, st, en);
-        tally = tally.max(hair_tally(c, &capped, view, reach, budget)?);
+        tally = tally.max(hair_tally(c, &capped, sp, budget)?);
     }
     c.hair_work = c.hair_work.saturating_add(tally.nodes.saturating_mul(HAIR_CONIC_NODE));
     c.len_stroke_in += tally.len_in;
     c.segs_in = c.segs_in.saturating_add(tally.segs_in);
     c.pts_in = c.pts_in.saturating_add(tally.pts_in);
     c.hair_huge = c.hair_huge.saturating_add(tally.huge);
+    c.hair_more = c.hair_more.saturating_add(tally.more);
+    c.hair_len_more += tally.len_more;
     Ok(tally.n)
 }
 
 /// 区間の曲線の並びの数え（[`hair_seg_count`]）。
-fn hair_tally(
-    c: &mut Counts,
-    cs: &HairCurves,
-    view: &View,
-    reach: f64,
-    budget: &Budget<'_>,
-) -> Result<HairTally, Error> {
+fn hair_tally(c: &mut Counts, cs: &HairCurves, sp: &HairSpace<'_>, budget: &Budget<'_>) -> Result<HairTally, Error> {
+    let (view, reach) = (sp.view, sp.reach);
     let mut tally = HairTally::default();
     for whole in cs.as_slice() {
         for cv in hair_split(whole, reach, budget)?.as_slice() {
@@ -951,7 +993,7 @@ fn hair_tally(
             }
             let pts = cv.pts();
             if let HairCurve::Line([a, b]) = *cv {
-                tally.chord(view, a, b);
+                tally.chord(sp, a, b, budget)?;
                 continue;
             }
             let mut r = Rect::EMPTY;
@@ -972,7 +1014,7 @@ fn hair_tally(
             if meets && !view.contains(&r) {
                 let mut prev = cv.start_pt();
                 hair_piece_flatten(cv, reach, budget, &mut |p| {
-                    tally.chord(view, prev, p);
+                    tally.chord(sp, prev, p, budget)?;
                     prev = p;
                     Ok(())
                 })?;
@@ -981,7 +1023,18 @@ fn hair_tally(
                 for w in pts.iter().zip(pts.iter().skip(1)) {
                     poly += math::hypot(w.1.x - w.0.x, w.1.y - w.0.y);
                 }
-                tally.len_in += poly + n as f64 * hair_curve_slack(cv);
+                let slack = hair_curve_slack(cv);
+                // 制御点の外接矩形（弦は制御点の凸包から f32 のずれまで。端の延びは 0.5 画素まで）が 1 つのタイルに収まらなければ、
+                // 計画と同じ弦ごとにタイルを数える（ADR-186 (1)）
+                if !sp.grid.one_cell([r.x0, r.y0, r.x1, r.y1], slack + HAIR_CELL_SLACK) {
+                    let mut prev = cv.start_pt();
+                    hair_piece_flatten(cv, reach, budget, &mut |p| {
+                        tally.tiles(sp, prev, p, math::hypot(p.x - prev.x, p.y - prev.y) + slack, budget)?;
+                        prev = p;
+                        Ok(())
+                    })?;
+                }
+                tally.len_in += poly + n as f64 * slack;
                 tally.segs_in = tally.segs_in.saturating_add(1);
                 tally.pts_in = tally.pts_in.saturating_add(n);
             }
@@ -1200,6 +1253,12 @@ impl DrawFrame {
         if self.uniform { t.scaled(self.scale) } else { self.pre.then(t) }
     }
 
+    /// 細い線を切るタイルの格子（ADR-186 (1)）：キャンバス（[`DrawFrame::canvas`]）は Chrome のタイル、pattern のタイルの
+    /// 中身は全体を 1 枚。
+    pub(crate) fn hair_grid(&self, cbox: PixelBox) -> HairGrid {
+        HairGrid::new(cbox, self.uniform)
+    }
+
     /// 描く先の座標系の外接矩形（x0・y0・x1・y1）。
     pub(crate) fn rect(&self, b: &crate::geom::Rect) -> [f64; 4] {
         if self.uniform {
@@ -1387,11 +1446,13 @@ fn bound_node(
     // 細い線は Chrome と同じ数に分ける（ADR-183）。塗りと pathLength の長さを測る平坦化は許容の誤差で分けるので別に数える
     let hair = has_stroke && mode.hair;
     let flat = if hair { Flat::Hair } else { Flat::Tol(q.tol) };
-    let c = count(path, &t, &stroke_space, flat, hair_cap_ext(&pen), reach_dev, &view, &band, has_stroke, budget)?;
+    let grid = f.hair_grid(canvas);
+    let c =
+        count(path, &t, &stroke_space, flat, (hair_cap_ext(&pen), &grid), reach_dev, &view, &band, has_stroke, budget)?;
     // 計画（[`stroke_edges`]）が pathLength の倍を測る条件と同じ
     let measure = has_stroke && n.path_length > 0.0 && !tree.dash_list(n).is_empty();
     let ct = if hair && (has_fill || measure) {
-        count(path, &t, &stroke_space, Flat::Tol(q.tol), 0.0, reach_dev, &view, &band, false, budget)?
+        count(path, &t, &stroke_space, Flat::Tol(q.tol), (0.0, &grid), reach_dev, &view, &band, false, budget)?
     } else {
         c
     };
@@ -1530,9 +1591,29 @@ fn bound_node(
             } else {
                 c.hair_huge.min(e)
             };
+            // タイルで切る辺（ADR-186 (1)）：1 本を超える分は、実線は数えた弦と長さ 0 の部分パスの横の区間ごとの分
+            // （[`Counts::hair_more`]。項目の区間がどれも 1 つのタイルに収まれば 0）。破線の部分の区間と巨大な区間は 1 本ずつ
+            // 見ないので、項目の区間が 1 つのタイルに収まらなければ、破線は見る箱にかかる区間ごとの上限（区間の長さは見る
+            // 箱の中の長さと端の延び）、巨大な区間は区間ごとにキャンバスの対角の長さの上限。主軸の列は、2 つ以上のタイルを
+            // 選ぶ弦の分をもう 1 度（列の 2 画素は 2 つのタイルにまたがりうる）と、辺ごとの端の 3
+            let one_cell = c.hair_huge == 0 && grid.one_cell([c.ext_x0, c.ext_y0, c.ext_x1, c.ext_y1], HAIR_ITEM_SLACK);
+            let (more, len_more) = if dash_pieces == 0 {
+                (c.hair_more, c.hair_len_more)
+            } else if one_cell {
+                (0, 0.0)
+            } else {
+                let len = c.len_stroke_in + 2.0 * edges_in as f64;
+                (crate::raster::hair::hair_tile_generic(edges_in, len), len)
+            };
+            let diag = canvas.width().saturating_add(canvas.height()) as f64 + 4.4;
+            let more = more.saturating_add(huge.saturating_mul(crate::raster::hair::hair_tile_generic(1, diag)));
+            let twice = if huge > 0 { 2 } else { 1 };
+            let e = e.saturating_add(more);
+            let edges_in = edges_in.saturating_add(more);
             let steps = up(c.len_stroke_in + pieces_n as f64)
+                .saturating_add(up(len_more))
                 .saturating_add(edges_in.saturating_mul(3))
-                .saturating_add(huge.saturating_mul(rows.max(width).saturating_add(3)));
+                .saturating_add(huge.saturating_mul(rows.max(width).saturating_mul(twice).saturating_add(3)));
             // 列ごとに 2 画素まで置く
             let puts = steps.saturating_mul(2);
             // pathLength の長さを測る平坦化（許容の誤差で分ける：`ct`）
@@ -1574,9 +1655,11 @@ fn bound_node(
                     0
                 })
                 .saturating_add(dash_pts.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-                // 部分ごとの端の向き、区間ごとの払いと辺の足し、項目の矩形と回る列の数、並べ替え
+                // 部分ごとの端の向き、区間ごとの払いと辺の足し、選ぶタイル（辺の数以下）、項目の矩形と回る列の数、並べ替え
                 .saturating_add(pieces_n.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-                .saturating_add(e.saturating_mul(EDGE_WORK.saturating_add(cost::OP_STEP).saturating_add(HAIR_SEGMENT)))
+                .saturating_add(e.saturating_mul(
+                    EDGE_WORK.saturating_add(cost::OP_STEP).saturating_add(HAIR_SEGMENT).saturating_add(HAIR_TILE),
+                ))
                 .saturating_add(cost::stable_sort(e, size_of::<Edge>() as u64));
             out.edges = out.edges.saturating_add(e);
             out.items = out.items.saturating_add(1);
@@ -2682,6 +2765,7 @@ impl Tree {
                     head: &mut *cx.head,
                     dash_scaled: &mut *cx.dash_scaled,
                     canvas: st.cbox,
+                    grid: st.frame.hair_grid(st.cbox),
                 };
                 stroke_edges(self, n, &t, &mode, q, parts, &mut *cx.edges, b)?;
             }
@@ -3646,7 +3730,7 @@ pub(crate) fn subpaths(
                 }
                 poly.clear();
                 // 細い線の点は描く座標系（[`flatten_seg_with`] と同じ）
-                poly.push(if flat == Flat::Hair { hair_point(t.apply(p)) } else { p }, false)?;
+                poly.push(if flat == Flat::Hair { hair_map(t, p) } else { p }, false)?;
                 open = true;
                 last = None;
                 first = None;
@@ -3754,6 +3838,8 @@ struct StrokeParts<'a, 'b> {
     dash_scaled: &'a mut MVec<'b, f64>,
     /// キャンバスの画素の矩形（破線の部分を落とす見る箱の元）
     canvas: PixelBox,
+    /// 細い線を切るタイルの格子
+    grid: HairGrid,
 }
 
 /// 外形の輪を描く座標系の辺にする口。
@@ -3843,7 +3929,7 @@ fn stroke_edges(
         factor = total / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;
-    let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, canvas } = parts;
+    let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, canvas, grid } = parts;
     dash_scaled.clear();
     // pathLength="0" は倍が無限：正の長さはみな無限になり、実線（SVG 2 §10.2・Chrome と同じ。ADR-95 (2)）
     let dashes_src = if n.flags & PATH_LENGTH_ZERO != 0 { &[][..] } else { dashes_src };
@@ -3872,7 +3958,7 @@ fn stroke_edges(
     // 破線の部分は見る箱にかかるものだけを作る（ADR-30 (4)。見積もりと同じ箱）
     let cull = Cull { to_dev, view: View::new(canvas, reach) };
     if mode.hair {
-        let hp = HairParts { pen: &pen, dashes: dashes.as_ref(), cull: &cull, canvas, reach };
+        let hp = HairParts { pen: &pen, dashes: dashes.as_ref(), cull: &cull, grid, reach };
         return hair_edges(path, t, hp, [poly, scratch, dashbuf, head], edges, budget);
     }
     let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
@@ -3921,20 +4007,21 @@ fn stroke_edges(
     sink.close_loop()
 }
 
-/// 細い線の区間を作る条件（ペン・破線・破線の部分を落とす箱・キャンバス・平坦化の届く幅）。
+/// 細い線の区間を作る条件（ペン・破線・破線の部分を落とす箱・タイルの格子・平坦化の届く幅）。
 struct HairParts<'a, 'd> {
     pen: &'a Pen,
     dashes: Option<&'a Dashes<'d>>,
     cull: &'a Cull,
-    canvas: PixelBox,
+    grid: HairGrid,
     reach: f64,
 }
 
 /// 細い線の区間（ADR-183・ADR-184）：実線は [`hair_solid`] で区間を Chrome と同じ数に分け、破線は部分パスを描く座標系の
 /// 点にし（[`Flat::Hair`]。部分パスの端は延ばさない）、見る箱にかかる部分ごとに、折れ線を区間に分けて
 /// （[`crate::geom::stroke::hair_polyline`]）辺の置き場に足す。閉じた部分パスの最初と最後の部分はつなぎ、全体が線なら
-/// 始めの点で始まり終わる開いた線にする（Chrome と同じ）。画素がキャンバスにかからない区間は足さない（範囲に依らない）。
-/// 区間ごとに `cost::PLAN_EDGE` を払う。
+/// 始めの点で始まり終わる開いた線にする（Chrome と同じ）。区間は画素が届きうるタイルごとに切って足し（ADR-186 (1)。
+/// [`crate::raster::hair::hair_tile_edges`]）、画素がタイルの中身とキャンバスにかからない区間は足さない（範囲に依らない）。
+/// 区間ごとに `cost::PLAN_EDGE` を、選んだタイルごとに [`HAIR_TILE`] を払う。
 fn hair_edges(
     path: PathRef<'_>,
     t: &Transform,
@@ -3944,13 +4031,10 @@ fn hair_edges(
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let [poly, scratch, dashbuf, head] = bufs;
-    let HairParts { pen, dashes, cull, canvas, reach } = hp;
+    let HairParts { pen, dashes, cull, grid, reach } = hp;
     let mut push = |a: Point, b: Point| -> Result<(), Error> {
         budget.spend(cost::PLAN_EDGE)?;
-        match crate::raster::hair::hair_edge(a, b) {
-            Some(e) if !crate::raster::hair::hair_box(&e).intersect(&canvas).is_empty() => edges.push(e),
-            _ => Ok(()),
-        }
+        crate::raster::hair::hair_tile_edges(a, b, &grid, budget, &mut |e| edges.push(e))
     };
     let Some(d) = dashes else { return hair_solid(path, t, hair_cap_ext(pen), reach, budget, &mut push) };
     // 部分パスの点は描く座標系（[`Flat::Hair`]）
@@ -3997,7 +4081,7 @@ fn hair_solid(
         match seg {
             PathSeg::Move(p) => {
                 ends.begin(it.ahead(), t, budget)?;
-                first = hair_point(t.apply(p));
+                first = hair_map(t, p);
                 cur = first;
                 open = true;
             }
