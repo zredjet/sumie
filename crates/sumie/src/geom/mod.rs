@@ -14,6 +14,7 @@
 #![allow(dead_code, reason = "試験と M3 の外接矩形（objectBoundingBox）から使う口がある")]
 
 pub(crate) mod flatten;
+pub(crate) mod hairline;
 pub(crate) mod sbox;
 pub(crate) mod stroke;
 
@@ -453,6 +454,13 @@ pub(crate) struct Segments<'a> {
     coord: usize,
     cur: Point,
     start: Point,
+}
+
+impl<'a> Segments<'a> {
+    /// 今の所から先を読む別の歩き（この歩きは進めない）。
+    pub(crate) fn ahead(&self) -> Segments<'a> {
+        Segments { path: self.path, verb: self.verb, coord: self.coord, cur: self.cur, start: self.start }
+    }
 }
 
 impl Iterator for Segments<'_> {

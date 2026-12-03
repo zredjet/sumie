@@ -112,6 +112,108 @@ fn hairline_curves_follow_chrome() {
     assert_eq!(row(&a, 9, 95, 102), [163, 210, 253, 206, 159, 112, 59]);
 }
 
+/// 矩形の α（`x0`・`y0` から、行ごとに `rows`）が Chrome の値と ±1 の内（区間を重ねる合成の丸めの差。前からの ±1）。
+fn check_rows(w: u32, h: u32, body: &str, x0: u32, y0: u32, rows: &[&[u8]]) {
+    let a = alpha_at(&doc(w, h, body));
+    for (dy, want) in rows.iter().enumerate() {
+        let y = y0 + dy as u32;
+        let got = row(&a, y, x0, x0 + want.len() as u32);
+        let ok = got.iter().zip(want.iter()).all(|(&g, &v)| g.abs_diff(v) <= 1);
+        assert!(ok, "{body} 行 {y}：{got:?} ≠ Chrome {want:?}");
+    }
+}
+
+/// 端の決まり（ADR-184）が Chrome と同じ（scratchpad の f/new・f/p3）：端は区間の点のうち端の点と違う最初（終わりは最後）の
+/// 点からの向きに延ばし、同じ制御点も動かす。長さ 0 の区間を含む部分パス・点がみな同じ閉じた部分パスにも端を付ける。
+#[test]
+fn hairline_caps_follow_chrome() {
+    // 点がみな同じ閉じた部分パス：始めは +x、終わりは −x に延ばした 1 本の横の区間
+    check_rows(20, 20, "<path d=\"M10.3 10.3 L10.3 10.3 Z\" stroke-linecap=\"round\"/>", 9, 9, &[&[7, 65], &[36, 203]]);
+    check_rows(
+        20,
+        20,
+        "<path d=\"M10.3 10.3 L10.3 10.3 Z\" stroke-linecap=\"square\"/>",
+        9,
+        9,
+        &[&[19, 73], &[75, 221]],
+    );
+    // 終わりの長さ 0 の区間は −x に延ばし、前の区間は延ばさない
+    let mut za: Vec<&[u8]> = vec![&[4, 19]];
+    za.extend([&[51u8, 204][..]; 7]);
+    za.extend([&[54u8, 207][..], &[32, 105], &[0, 0]]);
+    check_rows(20, 20, "<path d=\"M10.3 2.3 V10.3 V10.3\" stroke-linecap=\"round\"/>", 9, 1, &za);
+    let mut zb: Vec<&[u8]> = vec![&[10, 41]];
+    zb.extend([&[51u8, 204][..]; 7]);
+    zb.extend([&[51u8, 209][..], &[15, 138], &[0, 0]]);
+    check_rows(20, 20, "<path d=\"M10.3 10.3 V10.3 V2.3\" stroke-linecap=\"square\"/>", 9, 1, &zb);
+    // 2 次曲線：端の点を制御点からの向きに動かしてから分ける（曲線の中の点も変わる）
+    let cc1 = "<path d=\"M10.3 50.3 Q10.3 10.3 50.3 10.3\" stroke-linecap=\"square\"/>";
+    check_rows(100, 100, cc1, 9, 48, &[&[13, 242, 0], &[30, 225, 0], &[36, 166, 0], &[0, 0, 0]]);
+    check_rows(100, 100, cc1, 24, 15, &[&[0, 10, 165], &[66, 245, 71]]);
+    check_rows(100, 100, cc1, 48, 9, &[&[13, 30, 36, 0], &[242, 225, 166, 0], &[0, 0, 0, 0]]);
+    // 3 次曲線：終わりと同じ制御点・始めと同じ 2 つの制御点
+    check_rows(
+        100,
+        100,
+        "<path d=\"M10.3 90.3 C10.3 90.3 40.3 90.3 40.3 60.3\" stroke-linecap=\"square\"/>",
+        39,
+        58,
+        &[&[0, 0, 0], &[9, 42, 0], &[63, 192, 0], &[79, 176, 0]],
+    );
+    check_rows(
+        100,
+        100,
+        "<path d=\"M10.3 90.3 C10.3 90.3 10.3 90.3 40.3 60.3\" stroke-linecap=\"square\"/>",
+        10,
+        88,
+        &[&[0, 133, 144], &[68, 114, 0]],
+    );
+}
+
+/// 弧は部分ごとの conic を割って 2 次曲線として描く（ADR-184）：半径 4 の 4 分の 1 の円は 1 つの conic を割らずに 2 次曲線
+/// として 4 つに分ける（Chrome と同じ。円の上の点で分けると (38, 5) が 0 になる）。
+#[test]
+fn hairline_arcs_follow_chrome() {
+    check_rows(
+        48,
+        48,
+        "<path d=\"M38 6A4 4 0 0 1 42 10\"/>",
+        38,
+        5,
+        &[&[85, 0, 0, 0, 0], &[170, 255, 170, 0, 0], &[0, 0, 141, 170, 0], &[0, 0, 0, 255, 0], &[0, 0, 0, 170, 85]],
+    );
+}
+
+/// 閉じた部分パスの破線（ADR-184）：部分パス全体が線なら開いた線として始めの点の両側に端を付け、隙間があれば最後の部分を
+/// 最初の部分へつなぐ（端を付けない）。
+#[test]
+fn closed_dashed_hairlines_follow_chrome() {
+    check_rows(
+        100,
+        100,
+        "<path d=\"M20.3 20.3 L60.3 25.3 L40.3 60.3 Z\" stroke-dasharray=\"200\" stroke-linecap=\"round\"/>",
+        19,
+        19,
+        &[&[15, 49, 13], &[41, 250, 242], &[0, 155, 100], &[0, 27, 228]],
+    );
+    check_rows(
+        100,
+        100,
+        "<polygon points=\"70.3,10.3 90.3,20.3 80.3,35.3\" stroke-dasharray=\"200\" stroke-linecap=\"round\"/>",
+        69,
+        9,
+        &[&[18, 35, 0], &[37, 252, 155], &[0, 186, 142], &[0, 83, 172]],
+    );
+    check_rows(
+        100,
+        100,
+        "<path d=\"M20.3 60.3 L80.6 70.2 L30.1 90.4 Z\" stroke-dasharray=\"11 4\" stroke-dashoffset=\"5\" stroke-linecap=\"round\"/>",
+        19,
+        59,
+        &[&[0, 30, 1], &[24, 213, 254], &[0, 208, 47], &[0, 90, 92]],
+    );
+}
+
 /// 細い線の見積もり ≥ 実際・範囲の描画が全体と同じ（ファズの `render` の約束。倍率と範囲を 8 通りずつ）：密な重なり（置く
 /// 回が矩形の画素を超える）・巨大な曲線と弧（3 次は 2048 個・弧は 4 部分 × 32 個 × 32 個まで）・キャンバスの外へ長く出る線・
 /// 破線と端・長さ 0・続く閉じ・グラデーションと据えた clip の下・mask・pattern の中・non-scaling・変形・pathLength。
@@ -137,6 +239,13 @@ fn hairlines_fit_estimates_and_regions() {
         // 箱で切る丸めで形を失う巨大な区間の破線と曲線
         "<path d=\"M-1e30 -1e30 L1e30 1e30 M-1e30 50 Q50 50 1e30 60 M50 -1e31 C60 0 40 100 50.5 1e31\" stroke-dasharray=\"3 2\" stroke-linecap=\"square\"/>".into(),
         "<path d=\"M-1e30 -1e30 L1e30 1e30 M1e30 50 Z M-3e9 -3e9 L3e9 3e9 M50 50 L1e300 1e300\" stroke-linecap=\"round\"/>".into(),
+        // 端で延ばした点がキャンバスの辺をまたぐ曲線と長さ 0 の区間（ADR-184）
+        "<path d=\"M10 10 Q10 -5 50 -0.4 M99.8 50 C100.3 50 100.3 50 100.3 60 M50 99.9 L50 99.9 Z M0.2 0.2 L0.2 0.2 M-0.3 40 Q-0.3 40 30 70\" stroke-linecap=\"square\"/>".into(),
+        format!("<path d=\"{}\" stroke-linecap=\"round\"/><path d=\"{}\" stroke-linecap=\"square\"/>", "M5 5 L5 5 Z ".repeat(600), "M7 7 Z M7 7 Q7 7 7 7 Z ".repeat(600)),
+        // conic の制御点が弧の外接矩形より大きく外へ出る巨大な弧・キャンバスの外から入る弧
+        "<path d=\"M-50 0.5 A1e4 1e4 0 0 1 150 0.5 M0 -1 A1e7 1e7 0 0 0 100 -1 M50 50 A49.9 49.9 0 1 1 50.1 50 M-10 50 A60 60 0 0 1 110 50\" stroke-linecap=\"round\"/>".into(),
+        // 閉じた部分パスの破線：全体が線なら開いた線として両端に端・隙間があればつなぐ
+        "<path d=\"M2 2 H98 V98 H2 Z M50 50 Q90 10 90 50 T 50 50 Z M20 20 A10 10 0 1 1 20.01 20 Z\" stroke-dasharray=\"1000\" stroke-linecap=\"round\"/><path d=\"M2 2 H98 V98 H2 Z M30 30 L70 35 L50 70 Z\" stroke-dasharray=\"7 3\" stroke-dashoffset=\"2\" stroke-linecap=\"square\"/>".into(),
     ];
     let defs = concat!(
         "<defs><linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"20\"><stop offset=\"0\" stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient>",

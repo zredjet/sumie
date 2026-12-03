@@ -1214,7 +1214,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
                 all_finite &= line.pts.iter().all(|p| p.finite());
                 match &dashes {
                     None => stroke_polyline(line, closed, &pen, &mut scratch, &b, &mut round, &mut sink),
-                    Some(d) => dash_polyline(line, closed, d, &mut buf, &mut hd, &b, None, &mut |piece, pc| {
+                    Some(d) => dash_polyline(line, closed, false, d, &mut buf, &mut hd, &b, None, &mut |piece, pc| {
                         stroke_polyline(piece, pc, &pen, &mut scratch, &b, &mut round, &mut sink)
                     }),
                 }

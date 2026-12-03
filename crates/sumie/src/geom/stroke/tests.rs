@@ -175,7 +175,7 @@ fn pieces_closed(pts: &[(f64, f64)], closed: bool, dashes: &[f64], offset: f64) 
     let v: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
     let d = Dashes::new(dashes, offset, &budget).unwrap().unwrap();
     let mut out = Vec::new();
-    dash_polyline(Poly::corners(&v), closed, &d, &mut buf, &mut head, &budget, None, &mut |s, c| {
+    dash_polyline(Poly::corners(&v), closed, false, &d, &mut buf, &mut head, &budget, None, &mut |s, c| {
         out.push((s.pts.to_vec(), c));
         Ok(())
     })
@@ -265,7 +265,7 @@ fn every_point_is_paid() {
     let mut buf = PolyBuf::new(&budget);
     let mut head = PolyBuf::new(&budget);
     let d = Dashes::new(&[1.0, 1e30], 0.0, &budget).unwrap().unwrap();
-    dash_polyline(Poly::corners(&v), false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
+    dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
     assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
     assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
     let same: Vec<Point> = vec![Point::new(1.0, 1.0); n];
@@ -296,12 +296,12 @@ fn huge_differences() {
     let mut head = PolyBuf::new(&budget);
     let v: Vec<Point> = far.iter().map(|&(x, y)| Point::new(x, y)).collect();
     let d = Dashes::new(&[1.0, 1.0], 0.0, &budget).unwrap().unwrap();
-    dash_polyline(Poly::corners(&v), false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
+    dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
     // 区間に比べて細かすぎる破線は境が多すぎるので、手間の上限で止まる（見積もりが先に断る）
     let v = [Point::new(1e17, 0.0), Point::new(2e17, 0.0)];
     let d = Dashes::new(&[1.0, 1.0], 0.0, &budget).unwrap().unwrap();
     let budget = Budget::new(Stage::Plan, 1 << 24, u64::MAX, &Never);
-    let r = dash_polyline(Poly::corners(&v), false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(()));
+    let r = dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(()));
     assert!(matches!(r, Err(Error::Limit(_))));
 }
 

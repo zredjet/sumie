@@ -234,7 +234,7 @@ pub(crate) trait LoopSink {
 }
 
 /// 点の向き（単位の長さ。長さ 0 なら None）。
-fn direction(a: Point, b: Point) -> Option<Point> {
+pub(crate) fn direction(a: Point, b: Point) -> Option<Point> {
     // 差を半分にしてから求め（どちらの点も有限なら差の半分は有限）、成分の大きさの最大で割ってから長さを求める（hypot も
     // あふれない。単位の 1 回目・2 回目のレビュー）
     let (dx, dy) = (b.x / 2.0 - a.x / 2.0, b.y / 2.0 - a.y / 2.0);
@@ -531,28 +531,22 @@ pub(crate) fn hair_cap_ext(pen: &Pen) -> f64 {
     }
 }
 
-/// 細い線の 1 本の部分パスの折れ線 `line`（描く座標系。`closed` なら閉じる）を区間に分けて `seg(a, b)` に渡す（ADR-183）。
-/// 続く同じ点はまとめる（`scratch` は置き場）。開いた折れ線は始めの点を始めの向きの逆へ、終わりの点を終わりの向きへ
-/// [`hair_cap_ext`] だけ延ばす（向きは [`stroke_polyline`] の端と同じ）。閉じた折れ線は閉じの区間を足し、端を作らない。点が
-/// 1 つにまとまる部分パス（長さ 0）は、端が butt でなければ横の区間 `p ± 延ばす長さ`。継ぎ目は作らない。区間ごとに
-/// `cost::OP_STEP` を払う（`seg` の中の手間は呼び手が払う）。
+/// 細い線の破線の部分の折れ線 `line`（描く座標系）を区間に分けて `seg(a, b)` に渡す（ADR-183・ADR-184）。続く同じ点は
+/// まとめる（`scratch` は置き場）。始めの点を始めの向きの逆へ、終わりの点を終わりの向きへ [`hair_cap_ext`] だけ延ばす
+/// （向きは [`stroke_polyline`] の端と同じ：破線が求めた接線・曲線の弦から外挿した向き・端の区間の向き）。点が 1 つに
+/// まとまる部分（長さ 0）は、端が butt でなければ横の区間 `p ± 延ばす長さ`。継ぎ目は作らない。区間ごとに `cost::OP_STEP`
+/// を払う（`seg` の中の手間は呼び手が払う）。
 pub(crate) fn hair_polyline(
     line: Poly<'_>,
-    closed: bool,
     pen: &Pen,
     scratch: &mut PolyBuf<'_>,
     budget: &Budget<'_>,
     seg: &mut dyn FnMut(Point, Point) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let pts = line.pts;
-    if pts.is_empty() || (pts.len() == 1 && !closed) {
+    if line.pts.len() < 2 {
         return Ok(());
     }
     dedup(line, scratch, budget)?;
-    if closed && scratch.len() > 1 && scratch.pts.last() == scratch.pts.as_slice().first() {
-        let n = scratch.len().saturating_sub(1);
-        scratch.truncate(n);
-    }
     scratch.start_dir = line.start_dir;
     scratch.end_dir = line.end_dir;
     let view = scratch.view();
@@ -567,15 +561,6 @@ pub(crate) fn hair_polyline(
         }
         return Ok(());
     }
-    if closed {
-        for i in 0..n {
-            budget.spend(cost::OP_STEP)?;
-            let (Some(&a), Some(&b)) = (v.get(i), v.get(ring_next(i, n))) else { continue };
-            seg(a, b)?;
-        }
-        return Ok(());
-    }
-    // 端の向き（[`stroke_polyline`] と同じ：書いた向き・曲線の弦から外挿した向き・端の区間の向き）
     budget.spend(cost::OP_STEP.saturating_mul(2))?;
     let second = v.get(1).copied().unwrap_or(first);
     let last = v.last().copied().unwrap_or(first);
@@ -837,13 +822,15 @@ pub(crate) type PieceFn<'f> = &'f mut dyn FnMut(Poly<'_>, bool) -> Result<(), Er
 pub(crate) type VisibleFn<'f> = &'f dyn Fn(Point, Point) -> Option<(f64, f64)>;
 
 /// 部分パスの折れ線 `pts` を破線に分け、線の部分ごとに `piece`（その部分の折れ線）を呼ぶ。`buf` は部分の点の置き場、
-/// `head` は閉じた部分パスの最初の部分を最後の部分につなぐための置き場（resvg・Chrome と同じ。ADR-92 (1)）。閉じた長さ 0 の
-/// 部分パスは描かない（Chrome と同じ）。区間の長さが有限でないか、境の足し算が進まなければ（破線の値が区間の長さに比べて
-/// 小さすぎる）、その部分パスの残りを分けない。
+/// `head` は閉じた部分パスの最初の部分を最後の部分につなぐための置き場（resvg・Chrome と同じ。ADR-92 (1)）。閉じた部分
+/// パスの全体が線なら閉じた線として描くが、`whole_open` なら始めの点で始まり終わる開いた線として描く（細い線。Chrome は
+/// 両端を延ばす。ADR-184）。閉じた長さ 0 の部分パスは描かない（Chrome と同じ）。区間の長さが有限でないか、境の足し算が
+/// 進まなければ（破線の値が区間の長さに比べて小さすぎる）、その部分パスの残りを分けない。
 #[allow(clippy::too_many_arguments, reason = "置き場を分けて渡す")]
 pub(crate) fn dash_polyline(
     line: Poly<'_>,
     closed: bool,
+    whole_open: bool,
     dashes: &Dashes<'_>,
     buf: &mut PolyBuf<'_>,
     head: &mut PolyBuf<'_>,
@@ -1080,7 +1067,7 @@ pub(crate) fn dash_polyline(
         // 最初の部分が終わらなかった（閉じた部分パスの全体が線）：閉じた線として描く（始めの角も継ぎ目。ADR-92 (1)・
         // Chrome と同じ。単位 1 の 2 回目のレビュー）。始めの点でちょうど終わり、続く隙間が 0 なら開いた線として描く
         if buf.len() > 1 {
-            if ends_at_start {
+            if ends_at_start || whole_open {
                 buf.end_dir = tangent(np.saturating_sub(1), 1.0)?;
                 piece(buf.view(), false)?;
             } else {

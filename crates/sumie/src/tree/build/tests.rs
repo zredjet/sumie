@@ -682,7 +682,7 @@ fn background_shorthand() {
 }
 
 /// 根の svg の background-color を描く（resvg・Chrome と同じ。ADR-97 (4)）。1 画素より細い線は 1 画素の線を太さの α で
-/// 描く（Chrome・resvg の細い線。ADR-97 (2)）。
+/// 描く（Chrome・resvg の細い線。ADR-183）。
 #[test]
 fn background_and_hairlines() {
     let a = alpha_at(
@@ -690,8 +690,8 @@ fn background_and_hairlines() {
     );
     assert_eq!((a(5, 5), a(25, 25)), (128, 255));
     let a = alpha_at(&svg("<path d=\"M10 50.5 H90\" stroke=\"black\" stroke-width=\"0.3\"/>"));
-    // 1 画素の幅で、α は太さ（0.3 × 255 ≈ 77）
-    assert!((70..=80).contains(&a(50, 50)), "{}", a(50, 50));
+    // 1 画素の幅で、α は太さ（255 × ⌊0.3 × 256⌋ ≫ 8 = 75。ADR-183）
+    assert_eq!(a(50, 50), 75);
     assert_eq!(a(50, 49), 0);
 }
 
