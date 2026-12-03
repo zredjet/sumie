@@ -405,3 +405,39 @@ fn rotated_cubics_decide_with_f32() {
     let inf = hair_map(&Transform { a: 1e-300, b: 0.0, c: 0.0, d: 1e-300, e: 0.0, f: 0.0 }, p(1e300, 1e300));
     assert!(inf.finite());
 }
+
+/// 式の項が `HAIR_MAP_TERM` を超える点は f64 で写す（ADR-187 (1)）：項が打ち消し合う点を f32 で写すと 1,000 画素ほどずれる。
+/// 項が上限の内なら f32 で写し、f64 の写しから 1/10 画素の内。
+#[test]
+fn large_terms_map_with_f64() {
+    let t = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -8_589_934_804.0, f: -8_589_934_804.0 };
+    let q = p(8_589_935_103.9, 8_589_935_104.1);
+    assert_eq!(hair_map(&t, q), hair_point(t.apply(q)));
+    assert!(near(hair_map(&t, q), Point::new(299.9, 300.1), 1e-5));
+    let t = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -100_000.0, f: 0.0 };
+    let q = p(100_101.43, 100.0);
+    let m = hair_map(&t, q);
+    assert_eq!(m, Point::new(f64::from((100_101.43f64 as f32) + (-100_000.0f32)), 100.0));
+    assert!(near(m, t.apply(q), 0.1));
+    let mut r = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..20000 {
+        let mut next = || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            (r >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let s = 131_072.0;
+        let t = Transform {
+            a: next() * 4.0 - 2.0,
+            b: next() * 4.0 - 2.0,
+            c: next() * 4.0 - 2.0,
+            d: next() * 4.0 - 2.0,
+            e: (next() * 2.0 - 1.0) * s,
+            f: (next() * 2.0 - 1.0) * s,
+        };
+        let q = p((next() * 2.0 - 1.0) * s / 2.0, (next() * 2.0 - 1.0) * s / 2.0);
+        let (m, f) = (hair_map(&t, q), t.apply(q));
+        assert!(near(m, f, 0.1), "{t:?} {q:?} {m:?} {f:?}");
+    }
+}

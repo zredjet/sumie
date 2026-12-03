@@ -520,30 +520,49 @@ fn long_hairlines_follow_chrome_tiles() {
 /// ≥ 実際と範囲の描画が全体と同じ（ADR-186 (1)。キャンバスは 3 × 3 のタイル）。
 #[test]
 fn tiled_hairlines_fit_estimates_and_regions() {
-    let mut seams = String::new();
-    for i in 0..200 {
-        let v = [254.0, 254.5, 255.0, 508.7, 509.0][i % 5] + f64::from(i as u32 % 7) * 0.013;
-        seams.push_str(&format!("M{v} {v} L{v} {v} M{} {v} L{} {} M{v} 3 V600 ", v - 3.0, v + 2.0, v + 0.4));
-    }
+    let seams = |n: usize, long: f64| {
+        let mut d = String::new();
+        for i in 0..n {
+            let v = [254.0, 254.5, 255.0, 508.7, 509.0][i % 5] + f64::from(i as u32 % 7) * 0.013;
+            d.push_str(&format!(
+                "M{v} {v} L{v} {v} M{} {v} L{} {} M{v} {} V{} ",
+                v - 3.0,
+                v + 2.0,
+                v + 0.4,
+                v - long,
+                v + long
+            ));
+        }
+        d
+    };
     let docs = [
-        format!("<path d=\"{seams}\" stroke-linecap=\"round\"/>"),
-        format!("<path d=\"{seams}\" stroke-linecap=\"square\" stroke-dasharray=\"0.7 0.4\"/>"),
+        format!("<path d=\"{}\" stroke-linecap=\"round\"/>", seams(200, 300.0)),
+        format!("<path d=\"{}\" stroke-linecap=\"square\" stroke-dasharray=\"0.7 0.4\"/>", seams(20, 6.0)),
         "<path d=\"M-100000 10.3 L100000 590.9 M0.3 10.3 L600.7 500.9 M-3e9 -2e9 L3e9 2.6e9 M254.5 -1e9 L255.5 1e9\"/>".into(),
         "<path d=\"M5 5 C900 0 -300 600 595 515 M10 500 Q300 -400 590 500 M300 260 A250 250 0 1 1 300.1 260\" stroke-dasharray=\"13 7\" stroke-linecap=\"round\"/>".into(),
         "<path d=\"M-1e30 -1e30 L1e30 1e30 M-1e30 254.6 Q50 254.6 1e30 255.4 M-5 -5 L605 525\" stroke-dasharray=\"3 2\" stroke-linecap=\"square\"/>".into(),
-        "<g transform=\"rotate(17 300 260) scale(1.3)\"><path d=\"M10 10 Q150 300 290 10 T 10 290 M200 195 H400\" stroke-width=\"0.7\" stroke-dasharray=\"5 3\"/></g><rect width=\"600\" height=\"520\" fill=\"url(#p)\" stroke=\"none\"/>".into(),
+        "<g transform=\"rotate(17 300 260) scale(1.3)\"><path d=\"M10 10 Q150 300 290 10 T 10 290 M200 195 H400\" stroke-width=\"0.4\" stroke-dasharray=\"5 3\"/></g><rect width=\"600\" height=\"520\" fill=\"url(#p)\" stroke=\"none\"/>".into(),
     ];
     let defs = "<defs><pattern id=\"p\" width=\"300\" height=\"300\" patternUnits=\"userSpaceOnUse\"><path d=\"M0 0 L300 300 M0 300 L300 0 M0 254.5 H300\" stroke=\"#000\" stroke-width=\"0.4\"/></pattern></defs>";
-    for body in &docs {
+    for (i, body) in docs.iter().enumerate() {
         let src = doc(600, 520, &format!("{defs}{body}"));
+        // 狙った道を通る：既定の上限で計画でき、タイル (0, 0) の外の符号を持つ細い線の辺がある（塗りの辺の向きは ±1、細い線の
+        // タイルの符号は 1 + tx · 2¹⁵ + ty。4 回目のレビューの中 2）
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let plan = d.build(&crate::Resources::NONE, &Never).unwrap().plan(&RenderOptions::DEFAULT, &Never).unwrap();
+        let codes = plan.edges.as_slice().iter().filter(|e| e.dir >= 2).count();
+        assert!(codes > 0, "{i}");
+        let mut reached = 0;
         for head in
             [[0u8, 0, 0, 0], [1, 3, 5, 7], [2, 40, 3, 20], [3, 0, 60, 9], [4, 7, 7, 7], [5, 90, 90, 1], [7, 1, 1, 50]]
         {
             let mut data = head.to_vec();
             data.extend_from_slice(src.as_bytes());
             let out = crate::fuzzing::render_ops(&data);
-            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {body}");
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {i}");
+            reached += usize::from(out.reached);
         }
+        assert!(reached >= 3, "{reached} {i}");
     }
 }
 
@@ -596,4 +615,70 @@ fn negative_hairline_ends_truncate_like_chrome() {
         0,
         &[&[0, 224, 31, 0], &[0, 124, 131, 0], &[0, 25, 230, 0]],
     );
+}
+
+/// 4 回目のレビューからの決め（ADR-187。scratchpad の f/r7）：タイルの描く矩形の原点を引いた座標で切り、丸め、1/64 画素に
+/// 切り捨てる（タイル (1, 1) の角をまたぐ線の、原点の手前 [−1, 0) の端が床とは違う。前は ±4）。座標 10 万ほどを変形で
+/// 打ち消す文書は f32 で写す（Chrome と同じ）。
+#[test]
+fn tile_local_truncation_and_f32_terms_follow_chrome() {
+    exact_rows(
+        300,
+        300,
+        "<path d=\"M245.127 247.182 L264.873 262.818\" stroke-linecap=\"round\"/>",
+        252,
+        252,
+        &[
+            &[123, 0, 0, 0, 0, 0, 0],
+            &[132, 176, 0, 0, 0, 0, 0],
+            &[0, 79, 230, 26, 0, 0, 0],
+            &[0, 0, 26, 230, 79, 0, 0],
+            &[0, 0, 0, 0, 176, 133, 0],
+            &[0, 0, 0, 0, 0, 122, 186],
+            &[0, 0, 0, 0, 0, 0, 69],
+        ],
+    );
+    exact_rows(
+        600,
+        300,
+        "<path d=\"M477.216 231.565 L540.784 277.435\"/>",
+        505,
+        252,
+        &[
+            &[120, 206, 22, 0, 0, 0, 0, 0],
+            &[0, 49, 233, 93, 0, 0, 0, 0],
+            &[0, 0, 0, 162, 164, 0, 0, 0],
+            &[0, 0, 0, 0, 93, 233, 49, 0],
+            &[0, 0, 0, 0, 0, 22, 206, 120],
+            &[0, 0, 0, 0, 0, 0, 0, 135],
+        ],
+    );
+    let m3 =
+        "<g transform=\"translate(-100000 0)\"><path d=\"M100101.43 100 V200 M100150.61 100 L100170.67 200\"/></g>";
+    exact_rows(300, 300, m3, 99, 100, &[&[0, 19, 236, 0], &[0, 19, 236, 0]]);
+    exact_rows(300, 300, m3, 148, 100, &[&[0, 0, 202, 53, 0], &[0, 0, 150, 105, 0]]);
+}
+
+/// 変形の項が大きく打ち消し合う細い線（4 回目のレビューの重大 1）：f32 で写すと点が 1,000 画素ほどずれ、f64 の点で測る
+/// 見積もりを外れた（計画が Limit、範囲の見積もりが全体の見積もりを超えた）。項が `HAIR_MAP_TERM` を超えれば f64 で写す
+/// （ADR-187 (1)。Chrome は座標を f32 で読むので何も描かず、sumie は f64 の点の短い破線を描く：ADR-187 (5) の既知の差）。
+#[test]
+fn cancelling_terms_fit_estimates() {
+    let path = "<path d=\"M8589935103.9 8589935103.9 L8589935104.1 8589935104.1\" stroke-dasharray=\"1 1\"/>";
+    for body in [
+        format!("<g transform=\"translate(-8589934804 -8589934804)\">{path}</g>"),
+        format!("<g transform=\"translate(-8589934804 -8589934804)\" opacity=\"0.5\">{path}</g>"),
+        format!(
+            "<g transform=\"translate(-8589934804 -8589934804)\">{}</g>",
+            path.replace(" stroke-dasharray=\"1 1\"", "")
+        ),
+    ] {
+        let src = doc(1200, 1200, &body);
+        for head in [[0u8, 0, 0, 0], [1, 3, 5, 7], [2, 40, 3, 20], [3, 0, 60, 9], [5, 90, 90, 1], [7, 1, 1, 50]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {body}");
+        }
+    }
 }

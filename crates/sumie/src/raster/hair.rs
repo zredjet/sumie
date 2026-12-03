@@ -2,7 +2,8 @@
 //! ものを照らして決めた。Skia のコードは読んでいない）。
 //!
 //! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの）ごとに、タイルの描く矩形を
-//!   1 画素広げた箱で切ってから（y、x の順。切った端の座標は f32 に丸める）、描く座標系の 1/64 画素の整数（0 への切り捨て）にし、
+//!   1 画素広げた箱で、描く矩形の原点を引いた座標で切ってから（y、x の順。切った端の座標は f32 に丸める）、1/64 画素の整数（0 への
+//!   切り捨て）にして原点を足し戻し、
 //!   そのタイルの中身の画素だけを置く（ADR-186 (1)）。pattern のタイルの中身は全体を 1 枚のタイルにする
 //! - 主軸は `|dx| > |dy|` なら x、ほかは y（45° は y）。主軸の列（y が主軸なら行）ごとに、列の中心での線の副軸の座標 `y`
 //!   を 16.16 の固定小数で求め（ADR-185：傾き `s = (dn · 2¹⁶) / dm` は 0 へ切り捨て、最初の列 `c₀ = ⌊m0 / 64⌋` は
@@ -27,9 +28,9 @@ use crate::geom::hairline::hair_point;
 /// 1 画素の 1/64 の単位。
 pub(crate) const HAIR_ONE: i64 = 64;
 
-/// 描く座標系の座標を 1/64 画素の整数に（0 への切り捨て。Chrome と同じ：負の座標は床でなく 0 の側へ。タイルの箱で切った
-/// あとなので負になるのは [−1, 0) だけ。ADR-186 (4)。キャンバスの辺（2²² 画素以下）の内で ±2²⁸ に収まる。念のため ±2³⁰ で
-/// 頭打ち）。
+/// タイルの描く矩形の原点からの座標を 1/64 画素の整数に（0 への切り捨て。Chrome と同じ：負の座標は床でなく 0 の側へ。
+/// タイルの箱で切ったあとなので、負になるのは原点の手前の [−1, 0) だけ。ADR-186 (4)・ADR-187 (2)。キャンバスの辺（2²²
+/// 画素以下）の内で ±2²⁸ に収まる。念のため ±2³⁰ で頭打ち）。
 fn hair_fixed(v: f64) -> i32 {
     const LIM: f64 = (1u64 << 30) as f64;
     let f = (v * HAIR_ONE as f64).trunc();
@@ -202,16 +203,24 @@ fn for_tiles(
     Ok(())
 }
 
-/// 区間 a → b をタイル (tx, ty) の描く矩形を 1 画素広げた箱で切った細い線の区間（y、x の順に切り、切った端の座標は
-/// [`hair_point`] で f32 に丸める。y0 ≤ y1 にそろえ、y が同じなら x0 ≤ x1）。箱にかからない区間・長さが 0 になる区間・
-/// 画素がタイルの中身とキャンバスにかからない区間は None。区間の向きは描き方を変えない。
+/// 区間 a → b をタイル (tx, ty) の描く矩形を 1 画素広げた箱で切った細い線の区間。Chrome はタイルを、描く矩形の原点
+/// (ox, oy) を引いた座標で描くので、その座標で y、x の順に切り、切った端を [`hair_point`] で f32 に丸め、1/64 画素の
+/// 整数（0 への切り捨て）にしてから、原点の 64 倍を足し戻す（ADR-186 (4)・ADR-187 (2)）。y0 ≤ y1 にそろえ、y が同じなら
+/// x0 ≤ x1。箱にかからない区間・長さが 0 になる区間・画素がタイルの中身とキャンバスにかからない区間は None。区間の向きは
+/// 描き方を変えない。
 fn tile_edge(a: Point, b: Point, g: &HairGrid, tx: i64, ty: i64) -> Option<Edge> {
     let (x0, x1) = g.raster(tx, g.w);
     let (y0, y1) = g.raster(ty, g.h);
-    let (p, q) = super::clip_y(a, b, y0 as f64 - 1.0, y1 as f64 + 1.0)?;
-    let (p, q) = super::clip_x(hair_point(p), hair_point(q), x0 as f64 - 1.0, x1 as f64 + 1.0)?;
+    let (ox, oy) = (x0 as f64, y0 as f64);
+    let local = |p: Point| Point::new(p.x - ox, p.y - oy);
+    let (p, q) = super::clip_y(local(a), local(b), -1.0, y1.saturating_sub(y0) as f64 + 1.0)?;
+    let (p, q) = super::clip_x(hair_point(p), hair_point(q), -1.0, x1.saturating_sub(x0) as f64 + 1.0)?;
     let (p, q) = (hair_point(p), hair_point(q));
-    let (x0, y0, x1, y1) = (hair_fixed(p.x), hair_fixed(p.y), hair_fixed(q.x), hair_fixed(q.y));
+    let fixed = |v: f64, o: i64| -> i32 {
+        let f = i64::from(hair_fixed(v)).saturating_add(o.saturating_mul(HAIR_ONE));
+        i32::try_from(f).unwrap_or(if f < 0 { i32::MIN } else { i32::MAX })
+    };
+    let (x0, y0, x1, y1) = (fixed(p.x, x0), fixed(p.y, y0), fixed(q.x, x0), fixed(q.y, y0));
     if x0 == x1 && y0 == y1 {
         return None;
     }

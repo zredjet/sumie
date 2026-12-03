@@ -585,9 +585,10 @@ pub(crate) fn hair_polyline(
         return Ok(());
     }
     budget.spend(cost::OP_STEP.saturating_mul(2))?;
-    let second = v.get(1).copied().unwrap_or(first);
+    // 端の向きを決める隣の点も同じに丸める（角の点はもう丸めてあり、丸めても変わらない。部分が 2 点なら隣は破線の境）
+    let second = v.get(1).map(|&p| hair_point(p)).unwrap_or(first);
     let last = v.last().map(|&p| hair_point(p)).unwrap_or(first);
-    let before_last = v.get(n.saturating_sub(2)).copied().unwrap_or(last);
+    let before_last = v.get(n.saturating_sub(2)).map(|&p| hair_point(p)).unwrap_or(last);
     let unit = |d: Option<Point>| d.and_then(|d| direction(Point::new(0.0, 0.0), d));
     let d0 = unit(view.start_dir)
         .or_else(|| curve_end_dir(view, true))

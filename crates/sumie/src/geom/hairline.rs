@@ -60,6 +60,12 @@ pub(crate) const HAIR_CUBIC_SPLIT_WORK: u64 = 1024;
 /// 0.2 画素・1 本の弦の長さで [`hair_curve_slack`] 以下（見積もりの見る箱の余白 2.5 画素と画素の届く 1.5 画素の差の内）。
 pub(crate) const HAIR_F32: f64 = 8192.0;
 
+/// [`hair_map`] が f32 で写す、式の項の絶対値の上限（2¹⁷。座標 10 万ほどの文書を Chrome と同じに写す）。項がみなこの内
+/// なら、f32 の写しは f64 の写しから、成分と点を f32 にする丸めと積と和の丸め（どれも相対 2⁻²⁴）を合わせて
+/// 12 × 2¹⁷ × 2⁻²⁴ < 1/10 画素しかずれない（f64 の点で測る見積もりの、外接の余白 0.4 と区間ごとの 3 列の内。破線の部分を
+/// 見る箱で選ぶのは計画も見積もりも f64 の点。ADR-187 (1)）。
+pub(crate) const HAIR_MAP_TERM: f64 = 131_072.0;
+
 /// 有限の正の数の天井を整数に（有限でないか大きすぎれば `u64::MAX`。負と 0 は 0）。
 fn ceil_count(x: f64) -> u64 {
     if x.is_nan() || x >= 1.8e19 {
@@ -86,10 +92,13 @@ pub(crate) fn hair_point(p: Point) -> Point {
 
 /// 細い線のユーザー単位の点 `p` を描く座標系に写す（ADR-186 (2)）。Chrome の Skia と同じく、点と変形の成分を f32 にし、
 /// `(a x + c y) + e`・`(b x + d y) + f` を f32 で求める（f32 にするので f64 の値と違いうるのは承知のうえ：determinism.md
-/// §2.6）。f64 で写した点の |座標| が [`HAIR_F32`] を超えるか、f32 の値が有限でなければ、f64 で写して [`hair_point`] で丸める。
+/// §2.6）。f64 で写した点の |座標| が [`HAIR_F32`] を超えるか、式の項（`a x`・`c y`・`e`・`b x`・`d y`・`f`）のどれかの
+/// 絶対値が [`HAIR_MAP_TERM`] を超えるか、f32 の値が有限でなければ、f64 で写して [`hair_point`] で丸める（項が大きく
+/// 打ち消し合うと f32 の値が f64 の値から大きくずれ、f64 で測る見積もりの外接と長さを外れる。ADR-187 (1)）。
 pub(crate) fn hair_map(t: &Transform, p: Point) -> Point {
     let q = t.apply(p);
-    if !(q.x.abs() <= HAIR_F32 && q.y.abs() <= HAIR_F32) {
+    let terms = [t.a * p.x, t.c * p.y, t.e, t.b * p.x, t.d * p.y, t.f];
+    if !(q.x.abs() <= HAIR_F32 && q.y.abs() <= HAIR_F32 && terms.iter().all(|v| v.abs() <= HAIR_MAP_TERM)) {
         return hair_point(q);
     }
     let k = |v: f64| v as f32;
