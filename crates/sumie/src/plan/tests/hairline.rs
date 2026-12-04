@@ -870,3 +870,200 @@ fn dense_hairline_dashes_are_estimated_closely() {
         assert!((1.0..=render_most).contains(&r), "描く段 {r} {body}");
     }
 }
+
+/// 細い線の節ごとの辺と回る列の見積もり（[`bound_node`] の辺の数と置く回数の半分）の和と、計画の細い線の項目の実際（辺の数と
+/// `cells`）の和：(辺の見積もり, 実際の辺, 列の見積もり, 実際の列)。全体の手間はほかの項のゆとりで下回りを隠すので、辺と列を
+/// 別に見る（ADR-192。単位 G の 1 回目のレビュー）。既定の上限で計画が断るなら None。
+fn hair_bounds(src: &str, scale: f64) -> Option<(u64, u64, u64, u64)> {
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+    let opts = RenderOptions { scale, limits: crate::limits::RenderLimits::DEFAULT };
+    let plan = t.plan(&opts, &Never).ok()?;
+    let canvas = PixelBox { x0: 0, y0: 0, x1: i64::from(plan.width), y1: i64::from(plan.height) };
+    let b = Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let (mut e_est, mut s_est) = (0, 0);
+    for n in t.nodes.as_slice() {
+        let bd = bound_node(&t, n, &DrawFrame::canvas(scale), canvas, Quality::DEFAULT, &b).unwrap();
+        if bd.hair {
+            e_est += bd.edges;
+            s_est += bd.hair_puts / 2;
+        }
+    }
+    let (mut e_act, mut s_act) = (0, 0);
+    for it in plan.items.as_slice().iter().filter(|it| it.is_hair()) {
+        e_act += u64::from(it.edges[1]);
+        s_act += it.cells;
+    }
+    Some((e_est, e_act, s_est, s_act))
+}
+
+/// 破線の細い線の辺と回る列の見積もり ≥ 実際を、節ごとの数で確かめる（ADR-191 (3) の項ごと。ADR-192）：タイルの境に沿う線・
+/// 境の角・階段・境をまたぐ曲線と 1 つのタイルに収まる曲線・閉じた矩形・遠い線を、破線と端と変形と倍率の組で。長い破線
+/// （`1000 0.01`）の 1 つのタイルに収まる円は曲線の中の角をまたぐ分（セルの点）が要る（消すと辺 27 < 32）。
+#[test]
+fn dashed_hairline_edges_and_columns_fit_node_bounds() {
+    let lines = [
+        "M0 254.5 H600 M-5 509 H605".to_string(),
+        "M254.5 0 V520 M509 -5 V525".to_string(),
+        "M0 0 L520 520 M0 509 L509 0 M253 0 L256 520".to_string(),
+        format!("M250 250{}", " h1 v1".repeat(60)),
+        format!("M254 0{}", " h1 v1 h-1 v1".repeat(40)),
+        "M0 255 Q300 250 600 258 M100 0 C300 600 400 -100 509 520".to_string(),
+        "M240 254 q3 3 6 0 t6 0 t6 0 ".repeat(10),
+        " M253 255 a2 2 0 1 0 4 0 a2 2 0 1 0 -4 0 m0 0".repeat(20),
+        "M10 255 H509 V510 H10 Z M-100000 254.5 H600".to_string(),
+    ];
+    let dashes = ["0.3 0.2", "0.05", "1 0", "0 0.3", "0.11 0.07 0.05", "3 2", "1 1", "1000 0.01"];
+    let frames = ["", "matrix(1 0 3 1 -500 0)", "scale(1 0.3)", "rotate(45 255 255)"];
+    let mut cases = Vec::new();
+    for (i, d) in lines.iter().enumerate() {
+        for (j, dash) in dashes.iter().enumerate() {
+            // 端と変形は組ごとに回す（全部の組は多すぎる）
+            let cap = ["butt", "round", "square"][(i + j) % 3];
+            let tf = frames[(i * 3 + j) % 4];
+            cases.push(format!(
+                "<g transform=\"{tf}\"><path d=\"{d}\" stroke-dasharray=\"{dash}\" stroke-linecap=\"{cap}\"/></g>"
+            ));
+        }
+    }
+    // レビューで狙った形：1 つのタイルに収まる長い破線の円（round・square）と多数の円、隙間 0 の直線、弦と同じ長さの破線の階段
+    for cap in ["round", "square"] {
+        cases.push(format!(
+            "<circle cx=\"100\" cy=\"100\" r=\"40\" stroke-dasharray=\"1000 0.01\" stroke-linecap=\"{cap}\"/>"
+        ));
+    }
+    cases.push(
+        (0..20)
+            .map(|i| {
+                format!(
+                    "<circle cx=\"{}\" cy=\"128\" r=\"{}\" stroke-dasharray=\"1000 0.01\"/>",
+                    128 + i % 3,
+                    20 + i * 5
+                )
+            })
+            .collect(),
+    );
+    cases.push(format!(
+        "<path d=\"M20 20{}\" stroke-dasharray=\"1000 0.01\" stroke-linecap=\"round\"/>",
+        " q3 3 6 0 t6 0".repeat(15)
+    ));
+    cases.push(
+        "<path d=\"M0 254.5 H600\" stroke-dasharray=\"1 0\"/><path d=\"M0.5 100.5 H600\" stroke-dasharray=\"1 0\"/>"
+            .into(),
+    );
+    cases.push(format!(
+        "<path d=\"M20.5 20.5{}\" stroke-dasharray=\"1 1\" stroke-linecap=\"round\"/>",
+        " h1 v1".repeat(100)
+    ));
+    cases.push(format!(
+        "<path d=\"M20.5 20.5{}\" stroke-dasharray=\"2 1\" stroke-linecap=\"square\"/>",
+        " h1 v1".repeat(100)
+    ));
+    cases.push(format!("<path d=\"M0 100.5{}\" stroke-dasharray=\"1 0 1 1\"/>", " h1".repeat(590)));
+    for body in &cases {
+        let src = doc(600, 520, body);
+        for scale in [1.0, 0.5, 2.0] {
+            let (ee, ea, se, sa) = hair_bounds(&src, scale).unwrap();
+            assert!(ee >= ea, "辺 {ee} < {ea}（倍率 {scale}）{body}");
+            assert!(se >= sa, "列 {se} < {sa}（倍率 {scale}）{body}");
+        }
+    }
+}
+
+/// 境の近くの破線の細い線を種つきの乱数で組み立て（ADR-191 (6) の乱数の試しの小さな形。ADR-192）、どの段も見積もり ≥ 実際・
+/// 範囲 = 全体の切り出しと、節ごとの辺と列の見積もり ≥ 実際を確かめる。
+#[test]
+fn random_dashed_hairlines_near_seams_fit_estimates() {
+    use sumie_testkit::chacha::ChaCha;
+    let num = |r: &mut ChaCha, lo: f64, hi: f64| lo + (hi - lo) * r.unit_f64();
+    let pt = |r: &mut ChaCha| {
+        if r.chance(1, 2) {
+            [254.0, 255.0, 509.0, 0.0, 600.0, 520.0][r.below(6) as usize] + num(r, -4.0, 4.0)
+        } else {
+            num(r, -50.0, 650.0)
+        }
+    };
+    let (mut reached, mut n) = (0, 0);
+    for seed in 0..120u64 {
+        let mut r = ChaCha::from_u64(seed);
+        let mut d = String::new();
+        for _ in 0..1 + r.below(3) {
+            d.push_str(&format!("M{:.3} {:.3} ", pt(&mut r), pt(&mut r)));
+            for _ in 0..1 + r.below(10) {
+                match r.below(7) {
+                    0 => d.push_str(&format!("L{:.3} {:.3} ", pt(&mut r), pt(&mut r))),
+                    1 => d.push_str(&format!("H{:.3} ", pt(&mut r))),
+                    2 => d.push_str(&format!("V{:.3} ", pt(&mut r))),
+                    3 => d.push_str(&format!(
+                        "Q{:.3} {:.3} {:.3} {:.3} ",
+                        pt(&mut r),
+                        pt(&mut r),
+                        pt(&mut r),
+                        pt(&mut r)
+                    )),
+                    4 => {
+                        let v: Vec<f64> = (0..6).map(|_| pt(&mut r)).collect();
+                        d.push_str(&format!(
+                            "C{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} ",
+                            v[0], v[1], v[2], v[3], v[4], v[5]
+                        ));
+                    }
+                    5 => {
+                        let rx = num(&mut r, 0.5, 40.0);
+                        let ry = rx * num(&mut r, 0.3, 1.0);
+                        let large = r.below(2);
+                        d.push_str(&format!("A{rx:.3} {ry:.3} 0 {large} 1 {:.3} {:.3} ", pt(&mut r), pt(&mut r)));
+                    }
+                    _ => d.push_str(&format!("l{:.3} {:.3} ", num(&mut r, -3.0, 3.0), num(&mut r, -3.0, 3.0))),
+                }
+            }
+            if r.chance(1, 3) {
+                d.push_str("Z ");
+            }
+        }
+        let dash = match r.below(6) {
+            0 => format!("{:.4}", num(&mut r, 0.001, 0.5)),
+            1 => format!("{:.4} {:.4}", num(&mut r, 0.0, 2.0), num(&mut r, 0.0, 2.0)),
+            2 => format!("{:.4} {:.4} {:.4}", num(&mut r, 0.0, 1.0), num(&mut r, 0.0, 1.0), num(&mut r, 0.0, 1.0)),
+            3 => "0 1".into(),
+            4 => format!("{:.4} 0", num(&mut r, 0.1, 3.0)),
+            _ => format!("{:.3} {:.3}", num(&mut r, 1.0, 30.0), num(&mut r, 0.0, 10.0)),
+        };
+        let cap = *r.pick(&["butt", "round", "square"]).unwrap();
+        let tf = *r
+            .pick(&[
+                "",
+                "rotate(17 300 260)",
+                "matrix(1 0 2 1 -300 0)",
+                "scale(0.5 1.7)",
+                "translate(0.37 0.61)",
+                "scale(1.3)",
+            ])
+            .unwrap();
+        let w = *r.pick(&["1", "0.5", "0.1"]).unwrap();
+        let off = num(&mut r, 0.0, 3.0);
+        let src = doc(
+            600,
+            520,
+            &format!(
+                "<g transform=\"{tf}\"><path d=\"{d}\" stroke-width=\"{w}\" stroke-dasharray=\"{dash}\" stroke-dashoffset=\"{off:.3}\" stroke-linecap=\"{cap}\"/></g>"
+            ),
+        );
+        for head in [[0u8, 0, 0, 0], [1, 3, 5, 7], [6, 2, 200, 4]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let (limits, rl) = (crate::limits::Limits::DEFAULT, crate::limits::RenderLimits::DEFAULT);
+            let out = crate::fuzzing::render_ops_limited(&data, &crate::Resources::NONE, &limits, &rl);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{seed} {head:?} {src}");
+            reached += usize::from(out.reached);
+            n += 1;
+        }
+        for scale in [1.0, 0.5] {
+            // 既定の上限で断る文書（極小の破線の長い線）は数えない（上の render_ops_limited が安全に断ることを確かめた）
+            let Some((ee, ea, se, sa)) = hair_bounds(&src, scale) else { continue };
+            assert!(ee >= ea && se >= sa, "{seed} 辺 {ee}/{ea} 列 {se}/{sa}（倍率 {scale}）{src}");
+        }
+    }
+    // 多くは描く段まで届く（境の近くの破線の細い線を試している）
+    assert!(reached * 10 >= n * 8, "{reached}/{n}");
+}
