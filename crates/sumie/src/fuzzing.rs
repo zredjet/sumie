@@ -859,6 +859,12 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
                 // デコーダの `size` の上限（見積もりの段で決まる。ADR-172 (2)。M3 の単位 G で生成器が画像を出すようになって
                 // 見つかった）
                 Err(Error::Limit(l)) if l.resource == Resource::ImageDecoder && l.stage == Stage::EstimateBuild => {}
+                // 木を作る段の手間・確保の見積もりが上限を超えた（`estimate_build` は木を作る段の前から断る。読む段の上限の内の
+                // 文書でも、参照の重なりで超えうる。M3 の長いファズの render_gen が見つけた。ADR-194 (2)）
+                Err(Error::Limit(l))
+                    if matches!(l.resource, Resource::Work | Resource::Memory)
+                        && l.stage == Stage::Build
+                        && l.needed > l.allowed => {}
                 Err(_) => {
                     out.check = Check::Violation("木の見積もりが思わぬ誤りを返した");
                     return out;

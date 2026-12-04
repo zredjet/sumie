@@ -262,6 +262,25 @@ fn document_with_decoder_size_limit() {
     assert!(out.error.is_none());
 }
 
+/// 読む段の上限の内の文書でも、木を作る段の手間の見積もりが上限を超えて `estimate_build` が断る（読む段の全体の確かめは
+/// 断りとして受ける。M3 の長いファズの render_gen が見つけた文書を縮めたもの。ADR-194 (2)）。fuzz/seeds/document にも置く。
+#[test]
+fn document_with_build_estimate_over_limit() {
+    let seeds = named_fuzz_seeds("document");
+    let doc = &seeds.iter().find(|(n, _)| n == "build-estimate-over-work.svg").unwrap().1;
+    let d = sumie::parse(doc, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
+    match d.estimate_build(&sumie::fuzzing::fuzz_resources(), &sumie::Never) {
+        Err(sumie::Error::Limit(l)) => {
+            assert!(matches!(l.resource, sumie::Resource::Work | sumie::Resource::Memory), "{l:?}");
+            assert_eq!(l.stage, sumie::Stage::Build);
+        }
+        r => panic!("{r:?}"),
+    }
+    let out = document_parse(doc);
+    assert_eq!(out.check, Check::Ok);
+    assert!(out.error.is_none());
+}
+
 /// 文書の構造の目印（変異で差し込む）。
 const DOC_DICT: &[&[u8]] = &[
     b"<use href=\"#r\"/>",
