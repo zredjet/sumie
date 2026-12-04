@@ -2125,11 +2125,14 @@ fn count_pass<'b>(
                         }
                         let from_use = is_use(top.node);
                         // 輪として取り除いた辺：1 度目は飛ばす。2 度目は、本当の輪でなければ先の 1 度目の数を足す（行き先へは
-                        // 入らない。本当の輪は M2 も描かない。ADR-87 (1)）
+                        // 入らない。本当の輪は M2 も描かない。ADR-87 (1)）。取り除いた clip-path・mask の参照は、木を作る段が
+                        // 使わない（中身を写さない。ADR-123 (1)）ので、2 度目も足さない（足すと見積もりが 1 万倍を超えてふくらむ。
+                        // ADR-195 (1)）
                         let removed = e.removed != 0;
                         let prev_t = match prev {
                             _ if !removed => None,
                             None => continue,
+                            Some(_) if matches!(e.kind, EDGE_CLIP | EDGE_MASK) => continue,
                             Some(p) if p.true_cycle(top.node, e.target, budget)? => {
                                 if e.kind == EDGE_USE && from_use {
                                     frame.content = NONE;

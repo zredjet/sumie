@@ -262,8 +262,9 @@ fn document_with_decoder_size_limit() {
     assert!(out.error.is_none());
 }
 
-/// 読む段の上限の内の文書でも、木を作る段の手間の見積もりが上限を超えて `estimate_build` が断る（読む段の全体の確かめは
-/// 断りとして受ける。M3 の長いファズの render_gen が見つけた文書を縮めたもの。ADR-194 (2)）。fuzz/seeds/document にも置く。
+/// 読む段と展開の数の上限の内の文書でも、木を作る段の手間の見積もりが上限を超えて `estimate_build` が断る（読む段の全体の
+/// 確かめは断りとして受ける。ADR-194 (2)）。300 点の path を use で 17 段倍々にした文書（展開の数 2¹⁹ 余り）。fuzz/seeds/document
+/// にも置く（1 回目のレビューの軽微 2。ADR-195 (3)）。
 #[test]
 fn document_with_build_estimate_over_limit() {
     let seeds = named_fuzz_seeds("document");
@@ -273,12 +274,31 @@ fn document_with_build_estimate_over_limit() {
         Err(sumie::Error::Limit(l)) => {
             assert!(matches!(l.resource, sumie::Resource::Work | sumie::Resource::Memory), "{l:?}");
             assert_eq!(l.stage, sumie::Stage::Build);
+            // 上限のきわでなく、はっきり超える（見積もりを詰めても種が断りの枝を通る）
+            assert!(l.needed / 10 * 9 > l.allowed, "{l:?}");
         }
         r => panic!("{r:?}"),
     }
     let out = document_parse(doc);
     assert_eq!(out.check, Check::Ok);
     assert!(out.error.is_none());
+}
+
+/// 輪として取り除いた clip-path・mask の参照は、木を作る段が使わないので、展開の数えの 2 度目でも足さない（M3 の長いファズの
+/// render_gen が見つけた文書を縮めたもの。規則で全部の要素に clip を付け、その clipPath の中身が use で木の全体を指す。前は
+/// 見積もりの手間が 21.5 億で既定の上限で断り、実際は 3 万足らず。1 回目のレビューの中 1。ADR-195 (1)）。fuzz/seeds/document にも置く。
+#[test]
+fn clip_cycles_are_not_counted_twice() {
+    let seeds = named_fuzz_seeds("document");
+    let doc = &seeds.iter().find(|(n, _)| n == "clip-use-whole-tree.svg").unwrap().1;
+    let d = sumie::parse(doc, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
+    let e = d.estimate_build(&sumie::fuzzing::fuzz_resources(), &sumie::Never).unwrap();
+    assert!(e.work < 50_000_000, "{e:?}");
+    // 木を作る段の見積もり ≥ 実際（ファズの上限で作り終える）と、読む段の全体の確かめ
+    let out = build_ops(doc);
+    assert_eq!(out.check, Check::Ok);
+    assert!(out.reached);
+    assert_eq!(document_parse(doc).check, Check::Ok);
 }
 
 /// 文書の構造の目印（変異で差し込む）。

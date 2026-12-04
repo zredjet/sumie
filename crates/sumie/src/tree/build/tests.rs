@@ -4417,6 +4417,8 @@ fn templates_without_users_fit_the_estimate() {
         format!(r##"{pat}<use stroke="url(#p)"/>"##),
         format!(r##"{pat}<use href="#nothere" fill="url(#p)"/>"##),
         format!(r##"{pat}<g id="e"/><use href="#e" fill="url(#p)"/>"##),
+        // href の鎖は型紙の印の付け方の確かめ（`template_paints` が鎖の両方の塗る要素を足すゆとりで、直しを外しても下回りは
+        // 見えない。ほかの 6 形は直しを外すと落ちる。1 回目のレビューの軽微 1。ADR-195 (2)）
         format!(r##"{pat}<pattern id="q" href="#p"/><use fill="url(#q)"/>"##),
         format!(r##"{mk}<use marker-start="url(#m)"/>"##),
         format!(r##"{mk}<g id="e"/><use href="#e" marker-end="url(#m)"/>"##),
