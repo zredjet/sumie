@@ -348,6 +348,12 @@ struct Counts {
     /// 主軸の列は 2 つのタイルで回りうる）
     hair_more: u64,
     hair_len_more: f64,
+    /// 破線の細い線の、弦ごとに選びうるタイルの矩形の中の弦の長さの和と、弦とタイルの組の数（[`HairTally::cover`]）と、
+    /// 1 つのタイルに収まる曲線の弦の数と、角でちょうど始まる部分の頭の切れ端が選ぶタイルの数（ADR-191）
+    hair_cover: f64,
+    hair_windows: u64,
+    hair_cell_pts: u64,
+    hair_stubs: u64,
     /// 細い線の計画が歩く弦（描く座標系の f32 の点）の長さの和の上限（線分は写した点の距離、曲線は制御多角形と弦ごとの
     /// f32 のずれ）。破線の部分の数を、f64 の長さでなくこれで数える（f32 の丸めは短い区間を何十倍にも延ばしうる。ADR-188 (2)）
     hair_len: f64,
@@ -598,22 +604,22 @@ fn arc_turning(pen: &Pen, t: &Turning) -> f64 {
 
 /// 節を数える。`t` は描く座標系への変形、`stroke_space` は線を作る座標系への変形（ユーザー単位なら単位の行列）。細い線
 /// （`flat` が [`Flat::Hair`]）は区間を描く座標系の曲線にして数え（[`hair_seg_count`]）、`hair` はその端を延ばす長さと
-/// タイルの格子。
+/// タイルの格子と、破線の部分のタイルの数を弦ごとに数えるか（[`HairTally::cover`]）。
 #[allow(clippy::too_many_arguments, reason = "数えの箱と平坦化の仕方を分けて渡す")]
 fn count(
     path: PathRef<'_>,
     t: &Transform,
     stroke_space: &Transform,
     flat: Flat,
-    hair: (f64, &HairGrid),
+    hair: (f64, &HairGrid, bool),
     reach: f64,
     view: &View,
     band: &View,
     stroke: bool,
     budget: &Budget<'_>,
 ) -> Result<Counts, Error> {
-    let (hair_ext, grid) = hair;
-    let sp = HairSpace { view, grid, reach };
+    let (hair_ext, grid, dashed) = hair;
+    let sp = HairSpace { view, grid, reach, dashed, stub_ext: if dashed { hair_ext } else { 0.0 } };
     let hair = flat == Flat::Hair;
     let mut ends = HairEnds::new(hair_ext);
     let mut c = Counts::default();
@@ -891,6 +897,10 @@ struct HairSpace<'a> {
     view: &'a View,
     grid: &'a HairGrid,
     reach: f64,
+    /// 破線の部分のタイルの数を弦ごとに数えるか（[`HairTally::cover`]）と、角でちょうど始まる部分の頭の切れ端の長さ
+    /// （端が butt なら 0。[`HairTally::stubs`]）
+    dashed: bool,
+    stub_ext: f64,
 }
 
 /// 細い線の曲線の数え（分ける数・conic の木の節・見る箱にかかる弦の長さと数・巨大な曲線の弦・タイルで切った辺の 1 本を
@@ -907,6 +917,15 @@ struct HairTally {
     len_more: f64,
     /// 弦（見る箱の外も）の長さの和の上限（[`Counts::hair_len`]）
     len_all: f64,
+    /// 破線の部分のタイルの数を抑える量（ADR-191）：弦ごとの、選びうるタイルの矩形の中の弦の長さの和
+    /// （[`crate::raster::hair::hair_tile_cover`]。1 つのタイルに収まる曲線は全体の長さ）と、弦（収まる曲線は曲線）と
+    /// タイルの組の数と、収まる曲線の弦の数
+    cover: f64,
+    windows: u64,
+    cell_pts: u64,
+    /// 角でちょうど始まる部分の頭の切れ端（弦の始めの点から横へ端の延びの長さ。角ごとに 1 つまで。ADR-185）が選ぶタイルの
+    /// 数の上限（弦ごとに、切れ端が 1 つのタイルに収まれば 1、ほかは 4。ADR-191）
+    stubs: u64,
 }
 
 impl HairTally {
@@ -929,6 +948,15 @@ impl HairTally {
             self.more = self.more.saturating_add(m);
             self.len_more += len;
         }
+        if sp.dashed {
+            let (l, k) = crate::raster::hair::hair_tile_cover(a, b, sp.grid, budget)?;
+            self.cover += l;
+            self.windows = self.windows.saturating_add(k);
+            if sp.stub_ext > 0.0 {
+                let one = sp.grid.one_cell([a.x, a.y, a.x + sp.stub_ext, a.y], HAIR_CELL_SLACK);
+                self.stubs = self.stubs.saturating_add(if one { 1 } else { 4 });
+            }
+        }
         Ok(())
     }
 
@@ -944,6 +972,10 @@ impl HairTally {
             more: self.more.max(o.more),
             len_more: math::max(self.len_more, o.len_more),
             len_all: math::max(self.len_all, o.len_all),
+            cover: math::max(self.cover, o.cover),
+            windows: self.windows.max(o.windows),
+            cell_pts: self.cell_pts.max(o.cell_pts),
+            stubs: self.stubs.max(o.stubs),
         }
     }
 }
@@ -987,6 +1019,10 @@ fn hair_seg_count(
     c.hair_more = c.hair_more.saturating_add(tally.more);
     c.hair_len_more += tally.len_more;
     c.hair_len += tally.len_all;
+    c.hair_cover += tally.cover;
+    c.hair_windows = c.hair_windows.saturating_add(tally.windows);
+    c.hair_cell_pts = c.hair_cell_pts.saturating_add(tally.cell_pts);
+    c.hair_stubs = c.hair_stubs.saturating_add(tally.stubs);
     Ok(tally.n)
 }
 
@@ -1047,6 +1083,15 @@ fn hair_tally(c: &mut Counts, cs: &HairCurves, sp: &HairSpace<'_>, budget: &Budg
                         prev = p;
                         Ok(())
                     })?;
+                } else if sp.dashed {
+                    // 弦の区間はどれも 1 つのタイルだけを選ぶ：曲線の歩きの長さの上限を 1 つの組にし、部分が曲線の中の角を
+                    // またぐ分を弦の数で足す（ADR-191）
+                    tally.cover += poly + n as f64 * slack;
+                    tally.windows = tally.windows.saturating_add(1);
+                    tally.cell_pts = tally.cell_pts.saturating_add(n);
+                    if sp.stub_ext > 0.0 {
+                        tally.stubs = tally.stubs.saturating_add(n);
+                    }
                 }
                 tally.len_in += poly + n as f64 * slack;
                 tally.segs_in = tally.segs_in.saturating_add(1);
@@ -1461,12 +1506,14 @@ fn bound_node(
     let hair = has_stroke && mode.hair;
     let flat = if hair { Flat::Hair } else { Flat::Tol(q.tol) };
     let grid = f.hair_grid(canvas);
-    let c =
-        count(path, &t, &stroke_space, flat, (hair_cap_ext(&pen), &grid), reach_dev, &view, &band, has_stroke, budget)?;
+    // 破線の細い線の部分のタイルの数を弦ごとに数える（pathLength のない破線。ADR-191）
+    let dashed = hair && n.flags & PATH_LENGTH_ZERO == 0 && n.path_length <= 0.0 && !tree.dash_list(n).is_empty();
+    let hp = (hair_cap_ext(&pen), &grid, dashed);
+    let c = count(path, &t, &stroke_space, flat, hp, reach_dev, &view, &band, has_stroke, budget)?;
     // 計画（[`stroke_edges`]）が pathLength の倍を測る条件と同じ
     let measure = has_stroke && n.path_length > 0.0 && !tree.dash_list(n).is_empty();
     let ct = if hair && (has_fill || measure) {
-        count(path, &t, &stroke_space, Flat::Tol(q.tol), (0.0, &grid), reach_dev, &view, &band, false, budget)?
+        count(path, &t, &stroke_space, Flat::Tol(q.tol), (0.0, &grid, false), reach_dev, &view, &band, false, budget)?
     } else {
         c
     };
@@ -1551,6 +1598,15 @@ fn bound_node(
         // する（ユーザー単位で作る線は ⌈pathLength / 合計⌉、描く座標系で作る線は変形の最大の倍 ÷ 破線の長さ 1 の倍を掛ける。
         // 箱の効き目は数えない。単位 1・2 のレビュー）
         let half_k = (dashes.len() as u64).saturating_add(1).max(2) / 2;
+        // 1 周の線の部分の数と、1 周の長さ ÷ 合計：細い線の奇数個の破線は 2 度並べた並び（合計の 2 倍）の 1 周に k 個（合計
+        // ごとに ⌈k / 2⌉ 個と数えると、1 個の破線を 2 倍に数える。ADR-191）。ほかは合計ごとに ⌈k / 2⌉ 個
+        let odd = hair && dashes.len() % 2 == 1;
+        let (k_on, cycle) = if odd { (dashes.len() as u64, 2.0) } else { (half_k, 1.0) };
+        // 見えない所を飛ばす前後の余白（合計の 16 倍）の周の数
+        let margin: u64 = if odd { 8 } else { 16 };
+        // 描く座標系の 1 周の長さの下限と、歩きの長さの刻みを描く座標系の長さにする倍の上限（要素の座標系で区切る線は
+        // 変形の最大の倍 ÷ 最小の倍）（pathLength のない破線。弦ごとのタイルの数え（ADR-191）に使う）
+        let mut cycle_dev: Option<(f64, f64)> = None;
         let (dash_pieces, dash_vis) = if dashes.is_empty() || total.is_nan() || total <= 0.0 {
             (0, 0)
         } else if n.path_length > 0.0 {
@@ -1558,8 +1614,9 @@ fn bound_node(
             let sig = if mode.device && mode.dash_metric.is_none() { t.max_scale() / mode.dash_unit } else { 1.0 };
             // 細い線は計画が倍を歩きの長さで決めうるので、その分の倍を掛ける（ADR-188 (3)）
             let slack = if hair { HAIR_PATH_LENGTH_SLACK } else { 1.0 };
-            let all = up(n.path_length * sig * slack / total).saturating_add(s.saturating_mul(2)).saturating_add(1);
-            let all = all.saturating_mul(half_k);
+            let all =
+                up(n.path_length * sig * slack / (cycle * total)).saturating_add(s.saturating_mul(2)).saturating_add(1);
+            let all = all.saturating_mul(k_on);
             (all, all)
         } else {
             // 描く座標系の周期の下限（要素の座標系で区切る細い線は、変形の最小の倍 |det| ÷ 最大の倍）
@@ -1575,30 +1632,39 @@ fn bound_node(
             } else {
                 // 細い線は計画が歩く f32 の弦の長さで数える（f64 の長さより長くなりうる。ADR-188 (2)）
                 let walk_len = if hair { math::max(c.len_stroke, c.hair_len) } else { c.len_stroke };
-                let all = up(walk_len / period).saturating_add(s.saturating_mul(2)).saturating_add(1);
-                let vis = up(c.len_stroke_in / period).saturating_add(c.segs_in.saturating_mul(2)).saturating_add(1);
+                let cyc = cycle * period;
+                let stretch = if mode.dash_metric.is_some() { t.max_scale() / (period / total) } else { 1.0 };
+                cycle_dev = Some((cyc, stretch));
+                let all = up(walk_len / cyc).saturating_add(s.saturating_mul(2)).saturating_add(1);
+                let vis = up(c.len_stroke_in / cyc).saturating_add(c.segs_in.saturating_mul(2)).saturating_add(1);
                 // 計画は見えない所を周期ごとに飛ばすので、歩くのは見える分と、区間ごとに飛ばす前後の余白（2 周期ずつと
                 // 端数。奇数個を 2 度並べた周期は合計の 2 倍なので 16 周期で覆う）だけ（ADR-30 (4)）
-                let walked = vis.saturating_add(v.saturating_mul(16));
-                (all.min(walked).saturating_mul(half_k), vis.min(all).saturating_mul(half_k))
+                let walked = vis.saturating_add(v.saturating_mul(margin));
+                (all.min(walked).saturating_mul(k_on), vis.min(all).saturating_mul(k_on))
             }
         };
         // 計画が破線の並びを断って実線にしても足りるように、部分パスの数を下限にする
         let pieces_n = if dash_pieces > 0 { dash_vis.max(s) } else { s };
         if hair {
             // 細い線（ADR-183）：区間ごとに画素を置く。区間の数は、部分パスごとに点の数（閉じの区間を含む）と、長さ 0 の
-            // 部分パスの横の区間、破線の部分ごとに境の 2 つ
-            let e = v.saturating_add(s.saturating_mul(2)).saturating_add(dash_pieces.saturating_mul(2));
+            // 部分パスの横の区間。破線は部分ごとに 1 つと、部分がまたぐ角ごとに 1 つ（部分の区間は弦の上の互いに重ならない
+            // 部分なので、弦と部分の組は部分の数と角の数の和まで）と、角でちょうど始まる部分の頭の長さ 0 の切れ端（端が butt
+            // でなければ。角ごとに 1 つまで。ADR-185）（ADR-191。前は部分ごとに 2 つ）
+            let caps = hair_cap_ext(&pen) > 0.0;
+            let stubs = if caps { v.min(dash_pieces) } else { 0 };
+            let e = v.saturating_add(s.saturating_mul(2)).saturating_add(dash_pieces).saturating_add(stubs);
             // 回る列：見る箱にかかる弦の長さ（描く座標系）と端の延び（部分ごとに 1 画素まで）と、見る箱にかかる区間ごとに端の
-            // 列と丸めの 3。見る箱（キャンバスから 2 画素より外）にかからない区間は、キャンバスの画素を置かない。破線の部分は
-            // 弦を 2 か所で切るので、見える部分ごとに区間が 2 つ増える
+            // 列と丸めの 3。見る箱（キャンバスから 2 画素より外）にかからない区間は、キャンバスの画素を置かない。破線の見る箱に
+            // かかる区間は、見える部分ごとに 1 つと、見る箱にかかる弦ごとに 1 つ（部分がまたぐ角）と、見る箱の中の角で始まる
+            // 部分の切れ端（ADR-191）
             // 区間の数も超えない（続く閉じは弦に数えても区間を作らない）
-            let edges_in = c
-                .pts_in
-                .saturating_add(s.saturating_mul(2))
-                .saturating_add(dash_vis.saturating_mul(2))
-                .saturating_add(pieces_n)
-                .min(e);
+            let stubs_in = if caps { c.pts_in.saturating_add(s).min(dash_vis) } else { 0 };
+            let edges_in = if dash_pieces == 0 {
+                c.pts_in.saturating_add(s.saturating_mul(2)).saturating_add(pieces_n)
+            } else {
+                c.pts_in.saturating_add(s.saturating_mul(2)).saturating_add(dash_vis).saturating_add(stubs_in)
+            }
+            .min(e);
             // 巨大な区間（[`hair_huge`]）は、箱で切る丸めで形を失って弦の長さと違う区間になりうるので、区間ごとに節の箱の
             // 長い辺の列と端の 3 を回るとみなす（区間の列は項目の矩形の内）。破線の部分の数は弦の長さで抑えられないので、
             // 巨大な区間のある破線の線はすべての区間で
@@ -1626,12 +1692,41 @@ fn bound_node(
             let diag = canvas.width().saturating_add(canvas.height()) as f64 + 4.4;
             let more = more.saturating_add(huge.saturating_mul(crate::raster::hair::hair_tile_generic(1, diag)));
             let twice = if huge > 0 { 2 } else { 1 };
+            // 区間（タイルで切る前）の数と、タイルで切った辺の数
+            let segs = e;
             let e = e.saturating_add(more);
             let edges_in = edges_in.saturating_add(more);
             let steps = up(c.len_stroke_in + pieces_n as f64)
                 .saturating_add(up(len_more))
                 .saturating_add(edges_in.saturating_mul(3))
                 .saturating_add(huge.saturating_mul(rows.max(width).saturating_mul(twice).saturating_add(3)));
+            // 破線の部分の辺は、弦とタイルの組ごとにも数える（ADR-191）：部分の区間は弦の上の互いに重ならない部分（端の延びと
+            // 丸めは 0.6 画素の内）なので、弦の区間がタイルを選ぶなら、延ばす前の部分は弦のそのタイルの矩形の中の部分
+            // （[`crate::raster::hair::hair_tile_cover`]。長さ L）にかかる。長さ L にかかる部分は (L ÷ 1 周 ＋ 2) × 1 周の部分の
+            // 数まで。破線の境が f32 の長さで角に寄る分（部分パスの頭からの長さの f32 の刻み。歩きの長さの 2⁻²² 倍まで）を組
+            // ごとに L に足す。1 つのタイルに収まる曲線は曲線を 1 つの組にして、曲線の中の角をまたぐ分を弦の数で足す。角で
+            // 始まる部分の切れ端（長さ 0.5 画素まで）は弦の始めの点ごとに数えたタイル（[`HairTally::stubs`]）と、見える部分
+            // ごとに 4 つの小さい方。回る列は辺ごとに矩形の中の長さと端の延びの 1 と端の列と丸めの 2 まで（角に寄った境は部分を
+            // 刻みまで延ばす）。巨大な区間（[`hair_huge`]）のある線は数えない
+            let (e, steps) = match cycle_dev {
+                Some((cyc, stretch))
+                    if dash_pieces > 0 && c.hair_huge == 0 && cyc.is_finite() && cyc > 0.0 && stretch.is_finite() =>
+                {
+                    let walk_len = math::max(c.len_stroke, c.hair_len);
+                    let w = c.hair_windows;
+                    let snap = walk_len * (1.0 / (1u64 << 22) as f64);
+                    let cover = up((c.hair_cover + w as f64 * snap) / cyc)
+                        .saturating_add(w.saturating_mul(2))
+                        .saturating_mul(k_on)
+                        .saturating_add(c.hair_cell_pts)
+                        .saturating_add(c.hair_stubs.min(stubs_in.saturating_mul(4)));
+                    // 角に寄った境は部分を歩きの長さの f32 の刻み（描く座標系では変形の倍の比を掛けたもの）まで延ばす
+                    let cover_steps =
+                        up(c.hair_cover + cover as f64 * snap * stretch).saturating_add(cover.saturating_mul(3));
+                    (e.min(cover), steps.min(cover_steps))
+                }
+                _ => (e, steps),
+            };
             // 列ごとに 2 画素まで置く
             let puts = steps.saturating_mul(2);
             // pathLength の長さを測る平坦化（許容の誤差で分ける：`ct`）
@@ -1681,8 +1776,10 @@ fn bound_node(
                     0
                 })
                 .saturating_add(dash_pts.saturating_mul(cost::OP_STEP.saturating_mul(2)))
-                // 部分ごとの端の向き、区間ごとの払いと辺の足し、選ぶタイル（辺の数以下）、項目の矩形と回る列の数、並べ替え
+                // 部分ごとの端の向き、区間ごとの払いと辺の足し、選ぶタイル（辺の数以下）、項目の矩形と回る列の数、並べ替え。
+                // タイルを選ばない区間（キャンバスを 1.1 画素広げた箱の外）は区間ごとの払いだけ
                 .saturating_add(pieces_n.saturating_mul(cost::OP_STEP.saturating_mul(2)))
+                .saturating_add(segs.saturating_sub(e).saturating_mul(cost::PLAN_EDGE.saturating_add(cost::OP_STEP)))
                 .saturating_add(e.saturating_mul(
                     EDGE_WORK.saturating_add(cost::OP_STEP).saturating_add(HAIR_SEGMENT).saturating_add(HAIR_TILE),
                 ))

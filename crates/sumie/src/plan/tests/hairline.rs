@@ -784,3 +784,89 @@ fn small_circle_path_lengths_measure_the_hairline_walk() {
         assert!(sum <= most, "半径 {r}：Chrome との差の和 {sum} > {most}");
     }
 }
+
+/// 破線の細い線の辺を弦とタイルの組ごとに数える見積もり（ADR-191）が、タイルの境に沿う線・境の角を通る線・角でちょうど
+/// 始まる部分・長さ 0 の部分・奇数個の破線・境をまたぐ曲線と 1 つのタイルに収まる曲線・歪める変形・長い歩き（境が
+/// f32 の長さで角に寄る）でも、見積もり ≥ 実際。
+#[test]
+fn dashed_hairline_tiles_fit_estimates() {
+    let along = |y: f64| format!("M0 {y} H600 M{y} 0 V520 ");
+    let seams: String = [254.0, 254.5, 255.0, 255.5, 256.9, 508.4, 509.0, 510.2].iter().map(|&v| along(v)).collect();
+    let stairs: String = " h10 v10 h-10 v10".repeat(40);
+    let docs = [
+        // タイルの境に沿う線（部分ごとに 2 つのタイル）と境の角を通る斜めの線
+        format!("<path d=\"{seams}\" stroke-dasharray=\"0.3 0.2\" stroke-linecap=\"round\"/>"),
+        format!("<path d=\"{seams}\" stroke-dasharray=\"0.05\" stroke-linecap=\"square\"/>"),
+        format!("<path d=\"{seams}\" stroke-dasharray=\"0 0.7\" stroke-linecap=\"round\"/>"),
+        "<path d=\"M200 200 L310 310 M560 460 L200 200 M509 0 L509.3 520 M0 255.2 L600 254.8\" stroke-dasharray=\"0.11 0.07 0.05\" stroke-linecap=\"square\"/>".into(),
+        // 角でちょうど始まる部分（10 10・0 10）と隙間 0 の破線を、境の上の階段で
+        format!(
+            "<path d=\"M250 250{stairs}\" stroke-dasharray=\"10 10\" stroke-linecap=\"round\"/><path d=\"M500 249.5{stairs}\" stroke-dasharray=\"0 10\" stroke-linecap=\"square\"/><path d=\"M250 505{stairs}\" stroke-dasharray=\"10 0\" stroke-linecap=\"round\"/>"
+        ),
+        // 境をまたぐ曲線と、1 つのタイルに収まる小さな曲線の多数と、境の角に中心を置く円
+        format!(
+            "<path d=\"M0 255 Q300 250 600 258 M100 0 C300 600 400 -100 509 520\" stroke-dasharray=\"0.2 0.1\" stroke-linecap=\"round\"/><path d=\"{}\" stroke-dasharray=\"0.07\"/><circle cx=\"255\" cy=\"255\" r=\"3\" stroke-dasharray=\"0.01 0.02\" stroke-linecap=\"square\"/><circle cx=\"509\" cy=\"255\" r=\"40\" stroke-dasharray=\"0.3\"/>",
+            "M100 100 q3 3 6 0 t6 0 t6 0 ".repeat(30)
+        ),
+        // 境の上の破線と、1 つのタイルに収まる小さな円の多数（部分が円の中の角をまたぐ）を同じ path に
+        format!(
+            "<path d=\"M0 254.9 H600{}\" stroke-dasharray=\"5 0.01\" stroke-linecap=\"round\"/>",
+            " M100 100 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0 m3 0".repeat(300)
+        ),
+        // 閉じた部分パス（全体が線・隙間あり）を境の上に
+        "<path d=\"M10 255 H509 V510 H10 Z M255 10 L400 255 L255 400 Z\" stroke-dasharray=\"1000\" stroke-linecap=\"round\"/><path d=\"M10 255 H509 V510 H10 Z\" stroke-dasharray=\"0.7 0.3\" stroke-dashoffset=\"0.45\" stroke-linecap=\"square\"/>".into(),
+        // 歪める変形（要素の座標系の長さで区切る）と縮める変形
+        "<g transform=\"matrix(1 0 3 1 -500 0)\"><path d=\"M0 255 H600 M170 0 V520\" stroke-width=\"0.3\" stroke-dasharray=\"0.1 0.1\" stroke-linecap=\"round\"/></g><g transform=\"scale(0.01 1)\"><path d=\"M0 255.3 H60000\" stroke-dasharray=\"30 20\" stroke-linecap=\"square\"/></g>".into(),
+        // 長い歩き：遠くから来て境の上の角を通る（境が f32 の長さで角に寄る）
+        "<path d=\"M-1000000 255 H300 V400 H509 V0\" stroke-dasharray=\"0.01 0.01\" stroke-linecap=\"round\"/><path d=\"M-3000000 254.5 H254.5 V600\" stroke-dasharray=\"0.3\" stroke-linecap=\"square\"/>".into(),
+    ];
+    for (i, body) in docs.iter().enumerate() {
+        let src = doc(600, 520, body);
+        let mut reached = 0;
+        for head in [[0u8, 0, 0, 0], [1, 3, 5, 7], [2, 40, 3, 20], [3, 0, 60, 9], [5, 90, 90, 1], [7, 1, 1, 50]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let (limits, rl) = (crate::limits::Limits::DEFAULT, crate::limits::RenderLimits::DEFAULT);
+            let out = crate::fuzzing::render_ops_limited(&data, &crate::Resources::NONE, &limits, &rl);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {i}");
+            reached += usize::from(out.reached);
+        }
+        assert!(reached >= 3, "{reached} {i}");
+    }
+}
+
+/// 密な破線の細い線の見積もりは、実際の手間に近い（ADR-191。前は計画で 4〜5 倍、描く段で 10 倍ほど。弦とタイルの組ごとに
+/// 数える前の式に戻すと超える）。タイルの境に沿う線と斜めの線、奇数個の破線（2 度並べた 1 周に数える）。
+#[test]
+fn dense_hairline_dashes_are_estimated_closely() {
+    let cases = [
+        (
+            "<path d=\"M0 10 L600 300 M0 255 H600 M300 0 V520 M0 520 L600 0\" stroke-width=\"0.5\" stroke-dasharray=\"3 2\"/>",
+            1.4,
+            1.6,
+        ),
+        (
+            "<path d=\"M0 10 L600 300 M0 255 H600 M300 0 V520 M0 520 L600 0\" stroke-dasharray=\"0.7\" stroke-linecap=\"round\"/>",
+            1.4,
+            1.6,
+        ),
+        ("<path d=\"M5 5 L595 515 M509 0 V520\" stroke-dasharray=\"0.05 0.05\" stroke-linecap=\"square\"/>", 1.4, 1.6),
+    ];
+    for (body, plan_most, render_most) in cases {
+        let src = doc(600, 520, body);
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+        let mut pw = crate::doc::Watch::default();
+        let plan = t.plan_watch(&RenderOptions::DEFAULT, crate::plan::Quality::DEFAULT, &Never, &mut pw).unwrap();
+        let (w, h) = (plan.width, plan.height);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut rw = crate::doc::Watch::default();
+        let rect = PixelRect { x: 0, y: 0, width: w, height: h };
+        let mut pm = PixmapMut::new(&mut px, w, h, (w * 4) as usize).unwrap();
+        plan.render_region_watch(rect, &mut pm, &Never, &mut rw).unwrap();
+        let (p, r) = (est.plan.work as f64 / pw.work as f64, est.render.work as f64 / rw.work as f64);
+        assert!((1.0..=plan_most).contains(&p), "計画 {p} {body}");
+        assert!((1.0..=render_most).contains(&r), "描く段 {r} {body}");
+    }
+}

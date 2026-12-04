@@ -95,6 +95,17 @@ impl HairGrid {
         (lo, i.saturating_mul(TILE_STEP).saturating_add(TILE_STEP + 1).min(n))
     }
 
+    /// 長さ `n` の軸のタイル `i` に画素の床で入る座標の範囲（[`HairGrid::tile_of`]。最初と最後のタイルは外へ限りがない）を
+    /// `m` 広げ、キャンバスを `clip` 広げた範囲で切ったもの。
+    fn reach(&self, i: i64, n: i64, m: f64, clip: f64) -> (f64, f64) {
+        let (lo, hi) = self.interior(i, n);
+        let last = self.tile_of(n.saturating_sub(1).max(0));
+        let end = n as f64 + clip;
+        let lo = if i <= 0 { -clip } else { crate::math::max(lo as f64 - m, -clip) };
+        let hi = if i >= last { end } else { crate::math::min(hi as f64 + m, end) };
+        (lo, hi)
+    }
+
     /// 辺の向きの欄に入れるタイルの符号（0 は限らない。ほかは `1 + tx · 2¹⁵ + ty`）。
     fn code(&self, tx: i64, ty: i64) -> i32 {
         if !self.tiled {
@@ -292,6 +303,35 @@ pub(crate) fn hair_tile_generic(n: u64, len: f64) -> u64 {
         l.ceil() as u64
     };
     n.saturating_mul(4).saturating_add(up)
+}
+
+/// 見積もり：破線の細い線の区間がタイルを選ぶ数を抑える量（ADR-191）。弦 a → b（描く座標系）が選びうるタイルごとに、
+/// 弦のうち、キャンバスを 1.7 広げた箱と、タイルの範囲（画素の床でそのタイルに入る座標。外のタイルは限りがない）を両軸に
+/// 2.7 広げた矩形の中の長さを足したものと、タイルの数を返す。計画の区間（弦の部分を端で 0.5 画素まで
+/// 延ばして f32 に丸めたもの。丸めは |座標| が [`crate::geom::hairline::HAIR_F32`] 以下だけで 2⁻¹¹ 画素以下）があるタイルを
+/// 選ぶなら、延ばす前の部分はそのタイルの矩形にかかる（計画の余白の帯の軸 1.1・横切る軸 2.1 に、延びと丸めの 0.6 を足した
+/// 大きい方を両軸にとるので、区間の主軸に依らない）。弦は計画の弦と同じ点（[`crate::plan`] の細い線の数え）。タイルごとに
+/// `cost::OP_STEP` を払う。
+pub(crate) fn hair_tile_cover(a: Point, b: Point, g: &HairGrid, budget: &Budget<'_>) -> Result<(f64, u64), Error> {
+    let m = TileMargins { clip: WIDE_MARGINS.clip, band: WIDE_MARGINS.cross, cross: WIDE_MARGINS.cross };
+    let major_x = (b.x - a.x).abs() > (b.y - a.y).abs();
+    let (mut len, mut n) = (0.0, 0u64);
+    for_tiles(a, b, g, &m, major_x, &mut |t, k0, k1| {
+        let mut k = k0;
+        while k <= k1 {
+            budget.spend(crate::cost::OP_STEP)?;
+            n = n.saturating_add(1);
+            let (tx, ty) = if major_x { (t, k) } else { (k, t) };
+            let (x0, x1) = g.reach(tx, g.w, m.cross, m.clip);
+            let (y0, y1) = g.reach(ty, g.h, m.cross, m.clip);
+            if let Some((p, q)) = super::clip_y(a, b, y0, y1).and_then(|(p, q)| super::clip_x(p, q, x0, x1)) {
+                len += crate::math::hypot(q.x - p.x, q.y - p.y);
+            }
+            k = k.saturating_add(1);
+        }
+        Ok(())
+    })?;
+    Ok((len, n))
 }
 
 /// 選んだタイル 1 つの手間（タイルの箱で切り、固定小数にして、画素の矩形を求める。帯の手間を含む）。
