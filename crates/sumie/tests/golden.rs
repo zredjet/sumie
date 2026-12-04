@@ -645,6 +645,64 @@ fn renders_match_the_golden() {
     );
 }
 
+/// 今の版の範囲の行は、全体を描いて切り出したものと同じ画素（ゴールデンの値でなく、範囲 = 全体の切り出しをその場で確かめる。
+/// M3 の単位 G の 1 回目のレビュー。ADR-192）。
+#[test]
+fn region_rows_match_full_crops() {
+    let root = workspace();
+    let text = std::fs::read_to_string(goldens().join(format!("render-v{}.jsonl", current_version()))).unwrap();
+    let index = input_index(&root);
+    let mut full: BTreeMap<(String, String), (u32, u32, Vec<u8>)> = BTreeMap::new();
+    let mut n = 0usize;
+    for raw in text.lines() {
+        let line = Line::parse(raw).unwrap();
+        let get = |k: &str| line.get_str(k).unwrap().to_string();
+        if get("region").is_empty() {
+            continue;
+        }
+        let p: Vec<u32> = get("region").split(',').map(|v| v.parse().unwrap()).collect();
+        let (x, y, w, h) = (p[0], p[1], p[2], p[3]);
+        let path = index.get(&get("input")).unwrap_or_else(|| panic!("{}：入力がない", get("name"))).clone();
+        let data = std::fs::read(root.join(&path)).unwrap();
+        let scale: f64 = get("scale").parse().unwrap();
+        let (fw, _, fpx) = full.entry((path.clone(), get("scale"))).or_insert_with(|| {
+            let (fw, fh, fpx, _) = render(&data, scale, None).unwrap();
+            (fw, fh, fpx)
+        });
+        let (rw, rh, rpx, _) = render(&data, scale, Some((x, y, w, h))).unwrap();
+        assert_eq!((rw, rh), (w, h), "{}", get("name"));
+        for row in 0..h {
+            let at = (((y + row) * *fw + x) * 4) as usize;
+            let want = &fpx[at..at + (w * 4) as usize];
+            let got = &rpx[(row * w * 4) as usize..((row + 1) * w * 4) as usize];
+            assert_eq!(got, want, "{}：{row} 行目が全体の切り出しと違う", get("name"));
+        }
+        n += 1;
+    }
+    // m2-probe と m3 の範囲の行（どちらも 2 つずつ）
+    assert!(n >= 200, "範囲の行が少ない（{n}）");
+}
+
+/// 今の版の行の名前は描く行の例（[`render_cases`]）から作ったもので、`tests/svg/` の例の全体の行があれば、その例の倍率と範囲の
+/// 行もそろっている（作る規則を変えて作り直し忘れた行がない。ADR-192）。
+#[test]
+fn render_rows_follow_the_cases() {
+    let root = workspace();
+    let text = std::fs::read_to_string(goldens().join(format!("render-v{}.jsonl", current_version()))).unwrap();
+    let names: std::collections::BTreeSet<String> =
+        text.lines().map(|raw| Line::parse(raw).unwrap().get_str("name").unwrap().to_string()).collect();
+    let cases = render_cases(&root, &input_index(&root));
+    let known: std::collections::BTreeSet<&str> = cases.iter().map(|c| c.0.as_str()).collect();
+    let stale: Vec<&String> = names.iter().filter(|n| !known.contains(n.as_str())).collect();
+    assert!(stale.is_empty(), "例にない行：{stale:?}");
+    let missing: Vec<&str> = cases
+        .iter()
+        .filter(|(name, path, ..)| path.starts_with("tests/svg/") && names.contains(path) && !names.contains(name))
+        .map(|c| c.0.as_str())
+        .collect();
+    assert!(missing.is_empty(), "全体の行はあるのに、倍率か範囲の行がない：{missing:?}");
+}
+
 /// 描く行の例（名前・道・倍率・範囲）。
 type RenderCase = (String, String, f64, Option<(u32, u32, u32, u32)>);
 
