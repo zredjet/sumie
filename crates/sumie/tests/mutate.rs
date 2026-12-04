@@ -263,8 +263,8 @@ fn document_with_decoder_size_limit() {
 }
 
 /// 読む段と展開の数の上限の内の文書でも、木を作る段の手間の見積もりが上限を超えて `estimate_build` が断る（読む段の全体の
-/// 確かめは断りとして受ける。ADR-194 (2)）。300 点の path を use で 17 段倍々にした文書（展開の数 2¹⁹ 余り）。fuzz/seeds/document
-/// にも置く（1 回目のレビューの軽微 2。ADR-195 (3)）。
+/// 確かめは断りとして受ける。ADR-194 (2)）。1,200 点の path を use で 17 段倍々にした文書（展開の数 2¹⁹ 余り。見積もりの手間
+/// 102.7 億に対し、実際の手間も 26.0 億で上限を超える）。fuzz/seeds/document にも置く（ADR-195 (3)・ADR-196 (2)）。
 #[test]
 fn document_with_build_estimate_over_limit() {
     let seeds = named_fuzz_seeds("document");
@@ -274,7 +274,7 @@ fn document_with_build_estimate_over_limit() {
         Err(sumie::Error::Limit(l)) => {
             assert!(matches!(l.resource, sumie::Resource::Work | sumie::Resource::Memory), "{l:?}");
             assert_eq!(l.stage, sumie::Stage::Build);
-            // 上限のきわでなく、はっきり超える（見積もりを詰めても種が断りの枝を通る）
+            // 上限のきわでなく、はっきり超える（実際の手間も上限を超えるので、見積もりを詰めても種が断りの枝を通る）
             assert!(l.needed / 10 * 9 > l.allowed, "{l:?}");
         }
         r => panic!("{r:?}"),

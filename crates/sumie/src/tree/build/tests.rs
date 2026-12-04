@@ -4418,8 +4418,11 @@ fn templates_without_users_fit_the_estimate() {
         format!(r##"{pat}<use href="#nothere" fill="url(#p)"/>"##),
         format!(r##"{pat}<g id="e"/><use href="#e" fill="url(#p)"/>"##),
         // href の鎖は型紙の印の付け方の確かめ（`template_paints` が鎖の両方の塗る要素を足すゆとりで、直しを外しても下回りは
-        // 見えない。ほかの 6 形は直しを外すと落ちる。1 回目のレビューの軽微 1。ADR-195 (2)）
+        // 見えない。ほかの形は直しを外すと落ちる。1 回目のレビューの軽微 1。ADR-195 (2)）
         format!(r##"{pat}<pattern id="q" href="#p"/><use fill="url(#q)"/>"##),
+        // 本当の輪の use（中身を数えない枝）と、受け継いだ塗りの use（長いファズの直しの 2 回目のレビューの軽微 4。ADR-196 (4)）
+        format!(r##"{pat}<g id="g"><use href="#g" fill="url(#p)"/></g>"##),
+        format!(r##"{pat}<g fill="url(#p)"><use/></g>"##),
         format!(r##"{mk}<use marker-start="url(#m)"/>"##),
         format!(r##"{mk}<g id="e"/><use href="#e" marker-end="url(#m)"/>"##),
     ];
@@ -4430,6 +4433,32 @@ fn templates_without_users_fit_the_estimate() {
         let mut data = vec![0u8, 0, 0, 0];
         data.extend_from_slice(svg(doc).as_bytes());
         assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{doc}");
+    }
+}
+
+/// 輪として取り除いた clip-path・mask・marker の参照は木を作る段が使わないので、展開の数えの 2 度目でも足さない：規則で全部の
+/// 要素に付け、型紙の中身が use で木の全体を指す文書の見積もりが、要素の数の 2 乗にふくらまない（前は要素 300 の marker の形で
+/// 手間 3.5 億・山 286 MB、実際の手間 23 万。長いファズの直しの 1 回目の中 1・2 回目の中 1。ADR-195 (1)・ADR-196 (1)）。
+#[test]
+fn removed_cycles_do_not_inflate_the_estimate() {
+    let rects: String = (0..300).map(|i| format!(r#"<rect x="{}" y="1" width="1" height="1"/>"#, i % 90)).collect();
+    let docs = [
+        format!(
+            r##"<defs><clipPath id="c"><use href="#i0"/></clipPath></defs><style>* {{ clip-path: url(#c) }}</style><g id="i0">{rects}</g>"##
+        ),
+        format!(
+            r##"<defs><mask id="k"><use href="#i0"/></mask></defs><style>g, rect {{ mask: url(#k) }}</style><g id="i0">{rects}</g>"##
+        ),
+        format!(
+            r##"<defs><marker id="m" markerWidth="5" markerHeight="5"><use href="#i0"/></marker></defs><style>* {{ marker-start: url(#m) }}</style><g id="i0">{rects}</g>"##
+        ),
+    ];
+    for doc in &docs {
+        let src = svg(doc);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+        assert!(e.work < 50_000_000 && e.peak_bytes < 64 << 20, "{e:?}: {doc}");
+        build(&src).unwrap();
     }
 }
 
