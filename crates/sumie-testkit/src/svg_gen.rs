@@ -7,7 +7,10 @@
 //! polyline・polygon・path（全命令・弧・極端な数）・g・defs・use・symbol・入れ子の svg・switch。値は transform（極端な倍率・
 //! 回転・skew）・塗り・線・不透明度・線の太さ・端・継ぎ目・miterlimit・破線・位相・pathLength・vector-effect・
 //! shape-rendering・fill-rule・paint-order・style 属性・CSS の transform・transform-origin・transform-box・% の長さ・
-//! 根の transform・長いパス・群（opacity・mix-blend-mode・isolation）・clipPath と mask の参照。まだ描かない機能（グラデーションなど）はまれにしか
+//! 根の transform・長いパス・群（opacity・mix-blend-mode・isolation）・clipPath と mask の参照・グラデーション・pattern・marker。
+//! 文書の終わりに、画像（ファズのデコーダの data: の URL。pattern の中も）・切り取る入れ子の svg と symbol・CSS の個別の
+//! 変形と図形の transform-box・グラデーションの変わり種（stop の受け継ぎ・重なり・href の鎖）・大きなキャンバス（256 の
+//! タイルをまたぐ細い線と層）を足す（M3 の単位 G）。まだ描かない機能はまれにしか
 //! 出さない（描く段まで届く割合を保つ）。`chance` は上のバイトで真になるので、0 のバイト（libFuzzer がよく入れる）は普通の枝を選ぶ（ファズの作り直しの
 //! 2 回目のレビュー）。
 
@@ -58,6 +61,11 @@ impl Src<'_> {
     fn tail_pick<'b>(&mut self, xs: &'b [&'b str]) -> &'b str {
         let n = xs.len();
         if n == 0 { "" } else { xs.get(usize::from(self.tail()) % n).copied().unwrap_or("") }
+    }
+
+    /// 末尾から読む、0〜`max` の 4 分の 1 の格子の数（0 のバイトは 0）。
+    fn tail_num(&mut self, max: f64) -> f64 {
+        ((f64::from(self.tail()) / 255.0 * max) * 4.0).round() / 4.0
     }
 
     fn done(&self) -> bool {
@@ -433,7 +441,8 @@ impl Gen<'_, '_> {
         if self.s.tail_chance(16) {
             css.push(("isolation".to_string(), "isolate".to_string()));
         }
-        // 外接矩形の要る箱はまだ描かない（NotYet）ので、まれに
+        // 入れ物の外接矩形の要る箱はまだ描かない（NotYet）ので、まれに（図形の箱は M3 から描く。前からの読みを変えないため
+        // 確率は前のまま、図形の箱は文書の終わりの足しで多く出す）
         if self.s.chance(6) {
             let b = self.s.pick(&["view-box", "view-box", "fill-box", "stroke-box"]);
             css.push(("transform-box".to_string(), b.to_string()));
@@ -559,7 +568,8 @@ impl Gen<'_, '_> {
                         self.attr("preserveAspectRatio", &par);
                     }
                 }
-                // 見えない overflow の入れ子の svg・symbol はまだ描かない（NotYet）ので、たいていは visible
+                // overflow（M3 の C6 から切り取りを描く。前からの読みを変えないため確率は前のまま、切り取る入れ子は文書の
+                // 終わりの足しで多く出す）
                 let o = if self.s.chance(10) {
                     "hidden"
                 } else if self.s.chance(64) {
@@ -593,6 +603,363 @@ impl Gen<'_, '_> {
         }
         let _ = write!(self.out, "</{kind}>");
     }
+
+    /// M3 の単位 G で足した機能（画像と画像の pattern・切り取る入れ子の svg と symbol・CSS の個別の変形と図形の
+    /// transform-box・グラデーションの変わり種・大きなキャンバス）を文書の終わりに書く。どれも末尾から最後に読み、決めてある種の文書のそれまでの読みを変えない。大きな
+    /// キャンバスを選べばその幅と高さを返す（根の大きさは呼び手が書き換える）。
+    fn extras(&mut self) -> Option<(u32, u32)> {
+        if self.s.tail_chance(48) {
+            for k in 0..1 + usize::from(self.s.tail() % 3) {
+                self.image(k);
+            }
+        }
+        if self.s.tail_chance(40) {
+            self.viewport();
+        }
+        if self.s.tail_chance(40) {
+            self.individual();
+        }
+        if self.s.tail_chance(40) {
+            self.gradient();
+        }
+        if self.s.tail_chance(20) { Some(self.big()) } else { None }
+    }
+
+    /// グラデーションの変わり種（stop の色と不透明度の受け継ぎ・同じ位置の stop の重なり・transform-box の要る変形・href の
+    /// 鎖・stop のない形と大きさ 0 の箱の代わりの色）で塗る図形。
+    fn gradient(&mut self) {
+        let span = self.s.span;
+        let kind = self.s.tail_pick(&["linearGradient", "radialGradient"]);
+        let geo = if kind == "linearGradient" {
+            self.s.tail_pick(&[
+                "",
+                " x1=\"20%\" x2=\"80%\" y2=\"40%\"",
+                " gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"50%\"",
+            ])
+        } else {
+            self.s.tail_pick(&[
+                "",
+                " fx=\".9\" fr=\".1\"",
+                " cx=\".3\" r=\".2\" fx=\".1\" fy=\".1\" fr=\".3\"",
+                " r=\"0\"",
+            ])
+        };
+        let spread = self.s.tail_pick(&["", " spreadMethod=\"reflect\"", " spreadMethod=\"repeat\""]);
+        let tf = self.s.tail_pick(&[
+            "",
+            " gradientTransform=\"rotate(30 .5 .5)\"",
+            " gradientTransform=\"rotate(30)\" style=\"transform-box: fill-box; transform-origin: center\"",
+            " style=\"transform: scale(1, .5); transform-origin: 20% 0\"",
+            " gradientTransform=\"matrix(0 0 0 0 0 0)\"",
+        ]);
+        let stops = self.s.tail_pick(&[
+            "<stop offset=\"0\" stop-color=\"inherit\"/><stop offset=\".5\" stop-color=\"currentColor\" stop-opacity=\"inherit\"/><stop offset=\".5\" stop-color=\"blue\"/><stop offset=\".5\" stop-color=\"gold\"/><stop offset=\"1\" style=\"stop-color: rgba(0,0,0,.3); stop-opacity: 50%\"/>",
+            "<stop offset=\".3\" stop-color=\"red\"/><stop offset=\".2\" stop-color=\"lime\"/><stop offset=\"120%\" stop-color=\"navy\"/>",
+            "<stop offset=\"0\" stop-color=\"orange\"/>",
+            "",
+        ]);
+        let chain = self.s.tail_chance(64);
+        let (id, base) = if chain { ("gg3", " href=\"#gg2\"") } else { ("gg2", "") };
+        let _ = write!(
+            self.out,
+            "<{kind} id=\"gg2\"{geo}{spread}{tf} color=\"purple\" stop-color=\"lime\" stop-opacity=\".5\">{stops}</{kind}>"
+        );
+        if chain {
+            let _ = write!(self.out, "<linearGradient id=\"gg3\"{base} x2=\"0\" y2=\"1\"/>");
+        }
+        let fb = self.s.tail_pick(&["", " teal", " none"]);
+        let (x, y) = (self.s.tail_num(span * 0.4), self.s.tail_num(span * 0.4));
+        let shape = self.s.tail_pick(&["rect", "line", "rect", "circle"]);
+        let _ = match shape {
+            "line" => write!(
+                self.out,
+                "<line x1=\"{x}\" y1=\"{y}\" x2=\"{}\" y2=\"{y}\" stroke=\"url(#{id}){fb}\" stroke-width=\"4\"/>",
+                x + span * 0.5
+            ),
+            "circle" => write!(
+                self.out,
+                "<circle cx=\"{x}\" cy=\"{y}\" r=\"{}\" fill=\"url(#{id}){fb}\" color=\"red\"/>",
+                span * 0.3
+            ),
+            _ => write!(
+                self.out,
+                "<rect x=\"{x}\" y=\"{y}\" width=\"{}\" height=\"{}\" fill=\"url(#{id}){fb}\" stroke=\"url(#{id})\" stroke-width=\"2\"/>",
+                span * 0.5,
+                span * 0.3
+            ),
+        };
+    }
+
+    /// 画像（ファズのデコーダ `image/x-sumie-fuzz` の data: の URL。頭の 3 バイトは幅・高さ・振る舞い：0 はふつう、4 は乗算済みに
+    /// 整えない、6 は大きい画像、1・3・7 は大きさを読む所の誤り・上限・幅 0、2・5・8 は画素を読む所の誤り・未対応・上限。
+    /// `sumie::fuzzing::FuzzDecoder`）。1 つ目には id を付け、use でも参照する。
+    fn image(&mut self, k: usize) {
+        let span = self.s.span;
+        // 誤りの振る舞いは文書全体を断るものがあるので、まれに（描く段まで届く割合を保つ）
+        let modes: &[u8] = if self.s.tail_chance(16) { &[1, 2, 3, 5, 8] } else { &[0, 0, 0, 0, 4, 4, 6, 7] };
+        let mode = *modes.get(usize::from(self.s.tail()) % modes.len()).unwrap_or(&0);
+        let mut body = vec![self.s.tail(), self.s.tail(), mode];
+        for _ in 0..4 + usize::from(self.s.tail() % 13) {
+            body.push(self.s.tail());
+        }
+        let href = format!("data:image/x-sumie-fuzz;base64,{}", crate::png_stored::base64(&body));
+        let _ = write!(self.out, "<image href=\"{href}\"");
+        if k == 0 {
+            self.attr("id", "gimg");
+        }
+        let (x, y) = (self.s.tail_num(span * 0.8) - span * 0.05, self.s.tail_num(span * 0.8) - span * 0.05);
+        self.attr("x", &format!("{x}"));
+        self.attr("y", &format!("{y}"));
+        // 大きさ：たいていは両方、ときどき片方か書かない（画像の大きさで決まる auto）
+        match self.s.tail() % 8 {
+            0 => {}
+            1 => {
+                let w = self.s.tail_num(span * 0.6) + 1.0;
+                self.attr("width", &format!("{w}"));
+            }
+            _ => {
+                let (w, h) = (self.s.tail_num(span * 0.6) + 1.0, self.s.tail_num(span * 0.6) + 1.0);
+                self.attr("width", &format!("{w}"));
+                self.attr("height", &format!("{h}"));
+            }
+        }
+        let par = self.s.tail_pick(&["", "none", "xMidYMid slice", "xMaxYMin meet", "xMinYMid slice", "none"]);
+        if !par.is_empty() {
+            self.attr("preserveAspectRatio", par);
+        }
+        let mut style = Vec::new();
+        if self.s.tail_chance(64) {
+            let r = self.s.tail_pick(&["pixelated", "crisp-edges", "optimizeSpeed", "smooth", "optimizeQuality"]);
+            style.push(format!("image-rendering: {r}"));
+        }
+        if self.s.tail_chance(32) {
+            let m = self.s.tail_pick(&["multiply", "screen", "difference", "luminosity"]);
+            style.push(format!("mix-blend-mode: {m}"));
+        }
+        if !style.is_empty() {
+            self.attr("style", &style.join("; "));
+        }
+        if self.s.tail_chance(64) {
+            let t = self.s.tail_pick(&[
+                "rotate(25 20 20)",
+                "scale(0.5)",
+                "matrix(1 0.3 -0.2 1 3 4)",
+                "translate(0.5 0.25)",
+                "scale(-1 1) translate(-60 0)",
+                "scale(3)",
+                "skewX(30)",
+            ]);
+            self.attr("transform", t);
+        }
+        if self.s.tail_chance(48) {
+            let o = self.s.tail_pick(&[".6", ".3", ".95"]);
+            self.attr("opacity", o);
+        }
+        if self.s.tail_chance(32) {
+            let c = self.s.tail_pick(&["url(#gc)", "inset(10% 5%)", "circle(40%)", "url(#gm)"]);
+            if c == "url(#gm)" {
+                self.attr("mask", c);
+            } else {
+                self.attr("clip-path", c);
+            }
+        }
+        self.out.push_str("/>");
+        if k == 0 && self.s.tail_chance(64) {
+            let (x, y) = (self.s.tail_num(span * 0.5), self.s.tail_num(span * 0.5));
+            let _ = write!(self.out, "<use href=\"#gimg\" x=\"{x}\" y=\"{y}\" opacity=\".7\"/>");
+        }
+        // 画像を入れた pattern（縮めて描くタイルの段の選び方・最近傍。塗りと線の両方で同じ pattern を使う形も）
+        if k == 0 && self.s.tail_chance(64) {
+            let (tw, th) = (2.0 + self.s.tail_num(span * 0.3), 2.0 + self.s.tail_num(span * 0.3));
+            let pt = self.s.tail_pick(&[
+                "",
+                " patternTransform=\"scale(0.3)\"",
+                " patternTransform=\"rotate(20) scale(0.45 0.2)\"",
+                " patternTransform=\"scale(2.5)\"",
+                " patternTransform=\"skewX(20) scale(0.7)\"",
+            ]);
+            let r = self.s.tail_pick(&[
+                "",
+                " style=\"image-rendering: pixelated\"",
+                " style=\"image-rendering: optimizeSpeed\"",
+            ]);
+            let par = self.s.tail_pick(&["none", "xMidYMid slice", "xMinYMin meet"]);
+            let stroke = if self.s.tail_chance(96) { " stroke=\"url(#gpimg)\" stroke-width=\"3\"" } else { "" };
+            let (w, h) = (self.s.tail_num(span * 0.8) + 1.0, self.s.tail_num(span * 0.8) + 1.0);
+            let _ = write!(
+                self.out,
+                "<pattern id=\"gpimg\" patternUnits=\"userSpaceOnUse\" width=\"{tw}\" height=\"{th}\"{pt}><image href=\"{href}\" width=\"{tw}\" height=\"{th}\" preserveAspectRatio=\"{par}\"{r}/></pattern><rect x=\"1\" y=\"2\" width=\"{w}\" height=\"{h}\" fill=\"url(#gpimg)\"{stroke}/>"
+            );
+        }
+    }
+
+    /// 中身が箱からはみ出す、切り取る入れ子の svg か symbol と use（overflow・viewBox・preserveAspectRatio・効果との組）。
+    fn viewport(&mut self) {
+        let span = self.s.span;
+        let overflow = self.s.tail_pick(&["hidden", "hidden", "auto", "visible", "scroll", "clip"]);
+        let vb = self.s.tail_pick(&["0 0 20 20", "-5 -5 10 30", "0 0 40 10", "", "0 0 20 20"]);
+        let par = self.s.tail_pick(&["none", "xMidYMid meet", "xMinYMax slice", "xMaxYMid slice"]);
+        let fills = ["teal", "crimson", "#0a0", "rgba(0,0,255,.6)", "url(#grad) gold"];
+        let c1 = self.s.tail_pick(&fills);
+        let c2 = self.s.tail_pick(&fills);
+        let sw = self.s.tail_pick(&["0.5", "2", "0.8", "4"]);
+        // 2 段目の入れ子（自分も切る）
+        let inner = if self.s.tail_chance(64) {
+            "<svg x=\"5\" y=\"5\" width=\"10\" height=\"10\" viewBox=\"0 0 4 4\" overflow=\"hidden\"><circle cx=\"4\" cy=\"4\" r=\"3\" fill=\"navy\"/></svg>"
+        } else {
+            ""
+        };
+        let content = format!(
+            "<rect x=\"-4\" y=\"-4\" width=\"18\" height=\"30\" fill=\"{c1}\"/><circle cx=\"15\" cy=\"10\" r=\"12\" fill=\"{c2}\" fill-opacity=\".7\"/><path d=\"M-5 25L30 -5\" stroke=\"black\" stroke-width=\"{sw}\" fill=\"none\"/>{inner}"
+        );
+        let box_attrs = |s: &mut Src<'_>| {
+            let pct = s.tail_chance(32);
+            let (x, y) = (s.tail_num(span * 0.5), s.tail_num(span * 0.5));
+            let (w, h) = (s.tail_num(span * 0.6) + 1.0, s.tail_num(span * 0.6) + 1.0);
+            if pct {
+                format!(" x=\"{x}\" y=\"{y}\" width=\"50%\" height=\"40%\"")
+            } else {
+                format!(" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\"")
+            }
+        };
+        let fit =
+            if vb.is_empty() { String::new() } else { format!(" viewBox=\"{vb}\" preserveAspectRatio=\"{par}\"") };
+        // 効果（自分の群が切り取りの外側にある組）
+        let fx = self.s.tail_pick(&[
+            "",
+            "",
+            " opacity=\".6\"",
+            " clip-path=\"url(#gc)\"",
+            " mask=\"url(#gm)\"",
+            " style=\"mix-blend-mode: multiply\"",
+            " transform=\"rotate(15 20 20)\"",
+        ]);
+        if self.s.tail_chance(128) {
+            let b = box_attrs(self.s);
+            let _ = write!(self.out, "<svg{b}{fit} overflow=\"{overflow}\"{fx}>{content}</svg>");
+        } else {
+            let n = self.ids;
+            self.ids += 1;
+            // overflow を style に書く形も
+            let o = if self.s.tail_chance(64) {
+                format!(" style=\"overflow: {overflow}\"")
+            } else {
+                format!(" overflow=\"{overflow}\"")
+            };
+            let _ = write!(self.out, "<symbol id=\"gsym{n}\"{fit}{o}>{content}</symbol>");
+            let b = if self.s.tail_chance(160) { box_attrs(self.s) } else { String::new() };
+            let _ = write!(self.out, "<use href=\"#gsym{n}\"{b}{fx}/>");
+        }
+    }
+
+    /// CSS の個別の変形（translate・rotate・scale。3 次元の値も）と transform-origin・図形の transform-box（外接矩形・線の箱）。
+    /// ときどき個別の変形を持つ群で包む（群の箱は view-box）。
+    fn individual(&mut self) {
+        let span = self.s.span;
+        let h = span / 2.0;
+        let kind = self.s.tail_pick(&["rect", "circle", "path", "ellipse", "line", "polygon"]);
+        let geom = match kind {
+            "rect" => format!("x=\"{}\" y=\"{}\" width=\"{h}\" height=\"{}\"", h * 0.4, h * 0.5, h * 0.6),
+            "circle" => format!("cx=\"{h}\" cy=\"{}\" r=\"{}\"", h * 0.8, h * 0.3),
+            "ellipse" => format!("cx=\"{}\" cy=\"{h}\" rx=\"{}\" ry=\"{}\"", h * 1.1, h * 0.5, h * 0.2),
+            "line" => format!("x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"", h * 0.2, h * 0.3, h * 1.6, h * 1.2),
+            "polygon" => format!("points=\"{h},{} {},{} {},{}\"", h * 0.2, h * 1.7, h * 1.5, h * 0.3, h * 1.4),
+            _ => format!("d=\"M{} {}Q{h} {} {} {}T{} {}\"", h * 0.2, h, h * 1.9, h * 1.6, h, h * 1.8, h * 0.4),
+        };
+        let mut decls = Vec::new();
+        if self.s.tail_chance(160) {
+            let v = self.s.tail_pick(&["3px 4px", "10% 0", "-5px", "2px 3px 4px", "0", "20%"]);
+            decls.push(format!("translate: {v}"));
+        }
+        if self.s.tail_chance(160) {
+            let v = self.s.tail_pick(&["20deg", "-45deg", "0.25turn", "z 30deg", "x 40deg", "1 1 0 30deg", "0deg"]);
+            decls.push(format!("rotate: {v}"));
+        }
+        if self.s.tail_chance(128) {
+            let v = self.s.tail_pick(&["1.5", "0.5 2", "-1 1", "2 2 1", "0", "120%"]);
+            decls.push(format!("scale: {v}"));
+        }
+        if self.s.tail_chance(128) {
+            let v = self.s.tail_pick(&["center", "50% 50%", "left top", "10px 5px", "right bottom", "25% 75% 3px"]);
+            decls.push(format!("transform-origin: {v}"));
+        }
+        if self.s.tail_chance(160) {
+            let v = self.s.tail_pick(&["fill-box", "stroke-box", "view-box", "content-box", "border-box", "fill-box"]);
+            decls.push(format!("transform-box: {v}"));
+        }
+        if self.s.tail_chance(64) {
+            let v = self.s.tail_pick(&["rotate(10deg)", "translate(2px, 3px) scale(1.2)", "none", "perspective(50px)"]);
+            decls.push(format!("transform: {v}"));
+        }
+        let fill = self.s.tail_pick(&["orange", "none", "url(#grad) purple", "#36c"]);
+        let stroke = if self.s.tail_chance(128) || kind == "line" {
+            let w = self.s.tail_pick(&["0.5", "3", "1", "6"]);
+            format!(" stroke=\"navy\" stroke-width=\"{w}\"")
+        } else {
+            String::new()
+        };
+        let shape = format!("<{kind} {geom} fill=\"{fill}\"{stroke} style=\"{}\"/>", decls.join("; "));
+        if self.s.tail_chance(64) {
+            let g = self.s.tail_pick(&[
+                "rotate: 15deg; transform-origin: 30% 40%",
+                "translate: 5px 2px; scale: 0.8",
+                "scale: 1 -1; translate: 0 -20%",
+                "rotate: y 50deg",
+            ]);
+            let _ = write!(self.out, "<g style=\"{g}\">{shape}</g>");
+        } else {
+            self.out.push_str(&shape);
+        }
+    }
+
+    /// 大きなキャンバス（256 のタイルをいくつもまたぐ）の、タイルの継ぎ目をまたぐ細い線と層。根の viewBox は外す（座標は
+    /// 画素）。
+    fn big(&mut self) -> (u32, u32) {
+        let (w, h) = match self.s.tail() % 4 {
+            0 => (600u32, 520u32),
+            1 => (520, 300),
+            2 => (1030, 270),
+            _ => (300, 600),
+        };
+        let (wf, hf) = (f64::from(w), f64::from(h));
+        let y = self.s.tail_pick(&["254", "254.5", "255", "253.75", "508.5", "127.25"]);
+        let x = self.s.tail_pick(&["254", "254.5", "255.25", "508", "253.5"]);
+        let sw = self.s.tail_pick(&["0.5", "1", "0.3", "0.8", "0.05", "2"]);
+        let cap = self.s.tail_pick(&["butt", "round", "square"]);
+        let dash = if self.s.tail_chance(96) {
+            let d = self.s.tail_pick(&["3 2", "0.3 0.2", "10", "0 0.7", "5 0.01", "1 2 3"]);
+            format!(" stroke-dasharray=\"{d}\"")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            self.out,
+            "<path d=\"M0 {y}H{w}M{x} 0V{h}M3 5L{} {}M{w} 0Q{} {h} 0 {}\" fill=\"none\" stroke=\"#333\" stroke-width=\"{sw}\" stroke-linecap=\"{cap}\"{dash}/>",
+            wf - 3.0,
+            hf - 5.0,
+            wf / 2.0,
+            hf / 2.0
+        );
+        if self.s.tail_chance(160) {
+            let op = self.s.tail_pick(&[".5", ".8", ".25"]);
+            let fx = self.s.tail_pick(&[
+                "",
+                " style=\"mix-blend-mode: multiply\"",
+                " style=\"isolation: isolate\"",
+                " clip-path=\"circle(30%)\"",
+                " mask=\"url(#gm)\"",
+            ]);
+            let (rx, ry) = (200.0 + self.s.tail_num(60.0), 200.0 + self.s.tail_num(60.0));
+            let r = 10.0 + self.s.tail_num(60.0);
+            let _ = write!(
+                self.out,
+                "<g opacity=\"{op}\"{fx}><rect x=\"{rx}\" y=\"{ry}\" width=\"{}\" height=\"{}\" fill=\"teal\"/><circle cx=\"254\" cy=\"254\" r=\"{r}\" fill=\"orange\" stroke=\"navy\" stroke-width=\"{sw}\"/></g>",
+                r * 2.0,
+                r * 1.5
+            );
+        }
+        (w, h)
+    }
 }
 
 /// バイト列から、整った SVG のバイト列を作る（キャンバスは 128 × 128 以内）。
@@ -609,10 +976,10 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         1 => " width=\"100%\" height=\"100%\"".to_string(),
         _ => format!(" width=\"{wn}\" height=\"{hn}\""),
     };
-    let _ = write!(
-        g.out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"{size_attrs}"
-    );
+    g.out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+    // 根の大きさと viewBox の位置（大きなキャンバスを選べば、終わりに書き換える）
+    let size_at = g.out.len();
+    g.out.push_str(&size_attrs);
     if g.s.chance(100) {
         // 原点は 0 の近く、大きさはキャンバスの 0.5〜2 倍（中身がキャンバスに入るように）
         let k = *[0.5f64, 1.0, 1.0, 2.0].get(g.s.below(4)).unwrap_or(&1.0);
@@ -622,6 +989,7 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
         let par = g.s.pick(&["none", "xMidYMid meet", "xMinYMax slice", "xMaxYMin meet"]).to_string();
         g.attr("preserveAspectRatio", &par);
     }
+    let size_end = g.out.len();
     if g.s.chance(30) {
         // 根の変形（SVG 2）
         let t = transform(g.s);
@@ -768,6 +1136,10 @@ pub fn svg(data: &[u8]) -> Vec<u8> {
             .to_string();
         g.out.push_str(&v);
     }
+    // M3 の単位 G の足し（画像・切り取る入れ子の svg・個別の変形・大きなキャンバス。末尾から最後に読む）
+    if let Some((w, h)) = g.extras() {
+        g.out.replace_range(size_at..size_end, &format!(" width=\"{w}\" height=\"{h}\""));
+    }
     g.out.push_str("</svg>");
     g.out.into_bytes()
 }
@@ -779,6 +1151,17 @@ mod tests {
     #[test]
     fn deterministic_and_well_formed() {
         let mut rng = crate::chacha::ChaCha::from_u64(7);
+        // 文書の終わりに足す機能（M3 の単位 G）がそれぞれ出る
+        let feats = [
+            "<image",
+            "<pattern id=\"gpimg\"",
+            "overflow=\"hidden\">",
+            "<symbol id=\"gsym",
+            "translate:",
+            "id=\"gg2\"",
+            "stroke=\"#333\"",
+        ];
+        let mut seen = [0usize; 7];
         for _ in 0..200 {
             let mut data = vec![0u8; 400];
             rng.fill(&mut data);
@@ -786,6 +1169,14 @@ mod tests {
             assert_eq!(a, svg(&data));
             let text = String::from_utf8(a).unwrap();
             assert!(text.starts_with("<svg ") && text.ends_with("</svg>"), "{text}");
+            for (k, f) in feats.iter().enumerate() {
+                seen[k] += usize::from(text.contains(f));
+            }
+            // 大きなキャンバスは根の大きさを書き換え、viewBox を外す
+            if text.contains("stroke=\"#333\"") {
+                let root = text.split('>').next().unwrap_or("");
+                assert!(!root.contains("viewBox") && !root.contains("width=\"100%\""), "{root}");
+            }
             // 1 つの要素の属性の名前が重ならない（重なると XML として壊れる）
             for tag in text.split('<').filter(|t| !t.starts_with('/') && !t.is_empty()) {
                 let head = tag.split('>').next().unwrap_or("");
@@ -809,6 +1200,7 @@ mod tests {
                 );
             }
         }
+        assert!(seen.iter().all(|&n| n >= 2), "{feats:?} {seen:?}");
         // 空でも文書
         assert!(svg(&[]).starts_with(b"<svg "));
     }
