@@ -1619,10 +1619,11 @@ const FUZZ_FULL_PIXELS: u64 = 256 * 256;
 fn render_ops_tree(
     svg: &[u8],
     res: &crate::Resources<'_>,
+    limits: &crate::limits::Limits,
     m: &mut Live,
 ) -> Result<crate::tree::Tree, Option<&'static str>> {
     use crate::doc::{Watch, parse_watch};
-    let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
+    let opts = crate::style::ParseOptions { limits: *limits, ..crate::style::ParseOptions::DEFAULT };
     let mut pw = Watch::default();
     let parsed = parse_watch(svg, &opts, &Never, &mut pw);
     m.stage(&pw, 0);
@@ -1706,6 +1707,16 @@ pub fn render_ops(data: &[u8]) -> StageOutcome {
 
 /// [`render_ops`] の、画像のデコーダを渡せるもの（試験が testkit のデコーダを渡す）。
 pub fn render_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
+    render_ops_limited(data, res, &FUZZ_LIMITS, &FUZZ_RENDER_LIMITS)
+}
+
+/// [`render_ops_with`] の、上限を渡せるもの（Kura の爆弾の試験が既定の上限で通す。M3 の単位 G）。
+pub fn render_ops_limited(
+    data: &[u8],
+    res: &crate::Resources<'_>,
+    limits: &crate::limits::Limits,
+    render_limits: &crate::limits::RenderLimits,
+) -> StageOutcome {
     use crate::doc::Watch;
     use crate::plan::{Quality, RenderOptions};
     use crate::render::PixelRect;
@@ -1717,7 +1728,7 @@ pub fn render_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome 
     let bad = |what: &'static str, m: &Live, b: &Budget<'_>| m.outcome(Check::Violation(what), false, b.charged());
     let Some((head, svg)) = data.split_first_chunk::<4>() else { return none(&m, &b) };
     let scale = FUZZ_SCALES.get(usize::from(head[0] & 7)).copied().unwrap_or(1.0);
-    let tree = match render_ops_tree(svg, res, &mut m) {
+    let tree = match render_ops_tree(svg, res, limits, &mut m) {
         Ok(t) => t,
         Err(None) => return none(&m, &b),
         Err(Some(what)) => return bad(what, &m, &b),
@@ -1726,7 +1737,7 @@ pub fn render_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome 
     let lines = || tree.nodes.as_slice().iter().filter(|n| n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0);
     let stroked = lines().next().is_some();
     let dashed = lines().any(|n| n.dashes[1] > 0);
-    let ropts = RenderOptions { scale, limits: FUZZ_RENDER_LIMITS };
+    let ropts = RenderOptions { scale, limits: *render_limits };
     let Ok(px) = tree.pixel_size(scale) else { return none(&m, &b) };
     let big = u64::from(px.width).saturating_mul(u64::from(px.height)) > FUZZ_FULL_PIXELS;
     let mut ew = Watch::default();

@@ -1,0 +1,251 @@
+//! Kura の `crates/kura-engine/src/codec/svg.rs` の試験にある描く段の爆弾（`huge_pattern_tiles_are_refused`・
+//! `nested_pattern_clones_are_refused_before_usvg`・`render_budget_refuses_resource_bombs`・
+//! `redrawn_points_are_charged_per_reference`）の形を、M4（フィルタ）・M5（文字）の部分を除いて、描く段まで既定の上限で
+//! 通す（M3 の完了条件。ADR-190 (2)）。
+//!
+//! どの例も 128 KiB のスタックで `fuzzing::render_ops_limited` に既定の上限（`Limits::DEFAULT`・`RenderLimits::DEFAULT`）で
+//! 通し、段ごとの見積もり ≥ 実際（手間・確保の山・持ち続ける量）・見積もりが断れば次の段も同じに断る（D2）・範囲の描画が全体
+//! （大きなキャンバスは広げた範囲）と同じ・同じ画素と、ヒープの山と確保の合計・回数 ≤ 数えた量を確かめる。そのうえで、公開の
+//! 口（`parse` → `estimate_build` → `build` → `Tree::estimate`）で、どの段のどの上限で断るか（断らずに描くか）を照らす。
+//!
+//! 期待は Kura と同じでなく、この描画器の仕様に合わせる：Kura が断る形でも、この描画器が上限の内で描けるもの（キャンバスで
+//! 切ったタイル・同じ鍵のタイルの共有・キャンバスで切った層）は描けば合格とする（ADR-190 (2)。Kura の試験の期待との食い違い
+//! は M7 で Kura に取り込むときに Kura の側で直す）。同じ形の入力は `gen-heavy` の `bomb-*`（architecture.md §10）にもあり、
+//! `bench-sumie` が時間を測る。
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::arithmetic_side_effects
+)]
+
+use sumie::fuzzing::{Check, StageOutcome, render_ops_limited};
+use sumie::{Error, Limits, Never, ParseOptions, RenderLimits, RenderOptions, Resource, Resources, Stage};
+use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
+use sumie_testkit::stack::on_small_stack;
+
+/// 描く段まで通した結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// 描く前に、この段のこの上限で断った
+    Refused(Stage, Resource),
+    /// 上限の内で描いた（背景のほかの画素を描いたか）
+    Drawn { drew: bool },
+}
+
+const DRAWN: Seen = Seen::Drawn { drew: true };
+const BLANK: Seen = Seen::Drawn { drew: false };
+
+/// 公開の口で、既定の上限のどの段で断るか（断らなければ `None`）。読む段と木を作る段の見積もりより先は、上限のほかの
+/// 誤りを返さない。
+fn refusal(svg: &str) -> Option<(Stage, Resource)> {
+    let limit = |e: Error| match e {
+        Error::Limit(l) => Some((l.stage, l.resource)),
+        e => panic!("上限のほかの誤り {e:?}"),
+    };
+    let d = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    if let Err(e) = d.estimate_build(&Resources::NONE, &Never) {
+        return limit(e);
+    }
+    let tree = d.build(&Resources::NONE, &Never).unwrap();
+    match tree.estimate(&RenderOptions::DEFAULT, &Never) {
+        Ok(_) => None,
+        Err(e) => limit(e),
+    }
+}
+
+/// 段の確かめのヒープ：山・確保の合計・回数 ≤ 数えた量、返していない確保がない（tests/mutate.rs と同じ）。
+#[track_caller]
+fn assert_stage_heap(heap: &Heap, out: &StageOutcome, what: &str) {
+    assert_heap_within(heap, out.counted_peak, 0, what);
+    assert!(heap.total <= out.counted_total, "{what}：確保の合計 {} > 数えた {}", heap.total, out.counted_total);
+    assert!(heap.count <= out.counted_count, "{what}：確保の回数 {} > 数えた {}", heap.count, out.counted_count);
+    assert_eq!(heap.current, 0, "{what}：返していない確保");
+}
+
+/// 128 KiB のスタックで描く段まで既定の上限で通し、不変の条件とヒープを確かめて、断った段か描いたかを返す。
+/// 頭の 4 バイトは倍率 1・範囲をキャンバスの中ほどから右下の角まで（大きなキャンバスは 128 × 128 まで）。
+#[track_caller]
+fn run(name: &str, svg: &str) -> Seen {
+    let mut data = vec![8u8, 128, 128, 0];
+    data.extend_from_slice(svg.as_bytes());
+    let (out, heap) = on_small_stack(move || {
+        measure(|| render_ops_limited(&data, &Resources::NONE, &Limits::DEFAULT, &RenderLimits::DEFAULT))
+    });
+    assert_eq!(out.check, Check::Ok, "{name}");
+    assert_stage_heap(&heap, &out, name);
+    match refusal(svg) {
+        Some((stage, resource)) => {
+            assert!(!out.reached, "{name}：公開の口は断るのに確かめが描く段まで届いた");
+            Seen::Refused(stage, resource)
+        }
+        None => {
+            assert!(out.reached, "{name}：断らないのに描く段まで届かない");
+            Seen::Drawn { drew: out.drew }
+        }
+    }
+}
+
+const X: &str = r#"xmlns="http://www.w3.org/2000/svg""#;
+
+/// 幅 `w` の正方形のキャンバスの文書。
+fn svg(w: u32, body: &str) -> String {
+    format!(r#"<svg {X} width="{w}" height="{w}">{body}</svg>"#)
+}
+
+// ---- pattern のタイル（Kura：huge_pattern_tiles_are_refused） ----
+
+/// 外接矩形の比の巨大なタイル・入れ子の 40000² のタイル・mask の中の同じ楕円は、上限の内で描く（Kura は断る）。ふつうの
+/// 2 × 2 のタイルも描く。フィルタの `feImage` の形は M4。描くか何も描かないかは Chrome と同じ（2026-12-05 に照らした）。
+#[test]
+fn huge_pattern_tiles_are_drawn_within_limits() {
+    let x = format!(r#"{X} width="16" height="12" viewBox="0 0 8 6""#);
+    let pat = r#"<pattern id="p" width="3" height="2"><rect width="1" height="1"/></pattern>"#;
+    let big = r#"<ellipse id="e" cx="4" cy="3" rx="46666" ry="46666" fill="url(#p)"/>"#;
+    let huge = format!(r#"<svg {x}><defs>{pat}</defs>{big}</svg>"#);
+    // タイルの中身の rect（楕円の外接矩形の角）はキャンバスのずっと外なので、キャンバスには何も描かない
+    assert_eq!(run("huge", &huge), BLANK);
+    let nested = format!(
+        r#"<svg {x}><defs><pattern id="q" width="40000" height="40000" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern><pattern id="p" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="2" height="2" fill="url(#q)"/></pattern></defs><rect width="8" height="6" fill="url(#p)"/></svg>"#
+    );
+    // 40000² のタイルの格子は面積を 2048² に縮める（Chrome と同じ。ADR-114 (3)）ので、1 × 1 の rect は画素に残らない
+    assert_eq!(run("nested", &nested), BLANK);
+    let mask = format!(
+        r#"<svg {x}><defs>{pat}<mask id="m">{big}</mask></defs><rect width="8" height="6" mask="url(#m)"/></svg>"#
+    );
+    assert_eq!(run("mask", &mask), BLANK);
+    let fine = format!(
+        r#"<svg {x}><defs><pattern id="p" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern></defs><rect width="8" height="6" fill="url(#p)"/></svg>"#
+    );
+    assert_eq!(run("fine", &fine), DRAWN);
+}
+
+// ---- pattern の入れ子（Kura：nested_pattern_clones_are_refused_before_usvg） ----
+
+/// objectBoundingBox の pattern の入れ子 `levels` 段（`p0` の上に段ごとに 2 倍に増える。Kura の試験は 23 段）。`inherit` は
+/// 受け継いだ fill（使う図形ごとに数える）。
+fn nested_patterns(levels: u32, inherit: bool) -> String {
+    let mut defs = String::from(r#"<pattern id="p0" width=".5" height=".5"><rect width="1" height="1"/></pattern>"#);
+    for i in 1..=levels {
+        let p = i - 1;
+        defs.push_str(&if inherit {
+            format!(
+                r#"<pattern id="p{i}" width=".5" height=".5"><g fill="url(#p{p})"><rect width=".5" height=".5"/><rect x=".5" width=".5" height=".5"/></g></pattern>"#
+            )
+        } else {
+            format!(
+                r#"<pattern id="p{i}" width=".5" height=".5"><rect width=".5" height=".5" fill="url(#p{p})"/><rect x=".5" width=".5" height=".5" fill="url(#p{p})"/></pattern>"#
+            )
+        });
+    }
+    svg(8, &format!(r#"<defs>{defs}</defs><rect width="8" height="8" fill="url(#p{levels})"/>"#))
+}
+
+/// 22・23 段（23 段は Kura の形）は木を作る段の見積もりが展開の数（`Instances`）で断る（Kura も断る）。16 段（`gen-heavy`
+/// の `bomb-pattern-nesting`）は上限の内で描く。
+#[test]
+fn nested_pattern_clones_are_refused_before_the_tree() {
+    for inherit in [false, true] {
+        for levels in [22, 23] {
+            let seen = run(&format!("入れ子 {levels} 段 {inherit}"), &nested_patterns(levels, inherit));
+            assert_eq!(seen, Seen::Refused(Stage::EstimateBuild, Resource::Instances), "{levels} 段 {inherit}");
+        }
+        assert_eq!(run("入れ子 16 段", &nested_patterns(16, inherit)), DRAWN, "16 段 {inherit}");
+    }
+    // 浅い pattern を 1,000 回使うものは描く
+    let shallow = svg(
+        8,
+        &format!(
+            r#"<defs><pattern id="a" width=".5" height=".5"><circle r=".2" cx=".25" cy=".25"/></pattern></defs>{}"#,
+            r#"<rect width="8" height="8" fill="url(#a)"/>"#.repeat(1000)
+        ),
+    );
+    assert_eq!(run("浅い 1,000 回", &shallow), DRAWN);
+}
+
+// ---- 層・遠い座標・細かい hatch（Kura：render_budget_refuses_resource_bombs） ----
+
+/// 16384² のキャンバスの不透明度の群の巨大な rect：層をキャンバスで切るので、上限の内で描く（Kura は断る。大きな
+/// キャンバスは範囲だけを描いて確かめる）。フィルタの形（feFlood・feMorphology・feTurbulence・ぼかし・
+/// feConvolveMatrix）は M4。
+#[test]
+fn canvas_sized_layer_is_drawn() {
+    let layer = svg(16_384, r#"<g opacity=".5"><rect x="-1e6" y="-1e6" width="2e6" height="2e6"/></g>"#);
+    assert_eq!(run("layer", &layer), DRAWN);
+}
+
+/// 変形のあとの座標が極端な楕円の線は、描く前の見積もりの段の手間で断る（Kura も断る）。
+#[test]
+fn far_stroked_ellipse_is_refused_before_drawing() {
+    let far = svg(16, r#"<g transform="rotate(11 4 3)"><ellipse cx="4" cy="3" ry="1.3e37" stroke="black"/></g>"#);
+    assert_eq!(run("far", &far), Seen::Refused(Stage::Estimate, Resource::Work));
+}
+
+/// ふつうの SVG：600 本の細い線の pattern を 2,000 の rect で使い、mask と不透明度を掛けたもの（Kura の `fine` から
+/// ぼかしを除いたもの。ぼかしは M4）は上限の内で描く。太さ 0.01 の細い線の α は 8 ビットの式で 1/255 になり（ADR-183）、
+/// 画素の覆いを掛けると 0 に丸まるので、Chrome と同じに何も描かない。
+#[test]
+fn shared_fine_hatch_is_drawn() {
+    let lines: String = (0..600)
+        .map(|i| format!(r#"<line x1="{i}" y1="0" x2="{i}" y2="8" stroke="black" stroke-width=".01"/>"#))
+        .collect();
+    let rects: String = (0..2_000)
+        .map(|i| format!(r#"<rect x="{}" y="{}" width="5" height="5" fill="url(#h)"/>"#, i % 40 * 6, i / 40 * 6))
+        .collect();
+    let fine = svg(
+        256,
+        &format!(
+            r#"<defs><pattern id="h" width="8" height="8" patternUnits="userSpaceOnUse">{lines}</pattern><mask id="m"><rect width="256" height="256" fill="white"/></mask></defs><g opacity=".8" mask="url(#m)">{rects}</g>"#
+        ),
+    );
+    assert_eq!(run("fine-hatch", &fine), BLANK);
+}
+
+// ---- 参照ごとの描き直し（Kura：redrawn_points_are_charged_per_reference） ----
+
+/// タイルいっぱいの曲線（4,000 本の 3 次曲線）を、pattern・clipPath・mask（userSpaceOnUse）に入れて `refs` 回参照する。
+/// Kura の文字の形は M5 なので曲線に替える。曲線は 2 本ずつ同じ曲線を行って戻るので、囲む面積は 0（Chrome と同じに何も
+/// 描かない。手間だけを試す）。
+fn redrawn(kind: &str, refs: usize) -> String {
+    let curves = " C64 0 0 64 64 64 C0 64 64 0 0 0".repeat(2_000);
+    let (defs, attr) = match kind {
+        "pattern" => (
+            format!(
+                r#"<pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64"><path d="M0 0{curves}"/></pattern>"#
+            ),
+            r#"fill="url(#p)""#,
+        ),
+        "clip" => (format!(r#"<clipPath id="c"><path d="M0 0{curves}"/></clipPath>"#), r#"clip-path="url(#c)""#),
+        _ => (
+            format!(r##"<mask id="m" maskUnits="userSpaceOnUse"><path d="M0 0{curves}" fill="#fff"/></mask>"##),
+            r#"mask="url(#m)""#,
+        ),
+    };
+    svg(64, &format!(r#"<defs>{defs}</defs>{}"#, format!(r#"<rect width="10" height="10" {attr}/>"#).repeat(refs)))
+}
+
+/// 4 回の参照はどれも描く。3,000 回：pattern は同じ鍵のタイルを共有して描く（Kura は断る）。clipPath・mask は参照ごとに
+/// 切り抜きを描き直すので、描く前の見積もりの段の手間で断る（Kura も断る）。
+#[test]
+fn redrawn_points_are_charged_per_reference() {
+    for kind in ["pattern", "clip", "mask"] {
+        assert_eq!(run(&format!("{kind} 4"), &redrawn(kind, 4)), BLANK, "{kind}");
+    }
+    assert_eq!(run("pattern 3000", &redrawn("pattern", 3000)), BLANK);
+    for kind in ["clip", "mask"] {
+        let seen = run(&format!("{kind} 3000"), &redrawn(kind, 3000));
+        assert_eq!(seen, Seen::Refused(Stage::Estimate, Resource::Work), "{kind}");
+    }
+}
+
+/// 細かい破線（1 本の path が 90 万本の破線になる）：1 本は描き、1,000 本は計画の手間で断る（Kura と同じ）。
+#[test]
+fn fine_dashes_are_charged_per_dash() {
+    let dashes = |n: usize| {
+        svg(64, &r##"<path d="M0 0 L64 64" fill="none" stroke="#000" stroke-dasharray="0.0001"/>"##.repeat(n))
+    };
+    assert_eq!(run("dashes 1", &dashes(1)), DRAWN);
+    assert_eq!(run("dashes 1000", &dashes(1000)), Seen::Refused(Stage::Plan, Resource::Work));
+}
