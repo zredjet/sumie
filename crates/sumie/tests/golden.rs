@@ -649,8 +649,10 @@ fn renders_match_the_golden() {
 type RenderCase = (String, String, f64, Option<(u32, u32, u32, u32)>);
 
 /// 描く行の例：`tests/svg/` の描けるものすべて（倍率 1）と、`corpus/` のうち BLAKE3 の頭の 16 進が 0 で描けて 512 × 512 以内の
-/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。名前は道と設定。
-fn render_cases(index: &BTreeMap<String, String>) -> Vec<RenderCase> {
+/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。`tests/svg/m3/` は
+/// 大きさに合わせた範囲（全体の右下の 4 分の 1・左から 37% の 1 画素の列。タイルの継ぎ目をまたぐ層と細い線。M3 の単位 G）も。
+/// 名前は道と設定。
+fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase> {
     let mut v = Vec::new();
     let mut paths: Vec<(&String, &String)> = index.iter().map(|(h, p)| (p, h)).collect();
     paths.sort();
@@ -666,8 +668,24 @@ fn render_cases(index: &BTreeMap<String, String>) -> Vec<RenderCase> {
             v.push((format!("{path}#quarter"), path.clone(), 1.0, Some((50, 50, 50, 50))));
             v.push((format!("{path}#column"), path.clone(), 1.0, Some((37, 0, 1, 100))));
         }
+        if path.starts_with("tests/svg/m3/")
+            && let Some((w, h)) = pixel_size(&std::fs::read(root.join(path)).unwrap())
+            && w >= 2
+            && h >= 2
+        {
+            let (x, y) = (w / 2, h / 2);
+            v.push((format!("{path}#quarter"), path.clone(), 1.0, Some((x, y, w - x, h - y))));
+            v.push((format!("{path}#column"), path.clone(), 1.0, Some((w * 37 / 100, 0, 1, h))));
+        }
     }
     v
+}
+
+/// 倍率 1 の画素の大きさ（木を作れなければ None）。
+fn pixel_size(data: &[u8]) -> Option<(u32, u32)> {
+    let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
+    let px = doc.build(&res(), &sumie::Never).ok()?.pixel_size(1.0).ok()?;
+    Some((px.width, px.height))
 }
 
 /// render-v0.jsonl を作り直す（版 0 は M7 まで作り直してよい。ADR-20。`cargo test -p sumie --test golden -- --ignored
@@ -679,7 +697,7 @@ fn regenerate_renders() {
     assert_eq!(current_version(), 0, "凍結した版は作り直さない（追記だけ）");
     let index = input_index(&root);
     let mut out = String::new();
-    for (name, path, scale, region) in render_cases(&index) {
+    for (name, path, scale, region) in render_cases(&root, &index) {
         let data = std::fs::read(root.join(&path)).unwrap();
         if !path.starts_with("tests/svg/") {
             // 大きな集まりの例は 512 × 512 以内だけ（debug の試験を速く保つ）
