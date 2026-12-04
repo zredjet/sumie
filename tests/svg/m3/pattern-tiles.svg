@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="520">
+  <defs>
+    <pattern id="p" width="24" height="18" patternUnits="userSpaceOnUse" patternTransform="rotate(20)"><rect width="12" height="9" fill="#2a6"/><circle cx="18" cy="13" r="4" fill="#e73"/></pattern>
+    <pattern id="q" width=".25" height=".2" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice"><path d="M0 0L10 10M10 0L0 10" stroke="#335" stroke-width="1.5"/></pattern>
+    <pattern id="r" width="40" height="40" patternUnits="userSpaceOnUse" patternTransform="skewX(15) scale(1.3)"><rect width="40" height="40" fill="url(#p)"/><rect x="10" y="10" width="20" height="20" fill="#fc3" opacity=".7"/></pattern>
+  </defs>
+  <rect x="180" y="180" width="160" height="160" fill="url(#p)"/>
+  <ellipse cx="460" cy="270" rx="120" ry="200" fill="url(#q)"/>
+  <rect x="20" y="380" width="560" height="120" fill="url(#r)"/>
+  <circle cx="254" cy="90" r="70" fill="none" stroke="url(#p)" stroke-width="22"/>
+</svg>

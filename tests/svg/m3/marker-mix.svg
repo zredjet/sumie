@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+    <marker id="b" markerWidth="8" markerHeight="8" refX="4" refY="4" markerUnits="userSpaceOnUse"><circle cx="4" cy="4" r="3" fill="context-fill" stroke="#000" stroke-width=".5"/></marker>
+    <marker id="c" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="4" markerHeight="4" orient="30deg" overflow="visible"><rect x="-1" y="-1" width="6" height="6" fill="#fc0" opacity=".7"/></marker>
+  </defs>
+  <path d="M20 160Q80 20 150 100T280 40" fill="#9cf" stroke="#c33" stroke-width="3" marker-start="url(#a)" marker-mid="url(#b)" marker-end="url(#a)"/>
+  <polyline points="20,30 60,60 100,30 140,60" fill="none" stroke="#063" stroke-width="2" marker-mid="url(#c)" marker-end="url(#b)"/>
+  <path d="M30 120A40 30 0 1 0 110 120ZM150 150h60v32z" fill="#fe9" stroke="#333" stroke-width="1.5" marker-start="url(#c)" marker-mid="url(#a)"/>
+</svg>

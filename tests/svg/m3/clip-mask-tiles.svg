@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="520">
+  <defs>
+    <clipPath id="c1"><circle cx="254" cy="254" r="120"/><rect x="400" y="100" width="150" height="300" transform="rotate(10 475 250)"/></clipPath>
+    <clipPath id="c2" clipPathUnits="objectBoundingBox"><path d="M0 0H1V1H0ZM.25 .25H.75V.75H.25Z" clip-rule="evenodd"/></clipPath>
+    <mask id="m1"><rect width="600" height="520" fill="#fff"/><circle cx="254" cy="508" r="90" fill="#000"/><rect x="230" y="0" width="50" height="520" fill="#777"/></mask>
+    <mask id="m2" maskContentUnits="objectBoundingBox" style="mask-type: alpha"><rect width="1" height="1" fill="#000" fill-opacity=".5"/><circle cx=".5" cy=".5" r=".3" fill="red"/></mask>
+    <linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <mask id="m3" maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="520"><rect width="600" height="520" fill="url(#g)"/></mask>
+  </defs>
+  <g clip-path="url(#c1)"><rect width="600" height="520" fill="#4a8"/><path d="M0 0L600 520M600 0L0 520" stroke="#124" stroke-width="10"/></g>
+  <rect x="100" y="300" width="300" height="200" fill="#c45" clip-path="url(#c2)" mask="url(#m1)"/>
+  <rect x="300" y="200" width="280" height="300" fill="#36c" mask="url(#m2)"/>
+  <g mask="url(#m3)"><rect x="10" y="10" width="580" height="240" fill="#fa0" clip-path="inset(20px 40px round 30px)"/></g>
+  <circle cx="508" cy="100" r="60" fill="#909" clip-path="polygon(0 0, 100% 30%, 60% 100%)"/>
+</svg>

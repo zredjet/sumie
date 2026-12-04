@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="160">
+  <symbol id="s" viewBox="0 0 20 20" preserveAspectRatio="xMidYMid slice"><rect x="-5" y="-5" width="30" height="12" fill="#c33"/><circle cx="10" cy="14" r="9" fill="#36c"/></symbol>
+  <use href="#s" x="10" y="10" width="80" height="40"/>
+  <use href="#s" x="110" y="10" width="40" height="80" style="overflow: visible" opacity=".6"/>
+  <g transform="rotate(15 100 120)"><svg x="20" y="90" width="90" height="50" viewBox="0 0 30 10" preserveAspectRatio="none"><path d="M-5 12L15 -3L35 12" fill="#0a8" stroke="#000"/></svg></g>
+  <svg x="130" y="100" width="50" height="50" overflow="auto"><circle cx="40" cy="40" r="30" fill="#fc0"/></svg>
+</svg>

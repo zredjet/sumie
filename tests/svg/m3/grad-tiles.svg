@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="520">
+  <defs>
+    <linearGradient id="a" x1="0" x2="1"><stop offset="0" stop-color="#d33"/><stop offset=".5" stop-color="#fd0" stop-opacity=".6"/><stop offset="1" stop-color="#36c"/></linearGradient>
+    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="230" y1="0" x2="280" y2="40" spreadMethod="reflect" color-interpolation="linearRGB"><stop offset="0" stop-color="navy"/><stop offset="1" stop-color="lime"/></linearGradient>
+    <radialGradient id="c" cx=".5" cy=".5" r=".5" fx=".7" fy=".35" fr=".05" spreadMethod="repeat"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#c0c"/><stop offset="1" stop-color="#033"/></radialGradient>
+    <radialGradient id="d" href="#c" gradientTransform="rotate(30 .5 .5) scale(1 .6)" spreadMethod="pad"/>
+  </defs>
+  <rect x="200" y="200" width="120" height="120" fill="url(#a)"/>
+  <rect x="0" y="230" width="600" height="50" fill="url(#b)"/>
+  <circle cx="508" cy="254" r="80" fill="url(#c)"/>
+  <ellipse cx="254" cy="440" rx="200" ry="60" fill="url(#d)" opacity=".8"/>
+  <path d="M40 40C200 600 400 -100 560 500" fill="none" stroke="url(#a)" stroke-width="18"/>
+  <rect x="490" y="20" width="40" height="480" fill="url(#b)" stroke="url(#c)" stroke-width="6"/>
+</svg>
