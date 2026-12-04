@@ -240,7 +240,7 @@ fn redrawn_points_are_charged_per_reference() {
     }
 }
 
-/// 細かい破線（1 本の path が 90 万本の破線になる）：1 本は描き、1,000 本は計画の手間で断る（Kura と同じ）。
+/// 細かい破線（1 本の path が見える部分 約 45 万本の破線になる。区切りは約 90 万）：1 本は描き、1,000 本は計画の手間で断る（Kura と同じ）。
 #[test]
 fn fine_dashes_are_charged_per_dash() {
     let dashes = |n: usize| {

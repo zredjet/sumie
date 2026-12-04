@@ -1067,3 +1067,34 @@ fn random_dashed_hairlines_near_seams_fit_estimates() {
     // 多くは描く段まで届く（境の近くの破線の細い線を試している）
     assert!(reached * 10 >= n * 8, "{reached}/{n}");
 }
+
+/// 見積もりの段は、破線の細い線の弦ごとのタイルの歩き（[`crate::raster::hair::hair_tile_cover`]）にタイルごとに
+/// [`crate::raster::hair::HAIR_COVER_TILE`] を払う（ADR-192 (2)・ADR-193。前は `cost::OP_STEP` だけで、時間 ≤ 手間 × 2 ns を
+/// 破った）。1024² の横の線 8,192 本は、どれも x のタイル 4 つ以上を歩く。タイル 1 つは約 29 ns（M4 Max の release）なので、
+/// 2 ns／単位に収めるにはタイルごとに 16 単位以上を払う。見積もりの段の手間は中止の印を読んだ回数（手間の
+/// [`crate::budget::CANCEL_INTERVAL`] ごとに 1 回）で読み、破線と実線の差を比べる。
+#[test]
+fn hairline_dash_cover_walk_is_paid_per_tile() {
+    struct Polls(std::sync::atomic::AtomicU64);
+    impl crate::Cancel for Polls {
+        fn cancelled(&self) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+    }
+    let n = 8192u64;
+    let polls = |dash: &str| {
+        let body: String =
+            (0..n).map(|i| format!("<path d=\"M0 {:.3} H1024\"{dash}/>", i as f64 * 1024.0 / n as f64)).collect();
+        let src = doc(1024, 1024, &body);
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        let p = Polls(std::sync::atomic::AtomicU64::new(0));
+        t.estimate(&RenderOptions::DEFAULT, &p).unwrap();
+        p.0.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let (dashed, solid) = (polls(" stroke-dasharray=\"3 2\""), polls(""));
+    let paid = n * 4 * 16;
+    // 印は手間の間隔ごとに読むので、差は ±1 回ずれうる
+    assert!((dashed - solid + 1) * crate::budget::CANCEL_INTERVAL >= paid, "{dashed} {solid}");
+}
