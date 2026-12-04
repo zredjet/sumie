@@ -251,6 +251,17 @@ fn document_survives_seeded_mutations() {
     assert!(ok > 30 && err > 100, "読めた {ok}・読めない {err}");
 }
 
+/// 画像のデコーダが大きさを読む所で上限を返す文書（木の見積もりが `Limit(ImageDecoder)` で断る。ADR-172 (2)）も、読む段の
+/// 全体の確かめが崩れない（M3 の単位 G で、画像を出すようにした `render_gen` が見つけた）。fuzz/seeds/document にも置く。
+#[test]
+fn document_with_decoder_size_limit() {
+    let seeds = named_fuzz_seeds("document");
+    let doc = &seeds.iter().find(|(n, _)| n == "images-size-limit.svg").unwrap().1;
+    let out = document_parse(doc);
+    assert_eq!(out.check, Check::Ok);
+    assert!(out.error.is_none());
+}
+
 /// 文書の構造の目印（変異で差し込む）。
 const DOC_DICT: &[&[u8]] = &[
     b"<use href=\"#r\"/>",

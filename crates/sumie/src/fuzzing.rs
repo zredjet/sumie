@@ -856,6 +856,9 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
             match &b1 {
                 Ok(_) | Err(Error::Cancelled | Error::Unsupported(_)) => {}
                 Err(Error::Limit(l)) if l.resource == Resource::Instances => {}
+                // デコーダの `size` の上限（見積もりの段で決まる。ADR-172 (2)。M3 の単位 G で生成器が画像を出すようになって
+                // 見つかった）
+                Err(Error::Limit(l)) if l.resource == Resource::ImageDecoder && l.stage == Stage::EstimateBuild => {}
                 Err(_) => {
                     out.check = Check::Violation("木の見積もりが思わぬ誤りを返した");
                     return out;
