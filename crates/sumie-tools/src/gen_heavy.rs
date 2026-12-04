@@ -73,6 +73,49 @@ fn inputs() -> Vec<(&'static str, &'static str, String)> {
             bomb_pattern(16),
         ),
         ("bomb-marker-dup", "1000×1000・頂点 10 万の path の marker-mid（marker の複製）", bomb_marker()),
+        (
+            "bomb-huge-tile-obb",
+            "16×12（viewBox 8×6）・objectBoundingBox の 3×2 の pattern で塗った rx・ry 46666 の楕円（Kura の試験 huge_pattern_tiles_are_refused の形）",
+            bomb_huge_tile(false),
+        ),
+        (
+            "bomb-huge-tile-nested",
+            "16×12（viewBox 8×6）・40000² の userSpaceOnUse のタイルを入れ子にした 2×2 の pattern（同じ試験の形）",
+            bomb_huge_tile(true),
+        ),
+        (
+            "bomb-pattern-nesting-23",
+            "8×8・objectBoundingBox の pattern の入れ子 23 段・1 段に参照 2 つ（Kura の試験と同じ形。2^23 の複製）",
+            bomb_pattern(23),
+        ),
+        (
+            "bomb-layer-16384",
+            "16384×16384・不透明度 .5 の群の中の 2e6×2e6 の rect（Kura の試験 render_budget_refuses_resource_bombs の layer）",
+            bomb_layer(),
+        ),
+        ("bomb-far-ellipse", "16×16・rotate(11 4 3) の下の ry 1.3e37 の楕円の線（同じ試験の far）", bomb_far_ellipse()),
+        (
+            "bomb-fine-hatch",
+            "256×256・太さ 0.01 の線 600 本の 8×8 の pattern を 2,000 の rect で使い、mask と不透明度 .8 を掛ける（同じ試験の fine からぼかしを除いたもの）",
+            bomb_fine_hatch(),
+        ),
+        (
+            "bomb-redraw-pattern-3000",
+            "64×64・3 次曲線 4,000 本の path の 64×64 の pattern を 3,000 回参照（Kura の試験 redrawn_points_are_charged_per_reference の形）",
+            bomb_redraw("pattern", 3000),
+        ),
+        (
+            "bomb-redraw-clip-3000",
+            "64×64・同じ曲線の clipPath を 3,000 回参照（同じ試験の文字の形を曲線に替えたもの）",
+            bomb_redraw("clip", 3000),
+        ),
+        (
+            "bomb-redraw-mask-3000",
+            "64×64・同じ曲線の userSpaceOnUse の mask を 3,000 回参照（同じ試験の文字の形を曲線に替えたもの）",
+            bomb_redraw("mask", 3000),
+        ),
+        ("bomb-dashes-1", "64×64・破線 0.0001 の対角線 1 本（同じ試験の破線）", bomb_dashes(1)),
+        ("bomb-dashes-1000", "64×64・破線 0.0001 の対角線 1,000 本（同じ試験の破線）", bomb_dashes(1000)),
     ]
 }
 
@@ -307,6 +350,101 @@ fn bomb_pattern(levels: u32) -> String {
     s
 }
 
+/// Kura の試験（`huge_pattern_tiles_are_refused`）の形：外接矩形の比の巨大なタイル（`nested` は入れ子の 40000² のタイル）。
+fn bomb_huge_tile(nested: bool) -> String {
+    let mut s = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"12\" viewBox=\"0 0 8 6\">\n<defs>",
+    );
+    if nested {
+        s.push_str(
+            "<pattern id=\"q\" width=\"40000\" height=\"40000\" patternUnits=\"userSpaceOnUse\"><rect width=\"1\" height=\"1\"/></pattern>\
+             <pattern id=\"p\" width=\"2\" height=\"2\" patternUnits=\"userSpaceOnUse\"><rect width=\"2\" height=\"2\" fill=\"url(#q)\"/></pattern>\
+             </defs>\n<rect width=\"8\" height=\"6\" fill=\"url(#p)\"/>\n</svg>\n",
+        );
+    } else {
+        s.push_str(
+            "<pattern id=\"p\" width=\"3\" height=\"2\"><rect width=\"1\" height=\"1\"/></pattern></defs>\n\
+             <ellipse cx=\"4\" cy=\"3\" rx=\"46666\" ry=\"46666\" fill=\"url(#p)\"/>\n</svg>\n",
+        );
+    }
+    s
+}
+
+/// Kura の試験（`render_budget_refuses_resource_bombs`）の `layer`：キャンバスを覆う不透明度の群。
+fn bomb_layer() -> String {
+    let mut s = head(16384, 16384);
+    s.push_str("<g opacity=\".5\"><rect x=\"-1e6\" y=\"-1e6\" width=\"2e6\" height=\"2e6\"/></g>\n</svg>\n");
+    s
+}
+
+/// 同じ試験の `far`：変形のあとの座標が極端な楕円の線。
+fn bomb_far_ellipse() -> String {
+    let mut s = head(16, 16);
+    s.push_str(
+        "<g transform=\"rotate(11 4 3)\"><ellipse cx=\"4\" cy=\"3\" ry=\"1.3e37\" stroke=\"black\"/></g>\n</svg>\n",
+    );
+    s
+}
+
+/// 同じ試験の `fine`（ぼかしを除く）：細い線の hatch の pattern を 2,000 回使い、mask と不透明度を掛ける。
+fn bomb_fine_hatch() -> String {
+    let mut s = head(256, 256);
+    s.push_str("<defs><pattern id=\"h\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\">");
+    for i in 0..600 {
+        let _ = write!(s, "<line x1=\"{i}\" y1=\"0\" x2=\"{i}\" y2=\"8\" stroke=\"black\" stroke-width=\".01\"/>");
+    }
+    s.push_str("</pattern><mask id=\"m\"><rect width=\"256\" height=\"256\" fill=\"white\"/></mask></defs>\n");
+    s.push_str("<g opacity=\".8\" mask=\"url(#m)\">\n");
+    for i in 0..2000 {
+        let _ =
+            writeln!(s, "<rect x=\"{}\" y=\"{}\" width=\"5\" height=\"5\" fill=\"url(#h)\"/>", i % 40 * 6, i / 40 * 6);
+    }
+    s.push_str("</g>\n</svg>\n");
+    s
+}
+
+/// Kura の試験（`redrawn_points_are_charged_per_reference`）の形：タイルいっぱいの曲線（3 次曲線 4,000 本）を pattern・
+/// clipPath・mask（userSpaceOnUse）に入れて `refs` 回参照する（Kura の文字の形は曲線に替える）。
+fn bomb_redraw(kind: &str, refs: u32) -> String {
+    let mut s = head(64, 64);
+    let curves = " C64 0 0 64 64 64 C0 64 64 0 0 0".repeat(2000);
+    let attr = match kind {
+        "pattern" => {
+            let _ = writeln!(
+                s,
+                "<defs><pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"64\" height=\"64\"><path d=\"M0 0{curves}\"/></pattern></defs>"
+            );
+            "fill=\"url(#p)\""
+        }
+        "clip" => {
+            let _ = writeln!(s, "<defs><clipPath id=\"c\"><path d=\"M0 0{curves}\"/></clipPath></defs>");
+            "clip-path=\"url(#c)\""
+        }
+        _ => {
+            let _ = writeln!(
+                s,
+                "<defs><mask id=\"m\" maskUnits=\"userSpaceOnUse\"><path d=\"M0 0{curves}\" fill=\"#fff\"/></mask></defs>"
+            );
+            "mask=\"url(#m)\""
+        }
+    };
+    for _ in 0..refs {
+        let _ = writeln!(s, "<rect width=\"10\" height=\"10\" {attr}/>");
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
+/// 同じ試験の細かい破線（1 本の path が 90 万本の破線になる）を `n` 本。
+fn bomb_dashes(n: u32) -> String {
+    let mut s = head(64, 64);
+    for _ in 0..n {
+        s.push_str("<path d=\"M0 0 L64 64\" fill=\"none\" stroke=\"#000\" stroke-dasharray=\"0.0001\"/>\n");
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
 fn bomb_marker() -> String {
     let mut s = head(1000, 1000);
     s.push_str("<defs><marker id=\"m\" markerWidth=\"4\" markerHeight=\"4\" refX=\"2\" refY=\"2\"><circle cx=\"2\" cy=\"2\" r=\"2\"/></marker></defs>\n");
@@ -335,6 +473,17 @@ const DIGESTS: &[(&str, &str)] = &[
     ("bomb-use-doubling-17", "2abd61f9d7157222e552f0bd2aaf8919ef90f2693fe595c453437bc6acd89228"),
     ("bomb-pattern-nesting", "2a89dc3a517be9d62bba45239b80e0dbaae2318bebf32a74f813cfca953e9017"),
     ("bomb-marker-dup", "ad5ab0a3fcb6033f71926fc4591371efe13ebf69a2e17fe1215e04f29cac960f"),
+    ("bomb-huge-tile-obb", "c63479fe608f52aa4e63c27fad38557936ccb5fc188f6dcddaa17225631c9175"),
+    ("bomb-huge-tile-nested", "646e27b9c8abab8f9d7babae0dc43939e0f12a50505bcd757360ebf2490730df"),
+    ("bomb-pattern-nesting-23", "d119682de8217c22e2dce695544f1a69d916184b99112b36f38deb8da486b75d"),
+    ("bomb-layer-16384", "6196296484d1f4460387ebd1a969aab9704c5f59386210dbc507c72a3c2f693d"),
+    ("bomb-far-ellipse", "57cd33d74a07e9e3d7c62be46be48f7d6aacf41b76aee6c9662af17e1a794d9c"),
+    ("bomb-fine-hatch", "fe8e90c2d32c8d8df0614d180d0de7a29e25f80821a7e53f7aa76dd910d3fd6f"),
+    ("bomb-redraw-pattern-3000", "4cafdc13c11488cffbaf77c9450b7cd87c45da721c25487f99e7d836f9c7932c"),
+    ("bomb-redraw-clip-3000", "3103cf54129228d2560e4a3a190dd637901ccb0f392616a9481e9ed995d80645"),
+    ("bomb-redraw-mask-3000", "05901c737254bbe225c20028ff943c1dc4d4b6cb918a0f47022ef11bca5a01d3"),
+    ("bomb-dashes-1", "e1306a3fe7d5d1d75f4bfab4b40a3e062b8e71fc038ce09890ffb0598a16245a"),
+    ("bomb-dashes-1000", "add7485bb15e03197780d4b85675f0db8d31b146d1f20e8332c29f00aa137e16"),
 ];
 
 #[cfg(test)]

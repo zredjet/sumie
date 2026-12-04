@@ -750,6 +750,17 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 | `bomb-use-doubling-17` | use の倍々 17 段（2¹⁷ 個。usvg が「nodes limit reached」で断る） | — |
 | `bomb-pattern-nesting` | 8 × 8・objectBoundingBox の pattern の入れ子 16 段・1 段に参照 2 つ（2¹⁶ の複製。Kura の試験は 23 段で、Kura が木を作る前に断る） | — |
 | `bomb-marker-dup` | 頂点 10 万の path の `marker-mid`（種 3） | — |
+| `bomb-huge-tile-obb` | 16 × 12（viewBox 8 × 6）・objectBoundingBox の 3 × 2 の pattern で塗った rx・ry 46666 の楕円（M3。Kura の試験 `huge_pattern_tiles_are_refused` と同じ形。以下の `bomb-*` は `crates/sumie/tests/attacks_render.rs` と同じ形） | Kura が断る |
+| `bomb-huge-tile-nested` | 同じ大きさ・40000² の userSpaceOnUse のタイルを入れ子にした 2 × 2 の pattern（同じ試験） | Kura が断る |
+| `bomb-pattern-nesting-23` | `bomb-pattern-nesting` の 23 段（Kura の試験 `nested_pattern_clones_are_refused_before_usvg` と同じ形。2²³ の複製） | Kura が木を作る前に断る |
+| `bomb-layer-16384` | 16384 × 16384・不透明度 .5 の群の中の 2e6 × 2e6 の rect（Kura の試験 `render_budget_refuses_resource_bombs` の `layer`） | Kura が断る |
+| `bomb-far-ellipse` | 16 × 16・`rotate(11 4 3)` の下の ry 1.3e37 の楕円の線（同じ試験の `far`） | Kura が断る |
+| `bomb-fine-hatch` | 256 × 256・太さ 0.01 の線 600 本の 8 × 8 の pattern を 2,000 の rect で使い、mask と不透明度 .8 を掛ける（同じ試験の `fine` からぼかしを除いたもの） | Kura が描く |
+| `bomb-redraw-pattern-3000` | 64 × 64・3 次曲線 4,000 本の path の 64 × 64 の pattern を 3,000 回参照（Kura の試験 `redrawn_points_are_charged_per_reference`） | Kura が断る |
+| `bomb-redraw-clip-3000` | 同じ曲線の clipPath を 3,000 回参照（同じ試験の文字の形を曲線に替えたもの） | Kura が断る（文字の形） |
+| `bomb-redraw-mask-3000` | 同じ曲線の userSpaceOnUse の mask を 3,000 回参照（同上） | Kura が断る（文字の形） |
+| `bomb-dashes-1` | 64 × 64・破線 0.0001 の対角線 1 本（同じ試験の破線） | Kura が描く |
+| `bomb-dashes-1000` | 同じ線を 1,000 本 | Kura が断る |
 
 **resvg 単体の計測**（M0。`sumie-tools bench`。Apple M4 Max・道具の release・数える確保器のもと・1 件ずつ子のプロセスで、
 組み立てなどを止めた機械で測った。重い入力は 1 回、集まりは 3 回の最小。時間は木を作る分 ＋ 描く分、確保の山は 1 回目の
