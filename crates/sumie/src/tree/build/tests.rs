@@ -4405,6 +4405,32 @@ fn patterns_follow_chrome() {
     }
 }
 
+/// 塗る中身のない use の pattern の塗りと、marker を付ける要素のない use の marker：数えが届いた要素の参照先は型紙として
+/// 中身を 1 度作るので、展開の数えは倍率が 0 でも 1 倍を足す（見積もり ≥ 実際。M3 の長いファズの tree・render が見つけた。
+/// ADR-194 (1)）。
+#[test]
+fn templates_without_users_fit_the_estimate() {
+    let pat = r##"<pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><rect x="10" y="10" width="10" height="10" fill="green"/></pattern>"##;
+    let mk = r##"<marker id="m" markerWidth="9" markerHeight="9"><rect width="5" height="5"/><circle r="3"/><ellipse rx="2" ry="1"/></marker>"##;
+    let docs = [
+        format!(r##"{pat}<use fill="url(#p)"/>"##),
+        format!(r##"{pat}<use stroke="url(#p)"/>"##),
+        format!(r##"{pat}<use href="#nothere" fill="url(#p)"/>"##),
+        format!(r##"{pat}<g id="e"/><use href="#e" fill="url(#p)"/>"##),
+        format!(r##"{pat}<pattern id="q" href="#p"/><use fill="url(#q)"/>"##),
+        format!(r##"{mk}<use marker-start="url(#m)"/>"##),
+        format!(r##"{mk}<g id="e"/><use href="#e" marker-end="url(#m)"/>"##),
+    ];
+    for doc in &docs {
+        let t = build(&svg(doc)).unwrap();
+        // 型紙の中身を作っている（数えの漏れが出る形になっている）
+        assert!(!t.templates.as_slice().is_empty(), "{doc}");
+        let mut data = vec![0u8, 0, 0, 0];
+        data.extend_from_slice(svg(doc).as_bytes());
+        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{doc}");
+    }
+}
+
 /// pattern のまだ描かない形と、敵対的な文書の見積もり ≥ 実際・範囲の描画 ＝ 全体の切り出し（`fuzzing::render_ops`。C4）。
 #[test]
 fn pattern_refusals_and_estimates() {

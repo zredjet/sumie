@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><marker id="m" markerWidth="9" markerHeight="9"><rect width="5" height="5"/><circle r="3"/><ellipse rx="2" ry="1"/></marker><use marker-start="url(#m)"/></svg>

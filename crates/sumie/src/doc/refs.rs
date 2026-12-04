@@ -2004,6 +2004,9 @@ fn count_pass<'b>(
     //   足す（context-fill・context-stroke）。use から付く marker の中の塗る要素は、中身の marker を付ける要素の自分の塗りも
     //   使う（`mult2` は中身の `mpaint`）
     // - 4 塗り・線：数を `users` の倍で足し、`mpaint` に参照先の数を `mult2` の倍で足す
+    // - 3 と 4 の数・群・形の clip・手間・図形は、倍率が 0（塗る中身のない use の塗り・marker を付ける要素のない use の
+    //   marker）でも 1 倍は足す（数えが届いた要素の参照先は型紙の印が付き、木を作る段が中身を 1 度作る。M3 の長いファズ。
+    //   ADR-194 (1)）
     let add_counts = |a: &mut Tally, t: Tally, link: u8, mult: u64, mult2: u64, pb: u8| match link {
         0 | 1 => {
             a.count = cap_add(a.count, t.count);
@@ -2027,21 +2030,23 @@ fn count_pass<'b>(
             // marker の中の塗る要素は fill と stroke の両方で文脈の塗りを使える（`fill: context-fill;
             // stroke: context-fill`）ので 2 倍
             let ctx = cap_mul(t.paints, 2);
-            a.count = cap_add(a.count, cap_mul(t.count, mult));
-            a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
-            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
-            a.work = cap_add(a.work, cap_mul(t.work, mult));
-            a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
+            let built = mult.max(1);
+            a.count = cap_add(a.count, cap_mul(t.count, built));
+            a.groups = cap_add(a.groups, cap_mul(t.groups, built));
+            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
+            a.work = cap_add(a.work, cap_mul(t.work, built));
+            a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.count = cap_add(a.count, cap_mul(ctx, mult2));
             a.paints = cap_add(a.paints, cap_mul(ctx, mult));
             a.users = cap_add(a.users, cap_mul(ctx, mult));
         }
         4 => {
-            a.count = cap_add(a.count, cap_mul(t.count, mult));
-            a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
-            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
-            a.work = cap_add(a.work, cap_mul(t.work, mult));
-            a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
+            let built = mult.max(1);
+            a.count = cap_add(a.count, cap_mul(t.count, built));
+            a.groups = cap_add(a.groups, cap_mul(t.groups, built));
+            a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
+            a.work = cap_add(a.work, cap_mul(t.work, built));
+            a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.mpaint = cap_add(a.mpaint, cap_mul(t.count, mult2));
         }
         _ => {

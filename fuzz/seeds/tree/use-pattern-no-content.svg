@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><rect x="10" y="10" width="10" height="10" fill="green"/></pattern><use fill="url(#p)"/></svg>
