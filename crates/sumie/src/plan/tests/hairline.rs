@@ -676,6 +676,7 @@ fn tile_local_truncation_and_f32_terms_follow_chrome() {
 #[test]
 fn cancelling_terms_fit_estimates() {
     let path = "<path d=\"M8589935103.9 8589935103.9 L8589935104.1 8589935104.1\" stroke-dasharray=\"1 1\"/>";
+    let zig = " L2000000.4 50 L2000000.3 50".repeat(200);
     for body in [
         format!("<g transform=\"translate(-8589934804 -8589934804)\">{path}</g>"),
         format!("<g transform=\"translate(-8589934804 -8589934804)\" opacity=\"0.5\">{path}</g>"),
@@ -696,6 +697,30 @@ fn cancelling_terms_fit_estimates() {
         "<g transform=\"translate(-100000 0)\" opacity=\"0.5\"><path d=\"M100000.3007 50 Q100000.3008 50 100000.3007 \
          50.0001\" stroke-dasharray=\"0.0001 0.0001\"/></g>"
             .to_string(),
+        // pathLength の歩きの長さ：metric なし（non-scaling）・metric あり（回した変形）・2 次・3 次・弧（6 回目のレビューの軽微 2）
+        format!(
+            "<g transform=\"scale(0.5) translate(-2000000 0)\"><path d=\"M2000000.3 50{zig}\" pathLength=\"3\" \
+             stroke-dasharray=\"0.001 0.001\" vector-effect=\"non-scaling-stroke\"/></g>"
+        ),
+        format!(
+            "<g transform=\"translate(150 150) rotate(33) translate(-2000000 0)\"><path d=\"M2000000.3 50{zig}\" \
+             pathLength=\"3\" stroke-dasharray=\"0.001 0.001\"/></g>"
+        ),
+        format!(
+            "<g transform=\"translate(-2000000 0)\"><path d=\"M2000000.3 50{}\" pathLength=\"2\" \
+             stroke-dasharray=\"0.001 0.001\"/></g>",
+            " Q2000000.35 50.1 2000000.4 50 Q2000000.35 49.9 2000000.3 50".repeat(100)
+        ),
+        format!(
+            "<g transform=\"translate(-2000000 0)\"><path d=\"M2000000.3 50{}\" pathLength=\"2\" \
+             stroke-dasharray=\"0.001 0.001\"/></g>",
+            " C2000000.35 50.1 2000000.31 49.9 2000000.4 50 C2000000.35 49.9 2000000.38 50.1 2000000.3 50".repeat(60)
+        ),
+        format!(
+            "<g transform=\"translate(-2000000 0)\"><path d=\"M2000000.3 50{}\" pathLength=\"2\" \
+             stroke-dasharray=\"0.001 0.001\"/></g>",
+            " A0.05 0.05 0 0 1 2000000.4 50 A0.05 0.05 0 0 1 2000000.3 50".repeat(60)
+        ),
     ] {
         let src = doc(1200, 1200, &body);
         for head in [[0u8, 0, 0, 0], [1, 3, 5, 7], [2, 40, 3, 20], [3, 0, 60, 9], [5, 90, 90, 1], [7, 1, 1, 50]] {
@@ -704,5 +729,58 @@ fn cancelling_terms_fit_estimates() {
             let out = crate::fuzzing::render_ops(&data);
             assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {body}");
         }
+    }
+}
+
+/// 小さな円の pathLength の倍（6 回目のレビューの中 1。ADR-189 (1)）：描く座標系の半径が 3 画素ほどより小さな円は、細い線の
+/// 歩き（120° までの conic を 2 次曲線として分けた弦）が f64 の長さ（`Flat::Tol` の弦）の 1 ＋ 1/64 倍を超えるので、倍を
+/// 歩きの長さで決める。Chrome（`--disable-gpu`）の α との差の和が、f64 の長さで倍を決めていた daaee70 の値（半径 2.6 で
+/// 478、2.9 で 691）より小さい（今は 425・617。Chrome とちょうど同じではない：円の平坦化の違いが残る）。
+#[test]
+fn small_circle_path_lengths_measure_the_hairline_walk() {
+    let cases: [(&str, u32, [[u8; 8]; 8]); 2] = [
+        (
+            "2.6",
+            450,
+            [
+                [0, 0, 0, 9, 10, 0, 0, 0],
+                [0, 0, 61, 124, 89, 90, 0, 0],
+                [0, 67, 68, 0, 0, 83, 65, 0],
+                [12, 154, 0, 0, 0, 0, 103, 3],
+                [5, 105, 0, 0, 0, 0, 158, 7],
+                [0, 63, 85, 0, 0, 72, 63, 0],
+                [0, 0, 90, 88, 124, 58, 0, 0],
+                [0, 0, 0, 9, 6, 0, 0, 0],
+            ],
+        ),
+        (
+            "2.9",
+            650,
+            [
+                [0, 0, 0, 59, 37, 0, 0, 0],
+                [0, 5, 127, 98, 54, 157, 0, 0],
+                [6, 90, 2, 0, 0, 6, 123, 2],
+                [69, 113, 0, 0, 0, 0, 65, 34],
+                [36, 65, 0, 0, 0, 0, 115, 66],
+                [2, 122, 7, 0, 0, 5, 92, 1],
+                [0, 0, 158, 56, 99, 123, 3, 0],
+                [0, 0, 0, 37, 55, 0, 0, 0],
+            ],
+        ),
+    ];
+    for (r, most, chrome) in cases {
+        let body = format!(
+            "<circle cx=\"20\" cy=\"20\" r=\"{r}\" pathLength=\"100\" stroke-dasharray=\"7 3\" stroke-width=\"0.8\"/>"
+        );
+        let a = alpha_at(&doc(40, 40, &body));
+        let mut sum = 0u32;
+        for y in 0..40u32 {
+            for x in 0..40u32 {
+                let inside = (16..24).contains(&x) && (16..24).contains(&y);
+                let want = if inside { chrome[(y - 16) as usize][(x - 16) as usize] } else { 0 };
+                sum += u32::from(a(x, y).abs_diff(want));
+            }
+        }
+        assert!(sum <= most, "半径 {r}：Chrome との差の和 {sum} > {most}");
     }
 }
