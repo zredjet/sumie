@@ -406,10 +406,10 @@ fn rotated_cubics_decide_with_f32() {
     assert!(inf.finite());
 }
 
-/// 式の項が `HAIR_MAP_TERM` を超える点は f64 で写す（ADR-187 (1)）：項が打ち消し合う点を f32 で写すと 1,000 画素ほどずれる。
-/// 項が上限の内なら f32 で写し、f64 の写しから 1/10 画素の内。
+/// f32 の写しが f64 の写しから [`HAIR_MAP_DEV`] を超えてずれる点は f64 で写す（ADR-188 (1)）：項が打ち消し合う点を f32 で
+/// 写すと 1,000 画素ほどずれる。ずれが上限の内なら、項が大きくても f32 で写す（viewBox の原点が大きな文書を Chrome と同じに）。
 #[test]
-fn large_terms_map_with_f64() {
+fn far_points_map_with_f32_unless_they_drift() {
     let t = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -8_589_934_804.0, f: -8_589_934_804.0 };
     let q = p(8_589_935_103.9, 8_589_935_104.1);
     assert_eq!(hair_map(&t, q), hair_point(t.apply(q)));
@@ -418,8 +418,11 @@ fn large_terms_map_with_f64() {
     let q = p(100_101.43, 100.0);
     let m = hair_map(&t, q);
     assert_eq!(m, Point::new(f64::from((100_101.43f64 as f32) + (-100_000.0f32)), 100.0));
-    assert!(near(m, t.apply(q), 0.1));
+    // 項が 2¹⁷ を超える地図の形（レビューの c07）：y は f32 で 1/4 の倍に丸まる
+    let t = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -500_000.0, f: -4_000_000.0 };
+    assert_eq!(hair_map(&t, p(500_100.5, 4_000_253.9)), Point::new(100.5, 254.0));
     let mut r = 0x2545_f491_4f6c_dd1du64;
+    let mut f32_path = 0;
     for _ in 0..20000 {
         let mut next = || {
             r ^= r << 13;
@@ -427,17 +430,17 @@ fn large_terms_map_with_f64() {
             r ^= r << 17;
             (r >> 11) as f64 / (1u64 << 53) as f64
         };
-        let s = 131_072.0;
-        let t = Transform {
-            a: next() * 4.0 - 2.0,
-            b: next() * 4.0 - 2.0,
-            c: next() * 4.0 - 2.0,
-            d: next() * 4.0 - 2.0,
-            e: (next() * 2.0 - 1.0) * s,
-            f: (next() * 2.0 - 1.0) * s,
-        };
-        let q = p((next() * 2.0 - 1.0) * s / 2.0, (next() * 2.0 - 1.0) * s / 2.0);
+        let s = 4_000_000.0;
+        let (a, b, c, d) = (next() * 4.0 - 2.0, next() * 4.0 - 2.0, next() * 4.0 - 2.0, next() * 4.0 - 2.0);
+        let q = p((next() * 2.0 - 1.0) * s, (next() * 2.0 - 1.0) * s);
+        // 写した点がキャンバスの近くに来るように平行移動を選ぶ（f32 の道を通る）
+        let (u, v) = (next() * 2000.0 - 1000.0, next() * 2000.0 - 1000.0);
+        let t = Transform { a, b, c, d, e: u - (a * q.x + c * q.y), f: v - (b * q.x + d * q.y) };
         let (m, f) = (hair_map(&t, q), t.apply(q));
-        assert!(near(m, f, 0.1), "{t:?} {q:?} {m:?} {f:?}");
+        assert!((m.x - f.x).abs() <= HAIR_MAP_DEV && (m.y - f.y).abs() <= HAIR_MAP_DEV, "{t:?} {q:?} {m:?} {f:?}");
+        if m != hair_point(f) {
+            f32_path += 1;
+        }
     }
+    assert!(f32_path > 1000, "{f32_path}");
 }

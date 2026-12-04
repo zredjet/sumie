@@ -846,6 +846,15 @@ fn metric_len(m: [f64; 4], a: Point, b: Point) -> f64 {
     seg_len(Point::new(0.0, 0.0), Point::new(2.0 * (m0 * hx + m1 * hy), 2.0 * (m2 * hx + m3 * hy)))
 }
 
+/// 破線を区切る歩きが測る区間の長さ（`metric` があれば線形の写しで測った要素の座標系の長さ、なければそのままの長さ）。
+/// 計画が pathLength の倍を細い線の歩きの長さで決めるときも同じ口で測る（ADR-188 (3)）。
+pub(crate) fn dash_seg_len(metric: Option<[f64; 4]>, a: Point, b: Point) -> f64 {
+    match metric {
+        Some(m) => metric_len(m, a, b),
+        None => seg_len(a, b),
+    }
+}
+
 /// 破線の部分を受け取る口（部分の折れ線と、閉じた線として描くか）。
 pub(crate) type PieceFn<'f> = &'f mut dyn FnMut(Poly<'_>, bool) -> Result<(), Error>;
 
@@ -967,10 +976,7 @@ pub(crate) fn dash_polyline(
     for k in 0..count {
         budget.spend(cost::OP_STEP)?;
         let (Some(&a), Some(&b)) = (pts.get(k), pts.get(ring_next(k, pts.len()))) else { continue };
-        let seg = match dashes.metric {
-            Some(m) => metric_len(m, a, b),
-            None => seg_len(a, b),
-        };
+        let seg = dash_seg_len(dashes.metric, a, b);
         if !seg.is_finite() {
             break;
         }

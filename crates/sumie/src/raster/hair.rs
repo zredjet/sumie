@@ -1,10 +1,10 @@
 //! 細い線（描く座標系の太さが 1 画素以下の反エイリアスの線）の画素（ADR-183。Chrome（Skia の CPU の描き方）の描いた
 //! ものを照らして決めた。Skia のコードは読んでいない）。
 //!
-//! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの）ごとに、タイルの描く矩形を
-//!   1 画素広げた箱で、描く矩形の原点を引いた座標で切ってから（y、x の順。切った端の座標は f32 に丸める）、1/64 画素の整数（0 への
-//!   切り捨て）にして原点を足し戻し、
-//!   そのタイルの中身の画素だけを置く（ADR-186 (1)）。pattern のタイルの中身は全体を 1 枚のタイルにする
+//! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの）ごとに、描く矩形の原点を
+//!   引いた座標で、描く矩形を 1 画素広げた箱で切ってから（y、x の順。切った端の座標は f32 に丸める）、1/64 画素の整数
+//!   （0 への切り捨て）にして原点を足し戻し、そのタイルの中身の画素だけを置く（ADR-186 (1)・ADR-187 (2)）。pattern の
+//!   タイルの中身は全体を 1 枚のタイルにする
 //! - 主軸は `|dx| > |dy|` なら x、ほかは y（45° は y）。主軸の列（y が主軸なら行）ごとに、列の中心での線の副軸の座標 `y`
 //!   を 16.16 の固定小数で求め（ADR-185：傾き `s = (dn · 2¹⁶) / dm` は 0 へ切り捨て、最初の列 `c₀ = ⌊m0 / 64⌋` は
 //!   `(n0 · 2¹⁰) + ⌊(s · off + 32) / 64⌋`（`off = 64c₀ + 32 − m0`）、列 `c` は `y(c₀) + (c − c₀) · s`）、
@@ -209,18 +209,20 @@ fn for_tiles(
 /// x0 ≤ x1。箱にかからない区間・長さが 0 になる区間・画素がタイルの中身とキャンバスにかからない区間は None。区間の向きは
 /// 描き方を変えない。
 fn tile_edge(a: Point, b: Point, g: &HairGrid, tx: i64, ty: i64) -> Option<Edge> {
-    let (x0, x1) = g.raster(tx, g.w);
-    let (y0, y1) = g.raster(ty, g.h);
-    let (ox, oy) = (x0 as f64, y0 as f64);
+    // 描く矩形（画素）と、その原点を引いた座標
+    let (rx0, rx1) = g.raster(tx, g.w);
+    let (ry0, ry1) = g.raster(ty, g.h);
+    let (ox, oy) = (rx0 as f64, ry0 as f64);
     let local = |p: Point| Point::new(p.x - ox, p.y - oy);
-    let (p, q) = super::clip_y(local(a), local(b), -1.0, y1.saturating_sub(y0) as f64 + 1.0)?;
-    let (p, q) = super::clip_x(hair_point(p), hair_point(q), -1.0, x1.saturating_sub(x0) as f64 + 1.0)?;
+    let (p, q) = super::clip_y(local(a), local(b), -1.0, ry1.saturating_sub(ry0) as f64 + 1.0)?;
+    let (p, q) = super::clip_x(hair_point(p), hair_point(q), -1.0, rx1.saturating_sub(rx0) as f64 + 1.0)?;
     let (p, q) = (hair_point(p), hair_point(q));
+    // 1/64 画素の整数にしてから原点を足し戻す
     let fixed = |v: f64, o: i64| -> i32 {
         let f = i64::from(hair_fixed(v)).saturating_add(o.saturating_mul(HAIR_ONE));
         i32::try_from(f).unwrap_or(if f < 0 { i32::MIN } else { i32::MAX })
     };
-    let (x0, y0, x1, y1) = (fixed(p.x, x0), fixed(p.y, y0), fixed(q.x, x0), fixed(q.y, y0));
+    let (x0, y0, x1, y1) = (fixed(p.x, rx0), fixed(p.y, ry0), fixed(q.x, rx0), fixed(q.y, ry0));
     if x0 == x1 && y0 == y1 {
         return None;
     }

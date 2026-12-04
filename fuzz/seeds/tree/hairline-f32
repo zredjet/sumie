@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" fill="none" stroke="#000">
+<g transform="translate(-100000 0)"><path d="M100000.3007 50 L100000.3008 50" stroke-dasharray="0.0001 0.0001"/>
+<path d="M100000.3007 60 L100000.3008 60" pathLength="1" stroke-dasharray="0.01 0.01"/>
+<path d="M100000.3007 70 L100000.3008 70 L100000.3007 70 L100000.3008 70 L100000.3007 70" stroke-dasharray="0.002 0.002"/>
+<path d="M100000.3007 80 Q100000.3008 80 100000.3007 80.0001" stroke-dasharray="0.0001 0.0001" opacity="0.5"/></g>
+<svg viewBox="150000 150000 300 300" width="300" height="300"><path d="M150010.3 150020.7 L150290.6 150270.2 M150100.37 150005 V150295"/></svg>
+<g transform="translate(-8589934804 -8589934804)"><path d="M8589935103.9 8589935103.9 L8589935104.1 8589935104.1" stroke-dasharray="1 1"/></g>
+</svg>

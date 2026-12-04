@@ -28,7 +28,8 @@ use crate::geom::hairline::{
     hair_split,
 };
 use crate::geom::stroke::{
-    Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, hair_cap_ext, hair_polyline, stroke_polyline,
+    Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext, hair_polyline,
+    stroke_polyline,
 };
 use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
 use crate::limits::RenderLimits;
@@ -347,6 +348,9 @@ struct Counts {
     /// 主軸の列は 2 つのタイルで回りうる）
     hair_more: u64,
     hair_len_more: f64,
+    /// 細い線の計画が歩く弦（描く座標系の f32 の点）の長さの和の上限（線分は写した点の距離、曲線は制御多角形と弦ごとの
+    /// f32 のずれ）。破線の部分の数を、f64 の長さでなくこれで数える（f32 の丸めは短い区間を何十倍にも延ばしうる。ADR-188 (2)）
+    hair_len: f64,
     /// 描く座標系の区間の外接矩形（変形の項の大きさに比べた丸めの余白を足したもの。外接矩形 × 倍率は、項の打ち消し合う
     /// 変形で計画の点と数千画素ずれた。単位 2 の 9 回目のレビュー）。空なら x0 > x1
     ext_x0: f64,
@@ -362,6 +366,9 @@ const EXTENT_PREC: f64 = 1.0 / (1u64 << 44) as f64;
 /// 細い線の弦がどれも 1 つのタイルしか選ばないとみなす、弦を囲む矩形を広げる幅（画素）：計画のタイルを選ぶ横切る軸の
 /// 余白 2.1 と、端の延び 0.5 と、丸めの余白（ADR-186 (1)）。
 const HAIR_CELL_SLACK: f64 = 3.0;
+/// 細い線の pathLength の倍を、破線を区切る歩き（f32 の弦）の長さで決めるのは、それが f64 の長さのこの倍を超えるとき
+/// （ADR-188 (3)）。見積もりは pathLength の破線の部分の数をこの倍で数える。
+const HAIR_PATH_LENGTH_SLACK: f64 = 1.0 + 1.0 / 64.0;
 /// 項目の区間の外接矩形（[`Counts`] の `ext_*`）を広げる幅：[`HAIR_CELL_SLACK`] と、曲線の弦の f32 のずれ
 /// （[`hair_curve_slack`]。0.5 以下）。
 const HAIR_ITEM_SLACK: f64 = HAIR_CELL_SLACK + 0.5;
@@ -898,6 +905,8 @@ struct HairTally {
     huge: u64,
     more: u64,
     len_more: f64,
+    /// 弦（見る箱の外も）の長さの和の上限（[`Counts::hair_len`]）
+    len_all: f64,
 }
 
 impl HairTally {
@@ -934,6 +943,7 @@ impl HairTally {
             huge: self.huge.max(o.huge),
             more: self.more.max(o.more),
             len_more: math::max(self.len_more, o.len_more),
+            len_all: math::max(self.len_all, o.len_all),
         }
     }
 }
@@ -976,6 +986,7 @@ fn hair_seg_count(
     c.hair_huge = c.hair_huge.saturating_add(tally.huge);
     c.hair_more = c.hair_more.saturating_add(tally.more);
     c.hair_len_more += tally.len_more;
+    c.hair_len += tally.len_all;
     Ok(tally.n)
 }
 
@@ -993,9 +1004,17 @@ fn hair_tally(c: &mut Counts, cs: &HairCurves, sp: &HairSpace<'_>, budget: &Budg
             }
             let pts = cv.pts();
             if let HairCurve::Line([a, b]) = *cv {
+                tally.len_all += math::hypot(b.x - a.x, b.y - a.y);
                 tally.chord(sp, a, b, budget)?;
                 continue;
             }
+            // 弦の長さの和は制御多角形と弦ごとの f32 のずれまで（見る箱にかからない曲線も。破線の部分の数）
+            let mut poly = 0.0;
+            for w in pts.iter().zip(pts.iter().skip(1)) {
+                poly += math::hypot(w.1.x - w.0.x, w.1.y - w.0.y);
+            }
+            let slack = hair_curve_slack(cv);
+            tally.len_all += poly + n as f64 * slack;
             let mut r = Rect::EMPTY;
             for &p in pts {
                 r.add(p);
@@ -1019,11 +1038,6 @@ fn hair_tally(c: &mut Counts, cs: &HairCurves, sp: &HairSpace<'_>, budget: &Budg
                     Ok(())
                 })?;
             } else if meets {
-                let mut poly = 0.0;
-                for w in pts.iter().zip(pts.iter().skip(1)) {
-                    poly += math::hypot(w.1.x - w.0.x, w.1.y - w.0.y);
-                }
-                let slack = hair_curve_slack(cv);
                 // 制御点の外接矩形（弦は制御点の凸包から f32 のずれまで。端の延びは 0.5 画素まで）が 1 つのタイルに収まらなければ、
                 // 計画と同じ弦ごとにタイルを数える（ADR-186 (1)）
                 if !sp.grid.one_cell([r.x0, r.y0, r.x1, r.y1], slack + HAIR_CELL_SLACK) {
@@ -1542,7 +1556,9 @@ fn bound_node(
         } else if n.path_length > 0.0 {
             // 要素の座標系で区切る細い線は、部分の数も要素の座標系の長さで決まる
             let sig = if mode.device && mode.dash_metric.is_none() { t.max_scale() / mode.dash_unit } else { 1.0 };
-            let all = up(n.path_length * sig / total).saturating_add(s.saturating_mul(2)).saturating_add(1);
+            // 細い線は計画が倍を歩きの長さで決めうるので、その分の倍を掛ける（ADR-188 (3)）
+            let slack = if hair { HAIR_PATH_LENGTH_SLACK } else { 1.0 };
+            let all = up(n.path_length * sig * slack / total).saturating_add(s.saturating_mul(2)).saturating_add(1);
             let all = all.saturating_mul(half_k);
             (all, all)
         } else {
@@ -1557,7 +1573,9 @@ fn bound_node(
             } else if period.is_nan() || period <= 0.0 {
                 (0, 0)
             } else {
-                let all = up(c.len_stroke / period).saturating_add(s.saturating_mul(2)).saturating_add(1);
+                // 細い線は計画が歩く f32 の弦の長さで数える（f64 の長さより長くなりうる。ADR-188 (2)）
+                let walk_len = if hair { math::max(c.len_stroke, c.hair_len) } else { c.len_stroke };
+                let all = up(walk_len / period).saturating_add(s.saturating_mul(2)).saturating_add(1);
                 let vis = up(c.len_stroke_in / period).saturating_add(c.segs_in.saturating_mul(2)).saturating_add(1);
                 // 計画は見えない所を周期ごとに飛ばすので、歩くのは見える分と、区間ごとに飛ばす前後の余白（2 周期ずつと
                 // 端数。奇数個を 2 度並べた周期は合計の 2 倍なので 16 周期で覆う）だけ（ADR-30 (4)）
@@ -1635,6 +1653,14 @@ fn bound_node(
                 )
                 .saturating_add(ct.curves.saturating_mul(measured).saturating_mul(cost::FLATTEN_CURVE))
                 .saturating_add(ct.segs.saturating_mul(measured).saturating_mul(cost::OP_STEP))
+                // pathLength の倍を破線の歩きの長さで測る細い線の平坦化（描く平坦化と同じ点。ADR-188 (3)）
+                .saturating_add(
+                    v.saturating_mul(cost::FLATTEN_POINT.saturating_add(POINT_WORK).saturating_add(cost::OP_STEP))
+                        .saturating_add(c.curves.saturating_mul(cost::FLATTEN_CURVE))
+                        .saturating_add(c.hair_work)
+                        .saturating_add(c.segs.saturating_mul(cost::OP_STEP))
+                        .saturating_mul(measured),
+                )
                 // 細い線の平坦化（弧を conic にする手間と conic を割る木の節）と部分パスを歩く手間（実線は区間ごとに歩きと
                 // 先読みの 2 回の `OP_STEP`、破線は部分パスを集める歩きの `OP_STEP` とつなぎ目の向き。どちらも
                 // `OP_STEP + JOIN_TANGENT` の内）
@@ -3926,6 +3952,31 @@ fn stroke_edges(
             }
             Ok(())
         })?;
+        // 細い線は破線を区切る歩きが描く座標系の f32 の弦を測る。その長さ（変形の最大の倍で要素の座標系に直したもの）が
+        // f64 の長さを [`HAIR_PATH_LENGTH_SLACK`] を超えて上回れば、その長さで倍を決める（f32 の丸めが短い区間を延ばしても、
+        // 部分の数が pathLength ÷ 破線の合計の決まった倍を超えない。ふつうの文書では倍は変わらない。ADR-188 (3)）
+        if mode.hair && mode.device {
+            let (metric, ms) = (mode.dash_metric, t.max_scale());
+            let mut walk = 0.0;
+            subpaths(path, t, Flat::Hair, reach, parts.poly, None, budget, &mut |line, closed| {
+                let pts = line.pts;
+                let walk_len = |a: Point, b: Point| match metric {
+                    Some(_) => dash_seg_len(metric, a, b),
+                    None => dash_seg_len(None, a, b) / ms,
+                };
+                for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
+                    budget.spend(cost::OP_STEP)?;
+                    walk += walk_len(*a, *b);
+                }
+                if closed && let (Some(&a), Some(&b)) = (pts.last(), pts.first()) {
+                    walk += walk_len(a, b);
+                }
+                Ok(())
+            })?;
+            if walk > total * HAIR_PATH_LENGTH_SLACK {
+                total = walk;
+            }
+        }
         factor = total / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;

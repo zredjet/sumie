@@ -60,11 +60,11 @@ pub(crate) const HAIR_CUBIC_SPLIT_WORK: u64 = 1024;
 /// 0.2 画素・1 本の弦の長さで [`hair_curve_slack`] 以下（見積もりの見る箱の余白 2.5 画素と画素の届く 1.5 画素の差の内）。
 pub(crate) const HAIR_F32: f64 = 8192.0;
 
-/// [`hair_map`] が f32 で写す、式の項の絶対値の上限（2¹⁷。座標 10 万ほどの文書を Chrome と同じに写す）。項がみなこの内
-/// なら、f32 の写しは f64 の写しから、成分と点を f32 にする丸めと積と和の丸め（どれも相対 2⁻²⁴）を合わせて
-/// 12 × 2¹⁷ × 2⁻²⁴ < 1/10 画素しかずれない（f64 の点で測る見積もりの、外接の余白 0.4 と区間ごとの 3 列の内。破線の部分を
-/// 見る箱で選ぶのは計画も見積もりも f64 の点。ADR-187 (1)）。
-pub(crate) const HAIR_MAP_TERM: f64 = 131_072.0;
+/// [`hair_map`] が f32 の写しを使う、f64 の写しからのずれの上限（成分ごとに 1/4 画素）。倍率 1 なら座標がおよそ 2²¹
+/// （約 210 万）までの点は必ず、それより大きな座標（viewBox の原点の大きな地図など）でも f32 の丸めがこの内の点は
+/// Chrome と同じに写り、項が大きく打ち消し合う変形は f32 の途中の丸めがこれを超えるので f64 で写す。f64 の点で測る見積もりの外接（[`crate::plan`] の外接矩形と、タイルを
+/// 選ぶ余白のうち丸めの分 0.4）の内（ADR-187 (1) を改める ADR-188 (1)）。
+pub(crate) const HAIR_MAP_DEV: f64 = 0.25;
 
 /// 有限の正の数の天井を整数に（有限でないか大きすぎれば `u64::MAX`。負と 0 は 0）。
 fn ceil_count(x: f64) -> u64 {
@@ -92,20 +92,24 @@ pub(crate) fn hair_point(p: Point) -> Point {
 
 /// 細い線のユーザー単位の点 `p` を描く座標系に写す（ADR-186 (2)）。Chrome の Skia と同じく、点と変形の成分を f32 にし、
 /// `(a x + c y) + e`・`(b x + d y) + f` を f32 で求める（f32 にするので f64 の値と違いうるのは承知のうえ：determinism.md
-/// §2.6）。f64 で写した点の |座標| が [`HAIR_F32`] を超えるか、式の項（`a x`・`c y`・`e`・`b x`・`d y`・`f`）のどれかの
-/// 絶対値が [`HAIR_MAP_TERM`] を超えるか、f32 の値が有限でなければ、f64 で写して [`hair_point`] で丸める（項が大きく
-/// 打ち消し合うと f32 の値が f64 の値から大きくずれ、f64 で測る見積もりの外接と長さを外れる。ADR-187 (1)）。
+/// §2.6）。f64 で写した点の |座標| が [`HAIR_F32`] を超えるか、f32 の値が有限でないか、f64 の値から成分のどちらかが
+/// [`HAIR_MAP_DEV`] を超えてずれれば、f64 で写して [`hair_point`] で丸める（項が大きく打ち消し合う変形では f32 の途中の
+/// 丸めが点を大きくずらし、f64 で測る見積もりの外接を外れる。ADR-188 (1)）。
 pub(crate) fn hair_map(t: &Transform, p: Point) -> Point {
     let q = t.apply(p);
-    let terms = [t.a * p.x, t.c * p.y, t.e, t.b * p.x, t.d * p.y, t.f];
-    if !(q.x.abs() <= HAIR_F32 && q.y.abs() <= HAIR_F32 && terms.iter().all(|v| v.abs() <= HAIR_MAP_TERM)) {
+    if !(q.x.abs() <= HAIR_F32 && q.y.abs() <= HAIR_F32) {
         return hair_point(q);
     }
     let k = |v: f64| v as f32;
     let (x, y) = (k(p.x), k(p.y));
-    let fx = (k(t.a) * x + k(t.c) * y) + k(t.e);
-    let fy = (k(t.b) * x + k(t.d) * y) + k(t.f);
-    if fx.is_finite() && fy.is_finite() { Point::new(f64::from(fx), f64::from(fy)) } else { hair_point(q) }
+    let fx = f64::from((k(t.a) * x + k(t.c) * y) + k(t.e));
+    let fy = f64::from((k(t.b) * x + k(t.d) * y) + k(t.f));
+    // 有限でない値は比べで偽になる
+    if (fx - q.x).abs() <= HAIR_MAP_DEV && (fy - q.y).abs() <= HAIR_MAP_DEV {
+        Point::new(fx, fy)
+    } else {
+        hair_point(q)
+    }
 }
 
 /// 制御点がどれも [`HAIR_F32`] の内か（f32 の係数の式で求める条件）。
