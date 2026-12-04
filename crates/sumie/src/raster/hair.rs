@@ -311,7 +311,7 @@ pub(crate) fn hair_tile_generic(n: u64, len: f64) -> u64 {
 /// 延ばして f32 に丸めたもの。丸めは |座標| が [`crate::geom::hairline::HAIR_F32`] 以下だけで 2⁻¹¹ 画素以下）があるタイルを
 /// 選ぶなら、延ばす前の部分はそのタイルの矩形にかかる（計画の余白の帯の軸 1.1・横切る軸 2.1 に、延びと丸めの 0.6 を足した
 /// 大きい方を両軸にとるので、区間の主軸に依らない）。弦は計画の弦と同じ点（[`crate::plan`] の細い線の数え）。タイルごとに
-/// `cost::OP_STEP` を払う。
+/// [`HAIR_COVER_TILE`] を払う。
 pub(crate) fn hair_tile_cover(a: Point, b: Point, g: &HairGrid, budget: &Budget<'_>) -> Result<(f64, u64), Error> {
     let m = TileMargins { clip: WIDE_MARGINS.clip, band: WIDE_MARGINS.cross, cross: WIDE_MARGINS.cross };
     let major_x = (b.x - a.x).abs() > (b.y - a.y).abs();
@@ -319,7 +319,7 @@ pub(crate) fn hair_tile_cover(a: Point, b: Point, g: &HairGrid, budget: &Budget<
     for_tiles(a, b, g, &m, major_x, &mut |t, k0, k1| {
         let mut k = k0;
         while k <= k1 {
-            budget.spend(crate::cost::OP_STEP)?;
+            budget.spend(HAIR_COVER_TILE)?;
             n = n.saturating_add(1);
             let (tx, ty) = if major_x { (t, k) } else { (k, t) };
             let (x0, x1) = g.reach(tx, g.w, m.cross, m.clip);
@@ -336,6 +336,10 @@ pub(crate) fn hair_tile_cover(a: Point, b: Point, g: &HairGrid, budget: &Budget<
 
 /// 選んだタイル 1 つの手間（タイルの箱で切り、固定小数にして、画素の矩形を求める。帯の手間を含む）。
 pub(crate) const HAIR_TILE: u64 = 48;
+
+/// [`hair_tile_cover`] がタイル 1 つに払う手間（タイルの矩形を求め、弦を両軸で切り、切った長さを `hypot` で求める。M4 Max の
+/// release で 1 つ約 29 ns。前は `cost::OP_STEP` で、破線の細い線の文書の `Tree::estimate` が 2.2 ns／単位になった。ADR-192）。
+pub(crate) const HAIR_COVER_TILE: u64 = 32;
 
 /// 区間の画素の外接矩形（端の列と、副軸の 2 画素が届く 1 画素の余白を含み、区間のタイルの中身と交わったもの）。
 pub(crate) fn hair_box(e: &Edge) -> PixelBox {
