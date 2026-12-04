@@ -116,6 +116,11 @@ fn inputs() -> Vec<(&'static str, &'static str, String)> {
         ),
         ("bomb-dashes-1", "64×64・破線 0.0001 の対角線 1 本（同じ試験の破線）", bomb_dashes(1)),
         ("bomb-dashes-1000", "64×64・破線 0.0001 の対角線 1,000 本（同じ試験の破線）", bomb_dashes(1000)),
+        (
+            "hair-dash-1000",
+            "1024×1024・太さ 0.5・破線 3 2 の斜めの線 1,000 本（見える部分 約 21 万。細い線の破線の見積もり。ADR-191）",
+            hair_dashes(),
+        ),
     ]
 }
 
@@ -435,11 +440,25 @@ fn bomb_redraw(kind: &str, refs: u32) -> String {
     s
 }
 
-/// 同じ試験の細かい破線（1 本の path が 90 万本の破線になる）を `n` 本。
+/// 同じ試験の細かい破線（1 本の path が見える部分 約 45 万本の破線になる。区切りは約 90 万）を `n` 本。
 fn bomb_dashes(n: u32) -> String {
     let mut s = head(64, 64);
     for _ in 0..n {
         s.push_str("<path d=\"M0 0 L64 64\" fill=\"none\" stroke=\"#000\" stroke-dasharray=\"0.0001\"/>\n");
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
+/// 細い線の破線の見積もり（ADR-191）：1024×1024 に、太さ 0.5・破線 3 2 の斜めの線 1,000 本（区切りの多い細い線の破線）。
+fn hair_dashes() -> String {
+    let mut s = head(1024, 1024);
+    for i in 0..1000u32 {
+        let _ = writeln!(
+            s,
+            "<line x1=\"0\" y1=\"{i}\" x2=\"1024\" y2=\"{}\" stroke=\"#000\" stroke-width=\".5\" stroke-dasharray=\"3 2\"/>",
+            (i + 200) % 1024
+        );
     }
     s.push_str("</svg>\n");
     s
@@ -484,6 +503,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("bomb-redraw-mask-3000", "05901c737254bbe225c20028ff943c1dc4d4b6cb918a0f47022ef11bca5a01d3"),
     ("bomb-dashes-1", "e1306a3fe7d5d1d75f4bfab4b40a3e062b8e71fc038ce09890ffb0598a16245a"),
     ("bomb-dashes-1000", "add7485bb15e03197780d4b85675f0db8d31b146d1f20e8332c29f00aa137e16"),
+    ("hair-dash-1000", "15e911e3bd4794f2a4ae8135a36a23e59a4bed4bde526b5a801207a8f245b1c6"),
 ];
 
 #[cfg(test)]
