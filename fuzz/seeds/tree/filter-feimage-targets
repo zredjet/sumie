@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+<filter id="f"><feImage xlink:href="#a"/><feImage href="#b"/><feImage href="#u"/><feImage href="#s"/><feImage href="#n"/><feImage href="#k"/><feImage href="#w"/></filter>
+<defs><g id="a" fill="green" transform="translate(1 2)"><rect id="b" width="5" height="5" opacity=".5"/><circle r="3" visibility="hidden"/><rect width="2" height="2" visibility="visible"/></g></defs>
+<g display="none"><use id="u" href="#a" x="3"/></g>
+<pattern id="p" width="9" height="9"><svg id="s" x="1" width="8" height="8" viewBox="0 0 4 4"><path d="M0 0L4 4L0 4z" marker-mid="url(#m)"/></svg></pattern>
+<marker id="m"><rect id="k" width="2" height="2" clip-path="url(#c)"/></marker>
+<clipPath id="c"><rect id="n" width="1" height="1" display="none"/></clipPath>
+<switch><rect width="1" height="1" requiredExtensions="x"/><g id="w" style="writing-mode:vertical-rl"><rect width="3" height="3"/></g></switch>
+<rect width="20" height="20" fill="url(#p)" filter="url(#f)"/>
+</svg>
