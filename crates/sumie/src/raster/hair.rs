@@ -1,7 +1,8 @@
 //! 細い線（描く座標系の太さが 1 画素以下の反エイリアスの線）の画素（ADR-183。Chrome（Skia の CPU の描き方）の描いた
 //! ものを照らして決めた。Skia のコードは読んでいない）。
 //!
-//! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの）ごとに、描く矩形の原点を
+//! - 区間は Chrome のタイル（[`HairGrid`]。キャンバスを 256 画素・縁 1 画素の格子に分けたもの。計画の要る範囲が格子の外へ
+//!   出るとき、負の側はタイル 0 を延ばし、正の側は同じ並びのタイルを続けて要る範囲の端で切る。ADR-204）ごとに、描く矩形の原点を
 //!   引いた座標で、描く矩形を 1 画素広げた箱で切ってから（y、x の順。切った端の座標は f32 に丸める）、1/64 画素の整数
 //!   （0 への切り捨て）にして原点を足し戻し、そのタイルの中身の画素だけを置く（ADR-186 (1)・ADR-187 (2)）。pattern の
 //!   タイルの中身は全体を 1 枚のタイルにする
@@ -11,8 +12,8 @@
 //!   `v = ⌊y / 256⌋ − 128`（1/256 画素）の `r = ⌊v / 256⌋` の画素に `255 − a`、`r + 1` の画素に `a`（`a = v − 256r`）を
 //!   置く。区間の端の列は、区間がその列にかかる長さ（1/64 画素）の 4 倍を 256 分の倍として掛ける（切り捨て）。長さが 0 の
 //!   区間は何も置かない（Chrome の画素と、傾きの切り捨てと最初の列の丸めまで同じ）
-//! - 位置は区間の両端から整数の閉じた式で求め、タイルはキャンバスの大きさだけで決まるので、どの列から・どの範囲から
-//!   描いても同じ値（ADR-30）
+//! - 位置は区間の両端から整数の閉じた式で求め、タイルは格子（キャンバス）と計画の要る範囲（範囲に依らない）だけで決まる
+//!   ので、どの列から・どの範囲から描いても同じ値（ADR-30）
 //! - 描く段は区間ごと・画素ごとに、この α で塗りを重ねる（単色は Chrome の細い線の合成の式 `paint::blend_span_hair`、
 //!   グラデーションは src-over。ADR-185 (4)。重なる区間は 2 度塗る。区間の継ぎ目の列は両側の
 //!   端の端数で 2 度塗るので Chrome と同じに薄くなる）
@@ -29,8 +30,8 @@ use crate::geom::hairline::hair_point;
 pub(crate) const HAIR_ONE: i64 = 64;
 
 /// タイルの描く矩形の原点からの座標を 1/64 画素の整数に（0 への切り捨て。Chrome と同じ：負の座標は床でなく 0 の側へ。
-/// タイルの箱で切ったあとなので、負になるのは原点の手前の [−1, 0) だけ。ADR-186 (4)・ADR-187 (2)。キャンバスの辺（2²²
-/// 画素以下）の内で ±2²⁸ に収まる。念のため ±2³⁰ で頭打ち）。
+/// タイルの箱で切ったあとなので、負になるのは原点の手前の [−1, 0) と、要る範囲へ延ばしたタイル 0 の負の側だけ。
+/// ADR-186 (4)・ADR-187 (2)・ADR-204。要る範囲（幾何の箱 ±2²² 画素の内）で ±2²⁹ に収まる。念のため ±2³⁰ で頭打ち）。
 fn hair_fixed(v: f64) -> i32 {
     const LIM: f64 = (1u64 << 30) as f64;
     let f = (v * HAIR_ONE as f64).trunc();
@@ -50,58 +51,96 @@ fn hair_fixed(v: f64) -> i32 {
 const TILE_STEP: i64 = 254;
 /// タイルの描く矩形の幅（`[254i, 254i + 256)`。中身と両側の縁の 1 画素）。
 const TILE_SIZE: i64 = 256;
-/// 辺の向きの欄に入れるタイルの符号の、y の番号の幅（2¹⁵。キャンバスの辺は 2²² 画素以下なので番号は 2¹⁵ 未満）。
+/// 辺の向きの欄に入れるタイルの符号の、y の番号の幅（2¹⁵。要る範囲は幾何の箱 ±2²² 画素の内なので番号は 2¹⁵ 未満）。
 const TILE_CODE: i64 = 1 << 15;
 /// タイルの中身の、限らない側の端。
 const FAR: i64 = 1 << 40;
 
-/// 細い線を切るタイルの格子（ADR-186 (1)）。キャンバスは Chrome（GPU なし）のタイル：256 画素の正方形に縁 1 画素を付け、
-/// 中身を 254 画素ごとに並べたもの（どちらの軸もキャンバスの端で切る。中身の始めがキャンバスの内にあるタイルだけ）。
-/// pattern のタイルの中身は全体を 1 枚のタイルにする（Chrome は型紙を 1 枚の画像に描く）。
+/// 細い線を切るタイルの格子（ADR-186 (1)・ADR-204）。キャンバスは Chrome（GPU なし）のタイル：256 画素の正方形に縁 1 画素を付け、
+/// 中身を 254 画素ごとに並べたもの（錨は原点 0。要る範囲 ⊆ キャンバスなら、どちらの軸もキャンバスの端で切る）。描く木でない描く枠（pattern のタイルの
+/// 中身・marker の中身）は全体を 1 枚のタイルにする（Chrome は型紙を 1 枚の画像に描く）。
+///
+/// 区間は計画の要る範囲（[`crate::plan::Area`]。範囲に依らない）で切ってタイルを選び、画素は要る範囲の内だけに置く。要る範囲が
+/// 格子の外へ出る側は、端のタイルを延ばす：Chrome のタイルでは、タイル 0 が負の側をすべて受け（描く矩形の下の端を延ばす。
+/// 局所の原点は 0 のまま）、正の側はキャンバスの外へもタイルを同じ間隔で続けて要る範囲の端で切る（画像の歩みの
+/// `raster_tile` と同じ並び）。1 枚のタイルは描く矩形を延ばす（局所の原点は格子の左上のまま）。要る範囲 ⊆ 格子なら、タイルと
+/// 描く矩形は格子だけで決まる（要る範囲に依らない）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HairGrid {
-    w: i64,
-    h: i64,
+    x: GridAxis,
+    y: GridAxis,
     /// Chrome のタイルで切る（キャンバス）。偽なら全体を 1 枚
     tiled: bool,
 }
 
+/// 格子の 1 つの軸（画素）。
+#[derive(Debug, Clone, Copy)]
+struct GridAxis {
+    /// 要る範囲 `[lo, hi)`（`lo ≤ hi`）
+    lo: i64,
+    hi: i64,
+    /// 描く矩形の外の端（格子と要る範囲の外接）
+    ext_lo: i64,
+    ext_hi: i64,
+    /// 1 枚のタイルの局所の原点（格子の始め）
+    origin: i64,
+}
+
+impl GridAxis {
+    /// 格子 `[g0, g1)` と要る範囲 `[n0, n1)` の軸（空の区間は幅 0 にする）。
+    fn new(g0: i64, g1: i64, n0: i64, n1: i64) -> GridAxis {
+        let (g1, n1) = (g1.max(g0), n1.max(n0));
+        GridAxis { lo: n0, hi: n1, ext_lo: g0.min(n0), ext_hi: g1.max(n1), origin: g0 }
+    }
+}
+
 impl HairGrid {
-    /// 画素の矩形 `canvas`（左上は 0）の格子。`tiled` が偽なら 1 枚。
-    pub(crate) fn new(canvas: PixelBox, tiled: bool) -> HairGrid {
-        HairGrid { w: canvas.x1.max(0), h: canvas.y1.max(0), tiled }
+    /// 格子 `grid`（Chrome のタイルなら左上は 0：キャンバス）と計画の要る範囲 `need` の格子。`tiled` が偽なら 1 枚。
+    pub(crate) fn new(grid: PixelBox, need: PixelBox, tiled: bool) -> HairGrid {
+        HairGrid {
+            x: GridAxis::new(grid.x0, grid.x1, need.x0, need.x1),
+            y: GridAxis::new(grid.y0, grid.y1, need.y0, need.y1),
+            tiled,
+        }
     }
 
-    /// 軸の画素 `p`（0 以上）のタイルの番号。
+    /// 要る範囲。
+    fn need(&self) -> PixelBox {
+        PixelBox { x0: self.x.lo, y0: self.y.lo, x1: self.x.hi, y1: self.y.hi }
+    }
+
+    /// 軸の画素 `p` のタイルの番号（254 以下は 0：負の画素も）。
     fn tile_of(&self, p: i64) -> i64 {
         if !self.tiled || p <= TILE_STEP { 0 } else { p.saturating_sub(1).checked_div(TILE_STEP).unwrap_or(0) }
     }
 
-    /// 長さ `n` の軸のタイル `i` の描く矩形 `[lo, hi)`。
-    fn raster(&self, i: i64, n: i64) -> (i64, i64) {
+    /// 軸 `a` のタイル `i` の局所の原点と描く矩形 `[lo, hi)`。
+    fn raster(&self, i: i64, a: &GridAxis) -> (i64, i64, i64) {
         if !self.tiled {
-            return (0, n);
+            return (a.origin, a.ext_lo, a.ext_hi);
         }
-        let lo = i.saturating_mul(TILE_STEP);
-        (lo, lo.saturating_add(TILE_SIZE).min(n))
+        let o = i.saturating_mul(TILE_STEP);
+        let lo = if i == 0 { a.ext_lo.min(o) } else { o };
+        (o, lo, o.saturating_add(TILE_SIZE).min(a.ext_hi))
     }
 
-    /// 長さ `n` の軸のタイル `i` の中身 `[lo, hi)`。
-    fn interior(&self, i: i64, n: i64) -> (i64, i64) {
+    /// 軸 `a` のタイル `i` の中身 `[lo, hi)`。
+    fn interior(&self, i: i64, a: &GridAxis) -> (i64, i64) {
         if !self.tiled {
-            return (0, n);
+            return (a.ext_lo, a.ext_hi);
         }
-        let lo = if i == 0 { 0 } else { i.saturating_mul(TILE_STEP).saturating_add(1) };
-        (lo, i.saturating_mul(TILE_STEP).saturating_add(TILE_STEP + 1).min(n))
+        let lo = if i == 0 { a.ext_lo.min(0) } else { i.saturating_mul(TILE_STEP).saturating_add(1) };
+        (lo, i.saturating_mul(TILE_STEP).saturating_add(TILE_STEP + 1).min(a.ext_hi))
     }
 
-    /// 長さ `n` の軸のタイル `i` に画素の床で入る座標の範囲（[`HairGrid::tile_of`]。最初と最後のタイルは外へ限りがない）を
-    /// `m` 広げ、キャンバスを `clip` 広げた範囲で切ったもの。
-    fn reach(&self, i: i64, n: i64, m: f64, clip: f64) -> (f64, f64) {
-        let (lo, hi) = self.interior(i, n);
-        let last = self.tile_of(n.saturating_sub(1).max(0));
-        let end = n as f64 + clip;
-        let lo = if i <= 0 { -clip } else { crate::math::max(lo as f64 - m, -clip) };
+    /// 軸 `a` のタイル `i` に画素の床で入る座標の範囲（[`HairGrid::tile_of`] と [`pixel`]。要る範囲の最初と最後のタイルは外へ
+    /// 限りがない）を `m` 広げ、要る範囲を `clip` 広げた範囲で切ったもの。
+    fn reach(&self, i: i64, a: &GridAxis, m: f64, clip: f64) -> (f64, f64) {
+        let (lo, hi) = self.interior(i, a);
+        let first = self.tile_of(a.lo);
+        let last = self.tile_of(a.hi.saturating_sub(1).max(a.lo));
+        let (start, end) = (a.lo as f64 - clip, a.hi as f64 + clip);
+        let lo = if i <= first { start } else { crate::math::max(lo as f64 - m, start) };
         let hi = if i >= last { end } else { crate::math::min(hi as f64 + m, end) };
         (lo, hi)
     }
@@ -114,7 +153,7 @@ impl HairGrid {
         i32::try_from(tx.saturating_mul(TILE_CODE).saturating_add(ty).saturating_add(1)).unwrap_or(0)
     }
 
-    /// 描く座標系の矩形（x0・y0・x1・y1）を `m` 画素広げたものが、どちらの軸も 1 つのタイルの中身に収まるか（キャンバスに
+    /// 描く座標系の矩形（x0・y0・x1・y1）を `m` 画素広げたものが、どちらの軸も 1 つのタイルの中身に収まるか（要る範囲に
     /// かからない側は収まるとみなす。有限でなければ偽）。収まる項目の区間は、どれもタイルを 1 つしか選ばない。
     pub(crate) fn one_cell(&self, r: [f64; 4], m: f64) -> bool {
         if !self.tiled {
@@ -123,16 +162,16 @@ impl HairGrid {
         if !r.iter().all(|v| v.is_finite()) {
             return false;
         }
-        let one = |lo: f64, hi: f64, n: i64| self.tile_of(pixel(lo - m, n)) == self.tile_of(pixel(hi + m, n));
-        one(r[0], r[2], self.w) && one(r[1], r[3], self.h)
+        let one = |lo: f64, hi: f64, a: &GridAxis| self.tile_of(pixel(lo - m, a)) == self.tile_of(pixel(hi + m, a));
+        one(r[0], r[2], &self.x) && one(r[1], r[3], &self.y)
     }
 }
 
-/// 座標 `v` の画素を `[0, n − 1]` に切り詰めたもの（NaN は 0）。
-fn pixel(v: f64, n: i64) -> i64 {
-    let top = n.saturating_sub(1).max(0);
-    if v.is_nan() || v < 0.0 {
-        0
+/// 座標 `v` の画素を軸 `a` の要る範囲 `[lo, hi − 1]` に切り詰めたもの（NaN は lo）。
+fn pixel(v: f64, a: &GridAxis) -> i64 {
+    let top = a.hi.saturating_sub(1).max(a.lo);
+    if v.is_nan() || v < a.lo as f64 {
+        a.lo
     } else if v >= top as f64 {
         top
     } else {
@@ -140,8 +179,8 @@ fn pixel(v: f64, n: i64) -> i64 {
     }
 }
 
-/// 辺のタイルの中身（[`HairGrid::code`] の符号から。限らない側は ±2⁴⁰。最後のタイルの中身はキャンバスの端を越えうるので、
-/// 呼び手が範囲（キャンバスの内）と交わる）。
+/// 辺のタイルの中身（[`HairGrid::code`] の符号から。限らない側は ±2⁴⁰。タイル 0 は負の側へ限りがなく、最後に選ぶタイルの中身は
+/// 要る範囲の端を越えうるので、呼び手が範囲（要る範囲の内）と交わる）。
 fn tile_interior(dir: i32) -> PixelBox {
     let k = i64::from(dir).saturating_sub(1);
     if k < 0 {
@@ -156,7 +195,7 @@ fn tile_interior(dir: i32) -> PixelBox {
 /// タイルを選ぶ余白（画素）。区間の画素 (c, r) は、主軸の列 c に区間の点 (x′, y′)（x′ ∈ [c, c + 1]）があり、副軸の画素
 /// r は y′ − 2 〜 y′ + 1 に入る（列の中心の位置は区間の端から主軸に 0.5 画素まで延び（傾きは 1 以下）、近い画素は位置
 /// − 1.5、遠い画素は + 0.5）。帯の軸が主軸でも副軸でも済むように、帯の軸に 1、横切る軸に 2 をとり、丸め（1/64 の切り捨て・f32・
-/// 傾きの切り捨て。0.03 以下）の 0.1 を足す。キャンバスから 1 画素より外の部分は画素を置かないので、区間はキャンバスを
+/// 傾きの切り捨て。0.03 以下）の 0.1 を足す。要る範囲から 1 画素より外の部分は画素を置かないので、区間は要る範囲を
 /// `clip` 広げた箱で切ってから選ぶ。
 struct TileMargins {
     clip: f64,
@@ -170,10 +209,10 @@ const PLAN_MARGINS: TileMargins = TileMargins { clip: 1.1, band: 1.1, cross: 2.1
 const WIDE_MARGINS: TileMargins = TileMargins { clip: 1.7, band: 1.7, cross: 2.7 };
 
 /// 区間 a → b（描く座標系）の画素が届きうるタイルを、帯（`major_x` なら x のタイルの列、偽なら y のタイルの行）ごとに
-/// `f(帯の番号, 横切る軸の番号の最小, 最大)` に渡す。区間をキャンバスを `m.clip` 広げた箱で切り、帯は切った区間の帯の軸の
+/// `f(帯の番号, 横切る軸の番号の最小, 最大)` に渡す。区間を要る範囲を `m.clip` 広げた箱で切り、帯は切った区間の帯の軸の
 /// 範囲を `m.band` 広げたものにかかるタイル、帯ごとの横切る軸は、帯の中身を `m.band` 広げた範囲の区間の横切る軸の
-/// 範囲を `m.cross` 広げたものにかかるタイル（どちらもキャンバスの内に切り詰める）。有限でない点・箱にかからない区間は
-/// 何も渡さない。
+/// 範囲を `m.cross` 広げたものにかかるタイル（どちらも要る範囲の内に切り詰める）。有限でない点・箱にかからない区間・空の
+/// 要る範囲は何も渡さない。
 fn for_tiles(
     a: Point,
     b: Point,
@@ -182,15 +221,14 @@ fn for_tiles(
     major_x: bool,
     f: &mut dyn FnMut(i64, i64, i64) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if !a.finite() || !b.finite() || g.w <= 0 || g.h <= 0 {
+    if !a.finite() || !b.finite() || g.x.hi <= g.x.lo || g.y.hi <= g.y.lo {
         return Ok(());
     }
-    let (w, h) = (g.w as f64, g.h as f64);
-    let Some((p, q)) = super::clip_y(a, b, -m.clip, h + m.clip) else { return Ok(()) };
-    let Some((p, q)) = super::clip_x(p, q, -m.clip, w + m.clip) else { return Ok(()) };
-    // 帯の軸の座標・横切る軸の座標・帯の軸の長さ・横切る軸の長さ
+    let Some((p, q)) = super::clip_y(a, b, g.y.lo as f64 - m.clip, g.y.hi as f64 + m.clip) else { return Ok(()) };
+    let Some((p, q)) = super::clip_x(p, q, g.x.lo as f64 - m.clip, g.x.hi as f64 + m.clip) else { return Ok(()) };
+    // 帯の軸の座標・横切る軸の座標・帯の軸・横切る軸
     let (pu, pv, qu, qv, nu, nv) =
-        if major_x { (p.x, p.y, q.x, q.y, g.w, g.h) } else { (p.y, p.x, q.y, q.x, g.h, g.w) };
+        if major_x { (p.x, p.y, q.x, q.y, &g.x, &g.y) } else { (p.y, p.x, q.y, q.x, &g.y, &g.x) };
     let (lo, hi) = if pu <= qu { (pu, qu) } else { (qu, pu) };
     let cross_at = |u: f64| {
         if major_x { super::at_x(p, q, u).y } else { super::at_y(p, q, u).x }
@@ -217,31 +255,37 @@ fn for_tiles(
 /// 区間 a → b をタイル (tx, ty) の描く矩形を 1 画素広げた箱で切った細い線の区間。Chrome はタイルを、描く矩形の原点
 /// (ox, oy) を引いた座標で描くので、その座標で y、x の順に切り、切った端を [`hair_point`] で f32 に丸め、1/64 画素の
 /// 整数（0 への切り捨て）にしてから、原点の 64 倍を足し戻す（ADR-186 (4)・ADR-187 (2)）。y0 ≤ y1 にそろえ、y が同じなら
-/// x0 ≤ x1。箱にかからない区間・長さが 0 になる区間・画素がタイルの中身とキャンバスにかからない区間は None。区間の向きは
-/// 描き方を変えない。
+/// x0 ≤ x1。箱にかからない区間・長さが 0 になる区間・画素がタイルの中身と要る範囲にかからない区間は None。区間の向きは
+/// 描き方を変えない。要る範囲へ延ばした端のタイルも原点は名目のまま（[`HairGrid`]）なので、延ばした側の局所の座標は
+/// −1 より小さくなりうる（1/64 画素の整数は同じく 0 への切り捨て。ADR-204）。
 fn tile_edge(a: Point, b: Point, g: &HairGrid, tx: i64, ty: i64) -> Option<Edge> {
-    // 描く矩形（画素）と、その原点を引いた座標
-    let (rx0, rx1) = g.raster(tx, g.w);
-    let (ry0, ry1) = g.raster(ty, g.h);
-    let (ox, oy) = (rx0 as f64, ry0 as f64);
+    // 局所の原点と描く矩形（画素）と、原点を引いた座標
+    let (rx, rx0, rx1) = g.raster(tx, &g.x);
+    let (ry, ry0, ry1) = g.raster(ty, &g.y);
+    let (ox, oy) = (rx as f64, ry as f64);
     let local = |p: Point| Point::new(p.x - ox, p.y - oy);
-    let (p, q) = super::clip_y(local(a), local(b), -1.0, ry1.saturating_sub(ry0) as f64 + 1.0)?;
-    let (p, q) = super::clip_x(hair_point(p), hair_point(q), -1.0, rx1.saturating_sub(rx0) as f64 + 1.0)?;
+    let (p, q) =
+        super::clip_y(local(a), local(b), ry0.saturating_sub(ry) as f64 - 1.0, ry1.saturating_sub(ry) as f64 + 1.0)?;
+    let (p, q) = super::clip_x(
+        hair_point(p),
+        hair_point(q),
+        rx0.saturating_sub(rx) as f64 - 1.0,
+        rx1.saturating_sub(rx) as f64 + 1.0,
+    )?;
     let (p, q) = (hair_point(p), hair_point(q));
     // 1/64 画素の整数にしてから原点を足し戻す
     let fixed = |v: f64, o: i64| -> i32 {
         let f = i64::from(hair_fixed(v)).saturating_add(o.saturating_mul(HAIR_ONE));
         i32::try_from(f).unwrap_or(if f < 0 { i32::MIN } else { i32::MAX })
     };
-    let (x0, y0, x1, y1) = (fixed(p.x, rx0), fixed(p.y, ry0), fixed(q.x, rx0), fixed(q.y, ry0));
+    let (x0, y0, x1, y1) = (fixed(p.x, rx), fixed(p.y, ry), fixed(q.x, rx), fixed(q.y, ry));
     if x0 == x1 && y0 == y1 {
         return None;
     }
     let dir = g.code(tx, ty);
     let e =
         if (y0, x0) <= (y1, x1) { Edge { x0, y0, x1, y1, dir } } else { Edge { x0: x1, y0: y1, x1: x0, y1: y0, dir } };
-    let canvas = PixelBox { x0: 0, y0: 0, x1: g.w, y1: g.h };
-    if hair_box(&e).intersect(&canvas).is_empty() { None } else { Some(e) }
+    if hair_box(&e).intersect(&g.need()).is_empty() { None } else { Some(e) }
 }
 
 /// 区間 a → b（描く座標系の、[`hair_point`] で丸めた点）を、画素が届きうるタイルごとに切った細い線の区間にして `out` に
@@ -289,7 +333,7 @@ pub(crate) fn hair_tile_more(a: Point, b: Point, g: &HairGrid, budget: &Budget<'
     Ok(best.saturating_sub(1))
 }
 
-/// 見積もり：区間を 1 本ずつ見ない `n` 本（キャンバスを 1.1 画素広げた箱の中の長さの和 `len` 以下）の、計画が切る辺の
+/// 見積もり：区間を 1 本ずつ見ない `n` 本（要る範囲を 1.1 画素広げた箱の中の長さの和 `len` 以下）の、計画が切る辺の
 /// 数の 1 本を超える分の上限 `4n + ⌈len / 100⌉`（ADR-186 (1)）。帯の数は `(X + 2.2) / 254 + 2` 以下、帯ごとのタイルは
 /// `(帯の横切る軸の幅 + 4.2) / 254 + 2` 以下、帯の横切る軸の幅の和は `Y + 2.2 × 帯の数` 以下（X・Y は箱の中の部分の
 /// 帯の軸と横切る軸の幅。X ≥ Y）なので、1 本の辺の数は `4.07 + (2.03X + Y) / 254 ≤ 4.07 + 長さ / 112` 以下。
@@ -306,7 +350,7 @@ pub(crate) fn hair_tile_generic(n: u64, len: f64) -> u64 {
 }
 
 /// 見積もり：破線の細い線の区間がタイルを選ぶ数を抑える量（ADR-191）。弦 a → b（描く座標系）が選びうるタイルごとに、
-/// 弦のうち、キャンバスを 1.7 広げた箱と、タイルの範囲（画素の床でそのタイルに入る座標。外のタイルは限りがない）を両軸に
+/// 弦のうち、要る範囲を 1.7 広げた箱と、タイルの範囲（画素の床でそのタイルに入る座標。外のタイルは限りがない）を両軸に
 /// 2.7 広げた矩形の中の長さを足したものと、タイルの数を返す。計画の区間（弦の部分を端で 0.5 画素まで
 /// 延ばして f32 に丸めたもの。丸めは |座標| が [`crate::geom::hairline::HAIR_F32`] 以下だけで 2⁻¹¹ 画素以下）があるタイルを
 /// 選ぶなら、延ばす前の部分はそのタイルの矩形にかかる（計画の余白の帯の軸 1.1・横切る軸 2.1 に、延びと丸めの 0.6 を足した
@@ -322,8 +366,8 @@ pub(crate) fn hair_tile_cover(a: Point, b: Point, g: &HairGrid, budget: &Budget<
             budget.spend(HAIR_COVER_TILE)?;
             n = n.saturating_add(1);
             let (tx, ty) = if major_x { (t, k) } else { (k, t) };
-            let (x0, x1) = g.reach(tx, g.w, m.cross, m.clip);
-            let (y0, y1) = g.reach(ty, g.h, m.cross, m.clip);
+            let (x0, x1) = g.reach(tx, &g.x, m.cross, m.clip);
+            let (y0, y1) = g.reach(ty, &g.y, m.cross, m.clip);
             if let Some((p, q)) = super::clip_y(a, b, y0, y1).and_then(|(p, q)| super::clip_x(p, q, x0, x1)) {
                 len += crate::math::hypot(q.x - p.x, q.y - p.y);
             }

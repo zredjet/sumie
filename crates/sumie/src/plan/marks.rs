@@ -90,6 +90,8 @@ impl<'b> MarkBufs<'b> {
 
 /// 歩きの見張り（計画と見積もりで違う所）。
 pub(super) trait MarkVisit {
+    /// 呼び手の計画の要る範囲（据える clip の被覆の矩形を切る。見張りが持つ `Area` の要る範囲：並びの 1 つと同じ箱。ADR-204）
+    fn need(&self) -> PixelBox;
     /// 歩きが払う手間（計画は払い、見積もりは計画の手間に足して自分も決まった分を払う）
     fn charge(&mut self, work: u64) -> Result<(), Error>;
     /// 共有の口（頂点・据える clip の矩形・置き場の push）が置き場の勘定に払った分（見積もりだけが計画の手間に足す）
@@ -133,13 +135,15 @@ fn resolve(u: &MarkerUse, outer: Option<&MarkerUse>) -> MarkerUse {
     r
 }
 
-/// 型紙の並びの据える clip の被覆の矩形を `out` の後ろに足す（`stack` は入れ子の積み上げ。[`super::active_rects`] もこれを
-/// 呼ぶ。払うのは並びの 1 つごとの OP_STEP と push）。
+/// 型紙の並びの据える clip の被覆の矩形（節の画素の箱と計画の要る範囲 `need` の交わりの和）を `out` の後ろに足す（`stack` は
+/// 入れ子の積み上げ。[`super::active_rects`] もこれを呼ぶ。払うのは並びの 1 つごとの OP_STEP と push）。`need` は並びの全体で
+/// 1 つ：M4 の単位 D2 で filter の層が並びの途中で要る範囲を替えるなら、ここも同じ filter の層だけの積み上げで替える（でないと
+/// filter の層の中の被覆が外の要る範囲で切られて欠ける。ADR-204）。
 pub(super) fn active_rects_into(
     ops: &[Op],
     nodes: &[PathNode],
     f: &DrawFrame,
-    canvas: PixelBox,
+    need: PixelBox,
     out: &mut MVec<'_, PixelBox>,
     stack: &mut MVec<'_, u32>,
     budget: &Budget<'_>,
@@ -161,7 +165,7 @@ pub(super) fn active_rects_into(
                     && let Some(r) = out.as_mut_slice().get_mut(top as usize)
                     && let Some(n) = nodes.get(op.a as usize)
                 {
-                    *r = r.union(&node_box(n, f, 0.0, canvas));
+                    *r = r.union(&node_box(n, f, 0.0, need));
                 }
             }
             _ => {}
@@ -182,13 +186,12 @@ const KINDS: [u8; 3] = [VERTEX_START, VERTEX_MID, VERTEX_END];
 
 impl Tree {
     /// 描く木かタイルの中身の `OP_MARKER`（`op`）を、描く先 `base` で入れ子の marker も含めてなめる（`v` が型紙の並びの 1 つを
-    /// 見る）。`b` は歩く段の勘定（計画か見積もり）。
+    /// 見る。呼び手の計画の要る範囲は `v` が持つ）。`b` は歩く段の勘定（計画か見積もり）。
     #[allow(clippy::too_many_lines, reason = "積み上げの歩きを 1 つの関数に保つ")]
     pub(super) fn walk_marks(
         &self,
         op: &Op,
         base: &DrawFrame,
-        canvas: PixelBox,
         bufs: &mut MarkBufs<'_>,
         v: &mut dyn MarkVisit,
         b: &Budget<'_>,
@@ -279,7 +282,7 @@ impl Tree {
                 let tops = ops.get(start..end).unwrap_or(&[]);
                 let frame = DrawFrame { pre, scale, uniform: false };
                 let a0 = bufs.rects.len();
-                active_rects_into(tops, nodes, &frame, canvas, &mut bufs.rects, &mut bufs.rstack, b)?;
+                active_rects_into(tops, nodes, &frame, v.need(), &mut bufs.rects, &mut bufs.rstack, b)?;
                 let a1 = bufs.rects.len();
                 v.shared(active_rects_work(tops.len(), a1.saturating_sub(a0)));
                 if let Some(x) = bufs.on.as_mut_slice().get_mut(rec.template as usize) {

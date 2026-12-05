@@ -820,13 +820,14 @@ fn raster_tile(x: i64) -> i64 {
 }
 
 /// 軸に沿う歩みの列 `x` の始め：`first`〜`end`（全部覆われた連なり）の内は、タイルの原点 `tile` と `first` の右の方から
-/// `chunk` 画素ごと、外はその列。
+/// `chunk` 画素ごと、外はその列。塊は床の割り算で数え、始めはいつも `x` 以下（タイル 0 は負の列も受けるので、要る範囲が
+/// キャンバスの左の外へ出ると `x` < 原点になる。`x` ≥ 原点では 0 への切り捨てと同じ値。ADR-204）。
 fn fixed_start(x: i64, first: i64, end: i64, tile: i64, chunk: i64) -> i64 {
     if x < first || x >= end {
         return x;
     }
     let lo = first.max(tile);
-    let k = x.saturating_sub(lo).checked_div(chunk).unwrap_or(0);
+    let k = x.saturating_sub(lo).checked_div_euclid(chunk).unwrap_or(0);
     lo.saturating_add(k.saturating_mul(chunk))
 }
 

@@ -274,7 +274,8 @@ impl View<'_> {
         crate::plan::region_edges_of(self.edges_of(it), it, b, budget)
     }
 
-    /// 範囲 `r` を描く見積もりと、範囲で切った層の積み上げの山（バイト）と深さ（描く段が置き場を取る大きさ）。
+    /// 範囲 `r` を描く見積もりと、範囲で切った層の積み上げの山（バイト）と深さ（描く段が置き場を取る大きさ）。`r` は描く木の
+    /// 範囲の要る範囲（計画の要る範囲の内。負の原点を持ちうる）で、項目と層の矩形をこれで切る（ADR-204）。
     pub(crate) fn estimate_in(&self, r: PixelBox, cancel: &dyn Cancel) -> Result<(Estimate, LayerNeeds), Error> {
         let budget = Budget::new(Stage::Estimate, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
         let mut work = 0u64;
@@ -487,7 +488,8 @@ impl Plan {
 }
 
 impl View<'_> {
-    /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの）。
+    /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの。`r` は [`View::estimate_in`] と同じ範囲の要る範囲で、出力の
+    /// 左上の画素）。
     pub(crate) fn render_in(
         &self,
         budget: &Budget<'_>,
@@ -912,7 +914,8 @@ impl Tree {
             }
         };
         let budget = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, cancel);
-        let r = self.plan_in(&budget, px, tot, opts, q).and_then(|mut plan| {
+        let main = crate::plan::Area::canvas(px);
+        let r = self.plan_in(&budget, px, &main, tot, opts, q).and_then(|mut plan| {
             render_tiles(&mut plan, budget_of(&budget), cancel)?;
             Ok(plan)
         });
@@ -943,7 +946,7 @@ fn budget_of<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 
 /// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
 /// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
-fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn Cancel) -> Result<(), Error> {
+pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn Cancel) -> Result<(), Error> {
     if plan.tiles.as_slice().is_empty() {
         return Ok(());
     }

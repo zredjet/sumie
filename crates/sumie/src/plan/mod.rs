@@ -7,7 +7,7 @@
 //!   曲がる角の和以上（内接する折れ線の曲がる角は曲線の全曲率以下、Bézier の全曲率は制御多角形の曲がる角以下）なので、
 //!   round の継ぎ目の円弧の点の和の上限になる
 //! - 辺の置き場は見積もりの上限の数で最初に取り（伸ばさない）、最後に使った長さに詰めて写す（持ち続ける量は実際の量。
-//!   項目の置き場は見積もりの容量のまま）。一時の置き場は要るものだけ取る。キャンバスと交わらない節は見積もりも計画も飛ばす
+//!   項目の置き場は見積もりの容量のまま）。一時の置き場は要るものだけ取る。要る範囲（ADR-204）と交わらない節は見積もりも計画も飛ばす
 //! - 範囲の見積もり（`Plan::estimate_region`）は、計画で持った辺ごとの上限（辺を項目の矩形の行で切った部分の、セル ≤
 //!   (|Δx| + |Δy|) / 1 画素 + 4 と 行の数 × (幅 + 3) の小さい方）から求める。
 //!   同じ形の式なので、全体に含まれる範囲の見積もりは `RenderEstimate.render` を超えない（FR-OUT-06）
@@ -82,7 +82,7 @@ pub struct RenderEstimate {
 pub(crate) struct DrawItem {
     /// 辺の範囲（始めと数）
     pub(crate) edges: [u32; 2],
-    /// 画素の外接矩形（キャンバスの中。x0・y0・x1・y1）
+    /// 画素の外接矩形（要る範囲の中。x0・y0・x1・y1）
     pub(crate) bbox: [i64; 4],
     /// セルの数と、辺が行にかかる数と、副走査線の交わりの数の上限（どの範囲でも）。細い線は項目の矩形の中で回る列の数
     /// （[`crate::raster::hair::hair_steps`] の和）で、ほかは 0
@@ -322,12 +322,12 @@ struct Counts {
     /// 線を作る座標系の制御多角形の長さと、曲がる角の和（部分パスごとに π を足す）
     len_stroke: f64,
     turning: f64,
-    /// 見る箱（キャンバスを線の届く幅だけ広げたもの）にかかる区間の、線を作る座標系の長さ（線分は箱の中の分だけ）と、
+    /// 見る箱（要る範囲を線の届く幅だけ広げたもの）にかかる区間の、線を作る座標系の長さ（線分は箱の中の分だけ）と、
     /// かかる区間の数（破線の部分の数の上限。ADR-30 (4)）
     len_stroke_in: f64,
     segs_in: u64,
-    /// 行の帯（キャンバスの行を線の届く幅だけ広げた横の帯）にかかる区間の、描く座標系と線を作る座標系の長さと平坦化の点の
-    /// 数（帯の外の辺はキャンバスの行に入らない。描く段の行とセルの数の上限）。塗りの暗黙の閉じの線分も足す
+    /// 行の帯（要る範囲の行を線の届く幅だけ広げた横の帯）にかかる区間の、描く座標系と線を作る座標系の長さと平坦化の点の
+    /// 数（帯の外の辺は要る範囲の行に入らない。描く段の行とセルの数の上限）。塗りの暗黙の閉じの線分も足す
     len_dev_band: f64,
     len_stroke_band: f64,
     pts_band: u64,
@@ -379,7 +379,7 @@ const HAIR_PATH_LENGTH_SLACK: f64 = 1.0 + 1.0 / 64.0;
 /// （[`hair_curve_slack`]。0.5 以下）。
 const HAIR_ITEM_SLACK: f64 = HAIR_CELL_SLACK + 0.5;
 
-/// 見る箱（描く座標系。キャンバスを広げたもの）。破線の部分はこの箱にかかるものだけを作る（範囲に依らない）。
+/// 見る箱（描く座標系。計画の要る範囲を広げたもの）。破線の部分はこの箱にかかるものだけを作る（範囲に依らない）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct View {
     x0: f64,
@@ -389,15 +389,15 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// キャンバス `canvas` を `reach`（描く座標系の線の届く幅）と 2 画素の余白で広げた箱。
-    fn new(canvas: PixelBox, reach: f64) -> View {
+    /// 要る範囲 `need` を `reach`（描く座標系の線の届く幅）と 2 画素の余白で広げた箱。
+    fn new(need: PixelBox, reach: f64) -> View {
         let m = reach + 2.0;
-        View { x0: canvas.x0 as f64 - m, y0: canvas.y0 as f64 - m, x1: canvas.x1 as f64 + m, y1: canvas.y1 as f64 + m }
+        View { x0: need.x0 as f64 - m, y0: need.y0 as f64 - m, x1: need.x1 as f64 + m, y1: need.y1 as f64 + m }
     }
 
     /// 行の帯（横は限りなし）。
-    fn band(canvas: PixelBox, reach: f64) -> View {
-        let v = View::new(canvas, reach);
+    fn band(need: PixelBox, reach: f64) -> View {
+        let v = View::new(need, reach);
         View { x0: f64::NEG_INFINITY, x1: f64::INFINITY, ..v }
     }
 
@@ -439,7 +439,7 @@ impl View {
 
 /// 線分（描く座標系の `p` → `r`）のうち、描く段の行とセルにかかる分（行の帯 `band` にかからなければ None）：描く座標系の
 /// 長さと、帯の中の縦の差。見る箱 `view` の中の部分は長さで、帯の中で箱の横の外の部分は y の差だけで数える（描く段は範囲の
-/// 左の外を 1 列にまとめ、右の外を落とすので、横の外の部分は行ごとに 1 セル。巨大な線分の、キャンバスの横の外の長さを
+/// 左の外を 1 列にまとめ、右の外を落とすので、横の外の部分は行ごとに 1 セル。巨大な線分の、要る範囲の横の外の長さを
 /// 数えない）。割合でなく絶対の量で返す（長い軸の差で測る割合は、x が 1e42 の線分の帯の中の部分を丸めで 0 にした。単位 1 の
 /// 11 回目のレビュー）。有限でなければ全体の長さと縦の差。
 fn raster_part(view: &View, band: &View, p: Point, r: Point) -> Option<(f64, f64)> {
@@ -794,7 +794,7 @@ fn count(
 
 /// 区間が見る箱と行の帯にかかる分を数えに足す（`n` は区間の平坦化の点の数）。線分は箱の中の割合で、曲線は厳密な外接矩形が
 /// 箱の中に収まれば全体、外なら 0、またがれば平坦化した弦ごとに箱の中の割合で数える（計画は同じ弦で外形を作る。巨大な
-/// 曲線の、キャンバスの外の長さを数えない。単位 2 のレビュー）。
+/// 曲線の、要る範囲の外の長さを数えない。単位 2 のレビュー）。
 #[allow(clippy::too_many_arguments, reason = "数えの箱を分けて渡す")]
 fn in_view(
     c: &mut Counts,
@@ -1118,7 +1118,7 @@ struct Bounds {
     buffers: u8,
     /// 範囲の見積もり自身の手間のうち、項目ごとの分（決まった分と自分の辺の 2 分の探索）
     region_self: u64,
-    /// 節の項目の画素の外接矩形の上限（キャンバスの中。描かない節は空。層の矩形の上限）
+    /// 節の項目の画素の外接矩形の上限（要る範囲の中。描かない節は空。層の矩形の上限）
     bbox: PixelBox,
     /// 線が細い線の項目か（ADR-183）と、その画素を置く回数の上限（据えた clip の被覆とグラデーションの色は、矩形の画素で
     /// なく置く回ごとに求める。区間の重なりは同じ画素に 2 度置く）
@@ -1312,10 +1312,10 @@ impl DrawFrame {
         if self.uniform { t.scaled(self.scale) } else { self.pre.then(t) }
     }
 
-    /// 細い線を切るタイルの格子（ADR-186 (1)）：キャンバス（[`DrawFrame::canvas`]）は Chrome のタイル、pattern のタイルの
-    /// 中身は全体を 1 枚。
-    pub(crate) fn hair_grid(&self, cbox: PixelBox) -> HairGrid {
-        HairGrid::new(cbox, self.uniform)
+    /// 細い線を切るタイルの格子（ADR-186 (1)・ADR-204）：キャンバス（[`DrawFrame::canvas`]）は Chrome のタイル、pattern の
+    /// タイルと marker の中身は全体を 1 枚。区間は描く先の箱 `area` の要る範囲で切る。
+    pub(crate) fn hair_grid(&self, area: Area) -> HairGrid {
+        HairGrid::new(area.grid, area.need, self.uniform)
     }
 
     /// 描く先の座標系の外接矩形（x0・y0・x1・y1）。
@@ -1326,6 +1326,53 @@ impl DrawFrame {
             let r = b.transformed(&self.pre);
             [r.x0, r.y0, r.x1, r.y1]
         }
+    }
+}
+
+/// 描く先の箱（ADR-204。M4 の単位 D1）。どちらも描く座標系の画素で、範囲に依らない。
+///
+/// - `grid`：細い線のタイルの格子（[`HairGrid`]）の元と、画像の歩みの左の錨（要る範囲に依らず前の値のまま）。描く木は
+///   キャンバス、pattern のタイルの中身はタイルの格子の箱。画像の 1 行に収まる矩形の見分けの箱は計画の全体で 1 つ
+///   （`PlanCx::image_rows`）
+/// - `need`：計画の要る範囲（その層で値が要る画素）。平坦化の見る箱（[`View`]）・節と項目の画素の箱（層の矩形とディザの
+///   原点の元）・節を飛ばす判定・据える clip の被覆の矩形の元・細い線の区間の切り取りとタイルの選び（格子の外へ出るとき、
+///   負の側はタイル 0 を延ばし、正の側はタイルを続ける）・巨大な細い線の区間の対角をこれで決める。負の原点を持ちうる
+///   （filter の層の中身。M4 の単位 D2 が替える）。幾何の決まった箱（±2²² 画素）の内（[`Area::new`] が切る。細い線の
+///   タイルの符号 `TILE_CODE` と固定小数の座標がこれを前提にする）
+///
+/// 描く木の仕事・pattern のタイルの仕事は要る範囲 = 格子（[`Area::whole`]）で、仕事 → 並びの 1 つ → marker の歩き → 節と
+/// 上から渡す。範囲を描く段の要る範囲（範囲から求めるもの。いつも計画の要る範囲の内）は描く段が持つ。作るのは
+/// [`Area::new`] と [`Area::whole`] だけ（欄は plan の中だけで読む）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Area {
+    grid: PixelBox,
+    need: PixelBox,
+}
+
+impl Area {
+    /// 格子の全体が要る箱（格子はキャンバスかタイルの箱で、幾何の決まった箱の内）。
+    pub(crate) fn whole(grid: PixelBox) -> Area {
+        Area::new(grid, grid)
+    }
+
+    /// 格子 `grid` と要る範囲 `need`（幾何の決まった箱 ±2²² 画素で切る。空なら格子の左上の空の箱）の箱。
+    pub(crate) fn new(grid: PixelBox, need: PixelBox) -> Area {
+        let edge = BOX as i64;
+        let geom = PixelBox { x0: edge.saturating_neg(), y0: edge.saturating_neg(), x1: edge, y1: edge };
+        let need = need.intersect(&geom);
+        let need = if need.is_empty() { PixelBox { x0: grid.x0, y0: grid.y0, x1: grid.x0, y1: grid.y0 } } else { need };
+        Area { grid, need }
+    }
+
+    /// 大きさ `px` のキャンバスの全体（左上は 0）。公開の道の見積もり（[`Tree::estimate_with_watch`]）と計画はどちらもこれを
+    /// 描く木の描く先にする（同じ箱から同じ上限を求める）。
+    pub(crate) fn canvas(px: PixelSize) -> Area {
+        Area::whole(PixelBox { x0: 0, y0: 0, x1: i64::from(px.width), y1: i64::from(px.height) })
+    }
+
+    /// 格子と要る範囲の外接の上と下の行（画像の 1 行に収まる矩形の見分けで矩形を切る箱。要る範囲 ⊆ 格子なら格子の上と下）。
+    fn hull_rows(&self) -> [i64; 2] {
+        [self.grid.y0.min(self.need.y0), self.grid.y1.max(self.need.y1)]
     }
 }
 
@@ -1349,19 +1396,19 @@ pub(crate) fn reach_factor(pen: &Pen) -> f64 {
     f
 }
 
-/// 節の、描く座標系の外接矩形の画素（線の広がりを含め、1 画素の余白）とキャンバスの交わり（見積もりと計画が節を丸ごと
+/// 節の、描く座標系の外接矩形の画素（線の広がりを含め、1 画素の余白）と要る範囲の交わり（見積もりと計画が節を丸ごと
 /// 飛ばすかだけに使う。描く段の行と列の上限は [`extent_box`]）。
-fn node_box(n: &PathNode, f: &DrawFrame, reach_dev: f64, canvas: PixelBox) -> PixelBox {
+fn node_box(n: &PathNode, f: &DrawFrame, reach_dev: f64, need: PixelBox) -> PixelBox {
     let b = n.bounds;
     if b.is_empty() {
         return PixelBox { x0: 0, y0: 0, x1: 0, y1: 0 };
     }
     let [x0, y0, x1, y1] = f.rect(&b);
-    pixel_box(x0, y0, x1, y1, reach_dev, canvas)
+    pixel_box(x0, y0, x1, y1, reach_dev, need)
 }
 
-/// 描く座標系の矩形を届く幅と 1 画素の余白で広げた画素の箱とキャンバスの交わり。
-fn pixel_box(x0: f64, y0: f64, x1: f64, y1: f64, reach_dev: f64, canvas: PixelBox) -> PixelBox {
+/// 描く座標系の矩形を届く幅と 1 画素の余白で広げた画素の箱と要る範囲の交わり。
+fn pixel_box(x0: f64, y0: f64, x1: f64, y1: f64, reach_dev: f64, need: PixelBox) -> PixelBox {
     let lo = |v: f64| {
         let f = (v - reach_dev).floor() - 1.0;
         if f.is_nan() { i64::MIN } else { f as i64 }
@@ -1370,14 +1417,14 @@ fn pixel_box(x0: f64, y0: f64, x1: f64, y1: f64, reach_dev: f64, canvas: PixelBo
         let f = (v + reach_dev).ceil() + 1.0;
         if f.is_nan() { i64::MAX } else { f as i64 }
     };
-    PixelBox { x0: lo(x0), y0: lo(y0), x1: hi(x1), y1: hi(y1) }.intersect(&canvas)
+    PixelBox { x0: lo(x0), y0: lo(y0), x1: hi(x1), y1: hi(y1) }.intersect(&need)
 }
 
 /// 数えた区間の外接矩形（[`Counts`] の `ext_*`。計画の点と同じ変形で写し、丸めの余白を足したもの）の画素の箱（描く段の行と
 /// 列の上限）。外接矩形が空（有限な点がない）なら None。
-fn extent_box(c: &Counts, reach_dev: f64, canvas: PixelBox) -> Option<PixelBox> {
+fn extent_box(c: &Counts, reach_dev: f64, need: PixelBox) -> Option<PixelBox> {
     let ok = c.ext_x0 <= c.ext_x1 && c.ext_y0 <= c.ext_y1;
-    ok.then(|| pixel_box(c.ext_x0, c.ext_y0, c.ext_x1, c.ext_y1, reach_dev, canvas))
+    ok.then(|| pixel_box(c.ext_x0, c.ext_y0, c.ext_x1, c.ext_y1, reach_dev, need))
 }
 
 /// 1 つの要素を入れ物に足す手間の上限（伸ばさない置き場：決まった手間と写し）。
@@ -1415,7 +1462,7 @@ fn render_work(rows: u64, width: u64, edges: u64, cells: u64, edge_rows: u64, cr
 }
 
 /// 辺の行とセルの数の上限：辺の長さの和 `l` と縦の差の和 `dy`（描く座標系）からの式と、節の画素の箱（`rows` 行・`width`
-/// 列）で抑えた式の小さい方（描く段は箱の行の中だけを回り、1 本の辺の 1 行のセルは幅 ＋ 3 以下。巨大な図形でキャンバスの
+/// 列）で抑えた式の小さい方（描く段は箱の行の中だけを回り、1 本の辺の 1 行のセルは幅 ＋ 3 以下。巨大な図形で要る範囲の
 /// 外の長さに比べさせない。単位 1・2 のレビュー）。計画が項目ごとに数える上限（[`item_bounds`]）は、辺ごとにこの両方より
 /// 小さい。辺の行は辺ごとに「縦の差 ＋ 2」、副走査線の交わりは辺ごとに「4 × 縦の差 ＋ 1」と「4 × 行の数」の小さい方（ADR-104。
 /// 縦の差の和で数える。単位 2 の 9 回目のレビュー）。
@@ -1471,24 +1518,25 @@ fn reach_of(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality) -> f64 {
     }
 }
 
-/// 節の画素の箱（外接矩形 × 倍率 ± 届く幅）がキャンバスと交わらないか（見積もりと計画の両方で丸ごと飛ばす。キャンバスで
-/// 決めるので範囲に依らず、画素は変わらない。描ける文書を、キャンバスの外の節の平坦化の手間で断らない。単位 2 の 4 回目の
-/// レビュー）。
-fn off_canvas(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality, f: &DrawFrame, canvas: PixelBox) -> bool {
-    node_box(n, f, reach_of(n, t, mode, q), canvas).is_empty()
+/// 節の画素の箱（外接矩形 × 倍率 ± 届く幅）が計画の要る範囲と交わらないか（見積もりと計画の両方で丸ごと飛ばす。計画の
+/// 要る範囲で決めるので範囲に依らず、画素は変わらない。描ける文書を、要る範囲の外の節の平坦化の手間で断らない。単位 2 の
+/// 4 回目のレビュー・ADR-204）。
+fn off_need(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality, f: &DrawFrame, need: PixelBox) -> bool {
+    node_box(n, f, reach_of(n, t, mode, q), need).is_empty()
 }
 
 fn bound_node(
     tree: &Tree,
     n: &PathNode,
     f: &DrawFrame,
-    canvas: PixelBox,
+    area: Area,
     q: Quality,
     budget: &Budget<'_>,
 ) -> Result<Bounds, Error> {
     let mut out = Bounds::default();
     let Some(t) = drawable(n, f) else { return Ok(out) };
-    if off_canvas(n, &t, &stroke_mode(n, &t, f.scale), q, f, canvas) {
+    let need = area.need;
+    if off_need(n, &t, &stroke_mode(n, &t, f.scale), q, f, need) {
         return Ok(out);
     }
     let path = tree.path(n);
@@ -1500,12 +1548,12 @@ fn bound_node(
     let pen = pen_of(n, &t, &mode, q);
     let reach_dev = if has_stroke { pen.half * sigma * reach_factor(&pen) } else { 0.0 };
     // 平坦化の点は外形の届く距離で数える（塗りの点の数以上なので、塗りの上限にも使える）
-    let view = View::new(canvas, reach_dev);
-    let band = View::band(canvas, reach_dev);
+    let view = View::new(need, reach_dev);
+    let band = View::band(need, reach_dev);
     // 細い線は Chrome と同じ数に分ける（ADR-183）。塗りと pathLength の長さを測る平坦化は許容の誤差で分けるので別に数える
     let hair = has_stroke && mode.hair;
     let flat = if hair { Flat::Hair } else { Flat::Tol(q.tol) };
-    let grid = f.hair_grid(canvas);
+    let grid = f.hair_grid(area);
     // 破線の細い線の部分のタイルの数を弦ごとに数える（pathLength のない破線。ADR-191）
     let dashed = hair && n.flags & PATH_LENGTH_ZERO == 0 && n.path_length <= 0.0 && !tree.dash_list(n).is_empty();
     let hp = (hair_cap_ext(&pen), &grid, dashed);
@@ -1519,7 +1567,7 @@ fn bound_node(
     };
     // 描く段の行と列の上限は、計画と同じ変形で写した区間の外接矩形で（外接矩形 × 倍率は項の打ち消し合う変形で計画の点と
     // ずれる。単位 2 の 9 回目のレビュー）
-    let bx = extent_box(&c, reach_dev, canvas).unwrap_or_else(|| node_box(n, f, reach_dev, canvas));
+    let bx = extent_box(&c, reach_dev, need).unwrap_or_else(|| node_box(n, f, reach_dev, need));
     out.bbox = bx;
     let (rows, width) = (bx.height(), bx.width());
     // 箱の境で辺が分かれうるか（x の箱の外に出る節だけ。y は切っても分かれない）。左右の外の部分はどちらも縦の辺に
@@ -1654,7 +1702,7 @@ fn bound_node(
             let stubs = if caps { v.min(dash_pieces) } else { 0 };
             let e = v.saturating_add(s.saturating_mul(2)).saturating_add(dash_pieces).saturating_add(stubs);
             // 回る列：見る箱にかかる弦の長さ（描く座標系）と端の延び（部分ごとに 1 画素まで）と、見る箱にかかる区間ごとに端の
-            // 列と丸めの 3。見る箱（キャンバスから 2 画素より外）にかからない区間は、キャンバスの画素を置かない。破線の見る箱に
+            // 列と丸めの 3。見る箱（要る範囲から 2 画素より外）にかからない区間は、要る範囲の画素を置かない。破線の見る箱に
             // かかる区間は、見える部分ごとに 1 つと、見る箱にかかる弦ごとに 1 つ（部分がまたぐ角）と、見る箱の中の角で始まる
             // 部分の切れ端（ADR-191）
             // 区間の数も超えない（続く閉じは弦に数えても区間を作らない）
@@ -1678,7 +1726,7 @@ fn bound_node(
             // タイルで切る辺（ADR-186 (1)）：1 本を超える分は、実線は数えた弦と長さ 0 の部分パスの横の区間ごとの分
             // （[`Counts::hair_more`]。項目の区間がどれも 1 つのタイルに収まれば 0）。破線の部分の区間と巨大な区間は 1 本ずつ
             // 見ないので、項目の区間が 1 つのタイルに収まらなければ、破線は見る箱にかかる区間ごとの上限（区間の長さは見る
-            // 箱の中の長さと端の延び）、巨大な区間は区間ごとにキャンバスの対角の長さの上限。主軸の列は、2 つ以上のタイルを
+            // 箱の中の長さと端の延び）、巨大な区間は区間ごとに要る範囲の対角の長さの上限。主軸の列は、2 つ以上のタイルを
             // 選ぶ弦の分をもう 1 度（列の 2 画素は 2 つのタイルにまたがりうる）と、辺ごとの端の 3
             let one_cell = c.hair_huge == 0 && grid.one_cell([c.ext_x0, c.ext_y0, c.ext_x1, c.ext_y1], HAIR_ITEM_SLACK);
             let (more, len_more) = if dash_pieces == 0 {
@@ -1689,7 +1737,7 @@ fn bound_node(
                 let len = c.len_stroke_in + 2.0 * edges_in as f64;
                 (crate::raster::hair::hair_tile_generic(edges_in, len), len)
             };
-            let diag = canvas.width().saturating_add(canvas.height()) as f64 + 4.4;
+            let diag = need.width().saturating_add(need.height()) as f64 + 4.4;
             let more = more.saturating_add(huge.saturating_mul(crate::raster::hair::hair_tile_generic(1, diag)));
             let twice = if huge > 0 { 2 } else { 1 };
             // 区間（タイルで切る前）の数と、タイルで切った辺の数
@@ -1777,7 +1825,7 @@ fn bound_node(
                 })
                 .saturating_add(dash_pts.saturating_mul(cost::OP_STEP.saturating_mul(2)))
                 // 部分ごとの端の向き、区間ごとの払いと辺の足し、選ぶタイル（辺の数以下）、項目の矩形と回る列の数、並べ替え。
-                // タイルを選ばない区間（キャンバスを 1.1 画素広げた箱の外）は区間ごとの払いだけ
+                // タイルを選ばない区間（要る範囲を 1.1 画素広げた箱の外）は区間ごとの払いだけ
                 .saturating_add(pieces_n.saturating_mul(cost::OP_STEP.saturating_mul(2)))
                 .saturating_add(segs.saturating_sub(e).saturating_mul(cost::PLAN_EDGE.saturating_add(cost::OP_STEP)))
                 .saturating_add(e.saturating_mul(
@@ -1946,18 +1994,18 @@ pub(crate) struct Totals {
     levels: u64,
 }
 
-/// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・箱・外のタイル）。
+/// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・描く先の箱・外のタイル）。
 struct EstJob<'a> {
     ops: &'a [Op],
     frame: DrawFrame,
-    cbox: PixelBox,
+    area: Area,
     outer: Option<usize>,
 }
 
 /// 見積もりの並びの 1 つをなめる所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置。C5）。
 struct EstAt<'x> {
     frame: DrawFrame,
-    canvas: PixelBox,
+    area: Area,
     outer: Option<usize>,
     active: &'x [PixelBox],
     ai: usize,
@@ -1994,11 +2042,15 @@ struct EstMarks<'x, 'o, 'e> {
     budget: &'x Budget<'x>,
     tot: &'x mut Totals,
     et: &'x mut EstTiles<'e>,
-    canvas: PixelBox,
+    area: Area,
     outer: Option<usize>,
 }
 
 impl marks::MarkVisit for EstMarks<'_, '_, '_> {
+    fn need(&self) -> PixelBox {
+        self.area.need
+    }
+
     fn charge(&mut self, work: u64) -> Result<(), Error> {
         self.budget.spend(cost::OP_STEP)?;
         self.tot.plan_work = self.tot.plan_work.saturating_add(work);
@@ -2025,7 +2077,7 @@ impl marks::MarkVisit for EstMarks<'_, '_, '_> {
         ai: &mut usize,
         _ctx: &crate::tree::MarkerUse,
     ) -> Result<(), Error> {
-        let mut st = EstAt { frame, canvas: self.canvas, outer: self.outer, active, ai: *ai, marker: true };
+        let mut st = EstAt { frame, area: self.area, outer: self.outer, active, ai: *ai, marker: true };
         self.tree.est_op(op, &mut st, self.open, self.q, self.budget, self.tot, self.et)?;
         *ai = st.ai;
         Ok(())
@@ -2037,12 +2089,16 @@ struct PlanMarks<'x, 'a, 'b> {
     tree: &'x Tree,
     cx: &'x mut PlanCx<'a, 'b>,
     tile: Option<usize>,
-    cbox: PixelBox,
+    area: Area,
     q: Quality,
     b: &'x Budget<'x>,
 }
 
 impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
+    fn need(&self) -> PixelBox {
+        self.area.need
+    }
+
     fn charge(&mut self, work: u64) -> Result<(), Error> {
         self.b.spend(work)
     }
@@ -2059,7 +2115,7 @@ impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
         ai: &mut usize,
         ctx: &crate::tree::MarkerUse,
     ) -> Result<(), Error> {
-        let mut st = PlanAt { frame, cbox: self.cbox, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
+        let mut st = PlanAt { frame, area: self.area, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
         self.tree.plan_op(self.cx, &mut st, op, self.q, self.b)?;
         *ai = st.ai;
         Ok(())
@@ -2218,18 +2274,19 @@ fn plan_target(layers: &[PlanLayer]) -> (Option<usize>, PixelBox) {
     (None, clip)
 }
 
-/// 据える clip の被覆の層の矩形の元（その中の CLIP_PAINT の節の画素の箱の和。始めの順に並べる。見積もりと計画が同じに
-/// 前もって並びをなめる。ADR-131）。
+/// 据える clip の被覆の層の矩形の元（その中の CLIP_PAINT の節の画素の箱と要る範囲 `need` の交わりの和。始めの順に並べる。
+/// 見積もりと計画が同じに前もって並びをなめる。ADR-131。`need` は仕事の要る範囲で、filter の層で替えるときの前提は
+/// [`marks::active_rects_into`]。ADR-204）。
 fn active_rects<'b>(
     ops: &[Op],
     nodes: &[PathNode],
     f: &DrawFrame,
-    canvas: PixelBox,
+    need: PixelBox,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, PixelBox>, Error> {
     let mut out: MVec<'b, PixelBox> = MVec::new(budget);
     let mut stack: MVec<'_, u32> = MVec::new(budget);
-    marks::active_rects_into(ops, nodes, f, canvas, &mut out, &mut stack, budget)?;
+    marks::active_rects_into(ops, nodes, f, need, &mut out, &mut stack, budget)?;
     Ok(out)
 }
 
@@ -2323,24 +2380,24 @@ impl Tree {
             return Err(Error::limit(Resource::RenderNodes, nodes, lim.render_nodes, Stage::Estimate));
         }
         let budget = Budget::new(Stage::Estimate, lim.estimate_work, lim.estimate_bytes, cancel);
-        let r = self.estimate_body(opts, q, px, pixels, &budget);
+        let r = self.estimate_body(opts, q, Area::canvas(px), &budget);
         *watch = crate::doc::Watch::of(&budget);
         let (est, tot) = r?;
         Ok((est, px, tot))
     }
 
-    /// 見積もりの本体（`budget` は見積もりの段のもの）。
+    /// 見積もりの本体（`budget` は見積もりの段のもの。`main` は描く木の描く先の箱：公開の道はキャンバスの全体。試験は合成した
+    /// 要る範囲を渡す。ADR-204）。全体を描く段の見積もり（出力を透明にする手間・行の置き場・背景）は要る範囲の全体を描く分で、
+    /// 要る範囲に含まれる範囲の見積もりはそれを超えない（FR-OUT-06）。
     fn estimate_body(
         &self,
         opts: &RenderOptions,
         q: Quality,
-        px: PixelSize,
-        pixels: u64,
+        main: Area,
         budget: &Budget<'_>,
     ) -> Result<(RenderEstimate, Totals), Error> {
         let scale = opts.scale;
         let lim = &opts.limits;
-        let canvas = PixelBox { x0: 0, y0: 0, x1: i64::from(px.width), y1: i64::from(px.height) };
         let mut tot = Totals::default();
         let est_budget = budget_ref(budget);
         // 描く木の仕事と、pattern のタイルの仕事（タイルの中身の入れ子は仕事を足す。計画と同じ。C4）
@@ -2349,13 +2406,13 @@ impl Tree {
             tiles: MVec::new(est_budget),
             levels: SortedMap::new(est_budget),
         };
-        let main = EstJob {
+        let main_job = EstJob {
             ops: self.ops.as_slice().get(..self.main_ops as usize).unwrap_or(&[]),
             frame: DrawFrame::canvas(scale),
-            cbox: canvas,
+            area: main,
             outer: None,
         };
-        self.est_ops(main, q, budget, &mut tot, &mut et)?;
+        self.est_ops(main_job, q, budget, &mut tot, &mut et)?;
         let mut tile_px = 0u64;
         let mut tile_peak = 0u64;
         let mut tile_region = 0u64;
@@ -2371,7 +2428,7 @@ impl Tree {
             let job = EstJob {
                 ops: self.ops.as_slice().get(range).unwrap_or(&[]),
                 frame: DrawFrame::tile(t.g),
-                cbox: PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) },
+                area: Area::whole(PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) }),
                 outer: Some(k),
             };
             let mut tt = Totals::default();
@@ -2441,12 +2498,12 @@ impl Tree {
         if tot.drawn > lim.render_nodes {
             return Err(Error::limit(Resource::RenderNodes, tot.drawn, lim.render_nodes, Stage::Estimate));
         }
-        // 根の層（背景と混ぜ方の群があるとき。キャンバスの全体）
+        // 根の層（背景と混ぜ方の群があるとき。描く木の要る範囲の全体：キャンバス）
         if root_layer(self) {
-            let area = canvas.area();
+            let area = main.need.area();
             tot.layer_work = tot
                 .layer_work
-                .saturating_add(cost::layer_work(canvas.width(), canvas.height(), 0))
+                .saturating_add(cost::layer_work(main.need.width(), main.need.height(), 0))
                 .saturating_add(LAYER_ITEM_WORK);
             tot.layer_peak = tot.layer_peak.saturating_add(area.saturating_mul(4));
             tot.layer_depth = tot.layer_depth.saturating_add(1);
@@ -2543,9 +2600,10 @@ impl Tree {
                 .saturating_add(level_peak),
             result_bytes: held,
         };
-        // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号
-        let (work, peak_bytes) = render_frame(u64::from(px.width), u64::from(px.height), tot.max_item_edges, tot.items);
-        let bg = background_work(crate::paint::premultiply(self.background), pixels);
+        // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号（描く木の要る範囲の全体：
+        // 公開の道はキャンバス）
+        let (work, peak_bytes) = render_frame(main.need.width(), main.need.height(), tot.max_item_edges, tot.items);
+        let bg = background_work(crate::paint::premultiply(self.background), main.need.area());
         let (lw, lb) = layer_frame(tot.layer_peak, tot.layer_depth);
         let render = Estimate {
             work: tot
@@ -2590,12 +2648,12 @@ impl Tree {
         tot: &mut Totals,
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
-        let EstJob { ops: job_ops, frame, cbox: canvas, outer } = job;
+        let EstJob { ops: job_ops, frame, area, outer } = job;
         let est_budget = budget_ref(budget);
         let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
         let nodes = self.nodes.as_slice();
         // 据える clip の被覆の矩形の元（計画と同じに前もってなめる。ADR-131）
-        let active = active_rects(job_ops, nodes, &frame, canvas, est_budget)?;
+        let active = active_rects(job_ops, nodes, &frame, area.need, est_budget)?;
         let mut ai = 0usize;
         // 並びの 1 つごとの分と、marker の歩きの置き場（5 つ）を仕事ごとに 1 度取る分（型紙の印は 0 で埋める。C5・入れ子の marker）
         let any = !self.markers.is_empty();
@@ -2624,11 +2682,11 @@ impl Tree {
             // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。計画と同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
                 let mut vis =
-                    EstMarks { tree: self, open: &mut open, q, budget, tot: &mut *tot, et: &mut *et, canvas, outer };
-                self.walk_marks(op, &frame, canvas, &mut mbufs, &mut vis, est_budget)?;
+                    EstMarks { tree: self, open: &mut open, q, budget, tot: &mut *tot, et: &mut *et, area, outer };
+                self.walk_marks(op, &frame, &mut mbufs, &mut vis, est_budget)?;
                 continue;
             }
-            let mut at = EstAt { frame, canvas, outer, active: active.as_slice(), ai, marker: false };
+            let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai, marker: false };
             self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
             ai = at.ai;
         }
@@ -2650,7 +2708,7 @@ impl Tree {
     ) -> Result<(), Error> {
         let groups = self.groups.as_slice();
         let nodes = self.nodes.as_slice();
-        let (frame, canvas, outer) = (st.frame, st.canvas, st.outer);
+        let (frame, area, outer) = (st.frame, st.area, st.outer);
         match op.kind {
             OP_PUSH => {
                 return est_layer(GroupEvent::Open, op.a, groups, open, tot);
@@ -2673,7 +2731,7 @@ impl Tree {
         }
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         tot.drawn = tot.drawn.saturating_add(1);
-        let b = bound_node(self, n, &frame, canvas, q, budget)?;
+        let b = bound_node(self, n, &frame, area, q, budget)?;
         let t_node = drawable(n, &frame);
         // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
         let under = op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0);
@@ -2796,12 +2854,12 @@ impl Tree {
             b.spend(cost::OP_STEP)?;
             // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。見積もりと同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
-                let mut vis = PlanMarks { tree: self, cx: &mut *cx, tile: job.tile, cbox: job.cbox, q, b };
-                self.walk_marks(op, &job.frame, job.cbox, &mut mbufs, &mut vis, budget_ref(b))?;
+                let mut vis = PlanMarks { tree: self, cx: &mut *cx, tile: job.tile, area: *job.area, q, b };
+                self.walk_marks(op, &job.frame, &mut mbufs, &mut vis, budget_ref(b))?;
                 continue;
             }
             let mut st =
-                PlanAt { frame: job.frame, cbox: job.cbox, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
+                PlanAt { frame: job.frame, area: *job.area, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
             self.plan_op(cx, &mut st, op, q, b)?;
             job.ai = st.ai;
         }
@@ -2847,7 +2905,7 @@ impl Tree {
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
         let mode = stroke_mode(n, &t, st.frame.scale);
-        if off_canvas(n, &t, &mode, q, &st.frame, st.cbox) {
+        if off_need(n, &t, &mode, q, &st.frame, st.area.need) {
             return Ok(());
         }
         let order: [u8; 2] = if n.flags & STROKE_FIRST != 0 { [HAS_STROKE, HAS_FILL] } else { [HAS_FILL, HAS_STROKE] };
@@ -2887,8 +2945,8 @@ impl Tree {
                     devbuf: &mut *cx.devbuf,
                     head: &mut *cx.head,
                     dash_scaled: &mut *cx.dash_scaled,
-                    canvas: st.cbox,
-                    grid: st.frame.hair_grid(st.cbox),
+                    need: st.area.need,
+                    grid: st.frame.hair_grid(st.area),
                 };
                 stroke_edges(self, n, &t, &mode, q, parts, &mut *cx.edges, b)?;
             }
@@ -2899,8 +2957,8 @@ impl Tree {
             // 項目の画素の矩形は辺の固定小数の端から（点の浮動小数から求めると、見積もりの節の箱と丸めが 1 ulp ずれて
             // 1 画素はみ出しうる。単位 2 の 3 回目のレビュー）。細い線は区間ごとの画素の届く矩形の和（ADR-183）
             let all = cx.edges.as_slice().get(start..end).unwrap_or(&[]);
-            let (bbox, max_dy) = if hair { crate::raster::hair::hair_edges_box(all, b)? } else { edges_box(all, b)? };
-            let bbox = bbox.intersect(&st.cbox);
+            let (raw, max_dy) = if hair { crate::raster::hair::hair_edges_box(all, b)? } else { edges_box(all, b)? };
+            let bbox = raw.intersect(&st.area.need);
             let slice = cx.edges.as_mut_slice().get_mut(start..end).unwrap_or(&mut []);
             stable_sort(b, slice, |x, y| x.y0 < y.y0)?;
             // 範囲の見積もりの行とセルの上限（辺ごと。項目の矩形の中の行だけ。払う）。細い線は回る列の数（ADR-183）
@@ -2925,7 +2983,8 @@ impl Tree {
             let shader = match paint_rec(self, n, side, what).filter(|_| paint_kind == ITEM_PAINT) {
                 Some(rec) if rec.kind == crate::tree::GRAD_IMAGE => {
                     let lv = LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
-                    let span = image_span(self, n, &t, bbox.x0, cx.canvas_h);
+                    // 歩みの左は項目の箱の左と格子の左の大きい方（要る範囲に依らない。ADR-204）
+                    let span = image_span(self, n, &t, raw.x0.max(st.area.grid.x0), cx.image_rows);
                     match push_image(self, rec, &t, color[3], (span, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
                         Some(at) => at,
                         None => {
@@ -2982,17 +3041,18 @@ impl Tree {
         Ok(())
     }
 
-    /// 計画の本体（`budget` は見積もりを上限にしたもの）。
+    /// 計画の本体（`budget` は見積もりを上限にしたもの。`main` は描く木の描く先の箱で、見積もり（[`Tree::estimate_body`]）と
+    /// 同じもの：公開の道はキャンバスの全体。ADR-204）。
     pub(crate) fn plan_in(
         &self,
         budget: &Budget<'_>,
         px: PixelSize,
+        main: &Area,
         tot: Totals,
         opts: &RenderOptions,
         q: Quality,
     ) -> Result<Plan, Error> {
         let b = budget_ref(budget);
-        let canvas = PixelBox { x0: 0, y0: 0, x1: i64::from(px.width), y1: i64::from(px.height) };
         let cap = |n: u64| usize::try_from(n).map_err(|_| b.too_large());
         let mut edges: MVec<'_, Edge> = MVec::with_capacity(b, cap(tot.edges)?)?;
         let mut items: MVec<'_, DrawItem> = MVec::with_capacity(b, cap(tot.items)?)?;
@@ -3027,8 +3087,8 @@ impl Tree {
         let mut job = 0usize;
         loop {
             b.spend(cost::OP_STEP)?;
-            let (job_ops, frame, cbox, tile_i) = if job == 0 {
-                (ops_all.get(..self.main_ops as usize).unwrap_or(&[]), DrawFrame::canvas(opts.scale), canvas, None)
+            let (job_ops, frame, area, tile_i) = if job == 0 {
+                (ops_all.get(..self.main_ops as usize).unwrap_or(&[]), DrawFrame::canvas(opts.scale), *main, None)
             } else {
                 let Some(t) = tiles.as_slice().get(job.saturating_sub(1)).copied() else { break };
                 let range =
@@ -3036,13 +3096,19 @@ impl Tree {
                         (tp.ops[0] as usize)..(tp.ops[0] as usize).saturating_add(tp.ops[1] as usize)
                     });
                 let grid = PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) };
-                (ops_all.get(range).unwrap_or(&[]), DrawFrame::tile(t.g), grid, Some(job.saturating_sub(1)))
+                (
+                    ops_all.get(range).unwrap_or(&[]),
+                    DrawFrame::tile(t.g),
+                    Area::whole(grid),
+                    Some(job.saturating_sub(1)),
+                )
             };
             // 据える clip の被覆の矩形の元（見積もりと同じに前もってなめる。ADR-131）
-            let active = active_rects(job_ops, nodes, &frame, cbox, b)?;
+            let active = active_rects(job_ops, nodes, &frame, area.need, b)?;
             let item_start = u32::try_from(items.len()).map_err(|_| b.too_large())?;
+            // 根の層は描く木の要る範囲の全体（キャンバス）
             if job == 0 && root {
-                items.push(layer_item(ITEM_PUSH, canvas, 255, 0))?;
+                items.push(layer_item(ITEM_PUSH, main.need, 255, 0))?;
             }
             {
                 let mut cx = PlanCx {
@@ -3063,13 +3129,14 @@ impl Tree {
                     head: &mut head,
                     dash_scaled: &mut dash_scaled,
                     max_item: &mut max_item,
-                    canvas_h: canvas.y1,
+                    image_rows: main.hull_rows(),
                 };
-                let mut pj = PlanJob { ops: job_ops, frame, cbox, tile: tile_i, active: active.as_slice(), ai: 0 };
+                let mut pj =
+                    PlanJob { ops: job_ops, frame, area: &area, tile: tile_i, active: active.as_slice(), ai: 0 };
                 self.plan_ops(&mut cx, &mut pj, mark_caps(&tot, b)?, q, b)?;
             }
             if job == 0 && root {
-                items.push(layer_item(ITEM_POP, canvas, 255, 0))?;
+                items.push(layer_item(ITEM_POP, main.need, 255, 0))?;
             }
             drop(active);
             let item_end = u32::try_from(items.len()).map_err(|_| b.too_large())?;
@@ -3195,14 +3262,16 @@ struct PlanCx<'a, 'b> {
     head: &'a mut PolyBuf<'b>,
     dash_scaled: &'a mut MVec<'b, f64>,
     max_item: &'a mut u64,
-    /// キャンバスの高さ（画素。画像の 1 つの行に収まる矩形の見分けで、矩形をキャンバスで切る。C7）
-    canvas_h: i64,
+    /// 画像の 1 つの行に収まる矩形の見分けで矩形を切る上と下（画素。描く木の格子（キャンバス）と要る範囲の外接の上と下：
+    /// 公開の道はキャンバスの上と下。範囲に依らない。pattern のタイルの仕事も同じ値：前からの形。C7・ADR-204）。M4 の単位 D2
+    /// は filter の層を開くとき、その層の要る範囲との外接に広げる（filter の層だけの積み上げ）
+    image_rows: [i64; 2],
 }
 
 /// 計画の並びの 1 つを描く所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置・marker の中身なら付けた記録。C5）。
 struct PlanAt<'p, 'u> {
     frame: DrawFrame,
-    cbox: PixelBox,
+    area: Area,
     tile: Option<usize>,
     active: &'p [PixelBox],
     ai: usize,
@@ -3234,7 +3303,7 @@ fn context_color(n: &PathNode, side: usize, ctx: Option<&crate::tree::MarkerUse>
 struct PlanJob<'a, 'p> {
     ops: &'a [Op],
     frame: DrawFrame,
-    cbox: PixelBox,
+    area: &'p Area,
     tile: Option<usize>,
     active: &'p [PixelBox],
     ai: usize,
@@ -3358,7 +3427,7 @@ fn level_tables<'b>(
 /// 画像の節の歩みの列（項目の箱の左と、描く画素に写した矩形の全部覆われた列と行の範囲。範囲に依らない。C7）。軸に沿う形は
 /// Chrome（Skia）と同じに、矩形の角を f32 で写し（`f32(f32(倍率 × x) ＋ 移動)`）、16.16 を経て 24.8 に丸めた縁から、全部覆われた
 /// 列と行を決める（左と上は切り上げ、右と下は切り捨て。整数から 1/512 未満の縁は整数の縁。C7 の 5 回目のレビュー）。
-fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64, canvas_h: i64) -> image::StepSpan {
+fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64, clip_rows: [i64; 2]) -> image::StepSpan {
     let p = tree.path(n);
     let f32r = |v: f64| f64::from(v as f32);
     // 軸に沿うかは描く変形の項を f32 に丸めて決める（`image::src_matrix` と同じ。`image::shader` は写しの行列の項で決めるので、
@@ -3391,15 +3460,17 @@ fn image_span(tree: &Tree, n: &PathNode, t: &Transform, left: i64, canvas_h: i64
     };
     let full = span(x0, x1).unwrap_or([left, left]);
     // 上と下が 1 つの行に収まる矩形（24.8 で上の行 = (下 − 1) の行。高さがちょうど 1 で上が整数の形を含む）は、Skia は縁の行と
-    // 同じに描く（全部覆われた行はない）。Skia は先に矩形を clip と交わらせるので、キャンバスの上と下で切ってから見分ける（範囲に
-    // 依らない箱。C7 の 7 回目のレビュー）
-    let bottom = canvas_h.saturating_mul(256);
-    let rows =
-        match (y0.is_finite() && y1.is_finite()).then(|| (dot8(y0).max(0).min(bottom), dot8(y1).max(0).min(bottom))) {
-            Some((t8, b8)) if t8.wrapping_shr(8) == b8.saturating_sub(1).wrapping_shr(8) => [0, 0],
-            Some(_) => span(y0, y1).unwrap_or([0, 0]),
-            None => [0, 0],
-        };
+    // 同じに描く（全部覆われた行はない）。Skia は先に矩形を clip と交わらせるので、`clip_rows`（描く木の格子と要る範囲の
+    // 外接の上と下：公開の道はキャンバス）で切ってから見分ける（範囲に依らない箱。要る範囲 ⊆ 格子なら格子の上と下で、前の
+    // 値のまま。C7 の 7 回目のレビュー・ADR-204）
+    let (top, bottom) = (clip_rows[0].saturating_mul(256), clip_rows[1].saturating_mul(256));
+    let rows = match (y0.is_finite() && y1.is_finite())
+        .then(|| (dot8(y0).max(top).min(bottom), dot8(y1).max(top).min(bottom)))
+    {
+        Some((t8, b8)) if t8.wrapping_shr(8) == b8.saturating_sub(1).wrapping_shr(8) => [0, 0],
+        Some(_) => span(y0, y1).unwrap_or([0, 0]),
+        None => [0, 0],
+    };
     image::StepSpan { left, full, rows }
 }
 
@@ -3959,8 +4030,8 @@ struct StrokeParts<'a, 'b> {
     devbuf: &'a mut PolyBuf<'b>,
     head: &'a mut PolyBuf<'b>,
     dash_scaled: &'a mut MVec<'b, f64>,
-    /// キャンバスの画素の矩形（破線の部分を落とす見る箱の元）
-    canvas: PixelBox,
+    /// 計画の要る範囲（破線の部分を落とす見る箱の元）
+    need: PixelBox,
     /// 細い線を切るタイルの格子
     grid: HairGrid,
 }
@@ -4080,7 +4151,7 @@ fn stroke_edges(
         factor = total / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;
-    let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, canvas, grid } = parts;
+    let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, need, grid } = parts;
     dash_scaled.clear();
     // pathLength="0" は倍が無限：正の長さはみな無限になり、実線（SVG 2 §10.2・Chrome と同じ。ADR-95 (2)）
     let dashes_src = if n.flags & PATH_LENGTH_ZERO != 0 { &[][..] } else { dashes_src };
@@ -4107,7 +4178,7 @@ fn stroke_edges(
     let dashes = Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)?
         .map(|d| d.with_metric(mode.dash_metric));
     // 破線の部分は見る箱にかかるものだけを作る（ADR-30 (4)。見積もりと同じ箱）
-    let cull = Cull { to_dev, view: View::new(canvas, reach) };
+    let cull = Cull { to_dev, view: View::new(need, reach) };
     if mode.hair {
         let hp = HairParts { pen: &pen, dashes: dashes.as_ref(), cull: &cull, grid, reach };
         return hair_edges(path, t, hp, [poly, scratch, dashbuf, head], edges, budget);
@@ -4171,7 +4242,7 @@ struct HairParts<'a, 'd> {
 /// 点にし（[`Flat::Hair`]。部分パスの端は延ばさない）、見る箱にかかる部分ごとに、折れ線を区間に分けて
 /// （[`crate::geom::stroke::hair_polyline`]）辺の置き場に足す。閉じた部分パスの最初と最後の部分はつなぎ、全体が線なら
 /// 始めの点で始まり終わる開いた線にする（Chrome と同じ）。区間は画素が届きうるタイルごとに切って足し（ADR-186 (1)。
-/// [`crate::raster::hair::hair_tile_edges`]）、画素がタイルの中身とキャンバスにかからない区間は足さない（範囲に依らない）。
+/// [`crate::raster::hair::hair_tile_edges`]）、画素がタイルの中身と要る範囲にかからない区間は足さない（範囲に依らない）。
 /// 区間ごとに `cost::PLAN_EDGE` を、選んだタイルごとに [`HAIR_TILE`] を払う。
 fn hair_edges(
     path: PathRef<'_>,
@@ -4285,7 +4356,7 @@ struct Cull {
 impl Cull {
     /// 部分の折れ線のどれかの区間が見る箱にかかるか（点ごとに払う）。見積もりの数え（[`in_view`]）と同じく、区間そのものが
     /// 箱と交わるかで見る（外接矩形で見ると、箱の角の外を斜めに通る区間を作ってしまい、見積もりを超える。単位 1・2 の
-    /// レビュー）。箱にかからない区間の外形は、キャンバスから 2 画素より外にある。
+    /// レビュー）。箱にかからない区間の外形は、要る範囲から 2 画素より外にある。
     fn visible(&self, piece: &[Point], closed: bool, budget: &Budget<'_>) -> Result<bool, Error> {
         let n = piece.len();
         let count = if closed { n } else { n.saturating_sub(1) };

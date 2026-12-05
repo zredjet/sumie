@@ -12,9 +12,15 @@ use crate::cancel::Never;
 use crate::error::Stage;
 use crate::mem::MVec;
 
+/// 左上 0 の `w × h` の格子（要る範囲は格子の全体）。
+fn whole(w: i64, h: i64, tiled: bool) -> HairGrid {
+    let b = PixelBox { x0: 0, y0: 0, x1: w, y1: h };
+    HairGrid::new(b, b, tiled)
+}
+
 /// 1 枚の格子（`w × h`）で [`hair_tile_edges`] の区間を `out` に足す。
 fn push_hair(a: Point, b: Point, w: i64, h: i64, out: &mut MVec<'_, Edge>) -> Result<(), Error> {
-    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, false);
+    let g = whole(w, h, false);
     let b2 = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     hair_tile_edges(a, b, &g, &b2, &mut |e| out.push(e))
 }
@@ -281,20 +287,20 @@ fn chord(r: &mut Lcg, w: f64, h: f64) -> (Point, Point) {
 /// Chrome の画素で確かめた。scratchpad の f/r5/edge）。pattern のタイルの中身は 1 枚。
 #[test]
 fn chrome_tiles_follow_the_canvas() {
-    let grid = |w: i64, h: i64, tiled: bool| HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, tiled);
+    let grid = whole;
     for (n, k) in [(1, 1), (255, 1), (256, 2), (509, 2), (510, 3), (763, 3), (764, 4)] {
         assert_eq!(grid(n, 10, true).tile_of(n - 1) + 1, k, "{n}");
     }
     let g = grid(600, 520, true);
-    assert_eq!((g.interior(0, 600), g.raster(0, 600)), ((0, 255), (0, 256)));
-    assert_eq!((g.interior(1, 600), g.raster(1, 600)), ((255, 509), (254, 510)));
-    assert_eq!((g.interior(2, 600), g.raster(2, 600)), ((509, 600), (508, 600)));
+    assert_eq!((g.interior(0, &g.x), g.raster(0, &g.x)), ((0, 255), (0, 0, 256)));
+    assert_eq!((g.interior(1, &g.x), g.raster(1, &g.x)), ((255, 509), (254, 254, 510)));
+    assert_eq!((g.interior(2, &g.x), g.raster(2, &g.x)), ((509, 600), (508, 508, 600)));
     assert_eq!(tile_interior(g.code(2, 1)), PixelBox { x0: 509, y0: 255, x1: 763, y1: 509 });
     assert_eq!(tile_interior(g.code(0, 0)), PixelBox { x0: -FAR, y0: -FAR, x1: 255, y1: 255 });
     let one = grid(600, 520, false);
     assert_eq!(
-        (one.tile_of(599), one.interior(0, 600), one.raster(0, 600), one.code(0, 0)),
-        (0, (0, 600), (0, 600), 0)
+        (one.tile_of(599), one.interior(0, &one.x), one.raster(0, &one.x), one.code(0, 0)),
+        (0, (0, 600), (0, 0, 600), 0)
     );
     assert_eq!(tile_interior(0), PixelBox { x0: -FAR, y0: -FAR, x1: FAR, y1: FAR });
     // 1 つのタイルに収まる矩形
@@ -310,7 +316,7 @@ fn chrome_tiles_follow_the_canvas() {
 #[test]
 fn chosen_tiles_cover_every_pixel() {
     let (w, h) = (700i64, 560i64);
-    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let g = whole(w, h, true);
     let canvas = PixelBox { x0: 0, y0: 0, x1: w, y1: h };
     let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut r = Lcg(7);
@@ -350,7 +356,7 @@ fn chosen_tiles_cover_every_pixel() {
 #[test]
 fn tile_counts_bound_the_plan() {
     let (w, h) = (900i64, 780i64);
-    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let g = whole(w, h, true);
     let b = B::new(Stage::Estimate, u64::MAX, u64::MAX, &Never);
     let count = |a: Point, c: Point| {
         let mut n = 0u64;
@@ -366,7 +372,7 @@ fn tile_counts_bound_the_plan() {
         let m = PLAN_MARGINS.clip;
         let Some((p, q)) = crate::raster::clip_y(a, c, -m, h as f64 + m) else { return 0.0 };
         let Some((p, q)) = crate::raster::clip_x(p, q, -m, w as f64 + m) else { return 0.0 };
-        ((q.x - p.x).powi(2) + (q.y - p.y).powi(2)).sqrt()
+        crate::math::hypot(q.x - p.x, q.y - p.y)
     };
     let mut r = Lcg(11);
     let mut multi = 0;
@@ -378,7 +384,7 @@ fn tile_counts_bound_the_plan() {
         assert!(n <= 1 + more, "{a:?} {c:?} {n} {more}");
         assert!(n <= 1 + hair_tile_generic(1, inside(a, c)), "{a:?} {c:?} {n}");
         // 端を延ばした区間（長さ 0 の区間は横に延ばす）
-        let len = ((c.x - a.x).powi(2) + (c.y - a.y).powi(2)).sqrt();
+        let len = crate::math::hypot(c.x - a.x, c.y - a.y);
         let (ux, uy) = if len > 0.0 { ((c.x - a.x) / len, (c.y - a.y) / len) } else { (1.0, 0.0) };
         let (s0, s1) = (r.range(0.0, 0.5), r.range(0.0, 0.5));
         let a2 = hair_point(Point::new(a.x - ux * s0, a.y - uy * s0));
@@ -387,7 +393,7 @@ fn tile_counts_bound_the_plan() {
     }
     assert!(multi > 2000, "{multi}");
     // 1 枚の格子は 1 本
-    let one = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, false);
+    let one = whole(w, h, false);
     assert_eq!(hair_tile_more(Point::new(-5.0, 3.0), Point::new(5000.0, 700.0), &one, &b).unwrap(), 0);
     assert_eq!(hair_tile_generic(3, 250.0), 15);
 }
@@ -397,7 +403,7 @@ fn tile_counts_bound_the_plan() {
 #[test]
 fn tiled_regions_match_the_whole() {
     let (w, h) = (600i64, 520i64);
-    let g = HairGrid::new(PixelBox { x0: 0, y0: 0, x1: w, y1: h }, true);
+    let g = whole(w, h, true);
     let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut r = Lcg(3);
     let mut edges = MVec::new(&b);
@@ -438,4 +444,199 @@ fn tiled_regions_match_the_whole() {
             }
         }
     }
+}
+
+/// 要る範囲が格子（キャンバス）の外へ出る側は端のタイルを延ばす（ADR-204）：タイル 0 は負の側をすべて受け（局所の原点は 0
+/// のまま）、正の側はキャンバスの外へもタイルを同じ間隔で続けて要る範囲の端で切る。1 枚の格子は描く矩形を延ばす（局所の
+/// 原点は格子の左上のまま）。画素は要る範囲の内だけに置き、キャンバスの外の画素も置く。
+#[test]
+fn need_beyond_the_grid_extends_the_edge_tiles() {
+    let canvas = PixelBox { x0: 0, y0: 0, x1: 600, y1: 520 };
+    let need = PixelBox { x0: -300, y0: -40, x1: 900, y1: 560 };
+    let g = HairGrid::new(canvas, need, true);
+    assert_eq!((g.interior(0, &g.x), g.raster(0, &g.x)), ((-300, 255), (0, -300, 256)));
+    assert_eq!((g.interior(2, &g.x), g.raster(2, &g.x)), ((509, 763), (508, 508, 764)));
+    assert_eq!(g.tile_of(899), 3);
+    assert_eq!((g.interior(3, &g.x), g.raster(3, &g.x)), ((763, 900), (762, 762, 900)));
+    assert_eq!((g.interior(0, &g.y), g.raster(0, &g.y)), ((-40, 255), (0, -40, 256)));
+    assert_eq!((g.interior(2, &g.y), g.raster(2, &g.y)), ((509, 560), (508, 508, 560)));
+    // 符号の中身は要る範囲の端を覆う（タイル 0 は負の側へ限りがない）
+    assert_eq!(tile_interior(g.code(0, 2)), PixelBox { x0: -FAR, y0: 509, x1: 255, y1: 763 });
+    assert_eq!(tile_interior(g.code(3, 0)), PixelBox { x0: 763, y0: -FAR, x1: 1017, y1: 255 });
+    let one = HairGrid::new(canvas, need, false);
+    assert_eq!((one.interior(0, &one.x), one.raster(0, &one.x)), ((-300, 900), (0, -300, 900)));
+    assert_eq!((one.interior(0, &one.y), one.raster(0, &one.y)), ((-40, 560), (0, -40, 560)));
+    // 要る範囲の左上から右下へ渡る区間：主軸の列は要る範囲の内で途切れず、画素は要る範囲の内だけ
+    let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let (a, c) = (hair_point(Point::new(-450.3, -160.7)), hair_point(Point::new(1000.2, 590.1)));
+    for grid in [g, one] {
+        let mut px = Vec::new();
+        hair_tile_edges(a, c, &grid, &b, &mut |e| {
+            hair_segment(&e, &need, &b, &mut |x, y, al| {
+                px.push((x, y, al));
+                Ok(())
+            })
+        })
+        .unwrap();
+        assert!(px.iter().all(|&(x, y, _)| x >= need.x0 && x < need.x1 && y >= need.y0 && y < need.y1));
+        let mut cols: Vec<i64> = px.iter().map(|&(x, _, _)| x).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        assert!(cols.windows(2).all(|w| w[1] == w[0] + 1), "{cols:?}");
+        assert!(cols[0] < -200 && *cols.last().unwrap() > 800, "{:?} {:?}", cols.first(), cols.last());
+        assert!(px.iter().any(|&(x, y, _)| x < 0 && y < 0));
+    }
+}
+
+/// 選んだタイルだけで描いた画素は、要る範囲にかかるすべてのタイルで切って描いた画素と同じで、画素はどれも 1 つのタイルの
+/// 区間だけが置く（要る範囲が格子の外へ出る形・格子の内の形。ADR-204）。範囲で切った描画は全体の切り出しと同じ。
+#[test]
+fn chosen_tiles_cover_every_pixel_of_the_need() {
+    let canvas = PixelBox { x0: 0, y0: 0, x1: 700, y1: 560 };
+    let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Lcg(19);
+    for need in [
+        PixelBox { x0: -330, y0: -45, x1: 1020, y1: 600 },
+        PixelBox { x0: 120, y0: 260, x1: 530, y1: 515 },
+        PixelBox { x0: -7, y0: 300, x1: 260, y1: 900 },
+    ] {
+        let g = HairGrid::new(canvas, need, true);
+        for k in 0..1500 {
+            // 半分はキャンバスの継ぎ目の近く、半分は要る範囲の全体
+            let (a, c) = if k % 2 == 0 {
+                chord(&mut r, 700.0, 560.0)
+            } else {
+                let (a, c) = chord(&mut r, need.width() as f64, need.height() as f64);
+                let at = |p: Point| hair_point(Point::new(p.x + need.x0 as f64, p.y + need.y0 as f64));
+                (at(a), at(c))
+            };
+            let mut got = Vec::new();
+            hair_tile_edges(a, c, &g, &b, &mut |e| {
+                hair_segment(&e, &need, &b, &mut |x, y, al| {
+                    got.push((x, y, al));
+                    Ok(())
+                })
+            })
+            .unwrap();
+            let mut want = Vec::new();
+            for tx in g.tile_of(need.x0)..=g.tile_of(need.x1 - 1) {
+                for ty in g.tile_of(need.y0)..=g.tile_of(need.y1 - 1) {
+                    if let Some(e) = tile_edge(a, c, &g, tx, ty) {
+                        hair_segment(&e, &need, &b, &mut |x, y, al| {
+                            want.push((x, y, al));
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                }
+            }
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "{need:?} {a:?} {c:?}");
+            let mut at: Vec<_> = want.iter().map(|&(x, y, _)| (x, y)).collect();
+            at.dedup();
+            assert_eq!(at.len(), want.len(), "{need:?} {a:?} {c:?}");
+            // 範囲（負の原点を含む）で切った描画は全体の切り出し
+            let sub = PixelBox { x0: need.x0 + 3, y0: need.y0 + 5, x1: need.x0 + 260, y1: need.y1 - 2 };
+            let mut part = Vec::new();
+            hair_tile_edges(a, c, &g, &b, &mut |e| {
+                hair_segment(&e, &sub, &b, &mut |x, y, al| {
+                    part.push((x, y, al));
+                    Ok(())
+                })
+            })
+            .unwrap();
+            part.sort_unstable();
+            let cut: Vec<_> = want
+                .iter()
+                .copied()
+                .filter(|&(x, y, _)| x >= sub.x0 && x < sub.x1 && y >= sub.y0 && y < sub.y1)
+                .collect();
+            assert_eq!(part, cut, "{need:?} {sub:?} {a:?} {c:?}");
+        }
+    }
+}
+
+/// 要る範囲 ⊆ 格子なら、区間の辺は格子の全体を要る範囲にしたときの辺のうち要る範囲にかかるものと同じ（タイルと描く矩形は
+/// 格子だけで決まる：filter の層の中身の値がキャンバスに描いた値と同じ。ADR-204）。1 枚の格子も同じ。
+#[test]
+fn need_inside_the_grid_keeps_the_grid_edges() {
+    let canvas = PixelBox { x0: 0, y0: 0, x1: 700, y1: 560 };
+    let need = PixelBox { x0: 100, y0: 250, x1: 530, y1: 515 };
+    let b = B::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Lcg(23);
+    for tiled in [true, false] {
+        let (gw, gn) = (whole(700, 560, tiled), HairGrid::new(canvas, need, tiled));
+        for _ in 0..3000 {
+            let (a, c) = chord(&mut r, 700.0, 560.0);
+            let (mut ew, mut en) = (Vec::new(), Vec::new());
+            hair_tile_edges(a, c, &gw, &b, &mut |e| {
+                ew.push(e);
+                Ok(())
+            })
+            .unwrap();
+            hair_tile_edges(a, c, &gn, &b, &mut |e| {
+                en.push(e);
+                Ok(())
+            })
+            .unwrap();
+            assert!(en.iter().all(|e| ew.contains(e)), "{a:?} {c:?}");
+            let paint = |es: &[Edge]| {
+                let mut px = Vec::new();
+                for e in es {
+                    hair_segment(e, &need, &b, &mut |x, y, al| {
+                        px.push((x, y, al));
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                px.sort_unstable();
+                px
+            };
+            assert_eq!(paint(&en), paint(&ew), "{a:?} {c:?}");
+        }
+    }
+}
+
+/// 要る範囲が格子の外へ出ても、見積もりの数（[`hair_tile_more`]）は計画が選ぶタイルの数 − 1 以上で、1 本ずつ見ない区間の
+/// 上限（[`hair_tile_generic`]）も要る範囲を 1.1 画素広げた箱の中の長さで超えない（ADR-204）。
+#[test]
+fn tile_counts_bound_the_plan_with_a_need() {
+    let canvas = PixelBox { x0: 0, y0: 0, x1: 900, y1: 780 };
+    let need = PixelBox { x0: -520, y0: -300, x1: 1400, y1: 1010 };
+    let g = HairGrid::new(canvas, need, true);
+    let b = B::new(Stage::Estimate, u64::MAX, u64::MAX, &Never);
+    let count = |a: Point, c: Point| {
+        let mut n = 0u64;
+        let major_x = (c.x - a.x).abs() > (c.y - a.y).abs();
+        for_tiles(a, c, &g, &PLAN_MARGINS, major_x, &mut |_, k0, k1| {
+            n += (k1 - k0 + 1) as u64;
+            Ok(())
+        })
+        .unwrap();
+        n
+    };
+    let inside = |a: Point, c: Point| {
+        let m = PLAN_MARGINS.clip;
+        let Some((p, q)) = crate::raster::clip_y(a, c, need.y0 as f64 - m, need.y1 as f64 + m) else { return 0.0 };
+        let Some((p, q)) = crate::raster::clip_x(p, q, need.x0 as f64 - m, need.x1 as f64 + m) else { return 0.0 };
+        crate::math::hypot(q.x - p.x, q.y - p.y)
+    };
+    let mut r = Lcg(29);
+    let mut multi = 0;
+    for k in 0..20000 {
+        let (a, c) = if k % 2 == 0 {
+            chord(&mut r, 900.0, 780.0)
+        } else {
+            let (a, c) = chord(&mut r, need.width() as f64, need.height() as f64);
+            let at = |p: Point| hair_point(Point::new(p.x + need.x0 as f64, p.y + need.y0 as f64));
+            (at(a), at(c))
+        };
+        let more = hair_tile_more(a, c, &g, &b).unwrap();
+        let n = count(a, c);
+        multi += usize::from(n > 1);
+        assert!(n <= 1 + more, "{a:?} {c:?} {n} {more}");
+        assert!(n <= 1 + hair_tile_generic(1, inside(a, c)), "{a:?} {c:?} {n}");
+    }
+    assert!(multi > 2000, "{multi}");
 }

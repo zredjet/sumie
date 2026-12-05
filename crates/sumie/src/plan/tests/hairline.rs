@@ -883,7 +883,7 @@ fn hair_bounds(src: &str, scale: f64) -> Option<(u64, u64, u64, u64)> {
     let b = Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
     let (mut e_est, mut s_est) = (0, 0);
     for n in t.nodes.as_slice() {
-        let bd = bound_node(&t, n, &DrawFrame::canvas(scale), canvas, Quality::DEFAULT, &b).unwrap();
+        let bd = bound_node(&t, n, &DrawFrame::canvas(scale), Area::whole(canvas), Quality::DEFAULT, &b).unwrap();
         if bd.hair {
             e_est += bd.edges;
             s_est += bd.hair_puts / 2;
