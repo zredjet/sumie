@@ -19,6 +19,7 @@ use crate::{PixelRect, PixmapMut};
 
 mod adversarial;
 mod hairline;
+mod need;
 mod review_u1;
 mod review_u2;
 
