@@ -194,3 +194,5 @@
 "<feImage href=\"#"
 " filter=\"url(#"
 " filter=\"inherit\""
+# feImage の data: の画像（M4 の単位 C3）
+"<feImage href=\"data:image/x-sumie-fuzz;base64,"

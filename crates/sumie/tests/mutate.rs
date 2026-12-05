@@ -645,6 +645,7 @@ fn stage_cases(
 /// 作る道（filter の型紙と群）の手間・山・結果 ≤ 見積もりを `build_ops` が見る。M4 の単位 C）。
 const TREE_UNREACHED: &[&str] = &[
     "filter-feimage-cycle",
+    "filter-feimage-data",
     "filter-feimage-targets",
     "filter-lists",
     "filter-primitives",

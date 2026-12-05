@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="48" height="40">
+<filter id="f" x="0" y="0" width="1" height="1"><feImage href="data:image/x-sumie-fuzz;base64,BwUAyAoe/2QAAIAAWijI" preserveAspectRatio="xMinYMax slice" result="a"/><feImage xlink:href="data:image/x-sumie-fuzz;base64,FxcACcge/w==" x="2" y="3" width="20" height="9" preserveAspectRatio="none"/><feImage href="data:image/png;base64,Q"/><feImage href="a.png"/><feImage href="#r" preserveAspectRatio="xMaxYMid"/><feMerge><feMergeNode in="a"/><feMergeNode/></feMerge></filter>
+<image href="data:image/x-sumie-fuzz;base64,BwUAyAoe/2QAAIAAWijI" width="10" height="8"/>
+<rect id="r" x="4" y="4" width="30" height="20" fill="teal" filter="url(#f)"/>
+<g style="filter: url(#f) blur(1px)"><circle cx="30" cy="30" r="8"/></g>
+</svg>
