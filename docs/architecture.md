@@ -240,7 +240,9 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
 `Document::needs` の画像は「描く木に入りうる `<image>`」：参照の辺（§4.3）でたどれるものを保守的に数え、参照されない `defs`・
 `display: none` の部分木・通らない `switch` の枝の中のものは除く（今の Kura は usvg が実際に解いた `<image>` だけで断るので、
 これらは描ける。M1 で usvg が実際に解いた `<image>` と照らす。ADR-63 (1)）。根の svg の `display: none` と偽の条件は除く理由に
-しない（根は描く。ADR-102 (1)）。文字は要素の有無で決める（Kura と同じ）。
+しない（根は描く。ADR-102 (1)）。feImage の画像は、描く要素の filter の並びが指す filter の直下のものだけを数え、feImage 自身の
+display と条件は除く理由にしない（Chrome と同じ。use などで指した filter・feImage は描かないので数えない。ADR-203）。文字は
+要素の有無で決める（Kura と同じ）。
 
 | 誤り | 決まる段 |
 |---|---|
@@ -384,6 +386,10 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
     （描かない参照先・輪で取り除いた参照は NONE で透明）。たどる段は文書の位置で参照先を訪ねたあと、もう 1 度見る段（`MODE_IMAGE`）
     で型紙の中身を作る。描く参照先と、描かない入れ物の中のそこへの道（`MODE_IMAGE_PASS`）は、filter の要素の様式と箱と同じ Chrome
     の箱の規則（`walk::box_display_ok`・`walk::box_conditions_ok`）で決める。平らにする段は型紙を描かない（D2 で filter が描く）
+  - M4 の C3 の形（ADR-203）：filter の直下の feImage の data: のラスターの画像は、`<image>` と同じく文書の段の一覧
+    （`Document::images`）に入れ、木を作る段の初めに呼び手のデコーダで 1 度だけ読む（同じ値の `<image>` と共有）。プリミティブは
+    読んだ画像の番号（`Prim::raster`。壊れた画像・外の href・一覧に入らないものは NONE で透明）と preserveAspectRatio
+    （`Prim::modes` の 0・1）を持つ。外を指す href は読まなかった参照に載せ、SVG の画像は `<image>` と同じく断る
 - 幾何（パスのデータ）は別の置き場に詰め、use で展開した節は同じ `PathId` を指す（写さない）
 - clipPath・mask・pattern・marker・filter の中身は、それぞれ木の中の部分の範囲として持ち、参照は番号で指す。marker の中身は
   marker の要素ごとに 1 度だけ型紙（中身の座標系は viewBox の座標）にし、付けた節は付けた記録（`MarkerUse`：start・mid・end の
