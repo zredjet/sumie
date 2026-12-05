@@ -28,8 +28,10 @@ use crate::doc::refs::{EDGE_FILTER, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH};
 use crate::error::Error;
 use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
 use crate::style::computed::{Axis, Base, Computed, FX_CONTENTS, FX_CV_HIDDEN, resolve};
+use crate::tree::image::Images;
+use crate::tree::pattern::align_index;
 use crate::values::filter::{Amount, FilterFn};
-use crate::values::{Color, ColorValue, Length, Unit, Values};
+use crate::values::{Aspect, Color, ColorValue, Length, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, Node};
 
@@ -149,8 +151,13 @@ pub(crate) struct Prim {
     pub(crate) sub_set: u8,
     pub(crate) sub_bad: u8,
     pub(crate) sub_pct: u8,
-    pub(crate) pad: [u8; 7],
-    /// 言葉の属性（種類ごと。[`words`]）。feComponentTransfer は R・G・B・A の転送の種類、照明は光源の種類
+    pub(crate) pad: [u8; 3],
+    /// feImage の data: のラスターの画像（`tree::image::Images::recs` の番号。href が data: のラスターの画像でない・壊れた画像・
+    /// 描く木に入らない filter（どの描く要素の filter の並びにもない）の中のものは NONE で、透明に描く。display: none・条件が偽の
+    /// feImage も読む：Chrome と同じ。M4 の単位 C3）
+    pub(crate) raster: u32,
+    /// 言葉の属性（種類ごと。[`words`]）。feComponentTransfer は R・G・B・A の転送の種類、照明は光源の種類、feImage は
+    /// preserveAspectRatio の揃え方（`values::Align` の番号）と slice（1）
     pub(crate) modes: [u8; 4],
 }
 
@@ -480,7 +487,11 @@ struct ResultName {
 impl Plain for ResultName {}
 
 /// 参照される filter の要素を型紙にする（参照の辺の先の filter の要素がなければ空。文書をたどらない）。
-pub(crate) fn gather<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<FilterSet<'b>, Error> {
+pub(crate) fn gather<'b>(
+    d: &Document<'_>,
+    images: &Images<'_>,
+    budget: &'b Budget<'b>,
+) -> Result<FilterSet<'b>, Error> {
     let mut set = FilterSet::new(budget);
     // filter の要素か filter の宣言のない文書は、参照の辺もなめない（見積もりと同じ条件。1 回目のレビュー）
     if !d.refs.weights.filter_gather {
@@ -506,7 +517,7 @@ pub(crate) fn gather<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<Fil
             continue;
         }
         let node = u32::try_from(i).map_err(|_| budget.too_large())?;
-        element_def(d, node, looks.as_slice(), &base, &mut set, &mut names, &mut pend, budget)?;
+        element_def(d, images, node, looks.as_slice(), &base, &mut set, &mut names, &mut pend, budget)?;
     }
     set.elements = set.defs.len();
     Ok(set)
@@ -788,6 +799,7 @@ const REGION: [(&[u8], Axis); 4] = [(b"x", Axis::X), (b"y", Axis::Y), (b"width",
 #[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
 fn element_def(
     d: &Document<'_>,
+    images: &Images<'_>,
     node: u32,
     looks: &[Look],
     base: &Base,
@@ -851,6 +863,7 @@ fn element_def(
     pend.clear();
     let cx = PrimCx {
         d,
+        images,
         prim_units,
         filter_linear: linear,
         kids_styled: flags & LOOK_KIDS_STYLED != 0,
@@ -886,8 +899,10 @@ fn element_def(
 }
 
 /// プリミティブを読む文脈。
-struct PrimCx<'a, 'd> {
+struct PrimCx<'a, 'd, 'i> {
     d: &'a Document<'d>,
+    /// 読んだ画像の表（feImage の data: のラスターの画像。M4 の単位 C3）
+    images: &'a Images<'i>,
     prim_units: u8,
     filter_linear: bool,
     kids_styled: bool,
@@ -898,7 +913,7 @@ struct PrimCx<'a, 'd> {
 /// プリミティブの要素 `n`（型紙の中の番号 `k`）を読んで積む（様式がなくて色の要るものは飛ばす）。
 #[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
 fn prim(
-    cx: &PrimCx<'_, '_>,
+    cx: &PrimCx<'_, '_, '_>,
     n: &Node,
     node: u32,
     kind: u8,
@@ -943,13 +958,19 @@ fn prim(
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,
-        pad: [0; 7],
+        pad: [0; 3],
+        raster: NONE,
         modes: [0; 4],
     };
     for w in words(kind) {
         if let Some(m) = p.modes.get_mut(usize::from(w.at)) {
             *m = w.def;
         }
+    }
+    if kind == P_IMAGE
+        && let Some(m) = p.modes.get_mut(0)
+    {
+        *m = align_index(Aspect::DEFAULT.align);
     }
     let (mut in1, mut in2, mut result) = (NONE, NONE, NONE);
     let mut ci: Option<bool> = None;
@@ -968,6 +989,13 @@ fn prim(
             b"in2" => in2 = idx,
             b"result" => result = idx,
             b"color-interpolation-filters" => ci = ci_attr(v, budget)?,
+            // feImage の preserveAspectRatio（`<image>` と同じ読み方。読めない値は既定の xMidYMid meet：Chrome と同じ。
+            // M4 の単位 C3）
+            b"preserveAspectRatio" if kind == P_IMAGE => {
+                if let Some(a) = crate::values::aspect(v, Span::new(0, v.len()), budget)? {
+                    p.modes = [align_index(a.align), u8::from(a.slice), 0, 0];
+                }
+            }
             _ => {
                 if let Some(k) = REGION.iter().position(|(r, _)| *r == name) {
                     let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
@@ -997,7 +1025,11 @@ fn prim(
     }
     // feImage の参照先：中身の辺（use と同じ。参照の段は初めに張る）の行き先。輪として取り除いた辺なら参照先なし（透明。
     // ADR-197 (2)：M4 の filter と feImage の輪は今の参照の段の切り方。M4 の単位 C2）
+    // feImage の data: のラスターの画像（木を作る段の初めに読んだもの。壊れた画像と、一覧に入らない href は NONE で透明。
+    // ADR-197 (1)・M4 の単位 C3）
     if kind == P_IMAGE {
+        budget.spend(cost::search(cx.images.count() as u64))?;
+        p.raster = cx.images.of(node).unwrap_or(NONE);
         for e in d.refs.of(node) {
             budget.spend(cost::OP_STEP)?;
             if e.kind == EDGE_USE {
@@ -1408,7 +1440,8 @@ pub(crate) fn push_css(
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,
-        pad: [0; 7],
+        pad: [0; 3],
+        raster: NONE,
         modes,
     })?;
     if let Some(x) = set.defs.get_mut(def as usize) {

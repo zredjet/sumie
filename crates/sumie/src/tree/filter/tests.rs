@@ -56,7 +56,8 @@ fn gathered(body: &str) -> Got {
     let src = svg(body);
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    let set = gather(&d, &b).unwrap();
+    let images = crate::tree::image::decode_all(&d, None, &b).unwrap();
+    let set = gather(&d, &images, &b).unwrap();
     assert_eq!(set.elements, set.defs.len());
     let ids = set
         .defs

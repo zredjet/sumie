@@ -283,11 +283,11 @@ pub(crate) fn build_tree_with(
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
         return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
     }
-    // 参照される filter の要素を型紙にする（参照がなければ文書をたどらない。M4 の単位 C）
-    let fset = crate::tree::filter::gather(d, budget)?;
-    // 画像を読む（描く木に入りうる data: のラスターの画像。同じ値は 1 度だけ。C7。ADR-172。壊れた画像は描かずに警告：
-    // ADR-180）
+    // 画像を読む（描く木に入りうる data: のラスターの画像。feImage のものも。同じ値は 1 度だけ。C7。ADR-172。壊れた画像は
+    // 描かずに警告：ADR-180）
     let images = crate::tree::image::decode_all(d, res.images, budget)?;
+    // 参照される filter の要素を型紙にする（参照がなければ文書をたどらない。feImage は読んだ画像の番号を持つ。M4 の単位 C）
+    let fset = crate::tree::filter::gather(d, &images, budget)?;
     let keys = collect_keys(d, budget)?;
     let mut slots: MVec<'_, DeclSlot> = MVec::with_capacity(budget, keys.len())?;
     slots.resize_to(keys.len(), SLOT_EMPTY)?;

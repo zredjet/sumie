@@ -94,7 +94,7 @@ const ALIGNS: [Align; 10] = [
     Align::XMaxYMax,
 ];
 
-fn align_index(a: Align) -> u8 {
+pub(crate) fn align_index(a: Align) -> u8 {
     ALIGNS.iter().position(|x| *x == a).and_then(|i| u8::try_from(i).ok()).unwrap_or(5)
 }
 

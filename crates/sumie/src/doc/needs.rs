@@ -2,9 +2,12 @@
 //!
 //! - 文字：`text` 要素があるか（Kura と同じに要素の有無で決める）
 //! - 画像：描く木に入りうる `<image>`・`<feImage>` の画像を、根から描く道（子と、中身を作る参照の辺）でたどって数える。
-//!   描かない入れ物（defs・symbol・clipPath・mask・pattern・marker・グラデーション・filter・知らない要素など）の子は、参照の
-//!   辺で入ったときだけたどる。`display: none` の部分木・条件が偽の要素・選ばれない switch の子は除く。clipPath の中の画像は
-//!   描かないので数えない
+//!   描かない入れ物（defs・symbol・clipPath・mask・pattern・marker・グラデーション・知らない要素など）の子は、参照の辺で
+//!   入ったときだけたどる。filter の子は filter の並びの辺（`EDGE_FILTER`）で入ったときだけたどる（use などで指した filter は
+//!   描かない）。`display: none` の部分木・条件が偽の要素・選ばれない switch の子は除くが、filter の直下の fe… には display と
+//!   自分の条件が効かない（Chrome と同じ）。clipPath の中の画像は描かないので数えない。feImage は filter の直下のものだけを
+//!   数え（ほかの道で入った feImage は描かないので、辺もたどらない）、一覧（木を作る段が読むもの）には data: のラスターの画像
+//!   だけを入れる（`#` の href は要素への辺。M4 の単位 C3）
 //! - 画像の種類：`data:image/svg+xml` と `.svg` は SVG の画像（読めない）、ほかの `data:` と外の画像はラスター（呼び手の
 //!   デコーダが要る）
 
@@ -12,8 +15,8 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::sheet::Sheet;
 use crate::doc::refs::{
-    EDGE_CLIP, EDGE_HREF, EDGE_TEXT, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE, Refs, fits, not_rendered,
-    renders_children,
+    EDGE_CLIP, EDGE_FILTER, EDGE_HREF, EDGE_TEXT, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE, Refs, fits,
+    not_rendered, renders_children,
 };
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, stable_sort};
@@ -62,8 +65,9 @@ pub(crate) fn known(local: &[u8]) -> bool {
         || local.starts_with(b"fe")
 }
 
-/// 文書の要るものを決める。描く木に入りうる `<image>` のうち href が data: のラスターの画像か `#` で始まるものの要素（文書の
-/// 順で重なりなし。木を作る段が呼び手のデコーダで読むか、壊れた画像として警告にする。ADR-172・ADR-180）も返す。
+/// 文書の要るものを決める。描く木に入りうる `<image>` のうち href が data: のラスターの画像か `#` で始まるものの要素と、
+/// 描く木に入りうる feImage のうち href が data: のラスターの画像のもの（M4 の単位 C3）の要素（文書の順で重なりなし。木を作る段が
+/// 呼び手のデコーダで読むか、壊れた画像として警告にする。ADR-172・ADR-180）も返す。
 pub(crate) fn needs<'b>(
     doc: &XmlDoc,
     input: &[u8],
@@ -92,7 +96,8 @@ pub(crate) fn needs<'b>(
     Ok((out, images.freeze()))
 }
 
-/// [`needs`] の中身（`images` に data: のラスターの画像と `#` で始まる href の画像の要素を積む）。
+/// [`needs`] の中身（`images` に data: のラスターの画像と `#` で始まる href の画像の要素と、data: のラスターの画像の feImage を
+/// 積む）。
 fn needs_into(
     doc: &XmlDoc,
     input: &[u8],
@@ -123,18 +128,20 @@ fn needs_into(
     let flags = shadow_flags(doc, styles, ids, bufs, budget)?;
     // 節（XML の節と、受け継がない参照の並びの節）
     let total = refs.start.len().saturating_sub(1);
-    // 中をたどった印（文脈ごと）：1 子の辺で文字の外・4 子の辺で文字の中・2 参照の辺。印は確かめを通ったときだけ付ける
-    // （子の辺で隠れた要素も参照の辺で来たら見る。結果が文書の順に依らない。文書の 2 回目のレビュー）
+    // 中をたどった印（文脈ごと）：1 子の辺で文字の外・4 子の辺で文字の中・2 参照の辺・8 filter の並びの辺。印は確かめを
+    // 通ったときだけ付ける（子の辺で隠れた要素も参照の辺で来たら見る。結果が文書の順に依らない。文書の 2 回目のレビュー）
     let mut seen: MVec<'_, u8> = MVec::with_capacity(budget, total)?;
     seen.resize_to(total, 0)?;
-    // 行く節の積み上げ（節の番号 << 3 ＋ filter の中・文字の中・参照の辺で入ったかの印）
+    // 行く節の積み上げ（節の番号 << 4 ＋ filter の並びの辺で入ったか・filter の中・文字の中・参照の辺で入ったかの印）
     let mut stack: MVec<'_, u64> = MVec::new(budget);
     stack.push(0)?;
     while let Some(item) = stack.pop() {
-        let (i, via_ref) = ((item >> 3) as u32, item & 1 != 0);
-        let (in_text, in_filter) = (item & 2 != 0, item & 4 != 0);
+        let (i, via_ref) = ((item >> 4) as u32, item & 1 != 0);
+        let (in_text, in_filter, via_filter) = (item & 2 != 0, item & 4 != 0, item & 8 != 0);
         budget.spend(cost::OP_STEP)?;
-        let bit = if via_ref {
+        let bit = if via_filter {
+            8
+        } else if via_ref {
             2
         } else if in_text {
             4
@@ -153,7 +160,7 @@ fn needs_into(
             // 輪として取り除いた辺もたどる（M2 は取り除いた参照の先を 1 段だけ描き直す。ADR-86 (1)）
             for e in refs.of(i) {
                 budget.spend(cost::OP_STEP)?;
-                stack.push((u64::from(e.target) << 3) | 1)?;
+                stack.push(edge_item(e))?;
             }
             continue;
         };
@@ -161,6 +168,9 @@ fn needs_into(
             continue;
         }
         let local = n.local.of(input);
+        // filter の直下の fe…（filter の並びの辺で入った filter の子）には、自分の条件と display が効かない（Chrome は display:
+        // none・条件が偽の feImage も描く。M4 の単位 C3 の 1 回目のレビュー。木の型紙も fe… の条件を照らさない：ADR-201 (3)）
+        let fe_child = !via_ref && in_filter && local.starts_with(b"fe");
         // 参照の辺で入った描かない入れ物（pattern・marker・mask・symbol・filter など）には、display と自分の条件が効かない
         // （SVG 1.1・2。resvg と同じ。文書の 2 回目のレビュー）
         let referenced_container = via_ref && not_rendered(local);
@@ -172,7 +182,7 @@ fn needs_into(
         // 選ばないときだけ（どの文脈でも描かない。単位 B の 1 回目のレビュー）
         let switch_hidden = hidden & HIDDEN_SWITCH != 0
             && (hidden & HIDDEN_SWITCH_USE != 0 || !crate::css::matcher::kept_in_use_shadow(n, input));
-        let mut hidden = if referenced_container || root {
+        let mut hidden = if referenced_container || root || fe_child {
             0
         } else if via_ref {
             hidden & HIDDEN_SELF
@@ -203,7 +213,7 @@ fn needs_into(
         // display: none の部分木は描かない（値は walk と同じ読み方：escape を解いて大文字小文字を問わない）。
         // content-visibility: hidden の入れ物・use・参照される symbol の中身は描かない（walk と同じ。単位 3 の 6・7 回目の
         // レビュー）。use の中身の影の木があれば、どの文脈でも隠れるときだけ（ADR-114 (8)）
-        if !referenced_container && !root {
+        if !referenced_container && !root && !fe_child {
             let none = match flags.get(i as usize) {
                 Some(&f) => f & FLAG_NONE != 0,
                 None => read_word(styles.of(i), ids[0], b"none", bufs, budget)?,
@@ -219,12 +229,19 @@ fn needs_into(
         if let Some(x) = seen.get_mut(i as usize) {
             *x = prev | bit;
         }
-        if matches!(local, b"image" | b"feImage") && classify(doc, input, n, &mut out, budget)? && local == b"image" {
-            images.push(i)?;
+        // 画像の要素は data: のラスターの画像と `#` で始まる href（壊れた画像）、feImage は data: のラスターの画像だけを積む
+        // （feImage の `#` の参照は要素への辺。M4 の単位 C3）。feImage は filter の直下のものだけ（use などの参照の辺で入った
+        // feImage は描かない。1 回目のレビュー）
+        if local == b"image" || (local == b"feImage" && fe_child) {
+            let k = classify(doc, input, n, &mut out, budget)?;
+            if k == LISTED_DATA || (k == LISTED_HASH && local == b"image") {
+                images.push(i)?;
+            }
         }
-        // 子（描かない入れ物は参照の辺で入ったときだけ。clipPath の中の画像は描かないので入らない。図形などの子は描かない）
+        // 子（描かない入れ物は参照の辺で入ったときだけ。clipPath の中の画像は描かないので入らない。図形などの子は描かない。
+        // filter の子は filter の並びの辺で入ったときだけ：use などで指した filter は描かない。1 回目のレビュー）
         let into = if not_rendered(local) {
-            via_ref && local != b"clipPath" && !(local == b"symbol" && cv_hidden)
+            via_ref && local != b"clipPath" && !(local == b"symbol" && cv_hidden) && (local != b"filter" || via_filter)
         } else {
             renders_children(local) && !cv_hidden
         };
@@ -235,7 +252,7 @@ fn needs_into(
             let mut c = n.first_child;
             while c != NONE {
                 budget.spend(cost::OP_STEP)?;
-                stack.push((u64::from(c) << 3) | flags)?;
+                stack.push((u64::from(c) << 4) | flags)?;
                 c = nodes.get(c as usize).map_or(NONE, |x| x.next_sibling);
             }
         }
@@ -243,15 +260,25 @@ fn needs_into(
         // content-visibility: hidden の use は参照先を描かない（pattern・feImage の href の先は描く。Chrome と同じ。単位 3 の
         // 8 回目のレビュー。filter の href は辺にしない：ADR-200 (4)）
         let hidden_use = cv_hidden && local == b"use";
+        // filter の直下でない feImage（use などの参照の辺で入ったもの）は描かないので、どの辺もたどらない（参照先・塗り・
+        // clip・mask・filter。M4 の単位 C3 のレビュー）
+        if local == b"feImage" && !fe_child {
+            continue;
+        }
         for e in refs.of(i) {
             budget.spend(cost::OP_STEP)?;
             if e.kind == EDGE_HREF || e.kind == EDGE_TEXT || e.kind == EDGE_CLIP || (hidden_use && e.kind == EDGE_USE) {
                 continue;
             }
-            stack.push((u64::from(e.target) << 3) | 1)?;
+            stack.push(edge_item(e))?;
         }
     }
     Ok(out)
+}
+
+/// 参照の辺の行き先の積み上げの印（参照の辺で入った印と、filter の並びの辺なら filter の並びの辺で入った印）。
+fn edge_item(e: &crate::doc::refs::Edge) -> u64 {
+    (u64::from(e.target) << 4) | 1 | if e.kind == EDGE_FILTER { 8 } else { 0 }
 }
 
 /// 節の印：どの文脈でも display: none・content-visibility: hidden、どれかの文脈で display: contents かそれを受け継ぎうる。
@@ -355,24 +382,31 @@ fn shadow_flags<'b>(
     Ok(out)
 }
 
-/// 画像の種類を決める（feImage の `#` の参照は要素への辺で数えるので、ここでは要るものにしない）。data: のラスターの画像と、
-/// `#` で始まる href（image なら壊れた画像。ADR-174 (4)・ADR-180）なら真。
-fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: &Budget<'_>) -> Result<bool, Error> {
-    let Some(v) = image_href(doc, input, n, budget)? else { return Ok(false) };
+/// [`classify`]：一覧に入れない（href がない・空・外を指す・SVG の画像）。
+const LISTED_NONE: u8 = 0;
+/// [`classify`]：`#` で始まる href（image なら壊れた画像。ADR-174 (4)・ADR-180。feImage なら要素への辺で、一覧に入れない）。
+const LISTED_HASH: u8 = 1;
+/// [`classify`]：data: のラスターの画像（木を作る段が呼び手のデコーダで読む）。
+const LISTED_DATA: u8 = 2;
+
+/// 画像の種類を決め、要るもの（ラスターの画像のデコーダ・SVG の画像）に数えて、一覧に入れるかの種類（`LISTED_*`）を返す
+/// （feImage の `#` の参照は要素への辺で数えるので、ここでは要るものにしない）。
+fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: &Budget<'_>) -> Result<u8, Error> {
+    let Some(v) = image_href(doc, input, n, budget)? else { return Ok(LISTED_NONE) };
     let v = super::trim_ws(v, budget)?;
     // `#` の参照は要素への辺で数える（feImage）か、デコーダに渡さずに壊れた画像にする（image）
     if v.is_empty() {
-        return Ok(false);
+        return Ok(LISTED_NONE);
     }
     if v.starts_with(b"#") {
-        return Ok(true);
+        return Ok(LISTED_HASH);
     }
     let data = crate::image::data_url::is_data(v, budget)?;
     if data && crate::image::data_url::mime_is_svg(v, budget)? {
         out.svg_images = true;
     } else if data {
         out.raster_images = true;
-        return Ok(true);
+        return Ok(LISTED_DATA);
     } else {
         // 外の画像：拡張子 .svg・.svgz は SVG の画像（`?`・`#` の前まで。読むバイトを払う）
         let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
@@ -394,7 +428,7 @@ fn classify(doc: &XmlDoc, input: &[u8], n: &xml::Node, out: &mut Needs, budget: 
             out.raster_images = true;
         }
     }
-    Ok(false)
+    Ok(LISTED_NONE)
 }
 
 /// 画像の要素の href（`href` が `xlink:href` に勝つ。SVG 2）。

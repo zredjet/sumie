@@ -766,3 +766,280 @@ fn broken_images_with_known_size_count_in_bounding_boxes() {
         assert_eq!(&px[i..i + 4], &want, "({x}, {y})");
     }
 }
+
+/// filter を断らずに木を作る（見積もり ≥ 実際を確かめる。M4 の単位 C3：feImage はまだ描かないので、使う要素を断らない道で
+/// 型紙を見る）。
+fn build_filters_with(src: &str, res: &Resources<'_>) -> crate::tree::Tree {
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let e = d.estimate_build(res, &Never).unwrap_or_else(|e| panic!("{e:?}: {src}"));
+    let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+    let t = crate::tree::build::build_tree_with(&d, res, &b, false).unwrap_or_else(|e| panic!("{e:?}: {src}"));
+    let w = Watch::of(&b);
+    assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
+    assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);
+    assert!(w.max_spend < crate::budget::CANCEL_INTERVAL);
+    assert!(t.held_bytes() <= e.result_bytes, "結果の見積もり {} < 実際 {}", e.result_bytes, t.held_bytes());
+    t
+}
+
+/// feImage の (data: の画像の大きさ, preserveAspectRatio の揃え方と slice)。
+type FeImage = (Option<(u32, u32)>, [u8; 2]);
+
+/// 木の feImage の並び（文書の順）。
+fn fe_images(t: &crate::tree::Tree) -> Vec<FeImage> {
+    t.prims
+        .as_slice()
+        .iter()
+        .filter(|p| p.kind == crate::tree::filter::P_IMAGE)
+        .map(|p| {
+            let size = (p.raster != crate::xml::NONE).then(|| {
+                let r = t.images.as_slice()[p.raster as usize];
+                (r.w, r.h)
+            });
+            (size, [p.modes[0], p.modes[1]])
+        })
+        .collect()
+}
+
+/// `body` の filter `#f` を使う rect を足した文書。
+fn filtered(filter: &str) -> String {
+    svg(&format!("<filter id=\"f\">{filter}</filter><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"))
+}
+
+/// M4 の単位 C3：feImage の data: のラスターの画像は `<image>` と同じく呼び手のデコーダで木を作る段の初めに読み、プリミティブが
+/// 画像の番号を持つ（同じ値の `<image>` と 1 度だけ読む）。デコーダがなければ断り、描く木に入らない filter の中の画像は数えない。
+/// `#` の参照は要素への辺（画像の一覧に入らない）。ADR-197 (1)。
+#[test]
+fn feimage_data_images_are_decoded() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let u = url(3, 2);
+    let def = [5u8, 0];
+    // href・xlink:href（href が勝つ）
+    for fe in [
+        format!("<feImage href=\"{u}\"/>"),
+        format!("<feImage xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"{u}\"/>"),
+        format!("<feImage xmlns:xlink=\"http://www.w3.org/1999/xlink\" href=\"{u}\" xlink:href=\"#nope\"/>"),
+    ] {
+        let src = filtered(&fe);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert_eq!(d.images.len(), 1, "{fe}");
+        assert!(matches!(
+            d.estimate_build(&Resources::NONE, &Never),
+            Err(Error::Unsupported(u)) if u.feature == Feature::Image
+        ));
+        let t = build_filters_with(&src, &res);
+        assert_eq!(fe_images(&t), vec![(Some((3, 2)), def)], "{fe}");
+        assert_eq!(t.report().image_decoder(), Some(png_stored::ID));
+        assert_eq!(t.report().warnings().count(), 0);
+        // filter はまだ描かない（E1 まで）
+        assert!(matches!(
+            d.build(&res, &Never),
+            Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::Filter)
+        ));
+    }
+    // 同じ値の `<image>` と 1 度だけ読み、同じ画像の番号を使う
+    dec.calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    let src = svg(&format!(
+        "<image href=\"{u}\" width=\"3\" height=\"2\"/><filter id=\"f\"><feImage href=\"{u}\"/><feImage href=\"{}\"/></filter>\
+         <rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>",
+        url(1, 4)
+    ));
+    let t = build_filters_with(&src, &res);
+    assert_eq!(t.images.len(), 2);
+    assert_eq!(fe_images(&t), vec![(Some((3, 2)), def), (Some((1, 4)), def)]);
+    assert_eq!(t.prims.as_slice()[0].raster, 0);
+    assert_eq!(dec.calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    // `#` の参照・href のない・空の feImage は画像の一覧に入らず、デコーダが要らない
+    for fe in ["<feImage href=\"#t\"/>", "<feImage/>", "<feImage href=\"\"/>", "<feImage href=\" \"/>"] {
+        let src = svg(&format!(
+            "<rect id=\"t\" width=\"2\" height=\"2\"/><filter id=\"f\">{fe}</filter><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+        ));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert!(d.images.is_empty(), "{fe}");
+        let t = build_filters_with(&src, &Resources::NONE);
+        assert_eq!(fe_images(&t), vec![(None, def)], "{fe}");
+        assert_eq!(t.report().image_decoder(), None);
+    }
+    // 描く木に入らない filter（参照されない・display: none の要素だけが使う・clipPath の子だけが使う）の中の画像は数えない
+    for body in [
+        format!("<filter id=\"f\"><feImage href=\"{u}\"/></filter>"),
+        format!("<filter id=\"f\"><feImage href=\"{u}\"/></filter><rect filter=\"url(#f)\" display=\"none\"/>"),
+        format!(
+            "<filter id=\"f\"><feImage href=\"{u}\"/></filter><clipPath id=\"c\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"
+        ),
+    ] {
+        let src = svg(&body);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert!(d.images.is_empty(), "{body}");
+        assert!(!d.needs().raster_images, "{body}");
+        let t = build_filters_with(&src, &Resources::NONE);
+        assert!(fe_images(&t).iter().all(|x| x.0.is_none()), "{body}");
+    }
+    // 参照の辺で入った入れ物（use の参照先の symbol・pattern・mask・marker・feImage の参照先）の中の filter の画像は数える
+    for body in [
+        "<symbol id=\"s\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></symbol><use href=\"#s\"/>",
+        "<pattern id=\"p\" width=\"5\" height=\"5\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></pattern><rect width=\"5\" height=\"5\" fill=\"url(#p)\"/>",
+        "<mask id=\"m\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></mask><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/>",
+        "<marker id=\"k\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></marker><path d=\"M0 0L5 5\" marker-end=\"url(#k)\"/>",
+        "<defs><rect id=\"t\" width=\"5\" height=\"5\" filter=\"url(#f)\"/></defs><filter id=\"g\"><feImage href=\"#t\"/></filter><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
+    ] {
+        let src = svg(&format!("<filter id=\"f\"><feImage href=\"{u}\"/></filter>{body}"));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert_eq!(d.images.len(), 1, "{body}");
+        let t = build_filters_with(&src, &res);
+        assert!(fe_images(&t).contains(&(Some((3, 2)), def)), "{body}");
+    }
+}
+
+/// M4 の単位 C3：feImage の preserveAspectRatio は `<image>` と同じ読み方（読めない値は既定の xMidYMid meet。Chrome の照らし）。
+#[test]
+fn feimage_aspect_ratio() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let u = url(2, 1);
+    for (par, want) in [
+        (None, [5u8, 0]),
+        (Some("none"), [0, 0]),
+        (Some("xMinYMin"), [1, 0]),
+        (Some("xMaxYMax meet"), [9, 0]),
+        (Some("xMidYMid slice"), [5, 1]),
+        (Some(" xMinYMax  slice "), [7, 1]),
+        (Some("bogus"), [5, 0]),
+        (Some("xMinYMin bogus"), [5, 0]),
+        (Some("XMINYMIN"), [5, 0]),
+        (Some("defer xMinYMin"), [5, 0]),
+    ] {
+        let attr = par.map_or(String::new(), |p| format!(" preserveAspectRatio=\"{p}\""));
+        let t = build_filters_with(&filtered(&format!("<feImage href=\"{u}\"{attr}/>")), &res);
+        assert_eq!(fe_images(&t), vec![(Some((2, 1)), want)], "{par:?}");
+        // 要素の参照の feImage も読む（使うかは描く段が決める）
+        let t = build_filters_with(&filtered(&format!("<feImage href=\"#nope\"{attr}/>")), &res);
+        assert_eq!(fe_images(&t), vec![(None, want)], "{par:?}");
+    }
+}
+
+/// M4 の単位 C3：壊れた feImage の画像は透明（画像の番号なし）で、`<image>` と同じく要素ごとに警告を載せる。外を指す href は
+/// 描かずに読まなかった参照に載せ（デコーダがなければ断る：FR-IMG-01）、SVG の画像は `Unsupported`（`NestedSvg`）。
+#[test]
+fn broken_and_external_feimage_images() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    for (href, called) in [
+        ("data:image/png;base64,Q", false),
+        ("data:image/png;base64,AAAA", true),
+        ("data:image/x-zero,x", true),
+        ("data:image/x-bad-decode,x", true),
+    ] {
+        let src = filtered(&format!("<feImage href=\"{href}\"/>"));
+        let t = build_filters_with(&src, &res);
+        assert_eq!(fe_images(&t), vec![(None, [5, 0])], "{href}");
+        let pos = src.find("<feImage").unwrap() as u64;
+        assert_eq!(warnings(&t), vec![(WarningKind::BrokenImage, Some(pos))], "{href}");
+        assert_eq!(t.report().image_decoder().is_some(), called, "{href}");
+    }
+    // 外を指す href（デコーダがあれば読まなかった参照。なければ断る）
+    for href in ["a.png", "http://example.com/a.jpg", " b.webp#x "] {
+        let src = filtered(&format!("<feImage href=\"{href}\"/>"));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert!(d.images.is_empty());
+        assert!(matches!(
+            d.estimate_build(&Resources::NONE, &Never),
+            Err(Error::Unsupported(u)) if u.feature == Feature::Image
+        ));
+        let t = build_filters_with(&src, &res);
+        assert_eq!(fe_images(&t), vec![(None, [5, 0])], "{href}");
+        assert_eq!(t.report().image_decoder(), None);
+        let pos = src.find("<feImage").unwrap() as u64;
+        let unread: Vec<_> = t.report().unread_refs().map(|u| (u.href.to_vec(), u.position)).collect();
+        assert_eq!(unread, vec![(href.as_bytes().to_vec(), pos)], "{href}");
+    }
+    // 参照されない filter の中の外を指す href も読まなかった参照に載せる（`<image>` と同じ。断らない）
+    let src = svg("<filter id=\"f\"><feImage href=\"a.png\"/></filter>");
+    let t = build_with(&src, &Resources::NONE).unwrap();
+    assert_eq!(t.report().unread_refs().count(), 1);
+    // SVG の画像（data: と外の .svg）は `Unsupported`（`NestedSvg`）。FR-IMG-03 まで
+    for href in ["data:image/svg+xml;utf8,&lt;svg/&gt;", "x.svg#t", "y.SVGZ"] {
+        let src = filtered(&format!("<feImage href=\"{href}\"/>"));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        for r in [Resources::NONE, Resources::with_images(&dec)] {
+            assert!(
+                matches!(d.estimate_build(&r, &Never), Err(Error::Unsupported(u)) if u.feature == Feature::NestedSvg),
+                "{href}"
+            );
+        }
+    }
+}
+
+/// M4 の単位 C3：ファズの種（feImage の data: の画像・壊れた画像・外の href・preserveAspectRatio）が木を作り、ファズの道も通る。
+#[test]
+fn feimage_data_fuzz_seed_builds() {
+    let src = include_str!("../../../../../fuzz/seeds/tree/filter-feimage-data");
+    let t = build_filters_with(src, &crate::fuzzing::fuzz_resources());
+    let got = fe_images(&t);
+    assert_eq!(got.len(), 5);
+    assert_eq!(got.iter().filter(|x| x.0.is_some()).count(), 2);
+    assert_eq!(&got.iter().map(|x| x.1).collect::<Vec<_>>(), &[[7u8, 1], [0, 0], [5, 0], [5, 0], [6, 0]]);
+    assert_eq!(t.report().unread_refs().count(), 1);
+    assert_eq!(t.report().warnings().filter(|w| w.kind == WarningKind::BrokenImage).count(), 1);
+    assert_eq!(crate::fuzzing::build_ops(src.as_bytes()).check, crate::fuzzing::Check::Ok);
+}
+
+/// M4 の単位 C3 の 1 回目のレビュー：filter の直下の feImage には自分の条件と display が効かない（Chrome は display: none・
+/// 条件が偽の feImage の画像も要素の参照も描く。gen2 の照らし）。filter の直下でない feImage（use で指したもの）と、use で
+/// 指した filter の中は描かないので数えない。href が `#` なら xlink:href の画像を使わない（Chrome と同じ）。
+#[test]
+fn hidden_feimages_still_count() {
+    let dec = TestPng::new();
+    let res = Resources::with_images(&dec);
+    let u = url(3, 2);
+    for attr in [
+        "display=\"none\"",
+        "style=\"display:none\"",
+        "systemLanguage=\"zz\"",
+        "requiredExtensions=\"x\"",
+        "visibility=\"hidden\"",
+    ] {
+        let src = filtered(&format!("<feImage {attr} href=\"{u}\"/>"));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert_eq!(d.images.len(), 1, "{attr}");
+        assert!(matches!(
+            d.estimate_build(&Resources::NONE, &Never),
+            Err(Error::Unsupported(u)) if u.feature == Feature::Image
+        ));
+        let t = build_filters_with(&src, &res);
+        assert_eq!(fe_images(&t), vec![(Some((3, 2)), [5, 0])], "{attr}");
+        // 要素の参照の先（defs の中の画像）も数える（C2 の型紙が画像を描く）
+        let src = svg(&format!(
+            "<defs><g id=\"t\"><image href=\"{u}\" width=\"3\" height=\"2\"/></g></defs><filter id=\"f\"><feImage {attr} href=\"#t\"/></filter><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+        ));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert_eq!(d.images.len(), 1, "{attr}");
+        let t = build_filters_with(&src, &res);
+        assert_eq!(t.images.len(), 1);
+        assert!(t.nodes.as_slice().iter().any(|n| n.owner != 0), "{attr}");
+    }
+    // filter の直下でない feImage・use で指した filter の中の画像は数えず、デコーダが要らない
+    for body in [
+        format!("<defs><filter id=\"f\"><feImage id=\"fe\" href=\"{u}\"/></filter></defs><use href=\"#fe\"/>"),
+        format!("<defs><filter id=\"f\"><feImage href=\"{u}\"/></filter></defs><use href=\"#f\"/>"),
+        format!(
+            "<defs><image id=\"i\" href=\"{u}\"/><filter id=\"f\"><feImage id=\"fe\" href=\"#i\"/></filter></defs><use href=\"#fe\"/>"
+        ),
+    ] {
+        let src = svg(&body);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert!(d.images.is_empty(), "{body}");
+        assert!(!d.needs().raster_images, "{body}");
+        let t = build_with(&src, &Resources::NONE).unwrap();
+        assert_eq!(t.report().image_decoder(), None);
+    }
+    // href が `#` なら、引けなくても xlink:href の画像を使わない
+    let src =
+        filtered(&format!("<feImage xmlns:xlink=\"http://www.w3.org/1999/xlink\" href=\"#nope\" xlink:href=\"{u}\"/>"));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    assert!(d.images.is_empty());
+    assert!(!d.needs().raster_images);
+    let t = build_filters_with(&src, &Resources::NONE);
+    assert_eq!(fe_images(&t), vec![(None, [5, 0])]);
+}

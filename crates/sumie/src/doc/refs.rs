@@ -794,9 +794,10 @@ pub(crate) fn build(
             pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent);
             continue;
         }
-        // 画像の href：外を指せば読まなかった参照に載せる（辺は張らない：`#` の参照は描かない。data: は木を作る段が呼び手の
-        // デコーダで読む。FR-IMG-02・ADR-172）
-        if local == b"image" {
+        // 画像の href：外を指せば読まなかった参照に載せる（image は辺を張らない：`#` の参照は描かない。data: は木を作る段が
+        // 呼び手のデコーダで読む。FR-IMG-02・ADR-172）。feImage の外の画像も同じ（`#` の参照は下の href の枝が辺にする。
+        // ADR-197 (1)・M4 の単位 C3）
+        if local == b"image" || local == b"feImage" {
             let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
                 Some(a) => Some(a),
                 None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
@@ -815,8 +816,8 @@ pub(crate) fn build(
                 Some(a) => Some(a),
                 None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
             };
-            // feImage の外の画像は、読まなかった参照でなく要るもの（呼び手の画像のデコーダ）にする（文書の 1 回目のレビュー。
-            // <image> の外の画像は C7 から読まなかった参照：上の画像の href の枝）
+            // feImage の `#` でない href は上の画像の href の枝が見る（外を指せば読まなかった参照。要るもの（呼び手の画像の
+            // デコーダ）にも数える：`needs`。M4 の単位 C3）
             let a = match a {
                 Some(a)
                     if local == b"feImage"

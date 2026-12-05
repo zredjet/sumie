@@ -1150,6 +1150,8 @@ fn gather_weights(g: &Globals) -> (u64, u64) {
         // feImage の参照先のうち描くもの（要素ごとに印を見て、描くものを積む。M4 の単位 C2）
         .saturating_add(g.nodes.saturating_mul(cost::OP_STEP))
         .saturating_add(grow_work(g.fe_images, 4))
+        // feImage ごとに読んだ画像の表を引く（表は画像の要素と filter の直下の feImage の数まで。M4 の単位 C3）
+        .saturating_add(g.fe_images.saturating_mul(cost::search(g.images.saturating_add(g.fe_images))))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(16));
     let peak = g
         .nodes

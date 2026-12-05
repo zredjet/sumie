@@ -149,3 +149,57 @@ fn contents_conditions_keep_images() {
     assert!(raster(&format!("<g style=\"display:contents\" systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
     assert!(!raster(&format!("<g systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
 }
+
+/// M4 の単位 C3：feImage の data: の画像は、描く要素の filter の並びが指す filter の直下のものだけを数えて一覧に入れる。
+/// feImage 自身の display・条件は効かない（Chrome と同じ）。use で指した filter・filter の直下でない feImage（とその辺）は
+/// 数えない。文書の順に依らない（filter の並びの辺と参照の辺の印を分ける）。規則の並びと `inherit` で指す filter も数える。
+#[test]
+fn feimage_images_follow_filter_lists() {
+    let listed = |b: &str| {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\">{b}</svg>"
+        );
+        let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        (d.images.len(), d.needs().raster_images)
+    };
+    let f = format!("<filter id=\"f\"><feImage id=\"fe\" href=\"{PNG}\"/></filter>");
+    let used = "<rect filter=\"url(#f)\"/>";
+    for doc in [
+        format!("{f}{used}"),
+        format!("{used}{f}"),
+        // use で指した filter と、filter の並びで指した filter（どちらの順でも）
+        format!("<use href=\"#f\"/>{f}{used}"),
+        format!("{used}{f}<use href=\"#f\"/>"),
+        // use で指した feImage と、filter の直下の feImage（どちらの順でも）
+        format!("<use href=\"#fe\"/>{f}{used}"),
+        format!("{used}{f}<use href=\"#fe\"/>"),
+        // feImage 自身の display・条件は効かない
+        format!("<filter id=\"f\"><feImage display=\"none\" href=\"{PNG}\"/></filter>{used}"),
+        format!("<filter id=\"f\"><feImage style=\"display:none\" href=\"{PNG}\"/></filter>{used}"),
+        format!("<filter id=\"f\"><feImage systemLanguage=\"zz\" href=\"{PNG}\"/></filter>{used}"),
+        format!("<filter id=\"f\"><feImage requiredExtensions=\"x\" href=\"{PNG}\"/></filter>{used}"),
+        // 規則の並び（要素の間で共有する並びの節）と、`filter: inherit`
+        format!("<style>.a {{ filter: url(#f) }}</style>{f}<rect class=\"a\"/><rect class=\"a\"/>"),
+        format!("{f}<g filter=\"url(#f)\"><rect style=\"filter: inherit\"/></g>"),
+    ] {
+        assert_eq!(listed(&doc), (1, true), "{doc}");
+    }
+    // 要素の参照の先（display: none の feImage でも）の画像は数える
+    let t = format!("<defs><g id=\"t\"><image href=\"{PNG}\"/></g></defs>");
+    assert_eq!(
+        listed(&format!("{t}<filter id=\"f\"><feImage display=\"none\" href=\"#t\"/></filter>{used}")),
+        (1, true)
+    );
+    // 描かない道：use で指した filter・filter の直下でない feImage（参照先・塗りの辺も）・filter の中の feImage でない要素
+    for doc in [
+        format!("{f}<use href=\"#f\"/>"),
+        format!("{f}<use href=\"#fe\"/>"),
+        format!("{t}<filter id=\"f\"><feImage id=\"fe\" href=\"#t\"/></filter><use href=\"#fe\"/>"),
+        format!(
+            "<pattern id=\"p\"><image href=\"{PNG}\"/></pattern><filter id=\"f\"><feImage id=\"fe\" fill=\"url(#p)\"/></filter><use href=\"#fe\"/>"
+        ),
+        format!("<filter id=\"f\"><g><feImage href=\"{PNG}\"/></g></filter>{used}"),
+    ] {
+        assert_eq!(listed(&doc), (0, false), "{doc}");
+    }
+}

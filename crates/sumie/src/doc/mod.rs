@@ -41,7 +41,8 @@ pub struct Document<'s> {
     pub(crate) ids: Ids,
     pub(crate) refs: Refs,
     pub(crate) needs: Needs,
-    /// 描く木に入りうる data: のラスターの画像と、href が `#` で始まる画像の要素（文書の順。ADR-172・ADR-180）
+    /// 描く木に入りうる data: のラスターの画像と、href が `#` で始まる画像の要素と、data: のラスターの画像の feImage（文書の順。
+    /// ADR-172・ADR-180・M4 の単位 C3）
     pub(crate) images: Frozen<u32>,
     pub(crate) size: SizeRule,
     pub(crate) limits: Limits,
