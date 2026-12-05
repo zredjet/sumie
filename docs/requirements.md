@@ -120,17 +120,17 @@
 | FR-CO-04 | M | `mix-blend-mode`（16 種）・`isolation` |
 | FR-CO-05 | M | 参照の輪（clip・mask・pattern・filter・marker・use・祖先から受け継いだ塗りで自分を描き直す pattern）は、保守的に作った参照の辺（architecture.md §4.3）の上で明示の積み上げで見つけ、resvg と同じ扱いにする（usvg は輪になる参照を取り除いて残りを描く。M1 で照らして決め、警告を出す）。保守的な辺で取り除いた参照のうち use の文脈では輪でないものは、M2 が先を 1 段だけ描き直す（ADR-78 (8)・ADR-86 (1)）。グラデーションの href の輪は取り除いて描かず、まだ描かない（`NotYet`（Gradient）。Chrome はたどり始めた所から戻るまでを使う。ADR-142 (5)） |
 | FR-CO-06 | M | 今の Kura は輪を前段で `Unsupported` にしているが、この描画器は受ける側に倒す（ADR-24） |
-| FR-CO-07 | M | 参照先がない・種類が違う参照は、仕様の誤りの扱い（塗りなら代わりの色、clip・mask・filter なら resvg と同じ扱い。M3 で照らす） |
+| FR-CO-07 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）参照先がない・種類が違う参照は、仕様の誤りの扱い（塗りなら代わりの色、clip・mask・filter なら resvg と同じ扱い。M3 で照らす） |
 
 ### 2.6 フィルタ（FR-FI）
 
 | ID | 優先 | 要件 |
 |---|---|---|
 | FR-FI-01 | M | プリミティブ：feGaussianBlur・feOffset・feFlood・feBlend・feComposite・feMerge・feColorMatrix・feComponentTransfer・feMorphology・feConvolveMatrix・feTurbulence・feDisplacementMap・feTile・feImage（要素への参照）・feDropShadow・feDiffuseLighting・feSpecularLighting（feDistantLight・fePointLight・feSpotLight、`lighting-color`） |
-| FR-FI-02 | M | filter の領域（`filterUnits`・既定の −10%・120%）・`primitiveUnits`・プリミティブの部分領域・`in`・`in2`・`result`（SourceGraphic・SourceAlpha。BackgroundImage・FillPaint・StrokePaint は resvg と同じ扱い） |
+| FR-FI-02 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）filter の領域（`filterUnits`・既定の −10%・120%）・`primitiveUnits`・プリミティブの部分領域・`in`・`in2`・`result`（SourceGraphic・SourceAlpha。BackgroundImage・FillPaint・StrokePaint は resvg と同じ扱い） |
 | FR-FI-03 | M | `color-interpolation-filters`（既定 linearRGB・sRGB・auto） |
-| FR-FI-04 | M | `filter` の並び（複数の filter）と CSS の filter 関数（`blur()`・`drop-shadow()`・`grayscale()`・`sepia()`・`saturate()`・`hue-rotate()`・`invert()`・`opacity()`・`brightness()`・`contrast()`。resvg が受ける範囲） |
-| FR-FI-05 | M | 壊れた filter（参照先がない・不正なプリミティブ）の扱いは resvg と同じにする（M4 で照らす） |
+| FR-FI-04 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）`filter` の並び（複数の filter）と CSS の filter 関数（`blur()`・`drop-shadow()`・`grayscale()`・`sepia()`・`saturate()`・`hue-rotate()`・`invert()`・`opacity()`・`brightness()`・`contrast()`。resvg が受ける範囲） |
+| FR-FI-05 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）壊れた filter（参照先がない・不正なプリミティブ）の扱いは resvg と同じにする（M4 で照らす） |
 | FR-FI-06 | M | feTurbulence は仕様の参照の実装の擬似乱数と計算の順をそのまま使う（写すのは仕様の文書の式で、resvg のコードではない）。オクターブが多くても、手間は見積もりで抑える（Kura の S7） |
 
 ### 2.7 文字（FR-TX）
