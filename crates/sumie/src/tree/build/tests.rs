@@ -5806,3 +5806,482 @@ fn nyet_of(doc: &str) -> Later {
         r => panic!("{:?}", r.map(|t| t.nodes.len())),
     }
 }
+
+/// 読んで、まだ描かない filter を断らずに木を作る（見積もり ≥ 実際も確かめる。M4 の単位 C）。
+fn build_free(src: &str) -> Tree {
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let head = src.get(..src.len().min(300)).unwrap_or(src);
+    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap_or_else(|e| panic!("{e:?}: {head}"));
+    let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+    let t = super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap_or_else(|e| panic!("{e:?}: {head}"));
+    let w = Watch::of(&b);
+    assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
+    assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);
+    assert!(w.max_spend < crate::budget::CANCEL_INTERVAL);
+    assert!(!w.over_released);
+    assert!(t.held_bytes() <= e.result_bytes, "結果の見積もり {} < 実際 {}", e.result_bytes, t.held_bytes());
+    t
+}
+
+/// 群の filter の効果：(型紙の種類（要素 0・CSS 1）, 型紙のプリミティブの数) の並び。
+fn group_filters(t: &Tree, gi: usize) -> Vec<(u8, u32)> {
+    let g = t.groups.as_slice()[gi];
+    (g.filters[0]..g.filters[0] + g.filters[1])
+        .map(|k| {
+            let e = t.effects.as_slice()[k as usize];
+            assert_eq!(e.kind, crate::tree::TEMPLATE_FILTER);
+            let d = t.filters.as_slice()[e.template as usize];
+            (d.kind, d.prims[1])
+        })
+        .collect()
+}
+
+const FS: &str = "<filter id=\"f\"><feOffset dx=\"1\"/></filter><filter id=\"e\"/><filter id=\"u\"><banana/></filter>";
+
+/// M4 の単位 C：filter の並びの解き方（Chrome の照らし）。url ただ 1 つは引ければ中身がなくても使い、引けなければ filter
+/// なし。ほかは引けない url とプリミティブのない filter を飛ばし、CSS の関数の続きは 1 つの型紙にする。
+#[test]
+fn filter_lists_resolve() {
+    let one = |v: &str| {
+        let t =
+            build_free(&svg(&format!("{FS}<rect id=\"r\"/><rect width=\"10\" height=\"10\" style=\"filter: {v}\"/>")));
+        if t.groups.is_empty() { None } else { Some(group_filters(&t, 0)) }
+    };
+    assert_eq!(one("url(#f)"), Some(vec![(0, 1)]));
+    // 中身のない filter・知らない子だけの filter は透明に描く（D2）
+    assert_eq!(one("url(#e)"), Some(vec![(0, 0)]));
+    assert_eq!(one("url(#u)"), Some(vec![(0, 0)]));
+    // 引けない（ない・filter でない・外の文書）：filter なし（隔てだけの群は、混ぜ方がなければ消す）
+    for v in ["url(#none)", "url(#r)", "url(x.svg#f)", "url(#none) url(#none2)", "url(#e) url(#e)"] {
+        assert_eq!(one(v), None, "{v}");
+    }
+    assert_eq!(one("url(#none) url(#f)"), Some(vec![(0, 1)]));
+    assert_eq!(one("url(#e) url(#f) url(#u)"), Some(vec![(0, 1)]));
+    assert_eq!(one("url(#e) invert(1)"), Some(vec![(1, 1)]));
+    // CSS の関数の続きは 1 つの型紙（飛ばした url は続きを切らない）
+    assert_eq!(one("blur(1px) invert(1) url(#f) opacity(0.5)"), Some(vec![(1, 2), (0, 1), (1, 1)]));
+    assert_eq!(one("blur(1px) url(#none) invert(1)"), Some(vec![(1, 2)]));
+}
+
+/// M4 の単位 C：filter の群（中身がなくても残す・不透明度を α に畳まない・none でない値は隔てる・clipPath の中身と箱を
+/// 作らない要素では使わない）と効果の箱・変形・表示の領域。
+#[test]
+fn filter_groups_and_effects() {
+    let t = build_free(&svg(&format!(
+        "{FS}<g transform=\"translate(5 6)\" filter=\"url(#f)\"><rect x=\"1\" y=\"2\" width=\"10\" height=\"20\"/></g>"
+    )));
+    assert_eq!(t.groups.len(), 1);
+    let g = t.groups.as_slice()[0];
+    assert!(g.layered());
+    let e = t.effects.as_slice()[g.filters[0] as usize];
+    assert_eq!((e.bbox.x0, e.bbox.y0, e.bbox.x1, e.bbox.y1), (1.0, 2.0, 11.0, 22.0));
+    assert_eq!((e.transform.e, e.transform.f), (5.0, 6.0));
+    assert_eq!((e.mode, e.vp), (1, [100.0, 100.0]));
+    // 中身のない群も残し、外の群も残す
+    let t = build_free(&svg(&format!("{FS}<g opacity=\"0.5\"><g filter=\"url(#f)\"/></g>")));
+    assert_eq!(t.groups.len(), 2);
+    assert_eq!(group_filters(&t, 1), vec![(0, 1)]);
+    assert_eq!(t.groups.as_slice()[1].first, t.groups.as_slice()[1].end);
+    // 不透明度を α に畳まない
+    let t = build_free(&svg(&format!("{FS}<rect width=\"10\" height=\"10\" opacity=\"0.5\" filter=\"url(#f)\"/>")));
+    assert_eq!(t.groups.as_slice()[0].opacity, 0.5);
+    assert_eq!(t.nodes.as_slice()[0].fill[3], 1.0);
+    // 引けない filter は、部分木に混ぜ方があれば隔てる
+    let blend = "<rect width=\"10\" height=\"10\" style=\"mix-blend-mode: multiply\"/>";
+    let t = build_free(&svg(&format!("{FS}<g filter=\"url(#none)\">{blend}</g>")));
+    let g = t.groups.as_slice()[0];
+    assert_eq!((g.isolate, g.filters[1]), (1, 0));
+    // clipPath の中身と display: contents では使わない（隔てもしない）
+    let t = build_free(&svg(&format!(
+        "{FS}<clipPath id=\"c\"><rect width=\"10\" height=\"10\" filter=\"url(#f)\"/></clipPath><rect width=\"10\" height=\"10\" clip-path=\"url(#c)\"/><g style=\"display: contents\" filter=\"url(#f)\">{blend}</g>"
+    )));
+    assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
+    assert!(t.groups.as_slice().iter().all(|g| g.isolate == 0));
+    // marker の要素の filter は marker の群（型紙の中）に、pattern の要素の filter は使わない（ADR-198 (4)(m)）
+    let t = build_free(&svg(&format!(
+        "{FS}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker><path d=\"M10 10 L50 10\" stroke=\"black\" marker-start=\"url(#m)\"/>"
+    )));
+    let marked: Vec<_> = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(t.templates.as_slice()[marked[0].owner as usize - 1].kind, crate::tree::TEMPLATE_MARKER);
+    let t = build_free(&svg(&format!(
+        "{FS}<pattern id=\"p\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></pattern><rect width=\"10\" height=\"10\" fill=\"url(#p)\"/>"
+    )));
+    assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
+}
+
+/// M4 の単位 C：CSS の関数の長さは宣言した要素の文字の大きさで（`inherit` は宣言の場所の値）、drop-shadow の currentColor は
+/// 使う要素の color で解く。
+#[test]
+fn filter_css_context() {
+    let t = build_free(&svg(
+        "<g style=\"font-size: 10px; color: red; filter: drop-shadow(1em 2px 1em)\"><g style=\"font-size: 20px; color: blue; filter: inherit\"><rect width=\"10\" height=\"10\"/></g></g>",
+    ));
+    for (gi, rgb) in [(0usize, [255.0, 0.0, 0.0]), (1, [0.0, 0.0, 255.0])] {
+        let g = t.groups.as_slice()[gi];
+        let e = t.effects.as_slice()[g.filters[0] as usize];
+        let d = t.filters.as_slice()[e.template as usize];
+        let p = t.prims.as_slice()[d.prims[0] as usize];
+        assert_eq!(p.kind, crate::tree::filter::P_DROP_SHADOW);
+        let nums = &t.prim_nums.as_slice()[p.nums[0] as usize..(p.nums[0] + p.nums[1]) as usize];
+        assert_eq!(nums, &[10.0, 2.0, 10.0, 10.0]);
+        assert_eq!(&p.color[..3], &rgb);
+    }
+}
+
+/// M4 の単位 C：まだ描かない filter は、描く木なら断り、pattern・marker の中身なら型紙に印（使われたら断る）。引けない filter
+/// だけなら断らない。
+#[test]
+fn filter_refusal() {
+    assert_eq!(not_yet(&format!("{FS}<rect width=\"5\" height=\"5\" filter=\"url(#e)\"/>")), Later::Filter);
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: invert(1)\"/>"), Later::Filter);
+    assert_eq!(not_yet(&format!("{FS}<svg filter=\"url(#f)\"/>")), Later::Filter);
+    for v in ["url(#none)", "url(#e) url(#u)", "url(x.svg#f)"] {
+        assert!(build(&svg(&format!("{FS}<rect width=\"5\" height=\"5\" style=\"filter: {v}\"/>"))).is_ok(), "{v}");
+    }
+    // clipPath の子の filter は使わない
+    assert!(
+        build(&svg(&format!(
+            "{FS}<clipPath id=\"c\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"
+        )))
+        .is_ok()
+    );
+    // 使われない pattern の中身は断らない
+    assert!(
+        build(&svg(&format!(
+            "{FS}<pattern id=\"p\" width=\"5\" height=\"5\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></pattern>"
+        )))
+        .is_ok()
+    );
+    // feImage を通る輪：要素の filter の参照の辺を取り除いたら断る（Chrome は filter を掛けて feImage の中で切る。C2 で決める）。
+    // 文書の順で feImage の辺を取り除くもの（filter が後ろ）も、feImage の型紙がまだ描かないので断る
+    let f = "<filter id=\"g\"><feImage href=\"#r\"/></filter>";
+    let r = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g)\"/>";
+    let r2 = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g) invert(1)\"/>";
+    for doc in [format!("{f}{r}"), format!("{r}{f}"), format!("{f}{r2}"), format!("{r2}{f}")] {
+        assert_eq!(not_yet(&doc), Later::Filter, "{doc}");
+    }
+    // 断らない口では、取り除いた辺の filter も引ける（Chrome は filter を掛ける。url は辺でなく参照と型紙で引く）
+    let t = build_free(&svg(&format!("{f}{r2}")));
+    let gi = t.groups.as_slice().iter().position(|g| g.filters[1] > 0).expect("filter の群");
+    assert_eq!(group_filters(&t, gi).len(), 2);
+}
+
+/// 断らない口で作り、断りを返す。
+fn free_err(src: &str) -> Later {
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let mut w = Watch::default();
+    match d.build_watch_filters(&crate::Resources::NONE, &Never, &mut w, None) {
+        Err(Error::Unsupported(u)) => match u.feature {
+            Feature::NotYet(l) => l,
+            f => panic!("{f:?}"),
+        },
+        r => panic!("{:?}", r.map(|t| t.nodes.len())),
+    }
+}
+
+/// M4 の単位 C の 1 回目のレビュー：use の影の木で受け継ぐ filter（要素から filter への辺がない）も引き、入れ子の svg・symbol の
+/// 表示の領域は、自分の filter の並びに引けた url か blur()・drop-shadow() があれば切らず（色だけの関数では切る）、その中の
+/// filter を持つ子孫（引けなくても）はまだ描かない（Chrome の照らし）。
+#[test]
+fn filter_round1_fixes() {
+    let f = "<filter id=\"f\"><feOffset dx=\"5\"/></filter>";
+    // use の影の木の `inherit`：use の filter と、受け継いだ rect の filter の 2 つ
+    for body in [
+        "<defs><g id=\"g0\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"inherit\"/></g></defs><use href=\"#r\" filter=\"url(#f)\"/>",
+        "<defs><g id=\"g0\" filter=\"inherit\"><rect width=\"5\" height=\"5\"/></g></defs><use href=\"#g0\" filter=\"url(#f)\"/>",
+    ] {
+        let t = build_free(&svg(&format!("{f}{body}")));
+        let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
+        assert_eq!(n, 2, "{body}");
+    }
+    // 表示の領域の切り取り（形の clip の効果）があるか
+    let clipped = |style: &str| {
+        let t = build_free(&svg(&format!(
+            "{f}<svg width=\"5\" height=\"5\" style=\"{style}\"><rect width=\"9\" height=\"9\"/></svg>"
+        )));
+        t.effects.as_slice().iter().any(|e| e.kind == crate::tree::TEMPLATE_SHAPE)
+    };
+    for style in ["filter: url(#f)", "filter: blur(0)", "filter: drop-shadow(0 0 red)", "filter: opacity(1) url(#f)"] {
+        assert!(!clipped(style), "{style}");
+    }
+    for style in
+        ["filter: opacity(1)", "filter: hue-rotate(0deg)", "filter: url(#none)", "filter: url(#none) invert(0)"]
+    {
+        assert!(clipped(style), "{style}");
+    }
+    // 切らない入れ子の svg の中の filter を持つ子孫（引けない url も）はまだ描かない（G）
+    for (outer, inner) in [
+        ("clip-path=\"url(#c)\"", "filter=\"url(#none)\""),
+        ("clip-path=\"url(#c)\"", "style=\"filter: opacity(1)\""),
+        ("filter=\"url(#f)\"", "filter=\"url(#f)\""),
+    ] {
+        let src = svg(&format!(
+            "{f}<clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath><svg width=\"5\" height=\"5\" {outer}><rect width=\"9\" height=\"9\" {inner}/></svg>"
+        ));
+        assert_eq!(free_err(&src), Later::Viewport, "{outer} {inner}");
+    }
+    // 長い並びの宣言が 1 つあっても、ほかの要素の見積もりは自分の並びの長さで数える（既定の上限で断らない）
+    let long = "url(#f) ".repeat(250);
+    let many = "<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>".repeat(20000);
+    let src = svg(&format!("{f}<rect width=\"5\" height=\"5\" style=\"filter: {long}\"/>{many}"));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+    // 前は並びの最大の長さを要素ごとに掛けて 29G の手間（既定の上限 2³¹ で断る）。今は 2.7 億・1.8 億バイト（実際は 2,600 万・3,000 万）
+    assert!(e.work < 1 << 29 && e.peak_bytes < 256 << 20, "{} {}", e.work, e.peak_bytes);
+    build_free(&src);
+}
+
+/// M4 の単位 C：filter の敵対的な文書でも、見積もり ≥ 実際（手間・確保・結果）。
+#[test]
+fn filter_estimates_hold() {
+    let mut docs = Vec::new();
+    // 長い並び（url と関数）と、それを use で展開したもの
+    let mut list = String::new();
+    for i in 0..400 {
+        list.push_str(if i % 2 == 0 { "url(#f) url(#e) " } else { "blur(1px) invert(0.5) drop-shadow(1em 2px) " });
+    }
+    docs.push(svg(&format!("{FS}<rect width=\"5\" height=\"5\" style=\"filter: {list}\"/>")));
+    docs.push(svg(&format!(
+        "{FS}<defs><g id=\"a\" style=\"filter: {list}\"><rect width=\"5\" height=\"5\"/></g></defs>{}",
+        "<use href=\"#a\"/>".repeat(40)
+    )));
+    // 多くのプリミティブと、長い result と in の名前
+    let long = "n".repeat(200);
+    let mut prims = String::new();
+    for i in 0..1000 {
+        prims.push_str(&format!("<feOffset result=\"{long}{}\" in=\"{long}{}\"/>", i % 7, (i + 3) % 7));
+    }
+    docs.push(svg(&format!("<filter id=\"p\">{prims}</filter><rect width=\"5\" height=\"5\" filter=\"url(#p)\"/>")));
+    // feMerge の多くの子・転送の関数・光源・長い数の並び・壊れた並び
+    let nodes = "<feMergeNode in=\"SourceAlpha\"/>text".repeat(2000);
+    let table = "0.5 ".repeat(5000);
+    let kernel = "1,".repeat(5000);
+    docs.push(svg(&format!(
+        "<filter id=\"m\" x=\"1em\" width=\"50%\"><feMerge>{nodes}</feMerge><feComponentTransfer><feFuncR type=\"table\" tableValues=\"{table}\"/><feFuncR tableValues=\"{table}\"/><feFuncA type=\"discrete\" tableValues=\"{table}x\"/></feComponentTransfer><feConvolveMatrix order=\"70\" kernelMatrix=\"{kernel}\"/><feColorMatrix values=\"{table}\"/><feDiffuseLighting><fePointLight x=\"1\"/><feSpotLight/></feDiffuseLighting></filter><rect width=\"5\" height=\"5\" filter=\"url(#m)\"/>"
+    )));
+    // 多くの filter の要素と参照
+    let mut many = String::new();
+    for i in 0..1000 {
+        many.push_str(&format!(
+            "<filter id=\"q{i}\"><feFlood/><feOffset/></filter><rect width=\"5\" height=\"5\" filter=\"url(#q{i})\"/>"
+        ));
+    }
+    docs.push(svg(&many));
+    // 深い入れ子の中の filter と、描かない所の filter（文書をたどる積み上げ）
+    docs.push(svg(&format!(
+        "{}{FS}{}<rect><filter id=\"t\"><feOffset/></filter></rect><desc><filter id=\"t2\"><feOffset/></filter></desc><rect width=\"5\" height=\"5\" filter=\"url(#f) url(#t) url(#t2)\"/>",
+        "<g>".repeat(150),
+        "</g>".repeat(150)
+    )));
+    for d in &docs {
+        build_free(d);
+    }
+}
+
+/// M4 の単位 C：ファズの filter の種は、断らない口で作り終え、見積もり ≥ 実際で、filter の群を持つ。
+#[test]
+fn filter_fuzz_seeds_build() {
+    for src in [
+        include_str!("../../../../../fuzz/seeds/tree/filter-lists"),
+        include_str!("../../../../../fuzz/seeds/tree/filter-primitives"),
+        include_str!("../../../../../fuzz/seeds/tree/filter-feimage-cycle"),
+    ] {
+        let t = build_free(src);
+        assert!(t.groups.as_slice().iter().any(|g| g.filters[1] > 0), "{src}");
+        assert!(!t.filters.as_slice().is_empty());
+    }
+}
+
+/// M4 の単位 C の 2 回目のレビュー：CSS の関数の長さが f64 であふれたら符号の側の ±2²⁵ px（0 にしない）。中身の空の図形・画像
+/// （大きさ 0 以下・パスのデータや点のない・href のない）の filter の群は残さず、入れ物・line・移動だけのパス・点 1 つの
+/// polyline・`#` の href の画像の群は中身がなくても残す（Chrome の照らし）。
+#[test]
+fn filter_round2_fixes() {
+    let edge = 33_554_432.0;
+    for (css, want) in [
+        ("blur(1e308in)", vec![edge, edge]),
+        ("drop-shadow(1e308in 10px 0 lime)", vec![edge, 10.0, 0.0, 0.0]),
+        ("drop-shadow(-1e308in 0)", vec![-edge, 0.0, 0.0, 0.0]),
+    ] {
+        let t = build_free(&svg(&format!("<rect width=\"5\" height=\"5\" style=\"filter: {css}\"/>")));
+        let p = t.prims.as_slice()[0];
+        let nums = &t.prim_nums.as_slice()[p.nums[0] as usize..(p.nums[0] + p.nums[1]) as usize];
+        assert_eq!(nums, want.as_slice(), "{css}");
+    }
+    let f = "<filter id=\"fl\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"20\"><feFlood flood-color=\"lime\"/></filter>";
+    // filter の群の数（群を残さないなら、開くときに積んだ効果も残さない。3 回目のレビュー）
+    let groups = |el: &str| {
+        let t = build_free(&svg(&format!("{f}{el}")));
+        let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
+        let fx = t.effects.as_slice().iter().filter(|e| e.kind == crate::tree::TEMPLATE_FILTER).count();
+        assert_eq!(fx, n, "{el}");
+        n
+    };
+    for el in [
+        "<rect width=\"0\" height=\"10\" filter=\"url(#fl)\"/>",
+        "<rect width=\"-10\" height=\"10\" filter=\"url(#fl)\"/>",
+        "<rect style=\"width:auto\" height=\"10\" filter=\"url(#fl)\"/>",
+        "<rect width=\"0\" height=\"10\" visibility=\"hidden\" filter=\"url(#fl)\"/>",
+        "<rect width=\"0\" height=\"10\" style=\"filter: drop-shadow(0 0 0 red) url(#fl)\"/>",
+        "<circle r=\"0\" filter=\"url(#fl)\"/>",
+        "<ellipse rx=\"0\" ry=\"5\" filter=\"url(#fl)\"/>",
+        "<path filter=\"url(#fl)\"/>",
+        "<path d=\"\" filter=\"url(#fl)\"/>",
+        "<path d=\"X\" filter=\"url(#fl)\"/>",
+        "<path d=\"L1 1\" filter=\"url(#fl)\"/>",
+        "<polyline filter=\"url(#fl)\"/>",
+        "<polyline points=\"1\" filter=\"url(#fl)\"/>",
+        "<polygon points=\"1 1 x\" filter=\"url(#fl)\"/>",
+        "<image width=\"10\" height=\"10\" filter=\"url(#fl)\"/>",
+        "<image href=\"\" width=\"10\" height=\"10\" filter=\"url(#fl)\"/>",
+    ] {
+        assert_eq!(groups(el), 0, "{el}");
+    }
+    for el in [
+        "<g filter=\"url(#fl)\"/>",
+        "<rect width=\"5\" height=\"5\" visibility=\"hidden\" filter=\"url(#fl)\"/>",
+        "<rect width=\"5\" height=\"5\" fill=\"none\" filter=\"url(#fl)\"/>",
+        "<line filter=\"url(#fl)\"/>",
+        "<ellipse ry=\"5\" filter=\"url(#fl)\"/>",
+        "<path d=\"M1 1\" filter=\"url(#fl)\"/>",
+        "<path d=\"M1 1 X\" filter=\"url(#fl)\"/>",
+        "<polyline points=\"1 1\" filter=\"url(#fl)\"/>",
+        "<image href=\"#fl\" width=\"10\" height=\"10\" filter=\"url(#fl)\"/>",
+        "<use href=\"#none\" filter=\"url(#fl)\"/>",
+        "<g filter=\"url(#fl)\"><rect width=\"0\" height=\"5\"/></g>",
+        "<svg width=\"0\" filter=\"url(#fl)\"/>",
+    ] {
+        assert_eq!(groups(el), 1, "{el}");
+    }
+    // 大きさ 0 の入れ子の svg・symbol：none でない filter があれば描く。引けた url か blur()・drop-shadow() なら子を切らない。
+    // 色だけの関数・引けない url なら全部を切る。filter のない形と、use の側の filter は描かない（Chrome と同じ）
+    let o = "<filter id=\"o\"><feOffset dx=\"20\"/></filter>";
+    // （子の形の数、表示の領域の切り取りの効果があるか）
+    let kept = |body: &str| {
+        let t = build_free(&svg(&format!("{o}{body}")));
+        let shapes = t.nodes.as_slice().iter().filter(|n| n.owner != crate::tree::OWNER_SHAPE).count();
+        (shapes, t.effects.as_slice().iter().any(|e| e.kind == crate::tree::TEMPLATE_SHAPE))
+    };
+    let child = "<rect width=\"10\" height=\"10\"/>";
+    for (el, want) in [
+        (format!("<svg width=\"0\" height=\"10\" filter=\"url(#o)\">{child}</svg>"), (1, false)),
+        (format!("<svg width=\"0\" height=\"10\" viewBox=\"0 0 10 10\" filter=\"url(#o)\">{child}</svg>"), (1, false)),
+        (format!("<svg width=\"0\" height=\"10\" style=\"filter: blur(0)\">{child}</svg>"), (1, false)),
+        (format!("<svg width=\"0\" height=\"10\" style=\"filter: opacity(1)\">{child}</svg>"), (1, true)),
+        (format!("<svg width=\"0\" height=\"10\" filter=\"url(#none)\">{child}</svg>"), (1, true)),
+        (format!("<svg width=\"0\" height=\"10\">{child}</svg>"), (0, false)),
+        (format!("<svg width=\"0\" height=\"10\" overflow=\"visible\">{child}</svg>"), (1, false)),
+        (
+            format!("<symbol id=\"s\" width=\"0\" height=\"10\" filter=\"url(#o)\">{child}</symbol><use href=\"#s\"/>"),
+            (1, false),
+        ),
+        (format!("<symbol id=\"s\">{child}</symbol><use href=\"#s\" width=\"0\" filter=\"url(#o)\"/>"), (0, false)),
+    ] {
+        assert_eq!(kept(&el), want, "{el}");
+    }
+    // 根の svg の filter の効果：大きさの決まる文書は根の CSS の箱の座標系（viewBox の前）と箱、大きさを中身で決める文書は中身の
+    // 座標系と外接矩形（clip-path・mask と同じ。仮で、D2 で照らす）
+    let root_fx = |attrs: &str| {
+        let t = build_free(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" {attrs} filter=\"url(#o)\">{o}<rect x=\"20\" y=\"20\" width=\"5\" height=\"5\"/></svg>"
+        ));
+        let fx: Vec<_> = t
+            .effects
+            .as_slice()
+            .iter()
+            .filter(|e| e.kind == crate::tree::TEMPLATE_FILTER)
+            .map(|e| (e.bbox, e.transform))
+            .collect();
+        assert_eq!(fx.len(), 1, "{attrs}");
+        fx[0]
+    };
+    let r = |x0, y0, x1, y1| crate::geom::Rect { x0, y0, x1, y1 };
+    let id = crate::geom::Transform::IDENTITY;
+    let moved = crate::geom::Transform { e: 3.0, f: 4.0, ..id };
+    assert_eq!(root_fx("width=\"100\" height=\"80\" viewBox=\"10 10 50 40\""), (r(0.0, 0.0, 100.0, 80.0), id));
+    assert_eq!(root_fx("width=\"100\" height=\"80\" transform=\"translate(3 4)\""), (r(0.0, 0.0, 100.0, 80.0), moved));
+    assert_eq!(root_fx(""), (r(20.0, 20.0, 25.0, 25.0), id));
+}
+
+/// filter の道（集めるたどり・`open_filters`・群の閉じ・大きさ 0 の入れ子の svg）は、深い入れ子でも 128 KiB のスタックで回る
+/// （再帰しない。debug と release の両方。3 回目のレビュー）。
+#[test]
+fn filter_paths_on_a_small_stack() {
+    use sumie_testkit::stack::on_small_stack;
+    let f = "<filter id=\"f\"><feOffset dx=\"1\"/><feMerge><feMergeNode/><feMergeNode in=\"SourceGraphic\"/></feMerge></filter>";
+    let cases = [
+        // url の filter の入れ子
+        (
+            format!(
+                "{f}{}<rect width=\"5\" height=\"5\"/>{}",
+                "<g filter=\"url(#f)\">".repeat(3000),
+                "</g>".repeat(3000)
+            ),
+            3000,
+        ),
+        // 規則で当たる CSS の関数と url の入れ子
+        (
+            format!(
+                "<style>g {{ filter: blur(1px) url(#f) invert(1) }}</style>{f}{}<rect width=\"5\" height=\"5\"/>{}",
+                "<g>".repeat(20_000),
+                "</g>".repeat(20_000)
+            ),
+            20_000,
+        ),
+        // 大きさ 0 の入れ子の svg の filter（色だけの関数：表示の領域で切るので、中の svg の filter を断らない）
+        (
+            format!(
+                "{f}{}<rect width=\"5\" height=\"5\"/>{}",
+                "<svg width=\"0\" height=\"10\" style=\"filter: opacity(1)\">".repeat(2000),
+                "</svg>".repeat(2000)
+            ),
+            2000,
+        ),
+    ];
+    for (body, groups) in cases {
+        let src = svg(&body);
+        let n = on_small_stack(move || {
+            let limits = crate::limits::Limits { depth: 200_000, nodes: 400_000, ..crate::limits::Limits::DEFAULT };
+            let opts = ParseOptions { limits, ..ParseOptions::DEFAULT };
+            let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
+            let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+            let t = super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap();
+            t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count()
+        });
+        assert_eq!(n, groups);
+    }
+}
+
+/// filter の宣言のある要素の多い文書の見積もりは、opacity の文書と同じ程度の比に収まる（filter の並びの手間を型紙への道の
+/// 上限に入れない・宣言の値から項と数の欄を数える。3 回目のレビュー：5 万の drop-shadow で手間 21 倍・山 20 倍だった）。
+#[test]
+fn many_filtered_elements_estimate_tightly() {
+    let ratio = |style: &str| {
+        let src = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><style>{style}</style>{}</svg>",
+            "<path class=\"s\" d=\"M0 0L10 10\"/>".repeat(5000)
+        );
+        let mut pw = Watch::default();
+        let d = crate::doc::parse_watch(src.as_bytes(), &ParseOptions::DEFAULT, &Never, &mut pw).unwrap();
+        let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+        let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+        super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap();
+        let w = Watch::of(&b);
+        assert!(w.work <= e.work && w.peak <= e.peak_bytes, "{style}");
+        (e.work as f64 / w.work as f64, e.peak_bytes as f64 / w.peak as f64, pw.work as f64)
+    };
+    let base = ratio(".s{opacity: .5}");
+    // 読む段の手間も opacity の文書と同じ程度（規則の宣言を要素ごとになめ直さない。4 回目のレビュー）
+    let long = format!(".s{{filter: {}}}", "invert() ".repeat(25));
+    let r = ratio(&long);
+    assert!(r.2 < base.2 * 1.2, "{r:?} / {base:?}");
+    for style in [
+        ".s{filter: drop-shadow(0 1px 2px rgba(0,0,0,.3))}",
+        ".s{filter: url(#none)}",
+        ".s{filter: invert(1) blur(2px)}",
+    ] {
+        let r = ratio(style);
+        assert!(r.0 < base.0 * 1.5 && r.1 < base.1 * 2.5 && r.2 < base.2 * 1.2, "{style}: {r:?} / {base:?}");
+    }
+}

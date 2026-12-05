@@ -3,6 +3,7 @@
 //! 同じ範囲を指す）。何も借りない（`'static`・`Send + Sync`）。
 
 pub(crate) mod build;
+pub(crate) mod filter;
 pub(crate) mod flat;
 pub(crate) mod image;
 pub(crate) mod marker;
@@ -311,6 +312,9 @@ pub(crate) struct Group {
     pub(crate) sblend: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]）
     pub(crate) owner: u32,
+    /// 掛ける filter の並び（[`Tree::effects`] の始めと数。種類は [`TEMPLATE_FILTER`]。中身に先に順に掛け、そのあと clip・mask・
+    /// 不透明度。なければ数が 0。M4 の単位 C）
+    pub(crate) filters: [u32; 2],
 }
 
 impl Group {
@@ -321,6 +325,7 @@ impl Group {
             || self.isolate != 0
             || self.clip != crate::xml::NONE
             || self.mask != crate::xml::NONE
+            || self.filters[1] > 0
     }
 }
 
@@ -333,6 +338,8 @@ pub(crate) const TEMPLATE_SHAPE: u8 = 3;
 pub(crate) const TEMPLATE_PATTERN: u8 = 4;
 /// marker の中身（中身の座標系で 1 度だけ作り、計画が頂点ごとの変形で描く。`clip` は箱の切り取りの節の番号か NONE。C5）
 pub(crate) const TEMPLATE_MARKER: u8 = 5;
+/// filter（[`Effect::template`] は [`Tree::filters`] の番号。M4 の単位 C）
+pub(crate) const TEMPLATE_FILTER: u8 = 6;
 
 /// CSS の基本の形の clip の節の持ち主（描く並び・型紙の並びのどれにも入らない。効果が節の番号で描く。ADR-130）
 pub(crate) const OWNER_SHAPE: u32 = u32::MAX;
@@ -378,25 +385,27 @@ pub(crate) struct Template {
 
 impl Plain for Template {}
 
-/// 群に掛ける clip・mask の参照 1 つ（ADR-123）。
+/// 群に掛ける clip・mask・filter の参照 1 つ（ADR-123）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Effect {
-    /// 参照先の型紙（[`Tree::templates`] の番号。引けなければ NONE）
+    /// 参照先の型紙（[`Tree::templates`] の番号。引けなければ NONE）。filter は [`Tree::filters`] の番号
     pub(crate) template: u32,
-    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
+    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]・[`TEMPLATE_SHAPE`]・[`TEMPLATE_FILTER`]
     pub(crate) kind: u8,
     /// 1 は clipPath の要素自身の clip-path（参照する要素の座標系と箱を使う）。2 は入れ子の svg・symbol の表示の領域の切り取りで、
     /// 要素自身の clip-path・mask が引ければ木を作る段が外すもの（描く段は読まない。ADR-169 (1)）
     pub(crate) own: u8,
     /// mask の効果の、参照する要素の `mask-mode`（`style::computed::MASK_MODE_*`。match-source なら mask の要素の mask-type。
-    /// ADR-136）
+    /// ADR-136）。filter の効果では、参照する要素の表示の領域が分かれば 1（`vp`）
     pub(crate) mode: u8,
     pub(crate) pad: [u8; 1],
     /// 要素のユーザー座標系（描く木なら根まで、型紙の中ならその型紙の座標系まで）
     pub(crate) transform: Transform,
     /// 要素の外接矩形（ユーザー座標系。objectBoundingBox の箱）
     pub(crate) bbox: Rect,
+    /// filter の効果の、参照する要素の表示の領域の幅と高さ（userSpaceOnUse の % の基準。分からなければ 0。ほかの効果は 0）
+    pub(crate) vp: [f64; 2],
 }
 
 impl Plain for Effect {}
@@ -488,6 +497,12 @@ pub struct Tree {
     /// marker の要素と、節に付けた marker（C5）
     pub(crate) markers: Frozen<MarkerRec>,
     pub(crate) marker_uses: Frozen<MarkerUse>,
+    /// filter の型紙（頭は filter の要素のもの（節の昇順）、後ろに CSS の関数のもの）・プリミティブ・入力の番号・数の置き場
+    /// （M4 の単位 C）
+    pub(crate) filters: Frozen<filter::FilterDef>,
+    pub(crate) prims: Frozen<filter::Prim>,
+    pub(crate) prim_inputs: Frozen<u32>,
+    pub(crate) prim_nums: Frozen<f64>,
     /// 画像と、その画素（RGBA8 の乗算済み。C7。ADR-172）
     pub(crate) images: Frozen<image::ImageRec>,
     pub(crate) image_px: Frozen<u8>,
@@ -539,6 +554,10 @@ impl Tree {
             self.stops.bytes(),
             self.markers.bytes(),
             self.marker_uses.bytes(),
+            self.filters.bytes(),
+            self.prims.bytes(),
+            self.prim_inputs.bytes(),
+            self.prim_nums.bytes(),
             self.images.bytes(),
             self.image_px.bytes(),
             self.verbs.bytes(),

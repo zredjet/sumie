@@ -89,6 +89,11 @@ impl Images<'_> {
         e.get(i).filter(|x| x.node == node)
     }
 
+    /// 要素 `node` の href が読む画像（data: の画像か `#` の参照。壊れたものも）か（href のない・空の・外を指す画像は偽）。
+    pub(crate) fn listed(&self, node: u32) -> bool {
+        self.entry(node).is_some()
+    }
+
     /// 要素 `node` の画像の番号（読んでいない・壊れた画像なら None）。
     pub(crate) fn of(&self, node: u32) -> Option<u32> {
         self.entry(node).filter(|x| x.broken == 0).map(|x| x.rec).filter(|&r| r != NONE)

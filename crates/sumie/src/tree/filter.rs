@@ -1,0 +1,1468 @@
+//! filter の型紙（M4 の単位 C。ADR-201）。
+//!
+//! 参照の辺（並びの節 → filter の要素。輪として取り除いていないもの）の先の filter の要素を、木を作る段の初めに 1 度ずつ型紙
+//! （[`FilterDef`]）にし、子のプリミティブを平らな表（[`Prim`]）に置く（入力は [`FilterSet::inputs`]、数は
+//! [`FilterSet::nums`] の範囲）。CSS の関数の続き（url で区切った一続き）は、使う要素の続きごとに 1 つの型紙（関数ごとに
+//! 1 つのプリミティブ。sRGB）にする。値の意味（壊れた値・負の値の描き方）は描く単位が決める。ここでは書いた値を読んで
+//! 置き、書いた印と壊れた印を付ける。
+//!
+//! プリミティブの色と色の空間は、filter の要素とプリミティブが様式（style）・箱（layout）を持つかで決まる（Chrome と同じ。
+//! 共有のメモの m4-unitC-design-notes.md）：
+//!
+//! - 様式を持つ：親の子が様式を持ち、SVG の名前空間で、display が none なら g・marker だけ・contents なら g・svg・use だけ、自分の
+//!   条件が偽なら条件を照らす要素でない。子が様式を持つのは、様式を持ち、content-visibility: hidden でなく、子の様式を止める要素
+//!   （desc・title・use・知らない要素・SVG でない要素・filter の外の fe… など。[`styles_kids`]）でないとき。根は様式を持つ
+//! - 箱を持つ：親の子が箱を持ち、親が入れ物で、display と条件の規則は様式と同じ、選ばれない switch の子でない。子が箱を持つのは、
+//!   箱を持ち content-visibility: hidden でないとき
+//! - プリミティブは、filter の子が様式を持ち、自分の display が none・contents でなければ様式を持つ（箱も同じ）。様式のない
+//!   feFlood・feDropShadow・feDiffuseLighting・feSpecularLighting は飛ばす（result の名前も残さない）
+//! - color-interpolation-filters：箱があれば計算した値、なければ自分のプレゼンテーション属性、なければ filter の値（filter は
+//!   sRGB）
+//! - 長さの em は自分の文字の大きさ（様式がなければ既定の文字の大きさ）。userSpaceOnUse の % は割合と印で持ち、参照する要素の
+//!   表示の領域で解く。objectBoundingBox の % は 100 で割り、ほかの長さはユーザー単位の数をそのまま割合にする
+
+use crate::budget::Budget;
+use crate::cost;
+use crate::doc::Document;
+use crate::doc::refs::{EDGE_FILTER, HIDDEN_SELF, HIDDEN_SWITCH};
+use crate::error::Error;
+use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
+use crate::style::computed::{Axis, Base, Computed, FX_CONTENTS, FX_CV_HIDDEN, resolve};
+use crate::values::filter::{Amount, FilterFn};
+use crate::values::{Color, ColorValue, Length, Unit, Values};
+use crate::xml::lex::Span;
+use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, Node};
+
+/// 型紙の種類（[`FilterDef::kind`]）：filter の要素・CSS の関数の続き。
+pub(crate) const FILTER_ELEMENT: u8 = 0;
+pub(crate) const FILTER_CSS: u8 = 1;
+
+/// 単位（[`FilterDef::units`]・[`FilterDef::prim_units`]）：userSpaceOnUse・objectBoundingBox。
+pub(crate) const UNITS_USER: u8 = 0;
+pub(crate) const UNITS_OBB: u8 = 1;
+
+/// 入力（[`FilterSet::inputs`]）：SourceGraphic・SourceAlpha。ほかは型紙の中のプリミティブの番号（前のもの）。
+pub(crate) const IN_SOURCE_GRAPHIC: u32 = u32::MAX;
+pub(crate) const IN_SOURCE_ALPHA: u32 = u32::MAX - 1;
+
+/// プリミティブの種類（[`Prim::kind`]）。
+pub(crate) const P_BLEND: u8 = 1;
+pub(crate) const P_COLOR_MATRIX: u8 = 2;
+pub(crate) const P_COMPONENT_TRANSFER: u8 = 3;
+pub(crate) const P_COMPOSITE: u8 = 4;
+pub(crate) const P_CONVOLVE: u8 = 5;
+pub(crate) const P_DIFFUSE: u8 = 6;
+pub(crate) const P_DISPLACEMENT: u8 = 7;
+pub(crate) const P_DROP_SHADOW: u8 = 8;
+pub(crate) const P_FLOOD: u8 = 9;
+pub(crate) const P_BLUR: u8 = 10;
+pub(crate) const P_IMAGE: u8 = 11;
+pub(crate) const P_MERGE: u8 = 12;
+pub(crate) const P_MORPHOLOGY: u8 = 13;
+pub(crate) const P_OFFSET: u8 = 14;
+pub(crate) const P_SPECULAR: u8 = 15;
+pub(crate) const P_TILE: u8 = 16;
+pub(crate) const P_TURBULENCE: u8 = 17;
+
+/// プリミティブの要素の名前と種類。
+const PRIMS: [(&[u8], u8); 17] = [
+    (b"feBlend", P_BLEND),
+    (b"feColorMatrix", P_COLOR_MATRIX),
+    (b"feComponentTransfer", P_COMPONENT_TRANSFER),
+    (b"feComposite", P_COMPOSITE),
+    (b"feConvolveMatrix", P_CONVOLVE),
+    (b"feDiffuseLighting", P_DIFFUSE),
+    (b"feDisplacementMap", P_DISPLACEMENT),
+    (b"feDropShadow", P_DROP_SHADOW),
+    (b"feFlood", P_FLOOD),
+    (b"feGaussianBlur", P_BLUR),
+    (b"feImage", P_IMAGE),
+    (b"feMerge", P_MERGE),
+    (b"feMorphology", P_MORPHOLOGY),
+    (b"feOffset", P_OFFSET),
+    (b"feSpecularLighting", P_SPECULAR),
+    (b"feTile", P_TILE),
+    (b"feTurbulence", P_TURBULENCE),
+];
+
+/// プリミティブの要素の種類（知らない名前は None）。
+pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
+    PRIMS.iter().find(|(n, _)| *n == local).map(|&(_, k)| k)
+}
+
+/// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。
+fn needs_style(kind: u8) -> bool {
+    matches!(kind, P_FLOOD | P_DROP_SHADOW | P_DIFFUSE | P_SPECULAR)
+}
+
+/// filter の型紙（filter の要素か、要素の CSS の関数の続き）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FilterDef {
+    /// 領域の x・y・width・height（objectBoundingBox は箱に対する割合。userSpaceOnUse はユーザー単位か、`pct` のビットが立つものは
+    /// 表示の領域に対する割合。CSS の型紙は使わない：領域に限りがない）
+    pub(crate) region: [f64; 4],
+    /// filter の要素（CSS は NONE）
+    pub(crate) node: u32,
+    /// プリミティブの範囲（[`FilterSet::prims`] の始めと数）
+    pub(crate) prims: [u32; 2],
+    /// [`UNITS_USER`]・[`UNITS_OBB`]
+    pub(crate) units: u8,
+    pub(crate) prim_units: u8,
+    /// `region` の % のビット（x・y・width・height の順。userSpaceOnUse だけ）
+    pub(crate) pct: u8,
+    /// [`FILTER_ELEMENT`]・[`FILTER_CSS`]
+    pub(crate) kind: u8,
+    /// まだ描かないプリミティブがあれば `tree::later_code` の符号（使う要素を断る。0 なら描く）
+    pub(crate) later: u8,
+    pub(crate) pad: [u8; 7],
+}
+
+impl Plain for FilterDef {}
+
+/// filter のプリミティブ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Prim {
+    /// 部分領域の x・y・width・height（`sub_set` のビットが立ち `sub_bad` のビットが立たないものだけ。単位は型紙の
+    /// primitiveUnits で、`sub_pct` のビットは userSpaceOnUse の %：表示の領域に対する割合）
+    pub(crate) sub: [f64; 4],
+    /// 色（flood は flood-opacity を掛けた flood-color、照明は lighting-color。r・g・b は 0〜255、α は 0〜1。currentColor は
+    /// プリミティブの color で解いた）
+    pub(crate) color: [f64; 4],
+    /// 入力の範囲（[`FilterSet::inputs`] の始めと数）
+    pub(crate) inputs: [u32; 2],
+    /// 数の範囲（[`FilterSet::nums`] の始めと数。種類ごとの決まった欄のあとに並びが続く。[`slots`]）
+    pub(crate) nums: [u32; 2],
+    /// 数の属性の書いた印と壊れた印（欄の番号のビット）
+    pub(crate) set: u32,
+    pub(crate) bad: u32,
+    /// `P_*`
+    pub(crate) kind: u8,
+    /// color-interpolation-filters が linearRGB
+    pub(crate) linear: u8,
+    /// 部分領域の書いた印・壊れた印・% の印（x・y・width・height の順のビット）
+    pub(crate) sub_set: u8,
+    pub(crate) sub_bad: u8,
+    pub(crate) sub_pct: u8,
+    pub(crate) pad: [u8; 7],
+    /// 言葉の属性（種類ごと。[`words`]）。feComponentTransfer は R・G・B・A の転送の種類、照明は光源の種類
+    pub(crate) modes: [u8; 4],
+}
+
+impl Plain for Prim {}
+
+/// 型紙の表。頭の [`FilterSet::elements`] 個は filter の要素の型紙（節の昇順）、後ろに CSS の型紙が続く。
+pub(crate) struct FilterSet<'b> {
+    pub(crate) defs: MVec<'b, FilterDef>,
+    pub(crate) prims: MVec<'b, Prim>,
+    pub(crate) inputs: MVec<'b, u32>,
+    pub(crate) nums: MVec<'b, f64>,
+    pub(crate) elements: usize,
+}
+
+impl<'b> FilterSet<'b> {
+    pub(crate) fn new(budget: &'b Budget<'b>) -> FilterSet<'b> {
+        FilterSet {
+            defs: MVec::new(budget),
+            prims: MVec::new(budget),
+            inputs: MVec::new(budget),
+            nums: MVec::new(budget),
+            elements: 0,
+        }
+    }
+
+    /// filter の要素 `node` の型紙の番号（なければ None）。
+    pub(crate) fn of_node(&self, node: u32, budget: &Budget<'_>) -> Result<Option<u32>, Error> {
+        let defs = self.defs.as_slice().get(..self.elements).unwrap_or(&[]);
+        let i = lower_bound_try(budget, defs, |d| Ok(d.node < node))?;
+        Ok(defs.get(i).filter(|d| d.node == node).and_then(|_| u32::try_from(i).ok()))
+    }
+
+    /// 型紙 `i` にプリミティブがあるか（なければ中身のない filter）。
+    pub(crate) fn has_prims(&self, i: u32) -> bool {
+        self.defs.get(i as usize).is_some_and(|d| d.prims[1] > 0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 数の属性
+
+/// 数の属性の読み方。
+const HOW_NUM: u8 = 0;
+const HOW_NUM2: u8 = 1;
+const HOW_INT: u8 = 2;
+const HOW_INT2: u8 = 3;
+/// 数の並び（欄には並びの長さを置き、数は決まった欄のあとに続ける）
+const HOW_LIST: u8 = 4;
+
+/// 数の属性 1 つ（`slot` は欄の番号で、書いた印・壊れた印のビットの番号も同じ）。
+#[derive(Debug, Clone, Copy)]
+struct NumSpec {
+    name: &'static [u8],
+    how: u8,
+    slot: u8,
+    def: [f64; 2],
+}
+
+const fn num(name: &'static [u8], slot: u8, d: f64) -> NumSpec {
+    NumSpec { name, how: HOW_NUM, slot, def: [d, 0.0] }
+}
+
+const fn num2(name: &'static [u8], slot: u8, a: f64, b: f64) -> NumSpec {
+    NumSpec { name, how: HOW_NUM2, slot, def: [a, b] }
+}
+
+const fn int(name: &'static [u8], slot: u8, d: f64) -> NumSpec {
+    NumSpec { name, how: HOW_INT, slot, def: [d, 0.0] }
+}
+
+const fn int2(name: &'static [u8], slot: u8, a: f64, b: f64) -> NumSpec {
+    NumSpec { name, how: HOW_INT2, slot, def: [a, b] }
+}
+
+const fn list(name: &'static [u8], slot: u8) -> NumSpec {
+    NumSpec { name, how: HOW_LIST, slot, def: [0.0, 0.0] }
+}
+
+/// 欄の番号（描く単位が読む）。
+#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
+pub(crate) mod slot {
+    /// feGaussianBlur・feMorphology の stdDeviation・radius（2 つ）、feOffset の dx・dy
+    pub(crate) const PAIR: usize = 0;
+    /// feDropShadow：dx・dy・stdDeviation（2 つ）
+    pub(crate) const DROP_DX: usize = 0;
+    pub(crate) const DROP_DY: usize = 1;
+    pub(crate) const DROP_STD: usize = 2;
+    /// feColorMatrix：values の長さ
+    pub(crate) const MATRIX_LEN: usize = 0;
+    /// feComponentTransfer：チャンネルごとに 6 つ（slope・intercept・amplitude・exponent・offset・tableValues の長さ）
+    pub(crate) const FUNC_STRIDE: usize = 6;
+    pub(crate) const FUNC_TABLE_LEN: usize = 5;
+    /// feConvolveMatrix：order（2 つ）・divisor・bias・targetX・targetY・kernelMatrix の長さ
+    pub(crate) const CONV_DIVISOR: usize = 2;
+    pub(crate) const CONV_KERNEL_LEN: usize = 6;
+    /// 照明：surfaceScale・diffuseConstant か specularConstant・specularExponent と、光源の欄
+    pub(crate) const LIGHT_FIRST: usize = 3;
+    /// feTurbulence：baseFrequency（2 つ）・numOctaves・seed
+    pub(crate) const TURB_OCTAVES: usize = 2;
+}
+
+const BLUR: &[NumSpec] = &[num2(b"stdDeviation", 0, 0.0, 0.0)];
+const OFFSET: &[NumSpec] = &[num(b"dx", 0, 0.0), num(b"dy", 1, 0.0)];
+const DROP: &[NumSpec] = &[num(b"dx", 0, 2.0), num(b"dy", 1, 2.0), num2(b"stdDeviation", 2, 2.0, 2.0)];
+const MORPH: &[NumSpec] = &[num2(b"radius", 0, 0.0, 0.0)];
+const COMPOSITE: &[NumSpec] = &[num(b"k1", 0, 0.0), num(b"k2", 1, 0.0), num(b"k3", 2, 0.0), num(b"k4", 3, 0.0)];
+const MATRIX: &[NumSpec] = &[list(b"values", 0)];
+const CONVOLVE: &[NumSpec] = &[
+    int2(b"order", 0, 3.0, 3.0),
+    num(b"divisor", 2, 0.0),
+    num(b"bias", 3, 0.0),
+    int(b"targetX", 4, 0.0),
+    int(b"targetY", 5, 0.0),
+    list(b"kernelMatrix", 6),
+];
+const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
+const TURB: &[NumSpec] = &[num2(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num(b"seed", 3, 0.0)];
+const DIFFUSE: &[NumSpec] = &[num(b"surfaceScale", 0, 1.0), num(b"diffuseConstant", 1, 1.0)];
+const SPECULAR: &[NumSpec] =
+    &[num(b"surfaceScale", 0, 1.0), num(b"specularConstant", 1, 1.0), num(b"specularExponent", 2, 1.0)];
+/// 光源の欄（照明のプリミティブの欄の 3 から）
+const LIGHT: &[NumSpec] = &[
+    num(b"azimuth", 3, 0.0),
+    num(b"elevation", 4, 0.0),
+    num(b"x", 5, 0.0),
+    num(b"y", 6, 0.0),
+    num(b"z", 7, 0.0),
+    num(b"pointsAtX", 8, 0.0),
+    num(b"pointsAtY", 9, 0.0),
+    num(b"pointsAtZ", 10, 0.0),
+    num(b"specularExponent", 11, 1.0),
+    num(b"limitingConeAngle", 12, 0.0),
+];
+/// 転送の関数の欄（チャンネルの頭からの番号）
+const FUNC: &[NumSpec] = &[
+    num(b"slope", 0, 1.0),
+    num(b"intercept", 1, 0.0),
+    num(b"amplitude", 2, 1.0),
+    num(b"exponent", 3, 1.0),
+    num(b"offset", 4, 0.0),
+    list(b"tableValues", 5),
+];
+
+/// 種類ごとの数の属性（要素自身のもの）。
+fn num_specs(kind: u8) -> &'static [NumSpec] {
+    match kind {
+        P_BLUR => BLUR,
+        P_OFFSET => OFFSET,
+        P_DROP_SHADOW => DROP,
+        P_MORPHOLOGY => MORPH,
+        P_COMPOSITE => COMPOSITE,
+        P_COLOR_MATRIX => MATRIX,
+        P_CONVOLVE => CONVOLVE,
+        P_DISPLACEMENT => DISPLACE,
+        P_TURBULENCE => TURB,
+        P_DIFFUSE => DIFFUSE,
+        P_SPECULAR => SPECULAR,
+        _ => &[],
+    }
+}
+
+/// 種類ごとの決まった欄の数（並びはこのあとに続く）。
+pub(crate) fn slots(kind: u8) -> usize {
+    match kind {
+        P_BLUR | P_OFFSET | P_MORPHOLOGY => 2,
+        P_DROP_SHADOW | P_COMPOSITE | P_TURBULENCE => 4,
+        P_COLOR_MATRIX | P_DISPLACEMENT => 1,
+        P_CONVOLVE => 7,
+        P_COMPONENT_TRANSFER => 24,
+        P_DIFFUSE | P_SPECULAR => 13,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 言葉の属性
+
+/// 言葉の属性 1 つ（`at` は [`Prim::modes`] の番号、`def` は既定の値の番号。大文字小文字を区別し、前後の空白を受けない）。
+#[derive(Debug, Clone, Copy)]
+struct Words {
+    name: &'static [u8],
+    words: &'static [&'static [u8]],
+    at: u8,
+    def: u8,
+}
+
+/// feBlend の mode（Compositing 1 の混ぜ方の言葉の順）。
+const BLEND_MODES: &[&[u8]] = &[
+    b"normal",
+    b"multiply",
+    b"screen",
+    b"overlay",
+    b"darken",
+    b"lighten",
+    b"color-dodge",
+    b"color-burn",
+    b"hard-light",
+    b"soft-light",
+    b"difference",
+    b"exclusion",
+    b"hue",
+    b"saturation",
+    b"color",
+    b"luminosity",
+];
+/// feColorMatrix の type
+pub(crate) const MATRIX_MATRIX: u8 = 0;
+pub(crate) const MATRIX_SATURATE: u8 = 1;
+pub(crate) const MATRIX_HUE_ROTATE: u8 = 2;
+#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
+pub(crate) const MATRIX_LUMINANCE_TO_ALPHA: u8 = 3;
+const MATRIX_TYPES: &[&[u8]] = &[b"matrix", b"saturate", b"hueRotate", b"luminanceToAlpha"];
+/// feComposite の operator
+const OPERATORS: &[&[u8]] = &[b"over", b"in", b"out", b"atop", b"xor", b"arithmetic", b"lighter"];
+/// feConvolveMatrix の edgeMode と preserveAlpha
+const EDGE_MODES: &[&[u8]] = &[b"duplicate", b"wrap", b"none"];
+const BOOLS: &[&[u8]] = &[b"false", b"true"];
+/// feDisplacementMap のチャンネル
+const CHANNELS: &[&[u8]] = &[b"R", b"G", b"B", b"A"];
+/// feMorphology の operator
+const MORPH_OPS: &[&[u8]] = &[b"erode", b"dilate"];
+/// feTurbulence の type と stitchTiles
+const TURB_TYPES: &[&[u8]] = &[b"turbulence", b"fractalNoise"];
+const STITCH: &[&[u8]] = &[b"noStitch", b"stitch"];
+/// 転送の関数の type
+pub(crate) const FUNC_IDENTITY: u8 = 0;
+pub(crate) const FUNC_TABLE: u8 = 1;
+#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
+pub(crate) const FUNC_DISCRETE: u8 = 2;
+pub(crate) const FUNC_LINEAR: u8 = 3;
+#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
+pub(crate) const FUNC_GAMMA: u8 = 4;
+const FUNC_TYPES: &[&[u8]] = &[b"identity", b"table", b"discrete", b"linear", b"gamma"];
+/// 光源の種類（照明の [`Prim::modes`] の 0）
+#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
+pub(crate) const LIGHT_NONE: u8 = 0;
+pub(crate) const LIGHT_DISTANT: u8 = 1;
+pub(crate) const LIGHT_POINT: u8 = 2;
+pub(crate) const LIGHT_SPOT: u8 = 3;
+
+/// 種類ごとの言葉の属性。
+fn words(kind: u8) -> &'static [Words] {
+    match kind {
+        P_BLEND => &[Words { name: b"mode", words: BLEND_MODES, at: 0, def: 0 }],
+        P_COLOR_MATRIX => &[Words { name: b"type", words: MATRIX_TYPES, at: 0, def: 0 }],
+        P_COMPOSITE => &[Words { name: b"operator", words: OPERATORS, at: 0, def: 0 }],
+        P_CONVOLVE => &[
+            Words { name: b"edgeMode", words: EDGE_MODES, at: 0, def: 0 },
+            Words { name: b"preserveAlpha", words: BOOLS, at: 1, def: 0 },
+        ],
+        P_DISPLACEMENT => &[
+            Words { name: b"xChannelSelector", words: CHANNELS, at: 0, def: 3 },
+            Words { name: b"yChannelSelector", words: CHANNELS, at: 1, def: 3 },
+        ],
+        P_MORPHOLOGY => &[Words { name: b"operator", words: MORPH_OPS, at: 0, def: 0 }],
+        P_TURBULENCE => &[
+            Words { name: b"type", words: TURB_TYPES, at: 0, def: 0 },
+            Words { name: b"stitchTiles", words: STITCH, at: 1, def: 0 },
+        ],
+        _ => &[],
+    }
+}
+
+/// 種類ごとの入力の数（feMerge は子の数。ここでは 0）。
+fn input_count(kind: u8) -> usize {
+    match kind {
+        P_FLOOD | P_TURBULENCE | P_IMAGE | P_MERGE => 0,
+        P_BLEND | P_COMPOSITE | P_DISPLACEMENT => 2,
+        _ => 1,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 集める
+
+/// 要素の様式と箱の記録（参照される filter の要素と、その子の要素。文書の順）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    /// 使う flood-color（flood-opacity を掛けた）と lighting-color
+    flood: [f64; 4],
+    lighting: [f64; 4],
+    /// 文字の大きさと行の高さ（計算した値）
+    font: f64,
+    line: f64,
+    node: u32,
+    /// [`LOOK_STYLED`] など
+    flags: u8,
+    pad: [u8; 3],
+}
+
+impl Plain for Look {}
+
+/// 様式を持つ・子が様式を持つ・箱を持つ・子が箱を持つ・計算した color-interpolation-filters が linearRGB。
+const LOOK_STYLED: u8 = 1;
+const LOOK_KIDS_STYLED: u8 = 2;
+const LOOK_LAYOUT: u8 = 4;
+const LOOK_KIDS_LAYOUT: u8 = 8;
+const LOOK_LINEAR: u8 = 16;
+
+/// たどる段の積み上げの 1 段（要素ごとの印）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    node: u32,
+    kids_styled: u8,
+    kids_layout: u8,
+    in_text: u8,
+    container: u8,
+    filter: u8,
+    pad: [u8; 3],
+}
+
+impl Plain for Frame {}
+
+/// 結果の名前（`result` の属性の番号と、型紙の中のプリミティブの番号）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct ResultName {
+    attr: u32,
+    prim: u32,
+}
+
+impl Plain for ResultName {}
+
+/// 参照される filter の要素を型紙にする（参照の辺の先の filter の要素がなければ空。文書をたどらない）。
+pub(crate) fn gather<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<FilterSet<'b>, Error> {
+    let mut set = FilterSet::new(budget);
+    // filter の要素か filter の宣言のない文書は、参照の辺もなめない（見積もりと同じ条件。1 回目のレビュー）
+    if !d.refs.weights.filter_gather {
+        return Ok(set);
+    }
+    let Some(wants) = wanted(d, budget)? else { return Ok(set) };
+    let (looks, root) = looks(d, wants.as_slice(), budget)?;
+    let base = Base {
+        default_font: d.font_size,
+        root_font: root.0,
+        root_line: root.1,
+        viewport: None,
+        doc: d.media_size,
+        outermost: false,
+        content_sized: false,
+    };
+    let mut names: MVec<'_, ResultName> = MVec::new(budget);
+    let mut pend: MVec<'_, u32> = MVec::new(budget);
+    for (i, &w) in wants.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if w == 0 {
+            continue;
+        }
+        let node = u32::try_from(i).map_err(|_| budget.too_large())?;
+        element_def(d, node, looks.as_slice(), &base, &mut set, &mut names, &mut pend, budget)?;
+    }
+    set.elements = set.defs.len();
+    Ok(set)
+}
+
+/// 参照の辺（取り除いていないもの）の先の SVG の filter の要素の印（なければ None）。
+fn wanted<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<Option<MVec<'b, u8>>, Error> {
+    let nodes = d.xml.nodes.as_slice();
+    let mut wants: Option<MVec<'b, u8>> = None;
+    for e in d.refs.edges.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if e.kind != EDGE_FILTER || e.removed != 0 {
+            continue;
+        }
+        let Some(t) = nodes.get(e.target as usize) else { continue };
+        if !(t.kind == KIND_ELEMENT && t.ns == NS_SVG && t.local.of(d.input) == b"filter") {
+            continue;
+        }
+        if wants.is_none() {
+            let mut w = MVec::with_capacity(budget, nodes.len())?;
+            w.resize_to(nodes.len(), 0)?;
+            wants = Some(w);
+        }
+        if let Some(x) = wants.as_mut().and_then(|w| w.get_mut(e.target as usize)) {
+            *x = 1;
+        }
+    }
+    Ok(wants)
+}
+
+/// 子の様式を止めない要素か（`in_text` は親が文字の中、`in_filter` は親が filter の要素）。
+fn styles_kids(local: &[u8], in_text: bool, in_filter: bool) -> bool {
+    matches!(
+        local,
+        b"svg"
+            | b"g"
+            | b"a"
+            | b"switch"
+            | b"defs"
+            | b"symbol"
+            | b"marker"
+            | b"mask"
+            | b"clipPath"
+            | b"pattern"
+            | b"linearGradient"
+            | b"radialGradient"
+            | b"stop"
+            | b"filter"
+            | b"rect"
+            | b"circle"
+            | b"ellipse"
+            | b"line"
+            | b"polyline"
+            | b"polygon"
+            | b"path"
+            | b"image"
+            | b"text"
+            | b"foreignObject"
+    ) || (in_text && matches!(local, b"tspan" | b"textPath"))
+        || (in_filter && primitive_kind(local).is_some())
+}
+
+/// 子に箱を作る入れ物か。
+fn container(local: &[u8]) -> bool {
+    matches!(
+        local,
+        b"svg" | b"g" | b"a" | b"switch" | b"defs" | b"symbol" | b"marker" | b"mask" | b"clipPath" | b"pattern"
+    )
+}
+
+/// 文書をたどり、参照される filter の要素とその子の要素の様式と箱を記録する（文書の順）。根の文字の大きさと行の高さも返す。
+fn looks<'b>(d: &Document<'_>, wants: &[u8], budget: &'b Budget<'b>) -> Result<(MVec<'b, Look>, (f64, f64)), Error> {
+    let mut out: MVec<'b, Look> = MVec::new(budget);
+    let mut stack: MVec<'_, Frame> = MVec::new(budget);
+    let initial = Computed::initial(d.font_size);
+    let mut root = (d.font_size, initial.line_height);
+    let input = d.input;
+    let hidden = d.refs.hidden.as_slice();
+    crate::doc::walk::walk(d, budget, &mut |item| {
+        budget.spend(cost::OP_STEP)?;
+        while stack.last().is_some_and(|f| f.node != item.parent) {
+            budget.spend(cost::OP_STEP)?;
+            stack.pop();
+        }
+        let parent = stack.last().copied();
+        let Some(n) = d.xml.node(item.node) else { return Ok(()) };
+        let svg = n.ns == NS_SVG;
+        let local = if svg { n.local.of(input) } else { &[][..] };
+        let c = &item.computed;
+        if item.parent == NONE {
+            root = (c.font_size, c.line_height);
+        }
+        let none = c.display_none != 0;
+        let contents = c.fx & FX_CONTENTS != 0;
+        let cv = c.fx & FX_CV_HIDDEN != 0;
+        let display_ok = if none {
+            matches!(local, b"g" | b"marker")
+        } else if contents {
+            matches!(local, b"g" | b"svg" | b"use")
+        } else {
+            true
+        };
+        let mark = hidden.get(item.node as usize).copied().unwrap_or(0);
+        let cond_ok =
+            !(mark & HIDDEN_SELF != 0 && (crate::doc::refs::switch_conditional(local) || local == b"foreignObject"));
+        let (stored, layout, in_text, in_filter) = match parent {
+            None => (svg, svg, false, false),
+            Some(p) => (
+                p.kids_styled != 0 && svg && display_ok && cond_ok,
+                p.kids_layout != 0 && p.container != 0 && svg && display_ok && cond_ok && mark & HIDDEN_SWITCH == 0,
+                p.in_text != 0,
+                p.filter != 0,
+            ),
+        };
+        let kids_styled = stored && !cv && styles_kids(local, in_text, in_filter);
+        let kids_layout = layout && !cv;
+        let is_filter = svg && local == b"filter";
+        let want = |node: u32| wants.get(node as usize).copied().unwrap_or(0) != 0;
+        // 参照される filter の要素（自分の display が none・contents なら様式も箱もない：g・marker でない）
+        if is_filter && want(item.node) {
+            let mut flags = 0u8;
+            if stored {
+                flags |= LOOK_STYLED;
+            }
+            if kids_styled {
+                flags |= LOOK_KIDS_STYLED;
+            }
+            if layout {
+                flags |= LOOK_LAYOUT;
+            }
+            if kids_layout {
+                flags |= LOOK_KIDS_LAYOUT;
+            }
+            if c.line.filters_linear != 0 {
+                flags |= LOOK_LINEAR;
+            }
+            out.push(look(c, item.node, flags))?;
+        }
+        // 参照される filter の要素の子（プリミティブの候補）：filter の子が様式・箱を持ち、自分の display が none・contents で
+        // なければ持つ
+        if let Some(p) = parent
+            && p.filter != 0
+            && want(p.node)
+        {
+            let shown = svg && !none && !contents;
+            let mut flags = 0u8;
+            if p.kids_styled != 0 && shown {
+                flags |= LOOK_STYLED;
+            }
+            if p.kids_layout != 0 && shown {
+                flags |= LOOK_LAYOUT;
+            }
+            if c.line.filters_linear != 0 {
+                flags |= LOOK_LINEAR;
+            }
+            out.push(look(c, item.node, flags))?;
+        }
+        stack.push(Frame {
+            node: item.node,
+            kids_styled: u8::from(kids_styled),
+            kids_layout: u8::from(kids_layout),
+            in_text: u8::from(in_text || (svg && local == b"text")),
+            container: u8::from(svg && container(local)),
+            filter: u8::from(is_filter),
+            pad: [0; 3],
+        })
+    })?;
+    Ok((out, root))
+}
+
+/// 計算した値から記録を作る。
+fn look(c: &Computed, node: u32, flags: u8) -> Look {
+    let fl = c.fe.used_flood(c.color);
+    let li = c.fe.used_lighting(c.color);
+    Look {
+        flood: [f64::from(fl.r), f64::from(fl.g), f64::from(fl.b), f64::from(fl.a) * c.fe.flood_opacity],
+        lighting: [f64::from(li.r), f64::from(li.g), f64::from(li.b), f64::from(li.a)],
+        font: c.font_size,
+        line: c.line_height,
+        node,
+        flags,
+        pad: [0; 3],
+    }
+}
+
+/// 節 `node` の記録。
+fn find_look(looks: &[Look], node: u32, budget: &Budget<'_>) -> Result<Option<Look>, Error> {
+    let i = lower_bound_try(budget, looks, |l| Ok(l.node < node))?;
+    Ok(looks.get(i).filter(|l| l.node == node).copied())
+}
+
+/// 様式がないときの文字の大きさと行の高さ（既定の文字の大きさ）。
+fn default_font(d: &Document<'_>) -> (f64, f64) {
+    (d.font_size, Computed::initial(d.font_size).line_height)
+}
+
+/// 単位の属性（ちょうどの言葉だけ。ほかは既定）。
+fn units_of(v: &[u8], default: u8) -> u8 {
+    match v {
+        b"userSpaceOnUse" => UNITS_USER,
+        b"objectBoundingBox" => UNITS_OBB,
+        _ => default,
+    }
+}
+
+/// color-interpolation-filters のプレゼンテーション属性（auto・sRGB は偽、linearRGB は真。大文字小文字を問わず前後の空白を
+/// 除く。`inherit`・壊れた値は None）。
+fn ci_attr(v: &[u8], budget: &Budget<'_>) -> Result<Option<bool>, Error> {
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
+    let t = vals.next()?;
+    if t.kind != crate::css::lex::Kind::Ident || !vals.at_end()? {
+        return Ok(None);
+    }
+    let is = |w: &[u8]| crate::css::lex::ident_is(v, t.inner, t.escaped, w);
+    Ok(if is(b"auto") || is(b"srgb") {
+        Some(false)
+    } else if is(b"linearrgb") {
+        Some(true)
+    } else {
+        None
+    })
+}
+
+/// 領域・部分領域の長さ（壊れた値は None）。userSpaceOnUse の % は割合と印（真）、objectBoundingBox の % は 100 で割った割合、
+/// ほかはユーザー単位の数。
+fn region_len(
+    v: &[u8],
+    units: u8,
+    font: (f64, f64),
+    base: &Base,
+    axis: Axis,
+    budget: &Budget<'_>,
+) -> Result<Option<(f64, bool)>, Error> {
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
+    let Some(l) = vals.length(true)? else { return Ok(None) };
+    if !vals.at_end()? {
+        return Ok(None);
+    }
+    if l.unit == Unit::Percent {
+        return Ok(Some((l.value / 100.0, units == UNITS_USER)));
+    }
+    Ok(resolve(l, font.0, font.1, base, axis).map(|x| (x, false)))
+}
+
+/// x・y・width・height の名前と向き。
+const REGION: [(&[u8], Axis); 4] = [(b"x", Axis::X), (b"y", Axis::Y), (b"width", Axis::X), (b"height", Axis::Y)];
+
+/// filter の要素 `node` の型紙を作る。
+#[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
+fn element_def(
+    d: &Document<'_>,
+    node: u32,
+    looks: &[Look],
+    base: &Base,
+    set: &mut FilterSet<'_>,
+    names: &mut MVec<'_, ResultName>,
+    pend: &mut MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let Some(n) = d.xml.node(node) else { return Ok(()) };
+    let input = d.input;
+    let me = find_look(looks, node, budget)?;
+    let flags = me.map_or(0, |l| l.flags);
+    let font = match me {
+        Some(l) if flags & LOOK_STYLED != 0 => (l.font, l.line),
+        _ => default_font(d),
+    };
+    // 属性（filterUnits・primitiveUnits・領域・color-interpolation-filters）
+    let (mut units, mut prim_units) = (UNITS_OBB, UNITS_USER);
+    let mut lens: [Option<&[u8]>; 4] = [None; 4];
+    let mut ci: Option<bool> = None;
+    for a in d.xml.attrs_of(n) {
+        budget.spend(cost::OP_STEP)?;
+        if a.ns != NS_NONE {
+            continue;
+        }
+        let v = d.xml.value(input, a);
+        match a.local.of(input) {
+            b"filterUnits" => units = units_of(v, UNITS_OBB),
+            b"primitiveUnits" => prim_units = units_of(v, UNITS_USER),
+            b"color-interpolation-filters" => ci = ci_attr(v, budget)?,
+            name => {
+                if let Some(k) = REGION.iter().position(|(r, _)| *r == name)
+                    && let Some(x) = lens.get_mut(k)
+                {
+                    *x = Some(v);
+                }
+            }
+        }
+    }
+    // 領域（既定は -10%・-10%・120%・120%。壊れた値は既定）
+    let mut region = [-0.1, -0.1, 1.2, 1.2];
+    let mut pct = if units == UNITS_USER { 0b1111u8 } else { 0 };
+    for (k, &(_, axis)) in REGION.iter().enumerate() {
+        let Some(v) = lens.get(k).copied().flatten() else { continue };
+        let Some((x, is_pct)) = region_len(v, units, font, base, axis, budget)? else { continue };
+        let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+        if let Some(r) = region.get_mut(k) {
+            *r = x;
+        }
+        if is_pct {
+            pct |= bit;
+        } else {
+            pct &= !bit;
+        }
+    }
+    // 色の空間（箱があれば計算した値、なければ属性、なければ sRGB）
+    let linear = if flags & LOOK_LAYOUT != 0 { flags & LOOK_LINEAR != 0 } else { ci.unwrap_or(false) };
+    let first = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?;
+    let input_first = set.inputs.len();
+    names.clear();
+    pend.clear();
+    let cx = PrimCx {
+        d,
+        prim_units,
+        filter_linear: linear,
+        kids_styled: flags & LOOK_KIDS_STYLED != 0,
+        kids_layout: flags & LOOK_KIDS_LAYOUT != 0,
+        base,
+    };
+    let mut ch = n.first_child;
+    while let Some(c) = d.xml.node(ch) {
+        budget.spend(cost::OP_STEP)?;
+        let child = ch;
+        ch = c.next_sibling;
+        if c.kind != KIND_ELEMENT || c.ns != NS_SVG {
+            continue;
+        }
+        let Some(kind) = primitive_kind(c.local.of(input)) else { continue };
+        let k = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
+        let look = find_look(looks, child, budget)?;
+        prim(&cx, c, kind, k, look, set, names, pend, budget)?;
+    }
+    let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
+    resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
+    set.defs.push(FilterDef {
+        region,
+        node,
+        prims: [first, count],
+        units,
+        prim_units,
+        pct,
+        kind: FILTER_ELEMENT,
+        later: crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0),
+        pad: [0; 7],
+    })
+}
+
+/// プリミティブを読む文脈。
+struct PrimCx<'a, 'd> {
+    d: &'a Document<'d>,
+    prim_units: u8,
+    filter_linear: bool,
+    kids_styled: bool,
+    kids_layout: bool,
+    base: &'a Base,
+}
+
+/// プリミティブの要素 `n`（型紙の中の番号 `k`）を読んで積む（様式がなくて色の要るものは飛ばす）。
+#[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
+fn prim(
+    cx: &PrimCx<'_, '_>,
+    n: &Node,
+    kind: u8,
+    k: u32,
+    look: Option<Look>,
+    set: &mut FilterSet<'_>,
+    names: &mut MVec<'_, ResultName>,
+    pend: &mut MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let d = cx.d;
+    let input = d.input;
+    let flags = look.map_or(0, |l| l.flags);
+    let styled = cx.kids_styled && flags & LOOK_STYLED != 0;
+    let layout = cx.kids_layout && flags & LOOK_LAYOUT != 0;
+    if needs_style(kind) && !styled {
+        return Ok(());
+    }
+    let font = match look {
+        Some(l) if styled => (l.font, l.line),
+        _ => default_font(d),
+    };
+    let nums_first = set.nums.len();
+    let fixed = slots(kind);
+    set.nums.resize_to(nums_first.saturating_add(fixed), 0.0)?;
+    let specs = num_specs(kind);
+    for s in specs {
+        budget.spend(cost::OP_STEP)?;
+        put_default(set.nums.as_mut_slice(), nums_first, s);
+    }
+    let mut p = Prim {
+        sub: [0.0; 4],
+        color: [0.0; 4],
+        inputs: [u32::try_from(set.inputs.len()).map_err(|_| budget.too_large())?, 0],
+        nums: [u32::try_from(nums_first).map_err(|_| budget.too_large())?, 0],
+        set: 0,
+        bad: 0,
+        kind,
+        linear: 0,
+        sub_set: 0,
+        sub_bad: 0,
+        sub_pct: 0,
+        pad: [0; 7],
+        modes: [0; 4],
+    };
+    for w in words(kind) {
+        if let Some(m) = p.modes.get_mut(usize::from(w.at)) {
+            *m = w.def;
+        }
+    }
+    let (mut in1, mut in2, mut result) = (NONE, NONE, NONE);
+    let mut ci: Option<bool> = None;
+    let attrs = d.xml.attrs_of(n);
+    let attr_base = n.attrs.start;
+    for (j, a) in attrs.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if a.ns != NS_NONE {
+            continue;
+        }
+        let idx = attr_base.saturating_add(u32::try_from(j).unwrap_or(0));
+        let v = d.xml.value(input, a);
+        let name = a.local.of(input);
+        match name {
+            b"in" => in1 = idx,
+            b"in2" => in2 = idx,
+            b"result" => result = idx,
+            b"color-interpolation-filters" => ci = ci_attr(v, budget)?,
+            _ => {
+                if let Some(k) = REGION.iter().position(|(r, _)| *r == name) {
+                    let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
+                    p.sub_set |= bit;
+                    let axis = REGION.get(k).map_or(Axis::X, |r| r.1);
+                    match region_len(v, cx.prim_units, font, cx.base, axis, budget)? {
+                        Some((x, is_pct)) => {
+                            if let Some(s) = p.sub.get_mut(k) {
+                                *s = x;
+                            }
+                            if is_pct {
+                                p.sub_pct |= bit;
+                            }
+                        }
+                        None => p.sub_bad |= bit,
+                    }
+                } else if let Some(s) = specs.iter().find(|s| s.name == name) {
+                    read_num(set, nums_first, s, v, &mut p, budget)?;
+                } else if let Some(w) = words(kind).iter().find(|w| w.name == name)
+                    && let Some(i) = w.words.iter().position(|x| *x == v)
+                    && let Some(m) = p.modes.get_mut(usize::from(w.at))
+                {
+                    *m = u8::try_from(i).unwrap_or(w.def);
+                }
+            }
+        }
+    }
+    // 子（転送の関数・合わせる入力・光源）
+    match kind {
+        P_COMPONENT_TRANSFER => funcs(d, n, set, nums_first, &mut p, budget)?,
+        P_DIFFUSE | P_SPECULAR => light(d, n, set, nums_first, &mut p, budget)?,
+        _ => {}
+    }
+    // 入力（名前は型紙を読み終えてから解く）
+    let mut inputs = 0usize;
+    if kind == P_MERGE {
+        let mut ch = n.first_child;
+        while let Some(c) = d.xml.node(ch) {
+            budget.spend(cost::OP_STEP)?;
+            ch = c.next_sibling;
+            if c.kind != KIND_ELEMENT || c.ns != NS_SVG || c.local.of(input) != b"feMergeNode" {
+                continue;
+            }
+            let mut at = NONE;
+            let base = c.attrs.start;
+            for (j, a) in d.xml.attrs_of(c).iter().enumerate() {
+                budget.spend(cost::OP_STEP)?;
+                if a.ns == NS_NONE && a.local.of(input) == b"in" {
+                    at = base.saturating_add(u32::try_from(j).unwrap_or(0));
+                }
+            }
+            pend.push(at)?;
+            set.inputs.push(0)?;
+            inputs = inputs.saturating_add(1);
+        }
+    } else {
+        for (i, at) in [in1, in2].into_iter().enumerate() {
+            if i < input_count(kind) {
+                pend.push(at)?;
+                set.inputs.push(0)?;
+                inputs = inputs.saturating_add(1);
+            }
+        }
+    }
+    p.inputs[1] = u32::try_from(inputs).map_err(|_| budget.too_large())?;
+    p.nums[1] = u32::try_from(set.nums.len().saturating_sub(nums_first)).map_err(|_| budget.too_large())?;
+    // 色の空間（箱があれば計算した値、なければ属性、なければ filter の値）
+    let linear = if layout { flags & LOOK_LINEAR != 0 } else { ci.unwrap_or(cx.filter_linear) };
+    p.linear = u8::from(linear);
+    if let Some(l) = look {
+        match kind {
+            P_FLOOD | P_DROP_SHADOW => p.color = l.flood,
+            P_DIFFUSE | P_SPECULAR => p.color = l.lighting,
+            _ => {}
+        }
+    }
+    if result != NONE {
+        names.push(ResultName { attr: result, prim: k })?;
+    }
+    set.prims.push(p)
+}
+
+/// 欄に既定の値を置く。
+fn put_default(nums: &mut [f64], first: usize, s: &NumSpec) {
+    let at = first.saturating_add(usize::from(s.slot));
+    let width = if matches!(s.how, HOW_NUM2 | HOW_INT2) { 2 } else { 1 };
+    for (i, &v) in s.def.iter().take(width).enumerate() {
+        if s.how == HOW_LIST {
+            break;
+        }
+        if let Some(x) = nums.get_mut(at.saturating_add(i)) {
+            *x = v;
+        }
+    }
+}
+
+/// 数の属性 1 つを読む（並びは決まった欄のあとに足し、欄に長さを置く。壊れた値は既定の値のまま壊れた印）。
+fn read_num(
+    set: &mut FilterSet<'_>,
+    first: usize,
+    s: &NumSpec,
+    v: &[u8],
+    p: &mut Prim,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    use crate::values::svgnum;
+    let bit = 1u32.checked_shl(u32::from(s.slot)).unwrap_or(0);
+    p.set |= bit;
+    let at = first.saturating_add(usize::from(s.slot));
+    let range = Span::new(0, v.len());
+    let got: Option<[f64; 2]> = match s.how {
+        HOW_NUM => svgnum::number(v, range, budget)?.map(|x| [x, 0.0]),
+        HOW_NUM2 => svgnum::number_pair(v, range, budget)?.map(|(a, b)| [a, b]),
+        HOW_INT => svgnum::integer(v, range, budget)?.map(|x| [f64::from(x), 0.0]),
+        HOW_INT2 => svgnum::integer_pair(v, range, budget)?.map(|(a, b)| [f64::from(a), f64::from(b)]),
+        _ => {
+            // 並び：決まった欄のあとに足す（種類ごとに並びの属性は 1 つ。転送の関数の表はチャンネルの順）
+            let start = set.nums.len();
+            let nums = &mut set.nums;
+            let n = svgnum::number_list(v, range, budget, &mut |x| nums.push(x))?;
+            match n {
+                Some(n) => {
+                    if let Some(x) = set.nums.get_mut(at) {
+                        *x = n as f64;
+                    }
+                }
+                None => {
+                    set.nums.truncate(start);
+                    p.bad |= bit;
+                }
+            }
+            return Ok(());
+        }
+    };
+    match got {
+        Some(vals) => {
+            let width = if matches!(s.how, HOW_NUM2 | HOW_INT2) { 2 } else { 1 };
+            for (i, &x) in vals.iter().take(width).enumerate() {
+                if let Some(y) = set.nums.get_mut(at.saturating_add(i)) {
+                    *y = x;
+                }
+            }
+        }
+        None => p.bad |= bit,
+    }
+    Ok(())
+}
+
+/// feComponentTransfer の子（直下の SVG の feFuncR・G・B・A の、それぞれ最後のもの。display を見ない）。
+fn funcs(
+    d: &Document<'_>,
+    n: &Node,
+    set: &mut FilterSet<'_>,
+    first: usize,
+    p: &mut Prim,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let input = d.input;
+    let mut last = [NONE; 4];
+    let mut ch = n.first_child;
+    while let Some(c) = d.xml.node(ch) {
+        budget.spend(cost::OP_STEP)?;
+        let at = ch;
+        ch = c.next_sibling;
+        if c.kind != KIND_ELEMENT || c.ns != NS_SVG {
+            continue;
+        }
+        let k = match c.local.of(input) {
+            b"feFuncR" => 0usize,
+            b"feFuncG" => 1,
+            b"feFuncB" => 2,
+            b"feFuncA" => 3,
+            _ => continue,
+        };
+        if let Some(x) = last.get_mut(k) {
+            *x = at;
+        }
+    }
+    for (k, &f) in last.iter().enumerate() {
+        let base = k.saturating_mul(slot::FUNC_STRIDE);
+        // 関数のないチャンネルも既定の値を置く（identity）
+        for s in FUNC {
+            budget.spend(cost::OP_STEP)?;
+            put_default(set.nums.as_mut_slice(), first.saturating_add(base), s);
+        }
+        let Some(c) = d.xml.node(f) else { continue };
+        for a in d.xml.attrs_of(c) {
+            budget.spend(cost::OP_STEP)?;
+            if a.ns != NS_NONE {
+                continue;
+            }
+            let v = d.xml.value(input, a);
+            let name = a.local.of(input);
+            if name == b"type" {
+                if let Some(i) = FUNC_TYPES.iter().position(|x| *x == v)
+                    && let Some(m) = p.modes.get_mut(k)
+                {
+                    *m = u8::try_from(i).unwrap_or(FUNC_IDENTITY);
+                }
+            } else if let Some(s) = FUNC.iter().find(|s| s.name == name) {
+                let shifted = NumSpec { slot: s.slot.saturating_add(u8::try_from(base).unwrap_or(0)), ..*s };
+                read_num(set, first, &shifted, v, p, budget)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 照明の光源（直下の SVG の光源の初めのもの。なければ [`LIGHT_NONE`]）。
+fn light(
+    d: &Document<'_>,
+    n: &Node,
+    set: &mut FilterSet<'_>,
+    first: usize,
+    p: &mut Prim,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let input = d.input;
+    for s in LIGHT {
+        budget.spend(cost::OP_STEP)?;
+        put_default(set.nums.as_mut_slice(), first, s);
+    }
+    let mut ch = n.first_child;
+    while let Some(c) = d.xml.node(ch) {
+        budget.spend(cost::OP_STEP)?;
+        ch = c.next_sibling;
+        if c.kind != KIND_ELEMENT || c.ns != NS_SVG {
+            continue;
+        }
+        let kind = match c.local.of(input) {
+            b"feDistantLight" => LIGHT_DISTANT,
+            b"fePointLight" => LIGHT_POINT,
+            b"feSpotLight" => LIGHT_SPOT,
+            _ => continue,
+        };
+        if let Some(m) = p.modes.get_mut(0) {
+            *m = kind;
+        }
+        for a in d.xml.attrs_of(c) {
+            budget.spend(cost::OP_STEP)?;
+            if a.ns != NS_NONE {
+                continue;
+            }
+            let name = a.local.of(input);
+            if let Some(s) = LIGHT.iter().find(|s| s.name == name) {
+                read_num(set, first, s, d.xml.value(input, a), p, budget)?;
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// 型紙のプリミティブの入力の名前を解く（`SourceGraphic`・`SourceAlpha` を先に、次に前で最も近い result、なければ前の
+/// プリミティブ（初めなら SourceGraphic））。
+#[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
+fn resolve_inputs(
+    d: &Document<'_>,
+    first: u32,
+    count: u32,
+    input_first: usize,
+    set: &mut FilterSet<'_>,
+    names: &mut MVec<'_, ResultName>,
+    pend: &MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let attrs = d.xml.attrs.as_slice();
+    let value = |i: u32| attrs.get(i as usize).map_or(&[][..], |a| d.xml.value(d.input, a));
+    // 名前の順（同じ名前はプリミティブの順：並べ替えは安定）
+    stable_sort_try(budget, names.as_mut_slice(), |a, b| {
+        Ok(bytes_cmp(budget, value(a.attr), value(b.attr))? == core::cmp::Ordering::Less)
+    })?;
+    let ns = names.as_slice();
+    for k in 0..count {
+        budget.spend(cost::OP_STEP)?;
+        let Some(p) = set.prims.get(first.saturating_add(k) as usize).copied() else { break };
+        let default = if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) };
+        for j in 0..p.inputs[1] {
+            budget.spend(cost::OP_STEP)?;
+            let slot_at = p.inputs[0].saturating_add(j) as usize;
+            let Some(&at) = pend.get(slot_at.saturating_sub(input_first)) else { continue };
+            let resolved = if at == NONE {
+                default
+            } else {
+                let v = value(at);
+                if v == b"SourceGraphic" {
+                    IN_SOURCE_GRAPHIC
+                } else if v == b"SourceAlpha" {
+                    IN_SOURCE_ALPHA
+                } else if v.is_empty() {
+                    default
+                } else {
+                    // (名前, 番号) < (v, k) の数：その 1 つ前が同じ名前なら、前で最も近いもの
+                    let i = lower_bound_try(budget, ns, |x| {
+                        Ok(match bytes_cmp(budget, value(x.attr), v)? {
+                            core::cmp::Ordering::Less => true,
+                            core::cmp::Ordering::Equal => x.prim < k,
+                            core::cmp::Ordering::Greater => false,
+                        })
+                    })?;
+                    match i.checked_sub(1).and_then(|i| ns.get(i)) {
+                        Some(x) if x.prim < k && crate::mem::bytes_eq(budget, value(x.attr), v)? => x.prim,
+                        _ => default,
+                    }
+                }
+            };
+            if let Some(x) = set.inputs.get_mut(slot_at) {
+                *x = resolved;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CSS の関数
+
+/// CSS の関数の長さの上限（Chrome の計算した値と同じく ±2²⁵ px で切る。値を有限に保つ）。
+const CSS_LEN_MAX: f64 = 33_554_432.0;
+
+/// CSS の関数の型紙を始める（関数は [`push_css`] で足す）。返すのは型紙の番号。
+pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<u32, Error> {
+    let at = u32::try_from(set.defs.len()).map_err(|_| budget.too_large())?;
+    let first = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?;
+    set.defs.push(FilterDef {
+        region: [0.0; 4],
+        node: NONE,
+        prims: [first, 0],
+        units: UNITS_USER,
+        prim_units: UNITS_USER,
+        pct: 0,
+        kind: FILTER_CSS,
+        later: crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0),
+        pad: [0; 7],
+    })?;
+    Ok(at)
+}
+
+/// CSS の関数 `f`（url でないもの）を型紙 `def` の最後のプリミティブにする（Filter Effects 1 §13 の SVG の式。sRGB）。長さは
+/// 宣言した要素の文字の大きさ `font` で解き、drop-shadow の currentColor は使う要素の `color` で解く。
+pub(crate) fn push_css(
+    set: &mut FilterSet<'_>,
+    def: u32,
+    f: &FilterFn,
+    color: Color,
+    font: (f64, f64),
+    base: &Base,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    budget.spend(cost::OP_STEP)?;
+    let Some(dd) = set.defs.get(def as usize).copied() else { return Ok(()) };
+    let k = dd.prims[1];
+    // 値は読む段で有限と確かめたので、解けないのは f64 のあふれだけ：符号の側の端にする（2 回目のレビュー）
+    let len = |l: Length| {
+        let edge = if l.value < 0.0 { -CSS_LEN_MAX } else { CSS_LEN_MAX };
+        let x = resolve(l, font.0, font.1, base, Axis::Diag).unwrap_or(edge);
+        crate::math::clamp(x, -CSS_LEN_MAX, CSS_LEN_MAX)
+    };
+    let nums_first = set.nums.len();
+    let (kind, modes, color) = match *f {
+        FilterFn::Url { .. } => return Ok(()),
+        FilterFn::Blur(l) => {
+            let s = len(l);
+            set.nums.append_slice(&[s, s])?;
+            (P_BLUR, [0u8; 4], [0.0; 4])
+        }
+        FilterFn::HueRotate(deg) => {
+            set.nums.append_slice(&[1.0, deg])?;
+            (P_COLOR_MATRIX, [MATRIX_HUE_ROTATE, 0, 0, 0], [0.0; 4])
+        }
+        FilterFn::DropShadow { color: c, dx, dy, std } => {
+            let s = len(std);
+            set.nums.append_slice(&[len(dx), len(dy), s, s])?;
+            let c = match c {
+                Some(ColorValue::Color(c)) => c,
+                _ => color,
+            };
+            (P_DROP_SHADOW, [0u8; 4], [f64::from(c.r), f64::from(c.g), f64::from(c.b), f64::from(c.a)])
+        }
+        FilterFn::Amount(a, x) => match a {
+            Amount::Saturate => {
+                set.nums.append_slice(&[1.0, x])?;
+                (P_COLOR_MATRIX, [MATRIX_SATURATE, 0, 0, 0], [0.0; 4])
+            }
+            Amount::Grayscale | Amount::Sepia => {
+                let m = if a == Amount::Grayscale { grayscale(x) } else { sepia(x) };
+                set.nums.push(20.0)?;
+                set.nums.append_slice(&m)?;
+                (P_COLOR_MATRIX, [MATRIX_MATRIX, 0, 0, 0], [0.0; 4])
+            }
+            Amount::Brightness | Amount::Contrast | Amount::Invert | Amount::Opacity => {
+                transfer(set, a, x)?;
+                let rgb = if a == Amount::Opacity {
+                    FUNC_IDENTITY
+                } else if a == Amount::Invert {
+                    FUNC_TABLE
+                } else {
+                    FUNC_LINEAR
+                };
+                let alpha = if a == Amount::Opacity { FUNC_TABLE } else { FUNC_IDENTITY };
+                (P_COMPONENT_TRANSFER, [rgb, rgb, rgb, alpha], [0.0; 4])
+            }
+        },
+    };
+    let count = set.nums.len().saturating_sub(nums_first);
+    let input_at = u32::try_from(set.inputs.len()).map_err(|_| budget.too_large())?;
+    set.inputs.push(if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) })?;
+    // 書いた印は決まった欄すべて
+    let fixed = slots(kind);
+    let set_bits = if fixed == 0 { 0 } else { u32::MAX.checked_shr(32u32.saturating_sub(fixed as u32)).unwrap_or(0) };
+    set.prims.push(Prim {
+        sub: [0.0; 4],
+        color,
+        inputs: [input_at, 1],
+        nums: [
+            u32::try_from(nums_first).map_err(|_| budget.too_large())?,
+            u32::try_from(count).map_err(|_| budget.too_large())?,
+        ],
+        set: set_bits,
+        bad: 0,
+        kind,
+        linear: 0,
+        sub_set: 0,
+        sub_bad: 0,
+        sub_pct: 0,
+        pad: [0; 7],
+        modes,
+    })?;
+    if let Some(x) = set.defs.get_mut(def as usize) {
+        x.prims[1] = k.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// 転送の関数の欄（24）と表を足す：brightness・contrast は R・G・B の linear、invert は R・G・B の表 [a, 1 − a]、opacity は A の
+/// 表 [0, a]（Filter Effects 1 §13）。
+fn transfer(set: &mut FilterSet<'_>, a: Amount, x: f64) -> Result<(), Error> {
+    let first = set.nums.len();
+    for _ in 0..4 {
+        // slope・intercept・amplitude・exponent・offset・表の長さ
+        set.nums.append_slice(&[1.0, 0.0, 1.0, 1.0, 0.0, 0.0])?;
+    }
+    let mut put = |ch: usize, k: usize, v: f64| {
+        if let Some(y) = set.nums.get_mut(first.saturating_add(ch.saturating_mul(slot::FUNC_STRIDE)).saturating_add(k))
+        {
+            *y = v;
+        }
+    };
+    match a {
+        Amount::Brightness => {
+            for ch in 0..3 {
+                put(ch, 0, x);
+            }
+        }
+        Amount::Contrast => {
+            for ch in 0..3 {
+                put(ch, 0, x);
+                put(ch, 1, 0.5 - 0.5 * x);
+            }
+        }
+        Amount::Invert => {
+            for ch in 0..3 {
+                put(ch, slot::FUNC_TABLE_LEN, 2.0);
+            }
+        }
+        _ => put(3, slot::FUNC_TABLE_LEN, 2.0),
+    }
+    match a {
+        Amount::Invert => {
+            for _ in 0..3 {
+                set.nums.append_slice(&[x, 1.0 - x])?;
+            }
+        }
+        Amount::Opacity => set.nums.append_slice(&[0.0, x])?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// grayscale の行列（Filter Effects 1 §13）。
+fn grayscale(a: f64) -> [f64; 20] {
+    let s = 1.0 - a;
+    [
+        0.2126 + 0.7874 * s,
+        0.7152 - 0.7152 * s,
+        0.0722 - 0.0722 * s,
+        0.0,
+        0.0,
+        0.2126 - 0.2126 * s,
+        0.7152 + 0.2848 * s,
+        0.0722 - 0.0722 * s,
+        0.0,
+        0.0,
+        0.2126 - 0.2126 * s,
+        0.7152 - 0.7152 * s,
+        0.0722 + 0.9278 * s,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+    ]
+}
+
+/// sepia の行列（Filter Effects 1 §13）。
+fn sepia(a: f64) -> [f64; 20] {
+    let s = 1.0 - a;
+    [
+        0.393 + 0.607 * s,
+        0.769 - 0.769 * s,
+        0.189 - 0.189 * s,
+        0.0,
+        0.0,
+        0.349 - 0.349 * s,
+        0.686 + 0.314 * s,
+        0.168 - 0.168 * s,
+        0.0,
+        0.0,
+        0.272 - 0.272 * s,
+        0.534 - 0.534 * s,
+        0.131 + 0.869 * s,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+    ]
+}
+
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
+}
+
+#[cfg(test)]
+mod tests;

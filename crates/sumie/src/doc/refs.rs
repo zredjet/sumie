@@ -1182,8 +1182,10 @@ struct Parts<'b> {
 fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budget: &Budget<'_>) -> Result<Refs, Error> {
     let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids } = parts;
     // 要素ごとの木を作る段の重み（並びの節の辺を足す前の、要素の辺の数で）
-    let (weights, globals, groupish) =
+    let (weights, mut globals, groupish, fitems) =
         crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
+    // 参照の辺の数（要素の辺と並びの節の辺。M4 の単位 C）
+    globals.set_edges(u64::from(start.last().copied().unwrap_or(0)).saturating_add(ledges.len() as u64));
     // 並びの節の辺（並びの番号の順）
     let mut list_pos: MVec<'_, u32> = MVec::with_capacity(budget, lists.len())?;
     for l in lists {
@@ -1205,9 +1207,10 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         inherit_bits.as_slice(),
         weights.as_slice(),
         groupish.as_slice(),
+        fitems.as_slice(),
         budget_ref(budget),
     )?;
-    drop((weights, groupish));
+    drop((weights, groupish, fitems));
     let instances = root.instances;
     // 覚えは位置の順（足した順は節の順なので、位置の順になっている）
     let mut exact_notes: MVec<'_, RefNote> = MVec::with_capacity(budget, notes.len())?;
@@ -1248,7 +1251,7 @@ fn attr_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], a: &xml::Attr) -> (&'a [u8], S
 
 /// `switch` の子で条件の属性を照らす要素（Chrome で確かめた：描く要素・入れ物・defs・symbol・mask・pattern・文字の中の
 /// 要素・動き。clipPath と discard は照らさない）。ほかの SVG の要素は条件を照らさずに選ぶ（ADR-103・ADR-104）。
-fn switch_conditional(local: &[u8]) -> bool {
+pub(crate) fn switch_conditional(local: &[u8]) -> bool {
     matches!(
         local,
         b"a" | b"g"
@@ -1605,6 +1608,12 @@ struct Tally {
     groups: u64,
     /// CSS の基本の形の clip-path になりうる要素の数（`groups` と同じに数える。ADR-130）
     shaped: u64,
+    /// filter の並びの項の数の上限の、要素ごとの和（`groups` と同じに数える。filter の効果と CSS の型紙・プリミティブ・入力の
+    /// 上限。M4 の単位 C）
+    filtered: u64,
+    /// CSS の関数のプリミティブの数の欄の数の上限の、要素ごとの和（`filtered` と同じに数える。数の置き場の上限。3 回目の
+    /// レビュー）
+    fnums: u64,
 }
 
 impl Tally {
@@ -1620,6 +1629,8 @@ impl Tally {
         depth: 0,
         groups: 0,
         shaped: 0,
+        filtered: 0,
+        fnums: 0,
     };
 }
 
@@ -1674,12 +1685,13 @@ fn count_instances<'b>(
     inherit_bits: &[u8],
     weights: &[u64],
     groupish: &[u8],
+    fitems: &[crate::doc::weights::FilterCount],
     budget: &'b Budget<'b>,
 ) -> Result<(crate::doc::weights::Expanded, MVec<'b, u8>), Error> {
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
-    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, None, budget)?;
+    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, None, budget)?;
     // 2 度目に要るのは取り除いた辺の行き先の 1 度目の数だけ（1 度目の表を先に捨てて確保の山を小さくする）
     let mut targets: MVec<'_, u32> = MVec::new(budget);
     for e in edges {
@@ -1734,7 +1746,7 @@ fn count_instances<'b>(
         edges,
         n,
     };
-    let second = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, Some(&prev), budget)?;
+    let second = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, Some(&prev), budget)?;
     let root = second.as_slice().first().copied().unwrap_or(Tally::ZERO);
     // 型紙にする clipPath・mask とそこへの道：数えが届いた要素の clip-path・mask の参照の行き先（ADR-123）
     let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
@@ -1850,6 +1862,8 @@ fn count_instances<'b>(
         shapes: cap_add(root.paints, template_paints),
         groups: root.groups,
         clip_shapes: root.shaped,
+        filtered: root.filtered,
+        filter_nums: root.fnums,
         basic: root.basic,
         depth: root.depth,
     };
@@ -1944,6 +1958,7 @@ fn count_pass<'b>(
     inherit_bits: &[u8],
     weights: &[u64],
     groupish: &[u8],
+    fitems: &[crate::doc::weights::FilterCount],
     prev: Option<&Prev<'_>>,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, Tally>, Error> {
@@ -1990,6 +2005,8 @@ fn count_pass<'b>(
                         .saturating_add(u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 4 != 0)),
                     shaped: u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 2 != 0)
                         .saturating_add(u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 4 != 0)),
+                    filtered: u64::from(fitems.get(i as usize).map_or(0, |f| f.items)),
+                    fnums: u64::from(fitems.get(i as usize).map_or(0, |f| f.nums)),
                 }
             }
         }
@@ -2010,6 +2027,8 @@ fn count_pass<'b>(
             a.count = cap_add(a.count, t.count);
             a.groups = cap_add(a.groups, t.groups);
             a.shaped = cap_add(a.shaped, t.shaped);
+            a.filtered = cap_add(a.filtered, t.filtered);
+            a.fnums = cap_add(a.fnums, t.fnums);
             a.work = cap_add(a.work, t.work);
             a.basic = cap_add(a.basic, t.basic);
             a.paints = cap_add(a.paints, t.paints);
@@ -2032,6 +2051,8 @@ fn count_pass<'b>(
             a.count = cap_add(a.count, cap_mul(t.count, built));
             a.groups = cap_add(a.groups, cap_mul(t.groups, built));
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
+            a.filtered = cap_add(a.filtered, cap_mul(t.filtered, built));
+            a.fnums = cap_add(a.fnums, cap_mul(t.fnums, built));
             a.work = cap_add(a.work, cap_mul(t.work, built));
             a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.count = cap_add(a.count, cap_mul(ctx, mult2));
@@ -2043,6 +2064,8 @@ fn count_pass<'b>(
             a.count = cap_add(a.count, cap_mul(t.count, built));
             a.groups = cap_add(a.groups, cap_mul(t.groups, built));
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
+            a.filtered = cap_add(a.filtered, cap_mul(t.filtered, built));
+            a.fnums = cap_add(a.fnums, cap_mul(t.fnums, built));
             a.work = cap_add(a.work, cap_mul(t.work, built));
             a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.mpaint = cap_add(a.mpaint, cap_mul(t.count, mult2));
@@ -2051,6 +2074,8 @@ fn count_pass<'b>(
             a.count = cap_add(a.count, cap_mul(t.count, mult));
             a.groups = cap_add(a.groups, cap_mul(t.groups, mult));
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
+            a.filtered = cap_add(a.filtered, cap_mul(t.filtered, mult));
+            a.fnums = cap_add(a.fnums, cap_mul(t.fnums, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             // clip・mask の中身の節の参照ごとの写し（木を作る段が平らにして足す。型紙そのものは型紙ごとに 1 度だけ、根の印を

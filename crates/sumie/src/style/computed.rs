@@ -208,6 +208,8 @@ pub(crate) struct Computed {
     /// `clip-path` の url でも none でもない値の宣言の場所（CSS の基本の形。木を作る段が読む。`-webkit-clip-path` のものは
     /// 持たない：描かない。受け継がない。`inherit` は親の値。ADR-130）
     pub(crate) clip_shape: CDecl,
+    /// `filter` の none でない値の宣言の場所（url と関数の並び。木を作る段が読む。受け継がない。`inherit` は親の値。M4 の単位 C）
+    pub(crate) filter: CDecl,
     /// filter のプリミティブの色（flood-color・flood-opacity・lighting-color。受け継がない。M4 の単位 B）
     pub(crate) fe: FeColors,
 }
@@ -220,7 +222,9 @@ pub(crate) struct CDecl {
     pub(crate) span: Span,
     pub(crate) src: u8,
     pub(crate) set: u8,
-    pub(crate) pad: [u8; 6],
+    /// 宣言の出どころ（`cascade::ORIGIN_ATTR` などの値。プレゼンテーション属性の値は単位のない長さを受ける）
+    pub(crate) origin: u8,
+    pub(crate) pad: [u8; 5],
     pub(crate) font_size: f64,
     pub(crate) line_height: f64,
 }
@@ -228,8 +232,15 @@ pub(crate) struct CDecl {
 impl Plain for CDecl {}
 
 impl CDecl {
-    pub(crate) const NONE: CDecl =
-        CDecl { span: Span { start: 0, end: 0 }, src: 0, set: 0, pad: [0; 6], font_size: 0.0, line_height: 0.0 };
+    pub(crate) const NONE: CDecl = CDecl {
+        span: Span { start: 0, end: 0 },
+        src: 0,
+        set: 0,
+        origin: 0,
+        pad: [0; 5],
+        font_size: 0.0,
+        line_height: 0.0,
+    };
 }
 
 /// `mask-mode`（[`Computed::mask_mode`]）：match-source（mask の要素の mask-type）・alpha・luminance。
@@ -534,6 +545,7 @@ impl Computed {
             mask_url: CPaint::NONE,
             markers: MarkerUrls::NONE,
             clip_shape: CDecl::NONE,
+            filter: CDecl::NONE,
             fe: FeColors::INITIAL,
         }
     }
@@ -978,6 +990,7 @@ pub(crate) fn compute(
         clip_url: CPaint::NONE,
         mask_url: CPaint::NONE,
         clip_shape: CDecl::NONE,
+        filter: CDecl::NONE,
         fe: FeColors::INITIAL,
         ..*parent
     };
@@ -1694,11 +1707,29 @@ fn effects(
                     span: s.value,
                     src: s.src,
                     set: 1,
-                    pad: [0; 6],
+                    origin: 0,
+                    pad: [0; 5],
                     font_size: c.font_size,
                     line_height: c.line_height,
                 },
                 None => CDecl::NONE,
+            };
+        }
+        // filter の none でない値の宣言の場所（url だけの値も。受け継ぐなら親の場所。M4 の単位 C）
+        if bit == FX_FILTER {
+            c.filter = match wide(s) {
+                Some(true) => parent.filter,
+                Some(false) => CDecl::NONE,
+                None if none_only(s)? => CDecl::NONE,
+                None => CDecl {
+                    span: s.value,
+                    src: s.src,
+                    set: 1,
+                    origin: s.origin,
+                    pad: [0; 5],
+                    font_size: c.font_size,
+                    line_height: c.line_height,
+                },
             };
         }
     }

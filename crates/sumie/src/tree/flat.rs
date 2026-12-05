@@ -550,12 +550,17 @@ struct Ctx<'a> {
     each: &'a [u32],
 }
 
-/// 層の要らない clip の群か（不透明度 1・混ぜ方なし・mask なし・部分木に様式の混ぜ方がない（隔てだけの群も据える）で、clip が
-/// CSS の基本の形か和の型の clipPath）。
+/// 層の要らない clip の群か（不透明度 1・混ぜ方なし・mask なし・filter なし・部分木に様式の混ぜ方がない（隔てだけの群も
+/// 据える）で、clip が CSS の基本の形か和の型の clipPath）。
 /// Chrome は層を作らず、clip を描くたびに掛ける（ADR-131）。
 fn clip_only(g: &Group, cx: Ctx<'_>) -> bool {
     // 隔ては、部分木に様式で混ぜ方があるときだけ層が要る（混ぜ方のある clip の群も隔てる：Chrome と同じ）
-    if g.mask != NONE || g.opacity < 1.0 || g.blend != crate::style::computed::BLEND_NORMAL || g.sblend != 0 {
+    if g.mask != NONE
+        || g.opacity < 1.0
+        || g.blend != crate::style::computed::BLEND_NORMAL
+        || g.sblend != 0
+        || g.filters[1] > 0
+    {
         return false;
     }
     match cx.effects.get(g.clip as usize) {

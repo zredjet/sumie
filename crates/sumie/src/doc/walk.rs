@@ -920,8 +920,10 @@ fn viewport_of(
         // marker の ADR-165 (1) と同じ形。C6 の 3 回目のレビュー）
         (Some(w), Some(h)) => {
             // 切って自分の clip-path・mask がある形：自分の効果が効けば Chrome は切らずに切らない形と同じに描くので、同じ変形で子を
-            // 描き、幅 0 の表示の領域（全部を切る）を渡す。木を作る段は自分の効果が引ければ切り取りを外す（C6 の 5 回目のレビュー）
-            let own = clips && (comp.clip_set() || comp.mask_set());
+            // 描き、幅 0 の表示の領域（全部を切る）を渡す。木を作る段は自分の効果が引ければ切り取りを外す（C6 の 5 回目のレビュー）。
+            // none でない filter も同じ：Chrome はフィルタを描き、引けた url か blur()・drop-shadow() なら子を切らずに描く（木を作る
+            // 段が切り取りを作らない）。色だけの関数・引けない url なら全部を切る（M4 の単位 C の 2 回目のレビュー）
+            let own = clips && (comp.clip_set() || comp.mask_set() || comp.filter.set != 0);
             if clips && !own {
                 v.rendered = false;
             } else if bad_w || bad_h {
