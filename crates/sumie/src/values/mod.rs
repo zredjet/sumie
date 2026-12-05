@@ -10,9 +10,11 @@
 
 #![allow(dead_code, reason = "値そのものは木を作る段（M2）から使う。M1 は形の確かめだけ")]
 
+pub(crate) mod filter;
 pub(crate) mod names;
 pub(crate) mod path;
 pub(crate) mod shape;
+pub(crate) mod svgnum;
 
 use crate::budget::Budget;
 use crate::cost;

@@ -34,8 +34,8 @@ pub(crate) enum Parsed {
     Error(usize),
 }
 
-/// 走査（読むバイトを塊ずつ払う）。
-struct Scanner<'s, 'b> {
+/// 走査（読むバイトを塊ずつ払う）。filter のプリミティブの数の属性（`values::svgnum`）も使う。
+pub(crate) struct Scanner<'s, 'b> {
     s: &'s [u8],
     i: usize,
     meter: ScanMeter,
@@ -43,25 +43,40 @@ struct Scanner<'s, 'b> {
 }
 
 /// SVG 2 の wsp。
-fn is_wsp(b: u8) -> bool {
+pub(crate) fn is_wsp(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
 }
 
 impl<'s, 'b> Scanner<'s, 'b> {
-    fn new(s: &'s [u8], budget: &'b Budget<'b>) -> Scanner<'s, 'b> {
+    pub(crate) fn new(s: &'s [u8], budget: &'b Budget<'b>) -> Scanner<'s, 'b> {
         Scanner { s, i: 0, meter: ScanMeter::new(0, s.len()), budget }
     }
 
-    fn at(&mut self, j: usize) -> Result<Option<u8>, Error> {
+    /// 今の位置。
+    pub(crate) fn pos(&self) -> usize {
+        self.i
+    }
+
+    /// 今の位置を `j` にする（`j` までのバイトは読んで払ったもの）。
+    pub(crate) fn set_pos(&mut self, j: usize) {
+        self.i = j;
+    }
+
+    /// 終わりか。
+    pub(crate) fn at_end(&mut self) -> Result<bool, Error> {
+        Ok(self.at(self.i)?.is_none())
+    }
+
+    pub(crate) fn at(&mut self, j: usize) -> Result<Option<u8>, Error> {
         self.meter.pay(self.budget, j)?;
         Ok(self.s.get(j).copied())
     }
 
-    fn digit_at(&mut self, j: usize) -> Result<Option<u8>, Error> {
+    pub(crate) fn digit_at(&mut self, j: usize) -> Result<Option<u8>, Error> {
         Ok(self.at(j)?.filter(u8::is_ascii_digit))
     }
 
-    fn skip_wsp(&mut self) -> Result<(), Error> {
+    pub(crate) fn skip_wsp(&mut self) -> Result<(), Error> {
         while self.at(self.i)?.is_some_and(is_wsp) {
             self.i = self.i.saturating_add(1);
         }
@@ -69,7 +84,7 @@ impl<'s, 'b> Scanner<'s, 'b> {
     }
 
     /// 引数の間の区切り（`wsp* ","? wsp*`）を飛ばす。`,` を飛ばしたら真。
-    fn skip_comma_wsp(&mut self) -> Result<bool, Error> {
+    pub(crate) fn skip_comma_wsp(&mut self) -> Result<bool, Error> {
         self.skip_wsp()?;
         let comma = self.at(self.i)? == Some(b',');
         if comma {
@@ -93,7 +108,7 @@ impl<'s, 'b> Scanner<'s, 'b> {
     }
 
     /// 数を読む（数でないか有限でなければ None で、進まない）。
-    fn number(&mut self) -> Result<Option<f64>, Error> {
+    pub(crate) fn number(&mut self) -> Result<Option<f64>, Error> {
         let i0 = self.i;
         let mut j = i0;
         let mut d = NumScan::default();
