@@ -1420,6 +1420,12 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
         && a.dashes.as_slice() == b.dashes.as_slice()
         && a.images.as_slice() == b.images.as_slice()
         && a.image_px.as_slice() == b.image_px.as_slice()
+        && a.markers.as_slice() == b.markers.as_slice()
+        && a.marker_uses.as_slice() == b.marker_uses.as_slice()
+        && a.filters.as_slice() == b.filters.as_slice()
+        && a.prims.as_slice() == b.prims.as_slice()
+        && a.prim_inputs.as_slice() == b.prim_inputs.as_slice()
+        && a.prim_nums.as_slice() == b.prim_nums.as_slice()
         && a.report.warnings().eq(b.report.warnings())
         && a.report.unread_refs().eq(b.report.unread_refs())
         && a.report.image_decoder() == b.report.image_decoder()
@@ -1603,6 +1609,11 @@ pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
                     if wa.work > est.work || wa.peak > est.peak_bytes {
                         return out(Check::Violation("木を作る段の見積もりが断るまでの実際を下回る"), &m, false);
                     }
+                    // まだ描かない filter で断ったなら、断らずに作る道（描く段に渡る filter の型紙と群）も見積もりに収まる
+                    // （M4 の単位 C）
+                    if let Some(v) = filter_unrefused(&d, res, x, &est, &mut m) {
+                        return out(Check::Violation(v), &m, false);
+                    }
                     let mut w = Watch::default();
                     let v = d.build_limited(res, &Never, &mut w);
                     m.stage(&w, 0);
@@ -1615,6 +1626,62 @@ pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
             }
         }
         _ => out(Check::Violation("同じ入力で結果が違う"), &m, false),
+    }
+}
+
+/// まだ描かない filter で断った文書を、断らずに作って確かめる（手間・山・結果 ≤ 見積もり、勘定が崩れない、2 度作って同じ、
+/// 見積もりを上限にして作っても同じ。違反の文を返す。M4 の単位 C）。
+fn filter_unrefused(
+    d: &crate::Document<'_>,
+    res: &crate::Resources<'_>,
+    refused: &Error,
+    est: &crate::Estimate,
+    m: &mut Live,
+) -> Option<&'static str> {
+    use crate::error::{Feature, Later};
+    if !matches!(refused, Error::Unsupported(u) if u.feature == Feature::NotYet(Later::Filter)) {
+        return None;
+    }
+    let run = |m: &mut Live, limit: Option<&crate::Estimate>| {
+        let mut w = crate::doc::Watch::default();
+        let t = d.build_watch_filters(res, &Never, &mut w, limit);
+        m.stage(&w, t.as_ref().map_or(0, |t| t.held_bytes()));
+        (t, w)
+    };
+    let (a, wa) = run(m, None);
+    let (b, wb) = run(m, None);
+    if broken(&wa) {
+        return Some("filter を断らずに作る段の勘定が崩れた");
+    }
+    if wa != wb {
+        return Some("同じ入力で filter を断らずに作る段の勘定が違う");
+    }
+    if wa.work > est.work || wa.peak > est.peak_bytes {
+        return Some("filter を断らずに作る段の見積もりが実際を下回る");
+    }
+    let (c, _) = run(m, Some(est));
+    match (a, b, c) {
+        (Ok(t), Ok(u), Ok(v)) => {
+            if t.held_bytes() > est.result_bytes {
+                Some("filter を断らずに作る木の見積もりが実際を下回る")
+            } else if !same_tree(&t, &u) {
+                Some("同じ入力で filter を断らずに作る木が違う")
+            } else if !same_tree(&t, &v) {
+                Some("filter を断らずに見積もりの上限で作ると違う")
+            } else {
+                None
+            }
+        }
+        (Err(x), Err(y), Err(z)) if x == y && y == z => match x {
+            // 断らずに作っても、ほかのまだ描かないものとデコーダの上限（見積もりの約束の外。ADR-172 (2)）では断る
+            Error::Unsupported(_)
+            | Error::Invalid(_)
+            | Error::Limit(crate::error::LimitError {
+                resource: Resource::ImageDecoder, stage: Stage::Build, ..
+            }) => None,
+            _ => Some("filter を断らずに作ると上限か中止で断った"),
+        },
+        _ => Some("同じ入力で filter を断らずに作る結果が違う"),
     }
 }
 

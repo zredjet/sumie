@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+<rect id="a" width="20" height="20" fill="red" filter="url(#f) invert(1)"/>
+<filter id="f"><feImage xlink:href="#a"/><feOffset dx="2"/></filter>
+<g id="g"><rect width="5" height="5" filter="url(#h)"/></g>
+<filter id="h" filterUnits="userSpaceOnUse" x="0" y="0" width="40" height="40"><feImage xlink:href="#g" x="0" y="0" width="10" height="10"/></filter>
+</svg>

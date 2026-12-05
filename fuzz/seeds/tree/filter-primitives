@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+<rect id="q" width="3" height="3" fill="blue"/>
+<filter id="p" color-interpolation-filters="sRGB">
+<feGaussianBlur stdDeviation="1 2" edgeMode="wrap" result="b"/>
+<feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>
+<feColorMatrix type="hueRotate" values="30" in="b"/>
+<feComponentTransfer><feFuncR type="table" tableValues="0 .5 1"/><feFuncG type="gamma" amplitude="2" exponent="3" offset=".1"/><feFuncA type="discrete" tableValues="0 1"/><feFuncR type="linear" slope="2"/></feComponentTransfer>
+<feMerge result="m"><feMergeNode in="b"/><feMergeNode/><feMergeNode in="SourceAlpha"/></feMerge>
+<feConvolveMatrix order="3" kernelMatrix="0 1 0 1 -4 1 0 1 0" divisor="2" bias=".1" targetX="1" preserveAlpha="true"/>
+<feMorphology operator="dilate" radius="1 2"/>
+<feDiffuseLighting surfaceScale="2" diffuseConstant="1.5" lighting-color="#ff0"><feDistantLight azimuth="45" elevation="30"/><fePointLight x="1"/></feDiffuseLighting>
+<feSpecularLighting specularExponent="20" style="display:none"><feSpotLight x="1" y="2" z="3" pointsAtX="4" limitingConeAngle="30"/></feSpecularLighting>
+<feTurbulence baseFrequency=".05 .1" numOctaves="3" seed="7" type="fractalNoise" stitchTiles="stitch"/>
+<feDisplacementMap in="m" in2="b" scale="5" xChannelSelector="R" yChannelSelector="A"/>
+<feTile x="1" y="1%" width="10" height="5em"/>
+<feDropShadow dx="1" dy="2" stdDeviation="1" flood-color="blue"/>
+<feBlend mode="multiply" in2="b"/>
+<feImage xlink:href="#q" preserveAspectRatio="xMidYMid slice"/>
+<banana/>
+</filter>
+<rect id="r" width="20" height="20" fill="red" filter="url(#p)"/>
+</svg>
