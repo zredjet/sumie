@@ -374,6 +374,11 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
     子ごとか）は型紙の印と自身の clip-path の鎖で平らにする段が決める（ADR-125）。CSS の基本の形の clip-path は要素ごとに
     clip の節を 1 つ持ち（持ち主は番兵）、効果が節の番号で指す（参照の箱は塗りの箱・線の箱・表示の領域。ADR-130）。層の
     要らない群の和の型の clip は、群を開くときに被覆を据え（`OP_CLIP_SET`・`OP_CLIP_POP`）、描く先への書き込みごとに掛ける（ADR-131）
+  - M4 の C1 の形（ADR-201）：参照される filter の要素は、木を作る段の初めに 1 度ずつ型紙（`Tree::filters` の `FilterDef`：
+    領域・単位・% の印・プリミティブの範囲）にし、プリミティブは平らな表（`Tree::prims` の `Prim`：種類・色の空間・部分領域・
+    言葉の属性・色。入力は `prim_inputs`、数は `prim_nums` の範囲）に置く。CSS の関数の続き（url で区切った一続き）は、使う要素の
+    続きごとに 1 つの CSS の型紙にする。filter を持つ群は `filters`（`Tree::effects` の範囲。種類 `TEMPLATE_FILTER`。効果は外接矩形・変形と、
+    userSpaceOnUse の % の基準の表示の領域を持つ）を指す。平らにする段・計画・描く段は D2 から（それまでは断る）
 - 幾何（パスのデータ）は別の置き場に詰め、use で展開した節は同じ `PathId` を指す（写さない）
 - clipPath・mask・pattern・marker・filter の中身は、それぞれ木の中の部分の範囲として持ち、参照は番号で指す。marker の中身は
   marker の要素ごとに 1 度だけ型紙（中身の座標系は viewBox の座標）にし、付けた節は付けた記録（`MarkerUse`：start・mid・end の
