@@ -727,15 +727,50 @@ fn img_tag(path: &Path, label: &str, w: u32, h: u32) -> String {
     )
 }
 
+/// 照らしの組の名前と文書の頭（m3・m4 で共有する）。
+pub(crate) struct SetText {
+    /// 組の名前（`m3`・`m4`）。絵・頁・結果の置き場の名前に使う
+    pub(crate) key: &'static str,
+    /// README.md の頭（見出しと説明。Chrome の版の前まで）
+    pub(crate) intro: &'static str,
+    /// 頁の題と見出し
+    pub(crate) page_title: &'static str,
+    pub(crate) page_heading: &'static str,
+}
+
+const M3_TEXT: SetText = SetText {
+    key: "m3",
+    intro: "# M3 の照らし（試しの SVG）\n\n`cargo run -p sumie-tools --release -- probe --set m3` が作って描いた結果（roadmap M3 の依頼文。\
+         ADR-113 (9)）。resvg は Kura の設定の 0.48.1（画像は描かない）、Chrome はヘッドレス（`--disable-gpu`）。試しの SVG は\n\
+         このリポジトリのために書いたもの（MIT OR Apache-2.0）。絵を並べた頁は `local/decide/m3-diff-examples.html`（git の外）。\n\n\
+         絵の試しの差は乗算済みの RGBA8 の成分の差：最大・平均・同じ画素の割合・どの成分も ±1 の内の割合・8/255 を超える画素の割合。\
+         「候補」は道具の中で画素ごとに求めた式（`crates/sumie-tools/src/probe_m3.rs`・`probe_m3_cases.rs`・`probe_m3_more.rs`）。\n",
+    page_title: "M3 の差の例",
+    page_heading: "M3 の差の例（resvg・Chrome・候補の式）",
+};
+
 /// `filter` があれば名前にそれを含む試しだけを描き、表は `local/probe/m3-filter.md` に書く（README と頁は書き換えない）。
 pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> {
+    run_set(&M3_TEXT, crate::probe_m3_cases::shots(), crate::probe_m3_cases::points(), out, root, filter)
+}
+
+/// 絵の試しと点の試しを描いて、表・頁・結果を書く。
+pub(crate) fn run_set(
+    text: &SetText,
+    shots: Vec<Shot>,
+    points: Vec<crate::probe::Probe>,
+    out: &Path,
+    root: &Path,
+    filter: Option<&str>,
+) -> Result<(), String> {
+    let key = text.key;
     let keep = |name: &str| filter.is_none_or(|f| name.contains(f));
-    let shots: Vec<Shot> = crate::probe_m3_cases::shots().into_iter().filter(|s| keep(s.name)).collect();
-    let points: Vec<_> = crate::probe_m3_cases::points().into_iter().filter(|p| keep(p.name)).collect();
+    let shots: Vec<Shot> = shots.into_iter().filter(|s| keep(s.name)).collect();
+    let points: Vec<_> = points.into_iter().filter(|p| keep(p.name)).collect();
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let imgdir = root.join("local/decide/m3");
+    let imgdir = root.join(format!("local/decide/{key}"));
     std::fs::create_dir_all(&imgdir).map_err(|e| e.to_string())?;
-    let work = root.join(format!("local/probe/work-m3-{}", std::process::id()));
+    let work = root.join(format!("local/probe/work-{key}-{}", std::process::id()));
     let chrome = Chrome::find().ok();
     let version = chrome.as_ref().map(|c| c.version.clone()).unwrap_or_else(|| "（Chrome がない）".into());
 
@@ -788,22 +823,19 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
     });
     let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
 
-    let mut md = String::from(
-        "# M3 の照らし（試しの SVG）\n\n`cargo run -p sumie-tools --release -- probe --set m3` が作って描いた結果（roadmap M3 の依頼文。\
-         ADR-113 (9)）。resvg は Kura の設定の 0.48.1（画像は描かない）、Chrome はヘッドレス（`--disable-gpu`）。試しの SVG は\n\
-         このリポジトリのために書いたもの（MIT OR Apache-2.0）。絵を並べた頁は `local/decide/m3-diff-examples.html`（git の外）。\n\n\
-         絵の試しの差は乗算済みの RGBA8 の成分の差：最大・平均・同じ画素の割合・どの成分も ±1 の内の割合・8/255 を超える画素の割合。\
-         「候補」は道具の中で画素ごとに求めた式（`crates/sumie-tools/src/probe_m3.rs`・`probe_m3_cases.rs`・`probe_m3_more.rs`）。\n",
-    );
+    let mut md = String::from(text.intro);
     let _ = writeln!(md, "\nChrome：{version}\n");
-    let mut html = String::from(
-        "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>M3 の差の例</title><style>\
+    let mut html =
+        format!("<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>{}</title>", text.page_title);
+    html.push_str(
+        "<style>\
          body{font:14px/1.5 system-ui,sans-serif;margin:16px;background:#fff;color:#111}\
          section{border-top:1px solid #ccc;padding:8px 0}figure{display:inline-block;margin:4px 8px 4px 0;vertical-align:top}\
          img{image-rendering:pixelated;background:repeating-conic-gradient(#ddd 0 25%,#fff 0 50%) 0 0/16px 16px;border:1px solid #999}\
          figcaption{font-size:12px;max-width:260px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 6px;font-size:12px}\
-         </style></head><body><h1>M3 の差の例（resvg・Chrome・候補の式）</h1>",
+         </style></head><body>",
     );
+    let _ = write!(html, "<h1>{}</h1>", text.page_heading);
     let _ = write!(html, "<p>Chrome：{version}。差は乗算済みの RGBA8。</p>");
     let mut lines = String::new();
     let mut group = "";
@@ -981,15 +1013,15 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
     let _ = write!(html, "</table></body></html>");
     let _ = std::fs::remove_dir_all(&work);
     if filter.is_some() {
-        let part = root.join("local/probe/m3-filter.md");
+        let part = root.join(format!("local/probe/{key}-filter.md"));
         std::fs::write(&part, md).map_err(|e| e.to_string())?;
         println!("{} を書いた（絞り込み）", part.display());
         return Ok(());
     }
     std::fs::write(out.join("README.md"), md).map_err(|e| e.to_string())?;
-    let page = root.join("local/decide/m3-diff-examples.html");
+    let page = root.join(format!("local/decide/{key}-diff-examples.html"));
     std::fs::write(&page, html).map_err(|e| e.to_string())?;
-    let res = root.join("local/probe/result-m3.jsonl");
+    let res = root.join(format!("local/probe/result-{key}.jsonl"));
     std::fs::create_dir_all(res.parent().ok_or("親がない")?).map_err(|e| e.to_string())?;
     std::fs::write(&res, lines).map_err(|e| e.to_string())?;
     println!("{}・{}・{} を書いた", out.join("README.md").display(), page.display(), res.display());

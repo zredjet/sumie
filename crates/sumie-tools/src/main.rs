@@ -23,6 +23,8 @@ mod probe_m2;
 mod probe_m3;
 mod probe_m3_cases;
 mod probe_m3_more;
+mod probe_m4;
+mod probe_m4_cases;
 mod sizes;
 mod values;
 mod wellformed;
@@ -45,7 +47,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
   oracle-lock --kura <Kura の Cargo.lock> --rev <コミット>                 照合の相手の依存の版を Kura と照らして記録する
-  probe [--set m1|m2|m3] [--out tests/svg/m1-probe]                       範囲を決める試しを resvg・Chrome で描いて表にする（m3 は候補の式とも比べる）
+  probe [--set m1|m2|m3|m4] [--out tests/svg/m1-probe] [--filter 名の一部]  範囲を決める試しを resvg・Chrome で描いて表にする（m3・m4 は候補の式とも比べる。--out は表と SVG の置き場だけで、絵・頁・結果は local/ に書く）
   wellformed [--root corpus] [--kura-fuzz <dir>] [--mutate N]            XML の整形式の厳しさを roxmltree と照らす
   sizes [--root corpus] [--out local/sizes] [--fonts none]                受ける・断ると大きさを resvg と照らす（FR-OUT-02・NFR-10）
   latency [--scale N] [--filter …]                                       敵対的な入力で、ns／単位と中止を読む間の最大を測る
