@@ -365,7 +365,6 @@ pub(crate) const PROPS: &[Prop] = &[
     // Chrome が SVG の要素に効かせる接頭辞つきの効果（CSS のプロパティとしてだけ。まだ描かないので、none でなければ
     // NotYet。ADR-101）
     p(b"-webkit-clip-path", false, false, Kind::ClipPath),
-    p(b"-webkit-filter", false, false, Kind::Filter),
     p(b"-webkit-logical-height", false, false, Kind::CssBox(BoxRule::Logical)),
     p(b"-webkit-logical-width", false, false, Kind::CssBox(BoxRule::Logical)),
     p(b"-webkit-margin-after", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
@@ -596,6 +595,8 @@ const ALIASES: &[(&[u8], &[u8])] = &[
     (b"-webkit-transform", b"transform"),
     (b"-webkit-transform-origin", b"transform-origin"),
     (b"-webkit-mask-image", b"mask-image"),
+    // filter の別名（Chrome と同じ。カスケードの勝ち負けも filter と同じ。M4 の単位 B）
+    (b"-webkit-filter", b"filter"),
 ];
 
 /// 番号のプロパティ。

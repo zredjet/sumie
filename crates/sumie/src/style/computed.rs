@@ -208,6 +208,8 @@ pub(crate) struct Computed {
     /// `clip-path` の url でも none でもない値の宣言の場所（CSS の基本の形。木を作る段が読む。`-webkit-clip-path` のものは
     /// 持たない：描かない。受け継がない。`inherit` は親の値。ADR-130）
     pub(crate) clip_shape: CDecl,
+    /// filter のプリミティブの色（flood-color・flood-opacity・lighting-color。受け継がない。M4 の単位 B）
+    pub(crate) fe: FeColors,
 }
 
 /// 宣言の場所（置き場 `src` と値の範囲。`set` が 0 ならない）と、宣言した要素の文字の大きさ・行の高さ（em などは宣言した
@@ -376,6 +378,9 @@ pub(crate) struct LineStyle {
     pub(crate) clip_rule: u8,
     /// color-interpolation: linearRGB（受け継ぐ。mask とグラデーションが読む。ADR-114 (2)）
     pub(crate) interp_linear: u8,
+    /// color-interpolation-filters: linearRGB（受け継ぐ。初期の値。`auto` と sRGB は 0。filter のプリミティブが読む。ADR-198 (1)(a)。
+    /// M4 の単位 B）
+    pub(crate) filters_linear: u8,
 }
 
 impl Plain for LineStyle {}
@@ -402,6 +407,48 @@ impl MarkerUrls {
         MarkerUrls { href: [Span { start: 0, end: 0 }; 3], src: [0; 3], escaped: [0; 3], set: [0; 3], pad: [0; 3] };
 }
 
+/// filter のプリミティブの色（[`Computed::fe`]。受け継がない。`inherit` は親の計算した値。M4 の単位 B）。`currentColor` は
+/// 計算した値でも印のまま受け継ぎ、使う要素の `color` で解く（Chrome と同じ。共有のメモの m4-unitB-design-notes.md）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FeColors {
+    /// `flood-color`（初期の値は黒）
+    pub(crate) flood: Color,
+    /// `lighting-color`（初期の値は白）
+    pub(crate) lighting: Color,
+    /// `flood-opacity`（0〜1。初期の値は 1）
+    pub(crate) flood_opacity: f64,
+    /// currentColor の印（[`FE_FLOOD_CURRENT`]・[`FE_LIGHTING_CURRENT`]）
+    pub(crate) current: u8,
+    pub(crate) pad: [u8; 7],
+}
+
+impl Plain for FeColors {}
+
+/// [`FeColors::current`]：flood-color・lighting-color が currentColor。
+pub(crate) const FE_FLOOD_CURRENT: u8 = 1;
+pub(crate) const FE_LIGHTING_CURRENT: u8 = 2;
+
+impl FeColors {
+    pub(crate) const INITIAL: FeColors = FeColors {
+        flood: Color::BLACK,
+        lighting: Color { r: 255.0, g: 255.0, b: 255.0, a: 1.0 },
+        flood_opacity: 1.0,
+        current: 0,
+        pad: [0; 7],
+    };
+
+    /// 使う flood-color（currentColor を要素の `color` で解く）。
+    pub(crate) fn used_flood(&self, color: Color) -> Color {
+        if self.current & FE_FLOOD_CURRENT != 0 { color } else { self.flood }
+    }
+
+    /// 使う lighting-color（currentColor を要素の `color` で解く）。
+    pub(crate) fn used_lighting(&self, color: Color) -> Color {
+        if self.current & FE_LIGHTING_CURRENT != 0 { color } else { self.lighting }
+    }
+}
+
 /// marker を描く位置（[`LineStyle::markers_at`]）：塗りと線のあと・前・間。
 pub(crate) const MARKERS_LAST: u8 = 0;
 pub(crate) const MARKERS_FIRST: u8 = 1;
@@ -424,6 +471,7 @@ impl LineStyle {
         non_scaling: 0,
         clip_rule: 0,
         interp_linear: 0,
+        filters_linear: 1,
     };
 }
 
@@ -486,6 +534,7 @@ impl Computed {
             mask_url: CPaint::NONE,
             markers: MarkerUrls::NONE,
             clip_shape: CDecl::NONE,
+            fe: FeColors::INITIAL,
         }
     }
 
@@ -520,6 +569,10 @@ pub(crate) struct PropIds {
     fill_rule: Option<PropertyId>,
     clip_rule: Option<PropertyId>,
     color_interpolation: Option<PropertyId>,
+    color_interpolation_filters: Option<PropertyId>,
+    flood_color: Option<PropertyId>,
+    flood_opacity: Option<PropertyId>,
+    lighting_color: Option<PropertyId>,
     linecap: Option<PropertyId>,
     linejoin: Option<PropertyId>,
     miterlimit: Option<PropertyId>,
@@ -540,8 +593,9 @@ pub(crate) struct PropIds {
     markers: [Option<PropertyId>; 3],
     blend: Option<PropertyId>,
     isolation: Option<PropertyId>,
-    /// 接頭辞つきの効果と `-webkit-mask-box-image`（none でなければまだ描かない。ADR-101）
-    prefixed: [Option<PropertyId>; 4],
+    /// 接頭辞つきの効果と `-webkit-mask-box-image`（none でなければまだ描かない。ADR-101。`-webkit-filter` は M4 の単位 B から
+    /// filter の別名）
+    prefixed: [Option<PropertyId>; 3],
     /// CSS の個別の変形と offset-path・offset（none でなければまだ描かない）
     css_transform: [Option<PropertyId>; 5],
     content_visibility: Option<PropertyId>,
@@ -572,6 +626,10 @@ impl PropIds {
             fill_rule: lookup(b"fill-rule", false),
             clip_rule: lookup(b"clip-rule", false),
             color_interpolation: lookup(b"color-interpolation", false),
+            color_interpolation_filters: lookup(b"color-interpolation-filters", false),
+            flood_color: lookup(b"flood-color", false),
+            flood_opacity: lookup(b"flood-opacity", false),
+            lighting_color: lookup(b"lighting-color", false),
             linecap: lookup(b"stroke-linecap", false),
             linejoin: lookup(b"stroke-linejoin", false),
             miterlimit: lookup(b"stroke-miterlimit", false),
@@ -592,7 +650,6 @@ impl PropIds {
             isolation: lookup(b"isolation", false),
             prefixed: [
                 lookup(b"-webkit-clip-path", false),
-                lookup(b"-webkit-filter", false),
                 lookup(b"-webkit-mask-box-image", false),
                 lookup(b"-webkit-mask-box-image-source", false),
             ],
@@ -634,6 +691,10 @@ struct Picked {
     fill_rule: Option<Specified>,
     clip_rule: Option<Specified>,
     color_interpolation: Option<Specified>,
+    color_interpolation_filters: Option<Specified>,
+    flood_color: Option<Specified>,
+    flood_opacity: Option<Specified>,
+    lighting_color: Option<Specified>,
     linecap: Option<Specified>,
     linejoin: Option<Specified>,
     miterlimit: Option<Specified>,
@@ -652,7 +713,7 @@ struct Picked {
     markers: [Option<Specified>; 3],
     blend: Option<Specified>,
     isolation: Option<Specified>,
-    prefixed: [Option<Specified>; 4],
+    prefixed: [Option<Specified>; 3],
     css_transform: [Option<Specified>; 5],
     content_visibility: Option<Specified>,
     writing_mode: Option<Specified>,
@@ -663,8 +724,8 @@ struct Picked {
     origin_part: bool,
 }
 
-fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picked, Error> {
-    let mut p = Picked::default();
+/// `p` に書く（`Result<Picked, _>` の仮の値を [`compute`] の積み上げの枠に置かない）。
+fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<(), Error> {
     for &sp in specs {
         budget.spend(cost::OP_STEP)?;
         let id = Some(sp.prop);
@@ -702,6 +763,14 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
             &mut p.clip_rule
         } else if id == ids.color_interpolation {
             &mut p.color_interpolation
+        } else if id == ids.color_interpolation_filters {
+            &mut p.color_interpolation_filters
+        } else if id == ids.flood_color {
+            &mut p.flood_color
+        } else if id == ids.flood_opacity {
+            &mut p.flood_opacity
+        } else if id == ids.lighting_color {
+            &mut p.lighting_color
         } else if id == ids.linecap {
             &mut p.linecap
         } else if id == ids.linejoin {
@@ -776,7 +845,7 @@ fn pick(specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<Picke
         };
         *slot = Some(sp);
     }
-    Ok(p)
+    Ok(())
 }
 
 /// 指定の値の置き場（入力・XML の置き場・CSS の置き場）。
@@ -909,9 +978,12 @@ pub(crate) fn compute(
         clip_url: CPaint::NONE,
         mask_url: CPaint::NONE,
         clip_shape: CDecl::NONE,
+        fe: FeColors::INITIAL,
         ..*parent
     };
-    let p = pick(specs, ids, budget)?;
+    let mut p = Picked::default();
+    pick(&mut p, specs, ids, budget)?;
+    let p = p;
     // 全体の言葉：Some(true) は親の値、Some(false) は初期の値、None は値を読む
     let wide = |s: &Specified| -> Option<bool> {
         let inherited = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.inherited);
@@ -1021,6 +1093,7 @@ pub(crate) fn compute(
             _ => c.opacity = v,
         }
     }
+    fe_colors(&mut c.fe, &parent.fe, &p, bufs, &wide, budget)?;
     // stroke-width：割合は計算した値で割合のまま受け継ぎ、この要素の表示の領域で解く（文書の 1 回目のレビュー）
     let pct_width = |v: f64| resolve(Length::new(v, Unit::Percent), font, line, base, Axis::Diag);
     let mut from_parent = true;
@@ -1245,6 +1318,12 @@ fn line_style(
         &[b"auto", b"srgb", b"linearrgb"],
         |l| if l.interp_linear != 0 { 2 } else { 0 },
         |l, v| l.interp_linear = u8::from(v == 2),
+    )?;
+    kw(
+        p.color_interpolation_filters,
+        &[b"auto", b"srgb", b"linearrgb"],
+        |l| if l.filters_linear != 0 { 2 } else { 0 },
+        |l, v| l.filters_linear = u8::from(v == 2),
     )?;
     kw(p.linecap, &[b"butt", b"round", b"square"], |l| l.cap, |l, v| l.cap = v)?;
     kw(p.linejoin, &[b"miter", b"round", b"bevel"], |l| l.join, |l, v| l.join = v)?;
@@ -1706,15 +1785,11 @@ fn effects(
         }
         // `-webkit-mask-box-image` は根でだけ効く（Chrome と同じ。根でない要素では描くものを変えない。単位 B の 3 回目の
         // レビュー）
-        if k >= 2 && !root {
+        if k >= 1 && !root {
             continue;
         }
         budget.spend(cost::OP_STEP)?;
-        let bit = match k {
-            0 => FX_CLIP,
-            1 => FX_FILTER,
-            _ => FX_MASK,
-        };
+        let bit = if k == 0 { FX_CLIP } else { FX_MASK };
         let on = match wide(s) {
             Some(true) => parent.fx & bit != 0,
             Some(false) => false,
@@ -1750,6 +1825,55 @@ fn effects(
         };
         if on {
             c.fx |= FX_CSS_TRANSFORM;
+        }
+    }
+    Ok(())
+}
+
+/// filter のプリミティブの色（flood-color・lighting-color・flood-opacity。受け継がない：`inherit` は親の計算した値、全体の言葉の
+/// ほかは初期の値。currentColor は印のまま。壊れた値はカスケードが捨てた。M4 の単位 B）。[`compute`] の積み上げの枠を
+/// 小さくするため、中に入れない。
+#[inline(never)]
+fn fe_colors(
+    fe: &mut FeColors,
+    parent: &FeColors,
+    p: &Picked,
+    bufs: &Bufs<'_>,
+    wide: &dyn Fn(&Specified) -> Option<bool>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    for (sp, bit) in [(p.flood_color, FE_FLOOD_CURRENT), (p.lighting_color, FE_LIGHTING_CURRENT)] {
+        let Some(s) = sp.as_ref() else { continue };
+        budget.spend(cost::OP_STEP)?;
+        let (color, current) = match wide(s) {
+            Some(true) => {
+                let c = if bit == FE_FLOOD_CURRENT { parent.flood } else { parent.lighting };
+                (c, parent.current & bit)
+            }
+            Some(false) => continue,
+            None => match Values::new(bufs.of(s.src), s.value, budget).color()? {
+                Some(ColorValue::Color(x)) => (x, 0),
+                Some(ColorValue::CurrentColor) => (Color::BLACK, bit),
+                None => continue,
+            },
+        };
+        if bit == FE_FLOOD_CURRENT {
+            fe.flood = color;
+        } else {
+            fe.lighting = color;
+        }
+        fe.current = (fe.current & !bit) | current;
+    }
+    if let Some(s) = p.flood_opacity.as_ref() {
+        budget.spend(cost::OP_STEP)?;
+        let v = match wide(s) {
+            Some(true) => Some(parent.flood_opacity),
+            Some(false) => None,
+            None => opacity(s, bufs, budget)?,
+        };
+        if let Some(v) = v {
+            fe.flood_opacity = v;
         }
     }
     Ok(())

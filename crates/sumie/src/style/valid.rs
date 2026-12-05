@@ -121,6 +121,11 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
             });
         }
         Kind::MaskMode => return Ok(Check::of(mask_mode_list(s, range, budget)?)),
+        // filter の url と関数の並び（関数の引数も確かめる。M4 の単位 B）
+        Kind::Filter => {
+            let fcx = values::filter::FilterCx { attr: cx.attr, viewport: cx.viewport };
+            return Ok(Check::of(values::filter::filter_list(s, range, fcx, budget, &mut |_| Ok(()))?.is_some()));
+        }
         Kind::CssBox(rule) => {
             return Ok(match css_box(rule, s, range, cx, budget)? {
                 None => Check::Bad,
@@ -260,25 +265,6 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
                 ok && any
             }
         }
-        Kind::Filter => {
-            if v.eat_ident(b"none")? {
-                true
-            } else {
-                const FNS: &[&[u8]] = &[
-                    b"blur",
-                    b"brightness",
-                    b"contrast",
-                    b"drop-shadow",
-                    b"grayscale",
-                    b"hue-rotate",
-                    b"invert",
-                    b"opacity",
-                    b"saturate",
-                    b"sepia",
-                ];
-                functions_or_urls(&mut v, FNS, cx)?
-            }
-        }
         Kind::ClipPath => {
             if v.eat_ident(b"none")? {
                 true
@@ -363,13 +349,15 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         | Kind::WebkitMask
         | Kind::MaskMode
         | Kind::CssBox(_)
-        | Kind::Offset => false,
+        | Kind::Offset
+        | Kind::Filter => false,
     };
     if !(ok && v.at_end()?) {
         return Ok(Check::Bad);
     }
-    // filter の関数と clip-path の形の関数は引数を確かめずに受ける（`@supports` では分からない。単位 3 の 9 回目のレビュー）
-    if matches!(kind, Kind::Filter | Kind::ClipPath) && has_function(s, range, budget)? {
+    // clip-path の形の関数は引数を確かめずに受ける（`@supports` では分からない。単位 3 の 9 回目のレビュー。filter の関数は
+    // M4 の単位 B から引数を確かめる）
+    if kind == Kind::ClipPath && has_function(s, range, budget)? {
         return Ok(Check::Unsure);
     }
     Ok(Check::Sure)
@@ -395,7 +383,8 @@ fn css_path_ok(s: &[u8], a: crate::css::lex::Token, budget: &Budget<'_>) -> Resu
 }
 
 /// sumie が読まないので壊れた値にした形か（関数（calc・var・env・attr・読まない色の関数・3 次元の変形など）か、長さとして
-/// 読まない単位（dvw・cqw など）の次元、システムの色と `-webkit-` の言葉（ADR-66 (4)）、有限でない数（ADR-32）を含む）。
+/// 読まない単位（dvw・cqw など）の次元、システムの色と `-webkit-` の言葉（ADR-66 (4)）、有限でない数（ADR-32。度に直すと
+/// 有限でない角度（`1e308turn`）も。Chrome は頭打ちにして受ける）を含む）。
 /// `@supports` では偽でなく分からない（Chrome は受けうる。ADR-106 (4)(b)。単位 3 の 9・10 回目のレビュー）。字句ごとに払う。
 pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
     const OTHER_UNITS: &[&[u8]] =
@@ -414,14 +403,23 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
             {
                 return Ok(true);
             }
-            // url() と path()（CSS の d の文字列は最後まで読む）のほかの関数は、sumie が読み切らない形がある（calc-size()・
-            // anchor-size() の式・色の関数の `from` なども）
-            Tk::Function if !ident_is(s, t.inner, t.escaped, b"url") && !ident_is(s, t.inner, t.escaped, b"path") => {
+            // url()・path()（CSS の d の文字列は最後まで読む）・filter の関数（M4 の単位 B から引数を確かめる。引数の中の関数は
+            // この走査が見る）のほかの関数は、sumie が読み切らない形がある（calc-size()・anchor-size() の式・色の関数の `from` なども）
+            Tk::Function
+                if !ident_is(s, t.inner, t.escaped, b"url")
+                    && !ident_is(s, t.inner, t.escaped, b"path")
+                    && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
+            {
                 return Ok(true);
             }
             Tk::Dimension => {
                 let mut v = Values::new(s, t.span, budget);
                 if v.length(false)?.is_none() && !OTHER_UNITS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) {
+                    return Ok(true);
+                }
+                let angle =
+                    [b"deg".as_slice(), b"grad", b"rad", b"turn"].iter().any(|w| ident_is(s, t.inner, t.escaped, w));
+                if angle && Values::new(s, t.span, budget).angle(false)?.is_none() {
                     return Ok(true);
                 }
             }
@@ -745,27 +743,6 @@ pub(crate) fn offset_form(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) -
     // 回転は確かめていないので、動かしうるとみなす。箱の言葉に auto でない anchor を添えると Chrome は動かす（単位 3 の 10 回目の
     // レビュー）
     Ok(Some(func || unsure || (none && (distance || rotate)) || (boxed && (rotate || anchored))))
-}
-
-/// `url()` か、決まった名前の関数の並び（1 つ以上）。
-fn functions_or_urls(v: &mut Values<'_, '_>, fns: &[&[u8]], cx: Ctx) -> Result<bool, Error> {
-    let mut any = false;
-    while !v.at_end()? {
-        if url(v)? {
-            any = true;
-            continue;
-        }
-        let t = v.next()?;
-        if t.kind == Tk::Function && fns.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)) {
-            if !skip_args(v, cx)? {
-                return Ok(false);
-            }
-            any = true;
-        } else {
-            return Ok(false);
-        }
-    }
-    Ok(any)
 }
 
 /// `font-style`：`normal`・`italic`・`oblique <角度 -90deg〜90deg>?`（CSS Fonts 4 §2.4）。

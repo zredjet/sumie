@@ -164,6 +164,26 @@ fn not_yet_features() {
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
+    // filter の関数の壊れた引数は宣言ごと捨て、前の宣言が勝つ。`-webkit-filter` は filter の別名で、勝ち負けも同じ（Chrome と
+    // 同じ。M4 の単位 B）
+    let r = "<rect width=\"5\" height=\"5\" style=\"";
+    for css in [
+        "filter: none; filter: blur(-1px)",
+        "filter: none; filter: drop-shadow(1px)",
+        "-webkit-filter: blur(1px); filter: none",
+    ] {
+        assert!(build(&svg(&format!("{r}{css}\"/>"))).is_ok(), "{css}");
+    }
+    for css in [
+        "filter: blur(1px); filter: blur(-1px)",
+        "filter: none; -webkit-filter: blur(1px)",
+        "-webkit-filter: invert(1)",
+    ] {
+        assert_eq!(not_yet(&format!("{r}{css}\"/>")), Later::Filter, "{css}");
+    }
+    // 属性の filter は drop-shadow の長さだけ単位のない数を受ける（壊れた値なら filter なし）
+    assert!(build(&svg("<rect width=\"5\" height=\"5\" filter=\"blur(2)\"/>")).is_ok());
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" filter=\"drop-shadow(1 2)\"/>"), Later::Filter);
     // marker は描く（M3 の C5）
     assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
     // marker の要素の filter と中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
@@ -1319,10 +1339,10 @@ fn unit3_round9() {
     assert_eq!(bounds("<style>path { d: path(\"M0 0 H\\31 00 V100 H0 Z\") }</style><path d=\"M0 0 H5 V5 Z\"/>"), full);
     assert_eq!(red_if("(d: path('garbage'))"), green);
     assert_ne!(red_if("(d: path('M0 0 H5'))"), green);
-    // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない
+    // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない（filter の
+    // 関数は M4 の単位 B から引数を確かめるので、壊れた引数は偽：下の並び）
     for cond in [
-        "(filter: blur(banana))",
-        "(filter: drop-shadow(banana))",
+        "(filter: blur(calc(1px + 2px)))",
         "(clip-path: circle(banana))",
         "(clip-path: inset())",
         "(background-image: linear-gradient(banana))",
@@ -1349,6 +1369,9 @@ fn unit3_round9() {
         "(stroke-width: 5deg)",
         "(clip-path: banana)",
         "(filter: url(#f) banana)",
+        "(filter: blur(banana))",
+        "(filter: drop-shadow(banana))",
+        "(filter: blur(-1px))",
         "(d: none none)",
         "(aspect-ratio: 1)",
         "(foo: bar)",

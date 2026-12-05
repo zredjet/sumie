@@ -738,3 +738,52 @@ fn image_logical_sizes() {
     assert_eq!(g.used(crate::style::computed::G_WIDTH, Some(100.0)), Some(50.0));
     assert_eq!(g.used(crate::style::computed::G_HEIGHT, Some(100.0)), Some(20.0));
 }
+
+/// filter のプリミティブの色と色の空間の計算した値（M4 の単位 B。Chrome 158 の `getComputedStyle` と同じ）：flood-color・
+/// lighting-color・flood-opacity は受け継がず、`inherit` は親の計算した値（currentColor は印のまま受け継ぎ、使う要素の color で
+/// 解く）。color-interpolation-filters は受け継ぎ、初期の値は linearRGB、`auto` は sRGB と同じ扱い。壊れた値は宣言ごと捨てる。
+#[test]
+fn filter_colors_and_interpolation() {
+    use crate::style::computed::FeColors;
+    let rows = run(&format!(
+        r##"<svg {X} width="100" height="100"><g id="g" style="color: red; flood-color: currentcolor; lighting-color: currentcolor; flood-opacity: 0.3; color-interpolation-filters: sRGB">
+        <rect id="a" style="color: blue; flood-color: inherit; flood-opacity: inherit"/>
+        <rect id="b" style="color: blue"/>
+        <rect id="c" style="color: lime; lighting-color: inherit; color-interpolation-filters: LINEARRGB"/>
+        <rect id="d" flood-color="#0f08" flood-opacity="150%" lighting-color="transparent" color-interpolation-filters="auto"/>
+        <rect id="e" style="flood-color: green; flood-color: nope; flood-opacity: 2; lighting-color: red; lighting-color: initial"/>
+        <rect id="f" flood-opacity="-1" color-interpolation-filters="nope"/>
+        <rect id="i" style="color-interpolation-filters: initial; flood-color: inherit"/>
+        <rect id="j" style="color-interpolation-filters: unset; flood-color: unset; flood-opacity: unset"/></g>
+        <rect id="h"/></svg>"##
+    ));
+    let fe = |id: &str| get(&rows, id).1.computed.fe;
+    let color = |id: &str| get(&rows, id).1.computed.color;
+    let rgb = |c: Color| (c.r, c.g, c.b, c.a);
+    // inherit は親の currentColor の印を受け、自分の color で解く
+    let a = fe("a");
+    assert_eq!(rgb(a.used_flood(color("a"))), (0.0, 0.0, 255.0, 1.0));
+    assert_eq!(a.flood_opacity, 0.3);
+    // 受け継がない（初期の値）
+    assert_eq!(fe("b"), FeColors::INITIAL);
+    assert_eq!(rgb(fe("b").used_lighting(color("b"))), (255.0, 255.0, 255.0, 1.0));
+    assert_eq!(rgb(fe("c").used_lighting(color("c"))), (0.0, 255.0, 0.0, 1.0));
+    let d = fe("d");
+    assert_eq!(rgb(d.used_flood(color("d"))), (0.0, 255.0, 0.0, 136.0 / 255.0));
+    assert_eq!(d.flood_opacity, 1.0);
+    assert_eq!(rgb(d.used_lighting(color("d"))), (0.0, 0.0, 0.0, 0.0));
+    // 壊れた値は宣言ごと捨てる（前の宣言が勝つ）。initial は初期の値
+    let e = fe("e");
+    assert_eq!(rgb(e.used_flood(color("e"))), (0.0, 128.0, 0.0, 1.0));
+    assert_eq!(e.flood_opacity, 1.0);
+    assert_eq!(rgb(e.used_lighting(color("e"))), (255.0, 255.0, 255.0, 1.0));
+    assert_eq!(fe("f").flood_opacity, 0.0);
+    // color-interpolation-filters は受け継ぐ（g の sRGB）。初期の値は linearRGB
+    let linear = |id: &str| get(&rows, id).1.computed.line.filters_linear;
+    assert_eq!((linear("g"), linear("a"), linear("c"), linear("d"), linear("f"), linear("h")), (0, 0, 1, 0, 0, 1));
+    // 全体の言葉：initial は linearRGB、unset は受け継ぐので親の sRGB。flood-color・flood-opacity の unset は初期の値
+    // （受け継がない）。inherit は親の currentColor の印を受け、自分の color（受け継いだ赤）で解く（Chrome と同じ）
+    assert_eq!((linear("i"), linear("j")), (1, 0));
+    assert_eq!(fe("j"), FeColors::INITIAL);
+    assert_eq!(rgb(fe("i").used_flood(color("i"))), (255.0, 0.0, 0.0, 1.0));
+}

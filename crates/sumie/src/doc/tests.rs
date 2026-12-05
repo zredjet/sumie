@@ -266,3 +266,29 @@ fn unread_refs_longer_after_decoding() {
         assert_eq!(d.report().unread_refs().count(), 1, "{style}");
     }
 }
+
+/// filter の壊れた値（属性と宣言）は「壊れた値」の警告にして捨てる。受ける値は指定の値に残り、`-webkit-filter` は filter に
+/// なる（M4 の単位 B）。
+#[test]
+fn broken_filter_values_warn() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect filter="blur(-1px)"/><rect style="filter: drop-shadow(1px)"/><rect filter="drop-shadow(1 2)"/><rect style="-webkit-filter: invert(1)"/></svg>"#;
+    let doc = parse(svg, &ParseOptions::DEFAULT, &Never).unwrap();
+    let invalid = doc.report().warnings().filter(|w| w.kind == crate::report::WarningKind::InvalidValue).count();
+    assert_eq!(invalid, 2);
+    let rects: Vec<u32> = doc
+        .xml()
+        .nodes
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.local.of(svg) == b"rect")
+        .map(|(i, _)| i as u32)
+        .collect();
+    let names = |i: usize| -> Vec<&[u8]> {
+        doc.styles().of(rects[i]).iter().map(|s| crate::style::props::prop(s.prop).unwrap().name).collect()
+    };
+    assert!(names(0).is_empty());
+    assert!(names(1).is_empty());
+    assert_eq!(names(2), [b"filter".as_slice()]);
+    assert_eq!(names(3), [b"filter".as_slice()]);
+}

@@ -222,3 +222,38 @@ fn many_not_queries_stay_linear() {
     assert!(media(q.as_bytes(), Span::new(0, q.len()), &env, &budget).unwrap());
     assert!(budget.work() < 40 * q.len() as u64, "{}", budget.work());
 }
+
+/// `@supports` の filter：関数の引数を確かめて Chrome 158 と同じ真偽にする（M4 の単位 B。前は関数があれば分からない）。sumie が
+/// まだ読まない引数（calc など）と、読まない形の色の関数を含むものは分からない。`-webkit-filter` は filter の別名。
+#[test]
+fn supports_filter_functions() {
+    let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let tri =
+        |q: &str| supports(q.as_bytes(), Span::new(0, q.len()), crate::css::select::NsTable::EMPTY, &budget).unwrap();
+    for (q, want) in [
+        ("(filter: blur(2px))", Tri::True),
+        ("(filter: url(#a) invert(1))", Tri::True),
+        ("(filter: drop-shadow(red 1px 2px 3px))", Tri::True),
+        ("(filter: grayscale(150%) hue-rotate(0))", Tri::True),
+        ("(filter: blur(-1px))", Tri::False),
+        ("(filter: blur(2))", Tri::False),
+        ("(filter: hue-rotate(90))", Tri::False),
+        ("(filter: drop-shadow(1px))", Tri::False),
+        ("(filter: drop-shadow(1px 2px -3px))", Tri::False),
+        ("(filter: invert(1), blur(1px))", Tri::False),
+        ("(filter: brightness(-1))", Tri::False),
+        ("(-webkit-filter: blur(1px))", Tri::True),
+        ("(-webkit-filter: blur(-1px))", Tri::False),
+        ("(filter: blur(calc(1px + 2px)))", Tri::Unknown),
+        ("(filter: invert(var(--x)))", Tri::Unknown),
+        // filter の関数の名前は「読まない関数」に数えないので、ほかのプロパティでは壊れた値（Chrome と同じ）
+        ("(fill: blur(1px))", Tri::False),
+        ("(clip-path: blur(1px))", Tri::False),
+        // 度に直すと有限でない角度は sumie が読まない（Chrome は頭打ちにして受ける）ので分からない
+        ("(filter: hue-rotate(1e308turn))", Tri::Unknown),
+        ("(rotate: 1e308turn)", Tri::Unknown),
+        ("(filter: hue-rotate(1e300turn))", Tri::True),
+    ] {
+        assert_eq!(tri(q), want, "{q}");
+    }
+}
