@@ -256,7 +256,7 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 - [ ] 性能の計測と目標の確認（ADR-19）
 - [ ] Kura がタイルで描くか全体で描くかを決め、形の段（`Tree::estimate`）の層の山の比べ方（いまは全体を 1 度に描く量。大きな
   キャンバスの全面の群は temp_bytes の近くで断る）を見直す（2026-11-27、ユーザーの判断。ADR-119 (2)）
-- [ ] resvg との差の記録（`docs/differences.md`）
+- [ ] resvg・Chrome との差の記録（`docs/differences.md`。A-04・ADR-199 (4)）
 - [ ] CSS の `calc()`・`var()`（カスタムプロパティ）・`attr()`（ADR-103 (5)(e)）と `@scope` を読む・当てる（M1 では壊れた値・飛ばすアットルールとして警告
   する。2026-11-23、ユーザーの判断。ADR-83 (3)）
 - [ ] `offset`（Motion Path）と CSS の画像の層（根の背景のグラデーションと data: の画像・`mask-image` のグラデーションと画像・mask の層の
@@ -304,5 +304,5 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 **完了条件**：requirements.md の A-01〜A-09
 
 **依頼文**
-> docs/roadmap.md の M7 を実装してください。最初に計画を出して承認を待ってください。版を凍結する前に、resvg との
-> 差の一覧を見せてください。
+> docs/roadmap.md の M7 を実装してください。最初に計画を出して承認を待ってください。版を凍結する前に、resvg・
+> Chrome との差の一覧を見せてください。

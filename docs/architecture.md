@@ -731,7 +731,7 @@ regenerate_renders`）が受け持つ。
 | `oracle resvg` | resvg 0.48.1（Kura と同じ feature）を、Kura と同じ usvg の設定（総称の書体 Times・Helvetica・Apple Chancery・Papyrus・Courier、フォントを名前の順に登録、languages、`default_size`）で描く（出力は乗算済み）。resvg の下の依存（svgtypes・roxmltree・unicode-script など）の版も Kura の Cargo.lock に揃え、`crates/sumie-tools/oracle-lock.txt`（`oracle-lock` が Kura の lock から書く。Kura の rev つき）と試験で照らす（ADR-57 (1)） |
 | `oracle chrome` | `/Applications/Google Chrome.app` のヘッドレスで描く（決めた描き方は下の「Chrome の描き方」。Chrome の版を記録）。PNG はストレートなので、決めた式で乗算済みに直す |
 | `compare` | 2 つの描画の差を乗算済みの RGBA8 で測る（ADR-15 の基準）・差の画像・一覧の HTML。行に描いた入力の BLAKE3（`input`）を書く |
-| `compare-sumie` | sumie を resvg・Chrome と比べる（M2 から。ADR-89 (2)）：後のマイルストーンの機能の印を外し、`NotYet` は理由ごとに数えて外す（ほかの断りは「描けない」）。合否は sumie と resvg に ADR-15 の基準、resvg と Chrome が基準の内で sumie が両方から外れるものを不具合の候補にする。`--cache` の `compare` の出力の絵を、道・入力のダイジェスト・倍率が同じときだけ使う |
+| `compare-sumie` | sumie を resvg・Chrome と比べる（M2 から。ADR-89 (2)）：ub・animation・script の印のものを外し、ほかの印のものも sumie で描く（ADR-103 (2)）。`NotYet` と描かない機能（`TextWithoutFonts`・`Image`・`NestedSvg`・`ImageFormat`・外を指す画像・壊れた画像。ADR-172 (7)・ADR-180）は理由ごとに数えて外し、ADR-78 (4) の例外の断り（マークアップを含む実体）も外す。ほかの断りは sumie だけの断り（不具合の候補）。合否は NFR-11 の当て方で Chrome を相手に数える（ADR-101 (2)・ADR-103 (2)・ADR-104 (7)・ADR-113 (6)・ADR-199）：sumie と Chrome が通る数 ≥ resvg と Chrome が通る数、不具合の候補（sumie だけの断り・resvg との大きさの違い・大きな差の画素、画像を含まないものでは resvg と Chrome が通るのに sumie が両方から外れるもの・Chrome との平らな所の差、画像を含むものでは Chrome との 16/255・1% の外れ）がすべて既知の差（`KNOWN`）、同じ入力・倍率の前の回の写しと比べて前の回に Chrome と通ったもの・集まりの内だったものが外れない、Chrome を撮れないもの 0。Chrome を撮れないものがあるか前の回の写しがなければ「不確か」、一部か別の集まり（`--filter`・`--limit`・`--root`・`--all`）か既定でない倍率なら「参考」。sumie と resvg の画素の差そのものは合否にせず一覧に並べる（大きさの一致と「両方から外れる」の判定には使う）。`--cache` の `compare` の出力の絵を、道・入力のダイジェスト・倍率が同じときだけ使う |
 | `bench-sumie` | sumie の段ごとの時間（読む・木を作る・計画・描く・タイルの合計。`--repeat` 回の最小）と見積もりの手間、時間 ÷ 手間（ns／単位）を並べる（M2 から。NFR-05・NFR-07）。見積もりが断れば、断った段と要る量を書く |
 | `corpus` | 照合の集まりの取り込み（出どころ・版・ライセンス・ダイジェストの一覧。resvg の試験・W3C・実例の SVG。ADR-21・ADR-59）と、使っている機能での分類（マイルストーンごとの範囲を選ぶ） |
 | `probe` | M1 の範囲を決める照らし：CSS のセレクタ・アットルール・カスケード・SVG 2 の属性・値の書き方・大きさの端の小さな SVG を `tests/svg/m1-probe/` に書き、resvg と Chrome で描いて、決めた点の色で「効く・効かない」を表にする（`README.md`。ADR-64） |
@@ -925,7 +925,7 @@ Chrome の描き方の違いの記録（倍率 1・もとの内側（α だけ�
 （1,739 件のうち 1,706 件で 8/255 を超える画素の数が変わった）。ソフトウェアのラスタ化は、図形と単色では resvg に近く、
 フィルタ・グラデーションではほぼ同じ。ADR-56 の理由の数（639 件で 575・462 など）は、Chrome のやり直しを入れる前の回
 （035792c のときの §10。出力は残っていない）のもの。外れるものは、
-resvg と Chrome の対応の違い（全面が違う 64% の山）と、縁の細かい違いが多い。Chrome は合否にしない（差の一覧に並べる）。
+resvg と Chrome の対応の違い（全面が違う 64% の山）と、縁の細かい違いが多い。Chrome は合否にしない（差の一覧に並べる。M0 の時点の扱い。M2 からの合否は Chrome を相手に数える：NFR-11・ADR-199）。
 
 もとの表（下敷き）：
 
