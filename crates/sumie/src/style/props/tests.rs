@@ -33,6 +33,9 @@ fn values_fuzz_seeds_point_at_their_properties() {
         ("color", "color"),
         ("d-css", "d"),
         ("dasharray", "stroke-dasharray"),
+        ("fe-numbers", "filter"),
+        ("filter", "filter"),
+        ("filter-attr", "filter"),
         ("font", "font"),
         ("font-family", "font-family"),
         ("mask", "mask"),
@@ -59,7 +62,7 @@ fn values_fuzz_seeds_point_at_their_properties() {
         .count();
     assert_eq!(seeds, want.len(), "種と表の名前を合わせる");
     // 属性の書き方（頭のバイトの上の 1 ビット）で読む種
-    let attr = ["origin", "transform-attr"];
+    let attr = ["fe-numbers", "filter-attr", "origin", "transform-attr"];
     for (file, name) in want {
         let data = std::fs::read(dir.join(file)).unwrap();
         let low = usize::from(data[0] & 0x7F);

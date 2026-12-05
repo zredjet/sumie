@@ -698,7 +698,8 @@ pub const CSS_HEAD: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=
 /// [`css_parse`] の文書の終わり（CSS のあと）。
 pub const CSS_TAIL: &[u8] = b"]]></style><g id=\"g\" class=\"a b\" fill=\"red\"><rect id=\"r\" class=\"c\" width=\"5\" height=\"5\" style=\"stroke: blue\"/><x:q id=\"q\"/><circle r=\"1\" lang=\"fr\"/><g><g><path d=\"M0 0\"/></g></g><a xl:href=\"#r\"><text>t</text></a><g/></g></svg>";
 
-/// 値の読みの口（style の値の確かめ・values の読み・`@media`・`@supports`）を通す（ファズの `values` の対象）。頭の 1 バイトで
+/// 値の読みの口（style の値の確かめ・values の読み・`@media`・`@supports`・`filter` の url と関数の並び・filter のプリミティブの
+/// 数の属性（`values::svgnum`））を通す（ファズの `values` の対象）。頭の 1 バイトで
 /// プロパティ（下の 7 ビット。0x7F なら次の 1 バイトを足して 127 番より後ろも選ぶ）と、属性か（上の 1 ビット）を選び、残りを
 /// 値の字句にする（正しい UTF-8 でなければ何もしない）。
 /// 1 回の払いが中止の間隔を超えないこと・同じ入力で同じ結果になること・手間が字句の長さにおおよそ比例することを確かめる。
@@ -717,7 +718,7 @@ pub fn values_parse(data: &[u8]) -> Check {
     let range = crate::xml::lex::Span::new(0, text.len());
     let Some(p) = PROPS.get(index.checked_rem(PROPS.len()).unwrap_or(0)) else { return Check::Ok };
     let attr = head & 0x80 != 0;
-    let run = |viewport: bool| -> Result<[bool; 12], Error> {
+    let run = |viewport: bool| -> Result<[bool; 18], Error> {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
         let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
         let env = Env {
@@ -738,6 +739,19 @@ pub fn values_parse(data: &[u8]) -> Check {
             media(text, range, &env, &b)?,
             supports(text, range, crate::css::select::NsTable::EMPTY, &b)? == crate::style::cond::Tri::True,
             values_at(text, range, &b).color()?.is_some(),
+            crate::values::filter::filter_list(
+                text,
+                range,
+                crate::values::filter::FilterCx { attr, viewport },
+                &b,
+                &mut |_| Ok(()),
+            )?
+            .is_some(),
+            crate::values::svgnum::number(text, range, &b)?.is_some(),
+            crate::values::svgnum::number_pair(text, range, &b)?.is_some(),
+            crate::values::svgnum::integer(text, range, &b)?.is_some(),
+            crate::values::svgnum::integer_pair(text, range, &b)?.is_some(),
+            crate::values::svgnum::number_list(text, range, &b, &mut |_| Ok(()))?.is_some(),
         ];
         if b.max_spend() >= CANCEL_INTERVAL || b.over_released() {
             return Err(Error::Cancelled);
