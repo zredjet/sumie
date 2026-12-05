@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<defs><filter id="f" x="-1" y="-1" width="3" height="3" color-interpolation-filters="sRGB"><feFlood flood-color="rgb(51,51,51)" flood-opacity="0.5" result="a"/><feComposite in="a" in2="a" operator="arithmetic" k2="-1" k4="1" result="r"/><feFlood flood-color="black" result="k"/><feMerge><feMergeNode in="k"/><feMergeNode in="r"/></feMerge></filter></defs><rect x="30" y="30" width="40" height="40" fill="#2060a0" filter="url(#f)"/>
+</svg>

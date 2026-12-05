@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><feImage href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAHUlEQVR4AQESAO3/AP8AAP8AgAD/AAAA////zAD/QT0IRlKuvbQAAAAASUVORK5CYII=" x="10" y="20" width="60" height="30" preserveAspectRatio="none"/></filter></defs><rect width="100" height="100" filter="url(#f)"/>
+</svg>

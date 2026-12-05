@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="6">
+<defs><filter id="f" filterUnits="userSpaceOnUse" x="-5000" y="-10" width="10000" height="30" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="128 0"/></filter></defs><rect x="-3000" y="-5" width="3800" height="20" fill="#000" filter="url(#f)"/>
+</svg>
