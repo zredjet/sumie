@@ -197,6 +197,40 @@ fn wrong_kind_targets_make_no_edges() {
     assert_eq!(cycles, 1);
 }
 
+/// filter の href は辺にしない（Chrome はたどらない。M4 の単位 B・ADR-198 (4)(g)）：輪にも、外を指す読まなかった参照にもならない。
+#[test]
+fn filter_href_is_not_followed() {
+    let (edges, _, _, cycles) = run(
+        r##"<filter id="a" href="#b"/><filter id="b" xlink:href="#a"/><filter id="c" href="x.svg#f"/><rect id="r" filter="url(#a)"/>"##,
+    );
+    assert_eq!(cycles, 0);
+    assert!(edges.iter().all(|(id, _)| id == "r"), "{edges:?}");
+    let d = crate::doc::parse(
+        br##"<svg xmlns="http://www.w3.org/2000/svg"><filter id="c" href="x.svg#f"/><rect filter="url(#c)"/></svg>"##,
+        &ParseOptions::DEFAULT,
+        &Never,
+    )
+    .unwrap();
+    assert_eq!(d.report().unread_refs().count(), 0);
+}
+
+/// `-webkit-filter` は filter の別名なので、その url は filter と同じ辺になり、輪も見つける（属性でなく CSS の宣言だけ）。
+#[test]
+fn webkit_filter_url_is_a_filter_edge() {
+    let (_, _, _, cycles) =
+        run(r##"<filter id="f"><feImage href="#r"/></filter><rect id="r" style="-webkit-filter: url(#f)"/>"##);
+    assert_eq!(cycles, 1);
+    let (_, _, _, cycles) = run(
+        r##"<style>#r { -webkit-filter: url(#f) }</style><filter id="f"><feImage href="#r"/></filter><rect id="r"/>"##,
+    );
+    assert_eq!(cycles, 1);
+    // 後ろの宣言が勝てば辺はない
+    let (_, _, _, cycles) = run(
+        r##"<filter id="f"><feImage href="#r"/></filter><rect id="r" style="filter: url(#f); -webkit-filter: none"/>"##,
+    );
+    assert_eq!(cycles, 0);
+}
+
 /// 子の辺で戻る輪を 1 度の歩きでまとめて取り除く。手間は輪の数におおよそ比例する（直す前は 4,000 個で 2.4 億単位・
 /// 12,000 個で手間の上限。文書の 1 回目のレビュー）。
 #[test]
@@ -489,7 +523,8 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
         let warns = d.report().warnings().filter(|w| w.kind == crate::report::WarningKind::ReferenceCycle).count();
         assert_eq!(warns, removed.len(), "{case} 件目\n{svg}");
     }
-    assert!(removed_total > 1_000, "{removed_total}");
+    // filter の href を辺にしない（M4 の単位 B。Chrome と同じ）ので、取り除く辺は 975（前は 1,000 を超えた）
+    assert!(removed_total > 900, "{removed_total}");
 }
 
 /// 輪の鎖（pattern X の中の mask の鎖が X を塗る）でも 1 度の歩きで取り除き、手間が鎖の長さに比例する（文書の 3 回目の

@@ -1,8 +1,9 @@
 //! 参照の辺・輪・展開の数・条件（architecture.md §4.3・FR-CO-05・FR-ST-05・FR-IN-08）。
 //!
 //! - 辺は保守的に張る（輪を見落とさない側に倒す）：要素 → 子（暗に。節の鎖）、`href`（use・feImage・グラデーション・
-//!   pattern・filter・textPath・tref）、受け継がない `url(#)`（clip-path・mask・filter）、受け継ぐ `url(#)`（fill・stroke・
-//!   marker-start・marker-mid・marker-end。行きがけの順に最も近い祖先の指定を持ち、塗る要素と use・feImage から張る）
+//!   pattern・textPath・tref。filter の href は Chrome がたどらないので張らない。ADR-198 (4)(g)）、受け継がない `url(#)`
+//!   （clip-path・mask・filter）、受け継ぐ `url(#)`（fill・stroke・marker-start・marker-mid・marker-end。行きがけの順に
+//!   最も近い祖先の指定を持ち、塗る要素と use・feImage から張る）
 //! - 受け継がない参照は値ごとの並びの節（XML の節の数から後ろ）で共有する（ADR-81 (3)）。textPath・tref の `href` は
 //!   文字の辺で、輪にも展開にも入れない
 //! - 輪は強連結成分（Tarjan。明示の積み上げ）で見つけ、輪のある成分の中の、文書の順に後ろ向きの参照の辺と並びの節に入る辺を
@@ -42,7 +43,7 @@ pub(crate) const HIDDEN_SWITCH_USE: u8 = 4;
 /// 辺の種類。
 /// 中身を作らない `href`（グラデーション・textPath・tref）
 pub(crate) const EDGE_HREF: u8 = 0;
-/// 中身を参照ごとに作る `href`（use・feImage・pattern・filter）
+/// 中身を参照ごとに作る `href`（use・feImage・pattern。filter の href はたどらない：Chrome と同じ。ADR-198 (4)(g)）
 pub(crate) const EDGE_USE: u8 = 9;
 /// 文字の `href`（textPath の道・tref の文字。描き直さないので輪にも展開にも入れない。文書の 2 回目のレビュー）
 pub(crate) const EDGE_TEXT: u8 = 10;
@@ -134,10 +135,7 @@ impl Refs {
 
 /// `href` で中身を参照する要素。
 fn href_element(local: &[u8]) -> bool {
-    matches!(
-        local,
-        b"use" | b"feImage" | b"linearGradient" | b"radialGradient" | b"pattern" | b"filter" | b"textPath" | b"tref"
-    )
+    matches!(local, b"use" | b"feImage" | b"linearGradient" | b"radialGradient" | b"pattern" | b"textPath" | b"tref")
 }
 
 /// 塗りの辺を張る要素（図形・文字。use・feImage は中身が use の文脈で受け継ぐので塗る要素とみなす）。
@@ -832,7 +830,7 @@ pub(crate) fn build(
                 if let Some(t) = cx.resolve(buf, span, false, src, pos, &mut notes)?
                     && target_kind_ok(nodes, input, t, href_targets(local))
                 {
-                    let kind = if matches!(local, b"use" | b"feImage" | b"pattern" | b"filter") {
+                    let kind = if matches!(local, b"use" | b"feImage" | b"pattern") {
                         EDGE_USE
                     } else if matches!(local, b"textPath" | b"tref") {
                         EDGE_TEXT
@@ -2286,13 +2284,12 @@ fn starts_with_hash(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
 const PAINT_SERVERS: &[&[u8]] = &[b"linearGradient", b"radialGradient", b"pattern"];
 const GRADIENTS: &[&[u8]] = &[b"linearGradient", b"radialGradient"];
 
-/// 要素 `local` の `href` が指せる要素（空ならどれでも）。グラデーションはグラデーション、pattern は pattern、filter は
-/// filter から属性と中身を受け継ぐ（SVG 2 §14.2・§14.3・FE 1 §5）。
+/// 要素 `local` の `href` が指せる要素（空ならどれでも）。グラデーションはグラデーション、pattern は pattern から属性と中身を
+/// 受け継ぐ（SVG 2 §14.2・§14.3）。filter の href（FE 1 §5）は Chrome がたどらないので辺にしない（ADR-198 (4)(g)）。
 fn href_targets(local: &[u8]) -> &'static [&'static [u8]] {
     match local {
         b"linearGradient" | b"radialGradient" => GRADIENTS,
         b"pattern" => &[b"pattern"],
-        b"filter" => &[b"filter"],
         _ => &[],
     }
 }

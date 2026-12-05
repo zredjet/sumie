@@ -240,8 +240,8 @@ fn needs_into(
             }
         }
         // 中身を作る参照の辺（clip-path の中身は画像を描かない）。輪として取り除いた辺もたどる（ADR-86 (1)）。
-        // content-visibility: hidden の use は参照先を描かない（pattern・filter・feImage の href の先は描く。Chrome と同じ。
-        // 単位 3 の 8 回目のレビュー）
+        // content-visibility: hidden の use は参照先を描かない（pattern・feImage の href の先は描く。Chrome と同じ。単位 3 の
+        // 8 回目のレビュー。filter の href は辺にしない：ADR-200 (4)）
         let hidden_use = cv_hidden && local == b"use";
         for e in refs.of(i) {
             budget.spend(cost::OP_STEP)?;
