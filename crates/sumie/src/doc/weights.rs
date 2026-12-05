@@ -44,7 +44,7 @@ pub(crate) const EFFECT_BYTES: u64 = 104;
 /// filter の型紙（`tree::filter::FilterDef`）・プリミティブ（`tree::filter::Prim`）と、集めるたどりの様式の印
 /// （`tree::filter::Look`）・積み上げの 1 段（`tree::filter::Frame`）の大きさ（M4 の単位 C。木の型の大きさと照らす試験がある）
 pub(crate) const FILTER_DEF_BYTES: u64 = 56;
-pub(crate) const PRIM_BYTES: u64 = 104;
+pub(crate) const PRIM_BYTES: u64 = 112;
 pub(crate) const FILTER_LOOK_BYTES: u64 = 88;
 pub(crate) const FILTER_FRAME_BYTES: u64 = 12;
 /// CSS の filter の関数 1 つが積む数の上限（転送の関数の欄 24 と、invert の表 3 つの 6。`tree::filter::push_css` が使う）
@@ -167,6 +167,8 @@ pub(crate) struct Globals {
     fe_kids: u64,
     fe_attrs: u64,
     fe_attr_bytes: u64,
+    /// filter の要素の子の feImage の要素の数（参照先の型紙の数と、それをもう 1 度見る段の上限。M4 の単位 C2）
+    fe_images: u64,
     /// filter の宣言の値の最大のバイト数（並びの長さの上限）と、filter の宣言（全体の言葉も）があるか（M4 の単位 C）
     max_filter: u64,
     any_filter: bool,
@@ -978,6 +980,9 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
         }
         if fe_child {
             g.fe = g.fe.saturating_add(1);
+            if node.kind == KIND_ELEMENT && node.ns == NS_SVG && node.local.of(input) == b"feImage" {
+                g.fe_images = g.fe_images.saturating_add(1);
+            }
         }
         if fe_grand {
             g.fe_kids = g.fe_kids.saturating_add(1);
@@ -1142,9 +1147,13 @@ fn gather_weights(g: &Globals) -> (u64, u64) {
         .saturating_add(steps.saturating_mul(cost::copy(g.fe_attr_bytes).saturating_add(inputs)))
         .saturating_add(grow_work(g.fe, 8))
         .saturating_add(grow_work(inputs, 4))
+        // feImage の参照先のうち描くもの（要素ごとに印を見て、描くものを積む。M4 の単位 C2）
+        .saturating_add(g.nodes.saturating_mul(cost::OP_STEP))
+        .saturating_add(grow_work(g.fe_images, 4))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(16));
     let peak = g
         .nodes
+        .saturating_add(grow_bytes(g.fe_images, 4))
         .saturating_add(grow_bytes(frames, walk_frame))
         .saturating_add(grow_bytes(2, ctx))
         .saturating_add(grow_bytes(frames, fr))
@@ -1301,7 +1310,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(f_prims.saturating_mul(prim_size))
         .saturating_add(f_inputs.saturating_mul(4))
         .saturating_add(f_nums.saturating_mul(8));
-    let templates = g.content_roots;
+    // 型紙：clipPath・mask・pattern・marker の要素と、feImage の参照先（feImage の要素ごとに 1 つまで。M4 の単位 C2）
+    let templates = g.content_roots.saturating_add(g.fe_images);
     // グラデーションの塗り（C3）：解く塗りは節ごとに塗りと線の 2 つまで（グラデーションのない文書は 0）。木に塗りと stop を持つ
     let servers = g.gradients.saturating_add(g.patterns);
     let pendings = if servers == 0 { 0 } else { shapes.saturating_mul(2) };
@@ -1332,7 +1342,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(coords.saturating_mul(8))
         .saturating_add(dashes.saturating_mul(length_size));
     // たどる段の積み上げ：型紙の根の文書の深さと、その中身の展開の深さの和まで（use の文脈の積み上げはその内。ADR-124）
-    let frames = e.depth.saturating_add(g.max_depth).saturating_add(1);
+    // feImage の参照先をもう 1 度見る段は、参照先の祖先ごとに 1 つまで積み上げに残る（M4 の単位 C2）
+    let image_frames = if g.fe_images > 0 { g.max_depth } else { 0 };
+    let frames = e.depth.saturating_add(g.max_depth).saturating_add(image_frames).saturating_add(1);
     // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 4 つまで）
     let tasks = frames.saturating_add(templates).saturating_mul(4);
     // 開いた要素の積み上げ：段ごとに 1 つと、表示の領域の切り取りの群（群の内）と、marker の型紙の根の上の marker の群（型紙の内）
@@ -1482,6 +1494,27 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
             cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(IMG_PAINT_BYTES.saturating_add(PAINT_REC_BYTES))),
         ))
         .saturating_add(if img_paints == 0 { 0 } else { grow_work(img_paints, IMG_PAINT_BYTES) })
+        // feImage の参照先（M4 の単位 C2）：文書の位置で印を引いて、もう 1 度見る段を積み（計算した値の写し）、型紙の場所を
+        // 取って中身を始める（参照先の表を 3 度引く）。プリミティブに型紙を引き、型紙の表をなめる
+        .saturating_add(
+            g.fe_images.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(4)
+                    .saturating_add(
+                        cost::copy(frame)
+                            .saturating_add(cost::copy(TEMPLATE_BYTES).saturating_add(cost::copy(OPEN_BYTES))),
+                    )
+                    .saturating_add(cost::search(g.fe_images).saturating_mul(3)),
+            ),
+        )
+        .saturating_add(if g.fe_images == 0 {
+            0
+        } else {
+            cost::fill(g.fe_images.saturating_mul(4))
+                .saturating_add(f_prims.saturating_mul(cost::OP_STEP.saturating_add(cost::search(g.fe_images))))
+                // 参照先への道のまだ描かない種類を型紙に付ける（1 回目のレビュー）
+                .saturating_add(templates.saturating_mul(cost::OP_STEP))
+        })
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -1497,6 +1530,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(frames, 4))
         .saturating_add(templates.saturating_mul(5))
         .saturating_add(grow_bytes(templates, 4))
+        // feImage の参照先の表とその型紙の番号（M4 の単位 C2）
+        .saturating_add(g.fe_images.saturating_mul(8))
         .saturating_add(grow_bytes(ctxs, ctx))
         .saturating_add(grow_bytes(g.max_css_d, 1))
         .saturating_add(grow_bytes(g.max_points, 16))
@@ -1552,7 +1587,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         keys,
         raw_keys: raw,
         groups,
-        templates: g.content_roots,
+        templates,
         ops,
         masks: effects,
         clip_shapes: e.clip_shapes,

@@ -70,12 +70,16 @@ pub(crate) struct WalkItem {
     pub(crate) shadow: u32,
     /// たどる文脈（[`MODE_MAIN`] など。要素のいる所の文脈）
     pub(crate) mode: u8,
-    /// 型紙の根（参照される clipPath・mask。[`MODE_CLIP`]・[`MODE_MASK`]。ほかは 0。ADR-123）
+    /// 型紙の根（参照される clipPath・mask・pattern・marker・グラデーションと、feImage の参照先をもう 1 度見る段。[`MODE_CLIP`]・
+    /// [`MODE_MASK`]・[`MODE_GRADIENT`]・[`MODE_PATTERN`]・[`MODE_MARKER`]・[`MODE_IMAGE`]。ほかは 0。ADR-123・M4 の単位 C2）
     pub(crate) content_root: u8,
     /// 子へ降りる（描く要素・型紙の根・型紙への道）
     pub(crate) descends: bool,
     /// clipPath の中で、変形が逆にできないことのほかは描く子（Chrome は clip の子の和の型を決める 42 の境に数える。ADR-126）
     pub(crate) clip_counted: bool,
+    /// feImage の参照先（描くもの）を文書の位置で見た：部分木のあとで型紙 [`MODE_IMAGE`] の根としてもう 1 度渡す（木を作る段が
+    /// 型紙の場所を文書の順に取る。M4 の単位 C2）
+    pub(crate) image_target: bool,
 }
 
 /// たどる文脈（[`WalkItem::mode`]）：描く木。
@@ -92,10 +96,23 @@ pub(crate) const MODE_GRADIENT: u8 = 4;
 pub(crate) const MODE_PATTERN: u8 = 5;
 /// marker の中身（型紙。marker の中身の座標系＝viewBox の座標。C5）。
 pub(crate) const MODE_MARKER: u8 = 6;
-/// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask への道にある。
+/// feImage が参照する要素（型紙。要素の文書の親のユーザー座標系で、要素そのものから描く。祖先の変形は効かない。M4 の単位 C2）。
+pub(crate) const MODE_IMAGE: u8 = 7;
+/// 描かない入れ物の中を、feImage の参照先へ降りる道（Chrome の箱の規則 [`box_display_ok`]・[`box_conditions_ok`] で降りる。
+/// 何も描かず、型紙の根と clipPath・mask への道を作らない：参照先のない文書と同じ。M4 の単位 C2 の 1 回目のレビュー）。
+pub(crate) const MODE_IMAGE_PASS: u8 = 8;
+/// 木を作るたどり方に渡す要素ごとの印（[`walk_build`]）：参照される clipPath・mask などの型紙と、feImage の参照先への道にある。
 pub(crate) const WANT_PATH: u8 = 1;
 /// 木を作るたどり方に渡す要素ごとの印：参照される clipPath・mask そのもの。
 pub(crate) const WANT_ROOT: u8 = 2;
+/// 木を作るたどり方に渡す要素ごとの印：feImage が参照する要素（文書の位置で見たあと、型紙としてもう 1 度見る。M4 の単位 C2）。
+pub(crate) const WANT_IMAGE: u8 = 4;
+/// 木を作るたどり方に渡す要素ごとの印：feImage の参照先への道にある（[`MODE_IMAGE_PASS`] で降りる。M4 の単位 C2）。
+pub(crate) const WANT_IMAGE_PATH: u8 = 8;
+
+/// 1 つだけを見る段（[`Frame::single`]）：use の参照先・feImage の参照先をもう 1 度見る（M4 の単位 C2）。
+const SINGLE_USE: u8 = 1;
+const SINGLE_IMAGE: u8 = 2;
 
 /// 子の段の欄（[`Walker::push_frame`] に渡す）。
 #[derive(Debug, Clone, Copy)]
@@ -153,7 +170,8 @@ struct Frame {
     known: u8,
     /// 子が文字の中（text の部分木）
     in_text: u8,
-    /// use の参照先を 1 つだけ見る段（`child` だけを見て、兄弟を見ない。`node` は use）
+    /// 1 つだけを見る段（`child` だけを見て、兄弟を見ない）：[`SINGLE_USE`] は use の参照先（`node` は use）、[`SINGLE_IMAGE`]
+    /// は feImage の参照先を型紙の根としてもう 1 度見る段（`node` は参照先の文書の親。M4 の単位 C2）
     single: u8,
     /// 輪として取り除いた参照の先を描き直している中
     redraw: u8,
@@ -182,15 +200,18 @@ pub(crate) fn walk(
 }
 
 /// 木を作るたどり方で、参照される clipPath・mask の中身（型紙）にも降りる（`wants` は要素ごとの [`WANT_PATH`]・
-/// [`WANT_ROOT`]。ADR-123）。
+/// [`WANT_ROOT`]・[`WANT_IMAGE`]。ADR-123）。`images` は feImage の参照先のうち描くもの（節の昇順。[`WANT_IMAGE`] の印の
+/// 節を文書の位置で見たあと、型紙 [`MODE_IMAGE`] の根としてもう 1 度渡す。M4 の単位 C2）。
 pub(crate) fn walk_build(
     d: &Document<'_>,
     wants: &[u8],
+    images: &[u32],
     budget: &Budget<'_>,
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
     let Some(mut w) = Walker::start(d, WalkOptions { build: true }, wants, budget, f)? else { return Ok(()) };
+    w.images = images;
     while w.step(f)? {}
     Ok(())
 }
@@ -222,8 +243,10 @@ struct Walker<'a, 'd, 'b> {
     /// use の文脈の積み上げ
     ctx: MVec<'b, UseContext>,
     overflow_ids: [Option<crate::style::props::PropertyId>; 3],
-    /// 要素ごとの [`WANT_PATH`]・[`WANT_ROOT`]（木を作るたどり方だけ。空なら型紙に降りない）
+    /// 要素ごとの [`WANT_PATH`]・[`WANT_ROOT`]・[`WANT_IMAGE`]（木を作るたどり方だけ。空なら型紙に降りない）
     wants: &'a [u8],
+    /// feImage の参照先のうち描くもの（節の昇順。[`walk_build`]）
+    images: &'a [u32],
 }
 
 impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
@@ -320,6 +343,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             content_root: 0,
             descends: true,
             clip_counted: false,
+            image_target: false,
         })?;
         let mut w = Walker {
             d,
@@ -334,6 +358,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             overflow_ids: [b"overflow".as_slice(), b"overflow-x", b"overflow-y"]
                 .map(|n| crate::style::props::lookup(n, false)),
             wants,
+            images: &[],
         };
         if opts.build {
             if !root_ok {
@@ -406,7 +431,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
                     if let Some(x) = self.on_stack.get_mut(done.node as usize) {
                         *x = x.saturating_sub(1);
                     }
-                } else {
+                } else if done.single == SINGLE_USE {
                     self.ctx.truncate(done.ctx as usize);
                 }
             }
@@ -421,7 +446,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         use crate::doc::refs::{HIDDEN_SELF, HIDDEN_SWITCH, HIDDEN_SWITCH_USE};
         let in_use = top.ctx != NONE;
         let self_hidden = mark & HIDDEN_SELF != 0;
-        let switch_hidden = if top.single != 0 {
+        // feImage の参照先をもう 1 度見る段は文書の中と同じ（選ばれない switch の子は描かない：Chrome と同じ。M4 の単位 C2）
+        let use_single = top.single == SINGLE_USE;
+        let image_single = top.single == SINGLE_IMAGE;
+        let switch_hidden = if use_single {
             false
         } else if in_use {
             mark & HIDDEN_SWITCH_USE != 0
@@ -437,7 +465,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
-        let symbol_instance = top.single != 0 && svg_ns && local == b"symbol";
+        let symbol_instance = use_single && svg_ns && local == b"symbol";
         // display: contents（CSS Display 3 §2.8・付録 B。Chrome と同じ。ADR-114 (8)）：g・use・入れ子の svg は自分の箱を
         // 作らずに子を描く（変形・use の x・y・viewBox・表示の領域と切り取り・不透明度と効果・content-visibility は使わない。
         // 受け継ぎは残り、計算した値も contents のまま：子の `display: inherit` は contents）。ほかの要素（use の中の symbol も）
@@ -530,7 +558,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             child_ctm = ctm;
         } else if svg_ns && (local == b"svg" || symbol_instance) {
             // 入れ子の svg：x・y・width・height（既定 100%）と viewBox。use の中の symbol は use の width・height が勝つ
-            let use_node = if top.single != 0 { nodes.get(top.node as usize) } else { None };
+            let use_node = if use_single { nodes.get(top.node as usize) } else { None };
             let v = viewport_of(doc, input, n, use_node, &comp, &b, &ctm, clips, budget)?;
             child_ctm = v.child_ctm;
             if v.sized {
@@ -556,7 +584,18 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 作らない。ADR-127）。foreignObject の中は使わない（foreignObject は対象外。Chrome は直下の svg を外側の根として
         // 作るが、既知の差。ユーザーの判断。ADR-129）
         let in_container = doc.node(top.node).is_some_and(|p| p.ns == NS_SVG && container(p.local.of(input)));
-        let reach_base = self.opts.build && !in_use && top.single == 0 && svg_ns && !removed_in_use && in_container;
+        // feImage の参照先の型紙（MODE_IMAGE）の中では型紙の根と道を作らない（文書の位置で作ったものを使う。M4 の単位 C2）
+        let in_image = top.mode == MODE_IMAGE;
+        // feImage の参照先への道（MODE_IMAGE_PASS）の中でも作らない（参照先のない文書と同じにする）
+        let in_ipass = top.mode == MODE_IMAGE_PASS;
+        let reach_base = self.opts.build
+            && !in_use
+            && top.single == 0
+            && !in_image
+            && !in_ipass
+            && svg_ns
+            && !removed_in_use
+            && in_container;
         // グラデーションは入れ物とグラデーションの子なら使える（Chrome と同じ。C3 の照らし）
         let gradient = svg_ns && matches!(local, b"linearGradient" | b"radialGradient");
         let in_gradient_parent = in_container
@@ -584,6 +623,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && self.opts.build
             && !in_use
             && top.single == 0
+            && !in_image
+            && !in_ipass
             && !removed_in_use
             && !switch_hidden
             && comp.display_none == 0
@@ -602,6 +643,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && self.opts.build
             && !in_use
             && top.single == 0
+            && !in_image
+            && !in_ipass
             && !removed_in_use
             && !switch_hidden
             && comp.display_none == 0
@@ -625,6 +668,16 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         } else {
             content_root
         };
+        // feImage の参照先をもう 1 度見る段の要素は、型紙 MODE_IMAGE の根（M4 の単位 C2）
+        let content_root = if image_single { MODE_IMAGE } else { content_root };
+        // feImage の参照先（描くもの）を文書の位置で見た：部分木のあとで型紙の根としてもう 1 度見る（use の中身・型紙 MODE_IMAGE
+        // の中・もう 1 度見る段では見ない。M4 の単位 C2）
+        let image_target = self.opts.build
+            && top.single == 0
+            && !in_use
+            && !in_image
+            && wanted & WANT_IMAGE != 0
+            && self.is_image(next)?;
         // display: none の g は、中の clipPath・mask を使う道になる（Chrome は display: none の g にも隠れた入れ物を作る。defs・
         // 入れ子の svg・a などは作らない。ADR-126）
         let pass = content_root == 0
@@ -634,7 +687,26 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             && container(local)
             && (comp.display_none == 0 || local == b"g")
             && (box_less || !display_contents);
-        let descends = !self.opts.build || rendered || pass || content_root != 0;
+        // feImage の参照先への道：Chrome の箱の規則で箱を持つ入れ物（filter の `looks` が参照先を決める規則と同じ。参照されない
+        // display: none の marker・条件が偽の clipPath の中も降りる。型紙の根の参照の有無で参照先を描くかが変わらないように。
+        // M4 の単位 C2 の 1 回目のレビュー）
+        let image_pass = content_root == 0
+            && !rendered
+            && !pass
+            && self.opts.build
+            && !in_use
+            && top.single == 0
+            && !in_image
+            && svg_ns
+            && !removed_in_use
+            && in_container
+            && wanted & WANT_IMAGE_PATH != 0
+            && container(local)
+            && box_display_ok(local, comp.display_none != 0, display_contents)
+            && box_conditions_ok(local, self_hidden, display_contents)
+            && !switch_hidden
+            && comp.fx & crate::style::computed::FX_CV_HIDDEN == 0;
+        let descends = !self.opts.build || rendered || pass || image_pass || content_root != 0;
         let mut item = WalkItem {
             node: next,
             parent: top.node,
@@ -656,6 +728,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             content_root,
             descends,
             clip_counted,
+            image_target,
         };
         if box_less {
             let own = &mut item.computed;
@@ -669,6 +742,11 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.mask_url = crate::style::computed::CPaint::NONE;
         }
         f(&item)?;
+        // feImage の参照先：自分の部分木の段の下に、型紙の根としてもう 1 度見る段を積む（部分木を見終えてから見る。計算した値は
+        // 文書の親の値を受け継ぎ、表示の領域も文書の位置のもの。変形は恒等から：祖先の変形は効かない。Chrome と同じ。M4 の単位 C2）
+        if image_target {
+            self.push_image(&top, next)?;
+        }
         // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
         if !descends {
             return Ok(true);
@@ -692,6 +770,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             (MODE_MARKER, u8::from(!cv_hidden), Transform::IDENTITY, true)
         } else if pass {
             (MODE_PASS, 0, child_ctm, known_ctm)
+        } else if image_pass {
+            (MODE_IMAGE_PASS, 0, child_ctm, known_ctm)
         } else {
             (
                 top.mode,
@@ -714,6 +794,37 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let expand = self.opts.build && rendered && svg_ns && local == b"use";
         self.push_frame(&top, next, n.first_child, &comp, child, expand.then_some((context, cv_hidden)))?;
         Ok(true)
+    }
+
+    /// feImage の参照先 `next`（親の段は `top`）をもう 1 度見る段を積む（`step` の積み上げの大きさを抑えるために分けた。M4 の
+    /// 単位 C2 の 1 回目のレビュー）。
+    #[inline(never)]
+    fn push_image(&mut self, top: &Frame, next: u32) -> Result<(), Error> {
+        self.stack.push(Frame {
+            computed: top.computed,
+            ctm_children: Transform::IDENTITY,
+            vp_w: top.vp_w,
+            vp_h: top.vp_h,
+            node: top.node,
+            child: next,
+            ctx: NONE,
+            has_vp: top.has_vp,
+            children_rendered: 1,
+            known: 1,
+            in_text: top.in_text,
+            single: SINGLE_IMAGE,
+            redraw: 0,
+            mode: MODE_IMAGE,
+            clips: top.clips,
+            shadow: top.shadow,
+        })
+    }
+
+    /// `node` が feImage の参照先のうち描くものか（[`walk_build`] の `images`）。
+    fn is_image(&self, node: u32) -> Result<bool, Error> {
+        self.budget.spend(cost::search(self.images.len() as u64))?;
+        let i = crate::mem::lower_bound(self.images, |&x| x < node);
+        Ok(self.images.get(i) == Some(&node))
     }
 
     /// 子の段を積む（use なら参照先の段も。`step` の積み上げの大きさを抑えるために分けた）。
@@ -808,7 +919,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             child: e.target,
             ctx: at as u32,
             children_rendered: u8::from(!cv_hidden),
-            single: 1,
+            single: SINGLE_USE,
             redraw: redraw | u8::from(removed),
             shadow,
             ..*frame
@@ -1040,11 +1151,32 @@ pub(crate) fn bbox_only_root(d: &Document<'_>) -> bool {
 }
 
 /// SVG の子を置く入れ物（型紙への道になり、子の clipPath・mask を型紙にする要素。Chrome と同じ。ADR-127）。
-fn container(local: &[u8]) -> bool {
+pub(crate) fn container(local: &[u8]) -> bool {
     matches!(
         local,
         b"svg" | b"g" | b"a" | b"switch" | b"defs" | b"symbol" | b"marker" | b"mask" | b"clipPath" | b"pattern"
     )
+}
+
+/// Chrome の箱の規則の display（親が子に箱を持たせるとき、要素が様式と箱を持つか。M4 の単位 C1・C2 の照らし）：display: none
+/// なら g・marker だけ、contents なら g・svg・use・marker だけ（marker は display を見ない）。
+pub(crate) fn box_display_ok(local: &[u8], none: bool, contents: bool) -> bool {
+    if none {
+        matches!(local, b"g" | b"marker")
+    } else if contents {
+        matches!(local, b"g" | b"svg" | b"use" | b"marker")
+    } else {
+        true
+    }
+}
+
+/// Chrome の箱の規則の条件（systemLanguage など。`own_false` は自分の条件が偽、`contents` は display: contents）：条件を照らす
+/// 要素（switch の選び方の要素（mask・pattern・defs・symbol を含む）と foreignObject）は、条件が偽なら様式と箱を持たない。
+/// clipPath・marker などと、箱を作らない display: contents の g・svg・use は条件を見ない（描く木と同じ。M4 の単位 C1・C2 の照らし）。
+pub(crate) fn box_conditions_ok(local: &[u8], own_false: bool, contents: bool) -> bool {
+    !own_false
+        || (contents && matches!(local, b"g" | b"svg" | b"use"))
+        || !(crate::doc::refs::switch_conditional(local) || local == b"foreignObject")
 }
 
 /// 要素の `viewBox`（負の幅・高さの壊れたものは None。幅か高さが 0 のものは返し、呼び手が描かない）と

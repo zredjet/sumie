@@ -340,16 +340,20 @@ pub(crate) const TEMPLATE_PATTERN: u8 = 4;
 pub(crate) const TEMPLATE_MARKER: u8 = 5;
 /// filter（[`Effect::template`] は [`Tree::filters`] の番号。M4 の単位 C）
 pub(crate) const TEMPLATE_FILTER: u8 = 6;
+/// feImage が参照する要素（参照先の文書の親のユーザー座標系で、参照先そのものから 1 度だけ作る。祖先の変形は効かない。
+/// filter の描く単位がプリミティブの部分領域に描く：`filter::Prim::image`。M4 の単位 C2）
+pub(crate) const TEMPLATE_IMAGE: u8 = 7;
 
 /// CSS の基本の形の clip の節の持ち主（描く並び・型紙の並びのどれにも入らない。効果が節の番号で描く。ADR-130）
 pub(crate) const OWNER_SHAPE: u32 = u32::MAX;
 
-/// 型紙（参照される clipPath・mask の中身。1 度だけ作り、参照ごとに変形を掛けて描く。節と群は描く木と同じ置き場で、
-/// `owner` がこの型紙の番号 ＋ 1。ほかの型紙の節・群が範囲の間に入りうる。ADR-123）。
+/// 型紙（参照される clipPath・mask・pattern・marker の中身と feImage の参照先。1 度だけ作り、参照ごとに変形を掛けて描く。節と群は
+/// 描く木と同じ置き場で、`owner` がこの型紙の番号 ＋ 1。ほかの型紙の節・群が範囲の間に入りうる。表は `node` の昇順（feImage の
+/// 参照先は文書の位置で場所を取る）。ADR-123・M4 の単位 C2）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Template {
-    /// clipPath・mask の要素（XML の節）
+    /// clipPath・mask・pattern・marker の要素と feImage の参照先（XML の節）
     pub(crate) node: u32,
     /// 節の範囲
     pub(crate) first: u32,
@@ -359,7 +363,7 @@ pub(crate) struct Template {
     /// clipPath の描く子の要素の数（visibility が visible の図形と、参照先が visible の図形の use。形が空でも数える。42 の境：
     /// Chrome と同じ。ADR-124・ADR-125）
     pub(crate) children: u32,
-    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]
+    /// [`TEMPLATE_CLIP`]・[`TEMPLATE_MASK`]・[`TEMPLATE_PATTERN`]・[`TEMPLATE_MARKER`]・[`TEMPLATE_IMAGE`]
     pub(crate) kind: u8,
     /// 中身の単位が objectBoundingBox（clipPathUnits・maskContentUnits）
     pub(crate) units_obb: u8,

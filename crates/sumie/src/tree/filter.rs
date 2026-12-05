@@ -24,7 +24,7 @@
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
-use crate::doc::refs::{EDGE_FILTER, HIDDEN_SELF, HIDDEN_SWITCH};
+use crate::doc::refs::{EDGE_FILTER, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH};
 use crate::error::Error;
 use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
 use crate::style::computed::{Axis, Base, Computed, FX_CONTENTS, FX_CV_HIDDEN, resolve};
@@ -137,6 +137,10 @@ pub(crate) struct Prim {
     /// 数の属性の書いた印と壊れた印（欄の番号のビット）
     pub(crate) set: u32,
     pub(crate) bad: u32,
+    /// feImage の参照先の要素（中身の辺を輪として取り除いていなければ。ほかは NONE）と、その型紙（`tree::Tree::templates` の
+    /// 番号。木を作り終えるときに引く。描かない参照先・型紙のないものは NONE で、透明に描く。M4 の単位 C2）
+    pub(crate) href: u32,
+    pub(crate) image: u32,
     /// `P_*`
     pub(crate) kind: u8,
     /// color-interpolation-filters が linearRGB
@@ -159,6 +163,8 @@ pub(crate) struct FilterSet<'b> {
     pub(crate) inputs: MVec<'b, u32>,
     pub(crate) nums: MVec<'b, f64>,
     pub(crate) elements: usize,
+    /// feImage の参照先のうち描くもの（節の昇順。[`image_drawn`]。M4 の単位 C2）
+    pub(crate) targets: MVec<'b, u32>,
 }
 
 impl<'b> FilterSet<'b> {
@@ -169,6 +175,7 @@ impl<'b> FilterSet<'b> {
             inputs: MVec::new(budget),
             nums: MVec::new(budget),
             elements: 0,
+            targets: MVec::new(budget),
         }
     }
 
@@ -480,7 +487,8 @@ pub(crate) fn gather<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<Fil
         return Ok(set);
     }
     let Some(wants) = wanted(d, budget)? else { return Ok(set) };
-    let (looks, root) = looks(d, wants.as_slice(), budget)?;
+    let (looks, root, targets) = looks(d, wants.as_slice(), budget)?;
+    set.targets = targets;
     let base = Base {
         default_font: d.font_size,
         root_font: root.0,
@@ -561,17 +569,17 @@ fn styles_kids(local: &[u8], in_text: bool, in_filter: bool) -> bool {
         || (in_filter && primitive_kind(local).is_some())
 }
 
-/// 子に箱を作る入れ物か。
-fn container(local: &[u8]) -> bool {
-    matches!(
-        local,
-        b"svg" | b"g" | b"a" | b"switch" | b"defs" | b"symbol" | b"marker" | b"mask" | b"clipPath" | b"pattern"
-    )
-}
-
 /// 文書をたどり、参照される filter の要素とその子の要素の様式と箱を記録する（文書の順）。根の文字の大きさと行の高さも返す。
-fn looks<'b>(d: &Document<'_>, wants: &[u8], budget: &'b Budget<'b>) -> Result<(MVec<'b, Look>, (f64, f64)), Error> {
+/// feImage の参照先のうち描くもの（[`image_drawn`]）も文書の順に返す（M4 の単位 C2）。
+#[allow(clippy::type_complexity, reason = "記録と根の文字の大きさと参照先の並び")]
+fn looks<'b>(
+    d: &Document<'_>,
+    wants: &[u8],
+    budget: &'b Budget<'b>,
+) -> Result<(MVec<'b, Look>, (f64, f64), MVec<'b, u32>), Error> {
     let mut out: MVec<'b, Look> = MVec::new(budget);
+    let mut targets: MVec<'b, u32> = MVec::new(budget);
+    let image_wants = d.refs.wants.as_slice();
     let mut stack: MVec<'_, Frame> = MVec::new(budget);
     let initial = Computed::initial(d.font_size);
     let mut root = (d.font_size, initial.line_height);
@@ -594,16 +602,11 @@ fn looks<'b>(d: &Document<'_>, wants: &[u8], budget: &'b Budget<'b>) -> Result<(
         let none = c.display_none != 0;
         let contents = c.fx & FX_CONTENTS != 0;
         let cv = c.fx & FX_CV_HIDDEN != 0;
-        let display_ok = if none {
-            matches!(local, b"g" | b"marker")
-        } else if contents {
-            matches!(local, b"g" | b"svg" | b"use")
-        } else {
-            true
-        };
+        // Chrome の箱の規則（feImage の参照先への道と同じ関数。M4 の単位 C2 のレビューの照らしで、display: contents の marker と、
+        // 条件が偽の display: contents の g・svg・use（条件を見ない）を足した）
+        let display_ok = crate::doc::walk::box_display_ok(local, none, contents);
         let mark = hidden.get(item.node as usize).copied().unwrap_or(0);
-        let cond_ok =
-            !(mark & HIDDEN_SELF != 0 && (crate::doc::refs::switch_conditional(local) || local == b"foreignObject"));
+        let cond_ok = crate::doc::walk::box_conditions_ok(local, mark & HIDDEN_SELF != 0, contents);
         let (stored, layout, in_text, in_filter) = match parent {
             None => (svg, svg, false, false),
             Some(p) => (
@@ -656,17 +659,52 @@ fn looks<'b>(d: &Document<'_>, wants: &[u8], budget: &'b Budget<'b>) -> Result<(
             }
             out.push(look(c, item.node, flags))?;
         }
+        // feImage の参照先：箱を持ち、自分の display が none・contents でない描く要素なら描く（M4 の単位 C2）
+        if image_wants.get(item.node as usize).is_some_and(|&w| w & crate::doc::walk::WANT_IMAGE != 0)
+            && image_drawn(local, layout, none, contents, item.parent)
+        {
+            targets.push(item.node)?;
+        }
         stack.push(Frame {
             node: item.node,
             kids_styled: u8::from(kids_styled),
             kids_layout: u8::from(kids_layout),
             in_text: u8::from(in_text || (svg && local == b"text")),
-            container: u8::from(svg && container(local)),
+            container: u8::from(svg && crate::doc::walk::container(local)),
             filter: u8::from(is_filter),
             pad: [0; 3],
         })
     })?;
-    Ok((out, root))
+    Ok((out, root, targets))
+}
+
+/// feImage の参照先を描くか（Chrome と同じ）：箱を持ち（`walk::box_display_ok`・`walk::box_conditions_ok` と入れ物の規則。
+/// たどる段は同じ規則で参照先へ降りる：`walk::MODE_IMAGE_PASS`）、自分の display が none・contents でなく（display: none の g は箱を
+/// 持つが描かない）、描く要素（図形・image・text・g・a・svg・use・switch。symbol・defs・clipPath・mask・pattern・marker・
+/// グラデーション・filter などは描かない）。根は描かない（filter を使う要素はどれも根の子孫なので、根を指す feImage はいつも輪に
+/// なる）。中身の箱の規則は描く木と同じ（型紙 `walk::MODE_IMAGE` の中で決まる）。M4 の単位 C2。
+fn image_drawn(local: &[u8], layout: bool, none: bool, contents: bool, parent: u32) -> bool {
+    layout
+        && !none
+        && !contents
+        && parent != NONE
+        && matches!(
+            local,
+            b"rect"
+                | b"circle"
+                | b"ellipse"
+                | b"line"
+                | b"polyline"
+                | b"polygon"
+                | b"path"
+                | b"image"
+                | b"text"
+                | b"g"
+                | b"a"
+                | b"svg"
+                | b"use"
+                | b"switch"
+        )
 }
 
 /// 計算した値から記録を作る。
@@ -830,7 +868,7 @@ fn element_def(
         let Some(kind) = primitive_kind(c.local.of(input)) else { continue };
         let k = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
         let look = find_look(looks, child, budget)?;
-        prim(&cx, c, kind, k, look, set, names, pend, budget)?;
+        prim(&cx, c, child, kind, k, look, set, names, pend, budget)?;
     }
     let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
     resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
@@ -862,6 +900,7 @@ struct PrimCx<'a, 'd> {
 fn prim(
     cx: &PrimCx<'_, '_>,
     n: &Node,
+    node: u32,
     kind: u8,
     k: u32,
     look: Option<Look>,
@@ -897,6 +936,8 @@ fn prim(
         nums: [u32::try_from(nums_first).map_err(|_| budget.too_large())?, 0],
         set: 0,
         bad: 0,
+        href: NONE,
+        image: NONE,
         kind,
         linear: 0,
         sub_set: 0,
@@ -951,6 +992,19 @@ fn prim(
                 {
                     *m = u8::try_from(i).unwrap_or(w.def);
                 }
+            }
+        }
+    }
+    // feImage の参照先：中身の辺（use と同じ。参照の段は初めに張る）の行き先。輪として取り除いた辺なら参照先なし（透明。
+    // ADR-197 (2)：M4 の filter と feImage の輪は今の参照の段の切り方。M4 の単位 C2）
+    if kind == P_IMAGE {
+        for e in d.refs.of(node) {
+            budget.spend(cost::OP_STEP)?;
+            if e.kind == EDGE_USE {
+                if e.removed == 0 {
+                    p.href = e.target;
+                }
+                break;
             }
         }
     }
@@ -1347,6 +1401,8 @@ pub(crate) fn push_css(
         ],
         set: set_bits,
         bad: 0,
+        href: NONE,
+        image: NONE,
         kind,
         linear: 0,
         sub_set: 0,

@@ -104,8 +104,9 @@ pub(crate) struct Refs {
     pub(crate) weights: crate::doc::weights::BuildWeights,
     /// 輪の警告と、読まなかった参照（位置の順）
     pub(crate) notes: Frozen<RefNote>,
-    /// 節ごとの、木を作る段が型紙にする clipPath・mask（`walk::WANT_ROOT`）とそこへの道（`walk::WANT_PATH`）の印。展開の数えが
-    /// 届いた要素の clip-path・mask の参照（輪として取り除いた辺を除く）の行き先と、その祖先（ADR-123）
+    /// 節ごとの、木を作る段が型紙にする clipPath・mask など（`walk::WANT_ROOT`）・feImage の参照先（`walk::WANT_IMAGE`）と
+    /// そこへの道（`walk::WANT_PATH`）の印。展開の数えが届いた要素の参照（輪として取り除いた辺を除く）の行き先と、その祖先
+    /// （ADR-123・M4 の単位 C2）
     pub(crate) wants: Frozen<u8>,
 }
 
@@ -1844,6 +1845,44 @@ fn count_instances<'b>(
             }
         }
     }
+    // feImage の参照先：数えが届いた、filter の要素の直下の feImage の中身の辺（輪として取り除いていないもの）の行き先に印を
+    // 付け、祖先に道の印を付ける（中身は行き先の文書の位置の値で 1 度だけ型紙にする。中身の数えは filter を使う要素ごとに倍で
+    // 入っている。型紙の節を重みに足す。M4 の単位 C2）
+    let fe_image = |i: usize| {
+        nodes.get(i).is_some_and(|x| {
+            x.kind == KIND_ELEMENT
+                && x.ns == NS_SVG
+                && x.local.of(input) == b"feImage"
+                && nodes
+                    .get(x.parent as usize)
+                    .is_some_and(|p| p.kind == KIND_ELEMENT && p.ns == NS_SVG && p.local.of(input) == b"filter")
+        })
+    };
+    for i in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if !reached(i) || !fe_image(i) {
+            continue;
+        }
+        let a = start.get(i).copied().unwrap_or(0) as usize;
+        let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
+        for e in edges.get(a..b).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            if e.kind == EDGE_USE
+                && e.removed == 0
+                && (e.target as usize) < n
+                && mark_bit(
+                    nodes,
+                    &mut wants,
+                    e.target,
+                    crate::doc::walk::WANT_IMAGE,
+                    crate::doc::walk::WANT_IMAGE_PATH,
+                    budget,
+                )?
+            {
+                template_paints = cap_add(template_paints, tally_paints(e.target));
+            }
+        }
+    }
     // グラデーションの要素：どれも文書の位置で 1 度ずつたどり、stop と計算した値を集める（参照の辺に依らない。href の鎖の
     // 先もそろう。C3）
     for (i, x) in nodes.iter().enumerate() {
@@ -1872,20 +1911,33 @@ fn count_instances<'b>(
 
 /// 型紙の根 `t` に印を付け、親をたどって道の印を付ける（同じ祖先は 1 度だけ）。新しく付けたら真。
 fn mark_want(nodes: &[Node], w: &mut MVec<'_, u8>, t: u32, budget: &Budget<'_>) -> Result<bool, Error> {
-    use crate::doc::walk::{WANT_PATH, WANT_ROOT};
+    mark_bit(nodes, w, t, crate::doc::walk::WANT_ROOT, crate::doc::walk::WANT_PATH, budget)
+}
+
+/// `t` に印 `bit`（`walk::WANT_ROOT`・`walk::WANT_IMAGE`）を付け、親をたどって道の印 `path`（`walk::WANT_PATH`・
+/// `walk::WANT_IMAGE_PATH`。feImage の参照先への道は Chrome の箱の規則で降りるので分ける）を付ける（同じ祖先は 1 度だけ）。
+/// 新しく付けたら真。
+fn mark_bit(
+    nodes: &[Node],
+    w: &mut MVec<'_, u8>,
+    t: u32,
+    bit: u8,
+    path: u8,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
     let Some(x) = w.as_mut_slice().get_mut(t as usize) else { return Ok(false) };
-    if *x & WANT_ROOT != 0 {
+    if *x & bit != 0 {
         return Ok(false);
     }
-    *x |= WANT_ROOT;
+    *x |= bit;
     let mut p = nodes.get(t as usize).map_or(NONE, |x| x.parent);
     while p != NONE {
         budget.spend(cost::OP_STEP)?;
         let Some(x) = w.as_mut_slice().get_mut(p as usize) else { break };
-        if *x & WANT_PATH != 0 {
+        if *x & path != 0 {
             break;
         }
-        *x |= WANT_PATH;
+        *x |= path;
         p = nodes.get(p as usize).map_or(NONE, |x| x.parent);
     }
     Ok(true)

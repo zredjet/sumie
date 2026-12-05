@@ -5953,18 +5953,37 @@ fn filter_refusal() {
         )))
         .is_ok()
     );
-    // feImage を通る輪：要素の filter の参照の辺を取り除いたら断る（Chrome は filter を掛けて feImage の中で切る。C2 で決める）。
-    // 文書の順で feImage の辺を取り除くもの（filter が後ろ）も、feImage の型紙がまだ描かないので断る
+    // feImage を通る輪（ADR-197 (2)：M4 は今の参照の段の切り方。M4 の単位 C2）：輪の中の、要素から filter の並びへの辺はいつも
+    // 取り除く（並びの url を引けないものにする。url だけなら filter なしで描き、警告。関数は残るので断る）。feImage から後ろ向きの
+    // 辺（filter が後ろ）も取り除き、その filter を輪の外から使う要素では feImage が参照先なし（透明）になる
     let f = "<filter id=\"g\"><feImage href=\"#r\"/></filter>";
     let r = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g)\"/>";
     let r2 = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g) invert(1)\"/>";
-    for doc in [format!("{f}{r}"), format!("{r}{f}"), format!("{f}{r2}"), format!("{r2}{f}")] {
+    let s = "<rect id=\"s\" width=\"5\" height=\"5\" filter=\"url(#g)\"/>";
+    for doc in [format!("{f}{r}"), format!("{r}{f}")] {
+        let t = build(&svg(&doc)).unwrap();
+        assert_eq!(t.nodes.len(), 1, "{doc}");
+        assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle), "{doc}");
+    }
+    for doc in [format!("{f}{r2}"), format!("{r2}{f}"), format!("{f}{r}{s}"), format!("{r}{f}{s}")] {
         assert_eq!(not_yet(&doc), Later::Filter, "{doc}");
     }
-    // 断らない口では、取り除いた辺の filter も引ける（Chrome は filter を掛ける。url は辺でなく参照と型紙で引く）
-    let t = build_free(&svg(&format!("{f}{r2}")));
-    let gi = t.groups.as_slice().iter().position(|g| g.filters[1] > 0).expect("filter の群");
-    assert_eq!(group_filters(&t, gi).len(), 2);
+    // 断らない口：輪の中の要素には関数だけが残る
+    for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {
+        let t = build_free(&svg(&doc));
+        let gi = t.groups.as_slice().iter().position(|g| g.filters[1] > 0).expect("filter の群");
+        assert_eq!(group_filters(&t, gi).len(), 1, "{doc}");
+    }
+    // 輪の外の s：feImage の辺が前向き（filter が前）なら r を型紙にし、後ろ向きなら参照先なし
+    let t = build_free(&svg(&format!("{f}{r}{s}")));
+    let p = t.prims.as_slice().iter().find(|p| p.kind == crate::tree::filter::P_IMAGE).expect("feImage");
+    assert_ne!(p.image, crate::xml::NONE);
+    let tm = t.templates.as_slice()[p.image as usize];
+    assert_eq!(tm.kind, crate::tree::TEMPLATE_IMAGE);
+    assert_eq!(tm.end - tm.first, 1);
+    let t = build_free(&svg(&format!("{r}{f}{s}")));
+    let p = t.prims.as_slice().iter().find(|p| p.kind == crate::tree::filter::P_IMAGE).expect("feImage");
+    assert_eq!((p.href, p.image), (crate::xml::NONE, crate::xml::NONE));
 }
 
 /// 断らない口で作り、断りを返す。
@@ -6086,6 +6105,7 @@ fn filter_fuzz_seeds_build() {
         include_str!("../../../../../fuzz/seeds/tree/filter-lists"),
         include_str!("../../../../../fuzz/seeds/tree/filter-primitives"),
         include_str!("../../../../../fuzz/seeds/tree/filter-feimage-cycle"),
+        include_str!("../../../../../fuzz/seeds/tree/filter-feimage-targets"),
     ] {
         let t = build_free(src);
         assert!(t.groups.as_slice().iter().any(|g| g.filters[1] > 0), "{src}");
@@ -6283,5 +6303,377 @@ fn many_filtered_elements_estimate_tightly() {
     ] {
         let r = ratio(style);
         assert!(r.0 < base.0 * 1.5 && r.1 < base.1 * 2.5 && r.2 < base.2 * 1.2, "{style}: {r:?} / {base:?}");
+    }
+}
+
+/// feImage のプリミティブ（置き場の順）の型紙の中身の描く節（切り取りの形の節を除く。型紙がなければ None）。M4 の単位 C2。
+fn image_nodes(t: &Tree) -> Vec<Option<Vec<crate::tree::PathNode>>> {
+    t.prims
+        .as_slice()
+        .iter()
+        .filter(|p| p.kind == crate::tree::filter::P_IMAGE)
+        .map(|p| {
+            if p.image == crate::xml::NONE {
+                return None;
+            }
+            let tm = t.templates.as_slice()[p.image as usize];
+            assert_eq!(tm.kind, crate::tree::TEMPLATE_IMAGE);
+            assert_eq!(tm.node, p.href);
+            let nodes: Vec<_> = t.nodes.as_slice()[tm.first as usize..tm.end as usize]
+                .iter()
+                .filter(|n| n.owner != crate::tree::OWNER_SHAPE)
+                .copied()
+                .collect();
+            assert!(nodes.iter().all(|n| n.owner == p.image + 1));
+            Some(nodes)
+        })
+        .collect()
+}
+
+/// 1 つの feImage（`#t` を指す）を持つ filter を使う rect と、`body` の文書を断らずに作り、型紙の中身の節を返す。
+fn one_image(body: &str) -> Option<Vec<crate::tree::PathNode>> {
+    let src = svg(&format!(
+        "<filter id=\"g\"><feImage href=\"#t\"/></filter>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
+    ));
+    let t = build_free(&src);
+    assert!(t.templates.as_slice().windows(2).all(|w| w[0].node <= w[1].node), "{body}");
+    let mut v = image_nodes(&t);
+    assert_eq!(v.len(), 1, "{body}");
+    v.pop().unwrap()
+}
+
+/// M4 の単位 C2：feImage の参照先を描くか（Chrome の照らし）。defs・display: none の g の中・clipPath・pattern・mask・
+/// marker の中、入れ子の svg・use・a・image・選ばれた switch の子は描き、自分の display が none・contents、symbol、選ばれない
+/// switch の子、content-visibility: hidden・条件が偽の祖先の中、グラデーション、根は描かない。
+#[test]
+fn feimage_targets() {
+    let r = "<rect id=\"t\" width=\"3\" height=\"3\"/>";
+    for body in [
+        format!("<defs>{r}</defs>"),
+        r.to_string(),
+        format!("<g display=\"none\">{r}</g>"),
+        format!("<g style=\"display:none\"><g>{r}</g></g>"),
+        format!("<clipPath id=\"c\">{r}</clipPath>"),
+        format!("<pattern id=\"p\" width=\"5\" height=\"5\">{r}</pattern>"),
+        format!("<mask id=\"m\">{r}</mask>"),
+        format!("<marker id=\"k\">{r}</marker>"),
+        format!("<switch>{r}<rect width=\"1\" height=\"1\"/></switch>"),
+        "<svg id=\"t\" width=\"9\" height=\"9\"><rect width=\"3\" height=\"3\"/></svg>".to_string(),
+        "<defs><rect id=\"r\" width=\"3\" height=\"3\"/></defs><use id=\"t\" href=\"#r\"/>".to_string(),
+        "<a id=\"t\"><rect width=\"3\" height=\"3\"/></a>".to_string(),
+        "<g id=\"t\" visibility=\"hidden\"><rect width=\"3\" height=\"3\"/><rect width=\"3\" height=\"3\" visibility=\"visible\"/></g>"
+            .to_string(),
+        "<g id=\"t\" opacity=\"0.5\"><rect width=\"3\" height=\"3\"/></g>".to_string(),
+    ] {
+        let n = one_image(&body).unwrap_or_else(|| panic!("描く：{body}"));
+        assert_eq!(n.len(), 1, "{body}");
+    }
+    for body in [
+        "<rect id=\"t\" width=\"3\" height=\"3\" display=\"none\"/>",
+        "<defs><g id=\"t\" style=\"display:contents\"><rect width=\"3\" height=\"3\"/></g></defs>",
+        "<symbol id=\"t\"><rect width=\"3\" height=\"3\"/></symbol>",
+        "<switch><rect width=\"1\" height=\"1\"/><rect id=\"t\" width=\"3\" height=\"3\"/></switch>",
+        "<g style=\"content-visibility:hidden\"><rect id=\"t\" width=\"3\" height=\"3\"/></g>",
+        "<g requiredExtensions=\"x\"><rect id=\"t\" width=\"3\" height=\"3\"/></g>",
+        "<rect id=\"t\" width=\"3\" height=\"3\" requiredExtensions=\"x\"/>",
+        "<linearGradient id=\"t\"><stop offset=\"0\"/></linearGradient>",
+        "<filter id=\"t\"/>",
+    ] {
+        assert!(one_image(body).is_none(), "描かない：{body}");
+    }
+    // 根は描かない（filter を使う要素はどれも根の子孫で、輪になる）
+    let t = build_free(
+        "<svg id=\"t\" xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>",
+    );
+    assert_eq!(image_nodes(&t), [None]);
+    // 引けない参照も参照先なし（外の参照・data: の画像は単位 C3）
+    for h in ["#none", "#"] {
+        let t = build_free(&svg(&format!(
+            "<rect id=\"t\" width=\"3\" height=\"3\"/><filter id=\"g\"><feImage href=\"{h}\"/></filter>\
+             <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
+        )));
+        assert_eq!(image_nodes(&t), [None], "{h}");
+    }
+}
+
+/// M4 の単位 C2：型紙の中身は参照先の文書の親のユーザー座標系（祖先の変形は掛けず、自分の変形・x・y・viewBox は掛ける）で、
+/// 様式は文書の位置のもの（祖先から受け継ぐ）。
+#[test]
+fn feimage_template_space() {
+    let n = one_image(
+        "<g transform=\"translate(10 0)\" fill=\"#00ff00\"><rect id=\"t\" transform=\"translate(1 2)\" width=\"3\" height=\"3\"/></g>",
+    )
+    .unwrap();
+    assert_eq!(n[0].transform, crate::geom::Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 1.0, f: 2.0 });
+    assert_eq!(n[0].fill, [0.0, 255.0, 0.0, 1.0]);
+    let n = one_image(
+        "<g transform=\"scale(3)\"><svg id=\"t\" x=\"1\" y=\"2\" width=\"10\" height=\"10\" viewBox=\"0 0 5 5\"><rect width=\"3\" height=\"3\"/></svg></g>",
+    )
+    .unwrap();
+    assert_eq!(n[0].transform, crate::geom::Transform { a: 2.0, b: 0.0, c: 0.0, d: 2.0, e: 1.0, f: 2.0 });
+    let n = one_image(
+        "<defs><rect id=\"r\" width=\"3\" height=\"3\"/></defs><g transform=\"scale(3)\"><use id=\"t\" href=\"#r\" x=\"4\"/></g>",
+    )
+    .unwrap();
+    assert_eq!(n[0].transform, crate::geom::Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 4.0, f: 0.0 });
+    // 描く木の中の参照先は、描く木にも型紙にも節を作る
+    let t = build_free(&svg(
+        "<filter id=\"g\"><feImage href=\"#t\"/></filter><g transform=\"translate(10 0)\"><rect id=\"t\" width=\"3\" height=\"3\"/></g>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
+    ));
+    let main: Vec<_> = t.nodes.as_slice().iter().filter(|n| n.owner == 0).collect();
+    assert_eq!(main.len(), 2);
+    assert_eq!(main[0].transform, crate::geom::Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 10.0, f: 0.0 });
+    assert_eq!(image_nodes(&t)[0].as_ref().unwrap()[0].transform, crate::geom::Transform::IDENTITY);
+}
+
+/// M4 の単位 C2：入れ子の参照先・同じ参照先を指す feImage・参照先の中のまだ描かない要素・型紙の並び。
+#[test]
+fn feimage_nested_targets() {
+    // a の中に b：a の型紙は 2 つ、b の型紙は 1 つの節。同じ参照先は同じ型紙
+    let t = build_free(&svg(
+        "<filter id=\"g\"><feImage href=\"#b\"/><feImage href=\"#a\"/><feImage href=\"#b\"/></filter>\
+         <defs><g id=\"a\"><rect id=\"b\" width=\"3\" height=\"3\"/><rect width=\"1\" height=\"1\"/></g></defs>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
+    ));
+    let v = image_nodes(&t);
+    let lens: Vec<_> = v.iter().map(|n| n.as_ref().map(Vec::len)).collect();
+    assert_eq!(lens, [Some(1), Some(2), Some(1)]);
+    let p: Vec<_> = t.prims.as_slice().iter().filter(|p| p.kind == crate::tree::filter::P_IMAGE).collect();
+    assert_eq!(p[0].image, p[2].image);
+    assert!(t.templates.as_slice().windows(2).all(|w| w[0].node <= w[1].node));
+    // pattern の中の参照先：pattern の型紙と feImage の型紙の両方に節を作る（並びは節の順）
+    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <pattern id=\"p\" width=\"5\" height=\"5\"><rect id=\"t\" width=\"3\" height=\"3\"/></pattern>\
+         <rect width=\"5\" height=\"5\" fill=\"url(#p)\" filter=\"url(#g)\"/>"));
+    let kinds: Vec<_> = t.templates.as_slice().iter().map(|m| m.kind).collect();
+    assert_eq!(kinds, [crate::tree::TEMPLATE_PATTERN, crate::tree::TEMPLATE_IMAGE]);
+    assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
+    // 参照先の中のまだ描かない要素は型紙に印を付ける（使う filter を描く単位が見る）
+    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <defs><g id=\"t\" style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g></defs>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"));
+    let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).unwrap();
+    assert_eq!(crate::tree::code_later(m.later), Some(Later::WritingMode));
+    // 祖先を指す feImage：参照の段は包みも輪に数えるので、要素から filter の並びへの辺を取り除く（url だけなら filter なしで
+    // 描き、警告）
+    let t = build(&svg(
+        "<filter id=\"g\"><feImage href=\"#t\"/></filter><g id=\"t\"><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></g>",
+    ))
+    .unwrap();
+    assert_eq!(t.nodes.len(), 1);
+    assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
+    assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
+    // 文書の位置の祖先から `inherit` で受け継ぐ filter が自分を指す：参照の段が輪を切って警告し、型紙は 1 度だけ作る（描く段は
+    // 展開の積み上げで型紙の輪も止める：単位 D2）
+    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <g filter=\"url(#g)\"><rect id=\"t\" width=\"5\" height=\"5\" filter=\"inherit\"/></g>"));
+    assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
+    assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
+    // 参照先の use の輪は今までどおり断る（型紙の中でも参照の段が辺を取り除く）
+    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <defs><g id=\"t\"><use href=\"#t\"/><rect width=\"3\" height=\"3\"/></g></defs>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"));
+    assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
+}
+
+/// M4 の単位 C2：feImage の型紙の見積もり ≥ 実際（多くの feImage が大きな参照先を指す・入れ子の参照先の鎖・use で広がる
+/// 参照先・pattern の中の参照先）。
+#[test]
+fn feimage_estimates() {
+    let rects = "<rect width=\"3\" height=\"3\"/>".repeat(200);
+    // 同じ大きな参照先を 300 の feImage が指す
+    let fe = "<feImage href=\"#t\"/>".repeat(300);
+    build_free(&svg(&format!(
+        "<filter id=\"g\">{fe}</filter><defs><g id=\"t\">{rects}</g></defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
+    )));
+    // 入れ子の参照先の鎖（どの段も参照先：型紙の節は段の数の 2 乗）
+    let n = 60;
+    let fe: String = (0..n).map(|i| format!("<feImage href=\"#t{i}\"/>")).collect();
+    let open: String = (0..n).map(|i| format!("<g id=\"t{i}\"><rect width=\"3\" height=\"3\"/>")).collect();
+    let t = build_free(&svg(&format!(
+        "<filter id=\"g\">{fe}</filter><defs>{open}{}</defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
+        "</g>".repeat(n)
+    )));
+    let total: usize = image_nodes(&t).iter().map(|v| v.as_ref().unwrap().len()).sum();
+    assert_eq!(total, n * (n + 1) / 2);
+    // 深い入れ子の参照先の鎖（見積もりの比が最も小さかった形。2 回目のレビュー）
+    let n = 400;
+    let fe: String = (0..n).map(|i| format!("<feImage href=\"#t{i}\"/>")).collect();
+    let open: String = (0..n).map(|i| format!("<g id=\"t{i}\"><rect width=\"3\" height=\"3\"/>")).collect();
+    build_free(&svg(&format!(
+        "<filter id=\"g\">{fe}</filter><defs>{open}{}</defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
+        "</g>".repeat(n)
+    )));
+    // use で広がる参照先（use の鎖で 4 倍ずつ）を、多くの filter の feImage が指す
+    let mut chain = String::from("<rect id=\"u0\" width=\"1\" height=\"1\"/>");
+    for i in 1..5 {
+        let p = i - 1;
+        chain.push_str(&format!(
+            "<g id=\"u{i}\"><use href=\"#u{p}\"/><use href=\"#u{p}\"/><use href=\"#u{p}\"/><use href=\"#u{p}\"/></g>"
+        ));
+    }
+    let filters: String = (0..20)
+        .map(|i| format!("<filter id=\"f{i}\"><feImage href=\"#u4\"/><feImage href=\"#u3\"/></filter>"))
+        .collect();
+    let users: String = (0..20).map(|i| format!("<rect width=\"5\" height=\"5\" filter=\"url(#f{i})\"/>")).collect();
+    let t = build_free(&svg(&format!("{filters}<defs>{chain}</defs>{users}")));
+    let lens: Vec<_> = image_nodes(&t).iter().take(2).map(|v| v.as_ref().map(Vec::len)).collect();
+    assert_eq!(lens, [Some(256), Some(64)]);
+    // pattern・marker・mask の中の参照先と、参照先の中の pattern・marker・clip-path・mask・filter
+    build_free(&svg(&format!(
+        "<filter id=\"g\"><feImage href=\"#t\"/><feImage href=\"#q\"/></filter><filter id=\"h\"><feOffset/></filter>\
+         <clipPath id=\"c\"><rect width=\"2\" height=\"2\"/></clipPath><mask id=\"m\"><rect width=\"2\" height=\"2\" fill=\"white\"/></mask>\
+         <marker id=\"k\"><g id=\"q\">{rects}</g></marker>\
+         <pattern id=\"p\" width=\"5\" height=\"5\"><g id=\"t\"><path d=\"M0 0L5 5L0 5\" marker-mid=\"url(#k)\"/>\
+         <rect width=\"3\" height=\"3\" clip-path=\"url(#c)\" mask=\"url(#m)\" filter=\"url(#h)\"/>{rects}</g></pattern>\
+         <rect width=\"5\" height=\"5\" fill=\"url(#p)\" filter=\"url(#g)\" marker-start=\"url(#k)\"/>"
+    )));
+}
+
+/// M4 の単位 C2 の 1 回目のレビュー：feImage の参照先を描くかは Chrome の箱の規則だけで決まり、型紙の根（marker・clipPath・
+/// mask）が参照されているかに依らない（gen24・gen25 の照らし）。
+#[test]
+fn feimage_box_rules() {
+    let r = "<rect id=\"t\" width=\"3\" height=\"3\"/>";
+    let user = "<path d=\"M90 90L91 91\" marker-start=\"url(#m)\" clip-path=\"url(#c)\" mask=\"url(#k)\"/>";
+    // 描く：参照のない display: none・contents の marker、条件が偽の clipPath・marker（条件を見ない要素）、symbol の中
+    for wrap in [
+        "<marker id=\"m\" display=\"none\">{r}</marker>",
+        "<marker id=\"m\" style=\"display:contents\">{r}</marker>",
+        "<marker id=\"m\" display=\"none\"><g>{r}</g></marker>",
+        "<clipPath id=\"c\" systemLanguage=\"xx\">{r}</clipPath>",
+        "<clipPath id=\"c\" systemLanguage=\"xx\"><g>{r}</g></clipPath>",
+        "<marker id=\"m\" systemLanguage=\"xx\">{r}</marker>",
+        "<g display=\"none\"><marker id=\"m\">{r}</marker></g>",
+        "<switch><clipPath id=\"c\" systemLanguage=\"xx\">{r}</clipPath></switch>",
+        "<symbol id=\"s\">{r}</symbol>",
+    ] {
+        let body = wrap.replace("{r}", r);
+        for extra in ["", user] {
+            let doc = format!("{body}{extra}");
+            assert_eq!(one_image(&doc).map(|n| n.len()), Some(1), "描く：{doc}");
+        }
+    }
+    // 描かない：条件が偽の mask・pattern・defs・symbol、display: none・contents の clipPath・mask・pattern、contents の
+    // defs・symbol・a・switch の中
+    for wrap in [
+        "<mask id=\"k\" systemLanguage=\"xx\">{r}</mask>",
+        "<pattern id=\"p\" systemLanguage=\"xx\">{r}</pattern>",
+        "<pattern id=\"p\" requiredExtensions=\"x\">{r}</pattern>",
+        "<defs systemLanguage=\"xx\">{r}</defs>",
+        "<symbol systemLanguage=\"xx\">{r}</symbol>",
+        "<clipPath id=\"c\" display=\"none\">{r}</clipPath>",
+        "<mask id=\"k\" display=\"none\">{r}</mask>",
+        "<pattern display=\"none\">{r}</pattern>",
+        "<clipPath id=\"c\" style=\"display:contents\">{r}</clipPath>",
+        "<defs style=\"display:contents\">{r}</defs>",
+        "<symbol style=\"display:contents\">{r}</symbol>",
+        "<a style=\"display:contents\">{r}</a>",
+    ] {
+        let body = wrap.replace("{r}", r);
+        for extra in ["", "<rect width=\"1\" height=\"1\" clip-path=\"url(#c)\" mask=\"url(#k)\"/>"] {
+            let doc = format!("{body}{extra}");
+            assert!(one_image(&doc).is_none(), "描かない：{doc}");
+        }
+    }
+    // display: contents の g・svg の中は描く（箱を作らない入れ物の子。自分の条件が偽でも：描く木と同じ。2 回目のレビュー・gen26）
+    for wrap in [
+        "<g style=\"display:contents\">{r}</g>",
+        "<svg style=\"display:contents\">{r}</svg>",
+        "<g style=\"display:contents\" systemLanguage=\"zz\">{r}</g>",
+        "<defs><svg style=\"display:contents\" systemLanguage=\"zz\">{r}</svg></defs>",
+    ] {
+        let body = wrap.replace("{r}", r);
+        assert_eq!(one_image(&body).map(|n| n.len()), Some(1), "{body}");
+    }
+}
+
+/// M4 の単位 C2 の 1 回目のレビュー：使わない filter の feImage の型紙の中・参照先への道のまだ描かない要素で、描けていた文書を
+/// 断らない（型紙に印を付け、filter を描く単位が使うときに断る）。
+#[test]
+fn feimage_later_marks() {
+    // clipPath の子の filter は使わない：型紙の中の switch の contents の子は型紙に印を付けて作り終える
+    let doc = svg("<filter id=\"f\"><feImage href=\"#t\"/></filter>\
+         <defs><g id=\"t\"><switch><g style=\"display:contents\"><rect width=\"3\" height=\"3\"/></g></switch></g></defs>\
+         <clipPath id=\"c\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>");
+    let t = build(&doc).unwrap();
+    assert_eq!(t.nodes.as_slice().iter().filter(|n| n.owner == 0).count(), 1);
+    let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).unwrap();
+    assert_eq!(crate::tree::code_later(m.later), Some(Later::DisplayContents));
+    // 参照先への道の switch の contents の子：参照先の型紙のどれにも印
+    let doc = svg(
+        "<filter id=\"f\"><feImage href=\"#t\"/><feImage href=\"#u\"/></filter><rect id=\"u\" width=\"2\" height=\"2\"/>\
+         <defs><switch><g style=\"display:contents\"><rect id=\"t\" width=\"3\" height=\"3\"/></g></switch></defs>\
+         <clipPath id=\"c\"><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>",
+    );
+    let t = build(&doc).unwrap();
+    let marks: Vec<_> = t
+        .templates
+        .as_slice()
+        .iter()
+        .filter(|m| m.kind == crate::tree::TEMPLATE_IMAGE)
+        .map(|m| crate::tree::code_later(m.later))
+        .collect();
+    assert!(!marks.is_empty());
+    assert!(marks.iter().all(|&l| l == Some(Later::DisplayContents)), "{marks:?}");
+    // 使う filter の中なら、今までどおり断る（filter がまだ描かない）
+    let doc = svg("<filter id=\"f\"><feImage href=\"#t\"/></filter>\
+         <defs><g id=\"t\"><switch><g style=\"display:contents\"><rect width=\"3\" height=\"3\"/></g></switch></g></defs>\
+         <rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>");
+    assert!(matches!(build(&doc), Err(Error::Unsupported(_))));
+}
+
+/// M4 の単位 C2 の 1 回目のレビュー：節の filter の辺は文書と use の影の木の文脈の和なので、影の木の文脈だけの輪で文書の位置の
+/// filter を落とさない。
+#[test]
+fn feimage_cut_per_context() {
+    // 文書の rect は g から f1 を受け継ぐ。use の影の木の rect は use から f2 を受け継ぎ、f2 の feImage が rect を指す（影の木の
+    // 文脈だけの輪）
+    let doc = svg("<filter id=\"f1\"><feOffset dx=\"1\"/></filter><filter id=\"f2\"><feImage href=\"#r\"/></filter>\
+         <g filter=\"url(#f1)\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"inherit\"/></g>\
+         <use href=\"#r\" filter=\"url(#f2)\"/>");
+    let t = build_free(&doc);
+    // 群の filter：g の f1・文書の rect の f1（受け継ぐ）・use の f2・影の木の rect の f2・feImage の型紙の rect の f1（文書の
+    // 位置の値）
+    let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
+    assert_eq!(n, 5);
+    assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
+    // 文書の文脈だけの輪（規則が文書の r にだけ当たる）に、影の木の文脈の生きた並びが並ぶ：どちらの文脈の並びも引くが、まだ描かない
+    // 印を付ける（使えば断る。今の文脈の並びが分からない。2 回目のレビュー）。use がなければ切る（filter なしで描き、警告）
+    let style = "<style>svg > g > rect { filter: url(#f) }</style>";
+    let fs = "<filter id=\"f\"><feImage href=\"#r\"/></filter><filter id=\"h\"><feOffset dx=\"1\"/></filter>";
+    let g = "<g id=\"w\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#h)\"/></g>";
+    let t = build_free(&svg(&format!("{style}{fs}{g}<use href=\"#w\" x=\"10\"/>")));
+    assert_eq!(t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count(), 2);
+    assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
+    assert_eq!(not_yet(&format!("{style}{fs}{g}<use href=\"#w\" x=\"10\"/>")), Later::Filter);
+    let t = build(&svg(&format!("{style}{fs}{g}"))).unwrap();
+    assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
+    assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
+}
+
+/// M4 の単位 C2 の 2 回目のレビュー：pattern・marker の型紙の中の feImage の参照先の型紙は、平らにする段が入れ子の範囲として
+/// 飛ばし、画素は参照先がない文書と同じ（filter は clipPath の子にだけ付けて使わない）。
+#[test]
+fn feimage_templates_do_not_draw() {
+    let body = |href: &str| {
+        svg(&format!(
+            "<filter id=\"f\"><feImage href=\"{href}\"/><feImage href=\"#q\"/></filter>\
+             <pattern id=\"p\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><rect id=\"t\" width=\"10\" height=\"10\" fill=\"green\"/></pattern>\
+             <marker id=\"m\" markerWidth=\"20\" markerHeight=\"20\"><rect id=\"q\" width=\"6\" height=\"6\"/></marker>\
+             <clipPath id=\"c\"><rect width=\"100\" height=\"100\" filter=\"url(#f)\"/></clipPath>\
+             <rect width=\"60\" height=\"60\" fill=\"url(#p)\" clip-path=\"url(#c)\"/>\
+             <path d=\"M70 70L80 80\" stroke=\"black\" marker-start=\"url(#m)\"/>"
+        ))
+    };
+    let t = build(&body("#t")).unwrap();
+    assert_eq!(t.templates.as_slice().iter().filter(|m| m.kind == crate::tree::TEMPLATE_IMAGE).count(), 2);
+    let (a, b) = (alpha_at(&body("#t")), alpha_at(&body("#none")));
+    for y in 0..100 {
+        for x in 0..100 {
+            assert_eq!(a(x, y), b(x, y), "({x}, {y})");
+        }
     }
 }

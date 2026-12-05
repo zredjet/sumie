@@ -20,7 +20,8 @@ use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MASK};
 use crate::doc::walk::{
-    MODE_CLIP, MODE_GRADIENT, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, Used, WalkItem, used_paint, walk_build,
+    MODE_CLIP, MODE_GRADIENT, MODE_IMAGE, MODE_IMAGE_PASS, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, Used,
+    WalkItem, used_paint, walk_build,
 };
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
@@ -323,13 +324,19 @@ pub(crate) fn build_tree_with(
         img_paints: MVec::new(budget),
         fset,
         refuse_filter,
+        image_later: 0,
     };
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
     // 描かない根も。Chrome と同じ。ADR-101 (8)・ADR-102）
     let mut paint_background = false;
+    // feImage の参照先のうち描くもの（節の昇順）と、その型紙の番号（参照先を文書の位置で見たときに場所を取る：型紙の表は節の
+    // 昇順のまま。M4 の単位 C2）
+    let targets = core::mem::replace(&mut out.fset.targets, MVec::new(budget));
+    let mut image_tmpl: MVec<'_, u32> = MVec::with_capacity(budget, targets.len())?;
+    image_tmpl.resize_to(targets.len(), crate::xml::NONE)?;
     // 参照される clipPath・mask（型紙の根）と、そこへの道は文書の段が数えた（ADR-123）
-    walk_build(d, d.refs.wants.as_slice(), budget, &mut |item| {
+    walk_build(d, d.refs.wants.as_slice(), targets.as_slice(), budget, &mut |item| {
         if item.node == 0 {
             out.root = Some(item.computed);
             paint_background = d
@@ -345,15 +352,19 @@ pub(crate) fn build_tree_with(
             && d.xml.node(item.parent).is_some_and(|p| p.ns == crate::xml::NS_SVG && p.local.of(d.input) == b"switch")
         {
             let pos = d.xml.node(item.node).map(|n| u64::from(n.pos));
-            return Err(Error::Unsupported(Unsupported {
-                feature: Feature::NotYet(Later::DisplayContents),
-                position: pos,
-            }));
+            later_or_refuse(&mut out, item, Later::DisplayContents, pos)?;
         }
         // 親でなくなった開いた要素を下ろす（群を閉じる）
         while out.open.last().is_some_and(|o| o.node != item.parent) {
             budget.spend(cost::OP_STEP)?;
             close_open(d, &mut out, budget)?;
+        }
+        // feImage の参照先：文書の位置で型紙の場所を取り、もう 1 度見る段で中身を作る（M4 の単位 C2）
+        if item.image_target {
+            reserve_image(item, &mut out, targets.as_slice(), &mut image_tmpl, budget)?;
+        }
+        if item.content_root == MODE_IMAGE {
+            start_image(item, &mut out, targets.as_slice(), image_tmpl.as_slice(), budget)?;
         }
         // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
         // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
@@ -430,8 +441,8 @@ pub(crate) fn build_tree_with(
         if item.content_root == MODE_MARKER {
             return marker_template(d, item, &mut out, budget);
         }
-        // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）
-        if item.content_root != 0 {
+        // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）。feImage の参照先は型紙を始めた（上）ので、自分を描く
+        if item.content_root != 0 && item.content_root != MODE_IMAGE {
             return start_template(d, item, &mut out, budget);
         }
         // 描かない入れ物の中の、型紙への道
@@ -455,11 +466,7 @@ pub(crate) fn build_tree_with(
         // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
         let inside = out.open.last().is_some_and(|o| o.node == item.node && o.vsupp != 0);
         if inside && (creates_fx(&out, item.node) || item.clips) {
-            let t = if item.mode == MODE_PATTERN || item.mode == MODE_MARKER {
-                out.open.last().and_then(|o| o.owner.checked_sub(1))
-            } else {
-                None
-            };
+            let t = if in_template(item.mode) { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
             let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
             later_in(out.templates.as_mut_slice(), t, Later::Viewport, pos)?;
         }
@@ -482,6 +489,17 @@ pub(crate) fn build_tree_with(
         close_open(d, &mut out, budget)?;
     }
     drop((slots, keys));
+    // feImage のプリミティブに参照先の型紙を引く（M4 の単位 C2）
+    link_images(&mut out.fset, targets.as_slice(), image_tmpl.as_slice(), budget)?;
+    if out.image_later != 0 {
+        for t in out.templates.as_mut_slice() {
+            budget.spend(cost::OP_STEP)?;
+            if t.kind == crate::tree::TEMPLATE_IMAGE && t.later == 0 {
+                t.later = out.image_later;
+            }
+        }
+    }
+    drop((targets, image_tmpl));
     finish_tree(d, res, out, paint_background, budget)
 }
 
@@ -877,7 +895,7 @@ fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: b
         let own = out.open.last().filter(|o| o.node == item.node).map(|o| o.group);
         if own.and_then(|g| g.checked_add(1)) != u32::try_from(out.groups.len()).ok() {
             let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
-            return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Viewport), position }));
+            return later_or_refuse(out, item, Later::Viewport, position);
         }
     }
     let (v0, c0) = (out.verbs.len(), out.coords.len());
@@ -1004,7 +1022,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
         && fx[1] != FX_DEAD
     {
         let position = d.xml.node(item.node).map(|x| u64::from(x.pos));
-        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Mask), position }));
+        later_or_refuse(out, item, Later::Mask, position)?;
     }
     let in_clip = item.mode == MODE_CLIP;
     // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
@@ -1546,18 +1564,28 @@ fn open_filters(
         return Ok(([0; 2], false));
     };
     let single = len == 1 && urls == 1;
-    // 要素の filter の参照の辺を輪として取り除いたなら `cut`（Chrome は filter を掛け、feImage の中で輪を切る。切り方は feImage の
-    // 型紙（M4 の単位 C2）で決めるので、それまで断る）。url は辺でなく参照（文書の中の id）と型紙で引く：use の影の木で受け継ぐ
+    // 要素の filter の参照の辺（並びの節への辺。参照の段は要素から出る辺だけを取り除く）を輪として取り除いたなら `cut`：並びの
+    // url をどれも引けないものにする（関数は残す。ADR-197 (2)：M4 の filter と feImage の輪は今の参照の段の切り方に従う。Chrome
+    // は filter を掛け、feImage の中で輪を切る：M7）。url は辺でなく参照（文書の中の id）と型紙で引く：use の影の木で受け継ぐ
     // 値（`inherit`）は、要素から filter への辺を持たない（1 回目のレビュー）
-    let mut cut = false;
+    // 節の辺は文書と use の影の木の文脈の並びの和：どれも取り除いたら切る。取り除いた並びと取り除いていない並びがあれば（一方の
+    // 文脈だけの輪）、今の文脈の並びが分からないので、引けた filter をまだ描かない印にする（使えば断る。Chrome の輪の切り方にする
+    // M7 まで。レビューの 1・2 回目）
+    let (mut removed, mut live) = (false, false);
     if urls > 0 {
         for e in d.refs.of(item.node) {
             budget.spend(cost::OP_STEP)?;
-            if e.kind == EDGE_FILTER && e.removed != 0 {
-                cut = true;
+            if e.kind == EDGE_FILTER {
+                if e.removed != 0 {
+                    removed = true;
+                } else {
+                    live = true;
+                }
             }
         }
     }
+    let cut = removed && !live;
+    let mixed = removed && live;
     let base = Base {
         default_font: d.font_size,
         root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -1586,6 +1614,9 @@ fn open_filters(
     // 2 度目：並びを解いて効果を積む
     filter_list(buf, decl.span, cx, budget, &mut |f| {
         if let FilterFn::Url { href, escaped } = f {
+            if cut {
+                return Ok(());
+            }
             let target = href_target(d, buf, href, escaped, budget)?.filter(|&t| {
                 d.xml
                     .node(t)
@@ -1597,7 +1628,7 @@ fn open_filters(
             if !single && !out.fset.has_prims(i) {
                 return Ok(());
             }
-            later |= out.fset.defs.get(i as usize).is_some_and(|x| x.later != 0);
+            later |= mixed || out.fset.defs.get(i as usize).is_some_and(|x| x.later != 0);
             out.effects.push(effect(i))?;
             css = None;
             moves = true;
@@ -1627,13 +1658,92 @@ fn open_filters(
         )
     })?;
     let count = u32::try_from(out.effects.len()).map_err(|_| too_big())?.saturating_sub(first);
-    // まだ描かない型紙を使うか、輪で取り除いた参照がある（pattern・marker の中身なら型紙に印。D2・E1・E2 でプリミティブの
-    // 種類ごとに外す）
-    if ((later && count > 0) || cut) && out.refuse_filter {
+    // まだ描かない型紙を使う（pattern・marker・feImage の参照先の中身なら型紙に印。D2・E1・E2 でプリミティブの種類ごとに外す）
+    if later && count > 0 && out.refuse_filter {
         let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
         later_in(out.templates.as_mut_slice(), owner.checked_sub(1), Later::Filter, pos)?;
     }
     Ok(([first, count], moves))
+}
+
+/// feImage の参照先を文書の位置で見たとき、型紙の場所を取る（型紙の表を節の昇順に保つ。中身はもう 1 度見る段で作る。M4 の
+/// 単位 C2）。
+fn reserve_image(
+    item: &WalkItem,
+    out: &mut Out<'_>,
+    targets: &[u32],
+    image_tmpl: &mut MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let i = lower_bound_try(budget, targets, |&x| Ok(x < item.node))?;
+    let Some(slot) = image_tmpl.get_mut(i).filter(|_| targets.get(i) == Some(&item.node)) else { return Ok(()) };
+    let at = u32::try_from(out.templates.len()).map_err(|_| too_big())?;
+    *slot = at;
+    let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    out.templates.push(Template {
+        node: item.node,
+        first,
+        end: first,
+        clip: crate::xml::NONE,
+        children: 0,
+        kind: crate::tree::TEMPLATE_IMAGE,
+        units_obb: 0,
+        region_obb: 0,
+        alpha: 0,
+        each: 0,
+        later: 0,
+        ctx: 0,
+        pad: [0; 5],
+        ops: [0, 0],
+        region: [0.0; 4],
+        transform: Transform::IDENTITY,
+    })
+}
+
+/// feImage の参照先をもう 1 度見る段：取った型紙の場所に中身を作り始める（参照先そのものを型紙の中で描く。型紙の座標系は参照先の
+/// 文書の親のユーザー座標系。M4 の単位 C2）。
+fn start_image(
+    item: &WalkItem,
+    out: &mut Out<'_>,
+    targets: &[u32],
+    image_tmpl: &[u32],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let i = lower_bound_try(budget, targets, |&x| Ok(x < item.node))?;
+    // 文書の位置の訪ね（`reserve_image`）と同じ表を引くので必ずある（なければ参照先を描く木に描かないよう断る。1 回目のレビュー）
+    let Some(&at) = image_tmpl.get(i).filter(|_| targets.get(i) == Some(&item.node)) else { return Err(too_big()) };
+    let first = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    let Some(t) = out.templates.get_mut(at as usize) else { return Err(too_big()) };
+    t.first = first;
+    t.end = first;
+    // 型紙の根の開いた要素（節は参照先：中身のあとの兄弟で下ろす）
+    let mut o = Open::new(item, crate::xml::NONE, at.saturating_add(1), OPEN_ROOT);
+    o.template = at;
+    out.open.push(o)
+}
+
+/// feImage のプリミティブに参照先の型紙の番号を引く（描かない参照先・型紙のないものは NONE で透明。M4 の単位 C2）。
+fn link_images(
+    fset: &mut crate::tree::filter::FilterSet<'_>,
+    targets: &[u32],
+    image_tmpl: &[u32],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    for p in fset.prims.as_mut_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if p.href == crate::xml::NONE {
+            continue;
+        }
+        let i = lower_bound_try(budget, targets, |&x| Ok(x < p.href))?;
+        p.image = match image_tmpl.get(i) {
+            Some(&t) if targets.get(i) == Some(&p.href) => t,
+            _ => crate::xml::NONE,
+        };
+    }
+    Ok(())
 }
 
 /// 型紙を始める（clipPath・mask の要素。単位・mask の領域・mask-type を読む。linearRGB は中身の要素ごとに色を直す。ADR-123・
@@ -1868,6 +1978,9 @@ struct Out<'b> {
     fset: crate::tree::filter::FilterSet<'b>,
     /// まだ描かない filter を断る（木を作る段の試験だけが偽にして、型紙と群を見る）
     refuse_filter: bool,
+    /// feImage の参照先への道（描かない入れ物の中）で見つけた、まだ描かない種類（[`crate::tree::later_code`]。0 はない）：
+    /// 参照先の型紙のどれにも印を付ける（M4 の単位 C2 の 1 回目のレビュー）
+    image_later: u8,
 }
 
 /// 画像の節の塗り（節の番号と塗り。C7）。
@@ -1982,11 +2095,7 @@ fn visit(
     let c = &item.computed;
     // まだ描かない要素：pattern・marker の中身なら型紙に最初の種類の印を付けて描かずに続ける（使われたら木の終わりに断る。
     // 使われない中身では断らない：Chrome は描く。ADR-151・C5 の 1 回目のレビュー）。ほかはここで断る
-    let pattern_t = if item.mode == MODE_PATTERN || item.mode == MODE_MARKER {
-        out.open.last().and_then(|o| o.owner.checked_sub(1))
-    } else {
-        None
-    };
+    let pattern_t = if in_template(item.mode) { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
     let mut not_yet = |l: Later| later_in(out.templates.as_mut_slice(), pattern_t, l, n.pos);
     // まだ描かない効果（ADR-89 (1)）。不透明度・混ぜ方・隔ては群にした（C1。ADR-117）
     // clip-path の形は群が描く（読めた形だけ。clipPath の中身は描かない。ADR-130）
@@ -2966,12 +3075,18 @@ fn shape_geometry(
     Ok(Some((ctm, bounds, only_moves)))
 }
 
-/// まだ描かない要素：pattern・marker の中身（`pattern_t` はその型紙）なら型紙に最初の種類の印を付けて描かずに続け（使われたら
-/// 木の終わりに断る。ADR-151）、ほかはここで断る（`pos` は要素の位置）。
+/// 使う所で描く型紙（pattern・marker・feImage の参照先）の中身か（まだ描かない要素は型紙に印を付ける。M4 の単位 C2）。
+fn in_template(mode: u8) -> bool {
+    matches!(mode, MODE_PATTERN | MODE_MARKER | MODE_IMAGE)
+}
+
+/// まだ描かない要素：pattern・marker・feImage の参照先の中身（`pattern_t` はその型紙）なら型紙に最初の種類の印を付けて描かずに
+/// 続け（使われたら木の終わりに断る。ADR-151。feImage の参照先の型紙は、使う filter を描く単位が見る：M4 の単位 C2）、ほかは
+/// ここで断る（`pos` は要素の位置）。
 #[inline(never)]
 fn later_in(templates: &mut [Template], pattern_t: Option<u32>, l: Later, pos: u32) -> Result<(), Error> {
     if let Some(t) = pattern_t.and_then(|t| templates.get_mut(t as usize))
-        && (t.kind == crate::tree::TEMPLATE_PATTERN || t.kind == crate::tree::TEMPLATE_MARKER)
+        && matches!(t.kind, crate::tree::TEMPLATE_PATTERN | crate::tree::TEMPLATE_MARKER | crate::tree::TEMPLATE_IMAGE)
         && let Some(code) = crate::tree::later_code(l)
     {
         if t.later == 0 {
@@ -2980,6 +3095,33 @@ fn later_in(templates: &mut [Template], pattern_t: Option<u32>, l: Later, pos: u
         return Ok(());
     }
     Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position: Some(u64::from(pos)) }))
+}
+
+/// まだ描かない要素（`later_in` を通さない所）：feImage の参照先の型紙の中（もう 1 度見る段）なら型紙に印を付けて続け、参照先への
+/// 道（描かない入れ物の中）なら参照先の型紙のどれにも印を付けて続け（`Out::image_later`）、ほかはここで断る（使われない filter
+/// の feImage の型紙で、描けていた文書を断らない。M4 の単位 C2 の 1 回目のレビュー）。
+#[inline(never)]
+fn later_or_refuse(out: &mut Out<'_>, item: &WalkItem, l: Later, position: Option<u64>) -> Result<(), Error> {
+    if let Some(code) = crate::tree::later_code(l) {
+        if item.mode == MODE_IMAGE {
+            let t = out.open.last().and_then(|o| o.owner.checked_sub(1));
+            if let Some(t) = t.and_then(|t| out.templates.get_mut(t as usize))
+                && t.kind == crate::tree::TEMPLATE_IMAGE
+            {
+                if t.later == 0 {
+                    t.later = code;
+                }
+                return Ok(());
+            }
+        }
+        if item.mode == MODE_IMAGE_PASS {
+            if out.image_later == 0 {
+                out.image_later = code;
+            }
+            return Ok(());
+        }
+    }
+    Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(l), position }))
 }
 
 /// transform-box が view-box でない図形の根からの変形：参照の箱（fill-box はパスの外接矩形、stroke-box は線の輪郭の外接矩形。
