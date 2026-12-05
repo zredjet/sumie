@@ -63,7 +63,7 @@
 | FR-IN-05 | M | 名前空間：接頭辞は宣言で URI に解いて見る（接頭辞の文字では見ない）。描くのは SVG の名前空間の要素だけ。`href` と `xlink:href` の両方を読み、両方あれば `href` を使う |
 | FR-IN-06 | M | 文字の参照（`&#…;`・`&#x…;`）と定義済みの 5 つの実体。値が u32 に入らないもの・文書の文字でないもの（`&#0;`・`&#xFFFE;` など）は `Invalid`、サロゲートと U+10FFFF を超える値は U+FFFD（roxmltree と同じ。ADR-65） |
 | FR-IN-07 | M | DTD：内部のサブセットの一般の実体だけを、展開した量に上限を付けて扱う。パラメタ実体・外部の実体・マークアップか参照を含む実体は `Unsupported`（今の Kura と同じ）。外部の DTD の識別子（`SYSTEM`・`PUBLIC`）は読まずに無視する（Illustrator の DOCTYPE を読める）。ELEMENT・NOTATION の宣言は読み飛ばす。宣言の外の文字と知らない宣言は `Invalid`（ADR-65）。ATTLIST の既定の属性値は、要素が書いていない属性に当て、CDATA でない型の値は空白を揃える（XML 1.0 §3.3・§5.1。読めない ATTLIST の宣言は当てずに受ける。ADR-66 (7)・ADR-67 (7)） |
-| FR-IN-08 | M | 外部の資源（ファイル・http・相対のパス・`@import`・`@font-face` の `src`）を読まない。外を指す参照（use・塗り・filter など）は描かずに、報告の「読まなかった参照」に載せる。`<image>` は FR-IMG |
+| FR-IN-08 | M | 外部の資源（ファイル・http・相対のパス・`@import`・`@font-face` の `src`）を読まない。外を指す参照（use・塗り・filter など）は描かずに（filter なら参照先がない url と同じく filter なしで要素を描く。ADR-198 (4)(g)）、報告の「読まなかった参照」に載せる。`<image>` は FR-IMG |
 | FR-IN-09 | M | 外から来たバイト列を `&str` の位置で切らない。名前・値の走査はバイト列で行い、文字の節・属性の値は UTF-8 として確かめてから使う |
 
 ### 2.2 構造とスタイル（FR-ST）
@@ -120,18 +120,18 @@
 | FR-CO-04 | M | `mix-blend-mode`（16 種）・`isolation` |
 | FR-CO-05 | M | 参照の輪（clip・mask・pattern・filter・marker・use・祖先から受け継いだ塗りで自分を描き直す pattern）は、保守的に作った参照の辺（architecture.md §4.3）の上で明示の積み上げで見つけ、resvg と同じ扱いにする（usvg は輪になる参照を取り除いて残りを描く。M1 で照らして決め、警告を出す）。保守的な辺で取り除いた参照のうち use の文脈では輪でないものは、M2 が先を 1 段だけ描き直す（ADR-78 (8)・ADR-86 (1)）。グラデーションの href の輪は取り除いて描かず、まだ描かない（`NotYet`（Gradient）。Chrome はたどり始めた所から戻るまでを使う。ADR-142 (5)） |
 | FR-CO-06 | M | 今の Kura は輪を前段で `Unsupported` にしているが、この描画器は受ける側に倒す（ADR-24） |
-| FR-CO-07 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）参照先がない・種類が違う参照は、仕様の誤りの扱い（塗りなら代わりの色、clip・mask・filter なら resvg と同じ扱い。M3 で照らす） |
+| FR-CO-07 | M | 参照先がない・種類が違う参照は、仕様の誤りの扱い（塗りなら代わりの色、clip・mask なら効果なしで描く（隔てだけを残す。ADR-125 (4)）、filter なら filter なしで要素を描く（Chrome・Filter Effects 1。resvg は要素を描かない。ADR-198 (4)(g)）） |
 
 ### 2.6 フィルタ（FR-FI）
 
 | ID | 優先 | 要件 |
 |---|---|---|
-| FR-FI-01 | M | プリミティブ：feGaussianBlur・feOffset・feFlood・feBlend・feComposite・feMerge・feColorMatrix・feComponentTransfer・feMorphology・feConvolveMatrix・feTurbulence・feDisplacementMap・feTile・feImage（要素への参照）・feDropShadow・feDiffuseLighting・feSpecularLighting（feDistantLight・fePointLight・feSpotLight、`lighting-color`） |
-| FR-FI-02 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）filter の領域（`filterUnits`・既定の −10%・120%）・`primitiveUnits`・プリミティブの部分領域・`in`・`in2`・`result`（SourceGraphic・SourceAlpha。BackgroundImage・FillPaint・StrokePaint は resvg と同じ扱い） |
-| FR-FI-03 | M | `color-interpolation-filters`（既定 linearRGB・sRGB・auto） |
-| FR-FI-04 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）`filter` の並び（複数の filter）と CSS の filter 関数（`blur()`・`drop-shadow()`・`grayscale()`・`sepia()`・`saturate()`・`hue-rotate()`・`invert()`・`opacity()`・`brightness()`・`contrast()`。resvg が受ける範囲） |
-| FR-FI-05 | M | （ADR-197 (3)：resvg と Chrome が食い違えば Chrome に寄せる。M4 の単位 A で照らして改める）壊れた filter（参照先がない・不正なプリミティブ）の扱いは resvg と同じにする（M4 で照らす） |
-| FR-FI-06 | M | feTurbulence は仕様の参照の実装の擬似乱数と計算の順をそのまま使う（写すのは仕様の文書の式で、resvg のコードではない）。オクターブが多くても、手間は見積もりで抑える（Kura の S7） |
+| FR-FI-01 | M | プリミティブ：feGaussianBlur・feOffset・feFlood・feBlend・feComposite・feMerge・feColorMatrix・feComponentTransfer・feMorphology・feConvolveMatrix・feTurbulence・feDisplacementMap・feTile・feImage（要素への参照と data: の画像。ADR-197 (1)・ADR-198 (4)(i)）・feDropShadow・feDiffuseLighting・feSpecularLighting（feDistantLight・fePointLight・feSpotLight、`lighting-color`） |
+| FR-FI-02 | M | filter の領域（`filterUnits`・既定の −10%・120%）・`primitiveUnits`・プリミティブの部分領域・`in`・`in2`・`result`（SourceGraphic・SourceAlpha。BackgroundImage・BackgroundAlpha・FillPaint・StrokePaint・知らない名前は既定の入力（前のプリミティブの結果。初めなら SourceGraphic）。領域と部分領域は外へ丸め、既定の部分領域は入力の部分領域の和（feTile・入力のないもの・標準の入力を読むものは filter の領域）。Chrome と同じ。resvg は BackgroundImage などを SourceGraphic にし、既定の部分領域を filter の領域にする。ADR-198 (4)(b)(h)） |
+| FR-FI-03 | M | `color-interpolation-filters`（既定 linearRGB・sRGB・auto（sRGB と同じ）。変換の形は Chrome と同じ。ADR-198 (1)） |
+| FR-FI-04 | M | `filter` の並び（複数の filter）と CSS の filter 関数（`blur()`・`drop-shadow()`・`grayscale()`・`sepia()`・`saturate()`・`hue-rotate()`・`invert()`・`opacity()`・`brightness()`・`contrast()`）。式は Chrome と同じ（sRGB の中の SVG の同じ式。`drop-shadow()` の 3 つ目の長さは σ）。関数だけの filter の領域は限りがない。url と関数の並びの中の参照先がない url・filter でない要素を指す url は飛ばして残りを効かせる（ADR-198 (4)(b)(j)） |
+| FR-FI-05 | M | 壊れた filter（参照先がない・不正なプリミティブ）の扱いは Chrome と同じにする（url だけの filter で参照先がないときは filter なしで描く、プリミティブのない filter は透明、壊れた属性はプリミティブごとの扱い。ADR-198 (4)(g)）。ぼかしの σ（532。Chrome とは ±1）・morphology の半径（256）・turbulence のオクターブ（9）は局所の面の画素などで頭打ちにし（半径とオクターブは Chrome と同じ）、核の面積（order の積）が 256 を超える feConvolveMatrix は透明にする。局所の面の拡大の積は行列式の絶対値の 4 倍までに縮める（ADR-198 (2)(4)(a)(c)〜(e)） |
+| FR-FI-06 | M | feTurbulence は仕様の参照の実装の擬似乱数と計算の順をそのまま使う（写すのは仕様の文書の式で、resvg のコードではない。stitchTiles のつなぎ目は Chrome と同じく比べてから格子の番号を畳む。長さ 0 の勾配は (0, 0) にして 0 で割らない。ADR-198 (4)(c)）。オクターブは 9 で頭打ちにし、手間は見積もりで抑える（Kura の S7） |
 
 ### 2.7 文字（FR-TX）
 
