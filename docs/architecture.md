@@ -323,7 +323,7 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
   ADR-66 (5)）
 - 参照の辺（保守的に作る。輪を見落とさない側に倒す。辺の数は要素の数に比例する）：
   - 要素 → 子（参照先の中身を描くと子を描くので、pattern → 中身の rect のような辺もこれで張られる）
-  - use・feImage の href、href の鎖（gradient・pattern・filter・textPath）
+  - use・feImage の href、href の鎖（gradient・pattern・textPath。filter の href はたどらない：Chrome と同じ。ADR-198 (4)(g)・ADR-200 (4)）
   - 受け継がない `url(#)`（clip-path・mask・filter）：その要素から参照先へ
   - 受け継ぐ `url(#)`（fill・stroke・marker-start・marker-mid・marker-end など。属性・style 属性・当たる CSS の規則から拾う）：
     行きがけの順に、受け継ぐプロパティごとの「最も近い祖先の指定」を深さごとの積み上げで持ち、塗る要素（図形・文字）と
