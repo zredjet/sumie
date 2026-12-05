@@ -379,6 +379,11 @@ Kura の「形」（値を描かずに大きさなどを読む。今の Kura は
     言葉の属性・色。入力は `prim_inputs`、数は `prim_nums` の範囲）に置く。CSS の関数の続き（url で区切った一続き）は、使う要素の
     続きごとに 1 つの CSS の型紙にする。filter を持つ群は `filters`（`Tree::effects` の範囲。種類 `TEMPLATE_FILTER`。効果は外接矩形・変形と、
     userSpaceOnUse の % の基準の表示の領域を持つ）を指す。平らにする段・計画・描く段は D2 から（それまでは断る）
+  - M4 の C2 の形（ADR-202）：feImage が指す要素は、参照先ごとに 1 度だけ型紙（種類 `TEMPLATE_IMAGE`。中身の座標系は参照先の
+    文書の親のユーザー座標系、計算した値は文書の位置のもの）にし、プリミティブ（`Prim::href`・`Prim::image`）が型紙の番号を指す
+    （描かない参照先・輪で取り除いた参照は NONE で透明）。たどる段は文書の位置で参照先を訪ねたあと、もう 1 度見る段（`MODE_IMAGE`）
+    で型紙の中身を作る。描く参照先と、描かない入れ物の中のそこへの道（`MODE_IMAGE_PASS`）は、filter の要素の様式と箱と同じ Chrome
+    の箱の規則（`walk::box_display_ok`・`walk::box_conditions_ok`）で決める。平らにする段は型紙を描かない（D2 で filter が描く）
 - 幾何（パスのデータ）は別の置き場に詰め、use で展開した節は同じ `PathId` を指す（写さない）
 - clipPath・mask・pattern・marker・filter の中身は、それぞれ木の中の部分の範囲として持ち、参照は番号で指す。marker の中身は
   marker の要素ごとに 1 度だけ型紙（中身の座標系は viewBox の座標）にし、付けた節は付けた記録（`MarkerUse`：start・mid・end の
