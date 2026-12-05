@@ -142,17 +142,19 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
 
 ## M3　塗り・合成・marker
 
-- [ ] `linearGradient`・`radialGradient`（焦点・`fr`）・`spreadMethod`・`href` の鎖
-- [ ] `pattern`（入れ子・単位・変形・`viewBox`）
-- [ ] 層の計画（積み上げの最大）・描く途中で確保しない
-- [ ] グループの `opacity`・`clipPath`・`mask`（輝度・アルファ）・`mix-blend-mode`・`isolation`
-- [ ] `marker`（`orient`・単位・`viewBox`・`context-fill`・`context-stroke`）
+- [x] `linearGradient`・`radialGradient`（焦点・`fr`）・`spreadMethod`・`href` の鎖（塊 C3。ADR-142〜ADR-147。レビュー 5 回）
+- [x] `pattern`（入れ子・単位・変形・`viewBox`）（塊 C4。ADR-148〜ADR-155。レビュー 7 回）
+- [x] 層の計画（積み上げの最大）・描く途中で確保しない（塊 C1・C2a。ADR-118〜ADR-128）
+- [x] グループの `opacity`・`clipPath`・`mask`（輝度・アルファ）・`mix-blend-mode`・`isolation`（塊 C1・C2a・C2b・C2c。ADR-118〜ADR-141）
+- [x] `marker`（`orient`・単位・`viewBox`・`context-fill`・`context-stroke`）（塊 C5 と入れ子の marker。ADR-156〜ADR-165。文脈の塗りの
+  グラデーションと pattern は `NotYet`）
 - [x] 画像のデコーダを注入する口（`ImageDecoder`・`data:` の URL・決定的な拡大縮小。ADR-16・ADR-172〜ADR-179。レビュー 7 回）。壊れた画像は描かずに警告（ADR-180〜ADR-182。レビュー 2 回）
-- [ ] 知らない要素と `foreignObject` の警告（FR-ST-02・requirements §4。M2 のレビューで見つけた漏れ。ADR-98 (11)）
-- [ ] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形・3 次元の変形の関数（2 次元に潰す）・`display: contents`・`transform-box`・rect の論理の大きさ・`clip-path` の基本の形と `shape()`・`mask` のまとめの url の形（M2 は NotYet。ADR-102 (6)(7)・ADR-113 (1)。`offset` と CSS の画像の層は M7）
-- [ ] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline）は既知の差にして、描かずに
-  警告する（M2 は初期の値と同じ絵でなければ NotYet。resvg と今の Kura と同じ絵。2026-11-27、ユーザーの判断。ADR-113 (2)）
-- [ ] 中身の外接矩形の右か下が 0 以下の文書を resvg と同じ 100 × 100 にする（今は `Invalid`。ADR-113 (3)）
+- [x] 知らない要素と `foreignObject` の警告（FR-ST-02・requirements §4。M2 のレビューで見つけた漏れ。ADR-98 (11)・ADR-113 (4)）
+- [x] use の中身への CSS のセレクタを影の木の中で照らす（Chrome と同じ。ADR-102 (3)）・CSS の個別の変形・3 次元の変形の関数（2 次元に潰す）・`display: contents`・`transform-box`・rect の論理の大きさ・`clip-path` の基本の形と `shape()`・`mask` のまとめの url の形（M2 は NotYet。ADR-102 (6)(7)・ADR-113 (1)。`offset` と CSS の画像の層は M7）（単位 B・塊 C2b。
+  ADR-114〜ADR-116・ADR-130〜ADR-141。入れ物の transform-box は下の「G：」）
+- [x] CSS の箱のプロパティ（根の border・padding・margin・角の丸み・box-shadow・position、要素の outline）は既知の差にして、描かずに
+  警告する（M2 は初期の値と同じ絵でなければ NotYet。resvg と今の Kura と同じ絵。2026-11-27、ユーザーの判断。ADR-113 (2)。単位 B）
+- [x] 中身の外接矩形の右か下が 0 以下の文書を resvg と同じ 100 × 100 にする（M2 は `Invalid`。ADR-113 (3)）
 - [x] 細い線（太さ 1 画素以下）を区間ごとに Skia と同じ塗り方（主軸の列ごとの標本と src-over の重ね）で描く（M2 は区間を
   合わせた形の面積の被覆で、45° の線の鋭さ・継ぎ目・密な折れ線・重なりが既知の差。2026-11-24、ユーザーの判断。ADR-107 (7)(a)）。
   単位 F で果たした（ADR-183〜ADR-189。長い線は Chrome のタイルまで真似る。レビュー 6 回。6 回目で重大が出ずに終えた）。残る差（ちょうど
@@ -164,8 +166,9 @@ DTD のまわりの多バイト文字・英数字と記号の 15 字のすべて
   折れ線に破線を置くので、短い破線の弦が曲線からずれる。試しで最大 133。ADR-184 (4)(b)・ADR-186 (6)(b)）
 - [ ] G：Chrome がタイルの境で切る不透明で黒でない色の細い線を、寄せる式と src-over の式のどちらで重ねるかの規則を画素から
   解いて合わせる（切った端の位置の端数に依る。今は寄せる式だけで、乗算済みで ±1〜2。ADR-187 (5)(b)）
-- [ ] G：大きなキャンバスの破線の細い線の見積もりを詰める（破線の部分ごとの端の延びとタイルの足しを重ねて数えていて、実線の
-  約 3 倍ゆるい。部分と弦の対応から閉じた式にする。ADR-187 (4)。部分の数は f32 の弦の長さでも数える：ADR-188 (2)）
+- [x] G：大きなキャンバスの破線の細い線の見積もりを詰める（破線の部分ごとの端の延びとタイルの足しを重ねて数えていて、実線の
+  約 3 倍ゆるい。部分と弦の対応から閉じた式にする。ADR-187 (4)。部分の数は f32 の弦の長さでも数える：ADR-188 (2)）。単位 G で
+  果たした（弦と見えるタイルの組ごとに数える。ADR-191〜ADR-193）
 - [ ] G：細い線の端の延び・長さ 0 の部分パスの横の区間・平坦化の点を、Chrome と同じにタイルごとにタイルの中の座標で求めて
   f32 に丸める（今は全体の座標で丸めるので、1/64 画素の整数が 1 違う所で最大 3〜4。大きなキャンバスの曲線ほど離れる。ADR-188 (4)(a)）
 - [ ] G：Chrome と同じに clip の矩形で細い線の区間を切る（切った端から 16.16 の傾きを求める。今はタイルの矩形だけで切り、
