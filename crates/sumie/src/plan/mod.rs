@@ -1222,13 +1222,27 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, f: &DrawFrame) -> StrokeM
         };
     }
     let hair = true;
+    // 変形した太さの長さは Skia と同じく max(|x|, |y|) ＋ min(|x|, |y|) / 2 で測る（細い線にするかの判定と α の両方。
+    // 回した細い線が 10〜14% 薄かった。ユーザーの判断。ADR-106）
+    let skia_len = |x: f64, y: f64| {
+        let (ax, ay) = (x.abs(), y.abs());
+        math::max(ax, ay) + math::min(ax, ay) / 2.0
+    };
     if n.flags & NON_SCALING != 0 {
         let wd = w * scale;
-        if aa && wd <= 1.0 {
+        // 局所の面の中は描く先（キャンバス）の太さを描く先 → 局所の写し `back` で写して測る（細い線の判定と α。ADR-106 の
+        // 測り方。キャンバスでは両方 wd。Chrome と同じ：回した面の中の 0.6 の線の α が 0.66。D2b1 の 3 回目のレビュー）
+        let dev = f.post.then(t);
+        let local = f.local && dev.finite() && f.back.finite();
+        let b = &f.back;
+        let (l0, l1) = if local { (skia_len(b.a * wd, b.b * wd), skia_len(b.c * wd, b.d * wd)) } else { (wd, wd) };
+        if aa && l0 <= 1.0 && l1 <= 1.0 {
+            // 細い線は局所の画素で描く（破線は局所の画素の長さで区切る：斜め・一様でない拡大の面の中の破線の長さは向きで
+            // 変わる。既知の近似）
             return StrokeMode {
                 device: true,
                 half: 0.5,
-                alpha: wd,
+                alpha: (l0 + l1) / 2.0,
                 dash_unit: scale,
                 dash_metric: None,
                 sigma: 1.0,
@@ -1238,10 +1252,8 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, f: &DrawFrame) -> StrokeM
             };
         }
         // 局所の面の中は描く先（キャンバス）で外形を作って局所へ戻す（太さが描く先で一様。Chrome と同じ。D2b1 の 2 回目の
-        // レビュー）。細い線は局所の画素で描く
-        let dev = f.post.then(t);
-        let (space, back, sigma) =
-            if f.local && dev.finite() && f.back.finite() { (dev, f.back, f.back.max_scale()) } else { (*t, id, 1.0) };
+        // レビュー）
+        let (space, back, sigma) = if local { (dev, f.back, f.back.max_scale()) } else { (*t, id, 1.0) };
         return StrokeMode {
             device: true,
             half: wd / 2.0,
@@ -1254,12 +1266,6 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, f: &DrawFrame) -> StrokeM
             back,
         };
     }
-    // 変形した太さの長さは Skia と同じく max(|x|, |y|) ＋ min(|x|, |y|) / 2 で測る（細い線にするかの判定と α の両方。
-    // 回した細い線が 10〜14% 薄かった。ユーザーの判断。ADR-106）
-    let skia_len = |x: f64, y: f64| {
-        let (ax, ay) = (x.abs(), y.abs());
-        math::max(ax, ay) + math::min(ax, ay) / 2.0
-    };
     let len0 = skia_len(t.a * w, t.b * w);
     let len1 = skia_len(t.c * w, t.d * w);
     if aa && len0 <= 1.0 && len1 <= 1.0 {
@@ -1362,12 +1368,17 @@ impl DrawFrame {
     }
 
     /// 節の変形（節 → 描く先）。キャンバスは倍率を掛けるだけ（値を変えない）。局所の面は、面を作った使いの変形とビットで
-    /// 同じ変形をその局所の写しにする。
+    /// 同じ変形をその局所の写しにし、線形の部分だけが同じ変形（面の要素の子の translate など）は線形の部分を局所の写しの
+    /// もの（D'·T⁻¹·T の丸めの残りを乗せない。軸に平行のまま）、ずらしを pre で写したものにする（D2b1 の 2・3 回目の
+    /// レビュー）。
     pub(crate) fn place(&self, t: &Transform) -> Transform {
         if self.uniform {
             t.scaled(self.scale)
         } else if self.local && *t == self.base {
             self.base_map
+        } else if self.local && (t.a, t.b, t.c, t.d) == (self.base.a, self.base.b, self.base.c, self.base.d) {
+            let m = self.pre.then(t);
+            Transform { e: m.e, f: m.f, ..self.base_map }
         } else {
             self.pre.then(t)
         }
