@@ -35,6 +35,12 @@ fn at(img: &(Vec<u8>, u32), x: u32, y: u32) -> [u8; 4] {
     [img.0[i], img.0[i + 1], img.0[i + 2], img.0[i + 3]]
 }
 
+/// 試しの画像（ファズのデコーダの形：幅 5・高さ 4 と、くり返す RGBA8 の画素）の data: の URL。
+const IMG: &str = "data:image/x-sumie-fuzz;base64,BQQAyCge/wrcHsgAAFp4+vr6/w==";
+
+/// 領域が利用者の原点から始まる feFlood（局所の面の中の同じ変形の入れ子。D2b1 の 2 回目のレビュー）。
+const ORIGIN: &str = "<filter id=\"a\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"40\" height=\"40\"><feFlood flood-color=\"#f00\"/></filter>";
+
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -121,6 +127,70 @@ fn docs() -> Vec<String> {
         deep.push_str("</g>");
     }
     v.push(doc(&deep));
+    // 局所の面（回転・斜め・一様でない拡大。M4 の単位 D2b）：ずらし・x と y で違うぼかし・部分領域・入れ子・中身の mask と
+    // 据える clip と clip・marker・模様・細い線と non-scaling-stroke・描かない変形
+    v.push(doc(&format!(
+        "{off}<g transform=\"translate(60 20) rotate(30)\"><rect width=\"40\" height=\"30\" fill=\"#08f\" filter=\"url(#o)\"/></g>"
+    )));
+    v.push(doc(
+        "<filter id=\"bx\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"6 1\"/></filter><g transform=\"translate(60 20) rotate(45)\"><rect width=\"40\" height=\"30\" fill=\"#08f\" filter=\"url(#bx)\"/></g>",
+    ));
+    v.push(doc(&format!(
+        "{blur}<g transform=\"translate(20 30) skewX(30)\"><rect width=\"40\" height=\"40\" fill=\"#2a2\" filter=\"url(#b)\"/></g><g transform=\"translate(30 60) scale(1 .5) rotate(25)\"><rect width=\"50\" height=\"40\" fill=\"#963\" filter=\"url(#o)\"/></g>"
+    )));
+    v.push(doc(
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"60\" height=\"60\"><feFlood x=\"10\" y=\"5\" width=\"30\" height=\"20\" flood-color=\"#c0f\" flood-opacity=\".7\" result=\"a\"/><feMerge><feMergeNode in=\"a\"/><feMergeNode in=\"SourceAlpha\"/></feMerge></filter><g transform=\"translate(40 10) rotate(20)\"><rect width=\"50\" height=\"50\" fill=\"#0a0\" filter=\"url(#f)\"/></g>",
+    ));
+    v.push(doc(&format!(
+        "{blur}{off}<g transform=\"translate(50 20) rotate(30)\" filter=\"url(#b)\"><g transform=\"rotate(25)\"><rect width=\"30\" height=\"25\" fill=\"#06c\" filter=\"url(#o)\"/></g><rect x=\"10\" y=\"30\" width=\"10\" height=\"10\" fill=\"#f00\" filter=\"url(#o)\"/></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<mask id=\"k\"><rect width=\"20\" height=\"40\" fill=\"#fff\"/></mask><clipPath id=\"c\"><circle cx=\"25\" cy=\"20\" r=\"14\"/></clipPath><clipPath id=\"sc\"><rect x=\"5\" y=\"5\" width=\"30\" height=\"30\"/></clipPath><g transform=\"translate(55 15) rotate(35)\" filter=\"url(#b)\"><rect width=\"40\" height=\"40\" fill=\"#09f\" mask=\"url(#k)\"/><g clip-path=\"url(#c)\"><rect width=\"50\" height=\"40\" fill=\"#f30\"/></g><g clip-path=\"url(#sc)\"><rect width=\"20\" height=\"50\" fill=\"#0f0\" opacity=\".5\"/><rect x=\"15\" width=\"20\" height=\"50\" fill=\"#00f\" opacity=\".5\"/></g></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<marker id=\"mk\" markerWidth=\"6\" markerHeight=\"6\" refX=\"3\" refY=\"3\"><circle cx=\"3\" cy=\"3\" r=\"3\" fill=\"#f0f\"/></marker><pattern id=\"pt\" width=\"4\" height=\"4\" patternUnits=\"userSpaceOnUse\"><rect width=\"2\" height=\"2\"/></pattern><g transform=\"translate(20 60) rotate(-30)\" filter=\"url(#b)\"><path d=\"M0 0 L60 0\" stroke=\"#000\" stroke-width=\"0.5\" marker-end=\"url(#mk)\"/><path d=\"M0 10 L60 10\" stroke=\"#00f\" stroke-width=\"3\" vector-effect=\"non-scaling-stroke\"/><rect y=\"15\" width=\"30\" height=\"12\" fill=\"url(#pt)\"/></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<g transform=\"matrix(1 1 1 1 10 10)\"><rect width=\"30\" height=\"30\" fill=\"#f00\" filter=\"url(#b)\"/></g><g transform=\"rotate(30) scale(1e-30)\"><rect width=\"30\" height=\"30\" filter=\"url(#b)\"/></g>"
+    )));
+    // 局所の面の 1 回目のレビュー（D2b1）：頭打ちの枝（skewX(80°)・skewX(89°)）、写した点が有限でない極端な斜め、利用者の
+    // 座標が大きい回した要素、回した CSS の関数（領域が幾何の箱）、mask の写しの中・外の据える clip の下の回した filter、回した
+    // 要素の filter の並び
+    v.push(doc(&format!(
+        "{blur}<g transform=\"translate(10 20) skewX(80)\"><rect width=\"8\" height=\"30\" fill=\"#2a2\" filter=\"url(#b)\"/></g><g transform=\"translate(60 40) skewX(89)\"><rect width=\"4\" height=\"0.5\" fill=\"#a22\" filter=\"url(#b)\"/></g>"
+    )));
+    v.push(doc(
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"50\" height=\"50\"><feFlood flood-color=\"#f00\"/></filter><g transform=\"matrix(1 0 1e307 1 0 0)\"><rect width=\"10\" height=\"10\" filter=\"url(#f)\"/></g><g transform=\"matrix(1e308 0 -1e308 1 0 0)\"><rect width=\"10\" height=\"10\" filter=\"url(#f)\"/></g>",
+    ));
+    v.push(doc(&format!(
+        "{blur}<g transform=\"rotate(10) translate(-5000000 0)\"><rect x=\"5000000\" y=\"20\" width=\"40\" height=\"30\" fill=\"#08f\" filter=\"url(#b)\"/></g>"
+    )));
+    v.push(doc(
+        "<g transform=\"rotate(30 50 50)\"><rect x=\"30\" y=\"35\" width=\"40\" height=\"30\" fill=\"#08f\" style=\"filter: blur(2px)\"/></g>",
+    ));
+    v.push(doc(&format!(
+        "{blur}<mask id=\"mm\"><g transform=\"rotate(30 50 50)\" filter=\"url(#b)\"><rect x=\"30\" y=\"30\" width=\"40\" height=\"40\" fill=\"#fff\"/></g></mask><rect width=\"100\" height=\"100\" fill=\"#08f\" mask=\"url(#mm)\"/>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<clipPath id=\"sc2\"><rect x=\"25\" y=\"25\" width=\"50\" height=\"45\"/></clipPath><g clip-path=\"url(#sc2)\"><g transform=\"rotate(30 50 50)\" filter=\"url(#b)\"><rect x=\"30\" y=\"30\" width=\"40\" height=\"40\" fill=\"#f80\"/></g></g>"
+    )));
+    v.push(doc(&format!(
+        "{off}{blur}<g transform=\"rotate(30 50 50) scale(1.7)\"><rect x=\"20\" y=\"20\" width=\"20\" height=\"15\" fill=\"#08f\" style=\"filter: url(#o) url(#b)\"/><rect x=\"10\" y=\"40\" width=\"10\" height=\"10\" fill=\"#0a0\" style=\"filter: url(#o) blur(1px)\"/></g>"
+    )));
+    // 局所の面の 2 回目のレビュー（D2b1）：斜め・回したあとの一様でない拡大の下の non-scaling の太い線と細い線、格子の
+    // filter の中の回した filter、局所の面の中の画像、同じ変形の入れ子と CSS の並び（領域が利用者の原点から始まる）
+    v.push(doc(&format!(
+        "{blur}<g transform=\"translate(20 20) skewX(30)\" filter=\"url(#b)\"><path d=\"M0 10H60M10 0V60M0 0L50 50\" fill=\"none\" stroke=\"#000\" stroke-width=\"4\" stroke-dasharray=\"7 3\" vector-effect=\"non-scaling-stroke\"/></g><g transform=\"translate(30 60) scale(1 .5) rotate(25)\" filter=\"url(#b)\"><path d=\"M0 0H50V20\" fill=\"none\" stroke=\"#00f\" stroke-width=\"3\" stroke-linejoin=\"round\" vector-effect=\"non-scaling-stroke\"/><path d=\"M0 30H50\" stroke=\"#f00\" stroke-width=\"0.6\" vector-effect=\"non-scaling-stroke\"/></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}{off}<g filter=\"url(#b)\"><g transform=\"rotate(30 50 50)\" filter=\"url(#o)\"><rect x=\"30\" y=\"30\" width=\"40\" height=\"30\" fill=\"#08f\"/></g></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<g transform=\"rotate(20 50 50)\" filter=\"url(#b)\"><image href=\"{IMG}\" x=\"20\" y=\"25\" width=\"60\" height=\"45\" preserveAspectRatio=\"none\"/><image href=\"{IMG}\" x=\"10\" y=\"10\" width=\"20\" height=\"15\" style=\"image-rendering:pixelated\" transform=\"translate(3 4)\"/></g>"
+    )));
+    v.push(doc(&format!(
+        "{blur}{ORIGIN}<g transform=\"rotate(3 50 50)\" filter=\"url(#b)\"><g filter=\"url(#a)\"><rect width=\"10\" height=\"10\"/></g></g><g transform=\"rotate(35 50 50)\"><rect width=\"10\" height=\"10\" style=\"filter: url(#a) url(#b)\"/></g>"
+    )));
     // 大きなキャンバス（範囲を広げた範囲と照らす）
     v.push(doc_sized(
         &format!("{blur}{off}<g filter=\"url(#b)\"><rect x=\"100\" y=\"100\" width=\"300\" height=\"200\" fill=\"#08f\" filter=\"url(#o)\"/></g>"),
@@ -327,26 +397,129 @@ fn linear_rgb_mixes_brighter() {
     assert_eq!(at(&lin, 35, 50), at(&srgb, 35, 50));
 }
 
-/// 軸に平行でない変形の filter はまだ描かない（局所の面は D2b）。
+/// 軸に平行でない変形の filter は局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）：90° の回転は画素の中心が画素の中心へ写る
+/// ので、格子で求めた絵を回したものと同じ。ほかの回転では中身の内は塗りの色のまま、ずらしは利用者の座標の向き。x と y で違う
+/// σ は利用者の軸に沿う。逆にできない変形は何も描かない（Chrome と同じ）。
 #[test]
-fn rotated_filters_are_not_yet() {
-    let o = "<filter id=\"o\"><feOffset dx=\"3\"/></filter>";
-    let e =
-        tree(&doc(&format!("{o}<g transform=\"rotate(30)\"><rect width=\"9\" height=\"9\" filter=\"url(#o)\"/></g>")));
-    assert!(
-        matches!(&e, Err(Error::Unsupported(u)) if u.feature == crate::error::Feature::NotYet(crate::error::Later::Filter)),
-        "{:?}",
-        e.err()
-    );
-    // 90° の回転・裏返しは軸に平行（b・c が 0 でない）なのでまだ描かない。拡大と裏返しの拡大は描く
-    assert!(
-        tree(&doc(&format!("{o}<rect width=\"9\" height=\"9\" transform=\"rotate(90)\" filter=\"url(#o)\"/>")))
-            .is_err()
-    );
-    assert!(
-        tree(&doc(&format!("{o}<rect width=\"9\" height=\"9\" transform=\"scale(-2 3)\" filter=\"url(#o)\"/>")))
-            .is_ok()
-    );
+fn rotated_filters_draw_on_a_local_surface() {
+    let o = "<filter id=\"o\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset dx=\"10\" dy=\"4\"/></filter>";
+    let b =
+        "<filter id=\"b\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"5 0\"/></filter>";
+    // 90°：(x, y) → (70 − y, x)。格子で求めたもの（回さない文書）を同じに回して比べる
+    let flat = render(&doc(&format!(
+        "{o}{b}<g filter=\"url(#b)\"><rect x=\"20\" y=\"30\" width=\"25\" height=\"15\" fill=\"#08f\" filter=\"url(#o)\"/></g>"
+    )));
+    let turned = render(&doc(&format!(
+        "{o}{b}<g transform=\"translate(70 0) rotate(90)\"><g filter=\"url(#b)\"><rect x=\"20\" y=\"30\" width=\"25\" height=\"15\" fill=\"#08f\" filter=\"url(#o)\"/></g></g>"
+    )));
+    for y in 0..70u32 {
+        for x in 0..70u32 {
+            assert_eq!(at(&turned, 69 - y, x), at(&flat, x, y), "({x}, {y})");
+        }
+    }
+    // 30°：ずらしは利用者の座標の向き（中身の内は塗りの色のまま、元の所は空く）
+    let t = |s: &str| format!("<g transform=\"translate(30 20) rotate(30)\">{s}</g>");
+    let rot = render(&doc(&format!("{o}{}", t("<rect width=\"30\" height=\"20\" fill=\"#08f\" filter=\"url(#o)\"/>"))));
+    let moved = render(&doc(&t("<rect x=\"10\" y=\"4\" width=\"30\" height=\"20\" fill=\"#08f\"/>")));
+    let mut inside = 0;
+    for y in 0..100u32 {
+        for x in 0..100u32 {
+            let (a, m) = (at(&rot, x, y), at(&moved, x, y));
+            if m == [0, 136, 255, 255] {
+                // 双線形は端の 1 画素の内だけをぼかす：中身の深い所は同じ
+                let deep = [(-2i32, 0i32), (2, 0), (0, -2), (0, 2)]
+                    .iter()
+                    .all(|&(dx, dy)| at(&moved, (x as i32 + dx) as u32, (y as i32 + dy) as u32) == m);
+                if deep {
+                    assert_eq!(a, m, "({x}, {y})");
+                    inside += 1;
+                }
+            } else if m == CLEAR {
+                assert!(a[3] < 255, "({x}, {y}) {a:?}");
+            }
+        }
+    }
+    assert!(inside > 200, "{inside}");
+    // x だけのぼかしを 90° 回すと、描く先では y に広がる
+    let bar = render(&doc(&format!(
+        "{b}<g transform=\"translate(80 10) rotate(90)\"><rect x=\"30\" y=\"20\" width=\"10\" height=\"10\" fill=\"#000\" filter=\"url(#b)\"/></g>"
+    )));
+    // 中身は描く先の x ∈ [50, 60)・y ∈ [40, 50)（(x, y) → (80 − y, 10 + x)）
+    assert!(at(&bar, 55, 35)[3] > 0 && at(&bar, 55, 54)[3] > 0, "y に広がる");
+    assert_eq!((at(&bar, 47, 45)[3], at(&bar, 62, 45)[3]), (0, 0), "x には広がらない");
+    // 逆にできない変形・極小の拡大は何も描かず、断らない
+    let none = render(&doc(&format!(
+        "{b}<g transform=\"matrix(1 1 1 1 10 10)\"><rect width=\"30\" height=\"30\" fill=\"#f00\" filter=\"url(#b)\"/></g>"
+    )));
+    assert!(none.0.iter().all(|&v| v == 0));
+}
+
+/// 局所の面の 1 回目のレビュー（D2b1）の重大の照らし：(1) 写した点が有限でない極端な斜めは、赤の feFlood のほかの色（不透明な
+/// 白など）を描かない (2) 利用者の座標が大きい回した要素も描き、原点の近くに置いた同じ形と同じ（局所の格子を整数ずらす）。
+#[test]
+fn local_surfaces_survive_extreme_coordinates() {
+    let flood = "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"50\" height=\"50\"><feFlood flood-color=\"#f00\"/></filter>";
+    for m in ["1 0 1e307 1 0 0", "1 0 1e308 1 0 0", "1e308 0 -1e308 1 0 0"] {
+        let img = render(&doc(&format!(
+            "{flood}<g transform=\"matrix({m})\"><rect width=\"10\" height=\"10\" filter=\"url(#f)\"/></g>"
+        )));
+        assert!(img.0.chunks(4).all(|p| p[1] == 0 && p[2] == 0), "{m}");
+    }
+    let blur =
+        "<filter id=\"b\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"2\"/></filter>";
+    for (deg, k) in [(10, 5_000_000), (35, -3_000_000), (90, 20_000_000)] {
+        let far = render(&doc(&format!(
+            "{blur}<g transform=\"rotate({deg} 50 50) translate({} 0)\"><rect x=\"{k}\" y=\"20\" width=\"40\" height=\"30\" fill=\"#08f\" filter=\"url(#b)\"/></g>",
+            -k
+        )));
+        let near = render(&doc(&format!(
+            "{blur}<g transform=\"rotate({deg} 50 50)\"><rect y=\"20\" width=\"40\" height=\"30\" fill=\"#08f\" filter=\"url(#b)\"/></g>"
+        )));
+        assert!(far.0.iter().any(|&v| v != 0), "{deg}° {k}：描く");
+        let max = far.0.iter().zip(&near.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(max <= 1, "{deg}° {k}：差 {max}");
+    }
+}
+
+/// 局所の面の 2 回目のレビュー（D2b1）の重大の照らし：(1) 斜め・回したあとの一様でない拡大の局所の面の中の non-scaling の
+/// 線は、描く先で filter のないときと同じ太さ（外形を描く先で作る。Chrome と同じ）(2) 局所の面の中の、面と同じ変形の filter
+/// （子の群・CSS の並び）は面の局所の格子でちょうど求める（領域が利用者の原点から始まる feFlood が 1 列ずれない）。
+#[test]
+fn local_surfaces_keep_device_strokes_and_exact_nesting() {
+    let id = "<filter id=\"z\"><feOffset dx=\"0\"/></filter>";
+    for t in ["skewX(30)", "scale(1 .5) rotate(25)", "rotate(30)", "skewY(-40) scale(2 1)"] {
+        let body = |f: &str| {
+            format!(
+                "{id}<g transform=\"translate(20 20) {t}\" {f}><path d=\"M0 10H60M10 0V60M0 0L50 50\" fill=\"none\" stroke=\"#000\" stroke-width=\"4\" vector-effect=\"non-scaling-stroke\"/></g>"
+            )
+        };
+        let (with, without) = (render(&doc(&body("filter=\"url(#z)\""))), render(&doc(&body(""))));
+        let sum = |img: &(Vec<u8>, u32)| img.0.chunks(4).map(|p| u64::from(p[3])).sum::<u64>();
+        let (a, b) = (sum(&with), sum(&without));
+        // 双線形の写しの縁の分だけ違ってよい（α の和の 2% まで）
+        assert!(a.abs_diff(b) * 50 <= b, "{t}：α の和 {a} 対 {b}");
+    }
+    // 外の filter の領域は広く（既定の領域は中身の外接矩形の 120% で、中の feFlood を切る）
+    let flood = |body: &str| {
+        render(&doc(&format!(
+            "{ORIGIN}<filter id=\"z\" filterUnits=\"userSpaceOnUse\" x=\"-100\" y=\"-100\" width=\"300\" height=\"300\"><feOffset dx=\"0\"/></filter>{body}"
+        )))
+    };
+    for deg in (1..90).chain([137, 200, 311]) {
+        let one = flood(&format!(
+            "<g transform=\"rotate({deg} 50 50)\" filter=\"url(#a)\"><rect width=\"10\" height=\"10\"/></g>"
+        ));
+        // 外の局所の面（単位のずらし）の中の、同じ変形の子の群の filter と CSS の並び
+        let nested = flood(&format!(
+            "<g transform=\"rotate({deg} 50 50)\" filter=\"url(#z)\"><g filter=\"url(#a)\"><rect width=\"10\" height=\"10\"/></g></g>"
+        ));
+        let list = flood(&format!(
+            "<g transform=\"rotate({deg} 50 50)\"><rect width=\"10\" height=\"10\" style=\"filter: url(#a) url(#z)\"/></g>"
+        ));
+        assert!(one.0.iter().any(|&v| v != 0), "{deg}°");
+        assert!(nested.0 == one.0, "{deg}°：子の群");
+        assert!(list.0 == one.0, "{deg}°：CSS の並び");
+    }
 }
 
 /// 範囲の見積もり自身の払い（見積もりの段の手間）は、見積もりが `estimate_work` と比べる上限（`region_self`）の内（filter の置き場を
