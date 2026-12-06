@@ -1,31 +1,41 @@
-//! `compare-sumie`：sumie の描いたものを resvg・Chrome と比べ、M2 の合否を出す（M2 から。ADR-15・ADR-56 (1)・ADR-61・
-//! ADR-89 (2)・ADR-101 (2)・ADR-102・ADR-103）。
+//! `compare-sumie`：sumie の描いたものを resvg・Chrome と比べ、NFR-11（一致）の合否を出す（M2 から。ADR-15・ADR-35 (1)・
+//! ADR-56 (1)・ADR-61・ADR-89 (2)・ADR-101 (2)・ADR-102・ADR-103・ADR-199・ADR-205 (1)(2)）。
 //!
 //! `compare-sumie [--root <index.jsonl のあるフォルダ>] [--filter <道の一部>] [--all] [--limit N] [--jobs N] [--min-side N]
 //! [--cache <dir>,…] [--out <dir>]`
 //!
 //! - 集まり：既定は照合の集まり（`corpus/index.jsonl` の `scope` が in のもの。`--all` ですべて）と、このリポジトリの試しの
-//!   SVG（`tests/svg/` の m0・m1-probe・m2-probe・m3-probe・m3。倍率 1 で比べる：non-scaling の線などの試しは、Chrome の `<img>` の拡大と
-//!   sumie の倍率の意味が違う。単位 4 の 3 回目のレビュー）。`--root` を渡せばそのフォルダの index.jsonl だけ
+//!   SVG（`tests/svg/` の m0・m1-probe・m2-probe・m3-probe・m3・m4-probe・m4。倍率 1 で比べる：non-scaling の線などの試しは、
+//!   Chrome の `<img>` の拡大と sumie の倍率の意味が違う。単位 4 の 3 回目のレビュー）。`--root` を渡せばそのフォルダの
+//!   index.jsonl だけ
 //! - 比べに意味のない印（未定義の振る舞い・animation・script）のものは外す。後のマイルストーンの機能の印のものも sumie を
 //!   走らせ、`NotYet`・`Unsupported` を返せば理由ごとに数えて外し、描けば測る（ADR-89 (2)。印のあるものが黙って違う絵に
 //!   崩れても見えるように。単位 4 の 3 回目のレビュー）。sumie のほかの断りは、例外（ADR-78 (4) のマークアップを含む実体）の
 //!   ほかは外れに数える
-//! - 倍率は `compare` と同じ（長い辺が `--min-side` に満たなければ整数倍）。resvg と Chrome の絵は `--cache` のフォルダ
-//!   （`compare` か `compare-sumie` の出力。`report.jsonl` と `img/<id>-a.png`・`-b.png`）に同じ道・同じ入力のダイジェスト・
-//!   同じ倍率のものがあれば使う。Chrome の絵は同じ版のものだけ（版を書いていない古い写しは使い、数を書く）。フォルダが
-//!   なければ誤り
-//! - 測るもの：sumie と resvg・sumie と Chrome・resvg と Chrome の差（`compare::measure`。ADR-15 の図形と単色の基準：
-//!   8/255 を超える画素が 2% 以下・平らな所の差 2/255 以下）と、sumie と Chrome の「大きな差の画素」（差が 128/255 以上で、
-//!   相手の近傍 3 × 3 にも 64/255 以内の画素がないもの。縁のずれでなく要素の抜けや余分。ADR-103）
-//! - 不具合の候補（理由を求める）：resvg と Chrome は基準の内なのに sumie が両方から外れるもの（ADR-101 (2)）・Chrome と
-//!   平らな所で違うもの（resvg と通っても。ADR-103）・大きな差の画素があるもの（ADR-103）
-//! - M2 の合否（ADR-101 (2)・ADR-103）：Chrome を撮れたもののうち、sumie と Chrome が通る数 ≥ resvg と Chrome が通る数、
-//!   不具合の候補がすべて既知の差（[`KNOWN`]。ADR に方式の差の理由を書き、認めたときの差の上限の内）、前の回（`--cache` の
-//!   compare-sumie の出力）に Chrome と通ったものが外れていなければ合格。Chrome を撮れないものがあれば「不確か」、
-//!   `--root`・`--filter`・`--limit`・`--all` で一部か別の集まりを流したときは「参考」
-//! - 出力：`<out>/report.jsonl`・`<out>/summary.txt`・`<out>/index.html`（外れの大きい順。絵は `<out>/img/`）。`--out` は
-//!   `--cache` のフォルダと同じにできない（初めに絵を消すので）
+//! - 倍率は `compare` と同じ（長い辺が `--min-side` に満たなければ整数倍）。resvg が読む段で断ったものは sumie の倍率 1 の
+//!   大きさで同じ式で決める（ADR-205 (2)）。resvg と Chrome の絵は `--cache` のフォルダ（`compare` か `compare-sumie` の出力。
+//!   `report.jsonl` と `img/<id>-a.png`・`-b.png`）に同じ道・同じ入力のダイジェスト・同じ倍率のものがあれば使う。Chrome の絵は
+//!   同じ版のものだけ（版を書いていない古い写しは使い、数を書く）。フォルダがなければ誤り
+//! - 基準（中身で群を分ける。試しの SVG は印を持たないので）：画像を含むもの（sumie が画像のデコーダを使ったもの）は
+//!   Chrome とだけ 16/255・1%（ADR-113 (6)）、filter を含むもの（字面の印 `corpus::features` の `filter`。使わない filter の
+//!   定義だけでも入る）とグラデーションを含むもの（同じく `gradient`）は 16/255・1%（ADR-35 (1)・ADR-199 (3)・ADR-205 (1)・
+//!   ADR-206 (5)）、ほかは図形と単色の基準（8/255 を超える画素が 2% 以下・平らな所の差 2/255 以下。ADR-15・ADR-56 (1)）
+//! - 測るもの：sumie と resvg・sumie と Chrome・resvg と Chrome の差（`compare::measure`）と、sumie と Chrome の「大きな差の
+//!   画素」（差が 128/255 以上で、相手の近傍 3 × 3 にも 64/255 以内の画素がないもの。縁のずれでなく要素の抜けや余分。ADR-103）
+//! - 不具合の候補（理由を求める。ADR-199 (1)）：sumie だけが断るもの・大きさが resvg と違うもの（Chrome と測れないので既知の
+//!   差にできない）・大きな差の画素があるもの（ADR-103）、画像を含まないもので resvg と Chrome は基準の内なのに sumie が両方
+//!   から外れるもの（ADR-101 (2)）、画像も filter も含まないもので Chrome と平らな所で違うもの（resvg と通っても。ADR-103。
+//!   グラデーションだけを含むものにも当て、filter を含むものには当てない：ADR-205 (1)・ADR-206 (5)）、画像を含むもので Chrome と
+//!   16/255・1% で外れるもの
+//! - NFR-11 の合否（ADR-199 (1)）：Chrome を撮れたもののうち、sumie と Chrome が通る数 ≥ resvg と Chrome が通る数、不具合の
+//!   候補がすべて既知の差（[`KNOWN`]。ADR に方式の差の理由を書き、認めたときの差の上限の内）、前の回（`--cache` の
+//!   compare-sumie の出力）に Chrome と通ったものが外れず、集まりの内だったものを外さない（外す・sumie だけが断る・大きさが
+//!   違う。sumie が新しく断って「両方が断る」になったものも）なら合格。Chrome を撮れないものがあるか、`--cache` がないか、
+//!   写しに合否がない（`compare` の出力だけ）か一部の回（`partial`）の写しだけか、写しの絵がなくて前の回の合否を今の基準で
+//!   測り直せないものがあれば「不確か」、`--root`・`--filter`・`--limit`・`--all` で一部か別の集まりを流したときと既定でない
+//!   `--min-side` のときは「参考」
+//! - 出力：`<out>/report.jsonl`（`basis` は当てた基準、`*_pass` はその基準の合否）・`<out>/summary.txt`・`<out>/index.html`
+//!   （外れの大きい順。絵は `<out>/img/`）。`--out` は `--cache` のフォルダと同じにできない（初めに絵を消すので）
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -47,8 +57,15 @@ const SKIP_MARKS: &[&str] = &["ub", "animation", "script"];
 const EXPECTED_REFUSALS: &[&str] = &["MarkupEntity"];
 
 /// 関門に足す試しの SVG のフォルダ（ワークスペースからの道。倍率 1 で比べる）。
-const PROBE_DIRS: &[&str] =
-    &["tests/svg/m0", "tests/svg/m1-probe", "tests/svg/m2-probe", "tests/svg/m3-probe", "tests/svg/m3"];
+const PROBE_DIRS: &[&str] = &[
+    "tests/svg/m0",
+    "tests/svg/m1-probe",
+    "tests/svg/m2-probe",
+    "tests/svg/m3-probe",
+    "tests/svg/m3",
+    "tests/svg/m4-probe",
+    "tests/svg/m4",
+];
 
 /// 既知の差：道・理由（ADR）・認めたときの差の上限（sumie と Chrome、sumie と resvg の 8/255 を超える画素の割合、Chrome との
 /// 平らな所の差と大きな差の画素の数）。上限を超えれば理由のない候補に戻す（単位 4 の 3 回目のレビュー：道だけで認めると、
@@ -73,7 +90,7 @@ const fn rule(path: &'static str, reason: &'static str, sc: f64, sr: f64, flat: 
     Known { path, reason, sc_max, sr_max: sr + 0.005, flat_max: flat, big_max: big }
 }
 
-/// 既知の差（ADR-101 (5)・ADR-103）。ここにない不具合の候補が 1 つでもあれば、M2 の合否は不合格。
+/// 既知の差（ADR-101 (5)・ADR-103）。ここにない不具合の候補が 1 つでもあれば、NFR-11 の合否は不合格。
 const KNOWN: &[Known] = &[
     edge("real/flag-icons/flags/4x3/eac.svg", THIN, 0.02195, 0.02213),
     rule("real/flag-icons/flags/4x3/fk.svg", THIN, 0.01198, 0.01058, 0, 1),
@@ -126,7 +143,29 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m3-probe/marker-on-rect.svg", SHAPE_MARKER, 0.03490, 0.01370, 255, 295),
     rule("resvg/tests/painting/marker/recursive-5.svg", USE_MARKER_CYCLE, 0.00620, 0.02688, 255, 134),
     rule("tests/svg/m3-probe/marker-zero-length.svg", ARROW_EDGE, 0.01100, 0.00550, 0, 2),
+    // filter を描くようになって集まりに入った（M4 の D2）
+    rule("resvg/tests/filters/feImage/self-recursive.svg", SELF_FEIMAGE, 0.09320, 0.00010, 255, 3724),
+    rule("tests/svg/m4-probe/frac-offset-0.5.svg", FRAC_OFFSET, 0.00400, 0.00800, 0, 40),
+    rule("tests/svg/m4/local/skew-extreme.svg", SKEW_EXTREME, 0.25000, 0.0, 255, 2500),
+    rule("tests/svg/m4/local/rot-skewy-offset.svg", SKEW_EDGE, 0.01465, 0.03465, 0, 2),
+    rule("tests/svg/m4/local/skew-rot-offset.svg", SKEW_EDGE, 0.01604, 0.04021, 0, 8),
+    rule("tests/svg/m4/local/squash-rot-offset.svg", SKEW_EDGE, 0.01285, 0.01854, 0, 1),
+    rule("tests/svg/m4/local/rot37-frac-offset.svg", LOCAL_FRAC_OFFSET, 0.01097, 0.06903, 0, 13),
+    rule("tests/svg/m4/d2a/offset-from-beyond-box.svg", BEYOND_BOX, 0.30000, 0.07500, 255, 11998),
 ];
+
+/// 自分を指す feImage（ADR-202 (5)・ADR-205 (5)）。
+const SELF_FEIMAGE: &str = "ADR-202 (5)・ADR-205 (5)：自分を指す feImage の輪は、filter なしで描く（Chrome は filter を掛け、feImage で自分を filter なしで描く）";
+/// 極端な斜めの変形（ユーザーの判断。ADR-206 (4)(b)）。
+const SKEW_EXTREME: &str = "ADR-206 (4)(b)：座標があふれる極端な斜めの変形（matrix(1 0 1e307 1 0 0)）の中は描かない（resvg と同じ。Chrome は変形を無視したように描く）";
+/// 斜めの局所の面の縁（ユーザーの判断。ADR-198 (4)(a)・ADR-206 (4)(c)）。
+const SKEW_EDGE: &str = "ADR-198 (4)(a)・ADR-206 (4)(c)：斜め・一様でない拡大のあとの回転の下の局所の面は双線形で描く先へ写す（Chrome は局所の x の向きの縁がぎざぎざ。縁の画素で倍率 1 で最大 189、倍率 2 で 222）";
+/// 局所の面の端数の feOffset（ADR-198 (3)・ADR-206 (4)(e)）。
+const LOCAL_FRAC_OFFSET: &str = "ADR-198 (3)・ADR-206 (4)(e)：局所の面の端数の feOffset も局所の面の画素で ⌊dx + 0.5⌋ の整数でずらす（Chrome は段のついた反エイリアスのない縁で、すべての縁に出る。整数のずらしなら画素まで同じ）";
+/// 幾何の決まった箱の外から feOffset で戻す中身（ユーザーの判断。ADR-206 (4)(h)）。
+const BEYOND_BOX: &str = "ADR-206 (4)(h)：幾何の決まった箱（±2²² 画素）の外の中身は filter の前に箱で切るので、feOffset で戻しても描かない（Chrome は描く）";
+/// 端数の feOffset（ADR-198 (3)）。
+const FRAC_OFFSET: &str = "ADR-198 (3)：端数の feOffset は局所の面の画素で ⌊dx + 0.5⌋ の整数でずらす（Chrome は動く向きの後ろの縁の 1 列を端数の位置で覆う。その 1 列で最大 63〜128）";
 
 /// rect・circle・ellipse の marker（ADR-87 (3)）。
 const SHAPE_MARKER: &str = "ADR-87 (3)・ADR-156 (7)：marker は SVG 2・resvg と同じく図形のすべてに付ける（Chrome は path・line・polyline・polygon だけ）";
@@ -222,6 +261,12 @@ struct Outcome {
     /// sumie が画像を読んで描いた（Chrome とだけ比べ、基準は 16/255・1%。resvg と Chrome が通る数と sumie と resvg の数から
     /// 外す：Kura の設定の resvg は画像を描かない。ADR-113 (6)・ADR-172）
     images: bool,
+    /// filter を含む（字面の印：`corpus::features`。基準は 16/255・1%、平らな所の差を候補にしない。ADR-35 (1)・
+    /// ADR-205 (1)）
+    filter: bool,
+    /// グラデーションを含む（字面の印：`corpus::features`。filter を含まなければ基準は 16/255・1%、平らな所の差は候補のまま。
+    /// ADR-35 (1)・ADR-199 (3)・ADR-206 (5)）
+    gradient: bool,
     /// sumie と Chrome の大きな差の画素の数（大きさが違えば None）
     big: Option<u64>,
     scale: u32,
@@ -238,22 +283,77 @@ fn ratio8(m: &Metrics) -> f64 {
     if m.n_all == 0 { 0.0 } else { m.over8 as f64 / m.n_all as f64 }
 }
 
-/// 画像を含むものの基準（差が 16/255 を超える画素が全画素の 1% 以下。ADR-56 (1) のフィルタ・グラデーションと同じ）。
-fn passes_image(m: &Metrics) -> bool {
+/// フィルタと画像を含むものの基準（差が 16/255 を超える画素が全画素の 1% 以下。ADR-35 (1)・ADR-56 (1)）。
+fn passes16(m: &Metrics) -> bool {
     m.n_all == 0 || m.over16 as f64 / m.n_all as f64 <= 0.01
 }
 
+/// 当てる基準（ADR-199 (1)(3)・ADR-205 (1)）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Basis {
+    /// 図形と単色（8/255・2%・平らな所 2/255）
+    Shape,
+    /// グラデーションを含み filter を含まない（16/255・1%。Chrome との平らな所の差は候補のまま。ADR-206 (5)）
+    Gradient,
+    /// filter を含む（16/255・1%。平らな所の差を候補にしない）
+    Filter,
+    /// 画像を含む（Chrome とだけ 16/255・1%）
+    Image,
+}
+
+impl Basis {
+    fn name(self) -> &'static str {
+        match self {
+            Basis::Shape => "shape",
+            Basis::Gradient => "gradient",
+            Basis::Filter => "filter",
+            Basis::Image => "image",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Basis> {
+        [Basis::Shape, Basis::Gradient, Basis::Filter, Basis::Image].into_iter().find(|b| b.name() == s)
+    }
+
+    fn passes(self, m: &Metrics) -> bool {
+        match self {
+            Basis::Shape => passes(m),
+            Basis::Gradient | Basis::Filter | Basis::Image => passes16(m),
+        }
+    }
+}
+
 impl Outcome {
+    fn basis(&self) -> Basis {
+        if self.images {
+            Basis::Image
+        } else if self.filter {
+            Basis::Filter
+        } else if self.gradient {
+            Basis::Gradient
+        } else {
+            Basis::Shape
+        }
+    }
+
+    /// 今回の集まりの外（外した・sumie だけが断った・両方が断った・大きさが resvg と違う）。前の回に集まりの内だったものが
+    /// これになれば後戻り（ADR-199 (1)(c)。「両方が断る」も sumie が新しく断ったものなので数える）。
+    fn out_of_set(&self) -> bool {
+        !self.excluded.is_empty()
+            || matches!(self.refusal, Refusal::SumieOnly | Refusal::Both)
+            || !self.size_mismatch.is_empty()
+    }
+
     fn sr_pass(&self) -> bool {
-        !self.images && self.sr.as_ref().is_some_and(passes)
+        !self.images && self.sr.as_ref().is_some_and(|m| self.basis().passes(m))
     }
 
     fn sc_pass(&self) -> bool {
-        if self.images { self.sc.as_ref().is_some_and(passes_image) } else { self.sc.as_ref().is_some_and(passes) }
+        self.sc.as_ref().is_some_and(|m| self.basis().passes(m))
     }
 
     fn rc_pass(&self) -> bool {
-        !self.images && self.rc.as_ref().is_some_and(passes)
+        !self.images && self.rc.as_ref().is_some_and(|m| self.basis().passes(m))
     }
 
     /// 不具合の候補の理由（候補でなければ空）。
@@ -266,17 +366,22 @@ impl Outcome {
         if !self.size_mismatch.is_empty() {
             why.push("大きさが resvg と違う");
         }
-        if self.images {
+        match self.basis() {
             // 画像を含むもの：Chrome とだけ画像の基準で比べる（平らな所の ±1 は双線形の丸めの差）
-            if self.sc.is_some() && !self.sc_pass() {
-                why.push("Chrome と画像の基準（16/255・1%）で外れる");
+            Basis::Image => {
+                if self.sc.is_some() && !self.sc_pass() {
+                    why.push("Chrome と画像の基準（16/255・1%）で外れる");
+                }
             }
-        } else {
-            if self.rc_pass() && !self.sr_pass() && !self.sc_pass() {
-                why.push("resvg と Chrome は近いのに両方から外れる");
-            }
-            if self.sc.as_ref().is_some_and(|m| m.flat_max > 2) {
-                why.push("Chrome と平らな所で違う");
+            basis => {
+                if self.rc_pass() && !self.sr_pass() && !self.sc_pass() {
+                    why.push("resvg と Chrome は近いのに両方から外れる");
+                }
+                // filter を含むものは平らな所の差を候補にしない（ADR-198 の ±1〜3 と局所の面の写しの差。ADR-205 (1)）。
+                // グラデーションだけのものは候補のまま（ADR-206 (5)）
+                if basis != Basis::Filter && self.sc.as_ref().is_some_and(|m| m.flat_max > 2) {
+                    why.push("Chrome と平らな所で違う");
+                }
             }
         }
         if self.big.is_some_and(|b| b > 0) {
@@ -400,7 +505,11 @@ fn load_items(ws: &Path, args: &[String], min_side: u32) -> Result<(Vec<Item>, b
     Ok((out, root.is_some() || filter.is_some() || limit || all || other_scale))
 }
 
-/// `compare` か `compare-sumie` の出力の絵の 1 つ（フォルダ・id・倍率・入力のダイジェスト・Chrome の版・前の合否）。
+/// 前の回の合否（resvg と・Chrome と。合否のないものは None）。
+type Verdict = (Option<bool>, Option<bool>);
+
+/// `compare` か `compare-sumie` の出力の絵の 1 つ（フォルダ・id・倍率・入力のダイジェスト・Chrome の版・前の合否と、その
+/// 合否の基準。基準を書いていない古い写しの合否は、画像を含むものも図形と単色の基準で書いた：ADR-199 (5)）。
 #[derive(Debug, Clone)]
 struct Cached {
     dir: PathBuf,
@@ -410,6 +519,83 @@ struct Cached {
     chrome: Option<String>,
     sr_pass: Option<bool>,
     sc_pass: Option<bool>,
+    /// 写しの合否の基準（鍵のない古い写しは図形と単色。鍵があって知らない名前なら None で、いつも測り直す）
+    basis: Option<Basis>,
+    /// 一部か別の集まりを流した回（「参考」）の写し。前の回との比べには使うが、これだけでは「不確か」を抜けない
+    partial: bool,
+}
+
+impl Cached {
+    fn has_verdict(&self) -> bool {
+        self.sc_pass.is_some() || self.sr_pass.is_some()
+    }
+
+    /// 前の回の合否（resvg と・Chrome と）を `basis` の基準で。写しの基準が違えば（基準を書いていない古い写しは図形と単色
+    /// の基準）、写しの絵（sumie・resvg・Chrome）から測り直す。合否のある相手の絵が 1 つでも読めないか大きさが違えば None
+    /// （測り直せない。黙って合否を落とさない。D2c の 2 回目のレビュー）。
+    fn verdict(&self, basis: Basis) -> Option<Verdict> {
+        if self.basis == Some(basis) {
+            return Some((self.sr_pass, self.sc_pass));
+        }
+        let read = |s: &str| image::read_png(&self.dir.join("img").join(format!("{}-{s}.png", self.id))).ok();
+        let s = read("s")?;
+        let judge = |other: &str| read(other).and_then(|x| measure(&s, &x)).map(|(m, _)| basis.passes(&m));
+        let sr = match self.sr_pass {
+            Some(_) if basis != Basis::Image => Some(judge("a")?),
+            _ => None,
+        };
+        let sc = match self.sc_pass {
+            Some(_) => Some(judge("b")?),
+            None => None,
+        };
+        Some((sr, sc))
+    }
+}
+
+/// `partial` の鍵を書く前の写しが一部の回（「参考」）か：`summary.txt` の合否の見出しに「参考」があれば一部の回。見出しが
+/// 読めなければ一部の回とみなす（全体の回と取り違えて「不確か」を抜けない。D2c の 2 回目のレビューの重大）。
+fn legacy_partial(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("summary.txt")) else { return true };
+    text.lines().find(|l| l.starts_with("## ") && l.contains("の合否")).is_none_or(|l| l.contains("参考"))
+}
+
+/// 写しの `basis` の鍵：鍵のない古い写しの合否は図形と単色の基準で書いた（ADR-199 (5)）。鍵があって知らない名前なら None
+/// （ほかの基準の合否と取り違えず、いつも写しの絵から測り直す。D2c の 3 回目のレビュー）。
+fn cached_basis(name: Option<&str>) -> Option<Basis> {
+    match name {
+        None => Some(Basis::Shape),
+        Some(n) => Basis::parse(n),
+    }
+}
+
+/// 写しに、全体の回（「参考」でない回）の合否が 1 つでもあるか（なければ前の回との比べが空のまま「不確か」を抜けうる。
+/// ADR-199 (5)）。
+fn has_full_cache(cache: &BTreeMap<String, Vec<Cached>>) -> bool {
+    cache.values().flatten().any(|c| c.has_verdict() && !c.partial)
+}
+
+/// NFR-11 の合否の言葉（ADR-199 (1)）：一部の回は「参考」、Chrome を撮れないもの・全体の回の写しがない・前の回の合否を
+/// 測り直せないものがあれば「不確か」、ほかは (a)〜(c) を満たせば「合格」。
+fn gate_verdict(partial: bool, no_chrome: usize, full_cache: bool, unmeasured: usize, ok: bool) -> &'static str {
+    if partial {
+        "参考（一部か別の集まりを流した）"
+    } else if no_chrome > 0 {
+        "不確か（Chrome を撮れないものがある）"
+    } else if !full_cache {
+        "不確か（前の回の写しがないか合否がないか、一部の回の写しだけ：--cache で前の回の compare-sumie の出力を渡す）"
+    } else if unmeasured > 0 {
+        "不確か（前の回の写しの合否を今の基準で測り直せないものがある：写しの絵がない）"
+    } else if ok {
+        "合格"
+    } else {
+        "不合格"
+    }
+}
+
+/// resvg が読む段で断った文書を sumie も断ったときの数え方：倍率 1 で描けて倍率 k（> 1）で断れば sumie だけの断り、倍率 1 で
+/// 断れば両方が断る（ADR-205 (2)・ADR-206 (5)）。
+fn refusal_after_resvg(scale: u32) -> Refusal {
+    if scale > 1 { Refusal::SumieOnly } else { Refusal::Both }
 }
 
 /// 写しの在りか（道 → 写しの並び。フォルダの順）。フォルダか `report.jsonl` がなければ誤り。
@@ -418,6 +604,7 @@ fn load_cache(dirs: &[PathBuf]) -> Result<BTreeMap<String, Vec<Cached>>, String>
     for d in dirs {
         let report = d.join("report.jsonl");
         let text = std::fs::read_to_string(&report).map_err(|e| format!("--cache：{}：{e}", report.display()))?;
+        let legacy = legacy_partial(d);
         for l in text.lines() {
             let Ok(line) = Line::parse(l) else { continue };
             let (Some(p), Some(id), Some(k), Some(input)) =
@@ -436,6 +623,8 @@ fn load_cache(dirs: &[PathBuf]) -> Result<BTreeMap<String, Vec<Cached>>, String>
                 chrome: line.get_str("chrome").map(str::to_string),
                 sr_pass: line.get_bool("sr_pass"),
                 sc_pass: line.get_bool("sc_pass"),
+                basis: cached_basis(line.get_str("basis")),
+                partial: line.get_bool("partial").unwrap_or(legacy),
             });
         }
     }
@@ -450,6 +639,22 @@ pub(crate) enum Drawn {
     Excluded(String),
     /// ほかの断り（外れ。例外の断りは外す）
     Refused(String),
+}
+
+/// sumie の木の大きさ（ユーザー単位。小数のまま）。読めないか木を作れなければ None。
+fn sumie_size(svg: &[u8]) -> Option<(f64, f64)> {
+    let doc = sumie::parse(svg, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
+    let size = doc.build(&crate::decoder::resources(), &sumie::Never).ok()?.size();
+    Some((size.width, size.height))
+}
+
+/// resvg が読む段で断った文書の倍率と、Chrome に渡す CSS の大きさ（ADR-205 (2)）：倍率は sumie の倍率 1 の画素の大きさ `px`
+/// から、ほかと同じ式で決め、CSS の大きさは小数の大きさ × 倍率（resvg が描くものと同じく、Chrome は CSS の大きさで描いて
+/// 画素の大きさに引き伸ばす）。大きさが整数でないかも返す。
+fn refused_scale(size: (f64, f64), px: (u32, u32), min_side: u32) -> (u32, (f32, f32), bool) {
+    let k = crate::compare::scale_for(px.0, px.1, min_side);
+    let css = ((size.0 * f64::from(k)) as f32, (size.1 * f64::from(k)) as f32);
+    (k, css, size.0.fract() != 0.0 || size.1.fract() != 0.0)
 }
 
 /// sumie で描く（倍率 `k`）。
@@ -571,7 +776,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     write_outputs(&out_dir, &results, &chrome.version, &cache, partial)?;
     println!("{} に report.jsonl・summary.txt・index.html を書いた", out_dir.display());
     if let Ok(text) = std::fs::read_to_string(out_dir.join("summary.txt"))
-        && let Some(i) = text.find("## M2 の合否")
+        && let Some(i) = text.find("## NFR-11 の合否")
     {
         println!("{}", text[i..].lines().take(5).collect::<Vec<_>>().join("\n"));
     }
@@ -613,6 +818,9 @@ fn one(
     };
     let digest = blake3::hash(&svg).to_hex().to_string();
     o.input = digest.clone();
+    let features = crate::corpus::features(&svg);
+    o.filter = features.contains(&"filter");
+    o.gradient = features.contains(&"gradient");
     let img = out_dir.join("img");
     let shot = |o: &mut Outcome, w: u32, h: u32, css: (f32, f32), k: u32| -> Option<Rgba> {
         let cached = cache
@@ -646,24 +854,40 @@ fn one(
             (k, (cw * k as f32, ch * k as f32))
         }
         Err(e) => {
-            // resvg が断った：sumie が描けば Chrome と比べる（倍率 1・sumie の大きさで）
-            match render_sumie(&svg, 1) {
-                Drawn::Image(c, imgs) => {
+            // resvg が断った：sumie が描けば Chrome と比べる。倍率は sumie の倍率 1 の大きさから、ほかと同じ式で決める
+            // （ADR-205 (2)。試しの SVG は倍率 1 のまま）。倍率 1 で描けて倍率 k で断れば sumie だけの断り
+            let drawn = match render_sumie(&svg, 1) {
+                Drawn::Image(c1, imgs) => {
+                    let size = sumie_size(&svg).unwrap_or((f64::from(c1.w), f64::from(c1.h)));
+                    let (k, css, fractional) = refused_scale(size, (c1.w, c1.h), item.min_side);
+                    o.scale = k;
+                    o.fractional = fractional;
+                    (if k == 1 { Drawn::Image(c1, imgs) } else { render_sumie(&svg, k) }, css)
+                }
+                other => (other, (0.0, 0.0)),
+            };
+            match drawn {
+                (Drawn::Refused(s), _) => {
+                    o.refusal = refusal_after_resvg(o.scale);
+                    o.error = if o.refusal == Refusal::SumieOnly {
+                        format!("resvg が断り、sumie は倍率 1 で描くが倍率 {} で断る：resvg：{e}・{s}", o.scale)
+                    } else {
+                        format!("両方が断る：resvg：{e}・{s}")
+                    };
+                }
+                (Drawn::Image(c, imgs), css) => {
                     o.images = imgs;
                     o.refusal = Refusal::ResvgOnly;
                     o.error = format!("resvg だけが断る：{e}");
                     let _ = image::write_png(&img.join(format!("{id}-s.png")), &c);
-                    if let Some(b) = shot(&mut o, c.w, c.h, (c.w as f32, c.h as f32), 1) {
+                    let k = o.scale;
+                    if let Some(b) = shot(&mut o, c.w, c.h, css, k) {
                         let _ = image::write_png(&img.join(format!("{id}-b.png")), &b);
                         o.sc = measure(&c, &b).map(|x| x.0);
                         o.big = big_diffs(&c, &b);
                     }
                 }
-                Drawn::Excluded(reason) => o.excluded = reason,
-                Drawn::Refused(s) => {
-                    o.refusal = Refusal::Both;
-                    o.error = format!("両方が断る：resvg：{e}・{s}");
-                }
+                (Drawn::Excluded(reason), _) => o.excluded = reason,
             }
             return o;
         }
@@ -732,13 +956,16 @@ fn one(
     o
 }
 
-fn metrics_line(l: Line, key: &str, m: &Option<Metrics>) -> Line {
+/// 差の数と、当てた基準の合否（[`Outcome::sr_pass`] などと同じ値。前は画像を含むものも図形と単色の基準で書いていた：
+/// ADR-199 (5)）。
+fn metrics_line(l: Line, key: &str, m: &Option<Metrics>, pass: bool) -> Line {
     match m {
         Some(m) => l
             .int(&format!("{key}_over8"), m.over8)
+            .int(&format!("{key}_over16"), m.over16)
             .int(&format!("{key}_flat_max"), m.flat_max)
             .int(&format!("{key}_max"), m.max_diff)
-            .bool(&format!("{key}_pass"), passes(m)),
+            .bool(&format!("{key}_pass"), pass),
         None => l,
     }
 }
@@ -764,9 +991,10 @@ fn write_outputs(
         if let Some(m) = o.sr.as_ref().or(o.sc.as_ref()) {
             l = l.int("w", m.w).int("h", m.h).int("n_all", m.n_all);
         }
-        l = metrics_line(l, "sr", &o.sr);
-        l = metrics_line(l, "sc", &o.sc);
-        l = metrics_line(l, "rc", &o.rc);
+        l = l.str("basis", o.basis().name());
+        l = metrics_line(l, "sr", &o.sr, o.sr_pass());
+        l = metrics_line(l, "sc", &o.sc, o.sc_pass());
+        l = metrics_line(l, "rc", &o.rc, o.rc_pass());
         if let Some(b) = o.big {
             l = l.int("big", b);
         }
@@ -776,6 +1004,7 @@ fn write_outputs(
             .str("size_mismatch", o.size_mismatch.as_str())
             .str("chrome_error", o.chrome_error.as_str())
             .bool("images", o.images)
+            .bool("partial", partial)
             .int("chrome_attempts", u64::from(o.chrome_attempts))
             .bool("fractional_size", o.fractional);
         jsonl.push_str(&l.to_json());
@@ -799,10 +1028,14 @@ fn write_outputs(
     let _ = writeln!(s, "## 集まり（ADR-89 (2)）");
     let _ = writeln!(
         s,
-        "全 {} 件・外した {} 件・M2 の集まり {} 件（うち試しの SVG {probes} 件）",
+        "全 {} 件・外した {} 件・集まり {} 件（うち試しの SVG {probes} 件。基準：図形と単色 {}・グラデーションを含む {}・filter を含む {}・画像を含む {}）",
         results.len(),
         results.len() - set.len(),
-        set.len()
+        set.len(),
+        set.iter().filter(|o| o.basis() == Basis::Shape).count(),
+        set.iter().filter(|o| o.basis() == Basis::Gradient).count(),
+        set.iter().filter(|o| o.basis() == Basis::Filter).count(),
+        set.iter().filter(|o| o.basis() == Basis::Image).count()
     );
     let _ = writeln!(s, "外した理由：");
     for (r, n) in &reasons {
@@ -815,7 +1048,7 @@ fn write_outputs(
         set.iter().filter(|o| !o.images && matches!(o.refusal, Refusal::None | Refusal::SumieOnly)).collect();
     let _ = writeln!(
         s,
-        "\n## sumie と resvg（ADR-15 の図形と単色の基準：8/255 を超える画素が 2% 以下・平らな所の差 2/255 以下）"
+        "\n## sumie と resvg（図形と単色の基準：8/255 を超える画素が 2% 以下・平らな所の差 2/255 以下。グラデーション・filter を含むものは 16/255 を超える画素が 1% 以下）"
     );
     let pass = with_resvg.iter().filter(|o| o.sr_pass()).count();
     let mismatched = with_resvg.iter().filter(|o| !o.size_mismatch.is_empty()).count();
@@ -828,9 +1061,17 @@ fn write_outputs(
         resvg_only.len()
     );
     let _ = writeln!(s, "基準で通る {pass}/{}", with_resvg.len());
-    let measured: Vec<&&&Outcome> = with_resvg.iter().filter(|o| o.sr.is_some()).collect();
+    for (label, basis) in [("グラデーションを含むもの", Basis::Gradient), ("filter を含むもの", Basis::Filter)]
+    {
+        let group: Vec<&&&Outcome> = with_resvg.iter().filter(|o| o.basis() == basis).collect();
+        let _ =
+            writeln!(s, "うち {label}：基準で通る {}/{}", group.iter().filter(|o| o.sr_pass()).count(), group.len());
+    }
+    // 目標と分布は図形と単色の基準のものだけ（ADR-56 (1)）。目標の分母は sumie だけが断るものと大きさが違うものも含む
+    let shapes: Vec<&&&Outcome> = with_resvg.iter().filter(|o| o.basis() == Basis::Shape).collect();
+    let measured: Vec<&&&Outcome> = shapes.iter().copied().filter(|o| o.sr.is_some()).collect();
     let goal = measured.iter().filter(|o| o.sr.as_ref().is_some_and(|m| ratio8(m) <= 0.005 && m.flat_max <= 2)).count();
-    let _ = writeln!(s, "目標（0.5%）で通る {goal}/{}", with_resvg.len());
+    let _ = writeln!(s, "図形と単色の基準のもの：目標（0.5%）で通る {goal}/{}", shapes.len());
     let mut r: Vec<f64> = measured.iter().filter_map(|o| o.sr.as_ref().map(ratio8)).collect();
     r.sort_by(f64::total_cmp);
     if !r.is_empty() {
@@ -870,7 +1111,7 @@ fn write_outputs(
     let unknown: Vec<&(&&&Outcome, Vec<&'static str>)> = cand.iter().filter(|(o, _)| o.known().is_none()).collect();
     let _ = writeln!(
         s,
-        "\n## 不具合の候補（resvg と Chrome は近いのに sumie が両方から外れる・Chrome と平らな所で違う・Chrome と大きな差の画素がある）：{} 件（既知の差 {}・理由のないもの {}）",
+        "\n## 不具合の候補（sumie だけが断る・大きさが resvg と違う・Chrome と大きな差の画素がある・resvg と Chrome は近いのに sumie が両方から外れる・画像も filter も含まないもので Chrome と平らな所で違う・画像を含むもので Chrome と 16/255・1% で外れる）：{} 件（既知の差 {}・理由のないもの {}）",
         cand.len(),
         cand.len() - unknown.len(),
         unknown.len()
@@ -902,33 +1143,33 @@ fn write_outputs(
     // 前の回との件ごとの比べ（Chrome と通ったものが外れれば不合格。resvg とだけ外れたものは並べるだけ）。同じ入力と倍率の
     // 写しだけを照らす（単位 4 の 4 回目のレビュー）
     let prev = |o: &Outcome| {
-        cache.get(&o.path).and_then(|v| {
-            v.iter().find(|c| {
-                (c.sc_pass.is_some() || c.sr_pass.is_some()) && c.input == o.input && c.scale == u64::from(o.scale)
-            })
-        })
+        cache
+            .get(&o.path)
+            .and_then(|v| v.iter().find(|c| c.has_verdict() && c.input == o.input && c.scale == u64::from(o.scale)))
     };
     // 前の回に集まりの内（合否のある写し）だったのに、今回は外したか sumie だけが断った・大きさが違うもの（新しい NotYet の
     // 広がりや断りを見逃さない。入力が同じものだけ。単位 4 の 4 回目のレビュー）
-    let was_in = |o: &Outcome| {
-        cache
-            .get(&o.path)
-            .is_some_and(|v| v.iter().any(|c| (c.sc_pass.is_some() || c.sr_pass.is_some()) && c.input == o.input))
-    };
-    let set_lost: Vec<&Outcome> = results
-        .iter()
-        .filter(|o| !o.excluded.is_empty() || o.refusal == Refusal::SumieOnly || !o.size_mismatch.is_empty())
-        .filter(|o| was_in(o))
-        .collect();
+    let was_in =
+        |o: &Outcome| cache.get(&o.path).is_some_and(|v| v.iter().any(|c| c.has_verdict() && c.input == o.input));
+    let set_lost: Vec<&Outcome> = results.iter().filter(|o| o.out_of_set() && was_in(o)).collect();
+    // 前の回の合否は今の基準で（写しの基準が違えば写しの絵から測り直す。ADR-199 (5)）。測り直せない（写しの絵がない）ものが
+    // あれば「不確か」（後戻りを黙って見逃さない）
+    let prevs: BTreeMap<usize, Option<Verdict>> =
+        set.iter().filter_map(|o| prev(o).map(|c| (o.id, c.verdict(o.basis())))).collect();
+    let unmeasured = prevs.values().filter(|v| v.is_none()).count();
+    let prev_verdict = |o: &Outcome| prevs.get(&o.id).copied().flatten();
     let sc_lost: Vec<&&&Outcome> = with_chrome
         .iter()
         .copied()
-        .filter(|o| !o.sc_pass() && prev(o).is_some_and(|c| c.sc_pass == Some(true)))
+        .filter(|o| !o.sc_pass() && prev_verdict(o).is_some_and(|(_, sc)| sc == Some(true)))
         .collect();
     let sr_lost: Vec<&&&Outcome> =
-        with_resvg.iter().filter(|o| !o.sr_pass() && prev(o).is_some_and(|c| c.sr_pass == Some(true))).collect();
+        with_resvg.iter().filter(|o| !o.sr_pass() && prev_verdict(o).is_some_and(|(sr, _)| sr == Some(true))).collect();
     let compared_prev = set.iter().filter(|o| prev(o).is_some()).count();
-    let _ = writeln!(s, "\n## 前の回との比べ（写しに合否のある {compared_prev} 件）");
+    let _ = writeln!(
+        s,
+        "\n## 前の回との比べ（写しに合否のある {compared_prev} 件。今の基準で測り直せなかった {unmeasured} 件）"
+    );
     let _ = writeln!(
         s,
         "Chrome と通っていて外れたもの：{} 件・resvg と通っていて外れたもの：{} 件",
@@ -955,21 +1196,12 @@ fn write_outputs(
     let ok_count = pass_c >= rc_pass;
     let ok_known = unknown.is_empty();
     let ok_prev = sc_lost.is_empty() && set_lost.is_empty();
-    let verdict = if partial {
-        "参考（一部か別の集まりを流した）"
-    } else if !no_chrome.is_empty() {
-        "不確か（Chrome を撮れないものがある）"
-    } else if cache.is_empty() {
-        "不確か（前の回の写しがない：--cache で前の回を渡す）"
-    } else if ok_count && ok_known && ok_prev {
-        "合格"
-    } else {
-        "不合格"
-    };
+    let verdict =
+        gate_verdict(partial, no_chrome.len(), has_full_cache(cache), unmeasured, ok_count && ok_known && ok_prev);
     let yes = |b: bool| if b { "満たす" } else { "満たさない" };
     let _ = writeln!(
         s,
-        "\n## M2 の合否（ADR-101 (2)・ADR-103・ADR-104）：{verdict}\n  sumie と Chrome が通る数 {pass_c} ≥ resvg と Chrome が通る数 {rc_pass}：{}\n  理由のない不具合の候補 0 件（{} 件）：{}\n  前の回に Chrome と通ったもの・集まりの内だったものが外れない（{} 件・{} 件）：{}\n  Chrome を撮れないもの 0 件（{} 件）：{}",
+        "\n## NFR-11 の合否（ADR-199 (1)）：{verdict}\n  sumie と Chrome が通る数 {pass_c} ≥ resvg と Chrome が通る数 {rc_pass}：{}\n  理由のない不具合の候補 0 件（{} 件）：{}\n  前の回に Chrome と通ったもの・集まりの内だったものが外れない（{} 件・{} 件）：{}\n  Chrome を撮れないもの 0 件（{} 件）：{}",
         yes(ok_count),
         unknown.len(),
         yes(ok_known),
@@ -1052,4 +1284,167 @@ fn write_outputs(
     html.push_str("</table>");
     std::fs::write(out_dir.join("index.html"), html).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus;
+
+    fn metrics(over8: u64, over16: u64, flat: u8) -> Metrics {
+        Metrics { n_all: 1000, over8, over16, flat_max: flat, ..Metrics::default() }
+    }
+
+    /// 中身で基準を選ぶ（試しの SVG は印を持たない）。filter を含むものは 16/255・1% で、平らな所の差を候補にしない
+    /// （ADR-205 (1)）。グラデーションだけのものは 16/255・1% で、Chrome との平らな所の差は候補のまま（ADR-206 (5)）。
+    #[test]
+    fn bases_follow_contents() {
+        let filter = corpus::features(b"<svg><rect filter='url(#f)'/></svg>");
+        let gradient = corpus::features(b"<svg><linearGradient id='g'/><rect fill='url(#g)'/></svg>");
+        assert!(filter.contains(&"filter") && !filter.contains(&"gradient"));
+        assert!(gradient.contains(&"gradient") && !gradient.contains(&"filter"));
+        // 16/255 を超える画素 0.9%・8/255 を超える画素 3%・平らな所 5
+        let m = metrics(30, 9, 5);
+        let shape =
+            Outcome { sc: Some(m.clone()), sr: Some(m.clone()), rc: Some(metrics(0, 0, 0)), ..Outcome::default() };
+        assert_eq!(shape.basis(), Basis::Shape);
+        assert!(!shape.sc_pass());
+        assert_eq!(shape.candidate(), ["resvg と Chrome は近いのに両方から外れる", "Chrome と平らな所で違う"]);
+        // グラデーションだけ：16/255・1% で通るが、平らな所の差は候補のまま
+        let graded = Outcome { gradient: true, ..shape.clone() };
+        assert_eq!(graded.basis(), Basis::Gradient);
+        assert!(graded.sc_pass() && graded.sr_pass() && graded.rc_pass());
+        assert_eq!(graded.candidate(), ["Chrome と平らな所で違う"]);
+        let filtered = Outcome { filter: true, gradient: true, ..shape.clone() };
+        assert_eq!(filtered.basis(), Basis::Filter);
+        assert!(filtered.sc_pass() && filtered.sr_pass() && filtered.rc_pass());
+        assert!(filtered.candidate().is_empty(), "平らな所の差は候補にしない");
+        // 16/255・1% で両方から外れれば候補（resvg と Chrome は通る）
+        let worse = Outcome { sc: Some(metrics(30, 11, 0)), sr: Some(metrics(30, 11, 0)), ..filtered.clone() };
+        assert_eq!(worse.candidate(), ["resvg と Chrome は近いのに両方から外れる"]);
+        // 大きな差の画素はどの基準でも候補
+        assert_eq!(Outcome { big: Some(1), ..filtered }.candidate(), ["Chrome と大きな差の画素がある"]);
+        // 画像を含むものは filter を含んでも画像の基準（resvg とは数えない）
+        let image = Outcome { images: true, filter: true, gradient: true, sc: Some(metrics(30, 11, 0)), ..shape };
+        assert_eq!(image.basis(), Basis::Image);
+        assert!(!image.sr_pass() && !image.rc_pass());
+        assert_eq!(image.candidate(), ["Chrome と画像の基準（16/255・1%）で外れる"]);
+    }
+
+    /// 写しの合否は同じ基準ならそのまま、基準を書いていない写しは図形と単色の基準とみなす（違う基準なら絵から測り直す）。
+    #[test]
+    fn cached_verdicts_keep_their_basis() {
+        let c = Cached {
+            dir: PathBuf::from("/nonexistent"),
+            id: 0,
+            scale: 1,
+            input: String::new(),
+            chrome: None,
+            sr_pass: Some(true),
+            sc_pass: Some(false),
+            basis: cached_basis(None),
+            partial: false,
+        };
+        assert!(c.has_verdict());
+        assert_eq!(c.verdict(Basis::Shape), Some((Some(true), Some(false))));
+        // 基準が違い、絵がない：比べられない
+        assert_eq!(c.verdict(Basis::Filter), None);
+        let f = Cached { basis: Some(Basis::Filter), ..c.clone() };
+        assert_eq!(f.verdict(Basis::Filter), Some((Some(true), Some(false))));
+        assert!(!Cached { sr_pass: None, sc_pass: None, ..c.clone() }.has_verdict());
+        assert_eq!(Basis::parse("image"), Some(Basis::Image));
+        assert_eq!(Basis::parse("gradient"), Some(Basis::Gradient));
+        // 知らない名前の基準の写しは、同じ基準とみなさず測り直す（絵がないので比べられない）
+        assert_eq!(cached_basis(Some("plain")), None);
+        assert_eq!(cached_basis(Some("filter")), Some(Basis::Filter));
+        assert_eq!(Cached { basis: cached_basis(Some("plain")), ..c.clone() }.verdict(Basis::Shape), None);
+        // 全体の回の合否のある写しがなければ「不確か」（一部の回の写しだけ・合否のない写しだけも）
+        let full = BTreeMap::from([("a.svg".to_string(), vec![c.clone()])]);
+        assert!(has_full_cache(&full));
+        let part = BTreeMap::from([("a.svg".to_string(), vec![Cached { partial: true, ..c.clone() }])]);
+        assert!(!has_full_cache(&part));
+        let bare = BTreeMap::from([("a.svg".to_string(), vec![Cached { sr_pass: None, sc_pass: None, ..c.clone() }])]);
+        assert!(!has_full_cache(&bare));
+        assert_eq!(Basis::parse("plain"), None);
+    }
+
+    /// 基準の違う写しは、写しの絵（sumie・resvg・Chrome）から今の基準で測り直す。8/255 を超える画素 3%・16/255 を超える
+    /// 画素 0% の絵は、図形と単色の基準で外れ、filter の基準で通る。
+    #[test]
+    fn cached_verdicts_are_measured_again() {
+        let dir = std::env::temp_dir().join(format!("sumie-compare-cache-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        let (w, h) = (10u32, 10u32);
+        let s = Rgba { w, h, px: vec![255; (w * h * 4) as usize] };
+        let mut b = s.clone();
+        // 3 画素（3%）を 12 だけ違える
+        for i in 0..3 {
+            b.px[i * 4] = 243;
+        }
+        for (k, img) in [("s", &s), ("a", &b), ("b", &b)] {
+            image::write_png(&dir.join("img").join(format!("7-{k}.png")), img).unwrap();
+        }
+        let c = Cached {
+            dir: dir.clone(),
+            id: 7,
+            scale: 1,
+            input: String::new(),
+            chrome: None,
+            sr_pass: Some(false),
+            sc_pass: Some(false),
+            basis: cached_basis(None),
+            partial: false,
+        };
+        assert_eq!(c.verdict(Basis::Shape), Some((Some(false), Some(false))), "同じ基準は写しの合否のまま");
+        assert_eq!(c.verdict(Basis::Filter), Some((Some(true), Some(true))), "filter の基準で測り直す");
+        assert_eq!(c.verdict(Basis::Image), Some((None, Some(true))), "画像の基準は resvg と比べない");
+        // 合否のある相手の絵が読めなければ測り直せない（黙って合否を落とさない）
+        std::fs::remove_file(dir.join("img").join("7-b.png")).unwrap();
+        assert_eq!(c.verdict(Basis::Filter), None);
+        assert_eq!(Cached { sc_pass: None, ..c.clone() }.verdict(Basis::Filter), Some((Some(true), None)));
+        // partial の鍵のない古い写し：summary.txt の合否の見出しに「参考」があるか、見出しが読めなければ一部の回
+        assert!(legacy_partial(&dir), "summary.txt がない");
+        let write = |t: &str| std::fs::write(dir.join("summary.txt"), t).unwrap();
+        write("前置き\n\n## M2 の合否（ADR-101 (2)・ADR-103・ADR-104）：合格\n");
+        assert!(!legacy_partial(&dir));
+        write("## NFR-11 の合否（ADR-199 (1)）：参考（一部か別の集まりを流した）\n");
+        assert!(legacy_partial(&dir));
+        write("## NFR-11 の合否（ADR-199 (1)）：不確か（Chrome を撮れないものがある）\n");
+        assert!(!legacy_partial(&dir));
+        write("見出しのない要約\n");
+        assert!(legacy_partial(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 合否の言葉と、前の回の集まりから外れたものの数え方（ADR-199 (1)・ADR-206 (5)）。
+    #[test]
+    fn gate_verdicts_and_lost_documents() {
+        assert!(gate_verdict(true, 1, false, 1, true).starts_with("参考"));
+        assert!(gate_verdict(false, 1, true, 0, true).starts_with("不確か（Chrome"));
+        assert!(gate_verdict(false, 0, false, 0, true).starts_with("不確か（前の回の写し"));
+        assert!(gate_verdict(false, 0, true, 1, true).starts_with("不確か（前の回の写しの合否"));
+        assert_eq!(gate_verdict(false, 0, true, 0, true), "合格");
+        assert_eq!(gate_verdict(false, 0, true, 0, false), "不合格");
+        // 両方が断るものも、前の回に集まりの内だったなら外したものに数える
+        let base = Outcome::default();
+        assert!(!base.out_of_set());
+        assert!(Outcome { refusal: Refusal::Both, ..base.clone() }.out_of_set());
+        assert!(Outcome { refusal: Refusal::SumieOnly, ..base.clone() }.out_of_set());
+        assert!(!Outcome { refusal: Refusal::ResvgOnly, ..base.clone() }.out_of_set());
+        assert!(Outcome { excluded: "NotYet：Filter".into(), ..base.clone() }.out_of_set());
+        assert!(Outcome { size_mismatch: "10x10 と 11x10".into(), ..base }.out_of_set());
+        // resvg が断ったもの：sumie が倍率 k（> 1）でだけ断れば sumie だけの断り、倍率 1 で断れば両方が断る
+        assert_eq!(refusal_after_resvg(4), Refusal::SumieOnly);
+        assert_eq!(refusal_after_resvg(1), Refusal::Both);
+    }
+
+    /// resvg が読む段で断った文書の倍率は sumie の倍率 1 の画素の大きさから決め、Chrome の CSS の大きさは小数の大きさ ×
+    /// 倍率（ADR-205 (2)）。試しの SVG（下限 0）は倍率 1。
+    #[test]
+    fn refused_documents_scale_from_sumie_sizes() {
+        assert_eq!(refused_scale((20.4, 10.0), (20, 10), 200), (10, (204.0, 100.0), true));
+        assert_eq!(refused_scale((40.0, 30.0), (40, 30), 200), (5, (200.0, 150.0), false));
+        assert_eq!(refused_scale((20.4, 10.0), (20, 10), 0), (1, (20.4, 10.0), true));
+        assert_eq!(refused_scale((640.0, 480.0), (640, 480), 200), (1, (640.0, 480.0), false));
+    }
 }
