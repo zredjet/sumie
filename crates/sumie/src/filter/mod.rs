@@ -1550,7 +1550,7 @@ pub(crate) fn execute(
 }
 
 /// 局所の面の最後の写しの画素 (x, y)：中心を `inv` で局所へ写した点 q の 4 画素（[⌊q − 0.5⌋, ⌊q − 0.5⌋ + 1]。区域 `zone` の外は
-/// 透明）の、最後の値を置いた空間（`rd` の空間。`lin` なら linearRGB）の乗算済みの値を、重み (1−fx)(1−fy)・fx(1−fy)・
+/// 透明）の、最後の値を置いた空間（`rd` の空間。`lin` なら linearRGB）の乗算済み 8 ビットを、重み (1−fx)(1−fy)・fx(1−fy)・
 /// (1−fx)fy・fx·fy で f64 のまま決めた順に足す。linearRGB なら乗算を外して sRGB に戻し、混ぜた α を掛ける。1 度だけ丸める
 /// （α を先に丸め、色は α で頭打ち）。混ぜる空間は Chrome と同じ（区画に置いた値は置いた空間で混ぜてから戻す：linearRGB の
 /// feMerge の白と黒の縁が Chrome と同じ。SourceGraphic・feFlood を通した値は sRGB のまま混ぜる。D2b1 の 3 回目のレビュー）。
@@ -1566,7 +1566,11 @@ fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64
     let (fx, fy) = (u - fu, v - fv);
     let (i0, j0) = (fu as i64, fv as i64);
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
-    let read = |i: i64, j: i64| if holds(zone, i, j) { rd.pf(i, j) } else { [0.0; 4] };
+    // 4 画素は置いた空間の乗算済み 8 ビット（feFlood の決まった色も丸めた値：丸めない値だと α × 255 が x.5 ちょうどの所で
+    // 重みの和の ulp の揺れが平らな所に ±1 の斑を出す。格子の道と同じ値。D2b1 の 4 回目のレビュー）
+    let read = |i: i64, j: i64| {
+        if holds(zone, i, j) { rd.q8(i, j).map(f64::from) } else { [0.0; 4] }
+    };
     let taps = [
         ((1.0 - fx) * (1.0 - fy), read(i0, j0)),
         (fx * (1.0 - fy), read(i1, j0)),

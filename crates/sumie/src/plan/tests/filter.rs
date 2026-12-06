@@ -596,6 +596,21 @@ fn local_surfaces_follow_chrome_rounding_and_color_space() {
         120,
         120,
     ));
+    // 回した・斜めの面の端数の不透明度の feFlood の中は一様（α × 255 が x.5 ちょうど：D2b1 の 4 回目のレビュー）
+    for (t, op, a) in [
+        ("rotate(17 50 50)", "0.5", 128u8),
+        ("rotate(25 50 50) translate(50 50) skewX(20) translate(-50 -50)", "0.3", 77),
+        ("rotate(40 50 50)", "0.9", 230),
+    ] {
+        let img = render(&doc(&format!(
+            "<filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feFlood flood-color=\"#00f\" flood-opacity=\"{op}\"/></filter><g transform=\"{t}\"><rect x=\"25\" y=\"25\" width=\"50\" height=\"50\" filter=\"url(#f)\"/></g>"
+        )));
+        for y in 40..60 {
+            for x in 40..60 {
+                assert_eq!(at(&img, x, y), [0, 0, a, a], "{t}・{op}：({x}, {y})");
+            }
+        }
+    }
     let s2l = |u: f64| if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) };
     let light: f64 = merge.0.chunks(4).map(|p| s2l(f64::from(p[0]) / 255.0)).sum();
     assert!((light - 1800.0).abs() <= 2.0, "linear の光の和 {light}");
