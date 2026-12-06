@@ -191,6 +191,14 @@ fn docs() -> Vec<String> {
     v.push(doc(&format!(
         "{blur}{ORIGIN}<g transform=\"rotate(3 50 50)\" filter=\"url(#b)\"><g filter=\"url(#a)\"><rect width=\"10\" height=\"10\"/></g></g><g transform=\"rotate(35 50 50)\"><rect width=\"10\" height=\"10\" style=\"filter: url(#a) url(#b)\"/></g>"
     )));
+    // 局所の面の 3 回目のレビュー（D2b1）：回転の列の長さの丸めの残りと整数の領域の縁、直交でない面の中の translate の子の
+    // filter、面の中の non-scaling の細い線（回転・斜め）、linearRGB の feMerge の縁
+    v.push(doc(
+        "<filter id=\"r\" filterUnits=\"userSpaceOnUse\" x=\"30\" y=\"30\" width=\"40\" height=\"40\"><feFlood flood-color=\"#f00\"/></filter><filter id=\"m\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"><feFlood flood-color=\"#fff\" x=\"20\" y=\"20\" width=\"25\" height=\"50\" result=\"w\"/><feMerge><feMergeNode in=\"SourceGraphic\"/><feMergeNode in=\"w\"/></feMerge></filter><g transform=\"rotate(3 50 50)\"><rect x=\"35\" y=\"35\" width=\"30\" height=\"30\" filter=\"url(#r)\"/></g><g transform=\"rotate(17 50 50)\" filter=\"url(#m)\"><rect x=\"10\" y=\"10\" width=\"60\" height=\"70\" fill=\"#000\"/></g>",
+    ));
+    v.push(doc(&format!(
+        "{blur}{ORIGIN}<g transform=\"rotate(17 50 50) scale(1.3 .7)\" filter=\"url(#b)\"><g transform=\"translate(10.3 10.3)\" filter=\"url(#a)\"><rect width=\"5\" height=\"5\"/></g></g><g transform=\"translate(25 10) rotate(17)\" filter=\"url(#b)\"><path d=\"M0 10H70M10 0V70M0 0L60 60\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.6\" stroke-dasharray=\"5 2\" vector-effect=\"non-scaling-stroke\"/></g><g transform=\"translate(20 40) skewX(60) scale(1 .5)\" filter=\"url(#b)\"><path d=\"M0 10H50M5 40 L50 30\" fill=\"none\" stroke=\"#00f\" stroke-width=\"0.6\" vector-effect=\"non-scaling-stroke\"/></g>"
+    )));
     // 大きなキャンバス（範囲を広げた範囲と照らす）
     v.push(doc_sized(
         &format!("{blur}{off}<g filter=\"url(#b)\"><rect x=\"100\" y=\"100\" width=\"300\" height=\"200\" fill=\"#08f\" filter=\"url(#o)\"/></g>"),
@@ -520,6 +528,77 @@ fn local_surfaces_keep_device_strokes_and_exact_nesting() {
         assert!(nested.0 == one.0, "{deg}°：子の群");
         assert!(list.0 == one.0, "{deg}°：CSS の並び");
     }
+}
+
+/// 局所の面の 3 回目のレビュー（D2b1）：整数の縁は回転の列の長さの丸めの残りで外へ出ない、線形の部分が面と同じ子（translate
+/// の群）の filter は格子のまま、non-scaling の細い線は描く先 → 局所で太さを測る、最後の写しは置いた空間で混ぜる。
+#[test]
+fn local_surfaces_follow_chrome_rounding_and_color_space() {
+    let alpha = |img: &(Vec<u8>, u32)| img.0.chunks(4).map(|p| u64::from(p[3])).sum::<u64>();
+    // 回転の下の 60 × 60 の領域の feFlood：α の和は面積（1 行外へ出れば 60 × 255 多い。双線形の写しの標本の分は 45° で 6 画素
+    // ほど）
+    for deg in [3, 4, 6, 7, 10, 17, 18, 20, 29, 30, 40, 45, 77] {
+        let img = render(&doc_sized(
+            &format!(
+                "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"30\" y=\"30\" width=\"60\" height=\"60\"><feFlood flood-color=\"#f00\"/></filter><g transform=\"rotate({deg} 60 60)\"><rect x=\"40\" y=\"40\" width=\"40\" height=\"40\" filter=\"url(#f)\"/></g>"
+            ),
+            120,
+            120,
+        ));
+        let a = alpha(&img);
+        assert!(a.abs_diff(3600 * 255) <= 20 * 255, "{deg}°：α の和 {a}");
+    }
+    // 格子（D2a）：viewBox の 10⁻¹⁵ のずらしで左の縁が 1 列外へ出ない
+    let vb = render(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"110\" height=\"110\" viewBox=\"0 0 100 100\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"10\" y=\"10\" width=\"40\" height=\"40\"><feFlood flood-color=\"#f00\"/></filter><rect x=\"20\" y=\"20\" width=\"20\" height=\"20\" filter=\"url(#f)\"/></svg>",
+    );
+    assert_eq!((at(&vb, 10, 30), at(&vb, 11, 30), at(&vb, 54, 30), at(&vb, 55, 30)), (CLEAR, RED, RED, CLEAR));
+    assert_eq!((at(&vb, 30, 10), at(&vb, 30, 11)), (CLEAR, RED));
+    // 外の局所の面（直交でない）の中の、translate の子の filter と、同じ絵を子の座標で書いたもの
+    let z = "<filter id=\"z\" filterUnits=\"userSpaceOnUse\" x=\"-100\" y=\"-100\" width=\"300\" height=\"300\"><feOffset dx=\"0\"/></filter>";
+    for (t, (dx, dy)) in [
+        ("rotate(17 50 50) scale(1.3 0.7)", (10.3, 10.3)),
+        ("rotate(40 50 50) scale(2 .5)", (-4.7, 22.1)),
+        ("skewX(25) scale(.8 1.9)", (31.25, 3.5)),
+    ] {
+        let child = render(&doc(&format!(
+            "{z}<filter id=\"a\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"20\" height=\"20\"><feFlood flood-color=\"#f00\"/></filter><g transform=\"{t}\" filter=\"url(#z)\"><g transform=\"translate({dx} {dy})\" filter=\"url(#a)\"><rect width=\"5\" height=\"5\"/></g></g>"
+        )));
+        let flat = render(&doc(&format!(
+            "{z}<filter id=\"a\" filterUnits=\"userSpaceOnUse\" x=\"{dx}\" y=\"{dy}\" width=\"20\" height=\"20\"><feFlood flood-color=\"#f00\"/></filter><g transform=\"{t}\" filter=\"url(#z)\"><g filter=\"url(#a)\"><rect x=\"{dx}\" y=\"{dy}\" width=\"5\" height=\"5\"/></g></g>"
+        )));
+        let worst = child.0.iter().zip(&flat.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(alpha(&flat) > 0 && worst <= 2, "{t}：子の座標で書いた絵との差 {worst}");
+    }
+    // non-scaling の 0.6 の細い線：回した面の中は描く先 → 局所で測った太さの α（回転 17° で 1.07 倍。Chrome と同じ）、斜めの
+    // 面の中は描く先で太い線（filter なしと同じくらいの濃さ）
+    let lines = "<path d=\"M0 10H70M10 0V70M0 0L60 60M5 40 L70 30\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.6\" vector-effect=\"non-scaling-stroke\"/>";
+    let thin = |t: &str, f: &str| {
+        alpha(&render(&doc_sized(
+            &format!(
+                "<filter id=\"z\" x=\"-30%\" y=\"-30%\" width=\"160%\" height=\"160%\"><feOffset dx=\"0\"/></filter><g transform=\"{t}\" {f}>{lines}</g>"
+            ),
+            120,
+            120,
+        )))
+    };
+    let (rw, ro) = (thin("translate(25 10) rotate(17)", "filter=\"url(#z)\""), thin("translate(25 10) rotate(17)", ""));
+    assert!(rw * 100 >= ro * 104 && rw * 100 <= ro * 110, "回転：{rw} 対 {ro}");
+    let (sw, so) = (
+        thin("translate(20 20) skewX(60) scale(1 .5)", "filter=\"url(#z)\""),
+        thin("translate(20 20) skewX(60) scale(1 .5)", ""),
+    );
+    assert!(sw * 100 >= so * 90 && sw * 100 <= so * 112, "斜め：{sw} 対 {so}");
+    // linearRGB の feMerge の白と黒の縁は linear のまま混ぜてから sRGB に戻す：linear の光の和は白い面の面積（sRGB で混ぜると
+    // 縁が暗く 2% 少ない）
+    let merge = render(&doc_sized(
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"120\" height=\"120\"><feFlood flood-color=\"#fff\" x=\"30\" y=\"30\" width=\"30\" height=\"60\" result=\"w\"/><feMerge><feMergeNode in=\"SourceGraphic\"/><feMergeNode in=\"w\"/></feMerge></filter><g transform=\"rotate(10 60 60)\" filter=\"url(#f)\"><rect x=\"20\" y=\"20\" width=\"80\" height=\"80\" fill=\"#000\"/></g>",
+        120,
+        120,
+    ));
+    let s2l = |u: f64| if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) };
+    let light: f64 = merge.0.chunks(4).map(|p| s2l(f64::from(p[0]) / 255.0)).sum();
+    assert!((light - 1800.0).abs() <= 2.0, "linear の光の和 {light}");
 }
 
 /// 範囲の見積もり自身の払い（見積もりの段の手間）は、見積もりが `estimate_work` と比べる上限（`region_self`）の内（filter の置き場を
