@@ -718,7 +718,10 @@ pub fn values_parse(data: &[u8]) -> Check {
     let range = crate::xml::lex::Span::new(0, text.len());
     let Some(p) = PROPS.get(index.checked_rem(PROPS.len()).unwrap_or(0)) else { return Check::Ok };
     let attr = head & 0x80 != 0;
-    let run = |viewport: bool| -> Result<[bool; 18], Error> {
+    // f32 の口で |x| > 3.4e38 に読めた数があるか（f32 の積みは、正しく丸めると f32 の外にあふれる数を f32::MAX に読むことがある：
+    // f64 の口が壊れた値とするのはそのときだけ。tests/mutate.rs と同じ。E1a の 1 回目のレビュー）
+    let big = |x: f64| x.abs() > 3.4e38;
+    let run = |viewport: bool| -> Result<[bool; 21], Error> {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
         let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
         let env = Env {
@@ -752,6 +755,16 @@ pub fn values_parse(data: &[u8]) -> Check {
             crate::values::svgnum::integer(text, range, &b)?.is_some(),
             crate::values::svgnum::integer_pair(text, range, &b)?.is_some(),
             crate::values::svgnum::number_list(text, range, &b, &mut |_| Ok(()))?.is_some(),
+            crate::values::svgnum::number_f32(text, range, &b)?.is_some(),
+            crate::values::svgnum::number_list_f32(text, range, &b, &mut |_| Ok(()))?.is_some(),
+            crate::values::svgnum::number_f32(text, range, &b)?.is_some_and(big) || {
+                let mut any = false;
+                crate::values::svgnum::number_list_f32(text, range, &b, &mut |x| {
+                    any |= big(x);
+                    Ok(())
+                })?;
+                any
+            },
         ];
         if b.max_spend() >= CANCEL_INTERVAL || b.over_released() {
             return Err(Error::Cancelled);
@@ -765,6 +778,11 @@ pub fn values_parse(data: &[u8]) -> Check {
     };
     for viewport in [false, true] {
         match (run(viewport), run(viewport)) {
+            // 色のプリミティブの f32 の積み（ADR-207 (1)）は f64 の読みより厳しいだけ：f32 で読めれば f64 でも読める（f32::MAX に
+            // 読んだ |x| > 3.4e38 の数を除く）
+            (Ok(a), Ok(b)) if a == b && !a[20] && ((a[18] && !a[13]) || (a[19] && !a[17])) => {
+                return Check::Violation("f32 で読めた数が f64 で読めない");
+            }
             (Ok(a), Ok(b)) if a == b => {}
             (Err(Error::Cancelled), _) | (_, Err(Error::Cancelled)) => {
                 return Check::Violation("値の読みの勘定が崩れたか、手間が長さに比例しない");

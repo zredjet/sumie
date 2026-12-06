@@ -506,6 +506,19 @@ fn huge_numbers_are_checked() {
     assert!(s.ok() && s.warnings.is_empty() && s.build_ok(), "{s:?}");
 }
 
+/// f32 の積みで f32::MAX に読み、f64 の口が f32 の外として壊れた値とする数（ファズの values の対象で違反にしない。E1a の
+/// 1 回目のレビュー）。
+#[test]
+fn numbers_rounding_past_f32_max_are_not_violations() {
+    for v in ["340282357000000000000000000000000000000", "34028.236e34", "340282356779733661637539395458142568448"] {
+        for head in [0u8, 0x80, 0x7F] {
+            let mut data = vec![head];
+            data.extend_from_slice(v.as_bytes());
+            assert_eq!(values_parse(&data), Check::Ok, "{v}");
+        }
+    }
+}
+
 /// 英数字と記号の 15 字のすべての 3 文字の並び（＋ `1`）で、値の読みと読む段の全体が終わる（Kura がファズで見つけた
 /// 数字のあとの `+` の無限ループの形）。
 #[test]
