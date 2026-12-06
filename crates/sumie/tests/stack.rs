@@ -291,3 +291,28 @@ fn nested_filters_on_a_small_stack() {
     let painted = render_small(src, Limits { depth: 2_000, ..Limits::DEFAULT }).unwrap();
     assert!(painted > 50, "描いた不透明の画素が {painted}");
 }
+
+/// 局所の面（M4 の単位 D2b）：200 段の入れ子の、回した filter の群（90° の回転・斜め・格子の面を交互に積む）を 128 KiB の
+/// スタックで最後まで描く（枠の積み上げは再帰しない。D2b1 の 1 回目のレビュー）。回す角は 90°（外接の箱が育たない）：3° の
+/// 回転を 64 段より深く入れ子にすると、段ごとに外接の箱が (cos + sin) 倍に育ち、描く手間の上限で断る（安全に。Limit）。
+#[test]
+fn nested_rotated_filters_on_a_small_stack() {
+    let n = 200;
+    let mut src = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><filter id=\"f\" x=\"-1\" y=\"-1\" \
+         width=\"3\" height=\"3\"><feOffset dx=\".1\" result=\"a\"/><feGaussianBlur stdDeviation=\".3 .1\" result=\"b\"/>\
+         <feMerge><feMergeNode in=\"a\"/><feMergeNode in=\"b\"/></feMerge></filter>",
+    );
+    for i in 0..n {
+        src.push_str(match i % 4 {
+            0 | 2 => "<g transform=\"rotate(90 24 24)\" filter=\"url(#f)\">",
+            1 => "<g transform=\"skewX(1)\" style=\"filter: blur(.2px)\">",
+            _ => "<g transform=\"scale(1 .99)\" style=\"filter: blur(.2px)\">",
+        });
+    }
+    src.push_str("<rect x=\"8\" y=\"8\" width=\"30\" height=\"30\" fill=\"green\"/>");
+    src.push_str(&"</g>".repeat(n));
+    src.push_str("</svg>");
+    let painted = render_small(src, Limits { depth: 2_000, ..Limits::DEFAULT }).unwrap();
+    assert!(painted > 50, "描いた不透明の画素が {painted}");
+}
