@@ -256,6 +256,9 @@ pub(super) struct EstFx<'b> {
     needs: MVec<'b, PixelBox>,
     free: MVec<'b, u32>,
     stack: MVec<'b, FxFrame>,
+    /// いちばん外の filter の層を開いたときの描く手間（`render_work` ＋ `layer_work`。閉じたときとの差を `fx_work` に足す。
+    /// D2b2 の 1 回目のレビュー）
+    mark: u64,
 }
 
 impl<'b> EstFx<'b> {
@@ -269,6 +272,7 @@ impl<'b> EstFx<'b> {
                 needs: MVec::new(b),
                 free: MVec::new(b),
                 stack: MVec::new(b),
+                mark: 0,
             });
         }
         let c = |n: u64| usize::try_from(n).map_err(|_| b.too_large());
@@ -278,7 +282,17 @@ impl<'b> EstFx<'b> {
             needs: MVec::with_capacity(b, c(np)?)?,
             free: MVec::with_capacity(b, c(np.saturating_mul(2).saturating_add(2))?)?,
             stack: MVec::with_capacity(b, depth)?,
+            mark: 0,
         })
+    }
+
+    /// いちばん外の filter の層を閉じたなら（積み上げが空）、開いてから足した描く手間（中身・入れ子の層・FB と FE）を
+    /// `tot.fx_work` に足す（pattern のタイルの切れ端ごとに中身の要る範囲で描き直しうる分。D2b2 の 1 回目のレビュー）。
+    fn close_outer(&self, tot: &mut Totals) {
+        if self.stack.is_empty() {
+            let now = tot.render_work.saturating_add(tot.layer_work);
+            tot.fx_work = tot.fx_work.saturating_add(now.saturating_sub(self.mark));
+        }
     }
 }
 
@@ -331,6 +345,9 @@ impl Tree {
         let geo = fx_geo(self.fuses.as_slice(), op.a, frame, budget)?;
         let (inner, need) = geo.inner(frame, area.need);
         let (_, s, _) = source(self, op.a, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        if fx.stack.is_empty() {
+            fx.mark = tot.render_work.saturating_add(tot.layer_work);
+        }
         fx.stack.push(FxFrame {
             prev: area.need,
             grid: area.grid,
@@ -365,7 +382,10 @@ impl Tree {
     ) -> Result<(Area, DrawFrame), Error> {
         let Some(f) = fx.stack.pop() else { return Ok((area, *frame)) };
         let outer = Area::new(f.grid, f.prev);
-        let Some(l) = open.pop() else { return Ok((outer, f.frame)) };
+        let Some(l) = open.pop() else {
+            fx.close_outer(tot);
+            return Ok((outer, f.frame));
+        };
         let u = l.union;
         fx.prims.clear();
         fx.inputs.clear();
@@ -393,7 +413,7 @@ impl Tree {
             .saturating_add(n.saturating_mul(filter::LAYOUT_STEP))
             .saturating_add(filter::work_of(prims, inputs, prims, &fin));
         tot.layer_work = tot.layer_work.saturating_add(fx_work);
-        tot.fx_work = tot.fx_work.saturating_add(fx_work);
+        fx.close_outer(tot);
         // 範囲の見積もり自身の手間（FB と FE で要る範囲を求め、FB で中身の要る範囲を積み、FE で置き場の大きさと手間を数える。
         // 置き場を取る分は filter のある描く木で 1 度：[`FX_REGION_ONCE`]）
         tot.region_self = tot

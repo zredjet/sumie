@@ -2074,7 +2074,8 @@ pub(crate) struct Totals {
     filter_depth: u64,
     scan_width: u64,
     filter_rows: u64,
-    /// 描く手間のうち filter の層の分（FB と FE。pattern のタイルの切れ端ごとに描き直しうる分。D2b2）
+    /// 描く手間のうち filter の層の中で足した分（いちばん外の層ごとに、中身・入れ子の層・FB と FE。pattern のタイルの切れ端
+    /// ごとに中身の要る範囲で描き直しうる分。D2b2 の 1 回目のレビュー）
     fx_work: u64,
     /// 型紙のプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）
     fx_caps: [u64; 2],
@@ -2255,7 +2256,7 @@ struct TileEst {
     layer_peak: u64,
     layer_depth: u64,
     region_self: u64,
-    /// filter の層の中身の要る範囲の幅の最大・行の置き場の長さの最大・filter の層を描く手間（M4 の単位 D2b2）
+    /// filter の層の中身の要る範囲の幅の最大・行の置き場の長さの最大・filter の層の中で足した描く手間（M4 の単位 D2b2）
     scan_width: u64,
     filter_rows: u64,
     fx_work: u64,
@@ -2320,8 +2321,9 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
 /// 描く間の一時の山（行の置き場と層の置き場と filter の層の置き場）と窓の画素のバイト数を返す。
 ///
 /// filter の層の置き場は計画の全体の数（1 つの filter のプリミティブの数の最大と入れ子の深さの最大）で取るので、タイルの中身に
-/// filter がなくても計画に filter があれば数える。filter の層を描く手間は、切れ端ごとに要る範囲が重なりうる（ぼかしの縁が隣の
-/// 切れ端に掛かる）ので、格子の全体の分に切れ端の数 − 1 の分を足す（M4 の単位 D2b2）。
+/// filter がなくても計画に filter があれば数える。filter の層の中で足した描く手間（中身・入れ子の層・FB と FE）は、切れ端ごとに
+/// 中身の要る範囲（切れ端を filter の届く分だけ広げたもの。大きなぼかしならタイルのほぼ全体）で描き直すので、格子の全体の分に
+/// 切れ端の数 − 1 の分を足す（M4 の単位 D2b2。中身の分は D2b2 の 1 回目のレビュー）。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
     let (fw, fb) = render_frame(ww, wh, ww.max(e.scan_width), e.max_item_edges, e.items);

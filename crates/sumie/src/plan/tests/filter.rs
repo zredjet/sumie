@@ -214,6 +214,16 @@ fn docs() -> Vec<String> {
     v.push(doc(&format!(
         "{blur}<filter id=\"g\" x=\"-.2\" y=\"-.2\" width=\"1.4\" height=\"1.4\"><feGaussianBlur stdDeviation=\"2\"/></filter><pattern id=\"pm\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\"><rect width=\"3\" height=\"3\" fill=\"#00f\" filter=\"url(#b)\"/></pattern><marker id=\"in\" markerWidth=\"6\" markerHeight=\"6\" refX=\"3\" refY=\"3\" markerUnits=\"userSpaceOnUse\"><rect width=\"6\" height=\"6\" fill=\"#f80\" filter=\"url(#b)\"/></marker><marker id=\"mo\" markerWidth=\"20\" markerHeight=\"20\" refX=\"10\" refY=\"10\" orient=\"auto\" markerUnits=\"userSpaceOnUse\"><path d=\"M2 10 H18\" stroke=\"#000\" marker-end=\"url(#in)\" filter=\"url(#g)\"/><rect x=\"4\" y=\"4\" width=\"8\" height=\"8\" fill=\"url(#pm)\"/></marker><g transform=\"rotate(15 50 50)\" filter=\"url(#g)\"><path d=\"M15 20 L60 35 L80 85\" fill=\"none\" stroke=\"#555\" stroke-width=\"2\" marker-start=\"url(#mo)\" marker-mid=\"url(#mo)\" marker-end=\"url(#mo)\"/></g>"
     )));
+    // 窓が格子の端をまたぐタイル（参照が 1 つで格子より小さく、格子に揃わない：切れ端に分けて描く）の中の大きなぼかし。
+    // 切れ端ごとに中身（linearRGB のグラデーション）を描き直す手間（D2b2 の 1 回目のレビューの重大）。x だけまたぐものも
+    v.push(doc_sized(
+        "<radialGradient id=\"g\" color-interpolation=\"linearRGB\"><stop offset=\"0\" stop-color=\"#fff\"/><stop offset=\".6\" stop-color=\"#f80\"/><stop offset=\"1\" stop-color=\"#804\"/></radialGradient><filter id=\"b\"><feGaussianBlur stdDeviation=\"20\"/></filter><pattern id=\"p\" x=\"13\" y=\"7\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\"><g filter=\"url(#b)\"><circle cx=\"20\" cy=\"25\" r=\"24\" fill=\"url(#g)\"/><circle cx=\"23\" cy=\"23\" r=\"23\" fill=\"url(#g)\"/><circle cx=\"26\" cy=\"21\" r=\"22\" fill=\"url(#g)\"/><circle cx=\"29\" cy=\"19\" r=\"21\" fill=\"url(#g)\"/><circle cx=\"32\" cy=\"17\" r=\"20\" fill=\"url(#g)\"/><circle cx=\"35\" cy=\"15\" r=\"19\" fill=\"url(#g)\"/></g></pattern><rect x=\"5\" y=\"5\" width=\"40\" height=\"40\" fill=\"url(#p)\"/>",
+        200,
+        200,
+    ));
+    v.push(doc(&format!(
+        "{blur}<linearGradient id=\"lg\" color-interpolation=\"linearRGB\"><stop stop-color=\"#000\"/><stop offset=\".3\" stop-color=\"#4b6f11\"/><stop offset=\".7\" stop-color=\"#96de22\"/><stop offset=\"1\" stop-color=\"#e14d33\"/></linearGradient><filter id=\"B\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"25\"/></filter><pattern id=\"px\" x=\"13\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\"><g filter=\"url(#B)\"><rect width=\"48\" height=\"45\" fill=\"url(#lg)\"/><rect x=\"2\" y=\"3\" width=\"48\" height=\"45\" fill=\"url(#lg)\"/></g><g transform=\"rotate(30 25 25)\" filter=\"url(#b)\"><rect x=\"15\" y=\"15\" width=\"20\" height=\"20\" fill=\"url(#lg)\"/></g></pattern><rect x=\"5\" y=\"10\" width=\"30\" height=\"30\" fill=\"url(#px)\"/>"
+    )));
     // 大きなキャンバス（範囲を広げた範囲と照らす）
     v.push(doc_sized(
         &format!("{blur}{off}<g filter=\"url(#b)\"><rect x=\"100\" y=\"100\" width=\"300\" height=\"200\" fill=\"#08f\" filter=\"url(#o)\"/></g>"),
@@ -632,7 +642,8 @@ fn local_surfaces_follow_chrome_rounding_and_color_space() {
 }
 
 /// pattern のタイルと marker の中身の filter（M4 の単位 D2b2）：格子に揃ったタイルの中身の filter は、同じ中身をキャンバスに
-/// 描いたものとビットで同じ（窓が格子の端をまたいで切れ端に分けて描いても。タイルの中の回した filter の局所の面も）。marker の
+/// 描いたものとビットで同じ（タイルの中の回した filter の局所の面も）。窓が格子の端をまたいで切れ端に分けて描いたタイルは、
+/// 窓が格子の全体のタイルとビットで同じ（D2b2 の 1 回目のレビュー）。marker の
 /// 中身の filter と marker の要素自身の filter（Chrome は効かせる）も、頂点へ写した同じ中身と同じ。回した filter の群の中の
 /// marker の中身は、同じ所へ置いた中身とほぼ同じ（局所の写しの丸めの残りの分だけ違いうる）。
 #[test]
@@ -656,6 +667,20 @@ fn pattern_and_marker_contents_draw_filters() {
             }
         }
         assert!(painted > 1000, "{painted}");
+        // 参照が 1 つで格子より小さく格子に揃わない（窓が格子の端を縦横にまたぎ、2 × 2 の切れ端に分けて描く）ものと、離れた所に
+        // 参照を足して窓を格子の全体にしたもの（参照の矩形の中は同じ）
+        let one = format!(
+            "{blur}<pattern id=\"p\" x=\"13\" y=\"7\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\">{content}</pattern><rect x=\"5\" width=\"40\" height=\"45\" fill=\"url(#p)\"/>"
+        );
+        let pieces = render(&doc(&one));
+        let whole = render(&doc(&one
+            .replace("</pattern>", "</pattern><rect x=\"60\" y=\"60\" width=\"40\" height=\"40\" fill=\"url(#p)\"/>")));
+        for y in 0..50u32 {
+            for x in 0..50u32 {
+                assert_eq!(at(&pieces, x, y), at(&whole, x, y), "切れ端 ({x}, {y}) {content}");
+            }
+        }
+        assert!(pieces.0.chunks(4).filter(|p| p[3] > 0).count() > 250, "{content}");
     }
     // marker：中身の filter と、marker の要素自身の filter。頂点 (20, 30) と (70, 60) へ写した同じ中身と同じ
     let inner = "<rect x=\"5\" y=\"5\" width=\"10\" height=\"10\" fill=\"#f80\"/>";
