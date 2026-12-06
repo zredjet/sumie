@@ -239,6 +239,13 @@ impl<'b> RowCells<'b> {
         Ok(())
     }
 
+    /// 範囲の左の列と幅を替える（幅は作ったときの幅まで。触れたセルは番号で空けるので、窓を替えても前の行の値は残らない。
+    /// filter の層の中身の要る範囲。M4 の単位 D2）。
+    pub(crate) fn window(&mut self, x0: i64, width: usize) {
+        self.x0 = x0;
+        self.width = width.min(self.cover.len().saturating_sub(1));
+    }
+
     /// 触れたセルの番号の範囲（触れていなければ None）。
     pub(crate) fn touched(&self) -> Option<(usize, usize)> {
         self.touched.then_some((self.lo, self.hi))
@@ -819,6 +826,12 @@ impl<'b> Scan<'b> {
             subs: SubRows::new(width, max_edges, budget)?,
             active: MVec::with_capacity(budget, max_edges)?,
         })
+    }
+
+    /// 走査の窓を要る範囲 `need` にする（作ったときの幅まで。空なら幅 0。M4 の単位 D2）。
+    pub(crate) fn window(&mut self, need: &PixelBox) {
+        let w = if need.is_empty() { 0 } else { usize::try_from(need.width()).unwrap_or(usize::MAX) };
+        self.cells.window(need.x0, w);
     }
 }
 

@@ -1874,6 +1874,10 @@ pub fn render_ops_limited(
                 && p.tile_order.as_slice() == plan.tile_order.as_slice()
                 && p.levels.as_slice() == plan.levels.as_slice()
                 && p.level_px.as_slice() == plan.level_px.as_slice()
+                && p.filters.as_slice() == plan.filters.as_slice()
+                && p.fprims.as_slice() == plan.fprims.as_slice()
+                && p.finputs.as_slice() == plan.finputs.as_slice()
+                && (p.max_fprims, p.filter_depth) == (plan.max_fprims, plan.filter_depth)
                 && p.main_items == plan.main_items
                 && p.background == plan.background
                 && (p.width, p.height, p.max_item_edges) == (plan.width, plan.height, plan.max_item_edges)
@@ -1885,8 +1889,9 @@ pub fn render_ops_limited(
     let (w, h) = (plan.width, plan.height);
     let full_rect = PixelRect { x: 0, y: 0, width: w, height: h };
     // 範囲の見積もりは描く前に照らす（描く段の断りと理由を分ける）
-    let full_est = match plan.estimate_region(full_rect, &Never) {
-        Ok(e) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
+    let full_est = match region_est(&plan, full_rect, &mut m) {
+        Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+        Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("全体の範囲の見積もりが描く見積もりを超える", &m, &b),
         Err(_) => return bad("全体の範囲の見積もりが断った（見積もりが通ったのに）", &m, &b),
     };
@@ -1911,8 +1916,9 @@ pub fn render_ops_limited(
     };
     let cap = if big { 128 } else { u32::MAX };
     let rect = PixelRect { x, y, width: rw.min(room_w).min(cap), height: rh.min(room_h).min(cap) };
-    let region = match plan.estimate_region(rect, &Never) {
-        Ok(e) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
+    let region = match region_est(&plan, rect, &mut m) {
+        Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+        Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
         Err(_) => return bad("範囲の見積もりが断った（全体の見積もりが通ったのに）", &m, &b),
     };
@@ -1932,8 +1938,9 @@ pub fn render_ops_limited(
             width: rect.x.saturating_add(rect.width).saturating_add(7).min(w).saturating_sub(ox),
             height: rect.y.saturating_add(rect.height).saturating_add(7).min(h).saturating_sub(oy),
         };
-        let wide_est = match plan.estimate_region(wide, &Never) {
-            Ok(e) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
+        let wide_est = match region_est(&plan, wide, &mut m) {
+            Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+            Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
             Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
             Err(_) => return bad("範囲の見積もりが断った（全体の見積もりが通ったのに）", &m, &b),
         };
@@ -1980,6 +1987,19 @@ pub fn render_ops_limited(
         Ok(_) => bad("同じ入力で画素が違う", &m, &b),
         Err(what) => bad(what, &m, &b),
     }
+}
+
+/// 計画の範囲 `rect` の見積もり。見積もりの段の実際の山と確保の合計・回数を `m` に足し（filter の層の置き場。M4 の単位 D2）、
+/// 勘定が崩れたか（1 回の払い・返しすぎ）を添える。
+fn region_est(
+    plan: &crate::plan::Plan,
+    rect: crate::render::PixelRect,
+    m: &mut Live,
+) -> Result<(crate::budget::Estimate, bool), Error> {
+    let mut w = crate::doc::Watch::default();
+    let r = plan.estimate_region_watch(rect, &Never, &mut w);
+    m.stage(&w, 0);
+    r.map(|e| (e, broken(&w)))
 }
 
 /// 背景（乗算済みの 1 画素）のほかの画素があるか。

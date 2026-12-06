@@ -9,6 +9,9 @@
 //!   子の被覆の和（255 で頭打ち。shape-rendering を見ない）、ほかは子ごとの被覆を 1 − (1 − a)(1 − b) で重ねる（Chrome と同じ。
 //!   ADR-114 (6)・ADR-125）。clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
 //! - 再帰しない：仕事の積み上げ（[`Task`]）で、節の並びの途中で効果を描くときは今の位置を積み直してから効果の仕事を積む
+//! - filter の並びは群の [`OP_PUSH`] のあとに後ろの filter から [`OP_FILTER_BEGIN`] を積み、中身のあと（clip・mask の前）に
+//!   [`OP_FILTER_END`] で下ろす。使いごとに写しの変形を掛けた [`FilterUse`] を足す（中身のない filter の群は、木を作る段が
+//!   描かない節を 1 つ置いて範囲を持たせた。M4 の単位 D2）
 
 use crate::budget::Budget;
 use crate::cost;
@@ -16,10 +19,11 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
 use crate::tree::{
-    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, Group, MarkerRec, MarkerUse, MaskInfo, OP_CLIP_BEGIN,
-    OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET, OP_MARKER,
-    OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode,
-    TEMPLATE_CLIP, TEMPLATE_MARKER, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
+    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
+    OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
+    OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op,
+    PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_FILTER, TEMPLATE_MARKER, TEMPLATE_PATTERN,
+    TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -114,6 +118,8 @@ impl Task {
 /// 平らにした結果。
 pub(crate) struct Flat<'b> {
     pub(crate) ops: MVec<'b, Op>,
+    /// filter の使い（[`OP_FILTER_BEGIN`] の `a`。M4 の単位 D2）
+    pub(crate) fuses: MVec<'b, FilterUse>,
     /// 描く木の並びの数（後ろは pattern の中身の並び。C4）
     pub(crate) main_ops: u32,
     pub(crate) masks: MVec<'b, MaskInfo>,
@@ -132,11 +138,14 @@ pub(crate) fn flatten<'b>(
     markers: &[MarkerRec],
     ops_cap: usize,
     masks_cap: usize,
+    fuses_cap: usize,
+    refuse: bool,
     budget: &'b Budget<'b>,
 ) -> Result<Flat<'b>, Error> {
     let main_end = u32::try_from(nodes.len()).map_err(|_| budget.too_large())?;
     let mut ops: MVec<'b, Op> = MVec::with_capacity(budget, ops_cap)?;
     let mut masks: MVec<'b, MaskInfo> = MVec::with_capacity(budget, masks_cap)?;
+    let mut fuses: MVec<'b, FilterUse> = MVec::with_capacity(budget, fuses_cap)?;
     // clip の型紙ごとの型：描く子の要素の数（木を作る段が数えた。ADR-124）が 42 を超えるか、木を作る段が子ごとの印を付けた
     // （子に none でない clip-path・自身の clip-path が引けない）か、自身の clip-path の鎖の先が子ごとなら子ごと（ADR-125）
     let each = clip_kinds(templates, effects, budget)?;
@@ -177,6 +186,8 @@ pub(crate) fn flatten<'b>(
         };
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
+        // pattern・marker の中身の filter は、描く枠が仕事ごとに決まるのでまだ描かない（型紙に印。D2b）
+        let mut fo = FilterOut { fuses: &mut fuses, in_template: job != 0, refuse, seen: false };
         while let Some(task) = stack.pop() {
             budget.spend(cost::OP_STEP)?;
             match task.kind {
@@ -200,9 +211,17 @@ pub(crate) fn flatten<'b>(
                     &mut ops,
                     &mut open,
                     &mut stack,
+                    &mut fo,
                     budget,
                 )?,
             }
+        }
+        if fo.seen
+            && fo.refuse
+            && let Some(t) = templates.get_mut(job.saturating_sub(1))
+            && t.later == 0
+        {
+            t.later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
         }
         let end = u32::try_from(ops.len()).map_err(|_| budget.too_large())?;
         if job == 0 {
@@ -219,11 +238,13 @@ pub(crate) fn flatten<'b>(
         for op in range {
             budget.spend(cost::OP_STEP)?;
             match op.kind {
-                OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN => {
+                OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN | OP_FILTER_BEGIN => {
                     depth = depth.saturating_add(1);
                     max_depth = max_depth.max(depth);
                 }
-                OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP => depth = depth.saturating_sub(1),
+                OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP | OP_FILTER_END => {
+                    depth = depth.saturating_sub(1)
+                }
                 _ => {}
             }
         }
@@ -232,7 +253,68 @@ pub(crate) fn flatten<'b>(
     let marker_depth =
         marker_chain_depth(templates, ops.as_slice(), nodes.as_slice(), muses, markers, &depth_of, budget)?;
     let max_depth = depth_of(ops.as_slice())?.saturating_add(marker_depth);
-    Ok(Flat { ops, main_ops, masks, depth: max_depth })
+    Ok(Flat { ops, fuses, main_ops, masks, depth: max_depth })
+}
+
+/// filter の使いを足す置き場と、型紙の中身の仕事か・そこで filter を見たか。
+struct FilterOut<'x, 'b> {
+    fuses: &'x mut MVec<'b, FilterUse>,
+    in_template: bool,
+    /// 描く木の並びで描けない filter を断る（木を作る段の試験とファズの断らない口では偽）
+    refuse: bool,
+    seen: bool,
+}
+
+/// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く木の並び（mask
+/// の写しを含む）で、描く変形が軸に平行でない（線形の部分の項を f32 に丸めて b・c が 0 でない）filter はまだ描かない（局所の
+/// 面は D2b。ADR-198 (4)(a)）。
+fn filter_begins(
+    g: &Group,
+    xform: &Transform,
+    effects: &[Effect],
+    ops: &mut MVec<'_, Op>,
+    fo: &mut FilterOut<'_, '_>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    for k in (0..g.filters[1]).rev() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(e) = effects.get(g.filters[0].saturating_add(k) as usize).filter(|e| e.kind == TEMPLATE_FILTER) else {
+            continue;
+        };
+        let transform = xform.then(&e.transform);
+        if fo.in_template {
+            fo.seen = true;
+        } else if fo.refuse && (transform.b as f32 != 0.0 || transform.c as f32 != 0.0) {
+            // 見分けは描く倍率を掛ける前の変形（倍率は一様なので、b・c が f32 で 0 かは掛けたあとと f32 の下にあふれる境の
+            // 近くでしか違わず、計画は a・d だけを使う）。D2b で局所の面を描けばこの断りはなくなり、計画が描く変形で見分ける
+            return Err(Error::Unsupported(crate::error::Unsupported {
+                feature: crate::error::Feature::NotYet(crate::error::Later::Filter),
+                position: None,
+            }));
+        }
+        let at = u32::try_from(fo.fuses.len()).map_err(|_| budget.too_large())?;
+        fo.fuses.push(FilterUse {
+            transform,
+            bbox: e.bbox,
+            vp: e.vp,
+            def: e.template,
+            vp_known: e.mode,
+            pad: [0; 3],
+        })?;
+        ops.push(Op { kind: OP_FILTER_BEGIN, mode: 0, pad: [0; 2], a: at })?;
+    }
+    Ok(())
+}
+
+/// 群 `g` の filter の層を下ろす仕事を積む（仕事は積んだ逆の順に進むので、clip・mask の仕事のあとに積む）。
+fn filter_ends(g: &Group, effects: &[Effect], stack: &mut MVec<'_, Task>, budget: &Budget<'_>) -> Result<(), Error> {
+    for k in 0..g.filters[1] {
+        budget.spend(cost::OP_STEP)?;
+        if effects.get(g.filters[0].saturating_add(k) as usize).is_some_and(|e| e.kind == TEMPLATE_FILTER) {
+            stack.push(Task::op(OP_FILTER_END, 0))?;
+        }
+    }
+    Ok(())
 }
 
 /// [`marker_chain_depth`] の積み上げの 1 段：型紙・次に見る並びの位置・その `OP_MARKER` の次の種類・降りる先の鎖の深さの最大。
@@ -387,6 +469,7 @@ fn run_seq<'b>(
     ops: &mut MVec<'b, Op>,
     open: &mut MVec<'_, u32>,
     stack: &mut MVec<'_, Task>,
+    fo: &mut FilterOut<'_, '_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let Ctx { templates, effects, each: _, muses } = cx;
@@ -406,11 +489,14 @@ fn run_seq<'b>(
             }
             stack.push(Task::op(OP_POP, gi))?;
             if let Some(g) = g {
-                // 仕事は積んだ逆の順に進むので、mask を先に積む（clip を先に描く）
+                // 仕事は積んだ逆の順に進むので、mask を先に積む（clip を先に描く）。filter の層はその前に下ろす
                 for e in [g.mask, g.clip] {
                     if let Some(x) = effects.get(e as usize) {
                         stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox))?;
                     }
+                }
+                if t.seq != SEQ_CLIP {
+                    filter_ends(&g, effects, stack, budget)?;
                 }
             }
             return Ok(());
@@ -444,6 +530,7 @@ fn run_seq<'b>(
                 } else {
                     open.push(t.gi)?;
                     ops.push(Op { kind: OP_PUSH, mode: 0, pad: [0; 2], a: t.gi })?;
+                    filter_begins(g, &t.xform, effects, ops, fo, budget)?;
                 }
             }
             t.gi = t.gi.saturating_add(1);

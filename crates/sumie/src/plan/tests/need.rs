@@ -54,7 +54,7 @@ fn try_plan_area(t: &Tree, main: Area) -> Result<Plan, Error> {
     let mut plan = t.plan_in(&pb, px, &main, tot, &opts, q)?;
     crate::render::render_tiles(&mut plan, &pb, &Never)?;
     assert!(Watch::of(&pb).max_spend < CANCEL_INTERVAL);
-    let (whole, _) = plan.view().estimate_in(main.need, &Never)?;
+    let (whole, _) = plan.view().estimate_in(main.need, &Never, &mut Watch::default())?;
     assert!(whole.work <= est.render.work, "{} {}", whole.work, est.render.work);
     assert!(whole.peak_bytes <= est.render.peak_bytes, "{} {}", whole.peak_bytes, est.render.peak_bytes);
     Ok(plan)
@@ -68,7 +68,7 @@ fn plan_area(t: &Tree, main: Area) -> Plan {
 /// 範囲 `r` を描く（範囲の見積もりを上限にする）。
 fn draw(plan: &Plan, r: PixelBox) -> Vec<u8> {
     let view = plan.view();
-    let (rest, needs) = view.estimate_in(r, &Never).unwrap();
+    let (rest, needs) = view.estimate_in(r, &Never, &mut Watch::default()).unwrap();
     let rb = Budget::new(Stage::Render, rest.work, rest.peak_bytes, &Never);
     let (w, h) = (r.width() as u32, r.height() as u32);
     let mut data = vec![0u8; (w * h * 4) as usize];
@@ -484,7 +484,7 @@ fn empty_needs_draw_nothing() {
         let t = tree_of(&body, attrs);
         let plan = plan_area(&t, Area::new(CANVAS, PixelBox::EMPTY));
         let r = PixelBox { x0: 0, y0: 0, x1: 1, y1: 1 };
-        let (est, _) = plan.view().estimate_in(r, &Never).unwrap();
+        let (est, _) = plan.view().estimate_in(r, &Never, &mut Watch::default()).unwrap();
         assert!(est.work < 1 << 20, "{} {body}", est.work);
     }
 }

@@ -16,6 +16,7 @@ mod cost;
 mod css;
 mod doc;
 mod error;
+mod filter;
 mod geom;
 mod image;
 mod limits;

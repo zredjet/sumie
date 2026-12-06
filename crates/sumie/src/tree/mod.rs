@@ -453,6 +453,11 @@ pub(crate) const OP_CLIP_SET: u8 = 10;
 pub(crate) const OP_CLIP_POP: u8 = 11;
 /// 節 `a` の marker を描く（節の [`PathNode::marks`] の記録の marker ごとに、頂点ごとの変形で型紙の並びをなめる。C5）。
 pub(crate) const OP_MARKER: u8 = 12;
+/// filter の層を積む（`a` は [`Tree::fuses`] の番号。以後の中身は filter の中身の層に描く）・下ろして filter を当て、結果を下の層に
+/// 写す（`a` は使わない：いちばん近い開いた始めと対になる）。群の [`OP_PUSH`] のあと、並びの後ろの filter から積み、中身のあと
+/// 前の filter から下ろす（M4 の単位 D2）。
+pub(crate) const OP_FILTER_BEGIN: u8 = 13;
+pub(crate) const OP_FILTER_END: u8 = 14;
 /// [`OP_PAINT`] の `mode`：paint-order の前の部分だけ・後の部分だけ（間に marker を描く。0 は両方。C5）。
 pub(crate) const PAINT_FIRST: u8 = 1;
 pub(crate) const PAINT_SECOND: u8 = 2;
@@ -477,6 +482,25 @@ pub(crate) struct MaskInfo {
 }
 
 impl Plain for MaskInfo {}
+
+/// filter の使い 1 つ（群の filter の並びの 1 つを、表示の並びの 1 か所で使うもの。型紙の写しなら写しの変形を掛けた。M4 の単位 D2）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FilterUse {
+    /// 要素のユーザー座標系から、並びの座標系（描く木は根のユーザー単位、pattern・marker の中身は型紙の座標系）への変形
+    pub(crate) transform: Transform,
+    /// 要素の外接矩形（ユーザー座標系。objectBoundingBox の箱）
+    pub(crate) bbox: Rect,
+    /// 参照する要素の表示の領域の幅と高さ（userSpaceOnUse の % の基準）
+    pub(crate) vp: [f64; 2],
+    /// filter の型紙（[`Tree::filters`] の番号）
+    pub(crate) def: u32,
+    /// 表示の領域が分かる（1）
+    pub(crate) vp_known: u8,
+    pub(crate) pad: [u8; 3],
+}
+
+impl Plain for FilterUse {}
 
 impl Plain for Group {}
 
@@ -507,6 +531,8 @@ pub struct Tree {
     pub(crate) prims: Frozen<filter::Prim>,
     pub(crate) prim_inputs: Frozen<u32>,
     pub(crate) prim_nums: Frozen<f64>,
+    /// filter の使い（[`OP_FILTER_BEGIN`] の `a`。M4 の単位 D2）
+    pub(crate) fuses: Frozen<FilterUse>,
     /// 画像と、その画素（RGBA8 の乗算済み。C7。ADR-172）
     pub(crate) images: Frozen<image::ImageRec>,
     pub(crate) image_px: Frozen<u8>,
@@ -562,6 +588,7 @@ impl Tree {
             self.prims.bytes(),
             self.prim_inputs.bytes(),
             self.prim_nums.bytes(),
+            self.fuses.bytes(),
             self.images.bytes(),
             self.image_px.bytes(),
             self.verbs.bytes(),

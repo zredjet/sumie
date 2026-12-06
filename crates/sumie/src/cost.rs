@@ -124,6 +124,20 @@ pub(crate) const BLEND_NONSEP_PIXEL: u64 = 48;
 pub(crate) const CLIP_PIXEL: u64 = 6;
 pub(crate) const MASK_PIXEL: u64 = 32;
 
+/// filter（M4 の単位 D2。仮。G で校正する）：プリミティブ 1 つの幾何を求める手間・区域を求める 1 歩（プリミティブか入力
+/// ごと）・読み手を作る手間（決まった色は読み手の色の空間へ 1 度直す）・画素 1 つを読む手間（同じ空間の 8 ビットの写し・
+/// SourceAlpha・透明と、色の空間を変えるもの：乗算を外し、冪 3 つで直し、乗算して丸める）・ぼかしの 1 つの値の 3 つの箱の
+/// 走る和（4 成分）・ぼかしの出る画素を丸めて置く・feMerge の入り 1 つの画素を f64 で重ねる・出る画素を丸めて置く。
+pub(crate) const FILTER_PRIM: u64 = 64;
+pub(crate) const FILTER_ZONE: u64 = 8;
+pub(crate) const FILTER_READER: u64 = OP_STEP + 16 + 3 * POW;
+pub(crate) const FILTER_COPY: u64 = 4;
+pub(crate) const FILTER_CONVERT: u64 = 16 + 3 * POW;
+pub(crate) const BLUR_SUM: u64 = 12;
+pub(crate) const BLUR_OUT: u64 = 8;
+pub(crate) const MERGE_PIXEL: u64 = 16;
+pub(crate) const FILTER_PUT: u64 = 8;
+
 /// clip・mask の層 1 つ（幅 `w`・高さ `h`・1 画素 `bpp` バイト・画素ごと `per` の手間）：0 で埋める・行ごとの分・画素ごとの
 /// 分。全体の見積もり・範囲の見積もり・描く段が同じ式を払う（ADR-123）。
 pub(crate) const fn effect_work(w: u64, h: u64, bpp: u64, per: u64) -> u64 {

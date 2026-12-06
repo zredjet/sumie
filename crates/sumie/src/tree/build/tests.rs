@@ -163,7 +163,9 @@ fn not_yet_features() {
     );
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>"), Later::Filter);
+    // CSS の blur() は描く（M4 の単位 D2）。色の関数はまだ描かない
+    assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>")).is_ok());
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: sepia(1)\"/>"), Later::Filter);
     // filter の関数の壊れた引数は宣言ごと捨て、前の宣言が勝つ。`-webkit-filter` は filter の別名で、勝ち負けも同じ（Chrome と
     // 同じ。M4 の単位 B）
     let r = "<rect width=\"5\" height=\"5\" style=\"";
@@ -175,8 +177,8 @@ fn not_yet_features() {
         assert!(build(&svg(&format!("{r}{css}\"/>"))).is_ok(), "{css}");
     }
     for css in [
-        "filter: blur(1px); filter: blur(-1px)",
-        "filter: none; -webkit-filter: blur(1px)",
+        "filter: invert(1); filter: blur(-1px)",
+        "filter: none; -webkit-filter: invert(1)",
         "-webkit-filter: invert(1)",
     ] {
         assert_eq!(not_yet(&format!("{r}{css}\"/>")), Later::Filter, "{css}");
@@ -561,6 +563,7 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::Effect>() as u64, crate::doc::weights::EFFECT_BYTES);
     assert_eq!(size_of::<crate::tree::Op>() as u64, crate::doc::weights::OP_BYTES);
     assert_eq!(size_of::<crate::tree::MaskInfo>() as u64, crate::doc::weights::MASK_BYTES);
+    assert_eq!(size_of::<crate::tree::FilterUse>() as u64, crate::doc::weights::FUSE_BYTES);
     assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
     assert_eq!(crate::tree::flat::chain_step_size(), crate::doc::weights::CHAIN_STEP_BYTES);
     assert_eq!(super::ctx_edge_size(), crate::doc::weights::CTX_EDGE_BYTES);
@@ -4724,7 +4727,10 @@ fn patterns_follow_review3() {
     // pattern の中身の図形の transform-box も描く（C6）
     assert!(build(&U2.replace("width=\"0\"", "width=\"10\"")).is_ok());
     // 描く木のまだ描かない要素は前と同じにその場で断る
-    assert_eq!(nyet(&svg("<filter id=\"f\"/><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")), Later::Filter);
+    assert_eq!(
+        nyet(&svg("<filter id=\"f\"><feTile/></filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        Later::Filter
+    );
     // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）
     let mut loops = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>"##);
     for i in 0..100 {
@@ -5881,7 +5887,11 @@ fn filter_groups_and_effects() {
     let t = build_free(&svg(&format!("{FS}<g opacity=\"0.5\"><g filter=\"url(#f)\"/></g>")));
     assert_eq!(t.groups.len(), 2);
     assert_eq!(group_filters(&t, 1), vec![(0, 1)]);
-    assert_eq!(t.groups.as_slice()[1].first, t.groups.as_slice()[1].end);
+    // 中身の節のない filter の群は、描かない節を 1 つ持つ（入れ子を範囲で表す。M4 の単位 D2）
+    let g1 = t.groups.as_slice()[1];
+    assert_eq!(g1.end, g1.first + 1);
+    let n = t.nodes.as_slice()[g1.first as usize];
+    assert_eq!((n.flags, n.bounds.is_empty()), (0, true));
     // 不透明度を α に畳まない
     let t = build_free(&svg(&format!("{FS}<rect width=\"10\" height=\"10\" opacity=\"0.5\" filter=\"url(#f)\"/>")));
     assert_eq!(t.groups.as_slice()[0].opacity, 0.5);
@@ -5933,9 +5943,14 @@ fn filter_css_context() {
 /// だけなら断らない。
 #[test]
 fn filter_refusal() {
-    assert_eq!(not_yet(&format!("{FS}<rect width=\"5\" height=\"5\" filter=\"url(#e)\"/>")), Later::Filter);
+    // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。ほかはまだ描かない
+    let later = "<filter id=\"l\"><feOffset/><feTile/></filter>";
+    assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: invert(1)\"/>"), Later::Filter);
-    assert_eq!(not_yet(&format!("{FS}<svg filter=\"url(#f)\"/>")), Later::Filter);
+    assert_eq!(not_yet(&format!("{later}<svg filter=\"url(#l)\"/>")), Later::Filter);
+    for el in ["<rect width=\"5\" height=\"5\" filter=\"url(#e)\"/>", "<svg filter=\"url(#f)\"/>"] {
+        assert!(build(&svg(&format!("{FS}{el}"))).is_ok(), "{el}");
+    }
     for v in ["url(#none)", "url(#e) url(#u)", "url(x.svg#f)"] {
         assert!(build(&svg(&format!("{FS}<rect width=\"5\" height=\"5\" style=\"filter: {v}\"/>"))).is_ok(), "{v}");
     }
@@ -6180,7 +6195,13 @@ fn filter_round2_fixes() {
     // （子の形の数、表示の領域の切り取りの効果があるか）
     let kept = |body: &str| {
         let t = build_free(&svg(&format!("{o}{body}")));
-        let shapes = t.nodes.as_slice().iter().filter(|n| n.owner != crate::tree::OWNER_SHAPE).count();
+        // 中身のない filter の群に置く描かない節は数えない（M4 の単位 D2）
+        let shapes = t
+            .nodes
+            .as_slice()
+            .iter()
+            .filter(|n| n.owner != crate::tree::OWNER_SHAPE && !(n.flags == 0 && n.bounds.is_empty()))
+            .count();
         (shapes, t.effects.as_slice().iter().any(|e| e.kind == crate::tree::TEMPLATE_SHAPE))
     };
     let child = "<rect width=\"10\" height=\"10\"/>";

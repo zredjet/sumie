@@ -168,6 +168,19 @@ impl Watch {
             charges,
         }
     }
+
+    /// この段のあとに `next` の段を続けた勘定（手間は `next`、山は大きい方、確保の合計と回数は和。範囲の見積もりと描く段。
+    /// M4 の単位 D2）。
+    pub(crate) fn then(&self, next: &Watch) -> Watch {
+        Watch {
+            work: next.work,
+            peak: self.peak.max(next.peak),
+            max_spend: self.max_spend.max(next.max_spend),
+            over_released: self.over_released || next.over_released,
+            charged: self.charged.saturating_add(next.charged),
+            charges: self.charges.saturating_add(next.charges),
+        }
+    }
 }
 
 /// 読む段の道。

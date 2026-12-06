@@ -19,8 +19,8 @@ use crate::raster::PixelBox;
 use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, marker_scale, vertex_transform, vertices};
 use crate::tree::{
     CTX_NONE, CTX_OUTER_FILL, CTX_OUTER_STROKE, MarkerUse, NON_SCALING, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
-    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_SET, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, Op, PathNode,
-    Tree,
+    OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_SET, OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER,
+    OP_MASK_BEGIN, OP_MASK_END, Op, PathNode, Tree,
 };
 use crate::xml::NONE;
 
@@ -136,9 +136,10 @@ fn resolve(u: &MarkerUse, outer: Option<&MarkerUse>) -> MarkerUse {
 }
 
 /// 型紙の並びの据える clip の被覆の矩形（節の画素の箱と計画の要る範囲 `need` の交わりの和）を `out` の後ろに足す（`stack` は
-/// 入れ子の積み上げ。[`super::active_rects`] もこれを呼ぶ。払うのは並びの 1 つごとの OP_STEP と push）。`need` は並びの全体で
-/// 1 つ：M4 の単位 D2 で filter の層が並びの途中で要る範囲を替えるなら、ここも同じ filter の層だけの積み上げで替える（でないと
-/// filter の層の中の被覆が外の要る範囲で切られて欠ける。ADR-204）。
+/// 入れ子の積み上げ。[`super::active_rects`] もこれを呼ぶ。払うのは並びの 1 つごとの OP_STEP と push）。filter の層の中
+/// （[`OP_FILTER_BEGIN`] から [`OP_FILTER_END`] まで）は要る範囲を幾何の決まった箱にする：中の要る範囲は filter の層の中身の
+/// 要る範囲で、計画と見積もりはそれを中身の層の上限（据える被覆の矩形を切る描く先の上限）にするので、矩形は同じになる
+/// （外の要る範囲で切ると、filter の層の中の被覆が欠ける。ADR-204・M4 の単位 D2）。
 pub(super) fn active_rects_into(
     ops: &[Op],
     nodes: &[PathNode],
@@ -149,9 +150,18 @@ pub(super) fn active_rects_into(
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     stack.clear();
+    let geom = PixelBox {
+        x0: (crate::geom::flatten::BOX as i64).saturating_neg(),
+        y0: (crate::geom::flatten::BOX as i64).saturating_neg(),
+        x1: crate::geom::flatten::BOX as i64,
+        y1: crate::geom::flatten::BOX as i64,
+    };
+    let mut fx = 0u32;
     for op in ops {
         budget.spend(cost::OP_STEP)?;
         match op.kind {
+            OP_FILTER_BEGIN => fx = fx.saturating_add(1),
+            OP_FILTER_END => fx = fx.saturating_sub(1),
             OP_CLIP_BEGIN if op.a == crate::tree::CLIP_BEGIN_SET => {
                 stack.push(u32::try_from(out.len()).unwrap_or(u32::MAX))?;
                 out.push(PixelBox::EMPTY)?;
@@ -165,7 +175,7 @@ pub(super) fn active_rects_into(
                     && let Some(r) = out.as_mut_slice().get_mut(top as usize)
                     && let Some(n) = nodes.get(op.a as usize)
                 {
-                    *r = r.union(&node_box(n, f, 0.0, need));
+                    *r = r.union(&node_box(n, f, 0.0, if fx > 0 { geom } else { need }));
                 }
             }
             _ => {}

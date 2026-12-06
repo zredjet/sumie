@@ -125,6 +125,7 @@ impl Builder {
             prims: MVec::new(&b).freeze(),
             prim_inputs: MVec::new(&b).freeze(),
             prim_nums: MVec::new(&b).freeze(),
+            fuses: MVec::new(&b).freeze(),
             images: MVec::new(&b).freeze(),
             image_px: MVec::new(&b).freeze(),
             verbs: verbs.freeze(),

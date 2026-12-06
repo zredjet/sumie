@@ -65,6 +65,8 @@ pub(crate) struct FilterCount {
 impl Plain for FilterCount {}
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
+/// filter の使い 1 つ（`tree::FilterUse`）の大きさ（M4 の単位 D2）
+pub(crate) const FUSE_BYTES: u64 = 104;
 pub(crate) const MASK_BYTES: u64 = 88;
 /// CSS の基本の形の clip-path の表の 1 つ（`tree::shape::ShapeRec`。ADR-130）
 pub(crate) const SHAPE_REC_BYTES: u64 = 328;
@@ -95,6 +97,8 @@ pub(crate) struct BuildWeights {
     /// 表示の並びと mask の数の上限（ADR-123）。`masks` は clip・mask の効果の数の上限も（filter の効果は含まない）
     pub(crate) ops: u64,
     pub(crate) masks: u64,
+    /// filter の使いの数の上限（filter の効果ごとに 1 つ。M4 の単位 D2）
+    pub(crate) fuses: u64,
     /// CSS の基本の形の clip-path の表の上限（ADR-130）
     pub(crate) clip_shapes: u64,
     /// グラデーションの要素と stop の要素の数（C3）
@@ -1277,8 +1281,10 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let ctx = crate::doc::walk::CONTEXT_BYTES as u64;
     // CSS の基本の形の clip の節は要素ごとに 1 つと、平らにする段の写し（ADR-130）
     let clip_shapes = e.clip_shapes;
-    // marker の要素ごとの箱の切り取りの節（C5）
-    let shapes = e.shapes.saturating_add(clip_shapes.saturating_mul(2)).saturating_add(g.markers);
+    // marker の要素ごとの箱の切り取りの節（C5）と、中身の節のない filter の群の描かない節（filter の宣言のある要素ごとに 1 つ
+    // まで。M4 の単位 D2）
+    let shapes =
+        e.shapes.saturating_add(clip_shapes.saturating_mul(2)).saturating_add(g.markers).saturating_add(e.filtered);
     let verbs = g
         .decl_verbs
         .saturating_add(e.basic.saturating_mul(cost::SHAPE_VERBS))
@@ -1322,11 +1328,14 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let img_paints = if g.images == 0 { 0 } else { shapes };
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）。marker の型紙の
     // 箱の切り取りの 4 つ（C5）。節の marker と、間に描く marker で分ける塗りは節ごとの 3 つの内
+    // filter の効果ごとに層を積む・下ろすの 2 つと、使い 1 つ（M4 の単位 D2）
     let ops = shapes
         .saturating_mul(3)
         .saturating_add(groups.saturating_mul(2))
         .saturating_add(effects.saturating_mul(2))
-        .saturating_add(g.markers.saturating_mul(4));
+        .saturating_add(g.markers.saturating_mul(4))
+        .saturating_add(filter_fx.saturating_mul(2));
+    let fuses = filter_fx;
     let out_bytes = shapes
         .saturating_mul(node_size)
         .saturating_add(groups.saturating_mul(GROUP_BYTES))
@@ -1334,6 +1343,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(templates.saturating_mul(TEMPLATE_BYTES))
         .saturating_add(f_bytes)
         .saturating_add(ops.saturating_mul(OP_BYTES))
+        .saturating_add(fuses.saturating_mul(FUSE_BYTES))
         .saturating_add(effects.saturating_mul(MASK_BYTES))
         .saturating_add(clip_shapes.saturating_mul(SHAPE_REC_BYTES))
         .saturating_add(grad_out)
@@ -1592,6 +1602,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         templates,
         ops,
         masks: effects,
+        fuses,
         clip_shapes: e.clip_shapes,
         gradients: g.gradients,
         stops: g.stops,

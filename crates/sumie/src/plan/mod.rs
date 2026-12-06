@@ -12,6 +12,7 @@
 //!   (|Δx| + |Δy|) / 1 画素 + 4 と 行の数 × (幅 + 3) の小さい方）から求める。
 //!   同じ形の式なので、全体に含まれる範囲の見積もりは `RenderEstimate.render` を超えない（FR-OUT-06）
 
+mod fx;
 pub(crate) mod image;
 mod marks;
 pub(crate) mod tile;
@@ -40,8 +41,8 @@ use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
-    OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PAINT_FIRST, PAINT_SECOND, PATH_LENGTH_ZERO,
-    PathNode, STROKE_FIRST, Tree,
+    OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PAINT_FIRST,
+    PAINT_SECOND, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
 
 /// 平坦化の許容の誤差（画素。仮。ADR-89 (4) で差の例を見てから決める）。
@@ -131,6 +132,11 @@ pub(crate) const ITEM_MASK_END: u8 = 9;
 /// 被覆の層のもの。
 pub(crate) const ITEM_CLIP_SET: u8 = 10;
 pub(crate) const ITEM_CLIP_POP: u8 = 11;
+/// filter の層（M4 の単位 D2）：始めは中身の層を積む（`edges[0]` は [`Plan::filters`] の番号、矩形は中身の和の矩形）、終わりは
+/// 中身の層を下ろしてプリミティブを求め、結果を下の層へ写す（矩形は出力の矩形）
+pub(crate) const ITEM_FILTER_BEGIN: u8 = 12;
+pub(crate) const ITEM_FILTER_END: u8 = 13;
+pub(crate) use fx::{FB_WORK, FE_WORK, filter_frame, pay_layout};
 
 /// clip・mask の層の 1 画素のバイト数と、画素ごとの手間（`kind` は始めの項目。ADR-123）。
 pub(crate) fn effect_layer(kind: u8) -> (u64, u64) {
@@ -238,6 +244,13 @@ pub struct Plan {
     /// 画像の段と、その画素（乗算済みの RGBA8。段 0 は木の画像の写し。C7。ADR-172）
     pub(crate) levels: Frozen<image::PlanLevel>,
     pub(crate) level_px: Frozen<u8>,
+    /// filter の使い・プリミティブ・入力の番号（[`ITEM_FILTER_BEGIN`] の `edges[0]`。M4 の単位 D2）と、1 つの filter の
+    /// プリミティブの数の最大・filter の層の入れ子の深さの最大（描く段の置き場の大きさ）
+    pub(crate) filters: Frozen<crate::filter::PlanFilter>,
+    pub(crate) fprims: Frozen<crate::filter::PlanPrim>,
+    pub(crate) finputs: Frozen<u32>,
+    pub(crate) max_fprims: u64,
+    pub(crate) filter_depth: u64,
 }
 
 /// 塗りの画素 1 つの色を求める手間（グラデーション・pattern・画像。描く段・範囲の見積もり・全体の見積もりが同じ式を払う）。
@@ -268,6 +281,9 @@ impl Plan {
             .saturating_add(self.tile_order.bytes())
             .saturating_add(self.levels.bytes())
             .saturating_add(self.level_px.bytes())
+            .saturating_add(self.filters.bytes())
+            .saturating_add(self.fprims.bytes())
+            .saturating_add(self.finputs.bytes())
     }
 
     /// 画素の大きさ。
@@ -1992,6 +2008,17 @@ pub(crate) struct Totals {
     mark_steps: u64,
     /// 画像の段の数（見積もりの鍵の数。計画の段の表と鍵の表の容量。C7）
     levels: u64,
+    /// filter の使い・プリミティブ・入力の数（計画の表の容量）・1 つの filter のプリミティブの数の最大・filter の層の入れ子の
+    /// 深さの最大・中身の要る範囲の幅の最大（描く段の走査の置き場）・行の置き場の長さの最大（M4 の単位 D2）
+    filters: u64,
+    fprims: u64,
+    finputs: u64,
+    max_fprims: u64,
+    filter_depth: u64,
+    scan_width: u64,
+    filter_rows: u64,
+    /// 型紙のプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）
+    fx_caps: [u64; 2],
 }
 
 /// 見積もりの仕事 1 つ（表示の並びの範囲・描く先の座標系・描く先の箱・外のタイル）。
@@ -2000,6 +2027,8 @@ struct EstJob<'a> {
     frame: DrawFrame,
     area: Area,
     outer: Option<usize>,
+    /// filter の幾何の一時の置き場の容量（[`fx::fx_caps`]）
+    fx_caps: [u64; 2],
 }
 
 /// 見積もりの並びの 1 つをなめる所（描く先の座標系と箱・外のタイル・据える clip の矩形とその位置。C5）。
@@ -2171,6 +2200,13 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.buffers |= tt.buffers;
     tot.layer_groups = tot.layer_groups.saturating_add(tt.layer_groups);
     tot.active_rects = tot.active_rects.max(tt.active_rects);
+    // filter の表（タイルの中身の filter は D2b。表の容量と描く段の置き場の大きさだけ足す）
+    tot.filters = tot.filters.saturating_add(tt.filters);
+    tot.fprims = tot.fprims.saturating_add(tt.fprims);
+    tot.finputs = tot.finputs.saturating_add(tt.finputs);
+    tot.max_fprims = tot.max_fprims.max(tt.max_fprims);
+    tot.filter_depth = tot.filter_depth.max(tt.filter_depth);
+    tot.filter_rows = tot.filter_rows.max(tt.filter_rows);
     tot.plan_work = tot
         .plan_work
         .saturating_add(tt.plan_work)
@@ -2196,7 +2232,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
 /// 手間と辺の 2 分の探索を計画の手間に足し、描く間の一時の山（行の置き場と層の置き場）と窓の画素のバイト数を返す。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
-    let (fw, fb) = render_frame(ww, wh, e.max_item_edges, e.items);
+    let (fw, fb) = render_frame(ww, wh, ww, e.max_item_edges, e.items);
     let (lw, lb) = layer_frame(e.layer_peak, e.layer_depth);
     let per_piece = fw.saturating_add(lw).saturating_add(
         e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
@@ -2406,11 +2442,15 @@ impl Tree {
             tiles: MVec::new(est_budget),
             levels: SortedMap::new(est_budget),
         };
+        // filter の幾何の一時の置き場の容量（型紙のプリミティブと入力の数の最大。M4 の単位 D2）
+        let fx_caps = fx::fx_caps(self, budget)?;
+        tot.fx_caps = fx_caps;
         let main_job = EstJob {
             ops: self.ops.as_slice().get(..self.main_ops as usize).unwrap_or(&[]),
             frame: DrawFrame::canvas(scale),
             area: main,
             outer: None,
+            fx_caps,
         };
         self.est_ops(main_job, q, budget, &mut tot, &mut et)?;
         let mut tile_px = 0u64;
@@ -2430,6 +2470,7 @@ impl Tree {
                 frame: DrawFrame::tile(t.g),
                 area: Area::whole(PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) }),
                 outer: Some(k),
+                fx_caps,
             };
             let mut tt = Totals::default();
             self.est_ops(job, q, budget, &mut tt, &mut et)?;
@@ -2563,7 +2604,17 @@ impl Tree {
                     .saturating_add(push_cost(size_of::<crate::paint::grad::PlanStop>() as u64)),
             ),
         );
+        // filter の表（M4 の単位 D2）：計画が持ち続け、6 つの置き場を取る（表 3 つと一時の 3 つ）
+        let fx_tables = tot
+            .filters
+            .saturating_mul(crate::filter::FILTER_BYTES)
+            .saturating_add(tot.fprims.saturating_mul(crate::filter::PRIM_BYTES))
+            .saturating_add(tot.finputs.saturating_mul(4));
+        if tot.filters > 0 {
+            tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(6));
+        }
         let held = edge_bytes
+            .saturating_add(fx_tables)
             .saturating_add(item_bytes)
             .saturating_add(mask_bytes)
             .saturating_add(shader_bytes)
@@ -2597,22 +2648,29 @@ impl Tree {
                 .saturating_add(tile_peak)
                 // 画像の段（C7）：鍵の表と、前もって縮める一時の山
                 .saturating_add(level_tables)
-                .saturating_add(level_peak),
+                .saturating_add(level_peak)
+                // filter の層の一時の置き場（見積もりの段の幾何の置き場 ⊇ 計画の置き場。M4 の単位 D2）
+                .saturating_add(fx::fx_scratch_bytes(fx_caps, u64::from(self.group_depth), !self.fuses.is_empty())),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号（描く木の要る範囲の全体：
         // 公開の道はキャンバス）
-        let (work, peak_bytes) = render_frame(main.need.width(), main.need.height(), tot.max_item_edges, tot.items);
+        // 走査の置き場は filter の層の中身の要る範囲の幅も入れる（M4 の単位 D2）
+        let scan_width = main.need.width().max(tot.scan_width);
+        let (work, peak_bytes) =
+            render_frame(main.need.width(), main.need.height(), scan_width, tot.max_item_edges, tot.items);
         let bg = background_work(crate::paint::premultiply(self.background), main.need.area());
         let (lw, lb) = layer_frame(tot.layer_peak, tot.layer_depth);
+        let (xw, xb) = filter_frame(tot.filter_rows, tot.max_fprims, tot.filter_depth);
         let render = Estimate {
             work: tot
                 .render_work
                 .saturating_add(work)
                 .saturating_add(bg)
                 .saturating_add(tot.layer_work)
-                .saturating_add(lw),
-            peak_bytes: peak_bytes.saturating_add(lb),
+                .saturating_add(lw)
+                .saturating_add(xw),
+            peak_bytes: peak_bytes.saturating_add(lb).saturating_add(xb),
             result_bytes: 0,
         };
         // 上限と比べる（architecture.md §3.1 の「計画と描く手間」。これが通れば、同じ設定の plan・render は Limit に
@@ -2630,11 +2688,13 @@ impl Tree {
             .region_self
             .saturating_add(tot.layer_items.saturating_mul(cost::OP_STEP))
             .saturating_add(tot.edges.saturating_mul(cost::OP_STEP))
-            .saturating_add(cost::OP_STEP.saturating_mul(4));
+            .saturating_add(cost::OP_STEP.saturating_mul(4))
+            .saturating_add(if tot.filters > 0 { fx::FX_REGION_ONCE } else { 0 });
         check(region_self, lim.estimate_work, Resource::Work, Stage::Estimate)?;
         // タイルを描く前の範囲の見積もり（切れ端ごと。C4）
         check(tile_region, lim.estimate_work, Resource::Work, Stage::Estimate)?;
-        let tot = Totals { self_work: budget.work(), ..tot };
+        // 返す合計の `region_self` は描く木の範囲の見積もり自身の手間の上限（試験が実際の払いと照らす）
+        let tot = Totals { self_work: budget.work(), region_self, ..tot };
         Ok((RenderEstimate { plan, render }, tot))
     }
 
@@ -2648,7 +2708,9 @@ impl Tree {
         tot: &mut Totals,
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
-        let EstJob { ops: job_ops, frame, area, outer } = job;
+        let EstJob { ops: job_ops, frame, area, outer, fx_caps } = job;
+        // 今の描く先の箱（filter の層の中は中身の要る範囲。M4 の単位 D2）
+        let mut area = area;
         let est_budget = budget_ref(budget);
         let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
         let nodes = self.nodes.as_slice();
@@ -2670,6 +2732,7 @@ impl Tree {
             });
         tot.active_rects = active.len() as u64;
         let mut mbufs = marks::MarkBufs::new(est_budget, [0; 4], self.templates.len(), any)?;
+        let mut efx = fx::EstFx::new(fx_caps, self.group_depth as usize, !self.fuses.is_empty(), est_budget)?;
         // 据える被覆ごとの、矩形の並びと入れ子の積み上げに積む分（C2b-A・C2c の 2 回目のレビュー）
         tot.plan_work = tot.plan_work.saturating_add((active.len() as u64).saturating_mul(
             push_cost(size_of::<PixelBox>() as u64).saturating_mul(2).saturating_add(cost::OP_STEP.saturating_mul(8)),
@@ -2686,11 +2749,20 @@ impl Tree {
                 self.walk_marks(op, &frame, &mut mbufs, &mut vis, est_budget)?;
                 continue;
             }
+            // filter の層（計画と同じ歩き。M4 の単位 D2）
+            if op.kind == OP_FILTER_BEGIN {
+                area = self.est_fx_begin(op, &frame, area, &mut efx, &mut open, tot, budget)?;
+                continue;
+            }
+            if op.kind == OP_FILTER_END {
+                area = self.est_fx_end(&frame, area, &mut efx, &mut open, tot, budget)?;
+                continue;
+            }
             let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai, marker: false };
             self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
             ai = at.ai;
         }
-        drop((open, active, mbufs));
+        drop((open, active, mbufs, efx));
         Ok(())
     }
 
@@ -2854,12 +2926,21 @@ impl Tree {
             b.spend(cost::OP_STEP)?;
             // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。見積もりと同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
-                let mut vis = PlanMarks { tree: self, cx: &mut *cx, tile: job.tile, area: *job.area, q, b };
+                let mut vis = PlanMarks { tree: self, cx: &mut *cx, tile: job.tile, area: job.area, q, b };
                 self.walk_marks(op, &job.frame, &mut mbufs, &mut vis, budget_ref(b))?;
                 continue;
             }
+            // filter の層（見積もりと同じ歩き。M4 の単位 D2）
+            if op.kind == OP_FILTER_BEGIN {
+                job.area = self.plan_fx_begin(cx, op, &job.frame, job.area, b)?;
+                continue;
+            }
+            if op.kind == OP_FILTER_END {
+                job.area = self.plan_fx_end(cx, &job.frame, job.area, b)?;
+                continue;
+            }
             let mut st =
-                PlanAt { frame: job.frame, area: *job.area, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
+                PlanAt { frame: job.frame, area: job.area, tile: job.tile, active: job.active, ai: job.ai, ctx: None };
             self.plan_op(cx, &mut st, op, q, b)?;
             job.ai = st.ai;
         }
@@ -3078,73 +3159,38 @@ impl Tree {
         let mut masks = plan_masks(self, opts.scale, cap(tot.tile_masks)?, b)?;
         // 画像の段と鍵（C7。容量は見積もりの鍵の数：計画の段はその内）
         let (mut levels, mut level_keys) = level_tables(b, tot.levels)?;
-        let root = root_layer(self);
-        let nodes = self.nodes.as_slice();
-        let ops_all = self.ops.as_slice();
+        // filter の表と一時の置き場（見積もりの数の容量。M4 の単位 D2）
+        let mut pfx = fx::PlanFx::empty(b);
+        pfx.reserve(&tot, self.group_depth as usize)?;
         let mut main_items = 0u32;
         // 仕事：0 番は描く木（キャンバス）、k 番はタイル k − 1（型紙の中身の並びを格子に）。タイルの仕事の中の pattern は新しい
         // タイルを足す（入れ子。参照の輪は木を作る段が取り除いたので、仕事は尽きる）
-        let mut job = 0usize;
-        loop {
-            b.spend(cost::OP_STEP)?;
-            let (job_ops, frame, area, tile_i) = if job == 0 {
-                (ops_all.get(..self.main_ops as usize).unwrap_or(&[]), DrawFrame::canvas(opts.scale), *main, None)
-            } else {
-                let Some(t) = tiles.as_slice().get(job.saturating_sub(1)).copied() else { break };
-                let range =
-                    self.templates.as_slice().get(t.template as usize).map_or(0..0, |tp| {
-                        (tp.ops[0] as usize)..(tp.ops[0] as usize).saturating_add(tp.ops[1] as usize)
-                    });
-                let grid = PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) };
-                (
-                    ops_all.get(range).unwrap_or(&[]),
-                    DrawFrame::tile(t.g),
-                    Area::whole(grid),
-                    Some(job.saturating_sub(1)),
-                )
+        {
+            let mut cx = PlanCx {
+                items: &mut items,
+                edges: &mut edges,
+                layers: &mut layers,
+                shaders: &mut shaders,
+                masks: &mut masks,
+                tiles: &mut tiles,
+                keys: &mut keys,
+                deps: &mut deps,
+                levels: &mut levels,
+                level_keys: &mut level_keys,
+                poly: &mut poly,
+                scratch: &mut scratch,
+                dashbuf: &mut dashbuf,
+                devbuf: &mut devbuf,
+                head: &mut head,
+                dash_scaled: &mut dash_scaled,
+                max_item: &mut max_item,
+                fx: &mut pfx,
+                image_rows: main.hull_rows(),
             };
-            // 据える clip の被覆の矩形の元（見積もりと同じに前もってなめる。ADR-131）
-            let active = active_rects(job_ops, nodes, &frame, area.need, b)?;
-            let item_start = u32::try_from(items.len()).map_err(|_| b.too_large())?;
-            // 根の層は描く木の要る範囲の全体（キャンバス）
-            if job == 0 && root {
-                items.push(layer_item(ITEM_PUSH, main.need, 255, 0))?;
+            let mut job = 0usize;
+            while self.plan_job(&mut cx, job, main, &tot, opts, q, b, &mut main_items)? {
+                job = job.saturating_add(1);
             }
-            {
-                let mut cx = PlanCx {
-                    items: &mut items,
-                    edges: &mut edges,
-                    layers: &mut layers,
-                    shaders: &mut shaders,
-                    masks: &mut masks,
-                    tiles: &mut tiles,
-                    keys: &mut keys,
-                    deps: &mut deps,
-                    levels: &mut levels,
-                    level_keys: &mut level_keys,
-                    poly: &mut poly,
-                    scratch: &mut scratch,
-                    dashbuf: &mut dashbuf,
-                    devbuf: &mut devbuf,
-                    head: &mut head,
-                    dash_scaled: &mut dash_scaled,
-                    max_item: &mut max_item,
-                    image_rows: main.hull_rows(),
-                };
-                let mut pj =
-                    PlanJob { ops: job_ops, frame, area: &area, tile: tile_i, active: active.as_slice(), ai: 0 };
-                self.plan_ops(&mut cx, &mut pj, mark_caps(&tot, b)?, q, b)?;
-            }
-            if job == 0 && root {
-                items.push(layer_item(ITEM_POP, main.need, 255, 0))?;
-            }
-            drop(active);
-            let item_end = u32::try_from(items.len()).map_err(|_| b.too_large())?;
-            match tile_i.and_then(|i| tiles.as_mut_slice().get_mut(i)) {
-                Some(t) => t.items = [item_start, item_end.saturating_sub(item_start)],
-                None => main_items = item_end,
-            }
-            job = job.saturating_add(1);
         }
         // 1 つずつ捨てる（組にすると積み上げの枠に組の写しが乗る）
         drop(poly);
@@ -3163,8 +3209,61 @@ impl Tree {
             Ok(e.freeze())
         };
         let edges = exact(edges)?;
-        let parts = PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels };
+        let parts =
+            PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels, fx: pfx };
         self.finish_plan(parts, px, opts, b)
+    }
+
+    /// 計画の仕事 `job` 1 つ（0 番は描く木、k 番はタイル k − 1）。仕事がなければ偽（計画の本体の積み上げの枠を小さくするため
+    /// 分ける。M4 の単位 D2）。
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments, reason = "計画の途中の置き場をまとめて渡す")]
+    fn plan_job(
+        &self,
+        cx: &mut PlanCx<'_, '_>,
+        job: usize,
+        main: &Area,
+        tot: &Totals,
+        opts: &RenderOptions,
+        q: Quality,
+        b: &Budget<'_>,
+        main_items: &mut u32,
+    ) -> Result<bool, Error> {
+        b.spend(cost::OP_STEP)?;
+        let ops_all = self.ops.as_slice();
+        let (job_ops, frame, area, tile_i) = if job == 0 {
+            (ops_all.get(..self.main_ops as usize).unwrap_or(&[]), DrawFrame::canvas(opts.scale), *main, None)
+        } else {
+            let Some(t) = cx.tiles.as_slice().get(job.saturating_sub(1)).copied() else { return Ok(false) };
+            let range = self
+                .templates
+                .as_slice()
+                .get(t.template as usize)
+                .map_or(0..0, |tp| (tp.ops[0] as usize)..(tp.ops[0] as usize).saturating_add(tp.ops[1] as usize));
+            let grid = PixelBox { x0: 0, y0: 0, x1: i64::from(t.w), y1: i64::from(t.h) };
+            (ops_all.get(range).unwrap_or(&[]), DrawFrame::tile(t.g), Area::whole(grid), Some(job.saturating_sub(1)))
+        };
+        let root = job == 0 && root_layer(self);
+        // 据える clip の被覆の矩形の元（見積もりと同じに前もってなめる。ADR-131）
+        let active = active_rects(job_ops, self.nodes.as_slice(), &frame, area.need, budget_ref(b))?;
+        let item_start = u32::try_from(cx.items.len()).map_err(|_| b.too_large())?;
+        // 根の層は描く木の要る範囲の全体（キャンバス）
+        if root {
+            cx.items.push(layer_item(ITEM_PUSH, main.need, 255, 0))?;
+        }
+        cx.image_rows = main.hull_rows();
+        let mut pj = PlanJob { ops: job_ops, frame, area, tile: tile_i, active: active.as_slice(), ai: 0 };
+        self.plan_ops(cx, &mut pj, mark_caps(tot, b)?, q, b)?;
+        if root {
+            cx.items.push(layer_item(ITEM_POP, main.need, 255, 0))?;
+        }
+        drop(active);
+        let item_end = u32::try_from(cx.items.len()).map_err(|_| b.too_large())?;
+        match tile_i.and_then(|i| cx.tiles.as_mut_slice().get_mut(i)) {
+            Some(t) => t.items = [item_start, item_end.saturating_sub(item_start)],
+            None => *main_items = item_end,
+        }
+        Ok(true)
     }
 
     /// 計画を閉じる（mask の変形を求め、表を詰める。積み上げの枠を小さくするため分ける）。
@@ -3176,7 +3275,8 @@ impl Tree {
         opts: &RenderOptions,
         b: &Budget<'_>,
     ) -> Result<Plan, Error> {
-        let PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels } = parts;
+        let PlanParts { items, edges, max_item, shaders, stops, masks, main_items, tiles, deps, levels, fx } = parts;
+        let fx = fx.finish();
         let (levels, level_px) = self.build_levels(levels, b)?;
         // タイルを描く順（内のタイルが先）と、窓の画素の置き場の位置（描く順に足す。画素は描く段の口が描く。C4）
         let mut tiles = tiles;
@@ -3207,6 +3307,11 @@ impl Tree {
             tile_order: order.freeze(),
             levels,
             level_px,
+            filters: fx.filters,
+            fprims: fx.prims,
+            finputs: fx.inputs,
+            max_fprims: fx.max_prims,
+            filter_depth: fx.depth,
         })
     }
 
@@ -3262,6 +3367,8 @@ struct PlanCx<'a, 'b> {
     head: &'a mut PolyBuf<'b>,
     dash_scaled: &'a mut MVec<'b, f64>,
     max_item: &'a mut u64,
+    /// filter の表と一時の置き場（M4 の単位 D2）
+    fx: &'a mut fx::PlanFx<'b>,
     /// 画像の 1 つの行に収まる矩形の見分けで矩形を切る上と下（画素。描く木の格子（キャンバス）と要る範囲の外接の上と下：
     /// 公開の道はキャンバスの上と下。範囲に依らない。pattern のタイルの仕事も同じ値：前からの形。C7・ADR-204）。M4 の単位 D2
     /// は filter の層を開くとき、その層の要る範囲との外接に広げる（filter の層だけの積み上げ）
@@ -3303,7 +3410,8 @@ fn context_color(n: &PathNode, side: usize, ctx: Option<&crate::tree::MarkerUse>
 struct PlanJob<'a, 'p> {
     ops: &'a [Op],
     frame: DrawFrame,
-    area: &'p Area,
+    /// 今の描く先の箱（filter の層の中は中身の要る範囲。M4 の単位 D2）
+    area: Area,
     tile: Option<usize>,
     active: &'p [PixelBox],
     ai: usize,
@@ -3321,6 +3429,7 @@ struct PlanParts<'b> {
     tiles: MVec<'b, tile::PlanTile>,
     deps: MVec<'b, tile::TileDep>,
     levels: MVec<'b, image::PlanLevel>,
+    fx: fx::PlanFx<'b>,
 }
 
 /// 描く木の mask（描く座標系の画素の中心を領域の座標系へ戻す変形。ADR-123）。タイルの中身の mask の分（`extra`）の容量も取る。
@@ -3829,10 +3938,12 @@ pub(crate) fn layer_frame(peak: u64, depth: u64) -> (u64, u64) {
     (work, peak.saturating_add(depth.saturating_mul(LIVE_BYTES)))
 }
 
-/// 描く段の、項目に依らない手間と確保（出力を行ごとに透明にする・行の置き場（セルの cover と area）・行にかかる辺の番号・
-/// 項目を選ぶ）。範囲の見積もりも同じ式。
-pub(crate) fn render_frame(width: u64, height: u64, max_item_edges: u64, items: u64) -> (u64, u64) {
+/// 描く段の、項目に依らない手間と確保（出力（幅 `width`・高さ `height`）を行ごとに透明にする・行の置き場（セルの cover と
+/// area。幅 `scan`：範囲の幅と filter の層の中身の要る範囲の幅の最大。M4 の単位 D2）・行にかかる辺の番号・項目を選ぶ）。
+/// 範囲の見積もりも同じ式。
+pub(crate) fn render_frame(width: u64, height: u64, scan: u64, max_item_edges: u64, items: u64) -> (u64, u64) {
     let clear = height.saturating_mul(cost::fill(width.saturating_mul(4)).saturating_add(cost::OP_STEP));
+    let width = scan.max(width);
     // 行の置き場：セル（cover と area）と、副走査線の列の欄・印・つながりの頭（ADR-103・ADR-104）
     let row_bytes = width.saturating_add(1).saturating_mul(16);
     let sub_bytes = width.saturating_add(1).saturating_mul(crate::raster::SUB_COLUMN_BYTES);

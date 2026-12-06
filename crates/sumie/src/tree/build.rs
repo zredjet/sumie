@@ -579,6 +579,8 @@ fn finish_tree<'b>(
         out.markers.as_slice(),
         cap(w.ops)?,
         cap(w.masks)?,
+        cap(w.fuses)?,
+        out.refuse_filter,
         budget,
     )?;
     // 描く木と、そこから使われる pattern・marker の型紙だけを見て、まだ描かない塗りと pattern・marker の中身の非スケーリングの
@@ -626,6 +628,7 @@ fn finish_tree<'b>(
         prims: exact(out.fset.prims)?,
         prim_inputs: exact(out.fset.inputs)?,
         prim_nums: exact(out.fset.nums)?,
+        fuses: exact(flat.fuses)?,
         images: exact(image_recs)?,
         // 画素の置き場は読む前に大きさの和で 1 度だけ取った（詰めて写さない：写すと画素が 2 倍の山になる）
         image_px: image_px.freeze(),
@@ -1005,6 +1008,35 @@ fn box_node(out: &mut Out<'_>, r: &Rect, c: &Computed) -> Result<u32, Error> {
     Ok(at)
 }
 
+/// 何も描かない節（塗りも線もない。中身のない filter の群の範囲を作る。M4 の単位 D2）。
+fn placeholder_node(owner: u32, transform: Transform) -> PathNode {
+    PathNode {
+        transform,
+        bounds: Rect::EMPTY,
+        fill: [0.0; 4],
+        stroke: [0.0; 4],
+        stroke_width: 0.0,
+        miter_limit: 4.0,
+        dash_offset: 0.0,
+        path_length: 0.0,
+        font_size: 0.0,
+        line_height: 0.0,
+        viewport: [0.0; 2],
+        verbs: [0, 0],
+        coords: [0, 0],
+        dashes: [0, 0],
+        flags: 0,
+        cap: CAP_BUTT,
+        join: JOIN_MITER,
+        shape: 0,
+        owner,
+        paints: [NO_PAINT; 2],
+        marks: crate::tree::NO_MARKS,
+        pad: 0,
+        ctx_opacity: [0.0; 2],
+    }
+}
+
 /// 層に描く群を開く（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。開いた要素を積む）。marker の型紙の根も、marker の
 /// 要素の不透明度・clip-path・mask をこれで開く（C5）。
 fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
@@ -1100,7 +1132,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
 /// する群がない）なら不透明度を α に掛けて消す（ADR-114 (8)・ADR-119 (3)・ADR-120・ADR-121 (2)）。部分木に様式で混ぜ方の
 /// 要素がない隔てだけの群も消す（ADR-121 (1)・ADR-122 (1)）。
 fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
-    let Some(o) = out.open.pop() else { return Ok(()) };
+    let Some(mut o) = out.open.pop() else { return Ok(()) };
     budget.spend(cost::OP_STEP)?;
     // 効果（url の clip-path・mask と CSS の基本の形と filter。ADR-130・M4 の単位 C）
     let has_filter = o.filters[1] > 0;
@@ -1155,6 +1187,17 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     let mut chrome_layer = false;
     if o.group != crate::xml::NONE {
         let gi = o.group as usize;
+        // 中身の節のない filter の群：何も描かない節を 1 つ置いて範囲を持たせる（中身のない群の範囲は空で、入れ子を表せない。
+        // 外の群の範囲にも入る。M4 の単位 D2）
+        if held_filter
+            && o.nodes == 0
+            && let Some(g) = out.groups.get(gi).copied()
+        {
+            let at = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+            out.nodes.push(placeholder_node(g.owner, g.transform))?;
+            o.nodes = 1;
+            o.last = at;
+        }
         let end = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
         // 表に中の群が残っている
         let inner = out.groups.len() > gi.saturating_add(1);
@@ -1263,7 +1306,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             let root_css = o.node == 0 && !out.root_box.is_empty();
             let bbox = if root_css { out.root_box } else { o.bbox };
             let transform = if root_css { o.ctm } else { o.ctm_children };
-            // filter の効果（開くときに積んだ。根の svg の filter も根の CSS の箱を使う：仮。D2 で照らす。M4 の単位 C）
+            // filter の効果（開くときに積んだ。根の svg の filter も根の CSS の箱、入れ子の svg は中身の座標系と箱を使う。
+            // 根と入れ子の svg の feOffset・feFlood（objectBoundingBox と userSpaceOnUse の領域）・ぼかしを Chrome と照らして画素まで
+            // 同じか ±1。M4 の単位 C・D2a）
             for k in o.filters[0]..o.filters[0].saturating_add(o.filters[1]) {
                 budget.spend(cost::OP_STEP)?;
                 if let Some(e) = out.effects.get_mut(k as usize) {
@@ -1641,7 +1686,6 @@ fn open_filters(
             Some(x) => x,
             None => {
                 let x = crate::tree::filter::start_css(&mut out.fset, budget)?;
-                later |= out.fset.defs.get(x as usize).is_some_and(|y| y.later != 0);
                 out.effects.push(effect(x))?;
                 css = Some(x);
                 x
@@ -1655,7 +1699,10 @@ fn open_filters(
             (decl.font_size, decl.line_height),
             &base,
             budget,
-        )
+        )?;
+        // まだ描かない関数（足すごとに型紙の印を見る）
+        later |= out.fset.defs.get(def as usize).is_some_and(|y| y.later != 0);
+        Ok(())
     })?;
     let count = u32::try_from(out.effects.len()).map_err(|_| too_big())?.saturating_sub(first);
     // まだ描かない型紙を使う（pattern・marker・feImage の参照先の中身なら型紙に印。D2・E1・E2 でプリミティブの種類ごとに外す）

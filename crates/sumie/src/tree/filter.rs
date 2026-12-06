@@ -92,6 +92,12 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
     PRIMS.iter().find(|(n, _)| *n == local).map(|&(_, k)| k)
 }
 
+/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur。E1・E2 で足す）。ほかを含む型紙は使う要素を断る
+/// （pattern・marker の中身なら型紙に印）。
+pub(crate) fn drawn(kind: u8) -> bool {
+    matches!(kind, P_FLOOD | P_OFFSET | P_MERGE | P_BLUR)
+}
+
 /// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。
 fn needs_style(kind: u8) -> bool {
     matches!(kind, P_FLOOD | P_DROP_SHADOW | P_DIFFUSE | P_SPECULAR)
@@ -115,7 +121,7 @@ pub(crate) struct FilterDef {
     pub(crate) pct: u8,
     /// [`FILTER_ELEMENT`]・[`FILTER_CSS`]
     pub(crate) kind: u8,
-    /// まだ描かないプリミティブがあれば `tree::later_code` の符号（使う要素を断る。0 なら描く）
+    /// まだ描かないプリミティブ（[`drawn`] でないもの）があれば `tree::later_code` の符号（使う要素を断る。0 なら描く）
     pub(crate) later: u8,
     pub(crate) pad: [u8; 7],
 }
@@ -870,6 +876,7 @@ fn element_def(
         kids_layout: flags & LOOK_KIDS_LAYOUT != 0,
         base,
     };
+    let mut later = 0u8;
     let mut ch = n.first_child;
     while let Some(c) = d.xml.node(ch) {
         budget.spend(cost::OP_STEP)?;
@@ -879,9 +886,14 @@ fn element_def(
             continue;
         }
         let Some(kind) = primitive_kind(c.local.of(input)) else { continue };
-        let k = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
+        let before = set.prims.len();
+        let k = u32::try_from(before).map_err(|_| budget.too_large())?.saturating_sub(first);
         let look = find_look(looks, child, budget)?;
         prim(&cx, c, child, kind, k, look, set, names, pend, budget)?;
+        // まだ描かないプリミティブ（積んだものだけ。様式がなくて飛ばしたものは数えない）
+        if set.prims.len() > before && !drawn(kind) {
+            later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
+        }
     }
     let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
     resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
@@ -893,7 +905,7 @@ fn element_def(
         prim_units,
         pct,
         kind: FILTER_ELEMENT,
-        later: crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0),
+        later,
         pad: [0; 7],
     })
 }
@@ -1345,7 +1357,7 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
         prim_units: UNITS_USER,
         pct: 0,
         kind: FILTER_CSS,
-        later: crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0),
+        later: 0,
         pad: [0; 7],
     })?;
     Ok(at)
@@ -1446,6 +1458,9 @@ pub(crate) fn push_css(
     })?;
     if let Some(x) = set.defs.get_mut(def as usize) {
         x.prims[1] = k.saturating_add(1);
+        if !drawn(kind) {
+            x.later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
+        }
     }
     Ok(())
 }
