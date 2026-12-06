@@ -1,10 +1,15 @@
 //! 計画の段の filter の層（M4 の単位 D2。ADR-197・ADR-198）。見積もり（[`Tree::est_ops`]）と計画（[`Tree::plan_ops`]）が
 //! 同じ歩きで `OP_FILTER_BEGIN`・`OP_FILTER_END` を扱う。
 //!
-//! - FB：filter の使いの幾何（[`crate::filter::geometry`]）と、今の要る範囲から戻す後ろ向き（[`crate::filter::backward`]）で
-//!   中身の要る範囲 S（源は filter の領域で切らないので、領域の外にも出うる）を求め、中身の層（群の層と同じ扱いで、和の上限は S）を積み、要る範囲を S にする
-//! - FE：中身の層を下ろして中身の和の矩形 U を得て、外の要る範囲を戻し、幾何と後ろ向きを求め直し、U から前向きで区域と遅れた値
-//!   を、貪欲に区画を決める。出力の矩形（最後の区域 ∩ 描く先の上限）を描く先の層の和に足す
+//! - 枠（[`fx_geo`]。M4 の単位 D2b）：描く変形が軸に平行（線形の部分を f32 に丸めて b = c = 0）なら描く先の格子で求め、ほかは
+//!   局所の面（ADR-198 (4)(a)）：中身を局所の画素の枠（[`DrawFrame`]）で計画し、プリミティブを局所の画素で求め、最後に
+//!   双線形で描く先へ写す。FB で外の枠と箱を積んで枠を替え、FE で戻す
+//! - FB：filter の使いの幾何（[`crate::filter::geometry`]）と、今の要る範囲（局所の面は局所へ写したもの）から戻す後ろ向き
+//!   （[`crate::filter::backward`]）で中身の要る範囲 S（源は filter の領域で切らないので、領域の外にも出うる）を求め、中身の層
+//!   （群の層と同じ扱いで、和の上限は S）を積み、要る範囲を S にする
+//! - FE：中身の層を下ろして中身の和の矩形 U を得て、外の要る範囲と枠を戻し、幾何と後ろ向きを求め直し、U から前向きで区域と
+//!   遅れた値を、貪欲に区画を決める。出力の矩形（格子は最後の区域、局所の面はそれを描く先へ写したもの。∩ 描く先の上限）を
+//!   描く先の層の和に足す
 //! - 見積もりは見積もりの中身の箱（⊇ 計画の項目の箱）で同じに求めるので、区域・区画の数と大きさ・手間は計画と描く段の上限
 
 use super::{
@@ -15,15 +20,19 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::{Error, Resource, Stage};
 use crate::filter::{self, PlanFilter, PlanPrim};
+use crate::geom::Transform;
 use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
-use crate::tree::{Op, Tree};
+use crate::tree::{FilterUse, Op, Tree};
 
-/// filter の層の積み上げの 1 段（外の要る範囲・画像の 1 行の見分けの箱・使い・計画の filter と FB の項目の番号）。
+/// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・使い・計画の filter と FB の項目の
+/// 番号）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FxFrame {
     prev: PixelBox,
+    grid: PixelBox,
+    frame: DrawFrame,
     rows: [i64; 2],
     fuse: u32,
     fi: u32,
@@ -35,6 +44,120 @@ impl Plain for FxFrame {}
 
 /// [`FxFrame`] の大きさ。
 pub(super) const FX_FRAME_BYTES: u64 = size_of::<FxFrame>() as u64;
+
+/// [`fx_geo`] の手間（変形の積・逆・列の長さ。見積もり・計画・据える clip の矩形がそれぞれ払う）。
+pub(super) const FX_GEO_WORK: u64 = cost::OP_STEP * 16;
+
+/// 局所の面の画素の数の上限（描く先の画素の数に対する倍。版に入る定数。ADR-198 (4)(a)）。
+const LOCAL_AREA: f64 = 4.0;
+
+/// filter の使いの描く枠（M4 の単位 D2b）。
+#[derive(Debug, Clone, Copy)]
+pub(super) enum FxGeo {
+    /// 描く先の格子（D2a）：幾何は描く変形 `m`、中身は外の枠のまま
+    Grid { m: Transform },
+    /// 局所の面：幾何は `d`（diag(sx, sy) と整数のずらし）、中身の枠は利用者 → 局所 `pre`（D'·T⁻¹）と使いの変形 `base` から
+    /// 作る（[`FxGeo::inner`]）、描く先 → 局所は `inv`（R⁻¹）、局所 → 描く先は `r`（R）
+    Local { d: Transform, pre: Transform, base: Transform, inv: Transform, r: Transform },
+    /// 描かない（描く変形が逆にできないか有限でない）。中身の要る範囲は空、枠は外のまま
+    Skip,
+}
+
+impl FxGeo {
+    /// 幾何の変形（描かないなら None）。
+    fn m(&self) -> Option<Transform> {
+        match self {
+            FxGeo::Grid { m } => Some(*m),
+            FxGeo::Local { d, .. } => Some(*d),
+            FxGeo::Skip => None,
+        }
+    }
+
+    /// 中身の枠（`frame` は [`fx_geo`] に渡した外の枠。格子と描かないものは外の枠のまま）。局所の面の枠の局所 → 描く先
+    /// （キャンバス）とその逆は外の枠の分と積む（non-scaling の線の外形を描く先で作る）。
+    pub(super) fn frame(&self, frame: &DrawFrame) -> DrawFrame {
+        match self {
+            FxGeo::Local { d, pre, base, inv, r } => DrawFrame {
+                pre: *pre,
+                post: frame.post.then(r),
+                back: inv.then(&frame.back),
+                base: *base,
+                base_map: *d,
+                scale: frame.scale,
+                uniform: false,
+                local: true,
+            },
+            _ => *frame,
+        }
+    }
+
+    /// 中身の枠と、外の要る範囲 `need` に対するプリミティブの座標系の出力の要る範囲。
+    fn inner(&self, frame: &DrawFrame, need: PixelBox) -> (DrawFrame, PixelBox) {
+        match self {
+            FxGeo::Grid { .. } => (*frame, need),
+            FxGeo::Local { inv, .. } => (self.frame(frame), filter::local_need(need, inv)),
+            FxGeo::Skip => (*frame, PixelBox::EMPTY),
+        }
+    }
+
+    /// 中の格子（局所の面は外の格子を局所へ写した外接矩形。範囲に依らない）。
+    fn grid(&self, grid: PixelBox) -> PixelBox {
+        match self {
+            FxGeo::Local { inv, .. } => filter::map_box(grid, inv),
+            _ => grid,
+        }
+    }
+
+    /// 最後の写し（最後の区域 `o` と外の要る範囲 `need` から。局所の面は描く先へ写した矩形と R⁻¹）。
+    fn fin(&self, o: PixelBox, need: PixelBox) -> filter::Final {
+        match self {
+            FxGeo::Local { r, inv, .. } => filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv) },
+            FxGeo::Grid { .. } => filter::Final { out: o, inv: None },
+            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None },
+        }
+    }
+}
+
+/// filter の使い `fuse` の描く枠（外の枠 `frame`）：描く変形 M = frame.place(使い.transform) の線形の部分を f32 に丸めて
+/// b = c = 0 なら格子。ほかは局所の面：sx・sy は M の列の長さ（sx·sy > 4·|det M| なら大きい方（同じなら sx）を縮めて積を
+/// 4·|det M| にする。比べるのは (sx / det)·sy と 4 で、積があふれても頭打ちが効く）、局所の画素 = diag(sx, sy) · 利用者の座標
+/// − k（格子は利用者の座標の原点に揃う）。k は描く先の原点を局所へ写した点を整数に丸めたもの（範囲に依らない。描く先の近くの
+/// 局所の座標を小さく保つ：利用者の座標が大きい文書でも幾何の箱（±2²² 画素）で切られない。D2b1 の 1 回目のレビュー）。det が 0
+/// か、どれかが有限でないか逆にできなければ描かない。払うのは [`FX_GEO_WORK`]。
+pub(super) fn fx_geo(fuses: &[FilterUse], fuse: u32, frame: &DrawFrame, budget: &Budget<'_>) -> Result<FxGeo, Error> {
+    budget.spend(FX_GEO_WORK)?;
+    let Some(u) = fuses.get(fuse as usize) else { return Ok(FxGeo::Skip) };
+    let m = frame.place(&u.transform);
+    if m.b as f32 == 0.0 && m.c as f32 == 0.0 {
+        return Ok(FxGeo::Grid { m });
+    }
+    let det = m.det().abs();
+    let (sx, sy) = (crate::math::hypot(m.a, m.b), crate::math::hypot(m.c, m.d));
+    if det.is_nan() || det <= 0.0 || !det.is_finite() || !sx.is_finite() || !sy.is_finite() {
+        return Ok(FxGeo::Skip);
+    }
+    // sx·sy ≥ det（Hadamard）なので比は 1 以上。縮めた辺は 4 · (det / 他方)（≤ 4 · 自分なので、あふれれば下で描かない）
+    let (sx, sy) = if sx / det * sy <= LOCAL_AREA {
+        (sx, sy)
+    } else if sx >= sy {
+        (LOCAL_AREA * (det / sy), sy)
+    } else {
+        (sx, LOCAL_AREA * (det / sx))
+    };
+    let (Some(ti), Some(mi)) = (u.transform.invert(), m.invert()) else { return Ok(FxGeo::Skip) };
+    let s = Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: 0.0, f: 0.0 };
+    // 描く先の原点の局所の点（ずらす前）を整数に丸めて引く
+    let o = s.then(&mi);
+    let (kx, ky) = ((o.e + 0.5).floor(), (o.f + 0.5).floor());
+    let d = Transform { e: -kx, f: -ky, ..s };
+    let dinv = Transform { a: 1.0 / sx, b: 0.0, c: 0.0, d: 1.0 / sy, e: kx / sx, f: ky / sy };
+    let pre = d.then(&ti);
+    let (inv, r) = (d.then(&mi), m.then(&dinv));
+    if !(d.finite() && dinv.finite() && pre.finite() && inv.finite() && r.finite()) {
+        return Ok(FxGeo::Skip);
+    }
+    Ok(FxGeo::Local { d, pre, base: u.transform, inv, r })
+}
 
 /// 型紙のプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量。型紙ごとに払う）。
 pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Error> {
@@ -59,9 +182,9 @@ pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Erro
     Ok([np, ni])
 }
 
-/// filter の層の一時の置き場のバイト（見積もりの幾何の置き場・要る範囲・空けた区画・積み上げ。計画の置き場はこの内）。`has` は
-/// filter の使いがあること（プリミティブのない filter だけでも、空けた区画と積み上げの置き場は取る：D2a の 1 回目のレビューの
-/// 重大）。
+/// filter の層の一時の置き場のバイト（見積もりの幾何の置き場・要る範囲・空けた区画・積み上げと、据える clip の矩形を求める
+/// 間の枠の積み上げ（仕事ごと。M4 の単位 D2b）。計画の置き場はこの内）。`has` は filter の使いがあること（プリミティブのない
+/// filter だけでも、空けた区画と積み上げの置き場は取る：D2a の 1 回目のレビューの重大）。
 pub(super) fn fx_scratch_bytes(caps: [u64; 2], depth: u64, has: bool) -> u64 {
     let [np, ni] = caps;
     if !has {
@@ -72,17 +195,27 @@ pub(super) fn fx_scratch_bytes(caps: [u64; 2], depth: u64, has: bool) -> u64 {
         .saturating_add(np.saturating_mul(size_of::<PixelBox>() as u64))
         .saturating_add(np.saturating_mul(2).saturating_add(2).saturating_mul(4))
         .saturating_add(depth.saturating_mul(FX_FRAME_BYTES))
+        .saturating_add(depth.saturating_mul(FRAME_BYTES))
 }
 
-/// filter の使い 1 つ（プリミティブ `n` 個・入力 `ni` 個）に計画の段が払う手間の上限（FB と FE で幾何・要る範囲の置き場・
-/// 後ろ向きを 2 度、FE で前向きと区画。filter の表と積み上げの push。項目と層の記録の push は層の項目と群の数で数える）。
+/// [`DrawFrame`] の大きさ（据える clip の矩形を求める間の枠の積み上げ）。
+pub(super) const FRAME_BYTES: u64 = size_of::<DrawFrame>() as u64;
+
+/// filter の使い 1 つ（プリミティブ `n` 個・入力 `ni` 個）に計画の段が払う手間の上限（FB と FE で枠・幾何・要る範囲の
+/// 置き場・後ろ向きを 2 度、FE で前向きと区画。filter の表と積み上げの push。据える clip の矩形を求める間の枠と積み上げ。
+/// 項目と層の記録の push は層の項目と群の数で数える）。
 pub(super) const fn plan_work(n: u64, ni: u64) -> u64 {
     let once = cost::OP_STEP
         .saturating_mul(8)
+        .saturating_add(FX_GEO_WORK)
         .saturating_add(filter::geometry_work(n, ni))
         .saturating_add(n.saturating_mul(push_cost(size_of::<PixelBox>() as u64)))
         .saturating_add(filter::zone_work(n, ni));
-    once.saturating_mul(2).saturating_add(push_cost(filter::FILTER_BYTES)).saturating_add(push_cost(FX_FRAME_BYTES))
+    once.saturating_mul(2)
+        .saturating_add(push_cost(filter::FILTER_BYTES))
+        .saturating_add(push_cost(FX_FRAME_BYTES))
+        .saturating_add(FX_GEO_WORK)
+        .saturating_add(push_cost(FRAME_BYTES))
 }
 
 /// 描く段が FB に払う決まった手間（項目・層の記録と要る範囲の push・走査の窓）。
@@ -149,13 +282,14 @@ impl<'b> EstFx<'b> {
     }
 }
 
-/// filter の使い `fuse` の幾何を `prims`・`inputs` の後ろに足し、要る範囲 `need` から戻す後ろ向きを `needs` に書く。filter の
-/// 領域と、中身の要る範囲（領域で切らない。領域が空ならプリミティブを足さないので空）を返す。
+/// filter の使い `fuse` の幾何（プリミティブの座標系への変形 `m`。描かないなら None）を `prims`・`inputs` の後ろに足し、
+/// 出力の要る範囲 `need`（プリミティブの座標系）から戻す後ろ向きを `needs` に書く。filter の領域と、中身の要る範囲（領域で
+/// 切らない。領域が空ならプリミティブを足さないので空）を返す。
 #[allow(clippy::too_many_arguments, reason = "見積もりと計画の置き場を分けて渡す")]
 fn source(
     tree: &Tree,
     fuse: u32,
-    frame: &DrawFrame,
+    m: Option<Transform>,
     need: PixelBox,
     prims: &mut MVec<'_, PlanPrim>,
     inputs: &mut MVec<'_, u32>,
@@ -163,10 +297,10 @@ fn source(
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, usize), Error> {
     budget.spend(cost::OP_STEP)?;
-    let Some(u) = tree.fuses.as_slice().get(fuse as usize).copied() else {
+    let (Some(u), Some(m)) = (tree.fuses.as_slice().get(fuse as usize).copied(), m) else {
+        needs.clear();
         return Ok((PixelBox::EMPTY, PixelBox::EMPTY, prims.len()));
     };
-    let m = frame.place(&u.transform);
     let at = prims.len();
     let fr = filter::geometry(tree, &u, &m, prims, inputs, budget)?;
     let n = prims.len().saturating_sub(at);
@@ -180,7 +314,7 @@ fn source(
 }
 
 impl Tree {
-    /// 見積もりの FB：中身の要る範囲 S を求め、中身の層（上限 S）を積む。中の要る範囲の箱を返す。
+    /// 見積もりの FB：中身の要る範囲 S を求め、中身の層（上限 S）を積む。中の箱と枠を返す。
     #[allow(clippy::too_many_arguments, reason = "見積もりの途中の置き場をまとめて渡す")]
     pub(super) fn est_fx_begin(
         &self,
@@ -191,11 +325,22 @@ impl Tree {
         open: &mut MVec<'_, EstLayer>,
         tot: &mut Totals,
         budget: &Budget<'_>,
-    ) -> Result<Area, Error> {
+    ) -> Result<(Area, DrawFrame), Error> {
         fx.prims.clear();
         fx.inputs.clear();
-        let (_, s, _) = source(self, op.a, frame, area.need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
-        fx.stack.push(FxFrame { prev: area.need, rows: [0; 2], fuse: op.a, fi: 0, item: 0, pad: 0 })?;
+        let geo = fx_geo(self.fuses.as_slice(), op.a, frame, budget)?;
+        let (inner, need) = geo.inner(frame, area.need);
+        let (_, s, _) = source(self, op.a, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        fx.stack.push(FxFrame {
+            prev: area.need,
+            grid: area.grid,
+            frame: *frame,
+            rows: [0; 2],
+            fuse: op.a,
+            fi: 0,
+            item: 0,
+            pad: 0,
+        })?;
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: s })?;
         tot.layer_groups = tot.layer_groups.saturating_add(1);
@@ -203,11 +348,12 @@ impl Tree {
         tot.layer_depth = tot.layer_depth.max(depth);
         tot.filter_depth = tot.filter_depth.max(fx.stack.len() as u64);
         tot.scan_width = tot.scan_width.max(s.width());
-        Ok(Area::new(area.grid, s))
+        Ok((Area::new(geo.grid(area.grid), s), inner))
     }
 
-    /// 見積もりの FE：中身の層を下ろし、見積もりの中身の和で区域と区画を求め、計画と描く段の手間と山を足す。外の要る範囲の
-    /// 箱を返す（積み上げが空なら今の箱のまま）。
+    /// 見積もりの FE：中身の層を下ろし、見積もりの中身の和で区域と区画を求め、計画と描く段の手間と山を足す。外の箱と枠を
+    /// 返す（積み上げが空なら今のまま）。
+    #[allow(clippy::too_many_arguments, reason = "見積もりの途中の置き場をまとめて渡す")]
     pub(super) fn est_fx_end(
         &self,
         frame: &DrawFrame,
@@ -216,13 +362,16 @@ impl Tree {
         open: &mut MVec<'_, EstLayer>,
         tot: &mut Totals,
         budget: &Budget<'_>,
-    ) -> Result<Area, Error> {
-        let Some(f) = fx.stack.pop() else { return Ok(area) };
-        let Some(l) = open.pop() else { return Ok(area) };
+    ) -> Result<(Area, DrawFrame), Error> {
+        let Some(f) = fx.stack.pop() else { return Ok((area, *frame)) };
+        let outer = Area::new(f.grid, f.prev);
+        let Some(l) = open.pop() else { return Ok((outer, f.frame)) };
         let u = l.union;
         fx.prims.clear();
         fx.inputs.clear();
-        source(self, f.fuse, frame, f.prev, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let geo = fx_geo(self.fuses.as_slice(), f.fuse, &f.frame, budget)?;
+        let (_, need) = geo.inner(&f.frame, f.prev);
+        source(self, f.fuse, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let n = fx.prims.len() as u64;
         let ni = fx.inputs.len() as u64;
         filter::zones(fx.prims.as_mut_slice(), fx.inputs.as_slice(), u, fx.needs.as_slice(), budget)?;
@@ -232,6 +381,8 @@ impl Tree {
         pay_layout(budget, n.saturating_mul(2).saturating_add(ni))?;
         let (slot_bytes, row_len) = filter::layout(prims, prims);
         let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
+        // 最後の写し（局所の面は描く先へ写した矩形 ∩ 外の要る範囲。M4 の単位 D2b）
+        let fin = geo.fin(o, f.prev);
         // 描く段：FB（要る範囲・中身の層を透明に）と FE（要る範囲を求め直し、置き場を分け、求めて写す）
         let region = filter::region_work(n, ni);
         tot.layer_work = tot
@@ -242,7 +393,7 @@ impl Tree {
             .saturating_add(FE_WORK)
             .saturating_add(region)
             .saturating_add(n.saturating_mul(filter::LAYOUT_STEP))
-            .saturating_add(filter::work_of(prims, inputs, prims, o));
+            .saturating_add(filter::work_of(prims, inputs, prims, &fin));
         // 範囲の見積もり自身の手間（FB と FE で要る範囲を求め、FB で中身の要る範囲を積み、FE で置き場の大きさと手間を数える。
         // 置き場を取る分は filter のある描く木で 1 度：[`FX_REGION_ONCE`]）
         tot.region_self = tot
@@ -270,9 +421,9 @@ impl Tree {
         if let Some(p) = t.and_then(|i| open.as_mut_slice().get_mut(i))
             && p.bpp == 0
         {
-            p.union = p.union.union(&o.intersect(&p.limit).intersect(&clip));
+            p.union = p.union.union(&fin.out.intersect(&p.limit).intersect(&clip));
         }
-        Ok(Area::new(area.grid, f.prev))
+        Ok((outer, f.frame))
     }
 }
 
@@ -330,7 +481,7 @@ fn too_many() -> Error {
 
 impl Tree {
     /// 計画の FB：中身の要る範囲 S を求め（幾何は表の後ろに一時に置いて捨てる）、filter の表に場所を取り、FB の項目と中身の
-    /// 層（上限 S）を積む。中の要る範囲の箱を返す。
+    /// 層（上限 S）を積む。中の箱と枠を返す。
     pub(super) fn plan_fx_begin(
         &self,
         cx: &mut PlanCx<'_, '_>,
@@ -338,66 +489,89 @@ impl Tree {
         frame: &DrawFrame,
         area: Area,
         b: &Budget<'_>,
-    ) -> Result<Area, Error> {
+    ) -> Result<(Area, DrawFrame), Error> {
         let fx = &mut *cx.fx;
         let (pl, il) = (fx.prims.len(), fx.inputs.len());
-        let (_, s, _) = source(self, op.a, frame, area.need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let geo = fx_geo(self.fuses.as_slice(), op.a, frame, b)?;
+        let (inner, need) = geo.inner(frame, area.need);
+        let (_, s, _) = source(self, op.a, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         fx.prims.truncate(pl);
         fx.inputs.truncate(il);
         let fi = u32::try_from(fx.filters.len()).map_err(|_| too_many())?;
-        fx.filters.push(PlanFilter {
-            region: PixelBox::EMPTY,
-            out: PixelBox::EMPTY,
-            prims: [0; 2],
-            slots: 0,
-            ninputs: 0,
-        })?;
+        fx.filters.push(PlanFilter::EMPTY)?;
         let item = u32::try_from(cx.items.len()).map_err(|_| too_many())?;
         let mut it = layer_item(ITEM_FILTER_BEGIN, PixelBox::EMPTY, 255, 0);
         it.edges = [fi, 0];
         cx.items.push(it)?;
         cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: s })?;
-        fx.stack.push(FxFrame { prev: area.need, rows: cx.image_rows, fuse: op.a, fi, item, pad: 0 })?;
+        fx.stack.push(FxFrame {
+            prev: area.need,
+            grid: area.grid,
+            frame: *frame,
+            rows: cx.image_rows,
+            fuse: op.a,
+            fi,
+            item,
+            pad: 0,
+        })?;
         fx.depth = fx.depth.max(fx.stack.len() as u64);
-        if !s.is_empty() {
+        let a = Area::new(geo.grid(area.grid), s);
+        // 画像の 1 行の見分けの行：格子の面は層の要る範囲との外接に広げ、局所の面は中の格子と要る範囲の外接（局所の座標。
+        // 描く先の行と混ぜない。D2b1 の 1 回目のレビュー）
+        if matches!(geo, FxGeo::Local { .. }) {
+            cx.image_rows = a.hull_rows();
+        } else if !s.is_empty() {
             cx.image_rows = [cx.image_rows[0].min(s.y0), cx.image_rows[1].max(s.y1)];
         }
-        Ok(Area::new(area.grid, s))
+        Ok((a, inner))
     }
 
     /// 計画の FE：中身の層を下ろし、幾何と後ろ向きを求め直して表に残し、中身の和から区域と遅れた値と区画を求め、FE の項目を
-    /// 足し、出力の矩形を描く先の層の和に足す。外の要る範囲の箱を返す。
+    /// 足し、出力の矩形を描く先の層の和に足す。外の箱と枠を返す。
     pub(super) fn plan_fx_end(
         &self,
         cx: &mut PlanCx<'_, '_>,
         frame: &DrawFrame,
         area: Area,
         b: &Budget<'_>,
-    ) -> Result<Area, Error> {
+    ) -> Result<(Area, DrawFrame), Error> {
         let fx = &mut *cx.fx;
-        let Some(f) = fx.stack.pop() else { return Ok(area) };
+        let Some(f) = fx.stack.pop() else { return Ok((area, *frame)) };
         cx.image_rows = f.rows;
-        let Some(l) = cx.layers.pop() else { return Ok(area) };
+        let outer = Area::new(f.grid, f.prev);
+        let Some(l) = cx.layers.pop() else { return Ok((outer, f.frame)) };
         let u = l.union;
         let il = fx.inputs.len();
-        let (fr, _, at) = source(self, f.fuse, frame, f.prev, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let geo = fx_geo(self.fuses.as_slice(), f.fuse, &f.frame, b)?;
+        let (_, need) = geo.inner(&f.frame, f.prev);
+        let (fr, _, at) = source(self, f.fuse, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
         filter::zones(prims, fx.inputs.as_slice(), u, fx.needs.as_slice(), b)?;
         let slots = filter::assign_slots(prims, fx.inputs.as_slice(), &mut fx.free, b)?;
         let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
+        let fin = geo.fin(o, f.prev);
         // 出力の矩形は描く先の上限と据えた矩形で切る（群の層なら上限、clip・mask の層ならその矩形）
         let (t, clip) = plan_target(cx.layers.as_slice());
         let bound = t
             .and_then(|i| cx.layers.as_slice().get(i))
             .map_or(UNLIMITED, |p| if p.effect == 0 { p.limit } else { p.union });
-        let out = o.intersect(&bound).intersect(&clip);
+        let out = fin.out.intersect(&bound).intersect(&clip);
         let out = if out.is_empty() { PixelBox::EMPTY } else { out };
         let start = u32::try_from(at).map_err(|_| too_many())?;
         let count = u32::try_from(n).map_err(|_| too_many())?;
         if let Some(x) = fx.filters.get_mut(f.fi as usize) {
-            *x = PlanFilter { region: fr, out, prims: [start, count], slots, ninputs };
+            *x = PlanFilter {
+                region: fr,
+                out,
+                inv: fin.inv.unwrap_or(Transform::IDENTITY),
+                prims: [start, count],
+                slots,
+                ninputs,
+                local: u32::from(fin.inv.is_some()),
+                pad: 0,
+            };
         }
         fx.max_prims = fx.max_prims.max(n as u64);
         if let Some(it) = cx.items.get_mut(f.item as usize) {
@@ -411,7 +585,7 @@ impl Tree {
         {
             p.union = p.union.union(&out);
         }
-        Ok(Area::new(area.grid, f.prev))
+        Ok((outer, f.frame))
     }
 }
 

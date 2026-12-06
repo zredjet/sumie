@@ -344,9 +344,7 @@ impl View<'_> {
         let outer = fx.needs.last().copied().unwrap_or(r);
         let Some((f, prims)) = self.fx_of(it) else {
             fx.work.clear();
-            let none =
-                PlanFilter { region: PixelBox::EMPTY, out: PixelBox::EMPTY, prims: [0; 2], slots: 0, ninputs: 0 };
-            return Ok((none, &[], s, outer));
+            return Ok((PlanFilter::EMPTY, &[], s, outer));
         };
         crate::filter::region(&f, prims, self.finputs, outer, &mut fx.work, budget)?;
         Ok((f, prims, s, outer))
@@ -410,7 +408,7 @@ impl View<'_> {
                     continue;
                 }
                 ITEM_FILTER_END => {
-                    let (f, prims, s, _) = self.fx_end(it, r, &mut fx, budget)?;
+                    let (f, prims, s, outer) = self.fx_end(it, r, &mut fx, budget)?;
                     let n = prims.len() as u64;
                     let ni = u64::from(f.ninputs);
                     pay_layout(budget, n.saturating_mul(2).saturating_add(ni))?;
@@ -419,12 +417,12 @@ impl View<'_> {
                     cur = cur.saturating_sub(s.area().saturating_mul(4));
                     depth = depth.saturating_sub(1);
                     row_len = row_len.max(rl);
-                    let out = fx.work.as_slice().last().map_or(PixelBox::EMPTY, |w| w.zone);
+                    let fin = crate::filter::final_of(&f, prims.len(), fx.work.as_slice(), outer);
                     work = work
                         .saturating_add(FE_WORK)
                         .saturating_add(crate::filter::region_work(n, ni))
                         .saturating_add(n.saturating_mul(crate::filter::LAYOUT_STEP))
-                        .saturating_add(crate::filter::work_of(prims, self.finputs, fx.work.as_slice(), out));
+                        .saturating_add(crate::filter::work_of(prims, self.finputs, fx.work.as_slice(), &fin));
                     continue;
                 }
                 ITEM_PUSH => {
@@ -1004,12 +1002,13 @@ impl View<'_> {
         let slots = rest.get_mut(..slots_len).ok_or_else(|| budget.too_large())?;
         let data = head.get_mut(t.range()).ok_or_else(|| budget.too_large())?;
         let stride = usize::try_from(t.b.width()).unwrap_or(0).saturating_mul(4);
+        let fin = crate::filter::final_of(&f, prims.len(), fx.work.as_slice(), outer);
         crate::filter::execute(
             prims,
             self.finputs,
             fx.work.as_slice(),
             crate::filter::Bufs { src, src_b: l.b, slots, slot_bytes: sb, rows },
-            crate::filter::Target { data, stride, b: t.b },
+            (crate::filter::Target { data, stride, b: t.b }, fin),
             budget,
         )?;
         Ok(outer)

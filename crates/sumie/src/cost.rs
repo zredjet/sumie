@@ -137,6 +137,9 @@ pub(crate) const BLUR_SUM: u64 = 12;
 pub(crate) const BLUR_OUT: u64 = 8;
 pub(crate) const MERGE_PIXEL: u64 = 16;
 pub(crate) const FILTER_PUT: u64 = 8;
+/// 局所の面の最後の写しの画素 1 つ：中心を局所へ写し、4 画素の重みを求めて f64 で混ぜる手間（4 画素を読む手間と置く手間は
+/// 別。仮。G で校正する。M4 の単位 D2b）。
+pub(crate) const FILTER_BILINEAR: u64 = 24;
 
 /// clip・mask の層 1 つ（幅 `w`・高さ `h`・1 画素 `bpp` バイト・画素ごと `per` の手間）：0 で埋める・行ごとの分・画素ごとの
 /// 分。全体の見積もり・範囲の見積もり・描く段が同じ式を払う（ADR-123）。

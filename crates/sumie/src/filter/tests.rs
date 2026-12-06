@@ -144,22 +144,46 @@ fn source_px(u: &PixelBox, x: i64, y: i64) -> [u8; 4] {
     [c(8), c(16), c(24), a]
 }
 
+/// 局所の面（局所 → 描く先 `r`・描く先 → 局所 `inv`・計画の描く先の要る範囲 `n`。M4 の単位 D2b）。
+#[derive(Debug, Clone, Copy)]
+struct Loc {
+    r: Transform,
+    inv: Transform,
+    n: PixelBox,
+}
+
 /// 鎖を要る範囲 `need` で描く（`wide` なら区域の前向きを幾何の決まった箱の全体から始める：中身の外の値は透明なので同じ画素に
 /// なるはず）。描く先は `need` の矩形。
 fn run(c: &Chain, u: PixelBox, need: PixelBox, wide: bool) -> Vec<u8> {
+    run_at(c, u, need, wide, None)
+}
+
+/// [`run`] の局所の面も描く形（`loc` があれば鎖は局所の画素で、`need` と描く先は描く座標系）。
+fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) -> Vec<u8> {
     let bp = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let mut prims = c.prims.clone();
     let n = prims.len();
-    // 計画：中身の要る範囲・区域・区画（要る範囲は filter の領域の全体）
+    // 計画：中身の要る範囲・区域・区画（要る範囲は filter の領域の全体。局所の面は計画の要る範囲を局所へ写したもの）
     let mut needs = vec![PixelBox::EMPTY; n];
-    backward(&prims, &c.inputs, c.fr, false, needs.as_mut_slice(), &bp).unwrap();
+    let plan_need = loc.map_or(c.fr, |l| local_need(l.n, &l.inv));
+    backward(&prims, &c.inputs, plan_need, false, needs.as_mut_slice(), &bp).unwrap();
     let src = if wide { GEOM } else { u };
     zones(&mut prims, &c.inputs, src, &needs, &bp).unwrap();
     let mut free: MVec<'_, u32> = MVec::with_capacity(&bp, 2 * n + 2).unwrap();
     let slots = assign_slots(&mut prims, &c.inputs, &mut free, &bp).unwrap();
     let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
-    let out = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
-    let f = PlanFilter { region: c.fr, out, prims: [0, n as u32], slots, ninputs: c.inputs.len() as u32 };
+    let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
+    let mut f = PlanFilter::EMPTY;
+    f.region = c.fr;
+    f.out = o;
+    f.prims = [0, n as u32];
+    f.slots = slots;
+    f.ninputs = c.inputs.len() as u32;
+    if let Some(l) = loc {
+        f.out = local_out(o, &l.r, l.n);
+        f.inv = l.inv;
+        f.local = 1;
+    }
     // 描く段：範囲の要る範囲と中身の層
     let mut work: MVec<'_, Work> = MVec::with_capacity(&b, n).unwrap();
     let s = region(&f, &prims, &c.inputs, need, &mut work, &b).unwrap();
@@ -176,18 +200,19 @@ fn run(c: &Chain, u: PixelBox, need: PixelBox, wide: bool) -> Vec<u8> {
     let mut rows = vec![0u64; (row_len * 2) as usize];
     let mut target = vec![0u8; (need.area() * 4) as usize];
     let stride = (need.width() * 4) as usize;
+    let fin = final_of(&f, n, work.as_slice(), need);
     execute(
         &prims,
         &c.inputs,
         work.as_slice(),
         Bufs { src: &src_px, src_b: s, slots: &mut slot_px, slot_bytes: slot_bytes as usize, rows: &mut rows },
-        Target { data: &mut target, stride, b: need },
+        (Target { data: &mut target, stride, b: need }, fin),
         &b,
     )
     .unwrap();
     // 払いは見積もりの式の内
     let spent = b.work();
-    let bound = work_of(&prims, &c.inputs, work.as_slice(), meet(work.as_slice()[n - 1].zone, need))
+    let bound = work_of(&prims, &c.inputs, work.as_slice(), &fin)
         + region_work(n as u64, c.inputs.len() as u64)
         + cost::ALLOC_STEP;
     assert!(spent <= bound, "払い {spent} > 式 {bound}");
@@ -377,6 +402,90 @@ fn blur_line_matches_the_kernel() {
                 *o = (*o).min(a);
             }
             assert_eq!(*g, want, "d {d} x {x}");
+        }
+    }
+}
+
+/// 回転・拡大の写し `r`（局所 → 描く先）と逆。
+fn rotation(deg: f64, s: f64, e: f64, f: f64) -> (Transform, Transform) {
+    let t = deg * crate::math::DEG_TO_RAD;
+    let (sn, cs) = (crate::math::sin(t), crate::math::cos(t));
+    let r = Transform { a: s * cs, b: s * sn, c: -s * sn, d: s * cs, e, f };
+    (r, r.invert().unwrap())
+}
+
+/// 局所の面（M4 の単位 D2b）：区域を広げた描画と同じで、描く座標系の範囲の描画は全体の描画の同じ矩形と同じ（双線形の 4 画素は
+/// 範囲から求めた局所の要る範囲の内）。払いは見積もりの式の内（[`run_at`]）。
+#[test]
+fn local_surfaces_match_regions() {
+    let mut r = Rng(0x00f1_17e2_d2b1_0001);
+    for case in 0..200 {
+        let c = random_chain(&mut r);
+        let u = bx(r.s(-16, 10), r.s(-16, 10), r.s(11, 46), r.s(11, 44));
+        let deg = [0.0, 13.0, 30.0, 45.0, 90.0, 137.5, 200.0, 311.0][r.i(8) as usize];
+        let s = [0.5, 0.8, 1.0, 1.3, 2.0][r.i(5) as usize];
+        let (rt, inv) = rotation(deg, s, r.s(-20, 20) as f64 + 0.25, r.s(-20, 20) as f64 - 0.5);
+        // 4 件に 1 件は直交でない R（斜め・一様でない拡大・頭打ちで縮めた辺の写し。D2b1 の 1 回目のレビュー）
+        let (rt, inv) = if case % 4 == 3 {
+            let k = [0.4, 1.2, -0.9, 3.5][r.i(4) as usize];
+            let sy = [0.5, 1.0, 1.7][r.i(3) as usize];
+            let m = Transform { a: rt.a, b: rt.b, c: rt.a * k + rt.c * sy, d: rt.b * k + rt.d * sy, e: rt.e, f: rt.f };
+            (m, m.invert().unwrap())
+        } else {
+            (rt, inv)
+        };
+        // 計画の描く先の要る範囲（領域を写した外接矩形より少し広い）
+        let full = expand(map_box(c.fr, &rt), 2, 2);
+        let loc = Loc { r: rt, inv, n: full };
+        let a = run_at(&c, u, full, false, Some(loc));
+        let w = run_at(&c, u, full, true, Some(loc));
+        assert!(a == w, "{case} 件目：区域を広げると画素が変わる");
+        for _ in 0..4 {
+            let x0 = r.s(full.x0, full.x1 - 1);
+            let y0 = r.s(full.y0, full.y1 - 1);
+            let need = bx(x0, y0, r.s(x0 + 1, full.x1), r.s(y0 + 1, full.y1));
+            let part = run_at(&c, u, need, false, Some(loc));
+            for y in need.y0..need.y1 {
+                for x in need.x0..need.x1 {
+                    let pa = (((y - need.y0) * need.width() as i64 + (x - need.x0)) * 4) as usize;
+                    let fa = (((y - full.y0) * full.width() as i64 + (x - full.x0)) * 4) as usize;
+                    assert_eq!(&part[pa..pa + 4], &a[fa..fa + 4], "{case} 件目 ({x}, {y}) 範囲 {need:?} {deg}° × {s}");
+                }
+            }
+        }
+    }
+}
+
+/// 局所の面の値：90° の回転（画素の中心が画素の中心へ写る）は、格子で求めた画素を並べ替えたものと同じ（双線形の重みが 1 と
+/// 0）。単位の写しは格子と同じ。
+#[test]
+fn local_surface_values() {
+    let mut r = Rng(0x00f1_17e2_d2b1_0002);
+    for case in 0..100 {
+        let c = random_chain(&mut r);
+        let u = bx(r.s(-16, 10), r.s(-16, 10), r.s(11, 46), r.s(11, 44));
+        let grid = run(&c, u, c.fr, false);
+        let at = |b: &PixelBox, v: &[u8], x: i64, y: i64| -> [u8; 4] {
+            if !holds(b, x, y) {
+                return [0; 4];
+            }
+            let i = (((y - b.y0) * b.width() as i64 + (x - b.x0)) * 4) as usize;
+            [v[i], v[i + 1], v[i + 2], v[i + 3]]
+        };
+        // 単位の写し
+        let id = Loc { r: Transform::IDENTITY, inv: Transform::IDENTITY, n: c.fr };
+        assert_eq!(run_at(&c, u, c.fr, false, Some(id)), grid, "{case} 件目：単位の写し");
+        // 90°：局所 (i, j) → 描く先 (h − 1 − j, i)（h は平行移動）
+        let h = 7i64;
+        let rt = Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: h as f64, f: 0.0 };
+        let inv = rt.invert().unwrap();
+        let full = map_box(c.fr, &rt);
+        let rot = run_at(&c, u, full, false, Some(Loc { r: rt, inv, n: full }));
+        for y in full.y0..full.y1 {
+            for x in full.x0..full.x1 {
+                let (i, j) = (y, h - 1 - x);
+                assert_eq!(at(&full, &rot, x, y), at(&c.fr, &grid, i, j), "{case} 件目 ({x}, {y})");
+            }
         }
     }
 }

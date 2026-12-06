@@ -1133,9 +1133,9 @@ fn thin_round_caps_dots_and_rotated_widths_follow_skia() {
     let n = PathNode { stroke_width: 0.88, flags: HAS_STROKE, ..node() };
     let (c30, s30) = (0.75f64.sqrt(), 0.5);
     let rot = Transform { a: c30, b: s30, c: -s30, d: c30, e: 0.0, f: 0.0 };
-    let m = stroke_mode(&n, &rot, 1.0);
+    let m = stroke_mode(&n, &rot, &DrawFrame::canvas(1.0));
     assert!(m.hair && (m.alpha - 0.982).abs() < 1e-3, "{}", m.alpha);
-    assert!(!stroke_mode(&PathNode { stroke_width: 0.91, ..n }, &rot, 1.0).hair);
+    assert!(!stroke_mode(&PathNode { stroke_width: 0.91, ..n }, &rot, &DrawFrame::canvas(1.0)).hair);
 }
 
 /// 横長の辺の多い形（1 本のパスの横縞と、細い線のハッチ）で、描く見積もりが範囲の見積もり（全体）から大きく離れない

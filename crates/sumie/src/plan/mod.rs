@@ -1180,6 +1180,12 @@ pub(crate) struct StrokeMode {
     pub(crate) dash_metric: Option<[f64; 4]>,
     /// 外形を作る座標系から描く座標系への最大の倍率
     pub(crate) sigma: f64,
+    /// 要素の座標系 → 外形を作る座標系（ユーザー単位で作る線は単位、描く座標系で作る線は描く変形。局所の面の中の
+    /// non-scaling の太い線は描く先（キャンバス）への変形。M4 の単位 D2b）
+    pub(crate) space: Transform,
+    /// 外形を作る座標系 → 描く座標系（ユーザー単位で作る線は描く変形、描く座標系で作る線は単位、局所の面の中の
+    /// non-scaling の太い線は描く先 → 局所）
+    pub(crate) back: Transform,
     /// 細い線：外形を作らず、区間ごとに Skia と同じ塗り方で 1 画素の線を太さの α で描く（継ぎ目を作らないので、角の外側が
     /// 欠け、鋭い角に miter の先が出ない。端は部分パスの最初と最後の区間を延ばす。Chrome・resvg と同じ。Chrome が枠の描き方で
     /// 描く rect は除く。ADR-103・ADR-183・ADR-184）
@@ -1189,7 +1195,9 @@ pub(crate) struct StrokeMode {
 /// 節の線の形を決める（`t` は描く座標系への変形）。描く座標系の太さが 1 画素以下の反エイリアスの線は細い線：外形を作らず、
 /// 区間ごとに Skia と同じ塗り方で太さの α で描く（Chrome・resvg の細い線と同じ。ADR-183。太さの測り方は ADR-106 (1)(a)）。
 /// 細い線の破線は要素の座標系の長さで区切る（ADR-107 (2)）。
-pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode {
+pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, f: &DrawFrame) -> StrokeMode {
+    let scale = f.scale;
+    let id = Transform::IDENTITY;
     let w = n.stroke_width;
     let aa = n.flags & CRISP == 0;
     // Chrome が Skia の枠の描き方で描く rect（角の丸みなし・miter で miterlimit ≥ √2・破線なし・non-scaling でない・軸に
@@ -1209,6 +1217,8 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode
             dash_metric: None,
             sigma: t.max_scale(),
             hair: false,
+            space: id,
+            back: *t,
         };
     }
     let hair = true;
@@ -1223,16 +1233,25 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode
                 dash_metric: None,
                 sigma: 1.0,
                 hair,
+                space: *t,
+                back: id,
             };
         }
+        // 局所の面の中は描く先（キャンバス）で外形を作って局所へ戻す（太さが描く先で一様。Chrome と同じ。D2b1 の 2 回目の
+        // レビュー）。細い線は局所の画素で描く
+        let dev = f.post.then(t);
+        let (space, back, sigma) =
+            if f.local && dev.finite() && f.back.finite() { (dev, f.back, f.back.max_scale()) } else { (*t, id, 1.0) };
         return StrokeMode {
             device: true,
             half: wd / 2.0,
             alpha: 1.0,
             dash_unit: scale,
             dash_metric: None,
-            sigma: 1.0,
+            sigma,
             hair: false,
+            space,
+            back,
         };
     }
     // 変形した太さの長さは Skia と同じく max(|x|, |y|) ＋ min(|x|, |y|) / 2 で測る（細い線にするかの判定と α の両方。
@@ -1257,6 +1276,8 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode
             dash_metric: metric,
             sigma: 1.0,
             hair,
+            space: *t,
+            back: id,
         };
     }
     StrokeMode {
@@ -1267,6 +1288,8 @@ pub(crate) fn stroke_mode(n: &PathNode, t: &Transform, scale: f64) -> StrokeMode
         dash_metric: None,
         sigma: t.max_scale(),
         hair: false,
+        space: id,
+        back: *t,
     }
 }
 
@@ -1295,7 +1318,7 @@ fn pen_of(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality) -> Pen {
         cap,
         join,
         miter_limit: n.miter_limit,
-        scale: if mode.device { 1.0 } else { t.max_scale() },
+        scale: if mode.device { mode.sigma } else { t.max_scale() },
         tol: q.tol,
         major: mode.hair,
     }
@@ -1305,27 +1328,49 @@ fn pen_of(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality) -> Pen {
 /// 見積もりの両方が使う。単位 2 のレビュー）。
 /// 描く先の座標系：キャンバスは倍率 `scale`（節の変形と外接矩形に掛ける）、pattern のタイルは中身 → 格子の変形 `pre`
 /// （`uniform` が偽。非スケーリングの線は pattern の中身にない：木を作る段が断る。C4）。
+/// filter の局所の面の中身（M4 の単位 D2b）は、局所の画素への変形 `pre`（`uniform` が偽。`scale` は外の枠のもの）。局所の面は
+/// `local` が真で、局所 → キャンバスの描く先の変形 `post` とその逆 `back`（入れ子は積。non-scaling の線の外形を描く先で
+/// 作る）と、面を作った filter の使いの変形 `base` とその局所の写し `base_map`（節の変形が `base` とビットで同じなら
+/// `base_map` をそのまま使う：D·T⁻¹·T の丸めの残りを入れない。D2b1 の 2 回目のレビュー）を持つ。ほかの枠の `post`・`back`・
+/// `base`・`base_map` は単位。
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawFrame {
     pub(crate) pre: Transform,
+    pub(crate) post: Transform,
+    pub(crate) back: Transform,
+    pub(crate) base: Transform,
+    pub(crate) base_map: Transform,
     pub(crate) scale: f64,
     pub(crate) uniform: bool,
+    pub(crate) local: bool,
 }
+
+impl crate::mem::Plain for DrawFrame {}
 
 impl DrawFrame {
     /// キャンバスの倍率 `s`。
     pub(crate) fn canvas(s: f64) -> DrawFrame {
-        DrawFrame { pre: Transform { a: s, b: 0.0, c: 0.0, d: s, e: 0.0, f: 0.0 }, scale: s, uniform: true }
+        let pre = Transform { a: s, b: 0.0, c: 0.0, d: s, e: 0.0, f: 0.0 };
+        DrawFrame { scale: s, uniform: true, ..DrawFrame::tile(pre) }
     }
 
-    /// タイルの格子（中身 → 格子の変形）。
+    /// タイルの格子と marker の中身（中身 → 描く先の変形 `pre`。倍率 1）。
     pub(crate) fn tile(pre: Transform) -> DrawFrame {
-        DrawFrame { pre, scale: 1.0, uniform: false }
+        let i = Transform::IDENTITY;
+        DrawFrame { pre, post: i, back: i, base: i, base_map: i, scale: 1.0, uniform: false, local: false }
     }
 
-    /// 節の変形（節 → 描く先）。キャンバスは倍率を掛けるだけ（値を変えない）。
+    /// 節の変形（節 → 描く先）。キャンバスは倍率を掛けるだけ（値を変えない）。局所の面は、面を作った使いの変形とビットで
+    /// 同じ変形をその局所の写しにする。
     pub(crate) fn place(&self, t: &Transform) -> Transform {
-        if self.uniform { t.scaled(self.scale) } else { self.pre.then(t) }
+        if self.uniform {
+            t.scaled(self.scale)
+        } else if self.local && *t == self.base {
+            self.base_map
+        } else {
+            self.pre.then(t)
+        }
     }
 
     /// 細い線を切るタイルの格子（ADR-186 (1)・ADR-204）：キャンバス（[`DrawFrame::canvas`]）は Chrome のタイル、pattern の
@@ -1552,14 +1597,14 @@ fn bound_node(
     let mut out = Bounds::default();
     let Some(t) = drawable(n, f) else { return Ok(out) };
     let need = area.need;
-    if off_need(n, &t, &stroke_mode(n, &t, f.scale), q, f, need) {
+    if off_need(n, &t, &stroke_mode(n, &t, f), q, f, need) {
         return Ok(out);
     }
     let path = tree.path(n);
     let has_fill = n.flags & HAS_FILL != 0;
     let has_stroke = n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0;
-    let mode = stroke_mode(n, &t, f.scale);
-    let stroke_space = if mode.device { t } else { Transform::IDENTITY };
+    let mode = stroke_mode(n, &t, f);
+    let stroke_space = mode.space;
     let sigma = mode.sigma;
     let pen = pen_of(n, &t, &mode, q);
     let reach_dev = if has_stroke { pen.half * sigma * reach_factor(&pen) } else { 0.0 };
@@ -1675,7 +1720,8 @@ fn bound_node(
             (0, 0)
         } else if n.path_length > 0.0 {
             // 要素の座標系で区切る細い線は、部分の数も要素の座標系の長さで決まる
-            let sig = if mode.device && mode.dash_metric.is_none() { t.max_scale() / mode.dash_unit } else { 1.0 };
+            let sig =
+                if mode.device && mode.dash_metric.is_none() { mode.space.max_scale() / mode.dash_unit } else { 1.0 };
             // 細い線は計画が倍を歩きの長さで決めうるので、その分の倍を掛ける（ADR-188 (3)）
             let slack = if hair { HAIR_PATH_LENGTH_SLACK } else { 1.0 };
             let all =
@@ -2038,13 +2084,11 @@ struct EstAt<'x> {
     outer: Option<usize>,
     active: &'x [PixelBox],
     ai: usize,
-    /// marker の中身（中の mask は頂点ごとに計画の mask の表に足す）
-    marker: bool,
 }
 
 /// marker の歩きの置き場の山（頂点・据える clip の矩形・その入れ子の積み上げ・段の伸ばす置き場と、型紙の印。C5・入れ子の
 /// marker）。
-fn marks_bytes(tot: &Totals, templates: u64, any: bool) -> u64 {
+fn marks_bytes(tot: &Totals, templates: u64, any: bool, fx_depth: u64) -> u64 {
     if !any {
         return 0;
     }
@@ -2054,6 +2098,7 @@ fn marks_bytes(tot: &Totals, templates: u64, any: bool) -> u64 {
         .saturating_add(g(tot.mark_rstack, 4))
         .saturating_add(g(tot.mark_steps, marks::MARK_STEP_BYTES))
         .saturating_add(templates)
+        .saturating_add(fx_depth.saturating_mul(fx::FRAME_BYTES))
 }
 
 /// 計画が仕事ごとに取る marker の歩きの置き場の容量（見積もりの山。積み上げの枠を小さくするため分ける）。
@@ -2106,7 +2151,7 @@ impl marks::MarkVisit for EstMarks<'_, '_, '_> {
         ai: &mut usize,
         _ctx: &crate::tree::MarkerUse,
     ) -> Result<(), Error> {
-        let mut st = EstAt { frame, area: self.area, outer: self.outer, active, ai: *ai, marker: true };
+        let mut st = EstAt { frame, area: self.area, outer: self.outer, active, ai: *ai };
         self.tree.est_op(op, &mut st, self.open, self.q, self.budget, self.tot, self.et)?;
         *ai = st.ai;
         Ok(())
@@ -2315,15 +2360,29 @@ fn plan_target(layers: &[PlanLayer]) -> (Option<usize>, PixelBox) {
 /// [`marks::active_rects_into`]。ADR-204）。
 fn active_rects<'b>(
     ops: &[Op],
-    nodes: &[PathNode],
+    tree: &Tree,
     f: &DrawFrame,
     need: PixelBox,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, PixelBox>, Error> {
     let mut out: MVec<'b, PixelBox> = MVec::new(budget);
     let mut stack: MVec<'_, u32> = MVec::new(budget);
-    marks::active_rects_into(ops, nodes, f, need, &mut out, &mut stack, budget)?;
+    let mut frames = fx_frames(tree, budget)?;
+    marks::active_rects_into(ops, tree, f, need, (&mut out, &mut stack, &mut frames), budget)?;
     Ok(out)
+}
+
+/// 据える clip の矩形を求める間の枠の積み上げ（filter の局所の面の FB で外の枠を積む。容量は [`Tree::fx_depth`]。M4 の単位
+/// D2b）。
+fn fx_frames<'b>(tree: &Tree, budget: &'b Budget<'b>) -> Result<MVec<'b, DrawFrame>, Error> {
+    MVec::with_capacity(budget, tree.fx_depth())
+}
+
+impl Tree {
+    /// filter の層の枠の積み上げの容量：層の深さ（FB を数える）。filter の使いのない木は 0（M4 の単位 D2b）。
+    pub(super) fn fx_depth(&self) -> usize {
+        if self.fuses.is_empty() { 0 } else { self.group_depth as usize }
+    }
 }
 
 /// 群の層の和の上限：下の層が群ならその上限、clip・mask の層ならその矩形（ADR-124）。
@@ -2642,7 +2701,12 @@ impl Tree {
                 .saturating_add(tile_tables)
                 .saturating_add(est_tables)
                 // marker の歩きの置き場（見積もりの段が伸ばすものと、計画が前もって取るもの。型紙の印。C5・入れ子の marker）
-                .saturating_add(marks_bytes(&tot, self.templates.len() as u64, !self.markers.is_empty()))
+                .saturating_add(marks_bytes(
+                    &tot,
+                    self.templates.len() as u64,
+                    !self.markers.is_empty(),
+                    self.fx_depth() as u64,
+                ))
                 .saturating_add(dep_bytes)
                 .saturating_add(order_bytes)
                 .saturating_add(tile_peak)
@@ -2709,29 +2773,32 @@ impl Tree {
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
         let EstJob { ops: job_ops, frame, area, outer, fx_caps } = job;
-        // 今の描く先の箱（filter の層の中は中身の要る範囲。M4 の単位 D2）
-        let mut area = area;
+        // 今の描く先の箱と枠（filter の層の中は中身の要る範囲。局所の面の中は局所の画素の枠。M4 の単位 D2）
+        let (mut area, mut frame) = (area, frame);
         let est_budget = budget_ref(budget);
         let mut open: MVec<'_, EstLayer> = MVec::with_capacity(est_budget, self.group_depth as usize)?;
-        let nodes = self.nodes.as_slice();
         // 据える clip の被覆の矩形の元（計画と同じに前もってなめる。ADR-131）
-        let active = active_rects(job_ops, nodes, &frame, area.need, est_budget)?;
+        let active = active_rects(job_ops, self, &frame, area.need, est_budget)?;
         let mut ai = 0usize;
-        // 並びの 1 つごとの分と、marker の歩きの置き場（5 つ）を仕事ごとに 1 度取る分（型紙の印は 0 で埋める。C5・入れ子の marker）
+        // 並びの 1 つごとの分と、marker の歩きの置き場（5 つと、filter の使いがあれば枠の積み上げ。M4 の単位 D2b）を仕事ごとに
+        // 1 度取る分（型紙の印は 0 で埋める。C5・入れ子の marker）。据える clip の矩形を求める間の枠の積み上げも、filter の使いが
+        // あれば仕事ごとに 1 度取る（D2b1 の 1 回目のレビュー）
         let any = !self.markers.is_empty();
+        let fx_alloc = u64::from(self.fx_depth() > 0);
         tot.plan_work = tot
             .plan_work
             .saturating_add((job_ops.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2)))
+            .saturating_add(cost::ALLOC_STEP.saturating_mul(fx_alloc))
             .saturating_add(if any {
                 cost::ALLOC_STEP
-                    .saturating_mul(5)
+                    .saturating_mul(fx_alloc.saturating_add(5))
                     .saturating_add(cost::fill(self.templates.len() as u64))
                     .saturating_add(cost::OP_STEP)
             } else {
                 0
             });
         tot.active_rects = active.len() as u64;
-        let mut mbufs = marks::MarkBufs::new(est_budget, [0; 4], self.templates.len(), any)?;
+        let mut mbufs = marks::MarkBufs::new(est_budget, [0; 4], self.templates.len(), any, self.fx_depth())?;
         let mut efx = fx::EstFx::new(fx_caps, self.group_depth as usize, !self.fuses.is_empty(), est_budget)?;
         // 据える被覆ごとの、矩形の並びと入れ子の積み上げに積む分（C2b-A・C2c の 2 回目のレビュー）
         tot.plan_work = tot.plan_work.saturating_add((active.len() as u64).saturating_mul(
@@ -2751,14 +2818,14 @@ impl Tree {
             }
             // filter の層（計画と同じ歩き。M4 の単位 D2）
             if op.kind == OP_FILTER_BEGIN {
-                area = self.est_fx_begin(op, &frame, area, &mut efx, &mut open, tot, budget)?;
+                (area, frame) = self.est_fx_begin(op, &frame, area, &mut efx, &mut open, tot, budget)?;
                 continue;
             }
             if op.kind == OP_FILTER_END {
-                area = self.est_fx_end(&frame, area, &mut efx, &mut open, tot, budget)?;
+                (area, frame) = self.est_fx_end(&frame, area, &mut efx, &mut open, tot, budget)?;
                 continue;
             }
-            let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai, marker: false };
+            let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai };
             self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
             ai = at.ai;
         }
@@ -2791,8 +2858,9 @@ impl Tree {
             OP_PAINT | OP_CLIP_PAINT => {}
             _ => {
                 est_effect(op, open, tot, st.active, &mut st.ai)?;
-                // タイルの中身の mask は仕事ごとに、marker の中身の mask は頂点ごとに足す（C4・C5）
-                if op.kind == OP_MASK_BEGIN && (outer.is_some() || st.marker) {
+                // 描く枠が一様でない（タイルの中身・marker の中身・filter の局所の面の中）mask は、仕事ごと・頂点ごと・使いごとに
+                // 足す（C4・C5・M4 の単位 D2b）
+                if op.kind == OP_MASK_BEGIN && !frame.uniform {
                     tot.tile_masks = tot.tile_masks.saturating_add(1);
                     tot.plan_work = tot.plan_work.saturating_add(
                         cost::OP_STEP.saturating_mul(8).saturating_add(push_cost(size_of::<PlanMask>() as u64)),
@@ -2921,7 +2989,8 @@ impl Tree {
         b: &Budget<'_>,
     ) -> Result<(), Error> {
         // marker の歩きの置き場（見積もりの山の容量で仕事ごとに 1 度取る。C5・入れ子の marker）
-        let mut mbufs = marks::MarkBufs::new(budget_ref(b), caps, self.templates.len(), !self.markers.is_empty())?;
+        let mut mbufs =
+            marks::MarkBufs::new(budget_ref(b), caps, self.templates.len(), !self.markers.is_empty(), self.fx_depth())?;
         for op in job.ops {
             b.spend(cost::OP_STEP)?;
             // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。見積もりと同じ歩き。C5・入れ子の marker）
@@ -2932,11 +3001,11 @@ impl Tree {
             }
             // filter の層（見積もりと同じ歩き。M4 の単位 D2）
             if op.kind == OP_FILTER_BEGIN {
-                job.area = self.plan_fx_begin(cx, op, &job.frame, job.area, b)?;
+                (job.area, job.frame) = self.plan_fx_begin(cx, op, &job.frame, job.area, b)?;
                 continue;
             }
             if op.kind == OP_FILTER_END {
-                job.area = self.plan_fx_end(cx, &job.frame, job.area, b)?;
+                (job.area, job.frame) = self.plan_fx_end(cx, &job.frame, job.area, b)?;
                 continue;
             }
             let mut st =
@@ -2969,8 +3038,9 @@ impl Tree {
             OP_PAINT | OP_CLIP_PAINT => {}
             _ => {
                 plan_effect(op, &mut *cx.items, &mut *cx.layers, st.active, &mut st.ai)?;
-                // タイルの中身・marker の中身の mask は描く先の座標系の領域で（番号を付け替える。C4・C5）
-                if op.kind == OP_MASK_BEGIN && (st.tile.is_some() || st.ctx.is_some()) {
+                // 描く枠が一様でない（タイルの中身・marker の中身・filter の局所の面の中）mask は描く先の座標系の領域で（番号を
+                // 付け替える。C4・C5・M4 の単位 D2b）
+                if op.kind == OP_MASK_BEGIN && !st.frame.uniform {
                     let at = u32::try_from(cx.masks.len()).map_err(|_| b.too_large())?;
                     cx.masks.push(plan_mask(self.masks.as_slice().get(op.a as usize), &st.frame, b)?)?;
                     if let Some(it) = cx.items.as_mut_slice().last_mut() {
@@ -2985,7 +3055,7 @@ impl Tree {
         let under = op.kind == OP_PAINT && cx.layers.last().is_some_and(|l| l.effect == 2);
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
-        let mode = stroke_mode(n, &t, st.frame.scale);
+        let mode = stroke_mode(n, &t, &st.frame);
         if off_need(n, &t, &mode, q, &st.frame, st.area.need) {
             return Ok(());
         }
@@ -3245,7 +3315,7 @@ impl Tree {
         };
         let root = job == 0 && root_layer(self);
         // 据える clip の被覆の矩形の元（見積もりと同じに前もってなめる。ADR-131）
-        let active = active_rects(job_ops, self.nodes.as_slice(), &frame, area.need, budget_ref(b))?;
+        let active = active_rects(job_ops, self, &frame, area.need, budget_ref(b))?;
         let item_start = u32::try_from(cx.items.len()).map_err(|_| b.too_large())?;
         // 根の層は描く木の要る範囲の全体（キャンバス）
         if root {
@@ -4202,8 +4272,9 @@ fn stroke_edges(
 ) -> Result<(), Error> {
     let device = mode.device;
     let pen = pen_of(n, t, mode, q);
-    // 外形を作る座標系：ふつうはユーザー単位（描く座標系へは t）、non-scaling と細い線は描く座標系（そのまま）
-    let to_dev = if device { Transform::IDENTITY } else { *t };
+    // 外形を作る座標系：ふつうはユーザー単位（描く座標系へは t）、non-scaling と細い線は描く座標系（そのまま）。局所の面の中の
+    // non-scaling の太い線は描く先（キャンバス）で作り、局所へ戻す（[`StrokeMode::back`]）
+    let to_dev = mode.back;
     let reach = pen.half * mode.sigma * reach_factor(&pen);
     let path = tree.path(n);
     let dashes_src = tree.dash_list(n);
@@ -4297,7 +4368,7 @@ fn stroke_edges(
     let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
     // round の継ぎ目の点の残り：制御多角形の曲がる角の和から、見積もりと同じ式で（区間ごとに払う）
     // （滑らかな点の外側は継ぎ目の形に依らず円弧なので、どの継ぎ目でも求める。ADR-101）
-    let stroke_space = if device { *t } else { Transform::IDENTITY };
+    let stroke_space = mode.space;
     let mut turn = Turning::default();
     for seg in path.segments() {
         budget.spend(cost::TURN_SEGMENT)?;
@@ -4307,10 +4378,10 @@ fn stroke_edges(
     let round_left = &mut round_left;
     subpaths(path, t, Flat::Tol(q.tol), reach, poly, Some(&stroke_space), budget, &mut |line, closed| {
         if device {
-            // non-scaling と細い線は描く座標系の点にしてから線を作る（印はそのまま）
+            // non-scaling と細い線は外形を作る座標系の点にしてから線を作る（印はそのまま）
             devbuf.clear();
             for (i, &p) in line.pts.iter().enumerate() {
-                devbuf.push_flag(t.apply(p), line.flag_at(i))?;
+                devbuf.push_flag(stroke_space.apply(p), line.flag_at(i))?;
             }
             stroke_one(
                 devbuf.view(),

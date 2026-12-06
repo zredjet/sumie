@@ -9,7 +9,7 @@
 //!   （1 つの道の上で同じ型紙は 1 度だけ。終わりを保つ。層の深さは平らにする段が型紙の深さの総和で抑える）
 //! - 計画は歩きの手間を払い、見積もりは同じ量を計画の手間に足す（[`MarkVisit`]）
 
-use super::{DrawFrame, node_box, push_cost};
+use super::{DrawFrame, fx, node_box, push_cost};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -20,7 +20,7 @@ use crate::tree::marker::{VERTEX_END, VERTEX_MID, VERTEX_START, Vertex, marker_s
 use crate::tree::{
     CTX_NONE, CTX_OUTER_FILL, CTX_OUTER_STROKE, MarkerUse, NON_SCALING, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN,
     OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_SET, OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER,
-    OP_MASK_BEGIN, OP_MASK_END, Op, PathNode, Tree,
+    OP_MASK_BEGIN, OP_MASK_END, Op, Tree,
 };
 use crate::xml::NONE;
 
@@ -68,11 +68,21 @@ pub(super) struct MarkBufs<'b> {
     pub(super) steps: MVec<'b, MarkStep>,
     /// 型紙ごとの、いまなめているかの印（輪で降りない。型紙の数）
     pub(super) on: MVec<'b, u8>,
+    /// 据える clip の矩形を求める間の枠の積み上げ（filter の局所の面。容量は層の深さで、filter の使いのない木は取らない。
+    /// M4 の単位 D2b）
+    pub(super) frames: MVec<'b, DrawFrame>,
 }
 
 impl<'b> MarkBufs<'b> {
-    /// 置き場を取る（容量は見積もりの山。見積もりは 0 から伸ばす）。`templates` は型紙の数。
-    pub(super) fn new(b: &'b Budget<'b>, caps: [usize; 4], templates: usize, any: bool) -> Result<MarkBufs<'b>, Error> {
+    /// 置き場を取る（容量は見積もりの山。見積もりは 0 から伸ばす）。`templates` は型紙の数、`fx_depth` は枠の積み上げの
+    /// 容量（filter の使いのない木と marker のない木は 0）。
+    pub(super) fn new(
+        b: &'b Budget<'b>,
+        caps: [usize; 4],
+        templates: usize,
+        any: bool,
+        fx_depth: usize,
+    ) -> Result<MarkBufs<'b>, Error> {
         let [v, r, s, st] = caps;
         let mut on = MVec::with_capacity(b, if any { templates } else { 0 })?;
         if any {
@@ -84,6 +94,7 @@ impl<'b> MarkBufs<'b> {
             rstack: MVec::with_capacity(b, s)?,
             steps: MVec::with_capacity(b, st)?,
             on,
+            frames: MVec::with_capacity(b, if any { fx_depth } else { 0 })?,
         })
     }
 }
@@ -139,17 +150,20 @@ fn resolve(u: &MarkerUse, outer: Option<&MarkerUse>) -> MarkerUse {
 /// 入れ子の積み上げ。[`super::active_rects`] もこれを呼ぶ。払うのは並びの 1 つごとの OP_STEP と push）。filter の層の中
 /// （[`OP_FILTER_BEGIN`] から [`OP_FILTER_END`] まで）は要る範囲を幾何の決まった箱にする：中の要る範囲は filter の層の中身の
 /// 要る範囲で、計画と見積もりはそれを中身の層の上限（据える被覆の矩形を切る描く先の上限）にするので、矩形は同じになる
-/// （外の要る範囲で切ると、filter の層の中の被覆が欠ける。ADR-204・M4 の単位 D2）。
+/// （外の要る範囲で切ると、filter の層の中の被覆が欠ける。ADR-204・M4 の単位 D2）。局所の面の中の節は局所の画素の枠で
+/// 求める（FB で外の枠を `frames` に積み、FE で戻す。払いは [`fx::fx_geo`] の分を足す。M4 の単位 D2b）。
 pub(super) fn active_rects_into(
     ops: &[Op],
-    nodes: &[PathNode],
+    tree: &Tree,
     f: &DrawFrame,
     need: PixelBox,
-    out: &mut MVec<'_, PixelBox>,
-    stack: &mut MVec<'_, u32>,
+    (out, stack, frames): (&mut MVec<'_, PixelBox>, &mut MVec<'_, u32>, &mut MVec<'_, DrawFrame>),
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     stack.clear();
+    frames.clear();
+    let nodes = tree.nodes.as_slice();
+    let mut f = *f;
     let geom = PixelBox {
         x0: (crate::geom::flatten::BOX as i64).saturating_neg(),
         y0: (crate::geom::flatten::BOX as i64).saturating_neg(),
@@ -160,8 +174,17 @@ pub(super) fn active_rects_into(
     for op in ops {
         budget.spend(cost::OP_STEP)?;
         match op.kind {
-            OP_FILTER_BEGIN => fx = fx.saturating_add(1),
-            OP_FILTER_END => fx = fx.saturating_sub(1),
+            OP_FILTER_BEGIN => {
+                fx = fx.saturating_add(1);
+                frames.push(f)?;
+                f = fx::fx_geo(tree.fuses.as_slice(), op.a, &f, budget)?.frame(&f);
+            }
+            OP_FILTER_END => {
+                fx = fx.saturating_sub(1);
+                if let Some(p) = frames.pop() {
+                    f = p;
+                }
+            }
             OP_CLIP_BEGIN if op.a == crate::tree::CLIP_BEGIN_SET => {
                 stack.push(u32::try_from(out.len()).unwrap_or(u32::MAX))?;
                 out.push(PixelBox::EMPTY)?;
@@ -175,7 +198,7 @@ pub(super) fn active_rects_into(
                     && let Some(r) = out.as_mut_slice().get_mut(top as usize)
                     && let Some(n) = nodes.get(op.a as usize)
                 {
-                    *r = r.union(&node_box(n, f, 0.0, if fx > 0 { geom } else { need }));
+                    *r = r.union(&node_box(n, &f, 0.0, if fx > 0 { geom } else { need }));
                 }
             }
             _ => {}
@@ -226,7 +249,7 @@ impl Tree {
                         self.push_mark(o.a, &top.run, Some(&top.ctx), bufs, v, b)?;
                         continue;
                     }
-                    let frame = DrawFrame { pre: top.run, scale, uniform: false };
+                    let frame = DrawFrame { scale, ..DrawFrame::tile(top.run) };
                     let active = bufs.rects.as_slice().get(top.a0 as usize..top.a1 as usize).unwrap_or(&[]);
                     let mut ai = top.ai as usize;
                     v.op(&o, frame, active, &mut ai, &top.ctx)?;
@@ -290,9 +313,16 @@ impl Tree {
                 let start = tp.ops[0] as usize;
                 let end = start.saturating_add(tp.ops[1] as usize);
                 let tops = ops.get(start..end).unwrap_or(&[]);
-                let frame = DrawFrame { pre, scale, uniform: false };
+                let frame = DrawFrame { scale, ..DrawFrame::tile(pre) };
                 let a0 = bufs.rects.len();
-                active_rects_into(tops, nodes, &frame, v.need(), &mut bufs.rects, &mut bufs.rstack, b)?;
+                active_rects_into(
+                    tops,
+                    self,
+                    &frame,
+                    v.need(),
+                    (&mut bufs.rects, &mut bufs.rstack, &mut bufs.frames),
+                    b,
+                )?;
                 let a1 = bufs.rects.len();
                 v.shared(active_rects_work(tops.len(), a1.saturating_sub(a0)));
                 if let Some(x) = bufs.on.as_mut_slice().get_mut(rec.template as usize) {

@@ -56,18 +56,38 @@ const GEOM: PixelBox = PixelBox { x0: -(BOX as i64), y0: -(BOX as i64), x1: BOX 
 
 /// 計画の filter の使い 1 つ（`Plan::filters`。`ITEM_FILTER_BEGIN`・`ITEM_FILTER_END` の `edges[0]`）。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PlanFilter {
-    /// filter の領域（描く座標系の画素。空なら何も描かない）
+    /// filter の領域（プリミティブの座標系の画素：格子なら描く座標系、局所の面なら局所の画素。空なら何も描かない）
     pub(crate) region: PixelBox,
-    /// 出力の矩形（最後のプリミティブの区域 ∩ 群の上限。`ITEM_FILTER_END` の矩形と同じ）
+    /// 出力の矩形（描く座標系の画素。格子なら最後のプリミティブの区域、局所の面なら区域を 1 画素広げて描く先へ写した外接
+    /// 矩形 ∩ 外の要る範囲。どちらも ∩ 群の上限。`ITEM_FILTER_END` の矩形と同じ）
     pub(crate) out: PixelBox,
+    /// 局所の面の、描く座標系 → 局所の画素の変形（R⁻¹。格子なら単位の変形）
+    pub(crate) inv: Transform,
     /// プリミティブの範囲（`Plan::fprims` の始めと数）
     pub(crate) prims: [u32; 2],
     /// 区画の数
     pub(crate) slots: u32,
     /// 入力の数の和（範囲の見積もりと描く段の手間の式。入力の表を数え直さない）
     pub(crate) ninputs: u32,
+    /// 局所の面（回転・斜めの下。ADR-198 (4)(a)・M4 の単位 D2b）なら 1
+    pub(crate) local: u32,
+    pub(crate) pad: u32,
+}
+
+impl PlanFilter {
+    /// 空の filter（何も描かない）。
+    pub(crate) const EMPTY: PlanFilter = PlanFilter {
+        region: PixelBox::EMPTY,
+        out: PixelBox::EMPTY,
+        inv: Transform::IDENTITY,
+        prims: [0; 2],
+        slots: 0,
+        ninputs: 0,
+        local: 0,
+        pad: 0,
+    };
 }
 
 impl Plain for PlanFilter {}
@@ -208,6 +228,53 @@ fn box_d(s: f64) -> u32 {
     let s = crate::math::min(s, MAX_SIGMA);
     let d = (s * 3.0 * (2.0 * core::f64::consts::PI).sqrt() / 4.0 + 0.5).floor();
     if d > 0.0 { d as u32 } else { 0 }
+}
+
+/// 画素の箱 `b` を変形 `m` で写した 4 隅の外接矩形を外へ丸め、幾何の決まった箱で切る（空は空。写した座標が有限でなければ
+/// 幾何の箱：大きい方へ倒す。局所の面の要る範囲・格子・出力の矩形。M4 の単位 D2b）。4 隅は (x0, y0)・(x1, y0)・(x0, y1)・
+/// (x1, y1) の順に写し、最小と最大はその順にとる。
+pub(crate) fn map_box(b: PixelBox, m: &Transform) -> PixelBox {
+    if b.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let (x0, y0, x1, y1) = (b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64);
+    let ps = [
+        m.apply(crate::geom::Point { x: x0, y: y0 }),
+        m.apply(crate::geom::Point { x: x1, y: y0 }),
+        m.apply(crate::geom::Point { x: x0, y: y1 }),
+        m.apply(crate::geom::Point { x: x1, y: y1 }),
+    ];
+    if !ps.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return GEOM;
+    }
+    let (mut lx, mut ly, mut hx, mut hy) = (ps[0].x, ps[0].y, ps[0].x, ps[0].y);
+    for p in ps.iter().skip(1) {
+        lx = crate::math::min(lx, p.x);
+        ly = crate::math::min(ly, p.y);
+        hx = crate::math::max(hx, p.x);
+        hy = crate::math::max(hy, p.y);
+    }
+    let lim = |v: f64| crate::math::clamp(v, -BOX, BOX);
+    norm(PixelBox {
+        x0: lim(lx).floor() as i64,
+        y0: lim(ly).floor() as i64,
+        x1: lim(hx).ceil() as i64,
+        y1: lim(hy).ceil() as i64,
+    })
+}
+
+/// 局所の面の要る範囲：描く座標系の要る範囲 `n` を描く先 → 局所の変形 `inv` で写した外接矩形を 1 画素広げ、幾何の箱で切る
+/// （最後の写しの双線形が読む 4 画素はみなこの内。範囲について単調。M4 の単位 D2b）。
+pub(crate) fn local_need(n: PixelBox, inv: &Transform) -> PixelBox {
+    meet(expand(map_box(n, inv), 1, 1), GEOM)
+}
+
+/// 局所の面の出力の矩形：最後の区域 `zone`（局所の画素）を 1 画素広げて局所 → 描く先の変形 `r` で写した外接矩形 ∩ 外の要る
+/// 範囲 `need`（双線形で 0 でない値を持ちうる描く先の画素はみなこの内。M4 の単位 D2b）。余白は描く先で 0.5·σ_min(R) 画素
+/// なので、R の条件数が 10¹¹ を超えるほどの斜め（頭打ちの後でも skewX(89.9999…°) の類）では丸めの誤差が余白を超え、端の
+/// 薄い画素を落としうる（出力の矩形は計画が決めるので、全体と範囲で同じ。D2b1 の 2 回目のレビューの軽微）。
+pub(crate) fn local_out(zone: PixelBox, r: &Transform, need: PixelBox) -> PixelBox {
+    meet(map_box(expand(zone, 1, 1), r), need)
 }
 
 /// ユーザー単位の矩形 [x0, y0, x1, y1] を、軸に平行な変形 `m`（線形の部分は a・d だけ）で画素へ写して外へ丸め、幾何の決まった
@@ -729,7 +796,8 @@ pub(crate) struct Work {
 impl Plain for Work {}
 
 /// 範囲の要る範囲：filter の外の今の要る範囲 `outer` から、プリミティブごとの要る範囲と区域を `work` に求め（計画の区域との
-/// 交わり。範囲について単調）、中身に要る範囲（filter の領域で切らない）を返す。`work` の容量はプリミティブの数以上。
+/// 交わり。範囲について単調）、中身に要る範囲（filter の領域で切らない）を返す。`work` の容量はプリミティブの数以上。局所の
+/// 面は、出力の矩形との交わりを局所の画素へ写す（[`local_need`]）。
 pub(crate) fn region(
     f: &PlanFilter,
     prims: &[PlanPrim],
@@ -743,6 +811,12 @@ pub(crate) fn region(
         work.push(Work { need: PixelBox::EMPTY, zone: PixelBox::EMPTY, mid: PixelBox::EMPTY })?;
     }
     let need = meet(outer, f.out);
+    let need = if f.local != 0 {
+        budget.spend(LOCAL_MAP)?;
+        local_need(need, &f.inv)
+    } else {
+        need
+    };
     let src = backward(prims, inputs, need, true, work.as_mut_slice(), budget)?;
     for (p, w) in prims.iter().zip(work.as_mut_slice()) {
         budget.spend(cost::FILTER_ZONE)?;
@@ -752,11 +826,15 @@ pub(crate) fn region(
     Ok(norm(src))
 }
 
-/// [`region`] の手間の上限（プリミティブ `n` 個・入力 `inputs` 個）。
+/// 局所の面の要る範囲を写す手間（[`local_need`]）。
+const LOCAL_MAP: u64 = cost::OP_STEP * 4;
+
+/// [`region`] の手間の上限（プリミティブ `n` 個・入力 `inputs` 個。局所の面の写しを含む）。
 pub(crate) const fn region_work(n: u64, inputs: u64) -> u64 {
     n.saturating_mul(push_cost(WORK_BYTES).saturating_add(cost::FILTER_ZONE.saturating_mul(2)))
         .saturating_add(inputs.saturating_mul(cost::FILTER_ZONE))
         .saturating_add(cost::OP_STEP)
+        .saturating_add(LOCAL_MAP)
 }
 
 /// プリミティブごとの区域とぼかしの x の段の区域の置き場（描く段は [`Work`] の並び、見積もりは計画のプリミティブそのもの）。
@@ -834,9 +912,25 @@ const fn blur_line_work(n_in: u64, n_out: u64, rc: u64) -> u64 {
         .saturating_add(n_out.saturating_mul(cost::BLUR_OUT))
 }
 
+/// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形で引く）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Final {
+    pub(crate) out: PixelBox,
+    pub(crate) inv: Option<Transform>,
+}
+
+/// filter `f` の最後の写し（格子なら最後のプリミティブの区域 `work`、局所の面なら出力の矩形 ∩ 外の要る範囲 `outer`）。
+pub(crate) fn final_of<Z: ZoneArr + ?Sized>(f: &PlanFilter, n: usize, work: &Z, outer: PixelBox) -> Final {
+    if f.local != 0 {
+        return Final { out: meet(f.out, outer), inv: Some(f.inv) };
+    }
+    let out = n.checked_sub(1).map_or(PixelBox::EMPTY, |l| work.zm(l).0);
+    Final { out, inv: None }
+}
+
 /// プリミティブを求めて最後の値を下の層へ写す手間（範囲の見積もりと全体の見積もりが同じ式を払う。描く段はこの内で払う）。
-/// `out` は最後の写しの矩形（最後の区域 ∩ 下の層の矩形の上限）。
-pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], work: &Z, out: PixelBox) -> u64 {
+/// `fin` は最後の写し（矩形は下の層の矩形と交わる前のもの）。
+pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], work: &Z, fin: &Final) -> u64 {
     let mut total = 0u64;
     for (i, p) in prims.iter().enumerate() {
         total = total.saturating_add(cost::OP_STEP);
@@ -900,15 +994,20 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
             _ => {}
         }
     }
-    // 最後の写し（sRGB に戻して 1 度だけ丸める）
+    // 最後の写し（sRGB に戻して 1 度だけ丸める。局所の面は 4 画素を読んで双線形で混ぜる）
+    let out = fin.out;
     if let Some(l) = prims.last()
         && !out.is_empty()
     {
         let rc = read_cost(l.vbase, l.vlinear, 0);
+        let per = match fin.inv {
+            Some(_) => rc.saturating_mul(4).saturating_add(cost::FILTER_BILINEAR),
+            None => rc,
+        };
         total = total
             .saturating_add(cost::FILTER_READER)
             .saturating_add(out.height().saturating_mul(cost::OP_STEP))
-            .saturating_add(out.area().saturating_mul(rc.saturating_add(cost::FILTER_PUT)));
+            .saturating_add(out.area().saturating_mul(per.saturating_add(cost::FILTER_PUT)));
     }
     total
 }
@@ -987,8 +1086,11 @@ fn convert(u: f64, k: u8) -> f64 {
 
 /// f64 の 0〜255 を 0〜`hi` の整数に丸める（四捨五入）。
 fn round8(v: f64, hi: u8) -> u8 {
-    let r = crate::math::clamp(v.round(), 0.0, f64::from(hi));
-    if r.is_nan() { 0 } else { r as u8 }
+    // NaN は 0（`math::clamp` は NaN を上の端にする。D2b1 の 1 回目のレビュー）
+    if v.is_nan() {
+        return 0;
+    }
+    crate::math::clamp(v.round(), 0.0, f64::from(hi)) as u8
 }
 
 /// 遅れた値を読み手の色の空間で読む口。
@@ -1284,14 +1386,14 @@ fn blur_line(
     Ok(())
 }
 
-/// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の区域）。
-/// 払いは [`work_of`] の内。
+/// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の写しの
+/// 矩形 `fin`）。払いは [`work_of`] の内。
 pub(crate) fn execute(
     prims: &[PlanPrim],
     inputs: &[u32],
     work: &[Work],
     bufs: Bufs<'_>,
-    t: Target<'_>,
+    (t, fin): (Target<'_>, Final),
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let Bufs { src, src_b, slots, slot_bytes: sb, rows } = bufs;
@@ -1404,22 +1506,67 @@ pub(crate) fn execute(
     }
     // 最後の写し（sRGB の乗算済み 8 ビットに 1 度だけ丸める。下の層はまだ透明。ADR-198 (1)(d)）
     let Some(last) = prims.len().checked_sub(1) else { return Ok(()) };
-    let out = meet(work.get(last).map_or(PixelBox::EMPTY, |w| w.zone), t.b);
+    let out = meet(fin.out, t.b);
     if out.is_empty() {
         return Ok(());
     }
     let (view, _) = split_slots(slots, NO_SLOT, sb);
     let rd = Reader::new(prims, work, own_value(prims, last), 0, srcv, &view);
     budget.spend(cost::FILTER_READER)?;
+    let Some(inv) = fin.inv else {
+        for y in out.y0..out.y1 {
+            budget.spend(cost::OP_STEP)?;
+            let mut pay = Payer::new(budget, out.width(), rd.cost().saturating_add(cost::FILTER_PUT));
+            for x in out.x0..out.x1 {
+                pay.step()?;
+                put(t.data, &t.b, t.stride, x, y, rd.q8(x, y));
+            }
+        }
+        return Ok(());
+    };
+    // 局所の面：最後の区域の外は透明として 4 画素を読み、双線形で混ぜる（M4 の単位 D2b。ADR-198 (4)(a)）
+    let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
+    let per = rd.cost().saturating_mul(4).saturating_add(cost::FILTER_BILINEAR).saturating_add(cost::FILTER_PUT);
     for y in out.y0..out.y1 {
         budget.spend(cost::OP_STEP)?;
-        let mut pay = Payer::new(budget, out.width(), rd.cost().saturating_add(cost::FILTER_PUT));
+        let mut pay = Payer::new(budget, out.width(), per);
         for x in out.x0..out.x1 {
             pay.step()?;
-            put(t.data, &t.b, t.stride, x, y, rd.q8(x, y));
+            put(t.data, &t.b, t.stride, x, y, bilinear(&rd, &zone, &inv, x, y));
         }
     }
     Ok(())
+}
+
+/// 局所の面の最後の写しの画素 (x, y)：中心を `inv` で局所へ写した点 q の 4 画素（[⌊q − 0.5⌋, ⌊q − 0.5⌋ + 1]。区域 `zone` の外は
+/// 透明）の sRGB の乗算済み 8 ビットを、重み (1−fx)(1−fy)・fx(1−fy)・(1−fx)fy・fx·fy で f64 のまま決めた順に足し、1 度だけ丸める
+/// （α を先に丸め、色は α で頭打ち）。値は画素の位置と局所の値だけで決まる（範囲の一致）。
+fn bilinear(rd: &Reader<'_>, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
+    let q = inv.apply(crate::geom::Point { x: x as f64 + 0.5, y: y as f64 + 0.5 });
+    // 写した点が有限でなければ 4 画素はどの区域よりも外（透明。極端な斜め：D2b1 の 1 回目のレビュー）
+    if !(q.x.is_finite() && q.y.is_finite()) {
+        return [0; 4];
+    }
+    let (u, v) = (q.x - 0.5, q.y - 0.5);
+    let (fu, fv) = (u.floor(), v.floor());
+    let (fx, fy) = (u - fu, v - fv);
+    let (i0, j0) = (fu as i64, fv as i64);
+    let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
+    let read = |i: i64, j: i64| if holds(zone, i, j) { rd.q8(i, j) } else { [0; 4] };
+    let taps = [
+        ((1.0 - fx) * (1.0 - fy), read(i0, j0)),
+        (fx * (1.0 - fy), read(i1, j0)),
+        ((1.0 - fx) * fy, read(i0, j1)),
+        (fx * fy, read(i1, j1)),
+    ];
+    let mut acc = [0.0f64; 4];
+    for (w, p) in taps {
+        for (o, c) in acc.iter_mut().zip(p) {
+            *o += w * f64::from(c);
+        }
+    }
+    let a = round8(acc[3], 255);
+    [round8(acc[0], a), round8(acc[1], a), round8(acc[2], a), a]
 }
 
 #[cfg(test)]

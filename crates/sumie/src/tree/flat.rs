@@ -265,9 +265,8 @@ struct FilterOut<'x, 'b> {
     seen: bool,
 }
 
-/// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く木の並び（mask
-/// の写しを含む）で、描く変形が軸に平行でない（線形の部分の項を f32 に丸めて b・c が 0 でない）filter はまだ描かない（局所の
-/// 面は D2b。ADR-198 (4)(a)）。
+/// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く変形が軸に
+/// 平行でない filter は、計画が局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）。
 fn filter_begins(
     g: &Group,
     xform: &Transform,
@@ -284,13 +283,6 @@ fn filter_begins(
         let transform = xform.then(&e.transform);
         if fo.in_template {
             fo.seen = true;
-        } else if fo.refuse && (transform.b as f32 != 0.0 || transform.c as f32 != 0.0) {
-            // 見分けは描く倍率を掛ける前の変形（倍率は一様なので、b・c が f32 で 0 かは掛けたあとと f32 の下にあふれる境の
-            // 近くでしか違わず、計画は a・d だけを使う）。D2b で局所の面を描けばこの断りはなくなり、計画が描く変形で見分ける
-            return Err(Error::Unsupported(crate::error::Unsupported {
-                feature: crate::error::Feature::NotYet(crate::error::Later::Filter),
-                position: None,
-            }));
         }
         let at = u32::try_from(fo.fuses.len()).map_err(|_| budget.too_large())?;
         fo.fuses.push(FilterUse {
