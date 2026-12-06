@@ -605,8 +605,12 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   画素で 256、feConvolveMatrix は核の面積（order の積）が 256 を超えたら透明、feTurbulence のオクターブは 9（ここまで
   Chrome と同じか ±1。核の面積は sRGB の Chrome と同じで、linearRGB の Chrome の崩れた絵は真似ない既知の差）、
   specularExponent（feSpecularLighting と feSpotLight）は 1〜128 に切る、局所の面の拡大の積は行列式の絶対値の 4 倍まで（下）。
-  reach はこれらと、feOffset・feDropShadow のずらしと feDisplacementMap の scale の reach を filter の領域（局所の面の格子）の
-  幅・高さで頭打ちにすることで上限を持つ（越えた先は透明で絵は変わらない。ADR-198 (4)(n)）
+  reach はこれらと、feDisplacementMap の scale の reach を filter の領域（局所の面の格子）の幅・高さで頭打ちにすることで上限
+  を持つ（越えた先は透明で絵は変わらない。ADR-198 (4)(n)。E2 で下の源の切り方の前提で照らし直す）。feOffset・
+  feDropShadow のずらしは 2·2²² + 1 画素で頭打ち（ずらしは要る範囲を平行に動かすだけで大きさを変えない。中身も前の結果も
+  幾何の決まった箱 ±2²² の内なので、越えた先は透明で絵は変わらない。ADR-205 (3)）
+- 源（SourceGraphic・SourceAlpha）は filter の領域で切らない：読み手は領域の外の中身も読み、結果は各プリミティブの部分領域
+  （⊆ 領域）で切る。部分領域で切った前の結果は外を透明として読む（Chrome と同じ。ADR-205 (3)）
 - 端数の feOffset・feDropShadow のずらしは、局所の面の画素で ⌊dx + 0.5⌋ の整数（ADR-198 (3)）
 - feImage の data: の画像は Mitchell の三次の核（B = C = 1/3）で引き、見える部分の画素の矩形の外は端の画素で延ばす
   （`<image>` の §6.3 の双線形とは別。ADR-198 (4)(i)）。feTile の既定の部分領域は filter の領域（ADR-198 (4)(b)）
