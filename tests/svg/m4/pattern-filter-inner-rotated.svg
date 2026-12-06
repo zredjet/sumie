@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <filter id="f" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.5"/></filter>
+    <pattern id="p" width="60" height="60" patternUnits="userSpaceOnUse">
+      <rect x="15" y="15" width="30" height="30" fill="#080" transform="rotate(20 30 30)" filter="url(#f)"/>
+    </pattern>
+  </defs>
+  <rect width="200" height="200" fill="url(#p)"/>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2"/></filter>
+    <marker id="m" markerWidth="16" markerHeight="16" refX="8" refY="8" orient="auto" markerUnits="userSpaceOnUse" overflow="visible" filter="url(#b)">
+      <circle cx="8" cy="8" r="6" fill="#090"/>
+    </marker>
+  </defs>
+  <path d="M20 30 L100 60 L170 160" fill="none" stroke="#333" marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/>
+</svg>

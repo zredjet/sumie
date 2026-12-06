@@ -316,3 +316,39 @@ fn nested_rotated_filters_on_a_small_stack() {
     let painted = render_small(src, Limits { depth: 2_000, ..Limits::DEFAULT }).unwrap();
     assert!(painted > 50, "描いた不透明の画素が {painted}");
 }
+
+/// pattern のタイルと marker の中身の filter（M4 の単位 D2b2）：pattern の中身と marker の中身に 150 段ずつの入れ子の filter
+/// の群（回した局所の面と格子の面を交互に）を置き、回した filter の群の中の marker で描くものを、128 KiB のスタックで最後まで
+/// 描く（型紙の中の filter の層の枠は marker の歩きの段に書き戻し、再帰しない）。
+#[test]
+fn filters_in_tiles_and_markers_on_a_small_stack() {
+    let n = 150;
+    let nest = |inner: &str| {
+        let mut s = String::new();
+        for i in 0..n {
+            s.push_str(if i % 2 == 0 {
+                "<g transform=\"rotate(90 10 10)\" filter=\"url(#f)\">"
+            } else {
+                "<g style=\"filter: blur(.2px)\">"
+            });
+        }
+        s.push_str(inner);
+        s.push_str(&"</g>".repeat(n));
+        s
+    };
+    let src = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><filter id=\"f\" x=\"-1\" y=\"-1\" \
+         width=\"3\" height=\"3\"><feOffset dx=\".1\" result=\"a\"/><feGaussianBlur stdDeviation=\".3 .1\" result=\"b\"/>\
+         <feMerge><feMergeNode in=\"a\"/><feMergeNode in=\"b\"/></feMerge></filter>\
+         <pattern id=\"p\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">{}</pattern>\
+         <marker id=\"m\" markerWidth=\"20\" markerHeight=\"20\" refX=\"10\" refY=\"10\" markerUnits=\"userSpaceOnUse\">{}</marker>\
+         <rect width=\"48\" height=\"24\" fill=\"url(#p)\"/>\
+         <g transform=\"rotate(90 24 24)\" filter=\"url(#f)\"><path d=\"M12 30 L36 40\" stroke=\"none\" marker-start=\"url(#m)\" \
+         marker-end=\"url(#m)\"/></g></svg>",
+        nest("<rect x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"green\"/>"),
+        nest("<rect x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"blue\"/>"),
+    );
+    let painted = render_small(src, Limits { depth: 2_000, ..Limits::DEFAULT }).unwrap();
+    // pattern（48 × 24 の帯に 12 × 12 の中身が 2.4 × 1.2 枚）と、marker 2 つ
+    assert!(painted > 400, "描いた不透明の画素が {painted}");
+}

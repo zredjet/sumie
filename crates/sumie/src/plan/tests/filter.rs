@@ -199,6 +199,21 @@ fn docs() -> Vec<String> {
     v.push(doc(&format!(
         "{blur}{ORIGIN}<g transform=\"rotate(17 50 50) scale(1.3 .7)\" filter=\"url(#b)\"><g transform=\"translate(10.3 10.3)\" filter=\"url(#a)\"><rect width=\"5\" height=\"5\"/></g></g><g transform=\"translate(25 10) rotate(17)\" filter=\"url(#b)\"><path d=\"M0 10H70M10 0V70M0 0L60 60\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.6\" stroke-dasharray=\"5 2\" vector-effect=\"non-scaling-stroke\"/></g><g transform=\"translate(20 40) skewX(60) scale(1 .5)\" filter=\"url(#b)\"><path d=\"M0 10H50M5 40 L50 30\" fill=\"none\" stroke=\"#00f\" stroke-width=\"0.6\" vector-effect=\"non-scaling-stroke\"/></g>"
     )));
+    // pattern のタイルと marker の中身の filter（M4 の単位 D2b2）：窓が格子の端をまたぐタイル・回した pattern・タイルの中の
+    // 回した filter・入れ子のタイル、向きのある marker の中身・marker の要素自身の filter・回した filter の群の中の marker・
+    // 入れ子の marker・marker の中の pattern
+    v.push(doc(&format!(
+        "{blur}{off}<pattern id=\"pw\" x=\"13\" y=\"7\" width=\"45\" height=\"45\" patternUnits=\"userSpaceOnUse\"><rect width=\"20\" height=\"20\" fill=\"#930\" filter=\"url(#b)\"/><rect x=\"25\" y=\"25\" width=\"15\" height=\"15\" fill=\"#039\" filter=\"url(#o)\"/></pattern><pattern id=\"pr\" width=\"30\" height=\"30\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(30) scale(1.2 .8)\"><g transform=\"rotate(20 15 15)\" filter=\"url(#b)\"><rect x=\"8\" y=\"8\" width=\"14\" height=\"14\" fill=\"#0a0\"/></g></pattern><rect x=\"5\" y=\"5\" width=\"90\" height=\"45\" fill=\"url(#pw)\"/><rect x=\"5\" y=\"55\" width=\"90\" height=\"40\" fill=\"url(#pr)\" stroke=\"url(#pw)\" stroke-width=\"4\"/>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<pattern id=\"pi\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><circle cx=\"4\" cy=\"4\" r=\"2\" fill=\"#f0f\" style=\"filter: blur(.7px)\"/></pattern><pattern id=\"po\" width=\"40\" height=\"40\" patternUnits=\"userSpaceOnUse\"><g filter=\"url(#b)\"><rect x=\"5\" y=\"5\" width=\"25\" height=\"25\" fill=\"url(#pi)\"/></g></pattern><rect width=\"100\" height=\"100\" fill=\"url(#po)\"/>"
+    )));
+    v.push(doc(&format!(
+        "{blur}{off}<marker id=\"ma\" markerWidth=\"12\" markerHeight=\"12\" refX=\"6\" refY=\"6\" orient=\"auto\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\"><path d=\"M0 0 L12 6 L0 12z\" fill=\"#c30\" filter=\"url(#o)\"/></marker><marker id=\"me\" markerWidth=\"16\" markerHeight=\"16\" refX=\"8\" refY=\"8\" filter=\"url(#b)\"><circle cx=\"8\" cy=\"8\" r=\"5\" fill=\"#090\"/></marker><path d=\"M10 20 L50 30 L85 80 L30 90\" fill=\"none\" stroke=\"#333\" marker-start=\"url(#ma)\" marker-mid=\"url(#me)\" marker-end=\"url(#ma)\"/>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<filter id=\"g\" x=\"-.2\" y=\"-.2\" width=\"1.4\" height=\"1.4\"><feGaussianBlur stdDeviation=\"2\"/></filter><pattern id=\"pm\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\"><rect width=\"3\" height=\"3\" fill=\"#00f\" filter=\"url(#b)\"/></pattern><marker id=\"in\" markerWidth=\"6\" markerHeight=\"6\" refX=\"3\" refY=\"3\" markerUnits=\"userSpaceOnUse\"><rect width=\"6\" height=\"6\" fill=\"#f80\" filter=\"url(#b)\"/></marker><marker id=\"mo\" markerWidth=\"20\" markerHeight=\"20\" refX=\"10\" refY=\"10\" orient=\"auto\" markerUnits=\"userSpaceOnUse\"><path d=\"M2 10 H18\" stroke=\"#000\" marker-end=\"url(#in)\" filter=\"url(#g)\"/><rect x=\"4\" y=\"4\" width=\"8\" height=\"8\" fill=\"url(#pm)\"/></marker><g transform=\"rotate(15 50 50)\" filter=\"url(#g)\"><path d=\"M15 20 L60 35 L80 85\" fill=\"none\" stroke=\"#555\" stroke-width=\"2\" marker-start=\"url(#mo)\" marker-mid=\"url(#mo)\" marker-end=\"url(#mo)\"/></g>"
+    )));
     // 大きなキャンバス（範囲を広げた範囲と照らす）
     v.push(doc_sized(
         &format!("{blur}{off}<g filter=\"url(#b)\"><rect x=\"100\" y=\"100\" width=\"300\" height=\"200\" fill=\"#08f\" filter=\"url(#o)\"/></g>"),
@@ -614,6 +629,61 @@ fn local_surfaces_follow_chrome_rounding_and_color_space() {
     let s2l = |u: f64| if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) };
     let light: f64 = merge.0.chunks(4).map(|p| s2l(f64::from(p[0]) / 255.0)).sum();
     assert!((light - 1800.0).abs() <= 2.0, "linear の光の和 {light}");
+}
+
+/// pattern のタイルと marker の中身の filter（M4 の単位 D2b2）：格子に揃ったタイルの中身の filter は、同じ中身をキャンバスに
+/// 描いたものとビットで同じ（窓が格子の端をまたいで切れ端に分けて描いても。タイルの中の回した filter の局所の面も）。marker の
+/// 中身の filter と marker の要素自身の filter（Chrome は効かせる）も、頂点へ写した同じ中身と同じ。回した filter の群の中の
+/// marker の中身は、同じ所へ置いた中身とほぼ同じ（局所の写しの丸めの残りの分だけ違いうる）。
+#[test]
+fn pattern_and_marker_contents_draw_filters() {
+    let blur = "<filter id=\"b\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"2\"/><feOffset dx=\"2\" dy=\"1\"/></filter>";
+    // pattern：タイル 50 × 50（原点を (13, 7) にずらし、窓が格子の端をまたぐ）。ぼかしはタイルの内に収まる
+    for content in [
+        "<rect x=\"15\" y=\"15\" width=\"20\" height=\"20\" fill=\"#08f\" filter=\"url(#b)\"/>",
+        "<g transform=\"rotate(20 25 25)\"><rect x=\"15\" y=\"15\" width=\"18\" height=\"18\" fill=\"#0a0\" filter=\"url(#b)\"/></g>",
+    ] {
+        let tiled = render(&doc(&format!(
+            "{blur}<pattern id=\"p\" x=\"13\" y=\"7\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\">{content}</pattern><rect width=\"100\" height=\"100\" fill=\"url(#p)\"/>"
+        )));
+        let flat = render(&doc(&format!("{blur}{content}")));
+        let mut painted = 0;
+        for y in 0..100u32 {
+            for x in 0..100u32 {
+                let want = at(&flat, (x + 50 - 13) % 50, (y + 50 - 7) % 50);
+                assert_eq!(at(&tiled, x, y), want, "({x}, {y}) {content}");
+                painted += usize::from(want[3] > 0);
+            }
+        }
+        assert!(painted > 1000, "{painted}");
+    }
+    // marker：中身の filter と、marker の要素自身の filter。頂点 (20, 30) と (70, 60) へ写した同じ中身と同じ
+    let inner = "<rect x=\"5\" y=\"5\" width=\"10\" height=\"10\" fill=\"#f80\"/>";
+    let filtered = "<rect x=\"5\" y=\"5\" width=\"10\" height=\"10\" fill=\"#f80\" filter=\"url(#b)\"/>";
+    let at_vertices =
+        |s: &str| format!("<g transform=\"translate(20 30)\">{s}</g><g transform=\"translate(70 60)\">{s}</g>");
+    let path = "<path d=\"M20 30 L70 60\" fill=\"none\" marker-start=\"url(#m)\" marker-end=\"url(#m)\"/>";
+    for (attrs, body, direct) in [
+        ("", filtered, at_vertices(filtered)),
+        (" filter=\"url(#b)\"", inner, at_vertices(&format!("<g filter=\"url(#b)\">{inner}</g>"))),
+    ] {
+        let marked = render(&doc(&format!(
+            "{blur}<marker id=\"m\" markerWidth=\"30\" markerHeight=\"30\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\"{attrs}>{body}</marker>{path}"
+        )));
+        let want = render(&doc(&format!("{blur}{direct}")));
+        assert_eq!(marked.0, want.0, "{attrs} {body}");
+        assert!(want.0.chunks(4).filter(|p| p[3] > 0).count() > 400);
+    }
+    // 回した filter の群の中の marker の中身の filter（局所の面の中の型紙の中の filter の層）
+    let g = |s: &str| format!("<g transform=\"rotate(25 50 50)\" filter=\"url(#b)\">{s}</g>");
+    let marked = render(&doc(&format!(
+        "{blur}<marker id=\"m\" markerWidth=\"30\" markerHeight=\"30\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\">{filtered}</marker>{}",
+        g(path)
+    )));
+    let want = render(&doc(&format!("{blur}{}", g(&at_vertices(filtered)))));
+    let worst = marked.0.iter().zip(&want.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(worst <= 2, "差の最大 {worst}");
+    assert!(want.0.chunks(4).filter(|p| p[3] > 0).count() > 400);
 }
 
 /// 範囲の見積もり自身の払い（見積もりの段の手間）は、見積もりが `estimate_work` と比べる上限（`region_self`）の内（filter の置き場を
