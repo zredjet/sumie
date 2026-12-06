@@ -152,7 +152,13 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m4/local/squash-rot-offset.svg", SKEW_EDGE, 0.01285, 0.01854, 0, 1),
     rule("tests/svg/m4/local/rot37-frac-offset.svg", LOCAL_FRAC_OFFSET, 0.01097, 0.06903, 0, 13),
     rule("tests/svg/m4/d2a/offset-from-beyond-box.svg", BEYOND_BOX, 0.30000, 0.07500, 255, 11998),
+    // 色のプリミティブを描くようになって集まりに入った（M4 の E1a）
+    rule("tests/svg/m4/e1/ct-funcs.svg", STEP_SPLIT, 0.00503, 0.00197, 0, 26),
+    rule("tests/svg/m4/e1/rot-chains.svg", STEP_SPLIT, 0.00185, 0.00797, 1, 23),
 ];
+
+/// 転送の表の段の境（ADR-207 (11)）。
+const STEP_SPLIT: &str = "ADR-207 (11)：転送の表の段の境（discrete・table の値の変わり目）で、元の ±1 の差（グラデーションと縁の反エイリアスの丸め）が境をまたぐと 0 と 255 ほどに分かれる（段の式は Chrome と同じ。元の差を段が広げる）";
 
 /// 自分を指す feImage（ADR-202 (5)・ADR-205 (5)）。
 const SELF_FEIMAGE: &str = "ADR-202 (5)・ADR-205 (5)：自分を指す feImage の輪は、filter なしで描く（Chrome は filter を掛け、feImage で自分を filter なしで描く）";
