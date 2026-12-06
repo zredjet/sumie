@@ -271,3 +271,23 @@ fn feimage_targets_on_a_small_stack() {
     let out = on_small_stack(move || sumie::fuzzing::build_ops(src.as_bytes()));
     assert_eq!(out.check, Check::Ok, "{out:?}");
 }
+
+/// filter の層（M4 の単位 D2）：300 段の入れ子の filter の群（feOffset と feMerge とぼかし、CSS の blur()）を 128 KiB の
+/// スタックで最後まで描く（要る範囲・区域・区画の求め方は再帰しない）。
+#[test]
+fn nested_filters_on_a_small_stack() {
+    let n = 300;
+    let mut src = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><filter id=\"f\" x=\"-1\" y=\"-1\" \
+         width=\"3\" height=\"3\"><feOffset dx=\".1\" result=\"a\"/><feGaussianBlur stdDeviation=\".3\" result=\"b\"/>\
+         <feMerge><feMergeNode in=\"a\"/><feMergeNode in=\"b\"/></feMerge></filter>",
+    );
+    for i in 0..n {
+        src.push_str(if i % 2 == 0 { "<g filter=\"url(#f)\">" } else { "<g style=\"filter: blur(.2px)\">" });
+    }
+    src.push_str("<rect x=\"8\" y=\"8\" width=\"30\" height=\"30\" fill=\"green\"/>");
+    src.push_str(&"</g>".repeat(n));
+    src.push_str("</svg>");
+    let painted = render_small(src, Limits { depth: 2_000, ..Limits::DEFAULT }).unwrap();
+    assert!(painted > 50, "描いた不透明の画素が {painted}");
+}
