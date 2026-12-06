@@ -2323,7 +2323,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
 /// filter の層の置き場は計画の全体の数（1 つの filter のプリミティブの数の最大と入れ子の深さの最大）で取るので、タイルの中身に
 /// filter がなくても計画に filter があれば数える。filter の層の中で足した描く手間（中身・入れ子の層・FB と FE）は、切れ端ごとに
 /// 中身の要る範囲（切れ端を filter の届く分だけ広げたもの。大きなぼかしならタイルのほぼ全体）で描き直すので、格子の全体の分に
-/// 切れ端の数 − 1 の分を足す（M4 の単位 D2b2。中身の分は D2b2 の 1 回目のレビュー）。
+/// 切れ端の数 − 1 の分を足す（M4 の単位 D2b2。中身の分は D2b2 の 1 回目のレビュー）。切れ端の数は [`tile_pieces`]。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
     let (fw, fb) = render_frame(ww, wh, ww.max(e.scan_width), e.max_item_edges, e.items);
@@ -2337,8 +2337,19 @@ fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, 
     tot.plan_work = tot
         .plan_work
         .saturating_add(per_piece.saturating_mul(TILE_PIECES))
-        .saturating_add(e.fx_work.saturating_mul(TILE_PIECES - 1));
+        .saturating_add(e.fx_work.saturating_mul(tile_pieces(t).saturating_sub(1)));
     (fb.saturating_add(lb).saturating_add(xb), t.bytes())
+}
+
+/// 計画がタイルを描く切れ端の数の上限（見積もりの最後の窓 `t.win` から。軸ごとに、窓が格子の端をまたげば 2、格子の全体なら 2、
+/// ほかは 1）。計画の参照は見積もりの参照の内で、同じ節・ビット単位で同じ変形の参照の箱も見積もりの箱の内なので（ADR-151 (3)）、
+/// 見積もりの窓が格子の端をまたがず全体でもない軸は、計画の窓もその内にあってまたがない。全体の軸は、計画の参照が減るか箱が
+/// 小さければ計画の窓がまたぎうるので 2 と数える（D2b2 の 2 回目のレビュー）。
+fn tile_pieces(t: &tile::PlanTile) -> u64 {
+    let axis = |start: u32, len: u32, n: u32| -> u64 {
+        if len >= n || u64::from(start).saturating_add(u64::from(len)) > u64::from(n) { 2 } else { 1 }
+    };
+    axis(t.win[0], t.win[1], t.w).saturating_mul(axis(t.win[2], t.win[3], t.h))
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。

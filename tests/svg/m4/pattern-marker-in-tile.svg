@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.5"/><feOffset dx="1" dy="1"/></filter>
+    <marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="userSpaceOnUse" overflow="visible">
+      <path d="M0 0 L10 5 L0 10 z" fill="#c30" filter="url(#b)"/>
+    </marker>
+    <marker id="e" markerWidth="12" markerHeight="12" refX="6" refY="6" markerUnits="userSpaceOnUse" filter="url(#b)">
+      <circle cx="6" cy="6" r="4" fill="#090"/>
+    </marker>
+    <pattern id="p" x="17" y="9" width="60" height="60" patternUnits="userSpaceOnUse">
+      <path d="M8 45 L28 12 L52 40" fill="none" stroke="#333" stroke-width="1.5" marker-start="url(#m)" marker-mid="url(#e)" marker-end="url(#m)"/>
+    </pattern>
+  </defs>
+  <rect x="10" y="10" width="110" height="110" fill="url(#p)"/>
+  <rect x="130" y="130" width="50" height="50" fill="url(#p)" transform="rotate(10 155 155)"/>
+</svg>

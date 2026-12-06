@@ -9,4 +9,4 @@
 | `m1-probe/`・`m2-probe/` | M1・M2 の範囲を決めた照らし（`sumie-tools probe --set m1`・`--set m2` が書く。表は各フォルダの `README.md`） |
 | `m3-probe/` | M3 の描き方を決める照らし（`sumie-tools probe --set m3` が書く。表は `README.md`、読み取りは `FINDINGS.md`。ADR-113 (9)） |
 | `m3/` | M3 の実装の端の場合（手で書いたもの。群：隔て・不透明度の中の混ぜ方・根の不透明度と背景・plus-lighter・不透明度 0 など、細い線のタイル、画像）と、機能を組み合わせた例（グラデーション・pattern・clip と mask・marker・層と混ぜ方・入れ子の svg と symbol の切り取り。600 × 520 のものは 256 のタイルの継ぎ目をまたぐ）。照合の関門（`compare-sumie`）とゴールデンの入力（全体と、範囲の行：右下の 4 分の 1・1 画素の列） |
-| `m4/` | M4（filter）の実装の端の場合（手で書いたもの。pattern のタイルの中身の filter：窓が格子の端をまたぐタイル・回した pattern・タイルの中の回した filter、marker の中身の filter・marker の要素自身の filter・回した filter の群の中の marker。600 × 520 のものは 256 のタイルの継ぎ目をまたぐ。M4 の単位 D2b2）。照合の関門（`compare-sumie`）の入力 |
+| `m4/` | M4（filter）の実装の端の場合（手で書いたもの。pattern のタイルの中身の filter：窓が格子の端をまたぐタイル・回した pattern・タイルの中の回した filter、marker の中身の filter・marker の要素自身の filter・回した filter の群の中の marker・pattern の中の marker の filter。600 × 520 のものは 256 のタイルの継ぎ目をまたぐ。M4 の単位 D2b2）。照合の関門（`compare-sumie`）の入力 |

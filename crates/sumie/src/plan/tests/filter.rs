@@ -224,6 +224,14 @@ fn docs() -> Vec<String> {
     v.push(doc(&format!(
         "{blur}<linearGradient id=\"lg\" color-interpolation=\"linearRGB\"><stop stop-color=\"#000\"/><stop offset=\".3\" stop-color=\"#4b6f11\"/><stop offset=\".7\" stop-color=\"#96de22\"/><stop offset=\"1\" stop-color=\"#e14d33\"/></linearGradient><filter id=\"B\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"25\"/></filter><pattern id=\"px\" x=\"13\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\"><g filter=\"url(#B)\"><rect width=\"48\" height=\"45\" fill=\"url(#lg)\"/><rect x=\"2\" y=\"3\" width=\"48\" height=\"45\" fill=\"url(#lg)\"/></g><g transform=\"rotate(30 25 25)\" filter=\"url(#b)\"><rect x=\"15\" y=\"15\" width=\"20\" height=\"20\" fill=\"url(#lg)\"/></g></pattern><rect x=\"5\" y=\"10\" width=\"30\" height=\"30\" fill=\"url(#px)\"/>"
     )));
+    // pattern の中の marker の filter（タイルの手間の勘定と marker の歩きが重なる道。D2b2 の 2 回目のレビュー）。窓が格子の
+    // 端をまたぐものとまたがないもの
+    v.push(doc(&format!(
+        "{blur}<marker id=\"pk\" markerWidth=\"8\" markerHeight=\"8\" refX=\"4\" refY=\"4\" orient=\"auto\" filter=\"url(#b)\"><path d=\"M0 0 L8 4 L0 8z\" fill=\"#c30\" style=\"filter: blur(.5px)\"/></marker><pattern id=\"pq\" x=\"13\" y=\"7\" width=\"40\" height=\"40\" patternUnits=\"userSpaceOnUse\"><path d=\"M5 30 L20 8 L35 25\" fill=\"none\" stroke=\"#333\" marker-start=\"url(#pk)\" marker-mid=\"url(#pk)\" marker-end=\"url(#pk)\"/></pattern><rect x=\"5\" width=\"35\" height=\"45\" fill=\"url(#pq)\"/>"
+    )));
+    v.push(doc(&format!(
+        "{blur}<marker id=\"pk\" markerWidth=\"8\" markerHeight=\"8\" refX=\"4\" refY=\"4\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8z\" fill=\"#c30\" filter=\"url(#b)\"/></marker><pattern id=\"pq\" width=\"40\" height=\"40\" patternUnits=\"userSpaceOnUse\"><path d=\"M5 30 L20 8 L35 25\" fill=\"none\" stroke=\"#333\" marker-start=\"url(#pk)\" marker-mid=\"url(#pk)\" marker-end=\"url(#pk)\"/></pattern><rect x=\"3\" y=\"3\" width=\"30\" height=\"30\" fill=\"url(#pq)\"/>"
+    )));
     // 大きなキャンバス（範囲を広げた範囲と照らす）
     v.push(doc_sized(
         &format!("{blur}{off}<g filter=\"url(#b)\"><rect x=\"100\" y=\"100\" width=\"300\" height=\"200\" fill=\"#08f\" filter=\"url(#o)\"/></g>"),
@@ -709,6 +717,27 @@ fn pattern_and_marker_contents_draw_filters() {
     let worst = marked.0.iter().zip(&want.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
     assert!(worst <= 2, "差の最大 {worst}");
     assert!(want.0.chunks(4).filter(|p| p[3] > 0).count() > 400);
+}
+
+/// タイルの filter の中身を描き直す手間は、窓が格子の端をまたぐ軸だけ切れ端 2 枚と数える（またがず全体でもない窓は 1 枚：
+/// D2b2 の 2 回目のレビューの中）。同じ中身・同じ大きさの窓で、またがない方が計画の見積もりが小さく、どちらも計画と描く段が
+/// 見積もりの内で通る。
+#[test]
+fn tile_pieces_follow_the_window() {
+    let content = "<filter id=\"B\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"6\"/></filter><linearGradient id=\"lg\" color-interpolation=\"linearRGB\"><stop stop-color=\"#000\"/><stop offset=\"1\" stop-color=\"#e14d33\"/></linearGradient>";
+    let tile = "<g filter=\"url(#B)\"><rect x=\"5\" y=\"5\" width=\"40\" height=\"40\" fill=\"url(#lg)\"/><rect x=\"10\" y=\"8\" width=\"35\" height=\"30\" fill=\"url(#lg)\"/></g>";
+    let plan_work = |x: u32| {
+        let src = doc(&format!(
+            "{content}<pattern id=\"p\" x=\"{x}\" width=\"50\" height=\"50\" patternUnits=\"userSpaceOnUse\">{tile}</pattern><rect x=\"10\" y=\"10\" width=\"25\" height=\"25\" fill=\"url(#p)\"/>"
+        ));
+        let mut data = vec![0u8, 0, 0, 0];
+        data.extend_from_slice(src.as_bytes());
+        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{src}");
+        tree(&src).unwrap().estimate(&RenderOptions::DEFAULT, &Never).unwrap().plan.work
+    };
+    // 原点 0：窓は格子の [9, 36) あたり（またがない）。原点 20：窓は [−11, 16) を格子に写して端をまたぐ
+    let (inside, wraps) = (plan_work(0), plan_work(20));
+    assert!(inside < wraps, "またがない {inside} ≥ またぐ {wraps}");
 }
 
 /// 範囲の見積もり自身の払い（見積もりの段の手間）は、見積もりが `estimate_work` と比べる上限（`region_self`）の内（filter の置き場を
