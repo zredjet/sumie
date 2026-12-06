@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <!-- 幾何の決まった箱（±2²² 画素）の内の中身を、大きな feOffset でキャンバスへ戻す（Chrome と同じ）。
+       3 つ目はずらしの頭打ち（2·2²² + 1 画素。ADR-205 (3)）を越えるずらしで、どちらでも描かない -->
+  <filter id="back" filterUnits="userSpaceOnUse" x="-5000000" y="0" width="10000000" height="200">
+    <feOffset dx="4000050" dy="0"/>
+  </filter>
+  <filter id="fore" filterUnits="userSpaceOnUse" x="-5000000" y="0" width="10000000" height="200">
+    <feOffset dx="-3999900" dy="0"/>
+  </filter>
+  <filter id="over" filterUnits="userSpaceOnUse" x="-20000000" y="0" width="40000000" height="200">
+    <feOffset dx="10000000" dy="0"/>
+  </filter>
+  <g filter="url(#back)"><rect x="-4000000" y="10" width="100" height="50" fill="green"/></g>
+  <g filter="url(#fore)"><circle cx="4000000" cy="100" r="30" fill="blue"/></g>
+  <g filter="url(#over)"><rect x="-4000000" y="140" width="100" height="50" fill="red"/></g>
+</svg>

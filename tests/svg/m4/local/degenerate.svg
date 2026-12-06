@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><filter id="b"><feGaussianBlur stdDeviation="2"/></filter><g transform="matrix(1 1 1 1 10 10)"><rect width="30" height="30" fill="#f00" filter="url(#b)"/></g><rect x="80" y="80" width="20" height="20" fill="#0a0"/></svg>

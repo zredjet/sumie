@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><filter id="f" filterUnits="userSpaceOnUse" x="30" y="30" width="60" height="60"><feFlood flood-color="#f00"/></filter><g transform="rotate(3 60 60)"><rect x="40" y="40" width="40" height="40" filter="url(#f)"/></g></svg>

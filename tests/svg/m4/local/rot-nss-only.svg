@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><filter id="b" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="2"/></filter><g transform="translate(20 60) rotate(-30)" filter="url(#b)"><path d="M0 10 L60 10" stroke="#00f" stroke-width="3" vector-effect="non-scaling-stroke"/></g></svg>

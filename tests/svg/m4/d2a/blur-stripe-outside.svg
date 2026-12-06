@@ -1,0 +1,10 @@
+<svg viewBox="0 0 200 200" width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+  <filter id="f" filterUnits="userSpaceOnUse" x="40" y="40" width="120" height="120">
+    <feGaussianBlur stdDeviation="4"/>
+  </filter>
+  <g filter="url(#f)">
+    <rect x="20" y="20" width="160" height="160" fill="seagreen"/>
+    <rect x="30" y="20" width="6" height="160" fill="red"/>
+    <rect x="20" y="164" width="160" height="6" fill="blue"/>
+  </g>
+</svg>

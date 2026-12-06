@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><filter id="z"><feOffset dx="0"/></filter><g transform="translate(20 20) skewX(30)" filter="url(#z)"><path d="M0 10H60M10 0V60M0 0L50 50" fill="none" stroke="#000" stroke-width="4" vector-effect="non-scaling-stroke"/></g></svg>

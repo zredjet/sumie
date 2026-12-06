@@ -679,8 +679,8 @@ fn region_rows_match_full_crops() {
         }
         n += 1;
     }
-    // m2-probe と m3 の範囲の行（どちらも 2 つずつ）
-    assert!(n >= 200, "範囲の行が少ない（{n}）");
+    // m2-probe・m3・m4 の範囲の行（どれも 2 つずつ）
+    assert!(n >= 300, "範囲の行が少ない（{n}）");
 }
 
 /// 今の版の行の名前は描く行の例（[`render_cases`]）から作ったもので、`tests/svg/` の例の全体の行があれば、その例の倍率と範囲の
@@ -707,8 +707,9 @@ fn render_rows_follow_the_cases() {
 type RenderCase = (String, String, f64, Option<(u32, u32, u32, u32)>);
 
 /// 描く行の例：`tests/svg/` の描けるものすべて（倍率 1）と、`corpus/` のうち BLAKE3 の頭の 16 進が 0 で描けて 512 × 512 以内の
-/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。`tests/svg/m3/` は
-/// 大きさに合わせた範囲（全体の右下の 4 分の 1・左から 37% の 1 画素の列。タイルの継ぎ目をまたぐ層と細い線。M3 の単位 G）も。
+/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。`tests/svg/m3/` と
+/// `tests/svg/m4/` は大きさに合わせた範囲（全体の右下の 4 分の 1・左から 37% の 1 画素の列。タイルの継ぎ目をまたぐ層と細い線
+/// （M3 の単位 G）、範囲の境をまたぐぼかしと局所の面（M4 の単位 D2c））も。
 /// 名前は道と設定。
 fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase> {
     let mut v = Vec::new();
@@ -726,7 +727,7 @@ fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase
             v.push((format!("{path}#quarter"), path.clone(), 1.0, Some((50, 50, 50, 50))));
             v.push((format!("{path}#column"), path.clone(), 1.0, Some((37, 0, 1, 100))));
         }
-        if path.starts_with("tests/svg/m3/")
+        if (path.starts_with("tests/svg/m3/") || path.starts_with("tests/svg/m4/"))
             && let Some((w, h)) = pixel_size(&std::fs::read(root.join(path)).unwrap())
             && w >= 2
             && h >= 2

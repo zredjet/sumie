@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><filter id="a" x="-1" y="-1" width="3" height="3"><feOffset in="SourceAlpha" dx="6" dy="6" result="s"/><feMerge><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge></filter><g transform="translate(60 10) rotate(40)"><rect width="40" height="25" fill="#fc0" filter="url(#a)"/></g></svg>
