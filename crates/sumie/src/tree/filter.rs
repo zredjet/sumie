@@ -92,10 +92,10 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
     PRIMS.iter().find(|(n, _)| *n == local).map(|&(_, k)| k)
 }
 
-/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur。E1・E2 で足す）。ほかを含む型紙は使う要素を断る
-/// （pattern・marker の中身なら型紙に印）。
+/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer。E1・E2
+/// で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
-    matches!(kind, P_FLOOD | P_OFFSET | P_MERGE | P_BLUR)
+    matches!(kind, P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER)
 }
 
 /// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。
@@ -123,7 +123,14 @@ pub(crate) struct FilterDef {
     pub(crate) kind: u8,
     /// まだ描かないプリミティブ（[`drawn`] でないもの）があれば `tree::later_code` の符号（使う要素を断る。0 なら描く）
     pub(crate) later: u8,
-    pub(crate) pad: [u8; 7],
+    /// 描く先の画素ごとに求める（1）：CSS の型紙で、プリミティブがすべて色の行列（CSS の色の関数）のもの。回転・斜めの下でも
+    /// 局所の面を作らず描く先の格子で求める（Chrome と同じ。ADR-207 (8)）
+    pub(crate) per_pixel: u8,
+    /// CSS の型紙で、どの関数も α を変えない（1。opacity() の α の行が恒等でなければ 0）
+    pub(crate) keeps_alpha: u8,
+    /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（1）
+    pub(crate) reads_alpha: u8,
+    pub(crate) pad: [u8; 4],
 }
 
 impl Plain for FilterDef {}
@@ -203,6 +210,16 @@ impl<'b> FilterSet<'b> {
     pub(crate) fn has_prims(&self, i: u32) -> bool {
         self.defs.get(i as usize).is_some_and(|d| d.prims[1] > 0)
     }
+
+    /// 型紙 `i` の結果の色の空間（1 なら linearRGB）：最後のプリミティブの空間で、feFlood は sRGB。同じ並びで url の filter の
+    /// あとにある CSS の関数は、この空間で当てる（Chrome と同じ。ADR-207 (17)。E1a の 3 回目のレビュー）。
+    pub(crate) fn result_space(&self, i: u32) -> u8 {
+        let Some(d) = self.defs.get(i as usize) else { return 0 };
+        let Some(last) = d.prims[1].checked_sub(1) else { return 0 };
+        self.prims
+            .get(d.prims[0].saturating_add(last) as usize)
+            .map_or(0, |p| if p.kind == P_FLOOD { 0 } else { p.linear })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -215,6 +232,9 @@ const HOW_INT: u8 = 2;
 const HOW_INT2: u8 = 3;
 /// 数の並び（欄には並びの長さを置き、数は決まった欄のあとに続ける）
 const HOW_LIST: u8 = 4;
+/// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数。`svgnum::number_f32`。ADR-207）
+const HOW_NUM32: u8 = 5;
+const HOW_LIST32: u8 = 6;
 
 /// 数の属性 1 つ（`slot` は欄の番号で、書いた印・壊れた印のビットの番号も同じ）。
 #[derive(Debug, Clone, Copy)]
@@ -245,6 +265,14 @@ const fn list(name: &'static [u8], slot: u8) -> NumSpec {
     NumSpec { name, how: HOW_LIST, slot, def: [0.0, 0.0] }
 }
 
+const fn num32(name: &'static [u8], slot: u8, d: f64) -> NumSpec {
+    NumSpec { name, how: HOW_NUM32, slot, def: [d, 0.0] }
+}
+
+const fn list32(name: &'static [u8], slot: u8) -> NumSpec {
+    NumSpec { name, how: HOW_LIST32, slot, def: [0.0, 0.0] }
+}
+
 /// 欄の番号（描く単位が読む）。
 #[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
 pub(crate) mod slot {
@@ -272,8 +300,8 @@ const BLUR: &[NumSpec] = &[num2(b"stdDeviation", 0, 0.0, 0.0)];
 const OFFSET: &[NumSpec] = &[num(b"dx", 0, 0.0), num(b"dy", 1, 0.0)];
 const DROP: &[NumSpec] = &[num(b"dx", 0, 2.0), num(b"dy", 1, 2.0), num2(b"stdDeviation", 2, 2.0, 2.0)];
 const MORPH: &[NumSpec] = &[num2(b"radius", 0, 0.0, 0.0)];
-const COMPOSITE: &[NumSpec] = &[num(b"k1", 0, 0.0), num(b"k2", 1, 0.0), num(b"k3", 2, 0.0), num(b"k4", 3, 0.0)];
-const MATRIX: &[NumSpec] = &[list(b"values", 0)];
+const COMPOSITE: &[NumSpec] = &[num32(b"k1", 0, 0.0), num32(b"k2", 1, 0.0), num32(b"k3", 2, 0.0), num32(b"k4", 3, 0.0)];
+const MATRIX: &[NumSpec] = &[list32(b"values", 0)];
 const CONVOLVE: &[NumSpec] = &[
     int2(b"order", 0, 3.0, 3.0),
     num(b"divisor", 2, 0.0),
@@ -302,12 +330,12 @@ const LIGHT: &[NumSpec] = &[
 ];
 /// 転送の関数の欄（チャンネルの頭からの番号）
 const FUNC: &[NumSpec] = &[
-    num(b"slope", 0, 1.0),
-    num(b"intercept", 1, 0.0),
-    num(b"amplitude", 2, 1.0),
-    num(b"exponent", 3, 1.0),
-    num(b"offset", 4, 0.0),
-    list(b"tableValues", 5),
+    num32(b"slope", 0, 1.0),
+    num32(b"intercept", 1, 0.0),
+    num32(b"amplitude", 2, 1.0),
+    num32(b"exponent", 3, 1.0),
+    num32(b"offset", 4, 0.0),
+    list32(b"tableValues", 5),
 ];
 
 /// 種類ごとの数の属性（要素自身のもの）。
@@ -896,7 +924,7 @@ fn element_def(
         }
     }
     let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
-    resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
+    let reads_alpha = resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
     set.defs.push(FilterDef {
         region,
         node,
@@ -906,7 +934,10 @@ fn element_def(
         pct,
         kind: FILTER_ELEMENT,
         later,
-        pad: [0; 7],
+        per_pixel: 0,
+        keeps_alpha: 0,
+        reads_alpha: u8::from(reads_alpha),
+        pad: [0; 4],
     })
 }
 
@@ -1112,7 +1143,7 @@ fn put_default(nums: &mut [f64], first: usize, s: &NumSpec) {
     let at = first.saturating_add(usize::from(s.slot));
     let width = if matches!(s.how, HOW_NUM2 | HOW_INT2) { 2 } else { 1 };
     for (i, &v) in s.def.iter().take(width).enumerate() {
-        if s.how == HOW_LIST {
+        if matches!(s.how, HOW_LIST | HOW_LIST32) {
             break;
         }
         if let Some(x) = nums.get_mut(at.saturating_add(i)) {
@@ -1137,6 +1168,7 @@ fn read_num(
     let range = Span::new(0, v.len());
     let got: Option<[f64; 2]> = match s.how {
         HOW_NUM => svgnum::number(v, range, budget)?.map(|x| [x, 0.0]),
+        HOW_NUM32 => svgnum::number_f32(v, range, budget)?.map(|x| [x, 0.0]),
         HOW_NUM2 => svgnum::number_pair(v, range, budget)?.map(|(a, b)| [a, b]),
         HOW_INT => svgnum::integer(v, range, budget)?.map(|x| [f64::from(x), 0.0]),
         HOW_INT2 => svgnum::integer_pair(v, range, budget)?.map(|(a, b)| [f64::from(a), f64::from(b)]),
@@ -1144,7 +1176,11 @@ fn read_num(
             // 並び：決まった欄のあとに足す（種類ごとに並びの属性は 1 つ。転送の関数の表はチャンネルの順）
             let start = set.nums.len();
             let nums = &mut set.nums;
-            let n = svgnum::number_list(v, range, budget, &mut |x| nums.push(x))?;
+            let n = if s.how == HOW_LIST32 {
+                svgnum::number_list_f32(v, range, budget, &mut |x| nums.push(x))?
+            } else {
+                svgnum::number_list(v, range, budget, &mut |x| nums.push(x))?
+            };
             match n {
                 Some(n) => {
                     if let Some(x) = set.nums.get_mut(at) {
@@ -1279,7 +1315,7 @@ fn light(
 }
 
 /// 型紙のプリミティブの入力の名前を解く（`SourceGraphic`・`SourceAlpha` を先に、次に前で最も近い result、なければ前の
-/// プリミティブ（初めなら SourceGraphic））。
+/// プリミティブ（初めなら SourceGraphic））。どれかの入力が SourceAlpha なら真を返す。
 #[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
 fn resolve_inputs(
     d: &Document<'_>,
@@ -1290,8 +1326,9 @@ fn resolve_inputs(
     names: &mut MVec<'_, ResultName>,
     pend: &MVec<'_, u32>,
     budget: &Budget<'_>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let attrs = d.xml.attrs.as_slice();
+    let mut alpha = false;
     let value = |i: u32| attrs.get(i as usize).map_or(&[][..], |a| d.xml.value(d.input, a));
     // 名前の順（同じ名前はプリミティブの順：並べ替えは安定）
     stable_sort_try(budget, names.as_mut_slice(), |a, b| {
@@ -1331,12 +1368,13 @@ fn resolve_inputs(
                     }
                 }
             };
+            alpha |= resolved == IN_SOURCE_ALPHA;
             if let Some(x) = set.inputs.get_mut(slot_at) {
                 *x = resolved;
             }
         }
     }
-    Ok(())
+    Ok(alpha)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1358,17 +1396,23 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
         pct: 0,
         kind: FILTER_CSS,
         later: 0,
-        pad: [0; 7],
+        per_pixel: 1,
+        keeps_alpha: 1,
+        reads_alpha: 0,
+        pad: [0; 4],
     })?;
     Ok(at)
 }
 
-/// CSS の関数 `f`（url でないもの）を型紙 `def` の最後のプリミティブにする（Filter Effects 1 §13 の SVG の式。sRGB）。長さは
-/// 宣言した要素の文字の大きさ `font` で解き、drop-shadow の currentColor は使う要素の `color` で解く。
+/// CSS の関数 `f`（url でないもの）を型紙 `def` の最後のプリミティブにする（Filter Effects 1 §13 の SVG の式）。色の空間は
+/// `space`（1 なら linearRGB）：並びの頭は sRGB、url の filter のあとはその結果の空間（[`FilterSet::result_space`]。Chrome と同じ。
+/// ADR-207 (17)）。長さは宣言した要素の文字の大きさ `font` で解き、drop-shadow の currentColor は使う要素の `color` で解く。
+#[allow(clippy::too_many_arguments, reason = "関数ごとに解く値をまとめて渡す")]
 pub(crate) fn push_css(
     set: &mut FilterSet<'_>,
     def: u32,
     f: &FilterFn,
+    space: u8,
     color: Color,
     font: (f64, f64),
     base: &Base,
@@ -1392,7 +1436,7 @@ pub(crate) fn push_css(
             (P_BLUR, [0u8; 4], [0.0; 4])
         }
         FilterFn::HueRotate(deg) => {
-            set.nums.append_slice(&[1.0, deg])?;
+            set.nums.append_slice(&[1.0, f64::from(css_f32(deg))])?;
             (P_COLOR_MATRIX, [MATRIX_HUE_ROTATE, 0, 0, 0], [0.0; 4])
         }
         FilterFn::DropShadow { color: c, dx, dy, std } => {
@@ -1404,30 +1448,23 @@ pub(crate) fn push_css(
             };
             (P_DROP_SHADOW, [0u8; 4], [f64::from(c.r), f64::from(c.g), f64::from(c.b), f64::from(c.a)])
         }
-        FilterFn::Amount(a, x) => match a {
-            Amount::Saturate => {
-                set.nums.append_slice(&[1.0, x])?;
+        FilterFn::Amount(a, x) => {
+            if a == Amount::Saturate {
+                set.nums.append_slice(&[1.0, f64::from(css_f32(x))])?;
                 (P_COLOR_MATRIX, [MATRIX_SATURATE, 0, 0, 0], [0.0; 4])
-            }
-            Amount::Grayscale | Amount::Sepia => {
-                let m = if a == Amount::Grayscale { grayscale(x) } else { sepia(x) };
+            } else {
+                let m = css_matrix(a, css_f32(x));
                 set.nums.push(20.0)?;
-                set.nums.append_slice(&m)?;
+                set.nums.append_slice(&m.map(f64::from))?;
+                // α の行が恒等でなければ（opacity()）、url の filter の連鎖の頭に畳めるのは SourceAlpha を読まない型紙だけ
+                if m.get(15..20) != Some(&[0.0, 0.0, 0.0, 1.0, 0.0][..])
+                    && let Some(d) = set.defs.get_mut(def as usize)
+                {
+                    d.keeps_alpha = 0;
+                }
                 (P_COLOR_MATRIX, [MATRIX_MATRIX, 0, 0, 0], [0.0; 4])
             }
-            Amount::Brightness | Amount::Contrast | Amount::Invert | Amount::Opacity => {
-                transfer(set, a, x)?;
-                let rgb = if a == Amount::Opacity {
-                    FUNC_IDENTITY
-                } else if a == Amount::Invert {
-                    FUNC_TABLE
-                } else {
-                    FUNC_LINEAR
-                };
-                let alpha = if a == Amount::Opacity { FUNC_TABLE } else { FUNC_IDENTITY };
-                (P_COMPONENT_TRANSFER, [rgb, rgb, rgb, alpha], [0.0; 4])
-            }
-        },
+        }
     };
     let count = set.nums.len().saturating_sub(nums_first);
     let input_at = u32::try_from(set.inputs.len()).map_err(|_| budget.too_large())?;
@@ -1448,7 +1485,7 @@ pub(crate) fn push_css(
         href: NONE,
         image: NONE,
         kind,
-        linear: 0,
+        linear: space,
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,
@@ -1461,107 +1498,94 @@ pub(crate) fn push_css(
         if !drawn(kind) {
             x.later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
         }
+        // blur()・drop-shadow() が 1 つでもあれば局所の面で求める
+        if kind != P_COLOR_MATRIX {
+            x.per_pixel = 0;
+        }
     }
     Ok(())
 }
 
-/// 転送の関数の欄（24）と表を足す：brightness・contrast は R・G・B の linear、invert は R・G・B の表 [a, 1 − a]、opacity は A の
-/// 表 [0, a]（Filter Effects 1 §13）。
-fn transfer(set: &mut FilterSet<'_>, a: Amount, x: f64) -> Result<(), Error> {
-    let first = set.nums.len();
-    for _ in 0..4 {
-        // slope・intercept・amplitude・exponent・offset・表の長さ
-        set.nums.append_slice(&[1.0, 0.0, 1.0, 1.0, 0.0, 0.0])?;
-    }
-    let mut put = |ch: usize, k: usize, v: f64| {
-        if let Some(y) = set.nums.get_mut(first.saturating_add(ch.saturating_mul(slot::FUNC_STRIDE)).saturating_add(k))
-        {
-            *y = v;
-        }
-    };
+/// CSS の関数の数（f64）を f32 に（最も近い値。f32 の外は端で切る：色の行列の係数を有限に保つ。Chrome は CSS の数を f32 に
+/// して行列を作る。ADR-207）。
+fn css_f32(x: f64) -> f32 {
+    let m = f64::from(f32::MAX);
+    crate::math::clamp(x, -m, m) as f32
+}
+
+/// CSS の関数（saturate と hue-rotate を除く）の色の行列（Filter Effects 1 §13 の式を、Chrome と同じに f32 の係数と f32 の
+/// 演算で。Chrome 158 の出力で照らした。ADR-207）。grayscale・sepia・invert・opacity の量は読む段で 1 に頭打ち。
+fn css_matrix(a: Amount, x: f32) -> [f32; 20] {
     match a {
         Amount::Brightness => {
-            for ch in 0..3 {
-                put(ch, 0, x);
-            }
+            [x, 0.0, 0.0, 0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
         }
         Amount::Contrast => {
-            for ch in 0..3 {
-                put(ch, 0, x);
-                put(ch, 1, 0.5 - 0.5 * x);
-            }
+            let o = 0.5 - 0.5 * x;
+            [x, 0.0, 0.0, 0.0, o, 0.0, x, 0.0, 0.0, o, 0.0, 0.0, x, 0.0, o, 0.0, 0.0, 0.0, 1.0, 0.0]
         }
         Amount::Invert => {
-            for ch in 0..3 {
-                put(ch, slot::FUNC_TABLE_LEN, 2.0);
-            }
+            let m = 1.0 - 2.0 * x;
+            [m, 0.0, 0.0, 0.0, x, 0.0, m, 0.0, 0.0, x, 0.0, 0.0, m, 0.0, x, 0.0, 0.0, 0.0, 1.0, 0.0]
         }
-        _ => put(3, slot::FUNC_TABLE_LEN, 2.0),
-    }
-    match a {
-        Amount::Invert => {
-            for _ in 0..3 {
-                set.nums.append_slice(&[x, 1.0 - x])?;
-            }
+        Amount::Opacity => {
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, x, 0.0]
         }
-        Amount::Opacity => set.nums.append_slice(&[0.0, x])?,
-        _ => {}
+        Amount::Grayscale => {
+            let t = 1.0 - x;
+            [
+                0.2126 + 0.7874 * t,
+                0.7152 - 0.7152 * t,
+                0.0722 - 0.0722 * t,
+                0.0,
+                0.0,
+                0.2126 - 0.2126 * t,
+                0.7152 + 0.2848 * t,
+                0.0722 - 0.0722 * t,
+                0.0,
+                0.0,
+                0.2126 - 0.2126 * t,
+                0.7152 - 0.7152 * t,
+                0.0722 + 0.9278 * t,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+            ]
+        }
+        Amount::Sepia => {
+            let t = 1.0 - x;
+            [
+                0.393 + 0.607 * t,
+                0.769 - 0.769 * t,
+                0.189 - 0.189 * t,
+                0.0,
+                0.0,
+                0.349 - 0.349 * t,
+                0.686 + 0.314 * t,
+                0.168 - 0.168 * t,
+                0.0,
+                0.0,
+                0.272 - 0.272 * t,
+                0.534 - 0.534 * t,
+                0.131 + 0.869 * t,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+            ]
+        }
+        // 呼び手が分ける（値 1 つの saturate の行列）
+        Amount::Saturate => {
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        }
     }
-    Ok(())
-}
-
-/// grayscale の行列（Filter Effects 1 §13）。
-fn grayscale(a: f64) -> [f64; 20] {
-    let s = 1.0 - a;
-    [
-        0.2126 + 0.7874 * s,
-        0.7152 - 0.7152 * s,
-        0.0722 - 0.0722 * s,
-        0.0,
-        0.0,
-        0.2126 - 0.2126 * s,
-        0.7152 + 0.2848 * s,
-        0.0722 - 0.0722 * s,
-        0.0,
-        0.0,
-        0.2126 - 0.2126 * s,
-        0.7152 - 0.7152 * s,
-        0.0722 + 0.9278 * s,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-    ]
-}
-
-/// sepia の行列（Filter Effects 1 §13）。
-fn sepia(a: f64) -> [f64; 20] {
-    let s = 1.0 - a;
-    [
-        0.393 + 0.607 * s,
-        0.769 - 0.769 * s,
-        0.189 - 0.189 * s,
-        0.0,
-        0.0,
-        0.349 - 0.349 * s,
-        0.686 + 0.314 * s,
-        0.168 - 0.168 * s,
-        0.0,
-        0.0,
-        0.272 - 0.272 * s,
-        0.534 - 0.534 * s,
-        0.131 + 0.869 * s,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-    ]
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

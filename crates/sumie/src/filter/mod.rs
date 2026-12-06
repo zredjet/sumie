@@ -9,9 +9,12 @@
 //! - 範囲の一致：描く段の要る範囲は計画の要る範囲の内で、後ろ向きは要る範囲について単調。出力の画素は入力の要る範囲の画素
 //!   だけから求め、その内では「計画の区域の内か」と「描く段の区域の内か」が同じ。区域の外は前向きか部分領域の外で透明なので、
 //!   範囲の画素は全体の描画の切り出しと同じ
-//! - 値（ADR-198 (1)）：結果は遅れた値（元・整数のずらし・切る矩形）。feOffset・入り 1 つの feMerge・値を失わないぼかしは入力の
-//!   元を通す。区画を持つのはぼかしと入り 2 つ以上の feMerge で、自分の色の空間の乗算済み 8 ビット。読む所（ぼかし・feMerge・
-//!   最後の写し）で、読み手の色の空間の乗算済み 8 ビットに 1 度だけ丸める
+//! - 値（ADR-198 (1)・ADR-207）：結果は遅れた値（元・整数のずらし・切る矩形）。feOffset・入り 1 つの feMerge・値を失わない
+//!   ぼかしは入力の元を通す。色の段（feColorMatrix・feComponentTransfer・CSS の色の関数）は色の段の連鎖（元と段の並び。Chrome
+//!   と同じ f32 の道）で持ち、[`MAX_CHAIN`] 段で区画に置く。区画を持つのはぼかしと入り 2 つ以上の feMerge と深さの上限の色の
+//!   段で、自分の色の空間の乗算済み 8 ビット。連鎖でない値は読む所（ぼかし・feMerge・最後の写し）で読み手の色の空間の乗算済み
+//!   8 ビットに 1 度だけ丸め（feMerge の 2 つ目からの入りで空間を直す値は、f32 の変換の段で直して丸めない。ADR-207 (6)）、
+//!   連鎖は f32 を 8 ビットに置く。feMerge は層ごとに 8 ビットに置き直す
 //! - ぼかし（ADR-198 (2)）：軸ごとに 3 つの箱の整数の走る和を 1 度だけ丸める（x を先、y を後）。d < 256 は固定小数点の式、
 //!   ほかは正確な割り算
 
@@ -23,30 +26,55 @@ use crate::geom::flatten::BOX;
 use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
 use crate::tree::filter::{
-    FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLUR, P_FLOOD, P_MERGE, P_OFFSET, UNITS_OBB,
+    FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_FLOOD, P_MERGE,
+    P_OFFSET, UNITS_OBB,
 };
 use crate::tree::{FilterUse, Tree};
 
+pub(crate) mod color;
+
+pub(crate) use color::{COLOR_OP_BYTES, ColorOp};
+use color::{INV255, OP_IDENTITY, Px};
+
 /// プリミティブの描き方（[`PlanPrim::kind`]）：透明（入りのない feMerge・まだ描かないもの）・決まった色（feFlood）・入力を
-/// ずらして切る（feOffset・入り 1 つの feMerge・値を失わないぼかし）・3 つの箱のぼかし・入り 2 つ以上の feMerge。
+/// ずらして切る（feOffset・入り 1 つの feMerge・値を失わないぼかし）・3 つの箱のぼかし・入り 2 つ以上の feMerge・色の段
+/// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
 pub(crate) const K_BLUR: u8 = 3;
 pub(crate) const K_MERGE: u8 = 4;
+pub(crate) const K_COLOR: u8 = 5;
 
-/// 遅れた値の元（[`PlanPrim::vbase`]）：透明・中身（SourceGraphic。sRGB）・中身の α（SourceAlpha）・決まった色・区画。
+/// 遅れた値の元（[`PlanPrim::vbase`]）：透明・中身（SourceGraphic。sRGB）・中身の α（SourceAlpha）・決まった色・区画・色の段の
+/// 連鎖（`vsrc` は頭の色の段。読み手が段を下へたどって元を読み、上へ f32 で当てる。M4 の単位 E1a）。
 pub(crate) const V_EMPTY: u8 = 0;
 pub(crate) const V_SOURCE: u8 = 1;
 pub(crate) const V_ALPHA: u8 = 2;
 pub(crate) const V_CONST: u8 = 3;
 pub(crate) const V_SLOT: u8 = 4;
+pub(crate) const V_CHAIN: u8 = 5;
 
 /// 区画のないこと・元のプリミティブのないこと。
 pub(crate) const NO_SLOT: u32 = u32::MAX;
 
 /// σ の頭打ち（描く座標系の画素。版に入る定数。ADR-198 (2)）。
 pub(crate) const MAX_SIGMA: f64 = 532.0;
+
+/// 色の段の連鎖の深さの上限（版に入る定数。ADR-207 (13)）：この深さに達した色の段は値を区画に置き（自分の空間の乗算済み
+/// 8 ビット）、次の段はそれを元に新しい連鎖を始める。1 画素の連鎖の手間（およそ 228 + 308 × 段の数。局所の面の写しは 4 画素）
+/// を中止の間隔の内に保つ。
+pub(crate) const MAX_CHAIN: u32 = 32;
+
+/// 区画に値を置くプリミティブか（ぼかし・入り 2 つ以上の feMerge・深さの上限に達した色の段）。
+fn producer(p: &PlanPrim) -> bool {
+    matches!(p.kind, K_BLUR | K_MERGE) || (p.kind == K_COLOR && p.vbase == V_SLOT)
+}
+
+/// 区画に置く色の段 `i` の、自分の連鎖の値（読み手を作るとき。区画の値はこれを 8 ビットに置いたもの）。
+fn own_chain(p: &PlanPrim, i: usize) -> Val {
+    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub)
+}
 
 /// 箱の幅がこれ以上なら正確な割り算で丸める（ADR-198 (2)）。
 const EXACT_FROM: u32 = 256;
@@ -123,6 +151,14 @@ pub(crate) struct PlanPrim {
     pub(crate) mid_slot: u32,
     /// 区画の最後の読み手（区画を決める間だけ）
     pub(crate) last: u32,
+    /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）
+    pub(crate) aux: u32,
+    /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
+    pub(crate) bsrc: u32,
+    pub(crate) vdepth: u32,
+    pub(crate) pad2: u32,
+    /// 色の段の連鎖を 1 画素読む手間（元を読み、段を当てる。読み手の空間への変換と置く分は別）
+    pub(crate) vcost: u64,
     /// [`K_EMPTY`] など
     pub(crate) kind: u8,
     /// color-interpolation-filters が linearRGB
@@ -134,7 +170,9 @@ pub(crate) struct PlanPrim {
     pub(crate) user_ok: u8,
     /// 区画を空けた（区画を決める間だけ）
     pub(crate) freed: u8,
-    pub(crate) pad: [u8; 2],
+    /// 色の段が透明を透明のまま返す（[`color::keeps_clear`]。前向きの区域を入力の区域にする）
+    pub(crate) clear: u8,
+    pub(crate) pad: u8,
 }
 
 impl Plain for PlanPrim {}
@@ -155,13 +193,19 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     slot: NO_SLOT,
     mid_slot: NO_SLOT,
     last: 0,
+    aux: 0,
+    bsrc: NO_SLOT,
+    vdepth: 0,
+    pad2: 0,
+    vcost: 0,
     kind: K_EMPTY,
     linear: 0,
     vbase: V_EMPTY,
     vlinear: 0,
     user_ok: 0,
     freed: 0,
-    pad: [0; 2],
+    clear: 1,
+    pad: 0,
 };
 
 /// [`PlanFilter`]・[`PlanPrim`]・[`Work`] の大きさ（見積もりが数える）。
@@ -364,119 +408,178 @@ pub(crate) fn geometry(
     if fr.is_empty() {
         return Ok(PixelBox::EMPTY);
     }
-    let first = prims.len();
     let all_prims = tree.prims.as_slice();
     let all_inputs = tree.prim_inputs.as_slice();
     let all_nums = tree.prim_nums.as_slice();
+    // 畳んだ CSS の色の関数（[`FilterUse::pre`]）：SourceGraphic の上の色の段の連鎖にして頭に並べ、url の型紙の SourceGraphic を
+    // その最後に、前のプリミティブの番号をその数だけ後ろへ読み替える（SourceAlpha は畳む条件で変わらない。ADR-207 (8)）
+    let mut npre = 0u32;
+    if let Some(pd) = tree.filters.as_slice().get(fuse.pre as usize).filter(|pd| !css && pd.kind == FILTER_CSS) {
+        for k in 0..pd.prims[1] {
+            budget.spend(cost::FILTER_PRIM)?;
+            let g = pd.prims[0].saturating_add(k);
+            let Some(p) = all_prims.get(g as usize).copied() else { break };
+            if p.kind != P_COLOR_MATRIX {
+                break;
+            }
+            let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
+            inputs.push(if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) })?;
+            let mut q = PRIM_ZERO;
+            q.inputs = [in_at, 1];
+            q.linear = p.linear;
+            // CSS の型紙の段と同じく限りなし（url の filter の領域で切らない。領域の外の中身も feOffset・ぼかしで読まれる）
+            q.sub = GEOM;
+            q.kind = K_COLOR;
+            q.clear = u8::from(color::keeps_clear(tree, &p));
+            q.aux = g;
+            prims.push(q)?;
+            npre = k.saturating_add(1);
+        }
+    }
+    let first = prims.len();
     let (sx, sy) = (m.a, m.d);
-    for k in 0..def.prims[1] {
-        budget.spend(cost::FILTER_PRIM)?;
-        let Some(p) = all_prims.get(def.prims[0].saturating_add(k) as usize).copied() else { break };
-        let i0 = p.inputs[0] as usize;
-        let ins = all_inputs.get(i0..i0.saturating_add(p.inputs[1] as usize)).unwrap_or(&[]);
-        let n0 = p.nums[0] as usize;
-        let nums = all_nums.get(n0..n0.saturating_add(p.nums[1] as usize)).unwrap_or(&[]);
-        let num = |s: usize| nums.get(s).copied().unwrap_or(0.0);
-        let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
-        for &j in ins {
-            inputs.push(j)?;
-        }
-        let mut q = PRIM_ZERO;
-        q.inputs = [in_at, u32::try_from(ins.len()).map_err(|_| budget.too_large())?];
-        q.linear = p.linear;
-        // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むものは filter の領域。書いた x・y・width・height だけを
-        // 置き換える（ADR-198 (4)(b)）
-        if css {
-            q.sub = fr;
+    // 末に畳む CSS の型紙（[`FilterUse::post`]）：url の filter の最後のプリミティブの続きにし、部分領域は限りなし（ぼかしは
+    // url の filter の領域の外へも広がる。空間は木を作る段で決めた結果の空間。ADR-207 (17)）
+    let post = tree.filters.as_slice().get(fuse.post as usize).filter(|pd| !css && pd.kind == FILTER_CSS).copied();
+    let mut nbody = 0u32;
+    for tail in [false, true] {
+        let d = match (tail, post) {
+            (false, _) => def,
+            (true, Some(pd)) => pd,
+            (true, None) => break,
+        };
+        // 入力の読み替え：本体は SourceGraphic を畳んだ頭の段の最後へ、前の番号を頭の段の数だけ後ろへ。末は SourceGraphic を
+        // 本体の最後へ、前の番号を頭と本体の段の数だけ後ろへ
+        let (src, off) = if tail {
+            let n = npre.saturating_add(nbody);
+            (n.checked_sub(1).unwrap_or(IN_SOURCE_GRAPHIC), n)
         } else {
-            let std_in = ins.is_empty() || ins.iter().any(|&j| j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA);
-            let (u, ok) = if std_in {
-                (fr_user, true)
+            (npre.checked_sub(1).unwrap_or(IN_SOURCE_GRAPHIC), npre)
+        };
+        for k in 0..d.prims[1] {
+            budget.spend(cost::FILTER_PRIM)?;
+            let Some(p) = all_prims.get(d.prims[0].saturating_add(k) as usize).copied() else { break };
+            let i0 = p.inputs[0] as usize;
+            let ins = all_inputs.get(i0..i0.saturating_add(p.inputs[1] as usize)).unwrap_or(&[]);
+            let n0 = p.nums[0] as usize;
+            let nums = all_nums.get(n0..n0.saturating_add(p.nums[1] as usize)).unwrap_or(&[]);
+            let num = |s: usize| nums.get(s).copied().unwrap_or(0.0);
+            let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
+            for &j in ins {
+                inputs.push(match j {
+                    _ if off == 0 => j,
+                    IN_SOURCE_GRAPHIC => src,
+                    IN_SOURCE_ALPHA => j,
+                    _ => j.saturating_add(off),
+                })?;
+            }
+            let mut q = PRIM_ZERO;
+            q.inputs = [in_at, u32::try_from(ins.len()).map_err(|_| budget.too_large())?];
+            q.linear = p.linear;
+            // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むものは filter の領域。書いた x・y・width・height だけを
+            // 置き換える（ADR-198 (4)(b)）
+            if tail {
+                q.sub = GEOM;
+            } else if css {
+                q.sub = fr;
             } else {
-                let mut acc = [0.0; 4];
-                let mut any = false;
-                for &j in ins {
-                    budget.spend(cost::OP_STEP)?;
-                    if j >= k {
-                        continue;
-                    }
-                    let Some(o) = prims.get(first.saturating_add(j as usize)) else { continue };
-                    if o.user_ok == 0 {
-                        continue;
-                    }
-                    acc = if any {
-                        [
-                            crate::math::min(acc[0], o.user[0]),
-                            crate::math::min(acc[1], o.user[1]),
-                            crate::math::max(acc[2], o.user[2]),
-                            crate::math::max(acc[3], o.user[3]),
-                        ]
-                    } else {
-                        o.user
-                    };
-                    any = true;
-                }
-                (acc, any)
-            };
-            let (mut x, mut y, mut w, mut h) =
-                if ok { (u[0], u[1], u[2] - u[0], u[3] - u[1]) } else { (0.0, 0.0, 0.0, 0.0) };
-            for c in 0..4usize {
-                let bit = 1u8.checked_shl(c as u32).unwrap_or(0);
-                if p.sub_set & bit == 0 || p.sub_bad & bit != 0 {
-                    continue;
-                }
-                let v = resolve(def.prim_units, p.sub_pct, c, p.sub.get(c).copied().unwrap_or(0.0));
-                match c {
-                    0 => x = v,
-                    1 => y = v,
-                    2 => w = v,
-                    _ => h = v,
-                }
-            }
-            if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
-                q.user = [x, y, x + w, y + h];
-                q.user_ok = 1;
-                q.sub = meet(to_px(q.user, m), fr);
-            }
-        }
-        // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）
-        let (ux, uy) = if def.prim_units == UNITS_OBB { (bw, bh) } else { (1.0, 1.0) };
-        match p.kind {
-            P_FLOOD => {
-                q.kind = K_FLOOD;
-                q.color = p.color;
-            }
-            P_OFFSET => {
-                q.kind = K_SHIFT;
-                q.shift = [round_shift(num(0) * ux * sx), round_shift(num(1) * uy * sy)];
-            }
-            P_MERGE => {
-                q.kind = match ins.len() {
-                    0 => K_EMPTY,
-                    1 => K_SHIFT,
-                    _ => K_MERGE,
-                };
-            }
-            P_BLUR => {
-                // 文法が壊れていれば入力のまま。負の軸は 0。両方 0 なら入力のまま（ADR-198 (2)）
-                let sig = |v: f64, u: f64, s: f64| {
-                    let v = if v > 0.0 { v * u * s.abs() } else { 0.0 };
-                    if v.is_nan() { 0.0 } else { v }
-                };
-                let (gx, gy) = (sig(num(0), ux, sx), sig(num(1), uy, sy));
-                if p.bad & 1 != 0 || !(gx > 0.0 || gy > 0.0) || ins.len() != 1 {
-                    q.kind = if ins.len() == 1 { K_SHIFT } else { K_EMPTY };
+                let std_in = ins.is_empty() || ins.iter().any(|&j| j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA);
+                let (u, ok) = if std_in {
+                    (fr_user, true)
                 } else {
-                    q.kind = K_BLUR;
-                    q.d = [box_d(gx), box_d(gy)];
+                    let mut acc = [0.0; 4];
+                    let mut any = false;
+                    for &j in ins {
+                        budget.spend(cost::OP_STEP)?;
+                        if j >= k {
+                            continue;
+                        }
+                        let Some(o) = prims.get(first.saturating_add(j as usize)) else { continue };
+                        if o.user_ok == 0 {
+                            continue;
+                        }
+                        acc = if any {
+                            [
+                                crate::math::min(acc[0], o.user[0]),
+                                crate::math::min(acc[1], o.user[1]),
+                                crate::math::max(acc[2], o.user[2]),
+                                crate::math::max(acc[3], o.user[3]),
+                            ]
+                        } else {
+                            o.user
+                        };
+                        any = true;
+                    }
+                    (acc, any)
+                };
+                let (mut x, mut y, mut w, mut h) =
+                    if ok { (u[0], u[1], u[2] - u[0], u[3] - u[1]) } else { (0.0, 0.0, 0.0, 0.0) };
+                for c in 0..4usize {
+                    let bit = 1u8.checked_shl(c as u32).unwrap_or(0);
+                    if p.sub_set & bit == 0 || p.sub_bad & bit != 0 {
+                        continue;
+                    }
+                    let v = resolve(def.prim_units, p.sub_pct, c, p.sub.get(c).copied().unwrap_or(0.0));
+                    match c {
+                        0 => x = v,
+                        1 => y = v,
+                        2 => w = v,
+                        _ => h = v,
+                    }
+                }
+                if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
+                    q.user = [x, y, x + w, y + h];
+                    q.user_ok = 1;
+                    q.sub = meet(to_px(q.user, m), fr);
                 }
             }
-            _ => q.kind = K_EMPTY,
+            // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）
+            let (ux, uy) = if d.prim_units == UNITS_OBB { (bw, bh) } else { (1.0, 1.0) };
+            match p.kind {
+                P_FLOOD => {
+                    q.kind = K_FLOOD;
+                    q.color = p.color;
+                }
+                P_OFFSET => {
+                    q.kind = K_SHIFT;
+                    q.shift = [round_shift(num(0) * ux * sx), round_shift(num(1) * uy * sy)];
+                }
+                P_MERGE => {
+                    q.kind = match ins.len() {
+                        0 => K_EMPTY,
+                        1 => K_SHIFT,
+                        _ => K_MERGE,
+                    };
+                }
+                P_COLOR_MATRIX | P_COMPONENT_TRANSFER if ins.len() == 1 => {
+                    q.kind = K_COLOR;
+                    q.clear = u8::from(color::keeps_clear(tree, &p));
+                    q.aux = d.prims[0].saturating_add(k);
+                }
+                P_BLUR => {
+                    // 文法が壊れていれば入力のまま。負の軸は 0。両方 0 なら入力のまま（ADR-198 (2)）
+                    let sig = |v: f64, u: f64, s: f64| {
+                        let v = if v > 0.0 { v * u * s.abs() } else { 0.0 };
+                        if v.is_nan() { 0.0 } else { v }
+                    };
+                    let (gx, gy) = (sig(num(0), ux, sx), sig(num(1), uy, sy));
+                    if p.bad & 1 != 0 || !(gx > 0.0 || gy > 0.0) || ins.len() != 1 {
+                        q.kind = if ins.len() == 1 { K_SHIFT } else { K_EMPTY };
+                    } else {
+                        q.kind = K_BLUR;
+                        q.d = [box_d(gx), box_d(gy)];
+                    }
+                }
+                _ => q.kind = K_EMPTY,
+            }
+            if q.kind == K_SHIFT && ins.len() != 1 {
+                q.kind = K_EMPTY;
+            }
+            prims.push(q)?;
+            if !tail {
+                nbody = k.saturating_add(1);
+            }
         }
-        if q.kind == K_SHIFT && ins.len() != 1 {
-            q.kind = K_EMPTY;
-        }
-        prims.push(q)?;
     }
     Ok(fr)
 }
@@ -560,7 +663,7 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
         }
         let c = match p.kind {
             K_SHIFT => moved(x, [p.shift[0].saturating_neg(), p.shift[1].saturating_neg()]),
-            K_MERGE => x,
+            K_MERGE | K_COLOR => x,
             K_BLUR => expand(x, reach(p.d[0]), reach(p.d[1])),
             _ => continue,
         };
@@ -603,6 +706,51 @@ fn own_value(prims: &[PlanPrim], i: usize) -> Val {
     prims.get(i).map_or(VAL_EMPTY, |p| (p.vbase, p.vlinear, p.vsrc, p.vshift, p.crop))
 }
 
+/// 色の空間の変換の番号（0：なし・1：sRGB → linear・2：linear → sRGB）。
+fn conv_code(from: u8, to: u8) -> u8 {
+    if from == to {
+        0
+    } else if to != 0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// 値 `v` の色の空間（透明・SourceAlpha は色を持たないので None）。
+fn space_of(prims: &[PlanPrim], v: Val) -> Option<u8> {
+    match v.0 {
+        V_SOURCE | V_CONST => Some(0),
+        V_SLOT => Some(v.1),
+        V_CHAIN => prims.get(v.2 as usize).map(|h| h.linear),
+        _ => None,
+    }
+}
+
+/// 連鎖の元を 8 ビットから乗算しない f32 に読む手間。
+const CHAIN_BASE: u64 = cost::FILTER_COPY + cost::COLOR_LOAD;
+
+/// 色の段（空間 `linear`）の連鎖を 1 画素読む手間・段の数・元の区画のプリミティブ（入力の値 `v` から）。
+fn chain_cost(prims: &[PlanPrim], v: Val, linear: u8) -> (u64, u32, u32) {
+    let (cost_in, depth_in, bsrc) = match v.0 {
+        V_CHAIN => prims.get(v.2 as usize).map_or((CHAIN_BASE, 0, NO_SLOT), |h| (h.vcost, h.vdepth, h.bsrc)),
+        V_SLOT => (CHAIN_BASE, 0, v.2),
+        _ => (CHAIN_BASE, 0, NO_SLOT),
+    };
+    let conv = if space_of(prims, v).is_some_and(|l| l != linear) { cost::FILTER_CONVERT } else { 0 };
+    let c = cost_in.saturating_add(cost::COLOR_STEP).saturating_add(cost::OP_STEP).saturating_add(conv);
+    (c, depth_in.saturating_add(1), bsrc)
+}
+
+/// 値 `v` の元の区画のプリミティブ（区画か、区画を元に持つ連鎖）。
+fn slot_src(prims: &[PlanPrim], v: Val) -> Option<usize> {
+    match v.0 {
+        V_SLOT => Some(v.2 as usize),
+        V_CHAIN => prims.get(v.2 as usize).map(|h| h.bsrc).filter(|&s| s != NO_SLOT).map(|s| s as usize),
+        _ => None,
+    }
+}
+
 /// 前向き：中身の箱 `src`（filter の領域で切らない）から、各プリミティブの区域（前向き ∩ 要る範囲 `needs` ∩ 部分領域）と、
 /// ぼかしの x の段の区域と、遅れた値を決める。前向きは入力の区域から進める（入力の要る範囲の外の値は読まれない）。
 pub(crate) fn zones(
@@ -629,6 +777,9 @@ pub(crate) fn zones(
         let f = match p.kind {
             K_FLOOD if p.color[3] > 0.0 => p.sub,
             K_SHIFT => moved(zin(first), p.shift),
+            // 色の段：透明を透明のまま返すなら入力の区域、ほかは部分領域の全体（M4 の単位 E1a）
+            K_COLOR if p.clear != 0 => zin(first),
+            K_COLOR => p.sub,
             K_MERGE => {
                 let mut u = PixelBox::EMPTY;
                 for &j in ins {
@@ -659,8 +810,20 @@ pub(crate) fn zones(
                 }
             }
             K_BLUR | K_MERGE => (V_SLOT, p.linear, i as u32, [0; 2], p.sub),
+            K_COLOR => {
+                if p.clear != 0 && value_in(prims, first, i).0 == V_EMPTY {
+                    VAL_EMPTY
+                } else if chain_cost(prims, value_in(prims, first, i), p.linear).1 >= MAX_CHAIN {
+                    // 深さの上限：値を区画に置き、次の段から新しい連鎖（ADR-207 (13)）
+                    (V_SLOT, p.linear, i as u32, [0; 2], p.sub)
+                } else {
+                    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub)
+                }
+            }
             _ => VAL_EMPTY,
         };
+        let (vcost, vdepth, bsrc) =
+            if p.kind == K_COLOR { chain_cost(prims, value_in(prims, first, i), p.linear) } else { (0, 0, NO_SLOT) };
         if let Some(q) = prims.get_mut(i) {
             q.zone = z;
             q.mid = mid;
@@ -669,6 +832,9 @@ pub(crate) fn zones(
             q.vsrc = vsrc;
             q.vshift = vshift;
             q.crop = crop;
+            q.vcost = vcost;
+            q.vdepth = vdepth;
+            q.bsrc = bsrc;
         }
     }
     Ok(())
@@ -695,22 +861,24 @@ pub(crate) fn assign_slots(
     for k in 0..n {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(k).copied() else { continue };
-        if !matches!(p.kind, K_BLUR | K_MERGE) {
+        if !producer(&p) {
             continue;
         }
         for &j in inputs_of(&p, inputs) {
             budget.spend(cost::FILTER_ZONE)?;
-            let Some(o) = prims.get(j as usize).copied().filter(|_| (j as usize) < k) else { continue };
-            if o.vbase == V_SLOT
-                && let Some(s) = prims.get_mut(o.vsrc as usize)
+            if (j as usize) >= k {
+                continue;
+            }
+            if let Some(s) = slot_src(prims, value_in(prims, Some(j), k))
+                && let Some(s) = prims.get_mut(s)
             {
                 s.last = s.last.max(k as u32);
             }
         }
     }
-    if let Some(l) = prims.last().copied()
-        && l.vbase == V_SLOT
-        && let Some(s) = prims.get_mut(l.vsrc as usize)
+    if let Some(l) = n.checked_sub(1)
+        && let Some(s) = slot_src(prims, own_value(prims, l))
+        && let Some(s) = prims.get_mut(s)
     {
         s.last = n32;
     }
@@ -729,7 +897,7 @@ pub(crate) fn assign_slots(
     for i in 0..n {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(i).copied() else { continue };
-        let producer = matches!(p.kind, K_BLUR | K_MERGE);
+        let producer = producer(&p);
         if producer && !p.zone.is_empty() {
             let mid = if p.mid.is_empty() { NO_SLOT } else { alloc(free) };
             let out = alloc(free);
@@ -745,11 +913,10 @@ pub(crate) fn assign_slots(
         if producer {
             for &j in inputs_of(&p, inputs) {
                 budget.spend(cost::FILTER_ZONE)?;
-                let Some(o) = prims.get(j as usize).copied().filter(|_| (j as usize) < i) else { continue };
-                if o.vbase != V_SLOT {
+                if (j as usize) >= i {
                     continue;
                 }
-                let s = o.vsrc as usize;
+                let Some(s) = slot_src(prims, value_in(prims, Some(j), i)) else { continue };
                 if let Some(x) = prims.get_mut(s)
                     && x.last == i as u32
                     && x.freed == 0
@@ -893,25 +1060,51 @@ pub(crate) fn layout<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], work: &Z) -> (u64,
     (px.saturating_mul(4), len.saturating_mul(4))
 }
 
-/// 値を読み手の色の空間 `linear` で 1 画素読む手間（同じ空間の 8 ビット・α・透明・決まった色は写すだけ）。
-fn read_cost(vbase: u8, vlinear: u8, linear: u8) -> u64 {
-    match vbase {
-        V_SOURCE | V_SLOT if vlinear != linear => cost::FILTER_CONVERT,
+/// 値 `v` を読み手の色の空間 `linear` で 1 画素読む手間（同じ空間の 8 ビット・α・透明・決まった色は写すだけ。色の段の連鎖は
+/// 元を読み段を当てて、読み手の空間へ直して置く）。
+fn read_cost(prims: &[PlanPrim], v: Val, linear: u8) -> u64 {
+    match v.0 {
+        V_CHAIN => prims.get(v.2 as usize).map_or(cost::FILTER_COPY, |h| {
+            let conv = if h.linear != linear { cost::FILTER_CONVERT } else { 0 };
+            h.vcost.saturating_add(conv).saturating_add(cost::COLOR_STORE)
+        }),
+        V_SOURCE | V_SLOT if v.1 != linear => cost::FILTER_CONVERT,
         _ => cost::FILTER_COPY,
     }
 }
 
-/// 局所の面の最後の写しの画素 1 つの手間（置く手間は別）：置いた空間 `vlinear` のまま 4 画素を読んで混ぜ、linearRGB なら
-/// sRGB へ 1 度戻す（[`bilinear`]）。
-fn local_copy_cost(vlinear: u8) -> u64 {
+/// 読み手 1 つの段の並びの 1 段を作る手間のうち、下へたどる分（並びに積む分は `MVec::push` が払う）。
+const LEVEL_WALK: u64 = cost::OP_STEP * 2;
+
+/// 値 `v` の色の段の連鎖の深さ（連鎖でなければ 0）。
+fn chain_depth(prims: &[PlanPrim], v: Val) -> u64 {
+    match v.0 {
+        V_CHAIN => prims.get(v.2 as usize).map_or(0, |h| u64::from(h.vdepth)),
+        _ => 0,
+    }
+}
+
+/// 値 `v` の読み手を作る手間（決まった色は読み手の空間へ 1 度直す。色の段の連鎖は段の並びを作る）。見積もりの式。
+fn reader_cost(prims: &[PlanPrim], v: Val) -> u64 {
+    reader_walk(prims, v).saturating_add(chain_depth(prims, v).saturating_mul(push_cost(LEVEL_BYTES)))
+}
+
+/// [`reader_cost`] のうち、段の並びに積む分（`MVec::push` が自分で払う）を除いた分。描く段はこれを払ってから [`Reader::new`]
+/// を呼ぶ。
+fn reader_walk(prims: &[PlanPrim], v: Val) -> u64 {
+    cost::FILTER_READER.saturating_add(chain_depth(prims, v).saturating_mul(LEVEL_WALK))
+}
+
+/// 局所の面の最後の写しの画素 1 つの手間（置く手間は別）：置いた空間 `vlinear` のまま 4 画素を読んで（1 つ `per`）混ぜ、
+/// linearRGB なら sRGB へ 1 度戻す（[`bilinear`]）。
+fn local_copy_cost(per: u64, vlinear: u8) -> u64 {
     let conv = if vlinear != 0 { cost::FILTER_CONVERT } else { 0 };
-    cost::FILTER_COPY.saturating_mul(4).saturating_add(cost::FILTER_BILINEAR).saturating_add(conv)
+    per.saturating_mul(4).saturating_add(cost::FILTER_BILINEAR).saturating_add(conv)
 }
 
 /// 入力 `j` を読み手の色の空間 `linear` で 1 画素読む手間。
 fn input_cost(prims: &[PlanPrim], j: Option<u32>, i: usize, linear: u8) -> u64 {
-    let (b, l, ..) = value_in(prims, j, i);
-    read_cost(b, l, linear)
+    read_cost(prims, value_in(prims, j, i), linear)
 }
 
 /// 1 本の行（列）のぼかしの手間：決まった分・入る `n_in` 個を読む（1 つ `rc`）・3 つの箱の走る和・出る `n_out` 個を丸めて置く。
@@ -955,7 +1148,7 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
                 let rc = input_cost(prims, ins.first().copied(), i, p.linear);
                 let (rx, ry) = (reach(p.d[0]).unsigned_abs(), reach(p.d[1]).unsigned_abs());
                 let (ax, ay) = (p.d[0] > 1, p.d[1] > 1);
-                total = total.saturating_add(cost::FILTER_READER);
+                total = total.saturating_add(reader_cost(prims, value_in(prims, ins.first().copied(), i)));
                 if ax && ay {
                     let m = w.mid;
                     total = total
@@ -989,31 +1182,43 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
                 }
             }
             K_MERGE => {
-                // 行ごとに入力ごとの読み手を作り、画素ごとに読んで重ね、丸めて置く
+                // 行ごとに入力ごとの読み手を作り、画素ごとに読んで重ね、層ごとに丸めて置く
                 let mut per = cost::FILTER_PUT;
+                let mut row = cost::OP_STEP;
                 for &j in ins {
                     per = per.saturating_add(input_cost(prims, Some(j), i, p.linear)).saturating_add(cost::MERGE_PIXEL);
+                    row = row
+                        .saturating_add(reader_cost(prims, value_in(prims, Some(j), i)))
+                        .saturating_add(cost::OP_STEP);
                 }
-                let row = cost::OP_STEP.saturating_add(
-                    (ins.len() as u64).saturating_mul(cost::FILTER_READER.saturating_add(cost::OP_STEP)),
-                );
                 total =
                     total.saturating_add(z.height().saturating_mul(row)).saturating_add(z.area().saturating_mul(per));
+            }
+            // 深さの上限の色の段：自分の連鎖を読んで区画に置く（ADR-207 (13)）
+            K_COLOR if producer(p) => {
+                let v = own_chain(p, i);
+                total = total
+                    .saturating_add(reader_cost(prims, v))
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(
+                        z.area().saturating_mul(read_cost(prims, v, p.linear).saturating_add(cost::FILTER_PUT)),
+                    );
             }
             _ => {}
         }
     }
     // 最後の写し（sRGB に戻して 1 度だけ丸める。局所の面は 4 画素を読んで双線形で混ぜる）
     let out = fin.out;
-    if let Some(l) = prims.last()
+    if let Some(last) = prims.len().checked_sub(1)
         && !out.is_empty()
     {
+        let v = own_value(prims, last);
         let per = match fin.inv {
-            Some(_) => local_copy_cost(l.vlinear),
-            None => read_cost(l.vbase, l.vlinear, 0),
+            Some(_) => local_copy_cost(read_cost(prims, v, v.1), v.1),
+            None => read_cost(prims, v, 0),
         };
         total = total
-            .saturating_add(cost::FILTER_READER)
+            .saturating_add(reader_cost(prims, v))
             .saturating_add(out.height().saturating_mul(cost::OP_STEP))
             .saturating_add(out.area().saturating_mul(per.saturating_add(cost::FILTER_PUT)));
     }
@@ -1101,84 +1306,156 @@ fn round8(v: f64, hi: u8) -> u8 {
     crate::math::clamp(v.round(), 0.0, f64::from(hi)) as u8
 }
 
-/// 遅れた値を読み手の色の空間で読む口。
+/// 読み手の色の段の並びの 1 段（上から下へ。M4 の単位 E1a）：段の値の切る矩形（上の座標）・上の座標から段の座標へのずらし・
+/// 色の段（計画の `fcolors` の番号）・段のあとに上の空間へ直す変換（[`conv_code`]）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Level {
+    pub(crate) crop: PixelBox,
+    pub(crate) shift: [i64; 2],
+    pub(crate) op: u32,
+    pub(crate) conv: u32,
+}
+
+impl Plain for Level {}
+
+/// [`Level`] の大きさ（描く段の置き場）。
+pub(crate) const LEVEL_BYTES: u64 = size_of::<Level>() as u64;
+
+/// 段の切る矩形で見た位置（外になった段の番号・元を読む位置。[`Reader::locate`]）。
+type Spot = (usize, i64, i64);
+
+/// 遅れた値を読み手の色の空間で読む口。色の段の連鎖は、段の並び `levels`（上から下）と元（`base` など）を持つ。
 struct Reader<'a> {
     base: u8,
+    /// 元から読み手の空間への変換（連鎖なら元からいちばん下の段の空間への変換の段）
     conv: u8,
     shift: [i64; 2],
     crop: PixelBox,
     /// 置いた画素（中身の層か区画）とその矩形
     buf: &'a [u8],
     rect: PixelBox,
-    /// 決まった色の読み手の空間の乗算済み（8 ビットと f64）
+    /// 決まった色の読み手の空間の乗算済み 8 ビット（連鎖でない値）と、連鎖の元の乗算しない f32（sRGB）
     c8: [u8; 4],
-    cf: [f64; 4],
+    cu: Px,
+    /// 決まった色を読み手の空間へ直すか（1）と、f32 の変換の段で直した乗算済み f32（feMerge の 2 つ目からの入りで丸めずに読む。
+    /// 読み手を作るときに 1 度だけ求める）
+    cconv: u8,
+    cf: Px,
+    levels: &'a [Level],
+    colors: &'a [ColorOp],
+    /// 連鎖の段がすべて透明を透明のまま返す（局所の面の写しで、区域の外の画素を透明の元として混ぜてから段を当てられる）
+    keeps: bool,
+    /// 1 画素の手間（[`read_cost`]）
+    cost: u64,
+}
+
+/// 読み手の置き場（区画と中身の層・色の段の表）。
+#[derive(Clone, Copy)]
+struct Env<'s, 'a> {
+    prims: &'s [PlanPrim],
+    inputs: &'s [u32],
+    work: &'s [Work],
+    src: (&'a [u8], PixelBox),
+    colors: &'a [ColorOp],
 }
 
 impl<'a> Reader<'a> {
-    /// 遅れた値 `v`（[`value_in`] か [`own_value`]）を、読み手の空間 `linear` で読む口。
-    fn new(
-        prims: &[PlanPrim],
-        work: &[Work],
-        v: Val,
-        linear: u8,
-        src: (&'a [u8], PixelBox),
-        slots: &SlotView<'a>,
-    ) -> Reader<'a> {
+    /// 連鎖でない遅れた値 `v` の元を、読み手の空間 `linear` で読む口（決まった色は読み手の空間の乗算済み 8 ビットに 1 度直す）。
+    fn plain(env: &Env<'_, 'a>, v: Val, linear: u8, slots: &SlotView<'a>) -> Reader<'a> {
         let (base, vlin, vsrc, shift, crop) = v;
-        let conv = if vlin == linear {
-            0
-        } else if linear != 0 {
-            1
-        } else {
-            2
-        };
         let mut r = Reader {
             base,
-            conv: if base == V_SOURCE || base == V_SLOT { conv } else { 0 },
+            conv: if base == V_SOURCE || base == V_SLOT { conv_code(vlin, linear) } else { 0 },
             shift,
             crop,
             buf: &[],
             rect: PixelBox::EMPTY,
             c8: [0; 4],
+            cu: [0.0; 4],
+            cconv: if base == V_CONST { conv_code(0, linear) } else { 0 },
             cf: [0.0; 4],
+            levels: &[],
+            colors: env.colors,
+            keeps: true,
+            cost: read_cost(env.prims, v, linear),
         };
         match base {
             V_SOURCE | V_ALPHA => {
-                r.buf = src.0;
-                r.rect = src.1;
+                r.buf = env.src.0;
+                r.rect = env.src.1;
             }
             V_SLOT => {
-                if let (Some(p), Some(w)) = (prims.get(vsrc as usize), work.get(vsrc as usize)) {
+                if let (Some(p), Some(w)) = (env.prims.get(vsrc as usize), env.work.get(vsrc as usize)) {
                     r.buf = slots.slot(p.slot);
                     r.rect = w.zone;
                 }
             }
             V_CONST => {
                 // 決まった色（sRGB の 0〜255 と α）を読み手の空間の乗算済みにする（同じ空間なら c·α。feFlood は値を失わない）
-                let c = prims.get(vsrc as usize).map_or([0.0; 4], |p| p.color);
+                let c = env.prims.get(vsrc as usize).map_or([0.0; 4], |p| p.color);
                 let a = crate::math::clamp(c[3], 0.0, 1.0);
-                let a255 = a * 255.0;
-                let a8 = round8(a255, 255);
+                let a8 = round8(a * 255.0, 255);
                 for k in 0..3usize {
                     let v = c.get(k).copied().unwrap_or(0.0);
                     let f = if linear != 0 { s2l(v / 255.0) * a * 255.0 } else { v * a };
-                    if let (Some(x), Some(y)) = (r.cf.get_mut(k), r.c8.get_mut(k)) {
-                        *x = f;
+                    if let (Some(y), Some(u)) = (r.c8.get_mut(k), r.cu.get_mut(k)) {
                         *y = round8(f, a8);
+                        // 連鎖の元：乗算しない f32（Chrome の f32 の道。ADR-207）
+                        *u = (crate::math::clamp(v, 0.0, 255.0) / 255.0) as f32;
                     }
                 }
-                r.cf[3] = a255;
                 r.c8[3] = a8;
+                r.cu[3] = a as f32;
+                r.cf = color::premul(color::convert(r.cu, r.cconv));
             }
             _ => {}
         }
         r
     }
 
+    /// 遅れた値 `v`（[`value_in`] か [`own_value`]）を、読み手の空間 `linear` で読む口。色の段の連鎖は段の並びを `lv` に作る
+    /// （容量は連鎖の段の数以上。手間は呼び手が [`reader_walk`] で払い、並びに積む分は `MVec::push` が払う。合わせて
+    /// [`reader_cost`]）。
+    fn new(
+        env: &Env<'_, 'a>,
+        v: Val,
+        linear: u8,
+        slots: &SlotView<'a>,
+        lv: &'a mut MVec<'_, Level>,
+    ) -> Result<Reader<'a>, Error> {
+        if v.0 != V_CHAIN {
+            return Ok(Reader::plain(env, v, linear, slots));
+        }
+        lv.clear();
+        let (mut h, mut sh, mut cr, mut above) = (v.2 as usize, v.3, v.4, linear);
+        let mut base = VAL_EMPTY;
+        let mut keeps = true;
+        for _ in 0..env.prims.len() {
+            let Some(p) = env.prims.get(h) else { break };
+            lv.push(Level { crop: cr, shift: sh, op: p.aux, conv: u32::from(conv_code(p.linear, above)) })?;
+            keeps &= p.clear != 0;
+            above = p.linear;
+            let w = value_in(env.prims, inputs_of(p, env.inputs).first().copied(), h);
+            if w.0 == V_CHAIN && (w.2 as usize) < h {
+                (h, sh, cr) = (w.2 as usize, w.3, w.4);
+                continue;
+            }
+            base = w;
+            break;
+        }
+        let mut r = Reader::plain(env, base, above, slots);
+        // 元からいちばん下の段の空間への変換は f32 の段（色を持たない透明・SourceAlpha は直さない）
+        r.conv = space_of(env.prims, base).map_or(0, |l| conv_code(l, above));
+        r.levels = lv.as_slice();
+        r.keeps = keeps;
+        r.cost = read_cost(env.prims, v, linear);
+        Ok(r)
+    }
+
     /// 1 画素の 1 読みの手間（[`read_cost`] と同じ）。
     fn cost(&self) -> u64 {
-        if self.conv != 0 { cost::FILTER_CONVERT } else { cost::FILTER_COPY }
+        self.cost
     }
 
     /// 置いた画素（乗算済み 8 ビット。元の空間）。切る矩形・置いた矩形の外は透明。
@@ -1204,8 +1481,8 @@ impl<'a> Reader<'a> {
         v
     }
 
-    /// 読み手の空間の乗算済み 8 ビット（1 度だけ丸める。ADR-198 (1)(c)）。
-    fn q8(&self, x: i64, y: i64) -> [u8; 4] {
+    /// 連鎖でない値の、読み手の空間の乗算済み 8 ビット（1 度だけ丸める。ADR-198 (1)(c)）。
+    fn plain_q8(&self, x: i64, y: i64) -> [u8; 4] {
         match self.base {
             V_CONST => {
                 if holds(&self.crop, x, y) {
@@ -1239,39 +1516,139 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// 読み手の空間の乗算済み f64（0〜255。feMerge の 2 つ目からの入力。ADR-198 (1)(c)）。
-    fn pf(&self, x: i64, y: i64) -> [f64; 4] {
+    /// 連鎖の元の乗算しない f32（元の座標 (x, y)）。
+    fn base_px(&self, x: i64, y: i64) -> Px {
         match self.base {
-            V_CONST => {
-                if holds(&self.crop, x, y) {
-                    self.cf
-                } else {
-                    [0.0; 4]
-                }
-            }
-            V_ALPHA => {
-                let s = self.stored(x, y);
-                [0.0, 0.0, 0.0, f64::from(s[3]) / 255.0 * 255.0]
-            }
-            V_SOURCE | V_SLOT => {
-                let s = self.stored(x, y);
-                let a = s[3];
-                if a == 0 {
-                    return [0.0; 4];
-                }
-                let al = f64::from(a) / 255.0;
-                let mut o = [0.0, 0.0, 0.0, al * 255.0];
-                for k in 0..3usize {
-                    let c = f64::from(s.get(k).copied().unwrap_or(0));
-                    let u = crate::math::min(c * 255.0 / f64::from(a), 255.0) / 255.0;
-                    if let Some(x) = o.get_mut(k) {
-                        *x = convert(u, self.conv) * al * 255.0;
-                    }
-                }
-                o
-            }
+            V_SOURCE | V_SLOT => color::load8(self.stored(x, y)),
+            V_ALPHA => color::load8([0, 0, 0, self.stored(x, y)[3]]),
+            V_CONST if holds(&self.crop, x, y) => self.cu,
             _ => [0.0; 4],
         }
+    }
+
+    /// 色の段の連鎖の段の切る矩形を上から見る：外になった段の番号（その段の値は透明。すべての内なら段の数）と、元を読む位置。
+    fn locate(&self, x: i64, y: i64) -> Spot {
+        let (mut px, mut py) = (x, y);
+        for (k, l) in self.levels.iter().enumerate() {
+            if !holds(&l.crop, px, py) {
+                return (k, px, py);
+            }
+            px = px.saturating_sub(l.shift[0]);
+            py = py.saturating_sub(l.shift[1]);
+        }
+        (self.levels.len(), px, py)
+    }
+
+    /// 乗算しない f32 の元 `c`（`stop` が段の数のときだけ使う。ほかは透明）に、段 `stop` より上の段を下から当てた乗算しない
+    /// f32。段の間は乗算して外し直す。
+    fn run(&self, c: Px, stop: usize) -> Px {
+        let mut c = if stop == self.levels.len() { c } else { [0.0; 4] };
+        let mut fresh = true;
+        if stop == self.levels.len() && self.conv != 0 {
+            c = color::convert(c, self.conv);
+            fresh = false;
+        }
+        for l in self.levels.iter().take(stop).rev() {
+            if !fresh {
+                c = color::round_trip(c);
+            }
+            c = color::apply(self.colors.get(l.op as usize).unwrap_or(&OP_IDENTITY), c);
+            fresh = false;
+            if l.conv != 0 {
+                c = color::convert(color::round_trip(c), l.conv as u8);
+            }
+        }
+        c
+    }
+
+    /// 色の段の連鎖の、読み手の空間の乗算済み f32（0〜1。ADR-207）：上から段の切る矩形を見て、外なら（その段の値は透明）
+    /// その上の段から透明に当て、すべての内なら元を読んで下から当てる。段の間は乗算して外し直す。
+    fn chain(&self, x: i64, y: i64) -> Px {
+        self.chain_at(self.locate(x, y))
+    }
+
+    /// [`Reader::chain`] の、[`Reader::locate`] で見た位置からの値。
+    fn chain_at(&self, (stop, px, py): Spot) -> Px {
+        let base = if stop == self.levels.len() { self.base_px(px, py) } else { [0.0; 4] };
+        color::premul(self.run(base, stop))
+    }
+
+    /// 元の乗算済み（0〜255 の f64）と、決まった色の切る矩形の内か（局所の面の写しで混ぜる元）。
+    fn base_mix(&self, x: i64, y: i64) -> ([f64; 4], bool) {
+        match self.base {
+            V_SOURCE | V_SLOT => (self.stored(x, y).map(f64::from), true),
+            V_ALPHA => ([0.0, 0.0, 0.0, f64::from(self.stored(x, y)[3])], true),
+            V_CONST if holds(&self.crop, x, y) => (color::premul(self.cu).map(|v| f64::from(v) * 255.0), true),
+            V_CONST => ([0.0; 4], false),
+            _ => ([0.0; 4], true),
+        }
+    }
+
+    /// 局所の面の最後の写しの連鎖の値：4 画素（`at`。区域の外は `None`）の元を重み `w` で混ぜてから、段をすべて当てた乗算済み
+    /// f32（Chrome は色の段を写したあとに描く先の画素ごとに当てる。ADR-207 (7)）。重み 0 の画素は見ない。区域の外の画素は
+    /// 元を透明として混ぜ、連鎖が透明を塗るなら、段を当てた値に区域の内の重みの和を掛ける（区域の縁：Chrome に近い形）。区域の
+    /// 内で段の切る矩形の外の画素があり、連鎖が透明を塗るなら `None`（呼び手は画素ごとに段を当ててから混ぜる）。決まった色の
+    /// 元が重みのある画素でみな切る矩形の内なら、混ぜずにその色（格子の道と同じ値）。
+    fn mixed(&self, at: &[Option<Spot>; 4], w: &[f64; 4]) -> Option<Px> {
+        let n = self.levels.len();
+        let mut acc = [0.0f64; 4];
+        let mut all = true;
+        let (mut inner, mut cut) = (0.0f64, false);
+        for (l, &wk) in at.iter().zip(w) {
+            if wk == 0.0 {
+                continue;
+            }
+            match *l {
+                Some((stop, px, py)) if stop == n => {
+                    let (s, inside) = self.base_mix(px, py);
+                    all &= inside;
+                    inner += wk;
+                    for (o, v) in acc.iter_mut().zip(s) {
+                        *o += wk * v;
+                    }
+                }
+                Some(_) if !self.keeps => return None,
+                Some(_) => all = false,
+                None => {
+                    all = false;
+                    cut = true;
+                }
+            }
+        }
+        let c = if self.base == V_CONST && all { self.cu } else { color::load_mixed(acc) };
+        let p = color::premul(self.run(c, n));
+        if cut && !self.keeps {
+            let m = inner as f32;
+            return Some(p.map(|v| v * m));
+        }
+        Some(p)
+    }
+
+    /// 読み手の空間の乗算済み 8 ビット（連鎖でない値は 1 度だけ丸める：ADR-198 (1)(c)。連鎖は f32 を `to8`）。
+    fn q8(&self, x: i64, y: i64) -> [u8; 4] {
+        if self.levels.is_empty() {
+            return self.plain_q8(x, y);
+        }
+        color::store8(self.chain(x, y))
+    }
+
+    /// 読み手の空間の乗算済み f32（0〜1。feMerge の 2 つ目からの入力：連鎖でない値は、同じ空間なら 8 ビットを
+    /// f32(q8·f32(1/255))、空間を直すなら Chrome と同じく元を f32 に読んで（決まった色は乗算しない f32）f32 の変換の段を当てて
+    /// 乗算し、8 ビットに丸めない。連鎖は丸めない f32。ADR-207 (6)。E1a の 5 回目のレビュー）。
+    fn pf(&self, x: i64, y: i64) -> Px {
+        if self.levels.is_empty() {
+            match self.base {
+                V_SOURCE | V_SLOT if self.conv != 0 => {
+                    return color::premul(color::convert(self.base_px(x, y), self.conv));
+                }
+                V_CONST if self.cconv != 0 => {
+                    return if holds(&self.crop, x, y) { self.cf } else { [0.0; 4] };
+                }
+                _ => {}
+            }
+            return self.plain_q8(x, y).map(|v| f32::from(v) * INV255);
+        }
+        self.chain(x, y)
     }
 }
 
@@ -1395,21 +1772,41 @@ fn blur_line(
 }
 
 /// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の写しの
-/// 矩形 `fin`）。払いは [`work_of`] の内。
+/// 矩形 `fin`）。色の段は計画の表 `colors`、段の並びは `lv`（容量はプリミティブの数以上）。払いは [`work_of`] の内。
+#[allow(clippy::too_many_arguments, reason = "計画の表・置き場・描く先を分けて渡す")]
 pub(crate) fn execute(
     prims: &[PlanPrim],
     inputs: &[u32],
     work: &[Work],
+    colors: &[ColorOp],
     bufs: Bufs<'_>,
+    lv: &mut MVec<'_, Level>,
     (t, fin): (Target<'_>, Final),
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let Bufs { src, src_b, slots, slot_bytes: sb, rows } = bufs;
-    let srcv = (src, src_b);
+    let env = Env { prims, inputs, work, src: (src, src_b), colors };
     for (i, (p, w)) in prims.iter().zip(work).enumerate() {
         budget.spend(cost::OP_STEP)?;
         let z = w.zone;
-        if z.is_empty() || !matches!(p.kind, K_BLUR | K_MERGE) {
+        if z.is_empty() || !producer(p) {
+            continue;
+        }
+        if p.kind == K_COLOR {
+            // 深さの上限の色の段：自分の連鎖を 8 ビットに置く（ADR-207 (13)）
+            let (view, out) = split_slots(slots, p.slot, sb);
+            let v = own_chain(p, i);
+            budget.spend(reader_walk(prims, v))?;
+            let rd = Reader::new(&env, v, p.linear, &view, lv)?;
+            let stride = (z.width() as usize).saturating_mul(4);
+            for y in z.y0..z.y1 {
+                budget.spend(cost::OP_STEP)?;
+                let mut pay = Payer::new(budget, z.width(), rd.cost().saturating_add(cost::FILTER_PUT));
+                for x in z.x0..z.x1 {
+                    pay.step()?;
+                    put(out, &z, stride, x, y, rd.q8(x, y));
+                }
+            }
             continue;
         }
         let ins = inputs_of(p, inputs);
@@ -1420,25 +1817,27 @@ pub(crate) fn execute(
             let width = z.width() as usize;
             for y in z.y0..z.y1 {
                 budget.spend(cost::OP_STEP)?;
-                // 1 つ目は 8 ビットに置き、2 つ目からは f64 で重ねる（ADR-198 (1)(c)）
+                // 1 つ目を 8 ビットに置き、2 つ目からは乗算済みの f32 を 8 ビットの重ねに src-over して層ごとに 8 ビットに
+                // 置き直す（f32(s + f32(d·f32(1 − s_a)))。ADR-207）
                 for (n, &j) in ins.iter().enumerate() {
-                    budget.spend(cost::FILTER_READER.saturating_add(cost::OP_STEP))?;
-                    let rd = Reader::new(prims, work, value_in(prims, Some(j), i), p.linear, srcv, &view);
+                    let v = value_in(prims, Some(j), i);
+                    budget.spend(reader_walk(prims, v).saturating_add(cost::OP_STEP))?;
+                    let rd = Reader::new(&env, v, p.linear, &view, lv)?;
                     let mut pay = Payer::new(budget, width as u64, rd.cost().saturating_add(cost::MERGE_PIXEL));
                     for (k, x) in (z.x0..z.x1).enumerate() {
                         pay.step()?;
                         let at = k.saturating_mul(4);
                         let Some(acc) = rows.get_mut(at..at.saturating_add(4)) else { continue };
                         if n == 0 {
-                            let v = rd.q8(x, y);
-                            for (o, c) in acc.iter_mut().zip(v) {
-                                *o = f64::from(c).to_bits();
+                            for (o, c) in acc.iter_mut().zip(rd.q8(x, y)) {
+                                *o = u64::from(c);
                             }
                         } else {
                             let s = rd.pf(x, y);
-                            let keep = 1.0 - s[3] / 255.0;
+                            let keep = 1.0 - s[3];
                             for (o, c) in acc.iter_mut().zip(s) {
-                                *o = (c + f64::from_bits(*o) * keep).to_bits();
+                                let d = f32::from(u8::try_from(*o).unwrap_or(u8::MAX)) * INV255;
+                                *o = u64::from(color::to8(c + d * keep));
                             }
                         }
                     }
@@ -1448,10 +1847,9 @@ pub(crate) fn execute(
                     pay.step()?;
                     let at = k.saturating_mul(4);
                     let Some(acc) = rows.get(at..at.saturating_add(4)) else { continue };
-                    let f = |c: usize| f64::from_bits(acc.get(c).copied().unwrap_or(0));
-                    let a = round8(f(3), 255);
-                    let v = [round8(f(0), a), round8(f(1), a), round8(f(2), a), a];
-                    put(out, &z, stride, x, y, v);
+                    let f = |c: usize| u8::try_from(acc.get(c).copied().unwrap_or(0)).unwrap_or(u8::MAX);
+                    let a = f(3);
+                    put(out, &z, stride, x, y, [f(0).min(a), f(1).min(a), f(2).min(a), a]);
                 }
             }
             continue;
@@ -1462,8 +1860,8 @@ pub(crate) fn execute(
             let m = w.mid;
             {
                 let (view, out) = split_slots(slots, p.mid_slot, sb);
-                let rd = Reader::new(prims, work, first, p.linear, srcv, &view);
-                budget.spend(cost::FILTER_READER)?;
+                budget.spend(reader_walk(prims, first))?;
+                let rd = Reader::new(&env, first, p.linear, &view, lv)?;
                 let stride = (m.width() as usize).saturating_mul(4);
                 for y in m.y0..m.y1 {
                     let read = |x: i64| rd.q8(x, y);
@@ -1474,8 +1872,22 @@ pub(crate) fn execute(
             let (view, out) = split_slots(slots, p.slot, sb);
             budget.spend(cost::FILTER_READER)?;
             let mid = view.slot(p.mid_slot);
-            let mid_rd =
-                Reader { base: V_SLOT, conv: 0, shift: [0; 2], crop: m, buf: mid, rect: m, c8: [0; 4], cf: [0.0; 4] };
+            let mid_rd = Reader {
+                base: V_SLOT,
+                conv: 0,
+                shift: [0; 2],
+                crop: m,
+                buf: mid,
+                rect: m,
+                c8: [0; 4],
+                cu: [0.0; 4],
+                cconv: 0,
+                cf: [0.0; 4],
+                levels: &[],
+                colors,
+                keeps: true,
+                cost: cost::FILTER_COPY,
+            };
             let stride = (z.width() as usize).saturating_mul(4);
             for x in z.x0..z.x1 {
                 let read = |y: i64| mid_rd.q8(x, y);
@@ -1485,8 +1897,8 @@ pub(crate) fn execute(
             continue;
         }
         let (view, out) = split_slots(slots, p.slot, sb);
-        let rd = Reader::new(prims, work, first, p.linear, srcv, &view);
-        budget.spend(cost::FILTER_READER)?;
+        budget.spend(reader_walk(prims, first))?;
+        let rd = Reader::new(&env, first, p.linear, &view, lv)?;
         let stride = (z.width() as usize).saturating_mul(4);
         if ax {
             for y in z.y0..z.y1 {
@@ -1522,8 +1934,8 @@ pub(crate) fn execute(
     // 局所の面は最後の値を置いた空間のまま読む（混ぜてから sRGB に戻す）、格子は sRGB で読む
     let v = own_value(prims, last);
     let vlin = v.1;
-    let rd = Reader::new(prims, work, v, if fin.inv.is_some() { vlin } else { 0 }, srcv, &view);
-    budget.spend(cost::FILTER_READER)?;
+    budget.spend(reader_walk(prims, v))?;
+    let rd = Reader::new(&env, v, if fin.inv.is_some() { vlin } else { 0 }, &view, lv)?;
     let Some(inv) = fin.inv else {
         for y in out.y0..out.y1 {
             budget.spend(cost::OP_STEP)?;
@@ -1537,7 +1949,7 @@ pub(crate) fn execute(
     };
     // 局所の面：最後の区域の外は透明として 4 画素を読み、双線形で混ぜる（M4 の単位 D2b。ADR-198 (4)(a)）
     let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
-    let per = local_copy_cost(vlin).saturating_add(cost::FILTER_PUT);
+    let per = local_copy_cost(rd.cost(), vlin).saturating_add(cost::FILTER_PUT);
     for y in out.y0..out.y1 {
         budget.spend(cost::OP_STEP)?;
         let mut pay = Payer::new(budget, out.width(), per);
@@ -1566,17 +1978,30 @@ fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64
     let (fx, fy) = (u - fu, v - fv);
     let (i0, j0) = (fu as i64, fv as i64);
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
+    let w = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+    if !rd.levels.is_empty() {
+        // 色の段の連鎖：4 画素の元を混ぜてから段を当てる。透明を塗る連鎖で区域の縁にかかれば、4 画素それぞれに段を当てた頭の
+        // 空間の乗算済み f32 を f64 で混ぜる。linearRGB なら f32 の段で sRGB に戻して 1 度だけ丸める（単位の写しは格子の道と
+        // 同じ値。ADR-207 (7)）
+        let at = [(i0, j0), (i1, j0), (i0, j1), (i1, j1)].map(|(i, j)| holds(zone, i, j).then(|| rd.locate(i, j)));
+        let p = rd.mixed(&at, &w).unwrap_or_else(|| {
+            let mut acc = [0.0f64; 4];
+            for (wk, l) in w.iter().zip(at) {
+                let p = l.map_or([0.0; 4], |l| rd.chain_at(l));
+                for (o, c) in acc.iter_mut().zip(p) {
+                    *o += wk * f64::from(c);
+                }
+            }
+            acc.map(|v| v as f32)
+        });
+        return color::store8(if lin { color::convert_premul(p, 2) } else { p });
+    }
     // 4 画素は置いた空間の乗算済み 8 ビット（feFlood の決まった色も丸めた値：丸めない値だと α × 255 が x.5 ちょうどの所で
     // 重みの和の ulp の揺れが平らな所に ±1 の斑を出す。格子の道と同じ値。D2b1 の 4 回目のレビュー）
     let read = |i: i64, j: i64| {
         if holds(zone, i, j) { rd.q8(i, j).map(f64::from) } else { [0.0; 4] }
     };
-    let taps = [
-        ((1.0 - fx) * (1.0 - fy), read(i0, j0)),
-        (fx * (1.0 - fy), read(i1, j0)),
-        ((1.0 - fx) * fy, read(i0, j1)),
-        (fx * fy, read(i1, j1)),
-    ];
+    let taps = [(w[0], read(i0, j0)), (w[1], read(i1, j0)), (w[2], read(i0, j1)), (w[3], read(i1, j1))];
     let mut acc = [0.0f64; 4];
     for (w, p) in taps {
         for (o, c) in acc.iter_mut().zip(p) {

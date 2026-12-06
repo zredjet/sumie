@@ -374,7 +374,7 @@ fn css_functions() {
         },
     ];
     for f in &fns {
-        push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
+        push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
     }
     let d = set.defs.as_slice()[def as usize];
     assert_eq!((d.kind, d.node, d.prims), (FILTER_CSS, NONE, [0, 7]));
@@ -383,39 +383,51 @@ fn css_functions() {
     let ins = |p: &Prim| set.inputs.as_slice()[p.inputs[0] as usize..(p.inputs[0] + p.inputs[1]) as usize].to_vec();
     assert_eq!(
         p.iter().map(|p| p.kind).collect::<Vec<_>>(),
-        [
-            P_BLUR,
-            P_COMPONENT_TRANSFER,
-            P_COMPONENT_TRANSFER,
-            P_COMPONENT_TRANSFER,
-            P_COLOR_MATRIX,
-            P_COLOR_MATRIX,
-            P_DROP_SHADOW
-        ]
+        [P_BLUR, P_COLOR_MATRIX, P_COLOR_MATRIX, P_COLOR_MATRIX, P_COLOR_MATRIX, P_COLOR_MATRIX, P_DROP_SHADOW]
     );
     assert!(p.iter().all(|p| p.linear == 0));
-    // 関数 1 つの数は見積もりの上限まで（いちばん多い invert で上限ちょうど）
+    // 関数 1 つの数は見積もりの上限まで（行列の関数で上限ちょうど）
     assert!(p.iter().all(|p| u64::from(p.nums[1]) <= crate::doc::weights::CSS_NUMS_MAX));
     assert_eq!(u64::from(p[1].nums[1]), crate::doc::weights::CSS_NUMS_MAX);
     assert_eq!(ins(&p[0]), [IN_SOURCE_GRAPHIC]);
     assert_eq!(ins(&p[3]), [2]);
     assert_eq!(nums(&p[0]), [20.0, 20.0]);
-    // invert：R・G・B の表 [a, 1 − a]
-    assert_eq!(p[1].modes, [FUNC_TABLE, FUNC_TABLE, FUNC_TABLE, FUNC_IDENTITY]);
-    let n = nums(&p[1]);
-    assert_eq!(n[5], 2.0);
-    assert_eq!(n[24..], [0.25, 0.75, 0.25, 0.75, 0.25, 0.75]);
-    // opacity：A の表 [0, a]
-    assert_eq!(p[2].modes, [FUNC_IDENTITY, FUNC_IDENTITY, FUNC_IDENTITY, FUNC_TABLE]);
-    assert_eq!(nums(&p[2])[24..], [0.0, 0.5]);
-    // contrast：linear（slope a、intercept 0.5 − 0.5a）
-    assert_eq!(p[3].modes[..3], [FUNC_LINEAR; 3]);
-    assert_eq!(nums(&p[3])[..2], [2.0, -0.5]);
-    // grayscale(1)：輝度の行
-    assert_eq!(p[4].modes[0], MATRIX_MATRIX);
-    let n = nums(&p[4]);
-    assert_eq!(n.len(), 21);
-    assert_eq!(n[1..4], [0.2126, 0.7152, 0.0722]);
+    // 行列の関数は 20 の値（f32 の係数。ADR-207）
+    let mat = |p: &Prim| {
+        assert_eq!(p.modes[0], MATRIX_MATRIX);
+        let n = nums(p);
+        assert_eq!(n[0], 20.0);
+        n[1..].to_vec()
+    };
+    let id = |i: usize| if i.is_multiple_of(6) { 1.0 } else { 0.0 };
+    // invert(0.25)：対角 1 − 2a、足す項 a
+    let m = mat(&p[1]);
+    for (i, &v) in m.iter().enumerate() {
+        let want = match i {
+            0 | 6 | 12 => 0.5,
+            4 | 9 | 14 => 0.25,
+            _ => id(i),
+        };
+        assert_eq!(v, want, "{i}");
+    }
+    // opacity(0.5)：α の行
+    let m = mat(&p[2]);
+    for (i, &v) in m.iter().enumerate() {
+        assert_eq!(v, if i == 18 { 0.5 } else { id(i) }, "{i}");
+    }
+    // contrast(2)：対角 a、足す項 0.5 − 0.5a
+    let m = mat(&p[3]);
+    for (i, &v) in m.iter().enumerate() {
+        let want = match i {
+            0 | 6 | 12 => 2.0,
+            4 | 9 | 14 => -0.5,
+            _ => id(i),
+        };
+        assert_eq!(v, want, "{i}");
+    }
+    // grayscale(1)：輝度の行（f32 の係数）
+    let m = mat(&p[4]);
+    assert_eq!(m[..3], [f64::from(0.2126f32), f64::from(0.7152f32), f64::from(0.0722f32)]);
     assert_eq!((p[5].modes[0], nums(&p[5])), (MATRIX_HUE_ROTATE, vec![1.0, 90.0]));
     // drop-shadow：currentColor は使う要素の color、長さは ±2²⁵ で切る
     assert_eq!(p[6].color, [255.0, 0.0, 0.0, 1.0]);
@@ -455,7 +467,7 @@ fn css_function_nums_match_estimate() {
     let red = Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 };
     for (name, f) in &cases {
         let before = set.prims.len();
-        push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
+        push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
         let p = set.prims.as_slice()[before];
         let want = css_fn_nums(name);
         assert!(u64::from(p.nums[1]) <= want, "{}", String::from_utf8_lossy(name));
@@ -473,13 +485,18 @@ fn css_function_nums_match_estimate() {
     let shape = |v: &str| crate::doc::weights::filter_shape(v.as_bytes(), &b).unwrap();
     assert_eq!(shape("drop-shadow(0 1px 2px rgba(0,0,0,.3))"), (2, 4));
     assert_eq!(shape("url(#a) Blur(1px)"), (2, 2));
-    assert_eq!(shape("invert(1)invert()"), (2, 60));
+    assert_eq!(shape("invert(1)invert()"), (2, 42));
+    assert_eq!(shape("sepia()sepia()"), (2, 42));
     assert_eq!(shape("url(\"blur(\")"), (2, 2));
     assert_eq!(shape("none"), (0, 0));
     let esc = "bl\\75 r(1px)";
-    assert_eq!(shape(esc), (1, (esc.len() as u64 / 8 + 1) * 30));
+    assert_eq!(shape(esc), (1, (esc.len() as u64 / 7 + 1) * 21));
     let long = "blur(1px) ".repeat(30);
-    assert_eq!(shape(&long), (long.len() as u64 / 4 + 1, (long.len() as u64 / 8 + 1) * 30));
+    assert_eq!(shape(&long), (long.len() as u64 / 4 + 1, (long.len() as u64 / 7 + 1) * 21));
+    // いちばん詰まった長い値：間のない sepia() と、最後の閉じない sepia(（バイト数からの上限が足りる）
+    let dense = format!("{}sepia(", "sepia()".repeat(39));
+    assert!(dense.len() > crate::doc::weights::FILTER_SCAN_MAX);
+    assert!(shape(&dense).1 >= 40 * 21);
 }
 
 /// 種つきの変異：読めた filter の値の項の数と、CSS の関数が積む数の欄の数は、見積もりの宣言ごとの上限
@@ -549,7 +566,7 @@ fn filter_shape_bounds_mutated_values() {
             let Some(n) = n else { continue };
             read += 1;
             for f in &fns {
-                push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
+                push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
             }
             let text = String::from_utf8_lossy(&v);
             assert!(n as u64 <= shape.0, "項：{text}");

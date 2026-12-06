@@ -47,8 +47,8 @@ pub(crate) const FILTER_DEF_BYTES: u64 = 56;
 pub(crate) const PRIM_BYTES: u64 = 112;
 pub(crate) const FILTER_LOOK_BYTES: u64 = 88;
 pub(crate) const FILTER_FRAME_BYTES: u64 = 12;
-/// CSS の filter の関数 1 つが積む数の上限（転送の関数の欄 24 と、invert の表 3 つの 6。`tree::filter::push_css` が使う）
-pub(crate) const CSS_NUMS_MAX: u64 = 30;
+/// CSS の filter の関数 1 つが積む数の上限（色の行列の長さの欄 1 と値 20。`tree::filter::push_css` が使う。ADR-207）
+pub(crate) const CSS_NUMS_MAX: u64 = 21;
 /// filter の宣言の値をなめて項と数の欄を数える長さの上限（長い値はバイト数から抑える。M4 の単位 C の 3 回目のレビュー）
 pub(crate) const FILTER_SCAN_MAX: usize = 256;
 
@@ -66,7 +66,7 @@ impl Plain for FilterCount {}
 /// 表示の並びの 1 つ（`tree::Op`）と mask（`tree::MaskInfo`）の大きさ
 pub(crate) const OP_BYTES: u64 = 8;
 /// filter の使い 1 つ（`tree::FilterUse`）の大きさ（M4 の単位 D2）
-pub(crate) const FUSE_BYTES: u64 = 104;
+pub(crate) const FUSE_BYTES: u64 = 112;
 pub(crate) const MASK_BYTES: u64 = 88;
 /// CSS の基本の形の clip-path の表の 1 つ（`tree::shape::ShapeRec`。ADR-130）
 pub(crate) const SHAPE_REC_BYTES: u64 = 328;
@@ -1008,10 +1008,10 @@ const fn filter_items(b: u64) -> u64 {
 }
 
 /// 値 `b` バイトの filter の宣言の、項の数と CSS の関数の数の欄の数の上限（なめない値）。項はどれも 5 バイト以上（`url()`・
-/// `blur()`。値の終わりの閉じない関数は 1 バイト短いが、`+ 1` で足りる）。数の欄は、いちばん多い invert() が 8 バイトで 30
-/// なので、k 個で 8k − 1 バイト（最後を閉じない）以上：`(b / 8 + 1) × 30` が上限。
+/// `blur()`。値の終わりの閉じない関数は 1 バイト短いが、`+ 1` で足りる）。数の欄は、いちばん多い 21（[`CSS_NUMS_MAX`]）の
+/// 関数のうち最も短い sepia() が 7 バイトなので、k 個で 7k − 1 バイト（最後を閉じない）以上：`(b / 7 + 1) × 21` が上限。
 const fn filter_bound(b: u64) -> (u64, u64) {
-    (filter_items(b), (b / 8).saturating_add(1).saturating_mul(CSS_NUMS_MAX))
+    (filter_items(b), (b / 7).saturating_add(1).saturating_mul(CSS_NUMS_MAX))
 }
 
 /// CSS の filter の関数の名前ごとの数の欄の数（`tree::filter::push_css` が積む数。ASCII の大文字小文字を問わない。filter の
@@ -1022,9 +1022,13 @@ pub(crate) fn css_fn_nums(name: &[u8]) -> u64 {
         2
     } else if is(b"drop-shadow") {
         4
-    } else if is(b"grayscale") || is(b"sepia") {
-        21
-    } else if is(b"brightness") || is(b"contrast") || is(b"invert") || is(b"opacity") {
+    } else if is(b"grayscale")
+        || is(b"sepia")
+        || is(b"brightness")
+        || is(b"contrast")
+        || is(b"invert")
+        || is(b"opacity")
+    {
         CSS_NUMS_MAX
     } else {
         0

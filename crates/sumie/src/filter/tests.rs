@@ -72,11 +72,45 @@ fn box_rounding_is_monotone_and_bounded() {
     }
 }
 
-/// 乱れた filter の鎖（feFlood・feOffset・feMerge・ぼかし。入力は中身・α・前のプリミティブ）。
+/// 乱れた filter の鎖（feFlood・feOffset・feMerge・ぼかし・色の段。入力は中身・α・前のプリミティブ）。
 struct Chain {
     prims: Vec<PlanPrim>,
     inputs: Vec<u32>,
     fr: PixelBox,
+    /// 色の段の表（[`PlanPrim::aux`] の番号）
+    colors: Vec<ColorOp>,
+}
+
+impl Chain {
+    fn new(prims: Vec<PlanPrim>, inputs: Vec<u32>, fr: PixelBox) -> Chain {
+        Chain { prims, inputs, fr, colors: Vec::new() }
+    }
+}
+
+/// 乱れた色の段（行列か表。α の行の足す項・α の表の 0 が正なら透明を色にする）。
+fn random_op(r: &mut Rng) -> ColorOp {
+    let mut op = color::OP_IDENTITY;
+    if r.i(2) == 0 {
+        const V: [f32; 8] = [-1.0, -0.5, 0.0, 0.0, 0.25, 0.5, 1.0, 1.5];
+        for v in op.mat.iter_mut() {
+            *v = V[r.i(8) as usize];
+        }
+    } else {
+        op.kind = color::OP_TABLE;
+        for t in op.table.chunks_mut(256) {
+            let (a, b, flip) = (r.i(256), r.i(256), r.i(2) == 0);
+            for (i, o) in t.iter_mut().enumerate() {
+                let v = (a + b * i as u64 / 255) % 256;
+                *o = if flip { 255 - v as u8 } else { v as u8 };
+            }
+        }
+    }
+    op
+}
+
+/// 色の段が透明を透明のまま返すか（[`color::keeps_clear`] と同じ規則）。
+fn op_clear(op: &ColorOp) -> bool {
+    if op.kind == color::OP_TABLE { op.table[3 * 256] == 0 } else { op.mat[19] <= 0.0 }
 }
 
 fn random_chain(r: &mut Rng) -> Chain {
@@ -84,6 +118,7 @@ fn random_chain(r: &mut Rng) -> Chain {
     let n = 1 + r.i(6) as usize;
     let mut prims = Vec::new();
     let mut inputs = Vec::new();
+    let mut colors = Vec::new();
     for k in 0..n {
         let mut q = PRIM_ZERO;
         q.linear = r.i(2) as u8;
@@ -97,7 +132,16 @@ fn random_chain(r: &mut Rng) -> Chain {
             }
         };
         let at = inputs.len() as u32;
-        match r.i(4) {
+        match r.i(5) {
+            4 => {
+                let op = random_op(r);
+                q.kind = K_COLOR;
+                q.clear = u8::from(op_clear(&op));
+                q.aux = colors.len() as u32;
+                colors.push(op);
+                inputs.push(pick(r));
+                q.inputs = [at, 1];
+            }
             0 => {
                 q.kind = K_FLOOD;
                 q.color = [r.i(256) as f64, r.i(256) as f64, r.i(256) as f64, [0.0, 0.4, 1.0][r.i(3) as usize]];
@@ -130,7 +174,7 @@ fn random_chain(r: &mut Rng) -> Chain {
         }
         prims.push(q);
     }
-    Chain { prims, inputs, fr }
+    Chain { prims, inputs, fr, colors }
 }
 
 /// 中身の画素（乗算済み。中身の和の矩形 `u` の外は透明）。
@@ -201,11 +245,14 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let mut target = vec![0u8; (need.area() * 4) as usize];
     let stride = (need.width() * 4) as usize;
     let fin = final_of(&f, n, work.as_slice(), need);
+    let mut lv: MVec<'_, Level> = MVec::with_capacity(&b, n).unwrap();
     execute(
         &prims,
         &c.inputs,
         work.as_slice(),
+        &c.colors,
         Bufs { src: &src_px, src_b: s, slots: &mut slot_px, slot_bytes: slot_bytes as usize, rows: &mut rows },
+        &mut lv,
         (Target { data: &mut target, stride, b: need }, fin),
         &b,
     )
@@ -214,7 +261,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let spent = b.work();
     let bound = work_of(&prims, &c.inputs, work.as_slice(), &fin)
         + region_work(n as u64, c.inputs.len() as u64)
-        + cost::ALLOC_STEP;
+        + cost::ALLOC_STEP * 2;
     assert!(spent <= bound, "払い {spent} > 式 {bound}");
     target
 }
@@ -267,7 +314,7 @@ fn simple_values() {
     q.shift = [3, -2];
     q.sub = fr;
     q.inputs = [0, 1];
-    let c = Chain { prims: vec![q], inputs: vec![IN_SOURCE_GRAPHIC], fr };
+    let c = Chain::new(vec![q], vec![IN_SOURCE_GRAPHIC], fr);
     let out = run(&c, u, fr, false);
     for y in 0..16i64 {
         for x in 0..16i64 {
@@ -280,7 +327,7 @@ fn simple_values() {
     q.kind = K_FLOOD;
     q.color = [255.0, 0.0, 51.0, 0.5];
     q.sub = bx(2, 3, 10, 12);
-    let c = Chain { prims: vec![q], inputs: vec![], fr };
+    let c = Chain::new(vec![q], vec![], fr);
     let out = run(&c, u, fr, false);
     for y in 0..16i64 {
         for x in 0..16i64 {
@@ -295,7 +342,7 @@ fn simple_values() {
     q.d = [3, 3];
     q.sub = fr;
     q.inputs = [0, 1];
-    let c = Chain { prims: vec![q], inputs: vec![IN_SOURCE_ALPHA], fr };
+    let c = Chain::new(vec![q], vec![IN_SOURCE_ALPHA], fr);
     let one = bx(8, 8, 9, 9);
     let out = run(&c, one, fr, false);
     let alpha = |x: i64, y: i64| out[((y * 16 + x) * 4 + 3) as usize];
@@ -325,7 +372,7 @@ fn sources_are_not_cut_by_the_region() {
     q.shift = [-8, 0];
     q.sub = fr;
     q.inputs = [0, 1];
-    let c = Chain { prims: vec![q], inputs: vec![IN_SOURCE_GRAPHIC], fr };
+    let c = Chain::new(vec![q], vec![IN_SOURCE_GRAPHIC], fr);
     let out = run(&c, u, fr, false);
     let mut painted = 0;
     for y in 0..16i64 {
@@ -343,7 +390,7 @@ fn sources_are_not_cut_by_the_region() {
     q.d = [3, 0];
     q.sub = fr;
     q.inputs = [0, 1];
-    let c = Chain { prims: vec![q], inputs: vec![IN_SOURCE_ALPHA], fr };
+    let c = Chain::new(vec![q], vec![IN_SOURCE_ALPHA], fr);
     let out = run(&c, bx(16, 0, 18, 16), fr, false);
     let alpha = |x: i64, y: i64| out[((y * 16 + x) * 4 + 3) as usize];
     assert!((0..16).all(|y| alpha(15, y) > 0), "右の縁の列ににじまない");

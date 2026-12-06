@@ -125,18 +125,24 @@ pub(crate) const CLIP_PIXEL: u64 = 6;
 pub(crate) const MASK_PIXEL: u64 = 32;
 
 /// filter（M4 の単位 D2。仮。G で校正する）：プリミティブ 1 つの幾何を求める手間・区域を求める 1 歩（プリミティブか入力
-/// ごと）・読み手を作る手間（決まった色は読み手の色の空間へ 1 度直す）・画素 1 つを読む手間（同じ空間の 8 ビットの写し・
+/// ごと）・読み手を作る手間（決まった色は読み手の色の空間へ 2 度直す：8 ビットに丸める f64 の値と、feMerge の 2 つ目からの
+/// 入りの f32 の値。ADR-207 (6)。E1a の 6 回目のレビュー）・画素 1 つを読む手間（同じ空間の 8 ビットの写し・
 /// SourceAlpha・透明と、色の空間を変えるもの：乗算を外し、冪 3 つで直し、乗算して丸める）・ぼかしの 1 つの値の 3 つの箱の
 /// 走る和（4 成分）・ぼかしの出る画素を丸めて置く・feMerge の入り 1 つの画素を f64 で重ねる・出る画素を丸めて置く。
 pub(crate) const FILTER_PRIM: u64 = 64;
 pub(crate) const FILTER_ZONE: u64 = 8;
-pub(crate) const FILTER_READER: u64 = OP_STEP + 16 + 3 * POW;
+pub(crate) const FILTER_READER: u64 = OP_STEP + 16 + 6 * POW;
 pub(crate) const FILTER_COPY: u64 = 4;
 pub(crate) const FILTER_CONVERT: u64 = 16 + 3 * POW;
 pub(crate) const BLUR_SUM: u64 = 12;
 pub(crate) const BLUR_OUT: u64 = 8;
 pub(crate) const MERGE_PIXEL: u64 = 16;
 pub(crate) const FILTER_PUT: u64 = 8;
+/// filter の色の段（M4 の単位 E1a。仮。G で校正する）：8 ビットの乗算済みを乗算しない f32 に読む・行列か表の段 1 つを当てる
+/// （段の前に乗算して外し直す分を含む。行列は libm の f32 の fma 16）・乗算して 8 ビットに置く。
+pub(crate) const COLOR_LOAD: u64 = 8;
+pub(crate) const COLOR_STEP: u64 = 96;
+pub(crate) const COLOR_STORE: u64 = 8;
 /// 局所の面の最後の写しの画素 1 つ：中心を局所へ写し、4 画素の重みを求めて f64 で混ぜる手間（4 画素を読む手間と置く手間は
 /// 別。仮。G で校正する。M4 の単位 D2b）。
 pub(crate) const FILTER_BILINEAR: u64 = 24;

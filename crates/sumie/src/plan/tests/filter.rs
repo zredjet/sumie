@@ -386,14 +386,19 @@ fn merges_stack_the_inputs() {
     assert!(p[0].abs_diff(161) <= 1 && p[1] == 0 && p[2].abs_diff(118) <= 1 && p[3].abs_diff(192) <= 1, "{p:?}");
 }
 
-/// 1 つの要素の filter の並びは前から順に掛かり、入れ子の群と同じ画素になる。中身のない filter は何も描かない。
+/// 1 つの要素の filter の並びは前から順に掛かる：url の filter のあとの CSS の関数は、その filter の末に足したプリミティブ
+/// （空間は最後のプリミティブの空間）と同じ画素で、sRGB の url の filter なら入れ子の群とも同じ（Chrome と同じ。ADR-207 (17)）。
+/// 中身のない filter は何も描かない。
 #[test]
 fn filter_lists_and_nesting() {
-    let o = "<filter id=\"o\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset dx=\"10\" dy=\"-5\"/></filter>";
+    let o = "<filter id=\"o\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset dx=\"10\" dy=\"-5\"/></filter><filter id=\"ob\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset dx=\"10\" dy=\"-5\"/><feGaussianBlur stdDeviation=\"1.5\"/></filter><filter id=\"os\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\" color-interpolation-filters=\"sRGB\"><feOffset dx=\"10\" dy=\"-5\"/></filter>";
     let rect = "<rect x=\"40\" y=\"40\" width=\"20\" height=\"20\" fill=\"#08f\"";
     let list = render(&doc(&format!("{o}{rect} style=\"filter: url(#o) blur(1.5px)\"/>")));
+    assert_eq!(list, render(&doc(&format!("{o}{rect} filter=\"url(#ob)\"/>"))));
     let nested = render(&doc(&format!("{o}<g style=\"filter: blur(1.5px)\">{rect} filter=\"url(#o)\"/></g>")));
-    assert_eq!(list, nested);
+    assert!(list != nested, "linearRGB のぼかし");
+    let srgb = render(&doc(&format!("{o}{rect} style=\"filter: url(#os) blur(1.5px)\"/>")));
+    assert_eq!(srgb, render(&doc(&format!("{o}<g style=\"filter: blur(1.5px)\">{rect} filter=\"url(#os)\"/></g>"))));
     assert_eq!(at(&list, 60, 45)[3], 255);
     assert_eq!(at(&list, 45, 45)[3], 0);
     // 中身のない filter

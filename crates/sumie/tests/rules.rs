@@ -497,18 +497,56 @@ fn check_std(s: &Src) -> Vec<Finding> {
     out
 }
 
-/// `mul_add`・`algebraic_*`・`unsafe`・大域の状態・原子の型・順序の決まらない入れ物・内側で変わる `static`。
+/// `t[k]` が math.rs の `fn fma32` の本体の中の `libm::fmaf(` か（determinism.md §2.3 の唯一の例外。ADR-207：filter の色の
+/// 行列の 1 度だけ丸める積和。呼び手は 1 か所目だけを許す）。
+fn fma32_call(s: &Src, k: usize) -> bool {
+    let t = &s.tokens;
+    if s.rel != "math.rs" || k < 3 || !punct_at(t, k + 1, '(') || !path_sep(t, k - 2) || !ident_at(t, k - 3, "libm") {
+        return false;
+    }
+    // いちばん近い前の `fn` が fma32 で、その本体が t[k] を含む
+    let Some(f) = (0..k).rev().find(|&j| t[j].is_ident("fn")) else { return false };
+    if !ident_at(t, f + 1, "fma32") {
+        return false;
+    }
+    let Some(open) = (f + 2..k).find(|&j| t[j].is_punct('{')) else { return false };
+    matching(t, open).is_some_and(|close| k < close)
+}
+
+/// `mul_add`・`algebraic_*`・`unsafe`・大域の状態・原子の型・順序の決まらない入れ物・内側で変わる `static`（`fmaf` は
+/// [`fma32_call`] の 1 か所だけ許す）。
 fn check_forbidden_idents(s: &Src) -> Vec<Finding> {
     let t = &s.tokens;
     let mut out = Vec::new();
+    let mut fma32_used = false;
     for k in 0..t.len() {
         let x = &t[k];
         if x.kind != Kind::Ident {
             continue;
         }
         let n = x.text.as_str();
-        if n == "mul_add" || n.starts_with("algebraic_") || n == "fma" || n.starts_with("fmaf") {
+        let allowed = n == "fmaf" && !fma32_used && fma32_call(s, k);
+        fma32_used |= allowed;
+        if !allowed && (n == "mul_add" || n.starts_with("algebraic_") || n == "fma" || n.starts_with("fmaf")) {
             out.push(s.find(x.line, format!("{n} は使わない（determinism.md §2.3）")));
+        }
+        // 1 度だけ丸める積和は filter の色の行列だけ（ADR-207 (14)）：math.rs では `fn fma32` の定めだけ、filter/color.rs では
+        // `math::fma32(` の呼び出しだけ（use での持ち出し・別名・値として渡すのも拾う）
+        if n == "fma32" {
+            let ok = match s.rel.as_str() {
+                "math.rs" => k >= 1 && ident_at(t, k - 1, "fn"),
+                "filter/color.rs" => {
+                    k >= 3 && path_sep(t, k - 2) && ident_at(t, k - 3, "math") && punct_at(t, k + 1, '(')
+                }
+                _ => false,
+            };
+            if !ok {
+                out.push(s.find(
+                    x.line,
+                    "fma32 は math.rs で定め、filter の色の行列（filter/color.rs）が math::fma32( で呼ぶだけ（ADR-207 (14)）"
+                        .to_string(),
+                ));
+            }
         }
         if n == "unsafe" {
             out.push(s.find(x.line, "unsafe は使わない（forbid）".into()));
@@ -1689,6 +1727,25 @@ fn rule_forbidden_idents() {
         2
     );
     assert_eq!(hits("math.rs", "fn f(a: f32) -> f32 { libm::fmaf(a, a, a) }"), 1);
+    // fmaf は math.rs の fma32 の本体の libm::fmaf の 1 か所だけ（ADR-207）
+    assert_eq!(hits("math.rs", "pub(crate) fn fma32(x: f32, y: f32, z: f32) -> f32 { libm::fmaf(x, y, z) }"), 0);
+    assert_eq!(hits("math.rs", "fn fma32(x: f32) -> f32 { libm::fmaf(x, x, x) + libm::fmaf(x, x, x) }"), 1);
+    assert_eq!(hits("math.rs", "fn fma32(x: f32) -> f32 { x } fn g(x: f32) -> f32 { libm::fmaf(x, x, x) }"), 1);
+    assert_eq!(hits("math.rs", "fn fma32(x: f32) -> f32 { fmaf(x, x, x) }"), 1);
+    assert_eq!(hits("math.rs", "fn fma32(x: f32) -> f32 { x.mul_add(x, x) }"), 1);
+    assert_eq!(hits("math.rs", "fn fma32(x: f32) -> f32 { libm::fma(x, x, x) }"), 1);
+    assert_eq!(hits("filter/color.rs", "fn fma32(x: f32) -> f32 { libm::fmaf(x, x, x) }"), 3); // libm・fmaf・fma32 の定め
+    // fma32 を呼ぶのは filter/color.rs の math::fma32( だけ
+    assert_eq!(hits("filter/color.rs", "fn f(x: f32) -> f32 { crate::math::fma32(x, x, x) }"), 0);
+    assert_eq!(hits("filter/color.rs", "fn f(x: f32) -> f32 { math::fma32(x, x, x) }"), 0);
+    assert_eq!(hits("filter/mod.rs", "fn f(x: f32) -> f32 { crate::math::fma32(x, x, x) }"), 1);
+    assert_eq!(hits("plan/fx.rs", "use crate::math::fma32;"), 1);
+    assert_eq!(hits("filter/color.rs", "pub(crate) use crate::math::fma32;"), 1);
+    assert_eq!(hits("filter/color.rs", "use crate::math::fma32 as m;"), 1);
+    assert_eq!(hits("filter/color.rs", "fn f() -> fn(f32, f32, f32) -> f32 { crate::math::fma32 }"), 1);
+    assert_eq!(hits("filter/color.rs", "use crate::math::fma32; fn f(x: f32) -> f32 { fma32(x, x, x) }"), 2);
+    assert_eq!(hits("math.rs", "pub(crate) use self::fma32 as fused;"), 1);
+    assert_eq!(hits("math.rs", "fn g(x: f32) -> f32 { fma32(x, x, x) }"), 1);
     // 大域の状態
     assert_eq!(hits("math.rs", "thread_local! { static X: u8 = 0; }"), 1);
     assert_eq!(hits("math.rs", "static O: OnceLock<u8> = OnceLock::new();"), 3); // OnceLock ×2 と static の型

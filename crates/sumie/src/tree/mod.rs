@@ -495,6 +495,15 @@ pub(crate) struct FilterUse {
     pub(crate) vp: [f64; 2],
     /// filter の型紙（[`Tree::filters`] の番号）
     pub(crate) def: u32,
+    /// 連鎖の頭に畳む CSS の色の関数の型紙（[`Tree::filters`] の番号。なければ NONE）：並びの頭（前に url の filter がない）で
+    /// この url の filter の直前にある色の関数だけの型紙は層を作らず、この url の filter の SourceGraphic の上の色の段にする（Chrome
+    /// と同じく、url の filter の最後の値が連鎖なら局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当たる。
+    /// ADR-207 (8)。E1a の 2 回目のレビュー）
+    pub(crate) pre: u32,
+    /// 末に畳む CSS の関数の型紙（[`Tree::filters`] の番号。なければ NONE）：同じ並びでこの url の filter の直後にある型紙は層を
+    /// 作らず、この filter の最後のプリミティブの続きにする（Chrome と同じく、その結果の色の空間で 8 ビットに置かずに当たる。
+    /// ADR-207 (17)。E1a の 3 回目のレビュー）
+    pub(crate) post: u32,
     /// 表示の領域が分かる（1）
     pub(crate) vp_known: u8,
     pub(crate) pad: [u8; 3],

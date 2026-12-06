@@ -13,10 +13,18 @@ if [[ "$libm" != "libm v0.2.16" ]] || [[ -n "$others" ]]; then
   echo "$deps" >&2
   exit 1
 fi
-# libm の feature の行（`libm feature "…"`）が 1 つもないこと（`sumie feature "default"` は sumie 自身の印）。dev の辺は見ない
+# libm の feature の行（`libm feature "…"`）が 1 つもないこと（`sumie feature "default"` は sumie 自身の印）
 feats="$(cargo tree --locked -q -e normal,build,features --target all -i libm -p sumie)"
 if grep -qE 'libm feature "' <<< "$feats"; then
   echo "libm の feature が入っている（default-features = false のはず）：" >&2
+  echo "$feats" >&2
+  exit 1
+fi
+# 試験と道具の組み立て（workspace の dev の辺）でも libm の feature が統合されないこと：`arch` が入ると math::fma32 などの
+# libm の道がターゲットで分かれ、試験が本番と違う値を照らす（determinism.md §2.3・ADR-207 (14)。E1a の 2 回目のレビュー）
+feats="$(cargo tree --locked -q -e normal,build,dev,features --target all -i libm@0.2.16 --workspace)"
+if grep -qE 'libm feature "' <<< "$feats"; then
+  echo "試験・道具の組み立てで libm の feature が入る：" >&2
   echo "$feats" >&2
   exit 1
 fi

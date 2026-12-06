@@ -163,9 +163,10 @@ fn not_yet_features() {
     );
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
-    // CSS の blur() は描く（M4 の単位 D2）。色の関数はまだ描かない
+    // CSS の blur() は描く（M4 の単位 D2）。色の関数も描く（単位 E1a）。drop-shadow() はまだ描かない
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>")).is_ok());
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: sepia(1)\"/>"), Later::Filter);
+    assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"filter: sepia(1)\"/>")).is_ok());
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"), Later::Filter);
     // filter の関数の壊れた引数は宣言ごと捨て、前の宣言が勝つ。`-webkit-filter` は filter の別名で、勝ち負けも同じ（Chrome と
     // 同じ。M4 の単位 B）
     let r = "<rect width=\"5\" height=\"5\" style=\"";
@@ -177,9 +178,9 @@ fn not_yet_features() {
         assert!(build(&svg(&format!("{r}{css}\"/>"))).is_ok(), "{css}");
     }
     for css in [
-        "filter: invert(1); filter: blur(-1px)",
-        "filter: none; -webkit-filter: invert(1)",
-        "-webkit-filter: invert(1)",
+        "filter: drop-shadow(1px 1px); filter: blur(-1px)",
+        "filter: none; -webkit-filter: drop-shadow(1px 1px)",
+        "-webkit-filter: drop-shadow(1px 1px)",
     ] {
         assert_eq!(not_yet(&format!("{r}{css}\"/>")), Later::Filter, "{css}");
     }
@@ -1727,7 +1728,7 @@ fn unit_b_round2() {
     assert_eq!(t.groups.as_slice()[0].blend, 1);
     assert_eq!(
         not_yet(
-            "<g style=\"display:contents;filter:opacity(0)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
+            "<g style=\"display:contents;filter:drop-shadow(1px 1px)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
         ),
         Later::Filter
     );
@@ -5957,10 +5958,13 @@ fn filter_css_context() {
 /// だけなら断らない。
 #[test]
 fn filter_refusal() {
-    // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。ほかはまだ描かない
+    // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。feColorMatrix・
+    // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。ほかはまだ描かない
     let later = "<filter id=\"l\"><feOffset/><feTile/></filter>";
     assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: invert(1)\"/>"), Later::Filter);
+    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"), Later::Filter);
+    let colors = "<filter id=\"c\"><feColorMatrix type=\"saturate\" values=\"0\"/><feComponentTransfer/></filter>";
+    assert!(build(&svg(&format!("{colors}<rect width=\"5\" height=\"5\" filter=\"url(#c) invert(1)\"/>"))).is_ok());
     assert_eq!(not_yet(&format!("{later}<svg filter=\"url(#l)\"/>")), Later::Filter);
     for el in ["<rect width=\"5\" height=\"5\" filter=\"url(#e)\"/>", "<svg filter=\"url(#f)\"/>"] {
         assert!(build(&svg(&format!("{FS}{el}"))).is_ok(), "{el}");
@@ -5987,7 +5991,7 @@ fn filter_refusal() {
     // 辺（filter が後ろ）も取り除き、その filter を輪の外から使う要素では feImage が参照先なし（透明）になる
     let f = "<filter id=\"g\"><feImage href=\"#r\"/></filter>";
     let r = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g)\"/>";
-    let r2 = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g) invert(1)\"/>";
+    let r2 = "<rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#g) drop-shadow(1 1)\"/>";
     let s = "<rect id=\"s\" width=\"5\" height=\"5\" filter=\"url(#g)\"/>";
     for doc in [format!("{f}{r}"), format!("{r}{f}")] {
         let t = build(&svg(&doc)).unwrap();

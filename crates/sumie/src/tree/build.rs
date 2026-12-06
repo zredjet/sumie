@@ -575,6 +575,7 @@ fn finish_tree<'b>(
         out.groups.as_mut_slice(),
         out.templates.as_mut_slice(),
         out.effects.as_slice(),
+        out.fset.defs.as_slice(),
         out.muses.as_slice(),
         out.markers.as_slice(),
         cap(w.ops)?,
@@ -1652,6 +1653,8 @@ fn open_filters(
         vp,
     };
     let mut css: Option<u32> = None;
+    // 今の色の空間（1 なら linearRGB）：並びの頭は sRGB、引けた url の filter のあとはその結果の空間（ADR-207 (17)）
+    let mut space = 0u8;
     let mut later = false;
     // 引けた url か blur()・drop-shadow() がある（入れ子の svg・symbol の表示の領域で切らない）
     let mut moves = false;
@@ -1675,6 +1678,7 @@ fn open_filters(
             later |= mixed || out.fset.defs.get(i as usize).is_some_and(|x| x.later != 0);
             out.effects.push(effect(i))?;
             css = None;
+            space = out.fset.result_space(i);
             moves = true;
             return Ok(());
         }
@@ -1694,6 +1698,7 @@ fn open_filters(
             &mut out.fset,
             def,
             &f,
+            space,
             c.color,
             (decl.font_size, decl.line_height),
             &base,

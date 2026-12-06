@@ -249,6 +249,8 @@ pub struct Plan {
     pub(crate) filters: Frozen<crate::filter::PlanFilter>,
     pub(crate) fprims: Frozen<crate::filter::PlanPrim>,
     pub(crate) finputs: Frozen<u32>,
+    /// filter の色の段の表（M4 の単位 E1a）
+    pub(crate) fcolors: Frozen<crate::filter::ColorOp>,
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
 }
@@ -284,6 +286,7 @@ impl Plan {
             .saturating_add(self.filters.bytes())
             .saturating_add(self.fprims.bytes())
             .saturating_add(self.finputs.bytes())
+            .saturating_add(self.fcolors.bytes())
     }
 
     /// 画素の大きさ。
@@ -2070,6 +2073,8 @@ pub(crate) struct Totals {
     filters: u64,
     fprims: u64,
     finputs: u64,
+    /// filter の色の段の数（計画の表の容量。M4 の単位 E1a）
+    fcolors: u64,
     max_fprims: u64,
     filter_depth: u64,
     scan_width: u64,
@@ -2289,6 +2294,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.filters = tot.filters.saturating_add(tt.filters);
     tot.fprims = tot.fprims.saturating_add(tt.fprims);
     tot.finputs = tot.finputs.saturating_add(tt.finputs);
+    tot.fcolors = tot.fcolors.saturating_add(tt.fcolors);
     tot.max_fprims = tot.max_fprims.max(tt.max_fprims);
     tot.filter_depth = tot.filter_depth.max(tt.filter_depth);
     tot.filter_rows = tot.filter_rows.max(tt.filter_rows);
@@ -2726,14 +2732,15 @@ impl Tree {
                     .saturating_add(push_cost(size_of::<crate::paint::grad::PlanStop>() as u64)),
             ),
         );
-        // filter の表（M4 の単位 D2）：計画が持ち続け、6 つの置き場を取る（表 3 つと一時の 3 つ）
+        // filter の表（M4 の単位 D2・E1a）：計画が持ち続け、7 つの置き場を取る（表 4 つと一時の 3 つ）
         let fx_tables = tot
             .filters
             .saturating_mul(crate::filter::FILTER_BYTES)
             .saturating_add(tot.fprims.saturating_mul(crate::filter::PRIM_BYTES))
-            .saturating_add(tot.finputs.saturating_mul(4));
+            .saturating_add(tot.finputs.saturating_mul(4))
+            .saturating_add(tot.fcolors.saturating_mul(crate::filter::COLOR_OP_BYTES));
         if tot.filters > 0 {
-            tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(6));
+            tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(7));
         }
         let held = edge_bytes
             .saturating_add(fx_tables)
@@ -3450,6 +3457,7 @@ impl Tree {
             filters: fx.filters,
             fprims: fx.prims,
             finputs: fx.inputs,
+            fcolors: fx.colors,
             max_fprims: fx.max_prims,
             filter_depth: fx.depth,
         })

@@ -178,7 +178,7 @@ pub(super) fn active_rects_into(
             OP_FILTER_BEGIN => {
                 fx = fx.saturating_add(1);
                 frames.push(f)?;
-                f = fx::fx_geo(tree.fuses.as_slice(), op.a, &f, budget)?.frame(&f);
+                f = fx::fx_geo(tree, op.a, &f, budget)?.frame(&f);
             }
             OP_FILTER_END => {
                 fx = fx.saturating_sub(1);

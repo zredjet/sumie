@@ -18,6 +18,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
+use crate::tree::filter::{FILTER_CSS, FILTER_ELEMENT, FilterDef};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
@@ -134,6 +135,7 @@ pub(crate) fn flatten<'b>(
     groups: &mut [Group],
     templates: &mut [Template],
     effects: &[Effect],
+    filters: &[FilterDef],
     muses: &[MarkerUse],
     markers: &[MarkerRec],
     ops_cap: usize,
@@ -186,7 +188,7 @@ pub(crate) fn flatten<'b>(
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
         // pattern・marker の中身の filter も描く（枠は計画が仕事ごとに決める。M4 の単位 D2b2）
-        let mut fo = FilterOut { fuses: &mut fuses };
+        let mut fo = FilterOut { fuses: &mut fuses, filters };
         while let Some(task) = stack.pop() {
             budget.spend(cost::OP_STEP)?;
             match task.kind {
@@ -248,9 +250,54 @@ pub(crate) fn flatten<'b>(
     Ok(Flat { ops, fuses, main_ops, masks, depth: max_depth })
 }
 
-/// filter の使いを足す置き場。
+/// filter の使いを足す置き場と、filter の型紙。
 struct FilterOut<'x, 'b> {
     fuses: &'x mut MVec<'b, FilterUse>,
+    filters: &'x [FilterDef],
+}
+
+/// 群 `g` の filter の並びの `k` 番目の型紙（filter の型紙でなければ None）。
+fn def_at<'f>(g: &Group, effects: &[Effect], filters: &'f [FilterDef], k: u32) -> Option<&'f FilterDef> {
+    if k >= g.filters[1] {
+        return None;
+    }
+    effects
+        .get(g.filters[0].saturating_add(k) as usize)
+        .filter(|e| e.kind == TEMPLATE_FILTER)
+        .and_then(|e| filters.get(e.template as usize))
+}
+
+/// 群 `g` の filter の並びの `k` 番目を、前の url の filter の使いの末に畳むか：CSS の型紙（まだ描かない関数を含まない）の直前が
+/// filter の要素の型紙のもの。畳んだ型紙は層を作らず、url の使いの [`FilterUse::post`] になる（Chrome は並び全体を 1 つの連鎖と
+/// して、url のあとの CSS の関数をその url の filter の結果の色の空間で 8 ビットに置かずに当てる。ADR-207 (17)。E1a の 3 回目の
+/// レビュー）。
+fn folded_post(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
+    let Some(j) = k.checked_sub(1) else { return false };
+    let (Some(a), Some(b)) = (def_at(g, effects, filters, k), def_at(g, effects, filters, j)) else { return false };
+    a.kind == FILTER_CSS && a.later == 0 && a.prims[1] > 0 && b.kind == FILTER_ELEMENT
+}
+
+/// 群 `g` の filter の並びの `k` 番目を、次の url の filter の連鎖の頭に畳むか：並びの頭（前に url の filter がない）の色の関数だけの
+/// CSS の型紙（`per_pixel`）の直後が filter の要素の型紙で、CSS の型紙が α を変えないか、url の型紙が SourceAlpha を読まないもの。
+/// 畳んだ型紙は層を作らず、url の使いの [`FilterUse::pre`] になる（Chrome は色の段を遅らせ、url の filter の最後の値が連鎖なら
+/// 局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当てる。ADR-207 (8)。E1a の 2 回目のレビュー）。url の filter のあとの CSS の型紙は前の url の末に畳む（[`folded_post`]）。
+fn folded_pre(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
+    let after_url =
+        k.checked_sub(1).and_then(|j| def_at(g, effects, filters, j)).is_some_and(|d| d.kind == FILTER_ELEMENT);
+    let next = k.saturating_add(1);
+    let (Some(a), Some(b)) = (def_at(g, effects, filters, k), def_at(g, effects, filters, next)) else { return false };
+    !after_url
+        && a.kind == FILTER_CSS
+        && a.per_pixel != 0
+        && a.later == 0
+        && a.prims[1] > 0
+        && b.kind == FILTER_ELEMENT
+        && (a.keeps_alpha != 0 || b.reads_alpha == 0)
+}
+
+/// 群 `g` の filter の並びの `k` 番目を、隣の url の filter の使いに畳むか（層を作らない）。
+fn folded(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
+    folded_pre(g, effects, filters, k) || folded_post(g, effects, filters, k)
 }
 
 /// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く変形が軸に
@@ -269,6 +316,17 @@ fn filter_begins(
         let Some(e) = effects.get(g.filters[0].saturating_add(k) as usize).filter(|e| e.kind == TEMPLATE_FILTER) else {
             continue;
         };
+        if folded(g, effects, fo.filters, k) {
+            continue;
+        }
+        // 直前の CSS の色の関数の型紙を頭に、直後の CSS の型紙を末に畳む
+        let template = |j: u32| effects.get(g.filters[0].saturating_add(j) as usize).map_or(NONE, |x| x.template);
+        let pre = match k.checked_sub(1) {
+            Some(j) if folded_pre(g, effects, fo.filters, j) => template(j),
+            _ => NONE,
+        };
+        let next = k.saturating_add(1);
+        let post = if folded_post(g, effects, fo.filters, next) { template(next) } else { NONE };
         let transform = xform.then(&e.transform);
         let at = u32::try_from(fo.fuses.len()).map_err(|_| budget.too_large())?;
         fo.fuses.push(FilterUse {
@@ -276,6 +334,8 @@ fn filter_begins(
             bbox: e.bbox,
             vp: e.vp,
             def: e.template,
+            pre,
+            post,
             vp_known: e.mode,
             pad: [0; 3],
         })?;
@@ -285,10 +345,18 @@ fn filter_begins(
 }
 
 /// 群 `g` の filter の層を下ろす仕事を積む（仕事は積んだ逆の順に進むので、clip・mask の仕事のあとに積む）。
-fn filter_ends(g: &Group, effects: &[Effect], stack: &mut MVec<'_, Task>, budget: &Budget<'_>) -> Result<(), Error> {
+fn filter_ends(
+    g: &Group,
+    effects: &[Effect],
+    filters: &[FilterDef],
+    stack: &mut MVec<'_, Task>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     for k in 0..g.filters[1] {
         budget.spend(cost::OP_STEP)?;
-        if effects.get(g.filters[0].saturating_add(k) as usize).is_some_and(|e| e.kind == TEMPLATE_FILTER) {
+        if effects.get(g.filters[0].saturating_add(k) as usize).is_some_and(|e| e.kind == TEMPLATE_FILTER)
+            && !folded(g, effects, filters, k)
+        {
             stack.push(Task::op(OP_FILTER_END, 0))?;
         }
     }
@@ -474,7 +542,7 @@ fn run_seq<'b>(
                     }
                 }
                 if t.seq != SEQ_CLIP {
-                    filter_ends(&g, effects, stack, budget)?;
+                    filter_ends(&g, effects, fo.filters, stack, budget)?;
                 }
             }
             return Ok(());

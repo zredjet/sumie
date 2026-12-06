@@ -249,3 +249,35 @@ fn fine_dashes_are_charged_per_dash() {
     assert_eq!(run("dashes 1", &dashes(1)), DRAWN);
     assert_eq!(run("dashes 1000", &dashes(1000)), Seen::Refused(Stage::Plan, Resource::Work));
 }
+
+/// 色の段を深く連ねても、1 回の払いが中止の間隔を超えない（深さ `MAX_CHAIN` ごとに区画に置き、1 画素の読みの手間を抑える。
+/// ADR-207 (13)。E1a の 1 回目のレビュー：線形と sRGB を交互にした 213 段・1 つの空間の 654 段で 1 画素の払いが 2¹⁶ を超えた）。
+#[test]
+fn deep_color_chains_are_paid_within_the_cancel_interval() {
+    for (n, alternate) in [(213usize, true), (700, false), (3000, true)] {
+        let prims: String = (0..n)
+            .map(|i| {
+                let space = if alternate && i % 2 == 1 { "sRGB" } else { "linearRGB" };
+                format!(r#"<feColorMatrix type="saturate" values="0.9" color-interpolation-filters="{space}"/>"#)
+            })
+            .collect();
+        let body = format!(
+            r##"<filter id="f" x="0" y="0" width="1" height="1">{prims}</filter><rect width="8" height="8" fill="#c08040" filter="url(#f)"/>"##
+        );
+        assert_eq!(run(&format!("chain {n}"), &svg(8, &body)), DRAWN, "{n}");
+    }
+}
+
+/// url の filter と CSS の関数（色とぼかし）を交互に長く並べても、見積もりの内で描く（url のあとの CSS の型紙はその使いの末に、
+/// 並びの頭の色の関数は次の url の頭に畳む：使い 1 つのプリミティブの置き場は filter の要素の型紙と 2 つの CSS の型紙の和。
+/// ADR-207 (8)(17)。E1a の 3 回目のレビュー）。
+#[test]
+fn long_lists_with_folded_css_functions_are_drawn() {
+    for n in [1usize, 8, 40] {
+        let list: String = (0..n).map(|_| "url(#f) invert(0.1) blur(0.5px) contrast(1.1) ").collect();
+        let body = format!(
+            r##"<filter id="f" x="0" y="0" width="1" height="1"><feColorMatrix type="saturate" values="0.9"/><feOffset dx="0"/></filter><rect width="8" height="8" fill="#c08040" style="filter: grayscale(0.2) sepia(0.1) {list}"/>"##
+        );
+        assert_eq!(run(&format!("list {n}"), &svg(8, &body)), DRAWN, "{n}");
+    }
+}

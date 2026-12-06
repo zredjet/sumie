@@ -238,6 +238,8 @@ pub(crate) struct View<'a> {
     pub(crate) filters: &'a [PlanFilter],
     pub(crate) fprims: &'a [PlanPrim],
     pub(crate) finputs: &'a [u32],
+    /// filter の色の段の表（M4 の単位 E1a）
+    pub(crate) fcolors: &'a [crate::filter::ColorOp],
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
 }
@@ -261,6 +263,7 @@ impl Plan {
             filters: self.filters.as_slice(),
             fprims: self.fprims.as_slice(),
             finputs: self.finputs.as_slice(),
+            fcolors: self.fcolors.as_slice(),
             max_fprims: self.max_fprims,
             filter_depth: self.filter_depth,
         }
@@ -693,6 +696,11 @@ impl View<'_> {
             rows = MVec::with_capacity(budget, n)?;
             rows.resize_to(n, 0)?;
         }
+        // 色の段の並び（読み手 1 つ分。段の数はプリミティブの数以下。M4 の単位 E1a）
+        let mut levels: MVec<'_, crate::filter::Level> = MVec::new(budget);
+        if self.max_fprims > 0 {
+            levels = MVec::with_capacity(budget, usize::try_from(self.max_fprims).map_err(|_| budget.too_large())?)?;
+        }
         // 層の置き場（範囲の見積もりが数えた、範囲で切った層の積み上げの山を 1 度だけ取る）
         let mut arena: MVec<'_, u8> = MVec::new(budget);
         let mut live: MVec<'_, OpenLayer> = MVec::new(budget);
@@ -714,8 +722,15 @@ impl View<'_> {
                 }
                 // filter の層の終わり：中身の層を下ろし、プリミティブを求めて結果を下の層に写す
                 ITEM_FILTER_END => {
-                    let outer =
-                        self.fx_close(it, r, &mut fx, &mut live, arena.as_mut_slice(), rows.as_mut_slice(), budget)?;
+                    let outer = self.fx_close(
+                        it,
+                        r,
+                        &mut fx,
+                        &mut live,
+                        arena.as_mut_slice(),
+                        (rows.as_mut_slice(), &mut levels),
+                        budget,
+                    )?;
                     scan.window(&outer);
                     continue;
                 }
@@ -980,7 +995,7 @@ impl View<'_> {
         fx: &mut FxBufs<'_>,
         live: &mut MVec<'_, OpenLayer>,
         arena: &mut [u8],
-        rows: &mut [u64],
+        (rows, levels): (&mut [u64], &mut MVec<'_, crate::filter::Level>),
         budget: &Budget<'_>,
     ) -> Result<PixelBox, Error> {
         let l = live.pop();
@@ -1007,7 +1022,9 @@ impl View<'_> {
             prims,
             self.finputs,
             fx.work.as_slice(),
+            self.fcolors,
             crate::filter::Bufs { src, src_b: l.b, slots, slot_bytes: sb, rows },
+            levels,
             (crate::filter::Target { data, stride, b: t.b }, fin),
             budget,
         )?;
@@ -1234,6 +1251,7 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(),
             filters: plan.filters.as_slice(),
             fprims: plan.fprims.as_slice(),
             finputs: plan.finputs.as_slice(),
+            fcolors: plan.fcolors.as_slice(),
             max_fprims: plan.max_fprims,
             filter_depth: plan.filter_depth,
         };
