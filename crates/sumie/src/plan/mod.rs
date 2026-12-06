@@ -2074,6 +2074,8 @@ pub(crate) struct Totals {
     filter_depth: u64,
     scan_width: u64,
     filter_rows: u64,
+    /// 描く手間のうち filter の層の分（FB と FE。pattern のタイルの切れ端ごとに描き直しうる分。D2b2）
+    fx_work: u64,
     /// 型紙のプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）
     fx_caps: [u64; 2],
 }
@@ -2120,9 +2122,11 @@ fn mark_caps(tot: &Totals, b: &Budget<'_>) -> Result<[usize; 4], Error> {
 }
 
 /// 見積もりの marker の歩きの見張り（計画の手間に足し、置き場の山を覚え、型紙の並びの 1 つを見積もる。入れ子の marker）。
+/// `area` は今の描く先の箱（型紙の中の filter の層の中は中身の要る範囲。M4 の単位 D2b2）。
 struct EstMarks<'x, 'o, 'e> {
     tree: &'x Tree,
     open: &'x mut MVec<'o, EstLayer>,
+    fx: &'x mut fx::EstFx<'o>,
     q: Quality,
     budget: &'x Budget<'x>,
     tot: &'x mut Totals,
@@ -2157,19 +2161,30 @@ impl marks::MarkVisit for EstMarks<'_, '_, '_> {
     fn op(
         &mut self,
         op: &Op,
-        frame: DrawFrame,
+        frame: &mut DrawFrame,
         active: &[PixelBox],
         ai: &mut usize,
         _ctx: &crate::tree::MarkerUse,
     ) -> Result<(), Error> {
-        let mut st = EstAt { frame, area: self.area, outer: self.outer, active, ai: *ai };
+        // 型紙の中の filter の層（描く木の並びと同じ歩き。M4 の単位 D2b2）
+        if op.kind == OP_FILTER_BEGIN {
+            (self.area, *frame) =
+                self.tree.est_fx_begin(op, frame, self.area, self.fx, self.open, self.tot, self.budget)?;
+            return Ok(());
+        }
+        if op.kind == OP_FILTER_END {
+            (self.area, *frame) = self.tree.est_fx_end(frame, self.area, self.fx, self.open, self.tot, self.budget)?;
+            return Ok(());
+        }
+        let mut st = EstAt { frame: *frame, area: self.area, outer: self.outer, active, ai: *ai };
         self.tree.est_op(op, &mut st, self.open, self.q, self.budget, self.tot, self.et)?;
         *ai = st.ai;
         Ok(())
     }
 }
 
-/// 計画の marker の歩きの見張り（払い、型紙の並びの 1 つを計画する。入れ子の marker）。
+/// 計画の marker の歩きの見張り（払い、型紙の並びの 1 つを計画する。入れ子の marker）。`area` は今の描く先の箱（型紙の中の
+/// filter の層の中は中身の要る範囲。M4 の単位 D2b2）。
 struct PlanMarks<'x, 'a, 'b> {
     tree: &'x Tree,
     cx: &'x mut PlanCx<'a, 'b>,
@@ -2195,12 +2210,21 @@ impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
     fn op(
         &mut self,
         op: &Op,
-        frame: DrawFrame,
+        frame: &mut DrawFrame,
         active: &[PixelBox],
         ai: &mut usize,
         ctx: &crate::tree::MarkerUse,
     ) -> Result<(), Error> {
-        let mut st = PlanAt { frame, area: self.area, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
+        // 型紙の中の filter の層（見積もりと同じ歩き。M4 の単位 D2b2）
+        if op.kind == OP_FILTER_BEGIN {
+            (self.area, *frame) = self.tree.plan_fx_begin(self.cx, op, frame, self.area, self.b)?;
+            return Ok(());
+        }
+        if op.kind == OP_FILTER_END {
+            (self.area, *frame) = self.tree.plan_fx_end(self.cx, frame, self.area, self.b)?;
+            return Ok(());
+        }
+        let mut st = PlanAt { frame: *frame, area: self.area, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
         self.tree.plan_op(self.cx, &mut st, op, self.q, self.b)?;
         *ai = st.ai;
         Ok(())
@@ -2231,6 +2255,10 @@ struct TileEst {
     layer_peak: u64,
     layer_depth: u64,
     region_self: u64,
+    /// filter の層の中身の要る範囲の幅の最大・行の置き場の長さの最大・filter の層を描く手間（M4 の単位 D2b2）
+    scan_width: u64,
+    filter_rows: u64,
+    fx_work: u64,
 }
 
 impl Plain for TileEst {}
@@ -2256,7 +2284,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.buffers |= tt.buffers;
     tot.layer_groups = tot.layer_groups.saturating_add(tt.layer_groups);
     tot.active_rects = tot.active_rects.max(tt.active_rects);
-    // filter の表（タイルの中身の filter は D2b。表の容量と描く段の置き場の大きさだけ足す）
+    // filter の表の容量と描く段の置き場の大きさ（タイルの中身の filter を描く手間は層の手間に入る。M4 の単位 D2b2）
     tot.filters = tot.filters.saturating_add(tt.filters);
     tot.fprims = tot.fprims.saturating_add(tt.fprims);
     tot.finputs = tot.finputs.saturating_add(tt.finputs);
@@ -2281,20 +2309,34 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
         layer_peak: tt.layer_peak,
         layer_depth: tt.layer_depth,
         region_self,
+        scan_width: tt.scan_width,
+        filter_rows: tt.filter_rows,
+        fx_work: tt.fx_work,
     }
 }
 
-/// タイル 1 枚の窓に依る分（最後の窓で）：切れ端ごとの範囲の見積もり・描く段の頭（行の置き場・出力を透明に）・項目ごとの決まった
-/// 手間と辺の 2 分の探索を計画の手間に足し、描く間の一時の山（行の置き場と層の置き場）と窓の画素のバイト数を返す。
+/// タイル 1 枚の窓に依る分（最後の窓で。`tot` はすべての仕事を見たあと）：切れ端ごとの範囲の見積もり（計画の段の勘定で払う）・
+/// 描く段の頭（行の置き場・出力を透明に・filter の層の置き場）・項目ごとの決まった手間と辺の 2 分の探索を計画の手間に足し、
+/// 描く間の一時の山（行の置き場と層の置き場と filter の層の置き場）と窓の画素のバイト数を返す。
+///
+/// filter の層の置き場は計画の全体の数（1 つの filter のプリミティブの数の最大と入れ子の深さの最大）で取るので、タイルの中身に
+/// filter がなくても計画に filter があれば数える。filter の層を描く手間は、切れ端ごとに要る範囲が重なりうる（ぼかしの縁が隣の
+/// 切れ端に掛かる）ので、格子の全体の分に切れ端の数 − 1 の分を足す（M4 の単位 D2b2）。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
-    let (fw, fb) = render_frame(ww, wh, ww, e.max_item_edges, e.items);
+    let (fw, fb) = render_frame(ww, wh, ww.max(e.scan_width), e.max_item_edges, e.items);
     let (lw, lb) = layer_frame(e.layer_peak, e.layer_depth);
-    let per_piece = fw.saturating_add(lw).saturating_add(
-        e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
-    );
-    tot.plan_work = tot.plan_work.saturating_add(per_piece.saturating_mul(TILE_PIECES));
-    (fb.saturating_add(lb), t.bytes())
+    let (xw, xb) = fx::filter_frame(e.filter_rows, tot.max_fprims, tot.filter_depth);
+    let once = if tot.filters > 0 { fx::FX_REGION_ONCE } else { 0 };
+    let per_piece =
+        fw.saturating_add(lw).saturating_add(xw).saturating_add(e.region_self).saturating_add(once).saturating_add(
+            e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
+        );
+    tot.plan_work = tot
+        .plan_work
+        .saturating_add(per_piece.saturating_mul(TILE_PIECES))
+        .saturating_add(e.fx_work.saturating_mul(TILE_PIECES - 1));
+    (fb.saturating_add(lb).saturating_add(xb), t.bytes())
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。
@@ -2525,7 +2567,6 @@ impl Tree {
         self.est_ops(main_job, q, budget, &mut tot, &mut et)?;
         let mut tile_px = 0u64;
         let mut tile_peak = 0u64;
-        let mut tile_region = 0u64;
         let mut ests: MVec<'_, TileEst> = MVec::new(est_budget);
         let mut k = 0usize;
         while let Some(t) = et.tiles.as_slice().get(k).copied() {
@@ -2544,9 +2585,7 @@ impl Tree {
             };
             let mut tt = Totals::default();
             self.est_ops(job, q, budget, &mut tt, &mut et)?;
-            let e = merge_tile(&mut tot, &tt);
-            tile_region = tile_region.max(e.region_self);
-            ests.push(e)?;
+            ests.push(merge_tile(&mut tot, &tt))?;
             k = k.saturating_add(1);
         }
         // 窓はすべての仕事を見てから決まる（あとの仕事の参照で全体になりうる）：最後の窓で数える
@@ -2766,8 +2805,6 @@ impl Tree {
             .saturating_add(cost::OP_STEP.saturating_mul(4))
             .saturating_add(if tot.filters > 0 { fx::FX_REGION_ONCE } else { 0 });
         check(region_self, lim.estimate_work, Resource::Work, Stage::Estimate)?;
-        // タイルを描く前の範囲の見積もり（切れ端ごと。C4）
-        check(tile_region, lim.estimate_work, Resource::Work, Stage::Estimate)?;
         // 返す合計の `region_self` は描く木の範囲の見積もり自身の手間の上限（試験が実際の払いと照らす）
         let tot = Totals { self_work: budget.work(), region_self, ..tot };
         Ok((RenderEstimate { plan, render }, tot))
@@ -2822,8 +2859,17 @@ impl Tree {
             tot.plan_work = tot.plan_work.saturating_add(cost::OP_STEP);
             // marker：頂点ごとの描く先で型紙の並びをなめる（入れ子の marker も。計画と同じ歩き。C5・入れ子の marker）
             if op.kind == OP_MARKER {
-                let mut vis =
-                    EstMarks { tree: self, open: &mut open, q, budget, tot: &mut *tot, et: &mut *et, area, outer };
+                let mut vis = EstMarks {
+                    tree: self,
+                    open: &mut open,
+                    fx: &mut efx,
+                    q,
+                    budget,
+                    tot: &mut *tot,
+                    et: &mut *et,
+                    area,
+                    outer,
+                };
                 self.walk_marks(op, &frame, &mut mbufs, &mut vis, est_budget)?;
                 continue;
             }

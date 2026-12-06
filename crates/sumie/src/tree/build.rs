@@ -580,7 +580,6 @@ fn finish_tree<'b>(
         cap(w.ops)?,
         cap(w.masks)?,
         cap(w.fuses)?,
-        out.refuse_filter,
         budget,
     )?;
     // 描く木と、そこから使われる pattern・marker の型紙だけを見て、まだ描かない塗りと pattern・marker の中身の非スケーリングの

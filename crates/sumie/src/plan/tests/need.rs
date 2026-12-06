@@ -52,7 +52,7 @@ fn try_plan_area(t: &Tree, main: Area) -> Result<Plan, Error> {
     let (est, tot) = t.estimate_body(&opts, q, main, &eb)?;
     let pb = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, &Never);
     let mut plan = t.plan_in(&pb, px, &main, tot, &opts, q)?;
-    crate::render::render_tiles(&mut plan, &pb, &Never)?;
+    crate::render::render_tiles(&mut plan, &pb)?;
     assert!(Watch::of(&pb).max_spend < CANCEL_INTERVAL);
     let (whole, _) = plan.view().estimate_in(main.need, &Never, &mut Watch::default())?;
     assert!(whole.work <= est.render.work, "{} {}", whole.work, est.render.work);

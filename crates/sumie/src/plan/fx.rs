@@ -385,15 +385,15 @@ impl Tree {
         let fin = geo.fin(o, f.prev);
         // 描く段：FB（要る範囲・中身の層を透明に）と FE（要る範囲を求め直し、置き場を分け、求めて写す）
         let region = filter::region_work(n, ni);
-        tot.layer_work = tot
-            .layer_work
-            .saturating_add(FB_WORK)
+        let fx_work = FB_WORK
             .saturating_add(region)
             .saturating_add(cost::fill(u.area().saturating_mul(4)))
             .saturating_add(FE_WORK)
             .saturating_add(region)
             .saturating_add(n.saturating_mul(filter::LAYOUT_STEP))
             .saturating_add(filter::work_of(prims, inputs, prims, &fin));
+        tot.layer_work = tot.layer_work.saturating_add(fx_work);
+        tot.fx_work = tot.fx_work.saturating_add(fx_work);
         // 範囲の見積もり自身の手間（FB と FE で要る範囲を求め、FB で中身の要る範囲を積み、FE で置き場の大きさと手間を数える。
         // 置き場を取る分は filter のある描く木で 1 度：[`FX_REGION_ONCE`]）
         tot.region_self = tot

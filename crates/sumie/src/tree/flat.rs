@@ -139,7 +139,6 @@ pub(crate) fn flatten<'b>(
     ops_cap: usize,
     masks_cap: usize,
     fuses_cap: usize,
-    refuse: bool,
     budget: &'b Budget<'b>,
 ) -> Result<Flat<'b>, Error> {
     let main_end = u32::try_from(nodes.len()).map_err(|_| budget.too_large())?;
@@ -186,8 +185,8 @@ pub(crate) fn flatten<'b>(
         };
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
-        // pattern・marker の中身の filter は、描く枠が仕事ごとに決まるのでまだ描かない（型紙に印。D2b）
-        let mut fo = FilterOut { fuses: &mut fuses, in_template: job != 0, refuse, seen: false };
+        // pattern・marker の中身の filter も描く（枠は計画が仕事ごとに決める。M4 の単位 D2b2）
+        let mut fo = FilterOut { fuses: &mut fuses };
         while let Some(task) = stack.pop() {
             budget.spend(cost::OP_STEP)?;
             match task.kind {
@@ -215,13 +214,6 @@ pub(crate) fn flatten<'b>(
                     budget,
                 )?,
             }
-        }
-        if fo.seen
-            && fo.refuse
-            && let Some(t) = templates.get_mut(job.saturating_sub(1))
-            && t.later == 0
-        {
-            t.later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
         }
         let end = u32::try_from(ops.len()).map_err(|_| budget.too_large())?;
         if job == 0 {
@@ -256,17 +248,14 @@ pub(crate) fn flatten<'b>(
     Ok(Flat { ops, fuses, main_ops, masks, depth: max_depth })
 }
 
-/// filter の使いを足す置き場と、型紙の中身の仕事か・そこで filter を見たか。
+/// filter の使いを足す置き場。
 struct FilterOut<'x, 'b> {
     fuses: &'x mut MVec<'b, FilterUse>,
-    in_template: bool,
-    /// 描く木の並びで描けない filter を断る（木を作る段の試験とファズの断らない口では偽）
-    refuse: bool,
-    seen: bool,
 }
 
 /// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く変形が軸に
-/// 平行でない filter は、計画が局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）。
+/// 平行でない filter は、計画が局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）。pattern・marker の中身の filter も同じ
+/// （描く変形はタイルと頂点ごとに計画が決める。D2b2）。
 fn filter_begins(
     g: &Group,
     xform: &Transform,
@@ -281,9 +270,6 @@ fn filter_begins(
             continue;
         };
         let transform = xform.then(&e.transform);
-        if fo.in_template {
-            fo.seen = true;
-        }
         let at = u32::try_from(fo.fuses.len()).map_err(|_| budget.too_large())?;
         fo.fuses.push(FilterUse {
             transform,

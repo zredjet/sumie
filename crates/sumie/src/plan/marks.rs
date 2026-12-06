@@ -30,8 +30,8 @@ use crate::xml::NONE;
 pub(super) struct MarkStep {
     /// 付けた節の描く先の変形（節の変形の前）
     pre: Transform,
-    /// 今なめている型紙の並びの描く先の変形（頂点ごと）
-    run: Transform,
+    /// 今なめている型紙の並びの描く先の枠（頂点ごと。型紙の中の filter の層は FB で中の枠に替え、FE で戻す。M4 の単位 D2b2）
+    run: DrawFrame,
     /// 外の段の文脈で解いた付けた記録
     ctx: MarkerUse,
     node: u32,
@@ -109,11 +109,12 @@ pub(super) trait MarkVisit {
     fn shared(&mut self, work: u64);
     /// 置き場の長さと、据える clip の矩形を求める入れ子の積み上げに要る長さ（見積もりが山を覚える）
     fn peaks(&mut self, bufs: &MarkBufs<'_>, rstack_need: usize);
-    /// 型紙の並びの 1 つ（頂点ごとの描く先・据える clip の矩形とその位置・解いた文脈）
+    /// 型紙の並びの 1 つ（頂点ごとの描く先・据える clip の矩形とその位置・解いた文脈）。filter の層の FB と FE は枠 `frame`
+    /// を中の枠に替えて戻し、中の要る範囲は見張りが持つ（描く木の並びと同じ歩き。M4 の単位 D2b2）
     fn op(
         &mut self,
         op: &Op,
-        frame: DrawFrame,
+        frame: &mut DrawFrame,
         active: &[PixelBox],
         ai: &mut usize,
         ctx: &MarkerUse,
@@ -245,16 +246,18 @@ impl Tree {
                         x.pos = x.pos.saturating_add(1);
                     }
                     let Some(&o) = ops.get(top.pos as usize) else { continue };
+                    // 入れ子の marker は今の枠（型紙の中の filter の局所の面の中なら、その局所の画素への変形）で積む
                     if o.kind == OP_MARKER {
-                        self.push_mark(o.a, &top.run, Some(&top.ctx), bufs, v, b)?;
+                        self.push_mark(o.a, &top.run.pre, Some(&top.ctx), bufs, v, b)?;
                         continue;
                     }
-                    let frame = DrawFrame { scale, ..DrawFrame::tile(top.run) };
+                    let mut frame = top.run;
                     let active = bufs.rects.as_slice().get(top.a0 as usize..top.a1 as usize).unwrap_or(&[]);
                     let mut ai = top.ai as usize;
-                    v.op(&o, frame, active, &mut ai, &top.ctx)?;
+                    v.op(&o, &mut frame, active, &mut ai, &top.ctx)?;
                     if let Some(x) = bufs.steps.as_mut_slice().get_mut(ti) {
                         x.ai = u32::try_from(ai).unwrap_or(u32::MAX);
+                        x.run = frame;
                     }
                     continue;
                 }
@@ -334,7 +337,7 @@ impl Tree {
                     x.template = rec.template;
                     x.pos = u32::try_from(start).unwrap_or(u32::MAX);
                     x.end = u32::try_from(end).unwrap_or(u32::MAX);
-                    x.run = pre;
+                    x.run = frame;
                     x.a0 = u32::try_from(a0).unwrap_or(u32::MAX);
                     x.a1 = u32::try_from(a1).unwrap_or(u32::MAX);
                     x.ai = 0;
@@ -378,7 +381,7 @@ impl Tree {
         );
         bufs.steps.push(MarkStep {
             pre: *pre,
-            run: Transform::IDENTITY,
+            run: DrawFrame::tile(Transform::IDENTITY),
             ctx,
             node,
             v0: u32::try_from(v0).unwrap_or(u32::MAX),

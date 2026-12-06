@@ -381,7 +381,7 @@ impl View<'_> {
     }
 
     /// [`View::estimate_in`] の本体（見積もりの段の Budget `budget` で払い、filter の層の置き場を取る）。
-    fn estimate_body(&self, r: PixelBox, budget: &Budget<'_>) -> Result<(Estimate, LayerNeeds), Error> {
+    pub(crate) fn estimate_body(&self, r: PixelBox, budget: &Budget<'_>) -> Result<(Estimate, LayerNeeds), Error> {
         let mut work = 0u64;
         // 層：範囲で切った層の積み上げの山と深さ（積む項目と下ろす項目は同じ矩形を持つ）
         let (mut cur, mut peak, mut depth, mut max_depth) = (0u64, 0u64, 0u64, 0u64);
@@ -1164,7 +1164,7 @@ impl Tree {
         let budget = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, cancel);
         let main = crate::plan::Area::canvas(px);
         let r = self.plan_in(&budget, px, &main, tot, opts, q).and_then(|mut plan| {
-            render_tiles(&mut plan, budget_of(&budget), cancel)?;
+            render_tiles(&mut plan, budget_of(&budget))?;
             Ok(plan)
         });
         // 見積もりの確保（計画の前に返し終えている）も数えに入れる
@@ -1194,7 +1194,7 @@ fn budget_of<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 
 /// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
 /// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
-pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn Cancel) -> Result<(), Error> {
+pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
     if plan.tiles.as_slice().is_empty() {
         return Ok(());
     }
@@ -1231,11 +1231,11 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn 
             max_item_edges: max_edges,
             background: [0; 4],
             limits: plan.limits,
-            filters: &[],
-            fprims: &[],
-            finputs: &[],
-            max_fprims: 0,
-            filter_depth: 0,
+            filters: plan.filters.as_slice(),
+            fprims: plan.fprims.as_slice(),
+            finputs: plan.finputs.as_slice(),
+            max_fprims: plan.max_fprims,
+            filter_depth: plan.filter_depth,
         };
         let (ww, wh) = (t.win[1], t.win[3]);
         let stride = (ww as usize).saturating_mul(4);
@@ -1258,8 +1258,9 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>, cancel: &dyn 
                 let off = (ry as usize).saturating_mul(stride).saturating_add((rx as usize).saturating_mul(4));
                 let data = hi.get_mut(off..).unwrap_or(&mut []);
                 let mut out = PixmapMut::new(data, x1.saturating_sub(x0), y1.saturating_sub(y0), stride)?;
-                // pattern の中身の filter はまだ描かない（型紙に印。D2b）ので、範囲の見積もりは確保しない
-                let (_, needs) = view.estimate_in(r, cancel, &mut crate::doc::Watch::default())?;
+                // 切れ端の範囲の見積もり（層と filter の層の置き場の大きさ）も計画の段の勘定で払う（filter の層の置き場の確保を
+                // 計画の見張りが数える。見積もりは切れ端ごとに `TileEst::region_self` を足す。M4 の単位 D2b2）
+                let (_, needs) = view.estimate_body(r, b)?;
                 view.render_in(b, r, needs, &mut out)?;
             }
         }

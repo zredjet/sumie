@@ -189,9 +189,23 @@ fn not_yet_features() {
     // marker は描く（M3 の C5）
     assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
     // marker の要素の filter と中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
-    // strokeWidth の倍率 0・表示の領域が空）では断らない（C5 の 1 回目のレビュー）
-    let f = "<filter id=\"f\"><feFlood flood-color=\"red\"/></filter>";
+    // strokeWidth の倍率 0・表示の領域が空）では断らない（C5 の 1 回目のレビュー）。描くプリミティブの filter は marker の
+    // 要素にも中身にも描く（M4 の単位 D2b2）
     let p = "<path d=\"M10 10 L50 10\" stroke=\"black\" marker-start=\"url(#m)\"";
+    let drawn = "<filter id=\"f\"><feFlood flood-color=\"red\"/></filter>";
+    assert!(
+        build(&svg(&format!(
+            "{drawn}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>"
+        )))
+        .is_ok()
+    );
+    assert!(
+        build(&svg(&format!(
+            "{drawn}<marker id=\"m\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>{p}/>"
+        )))
+        .is_ok()
+    );
+    let f = "<filter id=\"f\"><feTile/></filter>";
     assert_eq!(
         not_yet(&format!("{f}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>")),
         Later::Filter
@@ -4694,7 +4708,7 @@ fn patterns_follow_review2() {
     assert!(t.estimate(&opts(1530), &Never).is_ok());
 }
 
-const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feGaussianBlur stdDeviation="1"/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feTile/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="z" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" style="transform-box: fill-box; transform: rotate(10deg)"/></pattern><rect width="60" height="40" fill="url(#z) green"/></svg>"##;
 const U3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><marker id="mk"><rect width="3" height="3"/></marker><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 0 L5 5" stroke="black" marker-end="url(#mk)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><svg width="3" height="3" overflow="hidden"><rect width="5" height="5"/></svg></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
