@@ -489,3 +489,25 @@ fn local_surface_values() {
         }
     }
 }
+
+/// 領域を画素へ写すとき、整数の縁は変形の丸めの残りで 1 画素外へ出ない（写した座標を f32 に丸めてから外へ丸める。D2b1 の
+/// 3 回目のレビュー）。
+#[test]
+fn regions_absorb_transform_residue() {
+    // 回転の列の長さ hypot(cos, sin) = 1 − 2⁻⁵³（3°・10°・17° など）
+    let s = crate::math::hypot(
+        crate::math::cos(3.0 * crate::math::DEG_TO_RAD),
+        crate::math::sin(3.0 * crate::math::DEG_TO_RAD),
+    );
+    assert!(s < 1.0);
+    let m = Transform { a: s, b: 0.0, c: 0.0, d: s, e: -11.0, f: -11.0 };
+    assert_eq!(to_px([30.0, 30.0, 90.0, 90.0], &m), bx(19, 19, 79, 79));
+    // viewBox の 10⁻¹⁵ のずらし（幅 110・viewBox 0 0 100 100：D2a からの違い）
+    let e = (110.0 - 100.0 * 1.1) / 2.0;
+    assert!(e != 0.0);
+    let m = Transform { a: 1.1, b: 0.0, c: 0.0, d: 1.1, e, f: e };
+    assert_eq!(to_px([10.0, 10.0, 50.0, 50.0], &m), bx(11, 11, 55, 55));
+    // 本当の端数の縁は外へ丸める
+    let m = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.25, f: -0.25 };
+    assert_eq!(to_px([10.0, 10.0, 20.0, 20.0], &m), bx(10, 9, 21, 20));
+}

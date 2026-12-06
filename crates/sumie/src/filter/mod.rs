@@ -278,11 +278,13 @@ pub(crate) fn local_out(zone: PixelBox, r: &Transform, need: PixelBox) -> PixelB
 }
 
 /// ユーザー単位の矩形 [x0, y0, x1, y1] を、軸に平行な変形 `m`（線形の部分は a・d だけ）で画素へ写して外へ丸め、幾何の決まった
-/// 箱で切る。
+/// 箱で切る。写した座標は外へ丸める前に f32 に丸める（Chrome の f32 の写しと同じく、整数の縁が変形の丸めの残り
+/// （`hypot(cos, sin)` = 1 − 2⁻⁵³ の回転の列の長さ、viewBox の 10⁻¹⁵ のずらしなど）で 1 画素外へ出ない。D2b1 の 3 回目の
+/// レビュー）。
 fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
     let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
     let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
-    let lim = |v: f64| crate::math::clamp(v, -BOX, BOX);
+    let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
     let x0 = lim(crate::math::min(xa, xb)).floor();
     let x1 = lim(crate::math::max(xa, xb)).ceil();
     let y0 = lim(crate::math::min(ya, yb)).floor();
@@ -899,6 +901,13 @@ fn read_cost(vbase: u8, vlinear: u8, linear: u8) -> u64 {
     }
 }
 
+/// 局所の面の最後の写しの画素 1 つの手間（置く手間は別）：置いた空間 `vlinear` のまま 4 画素を読んで混ぜ、linearRGB なら
+/// sRGB へ 1 度戻す（[`bilinear`]）。
+fn local_copy_cost(vlinear: u8) -> u64 {
+    let conv = if vlinear != 0 { cost::FILTER_CONVERT } else { 0 };
+    cost::FILTER_COPY.saturating_mul(4).saturating_add(cost::FILTER_BILINEAR).saturating_add(conv)
+}
+
 /// 入力 `j` を読み手の色の空間 `linear` で 1 画素読む手間。
 fn input_cost(prims: &[PlanPrim], j: Option<u32>, i: usize, linear: u8) -> u64 {
     let (b, l, ..) = value_in(prims, j, i);
@@ -999,10 +1008,9 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
     if let Some(l) = prims.last()
         && !out.is_empty()
     {
-        let rc = read_cost(l.vbase, l.vlinear, 0);
         let per = match fin.inv {
-            Some(_) => rc.saturating_mul(4).saturating_add(cost::FILTER_BILINEAR),
-            None => rc,
+            Some(_) => local_copy_cost(l.vlinear),
+            None => read_cost(l.vbase, l.vlinear, 0),
         };
         total = total
             .saturating_add(cost::FILTER_READER)
@@ -1511,7 +1519,10 @@ pub(crate) fn execute(
         return Ok(());
     }
     let (view, _) = split_slots(slots, NO_SLOT, sb);
-    let rd = Reader::new(prims, work, own_value(prims, last), 0, srcv, &view);
+    // 局所の面は最後の値を置いた空間のまま読む（混ぜてから sRGB に戻す）、格子は sRGB で読む
+    let v = own_value(prims, last);
+    let vlin = v.1;
+    let rd = Reader::new(prims, work, v, if fin.inv.is_some() { vlin } else { 0 }, srcv, &view);
     budget.spend(cost::FILTER_READER)?;
     let Some(inv) = fin.inv else {
         for y in out.y0..out.y1 {
@@ -1526,22 +1537,25 @@ pub(crate) fn execute(
     };
     // 局所の面：最後の区域の外は透明として 4 画素を読み、双線形で混ぜる（M4 の単位 D2b。ADR-198 (4)(a)）
     let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
-    let per = rd.cost().saturating_mul(4).saturating_add(cost::FILTER_BILINEAR).saturating_add(cost::FILTER_PUT);
+    let per = local_copy_cost(vlin).saturating_add(cost::FILTER_PUT);
     for y in out.y0..out.y1 {
         budget.spend(cost::OP_STEP)?;
         let mut pay = Payer::new(budget, out.width(), per);
         for x in out.x0..out.x1 {
             pay.step()?;
-            put(t.data, &t.b, t.stride, x, y, bilinear(&rd, &zone, &inv, x, y));
+            put(t.data, &t.b, t.stride, x, y, bilinear(&rd, vlin != 0, &zone, &inv, x, y));
         }
     }
     Ok(())
 }
 
 /// 局所の面の最後の写しの画素 (x, y)：中心を `inv` で局所へ写した点 q の 4 画素（[⌊q − 0.5⌋, ⌊q − 0.5⌋ + 1]。区域 `zone` の外は
-/// 透明）の sRGB の乗算済み 8 ビットを、重み (1−fx)(1−fy)・fx(1−fy)・(1−fx)fy・fx·fy で f64 のまま決めた順に足し、1 度だけ丸める
-/// （α を先に丸め、色は α で頭打ち）。値は画素の位置と局所の値だけで決まる（範囲の一致）。
-fn bilinear(rd: &Reader<'_>, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
+/// 透明）の、最後の値を置いた空間（`rd` の空間。`lin` なら linearRGB）の乗算済みの値を、重み (1−fx)(1−fy)・fx(1−fy)・
+/// (1−fx)fy・fx·fy で f64 のまま決めた順に足す。linearRGB なら乗算を外して sRGB に戻し、混ぜた α を掛ける。1 度だけ丸める
+/// （α を先に丸め、色は α で頭打ち）。混ぜる空間は Chrome と同じ（区画に置いた値は置いた空間で混ぜてから戻す：linearRGB の
+/// feMerge の白と黒の縁が Chrome と同じ。SourceGraphic・feFlood を通した値は sRGB のまま混ぜる。D2b1 の 3 回目のレビュー）。
+/// 値は画素の位置と局所の値だけで決まる（範囲の一致）。
+fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
     let q = inv.apply(crate::geom::Point { x: x as f64 + 0.5, y: y as f64 + 0.5 });
     // 写した点が有限でなければ 4 画素はどの区域よりも外（透明。極端な斜め：D2b1 の 1 回目のレビュー）
     if !(q.x.is_finite() && q.y.is_finite()) {
@@ -1552,7 +1566,7 @@ fn bilinear(rd: &Reader<'_>, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -
     let (fx, fy) = (u - fu, v - fv);
     let (i0, j0) = (fu as i64, fv as i64);
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
-    let read = |i: i64, j: i64| if holds(zone, i, j) { rd.q8(i, j) } else { [0; 4] };
+    let read = |i: i64, j: i64| if holds(zone, i, j) { rd.pf(i, j) } else { [0.0; 4] };
     let taps = [
         ((1.0 - fx) * (1.0 - fy), read(i0, j0)),
         (fx * (1.0 - fy), read(i1, j0)),
@@ -1562,11 +1576,22 @@ fn bilinear(rd: &Reader<'_>, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -
     let mut acc = [0.0f64; 4];
     for (w, p) in taps {
         for (o, c) in acc.iter_mut().zip(p) {
-            *o += w * f64::from(c);
+            *o += w * c;
         }
     }
     let a = round8(acc[3], 255);
-    [round8(acc[0], a), round8(acc[1], a), round8(acc[2], a), a]
+    if !lin {
+        return [round8(acc[0], a), round8(acc[1], a), round8(acc[2], a), a];
+    }
+    if a == 0 || acc[3].is_nan() || acc[3] <= 0.0 {
+        return [0; 4];
+    }
+    let mut o = [0u8, 0, 0, a];
+    for (k, x) in o.iter_mut().take(3).enumerate() {
+        let u = crate::math::min(acc.get(k).copied().unwrap_or(0.0) / acc[3], 1.0);
+        *x = round8(l2s(u) * acc[3], a);
+    }
+    o
 }
 
 #[cfg(test)]
