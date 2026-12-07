@@ -11,10 +11,15 @@
 //!   遅れた値を、貪欲に区画を決める。出力の矩形（格子は最後の区域、局所の面はそれを描く先へ写したもの。∩ 描く先の上限）を
 //!   描く先の層の和に足す
 //! - 見積もりは見積もりの中身の箱（⊇ 計画の項目の箱）で同じに求めるので、区域・区画の数と大きさ・手間は計画と描く段の上限
+//! - 要素を指す feImage の層（M4 の単位 E1c。ADR-209 (1)）：filter の中身のあと、FE の前に、`OP_IMAGE_BEGIN` から
+//!   `OP_IMAGE_END` までの参照先の中身を、層の上限 Z（そのプリミティブの部分領域 ∩ 見える矩形 ∩ 後ろ向きの要る範囲）の層に
+//!   描く。枠は filter の中身と同じ（格子か局所の面）。層は FE まで残り、FE がプリミティブの区画へ写す：層の山は中身の層 ＋
+//!   残した層 ＋（描いている層の子の層か、区画）
 
 use super::{
-    Area, DrawFrame, EstLayer, ITEM_FILTER_BEGIN, ITEM_FILTER_END, LAYER_ITEM_WORK, PlanCx, PlanLayer, Totals,
-    UNLIMITED, est_target, layer_item, plan_target, push_cost,
+    Area, DrawFrame, EstLayer, EstTiles, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN, ITEM_IMAGE_END,
+    LAYER_ITEM_WORK, LEVEL_REQ_WORK, PlanCx, PlanLayer, SHADER_WORK, Totals, UNLIMITED, est_target, image, layer_item,
+    plan_target, push_cost,
 };
 use crate::budget::Budget;
 use crate::cost;
@@ -27,7 +32,7 @@ use crate::tree::filter::{FILTER_CSS, P_DROP_SHADOW};
 use crate::tree::{Op, Tree};
 
 /// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・使い・計画の filter と FB の項目の
-/// 番号）。
+/// 番号・残した feImage の層の数とバイト（バイトは見積もりだけ。M4 の単位 E1c））。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FxFrame {
@@ -38,7 +43,8 @@ pub(super) struct FxFrame {
     fuse: u32,
     fi: u32,
     item: u32,
-    pad: u32,
+    layers: u32,
+    parked: u64,
 }
 
 impl Plain for FxFrame {}
@@ -260,15 +266,31 @@ pub(super) const fn plan_work(n: u64, ni: u64) -> u64 {
         .saturating_add(push_cost(FRAME_BYTES))
 }
 
+/// 要素を指す feImage の層 1 つ（使いのプリミティブ `n` 個・入力 `ni` 個）に計画の段が払う手間の上限（枠・幾何・要る範囲の
+/// 置き場・後ろ向きを 1 度と、プリミティブを探す歩み。項目と層の記録の push は層の項目と群の数で数える。M4 の単位 E1c）。
+pub(super) const fn image_plan_work(n: u64, ni: u64) -> u64 {
+    cost::OP_STEP
+        .saturating_mul(8)
+        .saturating_add(FX_GEO_WORK)
+        .saturating_add(filter::geometry_work(n, ni))
+        .saturating_add(n.saturating_mul(push_cost(size_of::<PixelBox>() as u64)))
+        .saturating_add(filter::zone_work(n, ni))
+        .saturating_add(n.saturating_mul(cost::OP_STEP))
+}
+
 /// 描く段が FB に払う決まった手間（項目・層の記録と要る範囲の push・走査の窓）。
 pub(crate) const FB_WORK: u64 =
     LAYER_ITEM_WORK.saturating_add(push_cost(size_of::<PixelBox>() as u64)).saturating_add(cost::OP_STEP * 4);
 
-/// 範囲の見積もりと描く段が filter のある計画で 1 度払う、filter の置き場（要る範囲の積み上げとプリミティブの箱）を取る手間。
-pub(crate) const FX_REGION_ONCE: u64 = cost::ALLOC_STEP * 2;
+/// 範囲の見積もりと描く段が filter のある計画で 1 度払う、filter の置き場（要る範囲の積み上げとプリミティブの箱。範囲の
+/// 見積もりは残した feImage の層のバイトの積み上げも）を取る手間。
+pub(crate) const FX_REGION_ONCE: u64 = cost::ALLOC_STEP * 3;
 
 /// 描く段が FE に払う決まった手間（層と要る範囲を下ろし、置き場を分ける）。
 pub(crate) const FE_WORK: u64 = cost::OP_STEP * 8;
+
+/// 描く段が FE で残した feImage の層 1 つに払う手間（数えて下ろす。M4 の単位 E1c）。
+pub(crate) const IMAGE_KEEP_WORK: u64 = cost::OP_STEP * 2;
 
 /// 描く段の filter の層の一時の置き場（行の置き場 2 本・プリミティブの箱・色の段の並び・要る範囲の積み上げ）の手間と確保。範囲の見積もりと
 /// 全体の見積もりが同じ式。
@@ -302,9 +324,16 @@ pub(super) struct EstFx<'b> {
     /// いちばん外の filter の層を開いたときの描く手間（`render_work` ＋ `layer_work`。閉じたときとの差を `fx_work` に足す。
     /// D2b2 の 1 回目のレビュー）
     mark: u64,
+    /// 開いている feImage の層の数（入れ子の鎖に沿って。描く段の要る範囲の積み上げは filter の層とこれの和。M4 の単位 E1c）
+    images_open: u64,
 }
 
 impl<'b> EstFx<'b> {
+    /// 要素を指す feImage の層の中か（層の中の画像は pattern のタイルの中と同じ道で写す：[`PlanFx::in_image`]）。
+    pub(super) fn in_image(&self) -> bool {
+        self.images_open > 0
+    }
+
     /// 容量 `caps`（[`fx_caps`]）と積み上げの深さ `depth` の置き場（filter の使いがなければ（`has` が偽）取らない）。
     pub(super) fn new(caps: [u64; 2], depth: usize, has: bool, b: &'b Budget<'b>) -> Result<EstFx<'b>, Error> {
         let [np, ni] = caps;
@@ -316,6 +345,7 @@ impl<'b> EstFx<'b> {
                 free: MVec::new(b),
                 stack: MVec::new(b),
                 mark: 0,
+                images_open: 0,
             });
         }
         let c = |n: u64| usize::try_from(n).map_err(|_| b.too_large());
@@ -326,6 +356,7 @@ impl<'b> EstFx<'b> {
             free: MVec::with_capacity(b, c(np.saturating_mul(2).saturating_add(2))?)?,
             stack: MVec::with_capacity(b, depth)?,
             mark: 0,
+            images_open: 0,
         })
     }
 
@@ -401,16 +432,89 @@ impl Tree {
             fuse: op.a,
             fi: 0,
             item: 0,
-            pad: 0,
+            layers: 0,
+            parked: 0,
         })?;
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: s })?;
         tot.layer_groups = tot.layer_groups.saturating_add(1);
         tot.layer_items = tot.layer_items.saturating_add(2);
         tot.layer_depth = tot.layer_depth.max(depth);
-        tot.filter_depth = tot.filter_depth.max(fx.stack.len() as u64);
+        tot.filter_depth = tot.filter_depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         tot.scan_width = tot.scan_width.max(s.width());
         Ok((Area::new(geo.grid(area.grid), s), inner))
+    }
+
+    /// 見積もりの要素を指す feImage の層の始め（M4 の単位 E1c）：積み上げの頭の filter の使いの幾何と後ろ向きを求め直し、木の
+    /// プリミティブ `op.a` の層の上限 Z を求め、層（上限 Z）を積む。中の箱（要る範囲は Z。枠は filter の中身のまま）を返す。
+    pub(super) fn est_image_begin(
+        &self,
+        op: &Op,
+        area: Area,
+        fx: &mut EstFx<'_>,
+        open: &mut MVec<'_, EstLayer>,
+        tot: &mut Totals,
+        budget: &Budget<'_>,
+    ) -> Result<Area, Error> {
+        let Some(f) = fx.stack.last().copied() else { return Ok(Area::new(area.grid, PixelBox::EMPTY)) };
+        fx.prims.clear();
+        fx.inputs.clear();
+        let geo = fx_geo(self, f.fuse, &f.frame, budget)?;
+        let (_, need, bound) = geo.inner(&f.frame, f.prev);
+        source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let (n, ni) = (fx.prims.len() as u64, fx.inputs.len() as u64);
+        let (z, _) = filter::image_zone(fx.prims.as_slice(), fx.needs.as_slice(), op.a, budget)?;
+        // 層の深さ：filter の中身の層の上に、残した層とこの層
+        let depth = open.last().map_or(0, |l| l.depth).saturating_add(u64::from(f.layers)).saturating_add(1);
+        open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: z })?;
+        fx.images_open = fx.images_open.saturating_add(1);
+        tot.layer_groups = tot.layer_groups.saturating_add(1);
+        tot.layer_items = tot.layer_items.saturating_add(2);
+        tot.layer_depth = tot.layer_depth.max(depth);
+        tot.filter_depth = tot.filter_depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
+        tot.scan_width = tot.scan_width.max(z.width());
+        // 描く段：要る範囲を求め直し、層を積む（透明にする分は層の和が決まる終わりで足す）
+        let region = filter::region_work(n, ni);
+        tot.layer_work = tot.layer_work.saturating_add(FB_WORK).saturating_add(region);
+        // 範囲の見積もり自身の手間（要る範囲を求め直し、層の要る範囲を積む）
+        tot.region_self = tot
+            .region_self
+            .saturating_add(region)
+            .saturating_add(push_cost(size_of::<PixelBox>() as u64))
+            .saturating_add(cost::OP_STEP.saturating_mul(4));
+        tot.plan_work = tot.plan_work.saturating_add(image_plan_work(n, ni));
+        Ok(Area::new(area.grid, z))
+    }
+
+    /// 見積もりの要素を指す feImage の層の終わり：層を下ろし（描く段は filter の終わりまで残す）、層の和の大きさを filter の
+    /// 残した層に足し、山（残した層 ＋ この層 ＋ 中の子の層）を filter の中身の層の子の山に足す。filter の中身の箱（要る範囲は
+    /// 中身の要る範囲）を返す。
+    pub(super) fn est_image_end(
+        &self,
+        area: Area,
+        fx: &mut EstFx<'_>,
+        open: &mut MVec<'_, EstLayer>,
+        tot: &mut Totals,
+    ) -> Area {
+        let Some(l) = open.pop() else { return area };
+        fx.images_open = fx.images_open.saturating_sub(1);
+        let bytes = l.union.area().saturating_mul(4);
+        // 描く段が層を透明にする分
+        tot.layer_work = tot.layer_work.saturating_add(cost::fill(bytes));
+        let before = fx.stack.as_slice().last().map_or(0, |f| f.parked);
+        if let Some(f) = fx.stack.as_mut_slice().last_mut() {
+            f.parked = before.saturating_add(bytes);
+            f.layers = f.layers.saturating_add(1);
+        }
+        let peak = before.saturating_add(bytes).saturating_add(l.child_peak);
+        let s = match open.as_mut_slice().last_mut() {
+            Some(c) => {
+                c.child_peak = c.child_peak.max(peak);
+                c.limit
+            }
+            None => PixelBox::EMPTY,
+        };
+        Area::new(area.grid, s)
     }
 
     /// 見積もりの FE：中身の層を下ろし、見積もりの中身の和で区域と区画を求め、計画と描く段の手間と山を足す。外の箱と枠を
@@ -423,6 +527,7 @@ impl Tree {
         fx: &mut EstFx<'_>,
         open: &mut MVec<'_, EstLayer>,
         tot: &mut Totals,
+        et: &mut EstTiles<'_>,
         budget: &Budget<'_>,
     ) -> Result<(Area, DrawFrame), Error> {
         let Some(f) = fx.stack.pop() else { return Ok((area, *frame)) };
@@ -455,6 +560,7 @@ impl Tree {
             .saturating_add(region)
             .saturating_add(cost::fill(u.area().saturating_mul(4)))
             .saturating_add(FE_WORK)
+            .saturating_add(u64::from(f.layers).saturating_mul(IMAGE_KEEP_WORK))
             .saturating_add(region)
             .saturating_add(n.saturating_mul(filter::LAYOUT_STEP))
             .saturating_add(filter::work_of(prims, inputs, prims, &fin));
@@ -477,14 +583,38 @@ impl Tree {
             .plan_work
             .saturating_add(n.saturating_mul(cost::OP_STEP))
             .saturating_add(nc.saturating_mul(color_op_work()));
+        // data: の画像の feImage：計画と同じ鍵で画像の段を引くか足し、塗りを 1 つ積む（M4 の単位 E1c）
+        for p in prims {
+            if p.kind != filter::K_RASTER {
+                continue;
+            }
+            budget.spend(cost::OP_STEP)?;
+            tot.shaders = tot.shaders.saturating_add(1);
+            tot.plan_work = tot.plan_work.saturating_add(SHADER_WORK).saturating_add(LEVEL_REQ_WORK);
+            let Some((raster, src, m)) = raster_of(self, p) else { continue };
+            for key in image::raster_pick(raster, &src, &m, p.sample).keys() {
+                let n_levels = et.levels.len() as u64;
+                tot.plan_work = tot
+                    .plan_work
+                    .saturating_add(cost::search(n_levels))
+                    .saturating_add(cost::copy(n_levels.saturating_mul(size_of::<(image::LevelKey, u32)>() as u64)))
+                    .saturating_add(push_cost(size_of::<image::PlanLevel>() as u64));
+                if et.levels.get(key)?.is_none() {
+                    let at = u32::try_from(n_levels).map_err(|_| budget.too_large())?;
+                    et.levels.insert_first(*key, at)?;
+                }
+            }
+        }
         tot.filters = tot.filters.saturating_add(1);
         tot.fprims = tot.fprims.saturating_add(n);
         tot.finputs = tot.finputs.saturating_add(ni);
         tot.max_fprims = tot.max_fprims.max(n);
         tot.filter_rows = tot.filter_rows.max(row_len);
-        // 層の山：中身の層と、中の子の層か区画の大きい方
-        let peak =
-            u.area().saturating_mul(4).saturating_add(l.child_peak.max(slot_bytes.saturating_mul(u64::from(slots))));
+        // 層の山：中身の層と、中の子の層（feImage の層を描く間の山を含む）か、残した feImage の層 ＋ 区画の大きい方
+        let peak = u
+            .area()
+            .saturating_mul(4)
+            .saturating_add(l.child_peak.max(f.parked.saturating_add(slot_bytes.saturating_mul(u64::from(slots)))));
         match open.last_mut() {
             Some(p) => p.child_peak = p.child_peak.max(peak),
             None => tot.layer_peak = tot.layer_peak.max(peak),
@@ -510,12 +640,22 @@ pub(super) struct PlanFx<'b> {
     needs: MVec<'b, PixelBox>,
     free: MVec<'b, u32>,
     stack: MVec<'b, FxFrame>,
-    /// 1 つの filter のプリミティブの数の最大と、入れ子の深さの最大（描く段の置き場）
+    /// 1 つの filter のプリミティブの数の最大と、入れ子の深さの最大（描く段の置き場。深さは filter の層と開いている feImage
+    /// の層の和）
     pub(super) max_prims: u64,
     pub(super) depth: u64,
+    /// 開いている feImage の層の数（M4 の単位 E1c）
+    images_open: u64,
 }
 
 impl<'b> PlanFx<'b> {
+    /// 要素を指す feImage の層の中か。Chrome 158 は参照先の中の `<image>` を、pattern のタイルの中の画像と同じ道（段の 3 線形・
+    /// 実数の重み）で写す（素の `<image>` の 1/16 の重みの双線形と違う。16 × 16 の雑音の画像の 0.2〜3 倍・端数の置き場・
+    /// pixelated で、タイルの中の同じ画像と画素まで同じ。M4 の単位 E1c の 3 回目のレビュー。ADR-209 (1)(f)）。
+    pub(super) fn in_image(&self) -> bool {
+        self.images_open > 0
+    }
+
     /// 空の置き場（取らない）。
     pub(super) fn empty(b: &'b Budget<'b>) -> PlanFx<'b> {
         PlanFx {
@@ -528,6 +668,7 @@ impl<'b> PlanFx<'b> {
             stack: MVec::new(b),
             max_prims: 0,
             depth: 0,
+            images_open: 0,
         }
     }
 
@@ -589,9 +730,10 @@ impl Tree {
             fuse: op.a,
             fi,
             item,
-            pad: 0,
+            layers: 0,
+            parked: 0,
         })?;
-        fx.depth = fx.depth.max(fx.stack.len() as u64);
+        fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         let a = Area::new(geo.grid(area.grid), s);
         // 画像の 1 行の見分けの行：格子の面は層の要る範囲との外接に広げ、局所の面は中の格子と要る範囲の外接（局所の座標。
         // 描く先の行と混ぜない。D2b1 の 1 回目のレビュー）
@@ -601,6 +743,62 @@ impl Tree {
             cx.image_rows = [cx.image_rows[0].min(s.y0), cx.image_rows[1].max(s.y1)];
         }
         Ok((a, inner))
+    }
+
+    /// 計画の要素を指す feImage の層の始め（M4 の単位 E1c）：積み上げの頭の filter の使いの幾何と後ろ向きを求め直し（表の
+    /// 後ろに一時に置いて捨てる）、木のプリミティブ `op.a` の層の上限 Z と使いの頭からの番号を求め、層の項目と層（上限 Z）を
+    /// 積む。中の箱（要る範囲は Z）を返す。
+    pub(super) fn plan_image_begin(
+        &self,
+        cx: &mut PlanCx<'_, '_>,
+        op: &Op,
+        area: Area,
+        b: &Budget<'_>,
+    ) -> Result<Area, Error> {
+        let fx = &mut *cx.fx;
+        let Some(f) = fx.stack.last().copied() else { return Ok(Area::new(area.grid, PixelBox::EMPTY)) };
+        let (pl, il) = (fx.prims.len(), fx.inputs.len());
+        let geo = fx_geo(self, f.fuse, &f.frame, b)?;
+        let (_, need, bound) = geo.inner(&f.frame, f.prev);
+        let (_, _, at) = source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let ps = fx.prims.as_slice().get(at..).unwrap_or(&[]);
+        let (z, j) = filter::image_zone(ps, fx.needs.as_slice(), op.a, b)?;
+        fx.prims.truncate(pl);
+        fx.inputs.truncate(il);
+        let item = u32::try_from(cx.items.len()).map_err(|_| too_many())?;
+        let mut it = layer_item(ITEM_IMAGE_BEGIN, PixelBox::EMPTY, 255, 0);
+        it.edges = [f.fi, j];
+        cx.items.push(it)?;
+        cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: z })?;
+        fx.images_open = fx.images_open.saturating_add(1);
+        fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
+        let a = Area::new(area.grid, z);
+        // 画像の 1 行の見分けの行：filter の層の始めと同じに、外の行から層の要る範囲との外接に広げる（局所の面は中の格子と
+        // 要る範囲の外接）
+        if matches!(geo, FxGeo::Local { .. }) {
+            cx.image_rows = a.hull_rows();
+        } else if !z.is_empty() {
+            cx.image_rows = [f.rows[0].min(z.y0), f.rows[1].max(z.y1)];
+        }
+        Ok(a)
+    }
+
+    /// 計画の要素を指す feImage の層の終わり：層を下ろして項目の箱を層の和にし、終わりの項目を足す（描く段は層を filter の
+    /// 終わりまで残す）。filter の中身の箱（要る範囲は中身の要る範囲）を返す。
+    pub(super) fn plan_image_end(&self, cx: &mut PlanCx<'_, '_>, area: Area) -> Result<Area, Error> {
+        let Some(l) = cx.layers.pop() else { return Ok(area) };
+        let u = l.union;
+        if let Some(it) = cx.items.get_mut(l.push as usize) {
+            it.bbox = [u.x0, u.y0, u.x1, u.y1];
+        }
+        cx.items.push(layer_item(ITEM_IMAGE_END, PixelBox::EMPTY, 255, 0))?;
+        let fx = &mut *cx.fx;
+        fx.images_open = fx.images_open.saturating_sub(1);
+        if let Some(f) = fx.stack.as_mut_slice().last_mut() {
+            f.layers = f.layers.saturating_add(1);
+        }
+        let s = cx.layers.last().map_or(PixelBox::EMPTY, |c| c.limit);
+        Ok(Area::new(area.grid, s))
     }
 
     /// 計画の FE：中身の層を下ろし、幾何と後ろ向きを求め直して表に残し、中身の和から区域と遅れた値と区画を求め、FE の項目を
@@ -630,6 +828,14 @@ impl Tree {
         // 色の段の表を作り、プリミティブの番号を表の番号に置き換える（M4 の単位 E1a）
         for p in prims.iter_mut() {
             b.spend(cost::OP_STEP)?;
+            // data: の画像の feImage：画像の段を引くか足し、塗りを積んで、プリミティブの番号を塗りの番号に置き換える（描けない
+            // ものは番号を表の外にして透明。M4 の単位 E1c）
+            if p.kind == filter::K_RASTER {
+                b.spend(cost::OP_STEP)?;
+                let lv = super::LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
+                p.aux = push_raster(self, p, lv, &mut *cx.shaders, b)?.unwrap_or(u32::MAX);
+                continue;
+            }
             if p.kind != filter::K_COLOR {
                 continue;
             }
@@ -664,8 +870,9 @@ impl Tree {
         if let Some(it) = cx.items.get_mut(f.item as usize) {
             it.bbox = [u.x0, u.y0, u.x1, u.y1];
         }
+        // 終わりの項目は残した feImage の層の数を持つ（範囲の見積もりが層の深さを戻す。M4 の単位 E1c）
         let mut it = layer_item(ITEM_FILTER_END, out, 255, 0);
-        it.edges = [f.fi, 0];
+        it.edges = [f.fi, f.layers];
         cx.items.push(it)?;
         if let Some(p) = t.and_then(|i| cx.layers.as_mut_slice().get_mut(i))
             && p.effect == 0
@@ -676,11 +883,64 @@ impl Tree {
     }
 }
 
+/// data: の画像の feImage のプリミティブ `p`（`aux` は木のプリミティブの番号）の、木の画像の番号・写す部分・写す部分の画素 →
+/// プリミティブの座標系の画素（描けなければ None）。見積もりと計画が同じに求める。
+fn raster_of(tree: &Tree, p: &PlanPrim) -> Option<(u32, image::Src, Transform)> {
+    let raster = tree.prims.as_slice().get(p.aux as usize)?.raster;
+    let img = tree.images.as_slice().get(raster as usize)?;
+    let (src, m) = image::raster_src(img, p.place, p.color)?;
+    Some((raster, src, m))
+}
+
+/// data: の画像の feImage の塗り（段を引くか足し、塗りを積む。描けなければ None。[`super::push_image`] と同じ型。払うのは
+/// [`LEVEL_REQ_WORK`] と [`SHADER_WORK`] の内）。
+fn push_raster(
+    tree: &Tree,
+    p: &PlanPrim,
+    lv: super::LevelParts<'_, '_>,
+    shaders: &mut MVec<'_, crate::paint::grad::Shader>,
+    b: &Budget<'_>,
+) -> Result<Option<u32>, Error> {
+    b.spend(LEVEL_REQ_WORK)?;
+    let Some((raster, src, m)) = raster_of(tree, p) else { return Ok(None) };
+    let pick = image::raster_pick(raster, &src, &m, p.sample);
+    let Some(mut sh) = image::raster_shader(&m, pick.t, p.sample) else { return Ok(None) };
+    for (j, key) in pick.keys().iter().enumerate() {
+        let li = match lv.keys.get(key)?.copied() {
+            Some(i) => i,
+            None => {
+                let i = u32::try_from(lv.levels.len()).map_err(|_| b.too_large())?;
+                let (kw, kh) = key.dims();
+                lv.levels.push(image::PlanLevel {
+                    off: 0,
+                    w: kw,
+                    h: kh,
+                    image: raster,
+                    k: key.k,
+                    src,
+                    skia: key.skia,
+                })?;
+                lv.keys.insert_first(*key, i)?;
+                i
+            }
+        };
+        if j == 0 {
+            sh.stops = [li, li];
+        } else if let Some(x) = sh.stops.get_mut(1) {
+            *x = li;
+        }
+    }
+    b.spend(SHADER_WORK)?;
+    let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
+    shaders.push(sh)?;
+    Ok(Some(at))
+}
+
 impl<'b> PlanFx<'b> {
     /// 計画が持ち続ける表（filter・プリミティブ・入力）と、描く段の置き場の大きさ（プリミティブの数の最大・入れ子の深さの
     /// 最大）。一時の置き場は捨てる。
     pub(super) fn finish(self) -> FxTables {
-        let PlanFx { filters, prims, inputs, colors, needs, free, stack, max_prims, depth } = self;
+        let PlanFx { filters, prims, inputs, colors, needs, free, stack, max_prims, depth, .. } = self;
         drop(needs);
         drop(free);
         drop(stack);

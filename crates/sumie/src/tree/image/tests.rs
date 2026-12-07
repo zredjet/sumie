@@ -316,6 +316,21 @@ fn image_geometry_follows_chrome() {
     )
     .unwrap();
     assert_eq!(&t.paints.as_slice()[0].geom[..4], &[0.0, 16.0, 64.0, 32.0]);
+    // 塗りの `geom` の 5 つ目：写す元の矩形（丸める前の f32）が画像の全体でなければ 1（slice が画像を切る。要素を指す feImage の
+    // 層の中で写す道を分ける：`plan::image::tile_path`。M4 の単位 E1c の 4 回目のレビュー）
+    assert_eq!(t.paints.as_slice()[0].geom[4], 1.0);
+    let cropped = |attrs: &str| {
+        let t = build_with(&svg(&format!("<image href=\"{}\" {attrs}/>", url(64, 64))), &res).unwrap();
+        t.paints.as_slice()[0].geom[4]
+    };
+    assert_eq!(cropped("width=\"20\" height=\"10\""), 0.0);
+    assert_eq!(cropped("width=\"20\" height=\"10\" preserveAspectRatio=\"none\""), 0.0);
+    assert_eq!(cropped("width=\"20\" height=\"10\" preserveAspectRatio=\"xMaxYMin meet\""), 0.0);
+    assert_eq!(cropped("width=\"20\" height=\"20\" preserveAspectRatio=\"xMidYMid slice\""), 0.0);
+    assert_eq!(cropped("width=\"20\" height=\"19.5\" preserveAspectRatio=\"xMinYMin slice\""), 1.0);
+    assert_eq!(cropped("width=\"19.5\" height=\"20\" preserveAspectRatio=\"xMaxYMax slice\""), 1.0);
+    // f32 で画像の全体に丸まる切り方は切らないのと同じ
+    assert_eq!(cropped("width=\"30\" height=\"29.9999999\" preserveAspectRatio=\"xMidYMid slice\""), 0.0);
     // clipPath の中の画像は描かない。transform-box の要る変形はまだ描かない
     let t = build_with(
         &svg(&format!(
@@ -832,11 +847,8 @@ fn feimage_data_images_are_decoded() {
         assert_eq!(fe_images(&t), vec![(Some((3, 2)), def)], "{fe}");
         assert_eq!(t.report().image_decoder(), Some(png_stored::ID));
         assert_eq!(t.report().warnings().count(), 0);
-        // filter はまだ描かない（E1 まで）
-        assert!(matches!(
-            d.build(&res, &Never),
-            Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::Filter)
-        ));
+        // feImage の filter を描く（M4 の単位 E1c）
+        assert!(d.build(&res, &Never).is_ok(), "{fe}");
     }
     // 同じ値の `<image>` と 1 度だけ読み、同じ画像の番号を使う
     dec.calls.store(0, std::sync::atomic::Ordering::Relaxed);

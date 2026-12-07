@@ -5963,7 +5963,7 @@ fn filter_css_context() {
 fn filter_refusal() {
     // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。feColorMatrix・
     // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。feComposite・feBlend・feDropShadow・feTile と drop-shadow() も
-    // 描く（単位 E1b）。ほかはまだ描かない
+    // 描く（単位 E1b）。feImage も描く（単位 E1c）。ほかはまだ描かない
     let later = "<filter id=\"l\"><feOffset/><feTurbulence/></filter>";
     assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
     assert!(shadows("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"));
@@ -6005,8 +6005,9 @@ fn filter_refusal() {
         assert_eq!(t.nodes.len(), 1, "{doc}");
         assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle), "{doc}");
     }
+    // 輪の外の s は feImage の filter を描く（M4 の単位 E1c）
     for doc in [format!("{f}{r}{s}"), format!("{r}{f}{s}")] {
-        assert_eq!(not_yet(&doc), Later::Filter, "{doc}");
+        assert!(build(&svg(&doc)).is_ok(), "{doc}");
     }
     // 輪の中の要素に残る関数（drop-shadow()）は描く（M4 の単位 E1b）
     for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {
@@ -6500,12 +6501,15 @@ fn feimage_nested_targets() {
     let kinds: Vec<_> = t.templates.as_slice().iter().map(|m| m.kind).collect();
     assert_eq!(kinds, [crate::tree::TEMPLATE_PATTERN, crate::tree::TEMPLATE_IMAGE]);
     assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
-    // 参照先の中のまだ描かない要素は型紙に印を付ける（使う filter を描く単位が見る）
-    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
-         <defs><g id=\"t\" style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g></defs>\
-         <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"));
-    let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).unwrap();
-    assert_eq!(crate::tree::code_later(m.later), Some(Later::WritingMode));
+    // 参照先の中のまだ描かない要素は型紙に印を付け、その feImage の filter を使う要素で断る（M4 の単位 E1c）。使われない filter の
+    // feImage は断らない
+    let later = "<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+         <defs><g id=\"t\" style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g></defs>";
+    assert_eq!(
+        nyet_of(&svg(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"))),
+        Later::WritingMode
+    );
+    build_free(&svg(&format!("{later}<rect width=\"5\" height=\"5\"/>")));
     // 祖先を指す feImage：参照の段は包みも輪に数えるので、要素から filter の並びへの辺を取り除く（url だけなら filter なしで
     // 描き、警告）
     let t = build(&svg(
@@ -6526,6 +6530,150 @@ fn feimage_nested_targets() {
          <defs><g id=\"t\"><use href=\"#t\"/><rect width=\"3\" height=\"3\"/></g></defs>\
          <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"));
     assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
+}
+
+/// 描く木の表示の並びのうち、filter と feImage の層の印（種類と `a`）と、塗る節の持ち主（OP_PAINT は 0 と持ち主）。
+fn layer_marks(t: &Tree) -> Vec<(u8, u32)> {
+    use crate::tree::{OP_FILTER_BEGIN, OP_FILTER_END, OP_IMAGE_BEGIN, OP_IMAGE_END, OP_PAINT};
+    t.ops.as_slice()[..t.main_ops as usize]
+        .iter()
+        .filter_map(|op| match op.kind {
+            OP_FILTER_BEGIN | OP_IMAGE_END => Some((op.kind, 0)),
+            OP_FILTER_END | OP_IMAGE_BEGIN => Some((op.kind, op.a)),
+            OP_PAINT => Some((OP_PAINT, t.nodes.as_slice()[op.a as usize].owner)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 要素を指す feImage の層（M4 の単位 E1c。ADR-209 (1)）：filter の中身のあとに、参照先の型紙の節の写しを OP_IMAGE_BEGIN
+/// （木のプリミティブの番号）と OP_IMAGE_END で挟んでプリミティブの順に並べ、OP_FILTER_END が並べた層の数を持つ。参照先の
+/// ない feImage・data: の画像・領域の解けない使いは層を並べない。同じ filter を使う要素ごとに並べる。
+#[test]
+fn feimage_layers_follow_the_filter_content() {
+    use crate::tree::{OP_FILTER_BEGIN as FB, OP_FILTER_END as FE, OP_IMAGE_BEGIN as IB, OP_IMAGE_END as IE, OP_PAINT};
+    let defs = "<defs><rect id=\"a\" width=\"3\" height=\"3\"/><g id=\"b\"><rect width=\"1\" height=\"1\"/><rect width=\"2\" height=\"2\"/></g></defs>";
+    let f =
+        "<filter id=\"f\"><feOffset/><feImage href=\"#b\"/><feImage href=\"#none\"/><feImage href=\"#a\"/></filter>";
+    let t = build_free(&svg(&format!("{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")));
+    let prim = |k: usize| {
+        let at: Vec<u32> = (0..t.prims.len() as u32)
+            .filter(|&i| t.prims.as_slice()[i as usize].kind == crate::tree::filter::P_IMAGE)
+            .collect();
+        at[k]
+    };
+    let tm = |k: usize| t.prims.as_slice()[prim(k) as usize].image + 1;
+    assert_eq!(t.prims.as_slice()[prim(1) as usize].image, crate::xml::NONE);
+    assert_eq!(
+        layer_marks(&t),
+        [
+            (FB, 0),
+            (OP_PAINT, 0),
+            (IB, prim(0)),
+            (OP_PAINT, tm(0)),
+            (OP_PAINT, tm(0)),
+            (IE, 0),
+            (IB, prim(2)),
+            (OP_PAINT, tm(2)),
+            (IE, 0),
+            (FE, 2)
+        ]
+    );
+    // 型紙の鎖：filter の頭の feImage から、参照先を持つものだけを順につなぐ
+    let d = t.filters.as_slice()[0];
+    assert_eq!(d.first_image, prim(0));
+    assert_eq!(t.prims.as_slice()[prim(0) as usize].next_image, prim(2));
+    assert_eq!(t.prims.as_slice()[prim(2) as usize].next_image, crate::xml::NONE);
+    // 2 つの要素が使う：使いごとに並べる。群の filter の並び（url を 2 つ）は後ろの filter から積み、前から下ろす
+    let t = build_free(&svg(&format!(
+        "{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/><rect width=\"4\" height=\"4\" filter=\"url(#f) url(#f)\"/>"
+    )));
+    let m = layer_marks(&t);
+    assert_eq!(m.iter().filter(|x| x.0 == IB).count(), 6);
+    assert_eq!(m.iter().filter(|x| *x == &(FE, 2)).count(), 3);
+    let tail: Vec<u8> = m.iter().skip(10).map(|x| x.0).collect();
+    assert_eq!(
+        tail,
+        [
+            FB, FB, OP_PAINT, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, FE, IB, OP_PAINT, OP_PAINT, IE, IB,
+            OP_PAINT, IE, FE
+        ]
+    );
+    // 領域の解けない使い（objectBoundingBox の単位で外接矩形が空）は層を並べない。data: の画像も並べない
+    let t = build_free(&svg(&format!("{defs}{f}<g filter=\"url(#f)\"/>")));
+    let m: Vec<_> = layer_marks(&t).into_iter().filter(|x| x.0 != OP_PAINT).collect();
+    assert_eq!(m, [(FB, 0), (FE, 0)]);
+    let src = svg(
+        "<filter id=\"f\"><feImage href=\"data:image/x-sumie-fuzz;base64,BQQAyCge/w==\"/></filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>",
+    );
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    assert_eq!(layer_marks(&t), [(FB, 0), (OP_PAINT, 0), (FE, 0)]);
+    // 中身の変形：使いの変形 · 部分領域の原点へのずらし（書かなければ filter の領域の原点。拡大しない）
+    let t = build_free(&svg(&format!(
+        "{defs}<filter id=\"u\" filterUnits=\"userSpaceOnUse\" x=\"7\" y=\"9\" width=\"50\" height=\"50\"><feImage href=\"#a\"/><feImage href=\"#a\" x=\"20\"/><feImage href=\"#a\" x=\"-3\" y=\"4.5\" width=\"2\"/></filter>\
+         <g transform=\"translate(100 0) scale(2)\"><rect width=\"5\" height=\"5\" filter=\"url(#u)\"/></g>"
+    )));
+    let shifts: Vec<(f64, f64)> = {
+        let ops = &t.ops.as_slice()[..t.main_ops as usize];
+        ops.iter()
+            .zip(ops.iter().skip(1))
+            .filter(|(a, b)| a.kind == IB && b.kind == OP_PAINT)
+            .map(|(_, b)| {
+                let n = t.nodes.as_slice()[b.a as usize];
+                (n.transform.e, n.transform.f)
+            })
+            .collect()
+    };
+    assert_eq!(shifts, [(114.0, 18.0), (140.0, 18.0), (94.0, 9.0)]);
+}
+
+/// feImage の層の重み（M4 の単位 E1c）：同じ filter を使う要素の数 × feImage の数だけ層を並べても、木を作る段の見積もりの内
+/// （url を並べた filter・inherit で受け継ぐ群・入れ子の use・pattern と marker の中身の filter・参照先の中の filter）。
+#[test]
+fn feimage_layers_fit_the_estimate() {
+    use crate::tree::OP_IMAGE_BEGIN as IB;
+    let layers = |t: &Tree| t.ops.as_slice().iter().filter(|op| op.kind == IB).count();
+    let defs = "<defs><g id=\"t\"><rect width=\"3\" height=\"3\"/><rect width=\"2\" height=\"2\"/></g></defs>";
+    let fe = "<feImage href=\"#t\"/>".repeat(30);
+    let f = format!("<filter id=\"f\">{fe}</filter>");
+    // 200 の要素が 30 の feImage の filter を使う
+    let uses = "<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>".repeat(200);
+    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{uses}")))), 6000);
+    // url を 4 つ並べた filter の並び × 50
+    let lists = "<rect width=\"5\" height=\"5\" filter=\"url(#f) url(#f) blur(1px) url(#f) url(#f)\"/>".repeat(50);
+    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{lists}")))), 6000);
+    // inherit で受け継ぐ入れ子の群（どの段も自分の層を持つ）
+    let n = 40;
+    let nest = format!(
+        "<g filter=\"url(#f)\">{}<rect width=\"5\" height=\"5\" filter=\"inherit\"/>{}</g>",
+        "<g filter=\"inherit\">".repeat(n),
+        "</g>".repeat(n)
+    );
+    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{nest}")))), 30 * (n + 2));
+    // use で写す filter つきの要素（入れ子の use：写しごとに層）
+    let used = format!(
+        "{defs}{f}<defs><rect id=\"u\" width=\"5\" height=\"5\" filter=\"url(#f)\"/><g id=\"v\">{}</g><g id=\"w\">{}</g></defs>{}",
+        "<use href=\"#u\"/>".repeat(5),
+        "<use href=\"#v\"/>".repeat(5),
+        "<use href=\"#w\"/>".repeat(4)
+    );
+    assert_eq!(layers(&build_free(&svg(&used))), 30 * 100);
+    // pattern と marker の中身の filter（型紙の並びにも層を並べる）
+    let tmpl = format!(
+        "{defs}{f}<pattern id=\"p\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><rect width=\"4\" height=\"4\" filter=\"url(#f)\"/></pattern>\
+         <marker id=\"m\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"2\" height=\"2\" filter=\"url(#f)\"/></marker>\
+         <rect width=\"50\" height=\"50\" fill=\"url(#p)\"/><path d=\"M0 0 L10 0 L20 5\" stroke=\"#000\" marker-mid=\"url(#m)\"/>"
+    );
+    assert_eq!(layers(&build_free(&svg(&tmpl))), 60);
+    // 参照先の中の要素が別の feImage の filter を使う（参照先の型紙の写しの中にも層）
+    let chain = format!(
+        "{defs}<filter id=\"g\"><feImage href=\"#t\"/></filter><defs><rect id=\"k\" width=\"4\" height=\"4\" filter=\"url(#g)\"/></defs>\
+         <filter id=\"h\">{}</filter>{}",
+        "<feImage href=\"#k\"/>".repeat(20),
+        "<rect width=\"5\" height=\"5\" filter=\"url(#h)\"/>".repeat(20)
+    );
+    assert_eq!(layers(&build_free(&svg(&chain))), 20 * 20 * 2);
 }
 
 /// M4 の単位 C2：feImage の型紙の見積もり ≥ 実際（多くの feImage が大きな参照先を指す・入れ子の参照先の鎖・use で広がる
@@ -6728,6 +6876,364 @@ fn feimage_templates_do_not_draw() {
     }
 }
 
+/// M4 の単位 E1c の 1 回目のレビュー：feImage の参照先の型紙の見える矩形（`Template::region`。Chrome が参照先を描く層を切る箱。
+/// ADR-209 (2)(b)）と、切らない印（`vis_all`）。値は Chrome 158 の絵（参照先に大きな feFlood の filter を掛けた層の箱）と同じ。
+#[test]
+fn feimage_visible_boxes() {
+    let vis = |body: &str| {
+        let src = svg(&format!(
+            "<filter id=\"g\"><feImage href=\"#t\"/></filter><marker id=\"m\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"4\" height=\"4\"/></marker>\
+             {body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
+        ));
+        let t = build_free(&src);
+        let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap();
+        (m.region, m.vis_all)
+    };
+    let s2 = core::f64::consts::SQRT_2;
+    let tri = "d=\"M20 8 L36 8 L28 20 Z\" stroke=\"#000\" stroke-width=\"2\"";
+    let line = "x1=\"20\" y1=\"10\" x2=\"36\" y2=\"14\" stroke=\"#000\" stroke-width=\"4\"";
+    let cases: &[(&str, [f64; 4], u8)] = &[
+        // 線のない図形は外接矩形。参照先自身の変形は掛かる（型紙の座標系は参照先の親のユーザー座標系）
+        ("<rect id=\"t\" x=\"10\" y=\"8\" width=\"20\" height=\"10\"/>", [10.0, 8.0, 30.0, 18.0], 0),
+        (
+            "<rect id=\"t\" transform=\"translate(5 3)\" x=\"10\" y=\"8\" width=\"20\" height=\"10\"/>",
+            [15.0, 11.0, 35.0, 21.0],
+            0,
+        ),
+        // rect・circle・ellipse の線は太さの半分（角の種類・miterlimit を見ない）。太さ 0・種類 none は線がない
+        (
+            "<rect id=\"t\" x=\"10\" y=\"8\" width=\"20\" height=\"10\" stroke=\"#000\" stroke-width=\"4\" stroke-miterlimit=\"9\"/>",
+            [8.0, 6.0, 32.0, 20.0],
+            0,
+        ),
+        (
+            "<circle id=\"t\" cx=\"20\" cy=\"14\" r=\"5\" stroke=\"#000\" stroke-width=\"2\" stroke-linecap=\"square\"/>",
+            [14.0, 8.0, 26.0, 20.0],
+            0,
+        ),
+        (
+            "<rect id=\"t\" x=\"10\" y=\"8\" width=\"20\" height=\"10\" stroke=\"#000\" stroke-width=\"0\"/>",
+            [10.0, 8.0, 30.0, 18.0],
+            0,
+        ),
+        ("<rect id=\"t\" x=\"10\" y=\"8\" width=\"20\" height=\"10\" stroke-width=\"4\"/>", [10.0, 8.0, 30.0, 18.0], 0),
+        // パス：角が miter なら miterlimit（既定 4）、bevel・round は 1、四角い端は √2
+        (&format!("<path id=\"t\" {tri}/>"), [16.0, 4.0, 40.0, 24.0], 0),
+        (&format!("<path id=\"t\" {tri} stroke-miterlimit=\"10\"/>"), [10.0, -2.0, 46.0, 30.0], 0),
+        (&format!("<path id=\"t\" {tri} stroke-linejoin=\"bevel\"/>"), [19.0, 7.0, 37.0, 21.0], 0),
+        (
+            &format!("<path id=\"t\" {tri} stroke-linejoin=\"round\" stroke-linecap=\"square\"/>"),
+            [20.0 - s2, 8.0 - s2, 36.0 + s2, 20.0 + s2],
+            0,
+        ),
+        (
+            "<polygon id=\"t\" points=\"20,8 36,8 28,20\" stroke=\"#000\" stroke-width=\"2\" stroke-miterlimit=\"1.5\" stroke-linecap=\"square\"/>",
+            [18.5, 6.5, 37.5, 21.5],
+            0,
+        ),
+        // 移動と直線 1 つだけ（line・2 点の polyline・頭に移動の続く path）：四角い端なら √2、ほかは 1（miterlimit を見ない）
+        (&format!("<line id=\"t\" {line}/>"), [18.0, 8.0, 38.0, 16.0], 0),
+        (
+            &format!("<line id=\"t\" {line} stroke-linecap=\"square\"/>"),
+            [20.0 - 2.0 * s2, 10.0 - 2.0 * s2, 36.0 + 2.0 * s2, 14.0 + 2.0 * s2],
+            0,
+        ),
+        ("<polyline id=\"t\" points=\"20,10 36,14\" stroke=\"#000\" stroke-width=\"4\"/>", [18.0, 8.0, 38.0, 16.0], 0),
+        (
+            "<path id=\"t\" d=\"M46 26 M2 2 M20 10 L36 14\" stroke=\"#000\" stroke-width=\"4\"/>",
+            [18.0, 8.0, 38.0, 16.0],
+            0,
+        ),
+        // 直線のあとに移動が続けば、ほかのパスと同じ（miterlimit。末尾の移動の点は箱に入らない）。移動だけのパスは点の箱
+        ("<path id=\"t\" d=\"M20 10 L36 14 M46 26\" stroke=\"#000\" stroke-width=\"4\"/>", [12.0, 2.0, 44.0, 22.0], 0),
+        ("<path id=\"t\" d=\"M20 16\" stroke=\"#000\" stroke-width=\"2\"/>", [16.0, 12.0, 24.0, 20.0], 0),
+        // 塗りも線もない図形・hidden は入り、display: none は入らない
+        (
+            "<g id=\"t\"><rect x=\"10\" y=\"8\" width=\"4\" height=\"4\" fill=\"none\"/><rect x=\"20\" y=\"12\" width=\"4\" height=\"4\" visibility=\"hidden\"/><rect x=\"40\" y=\"30\" width=\"4\" height=\"4\" display=\"none\"/></g>",
+            [10.0, 8.0, 24.0, 16.0],
+            0,
+        ),
+        // 幅か高さが 0 の箱（線のない横線・縦線・点）は、面積のある箱と合わせると消える（順に依らない）
+        (
+            "<g id=\"t\"><path d=\"M40 2 L40 30\"/><path d=\"M2 30 L50 30\"/><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/><path d=\"M44 6\"/><line x1=\"0\" y1=\"1\" x2=\"60\" y2=\"1\"/></g>",
+            [10.0, 8.0, 30.0, 18.0],
+            0,
+        ),
+        // それだけなら残り（面積 0 の箱は何も通さない）、斜めに写せば面積が付いて外の和に入る
+        ("<g id=\"t\"><path d=\"M10 4 L40 4\"/></g>", [10.0, 4.0, 40.0, 4.0], 0),
+        (
+            "<g id=\"t\"><g transform=\"matrix(1 1 -1 1 0 0)\"><path d=\"M12 0 L12 9\"/><path d=\"M10 4 L40 4\"/></g><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/></g>",
+            [6.0, 8.0, 36.0, 44.0],
+            0,
+        ),
+        // 群の変形で写した和。入れ子の svg の表示の領域では切らない
+        (
+            "<g id=\"t\" transform=\"translate(2 1)\"><g transform=\"scale(2)\"><rect x=\"5\" y=\"4\" width=\"10\" height=\"5\" stroke=\"#000\" stroke-width=\"2\"/></g><rect x=\"0\" y=\"0\" width=\"3\" height=\"3\"/></g>",
+            [2.0, 1.0, 34.0, 21.0],
+            0,
+        ),
+        (
+            "<svg id=\"t\" x=\"5\" y=\"5\" width=\"10\" height=\"10\"><rect width=\"30\" height=\"30\"/></svg>",
+            [5.0, 5.0, 35.0, 35.0],
+            0,
+        ),
+        // marker を付けた図形があれば切らない。箱が有限でないとき（線の太さ × 倍・変形であふれる）も切らない
+        (
+            "<g id=\"t\"><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/><path d=\"M10 10 L20 10\" stroke=\"#000\" marker-end=\"url(#m)\"/></g>",
+            [9.5, 8.0, 30.0, 18.0],
+            1,
+        ),
+        (
+            "<polygon id=\"t\" points=\"20,8 36,8 28,20\" stroke=\"#000\" stroke-width=\"4\" stroke-miterlimit=\"1e308\"/>",
+            [0.0; 4],
+            1,
+        ),
+        (
+            "<g id=\"t\"><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/><g transform=\"scale(1e10)\"><polygon points=\"20,8 36,8 28,20\" stroke=\"#000\" stroke-width=\"4\" stroke-miterlimit=\"1e300\"/></g></g>",
+            [10.0, 8.0, 30.0, 18.0],
+            1,
+        ),
+        (
+            "<polygon id=\"t\" transform=\"scale(1e10)\" points=\"20,8 36,8 28,20\" stroke=\"#000\" stroke-width=\"4\" stroke-miterlimit=\"1e300\"/>",
+            [0.0; 4],
+            1,
+        ),
+        // 座標や変形そのものがあふれる中身は描かないので、箱も足さない（切る）
+        (
+            "<g id=\"t\"><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/><g transform=\"scale(1e200)\"><rect x=\"1e200\" y=\"1\" width=\"1e200\" height=\"2\"/></g></g>",
+            [10.0, 8.0, 30.0, 18.0],
+            0,
+        ),
+        (
+            "<g id=\"t\"><rect x=\"10\" y=\"8\" width=\"20\" height=\"10\"/><g transform=\"scale(1e200)\"><g transform=\"scale(1e200)\"><rect x=\"1\" y=\"1\" width=\"2\" height=\"2\"/></g></g></g>",
+            [10.0, 8.0, 30.0, 18.0],
+            0,
+        ),
+        // 何もない参照先は 0 の矩形
+        ("<g id=\"t\"/>", [0.0; 4], 0),
+    ];
+    for (body, want, all) in cases {
+        let (got, vis_all) = vis(body);
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{body}: {got:?}");
+        assert_eq!(vis_all, *all, "{body}");
+    }
+}
+
+/// M4 の単位 E1c の 3 回目のレビュー：feImage の参照先の型紙の % の長さの印（`Template::rel`）と、参照先の最も近い表示の領域
+/// （`Template::view`。ADR-209 (1)(e)）。印は Chrome 158 が「表示の領域 → 部分領域」の写しで描く形と同じ（箱を作る要素の、その
+/// 種類に効く幾何のプロパティと、図形の計算した stroke-width・stroke-dasharray・stroke-dashoffset の %。描かれなくても数える）。
+/// 見積もり ≥ 実際（破線の宣言を線のない図形でも読む分）も `build_free` が確かめる。
+#[test]
+fn feimage_percent_marks() {
+    let mark = |attrs: &str, body: &str| {
+        let src = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\" {attrs}><filter id=\"g\"><feImage href=\"#t\"/></filter>\
+             <style>.w{{width:50%}}.sw{{stroke-width:5%}}</style>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>"
+        );
+        let t = build_free(&src);
+        let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap();
+        (m.rel, m.view)
+    };
+    let q = "x=\"10\" y=\"8\" width=\"30\" height=\"16\"";
+    let counted: Vec<String> = [
+        // rect・circle・ellipse・line・image の幾何（属性でも CSS でも。片方の軸だけでも）
+        "<rect id=\"t\" x=\"10%\" width=\"20\" height=\"10\"/>",
+        "<rect id=\"t\" y=\"10%\" width=\"20\" height=\"10\"/>",
+        "<rect id=\"t\" width=\"50%\" height=\"10\"/>",
+        "<rect id=\"t\" width=\"20\" height=\"50%\"/>",
+        "<rect id=\"t\" width=\"20\" height=\"10\" rx=\"10%\"/>",
+        "<rect id=\"t\" width=\"20\" height=\"10\" ry=\"10%\"/>",
+        "<rect id=\"t\" height=\"10\" style=\"width:50%\"/>",
+        "<rect id=\"t\" height=\"10\" class=\"w\"/>",
+        "<circle id=\"t\" cx=\"50%\" r=\"4\"/>",
+        "<circle id=\"t\" cy=\"50%\" r=\"4\"/>",
+        "<circle id=\"t\" r=\"10%\"/>",
+        "<ellipse id=\"t\" cx=\"50%\" rx=\"4\" ry=\"3\"/>",
+        "<ellipse id=\"t\" cy=\"50%\" rx=\"4\" ry=\"3\"/>",
+        "<ellipse id=\"t\" rx=\"10%\" ry=\"3\"/>",
+        "<ellipse id=\"t\" rx=\"4\" ry=\"10%\"/>",
+        "<line id=\"t\" x1=\"10%\" x2=\"30\" stroke=\"#000\"/>",
+        "<line id=\"t\" y1=\"10%\" x2=\"30\" stroke=\"#000\"/>",
+        "<line id=\"t\" x2=\"80%\" stroke=\"#000\"/>",
+        "<line id=\"t\" x2=\"30\" y2=\"80%\"/>",
+        "<image id=\"t\" x=\"10%\" width=\"8\" height=\"8\"/>",
+        "<image id=\"t\" y=\"10%\" width=\"8\" height=\"8\"/>",
+        "<image id=\"t\" width=\"50%\" height=\"8\"/>",
+        "<image id=\"t\" width=\"8\" height=\"50%\"/>",
+        // use の x・y、use の先、symbol（use に大きさがなければ 100%）、入れ子の svg（書かない大きさは 100%）
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"10%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" y=\"10%\"/>"),
+        "<use id=\"t\" href=\"#none\" x=\"10%\"/>",
+        // use の x・y は属性の単位：CSS の x・y が長さで上書きしても数える。負・0 の % も
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"10%\" style=\"x:2px\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" y=\"10%\" style=\"y:2px\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"-5%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"0%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><g id=\"t\"><use href=\"#r\" x=\" 10% \" style=\"x:2px\"/></g>"),
+        "<defs><rect id=\"r\" width=\"50%\" height=\"10\"/></defs><use id=\"t\" href=\"#r\"/>",
+        "<defs><rect id=\"r\" width=\"50%\" height=\"10\"/></defs><g id=\"t\"><use href=\"#r\"/></g>",
+        &format!("<symbol id=\"s\"><rect {q}/></symbol><use id=\"t\" href=\"#s\"/>"),
+        &format!("<symbol id=\"s\"><rect {q}/></symbol><use id=\"t\" href=\"#s\" width=\"64\"/>"),
+        &format!("<symbol id=\"s\"><rect {q}/></symbol><use id=\"t\" href=\"#s\" width=\"50%\" height=\"40\"/>"),
+        &format!("<svg id=\"t\"><rect {q}/></svg>"),
+        &format!("<svg id=\"t\" width=\"64\"><rect {q}/></svg>"),
+        &format!("<svg id=\"t\" x=\"0%\" width=\"64\" height=\"40\"><rect {q}/></svg>"),
+        &format!("<g id=\"t\"><svg width=\"64\" height=\"50%\"><rect {q}/></svg></g>"),
+        // 図形の計算した線の値（受け継いだもの・型紙の外から受け継いだものも。線がなくても。0% も）
+        &format!("<rect id=\"t\" {q} stroke=\"#000\" stroke-width=\"5%\"/>"),
+        &format!("<rect id=\"t\" {q} stroke-width=\"5%\"/>"),
+        &format!("<rect id=\"t\" {q} stroke-width=\"0%\"/>"),
+        &format!("<rect id=\"t\" {q} class=\"sw\"/>"),
+        &format!("<g id=\"t\" stroke-width=\"5%\"><rect {q}/></g>"),
+        &format!("<g stroke-width=\"5%\"><rect id=\"t\" {q}/></g>"),
+        &format!("<rect id=\"t\" {q} stroke-dasharray=\"10% 5%\"/>"),
+        &format!("<rect id=\"t\" {q} stroke-dasharray=\"4 0%\"/>"),
+        &format!("<rect id=\"t\" {q} stroke=\"#000\" stroke-dasharray=\"4 10%\"/>"),
+        &format!("<g stroke-dasharray=\"10%\"><rect id=\"t\" {q}/></g>"),
+        &format!("<rect id=\"t\" {q} stroke-dashoffset=\"5%\"/>"),
+        "<g id=\"t\" stroke-width=\"5%\"><path d=\"M0 0 L8 8\"/></g>",
+        "<g id=\"t\" stroke-width=\"5%\"><polyline points=\"0 0 8 8\"/></g>",
+        "<g id=\"t\" stroke-width=\"5%\"><polygon points=\"0 0 8 8 0 8\"/></g>",
+        "<g id=\"t\" stroke-width=\"5%\"><circle r=\"4\"/><ellipse rx=\"4\" ry=\"2\"/></g>",
+        "<g id=\"t\" stroke-width=\"5%\"><line x2=\"8\"/></g>",
+        // 箱があれば描かれなくても数える：hidden・不透明度 0・高さ 0・a の中・子孫
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\" visibility=\"hidden\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\" opacity=\"0\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"0\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><a><g><rect width=\"50%\" height=\"10\"/></g></a></g>"),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for body in &counted {
+        assert_eq!(mark("", body), (1, [64.0, 40.0]), "{body}");
+    }
+    let plain: Vec<String> = [
+        &format!("<rect id=\"t\" {q}/>") as &str,
+        // em・グラデーションの %・clipPath・mask・pattern・marker・defs の中身と属性・参照先の filter の %・transform-origin
+        "<rect id=\"t\" x=\"1em\" width=\"2em\" height=\"1ex\"/>",
+        &format!("<linearGradient id=\"lg\" x2=\"50%\"><stop/></linearGradient><rect id=\"t\" {q} fill=\"url(#lg)\"/>"),
+        &format!("<linearGradient id=\"lg\" gradientUnits=\"userSpaceOnUse\" x2=\"50%\"><stop/></linearGradient><rect id=\"t\" {q} stroke=\"url(#lg)\"/>"),
+        &format!("<clipPath id=\"c\"><rect width=\"50%\" height=\"50%\"/></clipPath><g id=\"t\" clip-path=\"url(#c)\"><rect {q}/></g>"),
+        &format!("<mask id=\"m\" x=\"0%\" width=\"50%\"><rect width=\"50%\" height=\"50%\" fill=\"#fff\"/></mask><g id=\"t\" mask=\"url(#m)\"><rect {q}/></g>"),
+        &format!("<pattern id=\"p\" width=\"10%\" height=\"10%\"><rect width=\"50%\" height=\"50%\"/></pattern><rect id=\"t\" {q} fill=\"url(#p)\"/>"),
+        "<marker id=\"k\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"50%\" height=\"50%\"/></marker><path id=\"t\" d=\"M2 2 L20 8\" stroke=\"#000\" marker-end=\"url(#k)\"/>",
+        &format!("<g id=\"t\"><defs><rect width=\"50%\" height=\"10\"/></defs><rect {q}/></g>"),
+        &format!("<filter id=\"b\" x=\"-10%\" y=\"-10%\" width=\"120%\" height=\"120%\"><feOffset dx=\"1\"/></filter><rect id=\"t\" {q} filter=\"url(#b)\"/>"),
+        &format!("<rect id=\"t\" {q} transform=\"rotate(10)\" style=\"transform-origin:50% 50%\"/>"),
+        // display: none の要素とその中・use の先が display: none・選ばれない switch の子・systemLanguage が偽・知らない要素の中
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\" display=\"none\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><g display=\"none\"><rect width=\"50%\" height=\"10\"/></g></g>"),
+        &format!("<defs><rect id=\"r\" width=\"50%\" height=\"10\" display=\"none\"/></defs><g id=\"t\"><rect {q}/><use href=\"#r\"/></g>"),
+        &format!("<switch id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\"/></switch>"),
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\" systemLanguage=\"x-none\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><foo><rect width=\"50%\" height=\"10\"/></foo></g>"),
+        // 要素の種類に合わないプロパティ
+        &format!("<rect id=\"t\" {q} style=\"cx:50%;cy:50%;r:10%\"/>"),
+        "<circle id=\"t\" r=\"4\" style=\"width:50%;x:10%;rx:10%\"/>",
+        "<ellipse id=\"t\" rx=\"4\" ry=\"3\" style=\"r:10%;width:50%\"/>",
+        "<path id=\"t\" d=\"M0 0 L8 8 L0 8 Z\" style=\"x:10%;width:50%\"/>",
+        &format!("<g id=\"t\" x=\"10%\" width=\"50%\" style=\"x:10%;width:50%\"><rect {q}/></g>"),
+        "<image id=\"t\" width=\"8\" height=\"8\" style=\"rx:10%;cx:50%\"/>",
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" style=\"cx:50%;width:50%\"/>"),
+        // use の CSS の x・y の %（属性がない・属性が長さ）と、読めない属性
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" style=\"x:10%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" style=\"y:10%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"2\" y=\"3\" style=\"x:10%;y:10%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"abc%\"/>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" x=\"10% 2\"/>"),
+        &format!("<svg id=\"t\" width=\"64\" height=\"40\" style=\"cx:50%;width:50%\"><rect {q}/></svg>"),
+        "<line id=\"t\" x2=\"30\" stroke=\"#000\" style=\"cx:50%\"/>",
+        "<polygon id=\"t\" points=\"0 0 8 8 0 8\" style=\"x:10%\"/>",
+        // 大きさを長さで書いた入れ子の svg と symbol の use
+        &format!("<svg id=\"t\" x=\"2\" y=\"3\" width=\"64\" height=\"40\"><rect {q}/></svg>"),
+        &format!("<symbol id=\"s\"><rect {q}/></symbol><use id=\"t\" href=\"#s\" width=\"64\" height=\"40\"/>"),
+        // 図形でない節が受け継いだ線の値・子が上書きした線の値
+        "<g id=\"t\" stroke-width=\"5%\"><image width=\"8\" height=\"8\"/></g>",
+        &format!("<defs><rect id=\"r\" {q} stroke-width=\"2\"/></defs><g id=\"t\" stroke-width=\"5%\"><use href=\"#r\"/></g>"),
+        &format!("<g id=\"t\" stroke-width=\"5%\" stroke-dasharray=\"10%\" stroke-dashoffset=\"5%\"><rect {q} stroke-width=\"2\" stroke-dasharray=\"4\" stroke-dashoffset=\"1\"/></g>"),
+        &format!("<g id=\"t\" stroke-dasharray=\"10%\"><rect {q} stroke-dasharray=\"none\"/></g>"),
+        // 不正な値
+        &format!("<rect id=\"t\" {q} stroke-width=\"-5%\"/>"),
+        &format!("<rect id=\"t\" {q} stroke-dasharray=\"-5%\"/>"),
+        &format!("<rect id=\"t\" {q} rx=\"abc%\"/>"),
+        // rect の width・height の負の % は Chrome も数えない（不正な値）
+        "<rect id=\"t\" x=\"10\" y=\"8\" width=\"-5%\" height=\"16\"/>",
+        "<rect id=\"t\" x=\"10\" y=\"8\" width=\"30\" height=\"-5%\"/>",
+        // Chrome は数える既知の差（ADR-209 (1)(e)）：属性の負の %（rx・ry、circle の r、ellipse の rx・ry、入れ子の svg の
+        // width・height）・symbol と svg を指さない use の width と height・描く木に入らない節（大きさ 0 の入れ子の svg・逆に
+        // できない変形の節とその中）の %
+        &format!("<rect id=\"t\" {q} rx=\"-5%\"/>"),
+        &format!("<rect id=\"t\" {q} ry=\"-5%\"/>"),
+        "<circle id=\"t\" cx=\"20\" cy=\"20\" r=\"-5%\"/>",
+        "<ellipse id=\"t\" cx=\"20\" cy=\"20\" rx=\"-5%\" ry=\"4\"/>",
+        &format!("<svg id=\"t\" width=\"-5%\" height=\"40\"><rect {q}/></svg>"),
+        &format!("<g id=\"t\"><rect {q}/><rect width=\"50%\" height=\"10\" transform=\"scale(0)\"/></g>"),
+        &format!("<g id=\"t\"><rect {q}/><g transform=\"matrix(1 0 0 0 0 0)\"><rect width=\"50%\" height=\"10\"/></g></g>"),
+        &format!("<defs><rect id=\"r\" {q}/></defs><use id=\"t\" href=\"#r\" width=\"50%\" height=\"50%\"/>"),
+        &format!("<g id=\"t\"><rect {q}/><svg x=\"10%\" width=\"0\" height=\"40\"/></g>"),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for body in &plain {
+        assert_eq!(mark("", body).0, 0, "{body}");
+    }
+    // 表示の領域は参照先の最も近いもの：根（viewBox があればその大きさ）・入れ子の svg（viewBox があればその大きさ）・symbol の
+    // 中の参照先。filter を使う側の表示の領域ではない
+    let r = "<rect id=\"t\" width=\"50%\" height=\"50%\"/>";
+    assert_eq!(mark("", r), (1, [64.0, 40.0]));
+    assert_eq!(mark("viewBox=\"0 0 32 20\"", r), (1, [32.0, 20.0]));
+    assert_eq!(mark("viewBox=\"5 5 128 20\" preserveAspectRatio=\"none\"", r), (1, [128.0, 20.0]));
+    assert_eq!(mark("", &format!("<svg x=\"3\" y=\"2\" width=\"50\" height=\"30\">{r}</svg>")), (1, [50.0, 30.0]));
+    assert_eq!(
+        mark("", &format!("<svg width=\"50\" height=\"30\" viewBox=\"0 0 128 80\">{r}</svg>")),
+        (1, [128.0, 80.0])
+    );
+    assert_eq!(
+        mark("", &format!("<svg width=\"50\" height=\"30\"><g transform=\"scale(2)\">{r}</g></svg>")),
+        (1, [50.0, 30.0])
+    );
+    // 参照先自身が入れ子の svg：基準はその外の表示の領域（中の % は参照先の中の領域で解いてから、外の領域の写しで拡大する）
+    assert_eq!(
+        mark("", "<svg id=\"t\" width=\"32\" height=\"50%\"><rect width=\"50%\" height=\"50%\"/></svg>"),
+        (1, [64.0, 40.0])
+    );
+    // 描かれない入れ子の svg（大きさ 0 以下・幅か高さが 0 の viewBox）の中の参照先：基準は 0 以上にした width・height（幅と
+    // 高さが正の viewBox があればその大きさ）。親の表示の領域ではない（Chrome と同じ。4 回目のレビュー）。基準の幅か高さが 0 なら
+    // 型紙の `view` は 0 0（`image_map` はずらしだけ。中身の % は 0 と高さで解く：下の試験）
+    for (attrs, view) in [
+        ("width=\"0\" height=\"20\"", [0.0, 0.0]),
+        ("width=\"-5\" height=\"20\"", [0.0, 0.0]),
+        ("width=\"20\" height=\"0\"", [0.0, 0.0]),
+        ("width=\"0\" height=\"0\"", [0.0, 0.0]),
+        ("width=\"32\" height=\"20\" viewBox=\"0 0 0 10\"", [32.0, 20.0]),
+        ("width=\"32\" height=\"20\" viewBox=\"0 0 10 0\"", [32.0, 20.0]),
+        ("width=\"0\" height=\"20\" viewBox=\"0 0 128 80\"", [128.0, 80.0]),
+        ("width=\"0\" height=\"20\" viewBox=\"0 0 0 10\"", [0.0, 0.0]),
+        ("width=\"0\" height=\"20\" viewBox=\"0 0 0 10\" overflow=\"visible\"", [0.0, 0.0]),
+        ("width=\"0\" height=\"20\" overflow=\"visible\"", [0.0, 0.0]),
+        ("x=\"5\" y=\"3\" width=\"0%\" height=\"50%\"", [0.0, 0.0]),
+    ] {
+        assert_eq!(mark("", &format!("<svg {attrs}><defs>{r}</defs></svg>")), (1, view), "{attrs}");
+    }
+    // 描かれない svg の中の描く svg・描く svg の中の描かれない svg
+    assert_eq!(
+        mark(
+            "",
+            &format!("<svg width=\"0\" height=\"20\"><svg width=\"32\" height=\"20\"><defs>{r}</defs></svg></svg>")
+        ),
+        (1, [32.0, 20.0])
+    );
+    assert_eq!(
+        mark(
+            "",
+            &format!("<svg width=\"32\" height=\"20\"><svg width=\"0\" height=\"20\"><defs>{r}</defs></svg></svg>")
+        ),
+        (1, [0.0, 0.0])
+    );
+}
+
 /// 描かれない入れ子の svg（大きさ 0 以下・幅か高さが 0 の viewBox）の中の clipPath の中身の % の基準も、0 以上にした width・
 /// height（幅と高さが正の viewBox があればその大きさ）で、親の表示の領域ではない（Chrome 158 の絵から測った：clipPath・mask・
 /// pattern の 3 つとも同じ。M4 の単位 E1c の 4 回目のレビュー：たどる段の `viewport_of`）。clipPath の中身の矩形（x・y が 50%）の
@@ -6752,5 +7258,58 @@ fn unrendered_svg_viewports_resolve_template_percentages() {
         ("width=\"0\" height=\"20\" overflow=\"visible\"", [0.0, 10.0]),
     ] {
         assert_eq!(clip_box(attrs), origin, "{attrs}");
+    }
+}
+
+/// 要素を指す feImage の中身の写し（`tree::filter::image_map`。ADR-209 (1)(b)(e)）：% の長さのない参照先は部分領域の原点への
+/// ずらし、ある参照先は表示の領域の矩形を部分領域へ写す拡大とずらし（軸ごと。部分領域が領域の外でもそのまま）。表示の領域が
+/// 決まらなければずらしだけ。原点が有限でないか、拡大が正の有限の数でなければ None（何も描かない）。
+#[test]
+fn feimage_maps() {
+    use crate::geom::Transform;
+    use crate::tree::filter::image_map;
+    let of = |body: &str| {
+        let t = build_free(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\"><filter id=\"g\"><feImage href=\"#t\"/></filter>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>"
+        ));
+        t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap()
+    };
+    let (plain, rel) =
+        (of("<rect id=\"t\" width=\"20\" height=\"10\"/>"), of("<rect id=\"t\" width=\"50%\" height=\"10\"/>"));
+    let tr = |a: f64, d: f64, e: f64, f: f64| Some(Transform { a, b: 0.0, c: 0.0, d, e, f });
+    assert_eq!(image_map([8.0, 6.0, 32.0, 20.0], &plain), tr(1.0, 1.0, 8.0, 6.0));
+    assert_eq!(image_map([8.0, 6.0, 32.0, 20.0], &rel), tr(0.5, 0.5, 8.0, 6.0));
+    assert_eq!(image_map([-16.5, 6.25, 128.0, 10.0], &rel), tr(2.0, 0.25, -16.5, 6.25));
+    // % の長さのない参照先は、大きさ 0・負の部分領域でもずらすだけ（層の箱は部分領域で切られて空になる）
+    assert_eq!(image_map([8.0, 6.0, 0.0, -3.0], &plain), tr(1.0, 1.0, 8.0, 6.0));
+    // 表示の領域が決まらない（0）ならずらしだけ
+    let mut loose = rel;
+    loose.view = [0.0, 40.0];
+    assert_eq!(image_map([8.0, 6.0, 32.0, 20.0], &loose), tr(1.0, 1.0, 8.0, 6.0));
+    loose.view = [64.0, 0.0];
+    assert_eq!(image_map([8.0, 6.0, 32.0, 20.0], &loose), tr(1.0, 1.0, 8.0, 6.0));
+    // 何も描かない：大きさ 0・負・有限でない拡大、有限でない原点
+    for sub in [
+        [8.0, 6.0, 0.0, 20.0],
+        [8.0, 6.0, 32.0, 0.0],
+        [8.0, 6.0, -32.0, 20.0],
+        [8.0, 6.0, 32.0, f64::INFINITY],
+        [8.0, 6.0, f64::NAN, 20.0],
+        [8.0, 6.0, 1e-320, 20.0 * f64::MIN_POSITIVE],
+    ] {
+        let got = image_map(sub, &rel);
+        assert!(
+            got.is_none() || got.is_some_and(|m| m.a > 0.0 && m.d > 0.0 && m.a.is_finite() && m.d.is_finite()),
+            "{sub:?}"
+        );
+    }
+    assert_eq!(image_map([8.0, 6.0, 0.0, 20.0], &rel), None);
+    assert_eq!(image_map([8.0, 6.0, 32.0, 0.0], &rel), None);
+    assert_eq!(image_map([8.0, 6.0, -32.0, 20.0], &rel), None);
+    assert_eq!(image_map([8.0, 6.0, 32.0, f64::INFINITY], &rel), None);
+    assert_eq!(image_map([8.0, 6.0, f64::NAN, 20.0], &rel), None);
+    for t in [&plain, &rel] {
+        assert_eq!(image_map([f64::NAN, 6.0, 32.0, 20.0], t), None);
+        assert_eq!(image_map([8.0, f64::NEG_INFINITY, 32.0, 20.0], t), None);
     }
 }

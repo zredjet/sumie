@@ -33,7 +33,7 @@ use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
 use crate::tree::filter::{
     FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
-    P_DROP_SHADOW, P_FLOOD, P_MERGE, P_OFFSET, P_TILE, UNITS_OBB,
+    P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_OFFSET, P_TILE, UNITS_OBB, Units,
 };
 use crate::tree::{FilterUse, Tree};
 
@@ -45,7 +45,9 @@ use color::{INV255, OP_IDENTITY, Px};
 /// プリミティブの描き方（[`PlanPrim::kind`]）：透明（入りのない feMerge・まだ描かないもの）・決まった色（feFlood）・入力を
 /// ずらして切る（feOffset・入り 1 つの feMerge・値を失わないぼかし）・3 つの箱のぼかし・入り 2 つ以上の feMerge・色の段
 /// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
-/// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）。
+/// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）・要素を指す feImage
+/// （描く段が filter の中身のあとに描いた層を区画へ写す）・data: の画像の feImage（画像の段から区画へ引く。M4 の単位 E1c。
+/// ADR-209）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
@@ -55,6 +57,8 @@ pub(crate) const K_COLOR: u8 = 5;
 pub(crate) const K_MIX: u8 = 6;
 pub(crate) const K_SHADOW: u8 = 7;
 pub(crate) const K_TILE: u8 = 8;
+pub(crate) const K_ELEMENT: u8 = 9;
+pub(crate) const K_RASTER: u8 = 10;
 
 /// [`K_MIX`] の演算（[`PlanPrim::aux`]）：feComposite の operator（木の言葉の順：over・in・out・atop・xor・arithmetic・
 /// lighter）と、feBlend の mode（[`MIX_BLEND`] + 木の言葉の順：normal・multiply・…・luminosity）。
@@ -100,10 +104,10 @@ pub(crate) const MIN_SIGMA: f64 = 0.03;
 /// を中止の間隔の内に保つ。
 pub(crate) const MAX_CHAIN: u32 = 32;
 
-/// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・深さの上限に達した色の段と
-/// タイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
+/// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・feImage・深さの上限に
+/// 達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
 fn producer(p: &PlanPrim, i: usize) -> bool {
-    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW)
+    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER)
         || (matches!(p.kind, K_COLOR | K_TILE) && p.vbase == V_SLOT && p.vsrc == i as u32)
 }
 
@@ -171,8 +175,12 @@ pub(crate) struct PlanPrim {
     /// 部分領域（ユーザー単位の x0・y0・x1・y1。filter の要素の型紙で、`user_ok` のときだけ。既定の部分領域の和に使う）
     pub(crate) user: [f64; 4],
     /// feFlood・feDropShadow の影の色（r・g・b は sRGB の 0〜255、α は 0〜1）。feComposite の arithmetic は k1〜k4（f32 で読んだ
-    /// 有限の値）
+    /// 有限の値）。data: の画像の feImage（[`K_RASTER`]）は描く矩形（プリミティブの座標系の画素の実数の x0・y0・x1・y1：置いた
+    /// 画像 ∩ 部分領域 ∩ filter の領域。縁の画素は覆いを掛ける。最近傍の写しは辺を整数へ寄せたもの：[`NEAR_EDGE`]）
     pub(crate) color: [f64; 4],
+    /// data: の画像の feImage：置いた画像の矩形（プリミティブの座標系の画素の実数。画像の左・上・右・下の縁の位置。描く変形が
+    /// 軸を返すなら左 > 右。M4 の単位 E1c）
+    pub(crate) place: [f64; 4],
     /// feOffset の整数のずらし（描く座標系の画素）
     pub(crate) shift: [i64; 2],
     /// 遅れた値のずらし（元からの和）
@@ -197,7 +205,9 @@ pub(crate) struct PlanPrim {
     /// 区画の最後の読み手（区画を決める間だけ）
     pub(crate) last: u32,
     /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）。[`K_MIX`] は演算
-    /// （[`MIX_OVER`] など）、[`K_MERGE`] は feDropShadow の重ねなら [`MERGE_SHADOW`]
+    /// （[`MIX_OVER`] など）、[`K_MERGE`] は feDropShadow の重ねなら [`MERGE_SHADOW`]。feImage は木のプリミティブの番号
+    /// （[`K_ELEMENT`] はそのまま：`OP_IMAGE_BEGIN` の `a` と照らす。[`K_RASTER`] は計画の FE から計画の塗りの表の番号。
+    /// M4 の単位 E1c）
     pub(crate) aux: u32,
     /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
     pub(crate) bsrc: u32,
@@ -232,7 +242,9 @@ pub(crate) struct PlanPrim {
     /// 通った（Chrome はそこで空間を往復させるので、同じ空間の読み手も空間を直す値として highp で読む。[`zones`] が決める。
     /// M4 の単位 E1b の 10 回目のレビュー。ADR-208 (1)(e)）
     pub(crate) vcross: u8,
-    pub(crate) pad: [u8; 5],
+    /// data: の画像の feImage の写し方（[`SAMPLE_LINEAR`]・[`SAMPLE_CUBIC`]・[`SAMPLE_NEAR`]。M4 の単位 E1c。ADR-209 (3)(c)）
+    pub(crate) sample: u8,
+    pub(crate) pad: [u8; 4],
 }
 
 impl Plain for PlanPrim {}
@@ -245,6 +257,7 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     crop: PixelBox::EMPTY,
     user: [0.0; 4],
     color: [0.0; 4],
+    place: [0.0; 4],
     shift: [0; 2],
     vshift: [0; 2],
     tile: PixelBox::EMPTY,
@@ -272,7 +285,8 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     pass: 0,
     paint_wrap: 0,
     vcross: 0,
-    pad: [0; 5],
+    sample: 0,
+    pad: [0; 4],
 };
 
 /// [`PlanFilter`]・[`PlanPrim`]・[`Work`] の大きさ（見積もりが数える）。
@@ -453,6 +467,95 @@ fn cap_shift(v: f64) -> f64 {
     if v.is_nan() { 0.0 } else { crate::math::clamp(v, -SHIFT_CAP, SHIFT_CAP) }
 }
 
+/// ユーザー単位の矩形を [`to_px`] と同じに写し、辺ごとに ⌊v + 0.5⌋ に丸める（要素を指す feImage の見える矩形と、部分領域 ∩ filter
+/// の領域：Chrome は参照先を描く層をこの整数の箱で反エイリアスなしに切る。M4 の単位 E1c。ADR-209 (2)）。
+fn to_px_round(r: [f64; 4], m: &Transform) -> PixelBox {
+    let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
+    let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
+    let lim = |v: f64| (f64::from(crate::math::clamp(v, -BOX, BOX) as f32) + 0.5).floor();
+    let x0 = lim(crate::math::min(xa, xb));
+    let x1 = lim(crate::math::max(xa, xb));
+    let y0 = lim(crate::math::min(ya, yb));
+    let y1 = lim(crate::math::max(ya, yb));
+    norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
+}
+
+/// 使いのプリミティブ `prims`（後ろ向きの要る範囲 `needs`）から、木のプリミティブ `a` の要素を指す feImage を探し、その層の
+/// 上限（部分領域（見える矩形で切ってある）∩ 要る範囲：[`zones`] の区域の上限と同じ）と、使いの頭からの番号を返す（なければ
+/// 空と u32::MAX：層に何も描かない）。プリミティブ 1 つに 1 歩を払う（M4 の単位 E1c）。
+pub(crate) fn image_zone(
+    prims: &[PlanPrim],
+    needs: &[PixelBox],
+    a: u32,
+    budget: &Budget<'_>,
+) -> Result<(PixelBox, u32), Error> {
+    let mut pay = Payer::new(budget, prims.len() as u64, cost::OP_STEP);
+    for (j, (p, need)) in prims.iter().zip(needs).enumerate() {
+        pay.step()?;
+        if p.kind == K_ELEMENT && p.aux == a {
+            return Ok((meet(p.sub, *need), u32::try_from(j).unwrap_or(u32::MAX)));
+        }
+    }
+    Ok((PixelBox::EMPTY, u32::MAX))
+}
+
+/// data: の画像の feImage の写し方（[`PlanPrim::sample`]。Chrome 158 の絵から決めた。M4 の単位 E1c。ADR-209 (3)(c)）：
+/// - [`SAMPLE_NEAR`]：プリミティブの座標系の画素への写しが整数の移動に近い（倍率が両方の軸とも 1 との差 [`NEAR_TOL`] 未満で、
+///   置いた画像の左上が整数との差 [`NEAR_TOL`] 未満）。最近傍（元の画素の写し）
+/// - [`SAMPLE_CUBIC`]：そうでなく、利用者の座標での倍率（部分領域に置いた大きさ ÷ 画像の大きさ。f32）が両方の軸とも 1 を
+///   超える。Mitchell の三次
+/// - [`SAMPLE_LINEAR`]：ほか。段の 3 線形
+pub(crate) const SAMPLE_LINEAR: u8 = 0;
+pub(crate) const SAMPLE_CUBIC: u8 = 1;
+pub(crate) const SAMPLE_NEAR: u8 = 2;
+
+/// data: の画像の feImage を最近傍で写す窓（倍率の 1 との差・置き場の整数との差。版に入る定数。Chrome 158 の絵では倍率
+/// 1.0009999 と 0.9990000・ずれ 0.0009995 が最近傍、1.0010000 と 0.9989999・ずれ 0.0010033 が三次。ADR-209 (3)(c)）。
+pub(crate) const NEAR_TOL: f64 = 0.001;
+
+/// 最近傍で写す data: の画像の feImage の、描く矩形の辺を整数へ寄せる幅（画素。版に入る定数。Chrome 158 の絵では、辺が整数から
+/// 0.031 の内なら整数の辺として描き（はみ出しの列を描かず、欠けた列を全部描く）、0.032 からは覆いどおり。ADR-209 (3)(c)）。
+pub(crate) const NEAR_EDGE: f64 = 1.0 / 32.0;
+
+/// 最近傍で写す矩形の辺を、整数から [`NEAR_EDGE`] の内なら整数へ寄せる。
+fn near_edge(v: f64) -> f64 {
+    let r = (v + 0.5).floor();
+    if (v - r).abs() <= NEAR_EDGE { r } else { v }
+}
+
+/// data: の画像の feImage の写し方を決める（`place` は置いた画像のプリミティブの座標系の画素の矩形、`iw`・`ih` は画像の大きさ、
+/// `kx`・`ky` は利用者の座標での倍率。倍率と置き場は f32 に丸めて見る：Chrome の式は f32）。
+fn raster_sample(place: [f64; 4], iw: f64, ih: f64, kx: f64, ky: f64) -> u8 {
+    let r32 = |v: f64| f64::from(v as f32);
+    let one = |v: f64| (r32(v) - 1.0).abs() < NEAR_TOL;
+    let whole = |v: f64| {
+        let v = r32(v);
+        (v - (v + 0.5).floor()).abs() < NEAR_TOL
+    };
+    if one((place[2] - place[0]) / iw) && one((place[3] - place[1]) / ih) && whole(place[0]) && whole(place[1]) {
+        SAMPLE_NEAR
+    } else if r32(kx) > 1.0 && r32(ky) > 1.0 {
+        SAMPLE_CUBIC
+    } else {
+        SAMPLE_LINEAR
+    }
+}
+
+/// preserveAspectRatio の揃え方の番号（[`crate::tree::pattern::align_index`]。0 は none）の、余りを寄せる割合（x・y）。
+fn align_frac(i: u8) -> (f64, f64) {
+    match i {
+        1 => (0.0, 0.0),
+        2 => (0.5, 0.0),
+        3 => (1.0, 0.0),
+        4 => (0.0, 0.5),
+        6 => (1.0, 0.5),
+        7 => (0.0, 1.0),
+        8 => (0.5, 1.0),
+        9 => (1.0, 1.0),
+        _ => (0.5, 0.5),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // 幾何（計画と見積もり）
 
@@ -472,43 +575,15 @@ pub(crate) fn geometry(
     if !finite || m.a == 0.0 || m.d == 0.0 {
         return Ok(PixelBox::EMPTY);
     }
-    // 外接矩形（objectBoundingBox。幅か高さが 0 なら使えない）と表示の領域（userSpaceOnUse の %）
-    let b = fuse.bbox;
-    let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
-    let obb_ok = !b.is_empty() && bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite();
-    let (bx, by, bw, bh) = if obb_ok { (b.x0, b.y0, bw, bh) } else { (0.0, 0.0, 0.0, 0.0) };
-    // 描く木の要素の表示の領域はいつも決まる（根は文書の大きさから、入れ子は親から）。決まらなければ % は 0 で領域が空
-    let vp = if fuse.vp_known != 0 { fuse.vp } else { [0.0; 2] };
-    // 単位を解く（k：x・y・width・height）
-    let resolve = |units: u8, pct: u8, k: usize, v: f64| -> f64 {
-        if units == UNITS_OBB {
-            match k {
-                0 => bx + v * bw,
-                1 => by + v * bh,
-                2 => v * bw,
-                _ => v * bh,
-            }
-        } else if pct & 1u8.checked_shl(k as u32).unwrap_or(0) != 0 {
-            v * vp.get(k & 1).copied().unwrap_or(0.0)
-        } else {
-            v
-        }
-    };
+    // 外接矩形（objectBoundingBox。幅か高さが 0 なら使えない）と表示の領域（userSpaceOnUse の %）で単位を解く
+    let un = Units::new(fuse.bbox, fuse.vp, fuse.vp_known != 0);
+    let (bw, bh) = un.obb_size();
     let css = def.kind == FILTER_CSS;
     // filter の領域（CSS の関数だけの filter は限りなし。ADR-198 (4)(b)）
     let (fr, fr_user) = if css {
         (GEOM, [0.0; 4])
     } else {
-        if def.units == UNITS_OBB && !obb_ok {
-            return Ok(PixelBox::EMPTY);
-        }
-        let r = def.region;
-        let (x, y) = (resolve(def.units, def.pct, 0, r[0]), resolve(def.units, def.pct, 1, r[1]));
-        let (w, h) = (resolve(def.units, def.pct, 2, r[2]), resolve(def.units, def.pct, 3, r[3]));
-        if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite()) {
-            return Ok(PixelBox::EMPTY);
-        }
-        let u = [x, y, x + w, y + h];
+        let Some(u) = un.region(&def) else { return Ok(PixelBox::EMPTY) };
         (to_px(u, m), u)
     };
     if fr.is_empty() {
@@ -590,6 +665,8 @@ pub(crate) fn geometry(
             let mut q = PRIM_ZERO;
             q.inputs = [in_at, u32::try_from(ins.len()).map_err(|_| budget.too_large())?];
             q.linear = p.linear;
+            // 部分領域の x・y・幅・高さ（ユーザー単位。filter の領域で切る前。要素を指す feImage の中身の写し。M4 の単位 E1c）
+            let mut sub_user = [0.0f64; 4];
             // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むもの・feTile は filter の領域（SVG 1.1 §15.7.3）。
             // 書いた x・y・width・height だけを置き換える（ADR-198 (4)(b)）
             if tail {
@@ -628,21 +705,8 @@ pub(crate) fn geometry(
                     }
                     (acc, any)
                 };
-                let (mut x, mut y, mut w, mut h) =
-                    if ok { (u[0], u[1], u[2] - u[0], u[3] - u[1]) } else { (0.0, 0.0, 0.0, 0.0) };
-                for c in 0..4usize {
-                    let bit = 1u8.checked_shl(c as u32).unwrap_or(0);
-                    if p.sub_set & bit == 0 || p.sub_bad & bit != 0 {
-                        continue;
-                    }
-                    let v = resolve(def.prim_units, p.sub_pct, c, p.sub.get(c).copied().unwrap_or(0.0));
-                    match c {
-                        0 => x = v,
-                        1 => y = v,
-                        2 => w = v,
-                        _ => h = v,
-                    }
-                }
+                let [x, y, w, h] = un.sub(&def, &p, ok.then_some(u));
+                sub_user = [x, y, w, h];
                 if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
                     q.user = [x, y, x + w, y + h];
                     q.user_ok = 1;
@@ -755,6 +819,94 @@ pub(crate) fn geometry(
                     q.inputs = [m_at, 2];
                     q.kind = K_MERGE;
                     q.aux = MERGE_SHADOW;
+                }
+                // 要素を指す feImage（M4 の単位 E1c。ADR-209 (1)(2)）：描く段が filter の中身のあとに参照先を描いた層を読む。
+                // 区域の元は、部分領域 ∩ filter の領域（ユーザー単位の実数のまま交わりを取る）と見える矩形（型紙の座標系の矩形を
+                // 中身の写しで写したもの：部分領域の原点へのずらしか、% の長さのある参照先は表示の領域 → 部分領域の写し。
+                // `tree::filter::image_map`。marker を付けた図形のある型紙は切らない）を、どちらも画素へ写して辺ごとに
+                // 四捨五入した箱（Chrome は参照先を描く層をこの整数の箱で反エイリアスなしに切る：ほかのプリミティブのように外へ
+                // 丸めない）
+                P_IMAGE
+                    if !tail
+                        && !css
+                        && tree
+                            .templates
+                            .as_slice()
+                            .get(p.image as usize)
+                            .is_some_and(|t| t.kind == crate::tree::TEMPLATE_IMAGE) =>
+                {
+                    q.kind = K_ELEMENT;
+                    q.aux = d.prims[0].saturating_add(k);
+                    if q.user_ok != 0 {
+                        let [ux0, uy0, ux1, uy1] = q.user;
+                        let c = [
+                            crate::math::max(ux0, fr_user[0]),
+                            crate::math::max(uy0, fr_user[1]),
+                            crate::math::min(ux1, fr_user[2]),
+                            crate::math::min(uy1, fr_user[3]),
+                        ];
+                        q.sub =
+                            if c[0] < c[2] && c[1] < c[3] { meet(q.sub, to_px_round(c, m)) } else { PixelBox::EMPTY };
+                    }
+                    if let Some(t) = tree.templates.as_slice().get(p.image as usize) {
+                        match crate::tree::filter::image_map(sub_user, t) {
+                            // 写しが作れない層は平らにする段が並べない（何も描かない）
+                            None => q.sub = PixelBox::EMPTY,
+                            Some(im) if t.vis_all == 0 => {
+                                let r = t.region;
+                                let v =
+                                    [im.a * r[0] + im.e, im.d * r[1] + im.f, im.a * r[2] + im.e, im.d * r[3] + im.f];
+                                q.sub = meet(q.sub, to_px_round(v, m));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                // data: の画像の feImage（M4 の単位 E1c。ADR-209 (3)）：部分領域に preserveAspectRatio で置き、描く矩形（置いた
+                // 画像 ∩ 部分領域 ∩ filter の領域。実数のまま）の縁は覆いを掛ける。区域の元は描く矩形を外へ丸めた箱
+                P_IMAGE if !tail && !css && q.user_ok != 0 => {
+                    if let Some(img) = tree.images.as_slice().get(p.raster as usize).filter(|i| i.w > 0 && i.h > 0) {
+                        let (iw, ih) = (f64::from(img.w), f64::from(img.h));
+                        let [ux0, uy0, ux1, uy1] = q.user;
+                        let (w, h) = (ux1 - ux0, uy1 - uy0);
+                        let align = p.modes.first().copied().unwrap_or(5);
+                        let slice = p.modes.get(1).copied().unwrap_or(0) != 0;
+                        let (kx, ky) = (w / iw, h / ih);
+                        let (kx, ky) = if align == 0 {
+                            (kx, ky)
+                        } else if slice {
+                            (crate::math::max(kx, ky), crate::math::max(kx, ky))
+                        } else {
+                            (crate::math::min(kx, ky), crate::math::min(kx, ky))
+                        };
+                        let (pw, ph) = (iw * kx, ih * ky);
+                        let (fx, fy) = if align == 0 { (0.0, 0.0) } else { align_frac(align) };
+                        let (px0, py0) = (ux0 + (w - pw) * fx, uy0 + (h - ph) * fy);
+                        let (px1, py1) = (px0 + pw, py0 + ph);
+                        let dx0 = crate::math::max(crate::math::max(px0, ux0), fr_user[0]);
+                        let dy0 = crate::math::max(crate::math::max(py0, uy0), fr_user[1]);
+                        let dx1 = crate::math::min(crate::math::min(px1, ux1), fr_user[2]);
+                        let dy1 = crate::math::min(crate::math::min(py1, uy1), fr_user[3]);
+                        let (tx, ty) = (|x: f64| m.a * x + m.e, |y: f64| m.d * y + m.f);
+                        let place = [tx(px0), ty(py0), tx(px1), ty(py1)];
+                        let (xa, xb, ya, yb) = (tx(dx0), tx(dx1), ty(dy0), ty(dy1));
+                        let draw = [
+                            crate::math::min(xa, xb),
+                            crate::math::min(ya, yb),
+                            crate::math::max(xa, xb),
+                            crate::math::max(ya, yb),
+                        ];
+                        let finite = place.iter().chain(draw.iter()).all(|v| v.is_finite());
+                        if finite && dx1 > dx0 && dy1 > dy0 && place[0] != place[2] && place[1] != place[3] {
+                            q.kind = K_RASTER;
+                            q.aux = d.prims[0].saturating_add(k);
+                            q.place = place;
+                            q.sample = raster_sample(place, iw, ih, kx, ky);
+                            // 整数の移動に近い写しは、描く矩形の辺を整数へ寄せる（[`NEAR_EDGE`]）
+                            q.color = if q.sample == SAMPLE_NEAR { draw.map(near_edge) } else { draw };
+                            q.sub = meet(q.sub, to_px([dx0, dy0, dx1, dy1], m));
+                        }
+                    }
                 }
                 _ => q.kind = K_EMPTY,
             }
@@ -1117,6 +1269,8 @@ pub(crate) fn zones(
         let (rx, ry) = (reach(p.d[0]), reach(p.d[1]));
         let f = match p.kind {
             K_FLOOD if p.color[3] > 0.0 => p.sub,
+            // feImage：部分領域（見える矩形・描く矩形で切ってある）の全体（中身の箱に依らない。M4 の単位 E1c）
+            K_ELEMENT | K_RASTER => p.sub,
             K_SHIFT => moved(zin(first), p.shift),
             // 色の段：透明を透明のまま返すなら入力の区域、ほかは部分領域の全体（M4 の単位 E1a）
             K_COLOR if p.clear != 0 => zin(first),
@@ -1163,6 +1317,9 @@ pub(crate) fn zones(
                 }
             }
             K_BLUR | K_MERGE | K_MIX | K_SHADOW => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            // feImage：sRGB の乗算済み 8 ビットの区画（中身と同じく、読み手が自分の空間へ直す。プリミティブの
+            // color-interpolation-filters は効かない：Chrome 158 と同じ。M4 の単位 E1c。ADR-209 (1)）
+            K_ELEMENT | K_RASTER => (V_SLOT, 0, i as u32, [0; 2], p.sub, 0),
             // タイル：座標だけの段として連鎖に入る（空間を直さないので、値の空間は入りの値の空間：局所の面の最後の写しが混ぜる
             // 空間。5 回目のレビューの直しで見つけた）。タイルの矩形が filter の領域からはみ出し、入りが 8 ビットのままでない値
             // なら、Chrome と同じく入りを自分の空間の 8 ビットに置いてから折り返す（折り返した値を区画に置くのと画素で同じ。
@@ -1511,6 +1668,10 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
     let mut total = 0u64;
     for (i, p) in prims.iter().enumerate() {
         total = total.saturating_add(cost::OP_STEP);
+        // 要素を指す feImage：残した層の並びを 1 つ進める分（区域が空でも。層はプリミティブの順に並ぶ）
+        if p.kind == K_ELEMENT {
+            total = total.saturating_add(cost::OP_STEP);
+        }
         let (zone, mid) = work.zm(i);
         let w = Work { need: PixelBox::EMPTY, zone, mid };
         let z = w.zone;
@@ -1519,6 +1680,19 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
         }
         let ins = inputs_of(p, inputs);
         match p.kind {
+            // 要素を指す feImage：残した層を区画へ写す（M4 の単位 E1c）
+            K_ELEMENT => {
+                total = total
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(z.area().saturating_mul(cost::FILTER_COPY.saturating_add(cost::FILTER_PUT)));
+            }
+            // data: の画像の feImage：画素ごとに覆いを求め、画像の段から引いて置く
+            K_RASTER => {
+                total = total
+                    .saturating_add(cost::OP_STEP.saturating_mul(4))
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(z.area().saturating_mul(RASTER_PIXEL.saturating_add(cost::FILTER_PUT)));
+            }
             K_BLUR => {
                 let rc = input_cost(prims, ins.first().copied(), i, p.linear);
                 let (rx, ry) = (reach(p.d[0]).unsigned_abs(), reach(p.d[1]).unsigned_abs());
@@ -1628,13 +1802,86 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
 // ---------------------------------------------------------------------------------------------------------------------
 // 求める
 
-/// 描く段の置き場：中身の層（乗算済みの sRGB の RGBA8。矩形 `src_b`）・区画（`slot_bytes` ずつ）・行の置き場（2 本）。
+/// 描く段の置き場：中身の層（乗算済みの sRGB の RGBA8。矩形 `src_b`）・区画（`slot_bytes` ずつ）・行の置き場（2 本）・要素を
+/// 指す feImage の残した層（`layers` の並びと画素 `layer_px`。M4 の単位 E1c）。
 pub(crate) struct Bufs<'a> {
     pub(crate) src: &'a [u8],
     pub(crate) src_b: PixelBox,
     pub(crate) slots: &'a mut [u8],
     pub(crate) slot_bytes: usize,
     pub(crate) rows: &'a mut [u64],
+    pub(crate) layers: &'a dyn LayerArr,
+    pub(crate) layer_px: &'a [u8],
+}
+
+/// 要素を指す feImage の残した層の並び（描く段の開いた層のうち、この filter の中身の層の上のもの。プリミティブの順）。
+pub(crate) trait LayerArr {
+    /// `k` 番目の層の、プリミティブの番号（filter の頭から）・矩形・[`Bufs::layer_px`] の中の位置と長さ（なければ None）。
+    fn layer(&self, k: usize) -> Option<(u32, PixelBox, usize, usize)>;
+}
+
+/// 残した層のない並び。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) struct NoLayers;
+
+impl LayerArr for NoLayers {
+    fn layer(&self, _k: usize) -> Option<(u32, PixelBox, usize, usize)> {
+        None
+    }
+}
+
+/// data: の画像の feImage の画素を引く口（描く段が計画の塗りと画像の段から引く。このモジュールは計画の表を知らない：
+/// architecture.md §2。M4 の単位 E1c）。
+pub(crate) trait Rasters {
+    /// 塗り `shader`（[`PlanPrim::aux`]。計画の塗りの表の番号）の、描く画素 (x, y) の色（乗算済み。なければ None）。
+    fn sample(&self, shader: u32, x: i64, y: i64) -> Option<[u8; 4]>;
+}
+
+/// 画像のない口。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) struct NoRasters;
+
+impl Rasters for NoRasters {
+    fn sample(&self, _shader: u32, _x: i64, _y: i64) -> Option<[u8; 4]> {
+        None
+    }
+}
+
+/// data: の画像の feImage の 1 画素の手間（座標を戻し、三次なら 16 点・3 線形なら 2 つの段の 4 点ずつを実数の重みで混ぜ、
+/// 覆いを掛ける。画像の塗りの 1 画素（`plan::image::PIXEL`）の 4 倍：計画の試験が照らす。G で校正する）。
+pub(crate) const RASTER_PIXEL: u64 = 128;
+
+/// 画素 `i`（[i, i + 1]）と区間 [lo, hi] の重なりの長さ（覆いの 1 軸の分）。
+fn cover(i: i64, lo: f64, hi: f64) -> f64 {
+    let (a, b) = (i as f64, i as f64 + 1.0);
+    let v = crate::math::min(b, hi) - crate::math::max(a, lo);
+    if v > 0.0 { crate::math::min(v, 1.0) } else { 0.0 }
+}
+
+/// 乗算済み 8 ビットの画素に覆い `cov`（0〜1）を掛けて四捨五入する（1 ならそのまま）。
+fn cover_px(c: [u8; 4], cov: f64) -> [u8; 4] {
+    if cov >= 1.0 {
+        return c;
+    }
+    let q = |v: u8| crate::math::clamp((f64::from(v) * cov + 0.5).floor(), 0.0, 255.0) as u8;
+    [q(c[0]), q(c[1]), q(c[2]), q(c[3])]
+}
+
+/// 層の画素 (x, y)（矩形 `b` の外・足りない所は透明）。
+fn layer_at(buf: &[u8], b: &PixelBox, x: i64, y: i64) -> [u8; 4] {
+    if !holds(b, x, y) {
+        return [0; 4];
+    }
+    let w = usize::try_from(b.width()).unwrap_or(0);
+    let at = usize::try_from(y.saturating_sub(b.y0))
+        .unwrap_or(0)
+        .saturating_mul(w)
+        .saturating_add(usize::try_from(x.saturating_sub(b.x0)).unwrap_or(0))
+        .saturating_mul(4);
+    match buf.get(at..at.saturating_add(4)) {
+        Some(&[r, g, bl, a]) => [r, g, bl, a],
+        _ => [0; 4],
+    }
 }
 
 /// 最後の写しの描く先（下の層。まだ透明）：画素・1 行のバイト・左上の画素・矩形。
@@ -2601,6 +2848,47 @@ fn blur_line(
     Ok(())
 }
 
+/// 残した層 `buf`（矩形 `lb`。sRGB の乗算済み 8 ビット）を区画 `out`（区域 `z`）へ写す（層の外は透明。[`execute`] の積み上げの
+/// 枠を小さくするため分ける）。
+#[inline(never)]
+fn put_layer(out: &mut [u8], z: &PixelBox, (buf, lb): (&[u8], &PixelBox), budget: &Budget<'_>) -> Result<(), Error> {
+    let stride = (z.width() as usize).saturating_mul(4);
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let mut pay = Payer::new(budget, z.width(), cost::FILTER_COPY.saturating_add(cost::FILTER_PUT));
+        for x in z.x0..z.x1 {
+            pay.step()?;
+            put(out, z, stride, x, y, layer_at(buf, lb, x, y));
+        }
+    }
+    Ok(())
+}
+
+/// data: の画像のプリミティブ `p` を区画 `out`（区域 `z`）に置く：描く矩形（`p.color`）との覆いを掛けて、画像の段から引く。
+#[inline(never)]
+fn put_raster(
+    out: &mut [u8],
+    z: &PixelBox,
+    p: &PlanPrim,
+    images: &dyn Rasters,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let stride = (z.width() as usize).saturating_mul(4);
+    let r = p.color;
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let cy = cover(y, r[1], r[3]);
+        let mut pay = Payer::new(budget, z.width(), RASTER_PIXEL.saturating_add(cost::FILTER_PUT));
+        for x in z.x0..z.x1 {
+            pay.step()?;
+            let cov = cover(x, r[0], r[2]) * cy;
+            let v = if cov > 0.0 { images.sample(p.aux, x, y).map_or([0; 4], |c| cover_px(c, cov)) } else { [0; 4] };
+            put(out, z, stride, x, y, v);
+        }
+    }
+    Ok(())
+}
+
 /// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の写しの
 /// 矩形 `fin`）。色の段は計画の表 `colors`、段の並びは `lv`（容量はプリミティブの数以上）。払いは [`work_of`] の内。
 #[allow(clippy::too_many_arguments, reason = "計画の表・置き場・描く先を分けて渡す")]
@@ -2608,18 +2896,44 @@ pub(crate) fn execute(
     prims: &[PlanPrim],
     inputs: &[u32],
     work: &[Work],
-    colors: &[ColorOp],
+    (colors, images): (&[ColorOp], &dyn Rasters),
     bufs: Bufs<'_>,
     lv: &mut MVec<'_, Level>,
     (t, fin): (Target<'_>, Final),
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let Bufs { src, src_b, slots, slot_bytes: sb, rows } = bufs;
+    let Bufs { src, src_b, slots, slot_bytes: sb, rows, layers, layer_px } = bufs;
     let env = Env { prims, inputs, work, src: (src, src_b), colors };
+    // 要素を指す feImage の残した層の読みかけの位置（層はプリミティブの順）
+    let mut li = 0usize;
     for (i, (p, w)) in prims.iter().zip(work).enumerate() {
         budget.spend(cost::OP_STEP)?;
         let z = w.zone;
+        if p.kind == K_ELEMENT {
+            // このプリミティブより前の層を飛ばす（区域が空で読まなかった層。合わせてプリミティブ 1 つに 1 歩の内）
+            budget.spend(cost::OP_STEP)?;
+            while layers.layer(li).is_some_and(|l| (l.0 as usize) < i) {
+                li = li.saturating_add(1);
+            }
+        }
         if z.is_empty() || !producer(p, i) {
+            continue;
+        }
+        if p.kind == K_ELEMENT {
+            // 残した層（sRGB の乗算済み 8 ビット）を区画へ写す。層がなければ透明（M4 の単位 E1c）
+            let (_, out) = split_slots(slots, p.slot, sb);
+            let (lb, buf) = match layers.layer(li).filter(|l| l.0 as usize == i) {
+                Some((_, b, off, len)) => (b, layer_px.get(off..off.saturating_add(len)).unwrap_or(&[])),
+                None => (PixelBox::EMPTY, &[][..]),
+            };
+            put_layer(out, &z, (buf, &lb), budget)?;
+            continue;
+        }
+        if p.kind == K_RASTER {
+            // data: の画像：描く矩形との覆いを掛けて、画像の段から引く（M4 の単位 E1c。ADR-209 (3)）
+            budget.spend(cost::OP_STEP.saturating_mul(4))?;
+            let (_, out) = split_slots(slots, p.slot, sb);
+            put_raster(out, &z, p, images, budget)?;
             continue;
         }
         if matches!(p.kind, K_COLOR | K_TILE) {

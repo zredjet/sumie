@@ -288,8 +288,16 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
         &prims,
         &c.inputs,
         work.as_slice(),
-        &c.colors,
-        Bufs { src: &src_px, src_b: s, slots: &mut slot_px, slot_bytes: slot_bytes as usize, rows: &mut rows },
+        (&c.colors, &NoRasters),
+        Bufs {
+            src: &src_px,
+            src_b: s,
+            slots: &mut slot_px,
+            slot_bytes: slot_bytes as usize,
+            rows: &mut rows,
+            layers: &NoLayers,
+            layer_px: &[],
+        },
         &mut lv,
         (Target { data: &mut target, stride, b: need }, fin),
         &b,
@@ -719,4 +727,56 @@ fn shadow_flat_samples() {
     assert_eq!(shadow_flat(&rd, [-0.45, 0.6], 3, 2, false, paint), want);
     // 外は透明
     assert_eq!(shadow_flat(&rd, [20.0, 0.0], 3, 2, true, paint), [0; 4]);
+}
+
+/// data: の画像の feImage の写し方の決め（ADR-209 (3)(c)。境は Chrome 158 の絵から）：プリミティブの座標系の画素への写しが整数の
+/// 移動に近ければ最近傍（利用者の倍率に依らない）、そうでなく利用者の倍率が両方の軸とも 1 を超えれば三次、ほかは 3 線形。
+#[test]
+fn raster_sample_rules() {
+    // 16 × 16 の画像を、左上 (x0, y0)・描く先の倍率 (sx, sy)・利用者の倍率 (kx, ky) で置く
+    let at = |x0: f64, y0: f64, sx: f64, sy: f64, kx: f64, ky: f64| {
+        raster_sample([x0, y0, x0 + 16.0 * sx, y0 + 16.0 * sy], 16.0, 16.0, kx, ky)
+    };
+    // 等倍・整数の置き場は、利用者の倍率に依らず最近傍（viewBox や群の縮小で描く先が等倍になる 2 倍・3 倍も）
+    for k in [0.5, 1.0, 2.0, 3.0] {
+        assert_eq!(at(10.0, 6.0, 1.0, 1.0, k, k), SAMPLE_NEAR, "{k}");
+    }
+    // 倍率の窓の境（1.0009999 と 0.9990000 は最近傍、1.0010001 と 0.9989999 は窓の外）
+    assert_eq!(at(10.0, 6.0, 1.000_999_9, 1.000_999_9, 2.0, 2.0), SAMPLE_NEAR);
+    assert_eq!(at(10.0, 6.0, 0.999, 0.999, 2.0, 2.0), SAMPLE_NEAR);
+    assert_eq!(at(10.0, 6.0, 1.001_000_1, 1.0, 2.0, 2.0), SAMPLE_CUBIC);
+    assert_eq!(at(10.0, 6.0, 1.0, 0.998_999_9, 2.0, 2.0), SAMPLE_CUBIC);
+    // 置き場の窓の境（整数から 0.0009 は最近傍、0.0011 は窓の外。片方の軸だけでも外）
+    assert_eq!(at(10.0009, 5.9991, 1.0, 1.0, 2.0, 2.0), SAMPLE_NEAR);
+    assert_eq!(at(10.0011, 6.0, 1.0, 1.0, 2.0, 2.0), SAMPLE_CUBIC);
+    assert_eq!(at(10.0, 5.9989, 1.0, 1.0, 2.0, 2.0), SAMPLE_CUBIC);
+    assert_eq!(at(10.5, 6.0, 1.0, 1.0, 1.0, 1.0), SAMPLE_LINEAR);
+    // 裏返しは窓に入らない
+    assert_eq!(raster_sample([26.0, 6.0, 10.0, 22.0], 16.0, 16.0, 2.0, 2.0), SAMPLE_CUBIC);
+    // 窓の外：利用者の倍率が両方の軸とも 1 を超えれば三次（1.0005 倍でも。f32 で 1 に丸まる倍率は超えない）
+    assert_eq!(at(10.5, 6.25, 1.0005, 1.0005, 1.0005, 1.0005), SAMPLE_CUBIC);
+    assert_eq!(at(10.0, 6.0, 2.001, 2.001, 1.0005, 1.0005), SAMPLE_CUBIC);
+    assert_eq!(at(10.0, 6.0, 2.0, 2.0, 1.0 + 1e-9, 1.0 + 1e-9), SAMPLE_LINEAR);
+    assert_eq!(at(10.0, 6.0, 2.0, 2.0, 1.0, 1.0), SAMPLE_LINEAR);
+    assert_eq!(at(10.0, 6.0, 1.5, 1.0, 1.5, 1.0), SAMPLE_LINEAR);
+    assert_eq!(at(10.0, 6.0, 1.5, 0.8, 1.5, 0.8), SAMPLE_LINEAR);
+    assert_eq!(at(10.0, 6.0, 0.5, 0.5, 0.5, 0.5), SAMPLE_LINEAR);
+}
+
+/// 最近傍で写す矩形の辺は、整数から 1/32 の内なら整数へ寄せる（Chrome 158：0.031 は寄せ、0.032 は覆いどおり）。
+#[test]
+fn near_edges_snap_within_a_32nd() {
+    for (v, want) in [
+        (26.0, 26.0),
+        (26.031, 26.0),
+        (25.969, 26.0),
+        (26.031_25, 26.0),
+        (26.032, 26.032),
+        (25.968, 25.968),
+        (10.5, 10.5),
+        (-0.01, 0.0),
+        (-3.02, -3.0),
+    ] {
+        assert_eq!(near_edge(v), want, "{v}");
+    }
 }

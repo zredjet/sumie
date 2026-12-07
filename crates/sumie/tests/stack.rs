@@ -248,13 +248,13 @@ fn strokes_and_dashes_on_a_small_stack() {
     }
 }
 
-/// feImage の参照先の型紙（M4 の単位 C2）：1000 段近い入れ子の g の外と中ほどを feImage が指し、参照先をもう 1 度見る段を
-/// 128 KiB のスタックで通す（`build_ops` は filter で断ったあと、断らずに作る道も見積もりと照らす。歩きは再帰しない）。
+/// feImage の参照先の型紙（M4 の単位 C2・E1c）：1000 段近い入れ子の g の外と中ほどを feImage が指し、参照先をもう 1 度見る段と、
+/// 参照先を filter の中身のあとに層として並べて描く段を 128 KiB のスタックで通す（歩きは再帰しない）。
 #[test]
 fn feimage_targets_on_a_small_stack() {
     let n = 1000;
     let mut src = String::from(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><filter id=\"f\">\
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\">\
          <feImage href=\"#t0\"/><feImage href=\"#t500\"/><feImage href=\"#t990\"/></filter><defs>",
     );
     for i in 0..n {
@@ -263,13 +263,18 @@ fn feimage_targets_on_a_small_stack() {
     src.push_str("<rect width=\"1\" height=\"1\"/>");
     src.push_str(&"</g>".repeat(n));
     src.push_str("</defs><rect width=\"4\" height=\"4\" filter=\"url(#f)\"/></svg>");
-    // ファズの上限（木を作る段の手間 2^24）の内で作り、まだ描かない filter で断る（断らずに作る道まで届く）
+    // ファズの上限（木を作る段の手間 2^24）の内で作る（feImage の層は単位 E1c から描く）
     let d = sumie::parse(src.as_bytes(), &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
     let e = d.estimate_build(&sumie::Resources::NONE, &sumie::Never).unwrap();
     assert!(e.work < 1 << 24, "{e:?}");
-    assert!(matches!(d.build(&sumie::Resources::NONE, &sumie::Never), Err(sumie::Error::Unsupported(_))));
-    let out = on_small_stack(move || sumie::fuzzing::build_ops(src.as_bytes()));
+    assert!(d.build(&sumie::Resources::NONE, &sumie::Never).is_ok());
+    let bytes = src.clone();
+    let out = on_small_stack(move || sumie::fuzzing::build_ops(bytes.as_bytes()));
     assert_eq!(out.check, Check::Ok, "{out:?}");
+    assert!(out.reached, "{out:?}");
+    // 3 つの層（最後の feImage の結果が残る：参照先の 1 × 1 の矩形。領域の原点が 0 なのでずれない）を全体と範囲で描く
+    let painted = render_small(src, Limits::DEFAULT).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(painted, 1);
 }
 
 /// filter の層（M4 の単位 D2）：300 段の入れ子の filter の群（feOffset と feMerge とぼかし、CSS の blur()）を 128 KiB の

@@ -41,8 +41,8 @@ use crate::raster::{Edge, FillRule, ONE, PixelBox, push_segment};
 use crate::tree::{
     CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Group, HAS_FILL, HAS_STROKE, JOIN_BEVEL, JOIN_ROUND, NON_SCALING,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
-    OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, Op, PAINT_FIRST,
-    PAINT_SECOND, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
+    OP_FILTER_BEGIN, OP_FILTER_END, OP_IMAGE_BEGIN, OP_IMAGE_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
+    OP_POP, OP_PUSH, Op, PAINT_FIRST, PAINT_SECOND, PATH_LENGTH_ZERO, PathNode, STROKE_FIRST, Tree,
 };
 
 /// 平坦化の許容の誤差（画素。仮。ADR-89 (4) で差の例を見てから決める）。
@@ -133,10 +133,15 @@ pub(crate) const ITEM_MASK_END: u8 = 9;
 pub(crate) const ITEM_CLIP_SET: u8 = 10;
 pub(crate) const ITEM_CLIP_POP: u8 = 11;
 /// filter の層（M4 の単位 D2）：始めは中身の層を積む（`edges[0]` は [`Plan::filters`] の番号、矩形は中身の和の矩形）、終わりは
-/// 中身の層を下ろしてプリミティブを求め、結果を下の層へ写す（矩形は出力の矩形）
+/// 中身の層を下ろしてプリミティブを求め、結果を下の層へ写す（矩形は出力の矩形。`edges[1]` は残した feImage の層の数）
 pub(crate) const ITEM_FILTER_BEGIN: u8 = 12;
 pub(crate) const ITEM_FILTER_END: u8 = 13;
-pub(crate) use fx::{FB_WORK, FE_WORK, filter_frame, pay_layout};
+/// 要素を指す feImage の層（M4 の単位 E1c。ADR-209 (1)）：始めは参照先の中身を描く層を積む（`edges[0]` は [`Plan::filters`]
+/// の番号、`edges[1]` は filter の頭からのプリミティブの番号、矩形は層の和の矩形）、終わりは層を残したまま要る範囲を
+/// filter の中身のものに戻す。層は filter の終わり（[`ITEM_FILTER_END`]）がプリミティブの区画へ写してから下ろす
+pub(crate) const ITEM_IMAGE_BEGIN: u8 = 14;
+pub(crate) const ITEM_IMAGE_END: u8 = 15;
+pub(crate) use fx::{FB_WORK, FE_WORK, IMAGE_KEEP_WORK, filter_frame, pay_layout};
 
 /// clip・mask の層の 1 画素のバイト数と、画素ごとの手間（`kind` は始めの項目。ADR-123）。
 pub(crate) fn effect_layer(kind: u8) -> (u64, u64) {
@@ -2103,6 +2108,8 @@ struct EstAt<'x> {
     outer: Option<usize>,
     active: &'x [PixelBox],
     ai: usize,
+    /// 要素を指す feImage の層の中（画像をタイルの中と同じ道で写す。計画の [`fx::PlanFx::in_image`] と同じ）
+    in_image: bool,
 }
 
 /// marker の歩きの置き場の山（頂点・据える clip の矩形・その入れ子の積み上げ・段の伸ばす置き場と、型紙の印。C5・入れ子の
@@ -2179,10 +2186,21 @@ impl marks::MarkVisit for EstMarks<'_, '_, '_> {
             return Ok(());
         }
         if op.kind == OP_FILTER_END {
-            (self.area, *frame) = self.tree.est_fx_end(frame, self.area, self.fx, self.open, self.tot, self.budget)?;
+            (self.area, *frame) =
+                self.tree.est_fx_end(frame, self.area, self.fx, self.open, self.tot, self.et, self.budget)?;
             return Ok(());
         }
-        let mut st = EstAt { frame: *frame, area: self.area, outer: self.outer, active, ai: *ai };
+        // 要素を指す feImage の層（M4 の単位 E1c）
+        if op.kind == OP_IMAGE_BEGIN {
+            self.area = self.tree.est_image_begin(op, self.area, self.fx, self.open, self.tot, self.budget)?;
+            return Ok(());
+        }
+        if op.kind == OP_IMAGE_END {
+            self.area = self.tree.est_image_end(self.area, self.fx, self.open, self.tot);
+            return Ok(());
+        }
+        let in_image = self.fx.in_image();
+        let mut st = EstAt { frame: *frame, area: self.area, outer: self.outer, active, ai: *ai, in_image };
         self.tree.est_op(op, &mut st, self.open, self.q, self.budget, self.tot, self.et)?;
         *ai = st.ai;
         Ok(())
@@ -2228,6 +2246,15 @@ impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
         }
         if op.kind == OP_FILTER_END {
             (self.area, *frame) = self.tree.plan_fx_end(self.cx, frame, self.area, self.b)?;
+            return Ok(());
+        }
+        // 要素を指す feImage の層（M4 の単位 E1c）
+        if op.kind == OP_IMAGE_BEGIN {
+            self.area = self.tree.plan_image_begin(self.cx, op, self.area, self.b)?;
+            return Ok(());
+        }
+        if op.kind == OP_IMAGE_END {
+            self.area = self.tree.plan_image_end(self.cx, self.area)?;
             return Ok(());
         }
         let mut st = PlanAt { frame: *frame, area: self.area, tile: self.tile, active, ai: *ai, ctx: Some(ctx) };
@@ -2899,10 +2926,19 @@ impl Tree {
                 continue;
             }
             if op.kind == OP_FILTER_END {
-                (area, frame) = self.est_fx_end(&frame, area, &mut efx, &mut open, tot, budget)?;
+                (area, frame) = self.est_fx_end(&frame, area, &mut efx, &mut open, tot, et, budget)?;
                 continue;
             }
-            let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai };
+            // 要素を指す feImage の層（M4 の単位 E1c）
+            if op.kind == OP_IMAGE_BEGIN {
+                area = self.est_image_begin(op, area, &mut efx, &mut open, tot, budget)?;
+                continue;
+            }
+            if op.kind == OP_IMAGE_END {
+                area = self.est_image_end(area, &mut efx, &mut open, tot);
+                continue;
+            }
+            let mut at = EstAt { frame, area, outer, active: active.as_slice(), ai, in_image: efx.in_image() };
             self.est_op(op, &mut at, &mut open, q, budget, tot, et)?;
             ai = at.ai;
         }
@@ -2988,7 +3024,8 @@ impl Tree {
                     let nearest = rec.spread == crate::tree::IMAGE_PIXELATED;
                     // 描かない極小の画像は段を作らない（計画と同じ）。タイルの中の 3 線形は段を 2 つ引く
                     tot.plan_work = tot.plan_work.saturating_add(LEVEL_REQ_WORK);
-                    if let Some(pick) = image::level_pick(rec.stops[0], &src, &m, nearest, outer.is_some()) {
+                    let in_tile = image::tile_path(rec, outer.is_some(), st.in_image);
+                    if let Some(pick) = image::level_pick(rec.stops[0], &src, &m, nearest, in_tile) {
                         for key in pick.keys() {
                             let n_levels = et.levels.len() as u64;
                             tot.plan_work = tot
@@ -3083,6 +3120,15 @@ impl Tree {
             }
             if op.kind == OP_FILTER_END {
                 (job.area, job.frame) = self.plan_fx_end(cx, &job.frame, job.area, b)?;
+                continue;
+            }
+            // 要素を指す feImage の層（M4 の単位 E1c）
+            if op.kind == OP_IMAGE_BEGIN {
+                job.area = self.plan_image_begin(cx, op, job.area, b)?;
+                continue;
+            }
+            if op.kind == OP_IMAGE_END {
+                job.area = self.plan_image_end(cx, job.area)?;
                 continue;
             }
             let mut st =
@@ -3213,7 +3259,8 @@ impl Tree {
                     let lv = LevelParts { levels: &mut *cx.levels, keys: &mut *cx.level_keys };
                     // 歩みの左は項目の箱の左と格子の左の大きい方（要る範囲に依らない。ADR-204）
                     let span = image_span(self, n, &t, raw.x0.max(st.area.grid.x0), cx.image_rows);
-                    match push_image(self, rec, &t, color[3], (span, st.tile.is_some()), lv, &mut *cx.shaders, b)? {
+                    let in_tile = image::tile_path(rec, st.tile.is_some(), cx.fx.in_image());
+                    match push_image(self, rec, &t, color[3], (span, in_tile), lv, &mut *cx.shaders, b)? {
                         Some(at) => at,
                         None => {
                             cx.edges.truncate(start);

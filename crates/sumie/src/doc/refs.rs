@@ -1616,6 +1616,9 @@ struct Tally {
     /// CSS の関数のプリミティブの数の欄の数の上限の、要素ごとの和（`filtered` と同じに数える。数の置き場の上限。3 回目の
     /// レビュー）
     fnums: u64,
+    /// feImage の要素の数（`filtered` と同じに数える：filter を使う要素ごとに倍で入る。平らにする段が filter の使いごとに
+    /// 並べる feImage の層の上限。M4 の単位 E1c）
+    images: u64,
 }
 
 impl Tally {
@@ -1633,6 +1636,7 @@ impl Tally {
         shaped: 0,
         filtered: 0,
         fnums: 0,
+        images: 0,
     };
 }
 
@@ -1904,6 +1908,7 @@ fn count_instances<'b>(
         clip_shapes: root.shaped,
         filtered: root.filtered,
         filter_nums: root.fnums,
+        image_layers: root.images,
         basic: root.basic,
         depth: root.depth,
     };
@@ -2060,6 +2065,7 @@ fn count_pass<'b>(
                         .saturating_add(u64::from(groupish.get(i as usize).copied().unwrap_or(0) & 4 != 0)),
                     filtered: u64::from(fitems.get(i as usize).map_or(0, |f| f.items)),
                     fnums: u64::from(fitems.get(i as usize).map_or(0, |f| f.nums)),
+                    images: u64::from(l == b"feImage"),
                 }
             }
         }
@@ -2082,6 +2088,7 @@ fn count_pass<'b>(
             a.shaped = cap_add(a.shaped, t.shaped);
             a.filtered = cap_add(a.filtered, t.filtered);
             a.fnums = cap_add(a.fnums, t.fnums);
+            a.images = cap_add(a.images, t.images);
             a.work = cap_add(a.work, t.work);
             a.basic = cap_add(a.basic, t.basic);
             a.paints = cap_add(a.paints, t.paints);
@@ -2106,6 +2113,7 @@ fn count_pass<'b>(
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
             a.filtered = cap_add(a.filtered, cap_mul(t.filtered, built));
             a.fnums = cap_add(a.fnums, cap_mul(t.fnums, built));
+            a.images = cap_add(a.images, cap_mul(t.images, built));
             a.work = cap_add(a.work, cap_mul(t.work, built));
             a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.count = cap_add(a.count, cap_mul(ctx, mult2));
@@ -2119,6 +2127,7 @@ fn count_pass<'b>(
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, built));
             a.filtered = cap_add(a.filtered, cap_mul(t.filtered, built));
             a.fnums = cap_add(a.fnums, cap_mul(t.fnums, built));
+            a.images = cap_add(a.images, cap_mul(t.images, built));
             a.work = cap_add(a.work, cap_mul(t.work, built));
             a.basic = cap_add(a.basic, cap_mul(t.basic, built));
             a.mpaint = cap_add(a.mpaint, cap_mul(t.count, mult2));
@@ -2129,6 +2138,7 @@ fn count_pass<'b>(
             a.shaped = cap_add(a.shaped, cap_mul(t.shaped, mult));
             a.filtered = cap_add(a.filtered, cap_mul(t.filtered, mult));
             a.fnums = cap_add(a.fnums, cap_mul(t.fnums, mult));
+            a.images = cap_add(a.images, cap_mul(t.images, mult));
             a.work = cap_add(a.work, cap_mul(t.work, mult));
             a.basic = cap_add(a.basic, cap_mul(t.basic, mult));
             // clip・mask の中身の節の参照ごとの写し（木を作る段が平らにして足す。型紙そのものは型紙ごとに 1 度だけ、根の印を

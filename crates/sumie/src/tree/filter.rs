@@ -26,6 +26,7 @@ use crate::cost;
 use crate::doc::Document;
 use crate::doc::refs::{EDGE_FILTER, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH};
 use crate::error::Error;
+use crate::geom::Transform;
 use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
 use crate::style::computed::{Axis, Base, Computed, FX_CONTENTS, FX_CV_HIDDEN, resolve};
 use crate::tree::image::Images;
@@ -93,7 +94,7 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile。E1・E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
 /// 型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     matches!(
@@ -108,6 +109,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
             | P_BLEND
             | P_DROP_SHADOW
             | P_TILE
+            | P_IMAGE
     )
 }
 
@@ -143,7 +145,10 @@ pub(crate) struct FilterDef {
     pub(crate) keeps_alpha: u8,
     /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（1）
     pub(crate) reads_alpha: u8,
-    pub(crate) pad: [u8; 4],
+    /// 要素を指す feImage（型紙を引けたもの）の最初のプリミティブ（[`FilterSet::prims`] の番号。なければ NONE。続きは
+    /// [`Prim::next_image`]。平らにする段が使いごとに、プリミティブの数でなく feImage の数だけ歩む。木を作り終えるときに
+    /// つなぐ。M4 の単位 E1c）
+    pub(crate) first_image: u32,
 }
 
 impl Plain for FilterDef {}
@@ -185,6 +190,10 @@ pub(crate) struct Prim {
     /// 言葉の属性（種類ごと。[`words`]）。feComponentTransfer は R・G・B・A の転送の種類、照明は光源の種類、feImage は
     /// preserveAspectRatio の揃え方（`values::Align` の番号）と slice（1）
     pub(crate) modes: [u8; 4],
+    /// 同じ型紙の次の、要素を指す feImage（型紙を引けたもの）のプリミティブ（[`FilterSet::prims`] の番号。なければ NONE。
+    /// [`FilterDef::first_image`]。M4 の単位 E1c）
+    pub(crate) next_image: u32,
+    pub(crate) pad2: u32,
 }
 
 impl Plain for Prim {}
@@ -950,7 +959,7 @@ fn element_def(
         per_pixel: 0,
         keeps_alpha: 0,
         reads_alpha: u8::from(reads_alpha),
-        pad: [0; 4],
+        first_image: NONE,
     })
 }
 
@@ -1017,6 +1026,8 @@ fn prim(
         pad: [0; 3],
         raster: NONE,
         modes: [0; 4],
+        next_image: NONE,
+        pad2: 0,
     };
     for w in words(kind) {
         if let Some(m) = p.modes.get_mut(usize::from(w.at)) {
@@ -1412,7 +1423,7 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
         per_pixel: 1,
         keeps_alpha: 1,
         reads_alpha: 0,
-        pad: [0; 4],
+        first_image: NONE,
     })?;
     Ok(at)
 }
@@ -1505,6 +1516,8 @@ pub(crate) fn push_css(
         pad: [0; 3],
         raster: NONE,
         modes,
+        next_image: NONE,
+        pad2: 0,
     })?;
     if let Some(x) = set.defs.get_mut(def as usize) {
         x.prims[1] = k.saturating_add(1);
@@ -1603,6 +1616,111 @@ fn css_matrix(a: Amount, x: f32) -> [f32; 20] {
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
+}
+
+/// filter の使いの単位の解き方：objectBoundingBox の箱（幅か高さが 0 なら使えない）と、userSpaceOnUse の % の表示の領域。
+/// 幾何（`crate::filter::geometry`）と、平らにする段が要素を指す feImage の中身を写す所（[`image_map`]・[`image_sub`]）が同じ式を使う
+/// （木の段に置く：平らにする段は描く段の filter のモジュールを使えない。architecture.md §2）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Units {
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+    vp: [f64; 2],
+    obb_ok: bool,
+}
+
+impl Units {
+    /// 外接矩形 `bbox` と表示の領域 `vp`（描く木の要素の表示の領域はいつも決まる：根は文書の大きさから、入れ子は親から。
+    /// 決まらなければ % は 0 で領域が空）。
+    pub(crate) fn new(bbox: crate::geom::Rect, vp: [f64; 2], vp_known: bool) -> Units {
+        let (bw, bh) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
+        let obb_ok = !bbox.is_empty() && bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite();
+        let (bx, by, bw, bh) = if obb_ok { (bbox.x0, bbox.y0, bw, bh) } else { (0.0, 0.0, 0.0, 0.0) };
+        Units { bx, by, bw, bh, vp: if vp_known { vp } else { [0.0; 2] }, obb_ok }
+    }
+
+    /// objectBoundingBox の箱の幅と高さ（使えなければ 0）。
+    pub(crate) fn obb_size(&self) -> (f64, f64) {
+        (self.bw, self.bh)
+    }
+
+    /// 単位を解く（k：x・y・width・height）。
+    fn resolve(&self, units: u8, pct: u8, k: usize, v: f64) -> f64 {
+        if units == UNITS_OBB {
+            match k {
+                0 => self.bx + v * self.bw,
+                1 => self.by + v * self.bh,
+                2 => v * self.bw,
+                _ => v * self.bh,
+            }
+        } else if pct & 1u8.checked_shl(k as u32).unwrap_or(0) != 0 {
+            v * self.vp.get(k & 1).copied().unwrap_or(0.0)
+        } else {
+            v
+        }
+    }
+
+    /// filter の要素の型紙 `def` の領域（ユーザー単位の x0・y0・x1・y1。空か解けなければ None）。
+    pub(crate) fn region(&self, def: &FilterDef) -> Option<[f64; 4]> {
+        if def.units == UNITS_OBB && !self.obb_ok {
+            return None;
+        }
+        let r = def.region;
+        let (x, y) = (self.resolve(def.units, def.pct, 0, r[0]), self.resolve(def.units, def.pct, 1, r[1]));
+        let (w, h) = (self.resolve(def.units, def.pct, 2, r[2]), self.resolve(def.units, def.pct, 3, r[3]));
+        (w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite()).then_some([x, y, x + w, y + h])
+    }
+
+    /// プリミティブ `p` の部分領域の x・y・幅・高さ：既定 `base`（ユーザー単位の x0・y0・x1・y1。なければ 0）の、書いた
+    /// x・y・width・height だけを置き換える（ADR-198 (4)(b)）。
+    pub(crate) fn sub(&self, def: &FilterDef, p: &Prim, base: Option<[f64; 4]>) -> [f64; 4] {
+        let mut r = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
+        for (c, o) in r.iter_mut().enumerate() {
+            let bit = 1u8.checked_shl(c as u32).unwrap_or(0);
+            if p.sub_set & bit == 0 || p.sub_bad & bit != 0 {
+                continue;
+            }
+            *o = self.resolve(def.prim_units, p.sub_pct, c, p.sub.get(c).copied().unwrap_or(0.0));
+        }
+        r
+    }
+}
+
+/// 要素を指す feImage の中身の写し（参照先の型紙 `t` の座標系 → filter を使う要素の座標系。`sub` はプリミティブの部分領域の
+/// x・y・幅・高さ：ユーザー単位で、filter の領域で切る前のもの。Chrome 158 と同じ。M4 の単位 E1c。ADR-209 (1)(b)(e)）：
+/// - 中身に % の長さがなければ（`t.rel` が 0）、部分領域の原点へのずらし（拡大はしない）
+/// - % の長さがあれば、参照先の表示の領域の矩形（原点 0 0・大きさ `t.view`）を部分領域へ写す（軸ごとに 幅 ÷ 表示の領域の幅・
+///   高さ ÷ 表示の領域の高さ の拡大と、原点へのずらし。preserveAspectRatio は効かない）。表示の領域が決まらなければずらしだけ
+///
+/// 原点が有限でないか、写しの拡大が正の有限の数でなければ None（その層は何も描かない）。
+pub(crate) fn image_map(sub: [f64; 4], t: &crate::tree::Template) -> Option<Transform> {
+    let [x, y, w, h] = sub;
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    let [vw, vh] = t.view;
+    if t.rel == 0 || !(vw > 0.0 && vh > 0.0) {
+        return Some(Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y });
+    }
+    let (sx, sy) = (w / vw, h / vh);
+    (sx > 0.0 && sy > 0.0 && sx.is_finite() && sy.is_finite()).then_some(Transform {
+        a: sx,
+        b: 0.0,
+        c: 0.0,
+        d: sy,
+        e: x,
+        f: y,
+    })
+}
+
+/// 要素を指す feImage `p`（型紙 `def` の中。入力がないので既定の部分領域は filter の領域）の部分領域の x・y・幅・高さ（ユーザー
+/// 単位。書かなければ filter の領域、x だけ書けば y・幅・高さは領域のもの。領域の外の値もそのまま：filter の領域で切らない）。
+/// 領域が空なら None（その使いは何も描かない）。平らにする段が [`image_map`] に渡す（幾何は自分で解いた部分領域を渡す）。
+pub(crate) fn image_sub(def: &FilterDef, p: &Prim, un: &Units) -> Option<[f64; 4]> {
+    let fr = un.region(def)?;
+    Some(un.sub(def, p, Some(fr)))
 }
 
 #[cfg(test)]

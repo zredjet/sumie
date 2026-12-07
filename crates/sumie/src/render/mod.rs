@@ -10,9 +10,10 @@ use crate::filter::{PlanFilter, PlanPrim, Work};
 use crate::mem::{MVec, Plain};
 use crate::pixmap::PixmapMut;
 use crate::plan::{
-    FB_WORK, FE_WORK, ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END, ITEM_CLIP_PAINT,
-    ITEM_CLIP_POP, ITEM_CLIP_SET, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP,
-    ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer, filter_frame, pay_layout,
+    FB_WORK, FE_WORK, IMAGE_KEEP_WORK, ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END,
+    ITEM_CLIP_PAINT, ITEM_CLIP_POP, ITEM_CLIP_SET, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN,
+    ITEM_IMAGE_END, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
+    filter_frame, pay_layout,
 };
 use crate::raster::{PixelBox, Scan, coverage_alpha, fill_region};
 use crate::tree::Tree;
@@ -38,7 +39,7 @@ pub(crate) struct OpenLayer {
     /// 1 画素のバイト数（群と mask の層 4、clip の被覆の層 1）と、積んだ項目の種類
     bpp: u8,
     kind: u8,
-    /// mask の番号（[`Plan::masks`]）
+    /// mask の番号（[`Plan::masks`]）。feImage の層（[`ITEM_IMAGE_BEGIN`]）は filter の頭からのプリミティブの番号
     mask: u32,
     /// 範囲で切る前の層の矩形の左上（グラデーションのディザの位置の原点。範囲に依らない。ADR-143）
     origin: [i64; 2],
@@ -72,6 +73,33 @@ fn target_of(live: &[OpenLayer]) -> (Option<OpenLayer>, Option<OpenLayer>) {
     let clip = live.last().copied().filter(|l| l.kind == ITEM_CLIP_SET);
     let target = live.iter().rev().find(|l| l.kind != ITEM_CLIP_SET).copied();
     (target, clip)
+}
+
+/// filter の中身の層の上に残した feImage の層の並び（`base` は置き場の中の、残した層の画素の始まり。M4 の単位 E1c）。
+struct Parked<'a> {
+    layers: &'a [OpenLayer],
+    base: u64,
+}
+
+impl crate::filter::LayerArr for Parked<'_> {
+    fn layer(&self, k: usize) -> Option<(u32, PixelBox, usize, usize)> {
+        let l = self.layers.get(k)?;
+        let off = usize::try_from(l.off.checked_sub(self.base)?).ok()?;
+        Some((l.mask, l.b, off, usize::try_from(l.len).ok()?))
+    }
+}
+
+/// data: の画像の feImage の画素を、計画の塗りと画像の段から引く（[`crate::filter::Rasters`]。M4 の単位 E1c）。
+struct PlanRasters<'a> {
+    shaders: &'a [crate::paint::grad::Shader],
+    levels: &'a [crate::plan::image::PlanLevel],
+    px: &'a [u8],
+}
+
+impl crate::filter::Rasters for PlanRasters<'_> {
+    fn sample(&self, shader: u32, x: i64, y: i64) -> Option<[u8; 4]> {
+        crate::plan::image::shade(self.shaders.get(shader as usize)?, self.levels, self.px, x, y)
+    }
 }
 
 /// 置き場の `off` から `len` バイトを 0 で埋める（塊ごとに払う）。
@@ -353,6 +381,30 @@ impl View<'_> {
         Ok((f, prims, s, outer))
     }
 
+    /// 要素を指す feImage の層の始め：外の要る範囲（filter の中身の要る範囲の 1 つ下。なければ範囲 `r`）から範囲の
+    /// プリミティブの箱を求め直し、層の箱（そのプリミティブの区域 ∩ 計画の層の和の矩形）を要る範囲として積んで返す。払うのは
+    /// [`crate::filter::region_work`] の内（M4 の単位 E1c）。
+    fn fx_image(
+        &self,
+        it: &crate::plan::DrawItem,
+        r: PixelBox,
+        fx: &mut FxBufs<'_>,
+        budget: &Budget<'_>,
+    ) -> Result<PixelBox, Error> {
+        let outer = fx.needs.len().checked_sub(2).and_then(|i| fx.needs.as_slice().get(i)).copied().unwrap_or(r);
+        let z = match self.fx_of(it) {
+            Some((f, prims)) => {
+                crate::filter::region(&f, prims, self.finputs, outer, &mut fx.work, budget)?;
+                let zone = fx.work.as_slice().get(it.edges[1] as usize).map_or(PixelBox::EMPTY, |w| w.zone);
+                let z = zone.intersect(&it.pixel_box());
+                if z.is_empty() { PixelBox::EMPTY } else { z }
+            }
+            None => PixelBox::EMPTY,
+        };
+        fx.needs.push(z)?;
+        Ok(z)
+    }
+
     /// 項目の辺。
     pub(crate) fn edges_of(&self, it: &crate::plan::DrawItem) -> &[crate::raster::Edge] {
         let start = it.edges[0] as usize;
@@ -390,6 +442,12 @@ impl View<'_> {
         let (mut cur, mut peak, mut depth, mut max_depth) = (0u64, 0u64, 0u64, 0u64);
         // filter の層（描く段と同じに要る範囲を積み、プリミティブの箱を求める。M4 の単位 D2）
         let mut fx = self.fx_bufs(budget_of(budget))?;
+        // filter の層ごとの、残した feImage の層のバイト（描く段は開いた層の並びが持つ。M4 の単位 E1c）
+        let mut parked: MVec<'_, u64> = MVec::new(budget_of(budget));
+        if self.filter_depth > 0 {
+            let n = usize::try_from(self.filter_depth).map_err(|_| budget.too_large())?;
+            parked = MVec::with_capacity(budget_of(budget), n)?;
+        }
         let (mut scan_width, mut row_len) = (r.width(), 0u64);
         for it in self.items {
             budget.spend(cost::OP_STEP)?;
@@ -408,6 +466,30 @@ impl View<'_> {
                     depth = depth.saturating_add(1);
                     max_depth = max_depth.max(depth);
                     scan_width = scan_width.max(s.width());
+                    parked.push(0)?;
+                    continue;
+                }
+                // 要素を指す feImage の層：filter の終わりまで残る（M4 の単位 E1c）
+                ITEM_IMAGE_BEGIN => {
+                    let z = self.fx_image(it, r, &mut fx, budget)?;
+                    let (n, ni) = self.fx_of(it).map_or((0, 0), |(f, p)| (p.len() as u64, u64::from(f.ninputs)));
+                    let bytes = z.area().saturating_mul(4);
+                    work = work
+                        .saturating_add(FB_WORK)
+                        .saturating_add(crate::filter::region_work(n, ni))
+                        .saturating_add(cost::fill(bytes));
+                    cur = cur.saturating_add(bytes);
+                    peak = peak.max(cur);
+                    depth = depth.saturating_add(1);
+                    max_depth = max_depth.max(depth);
+                    scan_width = scan_width.max(z.width());
+                    if let Some(p) = parked.as_mut_slice().last_mut() {
+                        *p = p.saturating_add(bytes);
+                    }
+                    continue;
+                }
+                ITEM_IMAGE_END => {
+                    fx.needs.pop();
                     continue;
                 }
                 ITEM_FILTER_END => {
@@ -416,13 +498,16 @@ impl View<'_> {
                     let ni = u64::from(f.ninputs);
                     pay_layout(budget, n.saturating_mul(2).saturating_add(ni))?;
                     let (slot_bytes, rl) = crate::filter::layout(prims, fx.work.as_slice());
+                    // 区画は中身の層と残した feImage の層の後ろ
                     peak = peak.max(cur.saturating_add(slot_bytes.saturating_mul(u64::from(f.slots))));
-                    cur = cur.saturating_sub(s.area().saturating_mul(4));
-                    depth = depth.saturating_sub(1);
+                    let kept = u64::from(it.edges[1]);
+                    cur = cur.saturating_sub(s.area().saturating_mul(4)).saturating_sub(parked.pop().unwrap_or(0));
+                    depth = depth.saturating_sub(kept.saturating_add(1));
                     row_len = row_len.max(rl);
                     let fin = crate::filter::final_of(&f, prims.len(), fx.work.as_slice(), outer);
                     work = work
                         .saturating_add(FE_WORK)
+                        .saturating_add(kept.saturating_mul(IMAGE_KEEP_WORK))
                         .saturating_add(crate::filter::region_work(n, ni))
                         .saturating_add(n.saturating_mul(crate::filter::LAYOUT_STEP))
                         .saturating_add(crate::filter::work_of(prims, self.finputs, fx.work.as_slice(), &fin));
@@ -563,7 +648,7 @@ impl View<'_> {
                 .saturating_add(cost::raster_spans(cells, b.height(), b.width()))
                 .saturating_add(crate::plan::region_search(u64::from(it.edges[1])));
         }
-        drop(fx);
+        drop((fx, parked));
         let (frame, peak_bytes) =
             crate::plan::render_frame(r.width(), r.height(), scan_width, self.max_item_edges, self.items.len() as u64);
         let bg = crate::plan::background_work(self.background, r.width().saturating_mul(r.height()));
@@ -732,6 +817,18 @@ impl View<'_> {
                         budget,
                     )?;
                     scan.window(&outer);
+                    continue;
+                }
+                // 要素を指す feImage の層の始め：層の箱を求めて積み、層（透明）を積む（M4 の単位 E1c）
+                ITEM_IMAGE_BEGIN => {
+                    let z = self.fx_image_open(it, r, &mut fx, &mut live, arena.as_mut_slice(), budget)?;
+                    scan.window(&z);
+                    continue;
+                }
+                // 層の終わり：層は filter の終わりまで残し、要る範囲を filter の中身のものに戻す
+                ITEM_IMAGE_END => {
+                    fx.needs.pop();
+                    scan.window(&fx.needs.last().copied().unwrap_or(r));
                     continue;
                 }
                 ITEM_PUSH | ITEM_CLIP_BEGIN | ITEM_CLIP_CHILD_BEGIN | ITEM_MASK_BEGIN => {
@@ -984,8 +1081,42 @@ impl View<'_> {
         Ok(s)
     }
 
-    /// filter の層の終わり：中身の層を下ろし、範囲のプリミティブの箱を求め直し、区画を中身の層の後ろに置いてプリミティブを
-    /// 求め、結果を下の層に写す。外の要る範囲を返す（M4 の単位 D2）。
+    /// 要素を指す feImage の層の始め：層の箱を求めて要る範囲に積み、層（透明）を積む。層の箱を返す（描く段の本体の積み上げの
+    /// 枠を小さくするため分ける。M4 の単位 E1c）。
+    #[inline(never)]
+    fn fx_image_open(
+        &self,
+        it: &crate::plan::DrawItem,
+        r: PixelBox,
+        fx: &mut FxBufs<'_>,
+        live: &mut MVec<'_, OpenLayer>,
+        arena: &mut [u8],
+        budget: &Budget<'_>,
+    ) -> Result<PixelBox, Error> {
+        let z = self.fx_image(it, r, fx, budget)?;
+        let len = usize::try_from(z.area().saturating_mul(4)).map_err(|_| budget.too_large())?;
+        let off = live.last().map_or(0, |l| l.off.saturating_add(l.len));
+        let off_u = usize::try_from(off).map_err(|_| budget.too_large())?;
+        if !z.is_empty() {
+            budget.spend(cost::OP_STEP.saturating_mul(2))?;
+            zero(arena, off_u, len, budget)?;
+        }
+        live.push(OpenLayer {
+            off,
+            len: len as u64,
+            b: z,
+            op8: 255,
+            blend: 0,
+            bpp: 4,
+            kind: ITEM_IMAGE_BEGIN,
+            mask: it.edges[1],
+            origin: [it.bbox[0], it.bbox[1]],
+        })?;
+        Ok(z)
+    }
+
+    /// filter の層の終わり：範囲のプリミティブの箱を求め直し、区画を中身の層と残した feImage の層の後ろに置いてプリミティブを
+    /// 求め、結果を下の層に写して、残した層と中身の層を下ろす。外の要る範囲を返す（M4 の単位 D2・E1c）。
     #[inline(never)]
     #[allow(clippy::too_many_arguments, reason = "描く段の置き場を分けて渡す")]
     fn fx_close(
@@ -998,14 +1129,30 @@ impl View<'_> {
         (rows, levels): (&mut [u64], &mut MVec<'_, crate::filter::Level>),
         budget: &Budget<'_>,
     ) -> Result<PixelBox, Error> {
-        let l = live.pop();
         let (f, prims, _, outer) = self.fx_end(it, r, fx, budget)?;
+        // 中身の層の上に残した feImage の層（プリミティブの順）を数える
+        let all = live.as_slice();
+        let mut kept = 0usize;
+        while all
+            .len()
+            .checked_sub(kept.saturating_add(1))
+            .and_then(|i| all.get(i))
+            .is_some_and(|l| l.kind == ITEM_IMAGE_BEGIN)
+        {
+            budget.spend(IMAGE_KEEP_WORK)?;
+            kept = kept.saturating_add(1);
+        }
         // 中身の層と描く先は必ずある（並びは OP_PUSH → FB … FE → OP_POP で、層は矩形が空でも積む。描く先は群の層か外の filter
-        // の中身の層で 4 バイト）。なければ数え違い：黙って違う絵にしない（D2a の 2 回目のレビューの軽）
-        let Some(l) = l else { return Err(budget.too_large()) };
+        // の中身の層・feImage の層で 4 バイト）。なければ数え違い：黙って違う絵にしない（D2a の 2 回目のレビューの軽）
+        let at_l = all.len().checked_sub(kept.saturating_add(1));
+        let Some(l) = at_l.and_then(|i| all.get(i)).copied() else { return Err(budget.too_large()) };
+        let Some(t) = at_l.and_then(|i| i.checked_sub(1)).and_then(|i| all.get(i)).copied().filter(|t| t.bpp == 4)
+        else {
+            return Err(budget.too_large());
+        };
+        let parked = all.get(all.len().saturating_sub(kept)..).unwrap_or(&[]);
         pay_layout(budget, prims.len() as u64)?;
         let (slot_bytes, _) = crate::filter::layout(prims, fx.work.as_slice());
-        let Some(t) = live.last().copied().filter(|t| t.bpp == 4) else { return Err(budget.too_large()) };
         budget.spend(cost::OP_STEP.saturating_mul(2))?;
         let sb = usize::try_from(slot_bytes).map_err(|_| budget.too_large())?;
         let slots_len = sb.saturating_mul(f.slots as usize);
@@ -1013,21 +1160,38 @@ impl View<'_> {
         let (head, tail) = arena.split_at_mut_checked(at).ok_or_else(|| budget.too_large())?;
         let src_len = usize::try_from(l.len).map_err(|_| budget.too_large())?;
         let (src, rest) = tail.split_at_mut_checked(src_len).ok_or_else(|| budget.too_large())?;
-        // 区画は範囲の見積もりが山に数えた（足りなければ数え違い：黙って違う絵にしない）
+        // 残した層は中身の層のすぐ後ろに続く。区画はその後ろ（範囲の見積もりが山に数えた。足りなければ数え違い：黙って違う
+        // 絵にしない）
+        let base = l.off.saturating_add(l.len);
+        let kept_end = parked.last().map_or(base, |p| p.off.saturating_add(p.len));
+        let kept_len = usize::try_from(kept_end.saturating_sub(base)).map_err(|_| budget.too_large())?;
+        let (layer_px, rest) = rest.split_at_mut_checked(kept_len).ok_or_else(|| budget.too_large())?;
         let slots = rest.get_mut(..slots_len).ok_or_else(|| budget.too_large())?;
         let data = head.get_mut(t.range()).ok_or_else(|| budget.too_large())?;
         let stride = usize::try_from(t.b.width()).unwrap_or(0).saturating_mul(4);
         let fin = crate::filter::final_of(&f, prims.len(), fx.work.as_slice(), outer);
+        let images = PlanRasters { shaders: self.shaders, levels: self.levels, px: self.level_px };
         crate::filter::execute(
             prims,
             self.finputs,
             fx.work.as_slice(),
-            self.fcolors,
-            crate::filter::Bufs { src, src_b: l.b, slots, slot_bytes: sb, rows },
+            (self.fcolors, &images),
+            crate::filter::Bufs {
+                src,
+                src_b: l.b,
+                slots,
+                slot_bytes: sb,
+                rows,
+                layers: &Parked { layers: parked, base },
+                layer_px,
+            },
             levels,
             (crate::filter::Target { data, stride, b: t.b }, fin),
             budget,
         )?;
+        for _ in 0..=kept {
+            live.pop();
+        }
         Ok(outer)
     }
 

@@ -262,7 +262,9 @@ pub(crate) const GRAD_RADIAL_EDGE: u8 = 2;
 /// 中身の型紙の番号、`tile` はタイルの幅・高さ。C4）
 pub(crate) const GRAD_PATTERN: u8 = 3;
 /// 画像（`to_node` は写す部分の画素の座標（原点は写す部分の左上、1 画素が 1）→ 節の座標（f32 の値）、`stops[0]` は画像の番号（[`Tree::images`]）、
-/// `geom` の頭の 4 つは写す部分（画像の画素の整数の矩形 x・y・幅・高さ。slice の見える部分）、`tile` は画像の幅・高さ、`spread` は
+/// `geom` の頭の 4 つは写す部分（画像の画素の整数の矩形 x・y・幅・高さ。slice の見える部分）、5 つ目は写す元の矩形（丸める前の
+/// f32）が画像の全体でなければ 1（slice が画像を切る。要素を指す feImage の層の中の写し方を分ける：`plan::image::tile_path`）、
+/// `tile` は画像の幅・高さ、`spread` は
 /// [`IMAGE_SMOOTH`]・[`IMAGE_PIXELATED`]。C7。ADR-172）
 pub(crate) const GRAD_IMAGE: u8 = 4;
 /// 画像の写し方（[`PaintRec::spread`]）：1/16 の重みの双線形と段（mipmap）・段を使わない最近傍。
@@ -378,13 +380,28 @@ pub(crate) struct Template {
     pub(crate) later: u8,
     /// marker の中身が文脈の塗り（1）・文脈の線（2）を使う（C5）
     pub(crate) ctx: u8,
-    pub(crate) pad: [u8; 5],
-    /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）
+    /// feImage の参照先の型紙で、見える矩形（`region`）で切らない（1。中身に marker を付けた図形がある：Chrome は marker も
+    /// 見える矩形に入れるが、sumie は marker の箱を木の段で求めないので切らずに描く。箱が有限でないとき（線の太さ × 倍や
+    /// 変形であふれる）も切らない。M4 の単位 E1c。ADR-209 (2)）
+    pub(crate) vis_all: u8,
+    /// feImage の参照先の型紙で、描く中身に % の長さがある（1。[`Template::view`]。M4 の単位 E1c。ADR-209 (1)(e)）
+    pub(crate) rel: u8,
+    pub(crate) pad: [u8; 3],
+    /// mask の領域（x・y・幅・高さ。objectBoundingBox なら箱に対する割合、そうでなければユーザー単位）。feImage の参照先の
+    /// 型紙（[`TEMPLATE_IMAGE`]）は見える矩形（x0・y0・x1・y1。型紙の座標系。Chrome が参照先を描く層を切る箱：図形の外接矩形を
+    /// 線の太さの決まった分だけ広げ、変形で写した和。空なら 0 の矩形（面積 0 の箱は何も通さない）。M4 の単位 E1c。
+    /// ADR-209 (2)）
     pub(crate) region: [f64; 4],
     /// clipPath の変形（要素のユーザー座標系で、objectBoundingBox の箱の変形の外に掛ける。mask は恒等）
     pub(crate) transform: Transform,
     /// pattern の中身の表示の並びの範囲（[`Tree::ops`] の始めと数。描く木の並びのあと。ほかの型紙は 0。C4）
     pub(crate) ops: [u32; 2],
+    /// feImage の参照先の型紙：参照先の最も近い表示の領域の幅と高さ（% の長さの基準。決まらないか、幅か高さが 0（大きさ 0
+    /// 以下の入れ子の svg の中）なら 0 0）。`rel` が 1 なら、
+    /// filter の描く単位は中身を「この矩形（原点 0 0）→ プリミティブの部分領域」の写しで描く（Chrome 158 と同じ：軸ごとの
+    /// 拡大と部分領域の原点へのずらし。`rel` が 0 ならずらしだけ。`tree::filter::image_map`。M4 の単位 E1c。ADR-209 (1)(e)）。
+    /// ほかの型紙は 0
+    pub(crate) view: [f64; 2],
 }
 
 impl Plain for Template {}
@@ -454,10 +471,16 @@ pub(crate) const OP_CLIP_POP: u8 = 11;
 /// 節 `a` の marker を描く（節の [`PathNode::marks`] の記録の marker ごとに、頂点ごとの変形で型紙の並びをなめる。C5）。
 pub(crate) const OP_MARKER: u8 = 12;
 /// filter の層を積む（`a` は [`Tree::fuses`] の番号。以後の中身は filter の中身の層に描く）・下ろして filter を当て、結果を下の層に
-/// 写す（`a` は使わない：いちばん近い開いた始めと対になる）。群の [`OP_PUSH`] のあと、並びの後ろの filter から積み、中身のあと
-/// 前の filter から下ろす（M4 の単位 D2）。
+/// 写す（いちばん近い開いた始めと対になる。`a` は中身のあとに並べた要素を指す feImage の層の数：[`OP_IMAGE_BEGIN`]）。群の
+/// [`OP_PUSH`] のあと、並びの後ろの filter から積み、中身のあと前の filter から下ろす（M4 の単位 D2・E1c）。
 pub(crate) const OP_FILTER_BEGIN: u8 = 13;
 pub(crate) const OP_FILTER_END: u8 = 14;
+/// 要素を指す feImage の中身の層を積む（`a` は [`Tree::prims`] の番号：参照先の型紙を持つ feImage）・中身を描き終える（層は
+/// filter の終わりまで残し、filter がプリミティブの値として読む）。filter の中身のあと、[`OP_FILTER_END`] の前に、型紙の
+/// プリミティブの順に並べる。間は参照先の型紙の節の写し（`<use>` と同じに、filter を使う要素の座標系を部分領域の原点へずらして
+/// 描く。M4 の単位 E1c。ADR-209）。
+pub(crate) const OP_IMAGE_BEGIN: u8 = 15;
+pub(crate) const OP_IMAGE_END: u8 = 16;
 /// [`OP_PAINT`] の `mode`：paint-order の前の部分だけ・後の部分だけ（間に marker を描く。0 は両方。C5）。
 pub(crate) const PAINT_FIRST: u8 = 1;
 pub(crate) const PAINT_SECOND: u8 = 2;

@@ -12,19 +12,22 @@
 //! - filter の並びは群の [`OP_PUSH`] のあとに後ろの filter から [`OP_FILTER_BEGIN`] を積み、中身のあと（clip・mask の前）に
 //!   [`OP_FILTER_END`] で下ろす。使いごとに写しの変形を掛けた [`FilterUse`] を足す（中身のない filter の群は、木を作る段が
 //!   描かない節を 1 つ置いて範囲を持たせた。M4 の単位 D2）
+//! - 要素を指す feImage（M4 の単位 E1c。ADR-209 (1)）：filter の層の中身のあと、その [`OP_FILTER_END`] の前に、feImage ごとに
+//!   [`OP_IMAGE_BEGIN`]・参照先の型紙の節の写し（部分領域の原点へずらす）・[`OP_IMAGE_END`] を、プリミティブの順に並べる。
+//!   [`OP_FILTER_END`] の `a` は並べた層の数（描く段は層を filter の終わりまで残す）
 
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
-use crate::tree::filter::{FILTER_CSS, FILTER_ELEMENT, FilterDef};
+use crate::tree::filter::{FILTER_CSS, FILTER_ELEMENT, FilterDef, Prim};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
-    OP_FILTER_BEGIN, OP_FILTER_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op,
-    PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_FILTER, TEMPLATE_MARKER, TEMPLATE_PATTERN,
-    TEMPLATE_SHAPE, Template,
+    OP_FILTER_BEGIN, OP_FILTER_END, OP_IMAGE_BEGIN, OP_IMAGE_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
+    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_FILTER,
+    TEMPLATE_IMAGE, TEMPLATE_MARKER, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
 
@@ -35,6 +38,11 @@ const CLIP_SUM_MAX: u32 = 42;
 const TASK_SEQ: u8 = 0;
 const TASK_OP: u8 = 1;
 const TASK_EFFECT: u8 = 2;
+/// 群の filter の層を並びの頭から 1 つずつ下ろす（`gi` は群、`k` は次に見る filter の並びの位置。M4 の単位 E1c）
+const TASK_FILTER_END: u8 = 3;
+/// filter の使いの、要素を指す feImage の層を 1 つずつ並べ、終われば [`OP_FILTER_END`] を出す（`effect` は filter の効果、
+/// `k` は次のプリミティブ（[`Prim::next_image`] の鎖。NONE で終わり）、`end` は並べた層の数。M4 の単位 E1c）
+const TASK_IMAGE: u8 = 4;
 
 /// 効果の仕事の印（[`Task::mode`]）：据える clip（ADR-131）。
 const EFFECT_SET: u8 = 1;
@@ -135,7 +143,7 @@ pub(crate) fn flatten<'b>(
     groups: &mut [Group],
     templates: &mut [Template],
     effects: &[Effect],
-    filters: &[FilterDef],
+    (filters, prims): (&[FilterDef], &[Prim]),
     muses: &[MarkerUse],
     markers: &[MarkerRec],
     ops_cap: usize,
@@ -188,11 +196,15 @@ pub(crate) fn flatten<'b>(
         stack.push(seq)?;
         let templates_ro: &[Template] = templates;
         // pattern・marker の中身の filter も描く（枠は計画が仕事ごとに決める。M4 の単位 D2b2）
-        let mut fo = FilterOut { fuses: &mut fuses, filters };
+        let mut fo = FilterOut { fuses: &mut fuses, filters, prims };
         while let Some(task) = stack.pop() {
             budget.spend(cost::OP_STEP)?;
             match task.kind {
                 TASK_OP => ops.push(task.op)?,
+                TASK_FILTER_END => filter_end_next(task, groups, effects, &fo, &mut stack, budget)?,
+                TASK_IMAGE => {
+                    image_layer(task, groups, templates_ro, effects, &fo, &mut ops, &mut stack, open.len(), budget)?
+                }
                 TASK_EFFECT => effect(
                     task,
                     groups,
@@ -232,13 +244,14 @@ pub(crate) fn flatten<'b>(
         for op in range {
             budget.spend(cost::OP_STEP)?;
             match op.kind {
-                OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN | OP_FILTER_BEGIN => {
+                // feImage の層は filter の終わりまで残る（[`OP_IMAGE_END`] では下ろさず、[`OP_FILTER_END`] が `a` 個を
+                // まとめて下ろす。M4 の単位 E1c）
+                OP_PUSH | OP_CLIP_BEGIN | OP_CLIP_CHILD_BEGIN | OP_MASK_BEGIN | OP_FILTER_BEGIN | OP_IMAGE_BEGIN => {
                     depth = depth.saturating_add(1);
                     max_depth = max_depth.max(depth);
                 }
-                OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP | OP_FILTER_END => {
-                    depth = depth.saturating_sub(1)
-                }
+                OP_POP | OP_CLIP_CHILD_END | OP_CLIP_END | OP_MASK_END | OP_CLIP_POP => depth = depth.saturating_sub(1),
+                OP_FILTER_END => depth = depth.saturating_sub(op.a.saturating_add(1)),
                 _ => {}
             }
         }
@@ -254,6 +267,8 @@ pub(crate) fn flatten<'b>(
 struct FilterOut<'x, 'b> {
     fuses: &'x mut MVec<'b, FilterUse>,
     filters: &'x [FilterDef],
+    /// filter のプリミティブ（要素を指す feImage の鎖をたどる。M4 の単位 E1c）
+    prims: &'x [Prim],
 }
 
 /// 群 `g` の filter の並びの `k` 番目の型紙（filter の型紙でなければ None）。
@@ -344,23 +359,92 @@ fn filter_begins(
     Ok(())
 }
 
-/// 群 `g` の filter の層を下ろす仕事を積む（仕事は積んだ逆の順に進むので、clip・mask の仕事のあとに積む）。
-fn filter_ends(
-    g: &Group,
+/// 群 `gi` の filter の層を下ろす仕事を積む（仕事は積んだ逆の順に進むので、clip・mask の仕事のあとに積む。層は並びの頭
+/// （中身にいちばん近い層）から 1 つずつ下ろす：[`filter_end_next`]）。`xform` は群の要素の座標系から根への変形の外の分
+/// （[`filter_begins`] と同じ）。
+fn filter_ends(g: &Group, gi: u32, xform: &Transform, stack: &mut MVec<'_, Task>) -> Result<(), Error> {
+    if g.filters[1] == 0 {
+        return Ok(());
+    }
+    stack.push(Task { kind: TASK_FILTER_END, gi, k: 0, ..Task::seq(0, 0, 0, 0, 0, 0, 0, *xform) })
+}
+
+/// 群の filter の並びの `t.k` 番目から、次に層を下ろす filter（畳んだ型紙は層がない）を探し、続きの仕事と、その使いの
+/// feImage の層を並べる仕事（終われば [`OP_FILTER_END`] を出す）を積む（M4 の単位 E1c）。
+fn filter_end_next(
+    t: Task,
+    groups: &[Group],
     effects: &[Effect],
-    filters: &[FilterDef],
+    fo: &FilterOut<'_, '_>,
     stack: &mut MVec<'_, Task>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    for k in 0..g.filters[1] {
+    let Some(g) = groups.get(t.gi as usize) else { return Ok(()) };
+    let mut k = t.k;
+    while k < g.filters[1] {
         budget.spend(cost::OP_STEP)?;
-        if effects.get(g.filters[0].saturating_add(k) as usize).is_some_and(|e| e.kind == TEMPLATE_FILTER)
-            && !folded(g, effects, filters, k)
+        let ei = g.filters[0].saturating_add(k);
+        let next = k.saturating_add(1);
+        if let Some(e) = effects.get(ei as usize).filter(|e| e.kind == TEMPLATE_FILTER)
+            && !folded(g, effects, fo.filters, k)
         {
-            stack.push(Task::op(OP_FILTER_END, 0))?;
+            if next < g.filters[1] {
+                stack.push(Task { k: next, ..t })?;
+            }
+            let first = fo.filters.get(e.template as usize).map_or(NONE, |d| d.first_image);
+            return stack.push(Task { kind: TASK_IMAGE, effect: ei, k: first, end: 0, ..t });
         }
+        k = next;
     }
     Ok(())
+}
+
+/// filter の使い（効果 `t.effect`）の、要素を指す feImage の層を 1 つ並べる（M4 の単位 E1c。ADR-209 (1)）：続きの仕事を積み、
+/// [`OP_IMAGE_BEGIN`]（`a` は木のプリミティブの番号）を出し、[`OP_IMAGE_END`] と参照先の型紙の節の並びを積む。中身の変形は
+/// 使いの変形 · 参照先の写し（[`crate::tree::filter::image_map`]：部分領域の原点へのずらし。参照先に % の長さがあれば、表示の
+/// 領域 → 部分領域の写し。Chrome と同じ）。型紙がない・領域が解けない・写しが作れない feImage は層を作らない（透明）。鎖の終わりで [`OP_FILTER_END`]（`a` は並べた層の数）を出す。
+#[allow(clippy::too_many_arguments, reason = "平らにする途中の置き場をまとめて渡す")]
+fn image_layer<'b>(
+    t: Task,
+    groups: &[Group],
+    templates: &[Template],
+    effects: &[Effect],
+    fo: &FilterOut<'_, '_>,
+    ops: &mut MVec<'b, Op>,
+    stack: &mut MVec<'_, Task>,
+    gbase: usize,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let Some(p) = fo.prims.get(t.k as usize) else {
+        return ops.push(Op { kind: OP_FILTER_END, mode: 0, pad: [0; 2], a: t.end });
+    };
+    let e = effects.get(t.effect as usize);
+    let tp = templates.get(p.image as usize).filter(|x| x.kind == TEMPLATE_IMAGE);
+    let map = e.zip(tp).and_then(|(e, tp)| {
+        let def = fo.filters.get(e.template as usize)?;
+        let un = crate::tree::filter::Units::new(e.bbox, e.vp, e.mode != 0);
+        crate::tree::filter::image_map(crate::tree::filter::image_sub(def, p, &un)?, tp)
+    });
+    let (Some(e), Some(tp), Some(map)) = (e, tp, map) else {
+        return stack.push(Task { k: p.next_image, ..t });
+    };
+    stack.push(Task { k: p.next_image, end: t.end.saturating_add(1), ..t })?;
+    ops.push(Op { kind: OP_IMAGE_BEGIN, mode: 0, pad: [0; 2], a: t.k })?;
+    stack.push(Task::op(OP_IMAGE_END, 0))?;
+    budget.spend(cost::search(groups.len() as u64))?;
+    let gi = u32::try_from(lower_bound(groups, |g| g.first < tp.first)).unwrap_or(u32::MAX);
+    let content = t.xform.then(&e.transform).then(&map);
+    // 型紙の節の持ち主は型紙の番号 ＋ 1
+    stack.push(Task::seq(
+        SEQ_MAIN,
+        0,
+        p.image.saturating_add(1),
+        tp.first,
+        tp.end,
+        gi,
+        u32::try_from(gbase).unwrap_or(u32::MAX),
+        content,
+    ))
 }
 
 /// [`marker_chain_depth`] の積み上げの 1 段：型紙・次に見る並びの位置・その `OP_MARKER` の次の種類・降りる先の鎖の深さの最大。
@@ -542,7 +626,7 @@ fn run_seq<'b>(
                     }
                 }
                 if t.seq != SEQ_CLIP {
-                    filter_ends(&g, effects, fo.filters, stack, budget)?;
+                    filter_ends(&g, gi, &t.xform, stack)?;
                 }
             }
             return Ok(());

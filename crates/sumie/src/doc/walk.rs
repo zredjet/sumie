@@ -80,6 +80,11 @@ pub(crate) struct WalkItem {
     /// feImage の参照先（描くもの）を文書の位置で見た：部分木のあとで型紙 [`MODE_IMAGE`] の根としてもう 1 度渡す（木を作る段が
     /// 型紙の場所を文書の順に取る。M4 の単位 C2）
     pub(crate) image_target: bool,
+    /// 入れ子の svg・use の中の symbol の表示の領域の長さ（x・y・width・height。書かない width・height は 100%）のどれかが %。
+    /// feImage の参照先の型紙の中の use は、属性の x・y のどれかが %（CSS の x・y は見ない。Chrome と同じ）
+    /// （feImage の参照先の型紙が % の長さを持つかの印の 1 つ。Chrome は % の長さのある参照先を、表示の領域 → 部分領域の写しで
+    /// 描く。M4 の単位 E1c。ADR-209 (1)(e)）
+    pub(crate) rel_vp: bool,
 }
 
 /// たどる文脈（[`WalkItem::mode`]）：描く木。
@@ -344,6 +349,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             descends: true,
             clip_counted: false,
             image_target: false,
+            rel_vp: false,
         })?;
         let mut w = Walker {
             d,
@@ -528,6 +534,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut child_ctm = ctm;
         let mut child_vp = vp;
         let mut vrect = crate::geom::Rect::EMPTY;
+        let mut rel_vp = false;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
         let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
             Ok(match attr_len(doc, input, n, name, &comp, &b, axis, budget)? {
@@ -554,6 +561,12 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             } else {
                 (len0(b"x", Axis::X)?, len0(b"y", Axis::Y)?)
             };
+            // feImage の参照先の型紙の中の use：% の長さがあるかは属性の x・y の単位で見る（Chrome は CSS の x・y の % を数えず、
+            // 属性の % は CSS の x・y が上書きしても数える。置き場は上の計算した値のまま。E1c の 4 回目のレビュー。引くのは
+            // 見積もりが use に数える x・y の 2 回）
+            if self.opts.build && top.mode == MODE_IMAGE {
+                rel_vp = use_attr_relative(doc, input, n, &comp, &b, budget)?;
+            }
             ctm = ctm.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
             child_ctm = ctm;
         } else if svg_ns && (local == b"svg" || symbol_instance) {
@@ -565,6 +578,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
                 child_vp = v.child_vp;
             }
             vrect = v.vrect;
+            rel_vp = v.rel;
             rendered = rendered && v.rendered;
             known_ctm = known_ctm && v.known;
             clip_unsure = clip_unsure || v.unsure;
@@ -729,6 +743,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             descends,
             clip_counted,
             image_target,
+            rel_vp,
         };
         if box_less {
             let own = &mut item.computed;
@@ -942,6 +957,8 @@ struct ViewportOf {
     /// 描き方が決まらない（切らない形か自分の clip-path・mask のある形の、use の読めない width・height。木を作る段がまだ描かない。
     /// C6 の 3 回目のレビュー）
     unsure: bool,
+    /// x・y・width・height のどれかが %（書かない width・height は 100%。[`WalkItem::rel_vp`]）
+    rel: bool,
 }
 
 /// 入れ子の svg・use の中の symbol の表示の領域：x・y・width・height（既定 100%）と viewBox。use の参照先は use の width・height が
@@ -965,12 +982,19 @@ fn viewport_of(
     budget: &Budget<'_>,
 ) -> Result<ViewportOf, Error> {
     let mut known = true;
+    // % の長さがあるか（読めた長さの単位。書かない width・height は 100%）
+    let rel = core::cell::Cell::new(false);
     let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        Ok(match attr_len(doc, input, n, name, comp, b, axis, budget)? {
-            Some(Some(v)) => v,
-            Some(None) => {
-                known = false;
-                0.0
+        Ok(match attr_len_pct(doc, input, n, name, comp, b, axis, budget)? {
+            Some((v, pct)) => {
+                rel.set(rel.get() || pct);
+                match v {
+                    Some(v) => v,
+                    None => {
+                        known = false;
+                        0.0
+                    }
+                }
             }
             None => 0.0,
         })
@@ -982,16 +1006,25 @@ fn viewport_of(
     // 大きさに落とさない：切るなら何も描かず、切らない形は値で描き方が違う。C6 の 3 回目のレビュー）
     let size_of = |name: &[u8], axis: Axis| -> Result<(Option<f64>, bool), Error> {
         if let Some(u) = use_node {
-            if let Some(v) = attr_len(doc, input, u, name, comp, b, axis, budget)? {
-                return Ok((v, false));
-            }
-            if doc.attr(input, u, NS_NONE, name, budget)?.is_some() {
-                return Ok((Some(0.0), true));
+            // 書いていないか読めないかを 1 度の引きで分ける（use の属性を引くのは x・y・width・height の 4 回まで：見積もり）
+            match attr_len_read(doc, input, u, name, comp, b, axis, budget)? {
+                AttrLen::Len(v, pct) => {
+                    rel.set(rel.get() || pct);
+                    return Ok((v, false));
+                }
+                AttrLen::Bad => return Ok((Some(0.0), true)),
+                AttrLen::Missing => {}
             }
         }
-        Ok(match attr_len(doc, input, n, name, comp, b, axis, budget)? {
-            Some(v) => (v, false),
-            None => (full(axis), false),
+        Ok(match attr_len_pct(doc, input, n, name, comp, b, axis, budget)? {
+            Some((v, pct)) => {
+                rel.set(rel.get() || pct);
+                (v, false)
+            }
+            None => {
+                rel.set(true);
+                (full(axis), false)
+            }
         })
     };
     let (w, bad_w) = size_of(b"width", Axis::X)?;
@@ -1005,6 +1038,7 @@ fn viewport_of(
         rendered: true,
         known,
         unsure: false,
+        rel: rel.get(),
     };
     match (w, h) {
         // 表示の領域の矩形があふれれば描かない（Chrome と同じ。C6 の 1 回目のレビュー）
@@ -1156,14 +1190,76 @@ pub(crate) fn attr_len(
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<Option<Option<f64>>, Error> {
-    let budget = budget_ref(budget);
-    let Some(v) = doc.attr(input, n, NS_NONE, name, budget)? else { return Ok(None) };
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-    let Some(l) = vals.length(true)? else { return Ok(None) };
-    if !vals.at_end()? {
-        return Ok(None);
+    Ok(attr_len_pct(doc, input, n, name, c, base, axis, budget)?.map(|(v, _)| v))
+}
+
+/// [`attr_len`] と、読めた長さの単位が % か（feImage の参照先の型紙が % の長さを持つかを見る。M4 の単位 E1c）。
+#[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
+pub(crate) fn attr_len_pct(
+    doc: &XmlDoc,
+    input: &[u8],
+    n: &Node,
+    name: &[u8],
+    c: &Computed,
+    base: &Base,
+    axis: Axis,
+    budget: &Budget<'_>,
+) -> Result<Option<(Option<f64>, bool)>, Error> {
+    Ok(match attr_len_read(doc, input, n, name, c, base, axis, budget)? {
+        AttrLen::Len(v, pct) => Some((v, pct)),
+        AttrLen::Missing | AttrLen::Bad => None,
+    })
+}
+
+/// use の属性の x・y のどれかが % の長さか（feImage の参照先の型紙の中の use。[`WalkItem::rel_vp`]）。[`Walker::step`] の
+/// スタックの枠を増やさないよう別の関数にする。
+#[inline(never)]
+fn use_attr_relative(
+    doc: &XmlDoc,
+    input: &[u8],
+    n: &Node,
+    c: &Computed,
+    base: &Base,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    for (name, axis) in [(&b"x"[..], Axis::X), (&b"y"[..], Axis::Y)] {
+        if matches!(attr_len_read(doc, input, n, name, c, base, axis, budget)?, AttrLen::Len(_, true)) {
+            return Ok(true);
+        }
     }
-    Ok(Some(resolve(l, c.font_size, c.line_height, base, axis)))
+    Ok(false)
+}
+
+/// 属性の長さの読み（[`attr_len_read`]）。
+pub(crate) enum AttrLen {
+    /// 書いていない
+    Missing,
+    /// 書いてあるが長さとして読めない（`auto`・壊れた値・空）
+    Bad,
+    /// 読めた：解いた値（基準がなく解けなければ None）と、単位が % か
+    Len(Option<f64>, bool),
+}
+
+/// 属性の長さを 1 度だけ引いて読む（書いていないか、読めないかを分ける）。
+#[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
+pub(crate) fn attr_len_read(
+    doc: &XmlDoc,
+    input: &[u8],
+    n: &Node,
+    name: &[u8],
+    c: &Computed,
+    base: &Base,
+    axis: Axis,
+    budget: &Budget<'_>,
+) -> Result<AttrLen, Error> {
+    let budget = budget_ref(budget);
+    let Some(v) = doc.attr(input, n, NS_NONE, name, budget)? else { return Ok(AttrLen::Missing) };
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+    let Some(l) = vals.length(true)? else { return Ok(AttrLen::Bad) };
+    if !vals.at_end()? {
+        return Ok(AttrLen::Bad);
+    }
+    Ok(AttrLen::Len(resolve(l, c.font_size, c.line_height, base, axis), l.unit == Unit::Percent))
 }
 
 /// 大きさを中身で決める文書で、根の viewBox の幅か高さが 0 か（大きさは viewBox がないものとして中身の外接矩形で決め、

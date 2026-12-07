@@ -176,6 +176,12 @@ pub(crate) const MODE_GENERAL_NEAREST: u8 = 3;
 /// 中身を別の道で描く：照らした形で全画素が ±1。`img-pattern`。[`Shader::inv`] は描く画素 → 写す部分の画素、`geom[0]` は 2 つ目の
 /// 段の重み、`stops` は 2 つの段の番号）
 pub(crate) const MODE_FLOAT: u8 = 4;
+/// data: の画像の feImage の拡大：段 0 から Mitchell（B = C = 1/3）の三次を実数の重みで引く（4 × 4 点。縁は延ばす。四捨五入。
+/// [`Shader::inv`] は描く画素 → 写す部分の画素。M4 の単位 E1c。ADR-209 (3)）
+pub(crate) const MODE_CUBIC: u8 = 5;
+/// data: の画像の feImage の、整数の移動に近い写し：最近傍（描く画素の中心を写す部分の画素へ戻して床を取る。縁は延ばす。
+/// 等倍で整数の置き場なら元の画素のまま。[`Shader::inv`] は描く画素 → 写す部分の画素。ADR-209 (3)(c)）
+pub(crate) const MODE_NEAR: u8 = 6;
 
 /// 画素 1 つを写す手間（座標を戻し、4 点を 1/16 の重みで混ぜる。G で校正する）。
 pub(crate) const PIXEL: u64 = 32;
@@ -206,6 +212,15 @@ pub(crate) fn level_dims(w: u32, h: u32, k: u32) -> (u32, u32) {
         (w, h) = (ceil_half(w), ceil_half(h));
     }
     (w, h)
+}
+
+/// 画像を pattern のタイルの中と同じ道（Skia の段の 3 線形・実数の重み。[`level_pick`]・[`shader`] の `in_tile`）で写すか：
+/// pattern のタイルの中（`in_tile`）と、要素を指す feImage の層の中（`in_image`）の slice で切られない画像。Chrome 158 は、feImage の
+/// 参照先の中の画像を pattern のタイルの中の同じ画像と画素まで同じに写すが、slice が画像を切る（写す元の矩形が画像の全体で
+/// ない：塗りの `geom` の 5 つ目）ものだけは素の `<image>` と画素まで同じに写す（層の中の mask・marker・群の中でも。M4 の単位
+/// E1c の 3 回目・4 回目のレビュー。ADR-209 (1)(f)）。計画と見積もりの両方がここを呼ぶ。
+pub(crate) fn tile_path(rec: &crate::tree::PaintRec, in_tile: bool, in_image: bool) -> bool {
+    in_tile || (in_image && rec.geom[4] == 0.0)
 }
 
 /// 写す部分（塗りの `geom` の頭の 4 つ。画像の外へ出ないように切り詰める。空なら None）。
@@ -706,6 +721,26 @@ pub(crate) fn shade(sh: &Shader, levels: &[PlanLevel], px: &[u8], x: i64, y: i64
             let bias = 1i64 << 16;
             texel(s, w, h, fx.saturating_sub(bias).wrapping_shr(32), fy.saturating_sub(bias).wrapping_shr(32))
         }
+        MODE_CUBIC => {
+            let t = &sh.inv;
+            let (px_, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let u = t.a * px_ + t.c * py + t.e;
+            let v = t.b * px_ + t.d * py + t.f;
+            if !(u.is_finite() && v.is_finite()) {
+                return None;
+            }
+            round_premul(cubic_float(s, w, h, u - 0.5, v - 0.5))
+        }
+        MODE_NEAR => {
+            let t = &sh.inv;
+            let (px_, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let u = t.a * px_ + t.c * py + t.e;
+            let v = t.b * px_ + t.d * py + t.f;
+            if !(u.is_finite() && v.is_finite()) {
+                return None;
+            }
+            texel(s, w, h, u.floor() as i64, v.floor() as i64)
+        }
         MODE_FLOAT => {
             let t = &sh.inv;
             let (px_, py) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -778,6 +813,103 @@ fn bilinear_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [f64; 4] {
         }
     }
     acc
+}
+
+/// Mitchell（B = C = 1/3）の重み（|x| < 1 は (7|x|³ − 12|x|² + 16/3) / 6、1 ≤ |x| < 2 は (−7/3·|x|³ + 12|x|² − 20|x| + 32/3) / 6、
+/// ほかは 0）。
+fn mitchell(x: f64) -> f64 {
+    let x = if x < 0.0 { -x } else { x };
+    if x < 1.0 {
+        (7.0 * x * x * x - 12.0 * x * x + 16.0 / 3.0) / 6.0
+    } else if x < 2.0 {
+        (-7.0 / 3.0 * x * x * x + 12.0 * x * x - 20.0 * x + 32.0 / 3.0) / 6.0
+    } else {
+        0.0
+    }
+}
+
+/// 三次（Mitchell）で引く（`u`・`v` は画素の中心を 0 にした位置。⌊v⌋ − 1 から 4 行・⌊u⌋ − 1 から 4 列を、行の順・列の順に
+/// 重みを掛けて足す。縁は延ばす。有限でない位置は透明）。
+fn cubic_float(s: &[u8], w: u32, h: u32, u: f64, v: f64) -> [f64; 4] {
+    let mut acc = [0.0f64; 4];
+    if !(u.is_finite() && v.is_finite()) {
+        return acc;
+    }
+    let (u0, v0) = (u.floor(), v.floor());
+    let (x0, y0) = (u0 as i64, v0 as i64);
+    for dy in -1i64..3 {
+        let wy = mitchell(v - (v0 + dy as f64));
+        for dx in -1i64..3 {
+            let wt = mitchell(u - (u0 + dx as f64)) * wy;
+            let p = texel(s, w, h, x0.saturating_add(dx), y0.saturating_add(dy));
+            for (c, val) in acc.iter_mut().zip(p) {
+                *c += f64::from(val) * wt;
+            }
+        }
+    }
+    acc
+}
+
+/// data: の画像の feImage の写す部分と変形（M4 の単位 E1c。ADR-209 (3)）：置いた画像の矩形 `place`（描く画素の実数。画像の
+/// 左・上・右・下の縁）と描く矩形 `draw`（x0・y0・x1・y1）から、写す部分（描く矩形を画像の画素へ戻して外へ丸めた矩形 ∩ 画像。
+/// 戻した位置は f32 に丸めてから外へ丸める：画素の境にちょうど乗る縁が丸めの残りで 1 画素外へ出ない。Chrome はこの部分を
+/// 1 枚の画像として縁を延ばす）と、写す部分の画素 → 描く画素の変形を返す。空・有限でなければ None。
+pub(crate) fn raster_src(img: &ImageRec, place: [f64; 4], draw: [f64; 4]) -> Option<(Src, Transform)> {
+    let (iw, ih) = (f64::from(img.w), f64::from(img.h));
+    let (sx, sy) = ((place[2] - place[0]) / iw, (place[3] - place[1]) / ih);
+    if !(sx.is_finite() && sy.is_finite() && sx != 0.0 && sy != 0.0) {
+        return None;
+    }
+    let span = |a: f64, b: f64, o: f64, k: f64, n: f64| -> Option<(f64, f64)> {
+        let (p, q) = (f32r((a - o) / k), f32r((b - o) / k));
+        let (lo, hi) = (crate::math::min(p, q), crate::math::max(p, q));
+        if !(lo.is_finite() && hi.is_finite()) {
+            return None;
+        }
+        let (lo, hi) = (crate::math::clamp(lo.floor(), 0.0, n), crate::math::clamp(hi.ceil(), 0.0, n));
+        (hi > lo).then_some((lo, hi))
+    };
+    let (x0, x1) = span(draw[0], draw[2], place[0], sx, iw)?;
+    let (y0, y1) = span(draw[1], draw[3], place[1], sy, ih)?;
+    let src = Src { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 };
+    let m = Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: place[0] + sx * x0, f: place[1] + sy * y0 };
+    m.finite().then_some((src, m))
+}
+
+/// data: の画像の feImage の段の選び：三次と最近傍は段 0（写す部分の写し）、ほかは pattern のタイルの中と同じ Skia の段の
+/// 3 線形（[`tile_levels`]。`m` は写す部分の画素 → 描く画素。`sample` は [`crate::filter::PlanPrim::sample`]）。
+pub(crate) fn raster_pick(image: u32, src: &Src, m: &Transform, sample: u8) -> LevelPick {
+    let one = |key: LevelKey| LevelPick { keys: [key, key], count: 1, t: 0.0 };
+    if sample != crate::filter::SAMPLE_LINEAR {
+        return one(LevelKey { image, k: 0, src: *src, skia: 0 });
+    }
+    let key = |k: u32| LevelKey { image, k, src: *src, skia: 1 };
+    let (k, t) = tile_levels(src, m);
+    if t > 0.0 { LevelPick { keys: [key(k), key(k.saturating_add(1))], count: 2, t } } else { one(key(k)) }
+}
+
+/// data: の画像の feImage の塗り（`m` は写す部分の画素 → 描く画素、`t` は 2 つ目の段の重み。段の表の番号は呼び手が `stops` に
+/// 入れる。`sample` は [`crate::filter::PlanPrim::sample`]。逆にできなければ None）。
+pub(crate) fn raster_shader(m: &Transform, t: f64, sample: u8) -> Option<Shader> {
+    let inv = m.invert()?;
+    if !(inv.finite() && t.is_finite()) {
+        return None;
+    }
+    Some(Shader {
+        inv,
+        geom: [t, 0.0, 0.0, 0.0, 0.0, 0.0],
+        stops: [0, 0],
+        kind: crate::tree::GRAD_IMAGE,
+        spread: match sample {
+            crate::filter::SAMPLE_CUBIC => MODE_CUBIC,
+            crate::filter::SAMPLE_NEAR => MODE_NEAR,
+            _ => MODE_FLOAT,
+        },
+        linear_rgb: 0,
+        alpha8: 255,
+        pad: [0; 4],
+        opacity: 1.0,
+    })
 }
 
 /// 段 `l` の画素 `s` を、写す部分の画素の位置 (u, v) で実数の重みの双線形で引く（段の位置は段の比を掛けて 0.5 を引く）。
