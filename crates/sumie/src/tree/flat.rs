@@ -9,6 +9,8 @@
 //!   子の被覆の和（255 で頭打ち。shape-rendering を見ない）、ほかは子ごとの被覆を 1 − (1 − a)(1 − b) で重ねる（Chrome と同じ。
 //!   ADR-114 (6)・ADR-125）。clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
 //! - 再帰しない：仕事の積み上げ（[`Task`]）で、節の並びの途中で効果を描くときは今の位置を積み直してから効果の仕事を積む
+//! - 節の並び（描く木・型紙の中身）は、持ち主の同じ節と群だけを鎖（[`Links`]）でたどる：型紙の範囲の間に入ったほかの型紙の
+//!   節と群は見ない。参照ごとの手間は、その型紙の自分の節と群の数だけ（見積もりの数え方と同じ。ADR-211）
 //! - filter の並びは群の [`OP_PUSH`] のあとに後ろの層から [`OP_FILTER_BEGIN`] を積み、中身のあと（clip・mask の前）に
 //!   [`OP_FILTER_END`] で下ろす。層ごとに、写しの変形を掛けた [`FilterUse`] を区間の数だけ続けて足す（中身のない filter の群は、
 //!   木を作る段が描かない節を 1 つ置いて範囲を持たせた。M4 の単位 D2）。並びは Chrome と同じく 1 つの連鎖・1 つの層にする
@@ -22,7 +24,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
-use crate::mem::{MVec, Plain, lower_bound};
+use crate::mem::{MVec, Plain};
 use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
@@ -63,7 +65,8 @@ struct Task {
     /// clip の型（[`CLIP_SUM`]・[`CLIP_EACH`]）
     mode: u8,
     pad1: u8,
-    /// 節の並び：持ち主・次の節・終わり・次に見る群・開いた群の積み上げの底
+    /// 節の並び：持ち主・持ち主の同じ次の節（なければ NONE）・終わり・持ち主の同じ次の群（なければ NONE）・開いた群の
+    /// 積み上げの底（節と群は [`Links`] の鎖でたどる）
     owner: u32,
     k: u32,
     end: u32,
@@ -161,10 +164,14 @@ pub(crate) fn flatten<'b>(
     // clip の型紙ごとの型：描く子の要素の数（木を作る段が数えた。ADR-124）が 42 を超えるか、木を作る段が子ごとの印を付けた
     // （子に none でない clip-path・自身の clip-path が引けない）か、自身の clip-path の鎖の先が子ごとなら子ごと（ADR-125）
     let each = clip_kinds(templates, effects, budget)?;
+    // 持ち主ごとの節と群の鎖（節の並びは鎖でたどる。ADR-211）
+    let links = links(nodes.as_slice(), groups, templates.len().saturating_add(1), budget)?;
     // clip・mask がなければ不透明度を α に畳める群：clip が和の型だけ（mask なし）か、参照がみな引けなかったなら畳む
     // （Chrome は形の clip を描くたびに掛け、不透明度は命令 1 つに畳む。ADR-124）
-    fold_groups(nodes, groups, templates, effects, (filters, paints), each.as_slice(), budget)?;
+    let own = links.group_node.as_slice();
+    fold_groups(nodes, groups, templates, effects, (filters, paints), (each.as_slice(), own), budget)?;
     let groups: &[Group] = groups;
+    let chains = links.chains();
     let mut open: MVec<'_, u32> = MVec::new(budget);
     let mut stack: MVec<'_, Task> = MVec::new(budget);
     // 描く木の並び、続けて pattern の型紙ごとの中身の並び（中身の座標系。タイルへの変形は計画が掛ける。C4）
@@ -173,17 +180,17 @@ pub(crate) fn flatten<'b>(
         budget.spend(cost::OP_STEP)?;
         let start = u32::try_from(ops.len()).map_err(|_| budget.too_large())?;
         let seq = if job == 0 {
-            Task::seq(SEQ_MAIN, 0, 0, 0, main_end, 0, 0, Transform::IDENTITY)
+            let (k, gi) = chains.start(0);
+            Task::seq(SEQ_MAIN, 0, 0, k, main_end, gi, 0, Transform::IDENTITY)
         } else {
             let ti = job.saturating_sub(1);
             let Some(t) = templates.get(ti) else { continue };
             if t.kind != TEMPLATE_PATTERN && t.kind != TEMPLATE_MARKER {
                 continue;
             }
-            budget.spend(cost::search(groups.len() as u64))?;
-            let gi = u32::try_from(lower_bound(groups, |g| g.first < t.first)).unwrap_or(u32::MAX);
             let owner = u32::try_from(job).map_err(|_| budget.too_large())?;
-            let seq = Task::seq(SEQ_MAIN, 0, owner, t.first, t.end, gi, 0, Transform::IDENTITY);
+            let (k, gi) = chains.start(owner);
+            let seq = Task::seq(SEQ_MAIN, 0, owner, k, t.end, gi, 0, Transform::IDENTITY);
             if t.kind == TEMPLATE_MARKER {
                 // marker の中身：箱の切り取りは被覆を据えてから中身を描く（画素の中心で切る節。C5）。中の marker も描く（入れ子の
                 // marker。Chrome と同じ）
@@ -204,15 +211,24 @@ pub(crate) fn flatten<'b>(
             budget.spend(cost::OP_STEP)?;
             match task.kind {
                 TASK_OP => ops.push(task.op)?,
-                TASK_IMAGE => {
-                    image_layer(task, groups, templates_ro, effects, &fo, &mut ops, &mut stack, open.len(), budget)?
-                }
-                TASK_EFFECT => effect(
+                TASK_IMAGE => image_layer(
                     task,
                     groups,
                     templates_ro,
                     effects,
+                    &fo,
+                    chains,
+                    &mut ops,
+                    &mut stack,
+                    open.len(),
+                    budget,
+                )?,
+                TASK_EFFECT => effect(
+                    task,
+                    templates_ro,
+                    effects,
                     each.as_slice(),
+                    chains,
                     &mut ops,
                     &mut masks,
                     &mut stack,
@@ -222,7 +238,7 @@ pub(crate) fn flatten<'b>(
                     task,
                     nodes,
                     groups,
-                    Ctx { templates: templates_ro, effects, each: each.as_slice(), muses },
+                    Ctx { templates: templates_ro, effects, each: each.as_slice(), muses, chains },
                     &mut ops,
                     &mut open,
                     &mut stack,
@@ -238,7 +254,7 @@ pub(crate) fn flatten<'b>(
             t.ops = [start, end.saturating_sub(start)];
         }
     }
-    drop((open, stack, each));
+    drop((open, stack, each, links));
     // 層（群・clip の被覆・mask）の入れ子の深さの最大（計画と見積もりの開いた層の並びの容量）。marker の型紙の並びは付けた
     // 節の所の層の上に積むので、入れ子の鎖に沿った marker の型紙の深さの和の最大を足す（輪があれば総和。C5・ADR-162）
     let depth_of = |range: &[Op]| -> Result<u32, Error> {
@@ -263,6 +279,115 @@ pub(crate) fn flatten<'b>(
         marker_chain_depth(templates, ops.as_slice(), nodes.as_slice(), muses, markers, &depth_of, budget)?;
     let max_depth = depth_of(ops.as_slice())?.saturating_add(marker_depth);
     Ok(Flat { ops, fuses, main_ops, masks, depth: max_depth })
+}
+
+/// 持ち主ごとの節と群の鎖（[`links`]）。型紙の節と群は描く木と同じ置き場にあり、型紙の範囲の間にほかの型紙の節と群が入る
+/// （入れ子の型紙・描かない入れ物の中の型紙・外の群）。節の並びを参照ごとに範囲でなめると、間に入ったものの数だけ手間が
+/// かかる（見積もりは参照ごとに持ち主の同じ節と群だけを数えるので、入れ子の深さや間の型紙の数だけ下回る）。持ち主の同じ
+/// 節と群だけを鎖でたどる（ADR-211）。
+struct Links<'b> {
+    /// 節ごとの、持ち主の同じ次の節（なければ NONE）。持ち主が番兵の節は鎖に入れない：CSS の基本の形の clip と表示の領域の
+    /// 切り取りは、効果が節の番号で指す節 1 つだけの並び。marker の箱は、並びを通らずに型紙の `clip` の番号でじかに描く
+    node_next: MVec<'b, u32>,
+    /// 群ごとの、持ち主の同じ次の群（なければ NONE）
+    group_next: MVec<'b, u32>,
+    /// 群ごとの、群の始まり以後の持ち主の同じ最初の節（なければ NONE。群の範囲の内かは使う側が見る）
+    group_node: MVec<'b, u32>,
+    /// 持ち主（0 は描く木、ほかは型紙の番号 ＋ 1）ごとの最初の節と最初の群（なければ NONE）
+    node_head: MVec<'b, u32>,
+    group_head: MVec<'b, u32>,
+}
+
+/// [`Links`] の欄 1 つの大きさ（木を作る段の重みの `LINK_BYTES` と照らす試験のため）。
+#[allow(dead_code, reason = "試験が読む")]
+pub(crate) const fn link_size() -> u64 {
+    size_of::<u32>() as u64
+}
+
+impl Links<'_> {
+    fn chains(&self) -> Chains<'_> {
+        Chains {
+            node_next: self.node_next.as_slice(),
+            group_next: self.group_next.as_slice(),
+            node_head: self.node_head.as_slice(),
+            group_head: self.group_head.as_slice(),
+        }
+    }
+}
+
+/// 節の並びをたどる鎖（[`Links`] の借り）。
+#[derive(Clone, Copy)]
+struct Chains<'a> {
+    node_next: &'a [u32],
+    group_next: &'a [u32],
+    node_head: &'a [u32],
+    group_head: &'a [u32],
+}
+
+impl Chains<'_> {
+    /// 持ち主 `owner` の節の並びの始まり（最初の節と最初の群。なければ NONE）。
+    fn start(&self, owner: u32) -> (u32, u32) {
+        let at = owner as usize;
+        (self.node_head.get(at).copied().unwrap_or(NONE), self.group_head.get(at).copied().unwrap_or(NONE))
+    }
+
+    /// 節 `k` の、持ち主の同じ次の節（なければ NONE）。
+    fn node_after(&self, k: u32) -> u32 {
+        self.node_next.get(k as usize).copied().unwrap_or(NONE)
+    }
+
+    /// 群 `gi` の、持ち主の同じ次の群（なければ NONE）。
+    fn group_after(&self, gi: u32) -> u32 {
+        self.group_next.get(gi as usize).copied().unwrap_or(NONE)
+    }
+}
+
+/// 持ち主ごとの節と群の鎖を作る（`owners` は持ち主の数：型紙の数 ＋ 1）。節と群を後ろから 1 度ずつなめ、持ち主ごとの頭に
+/// つなぐ。群の表は始まりの昇順（木を作る段が開いた順に足し、節は増えるだけ）なので、節 `k` を見る前に始まりが `k` 以後の
+/// 群を見れば、そのときの節の頭が「群の始まり以後の持ち主の同じ最初の節」。手間は節と群の数だけ（ADR-211）。
+fn links<'b>(nodes: &[PathNode], groups: &[Group], owners: usize, budget: &'b Budget<'b>) -> Result<Links<'b>, Error> {
+    let filled = |n: usize| -> Result<MVec<'b, u32>, Error> {
+        let mut v: MVec<'b, u32> = MVec::with_capacity(budget, n)?;
+        v.resize_to(n, NONE)?;
+        Ok(v)
+    };
+    let mut node_next = filled(nodes.len())?;
+    let mut group_next = filled(groups.len())?;
+    let mut group_node = filled(groups.len())?;
+    let mut node_head = filled(owners)?;
+    let mut group_head = filled(owners)?;
+    let mut k = nodes.len();
+    let mut gi = groups.len();
+    loop {
+        // 始まりが k 以後の群（まだ見ていないもの）
+        while let Some(at) = gi.checked_sub(1) {
+            let Some(g) = groups.get(at) else { break };
+            if (g.first as usize) < k {
+                break;
+            }
+            budget.spend(cost::OP_STEP)?;
+            gi = at;
+            let own = g.owner as usize;
+            let Some(head) = group_head.as_mut_slice().get_mut(own) else { continue };
+            if let Some(x) = group_next.as_mut_slice().get_mut(at) {
+                *x = *head;
+            }
+            *head = u32::try_from(at).map_err(|_| budget.too_large())?;
+            if let Some(x) = group_node.as_mut_slice().get_mut(at) {
+                *x = node_head.get(own).copied().unwrap_or(NONE);
+            }
+        }
+        let Some(at) = k.checked_sub(1) else { break };
+        budget.spend(cost::OP_STEP)?;
+        k = at;
+        let Some(n) = nodes.get(at) else { continue };
+        let Some(head) = node_head.as_mut_slice().get_mut(n.owner as usize) else { continue };
+        if let Some(x) = node_next.as_mut_slice().get_mut(at) {
+            *x = *head;
+        }
+        *head = u32::try_from(at).map_err(|_| budget.too_large())?;
+    }
+    Ok(Links { node_next, group_next, group_node, node_head, group_head })
 }
 
 /// filter の使いを足す置き場と、filter の型紙。
@@ -459,6 +584,7 @@ fn image_layer<'b>(
     templates: &[Template],
     effects: &[Effect],
     fo: &FilterOut<'_, '_>,
+    chains: Chains<'_>,
     ops: &mut MVec<'b, Op>,
     stack: &mut MVec<'_, Task>,
     gbase: usize,
@@ -505,20 +631,11 @@ fn image_layer<'b>(
     stack.push(Task { k: p.next_image, end: t.end.saturating_add(1), ..t })?;
     ops.push(Op { kind: OP_IMAGE_BEGIN, mode: 0, pad: [0; 2], a: t.k })?;
     stack.push(Task::op(OP_IMAGE_END, 0))?;
-    budget.spend(cost::search(groups.len() as u64))?;
-    let gi = u32::try_from(lower_bound(groups, |g| g.first < tp.first)).unwrap_or(u32::MAX);
     let content = t.xform.then(&e.transform).then(&map);
     // 型紙の節の持ち主は型紙の番号 ＋ 1
-    stack.push(Task::seq(
-        SEQ_MAIN,
-        0,
-        p.image.saturating_add(1),
-        tp.first,
-        tp.end,
-        gi,
-        u32::try_from(gbase).unwrap_or(u32::MAX),
-        content,
-    ))
+    let owner = p.image.saturating_add(1);
+    let (k, gi) = chains.start(owner);
+    stack.push(Task::seq(SEQ_MAIN, 0, owner, k, tp.end, gi, u32::try_from(gbase).unwrap_or(u32::MAX), content))
 }
 
 /// [`marker_chain_depth`] の積み上げの 1 段：型紙・次に見る並びの位置・その `OP_MARKER` の次の種類・降りる先の鎖の深さの最大。
@@ -663,7 +780,9 @@ fn marker_chain_depth(
     Ok(if cyclic { best.max(total) } else { best })
 }
 
-/// 節の並びを進める（効果を描くところで、今の位置を積み直して効果の仕事を積み、戻る）。
+/// 節の並びを進める（効果を描くところで、今の位置を積み直して効果の仕事を積み、戻る）。見る位置は、持ち主の同じ節と、
+/// 持ち主の同じ群の始まりだけ（[`Links`] の鎖。間に入ったほかの型紙の節と群は見ない：範囲をなめたときと同じ順に、終わった
+/// 群を閉じ、その位置で始まる群を開き、節を描く。ADR-211）。
 #[allow(clippy::too_many_arguments, reason = "平らにする途中の置き場をまとめて渡す")]
 fn run_seq<'b>(
     mut t: Task,
@@ -676,13 +795,16 @@ fn run_seq<'b>(
     fo: &mut FilterOut<'_, '_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let Ctx { templates, effects, each: _, muses } = cx;
+    let Ctx { templates: _, effects, each: _, muses, chains } = cx;
     loop {
         budget.spend(cost::OP_STEP)?;
+        // 次に見る位置：持ち主の同じ次の節か、次の群の始まりの手前の方（どちらもなければ並びの終わり）。群の頭にほかの型紙が
+        // 入っていれば、群の始まりは節のない位置
+        let pos = groups.get(t.gi as usize).map_or(t.k, |g| g.first.min(t.k)).min(t.end);
         // 終わった群を閉じる：clip と mask を描いてから層を下ろす（据えた clip の群は外すだけ。ADR-131）
         if open.len() > t.gbase as usize
             && let Some(&gi) = open.last()
-            && groups.get(gi as usize).is_none_or(|g| g.end <= t.k)
+            && groups.get(gi as usize).is_none_or(|g| g.end <= pos)
         {
             open.pop();
             let g = groups.get(gi as usize).copied();
@@ -705,18 +827,21 @@ fn run_seq<'b>(
             }
             return Ok(());
         }
-        if t.k >= t.end {
+        if pos >= t.end {
             return Ok(());
         }
-        // 始まる群を開く（clip の中身は層にしない：子の clip-path は、節を描いてから掛ける）
+        // この位置で始まる群を開く（clip の中身は層にしない：子の clip-path は、節を描いてから掛ける）。鎖の群は始まりの昇順
+        // なので、ここで見る群の始まりはみな今の位置
         let mut child_clips = 0u32;
         let gi_start = t.gi;
         while let Some(g) = groups.get(t.gi as usize) {
-            if g.first > t.k {
+            if g.first > pos {
                 break;
             }
             budget.spend(cost::OP_STEP)?;
-            if g.first == t.k && g.owner == t.owner && g.end > g.first && g.layered() {
+            let here = t.gi;
+            t.gi = chains.group_after(here);
+            if g.end > g.first && g.layered() {
                 if t.seq == SEQ_CLIP {
                     if g.clip != NONE {
                         child_clips = child_clips.saturating_add(1);
@@ -725,38 +850,25 @@ fn run_seq<'b>(
                     && let Some(x) = effects.get(g.clip as usize)
                 {
                     // 層の要らない clip の群：被覆を据えてから中身を描く（Chrome は描くたびに掛ける。ADR-131）
-                    open.push(t.gi)?;
+                    open.push(here)?;
                     let e = g.clip;
-                    t.gi = t.gi.saturating_add(1);
                     stack.push(t)?;
                     stack.push(Task::effect_set(e, t.xform.then(&x.transform), x.bbox))?;
                     return Ok(());
                 } else {
-                    open.push(t.gi)?;
-                    ops.push(Op { kind: OP_PUSH, mode: 0, pad: [0; 2], a: t.gi })?;
+                    open.push(here)?;
+                    ops.push(Op { kind: OP_PUSH, mode: 0, pad: [0; 2], a: here })?;
                     filter_begins(g, &t.xform, effects, ops, fo, budget)?;
                 }
             }
-            t.gi = t.gi.saturating_add(1);
         }
-        // 中に入った別の型紙の節と群は飛ばす（型紙は節と群の範囲が続いている。参照ごとになめない。始まる群を開いてから。
-        // 型紙の頭に別の型紙があっても、範囲の途中から終わりへ飛ぶ：範囲は入れ子なので、くり返せば外の型紙も飛ぶ。ADR-124・
-        // C2a の 2 回目のレビュー）
-        if let Some(n) = nodes.as_slice().get(t.k as usize)
-            && n.owner != t.owner
-            && let Some(inner) = templates.get(n.owner.saturating_sub(1) as usize)
-            && n.owner != 0
-            && inner.first <= t.k
-            && inner.end > t.k
-        {
-            t.k = inner.end;
-            budget.spend(cost::search(groups.len() as u64))?;
-            let gi = lower_bound(groups, |g| g.first < inner.end);
-            t.gi = u32::try_from(gi).unwrap_or(u32::MAX).max(t.gi);
+        // 群の始まりだけの位置（群の頭にほかの型紙が入っている）：節はない。範囲をなめていた歩きと同じ位置で群を開くために
+        // 止まる（次の節の位置まで待たない）
+        if t.k != pos {
             continue;
         }
-        let k = t.k;
-        t.k = t.k.saturating_add(1);
+        let k = pos;
+        t.k = chains.node_after(k);
         let Some(n) = nodes.as_slice().get(k as usize).copied() else { continue };
         if n.owner != t.owner {
             continue;
@@ -811,22 +923,21 @@ fn run_seq<'b>(
             ops.push(Op { kind: OP_CLIP_CHILD_END, mode: 0, pad: [0; 2], a: 0 })?;
             continue;
         }
-        // 今の位置と子の終わりを積み、その上に節で始まる群の clip を積む（掛け合わせは順に依らない）
-        let k = t.k.saturating_sub(1);
+        // 今の位置と子の終わりを積み、その上に節で始まる群（この位置で見た鎖の群）の clip を積む（掛け合わせは順に依らない）
         let gi_end = t.gi;
         stack.push(t)?;
         stack.push(Task::op(OP_CLIP_CHILD_END, 0))?;
-        for gi in gi_start..gi_end {
+        let mut gi = gi_start;
+        while gi != gi_end {
             budget.spend(cost::OP_STEP)?;
             let Some(g) = groups.get(gi as usize) else { break };
-            if g.first == k
-                && g.owner == t.owner
-                && g.end > g.first
+            if g.end > g.first
                 && g.layered()
                 && let Some(x) = effects.get(g.clip as usize)
             {
                 stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox))?;
             }
+            gi = chains.group_after(gi);
         }
         return Ok(());
     }
@@ -839,6 +950,8 @@ struct Ctx<'a> {
     templates: &'a [Template],
     effects: &'a [Effect],
     each: &'a [u32],
+    /// 持ち主ごとの節と群の鎖（ADR-211）
+    chains: Chains<'a>,
 }
 
 /// 層の要らない clip の群か（不透明度 1・混ぜ方なし・mask なし・filter なし・部分木に様式の混ぜ方がない（隔てだけの群も
@@ -952,10 +1065,10 @@ fn fold_groups(
     templates: &[Template],
     effects: &[Effect],
     (filters, paints): (&[FilterDef], &[crate::tree::PaintRec]),
-    each: &[u32],
+    (each, own): (&[u32], &[u32]),
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    for g in groups.iter_mut() {
+    for (gi, g) in groups.iter_mut().enumerate() {
         budget.spend(cost::OP_STEP)?;
         let mark = g.fold;
         if mark == 0 {
@@ -1000,14 +1113,16 @@ fn fold_groups(
         if !sum_clip {
             continue;
         }
-        // 群の持ち主の同じ節（ただ 1 つ）を探す（範囲に入った型紙の節は飛ばす）
+        // 群の持ち主の同じ節（ただ 1 つ）：群の始まり以後の最初のもの（`own`。[`Links::group_node`]。範囲に入ったほかの型紙の
+        // 節をなめない。ADR-211）
         let mut found = false;
-        for k in g.first..g.end {
-            budget.spend(cost::OP_STEP)?;
-            let Some(n) = nodes.as_mut_slice().get_mut(k as usize) else { break };
-            if n.owner != g.owner {
-                continue;
-            }
+        budget.spend(cost::OP_STEP)?;
+        let at = own.get(gi).copied().unwrap_or(NONE);
+        if at >= g.first
+            && at < g.end
+            && let Some(n) = nodes.as_mut_slice().get_mut(at as usize)
+            && n.owner == g.owner
+        {
             // 絵の文脈の 2 度目の畳み（不透明度 1 未満の filter の群と、中の層を外した filter のない群）は α を 8 ビットで
             // 掛ける（ADR-210 (3)(c)）
             let second = mark == crate::tree::FOLD_SECOND || (g.filters[1] > 0 && g.opacity < 1.0);
@@ -1024,7 +1139,6 @@ fn fold_groups(
                 *c = mul(*c, None);
             }
             found = true;
-            break;
         }
         if found {
             g.opacity = 1.0;
@@ -1064,10 +1178,10 @@ pub(super) fn fold_second(a: f64, layer: f64, rec: Option<&crate::tree::PaintRec
 #[allow(clippy::too_many_arguments, reason = "平らにする途中の置き場をまとめて渡す")]
 fn effect<'b>(
     t: Task,
-    groups: &[Group],
     templates: &[Template],
     effects: &[Effect],
     each: &[u32],
+    chains: Chains<'_>,
     ops: &mut MVec<'b, Op>,
     masks: &mut MVec<'b, MaskInfo>,
     stack: &mut MVec<'_, Task>,
@@ -1076,8 +1190,8 @@ fn effect<'b>(
     let Some(e) = effects.get(t.effect as usize) else { return Ok(()) };
     // CSS の基本の形：clip の節 1 つを和の型で描く（節の写しの変形は効果の変形。ADR-130）
     if e.kind == TEMPLATE_SHAPE {
+        // clip の節 1 つだけの並び（群は持たない）
         let k = e.template;
-        let gi = u32::try_from(lower_bound(groups, |g| g.first < k)).unwrap_or(u32::MAX);
         let set = t.mode == EFFECT_SET;
         ops.push(Op { kind: OP_CLIP_BEGIN, mode: CLIP_SUM, pad: [0; 2], a: if set { CLIP_BEGIN_SET } else { 0 } })?;
         stack.push(Task::op(if set { OP_CLIP_SET } else { OP_CLIP_END }, 0))?;
@@ -1087,7 +1201,7 @@ fn effect<'b>(
             OWNER_SHAPE,
             k,
             k.saturating_add(1),
-            gi,
+            NONE,
             u32::try_from(gbase).unwrap_or(u32::MAX),
             t.xform,
         ))?;
@@ -1107,10 +1221,11 @@ fn effect<'b>(
         outer
     };
     let skip = tp.units_obb != 0 && degenerate;
-    let gi = u32::try_from(lower_bound(groups, |g| g.first < tp.first)).unwrap_or(u32::MAX);
     let gbase = u32::try_from(gbase).unwrap_or(u32::MAX);
-    // 型紙の節の持ち主は型紙の番号 ＋ 1
+    // 型紙の節の持ち主は型紙の番号 ＋ 1（並びは持ち主の同じ節と群の鎖の頭から。描かないときは終わりを始まりにする：鎖の頭は
+    // 型紙の範囲の内なので、何も見ずに終わる）
     let owner = e.template.saturating_add(1);
+    let (first, gi) = chains.start(owner);
     let end = if skip { tp.first } else { tp.end };
     if tp.kind == TEMPLATE_CLIP {
         let count = each.get(e.template as usize).copied().unwrap_or(0);
@@ -1122,7 +1237,7 @@ fn effect<'b>(
         if tp.clip != NONE {
             stack.push(Task::effect(tp.clip, base, bbox))?;
         }
-        stack.push(Task::seq(SEQ_CLIP, mode, owner, tp.first, end, gi, gbase, content))?;
+        stack.push(Task::seq(SEQ_CLIP, mode, owner, first, end, gi, gbase, content))?;
         return Ok(());
     }
     // mask の領域（objectBoundingBox なら箱に対する割合）
@@ -1153,6 +1268,6 @@ fn effect<'b>(
     masks.push(MaskInfo { transform: base, rect, alpha, pad: [0; 7] })?;
     ops.push(Op { kind: OP_MASK_BEGIN, mode: 0, pad: [0; 2], a: m })?;
     stack.push(Task::op(OP_MASK_END, m))?;
-    stack.push(Task::seq(SEQ_MAIN, 0, owner, tp.first, end, gi, gbase, content))?;
+    stack.push(Task::seq(SEQ_MAIN, 0, owner, first, end, gi, gbase, content))?;
     Ok(())
 }

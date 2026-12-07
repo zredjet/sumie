@@ -587,6 +587,7 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(size_of::<crate::tree::FilterUse>() as u64, crate::doc::weights::FUSE_BYTES);
     assert_eq!(crate::tree::flat::task_size(), crate::doc::weights::TASK_BYTES);
     assert_eq!(crate::tree::flat::chain_step_size(), crate::doc::weights::CHAIN_STEP_BYTES);
+    assert_eq!(crate::tree::flat::link_size(), crate::doc::weights::LINK_BYTES);
     assert_eq!(super::ctx_edge_size(), crate::doc::weights::CTX_EDGE_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
     assert_eq!(size_of::<crate::tree::shape::ShapeRec>() as u64, crate::doc::weights::SHAPE_REC_BYTES);
@@ -7927,4 +7928,274 @@ fn viewport_clip_yields_to_live_url_filters() {
     assert_eq!(clipped("clip-path=\"url(#k)\" style=\"filter: url(#z) saturate(1)\"", rect), 0);
     assert_eq!(clipped("clip-path=\"url(#nope)\" style=\"filter: url(#z) saturate(1)\"", rect), 1);
     assert_eq!(clipped("clip-path=\"url(#nope)\" style=\"filter: url(#z) url(#a)\"", rect), 0);
+}
+
+/// 入れ子の型紙の敵対的な形（ADR-211）：`n` は入れ子の深さ・並びの数・参照の数。
+/// - `deep`：mask の中の群の中に次の mask（深さ `n`）。どの mask も 1 度ずつ参照する
+/// - `deep-group`：同じ形で、群が不透明度の層（中の矩形は 2 つ：α に畳まれない）
+/// - `deep-clip`：同じ形で、群に clip-path（据える clip の群）と多めの矩形
+/// - `wide-defs`：mask の中の defs に `n` 個の mask（どれも参照する）。外の mask を `n` 度参照する
+/// - `wide-clip`：同じ形で、中が clipPath
+/// - `outer-groups`：`n` 段の不透明度の群のいちばん中に mask（群の始まりがみな mask の始まりと同じ）。mask を `n` 度参照する
+/// - `empty-groups`：mask だけを持つ不透明度の群を `n` 個並べたあとに mask。その mask を `n` 度参照する
+/// - `pattern`：pattern の中の defs に `n` 個の mask。pattern を `n` 度塗る
+fn nested_templates(kind: &str, n: usize) -> String {
+    let rect = |w: u32, extra: &str| format!("<rect width=\"{w}\" height=\"5\" {extra}/>");
+    let mask_ref = |id: &str| rect(3, &format!("mask=\"url(#{id})\""));
+    let each = |f: &dyn Fn(usize) -> String| -> String { (0..n).map(f).collect() };
+    let deep = |open: &str, inner: &str| {
+        let mut body = String::new();
+        for k in 0..n {
+            body = format!("{open}<mask id=\"t{k}\" width=\"1\" height=\"1\">{body}</mask>{inner}</g>");
+        }
+        format!("{body}{}", each(&|k| mask_ref(&format!("t{k}"))))
+    };
+    let body = match kind {
+        "deep" => deep("<g>", &rect(5, "fill=\"#c63\"")),
+        "deep-group" => deep("<g opacity=\".5\">", &format!("{}{}", rect(5, ""), rect(4, ""))),
+        "deep-clip" => format!(
+            "<clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath>{}",
+            deep("<g clip-path=\"url(#c)\">", &rect(5, "").repeat(4))
+        ),
+        "wide-defs" | "wide-clip" => {
+            let (el, prop) = if kind == "wide-defs" { ("mask", "mask") } else { ("clipPath", "clip-path") };
+            format!(
+                "<mask id=\"T\"><defs>{}</defs>{}</mask>{}{}",
+                each(&|k| format!("<{el} id=\"m{k}\">{}</{el}>", rect(5, ""))),
+                rect(9, ""),
+                each(&|k| rect(3, &format!("{prop}=\"url(#m{k})\""))),
+                each(&|_| mask_ref("T"))
+            )
+        }
+        "outer-groups" => format!(
+            "{}<mask id=\"T\">{}</mask>{}{}{}",
+            "<g opacity=\".5\">".repeat(n),
+            rect(9, ""),
+            rect(1, ""),
+            format!("{}</g>", rect(2, "")).repeat(n),
+            each(&|_| mask_ref("T"))
+        ),
+        "empty-groups" => format!(
+            "{}<mask id=\"T\">{}</mask>{}{}",
+            each(&|k| format!("<g opacity=\".5\"><mask id=\"e{k}\"/></g>")),
+            rect(9, ""),
+            each(&|k| mask_ref(&format!("e{k}"))),
+            each(&|_| mask_ref("T"))
+        ),
+        _ => format!(
+            "<pattern id=\"P\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\"><defs>{}</defs>{}</pattern>{}{}",
+            each(&|k| format!("<mask id=\"m{k}\">{}</mask>", rect(5, ""))),
+            rect(4, ""),
+            each(&|k| mask_ref(&format!("m{k}"))),
+            each(&|_| rect(3, "fill=\"url(#P)\""))
+        ),
+    };
+    svg(&body)
+}
+
+const NESTED_KINDS: [&str; 9] = [
+    "deep",
+    "deep-group",
+    "deep-clip",
+    "wide-defs",
+    "wide-clip",
+    "outer-groups",
+    "empty-groups",
+    "pattern",
+    "deep-wide",
+];
+
+/// 見積もり ≥ 実際：型紙の範囲の間にほかの型紙の節と群が入る形（入れ子の型紙・描かない入れ物の中の型紙の並び・外の群）。
+/// 平らにする段は、型紙の節の並びを参照ごとに、持ち主の同じ節と群だけを鎖でたどる（ADR-211）：範囲をなめると、間に入った
+/// ものの数 × 参照の数の手間がかかり、見積もり（参照ごとに持ち主の同じ節と群を数える）を下回っていた（深さ 273 から。
+/// defs の中の 202 個の mask を持つ mask を 202 度参照する形から）。手間が大きさに比例することも確かめる（2 乗に戻れば落ちる：
+/// 比を見る大きさは、範囲をなめていたときの 2 乗の項が比例の項より大きくなる所に取る）。
+#[test]
+fn nested_templates_fit_the_estimate() {
+    let work = |src: &str| {
+        // 見積もり ≥ 実際（手間・確保）と、見積もりの上限で作れることは `build` が確かめる
+        build(src).unwrap();
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let mut w = Watch::default();
+        d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
+        w.work
+    };
+    for kind in NESTED_KINDS {
+        // 比を見る大きさ：外の群（深さの上限 1,024 の内）と中身が型紙だけの群は、2 乗の項の係数が小さいので大きく取る
+        // （200 → 400 では範囲をなめていたときも 2.6 倍・2.5 倍）。深い入れ子の各段の並びは 16 の倍数
+        let n = match kind {
+            "outer-groups" => 500,
+            "empty-groups" => 1000,
+            "deep-wide" => 192,
+            _ => 200,
+        };
+        let src = |n: usize| {
+            if kind == "deep-wide" {
+                // 深い入れ子のどの段にも、defs の中の mask の並び（深さ 16 × 並び n ÷ 16）
+                let per = n / 16;
+                let mut body = String::new();
+                let mut refs = String::new();
+                for k in 0..16 {
+                    let side: String = (0..per)
+                        .map(|j| format!("<mask id=\"s{k}-{j}\"><rect width=\"5\" height=\"5\"/></mask>"))
+                        .collect();
+                    body = format!(
+                        "<g opacity=\".5\"><mask id=\"t{k}\"><defs>{side}</defs>{body}</mask><rect width=\"5\" height=\"5\"/><rect width=\"4\" height=\"5\"/></g>"
+                    );
+                    for j in 0..per {
+                        refs.push_str(&format!("<rect width=\"3\" height=\"3\" mask=\"url(#s{k}-{j})\"/>"));
+                        refs.push_str(&format!("<rect width=\"3\" height=\"3\" mask=\"url(#t{k})\"/>"));
+                    }
+                }
+                svg(&format!("{body}{refs}"))
+            } else {
+                nested_templates(kind, n)
+            }
+        };
+        let (a, b) = (work(&src(n)), work(&src(n * 2)));
+        // 大きさが 2 倍なら手間もほぼ 2 倍（1.97〜2.03 倍。範囲をなめていたときは 3.0〜4.0 倍。pattern の中の並びだけは
+        // 前から比例：pattern の中身は参照ごとにたどり直さない）
+        assert!(b < a.saturating_mul(11) / 5, "{kind} {n}: {a} → {b}");
+    }
+    // 読む段の深さの上限に近い入れ子と、広い並び（直す前は見積もりの 1.7 倍・10 倍の手間）
+    build(&nested_templates("deep", 500)).unwrap();
+    build(&nested_templates("wide-defs", 1500)).unwrap();
+}
+
+/// 入れ子の型紙の形で、計画と描く段も見積もりの内で、範囲の描画が全体の切り出しと同じ（`fuzzing::render_ops` の確かめ）。
+#[test]
+fn nested_templates_pass_render_checks() {
+    let mut reached = 0;
+    for kind in NESTED_KINDS.iter().filter(|k| **k != "deep-wide") {
+        for head in [[0u8, 0, 0, 0], [8, 128, 128, 0x33], [1, 40, 80, 0x77]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(nested_templates(kind, 40).as_bytes());
+            let out = crate::fuzzing::render_ops(&data);
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{kind} {head:?}");
+            reached += usize::from(out.reached);
+        }
+    }
+    assert!(reached >= 8, "{reached}");
+}
+
+/// 描いた画素の全体（RGBA8 乗算済み）。
+fn pixels(src: &str) -> Vec<u8> {
+    use crate::pixmap::PixmapMut;
+    use crate::plan::RenderOptions;
+    let t = build(src).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let (w, h) = (plan.pixel_size().width, plan.pixel_size().height);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    plan.render(&mut PixmapMut::new(&mut px, w, h, (w * 4) as usize).unwrap(), &Never).unwrap();
+    px
+}
+
+/// 群の頭にほかの型紙が入る（群の始まりが、持ち主の違う節の位置）形は、型紙を群の外へ出した文書と同じ絵（平らにする段は
+/// 群の始まりの位置で群を開く：節の鎖にその位置はない。ADR-211）。描く木・mask の中身・pattern の中身・feImage の参照先・
+/// marker の中身・symbol・use の影の木で、不透明度の層・据える clip の群・filter の群・mask の群・中身が型紙だけの群・
+/// 入れ子の群について。図形が 1 つだけの群（不透明度だけなら α に畳む：畳む節は、群の始まり以後の持ち主の同じ最初の節を
+/// 鎖の表で引く。群の頭の型紙の節ではない）も。
+#[test]
+fn groups_starting_at_other_templates_draw_the_same() {
+    let inner = "<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"60\" height=\"60\"><rect x=\"5\" y=\"5\" width=\"40\" height=\"30\" fill=\"#fff\"/><circle cx=\"30\" cy=\"30\" r=\"12\" fill=\"#888\"/></mask>";
+    let clip = "<clipPath id=\"c\"><rect x=\"8\" y=\"8\" width=\"45\" height=\"45\"/></clipPath>";
+    // 図形の組：(群の中の図形, 群のあとに置く図形)。2 つ目は図形が 1 つだけの群（型紙は群のあとの図形が参照する）
+    let shape_sets = [
+        (
+            "<rect x=\"2\" y=\"2\" width=\"50\" height=\"40\" fill=\"#06c\"/><circle cx=\"40\" cy=\"40\" r=\"18\" fill=\"#c30\" mask=\"url(#m)\"/>",
+            "",
+        ),
+        (
+            "<rect x=\"2\" y=\"2\" width=\"50\" height=\"40\" fill=\"#06c\"/>",
+            "<circle cx=\"40\" cy=\"45\" r=\"14\" fill=\"#c30\" mask=\"url(#m)\"/>",
+        ),
+    ];
+    // 群の属性（頭に型紙を入れる群）
+    let groups = [
+        "opacity=\".5\"",
+        "clip-path=\"url(#c)\"",
+        "opacity=\".7\" clip-path=\"url(#c)\"",
+        "filter=\"blur(1px)\"",
+        "mask=\"url(#m)\"",
+        "style=\"mix-blend-mode:multiply\"",
+        "style=\"isolation:isolate\" opacity=\".9\"",
+    ];
+    // 群の形：`{T}` は型紙を置く所、`{S}` は図形
+    let forms = [
+        // 群の頭に型紙
+        "<g {A}>{T}{S}</g>",
+        // 入れ子の群の頭に型紙（2 つの群が同じ位置で始まる）
+        "<g {A}><g opacity=\".8\">{T}{S}</g><rect x=\"50\" y=\"50\" width=\"20\" height=\"20\" fill=\"#090\"/></g>",
+        // 中身が型紙だけの群のあとに図形
+        "<g {A}>{T}</g>{S}",
+        // 図形のあとに、型紙から始まる群
+        "<rect width=\"30\" height=\"70\" fill=\"#fc0\"/><g {A}>{T}{S}</g>",
+        // 型紙が間に入る
+        "<g {A}><rect width=\"30\" height=\"70\" fill=\"#fc0\"/>{T}{S}</g>",
+    ];
+    // 文脈：`{X}` に群の形を置く。`{D}` は外へ出した型紙の置き場
+    let contexts = [
+        "{D}{X}",
+        "{D}<mask id=\"o\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"#777\"/>{X}</mask><rect width=\"100\" height=\"100\" fill=\"#333\" mask=\"url(#o)\"/><rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" fill=\"#a0a\" opacity=\".5\" mask=\"url(#o)\"/>",
+        "{D}<pattern id=\"o\" width=\"80\" height=\"80\" patternUnits=\"userSpaceOnUse\">{X}</pattern><rect width=\"100\" height=\"100\" fill=\"url(#o)\"/><circle cx=\"50\" cy=\"50\" r=\"30\" fill=\"url(#o)\" opacity=\".6\"/>",
+        "{D}<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\"><feImage href=\"#o\"/></filter><defs><g id=\"o\">{X}</g></defs><rect width=\"100\" height=\"100\" filter=\"url(#f)\"/>",
+        "{D}<marker id=\"o\" markerWidth=\"80\" markerHeight=\"80\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\">{X}</marker><path d=\"M10 10 L60 20 L20 60\" fill=\"none\" stroke=\"#000\" marker-start=\"url(#o)\" marker-mid=\"url(#o)\"/>",
+        "{D}<symbol id=\"o\" viewBox=\"0 0 100 100\">{X}</symbol><use href=\"#o\" width=\"80\" height=\"80\"/><use href=\"#o\" x=\"20\" y=\"20\" width=\"60\" height=\"60\" opacity=\".5\"/>",
+        "{D}<defs><g id=\"o\">{X}</g></defs><use href=\"#o\"/><use href=\"#o\" x=\"10\" y=\"15\" opacity=\".5\"/>",
+    ];
+    let mut differ = 0;
+    for ctx in contexts {
+        for form in forms {
+            for attr in groups {
+                for (shapes, after) in shape_sets {
+                    let with = |nested: bool| {
+                        let (t, d) = if nested { (inner, String::new()) } else { ("", inner.to_string()) };
+                        let x = form.replace("{A}", attr).replace("{T}", t).replace("{S}", shapes);
+                        svg(&ctx.replace("{D}", &format!("{clip}{d}")).replace("{X}", &format!("{x}{after}")))
+                    };
+                    let (a, b) = (pixels(&with(true)), pixels(&with(false)));
+                    assert!(a == b, "{ctx} {form} {attr} {shapes}");
+                    // 何か描いている（空の絵どうしを比べていない）
+                    differ += usize::from(a.iter().any(|&v| v != 0));
+                }
+            }
+        }
+    }
+    assert_eq!(differ, contexts.len() * forms.len() * groups.len() * shape_sets.len());
+}
+
+/// 描く木の表示の並びの、命令の種類の列。
+fn main_op_kinds(src: &str) -> Vec<u8> {
+    let t = build(src).unwrap();
+    t.ops.as_slice()[..t.main_ops as usize].iter().map(|o| o.kind).collect()
+}
+
+/// 持ち主の同じ節を持たない層の群（中身が型紙だけの入れ子の svg の、表示の領域の切り取りの群）は、群の始まりの位置で開く：
+/// 外の群を下ろす前（範囲をなめていた歩きと同じ並び。次の節の位置まで待つと、外の群を下ろしたあとになる：画素は同じでも
+/// 表示の並びが変わる。ADR-211）。
+#[test]
+fn groups_without_own_nodes_open_at_their_start() {
+    use crate::tree::{
+        OP_CLIP_BEGIN as CB, OP_CLIP_PAINT as CP, OP_CLIP_POP as CO, OP_CLIP_SET as CS, OP_MASK_BEGIN as MB,
+        OP_MASK_END as ME, OP_PAINT as PA, OP_POP as PO, OP_PUSH as PU,
+    };
+    let kinds = main_op_kinds(&svg(
+        "<g opacity=\".5\"><rect width=\"40\" height=\"40\"/><rect width=\"30\" height=\"30\" fill=\"#c63\"/><svg width=\"20\" height=\"20\"><mask id=\"m\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></mask></svg></g><rect width=\"50\" height=\"50\" mask=\"url(#m)\"/>",
+    ));
+    // 不透明度の群（図形 2 つ・中身のない svg の切り取りの群）、mask つきの rect の層
+    assert_eq!(kinds, [PU, PA, PA, CB, CP, CS, CO, PO, PU, PA, MB, PA, ME, PO]);
+}
+
+/// 描かない型紙（外接矩形の幅か高さが 0 の要素に掛けた objectBoundingBox の中身）の並びは、何も見ずに終わる：並びの終わりを
+/// 型紙の始まりにする（並びは鎖の頭から始まり、鎖の頭は型紙の範囲の内。ADR-211）。節の写しも作らない。
+#[test]
+fn skipped_templates_emit_nothing() {
+    use crate::tree::{OP_MASK_BEGIN as MB, OP_MASK_END as ME, OP_PAINT as PA, OP_POP as PO, OP_PUSH as PU};
+    let src = svg(
+        "<mask id=\"m\" maskContentUnits=\"objectBoundingBox\"><rect width=\"1\" height=\"1\" fill=\"#fff\"/><g opacity=\".5\"><rect width=\".5\" height=\".5\" fill=\"#fff\"/></g></mask><line x1=\"0\" y1=\"10\" x2=\"50\" y2=\"10\" stroke=\"#000\" stroke-width=\"4\" mask=\"url(#m)\"/><rect y=\"30\" width=\"50\" height=\"50\" mask=\"url(#m)\"/>",
+    );
+    // 高さ 0 の line の mask は中身なし、rect の mask は中身 2 つ（不透明度の群は α に畳む）
+    assert_eq!(main_op_kinds(&src), [PU, PA, MB, ME, PO, PU, PA, MB, PA, PA, ME, PO]);
+    // 節：mask の中身 2 つ・line・rect・rect の mask の写し 2 つ
+    assert_eq!(build(&src).unwrap().nodes.len(), 6);
 }

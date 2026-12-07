@@ -72,6 +72,8 @@ pub(crate) const MASK_BYTES: u64 = 88;
 pub(crate) const SHAPE_REC_BYTES: u64 = 328;
 /// 平らにする段の仕事 1 つ（`tree::flat::Task`）の大きさ
 pub(crate) const TASK_BYTES: u64 = 120;
+/// 平らにする段の持ち主ごとの節と群の鎖の欄 1 つ（節か群の番号。`tree::flat::Links`。ADR-211）の大きさ
+pub(crate) const LINK_BYTES: u64 = 4;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -1370,6 +1372,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     // 平らにする段の仕事の積み上げ（入れ子の段・型紙の入れ子ごとに 8 つまで：節の並びの続き・層を下ろす・mask・clip・filter
     // の層を下ろす続き・feImage の層の続き・その終わりの印と、中身の節の並び。M4 の単位 E1c）
     let tasks = frames.saturating_add(templates).saturating_mul(8);
+    // 平らにする段の鎖の持ち主の数（描く木と型紙。ADR-211）
+    let owners = templates.saturating_add(1);
     // 開いた要素の積み上げ：段ごとに 1 つと、表示の領域の切り取りの群（群の内）と、marker の型紙の根の上の marker の群（型紙の内）
     // （C6 の 2 回目のレビュー）
     let opens = frames.saturating_add(groups).saturating_add(templates);
@@ -1414,13 +1418,22 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(effects.saturating_mul(cost::search(groups).saturating_add(cost::OP_STEP.saturating_mul(8))))
         // filter の並びの歩き（上限。効果ごとに 4 歩まで：層を積む歩きと下ろす歩きが 1 歩ずつ、使いを後ろからなめる 1 歩、畳みの
         // 確かめと下ろす仕事の取り出しで 1 歩。下ろす仕事は群ごとに 1 つ。M4 の単位 E1d。ADR-210 (5)(a)）と、使いごとの
-        // feImage の層（続きと終わりの印と中身の並びを積み、群の表を引く。M4 の単位 E1c）
+        // feImage の層（続きと終わりの印と中身の並びを積む。群の表を引く分は、節の並びを鎖の頭から始めるようにしてからは
+        // 払わない：上限に残す。M4 の単位 E1c・ADR-211）
         .saturating_add(filter_fx.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         .saturating_add(
             image_layers.saturating_mul(cost::search(groups).saturating_add(cost::OP_STEP.saturating_mul(8))),
         )
         .saturating_add(grow_work(tasks, TASK_BYTES))
         .saturating_add(grow_work(frames, 4))
+        // 持ち主ごとの節と群の鎖（平らにする段が節と群を後ろから 1 度ずつなめて作る：節ごとの次の節、群ごとの次の群と群の
+        // 始まり以後の最初の節、持ち主ごとの節と群の頭。5 つの表を取って埋める。節の並びはこの鎖でたどるので、参照ごとの
+        // 手間は持ち主の同じ節と群の数だけ：上の節・群・表示の並び・効果ごとの手間の内。ADR-211）
+        .saturating_add(shapes.saturating_add(groups).saturating_mul(cost::OP_STEP))
+        .saturating_add(cost::fill(shapes.saturating_mul(LINK_BYTES)))
+        .saturating_add(cost::fill(groups.saturating_mul(LINK_BYTES)).saturating_mul(2))
+        .saturating_add(cost::fill(owners.saturating_mul(LINK_BYTES)).saturating_mul(2))
+        .saturating_add(cost::ALLOC_STEP.saturating_add(cost::OP_STEP).saturating_mul(5))
         .saturating_add(cost::fill(templates.saturating_mul(4)))
         // clip の型紙ごとの型：型紙ごとに 4 つの手順と、鎖の一時の置き場（ADR-125）
         .saturating_add(templates.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(cost::copy(4))))
@@ -1560,6 +1573,13 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(grow_bytes(opens, OPEN_BYTES))
         .saturating_add(grow_bytes(tasks, TASK_BYTES))
         .saturating_add(grow_bytes(frames, 4))
+        // 持ち主ごとの節と群の鎖（節ごとに 1 つ、群ごとに 2 つ、持ち主ごとに 2 つ。ADR-211）
+        .saturating_add(
+            shapes
+                .saturating_add(groups.saturating_mul(2))
+                .saturating_add(owners.saturating_mul(2))
+                .saturating_mul(LINK_BYTES),
+        )
         .saturating_add(templates.saturating_mul(5))
         .saturating_add(grow_bytes(templates, 4))
         // feImage の参照先の表とその型紙の番号（M4 の単位 C2）

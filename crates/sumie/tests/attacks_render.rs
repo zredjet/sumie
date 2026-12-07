@@ -203,6 +203,67 @@ fn shared_fine_hatch_is_drawn() {
     assert_eq!(run("fine-hatch", &fine), BLANK);
 }
 
+// ---- 入れ子の型紙（ADR-211） ----
+
+/// 型紙の範囲の間にほかの型紙の節と群が入る形（`n` は入れ子の深さ・並びの数・参照の数）：
+/// - `deep`：mask の中の群の中に次の mask。どの mask も 1 度ずつ参照する
+/// - `wide`：mask の中の defs に `n` 個の mask（どれも参照する）。外の mask を `n` 度参照する
+/// - `groups`：`n` 段の不透明度の群のいちばん中に mask。その mask を `n` 度参照する
+/// - `empty`：mask だけを持つ不透明度の群を `n` 個並べたあとの mask を `n` 度参照する
+fn nested_templates(kind: &str, n: usize) -> String {
+    let rect = |w: u32, extra: &str| format!(r#"<rect width="{w}" height="5" {extra}/>"#);
+    let masked = |id: &str| rect(3, &format!(r#"mask="url(#{id})""#));
+    let each = |f: &dyn Fn(usize) -> String| -> String { (0..n).map(f).collect() };
+    let body = match kind {
+        "deep" => {
+            let mut body = String::new();
+            for k in 0..n {
+                body = format!(
+                    r##"<g opacity=".5"><mask id="t{k}" width="1" height="1">{body}</mask>{}{}</g>"##,
+                    rect(5, r##"fill="#c63""##),
+                    rect(4, "")
+                );
+            }
+            format!("{body}{}", each(&|k| masked(&format!("t{k}"))))
+        }
+        "wide" => format!(
+            r#"<mask id="T"><defs>{}</defs>{}</mask>{}{}"#,
+            each(&|k| format!(r#"<mask id="m{k}">{}</mask>"#, rect(5, ""))),
+            rect(9, r##"fill="#fff""##),
+            each(&|k| masked(&format!("m{k}"))),
+            each(&|_| masked("T"))
+        ),
+        "groups" => format!(
+            r#"{}<mask id="T">{}</mask>{}{}{}"#,
+            r#"<g opacity=".9">"#.repeat(n),
+            rect(9, r##"fill="#fff""##),
+            rect(1, ""),
+            format!("{}</g>", rect(2, "")).repeat(n),
+            each(&|_| masked("T"))
+        ),
+        _ => format!(
+            r#"{}<mask id="T">{}</mask>{}{}"#,
+            each(&|k| format!(r#"<g opacity=".5"><mask id="e{k}"/></g>"#)),
+            rect(9, r##"fill="#fff""##),
+            each(&|k| masked(&format!("e{k}"))),
+            each(&|_| masked("T"))
+        ),
+    };
+    svg(16, &body)
+}
+
+/// 入れ子の型紙は、どの段も見積もりの内で描く（木を作る段は型紙の節の並びを参照ごとに、持ち主の同じ節と群だけを鎖で
+/// たどる。範囲をなめていたときは、間に入った型紙の数 × 参照の数の手間で見積もりを超え、木を作る段が自分の見積もりの
+/// 上限で断った：この形では深さ 332 から、defs の中の並びは 204 個から、中身が型紙だけの群は 6,961 個から。ADR-211）。
+/// `groups`（同じ位置で始まる外の群）は、範囲をなめていたときも深さの上限 1,024 の内では見積もりの内だった：群の始まり
+/// だけの位置を通る並びが、小さいスタックで描く段まで通ることを見る。
+#[test]
+fn nested_templates_are_drawn_within_estimates() {
+    for (kind, n) in [("deep", 480), ("wide", 400), ("wide", 3000), ("groups", 480), ("empty", 12_000)] {
+        assert_eq!(run(&format!("{kind} {n}"), &nested_templates(kind, n)), DRAWN, "{kind} {n}");
+    }
+}
+
 // ---- 参照ごとの描き直し（Kura：redrawn_points_are_charged_per_reference） ----
 
 /// タイルいっぱいの曲線（4,000 本の 3 次曲線）を、pattern・clipPath・mask（userSpaceOnUse）に入れて `refs` 回参照する。
