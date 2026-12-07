@@ -585,3 +585,56 @@ fn source_shadows_are_near_chrome() {
     }
     assert!(bad.is_empty(), "Chrome から離れた：\n{}", bad.join("\n"));
 }
+
+/// 描く先の σ が両方の軸とも 0.03 未満のぼかしと feDropShadow は素通し（Chrome 158 と同じ。ユーザーの判断。ADR-207 (22)・
+/// ADR-208 (8)）：0・負と同じ絵で、0.03 からぼかす。拡大・縮小の下は描く先の σ で見る。片方の軸だけ境の未満のぼかしと
+/// feDropShadow がはみ出すタイルを読む形は Chrome と画素まで同じ（境の未満の軸は何も折り返さないタイルの決めの境を広げない）。
+#[test]
+fn small_sigmas_pass_through() {
+    let src = ramp();
+    let doc = |space: &str, tf: &str, b: &str| {
+        draw(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"4\"><defs><filter id=\"f\" x=\"-0.1\" y=\"-0.5\" width=\"1.2\" height=\"2\" color-interpolation-filters=\"{space}\">{}</filter></defs><g transform=\"{tf}\"><g filter=\"url(#f)\">{src}</g></g></svg>",
+            body(b)
+        ))
+        .0
+    };
+    let blur = |sd: &str| format!("<feGaussianBlur stdDeviation=\"{sd}\"/>");
+    let shadow = |sd: &str| {
+        format!(
+            "{{ma}}<feDropShadow dx=\"2\" dy=\"1\" stdDeviation=\"{sd}\" flood-color=\"rgb(20,40,220)\" flood-opacity=\"0.7\"/>"
+        )
+    };
+    // （変形、素通しになる σ、ぼかす σ）
+    let cases: [(&str, &[&str], &[&str]); 3] = [
+        (
+            "translate(0 0)",
+            &["0.01", "0.02", "0.0299", "0.01 0", "0 0.02", "-1 0.02"],
+            &["0.03", "0.031", "0.02 0.05", "0.05 0.02"],
+        ),
+        ("scale(2)", &["0.012"], &["0.015"]),
+        ("scale(0.5)", &["0.04", "0.05"], &["0.07"]),
+    ];
+    for space in ["linearRGB", "sRGB"] {
+        for (tf, pass, blurred) in cases {
+            for (k, make) in [&blur as &dyn Fn(&str) -> String, &shadow].into_iter().enumerate() {
+                let zero = doc(space, tf, &make("0"));
+                for sd in pass {
+                    assert!(doc(space, tf, &make(sd)) == zero, "{space} {tf} {}：素通しでない", make(sd));
+                }
+                // sRGB の小さな σ のぼかしは箱の幅が 0 で、8 ビットに置いても絵が変わらない
+                if k == 0 && space == "sRGB" {
+                    continue;
+                }
+                for sd in blurred {
+                    assert!(doc(space, tf, &make(sd)) != zero, "{space} {tf} {}：ぼかさない", make(sd));
+                }
+            }
+        }
+    }
+    // 片方の軸だけ境の未満の σ は、何も折り返さないタイルを決める Chrome の境を広げない（7 回目のレビュー）
+    for (d, want) in data::TILE_BOUND_SMALL {
+        let (worst, n) = spread(&mid_line(d), want);
+        assert!(worst == 0, "{d}：Chrome と違う（最大 {worst}・{n} 成分）");
+    }
+}

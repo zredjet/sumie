@@ -18,7 +18,7 @@
 //!   空間の乗算済み 8 ビット。連鎖でない値は読む所（ぼかし・feMerge・最後の写し）で読み手の色の空間の乗算済み 8 ビットに
 //!   1 度だけ丸め（feMerge の 2 つ目からの入りで
 //!   空間を直す値は、f32 の変換の段で直して丸めない。ADR-207 (6)）、連鎖は f32 を 8 ビットに置く。feMerge は層ごとに 8 ビットに
-//!   置き直す。2 つの入りと σ が 0 の影は、Chrome と同じく入りの値で 8 ビット（lowp）と f32（highp）の道を選び、
+//!   置き直す。2 つの入りと σ が素通しの境の未満の影は、Chrome と同じく入りの値で 8 ビット（lowp）と f32（highp）の道を選び、
 //!   決まった色・色の段の読み手の側で折り返すタイルを通した値・透明を塗る連鎖が元の素通しの影は元の画素ごとの影を 16 段の
 //!   重みで引く。空間の違う値を通すだけのプリミティブを通った値は空間を直す値として読む（ADR-208 (1)(2)）
 //! - ぼかし（ADR-198 (2)）：軸ごとに 3 つの箱の整数の走る和を 1 度だけ丸める（x を先、y を後）。d < 256 は固定小数点の式、
@@ -90,6 +90,10 @@ pub(crate) const SHADOW_RAW: u32 = 1;
 
 /// σ の頭打ち（描く座標系の画素。版に入る定数。ADR-198 (2)）。
 pub(crate) const MAX_SIGMA: f64 = 532.0;
+
+/// ぼかしを素通しにする σ の境（局所の面の画素。版に入る定数）：feGaussianBlur（CSS の blur() も）と feDropShadow は、σ が
+/// 両方の軸ともこれ未満ならぼかさない（Chrome 158 と同じ。ユーザーの判断。ADR-207 (22)・ADR-208 (8)）。
+pub(crate) const MIN_SIGMA: f64 = 0.03;
 
 /// 色の段の連鎖の深さの上限（版に入る定数。ADR-207 (13)）：この深さに達した色の段は値を区画に置き（自分の空間の乗算済み
 /// 8 ビット）、次の段はそれを元に新しい連鎖を始める。1 画素の連鎖の手間（およそ 228 + 308 × 段の数。局所の面の写しは 4 画素）
@@ -342,9 +346,13 @@ fn box_d(s: f64) -> u32 {
     if d > 0.0 { d as u32 } else { 0 }
 }
 
-/// σ（描く座標系の画素）のぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（σ は [`MAX_SIGMA`] で頭打ち。Chrome 158 で σ 0.25〜3 を
-/// 照らした境。M4 の単位 E1b の 6 回目のレビュー）。
+/// σ（描く座標系の画素）のぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（σ は [`MAX_SIGMA`] で頭打ち。素通しの境 [`MIN_SIGMA`] 未満の
+/// 軸は 0。Chrome 158 で σ 0.25〜3 と、片方の軸だけ 0.01〜0.0299・0.03〜0.2 を照らした境。M4 の単位 E1b の 6 回目・7 回目の
+/// レビュー）。
 fn bound3(s: f64) -> u32 {
+    if s < MIN_SIGMA {
+        return 0;
+    }
     let v = (crate::math::min(s, MAX_SIGMA) * 3.0).ceil();
     if v > 0.0 { v as u32 } else { 0 }
 }
@@ -672,9 +680,10 @@ pub(crate) fn geometry(
                     q.aux = d.prims[0].saturating_add(k);
                 }
                 P_BLUR => {
-                    // 文法が壊れていれば入力のまま。負の軸は 0。両方 0 なら入力のまま（ADR-198 (2)）
+                    // 文法が壊れていれば入力のまま。負の軸は 0。両方の軸とも素通しの境 [`MIN_SIGMA`] 未満（0 を含む）なら入力の
+                    // まま（ADR-198 (2)・ADR-207 (22)）
                     let (gx, gy) = (sig(num(0), ux, sx), sig(num(1), uy, sy));
-                    if p.bad & 1 != 0 || !(gx > 0.0 || gy > 0.0) || ins.len() != 1 {
+                    if p.bad & 1 != 0 || !(gx >= MIN_SIGMA || gy >= MIN_SIGMA) || ins.len() != 1 {
                         q.kind = if ins.len() == 1 { K_SHIFT } else { K_EMPTY };
                     } else {
                         q.kind = K_BLUR;
@@ -706,8 +715,9 @@ pub(crate) fn geometry(
                     q.tile = t.map_or(PixelBox::EMPTY, |u| to_px_in(u, m));
                     q.spill = u8::from(!contains(&fr, &q.tile));
                 }
-                // feDropShadow：計画の 3 つのプリミティブに広げる（入力のぼかし（限りなし）・影（限りなし）・影と入力の
-                // feMerge（feDropShadow の部分領域）。壊れた stdDeviation・dx・dy は既定の値のまま。M4 の単位 E1b）
+                // feDropShadow：計画の 3 つのプリミティブに広げる（入力のぼかし（限りなし。σ が両方の軸とも [`MIN_SIGMA`] 未満なら
+                // 素通し）・影（限りなし）・影と入力の feMerge（feDropShadow の部分領域）。壊れた stdDeviation・dx・dy は既定の値の
+                // まま。M4 の単位 E1b）
                 P_DROP_SHADOW if ins.len() == 1 => {
                     let orig = inputs.get(in_at as usize).copied().unwrap_or(IN_SOURCE_GRAPHIC);
                     let (gx, gy) = (sig(num(2), ux, sx), sig(num(3), uy, sy));
@@ -715,7 +725,7 @@ pub(crate) fn geometry(
                     b.inputs = [in_at, 1];
                     b.linear = p.linear;
                     b.sub = GEOM;
-                    if gx > 0.0 || gy > 0.0 {
+                    if gx >= MIN_SIGMA || gy >= MIN_SIGMA {
                         b.kind = K_BLUR;
                         b.d = [box_d(gx), box_d(gy)];
                         b.r3 = [bound3(gx), bound3(gy)];
@@ -2262,7 +2272,7 @@ fn shadow_prim(
     // feDropShadow の影（M4 の単位 E1b）：ぼかした入りの α を端数のずらしで双線形に引き、影の色を掛けて置く。Chrome と
     // 同じく、入りが 8 ビットのまま読める値（ぼかしの結果・sRGB の SourceGraphic など）なら α を 8 ビットに丸めて 8 ビットの
     // 色を掛け（lowp）、色の段の連鎖・色の段の読み手の側で折り返すタイルを通した値・SourceAlpha・空間を直す値（空間の違う値を
-    // 通すだけのプリミティブを通った値を含む。σ が 0 の影の入り）なら丸めない
+    // 通すだけのプリミティブを通った値を含む。σ が素通しの境の未満の影の入り）なら丸めない
     // α に丸めない色を掛ける（highp。2 つの入りを重ねるものと同じ見分け）
     let (view, out) = split_slots(slots, p.slot, sb);
     budget.spend(reader_walk(env.prims, first).saturating_add(cost::FILTER_CONVERT))?;
