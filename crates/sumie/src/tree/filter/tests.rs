@@ -374,7 +374,7 @@ fn css_functions() {
         },
     ];
     for f in &fns {
-        push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
+        push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
     }
     let d = set.defs.as_slice()[def as usize];
     assert_eq!((d.kind, d.node, d.prims), (FILTER_CSS, NONE, [0, 7]));
@@ -467,7 +467,7 @@ fn css_function_nums_match_estimate() {
     let red = Color { r: 255.0, g: 0.0, b: 0.0, a: 1.0 };
     for (name, f) in &cases {
         let before = set.prims.len();
-        push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
+        push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
         let p = set.prims.as_slice()[before];
         let want = css_fn_nums(name);
         assert!(u64::from(p.nums[1]) <= want, "{}", String::from_utf8_lossy(name));
@@ -566,7 +566,7 @@ fn filter_shape_bounds_mutated_values() {
             let Some(n) = n else { continue };
             read += 1;
             for f in &fns {
-                push_css(&mut set, def, f, 0, red, (10.0, 12.0), &base, &b).unwrap();
+                push_css(&mut set, def, f, red, (10.0, 12.0), &base, &b).unwrap();
             }
             let text = String::from_utf8_lossy(&v);
             assert!(n as u64 <= shape.0, "項：{text}");

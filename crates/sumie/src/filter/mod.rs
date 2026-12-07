@@ -31,11 +31,11 @@ use crate::geom::Transform;
 use crate::geom::flatten::BOX;
 use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
+use crate::tree::Tree;
 use crate::tree::filter::{
     FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
     P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_OFFSET, P_TILE, UNITS_OBB, Units,
 };
-use crate::tree::{FilterUse, Tree};
 
 pub(crate) mod color;
 
@@ -207,13 +207,14 @@ pub(crate) struct PlanPrim {
     /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）。[`K_MIX`] は演算
     /// （[`MIX_OVER`] など）、[`K_MERGE`] は feDropShadow の重ねなら [`MERGE_SHADOW`]。feImage は木のプリミティブの番号
     /// （[`K_ELEMENT`] はそのまま：`OP_IMAGE_BEGIN` の `a` と照らす。[`K_RASTER`] は計画の FE から計画の塗りの表の番号。
-    /// M4 の単位 E1c）
+    /// M4 の単位 E1c）。連鎖の続く url の filter の SourceAlpha を作る色の段は、幾何の間 [`ALPHA_OP`]（M4 の単位 E1d）
     pub(crate) aux: u32,
     /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
     pub(crate) bsrc: u32,
     pub(crate) vdepth: u32,
-    /// 幾何の間だけ：区間（型紙の本体か末に畳んだ CSS）の頭から k 番目のプリミティブが、木の k 番のプリミティブの結果の番号
-    /// （filter の頭から）を持つ（feDropShadow は計画の 3 つのプリミティブに広げるので、木の番号と計画の番号がずれる）
+    /// 幾何の間だけ：区間（連鎖の 1 つの型紙。[`crate::tree::FilterUse`]）の頭から k 番目のプリミティブが、木の k 番の
+    /// プリミティブの結果の番号（filter の層の頭から）を持つ（feDropShadow は計画の 3 つのプリミティブに広げ、続く url の
+    /// filter の SourceAlpha の段も足すので、木の番号と計画の番号がずれる）
     pub(crate) res: u32,
     /// 色の段の連鎖を 1 画素読む手間（元を読み、段を当てる。読み手の空間への変換と置く分は別）
     pub(crate) vcost: u64,
@@ -480,17 +481,21 @@ fn to_px_round(r: [f64; 4], m: &Transform) -> PixelBox {
     norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
 }
 
-/// 使いのプリミティブ `prims`（後ろ向きの要る範囲 `needs`）から、木のプリミティブ `a` の要素を指す feImage を探し、その層の
-/// 上限（部分領域（見える矩形で切ってある）∩ 要る範囲：[`zones`] の区域の上限と同じ）と、使いの頭からの番号を返す（なければ
-/// 空と u32::MAX：層に何も描かない）。プリミティブ 1 つに 1 歩を払う（M4 の単位 E1c）。
+/// 層のプリミティブ `prims`（後ろ向きの要る範囲 `needs`）の `from` 番目から、木のプリミティブ `a` の要素を指す feImage を探し、
+/// その層の上限（部分領域（見える矩形で切ってある）∩ 要る範囲：[`zones`] の区域の上限と同じ）と、層の頭からの番号を返す
+/// （なければ空と u32::MAX：層に何も描かない）。平らにする段は feImage の層を区間の順・プリミティブの順に並べるので、呼び手は
+/// 見つけた番号の次を次の `from` にする（同じ型紙を 2 度使う連鎖では、同じ木のプリミティブが区間ごとに現れる。同じ要素の
+/// 区間は外接矩形と表示の領域が同じなので、層を作るかの決めも同じ。M4 の単位 E1d）。プリミティブ 1 つに 1 歩を払う（M4 の
+/// 単位 E1c）。
 pub(crate) fn image_zone(
     prims: &[PlanPrim],
     needs: &[PixelBox],
     a: u32,
+    from: u32,
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, u32), Error> {
     let mut pay = Payer::new(budget, prims.len() as u64, cost::OP_STEP);
-    for (j, (p, need)) in prims.iter().zip(needs).enumerate() {
+    for (j, (p, need)) in prims.iter().zip(needs).enumerate().skip(from as usize) {
         pay.step()?;
         if p.kind == K_ELEMENT && p.aux == a {
             return Ok((meet(p.sub, *need), u32::try_from(j).unwrap_or(u32::MAX)));
@@ -559,86 +564,96 @@ fn align_frac(i: u8) -> (f64, f64) {
 // ---------------------------------------------------------------------------------------------------------------------
 // 幾何（計画と見積もり）
 
-/// filter の使い `fuse` の幾何：filter の領域（画素）を返し、プリミティブを `prims` に、入力を `inputs` に足す（入力の範囲は
-/// `inputs` の中の位置）。`m` は利用者の座標 → 描く座標系の画素の軸に平行な変形。領域が空なら何も足さずに空を返す。
+/// 連鎖の続く url の filter の SourceAlpha（前の区間の結果の α）を作る色の段の番号（[`PlanPrim::aux`]。木のプリミティブの番号で
+/// ない：[`color::build_op`] が α だけを残す行列にする。M4 の単位 E1d。ADR-210 (1)）。
+pub(crate) const ALPHA_OP: u32 = u32::MAX;
+
+/// filter の層（頭の使い `fuse` と、続く区間の使い：[`crate::tree::FilterUse::segs`]）の幾何：最後の url の filter の区間の領域
+/// （画素。url の filter の区間がなければ限りなし）を返し、プリミティブを `prims` に、入力を `inputs` に足す（入力の範囲は
+/// `inputs` の中の位置）。`m` は利用者の座標 → 描く座標系の画素の軸に平行な変形。区間が 1 つだけで領域が空なら何も足さずに空を
+/// 返す。
+///
+/// 区間は並びの順に 1 つの連鎖にする（Chrome 158 と同じ。M4 の単位 E1d。ADR-210 (1)）：
+/// - url の filter の区間：領域と既定の部分領域（と feTile が標準の入りを読むときのタイル）は自分の型紙のもの（要素の外接矩形
+///   から。前の区間の結果の箱ではない）。SourceGraphic は前の区間の結果（最初の区間は中身。前の区間の領域で切ってあり、
+///   自分の領域では切らない）、SourceAlpha は前の区間の結果の α（[`ALPHA_OP`] の色の段を区間の頭に足す。前に url の filter の
+///   区間がなければ中身の α：頭に畳んだ CSS の色の関数は α を変えないか、型紙が SourceAlpha を読まない。ADR-207 (8)）
+/// - CSS の型紙の区間：前の区間の結果の続き。部分領域は限りなし（ぼかしは url の filter の領域の外へも広がる）。色の空間は、
+///   いちばん近い前の url の filter の区間の結果の空間（最後のプリミティブの空間。feFlood は sRGB）で、なければ sRGB（Chrome と
+///   同じ。ADR-207 (17)。平らにする段が飛ばした url の filter は空間を変えない：ADR-210 (3)）
 pub(crate) fn geometry(
     tree: &Tree,
-    fuse: &FilterUse,
+    fuse: u32,
     m: &Transform,
     prims: &mut MVec<'_, PlanPrim>,
     inputs: &mut MVec<'_, u32>,
     budget: &Budget<'_>,
 ) -> Result<PixelBox, Error> {
     budget.spend(cost::FILTER_PRIM)?;
-    let Some(def) = tree.filters.as_slice().get(fuse.def as usize).copied() else { return Ok(PixelBox::EMPTY) };
+    let uses = tree.fuses.as_slice();
+    let Some(head) = uses.get(fuse as usize).copied() else { return Ok(PixelBox::EMPTY) };
     let finite = m.a.is_finite() && m.d.is_finite() && m.e.is_finite() && m.f.is_finite();
     if !finite || m.a == 0.0 || m.d == 0.0 {
-        return Ok(PixelBox::EMPTY);
-    }
-    // 外接矩形（objectBoundingBox。幅か高さが 0 なら使えない）と表示の領域（userSpaceOnUse の %）で単位を解く
-    let un = Units::new(fuse.bbox, fuse.vp, fuse.vp_known != 0);
-    let (bw, bh) = un.obb_size();
-    let css = def.kind == FILTER_CSS;
-    // filter の領域（CSS の関数だけの filter は限りなし。ADR-198 (4)(b)）
-    let (fr, fr_user) = if css {
-        (GEOM, [0.0; 4])
-    } else {
-        let Some(u) = un.region(&def) else { return Ok(PixelBox::EMPTY) };
-        (to_px(u, m), u)
-    };
-    if fr.is_empty() {
         return Ok(PixelBox::EMPTY);
     }
     let all_prims = tree.prims.as_slice();
     let all_inputs = tree.prim_inputs.as_slice();
     let all_nums = tree.prim_nums.as_slice();
-    // 畳んだ CSS の色の関数（[`FilterUse::pre`]）：SourceGraphic の上の色の段の連鎖にして頭に並べ、url の型紙の SourceGraphic を
-    // その最後に、前のプリミティブの番号をその数だけ後ろへ読み替える（SourceAlpha は畳む条件で変わらない。ADR-207 (8)）
-    let mut npre = 0u32;
-    if let Some(pd) = tree.filters.as_slice().get(fuse.pre as usize).filter(|pd| !css && pd.kind == FILTER_CSS) {
-        for k in 0..pd.prims[1] {
-            budget.spend(cost::FILTER_PRIM)?;
-            let g = pd.prims[0].saturating_add(k);
-            let Some(p) = all_prims.get(g as usize).copied() else { break };
-            if p.kind != P_COLOR_MATRIX {
-                break;
+    let start = prims.len();
+    let (sx, sy) = (m.a, m.d);
+    // 番号は連鎖の頭から（u32 に入る：プリミティブの数は容量の内）
+    let rel = |at: usize| u32::try_from(at.saturating_sub(start)).unwrap_or(NO_SLOT);
+    // 区間の数（頭でない使いを渡されたら、その 1 つだけ）。どの区間もプリミティブを 1 つ以上持つ（プリミティブのない型紙は、
+    // 並びが url 1 つだけのときだけ使いになる）ので、輪の歩みはプリミティブの払いの内
+    let segs = head.segs.max(1);
+    let mut region = GEOM;
+    // 今までの区間の結果の色の空間（1 なら linearRGB）と、url の filter の区間があったか
+    let mut sp = 0u8;
+    let mut had_url = false;
+    for s in 0..segs {
+        let Some(fu) = uses.get(fuse.saturating_add(s) as usize).copied() else { break };
+        let Some(d) = tree.filters.as_slice().get(fu.def as usize).copied() else { break };
+        let def = d;
+        // 外接矩形（objectBoundingBox。幅か高さが 0 なら使えない）と表示の領域（userSpaceOnUse の %）で単位を解く
+        let un = Units::new(fu.bbox, fu.vp, fu.vp_known != 0);
+        let (bw, bh) = un.obb_size();
+        let css = d.kind == FILTER_CSS;
+        // filter の領域（CSS の関数だけの型紙は限りなし。ADR-198 (4)(b)）。領域が解けない url の filter：並びが url 1 つだけなら
+        // 要素を描かない。2 つ以上の並びでは平らにする段が除いた（来ない。来ても飛ばす：ADR-210 (3)）
+        let (fr, fr_user) = if css {
+            (GEOM, [0.0; 4])
+        } else {
+            match un.region(&def) {
+                Some(u) => (to_px(u, m), u),
+                None if segs == 1 => return Ok(PixelBox::EMPTY),
+                None => continue,
             }
+        };
+        if fr.is_empty() && segs == 1 {
+            return Ok(PixelBox::EMPTY);
+        }
+        // 入力の読み替え：SourceGraphic は前の区間の最後のプリミティブへ。前のプリミティブの番号は、区間の頭から k 番目の計画の
+        // プリミティブの `res`（木の k 番の結果の番号）で引く（feDropShadow を広げてもずれない。M4 の単位 E1b）
+        let seg = prims.len();
+        let src = if seg > start { rel(seg.saturating_sub(1)) } else { IN_SOURCE_GRAPHIC };
+        // SourceAlpha：前に url の filter の区間があれば、前の区間の結果の α（α だけを残す色の段を足して読む。Chrome 158 の絵は、
+        // 前の結果に `0 0 0 1 0` の行だけの feColorMatrix を掛けて読む形と画素まで同じ）
+        let mut alpha = IN_SOURCE_ALPHA;
+        if !css && had_url && def.reads_alpha != 0 && seg > start {
+            budget.spend(cost::FILTER_PRIM)?;
             let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
-            inputs.push(if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) })?;
+            inputs.push(src)?;
             let mut q = PRIM_ZERO;
             q.inputs = [in_at, 1];
-            q.linear = p.linear;
-            // CSS の型紙の段と同じく限りなし（url の filter の領域で切らない。領域の外の中身も feOffset・ぼかしで読まれる）
+            q.linear = sp;
             q.sub = GEOM;
             q.kind = K_COLOR;
-            q.clear = u8::from(color::keeps_clear(tree, &p));
-            q.aux = g;
+            q.clear = 1;
+            q.aux = ALPHA_OP;
             prims.push(q)?;
-            npre = k.saturating_add(1);
+            alpha = rel(prims.len().saturating_sub(1));
         }
-    }
-    let start = prims.len().saturating_sub(npre as usize);
-    let (sx, sy) = (m.a, m.d);
-    // 末に畳む CSS の型紙（[`FilterUse::post`]）：url の filter の最後のプリミティブの続きにし、部分領域は限りなし（ぼかしは
-    // url の filter の領域の外へも広がる。空間は木を作る段で決めた結果の空間。ADR-207 (17)）
-    let post = tree.filters.as_slice().get(fuse.post as usize).filter(|pd| !css && pd.kind == FILTER_CSS).copied();
-    // 番号は filter の頭から（u32 に入る：プリミティブの数は容量の内）
-    let rel = |at: usize| u32::try_from(at.saturating_sub(start)).unwrap_or(NO_SLOT);
-    for tail in [false, true] {
-        let d = match (tail, post) {
-            (false, _) => def,
-            (true, Some(pd)) => pd,
-            (true, None) => break,
-        };
-        // 入力の読み替え：本体は SourceGraphic を畳んだ頭の段の最後へ、末は SourceGraphic を本体の最後へ。前のプリミティブの
-        // 番号は、区間の頭から k 番目の計画のプリミティブの `res`（木の k 番の結果の番号）で引く（feDropShadow を広げても
-        // ずれない。M4 の単位 E1b）
-        let seg = prims.len();
-        let src = seg
-            .checked_sub(start)
-            .filter(|&n| n > 0)
-            .map_or(IN_SOURCE_GRAPHIC, |n| rel(start.saturating_add(n.saturating_sub(1))));
-        let first = seg;
+        let first = prims.len();
         for k in 0..d.prims[1] {
             budget.spend(cost::FILTER_PRIM)?;
             let Some(p) = all_prims.get(d.prims[0].saturating_add(k) as usize).copied() else { break };
@@ -658,21 +673,21 @@ pub(crate) fn geometry(
             for &j in ins {
                 inputs.push(match j {
                     IN_SOURCE_GRAPHIC => src,
-                    IN_SOURCE_ALPHA => j,
+                    IN_SOURCE_ALPHA => alpha,
                     _ => map(prims, j),
                 })?;
             }
             let mut q = PRIM_ZERO;
             q.inputs = [in_at, u32::try_from(ins.len()).map_err(|_| budget.too_large())?];
-            q.linear = p.linear;
+            // CSS の型紙の区間の色の空間は、今までの区間の結果の空間
+            let linear = if css { sp } else { p.linear };
+            q.linear = linear;
             // 部分領域の x・y・幅・高さ（ユーザー単位。filter の領域で切る前。要素を指す feImage の中身の写し。M4 の単位 E1c）
             let mut sub_user = [0.0f64; 4];
             // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むもの・feTile は filter の領域（SVG 1.1 §15.7.3）。
             // 書いた x・y・width・height だけを置き換える（ADR-198 (4)(b)）
-            if tail {
+            if css {
                 q.sub = GEOM;
-            } else if css {
-                q.sub = fr;
             } else {
                 let std_in = ins.is_empty()
                     || p.kind == P_TILE
@@ -787,7 +802,7 @@ pub(crate) fn geometry(
                     let (gx, gy) = (sig(num(2), ux, sx), sig(num(3), uy, sy));
                     let mut b = PRIM_ZERO;
                     b.inputs = [in_at, 1];
-                    b.linear = p.linear;
+                    b.linear = linear;
                     b.sub = GEOM;
                     if gx >= MIN_SIGMA || gy >= MIN_SIGMA {
                         b.kind = K_BLUR;
@@ -801,7 +816,7 @@ pub(crate) fn geometry(
                     inputs.push(rel(prims.len().saturating_sub(1)))?;
                     let mut s = PRIM_ZERO;
                     s.inputs = [s_at, 1];
-                    s.linear = p.linear;
+                    s.linear = linear;
                     s.sub = GEOM;
                     s.kind = K_SHADOW;
                     s.color = p.color;
@@ -827,8 +842,7 @@ pub(crate) fn geometry(
                 // 四捨五入した箱（Chrome は参照先を描く層をこの整数の箱で反エイリアスなしに切る：ほかのプリミティブのように外へ
                 // 丸めない）
                 P_IMAGE
-                    if !tail
-                        && !css
+                    if !css
                         && tree
                             .templates
                             .as_slice()
@@ -864,7 +878,7 @@ pub(crate) fn geometry(
                 }
                 // data: の画像の feImage（M4 の単位 E1c。ADR-209 (3)）：部分領域に preserveAspectRatio で置き、描く矩形（置いた
                 // 画像 ∩ 部分領域 ∩ filter の領域。実数のまま）の縁は覆いを掛ける。区域の元は描く矩形を外へ丸めた箱
-                P_IMAGE if !tail && !css && q.user_ok != 0 => {
+                P_IMAGE if !css && q.user_ok != 0 => {
                     if let Some(img) = tree.images.as_slice().get(p.raster as usize).filter(|i| i.w > 0 && i.h > 0) {
                         let (iw, ih) = (f64::from(img.w), f64::from(img.h));
                         let [ux0, uy0, ux1, uy1] = q.user;
@@ -920,8 +934,17 @@ pub(crate) fn geometry(
                 o.res = r;
             }
         }
+        if !css {
+            region = fr;
+            had_url = true;
+            // 結果の空間：最後のプリミティブの空間（feFlood は sRGB。ADR-207 (17)）
+            sp = d.prims[1]
+                .checked_sub(1)
+                .and_then(|l| all_prims.get(d.prims[0].saturating_add(l) as usize))
+                .map_or(0, |p| if p.kind == P_FLOOD { 0 } else { p.linear });
+        }
     }
-    Ok(fr)
+    Ok(region)
 }
 
 /// [`geometry`] の手間の上限（プリミティブ `n` 個・入力 `inputs` 個。表に足す分も）。

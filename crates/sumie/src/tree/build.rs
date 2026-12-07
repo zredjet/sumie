@@ -461,9 +461,13 @@ pub(crate) fn build_tree_with(
             o.node == item.node
                 && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
         });
-        // 自分の filter の並びに、引けた url か blur()・drop-shadow() があれば切らない（Chrome と同じ。色だけを変える関数では
-        // 切る。filter は群を開くときに引けたかが決まるので、切り取りを作らない。M4 の単位 C の 1 回目のレビュー）
-        let own_moves = out.open.last().is_some_and(|o| o.node == item.node && o.filt & FILT_MOVES != 0);
+        // 自分の filter の並びに、生きた url の filter か blur()・drop-shadow() があれば切らない（Chrome と同じ。色だけを変える
+        // 関数と、飛ばす url の filter（ADR-210 (3)）だけなら切る）。blur()・drop-shadow() とただ 1 つの url は群を開くときに決まる
+        // ので、切り取りを作らない（M4 の単位 C の 1 回目のレビュー）。2 つ以上の並びの url の filter が生きているかは閉じるときに
+        // 決まるので、譲る切り取りを作る（生きたものがあれば閉じるときに外す。M4 の単位 E1d）
+        let own_filt = out.open.last().filter(|o| o.node == item.node).map_or(0, |o| o.filt);
+        let own_moves = own_filt & FILT_MOVES != 0;
+        let own_may = !own_moves && own_filt & FILT_MAY_MOVE != 0;
         // 自分の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫（不透明度 < 1・混ぜ方・clip-path・
         // mask・表示の領域で切る入れ子の svg）：Chrome はそれを外の表示の領域で切るので、まだ描かない（G。型紙（clipPath・mask・
         // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
@@ -475,10 +479,10 @@ pub(crate) fn build_tree_with(
         }
         if item.clips {
             if !own_moves {
-                open_viewport(d, item, &mut out, own_fx)?;
+                open_viewport(d, item, &mut out, own_fx || own_may)?;
             }
             // 自分の効果が生き残れば切らないので、中の効果を作る子孫はまだ描かない（G。ADR-167 (2)）
-            if (own_fx || own_moves)
+            if (own_fx || own_moves || own_may)
                 && let Some(o) = out.open.as_mut_slice().last_mut()
                 && o.node == item.node
             {
@@ -579,6 +583,7 @@ fn finish_tree<'b>(
         out.templates.as_mut_slice(),
         out.effects.as_slice(),
         (out.fset.defs.as_slice(), out.fset.prims.as_slice()),
+        paints.as_slice(),
         out.muses.as_slice(),
         out.markers.as_slice(),
         cap(w.ops)?,
@@ -732,8 +737,9 @@ struct Open {
     last: u32,
     /// CSS の基本の形の clip-path（[`Out::shapes`] の番号。なければ NONE。ADR-130）
     shape: u32,
-    /// 部分木に Chrome が層にする群がある（α に畳んだものも。外の群は α に畳まない：Chrome は層の中の層を畳まない。
-    /// ADR-120 (1)）
+    /// 部分木に Chrome が層にする群がある（[`INNER_LAYER`]。α に畳んだものも。外の群は α に畳まない：Chrome は層の中の
+    /// 層を畳まない。ADR-120 (1)）。pattern の中身と feImage の参照先の中身では、中の層がただ 1 つで、それを 1 度目の畳みが
+    /// 消したなら [`INNER_FOLDED`]・[`INNER_GONE`]（Chrome はこの 2 つの中身をもう 1 度畳む。ADR-210 (3)(c)）
     inner: u8,
     /// 部分木（群を作った要素で止まる）に、中身の有無に依らず mix-blend-mode が normal でない要素がある（Chrome は隔ての
     /// 層を様式で決める。ADR-121 (1)）
@@ -755,7 +761,8 @@ struct Open {
     vsupp: u8,
     /// 部分木に、中身の節がなくても残す群（filter の群）がある（外の群を中身のない群として消さない。M4 の単位 C）
     held: u8,
-    /// filter の印（[`FILT_ON`]・[`FILT_MOVES`]。M4 の単位 C の 1 回目のレビュー）
+    /// filter の印（[`FILT_ON`]・[`FILT_MOVES`]・[`FILT_EMPTY`]・[`FILT_MAY_MOVE`]。M4 の単位 C の 1 回目のレビュー）と、
+    /// clip-path・mask の参照を輪として切った印（[`FILT_CUT_CLIP`]・[`FILT_CUT_MASK`]）。どれもビットごとに見る
     filt: u8,
     /// feImage の参照先の型紙の印（親へ伝える。M4 の単位 E1c）：部分木に marker を付けた図形がある（[`VALL_MARKER`]。型紙を
     /// 見える矩形で切らない）・部分木の描く要素に % の長さがある（[`VALL_REL`]。型紙を表示の領域 → 部分領域の写しで描く）
@@ -774,6 +781,18 @@ struct Open {
     /// （[`visible_box`]）、入れ物は子の箱を写した和。Chrome が feImage の参照先を描く層を切る箱。M4 の単位 E1c。ADR-209 (2)）
     vbox: Rect,
 }
+
+/// [`Open::inner`]：中に Chrome が層にする群がある（外の群は畳まない）。
+const INNER_LAYER: u8 = 1;
+/// [`Open::inner`]（pattern の中身と feImage の参照先の中身だけ）：中の層はただ 1 つで、α に畳む filter のない群（中身は描く
+/// 命令 1 つ。木を作る段が畳むものと、参照先のない・種類の違う url の clip-path・mask だけを持ち、平らにする段が畳むもの）。
+/// 外の群は、効く filter の残らない不透明度 1 の filter の群（mask を書いていず、輪として切った参照も持たないもの）だけが
+/// もう 1 度畳める。
+const INNER_FOLDED: u8 = 2;
+/// [`Open::inner`]（同じ文脈だけ）：中の層はただ 1 つで、効く filter の残らない不透明度 1 の filter の群（中身は描く命令 1 つ。
+/// 平らにする段が層なしにする）。外の群は、輪として切った参照を持たない filter のない群か、効く filter の残らない不透明度 1 の
+/// filter の群（mask を書いていず、輪として切った参照も持たないもの）ならもう 1 度畳める。
+const INNER_GONE: u8 = 3;
 
 /// 開いた要素の種類：型紙への道・型紙の根。
 const OPEN_PASS: u8 = 1;
@@ -875,11 +894,21 @@ fn creates_fx(out: &Out<'_>, node: u32) -> bool {
         || o.shape != crate::xml::NONE
 }
 
-/// [`Open::filt`] の印：none でない filter の値を使う（隔てる）・並びに引けた url か blur()・drop-shadow() がある（入れ子の svg・
-/// symbol の表示の領域で切らない）・図形か画像の中身が空（filter を描かない）。
+/// [`Open::filt`] の印：none でない filter の値を使う（隔てる）・並びに blur()・drop-shadow() か、ただ 1 つの引けた url がある
+/// （入れ子の svg・symbol の表示の領域で切らない）・図形か画像の中身が空（filter を描かない）・2 つ以上の並びに引けた url が
+/// ある（生きた url の filter があれば表示の領域で切らない：領域が解けるかは外接矩形が決まる閉じるときに分かるので、切り取りを
+/// 譲る形で開く。[`EFFECT_YIELDS`]。M4 の単位 E1d。ADR-210 (3)(d)）。
 const FILT_ON: u8 = 1;
 const FILT_MOVES: u8 = 2;
 const FILT_EMPTY: u8 = 4;
+const FILT_MAY_MOVE: u8 = 8;
+/// [`Open::filt`] の印（filter でなく clip-path・mask の参照の印。[`Open`] の大きさを変えないように同じ欄に置く）：clip-path・
+/// mask の参照を輪として切った（[`FX_DEAD`] のうち、参照先はあるもの。Chrome は戻る参照だけを切って残りをマスクの型の clip・
+/// mask として掛け、層を残すので、絵の文脈の畳みは書かなかったのと同じに数えない。sumie は参照ごと切る（ADR-123 (7)）ので、
+/// 残る層の左上は要素の外接矩形：Chrome は clip の箱・mask の領域との和（層のディザの位置の既知の差。ADR-210 (4)(j)）。E1d の
+/// 4・6 回目のレビュー）。
+const FILT_CUT_CLIP: u8 = 16;
+const FILT_CUT_MASK: u8 = 32;
 
 /// 図形・画像の中身が Chrome の言う空（大きさ 0 以下の rect・circle・ellipse、パスのデータのない・初めの命令の壊れた path、点のない
 /// polyline・polygon、href のない・空の・外を指す image）：filter の群を中身がなくても残す規則から外す（Chrome は filter ごと描か
@@ -954,7 +983,7 @@ fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: b
         kind: TEMPLATE_SHAPE,
         own: if yields { EFFECT_YIELDS } else { 0 },
         mode: 0,
-        pad: [0; 1],
+        single: 0,
         transform: item.ctm,
         bbox: r,
         vp: [0.0; 2],
@@ -1058,7 +1087,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     // 層に描く群（不透明度 < 1・混ぜ方・isolation: isolate・clip-path・mask。何も描かない文書は作らない。clipPath の中身
     // では不透明度・混ぜ方・隔てを使わない。ADR-114・ADR-117・ADR-123）
     let c = &item.computed;
-    let mut fx = effect_targets(d, item, budget)?;
+    let (mut fx, cut) = effect_targets(d, item, budget)?;
     // 確かめずに受けた mask のまとめから来た mask-mode で mask の要素を指す要素はまだ描かない（Chrome はまとめごと捨てうるので
     // mode が違いうる。mask の要素を指さなければ mask はない。ADR-139・ADR-140）
     // clipPath の中身は群の mask を使わない（mode が絵に効かない。5 回目のレビュー）
@@ -1094,7 +1123,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     // filter（clipPath の中身と、箱を作らない要素では使わない。none でない値は、効く filter が残らなくても隔てる：Chrome と
     // 同じ。M4 の単位 C）
     let filtered = !in_clip && !item.contents && !out.bbox_only && c.filter.set != 0;
-    let (filters, moves) = if filtered { open_filters(d, item, owner, out, budget)? } else { ([0; 2], false) };
+    let (filters, moves) = if filtered { open_filters(d, item, owner, out, budget)? } else { ([0; 2], 0) };
     let isolate = !in_clip && (c.fx & crate::style::computed::FX_ISOLATE != 0 || filtered);
     let opacity = if in_clip { 1.0 } else { c.opacity };
     let blend = if in_clip { crate::style::computed::BLEND_NORMAL } else { c.blend };
@@ -1125,9 +1154,10 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     o.vsupp = inherited_vsupp(out);
     o.self_blend = u8::from(blend != crate::style::computed::BLEND_NORMAL);
     o.shaped = u8::from(shape.is_some());
-    o.filt = if filtered { FILT_ON | if moves { FILT_MOVES } else { 0 } } else { 0 };
+    o.filt = if filtered { FILT_ON | moves } else { 0 };
     if group != crate::xml::NONE && has_fx {
         o.fx = fx;
+        o.filt |= cut;
         o.filters = filters;
         out.bbox_need = out.bbox_need.saturating_add(1);
         if let Some(rec) = shape {
@@ -1173,7 +1203,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 kind: TEMPLATE_CLIP,
                 own: 1,
                 mode: 0,
-                pad: [0; 1],
+                single: 0,
                 transform: Transform::IDENTITY,
                 bbox: Rect::EMPTY,
                 vp: [0.0; 2],
@@ -1212,6 +1242,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     let style_blend = o.style_blend != 0;
     let mut layered = false;
     let mut chrome_layer = false;
+    // 外の群へ伝える中の層の様子（層にする群のとき。絵の文脈で 1 度目の畳みが消す群は [`INNER_FOLDED`]・[`INNER_GONE`]）
+    let mut inner_up = INNER_LAYER;
     if o.group != crate::xml::NONE {
         let gi = o.group as usize;
         // 中身の節のない filter の群：何も描かない節を 1 つ置いて範囲を持たせる（中身のない群の範囲は空で、入れ子を表せない。
@@ -1237,13 +1269,89 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // filter の群は中身の節がなくても残す（userSpaceOnUse の領域は空の群でも描く。ADR-198 (4)(b)。中身の空の図形・画像の
         // ものは除く：Chrome は描かない）。中にそれが残る群も残す（M4 の単位 C）
         let mut keep = count > 0 || held_filter || o.held != 0;
-        // 根の要素の不透明度は Chrome がいつも層に描く（ADR-121 (2)）。filter の群は畳まない（filter は中身に掛けてから
-        // 不透明度を掛ける。M4 の単位 C）
-        if keep && !blend && o.inner == 0 && count == 1 && o.node != 0 && !has_filter {
+        // 根の svg の clip-path・mask・filter は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
+        // 大きさを中身で決める文書は中身の座標系と外接矩形のまま。ADR-126）
+        let root_css = o.node == 0 && !out.root_box.is_empty();
+        let fx_bbox = if root_css { out.root_box } else { o.bbox };
+        let fx_transform = if root_css { o.ctm } else { o.ctm_children };
+        // filter の効果（開くときに積んだ。根の svg の filter も根の CSS の箱、入れ子の svg は中身の座標系と箱を使う。
+        // 根と入れ子の svg の feOffset・feFlood（objectBoundingBox と userSpaceOnUse の領域）・ぼかしを Chrome と照らして画素まで
+        // 同じか ±1。M4 の単位 C・D2a）に箱と変形を入れ、生きた filter（平らにする段の `alive` と同じ決め：CSS の型紙と、ただ
+        // 1 つの url の filter と、並びが 2 つ以上なら領域が解ける url の filter）があるかを決める（群を畳むかを決める前に：
+        // E1d の 2 回目のレビュー）
+        let (mut live_url, mut live_filter) = (false, false);
+        for k in o.filters[0]..o.filters[0].saturating_add(o.filters[1]) {
+            budget.spend(cost::OP_STEP)?;
+            if let Some(e) = out.effects.get_mut(k as usize) {
+                e.transform = fx_transform;
+                e.bbox = fx_bbox;
+                if let Some(def) = out.fset.defs.get(e.template as usize) {
+                    let url = def.kind == crate::tree::filter::FILTER_ELEMENT;
+                    let live = !url
+                        || e.single != 0
+                        || crate::tree::filter::Units::new(e.bbox, e.vp, e.mode != 0).region(def).is_some();
+                    live_filter |= live;
+                    live_url |= url && live;
+                }
+            }
+        }
+        // pattern の中身と feImage の参照先の中身：Chrome 158 は、この 2 つの中身を絵として記録するときに「層・描く命令 1 つ・
+        // 層を下ろす」の並びをもう 1 度畳む（描く木と同じ 1 度目の畳みのあとに）。効く filter の残らない filter の群の層は、
+        // 不透明度 1 なら 1 度目に、1 未満なら 2 度目に畳まれる（描く木では層のまま）。filter のない群だけの入れ子は今の 1 度の
+        // 畳みのまま（Chrome は 2 度畳む：申し送り）。E1d の 2 回目のレビュー。ADR-210 (3)(c)
+        let picture = g
+            .owner
+            .checked_sub(1)
+            .and_then(|k| out.templates.get(k as usize))
+            .is_some_and(|t| t.kind == crate::tree::TEMPLATE_PATTERN || t.kind == crate::tree::TEMPLATE_IMAGE);
+        // 並びの filter がみな飛ばされる、不透明度 1 の filter の群（`dead`。表示の領域の切り取りを持たない）：層を外すだけで、
+        // 描く命令の α に触れない。clip-path・mask を書かなかったのと同じもの（`dead_plain`）だけが、1 度目に外したことを外へ
+        // 伝える
+        // 入れ子の svg・symbol の、譲る形で開いた表示の領域の切り取り（自分の群のすぐあとの群）が残るなら、層は外れない
+        // （`resolve_effects` が自分の群の畳みを止める：切り取りを挟んだ並びを Chrome は畳まない）
+        let own_viewport = o.filt & FILT_MAY_MOVE != 0
+            && out
+                .groups
+                .get(gi.saturating_add(1))
+                .and_then(|v| out.effects.get(v.clip as usize))
+                .is_some_and(|e| e.kind == TEMPLATE_SHAPE && e.own == EFFECT_YIELDS);
+        let dead = has_filter && !live_filter && !own_viewport && g.opacity >= 1.0;
+        // 効く clip-path・mask・形の切り取りを持たない（`resolve_effects` が外す引けない url だけ）。参照先のない・種類の違う
+        // url の clip-path は書かなかったのと同じ。同じ url の mask は、filter のない不透明度 < 1 の群では書かなかったのと
+        // 同じ（不透明度の層と 1 つになる。不透明度 1 の群は素通しにする：ADR-125。Chrome は層を作る：ADR-210 (4)(j)）が、
+        // filter の群では Chrome が層をもう 1 つ作る（飛ばすだけの filter の群 2 つと同じ絵）。輪として切った参照は、Chrome が
+        // 戻る参照だけを切って残りをマスクの型の clip・mask として掛け、畳めない層を残す（sumie は参照ごと切る：前からの差の
+        // 根は ADR-123 (7)）。どちらも、ここでは書かなかったのと同じに数えない（E1d の 4・5・6 回目のレビュー）
+        let uncut = o.filt & (FILT_CUT_CLIP | FILT_CUT_MASK) == 0;
+        let plain = uncut && o.fx.iter().all(|&t| t == crate::xml::NONE || t == FX_DEAD) && o.shape == crate::xml::NONE;
+        let unmasked = uncut && o.fx[1] == crate::xml::NONE;
+        let dead_plain = dead && plain && unmasked;
+        // 2 度目に層を外せる filter の群（和の型の clip-path はあってよい：平らにする段が見る）
+        let dead_second = dead && unmasked;
+        // 中に層がないか、絵の文脈で中のただ 1 つの層を 1 度目の畳みが消した（2 度目に畳める形）：2 度目は、不透明度 1 の
+        // 飛ばすだけの filter の群（層を外す）と、中が外した層のときの filter のない群（α を 8 ビットで掛ける）。不透明度が
+        // 1 未満の飛ばすだけの filter の群は、中に層がないときだけ 2 度目に畳まれる（そのあとは外の群を畳まない）。中が α に
+        // 畳んだ群のときの filter のない群は今のまま層にする（Chrome は 8 ビットで畳む：filter に関わらない前からの差。申し送り）
+        // 2 度目は clip-path つきの群も畳める：Chrome は切り取りの内側で層を畳む（切り取りは残る。和の型の clip だけ・mask
+        // なしかは平らにする段が見る。E1d の 3 回目のレビュー）。1 度目に畳んだ群が clip-path つきなら、外の群は畳まない
+        // （切り取りを挟んだ並びを Chrome は畳まない：外へは層がある印のまま伝える）
+        let foldable = match o.inner {
+            0 => true,
+            INNER_GONE => picture && uncut && (!has_filter || dead_second),
+            INNER_FOLDED => picture && dead_second,
+            _ => false,
+        };
+        // 1 度目の畳みが消す群（絵の文脈で外の群へ伝える）
+        let mut gone = INNER_LAYER;
+        // 根の要素の不透明度は Chrome がいつも層に描く（ADR-121 (2)）。filter の群は、並びの filter がみな飛ばされて不透明度が
+        // 1 のときだけ平らにする段が畳む（効く filter は中身に掛けてから不透明度を掛けるので畳まない。M4 の単位 C・E1d。
+        // ADR-210 (3)）
+        if keep && !blend && foldable && count == 1 && o.node != 0 {
             // 塗りか線の片方だけの節で、群の中身の座標系から節までに変形がない：不透明度を α に掛ける（Chrome が「層・描く
             // 命令 1 つ・層を下ろす」の並びだけを畳むのと同じ形。隔てはあってもよい。non-scaling-stroke の線は Chrome が線の
-            // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）。clip-path・mask の群は、平らにする段が
-            // 和の型の clip だけと分かってから畳む（ADR-124）。marker を付けた節は畳まない（marker も群の中で描く。ADR-156 (2)）
+            // 記録の中で変形を掛け直すので畳まない。ADR-114 (8)・ADR-119 (3)・ADR-120）。clip-path・mask・filter の群は、平らに
+            // する段が和の型の clip だけ・効く filter なしと分かってから畳む（ADR-124・ADR-210 (3)）。marker を付けた節は畳まない
+            // （marker も群の中で描く。ADR-156 (2)）
             if let Some(n) = out.nodes.get_mut(o.last as usize) {
                 let fill = n.flags & HAS_FILL != 0;
                 let stroke = n.flags & HAS_STROKE != 0;
@@ -1251,10 +1359,42 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 let marked = n.marks != crate::tree::NO_MARKS;
                 if fill != stroke && !non_scaling && !marked && n.transform == g.transform {
                     if has_fx {
-                        if let Some(x) = out.groups.get_mut(gi) {
-                            x.fold = 1;
+                        // 絵の文脈の 2 度目の、filter のない群（clip-path つき）：α を 8 ビットで掛ける（不透明度 1 なら層で
+                        // ない：何もしない）
+                        let second = o.inner != 0 && !has_filter;
+                        // 引けない url の mask を持つ filter の群は、Chrome が層を 2 つ作る：2 度畳む絵の文脈でだけ層が
+                        // なくなり、1 度だけ畳む文脈（描く木・mask・marker・use）では層が 1 つ残る。輪で切った参照を持つ
+                        // filter の群は、Chrome が畳めない層を 1 つ残す：どの文脈でも畳まない（同じ要素の不透明度も層に
+                        // 残す。層の左上は要素の外接矩形のまま：Chrome は clip の箱・mask の領域との和で、和が左上へ出る形は
+                        // 層のディザの位置が違う。ADR-210 (4)(j)）
+                        let twice = has_filter && !unmasked;
+                        if (!second || g.opacity < 1.0)
+                            && (!twice || (picture && uncut))
+                            && let Some(x) = out.groups.get_mut(gi)
+                        {
+                            x.fold = if second { crate::tree::FOLD_SECOND } else { 1 };
+                        }
+                        if picture && o.inner == 0 {
+                            if dead_plain {
+                                gone = INNER_GONE;
+                            } else if !has_filter && plain && g.opacity < 1.0 {
+                                // 参照先のない・種類の違う url の clip-path・mask だけの群：平らにする段が filter のない群と
+                                // 同じに畳む
+                                gone = INNER_FOLDED;
+                            }
+                        }
+                    } else if o.inner != 0 {
+                        // 絵の文脈の 2 度目の畳み（中の層を外したあと）：α を 8 ビットで掛ける。グラデーションの塗りは木の
+                        // 終わりに解くので、平らにする段が掛ける（不透明度 1 の群は層でない：何もしない）
+                        if g.opacity < 1.0
+                            && let Some(x) = out.groups.get_mut(gi)
+                        {
+                            x.fold = crate::tree::FOLD_SECOND;
                         }
                     } else {
+                        if picture && g.opacity < 1.0 {
+                            gone = INNER_FOLDED;
+                        }
                         // marker の中身の文脈の塗りの不透明度にも掛ける（計画が付けた要素の色に掛ける。C5 の 1 回目のレビュー）
                         if fill {
                             n.fill[3] *= g.opacity;
@@ -1314,6 +1454,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             && !yields
             && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
         layered = keep;
+        inner_up = gone;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
         // 変形で効果を積む（参照先はたどり終えてから型紙に引く。ADR-124）
         if keep && o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
@@ -1328,20 +1469,19 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             x.sblend = u8::from(style_blend && o.shape != SHAPE_VIEWPORT);
         }
         if keep && has_fx {
-            // 根の svg の clip-path・mask は、根の CSS の箱の座標系（viewBox の前。根の変形のあと）と箱を使う（Chrome と同じ。
-            // 大きさを中身で決める文書は中身の座標系と外接矩形のまま。ADR-126）
-            let root_css = o.node == 0 && !out.root_box.is_empty();
-            let bbox = if root_css { out.root_box } else { o.bbox };
-            let transform = if root_css { o.ctm } else { o.ctm_children };
-            // filter の効果（開くときに積んだ。根の svg の filter も根の CSS の箱、入れ子の svg は中身の座標系と箱を使う。
-            // 根と入れ子の svg の feOffset・feFlood（objectBoundingBox と userSpaceOnUse の領域）・ぼかしを Chrome と照らして画素まで
-            // 同じか ±1。M4 の単位 C・D2a）
-            for k in o.filters[0]..o.filters[0].saturating_add(o.filters[1]) {
-                budget.spend(cost::OP_STEP)?;
-                if let Some(e) = out.effects.get_mut(k as usize) {
-                    e.transform = transform;
-                    e.bbox = bbox;
-                }
+            // clip-path・mask の効果の箱と変形（filter の効果と同じ：根の svg は根の CSS の箱。ADR-126）
+            let bbox = fx_bbox;
+            let transform = fx_transform;
+            // 入れ子の svg・symbol の表示の領域の切り取り（自分の群のすぐあとの群。譲る形で開いた）は、生きた url の filter が
+            // あれば外す（Chrome と同じ：飛ばす filter だけなら切る。M4 の単位 E1d。ADR-210 (3)(d)）
+            if live_url
+                && o.filt & FILT_MAY_MOVE != 0
+                && let Some(v) = out.groups.get(gi.saturating_add(1)).map(|v| v.clip)
+                && let Some(ce) = out.effects.get_mut(v as usize)
+                && ce.kind == TEMPLATE_SHAPE
+                && ce.own == EFFECT_YIELDS
+            {
+                ce.template = crate::xml::NONE;
             }
             for (k, kind) in [(0usize, TEMPLATE_CLIP), (1, TEMPLATE_MASK)] {
                 let target = o.fx.get(k).copied().unwrap_or(crate::xml::NONE);
@@ -1355,7 +1495,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                     kind,
                     own: 0,
                     mode,
-                    pad: [0; 1],
+                    single: 0,
                     transform,
                     bbox,
                     vp: [0.0; 2],
@@ -1410,9 +1550,11 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         if o.kind == 0 {
             p.vall |= o.vall;
         }
-        // Chrome が層にする群が中にあることを、外の群まで伝える
-        if chrome_layer || o.inner != 0 {
-            p.inner = 1;
+        // Chrome が層にする群が中にあることを、外の群まで伝える（層でない要素は中の様子をそのまま。絵の文脈では、1 度目の
+        // 畳みが消したただ 1 つの層かどうかも：2 つ目からは層がある印にする）
+        let inner = if chrome_layer { inner_up } else { o.inner };
+        if inner != 0 {
+            p.inner = if p.inner == 0 { inner } else { INNER_LAYER };
         }
         // 中身の節がなくても残す群があることを、外の群まで伝える（M4 の単位 C）
         if (held_filter && layered) || o.held != 0 {
@@ -1516,7 +1658,7 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
         kind: TEMPLATE_SHAPE,
         own: 0,
         mode: 0,
-        pad: [0; 1],
+        single: 0,
         transform: if root_css { o.ctm } else { o.ctm_children },
         bbox: rbox,
         vp: [0.0; 2],
@@ -1531,14 +1673,16 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
 /// 外れ、群は効果なしで隔てる：Chrome と同じ。C2a の 2 回目のレビュー）。
 pub(crate) const FX_DEAD: u32 = u32::MAX - 1;
 
-/// 要素の clip-path と mask の参照先（XML の節。none なら NONE、none でなく引けなければ [`FX_DEAD`]）。参照先は要素の文脈
+/// 要素の clip-path と mask の参照先（XML の節。none なら NONE、none でなく引けなければ [`FX_DEAD`]）と、参照先はあるのに
+/// 輪として切ったものの印（[`FILT_CUT_CLIP`]・[`FILT_CUT_MASK`]）。参照先は要素の文脈
 /// （影の木）の計算した値の url で引き、その参照の辺が輪として取り除かれていないかを見る（参照の辺は文脈の和なので、辺を
 /// そのまま使うと別の文脈の値が効く。C2a の 2 回目のレビュー）。display: contents で箱を作らない要素は使わない（ADR-114 (8)）。
-fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<[u32; 2], Error> {
+fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<([u32; 2], u8), Error> {
     let budget = budget_ref(budget);
     let mut out = [crate::xml::NONE; 2];
+    let mut cut = 0u8;
     if item.contents {
-        return Ok(out);
+        return Ok((out, cut));
     }
     let c = &item.computed;
     let xml_nodes = d.xml.nodes.len();
@@ -1582,8 +1726,11 @@ fn effect_targets(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
                 _ => FX_DEAD,
             };
         }
+        if target.is_some() && !live {
+            cut |= if k == 0 { FILT_CUT_CLIP } else { FILT_CUT_MASK };
+        }
     }
-    Ok(out)
+    Ok((out, cut))
 }
 
 /// 計算した値の url（`PAINT_URL` の [`CPaint`]）の参照先の要素（文書の中の `#id` だけ。なければ None）。
@@ -1618,8 +1765,9 @@ fn href_target(
     d.ids.find(&d.xml, d.input, id, budget)
 }
 
-/// 要素の filter の並びを解き、filter の効果を積む（返すのは [`Out::effects`] の始めと数と、引けた url か blur()・
-/// drop-shadow() があるか。M4 の単位 C）。
+/// 要素の filter の並びを解き、filter の効果を積む（返すのは [`Out::effects`] の始めと数と、入れ子の svg・symbol の表示の領域で
+/// 切るかの印：blur()・drop-shadow() か、ただ 1 つの引けた url があれば [`FILT_MOVES`]、2 つ以上の並びに引けた url があれば
+/// [`FILT_MAY_MOVE`]。M4 の単位 C・E1d）。
 ///
 /// - 並びが url ただ 1 つ：引ければ（文書の中の SVG の filter の要素で、要素から取り除いていない参照の辺がある）その filter
 ///   （プリミティブがなくても：透明に描く）、引けなければ filter なし
@@ -1635,7 +1783,7 @@ fn open_filters(
     owner: u32,
     out: &mut Out<'_>,
     budget: &Budget<'_>,
-) -> Result<([u32; 2], bool), Error> {
+) -> Result<([u32; 2], u8), Error> {
     use crate::values::filter::{FilterCx, FilterFn, filter_list};
     let budget = budget_ref(budget);
     let c = &item.computed;
@@ -1652,7 +1800,7 @@ fn open_filters(
         Ok(())
     })?
     else {
-        return Ok(([0; 2], false));
+        return Ok(([0; 2], 0));
     };
     let single = len == 1 && urls == 1;
     // 要素の filter の参照の辺（並びの節への辺。参照の段は要素から出る辺だけを取り除く）を輪として取り除いたなら `cut`：並びの
@@ -1693,17 +1841,16 @@ fn open_filters(
         kind: TEMPLATE_FILTER,
         own: 0,
         mode: vp_known,
-        pad: [0; 1],
+        single: u8::from(single),
         transform: Transform::IDENTITY,
         bbox: Rect::EMPTY,
         vp,
     };
     let mut css: Option<u32> = None;
-    // 今の色の空間（1 なら linearRGB）：並びの頭は sRGB、引けた url の filter のあとはその結果の空間（ADR-207 (17)）
-    let mut space = 0u8;
     let mut later = false;
-    // 引けた url か blur()・drop-shadow() がある（入れ子の svg・symbol の表示の領域で切らない）
-    let mut moves = false;
+    // blur()・drop-shadow() か、ただ 1 つの引けた url がある（入れ子の svg・symbol の表示の領域で切らない）。2 つ以上の並びの
+    // 引けた url は、領域が解けなければ飛ばすので、切るかは閉じるときに決まる（ADR-210 (3)(d)）
+    let mut moves = 0u8;
     // 2 度目：並びを解いて効果を積む
     filter_list(buf, decl.span, cx, budget, &mut |f| {
         if let FilterFn::Url { href, escaped } = f {
@@ -1724,12 +1871,11 @@ fn open_filters(
             later |= mixed || out.fset.defs.get(i as usize).is_some_and(|x| x.later != 0);
             out.effects.push(effect(i))?;
             css = None;
-            space = out.fset.result_space(i);
-            moves = true;
+            moves |= if single { FILT_MOVES } else { FILT_MAY_MOVE };
             return Ok(());
         }
         if matches!(f, FilterFn::Blur(_) | FilterFn::DropShadow { .. }) {
-            moves = true;
+            moves |= FILT_MOVES;
         }
         let def = match css {
             Some(x) => x,
@@ -1744,7 +1890,6 @@ fn open_filters(
             &mut out.fset,
             def,
             &f,
-            space,
             c.color,
             (decl.font_size, decl.line_height),
             &base,
@@ -1971,7 +2116,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
     o.template = at;
     // clipPath の要素自身の clip-path（mask の要素の mask は使わない）
     if kind == TEMPLATE_CLIP {
-        o.fx[0] = effect_targets(d, item, budget)?[0];
+        o.fx[0] = effect_targets(d, item, budget)?.0[0];
     }
     out.open.push(o)
 }

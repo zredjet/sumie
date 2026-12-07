@@ -9,9 +9,11 @@
 //!   子の被覆の和（255 で頭打ち。shape-rendering を見ない）、ほかは子ごとの被覆を 1 − (1 − a)(1 − b) で重ねる（Chrome と同じ。
 //!   ADR-114 (6)・ADR-125）。clipPath の要素自身の clip-path は、参照する要素の座標系と箱で被覆に掛ける
 //! - 再帰しない：仕事の積み上げ（[`Task`]）で、節の並びの途中で効果を描くときは今の位置を積み直してから効果の仕事を積む
-//! - filter の並びは群の [`OP_PUSH`] のあとに後ろの filter から [`OP_FILTER_BEGIN`] を積み、中身のあと（clip・mask の前）に
-//!   [`OP_FILTER_END`] で下ろす。使いごとに写しの変形を掛けた [`FilterUse`] を足す（中身のない filter の群は、木を作る段が
-//!   描かない節を 1 つ置いて範囲を持たせた。M4 の単位 D2）
+//! - filter の並びは群の [`OP_PUSH`] のあとに後ろの層から [`OP_FILTER_BEGIN`] を積み、中身のあと（clip・mask の前）に
+//!   [`OP_FILTER_END`] で下ろす。層ごとに、写しの変形を掛けた [`FilterUse`] を区間の数だけ続けて足す（中身のない filter の群は、
+//!   木を作る段が描かない節を 1 つ置いて範囲を持たせた。M4 の単位 D2）。並びは Chrome と同じく 1 つの連鎖・1 つの層にする
+//!   （M4 の単位 E1d。ADR-210）：続く url の filter と間・後ろの CSS の型紙は同じ層の区間（[`walk_next`]）。並びに 2 つ以上
+//!   あるときの領域が空の url の filter は飛ばす（[`alive`]）
 //! - 要素を指す feImage（M4 の単位 E1c。ADR-209 (1)）：filter の層の中身のあと、その [`OP_FILTER_END`] の前に、feImage ごとに
 //!   [`OP_IMAGE_BEGIN`]・参照先の型紙の節の写し（部分領域の原点へずらす）・[`OP_IMAGE_END`] を、プリミティブの順に並べる。
 //!   [`OP_FILTER_END`] の `a` は並べた層の数（描く段は層を filter の終わりまで残す）
@@ -21,7 +23,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound};
-use crate::tree::filter::{FILTER_CSS, FILTER_ELEMENT, FilterDef, Prim};
+use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
     OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
@@ -38,10 +40,10 @@ const CLIP_SUM_MAX: u32 = 42;
 const TASK_SEQ: u8 = 0;
 const TASK_OP: u8 = 1;
 const TASK_EFFECT: u8 = 2;
-/// 群の filter の層を並びの頭から 1 つずつ下ろす（`gi` は群、`k` は次に見る filter の並びの位置。M4 の単位 E1c）
-const TASK_FILTER_END: u8 = 3;
-/// filter の使いの、要素を指す feImage の層を 1 つずつ並べ、終われば [`OP_FILTER_END`] を出す（`effect` は filter の効果、
-/// `k` は次のプリミティブ（[`Prim::next_image`] の鎖。NONE で終わり）、`end` は並べた層の数。M4 の単位 E1c）
+/// 群の filter の層を並びの頭から下ろす：層の区間ごとに、要素を指す feImage の層を 1 つずつ並べ、層の終わりで
+/// [`OP_FILTER_END`] を出す（`gi` は群、`owner`・`mode` は並びの歩き（[`ListWalk`] の位置と状態）、`pad1` は開いた層がある印、
+/// `effect` は今の区間の filter の効果、`k` は次のプリミティブ（[`Prim::next_image`] の鎖。NONE なら次の区間へ進む）、`end` は
+/// 今の層に並べた feImage の層の数。M4 の単位 E1c・E1d）
 const TASK_IMAGE: u8 = 4;
 
 /// 効果の仕事の印（[`Task::mode`]）：据える clip（ADR-131）。
@@ -144,6 +146,7 @@ pub(crate) fn flatten<'b>(
     templates: &mut [Template],
     effects: &[Effect],
     (filters, prims): (&[FilterDef], &[Prim]),
+    paints: &[crate::tree::PaintRec],
     muses: &[MarkerUse],
     markers: &[MarkerRec],
     ops_cap: usize,
@@ -160,7 +163,7 @@ pub(crate) fn flatten<'b>(
     let each = clip_kinds(templates, effects, budget)?;
     // clip・mask がなければ不透明度を α に畳める群：clip が和の型だけ（mask なし）か、参照がみな引けなかったなら畳む
     // （Chrome は形の clip を描くたびに掛け、不透明度は命令 1 つに畳む。ADR-124）
-    fold_groups(nodes, groups, templates, effects, each.as_slice(), budget)?;
+    fold_groups(nodes, groups, templates, effects, (filters, paints), each.as_slice(), budget)?;
     let groups: &[Group] = groups;
     let mut open: MVec<'_, u32> = MVec::new(budget);
     let mut stack: MVec<'_, Task> = MVec::new(budget);
@@ -201,7 +204,6 @@ pub(crate) fn flatten<'b>(
             budget.spend(cost::OP_STEP)?;
             match task.kind {
                 TASK_OP => ops.push(task.op)?,
-                TASK_FILTER_END => filter_end_next(task, groups, effects, &fo, &mut stack, budget)?,
                 TASK_IMAGE => {
                     image_layer(task, groups, templates_ro, effects, &fo, &mut ops, &mut stack, open.len(), budget)?
                 }
@@ -271,53 +273,105 @@ struct FilterOut<'x, 'b> {
     prims: &'x [Prim],
 }
 
-/// 群 `g` の filter の並びの `k` 番目の型紙（filter の型紙でなければ None）。
-fn def_at<'f>(g: &Group, effects: &[Effect], filters: &'f [FilterDef], k: u32) -> Option<&'f FilterDef> {
+/// 群の filter の並びの歩き（層と連鎖の区切りを決める。前向きに 1 度なめる。M4 の単位 E1d。ADR-210 (2)）。層を積む所
+/// （[`filter_begins`]）と下ろす所（[`image_layer`]）が同じ歩きをする。
+#[derive(Debug, Clone, Copy)]
+struct ListWalk {
+    /// 次に見る並びの位置
+    k: u32,
+    /// [`WALK_NONE`]・[`WALK_CHAIN`]・[`WALK_PRE`]・[`WALK_PRE_ALPHA`]・[`WALK_CSS`]
+    state: u8,
+}
+
+/// 開いた連鎖がない（次の生きた型紙は層の頭）。
+const WALK_NONE: u8 = 0;
+/// url の filter の連鎖が開いている（続く url の filter と CSS の型紙は同じ層の区間）。
+const WALK_CHAIN: u8 = 1;
+/// 層の頭からの CSS の型紙の続きが開いている（前に生きた url の filter がない）：みな色の関数だけで、α を変えない（続く CSS の
+/// 型紙と url の filter は同じ層の区間）。CSS の続きの 3 つの印は弱い方ほど大きい（続きの印は大きい方を取る）。
+const WALK_PRE: u8 = 2;
+/// CSS の型紙の続きが開いている：みな色の関数だけで、α を変えるものがある（続く CSS の型紙と、SourceAlpha を読まない url の
+/// filter は同じ層の区間）。
+const WALK_PRE_ALPHA: u8 = 3;
+/// CSS の型紙の続きが開いている：色の関数だけでないもの（ぼかし・影）がある（続く CSS の型紙は同じ層の区間。url の filter は
+/// 層の頭）。
+const WALK_CSS: u8 = 4;
+
+/// 群 `g` の filter の並びの `k` 番目の、生きた型紙（層の区間になるもの）とその効果：filter の効果で型紙があり、url の filter
+/// なら、並びが url 1 つだけ（[`Effect::single`]）か、領域が解けるもの。並びに 2 つ以上あるときの、領域が空か解けない url の
+/// filter は飛ばす（Chrome 158 と同じ：結果も、後ろの CSS の関数の色の空間も変えない。url 1 つだけなら飛ばさず、幾何が空を
+/// 返して要素を描かない。ADR-210 (3)）。
+fn alive<'f>(g: &Group, effects: &[Effect], filters: &'f [FilterDef], k: u32) -> Option<(&'f FilterDef, Effect)> {
     if k >= g.filters[1] {
         return None;
     }
-    effects
-        .get(g.filters[0].saturating_add(k) as usize)
-        .filter(|e| e.kind == TEMPLATE_FILTER)
-        .and_then(|e| filters.get(e.template as usize))
+    let e = effects.get(g.filters[0].saturating_add(k) as usize).filter(|e| e.kind == TEMPLATE_FILTER)?;
+    let d = filters.get(e.template as usize)?;
+    if d.kind == FILTER_ELEMENT && e.single == 0 {
+        crate::tree::filter::Units::new(e.bbox, e.vp, e.mode != 0).region(d)?;
+    }
+    Some((d, *e))
 }
 
-/// 群 `g` の filter の並びの `k` 番目を、前の url の filter の使いの末に畳むか：CSS の型紙（まだ描かない関数を含まない）の直前が
-/// filter の要素の型紙のもの。畳んだ型紙は層を作らず、url の使いの [`FilterUse::post`] になる（Chrome は並び全体を 1 つの連鎖と
-/// して、url のあとの CSS の関数をその url の filter の結果の色の空間で 8 ビットに置かずに当てる。ADR-207 (17)。E1a の 3 回目の
-/// レビュー）。
-fn folded_post(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
-    let Some(j) = k.checked_sub(1) else { return false };
-    let (Some(a), Some(b)) = (def_at(g, effects, filters, k), def_at(g, effects, filters, j)) else { return false };
-    a.kind == FILTER_CSS && a.later == 0 && a.prims[1] > 0 && b.kind == FILTER_ELEMENT
+/// 歩きを進め、次の区間（並びの位置と、層の頭か）を返す（終わりは None）。なめた型紙 1 つに 1 歩を払う（先を読まない：
+/// 区切りは今までの型紙だけで決まる）。
+/// - url の filter：開いた連鎖があれば（前に生きた url の filter があるか、層の頭からの CSS の型紙の続きが色の関数だけ
+///   （`per_pixel`）で、α を変えないか url の型紙が SourceAlpha を読まないなら）その区間、なければ層の頭。Chrome は並び全体を
+///   1 つの連鎖として求める：続く url の filter は前の区間の結果を SourceGraphic に、その α を SourceAlpha にする（ADR-210
+///   (1)）。頭に畳んだ色の関数は url の filter の SourceGraphic の上の色の段になる（Chrome は色の段を遅らせ、連鎖の最後の値が
+///   色の段の連鎖なら局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当てる。ADR-207 (8)）
+/// - CSS の型紙（まだ描かない関数を含まない）：開いた url の filter の連鎖か CSS の型紙の続きがあればその区間（前の区間の
+///   結果の続き。その色の空間で 8 ビットに置かずに当たる。ADR-207 (17)）。なければ層の頭で、CSS の型紙の続きを開く。木を作る
+///   段は引けた url ごとに CSS の型紙を切るので、間の url の filter を飛ばした CSS の関数は 2 つの型紙になる：同じ層の区間に
+///   して、書かなかった並び（1 つの型紙）と同じ絵にする（Chrome と同じ。E1d の 1 回目のレビューの重大。ADR-210 (3)）
+/// - まだ描かない関数を含む CSS の型紙は連鎖を切って自分だけの層にする（使う文書は断る）
+fn walk_next(
+    w: &mut ListWalk,
+    g: &Group,
+    effects: &[Effect],
+    filters: &[FilterDef],
+    budget: &Budget<'_>,
+) -> Result<Option<(u32, bool)>, Error> {
+    while w.k < g.filters[1] {
+        budget.spend(cost::OP_STEP)?;
+        let k = w.k;
+        w.k = k.saturating_add(1);
+        let Some((d, _)) = alive(g, effects, filters, k) else { continue };
+        if d.kind == FILTER_ELEMENT {
+            let joins = match w.state {
+                WALK_CHAIN | WALK_PRE => true,
+                WALK_PRE_ALPHA => d.reads_alpha == 0,
+                _ => false,
+            };
+            w.state = WALK_CHAIN;
+            return Ok(Some((k, !joins)));
+        }
+        if d.later != 0 {
+            w.state = WALK_NONE;
+            return Ok(Some((k, true)));
+        }
+        if w.state == WALK_CHAIN {
+            return Ok(Some((k, false)));
+        }
+        // 層の頭からの CSS の型紙の続き：印は弱い方へ
+        let own = if d.per_pixel == 0 {
+            WALK_CSS
+        } else if d.keeps_alpha == 0 {
+            WALK_PRE_ALPHA
+        } else {
+            WALK_PRE
+        };
+        let head = w.state == WALK_NONE;
+        w.state = if head { own } else { w.state.max(own) };
+        return Ok(Some((k, head)));
+    }
+    Ok(None)
 }
 
-/// 群 `g` の filter の並びの `k` 番目を、次の url の filter の連鎖の頭に畳むか：並びの頭（前に url の filter がない）の色の関数だけの
-/// CSS の型紙（`per_pixel`）の直後が filter の要素の型紙で、CSS の型紙が α を変えないか、url の型紙が SourceAlpha を読まないもの。
-/// 畳んだ型紙は層を作らず、url の使いの [`FilterUse::pre`] になる（Chrome は色の段を遅らせ、url の filter の最後の値が連鎖なら
-/// 局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当てる。ADR-207 (8)。E1a の 2 回目のレビュー）。url の filter のあとの CSS の型紙は前の url の末に畳む（[`folded_post`]）。
-fn folded_pre(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
-    let after_url =
-        k.checked_sub(1).and_then(|j| def_at(g, effects, filters, j)).is_some_and(|d| d.kind == FILTER_ELEMENT);
-    let next = k.saturating_add(1);
-    let (Some(a), Some(b)) = (def_at(g, effects, filters, k), def_at(g, effects, filters, next)) else { return false };
-    !after_url
-        && a.kind == FILTER_CSS
-        && a.per_pixel != 0
-        && a.later == 0
-        && a.prims[1] > 0
-        && b.kind == FILTER_ELEMENT
-        && (a.keeps_alpha != 0 || b.reads_alpha == 0)
-}
-
-/// 群 `g` の filter の並びの `k` 番目を、隣の url の filter の使いに畳むか（層を作らない）。
-fn folded(g: &Group, effects: &[Effect], filters: &[FilterDef], k: u32) -> bool {
-    folded_pre(g, effects, filters, k) || folded_post(g, effects, filters, k)
-}
-
-/// 群 `g` の filter の層を積む（並びの後ろの filter から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。描く変形が軸に
-/// 平行でない filter は、計画が局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）。pattern・marker の中身の filter も同じ
-/// （描く変形はタイルと頂点ごとに計画が決める。D2b2）。
+/// 群 `g` の filter の層を積む（並びの後ろの層から。中身に先に掛かるものがいちばん上。M4 の単位 D2）。層ごとに、区間の
+/// [`FilterUse`] を並びの順に続けて足し（頭の区間が区間の数を持つ）、[`OP_FILTER_BEGIN`] は頭の区間を指す（M4 の単位 E1d）。
+/// 描く変形が軸に平行でない filter は、計画が局所の面で描く（M4 の単位 D2b。ADR-198 (4)(a)）。pattern・marker の中身の filter も
+/// 同じ（描く変形はタイルと頂点ごとに計画が決める。D2b2）。
 fn filter_begins(
     g: &Group,
     xform: &Transform,
@@ -326,86 +380,81 @@ fn filter_begins(
     fo: &mut FilterOut<'_, '_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    for k in (0..g.filters[1]).rev() {
-        budget.spend(cost::OP_STEP)?;
-        let Some(e) = effects.get(g.filters[0].saturating_add(k) as usize).filter(|e| e.kind == TEMPLATE_FILTER) else {
-            continue;
-        };
-        if folded(g, effects, fo.filters, k) {
-            continue;
+    if g.filters[1] == 0 {
+        return Ok(());
+    }
+    let start = fo.fuses.len();
+    let mut w = ListWalk { k: 0, state: WALK_NONE };
+    let mut head = start;
+    while let Some((k, is_head)) = walk_next(&mut w, g, effects, fo.filters, budget)? {
+        let Some(e) = effects.get(g.filters[0].saturating_add(k) as usize) else { continue };
+        let at = fo.fuses.len();
+        if is_head {
+            head = at;
         }
-        // 直前の CSS の色の関数の型紙を頭に、直後の CSS の型紙を末に畳む
-        let template = |j: u32| effects.get(g.filters[0].saturating_add(j) as usize).map_or(NONE, |x| x.template);
-        let pre = match k.checked_sub(1) {
-            Some(j) if folded_pre(g, effects, fo.filters, j) => template(j),
-            _ => NONE,
-        };
-        let next = k.saturating_add(1);
-        let post = if folded_post(g, effects, fo.filters, next) { template(next) } else { NONE };
-        let transform = xform.then(&e.transform);
-        let at = u32::try_from(fo.fuses.len()).map_err(|_| budget.too_large())?;
+        // 色の関数だけの CSS の型紙（url の filter の型紙は 0）
+        let pixel = fo.filters.get(e.template as usize).is_some_and(|d| d.per_pixel != 0);
         fo.fuses.push(FilterUse {
-            transform,
+            transform: xform.then(&e.transform),
             bbox: e.bbox,
             vp: e.vp,
             def: e.template,
-            pre,
-            post,
+            segs: 0,
             vp_known: e.mode,
-            pad: [0; 3],
+            pixel: u8::from(is_head && pixel),
+            pad: [0; 6],
         })?;
-        ops.push(Op { kind: OP_FILTER_BEGIN, mode: 0, pad: [0; 2], a: at })?;
+        if let Some(h) = fo.fuses.as_mut_slice().get_mut(head) {
+            h.segs = h.segs.saturating_add(1);
+            if !pixel {
+                h.pixel = 0;
+            }
+        }
+    }
+    // 層を積む：後ろの層から
+    let mut i = fo.fuses.len();
+    while i > start {
+        budget.spend(cost::OP_STEP)?;
+        i = i.saturating_sub(1);
+        if fo.fuses.as_slice().get(i).is_some_and(|u| u.segs > 0) {
+            let a = u32::try_from(i).map_err(|_| budget.too_large())?;
+            ops.push(Op { kind: OP_FILTER_BEGIN, mode: 0, pad: [0; 2], a })?;
+        }
     }
     Ok(())
 }
 
 /// 群 `gi` の filter の層を下ろす仕事を積む（仕事は積んだ逆の順に進むので、clip・mask の仕事のあとに積む。層は並びの頭
-/// （中身にいちばん近い層）から 1 つずつ下ろす：[`filter_end_next`]）。`xform` は群の要素の座標系から根への変形の外の分
+/// （中身にいちばん近い層）から下ろす：[`image_layer`]）。`xform` は群の要素の座標系から根への変形の外の分
 /// （[`filter_begins`] と同じ）。
 fn filter_ends(g: &Group, gi: u32, xform: &Transform, stack: &mut MVec<'_, Task>) -> Result<(), Error> {
     if g.filters[1] == 0 {
         return Ok(());
     }
-    stack.push(Task { kind: TASK_FILTER_END, gi, k: 0, ..Task::seq(0, 0, 0, 0, 0, 0, 0, *xform) })
+    stack.push(Task {
+        kind: TASK_IMAGE,
+        gi,
+        owner: 0,
+        mode: WALK_NONE,
+        pad1: 0,
+        effect: NONE,
+        k: NONE,
+        end: 0,
+        ..Task::seq(0, 0, 0, 0, 0, 0, 0, *xform)
+    })
 }
 
-/// 群の filter の並びの `t.k` 番目から、次に層を下ろす filter（畳んだ型紙は層がない）を探し、続きの仕事と、その使いの
-/// feImage の層を並べる仕事（終われば [`OP_FILTER_END`] を出す）を積む（M4 の単位 E1c）。
-fn filter_end_next(
-    t: Task,
-    groups: &[Group],
-    effects: &[Effect],
-    fo: &FilterOut<'_, '_>,
-    stack: &mut MVec<'_, Task>,
-    budget: &Budget<'_>,
-) -> Result<(), Error> {
-    let Some(g) = groups.get(t.gi as usize) else { return Ok(()) };
-    let mut k = t.k;
-    while k < g.filters[1] {
-        budget.spend(cost::OP_STEP)?;
-        let ei = g.filters[0].saturating_add(k);
-        let next = k.saturating_add(1);
-        if let Some(e) = effects.get(ei as usize).filter(|e| e.kind == TEMPLATE_FILTER)
-            && !folded(g, effects, fo.filters, k)
-        {
-            if next < g.filters[1] {
-                stack.push(Task { k: next, ..t })?;
-            }
-            let first = fo.filters.get(e.template as usize).map_or(NONE, |d| d.first_image);
-            return stack.push(Task { kind: TASK_IMAGE, effect: ei, k: first, end: 0, ..t });
-        }
-        k = next;
-    }
-    Ok(())
-}
-
-/// filter の使い（効果 `t.effect`）の、要素を指す feImage の層を 1 つ並べる（M4 の単位 E1c。ADR-209 (1)）：続きの仕事を積み、
-/// [`OP_IMAGE_BEGIN`]（`a` は木のプリミティブの番号）を出し、[`OP_IMAGE_END`] と参照先の型紙の節の並びを積む。中身の変形は
-/// 使いの変形 · 参照先の写し（[`crate::tree::filter::image_map`]：部分領域の原点へのずらし。参照先に % の長さがあれば、表示の
-/// 領域 → 部分領域の写し。Chrome と同じ）。型紙がない・領域が解けない・写しが作れない feImage は層を作らない（透明）。鎖の終わりで [`OP_FILTER_END`]（`a` は並べた層の数）を出す。
+/// 群 `t.gi` の filter の層を、並びの頭から下ろしていく（M4 の単位 E1c・E1d。ADR-209 (1)・ADR-210 (2)）。今の区間（効果
+/// `t.effect`）の、要素を指す feImage の層を 1 つ並べる：続きの仕事を積み、[`OP_IMAGE_BEGIN`]（`a` は木のプリミティブの番号）を
+/// 出し、[`OP_IMAGE_END`] と参照先の型紙の節の並びを積む。中身の変形は使いの変形 · 参照先の写し
+/// （[`crate::tree::filter::image_map`]：部分領域の原点へのずらし。参照先に % の長さがあれば、表示の領域 → 部分領域の写し。
+/// Chrome と同じ）。型紙がない・領域が解けない・写しが作れない feImage は層を作らない（透明）。区間の鎖が終われば並びの歩きを
+/// 進めて次の区間へ移り（url の filter の区間だけが feImage の層を持つ）、層の区切りと並びの終わりで [`OP_FILTER_END`]（`a` は
+/// その層に並べた feImage の層の数）を出す。同じ型紙を 2 度使う連鎖でも、層は区間の順・プリミティブの順に並ぶ（計画は
+/// 前から順に照らす：`filter::image_zone`）。
 #[allow(clippy::too_many_arguments, reason = "平らにする途中の置き場をまとめて渡す")]
 fn image_layer<'b>(
-    t: Task,
+    mut t: Task,
     groups: &[Group],
     templates: &[Template],
     effects: &[Effect],
@@ -415,8 +464,33 @@ fn image_layer<'b>(
     gbase: usize,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let Some(p) = fo.prims.get(t.k as usize) else {
-        return ops.push(Op { kind: OP_FILTER_END, mode: 0, pad: [0; 2], a: t.end });
+    let Some(g) = groups.get(t.gi as usize) else { return Ok(()) };
+    let p = loop {
+        if let Some(p) = fo.prims.get(t.k as usize) {
+            break p;
+        }
+        // 次の区間へ（歩きは区間ごとに 1 歩以上を払う。終わりは払わずに抜ける）
+        let mut w = ListWalk { k: t.owner, state: t.mode };
+        let next = walk_next(&mut w, g, effects, fo.filters, budget)?;
+        t.owner = w.k;
+        t.mode = w.state;
+        let Some((k, head)) = next else {
+            if t.pad1 != 0 {
+                ops.push(Op { kind: OP_FILTER_END, mode: 0, pad: [0; 2], a: t.end })?;
+            }
+            return Ok(());
+        };
+        if head && t.pad1 != 0 {
+            ops.push(Op { kind: OP_FILTER_END, mode: 0, pad: [0; 2], a: t.end })?;
+            t.end = 0;
+        }
+        t.pad1 = 1;
+        t.effect = g.filters[0].saturating_add(k);
+        t.k = effects
+            .get(t.effect as usize)
+            .and_then(|e| fo.filters.get(e.template as usize))
+            .filter(|d| d.kind == FILTER_ELEMENT)
+            .map_or(NONE, |d| d.first_image);
     };
     let e = effects.get(t.effect as usize);
     let tp = templates.get(p.image as usize).filter(|x| x.kind == TEMPLATE_IMAGE);
@@ -850,23 +924,68 @@ fn clip_kinds<'b>(templates: &[Template], effects: &[Effect], budget: &'b Budget
     Ok(each)
 }
 
-/// clip・mask がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照がみな
-/// 引けなかったときに畳む：群の持ち主の同じ 1 つの節の塗りか線の α に不透明度を掛け、群の不透明度を 1 にする（ADR-124）。
+/// clip・mask・filter がなければ不透明度を α に畳める群（木を作る段の `fold` の印）を、clip が和の型だけ（mask なし）か参照が
+/// みな引けなかったときに畳む：群の持ち主の同じ 1 つの節の塗りか線の α に不透明度を掛け、群の不透明度を 1 にする（ADR-124）。
+/// filter の群は、並びの filter がみな飛ばされ（[`alive`] なものがない。ADR-210 (3)）、不透明度が 1 のときだけ畳み、並びを
+/// 外す：Chrome 158 は効く filter の残らない filter の群も層にするが、不透明度 1 の「層・描く命令 1 つ・層を下ろす」の並びは
+/// 層なしと同じに描く（グラデーションのディザの位置が、層の左上からでなくキャンバスからになる）。不透明度が 1 未満なら、filter の
+/// ない群と違って α に畳まず、層のまま描く（半透明のグラデーションの矩形で、どちらも Chrome と画素まで同じ）。
+///
+/// 絵の文脈（群の持ち主の型紙が pattern か feImage の参照先）では、Chrome 158 が「層・描く命令 1 つ・層を下ろす」の並びを
+/// 1 つの描く命令の鎖で 2 度まで畳むのに合わせる（E1d の 1・2 回目のレビュー。ADR-210 (3)(c)）：
+/// - いちばん内の層が、効く filter の残らない不透明度 1 未満の filter の群なら、α を 8 ビットで掛けて畳む（[`fold_second`]）。
+///   その外の群は畳まない（木を作る段が印を付けない）
+/// - 2 度目（中のただ 1 つの層を 1 度目が外したあと）の filter のない群は、木を作る段が [`FOLD_SECOND`](crate::tree::FOLD_SECOND)
+///   の印を付ける：α を 8 ビットで掛けて畳む。不透明度 1 の飛ばすだけの filter の群は、1 度目でも 2 度目でも層を外すだけ
+/// - 2 度目の畳みは clip-path つきの群にも掛かる（Chrome は切り取りの内側で層を畳む：切り取りは残る。和の型の clip だけ・
+///   mask なしかはここで見る。3 回目のレビュー）
+/// - 引けない url の mask を持つ filter の群は、Chrome が層を 2 つ作る：木を作る段は、絵の文脈のいちばん内のときだけ畳む
+///   印を付ける。輪で切った参照を持つ filter の群は、Chrome が戻る参照だけを切って残りを掛け、畳めない層を残す：印を
+///   付けない（4・5 回目のレビュー。層の左上の既知の差は ADR-210 (4)(j)）
+/// - 8 ビットの畳みは、塗りを解いたあとのここで掛ける（グラデーション・pattern の塗りは、計画が塗りの不透明度を 8 ビットにして
+///   から節の α の残りを実数で掛けるので、塗りの記録が要る）
+///
+/// marker・mask の中身・use の影の木・描く木では 1 度だけで、不透明度つきの飛ばすだけの filter の群は層のまま。
 fn fold_groups(
     nodes: &mut MVec<'_, PathNode>,
     groups: &mut [Group],
     templates: &[Template],
     effects: &[Effect],
+    (filters, paints): (&[FilterDef], &[crate::tree::PaintRec]),
     each: &[u32],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     for g in groups.iter_mut() {
         budget.spend(cost::OP_STEP)?;
-        if g.fold == 0 {
+        let mark = g.fold;
+        if mark == 0 {
             continue;
         }
         g.fold = 0;
         if g.mask != NONE {
+            continue;
+        }
+        // filter の群：不透明度が 1 未満か（pattern の中身と feImage の参照先の中身を除く）、効く filter が 1 つでもあれば
+        // 畳まない（頭の 1 つは群の歩みの内。続きは 1 つに 1 歩）
+        let picture = g
+            .owner
+            .checked_sub(1)
+            .and_then(|k| templates.get(k as usize))
+            .is_some_and(|t| t.kind == TEMPLATE_PATTERN || t.kind == TEMPLATE_IMAGE);
+        if g.filters[1] > 0 && g.opacity < 1.0 && !picture {
+            continue;
+        }
+        let mut live = false;
+        for k in 0..g.filters[1] {
+            if k > 0 {
+                budget.spend(cost::OP_STEP)?;
+            }
+            if alive(g, effects, filters, k).is_some() {
+                live = true;
+                break;
+            }
+        }
+        if live {
             continue;
         }
         let sum_clip = match effects.get(g.clip as usize) {
@@ -889,13 +1008,20 @@ fn fold_groups(
             if n.owner != g.owner {
                 continue;
             }
-            // marker の中身の文脈の塗りの不透明度にも掛ける（計画が付けた要素の色に掛ける。C5 の 1 回目のレビュー）
-            if n.flags & crate::tree::HAS_FILL != 0 {
-                n.fill[3] *= g.opacity;
-                n.ctx_opacity[0] *= g.opacity;
+            // 絵の文脈の 2 度目の畳み（不透明度 1 未満の filter の群と、中の層を外した filter のない群）は α を 8 ビットで
+            // 掛ける（ADR-210 (3)(c)）
+            let second = mark == crate::tree::FOLD_SECOND || (g.filters[1] > 0 && g.opacity < 1.0);
+            let k = usize::from(n.flags & crate::tree::HAS_FILL == 0);
+            let rec = n.paints.get(k).and_then(|&p| paints.get(p as usize));
+            let mul = |a: f64, rec| if second { fold_second(a, g.opacity, rec) } else { a * g.opacity };
+            if k == 0 {
+                n.fill[3] = mul(n.fill[3], rec);
             } else {
-                n.stroke[3] *= g.opacity;
-                n.ctx_opacity[1] *= g.opacity;
+                n.stroke[3] = mul(n.stroke[3], rec);
+            }
+            // marker の中身の文脈の塗りの不透明度にも掛ける（計画が付けた要素の色に掛ける。C5 の 1 回目のレビュー）
+            if let Some(c) = n.ctx_opacity.get_mut(k) {
+                *c = mul(*c, None);
             }
             found = true;
             break;
@@ -903,9 +1029,34 @@ fn fold_groups(
         if found {
             g.opacity = 1.0;
             g.isolate = 0;
+            g.filters = [0; 2];
         }
     }
     Ok(())
+}
+
+/// 絵の文脈の 2 度目の畳み（[`crate::tree::fold_alpha8`]）を、節の塗りか線の α `a` に掛ける（`rec` は節の塗りの記録：
+/// グラデーション・pattern・画像）。グラデーションと pattern の塗りは、計画が塗りの不透明度 `fo` を 8 ビット（`a8`）にして
+/// 「節の α ÷ `fo`」を実数で掛ける（ADR-143）：その積が Chrome の描く命令の α なので、それに層の不透明度を 8 ビットで掛けた
+/// 値 r に計画が戻るように、節の α を `fo`・r／`a8` にする（`fo` が 1 なら r／255：同じ値の不透明度の filter のない群の 1 度目の
+/// 畳みと同じ節になる）。画像は塗りの不透明度を 8 ビットにしない。単色と文脈の塗りは節の α にそのまま掛ける。
+pub(super) fn fold_second(a: f64, layer: f64, rec: Option<&crate::tree::PaintRec>) -> f64 {
+    let fold = |draw: f64| f64::from(crate::tree::fold_alpha8(draw, layer));
+    let Some(r) = rec else { return fold(a) / 255.0 };
+    let fo = crate::math::clamp(r.opacity, 0.0, 1.0);
+    if fo <= 0.0 {
+        return a;
+    }
+    // 1 度目の畳みが掛けた群の不透明度（実数）
+    let prior = crate::math::clamp(a / fo, 0.0, 1.0);
+    if r.kind == crate::tree::GRAD_IMAGE {
+        return fo * (fold(prior) / 255.0);
+    }
+    let a8 = f64::from(crate::tree::paint_alpha8(fo));
+    if a8 <= 0.0 {
+        return a;
+    }
+    fo * (fold(a8 / 255.0 * prior) / a8)
 }
 
 /// 効果 1 つを始める（始めの印を出し、終わりの印・clipPath 自身の clip-path・型紙の節の並びを積む）。`t.xform` は要素の

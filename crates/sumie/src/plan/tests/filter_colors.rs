@@ -357,12 +357,10 @@ fn css_functions_after_a_url_filter_continue_it_in_its_space() {
         assert!(list == draw(t, &defs, "filter=\"url(#w)\"", ART), "{t} blur");
         assert!(list != draw(t, &defs, "filter=\"url(#c)\"", ART), "{t} 領域で切った形と違う");
     }
-    // 2 つの url の間の CSS の関数は前の url の末に続き（次の url の頭には畳まない）、並びの頭の色の関数だけを次の url の頭に畳む
-    // （sRGB。ADR-207 (17)(c)）。格子では 1 つの filter と同じ。回した群では、url の filter を 2 つ並べた並びは使いごとの層なので
-    // 1 つの filter とは違う（Chrome は並び全体を 1 つの連鎖にする。CSS の関数のない url（contrast(4) と feOffset）url（saturate）
-    // でも最大 80 の前からの差。ADR-207 (17)(e)。E1a の外）が、要素の filter の末に足した 2 つの url（a2・b2）と画素まで同じで、
-    // 次の url の頭に足した形（a1・b1）とは違う（格子では 3 つとも同じになるので、畳む先の違いは回した群で見る。E1a の 4 回目の
-    // レビュー）
+    // 2 つの url の間の CSS の関数は前の url の結果の続き（その結果の空間）、並びの頭の色の関数は次の url の頭に畳む（sRGB。
+    // ADR-207 (17)(c)）。並び全体が 1 つの連鎖なので（Chrome と同じ。M4 の単位 E1d。ADR-210 (1)）、格子でも回した群でも、同じ
+    // プリミティブを 1 つにまとめた filter（w）とも、CSS の関数を前の url の末に足した 2 つの url（a2・b2）とも、次の url の頭に
+    // 足した 2 つの url（a1・b1）とも画素まで同じ（E1d の前は、回した群の 2 つの url は使いごとの層で、w とも a1・b1 とも違った）
     let (c, i) = (con.replace("SPACE", &space("sRGB")), inv.replace("SPACE", &space("linearRGB")));
     let (o, sat) = ("<feOffset dx=\"3\" dy=\"2\"/>", "<feColorMatrix type=\"saturate\" values=\"0.4\"/>");
     let f = |id: &str, body: &str| format!("<filter id=\"{id}\" {region}>{body}</filter>");
@@ -378,14 +376,10 @@ fn css_functions_after_a_url_filter_continue_it_in_its_space() {
     .concat();
     for t in ["", "rotate(23 50 50)"] {
         let list = draw(t, &defs, "style=\"filter: contrast(4) url(#a) invert(0.25) url(#b) invert(0.25)\"", ART);
-        assert!(list == draw(t, &defs, "style=\"filter: url(#a2) url(#b2)\"", ART), "{t} 前の url の末に畳む");
-        if t.is_empty() {
-            assert!(list == draw(t, &defs, "filter=\"url(#w)\"", ART), "2 つの url");
-        } else {
-            assert!(
-                list != draw(t, &defs, "style=\"filter: url(#a1) url(#b1)\"", ART),
-                "{t} 次の url の頭に畳む形と違う"
-            );
+        for other in
+            ["filter=\"url(#w)\"", "style=\"filter: url(#a2) url(#b2)\"", "style=\"filter: url(#a1) url(#b1)\""]
+        {
+            assert!(list == draw(t, &defs, other, ART), "{t} {other}");
         }
     }
 }

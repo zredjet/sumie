@@ -232,16 +232,6 @@ impl<'b> FilterSet<'b> {
     pub(crate) fn has_prims(&self, i: u32) -> bool {
         self.defs.get(i as usize).is_some_and(|d| d.prims[1] > 0)
     }
-
-    /// 型紙 `i` の結果の色の空間（1 なら linearRGB）：最後のプリミティブの空間で、feFlood は sRGB。同じ並びで url の filter の
-    /// あとにある CSS の関数は、この空間で当てる（Chrome と同じ。ADR-207 (17)。E1a の 3 回目のレビュー）。
-    pub(crate) fn result_space(&self, i: u32) -> u8 {
-        let Some(d) = self.defs.get(i as usize) else { return 0 };
-        let Some(last) = d.prims[1].checked_sub(1) else { return 0 };
-        self.prims
-            .get(d.prims[0].saturating_add(last) as usize)
-            .map_or(0, |p| if p.kind == P_FLOOD { 0 } else { p.linear })
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1429,14 +1419,13 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
 }
 
 /// CSS の関数 `f`（url でないもの）を型紙 `def` の最後のプリミティブにする（Filter Effects 1 §13 の SVG の式）。色の空間は
-/// `space`（1 なら linearRGB）：並びの頭は sRGB、url の filter のあとはその結果の空間（[`FilterSet::result_space`]。Chrome と同じ。
-/// ADR-207 (17)）。長さは宣言した要素の文字の大きさ `font` で解き、drop-shadow の currentColor は使う要素の `color` で解く。
-#[allow(clippy::too_many_arguments, reason = "関数ごとに解く値をまとめて渡す")]
+/// ここでは決めない（[`Prim::linear`] は 0）：並びの頭は sRGB、url の filter のあとはその結果の空間で、幾何
+/// （`crate::filter::geometry`）が使いの外接矩形で飛ばす url の filter を除いてから決める（Chrome と同じ。ADR-207 (17)・
+/// ADR-210 (3)）。長さは宣言した要素の文字の大きさ `font` で解き、drop-shadow の currentColor は使う要素の `color` で解く。
 pub(crate) fn push_css(
     set: &mut FilterSet<'_>,
     def: u32,
     f: &FilterFn,
-    space: u8,
     color: Color,
     font: (f64, f64),
     base: &Base,
@@ -1509,7 +1498,7 @@ pub(crate) fn push_css(
         href: NONE,
         image: NONE,
         kind,
-        linear: space,
+        linear: 0,
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,

@@ -307,7 +307,7 @@ pub(crate) struct Group {
     /// 不透明度 1・混ぜ方なし・隔てなしの群は層にしない（計画が飛ばす）
     pub(crate) isolate: u8,
     /// clip・mask がなければ不透明度を α に畳める形（節 1 つ・塗りか線の片方など）。平らにする段が、和の型の clip だけなら
-    /// 畳む（Chrome と同じ。ADR-124）
+    /// 畳む（Chrome と同じ。ADR-124）。[`FOLD_SECOND`] は pattern の中身と feImage の参照先の中身の 2 度目の畳み（ADR-210 (3)(c)）
     pub(crate) fold: u8,
     /// 部分木に様式で混ぜ方の要素がある（clip-path・mask の群の効果が引けなければ、隔ての群にする：Chrome は none でない
     /// clip-path・mask の要素を隔てる。ADR-125）
@@ -319,6 +319,11 @@ pub(crate) struct Group {
     pub(crate) filters: [u32; 2],
 }
 
+/// [`Group::fold`]：filter のない群の、絵の文脈（pattern の中身と feImage の参照先の中身）の 2 度目の畳み。中のただ 1 つの
+/// 層（効く filter の残らない不透明度 1 の filter の群）を外したあとに、α を 8 ビットで掛ける（[`fold_alpha8`]。塗りを解いて
+/// から：平らにする段）。
+pub(crate) const FOLD_SECOND: u8 = 2;
+
 impl Group {
     /// 層に描くか。
     pub(crate) fn layered(&self) -> bool {
@@ -329,6 +334,49 @@ impl Group {
             || self.mask != crate::xml::NONE
             || self.filters[1] > 0
     }
+}
+
+/// 塗りの不透明度の 8 ビット：計画がグラデーション・pattern の塗りに使う値（`plan::opacity8`。`round(255 o)` を 0〜255 に
+/// 切り詰める。数でない値は 0）と同じ。木の段は塗りの段（上の層）を呼べないので、同じ式をここに置く（試験が値の等しさを見る）。
+pub(crate) fn paint_alpha8(o: f64) -> u32 {
+    if o.is_nan() || o <= 0.0 {
+        return 0;
+    }
+    if o >= 1.0 {
+        return 255;
+    }
+    // 0 < o < 1：丸めた値は 0〜255
+    let v = (o * 255.0).round();
+    if v >= 255.0 {
+        255
+    } else if v >= 1.0 {
+        v as u32
+    } else {
+        0
+    }
+}
+
+/// pattern の中身と feImage の参照先の中身の「層・描く命令 1 つ・層を下ろす」の並びの 2 度目の畳み（ADR-210 (3)(c)）：描く
+/// 命令の α と層の不透明度をそれぞれ 8 ビットに丸め（単精度で 255 倍して四捨五入。半分は上へ：.7 → 179、.5 → 128、.3 → 77）、
+/// 積を 255 で割って丸めた 8 ビットの値を α にする。Chrome 158 の絵から：効く filter の残らない不透明度 .7・.5・.3 の filter の
+/// 群は α 179/255・128/255・77/255 の描く命令と、不透明度 .8 の群の中の α に畳んだ .6・.7 の群（と .5 の中の .5）は
+/// 122/255・143/255・64/255 と、画素まで同じ（1 度目の畳みは浮動小数のまま掛ける：描く木と同じ）。返すのは 8 ビットの値
+/// （0〜255）。
+pub(crate) fn fold_alpha8(draw: f64, layer: f64) -> u32 {
+    let q = |a: f64| -> u32 {
+        // 単精度の積（.7 は 178.5 になり 179 に丸まる：Chrome の値は単精度。倍精度の積でも同じ値になる）
+        let v = (a as f32) * 255.0 + 0.5;
+        if v >= 255.0 {
+            255
+        } else if v >= 1.0 {
+            // 1 以上 255 未満：切り捨ては 1〜254
+            v as u32
+        } else {
+            0
+        }
+    };
+    // 積は 255 × 255 まで（あふれない）。a・b／255 は半分ちょうどにならないので、127 を足して割れば四捨五入
+    q(draw).saturating_mul(q(layer)).saturating_add(127) / 255
 }
 
 /// 型紙の種類（[`Template::kind`]・[`Effect::kind`]）。
@@ -420,7 +468,9 @@ pub(crate) struct Effect {
     /// mask の効果の、参照する要素の `mask-mode`（`style::computed::MASK_MODE_*`。match-source なら mask の要素の mask-type。
     /// ADR-136）。filter の効果では、参照する要素の表示の領域が分かれば 1（`vp`）
     pub(crate) mode: u8,
-    pub(crate) pad: [u8; 1],
+    /// filter の効果：要素の filter の並びが url 1 つだけ（1）。並びに 2 つ以上あれば、領域が空の url の filter は飛ばす（Chrome と
+    /// 同じ：url 1 つだけなら要素を描かない。平らにする段が見る。M4 の単位 E1d。ADR-210 (3)）。ほかの効果は 0
+    pub(crate) single: u8,
     /// 要素のユーザー座標系（描く木なら根まで、型紙の中ならその型紙の座標系まで）
     pub(crate) transform: Transform,
     /// 要素の外接矩形（ユーザー座標系。objectBoundingBox の箱）
@@ -506,7 +556,9 @@ pub(crate) struct MaskInfo {
 
 impl Plain for MaskInfo {}
 
-/// filter の使い 1 つ（群の filter の並びの 1 つを、表示の並びの 1 か所で使うもの。型紙の写しなら写しの変形を掛けた。M4 の単位 D2）。
+/// filter の使いの区間 1 つ（群の filter の並びの 1 つを、表示の並びの 1 か所で使うもの。型紙の写しなら写しの変形を掛けた。M4 の
+/// 単位 D2）。並びは Chrome と同じく 1 つの連鎖・1 つの層で求める（M4 の単位 E1d。ADR-210）：平らにする段が、連鎖の区間（url の
+/// filter と、畳む CSS の型紙）を並びの順に続けて置き、[`OP_FILTER_BEGIN`] は頭の区間を指す。頭の区間が区間の数を持つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FilterUse {
@@ -516,20 +568,22 @@ pub(crate) struct FilterUse {
     pub(crate) bbox: Rect,
     /// 参照する要素の表示の領域の幅と高さ（userSpaceOnUse の % の基準）
     pub(crate) vp: [f64; 2],
-    /// filter の型紙（[`Tree::filters`] の番号）
+    /// この区間の filter の型紙（[`Tree::filters`] の番号。filter の要素の型紙か CSS の型紙）
     pub(crate) def: u32,
-    /// 連鎖の頭に畳む CSS の色の関数の型紙（[`Tree::filters`] の番号。なければ NONE）：並びの頭（前に url の filter がない）で
-    /// この url の filter の直前にある色の関数だけの型紙は層を作らず、この url の filter の SourceGraphic の上の色の段にする（Chrome
-    /// と同じく、url の filter の最後の値が連鎖なら局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当たる。
-    /// ADR-207 (8)。E1a の 2 回目のレビュー）
-    pub(crate) pre: u32,
-    /// 末に畳む CSS の関数の型紙（[`Tree::filters`] の番号。なければ NONE）：同じ並びでこの url の filter の直後にある型紙は層を
-    /// 作らず、この filter の最後のプリミティブの続きにする（Chrome と同じく、その結果の色の空間で 8 ビットに置かずに当たる。
-    /// ADR-207 (17)。E1a の 3 回目のレビュー）
-    pub(crate) post: u32,
+    /// 連鎖の頭の区間：連鎖の区間の数（自分を含む。続く区間はこのすぐ後ろに並ぶ）。続きの区間は 0。区間の並び方：
+    /// - CSS の型紙だけ（1 つか、間の url の filter を飛ばして続く 2 つ以上。ADR-210 (3)）：CSS の関数だけの層
+    /// - 頭に畳む CSS の色の関数の型紙（並びの中で前に生きた url の filter がなく、後ろの生きた url の filter まで色の関数だけが
+    ///   続くもの。この url の filter の SourceGraphic の上の色の段になる。Chrome と同じく、連鎖の最後の値が色の段の連鎖なら
+    ///   局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当たる。ADR-207 (8)）、続けて url の filter と、
+    ///   そのあとの CSS の型紙（前の区間の結果の続きにする。その結果の色の空間で 8 ビットに置かずに当たる。ADR-207 (17)）と
+    ///   url の filter（前の区間の結果を SourceGraphic に、その α を SourceAlpha にする。ADR-210 (1)）
+    pub(crate) segs: u32,
     /// 表示の領域が分かる（1）
     pub(crate) vp_known: u8,
-    pub(crate) pad: [u8; 3],
+    /// 連鎖の頭の区間：層の区間がみな色の関数だけの CSS の型紙（1。回転・斜めの下でも描く先の画素ごとに求める。ADR-207 (8)）。
+    /// 続きの区間は 0
+    pub(crate) pixel: u8,
+    pub(crate) pad: [u8; 6],
 }
 
 impl Plain for FilterUse {}

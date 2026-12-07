@@ -6059,12 +6059,17 @@ fn filter_round1_fixes() {
         let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
         assert_eq!(n, 2, "{body}");
     }
-    // 表示の領域の切り取り（形の clip の効果）があるか
+    // 表示の領域の切り取り（形の clip の効果を指す群）があるか（2 つ以上の並びの url は、切り取りを譲る形で開いて閉じるときに
+    // 外す：効果は表に残り、群が指さなくなる。M4 の単位 E1d。ADR-210 (3)(d)）
     let clipped = |style: &str| {
         let t = build_free(&svg(&format!(
             "{f}<svg width=\"5\" height=\"5\" style=\"{style}\"><rect width=\"9\" height=\"9\"/></svg>"
         )));
-        t.effects.as_slice().iter().any(|e| e.kind == crate::tree::TEMPLATE_SHAPE)
+        let es = t.effects.as_slice();
+        t.groups
+            .as_slice()
+            .iter()
+            .any(|g| es.get(g.clip as usize).is_some_and(|e| e.kind == crate::tree::TEMPLATE_SHAPE))
     };
     for style in ["filter: url(#f)", "filter: blur(0)", "filter: drop-shadow(0 0 red)", "filter: opacity(1) url(#f)"] {
         assert!(!clipped(style), "{style}");
@@ -6584,20 +6589,19 @@ fn feimage_layers_follow_the_filter_content() {
     assert_eq!(d.first_image, prim(0));
     assert_eq!(t.prims.as_slice()[prim(0) as usize].next_image, prim(2));
     assert_eq!(t.prims.as_slice()[prim(2) as usize].next_image, crate::xml::NONE);
-    // 2 つの要素が使う：使いごとに並べる。群の filter の並び（url を 2 つ）は後ろの filter から積み、前から下ろす
+    // 2 つの要素が使う：使いごとに並べる。群の filter の並び（url を 2 つ）は 1 つの層の 2 つの区間で、feImage の層は区間の順・
+    // プリミティブの順に並び、終わりが層の数（4）を持つ（M4 の単位 E1d。ADR-210 (2)）
     let t = build_free(&svg(&format!(
         "{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/><rect width=\"4\" height=\"4\" filter=\"url(#f) url(#f)\"/>"
     )));
     let m = layer_marks(&t);
     assert_eq!(m.iter().filter(|x| x.0 == IB).count(), 6);
-    assert_eq!(m.iter().filter(|x| *x == &(FE, 2)).count(), 3);
+    assert_eq!(m.iter().filter(|x| *x == &(FE, 2)).count(), 1);
+    assert_eq!(m.iter().filter(|x| *x == &(FE, 4)).count(), 1);
     let tail: Vec<u8> = m.iter().skip(10).map(|x| x.0).collect();
     assert_eq!(
         tail,
-        [
-            FB, FB, OP_PAINT, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, FE, IB, OP_PAINT, OP_PAINT, IE, IB,
-            OP_PAINT, IE, FE
-        ]
+        [FB, OP_PAINT, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, FE]
     );
     // 領域の解けない使い（objectBoundingBox の単位で外接矩形が空）は層を並べない。data: の画像も並べない
     let t = build_free(&svg(&format!("{defs}{f}<g filter=\"url(#f)\"/>")));
@@ -7312,4 +7316,615 @@ fn feimage_maps() {
         assert_eq!(image_map([f64::NAN, 6.0, 32.0, 20.0], t), None);
         assert_eq!(image_map([8.0, f64::NEG_INFINITY, 32.0, 20.0], t), None);
     }
+}
+
+/// filter の並びの層と連鎖（M4 の単位 E1d。ADR-210 (2)(3)）：続く url の filter と、間・末の CSS の型紙は 1 つの層の区間
+/// （使いは並びの順に続けて置き、頭が区間の数を持つ。[`OP_FILTER_BEGIN`](crate::tree::OP_FILTER_BEGIN) は頭を指す）。頭の色の
+/// 関数だけの CSS の型紙は、α を変えないか次の url の型紙が SourceAlpha を読まなければ連鎖の頭に畳み、ほかの頭の CSS の型紙は
+/// 別の層（後ろの層から積む）。並びに 2 つ以上あるときの、領域が空か解けない url の filter は飛ばす（先読みでも飛ばす）。全部を
+/// 飛ばした並びの、描く命令が 1 つで不透明度 1 の群は層にしない。url 1 つだけなら飛ばさない。
+#[test]
+fn filter_lists_flatten_to_layers_and_chains() {
+    use crate::tree::filter::FILTER_CSS;
+    use crate::tree::{OP_FILTER_BEGIN as FB, OP_FILTER_END as FE, OP_PUSH};
+    let region = "filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\"";
+    let defs = format!(
+        "<filter id=\"a\" {region} height=\"9\"><feOffset/></filter>\
+         <filter id=\"h\" {region} height=\"9\"><feOffset in=\"SourceAlpha\"/></filter>\
+         <filter id=\"z\" {region} height=\"0\"><feOffset/></filter><filter id=\"o\"><feOffset/></filter><filter id=\"e\"/>"
+    );
+    // 使いの並び（区間ごとに、型紙の種類（u は filter の要素、c は CSS の型紙）と区間の数。色の関数だけの層の頭は p を付ける）・
+    // FB の指す使い・FE の数・層の数
+    let shape = |list: &str, el: &str| -> (String, Vec<u32>, usize, usize) {
+        let t = build_free(&svg(&format!("{defs}<{el} style=\"filter: {list}\"/>")));
+        let uses: Vec<String> = t
+            .fuses
+            .as_slice()
+            .iter()
+            .map(|u| {
+                let k = if t.filters.as_slice()[u.def as usize].kind == FILTER_CSS { 'c' } else { 'u' };
+                format!("{k}{}{}", u.segs, if u.pixel != 0 { "p" } else { "" })
+            })
+            .collect();
+        let ops = &t.ops.as_slice()[..t.main_ops as usize];
+        let begins = ops.iter().filter(|o| o.kind == FB).map(|o| o.a).collect();
+        let count = |k: u8| ops.iter().filter(|o| o.kind == k).count();
+        (uses.join(" "), begins, count(FE), count(OP_PUSH))
+    };
+    let rect = "rect width=\"5\" height=\"5\"";
+    for (list, uses, begins) in [
+        ("url(#a)", "u1", vec![0u32]),
+        ("url(#a) url(#a)", "u2 u0", vec![0]),
+        ("url(#a) url(#h) url(#a)", "u3 u0 u0", vec![0]),
+        // 間と末の CSS の関数は連鎖の区間、頭の色の関数は次の url の頭に畳む
+        ("invert(1) url(#a) blur(2px) url(#h) opacity(.5)", "c5 u0 c0 u0 c0", vec![0]),
+        ("opacity(.5) url(#a)", "c2 u0", vec![0]),
+        ("invert(1) url(#h)", "c2 u0", vec![0]),
+        ("invert(1)", "c1p", vec![0]),
+        // 畳まない頭の CSS の関数は別の層（後ろの層から積む）
+        ("blur(2px) url(#a) url(#a)", "c1 u2 u0", vec![1, 0]),
+        ("opacity(.5) url(#h)", "c1p u1", vec![1, 0]),
+        // 飛ばす filter：領域が空（木を作る段は使いを残す）・プリミティブなしと引けないもの（木を作る段が除く）
+        ("url(#z) url(#a)", "u1", vec![0]),
+        ("url(#a) url(#z) url(#e) url(#nope) url(#a)", "u2 u0", vec![0]),
+        ("invert(1) url(#z) url(#a)", "c2 u0", vec![0]),
+        ("url(#a) url(#z) blur(1px) url(#z)", "u2 c0", vec![0]),
+        // 飛ばす filter を挟んだ頭の CSS の関数は 2 つの型紙になる：同じ層の区間にする（書かなかった並びの 1 つの型紙と同じ絵。
+        // 1 回目のレビューの重大）。色の関数だけの層は画素ごと、url の filter を畳むかは続きの全体で決める
+        ("invert(1) url(#z) invert(1)", "c2p c0", vec![0]),
+        ("invert(1) url(#z) blur(1px)", "c2 c0", vec![0]),
+        ("invert(1) url(#z) blur(1px) url(#z) invert(1)", "c3 c0 c0", vec![0]),
+        ("saturate(2) url(#z) invert(1) url(#a)", "c3 c0 u0", vec![0]),
+        ("saturate(2) url(#z) invert(1) url(#h)", "c3 c0 u0", vec![0]),
+        ("opacity(.5) url(#z) invert(1) url(#a)", "c3 c0 u0", vec![0]),
+        ("opacity(.5) url(#z) invert(1) url(#h)", "c2p c0 u1", vec![2, 0]),
+        ("invert(1) url(#z) opacity(.5) url(#h)", "c2p c0 u1", vec![2, 0]),
+        ("blur(1px) url(#z) invert(1) url(#a)", "c2 c0 u1", vec![2, 0]),
+        ("invert(1) url(#z) blur(1px) url(#a) invert(1)", "c2 c0 u2 c0", vec![2, 0]),
+        // url 1 つだけなら飛ばさない（幾何が空を返して要素を描かない）
+        ("url(#z)", "u1", vec![0]),
+    ] {
+        let (u, b, ends, layers) = shape(list, rect);
+        assert_eq!((u.as_str(), &b), (uses, &begins), "{list}");
+        assert_eq!((ends, layers), (begins.len(), 1), "{list}");
+    }
+    // 全部を飛ばした並び：描く命令が 1 つで不透明度 1 なら層にしない。不透明度が 1 未満か、塗りと線なら層のまま（使いはない）
+    assert_eq!(shape("url(#z) url(#z)", rect), (String::new(), vec![], 0, 0));
+    assert_eq!(shape("url(#z) url(#z)", &format!("{rect} opacity=\".5\"")), (String::new(), vec![], 0, 1));
+    assert_eq!(shape("url(#z) url(#z)", &format!("{rect} stroke=\"#000\"")), (String::new(), vec![], 0, 1));
+    // 効く filter のある群は畳まない
+    assert_eq!(shape("url(#z) url(#a)", &format!("{rect} opacity=\".5\"")).3, 1);
+    // pattern の中身と feImage の参照先の中身では、不透明度が 1 未満でも畳む（Chrome は filter のない群と同じ絵）。mask・marker の
+    // 中身と use の影の木は描く木と同じく層のまま（表示の並びの全体の層の数で見る。1 回目のレビュー）
+    let pushes = |body: &str| {
+        let t = build_free(&svg(&format!("{defs}{body}")));
+        (t.ops.as_slice().iter().filter(|o| o.kind == OP_PUSH).count(), t.fuses.len())
+    };
+    let faded = |list: &str| format!("<{rect} id=\"t\" opacity=\".5\" style=\"filter: {list}\"/>");
+    let big = "<rect width=\"50\" height=\"50\"";
+    let counts = |list: &str| {
+        let e = faded(list);
+        [
+            format!("<pattern id=\"p\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\">{e}</pattern>{big} fill=\"url(#p)\"/>"),
+            format!("<defs>{e}</defs><filter id=\"fi\" {region} height=\"9\"><feImage href=\"#t\"/></filter>{big} filter=\"url(#fi)\"/>"),
+            format!("<mask id=\"m\">{e}</mask>{big} mask=\"url(#m)\"/>"),
+            format!("<marker id=\"mk\">{e}</marker><path d=\"M1 1h5\" marker-end=\"url(#mk)\"/>"),
+            format!("<defs>{e}</defs><use href=\"#t\"/>"),
+        ]
+        .map(|body| pushes(&body))
+    };
+    // （層の数, filter の使いの数）：filter なし・全部を飛ばす並び・効く filter の残る並び
+    let (plain, skipped, live) = (counts("none"), counts("url(#z) url(#z)"), counts("url(#z) url(#a)"));
+    for (k, name) in ["pattern", "feImage", "mask", "marker", "use"].iter().enumerate() {
+        let layer = usize::from(k >= 2);
+        assert_eq!(skipped[k], (plain[k].0 + layer, plain[k].1), "{name}");
+        // 効く filter が残れば、使いが 1 つ増える（層は filter の層。pattern と feImage の中身でも畳まない）
+        assert_eq!(live[k].1, plain[k].1 + 1, "{name}");
+        assert!(live[k].0 >= skipped[k].0, "{name}");
+    }
+    // 外接矩形の幅が 0 の線：objectBoundingBox の領域の filter は解けない
+    let line = "line x1=\"2\" y1=\"1\" x2=\"2\" y2=\"8\" stroke=\"#000\"";
+    assert_eq!(shape("url(#o) url(#a)", line).0, "u1");
+    assert_eq!(shape("url(#o) url(#o)", line), (String::new(), vec![], 0, 0));
+    assert_eq!(shape("url(#o)", line).0, "u1");
+    assert_eq!(shape("url(#o) url(#a)", rect).0, "u2 u0");
+}
+
+/// 絵の文脈（pattern の中身と feImage の参照先の中身）の 2 度の畳み（M4 の単位 E1d の 2 回目のレビューの重大。ADR-210 (3)(c)）：
+/// 「層・描く命令 1 つ・層を下ろす」の並びを、1 つの描く命令の鎖で 2 度まで畳む。鎖は外から内へ：`G.x` は不透明度 x の filter の
+/// ない群、`F1`・`F.x` は効く filter の残らない（飛ばすだけの）filter の群。
+/// - 1 度目（いちばん内の層）：`G` は実数で掛ける（描く木と同じ）。`F1` は層を外すだけ。いちばん内の `F.x` は 8 ビットで掛け、
+///   その外の群は畳まない
+/// - 2 度目（その外の層）：`G` は 8 ビットで掛ける（[`fold_alpha8`](crate::tree::fold_alpha8)）。`F1` は外すだけ。`F.x` は層のまま
+/// - 3 つ目からの層は残る。中が実数で畳んだ群のときの filter のない群は今のまま層にする（Chrome は 8 ビットで畳む：filter に
+///   関わらない前からの差。申し送り）
+///
+/// 描く木・mask の中身・use の影の木は 1 度だけ（不透明度つきの飛ばすだけの filter の群は層のまま）。譲る表示の領域の切り取りの
+/// 残る入れ子の svg は畳まない。変形を挟む群・塗りと線の葉も畳まない。
+#[test]
+fn picture_contexts_fold_dead_filter_groups_twice() {
+    use crate::tree::{OP_PUSH, fold_alpha8};
+    let defs = "<filter id=\"z\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\" height=\"0\"><feOffset/></filter>\
+                <filter id=\"a\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\" height=\"9\"><feOffset/></filter>\
+                <clipPath id=\"c\"><rect width=\"4\" height=\"4\"/></clipPath>\
+                <mask id=\"mm\"><rect width=\"4\" height=\"4\" fill=\"#fff\"/></mask>\
+                <mask id=\"dn\" style=\"display:none\"><rect width=\"4\" height=\"4\" fill=\"#fff\"/></mask>";
+    let leaf = "<rect width=\"5\" height=\"5\" fill=\"#c63\"/>";
+    // 鎖を外から内へ並べた群（`F` は全部を飛ばす並び、`A` は効く filter の残る並び、`T` は変形つきの飛ばすだけの filter の群）
+    let chain = |spec: &str, leaf: &str| {
+        spec.split_whitespace().rev().fold(leaf.to_string(), |inner, k| {
+            let (kind, op) = k.split_at(1);
+            let op = if op == "1" { String::new() } else { format!(" opacity=\"{op}\"") };
+            let extra = match kind {
+                "F" => " filter=\"url(#z) url(#z)\"",
+                "A" => " filter=\"url(#z) url(#a)\"",
+                "T" => " transform=\"translate(1)\" filter=\"url(#z) url(#z)\"",
+                // clip-path つき：filter のない群・飛ばすだけの filter の群・引けない clip-path の群、mask つきの群
+                "K" => " clip-path=\"url(#c)\"",
+                "L" => " clip-path=\"url(#c)\" filter=\"url(#z) url(#z)\"",
+                "X" => " clip-path=\"url(#nope)\"",
+                "M" => " mask=\"url(#mm)\"",
+                // 引けない url の mask：filter のない群（`D`）・飛ばすだけの filter の群（`N`。`W` は種類の違う参照先）
+                "D" => " mask=\"url(#nope)\"",
+                "N" => " mask=\"url(#nope)\" filter=\"url(#z) url(#z)\"",
+                "W" => " mask=\"url(#c)\" filter=\"url(#z) url(#z)\"",
+                // display: none の mask（木の終わりに型紙にならずに外れる）と飛ばすだけの filter の群
+                "H" => " mask=\"url(#dn)\" filter=\"url(#z) url(#z)\"",
+                // 種類の違う参照先の clip-path と飛ばすだけの filter の群（書かなかったのと同じ）
+                "Y" => " clip-path=\"url(#mm)\" filter=\"url(#z) url(#z)\"",
+                _ => "",
+            };
+            format!("<g{op}{extra}>{inner}</g>")
+        })
+    };
+    // 文脈：pattern の中身・feImage の参照先の中身・描く木・mask の中身・use の影の木・marker の中身
+    let wrap = |ctx: usize, e: &str| match ctx {
+        0 => format!(
+            "<pattern id=\"p\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\">{e}</pattern><rect width=\"50\" height=\"50\" fill=\"url(#p)\"/>"
+        ),
+        1 => format!(
+            "<defs><g id=\"u\">{e}</g></defs><filter id=\"fi\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\" height=\"9\"><feImage href=\"#u\"/></filter><rect width=\"50\" height=\"50\" filter=\"url(#fi)\"/>"
+        ),
+        2 => e.to_string(),
+        3 => format!("<mask id=\"m\">{e}</mask><rect width=\"50\" height=\"50\" mask=\"url(#m)\"/>"),
+        4 => format!("<defs><g id=\"u\">{e}</g></defs><use href=\"#u\"/>"),
+        _ => format!(
+            "<marker id=\"mk\" markerWidth=\"9\" markerHeight=\"9\" markerUnits=\"userSpaceOnUse\">{e}</marker><path d=\"M10 10h20\" fill=\"none\" stroke=\"#000\" marker-start=\"url(#mk)\"/>"
+        ),
+    };
+    // 葉（塗りが #c63 の節）の塗りの α と、0 でない不透明度の層の並び（表示の並びの順。feImage の参照先の外の層・mask の層は
+    // 文脈ごとの基準 `base` との差で見る）
+    let shape = |ctx: usize, e: &str| -> (f64, Vec<f64>) {
+        let t = build_free(&svg(&format!("{defs}{}", wrap(ctx, e))));
+        let a: Vec<f64> =
+            t.nodes.as_slice().iter().filter(|n| n.fill[0] == 204.0 && n.fill[1] == 102.0).map(|n| n.fill[3]).collect();
+        // pattern の中身の節は、型紙の節の並びに 2 度載る（同じ値）
+        assert!(!a.is_empty() && a.iter().all(|v| *v == a[0]), "{e}：{a:?}");
+        let layers = t
+            .ops
+            .as_slice()
+            .iter()
+            .filter(|o| o.kind == OP_PUSH)
+            .map(|o| t.groups.as_slice()[o.a as usize].opacity)
+            .collect();
+        (a[0], layers)
+    };
+    // 葉の α と、残る層の不透明度の並び
+    type Folded = (f64, &'static [f64]);
+    let q = |draw: f64, layer: f64| f64::from(fold_alpha8(draw, layer)) / 255.0;
+    assert!(q(1.0, 0.7) != 0.7 && q(1.0, 0.8) == 0.8 && q(1.0, 0.6) == 0.6);
+    for ctx in 0..6 {
+        let picture = ctx < 2;
+        let base = shape(ctx, leaf).1;
+        // （鎖, 絵の文脈の葉の α と残る層, ほかの文脈の葉の α と残る層）
+        let cases: Vec<(&str, Folded, Folded)> = vec![
+            ("G.7", (0.7, &[]), (0.7, &[])),
+            ("F1", (1.0, &[]), (1.0, &[])),
+            // 1 度目：いちばん内の飛ばすだけの filter の群。不透明度つきは絵の文脈だけ 8 ビットで畳む
+            ("F.7", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("F.5", (q(1.0, 0.5), &[]), (1.0, &[0.5])),
+            // 2 度目：外の filter のない群は 8 ビット、不透明度 1 の飛ばすだけの filter の群は外すだけ
+            ("G.7 F1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("G.8 F1", (0.8, &[]), (1.0, &[0.8])),
+            ("F1 G.7", (0.7, &[]), (0.7, &[1.0])),
+            ("F1 G.6", (0.6, &[]), (0.6, &[1.0])),
+            ("F1 F1", (1.0, &[]), (1.0, &[1.0])),
+            // 2 度目でも畳まない：不透明度つきの飛ばすだけの filter の群
+            ("F.8 F1", (1.0, &[0.8]), (1.0, &[0.8])),
+            ("F.8 G.6", (0.6, &[0.8]), (0.6, &[0.8])),
+            // いちばん内が不透明度つきの飛ばすだけの filter の群なら、その外は畳まない
+            ("G.8 F.6", (q(1.0, 0.6), &[0.8]), (1.0, &[0.8, 0.6])),
+            ("F1 F.6", (q(1.0, 0.6), &[1.0]), (1.0, &[1.0, 0.6])),
+            ("F1 F.7", (q(1.0, 0.7), &[1.0]), (1.0, &[1.0, 0.7])),
+            // 3 つ目からの層は残る
+            ("F1 F1 F1", (1.0, &[1.0]), (1.0, &[1.0, 1.0])),
+            ("G.8 F1 F1", (1.0, &[0.8]), (1.0, &[0.8, 1.0])),
+            ("G.8 G.7 F1", (q(1.0, 0.7), &[0.8]), (1.0, &[0.8, 0.7])),
+            ("G.8 F1 G.6", (0.6, &[0.8]), (0.6, &[0.8, 1.0])),
+            ("F1 F1 G.6", (0.6, &[1.0]), (0.6, &[1.0, 1.0])),
+            ("G.7 F1 F.5", (q(1.0, 0.5), &[0.7, 1.0]), (1.0, &[0.7, 1.0, 0.5])),
+            ("G.8 G.7 F1 G.6", (0.6, &[0.8, 0.7]), (0.6, &[0.8, 0.7, 1.0])),
+            // filter のない入れ子の群だけの鎖は今のまま（1 度だけ。Chrome は 2 度目を 8 ビットで畳む：申し送り）
+            ("G.8 G.6", (0.6, &[0.8]), (0.6, &[0.8])),
+            // 効く filter の残る群は畳まず、外の群も畳まない（filter の層）
+            ("G.8 A1", (1.0, &[0.8, 1.0]), (1.0, &[0.8, 1.0])),
+            ("A1 G.6", (0.6, &[1.0]), (0.6, &[1.0])),
+            // 群の中身の座標系から節までに変形があれば畳まない：変形つきの飛ばすだけの filter の群そのものは畳む（外す）が、
+            // その外の不透明度の群は層のまま（Chrome も同じ）
+            ("T1", (1.0, &[]), (1.0, &[])),
+            ("G.8 T1", (1.0, &[0.8]), (1.0, &[0.8])),
+            // clip-path つきの群（`K` は filter のない群、`L` は飛ばすだけの filter の群。3 回目のレビューの重大）：2 度目の畳みは
+            // 切り取りの内側で畳む（切り取りは残る）
+            ("K.7", (0.7, &[]), (0.7, &[])),
+            ("L1", (1.0, &[]), (1.0, &[])),
+            ("L.7", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("K.7 F1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("L1 G.7", (0.7, &[]), (0.7, &[1.0])),
+            ("L1 F1", (1.0, &[]), (1.0, &[1.0])),
+            ("K1 F1", (1.0, &[]), (1.0, &[])),
+            ("K.8 F.7", (q(1.0, 0.7), &[0.8]), (1.0, &[0.8, 0.7])),
+            ("L.7 F1", (1.0, &[0.7]), (1.0, &[0.7])),
+            // 1 度目に畳んだ群が clip-path つきなら、外の群は畳まない（切り取りを挟んだ並び）
+            ("G.7 K1 F1", (1.0, &[0.7]), (1.0, &[0.7])),
+            ("G.8 L1", (1.0, &[0.8]), (1.0, &[0.8])),
+            ("F1 K.7", (0.7, &[1.0]), (0.7, &[1.0])),
+            ("F1 L1", (1.0, &[1.0]), (1.0, &[1.0])),
+            // mask つきの群（`M`）は畳まない
+            ("M.7 F1", (1.0, &[0.7]), (1.0, &[0.7])),
+            // 引けない url の clip-path（`X`）は書かなかったのと同じ
+            ("X.7 F1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("F1 X.7", (0.7, &[]), (0.7, &[1.0])),
+            ("G.7 X1 F1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("Y1 G.7", (0.7, &[]), (0.7, &[1.0])),
+            ("G.7 Y1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            // filter のない入れ子だけの鎖は clip-path つきでも今のまま
+            ("K.7 G.6", (0.6, &[0.7]), (0.6, &[0.7])),
+            ("X.7 G.6", (0.6, &[0.7]), (0.6, &[0.7])),
+            // 引けない url の mask（4 回目のレビューの重大）：filter のない不透明度の群（`D`）では書かなかったのと同じ
+            ("D.7 F1", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("F1 D.7", (0.7, &[]), (0.7, &[1.0])),
+            // 飛ばすだけの filter の群（`N`・`W`）では Chrome が層をもう 1 つ作る（飛ばすだけの filter の群 2 つと同じ）：
+            // 絵の文脈のいちばん内でだけ層がなくなり、その外は畳まない。1 度だけ畳む文脈では層が 1 つ残る
+            ("N1", (1.0, &[]), (1.0, &[1.0])),
+            ("W1", (1.0, &[]), (1.0, &[1.0])),
+            ("G.7 N1", (1.0, &[0.7]), (1.0, &[0.7, 1.0])),
+            ("G.7 W1", (1.0, &[0.7]), (1.0, &[0.7, 1.0])),
+            ("K.7 N1", (1.0, &[0.7]), (1.0, &[0.7, 1.0])),
+            ("F1 N1", (1.0, &[1.0]), (1.0, &[1.0, 1.0])),
+            ("N1 N1", (1.0, &[1.0]), (1.0, &[1.0, 1.0])),
+            // 2 度目には畳まない（中が α に畳んだ群でも、外した層でも）
+            ("N1 G.7", (0.7, &[1.0]), (0.7, &[1.0])),
+            ("W1 G.7", (0.7, &[1.0]), (0.7, &[1.0])),
+            ("N1 F1", (1.0, &[1.0]), (1.0, &[1.0])),
+            ("N1 X1 F1", (1.0, &[1.0]), (1.0, &[1.0])),
+            // 不透明度つきは不透明度つきの飛ばすだけの filter の群と同じ（mask と不透明度の層は 1 つ）
+            ("N.7", (q(1.0, 0.7), &[]), (1.0, &[0.7])),
+            ("G.8 N.7", (q(1.0, 0.7), &[0.8]), (1.0, &[0.8, 0.7])),
+            ("N.8 F1", (1.0, &[0.8]), (1.0, &[0.8])),
+            // display: none の mask（木の終わりに外れる）も、引けない url の mask と同じ
+            ("H1", (1.0, &[]), (1.0, &[1.0])),
+            ("G.7 H1", (1.0, &[0.7]), (1.0, &[0.7, 1.0])),
+            ("H1 G.7", (0.7, &[1.0]), (0.7, &[1.0])),
+            ("H1 F1", (1.0, &[1.0]), (1.0, &[1.0])),
+        ];
+        assert_eq!(cases.len(), 67);
+        for (spec, pic, other) in cases {
+            let (alpha, layers) = if picture { pic } else { other };
+            let (a, l) = shape(ctx, &chain(spec, leaf));
+            let want: Vec<f64> = base.iter().chain(layers).copied().collect();
+            // 文脈そのものの層（feImage を使う要素の filter の層・mask を使う要素の層）を除いた並びで比べる
+            let mut rest = l.clone();
+            for b in &base {
+                if let Some(k) = rest.iter().position(|v| v == b) {
+                    let _ = rest.remove(k);
+                }
+            }
+            assert_eq!((a, l.len()), (alpha, want.len()), "文脈 {ctx}：{spec}（層 {l:?}）");
+            assert_eq!(rest, layers, "文脈 {ctx}：{spec}（基準 {base:?}・層 {l:?}）");
+        }
+        // 飛ばすだけの filter を要素に直に付けた形は、不透明度 1 の飛ばすだけの filter の群と同じ
+        let direct = |outer: &str, attr: &str| {
+            let e = format!("<rect width=\"5\" height=\"5\" fill=\"#c63\" filter=\"url(#z) url(#z)\" {attr}/>");
+            shape(ctx, &chain(outer, &e))
+        };
+        let n = base.len();
+        assert_eq!(direct("G.8", "").0, if picture { 0.8 } else { 1.0 }, "文脈 {ctx}");
+        assert_eq!(direct("G.8", "").1.len(), n + usize::from(!picture), "文脈 {ctx}");
+        assert_eq!(direct("G.7", "").0, if picture { q(1.0, 0.7) } else { 1.0 }, "文脈 {ctx}");
+        assert_eq!(direct("", "opacity=\".7\"").0, if picture { q(1.0, 0.7) } else { 1.0 }, "文脈 {ctx}");
+        // 輪で切った clip-path・mask つきの要素（clipPath・mask の中の use が要素そのものを指す。4・5 回目のレビュー）：Chrome は
+        // 畳めない層を残すので、飛ばすだけの filter つきの要素と不透明度つきの要素は、書かなかったのと同じに数えない。飛ばす
+        // だけの filter つきは、どの文脈でも層のままで、その外も畳まない。filter のない不透明度つきのものは 1 度目に α へ畳むが、
+        // その外の飛ばすだけの filter の群は層のまま。filter のない不透明度 1 のものは素通し（ADR-123 (7)）で、その外の飛ばす
+        // だけの filter の群は書かなかったのと同じに畳まれる（Chrome は層を残す：前からの差。ADR-210 (4)(j)。7 回目のレビュー）
+        let zz = "filter=\"url(#z) url(#z)\"";
+        let zz7 = "filter=\"url(#z) url(#z)\" opacity=\".7\"";
+        // 文脈そのものの層を除いた、残る層の不透明度の並び（表示の並びの順）
+        let extra = |l: Vec<f64>| {
+            let mut rest = l;
+            for b in &base {
+                if let Some(k) = rest.iter().position(|v| v == b) {
+                    let _ = rest.remove(k);
+                }
+            }
+            rest
+        };
+        for (tag, attr) in [("clipPath", "clip-path"), ("mask", "mask")] {
+            // `kids` は輪の use のほかの子：Chrome は戻る参照だけを切って残りをマスクの型の clip・mask として掛ける。sumie は
+            // 参照ごと切る（ADR-123 (7)）ので、ほかの子があっても層の並びは同じ（層の左上の既知の差：ADR-210 (4)(j)。6 回目の
+            // レビュー）
+            for kids in ["", "<rect x=\"-1\" y=\"-1\" width=\"9\" height=\"9\" fill=\"#fff\"/>"] {
+                let looped = |outer: &str, more: &str| {
+                    let e = format!(
+                        "<{tag} id=\"cy\"><use href=\"#yy\"/>{kids}</{tag}><rect id=\"yy\" width=\"5\" height=\"5\" fill=\"#c63\" {attr}=\"url(#cy)\" {more}/>"
+                    );
+                    let (a, l) = shape(ctx, &chain(outer, &e));
+                    (a, extra(l))
+                };
+                let at = format!("文脈 {ctx} {tag} {kids}");
+                assert_eq!(looped("", zz), (1.0, vec![1.0]), "{at}");
+                assert_eq!(looped("G.7", zz), (1.0, vec![0.7, 1.0]), "{at}");
+                assert_eq!(looped("F1", zz), (1.0, vec![1.0, 1.0]), "{at}");
+                assert_eq!(looped("F1", "opacity=\".7\""), (0.7, vec![1.0]), "{at}");
+                assert_eq!(looped("G.8", "opacity=\".7\""), (0.7, vec![0.8]), "{at}");
+                assert_eq!(looped("F1", ""), (1.0, vec![]), "{at}");
+                // 同じ要素に不透明度も書いた飛ばすだけの filter の要素：絵の文脈でも 8 ビットの α に畳まず、不透明度つきの層の
+                // まま（5 回目のレビューの直しで変わった形。Chrome の行は feImage の参照先の `image-f7-loop-clip-wide`・
+                // `image-f7-loop-mask-wide`）
+                assert_eq!(looped("", zz7), (1.0, vec![0.7]), "{at}");
+                assert_eq!(looped("G.8", zz7), (1.0, vec![0.8, 0.7]), "{at}");
+                assert_eq!(looped("F1", zz7), (1.0, vec![1.0, 0.7]), "{at}");
+            }
+            // 同じ要素の効く mask・clip-path とまぜた形：輪の clip-path ＋ 効く mask は、輪のない同じ形と同じ並び。輪の mask ＋
+            // 効く clip-path は、どの文脈でも層のまま（輪のない同じ形は、どの文脈でも 1 度目の畳みが切り取りの内側で層を外す）
+            let mixed = |more: &str| {
+                let e = format!(
+                    "<{tag} id=\"cy\"><use href=\"#yy\"/></{tag}><rect id=\"yy\" width=\"5\" height=\"5\" fill=\"#c63\" {attr}=\"url(#cy)\" {zz} {more}/>"
+                );
+                let (a, l) = shape(ctx, &e);
+                (a, extra(l))
+            };
+            let alone = |more: &str| {
+                let (a, l) = shape(ctx, &format!("<rect width=\"5\" height=\"5\" fill=\"#c63\" {zz} {more}/>"));
+                (a, extra(l))
+            };
+            if attr == "mask" {
+                assert_eq!(mixed("clip-path=\"url(#c)\""), (1.0, vec![1.0]), "文脈 {ctx}");
+                assert_eq!(alone("clip-path=\"url(#c)\""), (1.0, vec![]), "文脈 {ctx}");
+            } else {
+                assert_eq!(mixed("mask=\"url(#mm)\""), alone("mask=\"url(#mm)\""), "文脈 {ctx}");
+                assert_eq!(mixed("mask=\"url(#mm)\"").0, 1.0, "文脈 {ctx}");
+            }
+        }
+        // 葉の α が 1 でない単色：8 ビットの畳みは「葉の α を 8 ビットにしたもの × 層の不透明度の 8 ビット」
+        let (a, l) = direct("", "fill-opacity=\".9\" opacity=\".7\"");
+        assert_eq!((a, l.len()), if picture { (q(0.9, 0.7), n) } else { (0.9, n + 1) }, "文脈 {ctx}");
+        // 塗りと線の葉は畳まない（描く命令が 2 つ）
+        let (a, l) = direct("G.8", "stroke=\"#036\"");
+        assert_eq!((a, l.len()), (1.0, n + 2), "文脈 {ctx}");
+        // 飛ばすだけの filter の並びを持つ入れ子の svg は、譲る表示の領域の切り取りが残るので外の群を畳まない（層のまま）
+        let nested = "<svg width=\"6\" height=\"6\" filter=\"url(#z) url(#z)\"><rect width=\"5\" height=\"5\" fill=\"#c63\"/></svg>";
+        let (a, l) = shape(ctx, &chain("G.8", nested));
+        assert_eq!(a, 1.0, "文脈 {ctx}");
+        assert!(l.contains(&0.8), "文脈 {ctx}：{l:?}");
+        // 線だけの葉：線の α に掛かる
+        let line = "<path d=\"M0 2h5\" fill=\"none\" stroke=\"#c63\" stroke-width=\"2\" stroke-opacity=\".9\"/>";
+        let stroke = |spec: &str| {
+            let t = build_free(&svg(&format!("{defs}{}", wrap(ctx, &chain(spec, line)))));
+            let a: Vec<f64> = t.nodes.as_slice().iter().filter(|n| n.stroke[0] == 204.0).map(|n| n.stroke[3]).collect();
+            assert!(!a.is_empty() && a.iter().all(|v| *v == a[0]), "{spec}：{a:?}");
+            a[0]
+        };
+        assert_eq!(stroke("F1 G.7"), 0.9 * 0.7, "文脈 {ctx}");
+        assert_eq!(stroke("F.7"), if picture { q(0.9, 0.7) } else { 0.9 }, "文脈 {ctx}");
+        assert_eq!(stroke("G.7 F1"), if picture { q(0.9, 0.7) } else { 0.9 }, "文脈 {ctx}");
+        assert_eq!(stroke("K.7 F1"), if picture { q(0.9, 0.7) } else { 0.9 }, "文脈 {ctx}");
+        // グラデーションと pattern の塗りの葉（fill-opacity .45）：計画は塗りの不透明度を 8 ビット（115）にして「節の α ÷ 塗りの
+        // 不透明度」を実数で掛けるので、8 ビットの畳みの値（115 × 179 → 81）に戻る節の α を置く
+        let paints = "<linearGradient id=\"gr\"><stop offset=\"0\" stop-color=\"#f40\"/><stop offset=\"1\" stop-color=\"#14f\"/></linearGradient>\
+                      <pattern id=\"pp\" width=\"2\" height=\"2\" patternUnits=\"userSpaceOnUse\"><rect width=\"1\" height=\"1\" fill=\"#00f\"/></pattern>";
+        for paint in ["gr", "pp"] {
+            let leaf = format!("<rect width=\"5\" height=\"5\" fill=\"url(#{paint})\" fill-opacity=\".45\"/>");
+            let painted = |spec: &str| {
+                let t = build_free(&svg(&format!("{defs}{paints}{}", wrap(ctx, &chain(spec, &leaf)))));
+                let a: Vec<f64> = t
+                    .nodes
+                    .as_slice()
+                    .iter()
+                    .filter(|n| n.paints[0] != crate::tree::NO_PAINT && n.bounds.x1 - n.bounds.x0 == 5.0)
+                    .map(|n| n.fill[3])
+                    .collect();
+                assert!(!a.is_empty() && a.iter().all(|v| *v == a[0]), "{paint} {spec}：{a:?}");
+                a[0]
+            };
+            assert_eq!(fold_alpha8(115.0 / 255.0, 0.7), 81);
+            let folded = 0.45 * (81.0 / 115.0);
+            assert_eq!(painted(""), 0.45, "文脈 {ctx} {paint}");
+            assert_eq!(painted("F1 G.7"), 0.45 * 0.7, "文脈 {ctx} {paint}");
+            assert_eq!(painted("F.7"), if picture { folded } else { 0.45 }, "文脈 {ctx} {paint}");
+            assert_eq!(painted("G.7 F1"), if picture { folded } else { 0.45 }, "文脈 {ctx} {paint}");
+        }
+    }
+}
+
+/// 8 ビットの畳みを節の α に掛ける式（`fold_second`）：単色と文脈の塗り（記録なし）は節の α にそのまま、グラデーションと
+/// pattern の塗りは「8 ビットの塗りの不透明度 × 先に実数で畳んだ分」に掛けて計画の式で戻る値、画像は塗りの不透明度を 8 ビットに
+/// しない。塗りの不透明度が 0 か 8 ビットで 0 になるものは触れない（描かれない）。値はいつも有限で 0〜1。
+#[test]
+fn fold_second_scales_by_the_paint_kind() {
+    use crate::tree::flat::fold_second;
+    use crate::tree::{GRAD_IMAGE, GRAD_LINEAR, GRAD_PATTERN, PaintRec, fold_alpha8};
+    let rec = |kind: u8, opacity: f64| PaintRec {
+        to_node: crate::geom::Transform::IDENTITY,
+        geom: [0.0; 6],
+        stops: [0; 2],
+        kind,
+        spread: 0,
+        linear_rgb: 0,
+        pad: [0; 5],
+        opacity,
+        tile: [0.0; 2],
+    };
+    let q = |draw: f64, layer: f64| f64::from(fold_alpha8(draw, layer));
+    // 記録なし
+    assert_eq!(fold_second(1.0, 0.7, None), 179.0 / 255.0);
+    assert_eq!(fold_second(0.9, 0.7, None), q(0.9, 0.7) / 255.0);
+    for kind in [GRAD_LINEAR, GRAD_PATTERN] {
+        // 塗りの不透明度 1：同じ値の実数の畳みと同じ節になるのは、8 ビットにちょうど乗る不透明度のとき
+        assert_eq!(fold_second(1.0, 0.8, Some(&rec(kind, 1.0))), 0.8);
+        assert_eq!(fold_second(1.0, 0.7, Some(&rec(kind, 1.0))), 179.0 / 255.0);
+        // 塗りの不透明度 .45（8 ビットで 115）
+        assert_eq!(fold_second(0.45, 0.7, Some(&rec(kind, 0.45))), 0.45 * (81.0 / 115.0));
+        // 先に実数で .6 を畳んだ節（節の α ＝ .45 × .6）：描く命令の α は 115/255 × .6
+        let prior = 0.45 * 0.6;
+        let got = fold_second(prior, 0.8, Some(&rec(kind, 0.45)));
+        assert_eq!(got, 0.45 * (q(115.0 / 255.0 * (prior / 0.45), 0.8) / 115.0));
+        assert!(got > 0.0 && got < prior);
+        // 塗りの不透明度が 0・8 ビットで 0：触れない
+        assert_eq!(fold_second(0.0, 0.7, Some(&rec(kind, 0.0))), 0.0);
+        assert_eq!(fold_second(0.001, 0.7, Some(&rec(kind, 0.001))), 0.001);
+    }
+    // 画像：塗りの不透明度を 8 ビットにしない
+    assert_eq!(fold_second(0.45, 0.7, Some(&rec(GRAD_IMAGE, 0.45))), 0.45 * (179.0 / 255.0));
+    assert_eq!(fold_second(1.0, 0.7, Some(&rec(GRAD_IMAGE, 1.0))), 179.0 / 255.0);
+    // どの入力でも有限で 0〜1（塗りの不透明度と節の α が食い違っても）
+    for kind in [GRAD_LINEAR, GRAD_PATTERN, GRAD_IMAGE] {
+        for fo in [0.0, 1e-9, 0.002, 0.3, 1.0, 2.0, f64::NAN] {
+            for a in [0.0, 1e-9, 0.2, 1.0, 5.0] {
+                for layer in [0.0, 0.004, 0.5, 1.0] {
+                    let v = fold_second(a, layer, Some(&rec(kind, fo)));
+                    assert!(v.is_finite() && (0.0..=5.0).contains(&v), "{kind} {fo} {a} {layer}：{v}");
+                    if fo > 0.002 && fo <= 1.0 && a <= fo {
+                        assert!(v <= 1.0, "{kind} {fo} {a} {layer}：{v}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 8 ビットの畳みの α（[`fold_alpha8`](crate::tree::fold_alpha8)）：描く命令の α と層の不透明度を、単精度で 255 倍して 0.5 を
+/// 足して切り捨てた 8 ビットにし、積を 255 で丸めて割る（Chrome 158 の出力から測った値。ADR-210 (3)(c)）。数でない値・負は 0、
+/// 1 を超える値は 255。
+#[test]
+fn fold_alpha8_matches_measured_values() {
+    use crate::tree::fold_alpha8 as f;
+    for (draw, layer, want) in [
+        (1.0, 0.7, 179),
+        (1.0, 0.5, 128),
+        (1.0, 0.3, 77),
+        (1.0, 0.6, 153),
+        (1.0, 0.8, 204),
+        (0.6, 0.8, 122),
+        (0.7, 0.8, 143),
+        (0.5, 0.5, 64),
+        (115.0 / 255.0, 0.7, 81),
+        (1.0, 1.0, 255),
+        (0.0, 0.7, 0),
+        (0.7, 0.0, 0),
+        (1.0, 0.001, 0),
+        (1.0, 0.002, 1),
+    ] {
+        assert_eq!(f(draw, layer), want, "{draw} {layer}");
+        assert_eq!(f(layer, draw), want, "{layer} {draw}");
+    }
+    for bad in [f64::NAN, -1.0, f64::NEG_INFINITY, -0.0] {
+        assert_eq!(f(bad, 0.7), 0, "{bad}");
+        assert_eq!(f(0.7, bad), 0, "{bad}");
+    }
+    for big in [1.5, 1e300, f64::INFINITY] {
+        assert_eq!(f(big, 0.7), 179, "{big}");
+        assert_eq!(f(0.7, big), 179, "{big}");
+        assert_eq!(f(big, big), 255, "{big}");
+    }
+}
+
+/// 長い filter の並びでも、木を作る段の見積もり ≥ 実際（[`build_free`] が確かめる。M4 の単位 E1d）：飛ばす filter だけの長い
+/// 並び（畳む群・畳まない群）・飛ばす filter の間の生きた filter・CSS の関数と url の互い違い・要素を指す feImage のある型紙の
+/// くり返し・多くの要素が同じ並びを使う。
+#[test]
+fn long_filter_lists_fit_the_build_estimate() {
+    let region = "filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\"";
+    let defs = format!(
+        "<defs><rect id=\"t\" width=\"2\" height=\"2\"/></defs><filter id=\"a\" {region} height=\"9\"><feOffset/></filter>\
+         <filter id=\"z\" {region} height=\"0\"><feOffset/></filter>\
+         <filter id=\"i\" {region} height=\"9\"><feImage href=\"#t\"/><feImage href=\"#t\" x=\"3\"/></filter>"
+    );
+    let rep = |s: &str, n: usize| vec![s; n].join(" ");
+    let rect = "<rect width=\"5\" height=\"5\"";
+    for body in [
+        format!("{rect} style=\"filter: {}\"/>", rep("url(#z)", 300)),
+        format!("{rect} opacity=\".5\" style=\"filter: {}\"/>", rep("url(#z)", 300)),
+        format!("{rect} stroke=\"#000\" style=\"filter: {}\"/>", rep("url(#z)", 300)),
+        format!("{rect} style=\"filter: {} url(#a) {}\"/>", rep("url(#z)", 150), rep("url(#z)", 150)),
+        format!("{rect} style=\"filter: {}\"/>", rep("url(#a) url(#z)", 150)),
+        format!("{rect} style=\"filter: {}\"/>", rep("invert(.1) url(#z) blur(1px) url(#a)", 80)),
+        format!("{rect} style=\"filter: {}\"/>", rep("url(#a)", 300)),
+        format!("{rect} style=\"filter: {}\"/>", rep("url(#i) url(#z)", 60)),
+        format!("{rect} style=\"filter: {}\"/>", rep("blur(1px) url(#z)", 150)),
+        // 頭の CSS の関数と url の間の飛ばす filter・飛ばす filter を挟んで続く CSS の関数（1 つの層の区間になる）
+        format!("{rect} style=\"filter: {}\"/>", rep("invert(.1) url(#z)", 300)),
+        format!("{rect} style=\"filter: {} url(#a)\"/>", rep("invert(.1) url(#z)", 300)),
+        format!("{rect} style=\"filter: {}\"/>", rep("blur(1px) url(#z) invert(.1) url(#z)", 150)),
+        format!("{rect} style=\"filter: invert(.1) {} url(#a)\"/>", rep("url(#z)", 300)),
+        format!("{rect} style=\"filter: {}\"/>", rep("invert(.1) url(#z) url(#z) url(#z)", 75)),
+        format!("{rect} opacity=\".5\" style=\"filter: {} invert(.1)\"/>", rep("url(#z)", 300)),
+        (0..60).map(|_| format!("{rect} style=\"filter: url(#z) url(#i) invert(1) url(#a)\"/>")).collect::<String>(),
+        (0..200).map(|_| format!("{rect} style=\"filter: url(#z) url(#z)\"/>")).collect::<String>(),
+    ] {
+        build_free(&svg(&format!("{defs}{body}")));
+    }
+}
+
+/// 入れ子の svg・symbol の表示の領域の切り取りと filter の並び（M4 の単位 E1d。ADR-210 (3)(d)）：生きた url の filter か
+/// blur()・drop-shadow() があれば切らず、色の関数と飛ばす url の filter（領域が空・外接矩形で解けない）だけなら切る。2 つ以上の
+/// 並びの url の filter が生きているかは群を閉じるときに決まるので、切り取りは譲る形で開き、生きたものがあれば外す。
+#[test]
+fn viewport_clip_yields_to_live_url_filters() {
+    let region = "filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"9\"";
+    let defs = format!(
+        "<filter id=\"a\" {region} height=\"9\"><feOffset/></filter><filter id=\"z\" {region} height=\"0\"><feOffset/></filter>\
+         <filter id=\"o\"><feOffset/></filter><clipPath id=\"k\"><rect width=\"4\" height=\"4\"/></clipPath>"
+    );
+    // 切り取りの残った群の数（形の clip の効果を指す群）
+    let clipped = |attrs: &str, inner: &str| -> usize {
+        let t =
+            build_free(&svg(&format!("{defs}<svg x=\"10\" y=\"6\" width=\"30\" height=\"20\" {attrs}>{inner}</svg>")));
+        let es = t.effects.as_slice();
+        t.groups
+            .as_slice()
+            .iter()
+            .filter(|g| es.get(g.clip as usize).is_some_and(|e| e.kind == crate::tree::TEMPLATE_SHAPE))
+            .count()
+    };
+    let rect = "<rect x=\"-6\" y=\"-4\" width=\"50\" height=\"34\"/>";
+    let line = "<line x1=\"12\" y1=\"-6\" x2=\"12\" y2=\"30\" stroke=\"#000\" stroke-width=\"8\"/>";
+    for (list, inner, want) in [
+        ("", rect, 1),
+        ("saturate(1)", rect, 1),
+        // 飛ばす filter だけ：切る
+        ("url(#z) saturate(1)", rect, 1),
+        ("url(#z) url(#z)", rect, 1),
+        ("url(#nope) url(#z)", rect, 1),
+        ("saturate(1) url(#z) saturate(1)", rect, 1),
+        ("url(#o) saturate(1)", line, 1),
+        ("url(#o) url(#o)", line, 1),
+        // 生きた url の filter・blur()・drop-shadow()・ただ 1 つの url：切らない
+        ("url(#a)", rect, 0),
+        ("url(#z)", rect, 0),
+        ("url(#a) saturate(1)", rect, 0),
+        ("url(#z) url(#a)", rect, 0),
+        ("url(#a) url(#z)", rect, 0),
+        ("url(#o) saturate(1)", rect, 0),
+        ("url(#o) url(#a)", line, 0),
+        ("url(#z) blur(0px)", rect, 0),
+        ("url(#z) drop-shadow(1px 1px)", rect, 0),
+    ] {
+        let attrs = if list.is_empty() { String::new() } else { format!("style=\"filter: {list}\"") };
+        assert_eq!(clipped(&attrs, inner), want, "{list}");
+    }
+    // 自分の clip-path が引ければ切らない（C6）。引けなければ filter で決まる
+    assert_eq!(clipped("clip-path=\"url(#k)\" style=\"filter: url(#z) saturate(1)\"", rect), 0);
+    assert_eq!(clipped("clip-path=\"url(#nope)\" style=\"filter: url(#z) saturate(1)\"", rect), 1);
+    assert_eq!(clipped("clip-path=\"url(#nope)\" style=\"filter: url(#z) url(#a)\"", rect), 0);
 }

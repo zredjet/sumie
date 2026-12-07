@@ -6,7 +6,7 @@ use super::*;
 mod data;
 
 /// 文書を描いた乗算済みの RGBA8 と大きさ（試しの画像はファズのデコーダで読む）。
-fn draw(src: &str) -> (Vec<u8>, u32, u32) {
+pub(super) fn draw(src: &str) -> (Vec<u8>, u32, u32) {
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap_or_else(|e| panic!("{e:?} {src}"));
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
@@ -17,7 +17,7 @@ fn draw(src: &str) -> (Vec<u8>, u32, u32) {
 }
 
 /// 64 × 40 の文書（svg の属性 `attrs`・中身 `inner`）。
-fn doc64(attrs: &str, inner: &str) -> String {
+pub(super) fn doc64(attrs: &str, inner: &str) -> String {
     format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\" {attrs}>{inner}</svg>")
 }
 
@@ -58,7 +58,7 @@ fn spread(got: &str, want: &str) -> (u8, usize) {
 }
 
 /// データの組を Chrome の行と照らし、許す差を超えたものを返す。
-fn check(cases: &[(&str, &str, &str, &str, u8)]) -> Vec<String> {
+pub(super) fn check(cases: &[(&str, &str, &str, &str, u8)]) -> Vec<String> {
     cases
         .iter()
         .filter_map(|(name, inner, attrs, want, most)| {

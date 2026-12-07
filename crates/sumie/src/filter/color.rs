@@ -29,6 +29,10 @@ pub(crate) const INV255: f32 = 1.0 / 255.0;
 const IDENTITY: [f32; 20] =
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+/// α だけを残す行列（R・G・B は 0、A はそのまま：SourceAlpha）。
+const ALPHA_ONLY: [f32; 20] =
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
 /// 色の段 1 つ（計画の `fcolors`。行列は 4 行 5 列の値、表は R・G・B・A の順に 256 ずつの 8 ビット）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -190,9 +194,15 @@ fn hue_rotate(d: f32) -> [f32; 20] {
     ]
 }
 
-/// 木のプリミティブ `tp`（feColorMatrix・feComponentTransfer）の色の段を作る。[`COLOR_OP_WORK`] を払う。
+/// 木のプリミティブ `tp`（feColorMatrix・feComponentTransfer）の色の段を作る。[`COLOR_OP_WORK`] を払う。`tp` が
+/// [`super::ALPHA_OP`] なら、α だけを残す行列（連鎖の続く url の filter の SourceAlpha：前の区間の結果の α。M4 の単位 E1d）。
 pub(crate) fn build_op(tree: &Tree, tp: u32, budget: &Budget<'_>) -> Result<ColorOp, Error> {
     budget.spend(COLOR_OP_BASE)?;
+    if tp == super::ALPHA_OP {
+        let mut op = OP_IDENTITY;
+        op.mat = ALPHA_ONLY;
+        return Ok(op);
+    }
     let Some(p) = tree.prims.as_slice().get(tp as usize).copied() else { return Ok(OP_IDENTITY) };
     let nums = nums_of(tree, &p);
     let mut op = OP_IDENTITY;

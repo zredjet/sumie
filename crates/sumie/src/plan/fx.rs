@@ -4,6 +4,10 @@
 //! - 枠（[`fx_geo`]。M4 の単位 D2b）：描く変形が軸に平行（線形の部分を f32 に丸めて b = c = 0）なら描く先の格子で求め、ほかは
 //!   局所の面（ADR-198 (4)(a)）：中身を局所の画素の枠（[`DrawFrame`]）で計画し、プリミティブを局所の画素で求め、最後に
 //!   双線形で描く先へ写す。FB で外の枠と箱を積んで枠を替え、FE で戻す
+//! - filter の層は連鎖（M4 の単位 E1d。ADR-210）：FB の指す頭の使いと、続く区間の使い（[`crate::tree::FilterUse::segs`]）を、
+//!   幾何が 1 つのプリミティブの並びにする。画素ごとの近道は、区間がみな色の関数だけの CSS の型紙の層（頭の使いの
+//!   [`crate::tree::FilterUse::pixel`]。飛ばす filter を挟んで 2 つ以上の型紙に切れた続きも。[`fx_geo`]）。プリミティブと入力の
+//!   数の上限（[`fx_caps`]）は層ごとの和の最大
 //! - FB：filter の使いの幾何（[`crate::filter::geometry`]）と、今の要る範囲（局所の面は局所へ写したもの）から戻す後ろ向き
 //!   （[`crate::filter::backward`]）で中身の要る範囲 S（源は filter の領域で切らないので、領域の外にも出うる）を求め、中身の層
 //!   （群の層と同じ扱いで、和の上限は S）を積み、要る範囲を S にする
@@ -14,7 +18,8 @@
 //! - 要素を指す feImage の層（M4 の単位 E1c。ADR-209 (1)）：filter の中身のあと、FE の前に、`OP_IMAGE_BEGIN` から
 //!   `OP_IMAGE_END` までの参照先の中身を、層の上限 Z（そのプリミティブの部分領域 ∩ 見える矩形 ∩ 後ろ向きの要る範囲）の層に
 //!   描く。枠は filter の中身と同じ（格子か局所の面）。層は FE まで残り、FE がプリミティブの区画へ写す：層の山は中身の層 ＋
-//!   残した層 ＋（描いている層の子の層か、区画）
+//!   残した層 ＋（描いている層の子の層か、区画）。連鎖の層では、区間の順に並ぶ feImage の層を、前に見つけた番号の次から探す
+//!   （[`FxFrame`] の `cursor`。同じ型紙がくり返しても、層とプリミティブが 1 対 1 に並ぶ）
 
 use super::{
     Area, DrawFrame, EstLayer, EstTiles, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN, ITEM_IMAGE_END,
@@ -31,8 +36,9 @@ use crate::raster::{Payer, PixelBox};
 use crate::tree::filter::{FILTER_CSS, P_DROP_SHADOW};
 use crate::tree::{Op, Tree};
 
-/// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・使い・計画の filter と FB の項目の
-/// 番号・残した feImage の層の数とバイト（バイトは見積もりだけ。M4 の単位 E1c））。
+/// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・頭の使い・計画の filter と FB の項目の
+/// 番号・残した feImage の層の数とバイト（バイトは見積もりだけ。M4 の単位 E1c）・次の feImage の層を探し始めるプリミティブの
+/// 番号（[`filter::image_zone`]。M4 の単位 E1d））。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FxFrame {
@@ -45,6 +51,8 @@ pub(super) struct FxFrame {
     item: u32,
     layers: u32,
     parked: u64,
+    cursor: u32,
+    pad: u32,
 }
 
 impl Plain for FxFrame {}
@@ -128,9 +136,11 @@ impl FxGeo {
     }
 }
 
-/// filter の使い `fuse` の描く枠（外の枠 `frame`）：描く変形 M = frame.place(使い.transform) の線形の部分を f32 に丸めて
-/// b = c = 0 なら格子。CSS の色の関数だけの型紙（[`FilterDef::per_pixel`](crate::tree::filter::FilterDef)）も、回転・斜めの
-/// 下で格子（描く先の画素ごと。ADR-207 (8)。幾何は M のずらしだけ）。ほかは局所の面：sx・sy は M の列の長さ（sx·sy > 4·|det M| なら大きい方（同じなら sx）を縮めて積を
+/// filter の層（頭の使い `fuse`。区間はみな同じ要素のもので、変形は同じ）の描く枠（外の枠 `frame`）：描く変形 M =
+/// frame.place(使い.transform) の線形の部分を f32 に丸めて b = c = 0 なら格子。区間がみな CSS の色の関数だけの型紙
+/// （[`FilterDef::per_pixel`](crate::tree::filter::FilterDef)）の層（頭の使いの
+/// [`FilterUse::pixel`](crate::tree::FilterUse)）も、回転・斜めの下で格子（描く先の画素ごと。ADR-207 (8)。幾何は M の
+/// ずらしだけ）。ほかは局所の面：sx・sy は M の列の長さ（sx·sy > 4·|det M| なら大きい方（同じなら sx）を縮めて積を
 /// 4·|det M| にする。比べるのは (sx / det)·sy と 4 で、積があふれても頭打ちが効く）、局所の画素 = diag(sx, sy) · 利用者の座標
 /// − k（格子は利用者の座標の原点に揃う）。k は描く先の原点を局所へ写した点を整数に丸めたもの（範囲に依らない。描く先の近くの
 /// 局所の座標を小さく保つ：利用者の座標が大きい文書でも幾何の箱（±2²² 画素）で切られない。D2b1 の 1 回目のレビュー）。det が 0
@@ -139,9 +149,9 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
     budget.spend(FX_GEO_WORK)?;
     let Some(u) = tree.fuses.as_slice().get(fuse as usize) else { return Ok(FxGeo::Skip) };
     let m = frame.place(&u.transform);
-    // CSS の色の関数だけの型紙は、回転・斜めの下でも描く先の画素ごとに求める（Chrome と同じ。ADR-207 (8)）
-    let per_pixel = tree.filters.as_slice().get(u.def as usize).is_some_and(|d| d.per_pixel != 0);
-    if per_pixel {
+    // CSS の色の関数だけの層（型紙 1 つか、間の url の filter を飛ばして続くもの）は、回転・斜めの下でも描く先の画素ごとに
+    // 求める（Chrome と同じ。ADR-207 (8)。url の filter の連鎖の頭に畳んだものは、連鎖と同じ枠）
+    if u.pixel != 0 {
         // 色の関数は幾何の拡大を使わず、領域は限りなし（ADR-198 (4)(b)）：線形の部分を単位にして渡す（90° の回転の a = d = 0
         // でも領域を空にしない。E1a の 1 回目のレビュー）。逆にできない・有限でない変形は局所の面と同じく描かない
         // 行列式があふれる（∞）大きな変形も、格子の道と同じく描く（成分が有限で逆にできればよい。2 回目のレビュー）
@@ -183,21 +193,22 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
     Ok(FxGeo::Local { d, pre, base: u.transform, inv, r })
 }
 
-/// 使い 1 つのプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量。型紙ごとに払う）：型紙ごとの最大と、
-/// url の filter に CSS の型紙を畳んだ使い（頭の [`crate::tree::FilterUse::pre`] と末の [`crate::tree::FilterUse::post`]。CSS の
-/// プリミティブは入力 1 つ）の分として、filter の要素の型紙の最大と、頭に畳める CSS の型紙の最大と、CSS の型紙の最大の和
-/// （ADR-207 (8)(17)）。feDropShadow は計画の 3 つのプリミティブ（入力は 4 つ）に広げるので、1 つにつきプリミティブ 2 つと
-/// 入力 3 つを足す（M4 の単位 E1b）。
-pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Error> {
-    let (mut np, mut ni) = (0u64, 0u64);
-    let (mut ep, mut ei, mut cp, mut ca, mut cai) = (0u64, 0u64, 0u64, 0u64, 0u64);
+/// 層 1 つのプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）：層ごとに、区間（[`crate::tree::FilterUse`]。
+/// 頭の `segs` 個）の型紙のプリミティブと入力の数の和（M4 の単位 E1d。ADR-210 (1)）。feDropShadow は計画の 3 つのプリミティブ
+/// （入力は 4 つ）に広げるので、1 つにつきプリミティブ 2 つと入力 3 つを足す（M4 の単位 E1b）。前に url の filter の区間がある、
+/// SourceAlpha を読む url の filter の区間は、前の結果の α を作る色の段（プリミティブ 1 つと入力 1 つ）を足す。型紙ごとの数は
+/// 1 度だけ数えて一時の表（型紙 1 つに 16 バイト）に置き、使いは 1 つに 1 歩で足す（手間は型紙・プリミティブ・使いの数に
+/// 比例する：使いごとに型紙のプリミティブをなめない）。
+pub(super) fn fx_caps<'b>(tree: &Tree, budget: &'b Budget<'b>) -> Result<[u64; 2], Error> {
     if tree.fuses.is_empty() {
         return Ok([0, 0]);
     }
     let prims = tree.prims.as_slice();
-    for d in tree.filters.as_slice() {
+    let defs = tree.filters.as_slice();
+    // 型紙ごとの、計画のプリミティブの数と入力の数（型紙の番号 × 2 と、その次）
+    let mut counts: MVec<'b, u64> = MVec::with_capacity(budget, defs.len().saturating_mul(2))?;
+    for d in defs {
         budget.spend(cost::OP_STEP)?;
-        let n0 = u64::from(d.prims[1]);
         let start = d.prims[0] as usize;
         let (mut sum, mut drops) = (0u64, 0u64);
         let all = prims.get(start..start.saturating_add(d.prims[1] as usize)).unwrap_or(&[]);
@@ -207,25 +218,30 @@ pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Erro
             sum = sum.saturating_add(u64::from(p.inputs[1]));
             drops = drops.saturating_add(u64::from(p.kind == P_DROP_SHADOW));
         }
-        let n = n0.saturating_add(drops.saturating_mul(2));
-        let sum = sum.saturating_add(drops.saturating_mul(3));
-        np = np.max(n);
-        ni = ni.max(sum);
-        if d.kind == FILTER_CSS {
-            ca = ca.max(n);
-            cai = cai.max(sum);
-            // 頭に畳むのは色の段だけ（入力 1 つ）
-            if d.per_pixel != 0 {
-                cp = cp.max(n0);
-            }
-        } else {
-            ep = ep.max(n);
-            ei = ei.max(sum);
-        }
+        counts.push(u64::from(d.prims[1]).saturating_add(drops.saturating_mul(2)))?;
+        counts.push(sum.saturating_add(drops.saturating_mul(3)))?;
     }
-    if ca > 0 && ep > 0 {
-        np = np.max(ep.saturating_add(cp).saturating_add(ca));
-        ni = ni.max(ei.saturating_add(cp).saturating_add(cai));
+    let counts = counts.as_slice();
+    let (mut np, mut ni) = (0u64, 0u64);
+    // 今の層の和と、url の filter の区間があったか（使いは層ごとに続けて並ぶ：頭の `segs` が 0 でない）
+    let (mut cp, mut ci, mut had_url) = (0u64, 0u64, false);
+    let uses = tree.fuses.as_slice();
+    let mut pay = Payer::new(budget, uses.len() as u64, cost::OP_STEP);
+    for u in uses {
+        pay.step()?;
+        if u.segs != 0 {
+            (cp, ci, had_url) = (0, 0, false);
+        }
+        let at = (u.def as usize).saturating_mul(2);
+        let n = counts.get(at).copied().unwrap_or(0);
+        let i = counts.get(at.saturating_add(1)).copied().unwrap_or(0);
+        let url = defs.get(u.def as usize).filter(|d| d.kind != FILTER_CSS);
+        let alpha = u64::from(had_url && url.is_some_and(|d| d.reads_alpha != 0));
+        had_url |= url.is_some();
+        cp = cp.saturating_add(n).saturating_add(alpha);
+        ci = ci.saturating_add(i).saturating_add(alpha);
+        np = np.max(cp);
+        ni = ni.max(ci);
     }
     Ok([np, ni])
 }
@@ -370,7 +386,7 @@ impl<'b> EstFx<'b> {
     }
 }
 
-/// filter の使い `fuse` の幾何（プリミティブの座標系への変形 `m`。描かないなら None）を `prims`・`inputs` の後ろに足し、
+/// filter の層（頭の使い `fuse`）の幾何（プリミティブの座標系への変形 `m`。描かないなら None）を `prims`・`inputs` の後ろに足し、
 /// Chrome の境の要る範囲 `bound` で何も折り返さないタイルを決め、出力の要る範囲 `need`（プリミティブの座標系）から戻す
 /// 後ろ向きを `needs` に書く（[`filter::plan_back`]）。filter の領域と、中身の要る範囲（領域で
 /// 切らない。領域が空ならプリミティブを足さないので空）を返す。
@@ -387,12 +403,12 @@ fn source(
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, usize), Error> {
     budget.spend(cost::OP_STEP)?;
-    let (Some(u), Some(m)) = (tree.fuses.as_slice().get(fuse as usize).copied(), m) else {
+    let Some(m) = m.filter(|_| (fuse as usize) < tree.fuses.len()) else {
         needs.clear();
         return Ok((PixelBox::EMPTY, PixelBox::EMPTY, prims.len()));
     };
     let at = prims.len();
-    let fr = filter::geometry(tree, &u, &m, prims, inputs, budget)?;
+    let fr = filter::geometry(tree, fuse, &m, prims, inputs, budget)?;
     let n = prims.len().saturating_sub(at);
     needs.clear();
     for _ in 0..n {
@@ -434,6 +450,8 @@ impl Tree {
             item: 0,
             layers: 0,
             parked: 0,
+            cursor: 0,
+            pad: 0,
         })?;
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: s })?;
@@ -463,7 +481,11 @@ impl Tree {
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
         source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let (n, ni) = (fx.prims.len() as u64, fx.inputs.len() as u64);
-        let (z, _) = filter::image_zone(fx.prims.as_slice(), fx.needs.as_slice(), op.a, budget)?;
+        let (z, j) = filter::image_zone(fx.prims.as_slice(), fx.needs.as_slice(), op.a, f.cursor, budget)?;
+        // 次の層は見つけたプリミティブの次から探す（計画と同じ）
+        if let Some(top) = fx.stack.as_mut_slice().last_mut().filter(|_| j != u32::MAX) {
+            top.cursor = j.saturating_add(1);
+        }
         // 層の深さ：filter の中身の層の上に、残した層とこの層
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(u64::from(f.layers)).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: z })?;
@@ -732,6 +754,8 @@ impl Tree {
             item,
             layers: 0,
             parked: 0,
+            cursor: 0,
+            pad: 0,
         })?;
         fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         let a = Area::new(geo.grid(area.grid), s);
@@ -762,9 +786,13 @@ impl Tree {
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
         let (_, _, at) = source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let ps = fx.prims.as_slice().get(at..).unwrap_or(&[]);
-        let (z, j) = filter::image_zone(ps, fx.needs.as_slice(), op.a, b)?;
+        let (z, j) = filter::image_zone(ps, fx.needs.as_slice(), op.a, f.cursor, b)?;
         fx.prims.truncate(pl);
         fx.inputs.truncate(il);
+        // 次の層は見つけたプリミティブの次から探す（平らにする段は層を区間の順・プリミティブの順に並べる。M4 の単位 E1d）
+        if let Some(top) = fx.stack.as_mut_slice().last_mut().filter(|_| j != u32::MAX) {
+            top.cursor = j.saturating_add(1);
+        }
         let item = u32::try_from(cx.items.len()).map_err(|_| too_many())?;
         let mut it = layer_item(ITEM_IMAGE_BEGIN, PixelBox::EMPTY, 255, 0);
         it.edges = [f.fi, j];

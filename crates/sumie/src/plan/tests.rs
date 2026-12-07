@@ -19,6 +19,7 @@ use crate::{PixelRect, PixmapMut};
 
 mod adversarial;
 mod filter;
+mod filter_chain;
 mod filter_colors;
 mod filter_image;
 mod filter_mix;

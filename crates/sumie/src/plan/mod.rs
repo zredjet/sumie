@@ -2600,8 +2600,8 @@ impl Tree {
             tiles: MVec::new(est_budget),
             levels: SortedMap::new(est_budget),
         };
-        // filter の幾何の一時の置き場の容量（型紙のプリミティブと入力の数の最大。M4 の単位 D2）
-        let fx_caps = fx::fx_caps(self, budget)?;
+        // filter の幾何の一時の置き場の容量（層のプリミティブと入力の数の最大。M4 の単位 D2・E1d）
+        let fx_caps = fx::fx_caps(self, est_budget)?;
         tot.fx_caps = fx_caps;
         let main_job = EstJob {
             ops: self.ops.as_slice().get(..self.main_ops as usize).unwrap_or(&[]),

@@ -1334,8 +1334,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     let img_paints = if g.images == 0 { 0 } else { shapes };
     // 表示の並び：節ごとに塗るか clip の子の 3 つ、群ごとに積む・下ろす、効果ごとに始めと終わり（ADR-123）。marker の型紙の
     // 箱の切り取りの 4 つ（C5）。節の marker と、間に描く marker で分ける塗りは節ごとの 3 つの内
-    // filter の効果ごとに層を積む・下ろすの 2 つと、使い 1 つ（M4 の単位 D2）。filter の使いごとの feImage の層の始めと終わりの
-    // 2 つ（M4 の単位 E1c）
+    // filter の効果ごとに層を積む・下ろすの 2 つと、使い 1 つまで（上限。M4 の単位 D2）：E1d からは、層は連鎖ごと（続く区間は
+    // 同じ層）なので積む・下ろすは効果の数以下、使いは生きた効果ごとに 1 つ（ADR-210 (5)(a)）。filter の使いごとの feImage の
+    // 層の始めと終わりの 2 つ（M4 の単位 E1c）
     let image_layers = e.image_layers;
     let ops = shapes
         .saturating_mul(3)
@@ -1411,8 +1412,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(ops.saturating_mul(cost::OP_STEP.saturating_mul(3).saturating_add(cost::copy(OP_BYTES))))
         .saturating_add(shapes.saturating_mul(cost::OP_STEP.saturating_add(cost::copy(node_size))))
         .saturating_add(effects.saturating_mul(cost::search(groups).saturating_add(cost::OP_STEP.saturating_mul(8))))
-        // filter の層を下ろす仕事（効果ごとに続きを積んで下ろす）と、使いごとの feImage の層（続きと終わりの印と中身の並びを
-        // 積み、群の表を引く。M4 の単位 E1c）
+        // filter の並びの歩き（上限。効果ごとに 4 歩まで：層を積む歩きと下ろす歩きが 1 歩ずつ、使いを後ろからなめる 1 歩、畳みの
+        // 確かめと下ろす仕事の取り出しで 1 歩。下ろす仕事は群ごとに 1 つ。M4 の単位 E1d。ADR-210 (5)(a)）と、使いごとの
+        // feImage の層（続きと終わりの印と中身の並びを積み、群の表を引く。M4 の単位 E1c）
         .saturating_add(filter_fx.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         .saturating_add(
             image_layers.saturating_mul(cost::search(groups).saturating_add(cost::OP_STEP.saturating_mul(8))),
