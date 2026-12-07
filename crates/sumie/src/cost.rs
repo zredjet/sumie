@@ -146,6 +146,10 @@ pub(crate) const COLOR_STORE: u64 = 8;
 /// 局所の面の最後の写しの画素 1 つ：中心を局所へ写し、4 画素の重みを求めて f64 で混ぜる手間（4 画素を読む手間と置く手間は
 /// 別。仮。G で校正する。M4 の単位 D2b）。
 pub(crate) const FILTER_BILINEAR: u64 = 24;
+/// 2 つの入りを重ねる画素 1 つ（feComposite・feBlend。2 つを読む手間と置く手間は別。f64 の混ぜ方の式と乗算を外す割り算を
+/// 含む）と、読み手のタイルの段 1 つで座標を折り返す手間（仮。G で校正する。M4 の単位 E1b）。
+pub(crate) const FILTER_MIX: u64 = 64;
+pub(crate) const FILTER_TILE: u64 = 16;
 
 /// clip・mask の層 1 つ（幅 `w`・高さ `h`・1 画素 `bpp` バイト・画素ごと `per` の手間）：0 で埋める・行ごとの分・画素ごとの
 /// 分。全体の見積もり・範囲の見積もり・描く段が同じ式を払う（ADR-123）。

@@ -56,6 +56,12 @@ fn box_plain(r: &Result<Tree, Error>) -> bool {
     matches!(r, Ok(t) if !t.report().warnings().any(|w| w.kind == crate::report::WarningKind::IgnoredProperty))
 }
 
+/// 描いた木が影（feDropShadow・drop-shadow()）を持つか。
+fn shadows(src: &str) -> bool {
+    let t = build(&svg(src)).unwrap();
+    t.prims.as_slice().iter().any(|p| p.kind == crate::tree::filter::P_DROP_SHADOW)
+}
+
 fn not_yet(src: &str) -> Later {
     match build(&svg(src)) {
         Err(Error::Unsupported(u)) => match u.feature {
@@ -163,10 +169,10 @@ fn not_yet_features() {
     );
     assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"-webkit-clip-path: circle(5px)\"/>"), Later::Clip);
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(5px)\"/>")).is_ok());
-    // CSS の blur() は描く（M4 の単位 D2）。色の関数も描く（単位 E1a）。drop-shadow() はまだ描かない
+    // CSS の blur() は描く（M4 の単位 D2）。色の関数も描く（単位 E1a）。drop-shadow() も描く（単位 E1b）
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"filter: blur(2px)\"/>")).is_ok());
     assert!(build(&svg("<rect width=\"5\" height=\"5\" style=\"filter: sepia(1)\"/>")).is_ok());
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"), Later::Filter);
+    assert!(shadows("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"));
     // filter の関数の壊れた引数は宣言ごと捨て、前の宣言が勝つ。`-webkit-filter` は filter の別名で、勝ち負けも同じ（Chrome と
     // 同じ。M4 の単位 B）
     let r = "<rect width=\"5\" height=\"5\" style=\"";
@@ -175,18 +181,18 @@ fn not_yet_features() {
         "filter: none; filter: drop-shadow(1px)",
         "-webkit-filter: blur(1px); filter: none",
     ] {
-        assert!(build(&svg(&format!("{r}{css}\"/>"))).is_ok(), "{css}");
+        assert!(!shadows(&format!("{r}{css}\"/>")), "{css}");
     }
     for css in [
         "filter: drop-shadow(1px 1px); filter: blur(-1px)",
         "filter: none; -webkit-filter: drop-shadow(1px 1px)",
         "-webkit-filter: drop-shadow(1px 1px)",
     ] {
-        assert_eq!(not_yet(&format!("{r}{css}\"/>")), Later::Filter, "{css}");
+        assert!(shadows(&format!("{r}{css}\"/>")), "{css}");
     }
     // 属性の filter は drop-shadow の長さだけ単位のない数を受ける（壊れた値なら filter なし）
     assert!(build(&svg("<rect width=\"5\" height=\"5\" filter=\"blur(2)\"/>")).is_ok());
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" filter=\"drop-shadow(1 2)\"/>"), Later::Filter);
+    assert!(shadows("<rect width=\"5\" height=\"5\" filter=\"drop-shadow(1 2)\"/>"));
     // marker は描く（M3 の C5）
     assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
     // marker の要素の filter と中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
@@ -206,7 +212,7 @@ fn not_yet_features() {
         )))
         .is_ok()
     );
-    let f = "<filter id=\"f\"><feTile/></filter>";
+    let f = "<filter id=\"f\"><feTurbulence/></filter>";
     assert_eq!(
         not_yet(&format!("{f}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>")),
         Later::Filter
@@ -1726,12 +1732,9 @@ fn unit_b_round2() {
     .unwrap();
     assert_eq!(t.groups.as_slice().len(), 1);
     assert_eq!(t.groups.as_slice()[0].blend, 1);
-    assert_eq!(
-        not_yet(
-            "<g style=\"display:contents;filter:drop-shadow(1px 1px)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
-        ),
-        Later::Filter
-    );
+    assert!(shadows(
+        "<g style=\"display:contents;filter:drop-shadow(1px 1px)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
+    ));
     // 縦書きの rect・image の論理の大きさ（属性の書き方も）
     assert_eq!(
         not_yet("<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>"),
@@ -4709,7 +4712,7 @@ fn patterns_follow_review2() {
     assert!(t.estimate(&opts(1530), &Never).is_ok());
 }
 
-const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feTile/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feTurbulence/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="z" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" style="transform-box: fill-box; transform: rotate(10deg)"/></pattern><rect width="60" height="40" fill="url(#z) green"/></svg>"##;
 const U3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><marker id="mk"><rect width="3" height="3"/></marker><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 0 L5 5" stroke="black" marker-end="url(#mk)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><svg width="3" height="3" overflow="hidden"><rect width="5" height="5"/></svg></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
@@ -4743,7 +4746,7 @@ fn patterns_follow_review3() {
     assert!(build(&U2.replace("width=\"0\"", "width=\"10\"")).is_ok());
     // 描く木のまだ描かない要素は前と同じにその場で断る
     assert_eq!(
-        nyet(&svg("<filter id=\"f\"><feTile/></filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        nyet(&svg("<filter id=\"f\"><feTurbulence/></filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
         Later::Filter
     );
     // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）
@@ -5959,10 +5962,14 @@ fn filter_css_context() {
 #[test]
 fn filter_refusal() {
     // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。feColorMatrix・
-    // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。ほかはまだ描かない
-    let later = "<filter id=\"l\"><feOffset/><feTile/></filter>";
+    // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。feComposite・feBlend・feDropShadow・feTile と drop-shadow() も
+    // 描く（単位 E1b）。ほかはまだ描かない
+    let later = "<filter id=\"l\"><feOffset/><feTurbulence/></filter>";
     assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"), Later::Filter);
+    assert!(shadows("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"));
+    let drawn =
+        "<filter id=\"d\"><feComposite in2=\"SourceAlpha\"/><feBlend mode=\"hue\"/><feTile/><feDropShadow/></filter>";
+    assert!(build(&svg(&format!("{drawn}<rect width=\"5\" height=\"5\" filter=\"url(#d)\"/>"))).is_ok());
     let colors = "<filter id=\"c\"><feColorMatrix type=\"saturate\" values=\"0\"/><feComponentTransfer/></filter>";
     assert!(build(&svg(&format!("{colors}<rect width=\"5\" height=\"5\" filter=\"url(#c) invert(1)\"/>"))).is_ok());
     assert_eq!(not_yet(&format!("{later}<svg filter=\"url(#l)\"/>")), Later::Filter);
@@ -5998,8 +6005,12 @@ fn filter_refusal() {
         assert_eq!(t.nodes.len(), 1, "{doc}");
         assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle), "{doc}");
     }
-    for doc in [format!("{f}{r2}"), format!("{r2}{f}"), format!("{f}{r}{s}"), format!("{r}{f}{s}")] {
+    for doc in [format!("{f}{r}{s}"), format!("{r}{f}{s}")] {
         assert_eq!(not_yet(&doc), Later::Filter, "{doc}");
+    }
+    // 輪の中の要素に残る関数（drop-shadow()）は描く（M4 の単位 E1b）
+    for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {
+        assert!(build(&svg(&doc)).is_ok(), "{doc}");
     }
     // 断らない口：輪の中の要素には関数だけが残る
     for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {

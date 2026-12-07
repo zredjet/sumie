@@ -132,7 +132,42 @@ fn random_chain(r: &mut Rng) -> Chain {
             }
         };
         let at = inputs.len() as u32;
-        match r.i(5) {
+        match r.i(8) {
+            // 2 つの入りを重ねる（M4 の単位 E1b）：feComposite の 7 つの演算と feBlend の 16 の mode
+            5 => {
+                q.kind = K_MIX;
+                q.aux = if r.i(2) == 0 { r.i(7) as u32 } else { MIX_BLEND + r.i(16) as u32 };
+                q.color = [0.5, [-0.5, 0.0, 0.75][r.i(3) as usize], 0.25, [-0.25, 0.0, 0.2][r.i(3) as usize]];
+                inputs.push(pick(r));
+                inputs.push(pick(r));
+                q.inputs = [at, 2];
+            }
+            // feDropShadow の影（端数のずらし）
+            6 => {
+                q.kind = K_SHADOW;
+                q.color = [r.i(256) as f64, r.i(256) as f64, r.i(256) as f64, [0.0, 0.4, 1.0][r.i(3) as usize]];
+                q.frac = [r.s(-30, 30) as f64 / 7.0, r.s(-30, 30) as f64 / 7.0];
+                inputs.push(pick(r));
+                q.inputs = [at, 1];
+            }
+            // タイル（折り返す矩形は空のこともある。filter の領域で切らないので、はみ出すと geometry と同じく spill が立つ。
+            // 部分領域が折り返す矩形に収まる形も混ぜる。ADR-208 (4)(c)(e)）
+            7 => {
+                q.kind = K_TILE;
+                q.tile = if r.i(5) == 0 {
+                    PixelBox::EMPTY
+                } else {
+                    let (x0, y0) = (r.s(-10, 20), r.s(-10, 20));
+                    let t = bx(x0, y0, x0 + r.s(1, 14), y0 + r.s(1, 14));
+                    if r.i(3) == 0 { meet(t, fr) } else { t }
+                };
+                q.spill = u8::from(!contains(&fr, &q.tile));
+                if r.i(4) == 0 {
+                    q.sub = meet(q.sub, q.tile);
+                }
+                inputs.push(pick(r));
+                q.inputs = [at, 1];
+            }
             4 => {
                 let op = random_op(r);
                 q.kind = K_COLOR;
@@ -168,6 +203,8 @@ fn random_chain(r: &mut Rng) -> Chain {
             _ => {
                 q.kind = K_BLUR;
                 q.d = [r.i(9) as u32, r.i(9) as u32];
+                // Chrome の ⌈3σ⌉ の届き（計画の読む範囲を箱の届きより広げる形も。ADR-208 (4)(e)）
+                q.r3 = [r.i(14) as u32, r.i(14) as u32];
                 inputs.push(pick(r));
                 q.inputs = [at, 1];
             }
@@ -210,7 +247,8 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     // 計画：中身の要る範囲・区域・区画（要る範囲は filter の領域の全体。局所の面は計画の要る範囲を局所へ写したもの）
     let mut needs = vec![PixelBox::EMPTY; n];
     let plan_need = loc.map_or(c.fr, |l| local_need(l.n, &l.inv));
-    backward(&prims, &c.inputs, plan_need, false, needs.as_mut_slice(), &bp).unwrap();
+    let bound = loc.map_or(c.fr, |l| local_bound(l.n, &l.inv));
+    plan_back(&mut prims, &c.inputs, plan_need, bound, needs.as_mut_slice(), &bp).unwrap();
     let src = if wide { GEOM } else { u };
     zones(&mut prims, &c.inputs, src, &needs, &bp).unwrap();
     let mut free: MVec<'_, u32> = MVec::with_capacity(&bp, 2 * n + 2).unwrap();
@@ -557,4 +595,128 @@ fn regions_absorb_transform_residue() {
     // 本当の端数の縁は外へ丸める
     let m = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.25, f: -0.25 };
     assert_eq!(to_px([10.0, 10.0, 20.0, 20.0], &m), bx(10, 9, 21, 20));
+}
+
+/// 2 つの入りの演算の式（Chrome 158 で照らした形。M4 の単位 E1b）：lowp の difference・exclusion は整数の式、ほかは f32・f64 の式。
+#[test]
+fn mix_formulas() {
+    let f = |v: [f32; 4]| v.map(f32::to_bits);
+    let div = |x: u32| (x + 127) / 255;
+    // lowp の difference：c = S + D − 2·div(min(S·da, D·sa))、α = sa + da − div(sa·da)。exclusion：c = S + D − 2·div(S·D)
+    let (s, d) = ([100u32, 20, 0, 120], [30u32, 90, 60, 200]);
+    let a = 120 + 200 - div(120 * 200);
+    let c = |k: usize| (s[k] + d[k] - 2 * div((s[k] * 200).min(d[k] * 120))).min(a) as u8;
+    assert_eq!(mix_px(MIX_BLEND + 10, &[0.0; 4], s, d, false), [c(0), c(1), c(2), a as u8]);
+    let c = |k: usize| (s[k] + d[k] - 2 * div(s[k] * d[k])).min(a) as u8;
+    assert_eq!(mix_px(MIX_BLEND + 11, &[0.0; 4], s, d, false), [c(0), c(1), c(2), a as u8]);
+    // lowp のほかの演算は 8 ビットを f32(q·f32(1/255)) に読んだ f32 の式：over は S + D(1 − sa)
+    let o = mix_px(MIX_OVER, &[0.0; 4], s, d, false);
+    let fs = s.map(|v| v as f32 * INV255);
+    let fd = d.map(|v| v as f32 * INV255);
+    let ov = |k: usize| color::to8(fs[k] + fd[k] * (1.0 - fs[3]));
+    assert_eq!(o, [ov(0).min(ov(3)), ov(1).min(ov(3)), ov(2).min(ov(3)), ov(3)]);
+    // arithmetic：f64 で k1·S·D + k2·S + k3·D + k4 を 0〜1 に切り、色は α で頭打ち
+    let k = [0.5, 0.25, 0.25, 0.1];
+    let (s, d) = ([0.2f32, 0.4, 0.6, 0.8], [0.5f32, 0.1, 0.0, 0.5]);
+    let ar = |a: f32, b: f32| {
+        let (a, b) = (f64::from(a), f64::from(b));
+        color::to8(crate::math::clamp(k[0] * a * b + k[1] * a + k[2] * b + k[3], 0.0, 1.0) as f32)
+    };
+    let al = ar(0.8, 0.5);
+    assert_eq!(
+        mix_px(MIX_ARITHMETIC, &k, f(s), f(d), true),
+        [ar(0.2, 0.5).min(al), ar(0.4, 0.1).min(al), ar(0.6, 0.0).min(al), al]
+    );
+    // arithmetic の k4 > 0 は透明どうしも塗る（色は α で頭打ち）
+    assert_eq!(mix_px(MIX_ARITHMETIC, &[0.0, 0.0, 0.0, 0.5], f([0.0; 4]), f([0.0; 4]), true), [128, 128, 128, 128]);
+    // lighter は 1 で頭打ち
+    let g = color::to8(0.2f32 + 0.1f32);
+    assert_eq!(
+        mix_px(MIX_LIGHTER, &[0.0; 4], f([0.7, 0.2, 0.0, 0.9]), f([0.6, 0.1, 0.0, 0.8]), true),
+        [255, g, 0, 255]
+    );
+    // feBlend：上が透明なら下のまま、下が透明なら上のまま、normal は source-over
+    let under = [0.1f32, 0.2, 0.3, 0.4];
+    assert_eq!(mix_px(MIX_BLEND + 1, &[0.0; 4], f([0.0; 4]), f(under), true), [26, 51, 77, 102]);
+    assert_eq!(mix_px(MIX_BLEND + 1, &[0.0; 4], f(under), f([0.0; 4]), true), [26, 51, 77, 102]);
+    // 演算の選ぶ道：arithmetic と color-dodge・color-burn・soft-light・hue〜luminosity は highp
+    let hp: Vec<u32> = (0..7).chain(MIX_BLEND..MIX_BLEND + 16).filter(|&op| mix_highp(op)).collect();
+    assert_eq!(hp, vec![5, 22, 23, 25, 28, 29, 30, 31]);
+}
+
+/// 影の α：整数のずらしは入りの α のまま、端数は f32 の重みの双線形を f64 で足す。lowp は偶数へ丸めた 8 ビット、highp は
+/// 丸めない（M4 の単位 E1b）。
+#[test]
+fn shadow_alpha_samples() {
+    let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let u = bx(0, 0, 8, 8);
+    let mut px = vec![0u8; 8 * 8 * 4];
+    for (i, p) in px.chunks_mut(4).enumerate() {
+        p[3] = (i * 4) as u8;
+    }
+    let mut prims = vec![PRIM_ZERO];
+    prims[0].kind = K_SHIFT;
+    let inputs = [IN_SOURCE_GRAPHIC];
+    let env = Env { prims: &prims, inputs: &inputs, work: &[], src: (&px, u), colors: &[] };
+    let mut slots = [0u8; 0];
+    let (view, _) = split_slots(&mut slots, NO_SLOT, 0);
+    let mut lv: MVec<'_, Level> = MVec::with_capacity(&b, 1).unwrap();
+    let rd = Reader::new(&env, (V_SOURCE, 0, NO_SLOT, [0; 2], GEOM, 0), 0, &view, &mut lv).unwrap();
+    let at = |x: usize, y: usize| px[(y * 8 + x) * 4 + 3];
+    let q = |v: u8| f32::from(v) * INV255;
+    for hp in [false, true] {
+        assert_eq!(shadow_alpha(&rd, [2.0, 1.0], 4, 3, hp), q(at(2, 2)));
+        assert_eq!(shadow_alpha(&rd, [-1.0, 0.0], 0, 0, hp), q(at(1, 0)));
+        // 外は透明
+        assert_eq!(shadow_alpha(&rd, [20.0, 0.0], 3, 2, hp), 0.0);
+    }
+    // 端数 0.5・0.125：lowp は 8 ビットの和を偶数へ丸め、highp は丸めない
+    let v = (f64::from(at(2, 2)) + f64::from(at(3, 2))) / 2.0;
+    assert_eq!(shadow_alpha(&rd, [0.5, 0.0], 3, 2, false), q(v.round_ties_even() as u8));
+    let w = (f64::from(q(at(2, 2))) + f64::from(q(at(3, 2)))) * 0.5;
+    assert_eq!(shadow_alpha(&rd, [0.5, 0.0], 3, 2, true), w as f32);
+    let v = f64::from(at(2, 2)) * 0.125 + f64::from(at(3, 2)) * 0.875;
+    assert!(v.fract() == 0.5);
+    assert_eq!(shadow_alpha(&rd, [0.125, 0.0], 3, 2, false), q(v.round_ties_even() as u8));
+    let w = f64::from(q(at(2, 2))) * 0.125 + f64::from(q(at(3, 2))) * 0.875;
+    assert!(shadow_alpha(&rd, [0.125, 0.0], 3, 2, true) == w as f32 && w * 255.0 != v.round_ties_even());
+}
+
+/// 決まった色・タイル・透明を塗る連鎖が元の影（M4 の単位 E1b の 3 回目のレビュー。ADR-208 (2)(g)）：元の画素ごとの影を、端数を
+/// 16 段に切り捨てた重み（和 256）で整数で足して 256 で割って切り捨てる。整数のずらしは元の画素の影のまま。
+#[test]
+fn shadow_flat_samples() {
+    // 端数の 16 段：切り捨て、ちょうど 1/16、f32 で 1 に丸まる端数は 16
+    assert_eq!([0.0, 0.0625, 0.3, 0.7, 0.999_999].map(sixteenths), [0, 1, 4, 11, 15]);
+    assert_eq!(sixteenths(1.0 - 1e-12), 16);
+    let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let u = bx(0, 0, 8, 8);
+    let mut px = vec![0u8; 8 * 8 * 4];
+    for (i, p) in px.chunks_mut(4).enumerate() {
+        p[3] = (i * 4) as u8;
+    }
+    let mut prims = vec![PRIM_ZERO];
+    prims[0].kind = K_SHIFT;
+    let inputs = [IN_SOURCE_GRAPHIC];
+    let env = Env { prims: &prims, inputs: &inputs, work: &[], src: (&px, u), colors: &[] };
+    let mut slots = [0u8; 0];
+    let (view, _) = split_slots(&mut slots, NO_SLOT, 0);
+    let mut lv: MVec<'_, Level> = MVec::with_capacity(&b, 1).unwrap();
+    let rd = Reader::new(&env, (V_SOURCE, 0, NO_SLOT, [0; 2], GEOM, 0), 0, &view, &mut lv).unwrap();
+    let paint = [0.2f32, 0.4, 0.6, 0.8];
+    let at = |x: usize, y: usize| px[(y * 8 + x) * 4 + 3];
+    let shade = |x: usize, y: usize| paint.map(|f| u32::from(color::to8(f32::from(at(x, y)) * INV255 * f)));
+    // 整数のずらしは元の画素の影のまま（重み 256 の 1 画素）
+    assert_eq!(shadow_flat(&rd, [2.0, 1.0], 4, 3, false, paint), shade(2, 2).map(|v| v as u8));
+    // dx 0.3：標本 2.7 は画素 2 に 16 − 11 = 5、画素 3 に 11（縦は 16）。和を 256 で割って切り捨てる
+    let (s2, s3) = (shade(2, 2), shade(3, 2));
+    let want: [u8; 4] = std::array::from_fn(|k| ((80 * s2[k] + 176 * s3[k]) >> 8) as u8);
+    assert_eq!(shadow_flat(&rd, [0.3, 0.0], 3, 2, false, paint), want);
+    // 縦横の端数（dx −0.45・dy 0.6）：重み (16 − 7)(16 − 6)・7(16 − 6)・(16 − 7)·6・7·6
+    let w = [(90u32, 3usize, 1usize), (70, 4, 1), (54, 3, 2), (42, 4, 2)];
+    let want: [u8; 4] =
+        std::array::from_fn(|k| (w.iter().map(|&(w, x, y)| w * shade(x, y)[k]).sum::<u32>() >> 8) as u8);
+    assert_eq!(shadow_flat(&rd, [-0.45, 0.6], 3, 2, false, paint), want);
+    // 外は透明
+    assert_eq!(shadow_flat(&rd, [20.0, 0.0], 3, 2, true, paint), [0; 4]);
 }

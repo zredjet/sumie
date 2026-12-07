@@ -243,6 +243,20 @@ pub(crate) fn to8(x: f32) -> u8 {
     (x * 255.0).round_ties_even() as u8
 }
 
+/// highp の feBlend の α：上の α `sa`・下の α `da`（f32）から、演算 `m` ごとの f32 の式で求める（積和は [`crate::math::fma32`]
+/// で 1 度だけ丸める。ADR-207 (14) の呼び手で、色の行列のほかはここだけ）。multiply は fma(sa, da, fma(sa, 1 − da,
+/// da·(1 − sa)))、screen は fma(−sa, da, sa + da)、分離できない 4 つは fma(−sa, da, da) + sa、ほかは fma(da, 1 − sa, sa)
+/// （上か下が透明でも同じ式。Chrome 158 で 16 の演算・不透明度 0.3・0.55・0.7 の決まった色と 0〜255 の α の両方の順で照らした
+/// 形。M4 の単位 E1b の 12 回目のレビュー。ADR-208 (1)(c)）。
+pub(crate) fn blend_alpha_hi(m: u32, sa: f32, da: f32) -> f32 {
+    match m {
+        1 => crate::math::fma32(sa, da, crate::math::fma32(sa, 1.0 - da, da * (1.0 - sa))),
+        2 => crate::math::fma32(-sa, da, sa + da),
+        12..=15 => crate::math::fma32(-sa, da, da) + sa,
+        _ => crate::math::fma32(da, 1.0 - sa, sa),
+    }
+}
+
 /// 乗算済み 8 ビットを乗算しない f32 に読む。
 pub(crate) fn load8(s: [u8; 4]) -> Px {
     let a = f32::from(s[3]) * INV255;

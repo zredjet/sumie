@@ -20,6 +20,7 @@ use crate::{PixelRect, PixmapMut};
 mod adversarial;
 mod filter;
 mod filter_colors;
+mod filter_mix;
 mod hairline;
 mod need;
 mod review_u1;

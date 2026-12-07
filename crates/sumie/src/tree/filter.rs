@@ -92,10 +92,23 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
     PRIMS.iter().find(|(n, _)| *n == local).map(|&(_, k)| k)
 }
 
-/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer。E1・E2
-/// で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
+/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
+/// E1b：feComposite・feBlend・feDropShadow・feTile。E1・E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
+/// 型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
-    matches!(kind, P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER)
+    matches!(
+        kind,
+        P_FLOOD
+            | P_OFFSET
+            | P_MERGE
+            | P_BLUR
+            | P_COLOR_MATRIX
+            | P_COMPONENT_TRANSFER
+            | P_COMPOSITE
+            | P_BLEND
+            | P_DROP_SHADOW
+            | P_TILE
+    )
 }
 
 /// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。

@@ -419,5 +419,5 @@ const FUNCS_EDGE: &[(&str, &str)] = &[
 #[test]
 fn record_sizes_are_fixed() {
     assert_eq!(COLOR_OP_BYTES, 20 * 4 + 4 * 256 + 4);
-    assert_eq!(crate::filter::LEVEL_BYTES, 32 + 16 + 4 + 4);
+    assert_eq!(crate::filter::LEVEL_BYTES, 32 + 16 + 32 + 4 + 4);
 }

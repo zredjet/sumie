@@ -23,7 +23,7 @@ use crate::filter::{self, PlanFilter, PlanPrim};
 use crate::geom::Transform;
 use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
-use crate::tree::filter::FILTER_CSS;
+use crate::tree::filter::{FILTER_CSS, P_DROP_SHADOW};
 use crate::tree::{Op, Tree};
 
 /// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・使い・計画の filter と FB の項目の
@@ -92,12 +92,15 @@ impl FxGeo {
         }
     }
 
-    /// 中身の枠と、外の要る範囲 `need` に対するプリミティブの座標系の出力の要る範囲。
-    fn inner(&self, frame: &DrawFrame, need: PixelBox) -> (DrawFrame, PixelBox) {
+    /// 中身の枠と、外の要る範囲 `need` に対するプリミティブの座標系の出力の要る範囲と、何も折り返さないタイルを決める Chrome の
+    /// 境の要る範囲（局所の面は写した外接矩形のまま。[`filter::plan_back`]）。
+    fn inner(&self, frame: &DrawFrame, need: PixelBox) -> (DrawFrame, PixelBox, PixelBox) {
         match self {
-            FxGeo::Grid { .. } => (*frame, need),
-            FxGeo::Local { inv, .. } => (self.frame(frame), filter::local_need(need, inv)),
-            FxGeo::Skip => (*frame, PixelBox::EMPTY),
+            FxGeo::Grid { .. } => (*frame, need, need),
+            FxGeo::Local { inv, .. } => {
+                (self.frame(frame), filter::local_need(need, inv), filter::local_bound(need, inv))
+            }
+            FxGeo::Skip => (*frame, PixelBox::EMPTY, PixelBox::EMPTY),
         }
     }
 
@@ -177,31 +180,37 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
 /// 使い 1 つのプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量。型紙ごとに払う）：型紙ごとの最大と、
 /// url の filter に CSS の型紙を畳んだ使い（頭の [`crate::tree::FilterUse::pre`] と末の [`crate::tree::FilterUse::post`]。CSS の
 /// プリミティブは入力 1 つ）の分として、filter の要素の型紙の最大と、頭に畳める CSS の型紙の最大と、CSS の型紙の最大の和
-/// （ADR-207 (8)(17)）。
+/// （ADR-207 (8)(17)）。feDropShadow は計画の 3 つのプリミティブ（入力は 4 つ）に広げるので、1 つにつきプリミティブ 2 つと
+/// 入力 3 つを足す（M4 の単位 E1b）。
 pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Error> {
     let (mut np, mut ni) = (0u64, 0u64);
-    let (mut ep, mut ei, mut cp, mut ca) = (0u64, 0u64, 0u64, 0u64);
+    let (mut ep, mut ei, mut cp, mut ca, mut cai) = (0u64, 0u64, 0u64, 0u64, 0u64);
     if tree.fuses.is_empty() {
         return Ok([0, 0]);
     }
     let prims = tree.prims.as_slice();
     for d in tree.filters.as_slice() {
         budget.spend(cost::OP_STEP)?;
-        let n = u64::from(d.prims[1]);
-        np = np.max(n);
+        let n0 = u64::from(d.prims[1]);
         let start = d.prims[0] as usize;
-        let mut sum = 0u64;
+        let (mut sum, mut drops) = (0u64, 0u64);
         let all = prims.get(start..start.saturating_add(d.prims[1] as usize)).unwrap_or(&[]);
         let mut pay = Payer::new(budget, all.len() as u64, cost::OP_STEP);
         for p in all {
             pay.step()?;
             sum = sum.saturating_add(u64::from(p.inputs[1]));
+            drops = drops.saturating_add(u64::from(p.kind == P_DROP_SHADOW));
         }
+        let n = n0.saturating_add(drops.saturating_mul(2));
+        let sum = sum.saturating_add(drops.saturating_mul(3));
+        np = np.max(n);
         ni = ni.max(sum);
         if d.kind == FILTER_CSS {
             ca = ca.max(n);
+            cai = cai.max(sum);
+            // 頭に畳むのは色の段だけ（入力 1 つ）
             if d.per_pixel != 0 {
-                cp = cp.max(n);
+                cp = cp.max(n0);
             }
         } else {
             ep = ep.max(n);
@@ -209,9 +218,8 @@ pub(super) fn fx_caps(tree: &Tree, budget: &Budget<'_>) -> Result<[u64; 2], Erro
         }
     }
     if ca > 0 && ep > 0 {
-        let c = cp.saturating_add(ca);
-        np = np.max(ep.saturating_add(c));
-        ni = ni.max(ei.saturating_add(c));
+        np = np.max(ep.saturating_add(cp).saturating_add(ca));
+        ni = ni.max(ei.saturating_add(cp).saturating_add(cai));
     }
     Ok([np, ni])
 }
@@ -332,7 +340,8 @@ impl<'b> EstFx<'b> {
 }
 
 /// filter の使い `fuse` の幾何（プリミティブの座標系への変形 `m`。描かないなら None）を `prims`・`inputs` の後ろに足し、
-/// 出力の要る範囲 `need`（プリミティブの座標系）から戻す後ろ向きを `needs` に書く。filter の領域と、中身の要る範囲（領域で
+/// Chrome の境の要る範囲 `bound` で何も折り返さないタイルを決め、出力の要る範囲 `need`（プリミティブの座標系）から戻す
+/// 後ろ向きを `needs` に書く（[`filter::plan_back`]）。filter の領域と、中身の要る範囲（領域で
 /// 切らない。領域が空ならプリミティブを足さないので空）を返す。
 #[allow(clippy::too_many_arguments, reason = "見積もりと計画の置き場を分けて渡す")]
 fn source(
@@ -340,6 +349,7 @@ fn source(
     fuse: u32,
     m: Option<Transform>,
     need: PixelBox,
+    bound: PixelBox,
     prims: &mut MVec<'_, PlanPrim>,
     inputs: &mut MVec<'_, u32>,
     needs: &mut MVec<'_, PixelBox>,
@@ -357,8 +367,8 @@ fn source(
     for _ in 0..n {
         needs.push(PixelBox::EMPTY)?;
     }
-    let ps = prims.as_slice().get(at..).unwrap_or(&[]);
-    let src = filter::backward(ps, inputs.as_slice(), need, false, needs.as_mut_slice(), budget)?;
+    let ps = prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
+    let src = filter::plan_back(ps, inputs.as_slice(), need, bound, needs.as_mut_slice(), budget)?;
     Ok((fr, if src.is_empty() { PixelBox::EMPTY } else { src }, at))
 }
 
@@ -378,8 +388,8 @@ impl Tree {
         fx.prims.clear();
         fx.inputs.clear();
         let geo = fx_geo(self, op.a, frame, budget)?;
-        let (inner, need) = geo.inner(frame, area.need);
-        let (_, s, _) = source(self, op.a, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let (inner, need, bound) = geo.inner(frame, area.need);
+        let (_, s, _) = source(self, op.a, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         if fx.stack.is_empty() {
             fx.mark = tot.render_work.saturating_add(tot.layer_work);
         }
@@ -425,8 +435,8 @@ impl Tree {
         fx.prims.clear();
         fx.inputs.clear();
         let geo = fx_geo(self, f.fuse, &f.frame, budget)?;
-        let (_, need) = geo.inner(&f.frame, f.prev);
-        source(self, f.fuse, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let (_, need, bound) = geo.inner(&f.frame, f.prev);
+        source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let n = fx.prims.len() as u64;
         let ni = fx.inputs.len() as u64;
         filter::zones(fx.prims.as_mut_slice(), fx.inputs.as_slice(), u, fx.needs.as_slice(), budget)?;
@@ -560,8 +570,8 @@ impl Tree {
         let fx = &mut *cx.fx;
         let (pl, il) = (fx.prims.len(), fx.inputs.len());
         let geo = fx_geo(self, op.a, frame, b)?;
-        let (inner, need) = geo.inner(frame, area.need);
-        let (_, s, _) = source(self, op.a, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (inner, need, bound) = geo.inner(frame, area.need);
+        let (_, s, _) = source(self, op.a, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         fx.prims.truncate(pl);
         fx.inputs.truncate(il);
         let fi = u32::try_from(fx.filters.len()).map_err(|_| too_many())?;
@@ -610,8 +620,8 @@ impl Tree {
         let u = l.union;
         let il = fx.inputs.len();
         let geo = fx_geo(self, f.fuse, &f.frame, b)?;
-        let (_, need) = geo.inner(&f.frame, f.prev);
-        let (fr, _, at) = source(self, f.fuse, geo.m(), need, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (_, need, bound) = geo.inner(&f.frame, f.prev);
+        let (fr, _, at) = source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);

@@ -127,7 +127,7 @@ fn to8(v: f64) -> u32 {
 }
 
 /// 混ぜ方の関数 B(Cb, Cs)（乗算しない色。0〜1）。
-fn blend_color(blend: u8, cb: [f64; 3], cs: [f64; 3]) -> [f64; 3] {
+pub(crate) fn blend_color(blend: u8, cb: [f64; 3], cs: [f64; 3]) -> [f64; 3] {
     if blend >= BLEND_HUE {
         return nonseparable(blend, cb, cs);
     }

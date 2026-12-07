@@ -8,7 +8,7 @@ mod merge_rows;
 mod rot_alpha;
 
 /// 源の並び（x 番目の色は (x, 7x + 30, 13x + 100) mod 256、不透明度は ((37x mod 251) + 3) / 255 を小数 6 桁で）。
-fn ramp() -> String {
+pub(super) fn ramp() -> String {
     (0..256u32)
         .map(|i| {
             let (g, b) = ((i * 7 + 30) % 256, (i * 13 + 100) % 256);
@@ -21,7 +21,7 @@ fn ramp() -> String {
 }
 
 /// 文書を描いて、2 行目（y = 1）の 3 画素おきの乗算済み RGBA8 を 16 進で返す。
-fn row(src: &str) -> String {
+pub(super) fn row(src: &str) -> String {
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
@@ -37,7 +37,7 @@ fn row(src: &str) -> String {
 }
 
 /// 違う画素の数と、頭の 3 つ（x・sumie・Chrome）。
-fn diff(got: &str, want: &str) -> (usize, Vec<(usize, &'static str)>) {
+pub(super) fn diff(got: &str, want: &str) -> (usize, Vec<(usize, &'static str)>) {
     let px = |s: &str, i: usize| s.get(i * 8..i * 8 + 8).unwrap_or("").to_string();
     let n = want.len() / 8;
     let bad: Vec<usize> = (0..n).filter(|&i| px(got, i) != px(want, i)).collect();

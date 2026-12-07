@@ -643,11 +643,11 @@ fn stage_cases(
 /// ファズの画像のデコーダの `decode` が `Limit` を返す道を通す：見積もりは通り、作る段が 2 度とも同じに断り、断るまでの手間・山が見積もりの内かを見る。images-decoder-invalid
 /// （`size` が `Invalid`）は壊れた画像の警告にして作り終えるので届く。ADR-180。filter-… はまだ描かない filter で断る：断らずに
 /// 作る道（filter の型紙と群）の手間・山・結果 ≤ 見積もりを `build_ops` が見る。M4 の単位 C。filter-feimage-cycle は輪で url を
-/// 外したあとに CSS の色の関数だけが残り、単位 E1a からは描くので届く）。
+/// 外したあとに CSS の色の関数だけが残り、単位 E1a からは描くので届く。filter-lists は drop-shadow() と arithmetic の feComposite
+/// を単位 E1b から描くので届く）。
 const TREE_UNREACHED: &[&str] = &[
     "filter-feimage-data",
     "filter-feimage-targets",
-    "filter-lists",
     "filter-primitives",
     "images-decode-limit",
     "patterns-href-loops",

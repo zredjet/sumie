@@ -498,7 +498,7 @@ fn check_std(s: &Src) -> Vec<Finding> {
 }
 
 /// `t[k]` が math.rs の `fn fma32` の本体の中の `libm::fmaf(` か（determinism.md §2.3 の唯一の例外。ADR-207：filter の色の
-/// 行列の 1 度だけ丸める積和。呼び手は 1 か所目だけを許す）。
+/// 行列と highp の feBlend の α の 1 度だけ丸める積和。呼び手は 1 か所目だけを許す）。
 fn fma32_call(s: &Src, k: usize) -> bool {
     let t = &s.tokens;
     if s.rel != "math.rs" || k < 3 || !punct_at(t, k + 1, '(') || !path_sep(t, k - 2) || !ident_at(t, k - 3, "libm") {
@@ -530,8 +530,9 @@ fn check_forbidden_idents(s: &Src) -> Vec<Finding> {
         if !allowed && (n == "mul_add" || n.starts_with("algebraic_") || n == "fma" || n.starts_with("fmaf")) {
             out.push(s.find(x.line, format!("{n} は使わない（determinism.md §2.3）")));
         }
-        // 1 度だけ丸める積和は filter の色の行列だけ（ADR-207 (14)）：math.rs では `fn fma32` の定めだけ、filter/color.rs では
-        // `math::fma32(` の呼び出しだけ（use での持ち出し・別名・値として渡すのも拾う）
+        // 1 度だけ丸める積和は filter の色の段（filter/color.rs の色の行列と highp の feBlend の α）だけ（ADR-207 (14)・
+        // ADR-208 (1)(c)）：math.rs では `fn fma32` の定めだけ、filter/color.rs では `math::fma32(` の呼び出しだけ（use での
+        // 持ち出し・別名・値として渡すのも拾う）
         if n == "fma32" {
             let ok = match s.rel.as_str() {
                 "math.rs" => k >= 1 && ident_at(t, k - 1, "fn"),
@@ -543,7 +544,7 @@ fn check_forbidden_idents(s: &Src) -> Vec<Finding> {
             if !ok {
                 out.push(s.find(
                     x.line,
-                    "fma32 は math.rs で定め、filter の色の行列（filter/color.rs）が math::fma32( で呼ぶだけ（ADR-207 (14)）"
+                    "fma32 は math.rs で定め、filter の色の段（filter/color.rs）が math::fma32( で呼ぶだけ（ADR-207 (14)）"
                         .to_string(),
                 ));
             }

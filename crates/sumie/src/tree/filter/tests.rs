@@ -103,7 +103,7 @@ fn region_and_units() {
     assert_eq!(d.region, [-0.1, -0.1, 1.2, 1.2]);
     // feFlood は描く（M4 の単位 D2）。まだ描かないプリミティブがあれば印
     assert_eq!(d.later, 0);
-    let g = gathered(&format!("<filter id=\"f\"><feFlood/><feTile/></filter>{R}"));
+    let g = gathered(&format!("<filter id=\"f\"><feFlood/><feTurbulence/></filter>{R}"));
     assert_ne!(g.def("f").later, 0);
     let g = gathered(&format!(
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"10\" width=\"50%\" style=\"font-size: 20px\" \

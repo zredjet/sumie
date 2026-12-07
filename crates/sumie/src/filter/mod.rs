@@ -11,10 +11,16 @@
 //!   範囲の画素は全体の描画の切り出しと同じ
 //! - 値（ADR-198 (1)・ADR-207）：結果は遅れた値（元・整数のずらし・切る矩形）。feOffset・入り 1 つの feMerge・値を失わない
 //!   ぼかしは入力の元を通す。色の段（feColorMatrix・feComponentTransfer・CSS の色の関数）は色の段の連鎖（元と段の並び。Chrome
-//!   と同じ f32 の道）で持ち、[`MAX_CHAIN`] 段で区画に置く。区画を持つのはぼかしと入り 2 つ以上の feMerge と深さの上限の色の
-//!   段で、自分の色の空間の乗算済み 8 ビット。連鎖でない値は読む所（ぼかし・feMerge・最後の写し）で読み手の色の空間の乗算済み
-//!   8 ビットに 1 度だけ丸め（feMerge の 2 つ目からの入りで空間を直す値は、f32 の変換の段で直して丸めない。ADR-207 (6)）、
-//!   連鎖は f32 を 8 ビットに置く。feMerge は層ごとに 8 ビットに置き直す
+//!   と同じ f32 の道）で持ち、[`MAX_CHAIN`] 段で区画に置く。feTile は座標だけの段として同じ連鎖に入る（ADR-208 (4)）。区画を
+//!   持つのはぼかし・入り 2 つ以上の feMerge・2 つの入り（feComposite・feBlend）・feDropShadow の影と、深さの上限の色の段と
+//!   タイルの段、色の段の読み手の側で折り返すタイルのうち filter の領域からはみ出すものの 8 ビットでない入り（ADR-208
+//!   (4)(c)）で、自分の色の
+//!   空間の乗算済み 8 ビット。連鎖でない値は読む所（ぼかし・feMerge・最後の写し）で読み手の色の空間の乗算済み 8 ビットに
+//!   1 度だけ丸め（feMerge の 2 つ目からの入りで
+//!   空間を直す値は、f32 の変換の段で直して丸めない。ADR-207 (6)）、連鎖は f32 を 8 ビットに置く。feMerge は層ごとに 8 ビットに
+//!   置き直す。2 つの入りと σ が 0 の影は、Chrome と同じく入りの値で 8 ビット（lowp）と f32（highp）の道を選び、
+//!   決まった色・色の段の読み手の側で折り返すタイルを通した値・透明を塗る連鎖が元の素通しの影は元の画素ごとの影を 16 段の
+//!   重みで引く。空間の違う値を通すだけのプリミティブを通った値は空間を直す値として読む（ADR-208 (1)(2)）
 //! - ぼかし（ADR-198 (2)）：軸ごとに 3 つの箱の整数の走る和を 1 度だけ丸める（x を先、y を後）。d < 256 は固定小数点の式、
 //!   ほかは正確な割り算
 
@@ -26,8 +32,8 @@ use crate::geom::flatten::BOX;
 use crate::mem::{MVec, Plain};
 use crate::raster::{Payer, PixelBox};
 use crate::tree::filter::{
-    FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_FLOOD, P_MERGE,
-    P_OFFSET, UNITS_OBB,
+    FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
+    P_DROP_SHADOW, P_FLOOD, P_MERGE, P_OFFSET, P_TILE, UNITS_OBB,
 };
 use crate::tree::{FilterUse, Tree};
 
@@ -38,13 +44,29 @@ use color::{INV255, OP_IDENTITY, Px};
 
 /// プリミティブの描き方（[`PlanPrim::kind`]）：透明（入りのない feMerge・まだ描かないもの）・決まった色（feFlood）・入力を
 /// ずらして切る（feOffset・入り 1 つの feMerge・値を失わないぼかし）・3 つの箱のぼかし・入り 2 つ以上の feMerge・色の段
-/// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）。
+/// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
+/// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
 pub(crate) const K_BLUR: u8 = 3;
 pub(crate) const K_MERGE: u8 = 4;
 pub(crate) const K_COLOR: u8 = 5;
+pub(crate) const K_MIX: u8 = 6;
+pub(crate) const K_SHADOW: u8 = 7;
+pub(crate) const K_TILE: u8 = 8;
+
+/// [`K_MIX`] の演算（[`PlanPrim::aux`]）：feComposite の operator（木の言葉の順：over・in・out・atop・xor・arithmetic・
+/// lighter）と、feBlend の mode（[`MIX_BLEND`] + 木の言葉の順：normal・multiply・…・luminosity）。
+#[allow(dead_code, reason = "既定の腕で読む（試験が読む）")]
+const MIX_OVER: u32 = 0;
+const MIX_IN: u32 = 1;
+const MIX_OUT: u32 = 2;
+const MIX_ATOP: u32 = 3;
+const MIX_XOR: u32 = 4;
+const MIX_ARITHMETIC: u32 = 5;
+const MIX_LIGHTER: u32 = 6;
+const MIX_BLEND: u32 = 16;
 
 /// 遅れた値の元（[`PlanPrim::vbase`]）：透明・中身（SourceGraphic。sRGB）・中身の α（SourceAlpha）・決まった色・区画・色の段の
 /// 連鎖（`vsrc` は頭の色の段。読み手が段を下へたどって元を読み、上へ f32 で当てる。M4 の単位 E1a）。
@@ -58,6 +80,14 @@ pub(crate) const V_CHAIN: u8 = 5;
 /// 区画のないこと・元のプリミティブのないこと。
 pub(crate) const NO_SLOT: u32 = u32::MAX;
 
+/// [`K_MERGE`] の [`PlanPrim::aux`]：feDropShadow を広げた影と入りの重ね（入りを feMerge と同じく読み、255 倍の f32 で足して
+/// 丸める。M4 の単位 E1b。ADR-208 (2)(e)）。
+pub(crate) const MERGE_SHADOW: u32 = 1;
+
+/// [`K_SHADOW`] の [`PlanPrim::aux`]：影の色を空間で直さずに、影の空間の値として使う（CSS の drop-shadow()。url の filter の
+/// あとに畳んで linearRGB で描くときも、Chrome 158 は色の値を直さない。ADR-208 (3)）。
+pub(crate) const SHADOW_RAW: u32 = 1;
+
 /// σ の頭打ち（描く座標系の画素。版に入る定数。ADR-198 (2)）。
 pub(crate) const MAX_SIGMA: f64 = 532.0;
 
@@ -66,14 +96,16 @@ pub(crate) const MAX_SIGMA: f64 = 532.0;
 /// を中止の間隔の内に保つ。
 pub(crate) const MAX_CHAIN: u32 = 32;
 
-/// 区画に値を置くプリミティブか（ぼかし・入り 2 つ以上の feMerge・深さの上限に達した色の段）。
-fn producer(p: &PlanPrim) -> bool {
-    matches!(p.kind, K_BLUR | K_MERGE) || (p.kind == K_COLOR && p.vbase == V_SLOT)
+/// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・深さの上限に達した色の段と
+/// タイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
+fn producer(p: &PlanPrim, i: usize) -> bool {
+    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW)
+        || (matches!(p.kind, K_COLOR | K_TILE) && p.vbase == V_SLOT && p.vsrc == i as u32)
 }
 
 /// 区画に置く色の段 `i` の、自分の連鎖の値（読み手を作るとき。区画の値はこれを 8 ビットに置いたもの）。
 fn own_chain(p: &PlanPrim, i: usize) -> Val {
-    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub)
+    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub, p.vcross)
 }
 
 /// 箱の幅がこれ以上なら正確な割り算で丸める（ADR-198 (2)）。
@@ -134,16 +166,25 @@ pub(crate) struct PlanPrim {
     pub(crate) crop: PixelBox,
     /// 部分領域（ユーザー単位の x0・y0・x1・y1。filter の要素の型紙で、`user_ok` のときだけ。既定の部分領域の和に使う）
     pub(crate) user: [f64; 4],
-    /// feFlood の色（r・g・b は sRGB の 0〜255、α は 0〜1）
+    /// feFlood・feDropShadow の影の色（r・g・b は sRGB の 0〜255、α は 0〜1）。feComposite の arithmetic は k1〜k4（f32 で読んだ
+    /// 有限の値）
     pub(crate) color: [f64; 4],
     /// feOffset の整数のずらし（描く座標系の画素）
     pub(crate) shift: [i64; 2],
     /// 遅れた値のずらし（元からの和）
     pub(crate) vshift: [i64; 2],
+    /// タイル：折り返す矩形（入力の部分領域を内へ丸めた整数の矩形。M4 の単位 E1b）
+    pub(crate) tile: PixelBox,
+    /// feDropShadow の影：端数のずらし dx・dy（描く座標系の画素。[`SHIFT_CAP`] で切った有限の値）。feOffset も丸める前の
+    /// ずらしを持つ（[`Back::Bound`]・[`Back::Paint`] の Chrome の境と、[`Back::Sub`] の整数のずらしとの和に使う）
+    pub(crate) frac: [f64; 2],
     /// 入力の範囲（入力の表の始めと数。入力は [`IN_SOURCE_GRAPHIC`]・[`IN_SOURCE_ALPHA`] か、filter の中の前のプリミティブの番号）
     pub(crate) inputs: [u32; 2],
     /// ぼかしの箱の幅（x・y。1 以下の軸は入力のまま）
     pub(crate) d: [u32; 2],
+    /// ぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（x・y。描く座標系の画素。計画と見積もりの後ろ向きが箱の届きと大きい方をとる。
+    /// M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）
+    pub(crate) r3: [u32; 2],
     /// 遅れた値の元のプリミティブ（区画・決まった色。ほかは [`NO_SLOT`]）
     pub(crate) vsrc: u32,
     /// 区画と、ぼかしの x の段の区画（なければ [`NO_SLOT`]）
@@ -151,12 +192,15 @@ pub(crate) struct PlanPrim {
     pub(crate) mid_slot: u32,
     /// 区画の最後の読み手（区画を決める間だけ）
     pub(crate) last: u32,
-    /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）
+    /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）。[`K_MIX`] は演算
+    /// （[`MIX_OVER`] など）、[`K_MERGE`] は feDropShadow の重ねなら [`MERGE_SHADOW`]
     pub(crate) aux: u32,
     /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
     pub(crate) bsrc: u32,
     pub(crate) vdepth: u32,
-    pub(crate) pad2: u32,
+    /// 幾何の間だけ：区間（型紙の本体か末に畳んだ CSS）の頭から k 番目のプリミティブが、木の k 番のプリミティブの結果の番号
+    /// （filter の頭から）を持つ（feDropShadow は計画の 3 つのプリミティブに広げるので、木の番号と計画の番号がずれる）
+    pub(crate) res: u32,
     /// 色の段の連鎖を 1 画素読む手間（元を読み、段を当てる。読み手の空間への変換と置く分は別）
     pub(crate) vcost: u64,
     /// [`K_EMPTY`] など
@@ -172,7 +216,19 @@ pub(crate) struct PlanPrim {
     pub(crate) freed: u8,
     /// 色の段が透明を透明のまま返す（[`color::keeps_clear`]。前向きの区域を入力の区域にする）
     pub(crate) clear: u8,
-    pub(crate) pad: u8,
+    /// タイルの矩形（入力の部分領域を内へ丸めたもの）が filter の領域の画素の矩形からはみ出す（[`tile_settles`] が見る）
+    pub(crate) spill: u8,
+    /// タイルが何も折り返さない（Chrome の境の要る範囲が折り返す矩形の内に収まる。[`plan_back`] が決める）
+    pub(crate) pass: u8,
+    /// 折り返すタイルで、色を読む読み手（ぼかした入りの影の側を除く）の Chrome の境が折り返す矩形からはみ出す（入りを 8 ビットに
+    /// 置くかの決め。[`tile_settles`] が見る。読み手がタイルを通した値として読むかも決める：`Reader::wtile`。[`plan_back`] が
+    /// 決める）
+    pub(crate) paint_wrap: u8,
+    /// 遅れた値が、元の値の空間と違う空間の値を通すだけのプリミティブ（feOffset・入り 1 つの feMerge・素通しのぼかし・タイル）を
+    /// 通った（Chrome はそこで空間を往復させるので、同じ空間の読み手も空間を直す値として highp で読む。[`zones`] が決める。
+    /// M4 の単位 E1b の 10 回目のレビュー。ADR-208 (1)(e)）
+    pub(crate) vcross: u8,
+    pub(crate) pad: [u8; 5],
 }
 
 impl Plain for PlanPrim {}
@@ -187,8 +243,11 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     color: [0.0; 4],
     shift: [0; 2],
     vshift: [0; 2],
+    tile: PixelBox::EMPTY,
+    frac: [0.0; 2],
     inputs: [0; 2],
     d: [0; 2],
+    r3: [0; 2],
     vsrc: NO_SLOT,
     slot: NO_SLOT,
     mid_slot: NO_SLOT,
@@ -196,7 +255,7 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     aux: 0,
     bsrc: NO_SLOT,
     vdepth: 0,
-    pad2: 0,
+    res: 0,
     vcost: 0,
     kind: K_EMPTY,
     linear: 0,
@@ -205,7 +264,11 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     user_ok: 0,
     freed: 0,
     clear: 1,
-    pad: 0,
+    spill: 0,
+    pass: 0,
+    paint_wrap: 0,
+    vcross: 0,
+    pad: [0; 5],
 };
 
 /// [`PlanFilter`]・[`PlanPrim`]・[`Work`] の大きさ（見積もりが数える）。
@@ -224,6 +287,11 @@ fn norm(b: PixelBox) -> PixelBox {
 /// 交わり（空なら [`PixelBox::EMPTY`]）。
 fn meet(a: PixelBox, b: PixelBox) -> PixelBox {
     norm(a.intersect(&b))
+}
+
+/// 箱 `inner` が箱 `outer` の内に収まるか（空の `inner` は収まる）。
+fn contains(outer: &PixelBox, inner: &PixelBox) -> bool {
+    inner.is_empty() || (outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && inner.x1 <= outer.x1 && inner.y1 <= outer.y1)
 }
 
 /// 箱を軸ごとに広げる（空はそのまま）。
@@ -274,6 +342,13 @@ fn box_d(s: f64) -> u32 {
     if d > 0.0 { d as u32 } else { 0 }
 }
 
+/// σ（描く座標系の画素）のぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（σ は [`MAX_SIGMA`] で頭打ち。Chrome 158 で σ 0.25〜3 を
+/// 照らした境。M4 の単位 E1b の 6 回目のレビュー）。
+fn bound3(s: f64) -> u32 {
+    let v = (crate::math::min(s, MAX_SIGMA) * 3.0).ceil();
+    if v > 0.0 { v as u32 } else { 0 }
+}
+
 /// 画素の箱 `b` を変形 `m` で写した 4 隅の外接矩形を外へ丸め、幾何の決まった箱で切る（空は空。写した座標が有限でなければ
 /// 幾何の箱：大きい方へ倒す。局所の面の要る範囲・格子・出力の矩形。M4 の単位 D2b）。4 隅は (x0, y0)・(x1, y0)・(x0, y1)・
 /// (x1, y1) の順に写し、最小と最大はその順にとる。
@@ -313,6 +388,12 @@ pub(crate) fn local_need(n: PixelBox, inv: &Transform) -> PixelBox {
     meet(expand(map_box(n, inv), 1, 1), GEOM)
 }
 
+/// 局所の面の Chrome の境の要る範囲：描く座標系の要る範囲 `n` を `inv` で写した外接矩形（[`local_need`] の 1 画素の余白なし）を
+/// 幾何の箱で切る（何も折り返さないタイルの決めだけに使う。M4 の単位 E1b の 6 回目のレビュー）。
+pub(crate) fn local_bound(n: PixelBox, inv: &Transform) -> PixelBox {
+    meet(map_box(n, inv), GEOM)
+}
+
 /// 局所の面の出力の矩形：最後の区域 `zone`（局所の画素）を 1 画素広げて局所 → 描く先の変形 `r` で写した外接矩形 ∩ 外の要る
 /// 範囲 `need`（双線形で 0 でない値を持ちうる描く先の画素はみなこの内。M4 の単位 D2b）。余白は描く先で 0.5·σ_min(R) 画素
 /// なので、R の条件数が 10¹¹ を超えるほどの斜め（頭打ちの後でも skewX(89.9999…°) の類）では丸めの誤差が余白を超え、端の
@@ -336,6 +417,19 @@ fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
     norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
 }
 
+/// ユーザー単位の矩形を [`to_px`] と同じに写し、内へ丸める（feTile のタイル：Chrome は入力の部分領域を内へ丸めた整数の矩形を
+/// 折り返す。M4 の単位 E1b）。
+fn to_px_in(r: [f64; 4], m: &Transform) -> PixelBox {
+    let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
+    let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
+    let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
+    let x0 = lim(crate::math::min(xa, xb)).ceil();
+    let x1 = lim(crate::math::max(xa, xb)).floor();
+    let y0 = lim(crate::math::min(ya, yb)).ceil();
+    let y1 = lim(crate::math::max(ya, yb)).floor();
+    norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
+}
+
 /// ずらしの頭打ち（画素。版に入る定数）：幾何の決まった箱の幅 + 1。中身（SourceGraphic・SourceAlpha）も前の結果（部分領域の内）も
 /// 決まった箱（±2²²）の内にあり、部分領域の内の画素をこれだけずらして読む先はみな箱の外で透明なので、絵は変わらない
 /// （源を filter の領域で切らないので、領域の幅では頭打ちにしない。M4 の単位 D2）。
@@ -343,8 +437,12 @@ const SHIFT_CAP: f64 = 2.0 * BOX + 1.0;
 
 /// 端数のずらしを [`SHIFT_CAP`] に切ってから ⌊v + 0.5⌋ の整数にする（ADR-198 (3)）。
 fn round_shift(v: f64) -> i64 {
-    let v = if v.is_nan() { 0.0 } else { crate::math::clamp(v, -SHIFT_CAP, SHIFT_CAP) };
-    (v + 0.5).floor() as i64
+    (cap_shift(v) + 0.5).floor() as i64
+}
+
+/// 端数のずらしを [`SHIFT_CAP`] に切る（NaN は 0。feDropShadow の影は端数のまま双線形で引く。M4 の単位 E1b）。
+fn cap_shift(v: f64) -> f64 {
+    if v.is_nan() { 0.0 } else { crate::math::clamp(v, -SHIFT_CAP, SHIFT_CAP) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -436,26 +534,28 @@ pub(crate) fn geometry(
             npre = k.saturating_add(1);
         }
     }
-    let first = prims.len();
+    let start = prims.len().saturating_sub(npre as usize);
     let (sx, sy) = (m.a, m.d);
     // 末に畳む CSS の型紙（[`FilterUse::post`]）：url の filter の最後のプリミティブの続きにし、部分領域は限りなし（ぼかしは
     // url の filter の領域の外へも広がる。空間は木を作る段で決めた結果の空間。ADR-207 (17)）
     let post = tree.filters.as_slice().get(fuse.post as usize).filter(|pd| !css && pd.kind == FILTER_CSS).copied();
-    let mut nbody = 0u32;
+    // 番号は filter の頭から（u32 に入る：プリミティブの数は容量の内）
+    let rel = |at: usize| u32::try_from(at.saturating_sub(start)).unwrap_or(NO_SLOT);
     for tail in [false, true] {
         let d = match (tail, post) {
             (false, _) => def,
             (true, Some(pd)) => pd,
             (true, None) => break,
         };
-        // 入力の読み替え：本体は SourceGraphic を畳んだ頭の段の最後へ、前の番号を頭の段の数だけ後ろへ。末は SourceGraphic を
-        // 本体の最後へ、前の番号を頭と本体の段の数だけ後ろへ
-        let (src, off) = if tail {
-            let n = npre.saturating_add(nbody);
-            (n.checked_sub(1).unwrap_or(IN_SOURCE_GRAPHIC), n)
-        } else {
-            (npre.checked_sub(1).unwrap_or(IN_SOURCE_GRAPHIC), npre)
-        };
+        // 入力の読み替え：本体は SourceGraphic を畳んだ頭の段の最後へ、末は SourceGraphic を本体の最後へ。前のプリミティブの
+        // 番号は、区間の頭から k 番目の計画のプリミティブの `res`（木の k 番の結果の番号）で引く（feDropShadow を広げても
+        // ずれない。M4 の単位 E1b）
+        let seg = prims.len();
+        let src = seg
+            .checked_sub(start)
+            .filter(|&n| n > 0)
+            .map_or(IN_SOURCE_GRAPHIC, |n| rel(start.saturating_add(n.saturating_sub(1))));
+        let first = seg;
         for k in 0..d.prims[1] {
             budget.spend(cost::FILTER_PRIM)?;
             let Some(p) = all_prims.get(d.prims[0].saturating_add(k) as usize).copied() else { break };
@@ -464,26 +564,34 @@ pub(crate) fn geometry(
             let n0 = p.nums[0] as usize;
             let nums = all_nums.get(n0..n0.saturating_add(p.nums[1] as usize)).unwrap_or(&[]);
             let num = |s: usize| nums.get(s).copied().unwrap_or(0.0);
+            // 前のプリミティブ j の結果の計画の番号（filter の頭から。後ろや自分を指す番号は読まれない番号にする）
+            let map = |prims: &MVec<'_, PlanPrim>, j: u32| -> u32 {
+                if j >= k {
+                    return NO_SLOT.saturating_sub(2);
+                }
+                prims.get(first.saturating_add(j as usize)).map_or(NO_SLOT.saturating_sub(2), |o| o.res)
+            };
             let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
             for &j in ins {
                 inputs.push(match j {
-                    _ if off == 0 => j,
                     IN_SOURCE_GRAPHIC => src,
                     IN_SOURCE_ALPHA => j,
-                    _ => j.saturating_add(off),
+                    _ => map(prims, j),
                 })?;
             }
             let mut q = PRIM_ZERO;
             q.inputs = [in_at, u32::try_from(ins.len()).map_err(|_| budget.too_large())?];
             q.linear = p.linear;
-            // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むものは filter の領域。書いた x・y・width・height だけを
-            // 置き換える（ADR-198 (4)(b)）
+            // 部分領域：既定は入力の部分領域の和。入力がない・標準の入力を読むもの・feTile は filter の領域（SVG 1.1 §15.7.3）。
+            // 書いた x・y・width・height だけを置き換える（ADR-198 (4)(b)）
             if tail {
                 q.sub = GEOM;
             } else if css {
                 q.sub = fr;
             } else {
-                let std_in = ins.is_empty() || ins.iter().any(|&j| j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA);
+                let std_in = ins.is_empty()
+                    || p.kind == P_TILE
+                    || ins.iter().any(|&j| j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA);
                 let (u, ok) = if std_in {
                     (fr_user, true)
                 } else {
@@ -494,7 +602,7 @@ pub(crate) fn geometry(
                         if j >= k {
                             continue;
                         }
-                        let Some(o) = prims.get(first.saturating_add(j as usize)) else { continue };
+                        let Some(o) = prims.get(start.saturating_add(map(prims, j) as usize)) else { continue };
                         if o.user_ok == 0 {
                             continue;
                         }
@@ -535,6 +643,11 @@ pub(crate) fn geometry(
             }
             // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）
             let (ux, uy) = if d.prim_units == UNITS_OBB { (bw, bh) } else { (1.0, 1.0) };
+            // σ（負の軸は 0。NaN は 0。ADR-198 (2)）
+            let sig = |v: f64, u: f64, s: f64| {
+                let v = if v > 0.0 { v * u * s.abs() } else { 0.0 };
+                if v.is_nan() { 0.0 } else { v }
+            };
             match p.kind {
                 P_FLOOD => {
                     q.kind = K_FLOOD;
@@ -543,6 +656,8 @@ pub(crate) fn geometry(
                 P_OFFSET => {
                     q.kind = K_SHIFT;
                     q.shift = [round_shift(num(0) * ux * sx), round_shift(num(1) * uy * sy)];
+                    // 何も折り返さないタイルを決める Chrome の境は端数のずらしのまま（[`Back::Bound`]。E1b の 7 回目のレビュー）
+                    q.frac = [cap_shift(num(0) * ux * sx), cap_shift(num(1) * uy * sy)];
                 }
                 P_MERGE => {
                     q.kind = match ins.len() {
@@ -558,17 +673,78 @@ pub(crate) fn geometry(
                 }
                 P_BLUR => {
                     // 文法が壊れていれば入力のまま。負の軸は 0。両方 0 なら入力のまま（ADR-198 (2)）
-                    let sig = |v: f64, u: f64, s: f64| {
-                        let v = if v > 0.0 { v * u * s.abs() } else { 0.0 };
-                        if v.is_nan() { 0.0 } else { v }
-                    };
                     let (gx, gy) = (sig(num(0), ux, sx), sig(num(1), uy, sy));
                     if p.bad & 1 != 0 || !(gx > 0.0 || gy > 0.0) || ins.len() != 1 {
                         q.kind = if ins.len() == 1 { K_SHIFT } else { K_EMPTY };
                     } else {
                         q.kind = K_BLUR;
                         q.d = [box_d(gx), box_d(gy)];
+                        q.r3 = [bound3(gx), bound3(gy)];
                     }
+                }
+                // 2 つの入りを重ねる（M4 の単位 E1b）。arithmetic の k1〜k4 は f32 で読んだ有限の値（壊れた値は既定の 0）
+                P_COMPOSITE | P_BLEND if ins.len() == 2 => {
+                    q.kind = K_MIX;
+                    let w = u32::from(p.modes.first().copied().unwrap_or(0));
+                    q.aux = if p.kind == P_BLEND { MIX_BLEND.saturating_add(w) } else { w };
+                    if p.kind == P_COMPOSITE {
+                        q.color = [num(0), num(1), num(2), num(3)];
+                    }
+                }
+                // タイル：入力の部分領域を内へ丸めた矩形を折り返す（SourceGraphic・SourceAlpha は filter の領域。M4 の単位 E1b）。
+                // 矩形は filter の領域で切らない：領域の外の所は入力が透明のまま周期に入る（Chrome 158 で照らした形。ADR-208 (4)(b)）
+                P_TILE if ins.len() == 1 => {
+                    q.kind = K_TILE;
+                    let t = match ins.first().copied() {
+                        Some(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA) => (!css).then_some(fr_user),
+                        Some(j) if j < k => prims
+                            .get(start.saturating_add(map(prims, j) as usize))
+                            .filter(|o| o.user_ok != 0)
+                            .map(|o| o.user),
+                        _ => None,
+                    };
+                    q.tile = t.map_or(PixelBox::EMPTY, |u| to_px_in(u, m));
+                    q.spill = u8::from(!contains(&fr, &q.tile));
+                }
+                // feDropShadow：計画の 3 つのプリミティブに広げる（入力のぼかし（限りなし）・影（限りなし）・影と入力の
+                // feMerge（feDropShadow の部分領域）。壊れた stdDeviation・dx・dy は既定の値のまま。M4 の単位 E1b）
+                P_DROP_SHADOW if ins.len() == 1 => {
+                    let orig = inputs.get(in_at as usize).copied().unwrap_or(IN_SOURCE_GRAPHIC);
+                    let (gx, gy) = (sig(num(2), ux, sx), sig(num(3), uy, sy));
+                    let mut b = PRIM_ZERO;
+                    b.inputs = [in_at, 1];
+                    b.linear = p.linear;
+                    b.sub = GEOM;
+                    if gx > 0.0 || gy > 0.0 {
+                        b.kind = K_BLUR;
+                        b.d = [box_d(gx), box_d(gy)];
+                        b.r3 = [bound3(gx), bound3(gy)];
+                    } else {
+                        b.kind = K_SHIFT;
+                    }
+                    prims.push(b)?;
+                    let s_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
+                    inputs.push(rel(prims.len().saturating_sub(1)))?;
+                    let mut s = PRIM_ZERO;
+                    s.inputs = [s_at, 1];
+                    s.linear = p.linear;
+                    s.sub = GEOM;
+                    s.kind = K_SHADOW;
+                    s.color = p.color;
+                    if d.kind == FILTER_CSS {
+                        s.aux = SHADOW_RAW;
+                    }
+                    // CSS の drop-shadow() は要素の座標で下へ丸めてから描く変形の拡大を掛ける（Chrome 158 で照らした形）
+                    let (ox, oy) =
+                        if d.kind == FILTER_CSS { (num(0).floor(), num(1).floor()) } else { (num(0), num(1)) };
+                    s.frac = [cap_shift(ox * ux * sx), cap_shift(oy * uy * sy)];
+                    prims.push(s)?;
+                    let m_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
+                    inputs.push(rel(prims.len().saturating_sub(1)))?;
+                    inputs.push(orig)?;
+                    q.inputs = [m_at, 2];
+                    q.kind = K_MERGE;
+                    q.aux = MERGE_SHADOW;
                 }
                 _ => q.kind = K_EMPTY,
             }
@@ -576,8 +752,10 @@ pub(crate) fn geometry(
                 q.kind = K_EMPTY;
             }
             prims.push(q)?;
-            if !tail {
-                nbody = k.saturating_add(1);
+            // 木の k 番の結果の番号を、区間の頭から k 番目のプリミティブに置く（計画のプリミティブは木のものより少なくない）
+            let r = rel(prims.len().saturating_sub(1));
+            if let Some(o) = prims.get_mut(first.saturating_add(k as usize)) {
+                o.res = r;
             }
         }
     }
@@ -635,15 +813,36 @@ fn inputs_of<'a>(p: &PlanPrim, inputs: &'a [u32]) -> &'a [u32] {
     inputs.get(s..s.saturating_add(p.inputs[1] as usize)).unwrap_or(&[])
 }
 
+/// 後ろ向きの切り方と届き（M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Back {
+    /// 計画・見積もりの読む範囲：部分領域で切る。ぼかしは箱の届きと ⌈3σ⌉ の大きい方、feOffset は整数のずらしと端数のずらしを
+    /// 外へ丸めたものの和（何も折り返さないタイルの決めを、入れ子の filter の中身の要る範囲でも Chrome の境より狭くしない）、
+    /// 影は双線形の標本に 1 画素の余白
+    Sub,
+    /// 描く段：区域で切る。ぼかしは箱の届き（計画の要る範囲の内）
+    Zone,
+    /// 何も折り返さないタイルの決め（Chrome の境）：部分領域で切る。ぼかしは [`Back::Sub`] と同じ、feOffset と影は端数を含めた
+    /// ずらしを外へ丸めるだけ（余白なし）
+    Bound,
+    /// 折り返すタイルが入りを 8 ビットに置くかの決め（Chrome の境）：[`Back::Bound`] と同じで、ぼかした入りの影（入りをぼかす
+    /// feDropShadow の影の側）には要る範囲を渡さない（タイルと影の間に α を作り直す色の段がなければ、影は入りの α だけを読み、
+    /// 置いても置かなくても α は同じ。その段があるときの差は ADR-208 (6)(m)。影の側だけが折り返すなら、Chrome は影の側を
+    /// 折り返し、重ねる入りの側は置かない値を読む：色を読む読み手には恒等なので、[`Reader`] は入りの値のまま読む。E1b の
+    /// 7 回目〜9 回目のレビュー）
+    Paint,
+}
+
 /// 後ろ向き：最後のプリミティブの出力に要る範囲 `need` から、各プリミティブの出力に要る範囲を `out` に書き、中身
-/// （SourceGraphic・SourceAlpha）に要る範囲の和を返す。要る範囲は部分領域（計画・見積もり。`by_zone` が偽）か区域（描く段）で
-/// 切る。`out` の長さはプリミティブの数以上で、初めのプリミティブの数の箱は空で渡す（呼び手が空の箱を積んで用意する。払いは
+/// （SourceGraphic・SourceAlpha）に要る範囲の和を返す。切り方と届きは `mode`。何も折り返さないタイル（[`PlanPrim::pass`]）は
+/// 要る範囲をそのまま入りへ渡す（[`Back::Bound`]・[`Back::Paint`] は `pass` を読まずに折り返す形で戻す。収まるタイルでは
+/// 同じ箱）。`out` の長さはプリミティブの数以上で、初めのプリミティブの数の箱は空で渡す（呼び手が空の箱を積んで用意する。払いは
 /// 積む手間の内）。
 pub(crate) fn backward<A: NeedArr + ?Sized>(
     prims: &[PlanPrim],
     inputs: &[u32],
     need: PixelBox,
-    by_zone: bool,
+    mode: Back,
     out: &mut A,
     budget: &Budget<'_>,
 ) -> Result<PixelBox, Error> {
@@ -656,15 +855,26 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
     for i in (0..n).rev() {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(i) else { continue };
-        let x = meet(out.need(i), if by_zone { p.zone } else { p.sub });
+        let x = meet(out.need(i), if mode == Back::Zone { p.zone } else { p.sub });
+        let chrome = matches!(mode, Back::Bound | Back::Paint);
         out.set_need(i, x);
         if x.is_empty() {
             continue;
         }
         let c = match p.kind {
-            K_SHIFT => moved(x, [p.shift[0].saturating_neg(), p.shift[1].saturating_neg()]),
-            K_MERGE | K_COLOR => x,
-            K_BLUR => expand(x, reach(p.d[0]), reach(p.d[1])),
+            K_SHIFT if mode == Back::Zone => moved(x, [p.shift[0].saturating_neg(), p.shift[1].saturating_neg()]),
+            K_SHIFT if chrome => shift_bound(x, p.frac),
+            K_SHIFT => {
+                moved(x, [p.shift[0].saturating_neg(), p.shift[1].saturating_neg()]).union(&shift_bound(x, p.frac))
+            }
+            K_MERGE | K_COLOR | K_MIX => x,
+            K_BLUR if mode == Back::Zone => expand(x, reach(p.d[0]), reach(p.d[1])),
+            K_BLUR => expand(x, blur_bound(p, 0), blur_bound(p, 1)),
+            K_SHADOW if mode == Back::Paint && reads_blur(prims, p, inputs, i) => continue,
+            K_SHADOW if chrome => shift_bound(x, p.frac),
+            K_SHADOW => taps_of(x, p.frac),
+            K_TILE if p.pass != 0 && !chrome => x,
+            K_TILE => tile_need(x, &p.tile),
             _ => continue,
         };
         for &j in inputs_of(p, inputs) {
@@ -680,21 +890,124 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
     Ok(src)
 }
 
-/// 遅れた値（元・空間・元のプリミティブ・ずらし・切る矩形）。
-type Val = (u8, u8, u32, [i64; 2], PixelBox);
+/// 計画と見積もりの後ろ向きと、タイルの決め（[`PlanPrim::pass`]・[`PlanPrim::paint_wrap`]）。Chrome の境の要る範囲 `bound`
+/// （最後のプリミティブの出力。局所の面は描く先から写した外接矩形のまま）を [`Back::Bound`] で戻し、部分領域との交わりが
+/// 折り返す矩形の内に収まるタイルを何も折り返さないとする。次に [`Back::Paint`] で戻し、色を読む読み手の境が折り返す矩形から
+/// はみ出すタイルだけを、入りを 8 ビットに置きうる（読み手がタイルを通した値として読む）とする。そのあと読む範囲の要る範囲 `need` を [`Back::Sub`] で戻して `needs`
+/// に書き、中身に要る範囲を返す。`needs` の長さはプリミティブの数で、箱は空で渡す。何も折り返さないかの決めは Chrome と同じく
+/// 置くかより先（M4 の単位 E1b の 3 回目〜9 回目のレビュー。ADR-208 (4)(c)(e)）。
+pub(crate) fn plan_back(
+    prims: &mut [PlanPrim],
+    inputs: &[u32],
+    need: PixelBox,
+    bound: PixelBox,
+    needs: &mut [PixelBox],
+    budget: &Budget<'_>,
+) -> Result<PixelBox, Error> {
+    backward(prims, inputs, bound, Back::Bound, &mut *needs, budget)?;
+    for (p, x) in prims.iter_mut().zip(needs.iter_mut()) {
+        budget.spend(cost::FILTER_ZONE)?;
+        p.pass = u8::from(p.kind == K_TILE && !p.tile.is_empty() && contains(&p.tile, x));
+        *x = PixelBox::EMPTY;
+    }
+    backward(prims, inputs, bound, Back::Paint, &mut *needs, budget)?;
+    for (p, x) in prims.iter_mut().zip(needs.iter_mut()) {
+        budget.spend(cost::FILTER_ZONE)?;
+        p.paint_wrap = u8::from(p.kind == K_TILE && !contains(&p.tile, x));
+        *x = PixelBox::EMPTY;
+    }
+    backward(prims, inputs, need, Back::Sub, needs, budget)
+}
+
+/// 影 `p`（プリミティブ `i`）の入りがぼかし（入りをぼかす feDropShadow の入りのぼかし）か。
+fn reads_blur(prims: &[PlanPrim], p: &PlanPrim, inputs: &[u32], i: usize) -> bool {
+    inputs_of(p, inputs)
+        .first()
+        .is_some_and(|&j| (j as usize) < i && prims.get(j as usize).is_some_and(|b| b.kind == K_BLUR))
+}
+
+/// ぼかし `p` の軸 `a` の計画と見積もりの届き（箱の届きと Chrome の ⌈3σ⌉ の大きい方）。
+fn blur_bound(p: &PlanPrim, a: usize) -> i64 {
+    let r = p.d.get(a).map_or(0, |&d| reach(d));
+    r.max(p.r3.get(a).map_or(0, |&v| i64::from(v)))
+}
+
+/// 端数のずらし `frac` の影・feOffset が出力の箱 `b` のために読む範囲の Chrome の境（ずらした矩形を外へ丸めるだけ。
+/// [`taps_of`] の余白はない。空は空）。
+fn shift_bound(b: PixelBox, frac: [f64; 2]) -> PixelBox {
+    if b.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let lo = |v: i64, d: f64| (v as f64 - d).floor() as i64;
+    let hi = |v: i64, d: f64| (v as f64 - d).ceil() as i64;
+    norm(PixelBox { x0: lo(b.x0, frac[0]), y0: lo(b.y0, frac[1]), x1: hi(b.x1, frac[0]), y1: hi(b.y1, frac[1]) })
+}
+
+/// 端数のずらし `frac` の双線形の影が出力の箱 `b` のために読む画素の箱（画素 x の標本は ⌊x − dx⌋ と その次。1 画素広げて
+/// 丸めの残りを見込む。空は空。M4 の単位 E1b）。
+fn taps_of(b: PixelBox, frac: [f64; 2]) -> PixelBox {
+    if b.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let lo = |v: i64, d: f64| ((v as f64 - d).floor() as i64).saturating_sub(1);
+    let hi = |v: i64, d: f64| ((v as f64 - d).floor() as i64).saturating_add(2);
+    norm(PixelBox { x0: lo(b.x0, frac[0]), y0: lo(b.y0, frac[1]), x1: hi(b.x1, frac[0]), y1: hi(b.y1, frac[1]) })
+}
+
+/// 端数のずらし `frac` の双線形の影が、入力の箱 `b` から値を持ちうる出力の画素の箱（[`taps_of`] の逆。1 画素広げる）。
+fn reach_of(b: PixelBox, frac: [f64; 2]) -> PixelBox {
+    if b.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let lo = |v: i64, d: f64| ((v as f64 + d).floor() as i64).saturating_sub(1);
+    let hi = |v: i64, d: f64| ((v as f64 + d).ceil() as i64).saturating_add(1);
+    norm(PixelBox { x0: lo(b.x0, frac[0]), y0: lo(b.y0, frac[1]), x1: hi(b.x1, frac[0]), y1: hi(b.y1, frac[1]) })
+}
+
+/// 位置 `v` をタイルの区間 [lo, hi) へ折り返す（区間が空なら `v` のまま）。
+fn wrap(v: i64, lo: i64, hi: i64) -> i64 {
+    let w = hi.saturating_sub(lo);
+    if w <= 0 {
+        return v;
+    }
+    lo.saturating_add(v.saturating_sub(lo).checked_rem_euclid(w).unwrap_or(0))
+}
+
+/// タイル `t` が出力の箱 `b` のために読む入力の箱（軸ごとに、要る範囲が周期以上にまたがるか折り返すときはタイルの全体、ほかは
+/// 写した区間。ADR-198 (4)(n)）。
+fn tile_need(b: PixelBox, t: &PixelBox) -> PixelBox {
+    if b.is_empty() || t.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let axis = |a0: i64, a1: i64, lo: i64, hi: i64| -> (i64, i64) {
+        let len = a1.saturating_sub(a0);
+        if len >= hi.saturating_sub(lo) {
+            return (lo, hi);
+        }
+        let s = wrap(a0, lo, hi);
+        let e = s.saturating_add(len);
+        if e <= hi { (s, e) } else { (lo, hi) }
+    };
+    let (x0, x1) = axis(b.x0, b.x1, t.x0, t.x1);
+    let (y0, y1) = axis(b.y0, b.y1, t.y0, t.y1);
+    norm(PixelBox { x0, y0, x1, y1 })
+}
+
+/// 遅れた値（元・空間・元のプリミティブ・ずらし・切る矩形・空間の違う値を通すだけのプリミティブを通ったか（[`PlanPrim::vcross`]））。
+type Val = (u8, u8, u32, [i64; 2], PixelBox, u8);
 
 /// 透明の遅れた値。
-const VAL_EMPTY: Val = (V_EMPTY, 0, NO_SLOT, [0; 2], PixelBox::EMPTY);
+const VAL_EMPTY: Val = (V_EMPTY, 0, NO_SLOT, [0; 2], PixelBox::EMPTY, 0);
 
 /// プリミティブ `i` の入力 `j` の遅れた値（入力がなければ透明）。SourceGraphic・SourceAlpha は filter の領域で切らない（Chrome と
 /// 同じ。読み手は領域の外の中身も読む。M4 の単位 D2）。入力の番号の [`IN_SOURCE_GRAPHIC`] は [`NO_SLOT`] と同じ値なので、入力の
 /// ないことは `None` で表す。
 fn value_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> Val {
     match j {
-        Some(IN_SOURCE_GRAPHIC) => (V_SOURCE, 0, NO_SLOT, [0; 2], GEOM),
-        Some(IN_SOURCE_ALPHA) => (V_ALPHA, 0, NO_SLOT, [0; 2], GEOM),
+        Some(IN_SOURCE_GRAPHIC) => (V_SOURCE, 0, NO_SLOT, [0; 2], GEOM, 0),
+        Some(IN_SOURCE_ALPHA) => (V_ALPHA, 0, NO_SLOT, [0; 2], GEOM, 0),
         Some(j) => match prims.get(j as usize).filter(|_| (j as usize) < i) {
-            Some(p) => (p.vbase, p.vlinear, p.vsrc, p.vshift, p.crop),
+            Some(p) => (p.vbase, p.vlinear, p.vsrc, p.vshift, p.crop, p.vcross),
             None => VAL_EMPTY,
         },
         None => VAL_EMPTY,
@@ -703,7 +1016,7 @@ fn value_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> Val {
 
 /// プリミティブ `i` 自身の遅れた値。
 fn own_value(prims: &[PlanPrim], i: usize) -> Val {
-    prims.get(i).map_or(VAL_EMPTY, |p| (p.vbase, p.vlinear, p.vsrc, p.vshift, p.crop))
+    prims.get(i).map_or(VAL_EMPTY, |p| (p.vbase, p.vlinear, p.vsrc, p.vshift, p.crop, p.vcross))
 }
 
 /// 色の空間の変換の番号（0：なし・1：sRGB → linear・2：linear → sRGB）。
@@ -727,18 +1040,31 @@ fn space_of(prims: &[PlanPrim], v: Val) -> Option<u8> {
     }
 }
 
+/// 折り返すタイル `p`（何も折り返さないタイル（[`plan_back`] が決める）は [`zones`] が先に通す）が入りの値 `v` を自分の空間の乗算済み
+/// 8 ビットに置いてから折り返すか：タイルの矩形が filter の領域の画素の矩形からはみ出し（[`PlanPrim::spill`]）、色を読む読み手の
+/// Chrome の境が折り返す矩形からはみ出し（[`PlanPrim::paint_wrap`]。ぼかした入りの影の側だけが折り返すなら置かない）、入りが
+/// 8 ビットのままでない値（色の段・タイルの連鎖・決まった色・自分の空間へ直す値）のとき。収まるタイルはどの値も置かずに折り返す。
+/// Chrome 158 で照らした形（M4 の単位 E1b の 2 回目・4 回目・5 回目・8 回目のレビュー。ADR-208 (4)(c)）。
+fn tile_settles(prims: &[PlanPrim], p: &PlanPrim, v: Val) -> bool {
+    p.spill != 0
+        && p.paint_wrap != 0
+        && (matches!(v.0, V_CHAIN | V_CONST) || space_of(prims, v).is_some_and(|l| l != p.linear))
+}
+
 /// 連鎖の元を 8 ビットから乗算しない f32 に読む手間。
 const CHAIN_BASE: u64 = cost::FILTER_COPY + cost::COLOR_LOAD;
 
-/// 色の段（空間 `linear`）の連鎖を 1 画素読む手間・段の数・元の区画のプリミティブ（入力の値 `v` から）。
-fn chain_cost(prims: &[PlanPrim], v: Val, linear: u8) -> (u64, u32, u32) {
+/// 色の段（空間 `linear`）かタイル（`tile`）の連鎖を 1 画素読む手間・段の数・元の区画のプリミティブ（入力の値 `v` から）。
+fn chain_cost(prims: &[PlanPrim], v: Val, linear: u8, tile: bool) -> (u64, u32, u32) {
     let (cost_in, depth_in, bsrc) = match v.0 {
         V_CHAIN => prims.get(v.2 as usize).map_or((CHAIN_BASE, 0, NO_SLOT), |h| (h.vcost, h.vdepth, h.bsrc)),
         V_SLOT => (CHAIN_BASE, 0, v.2),
         _ => (CHAIN_BASE, 0, NO_SLOT),
     };
     let conv = if space_of(prims, v).is_some_and(|l| l != linear) { cost::FILTER_CONVERT } else { 0 };
-    let c = cost_in.saturating_add(cost::COLOR_STEP).saturating_add(cost::OP_STEP).saturating_add(conv);
+    // 段 1 つ：色の段は当てる分、タイルは折り返す分と、空間を直す分（タイルが入りを自分の空間へ直すのは区画に置くときだけ）
+    let step = if tile { cost::FILTER_TILE } else { cost::COLOR_STEP }.saturating_add(conv);
+    let c = cost_in.saturating_add(step).saturating_add(cost::OP_STEP);
     (c, depth_in.saturating_add(1), bsrc)
 }
 
@@ -773,6 +1099,11 @@ pub(crate) fn zones(
             }
         };
         let first = ins.first().copied();
+        // 何も折り返さないタイル（[`plan_back`] が Chrome の境の要る範囲で決めた。描く範囲に依らない）は、Chrome と同じく、入りを
+        // 8 ビットに置くかより先に見て、タイルでない値として入りを通す（区域は入りの区域。M4 の単位 E1b の 3 回目〜6 回目の
+        // レビュー。ADR-208 (4)(e)）
+        let need = needs.get(i).copied().unwrap_or(PixelBox::EMPTY);
+        let pass = p.kind == K_TILE && p.pass != 0;
         let (rx, ry) = (reach(p.d[0]), reach(p.d[1]));
         let f = match p.kind {
             K_FLOOD if p.color[3] > 0.0 => p.sub,
@@ -780,7 +1111,9 @@ pub(crate) fn zones(
             // 色の段：透明を透明のまま返すなら入力の区域、ほかは部分領域の全体（M4 の単位 E1a）
             K_COLOR if p.clear != 0 => zin(first),
             K_COLOR => p.sub,
-            K_MERGE => {
+            // arithmetic の k4 > 0 は透明の所も塗る（M4 の単位 E1b）
+            K_MIX if p.aux == MIX_ARITHMETIC && p.color[3] > 0.0 => p.sub,
+            K_MERGE | K_MIX => {
                 let mut u = PixelBox::EMPTY;
                 for &j in ins {
                     budget.spend(cost::FILTER_ZONE)?;
@@ -789,41 +1122,71 @@ pub(crate) fn zones(
                 u
             }
             K_BLUR => expand(zin(first), rx, ry),
+            // 影の色の α が 8 ビットで 0 なら透明
+            K_SHADOW if shadow_a8(p.color) == 0 => PixelBox::EMPTY,
+            K_SHADOW => reach_of(zin(first), p.frac),
+            // タイル：入力の区域がタイルと交われば部分領域の全体（何も折り返さないタイルは入力の区域）
+            K_TILE if pass => zin(first),
+            K_TILE if meet(zin(first), p.tile).is_empty() => PixelBox::EMPTY,
+            K_TILE => p.sub,
             _ => PixelBox::EMPTY,
         };
-        let z = meet(meet(f, p.sub), needs.get(i).copied().unwrap_or(PixelBox::EMPTY));
+        let z = meet(meet(f, p.sub), need);
         let mid = if p.kind == K_BLUR && p.d[0] > 1 && p.d[1] > 1 && !z.is_empty() {
             meet(expand(zin(first), rx, 0), expand(z, 0, ry))
         } else {
             PixelBox::EMPTY
         };
-        // 遅れた値（値を失わないものは入力の元を通す。ADR-198 (1)(b)）
-        let (vbase, vlinear, vsrc, vshift, crop) = match p.kind {
-            K_FLOOD if p.color[3] > 0.0 => (V_CONST, 0, i as u32, [0; 2], p.sub),
+        // 遅れた値（値を失わないものは入力の元を通す。ADR-198 (1)(b)）。値を通すだけのもの（ずらし・タイル・色の段の連鎖）は、
+        // 入りの値の空間が自分の空間と違えば通った印を立てて受け継ぐ（ADR-208 (1)(e)）
+        let cross = |v: Val| u8::from(v.5 != 0 || space_of(prims, v).is_some_and(|l| l != p.linear));
+        let (vbase, vlinear, vsrc, vshift, crop, vcross) = match p.kind {
+            K_FLOOD if p.color[3] > 0.0 => (V_CONST, 0, i as u32, [0; 2], p.sub, 0),
             K_SHIFT => {
-                let (b, l, s, sh, c) = value_in(prims, first, i);
+                let v = value_in(prims, first, i);
+                let (b, l, s, sh, c, _) = v;
                 let c = meet(moved(c, p.shift), p.sub);
                 if b == V_EMPTY || c.is_empty() {
                     VAL_EMPTY
                 } else {
-                    (b, l, s, [sh[0].saturating_add(p.shift[0]), sh[1].saturating_add(p.shift[1])], c)
+                    (b, l, s, [sh[0].saturating_add(p.shift[0]), sh[1].saturating_add(p.shift[1])], c, cross(v))
                 }
             }
-            K_BLUR | K_MERGE => (V_SLOT, p.linear, i as u32, [0; 2], p.sub),
+            K_BLUR | K_MERGE | K_MIX | K_SHADOW => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            // タイル：座標だけの段として連鎖に入る（空間を直さないので、値の空間は入りの値の空間：局所の面の最後の写しが混ぜる
+            // 空間。5 回目のレビューの直しで見つけた）。タイルの矩形が filter の領域からはみ出し、入りが 8 ビットのままでない値
+            // なら、Chrome と同じく入りを自分の空間の 8 ビットに置いてから折り返す（折り返した値を区画に置くのと画素で同じ。
+            // 深さの上限でも置く。M4 の単位 E1b。ADR-208 (4)(c)）。何も折り返さないタイルは入りを通す（ADR-208 (4)(e)）
+            K_TILE => {
+                let v = value_in(prims, first, i);
+                if v.0 == V_EMPTY || p.tile.is_empty() {
+                    VAL_EMPTY
+                } else if pass {
+                    let c = meet(v.4, p.sub);
+                    if c.is_empty() { VAL_EMPTY } else { (v.0, v.1, v.2, v.3, c, cross(v)) }
+                } else if tile_settles(prims, &p, v) || chain_cost(prims, v, p.linear, true).1 >= MAX_CHAIN {
+                    (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0)
+                } else {
+                    (V_CHAIN, v.1, i as u32, [0; 2], p.sub, cross(v))
+                }
+            }
             K_COLOR => {
                 if p.clear != 0 && value_in(prims, first, i).0 == V_EMPTY {
                     VAL_EMPTY
-                } else if chain_cost(prims, value_in(prims, first, i), p.linear).1 >= MAX_CHAIN {
+                } else if chain_cost(prims, value_in(prims, first, i), p.linear, false).1 >= MAX_CHAIN {
                     // 深さの上限：値を区画に置き、次の段から新しい連鎖（ADR-207 (13)）
-                    (V_SLOT, p.linear, i as u32, [0; 2], p.sub)
+                    (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0)
                 } else {
-                    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub)
+                    (V_CHAIN, p.linear, i as u32, [0; 2], p.sub, cross(value_in(prims, first, i)))
                 }
             }
             _ => VAL_EMPTY,
         };
-        let (vcost, vdepth, bsrc) =
-            if p.kind == K_COLOR { chain_cost(prims, value_in(prims, first, i), p.linear) } else { (0, 0, NO_SLOT) };
+        let (vcost, vdepth, bsrc) = if matches!(p.kind, K_COLOR | K_TILE) {
+            chain_cost(prims, value_in(prims, first, i), p.linear, p.kind == K_TILE)
+        } else {
+            (0, 0, NO_SLOT)
+        };
         if let Some(q) = prims.get_mut(i) {
             q.zone = z;
             q.mid = mid;
@@ -832,6 +1195,7 @@ pub(crate) fn zones(
             q.vsrc = vsrc;
             q.vshift = vshift;
             q.crop = crop;
+            q.vcross = vcross;
             q.vcost = vcost;
             q.vdepth = vdepth;
             q.bsrc = bsrc;
@@ -861,7 +1225,7 @@ pub(crate) fn assign_slots(
     for k in 0..n {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(k).copied() else { continue };
-        if !producer(&p) {
+        if !producer(&p, k) {
             continue;
         }
         for &j in inputs_of(&p, inputs) {
@@ -897,7 +1261,7 @@ pub(crate) fn assign_slots(
     for i in 0..n {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(i).copied() else { continue };
-        let producer = producer(&p);
+        let producer = producer(&p, i);
         if producer && !p.zone.is_empty() {
             let mid = if p.mid.is_empty() { NO_SLOT } else { alloc(free) };
             let out = alloc(free);
@@ -943,11 +1307,12 @@ pub(crate) fn assign_slots(
     Ok(count)
 }
 
-/// 後ろ向き・前向き・区画を 1 度ずつ求める手間の上限（プリミティブ `n` 個・入力 `inputs` 個。空けた区画の積み上げに積む分も）。
+/// 後ろ向き（[`plan_back`] の 3 度と 2 つの決め）・前向き・区画を 1 度ずつ求める手間の上限（プリミティブ `n` 個・入力 `inputs`
+/// 個。空けた区画の積み上げに積む分も）。
 pub(crate) const fn zone_work(n: u64, inputs: u64) -> u64 {
-    let per = cost::FILTER_ZONE.saturating_mul(6);
+    let per = cost::FILTER_ZONE.saturating_mul(10);
     n.saturating_mul(per.saturating_add(push_cost(4).saturating_mul(2)))
-        .saturating_add(inputs.saturating_mul(cost::FILTER_ZONE.saturating_mul(4)))
+        .saturating_add(inputs.saturating_mul(cost::FILTER_ZONE.saturating_mul(6)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -986,7 +1351,7 @@ pub(crate) fn region(
     } else {
         need
     };
-    let src = backward(prims, inputs, need, true, work.as_mut_slice(), budget)?;
+    let src = backward(prims, inputs, need, Back::Zone, work.as_mut_slice(), budget)?;
     for (p, w) in prims.iter().zip(work.as_mut_slice()) {
         budget.spend(cost::FILTER_ZONE)?;
         w.zone = meet(p.zone, w.need);
@@ -1053,7 +1418,7 @@ pub(crate) fn layout<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], work: &Z) -> (u64,
                     len = len.max(w.zone.height().saturating_add(ry.saturating_mul(2)));
                 }
             }
-            K_MERGE => len = len.max(w.zone.width()),
+            K_MERGE | K_MIX => len = len.max(w.zone.width()),
             _ => {}
         }
     }
@@ -1194,8 +1559,33 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
                 total =
                     total.saturating_add(z.height().saturating_mul(row)).saturating_add(z.area().saturating_mul(per));
             }
-            // 深さの上限の色の段：自分の連鎖を読んで区画に置く（ADR-207 (13)）
-            K_COLOR if producer(p) => {
+            // 2 つの入りを重ねる：道を決める読み手 2 つ（1 度）・行ごとに読み手 2 つ・画素ごとに 2 つを読んで重ねて置く
+            K_MIX => {
+                let v1 = value_in(prims, ins.first().copied(), i);
+                let v2 = value_in(prims, ins.get(1).copied(), i);
+                let readers = reader_cost(prims, v1).saturating_add(reader_cost(prims, v2));
+                let row = cost::OP_STEP.saturating_mul(3).saturating_add(readers);
+                let per = read_cost(prims, v1, p.linear)
+                    .saturating_add(read_cost(prims, v2, p.linear))
+                    .saturating_add(cost::FILTER_MIX)
+                    .saturating_add(cost::FILTER_PUT);
+                total = total
+                    .saturating_add(readers)
+                    .saturating_add(z.height().saturating_mul(row))
+                    .saturating_add(z.area().saturating_mul(per));
+            }
+            // 影：読み手 1 つと影の色・画素ごとに 4 画素を読んで混ぜて置く（[`shadow_per`]）
+            K_SHADOW => {
+                let v = value_in(prims, ins.first().copied(), i);
+                let per = shadow_per(read_cost(prims, v, p.linear));
+                total = total
+                    .saturating_add(reader_cost(prims, v))
+                    .saturating_add(cost::FILTER_CONVERT)
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(z.area().saturating_mul(per));
+            }
+            // 深さの上限の色の段・タイル：自分の連鎖を読んで区画に置く（ADR-207 (13)）
+            K_COLOR | K_TILE if producer(p, i) => {
                 let v = own_chain(p, i);
                 total = total
                     .saturating_add(reader_cost(prims, v))
@@ -1306,16 +1696,48 @@ fn round8(v: f64, hi: u8) -> u8 {
     crate::math::clamp(v.round(), 0.0, f64::from(hi)) as u8
 }
 
+/// feDropShadow の影の色の丸めない形：自分の空間の乗算済み f32 の色（色は f32(r)·f32(1/255)、linearRGB なら f32 の変換の段で
+/// 直し、f32(A)·f32(1/255) を掛ける）と、8 ビットの α A = ⌊f32(α)·255 + 0.5⌋（積は f32。CSS の色の f32 の α 0.7 も 179）。
+/// Chrome 158 で照らした形。M4 の単位 E1b）。`c` は r・g・b が sRGB の 0〜255、α が 0〜1。
+fn shadow_paint(c: [f64; 4], linear: u8) -> ([f32; 3], u8) {
+    let a8 = shadow_a8(c);
+    let af = f32::from(a8) * INV255;
+    let px = [0usize, 1, 2].map(|k| (crate::math::clamp(c.get(k).copied().unwrap_or(0.0), 0.0, 255.0) as f32) * INV255);
+    let u = color::convert([px[0], px[1], px[2], 1.0], if linear != 0 { 1 } else { 0 });
+    ([u[0] * af, u[1] * af, u[2] * af], a8)
+}
+
+/// feDropShadow の影の色の 8 ビットの α A = ⌊f32(α)·255 + 0.5⌋（積は f32）。
+fn shadow_a8(c: [f64; 4]) -> u8 {
+    round8(f64::from((c[3] as f32) * 255.0), 255)
+}
+
+/// 影の色を直す空間（[`SHADOW_RAW`] なら直さない）。
+fn paint_space(p: &PlanPrim) -> u8 {
+    if p.aux == SHADOW_RAW { 0 } else { p.linear }
+}
+
+/// feDropShadow の影の色の 8 ビットの形（[`shadow_paint`] の色を `to8`）：入りが 8 ビットのまま読める値の影に掛ける。
+fn shadow_color(c: [f64; 4], linear: u8) -> [u8; 4] {
+    let (u, a8) = shadow_paint(c, linear);
+    [color::to8(u[0]), color::to8(u[1]), color::to8(u[2]), a8]
+}
+
 /// 読み手の色の段の並びの 1 段（上から下へ。M4 の単位 E1a）：段の値の切る矩形（上の座標）・上の座標から段の座標へのずらし・
-/// 色の段（計画の `fcolors` の番号）・段のあとに上の空間へ直す変換（[`conv_code`]）。
+/// 色の段（計画の `fcolors` の番号。タイルは [`NO_OP`]）・段のあとに上の空間へ直す変換（[`conv_code`]）・タイルの折り返す
+/// 矩形（ずらしたあとの座標をこの矩形へ折り返す。タイルでなければ空。M4 の単位 E1b）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Level {
     pub(crate) crop: PixelBox,
     pub(crate) shift: [i64; 2],
+    pub(crate) tile: PixelBox,
     pub(crate) op: u32,
     pub(crate) conv: u32,
 }
+
+/// 色の段のない段（タイル）の [`Level::op`]。
+const NO_OP: u32 = u32::MAX;
 
 impl Plain for Level {}
 
@@ -1344,10 +1766,19 @@ struct Reader<'a> {
     cf: Px,
     levels: &'a [Level],
     colors: &'a [ColorOp],
+    /// 段の並びに色の段がある（なければタイルだけの並び：連鎖でない値を折り返した位置で読む。M4 の単位 E1b）
+    ops: bool,
     /// 連鎖の段がすべて透明を透明のまま返す（局所の面の写しで、区域の外の画素を透明の元として混ぜてから段を当てられる）
     keeps: bool,
     /// 1 画素の手間（[`read_cost`]）
     cost: u64,
+    /// 元がタイルの区画（入りを 8 ビットに置いて折り返した値。2 つの入りと影は highp で読む。M4 の単位 E1b）
+    tiled: bool,
+    /// 段の並びに、色の段の読み手の側で折り返すタイル（[`PlanPrim::paint_wrap`]）がある（2 つの入りと影は highp で読む。
+    /// 折り返さないタイルの段は座標の恒等で、Chrome と同じく入りの値のまま読む。M4 の単位 E1b の 9 回目のレビュー）
+    wtile: bool,
+    /// 値が空間の違う値を通すだけのプリミティブを通った（[`PlanPrim::vcross`]。空間を直す値として highp で読む）
+    cross: bool,
 }
 
 /// 読み手の置き場（区画と中身の層・色の段の表）。
@@ -1363,7 +1794,7 @@ struct Env<'s, 'a> {
 impl<'a> Reader<'a> {
     /// 連鎖でない遅れた値 `v` の元を、読み手の空間 `linear` で読む口（決まった色は読み手の空間の乗算済み 8 ビットに 1 度直す）。
     fn plain(env: &Env<'_, 'a>, v: Val, linear: u8, slots: &SlotView<'a>) -> Reader<'a> {
-        let (base, vlin, vsrc, shift, crop) = v;
+        let (base, vlin, vsrc, shift, crop, vcross) = v;
         let mut r = Reader {
             base,
             conv: if base == V_SOURCE || base == V_SLOT { conv_code(vlin, linear) } else { 0 },
@@ -1377,8 +1808,12 @@ impl<'a> Reader<'a> {
             cf: [0.0; 4],
             levels: &[],
             colors: env.colors,
+            ops: false,
             keeps: true,
             cost: read_cost(env.prims, v, linear),
+            tiled: base == V_SLOT && env.prims.get(vsrc as usize).is_some_and(|p| p.kind == K_TILE),
+            wtile: false,
+            cross: vcross != 0,
         };
         match base {
             V_SOURCE | V_ALPHA => {
@@ -1430,12 +1865,20 @@ impl<'a> Reader<'a> {
         lv.clear();
         let (mut h, mut sh, mut cr, mut above) = (v.2 as usize, v.3, v.4, linear);
         let mut base = VAL_EMPTY;
-        let mut keeps = true;
+        let (mut keeps, mut ops, mut wtile) = (true, false, false);
         for _ in 0..env.prims.len() {
             let Some(p) = env.prims.get(h) else { break };
-            lv.push(Level { crop: cr, shift: sh, op: p.aux, conv: u32::from(conv_code(p.linear, above)) })?;
-            keeps &= p.clear != 0;
-            above = p.linear;
+            if p.kind == K_TILE {
+                // タイル：座標だけの段（空間を直さない）
+                lv.push(Level { crop: cr, shift: sh, tile: p.tile, op: NO_OP, conv: 0 })?;
+                wtile |= p.paint_wrap != 0;
+            } else {
+                let conv = u32::from(conv_code(p.linear, above));
+                lv.push(Level { crop: cr, shift: sh, tile: PixelBox::EMPTY, op: p.aux, conv })?;
+                keeps &= p.clear != 0;
+                ops = true;
+                above = p.linear;
+            }
             let w = value_in(env.prims, inputs_of(p, env.inputs).first().copied(), h);
             if w.0 == V_CHAIN && (w.2 as usize) < h {
                 (h, sh, cr) = (w.2 as usize, w.3, w.4);
@@ -1448,7 +1891,10 @@ impl<'a> Reader<'a> {
         // 元からいちばん下の段の空間への変換は f32 の段（色を持たない透明・SourceAlpha は直さない）
         r.conv = space_of(env.prims, base).map_or(0, |l| conv_code(l, above));
         r.levels = lv.as_slice();
+        r.ops = ops;
         r.keeps = keeps;
+        r.wtile = wtile;
+        r.cross = v.5 != 0;
         r.cost = read_cost(env.prims, v, linear);
         Ok(r)
     }
@@ -1535,8 +1981,21 @@ impl<'a> Reader<'a> {
             }
             px = px.saturating_sub(l.shift[0]);
             py = py.saturating_sub(l.shift[1]);
+            if !l.tile.is_empty() {
+                px = wrap(px, l.tile.x0, l.tile.x1);
+                py = wrap(py, l.tile.y0, l.tile.y1);
+            }
         }
         (self.levels.len(), px, py)
+    }
+
+    /// 色の段のない並び（タイルだけ）の、元を読む位置（段の切る矩形の外なら None：透明）。
+    fn spot(&self, x: i64, y: i64) -> Option<(i64, i64)> {
+        if self.levels.is_empty() {
+            return Some((x, y));
+        }
+        let (stop, px, py) = self.locate(x, y);
+        (stop == self.levels.len()).then_some((px, py))
     }
 
     /// 乗算しない f32 の元 `c`（`stop` が段の数のときだけ使う。ほかは透明）に、段 `stop` より上の段を下から当てた乗算しない
@@ -1549,6 +2008,10 @@ impl<'a> Reader<'a> {
             fresh = false;
         }
         for l in self.levels.iter().take(stop).rev() {
+            // タイルは座標だけ（値を変えない）
+            if l.op == NO_OP {
+                continue;
+            }
             if !fresh {
                 c = color::round_trip(c);
             }
@@ -1624,10 +2087,11 @@ impl<'a> Reader<'a> {
         Some(p)
     }
 
-    /// 読み手の空間の乗算済み 8 ビット（連鎖でない値は 1 度だけ丸める：ADR-198 (1)(c)。連鎖は f32 を `to8`）。
+    /// 読み手の空間の乗算済み 8 ビット（連鎖でない値は 1 度だけ丸める：ADR-198 (1)(c)。連鎖は f32 を `to8`。タイルだけの並びは
+    /// 折り返した位置の連鎖でない値）。
     fn q8(&self, x: i64, y: i64) -> [u8; 4] {
-        if self.levels.is_empty() {
-            return self.plain_q8(x, y);
+        if !self.ops {
+            return self.spot(x, y).map_or([0; 4], |(x, y)| self.plain_q8(x, y));
         }
         color::store8(self.chain(x, y))
     }
@@ -1636,19 +2100,375 @@ impl<'a> Reader<'a> {
     /// f32(q8·f32(1/255))、空間を直すなら Chrome と同じく元を f32 に読んで（決まった色は乗算しない f32）f32 の変換の段を当てて
     /// 乗算し、8 ビットに丸めない。連鎖は丸めない f32。ADR-207 (6)。E1a の 5 回目のレビュー）。
     fn pf(&self, x: i64, y: i64) -> Px {
-        if self.levels.is_empty() {
-            match self.base {
-                V_SOURCE | V_SLOT if self.conv != 0 => {
-                    return color::premul(color::convert(self.base_px(x, y), self.conv));
-                }
-                V_CONST if self.cconv != 0 => {
-                    return if holds(&self.crop, x, y) { self.cf } else { [0.0; 4] };
-                }
-                _ => {}
-            }
-            return self.plain_q8(x, y).map(|v| f32::from(v) * INV255);
+        // 色の段の読み手の側で折り返すタイルと、空間の違う値を通すだけのプリミティブを通した値は、Chrome と同じく決まった色も
+        // 丸めない（highp。M4 の単位 E1b の 1 回目・9 回目・10 回目のレビュー。ADR-208 (1)(e)）
+        self.pf_at(x, y, self.wtile || self.cross)
+    }
+
+    /// [`Reader::pf`] の、決まった色の読み方を選ぶもの（`wide` なら同じ空間でも丸めない f32：2 つの入りを重ねる Chrome の
+    /// highp の道。M4 の単位 E1b）。
+    fn pf_at(&self, x: i64, y: i64, wide: bool) -> Px {
+        if self.ops {
+            return self.chain(x, y);
         }
-        self.chain(x, y)
+        let Some((x, y)) = self.spot(x, y) else { return [0.0; 4] };
+        match self.base {
+            V_SOURCE | V_SLOT if self.conv != 0 => color::premul(color::convert(self.base_px(x, y), self.conv)),
+            V_CONST if self.cconv != 0 || wide => {
+                if holds(&self.crop, x, y) {
+                    self.cf
+                } else {
+                    [0.0; 4]
+                }
+            }
+            _ => self.plain_q8(x, y).map(|v| f32::from(v) * INV255),
+        }
+    }
+
+    /// Chrome が 2 つの入りを重ねるときに highp（f32）の道を選ばせる値か：色の段の連鎖・色の段の読み手の側で折り返すタイルを
+    /// 通した値・SourceAlpha（Chrome では色の行列）・空間を直す値（空間の違う値を通すだけのプリミティブを通った値を含む。
+    /// ADR-208 (1)(e)）（M4 の単位 E1b。タイルは 1 回目・9 回目、通った値は 10 回目のレビュー）。
+    fn wide(&self) -> bool {
+        self.ops || self.tiled || self.wtile || self.cross || self.base == V_ALPHA || self.conv != 0 || self.cconv != 0
+    }
+}
+
+/// [`K_MERGE`] を描く（プリミティブ `i` の入り `ins` を区域 `z` に重ねて区画に置く）。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
+fn merge_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    (ins, i): (&[u32], usize),
+    z: PixelBox,
+    (slots, sb): (&mut [u8], usize),
+    rows: &mut [u64],
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let (view, out) = split_slots(slots, p.slot, sb);
+    let stride = (z.width() as usize).saturating_mul(4);
+    let width = z.width() as usize;
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        // 1 つ目を 8 ビットに置き、2 つ目からは乗算済みの f32 を 8 ビットの重ねに src-over して層ごとに 8 ビットに
+        // 置き直す（f32(s + f32(d·f32(1 − s_a)))。ADR-207）
+        for (n, &j) in ins.iter().enumerate() {
+            let v = value_in(env.prims, Some(j), i);
+            budget.spend(reader_walk(env.prims, v).saturating_add(cost::OP_STEP))?;
+            let rd = Reader::new(env, v, p.linear, &view, lv)?;
+            let mut pay = Payer::new(budget, width as u64, rd.cost().saturating_add(cost::MERGE_PIXEL));
+            for (k, x) in (z.x0..z.x1).enumerate() {
+                pay.step()?;
+                let at = k.saturating_mul(4);
+                let Some(acc) = rows.get_mut(at..at.saturating_add(4)) else { continue };
+                if n == 0 {
+                    for (o, c) in acc.iter_mut().zip(rd.q8(x, y)) {
+                        *o = u64::from(c);
+                    }
+                } else {
+                    // feDropShadow の重ねは入りを feMerge と同じく読み、255 倍の f32 で f32(f32(s·255) + f32(D·f32(1 − s_a))) と
+                    // 足して丸める（D は影の 8 ビット。.5 ちょうどの所の丸めが feMerge と違う。Chrome 158 で照らした形。M4 の
+                    // 単位 E1b の 3 回目のレビュー）
+                    let s = rd.pf(x, y);
+                    let keep = 1.0 - s[3];
+                    for (o, c) in acc.iter_mut().zip(s) {
+                        let d = f32::from(u8::try_from(*o).unwrap_or(u8::MAX));
+                        *o = u64::from(if p.aux == MERGE_SHADOW {
+                            (c * 255.0 + d * keep).round_ties_even() as u8
+                        } else {
+                            color::to8(c + d * INV255 * keep)
+                        });
+                    }
+                }
+            }
+        }
+        let mut pay = Payer::new(budget, width as u64, cost::FILTER_PUT);
+        for (k, x) in (z.x0..z.x1).enumerate() {
+            pay.step()?;
+            let at = k.saturating_mul(4);
+            let Some(acc) = rows.get(at..at.saturating_add(4)) else { continue };
+            let f = |c: usize| u8::try_from(acc.get(c).copied().unwrap_or(0)).unwrap_or(u8::MAX);
+            let a = f(3);
+            put(out, &z, stride, x, y, [f(0).min(a), f(1).min(a), f(2).min(a), a]);
+        }
+    }
+    Ok(())
+}
+
+/// [`K_MIX`] を描く（2 つの入り `first`（in）・`second`（in2）を区域 `z` に重ねて区画に置く。M4 の単位 E1b）。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
+fn mix_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    (first, second): (Val, Val),
+    z: PixelBox,
+    (slots, sb): (&mut [u8], usize),
+    rows: &mut [u64],
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    // 2 つの入りを重ねる（M4 の単位 E1b）：Chrome の道（8 ビットの lowp か f32 の highp）を演算と 2 つの入りの読み方で
+    // 決め、行ごとに in2 を行の置き場に読んでから in を読んで重ねる（読み手の段の並びは 1 つ）
+    let (view, out) = split_slots(slots, p.slot, sb);
+    let mut hp = mix_highp(p.aux);
+    for v in [first, second] {
+        budget.spend(reader_walk(env.prims, v))?;
+        hp |= Reader::new(env, v, p.linear, &view, lv)?.wide();
+    }
+    let stride = (z.width() as usize).saturating_mul(4);
+    let width = z.width();
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        budget.spend(reader_walk(env.prims, second).saturating_add(cost::OP_STEP))?;
+        let rd = Reader::new(env, second, p.linear, &view, lv)?;
+        let mut pay = Payer::new(budget, width, rd.cost());
+        for (k, x) in (z.x0..z.x1).enumerate() {
+            pay.step()?;
+            let at = k.saturating_mul(4);
+            let Some(acc) = rows.get_mut(at..at.saturating_add(4)) else { continue };
+            for (o, c) in acc.iter_mut().zip(mix_read(&rd, x, y, hp)) {
+                *o = u64::from(c);
+            }
+        }
+        budget.spend(reader_walk(env.prims, first).saturating_add(cost::OP_STEP))?;
+        let rd = Reader::new(env, first, p.linear, &view, lv)?;
+        let per = rd.cost().saturating_add(cost::FILTER_MIX).saturating_add(cost::FILTER_PUT);
+        let mut pay = Payer::new(budget, width, per);
+        for (k, x) in (z.x0..z.x1).enumerate() {
+            pay.step()?;
+            let at = k.saturating_mul(4);
+            let Some(acc) = rows.get(at..at.saturating_add(4)) else { continue };
+            let mut d = [0u32; 4];
+            for (o, c) in d.iter_mut().zip(acc) {
+                *o = u32::try_from(*c).unwrap_or(0);
+            }
+            let s = mix_read(&rd, x, y, hp);
+            put(out, &z, stride, x, y, mix_px(p.aux, &p.color, s, d, hp));
+        }
+    }
+    Ok(())
+}
+
+/// [`K_SHADOW`] を描く（入り `first` の α から影を区域 `z` に置く。M4 の単位 E1b）。
+fn shadow_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    first: Val,
+    z: PixelBox,
+    (slots, sb): (&mut [u8], usize),
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    // feDropShadow の影（M4 の単位 E1b）：ぼかした入りの α を端数のずらしで双線形に引き、影の色を掛けて置く。Chrome と
+    // 同じく、入りが 8 ビットのまま読める値（ぼかしの結果・sRGB の SourceGraphic など）なら α を 8 ビットに丸めて 8 ビットの
+    // 色を掛け（lowp）、色の段の連鎖・色の段の読み手の側で折り返すタイルを通した値・SourceAlpha・空間を直す値（空間の違う値を
+    // 通すだけのプリミティブを通った値を含む。σ が 0 の影の入り）なら丸めない
+    // α に丸めない色を掛ける（highp。2 つの入りを重ねるものと同じ見分け）
+    let (view, out) = split_slots(slots, p.slot, sb);
+    budget.spend(reader_walk(env.prims, first).saturating_add(cost::FILTER_CONVERT))?;
+    let rd = Reader::new(env, first, p.linear, &view, lv)?;
+    let hp = rd.wide();
+    let paint = if hp {
+        let (u, a8) = shadow_paint(p.color, paint_space(p));
+        [u[0], u[1], u[2], f32::from(a8) * INV255]
+    } else {
+        shadow_color(p.color, paint_space(p)).map(|v| f32::from(v) * INV255)
+    };
+    let stride = (z.width() as usize).saturating_mul(4);
+    let per = shadow_per(rd.cost());
+    // 決まった色が元の値（ずらし・色の段の連鎖を通したものも）・色の段の読み手の側で折り返すタイルを通した値・透明を塗る色の段の連鎖は、元の
+    // 画素ごとの影を 16 段の重みで引く（[`shadow_flat`]。Chrome 158 で照らした形）
+    let flat = rd.base == V_CONST || !rd.keeps || rd.tiled || rd.wtile;
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let mut pay = Payer::new(budget, z.width(), per);
+        for x in z.x0..z.x1 {
+            pay.step()?;
+            let v = if flat {
+                shadow_flat(&rd, p.frac, x, y, hp, paint)
+            } else {
+                let s = shadow_alpha(&rd, p.frac, x, y, hp);
+                paint.map(|f| color::to8(s * f))
+            };
+            put(out, &z, stride, x, y, v);
+        }
+    }
+    Ok(())
+}
+
+/// 影の画素 1 つの手間（1 読みの手間 `read`）：4 画素を読んで影の色を掛け（決まった色が元の値は元の画素ごとに掛ける：
+/// [`shadow_flat`]）、重みを求めて混ぜて置く。見積もり（`work_of`）と描く段の払いが同じ式を呼ぶ。
+fn shadow_per(read: u64) -> u64 {
+    read.saturating_add(cost::FILTER_PUT)
+        .saturating_mul(4)
+        .saturating_add(cost::FILTER_BILINEAR)
+        .saturating_add(cost::FILTER_PUT)
+}
+
+/// Chrome が 2 つの入りを f32（highp）で重ねる演算か：arithmetic と、feBlend の color-dodge・color-burn・soft-light・hue・
+/// saturation・color・luminosity（Chrome 158 で照らした形。M4 の単位 E1b）。
+fn mix_highp(op: u32) -> bool {
+    op == MIX_ARITHMETIC || matches!(op.checked_sub(MIX_BLEND), Some(6 | 7 | 9 | 12..=15))
+}
+
+/// 2 つの入りの 1 画素：lowp は読み手の空間の乗算済み 8 ビット（決まった色も 8 ビット）、highp は乗算済み f32 のビット
+/// （決まった色は丸めない）。
+fn mix_read(rd: &Reader<'_>, x: i64, y: i64, hp: bool) -> [u32; 4] {
+    if hp { rd.pf_at(x, y, true).map(f32::to_bits) } else { rd.q8(x, y).map(u32::from) }
+}
+
+/// 8 ビットの値を 255 で割った最も近い整数（lowp の difference・exclusion。255 は奇数なので .5 ちょうどはない）。
+fn div255r(x: u32) -> u32 {
+    x.saturating_add(127) / 255
+}
+
+/// 2 つの入り（上 `s` が in、下 `d` が in2。[`mix_read`] の形）を演算 `op`（[`PlanPrim::aux`]）で重ねて 8 ビットに置く
+/// （Chrome 158 で照らした形。M4 の単位 E1b）。lowp の difference・exclusion は整数の式、ほかは乗算済み f32 から：feComposite
+/// は f32 の演算（arithmetic は f64 で k1·S·D + k2·S + k3·D + k4 をこの順に求めて 0〜1 に切る）を `to8`、feBlend は M3 の
+/// W3C の式（f64）を四捨五入（highp の α は [`color::blend_alpha_hi`]）。色は α で頭打ち。
+fn mix_px(op: u32, k: &[f64; 4], s: [u32; 4], d: [u32; 4], hp: bool) -> [u8; 4] {
+    let mode = op.checked_sub(MIX_BLEND);
+    if !hp && matches!(mode, Some(10 | 11)) {
+        let (sa, da) = (s[3], d[3]);
+        let a = sa.saturating_add(da).saturating_sub(div255r(sa.saturating_mul(da)));
+        let mut o = [0u8; 4];
+        for (c, o) in o.iter_mut().enumerate().take(3) {
+            let (sv, dv) = (s.get(c).copied().unwrap_or(0), d.get(c).copied().unwrap_or(0));
+            let cut = if mode == Some(10) {
+                div255r(sv.saturating_mul(da).min(dv.saturating_mul(sa)))
+            } else {
+                div255r(sv.saturating_mul(dv))
+            };
+            let v = sv.saturating_add(dv).saturating_sub(cut.saturating_mul(2));
+            *o = u8::try_from(v.min(a).min(255)).unwrap_or(u8::MAX);
+        }
+        o[3] = u8::try_from(a.min(255)).unwrap_or(u8::MAX);
+        return o;
+    }
+    let f = |v: [u32; 4]| -> Px { if hp { v.map(f32::from_bits) } else { v.map(|q| (q as f32) * INV255) } };
+    let (s, d) = (f(s), f(d));
+    if let Some(m) = mode {
+        return blend_px(m, s, d, hp);
+    }
+    let (sa, da) = (s[3], d[3]);
+    let mut o = [0.0f32; 4];
+    for (o, (&sv, &dv)) in o.iter_mut().zip(s.iter().zip(&d)) {
+        *o = match op {
+            MIX_IN => sv * da,
+            MIX_OUT => sv * (1.0 - da),
+            MIX_ATOP => sv * da + dv * (1.0 - sa),
+            MIX_XOR => sv * (1.0 - da) + dv * (1.0 - sa),
+            MIX_ARITHMETIC => {
+                let (sv, dv) = (f64::from(sv), f64::from(dv));
+                crate::math::clamp(k[0] * sv * dv + k[1] * sv + k[2] * dv + k[3], 0.0, 1.0) as f32
+            }
+            MIX_LIGHTER => {
+                let v = sv + dv;
+                if v < 1.0 { v } else { 1.0 }
+            }
+            // over（[`MIX_OVER`]。木はほかの値を作らない）
+            _ => sv + dv * (1.0 - sa),
+        };
+    }
+    color::store8(o)
+}
+
+/// feBlend の mode `m`（0 normal・1〜11 分離できるもの・12〜15 分離できないもの）で、乗算済み f32 の上 `s` と下 `d` を M3 の
+/// W3C の式（f64）で重ねて四捨五入する（上が透明なら下のまま。normal か下が透明なら source-over。色は α で頭打ち）。highp
+/// （`hp`）の α は [`color::blend_alpha_hi`] を `to8`（偶数へ丸める）。
+fn blend_px(m: u32, s: Px, d: Px, hp: bool) -> [u8; 4] {
+    let (a_s, a_b) = (f64::from(s[3]), f64::from(d[3]));
+    let mut o = [0.0f64; 4];
+    if a_s == 0.0 {
+        o = d.map(f64::from);
+    } else if m == 0 || a_b == 0.0 {
+        for (o, (&sv, &dv)) in o.iter_mut().zip(s.iter().zip(&d)) {
+            *o = f64::from(sv) + f64::from(dv) * (1.0 - a_s);
+        }
+    } else {
+        let cs = [0usize, 1, 2].map(|k| f64::from(s.get(k).copied().unwrap_or(0.0)) / a_s);
+        let cb = [0usize, 1, 2].map(|k| f64::from(d.get(k).copied().unwrap_or(0.0)) / a_b);
+        let b = crate::paint::blend::blend_color(u8::try_from(m).unwrap_or(0), cb, cs);
+        for (k, o) in o.iter_mut().enumerate().take(3) {
+            let (csk, cbk, bk) = (cs.get(k).copied(), cb.get(k).copied(), b.get(k).copied());
+            let (csk, cbk, bk) = (csk.unwrap_or(0.0), cbk.unwrap_or(0.0), bk.unwrap_or(0.0));
+            *o = a_s * (1.0 - a_b) * csk + a_s * a_b * bk + (1.0 - a_s) * a_b * cbk;
+        }
+        o[3] = a_s + a_b - a_s * a_b;
+    }
+    let a = if hp { color::to8(color::blend_alpha_hi(m, s[3], d[3])) } else { round8(o[3] * 255.0, 255) };
+    [round8(o[0] * 255.0, a), round8(o[1] * 255.0, a), round8(o[2] * 255.0, a), a]
+}
+
+/// feDropShadow の影の α（0〜1 の f32）：入りの α を標本の点 (x − dx, y − dy) で双線形に引く（端数は f32、重みは f32 の積
+/// (1−fx)(1−fy)・fx(1−fy)・(1−fx)fy・fx·fy、和は f64 で決めた順に足す。Chrome 158 で照らした形。M4 の単位 E1b）。lowp
+/// （`hp` が偽）は 8 ビットの α を足して偶数へ丸めた 8 ビット · f32(1/255)、highp は丸めない f32 の α を足して f32 に。重み 0 の
+/// 画素は読まない。
+fn shadow_alpha(rd: &Reader<'_>, frac: [f64; 2], x: i64, y: i64, hp: bool) -> f32 {
+    let (u, v) = (x as f64 - frac[0], y as f64 - frac[1]);
+    let (fu, fv) = (u.floor(), v.floor());
+    let (fx, fy) = ((u - fu) as f32, (v - fv) as f32);
+    let (i0, j0) = (fu as i64, fv as i64);
+    let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
+    let (gx, gy) = (1.0 - fx, 1.0 - fy);
+    let taps = [(gx * gy, i0, j0), (fx * gy, i1, j0), (gx * fy, i0, j1), (fx * fy, i1, j1)];
+    let mut acc = 0.0f64;
+    for (w, i, j) in taps {
+        if w != 0.0 {
+            let a = if hp { f64::from(rd.pf_at(i, j, true)[3]) } else { f64::from(rd.q8(i, j)[3]) };
+            acc += f64::from(w) * a;
+        }
+    }
+    if hp {
+        crate::math::clamp(acc, 0.0, 1.0) as f32
+    } else {
+        f32::from(crate::math::clamp(acc.round_ties_even(), 0.0, 255.0) as u8) * INV255
+    }
+}
+
+/// 決まった色が元の値（[`V_CONST`]。ずらし・タイル・色の段の連鎖を通したものも）の影の 1 画素（Chrome 158 で照らした形。
+/// M4 の単位 E1b の 3 回目のレビュー。ADR-208 (2)(g)）：元の画素ごとの影（重み 1 の [`shadow_alpha`] の α に影の色 `paint` を
+/// 掛けて `to8` した乗算済み 8 ビット。lowp と highp の見分けは同じ）を、標本の点 (x − dx, y − dy) の端数を 16 段に切り捨てた
+/// 重み sx・sy（(16 − sx)(16 − sy)・sx(16 − sy)・(16 − sx)sy・sx·sy。和は 256）で整数で足し、256 で割って切り捨てる。重み 0 の
+/// 画素は読まない。
+fn shadow_flat(rd: &Reader<'_>, frac: [f64; 2], x: i64, y: i64, hp: bool, paint: [f32; 4]) -> [u8; 4] {
+    let (u, v) = (x as f64 - frac[0], y as f64 - frac[1]);
+    let (fu, fv) = (u.floor(), v.floor());
+    let (sx, sy) = (sixteenths(u - fu), sixteenths(v - fv));
+    let (i0, j0) = (fu as i64, fv as i64);
+    let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
+    let (gx, gy) = (16u32.saturating_sub(sx), 16u32.saturating_sub(sy));
+    let taps = [
+        (gx.saturating_mul(gy), i0, j0),
+        (sx.saturating_mul(gy), i1, j0),
+        (gx.saturating_mul(sy), i0, j1),
+        (sx.saturating_mul(sy), i1, j1),
+    ];
+    let mut acc = [0u32; 4];
+    for (w, i, j) in taps {
+        if w != 0 {
+            let a = if hp {
+                crate::math::clamp(f64::from(rd.pf_at(i, j, true)[3]), 0.0, 1.0) as f32
+            } else {
+                f32::from(rd.q8(i, j)[3]) * INV255
+            };
+            for (o, f) in acc.iter_mut().zip(paint) {
+                *o = o.saturating_add(w.saturating_mul(u32::from(color::to8(a * f))));
+            }
+        }
+    }
+    acc.map(|s| u8::try_from(s >> 8).unwrap_or(u8::MAX))
+}
+
+/// 端数 `t`（0 以上 1 未満の f64）を f32 にして 16 段に切り捨てた重み ⌊16·f32(t)⌋（f32 で 1 に丸まれば 16）。
+fn sixteenths(t: f64) -> u32 {
+    let q = ((t as f32) * 16.0).floor();
+    if q >= 16.0 {
+        16
+    } else if q > 0.0 {
+        q as u32
+    } else {
+        0
     }
 }
 
@@ -1789,11 +2609,11 @@ pub(crate) fn execute(
     for (i, (p, w)) in prims.iter().zip(work).enumerate() {
         budget.spend(cost::OP_STEP)?;
         let z = w.zone;
-        if z.is_empty() || !producer(p) {
+        if z.is_empty() || !producer(p, i) {
             continue;
         }
-        if p.kind == K_COLOR {
-            // 深さの上限の色の段：自分の連鎖を 8 ビットに置く（ADR-207 (13)）
+        if matches!(p.kind, K_COLOR | K_TILE) {
+            // 深さの上限の色の段・タイル：自分の連鎖を 8 ビットに置く（ADR-207 (13)）
             let (view, out) = split_slots(slots, p.slot, sb);
             let v = own_chain(p, i);
             budget.spend(reader_walk(prims, v))?;
@@ -1811,47 +2631,17 @@ pub(crate) fn execute(
         }
         let ins = inputs_of(p, inputs);
         let first = value_in(prims, ins.first().copied(), i);
+        if p.kind == K_MIX {
+            let second = value_in(prims, ins.get(1).copied(), i);
+            mix_prim(&env, p, (first, second), z, (&mut *slots, sb), rows, lv, budget)?;
+            continue;
+        }
+        if p.kind == K_SHADOW {
+            shadow_prim(&env, p, first, z, (&mut *slots, sb), lv, budget)?;
+            continue;
+        }
         if p.kind == K_MERGE {
-            let (view, out) = split_slots(slots, p.slot, sb);
-            let stride = (z.width() as usize).saturating_mul(4);
-            let width = z.width() as usize;
-            for y in z.y0..z.y1 {
-                budget.spend(cost::OP_STEP)?;
-                // 1 つ目を 8 ビットに置き、2 つ目からは乗算済みの f32 を 8 ビットの重ねに src-over して層ごとに 8 ビットに
-                // 置き直す（f32(s + f32(d·f32(1 − s_a)))。ADR-207）
-                for (n, &j) in ins.iter().enumerate() {
-                    let v = value_in(prims, Some(j), i);
-                    budget.spend(reader_walk(prims, v).saturating_add(cost::OP_STEP))?;
-                    let rd = Reader::new(&env, v, p.linear, &view, lv)?;
-                    let mut pay = Payer::new(budget, width as u64, rd.cost().saturating_add(cost::MERGE_PIXEL));
-                    for (k, x) in (z.x0..z.x1).enumerate() {
-                        pay.step()?;
-                        let at = k.saturating_mul(4);
-                        let Some(acc) = rows.get_mut(at..at.saturating_add(4)) else { continue };
-                        if n == 0 {
-                            for (o, c) in acc.iter_mut().zip(rd.q8(x, y)) {
-                                *o = u64::from(c);
-                            }
-                        } else {
-                            let s = rd.pf(x, y);
-                            let keep = 1.0 - s[3];
-                            for (o, c) in acc.iter_mut().zip(s) {
-                                let d = f32::from(u8::try_from(*o).unwrap_or(u8::MAX)) * INV255;
-                                *o = u64::from(color::to8(c + d * keep));
-                            }
-                        }
-                    }
-                }
-                let mut pay = Payer::new(budget, width as u64, cost::FILTER_PUT);
-                for (k, x) in (z.x0..z.x1).enumerate() {
-                    pay.step()?;
-                    let at = k.saturating_mul(4);
-                    let Some(acc) = rows.get(at..at.saturating_add(4)) else { continue };
-                    let f = |c: usize| u8::try_from(acc.get(c).copied().unwrap_or(0)).unwrap_or(u8::MAX);
-                    let a = f(3);
-                    put(out, &z, stride, x, y, [f(0).min(a), f(1).min(a), f(2).min(a), a]);
-                }
-            }
+            merge_prim(&env, p, (ins, i), z, (&mut *slots, sb), rows, lv, budget)?;
             continue;
         }
         // ぼかし（ADR-198 (2)）：x を先、y を後。片方の軸だけなら中の段はない
@@ -1885,8 +2675,12 @@ pub(crate) fn execute(
                 cf: [0.0; 4],
                 levels: &[],
                 colors,
+                ops: false,
                 keeps: true,
                 cost: cost::FILTER_COPY,
+                tiled: false,
+                wtile: false,
+                cross: false,
             };
             let stride = (z.width() as usize).saturating_mul(4);
             for x in z.x0..z.x1 {
@@ -1979,7 +2773,7 @@ fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64
     let (i0, j0) = (fu as i64, fv as i64);
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
     let w = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
-    if !rd.levels.is_empty() {
+    if rd.ops {
         // 色の段の連鎖：4 画素の元を混ぜてから段を当てる。透明を塗る連鎖で区域の縁にかかれば、4 画素それぞれに段を当てた頭の
         // 空間の乗算済み f32 を f64 で混ぜる。linearRGB なら f32 の段で sRGB に戻して 1 度だけ丸める（単位の写しは格子の道と
         // 同じ値。ADR-207 (7)）

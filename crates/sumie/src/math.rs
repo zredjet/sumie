@@ -143,10 +143,10 @@ pub(crate) fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
 }
 
 /// f32 の `x·y + z` を 1 度だけ丸める（libm の `fmaf`。`f32::mul_add` はターゲットの命令の有無で道が分かれうるので禁じている。
-/// §2.3）。filter の色の行列が Chrome と同じ順で積む（ADR-207）。`fmaf` を書いてよいのはここ 1 か所だけ（`tests/rules.rs` が
-/// 見張る。ほかの fma・fmaf・mul_add は禁じたまま）。libm は `arch` を切って（`default-features = false`）組むので、どの
-/// ターゲットでも同じソフトウェアの道を通る：結果が非正規数のときは二度丸めになり、正確な fma と 1 ulp 違いうる（どの
-/// ターゲットでも同じに違う）。
+/// §2.3）。filter の色の行列（ADR-207）と highp の feBlend の α（ADR-208 (1)(c)）が Chrome と同じ順で積む。`fmaf` を書いて
+/// よいのはここ 1 か所だけ（`tests/rules.rs` が見張る。ほかの fma・fmaf・mul_add は禁じたまま）。libm は `arch` を切って
+/// （`default-features = false`）組むので、どのターゲットでも同じソフトウェアの道を通る：結果が非正規数のときは二度丸めに
+/// なり、正確な fma と 1 ulp 違いうる（どのターゲットでも同じに違う）。
 pub(crate) fn fma32(x: f32, y: f32, z: f32) -> f32 {
     libm::fmaf(x, y, z)
 }
