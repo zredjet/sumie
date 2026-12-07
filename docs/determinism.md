@@ -99,7 +99,7 @@ clippy の `disallowed-methods` で禁じる。
 
 | 演算 | 理由 | 代わり |
 |---|---|---|
-| `mul_add` | 丸めが 1 回なので `a * b + c` と値が違い、基準の x86_64 では OS の libm の `fma` を呼ぶ（Kura の §8.2 は IEEE で一意として許しているが、この描画器は依頼の規則で使わない） | `a * b + c` と書く。Chrome と同じ 1 度だけ丸める積和が要る所（filter の色の行列）は `math::fma32`（libm の `fmaf`。ADR-207）。`fmaf` を書いてよいのは `math::fma32` の本体の 1 か所だけで、`tests/rules.rs` が見張る（ほかの `fma`・`fmaf`・`mul_add` は禁じたまま。利用者の決め。ADR-207 (14)） |
+| `mul_add` | 丸めが 1 回なので `a * b + c` と値が違い、基準の x86_64 では OS の libm の `fma` を呼ぶ（Kura の §8.2 は IEEE で一意として許しているが、この描画器は依頼の規則で使わない） | `a * b + c` と書く。Chrome と同じ 1 度だけ丸める積和が要る所（filter の色の行列と highp の feBlend の α。どちらも filter/color.rs）は `math::fma32`（libm の `fmaf`。ADR-207）。`fmaf` を書いてよいのは `math::fma32` の本体の 1 か所だけで、`tests/rules.rs` が見張る（ほかの `fma`・`fmaf`・`mul_add` は禁じたまま。利用者の決め。ADR-207 (14)） |
 | `powi` | LLVM の組み込みで、展開のしかたが版・ターゲットで変わりうる | `math::powi`（掛け算の順を決めたもの） |
 | 浮動小数の `max`・`min`・`maximum`・`minimum` | ±0 と NaN の扱いが定まらない・変わってきた | `math::max`・`math::min` |
 | 浮動小数の `clamp` | NaN と上下の逆で panic する | `math::clamp` |
@@ -263,7 +263,7 @@ clippy の `disallowed-methods` で禁じる。
 - 版に入る定数：字形ごとの上限・組版の上限（当てはめの回数・歩数・入れ子の深さ）・平坦化の許容の誤差・総称の書体の既定の割り当て・Unicode の表・
   フィルタの頭打ち（ぼかしの σ 532・morphology の半径 256・convolve の核の面積 256・turbulence のオクターブ 9・specularExponent の
   1〜128・局所の面の拡大の積の行列式の絶対値の 4 倍。ADR-198 (2)(4)。feOffset・feDropShadow のずらしの 2·2²² + 1 画素。
-  ADR-205 (3)）
+  ADR-205 (3)。ぼかしを素通しにする σ の境 0.03。ADR-207 (22)・ADR-208 (8)）
 - 版に入らないもの（D2）：警告の文言・種類（足してよい）、見積もりの式と係数（実際以上を保つ限り直してよい）、上限の既定値、
   速さ
 - Unicode の版は、表を作る道具と元のデータのダイジェストとともに記録し、上げるときは `N` を上げる
