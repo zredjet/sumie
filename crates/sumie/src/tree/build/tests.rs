@@ -6727,3 +6727,30 @@ fn feimage_templates_do_not_draw() {
         }
     }
 }
+
+/// 描かれない入れ子の svg（大きさ 0 以下・幅か高さが 0 の viewBox）の中の clipPath の中身の % の基準も、0 以上にした width・
+/// height（幅と高さが正の viewBox があればその大きさ）で、親の表示の領域ではない（Chrome 158 の絵から測った：clipPath・mask・
+/// pattern の 3 つとも同じ。M4 の単位 E1c の 4 回目のレビュー：たどる段の `viewport_of`）。clipPath の中身の矩形（x・y が 50%）の
+/// 外接矩形を見る。
+#[test]
+fn unrendered_svg_viewports_resolve_template_percentages() {
+    let clip_box = |attrs: &str| {
+        let t = build_free(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\"><svg {attrs}><defs><clipPath id=\"c\"><rect x=\"50%\" y=\"50%\" width=\"10\" height=\"6\"/></clipPath></defs></svg><rect width=\"64\" height=\"40\" clip-path=\"url(#c)\"/></svg>"
+        ));
+        let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_CLIP).copied().unwrap();
+        let b = t.nodes.as_slice()[m.first as usize].bounds;
+        [b.x0, b.y0]
+    };
+    for (attrs, origin) in [
+        ("width=\"32\" height=\"20\"", [16.0, 10.0]),
+        ("width=\"0\" height=\"20\"", [0.0, 10.0]),
+        ("width=\"-5\" height=\"20\"", [0.0, 10.0]),
+        ("width=\"20\" height=\"0\"", [10.0, 0.0]),
+        ("width=\"32\" height=\"20\" viewBox=\"0 0 0 10\"", [16.0, 10.0]),
+        ("width=\"0\" height=\"20\" viewBox=\"0 0 128 80\"", [64.0, 40.0]),
+        ("width=\"0\" height=\"20\" overflow=\"visible\"", [0.0, 10.0]),
+    ] {
+        assert_eq!(clip_box(attrs), origin, "{attrs}");
+    }
+}

@@ -945,9 +945,12 @@ struct ViewportOf {
 }
 
 /// 入れ子の svg・use の中の symbol の表示の領域：x・y・width・height（既定 100%）と viewBox。use の参照先は use の width・height が
-/// 勝つ（SVG 2 §5.6）。viewBox が壊れていれば描かない。大きさが 0 以下なら、切る（`clips`）か正しくない viewBox があれば描かず、
-/// ほかは viewBox の変形を使わずに描く。切って自分の clip-path・mask がある形も切らない形と同じに描き、幅 0 の表示の領域を返す
-/// （木を作る段が全部を切るか、自分の効果が引ければ外す）。% の基準がなければ解けない印（積み上げの枠を小さくするため分ける。C6）。
+/// 勝つ（SVG 2 §5.6）。幅か高さが 0 の viewBox なら描かない（負の幅・高さや読めない viewBox は viewBox なしと同じ）。大きさが
+/// 0 以下なら、切る（`clips`）か幅か高さが 0 の viewBox があれば描かず、ほかは viewBox の変形を使わずに描く。描かないときも、
+/// 中の型紙と feImage の参照先の % の基準（`child_vp`）は Chrome と同じに決める：幅と高さが正の viewBox があればその大きさ、
+/// なければ 0 以上にした width・height（E1c の 4 回目のレビュー）。切って自分の clip-path・mask がある形も切らない形と同じに
+/// 描き、幅 0 の表示の領域を返す（木を作る段が全部を切るか、自分の効果が引ければ外す）。% の基準がなければ解けない印
+/// （積み上げの枠を小さくするため分ける。C6）。
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
 fn viewport_of(
@@ -1017,7 +1020,13 @@ fn viewport_of(
                         v.child_vp = Some((vb.w, vb.h));
                         v.sized = true;
                     }
-                    None => v.rendered = false,
+                    // 描かない。中の型紙（clipPath・mask・pattern・marker）と feImage の参照先の % の基準は、幅か高さが 0 の
+                    // viewBox を使わず width・height（Chrome と同じ。E1c の 4 回目のレビュー）
+                    None => {
+                        v.rendered = false;
+                        v.child_vp = Some(if vb.w > 0.0 && vb.h > 0.0 { (vb.w, vb.h) } else { (w, h) });
+                        v.sized = true;
+                    }
                 },
                 None => {
                     v.child_ctm = to;
@@ -1035,8 +1044,19 @@ fn viewport_of(
             // none でない filter も同じ：Chrome はフィルタを描き、引けた url か blur()・drop-shadow() なら子を切らずに描く（木を作る
             // 段が切り取りを作らない）。色だけの関数・引けない url なら全部を切る（M4 の単位 C の 2 回目のレビュー）
             let own = clips && (comp.clip_set() || comp.mask_set() || comp.filter.set != 0);
+            // % の基準（0 以上にした width・height。正しい viewBox があればその大きさ）
+            let floor = (if w > 0.0 { w } else { 0.0 }, if h > 0.0 { h } else { 0.0 });
             if clips && !own {
+                // 描かない。中の型紙（clipPath・mask・pattern・marker）と feImage の参照先の % の基準は、切らない形と同じ（Chrome と
+                // 同じ：親の表示の領域ではない。E1c の 4 回目のレビュー）
                 v.rendered = false;
+                if !(bad_w || bad_h) {
+                    v.child_vp = Some(match view_box_of(doc, input, n, budget)? {
+                        Some((vb, _)) if vb.w > 0.0 && vb.h > 0.0 => (vb.w, vb.h),
+                        _ => floor,
+                    });
+                    v.sized = true;
+                }
             } else if bad_w || bad_h {
                 v.unsure = true;
             } else {
@@ -1046,8 +1066,12 @@ fn viewport_of(
                 v.child_ctm = to;
                 match view_box_of(doc, input, n, budget)? {
                     Some((vb, _)) if vb.w > 0.0 && vb.h > 0.0 => v.child_vp = Some((vb.w, vb.h)),
-                    Some(_) => v.rendered = false,
-                    None => v.child_vp = Some((if w > 0.0 { w } else { 0.0 }, if h > 0.0 { h } else { 0.0 })),
+                    // 幅か高さが 0 の viewBox：描かない。中の型紙の % の基準は 0 以上にした width・height
+                    Some(_) => {
+                        v.rendered = false;
+                        v.child_vp = Some(floor);
+                    }
+                    None => v.child_vp = Some(floor),
                 }
                 v.sized = true;
             }
