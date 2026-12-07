@@ -564,6 +564,18 @@ const KNOWN: &[Known] = &[
         0,
         6,
     ),
+    // feImage を描くようになって集まりに入った（M4 の E1c）
+    rule(
+        "resvg/tests/filters/feImage/link-on-an-element-with-complex-transform.svg",
+        SKEW_EDGE,
+        0.00875,
+        0.29920,
+        0,
+        2,
+    ),
+    rule("resvg/tests/filters/feImage/recursive-links-1.svg", FEIMAGE_CYCLE, 0.23040, 0.00020, 255, 8973),
+    rule("resvg/tests/filters/feImage/recursive-links-2.svg", FEIMAGE_CYCLE, 0.23040, 0.00020, 255, 8973),
+    rule("tests/svg/m4/e1c/element-paths.svg", FEIMAGE_PATHS, 0.00832, 0.02441, 255, 148),
 ];
 
 /// 転送の表の段の境（ADR-207 (11)）。
@@ -576,6 +588,10 @@ const HARD_ALPHA: &str = "ADR-208 (6)(j)：Figma の内側の影（SourceAlpha �
 const SELF_FEIMAGE: &str = "ADR-202 (5)・ADR-205 (5)：自分を指す feImage の輪は、filter なしで描く（Chrome は filter を掛け、feImage で自分を filter なしで描く）";
 /// 極端な斜めの変形（ユーザーの判断。ADR-206 (4)(b)）。
 const SKEW_EXTREME: &str = "ADR-206 (4)(b)：座標があふれる極端な斜めの変形（matrix(1 0 1e307 1 0 0)）の中は描かない（resvg と同じ。Chrome は変形を無視したように描く）";
+/// 要素を指す feImage で Chrome が別の道を通るものを集めた枚（ADR-209 (1)(e)(f)・(4)(d)）。
+const FEIMAGE_PATHS: &str = "ADR-209 (1)(e)(f)・(4)(d)：要素を指す feImage を直に読む端数の feOffset は整数のずらしと後ろの縁（Chrome は端数のずらしを参照先の描きに畳む：縁の 2 列で最大 128〜191）。% の長さは symbol と svg を指さない use の width・height・描く木に入らない節（幅 0 の入れ子の svg・逆にできない変形の節とその中）・属性の負の % を数えない（Chrome は数えて写す：4 × 4 の矩形が 2 × 2 に。最大 255）。slice で切られる参照先の画像の、1/16 の重みの境に乗る 1 列は素の画像と同じ値（Chrome の feImage は自分の素の画像とも違う：最大 16）";
+/// feImage の参照先が輪の中の filter を使う（ADR-202 (5)・ADR-209 (2)(d)）。
+const FEIMAGE_CYCLE: &str = "ADR-202 (5)・ADR-209 (2)(d)：feImage を通る輪の中の要素は filter なしで描く（Chrome は輪の中の要素の filter を 2 回掛け、3 回目に外す：緑の矩形が 36 + 4 + 24 + 24 = 88 から）";
 /// 斜めの局所の面の縁（ユーザーの判断。ADR-198 (4)(a)・ADR-206 (4)(c)）。
 const SKEW_EDGE: &str = "ADR-198 (4)(a)・ADR-206 (4)(c)：斜め・一様でない拡大のあとの回転の下の局所の面は双線形で描く先へ写す（Chrome は局所の x の向きの縁がぎざぎざ。縁の画素で倍率 1 で最大 189、倍率 2 で 222）";
 /// 局所の面の端数の feOffset（ADR-198 (3)・ADR-206 (4)(e)）。
