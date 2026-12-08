@@ -765,7 +765,7 @@ fn scratch_caps_are_the_largest_chain() {
             }
             let (mut prims, mut inputs) = (MVec::new(&b), MVec::new(&b));
             let m = Transform::IDENTITY;
-            crate::filter::geometry(&t, i as u32, &m, &mut prims, &mut inputs, &b).unwrap();
+            crate::filter::geometry(&t, i as u32, &m, [1.0, 1.0], &mut prims, &mut inputs, &b).unwrap();
             most = [most[0].max(prims.len() as u64), most[1].max(inputs.len() as u64)];
         }
         assert_eq!(caps, most, "{list}");

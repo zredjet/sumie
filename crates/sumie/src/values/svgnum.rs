@@ -193,13 +193,22 @@ fn number_as(s: &[u8], range: Span, budget: &Budget<'_>, f32: bool) -> Result<Op
 
 /// 数 1〜2 個（1 つなら両方に同じ値）。
 pub(crate) fn number_pair(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<(f64, f64)>, Error> {
+    number_pair_as(s, range, budget, false)
+}
+
+/// 数 1〜2 個を、Chrome の f32 の積み方で（[`chrome_f32`]。feMorphology の radius。値は f32 で表せる f64。ADR-212 (1)(a)）。
+pub(crate) fn number_pair_f32(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<(f64, f64)>, Error> {
+    number_pair_as(s, range, budget, true)
+}
+
+fn number_pair_as(s: &[u8], range: Span, budget: &Budget<'_>, f32: bool) -> Result<Option<(f64, f64)>, Error> {
     let mut sc = Scanner::new(range.of(s), budget_ref(budget));
     sc.skip_wsp()?;
-    let Some(x) = item(&mut sc, false)? else { return Ok(None) };
+    let Some(x) = item(&mut sc, f32)? else { return Ok(None) };
     if sc.at_end()? {
         return Ok(Some((x, x)));
     }
-    let Some(y) = item(&mut sc, false)? else { return Ok(None) };
+    let Some(y) = item(&mut sc, f32)? else { return Ok(None) };
     Ok(sc.at_end()?.then_some((x, y)))
 }
 

@@ -1347,6 +1347,9 @@ fn pen_of(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality) -> Pen {
 /// 作る）と、面を作った filter の使いの変形 `base` とその局所の写し `base_map`（節の変形が `base` とビットで同じなら
 /// `base_map` をそのまま使う：D·T⁻¹·T の丸めの残りを入れない。D2b1 の 2 回目のレビュー）を持つ。ほかの枠の `post`・`back`・
 /// `base`・`base_map` は単位。
+/// `morph` は、中の filter の feMorphology の半径の倍率に掛ける比（軸ごと）：局所の面は、その面の Chrome の f32 の倍率
+/// （[`crate::filter::morph_scale`]）÷ 面の倍率（Chrome は外の層の倍率を掛けた、層からの相対の変形で中の倍率を求める。
+/// ADR-212 (1)(a)）。局所の面の中でなければ 1（marker の中身の枠は外の枠のものを受け継ぐ）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawFrame {
@@ -1356,6 +1359,7 @@ pub(crate) struct DrawFrame {
     pub(crate) base: Transform,
     pub(crate) base_map: Transform,
     pub(crate) scale: f64,
+    pub(crate) morph: [f64; 2],
     pub(crate) uniform: bool,
     pub(crate) local: bool,
 }
@@ -1372,7 +1376,17 @@ impl DrawFrame {
     /// タイルの格子と marker の中身（中身 → 描く先の変形 `pre`。倍率 1）。
     pub(crate) fn tile(pre: Transform) -> DrawFrame {
         let i = Transform::IDENTITY;
-        DrawFrame { pre, post: i, back: i, base: i, base_map: i, scale: 1.0, uniform: false, local: false }
+        DrawFrame {
+            pre,
+            post: i,
+            back: i,
+            base: i,
+            base_map: i,
+            scale: 1.0,
+            morph: [1.0, 1.0],
+            uniform: false,
+            local: false,
+        }
     }
 
     /// 節の変形（節 → 描く先）。キャンバスは倍率を掛けるだけ（値を変えない）。局所の面は、面を作った使いの変形とビットで

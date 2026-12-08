@@ -69,11 +69,13 @@ const LOCAL_AREA: f64 = 4.0;
 /// filter の使いの描く枠（M4 の単位 D2b）。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum FxGeo {
-    /// 描く先の格子（D2a）：幾何は描く変形 `m`、中身は外の枠のまま
-    Grid { m: Transform },
+    /// 描く先の格子（D2a）：幾何は描く変形 `m`、中身は外の枠のまま。`ms` は feMorphology の半径に掛ける倍率（`m` の拡大に、外の
+    /// 局所の面の比 [`DrawFrame::morph`] を掛けて f32 に丸めたもの。局所の面の中でなければ `m` の拡大のまま）
+    Grid { m: Transform, ms: [f32; 2] },
     /// 局所の面：幾何は `d`（diag(sx, sy) と整数のずらし）、中身の枠は利用者 → 局所 `pre`（D'·T⁻¹）と使いの変形 `base` から
-    /// 作る（[`FxGeo::inner`]）、描く先 → 局所は `inv`（R⁻¹）、局所 → 描く先は `r`（R）
-    Local { d: Transform, pre: Transform, base: Transform, inv: Transform, r: Transform },
+    /// 作る（[`FxGeo::inner`]）、描く先 → 局所は `inv`（R⁻¹）、局所 → 描く先は `r`（R）。`ms` は feMorphology の半径に掛ける
+    /// 倍率（[`morph_local`] の f32 の値。面を縮めた軸は面の倍率を f32 に丸めたもの：半径の式が f32 で掛ける）
+    Local { d: Transform, pre: Transform, base: Transform, inv: Transform, r: Transform, ms: [f32; 2] },
     /// 描かない（描く変形が逆にできないか有限でない）。中身の要る範囲は空、枠は外のまま
     Skip,
 }
@@ -82,9 +84,17 @@ impl FxGeo {
     /// 幾何の変形（描かないなら None）。
     fn m(&self) -> Option<Transform> {
         match self {
-            FxGeo::Grid { m } => Some(*m),
+            FxGeo::Grid { m, .. } => Some(*m),
             FxGeo::Local { d, .. } => Some(*d),
             FxGeo::Skip => None,
+        }
+    }
+
+    /// feMorphology の半径に掛ける倍率（軸ごと。[`filter::geometry`]）。
+    fn morph(&self) -> [f64; 2] {
+        match self {
+            FxGeo::Grid { ms: [x, y], .. } | FxGeo::Local { ms: [x, y], .. } => [f64::from(*x), f64::from(*y)],
+            FxGeo::Skip => [0.0, 0.0],
         }
     }
 
@@ -92,13 +102,14 @@ impl FxGeo {
     /// （キャンバス）とその逆は外の枠の分と積む（non-scaling の線の外形を描く先で作る）。
     pub(super) fn frame(&self, frame: &DrawFrame) -> DrawFrame {
         match self {
-            FxGeo::Local { d, pre, base, inv, r } => DrawFrame {
+            FxGeo::Local { d, pre, base, inv, r, ms } => DrawFrame {
                 pre: *pre,
                 post: frame.post.then(r),
                 back: inv.then(&frame.back),
                 base: *base,
                 base_map: *d,
                 scale: frame.scale,
+                morph: [morph_ratio(ms[0], d.a), morph_ratio(ms[1], d.d)],
                 uniform: false,
                 local: true,
             },
@@ -136,6 +147,20 @@ impl FxGeo {
     }
 }
 
+/// feMorphology の倍率（f32）と面の倍率 `s` の比（[`DrawFrame::morph`]。有限の正の数でなければ 1）。
+pub(super) fn morph_ratio(ms: f32, s: f64) -> f64 {
+    let q = f64::from(ms) / s;
+    if q.is_finite() && q > 0.0 { q } else { 1.0 }
+}
+
+/// 局所の面の feMorphology の倍率（軸ごと。ADR-212 (1)(a)）：描く変形 `m`（外の枠の画素への変形）に、外の局所の面の比
+/// （[`DrawFrame::morph`]：Chrome の f32 の倍率 ÷ 面の倍率）を掛けてから [`filter::morph_scale`] で求める（外の層の倍率を掛けた、
+/// 層からの相対の変形で求める。外が局所の面でなければ比は 1 で、`m` のまま）。幾何（面の向きと大きさ）は変えない。
+fn morph_local(m: &Transform, frame: &DrawFrame) -> Option<[f32; 2]> {
+    let [qx, qy] = frame.morph;
+    filter::morph_scale(&Transform { a: m.a * qx, b: m.b * qy, c: m.c * qx, d: m.d * qy, ..*m })
+}
+
 /// filter の層（頭の使い `fuse`。区間はみな同じ要素のもので、変形は同じ）の描く枠（外の枠 `frame`）：描く変形 M =
 /// frame.place(使い.transform) の線形の部分を f32 に丸めて b = c = 0 なら格子。区間がみな CSS の色の関数だけの型紙
 /// （[`FilterDef::per_pixel`](crate::tree::filter::FilterDef)）の層（頭の使いの
@@ -144,7 +169,8 @@ impl FxGeo {
 /// 4·|det M| にする。比べるのは (sx / det)·sy と 4 で、積があふれても頭打ちが効く）、局所の画素 = diag(sx, sy) · 利用者の座標
 /// − k（格子は利用者の座標の原点に揃う）。k は描く先の原点を局所へ写した点を整数に丸めたもの（範囲に依らない。描く先の近くの
 /// 局所の座標を小さく保つ：利用者の座標が大きい文書でも幾何の箱（±2²² 画素）で切られない。D2b1 の 1 回目のレビュー）。det が 0
-/// か、どれかが有限でないか逆にできなければ描かない。払うのは [`FX_GEO_WORK`]。
+/// か、どれかが有限でないか逆にできなければ描かない。feMorphology の半径の倍率は、外の枠の比（[`DrawFrame::morph`]）を掛けた描く
+/// 変形から求める（格子は対角、局所の面は [`morph_local`]。面を縮めた軸は面の倍率。ADR-212 (1)(a)）。払うのは [`FX_GEO_WORK`]。
 pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<'_>) -> Result<FxGeo, Error> {
     budget.spend(FX_GEO_WORK)?;
     let Some(u) = tree.fuses.as_slice().get(fuse as usize) else { return Ok(FxGeo::Skip) };
@@ -160,10 +186,13 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
         if !(finite && !det.is_nan() && det != 0.0) {
             return Ok(FxGeo::Skip);
         }
-        return Ok(FxGeo::Grid { m: Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: m.e, f: m.f } });
+        let m = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: m.e, f: m.f };
+        return Ok(FxGeo::Grid { m, ms: [1.0, 1.0] });
     }
     if m.b as f32 == 0.0 && m.c as f32 == 0.0 {
-        return Ok(FxGeo::Grid { m });
+        // 外の局所の面の中（変形のない子・translate だけの子）は、外の層の Chrome の倍率を受け継ぐ（比が 1 なら値はそのまま）
+        let [qx, qy] = frame.morph;
+        return Ok(FxGeo::Grid { m, ms: [(m.a * qx) as f32, (m.d * qy) as f32] });
     }
     let det = m.det().abs();
     let (sx, sy) = (crate::math::hypot(m.a, m.b), crate::math::hypot(m.c, m.d));
@@ -171,12 +200,16 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
         return Ok(FxGeo::Skip);
     }
     // sx·sy ≥ det（Hadamard）なので比は 1 以上。縮めた辺は 4 · (det / 他方)（≤ 4 · 自分なので、あふれれば下で描かない）
-    let (sx, sy) = if sx / det * sy <= LOCAL_AREA {
-        (sx, sy)
+    // feMorphology の半径に掛ける倍率は Chrome の f32 の式で（ADR-212 (1)(a)。求まらなければ面の倍率）。縮めた軸は面の倍率のまま
+    let k = morph_local(&m, frame).unwrap_or([sx as f32, sy as f32]);
+    let (sx, sy, ms) = if sx / det * sy <= LOCAL_AREA {
+        (sx, sy, k)
     } else if sx >= sy {
-        (LOCAL_AREA * (det / sy), sy)
+        let s = LOCAL_AREA * (det / sy);
+        (s, sy, [s as f32, k[1]])
     } else {
-        (sx, LOCAL_AREA * (det / sx))
+        let s = LOCAL_AREA * (det / sx);
+        (sx, s, [k[0], s as f32])
     };
     let (Some(ti), Some(mi)) = (u.transform.invert(), m.invert()) else { return Ok(FxGeo::Skip) };
     let s = Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: 0.0, f: 0.0 };
@@ -190,7 +223,7 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
     if !(d.finite() && dinv.finite() && pre.finite() && inv.finite() && r.finite()) {
         return Ok(FxGeo::Skip);
     }
-    Ok(FxGeo::Local { d, pre, base: u.transform, inv, r })
+    Ok(FxGeo::Local { d, pre, base: u.transform, inv, r, ms })
 }
 
 /// 層 1 つのプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）：層ごとに、区間（[`crate::tree::FilterUse`]。
@@ -386,7 +419,7 @@ impl<'b> EstFx<'b> {
     }
 }
 
-/// filter の層（頭の使い `fuse`）の幾何（プリミティブの座標系への変形 `m`。描かないなら None）を `prims`・`inputs` の後ろに足し、
+/// filter の層（頭の使い `fuse`）の幾何（描く枠 `geo` のプリミティブの座標系への変形。描かないなら何も足さない）を `prims`・`inputs` の後ろに足し、
 /// Chrome の境の要る範囲 `bound` で何も折り返さないタイルを決め、出力の要る範囲 `need`（プリミティブの座標系）から戻す
 /// 後ろ向きを `needs` に書く（[`filter::plan_back`]）。filter の領域と、中身の要る範囲（領域で
 /// 切らない。領域が空ならプリミティブを足さないので空）を返す。
@@ -394,7 +427,7 @@ impl<'b> EstFx<'b> {
 fn source(
     tree: &Tree,
     fuse: u32,
-    m: Option<Transform>,
+    geo: &FxGeo,
     need: PixelBox,
     bound: PixelBox,
     prims: &mut MVec<'_, PlanPrim>,
@@ -403,12 +436,12 @@ fn source(
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, usize), Error> {
     budget.spend(cost::OP_STEP)?;
-    let Some(m) = m.filter(|_| (fuse as usize) < tree.fuses.len()) else {
+    let Some(m) = geo.m().filter(|_| (fuse as usize) < tree.fuses.len()) else {
         needs.clear();
         return Ok((PixelBox::EMPTY, PixelBox::EMPTY, prims.len()));
     };
     let at = prims.len();
-    let fr = filter::geometry(tree, fuse, &m, prims, inputs, budget)?;
+    let fr = filter::geometry(tree, fuse, &m, geo.morph(), prims, inputs, budget)?;
     let n = prims.len().saturating_sub(at);
     needs.clear();
     for _ in 0..n {
@@ -436,7 +469,7 @@ impl Tree {
         fx.inputs.clear();
         let geo = fx_geo(self, op.a, frame, budget)?;
         let (inner, need, bound) = geo.inner(frame, area.need);
-        let (_, s, _) = source(self, op.a, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let (_, s, _) = source(self, op.a, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         if fx.stack.is_empty() {
             fx.mark = tot.render_work.saturating_add(tot.layer_work);
         }
@@ -479,7 +512,7 @@ impl Tree {
         fx.inputs.clear();
         let geo = fx_geo(self, f.fuse, &f.frame, budget)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let (n, ni) = (fx.prims.len() as u64, fx.inputs.len() as u64);
         let (z, j) = filter::image_zone(fx.prims.as_slice(), fx.needs.as_slice(), op.a, f.cursor, budget)?;
         // 次の層は見つけたプリミティブの次から探す（計画と同じ）
@@ -563,7 +596,7 @@ impl Tree {
         fx.inputs.clear();
         let geo = fx_geo(self, f.fuse, &f.frame, budget)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let n = fx.prims.len() as u64;
         let ni = fx.inputs.len() as u64;
         filter::zones(fx.prims.as_mut_slice(), fx.inputs.as_slice(), u, fx.needs.as_slice(), budget)?;
@@ -734,7 +767,7 @@ impl Tree {
         let (pl, il) = (fx.prims.len(), fx.inputs.len());
         let geo = fx_geo(self, op.a, frame, b)?;
         let (inner, need, bound) = geo.inner(frame, area.need);
-        let (_, s, _) = source(self, op.a, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (_, s, _) = source(self, op.a, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         fx.prims.truncate(pl);
         fx.inputs.truncate(il);
         let fi = u32::try_from(fx.filters.len()).map_err(|_| too_many())?;
@@ -784,7 +817,7 @@ impl Tree {
         let (pl, il) = (fx.prims.len(), fx.inputs.len());
         let geo = fx_geo(self, f.fuse, &f.frame, b)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        let (_, _, at) = source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (_, _, at) = source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let ps = fx.prims.as_slice().get(at..).unwrap_or(&[]);
         let (z, j) = filter::image_zone(ps, fx.needs.as_slice(), op.a, f.cursor, b)?;
         fx.prims.truncate(pl);
@@ -847,7 +880,7 @@ impl Tree {
         let il = fx.inputs.len();
         let geo = fx_geo(self, f.fuse, &f.frame, b)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        let (fr, _, at) = source(self, f.fuse, geo.m(), need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (fr, _, at) = source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);

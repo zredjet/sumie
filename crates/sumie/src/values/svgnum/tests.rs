@@ -231,6 +231,27 @@ fn number_f32_accumulates_like_chrome() {
     assert_eq!(num("0.9"), Some(0.9));
 }
 
+/// 数 1〜2 個の f32 の読み（feMorphology の radius。ADR-212 (1)(a)）：文法は [`number_pair`] と同じで、値は Chrome の積み方の f32
+/// （`1.17`・`0.59` は最も近い f32 より 1 つ上）。
+#[test]
+fn number_pair_f32_follows_chrome() {
+    let p32 = |s: &str| number_pair_f32(s.as_bytes(), span(s), &budget()).unwrap();
+    let f = |bits: u32| f64::from(f32::from_bits(bits));
+    assert_eq!(p32("1.17"), Some((f(0x3f95_c290), f(0x3f95_c290))));
+    assert_eq!(p32("0.59 2.1"), Some((f(0x3f17_0a3e), f(0x4006_6666))));
+    assert_eq!(p32(" 0.145,1.18 "), Some((f(0x3e14_7ae1), f(0x3f97_0a3e))));
+    assert!(f(0x3f95_c290) != f64::from(1.17f32) && f(0x3f17_0a3e) != f64::from(0.59f32));
+    // 文法は同じ（壊れた値・3 つ・f32 の外）
+    for s in ["", "a", "1 2 3", "1e39", "2 1e39", "1px"] {
+        assert_eq!(p32(s), None, "{s:?}");
+        assert_eq!(pair(s), None, "{s:?}");
+    }
+    for s in ["0", "-3 2", "1e6", "2e0 .5", "+1,-1", "1,", "1 , 2"] {
+        let (a, b) = pair(s).unwrap();
+        assert_eq!(p32(s), Some((f64::from(a as f32), f64::from(b as f32))), "{s:?}");
+    }
+}
+
 /// 数 1〜2 個（feGaussianBlur の stdDeviation）。
 #[test]
 fn number_pair_follows_chrome() {

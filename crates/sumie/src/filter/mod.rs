@@ -12,7 +12,7 @@
 //! - 値（ADR-198 (1)・ADR-207）：結果は遅れた値（元・整数のずらし・切る矩形）。feOffset・入り 1 つの feMerge・値を失わない
 //!   ぼかしは入力の元を通す。色の段（feColorMatrix・feComponentTransfer・CSS の色の関数）は色の段の連鎖（元と段の並び。Chrome
 //!   と同じ f32 の道）で持ち、[`MAX_CHAIN`] 段で区画に置く。feTile は座標だけの段として同じ連鎖に入る（ADR-208 (4)）。区画を
-//!   持つのはぼかし・入り 2 つ以上の feMerge・2 つの入り（feComposite・feBlend）・feDropShadow の影と、深さの上限の色の段と
+//!   持つのはぼかし・feMorphology・入り 2 つ以上の feMerge・2 つの入り（feComposite・feBlend）・feDropShadow の影と、深さの上限の色の段と
 //!   タイルの段、色の段の読み手の側で折り返すタイルのうち filter の領域からはみ出すものの 8 ビットでない入り（ADR-208
 //!   (4)(c)）で、自分の色の
 //!   空間の乗算済み 8 ビット。連鎖でない値は読む所（ぼかし・feMerge・最後の写し）で読み手の色の空間の乗算済み 8 ビットに
@@ -23,6 +23,10 @@
 //!   重みで引く。空間の違う値を通すだけのプリミティブを通った値は空間を直す値として読む（ADR-208 (1)(2)）
 //! - ぼかし（ADR-198 (2)）：軸ごとに 3 つの箱の整数の走る和を 1 度だけ丸める（x を先、y を後）。d < 256 は固定小数点の式、
 //!   ほかは正確な割り算
+//! - feMorphology（ADR-198 (4)(d)・ADR-212）：軸ごとの半径（プリミティブの座標系の画素に丸め、[`MORPH_CAP`] で頭打ち。局所の面の
+//!   倍率は Chrome の f32 の式：[`morph_scale`]）の窓の、
+//!   成分ごとの最小（erode）・最大（dilate）。自分の色の空間の乗算済み 8 ビットで、x を先、y を後。窓の幅ごとの塊の前からと
+//!   後ろからの走る最小・最大で求めるので、手間は半径に依らない（[`morph_line`]）。両方の半径が 0・壊れた文法は入りを通す
 
 use crate::budget::Budget;
 use crate::cost;
@@ -34,7 +38,7 @@ use crate::raster::{Payer, PixelBox};
 use crate::tree::Tree;
 use crate::tree::filter::{
     FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
-    P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_OFFSET, P_TILE, UNITS_OBB, Units,
+    P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_MORPHOLOGY, P_OFFSET, P_TILE, UNITS_OBB, Units,
 };
 
 pub(crate) mod color;
@@ -47,7 +51,7 @@ use color::{INV255, OP_IDENTITY, Px};
 /// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
 /// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）・要素を指す feImage
 /// （描く段が filter の中身のあとに描いた層を区画へ写す）・data: の画像の feImage（画像の段から区画へ引く。M4 の単位 E1c。
-/// ADR-209）。
+/// ADR-209）・feMorphology（窓の最小・最大。M4 の単位 E2a。ADR-212）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
@@ -59,6 +63,13 @@ pub(crate) const K_SHADOW: u8 = 7;
 pub(crate) const K_TILE: u8 = 8;
 pub(crate) const K_ELEMENT: u8 = 9;
 pub(crate) const K_RASTER: u8 = 10;
+pub(crate) const K_MORPH: u8 = 11;
+
+/// [`K_MORPH`] の [`PlanPrim::aux`]：dilate（窓の最大。0 は erode：窓の最小）。
+pub(crate) const MORPH_DILATE: u32 = 1;
+
+/// feMorphology の半径の頭打ち（プリミティブの座標系の画素。版に入る定数。Chrome 158 と同じ。ADR-198 (4)(d)）。
+pub(crate) const MORPH_CAP: u32 = 256;
 
 /// [`K_MIX`] の演算（[`PlanPrim::aux`]）：feComposite の operator（木の言葉の順：over・in・out・atop・xor・arithmetic・
 /// lighter）と、feBlend の mode（[`MIX_BLEND`] + 木の言葉の順：normal・multiply・…・luminosity）。
@@ -104,10 +115,10 @@ pub(crate) const MIN_SIGMA: f64 = 0.03;
 /// を中止の間隔の内に保つ。
 pub(crate) const MAX_CHAIN: u32 = 32;
 
-/// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・feImage・深さの上限に
-/// 達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
+/// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・feImage・feMorphology・
+/// 深さの上限に達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
 fn producer(p: &PlanPrim, i: usize) -> bool {
-    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER)
+    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER | K_MORPH)
         || (matches!(p.kind, K_COLOR | K_TILE) && p.vbase == V_SLOT && p.vsrc == i as u32)
 }
 
@@ -354,6 +365,84 @@ pub(crate) fn reach(d: u32) -> i64 {
     if d % 2 == 1 { h.saturating_mul(3) } else { h.saturating_mul(3).saturating_sub(1) }
 }
 
+/// 近くの画素を並べて読むプリミティブの片側の届き（x・y。ぼかしは 3 回の箱の届き、feMorphology は半径。ほかは 0）。
+fn spread(p: &PlanPrim) -> (i64, i64) {
+    match p.kind {
+        K_BLUR => (reach(p.d[0]), reach(p.d[1])),
+        K_MORPH => (i64::from(p.d[0]), i64::from(p.d[1])),
+        _ => (0, 0),
+    }
+}
+
+/// 近くの画素を並べて読むプリミティブが、軸ごとに行（列）の段を持つか（ぼかしは箱の幅が 2 以上、feMorphology は半径が 1 以上。
+/// 両方の軸なら x の段を中の区画に置いてから y の段）。
+fn passes(p: &PlanPrim) -> (bool, bool) {
+    match p.kind {
+        K_BLUR => (p.d[0] > 1, p.d[1] > 1),
+        K_MORPH => (p.d[0] > 0, p.d[1] > 0),
+        _ => (false, false),
+    }
+}
+
+/// feMorphology の半径（プリミティブの座標系の画素）：Chrome 158 と同じに f32 で求める（ADR-212 (1)(a)）。f32 で読んだ値 `v`（木は f32 で
+/// 表せる f64 で持つ）に、単位 `u`（objectBoundingBox なら箱の幅・高さ、ほかは 1）、描く変形の拡大 `s` の順に f32 で掛け、0.5 を
+/// 足して切り捨て、[`MORPH_CAP`] で頭打ち（負・NaN は 0。ADR-198 (4)(d)）。f64 で掛けると、積がちょうど x.5 になる書き方（`2.1` の
+/// 15 倍・箱の幅 100 の `0.145` など）で丸めの向きが Chrome と食い違う（E2a の 1 回目のレビュー）。0.5 を足すのは f64 で：f32 で
+/// 足すと、積が 0.5 のすぐ下の f32（0.49999997）のときだけ和が 1.0 に丸まって半径が 1 になる（Chrome は 0。2 回目のレビュー）。
+/// 単位 `u` は sumie の f64 の幾何の値を f32 に丸めたもの、倍率 `s` は格子なら描く変形の拡大、局所の面なら [`morph_scale`]
+/// （Chrome の f32 の幾何との違いは ADR-212 (4)(g)）。回した要素の filter の層（局所の面）の中の filter は、どちらも外の層の
+/// 倍率との比を掛けて求める（計画の段：`plan::fx` の `fx_geo`）。
+fn morph_radius(v: f64, u: f64, s: f64) -> u32 {
+    if v > 0.0 {
+        let p = (v as f32) * (u as f32) * (s.abs() as f32);
+        let r = (f64::from(p) + 0.5).floor();
+        if r >= f64::from(MORPH_CAP) {
+            MORPH_CAP
+        } else if r > 0.0 {
+            r as u32
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+/// feMorphology の半径に掛ける倍率（軸ごと）：描く変形 `m` の線形の部分を f32 に丸めた成分から、Chrome 158 と同じ式で求める
+/// （回した・斜めの群の下の半径の丸めの向きを合わせる。ユーザーの判断。ADR-212 (1)(a)。式は Chrome の出力から割り出した）。使うのは
+/// f32・f64 の四則と `sqrt` だけ（IEEE 754 で決まるので D1 は保たれる。積和は畳まない：`mul_add` を使わない）。幾何（面の
+/// 大きさ・区域・ほかのプリミティブの拡大）は f64 のまま：
+/// - b = c = 0 なら |a|・|d|
+/// - ほかは、列の長さ sx = √(a² + b²)・sy = √(c² + d²)（f32）の逆数（f32）を列に掛けた残り R、その行列式（f64）で割った逆
+///   R⁻¹（f32 に丸める）と、もとの行列の積の対角（f32 の積を f32 で足す）の絶対値。列の長さのままより 1 ulp ほど揺れ、積が
+///   x.5 の前後の半径で丸めの向きが変わる
+///
+/// 列の長さ・逆数・行列式のどれかが 0 か有限でなければ None（呼び手は面の倍率を使う。Chrome の値は測っていない）。
+pub(crate) fn morph_scale(m: &Transform) -> Option<[f32; 2]> {
+    let (a, b, c, d) = (m.a as f32, m.b as f32, m.c as f32, m.d as f32);
+    if b == 0.0 && c == 0.0 {
+        return Some([a.abs(), d.abs()]);
+    }
+    let (sx, sy) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());
+    let (kx, ky) = (1.0 / sx, 1.0 / sy);
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    if !(ok(sx) && ok(sy) && ok(kx) && ok(ky)) {
+        return None;
+    }
+    let (ra, rb, rc, rd) = (a * kx, b * kx, c * ky, d * ky);
+    // f32 どうしの積は f64 でちょうど（24 ＋ 24 ビット）。引き算で 1 度だけ丸まる
+    let det = f64::from(ra) * f64::from(rd) - f64::from(rb) * f64::from(rc);
+    if !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let ia = (f64::from(rd) / det) as f32;
+    let ib = (-f64::from(rb) / det) as f32;
+    let ic = (-f64::from(rc) / det) as f32;
+    let id = (f64::from(ra) / det) as f32;
+    let (x, y) = ((ia * a + ic * b).abs(), (ib * c + id * d).abs());
+    if ok(x) && ok(y) { Some([x, y]) } else { None }
+}
+
 /// σ（描く座標系の画素）の箱の幅 d = ⌊σ·3·√(2π)/4 + 0.5⌋（σ は [`MAX_SIGMA`] で頭打ち。道具の `box_d` と同じ順）。
 fn box_d(s: f64) -> u32 {
     let s = crate::math::min(s, MAX_SIGMA);
@@ -570,7 +659,8 @@ pub(crate) const ALPHA_OP: u32 = u32::MAX;
 
 /// filter の層（頭の使い `fuse` と、続く区間の使い：[`crate::tree::FilterUse::segs`]）の幾何：最後の url の filter の区間の領域
 /// （画素。url の filter の区間がなければ限りなし）を返し、プリミティブを `prims` に、入力を `inputs` に足す（入力の範囲は
-/// `inputs` の中の位置）。`m` は利用者の座標 → 描く座標系の画素の軸に平行な変形。区間が 1 つだけで領域が空なら何も足さずに空を
+/// `inputs` の中の位置）。`m` は利用者の座標 → 描く座標系の画素の軸に平行な変形、`ms` は feMorphology の半径に掛ける倍率
+/// （軸ごと。格子は `m` の拡大、局所の面は [`morph_scale`]。大きさだけを使う）。区間が 1 つだけで領域が空なら何も足さずに空を
 /// 返す。
 ///
 /// 区間は並びの順に 1 つの連鎖にする（Chrome 158 と同じ。M4 の単位 E1d。ADR-210 (1)）：
@@ -585,6 +675,7 @@ pub(crate) fn geometry(
     tree: &Tree,
     fuse: u32,
     m: &Transform,
+    ms: [f64; 2],
     prims: &mut MVec<'_, PlanPrim>,
     inputs: &mut MVec<'_, u32>,
     budget: &Budget<'_>,
@@ -768,6 +859,19 @@ pub(crate) fn geometry(
                         q.kind = K_BLUR;
                         q.d = [box_d(gx), box_d(gy)];
                         q.r3 = [bound3(gx), bound3(gy)];
+                    }
+                }
+                // feMorphology（M4 の単位 E2a。ADR-212）：半径は軸ごとに丸める。壊れた文法・両方の軸が 0 なら入力のまま、片方が 0 なら
+                // その軸だけ入力のまま（壊れた文法では数が既定の 0 のままなので、`bad` の確かめは重ねた守り）。operator は erode が
+                // 既定（木の言葉の順：erode・dilate）
+                P_MORPHOLOGY if ins.len() == 1 => {
+                    let (rx, ry) = (morph_radius(num(0), ux, ms[0]), morph_radius(num(1), uy, ms[1]));
+                    if p.bad & 1 != 0 || (rx == 0 && ry == 0) {
+                        q.kind = K_SHIFT;
+                    } else {
+                        q.kind = K_MORPH;
+                        q.d = [rx, ry];
+                        q.aux = if p.modes.first().copied().unwrap_or(0) == 1 { MORPH_DILATE } else { 0 };
                     }
                 }
                 // 2 つの入りを重ねる（M4 の単位 E1b）。arithmetic の k1〜k4 は f32 で読んだ有限の値（壊れた値は既定の 0）
@@ -1055,6 +1159,7 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_MERGE | K_COLOR | K_MIX => x,
             K_BLUR if mode == Back::Zone => expand(x, reach(p.d[0]), reach(p.d[1])),
             K_BLUR => expand(x, blur_bound(p, 0), blur_bound(p, 1)),
+            K_MORPH => expand(x, i64::from(p.d[0]), i64::from(p.d[1])),
             K_SHADOW if mode == Back::Paint && reads_blur(prims, p, inputs, i) => continue,
             K_SHADOW if chrome => shift_bound(x, p.frac),
             K_SHADOW => taps_of(x, p.frac),
@@ -1289,7 +1394,7 @@ pub(crate) fn zones(
         // レビュー。ADR-208 (4)(e)）
         let need = needs.get(i).copied().unwrap_or(PixelBox::EMPTY);
         let pass = p.kind == K_TILE && p.pass != 0;
-        let (rx, ry) = (reach(p.d[0]), reach(p.d[1]));
+        let (rx, ry) = spread(&p);
         let f = match p.kind {
             K_FLOOD if p.color[3] > 0.0 => p.sub,
             // feImage：部分領域（見える矩形・描く矩形で切ってある）の全体（中身の箱に依らない。M4 の単位 E1c）
@@ -1309,6 +1414,9 @@ pub(crate) fn zones(
                 u
             }
             K_BLUR => expand(zin(first), rx, ry),
+            // feMorphology：dilate は窓の分だけ広がる。erode は広がらない（窓が入りの区域の外にかかる所は透明になる）
+            K_MORPH if p.aux == MORPH_DILATE => expand(zin(first), rx, ry),
+            K_MORPH => zin(first),
             // 影の色の α が 8 ビットで 0 なら透明
             K_SHADOW if shadow_a8(p.color) == 0 => PixelBox::EMPTY,
             K_SHADOW => reach_of(zin(first), p.frac),
@@ -1319,7 +1427,9 @@ pub(crate) fn zones(
             _ => PixelBox::EMPTY,
         };
         let z = meet(meet(f, p.sub), need);
-        let mid = if p.kind == K_BLUR && p.d[0] > 1 && p.d[1] > 1 && !z.is_empty() {
+        let mid = if passes(&p) == (true, true) && !z.is_empty() {
+            // x の段の値のありうる所（行は入りの区域の行。列は `z` の列：`z` は入りの区域を広げた内にあるので、erode を分けなくても同じ）
+            // ∩ y の段が読む所
             meet(expand(zin(first), rx, 0), expand(z, 0, ry))
         } else {
             PixelBox::EMPTY
@@ -1339,7 +1449,7 @@ pub(crate) fn zones(
                     (b, l, s, [sh[0].saturating_add(p.shift[0]), sh[1].saturating_add(p.shift[1])], c, cross(v))
                 }
             }
-            K_BLUR | K_MERGE | K_MIX | K_SHADOW => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_MORPH => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
             // feImage：sRGB の乗算済み 8 ビットの区画（中身と同じく、読み手が自分の空間へ直す。プリミティブの
             // color-interpolation-filters は効かない：Chrome 158 と同じ。M4 の単位 E1c。ADR-209 (1)）
             K_ELEMENT | K_RASTER => (V_SLOT, 0, i as u32, [0; 2], p.sub, 0),
@@ -1545,7 +1655,7 @@ pub(crate) fn region(
     for (p, w) in prims.iter().zip(work.as_mut_slice()) {
         budget.spend(cost::FILTER_ZONE)?;
         w.zone = meet(p.zone, w.need);
-        w.mid = if p.mid.is_empty() { PixelBox::EMPTY } else { meet(p.mid, expand(w.zone, 0, reach(p.d[1]))) };
+        w.mid = if p.mid.is_empty() { PixelBox::EMPTY } else { meet(p.mid, expand(w.zone, 0, spread(p).1)) };
     }
     Ok(norm(src))
 }
@@ -1581,8 +1691,8 @@ impl ZoneArr for [PlanPrim] {
 /// [`layout`]・[`work_of`] がプリミティブ 1 つごとに呼び手に払わせる手間（見積もりと描く段が [`crate::raster::Payer`] で払う）。
 pub(crate) const LAYOUT_STEP: u64 = cost::FILTER_ZONE;
 
-/// 区画の大きさ（バイト。区画を持つ区域の面積の最大 × 4）と、行の置き場 1 本の u64 の数（4 成分 × ぼかしの入る行と列の長さと
-/// feMerge の区域の幅の最大）。プリミティブ 1 つに [`LAYOUT_STEP`] の手間（呼び手が払う）。
+/// 区画の大きさ（バイト。区画を持つ区域の面積の最大 × 4）と、行の置き場 1 本の u64 の数（4 成分 × ぼかし・feMorphology の
+/// 入る行と列の長さと feMerge の区域の幅の最大）。プリミティブ 1 つに [`LAYOUT_STEP`] の手間（呼び手が払う）。
 pub(crate) fn layout<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], work: &Z) -> (u64, u64) {
     let (mut px, mut len) = (0u64, 0u64);
     for (i, p) in prims.iter().enumerate() {
@@ -1597,14 +1707,16 @@ pub(crate) fn layout<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], work: &Z) -> (u64,
         if w.zone.is_empty() {
             continue;
         }
-        let (rx, ry) = (reach(p.d[0]).unsigned_abs(), reach(p.d[1]).unsigned_abs());
+        let (rx, ry) = spread(p);
+        let (rx, ry) = (rx.unsigned_abs(), ry.unsigned_abs());
+        let (ax, ay) = passes(p);
         match p.kind {
-            K_BLUR => {
-                if p.d[0] > 1 {
-                    let row = if p.d[1] > 1 { w.mid.width() } else { w.zone.width() };
+            K_BLUR | K_MORPH => {
+                if ax {
+                    let row = if ay { w.mid.width() } else { w.zone.width() };
                     len = len.max(row.saturating_add(rx.saturating_mul(2)));
                 }
-                if p.d[1] > 1 {
+                if ay {
                     len = len.max(w.zone.height().saturating_add(ry.saturating_mul(2)));
                 }
             }
@@ -1669,6 +1781,19 @@ const fn blur_line_work(n_in: u64, n_out: u64, rc: u64) -> u64 {
         .saturating_add(n_out.saturating_mul(cost::BLUR_OUT))
 }
 
+/// 1 本の行（列）の feMorphology の手間：決まった分・入る `n_in` 個を読む（1 つ `rc`）・前からと後ろからの走る最小（最大）・
+/// 出る `n_out` 個を求めて置く。半径に依らない。
+const fn morph_line_work(n_in: u64, n_out: u64, rc: u64) -> u64 {
+    cost::OP_STEP
+        .saturating_add(n_in.saturating_mul(rc.saturating_add(cost::MORPH_RUN.saturating_mul(2))))
+        .saturating_add(n_out.saturating_mul(cost::MORPH_OUT))
+}
+
+/// プリミティブ `p`（ぼかしか feMorphology）の 1 本の行（列）の手間。
+const fn line_work(p: &PlanPrim, n_in: u64, n_out: u64, rc: u64) -> u64 {
+    if p.kind == K_MORPH { morph_line_work(n_in, n_out, rc) } else { blur_line_work(n_in, n_out, rc) }
+}
+
 /// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形で引く）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Final {
@@ -1716,33 +1841,38 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
                     .saturating_add(z.height().saturating_mul(cost::OP_STEP))
                     .saturating_add(z.area().saturating_mul(RASTER_PIXEL.saturating_add(cost::FILTER_PUT)));
             }
-            K_BLUR => {
+            K_BLUR | K_MORPH => {
                 let rc = input_cost(prims, ins.first().copied(), i, p.linear);
-                let (rx, ry) = (reach(p.d[0]).unsigned_abs(), reach(p.d[1]).unsigned_abs());
-                let (ax, ay) = (p.d[0] > 1, p.d[1] > 1);
+                let (rx, ry) = spread(p);
+                let (rx, ry) = (rx.unsigned_abs(), ry.unsigned_abs());
+                let (ax, ay) = passes(p);
                 total = total.saturating_add(reader_cost(prims, value_in(prims, ins.first().copied(), i)));
                 if ax && ay {
                     let m = w.mid;
                     total = total
-                        .saturating_add(m.height().saturating_mul(blur_line_work(
+                        .saturating_add(m.height().saturating_mul(line_work(
+                            p,
                             m.width().saturating_add(rx.saturating_mul(2)),
                             m.width(),
                             rc,
                         )))
                         .saturating_add(cost::FILTER_READER)
-                        .saturating_add(z.width().saturating_mul(blur_line_work(
+                        .saturating_add(z.width().saturating_mul(line_work(
+                            p,
                             z.height().saturating_add(ry.saturating_mul(2)),
                             z.height(),
                             cost::FILTER_COPY,
                         )));
                 } else if ax {
-                    total = total.saturating_add(z.height().saturating_mul(blur_line_work(
+                    total = total.saturating_add(z.height().saturating_mul(line_work(
+                        p,
                         z.width().saturating_add(rx.saturating_mul(2)),
                         z.width(),
                         rc,
                     )));
                 } else if ay {
-                    total = total.saturating_add(z.width().saturating_mul(blur_line_work(
+                    total = total.saturating_add(z.width().saturating_mul(line_work(
+                        p,
                         z.height().saturating_add(ry.saturating_mul(2)),
                         z.height(),
                         rc,
@@ -2871,6 +3001,127 @@ fn blur_line(
     Ok(())
 }
 
+/// 1 本の行（列）の feMorphology：位置 `from..to` の出る画素を、`read(位置)` で読む入る画素（`from − r`〜`to + r`）の窓
+/// 2r + 1 の成分ごとの最小（erode）か最大（`dilate`）で求めて `out(位置, 値)` に渡す。窓の幅 w ごとの塊で、前からの走る値
+/// （`rows` の後半）と後ろからの走る値（前半に上書き）を作り、出る画素 j は「後ろからの j」と「前からの j + w − 1」を
+/// 合わせる（窓 [j, j + w − 1] は塊の境をたかだか 1 つまたぐ）。手間は半径に依らない。払いは [`morph_line_work`] の内。
+/// 値は窓の中の入る画素だけで決まる（塊の切り方・範囲に依らない）。
+#[allow(clippy::too_many_arguments, reason = "読む口・書く口・行の置き場を分けて渡す")]
+fn morph_line(
+    read: &dyn Fn(i64) -> [u8; 4],
+    from: i64,
+    to: i64,
+    (r, dilate): (u32, bool),
+    rc: u64,
+    rows: &mut [u64],
+    out: &mut dyn FnMut(i64, [u8; 4]),
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    budget.spend(cost::OP_STEP)?;
+    let r = r as usize;
+    let w = r.saturating_mul(2).saturating_add(1);
+    let n_out = usize::try_from(to.saturating_sub(from)).unwrap_or(0);
+    let n_in = n_out.saturating_add(r.saturating_mul(2));
+    let half = rows.len() / 2;
+    if n_out == 0 {
+        return Ok(());
+    }
+    if n_in.saturating_mul(4) > half {
+        // 行の置き場は範囲の見積もりが同じ式で数えた（足りなければ数え違い：黙って違う絵にしない）
+        return Err(budget.too_large());
+    }
+    let (a, b) = rows.split_at_mut_checked(half).unwrap_or((&mut [], &mut []));
+    let left = from.saturating_sub(r as i64);
+    let pick = |x: u64, y: u64| if dilate { x.max(y) } else { x.min(y) };
+    let at4 = |s: &[u64], k: usize| -> [u64; 4] {
+        let at = k.saturating_mul(4);
+        let mut v = [0u64; 4];
+        if let Some(x) = s.get(at..at.saturating_add(4)) {
+            for (o, c) in v.iter_mut().zip(x) {
+                *o = *c;
+            }
+        }
+        v
+    };
+    let set4 = |s: &mut [u64], k: usize, v: [u64; 4]| {
+        let at = k.saturating_mul(4);
+        if let Some(x) = s.get_mut(at..at.saturating_add(4)) {
+            for (o, c) in x.iter_mut().zip(v) {
+                *o = c;
+            }
+        }
+    };
+    // 読みながら、塊の頭からの走る値を後半に置く
+    let mut pay = Payer::new(budget, n_in as u64, rc.saturating_add(cost::MORPH_RUN));
+    let mut run = [0u64; 4];
+    let mut k_in = 0usize;
+    for k in 0..n_in {
+        pay.step()?;
+        let v = read(left.saturating_add(k as i64)).map(u64::from);
+        set4(a, k, v);
+        if k_in == 0 {
+            run = v;
+        } else {
+            for (o, c) in run.iter_mut().zip(v) {
+                *o = pick(*o, c);
+            }
+        }
+        set4(b, k, run);
+        k_in = k_in.saturating_add(1);
+        if k_in == w {
+            k_in = 0;
+        }
+    }
+    // 塊の尻からの走る値を前半に上書きする（最後の塊は入る画素の終わりから）
+    let mut pay = Payer::new(budget, n_in as u64, cost::MORPH_RUN);
+    let mut k_in = n_in.checked_rem(w).unwrap_or(0);
+    for k in (0..n_in).rev() {
+        pay.step()?;
+        let v = at4(a, k);
+        // k が塊の尻（k mod w = w − 1）か入る画素の終わりなら、走る値を始め直す
+        if k_in == 0 || k.saturating_add(1) == n_in {
+            run = v;
+        } else {
+            for (o, c) in run.iter_mut().zip(v) {
+                *o = pick(*o, c);
+            }
+            set4(a, k, run);
+        }
+        k_in = if k_in == 0 { w.saturating_sub(1) } else { k_in.saturating_sub(1) };
+    }
+    let mut pay = Payer::new(budget, n_out as u64, cost::MORPH_OUT);
+    for j in 0..n_out {
+        pay.step()?;
+        let (h, g) = (at4(a, j), at4(b, j.saturating_add(w).saturating_sub(1)));
+        let mut v = [0u8; 4];
+        for ((o, x), y) in v.iter_mut().zip(h).zip(g) {
+            *o = u8::try_from(pick(x, y).min(255)).unwrap_or(u8::MAX);
+        }
+        out(from.saturating_add(j as i64), v);
+    }
+    Ok(())
+}
+
+/// プリミティブ `p`（ぼかしか feMorphology）の軸 `axis` の 1 本の行（列）を求める（[`blur_line`]・[`morph_line`]）。
+#[allow(clippy::too_many_arguments, reason = "読む口・書く口・行の置き場を分けて渡す")]
+fn near_line(
+    p: &PlanPrim,
+    axis: usize,
+    read: &dyn Fn(i64) -> [u8; 4],
+    (from, to): (i64, i64),
+    rc: u64,
+    rows: &mut [u64],
+    out: &mut dyn FnMut(i64, [u8; 4]),
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let d = p.d.get(axis).copied().unwrap_or(0);
+    if p.kind == K_MORPH {
+        morph_line(read, from, to, (d, p.aux == MORPH_DILATE), rc, rows, out, budget)
+    } else {
+        blur_line(read, from, to, d, rc, rows, out, budget)
+    }
+}
+
 /// 残した層 `buf`（矩形 `lb`。sRGB の乗算済み 8 ビット）を区画 `out`（区域 `z`）へ写す（層の外は透明。[`execute`] の積み上げの
 /// 枠を小さくするため分ける）。
 #[inline(never)]
@@ -2991,8 +3242,8 @@ pub(crate) fn execute(
             merge_prim(&env, p, (ins, i), z, (&mut *slots, sb), rows, lv, budget)?;
             continue;
         }
-        // ぼかし（ADR-198 (2)）：x を先、y を後。片方の軸だけなら中の段はない
-        let (ax, ay) = (p.d[0] > 1, p.d[1] > 1);
+        // ぼかし（ADR-198 (2)）・feMorphology（ADR-212）：x を先、y を後。片方の軸だけなら中の段はない
+        let (ax, ay) = passes(p);
         if ax && ay {
             let m = w.mid;
             {
@@ -3003,7 +3254,7 @@ pub(crate) fn execute(
                 for y in m.y0..m.y1 {
                     let read = |x: i64| rd.q8(x, y);
                     let mut o = |x: i64, v: [u8; 4]| put(out, &m, stride, x, y, v);
-                    blur_line(&read, m.x0, m.x1, p.d[0], rd.cost(), rows, &mut o, budget)?;
+                    near_line(p, 0, &read, (m.x0, m.x1), rd.cost(), rows, &mut o, budget)?;
                 }
             }
             let (view, out) = split_slots(slots, p.slot, sb);
@@ -3033,7 +3284,7 @@ pub(crate) fn execute(
             for x in z.x0..z.x1 {
                 let read = |y: i64| mid_rd.q8(x, y);
                 let mut o = |y: i64, v: [u8; 4]| put(out, &z, stride, x, y, v);
-                blur_line(&read, z.y0, z.y1, p.d[1], cost::FILTER_COPY, rows, &mut o, budget)?;
+                near_line(p, 1, &read, (z.y0, z.y1), cost::FILTER_COPY, rows, &mut o, budget)?;
             }
             continue;
         }
@@ -3045,13 +3296,13 @@ pub(crate) fn execute(
             for y in z.y0..z.y1 {
                 let read = |x: i64| rd.q8(x, y);
                 let mut o = |x: i64, v: [u8; 4]| put(out, &z, stride, x, y, v);
-                blur_line(&read, z.x0, z.x1, p.d[0], rd.cost(), rows, &mut o, budget)?;
+                near_line(p, 0, &read, (z.x0, z.x1), rd.cost(), rows, &mut o, budget)?;
             }
         } else if ay {
             for x in z.x0..z.x1 {
                 let read = |y: i64| rd.q8(x, y);
                 let mut o = |y: i64, v: [u8; 4]| put(out, &z, stride, x, y, v);
-                blur_line(&read, z.y0, z.y1, p.d[1], rd.cost(), rows, &mut o, budget)?;
+                near_line(p, 1, &read, (z.y0, z.y1), rd.cost(), rows, &mut o, budget)?;
             }
         } else {
             // σ > 0 で両方の箱が 1 以下：入力を 8 ビットに読むだけ（ADR-198 (1)(c)）

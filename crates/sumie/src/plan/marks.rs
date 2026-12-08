@@ -236,7 +236,7 @@ impl Tree {
         let nodes = self.nodes.as_slice();
         let ops = self.ops.as_slice();
         let scale = base.scale;
-        self.push_mark(op.a, &base.pre, None, bufs, v, b)?;
+        self.push_mark(op.a, base, None, bufs, v, b)?;
         while let Some(top) = bufs.steps.last().copied() {
             v.charge(cost::OP_STEP)?;
             let ti = bufs.steps.len().saturating_sub(1);
@@ -248,7 +248,7 @@ impl Tree {
                     let Some(&o) = ops.get(top.pos as usize) else { continue };
                     // 入れ子の marker は今の枠（型紙の中の filter の局所の面の中なら、その局所の画素への変形）で積む
                     if o.kind == OP_MARKER {
-                        self.push_mark(o.a, &top.run.pre, Some(&top.ctx), bufs, v, b)?;
+                        self.push_mark(o.a, &top.run, Some(&top.ctx), bufs, v, b)?;
                         continue;
                     }
                     let mut frame = top.run;
@@ -316,7 +316,8 @@ impl Tree {
                 let start = tp.ops[0] as usize;
                 let end = start.saturating_add(tp.ops[1] as usize);
                 let tops = ops.get(start..end).unwrap_or(&[]);
-                let frame = DrawFrame { scale, ..DrawFrame::tile(pre) };
+                // feMorphology の倍率の比は付けた要素の枠のもの（局所の面の中の marker の中身。`run` に覚えてある）
+                let frame = DrawFrame { scale, morph: top.run.morph, ..DrawFrame::tile(pre) };
                 let a0 = bufs.rects.len();
                 active_rects_into(
                     tops,
@@ -359,7 +360,7 @@ impl Tree {
     fn push_mark(
         &self,
         node: u32,
-        pre: &Transform,
+        frame: &DrawFrame,
         outer: Option<&MarkerUse>,
         bufs: &mut MarkBufs<'_>,
         v: &mut dyn MarkVisit,
@@ -380,8 +381,8 @@ impl Tree {
                 .saturating_add((v1.saturating_sub(v0) as u64).saturating_mul(push_cost(VERTEX_BYTES))),
         );
         bufs.steps.push(MarkStep {
-            pre: *pre,
-            run: DrawFrame::tile(Transform::IDENTITY),
+            pre: frame.pre,
+            run: DrawFrame { morph: frame.morph, ..DrawFrame::tile(Transform::IDENTITY) },
             ctx,
             node,
             v0: u32::try_from(v0).unwrap_or(u32::MAX),

@@ -329,6 +329,42 @@ fn deep_color_chains_are_paid_within_the_cancel_interval() {
     }
 }
 
+/// 半径 1e6 の feMorphology（Kura の `render_budget_refuses_resource_bombs` の手間の爆弾：256² のキャンバス・±1e6 の領域）は、
+/// 上限の内で描く（Kura は断る）：半径は 256 画素で頭打ちで、1 本の行の手間は半径に依らない（ADR-212）。既定の erode は 256² の
+/// 矩形をすべて削り（何も描かない）、dilate は窓の分だけ広がる。dilate を連ねたものは、要る範囲がプリミティブごとに 256 画素ずつ
+/// 広がり、長く連ねると描く段の手間の見積もりで断る。
+#[test]
+fn huge_morphology_radii_stay_within_estimates() {
+    let region = r#"filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6" height="2e6""#;
+    let bomb = |w: u32, prims: &str| {
+        svg(w, &format!(r#"<filter id="f" {region}>{prims}</filter><rect width="{w}" height="{w}" filter="url(#f)"/>"#))
+    };
+    assert_eq!(run("erode 1e6", &bomb(256, r#"<feMorphology radius="1e6"/>"#)), BLANK);
+    let dilate = r#"<feMorphology operator="dilate" radius="1e6"/>"#;
+    assert_eq!(run("dilate 1e6", &bomb(256, dilate)), DRAWN);
+    // 片方の軸だけ・読める端の半径（1e38）・Chrome の断る数の書き方（1e300：壊れた文法で入りのまま）・拡大した群の下（局所の
+    // 画素で頭打ち）・回した群の下（局所の面）
+    assert_eq!(run("dilate 1e6 0", &bomb(64, r#"<feMorphology operator="dilate" radius="1e6 0"/>"#)), DRAWN);
+    assert_eq!(run("dilate 0 1e38", &bomb(64, r#"<feMorphology operator="dilate" radius="0 1e38"/>"#)), DRAWN);
+    assert_eq!(run("dilate 0 1e300", &bomb(64, r#"<feMorphology operator="dilate" radius="0 1e300"/>"#)), DRAWN);
+    let under = |t: &str| {
+        svg(
+            64,
+            &format!(
+                r#"<filter id="f" {region}>{dilate}</filter><g transform="{t}"><rect width="2" height="2" filter="url(#f)"/></g>"#
+            ),
+        )
+    };
+    assert_eq!(run("scale 1e3", &under("scale(1e3)")), DRAWN);
+    assert_eq!(run("rotate", &under("translate(20 9) rotate(30) scale(9)")), DRAWN);
+    // 連ねた dilate と、erode と dilate の交互
+    assert_eq!(run("dilate × 3", &bomb(64, &dilate.repeat(3))), DRAWN);
+    let both = format!(r#"<feMorphology radius="3"/>{dilate}"#);
+    assert_eq!(run("erode・dilate × 2", &bomb(64, &both.repeat(2))), DRAWN);
+    assert_eq!(run("dilate × 40", &bomb(256, &dilate.repeat(40))), Seen::Refused(Stage::Render, Resource::Work));
+    assert_eq!(run("dilate × 3000", &bomb(256, &dilate.repeat(3000))), Seen::Refused(Stage::Render, Resource::Work));
+}
+
 /// url の filter と CSS の関数（色とぼかし）を交互に長く並べても、見積もりの内で描く（url のあとの CSS の型紙はその使いの末に、
 /// 並びの頭の色の関数は次の url の頭に畳む：使い 1 つのプリミティブの置き場は filter の要素の型紙と 2 つの CSS の型紙の和。
 /// ADR-207 (8)(17)。E1a の 3 回目のレビュー）。

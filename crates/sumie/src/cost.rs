@@ -138,6 +138,10 @@ pub(crate) const BLUR_SUM: u64 = 12;
 pub(crate) const BLUR_OUT: u64 = 8;
 pub(crate) const MERGE_PIXEL: u64 = 16;
 pub(crate) const FILTER_PUT: u64 = 8;
+/// feMorphology（M4 の単位 E2a。仮。G で校正する）：入る画素 1 つの、塊の中の走る最小（最大）の 1 歩（4 成分。前からと後ろからの
+/// 2 度）・出る画素 1 つを 2 つの走る値から求めて置く。
+pub(crate) const MORPH_RUN: u64 = 8;
+pub(crate) const MORPH_OUT: u64 = 12;
 /// filter の色の段（M4 の単位 E1a。仮。G で校正する）：8 ビットの乗算済みを乗算しない f32 に読む・行列か表の段 1 つを当てる
 /// （段の前に乗算して外し直す分を含む。行列は libm の f32 の fma 16）・乗算して 8 ビットに置く。
 pub(crate) const COLOR_LOAD: u64 = 8;

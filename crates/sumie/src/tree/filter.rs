@@ -94,7 +94,7 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
 /// 型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     matches!(
@@ -110,6 +110,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
             | P_DROP_SHADOW
             | P_TILE
             | P_IMAGE
+            | P_MORPHOLOGY
     )
 }
 
@@ -247,6 +248,8 @@ const HOW_LIST: u8 = 4;
 /// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数。`svgnum::number_f32`。ADR-207）
 const HOW_NUM32: u8 = 5;
 const HOW_LIST32: u8 = 6;
+/// 数 1〜2 個を、同じく f32 で 1 桁ずつ積んで読む（feMorphology の radius。`svgnum::number_pair_f32`。ADR-212 (1)(a)）
+const HOW_NUM2_32: u8 = 7;
 
 /// 数の属性 1 つ（`slot` は欄の番号で、書いた印・壊れた印のビットの番号も同じ）。
 #[derive(Debug, Clone, Copy)]
@@ -285,6 +288,10 @@ const fn list32(name: &'static [u8], slot: u8) -> NumSpec {
     NumSpec { name, how: HOW_LIST32, slot, def: [0.0, 0.0] }
 }
 
+const fn num2_32(name: &'static [u8], slot: u8, a: f64, b: f64) -> NumSpec {
+    NumSpec { name, how: HOW_NUM2_32, slot, def: [a, b] }
+}
+
 /// 欄の番号（描く単位が読む）。
 #[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
 pub(crate) mod slot {
@@ -311,7 +318,7 @@ pub(crate) mod slot {
 const BLUR: &[NumSpec] = &[num2(b"stdDeviation", 0, 0.0, 0.0)];
 const OFFSET: &[NumSpec] = &[num(b"dx", 0, 0.0), num(b"dy", 1, 0.0)];
 const DROP: &[NumSpec] = &[num(b"dx", 0, 2.0), num(b"dy", 1, 2.0), num2(b"stdDeviation", 2, 2.0, 2.0)];
-const MORPH: &[NumSpec] = &[num2(b"radius", 0, 0.0, 0.0)];
+const MORPH: &[NumSpec] = &[num2_32(b"radius", 0, 0.0, 0.0)];
 const COMPOSITE: &[NumSpec] = &[num32(b"k1", 0, 0.0), num32(b"k2", 1, 0.0), num32(b"k3", 2, 0.0), num32(b"k4", 3, 0.0)];
 const MATRIX: &[NumSpec] = &[list32(b"values", 0)];
 const CONVOLVE: &[NumSpec] = &[
@@ -1155,7 +1162,7 @@ fn prim(
 /// 欄に既定の値を置く。
 fn put_default(nums: &mut [f64], first: usize, s: &NumSpec) {
     let at = first.saturating_add(usize::from(s.slot));
-    let width = if matches!(s.how, HOW_NUM2 | HOW_INT2) { 2 } else { 1 };
+    let width = if matches!(s.how, HOW_NUM2 | HOW_INT2 | HOW_NUM2_32) { 2 } else { 1 };
     for (i, &v) in s.def.iter().take(width).enumerate() {
         if matches!(s.how, HOW_LIST | HOW_LIST32) {
             break;
@@ -1184,6 +1191,7 @@ fn read_num(
         HOW_NUM => svgnum::number(v, range, budget)?.map(|x| [x, 0.0]),
         HOW_NUM32 => svgnum::number_f32(v, range, budget)?.map(|x| [x, 0.0]),
         HOW_NUM2 => svgnum::number_pair(v, range, budget)?.map(|(a, b)| [a, b]),
+        HOW_NUM2_32 => svgnum::number_pair_f32(v, range, budget)?.map(|(a, b)| [a, b]),
         HOW_INT => svgnum::integer(v, range, budget)?.map(|x| [f64::from(x), 0.0]),
         HOW_INT2 => svgnum::integer_pair(v, range, budget)?.map(|(a, b)| [f64::from(a), f64::from(b)]),
         _ => {
@@ -1211,7 +1219,7 @@ fn read_num(
     };
     match got {
         Some(vals) => {
-            let width = if matches!(s.how, HOW_NUM2 | HOW_INT2) { 2 } else { 1 };
+            let width = if matches!(s.how, HOW_NUM2 | HOW_INT2 | HOW_NUM2_32) { 2 } else { 1 };
             for (i, &x) in vals.iter().take(width).enumerate() {
                 if let Some(y) = set.nums.get_mut(at.saturating_add(i)) {
                     *y = x;

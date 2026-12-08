@@ -132,7 +132,20 @@ fn random_chain(r: &mut Rng) -> Chain {
             }
         };
         let at = inputs.len() as u32;
-        match r.i(8) {
+        match r.i(9) {
+            // feMorphology（M4 の単位 E2a）：片方の軸だけの半径も、区域より大きい半径も
+            8 => {
+                q.kind = K_MORPH;
+                q.aux = r.i(2) as u32;
+                q.d = match r.i(4) {
+                    0 => [1 + r.i(5) as u32, 0],
+                    1 => [0, 1 + r.i(5) as u32],
+                    2 => [1 + r.i(40) as u32, 1 + r.i(3) as u32],
+                    _ => [1 + r.i(4) as u32, 1 + r.i(4) as u32],
+                };
+                inputs.push(pick(r));
+                q.inputs = [at, 1];
+            }
             // 2 つの入りを重ねる（M4 の単位 E1b）：feComposite の 7 つの演算と feBlend の 16 の mode
             5 => {
                 q.kind = K_MIX;
@@ -497,6 +510,409 @@ fn blur_line_matches_the_kernel() {
             assert_eq!(*g, want, "d {d} x {x}");
         }
     }
+}
+
+/// 1 本の feMorphology は、窓 2r + 1 の成分ごとの素朴な最小・最大と同じ（窓の幅の塊の境・出る数より大きい半径・1 画素の行）。
+#[test]
+fn morph_line_matches_the_window() {
+    let mut r = Rng(0x0e2a_3041_0000_0001);
+    let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    for case in 0..600 {
+        let rad = match r.i(4) {
+            0 => 1,
+            1 => 1 + r.i(4) as u32,
+            2 => 1 + r.i(40) as u32,
+            _ => MORPH_CAP - r.i(3) as u32,
+        };
+        let len = 1 + r.i(if case % 3 == 0 { 3 } else { 70 }) as usize;
+        let from = r.s(-20, 20);
+        let dilate = r.i(2) == 1;
+        // 入る画素：決まった長さの外は透明。平らな所と乱れた所を混ぜる
+        let flat = r.i(3) == 0;
+        let src: Vec<[u8; 4]> = (0..140)
+            .map(|k| {
+                let a = if flat && k % 9 < 7 { 200 } else { r.i(256) as u8 };
+                [r.i(u64::from(a) + 1) as u8, r.i(u64::from(a) + 1) as u8, r.i(u64::from(a) + 1) as u8, a]
+            })
+            .collect();
+        let base = from - 30;
+        let read = |x: i64| usize::try_from(x - base).ok().and_then(|k| src.get(k)).copied().unwrap_or([0; 4]);
+        let n_in = len + 2 * rad as usize;
+        let mut rows = vec![0u64; n_in * 8];
+        let mut got = vec![[1u8; 4]; len];
+        let mut o = |x: i64, v: [u8; 4]| got[(x - from) as usize] = v;
+        let before = b.work();
+        morph_line(&read, from, from + len as i64, (rad, dilate), 4, &mut rows, &mut o, &b).unwrap();
+        // 払いは式と同じ
+        assert_eq!(b.work() - before, morph_line_work(n_in as u64, len as u64, 4), "{case}");
+        for (j, g) in got.iter().enumerate() {
+            let x = from + j as i64;
+            let mut want = if dilate { [0u8; 4] } else { [255u8; 4] };
+            for q in -i64::from(rad)..=i64::from(rad) {
+                let v = read(x + q);
+                for (o, c) in want.iter_mut().zip(v) {
+                    *o = if dilate { (*o).max(c) } else { (*o).min(c) };
+                }
+            }
+            assert_eq!(*g, want, "{case} 件目 半径 {rad} 長さ {len} x {x}");
+        }
+        // 行の置き場が足りなければ誤り（黙って違う絵にしない）
+        let mut short = vec![0u64; n_in * 8 - 2];
+        let mut none = |_: i64, _: [u8; 4]| {};
+        assert!(morph_line(&read, from, from + len as i64, (rad, dilate), 4, &mut short, &mut none, &b).is_err());
+    }
+}
+
+/// feMorphology の値：窓 (2rx + 1) × (2ry + 1) の成分ごとの最小（erode）・最大（dilate）。中身は filter の領域で切らずに読み、
+/// 中身の外は透明として窓に入る（窓を切らない）。結果は部分領域で切る。前のプリミティブの値は、その部分領域の外が透明。
+#[test]
+fn morph_values() {
+    let fr = bx(0, 0, 20, 18);
+    // 中身は領域の左と上へはみ出す
+    let u = bx(-5, -3, 14, 12);
+    let window = |x: i64, y: i64, (rx, ry): (i64, i64), dilate: bool, at: &dyn Fn(i64, i64) -> [u8; 4]| {
+        let mut want = if dilate { [0u8; 4] } else { [255u8; 4] };
+        for dy in -ry..=ry {
+            for dx in -rx..=rx {
+                for (o, c) in want.iter_mut().zip(at(x + dx, y + dy)) {
+                    *o = if dilate { (*o).max(c) } else { (*o).min(c) };
+                }
+            }
+        }
+        want
+    };
+    for (rx, ry) in [(1u32, 1u32), (2, 0), (0, 3), (3, 1), (1, 30), (30, 2)] {
+        for dilate in [false, true] {
+            let mut q = PRIM_ZERO;
+            q.kind = K_MORPH;
+            q.d = [rx, ry];
+            q.aux = u32::from(dilate);
+            q.sub = bx(1, 0, 19, 17);
+            q.inputs = [0, 1];
+            let c = Chain::new(vec![q], vec![IN_SOURCE_GRAPHIC], fr);
+            let out = run(&c, u, fr, false);
+            let r = (i64::from(rx), i64::from(ry));
+            let mut painted = 0;
+            for y in 0..18i64 {
+                for x in 0..20i64 {
+                    let at = ((y * 20 + x) * 4) as usize;
+                    let want =
+                        if holds(&q.sub, x, y) { window(x, y, r, dilate, &|x, y| source_px(&u, x, y)) } else { [0; 4] };
+                    assert_eq!(&out[at..at + 4], &want, "半径 {rx} {ry} dilate {dilate} ({x}, {y})");
+                    painted += usize::from(want[3] != 0);
+                }
+            }
+            assert!(painted > 0 || !dilate || rx.max(ry) == 0, "半径 {rx} {ry}：何も塗らない");
+            // 前のプリミティブ（部分領域の狭い feOffset）を読む：その部分領域の外は透明
+            let mut o = PRIM_ZERO;
+            o.kind = K_SHIFT;
+            o.sub = bx(3, 2, 12, 11);
+            o.inputs = [0, 1];
+            let mut q2 = q;
+            q2.sub = fr;
+            q2.inputs = [1, 1];
+            let c = Chain::new(vec![o, q2], vec![IN_SOURCE_GRAPHIC, 0], fr);
+            let out = run(&c, u, fr, false);
+            let inner = |x: i64, y: i64| if holds(&o.sub, x, y) { source_px(&u, x, y) } else { [0; 4] };
+            for y in 0..18i64 {
+                for x in 0..20i64 {
+                    let at = ((y * 20 + x) * 4) as usize;
+                    assert_eq!(&out[at..at + 4], &window(x, y, r, dilate, &inner), "前の値 半径 {rx} {ry} ({x}, {y})");
+                }
+            }
+        }
+    }
+    // 半径：軸ごとに四捨五入、負・NaN は 0、256 で頭打ち
+    let r1 = |v: f64| morph_radius(v, 1.0, 1.0);
+    assert_eq!([r1(0.0), r1(0.49), r1(0.5), r1(1.49), r1(1.5)], [0, 0, 1, 1, 2]);
+    assert_eq!([r1(-3.0), r1(f64::NAN), r1(255.4), r1(255.5)], [0, 0, 255, 256]);
+    assert_eq!([r1(1e6), r1(1e300), r1(f64::INFINITY)], [MORPH_CAP; 3]);
+    // 単位と拡大を掛ける（拡大は大きさだけ）。箱が 0・NaN なら 0、あふれれば頭打ち
+    assert_eq!([morph_radius(0.1, 30.0, 1.0), morph_radius(1.0, 1.0, -2.5), morph_radius(1.0, 1.0, 2.4)], [3, 3, 2]);
+    assert_eq!([morph_radius(2.0, 0.0, 3.0), morph_radius(2.0, f64::NAN, 3.0), morph_radius(-2.0, -1.0, 1.0)], [0; 3]);
+    assert_eq!([morph_radius(2.0, 1e300, 1.0), morph_radius(1e30, 1e30, 1e30)], [MORPH_CAP; 2]);
+}
+
+/// feMorphology の半径は Chrome 158 と同じに f32 で読み、単位（objectBoundingBox の箱の幅）・拡大の順に f32 で掛けて丸める
+/// （ADR-212 (1)(a)。E2a の 1 回目のレビューの重大 1）。表は Chrome の絵で測った半径（半径の字句・単位・拡大・画素）：積がちょうど
+/// x.5 になる書き方で、f64 の積（頭の 15 行）・最も近い f32 の読み（次の 3 行）・掛ける順の違う f32 の積（終わりの 16 行）は外れる。
+#[test]
+fn morph_radius_follows_chrome_f32() {
+    const CHROME: &[(&str, f64, f64, u32)] = &[
+        ("1.16", 1.0, 12.5, 15),
+        ("2.12", 1.0, 12.5, 26),
+        ("2.1", 1.0, 15.0, 31),
+        ("2.1", 1.0, 25.0, 52),
+        ("1.06", 1.0, 25.0, 26),
+        ("0.57", 1.0, 50.0, 29),
+        ("1.17", 1.0, 50.0, 59),
+        ("1.14", 1.0, 25.0, 29),
+        ("0.59", 1.0, 50.0, 30),
+        ("2.34", 1.0, 25.0, 58),
+        ("2.3", 1.0, 25.0, 58),
+        ("2.28", 1.0, 12.5, 29),
+        ("1.18", 1.0, 25.0, 30),
+        ("4.1", 1.0, 15.0, 62),
+        ("0.29", 1.0, 50.0, 15),
+        ("0.58", 1.0, 25.0, 15),
+        ("15", 1.0, 2.1, 31),
+        ("11.25", 1.0, 2.8, 32),
+        ("0.36", 1.0, 12.5, 5),
+        ("0.7", 1.0, 25.0, 18),
+        ("0.26", 1.0, 25.0, 7),
+        ("3.24", 1.0, 12.5, 41),
+        ("1.64", 1.0, 12.5, 21),
+        ("0.3", 1.0, 25.0, 8),
+        ("1.8", 1.0, 2.5, 5),
+        ("3.08", 1.0, 12.5, 39),
+        ("0.71", 1.0, 50.0, 36),
+        ("1.54", 1.0, 25.0, 39),
+        ("0.89", 1.0, 50.0, 45),
+        ("0.38", 1.0, 25.0, 10),
+        ("0.116", 30.0, 12.5, 44),
+        ("0.165", 60.0, 5.0, 50),
+        ("0.145", 60.0, 5.0, 44),
+        ("0.26", 35.0, 5.0, 45),
+        ("0.195", 60.0, 5.0, 59),
+        ("0.225", 56.0, 2.5, 31),
+        ("0.165", 24.0, 12.5, 49),
+        ("0.26", 70.0, 2.5, 45),
+        ("0.26", 90.0, 2.5, 59),
+        ("0.375", 30.0, 2.8, 32),
+        ("0.225", 60.0, 3.0, 41),
+        ("0.14", 30.0, 12.5, 52),
+        ("0.225", 24.0, 2.5, 13),
+        ("0.13", 70.0, 5.0, 45),
+        ("0.13", 90.0, 5.0, 59),
+        ("0.195", 24.0, 12.5, 58),
+    ];
+    let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let (mut f64_differs, mut order_differs) = (0, 0);
+    for &(text, u, s, want) in CHROME {
+        let span = crate::xml::lex::Span::new(0, text.len());
+        let (v, _) = crate::values::svgnum::number_pair_f32(text.as_bytes(), span, &b).unwrap().unwrap();
+        assert_eq!(morph_radius(v, u, s), want, "半径 {text} 単位 {u} 拡大 {s}");
+        // 表が丸めの向きを見分けていること（f64 の積・掛ける順を替えた f32 の積とは食い違う行がある）
+        let exact: f64 = text.parse().unwrap();
+        f64_differs += usize::from((exact * u * s + 0.5).floor() as u32 != want);
+        order_differs += usize::from(((v as f32) * ((u as f32) * (s as f32)) + 0.5).floor() as u32 != want);
+    }
+    assert!(f64_differs >= 15 && order_differs >= 8, "{f64_differs} {order_differs}");
+    // 積が 0.5 のすぐ下の f32（0.49999997）は 0（f32 で 0.5 を足すと和が 1.0 に丸まる。Chrome で測った：2 回目のレビュー）
+    for &(text, s, want) in &[
+        ("0.49999997", 1.0, 0),
+        ("0.99999994", 0.5, 0),
+        ("0.24999998", 2.0, 0),
+        ("0.49999994", 1.0, 0),
+        ("0.49999998", 1.0, 1),
+        ("0.5", 1.0, 1),
+        ("0.50000006", 1.0, 1),
+        ("1.4999999", 1.0, 1),
+        ("1.5", 1.0, 2),
+    ] {
+        let span = crate::xml::lex::Span::new(0, text.len());
+        let (v, _) = crate::values::svgnum::number_pair_f32(text.as_bytes(), span, &b).unwrap().unwrap();
+        assert_eq!(morph_radius(v, 1.0, s), want, "半径 {text} 拡大 {s}");
+    }
+    assert_eq!(morph_radius(f64::from(0.499_999_97_f32), 1.0, 1.0), 0);
+    assert_eq!(morph_radius(f64::from(1.499_999_9_f32), 1.0, 1.0), 1);
+    assert_eq!(morph_radius(f64::from(8_388_607.5_f32), 1.0, 1.0 / 16_777_216.0), 0);
+}
+
+/// 回した・斜めの群の下の feMorphology の半径に掛ける倍率は、Chrome 158 と同じ f32 の式（[`morph_scale`]。ADR-212 (1)(a)。E2a の
+/// 2 回目のレビューの重大 1）。表は Chrome の絵の面積から読んだ半径：変形の書式（`{}` に角度）・角度の刻み・頭の角度・軸・半径と、
+/// 角度ごとの Chrome の半径（1 字。`?` は面積から読めなかった形と測っていない角度）。変形の属性は sumie の読み手で行列にする
+/// （sin・cos は `crate::math`）。読めた 2,686 件の全部に合い、列の長さ（f64 の hypot を f32 に丸めたもの）を掛ける式は 550 件外れる。
+#[test]
+fn morph_scale_follows_chrome() {
+    const CHROME: &[(&str, f64, f64, usize, f64, &str)] = &[
+        (
+            "rotate({})",
+            0.25,
+            0.0,
+            0,
+            1.5,
+            "\
+      2122112221212112221221221212212212222222112211222222222222221221222212222122212222211211221222222222\
+      2122222221121212222222222222212222221222212222122221222122222222222222222222222212222222222222222222\
+      2222212221222212222122221222222122222222222222121211222222212222222222122112112222212221222212222122\
+      1222222222222221122112222222122122121221221222112121222112212122112221212112221221221212212212222222\
+      1122112222222222222212212222122221222122222112112212222222222122222221121212222222222222212222221222\
+      2122221222212221222222222222222222222222122222222222222222222222212221222212222122221222222122222222\
+      2222221212112222222122222222221221121122222122212222122221221222222222222221122112222222122122121221\
+      221222112121222112212\
+    ",
+        ),
+        (
+            "rotate({})",
+            0.25,
+            0.0,
+            1,
+            1.5,
+            "\
+      2122112221212112221221221212212212222222112211222222222222221221222212222122212222211211221222222222\
+      2122222221121212222222222222212222221222212222122221222122222222222222222222222212222222222222222222\
+      2222212221222212222122221222222122222222222222121211222222212222222222122112112222212221222212222122\
+      1222222222222221122112222222122122121221221222112121222112212122112221212112221221221212212212222222\
+      1122112222222222222212212222122221222122222112112212222222222122222221121212222222222222212222221222\
+      2122221222212221222222222222222222222222122222222222222222222222212221222212222122221222222122222222\
+      2222221212112222222122222222221221121122222122212222122221221222222222222221122112222222122122121221\
+      221222112121222112212\
+    ",
+        ),
+        (
+            "rotate({})",
+            1.0,
+            0.0,
+            0,
+            0.5,
+            "\
+      1011110101001110101110111111011111011111111110111111111101111101111110111010111001010111101011110101\
+      001110101110111111011111011111111110111111111101111101111110111010111001010111101\
+    ",
+        ),
+        (
+            "rotate({})",
+            1.0,
+            0.0,
+            0,
+            2.5,
+            "\
+      3233332323223332323332333333233333233333333332333333333323333323333332333232333223232333323233332323\
+      223332323332333333233333233333333332333333333323333323333332333232333223232333323\
+    ",
+        ),
+        (
+            "rotate({})",
+            1.0,
+            0.0,
+            0,
+            3.5,
+            "\
+      4344443434334443434443444444344444344444444443444444444434444434444443444343444334343444434344443434\
+      334443434443444444344444344444444443444444444434444434444443444343444334343444434\
+    ",
+        ),
+        (
+            "rotate({})",
+            1.0,
+            0.0,
+            0,
+            6.5,
+            "\
+      7677776767667776767776777777677777677777777776777777777767777767777776777676777667676777767677776767\
+      667776767776777777677777677777777776777777777767777767777776777676777667676777767\
+    ",
+        ),
+        (
+            "rotate({}) scale(2.5)",
+            1.0,
+            0.0,
+            0,
+            1.0,
+            "\
+      3333323333333333333333333333333333333323333333333333233333333333333333333333333333333233333\
+    ",
+        ),
+        (
+            "scale(2.5) rotate({})",
+            1.0,
+            0.0,
+            0,
+            1.0,
+            "\
+      3333323333333333333333333333333333333323333333333333233333333333333333333333333333333233333\
+    ",
+        ),
+        (
+            "rotate({}) scale(1.5)",
+            1.0,
+            0.0,
+            0,
+            1.0,
+            "\
+      ?22221111122122212122122122221122222221222122122122212222222112222122122121222122111112222?\
+    ",
+        ),
+        (
+            "rotate({}) scale(2.5 1.5)",
+            1.0,
+            0.0,
+            0,
+            1.0,
+            "\
+      3333323333333333333333333333333333333323333333333333233333333333333333333333333333333233333\
+    ",
+        ),
+        (
+            "rotate({}) scale(2.5 1.5)",
+            1.0,
+            0.0,
+            1,
+            1.0,
+            "\
+      ?22221111122122112122122122212212222121222122122122212122221221222122122121122122111112222?\
+    ",
+        ),
+        (
+            "skewX({})",
+            2.5,
+            -45.0,
+            0,
+            1.5,
+            "\
+      ?22222222222222222?22222222222222222?\
+    ",
+        ),
+        (
+            "skewY({})",
+            2.5,
+            -45.0,
+            1,
+            1.5,
+            "\
+      ?22222222222222222?222222222222222222\
+    ",
+        ),
+    ];
+    let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let (mut n, mut naive) = (0, 0);
+    for &(form, step, first, axis, radius, digits) in CHROME {
+        for (k, ch) in digits.chars().enumerate() {
+            let Some(want) = ch.to_digit(10) else { continue };
+            let text = form.replace("{}", &(first + step * k as f64).to_string());
+            let span = crate::xml::lex::Span::new(0, text.len());
+            let m = crate::values::transform_attr(text.as_bytes(), span, &b).unwrap().unwrap();
+            let ms = morph_scale(&m).unwrap();
+            assert_eq!(morph_radius(radius, 1.0, f64::from(ms[axis])), want, "{text} 軸 {axis} 半径 {radius}");
+            let len = if axis == 0 { crate::math::hypot(m.a, m.b) } else { crate::math::hypot(m.c, m.d) };
+            n += 1;
+            naive += usize::from(morph_radius(radius, 1.0, len) != want);
+        }
+    }
+    assert_eq!((n, naive), (2686, 550));
+}
+
+/// [`morph_scale`]：軸に平行な変形は成分の大きさそのまま、回転だけの変形は 1 の前後 1 ulp、列の長さが f32 で 0 か有限でない
+/// 変形は None（呼び手は面の倍率を使う）。
+#[test]
+fn morph_scale_edges() {
+    let t = |a: f64, b: f64, c: f64, d: f64| Transform { a, b, c, d, e: 3.0, f: -7.0 };
+    assert_eq!(morph_scale(&t(2.5, 0.0, 0.0, -0.75)), Some([2.5, 0.75]));
+    // f32 に丸めて 0 の斜めの成分は、軸に平行（格子の分けと同じ）
+    assert_eq!(morph_scale(&t(3.0, 1e-60, -1e-60, 2.0)), Some([3.0, 2.0]));
+    assert_eq!(morph_scale(&t(0.0, 1.0, -1.0, 0.0)), Some([1.0, 1.0]));
+    assert_eq!(morph_scale(&t(0.0, 4.0, -0.5, 0.0)), Some([4.0, 0.5]));
+    for deg in [1.0, 13.0, 30.0, 45.0, 60.0, 89.0, 137.5, 200.0, 311.0] {
+        let (r, _) = rotation(deg, 1.0, 0.0, 0.0);
+        let [x, y] = morph_scale(&r).unwrap();
+        assert!((x - 1.0).abs() <= f32::EPSILON && (y - 1.0).abs() <= f32::EPSILON, "{deg}: {x} {y}");
+    }
+    // 列の長さの 2 乗が f32 であふれる・0 に潰れる・行列式が 0
+    assert_eq!(morph_scale(&t(1e30, 1e30, -1e30, 1e30)), None);
+    assert_eq!(morph_scale(&t(1e-30, 1e-30, -1e-30, 1e-30)), None);
+    assert_eq!(morph_scale(&t(1.0, 1.0, 1.0, 1.0)), None);
+    assert_eq!(morph_scale(&t(1.0, 1.0, 0.0, 0.0)), None);
 }
 
 /// 回転・拡大の写し `r`（局所 → 描く先）と逆。

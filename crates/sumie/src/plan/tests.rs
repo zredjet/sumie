@@ -23,6 +23,7 @@ mod filter_chain;
 mod filter_colors;
 mod filter_image;
 mod filter_mix;
+mod filter_morph;
 mod hairline;
 mod need;
 mod review_u1;
