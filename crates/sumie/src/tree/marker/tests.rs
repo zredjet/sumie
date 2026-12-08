@@ -115,6 +115,52 @@ fn vertices_follow_chrome() {
     assert_eq!(verts_of("M0 0A10 10 0 0 1 20 0")[0].2, -90.0);
 }
 
+/// 二等分の向きは f32 の値（Chrome 158 と同じ。入りと出の向きの f32 の値の和の半分を 1 度だけ f32 に丸める。E2a の 3 回目の
+/// レビュー）：中の頂点と閉じた部分パスの頭と尻。和の半分が f32 で表せない形（f64 のままなら別の値になる）を含む。
+#[test]
+fn bisectors_are_rounded_to_f32() {
+    let b = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &crate::cancel::Never);
+    let angles = |d: &str| -> Vec<f64> {
+        let (mut verbs, mut coords) = (crate::mem::MVec::new(&b), crate::mem::MVec::new(&b));
+        {
+            let mut w = crate::geom::PathWriter::new(&mut verbs, &mut coords);
+            crate::values::path::path_data(d.as_bytes(), &mut w, &b).unwrap();
+        }
+        let mut out = MVec::new(&b);
+        vertices(PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() }, &mut out, &b).unwrap();
+        out.as_slice().iter().map(|v| v.angle).collect()
+    };
+    let mut inexact = 0;
+    for (d, at) in [
+        ("M-7 -7L0 0L5 1", 1),
+        ("M1 -1L0 0L-3 -7", 1),
+        ("M9 0L0 0L-9 7", 1),
+        ("M4 -4L0 0L-6 -4", 1),
+        ("M35 15L32 20L37 23", 1),
+        ("M34 29L32 20L41 18", 1),
+        ("M0 0L-5 9L-5 4Z", 0),
+        ("M0 0L-8 -4L-1 -4Z", 0),
+        ("M0 0L3 -2L5 -1Z", 3),
+    ] {
+        let got = angles(d);
+        for &a in &got {
+            assert_eq!(a, f64::from(a as f32), "{d}");
+        }
+        // 入りと出の向き（f32 の値）の和の半分
+        let (ends, mid) = (angles(&d.replace('Z', "")), got[at]);
+        let exact = if at == 1 && !d.ends_with('Z') {
+            let (i, o) = (ends[0], ends[2]);
+            let i = if i - o > 180.0 || i - o <= -180.0 { i + 360.0 } else { i };
+            (i + o) / 2.0
+        } else {
+            mid
+        };
+        assert_eq!(mid, f64::from(exact as f32), "{d}");
+        inexact += usize::from(mid != exact);
+    }
+    assert!(inexact >= 2, "{inexact}");
+}
+
 /// 頂点の変形：orient の角度・auto・auto-start-reverse（始めだけ半周）と markerUnits の倍率。
 #[test]
 fn vertex_transforms() {
