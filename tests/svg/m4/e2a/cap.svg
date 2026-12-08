@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="416" viewBox="0 0 640 416">
+<!-- feMorphology の半径の頭打ち（M4 の単位 E2a。ADR-212 (1)）：プリミティブの座標系の 256 画素。枚の外の小さな四角を広げて届く所で見る（x-*・y-*）。erode-* は 560 幅の四角を削る（核は 256 で頭打ち）。枚は右下へ 256 ずつずらして並べる（枚の外の四角を根のキャンバスの内に置く：Chrome は描く中身がみな根のキャンバスの外にある入れ子の svg・素の群を、子の filter が画素を運ぶ場合でも丸ごと間引く。ADR-212 (4)）。data.rs の CAP と同じ並び -->
+<!-- x-255_0 -->
+<svg x="256" y="256" width="64" height="40"><filter id="f-x-255_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="255 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-255_0)"/></svg>
+<!-- x-255.4_0 -->
+<svg x="320" y="256" width="64" height="40"><filter id="f-x-255_4_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="255.4 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-255_4_0)"/></svg>
+<!-- x-255.5_0 -->
+<svg x="384" y="256" width="64" height="40"><filter id="f-x-255_5_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="255.5 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-255_5_0)"/></svg>
+<!-- x-256_0 -->
+<svg x="448" y="256" width="64" height="40"><filter id="f-x-256_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="256 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-256_0)"/></svg>
+<!-- x-257_0 -->
+<svg x="512" y="256" width="64" height="40"><filter id="f-x-257_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="257 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-257_0)"/></svg>
+<!-- x-300_0 -->
+<svg x="576" y="256" width="64" height="40"><filter id="f-x-300_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="300 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-300_0)"/></svg>
+<!-- x-1e6_0 -->
+<svg x="256" y="296" width="64" height="40"><filter id="f-x-1e6_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="1e6 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-1e6_0)"/></svg>
+<!-- x-1e30_0 -->
+<svg x="320" y="296" width="64" height="40"><filter id="f-x-1e30_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="1e30 0"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-1e30_0)"/></svg>
+<!-- x-300_2 -->
+<svg x="384" y="296" width="64" height="40"><filter id="f-x-300_2" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="300 2"/></filter><rect x="-250" y="4" width="4" height="14" fill="#2060a0" filter="url(#f-x-300_2)"/></svg>
+<!-- y-0_255 -->
+<svg x="448" y="296" width="64" height="40"><filter id="f-y-0_255" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="0 255"/></filter><rect x="10" y="-250" width="20" height="4" fill="#2060a0" filter="url(#f-y-0_255)"/></svg>
+<!-- y-0_256 -->
+<svg x="512" y="296" width="64" height="40"><filter id="f-y-0_256" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="0 256"/></filter><rect x="10" y="-250" width="20" height="4" fill="#2060a0" filter="url(#f-y-0_256)"/></svg>
+<!-- y-0_300 -->
+<svg x="576" y="296" width="64" height="40"><filter id="f-y-0_300" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="0 300"/></filter><rect x="10" y="-250" width="20" height="4" fill="#2060a0" filter="url(#f-y-0_300)"/></svg>
+<!-- y-2_1e6 -->
+<svg x="256" y="336" width="64" height="40"><filter id="f-y-2_1e6" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="2 1e6"/></filter><rect x="10" y="-250" width="20" height="4" fill="#2060a0" filter="url(#f-y-2_1e6)"/></svg>
+<!-- x-scale2-127 -->
+<svg x="320" y="336" width="64" height="40"><filter id="f-x-scale2-127" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="127 0"/></filter><g transform="scale(2 1)"><rect x="-125" y="4" width="2" height="14" fill="#2060a0" filter="url(#f-x-scale2-127)"/></g></svg>
+<!-- x-scale2-128 -->
+<svg x="384" y="336" width="64" height="40"><filter id="f-x-scale2-128" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="128 0"/></filter><g transform="scale(2 1)"><rect x="-125" y="4" width="2" height="14" fill="#2060a0" filter="url(#f-x-scale2-128)"/></g></svg>
+<!-- x-scale2-150 -->
+<svg x="448" y="336" width="64" height="40"><filter id="f-x-scale2-150" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="150 0"/></filter><g transform="scale(2 1)"><rect x="-125" y="4" width="2" height="14" fill="#2060a0" filter="url(#f-x-scale2-150)"/></g></svg>
+<!-- erode-250_0 -->
+<svg x="512" y="336" width="64" height="40"><filter id="f-erode-250_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="250 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-250_0)"/></svg>
+<!-- erode-255_0 -->
+<svg x="576" y="336" width="64" height="40"><filter id="f-erode-255_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="255 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-255_0)"/></svg>
+<!-- erode-256_0 -->
+<svg x="256" y="376" width="64" height="40"><filter id="f-erode-256_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="256 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-256_0)"/></svg>
+<!-- erode-257_0 -->
+<svg x="320" y="376" width="64" height="40"><filter id="f-erode-257_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="257 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-257_0)"/></svg>
+<!-- erode-279_0 -->
+<svg x="384" y="376" width="64" height="40"><filter id="f-erode-279_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="279 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-279_0)"/></svg>
+<!-- erode-279.9_0 -->
+<svg x="448" y="376" width="64" height="40"><filter id="f-erode-279_9_0" filterUnits="userSpaceOnUse" x="-400" y="-400" width="900" height="900" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="279.9 0"/></filter><rect x="-270" y="4" width="560" height="14" fill="#2060a0" filter="url(#f-erode-279_9_0)"/></svg>
+</svg>

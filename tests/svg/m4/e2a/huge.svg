@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="496" height="80" viewBox="0 0 496 80">
+<!-- feMorphology の大きな半径（M4 の単位 E2a。ADR-212 (1)）：256 画素で頭打ち。dilate（1e6）は 8 画素の四角が枚の幅いっぱいへ広がり、erode（270）は 600 幅の帯が 256 ずつ削れて 88 幅が残る（枚は右へ 256 ずらす：枚の外の中身を根のキャンバスの内に置く） -->
+<!-- dilate -->
+<svg x="256" y="0" width="120" height="80"><filter id="h-dilate" filterUnits="userSpaceOnUse" x="-40" y="-40" width="200" height="160" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius="1e6 3"/></filter><rect x="50" y="30" width="8" height="8" fill="#2060a0" filter="url(#h-dilate)"/></svg>
+<!-- erode -->
+<svg x="376" y="0" width="120" height="80"><filter id="h-erode" filterUnits="userSpaceOnUse" x="-400" y="-40" width="900" height="160" color-interpolation-filters="sRGB"><feMorphology operator="erode" radius="270 3"/></filter><rect x="-240" y="20" width="600" height="40" fill="#2060a0" filter="url(#h-erode)"/></svg>
+</svg>
