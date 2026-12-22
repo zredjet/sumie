@@ -43,7 +43,7 @@
   `crates/sumie/src/plan/tests/filter_light/data.rs` の組を 64 × 40 の升に並べたもの（`edge.svg` のうち `input-visible`・
   `input-visible-left` は、升の縁で切られると既知の差になるので `known.svg` に置く。`REACH` の空の中身と遠い中身の 7 組は、升の中では照明に
   依らない差が出るので試験だけ。`BOXES` の `nss-skew-line-1`・`nss-skew-rect-1` は、升へ動かすと箱の最後の 1 ビットが変わるので
-  試験だけ）。
+  試験だけ。`KNOWN` の `behind-frac`（面の真後ろの光）は、升の全体が違ってほかの差を隠すので試験だけ）。
   `content.svg`（よくある使い方）・`contexts.svg`（filter の並び・入れ子・pattern・mask・marker・clip の中）は 120 × 80 の別の組
 
 - `e2e/`：feTurbulence（M4 の単位 E2e。ADR-216）：`value.svg`（値：種類・周波数（片方が 0・大きなもの）・オクターブ 0〜9・種の端（負・小数・頭打ち・f32 で読む大きな整数））・`big.svg`（大きな周波数：点が f32 であふれる画素は透明、オクターブ 0 の fractalNoise は周波数に依らず灰）・`point.svg`（点：画素の中心をユーザー単位に戻して 0.5 を足す。拡大・反転・90° と 180° の回転・遠いずらし・部分領域と filter の領域の原点・viewBox・objectBoundingBox。入れ子の svg の切り抜きの下は Chrome の原点が切り抜きの箱に依るので、±1 の画素が約 170 個ある（単体の文書では画素まで同じ））・`stitch.svg`（つなぎ目：タイルは部分領域の幅と高さを f32 に丸めてから整数へ切り捨てたもの。1 未満ならつながない。拡大・反転・feTile）・`chain.svg`（続くプリミティブと色の空間：頭が `l-` は既定の linearRGB。±1、ぼかしは 2）・`local.svg`（局所の面：回転・斜め。sRGB の雑音は写しの双線形の差で最大 8、linearRGB は ±1）・`syntax.svg`（属性の文法：baseFrequency・numOctaves・seed・type・stitchTiles の既定に戻る値と透明にする値）・`content.svg`（よくある使い方：紙の粒・雲・大理石・斑点・filter の並び・入れ子・pattern と marker・mask と clip-path・つながるタイルの pattern）。`origin.svg`（層の原点：続く段が雑音の一部だけを読む feOffset・feConvolveMatrix。入れ子の svg を使わずに並べ、ずらしは画素で整数。拡大の下では、原点が 1 画素違うだけで多くの画素が変わる）。値（種の端も）・大きな周波数・点・つなぎ目・連鎖・局所の面は crates/sumie/src/plan/tests/filter_turb/data.rs と同じ並び
