@@ -1,7 +1,7 @@
 //! 書体の名前（`name`。OpenType の「name」の章）。名前で当てるのに使うのは 3 種類（ADR-219 で承認した計画の決め）：
 //!
-//! - 家の名前（ID 16。1 つもない書体は ID 1）
-//! - 太さまで入った家の名前（ID 16 のある書体の ID 1。「Avenir Next Medium」など）
+//! - 家の名前（ID 16。1 つもない書体と、その言語の ID 16 がない名前は ID 1）
+//! - 太さまで入った家の名前（同じ言語の ID 16 がある ID 1。「Avenir Next Medium」など）
 //! - PostScript の名前（ID 6）
 //!
 //! どれも、すべての言語のものを使う。全体の名前（ID 4）では当てない。読むのは UTF-16（platform 0 と 3）と Mac Roman（platform 1 の
@@ -43,7 +43,8 @@ pub(crate) struct NameEntry {
     pub(crate) kind: NameKind,
     /// 同じ家の書体をまとめる名前か（書体ごとに 1 つ。英語の家の名前、なければ最初の家の名前）
     pub(crate) main: bool,
-    pub(crate) pad: u8,
+    /// 同じ言語の ID 16 がない ID 1 か（読む間だけ使う）
+    pub(crate) alone: bool,
 }
 
 impl Plain for NameKind {}
@@ -131,8 +132,13 @@ pub(crate) fn read_names<'b>(
     let mut has_family = false;
     // 英語の名前がもう出た種類（家の名前・太さまで入った家の名前）
     let mut english = [false; 2];
+    // 今いる言語の記録の並びの終わりと、その中に ID 16 があるか
+    let mut run = (0usize, false);
     for i in 0..list.len() {
         quota.take(1)?;
+        if i >= run.0 {
+            run = language_run(&list, i, quota)?;
+        }
         let Some(r) = name_row(d, &list, i) else { continue };
         let kind = match r.id {
             16 => NameKind::Family,
@@ -162,10 +168,11 @@ pub(crate) fn read_names<'b>(
             *seen = *seen || main;
         }
         let new = tail(text.as_slice(), at).unwrap_or(&[]);
+        let alone = kind == NameKind::Legacy && !run.1;
         if let Some(k) = known(base, kind, new, text.as_slice(), entries, quota)? {
             text.truncate(at);
             if let Some(e) = entries.get_mut(k) {
-                e.main = e.main || main;
+                (e.main, e.alone) = (e.main || main, e.alone || alone);
             }
             continue;
         }
@@ -175,11 +182,24 @@ pub(crate) fn read_names<'b>(
         has_family = has_family || kind == NameKind::Family;
         let place = |n: usize| u32::try_from(n).map_err(|_| quota.budget().too_large());
         let len = text.len().saturating_sub(at);
-        entries.push(NameEntry { at: place(at)?, len: place(len)?, face, kind, main, pad: 0 })?;
+        entries.push(NameEntry { at: place(at)?, len: place(len)?, face, kind, main, alone })?;
     }
     settle(base, has_family, text.as_slice(), entries, quota)?;
     let [new, old] = styles;
     Ok(new.or(old).unwrap_or_default())
+}
+
+/// `i` 番目から続く、同じ言語（platform・符号化・言語）の記録の終わりと、その中に ID 16 があるか。記録は、この順（と ID の順）に並ぶ
+/// 決まり。守らない表では、続きの中だけで決める。
+fn language_run(list: &Records<'_>, i: usize, quota: &mut Quota<'_>) -> Result<(usize, bool), Stop> {
+    let language = |k: usize| list.get(k).and_then(|r| r.get(..6));
+    let (mut end, mut found) = (i, false);
+    while end < list.len() && language(end) == language(i) {
+        quota.take(1)?;
+        found = found || list.get(end).and_then(|r| u16_at(r, 6)) == Some(16);
+        end = end.saturating_add(1);
+    }
+    Ok((end, found))
 }
 
 /// `new` と同じ、この書体（`base` から後ろ）の種類 `kind` の名前の位置。比べる 1 組も歩に数える（同じ名前を何万回も指す表で、手間が
@@ -203,8 +223,8 @@ fn known(
     Ok(None)
 }
 
-/// 書体の名前をすべて読んだあとの直し：ID 16 がなければ ID 1 を家の名前にし、あれば家の名前と同じ ID 1 を外す。まとめる名前を
-/// 1 つに決める。
+/// 書体の名前をすべて読んだあとの直し：まとめる名前を 1 つに決める。ID 16 がなければ ID 1 をすべて家の名前にし、あれば、同じ言語に
+/// ID 16 のない ID 1 だけを家の名前にする。家の名前と同じ ID 1 は外す。
 fn settle(
     base: usize,
     has_family: bool,
@@ -212,29 +232,32 @@ fn settle(
     entries: &mut MVec<'_, NameEntry>,
     quota: &mut Quota<'_>,
 ) -> Result<(), Stop> {
+    // まとめる名前：英語の家の名前の最初、なければ家の名前の最初（ID 16 があれば、ID 1 からは選ばない）
+    let from = if has_family { NameKind::Family } else { NameKind::Legacy };
+    let own = entries.as_mut_slice().get_mut(base..).unwrap_or(&mut []);
+    let english = own.iter().position(|e| e.kind == from && e.main);
+    let main = english.or_else(|| own.iter().position(|e| e.kind == from));
+    for (i, e) in own.iter_mut().enumerate() {
+        e.main = Some(i) == main;
+    }
     let mut keep = base;
     for i in base..entries.len() {
         let Some(mut e) = entries.get(i).copied() else { break };
         if e.kind == NameKind::Legacy {
-            if !has_family {
-                e.kind = NameKind::Family;
-            } else if known(base, NameKind::Family, e.text(text), text, entries, quota)?.is_some() {
+            if has_family && known(base, NameKind::Family, e.text(text), text, entries, quota)?.is_some() {
                 continue;
             }
+            if !has_family || e.alone {
+                e.kind = NameKind::Family;
+            }
         }
+        e.alone = false;
         if let Some(to) = entries.get_mut(keep) {
             *to = e;
         }
         keep = keep.saturating_add(1);
     }
     entries.truncate(keep);
-    // まとめる名前：英語の家の名前の最初、なければ家の名前の最初
-    let own = entries.as_mut_slice().get_mut(base..).unwrap_or(&mut []);
-    let english = own.iter().position(|e| e.kind == NameKind::Family && e.main);
-    let main = english.or_else(|| own.iter().position(|e| e.kind == NameKind::Family));
-    for (i, e) in own.iter_mut().enumerate() {
-        e.main = Some(i) == main;
-    }
     Ok(())
 }
 

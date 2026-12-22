@@ -187,6 +187,31 @@ fn postscript_names_are_reselected_only_when_needed() {
     assert_eq!(choose(&alone, "Alone", &upright(700)), Some(0));
 }
 
+/// PostScript の名前で当てた可変の書体は、軸を当てる前の姿で見る（`STIXTwoText-Italic` に太字の立体を求めれば、同じ家の立体）。
+#[test]
+fn postscript_names_point_at_the_default_instance() {
+    let of = |style: &str, axes: &[([u8; 4], [f64; 3])]| {
+        let records = [english(1, "Alpha"), english(2, style), english(6, &format!("Alpha-{style}"))];
+        variable(axes).table(b"name", name(&records))
+    };
+    let axes = [(*b"wght", [400.0, 400.0, 700.0]), (*b"wdth", [75.0, 100.0, 125.0])];
+    let s = set(&[of("Regular", &axes), of("Italic", &axes)]);
+    let at = |n: &str, w: Want| choose(&s, n, &w);
+    assert_eq!((at("Alpha-Italic", upright(400)), at("Alpha-Italic", upright(599))), (Some(1), Some(1)));
+    assert_eq!(
+        (at("Alpha-Italic", upright(700)), at("Alpha-Italic", want(700, 100.0, Lean::Forward))),
+        (Some(0), Some(1))
+    );
+    // 幅も同じ。立体の名前に傾きを求めても、傾きの軸でなく家の斜体を先に使う
+    assert_eq!(
+        (at("Alpha-Italic", want(400, 80.0, Lean::Upright)), at("Alpha-Italic", want(400, 120.0, Lean::Upright))),
+        (Some(0), Some(0))
+    );
+    let leaning = set(&[of("Regular", &[(*b"slnt", [-10.0, 0.0, 0.0])]), of("Italic", &axes)]);
+    assert_eq!(choose(&leaning, "Alpha-Regular", &want(400, 100.0, Lean::Forward)), Some(0));
+    assert_eq!(choose(&leaning, "Alpha-Regular", &want(700, 100.0, Lean::Forward)), Some(1));
+}
+
 /// 太字の書体と斜体の書体の見分け方：印か太さ 600 以上。14 書体は PostScript の名前の表が先（旗も太さも見ない）。
 #[test]
 fn bold_and_sloped_faces() {
@@ -291,8 +316,8 @@ fn wants_are_fixed_point() {
     assert_eq!(of(500.5, 1e300, Slope::Oblique(90.0)).weight, 500 * ONE + ONE / 2);
 }
 
-/// 総称の名前（Chrome と同じ）：引用符のない名前は大文字と小文字を区別しない。`system-ui` と `BlinkMacSystemFont` は引用符つきでも
-/// 効き、`BlinkMacSystemFont` だけは大文字と小文字を区別する。
+/// 総称の名前（Chrome と同じ）：大文字と小文字は区別しない。`system-ui` と `BlinkMacSystemFont` は引用符つきでも効き、
+/// `BlinkMacSystemFont` だけは大文字と小文字を区別する。
 #[test]
 fn generic_names() {
     use Generic::{Cursive, Fantasy, Monospace, SansSerif, Serif, SystemUi};
@@ -304,9 +329,11 @@ fn generic_names() {
         ("monospace", false, Some(Monospace)),
         ("SYSTEM-UI", false, Some(SystemUi)),
         ("system-ui", true, Some(SystemUi)),
+        ("SYSTEM-ui", true, Some(SystemUi)),
         ("BlinkMacSystemFont", false, Some(SystemUi)),
         ("BlinkMacSystemFont", true, Some(SystemUi)),
         ("blinkmacsystemfont", false, None),
+        ("BLINKMACSYSTEMFONT", true, None),
         ("serif", true, None),
         ("-apple-system", false, None),
         ("ui-serif", false, None),

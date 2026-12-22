@@ -1,10 +1,10 @@
 //! 書体の選び方：総称と名前の並び・名前の当て方・家の中の照合・太字の書体と斜体の書体の見分け方。字ごとの代わりの書体は
 //! [`super::fallback`]。
 //!
-//! - 名前は、家の名前（ID 16、なければ 1）・太さまで入った家の名前（ID 16 のある書体の ID 1）・PostScript の名前（ID 6）の順に当てる。
+//! - 名前は、家の名前（ID 16、なければ 1）・太さまで入った家の名前（同じ言語の ID 16 がある ID 1）・PostScript の名前（ID 6）の順に当てる。
 //!   全体の名前（ID 4）では当てない
 //! - PostScript の名前で当たった書体は、そのまま使う。太字（600 以上）・斜体・狭い幅・広い幅を求められて、その書体がそうでないときだけ、
-//!   同じ家から選び直す
+//!   同じ家から選び直す（可変の書体は、軸を当てる前の姿で見る）
 //! - 家の中は CSS Fonts の照合（幅 → 傾き → 太さ）。可変の書体は軸の範囲で照らす。どれも同じなら、太字の書体でない方 → 様式の名前が
 //!   `Regular` か `Italic` の方 → 渡した順で先の方
 //! - 太さは `OS/2` の値のまま照らす（太字の印では補わない。[`super::metrics`]）
@@ -130,13 +130,32 @@ pub(crate) fn weight_axis_is_css(r: &AxisRange) -> bool {
 fn width_range(m: &Metrics) -> (i32, i32) {
     match m.axis(RegisteredAxis::Width).filter(|r| r.min >= ONE) {
         Some(r) => (r.min, r.max),
-        // 0.1% の単位（多くて 2000）なので、あふれない
-        None => {
-            let w = (i64::from(m.stretch) << 16) / 10;
-            let w = i32::try_from(w).unwrap_or(NORMAL_WIDTH);
-            (w, w)
-        }
+        None => (static_width(m), static_width(m)),
     }
+}
+
+/// 軸を当てる前の幅（%。16.16）。元は 0.1% の単位（多くて 2000）なので、あふれない。
+fn static_width(m: &Metrics) -> i32 {
+    i32::try_from((i64::from(m.stretch) << 16) / 10).unwrap_or(NORMAL_WIDTH)
+}
+
+/// 軸を当てる前の太さ（16.16）。
+fn static_weight(m: &Metrics) -> i32 {
+    i32::from(m.weight).saturating_mul(ONE)
+}
+
+/// 太さ `weight`（16.16）で描くとき、太字の書体か：例外の表 → 太さが 600 以上か、太字の印（旗か様式の名前）。
+fn is_bold(m: &Metrics, weight: i32) -> bool {
+    match m.exception {
+        Exception::Bold => true,
+        Exception::NotBold => false,
+        Exception::NotSloped | Exception::None => weight >= BOLD || m.bold,
+    }
+}
+
+/// 斜体の書体か：例外の表 → 傾きの印（旗か様式の名前）。
+fn is_sloped(m: &Metrics) -> bool {
+    m.sloped && m.exception != Exception::NotSloped
 }
 
 /// 書体の太さの範囲（16.16）。
@@ -147,10 +166,7 @@ fn weight_range(m: &Metrics, want: i32) -> (i32, i32) {
             let w = nearest_step(want);
             (w, w)
         }
-        None => {
-            let w = i32::from(m.weight).saturating_mul(ONE);
-            (w, w)
-        }
+        None => (static_weight(m), static_weight(m)),
     }
 }
 
@@ -165,11 +181,8 @@ fn nearest_step(want: i32) -> i32 {
     best
 }
 
-/// 書体が、求めた値に対してどうなるか。**太字の書体・斜体の書体の見分け方は、ここだけに置く**（選び直し・傾きの照らし・同点の決め・
-/// 合成のすべてが使う）：
-///
-/// - 太字の書体：例外の表 → 太さ（可変は軸を当てたあと）が 600 以上か、太字の印（旗か様式の名前）
-/// - 斜体の書体：例外の表 → 傾きの印（旗か様式の名前）
+/// 書体が、求めた値に対してどうなるか（傾きの照らし・同点の決め・合成が使う）。太字の書体・斜体の書体の見分け方は [`is_bold`]・[`is_sloped`]
+/// だけに置き、太さは、可変の書体なら軸を当てたあとで見る。
 pub(crate) fn face_style(m: &Metrics, want: &Want) -> FaceStyle {
     let axis = m.axis(RegisteredAxis::Weight);
     let (min, max) = weight_range(m, want.weight);
@@ -189,12 +202,8 @@ pub(crate) fn face_style(m: &Metrics, want: &Want) -> FaceStyle {
             Some(_) => (STEPS[0]..=STEPS[3]).contains(&want.weight),
             None => false,
         },
-        bold: match m.exception {
-            Exception::Bold => true,
-            Exception::NotBold => false,
-            Exception::NotSloped | Exception::None => weight >= BOLD || m.bold,
-        },
-        sloped: m.sloped && m.exception != Exception::NotSloped,
+        bold: is_bold(m, weight),
+        sloped: is_sloped(m),
         slant_axis: slnt.is_some() || ital.is_some(),
         slants,
     }
@@ -264,14 +273,14 @@ impl Rank {
     }
 }
 
-/// PostScript の名前で当たった書体を、そのまま使ってよいか（求めた太字・斜体・狭い幅・広い幅を満たすか）。
+/// PostScript の名前で当たった書体を、そのまま使ってよいか（求めた太字・斜体・狭い幅・広い幅を満たすか）。可変の書体の名前は既定の実体を
+/// 指すので、軸は当てずに見る（Chrome と同じ）。選び直しても、家の中の照合は軸を当てて見るので、たいていは同じ書体に戻る。
 fn satisfies(m: &Metrics, want: &Want) -> bool {
-    let style = face_style(m, want);
-    let (narrow, wide) = width_range(m);
-    (want.weight < BOLD || style.bold)
-        && (want.lean == Lean::Upright || style.sloped || style.slants)
-        && (want.stretch >= NORMAL_WIDTH || narrow < NORMAL_WIDTH)
-        && (want.stretch <= NORMAL_WIDTH || wide > NORMAL_WIDTH)
+    let width = static_width(m);
+    (want.weight < BOLD || is_bold(m, static_weight(m)))
+        && (want.lean == Lean::Upright || is_sloped(m))
+        && (want.stretch >= NORMAL_WIDTH || width < NORMAL_WIDTH)
+        && (want.stretch <= NORMAL_WIDTH || width > NORMAL_WIDTH)
 }
 
 /// 総称の書体の名前。
@@ -287,10 +296,11 @@ pub(crate) enum Generic {
 }
 
 /// `font-family` の名前 1 つ（escape を解き、引用符のない名前は空白を 1 つにまとめたもの）が総称か。引用符つきの名前は総称でないが、
-/// `system-ui` と `BlinkMacSystemFont` は引用符があっても効く（Chrome と同じ）。言語では替えない。
+/// `system-ui`（大文字と小文字は同じ）と `BlinkMacSystemFont`（書いたままの形だけ）は引用符があっても効く（Chrome と同じ）。言語では
+/// 替えない。
 #[allow(dead_code, reason = "S が `font-family` の名前を見分ける")]
 pub(crate) fn generic(name: &[u8], quoted: bool) -> Option<Generic> {
-    if name == b"BlinkMacSystemFont" || name == b"system-ui" {
+    if name == b"BlinkMacSystemFont" || name.eq_ignore_ascii_case(b"system-ui") {
         return Some(Generic::SystemUi);
     }
     if quoted {
@@ -303,7 +313,6 @@ pub(crate) fn generic(name: &[u8], quoted: bool) -> Option<Generic> {
         () if is(b"cursive") => Generic::Cursive,
         () if is(b"fantasy") => Generic::Fantasy,
         () if is(b"monospace") => Generic::Monospace,
-        () if is(b"system-ui") => Generic::SystemUi,
         () => return None,
     })
 }

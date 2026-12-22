@@ -3253,13 +3253,27 @@ fn run_font_set<'b>(
         if row.map(|(kind, name, _)| (kind, name)) != main.map(|_| (NameKind::Family, name.as_slice())) {
             return Ok(Check::Violation("まとめる家の名前が、読み直したものと違う"));
         }
+        // 今の言語の並びに ID 16 があるか（並びの頭で 1 度だけ見る）
+        let mut typographic = false;
         for i in 0..naive_name_count(file, r.index) {
+            let language = |i: u64| naive_language(file, r.index, i);
+            if i.checked_sub(1).is_none_or(|before| language(before) != language(i)) {
+                typographic = naive_typographic(file, r.index, i);
+            }
             let kind = match naive_name(file, r.index, i, &mut name)? {
                 Some(16) => NameKind::Family,
                 Some(1) if !has_family => NameKind::Family,
-                // 家の名前と同じなら、家の名前だけに入る
-                Some(1) if set.named(budget, NameKind::Family, name.as_slice())?.contains(&number(k)) => continue,
-                Some(1) => NameKind::Legacy,
+                // 家の名前と同じなら、家の名前だけに入る。同じ言語に ID 16 のないものは、家の名前になる
+                Some(1) => {
+                    let family = set.named(budget, NameKind::Family, name.as_slice())?.contains(&number(k));
+                    if !typographic && !family {
+                        return Ok(Check::Violation("ID 16 のない言語の ID 1 が、家の名前にない"));
+                    }
+                    if family {
+                        continue;
+                    }
+                    NameKind::Legacy
+                }
                 Some(6) => NameKind::Postscript,
                 _ => continue,
             };
@@ -3351,6 +3365,20 @@ fn naive_english(file: &[u8], index: u32, i: u64) -> bool {
     let row = lo.saturating_add(6).saturating_add(i.saturating_mul(12));
     let n = |k: u64| naive_num(file, hi, row.saturating_add(k), 2);
     matches!((n(0), n(4)), (Some(3), Some(0x409)) | (Some(0 | 1), Some(0)))
+}
+
+/// `name` の `i` 番目の記録の言語（platform・符号化・言語をつないだ数）。
+fn naive_language(file: &[u8], index: u32, i: u64) -> Option<u64> {
+    let (lo, hi) = naive_table(file, index, b"name")?;
+    naive_num(file, hi, lo.saturating_add(6).saturating_add(i.saturating_mul(12)), 6)
+}
+
+/// `name` の `i` 番目の記録から続く、同じ言語の記録の中に、ID 16 があるか（文字が読めなくてもよい）。
+fn naive_typographic(file: &[u8], index: u32, i: u64) -> bool {
+    let Some((lo, hi)) = naive_table(file, index, b"name") else { return false };
+    let id = |k: u64| naive_num(file, hi, lo.saturating_add(12).saturating_add(k.saturating_mul(12)), 2);
+    let own = naive_language(file, index, i);
+    (i..naive_name_count(file, index)).take_while(|&k| naive_language(file, index, k) == own).any(|k| id(k) == Some(16))
 }
 
 /// `name` の `i` 番目の記録の文字を、小文字の UTF-8 で `out` に書く。使わない ID か読めない名前なら `None`。
@@ -4141,6 +4169,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
 
     /// 名前 `name` の書体の組を足す（代わりの並びでは、使える書体だけ）。
     fn add_name(&mut self, name: &[u8], substitute: bool) -> Result<(), Error> {
+        use crate::font::metrics::Exception;
         use crate::font::name::NameKind;
         let set = self.set;
         let find = |kind| set.names().find(|n| n.0 == kind && n.1.eq_ignore_ascii_case(name)).map(|n| n.2);
@@ -4148,11 +4177,16 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         if faces.is_empty() {
             let Some(named) = find(NameKind::Postscript).and_then(|f| f.get(..1)) else { return Ok(()) };
             let m = self.metrics(named.first().map_or(0, |f| f.0));
-            let style = self.style(&m);
-            let enough = (self.weight < 600.0 || style.0)
-                && (self.lean == 0 || style.1)
-                && !(self.stretch < 100.0 && self.widths(&m).0 >= 100.0)
-                && !(self.stretch > 100.0 && self.widths(&m).1 <= 100.0);
+            // 名前が指すのは既定の実体なので、軸は見ない
+            let bold = match m.exception {
+                Exception::Bold => true,
+                Exception::NotBold => false,
+                Exception::NotSloped | Exception::None => m.bold || m.weight >= 600,
+            };
+            let enough = (self.weight < 600.0 || bold)
+                && (self.lean == 0 || m.sloped && m.exception != Exception::NotSloped)
+                && !(self.stretch < 100.0 && m.stretch >= 1000)
+                && !(self.stretch > 100.0 && m.stretch <= 1000);
             let family = named.first().map_or(&[][..], |&f| set.family(f));
             faces = if enough || family.is_empty() { named } else { family };
         }

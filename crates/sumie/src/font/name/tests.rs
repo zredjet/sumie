@@ -24,7 +24,7 @@ fn read(d: &[u8]) -> Result<Got, Stop> {
     let (mut quota, mut text, mut entries) = (Quota::new(&b), MVec::new(&b), MVec::new(&b));
     // 前の書体の名前が並びにあっても、混ざらない
     text.append_slice(b"before").unwrap();
-    let before = NameEntry { at: 0, len: 6, face: 3, kind: NameKind::Family, main: true, pad: 0 };
+    let before = NameEntry { at: 0, len: 6, face: 3, kind: NameKind::Family, main: true, alone: false };
     entries.push(before).unwrap();
     let style = read_names(d, 7, &mut quota, &mut text, &mut entries)?;
     assert_eq!(entries.as_slice()[0], before);
@@ -68,6 +68,31 @@ fn three_kinds() {
     assert_eq!(got, owned(&want));
     let got = names(&[english(1, "Arial"), english(6, "ArialMT"), english(1, "Arial")]);
     assert_eq!(got, owned(&[(Family, "arial", true), (Postscript, "arialmt", false)]));
+}
+
+/// ID 16 があるかは言語ごとに見る：同じ言語に ID 16 のない ID 1 は、その言語の家の名前（ヒンディー語の `मुक्ता`。Regular と Bold は
+/// ID 1 だけ、ほかの太さは ID 16 を持つ）。
+#[test]
+fn family_is_decided_for_each_language() {
+    let hi = |id, s: &str| (3, 1, 0x439, id, utf16(s));
+    let regular = [english(1, "Mukta X"), english(16, "Mukta"), hi(1, "मुक्ता")];
+    let want = [(Legacy, "mukta x", false), (Family, "mukta", true), (Family, "मुक्ता", false)];
+    assert_eq!(names(&regular), owned(&want));
+    let medium = [hi(1, "मुक्ता मीडियम"), hi(16, "मुक्ता"), english(16, "Mukta")];
+    let want = [(Legacy, "मुक्ता मीडियम", false), (Family, "मुक्ता", false), (Family, "mukta", true)];
+    assert_eq!(names(&medium), owned(&want));
+    // platform と符号化が違えば、別の並び。Mac の英語の ID 1 が先にあっても、まとめる名前は ID 16 から選ぶ
+    let mac = [(1, 0, 0, 1, b"Next Demi".to_vec()), english(1, "Next Demi Bold"), english(16, "Next")];
+    let want = [(Family, "next demi", false), (Legacy, "next demi bold", false), (Family, "next", true)];
+    assert_eq!(names(&mac), owned(&want));
+    // 同じ名前が、ID 16 のある言語とない言語の両方にあれば、家の名前（どちらが先でも）
+    for r in [[english(1, "A"), english(16, "F"), hi(1, "a")], [hi(1, "a"), english(1, "A"), english(16, "F")]] {
+        assert_eq!(names(&r).iter().filter(|n| n.1 == "a").map(|n| (n.0, n.2)).collect::<Vec<_>>(), [(Family, false)]);
+    }
+    // 家の名前と同じなら外す。ID 16 の文字が読めないだけなら、ある言語とみる
+    assert_eq!(names(&[english(1, "F"), english(16, "F"), hi(1, "F")]), owned(&[(Family, "f", true)]));
+    let broken = [hi(1, "細"), (3, 1, 0x439, 16, vec![0xd8, 0]), english(16, "F")];
+    assert_eq!(names(&broken), owned(&[(Legacy, "細", false), (Family, "f", true)]));
 }
 
 /// まとめる名前は、英語の家の名前の最初。なければ最初の家の名前。
@@ -174,10 +199,10 @@ fn one_style_name_is_paid() {
         b.work() - before
     };
     let one = work(&[english(2, "Bold")]);
-    // 記録 1 歩と、2 バイトの文字 4 つ（ほかに、置き場に書く分）
-    assert!(one >= (1 + 4) * crate::cost::INDEX_STEP, "{one}");
+    // 記録 2 歩と、2 バイトの文字 4 つ（ほかに、置き場に書く分）
+    assert!(one >= (2 + 4) * crate::cost::INDEX_STEP, "{one}");
     let more = [english(2, "Bold"), english(2, &"x".repeat(2000)), (3, 1, 0x411, 17, utf16(&"x".repeat(2000)))];
-    assert_eq!(work(&more), one + 2 * crate::cost::INDEX_STEP);
+    assert_eq!(work(&more), one + 2 * 2 * crate::cost::INDEX_STEP);
 }
 
 /// 名前の頭打ち：書体ごとの数と、1 つの長さ。使わない ID の名前は、長くても数えない。

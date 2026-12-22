@@ -501,14 +501,14 @@ fn pays_for_every_character_with_pictures() {
     assert_eq!(same(sbix(glyphs, &[vec![], vec![]])) - same(sbix(glyphs, &[])), 2 * cost::INDEX_STEP);
 }
 
-/// 名前の払い：記録ごとに 1 歩、読む文字 2 バイトごとに 1 歩、比べる名前ごとに 1 歩と 64 バイトごとに 1 歩。
+/// 名前の払い：記録ごとに 2 歩（同じ言語の続きを見る分と、読む分）、読む文字 2 バイトごとに 1 歩、比べる名前ごとに 1 歩と 64 バイトごとに 1 歩。
 #[test]
 fn pays_for_every_name() {
     let font = |r: &[NameRecord]| named_font("A", "Regular", 400).table(b"name", name(r));
     let base = work_of(&font(&[]));
     // 使わない名前は、記録だけ
     let unused: Vec<_> = (0..500).map(|_| english(4, "まったく使わない名前")).collect();
-    assert_eq!(work_of(&font(&unused)) - base, 500 * cost::INDEX_STEP);
+    assert_eq!(work_of(&font(&unused)) - base, 500 * 2 * cost::INDEX_STEP);
     // 様式の名前は、記録と、最初の 1 つの文字（ほかに、置き場に書く分）
     let long = vec![b'q'; 1000];
     let styles: Vec<_> = (0..60).map(|_| (1, 0, 0, 2, long.clone())).collect();
