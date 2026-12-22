@@ -36,7 +36,7 @@
 //!
 //! - 照明（feDiffuseLighting・feSpecularLighting。M4 の単位 E2d。[`light`]）：足場だけ（まだ描かない）
 //!
-//! - feTurbulence（M4 の単位 E2e。[`turb`]）：足場だけ（まだ描かない）
+//! - feTurbulence（M4 の単位 E2e。[`turb`]）：入りを読まずに、画素の中心をユーザー単位に戻した点の Perlin の雑音を作る
 
 use crate::budget::Budget;
 use crate::cost;

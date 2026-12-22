@@ -94,8 +94,8 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix、E2e：feTurbulence。E2 で
-/// 足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix。E2 で足す）。ほかを
+/// 含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     match kind {
         P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
