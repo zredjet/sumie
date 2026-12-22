@@ -7,8 +7,8 @@
 //! - 入力：決まった文と、書体が持つ字の乱数の並び（種つき）。前の段（正規化・記号と見えない字の扱い・字のまとまり・向き。単位 H）の
 //!   かからない字だけ。既定の feature のほかに、カーニングなし・合字なし・小型の大文字と旧式の数字と、[`TAGS`] から乱数で選んだ
 //!   `--sets` 個の組でも組む。書体に `ltag` があれば、その言語でも組む
-//! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並びも、字ごとのまとまり
-//!   （`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` のある書体だけ。ほかの書体の記号の置き方は H）
+//! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並び（記号はときどき 2 つ以上続く）も、字ごとの
+//!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` のある書体だけ。ほかの書体の記号の置き方は H）
 //! - `trak` だけの書体（SF など。`GSUB` がある）は、合字のない 1 字の並びで、大きさを変えて送りだけを見る
 //! - 書体に OpenType の表もあるときは、AAT の表で組む分だけを比べる：置き換えは `morx` があるか、`GSUB` がないとき。位置は `kerx` があるか、
 //!   `GPOS` がなく、`kern` が Apple の形か、ないとき
@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef, GlyphId16, MetadataProvider as _, Tag};
 use sumie::fuzzing::{
-    AatInput, Check, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_normalize,
+    AatInput, Check, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_describe, unicode_normalize,
 };
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
@@ -39,7 +39,7 @@ use crate::inject::face_count;
 use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
 use crate::shape_diff::{Engine, Face, Harfrust, HbShape, Input, Shaped, hb_shape};
 
-/// 許す違い：書体のファイルと番号・種類・理由。
+/// 許す違い：書体のファイルと番号・種類・理由。違ってよいのは、GDEF の記号の字形の送りとずれだけ（[`marks_only`]）。
 const KNOWN: &[(&str, &str, &str)] =
     &[("InaiMathi-MN.ttc#1", "送り", "結合の記号でない字の、記号の字形（GDEF）の送りを決めるのは H")];
 
@@ -60,15 +60,18 @@ const TAGS: &str = "aalt afrc c2pc c2sc calt case clig cpsp cswh dlig expt frac 
 /// 求める feature の組。
 type Set = &'static [(&'static str, u32)];
 
-/// 書体の表の、めずらしい所に当たる入力：書体のファイル・字・求める feature。
+/// 書体の表の、めずらしい所に当たる入力：書体のファイル・字・求める feature。当たった数を [`report`] が出す（ファイルか字がなければ減る）。
 const CASES: &[(&str, &str, Set)] = &[
     // `kern` に、同じ対が 2 つずつある
     ("Hoefler Text.ttc", "w\u{fe60} y\u{fe60} v\u{fe60}", &[("smcp", 1)]),
     // `feat` の設定の並びが表の外
     ("Devanagari Sangam MN.ttc", "क्ष त्र ज्ञ श्र 123", &[("pnum", 1)]),
     ("Gujarati Sangam MN.ttc", "ક્ષ ત્ર જ્ઞ શ્ર 123", &[("pnum", 1)]),
-    // `aalt` を 2 度
+    // `aalt` を 2 度・値が 16 ビットに入らない
     ("DevanagariMT.ttc", "क ख ग अ आ झ ण", &[("aalt", 1), ("aalt", 2)]),
+    ("DevanagariMT.ttc", "क ख ग अ आ झ ण", &[("aalt", 1), ("aalt", 70_000)]),
+    // 合字の部品の番号が、副表の外（後ろの副表の中身）を指す
+    ("Thonburi.ttc", "\u{e2c}\u{e36}\u{e4c} \u{e2c}\u{e36}\u{e4d} \u{e2c}\u{e36}\u{e34}", &[]),
 ];
 
 /// `trak` だけの書体で、字に付ける記号（分解も合成もしない組になる字は `n`）。
@@ -97,6 +100,8 @@ struct Tally {
     /// `trak` の量の丸めだけが違うもの（[`rounding`]）
     rounding: usize,
     known: BTreeMap<String, usize>,
+    /// 組んだ [`CASES`] の数
+    cases: usize,
     bad: Vec<String>,
     /// 歩数・1 字あたりの歩数（×1000）・まとまりの字形の数の最大と、その書体と字
     most: [(u64, String); 3],
@@ -111,6 +116,7 @@ impl Tally {
         self.rust_faces.extend(other.rust_faces);
         self.rust_panics += other.rust_panics;
         self.rounding += other.rounding;
+        self.cases += other.cases;
         self.bad.extend(other.bad);
         for (k, n) in other.rust_only {
             *self.rust_only.entry(k).or_default() += n;
@@ -250,23 +256,34 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             (Some(_), _) if !job.whole && at_half(aat_tracking(&set, no, point_size)) && rounding(&got, hb) => {
                 out.rounding += 1;
             }
-            (Some(kind), _) => match KNOWN.iter().find(|k| k.0 == job.name && k.1 == kind) {
-                Some(k) => *out.known.entry(format!("{}・{kind}：{}", k.0, k.2)).or_default() += 1,
-                None => out.bad.push(
-                    Line::new()
-                        .str("face", job.name.as_str())
-                        .str("kind", kind)
-                        .str("text", input.text.as_str())
-                        .str("features", format!("{:?} {} {:?}", input.features, input.lang, input.point_size))
-                        .str("hb", describe(hb))
-                        .str("harfrust", describe(rust))
-                        .str("sumie", describe(&got))
-                        .to_json(),
-                ),
-            },
+            (Some(kind), _) => {
+                match KNOWN.iter().find(|k| k.0 == job.name && k.1 == kind && marks_only(&got, hb, &classes)) {
+                    Some(k) => *out.known.entry(format!("{}・{kind}：{}", k.0, k.2)).or_default() += 1,
+                    None => out.bad.push(
+                        Line::new()
+                            .str("face", job.name.as_str())
+                            .str("kind", kind)
+                            .str("text", input.text.as_str())
+                            .str("features", format!("{:?} {} {:?}", input.features, input.lang, input.point_size))
+                            .str("hb", describe(hb))
+                            .str("harfrust", describe(rust))
+                            .str("sumie", describe(&got))
+                            .to_json(),
+                    ),
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// 送りの違いが、GDEF の記号の字形だけにあり、ほかは同じか。
+fn marks_only(a: &[Shaped], b: &[Shaped], classes: &[u8]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let mark = classes.get(a.glyph as usize) == Some(&3);
+            (a.glyph, a.cluster) == (b.glyph, b.cluster) && (mark || (a.advance, a.offset) == (b.advance, b.offset))
+        })
 }
 
 /// `trak` の量が、丸めの境目（.5）のすぐそばか。
@@ -313,6 +330,29 @@ fn places_marks(font: &FontRef<'_>) -> bool {
     list.feature_records().iter().any(|r| [b"mark", b"mkmk"].iter().any(|t| r.feature_tag() == Tag::new(t)))
 }
 
+/// 字の、正準の結合のクラス。
+fn combining_class(c: char) -> u8 {
+    let (mut k, mut v) = (0, 0);
+    unicode_describe(c, &mut |b| {
+        if k == 1 {
+            v = b[0];
+        }
+        k += 1;
+    });
+    v
+}
+
+/// HarfBuzz が並べ替えないと分かっている並びか。HarfBuzz は、正準の順でなく、クラスを自前の番号に写した順に並べる（例：テルグ文字の
+/// U+0C4D・U+0C55 は入れ替わる。正規化は H）。写さないのは 200 からのクラス（チベット文字の U+0FC6 を除く）で、タイ文字の 103・107 は写しても
+/// 順が変わらない。
+fn keeps_order(text: &[char]) -> bool {
+    let known = |c: char, class: u8| matches!(class, 103 | 107 | 200..) && c != '\u{fc6}';
+    text.windows(2).all(|w| {
+        let (a, b) = (combining_class(w[0]), combining_class(w[1]));
+        a == 0 || b == 0 || a == b || known(w[0], a) && known(w[1], b)
+    })
+}
+
 /// 「字＋記号」の乱数の並び（記号のない書体なら空）。正規化で変わる並びは捨てる。
 fn marked(rng: &mut ChaCha, chars: &[char], marks: &[char], count: u64) -> Vec<String> {
     let mut out = Vec::new();
@@ -325,7 +365,8 @@ fn marked(rng: &mut ChaCha, chars: &[char], marks: &[char], count: u64) -> Vec<S
         let mut text: Vec<char> = Vec::new();
         for _ in 0..rng.range(1, 5) {
             text.extend(rng.pick(near));
-            if !text.is_empty() && rng.chance(2, 3) {
+            // 記号は、ときどき続けて 2 つ以上（ふつうは続かない組が、書体の表の外を読ませる）
+            while !text.is_empty() && rng.chance(1, 2) {
                 text.extend(rng.pick(&close));
             }
         }
@@ -333,7 +374,7 @@ fn marked(rng: &mut ChaCha, chars: &[char], marks: &[char], count: u64) -> Vec<S
             let mut v = Vec::new();
             unicode_normalize(&text, compose, &mut |c| v.push(c)).is_ok() && v == text
         };
-        if !text.is_empty() && same(false) && same(true) {
+        if !text.is_empty() && same(false) && same(true) && keeps_order(&text) {
             out.push(text.iter().collect());
         }
     }
@@ -397,9 +438,12 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             let set = random_set(&mut rng, &tags);
             inputs.extend(words.iter().take(16).map(|w| input(w.clone(), &set, Some(SIZE))));
         }
-        for (_, text, set) in CASES.iter().filter(|c| file == c.0 && c.1.chars().all(|c| all.contains(&c))) {
-            inputs.push(input((*text).to_owned(), set, Some(SIZE)));
-        }
+        // めずらしい所に当たる入力。記号があれば、記号の入力といっしょに
+        let cases = CASES.iter().filter(|c| file == c.0 && c.1.chars().all(|c| all.contains(&c)));
+        let (with_marks, plain): (Vec<_>, Vec<_>) =
+            cases.map(|c| input(c.1.to_owned(), c.2, Some(SIZE))).partition(|i| i.text.chars().any(aat_mark));
+        out.cases += with_marks.len() + plain.len();
+        inputs.extend(plain);
         let feature_tags = tags;
         // `ltag` の言語（と、その地域つき）
         let tags = font.table_data(Tag::new(b"ltag")).map(|d| languages(d.as_ref())).unwrap_or_default();
@@ -414,7 +458,9 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         let extra: Vec<_> =
             (0..if words.is_empty() { 0 } else { sets }).map(|_| random_set(&mut rng, &feature_tags)).collect();
         let every = SETS.iter().copied().chain(extra.iter().map(Vec::as_slice));
-        let marked: Vec<Input> = every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
+        let mut marked: Vec<Input> =
+            every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
+        marked.extend(with_marks);
         if !marked.is_empty() {
             compare(&job(kerx, true), &marked, out)?;
         }
@@ -490,7 +536,7 @@ fn in_parallel(n: usize, threads: usize, one: impl Fn(usize, &mut Tally) -> Resu
 
 fn report(what: &str, t: &Tally) {
     println!(
-        "{what}：書体 {}・入力 {}・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・誤り {}",
+        "{what}：書体 {}・入力 {}・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
         t.later,
@@ -499,6 +545,7 @@ fn report(what: &str, t: &Tally) {
         t.rust_faces.len(),
         t.rust_panics,
         t.rounding,
+        t.cases,
         t.bad.len()
     );
     for (k, n) in &t.known {
