@@ -57,8 +57,8 @@ fn prim_of(t: &Tree, cx: &PrimCx, z: PixelBox) -> PlanPrim {
     q
 }
 
-/// 表（作れなければ None）。どの値でも、払った手間は [`table_work`] の内、作れた表の長さは [`table_len`] とちょうど同じ、作れ
-/// なければ何も足さない。
+/// 表（作れなければ None）。作れた表は、払った手間も [`table_work`] と、長さも [`table_len`] とちょうど同じ。作れ
+/// なければ何も足さず、手間は [`table_work`] の内。
 fn table(t: &Tree, q: &PlanPrim, cx: &PrimCx) -> Option<Vec<f32>> {
     let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut out = MVec::with_capacity(&b, 1 + TABLE).unwrap();
@@ -67,7 +67,11 @@ fn table(t: &Tree, q: &PlanPrim, cx: &PrimCx) -> Option<Vec<f32>> {
     let before = b.work();
     let ok = build(t, q, cx, &mut out, &b).unwrap();
     let spent = b.work() - before;
-    assert!(spent <= table_work(q), "{spent} > {}", table_work(q));
+    if ok {
+        assert_eq!(spent, table_work(q))
+    } else {
+        assert!(spent <= table_work(q))
+    }
     let v = out.as_slice();
     assert_eq!(v[0], 7.0);
     assert_eq!(v.len() as u64 - 1, if ok { table_len(q) } else { 0 });
@@ -75,13 +79,14 @@ fn table(t: &Tree, q: &PlanPrim, cx: &PrimCx) -> Option<Vec<f32>> {
     ok.then(|| v[1..].to_vec())
 }
 
-/// 計画のプリミティブ `q` と表 `tab` で、箱 `z` の絵（乗算済みの RGBA8）を描く。払った手間は [`work`] の内。
+/// 計画のプリミティブ `q` と表 `tab` で、箱 `z` の絵（乗算済みの RGBA8）を描く。払った手間は [`work`] とちょうど同じ（払わない
+/// ループは中止も上限も効かないので、内に収まるだけでは足りない）。
 fn painted(q: &PlanPrim, tab: &[f32], z: PixelBox) -> Vec<u8> {
     let n = z.area() as usize * 4;
     let mut px = vec![9u8; n];
     let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     paint(q, z, (&mut px, n), tab, &b).unwrap();
-    assert!(b.work() <= work(q, z), "{} > {}", b.work(), work(q, z));
+    assert_eq!(b.work(), work(q, z));
     px
 }
 

@@ -167,9 +167,11 @@ fn random_chain(r: &mut Rng) -> Chain {
                 q.inputs = [at, 1];
             }
 
-            // E2e：feTurbulence（入りはない。5 つに 1 つは表を作れなかったもの：透明）
+            // E2e：feTurbulence（入りはない。オクターブ 0 は表のない灰、ほかは 5 つに 1 つが表を作れなかったもの：透明）
             11 => {
                 q.kind = K_TURB;
+                q.d = [r.i(4) as u32, 0];
+                q.keep = r.i(2) as u8;
                 q.aux = random_table(r, &q, &mut tables);
                 q.inputs = [at, 0];
             }
