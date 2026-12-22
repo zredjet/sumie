@@ -159,9 +159,11 @@ fn random_chain(r: &mut Rng) -> Chain {
                 q.inputs = [at, 2];
             }
 
-            // E2d：照明（5 つに 1 つは表を作れなかったもの：透明）
+            // E2d：照明（光源の種類・拡散と鏡面。5 つに 1 つは表を作れなかったもの：透明）
             10 => {
                 q.kind = K_LIGHT;
+                q.edge = 1 + r.i(3) as u8;
+                q.keep = r.i(2) as u8;
                 q.aux = random_table(r, &q, &mut tables);
                 inputs.push(pick(r));
                 q.inputs = [at, 1];

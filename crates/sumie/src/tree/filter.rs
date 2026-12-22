@@ -103,7 +103,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
         // E2c：feDisplacementMap
         P_DISPLACEMENT => false,
         // E2d：照明
-        P_DIFFUSE | P_SPECULAR => false,
+        P_DIFFUSE | P_SPECULAR => true,
         // E2e：feTurbulence
         P_TURBULENCE => true,
         _ => false,
@@ -337,22 +337,22 @@ const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
 /// feTurbulence（M4 の単位 E2e）
 const TURB: &[NumSpec] = &[num2_32(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num32(b"seed", 3, 0.0)];
 
-/// 照明（M4 の単位 E2d）
-const DIFFUSE: &[NumSpec] = &[num(b"surfaceScale", 0, 1.0), num(b"diffuseConstant", 1, 1.0)];
+/// 照明（M4 の単位 E2d。ADR-215 (1)）：どの数も Chrome と同じ f32 の積み方で読む（大きな角の向きに効く）
+const DIFFUSE: &[NumSpec] = &[num32(b"surfaceScale", 0, 1.0), num32(b"diffuseConstant", 1, 1.0)];
 const SPECULAR: &[NumSpec] =
-    &[num(b"surfaceScale", 0, 1.0), num(b"specularConstant", 1, 1.0), num(b"specularExponent", 2, 1.0)];
+    &[num32(b"surfaceScale", 0, 1.0), num32(b"specularConstant", 1, 1.0), num32(b"specularExponent", 2, 1.0)];
 /// 光源の欄（照明のプリミティブの欄の 3 から）
 const LIGHT: &[NumSpec] = &[
-    num(b"azimuth", 3, 0.0),
-    num(b"elevation", 4, 0.0),
-    num(b"x", 5, 0.0),
-    num(b"y", 6, 0.0),
-    num(b"z", 7, 0.0),
-    num(b"pointsAtX", 8, 0.0),
-    num(b"pointsAtY", 9, 0.0),
-    num(b"pointsAtZ", 10, 0.0),
-    num(b"specularExponent", 11, 1.0),
-    num(b"limitingConeAngle", 12, 0.0),
+    num32(b"azimuth", 3, 0.0),
+    num32(b"elevation", 4, 0.0),
+    num32(b"x", 5, 0.0),
+    num32(b"y", 6, 0.0),
+    num32(b"z", 7, 0.0),
+    num32(b"pointsAtX", 8, 0.0),
+    num32(b"pointsAtY", 9, 0.0),
+    num32(b"pointsAtZ", 10, 0.0),
+    num32(b"specularExponent", 11, 1.0),
+    num32(b"limitingConeAngle", 12, 0.0),
 ];
 /// 転送の関数の欄（チャンネルの頭からの番号）
 const FUNC: &[NumSpec] = &[

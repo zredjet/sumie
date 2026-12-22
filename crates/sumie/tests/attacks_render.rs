@@ -455,6 +455,64 @@ fn long_lists_with_folded_css_functions_are_drawn() {
 
 // ---- 照明（M4 の単位 E2d） ----
 
+/// 照明は中身の外も部分領域の全体を塗るので、±1e6 の領域でも手間は要る範囲（キャンバスと、連ねた段ごとの 1 画素の隣）に比例し、
+/// 上限の内で描く（ADR-215）。長く連ねると描く段の手間の見積もりで断る。極端な値（f32 の端・面に触れる光源）でも描き、光源の
+/// ないものは計画が描く項目を作らず、表を作れない値は透明。
+#[test]
+fn lighting_bombs_stay_within_estimates() {
+    let region = r#"filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6" height="2e6""#;
+    let bomb = |w: u32, prims: &str| {
+        svg(
+            w,
+            &format!(
+                r##"<filter id="f" {region}>{prims}</filter><rect width="{w}" height="{w}" fill="#c08040" filter="url(#f)"/>"##
+            ),
+        )
+    };
+    let lit = |attrs: &str, light: &str| format!("<feSpecularLighting {attrs}>{light}</feSpecularLighting>");
+    let far = r#"<feDistantLight azimuth="30" elevation="45"/>"#;
+    // 鏡面のスポット（1 画素に冪を 2 つ）：キャンバスの真ん中を真上から照らす
+    let one = |w: u32| {
+        let h = w / 2;
+        let spot = format!(
+            r#"<feSpotLight x="{h}" y="{h}" z="{w}" pointsAtX="{h}" pointsAtY="{h}" specularExponent="2" limitingConeAngle="60"/>"#
+        );
+        lit(r#"surfaceScale=".5" specularExponent="2""#, &spot)
+    };
+    for w in [64, 1024] {
+        assert_eq!(run(&format!("spot {w}"), &bomb(w, &one(w))), DRAWN, "{w}");
+    }
+    let touch = r#"<fePointLight x="20.5" y="20.5" z="1"/>"#;
+    for (attrs, light) in [
+        (r#"surfaceScale="3e38" specularConstant="3e38" specularExponent="128""#, far),
+        (r#"surfaceScale="1e-45""#, far),
+        ("", touch),
+        ("", r#"<fePointLight x="1e19" y="-1e19" z="1e19"/>"#),
+        ("", r#"<feDistantLight azimuth="3e38" elevation="1e30"/>"#),
+    ] {
+        let seen = run(attrs, &bomb(64, &lit(attrs, light)));
+        assert!(matches!(seen, DRAWN | BLANK), "{attrs} {light}：{seen:?}");
+    }
+    assert_eq!(run("over", &bomb(64, &lit("", r#"<feSpotLight x="3e38" pointsAtX="-3e38"/>"#))), BLANK);
+    assert_eq!(run("no light", &bomb(64, &lit("", ""))), Seen::Skipped);
+    // 光源の子が多い形（初めの 1 つだけを使う）
+    assert_eq!(run("many lights", &bomb(16, &lit("", &far.repeat(20_000)))), DRAWN);
+    // 拡大・回した群の下と連ね
+    let under = |t: &str| {
+        svg(
+            64,
+            &format!(
+                r##"<filter id="f" {region}>{}</filter><g transform="{t}"><rect width="2" height="2" filter="url(#f)"/></g>"##,
+                one(4)
+            ),
+        )
+    };
+    assert_eq!(run("scale 1e3", &under("scale(1e3)")), DRAWN);
+    assert_eq!(run("rotate", &under("translate(20 9) rotate(30) scale(9)")), DRAWN);
+    assert_eq!(run("light × 20", &bomb(64, &one(64).repeat(20))), DRAWN);
+    assert_eq!(run("light × 3000", &bomb(256, &one(256).repeat(3000))), Seen::Refused(Stage::Render, Resource::Work));
+}
+
 // ---- feTurbulence（M4 の単位 E2e） ----
 
 /// 結果を元の絵の中に切る段（[`noise_bomb`]）。

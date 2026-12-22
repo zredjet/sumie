@@ -154,8 +154,10 @@ pub(crate) const CONV_BUILD: u64 = 16;
 /// feDisplacementMap（M4 の単位 E2c。仮）：画素 1 つの地図の色から読む位置を求める手間（読む手間と置く手間は別）。
 pub(crate) const DISP_PIXEL: u64 = 16;
 
-/// 照明（M4 の単位 E2d。仮）：画素 1 つの法線と光を求める手間（置く手間は別）。
-pub(crate) const LIGHT_PIXEL: u64 = 64;
+/// 照明（M4 の単位 E2d。仮。G で校正する）：画素 1 つの法線と光を求める手間（鏡面とスポットの冪 [`POW`] と置く手間は別）・計画の
+/// FE が表を求める手間（三角関数 4 つと色の直し 3 つ。表に積む手間は別）。
+pub(crate) const LIGHT_PIXEL: u64 = 32;
+pub(crate) const LIGHT_BUILD: u64 = OP_STEP * 4 + 7 * POW;
 
 /// feTurbulence（M4 の単位 E2e）：画素 1 つの点を求めて切って丸める手間（置く手間は別）・オクターブ 1 つの 4 成分の雑音・計画の
 /// FE が勾配 1 つを作る（乱数 2 つ・長さ・量子化）。M4 Max・release でオクターブ 1 つは 10〜11 ns、画素 1 つの残りは置く分も

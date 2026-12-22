@@ -34,7 +34,9 @@
 //!
 //! - feDisplacementMap（M4 の単位 E2c。[`disp`]）：足場だけ（まだ描かない）
 //!
-//! - 照明（feDiffuseLighting・feSpecularLighting。M4 の単位 E2d。[`light`]）：足場だけ（まだ描かない）
+//! - 照明（feDiffuseLighting・feSpecularLighting。ADR-215。[`light`]）：入りの α を高さとする面を画素ごとに照らす。隣の 8 画素の
+//!   α から法線を求め（法線の枠の外は端の画素のくり返し）、光源への向きとの内積（鏡面は冪）に光の色を掛ける。部分領域の全体に
+//!   値を持つ。位置・向き・色・定数は計画の FE が計画の表に作る
 //!
 //! - feTurbulence（M4 の単位 E2e。[`turb`]）：入りを読まずに、画素の中心をユーザー単位に戻した点の Perlin の雑音を作る
 
@@ -1819,7 +1821,7 @@ pub(crate) fn zones(
             // E2c：feDisplacementMap が決まった色を丸めずに読むか
             K_DISP => 0,
             // E2d：照明が決まった色を丸めずに読むか
-            K_LIGHT => 0,
+            K_LIGHT => light::flat(prims, inputs, &p, (value_in(prims, first, i), fin), z),
             _ => 0,
         };
         let mid = if flat != 0 && p.kind != K_DISP {

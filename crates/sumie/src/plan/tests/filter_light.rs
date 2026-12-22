@@ -1,1 +1,756 @@
-//! 照明（feDiffuseLighting・feSpecularLighting）を、読む → 木 → 計画 → 描く の全体で確かめる（Chrome の行との照らしなど。M4 の単位 E2d が書く）。
+//! 照明（feDiffuseLighting・feSpecularLighting。M4 の単位 E2d。ADR-215）を、読む → 木 → 計画 → 描く の全体で確かめる：Chrome 159 の
+//! 出力との照らし、素朴な f64 の式との一致、法線の枠と決まった色の決め、壊れた値と光源の欠け、描く段までの確かめ
+//! （`fuzzing::render_ops`：形の約束・見積もり ≥ 実際・範囲の一致）、表と手間の見積もり。
+
+use super::filter_image::{check, doc64, draw};
+use super::*;
+use crate::filter::{FLAT_ALL, K_LIGHT, NO_SLOT, PlanPrim};
+use crate::raster::PixelBox;
+
+mod data;
+
+/// Chrome の行と照らすデータの 1 組：名前・中身・svg の属性・6 行・許す成分の差。
+type Case = (&'static str, &'static str, &'static str, &'static str, u8);
+
+/// データの中身の置き換えの印（`{m}`：面の絵）を戻す。
+fn expand(inner: &str) -> String {
+    inner.replace("{m}", data::SURFACE)
+}
+
+/// データの組を Chrome の行と照らし（置き換えの印を戻してから）、許す差を超えたものを返す。
+fn check_all(cases: &[Case]) -> Vec<String> {
+    let inner: Vec<String> = cases.iter().map(|c| expand(c.1)).collect();
+    let full: Vec<(&str, &str, &str, &str, u8)> =
+        cases.iter().zip(&inner).map(|(c, s)| (c.0, s.as_str(), c.2, c.3, c.4)).collect();
+    check(&full)
+}
+
+/// 組の名前・組・許す差の最大。
+const GROUPS: [(&str, &[Case], u8); 10] = [
+    ("value", data::VALUE, 1),
+    ("edge", data::EDGE, 1),
+    ("syntax", data::SYNTAX, 1),
+    ("space", data::SPACE, 4),
+    ("chain", data::CHAIN, 1),
+    ("units", data::UNITS, 2),
+    ("local", data::LOCAL, 16),
+    ("flat", data::FLAT, 1),
+    ("special", data::SPECIAL, 1),
+    ("known", data::KNOWN, 255),
+];
+
+/// 照明は Chrome と同じ（ADR-215）：値（`VALUE`）・法線の枠（`EDGE`）・文法と光源の選び方（`SYNTAX`）・変形と単位（`UNITS`）・
+/// 決まった色の α（`FLAT`）・光源が面に触れる形とあふれる大きさ（`SPECIAL`）・連鎖（`CHAIN`）は ±1（指数の大きい冪とちょうど
+/// 半分の丸め。縮小の下は ±2）の内。linearRGB（`SPACE`）は暗い色で線形の 8 ビットの ±1 が sRGB の最大 4 になる。回した・斜めの群の下
+/// （`LOCAL`）は局所の面の縁の差だけ。既知の差は `KNOWN`（ADR-215 (8)）。
+#[test]
+fn lighting_matches_chrome() {
+    for (name, cases, most) in GROUPS {
+        let bad = check_all(cases);
+        assert!(bad.is_empty(), "{name}：Chrome と違う：\n{}", bad.join("\n"));
+        for c in cases {
+            assert!(c.4 <= most, "{name} {}：許す差 {}", c.0, c.4);
+        }
+    }
+}
+
+const BIG: &str = "filterUnits=\"userSpaceOnUse\" x=\"-60\" y=\"-60\" width=\"240\" height=\"200\"";
+const SRGB: &str = "color-interpolation-filters=\"sRGB\"";
+const FAR: &str = "<feDistantLight azimuth=\"30\" elevation=\"45\"/>";
+
+fn diffuse(attrs: &str, light: &str) -> String {
+    format!("<feDiffuseLighting {attrs}>{light}</feDiffuseLighting>")
+}
+
+fn specular(attrs: &str, light: &str) -> String {
+    format!("<feSpecularLighting {attrs}>{light}</feSpecularLighting>")
+}
+
+/// 種つきの小さな乱数。
+struct Rng(u64);
+
+impl Rng {
+    fn i(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    /// `lo` 以上 `hi` 未満の 1/8 刻みの数（文字と f32 と f64 で同じ値）。
+    fn f(&mut self, lo: i64, hi: i64) -> f64 {
+        lo as f64 + self.i(((hi - lo) * 8) as u64) as f64 / 8.0
+    }
+}
+
+/// 素朴な照明の光源。
+enum Naive {
+    Distant([f64; 2]),
+    Point([f64; 3]),
+    /// 位置・pointsAt・指数・円錐の角
+    Spot([f64; 3], [f64; 3], f64, f64),
+}
+
+fn normal(v: [f64; 3]) -> [f64; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n == 0.0 { v } else { v.map(|c| c / n) }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// 素朴な f64 の照明の 1 画素（仕様の式に、Chrome の Sobel の係数 1/4 と円錐の縁の幅を入れたもの）。`alpha` は画素の α（0〜1）。
+fn naive(
+    alpha: &dyn Fn(i64, i64) -> f64,
+    (x, y): (i64, i64),
+    (ss, k, exp): (f64, f64, Option<f64>),
+    col: [f64; 3],
+    light: &Naive,
+) -> [f64; 4] {
+    let mut g = [0.0f64; 2];
+    for (d, w) in [(-1i64, 1.0), (0, 2.0), (1, 1.0)] {
+        g[0] += w * (alpha(x + 1, y + d) - alpha(x - 1, y + d)) / 4.0;
+        g[1] += w * (alpha(x + d, y + 1) - alpha(x + d, y - 1)) / 4.0;
+    }
+    let n = normal([-ss * g[0], -ss * g[1], 1.0]);
+    let at = [x as f64 + 0.5, y as f64 + 0.5, ss * alpha(x, y)];
+    let to = |p: &[f64; 3]| normal([p[0] - at[0], p[1] - at[1], p[2] - at[2]]);
+    let (l, fall) = match light {
+        Naive::Distant([a, e]) => {
+            let (a, e) = (a.to_radians(), e.to_radians());
+            ([a.cos() * e.cos(), a.sin() * e.cos(), e.sin()], 1.0)
+        }
+        Naive::Point(p) => (to(p), 1.0),
+        Naive::Spot(p, q, e, cone) => {
+            let l = to(p);
+            let s = normal([q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+            let c = -dot(l, s);
+            let edge = ((c - cone.to_radians().cos()) / 0.016).clamp(0.0, 1.0);
+            (l, if c <= 0.0 { 0.0 } else { c.powf(*e) * edge })
+        }
+    };
+    let v = match exp {
+        None => k * dot(n, l) * fall,
+        Some(e) => k * dot(n, normal([l[0], l[1], l[2] + 1.0])).max(0.0).powf(e) * fall,
+    };
+    let c = col.map(|c| (c / 255.0 * v).clamp(0.0, 1.0) * 255.0);
+    [c[0], c[1], c[2], if exp.is_some() { c[0].max(c[1]).max(c[2]) } else { 255.0 }]
+}
+
+/// 素朴な f64 の式と ±1 の内で同じ（乱数の面・定数・光源。違う成分はわずか：丸めの境だけ）。
+#[test]
+fn lighting_matches_the_naive_formula() {
+    let mut r = Rng(0x0e2d_0000_1717_0001);
+    let (mut parts, mut off) = (0usize, 0usize);
+    for case in 0..60 {
+        // 面：4 × 4 の升の α（51 の倍数）。升はキャンバスの外へもはみ出す
+        let cells: Vec<u64> = (0..18 * 12).map(|_| r.i(6)).collect();
+        let alpha = |x: i64, y: i64| cells[(((y + 4) / 4) * 18 + (x + 4) / 4) as usize] as f64 * 51.0 / 255.0;
+        let body: String = (0..12i64)
+            .flat_map(|j| (0..18i64).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let a = cells[(j * 18 + i) as usize];
+                format!(
+                    "<rect x=\"{}\" y=\"{}\" width=\"4\" height=\"4\" fill-opacity=\".{}\"/>",
+                    i * 4 - 4,
+                    j * 4 - 4,
+                    a * 2
+                )
+                .replace("\".10\"", "\"1\"")
+            })
+            .collect();
+        let (ss, k) = (r.f(-6, 7), r.f(0, 3));
+        let exp = (r.i(2) == 0).then(|| r.f(1, 30));
+        let col = [r.i(256), r.i(256), r.i(256)];
+        let mut p = || [r.f(-10, 74), r.f(-10, 50), r.f(7, 60)];
+        let (a, b) = (p(), p());
+        let (light, tag) = match r.i(3) {
+            0 => {
+                let v = [r.f(-200, 200), r.f(5, 85)];
+                (Naive::Distant(v), format!("<feDistantLight azimuth=\"{}\" elevation=\"{}\"/>", v[0], v[1]))
+            }
+            1 => (Naive::Point(a), format!("<fePointLight x=\"{}\" y=\"{}\" z=\"{}\"/>", a[0], a[1], a[2])),
+            _ => {
+                let (e, cone) = (r.f(1, 12), r.f(8, 80));
+                let b = [b[0], b[1], b[2] - 60.0];
+                let tag = format!(
+                    "<feSpotLight x=\"{}\" y=\"{}\" z=\"{}\" pointsAtX=\"{}\" pointsAtY=\"{}\" pointsAtZ=\"{}\" \
+                     specularExponent=\"{e}\" limitingConeAngle=\"{cone}\"/>",
+                    a[0], a[1], a[2], b[0], b[1], b[2]
+                );
+                (Naive::Spot(a, b, e, cone), tag)
+            }
+        };
+        let attrs = format!("surfaceScale=\"{ss}\" lighting-color=\"rgb({},{},{})\"", col[0], col[1], col[2]);
+        let prim = match exp {
+            None => diffuse(&format!("{attrs} diffuseConstant=\"{k}\""), &tag),
+            Some(e) => specular(&format!("{attrs} specularConstant=\"{k}\" specularExponent=\"{e}\""), &tag),
+        };
+        let src = doc64("", &format!("<filter id=\"f\" {BIG} {SRGB}>{prim}</filter><g filter=\"url(#f)\">{body}</g>"));
+        let (px, w, h) = draw(&src);
+        for y in 0..i64::from(h) {
+            for x in 0..i64::from(w) {
+                let mut want = naive(&alpha, (x, y), (ss, k, exp), col.map(|c| c as f64), &light);
+                if exp.is_some() && k <= 0.0 {
+                    want = [0.0, 0.0, 0.0, 255.0];
+                }
+                let i = ((y * i64::from(w) + x) * 4) as usize;
+                for (g, v) in px[i..i + 4].iter().zip(want) {
+                    let d = (f64::from(*g) - v).abs();
+                    assert!(d < 1.01, "{case} 件目 ({x}, {y})：{:?} と {want:?}\n{src}", &px[i..i + 4]);
+                    parts += 1;
+                    off += usize::from(d > 0.51);
+                }
+            }
+        }
+    }
+    assert!(off * 200 < parts, "丸めの違い {off} / {parts}");
+}
+
+/// 文書のただ 1 つの照明の計画のプリミティブ。
+fn light_of(src: &str) -> PlanPrim {
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let c: Vec<_> = plan.fprims.as_slice().iter().filter(|p| p.kind == K_LIGHT).collect();
+    assert_eq!(c.len(), 1, "{src}");
+    *c[0]
+}
+
+/// 部分領域の属性。
+fn sub(b: [i64; 4]) -> String {
+    format!("x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"", b[0], b[1], b[2] - b[0], b[3] - b[1])
+}
+
+/// 法線の枠（ADR-215 (3)）：自分の部分領域を基本に、出る箱の辺が入りの部分領域の内か同じ所にある側だけ、入りの部分領域の辺まで。
+/// 辺ごとに独立（4 辺 × 3 通りの 81 形。Chrome 159 でどれも照らした規則）。
+#[test]
+fn the_normal_frame_is_decided_per_side() {
+    let own = [4i64, 3, 60, 37];
+    let input = [16i64, 10, 48, 30];
+    for n in 0..81u32 {
+        let pick = |k: u32| i64::from(n / 3u32.pow(k) % 3);
+        // 出る箱の辺：入りの内（2 画素）・同じ・外（3 画素）
+        let step = |k: u32| [2, 0, -3][pick(k) as usize];
+        let out = [input[0] + step(0), input[1] + step(1), input[2] - step(2), input[3] - step(3)];
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" {BIG} {SRGB}><feOffset in=\"SourceAlpha\" {}/>{}<feOffset {}/></filter>\
+                 <rect width=\"64\" height=\"40\" filter=\"url(#f)\"/>",
+                sub(input),
+                diffuse(&sub(own), FAR),
+                sub(out)
+            ),
+        );
+        let p = light_of(&src);
+        let side = |k: usize| if pick(k as u32) == 2 { own[k] } else { input[k] };
+        assert_eq!(p.zone, PixelBox { x0: out[0], y0: out[1], x1: out[2], y1: out[3] }, "{n}");
+        assert_eq!(p.tile, PixelBox { x0: side(0), y0: side(1), x1: side(2), y1: side(3) }, "{n}：{src}");
+    }
+    // 部分領域のない中身を直に読む照明の枠は、自分の部分領域
+    let src = doc64(
+        "",
+        &format!(
+            "<filter id=\"f\" {BIG} {SRGB}>{}</filter><rect x=\"9\" y=\"9\" width=\"20\" height=\"9\" filter=\"url(#f)\"/>",
+            diffuse(&sub(own), FAR)
+        ),
+    );
+    assert_eq!(light_of(&src).tile, PixelBox { x0: 4, y0: 3, x1: 60, y1: 37 });
+}
+
+/// 決まった色（feFlood）を読む照明の決め（ADR-215 (6)）：区域の画素とその隣（枠の内）がどれも決まった色の箱に収まれば、入りを
+/// 写さずに α を 1 つの値で読む。はみ出す形・タイル越しは 8 ビットの中の区画から。
+#[test]
+fn flat_heights_are_read_once_when_the_taps_stay_inside() {
+    const LIN: &str = "";
+    let cases: &[(&str, &str, &str, &str, bool)] = &[
+        // 色の空間・feFlood の部分領域・間のプリミティブ・照明の部分領域・1 つの値で読むか
+        (SRGB, "", "", "", true),
+        (LIN, "", "", "", true),
+        (SRGB, "x=\"0\" y=\"0\" width=\"64\" height=\"40\"", "", "", true),
+        (SRGB, "x=\"0\" y=\"0\" width=\"64\" height=\"40\"", "", "x=\"-1\" y=\"0\" width=\"65\" height=\"40\"", true),
+        // 部分領域を書かない照明は、入りの部分領域を継ぐ
+        (SRGB, "x=\"1\" y=\"0\" width=\"63\" height=\"40\"", "", "", true),
+        (SRGB, "x=\"1\" y=\"0\" width=\"63\" height=\"40\"", "", "x=\"0\" y=\"0\" width=\"64\" height=\"40\"", false),
+        (SRGB, "x=\"8\" y=\"6\" width=\"48\" height=\"28\"", "", "x=\"9\" y=\"7\" width=\"46\" height=\"26\"", true),
+        (SRGB, "x=\"8\" y=\"6\" width=\"48\" height=\"28\"", "", "x=\"7\" y=\"7\" width=\"46\" height=\"26\"", false),
+        (SRGB, "", "<feOffset dx=\"3\" dy=\"-2\"/>", "", true),
+        (SRGB, "", "<feMerge><feMergeNode/></feMerge>", "", true),
+        (SRGB, "", "<feGaussianBlur stdDeviation=\"2\"/>", "", false),
+        (SRGB, "", "<feOffset x=\"8\" y=\"8\" width=\"9\" height=\"9\"/><feTile/>", "", true),
+        (
+            SRGB,
+            "x=\"8\" y=\"8\" width=\"5\" height=\"9\"",
+            "<feOffset x=\"8\" y=\"8\" width=\"9\" height=\"9\"/><feTile/>",
+            "",
+            false,
+        ),
+    ];
+    for (n, (space, flood, mid, own, want)) in cases.iter().enumerate() {
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" {BIG} {space}><feFlood flood-opacity=\".3\" {flood}/>{mid}{}</filter>\
+                 <rect width=\"64\" height=\"40\" filter=\"url(#f)\"/>",
+                diffuse(own, FAR)
+            ),
+        );
+        let p = light_of(&src);
+        assert_eq!(p.flat, if *want { FLAT_ALL } else { 0 }, "{n}：{src}");
+        assert_eq!(p.mid_slot == NO_SLOT, *want, "{n}：中の区画");
+    }
+    // 1 つの値で読んでも、写して読んでも、平らな面の遠い光の絵は同じ
+    let pic = |mid: &str| {
+        draw(&doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" {BIG} {SRGB}><feFlood flood-opacity=\".3\"/>{mid}{}</filter>\
+                 <rect width=\"64\" height=\"40\" filter=\"url(#f)\"/>",
+                diffuse("surfaceScale=\"9\"", FAR)
+            ),
+        ))
+        .0
+    };
+    assert!(pic("") == pic("<feGaussianBlur stdDeviation=\"2\"/>"));
+}
+
+/// 光源のない照明・表を作れない値（スポットの pointsAt − 位置が f32 をあふれる）・空の部分領域は透明。拡散は入りの外も部分領域の
+/// 全体を不透明に塗る。正でない specularConstant は不透明な黒（ADR-215 (4)(7)）。
+#[test]
+fn missing_lights_draw_nothing_and_lights_fill_the_subregion() {
+    let pic = |prim: &str| {
+        draw(&doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" {BIG} {SRGB}>{prim}</filter><rect x=\"20\" y=\"10\" width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+            ),
+        ))
+        .0
+    };
+    let clear = |prim: &str| assert!(pic(prim).iter().all(|&b| b == 0), "{prim}");
+    let over = "<feSpotLight x=\"3e38\" pointsAtX=\"-3e38\"/>";
+    let nested = format!("<g>{FAR}</g>");
+    for light in ["", "<title>a</title>", "<feFuncA/>", "<fePointLight xmlns=\"\"/>", over, nested.as_str()] {
+        clear(&diffuse("", light));
+        clear(&specular("", light));
+    }
+    clear(&diffuse("x=\"500\"", FAR));
+    clear(&specular("lighting-color=\"#000\"", FAR));
+    let own = "x=\"8\" y=\"6\" width=\"40\" height=\"25\"";
+    for prim in [diffuse(own, FAR), specular(&format!("{own} specularConstant=\"-1\""), FAR)] {
+        let px = pic(&prim);
+        for (i, p) in px.chunks(4).enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            let inside = (8..48).contains(&x) && (6..31).contains(&y);
+            assert_eq!(p[3], if inside { 255 } else { 0 }, "{prim} ({x}, {y})");
+        }
+    }
+    assert!(pic(&specular("specularConstant=\"0\"", FAR)).chunks(4).all(|p| p == [0, 0, 0, 255]));
+}
+
+/// 極端な値（f32 の端・非正規数・角の大きな値）でも、読む・作る・描くを通る（panic しない・断らない）。
+#[test]
+fn extreme_values_draw_without_failing() {
+    const V: [&str; 9] = ["0", "-0.0", "3.4e38", "-3.4e38", "1e-45", "1e19", "-1e30", "0.5", "1e39"];
+    let mut r = Rng(0x0e2d_0000_5a5a_0003);
+    for _ in 0..300 {
+        let mut v = || V[r.i(9) as usize];
+        let attrs = format!(
+            "surfaceScale=\"{}\" diffuseConstant=\"{}\" specularConstant=\"{}\" specularExponent=\"{}\"",
+            v(),
+            v(),
+            v(),
+            v()
+        );
+        let lights = [
+            format!("<feDistantLight azimuth=\"{}\" elevation=\"{}\"/>", v(), v()),
+            format!("<fePointLight x=\"{}\" y=\"{}\" z=\"{}\"/>", v(), v(), v()),
+            format!(
+                "<feSpotLight x=\"{}\" y=\"{}\" z=\"{}\" pointsAtX=\"{}\" pointsAtY=\"{}\" pointsAtZ=\"{}\" \
+                 specularExponent=\"{}\" limitingConeAngle=\"{}\"/>",
+                v(),
+                v(),
+                v(),
+                v(),
+                v(),
+                v(),
+                v(),
+                v()
+            ),
+        ];
+        let units = ["", "primitiveUnits=\"objectBoundingBox\""][r.i(2) as usize];
+        let t = ["", "scale(1e-3 1e3)", "scale(1e6)", "rotate(30)", "scale(-1 1)"][r.i(5) as usize];
+        for light in &lights {
+            for prim in [diffuse(&attrs, light), specular(&attrs, light)] {
+                let src = doc64(
+                    "",
+                    &format!(
+                        "<filter id=\"f\" {units}>{prim}</filter><g transform=\"{t}\">\
+                         <rect x=\"1\" y=\"1\" width=\"30\" height=\"20\" fill-opacity=\".5\" filter=\"url(#f)\"/></g>"
+                    ),
+                );
+                let (px, ..) = draw(&src);
+                // 乗算済み：色は α を超えない
+                assert!(px.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "{src}");
+            }
+        }
+    }
+}
+
+/// 確かめに通す文書：データの組のすべて（64 × 40）。
+fn data_docs() -> Vec<String> {
+    GROUPS.iter().flat_map(|g| g.1.iter()).map(|c| doc64(c.2, &expand(c.1))).collect()
+}
+
+/// 120 × 80 の中身（グラデーション・半透明の円・線）の群（変形 `t`）。
+fn doc(t: &str, attr: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\"><defs>\
+         <linearGradient id=\"gr\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#f40\" stop-opacity=\".9\"/>\
+         <stop offset=\".5\" stop-color=\"#2c4\" stop-opacity=\".5\"/><stop offset=\"1\" stop-color=\"#14f\"/></linearGradient>\
+         {}</defs><g transform=\"{t}\"><g {attr}><rect x=\"30\" y=\"18\" width=\"50\" height=\"36\" fill=\"url(#gr)\"/>\
+         <circle cx=\"80\" cy=\"52\" r=\"13\" fill=\"#fc0\" fill-opacity=\".7\"/>\
+         <path d=\"M24 60 L52 66 L70 58\" fill=\"none\" stroke=\"#036\" stroke-width=\"3\"/></g></g></svg>",
+        defs()
+    )
+}
+
+/// 格子・回転・斜めの群の変形。
+const FRAMES: [&str; 3] = ["", "rotate(23 60 40)", "matrix(1.3 .2 -.4 .9 10 5)"];
+
+const IDS: [&str; 12] = ["a", "b", "c", "d", "e", "h", "i", "k", "l", "n", "o", "z"];
+
+/// 確かめに使う filter の要素の並び（id は [`IDS`]）。
+fn defs() -> String {
+    let point = "<fePointLight x=\"40\" y=\"20\" z=\"25\"/>";
+    let spot = "<feSpotLight x=\"20\" y=\"10\" z=\"40\" pointsAtX=\"60\" pointsAtY=\"45\" specularExponent=\"4\" limitingConeAngle=\"30\"/>";
+    let blur = "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"1.5\" result=\"b\"/>";
+    let big = |id: &str, space: &str, body: &str| format!("<filter id=\"{id}\" {BIG} {space}>{body}</filter>");
+    [
+        big("a", SRGB, &diffuse("surfaceScale=\"4\"", FAR)),
+        big("b", "", &specular("surfaceScale=\"3\" specularExponent=\"9\" lighting-color=\"#fc8\"", point)),
+        big("c", "", &diffuse("surfaceScale=\"-5\" x=\"33.5\" y=\"20.4\" width=\"40.2\" height=\"30.7\"", spot)),
+        // 浮き彫り：ぼかした α を照らし、元に重ねる
+        big(
+            "d",
+            SRGB,
+            &format!(
+                "{blur}{}<feComposite in2=\"SourceAlpha\" operator=\"in\" result=\"l\"/>\
+                 <feMerge><feMergeNode in=\"SourceGraphic\"/><feMergeNode in=\"l\"/></feMerge>",
+                specular("in=\"b\" surfaceScale=\"5\" specularExponent=\"16\"", point)
+            ),
+        ),
+        // 既定の領域と objectBoundingBox の単位
+        format!("<filter id=\"e\">{}</filter>", diffuse("", spot)),
+        format!(
+            "<filter id=\"h\" primitiveUnits=\"objectBoundingBox\">{}</filter>",
+            diffuse("x=\".1\" y=\".1\" width=\".7\" height=\".8\"", "<fePointLight x=\".2\" y=\".3\" z=\".4\"/>")
+        ),
+        // 切った入り・ずらし・タイルとの前後
+        big(
+            "i",
+            SRGB,
+            &format!(
+                "<feOffset in=\"SourceAlpha\" x=\"30\" y=\"20\" width=\"40\" height=\"30\"/>{}<feOffset dx=\"3.4\" dy=\"-2.6\"/>",
+                diffuse("surfaceScale=\"3\"", FAR)
+            ),
+        ),
+        big("k", "", &format!("{}{}", specular("surfaceScale=\"6\"", FAR), diffuse("surfaceScale=\"3\"", point))),
+        big("l", SRGB, &format!("<feFlood flood-opacity=\".3\" x=\"30\" y=\"20\" width=\"50\" height=\"30\"/>{}", diffuse("", point))),
+        big("n", SRGB, &format!("<feFlood flood-opacity=\".3\"/>{}", diffuse("surfaceScale=\"9\"", spot))),
+        big(
+            "o",
+            "",
+            &format!(
+                "{}<feTile/><feGaussianBlur stdDeviation=\"1 0\"/>",
+                diffuse("x=\"40\" y=\"24\" width=\"17\" height=\"13\"", point)
+            ),
+        ),
+        // 光源がない（透明）・表を作れない照明のあとの連鎖
+        big(
+            "z",
+            SRGB,
+            &format!(
+                "{}<feMerge><feMergeNode/><feMergeNode in=\"SourceGraphic\"/></feMerge>{}",
+                diffuse("", ""),
+                specular("result=\"q\"", "<feSpotLight x=\"3e38\" pointsAtX=\"-3e38\"/>")
+            ),
+        ),
+    ]
+    .concat()
+}
+
+fn framed(t: &str) -> Vec<String> {
+    IDS.iter().map(|id| doc(t, &format!("filter=\"url(#{id})\""))).collect()
+}
+
+/// filter の並び・拡大と反転・入れ子・pattern と marker と mask の中身。
+fn mixed() -> Vec<String> {
+    vec![
+        doc("", "style=\"filter: url(#a) url(#d) blur(1px) url(#c)\""),
+        doc("rotate(-9 60 40)", "style=\"filter: invert(.3) url(#d) url(#d) url(#i) opacity(.7)\""),
+        doc("translate(-30 -20) scale(1.7)", "filter=\"url(#c)\""),
+        doc("scale(.37)", "filter=\"url(#b)\""),
+        doc("matrix(-1 0 0 1 120 0)", "filter=\"url(#i)\""),
+        doc("scale(3 .5)", "filter=\"url(#d)\""),
+        doc("", "filter=\"url(#k)\"").replace("<circle", "<circle filter=\"url(#d) url(#a)\""),
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\"><defs>{}\
+             <pattern id=\"pt\" x=\"3\" y=\"5\" width=\"40\" height=\"30\" patternUnits=\"userSpaceOnUse\"><rect x=\"8\" y=\"8\" width=\"20\" height=\"12\" fill=\"#fc0\" filter=\"url(#e)\"/></pattern>\
+             <marker id=\"mk\" markerWidth=\"30\" markerHeight=\"30\" refX=\"15\" refY=\"15\" markerUnits=\"userSpaceOnUse\" orient=\"auto\"><circle cx=\"15\" cy=\"15\" r=\"7\" fill=\"#fc0\" filter=\"url(#d)\"/></marker>\
+             <clipPath id=\"ck\"><circle cx=\"60\" cy=\"40\" r=\"36\"/></clipPath>\
+             <mask id=\"m\"><rect x=\"10\" y=\"10\" width=\"90\" height=\"50\" fill=\"#fff\" filter=\"url(#h)\"/></mask></defs>\
+             <rect width=\"120\" height=\"50\" fill=\"url(#pt)\"/><path d=\"M10 65 L60 60 L110 70\" fill=\"none\" stroke=\"#333\" marker-mid=\"url(#mk)\" marker-end=\"url(#mk)\"/>\
+             <rect x=\"30\" y=\"20\" width=\"50\" height=\"40\" fill=\"#06c\" clip-path=\"url(#ck)\" mask=\"url(#m)\" filter=\"url(#b) url(#d)\"/></svg>",
+            defs()
+        ),
+    ]
+}
+
+fn docs() -> Vec<String> {
+    let mut v = data_docs();
+    for t in FRAMES {
+        v.extend(framed(t));
+    }
+    v.extend(mixed());
+    v
+}
+
+/// 文書を、描く段までの確かめ（頭の 4 バイト `heads` で倍率と範囲を変える）に通す。
+fn pass(docs: &[String], heads: &[[u8; 4]]) {
+    for src in docs {
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap_or_else(|e| panic!("{e:?} {src}"));
+        for head in heads {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let out = crate::fuzzing::render_ops_limited(
+                &data,
+                &crate::fuzzing::fuzz_resources(),
+                &crate::limits::Limits::DEFAULT,
+                &crate::limits::RenderLimits::DEFAULT,
+            );
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{head:?} {src}");
+        }
+    }
+}
+
+const HEADS: [[u8; 4]; 6] =
+    [[0, 0, 0, 0], [8, 0, 0, 0], [1, 37, 41, 0x35], [3, 200, 10, 0xf2], [5, 9, 99, 0x77], [15, 3, 2, 0]];
+
+/// 乱数の照明の文書 1 つ：種類・値（ふつうと極端）・領域・部分領域・色の空間・入り・あとの段・変形・単位・外の群の掛け合わせ。
+fn random_doc(r: &mut Rng) -> String {
+    fn pick<'a>(r: &mut Rng, v: &[&'a str]) -> &'a str {
+        v[r.i(v.len() as u64) as usize]
+    }
+    // 8 つに 1 つは極端な値
+    fn num(r: &mut Rng, lo: i64, hi: i64) -> String {
+        const EDGE: [&str; 8] = ["0", "3.4e38", "-3.4e38", "1e-45", "1e19", "x", "-1e5", "1e39"];
+        if r.i(8) == 0 { pick(r, &EDGE).to_owned() } else { r.f(lo, hi).to_string() }
+    }
+    let obb = r.i(5) == 0;
+    let (lo, hi) = if obb { (-1, 2) } else { (-20, 80) };
+    let light = match r.i(4) {
+        0 => format!("<feDistantLight azimuth=\"{}\" elevation=\"{}\"/>", num(r, -200, 400), num(r, -30, 120)),
+        1 => format!("<fePointLight x=\"{}\" y=\"{}\" z=\"{}\"/>", num(r, lo, hi), num(r, lo, hi), num(r, lo, hi)),
+        _ => format!(
+            "<feSpotLight x=\"{}\" y=\"{}\" z=\"{}\" pointsAtX=\"{}\" pointsAtY=\"{}\" pointsAtZ=\"{}\" \
+             specularExponent=\"{}\" limitingConeAngle=\"{}\"/>",
+            num(r, lo, hi),
+            num(r, lo, hi),
+            num(r, lo, hi),
+            num(r, lo, hi),
+            num(r, lo, hi),
+            num(r, lo, hi),
+            num(r, 0, 20),
+            num(r, 0, 100)
+        ),
+    };
+    let own = |r: &mut Rng| {
+        if obb || r.i(2) == 0 {
+            String::new()
+        } else {
+            let v = [r.f(-15, 40), r.f(-15, 25), r.f(0, 60), r.f(0, 40)];
+            format!("x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"", v[0], v[1], v[2], v[3])
+        }
+    };
+    let pre = match r.i(8) {
+        0 => format!("<feFlood flood-opacity=\".3\" {}/>", own(r)),
+        1 => format!("<feOffset in=\"SourceAlpha\" dx=\"{}\" {}/>", r.f(-4, 5), own(r)),
+        2 => format!("<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\"/>", r.f(0, 3)),
+        3 => format!("<feOffset {}/><feTile {}/>", own(r), own(r)),
+        4 => format!("<feFlood flood-opacity=\".7\" {}/><feOffset dx=\"{}\"/>", own(r), r.f(-3, 4)),
+        5 => diffuse(&own(r), FAR),
+        6 => "<feColorMatrix values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 -1 1\"/>".to_owned(),
+        _ => String::new(),
+    };
+    let attrs = format!(
+        "surfaceScale=\"{}\" diffuseConstant=\"{}\" specularConstant=\"{}\" specularExponent=\"{}\" lighting-color=\"{}\" {}",
+        num(r, -9, 10),
+        num(r, -1, 4),
+        num(r, -1, 4),
+        num(r, 0, 40),
+        pick(r, &["#fff", "#c86432", "red", "#010203", "#000"]),
+        own(r)
+    );
+    let prim = if r.i(2) == 0 { diffuse(&attrs, &light) } else { specular(&attrs, &light) };
+    let post = match r.i(8) {
+        0 => format!("<feOffset dx=\"{}\" dy=\"2\" {}/>", r.f(-9, 10), own(r)),
+        1 => "<feGaussianBlur stdDeviation=\"1.5 0\"/>".to_owned(),
+        2 => "<feComposite in2=\"SourceAlpha\" operator=\"in\"/>".to_owned(),
+        3 => format!("<feMerge {}><feMergeNode/><feMergeNode in=\"SourceGraphic\"/></feMerge>", own(r)),
+        4 => "<feTile/>".to_owned(),
+        5 => "<feMorphology radius=\"2 1\" operator=\"dilate\"/>".to_owned(),
+        _ => String::new(),
+    };
+    let region = match r.i(4) {
+        0 => String::new(),
+        1 => BIG.to_owned(),
+        _ => format!("filterUnits=\"userSpaceOnUse\" {}", own(r)),
+    };
+    let space = pick(r, &["", SRGB]);
+    let units = if obb { "primitiveUnits=\"objectBoundingBox\"" } else { "" };
+    let t = pick(
+        r,
+        &[
+            "",
+            "",
+            "scale(1.5 .75)",
+            "translate(64.5 0) scale(-1 1)",
+            "rotate(180 32 20)",
+            "rotate(25 32 20)",
+            "matrix(1 .3 -.4 .8 9 2)",
+            "scale(40)",
+        ],
+    );
+    let group = pick(r, &["", "opacity=\".6\"", "filter=\"url(#f)\"", "style=\"filter: blur(1px) url(#f)\""]);
+    doc64(
+        pick(r, &["", "viewBox=\"3 2 48 30\""]),
+        &format!(
+            "<filter id=\"f\" {region} {space} {units}>{pre}{prim}{post}</filter><g transform=\"{t}\" {group}><g filter=\"url(#f)\">\
+             <rect x=\"9.5\" y=\"6\" width=\"30\" height=\"20\" fill=\"#c86432\" fill-opacity=\".7\"/><circle cx=\"40\" cy=\"22\" r=\"9\"/></g></g>"
+        ),
+    )
+}
+
+/// 乱数の掛け合わせの数（単位 E2d の仕上げでは 2,000 で流した）。
+const RANDOM: usize = 60;
+
+/// 同じ確かめ：乱数の掛け合わせ。
+#[test]
+fn random_documents_pass_the_render_checks() {
+    let mut r = Rng(0x0e2d_1234_0000_0007);
+    let docs: Vec<String> = (0..RANDOM).map(|_| random_doc(&mut r)).collect();
+    pass(&docs, &[HEADS[0], HEADS[2], HEADS[4]]);
+}
+
+/// どの文書も木を作れて、描く段までの確かめ（倍率と範囲を変える）を通る（見積もり ≥ 実際と、範囲の描画の一致）：データの組の
+/// 前の半分（倍率と範囲は 3 通り）。
+#[test]
+fn data_documents_pass_the_render_checks() {
+    let d = data_docs();
+    pass(&d[..d.len() / 2], &[HEADS[0], HEADS[2], HEADS[3]]);
+}
+
+/// 同じ確かめ：データの組の後ろの半分。
+#[test]
+fn later_data_documents_pass_the_render_checks() {
+    let d = data_docs();
+    pass(&d[d.len() / 2..], &[HEADS[0], HEADS[2], HEADS[3]]);
+}
+
+/// 同じ確かめ：格子の群の下の 1 つずつの filter と、filter の並び・拡大と反転・入れ子・pattern と marker と mask の中身。
+#[test]
+fn grid_documents_pass_the_render_checks() {
+    pass(&framed(FRAMES[0]), &HEADS);
+    pass(&mixed(), &HEADS);
+}
+
+/// 同じ確かめ：回した群の下（局所の面）。
+#[test]
+fn rotated_documents_pass_the_render_checks() {
+    pass(&framed(FRAMES[1]), &HEADS);
+}
+
+/// 同じ確かめ：斜めの群の下（局所の面）。
+#[test]
+fn skewed_documents_pass_the_render_checks() {
+    pass(&framed(FRAMES[2]), &HEADS);
+}
+
+/// 見積もり（`estimate_with`）と計画。
+fn sizes(src: &str) -> (u64, u64, u64) {
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    let (_, _, tot) = t.estimate_with(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    (tot.fkernels, plan.fkernels.as_slice().len() as u64, tot.layer_work)
+}
+
+/// 範囲の見積もり自身の払いは、照明の文書でも見積もりが `estimate_work` と比べる上限（`region_self`）の内。
+#[test]
+fn lighting_region_estimates_fit_their_own_bound() {
+    let open = RenderOptions {
+        limits: RenderLimits { estimate_work: u64::MAX, ..RenderLimits::DEFAULT },
+        ..RenderOptions::DEFAULT
+    };
+    for (k, src) in docs().iter().enumerate() {
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let (_, _, tot) = t.estimate_with(&open, Quality::DEFAULT, &Never).unwrap();
+        let plan = t.plan(&open, &Never).unwrap();
+        let (w, h) = (plan.width, plan.height);
+        for rect in [
+            PixelRect { x: 0, y: 0, width: w, height: h },
+            PixelRect { x: w / 3, y: h / 4, width: w / 3 + 1, height: h / 2 + 1 },
+            PixelRect { x: w - 1, y: h - 1, width: 1, height: 1 },
+        ] {
+            let mut watch = crate::doc::Watch::default();
+            plan.estimate_region_watch(rect, &Never, &mut watch).unwrap();
+            assert!(watch.work <= tot.region_self, "{k} 件目 {rect:?}：{} > 上限 {}", watch.work, tot.region_self);
+        }
+    }
+}
+
+/// 計画の表：見積もりは照明 1 つに 14、実際は作れたものだけ（あふれる値は足さない）。光源のない照明は見積もりにも入らない。
+#[test]
+fn lighting_tables_fit_their_estimate() {
+    let one = |m: &str| {
+        let (est, real, _) = sizes(&doc64(
+            "",
+            &format!("<filter id=\"f\">{m}</filter><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"),
+        ));
+        (est, real)
+    };
+    let d = diffuse("", FAR);
+    assert_eq!(one(&d), (14, 14));
+    assert_eq!(one(&[d.clone(), specular("", FAR)].concat()), (28, 28));
+    assert_eq!(one(&diffuse("", "<feSpotLight x=\"3e38\" pointsAtX=\"-3e38\"/>")), (14, 0));
+    assert_eq!(one(&diffuse("", "")), (0, 0));
+    for src in docs() {
+        let (est, real, _) = sizes(&src);
+        assert!(real <= est, "{real} > {est}：{src}");
+    }
+}
+
+/// 描く手間は部分領域の面積に比例し、鏡面とスポットは冪の分だけ重い。
+#[test]
+fn lighting_work_grows_with_the_area_and_the_powers() {
+    let est = |prim: &str, side: u32| {
+        sizes(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" height=\"{side}\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{side}\" height=\"{side}\" {SRGB}>{prim}</filter>\
+             <rect width=\"{side}\" height=\"{side}\" fill=\"#2060a0\" filter=\"url(#f)\"/></svg>"
+        ))
+        .2
+    };
+    let spot = "<feSpotLight z=\"9\" pointsAtX=\"40\"/>";
+    let (d, s, both) = (diffuse("", FAR), specular("", FAR), specular("", spot));
+    let (a, b, c) = (est(&d, 200), est(&s, 200), est(&both, 200));
+    assert!(a < b && b < c, "{a} {b} {c}");
+    let pow = crate::cost::POW * 200 * 200;
+    assert!(b - a >= pow && c - b >= pow, "{a} {b} {c}");
+    let large = est(&d, 400);
+    assert!(large > a * 3 && large < a * 5, "{a} {large}");
+}
