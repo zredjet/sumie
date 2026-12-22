@@ -754,3 +754,134 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     }
     f.build()
 }
+
+/// 1 つの区切りを組む入力：頭の 3 バイトは、求める feature の旗・大きさ・字の数（下の 5 ビット）、続く字の数だけのバイトが字、残りが書体。
+/// 種つきの変異の試験とファズの対象 `shape_aat` が使う。
+#[derive(Debug, Clone)]
+pub struct Case<'a> {
+    pub text: String,
+    pub features: Vec<([u8; 4], u32)>,
+    pub size: f64,
+    pub font: &'a [u8],
+}
+
+/// [`Case`] の旗のビットごとの feature。
+const ASKED: [([u8; 4], u32); 8] = [
+    (*b"kern", 0),
+    (*b"liga", 0),
+    (*b"smcp", 1),
+    (*b"onum", 1),
+    (*b"calt", 0),
+    (*b"dlig", 1),
+    (*b"aalt", 3),
+    (*b"clig", 0),
+];
+
+impl<'a> Case<'a> {
+    /// 頭が切れていれば `None`。
+    pub fn read(data: &'a [u8]) -> Option<Case<'a>> {
+        let (&[flags, size, count], rest) = data.split_first_chunk::<3>()?;
+        let (text, font) = rest.split_at_checked((count & 31).into())?;
+        // 組み立て器の書体の字（A から）と、記号・見えない字・書体にない字
+        let others = ['\u{300}', '\u{301}', '\u{302}', '\u{200d}', '\u{200c}', ' ', '\u{34f}', '\u{fe0f}'];
+        let one = |&b: &u8| if b < 0xc0 { char::from(b'A' + b % 24) } else { others[usize::from(b % 8)] };
+        let features = ASKED.iter().enumerate().filter(|f| flags >> f.0 & 1 != 0).map(|f| *f.1).collect();
+        Some(Case { text: text.iter().map(one).collect(), features, size: f64::from(size) / 2.0, font })
+    }
+
+    /// `text` は字の番号（0 が A。0xC0 からは記号など）。
+    pub fn write(flags: u8, size: u8, text: &[u8], font: &[u8]) -> Vec<u8> {
+        let count = u8::try_from(text.len()).ok().filter(|&n| n < 32).expect("字は 31 まで");
+        [&[flags, size, count], text, font].concat()
+    }
+}
+
+/// 書体の中の表（なければ `None`。組み立て器の書体と、それを変異させたもの）。
+pub fn table_of<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    let number = |at: usize| usize::try_from(u32::from_be_bytes(*font.get(at..)?.first_chunk::<4>()?)).ok();
+    let count = usize::from(u16::from_be_bytes(*font.get(4..)?.first_chunk::<2>()?));
+    let row = (0..count).map(|k| 12 + 16 * k).find(|&at| font.get(at..at + 4) == Some(tag))?;
+    font.get(number(row + 8)?..)?.get(..number(row + 12)?)
+}
+
+/// 同じ字形に留まり続ける状態機械。
+fn stuck(more: &[u16], flags: u16) -> Machine {
+    Machine {
+        classes: 5,
+        glyphs: vec![(3, 4)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![0xffff; more.len()]), (0, 0x4000 | flags, more.to_vec())],
+    }
+}
+
+/// ファズの対象 `shape_aat` の種（名前と、[`Case`] の形の入力）。
+pub fn seeds() -> Vec<(String, Vec<u8>)> {
+    let all = RANDOM_GLYPHS;
+    let mut out = Vec::new();
+    let mut add = |name: &str, flags: u8, text: &[u8], font: Vec<u8>| {
+        out.push((name.to_owned(), Case::write(flags, 25, text, &font)));
+    };
+    let words: Vec<Vec<u8>> = {
+        let mut rng = ChaCha::from_u64(7);
+        (0..6).map(|_| (0..rng.range(4, 28)).map(|_| rng.below(all.into()) as u8).collect()).collect()
+    };
+    let mut rng = ChaCha::from_u64(8);
+    for (k, word) in words.iter().enumerate() {
+        add(&format!("morx-{k}"), 0, word, letters(all).table(b"morx", random_morx(&mut rng)).build());
+        let kerx = letters(all).table(b"kerx", random_kerx(&mut rng)).table(b"ankr", random_ankr(&mut rng));
+        add(&format!("kerx-{k}"), 0, word, kerx.build());
+        add(&format!("kern-{k}"), 0, word, letters(all).table(b"kern", random_kern(&mut rng)).build());
+        add(&format!("all-{k}"), 0, word, random(&mut rng));
+    }
+    let abc: Vec<u8> = (0..12).chain(0..12).collect();
+    let trak = letters(all).table(b"trak", random_trak(&mut rng)).table(b"STAT", stat()).build();
+    add("trak", 0, &abc, trak);
+    // 留まり続ける機械（歩数を使い切る）
+    let one = |kind, body| morx(&[Chain { default: 1, features: vec![], subtables: vec![(kind, 1, body)] }]);
+    let swap = lookup(6, &[(3, 3)], 2, all);
+    add(
+        "stuck-morx",
+        0,
+        &abc,
+        letters(all).table(b"morx", one(1, contextual(&stuck(&[0xffff, 0], 0), &[swap], all))).build(),
+    );
+    let ligatures: Vec<u16> = (0..all).collect();
+    let join = ligature(&stuck(&[0], 0xa000), &[0, 0, LAST], &ligatures, &ligatures, all);
+    add("stuck-ligature", 0, &abc, letters(all).table(b"morx", one(2, join)).build());
+    let shifts = kerx(2, &[(1, kerx1(&stuck(&[0], 0x8000), &[1, 2, 3, -1], all))]);
+    add("stuck-kerx", 0, &abc, letters(all).table(b"kerx", shifts).build());
+    let narrow = kern(&[(1, kern1(&stuck(&[0], 0x8000), &[2, 4, 7]))]);
+    add("stuck-kern", 0, &abc, letters(all).table(b"kern", narrow).build());
+    // 並べ替え・挿入（M6）
+    let turn = Machine { entries: vec![(0, 0, vec![]), (1, 0xa001, vec![])], ..stuck(&[], 0) };
+    let put =
+        Machine { entries: vec![(0, 0, vec![0xffff; 2]), (1, 0x8000 | 1 << 5, vec![0, 0xffff])], ..stuck(&[], 0) };
+    add("rearrange", 0, &abc, letters(all).table(b"morx", one(0, rearrangement(&turn, all))).build());
+    add("insert", 0, &abc, letters(all).table(b"morx", one(5, insertion(&put, &[1, 2], all))).build());
+    // 記号・見えない字と、結び
+    let hook = Machine {
+        classes: 6,
+        glyphs: vec![(1, 4), (2, 4), (20, 5), (21, 5)],
+        form: 2,
+        states: vec![vec![0, 0, 0, 0, 1, 2]; 2],
+        entries: vec![(0, 0, vec![0xffff]), (0, 0x8000, vec![0xffff]), (0, 0x8000, vec![0])],
+    };
+    let marks = letters_and_marks(all)
+        .table(
+            b"kerx",
+            kerx(2, &[(0, kerx0(&[(1, 2, -50), (2, 1, 31)])), (4, kerx4(&hook, &Attach::Anchors(vec![[1, 0]]), all))]),
+        )
+        .table(b"ankr", random_ankr(&mut rng));
+    add("marks", 0, &[0, 0xc0, 1, 0xc1, 0xc2, 0, 0xc3, 1, 0xc4, 0, 0xc6, 1, 0xc7, 1], marks.build());
+    // feature：旗ごとに副表 1 つ
+    let rows =
+        [(1, 2, 1, !0), (1, 3, 0, !1), (3, 3, 2, !0), (37, 1, 4, !0), (21, 0, 8, !0), (17, 3, 16, !0), (36, 1, 0, !32)];
+    let subtables = (0..6u16).map(|k| (4, 1 << k, lookup([0, 2, 4, 6, 8, 10][usize::from(k)], &[(k + 1, 12)], 2, all)));
+    let chains = [Chain { default: 33, features: rows.to_vec(), subtables: subtables.collect() }];
+    let kinds: Vec<_> =
+        [(1, 0), (17, 0x8000), (21, 0x8000), (36, 0x8000), (37, 0x8000)].map(|k| (k.0, k.1, vec![0, 1])).into();
+    let asked = letters(all).table(b"morx", morx(&chains)).table(b"feat", feat(&kinds)).build();
+    add("features", 0b1111_1110, &abc, asked);
+    out
+}
