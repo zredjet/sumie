@@ -806,6 +806,10 @@ pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
 
 // G：glyf・loca・CFF
 
+pub mod glyph;
+pub mod naive;
+pub mod outline_seeds;
+
 // O：GDEF・GSUB・GPOS・kern（OpenType の形）
 
 // K：morx・kerx・ankr・kern（Apple の形）・trak
