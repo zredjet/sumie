@@ -121,6 +121,12 @@ impl Kind {
     }
 }
 
+/// 輪郭の線と曲線のうち、[`NEAR`] より大きいもの。丸めで片方だけが 1 点につぶれた線を、もう片方からも除くのに使う。
+fn long(c: &Contour) -> Vec<&Vec<Point>> {
+    let far = |s: &[Point], p: &Point| (p[0] - s[0][0]).abs().max((p[1] - s[0][1]).abs()) > NEAR;
+    c.iter().filter(|s| s.iter().any(|p| far(s, p))).collect()
+}
+
 /// 輪郭どうしの、点の差の最大（ずれ `shifts` を除く）と、その点（ずれを除いた sumie のものと、skrifa のもの）。形が違えば `None`。
 fn deviation(ours: &[Contour], theirs: &[Contour], shifts: &[Point]) -> Option<(f64, [Point; 2])> {
     // 1 点につぶれた輪郭は見ない
@@ -130,11 +136,15 @@ fn deviation(ours: &[Contour], theirs: &[Contour], shifts: &[Point]) -> Option<(
         return None;
     }
     let mut most = (0.0f64, [[0.0; 2]; 2]);
-    for ((a, shift), b) in solid.into_iter().zip(theirs) {
+    for ((sa, shift), sb) in solid.into_iter().zip(theirs) {
+        let (mut a, mut b): (Vec<_>, Vec<_>) = (sa.iter().collect(), sb.iter().collect());
+        if a.len() != b.len() {
+            (a, b) = (long(sa), long(sb));
+        }
         if a.len() != b.len() {
             return None;
         }
-        for (p, q) in a.iter().zip(b) {
+        for (p, q) in a.into_iter().zip(b) {
             if p.len() != q.len() {
                 return None;
             }
@@ -514,6 +524,12 @@ mod tests {
         assert_eq!(far(&[line(1.0)], &[], &[[0.0, 0.0]]), None);
         assert_eq!(far(&[line(1.0)], &[line(1.0)], &[]), None);
         assert_eq!(far(&[line(1.0)], &[line(1.0)[..1].to_vec()], &[[0.0, 0.0]]), None);
+        // 丸めで片方だけがつぶれた短い線は飛ばす。長い線の過不足は違い
+        let bent = |x: f64| -> Contour {
+            vec![vec![[0.0, 0.0], [9.0, 0.0]], vec![[9.0, 0.0], [9.0, x]], vec![[9.0, x], [0.0, 0.0]]]
+        };
+        assert_eq!(far(&[bent(0.004)], &[line(0.0)], &[[0.0, 0.0]]), Some(0.004));
+        assert_eq!(far(&[bent(0.04)], &[line(0.0)], &[[0.0, 0.0]]), None);
         assert_eq!([rounded(0.5), rounded(-0.5), rounded(-0.51)], [1.0, 0.0, -1.0]);
     }
 
