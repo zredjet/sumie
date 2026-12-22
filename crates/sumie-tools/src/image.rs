@@ -28,12 +28,19 @@ impl Rgba {
 
     /// 左上の `w × h` を切り出す（はみ出す分は透明）。
     pub fn crop(&self, w: u32, h: u32) -> Rgba {
+        self.crop_at(0, 0, w, h)
+    }
+
+    /// `(x, y)` から `w × h` を切り出す（はみ出す分は透明）。
+    pub fn crop_at(&self, x: u32, y: u32, w: u32, h: u32) -> Rgba {
         let mut out = Rgba::transparent(w, h);
-        for y in 0..h.min(self.h) {
-            let n = w.min(self.w) as usize * 4;
-            let src = y as usize * self.w as usize * 4;
-            let dst = y as usize * w as usize * 4;
-            out.px[dst..dst + n].copy_from_slice(&self.px[src..src + n]);
+        let n = w.min(self.w.saturating_sub(x)) as usize * 4;
+        for row in 0..h.min(self.h.saturating_sub(y)) {
+            let src = ((y + row) as usize * self.w as usize + x as usize) * 4;
+            let dst = row as usize * w as usize * 4;
+            if n > 0 {
+                out.px[dst..dst + n].copy_from_slice(&self.px[src..src + n]);
+            }
         }
         out
     }
@@ -124,6 +131,9 @@ mod tests {
         assert_eq!(read_png(&p).unwrap(), img);
         assert_eq!(img.crop(2, 3).get(1, 0), [0, 255, 0, 255]);
         assert_eq!(img.crop(2, 3).get(1, 2), [0, 0, 0, 0]);
+        assert_eq!(img.crop_at(1, 0, 3, 1).get(0, 0), [0, 255, 0, 255]);
+        assert_eq!(img.crop_at(1, 0, 3, 1).get(2, 0), [0, 0, 0, 0]);
+        assert_eq!(img.crop_at(9, 9, 1, 1), Rgba::transparent(1, 1));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

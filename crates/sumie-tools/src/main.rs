@@ -5,6 +5,7 @@
 mod bench;
 mod bench_sumie;
 mod check_fonts;
+mod chrome_dom;
 mod compare;
 mod compare_sumie;
 mod corpus;
@@ -15,6 +16,8 @@ mod gen_disallowed;
 mod gen_heavy;
 mod gen_unicode;
 mod image;
+mod inject;
+mod json;
 mod kura_compat;
 mod latency;
 mod lint_probe;
@@ -27,6 +30,7 @@ mod probe_m3_cases;
 mod probe_m3_more;
 mod probe_m4;
 mod probe_m4_cases;
+mod shape_diff;
 mod sizes;
 mod values;
 mod wellformed;
@@ -36,6 +40,9 @@ use std::path::PathBuf;
 const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle resvg <in.svg> <out.png> [--fonts system|none|<dir>] [--scale S]   resvg（Kura の設定）で描き、使った書体を出す
   oracle chrome <in.svg> <out.png>                                       Chrome のヘッドレスで描く（大きさは resvg と同じ）
+  dom <in.svg>… [--props 名,名] [--chars]                                Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
+  shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against hb] [--out <file>]
+                                                                         harfrust と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N] [--out …]
@@ -66,6 +73,8 @@ fn main() {
     let rest = &args[1..];
     let result = match cmd.as_str() {
         "oracle" => oracle_cmd(rest),
+        "dom" => chrome_dom::run(rest),
+        "shape-diff" => shape_diff::run(rest),
         "compare" => compare::run(rest),
         "compare-sumie" => compare_sumie::run(rest),
         "css-sweep" => css_sweep::run(rest),

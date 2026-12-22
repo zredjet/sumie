@@ -303,10 +303,16 @@ impl Chrome {
             ),
         )
         .map_err(|e| e.to_string())?;
-        let shot = work.join("shot.png");
-        let _ = std::fs::remove_file(&shot);
         // 窓は切り出す領域より 1 画素ずつ大きくして、右下の画素を読めなかった印に使う
         let (ww, wh) = (w.saturating_add(1).max(800), h.saturating_add(1).max(600));
+        let (full, attempts) = self.shoot(&html, ww, wh, work)?;
+        Ok((full.crop(w, h), attempts))
+    }
+
+    /// 頁を `ww × wh` の窓で撮る（`work` は絶対の道）。右下の画素が [`LOAD_ERROR_MARK`] なら、SVG を読めなかった誤り。
+    pub(crate) fn shoot(&self, html: &Path, ww: u32, wh: u32, work: &Path) -> Result<(Rgba, u32), String> {
+        let shot = work.join("shot.png");
+        let _ = std::fs::remove_file(&shot);
         let mut attempts = 0u32;
         let mut timed_out = false;
         for attempt in 0..2 {
@@ -315,6 +321,7 @@ impl Chrome {
             if attempt > 0 {
                 let _ = std::fs::remove_dir_all(work.join("profile"));
             }
+            let _slot = chrome_slot();
             let mut child = Command::new(&self.exe)
                 .args([
                     "--headless",
@@ -332,7 +339,7 @@ impl Chrome {
                 .arg(format!("--user-data-dir={}", work.join("profile").display()))
                 .arg(format!("--window-size={ww},{wh}"))
                 .arg(format!("--screenshot={}", shot.display()))
-                .arg(file_url(&html))
+                .arg(file_url(html))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -368,12 +375,28 @@ impl Chrome {
         if full.px.get(corner..corner + 4) == Some(&LOAD_ERROR_MARK[..]) {
             return Err("Chrome が SVG を読めなかった（壊れた画像）".into());
         }
-        Ok((full.crop(w, h), attempts))
+        Ok((full, attempts))
+    }
+}
+
+/// Chrome の起動の枠（機械の上のほかの仕事と合わせて 8 まで）。環境変数 `SUMIE_CHROME_LOCKS` のフォルダの
+/// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ枠を取らない（今までと同じ）。
+/// 台本（共有のメモの `m4-par-tools/lib.py`）の `flock` と同じファイルを見る。
+pub(crate) fn chrome_slot() -> Option<std::fs::File> {
+    let dir = PathBuf::from(std::env::var_os("SUMIE_CHROME_LOCKS")?);
+    loop {
+        for i in 0..8 {
+            let f = std::fs::File::create(dir.join(format!("chrome-{i}.lock"))).ok()?;
+            if f.try_lock().is_ok() {
+                return Some(f);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
 /// ファイルの URL（空白などを % にする）。
-fn file_url(p: &Path) -> String {
+pub(crate) fn file_url(p: &Path) -> String {
     let mut s = String::from("file://");
     for b in p.to_string_lossy().bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {

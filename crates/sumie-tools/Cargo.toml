@@ -16,6 +16,11 @@ sumie = { path = "../sumie" }
 sumie-testkit = { path = "../sumie-testkit" }
 # 照合の相手（Kura と同じ版・同じ feature：text だけ。ADR-03）
 resvg = { version = "=0.48.1", default-features = false, features = ["text"] }
+# 組版と書体の表の照合の相手（m5-plan.md の A4。出力だけを使い、コードは読まない）。resvg の下の依存として Cargo.lock に
+# ある版と、resvg が入れているのと同じ feature だけ（増やすと resvg の絵が変わりうる）
+harfrust = { version = "=0.12.0" }
+read-fonts = { version = "=0.41.0", default-features = false, features = ["std"] }
+skrifa = { version = "=0.44.0", default-features = false, features = ["std"] }
 # PNG の読み書き（Chrome の出力と、確かめる人のための絵）
 png = "=0.17.16"
 # 画像のデコーダ（Kura と同じ版。照合の道具だけ。ADR-113 (6)・ADR-172）
