@@ -81,20 +81,50 @@ struct NameTable {
     style: String,
 }
 
+/// 古い Mac の文字コードの名前のうち、読むもの（符号化・中身の 16 進・名前）。索引の表とは別に、文字コードの対応から作った。
+const OLD_MAC: [(u16, &str, &str); 13] = [
+    (25, "bbaacec4badacce5", "华文黑体"),
+    (25, "bbaacec4b7c2cbce", "华文仿宋"),
+    (25, "bbaacec4bfaccce5", "华文楷体"),
+    (25, "bbaacec4cbcecce5", "华文宋体"),
+    (2, "c4d7b6c22050726f", "儷黑 Pro"),
+    (2, "c4d7a7ba2050726f", "儷宋 Pro"),
+    (2, "c4abaa47c4d7a4a4b6c2", "蘋果儷中黑"),
+    (2, "c4abaa47c4d7b2d3a7ba", "蘋果儷細宋"),
+    (3, "b1c3bcadc3bc", "궁서체"),
+    (3, "c7cab1e2c3bc", "필기체"),
+    (3, "5043b8edc1b6", "PC명조"),
+    (3, "c7ecb5e5b6f3c0ce41", "헤드라인A"),
+    (5, "f8f2f0f0e4", "רעננה"),
+];
+
 /// 使う符号化の、名前の記録 1 つ。
 struct NameRow {
     id: u16,
     english: bool,
+    /// 続けて並ぶ同じ言語（platform・符号化・言語）の記録に、ID 16 がない
+    alone: bool,
     /// `name` に書かれた長さ
     raw: usize,
     /// ASCII だけを小文字にした名前（読めないか、頭打ちより長ければ空）
     text: String,
 }
 
+/// 続けて並ぶ、同じ言語（platform・符号化・言語）の記録の数。先頭の記録に付け、ほかは 0。
+fn language_runs(font: &FontRef<'_>) -> Vec<usize> {
+    let Ok(name) = font.name() else { return Vec::new() };
+    let language = |r: &NameRecord| (r.platform_id(), r.encoding_id(), r.language_id());
+    let runs = name.name_record().chunk_by(|a, b| language(a) == language(b));
+    runs.flat_map(|run| (0..run.len()).map(|k| if k == 0 { run.len() } else { 0 })).collect()
+}
+
 /// 名前の記録の全部（使わない符号化か、文字が表の外なら `None`）。
 fn name_rows(font: &FontRef<'_>) -> Vec<Option<NameRow>> {
     let Ok(name) = font.name() else { return Vec::new() };
-    let row = |r: &NameRecord| {
+    let language = |r: &NameRecord| (r.platform_id(), r.encoding_id(), r.language_id());
+    let runs = name.name_record().chunk_by(|a, b| language(a) == language(b));
+    let alone = runs.flat_map(|run| run.iter().map(|_| run.iter().all(|r| r.name_id().to_u16() != 16)));
+    let row = |(r, alone): (&NameRecord, bool)| {
         let at = r.string_offset().to_u32() as usize;
         let raw = name.string_data().as_bytes().get(at..at + usize::from(r.length()))?;
         let text = match (r.platform_id(), r.encoding_id()) {
@@ -105,13 +135,17 @@ fn name_rows(font: &FontRef<'_>) -> Vec<Option<NameRow>> {
                 units.and_then(|u| String::from_utf16(&u).ok())
             }
             (1, 0) => r.string(name.string_data()).ok().map(|s| s.chars().collect()),
+            (1, encoding) => {
+                let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+                Some(OLD_MAC.iter().find(|n| (n.0, n.1) == (encoding, &*hex))?.2.to_owned())
+            }
             _ => return None,
         };
         let english = matches!((r.platform_id(), r.language_id()), (3, 0x409) | (0 | 1, 0));
         let text = text.unwrap_or_default().to_ascii_lowercase();
-        Some(NameRow { id: r.name_id().to_u16(), english, raw: raw.len(), text })
+        Some(NameRow { id: r.name_id().to_u16(), english, alone, raw: raw.len(), text })
     };
-    name.name_record().iter().map(row).collect()
+    name.name_record().iter().zip(alone).map(row).collect()
 }
 
 fn read_names(font: &FontRef<'_>) -> NameTable {
@@ -120,9 +154,12 @@ fn read_names(font: &FontRef<'_>) -> NameTable {
     let first_english = |id: u16| of(id).find(|r| r.english).map(|r| r.text.clone());
     let all = |id: u16| of(id).map(|r| r.text.clone()).collect::<BTreeSet<_>>();
     let family = if of(16).next().is_some() { 16 } else { 1 };
-    let legacy = if family == 16 { &all(1) - &all(16) } else { BTreeSet::new() };
+    // 同じ言語に ID 16 のない ID 1 も、家の名前
+    let mut families = all(family);
+    families.extend(of(1).filter(|r| r.alone).map(|r| r.text.clone()));
+    let legacy = &all(1) - &families;
     NameTable {
-        names: [all(family), legacy, all(6)],
+        names: [families, legacy, all(6)],
         main: first_english(family).or_else(|| of(family).next().map(|r| r.text.clone())),
         style: first_english(17).or_else(|| first_english(2)).unwrap_or_default(),
     }
@@ -664,7 +701,7 @@ impl Meter {
     /// 次の書体を数える。超えたら、歩のほかは足さない。
     fn add(&mut self, font: &FontRef<'_>, glyphs: u16) -> Result<(), Limit> {
         self.face = FACE_STEPS;
-        let (names, text) = self.names_of(&name_rows(font))?;
+        let (names, text) = self.names_of(&name_rows(font), &language_runs(font))?;
         let (names, text) = (self.names + names, self.text + text);
         if names > FILE_NAMES {
             return Err("ファイルごとの名前の数");
@@ -688,12 +725,14 @@ impl Meter {
     }
 
     /// 書体の名前の数（ID 16 と同じ ID 1 を外したあと）と、長さの合計（外す前。UTF-8）。
-    fn names_of(&mut self, rows: &[Option<NameRow>]) -> Result<(usize, usize), Limit> {
-        // 名前の ID と文字
-        let mut held: Vec<(u16, &str)> = Vec::new();
+    fn names_of(&mut self, rows: &[Option<NameRow>], runs: &[usize]) -> Result<(usize, usize), Limit> {
+        // 名前の ID・文字・同じ言語に ID 16 のない ID 1 か
+        let mut held: Vec<(u16, &str, bool)> = Vec::new();
         let (mut text, mut styles) = (0, BTreeSet::new());
-        for row in rows {
+        for (row, &run) in rows.iter().zip(runs) {
+            // 言語の並びの先頭で、並びの全部を 1 度見る
             self.take(1)?;
+            self.ones(run as u64)?;
             let Some(r) = row else { continue };
             // 様式の名前は、読めるものが見つかるまでの英語のものだけ
             let used = match r.id {
@@ -713,19 +752,24 @@ impl Meter {
             }
             if matches!(r.id, 2 | 17) {
                 styles.insert(r.id);
-            } else if !self.known(&held, r.id, &r.text)? {
+            } else if let Some(k) = self.known(&held, r.id, &r.text)? {
+                held[k].2 |= r.id == 1 && r.alone;
+            } else {
                 if held.len() >= FACE_NAMES {
                     return Err("書体ごとの名前の数");
                 }
                 text += r.text.len();
-                held.push((r.id, &r.text));
+                held.push((r.id, &r.text, r.id == 1 && r.alone));
             }
         }
-        // ID 16 と同じ ID 1 を、前に詰めながら外す
+        // ID 16 と同じ ID 1 を、前に詰めながら外す（残る、同じ言語に ID 16 のない ID 1 は、家の名前になる）
         let (family, mut kept) = (held.iter().any(|h| h.0 == 16), 0);
         for k in 0..held.len() {
-            let h = held[k];
-            if !(h.0 == 1 && family && self.known(&held, 16, h.1)?) {
+            let mut h = held[k];
+            if !(h.0 == 1 && family && self.known(&held, 16, h.1)?.is_some()) {
+                if h.2 {
+                    h.0 = 16;
+                }
                 held[kept] = h;
                 kept += 1;
             }
@@ -733,16 +777,16 @@ impl Meter {
         Ok((kept, text))
     }
 
-    /// 同じ ID の同じ名前がもうあるか。
-    fn known(&mut self, held: &[(u16, &str)], id: u16, name: &str) -> Result<bool, Limit> {
-        for h in held {
+    /// 同じ ID の同じ名前がもうあれば、その位置。
+    fn known(&mut self, held: &[(u16, &str, bool)], id: u16, name: &str) -> Result<Option<usize>, Limit> {
+        for (k, h) in held.iter().enumerate() {
             let near = h.0 == id && h.1.len() == name.len();
             self.take(if near { name.len() / 64 + 1 } else { 1 })?;
             if near && h.1 == name {
-                return Ok(true);
+                return Ok(Some(k));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// `cmap` の区切りと、持つ字の範囲。

@@ -124,6 +124,7 @@ impl GateFonts {
             monospace: one(4),
             // macOS の SF の名前
             system_ui: if system { &[".SF NS"] } else { &[] },
+            math: if system { &["STIX Two Math"] } else { &[] },
         };
         let style = sumie::StyleDefaults { font_family: generic[0].1, generic: families, ..sumie::StyleDefaults::USVG };
         Ok(GateFonts { mark, about, resvg, inject, set, style })
