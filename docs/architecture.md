@@ -1145,7 +1145,26 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     M6 までは断る印に使う
   - 字 1 つを引く口は手間を払わない。呼び手が `cost` の「U」の係数で払う
 
-- O（OpenType の組版）：まだ
+- O（OpenType の組版）：`text/ot/`（表の読み `table`・分類 `gdef`・計画 `plan`・可変の条件 `variations`・照合と文脈の lookup `context`・置き換え
+  `gsub`・位置 `gpos`・`kern` 表 `kern`）。左から右の横書きだけ（右から左と縦書きは M6）。方式の選び方・既定の feature の組・字の正規化・
+  見えない字・記号の送りを 0 にするかは H が決め、O は渡されたとおりに当てる
+  - 使う順：書体ごとに `Layout::for_face` → （書体・文字の種類・言語・feature の組・座標）ごとに `Plan::new` → 区切りごとに、持ち分から
+    `Plan::steps()` を引く → `Layout::classify` で字形に分類を付ける → `gsub::substitute` → 送りを入れて `gpos::Placing` の `place` →
+    GPOS に（選んだ言語の系の）`kern` がなければ `kern` → `drop_mark_advances` → `finish`
+  - 計画は、区切りの字の数にも、feature を当てる字の範囲（`FeatureRange`。もとの字の番号で決まる）にも依らないので、覚えてよい。当てる順は
+    （段・lookup の番号）で、GPOS は 1 段。同じ名前の feature が言語の系に 2 度あれば前のもの、求めに 2 度あれば後のもの。いつも当てる
+    （required の）feature は、値 0 を求めても当てる
+  - いくつもの feature が同じ lookup を指すとき、字ごとの値は、名前の順で初めの 0 でないもの（型 3 の選ぶ番号に効く）
+  - 文脈の lookup は、途中の仕事を明示の積み上げに置く。合った並びの場所は、当てた lookup が字形を増やせば増えた分をすぐ後ろに足し、減らせば
+    後ろの場所から消す
+  - GPOS の結び（筆記体のつなぎ・記号）は「相手の番号」で覚え、最後に 1 度だけ、相手が決まった順に足し込む。間の送りはそのときに引くので、
+    あとの lookup で送りが変わっても記号はずれない
+  - 可変の差分は 16.16 の整数で足す。記号の点は差を取ってから、つなぎの点と値の記録は 1 つずつ丸める。Device（ヒンティング）の表は見ない
+  - `kern` 表は OpenType の形（版 0）の、形 0 と 2。「最小」「上書き」の旗は見ない。並びと交わる向きの副表が字形を動かしたときだけ、まだ結びの
+    ない字形をすぐ前の字形に連ねる
+  - 壊れた GDEF：引用符（U+0022）・Ƃ（U+0182）・ˊ（U+02CA）のどれかを結合の記号に分類する書体では、GDEF を丸ごと読まない（macOS では
+    Times New Roman の斜体・Courier New の立体・Tahoma の 6 書体。HarfBuzz も、この 6 書体だけ GDEF を使わない）
+  - 頭打ち（determinism.md §8.1）に当たれば、そこまでの字形と位置で続ける。計画の頭打ちだけは、lookup を 1 つも当てない
 
 - K（AAT の組版。ADR-234）：`text::aat`。使い方と段の順は `aat/mod.rs` の頭に書く。仕様（Apple の TrueType Reference Manual）が言わない所は、harfrust・
   HarfBuzz・CoreText に小さな書体を組ませた出力で決めた。harfrust と HarfBuzz が食い違う所は、Chrome の中にある HarfBuzz に合わせる
@@ -1267,7 +1286,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1298,6 +1317,8 @@ regenerate_renders`）が受け持つ。
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
 | `shape-diff` | 組版の照らし：harfrust と、ほかの組版（手元の `hb-shape` か、sumie の `shape_run`。方式を OpenType か AAT に決めて照らせる）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
+| `ot-diff` | 乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を作り、OpenType の組版を harfrust（`--against hb` なら手元の `hb-shape`）と照らす。違いは、違いが残る間だけ小さくして出す。`--confirm` は、harfrust とも `hb-shape` とも違うものだけを残す |
+| `ot-max` | OpenType の組版が実際の書体で使う量（1 字あたりの歩数・持ち分に対する割合・計画の歩数・字形の伸び・時間）の最大を測る |
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 

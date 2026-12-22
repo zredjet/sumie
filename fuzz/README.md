@@ -21,6 +21,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `font_set` | 書体の索引（`FontSet::new` が読む `name`・`cmap`・`OS/2`・`head`・`hhea`・`post`・`fvar`・`sbix`）。入力を壊れていない書体の前と後ろに置いて集まりにする。名前・寸法・軸が、別の書き方で読み直した値と同じ・範囲が小さい順で重ならず隣り合わない・索引の名前と書体の表が両方の向きで合う・ファイルを 1 つずつ渡したものを並べたのと同じ・手間がファイルの数の式の内・持ち続ける量が数えた量と同じ・壊れていない書体が必ず登録される | `sumie::fuzzing::font_set` |
 | `font_cmap` | 字の引き（`cmap` の形 0・4・6・12・13・14）と、書体が字を持つか。区切りの端と範囲の端のまわりの字で、字形・異体字の組・持つかどうかが、区切りを頭から順に読む別の書き方の答えと同じ | `sumie::fuzzing::font_cmap` |
 | `font_glyf`・`font_cff` | 字形の輪郭の読み（`glyf`・`loca` と `CFF `。1 件で書体 1 つの 80 字形まで）。種だけが違う。同じ字形が 2 度目も同じ輪郭・1 回の払い・返しすぎ・1 字形の手間が上限の内・輪郭の形（移動で始まり閉じて終わる）と箱・壊れた字形が輪郭を残さない・差分を足す口に渡す点の数と、仕様から別に書いた読み（`sumie_testkit::font_gen::naive`）と座標がビット単位で同じこと | `sumie::fuzzing::font_outlines` |
+| `shape_ot` | OpenType の組版（GDEF・GSUB・GPOS・`kern` と可変の条件・差分）。入力の終わりの 20 バイトが字の並び（320 字まで）・feature・字の範囲・座標を決め、その前が書体のファイル。字形の数と歩数が頭打ちの内・手間が歩数と字形の数の式の内・まとまりの番号が小さい順・計画が頭打ちを超えたら字形の数が変わらない・返しすぎ・2 度目も同じ字形と手間と確保 | `sumie::fuzzing::shape_ot` |
 | `font_select` | 書体の選び方と代わりの書体。入力のバイトから、書体の集まり（多くて 9）・代わりの並び（いつもの 1 本と言語ごとの 4 本）・問い（名前・太さ・幅・傾き・言語・文字）を組む（`sumie_testkit::font_gen::select_case`）。まとまりごとの書体が、覚えを捨てて選んだもの・並びが空の言語を落としたもの・CSS の照合を書いてあるとおりに段ごとに絞る別の書き方の答えと同じ・1 回の払い・返しすぎ | `sumie::fuzzing::font_select` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
 | `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K）。頭の 3 バイトで求める feature・大きさ・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えない・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
@@ -29,6 +30,8 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 `font_sfnt` の種は書体の組み立て器（`sumie_testkit::font_gen::seeds`）が作る（試験 `fuzz_seeds_match_font_seeds` が照らす。組み立て器を変えたら
 `cargo test -p sumie --test mutate -- --ignored write_font_seeds` で書き直す）。`font_set`・`font_cmap` の種も組み立て器が作り（`set_seeds`・
 `cmap_seeds`）、`crates/sumie/tests/mutate_font_index.rs` が照らして変異の試験に使う（書き直すのは `write_font_index_seeds`）。
+`shape_ot` の種は `sumie_testkit::font_gen::ot::hostile::seeds` が作り、`crates/sumie/tests/mutate_shape_ot.rs` が照らして変異にも使う（書き直すのは
+`write_shape_ot_seeds`）。
 `font_glyf`・`font_cff` の種は `sumie_testkit::font_gen::outline_seeds` が作り、`crates/sumie/tests/mutate_outline.rs` が照らして変異にも使う
 （書き直しは `cargo test -p sumie --test mutate_outline -- --ignored write_outline_seeds`）。
 `font_select` の種も同じ（`select_seeds`・`crates/sumie/tests/mutate_font_select.rs`・`write_font_select_seeds`）。
@@ -75,6 +78,8 @@ cargo fuzz run -s none font_cmap corpus/font_cmap seeds/font_cmap -- -dict=dict/
 mkdir -p corpus/font_glyf corpus/font_cff
 cargo fuzz run -s none font_glyf corpus/font_glyf seeds/font_glyf -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 cargo fuzz run -s none font_cff corpus/font_cff seeds/font_cff -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/shape_ot
+cargo fuzz run -s none shape_ot corpus/shape_ot seeds/shape_ot -- -dict=dict/sfnt.dict -max_len=8192 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/font_select
 cargo fuzz run -s none font_select corpus/font_select seeds/font_select -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/unicode
