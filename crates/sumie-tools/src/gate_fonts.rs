@@ -170,14 +170,27 @@ fn used(dom: &DomDoc, inject: &Inject) -> Result<Used, String> {
                 return Err(format!("Chrome が注ぎ込んでいない書体で描いた：{}：{}", f.post_script, t.text.trim()));
             }
             let list = if given { &mut out.given } else { &mut out.other };
-            if !list.contains(&f.post_script) {
-                list.push(f.post_script.clone());
+            let name = without_axes(&f.post_script);
+            if !list.iter().any(|x| x == name) {
+                list.push(name.to_string());
             }
         }
     }
     out.given.sort();
     out.other.sort();
     Ok(out)
+}
+
+/// 可変の書体の名前から、Chrome が後ろに付けた軸の値（`_` と 4 文字の札と 16 進の値の並び。`Roboto_wght2BC0000_wdth` など）を
+/// 落とす。
+fn without_axes(name: &str) -> &str {
+    let axis = |s: &str| {
+        s.len() >= 4
+            && s.is_char_boundary(4)
+            && s[..4].bytes().all(|b| b.is_ascii_alphanumeric())
+            && s[4..].bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    };
+    name.match_indices('_').find(|(i, _)| name[i + 1..].split('_').all(axis)).map_or(name, |(i, _)| &name[..i])
 }
 
 /// 家の名前（大文字と小文字を区別しない）と記述子の同じ 2 つの書体。
@@ -291,6 +304,14 @@ mod tests {
         assert!(used(&doc("a", vec![font("A", true)], "auto"), &x1).is_err());
         let x2 = used(&doc("a", both(), "antialiased"), &Inject::default()).unwrap();
         assert_eq!((x2.given.len(), x2.other.len()), (3, 0));
+        for (name, base) in [
+            ("RobotoFlex-Regular_opsz280000_wght2BC0000_GRADFF380000_wdth", "RobotoFlex-Regular"),
+            ("A_B-Regular_wght", "A_B-Regular"),
+            ("Party_LET-Plain", "Party_LET-Plain"),
+            ("HiraKakuProN-W3", "HiraKakuProN-W3"),
+        ] {
+            assert_eq!(without_axes(name), base);
+        }
         // 同じ家と記述子の重なり
         assert!(same_key(&x1.faces).is_none());
         assert_eq!(same_key(&[face("A", ""), face("B", ""), face("a", "")]), Some(("A", "a")));

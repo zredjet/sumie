@@ -287,9 +287,11 @@ impl Dom {
 }
 
 /// Chrome を立てて `file`（SVG）を開き、`text` ごとに測る。`props` は計算した値を読むプロパティ、`work` は使い捨ての作業の
-/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。
+/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。誤りは 1 度だけ
+/// 測り直す（並べて回すと、まれに Chrome が途中で終わる）。
 pub fn measure(chrome: &Chrome, file: &Path, props: &[&str], work: &Path) -> Result<DomDoc, String> {
-    Dom::open(chrome, work)?.measure(file, props)
+    let once = || Dom::open(chrome, work)?.measure(file, props);
+    once().or_else(|_| once())
 }
 
 /// 並べて走らせる Chrome の数。

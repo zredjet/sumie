@@ -1621,8 +1621,11 @@ fn write_outputs(
     );
     // 書体を渡す関門：Chrome と resvg の書体が違うもの（絵の差のもとが書体の選び方にあるとわかるように）
     if fonts.is_some() {
-        let used =
-            |o: &Outcome| o.chrome_fonts.as_ref().is_some_and(|u| !u.other.is_empty() || u.given != o.resvg_fonts);
+        // resvg が 1 字も描かないもの（大きさ 0 など）は、書体では比べない
+        let used = |o: &Outcome| {
+            let drawn = !o.resvg_fonts.is_empty();
+            o.chrome_fonts.as_ref().is_some_and(|u| !u.other.is_empty() || (drawn && u.given != o.resvg_fonts))
+        };
         let differ: Vec<&&&Outcome> = with_chrome.iter().copied().filter(|o| used(o)).collect();
         let _ = writeln!(s, "resvg と Chrome の使った書体が違う {} 件：", differ.len());
         for o in differ {
