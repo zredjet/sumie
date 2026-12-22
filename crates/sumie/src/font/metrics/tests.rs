@@ -113,23 +113,24 @@ fn variable_axes() {
         (*b"wght", [100 * ONE, 400 * ONE, 900 * ONE]),
         (*b"wght", [0, 0, 0]),
         (*b"slnt", [-10 * ONE, ONE, 0]),
+        (*b"ital", [3, 1, 9]),
     ];
-    let instances = [(256, vec![12 * ONE, 100 * ONE, 0, 0]), (257, vec![12 * ONE, 900 * ONE, 0, 5])];
+    let instances = [(256, vec![12 * ONE, 100 * ONE, 0, 0, 0]), (257, vec![12 * ONE, 900 * ONE, 0, 5, 0])];
     let d = fvar(&axes, &instances);
     let m = read(&plain().table(b"fvar", d.clone()), NONE);
     let range = |min, default, max| AxisRange { min, default, max };
-    assert_eq!(m.axis_count, 4);
+    assert_eq!(m.axis_count, 5);
     // 同じ軸は前のもの。並びの崩れた範囲は既定の値に固定する
     assert_eq!(m.axis(RegisteredAxis::Weight), Some(range(100 * ONE, 400 * ONE, 900 * ONE)));
     assert_eq!(m.axis(RegisteredAxis::Slant), Some(range(ONE, ONE, ONE)));
-    assert_eq!((m.axis(RegisteredAxis::Width), m.axis(RegisteredAxis::Italic)), (None, None));
+    assert_eq!((m.axis(RegisteredAxis::Width), m.axis(RegisteredAxis::Italic)), (None, Some(range(1, 1, 1))));
 
     let f = Fvar::read(&d).unwrap();
-    assert_eq!((f.axes(), f.instances()), (4, 2));
+    assert_eq!((f.axes(), f.instances()), (5, 2));
     assert_eq!(f.axis(0), Some(Axis { tag: Tag(*b"opsz"), range: range(8 * ONE, 12 * ONE, 144 * ONE) }));
-    assert_eq!(f.axis(4), None);
+    assert_eq!(f.axis(5), None);
     let i = f.instance(1).unwrap();
-    assert_eq!((i.name, i.coord(1), i.coord(3), i.coord(4)), (257, Some(900 * ONE), Some(5), None));
+    assert_eq!((i.name, i.coord(1), i.coord(3), i.coord(5)), (257, Some(900 * ONE), Some(5), None));
     assert!(f.instance(2).is_none());
     // PostScript の名前の番号が付いた実体（1 つが 2 バイト長い）
     let mut long = fvar(&axes[..1], &[]);

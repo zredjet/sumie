@@ -17,12 +17,12 @@ use crate::cost;
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, Plain, bytes_cmp, lower_bound, lower_bound_try, stable_sort_try};
 
-/// 持つ字の範囲の数の頭打ち（版に入る定数）：書体ごとと、1 つのファイルの合計。macOS のシステムの書体の最大は、書体で 5,378・ファイルで
-/// 10,684。
+/// 持つ字の範囲の数の頭打ち（版に入る定数）：書体ごとと、1 つのファイルの合計。macOS の `/System/Library/Fonts` の最大は、書体で 5,378・
+/// ファイルで 10,684（あとから入る書体では、PingFang.ttc の 13,202）。
 pub(crate) const MAX_FACE_RANGES: usize = 1 << 16;
 pub(crate) const MAX_FILE_RANGES: usize = 1 << 18;
-/// 1 つのファイルの、索引に入れる名前の数と、その文字のバイト数（UTF-8）の頭打ち（版に入る定数。macOS のシステムの書体の最大は
-/// 57 と 2,681）。
+/// 1 つのファイルの、索引に入れる名前の数と、その文字のバイト数（UTF-8）の頭打ち（版に入る定数。macOS の
+/// `/System/Library/Fonts` の最大は 57 と 2,681。PingFang.ttc は 96 個）。
 pub(crate) const MAX_FILE_NAMES: usize = 1 << 12;
 pub(crate) const MAX_FILE_NAME_BYTES: usize = 1 << 17;
 
@@ -169,6 +169,8 @@ impl<'b> Builder<'b> {
         let mut chars = 0u32;
         if of.outlines {
             let sbix = record.tables.get(file, Table::Sbix).map(|d| Sbix::read(d, record.glyphs));
+            // 組が 1 つもなければ、絵のある字もない
+            let sbix = sbix.filter(|s| s.strikes.len() > 0);
             let room = MAX_FACE_RANGES.min(MAX_FILE_RANGES.saturating_sub(base.saturating_sub(self.file[0])));
             let mut out = Cover { ranges: &mut self.ranges, base, room, chars: 0 };
             cmap.runs(d, record.glyphs, &mut self.quota, &mut |quota, run| match &sbix {
@@ -268,12 +270,13 @@ impl Cover<'_, '_> {
         Ok(self.ranges.push(CharRange { first, last })?)
     }
 
-    /// 字形に絵がある字を除いて足す。
+    /// 字形に絵がある字を除いて足す（1 字ずつ見るので、組を見る歩とは別に、1 字に 1 歩を払う）。
     fn without_pictures(&mut self, quota: &mut Quota<'_>, sbix: &Sbix<'_>, run: Run) -> Result<(), Stop> {
         if run.same {
             return if sbix.has(quota, run.glyph)? { Ok(()) } else { self.add(run.first, run.last) };
         }
         for (c, g) in (run.first..=run.last).zip(run.glyph..) {
+            quota.take(1)?;
             if !sbix.has(quota, g)? {
                 self.add(c, c)?;
             }

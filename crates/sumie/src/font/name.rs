@@ -14,9 +14,10 @@ use super::cmap::mac_char;
 use crate::error::Error;
 use crate::mem::{MVec, Plain, bytes_eq};
 
-/// 書体ごとの、索引に入れる名前の数の頭打ち（版に入る定数。macOS のシステムの書体の最大は 36）。
+/// 書体ごとの、索引に入れる名前の数の頭打ち（版に入る定数。ID 16 と同じ ID 1 を外す前の数。macOS の `/System/Library/Fonts` の書体の
+/// 最大は 36）。
 pub(crate) const MAX_FACE_NAMES: usize = 256;
-/// 1 つの名前の、`name` に書かれた長さ（バイト）の頭打ち（版に入る定数。使う名前だけを見る。macOS のシステムの書体の最大は 74）。
+/// 1 つの名前の、`name` に書かれた長さ（バイト）の頭打ち（版に入る定数。使う名前だけを見る。macOS の `/System/Library/Fonts` の最大は 74）。
 pub(crate) const MAX_NAME_BYTES: usize = 1024;
 
 /// 名前の種類（当てる順は F の 2 本目が決める）。

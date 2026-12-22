@@ -12,14 +12,15 @@ use std::sync::atomic::AtomicBool;
 
 use sumie_testkit::alloc::measure;
 use sumie_testkit::font_gen::{
-    Be, FontBuilder, NameRecord, Os2, Segment4, cmap, cmap4, cmap4_bomb, cmap12, collection, english, name, named_font,
-    os2, sbix, set_seeds, utf16,
+    Be, FontBuilder, NameRecord, Os2, Segment4, Selector, cmap, cmap4, cmap4_bomb, cmap12, cmap14, collection, english,
+    name, named_font, os2, sbix, set_seeds, utf16,
 };
 
 use super::*;
 use crate::cancel::Never;
 use crate::font::GlyphId;
 use crate::font::basic::MAX_FILE_STEPS;
+use crate::font::cmap::Variant;
 
 fn font() -> FontBuilder {
     FontBuilder::new(1000, &[(500, 0), (600, 1)])
@@ -449,4 +450,87 @@ fn index_is_counted() {
     assert_eq!((heap.peak, b.bytes()), (b.peak(), s.held_bytes()));
     let ((), heap) = measure(|| drop(s));
     assert_eq!(u64::try_from(-heap.current).unwrap(), b.bytes());
+}
+
+/// `font` 1 つの集まりを作る手間。
+fn work_of(font: &FontBuilder) -> u64 {
+    let b = budget();
+    let s = FontSet::register(&b, &sources(&[font.build()]), 4096).unwrap();
+    assert_eq!(s.faces().len(), 1);
+    b.work()
+}
+
+/// 絵の表の払い：字ごとに 1 歩と、見た組ごとに 1 歩。組が 1 つもなければ、表がないのと同じ（1 字ずつは見ない）。
+#[test]
+fn pays_for_every_character_with_pictures() {
+    let chars = 60_000u32;
+    let glyphs = u16::try_from(chars + 1).unwrap();
+    let font = |s: Vec<u8>| {
+        let f = FontBuilder::new(1000, &vec![(1, 0); usize::from(glyphs)]).with_empty_outlines();
+        f.table(b"cmap", cmap(&[(3, 10, cmap12(12, &[[0x1_0000, 0x1_0000 + chars - 1, 1]]))])).table(b"sbix", s)
+    };
+    let without = work_of(&font(sbix(glyphs, &[])));
+    for k in 1..4u64 {
+        let strikes = vec![vec![]; usize::try_from(k).unwrap()];
+        let more = work_of(&font(sbix(glyphs, &strikes))) - without;
+        assert_eq!(more, u64::from(chars) * (1 + k) * cost::INDEX_STEP, "組 {k} 個");
+    }
+    // 途中で切れた表（組の数を読めない）も、組のない表と同じ
+    assert_eq!(work_of(&font(vec![0, 1, 0, 1])), without);
+    assert!(without < 4096, "{without}");
+    // 全部の字を持つと言う形 13 は、字形 1 つを見るだけ
+    let same = |s| work_of(&font(s).table(b"cmap", cmap(&[(0, 4, cmap12(13, &[[0, 0x10_ffff, 4]]))])));
+    assert_eq!(same(sbix(glyphs, &[vec![], vec![]])) - same(sbix(glyphs, &[])), 2 * cost::INDEX_STEP);
+}
+
+/// 名前の払い：記録ごとに 1 歩、読む文字 2 バイトごとに 1 歩、比べる名前ごとに 1 歩と 64 バイトごとに 1 歩。
+#[test]
+fn pays_for_every_name() {
+    let font = |r: &[NameRecord]| named_font("A", "Regular", 400).table(b"name", name(r));
+    let base = work_of(&font(&[]));
+    // 使わない名前は、記録だけ
+    let unused: Vec<_> = (0..500).map(|_| english(4, "まったく使わない名前")).collect();
+    assert_eq!(work_of(&font(&unused)) - base, 500 * cost::INDEX_STEP);
+    // 様式の名前は、記録と文字（ほかに、置き場に書く分）
+    let long = vec![b'q'; 1000];
+    let styles: Vec<_> = (0..60).map(|_| (1, 0, 0, 2, long.clone())).collect();
+    let paid = work_of(&font(&styles)) - base;
+    let steps = 60 * (1 + 500) * cost::INDEX_STEP;
+    assert!(paid >= steps && paid < steps * 3, "{paid} {steps}");
+    // 同じ長さの違う名前 60 個は、組ごとに比べる（60 × 59 ÷ 2 組）
+    let names: Vec<_> = (0..60).map(|k| (1, 0, 0, 1, [&long[..], &[k]].concat())).collect();
+    let paid = work_of(&font(&names)) - base;
+    let steps = (60 * (1 + 500) + 60 * 59 / 2 * (1 + 1001 / 64)) * cost::INDEX_STEP;
+    assert!(paid >= steps, "{paid} {steps}");
+}
+
+/// 引く口は、索引の大きさの対数に比例した手間を払う。
+#[test]
+fn pays_for_lookups() {
+    let groups: Vec<_> = (0..5000u32).map(|k| [k * 4, k * 4, 1]).collect();
+    let v = cmap14(&[Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x41, 1)] }]);
+    let font = named_font("A", "Regular", 400);
+    let s = set(&sources(&[font.table(b"cmap", cmap(&[(0, 5, v), (3, 10, cmap12(12, &groups))])).build()]));
+    let paid = |f: &dyn Fn(&Budget<'_>)| {
+        let b = budget();
+        f(&b);
+        b.work()
+    };
+    let face = s.face(FaceNo(0)).unwrap();
+    assert!(paid(&|b| assert!(face.glyph(b, '\u{4000}').unwrap().is_some())) >= cost::search(5000));
+    assert!(paid(&|b| assert!(s.has(b, FaceNo(0), '\u{4000}').unwrap())) >= cost::search(4488));
+    assert!(paid(&|b| assert_ne!(face.variant(b, 'A', '\u{fe00}').unwrap(), Variant::None)) >= 2 * cost::search(1));
+    let name = paid(&|b| assert_eq!(s.named(b, NameKind::Postscript, b"A-Regular").unwrap(), [FaceNo(0)]));
+    assert!(name >= 2 * 9, "{name}");
+}
+
+/// 飛ばした書体の名前の文字は、ファイルの合計に残らない。
+#[test]
+fn skipped_names_do_not_use_up_the_file() {
+    // Mac Roman の 0xDB（€）は UTF-8 で 3 バイト：1 書体で 30 × 1,000 × 3 バイトを読んだあと、長すぎる名前で飛ばす
+    let names: Vec<NameRecord> = (0..30).map(|k| (1, 0, 0, 1, [&[0xdb; 1000][..], &[k]].concat())).collect();
+    let bad = [&names[..], &[(1, 0, 0, 1, vec![b'x'; 1100])]].concat();
+    let bad = named_font("Bad", "Regular", 400).table(b"name", name(&bad));
+    let s = set(&sources(&[collection(&[bad.clone(), bad.clone(), bad, named_font("Good", "Regular", 400)])]));
+    assert_eq!((s.report().skipped().len(), named(&s, NameKind::Family, "good")), (3, vec![0]));
 }

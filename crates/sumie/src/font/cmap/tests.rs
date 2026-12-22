@@ -59,8 +59,17 @@ fn one(data: Vec<u8>, glyphs: u16) -> Vec<(u32, u16)> {
     all(&cmap(&[(3, 10, data)]), glyphs)
 }
 
+/// Mac Roman の 0x80〜0xFF（Python の `mac_roman` の符号化が出したもの。自分の表の写しでない）。
+const MAC_ROMAN_BY_PYTHON: &str = "\
+    ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™\u{b4}\u{a8}≠ÆØ∞±≤\
+    ≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍ\
+    ÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ\
+";
+
 #[test]
 fn mac_roman_round_trips() {
+    let want: Vec<u32> = (0..128).chain(MAC_ROMAN_BY_PYTHON.chars().map(u32::from)).collect();
+    assert_eq!((0..=255u8).map(mac_char).collect::<Vec<_>>(), want);
     let mut order: Vec<u8> = (128..=255).collect();
     order.sort_by_key(|&b| mac_char(b));
     assert_eq!(order, MAC_ORDER);
@@ -262,6 +271,25 @@ fn mac_roman_table() {
     (g[0x41], g[0x80], g[0xdb], g[0xca]) = (1, 2, 3, 4);
     let got = all(&cmap(&[(1, 0, cmap0(&g))]), 9);
     assert_eq!(got, [(0x41, 1), (0xa0, 4), (0xc4, 2), (0x20ac, 3)]);
+}
+
+/// 1 字ずつ引く道（Mac Roman の 256 字と、記号用の副表の U+0000〜00FF）は、歩のほかに、引く手間も払う。
+#[test]
+fn single_lookups_pay() {
+    let groups: Vec<_> = (0..4000u32).map(|k| [0xf000 + k, 0xf000 + k, 1]).collect();
+    let work = |d: &[u8]| {
+        let b = budget();
+        let mut quota = Quota::new(&b);
+        let m = Cmap::read(d, &mut quota).unwrap();
+        let before = b.work();
+        m.runs(d, 9, &mut quota, &mut |_, _| Ok(())).unwrap();
+        b.work() - before
+    };
+    let mac = work(&cmap(&[(1, 0, cmap0(&[1; 256]))]));
+    assert_eq!(mac, 256 * (cost::INDEX_STEP + cost::search(1) + cost::search(0) + cost::SEARCH_STEP));
+    // 記号用の副表だけ：256 字を引いたあと、区切りを 1 つずつ
+    let symbol = work(&cmap(&[(3, 0, cmap12(12, &groups))]));
+    assert_eq!(symbol, 256 * (cost::INDEX_STEP + 2 * cost::search(4000) + cost::SEARCH_STEP) + 4000 * cost::INDEX_STEP);
 }
 
 /// 記号用の副表：U+0000〜00FF は、選んだ副表になければ U+F000 を足して引く。
