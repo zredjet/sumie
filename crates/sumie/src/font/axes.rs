@@ -3,10 +3,11 @@
 //! 順は、(1) 書体の既定の値（目盛りの違う書体は、名前つきの段の値）→ (2) CSS の値を登録済みの軸へ → (3) `font-variation-settings`
 //! （同じ軸はあとの指定が勝つ）。どれも軸の範囲に収める（ADR の決め。Chrome の答えと照らした）。
 //!
-//! - `font-weight` → `wght`・`font-stretch`（%）→ `wdth`：連続に動かす。目盛りが CSS と違う（1〜1000 の外に出る）書体は、名前つきの
-//!   実体を 1 つ選んで、その値を全部の軸に使う（macOS では Skia だけ。`wght` は 0.48〜3.2、`wdth` は 0.62〜1.3）。段の名前（Light・
-//!   Regular・Bold・Black と Condensed・Extended）を 300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。
-//!   「いちばん近い段」ではない：狭い段と広い段に太字がなく、600 は Black に当たる（Chrome と同じ）
+//! - `font-weight` → `wght`・`font-stretch`（%）→ `wdth`：連続に動かす。目盛りが CSS と違う（1〜1000 の外に出る）軸は、名前つきの
+//!   実体を 1 つ選んで、その値にする（macOS では Skia だけ。`wght` は 0.48〜3.2、`wdth` は 0.62〜1.3）。登録していない軸と、
+//!   `font-optical-sizing: none` の `opsz` も、選んだ実体の値になる。段の名前（Light・Regular・Bold・Black と Condensed・Extended）を
+//!   300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。「いちばん近い段」ではない：狭い段と広い段に
+//!   太字がなく、600 は Black に当たる（Chrome と同じ）
 //! - `font-style` → `ital`・`slnt`：`italic` は、`ital` があれば 1、なければ `slnt` を −14（CSS の `oblique` の既定の角度）。`oblique a` は
 //!   `slnt` を −a（CSS は時計回りに正、`slnt` は反時計回りに正）で、`ital` では傾けない：a が 14 度以上なら書体の既定の値のまま、
 //!   それより小さければ 0（Chrome と同じ）
