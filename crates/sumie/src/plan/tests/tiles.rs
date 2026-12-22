@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// 試しの画像（ファズのデコーダで読む 5 × 4）。
+const IMG: &str = "data:image/x-sumie-fuzz;base64,BQQAyCge/wrcHsgAAFp4+vr6/w==";
+
 /// 幅 8 × 高さ 40 のタイルの中身（名前・中身・型紙の外に置くもの）。
 fn contents() -> Vec<(&'static str, String, &'static str)> {
     let zig = |n: u32| {
@@ -59,6 +62,22 @@ fn contents() -> Vec<(&'static str, String, &'static str)> {
             "<filter id=\"b\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"3\"/></filter>",
         ),
         ("回した中身", format!("<g transform=\"rotate(20)\">{path}</g>"), ""),
+        ("画像", format!("<image width=\"8\" height=\"40\" preserveAspectRatio=\"none\" href=\"{IMG}\"/>"), ""),
+        (
+            "filter の連鎖",
+            format!("<g filter=\"url(#n)\">{path}</g>"),
+            "<filter id=\"n\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feGaussianBlur stdDeviation=\"2 0\"/><feOffset dx=\"1.5\" result=\"o\"/><feMorphology operator=\"dilate\" radius=\"1\"/><feComposite in2=\"o\" operator=\"xor\"/><feDropShadow stdDeviation=\"1\"/></filter>",
+        ),
+        (
+            "feImage・feTile",
+            format!("<g filter=\"url(#t)\">{path}</g>"),
+            "<filter id=\"t\"><feImage href=\"#s\" x=\"0\" y=\"0\" width=\"3\" height=\"7\"/><feTile/><feBlend in2=\"SourceGraphic\"/></filter><path id=\"s\" d=\"M0 0 L3 7 L1 0 Z\"/>",
+        ),
+        (
+            "feTurbulence",
+            format!("<g filter=\"url(#r)\">{path}</g>"),
+            "<filter id=\"r\"><feTurbulence baseFrequency=\".2\" numOctaves=\"3\"/><feComposite in2=\"SourceGraphic\" operator=\"in\"/></filter>",
+        ),
     ]
 }
 
@@ -119,7 +138,7 @@ fn drawing_tiles_fits_the_estimate() {
         }
     }
     assert!(bad.is_empty(), "{} 件\n{}", bad.len(), bad.join("\n"));
-    assert_eq!(parts, [60, 60], "窓が横・縦に格子の一部の形の数");
+    assert_eq!(parts, [contents().len() as u32 * 4; 2], "窓が横・縦に格子の一部の形の数");
 }
 
 /// 見積もりが通ったら計画を断らない：中身がタイルの幅いっぱいで、窓が横にまたぐ塗り・深い群の入れ子（計画の全体で断った形）。
@@ -142,6 +161,26 @@ fn wrapped_tiles_are_not_refused() {
         );
         assert_eq!(o.check, crate::fuzzing::Check::Ok, "{pw} × {ph}");
     }
+}
+
+/// 参照を 1 つ足して窓が全体になっても、元の図形の絵は変わらない（巨大な原点でも。S4 の 3 回目のレビューの重大の再現）。
+#[test]
+fn another_use_does_not_change_the_pixels() {
+    let mut painted = 0;
+    for (x, y) in [("3", "5"), ("1.1e17", "110000000000000320"), ("-1.1e17", "5"), ("9007199254740992", "4e15")] {
+        let draw = |more: &str| {
+            let src = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"80\"><pattern id=\"p\" x=\"{x}\" y=\"{y}\" width=\"40\" height=\"40\" patternUnits=\"userSpaceOnUse\" viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"#08f\"/></pattern><rect x=\"10\" y=\"12\" width=\"9\" height=\"8\" fill=\"url(#p)\"/>{more}</svg>"
+            );
+            let (px, w, _) = super::filter_image::draw(&src);
+            let row = |y: usize| px[(y * w as usize + 10) * 4..][..9 * 4].to_vec();
+            (12..20).flat_map(row).collect::<Vec<u8>>()
+        };
+        let one = draw("");
+        assert_eq!(one, draw("<rect x=\"50\" y=\"50\" width=\"30\" height=\"30\" fill=\"url(#p)\"/>"), "{x}・{y}");
+        painted += one.chunks(4).filter(|p| p[3] != 0).count();
+    }
+    assert_eq!(painted, 4 * 72, "塗られた画素");
 }
 
 /// 図形いっぱいの pattern（窓が格子の全体）を既定の上限で描ける：写真 1 枚ずつの pattern を 8 枚（1440 × 900 を 2 倍で。

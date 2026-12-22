@@ -161,6 +161,65 @@ fn refs_merge_only_with_the_same_mapping() {
     assert_eq!((t.refs, t.win), (1, [9, 17, 9, 17]));
 }
 
+/// 窓は値に効かない：窓の画素だけを持つタイルと、格子の全体を持つタイルで、箱のどの画素も同じ色になる（原点が 2⁵³ を超えて
+/// 1 画素の余白が丸めで消える所・大きな積が打ち消し合う所でも。S4 の 3 回目のレビューの重大：窓が狭くなり、関係のない参照を
+/// 足して窓が全体になると絵が変わっていた）。
+#[test]
+fn windows_do_not_change_pixels() {
+    let mut r = sumie_testkit::chacha::ChaCha::from_u64(218);
+    let (mut part, mut huge) = (0u32, 0u32);
+    for i in 0..60_000 {
+        let (w, h) = (2 + r.below(60) as u32, 2 + r.below(40) as u32);
+        let mag = f64::from_bits((1023 + 40 + r.below(24)) << 52);
+        let mag = [1.0, 100.0, mag, mag, mag][r.below(5) as usize];
+        let k = [1.0, 0.5, 0.25, 1.375, 0.999_999_999_9][r.below(5) as usize];
+        let turn = r.chance(1, 4);
+        // 箱の場所も大きくする（平行移動と打ち消し合って、格子の座標は小さい）
+        let far = if r.chance(1, 4) { 1i64 << (30 + r.below(25)) } else { 0 };
+        let mut v = || r.unit_f64() * 2.0 - 1.0;
+        let (a, b, c, d) = if turn { (v(), v(), v(), v()) } else { (k, 0.0, 0.0, k) };
+        let (e, f) = (v() * mag, v() * mag);
+        let off = far as f64;
+        let inv = Transform { a, b, c, d, e: e - (a + c) * off, f: f - (b + d) * off };
+        let (x0, y0) = (far + r.below(40) as i64 - 20, far + r.below(40) as i64 - 20);
+        let bx = PixelBox { x0, y0, x1: x0 + 1 + r.below(12) as i64, y1: y0 + 1 + r.below(12) as i64 };
+        let mut t = PlanTile {
+            g: Transform::IDENTITY,
+            ref_inv: inv,
+            w,
+            h,
+            template: 0,
+            refs: 1,
+            pad: 0,
+            ref_node: 0,
+            ref_box: [0; 4],
+            win: [0, w, 0, h],
+            items: [0, 0],
+            px: 0,
+        };
+        let mut all = vec![0u8; (w * h * 4) as usize];
+        r.fill(&mut all);
+        let full = t;
+        t.win = window_of(&bx, &inv, w, h);
+        let [wx, ww, wy, wh] = t.win.map(|v| v as usize);
+        let mut px = Vec::new();
+        for y in wy..wy + wh {
+            px.extend_from_slice(&all[(y * w as usize + wx) * 4..][..ww * 4]);
+        }
+        let smaller = ww < w as usize || wh < h as usize;
+        part += u32::from(smaller);
+        huge += u32::from(smaller && (mag > 1e14 || far > 1 << 46));
+        for y in bx.y0..bx.y1 {
+            for x in bx.x0..bx.x1 {
+                let p = inv.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                let (got, want) = (sample(&t, &px, p.x, p.y), sample(&full, &all, p.x, p.y));
+                assert_eq!(got, want, "{i}：({x}, {y}) 窓 {:?} / {w} × {h} {inv:?}", t.win);
+            }
+        }
+    }
+    assert!(part > 10_000 && huge > 500, "一部の窓 {part}・大きな座標で {huge}");
+}
+
 /// 窓は格子の中の 1 つの矩形：格子の端をまたぐ軸は全体（ADR-218）。箱が内にあれば窓も内（極端な原点・回した変形でも。見積もりの
 /// 窓が計画の窓を含むので、置き場と描く手間の見積もりが計画の実際を下回らない）。
 #[test]
