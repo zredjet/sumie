@@ -1,0 +1,4 @@
+text, tspan.a { font: small-caps italic 700 12px/1.5 "A B", serif !important; white-space: pre-wrap; text-wrap: balance }
+#r { font-variant: ordinal ruby; letter-spacing: 10%; text-transform: capitalize; font-synthesis: weight style; font-size-adjust: cap-height from-font }
+g { writing-mode: vertical-rl; inline-size: 3px; -webkit-logical-height: 4px !important; block-size: inherit; all: revert }
+@supports (text-wrap: pretty) and (not (font-variant: bad)) { rect { width: 5px; height: revert-layer; font: caption } }

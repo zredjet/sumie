@@ -72,6 +72,8 @@ fn values_fuzz_seeds_point_at_their_properties() {
         ("supports-unread", "fill"),
         ("text-decoration", "text-decoration"),
         ("text-spacing-trim", "text-spacing-trim"),
+        ("text-transform", "text-transform"),
+        ("text-wrap", "text-wrap"),
         ("transform-attr", "transform"),
         ("transform-css", "transform"),
         ("viewbox", "fill"),
