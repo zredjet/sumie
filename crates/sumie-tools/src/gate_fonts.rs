@@ -35,7 +35,8 @@ const TEST_GENERIC: [(&str, &str); 5] = [
 pub struct Used {
     /// 渡した書体（システムの書体の関門では、使った書体のすべて）
     pub given: Vec<String>,
-    /// 試験の書体の関門で、渡していない書体（どの試験の書体にもない字を描いた、システムの書体）
+    /// 試験の書体の関門で、渡していない書体（どの試験の書体にもない字を描いた、システムの書体）。`data:` で埋め込んだ SVG に文字が
+    /// あれば、どちらの関門でも [`EMBEDDED`]（別の文書なので、注ぎ込みも書体の確かめも届かない）
     pub other: Vec<String>,
 }
 
@@ -154,8 +155,11 @@ impl GateFonts {
     }
 }
 
-/// Chrome が、その場所に描く文（`use` の写しを含む）に使った書体。太らせが切れていないか、注ぎ込んだ書体の 1 つで全部の字を描ける文を、注ぎ込んでいない書体で描いていたら
-/// 誤り。
+/// 埋め込んだ SVG の文字の印（[`Used::other`] に入れる）。
+const EMBEDDED: &str = "（埋め込んだ SVG の文字：測れない）";
+
+/// Chrome が、その場所に描く文（`use` の写しを含む）に使った書体。太らせが切れていないか、注ぎ込んだ書体の 1 つで全部の字を
+/// 描ける文を、注ぎ込んでいない書体で描いていたら誤り。
 fn used(dom: &DomDoc, inject: &Inject) -> Result<Used, String> {
     if let Some((f, s)) = dom.faces.iter().find(|(_, s)| s == "error") {
         return Err(format!("Chrome が注ぎ込んだ書体を読めない：{f}（{s}）"));
@@ -176,6 +180,9 @@ fn used(dom: &DomDoc, inject: &Inject) -> Result<Used, String> {
                 list.push(name.to_string());
             }
         }
+    }
+    if dom.embedded > 0 {
+        out.other.push(EMBEDDED.into());
     }
     out.given.sort();
     out.other.sort();
@@ -299,6 +306,7 @@ mod tests {
             texts: vec![text(t, fonts, smoothing)],
             copies: Vec::new(),
             faces: Vec::new(),
+            embedded: 0,
         };
         let x1 = Inject { faces: vec![face("A", "abc"), face("B", "漢")], only_faces: true, ..Inject::default() };
         let both = || vec![font("Z", false), font("B", true), font("A", true)];
@@ -382,6 +390,19 @@ mod tests {
             let e = shoot("Papyrus", using).unwrap_err();
             assert!(e.contains("注ぎ込んでいない書体"), "{using}：{e}");
         }
+        // `feImage` で引いた文字も見る。埋め込んだ SVG の文字は、測れないと印を付ける
+        let e = shoot(
+            "Papyrus",
+            "<filter id=\"i\"><feImage href=\"#t\"/></filter><defs><text id=\"t\" x=\"10\" y=\"70\" font-size=\"60\" font-family=\"&f;\">Hag5</text></defs><rect width=\"400\" height=\"100\" filter=\"url(#i)\"/>",
+        );
+        assert!(e.unwrap_err().contains("注ぎ込んでいない書体"));
+        for (inner, seen) in [("%3Ctext y='50'%3EHag%3C/text%3E", true), ("%3Crect width='9' height='9'/%3E", false)] {
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\"><image width=\"400\" height=\"100\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='100'%3E{inner}%3C/svg%3E\"/><text y=\"70\">Hag</text></svg>"
+            );
+            let (_, _, used) = fonts.shoot(&chrome, svg.as_bytes(), (400, 100), (400.0, 100.0), &work).unwrap();
+            assert_eq!(used.other.iter().any(|o| o == EMBEDDED), seen, "{inner}");
+        }
         let _ = std::fs::remove_dir_all(&work);
     }
 
@@ -404,6 +425,7 @@ mod tests {
             .lines()
             .filter_map(|l| sumie_testkit::jsonl::Line::parse(l).ok())
             .filter_map(|l| l.get_str("path").map(str::to_string))
+            .map(|p| format!("corpus/{p}"))
             .filter(|p| crate::corpus::features(&std::fs::read(root.join(p)).unwrap()).contains(&"text"))
             .collect();
         assert!(files.len() > 300, "{}", files.len());

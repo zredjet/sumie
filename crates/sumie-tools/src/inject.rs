@@ -29,7 +29,7 @@ use crate::image::Rgba;
 use crate::oracle::{Chrome, FontFile, file_url};
 
 /// 注ぎ込み方の版。写しの作り方か撮り方を変えたら上げる（前の回の絵を写しから使わないように、印に入れる）。
-const VERSION: &str = "inject/2";
+const VERSION: &str = "inject/3";
 
 /// 確かめの升の大きさと、書体ごとの升の数（書体＋Courier・書体＋Papyrus・Courier だけ・Papyrus だけ）。
 const CELL: u32 = 160;

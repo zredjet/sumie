@@ -72,7 +72,7 @@ pub fn quote(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
                 o.push_str(&format!("\\u{:04x}", c as u32));
             }
             c => o.push(c),
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn quote_round_trips() {
-        for s in ["", "a\"b\\c", "改行\n\u{1}\u{2028}😀"] {
+        for s in ["", "a\"b\\c", "改行\n\u{1}\u{85}\u{2028}😀"] {
             assert_eq!(Json::parse(&quote(s)).unwrap(), Json::Str(s.to_string()));
         }
     }

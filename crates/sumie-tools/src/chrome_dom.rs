@@ -66,6 +66,8 @@ pub struct DomDoc {
     pub copies: Vec<DomText>,
     /// 注ぎ込んだ `@font-face` ごとの家の名前と状態（`loaded` のほかは描けていない）
     pub faces: Vec<(String, String)>,
+    /// `image`・`feImage` に `data:` で埋め込んだ SVG のうち、文字のあるものの数（別の文書なので、書体は測れない）
+    pub embedded: u64,
 }
 
 /// 台本：`text` ごとに測って JSON の文字列で返す。例外になる測り（空の文字など）は null。
@@ -85,7 +87,14 @@ const SCRIPT: &str = r#"(async props => {
     return { text: e.textContent, length: n(t(() => e.getComputedTextLength())), bbox: r(t(() => e.getBBox())), chars,
       styles: props.map(k => s.getPropertyValue(k)) };
   });
-  return JSON.stringify({ texts, faces: [...document.fonts].map(f => [f.family, f.status]) });
+  const hrefs = q => [...document.querySelectorAll(q)].map(e => t(() => e.href.baseVal.trim()) || '');
+  const refs = hrefs('feImage').filter(h => h[0] === '#').map(h => t(() => decodeURIComponent(h.slice(1))) || h.slice(1));
+  let embedded = 0;
+  for (const h of hrefs('image, feImage')) if (/^data:image\/svg/i.test(h)) {
+    const svg = await fetch(h).then(r => r.text(), () => '<text>');
+    if (/<([\w-]+:)?text[\s>]|data:image\/svg/i.test(svg)) embedded++;
+  }
+  return JSON.stringify({ texts, refs, embedded, faces: [...document.fonts].map(f => [f.family, f.status]) });
 })"#;
 
 /// 動いている Chrome と、その 1 つの頁。
@@ -256,8 +265,9 @@ impl Dom {
         }
         let mut doc = read_doc(&j);
         let tree = self.call("DOM.getDocument", "{\"depth\":-1,\"pierce\":true}")?;
+        let refs: Vec<&str> = j.get("refs").map(Json::arr).unwrap_or_default().iter().filter_map(Json::str).collect();
         let mut found = Vec::new();
-        text_nodes(tree.get("root").ok_or("根がない")?, Place { drawn: true, copy: false }, None, &mut found);
+        text_nodes(tree.get("root").ok_or("根がない")?, Place { drawn: true, copy: false }, None, &refs, &mut found);
         let (copies, own): (Vec<_>, Vec<_>) = found.into_iter().partition(|t| t.place.copy);
         if own.len() != doc.texts.len() {
             return Err(format!("text の数が合わない（{} と {}）", own.len(), doc.texts.len()));
@@ -374,10 +384,13 @@ struct TextNode {
 }
 
 /// 木を文書の順にたどって `text` を集める（`text` の中の `text` の文字は、外側のすべてにも数える）。`outer` は、いまいる `text` の、
-/// 文字の節の入れ先。
-fn text_nodes(node: &Json, place: Place, outer: Option<usize>, out: &mut Vec<TextNode>) {
+/// 文字の節の入れ先、`refs` は `feImage` が引く要素の名前（`defs` の中でも描かれる）。
+fn text_nodes(node: &Json, place: Place, outer: Option<usize>, refs: &[&str], out: &mut Vec<TextNode>) {
     let id = node.get("nodeId").and_then(Json::num).unwrap_or(f64::NAN);
     let (mut place, mut inside) = (place, outer);
+    let attributes = node.get("attributes").map(Json::arr).unwrap_or_default();
+    let name = attributes.chunks(2).find(|a| a[0].str() == Some("id")).and_then(|a| a.get(1)?.str());
+    place.drawn |= name.is_some_and(|n| refs.contains(&n));
     match node.get("localName").and_then(Json::str).unwrap_or("") {
         "text" => {
             inside = Some(out.len());
@@ -394,7 +407,7 @@ fn text_nodes(node: &Json, place: Place, outer: Option<usize>, out: &mut Vec<Tex
         out[t].nodes.push((id, node.get("nodeValue").and_then(Json::str).unwrap_or("").to_string()));
     }
     for c in node.get("children").map(Json::arr).unwrap_or_default() {
-        text_nodes(c, place, inside, out);
+        text_nodes(c, place, inside, refs, out);
     }
     if inside != outer
         && let (Some(o), Some(t)) = (outer, inside)
@@ -409,10 +422,10 @@ fn text_nodes(node: &Json, place: Place, outer: Option<usize>, out: &mut Vec<Tex
             let place = Place { copy: true, ..place };
             if c.get("localName").and_then(Json::str) == Some("symbol") {
                 for c in c.get("children").map(Json::arr).unwrap_or_default() {
-                    text_nodes(c, place, None, out);
+                    text_nodes(c, place, None, refs, out);
                 }
             } else {
-                text_nodes(c, place, None, out);
+                text_nodes(c, place, None, refs, out);
             }
         }
     }
@@ -458,7 +471,12 @@ fn read_doc(j: &Json) -> DomDoc {
         .collect();
     let faces = j.get("faces").map(Json::arr).unwrap_or_default();
     let name = |f: &Json, i: usize| f.arr().get(i).and_then(Json::str).unwrap_or("").to_string();
-    DomDoc { texts, copies: Vec::new(), faces: faces.iter().map(|f| (name(f, 0), name(f, 1))).collect() }
+    DomDoc {
+        texts,
+        copies: Vec::new(),
+        faces: faces.iter().map(|f| (name(f, 0), name(f, 1))).collect(),
+        embedded: j.get("embedded").and_then(Json::num).unwrap_or(0.0) as u64,
+    }
 }
 
 /// `dom <in.svg>… [--props a,b] [--chars]`：測った結果を JSON の行で、渡した順に出す（調べものの台本が読む）。
@@ -523,9 +541,10 @@ pub fn doc_json(name: &str, d: &DomDoc, chars: bool) -> String {
         format!("{{\"text\":{text},\"drawn\":{drawn},\"styles\":{},\"fonts\":{}}}", styles(t), fonts(t))
     };
     format!(
-        "{{\"file\":{},\"faces\":{},\"texts\":{},\"copies\":{}}}",
+        "{{\"file\":{},\"faces\":{},\"embedded\":{},\"texts\":{},\"copies\":{}}}",
         quote(name),
         list(faces),
+        d.embedded,
         list(d.texts.iter().map(text).collect()),
         list(d.copies.iter().map(copy).collect())
     )
@@ -567,9 +586,11 @@ mod tests {
         let defs =
             [e(9, "text", &t(10, "d")), e(11, "mask", &e(12, "text", "")), used(13, &e(14, "text", ""))].join(",");
         let symbol = used(15, &e(16, "symbol", &e(17, "text", &t(18, "e"))));
-        let all = e(1, "svg", &[nested, e(8, "defs", &defs), symbol, e(19, "symbol", &e(20, "text", ""))].join(","));
+        let named = "{\"nodeId\":21,\"localName\":\"text\",\"attributes\":[\"x\",\"id\",\"id\",\"r\"]}";
+        let hidden = e(19, "symbol", &[&e(20, "text", ""), named].join(","));
+        let all = e(1, "svg", &[nested, e(8, "defs", &defs), symbol, hidden].join(","));
         let mut out = Vec::new();
-        text_nodes(&Json::parse(&all).unwrap(), Place { drawn: true, copy: false }, None, &mut out);
+        text_nodes(&Json::parse(&all).unwrap(), Place { drawn: true, copy: false }, None, &["r"], &mut out);
         let got: Vec<_> = out
             .iter()
             .map(|t| {
@@ -586,6 +607,8 @@ mod tests {
             (14, false, true, ""),
             (17, true, true, "e"),
             (20, false, false, ""),
+            // `feImage` が引く
+            (21, true, false, ""),
         ];
         assert_eq!(got, want.map(|(i, d, c, t)| (i, d, c, t.to_string())));
     }
