@@ -33,11 +33,12 @@ pub(crate) fn apply_kerx(
     }
     let anchors = ankr.and_then(|d| Anchors::new(d, p.count));
     let mut rest = tail(kerx, 8).unwrap_or(&[]);
-    for _ in 0..u32_at(kerx, 4).unwrap_or(0) {
+    let count = u32_at(kerx, 4).unwrap_or(0);
+    for k in 1..=count {
         if !steps.take(budget, 1)? {
             return Ok(false);
         }
-        let Some(s) = next_subtable(&mut rest, 12) else { break };
+        let Some(s) = next_subtable(&mut rest, 12, k == count) else { break };
         let (coverage, tuples) = (u32_at(s, 4).unwrap_or(0), u32_at(s, 8).unwrap_or(0));
         // 縦だけの副表（例：ヒラギノ角ゴシック W8）は、横書きの左から右では使わない（HarfBuzz と同じ）。可変の書体の値（組の数が 0 で
         // ない。旗は見ない）も使わない：HarfBuzz は初めの組の値を当てるが、システムの書体に例がない

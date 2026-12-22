@@ -565,8 +565,9 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
             let actions: Vec<u32> = (0..rng.range(1, 8))
                 .map(|k| {
                     let flags = [0, 0, STORE, LAST, LAST | STORE][rng.below(5) as usize];
-                    // 部品の番号が、だいたい表の中に入るように
-                    let offset = rng.range(0, 6) as i32 - rng.range(0, 6) as i32;
+                    // 部品の番号が、だいたい表の中に入るように。ときどき、後ろの表の中身を部品の値として読む
+                    let far = if rng.chance(1, 24) { rng.below(400) as i32 } else { 0 };
+                    let offset = far + rng.range(0, 6) as i32 - rng.range(0, 6) as i32;
                     action(if k == 7 { LAST } else { flags }, offset)
                 })
                 .chain([action(LAST, 0)])
@@ -808,11 +809,46 @@ pub fn random_trak(rng: &mut ChaCha) -> Vec<u8> {
     trak(Some(&Track { sizes, tracks }), None)
 }
 
+/// 終わりの副表の、書いてある長さを `by` だけ短くする（中身はそのまま。副表の頭の `head` バイトより短くはしない）。`table` の `at` から
+/// `count` 個の副表が並ぶ。長さが表の外を指していれば、何もしない。
+pub fn shorten(table: &mut [u8], at: usize, count: u32, head: u32, by: u32) {
+    let length = |t: &[u8], at: usize| Some(u32::from_be_bytes(*t.get(at..)?.first_chunk()?));
+    let mut at = at;
+    for _ in 1..count {
+        let Some(n) = length(table, at) else { return };
+        at += n as usize;
+    }
+    if let Some(n) = length(table, at) {
+        table[at..at + 4].copy_from_slice(&n.saturating_sub(by).max(head.min(n)).to_be_bytes());
+    }
+}
+
+/// `morx` の、鎖ごとの終わりの副表の長さを短くする（じかに並ぶ値の表は除く：HarfBuzz は、副表に入り切らない値の並びがあれば `morx` の
+/// 全部を使わない）。
+fn shorten_chains(rng: &mut ChaCha, table: &mut [u8]) {
+    let number = |t: &[u8], at: usize| u32::from_be_bytes(*t[at..].first_chunk().expect("組み立てた表"));
+    let mut at = 8;
+    for _ in 0..number(table, 4) {
+        let (size, rows, count) = (number(table, at + 4), number(table, at + 8), number(table, at + 12));
+        let first = at + 16 + 12 * rows as usize;
+        let last = (1..count).fold(first, |at, _| at + number(table, at) as usize);
+        if number(table, last + 4) & 0xff != 4 {
+            shorten(table, first, count, 12, rng.below(120) as u32);
+        }
+        at += size as usize;
+    }
+}
+
 /// 乱数の AAT の書体（`morx`・`kerx` と `ankr` か `kern`・`trak` と `STAT` を、それぞれ半分ほどの割合で持つ）。
 pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     let mut f = letters(RANDOM_GLYPHS);
     if rng.chance(2, 3) {
-        f = f.table(b"morx", random_morx(rng));
+        let mut d = random_morx(rng);
+        // ときどき、副表の書いてある長さより後ろを読ませる
+        if rng.chance(1, 6) {
+            shorten_chains(rng, &mut d);
+        }
+        f = f.table(b"morx", d);
         if rng.chance(1, 2) {
             f = f.table(b"feat", random_feat(rng));
         }
@@ -822,13 +858,25 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     }
     match rng.below(4) {
         0 | 1 => {
-            f = f.table(b"kerx", random_kerx(rng)).table(b"ankr", random_ankr(rng));
+            let mut d = random_kerx(rng);
+            if rng.chance(1, 6) {
+                let count = u32::from(d[7]);
+                shorten(&mut d, 8, count, 12, rng.below(120) as u32);
+            }
+            f = f.table(b"kerx", d).table(b"ankr", random_ankr(rng));
             if rng.chance(1, 4) {
                 let classes: Vec<_> = (1..RANDOM_GLYPHS).map(|g| (g, if rng.chance(1, 4) { 3 } else { 1 })).collect();
                 f = f.table(b"GDEF", gdef(&classes));
             }
         }
-        2 => f = f.table(b"kern", random_kern(rng)),
+        2 => {
+            let mut d = random_kern(rng);
+            if rng.chance(1, 6) {
+                let count = u32::from(d[7]);
+                shorten(&mut d, 8, count, 8, rng.below(80) as u32);
+            }
+            f = f.table(b"kern", d);
+        }
         _ => {}
     }
     if rng.chance(1, 3) {

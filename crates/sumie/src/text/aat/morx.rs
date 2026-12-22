@@ -80,12 +80,17 @@ pub(crate) fn substitute(
             if !steps.take(budget, 1)? {
                 return Ok(Done::Stopped);
             }
-            let Some(s) = next_subtable(&mut sub, 12) else { break };
+            // 副表の始めの、表の頭からの位置
+            let start = chain.len().saturating_sub(sub.len()).saturating_add(morx.len().saturating_sub(rest.len()));
+            let Some(s) = next_subtable(&mut sub, 12, false) else { break };
             let (coverage, on) = (u32_at(s, 4).unwrap_or(0), u32_at(s, 8).unwrap_or(0));
             if on & flags == 0 || coverage & (VERTICAL | BOTH) == VERTICAL {
                 continue;
             }
-            let body = tail(s, 12).unwrap_or(&[]);
+            // 状態機械の位置は、副表の外も指せる：`morx` の終わりまで読む（HarfBuzz）。Thonburi などの合字の表は、思わぬ並びで部品の番号が
+            // 大きくなると、後ろの副表の中身を値として読む。じかに並ぶ値（種類 4 の形 0・8）は、副表の終わりまで
+            let near = matches!(u16_at(s, 12), Some(0 | 8)) && coverage & 0xff == 4;
+            let body = if near { tail(s, 12) } else { tail(morx, start.saturating_add(12)) }.unwrap_or(&[]);
             let done = subtable(body, coverage, glyphs, buffer, &mut old, steps, budget)?;
             if done != Done::All {
                 return Ok(done);

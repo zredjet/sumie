@@ -111,7 +111,8 @@ pub(crate) struct Wanted {
     setting: u16,
     /// 同じ種類の中で、1 つしか選べない組（選べない種類なら 0、選べる種類なら、効かせる設定と切る設定の組の番号）
     group: u16,
-    pad: u16,
+    /// 0 でなければ、どの設定にも当たらない（65,535 を超える `aalt`。同じ組の前の求めは、これでも消える）
+    never: u16,
 }
 
 impl Plain for Wanted {}
@@ -160,19 +161,16 @@ pub(crate) fn wanted<'b>(
         if tag != name {
             continue;
         }
-        let setting = match (name, value) {
-            (b"aalt", &v) => match u16::try_from(v) {
-                Ok(v) => v,
-                Err(_) => continue,
-            },
-            (_, 0) => off,
-            _ => on,
+        let (setting, never) = match (name, value) {
+            (b"aalt", &v) => u16::try_from(v).map_or((0, 1), |v| (v, 0)),
+            (_, 0) => (off, 0),
+            _ => (on, 0),
         };
         let old = || if (kind, on) == (LOWER_CASE, SMALL_CAPS) { exposed(feat, LETTER_CASE) } else { None };
         let Some(flags) = exposed(feat, kind).or_else(old) else { continue };
         // `aalt` は、書体の旗に依らず 1 つしか選べない（HarfBuzz）
         let group = if flags & EXCLUSIVE != 0 || name == b"aalt" { 0 } else { setting & !1 };
-        all.push(Wanted { kind, setting, group, pad: 0 })?;
+        all.push(Wanted { kind, setting, group, never })?;
     }
     stable_sort(budget, all.as_mut_slice(), |a, b| key(a) < key(b))?;
     // 同じ組は、後に求めたものだけを残す
@@ -226,7 +224,7 @@ fn asked(wanted: &[Wanted], kind: u16, setting: u16) -> bool {
     [0, setting & !1].into_iter().any(|group| {
         wanted
             .get(lower_bound(wanted, |w| key(w) < (kind, group)))
-            .is_some_and(|w| (w.kind, w.setting) == (kind, setting))
+            .is_some_and(|w| (w.kind, w.setting, w.never) == (kind, setting, 0))
     })
 }
 

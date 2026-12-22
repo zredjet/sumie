@@ -123,7 +123,7 @@ fn shapes_have_the_pinned_values() {
         shapes.eat(u32::from(out.later) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "e40858d10d3f3ea7 f21d3378937f04bc");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "a8c397ac10c1cad2 6d803804da24ff5e");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、

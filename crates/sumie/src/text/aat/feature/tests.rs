@@ -9,7 +9,7 @@
 
 use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, ltag, morx};
 
-use super::{FEAT_ROWS, NAMES, wanted};
+use super::{NAMES, wanted};
 use crate::fuzzing::AatInput;
 use crate::text::aat::tests::{ALL, budget, shape};
 
@@ -145,7 +145,7 @@ fn feat_is_used_only_when_whole() {
         let all: Vec<_> = (0..n).map(|k| (k, 1, 12 + 12 * u32::from(n))).collect();
         asked(&table(&all, n))
     };
-    assert_eq!([many(FEAT_ROWS), many(FEAT_ROWS + 1)], [1, 0]);
+    assert_eq!([many(1024), many(1025)], [1, 0]);
 }
 
 /// `aalt` は、1 つしか選べない旗がなくても、後に求めた値だけが効く。
@@ -155,6 +155,8 @@ fn the_last_alternate_wins() {
     for flag in [0, ONE] {
         let of = |v: &[u32]| flags(0, &rows, &[(17, flag)], &v.iter().map(|&v| (b"aalt", v)).collect::<Vec<_>>());
         assert_eq!([of(&[1, 2]), of(&[2, 1]), of(&[1, 5, 3]), of(&[4])], ["2", "1", "3", "4"]);
+        // 16 ビットに入らない値も、前の値を消す（どの設定にも当たらない）
+        assert_eq!([of(&[1, 70_000]), of(&[70_000, 2]), of(&[1, 65_535])], ["", "2", ""]);
     }
 }
 

@@ -8,7 +8,7 @@
 )]
 
 use sumie_testkit::font_gen::aat::{
-    KERN_CROSS_STREAM, KERN_VARIATION, Machine, kern, kern0, kern1, kern2, kern3, letters,
+    KERN_CROSS_STREAM, KERN_VARIATION, Machine, kern, kern0, kern1, kern2, kern3, letters, shorten,
 };
 
 use super::is_apple;
@@ -160,4 +160,61 @@ fn rows_before_the_values() {
         table[at..at + 2].copy_from_slice(&[0, row]);
         assert_eq!(line(font(&[(2, table)]), "ABC"), "1=0@0,0 2=1@510,0 3=2@1035,0", "{row}");
     }
+}
+
+/// 形 2 の表の、字形 1（左）と字形 2（右）の値を書き換える。`values` は値の並び（1 行）の前から。
+fn placed(left: u16, right: u16, values: &[i16]) -> Vec<u8> {
+    let mut t = kern2(&[(1, 0)], &[(2, 0)], &[values.to_vec()]);
+    // 位置は副表の頭（8 バイトの頭を含む）から。表は、初めの字形・数・値
+    let at = |t: &[u8], k: usize| usize::from(u16::from_be_bytes([t[k], t[k + 1]])) - 8 + 4;
+    let (l, r) = (at(&t, 2), at(&t, 4));
+    t[l..l + 2].copy_from_slice(&left.to_be_bytes());
+    t[r..r + 2].copy_from_slice(&right.to_be_bytes());
+    t
+}
+
+/// 形 2：足した位置が、値の並びの始めから数えて奇数なら、1 つ前の値。左か右の値が 1 なら、動かさない。
+#[test]
+fn odd_places_of_values() {
+    let values = [10, 20, 40, 80, 160, 320];
+    let start = {
+        let t = placed(0, 0, &values);
+        u16::from_be_bytes([t[6], t[7]])
+    };
+    assert_eq!(start, 28);
+    let run = |left: u16, right: u16| {
+        let x = line(font(&[(2, placed(left, right, &values))]), "AB");
+        x.strip_prefix("1=0@0,0 2=1@").unwrap().strip_suffix(",0").unwrap().parse::<i32>().unwrap() - 510
+    };
+    assert_eq!([0, 2, 3, 4, 5].map(|k| run(start, k)), [10, 20, 20, 40, 40]);
+    assert_eq!([1, 2, 3].map(|k| run(start + k, 0)), [10, 20, 20]);
+    assert_eq!([run(start + 1, 2), run(start + 1, 3), run(start + 3, 3)], [20, 40, 80]);
+    assert_eq!([run(start, 1), run(start + 2, 1), run(1, start), run(1, start + 1), run(0, start)], [0, 0, 0, 0, 10]);
+}
+
+/// 並びの終わりの副表は、書いてある長さで切らず、表の終わりまで読む。途中の副表は、書いてある長さまで。
+#[test]
+fn the_last_subtable_runs_to_the_end_of_the_table() {
+    let class = |g: u16| (0..ALL).map(|k| u8::from(k == g)).collect::<Vec<_>>();
+    for (form, body) in [
+        (0, pairs()),
+        (1, kern1(&push_and_kern(), &[10, 21])),
+        (2, placed(28, 0, &[5, 6])),
+        (3, kern3(&[5, 6, 7, 8], &class(1), &class(2), &[vec![0, 1], vec![2, 3]])),
+    ] {
+        let whole = line(font(&[(form, body.clone())]), "ABC");
+        assert_ne!(whole, "1=0@0,0 2=1@510,0 3=2@1030,0", "形 {form}");
+        for by in [2, 8, 1000] {
+            let mut table = kern(&[(form, body.clone())]);
+            shorten(&mut table, 8, 1, 8, by);
+            assert_eq!(line(letters(ALL).table(b"kern", table), "ABC"), whole, "形 {form}・{by}");
+        }
+    }
+    // 値の位置が、副表の終わりから 8 バイト後ろ（次の副表の対の数か、表の終わりに足した 77）を指す
+    let far = placed(28, 12, &[5, 6]);
+    let other = || (0, kern0(&[(9, 9, 1)]));
+    assert_eq!(line(font(&[(2, far.clone()), other()]), "AB"), "1=0@0,0 2=1@510,0");
+    let mut table = kern(&[other(), (2, far)]);
+    table.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 77]);
+    assert_eq!(line(letters(ALL).table(b"kern", table), "AB"), "1=0@0,0 2=1@587,0");
 }

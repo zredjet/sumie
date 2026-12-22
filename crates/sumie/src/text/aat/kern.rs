@@ -36,11 +36,12 @@ pub(crate) fn apply_kern(
         return Ok(true);
     }
     let mut rest = tail(kern, 8).unwrap_or(&[]);
-    for _ in 0..u32_at(kern, 4).unwrap_or(0) {
+    let count = u32_at(kern, 4).unwrap_or(0);
+    for k in 1..=count {
         if !steps.take(budget, 1)? {
             return Ok(false);
         }
-        let Some(s) = next_subtable(&mut rest, 8) else { break };
+        let Some(s) = next_subtable(&mut rest, 8, k == count) else { break };
         // coverage の旗は `kerx` と同じ並びで、上の 16 ビットにある。可変の書体の値は使わない（Skia にある。HarfBuzz と同じ）
         let coverage = u16_at(s, 4).unwrap_or(0);
         let flags = u32::from(coverage) << 16;
@@ -81,12 +82,15 @@ fn subtable(
             run_machine(&m, &mut Shifts { p, order, body, cross, stack: [0; DEPTH], len: 0 }, steps, budget)
         }
         2 => {
-            // 左の値は、副表の頭から行までの位置。右の値は、行の中の列の位置。どちらかの表にない字形の対は、動かさない
+            // 左の値は、副表の頭から行までの位置。右の値は、行の中の列の位置。どちらかの表にない字形の対は、動かさない。値 1 も、表に
+            // ないのと同じ。足した位置が、値の並びの始めから数えて奇数なら、1 つ前の値（どちらも HarfBuzz。システムの書体に例はない）
             let side = |at: usize| u16_at(s, at).and_then(|o| tail(s, o.into()));
             let (Some(rows), Some(columns), Some(start)) = (side(10), side(12), u16_at(s, 14)) else { return Ok(true) };
             p.pairs(cross, 0, steps, budget, &|a, b| {
-                let at = class(rows, a)?.checked_add(class(columns, b)?)?;
-                if at < usize::from(start) { None } else { i16_at(s, at).map(i32::from) }
+                let side = |d, g| class(d, g).filter(|&v| v != 1);
+                let start = usize::from(start);
+                let at = side(rows, a)?.checked_add(side(columns, b)?)?.checked_sub(start)?;
+                i16_at(s, start.checked_add(at & !1)?).map(i32::from)
             })
         }
         3 => {

@@ -91,12 +91,14 @@ pub(crate) const fn work(chars: u64, features: u64) -> u64 {
 }
 
 /// 長さの付いた副表を前から順に渡す。`head` は副表の頭のバイト数で、頭が切れているか、長さが頭より短ければ、そこで終わる。副表の
-/// 長さが表の終わりを超えるときは、ある分だけを渡す。
-fn next_subtable<'a>(d: &mut &'a [u8], head: usize) -> Option<&'a [u8]> {
-    let len = usize::try_from(u32_at(d, 0)?).ok().filter(|&l| l >= head)?;
-    let (sub, rest) = d.split_at_checked(len).unwrap_or((d, &[]));
+/// 長さが表の終わりを超えるときは、ある分だけを渡す。`last`（`kerx`・`kern` の、並びの終わりの副表）なら、書いてある長さで切らず、表の
+/// 終わりまでを渡す（HarfBuzz）。
+fn next_subtable<'a>(d: &mut &'a [u8], head: usize, last: bool) -> Option<&'a [u8]> {
+    let whole = *d;
+    let len = usize::try_from(u32_at(whole, 0)?).ok().filter(|&l| l >= head)?;
+    let (sub, rest) = whole.split_at_checked(len).unwrap_or((whole, &[]));
     *d = rest;
-    Some(sub).filter(|s| s.len() >= head)
+    Some(if last { whole } else { sub }).filter(|s| s.len() >= head)
 }
 
 /// 結びのない字形。

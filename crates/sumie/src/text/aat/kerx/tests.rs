@@ -8,7 +8,7 @@
 )]
 
 use sumie_testkit::font_gen::aat::{
-    Attach, Machine, VERTICAL, ankr, kerx, kerx0, kerx1, kerx2, kerx4, kerx6, letters, letters_and_marks,
+    Attach, Machine, VERTICAL, ankr, kerx, kerx0, kerx1, kerx2, kerx4, kerx6, letters, letters_and_marks, shorten,
 };
 
 use super::BACKWARDS;
@@ -317,4 +317,73 @@ fn later_subtables_move_only_the_horizontal_offset() {
     // C を B に結んでから、B を A に結ぶ。逆の順なら、縦も続く
     assert_eq!(line(font(&[hook(2, 3, 30), hook(1, 2, 50)]), "ABC"), "1=0@0,0 2=1@100,50 3=2@200,30");
     assert_eq!(line(font(&[hook(1, 2, 50), hook(2, 3, 30)]), "ABC"), "1=0@0,0 2=1@100,50 3=2@200,80");
+}
+
+/// 並びの終わりの副表は、書いてある長さで切らず、表の終わりまで読む。途中の副表は、書いてある長さまで。
+#[test]
+fn the_last_subtable_runs_to_the_end_of_the_table() {
+    let (left, right, rows) = ([(1, 1), (2, 0)], [(2, 1), (3, 0)], [vec![5, 6], vec![7, 8]]);
+    for (form, body) in [
+        (0, pairs()),
+        (1, kerx1(&push_and_kern(), &[10, 20, -1], ALL)),
+        (2, kerx2(&left, &right, &rows, 6, ALL)),
+        (4, kerx4(&mark_and_attach(), &Attach::Places(vec![[100, 200, 7, 9]]), ALL)),
+        (6, kerx6(&left, &right, &rows, true, 6, ALL)),
+    ] {
+        let whole = line(font(&[(form, body.clone())]), "ABC");
+        assert_ne!(whole, "1=0@0,0 2=1@510,0 3=2@1030,0", "形 {form}");
+        for by in [2, 8, 1000] {
+            let mut table = kerx(2, &[(form, body.clone())]);
+            shorten(&mut table, 8, 1, 12, by);
+            assert_eq!(line(letters(ALL).table(b"kerx", table), "ABC"), whole, "形 {form}・{by}");
+        }
+    }
+    // 値の位置が、副表の終わりから 12 バイト後ろ（次の副表の対の数の、下の 16 ビットか、表の終わりに足した 77）を指す
+    let far = {
+        let mut t = kerx2(&[(1, 0)], &[(2, 0)], &[vec![5, 6]], 6, ALL);
+        let end = u32::try_from(12 + t.len()).unwrap();
+        let place = u32::from_be_bytes([t[12], t[13], t[14], t[15]]);
+        // 右の表（形 6）の、初めの行の値
+        let at = usize::from(u16::from_be_bytes([t[10], t[11]])) + 2;
+        t[at..at + 2].copy_from_slice(&u16::try_from(end - place + 14).unwrap().to_be_bytes());
+        t
+    };
+    let other = || (0, kerx0(&[(9, 9, 1)]));
+    assert_eq!(line(font(&[(2, far.clone()), other()]), "AB"), "1=0@0,0 2=1@510,0");
+    let mut table = kerx(2, &[other(), (2, far)]);
+    table.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 77]);
+    assert_eq!(line(letters(ALL).table(b"kerx", table), "AB"), "1=0@0,0 2=1@587,0");
+}
+
+/// 歩の数え方のうち、種の固定値に出ないもの：形 2・6 の対は、行と列の両方の表を探す分を払う。形 4 は、座標なら 1 歩、`ankr` の番号なら、
+/// それに 2 つの字形の点を探す分。
+#[test]
+fn searches_take_steps() {
+    let steps = |tables: &[(u32, Vec<u8>)], glyphs: u16| {
+        let of = |g: u16| (g, vec![[0, 0]]);
+        let anchors = ankr(&(1..=glyphs).map(of).collect::<Vec<_>>(), 6, ALL);
+        let font = font(tables).table(b"ankr", anchors).build();
+        shape(font, &AatInput { text: "AB", ..AatInput::default() }).0.steps
+    };
+    let many: Vec<_> = (1..=16).map(|g| (g, 0)).collect();
+    let one = [(1, 0)];
+    for form in [2, 6] {
+        let grid = |left: &[_], right: &[_]| {
+            let rows = [vec![1]];
+            let body =
+                if form == 2 { kerx2(left, right, &rows, 6, ALL) } else { kerx6(left, right, &rows, true, 6, ALL) };
+            steps(&[(form, body)], 1)
+        };
+        let least = grid(&one, &one);
+        let (rows, columns) = (grid(&many, &one) - least, grid(&one, &many) - least);
+        assert!(rows > 0 && rows == columns, "形 {form}：{rows}・{columns}");
+        assert_eq!(grid(&many, &many) - least, rows + columns);
+    }
+    let hook = |attach: Attach| [(4, kerx4(&mark_and_attach(), &attach, ALL))];
+    let places = || hook(Attach::Places(vec![[0; 4]]));
+    let anchors = || hook(Attach::Anchors(vec![[0, 0]]));
+    let still = steps(&hook(Attach::Places(vec![])), 1);
+    assert_eq!([steps(&places(), 1), steps(&places(), 16)], [still, still]);
+    let [few, all] = [1, 16].map(|n| steps(&anchors(), n) - still);
+    assert_eq!([few, all], [0, 2]);
 }

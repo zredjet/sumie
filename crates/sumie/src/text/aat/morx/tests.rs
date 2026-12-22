@@ -1,4 +1,4 @@
-//! 副表の種類ごとの手作りの表。期待値は HarfBuzz 15.2.0 と harfrust 0.12.0 の出力（この 2 つは、ここの全部で同じ）。
+//! 副表の種類ごとの手作りの表。期待値は HarfBuzz 15.2.0 の出力（harfrust 0.12.0 も、副表の外を指す位置のほかは同じ）。
 #![allow(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
@@ -9,6 +9,7 @@
 
 use sumie_testkit::font_gen::aat::{
     Chain, DESCENDING, LAST, STORE, action, contextual, insertion, letters, ligature, lookup, morx, rearrangement,
+    shorten,
 };
 
 use crate::fuzzing::AatInput;
@@ -311,7 +312,8 @@ fn join_back() -> Vec<u8> {
     ligature(&m, &[0, LAST], &[0; 32], &[22, 22], ALL)
 }
 
-/// 版 1 の表も当てる（HarfBuzz・harfrust・CoreText）。版 0 は読まない。
+/// 版 1 の表も当てる（HarfBuzz・harfrust・CoreText）。版 0 は読まない。版 3 で字形の覆いの表がないもの（壊れた表）も当てる（HarfBuzz は
+/// 当てない。実物の版 3 にはある）。
 #[test]
 fn table_versions() {
     let run = |version: u8| {
@@ -363,4 +365,50 @@ fn rearrangements_that_move_nothing() {
     };
     assert_eq!(overlap(false), "1=0 2=0 3=0 4=3 5=4");
     assert_eq!(overlap(true), "1=0 2=1 3=1 4=2 5=4");
+}
+
+/// 副表の中の位置は、副表の外も指せる：`morx` の終わりまで読む（Thonburi などの合字の表は、ふつうは続かない記号の並びで、後ろの副表の中身を
+/// 部品の値として読む）。じかに並ぶ値（種類 4 の形 0・8）だけは、副表の終わりで切れる。
+#[test]
+fn positions_reach_past_the_subtable() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 4), (2, 5)], &[row, row], &[(0, 0, &[0]), (0, 0x8000, &[0]), (0, 0xa000, &[0])]);
+    let components: Vec<u16> = (0..ALL).collect();
+    let join = |offset| ligature(&m, &[0, action(LAST, offset)], &components, &[0, 0, 0, 20, 21, 22], ALL);
+    let next = lookup(6, &[(1, 20), (2, 21)], 2, ALL);
+    let swap = machine(5, &[(1, 4)], &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1]], &[(0, 0, &[N, N]), (0, 0, &[N, 0])]);
+    for (kind, body, want) in [
+        (1, contextual(&swap, std::slice::from_ref(&next), ALL), "20=0 2=1 3=2"),
+        (2, join(0), "20=0 3=2"),
+        (4, lookup(2, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
+        (4, lookup(4, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
+        (4, next, "20=0 21=1 3=2"),
+    ] {
+        for by in [0, 2, 4, 8] {
+            let mut table = only(kind, body.clone());
+            shorten(&mut table, 24, 1, 12, by);
+            let got = clusters(&line(letters(ALL).table(b"morx", table), "ABC"));
+            assert_eq!(got, want, "種類 {kind}・{by}");
+        }
+    }
+    // A の部品の値を、次の副表か、次の鎖の副表の中身（字形 9 を 2 にする表の、値の 2）から読む：B の 2 と足して、合字は 4 番（21）
+    for two_chains in [false, true] {
+        let build = |offset| {
+            let other = (4, 1, lookup(6, &[(9, 2)], 2, ALL));
+            let chain = |subtables| Chain { default: 1, features: vec![], subtables };
+            let first = (2, 1, join(offset));
+            morx(&if two_chains {
+                vec![chain(vec![first]), chain(vec![other])]
+            } else {
+                vec![chain(vec![first, other])]
+            })
+        };
+        let plain = build(0);
+        // 副表の中身は 36 バイト目から。部品の並びの位置は、その 20 バイト目に書いてある
+        let start = 36 + usize::try_from(u32::from_be_bytes(*plain[56..].first_chunk().unwrap())).unwrap();
+        let value = plain.windows(4).rposition(|w| w == [0, 9, 0, 2]).unwrap() + 2;
+        let far = build(i32::try_from((value - start) / 2).unwrap() - 1);
+        let got = clusters(&line(letters(ALL).table(b"morx", far), "ABC"));
+        assert_eq!(got, "21=0 3=2", "{two_chains}");
+    }
 }
