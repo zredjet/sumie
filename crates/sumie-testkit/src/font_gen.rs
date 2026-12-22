@@ -1113,6 +1113,8 @@ pub mod outline_seeds;
 
 // K：morx・kerx・ankr・kern（Apple の形）・trak
 
+pub mod aat;
+
 // V：avar・gvar・HVAR と MVAR の番号の写し
 
 #[cfg(test)]
