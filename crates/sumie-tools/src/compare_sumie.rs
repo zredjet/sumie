@@ -50,7 +50,7 @@ use sumie_testkit::jsonl::Line;
 
 use crate::compare::{DEFAULT_MIN_SIDE, Metrics, measure};
 use crate::corpus::{arg, workspace_root};
-use crate::gate_fonts::{GateFonts, Used};
+use crate::gate_fonts::{GateFonts, SumieInput, Used};
 use crate::image::{self, Rgba};
 use crate::oracle::{Chrome, Fonts, Resvg, faces_used};
 
@@ -1118,9 +1118,9 @@ pub(crate) enum Drawn {
 }
 
 /// sumie の木の大きさ（ユーザー単位。小数のまま）。読めないか木を作れなければ None。
-fn sumie_size(svg: &[u8]) -> Option<(f64, f64)> {
-    let doc = sumie::parse(svg, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
-    let size = doc.build(&crate::decoder::resources(), &sumie::Never).ok()?.size();
+fn sumie_size(svg: &[u8], with: &SumieInput<'_>) -> Option<(f64, f64)> {
+    let doc = sumie::parse(svg, &with.parse, &sumie::Never).ok()?;
+    let size = doc.build(&with.resources, &sumie::Never).ok()?.size();
     Some((size.width, size.height))
 }
 
@@ -1133,8 +1133,13 @@ fn refused_scale(size: (f64, f64), px: (u32, u32), min_side: u32) -> (u32, (f32,
     (k, css, size.0.fract() != 0.0 || size.1.fract() != 0.0)
 }
 
-/// sumie で描く（倍率 `k`）。
+/// sumie で描く（倍率 `k`。書体は渡さない）。
 pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
+    render_sumie_with(svg, k, &SumieInput::no_fonts())
+}
+
+/// sumie で描く（倍率 `k`。読みの設定と書体は `with`）。
+fn render_sumie_with(svg: &[u8], k: u32, with: &SumieInput<'_>) -> Drawn {
     let refused = |e: String| {
         if EXPECTED_REFUSALS.iter().any(|x| e.contains(x)) {
             Drawn::Excluded(format!("例外の断り（ADR-78 (4)）：{e}"))
@@ -1142,12 +1147,12 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
             Drawn::Refused(e)
         }
     };
-    let doc = match sumie::parse(svg, &sumie::ParseOptions::DEFAULT, &sumie::Never) {
+    let doc = match sumie::parse(svg, &with.parse, &sumie::Never) {
         Ok(d) => d,
         Err(sumie::Error::Unsupported(u)) => return refused(format!("sumie：未対応：{:?}", u.feature)),
         Err(e) => return Drawn::Refused(format!("sumie：{e:?}")),
     };
-    let tree = match doc.build(&crate::decoder::resources(), &sumie::Never) {
+    let tree = match doc.build(&with.resources, &sumie::Never) {
         Ok(t) => t,
         Err(sumie::Error::Unsupported(u)) => {
             return match u.feature {
@@ -1301,6 +1306,10 @@ fn one(
     let features = crate::corpus::features(&svg);
     o.filter = features.contains(&"filter");
     o.gradient = features.contains(&"gradient");
+    let with = match fonts {
+        Some(f) => f.sumie(),
+        None => SumieInput::no_fonts(),
+    };
     let img = out_dir.join("img");
     let shot = |o: &mut Outcome, w: u32, h: u32, css: (f32, f32), k: u32| -> Option<Rgba> {
         let cached = cache
@@ -1348,13 +1357,13 @@ fn one(
         Err(e) => {
             // resvg が断った：sumie が描けば Chrome と比べる。倍率は sumie の倍率 1 の大きさから、ほかと同じ式で決める
             // （ADR-205 (2)。試しの SVG は倍率 1 のまま）。倍率 1 で描けて倍率 k で断れば sumie だけの断り
-            let drawn = match render_sumie(&svg, 1) {
+            let drawn = match render_sumie_with(&svg, 1, &with) {
                 Drawn::Image(c1, imgs) => {
-                    let size = sumie_size(&svg).unwrap_or((f64::from(c1.w), f64::from(c1.h)));
+                    let size = sumie_size(&svg, &with).unwrap_or((f64::from(c1.w), f64::from(c1.h)));
                     let (k, css, fractional) = refused_scale(size, (c1.w, c1.h), item.min_side);
                     o.scale = k;
                     o.fractional = fractional;
-                    (if k == 1 { Drawn::Image(c1, imgs) } else { render_sumie(&svg, k) }, css)
+                    (if k == 1 { Drawn::Image(c1, imgs) } else { render_sumie_with(&svg, k, &with) }, css)
                 }
                 other => (other, (0.0, 0.0)),
             };
@@ -1386,7 +1395,7 @@ fn one(
     };
     o.scale = k;
     // sumie だけが断っても resvg と Chrome は撮る（resvg と Chrome の差を測って候補を決める。単位 4 の 4 回目のレビュー）
-    let c = match render_sumie(&svg, k) {
+    let c = match render_sumie_with(&svg, k, &with) {
         Drawn::Image(c, imgs) => {
             o.images = imgs;
             Some(c)

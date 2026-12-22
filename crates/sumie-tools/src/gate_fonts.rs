@@ -39,6 +39,20 @@ pub struct Used {
     pub other: Vec<String>,
 }
 
+/// sumie に渡すもの（書体を渡さない関門は [`SumieInput::no_fonts`]）。
+#[derive(Clone, Copy)]
+pub struct SumieInput<'a> {
+    pub parse: sumie::ParseOptions<'static>,
+    pub resources: sumie::Resources<'a>,
+}
+
+impl SumieInput<'static> {
+    /// 今までの関門と同じ（既定の読みの設定と、画像のデコーダだけ）。
+    pub fn no_fonts() -> SumieInput<'static> {
+        SumieInput { parse: sumie::ParseOptions::DEFAULT, resources: crate::decoder::resources() }
+    }
+}
+
 /// 関門に渡す書体。
 pub struct GateFonts {
     /// 報告と写しの鍵に入れる印
@@ -47,6 +61,8 @@ pub struct GateFonts {
     pub about: String,
     pub resvg: Resvg,
     inject: Inject,
+    set: sumie::FontSet,
+    style: sumie::StyleDefaults<'static>,
 }
 
 impl GateFonts {
@@ -60,7 +76,7 @@ impl GateFonts {
 
     fn load(fonts: &Fonts) -> Result<GateFonts, String> {
         let system = matches!(fonts, Fonts::System);
-        let generic = if system { KURA_GENERIC } else { TEST_GENERIC };
+        let generic: &'static [(&str, &str); 5] = if system { &KURA_GENERIC } else { &TEST_GENERIC };
         let files = read_files(&fonts.dirs())?;
         if files.is_empty() {
             return Err("--fonts：書体がない".into());
@@ -91,8 +107,33 @@ impl GateFonts {
             files.len(),
             os_version()
         );
-        let resvg = Resvg::with_fonts(files.iter().map(|(_, b)| b.clone()), &generic, &default_family);
-        Ok(GateFonts { mark, about, resvg, inject })
+        let resvg = Resvg::with_fonts(files.iter().map(|(_, b)| b.clone()), generic, &default_family);
+        let sources: Vec<sumie::FontSource> = files
+            .iter()
+            .map(|(_, b)| sumie::FontSource { key: sumie::FontKey(*blake3::hash(b).as_bytes()), data: b.clone() })
+            .collect();
+        let set = sumie::FontSet::new(&sources, &sumie::FontLimits::DEFAULT, &sumie::Never)
+            .map_err(|e| format!("--fonts：sumie が集まりを作れない：{e:?}"))?;
+        let one = |i: usize| std::slice::from_ref(&generic[i].1);
+        let families = sumie::GenericFamilies {
+            serif: one(0),
+            sans_serif: one(1),
+            cursive: one(2),
+            fantasy: one(3),
+            monospace: one(4),
+            // macOS の SF の名前
+            system_ui: if system { &[".SF NS"] } else { &[] },
+        };
+        let style = sumie::StyleDefaults { font_family: generic[0].1, generic: families, ..sumie::StyleDefaults::USVG };
+        Ok(GateFonts { mark, about, resvg, inject, set, style })
+    }
+
+    /// sumie に渡すもの。
+    pub fn sumie(&self) -> SumieInput<'_> {
+        SumieInput {
+            parse: sumie::ParseOptions { style: self.style, ..sumie::ParseOptions::DEFAULT },
+            resources: crate::decoder::resources().and_fonts(&self.set),
+        }
     }
 
     /// Chrome で撮り、使われた書体を DOM で確かめる。文字のある文書だけに使う（ほかは、書体を渡さない関門と同じ撮り方）。
