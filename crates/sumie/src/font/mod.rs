@@ -10,12 +10,14 @@
 //! 可変の軸）・[`select`]（書体の選び方）・[`fallback`]（字のまとまりごとの代わりの書体）・[`outline`]（字形の輪郭。[`glyf`]・[`cff`]）。
 //! M5 の単位 V（`var`・`gvar`・`axes`）が足す。
 
+pub(crate) mod axes;
 pub(crate) mod basic;
 pub(crate) mod bytes;
 pub(crate) mod cff;
 pub(crate) mod cmap;
 pub(crate) mod fallback;
 pub(crate) mod glyf;
+pub(crate) mod gvar;
 pub(crate) mod metrics;
 pub(crate) mod name;
 pub(crate) mod outline;
@@ -23,6 +25,7 @@ pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod sfnt;
 pub(crate) mod spec;
+pub(crate) mod var;
 pub(crate) mod varstore;
 
 use crate::mem::Plain;

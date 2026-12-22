@@ -71,31 +71,40 @@ use No::{Broken, TooMuch};
 
 /// 書体 1 つ：ファイルと、書体の頭の位置。
 #[derive(Clone, Copy)]
-struct Font<'a> {
+pub(super) struct Font<'a> {
     file: &'a [u8],
     base: usize,
 }
 
 /// 読んでよい範囲（ファイルの頭からの位置）。
 #[derive(Clone, Copy)]
-struct Span {
-    lo: usize,
-    hi: usize,
+pub(super) struct Span {
+    pub(super) lo: usize,
+    pub(super) hi: usize,
 }
 
-impl Font<'_> {
-    fn num(&self, s: Span, at: usize, n: usize) -> Option<usize> {
+impl<'a> Font<'a> {
+    /// ファイルの `face` 番目の書体。
+    pub(super) fn open(file: &'a [u8], face: u32) -> Option<Font<'a>> {
+        let mut font = Font { file, base: 0 };
+        if file.get(..4) == Some(b"ttcf") {
+            font.base = font.num(Span { lo: 0, hi: file.len() }, 12 + 4 * face as usize, 4)?;
+        }
+        Some(font)
+    }
+
+    pub(super) fn num(&self, s: Span, at: usize, n: usize) -> Option<usize> {
         let from = s.lo.checked_add(at)?;
         let bytes = self.file.get(from..from.checked_add(n)?).filter(|_| from + n <= s.hi)?;
         Some(bytes.iter().fold(0, |v, &b| v * 256 + usize::from(b)))
     }
 
     /// 2 の補数の 2 バイト。
-    fn int(&self, s: Span, at: usize) -> Option<i64> {
+    pub(super) fn int(&self, s: Span, at: usize) -> Option<i64> {
         self.num(s, at, 2).map(|v| signed(v, 16))
     }
 
-    fn table(&self, tag: &[u8; 4]) -> Option<Span> {
+    pub(super) fn table(&self, tag: &[u8; 4]) -> Option<Span> {
         let all = Span { lo: 0, hi: self.file.len() };
         let rows = self.num(all, self.base + 4, 2)?.min(256);
         for i in 0..rows {
@@ -109,26 +118,31 @@ impl Font<'_> {
     }
 }
 
-fn signed(v: usize, bits: u32) -> i64 {
+pub(super) fn signed(v: usize, bits: u32) -> i64 {
     let v = i64::try_from(v).expect("32 ビットまで");
     if v >> (bits - 1) == 1 { v - (1 << bits) } else { v }
 }
 
+/// 可変の差分：字形の番号・点（単純な字形は輪郭の点、複合の字形は部品の位置。どちらも後ろに仮の点 4 つ）・輪郭ごとの点の数から、
+/// 点ごとの動き。上限を超えたら `None`。
+pub type Moves<'m> = dyn FnMut(usize, &[(f64, f64)], &[usize]) -> Option<Vec<(f64, f64)>> + 'm;
+
 /// ファイル `file` の `face` 番目の書体の、字形 `glyph` の輪郭（1 em の座標）。
 pub fn outline(file: &[u8], face: u32, glyph: u16) -> Answer {
-    let all = Span { lo: 0, hi: file.len() };
-    let mut font = Font { file, base: 0 };
-    if file.get(..4) == Some(b"ttcf") {
-        let Some(base) = font.num(all, 12 + 4 * face as usize, 4) else { return Answer::NoTable };
-        font.base = base;
-    }
+    varied(file, face, glyph, &mut |_, points, _| Some(vec![(0.0, 0.0); points.len()]))
+}
+
+/// [`outline`] に、可変の差分を足したもの（`glyf` だけ）。
+pub fn varied(file: &[u8], face: u32, glyph: u16, moves: &mut Moves<'_>) -> Answer {
+    let Some(font) = Font::open(file, face) else { return Answer::NoTable };
     let head = |tag: &[u8; 4], at: usize| font.table(tag).and_then(|t| font.num(t, at, 2));
     let (Some(upem), Some(glyphs)) = (head(b"head", 18), head(b"maxp", 4)) else { return Answer::NoTable };
     let glyph = usize::from(glyph);
     let answer = match (font.table(b"glyf"), font.table(b"loca"), font.table(b"CFF ")) {
         (Some(glyf), Some(loca), _) => {
             let long = head(b"head", 50) != Some(0);
-            TrueType { font, glyf, loca, long, glyphs, points: 0, parts: 0, contours: 0 }.path(glyph, upem as f64)
+            TrueType { font, glyf, loca, long, glyphs, points: 0, parts: 0, contours: 0, moves }
+                .path(glyph, upem as f64)
         }
         (_, _, Some(cff)) => match Compact::open(font, cff) {
             Ok(mut c) => c.path(glyph, upem as f64),
@@ -148,7 +162,7 @@ pub fn outline(file: &[u8], face: u32, glyph: u16) -> Answer {
 
 type Dot = (f64, f64, bool);
 
-struct TrueType<'a> {
+struct TrueType<'a, 'm, 'f> {
     font: Font<'a>,
     glyf: Span,
     loca: Span,
@@ -158,9 +172,10 @@ struct TrueType<'a> {
     points: usize,
     parts: usize,
     contours: usize,
+    moves: &'m mut Moves<'f>,
 }
 
-impl TrueType<'_> {
+impl TrueType<'_, '_, '_> {
     fn path(&mut self, g: usize, upem: f64) -> Read<Path> {
         let mut out = Path::default();
         for c in self.glyph(g, 0)? {
@@ -192,6 +207,7 @@ impl TrueType<'_> {
         let size = self.glyf.hi - self.glyf.lo;
         let (lo, hi) = (at(g).ok_or(Broken)?, at(g + 1).unwrap_or(size));
         if lo == hi {
+            (self.moves)(g, &[(0.0, 0.0); 4], &[]).ok_or(TooMuch)?;
             return Ok(Vec::new());
         }
         if lo > hi || lo >= size {
@@ -199,14 +215,24 @@ impl TrueType<'_> {
         }
         let d = Span { lo: self.glyf.lo + lo, hi: self.glyf.lo + hi.min(size) };
         match self.font.int(d, 0).ok_or(Broken)? {
-            0 => Ok(Vec::new()),
+            0 => {
+                (self.moves)(g, &[(0.0, 0.0); 4], &[]).ok_or(TooMuch)?;
+                Ok(Vec::new())
+            }
             n if n > 0 => {
                 let mut c = self.simple(d, usize::try_from(n).expect("正"))?;
-                let shift = self.shift(g, self.font.int(d, 2).ok_or(Broken)?);
-                c.iter_mut().flatten().for_each(|p| p.0 += shift);
+                let mut points: Vec<(f64, f64)> = c.iter().flatten().map(|p| (p.0, p.1)).collect();
+                points.extend([(0.0, 0.0); 4]);
+                let counts: Vec<usize> = c.iter().map(Vec::len).collect();
+                let moves = (self.moves)(g, &points, &counts).ok_or(TooMuch)?;
+                // 動いたあとの原点が 0 に来るようにずらす
+                let shift = self.shift(g, self.font.int(d, 2).ok_or(Broken)?) - moves[moves.len() - 4].0;
+                for (p, m) in c.iter_mut().flatten().zip(&moves) {
+                    (p.0, p.1) = (p.0 + m.0 + shift, p.1 + m.1);
+                }
                 Ok(c)
             }
-            _ => self.compound(d, outer + 1),
+            _ => self.compound(g, d, outer + 1),
         }
     }
 
@@ -263,7 +289,7 @@ impl TrueType<'_> {
         Ok(starts.zip(&ends).map(|(a, &b)| dots[a..b].to_vec()).collect())
     }
 
-    fn compound(&mut self, d: Span, depth: usize) -> Read<Vec<Vec<Dot>>> {
+    fn compound(&mut self, g: usize, d: Span, depth: usize) -> Read<Vec<Vec<Dot>>> {
         let f = self.font;
         let num = |at: usize, n: usize| f.num(d, at, n).ok_or(Broken);
         let int = |at: usize| num(at, 2).map(|v| signed(v, 16));
@@ -297,15 +323,22 @@ impl TrueType<'_> {
                 break;
             }
         }
+        let mut points = vec![(0.0, 0.0); parts.len() + 4];
+        for (p, (flags, _, args, _, bits)) in points.iter_mut().zip(&parts) {
+            if flags & 2 != 0 {
+                *p = (signed(args.0, *bits) as f64, signed(args.1, *bits) as f64);
+            }
+        }
+        let moves = (self.moves)(g, &points, &[]).ok_or(TooMuch)?;
         if depth > MAX_NESTING {
             return Err(TooMuch);
         }
         let mut all: Vec<Vec<Dot>> = Vec::new();
-        for (flags, glyph, args, m, bits) in parts {
+        for (k, (flags, glyph, args, m, _)) in parts.into_iter().enumerate() {
             let child = self.glyph(glyph, depth)?;
             let turn = |x: f64, y: f64| (m[0] * x + m[2] * y, m[1] * x + m[3] * y);
             let (dx, dy) = if flags & 2 != 0 {
-                let (dx, dy) = (signed(args.0, bits) as f64, signed(args.1, bits) as f64);
+                let (dx, dy) = (points[k].0 + moves[k].0, points[k].1 + moves[k].1);
                 if flags & 0x1800 == 0x0800 { turn(dx, dy) } else { (dx, dy) }
             } else {
                 let there = *all.iter().flatten().nth(args.0).ok_or(Broken)?;

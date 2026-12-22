@@ -1119,6 +1119,9 @@ pub mod aat;
 
 // V：avar・gvar・HVAR と MVAR の番号の写し
 
+pub mod naive_var;
+pub mod var;
+
 #[cfg(test)]
 mod tests {
     use super::*;

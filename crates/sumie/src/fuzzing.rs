@@ -5396,4 +5396,244 @@ fn run_aat(
 
 // V：avar・gvar
 
+/// 書体の指定（[`font_variations`] に渡す）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VarAsk<'a> {
+    pub weight: f64,
+    /// 幅（%）
+    pub stretch: f64,
+    /// 傾き：0 は normal、1 は italic、2 は oblique（角度つき）
+    pub style: (u8, f64),
+    pub size: f64,
+    pub optical: bool,
+    /// `font-variation-settings`
+    pub settings: &'a [([u8; 4], f64)],
+}
+
+/// 可変の書体の、指定 1 つでの字形 1 つ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VarGlyph<'a> {
+    /// 指定の番号（渡した並びの中）
+    pub ask: usize,
+    /// 座標（軸の順の F2DOT14。既定の実体は空）
+    pub coords: &'a [i16],
+    /// 高さ：上・下（下向きに正）・x の高さ・大文字の高さ。既定の実体のものと、この座標のもの
+    pub default_heights: [i32; 4],
+    pub heights: [i32; 4],
+    /// 横書きの送り（書体の単位）と、それを求めるのに払った手間
+    pub advance: Option<i32>,
+    pub advance_work: u64,
+    /// 輪郭（輪郭の表のない書体では、壊れた字形と同じ空）
+    pub outline: GlyphOutline<'a>,
+}
+
+/// 可変の書体の、1 つの字形の輪郭か送りを読む手間の上限（[`GLYPH_WORK`] に、組と差分の頭打ちの分を足したもの。どんな入力でも
+/// 超えない）。
+pub const VAR_GLYPH_WORK: u64 = 1 << 26;
+
+/// フォントのファイル 1 つの、書体ごと・指定（`asks`）ごとに、座標・高さと、`glyphs` の範囲の字形の送りと輪郭を求めて `out` に渡す
+/// （M5 の単位 V の対象 `font_var`）。`face` を書けば、ファイルの中のその番号の書体だけ。確かめること：座標の番号は（書体, 座標）が
+/// 同じときだけ同じで、既定の実体だけが 0・指定を逆の順に読んだ別の置き場でも、座標・高さ・送り・輪郭が同じ・既定の実体の輪郭は差分の口を
+/// 通さないものと同じ・1 つの字形の手間が [`VAR_GLYPH_WORK`] の内・輪郭の形・勘定。
+pub fn font_variations(
+    source: &crate::FontSource,
+    face: Option<u32>,
+    asks: &[VarAsk<'_>],
+    glyphs: core::ops::Range<u32>,
+    cancel: &dyn Cancel,
+    out: &mut dyn FnMut(&VarGlyph<'_>),
+) -> OutlineOutcome {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, cancel);
+    let mut r = OutlineOutcome {
+        check: Check::Ok,
+        faces: 0,
+        glyphs: 0,
+        broken: 0,
+        complex: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    match run_font_variations(&budget, source, (face, asks, glyphs), &mut r, out) {
+        Ok(c) => r.check = c,
+        Err(Error::Cancelled) => r.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => r.check = Check::Violation("上限がないのに、可変の書体の読みが誤りを返した"),
+    }
+    if r.check == Check::Ok {
+        if budget.over_released() {
+            r.check = Check::Violation("可変の書体の読みで、数えた量より多く返した");
+        } else if budget.max_spend() >= CANCEL_INTERVAL {
+            r.check = Check::Violation("可変の書体の読みの 1 回の払いが中止の間隔以上");
+        }
+    }
+    let (total, count) = budget.charged();
+    OutlineOutcome { counted_peak: budget.peak(), charged_total: total, charges: count, work: budget.work(), ..r }
+}
+
+/// 指定 1 つを読む：座標の番号。
+fn locate_ask<'b>(
+    budget: &'b Budget<'b>,
+    vars: &mut crate::font::var::Variations<'b>,
+    no: crate::font::FaceNo,
+    face: crate::font::basic::Face<'_>,
+    ask: &VarAsk<'_>,
+) -> Result<crate::font::CoordsNo, Error> {
+    use crate::font::spec::{AxisValue, Families, FontSpec, Slope};
+    let mut variations = MVec::new(budget);
+    for &(tag, value) in ask.settings {
+        variations.push(AxisValue { axis: crate::font::sfnt::Tag(tag), pad: [0; 4], value })?;
+    }
+    let spec = FontSpec {
+        families: Families { names: &[], ends: &[] },
+        weight: ask.weight,
+        stretch: ask.stretch,
+        slope: match ask.style {
+            (0, _) => Slope::Normal,
+            (1, _) => Slope::Italic,
+            (_, a) => Slope::Oblique(a),
+        },
+        size: ask.size,
+        optical: ask.optical,
+        variations: variations.as_slice(),
+    };
+    vars.locate(no, face, &spec)
+}
+
+/// 高さの 4 つの数。
+fn four(h: crate::font::var::Heights) -> [i32; 4] {
+    [h.ascent, h.descent, h.x_height, h.cap_height]
+}
+
+fn run_font_variations(
+    budget: &Budget<'_>,
+    source: &crate::FontSource,
+    (only, asks, range): (Option<u32>, &[VarAsk<'_>], core::ops::Range<u32>),
+    r: &mut OutlineOutcome,
+    out: &mut dyn FnMut(&VarGlyph<'_>),
+) -> Result<Check, Error> {
+    use crate::font::outline::{Fixed, Outlines, Scratch, State};
+    use crate::font::var::Variations;
+    use crate::font::{CoordsNo, FaceNo, GlyphId};
+
+    let set = crate::FontSet::register(budget, core::slice::from_ref(source), u32::MAX)?;
+    let mut vars = Variations::new(budget);
+    let mut others = Variations::new(budget);
+    let (mut scratch, mut again) = (Scratch::new(budget), Scratch::new(budget));
+    let (mut verbs, mut points) = (MVec::new(budget), MVec::new(budget));
+    let (mut verbs2, mut points2) = (MVec::new(budget), MVec::new(budget));
+    let mut coords = MVec::new(budget);
+    // ここまでに出た（書体, 座標の番号）
+    let mut seen: MVec<'_, FaceNo> = MVec::new(budget);
+    for no in 0..u32::try_from(set.faces().len()).unwrap_or(0) {
+        let no = FaceNo(no);
+        let Some(face) = set.face(no) else { return Ok(Check::Violation("登録した書体が読めない")) };
+        let index = face.record().index;
+        if face.fvar().is_none() || only.is_some_and(|k| k != index) {
+            continue;
+        }
+        r.faces = r.faces.saturating_add(1);
+        let outlines = Outlines::open(budget, face)?;
+        let default_heights = four(vars.heights(face, CoordsNo(0)));
+        // 別の置き場は、指定を逆の順に読む
+        for ask in asks.iter().rev() {
+            locate_ask(budget, &mut others, no, face, ask)?;
+        }
+        for (k, ask) in asks.iter().enumerate() {
+            let at = locate_ask(budget, &mut vars, no, face, ask)?;
+            let other = locate_ask(budget, &mut others, no, face, ask)?;
+            if (at.0 == 0) != (other.0 == 0)
+                || vars.coords(at) != others.coords(other)
+                || vars.heights(face, at) != others.heights(face, other)
+                || (at.0 == 0) != vars.coords(at).iter().all(|c| c.0 == 0)
+            {
+                return Ok(Check::Violation("座標か高さが、読む順で変わった"));
+            }
+            // 番号は 1 から順に付き、書体と座標が同じときだけ同じ
+            if let Some(new) = usize::try_from(at.0).ok().and_then(|n| n.checked_sub(1)) {
+                if new > seen.len() {
+                    return Ok(Check::Violation("座標の番号が飛んだ"));
+                }
+                if new == seen.len() {
+                    let mut known = (1..at.0).map(CoordsNo).zip(seen.as_slice());
+                    if known.any(|(n, &f)| f == no && vars.coords(n) == vars.coords(at)) {
+                        return Ok(Check::Violation("同じ座標に 2 つの番号が付いた"));
+                    }
+                    seen.push(no)?;
+                } else if seen.get(new) != Some(&no) {
+                    return Ok(Check::Violation("別の書体の座標と同じ番号になった"));
+                }
+            }
+            coords.clear();
+            for c in vars.coords(at) {
+                coords.push(c.0)?;
+            }
+            let heights = four(vars.heights(face, at));
+            let glyphs = u32::from(face.record().glyphs);
+            for g in range.start..range.end.min(glyphs.saturating_add(1)) {
+                let Ok(g) = u16::try_from(g) else { break };
+                let id = GlyphId(g);
+                let start = budget.work();
+                let advance = vars.advance(face, at, id)?;
+                let advance_work = budget.work().saturating_sub(start);
+                verbs.clear();
+                points.clear();
+                verbs2.clear();
+                points2.clear();
+                let nothing = crate::font::outline::Drawn { bounds: crate::geom::Rect::EMPTY, state: State::Broken };
+                let (mut first, mut second) = (nothing, nothing);
+                let start = budget.work();
+                if let Some(o) = outlines {
+                    first = o.draw(budget, &mut scratch, id, &mut vars.deltas(face, at), &mut verbs, &mut points)?;
+                }
+                let work = budget.work().saturating_sub(start);
+                if let Some(o) = outlines {
+                    second = if at.0 == 0 {
+                        o.draw(budget, &mut again, id, &mut Fixed, &mut verbs2, &mut points2)?
+                    } else {
+                        o.draw(budget, &mut again, id, &mut others.deltas(face, other), &mut verbs2, &mut points2)?
+                    };
+                }
+                if work.max(advance_work) > VAR_GLYPH_WORK {
+                    return Ok(Check::Violation("可変の字形 1 つの手間が上限を超えた"));
+                }
+                if second != first
+                    || verbs.as_slice() != verbs2.as_slice()
+                    || points.as_slice() != points2.as_slice()
+                    || others.advance(face, other, id)? != advance
+                {
+                    return Ok(Check::Violation("2 度目に読んだ可変の字形が違う"));
+                }
+                if first.state != State::Read && !(verbs.is_empty() && points.is_empty() && first.bounds.is_empty()) {
+                    return Ok(Check::Violation("読めなかった可変の字形が、輪郭を残した"));
+                }
+                if let Some(what) = outline_shape(verbs.as_slice(), points.as_slice(), &first.bounds) {
+                    return Ok(Check::Violation(what));
+                }
+                r.glyphs = r.glyphs.saturating_add(1);
+                let state = match first.state {
+                    State::Read => GlyphState::Read,
+                    State::Broken => {
+                        r.broken = r.broken.saturating_add(1);
+                        GlyphState::Broken
+                    }
+                    State::TooComplex => {
+                        r.complex = r.complex.saturating_add(1);
+                        GlyphState::TooComplex
+                    }
+                };
+                let b = first.bounds;
+                let bounds = (!b.is_empty()).then_some([b.x0, b.y0, b.x1, b.y1]);
+                let (v, c) = (verbs.as_slice(), points.as_slice());
+                let outline = GlyphOutline { face: index, glyph: g, state, verbs: v, coords: c, bounds, work };
+                let coords = coords.as_slice();
+                out(&VarGlyph { ask: k, coords, default_heights, heights, advance, advance_work, outline });
+            }
+        }
+    }
+    Ok(Check::Ok)
+}
+
 // H：組版の全体（`shape_run` の中身も）

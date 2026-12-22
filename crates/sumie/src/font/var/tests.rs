@@ -1,0 +1,200 @@
+//! 座標・送り・高さの試験（手で計算した値。全体は `tests/mutate_font_var.rs` が、別に書いた読みと照らす）。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+use sumie_testkit::chacha::ChaCha;
+use sumie_testkit::font_gen::glyph::simple;
+use sumie_testkit::font_gen::var::{D, Tuple, avar, glyph_variations, gvar, hvar_mapped, index_map, mvar_records};
+use sumie_testkit::font_gen::{FontBuilder, Os2, VarData, fvar, hvar, os2, var_store};
+
+use super::*;
+use crate::cancel::Never;
+use crate::error::Stage;
+use crate::font::set::FontSet;
+use crate::font::sfnt::Tag;
+use crate::font::spec::{AxisValue, Families, Slope};
+use crate::{FontKey, FontSource};
+
+const F: i32 = ONE;
+
+fn weight(w: f64) -> FontSpec<'static> {
+    let families = Families { names: &[], ends: &[] };
+    FontSpec { families, weight: w, stretch: 100.0, slope: Slope::Normal, size: 16.0, optical: true, variations: &[] }
+}
+
+/// 書体 1 つと、座標の組の置き場で、試す。
+fn with<R>(files: &[FontBuilder], run: impl FnOnce(&Budget<'_>, &FontSet, &mut Variations<'_>) -> R) -> R {
+    let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let sources: Vec<_> =
+        files.iter().zip(0u8..).map(|(f, k)| FontSource { key: FontKey([k; 32]), data: Arc::new(f.build()) }).collect();
+    let set = FontSet::register(&b, &sources, u32::MAX).unwrap();
+    let mut vars = Variations::new(&b);
+    let out = run(&b, &set, &mut vars);
+    drop(vars);
+    assert!(!b.over_released());
+    out
+}
+
+fn light_to_black() -> FontBuilder {
+    FontBuilder::new(1000, &[(500, 0), (600, 0)]).table(b"fvar", fvar(&[(*b"wght", [100 * F, 400 * F, 900 * F])], &[]))
+}
+
+/// 太さ `w` の座標。
+fn coord(f: &FontBuilder, w: f64) -> i16 {
+    with(std::slice::from_ref(f), |_, set, vars| {
+        let no = vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(w)).unwrap();
+        vars.coords(no).first().map_or(0, |c| c.0)
+    })
+}
+
+/// 正規化：既定が 0、端が ±1。16.16 で割ってから、F2DOT14 に丸める。
+#[test]
+fn normalized_coordinates() {
+    let f = light_to_black();
+    let of = |w: f64| f64::from(coord(&f, w)) / f64::from(D);
+    assert_eq!([1.0, 100.0, 250.0, 400.0, 525.0, 900.0, 1000.0].map(of), [-1.0, -1.0, -0.5, 0.0, 0.25, 1.0, 1.0]);
+    // 100/300 = 21,845.33/65,536 → 21,845 → (21,845 + 2) >> 2 = 5,461、反対の側は (−21,845 + 2) >> 2 = −5,461
+    let thirds = light_to_black().table(b"fvar", fvar(&[(*b"wght", [100 * F, 400 * F, 700 * F])], &[]));
+    assert_eq!([coord(&thirds, 500.0), coord(&thirds, 300.0)], [5461, -5461]);
+    // 半分は、下の桁の足し算で正の向きへ丸まる（6/65,536 → 2、−6/65,536 → −1）
+    assert_eq!([(6 + 2) >> 2, (-6 + 2) >> 2], [2, -1]);
+    // 既定が端の軸
+    let one_sided = light_to_black().table(b"fvar", fvar(&[(*b"wght", [400 * F, 400 * F, 900 * F])], &[]));
+    assert_eq!([coord(&one_sided, 100.0), coord(&one_sided, 900.0)], [0, D]);
+}
+
+/// `avar` の写しと、使わない写し。
+#[test]
+fn axis_maps() {
+    let mapped = |map: &[(i16, i16)], w: f64| coord(&light_to_black().table(b"avar", avar(&[map.to_vec()])), w);
+    let bent = [(-D, -D), (0, 0), (D / 2, D / 4), (D, D)];
+    assert_eq!(
+        [100.0, 250.0, 525.0, 650.0, 775.0, 900.0].map(|w| mapped(&bent, w)),
+        [-D, -D / 2, D / 8, D / 4, 5 * (D / 8), D]
+    );
+    // 元が増えない組と、先が減る組は読み飛ばす
+    let noisy = [(-D, -D), (0, 0), (0, D / 8), (-D / 2, D / 8), (D / 2, D / 4), (3 * (D / 4), D / 8), (D, D)];
+    assert_eq!([525.0, 650.0, 775.0].map(|w| mapped(&noisy, w)), [525.0, 650.0, 775.0].map(|w| mapped(&bent, w)));
+    // 決まった 3 つの組のどれかがなければ、写さない
+    for miss in [0usize, 1, 3] {
+        let mut map = bent.to_vec();
+        map.remove(miss);
+        assert_eq!(mapped(&map, 650.0), D / 2, "{miss}");
+    }
+    // 軸の数が違う・版が違う・途中で切れた表
+    let two = light_to_black().table(b"avar", avar(&[bent.to_vec(), bent.to_vec()]));
+    assert_eq!(coord(&two, 650.0), D / 2);
+    assert_eq!(
+        coord(&light_to_black().table(b"avar", avar(&[bent.to_vec()])).patch(b"avar", 0, &[0, 2]), 650.0),
+        D / 2
+    );
+    let short = avar(&[bent.to_vec()]);
+    assert_eq!(coord(&light_to_black().table(b"avar", short[..short.len() - 4].to_vec()), 650.0), D / 2);
+}
+
+/// 番号：同じ書体の同じ座標は同じ番号で、既定の座標は 0。乱数の順に入れても、線形に探した答えと同じ。
+#[test]
+fn coordinates_are_numbered_once() {
+    let axes: Vec<_> = [b"wght", b"AAAA", b"BBBB"].map(|t| (*t, [100 * F, 400 * F, 900 * F])).to_vec();
+    let font = |n: usize| FontBuilder::new(1000, &[(500, 0)]).table(b"fvar", fvar(&axes[..n], &[]));
+    with(&[font(3), font(1), font(3)], |_, set, vars| {
+        let mut rng = ChaCha::from_u64(0x5eed_0711);
+        let mut known: Vec<(u32, Vec<i16>)> = Vec::new();
+        for _ in 0..9000 {
+            let face = rng.below(3) as u32;
+            let mut value = || [100.0, 325.0, 400.0, 401.0, 650.0, 900.0][rng.below(6) as usize];
+            let axis = |tag: &[u8; 4], value| AxisValue { axis: Tag(*tag), pad: [0; 4], value };
+            let list = [axis(b"AAAA", value()), axis(b"BBBB", value())];
+            let spec = FontSpec { variations: &list, ..weight(value()) };
+            let no = vars.locate(FaceNo(face), set.face(FaceNo(face)).unwrap(), &spec).unwrap();
+            let coords: Vec<i16> = vars.coords(no).iter().map(|c| c.0).collect();
+            let Some(k) = (no.0 as usize).checked_sub(1) else {
+                assert!(coords.is_empty());
+                assert!(list.iter().all(|v| v.value == 400.0 || face == 1) && spec.weight == 400.0);
+                continue;
+            };
+            if k == known.len() {
+                assert!(!known.contains(&(face, coords.clone())));
+                known.push((face, coords));
+            } else {
+                assert_eq!(known[k], (face, coords));
+            }
+        }
+        // 3 軸の 2 書体は 6³ − 1、1 軸は 5
+        assert_eq!(known.len(), 2 * 215 + 5);
+    });
+}
+
+/// 1 軸の置き場：表 0 は 2 行（字形 0・1）、表 1 は 1 行。
+fn store() -> Vec<u8> {
+    let data = |rows: Vec<Vec<i32>>| VarData { regions: vec![0], words: 1, long: false, rows };
+    var_store(1, &[vec![[0, D, D]]], &[data(vec![vec![10], vec![-101]]), data(vec![vec![-999]])])
+}
+
+fn advances(f: &FontBuilder, w: f64) -> [Option<i32>; 3] {
+    with(std::slice::from_ref(f), |_, set, vars| {
+        let face = set.face(FaceNo(0)).unwrap();
+        let no = vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+        [0, 1, 2].map(|g| vars.advance(face, no, GlyphId(g)).unwrap())
+    })
+}
+
+/// 送り：`HVAR`（写しの有無）。半分は大きい方へ丸め、負にはしない。
+#[test]
+fn advances_from_hvar() {
+    let f = light_to_black().table(b"HVAR", hvar(&store()));
+    assert_eq!(advances(&f, 400.0), [Some(500), Some(600), None]);
+    assert_eq!(advances(&f, 900.0), [Some(510), Some(499), None]);
+    assert_eq!(advances(&f, 650.0), [Some(505), Some(550), None]); // −50.5 → −50
+    assert_eq!(advances(&f, 100.0), [Some(500), Some(600), None]);
+    let mapped = |map: Vec<u8>| advances(&light_to_black().table(b"HVAR", hvar_mapped(&store(), &map)), 900.0);
+    assert_eq!(mapped(index_map(0, 1, 1, &[(1, 0), (0, 0)])), [Some(0), Some(610), None]);
+    // 写しの外は、最後の項
+    assert_eq!(mapped(index_map(1, 3, 9, &[(0, 1)])), [Some(399), Some(499), None]);
+    // 差分なしの印と、ない表
+    assert_eq!(mapped(index_map(1, 4, 16, &[(0xffff, 0xffff), (2, 0)])), [Some(500), Some(600), None]);
+    // 読めない写しは、ないのと同じ
+    assert_eq!(mapped(vec![2, 0, 0, 1, 0]), [Some(510), Some(499), None]);
+}
+
+/// `HVAR` のない書体の送りは、`gvar` が仮の点を動かす量から。
+#[test]
+fn advances_from_phantom_points() {
+    let square = simple(&[&[(0, 0, true), (9, 0, true), (9, 9, true)]]);
+    let phantom = |origin: i16, end: i16| Tuple::some(&[D], &[(3, origin, 0), (4, end, 0)]);
+    let empty = Tuple::all(&[D], &[(-5, 0), (30, 0), (0, 0), (0, 0)]);
+    let data = [glyph_variations(None, &[phantom(7, 50)]), glyph_variations(None, &[empty])];
+    let f = light_to_black().with_glyf(&[square, vec![]], true).table(b"gvar", gvar(1, &[], &data, true));
+    assert_eq!(advances(&f, 900.0), [Some(543), Some(635), None]);
+    assert_eq!(advances(&f, 650.0), [Some(522), Some(618), None]); // 21.5 → 22、17.5 → 18
+    // 輪郭の表か gvar がなければ、動かない
+    assert_eq!(advances(&f.clone().without(b"glyf"), 900.0), [Some(500), Some(600), None]);
+    assert_eq!(advances(&f.without(b"gvar"), 900.0), [Some(500), Some(600), None]);
+}
+
+/// 高さ：`hdsc` は上向きの差分なので、下の高さからは引く。x の高さと大文字の高さは 0 未満にならない。
+#[test]
+fn heights_from_mvar() {
+    let v = Os2 { x_height: 480, cap_height: 700, ..Os2::default() };
+    let records = [(b"cpht", 1, 0), (b"hasc", 0, 0), (b"hdsc", 0, 1), (b"xhgt", 0, 0)];
+    let f = light_to_black().table(b"OS/2", os2(&v)).table(b"MVAR", mvar_records(&store(), &records));
+    let at = |f: &FontBuilder, w: f64| {
+        with(std::slice::from_ref(f), |_, set, vars| {
+            let face = set.face(FaceNo(0)).unwrap();
+            let no = vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+            let h = vars.heights(face, no);
+            [h.ascent, h.descent, h.x_height, h.cap_height]
+        })
+    };
+    assert_eq!(at(&f, 400.0), [800, 200, 480, 700]);
+    assert_eq!(at(&f, 900.0), [810, 301, 490, 0]);
+    assert_eq!(at(&f, 650.0), [805, 250, 485, 201]); // hdsc −50.5 → −50、cpht −499.5 → −499
+    let none = light_to_black().table(b"OS/2", os2(&v)).table(b"MVAR", mvar_records(&store(), &[]));
+    assert_eq!(at(&none, 900.0), [800, 200, 480, 700]);
+}

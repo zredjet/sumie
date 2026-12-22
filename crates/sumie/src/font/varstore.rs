@@ -7,7 +7,7 @@
 //!   数が領域の頭打ちを超えた差分の表は、差分 0
 
 use super::Coord;
-use super::bytes::{Records, i8_at, i16_at, i32_at, offset32_at, tail, u16_at};
+use super::bytes::{Records, i8_at, i16_at, i32_at, offset32_at, tail, u16_at, u32_at};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -58,8 +58,7 @@ impl<'a> VarStore<'a> {
                 let at = a.saturating_mul(6);
                 let edge = |k: usize| i16_at(region, at.saturating_add(k)).unwrap_or(0);
                 let c = coords.get(a).map_or(0, |c| c.0);
-                let f = axis_scalar(c, edge(0), edge(2), edge(4));
-                s = s.saturating_mul(f).saturating_add(ONE / 2) >> 16;
+                s = times(s, axis_scalar(c, edge(0), edge(2), edge(4)));
             }
             out.push(i32::try_from(s).unwrap_or(0))?;
         }
@@ -106,9 +105,46 @@ impl<'a> VarStore<'a> {
     }
 }
 
+/// 差分の番号の写し（`DeltaSetIndexMap`。`HVAR` の、字形から差分の番号へ）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IndexMap<'a> {
+    entries: Records<'a>,
+    /// 1 つの項の、下の桁（行の番号）のビット数
+    inner: u32,
+}
+
+impl<'a> IndexMap<'a> {
+    /// 写しの頭。形が 0 でも 1 でもないか、項が 1 つもなければ `None`。
+    pub(crate) fn read(d: &'a [u8]) -> Option<IndexMap<'a>> {
+        let (form, entry) = (*d.first()?, *d.get(1)?);
+        let (count, at) = match form {
+            0 => (usize::from(u16_at(d, 2)?), 4),
+            1 => (usize::try_from(u32_at(d, 2)?).ok()?, 6),
+            _ => return None,
+        };
+        let size = usize::from(entry >> 4 & 3).saturating_add(1);
+        let entries = Records::new(d, at, count, size);
+        (entries.len() > 0).then_some(IndexMap { entries, inner: u32::from(entry & 15).saturating_add(1) })
+    }
+
+    /// `k` 番目の差分の番号（差分の表と、その行）。写しの外の番号は、最後の項（仕様）。
+    pub(crate) fn get(&self, k: usize) -> Option<(u16, u16)> {
+        let last = self.entries.len().checked_sub(1)?;
+        let v = self.entries.get(k.min(last))?.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+        let (outer, inner) = (v >> self.inner, v & 0xffff_ffff_u32.wrapping_shr(32u32.saturating_sub(self.inner)));
+        // 16 ビットに入らない差分の表の番号は、ない表
+        Some((u16::try_from(outer).unwrap_or(u16::MAX), u16::try_from(inner).unwrap_or(u16::MAX)))
+    }
+}
+
+/// 16.16 の積（四捨五入）。
+pub(super) fn times(a: i64, b: i64) -> i64 {
+    a.saturating_mul(b).saturating_add(ONE / 2) >> 16
+}
+
 /// 1 つの軸の重み（16.16）。座標が頂点で 1、始まりと終わりで 0 の三角。始まり ≤ 頂点 ≤ 終わりでない・0 をまたぐ・頂点が
 /// 0 の軸は、重みに効かない（1。仕様の決め）。
-fn axis_scalar(c: i16, start: i16, peak: i16, end: i16) -> i64 {
+pub(super) fn axis_scalar(c: i16, start: i16, peak: i16, end: i16) -> i64 {
     let (c, start, peak, end) = (i64::from(c), i64::from(start), i64::from(peak), i64::from(end));
     if start > peak || peak > end || (start < 0 && end > 0) || peak == 0 || c == peak {
         return ONE;
