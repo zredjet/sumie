@@ -574,6 +574,90 @@ pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UN
 
 // L：位置
 
+/// 要素 1 つの並びを引く・要素を開いて閉じる（仮。R で校正する）。
+pub(crate) const PLACE_SPAN: u64 = 32;
+pub(crate) const PLACE_OPEN: u64 = 16;
+/// 並びの数 1 つを字に書く・文字の節の境 1 つを見る・字 1 つの割り当て（属性を引く分を含む）。
+pub(crate) const PLACE_NUMBER: u64 = 4;
+pub(crate) const PLACE_NODE: u64 = 4;
+pub(crate) const PLACE_CHAR: u64 = 24 + UNICODE_PROPS;
+/// 組んだ区切り 1 つの大きさを決める・まとまりの字 1 つ・字形 1 つを 1 度なめる・かけら 1 つを始めて閉じる・かけら 1 つを最後の位置に
+/// 置く（`sin`・`cos` を含む）。
+pub(crate) const PLACE_RUN: u64 = 64;
+pub(crate) const PLACE_CELL: u64 = 24;
+pub(crate) const PLACE_GLYPH: u64 = 16;
+pub(crate) const PLACE_PIECE: u64 = 64;
+pub(crate) const PLACE_TURN: u64 = 96;
+/// かけら 1 つか要素 1 つを 1 度見る（`textLength`・寄せ）。
+pub(crate) const LENGTH_STEP: u64 = 8;
+
+/// 字の位置を割り当てる（`text::layout::assign_places`）手間と確保の上限：`chars` 字・`spans` 要素・並びの数の合計 `numbers`・文字の
+/// 節 `nodes`。`place`・`open` は、字 1 つと開いている要素 1 つの置き場の大きさ（`text::layout::places_bound` が渡す）。
+pub(crate) const fn text_places(
+    chars: u64,
+    spans: u64,
+    numbers: u64,
+    nodes: u64,
+    (place, open): (u64, u64),
+) -> (u64, u64) {
+    let (work, bytes) = resize(0, 0, chars, place);
+    let (open_work, open_bytes) = pushes(spans, open);
+    let work = work
+        .saturating_add(open_work)
+        .saturating_add(spans.saturating_mul(PLACE_SPAN + PLACE_OPEN))
+        .saturating_add(numbers.saturating_mul(PLACE_NUMBER))
+        .saturating_add(nodes.saturating_mul(PLACE_NODE))
+        .saturating_add(chars.saturating_mul(PLACE_CHAR));
+    (work, bytes.saturating_add(open_bytes))
+}
+
+/// 並べる仕事（`text::layout::arrange_text`）の大きさ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArrangeSize {
+    pub(crate) chars: u64,
+    pub(crate) glyphs: u64,
+    pub(crate) runs: u64,
+    pub(crate) spans: u64,
+    /// `textLength` の効く（正の）要素の数と、そのうち `spacingAndGlyphs` の要素の数（入れ子の段の上限。[`text_arrange`] には、段の上限で切って渡す）
+    pub(crate) fitted: u64,
+    pub(crate) levels: u64,
+}
+
+/// 並べる手間と確保の上限（かけらとまとまりは、多くて字の数）。`sizes` は、区切り・かけら・字形・まとまりの出力と、途中のかけら・`textLength` の
+/// 要素の 1 つの大きさ（`text::layout::arrange_bound` が渡す）。
+pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) {
+    let [run, piece, glyph, cell, work, fitted] = sizes;
+    let exact = n.runs.saturating_mul(run).saturating_add(n.glyphs.saturating_mul(glyph));
+    let (pieces_work, pieces_bytes) = pushes(n.chars, piece);
+    let (cells_work, cells_bytes) = pushes(n.chars, cell);
+    let (works_work, works_bytes) = pushes(n.chars, work);
+    let (fitted_work, fitted_bytes) = pushes(n.fitted, fitted);
+    // `textLength`：かけらと要素を、始めに 1 度・解くのに 2 度・配るのに 1 度、`spacingAndGlyphs` の段ごとに 2 度ずつ
+    let settle = n
+        .spans
+        .saturating_add(n.chars.saturating_mul(5))
+        .saturating_add(n.fitted.saturating_mul(3))
+        .saturating_add(n.chars.saturating_add(n.fitted).saturating_mul(n.levels.saturating_mul(2)));
+    let per_run = (PLACE_RUN + OP_STEP).saturating_add(copy(run));
+    let per_glyph = (2 * PLACE_GLYPH + OP_STEP).saturating_add(copy(glyph));
+    let spent = (2 * ALLOC_STEP)
+        .saturating_add(n.runs.saturating_mul(per_run))
+        .saturating_add(n.glyphs.saturating_mul(per_glyph))
+        // 寄せは、かけらを 3 度見る
+        .saturating_add(n.chars.saturating_mul(PLACE_CELL + PLACE_PIECE + PLACE_TURN + 3 * LENGTH_STEP))
+        .saturating_add(settle.saturating_mul(LENGTH_STEP))
+        .saturating_add(pieces_work)
+        .saturating_add(cells_work)
+        .saturating_add(works_work)
+        .saturating_add(fitted_work);
+    let bytes = exact
+        .saturating_add(pieces_bytes)
+        .saturating_add(cells_bytes)
+        .saturating_add(works_bytes)
+        .saturating_add(fitted_bytes);
+    (spent, bytes)
+}
+
 // S：文字の値と節のたどり
 
 // T：文字を木に入れる

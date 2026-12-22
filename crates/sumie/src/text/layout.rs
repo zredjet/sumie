@@ -4,14 +4,51 @@
 //! 組んだ結果の数だけを使う。組んだ結果は、拡大の倍率にも字の位置にも依らない（例外は `TextChar::placed` 1 つで、割り当てが立てる）。
 //!
 //! 言葉：
-//! - **かけら**（[`Piece`]）：位置と回転を 1 度に受ける、続きの字。塗りと線を重ねる順の区切りでもある（P が、かけらごとに塗りの全部 →
+//! - **かけら**（[`TextPiece`]）：位置と回転を 1 度に受ける、続きの字。塗りと線を重ねる順の区切りでもある（P が、かけらごとに塗りの全部 →
 //!   線の全部の順で描く）
 //! - **まとまり**（[`PlacedCell`]）：分けられない 1 つ（結合の記号の付いた字・合字）。H の `RunGlyph::cluster` が同じ字形
 //! - **並び**：`x` か `y` を書いた字から、次のそういう字まで。`text-anchor` はこの単位で寄せる
 
-use super::input::TextRange;
+mod assign;
+mod length;
+
+pub(crate) use assign::{CharPlace, assign_places, place_bits};
+
+use super::input::{TextInput, TextRange, TextRendering, TextStyle};
+use super::shaped::{RunGlyph, ShapedRun, ShapedText, marks};
+use super::synth::synth_amount;
+use crate::budget::{Budget, chunk_len};
+use crate::cost::{self, ArrangeSize};
+use crate::error::Error;
 use crate::font::Synth;
+use crate::math;
 use crate::mem::{MVec, Plain};
+use crate::unicode;
+pub(crate) use length::STRETCH_LEVELS;
+use length::settle_lengths;
+
+/// [`assign_places`] の手間と確保の上限：`chars` 字・`spans` 要素・並びの数の合計 `numbers`・文字の節 `nodes`。
+#[allow(dead_code, reason = "T が見積もりに使う")]
+pub(crate) const fn places_bound(chars: u64, spans: u64, numbers: u64, nodes: u64) -> (u64, u64) {
+    cost::text_places(chars, spans, numbers, nodes, (size_of::<CharPlace>() as u64, assign::OPEN_SIZE))
+}
+
+/// [`arrange_text`] の手間と確保の上限。`n.levels` には `spacingAndGlyphs` の要素の数を渡す（ここで段の上限に切る）。
+#[allow(dead_code, reason = "T が見積もりに使う")]
+pub(crate) const fn arrange_bound(mut n: ArrangeSize) -> (u64, u64) {
+    let sizes = [
+        size_of::<RunLook>() as u64,
+        size_of::<TextPiece>() as u64,
+        size_of::<PlacedGlyph>() as u64,
+        size_of::<PlacedCell>() as u64,
+        size_of::<Work>() as u64,
+        length::FITTED_SIZE,
+    ];
+    if n.levels > STRETCH_LEVELS as u64 {
+        n.levels = STRETCH_LEVELS as u64;
+    }
+    cost::text_arrange(n, sizes)
+}
 
 /// `text-anchor`。
 #[repr(u8)]
@@ -93,7 +130,7 @@ impl Plain for RunLook {}
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code, reason = "L が作り、T が読む")]
-pub(crate) struct Piece {
+pub(crate) struct TextPiece {
     /// 字（`TextInput::chars` の範囲）
     pub(crate) chars: TextRange,
     /// 字形（[`TextLayout::glyphs`] の範囲）
@@ -106,9 +143,11 @@ pub(crate) struct Piece {
     pub(crate) rotate: f64,
     /// 横の伸び（`textLength`。ふつうは 1）
     pub(crate) stretch: f64,
+    /// 送りの幅（伸ばす前。画面の 1/64 px に切り上げたもの）。送りの箱は u が 0 から `width` まで（0 以下なら箱はない）
+    pub(crate) width: f64,
 }
 
-impl Plain for Piece {}
+impl Plain for TextPiece {}
 
 /// 字形 1 つの原点。
 #[repr(C)]
@@ -149,7 +188,528 @@ pub(crate) struct TextLayout<'b> {
     /// `ShapedText::runs` と同じ並び
     pub(crate) runs: MVec<'b, RunLook>,
     /// 字の順
-    pub(crate) pieces: MVec<'b, Piece>,
+    pub(crate) pieces: MVec<'b, TextPiece>,
     pub(crate) glyphs: MVec<'b, PlacedGlyph>,
     pub(crate) cells: MVec<'b, PlacedCell>,
 }
+
+/// 位置・長さの大きさの頭打ち。外から来た数はここで切る：足し引きと掛け算をくり返しても、f64 の範囲を出ない。
+const FAR: f64 = (1u128 << 96) as f64;
+/// 倍率として使う範囲（外なら 1 とみなす。描けば点にもならないか、画面に入らない）。
+const SCALE_MIN: f64 = 1.0 / (1u64 << 60) as f64;
+const SCALE_MAX: f64 = (1u64 << 60) as f64;
+
+/// 数を [`FAR`] の内に切る（NaN は 0）。
+fn bounded(v: f64) -> f64 {
+    if v.is_nan() { 0.0 } else { math::clamp(v, -FAR, FAR) }
+}
+
+/// 数の決まった回りを、塊ごとに前払いする。回る前に 1 度ずつ [`Toll::step`] を呼ぶ（払う合計は「数 × 1 つの手間」ちょうど）。
+struct Toll {
+    left: u64,
+    paid: u64,
+    per: u64,
+}
+
+impl Toll {
+    fn new(count: usize, per: u64) -> Toll {
+        Toll { left: count as u64, paid: 0, per }
+    }
+
+    fn step(&mut self, budget: &Budget<'_>) -> Result<(), Error> {
+        if self.paid == 0 {
+            // 数えた回りを超えたら 1 つずつ払う（呼び手の数え違いでも、払わずには回らない）
+            let n = self.left.min(chunk_len(self.per) as u64).max(1);
+            budget.spend(n.saturating_mul(self.per))?;
+            self.left = self.left.saturating_sub(n);
+            self.paid = n;
+        }
+        self.paid = self.paid.saturating_sub(1);
+        Ok(())
+    }
+}
+
+/// 番号を並びの添字にする。
+fn at(no: u32) -> usize {
+    usize::try_from(no).unwrap_or(usize::MAX)
+}
+
+/// 並びの数を番号にする（u32 に入らなければ、大きすぎる）。
+fn number(budget: &Budget<'_>, n: usize) -> Result<u32, Error> {
+    u32::try_from(n).map_err(|_| budget.too_large())
+}
+
+/// 画面への倍率：描く変形の線形の部分 [a, b, c, d] から √((a² + b² + c² + d²) ÷ 2)（B4）。Chrome は変形の数を f32 で持つので、先に
+/// f32 に丸める。
+#[allow(dead_code, reason = "T が呼ぶ")]
+pub(crate) fn text_scale(linear: [f64; 4]) -> f64 {
+    let [a, b, c, d] = linear.map(|v| f64::from(v as f32));
+    ((a * a + b * b + c * c + d * d) / 2.0).sqrt()
+}
+
+/// 倍率を使える範囲に直す。1 にごく近いもの（回転・拡大と縮小の組の丸めの誤差）は 1 にする：倍率がちょうど 1 かどうかで、節の境で組みが
+/// 切れるかが変わる（[`assign_places`]）。
+fn usable_scale(s: f64) -> f64 {
+    if !(SCALE_MIN..=SCALE_MAX).contains(&s) || (s > 1.0 - 1e-6 && s < 1.0 + 1e-6) { 1.0 } else { s }
+}
+
+/// 文字の大きさ `size`（ユーザー単位）を、画面の px に直して 0.01 px の下へ切り捨てる（B4。積も、100 を掛けた積も f32 に丸める）。
+fn cut_px(size: f64, s: f64) -> f64 {
+    let hundredths = f64::from(size as f32 * s as f32 * 100.0_f32);
+    if hundredths.is_finite() { hundredths.floor() / 100.0 } else { size * s }
+}
+
+/// 区切りの 1 em の大きさ（画面の px）。縮めた大文字は、切り捨てた大きさに倍率を掛けて、整数の px へ四捨五入する（.5 は上。Chrome の
+/// 実測。積は f32）。
+fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
+    let px = cut_px(math::max(bounded(size), 0.0), s);
+    let scale = math::max(bounded(run.scale), 0.0);
+    if run.marks & marks::SMALL == 0 {
+        return px * scale;
+    }
+    let small = f64::from(px as f32 * scale as f32);
+    if small.is_finite() { (small + 0.5).floor() } else { px * scale }
+}
+
+/// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
+/// 積もって見える）。
+fn cut_width(px: f64) -> f64 {
+    let narrow = f64::from(px as f32);
+    if math::max(narrow, -narrow) < (1u32 << 25) as f64 { (narrow * 64.0).ceil() / 64.0 } else { px }
+}
+
+/// つながる文字（アラビア文字・モンゴル文字・パスパ文字など 7 つ）の区切りの印（`ShapedRun::marks`）。H1 が型に足すまでの仮の置き場。
+pub(crate) const JOINED_SCRIPT: u32 = 1 << 7;
+
+/// まとまりの後ろに、字の間と語の間を足すか（`c` はまとまりの始めの字）。語の間は U+0020 と U+00A0 だけ。字の間は、つながる文字と、
+/// 幅のない見えない字（BMP の Default_Ignorable と U+FFFC）には足さない（Chrome 159 の実測）。
+fn takes_spacing(c: char, run_marks: u32) -> (bool, bool) {
+    if c == ' ' || c == '\u{a0}' {
+        return (true, true);
+    }
+    let hidden = c == '\u{fffc}' || (c <= '\u{ffff}' && unicode::props(c).ignorable());
+    (run_marks & JOINED_SCRIPT == 0 && !hidden, false)
+}
+
+/// 続きの字の、進んだ長さの数え：書体の単位の送り（整数）・`trak` を足した回数・字の間と語の間の数。長さにするときに 1 度だけ掛ける。
+#[derive(Debug, Clone, Copy, Default)]
+struct Advance {
+    units: i64,
+    tracks: u32,
+    letters: u32,
+    words: u32,
+}
+
+/// 区切りの、長さの物差し（ユーザー単位）。
+#[derive(Debug, Clone, Copy)]
+struct Ruler {
+    /// 書体の単位 1 つ
+    unit: f64,
+    track: f64,
+    letter: f64,
+    word: f64,
+}
+
+impl Ruler {
+    fn new(run: &ShapedRun, style: Option<&TextStyle>, size: f64) -> Ruler {
+        Ruler {
+            unit: if run.em == 0 { 0.0 } else { size / f64::from(run.em) },
+            track: bounded(run.track),
+            letter: style.map_or(0.0, |s| bounded(s.letter_spacing)),
+            word: style.map_or(0.0, |s| bounded(s.word_spacing)),
+        }
+    }
+
+    /// 進んだ長さ。`shift` は字形のずれ（書体の単位）。`trak` の足し方を直すのはここだけ。
+    fn length(&self, a: &Advance, shift: i32) -> f64 {
+        let units = a.units.saturating_add(i64::from(shift)) as f64;
+        (units + f64::from(a.tracks) * self.track) * self.unit
+            + f64::from(a.letters) * self.letter
+            + f64::from(a.words) * self.word
+    }
+}
+
+/// 並べる途中のかけら。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Work {
+    /// 頭の位置。横は [`settle_lengths`] まで、書いた `x` を入れる前の仮の座標
+    x: f64,
+    /// 2 字目より後ろの字の位置（幅のない点。Chrome は寄せと `textLength` の端に数える。1 字のかけらでは使わない）
+    rest: f64,
+    y: f64,
+    width: f64,
+    stretch: f64,
+    /// 頭の字の指定（[`CharPlace`] と、前のまとまりから送られたもの）
+    head: CharPlace,
+    /// 頭の字の番号
+    head_char: u32,
+    /// いちばん内側の、効く `textLength` の要素（[`length`] の番号）
+    owner: u32,
+    many: bool,
+    pad: [u8; 7],
+}
+
+impl Plain for Work {}
+
+/// 横の端から端（左, 右）。空は `None`。左は始めの最小、右は終わりの最大で、別々に取る（Chrome と同じ。負の幅では、右が左より左に
+/// 来る）。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Extent(Option<(f64, f64)>);
+
+impl Extent {
+    fn add(&mut self, from: f64, to: f64) {
+        self.0 = Some(self.0.map_or((from, to), |(lo, hi)| (math::min(lo, from), math::max(hi, to))));
+    }
+
+    fn unite(&mut self, other: Extent, shift: f64) {
+        if let Some((lo, hi)) = other.0 {
+            self.add(lo + shift, hi + shift);
+        }
+    }
+
+    /// かけら 1 つの始めと終わり。
+    fn add_piece(&mut self, w: &Work) {
+        self.add(w.x, w.x + w.width);
+    }
+
+    /// 2 字以上のかけらの、見えない字の位置（幅のない点）。
+    fn add_rest(&mut self, w: &Work) {
+        if w.many {
+            self.add(w.rest, w.rest);
+        }
+    }
+}
+
+/// 並べている途中の全体。
+struct Builder<'a, 'b> {
+    budget: &'b Budget<'b>,
+    places: &'a [CharPlace],
+    works: MVec<'b, Work>,
+    out: TextLayout<'b>,
+    /// 閉じたかけらまでの、進んだ長さ：倍率が変わるまでは画面の px（1/64 の倍数）で足し、変わったらユーザー単位に直して移す
+    pen: f64,
+    pen_px: f64,
+    scale: f64,
+    /// 書いた `dx`・`dy` の和
+    drift_x: f64,
+    drift_y: f64,
+    /// まとまりの途中の字に書いた `dx`・`dy`（次のまとまりの頭の字のものになる）
+    carry: CharPlace,
+    /// 前のかけらに続いた頭の字の `dx`・`dy`：その字は動かず、後ろの字だけが動く（次の字が `x`・`y` を持てば、その向きは消える）
+    sunk: CharPlace,
+    /// 前のまとまりが、節の境から始まる字形のない残りだった（[`Builder::run`]）
+    glue: bool,
+    /// いまのかけらの中の長さ
+    length: f64,
+}
+
+/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。
+#[allow(dead_code, reason = "T が呼ぶ")]
+pub(crate) fn arrange_text<'b>(
+    budget: &'b Budget<'b>,
+    input: &TextInput<'_>,
+    shaped: &ShapedText<'_>,
+    place: &PlaceInput<'_>,
+    places: &[CharPlace],
+) -> Result<TextLayout<'b>, Error> {
+    let mut b = Builder {
+        budget,
+        places,
+        works: MVec::new(budget),
+        out: TextLayout {
+            runs: MVec::with_capacity(budget, shaped.runs.len())?,
+            pieces: MVec::new(budget),
+            glyphs: MVec::with_capacity(budget, shaped.glyphs.len())?,
+            cells: MVec::new(budget),
+        },
+        pen: 0.0,
+        pen_px: 0.0,
+        scale: 1.0,
+        drift_x: 0.0,
+        drift_y: 0.0,
+        carry: CharPlace::EMPTY,
+        sunk: CharPlace::EMPTY,
+        glue: false,
+        length: 0.0,
+    };
+    let screen = usable_scale(place.scale);
+    for (no, run) in shaped.runs.as_slice().iter().enumerate() {
+        budget.spend(cost::PLACE_RUN)?;
+        let style = input.style(run.style);
+        let precise = style.is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
+        let s = if precise { 1.0 } else { screen };
+        let px = run_px(style.map_or(0.0, |s| s.size), s, run);
+        let look = RunLook { size: px / s, synth: synth_amount(run.marks, px) };
+        b.out.runs.push(look)?;
+        let ruler = Ruler::new(run, style, look.size);
+        b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
+    }
+    b.close_piece()?;
+    settle_lengths(budget, place.spans, b.works.as_mut_slice())?;
+    b.finish()
+}
+
+impl<'b> Builder<'_, 'b> {
+    /// 区切り 1 つの、まとまりと字形を足す。
+    ///
+    /// まとまりの途中に文字の節の頭があれば（合字や記号が `tspan` の境をまたぐ）、字形は前の部分に置き、残りの字は、そこから始まる新しい
+    /// かけらの、長さ 0 のまとまりにする。次のまとまりは、`x`・`y` を書いた字か節の頭でなければ、そのかけらに続く（書いた `rotate` は
+    /// 効かず、`dx`・`dy` はさらに次へ送る）。Chrome 159 の実測。
+    fn run(
+        &mut self,
+        no: u32,
+        run: &ShapedRun,
+        input: &TextInput<'_>,
+        all: &[RunGlyph],
+        ruler: &Ruler,
+        s: f64,
+    ) -> Result<(), Error> {
+        let glyphs = run.glyphs.of(all);
+        let end = run.chars.to.min(number(self.budget, input.chars.len())?);
+        let mut char_toll = Toll::new(at(end.saturating_sub(run.chars.from)), cost::PLACE_CELL);
+        let mut glyph_toll = Toll::new(glyphs.len(), cost::PLACE_GLYPH);
+        let (mut from, mut g) = (run.chars.from, 0usize);
+        // かけらの中の、この区切りの始まりまでの長さと、そこからの進み
+        let (mut base, mut gone) = (self.length, Advance::default());
+        // いまのまとまりが、前のまとまりの残りか
+        let mut tail = false;
+        while from < end {
+            if self.starts_piece(from) {
+                self.close_piece()?;
+                self.open_piece(from, s)?;
+                (base, gone) = (0.0, Advance::default());
+            }
+            self.glue = tail;
+            // まとまりの字 [from, next)：字形のない字は前のまとまりに入る（区切りの頭なら次のまとまりに）
+            let key = glyphs.get(g).map_or(from, |x| x.cluster.max(from));
+            let piece = number(self.budget, self.works.len().saturating_sub(1))?;
+            let start = base + ruler.length(&gone, 0);
+            let first = g;
+            while let Some(glyph) = glyphs.get(g) {
+                if tail || (glyph.cluster > key && glyph.cluster < end) {
+                    break;
+                }
+                glyph_toll.step(self.budget)?;
+                let x = base + ruler.length(&gone, glyph.pos.x_offset);
+                let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
+                let source = number(self.budget, at(run.glyphs.from).saturating_add(g))?;
+                self.out.glyphs.push(PlacedGlyph { x, y, glyph: source, run: no, piece, pad: 0 })?;
+                gone.units = gone.units.saturating_add(i64::from(glyph.pos.x_advance));
+                g = g.saturating_add(1);
+            }
+            if !tail {
+                gone.tracks = gone.tracks.saturating_add(u32::from(g > first));
+                let c = input.chars.get(at(from)).map_or('\0', |c| c.c);
+                let (letter, word) = takes_spacing(c, run.marks);
+                gone.letters = gone.letters.saturating_add(u32::from(letter));
+                gone.words = gone.words.saturating_add(u32::from(word));
+            }
+            self.length = base + ruler.length(&gone, 0);
+            let next = glyphs.get(g).map_or(end, |x| x.cluster);
+            let to = self.pass_chars(from, next, &mut char_toll)?;
+            self.out.cells.push(PlacedCell {
+                chars: TextRange { from, to },
+                run: no,
+                piece,
+                from: start,
+                to: self.length,
+            })?;
+            tail = to < next;
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// `from` から始まるまとまりの前で、かけらを切るか（切らずに前のかけらに続くなら、書いた `dx`・`dy` は後ろの字だけを動かす）。
+    fn starts_piece(&mut self, from: u32) -> bool {
+        let Some(p) = self.places.get(at(from)) else { return self.works.is_empty() };
+        if self.glue && p.set & (place_bits::X | place_bits::Y | place_bits::NODE) == 0 {
+            self.sunk.take_shift(&self.carry);
+            self.sunk.take_shift(p);
+            self.carry = CharPlace::EMPTY;
+            // 描く位置は動かないが、見えない位置（長さの両端に入る）は動く
+            if let Some(w) = self.works.last_mut() {
+                w.rest = bounded(w.x + self.sunk.dx);
+            }
+            return false;
+        }
+        self.works.is_empty() || p.set & place_bits::CUT != 0 || (self.carry.set | self.sunk.set) != 0
+    }
+
+    /// かけらを始める。
+    fn open_piece(&mut self, from: u32, s: f64) -> Result<(), Error> {
+        self.budget.spend(cost::PLACE_PIECE)?;
+        let mut head = self.places.get(at(from)).copied().unwrap_or(CharPlace::EMPTY);
+        head.take_shift(&self.carry);
+        if head.set & place_bits::X != 0 {
+            self.sunk.dx = 0.0;
+        }
+        if head.set & place_bits::Y != 0 {
+            self.sunk.dy = 0.0;
+        }
+        head.take_shift(&self.sunk);
+        (self.carry, self.sunk) = (CharPlace::EMPTY, CharPlace::EMPTY);
+        if s != self.scale {
+            self.pen += self.pen_px / self.scale;
+            (self.pen_px, self.scale) = (0.0, s);
+        }
+        if head.set & place_bits::X != 0 {
+            self.drift_x = 0.0;
+        }
+        self.drift_x = bounded(self.drift_x + head.dx);
+        self.drift_y = bounded(self.drift_y + head.dy);
+        let x = self.pen + self.pen_px / self.scale + self.drift_x;
+        self.works.push(Work {
+            x,
+            rest: x,
+            y: self.drift_y,
+            width: 0.0,
+            stretch: 1.0,
+            head,
+            head_char: from,
+            owner: u32::MAX,
+            many: false,
+            pad: [0; 7],
+        })?;
+        let glyphs = number(self.budget, self.out.glyphs.len())?;
+        let cells = number(self.budget, self.out.cells.len())?;
+        self.out.pieces.push(TextPiece {
+            chars: TextRange { from, to: from },
+            glyphs: TextRange { from: glyphs, to: glyphs },
+            cells: TextRange { from: cells, to: cells },
+            x: 0.0,
+            y: 0.0,
+            rotate: if head.set & place_bits::ROTATE == 0 { 0.0 } else { head.rotate },
+            stretch: 1.0,
+            width: 0.0,
+        })?;
+        self.length = 0.0;
+        Ok(())
+    }
+
+    /// いまのかけらを閉じる（幅を決めて、次の位置へ進む）。
+    fn close_piece(&mut self) -> Result<(), Error> {
+        let glyphs = number(self.budget, self.out.glyphs.len())?;
+        let cells = number(self.budget, self.out.cells.len())?;
+        let (Some(work), Some(piece)) = (self.works.last_mut(), self.out.pieces.last_mut()) else { return Ok(()) };
+        let px = cut_width(self.length * self.scale);
+        work.width = px / self.scale;
+        piece.width = work.width;
+        work.many = piece.chars.to.saturating_sub(piece.chars.from) > 1;
+        piece.glyphs.to = glyphs;
+        piece.cells.to = cells;
+        self.pen_px += px;
+        Ok(())
+    }
+
+    /// まとまりの字 [from, next) をかけらに入れる。途中に節の頭があれば、その手前まで。入れた終わりの次の字を返す。2 字目より後ろの字に
+    /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` は、割り当てが `placed` を立てて組版がほどくので、ここには来ない）。
+    fn pass_chars(&mut self, from: u32, next: u32, toll: &mut Toll) -> Result<u32, Error> {
+        let mut to = from;
+        while to < next {
+            if to > from
+                && let Some(p) = self.places.get(at(to))
+            {
+                if p.set & place_bits::NODE != 0 {
+                    break;
+                }
+                self.carry.take_shift(p);
+            }
+            toll.step(self.budget)?;
+            to = to.saturating_add(1);
+        }
+        if let Some(piece) = self.out.pieces.last_mut() {
+            piece.chars.to = to;
+        }
+        Ok(to)
+    }
+
+    /// 書いた `x`・`y` と寄せを入れ、字形を最後の位置に置く。
+    fn finish(mut self) -> Result<TextLayout<'b>, Error> {
+        let works = self.works.as_mut_slice();
+        // 書いた x・y：書いた字の位置に移し、後ろも同じだけ動かす
+        let (mut shift, mut y, mut first) = (0.0, 0.0, true);
+        let mut toll = Toll::new(works.len(), cost::LENGTH_STEP);
+        for w in works.iter_mut() {
+            toll.step(self.budget)?;
+            let head = w.head;
+            if first || head.set & place_bits::X != 0 {
+                shift = head.x + head.dx - w.x;
+            }
+            y = if first || head.set & place_bits::Y != 0 { head.y + head.dy } else { y + head.dy };
+            w.x += shift;
+            w.rest += shift;
+            w.y = y;
+            first = false;
+        }
+        // 寄せ：並びごとに（端を求めるのと、動かすのとで 2 度）
+        let mut toll = Toll::new(works.len().saturating_mul(2), cost::LENGTH_STEP);
+        let mut from = 0usize;
+        while let Some(head) = works.get(from) {
+            let (pen, anchor) = (head.x, head.head.anchor);
+            let mut extent = Extent::default();
+            let mut to = from;
+            while let Some(w) = works.get(to) {
+                if to > from && w.head.set & (place_bits::X | place_bits::Y) != 0 {
+                    break;
+                }
+                toll.step(self.budget)?;
+                extent.add_piece(w);
+                extent.add_rest(w);
+                to = to.saturating_add(1);
+            }
+            let (lo, hi) = extent.0.unwrap_or((pen, pen));
+            let shift = match anchor {
+                ChunkAnchor::Start => pen - lo,
+                ChunkAnchor::Middle => pen - (lo + hi) / 2.0,
+                ChunkAnchor::End => pen - hi,
+            };
+            for w in works.get_mut(from..to).into_iter().flatten() {
+                toll.step(self.budget)?;
+                w.x += shift;
+            }
+            from = to;
+        }
+        let mut toll = Toll::new(self.out.glyphs.len(), cost::PLACE_GLYPH);
+        let glyphs = self.out.glyphs.as_mut_slice();
+        let mut turns = Toll::new(works.len(), cost::PLACE_TURN);
+        for (piece, w) in self.out.pieces.as_mut_slice().iter_mut().zip(works.iter()) {
+            turns.step(self.budget)?;
+            (piece.x, piece.y, piece.stretch) = (bounded(w.x), bounded(w.y), w.stretch);
+            let turn = turn_of(piece.rotate);
+            for glyph in glyphs.get_mut(at(piece.glyphs.from)..at(piece.glyphs.to)).into_iter().flatten() {
+                toll.step(self.budget)?;
+                (glyph.x, glyph.y) = piece.point(turn, glyph.x, glyph.y);
+            }
+        }
+        Ok(self.out)
+    }
+}
+
+/// 回転（度）の (cos, sin)。
+fn turn_of(degrees: f64) -> (f64, f64) {
+    if degrees == 0.0 {
+        return (1.0, 0.0);
+    }
+    let r = degrees * math::DEG_TO_RAD;
+    (math::cos(r), math::sin(r))
+}
+
+#[allow(dead_code, reason = "T が呼ぶ")]
+impl TextPiece {
+    /// かけらの中の点をユーザー単位の座標にする。
+    fn point(&self, (cos, sin): (f64, f64), u: f64, v: f64) -> (f64, f64) {
+        (bounded(self.x + self.stretch * (u * cos - v * sin)), bounded(self.y + (u * sin + v * cos)))
+    }
+
+    /// 字形の線形の変形 [a, b, c, d]：1 em の座標（縦は上向き）の輪郭を、大きさ `size` で回し、横に伸ばす（縦は下向きになる）。原点は
+    /// [`PlacedGlyph`]。
+    pub(crate) fn linear(&self, size: f64) -> [f64; 4] {
+        let (cos, sin) = turn_of(self.rotate);
+        [size * self.stretch * cos, size * sin, size * self.stretch * sin, -size * cos]
+    }
+}
+
+#[cfg(test)]
+mod tests;
