@@ -322,6 +322,13 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   した値と指定の値から。`currentColor` は計算した値でも `currentColor` のまま受け継ぎ、使うときに要素の `color` で解く。
   長さは要素の文字の大きさ・最も近い表示の領域・文書の大きさで解く）、文書の木のたどり方（根からの変形・表示の領域・
   描く木に入るか）は `doc::walk`（M1 は照合の道具と試験から使い、M2 で use の展開を足して木を作る段が使う）
+- 文字だけに効くプロパティは、表を分けて持つ（`props::TEXT_PROPS`。番号は `PROPS` の続き）。値の確かめと読みは `style::text`、
+  計算した値は `style::text_values::text_values`（1 つの要素の値 `TextValues`。親の値と指定から）。`text` には、受け継ぎより強い
+  既定の規則がある（`white-space-collapse: collapse`・`text-wrap-mode: nowrap`）ので、祖先の `white-space`・`xml:space` は
+  `text` に届かない（Chrome と同じ）
+- rect・image の論理の大きさ（`inline-size`・`block-size`）は、カスケードが物理の `width`・`height` と 1 つの組として勝ちを
+  決める。縦書きでは組が入れ替わるので、論理の大きさを書いた要素だけ、縦書きのときの勝ちも `Styles` に持つ（書字の向きは
+  計算した値で決まるので、どちらを使うかは `style::computed` が選ぶ）
 - 継承の文脈：use の中身だけは use の文脈で継承する。pattern・marker・clipPath・mask・symbol（use から参照されたときを除く）・
   filter の中身は、参照した要素でなく、自分の祖先から継承する（SVG の規則）
 - use の中身の影の木（ADR-114 (8)。`style::shadow`）：文脈で当たり方の変わる規則（結合子か、兄弟の位置・`:root`・`:empty`・
@@ -344,9 +351,11 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
 - 参照の辺（保守的に作る。輪を見落とさない側に倒す。辺の数は要素の数に比例する）：
   - 要素 → 子（参照先の中身を描くと子を描くので、pattern → 中身の rect のような辺もこれで張られる）
   - use・feImage の href、href の鎖（gradient・pattern・textPath。filter の href はたどらない：Chrome と同じ。ADR-198 (4)(g)・ADR-200 (4)）
+  - `tref` の href には辺を張らない（Chrome は `tref` を描かない）
   - 受け継がない `url(#)`（clip-path・mask・filter）：その要素から参照先へ
   - 受け継ぐ `url(#)`（fill・stroke・marker-start・marker-mid・marker-end など。属性・style 属性・当たる CSS の規則から拾う）：
-    行きがけの順に、受け継ぐプロパティごとの「最も近い祖先の指定」を深さごとの積み上げで持ち、塗る要素（図形・文字）と
+    行きがけの順に、受け継ぐプロパティごとの「最も近い祖先の指定」を深さごとの積み上げで持ち、塗る要素（図形・文字。文字の
+    中の `a` も）と
     use・feImage（中身が use の文脈で継承しうるので、塗る要素とみなす）から、その計算した参照へ辺を張る。要素ごとの辺は
     受け継ぐプロパティの数（定数）以下
   - 例：`<g fill="url(#p)"><pattern id="p"><rect/></pattern></g>` は、rect（中身は自分の祖先から継承）→ p → rect の輪になる
@@ -372,6 +381,13 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   塗りの倍率に子は入れない（子は自分の辺で数える）。use から付く marker の中の `context-fill` は中身の要素が自分で持つ
   塗りも使うので、marker を付ける要素の自分の塗りの参照先の数の和も数える（ADR-81 (1)・ADR-82 (1)・ADR-84 (1)・
   ADR-86 (2)(3)。素朴に展開した数と乱数の文書で照らす試験がある）
+- 文字のたどり（`doc::textflow`）：木を作る段は `walk_build_text` でたどり、描く `text` ごとに `text_flow` を呼んで、字の並び
+  （`FlowChar`：符号位置・要素・文字の節の頭か）、要素の並び（`FlowElem`：字の範囲・`x`・`y`・`dx`・`dy`・`rotate` の並び・
+  `textLength`・計算した値の番号）、計算した値の表を得る。空白のまとめ（要素の境をまたぐ）・`text-transform`・長さの解きは
+  ここまでに済ませ、位置を字に割り当てる仕事は L が持つ。M6 の機能（textPath・装飾・基線・縦書き・右から左）は
+  `TextFlow::later` に印を残すだけで、断るのは木を作る段。1 つの `text` の仕事は中身の節と字の数に比例する
+- 型紙の中の `text` の写しの上限のために、読む段の重みに「文字の節の数 ＋ `text` の中の tspan と `a` の数 ＋ 1」を持つ
+  （`Weights` の `text_parts`）
 - ここまでで `estimate_build` が返せる：展開の数・文字の数（とフォントの索引から決まる組版の手間の上限。§7.1）・パスの量
 
 ### 4.4 木（段 4）
@@ -1235,7 +1251,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 分解と合成（`unicode::norm`）は正準だけ。1 段の口と文字列の全体の口（NFC・NFD）を持つ。結合の記号の並べ替えは、8 個までは
     差し込み、超えれば `mem::stable_sort`。ハングルは計算で分ける。合成済みの字を分けるか戻すかを書体を見て決めるのは H
   - 大文字への写し（`unicode::case`）は 1 → 多と、トルコ語・アゼルバイジャン語の `i` → `İ`。並べ替えも正規化もしない元の並びのまま、1 字ずつ
-    写す（Chrome と同じ）。リトアニア語の点を消す決まり（前の字を見る）は持たない（Chrome でも言語なしと同じ）。Chrome は `lang="el"` で
+    写す（Chrome と同じ）。小文字と語頭の大文字への写し（`text-transform` 用）も同じ形。リトアニア語の点を消す決まり（前の字を見る）は持たない（Chrome でも言語なしと同じ）。Chrome は `lang="el"` で
     ギリシャ語のアクセントを落とし、こちらも合わせる。前後の字で決まるのでこの口では表せず、H が足す
   - 右から左の字の印（`Props::rtl`）は、Bidi_Class が R・AL・AN・RLE・RLO・RLI の字。このどれもない左から右の段落は、並べ替えが起きない（UAX #9）。
     M6 までは断る印に使う
@@ -1488,14 +1504,16 @@ M6 の単位ごとの決め（足す単位が、自分の行の下に書く）�
 
 - V2（縦の並べと描く）：まだ
 
+- S（文字の値と節）：文書の側の仕事なので §4.2・§4.3 に書く
+
 Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデータベース（UCD。版と SHA-256 を固定）から生成して
 `src/unicode/` にコミットする。手で書き換えない（出どころ・ライセンス・版の上げ方は `src/unicode/README.md`）。生成する属性：
 
 | UCD のファイル | 属性 | 使い道 |
 |---|---|---|
-| UnicodeData.txt | General_Category・Canonical_Combining_Class・正準の分解・1 → 1 の大文字 | 結合の記号・mark の並べ・書体にない合成済みの文字を分解して探す・小型の大文字の合成 |
+| UnicodeData.txt | General_Category・Canonical_Combining_Class・正準の分解・1 → 1 の大文字・小文字・語頭の大文字 | 結合の記号・mark の並べ・書体にない合成済みの文字を分解して探す・小型の大文字の合成 |
 | CompositionExclusions.txt・DerivedNormalizationProps.txt | 合成の除外（2 つを互いに照らす） | 分解した文字の合成 |
-| SpecialCasing.txt | 1 → 多の大文字・言語ごとの大文字 | 小型の大文字の合成 |
+| SpecialCasing.txt | 1 → 多の大文字・小文字・語頭の大文字・言語ごとの大文字 | 小型の大文字の合成・`text-transform` |
 | Scripts.txt・ScriptExtensions.txt・PropertyValueAliases.txt | Script・Script_Extensions（4 文字の名前） | 文字の種類の区切り |
 | DerivedCoreProperties.txt | Default_Ignorable_Code_Point・Indic_Conjunct_Break | ZWJ・異体字セレクタなどを描かない・まとまりの区切り（GB9c） |
 | auxiliary/GraphemeBreakProperty.txt | Grapheme_Cluster_Break | まとまりの区切り |

@@ -146,7 +146,7 @@ pub enum Later {
     /// 単位 B の 3 回目のレビュー）
     DisplayContents,
     /// 縦書き（`writing-mode`）の rect・image の論理の大きさ（inline-size・block-size。幅と高さの組が入れ替わる。文字の
-    /// 組版と同じ M5。単位 B の 2 回目のレビュー）
+    /// 組版と同じ M5。単位 B の 2 回目のレビュー）。描けるようになったので、今は返さない（番号を保つために残す）
     WritingMode,
     /// 文字（フォントの集まりを渡しても、字を木に入れて描けるようになるまで。M5）
     Text,
