@@ -598,6 +598,18 @@ pub fn named_font(family: &str, style: &str, weight: u16) -> FontBuilder {
         .table(b"post", post(0))
 }
 
+/// 同じ `cmap` を指す 2 書体の TTC（2 つ目の一覧の `cmap` の行を、1 つ目と同じ所に直したもの）。
+fn shared_cmap(first: &FontBuilder, second: &FontBuilder) -> Vec<u8> {
+    let mut c = collection(&[first.clone(), second.clone()]);
+    let at = |c: &[u8], k: usize| u32::from_be_bytes(c[k..k + 4].try_into().expect("4 バイト")) as usize;
+    let row = |c: &[u8], dir: usize| {
+        (0..32).map(|k| dir + 12 + 16 * k).find(|&r| &c[r..r + 4] == b"cmap").expect("cmap の行")
+    };
+    let (a, b) = (row(&c, at(&c, 12)), row(&c, at(&c, 16)));
+    c.copy_within(a + 8..a + 16, b + 8);
+    c
+}
+
 /// ファズの対象 `font_set` の種。
 pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let plain = || named_font("Test Sans", "Regular", 400);
@@ -628,17 +640,7 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
             ),
         )
         .table(b"STAT", stat());
-    let shared = {
-        // 同じ cmap を指す 2 書体：2 つ目の一覧の cmap の行を、1 つ目と同じ所に直す
-        let mut c = collection(&[plain(), named_font("Test Sans", "Bold", 700)]);
-        let at = |c: &[u8], k: usize| u32::from_be_bytes(c[k..k + 4].try_into().expect("4 バイト")) as usize;
-        let row = |c: &[u8], dir: usize| {
-            (0..32).map(|k| dir + 12 + 16 * k).find(|&r| &c[r..r + 4] == b"cmap").expect("cmap の行")
-        };
-        let (a, b) = (row(&c, at(&c, 12)), row(&c, at(&c, 16)));
-        c.copy_within(a + 8..a + 16, b + 8);
-        c
-    };
+    let shared = shared_cmap(&plain(), &named_font("Test Sans", "Bold", 700));
     // 同じ 60,000 バイトの文字を 5,000 回指す家の名前
     let long = {
         let mut n = Be::new().u16(0).u16(5000).u16(6 + 5000 * 12);
@@ -651,12 +653,18 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         let faces = [plain(), long.clone(), named_font("Test Sans", "Italic", 400)];
         collection(&faces)
     };
+    // 名前を 2 つ読んだあとで、長すぎる名前で飛ばす書体（足しかけた名前を戻す）
+    let half = {
+        let bad = [english(1, "Half"), english(6, "Half-Regular"), (1, 0, 0, 1, vec![b'x'; 1100])];
+        collection(&[plain(), plain().table(b"name", name(&bad)), named_font("Test Sans", "Italic", 400)])
+    };
     vec![
         ("plain", plain().build()),
         ("typographic", typographic.build()),
         ("variable", variable.build()),
         ("collection-shared", shared),
         ("collection-too-complex", nested),
+        ("collection-half-read", half),
         ("sbix", plain().table(b"sbix", sbix(4, &[vec![2], vec![], vec![3]])).build()),
         ("no-outlines", plain().without(b"glyf").build()),
         ("no-names", plain().without(b"name").without(b"OS/2").without(b"cmap").build()),
@@ -716,12 +724,20 @@ pub fn cmap_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     0,
                     cmap4(&[
                         Segment4::new(0xf020, 0xf040, 0u16.wrapping_sub(0xf018)),
+                        // U+F0FF まで（U+0100 は引けない）
+                        Segment4::new(0xf0fe, 0xf102, 0u16.wrapping_sub(0xf0e0)),
                         Segment4::new(0xffff, 0xffff, 1),
                     ]),
                 ),
             ])),
         ),
         ("overlapping", font(cmap4_bomb(6))),
+        ("shared-fewer-glyphs", {
+            // 同じ cmap でも、字形の数の少ない書体は持つ字が減る
+            let small = FontBuilder::new(1000, &[(500, 0); 3]).with_empty_outlines().table(b"cmap", vec![]);
+            let table = cmap(&[(3, 1, cmap6(0x41, &[1, 2, 3, 4, 5]))]);
+            shared_cmap(&FontBuilder::new(1000, &[(500, 0); 40]).with_empty_outlines().table(b"cmap", table), &small)
+        }),
         ("descending", font(cmap(&[(3, 10, cmap12(12, &[[0x41, 0x42, 1], [0x61, 0x62, 3], [0x51, 0x52, 5]]))]))),
     ]
 }

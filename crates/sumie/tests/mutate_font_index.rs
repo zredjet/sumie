@@ -126,7 +126,7 @@ fn seeds_reach_every_path() {
         check(&name, &out, &heap);
         let want = match name.as_str() {
             "collection-shared" => (5, 0),
-            "collection-too-complex" => (5, 2),
+            "collection-too-complex" | "collection-half-read" => (5, 2),
             _ => (3, 0),
         };
         assert_eq!((out.faces, out.complex), want, "{name}");
@@ -136,7 +136,7 @@ fn seeds_reach_every_path() {
         let file = source(1, &data);
         let (out, heap) = measure(|| font_cmap(&file));
         check(&name, &out, &heap);
-        assert!(out.faces == 1 && out.chars > 15, "{name} {out:?}");
+        assert!(out.faces >= 1 && out.chars > 15, "{name} {out:?}");
     }
 }
 
