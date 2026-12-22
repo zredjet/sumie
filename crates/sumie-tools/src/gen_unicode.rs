@@ -1,0 +1,966 @@
+//! `gen-unicode`：Unicode の文字のデータベース（UCD）から、ライブラリの表（`crates/sumie/src/unicode/tables.rs`）と試験の抜き出しを
+//! 作る（architecture.md §7.2）。
+//!
+//! 元のデータは git の外（既定は `local/unicode-18.0.0/`。`--ucd <フォルダ>` で替える）で、[`SOURCES`] の SHA-256 と照らしてから読む。
+//! 信用しないデータとして、行の形・値の名前・範囲が思ったとおりでなければ誤りにする（黙って読み飛ばさない）。
+//!
+//! - `gen-unicode`：書き出す。書いたあと、組み直して `--check` を流す（照らすのは組み込んだライブラリなので）
+//! - `gen-unicode --check`：コミットした表が作り直したものと同じか。さらに、組み込んだライブラリの答えを、全部の字の属性・公式の
+//!   試験（GraphemeBreakTest・NormalizationTest の全件）と照らす
+//!
+//! 表は使うものだけを出す（双方向・接続・縦書きの向きは M6）。元のデータは手元にしかないので、CI では、書いたファイルのダイジェストと
+//! 全部の字の属性のダイジェスト（`DIGESTS.txt`）を、ライブラリの試験が照らす。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use sumie::fuzzing::{unicode_clusters, unicode_describe, unicode_normalize};
+
+use crate::corpus::{arg, check_args, workspace_root};
+
+const VERSION: &str = "18.0.0";
+
+/// 書き出す所（workspace の根から）。
+const OUT: &str = "crates/sumie/src/unicode";
+
+/// 読むファイルと SHA-256（2026-12-22 に `https://www.unicode.org/Public/18.0.0/ucd/` から取って測った値）。
+const SOURCES: [(&str, &str); 14] = [
+    ("CompositionExclusions.txt", "c759b100e9ae8960ae6b50fc5765950a7581fd9f30d4ef95f68f25a6d97e818e"),
+    ("DerivedCoreProperties.txt", "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9"),
+    ("DerivedNormalizationProps.txt", "98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd"),
+    ("NormalizationTest.txt", "25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3"),
+    ("PropertyValueAliases.txt", "06c4c8eaf7b0bf34abe73b113da1215bd784ac254d4c223600b90267caa4bbbd"),
+    ("ReadMe.txt", "b0ea442f29dee90584aacd3665a6e1ce87ffc917a4d31f34e1916d2d6f7f9205"),
+    ("ScriptExtensions.txt", "5c9d34a922f687726f2a8bcf57d49f905987e51f1b21b58c95a00fbe255cec23"),
+    ("Scripts.txt", "0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a"),
+    ("SpecialCasing.txt", "8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2"),
+    ("UnicodeData.txt", "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950"),
+    ("auxiliary/GraphemeBreakProperty.txt", "0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a"),
+    ("auxiliary/GraphemeBreakTest.txt", "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"),
+    ("emoji/emoji-data.txt", "80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1"),
+    ("extracted/DerivedBidiClass.txt", "d9e23222522551348ea1ccfbb4f62efbf98982afb95840f8959c08ed992c5607"),
+];
+
+/// 符号位置の数。
+const CODES: usize = 0x11_0000;
+
+/// 種類の名前。並びは表の中の番号（`sumie` の `unicode::Category` と同じ）。
+const CATEGORIES: [&str; 30] = [
+    "Cn", "Cc", "Cf", "Co", "Cs", "Ll", "Lm", "Lo", "Lt", "Lu", "Mc", "Me", "Mn", "Nd", "Nl", "No", "Pc", "Pd", "Pe",
+    "Pf", "Pi", "Po", "Ps", "Sc", "Sk", "Sm", "So", "Zl", "Zp", "Zs",
+];
+/// 区切りの属性の名前（`unicode::Break` と同じ順）。
+const BREAKS: [&str; 14] = [
+    "Other",
+    "CR",
+    "LF",
+    "Control",
+    "Extend",
+    "ZWJ",
+    "Regional_Indicator",
+    "Prepend",
+    "SpacingMark",
+    "L",
+    "V",
+    "T",
+    "LV",
+    "LVT",
+];
+/// 子音のつながりの属性の名前（`unicode::Conjunct` と同じ順）。
+const CONJUNCTS: [&str; 4] = ["None", "Consonant", "Extend", "Linker"];
+/// 双方向の並べ替えが要る字の種類（`unicode::Props::rtl` の説明）。
+const RTL_CLASSES: [&str; 6] = ["R", "AL", "AN", "RLE", "RLO", "RLI"];
+
+// 属性の旗（`unicode` の定数と同じ）
+const FLAG_IGNORABLE: u8 = 1;
+const FLAG_RTL: u8 = 2;
+const FLAG_PICTOGRAPHIC: u8 = 4;
+const FLAG_DECOMPOSES: u8 = 8;
+const FLAG_UPPER: u8 = 16;
+const FLAG_UPPER_MANY: u8 = 32;
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    check_args(args, &["--ucd"], &["--check"], 0)?;
+    let root = workspace_root();
+    let dir = arg(args, "--ucd").map(PathBuf::from).unwrap_or_else(|| root.join(format!("local/unicode-{VERSION}")));
+    let src = Sources::read(&dir)?;
+    let ucd = Ucd::parse(&src)?;
+    let outputs = render(&src, &ucd)?;
+    let out = root.join(OUT);
+    if !args.iter().any(|a| a == "--check") {
+        std::fs::create_dir_all(out.join("testdata")).map_err(|e| e.to_string())?;
+        for (name, text) in &outputs {
+            std::fs::write(out.join(name), text).map_err(|e| format!("{name}: {e}"))?;
+            println!("{OUT}/{name} を書いた（{} バイト）", text.len());
+        }
+        println!("組み直して `gen-unicode --check` を流すと、全部の字と公式の試験で照らす");
+        return Ok(());
+    }
+    for (name, text) in &outputs {
+        let now = std::fs::read_to_string(out.join(name)).map_err(|e| format!("{OUT}/{name}: {e}"))?;
+        if now != *text {
+            return Err(format!("{OUT}/{name} が作り直したものと違う（`gen-unicode` で作り直す）"));
+        }
+        println!("{OUT}/{name} は作り直したものと同じ");
+    }
+    check_library(&src, &ucd)
+}
+
+/// 読んだファイル。
+struct Sources {
+    texts: BTreeMap<&'static str, String>,
+}
+
+impl Sources {
+    fn read(dir: &Path) -> Result<Sources, String> {
+        let mut texts = BTreeMap::new();
+        for (name, sha) in SOURCES {
+            let path = dir.join(name);
+            let got = sha256_of(&path)?;
+            if got != sha {
+                return Err(format!("{} の SHA-256 が違う（{got}、期待 {sha}）", path.display()));
+            }
+            texts.insert(name, std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+        let src = Sources { texts };
+        if !src.text("ReadMe.txt").contains(&format!("version {VERSION} of the")) {
+            return Err(format!("ReadMe.txt が {VERSION} の確定版でない"));
+        }
+        Ok(src)
+    }
+
+    fn text(&self, name: &str) -> &str {
+        self.texts.get(name).map_or("", String::as_str)
+    }
+
+    /// 注釈と空の行を除いた行を、`;` で分けた欄で（行の番号つき）。
+    fn rows(&self, name: &'static str) -> impl Iterator<Item = (Line, Vec<&str>)> {
+        self.text(name).lines().enumerate().filter_map(move |(n, l)| {
+            let l = l.split('#').next().unwrap_or("").trim();
+            (!l.is_empty()).then(|| (Line(name, n + 1), l.split(';').map(str::trim).collect()))
+        })
+    }
+
+    /// `# @missing: <範囲>; <値>` の行（載っていない符号位置の値。後ろの行が前の行に勝つ。UAX #44 §4.2.10）。
+    fn missing(&self, name: &'static str) -> Result<Vec<Missing<'_>>, String> {
+        let mut out = Vec::new();
+        for (n, l) in self.text(name).lines().enumerate() {
+            if let Some(rest) = l.strip_prefix("# @missing:") {
+                let mut f = rest.split(';').map(str::trim);
+                let (lo, hi) = Line(name, n + 1).range(f.next().unwrap_or(""))?;
+                out.push((lo, hi, f.collect()));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `@missing` の 1 行：範囲の両端と、残りの欄。
+type Missing<'a> = (usize, usize, Vec<&'a str>);
+
+/// ファイルの行（誤りの文に使う）。
+#[derive(Clone, Copy)]
+struct Line(&'static str, usize);
+
+impl Line {
+    fn bad<T>(self, what: impl std::fmt::Display) -> Result<T, String> {
+        Err(format!("{}:{}：{what}", self.0, self.1))
+    }
+
+    fn code(self, s: &str) -> Result<u32, String> {
+        let ok = (4..=6).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b));
+        match u32::from_str_radix(s, 16) {
+            Ok(v) if ok && (v as usize) < CODES => Ok(v),
+            _ => self.bad(format!("符号位置でない「{s}」")),
+        }
+    }
+
+    /// 空白で区切った符号位置（空なら空の並び）。
+    fn codes(self, s: &str) -> Result<Vec<u32>, String> {
+        s.split_ascii_whitespace().map(|x| self.code(x)).collect()
+    }
+
+    /// `XXXX` か `XXXX..YYYY`（両端を含む）。
+    fn range(self, s: &str) -> Result<(usize, usize), String> {
+        let (lo, hi) = s.split_once("..").unwrap_or((s, s));
+        let (lo, hi) = (self.code(lo)? as usize, self.code(hi)? as usize);
+        if lo > hi { self.bad(format!("範囲が逆「{s}」")) } else { Ok((lo, hi)) }
+    }
+
+    fn index(self, names: &[&str], s: &str) -> Result<u8, String> {
+        match names.iter().position(|&n| n == s) {
+            Some(i) => Ok(i as u8),
+            None => self.bad(format!("知らない値「{s}」")),
+        }
+    }
+}
+
+/// 元のデータの、使う属性の全部（符号位置ごと）。
+struct Ucd {
+    category: Vec<u8>,
+    ccc: Vec<u8>,
+    /// 1 段の正準の分解（ハングルの音節は載らない）
+    decomposition: BTreeMap<u32, Vec<u32>>,
+    /// 合成の除外（Full_Composition_Exclusion）
+    excluded: BTreeSet<u32>,
+    /// 文字の種類の名前（4 文字）。頭は Zyyy・Zinh・Zzzz、あとは名前の順
+    scripts: Vec<String>,
+    script: Vec<u8>,
+    /// Script_Extensions の組（種類の番号の並び）。頭から出てきた順
+    script_sets: Vec<Vec<u8>>,
+    /// 符号位置ごとの組の番号＋1（0 は載っていない）
+    script_set: Vec<u8>,
+    grapheme: Vec<u8>,
+    conjunct: Vec<u8>,
+    ignorable: Vec<bool>,
+    pictographic: Vec<bool>,
+    rtl: Vec<bool>,
+    /// 大文字（言語なし。自分と同じものは載せない）
+    upper: BTreeMap<u32, Vec<u32>>,
+    /// トルコ語・アゼルバイジャン語で違うもの
+    upper_turkic: BTreeMap<u32, Vec<u32>>,
+}
+
+/// 値の並び `at` の範囲に `v` を置く。`seen` で、同じ符号位置に 2 度書いていないことを確かめる。
+fn fill<T: Clone>(line: Line, at: &mut [T], seen: &mut [bool], (lo, hi): (usize, usize), v: T) -> Result<(), String> {
+    for (x, s) in at[lo..=hi].iter_mut().zip(&mut seen[lo..=hi]) {
+        if std::mem::replace(s, true) {
+            return line.bad("同じ符号位置が 2 度出る");
+        }
+        *x = v.clone();
+    }
+    Ok(())
+}
+
+impl Ucd {
+    fn parse(src: &Sources) -> Result<Ucd, String> {
+        let (category, ccc, bidi, decomposition, mut upper) = unicode_data(src)?;
+        let (scripts, script, script_sets, script_set) = script_data(src)?;
+        let one_default = |name: &'static str, want: &[&str]| {
+            let all: Vec<_> = src.missing(name)?.into_iter().filter(|m| m.2.len() == want.len()).collect();
+            match all.as_slice() {
+                [(0, 0x10_ffff, v)] if v.as_slice() == want => Ok(()),
+                _ => Err(format!("{name}：載っていない符号位置の値が {want:?} の 1 行でない")),
+            }
+        };
+        one_default("auxiliary/GraphemeBreakProperty.txt", &["Other"])?;
+        one_default("DerivedCoreProperties.txt", &["InCB", "None"])?;
+        let (mut grapheme, mut seen) = (vec![0u8; CODES], vec![false; CODES]);
+        for (line, f) in src.rows("auxiliary/GraphemeBreakProperty.txt") {
+            let [range, name] = f[..] else { return line.bad("欄の数") };
+            fill(line, &mut grapheme, &mut seen, line.range(range)?, line.index(&BREAKS, name)?)?;
+        }
+        let (mut conjunct, mut seen_c) = (vec![0u8; CODES], vec![false; CODES]);
+        let (mut ignorable, mut seen_i) = (vec![false; CODES], vec![false; CODES]);
+        for (line, f) in src.rows("DerivedCoreProperties.txt") {
+            match f[..] {
+                [range, "InCB", name] => {
+                    fill(line, &mut conjunct, &mut seen_c, line.range(range)?, line.index(&CONJUNCTS, name)?)?;
+                }
+                [range, "Default_Ignorable_Code_Point"] => {
+                    fill(line, &mut ignorable, &mut seen_i, line.range(range)?, true)?;
+                }
+                [_, _] => {}
+                _ => return line.bad("欄の数"),
+            }
+        }
+        let (mut pictographic, mut seen) = (vec![false; CODES], vec![false; CODES]);
+        for (line, f) in src.rows("emoji/emoji-data.txt") {
+            match f[..] {
+                [range, "Extended_Pictographic"] => {
+                    fill(line, &mut pictographic, &mut seen, line.range(range)?, true)?;
+                }
+                [_, _] => {}
+                _ => return line.bad("欄の数"),
+            }
+        }
+        for (name, some) in [("見えない字", &ignorable), ("絵文字", &pictographic)] {
+            if !some.contains(&true) {
+                return Err(format!("{name}の属性の行がない"));
+            }
+        }
+        let rtl = bidi_data(src, &bidi)?;
+        let excluded = exclusions(src, &decomposition, &ccc)?;
+        let upper_turkic = special_casing(src, &mut upper)?;
+        let ucd = Ucd {
+            category,
+            ccc,
+            decomposition,
+            excluded,
+            scripts,
+            script,
+            script_sets,
+            script_set,
+            grapheme,
+            conjunct,
+            ignorable,
+            pictographic,
+            rtl,
+            upper,
+            upper_turkic,
+        };
+        ucd.check_shape()?;
+        Ok(ucd)
+    }
+
+    /// ライブラリが当てにしている形を確かめる（版を上げて崩れたら、ここで止まる）。
+    fn check_shape(&self) -> Result<(), String> {
+        for (&c, d) in &self.decomposition {
+            if !matches!(d.len(), 1 | 2) {
+                return Err(format!("U+{c:04X} の正準の分解が 1 字か 2 字でない"));
+            }
+            if d.get(1).is_some_and(|x| self.decomposition.contains_key(x)) {
+                return Err(format!("U+{c:04X} の分解の 2 つ目の字が、さらに分解する"));
+            }
+            if (0xac00..0xac00 + 11172).contains(&c) || self.full(c).len() > 4 {
+                return Err(format!("U+{c:04X} の分解がハングルの音節か、4 字を超える"));
+            }
+        }
+        for (&c, u) in self.upper.iter().chain(&self.upper_turkic) {
+            if !(1..=3).contains(&u.len()) || u.contains(&0) {
+                return Err(format!("U+{c:04X} の大文字が 1〜3 字でない"));
+            }
+        }
+        if self.upper_turkic.values().any(|u| u.len() != 1) {
+            return Err("トルコ語の大文字が 1 字でない".into());
+        }
+        // GB11 と GB9 は絵文字と Extend が重ならないとして状態を持つ
+        if (0..CODES).any(|c| self.pictographic[c] && self.grapheme[c] != 0) {
+            return Err("絵文字の区切りの属性が Other でない".into());
+        }
+        Ok(())
+    }
+
+    /// 正準の分解の全部（並べ替えない）。
+    fn full(&self, c: u32) -> Vec<u32> {
+        let mut out = vec![c];
+        while let Some(i) = out.iter().position(|x| self.decomposition.contains_key(x)) {
+            let d = self.decomposition[&out[i]].clone();
+            out.splice(i..=i, d);
+        }
+        out
+    }
+
+    /// `sumie` の `unicode::describe` が渡すはずのバイト。
+    fn describe(&self, c: u32) -> Vec<u8> {
+        let k = c as usize;
+        let mut out = CATEGORIES[self.category[k] as usize].as_bytes().to_vec();
+        out.push(self.ccc[k]);
+        out.extend(self.scripts[self.script[k] as usize].bytes());
+        let own = [self.script[k]];
+        let set = match self.script_set[k] {
+            0 => &own[..],
+            n => &self.script_sets[n as usize - 1],
+        };
+        out.push(set.len() as u8);
+        for &s in set {
+            out.extend(self.scripts[s as usize].bytes());
+        }
+        out.extend([self.grapheme[k], self.conjunct[k]]);
+        out.extend([self.ignorable[k], self.rtl[k], self.pictographic[k]].map(u8::from));
+        let mut chars = |v: &[u32]| {
+            out.push(v.len() as u8);
+            v.iter().for_each(|x| out.extend(x.to_be_bytes()));
+        };
+        match self.decomposition.get(&c) {
+            Some(d) => chars(d),
+            // ハングルの音節（Unicode の本文 §3.12）：終わりの子音があれば（LV・T）、なければ（L・V）
+            None if (0xac00..=0xd7a3).contains(&c) => match (c - 0xac00) % 28 {
+                0 => chars(&[0x1100 + (c - 0xac00) / 588, 0x1161 + (c - 0xac00) % 588 / 28]),
+                t => chars(&[c - t, 0x11a7 + t]),
+            },
+            None => chars(&[]),
+        }
+        let upper = self.upper.get(&c).cloned().unwrap_or_else(|| vec![c]);
+        chars(&upper);
+        chars(self.upper_turkic.get(&c).unwrap_or(&upper));
+        out
+    }
+
+    /// 全部の字の属性のダイジェスト：前の字と違うときだけ、符号位置（大きい桁が先の 4 バイト）と [`Ucd::describe`] のバイトを足す。
+    fn digest(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        let mut last = Vec::new();
+        for c in ('\0'..=char::MAX).map(u32::from) {
+            let d = self.describe(c);
+            if d != last {
+                h.update(&c.to_be_bytes());
+                h.update(&d);
+                last = d;
+            }
+        }
+        h.finalize().to_hex().to_string()
+    }
+}
+
+type UnicodeData = (Vec<u8>, Vec<u8>, Vec<Option<String>>, BTreeMap<u32, Vec<u32>>, BTreeMap<u32, Vec<u32>>);
+
+/// UnicodeData.txt：種類・結合のクラス・双方向の種類（照らすだけ）・正準の分解・1 → 1 の大文字。
+fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
+    let name = "UnicodeData.txt";
+    let (mut category, mut ccc, mut bidi) = (vec![0u8; CODES], vec![0u8; CODES], vec![None; CODES]);
+    let (mut decomposition, mut upper) = (BTreeMap::new(), BTreeMap::new());
+    let mut seen = vec![false; CODES];
+    // `<…, First>` の行の、続きを待っている始まり
+    let mut first: Option<(usize, String)> = None;
+    for (n, l) in src.text(name).lines().enumerate() {
+        let line = Line(name, n + 1);
+        let f: Vec<&str> = l.split(';').collect();
+        if f.len() != 15 {
+            return line.bad("欄の数が 15 でない");
+        }
+        let code = line.code(f[0])?;
+        let mut from = code as usize;
+        if let Some((start, label)) = first.take() {
+            if f[1].strip_prefix('<').and_then(|x| x.strip_suffix(", Last>")) != Some(label.as_str()) {
+                return line.bad("First の行の次が、対になる Last でない");
+            }
+            from = start;
+        } else if let Some(label) = f[1].strip_prefix('<').and_then(|x| x.strip_suffix(", First>")) {
+            first = Some((from, label.to_string()));
+            continue;
+        }
+        let class: u8 = f[3].parse().or_else(|_| line.bad("結合のクラス"))?;
+        let gc = line.index(&CATEGORIES, f[2])?;
+        if gc == 0 || from > code as usize {
+            return line.bad("種類か範囲");
+        }
+        fill(line, &mut category, &mut seen, (from, code as usize), gc)?;
+        ccc[from..=code as usize].fill(class);
+        bidi[from..=code as usize].fill(Some(f[4].to_string()));
+        let mapped = !f[5].is_empty() || !f[12].is_empty();
+        if mapped && from != code as usize {
+            return line.bad("範囲の行に写しがある");
+        }
+        // `<…>` で始まるのは互換の分解（使わない）
+        if !f[5].is_empty() && !f[5].starts_with('<') {
+            decomposition.insert(code, line.codes(f[5])?);
+        }
+        if !f[12].is_empty() {
+            let u = line.code(f[12])?;
+            if u != code {
+                upper.insert(code, vec![u]);
+            }
+        }
+    }
+    if first.is_some() {
+        return Err(format!("{name}：First の行のまま終わった"));
+    }
+    Ok((category, ccc, bidi, decomposition, upper))
+}
+
+type ScriptData = (Vec<String>, Vec<u8>, Vec<Vec<u8>>, Vec<u8>);
+
+/// Scripts.txt・ScriptExtensions.txt（名前は PropertyValueAliases.txt で 4 文字に直す）。
+fn script_data(src: &Sources) -> Result<ScriptData, String> {
+    let mut short: BTreeMap<&str, &str> = BTreeMap::new();
+    for (line, f) in src.rows("PropertyValueAliases.txt") {
+        if f[0] == "sc" {
+            let [_, tag, long, ..] = f[..] else { return line.bad("欄の数") };
+            if tag.len() != 4 || !tag.bytes().all(|b| b.is_ascii_alphabetic()) || short.insert(long, tag).is_some() {
+                return line.bad(format!("文字の種類の名前「{tag}」"));
+            }
+        }
+    }
+    let rows: Vec<_> = src.rows("Scripts.txt").collect();
+    let mut used = BTreeSet::new();
+    for (line, f) in &rows {
+        let [_, long] = f[..] else { return line.bad("欄の数") };
+        match short.get(long) {
+            Some(&tag) => used.insert(tag),
+            None => return line.bad(format!("知らない文字の種類「{long}」")),
+        };
+    }
+    let head = ["Zyyy", "Zinh", "Zzzz"];
+    let scripts: Vec<String> =
+        head.into_iter().chain(used.into_iter().filter(|t| !head.contains(t))).map(str::to_string).collect();
+    if scripts.len() > 256 {
+        return Err("文字の種類が 256 を超えた（表の欄を広げる）".into());
+    }
+    let index = |line: Line, tag: &str| match scripts.iter().position(|s| s == tag) {
+        Some(i) => Ok(i as u8),
+        None => line.bad(format!("Scripts.txt に出ない文字の種類「{tag}」")),
+    };
+    match src.missing("Scripts.txt")?.as_slice() {
+        [(0, 0x10_ffff, v)] if v[..] == ["Unknown"] => {}
+        _ => return Err("Scripts.txt：載っていない符号位置の値が Unknown の 1 行でない".into()),
+    }
+    let (mut script, mut seen) = (vec![2u8; CODES], vec![false; CODES]);
+    for (line, f) in &rows {
+        fill(*line, &mut script, &mut seen, line.range(f[0])?, index(*line, short[f[1]])?)?;
+    }
+    match src.missing("ScriptExtensions.txt")?.as_slice() {
+        [(0, 0x10_ffff, v)] if v[..] == ["<script>"] => {}
+        _ => return Err("ScriptExtensions.txt：載っていない符号位置の値が <script> の 1 行でない".into()),
+    }
+    let mut sets: Vec<Vec<u8>> = Vec::new();
+    let (mut set, mut seen) = (vec![0u8; CODES], vec![false; CODES]);
+    for (line, f) in src.rows("ScriptExtensions.txt") {
+        let [range, tags] = f[..] else { return line.bad("欄の数") };
+        let mut tags: Vec<&str> = tags.split_ascii_whitespace().collect();
+        tags.sort_unstable();
+        tags.dedup();
+        let list: Vec<u8> = tags.into_iter().map(|t| index(line, t)).collect::<Result<_, _>>()?;
+        if list.is_empty() {
+            return line.bad("文字の種類がない");
+        }
+        let k = sets.iter().position(|s| *s == list).unwrap_or_else(|| {
+            sets.push(list);
+            sets.len() - 1
+        });
+        let k = u8::try_from(k + 1).or_else(|_| line.bad("Script_Extensions の組が 255 を超えた（表の欄を広げる）"))?;
+        fill(line, &mut set, &mut seen, line.range(range)?, k)?;
+    }
+    Ok((scripts, script, sets, set))
+}
+
+/// 双方向の並べ替えが要る字（DerivedBidiClass.txt。載っていない符号位置は @missing の行の値）。UnicodeData.txt の値とも照らす。
+fn bidi_data(src: &Sources, listed: &[Option<String>]) -> Result<Vec<bool>, String> {
+    let name = "extracted/DerivedBidiClass.txt";
+    let mut class = vec![""; CODES];
+    for (lo, hi, v) in src.missing(name)? {
+        let v = match v[..] {
+            ["Left_To_Right"] => "L",
+            ["Right_To_Left"] => "R",
+            ["Arabic_Letter"] => "AL",
+            ["European_Terminator"] => "ET",
+            _ => return Err(format!("{name}：知らない @missing の値 {v:?}")),
+        };
+        class[lo..=hi].fill(v);
+    }
+    let mut seen = vec![false; CODES];
+    for (line, f) in src.rows(name) {
+        let [range, v] = f[..] else { return line.bad("欄の数") };
+        fill(line, &mut class, &mut seen, line.range(range)?, v)?;
+    }
+    for (c, (got, want)) in class.iter().zip(listed).enumerate() {
+        if got.is_empty() || want.as_ref().is_some_and(|w| w != got) {
+            return Err(format!("{name}：U+{c:04X} の値が UnicodeData.txt と違うか、ない"));
+        }
+    }
+    Ok(class.into_iter().map(|c| RTL_CLASSES.contains(&c)).collect())
+}
+
+/// 合成の除外（DerivedNormalizationProps.txt の Full_Composition_Exclusion）。UAX #15 §5.1 の 4 つの種類（CompositionExclusions.txt に
+/// 載るもの・1 字への分解・クラスが 0 でない字の絡む分解）から求めたものとも照らす。
+fn exclusions(src: &Sources, decomposition: &BTreeMap<u32, Vec<u32>>, ccc: &[u8]) -> Result<BTreeSet<u32>, String> {
+    let set = |name: &'static str, prop: Option<&str>| {
+        let mut out = BTreeSet::new();
+        for (line, f) in src.rows(name) {
+            if prop.is_none() || f.get(1).copied() == prop {
+                let (lo, hi) = line.range(f[0])?;
+                out.extend(lo as u32..=hi as u32);
+            }
+        }
+        Ok::<_, String>(out)
+    };
+    let full = set("DerivedNormalizationProps.txt", Some("Full_Composition_Exclusion"))?;
+    let mut derived = set("CompositionExclusions.txt", None)?;
+    let starter = |c: u32| ccc[c as usize] == 0;
+    for (&c, d) in decomposition {
+        if d.len() == 1 || !starter(c) || !starter(d[0]) {
+            derived.insert(c);
+        }
+    }
+    if full.is_empty() || full != derived {
+        return Err("合成の除外が、UAX #15 の決めから求めたものと違う".into());
+    }
+    Ok(full)
+}
+
+/// SpecialCasing.txt：条件のない行で `upper` を直し、トルコ語・アゼルバイジャン語で違うものを返す。
+fn special_casing(src: &Sources, upper: &mut BTreeMap<u32, Vec<u32>>) -> Result<BTreeMap<u32, Vec<u32>>, String> {
+    let mut conditional = Vec::new();
+    for (line, f) in src.rows("SpecialCasing.txt") {
+        // <符号位置>; <小文字>; <見出し>; <大文字>;（<条件>;）
+        let (condition, tail) = match f[..] {
+            [_, _, _, _, tail] => ("", tail),
+            [_, _, _, _, condition, tail] => (condition, tail),
+            _ => return line.bad("欄の数"),
+        };
+        if !tail.is_empty() {
+            return line.bad("行の終わりに知らない欄");
+        }
+        let (code, to) = (line.code(f[0])?, line.codes(f[3])?);
+        if condition.is_empty() {
+            if to == [code] {
+                upper.remove(&code);
+            } else {
+                upper.insert(code, to);
+            }
+        } else {
+            conditional.push((line, code, to, condition));
+        }
+    }
+    let mut langs: BTreeMap<&str, BTreeMap<u32, Vec<u32>>> = BTreeMap::new();
+    for (line, code, to, condition) in conditional {
+        let root = upper.get(&code).cloned().unwrap_or_else(|| vec![code]);
+        if to == root {
+            continue; // 小文字か見出しだけの行
+        }
+        match condition {
+            "tr" | "az" => {
+                langs.entry(condition).or_default().insert(code, to);
+            }
+            // リトアニア語：点のある字の後ろの、上の点（U+0307）を大文字で消す。持たない
+            "lt After_Soft_Dotted" if code == 0x307 && to.is_empty() => {}
+            _ => return line.bad(format!("知らない条件の大文字「{condition}」")),
+        }
+    }
+    let (tr, az) = (langs.remove("tr").unwrap_or_default(), langs.remove("az").unwrap_or_default());
+    if tr.is_empty() || tr != az {
+        return Err("SpecialCasing.txt：トルコ語とアゼルバイジャン語の大文字が同じでない".into());
+    }
+    Ok(tr)
+}
+
+/// 書き出すファイル（名前と中身）。
+fn render(src: &Sources, ucd: &Ucd) -> Result<Vec<(&'static str, String)>, String> {
+    let mut out = vec![
+        ("tables.rs", render_tables(ucd)?),
+        ("testdata/graphemes.txt", grapheme_excerpt(src)?),
+        ("testdata/normalization.txt", normalization_excerpt(src)?),
+    ];
+    let mut d = format!(
+        "# gen-unicode が書く（手で変えない）。Unicode {VERSION}\n# source：元のデータと SHA-256。output：書いたファイルと BLAKE3。\
+         properties：全部の字の属性の BLAKE3\n"
+    );
+    for (name, sha) in SOURCES {
+        let _ = writeln!(d, "source {name} {sha}");
+    }
+    for (name, text) in &out {
+        let _ = writeln!(d, "output {name} {}", blake3::hash(text.as_bytes()).to_hex());
+    }
+    let _ = writeln!(d, "properties {}", ucd.digest());
+    out.push(("DIGESTS.txt", d));
+    Ok(out)
+}
+
+/// 同じ塊を 1 つにまとめる（出てきた順）。塊の並びと、塊の番号の並びを返す。
+fn blocks(v: &[u16], size: usize) -> (Vec<u16>, Vec<u16>) {
+    let mut ids: BTreeMap<&[u16], u16> = BTreeMap::new();
+    let (mut data, mut index) = (Vec::new(), Vec::new());
+    for b in v.chunks_exact(size) {
+        let next = ids.len() as u16;
+        let id = *ids.entry(b).or_insert(next);
+        if id == next && usize::from(id) * size == data.len() {
+            data.extend_from_slice(b);
+        }
+        index.push(id);
+    }
+    (data, index)
+}
+
+/// 符号位置を 21 ビットずつ詰める（前のものが上）。
+fn pack(v: &[u32]) -> u64 {
+    v.iter().fold(0, |x, &c| (x << 21) | u64::from(c))
+}
+
+fn render_tables(ucd: &Ucd) -> Result<String, String> {
+    let mut rows: Vec<[u8; 7]> = Vec::new();
+    let mut ids: BTreeMap<[u8; 7], u16> = BTreeMap::new();
+    let mut leaf = Vec::with_capacity(CODES);
+    for k in 0..CODES {
+        let c = k as u32;
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        let upper = ucd.upper.get(&c).map_or(0, Vec::len);
+        let flags = flag(ucd.ignorable[k], FLAG_IGNORABLE)
+            | flag(ucd.rtl[k], FLAG_RTL)
+            | flag(ucd.pictographic[k], FLAG_PICTOGRAPHIC)
+            | flag(ucd.decomposition.contains_key(&c), FLAG_DECOMPOSES)
+            | flag(upper == 1, FLAG_UPPER)
+            | flag(upper > 1, FLAG_UPPER_MANY);
+        let row =
+            [ucd.category[k], ucd.ccc[k], ucd.script[k], ucd.script_set[k], ucd.grapheme[k], ucd.conjunct[k], flags];
+        let id = *ids.entry(row).or_insert_with(|| {
+            rows.push(row);
+            (rows.len() - 1) as u16
+        });
+        leaf.push(id);
+    }
+    if rows.len() > usize::from(u16::MAX) {
+        return Err("属性の行が多すぎる".into());
+    }
+    let (leaf, middle) = blocks(&leaf, 16);
+    let (middle, top) = blocks(&middle, 32);
+    if top.iter().any(|&b| b > 255) {
+        return Err("上の段の塊の番号が 255 を超えた（表の欄を広げる）".into());
+    }
+    let (mut at, mut sets) = (vec![0usize], Vec::<u8>::new());
+    for s in &ucd.script_sets {
+        sets.extend(s);
+        at.push(sets.len());
+    }
+    let decompose: Vec<u64> =
+        ucd.decomposition.iter().map(|(&c, d)| pack(&[c, d[0], d.get(1).copied().unwrap_or(0)])).collect();
+    let mut compose: Vec<u64> = ucd
+        .decomposition
+        .iter()
+        .filter(|(c, d)| d.len() == 2 && !ucd.excluded.contains(c))
+        .map(|(&c, d)| pack(&[d[0], d[1], c]))
+        .collect();
+    compose.sort_unstable();
+    if compose.windows(2).any(|w| w[0] >> 21 == w[1] >> 21) {
+        return Err("同じ 2 字が 2 つの字に合成される".into());
+    }
+    let single = |m: &BTreeMap<u32, Vec<u32>>| -> Vec<u64> {
+        m.iter().filter(|(_, u)| u.len() == 1).map(|(&c, u)| pack(&[c, u[0]])).collect()
+    };
+    let many: Vec<[u32; 4]> = ucd
+        .upper
+        .iter()
+        .filter(|(_, u)| u.len() > 1)
+        .map(|(&c, u)| [c, u[0], u[1], u.get(2).copied().unwrap_or(0)])
+        .collect();
+    let mut s = format!(
+        "//! Unicode {VERSION} の表。`cargo run -p sumie-tools -- gen-unicode` が作る。**手で変えない**（作り方は\n\
+         //! `crates/sumie-tools/src/gen_unicode.rs`、元のデータの出どころとライセンス（Unicode License v3）は `README.md`・\n\
+         //! `LICENSE-UNICODE`）。\n\
+         //!\n\
+         //! © 2026 Unicode®, Inc. の Unicode Character Database {VERSION} から作った。\n"
+    );
+    let mut table = |doc: &str, name: &str, ty: &str, items: Vec<String>| {
+        let _ = write!(s, "\n/// {doc}\n#[rustfmt::skip]\npub(super) static {name}: [{ty}; {}] = [\n", items.len());
+        let mut line = String::new();
+        for i in items {
+            if line.len() + i.len() + 2 > 114 {
+                let _ = writeln!(s, "   {line}");
+                line.clear();
+            }
+            let _ = write!(line, " {i},");
+        }
+        let _ = write!(s, "   {line}\n];\n");
+    };
+    fn dec<T: ToString>(v: &[T]) -> Vec<String> {
+        v.iter().map(T::to_string).collect()
+    }
+    fn hex<T: std::fmt::LowerHex>(v: &[T]) -> Vec<String> {
+        v.iter().map(|x| format!("{x:#x}")).collect()
+    }
+    table("符号位置の上の桁（>> 9）から `MIDDLE` の塊（32 個ずつ）の番号。", "TOP", "u8", dec(&top));
+    table("次の 5 ビットから `LEAF` の塊（16 個ずつ）の番号。", "MIDDLE", "u16", dec(&middle));
+    table("下の 4 ビットから `ROWS` の行の番号。", "LEAF", "u16", dec(&leaf));
+    table(
+        "属性の行：種類・結合のクラス・文字の種類・Script_Extensions の組（0 は載っていない）・区切り・子音のつながり・旗。",
+        "ROWS",
+        "[u8; 7]",
+        rows.iter().map(|r| format!("{r:?}")).collect(),
+    );
+    table(
+        "文字の種類の名前（ISO 15924）。",
+        "SCRIPT_TAGS",
+        "[u8; 4]",
+        ucd.scripts.iter().map(|t| format!("*b\"{t}\"")).collect(),
+    );
+    table(
+        "Script_Extensions の組の、`SCRIPT_SETS` の中の始まり（終わりは次の組の始まり）。",
+        "SCRIPT_SET_AT",
+        "u16",
+        dec(&at),
+    );
+    table("Script_Extensions の組の中身（文字の種類の番号）。", "SCRIPT_SETS", "u8", dec(&sets));
+    table(
+        "1 段の正準の分解：字・1 つ目・2 つ目（ないときは 0）を 21 ビットずつ詰めて、小さい順に。",
+        "DECOMPOSE",
+        "u64",
+        hex(&decompose),
+    );
+    table(
+        "正準の合成：1 つ目・2 つ目・合成した字を 21 ビットずつ詰めて、小さい順に（合成の除外を除く）。",
+        "COMPOSE",
+        "u64",
+        hex(&compose),
+    );
+    table("1 → 1 の大文字：字・大文字を 21 ビットずつ詰めて、小さい順に。", "UPPER", "u64", hex(&single(&ucd.upper)));
+    table(
+        "1 → 多の大文字：字・大文字 3 つ（2 字なら終わりは 0）。小さい順に。",
+        "UPPER_MANY",
+        "[u32; 4]",
+        many.iter().map(|r| format!("[{}]", hex(r).join(", "))).collect(),
+    );
+    table(
+        "トルコ語・アゼルバイジャン語だけの大文字（`UPPER` と同じ形）。",
+        "UPPER_TURKIC",
+        "u64",
+        hex(&single(&ucd.upper_turkic)),
+    );
+    Ok(s)
+}
+
+/// 試験の抜き出しの頭の文。
+fn excerpt_head(file: &str, what: &str) -> String {
+    format!(
+        "# gen-unicode が {file}（Unicode {VERSION}）から抜き出した。手で変えない。{what}\n\
+         # © 2026 Unicode®, Inc. ライセンスは ../LICENSE-UNICODE\n"
+    )
+}
+
+/// GraphemeBreakTest の 1 行：注釈を除いた文・字の並び・区切る位置（字の番号）。
+type GraphemeTest = (Line, String, Vec<u32>, Vec<u32>);
+
+fn grapheme_tests(src: &Sources) -> Result<Vec<GraphemeTest>, String> {
+    let mut out = Vec::new();
+    for (line, f) in src.rows("auxiliary/GraphemeBreakTest.txt") {
+        let [text] = f[..] else { return line.bad("欄の数") };
+        let (mut chars, mut cuts) = (Vec::new(), Vec::new());
+        for (i, x) in text.split_ascii_whitespace().enumerate() {
+            match (i % 2, x) {
+                (0, "÷") => cuts.push(chars.len() as u32),
+                (0, "×") => {}
+                (1, x) => chars.push(line.code(x)?),
+                _ => return line.bad("÷・× と字が交互でない"),
+            }
+        }
+        if chars.is_empty() || cuts.first() != Some(&0) || cuts.last() != Some(&(chars.len() as u32)) {
+            return line.bad("両端が ÷ でない");
+        }
+        out.push((line, text.to_string(), chars, cuts));
+    }
+    if out.is_empty() { Err("GraphemeBreakTest.txt に試験がない".into()) } else { Ok(out) }
+}
+
+fn grapheme_excerpt(src: &Sources) -> Result<String, String> {
+    let mut s = excerpt_head("auxiliary/GraphemeBreakTest.txt", "注釈を除いた全部の行");
+    for (_, text, _, _) in grapheme_tests(src)? {
+        let _ = writeln!(s, "{text}");
+    }
+    Ok(s)
+}
+
+/// NormalizationTest の 1 行：部の番号・5 つの欄。
+type NormalizationTest = (Line, u32, [Vec<u32>; 5]);
+
+fn normalization_tests(src: &Sources) -> Result<Vec<NormalizationTest>, String> {
+    let (mut out, mut part) = (Vec::new(), None);
+    for (line, f) in src.rows("NormalizationTest.txt") {
+        if let [p] = f[..] {
+            match p.strip_prefix("@Part").and_then(|x| x.parse().ok()) {
+                Some(n) => part = Some(n),
+                None => return line.bad("部の行でない"),
+            }
+            continue;
+        }
+        let (Some(part), [a, b, c, d, e, ""]) = (part, &f[..]) else { return line.bad("欄の数") };
+        let v = [line.codes(a)?, line.codes(b)?, line.codes(c)?, line.codes(d)?, line.codes(e)?];
+        if v.iter().any(Vec::is_empty) {
+            return line.bad("空の欄");
+        }
+        out.push((line, part, v));
+    }
+    if out.is_empty() { Err("NormalizationTest.txt に試験がない".into()) } else { Ok(out) }
+}
+
+fn normalization_excerpt(src: &Sources) -> Result<String, String> {
+    let mut s = excerpt_head("NormalizationTest.txt", "部ごとに間を置いて抜いた行（欄は 元; NFC; NFD; NFKC; NFKD）");
+    let mut counts = BTreeMap::new();
+    for (_, part, v) in normalization_tests(src)? {
+        let n: &mut usize = counts.entry(part).or_default();
+        // 部 0（決まった例）と部 5（続けて合成する字）は全部、1 字ずつの部 1 はまばらに（全部の字はダイジェストが見る）
+        let every = match part {
+            1 => 100,
+            2 => 16,
+            3 => 4,
+            4 => 8,
+            _ => 1,
+        };
+        if n.is_multiple_of(every) {
+            let col = |c: &Vec<u32>| c.iter().map(|x| format!("{x:04X}")).collect::<Vec<_>>().join(" ");
+            let _ = writeln!(s, "{}", v.iter().map(col).collect::<Vec<_>>().join(";"));
+        }
+        *n += 1;
+    }
+    Ok(s)
+}
+
+fn chars_of(v: &[u32]) -> Result<Vec<char>, String> {
+    v.iter().map(|&x| char::from_u32(x).ok_or_else(|| format!("代用符号位置 {x:04X}"))).collect()
+}
+
+/// 組み込んだライブラリの答えを、元のデータと公式の試験の全件で照らす。
+fn check_library(src: &Sources, ucd: &Ucd) -> Result<(), String> {
+    let mut chars = 0usize;
+    for c in '\0'..=char::MAX {
+        let mut got = Vec::new();
+        unicode_describe(c, &mut |b| got.extend_from_slice(b));
+        let want = ucd.describe(c.into());
+        if got != want {
+            return Err(format!("U+{:04X} の属性が元のデータと違う：\n  {got:02x?}\n  {want:02x?}", u32::from(c)));
+        }
+        chars += 1;
+    }
+    println!("全部の字の属性 {chars} が元のデータと同じ");
+
+    let tests = grapheme_tests(src)?;
+    for (line, text, chars, cuts) in &tests {
+        let mut got = vec![0];
+        unicode_clusters(&chars_of(chars)?, &mut |start, end| {
+            if got.last() == Some(&start) {
+                got.push(end);
+            }
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        if got != *cuts {
+            return line.bad(format!("{text}：区切りが {got:?}（期待 {cuts:?}）"));
+        }
+    }
+    println!("GraphemeBreakTest.txt の {} 件が全部合った", tests.len());
+
+    let normalize = |v: &[u32], compose: bool| -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        unicode_normalize(&chars_of(v)?, compose, &mut |c| out.push(u32::from(c))).map_err(|e| format!("{e:?}"))?;
+        Ok(out)
+    };
+    let tests = normalization_tests(src)?;
+    let mut listed = BTreeSet::new();
+    for (line, part, v) in &tests {
+        let [source, nfc, nfd, nfkc, nfkd] = v;
+        if *part == 1 {
+            let [c] = source[..] else { return line.bad("部 1 の元の欄が 1 字でない") };
+            listed.insert(c);
+        }
+        // ファイルの頭の決まり（NFKC・NFKD への写しは持たないので、NFC・NFD の分だけ）
+        for (from, compose, want) in [
+            (source, true, nfc),
+            (nfc, true, nfc),
+            (nfd, true, nfc),
+            (nfkc, true, nfkc),
+            (nfkd, true, nfkc),
+            (source, false, nfd),
+            (nfc, false, nfd),
+            (nfd, false, nfd),
+            (nfkc, false, nfkd),
+            (nfkd, false, nfkd),
+        ] {
+            let got = normalize(from, compose)?;
+            if got != *want {
+                let form = if compose { "NFC" } else { "NFD" };
+                return line.bad(format!("{from:04X?} の {form} が {got:04X?}（期待 {want:04X?}）"));
+            }
+        }
+    }
+    let mut others = 0usize;
+    for c in ('\0'..=char::MAX).map(u32::from).filter(|c| !listed.contains(c)) {
+        if normalize(&[c], true)? != [c] || normalize(&[c], false)? != [c] {
+            return Err(format!("NormalizationTest.txt の部 1 にない U+{c:04X} が変わる"));
+        }
+        others += 1;
+    }
+    println!("NormalizationTest.txt の {} 件（NFC・NFD）と、部 1 にない {others} 字が全部合った", tests.len());
+    Ok(())
+}
+
+fn sha256_of(path: &Path) -> Result<String, String> {
+    if !path.is_file() {
+        return Err(format!("{} がない（--ucd で元のデータのフォルダを渡す）", path.display()));
+    }
+    for (cmd, args) in [("shasum", &["-a", "256"][..]), ("sha256sum", &[])] {
+        if let Ok(o) = Command::new(cmd).args(args).arg(path).output()
+            && o.status.success()
+        {
+            return Ok(String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string());
+        }
+    }
+    Err("shasum も sha256sum もない".into())
+}

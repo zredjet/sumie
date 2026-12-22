@@ -12,6 +12,7 @@ mod css_sweep;
 mod decoder;
 mod gen_disallowed;
 mod gen_heavy;
+mod gen_unicode;
 mod image;
 mod kura_compat;
 mod latency;
@@ -46,6 +47,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
+  gen-unicode [--check] [--ucd <フォルダ>]                                Unicode の表を作る・元のデータと公式の試験で照らす（architecture.md §7.2）
   oracle-lock --kura <Kura の Cargo.lock> --rev <コミット>                 照合の相手の依存の版を Kura と照らして記録する
   probe [--set m1|m2|m3|m4] [--out tests/svg/m1-probe] [--filter 名の一部]  範囲を決める試しを resvg・Chrome で描いて表にする（m3・m4 は候補の式とも比べる。--out は表と SVG の置き場だけで、絵・頁・結果は local/ に書く）
   wellformed [--root corpus] [--kura-fuzz <dir>] [--mutate N]            XML の整形式の厳しさを roxmltree と照らす
@@ -75,6 +77,7 @@ fn main() {
         "golden" => Err(format!("{cmd} はゴールデンの試験（crates/sumie/tests/golden.rs）の regenerate_* を使う")),
         "gen-disallowed" => gen_disallowed::run(rest),
         "check-lint-probe" => lint_probe::run(rest),
+        "gen-unicode" => gen_unicode::run(rest),
         "oracle-lock" => oracle_lock::run(rest),
         "probe" => probe::run(rest),
         "wellformed" => wellformed::run(rest),
