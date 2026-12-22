@@ -15,8 +15,9 @@
 //! - 幅の違う空白とハイフン（[`stand_ins`] の 16 字）は、元の字（U+0020・U+002D・U+2010）を持てばよい。その書体の空白や `-` で描く
 //! - 異体字セレクタ（U+FE00〜FE0D・U+E0100〜E01EF）の付いた字は、組を持つ書体を先に探す（見るのは、まとまりの最初の 1 組）。なければ、
 //!   ふつうの形で描く。絵文字の表示の指定（U+FE0E・U+FE0F）は見ない
-//! - 絵の表（`sbix`）を持つ書体は、2 字以上（合成して 1 字になるものは 1 字とみる）のまとまりを持たない。字ごとには輪郭があっても、組むと絵だけの字形 1 つになり（キーキャップの
-//!   「1」＋ U+20E3、国旗の地域の印 2 つ）、何も描けない
+//! - 絵の表（`sbix`）を持つ書体は、2 字以上（合成して 1 字になるものは 1 字とみる）のまとまりを持たない。字ごとには輪郭があっても、
+//!   組むと絵だけの字形 1 つになり（キーキャップの「1」＋ U+20E3）、何も描けない。国旗（地域の印だけのまとまり）は持つとみる：組む側が
+//!   1 字ずつ組んで、国の 2 文字で描く
 //! - 私用の字のあるまとまりは、集まりの順では探さない
 //! - どの字にも箱を返す書体（`LastResort`）は、`font-family` で名指ししたときだけ使う
 //!
@@ -64,7 +65,7 @@ pub(crate) struct Pick {
 }
 
 /// 選んだ書体に、まとまりの何が足りないか（足りない字は、選んだ書体の .notdef で描き、報告に載せる）。`cmap` を引き直して決めないこと：
-/// 絵の表を持つ書体が主な書体なら、`Base` のまとまり（国旗）でも字形は引ける。
+/// 絵の表を持つ書体が主な書体なら、足りないまとまり（キーキャップ）でも字形は引ける。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Missing {
     /// 全部ある
@@ -340,7 +341,7 @@ struct ClusterRow {
     /// 私用の字があるか・基の字が私用の字か
     private: bool,
     private_base: bool,
-    /// 数える字が、合成した形（NFC）でも 2 つ以上あるか（同じ字でも）
+    /// 絵の表を持つ書体に任せないか：数える字が、合成した形（NFC）でも 2 つ以上あり（同じ字でも）、地域の印だけでない
     several: bool,
     pad: u8,
 }
@@ -720,7 +721,8 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         let budget = self.budget;
         let mut counted: MVec<'b, char> = MVec::new(budget);
         let (mut base, mut pair, mut before) = (None, None, None);
-        let mut private = false;
+        // 私用の字があるか・数える字が地域の印だけか
+        let (mut private, mut flag) = (false, true);
         for &c in chars {
             budget.spend(cost::UNICODE_PROPS.saturating_add(cost::OP_STEP))?;
             let p = props(c);
@@ -732,6 +734,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 continue;
             }
             private |= is_private(c);
+            flag &= matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
             if base.is_none() && !p.category().is_mark() {
                 base = Some(c);
             }
@@ -752,7 +755,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 }
             }
         }
-        let several = counted.len() > 1 && composed.len() > 1;
+        let several = !flag && counted.len() > 1 && composed.len() > 1;
         let whole = self.distinct(&mut counted)?;
         let end = self.needs.len();
         let mut joined = self.distinct(&mut composed)?;

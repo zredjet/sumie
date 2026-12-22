@@ -447,7 +447,8 @@ fn private_characters_are_not_searched_everywhere() {
     assert_eq!(ask.all(&s, &outside).1, [(1, Nothing); 6]);
 }
 
-/// 絵の表（`sbix`）を持つ書体は、字ごとに輪郭があっても、2 字以上のまとまりを持たない（キーキャップと国旗は、組むと絵だけの字形になる）。
+/// 絵の表（`sbix`）を持つ書体は、字ごとに輪郭があっても、2 字以上のまとまりを持たない（キーキャップは、組むと絵だけの字形になる）。国旗は
+/// 持つとみる（組む側が、国の 2 文字で描く）。
 #[test]
 fn picture_faces_hold_single_characters_only() {
     let emoji = |strikes: &[Vec<u16>]| face("Emoji", "Regular", 400, "1\u{20e3}🇯🇵♀").table(b"sbix", sbix(4, strikes));
@@ -456,13 +457,21 @@ fn picture_faces_hold_single_characters_only() {
     let ask = Ask { families: &["Main"], usual: &["Emoji"], ..Ask::default() };
     // 絵の字形があるのは、`cmap` から引けない字形だけ
     let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[vec![3]]), keycap.clone()]);
-    let want = [(2, Nothing), (2, Nothing), (0, Base), (0, Base), (1, Nothing), (1, Nothing)];
+    let want = [(2, Nothing), (2, Nothing), (1, Nothing), (1, Nothing), (1, Nothing), (1, Nothing)];
     assert_eq!(ask.all(&s, &clusters).1, want);
     // ほかに持つ書体がなければ、基の字だけ。名指しした主な書体でも同じ
     let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[vec![3]])]);
     assert_eq!(ask.one(&s, "1\u{20e3}"), (0, Marks));
     let named = Ask { families: &["Emoji", "Main"], ..ask };
-    assert_eq!(named.all(&s, &["1\u{20e3}", "🇯🇵", "1"]).1, [(0, Marks), (1, Base), (1, Nothing)]);
+    assert_eq!(named.all(&s, &["1\u{20e3}", "🇯🇵", "1"]).1, [(0, Marks), (1, Nothing), (1, Nothing)]);
+    // 国旗とみるのは、U+1F1E6〜1F1FF だけのまとまり
+    let near: String = (0x1_f1e5..=0x1_f200).filter_map(char::from_u32).collect();
+    let all = face("Emoji", "Regular", 400, &format!("{near}\u{20e3}")).table(b"sbix", sbix(4, &[vec![60]]));
+    let s = set(&[face("Main", "Regular", 400, "1x"), all]);
+    let held: Vec<u32> =
+        near.chars().filter(|&c| ask.one(&s, &format!("{c}{c}")) == (1, Nothing)).map(u32::from).collect();
+    assert_eq!(held, (0x1_f1e6..=0x1_f1ff).collect::<Vec<u32>>());
+    assert_eq!(ask.one(&s, "🇯\u{20e3}"), (0, Base));
     // 合成して 1 字になるものは、合成した字と同じ答え（どちらの形で持っていても）
     for held in ["1\u{e9}", "1e\u{301}"] {
         let accents = face("Emoji", "Regular", 400, held).table(b"sbix", sbix(4, &[vec![3]]));

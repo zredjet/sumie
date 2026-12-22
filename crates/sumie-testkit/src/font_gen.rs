@@ -845,7 +845,7 @@ pub enum SelectSlope {
 }
 
 /// 書体の持つ字の候補（[`select_case`] が、書体ごとにこの中から選ぶ）。
-const SELECT_CHARS: [char; 27] = [
+const SELECT_CHARS: [char; 28] = [
     'A',
     'e',
     '\u{e9}',
@@ -871,12 +871,13 @@ const SELECT_CHARS: [char; 27] = [
     '\u{f900}',
     ' ',
     '-',
+    '\u{1f1ef}',
     '\u{2010}',
     '\u{2003}',
 ];
 
 /// 問いの文字の候補（まとまりごと）。
-const SELECT_TEXT: [&str; 43] = [
+const SELECT_TEXT: [&str; 44] = [
     "A",
     "e",
     "\u{e9}",
@@ -915,6 +916,7 @@ const SELECT_TEXT: [&str; 43] = [
     "\u{f900}",
     " ",
     "\u{a0}",
+    "\u{1f1ef}\u{1f1ef}",
     "\u{2001}",
     "\u{200a}\u{301}",
     "\u{205f}",
