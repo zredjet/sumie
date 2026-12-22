@@ -5,7 +5,9 @@
 //! 合うように引き伸ばして描く。同じ型紙・同じ格子の変形・同じ大きさのタイルは共有する。タイルの画素は窓（格子の座標の、塗る項目が
 //! 使う区間）に抑える：参照が 1 つ（同じ節で格子への写しも同じ参照は 1 つ。ADR-150。空の箱の参照は数えない。ADR-151）ならその
 //! 項目の画素の箱を格子に戻した区間、2 つ以上なら全体（見積もりの節の箱は計画の項目の箱を含むので、見積もりの窓 ⊇ 計画の窓）。
-//! 窓は値に効かない（タイルの画素は格子の位置と中身だけで決まる：範囲の描画と同じ）。
+//! 窓が格子の端をまたぐ軸は全体にする（窓はいつも格子の中の 1 つの矩形で、中身を描くのは 1 度。端で分けて描くと、辺の行・層・
+//! filter の中身を切れ端の数だけ描き直し、見積もりも分かれうる窓のすべてでその数だけ要る。ADR-218）。窓は値に効かない（タイルの
+//! 画素は格子の位置と中身だけで決まる：範囲の描画と同じ）。
 
 use crate::geom::{Point, Transform};
 use crate::mem::Plain;
@@ -145,7 +147,7 @@ pub(crate) struct PlanTile {
     /// ただ 1 つの参照の目印（仕事の番号 × 2³² ＋ 節の番号）
     pub(crate) ref_node: u64,
     pub(crate) ref_box: [i64; 4],
-    /// 窓（格子の座標：横の始めと幅、縦の始めと高さ。始めは格子の内に写した値）
+    /// 窓（格子の座標：横の始めと幅、縦の始めと高さ。格子の中の矩形：端をまたがない）
     pub(crate) win: [u32; 4],
     /// 中身の項目の範囲（[`crate::plan::Plan`] の項目の始めと数）
     pub(crate) items: [u32; 2],
@@ -156,9 +158,9 @@ pub(crate) struct PlanTile {
 impl Plain for PlanTile {}
 
 impl PlanTile {
-    /// 窓の画素の置き場のバイト数（窓の幅 × 高さ × 4 と、格子の端をまたいで分けて描く切れ端の行の余り 1 行）。
+    /// 窓の画素の置き場のバイト数（窓の幅 × 高さ × 4）。
     pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.win[1]).saturating_mul(u64::from(self.win[3]).saturating_add(1)).saturating_mul(4)
+        u64::from(self.win[1]).saturating_mul(u64::from(self.win[3])).saturating_mul(4)
     }
 }
 
@@ -173,7 +175,7 @@ pub(crate) struct TileDep {
 impl Plain for TileDep {}
 
 /// 1 つの軸の弧（始め・長さ）を、画素の箱を格子に写した区間 [lo, hi] から求める（双線形の隣の 1 画素ずつ広げる。長さが
-/// 格子の辺以上なら全体）。
+/// 格子の辺以上か、格子の端をまたぐなら全体：弧は格子の中で 1 続き）。
 fn arc(lo: f64, hi: f64, n: u32) -> (u32, u32) {
     let full = (0, n);
     if !(lo.is_finite() && hi.is_finite()) || n == 0 {
@@ -188,7 +190,8 @@ fn arc(lo: f64, hi: f64, n: u32) -> (u32, u32) {
     let nf = f64::from(n);
     let start = a - nf * (a / nf).floor();
     let start = if start >= 0.0 && start < nf { start as u32 } else { 0 };
-    (start, len as u32)
+    let len = len as u32;
+    if u64::from(start).saturating_add(u64::from(len)) > u64::from(n) { full } else { (start, len) }
 }
 
 /// 描く座標の画素の箱 `b` を、描く座標 → 格子の変形 `inv` で格子に写した窓（参照が 1 つのとき。空の箱は空の窓：描く画素が

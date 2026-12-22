@@ -1,5 +1,5 @@
 //! pattern のタイルを計画の段で描く手間：見積もり（[`Totals::tile_work`]）と、`render_tiles` の実際の払いを直に比べる（計画の
-//! 全体で比べると、ほかの項の余裕に隠れる）。窓が格子の端をまたぐと中身を切れ端ごとに描き直す。
+//! 全体で比べると、ほかの項の余裕に隠れる）。中身を描くのは、使う所が格子の端をまたいでも 1 度（ADR-218）。
 
 use super::*;
 
@@ -75,7 +75,7 @@ const USES: [(&str, [f64; 4]); 9] = [
     ("全体", [0.0, 0.0, 60.0, 90.0]),
 ];
 
-/// `src` のタイルを描く手間の（実際・見積もり）と、最後のタイルの窓がまたぐ軸（横・縦）。
+/// `src` のタイルを描く手間の（実際・見積もり）と、最初のタイルの窓が格子の一部か（横・縦）。
 fn tile_cost(src: &str) -> (u64, u64, [bool; 2]) {
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
@@ -90,34 +90,36 @@ fn tile_cost(src: &str) -> (u64, u64, [bool; 2]) {
     let head = cost::fill(tiles.iter().map(tile::PlanTile::bytes).sum())
         + tiles.len() as u64 * cost::OP_STEP * 8
         + cost::ALLOC_STEP * 4;
-    let wraps = tiles.first().map_or([false; 2], |t| [t.win[0] + t.win[1] > t.w, t.win[2] + t.win[3] > t.h]);
-    (tb.work(), tot.tile_work + head, wraps)
+    let part = tiles.first().map_or([false; 2], |t| [t.win[1] < t.w, t.win[3] < t.h]);
+    (tb.work(), tot.tile_work + head, part)
 }
 
-/// タイルを描く手間は、どの中身・どの窓でも見積もりの内（S4 の 1 回目のレビューの重大：切れ端ごとに描き直す分を filter の中だけ
-/// 数えていて、横にまたぐ窓の塗りで見積もりが通ったのに計画を断った）。
+/// タイルを描く手間は、どの中身・どの窓でも見積もりの内（S4 の 1 回目のレビューの重大：端で切って描き直す分を filter の中だけ
+/// 数えていて、横にまたぐ所の塗りで見積もりが通ったのに計画を断った）。格子の全体を使うなら、見積もりは中身を 1 度描く分で、
+/// 実際に近い（2 回目のレビューの重大：窓が全体でも描き直しを 4 度と数え、描ける文書を断った。破線は線の見積もり自身が大きい
+/// ので比べない）。
 #[test]
 fn drawing_tiles_fits_the_estimate() {
-    let mut wrapped = [0u32; 2];
-    let mut over = Vec::new();
+    let mut parts = [0u32; 2];
+    let mut bad = Vec::new();
     for (name, body, defs) in contents() {
         for (u, [x, y, w, h]) in USES {
             for scale in [1.0, 2.5] {
                 let src = format!(
                     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"250\">{defs}<pattern id=\"p\" width=\"8\" height=\"40\" patternUnits=\"userSpaceOnUse\">{body}</pattern><rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"url(#p)\" transform=\"scale({scale})\"/></svg>"
                 );
-                let (got, est, wraps) = tile_cost(&src);
-                for (n, w) in wrapped.iter_mut().zip(wraps) {
-                    *n += u32::from(w);
+                let (got, est, part) = tile_cost(&src);
+                for (n, p) in parts.iter_mut().zip(part) {
+                    *n += u32::from(p);
                 }
-                if got > est {
-                    over.push(format!("{name}・{u}・{scale} 倍：実際 {got} > 見積もり {est}"));
+                if got > est || u == "全体" && name != "破線" && est > got * 5 / 2 {
+                    bad.push(format!("{name}・{u}・{scale} 倍：実際 {got}・見積もり {est}"));
                 }
             }
         }
     }
-    assert!(over.is_empty(), "{} 件\n{}", over.len(), over.join("\n"));
-    assert_eq!(wrapped, [150, 90], "窓が横・縦にまたぐ形の数");
+    assert!(bad.is_empty(), "{} 件\n{}", bad.len(), bad.join("\n"));
+    assert_eq!(parts, [60, 60], "窓が横・縦に格子の一部の形の数");
 }
 
 /// 見積もりが通ったら計画を断らない：中身がタイルの幅いっぱいで、窓が横にまたぐ塗り・深い群の入れ子（計画の全体で断った形）。
@@ -139,5 +141,49 @@ fn wrapped_tiles_are_not_refused() {
             &RenderLimits::DEFAULT,
         );
         assert_eq!(o.check, crate::fuzzing::Check::Ok, "{pw} × {ph}");
+    }
+}
+
+/// 図形いっぱいの pattern（窓が格子の全体）を既定の上限で描ける：写真 1 枚ずつの pattern を 8 枚（1440 × 900 を 2 倍で。
+/// S4 の 2 回目のレビューの重大）と、辺の多い図 1 枚の pattern（中身を 4 度と数えると、辺の分で上限を超える）。
+#[test]
+fn whole_tiles_pass_the_default_limits() {
+    /// 1600 × 1000 の画像（画素は書かない）。
+    struct Photo;
+    impl crate::ImageDecoder for Photo {
+        fn id(&self) -> &str {
+            "photo/1"
+        }
+        fn size(&self, _: &str, _: &[u8]) -> Result<crate::PixelSize, crate::ImageError> {
+            Ok(crate::PixelSize { width: 1600, height: 1000 })
+        }
+        fn decode(&self, _: &str, _: &[u8], _: &mut PixmapMut<'_>) -> Result<(), crate::ImageError> {
+            Ok(())
+        }
+    }
+    let mut photos = String::new();
+    for i in 0..8 {
+        photos += &format!(
+            "<pattern id=\"p{i}\" patternContentUnits=\"objectBoundingBox\" width=\"1\" height=\"1\"><image width=\"1600\" height=\"1000\" transform=\"scale(.000625 .001)\" href=\"data:image/png;base64,AAA{i}\"/></pattern><rect y=\"{}\" width=\"1440\" height=\"900\" fill=\"url(#p{i})\"/>",
+            i * 900
+        );
+    }
+    let mut r = sumie_testkit::chacha::ChaCha::from_u64(4);
+    let mut detail =
+        "<pattern id=\"p\" width=\"1440\" height=\"900\" patternUnits=\"userSpaceOnUse\"><path d=\"".to_string();
+    for _ in 0..40_000 {
+        detail += &format!("M{} {}", r.below(1300), r.below(800));
+        for _ in 0..8 {
+            detail += &format!("l{} {}", r.below(41) as i64 - 20, r.below(41) as i64 - 20);
+        }
+    }
+    detail += "\"/></pattern><rect width=\"1440\" height=\"900\" fill=\"url(#p)\"/>";
+    for (name, body, h) in [("写真", photos, 7200), ("辺の多い図", detail, 900)] {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1440\" height=\"{h}\">{body}</svg>");
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::with_images(&Photo), &Never).unwrap();
+        let e = t.estimate(&RenderOptions { scale: 2.0, ..RenderOptions::DEFAULT }, &Never);
+        let e = e.unwrap_or_else(|e| panic!("{name}：{e:?}"));
+        assert!(e.plan.work * 4 > RenderLimits::DEFAULT.plan_work, "{name}：小さすぎて試しにならない {}", e.plan.work);
     }
 }

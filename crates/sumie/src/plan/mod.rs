@@ -2302,9 +2302,6 @@ struct EstTiles<'b> {
 /// が段の数で足す。
 const LEVEL_REQ_WORK: u64 = cost::OP_STEP * 32 + cost::copy(SHADER_BYTES) + push_cost(SHADER_BYTES);
 
-/// タイルを描く切れ端の数の上限（窓が格子の端を縦横ともにまたぐと 2 × 2。C4）。
-const TILE_PIECES: u64 = 4;
-
 /// タイル 1 枚の仕事の見積もりのうち、窓に依る分を求めるのに覚えるもの（窓はすべての仕事を見てから決まる。C4）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -2324,7 +2321,7 @@ struct TileEst {
 impl Plain for TileEst {}
 
 /// タイル 1 枚の仕事の見積もり `tt` のうち、窓に依らない分を計画の手間と表に足す（タイルは計画の段が描く）。窓に依る分の元を
-/// 返す（中身を描く手間も：切れ端の数が窓で決まる）。
+/// 返す（中身を描く手間も：[`Totals::tile_work`] に足す）。
 fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     let items = tt.items.saturating_add(tt.layer_items);
     tot.items = tot.items.saturating_add(items);
@@ -2375,40 +2372,25 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     }
 }
 
-/// タイル 1 枚の窓に依る分（最後の窓で。`tot` はすべての仕事を見たあと）：切れ端ごとの範囲の見積もり（計画の段の勘定で払う）・
+/// タイル 1 枚の窓に依る分（最後の窓で。`tot` はすべての仕事を見たあと）：窓の範囲の見積もり（計画の段の勘定で払う）・
 /// 描く段の頭（行の置き場・出力を透明に・filter の層の置き場）・項目ごとの決まった手間と辺の 2 分の探索・中身を描く手間を
 /// `tot.tile_work` に足し（呼び手が計画の手間に足す）、描く間の一時の山（行の置き場と層の置き場と filter の層の置き場）と窓の画素のバイト数を返す。
 ///
 /// filter の層の置き場は計画の全体の数（1 つの filter のプリミティブの数の最大と入れ子の深さの最大）で取るので、タイルの中身に
-/// filter がなくても計画に filter があれば数える。中身を描く手間は、格子の全体で 1 度描く分の、切れ端の数（[`tile_pieces`]）倍：
-/// 横に分けた切れ端は同じ行を 2 度回り（辺の行・交わり・層の行ごとの手間）、filter の層は切れ端ごとに中身の要る範囲（切れ端を
-/// filter の届く分だけ広げたもの。大きなぼかしならタイルのほぼ全体）で描き直す。切れ端 1 つの手間は格子の全体の分を超えない。
+/// filter がなくても計画に filter があれば数える。中身を描く手間は、格子の全体で 1 度描く分：窓は格子の中の 1 つの矩形で（端をまたげば
+/// 全体。[`tile::window_of`]）、計画の窓は見積もりの窓の内にあるので、1 度の手間は格子の全体の分を超えない（ADR-218）。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
     let (fw, fb) = render_frame(ww, wh, ww.max(e.scan_width), e.max_item_edges, e.items);
     let (lw, lb) = layer_frame(e.layer_peak, e.layer_depth);
     let (xw, xb) = fx::filter_frame(e.filter_rows, tot.max_fprims, tot.filter_depth);
     let once = if tot.filters > 0 { fx::FX_REGION_ONCE } else { 0 };
-    let per_piece =
+    let head =
         fw.saturating_add(lw).saturating_add(xw).saturating_add(e.region_self).saturating_add(once).saturating_add(
             e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
         );
-    tot.tile_work = tot
-        .tile_work
-        .saturating_add(per_piece.saturating_mul(TILE_PIECES))
-        .saturating_add(e.draw_work.saturating_mul(tile_pieces(t)));
+    tot.tile_work = tot.tile_work.saturating_add(head).saturating_add(e.draw_work);
     (fb.saturating_add(lb).saturating_add(xb), t.bytes())
-}
-
-/// 計画がタイルを描く切れ端の数の上限（見積もりの最後の窓 `t.win` から。軸ごとに、窓が格子の端をまたげば 2、格子の全体なら 2、
-/// ほかは 1）。計画の参照は見積もりの参照の内で、同じ節・ビット単位で同じ変形の参照の箱も見積もりの箱の内なので（ADR-151 (3)）、
-/// 見積もりの窓が格子の端をまたがず全体でもない軸は、計画の窓もその内にあってまたがない。全体の軸は、計画の参照が減るか箱が
-/// 小さければ計画の窓がまたぎうるので 2 と数える（D2b2 の 2 回目のレビュー）。
-fn tile_pieces(t: &tile::PlanTile) -> u64 {
-    let axis = |start: u32, len: u32, n: u32| -> u64 {
-        if len >= n || u64::from(start).saturating_add(u64::from(len)) > u64::from(n) { 2 } else { 1 }
-    };
-    axis(t.win[0], t.win[1], t.w).saturating_mul(axis(t.win[2], t.win[3], t.h))
 }
 
 /// 見積もりの開いた層（項目の和の矩形の上限と、子の層の積み上げの山）。

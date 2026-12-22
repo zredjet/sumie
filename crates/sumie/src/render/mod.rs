@@ -1386,8 +1386,8 @@ pub(crate) fn max_item_edges(items: &[crate::plan::DrawItem], b: &Budget<'_>) ->
     Ok(max)
 }
 
-/// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
-/// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
+/// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓は格子の中の 1 つの矩形。
+/// 値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
 pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
     if plan.tiles.as_slice().is_empty() {
         return Ok(());
@@ -1429,33 +1429,21 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(),
             max_fprims: plan.max_fprims,
             filter_depth: plan.filter_depth,
         };
-        let (ww, wh) = (t.win[1], t.win[3]);
-        let stride = (ww as usize).saturating_mul(4);
-        // 軸ごとの切れ端（格子の座標の区間と、窓の中の位置）
-        let pieces = |start: u32, len: u32, n: u32| -> [(u32, u32, u32); 2] {
-            let end = start.saturating_add(len);
-            if end <= n {
-                [(start, end, 0), (0, 0, 0)]
-            } else {
-                let first = n.saturating_sub(start);
-                [(start, n, 0), (0, end.saturating_sub(n).min(n), first)]
-            }
-        };
-        for (y0, y1, ry) in pieces(t.win[2], wh, t.h) {
-            for (x0, x1, rx) in pieces(t.win[0], ww, t.w) {
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
-                }
-                let r = PixelBox { x0: i64::from(x0), y0: i64::from(y0), x1: i64::from(x1), y1: i64::from(y1) };
-                let off = (ry as usize).saturating_mul(stride).saturating_add((rx as usize).saturating_mul(4));
-                let data = hi.get_mut(off..).unwrap_or(&mut []);
-                let mut out = PixmapMut::new(data, x1.saturating_sub(x0), y1.saturating_sub(y0), stride)?;
-                // 切れ端の範囲の見積もり（層と filter の層の置き場の大きさ）も計画の段の勘定で払う（filter の層の置き場の確保を
-                // 計画の見張りが数える。見積もりは切れ端ごとに `TileEst::region_self` を足す。M4 の単位 D2b2）
-                let (_, needs) = view.estimate_body(r, b)?;
-                view.render_in(b, r, needs, &mut out)?;
-            }
+        let [x0, ww, y0, wh] = t.win;
+        if ww == 0 || wh == 0 {
+            continue;
         }
+        let r = PixelBox {
+            x0: i64::from(x0),
+            y0: i64::from(y0),
+            x1: i64::from(x0).saturating_add(i64::from(ww)),
+            y1: i64::from(y0).saturating_add(i64::from(wh)),
+        };
+        let mut out = PixmapMut::new(hi, ww, wh, (ww as usize).saturating_mul(4))?;
+        // 窓の範囲の見積もり（層と filter の層の置き場の大きさ）も計画の段の勘定で払う（filter の層の置き場の確保を計画の見張りが
+        // 数える。見積もりは `TileEst::region_self` を足す。M4 の単位 D2b2）
+        let (_, needs) = view.estimate_body(r, b)?;
+        view.render_in(b, r, needs, &mut out)?;
     }
     plan.tile_px = px.freeze();
     Ok(())

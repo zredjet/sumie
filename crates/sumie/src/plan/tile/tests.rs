@@ -131,10 +131,10 @@ fn refs_merge_only_with_the_same_mapping() {
     let grid = grid_of(&rec, &Transform::IDENTITY).unwrap();
     let bx = |x0: i64, y0: i64, x1: i64, y1: i64| PixelBox { x0, y0, x1, y1 };
     let id = ref_id(None, 3);
-    let mut t = new_tile(&grid, 0, id, &bx(30, 30, 45, 45));
-    assert_eq!(t.win, [29, 17, 29, 17]);
-    add_ref(&mut t, id, &bx(29, 29, 46, 46), &grid.inv);
-    assert_eq!((t.refs, t.win), (1, [28, 19, 28, 19]));
+    let mut t = new_tile(&grid, 0, id, &bx(10, 10, 25, 25));
+    assert_eq!(t.win, [9, 17, 9, 17]);
+    add_ref(&mut t, id, &bx(9, 9, 26, 26), &grid.inv);
+    assert_eq!((t.refs, t.win), (1, [8, 19, 8, 19]));
     // 同じ節・同じ鍵で写しが違う（線の pattern の x・y）
     let moved = grid_of(
         &pattern_rec([40.0, 40.0], Transform { e: 17.0, f: 11.0, ..Transform::IDENTITY }),
@@ -142,11 +142,11 @@ fn refs_merge_only_with_the_same_mapping() {
     )
     .unwrap();
     assert_eq!(TileKey::of(0, &grid), TileKey::of(0, &moved));
-    add_ref(&mut t, id, &bx(29, 29, 46, 46), &moved.inv);
+    add_ref(&mut t, id, &bx(9, 9, 26, 26), &moved.inv);
     assert_eq!((t.refs, t.win), (2, [0, 40, 0, 40]));
     // 違う節
-    let mut t = new_tile(&grid, 0, id, &bx(30, 30, 45, 45));
-    add_ref(&mut t, ref_id(None, 4), &bx(30, 30, 45, 45), &grid.inv);
+    let mut t = new_tile(&grid, 0, id, &bx(10, 10, 25, 25));
+    add_ref(&mut t, ref_id(None, 4), &bx(10, 10, 25, 25), &grid.inv);
     assert_eq!((t.refs, t.win), (2, [0, 40, 0, 40]));
     // 違う仕事の同じ番号の節
     assert_ne!(ref_id(Some(0), 3), ref_id(None, 3));
@@ -155,8 +155,56 @@ fn refs_merge_only_with_the_same_mapping() {
     assert_eq!((t.refs, t.win), (0, [0, 0, 0, 0]));
     add_ref(&mut t, ref_id(None, 9), &PixelBox::EMPTY, &moved.inv);
     assert_eq!((t.refs, t.win), (0, [0, 0, 0, 0]));
-    add_ref(&mut t, ref_id(None, 4), &bx(30, 30, 45, 45), &grid.inv);
-    assert_eq!((t.refs, t.ref_node, t.win), (1, ref_id(None, 4), [29, 17, 29, 17]));
+    add_ref(&mut t, ref_id(None, 4), &bx(10, 10, 25, 25), &grid.inv);
+    assert_eq!((t.refs, t.ref_node, t.win), (1, ref_id(None, 4), [9, 17, 9, 17]));
     add_ref(&mut t, ref_id(None, 5), &PixelBox::EMPTY, &grid.inv);
-    assert_eq!((t.refs, t.win), (1, [29, 17, 29, 17]));
+    assert_eq!((t.refs, t.win), (1, [9, 17, 9, 17]));
+}
+
+/// 窓は格子の中の 1 つの矩形：格子の端をまたぐ軸は全体（ADR-218）。箱が内にあれば窓も内（極端な原点・回した変形でも。見積もりの
+/// 窓が計画の窓を含むので、置き場と描く手間の見積もりが計画の実際を下回らない）。
+#[test]
+fn windows_are_single_rectangles() {
+    let at = |x0: i64, x1: i64| window_of(&PixelBox { x0, y0: 12, x1, y1: 20 }, &Transform::IDENTITY, 40, 40);
+    // 内・左の端に接する（隣の 1 画素が端をまたぐ）・右の端にちょうど届く・右の端をまたぐ・2 周めの内・負の側・格子より広い
+    for (x0, x1, want) in [
+        (1, 20, [0, 21]),
+        (0, 20, [0, 40]),
+        (20, 39, [19, 21]),
+        (20, 40, [0, 40]),
+        (81, 100, [0, 21]),
+        (-39, -20, [0, 21]),
+        (5, 60, [0, 40]),
+    ] {
+        assert_eq!(at(x0, x1), [want[0], want[1], 11, 10], "{x0}..{x1}");
+    }
+    let mut r = sumie_testkit::chacha::ChaCha::from_u64(217);
+    let mut part = 0;
+    for i in 0..200_000 {
+        let (w, h) = (1 + r.below(if i % 2 == 0 { 30 } else { 3000 }) as u32, 1 + r.below(50) as u32);
+        let mag = [1.0, 1e3, 1e9, 1e14, 9e15, 1e17, 1e20][r.below(7) as usize];
+        let k = [1.0, 0.999_999_999_9, 0.3, 7.7][r.below(4) as usize];
+        let turn = r.chance(1, 2);
+        let mut v = || r.unit_f64() * 2.0 - 1.0;
+        let (a, b, c) = if turn { (v(), v(), v()) } else { (k, 0.0, 0.0) };
+        let inv = Transform { a, b, c, d: k, e: v() * mag, f: v() * mag };
+        // 外の箱と、その内の箱
+        let mut span = |lo: i64, hi: i64| {
+            let a = lo + r.below((hi - lo) as u64) as i64;
+            (a, a + 1 + r.below((hi - a) as u64) as i64)
+        };
+        let (x, y) = (span(-50, 60), span(-50, 60));
+        let (u, v) = (span(x.0, x.1), span(y.0, y.1));
+        let win =
+            |x: (i64, i64), y: (i64, i64)| window_of(&PixelBox { x0: x.0, y0: y.0, x1: x.1, y1: y.1 }, &inv, w, h);
+        let (big, small) = (win(x, y), win(u, v));
+        for (b, s, n) in [([big[0], big[1]], [small[0], small[1]], w), ([big[2], big[3]], [small[2], small[3]], h)] {
+            for [at, len] in [b, s] {
+                assert!(u64::from(at) + u64::from(len) <= u64::from(n), "{i}：{at} + {len} > {n}");
+            }
+            assert!(s[1] <= b[1], "{i}：内の窓 {s:?} ⊄ {b:?}（{n}）{inv:?}");
+            part += u32::from(b[1] < n);
+        }
+    }
+    assert!(part > 50_000, "一部の窓 {part}");
 }
