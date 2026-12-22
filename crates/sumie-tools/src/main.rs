@@ -13,6 +13,7 @@ mod corpus;
 mod corpus_real;
 mod css_sweep;
 mod decoder;
+mod font_pick;
 mod font_rewrite;
 mod font_truth;
 mod gate_fonts;
@@ -64,6 +65,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges] [--against skrifa [--jobs N]] | --hostile [--repeat N]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）。--against skrifa は、名前・値・全部の字の字形を skrifa と照らし、違いがあれば誤り。--hostile は、手間を使い切ろうとする自作の書体で、1 単位が 2 ns を超えないかを見る
   check-outlines [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--out <file>]
                                                                          字形の輪郭を skrifa と照らす（M5 の単位 G。既定は --fonts system --jobs 4。<dir> はフォルダの直下の ttf・otf・ttc だけ）。理由の分からない違い・壊れた字形・上限に当たる字形・読めない書体があれば誤り
+  font-pick <問い.tsv> [--fonts system|<dir>] [--add <file>,…] [--out <file>] [--svg <dir>] [--per N]   sumie と resvg が選んだ書体を表に書き、同じ問いを Chrome に見せる SVG を作る（M5 の単位 F）
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
   gen-unicode [--check] [--ucd <フォルダ>]                                Unicode の表を作る・元のデータと公式の試験で照らす（architecture.md §7.2）
   oracle-lock --kura <Kura の Cargo.lock> --rev <コミット>                 照合の相手の依存の版を Kura と照らして記録する
@@ -98,6 +100,7 @@ fn main() {
         "gen-disallowed" => gen_disallowed::run(rest),
         "check-fonts" => check_fonts::run(rest),
         "check-outlines" => check_outlines::run(rest),
+        "font-pick" => font_pick::run(rest),
         "check-lint-probe" => lint_probe::run(rest),
         "gen-unicode" => gen_unicode::run(rest),
         "oracle-lock" => oracle_lock::run(rest),
