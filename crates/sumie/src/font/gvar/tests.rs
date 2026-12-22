@@ -213,10 +213,10 @@ fn pays_by_the_counts() {
     // 全部の点：横と縦の差分
     let all = Tuple::all(&[D], &[(1, 1); 13]);
     assert_eq!(work(&vec![all; 2], 9, &[9]), base(9) + 2 * (head + 2 * 13 * cost::VAR_DELTA));
-    // 挙げた点（1 番と 5 番。輪郭は 9 点と 0 点）：番号・点ごとの置き場・横と縦の差分・輪郭・手前の飛ばし・間の点の数えと補い・足し合わせ
+    // 挙げた点（1 番と 5 番。輪郭は 9 点と 0 点）：番号・点ごとの置き場・横と縦の差分・輪郭・手前の飛ばし・触れた点・間の点の数えと補い・足し合わせ
     let some = Tuple::some(&[D], &[(1, 1, 1), (5, 1, 1)]);
     let number = cost::VAR_DELTA + cost::OP_STEP + cost::copy(2);
-    let inferred = cost::OP_STEP + 7 * (cost::OP_STEP + 2 * cost::VAR_DELTA);
+    let inferred = (1 + 2) * cost::OP_STEP + 7 * (cost::OP_STEP + 2 * cost::VAR_DELTA);
     let one = 2 * number + filled(13, sizes[1]) + 4 * cost::VAR_DELTA + 2 * cost::OP_STEP + inferred;
     assert_eq!(work(&[some], 9, &[9, 0]), base(9) + head + one + 13 * cost::VAR_DELTA);
 }

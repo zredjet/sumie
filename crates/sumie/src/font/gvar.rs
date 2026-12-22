@@ -396,6 +396,7 @@ fn infer(budget: &Budget<'_>, points: &[Point], steps: &mut [Touch]) -> Result<(
     let mut from = first;
     let mut left = n;
     while left > 0 {
+        budget.spend(cost::OP_STEP)?;
         let mut to = after(from);
         let mut gap = 0usize;
         while steps.get(to).is_some_and(|s| !s.touched) {

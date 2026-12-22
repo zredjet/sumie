@@ -29,14 +29,14 @@ use crate::mem::{MVec, Plain};
 /// 16.16 の 1。
 const ONE: i32 = 1 << 16;
 
-/// 座標で動く高さ（書体の単位）。
+/// 座標で動く高さ（書体の単位）。壊れた書体では i32 のどの値にもなる（端で止める）ので、使う側は飽和する演算で足す。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FaceHeights {
-    /// 上の高さと下の高さ（下は下向きに正）
+    /// 上の高さと下の高さ（下は下向きに正。差分のために負にもなりうる）
     pub(crate) ascent: i32,
     pub(crate) descent: i32,
-    /// x の高さと大文字の高さ（0 は書いていない）
+    /// x の高さと大文字の高さ（0 は書いていない。負にはならない）
     pub(crate) x_height: i32,
     pub(crate) cap_height: i32,
 }
@@ -81,6 +81,8 @@ impl Plain for Fork {}
 const LEAF: u32 = 1 << 31;
 
 /// 文書で使う可変の座標の組。
+///
+/// どの口も、誤り（中止・上限）を返したら、呼び手は文書ごとやめ、そのあとは使わない。
 pub(crate) struct Variations<'b> {
     budget: &'b Budget<'b>,
     coords: MVec<'b, Coord>,
@@ -228,7 +230,7 @@ impl<'b> Variations<'b> {
         Deltas::new(gvar, coords, &mut self.room)
     }
 
-    /// 字形の横書きの送り（書体の単位の整数）。字形の番号が外か、送りの表がなければ `None`。
+    /// 字形の横書きの送り（書体の単位の整数。0〜`i32::MAX`）。字形の番号が外か、送りの表がなければ `None`。
     pub(crate) fn glyph_advance(&mut self, face: Face<'_>, no: CoordsNo, g: GlyphId) -> Result<Option<i32>, Error> {
         let budget = self.budget;
         budget.spend(cost::OP_STEP)?;
