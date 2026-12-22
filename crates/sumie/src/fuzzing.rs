@@ -4570,19 +4570,20 @@ impl crate::font::outline::Vary for Slid {
         g: crate::font::GlyphId,
         points: &mut [crate::geom::Point],
         contours: &[u32],
-    ) -> Result<(), Error> {
+    ) -> Result<crate::font::outline::State, Error> {
+        use crate::font::outline::State::Read;
         self.first = self.first.or(Some(g.0));
         if contours.is_empty() {
             // 複合の字形（部品が 1 つ以上）か、空の字形
             self.odd |= points.len() < 4;
-            return Ok(());
+            return Ok(Read);
         }
         let own = contours.iter().fold(4u64, |n, &c| n.saturating_add(c.into()));
         self.odd |= points.len() as u64 != own;
         for p in points {
             p.x += 7.0;
         }
-        Ok(())
+        Ok(Read)
     }
 }
 

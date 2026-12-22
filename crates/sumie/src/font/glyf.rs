@@ -183,7 +183,10 @@ impl<'a> Glyf<'a> {
         let advance = f64::from(self.face.advance(g).unwrap_or(0));
         s.points.append_slice(&[Point::new(origin, 0.0), Point::new(origin + advance, 0.0), ZERO, ZERO])?;
         let own_contours = s.contours.as_slice().get(contours..).unwrap_or(&[]);
-        vary.vary(budget, g, s.points.as_mut_slice().get_mut(points..).unwrap_or(&mut []), own_contours)?;
+        let state = vary.vary(budget, g, s.points.as_mut_slice().get_mut(points..).unwrap_or(&mut []), own_contours)?;
+        if state != State::Read {
+            return Ok(state);
+        }
 
         if count < 0 {
             let moved = s.points.as_slice().get(points..own).unwrap_or(&[]);

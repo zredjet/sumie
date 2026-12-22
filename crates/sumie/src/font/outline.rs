@@ -54,15 +54,17 @@ pub(crate) trait Vary {
     ///   差分を足したあとの原点が 0 に来るように横にずらす。複合の字形そのものはずらさない（[`super::glyf`]）
     /// - 1 回の読みでは、頼まれた字形そのものがいちばん先に来る（送りの差分をここから取るときの目印）。部品は使われる順に、使われる
     ///   回数だけ来る。点も部品もない空の字形は、仮の点 4 つだけで来る
-    fn vary(&mut self, budget: &Budget<'_>, g: GlyphId, points: &mut [Point], contours: &[u32]) -> Result<(), Error>;
+    /// - [`State::Read`] でない答えを返せば、そこで読むのをやめ、字形の全部がその答えになる（輪郭は空）
+    fn vary(&mut self, budget: &Budget<'_>, g: GlyphId, points: &mut [Point], contours: &[u32])
+    -> Result<State, Error>;
 }
 
 /// 既定の実体（差分なし）。
 pub(crate) struct Fixed;
 
 impl Vary for Fixed {
-    fn vary(&mut self, _: &Budget<'_>, _: GlyphId, _: &mut [Point], _: &[u32]) -> Result<(), Error> {
-        Ok(())
+    fn vary(&mut self, _: &Budget<'_>, _: GlyphId, _: &mut [Point], _: &[u32]) -> Result<State, Error> {
+        Ok(State::Read)
     }
 }
 

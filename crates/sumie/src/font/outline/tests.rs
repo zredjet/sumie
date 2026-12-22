@@ -99,13 +99,13 @@ struct Deltas {
 }
 
 impl Vary for Deltas {
-    fn vary(&mut self, _: &Budget<'_>, g: GlyphId, points: &mut [Point], contours: &[u32]) -> Result<(), Error> {
+    fn vary(&mut self, _: &Budget<'_>, g: GlyphId, points: &mut [Point], contours: &[u32]) -> Result<State, Error> {
         self.seen.push((g.0, points.iter().map(|p| (p.x, p.y)).collect(), contours.to_vec()));
         for &(_, k, x, y) in self.add.iter().filter(|a| a.0 == g.0) {
             points[k].x += x;
             points[k].y += y;
         }
-        Ok(())
+        Ok(State::Read)
     }
 }
 
