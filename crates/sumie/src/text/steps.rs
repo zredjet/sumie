@@ -34,6 +34,11 @@ impl Steps {
         Steps { left: chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE), out: false }
     }
 
+    /// 残りの歩数。
+    pub(crate) fn left(&self) -> u64 {
+        self.left
+    }
+
     /// `n` 歩を引いて、その手間を塊に分けて払う（長い仕事の途中で中止を見るには、仕事の側を分けて何度も呼ぶ）。残りが足りなければ、
     /// 何も払わずに偽を返し、あとはいつも偽：呼び手は当てはめるループをそこでやめ（払わずに回し続けない）、今の字形のまま次の段へ
     /// 進む。

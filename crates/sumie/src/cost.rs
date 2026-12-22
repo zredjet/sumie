@@ -474,6 +474,11 @@ pub(crate) const CFF_STEP: u64 = 8;
 pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
+/// 求める feature 1 つを、名前の表と書体の `feat` で引いて Apple の設定に写す手間。
+pub(crate) const AAT_FEATURE: u64 = 64;
+/// AAT の組版の、歩数で数えない仕事の、字形 1 つあたりの手間の上限（消した字形を除いた写し・結びの並びと、それを位置に直す
+/// 3 度のなめ・字の間を足す）。
+pub(crate) const AAT_GLYPH: u64 = 16 * OP_STEP;
 
 // V：可変の座標・gvar
 

@@ -1,0 +1,206 @@
+//! Apple の形の `kern`（版 1.0）：`kerx` の前の、狭い形の位置の表。形 0（対の並び）・1（狭い状態機械）・2（行と列）・3（行と列の、値の番号の
+//! 表）。OpenType の形（版 0）は `ot` が読む。
+
+use super::kerx::pair;
+use super::state::{Act, Entry, Machine, run_machine};
+use super::{CROSS_STREAM, Order, Placing, VARIATION, VERTICAL, next_subtable};
+use crate::budget::Budget;
+use crate::error::Error;
+use crate::font::GlyphId;
+use crate::font::bytes::{Records, clipped, cut, i16_at, tail, u16_at, u32_at};
+use crate::text::steps::Steps;
+
+/// 遷移の旗：今の字形を積む。下の 14 ビットは値の並びの位置。
+const PUSH: u16 = 0x8000;
+const VALUES: u16 = 0x3fff;
+
+/// 積み上げの深さ。超えたら、積まずに空にする。
+const DEPTH: usize = 8;
+
+/// Apple の形の `kern` か（頭の 32 ビットの版が 1.0）。
+pub(crate) fn is_apple(kern: &[u8]) -> bool {
+    u32_at(kern, 0) == Some(0x0001_0000)
+}
+
+/// Apple の形の `kern` を当てる。歩数を使い切ったら偽（当てた分は残る）。
+pub(crate) fn apply_kern(
+    kern: &[u8],
+    p: &mut Placing<'_, '_>,
+    steps: &mut Steps,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    if !is_apple(kern) {
+        return Ok(true);
+    }
+    let mut rest = tail(kern, 8).unwrap_or(&[]);
+    for _ in 0..u32_at(kern, 4).unwrap_or(0) {
+        if !steps.take(budget, 1)? {
+            return Ok(false);
+        }
+        let Some(s) = next_subtable(&mut rest, 8) else { break };
+        // coverage の旗は `kerx` と同じ並びで、上の 16 ビットにある
+        let coverage = u16_at(s, 4).unwrap_or(0);
+        let flags = u32::from(coverage) << 16;
+        if flags & (VERTICAL | VARIATION) == 0
+            && !subtable(s, coverage & 0xff, flags & CROSS_STREAM != 0, p, steps, budget)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn subtable(
+    s: &[u8],
+    form: u16,
+    cross: bool,
+    p: &mut Placing<'_, '_>,
+    steps: &mut Steps,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    if cross {
+        p.links.cross_stream(p.glyphs.len())?;
+    }
+    if !p.kern {
+        return Ok(true);
+    }
+    match form {
+        0 => {
+            let pairs = Records::new(s, 16, u16_at(s, 8).unwrap_or(0).into(), 6);
+            p.pairs(cross, steps, budget, &|a, b| pair(pairs, a, b))
+        }
+        1 => {
+            let body = tail(s, 8).unwrap_or(&[]);
+            let Some(m) = Machine::narrow(body) else { return Ok(true) };
+            // 「終わりから」の旗はない
+            let order = Order { len: p.glyphs.len(), back: false };
+            run_machine(&m, &mut Shifts { p, order, body, cross, stack: [0; DEPTH], len: 0 }, steps, budget)
+        }
+        2 => {
+            // 左の値は、副表の頭から行までの位置。右の値は、行の中の列の位置。どちらかの表にない字形の対は、動かさない
+            let side = |at: usize| u16_at(s, at).and_then(|o| tail(s, o.into()));
+            let (Some(rows), Some(columns), Some(start)) = (side(10), side(12), u16_at(s, 14)) else { return Ok(true) };
+            p.pairs(cross, steps, budget, &|a, b| {
+                let at = class(rows, a)?.checked_add(class(columns, b)?)?;
+                if at < usize::from(start) { None } else { i16_at(s, at).map(i32::from) }
+            })
+        }
+        3 => {
+            let Some(t) = Indexed::new(s) else { return Ok(true) };
+            p.pairs(cross, steps, budget, &|a, b| t.value(a, b))
+        }
+        _ => Ok(true),
+    }
+}
+
+/// 形 2 の片側の表：初めの字形と、そこから順に並んだ値。
+fn class(d: &[u8], g: GlyphId) -> Option<usize> {
+    let k = g.0.checked_sub(u16_at(d, 0)?)?;
+    if k >= u16_at(d, 2)? {
+        return None;
+    }
+    u16_at(d, usize::from(k).checked_mul(2)?.checked_add(4)?).map(usize::from)
+}
+
+/// 形 3：字形ごとの左右のクラスと、クラスの対ごとの値の番号。
+struct Indexed<'a> {
+    values: Records<'a>,
+    left: &'a [u8],
+    right: &'a [u8],
+    index: &'a [u8],
+    columns: usize,
+    rows: usize,
+}
+
+impl<'a> Indexed<'a> {
+    fn new(s: &'a [u8]) -> Option<Indexed<'a>> {
+        let glyphs = usize::from(u16_at(s, 8)?);
+        let one = |k: usize| s.get(k).map(|&n| usize::from(n));
+        let (values, rows, columns) = (one(10)?, one(11)?, one(12)?);
+        let left = values.checked_mul(2)?.checked_add(14)?;
+        let right = left.checked_add(glyphs)?;
+        let index = right.checked_add(glyphs)?;
+        Some(Indexed {
+            values: Records::new(s, 14, values, 2),
+            left: clipped(s, left, glyphs),
+            right: clipped(s, right, glyphs),
+            index: tail(s, index)?,
+            columns,
+            rows,
+        })
+    }
+
+    fn value(&self, a: GlyphId, b: GlyphId) -> Option<i32> {
+        // 表の外の字形（消した字形も）はクラス 0（HarfBuzz・CoreText。harfrust は動かさない）
+        let class = |d: &[u8], g: GlyphId| usize::from(d.get(usize::from(g.0)).copied().unwrap_or(0));
+        let (row, column) = (class(self.left, a), class(self.right, b));
+        if row >= self.rows || column >= self.columns {
+            return None;
+        }
+        let k = *self.index.get(row.checked_mul(self.columns)?.checked_add(column)?)?;
+        i16_at(self.values.get(k.into())?, 0).map(i32::from)
+    }
+}
+
+/// 状態機械のカーニング（形 1）。値の並びを、積んだ字形を下ろしながら 1 つずつ当てる。奇数の値が並びの終わり（値はその 1 を引いたもの）。
+struct Shifts<'p, 'r, 'b, 'a> {
+    p: &'p mut Placing<'r, 'b>,
+    order: Order,
+    /// 状態機械の頭から
+    body: &'a [u8],
+    cross: bool,
+    stack: [usize; DEPTH],
+    len: usize,
+}
+
+impl Act for Shifts<'_, '_, '_, '_> {
+    fn glyph(&self, at: usize) -> Option<GlyphId> {
+        self.p.id(self.order.place(at)?)
+    }
+
+    fn act(
+        &mut self,
+        at: usize,
+        e: &Entry<'_>,
+        _: bool,
+        steps: &mut Steps,
+        budget: &Budget<'_>,
+    ) -> Result<bool, Error> {
+        if e.flags & PUSH != 0 {
+            match self.stack.get_mut(self.len) {
+                Some(slot) => {
+                    *slot = at;
+                    self.len = self.len.saturating_add(1);
+                }
+                None => self.len = 0,
+            }
+        }
+        let mut from = usize::from(e.flags & VALUES);
+        if from == 0 {
+            return Ok(true);
+        }
+        // 積んだ数だけの値が副表に残っていなければ、何も当てずに積み上げを空にする（HarfBuzz。harfrust は、ある分だけ当てる）
+        if cut(self.body, from, self.len.saturating_mul(2)).is_none() {
+            self.len = 0;
+            return Ok(true);
+        }
+        while let Some(top) = self.len.checked_sub(1) {
+            let Some(v) = i16_at(self.body, from) else { break };
+            if !steps.take(budget, 1)? {
+                return Ok(false);
+            }
+            self.len = top;
+            from = from.saturating_add(2);
+            // 文の終わりで積んだ「終わり」の分の値は、並びの終わりかどうかも見ずに捨てる（HarfBuzz・harfrust）
+            let Some(to) = self.stack.get(top).and_then(|&at| self.order.place(at)) else { continue };
+            self.p.shift(to, v & !1, self.cross)?;
+            if v & 1 != 0 {
+                break;
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -7,6 +7,7 @@
 //! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で
 //! 「大きさ ÷ upem」を掛ける。
 
+pub(crate) mod aat;
 pub(crate) mod buffer;
 pub(crate) mod steps;
 

@@ -1,0 +1,211 @@
+//! feature の求め方：OpenType の名前（CSS の `font-feature-settings` など）を Apple の（種類, 設定）に写し、`morx` の鎖ごとの旗に
+//! 直す。写しは Apple の Font Feature Registry の意味から作り、HarfBuzz の出力と照らした。
+
+use crate::budget::Budget;
+use crate::cost;
+use crate::error::Error;
+use crate::font::bytes::{Records, u16_at, u32_at};
+use crate::mem::{MVec, Plain, lower_bound, stable_sort};
+use crate::text::steps::Steps;
+
+use super::lookup::first_where;
+
+/// OpenType の名前から（種類, 効かせる設定, 切る設定）。名前の順。効かせる設定が、値そのものになるのは `aalt` だけ。
+#[rustfmt::skip]
+const NAMES: [(&[u8; 4], u16, u16, u16); 79] = [
+    (b"aalt", 17, 0, 0),
+    (b"afrc", 11, 1, 0),
+    (b"c2pc", 38, 2, 0),
+    (b"c2sc", 38, 1, 0),
+    (b"calt", 36, 0, 1),
+    (b"case", 33, 0, 1),
+    (b"clig", 1, 18, 19),
+    (b"cpsp", 33, 2, 3),
+    (b"cswh", 36, 4, 5),
+    (b"dlig", 1, 4, 5),
+    (b"expt", 20, 10, 16),
+    (b"frac", 11, 2, 0),
+    (b"fwid", 22, 1, 7),
+    (b"halt", 22, 6, 7),
+    (b"hist", 40, 0, 1),
+    (b"hkna", 34, 0, 1),
+    (b"hlig", 1, 20, 21),
+    (b"hngl", 23, 1, 0),
+    (b"hojo", 20, 12, 16),
+    (b"hwid", 22, 2, 7),
+    (b"ital", 32, 2, 3),
+    (b"jp04", 20, 11, 16),
+    (b"jp78", 20, 2, 16),
+    (b"jp83", 20, 3, 16),
+    (b"jp90", 20, 4, 16),
+    (b"liga", 1, 2, 3),
+    (b"lnum", 21, 1, 2),
+    (b"mgrk", 15, 10, 11),
+    (b"nlck", 20, 13, 16),
+    (b"onum", 21, 0, 2),
+    (b"ordn", 10, 3, 0),
+    (b"palt", 22, 5, 7),
+    (b"pcap", 37, 2, 0),
+    (b"pkna", 22, 0, 7),
+    (b"pnum", 6, 1, 4),
+    (b"pwid", 22, 0, 7),
+    (b"qwid", 22, 4, 7),
+    (b"rlig", 1, 0, 1),
+    (b"ruby", 28, 2, 3),
+    (b"sinf", 10, 4, 0),
+    (b"smcp", 37, 1, 0),
+    (b"smpl", 20, 1, 16),
+    (b"ss01", 35, 2, 3),
+    (b"ss02", 35, 4, 5),
+    (b"ss03", 35, 6, 7),
+    (b"ss04", 35, 8, 9),
+    (b"ss05", 35, 10, 11),
+    (b"ss06", 35, 12, 13),
+    (b"ss07", 35, 14, 15),
+    (b"ss08", 35, 16, 17),
+    (b"ss09", 35, 18, 19),
+    (b"ss10", 35, 20, 21),
+    (b"ss11", 35, 22, 23),
+    (b"ss12", 35, 24, 25),
+    (b"ss13", 35, 26, 27),
+    (b"ss14", 35, 28, 29),
+    (b"ss15", 35, 30, 31),
+    (b"ss16", 35, 32, 33),
+    (b"ss17", 35, 34, 35),
+    (b"ss18", 35, 36, 37),
+    (b"ss19", 35, 38, 39),
+    (b"ss20", 35, 40, 41),
+    (b"subs", 10, 2, 0),
+    (b"sups", 10, 1, 0),
+    (b"swsh", 36, 2, 3),
+    (b"titl", 19, 4, 0),
+    (b"tnam", 20, 14, 16),
+    (b"tnum", 6, 0, 4),
+    (b"trad", 20, 0, 16),
+    (b"twid", 22, 3, 7),
+    (b"unic", 3, 14, 15),
+    (b"valt", 22, 5, 7),
+    (b"vert", 4, 0, 1),
+    (b"vhal", 22, 6, 7),
+    (b"vkna", 34, 2, 3),
+    (b"vpal", 22, 5, 7),
+    (b"vrt2", 4, 0, 1),
+    (b"vrtr", 4, 2, 3),
+    (b"zero", 14, 4, 5),
+];
+
+/// 小型の大文字の新しい書き方（種類 37）と、古い書き方（種類 3）。古い書き方だけの書体でも `smcp` が効くようにする。
+const LOWER_CASE: u16 = 37;
+const SMALL_CAPS: u16 = 1;
+const LETTER_CASE: u16 = 3;
+const OLD_SMALL_CAPS: u16 = 3;
+
+/// `feat` の旗：この種類の設定は 1 つしか選べない。
+const EXCLUSIVE: u16 = 0x8000;
+
+/// 求める設定 1 つ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    kind: u16,
+    setting: u16,
+    /// 同じ種類の中で、1 つしか選べない組（選べない種類なら 0、選べる種類なら、効かせる設定と切る設定の組の番号）
+    group: u16,
+    pad: u16,
+}
+
+impl Plain for Wanted {}
+
+fn key(w: &Wanted) -> (u16, u16) {
+    (w.kind, w.group)
+}
+
+/// 書体の `feat` に種類があれば、その旗。
+fn exposed(feat: &[u8], kind: u16) -> Option<u16> {
+    let rows = Records::new(feat, 12, u16_at(feat, 4)?.into(), 12);
+    let kind_at = |k: usize| rows.get(k).and_then(|r| u16_at(r, 0));
+    let k = first_where(rows.len(), |k| kind_at(k).is_none_or(|v| v >= kind));
+    if kind_at(k)? == kind { u16_at(rows.get(k)?, 8) } else { None }
+}
+
+/// OpenType の名前と値の並びから、`morx` に求める設定を作る（種類と設定の順。同じ組を 2 度求めたら後のもの）。書体の `feat` に
+/// ない種類は求めても効かない。
+pub(crate) fn wanted<'b>(
+    budget: &'b Budget<'b>,
+    features: &[([u8; 4], u32)],
+    feat: Option<&[u8]>,
+) -> Result<MVec<'b, Wanted>, Error> {
+    let mut all: MVec<'b, Wanted> = MVec::new(budget);
+    let Some(feat) = feat.filter(|f| u16_at(f, 0) == Some(1)) else { return Ok(all) };
+    for (name, value) in features {
+        budget.spend(cost::AAT_FEATURE)?;
+        let Some(&(tag, kind, on, off)) = NAMES.get(lower_bound(&NAMES, |n| n.0 < name)) else { continue };
+        if tag != name {
+            continue;
+        }
+        let setting = match (name, value) {
+            (b"aalt", &v) => match u16::try_from(v) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+            (_, 0) => off,
+            _ => on,
+        };
+        let old = || if (kind, on) == (LOWER_CASE, SMALL_CAPS) { exposed(feat, LETTER_CASE) } else { None };
+        let Some(flags) = exposed(feat, kind).or_else(old) else { continue };
+        let group = if flags & EXCLUSIVE != 0 { 0 } else { setting & !1 };
+        all.push(Wanted { kind, setting, group, pad: 0 })?;
+    }
+    stable_sort(budget, all.as_mut_slice(), |a, b| key(a) < key(b))?;
+    // 同じ組は、後に求めたものだけを残す
+    let mut out: MVec<'b, Wanted> = MVec::with_capacity(budget, all.len())?;
+    for w in all.as_slice() {
+        match out.last_mut() {
+            Some(last) if key(last) == key(w) => *last = *w,
+            _ => out.push(*w)?,
+        }
+    }
+    Ok(out)
+}
+
+/// 求めた設定に、鎖の行の（種類, 設定）があるか（1 つしか選べない種類の組は 0 なので、2 か所を見る）。
+fn asked(wanted: &[Wanted], kind: u16, setting: u16) -> bool {
+    [0, setting & !1].into_iter().any(|group| {
+        wanted
+            .get(lower_bound(wanted, |w| key(w) < (kind, group)))
+            .is_some_and(|w| (w.kind, w.setting) == (kind, setting))
+    })
+}
+
+/// 鎖の旗：既定の旗から始め、求めた設定の行ごとに、行の順に、残す旗と足す旗を当てる。1 行が 1 歩。歩数を使い切ったら `None`。
+pub(super) fn chain_flags(
+    default: u32,
+    rows: Records<'_>,
+    wanted: &[Wanted],
+    steps: &mut Steps,
+    budget: &Budget<'_>,
+) -> Result<Option<u32>, Error> {
+    let mut flags = default;
+    if wanted.is_empty() {
+        return Ok(Some(flags));
+    }
+    for k in 0..rows.len() {
+        if !steps.take(budget, 1)? {
+            return Ok(None);
+        }
+        let Some(r) = rows.get(k) else { break };
+        let (Some(kind), Some(setting), Some(enable), Some(disable)) =
+            (u16_at(r, 0), u16_at(r, 2), u32_at(r, 4), u32_at(r, 8))
+        else {
+            break;
+        };
+        let old = (kind, setting) == (LETTER_CASE, OLD_SMALL_CAPS) && asked(wanted, LOWER_CASE, SMALL_CAPS);
+        if old || asked(wanted, kind, setting) {
+            flags = flags & disable | enable;
+        }
+    }
+    Ok(Some(flags))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,103 @@
+//! 副表の形ごとの手作りの表。期待値は HarfBuzz 15.2.0 の出力（harfrust 0.12.0 も、書いてある所のほかは同じ）。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use sumie_testkit::font_gen::aat::{
+    KERN_CROSS_STREAM, KERN_VARIATION, Machine, kern, kern0, kern1, kern2, kern3, letters,
+};
+
+use super::is_apple;
+use crate::fuzzing::AatInput;
+use crate::text::aat::tests::{ALL, line, machine, shape};
+
+fn font(tables: &[(u16, Vec<u8>)]) -> sumie_testkit::font_gen::FontBuilder {
+    letters(ALL).table(b"kern", kern(tables))
+}
+
+fn pairs() -> Vec<u8> {
+    kern0(&[(1, 2, -50), (2, 3, -31), (3, 4, 7)])
+}
+
+#[test]
+fn only_version_one() {
+    assert!(is_apple(&kern(&[])));
+    assert!(!is_apple(&[0, 0, 0, 1, 0, 0]));
+    assert!(!is_apple(&[0, 1]));
+}
+
+/// 形 0：対の並び。行から離れる動きと、可変の書体の値（使わない）。
+#[test]
+fn pair_lists() {
+    assert_eq!(line(font(&[(0, pairs())]), "ABCD"), "1=0@0,0 2=1@460,0 3=2@949,0 4=3@1486,0");
+    assert_eq!(line(font(&[(KERN_CROSS_STREAM, pairs())]), "ABCD"), "1=0@0,0 2=1@510,-50 3=2@1030,-81 4=3@1560,-74");
+    assert_eq!(line(font(&[(KERN_VARIATION, pairs())]), "ABCD"), "1=0@0,0 2=1@510,0 3=2@1030,0 4=3@1560,0");
+}
+
+/// 形 2・3：行と列。
+#[test]
+fn classes_of_pairs() {
+    let two = kern2(&[(1, 1), (2, 0)], &[(2, 1), (3, 0)], &[vec![5, 6], vec![7, 8]]);
+    assert_eq!(line(font(&[(2, two)]), "ABC"), "1=0@0,0 2=1@518,0 3=2@1043,0");
+    let side = |g: u16| (0..ALL).map(|k| u8::from(k == g)).collect::<Vec<_>>();
+    let three = |all: usize| kern3(&[5, 6, 7, 8], &side(1)[..all], &side(2)[..all], &[vec![0, 1], vec![2, 3]]);
+    assert_eq!(line(font(&[(3, three(ALL.into()))]), "ABC"), "1=0@0,0 2=1@518,0 3=2@1043,0");
+    // 表の外の字形はクラス 0（CoreText も。harfrust は動かさない）：C は表の外だが、B との対が行 0・列 0 の 5 になる
+    assert_eq!(line(font(&[(3, three(3))]), "ABC"), "1=0@0,0 2=1@518,0 3=2@1043,0");
+}
+
+/// A を積み、B を積んで、値の並びを当てる機械（形 1 の値の位置は、組み立て器が続きの欄 0 番から直す）。
+fn push_and_kern() -> Machine {
+    machine(
+        6,
+        &[(1, 4), (2, 5)],
+        &[&[0, 0, 0, 0, 1, 2], &[0, 0, 0, 0, 1, 2]],
+        &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0x8000, &[0])],
+    )
+}
+
+const N: u16 = 0xffff;
+
+fn stateful(values: &[i16], flags: u16, text: &str) -> String {
+    line(font(&[(1 | flags, kern1(&push_and_kern(), values))]), text)
+}
+
+/// 形 1：積んだ字形を下ろしながら当て、奇数の値（1 を引いて使う）で終わる。
+#[test]
+fn stateful_values_pop_the_stack() {
+    assert_eq!(stateful(&[10, 21, 40], 0, "ABAB"), "1=0@20,0 2=1@540,0 1=2@1080,0 2=3@1600,0");
+    assert_eq!(stateful(&[10, 20, 30, 41], 0, "AAB"), "1=0@30,0 1=1@560,0 2=2@1080,0");
+    // 積んだ数だけの値が、副表の終わりまでに残っていなければ、何も当てない（harfrust は、ある分だけ当てる）
+    assert_eq!(stateful(&[10], 0, "AAB"), "1=0@0,0 1=1@510,0 2=2@1020,0");
+}
+
+/// 形 1 の、行から離れる動き。
+#[test]
+fn stateful_cross_stream() {
+    let cross = |values: &[i16]| stateful(values, KERN_CROSS_STREAM, "ABCAB");
+    assert_eq!(cross(&[10, 21, 40]), "1=0@0,20 2=1@510,30 3=2@1030,30 1=3@1560,50 2=4@2070,60");
+    assert_eq!(cross(&[i16::MIN, 21, 40]), "1=0@0,20 2=1@510,0 3=2@1030,0 1=3@1560,20 2=4@2070,0");
+}
+
+/// 途中で切れた表でも、落ちずに続ける。
+#[test]
+fn truncated_tables() {
+    let class = vec![0u8; ALL.into()];
+    for (form, body) in [
+        (0, pairs()),
+        (1, kern1(&push_and_kern(), &[10, 21])),
+        (2, kern2(&[(1, 1), (2, 0)], &[(2, 1), (3, 0)], &[vec![5, 6], vec![7, 8]])),
+        (3, kern3(&[5, 6], &class, &class, &[vec![0, 1]])),
+        (7, vec![0; 20]),
+    ] {
+        let table = kern(&[(form, body)]);
+        for n in 0..table.len() {
+            let font = letters(ALL).table(b"kern", table[..n].to_vec()).build();
+            shape(font, &AatInput { text: "ABCDAC", ..AatInput::default() });
+        }
+    }
+}

@@ -4698,6 +4698,193 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
 
 // K：morx・kerx
 
+/// [`aat_shape`] の入力。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AatInput<'a> {
+    pub text: &'a str,
+    pub features: &'a [([u8; 4], u32)],
+    /// 書体の `feat`（`FontSet` はまだ読まないので、呼び手が渡す。なければ、求めた feature は効かない）
+    pub feat: Option<&'a [u8]>,
+    /// `trak` に使う大きさ
+    pub point_size: Option<f64>,
+}
+
+/// [`aat_shape`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AatOutcome {
+    pub check: Check,
+    /// 組んだか（書体が読めなかったか、AAT の表が 1 つもなければ偽）
+    pub shaped: bool,
+    /// 並べ替えか挿入（M6）が要るので、組まなかったか
+    pub later: bool,
+    /// 歩数を使い切って、途中でやめたか
+    pub stopped: bool,
+    /// 使った歩数（置き換えと位置）と、組んだ字形の数
+    pub steps: u64,
+    pub glyphs: usize,
+    /// 数えた確保の山・合計・回数
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    /// 手間（字を字形に写す分を含まない）
+    pub work: u64,
+    /// 中止で止まったか
+    pub cancelled: bool,
+}
+
+/// 結合の記号（対のカーニングが飛ばす）・見えない字・1 つの字に見える並びの続きの旗。H が決めるまでの、照らしの中だけの番地。
+const AAT_MARK: u16 = 0x40;
+const AAT_INNER: u16 = 0x4000;
+
+/// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを左から右に組む（単位 K の照らしと変異の試験の口）。確かめること：字形が増えない・消した
+/// 字形が残らない・まとまりが小さい順で、入力の字を指す・手間が見積もりの式の内・歩数が持ち分の内。
+pub fn aat_shape(
+    fonts: &crate::FontSet,
+    face: usize,
+    input: &AatInput<'_>,
+    cancel: &dyn Cancel,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> AatOutcome {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, cancel);
+    let mut r = AatOutcome {
+        check: Check::Ok,
+        shaped: false,
+        later: false,
+        stopped: false,
+        steps: 0,
+        glyphs: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    let mut run = || -> Result<Check, Error> {
+        let face = u32::try_from(face).ok().and_then(|no| fonts.face(crate::font::FaceNo(no)));
+        let Some(face) = face else { return Ok(Check::Ok) };
+        run_aat(&budget, face, input, &mut r, out)
+    };
+    match run() {
+        Ok(c) => r.check = c,
+        Err(Error::Cancelled) => r.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => r.check = Check::Violation("上限がないのに、AAT の組版が誤りを返した"),
+    }
+    if r.check == Check::Ok {
+        if budget.over_released() {
+            r.check = Check::Violation("AAT の組版で、数えた量より多く返した");
+        } else if budget.max_spend() >= CANCEL_INTERVAL {
+            r.check = Check::Violation("AAT の組版の 1 回の払いが中止の間隔以上");
+        }
+    }
+    let (total, count) = budget.charged();
+    AatOutcome { counted_peak: budget.peak(), charged_total: total, charges: count, ..r }
+}
+
+fn run_aat(
+    budget: &Budget<'_>,
+    face: crate::font::basic::Face<'_>,
+    input: &AatInput<'_>,
+    r: &mut AatOutcome,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> Result<Check, Error> {
+    use crate::font::GlyphId;
+    use crate::font::sfnt::Table;
+    use crate::text::aat::{DELETED, Links, Placing, feature, finish, kern, kerx, morx, trak};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE};
+    use crate::text::steps::{Steps, glyph_limit};
+
+    let count = input.text.chars().count();
+    let chars = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars));
+    for (k, c) in input.text.chars().enumerate() {
+        budget.spend(cost::UNICODE_PROPS)?;
+        let p = crate::unicode::props(c);
+        let mark = p.category().is_mark();
+        let mut flags = if p.ignorable() { IGNORABLE } else { 0 };
+        flags |= if p.category() == crate::unicode::Category::Mn { AAT_MARK } else { 0 };
+        flags |= if mark || c == '\u{200d}' { AAT_INNER } else { 0 };
+        let id = face.glyph(budget, c)?.unwrap_or(GlyphId(0));
+        buffer.push(Glyph { id, flags, cluster: u32::try_from(k).unwrap_or(u32::MAX) })?;
+    }
+    let start = budget.work();
+    let mut steps = Steps::new(chars);
+    let whole = steps.left();
+    let glyphs = face.record().glyphs;
+    if let Some(d) = face.table(Table::Morx) {
+        r.shaped = true;
+        let wanted = feature::wanted(budget, input.features, input.feat)?;
+        match morx::substitute(d, glyphs, wanted.as_slice(), &mut buffer, &mut steps, budget)? {
+            morx::Done::All => {}
+            morx::Done::Stopped => r.stopped = true,
+            morx::Done::Later => {
+                r.later = true;
+                return Ok(Check::Ok);
+            }
+        }
+    }
+    let line = buffer.glyphs();
+    if line.len() != count {
+        return Ok(Check::Violation("AAT の置き換えで字形の数が変わった"));
+    }
+    let mut pos: MVec<'_, GlyphPos> = MVec::with_capacity(budget, line.len())?;
+    for g in line {
+        budget.spend(cost::OP_STEP)?;
+        pos.push(GlyphPos { x_advance: face.advance(g.id).unwrap_or(0).into(), ..GlyphPos::default() })?;
+    }
+    let mut placing = Placing {
+        glyphs: line,
+        pos: pos.as_mut_slice(),
+        links: Links::new(budget),
+        kern: input.features.iter().rev().find(|f| &f.0 == b"kern").is_none_or(|f| f.1 != 0),
+        skip: IGNORABLE | AAT_MARK,
+        count: glyphs,
+    };
+    let kern = face.table(Table::Kern).filter(|d| kern::is_apple(d));
+    let placed = if let Some(d) = face.table(Table::Kerx) {
+        r.shaped = true;
+        kerx::apply_kerx(d, face.table(Table::Ankr), &mut placing, &mut steps, budget)?
+    } else if let Some(d) = kern {
+        r.shaped = true;
+        kern::apply_kern(d, &mut placing, &mut steps, budget)?
+    } else {
+        true
+    };
+    r.stopped |= !placed;
+    let links = placing.links;
+    if let (Some(d), Some(_)) = (face.table(Table::Trak), face.table(Table::Stat)) {
+        r.shaped = true;
+        trak::apply(trak::tracking(d, input.point_size), AAT_INNER, line, pos.as_mut_slice(), budget)?;
+    }
+    links.settle(pos.as_mut_slice())?;
+    finish(&mut buffer, &mut pos)?;
+    let line = buffer.glyphs();
+    if line.len() != pos.len() || line.iter().any(|g| g.id == DELETED) {
+        return Ok(Check::Violation("消した字形が残ったか、位置の数が字形の数と違う"));
+    }
+    if line.iter().zip(line.iter().skip(1)).any(|(a, b)| a.cluster > b.cluster)
+        || line.last().is_some_and(|g| u64::from(g.cluster) >= chars)
+        || line.first().is_some_and(|g| g.cluster != 0)
+    {
+        return Ok(Check::Violation("AAT の置き換えで、まとまりの順が崩れたか、入力の外を指した"));
+    }
+    r.work = budget.work().saturating_sub(start);
+    r.steps = whole.saturating_sub(steps.left());
+    r.glyphs = line.len();
+    if r.work > crate::text::aat::work(chars, input.features.len() as u64) {
+        return Ok(Check::Violation("AAT の組版の手間が見積もりを超えた"));
+    }
+    for (g, p) in line.iter().zip(pos.as_slice()) {
+        out(ShapedGlyph {
+            glyph: g.id.0.into(),
+            cluster: g.cluster,
+            advance: [p.x_advance, p.y_advance],
+            offset: [p.x_offset, p.y_offset],
+        });
+    }
+    Ok(Check::Ok)
+}
+
 // V：avar・gvar
 
 // H：組版の全体（`shape_run` の中身も）
