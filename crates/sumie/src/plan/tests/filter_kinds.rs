@@ -129,16 +129,23 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
     let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
     let mut tables = 0;
     for (kind, el, ..) in KINDS {
-        for (t, m) in [
-            ("", Transform::IDENTITY),
-            ("matrix(-1.5 0 0 1.25 50 -3)", Transform { a: -1.5, b: 0.0, c: 0.0, d: 1.25, e: 50.0, f: -3.0 }),
+        // 格子は変形そのもの、局所の面は `fx_geo` の決めた座標系（計画の FE がほかの座標系で表を作れば違う値になる）
+        for (t, grid) in [
+            ("", Some(Transform::IDENTITY)),
+            ("matrix(-1.5 0 0 1.25 50 -3)", Some(Transform { a: -1.5, b: 0.0, c: 0.0, d: 1.25, e: 50.0, f: -3.0 })),
+            ("rotate(20 24 20) scale(1.5 1.25)", None),
+            ("skewX(25)", None),
         ] {
             for obb in [false, true] {
                 let name = format!("{el}・{t}・{obb}");
                 let tree = free(&doc(t, if obb { "primitiveUnits=\"objectBoundingBox\"" } else { "" }, el));
                 let plan = tree.plan(&RenderOptions::DEFAULT, &Never).unwrap();
                 let mut p = *plan.fprims.as_slice().last().unwrap();
-                let cx = filter::PrimCx::of(&p, &m, [m.a, m.d]);
+                let b = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
+                let geo = crate::plan::fx::fx_geo(&tree, 0, &crate::plan::DrawFrame::canvas(1.0), &b).unwrap();
+                let (m, ms) = grid.map_or((geo.m().unwrap(), geo.morph()), |m| (m, [m.a, m.d]));
+                assert_eq!(grid.is_some(), matches!(geo, crate::plan::fx::FxGeo::Grid { .. }), "{name}");
+                let cx = filter::PrimCx::of(&p, &m, ms);
                 let later = [filter::K_DISP, filter::K_LIGHT, filter::K_TURB].contains(&p.kind);
                 if later {
                     // 中身の外接矩形は (9, 8)〜(39, 33)、filter の領域は既定（−10%・120%）
@@ -162,7 +169,6 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
                 // 木のプリミティブの番号（`b` の次）
                 p.aux = 1;
                 assert_eq!(tree.prims.as_slice()[1].kind, kind);
-                let b = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
                 let mut out = crate::mem::MVec::with_capacity(&b, len).unwrap();
                 let w0 = b.work();
                 assert!(filter::build_table(&tree, &p, &cx, &mut out, &b).unwrap(), "{name}");
@@ -173,6 +179,26 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
         }
     }
     assert!(tables > 0);
+}
+
+/// 領域の右下があふれて ∞ になる filter（`width="1e308"` の objectBoundingBox）でも、[`filter::PrimCx`] の値は f32 に丸めて有限。
+#[test]
+fn frames_of_overflowing_regions_are_finite() {
+    for (kind, el, ..) in KINDS {
+        let plan =
+            free(&doc("", "width=\"1e308\" height=\"1e308\"", el)).plan(&RenderOptions::DEFAULT, &Never).unwrap();
+        let p = plan.fprims.as_slice().last().unwrap();
+        if ![tf::P_DISPLACEMENT, tf::P_DIFFUSE, tf::P_SPECULAR, tf::P_TURBULENCE].contains(&kind) {
+            continue;
+        }
+        assert_eq!(p.color[2], f64::INFINITY, "{el}：試験の形があふれていない");
+        let cx = filter::PrimCx::of(p, &Transform::IDENTITY, [1.0; 2]);
+        // あふれた領域を既定にした部分領域は空（None）
+        let (r, s) = (cx.region, cx.sub.unwrap_or([0.0; 4]));
+        for v in [cx.unit, r, s, [r[2] - r[0], r[3] - r[1], s[2] - s[0], s[3] - s[1]]].concat() {
+            assert!((v as f32).is_finite(), "{el}：{cx:?}");
+        }
+    }
 }
 
 /// どの種類も、見積もりの内で計画して描け、範囲の描画が全体の切り出しと同じ（格子・反転と拡大・局所の面、primitiveUnits の両方、

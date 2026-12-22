@@ -82,7 +82,7 @@ pub(super) enum FxGeo {
 
 impl FxGeo {
     /// 幾何の変形（描かないなら None）。
-    fn m(&self) -> Option<Transform> {
+    pub(super) fn m(&self) -> Option<Transform> {
         match self {
             FxGeo::Grid { m, .. } => Some(*m),
             FxGeo::Local { d, .. } => Some(*d),
@@ -91,7 +91,7 @@ impl FxGeo {
     }
 
     /// feMorphology の半径に掛ける倍率（軸ごと。[`filter::geometry`]）。
-    fn morph(&self) -> [f64; 2] {
+    pub(super) fn morph(&self) -> [f64; 2] {
         match self {
             FxGeo::Grid { ms: [x, y], .. } | FxGeo::Local { ms: [x, y], .. } => [f64::from(*x), f64::from(*y)],
             FxGeo::Skip => [0.0, 0.0],

@@ -714,7 +714,7 @@ fn align_frac(i: u8) -> (f64, f64) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PrimCx {
     /// 利用者の座標 → プリミティブの座標系の画素（格子なら描く座標系、局所の面なら局所の画素。線形の部分は a・d だけで、0 でない
-    /// 有限の数。反転なら負）
+    /// 有限の数。反転なら負）。`m` と `ms` は頭打ちしない：f32 に丸めると 0 や ∞ になりうるので、表を作る側が確かめる
     pub(crate) m: Transform,
     /// 軸ごとの倍率の大きさ（[`morph_scale`] の Chrome の f32 の値を f64 で持つ。格子は `m` の拡大なので負にもなる）
     pub(crate) ms: [f64; 2],
@@ -742,7 +742,9 @@ impl PrimCx {
 pub(crate) const TABLE_VOID: u32 = conv::CONV_VOID;
 
 /// プリミティブ `p`（幾何が決めたもの）が計画の表 `fkernels` に持つ f32 の数（持たないものは 0）。見積もりと計画が同じ式で
-/// 数え、描く段がこの数だけ切り出す：表を作れたなら**ちょうど**この数を積む（[`build_table`]）。
+/// 数え、描く段がこの数だけ切り出す：表を作れたなら**ちょうど**この数を積む（[`build_table`]）。幾何が決めた形だけで決め、
+/// [`PlanPrim::aux`]（計画の FE が表の中の位置に置き換える）と、[`zones`] が決める値（区域・枠・`flat`：見積もりの中身の箱は計画
+/// より広いことがある）には依らない。
 pub(crate) fn table_len(p: &PlanPrim) -> u64 {
     match p.kind {
         K_CONV => u64::from(p.d[0]).saturating_mul(u64::from(p.d[1])).saturating_add(conv::CONV_HEAD as u64),
