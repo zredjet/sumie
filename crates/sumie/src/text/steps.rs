@@ -8,7 +8,7 @@
 //! 区切りの始めの仕事（lookup を集める・可変の条件・副表に入る）も数える（H）。覚えに当たって仕事をしなかったときも、同じだけ
 //! 引く（[`Steps::take_remembered`]）：引き方が変わると、前に同じ書体の文があったかどうかで字形が変わる。
 
-use crate::budget::Budget;
+use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
@@ -34,13 +34,20 @@ impl Steps {
         Steps { left: chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE), out: false }
     }
 
-    /// `n` 歩を引いて、その手間を払う（`n` は `CANCEL_INTERVAL` ÷ 1 歩の手間より小さく。長い仕事は塊に分ける）。残りが足りなければ
-    /// 使い切ったことにして偽を返し、あとはいつも偽：呼び手はそれ以上当てはめずに続ける。
+    /// `n` 歩を引いて、その手間を塊に分けて払う（長い仕事の途中で中止を見るには、仕事の側を分けて何度も呼ぶ）。残りが足りなければ、
+    /// 何も払わずに偽を返し、あとはいつも偽：呼び手は当てはめるループをそこでやめ（払わずに回し続けない）、今の字形のまま次の段へ
+    /// 進む。
     pub(crate) fn take(&mut self, budget: &Budget<'_>, n: u64) -> Result<bool, Error> {
         if !self.take_remembered(n) {
             return Ok(false);
         }
-        budget.spend(cost::SHAPE_STEP.saturating_mul(n))?;
+        let most = chunk_len(cost::SHAPE_STEP) as u64;
+        let mut rest = n;
+        while rest > 0 {
+            let k = rest.min(most);
+            budget.spend(cost::SHAPE_STEP.saturating_mul(k))?;
+            rest = rest.saturating_sub(k);
+        }
         Ok(true)
     }
 

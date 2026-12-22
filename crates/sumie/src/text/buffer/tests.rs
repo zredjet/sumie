@@ -92,6 +92,26 @@ fn growth_is_capped() {
     assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap() && g.capped());
 }
 
+/// 挿入：今の字形とその旗は変えず、書いた側に足す。頭打ちは置き換えと同じ。
+#[test]
+fn adds_new_glyphs_beside_the_current() {
+    let b = budget();
+    let mut g = GlyphBuffer::new(&b, 5);
+    for i in 0..2 {
+        g.push(Glyph { id: GlyphId(10 + i), flags: IGNORABLE, cluster: u32::from(i) }).unwrap();
+    }
+    // 1 つ目の前に 1 つ、後ろに 2 つ
+    assert!(g.add_new(&[GlyphId(1)], 0).unwrap());
+    g.keep(1).unwrap();
+    assert!(g.add_new(&[GlyphId(2), GlyphId(3)], 0).unwrap());
+    assert_eq!((g.rest(), g.written(), g.capped()), (1, 4, false));
+    assert!(!g.add_new(&[GlyphId(4)], 0).unwrap() && g.capped());
+    assert!(g.add_new(&[], 0).unwrap());
+    g.rewind().unwrap();
+    assert_eq!(ids(&g), [(1, 0), (10, 0), (2, 0), (3, 0), (11, 1)]);
+    assert_eq!(g.glyphs().iter().map(|g| g.flags).collect::<Vec<_>>(), [0, IGNORABLE, 0, 0, IGNORABLE]);
+}
+
 /// 文脈の lookup の形：先へ進んで増やしてから、増やす前の位置へ戻る。
 #[test]
 fn goes_back_past_the_room() {

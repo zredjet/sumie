@@ -12,7 +12,7 @@ fn quota_runs_out_once() {
     let mut s = Steps::new(0);
     assert!(s.take(&b, STEPS_BASE - 2).unwrap());
     assert_eq!(b.work(), cost::SHAPE_STEP * (STEPS_BASE - 2));
-    assert!(!s.exhausted());
+    assert!(!s.exhausted() && b.max_spend() < crate::budget::CANCEL_INTERVAL);
     // 残り 2 に 3 歩：引けない。残りも捨てる（あとの小さな仕事だけが当たることはない）
     assert!(!s.take(&b, 3).unwrap());
     assert!(s.exhausted() && !s.take(&b, 1).unwrap() && !s.take_remembered(0));

@@ -101,8 +101,8 @@ impl<'b> GlyphBuffer<'b> {
     }
 
     /// 次の `n` 個（1 以上）を `with` に置き換えて書く。もとの字はいちばん小さいもの（同じ字に当たる前後の字形まで広げるのは
-    /// O・K）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・H が
-    /// harfrust の出力と照らして確かめる）。`with` が空なら消す。
+    /// O・K）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・K・H
+    /// が harfrust の出力と照らして確かめる。AAT で旗を残す決めになれば、K が [`GlyphBuffer::ahead_mut`] で番号だけを書き換える）。`with` が空なら消す。
     ///
     /// 残りが足りないか、字形を増やす置き換えが頭打ちに当たれば、何もせずに偽（後ろの方は [`GlyphBuffer::capped`] で見分ける）。
     /// 1 度当たったら、あとで減っても増やす置き換えはしない（歩数を使い切ったときと同じく、そこで終わり）。
@@ -129,6 +129,23 @@ impl<'b> GlyphBuffer<'b> {
             self.output.push(Glyph { id, flags, cluster })?;
         }
         self.at = to;
+        Ok(true)
+    }
+
+    /// 書いたものの後ろに、新しい字形を足す（読む側は動かさない。AAT の挿入。今の字形の後ろなら、先に [`GlyphBuffer::keep`] で
+    /// 1 つ写す）。もとの字は `cluster`、旗は立てない。頭打ちに当たれば、何もせずに偽（[`GlyphBuffer::replace`] と同じ決め）。
+    pub(crate) fn add_new(&mut self, with: &[GlyphId], cluster: u32) -> Result<bool, Error> {
+        if with.is_empty() {
+            return Ok(true);
+        }
+        let total = self.written().saturating_add(self.rest()).saturating_add(with.len());
+        if self.capped || total > self.limit {
+            self.capped = true;
+            return Ok(false);
+        }
+        for &id in with {
+            self.output.push(Glyph { id, flags: 0, cluster })?;
+        }
         Ok(true)
     }
 
