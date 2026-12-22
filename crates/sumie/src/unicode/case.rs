@@ -1,6 +1,7 @@
 //! 大文字への写し（Uppercase_Mapping：UnicodeData.txt の 1 → 1 と、SpecialCasing.txt の条件のない 1 → 多）。小型の大文字の合成
-//! （FR-TX-17。H）が使う。言語で変わるのはトルコ語とアゼルバイジャン語の `i` → `İ` だけを持つ（リトアニア語の、点を消す行と、
-//! ギリシャ語でアクセントを落とす慣習（Unicode のデータにない）は持たない）。
+//! （FR-TX-17。H）が使う。言語で変わるのはトルコ語とアゼルバイジャン語の `i` → `İ` だけを持つ。リトアニア語の、点を消す行は持たない
+//! （Chrome でも言語なしと同じ）。ギリシャ語（`el`）は、Chrome がアクセントを落とす。前後の字で決まる写しで Unicode のデータになく、この口では
+//! 表せない（持つかは H が決める）。
 
 use super::{UPPER, UPPER_MANY, find_packed, props, tables, unpack};
 use crate::mem::lower_bound;
@@ -51,9 +52,9 @@ impl Upper {
     }
 }
 
-/// `c` を大文字にする（写しがなければその字のまま）。**正準の順に並べたあとの字に使う**：下付きのイオタ（U+0345）は大文字で
-/// ふつうの字（Ι）になるので、後ろに結合の記号が残っていると、その記号の付く相手が変わる（SpecialCasing.txt の注意）。並べれば
-/// U+0345 はいつも終わりに来る（クラス 240 は最大）。（手間は [`crate::cost::UNICODE_UPPER`] を呼び手が払う）。
+/// `c` を大文字にする（写しがなければその字のまま）。文字列には、**並べ替えも正規化もしない元の並びのまま** 1 字ずつ使う（Chrome と
+/// 同じ）。下付きのイオタ（U+0345 と、それを含む U+1F80 など）は大文字でふつうの字（Ι）になるので、後ろに結合の記号があれば、その記号は
+/// Ι に付く。手間は [`crate::cost::UNICODE_UPPER`] を呼び手が払う。
 pub(crate) fn upper(c: char, lang: CaseLang) -> Upper {
     if lang == CaseLang::Turkic
         && let Some(u) = one_to_one(&tables::UPPER_TURKIC, c)

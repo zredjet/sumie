@@ -70,6 +70,11 @@ const BREAKS: [&str; 14] = [
 ];
 /// 子音のつながりの属性の名前（`unicode::Conjunct` と同じ順）。
 const CONJUNCTS: [&str; 4] = ["None", "Consonant", "Extend", "Linker"];
+/// 双方向の種類（Bidi_Class）の名前の全部（UAX #44。知らない値は誤りにする）。
+const BIDI_CLASSES: [&str; 23] = [
+    "AL", "AN", "B", "BN", "CS", "EN", "ES", "ET", "FSI", "L", "LRE", "LRI", "LRO", "NSM", "ON", "PDF", "PDI", "R",
+    "RLE", "RLI", "RLO", "S", "WS",
+];
 /// 双方向の並べ替えが要る字の種類（`unicode::Props::rtl` の説明）。
 const RTL_CLASSES: [&str; 6] = ["R", "AL", "AN", "RLE", "RLO", "RLI"];
 
@@ -545,6 +550,7 @@ fn bidi_data(src: &Sources, listed: &[Option<String>]) -> Result<Vec<bool>, Stri
     let mut seen = vec![false; CODES];
     for (line, f) in src.rows(name) {
         let [range, v] = f[..] else { return line.bad("欄の数") };
+        line.index(&BIDI_CLASSES, v)?;
         fill(line, &mut class, &mut seen, line.range(range)?, v)?;
     }
     for (c, (got, want)) in class.iter().zip(listed).enumerate() {

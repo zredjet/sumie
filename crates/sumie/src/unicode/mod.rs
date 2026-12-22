@@ -19,7 +19,7 @@ mod tables;
 use crate::mem::{Plain, lower_bound};
 
 /// 字のまとまり（UAX #29 の拡張書記素クラスタ）：文の中の字（符号位置）の番号の範囲（`start` から `end` の前
-/// まで）。まとまりの間で書体を替えず（F）、位置と `letter-spacing` もまとまりごとに割り当てる（L）。U が区切り、F・H・L が使う。
+/// まで）。1 つのまとまりの中では書体を替えず（F）、位置と `letter-spacing` もまとまりごとに割り当てる（L）。U が区切り、F・H・L が使う。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cluster {

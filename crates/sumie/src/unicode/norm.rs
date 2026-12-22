@@ -112,7 +112,8 @@ pub(crate) fn compose(a: char, b: char) -> Option<char> {
 pub(crate) const SHORT_RUN: usize = 8;
 
 /// 結合の記号を正準の順に並べる：結合のクラス `ccc` が 0 でないものが続く並びごとに、クラスの小さい順に安定に並べ替える
-/// （0 の字は動かさない）。手間は [`cost::unicode_order`] の内で、塊ごとに払う。
+/// （0 の字は動かさない）。手間は [`cost::unicode_order`] の内で、塊ごとに払う。`ccc` は 1 個につき 8 回まで（併合では段の数の 2 倍ほど）呼び、その分は
+/// 払わない：覚えてある値を読むだけにする（表を引かない）。`T` は字と番号ほどの小さい型にする。
 pub(crate) fn canonical_order<T: Plain>(budget: &Budget<'_>, s: &mut [T], ccc: impl Fn(&T) -> u8) -> Result<(), Error> {
     let chunk = chunk_len(cost::UNICODE_ORDER);
     let mut at = 0usize;

@@ -17,7 +17,7 @@ use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
 use super::{Break, Category, Cluster, Conjunct, MAX_SCRIPTS, Script, describe, props};
 use crate::Never;
-use crate::budget::Budget;
+use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::{Error, Stage};
 use crate::mem::{MVec, Plain};
@@ -275,6 +275,22 @@ fn canonical_order_is_stable_within_runs() {
     }
 }
 
+/// 手間を払う塊の境の前後で、逆順が 1 か所だけの並びも並べる（塊をまたいでも、前の字のクラスを覚えている）。
+#[test]
+fn canonical_order_across_chunks() {
+    let chunk = chunk_len(cost::UNICODE_ORDER);
+    for at in [chunk - 1, chunk, chunk + 1, 2 * chunk] {
+        for n in [at + 1, at + 5] {
+            let mut v: Vec<Marked> = (0..n).map(|i| Marked { ccc: 230, id: i as u32 }).collect();
+            v[at].ccc = 220;
+            let mut want = v.clone();
+            want.sort_by_key(|m| m.ccc);
+            canonical_order(&budget(), &mut v, |m| m.ccc).unwrap();
+            assert_eq!(v, want, "{at} 番目だけが逆順の {n} 個");
+        }
+    }
+}
+
 /// 長い並びも 2 乗にならない：クラスを見る回数は、比べる手間を払った分の内（払わずに回る差し込みを、長い並びに使わない）。
 #[test]
 fn canonical_order_does_not_go_quadratic() {
@@ -353,6 +369,10 @@ fn uppercase() {
     assert_eq!(root('\u{131}'), ['I']);
     assert_eq!(root('\u{10d0}'), ['\u{1c90}']); // グルジア文字
     assert_eq!(root('\u{3c2}'), ['\u{3a3}']);
+    // 元の並びのまま 1 字ずつ：イオタの後ろの記号は、大文字の Ι に付く（Chrome と同じ）
+    let each = |text: &str| text.chars().flat_map(root).collect::<String>();
+    assert_eq!(each("\u{1f80}\u{304}"), "\u{1f08}\u{399}\u{304}");
+    assert_eq!(each("\u{3b1}\u{345}\u{301}"), "\u{391}\u{399}\u{301}");
     let turkic = |c: char| upper(c, CaseLang::Turkic).as_slice().to_vec();
     assert_eq!(turkic('i'), ['\u{130}']);
     assert_eq!(turkic('\u{131}'), ['I']);
