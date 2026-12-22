@@ -2472,7 +2472,7 @@ pub struct ShapedGlyph {
 }
 
 /// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。その方式が
-/// まだ組めなければ `false`（中身は、方式ごとに単位 O・K・H が足す）。
+/// まだ組めない・組版の頭打ちに当たった・確かめに反したなら `false`（中身は、方式ごとに単位 O・K・H が足す）。
 pub fn shape_run(
     fonts: &crate::FontSet,
     face: usize,
@@ -2482,8 +2482,8 @@ pub fn shape_run(
     match input.method {
         // O
         ShapeMethod::OpenType => {
-            ot_shape_run(fonts, face, input, out);
-            Ok(true)
+            let seen = ot_shape_run(fonts, face, input, out);
+            Ok(seen.check == Check::Ok && !(seen.complex || seen.exhausted || seen.capped || seen.limited))
         }
         // K
         ShapeMethod::Aat => {
@@ -4999,7 +4999,12 @@ fn ot_run<'b>(
 
 /// [`shape_run`] の OpenType の枝。文字の種類と言語の写し・既定の feature は、H の組版ができるまでの仮のもの（照らしの入力の字だけ）。
 /// ハングルの `calt` は、照らしの相手の harfrust に合わせて切る（本家の HarfBuzz 15.2.0 と Chrome 159 は切らない。H は切らない）。
-fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out: &mut dyn FnMut(ShapedGlyph)) {
+fn ot_shape_run(
+    fonts: &crate::FontSet,
+    face: usize,
+    input: &ShapeInput<'_>,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> OtOutcome {
     use crate::unicode::{Script, props};
     let mut scripts = input.text.chars().map(|c| props(c).script());
     let own = scripts.find(|s| ![Script::COMMON, Script::INHERITED, Script::UNKNOWN].contains(s));
@@ -5049,7 +5054,7 @@ fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out
         join_marks: true,
         hide: true,
     };
-    ot_shape(fonts, face, &ask, &Never, out);
+    ot_shape(fonts, face, &ask, &Never, out)
 }
 
 // K：morx・kerx

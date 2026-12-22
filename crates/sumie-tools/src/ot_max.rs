@@ -1,10 +1,11 @@
 //! `ot-max`：OpenType の組版が実際の書体で使う量（1 字あたりの歩数・計画の歩数・字形の伸び・時間）の最大を測る。版に入る頭打ち
 //! （`text::steps` の持ち分・`text::ot` の `MAX_PLAN_STEPS`）の余裕を見るための道具（M5 の単位 O）。
 //!
-//! `ot-max [--fonts system|<dir>] [--filter <ファイル名の一部>] [--jobs N] [--top N]`
+//! `ot-max [--fonts system|<dir>] [--filter <ファイル名の一部>] [--jobs N] [--top N]`（フォルダは中のフォルダまで見る）
 //!
-//! 書体の cmap にある字を 128 字ずつの区画に分け、多くて 16 の区画から種つきの乱数で 200 字と 8 字の並びを作り、表にある文字の種類の
-//! それぞれで、いつも当てる feature だけと、表にある feature 全部で組む。正規化も並べ替えもしないので、字形は本番と違う（測るのは量
+//! 書体の cmap にある字を 128 字ずつの区画に分け、多くて 16 の区画から種つきの乱数で 200 字と 8 字の並びを作り、ASCII の記号と字の
+//! 200 回のくり返し（プログラム用の書体は、乱数の並びより、`=` や `<` の長い並びの方が多く使う）も足して、表にある文字の種類の
+//! それぞれで、いつも当てる feature だけと、表にある feature 全部で組む。可変の書体は、既定の座標と、どの軸も端の座標で組む。正規化も並べ替えもしないので、字形は本番と違う（測るのは量
 //! だけ）。8 字の方は、持ち分の決まった分が大きいので、頭打ちに当たらずに 1 字あたりの量が出る。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +67,19 @@ fn one(file: &Path, bytes: &Arc<Vec<u8>>, index: u32, top: &mut Top) -> Result<(
             texts.push((0..n).filter_map(|_| rng.pick(block)).collect());
         }
     }
+    // 同じ記号・記号の組・字の組のくり返し
+    let has = |s: &&&str| s.chars().all(|c| font.charmap().map(c).is_some());
+    const RUNS: [&str; 42] = [
+        "=", "<", ">", "-", "!", "|", "/", "*", "+", "&", "#", ":", ".", "_", "~", "?", "%", "^", ";", "0", "w", "f",
+        "a", "<!", "<=", "=>", "->", "<-", "|>", "<|", "==", "!=", "::", "/*", "</", "0x", "fi", "AV", "1/2", "=<",
+        "~-", "#{",
+    ];
+    texts.extend(RUNS.iter().filter(has).map(|s| s.chars().cycle().take(200).collect::<String>()));
+    let axes = font.axes().len();
+    let mut places: Vec<Vec<i16>> = vec![Vec::new()];
+    if axes > 0 {
+        places.extend([1 << 14, -(1 << 14), 5000].map(|c| vec![c; axes]));
+    }
     let name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let sets: [(&str, Vec<_>); 2] = [
         ("既定", DEFAULT.iter().map(|t| (**t, 1, 0, false)).collect()),
@@ -73,14 +87,14 @@ fn one(file: &Path, bytes: &Arc<Vec<u8>>, index: u32, top: &mut Top) -> Result<(
     ];
     for script in &scripts {
         for (set, features) in &sets {
-            for text in &texts {
+            for (text, coords) in texts.iter().flat_map(|t| places.iter().map(move |c| (t, c))) {
                 let input = OtInput {
                     text,
                     scripts: &[*script],
                     langs: &[],
                     features,
                     ranges: &[],
-                    coords: &[],
+                    coords,
                     join_marks: true,
                     hide: true,
                 };
@@ -90,7 +104,11 @@ fn one(file: &Path, bytes: &Arc<Vec<u8>>, index: u32, top: &mut Top) -> Result<(
                 };
                 let (out, first) = run();
                 let chars = out.chars as f64;
-                let what = format!("{name}#{index} {} {:?}…", String::from_utf8_lossy(script), text.chars().next());
+                let what = format!(
+                    "{name}#{index} {} {:?}… {coords:?}",
+                    String::from_utf8_lossy(script),
+                    text.chars().take(2).collect::<String>()
+                );
                 let mut put = |key: &'static str, v: f64| {
                     let list = top.entry(key).or_default();
                     // 書体ごとに 1 番大きいものだけ
@@ -109,6 +127,7 @@ fn one(file: &Path, bytes: &Arc<Vec<u8>>, index: u32, top: &mut Top) -> Result<(
                     put(if default { "8 字の 1 字あたり・既定" } else { "8 字の 1 字あたり・全部" }, own);
                 } else {
                     let own = out.steps as f64 / quota;
+                    put("200 字の、1 字あたりの歩数", out.steps as f64 / chars);
                     // 3 回の最小（ほかの仕事に割り込まれた分を除く）
                     let time = (0..2).map(|_| run().1).fold(first, u128::min);
                     put("200 字の、手間 1 単位あたりの時間（ns）", time as f64 / out.work as f64);
@@ -140,10 +159,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         d => return Err(format!("--fonts は system かフォルダ（{d} がない）")),
     };
     let filter = arg(args, "--filter").unwrap_or("");
-    let files: Vec<PathBuf> = font_files(&dirs)
-        .into_iter()
-        .filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().contains(filter)))
-        .collect();
+    let mut all = font_files(&dirs);
+    if let [dir] = dirs.as_slice() {
+        all.clear();
+        crate::check_fonts::font_files(dir, &mut all)?;
+    }
+    let files: Vec<PathBuf> =
+        all.into_iter().filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().contains(filter))).collect();
     let threads = num_arg::<usize>(args, "--jobs", 4)?.max(1);
     let shown = num_arg::<usize>(args, "--top", 5)?;
     let (next, all) = (AtomicUsize::new(0), Mutex::new((0usize, Top::new())));

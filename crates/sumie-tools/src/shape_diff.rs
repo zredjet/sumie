@@ -225,7 +225,7 @@ impl Engine for Sumie {
             });
             match shaped {
                 Ok(true) => Ok(out),
-                Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めない", self.method)),
+                Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めないか、組版の頭打ちに当たった", self.method)),
                 Err(e) => Err(format!("sumie の組版：{e:?}")),
             }
         };

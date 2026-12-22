@@ -15,7 +15,7 @@ use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use crate::corpus::{arg, check_args, num_arg, workspace_root};
 
 /// フォルダの下のフォントのファイル（道の順）。
-fn font_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+pub fn font_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}：{e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
