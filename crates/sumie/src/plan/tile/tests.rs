@@ -237,6 +237,29 @@ fn windows_are_single_rectangles() {
     ] {
         assert_eq!(at(x0, x1), [want[0], want[1], 11, 10], "{x0}..{x1}");
     }
+    // 格子の座標が 2⁵² 未満なら使う区間のまま（途中の項が大きくても、打ち消し合えばよい）、以上なら全体。どちらも 40 の倍数の所
+    let far = |x0: i64, e: f64| {
+        window_of(&PixelBox { x0, y0: 12, x1: x0 + 19, y1: 20 }, &Transform { e, ..Transform::IDENTITY }, 40, 40)
+    };
+    let k = 40.0 * (1u64 << 46) as f64;
+    for (x0, e, want) in [
+        (1, k, [0, 21]),
+        (1, -k, [0, 21]),
+        (1 + (40 << 47), -2.0 * k, [0, 21]),
+        (1, 2.0 * k, [0, 40]),
+        (1, -2.0 * k, [0, 40]),
+        (1, 1e300, [0, 40]),
+    ] {
+        assert_eq!(far(x0, e), [want[0], want[1], 11, 10], "{x0}・{e}");
+    }
+    // 積があふれて ∞・NaN になる角がある（全体に倒す）
+    for (a, c) in [(f64::MAX, 0.0), (f64::MAX, f64::MIN), (f64::MIN, f64::MAX)] {
+        for (x0, y0) in [(0, 0), (1, 1), (2, 2), (-3, 5)] {
+            let inv = Transform { a, c, ..Transform::IDENTITY };
+            let win = window_of(&PixelBox { x0, y0, x1: x0 + 3, y1: y0 + 3 }, &inv, 40, 40);
+            assert_eq!([win[0], win[1]], [0, 40], "{a}・{c}・({x0}, {y0})");
+        }
+    }
     let mut r = sumie_testkit::chacha::ChaCha::from_u64(217);
     let mut part = 0;
     for i in 0..200_000 {

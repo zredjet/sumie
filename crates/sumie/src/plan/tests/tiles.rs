@@ -183,6 +183,35 @@ fn another_use_does_not_change_the_pixels() {
     assert_eq!(painted, 4 * 72, "塗られた画素");
 }
 
+/// 遠い原点の pattern も、使う区間が格子の端をまたがなければ、窓はその区間だけ（格子の座標が 2⁵² 未満のとき）：巨大な格子の縞
+/// 1 枚と、2048² の格子の 70 枚を、既定の上限で描ける（S4 の 4 回目のレビュー：しきいが低すぎて、描けていた文書を断った）。
+#[test]
+fn far_tiles_keep_their_window() {
+    let stripe = "<pattern id=\"p\" x=\"-562949947000000\" width=\"13000000\" height=\".1\" patternUnits=\"userSpaceOnUse\"><rect width=\"13000000\" height=\".1\" fill=\"#08f\"/></pattern><rect x=\"10\" y=\"2\" width=\"20\" height=\"3\" fill=\"url(#p)\"/>";
+    let many = |at: i64| {
+        let one = |i: i64| {
+            format!(
+                "<pattern id=\"p{i}\" x=\"{at}\" y=\"{at}\" width=\"2048\" height=\"2048\" patternUnits=\"userSpaceOnUse\"><rect width=\"2048\" height=\"2048\" fill=\"#08f\"/></pattern><rect x=\"{}\" y=\"{}\" width=\"9\" height=\"9\" fill=\"url(#p{i})\"/>",
+                i % 10 * 10,
+                i / 10 * 10
+            )
+        };
+        (0..70).map(one).collect::<String>()
+    };
+    // 端から 1,000 画素の所を使う（2048 の倍数 − 1000）
+    let (near, far) = (many(-1000), many(-(1i64 << 49) - 1000));
+    for (name, body, painted) in [("縞", stripe, 60), ("近い 70 枚", &near, 70 * 81), ("遠い 70 枚", &far, 70 * 81)]
+    {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">{body}</svg>");
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let e = d.build(&crate::Resources::NONE, &Never).unwrap().estimate(&RenderOptions::DEFAULT, &Never);
+        let e = e.unwrap_or_else(|e| panic!("{name}：{e:?}"));
+        assert!(e.plan.peak_bytes < 1 << 20, "{name}：計画の山 {}", e.plan.peak_bytes);
+        let (px, _, _) = super::filter_image::draw(&src);
+        assert_eq!(px.chunks(4).filter(|p| p[3] != 0).count(), painted, "{name}");
+    }
+}
+
 /// 図形いっぱいの pattern（窓が格子の全体）を既定の上限で描ける：写真 1 枚ずつの pattern を 8 枚（1440 × 900 を 2 倍で。
 /// S4 の 2 回目のレビューの重大）と、辺の多い図 1 枚の pattern（中身を 4 度と数えると、辺の分で上限を超える）。
 #[test]
