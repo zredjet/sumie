@@ -3196,6 +3196,23 @@ fn run_font_set<'b>(
         for i in 0..naive_name_count(file, r.index) {
             has_family = has_family || naive_name(file, r.index, i, &mut name)? == Some(16);
         }
+        // まとめる家の名前：英語の家の名前の最初、なければ家の名前の最初
+        let mut main: Option<(u64, bool)> = None;
+        for i in 0..naive_name_count(file, r.index) {
+            let id = naive_name(file, r.index, i, &mut name)?;
+            if id == Some(if has_family { 16 } else { 1 }) {
+                let english = naive_english(file, r.index, i);
+                main = main.filter(|m| m.1 || !english).or(Some((i, english)));
+            }
+        }
+        name.clear();
+        if let Some((i, _)) = main {
+            naive_name(file, r.index, i, &mut name)?;
+        }
+        let row = usize::try_from(r.family).ok().and_then(|n| set.names().nth(n));
+        if row.map(|(kind, name, _)| (kind, name)) != main.map(|_| (NameKind::Family, name.as_slice())) {
+            return Ok(Check::Violation("まとめる家の名前が、読み直したものと違う"));
+        }
         for i in 0..naive_name_count(file, r.index) {
             let kind = match naive_name(file, r.index, i, &mut name)? {
                 Some(16) => NameKind::Family,
@@ -3269,6 +3286,14 @@ fn naive_name_count(file: &[u8], index: u32) -> u64 {
     let Some((lo, hi)) = naive_table(file, index, b"name") else { return 0 };
     let claimed = naive_num(file, hi, lo.saturating_add(2), 2).unwrap_or(0);
     claimed.min(hi.saturating_sub(lo.saturating_add(6)) / 12)
+}
+
+/// `name` の `i` 番目の記録が英語か。
+fn naive_english(file: &[u8], index: u32, i: u64) -> bool {
+    let Some((lo, hi)) = naive_table(file, index, b"name") else { return false };
+    let row = lo.saturating_add(6).saturating_add(i.saturating_mul(12));
+    let n = |k: u64| naive_num(file, hi, row.saturating_add(k), 2);
+    matches!((n(0), n(4)), (Some(3), Some(0x409)) | (Some(0 | 1), Some(0)))
 }
 
 /// `name` の `i` 番目の記録の文字を、小文字の UTF-8 で `out` に書く。使わない ID か読めない名前なら `None`。

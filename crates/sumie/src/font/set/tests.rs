@@ -19,6 +19,7 @@ use sumie_testkit::font_gen::{
 use super::*;
 use crate::cancel::Never;
 use crate::font::GlyphId;
+use crate::font::basic::MAX_FILE_STEPS;
 
 fn font() -> FontBuilder {
     FontBuilder::new(1000, &[(500, 0), (600, 1)])
@@ -409,18 +410,22 @@ fn file_caps() {
     assert_eq!((s.faces().len(), reasons(&s)), (6, vec![SkipReason::TooComplex; 3]));
 }
 
-/// 重なった区切りの爆弾を 256 書体並べた TTC：手間はファイルごとの頭打ちに収まり、ほかのファイルは登録される。
+/// 重なった区切りの爆弾を並べた TTC：歩数のファイルごとの頭打ちに当たった所から後ろの書体だけを飛ばす。歩数は次のファイルに持ち越さず、
+/// 手間はファイルごとの頭打ちに収まる。
 #[test]
 fn a_bomb_does_not_refuse_the_set() {
-    let bomb = named_font("Bomb", "Regular", 400).table(b"cmap", cmap4_bomb(2000));
-    let mut file = collection(&vec![bomb; 8]);
-    // 9 番目から後ろは、書体ごとに少しずつ違う位置の cmap を指す（共有させない）代わりに、同じ書体を並べる
-    file.extend([0; 4]);
+    // 1 書体の歩数は、65,536 字 ＋ 区切り 2 × 100 と、記録の数
+    let bomb = named_font("Bomb", "Regular", 400).table(b"cmap", cmap4_bomb(100));
+    let fit = usize::try_from(MAX_FILE_STEPS / (65_536 + 200)).unwrap();
+    let file = collection(&vec![bomb; fit + 9]);
     let b = budget();
     let good = named_font("Good", "Regular", 400).build();
-    let s = FontSet::register(&b, &sources(&[file, good]), 4096).unwrap();
-    assert_eq!(named(&s, NameKind::Family, "good").len(), 1);
-    assert!(b.work() < 1 << 24, "{}", b.work());
+    let s = FontSet::register(&b, &sources(&[file.clone(), good, file]), 4096).unwrap();
+    assert_eq!(named(&s, NameKind::Family, "good"), [u32::try_from(fit).unwrap()]);
+    assert_eq!((named(&s, NameKind::Family, "bomb").len(), s.report().skipped().len()), (2 * fit, 18));
+    assert!(s.report().skipped().all(|x| x.reason == SkipReason::TooComplex && x.index >= Some(15)));
+    let most = 2 * u64::from(MAX_FILE_STEPS) * cost::INDEX_STEP;
+    assert!(b.work() > most * 9 / 10 && b.work() < most * 11 / 10, "{}", b.work());
     assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
 }
 
