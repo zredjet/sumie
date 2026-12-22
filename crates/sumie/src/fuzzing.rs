@@ -4119,8 +4119,9 @@ struct NaiveFonts<'a, 'b> {
     set: &'a crate::FontSet,
     weight: f64,
     stretch: f64,
-    /// 傾きの向き（右が 1、左が -1、立体が 0）
+    /// 傾きの向き（右が 1、左が -1、立体が 0）と、`italic` か
     lean: i8,
+    italic: bool,
     /// 探す組：書体の番号の並びと、`font-family` の組の数・代わりの並びの組の終わり
     faces: MVec<'b, u32>,
     ends: MVec<'b, u32>,
@@ -4149,6 +4150,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             weight: q.weight,
             stretch: q.stretch,
             lean,
+            italic: matches!(q.slope, FontSlope::Italic),
             faces: MVec::new(budget),
             ends: MVec::new(budget),
             own: 0,
@@ -4254,23 +4256,27 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         };
         let sloped = m.sloped && m.exception != Exception::NotSloped;
         let axis = match self.lean {
-            1 => m.axis(A::Slant).is_some_and(|r| r.min < 0) || m.axis(A::Italic).is_some_and(|r| r.max > 0),
+            // `ital` の軸は、`italic` だけが使う
+            1 => {
+                m.axis(A::Slant).is_some_and(|r| r.min < 0)
+                    || self.italic && m.axis(A::Italic).is_some_and(|r| r.max > 0)
+            }
             -1 => m.axis(A::Slant).is_some_and(|r| r.max > 0),
             _ => false,
         };
         (bold, sloped || axis, sloped)
     }
 
-    /// 太さの範囲。目盛りの違う軸は、300・400・700・900 のいちばん近い段（境は中ほど）。
+    /// 太さの範囲。目盛りの違う軸は、300・400・700・900（狭い・広いときは 700 がない）の段から、CSS Fonts の照合の順で選んだもの。
     fn weights(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
         let w = match m.axis(crate::font::metrics::RegisteredAxis::Weight) {
             None => f64::from(m.weight),
             Some(r) if r.min >= 65536 && r.max <= 1000 << 16 => {
                 return (f64::from(r.min) / 65536.0, f64::from(r.max) / 65536.0);
             }
-            Some(_) if self.weight < 350.0 => 300.0,
-            Some(_) if self.weight < 550.0 => 400.0,
-            Some(_) if self.weight < 800.0 => 700.0,
+            Some(_) if self.weight < 400.0 => 300.0,
+            Some(_) if self.weight <= 500.0 => 400.0,
+            Some(_) if self.weight <= 700.0 && self.stretch == 100.0 => 700.0,
             Some(_) => 900.0,
         };
         (w, w)

@@ -56,7 +56,9 @@ const STEPS: [i32; 4] = [300 * ONE, 400 * ONE, 700 * ONE, 900 * ONE];
 pub(crate) enum Lean {
     /// 立体（`oblique 0deg` も）
     Upright,
-    /// 右へ傾く（`italic` と、正の角度の `oblique`）
+    /// `italic`（右へ傾く。`ital` の軸も使う）
+    Italic,
+    /// 右へ傾く（正の角度の `oblique`。`ital` の軸は使わない）
     Forward,
     /// 左へ傾く（負の角度の `oblique`）
     Backward,
@@ -79,7 +81,7 @@ impl Want {
             weight: fixed(spec.weight, 1.0, 1000.0),
             stretch: fixed(spec.stretch, 0.0, 10000.0),
             lean: match spec.slope {
-                Slope::Italic => Lean::Forward,
+                Slope::Italic => Lean::Italic,
                 Slope::Oblique(a) if a > 0.0 => Lean::Forward,
                 Slope::Oblique(a) if a < 0.0 => Lean::Backward,
                 Slope::Oblique(_) | Slope::Normal => Lean::Upright,
@@ -149,7 +151,7 @@ fn is_sloped(m: &Metrics) -> bool {
 }
 
 /// 書体の太さの範囲（16.16）。
-fn weight_range(m: &Metrics, want: i32) -> (i32, i32) {
+fn weight_range(m: &Metrics, want: &Want) -> (i32, i32) {
     match m.axis(RegisteredAxis::Weight) {
         Some(r) if weight_axis_is_css(&r) => (r.min, r.max),
         Some(_) => {
@@ -160,28 +162,31 @@ fn weight_range(m: &Metrics, want: i32) -> (i32, i32) {
     }
 }
 
-/// [`STEPS`] のうち、いちばん近い段（同じ近さなら太い方）。
-fn nearest_step(want: i32) -> i32 {
-    let mut best = REGULAR;
+/// [`STEPS`] のうち、CSS Fonts の照合の順でいちばん先の段。狭い段と広い段に太字はない（軸の値を作る [`super::axes`] は、書体の名前つきの
+/// 実体から、同じ順で選ぶ）。
+fn nearest_step(want: &Want) -> i32 {
+    let mut best = (Gap::weight(want.weight, (REGULAR, REGULAR)), REGULAR);
     for s in STEPS {
-        if s.abs_diff(want) <= best.abs_diff(want) {
-            best = s;
+        let gap = Gap::weight(want.weight, (s, s));
+        if gap < best.0 && (s != STEPS[2] || want.stretch == NORMAL_WIDTH) {
+            best = (gap, s);
         }
     }
-    best
+    best.1
 }
 
 /// 書体が、求めた値に対してどうなるか（傾きの照らし・同点の決め・合成が使う）。太字の書体・斜体の書体の見分け方は [`is_bold`]・[`is_sloped`]
 /// だけに置き、太さは、可変の書体なら軸を当てたあとで見る。
 pub(crate) fn face_style(m: &Metrics, want: &Want) -> FaceStyle {
     let axis = m.axis(RegisteredAxis::Weight);
-    let (min, max) = weight_range(m, want.weight);
+    let (min, max) = weight_range(m, want);
     let weight = want.weight.max(min).min(max);
     let (slnt, ital) = (m.axis(RegisteredAxis::Slant), m.axis(RegisteredAxis::Italic));
     // `slnt` は、右へ傾くのが負の角度
     let slants = match want.lean {
         Lean::Upright => false,
-        Lean::Forward => slnt.is_some_and(|r| r.min < 0) || ital.is_some_and(|r| r.max > 0),
+        Lean::Italic => slnt.is_some_and(|r| r.min < 0) || ital.is_some_and(|r| r.max > 0),
+        Lean::Forward => slnt.is_some_and(|r| r.min < 0),
         Lean::Backward => slnt.is_some_and(|r| r.max > 0),
     };
     FaceStyle {
@@ -255,9 +260,9 @@ impl Rank {
             width: Gap::width(want.stretch, static_width(m)),
             slope: match want.lean {
                 Lean::Upright => style.sloped,
-                Lean::Forward | Lean::Backward => !(style.sloped || style.slants),
+                Lean::Italic | Lean::Forward | Lean::Backward => !(style.sloped || style.slants),
             },
-            weight: Gap::weight(want.weight, weight_range(m, want.weight)),
+            weight: Gap::weight(want.weight, weight_range(m, want)),
             bold: style.bold,
             other: !m.plain,
         }

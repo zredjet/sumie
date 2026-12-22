@@ -262,7 +262,7 @@ fn flags_all() -> Os2 {
     Os2 { selection: 0x21, ..Os2::default() }
 }
 
-/// 可変の書体：届く太さ・届いたか・太字の書体か。目盛りの違う `wght`（Skia）は 4 段。
+/// 可変の書体：届く太さ・届いたか・太字の書体か。目盛りの違う `wght`（Skia）は 4 段で、CSS Fonts の照合の順に選ぶ（Chrome で測った答え）。
 #[test]
 fn variable_styles() {
     let one = |axes: &[([u8; 4], [f64; 3])]| set(&[variable(axes)]);
@@ -279,11 +279,24 @@ fn variable_styles() {
         assert_eq!((x.weight, x.reached, x.bold), (weight * UNIT, reached, bold), "{w}");
     }
     let skia = one(&[(*b"wght", [0.48, 1.0, 3.2]), (*b"wdth", [0.62, 1.0, 1.3])]);
-    let steps = [(100, 300), (300, 300), (349, 300), (350, 400), (400, 400), (500, 400), (549, 400), (550, 700)];
-    for (w, step) in steps.into_iter().chain([(600, 700), (700, 700), (799, 700), (800, 900), (900, 900), (1000, 900)])
-    {
-        let x = of(&skia, &upright(w));
-        assert_eq!((x.weight, x.reached), (step * UNIT, (300..=900).contains(&w)), "{w}");
+    for (w, normal, other) in [
+        (100, 300, 300),
+        (300, 300, 300),
+        (399, 300, 300),
+        (400, 400, 400),
+        (500, 400, 400),
+        (501, 700, 900),
+        (600, 700, 900),
+        (700, 700, 900),
+        (701, 900, 900),
+        (900, 900, 900),
+        (1000, 900, 900),
+    ] {
+        // 狭い段と広い段に太字はない
+        for (stretch, step) in [(100.0, normal), (75.0, other), (99.0, other), (101.0, other)] {
+            let x = of(&skia, &want(w, stretch, Lean::Upright));
+            assert_eq!((x.weight, x.reached), (step * UNIT, (300..=900).contains(&w)), "{w} {stretch}");
+        }
     }
     // 目盛りが CSS かの境：1〜1000 はそのまま、少しでも外に出れば段
     for (min, max, css) in [(1.0, 1000.0, true), (0.5, 1000.0, false), (1.0, 1000.5, false), (100.0, 1001.0, false)] {
@@ -294,12 +307,14 @@ fn variable_styles() {
     let lean = |axes: &[([u8; 4], [f64; 3])]| {
         let s = one(axes);
         let at = |l| of(&s, &want(400, 100.0, l)).slants;
-        (of(&s, &upright(400)).slant_axis, at(Lean::Upright), at(Lean::Forward), at(Lean::Backward))
+        assert!(!at(Lean::Upright));
+        (of(&s, &upright(400)).slant_axis, at(Lean::Italic), at(Lean::Forward), at(Lean::Backward))
     };
     assert_eq!(lean(&[(*b"wght", [1.0, 400.0, 1000.0])]), (false, false, false, false));
-    assert_eq!(lean(&[(*b"slnt", [-10.0, 0.0, 0.0])]), (true, false, true, false));
+    assert_eq!(lean(&[(*b"slnt", [-10.0, 0.0, 0.0])]), (true, true, true, false));
     assert_eq!(lean(&[(*b"slnt", [0.0, 0.0, 10.0])]), (true, false, false, true));
-    assert_eq!(lean(&[(*b"ital", [0.0, 0.0, 1.0])]), (true, false, true, false));
+    // `ital` の軸を動かすのは `italic` だけ（Chrome と同じ）
+    assert_eq!(lean(&[(*b"ital", [0.0, 0.0, 1.0])]), (true, true, false, false));
 }
 
 /// 求める値の写し：範囲の外は端に、`oblique 0deg` は立体に。
@@ -319,7 +334,7 @@ fn wants_are_fixed_point() {
     };
     assert_eq!(of(400.0, 100.0, Slope::Normal), upright(400));
     assert_eq!(of(0.0, 100.0, Slope::Oblique(0.0)), upright(1));
-    assert_eq!(of(1e300, 87.5, Slope::Italic), want(1000, 87.5, Lean::Forward));
+    assert_eq!(of(1e300, 87.5, Slope::Italic), want(1000, 87.5, Lean::Italic));
     assert_eq!(of(500.5, 1e300, Slope::Oblique(-0.1)).lean, Lean::Backward);
     assert_eq!(of(500.5, 1e300, Slope::Oblique(90.0)).weight, 500 * ONE + ONE / 2);
 }
