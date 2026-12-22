@@ -61,8 +61,8 @@ fn finds_the_tables_it_knows() {
 fn every_table_has_its_own_slot() {
     let tags: [&[u8; 4]; TABLES] = [
         b"head", b"hhea", b"hmtx", b"maxp", b"cmap", b"name", b"OS/2", b"post", b"STAT", b"fvar", b"sbix", b"glyf",
-        b"loca", b"CFF ", b"GDEF", b"GSUB", b"GPOS", b"kern", b"morx", b"kerx", b"ankr", b"trak", b"avar", b"gvar",
-        b"HVAR", b"MVAR",
+        b"loca", b"CFF ", b"GDEF", b"GSUB", b"GPOS", b"kern", b"morx", b"kerx", b"ankr", b"trak", b"feat", b"avar",
+        b"gvar", b"HVAR", b"MVAR",
     ];
     for (k, tag) in tags.iter().enumerate() {
         assert_eq!(table_of(*tag).map(|t| t as usize), Some(k), "{}", String::from_utf8_lossy(*tag));

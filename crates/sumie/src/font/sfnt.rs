@@ -60,6 +60,7 @@ pub(crate) enum Table {
     Kerx,
     Ankr,
     Trak,
+    Feat,
     /// 可変の座標・輪郭・送り・寸法の差分（V）
     Avar,
     Gvar,
@@ -95,6 +96,7 @@ fn table_of(tag: &[u8]) -> Option<Table> {
         b"kerx" => Table::Kerx,
         b"ankr" => Table::Ankr,
         b"trak" => Table::Trak,
+        b"feat" => Table::Feat,
         b"avar" => Table::Avar,
         b"gvar" => Table::Gvar,
         b"HVAR" => Table::Hvar,

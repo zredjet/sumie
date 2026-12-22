@@ -2248,7 +2248,7 @@ fn run_font_sfnt<'b>(
 }
 
 /// 使う表と、その名前。
-const FONT_TABLES: [(crate::font::sfnt::Table, &[u8; 4]); 26] = {
+const FONT_TABLES: [(crate::font::sfnt::Table, &[u8; 4]); 27] = {
     use crate::font::sfnt::Table as T;
     [
         (T::Head, b"head"),
@@ -2273,6 +2273,7 @@ const FONT_TABLES: [(crate::font::sfnt::Table, &[u8; 4]); 26] = {
         (T::Kerx, b"kerx"),
         (T::Ankr, b"ankr"),
         (T::Trak, b"trak"),
+        (T::Feat, b"feat"),
         (T::Avar, b"avar"),
         (T::Gvar, b"gvar"),
         (T::Hvar, b"HVAR"),
