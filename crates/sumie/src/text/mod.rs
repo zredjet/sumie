@@ -16,6 +16,8 @@ pub(crate) mod input;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod lang;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod normalize;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod script;
 pub(crate) mod shaped;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]

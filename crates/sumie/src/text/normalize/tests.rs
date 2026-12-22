@@ -1,0 +1,280 @@
+//! 組む前の正規化の試験（乱数の書体と文で不変の条件を見るのは `tests/mutate_shape_item.rs`）。
+#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+use sumie_testkit::font_gen::item::{char_font, char_font_with};
+use sumie_testkit::font_gen::{FontBuilder, Os2, Selector, cmap14, sbix};
+
+use super::norm_flags::{HIDDEN, MISSING, STAND_IN};
+use super::*;
+use crate::text::tests::{budget, font_set};
+
+fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
+    let (b, set) = (budget(), font_set(&[font]));
+    let mut n = Normalizer::new(&b, &set);
+    n.use_face(FaceNo(0));
+    let chars: Vec<_> = (10..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+    let mut out = MVec::new(&b);
+    n.put_cluster(&chars, missing, &mut out).unwrap();
+    out.as_slice().to_vec()
+}
+
+/// 答えを「字＝字形の番号」の並びで書く（字形の番号は書体の字の順に 1 から。`!` は書体にない・`~` は幅 0・`_` は代わりの幅）。
+fn show(out: &[NormChar]) -> String {
+    let mark = |f: u16| {
+        [(MISSING, '!'), (HIDDEN, '~'), (STAND_IN, '_')].iter().filter(|m| f & m.0 != 0).map(|m| m.1).collect()
+    };
+    let c = |c: char| if c.is_ascii_graphic() { c.to_string() } else { format!("{:X}", u32::from(c)) };
+    let one = |n: &NormChar| {
+        format!("{}={}{}", c(n.c), n.glyph.0, {
+            let s: String = mark(n.flags);
+            s
+        })
+    };
+    out.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn composes_and_decomposes_to_what_the_font_has() {
+    for (held, text, want) in [
+        // 1 字：持てばそのまま、なければ持つ所まで浅く
+        ("ée\u{301}", "é", "E9=1"),
+        ("e\u{301}", "é", "e=1 301=2"),
+        ("e", "é", "E9=0!"),
+        ("\u{301}", "é", "E9=0!"),
+        ("e\u{323}\u{302}", "\u{1ec7}", "e=1 323=2 302=3"),
+        ("e\u{323}\u{302}\u{1eb9}", "\u{1ec7}", "1EB9=4 302=3"),
+        ("e\u{323}\u{302}ê", "\u{1ec7}", "EA=4 323=2"),
+        ("Å", "\u{212b}", "C5=1"),
+        ("A\u{30a}", "\u{212b}", "A=1 30A=2"),
+        ("A\u{30a}\u{212b}", "\u{212b}", "212B=3"),
+        ("\u{8c48}", "\u{f900}", "8C48=1"),
+        // 2 字から：分けて、並べて、持つ合成済みの字に合わせる
+        ("éAe\u{301}", "e\u{301}", "E9=1"),
+        ("e\u{301}", "e\u{301}", "e=1 301=2"),
+        ("e\u{301}\u{323}\u{1eb9}", "e\u{301}\u{323}", "1EB9=4 301=2"),
+        ("e\u{301}\u{323}\u{1eb9}é", "é\u{323}", "1EB9=4 301=2"),
+        ("e\u{301}\u{323}é", "é\u{323}", "E9=4 323=3"),
+        ("é\u{323}\u{1eb9}\u{301}", "é\u{323}", "E9=1 323=2"),
+        ("e\u{323}\u{302}\u{1eb9}\u{1ec7}", "e\u{302}\u{323}", "1EC7=5"),
+        ("e\u{323}\u{302}ê", "e\u{302}\u{323}", "EA=4 323=2"),
+        // 同じクラスの記号は、先のものに塞がれる
+        ("a\u{301}\u{300}á", "a\u{300}\u{301}", "a=1 300=3 301=2"),
+        ("か\u{3099}が", "か\u{3099}", "304C=3"),
+        ("か\u{3099}", "か\u{3099}", "304B=1 3099=2"),
+        ("か\u{3099}", "が", "304B=1 3099=2"),
+        // 途中の形を持たない書体では、全部を合成した形で見る
+        ("한", "\u{1112}\u{1161}\u{11ab}", "D55C=1"),
+        ("\u{1ec7}", "e\u{302}\u{323}", "1EC7=1"),
+        ("\u{1ec7}", "ê\u{323}", "1EC7=1"),
+        ("\u{1ec7}\u{301}", "e\u{302}\u{301}\u{323}", "1EC7=1 301=2"),
+        // 古い記号は、分解した同じ字で描く
+        ("α\u{301}\u{308}", "α\u{344}", "3B1=1 308=3 301=2"),
+        ("a\u{300}", "a\u{340}", "a=1 300=2"),
+        ("a\u{300}à", "a\u{340}", "E0=3"),
+    ] {
+        assert_eq!(show(&parts(char_font("A", "Regular", 400, held), text, Missing::Nothing)), want, "{held} / {text}");
+    }
+}
+
+/// ハングル：持つ字の全部の組（32 通り）で、`hb-shape` 15.2.0 の答え。L・V・T は字母、O は終声のない音節、C は終声つきの音節、
+/// `.` は書体にない字。
+#[test]
+fn hangul_syllables() {
+    let all = [('L', '\u{1112}'), ('V', '\u{1161}'), ('T', '\u{11ab}'), ('O', '하'), ('C', '한')];
+    let real = |s: &str| s.chars().map(|k| all.iter().find(|a| a.0 == k).unwrap().1).collect::<String>();
+    let held = |h: &str, text: &str| text.chars().map(|c| if h.contains(c) { c } else { '.' }).collect::<String>();
+    for bits in 0u32..32 {
+        let h: String = (0..).zip(all).filter(|(k, _)| bits >> k & 1 != 0).map(|(_, a)| a.0).collect();
+        let has = |s: &str| s.chars().all(|c| h.contains(c));
+        for text in ["L", "V", "T", "LV", "LVT", "O", "OT", "C", "CT", "LT", "VT", "LLV", "LVTT", "OV", "LVLV"] {
+            // 音節 1 つの答え
+            let one = |s: &str| match s {
+                "LV" if has("O") => "O".into(),
+                "LVT" | "OT" if has("C") => "C".into(),
+                "O" if !has("O") && has("LV") => "LV".into(),
+                "OT" if has("LV") => held(&h, "LVT"),
+                "C" if !has("C") && has("LVT") => "LVT".into(),
+                "C" if !has("C") && has("OT") => "OT".into(),
+                _ => held(&h, s),
+            };
+            let want = match text {
+                "CT" => one("C") + &one("T"),
+                "LLV" => one("L") + &one("LV"),
+                "LVTT" => one("LVT") + &one("T"),
+                "OV" => one("O") + &one("V"),
+                "LVLV" => one("LV") + &one("LV"),
+                _ => one(text),
+            };
+            let out = parts(char_font("A", "Regular", 400, &real(&h)), &real(text), Missing::Marks);
+            let name = |n: &NormChar| all.iter().find(|a| a.1 == n.c).filter(|_| n.flags == 0).map_or('.', |a| a.0);
+            assert_eq!(out.iter().map(name).collect::<String>(), want, "{h} / {text}");
+        }
+    }
+    // 声点は音節の前へ（送りが 0 の書体では後ろのまま）
+    let tone = |held: &str, text: &str, thin: bool| {
+        let f = char_font("A", "Regular", 400, held);
+        let at = held.chars().position(|c| c == '\u{302e}').map_or(0, |k| 4 * (k + 1));
+        show(&parts(if thin { f.patch(b"hmtx", at, &[0, 0]) } else { f }, text, Missing::Marks))
+    };
+    let jamo = "\u{1112}\u{1161}\u{11ab}\u{302e}";
+    assert_eq!(tone("한\u{302e}", jamo, false), "302E=2 D55C=1");
+    assert_eq!(tone("한\u{302e}", jamo, true), "D55C=1 302E=2");
+    assert_eq!(tone("한", "한\u{302e}", false), "302E=0! D55C=1");
+    assert_eq!(tone("한", "한\u{302e}", true), "D55C=1 302E=0!");
+    assert_eq!(tone("하\u{302e}\u{11ab}", "하\u{11ab}\u{302e}하", false), "302E=2 D558=1 11AB=3 D558=1");
+    assert_eq!(tone(jamo, jamo, false), "302E=4 1112=1 1161=2 11AB=3");
+    assert_eq!(tone("a\u{302e}", "a\u{302e}", false), "a=1 302E=2");
+    // 全部を合成した形
+    let out = parts(char_font("A", "Regular", 400, "한"), "\u{1112}\u{1161}\u{11ab}", Missing::Nothing);
+    assert_eq!(show(&out), "D55C=1");
+}
+
+/// もとの字の番号：分けた字は元の字、合わせた字は最初の字、まとまりは頭の字。
+#[test]
+fn sources_and_clusters() {
+    let source = |held: &str, text: &str| -> Vec<(u32, u32)> {
+        let out = parts(char_font("A", "Regular", 400, held), text, Missing::Nothing);
+        out.iter().map(|n| (n.source, n.cluster)).collect()
+    };
+    assert_eq!(source("e\u{301}\u{323}", "é\u{323}"), [(10, 10), (11, 10), (10, 10)]);
+    assert_eq!(source("\u{1eb9}\u{301}", "e\u{301}\u{323}"), [(10, 10), (11, 10)]);
+    assert_eq!(source("한", "\u{1112}\u{1161}\u{11ab}"), [(10, 10)]);
+    assert_eq!(source("\u{1112}\u{1161}\u{11ab}", "\u{1112}\u{1161}\u{11ab}"), [(10, 10), (11, 10), (12, 10)]);
+    assert_eq!(source("\u{1112}\u{1161}\u{11ab}", "하\u{11ab}"), [(10, 10), (10, 10), (11, 10)]);
+    assert_eq!(source("하\u{11ab}", "하\u{11ab}"), [(10, 10), (11, 10)]);
+    assert_eq!(source("하\u{11ab}", "한"), [(10, 10), (10, 10)]);
+    assert_eq!(source("e\u{301}", "é"), [(10, 10), (10, 10)]);
+}
+
+/// 書体にない字：足りないものの答えに従う（`cmap` を引き直して決めない）。
+#[test]
+fn missing_characters() {
+    let f = || char_font("A", "Regular", 400, "e\u{301}1");
+    assert_eq!(show(&parts(f(), "e\u{323}", Missing::Marks)), "e=1 323=0!");
+    assert_eq!(show(&parts(f(), "é\u{323}", Missing::Marks)), "e=1 323=0! 301=2");
+    assert_eq!(show(&parts(f(), "漢\u{301}", Missing::Base)), "6F22=0! 301=0!");
+    assert_eq!(show(&parts(f(), "漢\u{200d}\u{e0100}\n", Missing::Base)), "6F22=0! 200D=0~ E0100=0~ A=0~");
+    // 絵の表を持つ書体のキーキャップ：字形は引けるが、選びの答えは「ない」
+    assert_eq!(show(&parts(f(), "1\u{301}", Missing::Base)), "1=0! 301=0!");
+    // 絵だけの字は、書体にないとみる
+    let picture = f().table(b"sbix", sbix(7, &[vec![3]]));
+    assert_eq!(show(&parts(picture, "1", Missing::Nothing)), "1=0!");
+    assert_eq!(parts(f(), "", Missing::Nothing), []);
+}
+
+/// 見えない字と制御文字は、書体が持つ字形のまま幅 0 の印を付ける。ハングルの埋め草は、持てば描く。
+#[test]
+fn invisible_characters() {
+    for (held, c, want) in [
+        ("a\u{200d}", '\u{200d}', "200D=2~"),
+        ("a", '\u{200d}', "200D=0~"),
+        ("a\u{ad}", '\u{ad}', "AD=2~"),
+        ("a\n", '\n', "A=2~"),
+        ("a\u{7f}", '\u{7f}', "7F=2~"),
+        ("a\u{85}", '\u{85}', "85=2~"),
+        ("a", '\u{9f}', "9F=0~"),
+        ("a\u{fe0f}", '\u{fe0f}', "FE0F=2~"),
+        ("a\u{115f}", '\u{115f}', "115F=2"),
+        ("a\u{1160}", '\u{1160}', "1160=2"),
+        ("a\u{3164}", '\u{3164}', "3164=2"),
+        ("a\u{ffa0}", '\u{ffa0}', "FFA0=2"),
+        ("a", '\u{115f}', "115F=0~"),
+        ("a", '\u{3164}', "3164=0~"),
+        // 行と段落の区切りは、空白の幅
+        ("a ", '\u{2028}', "2028=2_"),
+        ("a \u{2028}", '\u{2028}', "2028=2_"),
+        ("a", '\u{2029}', "2029=0~"),
+    ] {
+        let out = parts(char_font("A", "Regular", 400, held), &c.to_string(), Missing::Nothing);
+        assert_eq!(show(&out), want, "{held:?}");
+    }
+    let f = char_font("A", "Regular", 400, "e\u{200d}\u{301}é");
+    assert_eq!(show(&parts(f, "e\u{200d}\u{301}", Missing::Nothing)), "e=1 200D=2~ 301=3");
+}
+
+/// 書体が持たない空白とハイフン。正準の分解でつながる字を持てば、その字で描く。
+#[test]
+fn spaces_and_hyphens() {
+    for (held, c, want) in [
+        (" -\u{2003}", '\u{2003}', "2003=3"),
+        (" -", '\u{2003}', "2003=1_"),
+        (" -\u{2003}", '\u{2001}', "2003=3"),
+        (" -\u{2002}", '\u{2000}', "2002=3"),
+        (" -\u{2001}", '\u{2003}', "2003=1_"),
+        (" -", '\u{a0}', "A0=1_"),
+        (" -\u{2010}", '\u{2011}', "2011=3_"),
+        (" -", '\u{2011}', "2011=2_"),
+        (" -", '\u{2010}', "2010=2_"),
+        ("a", '\u{2003}', "2003=0!"),
+        (" ", '\u{2010}', "2010=0!"),
+        (" -", '\u{3000}', "3000=0!"),
+    ] {
+        let out = parts(char_font("A", "Regular", 400, held), &c.to_string(), Missing::Nothing);
+        assert_eq!(show(&out), want, "{held:?} {c:?}");
+    }
+    // 記号の付いた空白も同じ
+    let f = char_font("A", "Regular", 400, " \u{301}");
+    assert_eq!(show(&parts(f, "\u{2003}\u{301}", Missing::Nothing)), "2003=1_ 301=2");
+}
+
+/// 異体字の組：書体が持てば、組の字形にして消す。持たなければ、ふつうの字形と、幅 0 のセレクタ。
+#[test]
+fn variation_sequences() {
+    let sets = cmap14(&[
+        Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x6f22, 9)] },
+        Selector { selector: 0xe0100, defaults: vec![(0x6f22, 0)], glyphs: vec![(0xe9, 8)] },
+    ]);
+    let held = "漢\u{301}\u{e0101}e漢字12".replace("漢字", "字");
+    let font = || char_font_with("A", "Regular", 400, &held, Os2::default().selection, vec![(0, 5, sets.clone())]);
+    for (text, want) in [
+        ("漢\u{fe00}", "6F22=9"),
+        ("漢\u{e0100}", "6F22=1"),
+        ("漢\u{e0101}", "6F22=1 E0101=3~"),
+        ("漢\u{fe01}", "6F22=1 FE01=0~"),
+        ("漢\u{fe00}\u{301}", "6F22=9 301=2"),
+        ("漢\u{fe00}\u{fe00}", "6F22=9 FE00=0~"),
+        ("漢\u{301}\u{fe00}", "6F22=1 301=2 FE00=0~"),
+        ("字\u{fe00}", "5B57=5 FE00=0~"),
+        // 組の字形は、分けも合わせもしない
+        ("é\u{e0100}\u{301}", "E9=8 301=2"),
+        ("e\u{e0100}", "e=4 E0100=0~"),
+        // モンゴル文字の形の選びは、書体の置き換えの規則に任せる
+        ("漢\u{180b}", "6F22=1 180B=0~"),
+    ] {
+        assert_eq!(show(&parts(font(), text, Missing::Nothing)), want, "{text:?}");
+    }
+}
+
+/// 書体のない集まり・外れた番号でも落ちない。
+#[test]
+fn without_a_face() {
+    let (b, set) = (budget(), font_set(&[]));
+    let mut n = Normalizer::new(&b, &set);
+    let mut out = MVec::new(&b);
+    for pass in 0..2 {
+        n.put_cluster(&[CasedChar { c: 'é', source: pass }], Missing::Nothing, &mut out).unwrap();
+        n.use_face(FaceNo(9));
+    }
+    assert_eq!(show(out.as_slice()), "E9=0! E9=0!");
+}
+
+/// 結合の記号が並ぶ長いまとまりでも、手間は字の数に比例する（並べ替えの対数の分だけ増える）。
+#[test]
+fn long_clusters_are_not_quadratic() {
+    let work = |n: usize| {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, "e\u{301}\u{323}")]));
+        let mut x = Normalizer::new(&b, &set);
+        x.use_face(FaceNo(0));
+        let marks = ['\u{301}', '\u{323}'].into_iter().cycle().take(n);
+        let chars: Vec<_> =
+            (0..).zip(['e'].into_iter().chain(marks)).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::new(&b);
+        let before = b.work();
+        x.put_cluster(&chars, Missing::Nothing, &mut out).unwrap();
+        assert_eq!(out.len(), n + 1);
+        assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
+        b.work() - before
+    };
+    let (small, large) = (work(3_000), work(24_000));
+    assert!(large < small * 10, "{small} {large}");
+}

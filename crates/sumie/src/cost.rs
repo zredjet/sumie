@@ -558,6 +558,8 @@ pub(crate) const SCRIPT_SET: u64 = 24;
 pub(crate) const SCRIPT_CLOSE: u64 = 64;
 /// 約物の分類と、詰めるかを決める字 1 つ。
 pub(crate) const PUNCT: u64 = 16;
+/// 組む前の正規化の、字 1 つを 1 度なめる手間（属性を引く。分解と合成・字形を引く手間は別に払う）。
+pub(crate) const NORM_CHAR: u64 = 12;
 /// ギリシャ語の大文字への写しの、字 1 つ（分解・属性・写しと合成）。
 pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UNICODE_UPPER + 4 * UNICODE_PROPS;
 

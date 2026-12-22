@@ -1,15 +1,29 @@
 //! 組版の試験の共通の道具：入力（`text` 1 つ分）の組み立て。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::sync::Arc;
+
+use sumie_testkit::font_gen::FontBuilder;
+
 use super::input::{
     AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange, TextRendering, TextStyle,
 };
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::error::Stage;
+use crate::font::set::{FontKey, FontSet, FontSource};
+use crate::limits::FontLimits;
 
 pub(crate) fn budget() -> Budget<'static> {
     Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never)
+}
+
+pub(crate) fn font_set(fonts: &[FontBuilder]) -> FontSet {
+    let sources: Vec<_> =
+        fonts.iter().map(|f| FontSource { key: FontKey([0; 32]), data: Arc::new(f.build()) }).collect();
+    let set = FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap();
+    assert_eq!(set.faces().len(), fonts.len());
+    set
 }
 
 /// `text` 1 つ分の字と値の組。
