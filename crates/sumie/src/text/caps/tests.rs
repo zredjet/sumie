@@ -31,6 +31,7 @@ fn greek(text: &str) -> String {
     cased(&doc)
 }
 
+/// 写した文。写しを使うのは、基の字が変わるまとまりだけ（記号は基の字に従う）。
 fn cased(doc: &Doc) -> String {
     let b = budget();
     let input = doc.input();
@@ -44,7 +45,19 @@ fn cased(doc: &Doc) -> String {
     assert_eq!(one, all);
     assert!(all.is_sorted_by_key(|c| c.source));
     assert!(out.within(TextRange { from: n, to: n + 1 }).is_empty());
-    all.iter().map(|c| c.c).collect()
+    let mut text = String::new();
+    let mut base = false;
+    for (i, c) in (0..n).zip(&doc.chars) {
+        if !props(c.c).category().is_mark() || i == 0 {
+            base = changes(c.c, CaseLang::of(input.lang(input.style(c.style).unwrap())));
+        }
+        if base {
+            text.extend(out.within(TextRange { from: i, to: i + 1 }).iter().map(|c| c.c));
+        } else {
+            text.push(c.c);
+        }
+    }
+    text
 }
 
 /// Chrome 159 の答え（字ごとに幅の違う書体で読んだ。書体の側の合成は、合成した字と同じに書く）。

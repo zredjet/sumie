@@ -5600,3 +5600,6 @@ fn run_font_variations(
 }
 
 // H：組版の全体（`shape_run` の中身も）
+
+mod item;
+pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, shape_items, shape_items_with, text_items};

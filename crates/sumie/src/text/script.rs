@@ -48,7 +48,7 @@ const ORDER_TAGS: [[u8; 4]; 76] = [
 ];
 
 /// [`ORDER_TAGS`] を種類の番号にしたもの。
-static ORDER: [Script; 76] = Script::all_named(&ORDER_TAGS);
+pub(crate) static ORDER: [Script; 76] = Script::all_named(&ORDER_TAGS);
 
 /// 開き括弧の積み上げの深さ（版に入る定数。Chrome 159 の実測。超えたら、いちばん外の括弧から忘れる）。これがないと、対を探す手間が
 /// 字の数の 2 乗になる。
@@ -109,7 +109,7 @@ fn east_asian(s: Script) -> bool {
 
 /// 全角の開き括弧で、Unicode のデータではどの種類とも使うもの。Chrome は、漢字・かななどの字と同じに扱う（ラテン文字の後ろの `（` は
 /// 後ろに付く。閉じ括弧はそうしない）。
-fn wide_open(c: char) -> bool {
+pub(crate) fn wide_open(c: char) -> bool {
     matches!(c, '\u{2329}' | '\u{fe59}' | '\u{fe5b}' | '\u{fe5d}' | '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}' | '\u{ff5f}')
 }
 
@@ -305,8 +305,12 @@ fn set_of(budget: &Budget<'_>, p: Props, set: &mut Set) -> Result<(), Error> {
 /// 対になる括弧（UAX #9 の Bidi_Paired_Bracket）なら、開きかどうかと、対の印（開き括弧の字。正準の分解が同じ `\u{2329}` と `〈` は同じ印）。
 ///
 /// 対は UnicodeData.txt から決まる：種類が Ps か Pe の字のうち、向きの種類が ON で、左右を写す字（Bidi_Mirrored）。18.0.0 には 65 組
-/// あり、閉じは、下の 4 つのほかは開きの次の字。
-fn bracket(c: char, p: Props) -> Option<(bool, char)> {
+/// あり、閉じは、下の 6 つのほかは開きの次の字。そのうち自分の種類を持つもの（チベット文字の 2 組とオガム文字の 1 組）は、文字と同じに扱うので
+/// 入れない（Chrome 159 と同じ）。
+pub(crate) fn bracket(c: char, p: Props) -> Option<(bool, char)> {
+    if p.script() != Script::COMMON {
+        return None;
+    }
     let (open, first) = match p.category() {
         Category::Ps => (true, c),
         Category::Pe => (

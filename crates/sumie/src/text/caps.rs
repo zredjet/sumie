@@ -68,7 +68,7 @@ pub(crate) struct CasedChar {
 
 impl Plain for CasedChar {}
 
-/// `text` の全体を写したもの。大文字に写す字だけが変わる。
+/// `text` の全体を写したもの。大文字に写しうる値の組の字は、どれも写す。どのまとまりで使うかは、まとまりの最初の字で決める（[`treat`]）。
 pub(crate) struct CasedText<'b> {
     chars: MVec<'b, CasedChar>,
     /// もとの字ごとの、`chars` の中の始まり（終わりは次の字の始まり。もとの字の数 + 1 個）
@@ -101,8 +101,6 @@ impl<'b> CasedText<'b> {
         }
         let mut out = CasedText { chars: MVec::new(budget), at: MVec::new(budget) };
         let mut walk = Greek::new(words);
-        // 今のまとまりの基の字を写すか
-        let mut base = false;
         for (i, c) in input.chars.iter().enumerate() {
             budget.spend(cost::UNICODE_UPPER.saturating_mul(2).saturating_add(cost::UNICODE_PROPS))?;
             let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
@@ -111,11 +109,8 @@ impl<'b> CasedText<'b> {
             let style = input.style(c.style).filter(|s| uppercases(s));
             let lang = style.map_or(&[][..], |s| input.lang(s));
             let root = CaseLang::of(lang);
-            if !props(c.c).category().is_mark() || i == 0 {
-                base = changes(c.c, root);
-            }
             let source = number(i)?;
-            if style.is_none() || !base {
+            if style.is_none() {
                 out.chars.push(CasedChar { c: c.c, source })?;
                 continue;
             }

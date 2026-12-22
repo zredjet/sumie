@@ -270,6 +270,10 @@ fn marks_match_chrome() {
     ] {
         assert_eq!(runs(text), want, "{text:?}");
     }
+    // 自分の種類を持つ括弧（チベット文字・オガム文字）は、対を探さず、いつも自分の種類
+    assert_eq!(runs("ཀ༺ཀ༻ཀ"), "tibt:5");
+    assert_eq!(runs("A༺A༻A"), "latn:1 tibt:1 latn:1 tibt:1 latn:1");
+    assert_eq!(runs("ᚐ᚛ᚐ᚜ᚐ"), "ogam:5");
     // まとまりの途中では切らない（Chrome は、ここで切る）
     assert_eq!(runs("A\u{e48}ก"), "latn:2 thai:1");
 }

@@ -191,6 +191,12 @@ doc = false
 bench = false
 
 # H（組版の全体）
+[[bin]]
+name = "shape_item"
+path = "fuzz_targets/shape_item.rs"
+test = false
+doc = false
+bench = false
 
 # T・P（文字のある SVG）
 
