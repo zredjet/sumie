@@ -484,8 +484,8 @@ pub(crate) struct Effect {
 impl Plain for Effect {}
 
 /// [`Effect::own`]：filter の並びのすぐ後ろに置く、中身の見える矩形（`bbox`。要素の子の座標系で、並びの filter の効果の `bbox` と
-/// 同じ座標系。決められなければ空）を持つ効果（種類は [`TEMPLATE_FILTER`]、型紙は NONE）。並びが url の filter 1 つだけで、
-/// その filter に照明があるときだけ置く（M4 の単位 E2d）。
+/// 同じ座標系。何も描かない中身は面積 0 の箱、決められなければ [`Rect::EMPTY`]）を持つ効果（種類は [`TEMPLATE_FILTER`]、型紙は
+/// NONE）。並びが url の filter 1 つだけで、その filter に照明があるときだけ置く（M4 の単位 E2d）。
 pub(crate) const EFFECT_VISIBLE: u8 = 3;
 
 /// 表示の並びの 1 つ（計画と描く段が順になめる。ADR-123）。
