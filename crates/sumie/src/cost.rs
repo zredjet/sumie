@@ -556,6 +556,8 @@ pub(crate) const STYLE_ALIKE: u64 = 64;
 pub(crate) const SCRIPT_CHAR: u64 = 32;
 pub(crate) const SCRIPT_SET: u64 = 24;
 pub(crate) const SCRIPT_CLOSE: u64 = 64;
+/// ギリシャ語の大文字への写しの、字 1 つ（分解・属性・写しと合成）。
+pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UNICODE_UPPER + 4 * UNICODE_PROPS;
 
 // L：位置
 

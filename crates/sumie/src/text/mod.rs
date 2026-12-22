@@ -10,6 +10,8 @@
 pub(crate) mod aat;
 pub(crate) mod buffer;
 pub(crate) mod ot;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod caps;
 pub(crate) mod input;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod lang;
@@ -49,3 +51,6 @@ pub(crate) struct GlyphItem {
 }
 
 impl Plain for GlyphItem {}
+
+#[cfg(test)]
+mod tests;
