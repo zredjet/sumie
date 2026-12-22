@@ -134,8 +134,6 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         println!("{}：集まりに入らない書体", job.name);
         return Ok(());
     };
-    let font = FontRef::from_index(job.face.bytes, index).map_err(|e| format!("{}：{e}", job.name))?;
-    let feat = font.table_data(Tag::new(b"feat"));
     let shaped = |e: &dyn Engine| {
         e.shape(&job.face, inputs)
             .and_then(|v| v.ok_or_else(|| "組まない".to_owned()))
@@ -147,13 +145,12 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         out.inputs += 1;
         let features: Vec<([u8; 4], u32)> =
             input.features.iter().map(|(t, v)| (t.as_bytes().try_into().unwrap_or(*b"    "), *v)).collect();
-        let feat = feat.as_ref().map(|d| d.as_ref());
         let point_size = input.point_size.map(f64::from);
         let mut got = Vec::new();
         let r = aat_shape(
             &set,
             no,
-            &AatInput { text: &input.text, features: &features, feat, point_size },
+            &AatInput { text: &input.text, features: &features, point_size },
             &sumie::Never,
             &mut |g| got.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset }),
         );

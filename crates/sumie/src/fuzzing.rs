@@ -2484,7 +2484,7 @@ pub fn shape_run(
         // K
         ShapeMethod::Aat => {
             let ShapeInput { text, features, point_size, .. } = *input;
-            let input = AatInput { text, features, feat: None, point_size: point_size.map(f64::from) };
+            let input = AatInput { text, features, point_size: point_size.map(f64::from) };
             let r = aat_shape(fonts, face, &input, &Never, out);
             if r.later {
                 let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
@@ -4714,8 +4714,6 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
 pub struct AatInput<'a> {
     pub text: &'a str,
     pub features: &'a [([u8; 4], u32)],
-    /// 書体の `feat`（`FontSet` はまだ読まないので、呼び手が渡す。なければ、求めた feature は効かない）
-    pub feat: Option<&'a [u8]>,
     /// `trak` に使う大きさ
     pub point_size: Option<f64>,
 }
@@ -4839,7 +4837,7 @@ fn run_aat(
     let glyphs = face.record().glyphs;
     if let Some(d) = face.table(Table::Morx) {
         r.shaped = true;
-        let wanted = feature::wanted(budget, input.features, input.feat)?;
+        let wanted = feature::wanted(budget, input.features, face.table(Table::Feat))?;
         match morx::substitute(d, glyphs, wanted.as_slice(), &mut buffer, &mut steps, budget)? {
             morx::Done::All => {}
             morx::Done::Stopped => r.stopped = true,

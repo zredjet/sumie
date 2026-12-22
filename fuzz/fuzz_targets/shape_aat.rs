@@ -8,14 +8,13 @@ use std::sync::Arc;
 use libfuzzer_sys::fuzz_target;
 use sumie::fuzzing::{AatInput, Check, aat_shape};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
-use sumie_testkit::font_gen::aat::{Case, table_of};
+use sumie_testkit::font_gen::aat::Case;
 
 fuzz_target!(|data: &[u8]| {
     let Some(case) = Case::read(data) else { return };
     let source = FontSource { key: FontKey([7; 32]), data: Arc::new(case.font.to_vec()) };
     let Ok(set) = FontSet::new(&[source], &FontLimits::DEFAULT, &Never) else { return };
-    let feat = table_of(case.font, b"feat");
-    let input = AatInput { text: &case.text, features: &case.features, feat, point_size: Some(case.size) };
+    let input = AatInput { text: &case.text, features: &case.features, point_size: Some(case.size) };
     let one = || {
         let mut glyphs = Vec::new();
         (aat_shape(&set, 0, &input, &Never, &mut |g| glyphs.push(g)), glyphs)

@@ -21,10 +21,11 @@ fn names_are_sorted() {
 /// 旗 k が立つと、k 番目の字（字形 k+1）が字形 k+11 になる書体で、立った旗の番号を並べる。
 fn flags(default: u32, rows: &[(u16, u16, u32, u32)], kinds: &[(u16, u16)], features: &[(&[u8; 4], u32)]) -> String {
     let subtables = (0..8u16).map(|k| (4, 1 << k, lookup(6, &[(k + 1, u32::from(k) + 11)], 2, ALL))).collect();
-    let font = letters(ALL).table(b"morx", morx(&[Chain { default, features: rows.to_vec(), subtables }])).build();
     let feat = feat(&kinds.iter().map(|k| (k.0, k.1, vec![0, 1])).collect::<Vec<_>>());
+    let morx = morx(&[Chain { default, features: rows.to_vec(), subtables }]);
+    let font = letters(ALL).table(b"feat", feat).table(b"morx", morx).build();
     let features: Vec<([u8; 4], u32)> = features.iter().map(|f| (*f.0, f.1)).collect();
-    let input = AatInput { text: "ABCDEFGH", features: &features, feat: Some(&feat), point_size: None };
+    let input = AatInput { text: "ABCDEFGH", features: &features, point_size: None };
     let (_, glyphs) = shape(font, &input);
     glyphs.iter().enumerate().filter(|g| g.1.glyph > 10).map(|g| g.0.to_string()).collect()
 }

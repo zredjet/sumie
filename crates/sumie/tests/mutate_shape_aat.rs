@@ -26,8 +26,7 @@ fn set_of(font: &[u8]) -> FontSet {
 }
 
 fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMut(ShapedGlyph)) -> AatOutcome {
-    let feat = table_of(case.font, b"feat");
-    let input = AatInput { text: &case.text, features: &case.features, feat, point_size: Some(case.size) };
+    let input = AatInput { text: &case.text, features: &case.features, point_size: Some(case.size) };
     aat_shape(set, 0, &input, cancel, out)
 }
 
