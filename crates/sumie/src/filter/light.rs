@@ -372,7 +372,9 @@ pub(super) fn build(
     let Some(t) = tree.prims.as_slice().get(p.aux as usize) else { return Ok(false) };
     let s = t.nums[0] as usize;
     let nums = tree.prim_nums.as_slice().get(s..s.saturating_add(t.nums[1] as usize)).unwrap_or(&[]);
-    let color = [t.color[0], t.color[1], t.color[2]];
+    // 光の色の α は、8 ビットで 0 になる色が linearRGB で黒になる（Chrome と同じ）ほかは見ない
+    let clear = p.linear != 0 && super::round8(t.color[3] * 255.0, 255) == 0;
+    let color = if clear { [0.0; 3] } else { [t.color[0], t.color[1], t.color[2]] };
     let Some(v) = table(p, nums, color, cx) else { return Ok(false) };
     for x in v {
         out.push(x)?;
@@ -442,9 +444,9 @@ fn table(p: &PlanPrim, nums: &[f64], color: [f64; 3], cx: &PrimCx) -> Option<[f3
         }
     } else {
         let (az, el) = (radians(at(0)), radians(at(1)));
-        let c = crate::math::cos(el);
-        let v = [crate::math::cos(az) * c * a, crate::math::sin(az) * c * d, crate::math::sin(el) * up];
-        l = unit(v).unwrap_or([0.0; 3]);
+        let c = cap(crate::math::cos(el));
+        let (x, y) = (cap(crate::math::cos(az)) * c, cap(crate::math::sin(az)) * c);
+        l = unit32([x, y, cap(crate::math::sin(el))], [cap(a), cap(d)]);
     }
     // `over`：高さか点光源の位置が f32 をあふれる。スポットでない鏡面なら、Chrome はどの画素も、光が面の真下から当たる画素
     // （[`Lamp::pixel`] の `blind`）と同じ色。表を差し替えて同じ色を出す：高さ 0 の平らな面・真上からの遠い光（向きの z
@@ -484,6 +486,19 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     }
     let k = 1.0 / q.sqrt();
     Some(v.map(|c| c * k))
+}
+
+/// 長さ 1 の向きを、Chrome と同じ f32 の演算（長さの逆数を掛ける）で求める。面の真後ろからの遠い光は、z がちょうど −1 か、最後の
+/// 1 ビットだけ短いかで、鏡面が透明にも明るくもなる。長さの 2 乗が 0 かあふれるなら 0。
+/// `v` は利用者の単位の向き、`[a, d]` は横と縦の倍率（高さは平均の倍率）。
+fn unit32([x, y, z]: [f32; 3], [a, d]: [f32; 2]) -> [f64; 3] {
+    let v = [x * a, y * d, z * (a * 0.5 + d * 0.5)];
+    let q = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if !(q > 0.0 && q <= f32::MAX) {
+        return [0.0; 3];
+    }
+    let k = 1.0 / q.sqrt();
+    v.map(|c| f64::from(c * k))
 }
 
 /// f32 で 0 に丸まる最大の値（最小の非正規数の半分）。
