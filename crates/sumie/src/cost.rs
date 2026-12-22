@@ -444,6 +444,11 @@ pub(crate) const INDEX_STEP: u64 = 8;
 
 // G：輪郭を読む
 
+/// 字形 1 つ（部品も）を引いて頭を読む決まった手間・点 1 つを読む、変形する、曲線にする手間・Type 2 の命令か数の 1 つと DICT の 1 つ。
+pub(crate) const GLYPH: u64 = 64;
+pub(crate) const GLYPH_POINT: u64 = 4;
+pub(crate) const CFF_STEP: u64 = 8;
+
 // O・K：組版（1 歩は上の SHAPE_STEP）
 
 // V：可変の座標・gvar

@@ -3699,6 +3699,250 @@ fn naive_variants_differ(
 
 // G：glyf・CFF
 
+/// 字形の輪郭を読んだ答え（[`font_outlines`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphState {
+    Read,
+    /// 壊れている（輪郭は空）
+    Broken,
+    /// 字形ごとの上限を超えた（輪郭は空）
+    TooComplex,
+}
+
+/// 読んだ 1 つの字形の輪郭（1 em の座標。y は上が正）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphOutline<'a> {
+    /// ファイルの中の書体の番号と、字形の番号
+    pub face: u32,
+    pub glyph: u16,
+    pub state: GlyphState,
+    /// 命令（移動 0・線 1・2 次 2・3 次 3・閉じる 5）と座標
+    pub verbs: &'a [u8],
+    pub coords: &'a [f64],
+    /// 外接矩形（xMin・yMin・xMax・yMax。描くものがなければ `None`）
+    pub bounds: Option<[f64; 4]>,
+    /// この字形に払った手間
+    pub work: u64,
+}
+
+/// [`font_outlines`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutlineOutcome {
+    pub check: Check,
+    /// 輪郭の表が読めた書体の数・読んだ字形の数・そのうち壊れていた数と上限を超えた数
+    pub faces: usize,
+    pub glyphs: usize,
+    pub broken: usize,
+    pub complex: usize,
+    /// 数えた確保の山・合計・回数
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    /// 払った手間（照らしの 2 度目の読みを含む）
+    pub work: u64,
+    /// 中止で止まったか
+    pub cancelled: bool,
+}
+
+/// 1 つの字形の輪郭を読む手間の上限（点・部品・命令の頭打ちから。どんな入力でも超えない）。
+pub const GLYPH_WORK: u64 = 1 << 25;
+
+/// フォントのファイル 1 つの、書体ごとの `glyphs` の範囲の字形の輪郭を読んで `out` に渡す（M5 の単位 G の対象 `font_glyf`・
+/// `font_cff`）。`face` を書けば、ファイルの中のその番号の書体だけ。確かめること：同じ字形は 2 度目も同じ輪郭・同じ手間・1 つの字形の手間が
+/// [`GLYPH_WORK`] の内・輪郭がいつも移動で始まり閉じて終わる・座標が有限・箱が輪郭の点を囲む・読めなかった字形が何も残さない・
+/// 差分を足す口が、足した分だけ輪郭を動かす。
+pub fn font_outlines(
+    source: &crate::FontSource,
+    face: Option<u32>,
+    glyphs: core::ops::Range<u32>,
+    cancel: &dyn Cancel,
+    out: &mut dyn FnMut(&GlyphOutline<'_>),
+) -> OutlineOutcome {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, cancel);
+    let mut r = OutlineOutcome {
+        check: Check::Ok,
+        faces: 0,
+        glyphs: 0,
+        broken: 0,
+        complex: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    match run_font_outlines(&budget, source, (face, glyphs), &mut r, out) {
+        Ok(c) => r.check = c,
+        Err(Error::Cancelled) => r.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => r.check = Check::Violation("上限がないのに、輪郭の読みが誤りを返した"),
+    }
+    if r.check == Check::Ok {
+        if budget.over_released() {
+            r.check = Check::Violation("輪郭の読みで、数えた量より多く返した");
+        } else if budget.max_spend() >= CANCEL_INTERVAL {
+            r.check = Check::Violation("輪郭の読みの 1 回の払いが中止の間隔以上");
+        }
+    }
+    let (total, count) = budget.charged();
+    OutlineOutcome { counted_peak: budget.peak(), charged_total: total, charges: count, work: budget.work(), ..r }
+}
+
+/// 差分を足す口の照らし：どの単純な字形も、点と原点を同じだけ横に動かす（輪郭は変わらないはず）。
+#[derive(Default)]
+struct Slid {
+    /// 1 つ目に来た字形の番号
+    first: Option<u16>,
+    /// 点の数が、輪郭ごとの数の和 ＋ 仮の点 4 つでなかったか
+    odd: bool,
+}
+
+impl crate::font::outline::Vary for Slid {
+    fn vary(
+        &mut self,
+        _: &Budget<'_>,
+        g: crate::font::GlyphId,
+        points: &mut [crate::geom::Point],
+        contours: &[u32],
+    ) -> Result<(), Error> {
+        self.first = self.first.or(Some(g.0));
+        if contours.is_empty() {
+            // 複合の字形（部品が 1 つ以上）か、空の字形
+            self.odd |= points.len() < 4;
+            return Ok(());
+        }
+        let own = contours.iter().fold(4u64, |n, &c| n.saturating_add(c.into()));
+        self.odd |= points.len() as u64 != own;
+        for p in points {
+            p.x += 7.0;
+        }
+        Ok(())
+    }
+}
+
+fn run_font_outlines(
+    budget: &Budget<'_>,
+    source: &crate::FontSource,
+    (only, range): (Option<u32>, core::ops::Range<u32>),
+    r: &mut OutlineOutcome,
+    out: &mut dyn FnMut(&GlyphOutline<'_>),
+) -> Result<Check, Error> {
+    use crate::font::outline::{Fixed, Outlines, Scratch, State};
+    use crate::font::{FaceNo, GlyphId};
+
+    let set = crate::FontSet::register(budget, core::slice::from_ref(source), u32::MAX)?;
+    let mut scratch = Scratch::new(budget);
+    let mut again = Scratch::new(budget);
+    // 前に書いてある輪郭（読みが触らないことを照らす）
+    let (mut verbs, mut coords) = (MVec::new(budget), MVec::new(budget));
+    verbs.push(9)?;
+    coords.push(9.0)?;
+    let (mut verbs2, mut coords2) = (MVec::new(budget), MVec::new(budget));
+    for no in 0..u32::try_from(set.faces().len()).unwrap_or(0) {
+        let Some(face) = set.face(FaceNo(no)) else { return Ok(Check::Violation("登録した書体が読めない")) };
+        let index = face.record().index;
+        if only.is_some_and(|k| k != index) {
+            continue;
+        }
+        let Some(outlines) = Outlines::open(budget, face)? else { continue };
+        r.faces = r.faces.saturating_add(1);
+        let glyphs = u32::from(face.record().glyphs);
+        // 字形の番号の外も 1 つ読む
+        for g in range.start..range.end.min(glyphs.saturating_add(1)) {
+            let Ok(g) = u16::try_from(g) else { break };
+            let id = GlyphId(g);
+            verbs.truncate(1);
+            coords.truncate(1);
+            verbs2.clear();
+            coords2.clear();
+            let start = budget.work();
+            let first = outlines.draw(budget, &mut scratch, id, &mut Fixed, &mut verbs, &mut coords)?;
+            let middle = budget.work();
+            let mut slid = Slid::default();
+            let second = outlines.draw(budget, &mut again, id, &mut slid, &mut verbs2, &mut coords2)?;
+            let work = middle.saturating_sub(start);
+            if work > GLYPH_WORK {
+                return Ok(Check::Violation("1 つの字形の手間が上限を超えた"));
+            }
+            let (&[9, ref v @ ..], &[_, ref c @ ..]) = (verbs.as_slice(), coords.as_slice()) else {
+                return Ok(Check::Violation("前に書いてある輪郭が消えた"));
+            };
+            if coords.get(0) != Some(&9.0) {
+                return Ok(Check::Violation("前に書いてある座標が変わった"));
+            }
+            // 作業の置き場が別でも、点と原点を同じだけ動かしても同じ
+            if second != first || verbs2.as_slice() != v || coords2.as_slice() != c {
+                return Ok(Check::Violation("2 度目に読んだ輪郭が違う"));
+            }
+            if let Outlines::Glyf(_) = outlines
+                && (slid.odd || (first.state == State::Read && slid.first != Some(g)))
+            {
+                return Ok(Check::Violation("差分を足す口に渡す点の数か、字形の順が違う"));
+            }
+            if first.state != State::Read && !(v.is_empty() && c.is_empty() && first.bounds.is_empty()) {
+                return Ok(Check::Violation("読めなかった字形が、輪郭を残した"));
+            }
+            if let Some(what) = outline_shape(v, c, &first.bounds) {
+                return Ok(Check::Violation(what));
+            }
+            r.glyphs = r.glyphs.saturating_add(1);
+            let state = match first.state {
+                State::Read => GlyphState::Read,
+                State::Broken => {
+                    r.broken = r.broken.saturating_add(1);
+                    GlyphState::Broken
+                }
+                State::TooComplex => {
+                    r.complex = r.complex.saturating_add(1);
+                    GlyphState::TooComplex
+                }
+            };
+            let b = first.bounds;
+            let bounds = (!b.is_empty()).then_some([b.x0, b.y0, b.x1, b.y1]);
+            out(&GlyphOutline { face: index, glyph: g, state, verbs: v, coords: c, bounds, work });
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// 輪郭の形の誤り：移動で始まり、線か曲線が続き、閉じて終わる。座標は有限で、線と曲線の端は箱の中。
+fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Option<&'static str> {
+    use crate::geom::{CLOSE, CUBIC, LINE, MOVE, QUAD, coords_of};
+    let mut before = CLOSE;
+    let mut at = 0usize;
+    for &v in verbs {
+        let fits = match v {
+            MOVE => before == CLOSE,
+            LINE | QUAD | CUBIC => before != CLOSE,
+            CLOSE => before != CLOSE && before != MOVE,
+            _ => false,
+        };
+        if !fits {
+            return Some("輪郭の命令の順が違う");
+        }
+        before = v;
+        at = at.saturating_add(coords_of(v));
+        if v == CLOSE {
+            continue;
+        }
+        let (Some(&y), Some(&x)) =
+            (at.checked_sub(1).and_then(|k| coords.get(k)), at.checked_sub(2).and_then(|k| coords.get(k)))
+        else {
+            return Some("輪郭の座標が足りない");
+        };
+        if !(bounds.x0 <= x && x <= bounds.x1 && bounds.y0 <= y && y <= bounds.y1) {
+            return Some("輪郭の点が箱の外");
+        }
+    }
+    if before != CLOSE || at != coords.len() {
+        return Some("輪郭が閉じていないか、座標が余った");
+    }
+    if coords.iter().any(|v| !v.is_finite()) {
+        return Some("輪郭の座標が有限でない");
+    }
+    None
+}
+
 // O：GSUB・GPOS
 
 // K：morx・kerx

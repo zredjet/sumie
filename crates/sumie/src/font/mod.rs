@@ -11,9 +11,12 @@
 
 pub(crate) mod basic;
 pub(crate) mod bytes;
+pub(crate) mod cff;
 pub(crate) mod cmap;
+pub(crate) mod glyf;
 pub(crate) mod metrics;
 pub(crate) mod name;
+pub(crate) mod outline;
 pub(crate) mod set;
 pub(crate) mod sfnt;
 pub(crate) mod spec;
