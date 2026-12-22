@@ -284,7 +284,7 @@ fn put(out: &mut MVec<'_, u8>, c: u32) -> Result<(), Error> {
 }
 
 /// ASCII の大文字を小文字に。
-fn lower(b: u8) -> u8 {
+pub(super) fn lower(b: u8) -> u8 {
     if b.is_ascii_uppercase() { b | 0x20 } else { b }
 }
 

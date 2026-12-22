@@ -441,6 +441,9 @@ const fn pushes(n: u64, size: u64) -> (u64, u64) {
 // F：索引を作る・書体を選ぶ
 /// 書体の索引を作る 1 歩（`cmap` の区切り 1 つ・1 つずつ引く字 1 つ・名前の記録 1 つ・名前の 1 文字を読む。`font::basic::Quota`）。
 pub(crate) const INDEX_STEP: u64 = 8;
+/// 言語の札（`font::spec::cjk_lang`）の 1 バイトと、部分を見分ける決まった分。
+pub(crate) const LANG_BYTE: u64 = 2;
+pub(crate) const LANG_TAG: u64 = 64;
 
 // G：輪郭を読む
 
