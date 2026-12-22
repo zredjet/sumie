@@ -167,7 +167,7 @@ impl FontSet {                                                       // 'static�
 pub struct FaceId { pub key: FontKey, pub index: u32 }               // index は TTC の中の番号（TTC でなければ 0）
 impl FontSetReport { pub fn skipped(&self) -> impl ExactSizeIterator<Item = SkippedFace> + '_; }   // 渡した順
 pub struct SkippedFace { pub key: FontKey, pub index: Option<u32>, pub reason: SkipReason }         // #[non_exhaustive]
-pub enum SkipReason { NotAFont, EmptyCollection, BrokenFace, TooManyFaces }                         // #[non_exhaustive]
+pub enum SkipReason { NotAFont, EmptyCollection, BrokenFace, TooManyFaces, TruncatedCollection }    // #[non_exhaustive]
 
 // ---- 画像（ADR-16。M3 で作る）----
 pub trait ImageDecoder: Sync {
@@ -890,7 +890,8 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 
 ### 7.1 フォントの読み取り（font。ADR-29・ADR-36）
 
-中のモジュール（足す単位の名前は M5 の計画のもの）：
+中のモジュール（M5 は単位に分けて作る：N 足場・U Unicode の表・F 書体の表と選び方・G 輪郭・O OpenType の組版・K AAT の組版・V 可変・
+H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の中はその単位）：
 
 | モジュール | 中身 |
 |---|---|
@@ -906,11 +907,14 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 - 入れ物の決め：頭が `00 01 00 00`・`OTTO`・`true` の 1 書体と、版 1・2 の TTC を読む（`typ1` は読まない）。表の重なりは許す。同じ名前の
   表が 2 つあれば前のもの（長さ 0 の行は除く）。一覧の並び・検査和は見ない
 - 要る表は `head`・`maxp`・`hhea`。ないか短い書体と、upem（1 em の大きさ）か字形の数が 0 の書体は壊れた書体として飛ばす（upem で割るので、
-  0 は NaN・∞ を作る）。仕様の範囲（16〜16384）の外の upem は、0 でなければそのまま使う。`hmtx` がないか短い書体は飛ばさず、送りを「ない」で返す
+  0 は NaN・∞ を作る）。仕様の範囲（16〜16384）の外の upem は、0 でなければそのまま使う。`hmtx` がないか短い書体は飛ばさない
+  （組が 1 つもなければ送りは「ない」、途中で切れていれば手元の最後の組の送り）
+- 位置（`Offset16`・`Offset32`）の 0 は「ない」（NULL）として読む
 - 壊れた 1 書体が集まり全体を断らせない：1 つの TTC の書体の数（256）と 1 書体の表の数（256）に版に入る頭打ちを持ち、超えた書体は飛ばして
   報告に載せ、超えた表はないものとみなす。`FontLimits` を超えたときだけ `Limit`
-- 可変の差分：座標は正規化した F2DOT14、領域の重みと差分は 16.16 の整数で計算し、丸め（半分は大きい方へ）は 1 か所（`round_delta`）。重みは
-  座標ごとに 1 度だけ求める。軸（64）か領域（2,048）の頭打ちを超える置き場は、ないものとみなす
+- 可変の差分：座標は正規化した F2DOT14、領域の重みと差分は 16.16 の整数で計算する。重みは軸ごとに、割り算と積で 1 度ずつ四捨五入し、
+  差分を書体の単位の整数にする丸め（半分は大きい方へ）は 1 か所（`round_delta`）。重みは座標ごとに 1 度だけ求める。軸（64）か領域
+  （2,048）の頭打ちを超える置き場は、ないものとみなす
 - 番号の型を分ける：字形（`GlyphId`）・書体（`FaceNo`）・可変の座標の組（`CoordsNo`）・輪郭（`text::OutlineNo`）・木の節
 - 輪郭の鍵（`OutlineKey`）は、書体・座標の組・合成の傾きと太さ・字形の番号。輪郭は 1 em を 1 とする座標で持つので、文字の大きさは入らない
 - 表：
@@ -963,7 +967,8 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   写しになる。lookup ごとに前から写すか置き換え、終わりに入れ替える。文脈の lookup は書いた分を読む側へ戻して当てる
 - 歩数（`text::steps::Steps`）は「持ち分」と「1 歩の手間」を分ける。持ち分は値に効く（使い切ると字形が変わる）ので版に入る定数で、区切りの字の数
   だけで決まる。1 歩の手間は `cost` の係数で、校正で変えてよい。覚えに当たって仕事をしなかったときも同じだけ引く（引き方が変わると、前に
-  同じ書体の文があったかどうかで字形が変わる）。字形の数の伸びにも同じ形の頭打ちを持つ
+  同じ書体の文があったかどうかで字形が変わる）。字形の数の伸びにも頭打ちを持ち、1 度当たったら、あとで減っても増やす置き換えは
+  しない
 - 字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で「大きさ ÷ upem」を掛ける
 - 木に入る字形の項目（`text::GlyphItem`）は、輪郭の番号・線形の変形の番号・原点
 
