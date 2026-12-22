@@ -5675,3 +5675,934 @@ fn run_font_variations(
 
 mod item;
 pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, shape_items, shape_items_with, text_items};
+
+// L：位置
+
+use crate::text::layout::ChunkAnchor;
+
+/// [`text_layout_ops`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextLayoutOutcome {
+    pub check: Check,
+    /// 数えた確保の山・合計・回数（試験で、ヒープの実際の値と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    pub work: u64,
+    pub limited: bool,
+    pub cancelled: bool,
+    /// 字・要素・かけらの数と、素朴な求め方と照らしたか・そのうち `textLength` の効いたもの
+    pub chars: usize,
+    pub spans: usize,
+    pub pieces: usize,
+    pub compared: bool,
+    pub fitted: bool,
+}
+
+/// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・端の数（とても大きい数・NaN など）を混ぜる・字の数を 64 倍にする・要素を
+/// 深い入れ子にする。下の 4 ビットは倍率の番号。
+const PLACE_LIMIT: u8 = 0x80;
+const PLACE_WILD: u8 = 0x40;
+const PLACE_LONG: u8 = 0x20;
+const PLACE_DEEP: u8 = 0x10;
+
+const PLACE_CHARS: [char; 16] = [
+    'a',
+    'b',
+    'c',
+    ' ',
+    'd',
+    '\u{a0}',
+    '\u{301}',
+    'e',
+    '\u{200b}',
+    '\u{fffc}',
+    'f',
+    '\u{20dd}',
+    'g',
+    '\u{e0001}',
+    '漢',
+    'h',
+];
+const PLACE_ADVANCES: [i32; 16] =
+    [500, 250, 1000, 333, 612, 0, -200, 721, 1, 88, 2048, 501, 499, 777, i32::MAX, i32::MIN];
+const PLACE_NUMBERS: [f64; 32] = [
+    0.0,
+    10.0,
+    -5.0,
+    3.5,
+    100.0,
+    -40.0,
+    7.25,
+    30.0,
+    0.0,
+    1.0,
+    250.0,
+    90.0,
+    -90.0,
+    45.0,
+    12.0,
+    20.0,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::MAX,
+    f64::MIN,
+    f64::MIN_POSITIVE,
+    1e30,
+    -1e30,
+    1e-30,
+    1e15,
+    -0.0,
+    1e300,
+    -1e300,
+    5e-324,
+    65536.0,
+    -1e9,
+];
+const PLACE_SCALES: [f64; 16] =
+    [1.0, 2.0, 0.5, 1.5, 3.7, 16.0, 0.21, 1.0, f64::NAN, 0.0, f64::INFINITY, 1e-30, 1e30, -2.0, 1e-10, 1e10];
+
+/// バイト列から数を順に読む（終わりの後ろは 0）。
+struct PlaceBytes<'a> {
+    data: core::slice::Iter<'a, u8>,
+    wild: bool,
+}
+
+impl PlaceBytes<'_> {
+    fn byte(&mut self) -> u8 {
+        self.data.next().copied().unwrap_or(0)
+    }
+
+    /// 数（端の数は、旗があるときだけ）。
+    fn number(&mut self) -> f64 {
+        let b = usize::from(self.byte());
+        let i = if self.wild && b >= 0xe0 { b & 0x1f } else { b & 0xf };
+        PLACE_NUMBERS.get(i).copied().unwrap_or(0.0)
+    }
+
+    /// 0〜3 個か、まれに 9 個の数の並び。
+    fn list(&mut self, on: bool, out: &mut MVec<'_, f64>) -> Result<crate::text::input::TextRange, Error> {
+        let from = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        if on {
+            let b = self.byte() & 0xf;
+            for _ in 0..if b == 0xf { 9 } else { (b & 3).saturating_add(1) } {
+                out.push(self.number())?;
+            }
+        }
+        Ok(crate::text::input::TextRange { from, to: u32::try_from(out.len()).unwrap_or(u32::MAX) })
+    }
+}
+
+/// 文字の位置（`text::layout`。M5 の単位 L）：割り当てと並べ方を、バイト列から作った字・要素・組み結果で動かす。確かめること：数が
+/// 有限・まとまりが字の全部を、かけらが字形とまとまりの全部をすき間なく覆う・手間と確保が `cost` の式の内・1 回の払い・返しすぎ、
+/// 小さい入力では、段 × 字の素朴な求め方と同じ。
+pub fn text_layout_ops(data: &[u8]) -> TextLayoutOutcome {
+    text_layout_ops_with(data, &Never)
+}
+
+/// [`text_layout_ops`] を、渡した中止の印で回す。
+pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutcome {
+    let flags = data.first().copied().unwrap_or(0);
+    let limit = if flags & PLACE_LIMIT != 0 {
+        1u64.checked_shl(u32::from(data.get(1).copied().unwrap_or(0) % 20).saturating_add(4)).unwrap_or(u64::MAX)
+    } else {
+        1 << 40
+    };
+    let budget = Budget::new(Stage::Build, limit, 1 << 40, cancel);
+    let mut out = TextLayoutOutcome {
+        check: Check::Ok,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        limited: false,
+        cancelled: false,
+        chars: 0,
+        spans: 0,
+        pieces: 0,
+        compared: false,
+        fitted: false,
+    };
+    let r = run_text_layout(&budget, data.get(2..).unwrap_or(&[]), flags, &mut out);
+    out.check = match r {
+        Ok(Check::Violation(v)) => Check::Violation(v),
+        Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
+        _ if budget.over_released() || budget.bytes() != 0 => Check::Violation("数えた確保を返し違えた"),
+        _ if budget.max_spend() >= CANCEL_INTERVAL => Check::Violation("1 回の払いが中止の間隔を超えた"),
+        Err(Error::Limit(_)) => {
+            out.limited = true;
+            Check::Ok
+        }
+        Err(Error::Cancelled) => {
+            out.cancelled = true;
+            Check::Ok
+        }
+        Err(_) => Check::Violation("Limit・Cancelled でない誤り"),
+        Ok(c) => c,
+    };
+    (out.charged_total, out.charges) = budget.charged();
+    (out.counted_peak, out.work) = (budget.peak(), budget.work());
+    out
+}
+
+/// 素の値の組（位置に効くものだけを変える）。
+const PLACE_STYLE: crate::text::input::TextStyle = {
+    use crate::text::input as t;
+    let none = t::TextRange { from: 0, to: 0 };
+    t::TextStyle {
+        names: none,
+        name_ends: none,
+        lang: none,
+        axes: none,
+        features: none,
+        weight: 400.0,
+        stretch: 100.0,
+        angle: 0.0,
+        size: 16.0,
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        adjust: 0.0,
+        variants: 0,
+        posture: t::Posture::Normal,
+        kerning: t::Kerning::Auto,
+        caps: t::CapsVariant::Normal,
+        rendering: t::TextRendering::Auto,
+        trim: t::SpacingTrim::Normal,
+        adjust_metric: t::AdjustMetric::None,
+        adjust_from_font: false,
+        optical: true,
+        synth_weight: true,
+        synth_style: true,
+        synth_caps: true,
+        pad: 0,
+    }
+};
+
+fn run_text_layout<'b>(
+    budget: &'b Budget<'b>,
+    data: &[u8],
+    flags: u8,
+    out: &mut TextLayoutOutcome,
+) -> Result<Check, Error> {
+    use crate::font::{CoordsNo, FaceNo, GlyphId};
+    use crate::text::buffer::GlyphPos;
+    use crate::text::input::{TextChar, TextInput, TextRange, TextRendering};
+    use crate::text::layout::{
+        LengthFit, PlaceInput, PlaceSpan, STRETCH_LEVELS, arrange_bound, arrange_text, assign_places, places_bound,
+    };
+    use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, marks};
+    let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let wild = flags & PLACE_WILD != 0;
+    let mut b = PlaceBytes { data: data.iter(), wild };
+    let scale = PLACE_SCALES.get(usize::from(flags & if wild { 0xf } else { 0x7 })).copied().unwrap_or(1.0);
+
+    // 値の組：大きさ・字の間・語の間・`geometricPrecision`（1 つの文でまざってもよい）
+    let mut styles = MVec::new(budget);
+    let kinds = b.byte();
+    for k in 0..4u32 {
+        let on = |bit: u32| u32::from(kinds).checked_shr(bit.saturating_add(k)).unwrap_or(0) & 1 != 0;
+        let mut s = PLACE_STYLE;
+        s.size = if on(0) { b.number() } else { [16.0, 10.0, 24.5, 0.0].get(k as usize).copied().unwrap_or(0.0) };
+        if on(4) {
+            (s.letter_spacing, s.word_spacing) = (b.number(), b.number());
+        }
+        s.rendering = if kinds == 0xf0 { TextRendering::GeometricPrecision } else { TextRendering::Auto };
+        styles.push(s)?;
+    }
+    // 要素：行きがけの順に、必ず入れ子になるように。文字の節の境は、要素の始めと終わり
+    let mut chars = MVec::new(budget);
+    let count = usize::from(b.byte()).saturating_mul(if flags & PLACE_LONG != 0 { 64 } else { 1 });
+    let end = no(count);
+    let mut numbers = MVec::new(budget);
+    let mut spans: MVec<'_, PlaceSpan> = MVec::new(budget);
+    let mut nodes = MVec::new(budget);
+    let mut open: MVec<'_, u32> = MVec::new(budget);
+    let mut at = 0u32;
+    let mut stretched = 0u64;
+    let mut fitted = 0u64;
+    let deep = flags & PLACE_DEEP != 0;
+    for _ in 0..usize::from(b.byte()).saturating_mul(if deep { 4 } else { 1 }) {
+        let shape = b.byte();
+        if !deep {
+            for _ in 0..shape & 3 {
+                if let Some(to) = open.pop() {
+                    at = at.max(to);
+                    nodes.push(at)?;
+                }
+            }
+        }
+        while open.last().is_some_and(|&to| to < at) {
+            open.pop();
+        }
+        let outer = open.last().copied().unwrap_or(end);
+        at = at.saturating_add(u32::from(shape >> 2 & if deep { 0 } else { 7 })).min(outer);
+        let long = b.byte();
+        let to = if long >= 0xc0 { outer } else { at.saturating_add(u32::from(long & 0x3f)).min(outer) };
+        let what = b.byte();
+        let length = if what & 0x20 != 0 { b.number() } else { 0.0 };
+        let fit = if what & 0x40 != 0 { LengthFit::SpacingAndGlyphs } else { LengthFit::Spacing };
+        if length > 0.0 {
+            fitted = fitted.saturating_add(1);
+            stretched = stretched.saturating_add(u64::from(what & 0x40 != 0));
+        }
+        spans.push(PlaceSpan {
+            chars: TextRange { from: at, to },
+            x: b.list(what & 1 != 0, &mut numbers)?,
+            y: b.list(what & 2 != 0, &mut numbers)?,
+            dx: b.list(what & 4 != 0, &mut numbers)?,
+            dy: b.list(what & 8 != 0, &mut numbers)?,
+            rotate: b.list(what & 16 != 0, &mut numbers)?,
+            length,
+            fit,
+            anchor: match shape >> 5 & 3 {
+                0 | 1 => ChunkAnchor::Start,
+                2 => ChunkAnchor::Middle,
+                _ => ChunkAnchor::End,
+            },
+            pad: [0; 6],
+        })?;
+        open.push(to)?;
+        nodes.push(at)?;
+    }
+    let mut kinds: MVec<'_, u8> = MVec::new(budget);
+    let tail = b.data.as_slice();
+    for i in 0..count {
+        // 足りなければ、残りの頭へ戻る
+        let k = i.checked_rem(tail.len()).and_then(|i| tail.get(i)).copied().unwrap_or(0);
+        kinds.push(k)?;
+        let c = PLACE_CHARS.get(usize::from(k & 0xf)).copied().unwrap_or('a');
+        chars.push(TextChar { c, style: 0, placed: false, pad: [0; 3] })?;
+    }
+
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let before = Before::of(budget);
+    let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
+    let est = places_bound(count as u64, spans.len() as u64, numbers.len() as u64, nodes.len() as u64);
+    if !before.within(budget, est) {
+        return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
+    }
+
+    // 組み結果：区切りの境・合字（前の字に入る）・2 つの字形・字形のない字を混ぜる。`x`・`y` を書いた字では必ず切る
+    let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
+    for (i, (c, &k)) in chars.as_mut_slice().iter_mut().zip(kinds.as_slice()).enumerate() {
+        let i = no(i);
+        let glyphs = no(shaped.glyphs.len());
+        let kind = k >> 4;
+        if i == 0 || kind == 15 {
+            let turn = u32::from(k & 3);
+            shaped.runs.push(ShapedRun {
+                chars: TextRange { from: i, to: i },
+                glyphs: TextRange { from: glyphs, to: glyphs },
+                face: FaceNo(0),
+                coords: CoordsNo(0),
+                style: turn,
+                marks: match k >> 2 & 3 {
+                    0 => 0,
+                    1 => marks::EMBOLDEN | marks::SLANT,
+                    2 => marks::SMALL,
+                    _ => crate::text::layout::JOINED_SCRIPT,
+                },
+                em: if wild && k & 3 == 3 { 0 } else { 1000 },
+                pad: 0,
+                scale: if k & 0xc == 8 { 0.7 } else { 1.0 },
+                track: if k & 1 == 0 { 0.0 } else { -12.25 },
+            })?;
+        }
+        let Some(run) = shaped.runs.last_mut() else { continue };
+        c.style = run.style;
+        let joined = matches!(kind, 10 | 11) || (c.c == '\u{301}' && kind < 8);
+        let wide = usize::from(kind & 7) | usize::from(wild && k & 1 == 1) << 3;
+        let wide = PLACE_ADVANCES.get(wide).copied().unwrap_or(0);
+        let shifts: &[(i32, i32)] = if kind == 12 { &[(0, 0), (30, -20)] } else { &[(0, 0)] };
+        for &(x_offset, y_offset) in shifts {
+            if joined && !c.placed && run.chars.from != i {
+                break;
+            }
+            shaped.glyphs.push(RunGlyph {
+                id: GlyphId(1),
+                flags: 0,
+                cluster: i,
+                source: i,
+                pos: GlyphPos { x_advance: wide, y_advance: 7, x_offset, y_offset },
+            })?;
+        }
+        run.chars.to = i.saturating_add(1);
+        run.glyphs.to = no(shaped.glyphs.len());
+    }
+
+    let input = TextInput {
+        chars: chars.as_slice(),
+        styles: styles.as_slice(),
+        names: &[],
+        name_ends: &[],
+        langs: &[],
+        axes: &[],
+        features: &[],
+    };
+    let before = Before::of(budget);
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    let size = cost::ArrangeSize {
+        chars: count as u64,
+        glyphs: shaped.glyphs.len() as u64,
+        runs: shaped.runs.len() as u64,
+        spans: spans.len() as u64,
+        fitted,
+        levels: stretched,
+    };
+    if !before.within(budget, arrange_bound(size)) {
+        return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
+    }
+    (out.chars, out.spans, out.pieces) = (count, spans.len(), laid.pieces.len());
+    if let Some(v) = check_layout(&laid, count, shaped.glyphs.len(), shaped.runs.len()) {
+        return Ok(Check::Violation(v));
+    }
+    if wild || count > 512 || spans.len() > 96 || stretched > u64::from(STRETCH_LEVELS) {
+        return Ok(Check::Ok);
+    }
+    let Some(naive) = naive_layout(budget, &input, &shaped, &place)? else { return Ok(Check::Ok) };
+    (out.compared, out.fitted) = (true, fitted > 0);
+    if naive.len() != laid.pieces.len() {
+        return Ok(Check::Violation("かけらの数が、素朴な求め方と違う"));
+    }
+    let far = |a: f64, b: f64| math::max(a - b, b - a) > 1e-5;
+    for (p, n) in laid.pieces.as_slice().iter().zip(naive.as_slice()) {
+        if (p.chars.from, p.chars.to) != (n.from, n.to) {
+            return Ok(Check::Violation("かけらの字が、素朴な求め方と違う"));
+        }
+        if p.rotate != n.rotate {
+            return Ok(Check::Violation("回転が、素朴な求め方と違う"));
+        }
+        if far(p.x, n.x) || far(p.y, n.y) || far(p.stretch, n.stretch) {
+            return Ok(Check::Violation("かけらの位置か伸びが、素朴な求め方と違う"));
+        }
+        let cells = laid.cells.as_slice().get(p.cells.from as usize..p.cells.to as usize).unwrap_or(&[]);
+        if cells.last().is_none_or(|c| far(c.to, n.length)) {
+            return Ok(Check::Violation("かけらの長さが、素朴な求め方と違う"));
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// 並べた結果の、いつでも成り立つこと。
+fn check_layout(
+    laid: &crate::text::layout::TextLayout<'_>,
+    chars: usize,
+    glyphs: usize,
+    runs: usize,
+) -> Option<&'static str> {
+    if laid.runs.len() != runs || laid.glyphs.len() != glyphs {
+        return Some("区切りか字形の数が、組み結果と違う");
+    }
+    if laid.runs.as_slice().iter().any(|r| !(r.size.is_finite() && r.size >= 0.0)) {
+        return Some("大きさが有限でないか負");
+    }
+    let (mut at, mut glyph, mut cell) = (0u32, 0u32, 0u32);
+    for p in laid.pieces.as_slice() {
+        if p.chars.from != at
+            || p.chars.to <= at
+            || p.glyphs.from != glyph
+            || p.cells.from != cell
+            || p.cells.to <= cell
+        {
+            return Some("かけらにすき間か重なりがある");
+        }
+        (at, glyph, cell) = (p.chars.to, p.glyphs.to, p.cells.to);
+        if ![p.x, p.y, p.rotate, p.stretch].iter().all(|v| v.is_finite())
+            || p.linear(1.0).iter().any(|v| !v.is_finite())
+        {
+            return Some("かけらの数が有限でない");
+        }
+    }
+    if at as usize != chars || glyph as usize != glyphs || cell as usize != laid.cells.len() {
+        return Some("かけらが終わりまで届かない");
+    }
+    let mut at = 0u32;
+    for c in laid.cells.as_slice() {
+        if c.chars.from != at || c.chars.to <= at {
+            return Some("まとまりにすき間か重なりがある");
+        }
+        at = c.chars.to;
+        let inside =
+            laid.pieces.get(c.piece as usize).is_some_and(|p| p.chars.from <= c.chars.from && at <= p.chars.to);
+        if !inside || !c.from.is_finite() || !c.to.is_finite() {
+            return Some("まとまりが、かけらの外か、有限でない");
+        }
+    }
+    if laid.glyphs.as_slice().iter().zip(0u32..).any(|(g, no)| g.glyph != no || !g.x.is_finite() || !g.y.is_finite()) {
+        return Some("字形の順が違うか、位置が有限でない");
+    }
+    None
+}
+
+/// 素朴な求め方のかけら。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct NaivePiece {
+    from: u32,
+    to: u32,
+    x: f64,
+    /// 2 字目より後ろの、幅のない点（2 字以上のとき）
+    rest: f64,
+    y: f64,
+    length: f64,
+    width: f64,
+    stretch: f64,
+    rotate: f64,
+    dx: f64,
+    dy: f64,
+    own_x: f64,
+    own_y: f64,
+    has_x: bool,
+    has_y: bool,
+    many: bool,
+    anchor: ChunkAnchor,
+    pad: [u8; 4],
+}
+
+impl Plain for NaivePiece {}
+
+impl NaivePiece {
+    fn slide(&mut self, by: f64) {
+        self.x += by;
+        self.rest += by;
+    }
+}
+
+/// 解いた `textLength` の要素（要素の番号と字の範囲）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct NaiveSolved {
+    no: u32,
+    from: u32,
+    to: u32,
+}
+
+impl Plain for NaiveSolved {}
+
+/// 端から端（空なら (0, 0)）：左は始めの最小、右は終わりの最大。
+fn naive_ends<'p>(pieces: impl Iterator<Item = &'p NaivePiece>) -> (f64, f64) {
+    let mut ends: Option<(f64, f64)> = None;
+    for p in pieces {
+        let rest = p.many.then_some((p.rest, p.rest));
+        for (from, to) in [Some((p.x, p.x + p.width)), rest].into_iter().flatten() {
+            ends = Some(ends.map_or((from, to), |(a, b)| (math::min(a, from), math::max(b, to))));
+        }
+    }
+    ends.unwrap_or((0.0, 0.0))
+}
+
+/// 文字の位置の、段 × 字の素朴な求め方（字ごとに要素を全部見て、`textLength` は要素ごとに字を全部動かす）。桁が落ちて比べられない
+/// （`textLength` が 1 万倍を超えて伸ばす）ときは `None`。
+fn naive_layout<'b>(
+    budget: &'b Budget<'b>,
+    input: &crate::text::input::TextInput<'_>,
+    shaped: &crate::text::shaped::ShapedText<'_>,
+    place: &crate::text::layout::PlaceInput<'_>,
+) -> Result<Option<MVec<'b, NaivePiece>>, Error> {
+    use crate::text::input::{TextRange, TextRendering};
+    use crate::text::layout::{LengthFit, PlaceSpan};
+    use crate::text::shaped::marks;
+    let count = u32::try_from(input.chars.len()).unwrap_or(u32::MAX);
+    let around = |i: u32| place.spans.iter().rev().filter(move |s| s.chars.from <= i && i < s.chars.to);
+    let written = |i: u32, list: fn(&PlaceSpan) -> TextRange| {
+        around(i).find_map(|s| list(s).of(place.numbers).get(i.saturating_sub(s.chars.from) as usize).copied())
+    };
+    let turned = |i: u32| {
+        let s = around(i).find(|s| s.rotate.from < s.rotate.to)?;
+        let v = s.rotate.of(place.numbers);
+        v.get(i.saturating_sub(s.chars.from) as usize).or(v.last()).copied()
+    };
+    let spaced = |i: u32| around(i).any(|s| s.length > 0.0 && s.fit == LengthFit::Spacing);
+    let node = |i: u32| place.nodes.contains(&i);
+    let mark = |i: u32| {
+        let c = input.chars.get(i as usize).map_or('a', |c| c.c);
+        i > 0
+            && matches!(
+                crate::unicode::props(c).category(),
+                crate::unicode::Category::Mn | crate::unicode::Category::Me
+            )
+    };
+    let placed = |i: u32| written(i, |s| s.x).is_some() || written(i, |s| s.y).is_some();
+    // 字に書いたずれと、すぐ前の記号に書いたずれ（記号は受けない）
+    let shift = |i: u32, list: fn(&PlaceSpan) -> TextRange| {
+        let own = if mark(i) { None } else { written(i, list) };
+        let before = (0..i).rev().take_while(|&j| !mark(i) && mark(j)).filter_map(|j| written(j, list));
+        before.chain(own).fold(None, |sum: Option<f64>, v| Some(sum.unwrap_or(0.0) + v))
+    };
+    let moved = |i: u32| shift(i, |s| s.dx).is_some() || shift(i, |s| s.dy).is_some();
+    let cut = |i: u32| {
+        let own = i == 0 || spaced(i) || spaced(i.saturating_sub(1)) || placed(i) || turned(i).is_some() || moved(i);
+        node(i) || (own && !mark(i))
+    };
+
+    let mut pieces: MVec<'b, NaivePiece> = MVec::new(budget);
+    let glyphs = shaped.glyphs.as_slice();
+    // まとまりごとに
+    let (mut pen, mut piece_scale) = (0.0, 1.0);
+    // 前のまとまりの途中の字から来るずれ
+    let (mut late_x, mut late_y, mut late) = (0.0, 0.0, false);
+    let (mut sunk_x, mut sunk_y) = (0.0, 0.0);
+    // 前のまとまりが、節の頭から始まる残り（字形は前の部分にある）
+    let mut after_tail = false;
+    for run in shaped.runs.as_slice() {
+        let Some(style) = input.style(run.style) else { continue };
+        let s = if style.rendering == TextRendering::GeometricPrecision { 1.0 } else { place.scale };
+        let mut px = f64::from((math::max(style.size, 0.0) as f32) * (s as f32) * 100.0_f32).floor() / 100.0;
+        if run.marks & marks::SMALL != 0 {
+            px = (f64::from(px as f32 * run.scale as f32) + 0.5).floor();
+        } else {
+            px *= run.scale;
+        }
+        let mine = || run.glyphs.of(glyphs).iter();
+        let mut from = run.chars.from;
+        while from < run.chars.to {
+            let to = mine().map(|g| g.cluster).filter(|&c| c > from).min().unwrap_or(run.chars.to);
+            // 区切りの頭の、字形のない字は、次のまとまりに入る
+            let to = if from == run.chars.from && !mine().any(|g| g.cluster == from) {
+                mine().map(|g| g.cluster).filter(|&c| c > to).min().unwrap_or(run.chars.to)
+            } else {
+                to
+            };
+            // 節の頭からは、字形のない残り
+            let to = (from.saturating_add(1)..to).find(|&i| node(i)).unwrap_or(to);
+            let tail = from > run.chars.from && !mine().any(|g| g.cluster == from);
+            budget.spend(cost::OP_STEP)?;
+            if after_tail && !node(from) && !placed(from) {
+                // 吸い込まれた字のずれは、後ろの字だけを動かす（`x`・`y` を書いた字で消える）
+                sunk_x += shift(from, |s| s.dx).unwrap_or(0.0) + late_x;
+                sunk_y += shift(from, |s| s.dy).unwrap_or(0.0) + late_y;
+                late |= moved(from);
+                (late_x, late_y) = (0.0, 0.0);
+                if let Some(p) = pieces.last_mut() {
+                    p.rest += sunk_x;
+                }
+            } else if pieces.is_empty() || cut(from) || late {
+                if let Some(p) = pieces.last_mut() {
+                    p.width = (f64::from((p.length * piece_scale) as f32) * 64.0).ceil() / 64.0 / piece_scale;
+                    pen += p.width;
+                }
+                piece_scale = s;
+                let head = |v: Option<f64>| if mark(from) { None } else { v };
+                let x = head(written(from, |s| s.x));
+                let y = head(written(from, |s| s.y));
+                pieces.push(NaivePiece {
+                    from,
+                    to,
+                    x: pen,
+                    rest: pen,
+                    y: 0.0,
+                    length: 0.0,
+                    width: 0.0,
+                    stretch: 1.0,
+                    rotate: head(turned(from)).unwrap_or(0.0),
+                    dx: shift(from, |s| s.dx).unwrap_or(0.0) + late_x + if x.is_some() { 0.0 } else { sunk_x },
+                    dy: shift(from, |s| s.dy).unwrap_or(0.0) + late_y + if y.is_some() { 0.0 } else { sunk_y },
+                    own_x: x.unwrap_or(0.0),
+                    own_y: y.unwrap_or(0.0),
+                    has_x: x.is_some(),
+                    has_y: y.is_some(),
+                    many: false,
+                    anchor: around(from).next().map_or(ChunkAnchor::Start, |s| s.anchor),
+                    pad: [0; 4],
+                })?;
+                (late_x, late_y, late) = (0.0, 0.0, false);
+                (sunk_x, sunk_y) = (0.0, 0.0);
+            }
+            for i in from.saturating_add(1)..to {
+                late_x += shift(i, |s| s.dx).unwrap_or(0.0);
+                late_y += shift(i, |s| s.dy).unwrap_or(0.0);
+                late |= moved(i);
+            }
+            after_tail = tail;
+            if let Some(p) = pieces.last_mut() {
+                let units: f64 = mine()
+                    .filter(|g| from <= g.cluster && g.cluster < to)
+                    .fold(0.0, |v, g| v + f64::from(g.pos.x_advance));
+                let track = if mine().any(|g| from <= g.cluster && g.cluster < to) { run.track } else { 0.0 };
+                p.length += (units + track) * px / s / f64::from(run.em);
+                let c = input.chars.get(from as usize).map_or('a', |c| c.c);
+                if tail {
+                    // 字の間は、まとまりに 1 度だけ（前の部分で足した）
+                } else if matches!(c, ' ' | '\u{a0}') {
+                    p.length += style.letter_spacing + style.word_spacing;
+                } else if !matches!(c, '\u{200b}' | '\u{fffc}') && run.marks & crate::text::layout::JOINED_SCRIPT == 0 {
+                    p.length += style.letter_spacing;
+                }
+                p.to = to;
+                p.many = p.to.saturating_sub(p.from) > 1;
+            }
+            from = to;
+        }
+    }
+    if let Some(p) = pieces.last_mut() {
+        p.width = (f64::from((p.length * piece_scale) as f32) * 64.0).ceil() / 64.0 / piece_scale;
+    }
+    let (mut dx, mut dy) = (0.0, 0.0);
+    for p in pieces.as_mut_slice() {
+        dx = if p.has_x { p.dx } else { dx + p.dx };
+        dy += p.dy;
+        p.slide(dx);
+        p.y = dy;
+    }
+
+    // `textLength`：終わりの早い順（同じなら内側から）
+    let mut solved: MVec<'_, NaiveSolved> = MVec::new(budget);
+    for end in 0..=count {
+        for (no, span) in place.spans.iter().enumerate().rev() {
+            budget.spend(cost::OP_STEP)?;
+            let (from, to) = (span.chars.from, span.chars.to);
+            if to != end || span.length <= 0.0 || !pieces.as_slice().iter().any(|p| from <= p.from && p.from < to) {
+                continue;
+            }
+            let no = u32::try_from(no).unwrap_or(u32::MAX);
+            // 直に中にある、解いた要素（行きがけの順で最も前 ＝ いちばん外側）
+            let inner = |i: u32| {
+                solved.as_slice().iter().filter(|q| q.no > no && q.from <= i && i < q.to).min_by_key(|q| q.no).copied()
+            };
+            let (a, b) = naive_ends(pieces.as_slice().iter().filter(|p| from <= p.from && p.from < to));
+            let after = if span.fit == LengthFit::SpacingAndGlyphs {
+                if b - a <= 0.0 {
+                    continue;
+                }
+                let k = span.length / (b - a);
+                if k > 1e4 {
+                    return Ok(None);
+                }
+                for p in pieces.as_mut_slice().iter_mut().filter(|p| from <= p.from && p.from < to) {
+                    (p.x, p.rest) = (a + (p.x - a) * k, a + (p.rest - a) * k);
+                    if inner(p.from).is_none() {
+                        (p.stretch, p.width) = (k, p.width * k);
+                    }
+                }
+                span.length - (b - a)
+            } else {
+                let starts = |p: &NaivePiece| {
+                    inner(p.from).is_none_or(|q| {
+                        // 内側の要素の 1 つ目のかけら
+                        !pieces.as_slice().iter().any(|o| q.from <= o.from && o.from < p.from)
+                    })
+                };
+                let mut heads: MVec<'_, bool> = MVec::new(budget);
+                for p in pieces.as_slice() {
+                    heads.push(from <= p.from && p.from < to && starts(p))?;
+                }
+                let items = heads.as_slice().iter().filter(|&&h| h).count() as f64;
+                let gap = if items > 1.0 { (span.length - (b - a)) / (items - 1.0) } else { 0.0 };
+                let mut before = 0.0;
+                for (p, &h) in pieces.as_mut_slice().iter_mut().zip(heads.as_slice()) {
+                    if from <= p.from && p.from < to {
+                        if h {
+                            before += 1.0;
+                        }
+                        p.x += gap * if h { before - 1.0 } else { before };
+                        p.rest += gap * before;
+                    }
+                }
+                gap * items
+            };
+            solved.push(NaiveSolved { no, from, to })?;
+            for p in pieces.as_mut_slice().iter_mut().filter(|p| p.from >= to).take_while(|p| !p.has_x && !p.has_y) {
+                p.slide(after);
+            }
+        }
+    }
+
+    // 書いた x・y
+    let (mut by, mut y, mut first) = (0.0, 0.0, true);
+    for p in pieces.as_mut_slice() {
+        if first || p.has_x {
+            by = p.own_x + p.dx - p.x;
+        }
+        y = if first || p.has_y { p.own_y + p.dy } else { y + p.dy };
+        p.slide(by);
+        p.y = y;
+        first = false;
+    }
+    // 寄せ
+    let mut from = 0usize;
+    while let Some(head) = pieces.get(from).copied() {
+        let tail = pieces.as_slice().get(from.saturating_add(1)..).unwrap_or(&[]);
+        let more = tail.iter().take_while(|p| !p.has_x && !p.has_y).count();
+        let to = from.saturating_add(more).saturating_add(1);
+        let (a, b) = naive_ends(pieces.as_slice().get(from..to).unwrap_or(&[]).iter());
+        let by = head.x
+            - match head.anchor {
+                ChunkAnchor::Start => a,
+                ChunkAnchor::Middle => (a + b) / 2.0,
+                ChunkAnchor::End => b,
+            };
+        for p in pieces.as_mut_slice().get_mut(from..to).into_iter().flatten() {
+            p.slide(by);
+        }
+        from = to;
+    }
+    Ok(Some(pieces))
+}
+
+/// 照らしの要素 1 つ（`sumie-tools` の `layout-diff` が渡す。行きがけの順）。
+#[derive(Debug, Clone, Copy)]
+pub struct TextElement<'a> {
+    pub chars: [u32; 2],
+    /// `x`・`y`・`dx`・`dy`・`rotate`
+    pub lists: [&'a [f64]; 5],
+    /// `textLength`（0 は書いていない）と、`spacingAndGlyphs` か
+    pub length: f64,
+    pub stretch: bool,
+    /// `text-anchor`：0 start・1 middle・2 end
+    pub anchor: u8,
+    /// 集まりの書体の番号・大きさ・字の間・語の間
+    pub face: usize,
+    pub size: f64,
+    pub letter: f64,
+    pub word: f64,
+}
+
+/// [`text_cells`] の入力。
+#[derive(Debug, Clone, Copy)]
+pub struct TextCase<'a> {
+    pub chars: &'a [char],
+    /// 字ごとの、いちばん内側の要素の番号
+    pub owners: &'a [u32],
+    pub nodes: &'a [u32],
+    pub spans: &'a [TextElement<'a>],
+    /// 描く変形の線形の部分
+    pub linear: [f64; 4],
+    /// `text-rendering: geometricPrecision`
+    pub precise: bool,
+}
+
+/// まとまり 1 つの答え。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextCell {
+    pub chars: [u32; 2],
+    /// かけらの中の、送りの始めと終わり（回す前・伸ばす前）
+    pub from: f64,
+    pub to: f64,
+    /// かけらの頭の位置・回転（度）・横の伸び
+    pub origin: [f64; 2],
+    pub rotate: f64,
+    pub stretch: f64,
+    /// かけらの送りの幅（切り上げたもの）
+    pub width: f64,
+    pub piece_chars: u32,
+    /// かけらの頭のまとまりか・終わりのまとまりか
+    pub head: bool,
+    pub last: bool,
+    /// 節の境をまたいだまとまりの残り（字形は前の部分にある）
+    pub tail: bool,
+    /// 幅を切り上げる単位の倍率
+    pub scale: f64,
+}
+
+/// 1 字 1 字形（`cmap` と `hmtx`。結合の記号は前の字に付け、記号と見えない字の送りは 0）で組んで並べ、まとまりごとの位置を渡す。
+pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnMut(TextCell)) -> Result<(), Error> {
+    use crate::font::{CoordsNo, FaceNo, GlyphId};
+    use crate::text::buffer::GlyphPos;
+    use crate::text::input::{TextChar, TextInput, TextRange, TextRendering};
+    use crate::text::layout::{LengthFit, PlaceInput, PlaceSpan, arrange_text, assign_places, text_scale};
+    use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText};
+    use crate::unicode::{Category, props};
+    let budget = &Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (mut spans, mut numbers, mut styles) = (MVec::new(budget), MVec::new(budget), MVec::new(budget));
+    for e in case.spans {
+        let mut ranges = [TextRange { from: 0, to: 0 }; 5];
+        for (range, list) in ranges.iter_mut().zip(e.lists) {
+            let from = no(numbers.len());
+            numbers.append_slice(list)?;
+            *range = TextRange { from, to: no(numbers.len()) };
+        }
+        let [x, y, dx, dy, rotate] = ranges;
+        spans.push(PlaceSpan {
+            chars: TextRange { from: e.chars[0], to: e.chars[1] },
+            x,
+            y,
+            dx,
+            dy,
+            rotate,
+            length: e.length,
+            fit: if e.stretch { LengthFit::SpacingAndGlyphs } else { LengthFit::Spacing },
+            anchor: match e.anchor {
+                0 => ChunkAnchor::Start,
+                1 => ChunkAnchor::Middle,
+                _ => ChunkAnchor::End,
+            },
+            pad: [0; 6],
+        })?;
+        let mut s = PLACE_STYLE;
+        (s.size, s.letter_spacing, s.word_spacing) = (e.size, e.letter, e.word);
+        s.rendering = if case.precise { TextRendering::GeometricPrecision } else { TextRendering::Auto };
+        styles.push(s)?;
+    }
+    let mut chars = MVec::new(budget);
+    for (&c, &style) in case.chars.iter().zip(case.owners) {
+        chars.push(TextChar { c, style, placed: false, pad: [0; 3] })?;
+    }
+    let scale = text_scale(case.linear);
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
+    let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
+    let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
+    let mut cluster = 0u32;
+    for (i, c) in chars.as_slice().iter().enumerate() {
+        let (i, g) = (no(i), no(shaped.glyphs.len()));
+        let mark = matches!(props(c.c).category(), Category::Mn | Category::Me);
+        // 値の組の中身が替われば区切りも替わり、組みの切れる字からは別のまとまり
+        let look = |no: u32| case.spans.get(no as usize).map(|e| (e.face, [e.size, e.letter, e.word]));
+        let fresh = shaped.runs.last().is_none_or(|r: &ShapedRun| look(r.style) != look(c.style));
+        if fresh {
+            let face = case.spans.get(c.style as usize).map_or(0, |e| e.face);
+            shaped.runs.push(ShapedRun {
+                chars: TextRange { from: i, to: i },
+                glyphs: TextRange { from: g, to: g },
+                face: FaceNo(no(face)),
+                coords: CoordsNo(0),
+                style: c.style,
+                marks: 0,
+                em: font_face_info(fonts, face).map_or(1000, |f| u32::from(f.upem)),
+                pad: 0,
+                scale: 1.0,
+                track: 0.0,
+            })?;
+        }
+        let Some(run) = shaped.runs.last_mut() else { continue };
+        if !mark || fresh || c.placed {
+            cluster = i;
+        }
+        let id = font_glyph(fonts, run.face.0 as usize, c.c).unwrap_or(0);
+        let wide = fonts.face(run.face).and_then(|f| f.advance(GlyphId(id))).unwrap_or(0);
+        let x_advance = if mark || props(c.c).ignorable() { 0 } else { i32::from(wide) };
+        let pos = GlyphPos { x_advance, y_advance: 0, x_offset: 0, y_offset: 0 };
+        shaped.glyphs.push(RunGlyph { id: GlyphId(id), flags: 0, cluster, source: i, pos })?;
+        run.chars.to = i.saturating_add(1);
+        run.glyphs.to = no(shaped.glyphs.len());
+    }
+    let input = TextInput {
+        chars: chars.as_slice(),
+        styles: styles.as_slice(),
+        names: &[],
+        name_ends: &[],
+        langs: &[],
+        axes: &[],
+        features: &[],
+    };
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    for (i, c) in laid.cells.as_slice().iter().enumerate() {
+        let Some(p) = laid.pieces.get(c.piece as usize) else { continue };
+        out(TextCell {
+            chars: [c.chars.from, c.chars.to],
+            from: c.from,
+            to: c.to,
+            origin: [p.x, p.y],
+            rotate: p.rotate,
+            stretch: p.stretch,
+            width: p.width,
+            piece_chars: p.chars.to.saturating_sub(p.chars.from),
+            head: p.cells.from == no(i),
+            last: p.cells.to == no(i).saturating_add(1),
+            tail: shaped.glyphs.as_slice().iter().all(|g| g.cluster != c.chars.from),
+            scale: if case.precise { 1.0 } else { scale },
+        });
+    }
+    Ok(())
+}

@@ -198,6 +198,14 @@ test = false
 doc = false
 bench = false
 
+# L（文字の位置）
+[[bin]]
+name = "text_layout"
+path = "fuzz_targets/text_layout.rs"
+test = false
+doc = false
+bench = false
+
 # T・P（文字のある SVG）
 
 # M6 の対象（単位ごとに、自分の見出しの下に足す）
