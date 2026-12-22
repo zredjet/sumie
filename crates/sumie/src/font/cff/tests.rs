@@ -97,6 +97,8 @@ fn flexes() {
     from("10 20 30 40 50 60 70 80 90 95 11 flex1", "C 110 220 140 260 190 320 C 260 400 350 495 100 506");
     from("20 10 40 30 60 50 80 70 95 90 11 flex1", "C 120 210 160 240 220 290 C 300 360 395 450 406 200");
     from("10 20 30 40 50 60 70 80 90 95 11 12 50 flex", "C 110 220 140 260 190 320 C 260 400 350 495 361 507");
+    // 横と縦の動きが同じ大きさなら、縦に大きく動いたのと同じ（d6 は縦）
+    from("10 10 10 10 10 10 10 10 10 10 7 flex1", "C 110 210 120 220 130 230 C 140 240 150 250 100 257");
     broken("0 0 rmoveto 1 2 3 4 5 6 hflex endchar");
     broken("0 0 rmoveto 1 2 3 4 5 6 7 8 9 10 11 12 flex endchar");
 }
@@ -156,6 +158,9 @@ fn widths_moves_and_hints() {
     ok(&format!("{hints} 1 2 3 4 5 6 7 8 hintmask #15 1 2 rmoveto 3 hlineto endchar"), "M 1 2 L 4 2 Z");
     ok(&format!("{hints} 1 2 3 4 5 6 7 8 9 10 cntrmask #1515 1 2 rmoveto 3 hlineto endchar"), "M 1 2 L 4 2 Z");
     broken("10 20 hstemhm hintmask");
+    // dotsection も 1 つ目の命令に数える：そのあとの余りは幅でない
+    ok("dotsection 1 2 rmoveto 3 hlineto endchar", "M 1 2 L 4 2 Z");
+    broken("dotsection 77 1 2 rmoveto 3 hlineto endchar");
     // 1 つ目の命令が hintmask なら、幅が付くことがある。flex には付かない
     ok("77 10 20 hintmask #80 1 2 rmoveto 3 hlineto endchar", "M 1 2 L 4 2 Z");
     ok("77 hintmask 1 2 rmoveto 3 hlineto endchar", "M 1 2 L 4 2 Z");
@@ -337,6 +342,14 @@ fn matrices() {
         // どちらの DICT の既定も 1/upem
         (2048, flat("0.001"), flat("0.5"), half),
         (2048, flat("0.5"), flat("0.001"), half),
+        (100, flat("0.001"), flat("0.001"), same),
+        // 先に FD（縦横の倍とずらし）、あとに上の DICT（斜め）。(100, 200) は (0.06, 0.42) になってから斜めに動く
+        (
+            1000,
+            Some(["1", "0", "0.5", "1", "0", "0"]),
+            Some(["0.0005", "0", "0", "0.002", "0.01", "0.02"]),
+            "M 270 420 L 420 420 L 820 1220 Z",
+        ),
         // CoreText は 1,000 倍にする
         (1000, flat("1"), flat("0.001"), same),
     ];
@@ -430,6 +443,8 @@ fn pays_by_the_counts() {
     let one = |text: &str| work(&Font::new(&[text]), 0);
     assert_eq!(one("endchar"), cost::GLYPH + cost::CFF_STEP);
     assert_eq!(one(&("1 2 add drop dotsection ".repeat(9) + "endchar")), cost::GLYPH + (9 * 5 + 1) * cost::CFF_STEP);
+    // roll は、積み上げの写しの分を足す
+    assert_eq!(one("1 2 3 2 1 roll endchar"), cost::GLYPH + (5 + 1 + 8 + 1) * cost::CFF_STEP);
     // 字形ごとに読む FD の DICT（実数 6 つと命令 1 つ。0.0005 は 4 バイト、0 は 1 バイト）と、FDSelect の探し
     let cid = |matrix, select| {
         let parts = vec![CffPart { matrix, subrs: Vec::new() }];

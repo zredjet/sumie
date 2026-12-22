@@ -46,7 +46,8 @@ fn compare(what: &str, data: &[u8], most: u32) -> OutlineOutcome {
         let want = naive::outline(data, g.face, g.glyph);
         let got = match g.state {
             GlyphState::Read => Answer::Outline(Path { verbs: g.verbs.to_vec(), coords: g.coords.to_vec() }),
-            _ => Answer::Nothing,
+            GlyphState::Broken => Answer::Broken,
+            GlyphState::TooComplex => Answer::TooMuch,
         };
         if want != Answer::Unknown && got != want && wrong.is_none() {
             wrong = Some(format!("{what}：字形 {} が {got:?}、読み直しは {want:?}", g.glyph));
@@ -107,7 +108,7 @@ fn outlines_have_the_pinned_bits() {
     };
     let fonts = digest(&mut font_files().iter().map(|p| std::fs::read(p).unwrap()));
     let seeds = digest(&mut glyf_seeds().into_iter().chain(cff_seeds()).map(|s| s.1));
-    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 dcacc7b950fa85a7");
+    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 493da12c1184aa83");
 }
 
 fn seeds_of(target: &str) -> Vec<(String, Vec<u8>)> {
@@ -149,8 +150,8 @@ fn write_outline_seeds() {
 #[test]
 fn seeds_reach_every_path() {
     let want = [
-        ("shapes", (1, 33, 7, 1)),
-        ("short-loca", (1, 33, 7, 1)),
+        ("shapes", (1, 35, 7, 1)),
+        ("short-loca", (1, 35, 7, 1)),
         ("bearings", (1, 5, 1, 0)),
         ("few-metrics", (1, 5, 1, 0)),
         ("no-hmtx", (1, 5, 1, 0)),
@@ -161,7 +162,7 @@ fn seeds_reach_every_path() {
         ("full", (1, 5, 1, 1)),
         ("hollow", (1, 6, 1, 1)),
         ("lies", (1, 5, 2, 0)),
-        ("collection", (2, 38, 8, 1)),
+        ("collection", (2, 40, 8, 1)),
         ("programs", (1, 70, 24, 2)),
         ("programs-2048", (1, 70, 24, 2)),
         ("accents", (1, 11, 5, 0)),
@@ -174,6 +175,7 @@ fn seeds_reach_every_path() {
         ("long", (1, 3, 1, 1)),
         ("cid", (1, 5, 1, 0)),
         ("cid-both", (1, 5, 1, 0)),
+        ("cid-skew", (1, 5, 1, 0)),
         ("cid-one-em", (1, 5, 2, 0)),
         ("cid-outside", (1, 5, 3, 0)),
         ("matrix-default", (1, 3, 1, 0)),

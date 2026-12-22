@@ -68,6 +68,12 @@ pub fn glyf_shapes() -> Vec<(&'static str, Vec<u8>)> {
     let mut minus = composite(none, &[Part::at(1, 10, 0)]);
     minus[1] = 0xfe;
     out.push(("輪郭の数が −2", minus));
+    let inner = u16::try_from(out.len()).expect("小さい");
+    out.push(("四角の点に合わせた三角", composite(none, &[Part::at(2, 0, 0), Part::anchored(1, 2, 0)])));
+    out.push((
+        "外の部品のあとに、中で点を合わせる字形",
+        composite(none, &[Part::at(1, 1000, 0), Part::at(inner, 10, 20)]),
+    ));
     out
 }
 
@@ -328,6 +334,18 @@ pub fn cff_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("long", font(1000, &long)),
         ("cid", font(1000, &cid(None, Some(em), Some(skew), ranges()))),
         ("cid-both", font(2048, &cid(Some(em), Some(half), None, ranges()))),
+        (
+            "cid-skew",
+            font(
+                1000,
+                &cid(
+                    Some(["1", "0", "0.5", "1", "0", "0"]),
+                    Some(["5E-4", "0", "0", "0.002", "0.01", "0.02"]),
+                    Some(skew),
+                    ranges(),
+                ),
+            ),
+        ),
         (
             "cid-one-em",
             font(1000, &cid(Some(["1", "0", "0", "1", "0", "0"]), Some(em), Some(half), vec![0, 0, 1, 1, 2])),

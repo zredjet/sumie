@@ -30,7 +30,8 @@ fuzz_target!(|data: &[u8]| {
         let want = naive::outline(data, g.face, g.glyph);
         let got = match g.state {
             GlyphState::Read => Answer::Outline(Path { verbs: g.verbs.to_vec(), coords: g.coords.to_vec() }),
-            GlyphState::Broken | GlyphState::TooComplex => Answer::Nothing,
+            GlyphState::Broken => Answer::Broken,
+            GlyphState::TooComplex => Answer::TooMuch,
         };
         assert!(want == Answer::Unknown || got == want, "字形 {}：{got:?}、読み直しは {want:?}", g.glyph);
     });

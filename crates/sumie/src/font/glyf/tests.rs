@@ -74,6 +74,16 @@ fn nested_parts_turn_together() {
     assert_eq!(with(&[inner, outer], 4), (GlyphState::Read, want.into()));
 }
 
+/// 点の合わせは、その複合の字形が置いた点だけを数える（外の字形が先に置いた点は数えない）。
+#[test]
+fn anchors_count_from_the_inner_glyph() {
+    // 内側：四角と、その 2 番の点 (100, 100) に 0 番の点 (100, 0) を合わせた三角
+    let inner = composite([0; 4], &[P::at(2, 0, 0), P::anchored(1, 2, 0)]);
+    let outer = composite([0; 4], &[P::at(1, 1000, 0), P::at(3, 10, 20)]);
+    let want = "M 1100 0 L 1300 0 L 1200 250 Z M 10 20 L 110 20 L 110 120 L 10 120 Z M 110 120 L 310 120 L 210 370 Z";
+    assert_eq!(with(&[inner, outer], 4), (GlyphState::Read, want.into()));
+}
+
 /// 単純な字形は、部品のときも、自分の左の余白へ横にずれる。複合の字形そのものはずれない（macOS のシステムの書体と CoreText で
 /// 確かめた決め）。
 #[test]

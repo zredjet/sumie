@@ -43,8 +43,10 @@ pub fn text(verbs: &[u8], coords: &[f64], upem: u16) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Outline(Path),
-    /// 壊れているか、上限を超えた
-    Nothing,
+    /// 壊れている
+    Broken,
+    /// 字形ごとの上限を超えた
+    TooMuch,
     /// 仕様の決めがない入力で、読み方が 1 つに決まらない（照らさない）
     Unknown,
     /// 輪郭の表がない（頭が壊れた `CFF ` も）
@@ -61,10 +63,11 @@ const MAX_CALLS: usize = 10;
 /// 読めなかった理由。
 enum No {
     Broken,
+    TooMuch,
     Unknown,
 }
 type Read<T> = Result<T, No>;
-use No::Broken;
+use No::{Broken, TooMuch};
 
 /// 書体 1 つ：ファイルと、書体の頭の位置。
 #[derive(Clone, Copy)]
@@ -135,7 +138,8 @@ pub fn outline(file: &[u8], face: u32, glyph: u16) -> Answer {
     };
     match answer {
         Ok(path) => Answer::Outline(path),
-        Err(Broken) => Answer::Nothing,
+        Err(Broken) => Answer::Broken,
+        Err(TooMuch) => Answer::TooMuch,
         Err(No::Unknown) => Answer::Unknown,
     }
 }
@@ -211,7 +215,7 @@ impl TrueType<'_> {
         let num = |at: usize, n: usize| f.num(d, at, n).ok_or(Broken);
         self.contours += contours;
         if self.contours > MAX_POINTS {
-            return Err(Broken);
+            return Err(TooMuch);
         }
         let ends = (0..contours).map(|k| num(10 + 2 * k, 2).map(|e| e + 1)).collect::<Read<Vec<_>>>()?;
         if ends.windows(2).any(|w| w[0] > w[1]) {
@@ -220,7 +224,7 @@ impl TrueType<'_> {
         let n = *ends.last().expect("1 本以上");
         self.points += n;
         if self.points > MAX_POINTS {
-            return Err(Broken);
+            return Err(TooMuch);
         }
         let mut at = 10 + 2 * contours;
         at += 2 + num(at, 2)?;
@@ -270,7 +274,7 @@ impl TrueType<'_> {
         loop {
             self.parts += 1;
             if self.parts > MAX_PARTS {
-                return Err(Broken);
+                return Err(TooMuch);
             }
             let (flags, glyph) = (num(at, 2)?, num(at + 2, 2)?);
             at += 4;
@@ -294,7 +298,7 @@ impl TrueType<'_> {
             }
         }
         if depth > MAX_NESTING {
-            return Err(Broken);
+            return Err(TooMuch);
         }
         let mut all: Vec<Vec<Dot>> = Vec::new();
         for (flags, glyph, args, m, bits) in parts {
@@ -413,7 +417,7 @@ impl<'a> Compact<'a> {
 
     fn step(&mut self) -> Read<()> {
         self.steps += 1;
-        if self.steps > MAX_STEPS { Err(Broken) } else { Ok(()) }
+        if self.steps > MAX_STEPS { Err(TooMuch) } else { Ok(()) }
     }
 
     fn open(font: Font<'a>, table: Span) -> Read<Compact<'a>> {
@@ -707,7 +711,7 @@ impl<'a> Compact<'a> {
                     };
                     let inner = self.item(at, usize::try_from(no + bias).map_err(|_| Broken)?)?;
                     if depth == MAX_CALLS {
-                        return Err(Broken);
+                        return Err(TooMuch);
                     }
                     if self.play(r, inner, depth + 1, out)? {
                         return Ok(true);
@@ -783,10 +787,12 @@ fn place(d: &Dict, op: usize) -> usize {
 
 /// 1/upem と読む行列なら `None`。
 fn em_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: f64) -> Option<[f64; 6]> {
-    // 既定とちょうど同じものは、1/upem と書いてあるのと同じ
-    let of = |m: [f64; 6]| {
-        if m == [0.001, 0.0, 0.0, 0.001, 0.0, 0.0] { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m }
-    };
+    // 既定とちょうど同じものは、1/upem と書いてあるのと同じ。両方がそうなら、1 度だけ掛ける
+    let default = Some([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
+    if top == default && part == default {
+        return None;
+    }
+    let of = |m| if Some(m) == default { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m };
     let m = match (top.map(of), part.map(of)) {
         (None, m) | (m, None) => m?,
         // 先に part、あとに top
@@ -834,7 +840,7 @@ impl Run {
 
     fn push(&mut self, v: i64) -> Read<()> {
         self.stack.push(v.clamp(i32::MIN.into(), i32::MAX.into()));
-        if self.stack.len() > MAX_STACK { Err(Broken) } else { Ok(()) }
+        if self.stack.len() > MAX_STACK { Err(TooMuch) } else { Ok(()) }
     }
 
     fn pop(&mut self) -> Read<i64> {

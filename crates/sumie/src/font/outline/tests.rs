@@ -148,9 +148,9 @@ fn deltas_move_points_origins_and_parts() {
 /// 手間は、点・輪郭・部品の数だけ払う（置き場が伸び終わった、2 度目の読みで見る）。
 #[test]
 fn pays_by_the_counts() {
-    let work = |glyphs: &[Vec<u8>], g: u16| {
+    let work = |glyphs: &[Vec<u8>], g: u16, bearing: i16| {
         let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-        let file = FontBuilder::new(1000, &vec![(500, 0); glyphs.len()]).with_glyf(glyphs, true).build();
+        let file = FontBuilder::new(1000, &vec![(500, bearing); glyphs.len()]).with_glyf(glyphs, true).build();
         let set =
             FontSet::register(&b, &[FontSource { key: FontKey([0; 32]), data: Arc::new(file) }], u32::MAX).unwrap();
         let outlines = Outlines::open(&b, set.face(FaceNo(0)).unwrap()).unwrap().unwrap();
@@ -168,17 +168,19 @@ fn pays_by_the_counts() {
     };
     // 旗がくり返さない点（曲線の上）
     let points = |n: i16| -> Vec<Pt> { (0..n).map(|k| (k * 3, k % 2 * 5, true)).collect() };
-    let simple_work = |contours: &[&[Pt]]| work(&[simple(contours)], 0);
+    let simple_work = |contours: &[&[Pt]]| work(&[simple(contours)], 0, 0);
     let (few, more) = (simple_work(&[&points(20)]), simple_work(&[&points(30)]));
     // 点 1 つ：旗・横・縦・曲線・箱の 5 度と、旗と点の置き場・書く命令と座標（どれも 16 バイトまで）
     let stored = (cost::OP_STEP + cost::fill(1)) + cost::fill(16) + 2 * (cost::OP_STEP + cost::copy(16));
     assert_eq!(more - few, 10 * (5 * cost::GLYPH_POINT + stored));
+    // 横にずらすときは、点ごとにもう 1 度
+    assert_eq!(work(&[simple(&[&points(20)])], 0, 9) - few, 20 * cost::OP_STEP);
     // 点のない輪郭 1 つ：終わりの番号・覚える数・曲線にする段
     let empty = simple_work(&[&points(20), &[], &[], &[]]);
     assert_eq!(empty - few, 3 * (3 * cost::OP_STEP + cost::copy(4)));
     // 部品 1 つ：その字形の全部と、部品の記録・位置と、点ごとの変形
     let part = P::at(0, 1, 0);
-    let turned = |n: usize| work(&[simple(&[&points(20)]), composite([0; 4], &vec![part.clone(); n])], 1);
+    let turned = |n: usize| work(&[simple(&[&points(20)]), composite([0; 4], &vec![part.clone(); n])], 1, 0);
     let record = cost::GLYPH_POINT + cost::OP_STEP + cost::copy(size_of::<GlyphPart>() as u64);
     let place = cost::OP_STEP + cost::copy(16) + 20 * cost::GLYPH_POINT;
     assert_eq!(turned(3) - turned(2), few - cost::GLYPH + record + place);

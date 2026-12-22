@@ -317,12 +317,15 @@ fn real(digits: &[u8]) -> Option<f64> {
 /// - 値が有限でない・つぶれる（行列式が 0）・大きさか平行移動が 1/upem・1 em から 256 倍より離れている（ありえない行列）
 ///
 /// ほかは書いてあるとおりに掛ける（平行移動は 1 em の単位）。仕様の既定（0.001 倍）とちょうど同じ行列は、upem が 1000 でない書体に
-/// 書いてあっても 1/upem 倍とみなす。CID の書体は、FD の行列のあとに上の DICT の行列を掛ける（書いてある方だけでよい）。
+/// 書いてあっても 1/upem 倍とみなす（両方の DICT がそうなら、1 度だけ）。CID の書体は、FD の行列のあとに上の DICT の行列を掛ける（書いてある方だけでよい）。
 fn font_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: u16) -> Option<Transform> {
     let upem = f64::from(upem);
+    let default = Some([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
+    if top == default && part == default {
+        return None;
+    }
     let of = |m: [f64; 6]| {
-        let [a, b, c, d, e, f] =
-            if m == [0.001, 0.0, 0.0, 0.001, 0.0, 0.0] { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m };
+        let [a, b, c, d, e, f] = if Some(m) == default { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m };
         Transform { a, b, c, d, e, f }
     };
     let m = match (top.map(of), part.map(of)) {
@@ -377,7 +380,7 @@ impl<'a> Cff<'a> {
         let head = (table.first(), table.get(2));
         let (Some(1), Some(&size)) = head else { return Err(BROKEN) };
         // 名前・上の DICT・文字列・共通の副手続きが、頭の後ろにこの順で並ぶ
-        let after = |at: usize| Some((Index::read(table, at)?, Index::read(table, at)?.end(at)?));
+        let after = |at: usize| Index::read(table, at).and_then(|index| Some((index, index.end(at)?)));
         let (_, at) = after(usize::from(size)).ok_or(BROKEN)?;
         let (dicts, at) = after(at).ok_or(BROKEN)?;
         let (_, at) = after(at).ok_or(BROKEN)?;

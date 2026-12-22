@@ -444,9 +444,11 @@ pub(crate) const INDEX_STEP: u64 = 8;
 
 // G：輪郭を読む
 
-/// 字形 1 つ（部品も）を引いて頭を読む決まった手間・点 1 つを読む、変形する、曲線にする手間・Type 2 の命令か数の 1 つと DICT の 1 つ。
+/// 字形 1 つ（部品も）を引いて頭を読む決まった手間。
 pub(crate) const GLYPH: u64 = 64;
+/// 点 1 つを 1 度なめる手間（旗・横・縦・変形・曲線・箱のそれぞれ）と、部品 1 つの記録を読む手間。
 pub(crate) const GLYPH_POINT: u64 = 4;
+/// Type 2 の命令の並びと DICT の、命令か数 1 つの手間。`charset` の 1 行を見る手間も同じ。
 pub(crate) const CFF_STEP: u64 = 8;
 /// DICT の長い実数 1 つを数にする手間（桁の多い数は、std の読みの遅い道に入る）。
 pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
