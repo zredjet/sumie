@@ -6,10 +6,11 @@
 //! - 表（[`build`]。計画の FE が計画の表に作る）：頭（[`HEAD`]：画素 → ユーザー単位の写し・周波数・つなぎ目の格子の数）、
 //!   並べ替え 256、量子化した勾配 256 × 4 成分 × 2。seed の整数から仕様の漸化式で作る
 //! - つなぎ目（stitchTiles="stitch"。[`stitch`]）：タイルは自分の部分領域（ユーザー単位。filter の領域と交わる前）の幅と高さを
-//!   整数へ切り捨てたもの。どちらかが 1 未満ならつながない。格子の番号の折り返しは、タイルの置き場を見ずに格子の数だけで決める
+//!   f32 に丸めてから整数へ切り捨てたもの。どちらかが 1 未満ならつながない。格子の番号の折り返しは、タイルの置き場を見ずに
+//!   格子の数だけで決める
 //! - 点（[`paint`]）：画素の中心をユーザー単位に戻して 0.5 を足し、周波数を掛ける。画素の位置と表だけで決まる（範囲の描画の
-//!   一致）。写しは Chrome の描く層の原点（部分領域 ∩ filter の領域を画素へ外へ丸めた箱の左上（0 で頭打ち）の 1 画素手前）からの隔たりに、f32 の
-//!   逆を f64 の積和で当てる（[`fused`]）
+//!   一致）。写しは Chrome の描く層の原点（計画の区域の左上の 1 画素手前）からの隔たりに、f32 の逆を f64 の積和で当てる
+//!   （[`fused`]）。区域は、部分領域 ∩ filter の領域を画素へ外へ丸めて、あとのプリミティブが要る範囲で切った箱
 //! - 1 画素（[`noise`]）：オクターブごとに 4 成分を同じ格子から求めて足す。値を 0〜1 に切り、色は切る前の α を掛けてまた切り、
 //!   偶数への丸めで 8 ビットに置く
 //!
@@ -119,9 +120,10 @@ pub(super) fn build(
     let Some(tp) = tree.prims.as_slice().get(p.aux as usize) else { return Ok(false) };
     let s = tp.nums[0] as usize;
     let nums = tree.prim_nums.as_slice().get(s..s.saturating_add(tp.nums[1] as usize)).unwrap_or(&[]);
-    // 層の原点：部分領域 ∩ filter の領域を画素へ外へ丸めた箱の左上（0 で頭打ち）の 1 画素手前（箱は ±2²² の内なので f32 でちょうど）
-    let origin = |v: i64| (if v > 0 { v.saturating_sub(1) } else { -1 }) as f32;
-    let (ox, oy) = (origin(p.sub.x0), origin(p.sub.y0));
+    // 層の原点：計画の区域（部分領域 ∩ filter の領域を、あとのプリミティブが要る範囲で切った箱）の左上の 1 画素手前（箱は ±2²²
+    // の内なので f32 でちょうど）。区域は計画が決めるので、描く範囲に依らない
+    let origin = |v: i64| v.saturating_sub(1) as f32;
+    let (ox, oy) = (origin(p.zone.x0), origin(p.zone.y0));
     let (kx, sx) = inverse(cx.m.a, cx.m.e, ox);
     let (ky, sy) = inverse(cx.m.d, cx.m.f, oy);
     let mut f = frequency(nums);
