@@ -3739,6 +3739,644 @@ fn naive_variants_differ(
     Ok(None)
 }
 
+/// 書体の選び方の問い 1 つ（[`font_select`]・[`font_picks`]）。
+#[derive(Debug, Clone, Copy)]
+pub struct FontQuery<'a> {
+    /// `font-family` の名前と、引用符つきか（引用符のない名前は、総称を置き換え、空白を 1 つにまとめる）
+    pub families: &'a [(&'a str, bool)],
+    /// 太さ（1〜1000）と幅（%）
+    pub weight: f64,
+    pub stretch: f64,
+    pub slope: FontSlope,
+    /// 字の言語（`xml:lang` の値。なければ空）
+    pub language: &'a str,
+    pub text: &'a [char],
+}
+
+/// 求める傾き。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FontSlope {
+    Normal,
+    Italic,
+    Oblique(f64),
+}
+
+/// 字のまとまり 1 つの答え。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontPick {
+    /// 文字の並びの中の始まりと終わり
+    pub start: u32,
+    pub end: u32,
+    /// 主な書体と、選んだ書体
+    pub main: u32,
+    pub face: u32,
+    /// 足りないもの（0 はない・1 は記号・2 は基の字）
+    pub missing: u8,
+    /// 選んだ書体の太さ（16.16）・求めた太さに軸が届いたか・太字の書体か・斜体の書体か・傾きの軸を持つか・軸で傾くか
+    pub weight: i32,
+    pub reached: bool,
+    pub bold: bool,
+    pub sloped: bool,
+    pub slant_axis: bool,
+    pub slants: bool,
+}
+
+/// [`FontPick`] を並びに置く形。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PickRow {
+    place: [u32; 2],
+    main: u32,
+    face: u32,
+    weight: i32,
+    /// 下の 2 ビットが足りないもの、その上に印 5 つ
+    flags: u32,
+}
+
+impl Plain for PickRow {}
+
+/// 並び 1 本の名前を組む。
+fn query_families<'b>(
+    budget: &'b Budget<'b>,
+    names: &[(&str, bool)],
+    generics: &crate::GenericFamilies<'_>,
+) -> Result<crate::font::select::FamilyNames<'b>, Error> {
+    use crate::font::select::{FamilyNames, Generic, generic};
+    let mut out = FamilyNames::new(budget);
+    for &(name, quoted) in names {
+        let words = || name.as_bytes().split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+        let single = if quoted { name.as_bytes() } else { name.as_bytes().trim_ascii() };
+        match generic(single, quoted) {
+            Some(g) => {
+                let list = match g {
+                    Generic::Serif => generics.serif,
+                    Generic::SansSerif => generics.sans_serif,
+                    Generic::Cursive => generics.cursive,
+                    Generic::Fantasy => generics.fantasy,
+                    Generic::Monospace => generics.monospace,
+                    Generic::SystemUi => generics.system_ui,
+                };
+                out.add_all(FamilyNames::of(budget, list)?.families())?;
+            }
+            None if quoted => out.add(single)?,
+            None => out.add_words(words())?,
+        }
+    }
+    Ok(out)
+}
+
+/// 問いを順に、1 つの覚えで（`fresh` なら、まとまり 1 つごとに新しい覚えで）解き、答えを `rows` に並べる。`fresh` では、並びが空の
+/// 言語も落とす（空の並びの言語は、言語がないのと同じ答えになるはず）。
+fn run_queries<'b>(
+    budget: &'b Budget<'b>,
+    set: &crate::FontSet,
+    style: &crate::StyleDefaults<'_>,
+    queries: &[FontQuery<'_>],
+    fresh: bool,
+    rows: &mut MVec<'b, PickRow>,
+) -> Result<(), Error> {
+    use crate::font::fallback::{Fallbacks, FontSelector};
+    use crate::font::select::FamilyNames;
+    use crate::font::spec::{FontSpec, Slope, cjk_lang};
+    let lists = [style.fallback_ja, style.fallback_zh_hans, style.fallback_zh_hant, style.fallback_ko];
+    let usual = FamilyNames::of(budget, style.fallback)?;
+    let [ja, hans, hant, ko] = lists.map(|l| FamilyNames::of(budget, l));
+    let (ja, hans, hant, ko) = (ja?, hans?, hant?, ko?);
+    let by_language = [ja.families(), hans.families(), hant.families(), ko.families()];
+    let make = || FontSelector::new(budget, set, Fallbacks { usual: usual.families(), by_language });
+    let mut selector = make();
+    for q in queries {
+        let families = query_families(budget, q.families, &style.generic)?;
+        let mut language = cjk_lang(budget, q.language.as_bytes())?;
+        if fresh {
+            language = language.filter(|&l| lists.get(l as usize).is_some_and(|l| !l.is_empty()));
+        }
+        let spec = FontSpec {
+            families: families.families(),
+            weight: q.weight,
+            stretch: q.stretch,
+            slope: match q.slope {
+                FontSlope::Normal => Slope::Normal,
+                FontSlope::Italic => Slope::Italic,
+                FontSlope::Oblique(a) => Slope::Oblique(a),
+            },
+            size: 16.0,
+            optical: true,
+            variations: &[],
+            language,
+        };
+        let mut clusters = MVec::new(budget);
+        crate::unicode::cluster::clusters(budget, q.text.iter().copied(), &mut clusters)?;
+        for c in clusters.as_slice() {
+            if fresh {
+                selector = make();
+            }
+            let font = selector.font(&spec)?;
+            let at = usize::try_from(c.start).ok().zip(usize::try_from(c.end).ok());
+            let chars = at.and_then(|(a, b)| q.text.get(a..b)).unwrap_or(&[]);
+            let pick = selector.pick(&font, chars)?;
+            let Some(s) = selector.style(pick.face, &font) else { continue };
+            let flags = [s.reached, s.bold, s.sloped, s.slant_axis, s.slants];
+            let flags = flags.iter().rev().fold(0u32, |v, &f| (v << 1) | u32::from(f));
+            rows.push(PickRow {
+                place: [c.start, c.end],
+                main: font.main.0,
+                face: pick.face.0,
+                weight: s.weight,
+                flags: (flags << 2) | pick.missing as u32,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// 問いを順に解き、答えを `out` に渡す（問いの番号と、まとまり 1 つの答え）。払った手間と、数えた確保の山を返す（`sumie-tools` の
+/// `font-pick` が、Chrome と resvg の使った書体と照らす）。
+pub fn font_picks(
+    set: &crate::FontSet,
+    style: &crate::StyleDefaults<'_>,
+    queries: &[FontQuery<'_>],
+    out: &mut dyn FnMut(usize, FontPick),
+) -> Result<(u64, u64), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut rows = MVec::new(&budget);
+    run_queries(&budget, set, style, queries, false, &mut rows)?;
+    // 問いの境は、文字の始まりに戻った所（空の文字の問いは答えがない）
+    let mut left = queries.iter().enumerate().filter(|(_, q)| !q.text.is_empty());
+    let mut now = 0usize;
+    for r in rows.as_slice() {
+        if r.place[0] == 0 {
+            now = left.next().map_or(now, |(k, _)| k);
+        }
+        let [reached, bold, sloped, slant_axis, slants] = [4, 8, 16, 32, 64].map(|bit| r.flags & bit != 0);
+        out(
+            now,
+            FontPick {
+                start: r.place[0],
+                end: r.place[1],
+                main: r.main,
+                face: r.face,
+                missing: (r.flags & 3) as u8,
+                weight: r.weight,
+                reached,
+                bold,
+                sloped,
+                slant_axis,
+                slants,
+            },
+        );
+    }
+    Ok((budget.work(), budget.peak()))
+}
+
+/// [`font_select`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontSelectOutcome {
+    pub check: Check,
+    pub faces: usize,
+    /// 照らしたまとまりの数と、そのうち主な書体でない書体を選んだもの・記号の足りないもの・基の字のないもの
+    pub picks: usize,
+    pub substituted: usize,
+    pub no_marks: usize,
+    pub no_base: usize,
+    /// 数えた確保の山・合計・回数（照らしのために作った分を含む）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    /// 払った手間（1 つの覚えで解いた分だけ）
+    pub work: u64,
+    /// 中止で止まったか
+    pub cancelled: bool,
+}
+
+/// 書体の選び方の問いを解き、確かめる（M5 の単位 F の対象 `font_select`）：1 つの覚えで解いた答えが、まとまりごとに覚えを捨てて
+/// 解いた答えと、CSS の照合を書いてあるとおりに段ごとに絞る別の書き方の答えと同じ・代わりの並びが空の言語は、言語がないのと同じ・勘定が
+/// 崩れない。
+pub fn font_select(
+    set: &crate::FontSet,
+    style: &crate::StyleDefaults<'_>,
+    queries: &[FontQuery<'_>],
+) -> FontSelectOutcome {
+    font_select_with(set, style, queries, &Never)
+}
+
+/// [`font_select`] を、渡した中止の印で回す。
+pub fn font_select_with(
+    set: &crate::FontSet,
+    style: &crate::StyleDefaults<'_>,
+    queries: &[FontQuery<'_>],
+    cancel: &dyn Cancel,
+) -> FontSelectOutcome {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
+    let again = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut out = FontSelectOutcome {
+        check: Check::Ok,
+        faces: set.faces().len(),
+        picks: 0,
+        substituted: 0,
+        no_marks: 0,
+        no_base: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    match run_font_select(&budget, &again, set, style, queries, &mut out) {
+        Ok(c) => out.check = c,
+        Err(Error::Cancelled) => out.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => out.check = Check::Violation("上限がないのに、書体の選び方が誤りを返した"),
+    }
+    if out.check == Check::Ok {
+        if budget.over_released() || again.over_released() || budget.bytes() != 0 || again.bytes() != 0 {
+            out.check = Check::Violation("書体の選び方で、数えた量と返した量が違う");
+        } else if budget.max_spend().max(again.max_spend()) >= CANCEL_INTERVAL {
+            out.check = Check::Violation("書体の選び方の 1 回の払いが中止の間隔以上");
+        }
+    }
+    let ((total, count), (total2, count2)) = (budget.charged(), again.charged());
+    FontSelectOutcome {
+        counted_peak: budget.peak().saturating_add(again.peak()),
+        charged_total: total.saturating_add(total2),
+        charges: count.saturating_add(count2),
+        work: budget.work(),
+        ..out
+    }
+}
+
+fn run_font_select<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    set: &crate::FontSet,
+    style: &crate::StyleDefaults<'_>,
+    queries: &[FontQuery<'_>],
+    out: &mut FontSelectOutcome,
+) -> Result<Check, Error> {
+    let mut rows = MVec::new(budget);
+    run_queries(budget, set, style, queries, false, &mut rows)?;
+    let mut fresh = MVec::new(again);
+    run_queries(again, set, style, queries, true, &mut fresh)?;
+    if rows.as_slice() != fresh.as_slice() {
+        return Ok(Check::Violation("覚えの有無で、選んだ書体が変わった"));
+    }
+    out.picks = rows.len();
+    for r in rows.as_slice() {
+        out.substituted = out.substituted.saturating_add(usize::from(r.face != r.main));
+        out.no_marks = out.no_marks.saturating_add(usize::from(r.flags & 3 == 1));
+        out.no_base = out.no_base.saturating_add(usize::from(r.flags & 3 == 2));
+    }
+    let mut rows = rows.as_slice().iter();
+    for q in queries {
+        let mut clusters = MVec::new(again);
+        crate::unicode::cluster::clusters(again, q.text.iter().copied(), &mut clusters)?;
+        if set.is_empty() {
+            continue;
+        }
+        let naive = NaiveFonts::new(again, set, style, q)?;
+        for c in clusters.as_slice() {
+            let at = usize::try_from(c.start).ok().zip(usize::try_from(c.end).ok());
+            let chars = at.and_then(|(a, b)| q.text.get(a..b)).unwrap_or(&[]);
+            let (face, missing) = naive.pick(chars)?;
+            let Some(r) = rows.next() else {
+                return Ok(Check::Violation("答えの数が、まとまりの数と違う"));
+            };
+            if r.main != naive.main {
+                return Ok(Check::Violation("主な書体が、書いてあるとおりに絞った答えと違う"));
+            }
+            if (r.face, r.flags & 3) != (face, missing) {
+                return Ok(Check::Violation("選んだ書体が、書いてあるとおりに絞った答えと違う"));
+            }
+        }
+    }
+    Ok(if rows.next().is_some() {
+        Check::Violation("答えの数が、まとまりの数と違う")
+    } else {
+        Check::Ok
+    })
+}
+
+/// 書体の選び方の、覚えも索引の 2 分の探索も使わない別の書き方。
+struct NaiveFonts<'a, 'b> {
+    budget: &'b Budget<'b>,
+    set: &'a crate::FontSet,
+    weight: f64,
+    stretch: f64,
+    /// 傾きの向き（右が 1、左が -1、立体が 0）
+    lean: i8,
+    /// 探す組：書体の番号の並びと、`font-family` の組の数・代わりの並びの組の終わり
+    faces: MVec<'b, u32>,
+    ends: MVec<'b, u32>,
+    own: usize,
+    main: u32,
+}
+
+impl<'a, 'b> NaiveFonts<'a, 'b> {
+    fn new(
+        budget: &'b Budget<'b>,
+        set: &'a crate::FontSet,
+        style: &crate::StyleDefaults<'_>,
+        q: &FontQuery<'_>,
+    ) -> Result<NaiveFonts<'a, 'b>, Error> {
+        use crate::font::spec::{CjkLang, cjk_lang};
+        let lean = match q.slope {
+            FontSlope::Normal => 0,
+            FontSlope::Italic => 1,
+            FontSlope::Oblique(a) => i8::from(a > 0.0).saturating_sub(i8::from(a < 0.0)),
+        };
+        let mut n = NaiveFonts {
+            budget,
+            set,
+            weight: q.weight,
+            stretch: q.stretch,
+            lean,
+            faces: MVec::new(budget),
+            ends: MVec::new(budget),
+            own: 0,
+            main: 0,
+        };
+        let families = query_families(budget, q.families, &style.generic)?;
+        for i in 0..families.families().ends.len() {
+            n.add_name(families.families().get(i).unwrap_or(&[]), false)?;
+        }
+        n.own = n.ends.len();
+        let by_language: &[&str] = match cjk_lang(budget, q.language.as_bytes())? {
+            Some(CjkLang::Japanese) => style.fallback_ja,
+            Some(CjkLang::Simplified) => style.fallback_zh_hans,
+            Some(CjkLang::Traditional) => style.fallback_zh_hant,
+            Some(CjkLang::Korean) => style.fallback_ko,
+            None => &[],
+        };
+        for name in by_language.iter().chain(style.fallback) {
+            n.add_name(name.as_bytes(), true)?;
+        }
+        // 主な書体：最初の組から。どの組も空なら、集まりの順で最初の、使える書体の家から
+        for k in 0..n.ends.len() {
+            if let Some(f) = n.choose(n.group(k), |_| true)? {
+                n.main = f;
+                return Ok(n);
+            }
+        }
+        for k in 0..n.count() {
+            if n.usable(k) {
+                n.main = n.choose_in_family(k, |_| true)?.unwrap_or(k);
+                break;
+            }
+        }
+        Ok(n)
+    }
+
+    fn count(&self) -> u32 {
+        u32::try_from(self.set.faces().len()).unwrap_or(0)
+    }
+
+    fn metrics(&self, k: u32) -> crate::font::metrics::Metrics {
+        self.set.record(crate::font::FaceNo(k)).map_or(crate::font::metrics::Metrics::NONE, |r| r.metrics)
+    }
+
+    fn usable(&self, k: u32) -> bool {
+        let r = self.set.record(crate::font::FaceNo(k));
+        r.is_some_and(|r| !r.cmap.last_resort) && !self.set.ranges(crate::font::FaceNo(k)).is_empty()
+    }
+
+    /// 名前 `name` の書体の組を足す（代わりの並びでは、使える書体だけ）。
+    fn add_name(&mut self, name: &[u8], substitute: bool) -> Result<(), Error> {
+        use crate::font::name::NameKind;
+        let set = self.set;
+        let find = |kind| set.names().find(|n| n.0 == kind && n.1.eq_ignore_ascii_case(name)).map(|n| n.2);
+        let mut faces = find(NameKind::Family).or(find(NameKind::Legacy)).unwrap_or(&[]);
+        if faces.is_empty() {
+            let Some(named) = find(NameKind::Postscript).and_then(|f| f.get(..1)) else { return Ok(()) };
+            let m = self.metrics(named.first().map_or(0, |f| f.0));
+            let style = self.style(&m);
+            let enough = (self.weight < 600.0 || style.0)
+                && (self.lean == 0 || style.1)
+                && !(self.stretch < 100.0 && self.widths(&m).0 >= 100.0)
+                && !(self.stretch > 100.0 && self.widths(&m).1 <= 100.0);
+            let family = named.first().map_or(&[][..], |&f| set.family(f));
+            faces = if enough || family.is_empty() { named } else { family };
+        }
+        for f in faces {
+            if !substitute || self.usable(f.0) {
+                self.faces.push(f.0)?;
+            }
+        }
+        self.ends.push(u32::try_from(self.faces.len()).unwrap_or(u32::MAX))
+    }
+
+    fn group(&self, k: usize) -> &[u32] {
+        let at = |k: usize| self.ends.get(k).and_then(|&e| usize::try_from(e).ok()).unwrap_or(0);
+        self.faces.as_slice().get(k.checked_sub(1).map_or(0, at)..at(k)).unwrap_or(&[])
+    }
+
+    /// 太字の書体か・求めた向きの斜体の書体か（軸で傾くものも）・傾きの印だけで斜体か。
+    fn style(&self, m: &crate::font::metrics::Metrics) -> (bool, bool, bool) {
+        use crate::font::metrics::{Exception, RegisteredAxis as A};
+        let (light, heavy) = self.weights(m);
+        let weight = if self.weight < light {
+            light
+        } else if self.weight > heavy {
+            heavy
+        } else {
+            self.weight
+        };
+        let bold = match m.exception {
+            Exception::Bold => true,
+            Exception::NotBold => false,
+            _ => weight >= 600.0 || m.bold,
+        };
+        let sloped = m.sloped && m.exception != Exception::NotSloped;
+        let axis = match self.lean {
+            1 => m.axis(A::Slant).is_some_and(|r| r.min < 0) || m.axis(A::Italic).is_some_and(|r| r.max > 0),
+            -1 => m.axis(A::Slant).is_some_and(|r| r.max > 0),
+            _ => false,
+        };
+        (bold, sloped || axis, sloped)
+    }
+
+    /// 幅の範囲（%）。
+    fn widths(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
+        match m.axis(crate::font::metrics::RegisteredAxis::Width) {
+            Some(r) if r.min >= 65536 => (f64::from(r.min) / 65536.0, f64::from(r.max) / 65536.0),
+            _ => (f64::from(m.stretch) / 10.0, f64::from(m.stretch) / 10.0),
+        }
+    }
+
+    /// 太さの範囲。目盛りの違う軸は、300・400・700・900 のいちばん近い段（境は中ほど）。
+    fn weights(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
+        let w = match m.axis(crate::font::metrics::RegisteredAxis::Weight) {
+            None => f64::from(m.weight),
+            Some(r) if r.min >= 65536 && r.max <= 1000 << 16 => {
+                return (f64::from(r.min) / 65536.0, f64::from(r.max) / 65536.0);
+            }
+            Some(_) if self.weight < 350.0 => 300.0,
+            Some(_) if self.weight < 550.0 => 400.0,
+            Some(_) if self.weight < 800.0 => 700.0,
+            Some(_) => 900.0,
+        };
+        (w, w)
+    }
+
+    /// CSS Fonts の照合：幅、傾き、太さの順に、書いてあるとおりに絞る。
+    fn choose(&self, group: &[u32], holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+        let mut left: MVec<'b, u32> = MVec::new(self.budget);
+        for &f in group {
+            if holds(f) {
+                left.push(f)?;
+            }
+        }
+        // 求めた値を含むもの → `down` なら小さい側のいちばん大きいもの、偽なら大きい側のいちばん小さいもの（`most` まで）
+        let near = |left: &MVec<'b, u32>, range: &dyn Fn(u32) -> (f64, f64), want: f64, order: &[(bool, f64)]| {
+            let all = || left.as_slice().iter().map(|&f| range(f));
+            if all().any(|r| r.0 <= want && want <= r.1) {
+                return (want, want);
+            }
+            for &(down, most) in order {
+                let mut found: Option<f64> = None;
+                for r in all() {
+                    if down && r.1 < want && found.is_none_or(|x| r.1 > x) {
+                        found = Some(r.1);
+                    }
+                    if !down && r.0 > want && r.0 <= most && found.is_none_or(|x| r.0 < x) {
+                        found = Some(r.0);
+                    }
+                }
+                if let Some(x) = found {
+                    return (x, x);
+                }
+            }
+            (want, want)
+        };
+        let keep = |left: &mut MVec<'b, u32>, test: &dyn Fn(u32) -> bool| -> Result<(), Error> {
+            let mut kept: MVec<'b, u32> = MVec::new(self.budget);
+            for &f in left.as_slice() {
+                if test(f) {
+                    kept.push(f)?;
+                }
+            }
+            if !kept.is_empty() {
+                *left = kept;
+            }
+            Ok(())
+        };
+        let inside = |r: (f64, f64), x: f64| r.0 <= x && x <= r.1;
+        let widths = |f: u32| self.widths(&self.metrics(f));
+        let weights = |f: u32| self.weights(&self.metrics(f));
+        let any = f64::INFINITY;
+        let order = if self.stretch <= 100.0 { [(true, any), (false, any)] } else { [(false, any), (true, any)] };
+        let (x, _) = near(&left, &widths, self.stretch, &order);
+        keep(&mut left, &|f| inside(widths(f), x))?;
+        keep(&mut left, &|f| {
+            let s = self.style(&self.metrics(f));
+            if self.lean == 0 { !s.2 } else { s.1 }
+        })?;
+        let w = self.weight;
+        let order: &[(bool, f64)] = if w < 400.0 {
+            &[(true, any), (false, any)]
+        } else if w > 500.0 {
+            &[(false, any), (true, any)]
+        } else {
+            &[(false, 500.0), (true, any), (false, any)]
+        };
+        let (x, _) = near(&left, &weights, w, order);
+        keep(&mut left, &|f| inside(weights(f), x))?;
+        keep(&mut left, &|f| !self.style(&self.metrics(f)).0)?;
+        keep(&mut left, &|f| self.metrics(f).plain)?;
+        Ok(left.get(0).copied())
+    }
+
+    fn choose_in_family(&self, k: u32, holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+        let mut faces: MVec<'b, u32> = MVec::new(self.budget);
+        for f in self.set.family(crate::font::FaceNo(k)) {
+            if self.usable(f.0) {
+                faces.push(f.0)?;
+            }
+        }
+        if faces.is_empty() {
+            faces.push(k)?;
+        }
+        self.choose(faces.as_slice(), holds)
+    }
+
+    /// 書体が字 `c` を、そのままか、分けた形で持つか。
+    fn held(&self, f: u32, c: char) -> bool {
+        let ranges = self.set.ranges(crate::font::FaceNo(f));
+        let has = |c: char| ranges.iter().any(|r| r.first <= c.into() && u32::from(c) <= r.last);
+        let (mut c, mut tails) = (c, true);
+        for _ in 0..8 {
+            if has(c) {
+                return tails;
+            }
+            let Some((a, b)) = crate::unicode::norm::decompose_step(c) else { return false };
+            tails = tails && b.is_none_or(has);
+            c = a;
+        }
+        false
+    }
+
+    /// まとまりの書体と、足りないもの（0 はない・1 は記号・2 は基の字）。
+    fn pick(&self, cluster: &[char]) -> Result<(u32, u32), Error> {
+        use crate::unicode::{Category as C, props};
+        let mut chars: MVec<'b, char> = MVec::new(self.budget);
+        for &c in cluster {
+            if !props(c).ignorable() && !matches!(props(c).category(), C::Cc | C::Zl | C::Zp) {
+                chars.push(c)?;
+            }
+        }
+        let mut joined: MVec<'b, char> = MVec::new(self.budget);
+        crate::unicode::norm::nfc(self.budget, chars.as_slice().iter().copied(), &mut joined)?;
+        let Some(&first) = chars.get(0) else { return Ok((self.main, 0)) };
+        let base = chars.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).unwrap_or(first);
+        let private = |c: char| matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd);
+        let whole = |f: u32| {
+            chars.as_slice().iter().all(|&c| self.held(f, c)) || joined.as_slice().iter().all(|&c| self.held(f, c))
+        };
+        // 異体字の組：最初の、前に字のあるセレクタ
+        let pair = cluster.iter().zip(cluster.iter().skip(1)).find(|(_, s)| {
+            let s = u32::from(**s);
+            (0xfe00..=0xfe0d).contains(&s) || (0xe_0100..=0xe_01ef).contains(&s)
+        });
+        if let Some((&c, &s)) = pair {
+            let usize_of = |f: u32| usize::try_from(f).unwrap_or(usize::MAX);
+            let found = self.search(chars.as_slice().iter().copied().any(private), |f| {
+                whole(f) && font_variant(self.set, usize_of(f), c, s).is_some()
+            })?;
+            if let Some(f) = found {
+                return Ok((f, 0));
+            }
+        }
+        if let Some(f) = self.search(chars.as_slice().iter().copied().any(private), whole)? {
+            return Ok((f, 0));
+        }
+        let one = chars.as_slice().iter().all(|&c| c == first);
+        match self.search(private(base), |f| self.held(f, base))? {
+            Some(f) if !one => Ok((f, 1)),
+            _ => Ok((self.main, 2)),
+        }
+    }
+
+    /// `holds` が真の書体を、主な書体・並び・集まりの順に探す。
+    fn search(&self, private: bool, holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+        if holds(self.main) {
+            return Ok(Some(self.main));
+        }
+        for k in 0..self.ends.len() {
+            if let Some(f) = self.choose(self.group(k), &holds)? {
+                return Ok(Some(f));
+            }
+        }
+        if private {
+            return Ok(None);
+        }
+        for k in 0..self.count() {
+            if self.usable(k) && holds(k) {
+                return self.choose_in_family(k, &holds);
+            }
+        }
+        Ok(None)
+    }
+}
+
 // G：glyf・CFF
 
 /// 字形の輪郭を読んだ答え（[`font_outlines`]）。

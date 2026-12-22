@@ -266,7 +266,6 @@ const MAC_ROMAN: u16 = 1;
 
 /// 異体字の組の引きの答え。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "F の 2 本目と H が使う")]
 pub(crate) enum Variant {
     /// この組を持たない
     None,
@@ -443,7 +442,6 @@ impl Cmap {
     }
 
     /// 字 `c` と異体字セレクタ `selector` の組（`d` は `cmap` の表、`glyphs` は字形の数）。
-    #[allow(dead_code, reason = "F の 2 本目と H が使う")]
     pub(crate) fn variant_of(
         &self,
         budget: &Budget<'_>,

@@ -144,6 +144,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "font_select"
+path = "fuzz_targets/font_select.rs"
+test = false
+doc = false
+bench = false
+
 # G（glyf・CFF）
 [[bin]]
 name = "font_glyf"

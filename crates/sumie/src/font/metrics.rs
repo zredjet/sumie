@@ -6,7 +6,7 @@
 //!   （`bold`）を付ける（家の中の太さの照らしは、Chrome も書いてある値でする）。`OS/2` のない（か、太さの欄の前で切れた）書体だけは、`head` の太字の旗があれば 700、
 //!   なければ 400（Chrome は、`OS/2` のない Courier の太字を Courier-Bold で描く）
 //! - 太字の印は、旗（`head`・`OS/2`）か様式の名前。傾きの印も同じ。`post` の角度だけが 0 でない書体（筆記体など）は、傾いた書体と
-//!   みなさない。太さが 600 以上か（可変の書体では、選んだ軸の値で見る）と、印が macOS と食い違う書体の表は、選ぶ側（F の 2 本目）が見る
+//!   みなさない。太さが 600 以上か（可変の書体では、選んだ軸の値で見る）と合わせて決めるのは、選ぶ側（`select::face_style`）
 
 use super::basic::{Quota, Stop};
 use super::bytes::{Records, i16_at, i32_at, u16_at};
@@ -29,7 +29,6 @@ impl Plain for AxisRange {}
 /// 書体選びに効く登録済みの軸（[`Metrics::axis`] の番号）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "F の 2 本目と V が使う")]
 pub(crate) enum RegisteredAxis {
     Weight,
     Width,
@@ -39,6 +38,21 @@ pub(crate) enum RegisteredAxis {
 
 /// 登録済みの軸の名前と、`Metrics::present` のビット（[`RegisteredAxis`] の順）。
 const REGISTERED: [(&[u8; 4], u8); 4] = [(b"wght", 1), (b"wdth", 2), (b"slnt", 4), (b"ital", 8)];
+
+/// 印（[`Metrics::bold`]・[`Metrics::sloped`]）が macOS と食い違う書体の印。[`super::select::EXCEPTIONS`] の名前で付ける。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exception {
+    None,
+    /// 太字の書体とみる
+    Bold,
+    /// 太字の書体とみない
+    NotBold,
+    /// 斜体の書体とみない
+    NotSloped,
+}
+
+impl Plain for Exception {}
 
 /// 書体 1 つの、選び方と位置に使う値。
 #[repr(C)]
@@ -68,6 +82,9 @@ pub(crate) struct Metrics {
     pub(crate) sloped: bool,
     /// 様式の名前が `Regular` か `Italic` か（太さも傾きも幅も同じ書体から選ぶときに使う）
     pub(crate) plain: bool,
+    /// 上の印より先に見る例外（集まりを作り終えるときに付ける）
+    pub(crate) exception: Exception,
+    pad: u8,
 }
 
 impl Plain for Metrics {}
@@ -90,6 +107,8 @@ impl Metrics {
         bold: false,
         sloped: false,
         plain: false,
+        exception: Exception::None,
+        pad: 0,
     };
 
     /// 表を読む。`style` は様式の名前から読んだもの。
@@ -145,7 +164,6 @@ impl Metrics {
     }
 
     /// 登録済みの軸の範囲（ない軸は `None`）。
-    #[allow(dead_code, reason = "F の 2 本目と V が使う")]
     pub(crate) fn axis(&self, a: RegisteredAxis) -> Option<AxisRange> {
         let bit = REGISTERED.get(a as usize)?.1;
         self.axes.get(a as usize).copied().filter(|_| self.present & bit != 0)

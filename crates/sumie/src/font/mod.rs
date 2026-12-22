@@ -7,17 +7,19 @@
 //!
 //! 中のモジュール：[`bytes`]（読みの口）・[`sfnt`]（表の一覧・TTC）・[`basic`]（基本の表と、書体を読む口）・[`varstore`]（可変の差分の
 //! 置き場）・[`set`]（集まり）・[`spec`]（書体の指定）・[`cmap`]（字から字形）・[`name`]（名前）・[`metrics`]（太さ・幅・傾き・高さと、
-//! 可変の軸）・[`outline`]（字形の輪郭。[`glyf`]・[`cff`]）。M5 の単位 F の 2 本目（`select`・`fallback`）・V（`var`・`gvar`・`axes`）が
-//! 足す。
+//! 可変の軸）・[`select`]（書体の選び方）・[`fallback`]（字のまとまりごとの代わりの書体）・[`outline`]（字形の輪郭。[`glyf`]・[`cff`]）。
+//! M5 の単位 V（`var`・`gvar`・`axes`）が足す。
 
 pub(crate) mod basic;
 pub(crate) mod bytes;
 pub(crate) mod cff;
 pub(crate) mod cmap;
+pub(crate) mod fallback;
 pub(crate) mod glyf;
 pub(crate) mod metrics;
 pub(crate) mod name;
 pub(crate) mod outline;
+pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod sfnt;
 pub(crate) mod spec;

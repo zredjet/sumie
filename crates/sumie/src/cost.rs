@@ -444,6 +444,9 @@ pub(crate) const INDEX_STEP: u64 = 8;
 /// 言語の札（`font::spec::cjk_lang`）の 1 バイトと、部分を見分ける決まった分。
 pub(crate) const LANG_BYTE: u64 = 2;
 pub(crate) const LANG_TAG: u64 = 64;
+/// 書体 1 つの順位を決める（家の中の照合）・書体 1 つを代わりの相手に見る決まった分（字を持つかは [`search`] を別に払う）。
+pub(crate) const MATCH_FACE: u64 = 24;
+pub(crate) const TRY_FACE: u64 = 4;
 
 // G：輪郭を読む
 

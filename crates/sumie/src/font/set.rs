@@ -4,6 +4,7 @@ use super::FaceNo;
 use super::basic::{Face, FaceRecord, NO_FAMILY};
 use super::cmap::CharRange;
 use super::name::NameKind;
+use super::select::EXCEPTIONS;
 use super::sfnt::{Container, MAX_COLLECTION_FACES};
 use crate::budget::Budget;
 use crate::cancel::Cancel;
@@ -193,6 +194,15 @@ impl FontSet {
             }
         }
         let index = index.finish(records.as_mut_slice())?;
+        // 太字・斜体の印が macOS と食い違う書体に、例外の印を付ける
+        for (name, exception) in EXCEPTIONS {
+            for no in index.named(budget, NameKind::Postscript, name)? {
+                budget.spend(cost::OP_STEP)?;
+                if let Some(r) = usize::try_from(no.0).ok().and_then(|k| records.get_mut(k)) {
+                    r.metrics.exception = exception;
+                }
+            }
+        }
         let report = FontSetReport { skipped: skipped.freeze() };
         Ok(FontSet { data, faces: faces.freeze(), records: records.freeze(), index, report })
     }

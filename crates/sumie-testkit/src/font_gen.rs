@@ -804,6 +804,274 @@ pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// 書体の選び方の試しの組（ファズの対象 `font_select` と、種つきの試験）。
+#[derive(Debug, Clone, Default)]
+pub struct SelectCase {
+    pub files: Vec<Vec<u8>>,
+    /// いつもの代わりの並びと、言語ごとの 4 本（日本語・簡体・繁体・韓国語）
+    pub fallback: Vec<&'static str>,
+    pub languages: [Vec<&'static str>; 4],
+    pub queries: Vec<SelectQuery>,
+}
+
+/// 選び方の問い 1 つ。
+#[derive(Debug, Clone)]
+pub struct SelectQuery {
+    /// 名前と、引用符つきか
+    pub families: Vec<(&'static str, bool)>,
+    pub weight: f64,
+    pub stretch: f64,
+    /// 傾き（なし・斜体・角度）
+    pub slope: SelectSlope,
+    pub language: &'static str,
+    pub text: Vec<char>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectSlope {
+    Normal,
+    Italic,
+    Oblique(f64),
+}
+
+/// 書体の持つ字の候補（[`select_case`] が、書体ごとにこの中から選ぶ）。
+const SELECT_CHARS: [char; 24] = [
+    'A',
+    'e',
+    '\u{e9}',
+    '\u{301}',
+    '\u{323}',
+    '\u{1eb9}',
+    '\u{1ec7}',
+    '\u{302}',
+    '漢',
+    'か',
+    'が',
+    '\u{3099}',
+    '\u{e000}',
+    '\u{f0001}',
+    '\u{1f469}',
+    '\u{200d}',
+    '\u{1112}',
+    '\u{1161}',
+    '\u{11ab}',
+    '\u{d55c}',
+    '\u{c5}',
+    '\u{20d7}',
+    '\u{f900}',
+    ' ',
+];
+
+/// 問いの文字の候補（まとまりごと）。
+const SELECT_TEXT: [&str; 34] = [
+    "A",
+    "e",
+    "\u{e9}",
+    "e\u{301}",
+    "\u{1ec7}",
+    "e\u{323}\u{302}",
+    "e\u{302}\u{323}",
+    "\u{1eb9}\u{302}",
+    "\u{ea}\u{323}",
+    "漢",
+    "漢\u{e0100}",
+    "漢\u{fe00}",
+    "漢\u{e0101}\u{301}",
+    "A\u{fe0f}",
+    "か\u{3099}",
+    "が",
+    "\u{e000}",
+    "\u{f0001}",
+    "\u{e000}\u{301}",
+    "\u{1f469}\u{200d}\u{1f469}",
+    "\u{1112}\u{1161}\u{11ab}",
+    "\u{d55c}",
+    "\u{212b}",
+    "A\u{30a}",
+    "A\u{20d7}",
+    "\u{301}",
+    "\u{ad}",
+    "\u{200d}",
+    "\n",
+    "\u{2028}",
+    "\u{2029}",
+    "\r\n",
+    "\u{f900}",
+    " ",
+];
+
+/// 家・太さまで入った家・PostScript の名前と、当たらない名前・総称。
+const SELECT_NAMES: [&str; 24] = [
+    "Alpha",
+    "Beta",
+    "gamma",
+    "Alpha Medium",
+    "Alpha  Medium",
+    "ALPHA-ONE",
+    "Alpha-Two",
+    "Beta-Bold",
+    "Impact",
+    "Zapfino",
+    "Seravek-Medium",
+    "BrushScriptMT",
+    "serif",
+    "sans-serif",
+    "system-ui",
+    "BlinkMacSystemFont",
+    "blinkmacsystemfont",
+    "MONOSPACE",
+    "Nowhere",
+    "",
+    " Beta ",
+    "細明朝",
+    "LastResort",
+    "cursive",
+];
+
+/// 太さ（照合の段の境のまわり）。
+const SELECT_WEIGHTS: [f64; 14] =
+    [400.0, 400.0, 700.0, 1.0, 100.0, 300.0, 350.0, 450.0, 500.0, 500.5, 550.0, 599.0, 600.0, 900.0];
+
+/// 入力のバイトを前から読む（尽きたら 0）。
+struct Dice<'a>(&'a [u8]);
+
+impl Dice<'_> {
+    fn byte(&mut self) -> u8 {
+        let (&b, rest) = self.0.split_first().unwrap_or((&0, &[]));
+        self.0 = rest;
+        b
+    }
+
+    /// `n` 未満の数。
+    fn below(&mut self, n: usize) -> usize {
+        usize::from(self.byte()) % n
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+}
+
+/// 選び方の試しの書体 1 つ。
+fn select_face(d: &mut Dice<'_>) -> FontBuilder {
+    let one = 1 << 16;
+    let family = d.pick(&["Alpha", "Beta", "Alpha", "Gamma", "細明朝", "Alpha Medium"]);
+    let style = d.pick(&["Regular", "Bold", "Italic", "Medium", "Black Oblique", "Condensed", "Semibold Italic"]);
+    let ps = ["Alpha-One", "Alpha-Two", "Beta-Bold", "Impact", "Zapfino", "Seravek-Medium", "BrushScriptMT", "Beta"];
+    let shape = d.byte();
+    let mut names = vec![english(1, family), english(2, style), english(6, d.pick(&ps))];
+    match shape & 7 {
+        0 => names[0] = english(16, family),
+        1 | 2 => names.extend([english(16, family), (3, 1, 0x409, 1, utf16("Alpha Medium"))]),
+        3 => names.truncate(1),
+        _ => {}
+    }
+    if shape & 7 == 1 || shape & 7 == 2 {
+        names.remove(0);
+    }
+    let chars = u32::from_le_bytes([d.byte(), d.byte(), d.byte(), 0]);
+    let mut held: Vec<u32> =
+        (0..).zip(SELECT_CHARS).filter(|(k, _)| chars >> k & 1 != 0).map(|(_, c)| c.into()).collect();
+    held.sort_unstable();
+    let groups: Vec<[u32; 3]> = held.iter().map(|&c| [c, c, 1]).collect();
+    let mut tables = vec![(3, 10, cmap12(12, &groups))];
+    match shape >> 3 & 7 {
+        0 => tables = vec![(3, 10, cmap12(13, &[[0, 0x10_ffff, 1]]))],
+        1 => tables
+            .insert(0, (0, 5, cmap14(&[Selector { selector: 0xe0100, defaults: vec![(0x6f22, 0)], glyphs: vec![] }]))),
+        2 => tables.insert(
+            0,
+            (
+                0,
+                5,
+                cmap14(&[
+                    Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x6f22, 2)] },
+                    Selector { selector: 0xe0101, defaults: vec![(0x6f22, 3)], glyphs: vec![] },
+                ]),
+            ),
+        ),
+        _ => {}
+    }
+    let weight = d.pick(&[400, 400, 400, 100, 300, 500, 600, 700, 900, 5]);
+    let (width, flags) = (d.pick(&[5, 5, 5, 3, 7, 1]), d.pick(&[0x40, 0x40, 0x20, 0x01, 0x21, 0x200]));
+    let mut f = FontBuilder::new(1000, &[(500, 0), (600, 10), (620, 0), (300, 0)])
+        .table(b"cmap", cmap(&tables))
+        .table(b"name", name(&names))
+        .table(b"post", post(0));
+    if shape >> 6 & 3 != 3 {
+        f = f.with_empty_outlines();
+    }
+    if flags != 0x21 {
+        f = f.table(b"OS/2", os2(&Os2 { weight, width, selection: flags, ..Os2::default() }));
+    } else {
+        f = f.patch(b"head", 44, &[0, 1]);
+    }
+    let axes: &[([u8; 4], [i32; 3])] = match d.below(12) {
+        0 => &[(*b"wght", [100 * one, 400 * one, 900 * one])],
+        1 => &[(*b"wght", [300 * one, 400 * one, 550 * one]), (*b"wdth", [50 * one, 100 * one, 200 * one])],
+        2 => &[(*b"wght", [31457, one, 209_715]), (*b"wdth", [40631, one, 85197])],
+        3 => &[(*b"slnt", [-10 * one, 0, 0])],
+        4 => &[(*b"slnt", [0, 0, 10 * one]), (*b"wdth", [100 * one, 100 * one, 150 * one])],
+        5 => &[(*b"ital", [0, 0, one])],
+        _ => &[],
+    };
+    if axes.is_empty() { f } else { f.table(b"fvar", fvar(axes, &[])) }
+}
+
+/// `data` から、書体の集まり・代わりの並び・問いを作る（どんなバイト列でも作れる）。
+pub fn select_case(data: &[u8]) -> SelectCase {
+    let mut d = Dice(data);
+    let mut case = SelectCase::default();
+    for _ in 0..d.below(10) {
+        case.files.push(select_face(&mut d).build());
+    }
+    let list = |d: &mut Dice<'_>| -> Vec<&'static str> { (0..d.below(4)).map(|_| d.pick(&SELECT_NAMES)).collect() };
+    case.fallback = list(&mut d);
+    for l in &mut case.languages {
+        *l = list(&mut d);
+    }
+    for _ in 0..d.below(6) + 1 {
+        // 半分は、前の問いの 1 か所だけを変える（覚えの鍵に入れ忘れた欄を見つけるため）
+        let change = d.below(10);
+        let mut q = case.queries.last().filter(|_| change < 5).cloned().unwrap_or_else(|| SelectQuery {
+            families: vec![],
+            weight: 400.0,
+            stretch: 100.0,
+            slope: SelectSlope::Normal,
+            language: "",
+            text: vec![],
+        });
+        let all = change >= 5 || case.queries.is_empty();
+        if all || change == 0 {
+            q.families = (0..d.below(5)).map(|_| (d.pick(&SELECT_NAMES), d.byte() & 1 != 0)).collect();
+        }
+        if all || change == 1 {
+            q.weight = d.pick(&SELECT_WEIGHTS);
+        }
+        if all || change == 2 {
+            q.stretch = d.pick(&[100.0, 100.0, 100.0, 50.0, 87.5, 125.0, 200.0, 0.0]);
+        }
+        if all || change == 3 {
+            let (up, italic, oblique) = (SelectSlope::Normal, SelectSlope::Italic, SelectSlope::Oblique);
+            q.slope = d.pick(&[up, up, italic, oblique(0.0), oblique(14.0), oblique(-14.0)]);
+        }
+        if all || change == 4 {
+            q.language = d.pick(&["", "", "ja", "zh-Hant", "zh-CN", "ko", "en", "ja-Latn"]);
+        }
+        if all {
+            q.text = (0..d.below(12) + 1).flat_map(|_| d.pick(&SELECT_TEXT).chars()).collect();
+        }
+        case.queries.push(q);
+    }
+    case
+}
+
+/// ファズの対象 `font_select` の種。
+pub fn select_seeds() -> Vec<(String, Vec<u8>)> {
+    let mut rng = crate::chacha::ChaCha::from_u64(0x5eed_0f20);
+    (0..24).map(|k| (format!("case-{k:02}"), (0..60 + 14 * k).map(|_| rng.next_u32() as u8).collect())).collect()
+}
+
 // G：glyf・loca・CFF
 
 pub mod glyph;
