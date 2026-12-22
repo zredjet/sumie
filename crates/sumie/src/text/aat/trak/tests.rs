@@ -9,7 +9,7 @@
 
 use sumie_testkit::font_gen::aat::{Track, trak};
 
-use super::tracking;
+use super::{reach, tracking};
 
 fn sizes(v: &[i32]) -> Vec<i32> {
     v.iter().map(|x| x << 16).collect()
@@ -112,4 +112,34 @@ fn extreme_values() {
     assert!((-2..=2).contains(&at(&t, 100.0)));
     let same = Track { sizes: vec![10 << 16; 3], tracks: vec![(0, vec![7, 20, 40])] };
     assert_eq!(at(&same, 10.0), 7);
+}
+
+/// 端数は、書体の単位のまま送りの和に足し、最後に 1 度だけ「大きさ ÷ upem」を掛ける。期待値は、SF（upem 2048）の「n」を 1,000 字並べて
+/// Chrome 159 で測った幅（1/2048 em：11.3 px で 1203.398、31 px で 1105.501、77 px で 1080.313）と、`f64` のビットの並び
+/// （同じ式を Python で計算したもの）。
+#[test]
+fn fractions_are_added_before_scaling() {
+    let sizes = sizes(&[11, 12, 28, 32, 64, 80]);
+    let t = trak(Some(&Track { sizes, tracks: vec![(0, vec![12, 0, 28, 26, 7, 0])] }), None);
+    for (size, advance, chrome, bits) in [
+        (11.3, 1_195_000, 1203.398, 0x40b9_efda_8000_0000),
+        (31.0, 1_079_000, 1105.501, 0x40d0_5769_2000_0000),
+        (77.0, 1_079_000, 1080.313, 0x40e3_d526_fa00_0000),
+    ] {
+        let w = reach(advance, 1000, tracking(&t, Some(size)), size, 2048);
+        assert!((w / size / 1000.0 * 2048.0 - chrome).abs() < 0.003, "{size}: {w}");
+        assert_eq!(w.to_bits(), bits, "{size}: {w}");
+    }
+}
+
+/// 始めから数えるので、途中の位置は、どこで切って数えても同じ。
+#[test]
+fn positions_do_not_accumulate() {
+    let (by, size) = (-14.5, 13.25);
+    for k in 0..2000u32 {
+        let exact = (f64::from(k) * 1195.0 + f64::from(k) * by) * size / 2048.0;
+        let got = reach(i64::from(k) * 1195, k, by, size, 2048);
+        assert!((got - exact).abs() <= exact * f64::EPSILON, "{k}");
+    }
+    assert_eq!(reach(0, 0, by, size, 2048), 0.0);
 }

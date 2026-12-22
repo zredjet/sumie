@@ -1,7 +1,8 @@
 //! `trak`：大きさに応じて、字の間を詰めるか広げる。値は大きさごとに書いてあり、間は線形に補う。
 //!
 //! 値は端数のまま返し、[`super::super::buffer::GlyphPos`]（整数）には足さない：Chrome も丸めない（SF の 13.25 px は −14.5）。1 つの字に見える
-//! 並び（まとまり）ごとに 1 度、字の間（`letter-spacing`）と同じ所で足す。
+//! 並び（まとまり）ごとに 1 度足す。画素の単位に直すのは [`reach`] だけ：書体の単位のまま送りの和に足し、最後に 1 度だけ
+//! 「大きさ ÷ upem」を掛ける（どのターゲットでも同じ順で、同じ所で丸まる）。
 
 use super::lookup::first_where;
 use crate::font::bytes::{Records, i16_at, i32_at, offset16_at, tail, u16_at, u32_at};
@@ -14,6 +15,16 @@ const DEFAULT_SIZE: f64 = 12.0;
 pub(crate) fn tracking(trak: &[u8], size: Option<f64>) -> f64 {
     let size = size.filter(|&s| s.is_finite() && s > 0.0).unwrap_or(DEFAULT_SIZE);
     amount(trak, size).unwrap_or(0.0)
+}
+
+/// 区切りの始めから、字形の送りの和が `advance`（書体の単位）、過ぎたまとまりが `count` 個の所までの長さ（`size` と同じ単位）。`by` は
+/// [`tracking`] の値。
+///
+/// 端数を字形ごとに足し上げない：順は「個数 × 量」「＋ 送りの和」「× (大きさ ÷ upem)」で、どれも `f64` の 1 回の演算。書いた
+/// `letter-spacing` などの画素の単位の間は、このあとに足す。
+#[allow(dead_code, reason = "H・L が、字の位置を画素の単位に直すときに使う")]
+pub(crate) fn reach(advance: i64, count: u32, by: f64, size: f64, upem: u16) -> f64 {
+    (advance as f64 + f64::from(count) * by) * (size / f64::from(upem))
 }
 
 fn amount(trak: &[u8], size: f64) -> Option<f64> {
