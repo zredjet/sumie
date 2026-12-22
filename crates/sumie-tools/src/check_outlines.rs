@@ -5,8 +5,9 @@
 //! - skrifa（resvg の下の依存と同じ版）は、出力だけを使い、コードは読まない。可変の書体は既定の位置で比べる。
 //! - 違いは [`Kind`] に分ける。理由の分かっている違い（ADR-229）は数えるだけで、ほかの違い・壊れた字形・上限に当たる字形が
 //!   1 つでもあれば終わりの状態は 1。
-//! - skrifa は字形の左の余白の扱いが違い（ADR-229 (3)）、複合の字形が横にずれる。ずれの量が正しいかは、この照らしでは分からない
-//!   （CoreText と照らして決めた）。輪郭の向きの違い（ADR-229 (10)）は CoreText との間だけのもので、ここには出ない。
+//! - 複合の字形の左の余白は、sumie が部品ごとに、skrifa が全体で合わせる（ADR-229 (3)。CoreText に合わせて決めた）。横のずれは、
+//!   量がこの差とちょうど合うときだけ受ける（[`Slides`]）。
+//! - 輪郭の向きの違い（ADR-229 (10)）は CoreText との間だけのもので、ここには出ない。
 //!
 //! システムの書体から作った結果は手元（`local/`）だけに置き、リポジトリに入れない。
 
@@ -19,10 +20,12 @@ use skrifa::MetadataProvider as _;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlineGlyphFormat, OutlinePen};
 use skrifa::raw::TableProvider as _;
-use skrifa::raw::tables::glyf::Glyph;
+use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyf, Glyph};
+use skrifa::raw::tables::hmtx::Hmtx;
+use skrifa::raw::tables::loca::Loca;
 use skrifa::{FontRef, GlyphId, Tag};
 use sumie::fuzzing::{Check, GlyphState, font_outlines};
-use sumie::{FontKey, FontSource};
+use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::jsonl::Line;
 
 use crate::inject::face_count;
@@ -46,9 +49,9 @@ enum Kind {
     Same,
     /// 始めの点の取り方か、面積のない輪郭があるかだけが違う（塗りは同じ）
     Writing,
-    /// 複合の字形の輪郭が横にずれる：左の余白の扱い（ADR-229 (3)）
+    /// 複合の字形の輪郭が、左の余白の扱いの差だけ横にずれる（ADR-229 (3)）
     Shifted,
-    /// CFF の座標の違いが 1 単位の内：skrifa は小数を落とす
+    /// CFF の座標の小数を切り捨てれば同じ：skrifa は小数を落とす
     Fraction,
     /// どちらも読めない
     BothBroken,
@@ -67,7 +70,7 @@ impl Kind {
             Kind::Same => "同じ",
             Kind::Writing => "書き方だけが違う",
             Kind::Shifted => "横のずれ（左の余白の扱い）",
-            Kind::Fraction => "CFF の小数（1 単位の内）",
+            Kind::Fraction => "CFF の小数（skrifa は切り捨てる）",
             Kind::BothBroken => "どちらも読めない",
             Kind::Different => "違う",
             Kind::Broken => "sumie だけが読めない",
@@ -151,10 +154,12 @@ impl OutlinePen for Builder {
     }
 }
 
-/// sumie の命令と座標（1 em の座標）から。`upem` は 1 em の単位の数。
-fn from_sumie(verbs: &[u8], coords: &[f64], upem: f64) -> Vec<Contour> {
-    let mut b = Builder::new(1.0 / upem);
-    let mut points = coords.as_chunks::<2>().0.iter().copied();
+/// sumie の命令と座標（1 em の座標）から。`upem` は 1 em の単位の数。`whole` なら、書体の単位の小数を切り捨てる。
+fn from_sumie(verbs: &[u8], coords: &[f64], upem: f64, whole: bool) -> Vec<Contour> {
+    let mut b = Builder::new(1.0);
+    // skrifa は、整数のすぐ下の数（9.999985 など）を整数とみてから切り捨てる。境は、本物の書体の出力で 0.99904 と 0.99995 の間
+    let unit = |v: f64| if whole { (v * upem + 1.0 / 2048.0).floor() } else { v * upem };
+    let mut points = coords.as_chunks::<2>().0.iter().map(|p| p.map(unit));
     for v in verbs {
         match v {
             0 => b.start(points.next().unwrap_or_default()),
@@ -177,32 +182,25 @@ fn flat(c: &Contour) -> bool {
     length <= NEAR || points().all(|p| (p[0] * far[1] - p[1] * far[0]).abs() <= 0.02 * length)
 }
 
-/// 輪郭が、始めの点の取り方のほかは同じか。`slide` なら、輪郭の全体が横にずれていてもよい。
-fn same_contour(a: &Contour, b: &Contour, near: f64, slide: bool) -> bool {
+/// 輪郭が、始めの点の取り方と、`slides` のどれかの量の横のずれのほかは同じか。
+fn same_contour(a: &Contour, b: &Contour, slides: &[f64]) -> bool {
     a.len() == b.len()
         && (0..a.len()).any(|turn| {
-            let dx = if slide { a[turn][0][0] - b[0][0][0] } else { 0.0 };
-            a[turn..].iter().chain(&a[..turn]).zip(b).all(|(p, q)| {
-                p.len() == q.len()
-                    && p.iter().zip(q).all(|(p, q)| (p[0] - q[0] - dx).abs() <= near && (p[1] - q[1]).abs() <= near)
-            })
+            let a = || a[turn..].iter().chain(&a[..turn]);
+            let same = |dx: f64| {
+                a().zip(b)
+                    .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| close_to([p[0] - dx, p[1]], *q)))
+            };
+            slides.iter().any(|dx| same(*dx))
         })
 }
 
-fn same_contours(a: &[Contour], b: &[Contour], near: f64, slide: bool) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_contour(a, b, near, slide))
+fn same_contours(a: &[Contour], b: &[Contour], slides: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_contour(a, b, slides))
 }
 
-/// 字形の種類（理由のある違いは、当てはまる種類の字形だけで受ける）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    Simple,
-    Composite,
-    Cff,
-}
-
-/// どちらも読めた字形の輪郭を比べる。
-fn compare(shape: Shape, a: &[Contour], b: &[Contour]) -> Kind {
+/// どちらも読めた字形の輪郭を比べる。`slides` は、あってよい横のずれの量（sumie − skrifa）。
+fn compare(a: &[Contour], b: &[Contour], slides: &[f64]) -> Kind {
     // 始めの点まで同じか
     let exact = |a: &Contour, b: &Contour| {
         a.len() == b.len()
@@ -213,14 +211,57 @@ fn compare(shape: Shape, a: &[Contour], b: &[Contour]) -> Kind {
     }
     let solid = |c: &[Contour]| c.iter().filter(|c| !flat(c)).cloned().collect::<Vec<_>>();
     let (a, b) = (solid(a), solid(b));
-    if same_contours(&a, &b, NEAR, false) {
+    if same_contours(&a, &b, &[0.0]) {
         Kind::Writing
-    } else if shape == Shape::Composite && same_contours(&a, &b, NEAR, true) {
+    } else if same_contours(&a, &b, slides) {
         Kind::Shifted
-    } else if shape == Shape::Cff && same_contours(&a, &b, 1.0 + NEAR, false) {
-        Kind::Fraction
     } else {
         Kind::Different
+    }
+}
+
+/// 複合の字形の、あってよい横のずれを出すもの。
+struct Slides<'a> {
+    loca: Loca<'a>,
+    glyf: Glyf<'a>,
+    hmtx: Hmtx<'a>,
+}
+
+impl<'a> Slides<'a> {
+    fn open(font: &FontRef<'a>) -> Option<Slides<'a>> {
+        Some(Slides { loca: font.loca(None).ok()?, glyf: font.glyf().ok()?, hmtx: font.hmtx().ok()? })
+    }
+
+    /// 字形と、その左の余白 − xMin。
+    fn glyph(&self, g: GlyphId) -> Option<(Glyph<'a>, f64)> {
+        let glyph = self.loca.get_glyf(g, &self.glyf).ok()??;
+        let bearing = self.hmtx.side_bearing(g)?;
+        let gap = f64::from(bearing) - f64::from(glyph.x_min());
+        Some((glyph, gap))
+    }
+
+    /// 部品の余白の合わせ（sumie。部品の横の倍率を掛ける）− 全体の余白の合わせ（skrifa。USE_MY_METRICS の部品があればその余白）。
+    /// どの輪郭がどの部品のものかは見ないので、部品ごとの量のどれかに合えばよい。複合の字形でなければ空。
+    fn of(&self, g: GlyphId) -> Vec<f64> {
+        let Some((Glyph::Composite(whole), gap)) = self.glyph(g) else { return Vec::new() };
+        let (mut parts, mut wholes) = (Vec::new(), vec![gap]);
+        let mut left = vec![(whole, 1.0)];
+        // 部品の数は sumie の上限（1,024）まで。輪になった部品もここで止まる
+        for _ in 0..=1024 {
+            let Some((composite, scale)) = left.pop() else { break };
+            for c in composite.components() {
+                let Some((glyph, gap)) = self.glyph(c.glyph.into()) else { continue };
+                if c.flags.contains(CompositeGlyphFlags::USE_MY_METRICS) {
+                    wholes.push(gap);
+                }
+                let scale = scale * f64::from(c.transform.xx.to_f32());
+                match glyph {
+                    Glyph::Simple(_) => parts.push(gap * scale),
+                    Glyph::Composite(inner) => left.push((inner, scale)),
+                }
+            }
+        }
+        parts.iter().flat_map(|p| wholes.iter().map(move |w| p - w)).collect()
     }
 }
 
@@ -335,12 +376,8 @@ fn check_face(t: &mut Tally, face: &str, source: &FontSource, index: u32, font: 
     // skrifa の座標は、glyf は 26.6、CFF は 16.16 の画素。丸めが小さく、あふれない倍率で描かせる
     let zoom = if format == Some(OutlineGlyphFormat::Glyf) { 16.0 } else { 4.0 };
     let size = Size::new((upem * zoom) as f32);
-    let glyf = font.loca(None).ok().zip(font.glyf().ok());
-    let shape = |g: GlyphId| match &glyf {
-        _ if format != Some(OutlineGlyphFormat::Glyf) => Shape::Cff,
-        Some((loca, glyf)) if matches!(loca.get_glyf(g, glyf), Ok(Some(Glyph::Composite(_)))) => Shape::Composite,
-        _ => Shape::Simple,
-    };
+    let cff = format == Some(OutlineGlyphFormat::Cff);
+    let slides = if cff { None } else { Slides::open(font) };
     let chars: BTreeMap<u32, char> =
         font.charmap().mappings().filter_map(|(c, g)| Some((g.to_u32(), char::from_u32(c)?))).collect();
     let read = font_outlines(source, Some(index), 0..u32::from(maxp.num_glyphs()), &sumie::Never, &mut |g| {
@@ -354,7 +391,20 @@ fn check_face(t: &mut Tally, face: &str, source: &FontSource, index: u32, font: 
             (GlyphState::Broken, true) => Kind::Broken,
             (GlyphState::Broken, false) => Kind::BothBroken,
             (GlyphState::Read, false) => Kind::OnlySumie,
-            (GlyphState::Read, true) => compare(shape(id), &from_sumie(g.verbs, g.coords, upem), &pen.finish()),
+            (GlyphState::Read, true) => {
+                let theirs = pen.finish();
+                let ours = |whole| from_sumie(g.verbs, g.coords, upem, whole);
+                match compare(&ours(false), &theirs, &[]) {
+                    Kind::Different if cff => match compare(&ours(true), &theirs, &[]) {
+                        Kind::Same | Kind::Writing => Kind::Fraction,
+                        kind => kind,
+                    },
+                    Kind::Different => {
+                        compare(&ours(false), &theirs, &slides.as_ref().map_or(Vec::new(), |s| s.of(id)))
+                    }
+                    kind => kind,
+                }
+            }
         };
         t.add(face, g.glyph, chars.get(&g.glyph.into()).copied(), kind);
         if g.work > t.most.0 {
@@ -373,7 +423,14 @@ fn check_face(t: &mut Tally, face: &str, source: &FontSource, index: u32, font: 
     match format {
         None => t.without.push(face.into()),
         Some(OutlineGlyphFormat::Cff2) => t.without.push(format!("{face}（CFF2）")),
-        Some(f) => t.errors.push(format!("{face}：sumie だけが輪郭の表（{f:?}）を読めない")),
+        Some(f) => {
+            // 書体の索引（単位 F）が飛ばした書体は、輪郭まで来ない
+            let set = FontSet::new(std::slice::from_ref(source), &FontLimits::DEFAULT, &sumie::Never);
+            let skipped = set
+                .ok()
+                .and_then(|s| s.report().skipped().find(|s| s.index.is_none_or(|i| i == index)).map(|s| s.reason));
+            t.errors.push(format!("{face}：skrifa は輪郭の表（{f:?}）を読めるが、sumie は読まない（{skipped:?}）"));
+        }
     }
 }
 
@@ -481,9 +538,9 @@ mod tests {
             0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.5, // 三角
             0.0, 0.0, 0.1, 0.1, 0.2, 0.0, 0.3, 0.1, 0.4, 0.1, 0.0, 0.0,
         ];
-        let got = from_sumie(&verbs, &coords, 1000.0);
+        let got = from_sumie(&verbs, &coords, 1000.0, false);
         assert_eq!(got.len(), 2);
-        assert!(same_contour(&got[0], &polygon(&[[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]]), NEAR, false));
+        assert!(same_contour(&got[0], &polygon(&[[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]]), &[0.0]));
         assert_eq!(got[1].iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
         assert!(close_to(got[1][1][0], [200.0, 0.0]) && close_to(got[1][1][3], [0.0, 0.0]));
     }
@@ -495,28 +552,38 @@ mod tests {
         turned.rotate_left(1);
         let turned = polygon(&turned);
         let line = polygon(&[[5.0, 5.0], [9.0, 9.0]]);
-        for shape in [Shape::Simple, Shape::Composite, Shape::Cff] {
-            let kind = |b: &[Contour]| compare(shape, std::slice::from_ref(&a), b);
+        for slides in [&[][..], &[-7.0, 2.0]] {
+            let kind = |b: &[Contour]| compare(std::slice::from_ref(&a), b, slides);
             let one = |b: Contour| kind(&[b]);
             assert_eq!(one(a.clone()), Kind::Same);
             assert_eq!(one(turned.clone()), Kind::Writing);
             assert_eq!(kind(&[line.clone(), a.clone()]), Kind::Writing);
-            // 横のずれは複合の字形だけ、1 単位の内の違いは CFF だけで受ける
-            let slid = if shape == Shape::Composite { Kind::Shifted } else { Kind::Different };
-            assert_eq!(one(moved(&a, 7.0, 0.0)), slid);
+            // 横のずれは、決まった量だけを受ける
+            assert_eq!(one(moved(&a, 7.0, 0.0)), if slides.is_empty() { Kind::Different } else { Kind::Shifted });
+            assert_eq!(one(moved(&a, -7.0, 0.0)), Kind::Different);
             assert_eq!(one(moved(&a, 7.0, 7.0)), Kind::Different);
-            let near = if shape == Shape::Cff { Kind::Fraction } else { Kind::Different };
-            assert_eq!(one(moved(&a, 0.5, 0.5)), near);
-            assert_eq!(one(moved(&a, 0.0, 1.1)), Kind::Different);
-            // 向き・輪郭の数・点の数の違いは、どの字形でも違い
+            assert_eq!(one(moved(&a, 0.0, 0.01)), Kind::Different);
+            // 向き・輪郭の数・点の数の違い
             assert_eq!(one(polygon(&SQUARE.map(|[x, y]| [y, x]))), Kind::Different);
             assert_eq!(kind(&[a.clone(), a.clone()]), Kind::Different);
             assert_eq!(one(polygon(&SQUARE[..3])), Kind::Different);
             assert_eq!(kind(&[]), Kind::Different);
         }
-        // 輪郭ごとに違う量のずれも受ける
+        // 輪郭ごとに違う量のずれ
         let two = [a.clone(), moved(&a, 200.0, 0.0)];
-        assert_eq!(compare(Shape::Composite, &two, &[a.clone(), moved(&a, 203.0, 0.0)]), Kind::Shifted);
+        let slid = [moved(&a, -2.0, 0.0), moved(&a, 207.0, 0.0)];
+        assert_eq!(compare(&two, &slid, &[-7.0, 2.0]), Kind::Shifted);
+        assert_eq!(compare(&two, &slid, &[-7.0]), Kind::Different);
+    }
+
+    #[test]
+    fn fractions_are_cut_toward_minus_infinity() {
+        // 切り捨てると、終わりの点が始めの点に重なって、閉じる線がなくなる
+        let verbs = [0, 1, 1, 1, 5];
+        let coords = [0.0101, 0.0, 0.099_999_98, 0.0009, 0.1, -0.0001, 0.010_999, 0.0002];
+        let got = from_sumie(&verbs, &coords, 1000.0, true);
+        assert_eq!(got, [polygon(&[[10.0, 0.0], [100.0, 0.0], [100.0, -1.0]])]);
+        assert_eq!(from_sumie(&verbs, &coords, 1000.0, false)[0].len(), 4);
     }
 
     #[test]
@@ -532,8 +599,8 @@ mod tests {
         let line = shape(&[[100.0, 0.0]]);
         let quad = shape(&[[50.0, 0.0], [100.0, 0.0]]);
         let cubic = shape(&[[50.0, 0.0], [50.0, 0.0], [100.0, 0.0]]);
-        assert_eq!(compare(Shape::Cff, &line, &quad), Kind::Different);
-        assert_eq!(compare(Shape::Cff, &quad, &cubic), Kind::Different);
+        assert_eq!(compare(&line, &quad, &[]), Kind::Different);
+        assert_eq!(compare(&quad, &cubic, &[]), Kind::Different);
     }
 
     /// リポジトリの試験の書体（18 書体）の全字形。違いは、左の余白の扱いだけ（ADR-229 (3)）。
