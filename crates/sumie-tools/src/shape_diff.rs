@@ -3,9 +3,10 @@
 //! 作る単位が足す）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
-//! [--jobs N] [--out <file>] [--text <文>]`（`--text` は、その文だけを組んで両方の並びを出す）
+//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb]`（`--text` は、その文だけを組んで両方の並びを出す）
 //!
-//! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。
+//! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
+//!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
 //! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
@@ -449,6 +450,8 @@ pub fn describe(s: &[Shaped]) -> String {
 struct Job {
     file: PathBuf,
     index: u32,
+    /// 通しの番号（写しのファイルの名前）
+    no: usize,
 }
 
 /// 1 書体の結果：名前・入力の数（`--filter` で外した書体は None）・違い（種類と行）。
@@ -460,7 +463,11 @@ struct Plan<'a> {
     random: usize,
     seed: u64,
     method: ShapeMethod,
+    /// 正（harfrust か、手元の `hb-shape`）と相手
+    base: Box<dyn Engine>,
     other: Box<dyn Engine>,
+    /// 正の `hb-shape` に、表を隠した写しのファイルを渡すか
+    hb_reads_copy: bool,
     /// 入力を作らずに、この文だけを組んで両方を出す
     text: Option<&'a str>,
 }
@@ -477,21 +484,40 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
     if plan.filter.is_some_and(|f| !name.contains(f)) {
         return Ok((name, None, Vec::new()));
     }
-    let face = Face { file: &job.file, index: job.index, bytes: &bytes };
+    // `hb-shape` にはファイルで渡すので、使わない方の表を隠したときは、その写しを書く
+    let hidden = std::env::temp_dir().join(format!("sumie-shape-diff-{}-{}.font", std::process::id(), job.no));
+    let copied = plan.hb_reads_copy;
+    if copied {
+        std::fs::write(&hidden, bytes.as_slice()).map_err(|e| format!("{at}：{e}"))?;
+    }
+    let done = compare(
+        name,
+        &at,
+        &font,
+        &Face { file: if copied { &hidden } else { &job.file }, index: job.index, bytes: &bytes },
+        plan,
+    );
+    if copied {
+        std::fs::remove_file(&hidden).map_err(|e| format!("{at}：{e}"))?;
+    }
+    done
+}
+
+fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Done {
     // 記号の位置は GPOS が決める（なければ、形の大きさから置く決めが要る。H が作る）
     let marked = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_some();
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
-        None => inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
+        None => inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
     };
-    let shaped = |e: &dyn Engine| e.shape(&face, &inputs).map_err(|e| format!("{at}：{e}"));
-    let (Some(a), Some(b)) = (shaped(&Harfrust)?, shaped(plan.other.as_ref())?) else {
+    let shaped = |e: &dyn Engine| e.shape(face, &inputs).map_err(|e| format!("{at}：{e}"));
+    let (Some(a), Some(b)) = (shaped(plan.base.as_ref())?, shaped(plan.other.as_ref())?) else {
         println!("{name}（{at}）：相手が扱わない書体");
         return Ok((name, None, Vec::new()));
     };
     if plan.text.is_some() {
         for (a, b) in a.iter().zip(&b) {
-            println!("{name}\n  harfrust {}\n  相手     {}", describe(a), describe(b));
+            println!("{name}\n  正   {}\n  相手 {}", describe(a), describe(b));
         }
     }
     let mut bad = Vec::new();
@@ -504,7 +530,7 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
                 .str("text", input.text.as_str())
                 .str("lang", input.lang.as_str())
                 .str("features", features.join(","))
-                .str("harfrust", describe(a))
+                .str("base", describe(a))
                 .str("other", describe(b));
             bad.push((kind, line.to_json()));
         }
@@ -516,7 +542,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
-        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs", "--text"],
+        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs", "--text", "--base"],
         &[],
         0,
     )?;
@@ -537,7 +563,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "sumie" => Box::new(Sumie { method }),
         o => return Err(format!("--against は hb・sumie（{o} は知らない）")),
     };
+    let base: Box<dyn Engine> = match arg(args, "--base").unwrap_or("harfrust") {
+        "harfrust" => Box::new(Harfrust),
+        "hb" => Box::new(HbShape),
+        o => return Err(format!("--base は harfrust・hb（{o} は知らない）")),
+    };
     let plan = Plan {
+        hb_reads_copy: method != ShapeMethod::Auto && arg(args, "--base") == Some("hb"),
+        base,
         filter: arg(args, "--filter"),
         random: num_arg::<usize>(args, "--random", 4)?,
         seed: num_arg::<u64>(args, "--seed", 5)?,
@@ -548,7 +581,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
         let bytes = std::fs::read(&file).map_err(|e| format!("{}：{e}", file.display()))?;
-        jobs.extend((0..face_count(&bytes)).map(|index| Job { file: file.clone(), index }));
+        let from = jobs.len();
+        jobs.extend((0..face_count(&bytes)).map(|index| Job { file: file.clone(), index, no: from + index as usize }));
     }
     let threads = num_arg::<usize>(args, "--jobs", 6)?.max(1);
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
