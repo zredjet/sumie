@@ -3040,7 +3040,7 @@ pub struct FontIndexOutcome {
 
 /// 1 つのファイルの書体の索引を作る手間の上限（表の一覧などの、書体ごとの分を除く）。歩数の頭打ち（`font::basic::MAX_FILE_STEPS`
 /// 歩）に、1 歩で書く分（範囲・文字）と、名前の並べ替えを足したもの。
-pub const FONT_FILE_WORK: u64 = 1 << 25;
+pub const FONT_FILE_WORK: u64 = 1 << 27;
 
 /// フォントのファイルの並びを集まりにして、名前・寸法・持つ字の範囲を、別の書き方で読み直した値と照らす（M5 の単位 F の対象
 /// `font_set`）。ほかに確かめること：どのファイルも、1 つだけ渡したときと同じ索引になる・手間が上限の内・持ち続ける量が数えた量と
@@ -3170,7 +3170,7 @@ fn run_font_set<'b>(
         let Some(face) = set.face(number(k)) else { return Ok(Check::Violation("登録した書体が読めない")) };
         let r = face.record();
         let file = usize::try_from(r.source).ok().and_then(|n| sources.get(n)).map_or(&[][..], |s| (*s.data).as_ref());
-        if let Some(what) = naive_metrics_differ(file, r) {
+        if let Some(what) = naive_metrics_differ(file, r, naive_style(file, r.index, again)?) {
             return Ok(Check::Violation(what));
         }
         // 範囲は小さい順・重ならない・隣り合わない・字だけ。和が字の種類の数
@@ -3288,6 +3288,32 @@ fn naive_name_count(file: &[u8], index: u32) -> u64 {
     claimed.min(hi.saturating_sub(lo.saturating_add(6)) / 12)
 }
 
+/// 様式の名前（ID 17、なければ ID 2）の、傾きの言葉があるかと、頭の 1 語が言う太さ（最初のもの）。
+fn naive_style(file: &[u8], index: u32, budget: &Budget<'_>) -> Result<(bool, Option<u64>), Error> {
+    let mut name: MVec<'_, u8> = MVec::new(budget);
+    let mut found = [(false, None, false); 2];
+    for i in 0..naive_name_count(file, index) {
+        let at = match naive_name(file, index, i, &mut name)? {
+            Some(17) => 0usize,
+            Some(2) => 1,
+            _ => continue,
+        };
+        let text = core::str::from_utf8(name.as_slice()).unwrap_or("");
+        let weight = match text.split_once(' ').map_or(text, |t| t.0) {
+            "bold" => Some(700),
+            "semibold" => Some(600),
+            _ => None,
+        };
+        if let Some(f) = found.get_mut(at) {
+            f.0 = f.0 || ["italic", "oblique", "inclined"].iter().any(|w| text.contains(w));
+            f.1 = f.1.or(weight);
+            f.2 = true;
+        }
+    }
+    let [new, old] = found;
+    Ok(if new.2 { (new.0, new.1) } else { (old.0, old.1) })
+}
+
 /// `name` の `i` 番目の記録が英語か。
 fn naive_english(file: &[u8], index: u32, i: u64) -> bool {
     let Some((lo, hi)) = naive_table(file, index, b"name") else { return false };
@@ -3334,7 +3360,11 @@ fn naive_name(file: &[u8], index: u32, i: u64, out: &mut MVec<'_, u8>) -> Result
 }
 
 /// 寸法を読み直した値と照らす（違うものがあれば、その説明）。
-fn naive_metrics_differ(file: &[u8], r: &crate::font::basic::FaceRecord) -> Option<&'static str> {
+fn naive_metrics_differ(
+    file: &[u8],
+    r: &crate::font::basic::FaceRecord,
+    style: (bool, Option<u64>),
+) -> Option<&'static str> {
     use crate::font::metrics::RegisteredAxis as A;
     let read = |tag: &[u8; 4], at: u64, n: u64| {
         let (lo, hi) = naive_table(file, r.index, tag)?;
@@ -3363,22 +3393,14 @@ fn naive_metrics_differ(file: &[u8], r: &crate::font::basic::FaceRecord) -> Opti
     if usize::try_from(class).ok().and_then(|c| wide.get(c)).unwrap_or(&1000) != &m.stretch {
         return Some("幅が、読み直したものと違う");
     }
-    // 太さと傾きは、表に書いてある分だけ（様式の名前から決まる分は、名前の試験が照らす）
-    let weight = read(b"OS/2", 4, 2).unwrap_or(0);
+    let written = read(b"OS/2", 4, 2).filter(|w| (10..=1000).contains(w) && *w != 400);
     let flags = (read(b"head", 44, 2).unwrap_or(0), read(b"OS/2", 62, 2).unwrap_or(0));
-    let held = u64::from(m.weight);
-    let fine = if (10..=1000).contains(&weight) && weight != 400 {
-        held == weight
-    } else if flags.0 & 1 != 0 || flags.1 & 32 != 0 {
-        held == 700
-    } else {
-        matches!(held, 400 | 600 | 700)
-    };
-    if !fine {
+    let bold = if flags.0 & 1 != 0 || flags.1 & 32 != 0 { Some(700) } else { None };
+    if written.or(bold).or(style.1).unwrap_or(400) != u64::from(m.weight) {
         return Some("太さが、読み直したものと違う");
     }
-    if (flags.0 & 2 != 0 || flags.1 & 0x201 != 0) && !m.sloped {
-        return Some("傾きの旗があるのに、傾いた書体でない");
+    if (flags.0 & 2 != 0 || flags.1 & 0x201 != 0 || style.0) != m.sloped {
+        return Some("傾きが、読み直したものと違う");
     }
     if i64::from(m.angle) != signed(b"post", 4, 4) {
         return Some("傾きの角度が、読み直したものと違う");

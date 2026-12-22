@@ -391,7 +391,7 @@ impl Cmap {
         Ok(self.lookup(d, glyphs, c.into()))
     }
 
-    /// 持つ字を小さい順に渡す（同じ字は 1 度だけ。[`Cmap::glyph_of`] が字形を返す字と同じ。サロゲートと U+10FFFF より後ろも
+    /// 持つ字を小さい順に渡す（同じ字は 1 度だけ。[`Cmap::glyph_of`] が字形を返す字と同じ。U+10FFFF で切る。サロゲートは
     /// 渡しうるので、受ける側で除く）。区切り 1 つと、1 つずつ引く字 1 つを 1 歩と数える。
     pub(crate) fn runs(
         &self,

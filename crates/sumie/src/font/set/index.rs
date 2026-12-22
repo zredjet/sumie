@@ -20,7 +20,7 @@ use crate::mem::{Frozen, MVec, Plain, bytes_cmp, lower_bound, lower_bound_try, s
 /// 持つ字の範囲の数の頭打ち（版に入る定数）：書体ごとと、1 つのファイルの合計。macOS の `/System/Library/Fonts` の最大は、書体で 5,378・
 /// ファイルで 10,684（あとから入る書体では、PingFang.ttc の 13,202）。
 pub(crate) const MAX_FACE_RANGES: usize = 1 << 16;
-pub(crate) const MAX_FILE_RANGES: usize = 1 << 18;
+pub(crate) const MAX_FILE_RANGES: usize = 1 << 19;
 /// 1 つのファイルの、索引に入れる名前の数と、その文字のバイト数（UTF-8）の頭打ち（版に入る定数。macOS の
 /// `/System/Library/Fonts` の最大は 57 と 2,681。PingFang.ttc は 96 個）。
 pub(crate) const MAX_FILE_NAMES: usize = 1 << 12;

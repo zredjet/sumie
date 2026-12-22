@@ -599,7 +599,7 @@ pub fn named_font(family: &str, style: &str, weight: u16) -> FontBuilder {
 }
 
 /// 同じ `cmap` を指す 2 書体の TTC（2 つ目の一覧の `cmap` の行を、1 つ目と同じ所に直したもの）。
-fn shared_cmap(first: &FontBuilder, second: &FontBuilder) -> Vec<u8> {
+pub fn shared_cmap(first: &FontBuilder, second: &FontBuilder) -> Vec<u8> {
     let mut c = collection(&[first.clone(), second.clone()]);
     let at = |c: &[u8], k: usize| u32::from_be_bytes(c[k..k + 4].try_into().expect("4 バイト")) as usize;
     let row = |c: &[u8], dir: usize| {
@@ -735,6 +735,15 @@ pub fn cmap_seeds() -> Vec<(&'static str, Vec<u8>)> {
             ])),
         ),
         ("overlapping", font(cmap4_bomb(6))),
+        // 同じ cmap でも、2 つ目の書体だけに絵の表がある・輪郭がない
+        ("shared-sbix", {
+            let plain = named_font("Test Sans", "Regular", 400);
+            shared_cmap(&plain, &plain.clone().table(b"sbix", sbix(4, &[vec![2]])))
+        }),
+        ("shared-no-outlines", {
+            let plain = named_font("Test Sans", "Regular", 400);
+            shared_cmap(&plain, &plain.clone().without(b"glyf"))
+        }),
         ("shared-fewer-glyphs", {
             // 同じ cmap でも、字形の数の少ない書体は持つ字が減る
             let small = FontBuilder::new(1000, &[(500, 0); 3]).with_empty_outlines().table(b"cmap", vec![]);
@@ -754,8 +763,9 @@ pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
     let every: Vec<[u32; 3]> = (0..17).map(|k| [k * 65_534, (k * 65_534 + 65_533).min(0x10_ffff), 1]).collect();
     let every = || cmap(&[(3, 10, cmap12(12, &every))]);
     let groups: Vec<_> = (0..130_000u32).map(|k| [k * 2, k * 2, 1]).collect();
+    // 0xAA（™）は UTF-8 で 3 バイト：表の長さのわりに、書く文字と見る文字がいちばん多い
     let mac = |id: u16, n: usize, len: usize| {
-        let text = |k: usize| [&vec![b'q'; len][..], format!("{k:04}").as_bytes()].concat();
+        let text = |k: usize| [&vec![0xaa; len][..], format!("{k:04}").as_bytes()].concat();
         name(&(0..n).map(|k| (1, 0, 0, id, text(k))).collect::<Vec<_>>())
     };
     vec![

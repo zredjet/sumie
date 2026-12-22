@@ -306,6 +306,23 @@ fn symbol_table() {
     assert_eq!(got, [(0x20, 5), (0x21, 1), (0x22, 7), (0x24, 2), (0xff, 8)]);
 }
 
+/// 同じ組の副表が 2 つあれば前のもの（記号用・異体字も）。Mac Roman の組の形 13 は、字のバイトで引く。
+#[test]
+fn first_of_the_same_kind() {
+    let symbol = |g: u32| cmap12(12, &[[0xf041, 0xf041, g]]);
+    assert_eq!(
+        all(&cmap(&[(3, 1, cmap6(0x30, &[9])), (3, 0, symbol(1)), (3, 0, symbol(2))]), 99),
+        [(0x30, 9), (0x41, 1)]
+    );
+    let v = |g| cmap14(&[Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x41, g)] }]);
+    let d = cmap(&[(0, 5, v(3)), (0, 5, v(4)), (3, 1, cmap6(0x41, &[1]))]);
+    let b = budget();
+    let m = Cmap::read(&d, &mut Quota::new(&b)).unwrap();
+    assert_eq!(m.variant_of(&b, &d, 9, 'A', '\u{fe00}').unwrap(), Variant::Glyph(GlyphId(3)));
+    let (m, got) = read_all(&cmap(&[(1, 0, cmap12(13, &[[0x80, 0x81, 5]]))]), 9);
+    assert_eq!((m.last_resort, got), (true, vec![(0xc4, 5), (0xc5, 5)]));
+}
+
 /// 異体字の組。
 #[test]
 fn variation_sequences() {

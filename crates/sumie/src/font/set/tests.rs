@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use sumie_testkit::alloc::measure;
 use sumie_testkit::font_gen::{
     Be, FontBuilder, NameRecord, Os2, Segment4, Selector, cmap, cmap4, cmap4_bomb, cmap12, cmap14, collection, english,
-    name, named_font, os2, sbix, set_seeds, utf16,
+    name, named_font, os2, sbix, set_seeds, shared_cmap, utf16,
 };
 
 use super::*;
@@ -351,6 +351,16 @@ fn collections_share_coverage() {
     other[maxp + 4..maxp + 6].copy_from_slice(&[0, 3]);
     let s = set(&sources(&[other]));
     assert_eq!([0, 1].map(|no| has(&s, no, 'C')), [true, false]);
+    // 2 つ目の書体だけに絵の表がある・輪郭がない
+    let plain = named_font("A", "Regular", 400);
+    let has_b = |second: FontBuilder| {
+        let s = set(&sources(&[shared_cmap(&plain, &second)]));
+        assert_eq!([0, 1].map(|no| s.face(FaceNo(no)).unwrap().record().cmap).map(|c| c == r(0).cmap), [true; 2]);
+        [0, 1].map(|no| ['A', 'B', 'C'].map(|c| has(&s, no, c)))
+    };
+    assert_eq!(has_b(plain.clone()), [[true; 3]; 2]);
+    assert_eq!(has_b(plain.clone().table(b"sbix", sbix(4, &[vec![2]]))), [[true; 3], [true, false, true]]);
+    assert_eq!(has_b(plain.clone().without(b"glyf")), [[true; 3], [false; 3]]);
     // 別のファイルとは共有しない（位置が同じでも、中身は別）
     let s = set(&sources(&[shared.clone(), shared.clone()]));
     let at = |no| s.face(FaceNo(no)).unwrap().record().ranges_at;
@@ -390,16 +400,16 @@ fn skips_only_the_complex_face() {
 #[test]
 fn file_caps() {
     let reasons = |s: &FontSet| s.report().skipped().map(|x| x.reason).collect::<Vec<_>>();
-    // 範囲：書体ごとに 40,000 個（合計の頭打ち 262,144 は 6 書体分）
+    // 範囲：書体ごとに 40,000 個（合計の頭打ち 524,288 は 13 書体分）
     let groups: Vec<_> = (0..40_000u32).map(|k| [0x1_0000 + k * 2, 0x1_0000 + k * 2, 1]).collect();
     let heavy = named_font("Heavy", "Regular", 400).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))]));
     let light = named_font("Light", "Regular", 400);
-    let mut faces = vec![heavy; 9];
+    let mut faces = vec![heavy; 16];
     faces.push(light.clone());
     let file = collection(&faces);
     let s = set(&sources(&[file.clone(), light.build(), file]));
     assert_eq!(reasons(&s), [SkipReason::TooComplex; 6]);
-    assert_eq!(s.faces().len(), 7 + 1 + 7);
+    assert_eq!(s.faces().len(), 14 + 1 + 14);
     // 名前の数：書体ごとに 200 個（合計の頭打ち 4,096 は 20 書体分）
     let names: Vec<NameRecord> = (0..200).map(|k| english(1, &format!("N{k}"))).collect();
     let s = set(&sources(&[collection(&vec![light.table(b"name", name(&names)); 25])]));
@@ -424,7 +434,8 @@ fn a_bomb_does_not_refuse_the_set() {
     let s = FontSet::register(&b, &sources(&[file.clone(), good, file]), 4096).unwrap();
     assert_eq!(named(&s, NameKind::Family, "good"), [u32::try_from(fit).unwrap()]);
     assert_eq!((named(&s, NameKind::Family, "bomb").len(), s.report().skipped().len()), (2 * fit, 18));
-    assert!(s.report().skipped().all(|x| x.reason == SkipReason::TooComplex && x.index >= Some(15)));
+    let first = u32::try_from(fit).unwrap();
+    assert!(s.report().skipped().all(|x| x.reason == SkipReason::TooComplex && x.index >= Some(first)));
     let most = 2 * u64::from(MAX_FILE_STEPS) * cost::INDEX_STEP;
     assert!(b.work() > most * 9 / 10 && b.work() < most * 11 / 10, "{}", b.work());
     assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
