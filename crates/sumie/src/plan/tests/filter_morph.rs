@@ -987,8 +987,8 @@ fn morphology_region_estimates_fit_their_own_bound() {
     }
 }
 
-/// 描く手間は半径に依らない（窓の幅ごとの塊の走る最小・最大）：同じ要る範囲なら、半径 2 と半径 60 の描く段の見積もりは
-/// 入る画素の数（要る範囲の広がり）の分しか違わない。半径に比例する手間（素朴な窓）なら 30 倍になる。
+/// 描く手間は半径に依らない（窓の幅ごとの塊の走る最小・最大）：同じ要る範囲なら、半径 2 と半径 60 の filter の層の手間の
+/// 見積もりは入る画素の数（要る範囲の広がり）の分しか違わない。半径に比例する手間（素朴な窓）なら 30 倍になる。
 #[test]
 fn morphology_work_does_not_grow_with_the_window() {
     let est = |r: &str| {
@@ -1000,7 +1000,8 @@ fn morphology_work_does_not_grow_with_the_window() {
         let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
         let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
         let (_, _, tot) = t.estimate_with(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never).unwrap();
-        tot.render_work
+        // filter の層の描く手間（中身の走査は `render_work` の側で、半径に依らない）
+        tot.layer_work
     };
     let (small, large) = (est("2"), est("60"));
     assert!(large >= small, "{small} {large}");
