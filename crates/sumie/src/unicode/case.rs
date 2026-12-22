@@ -1,7 +1,7 @@
 //! 大文字への写し（Uppercase_Mapping：UnicodeData.txt の 1 → 1 と、SpecialCasing.txt の条件のない 1 → 多）。小型の大文字の合成
 //! （FR-TX-17。H）が使う。言語で変わるのはトルコ語とアゼルバイジャン語の `i` → `İ` だけを持つ。リトアニア語の、点を消す行は持たない
-//! （Chrome でも言語なしと同じ）。ギリシャ語（`el`）は、Chrome がアクセントを落とす。前後の字で決まる写しで Unicode のデータになく、この口では
-//! 表せない（持つかは H が決める）。
+//! （Chrome でも言語なしと同じ）。ギリシャ語（`el`）でアクセントを落とす写しは、Chrome に合わせて持つと決めた。前後の字で決まり、Unicode の
+//! データにもないので、この口でなく H が足す。
 
 use super::{UPPER, UPPER_MANY, find_packed, props, tables, unpack};
 use crate::mem::lower_bound;
