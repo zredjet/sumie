@@ -912,6 +912,11 @@ fn content_boxes_follow_the_visible_rects() {
         (format!("{r}<rect x=\"20\" width=\"3\" height=\"2\" display=\"none\"/>"), own),
         // 幅は f32 に丸めてから整数へ外へ
         ("<rect x=\"3\" y=\"4\" width=\"10.0000000001\" height=\"5\"/>".to_owned(), own),
+        // f32 を超える値は f32 の端に切る（∞ にしない）。幅 9 は端では足しても変わらないので、右の辺は次の f32（切って f32 の最大）
+        (
+            format!("{r}<rect x=\"-1e300\" y=\"3\" width=\"9\" height=\"9\" visibility=\"hidden\"/>"),
+            Some([f64::from(f32::MIN), 3.0, f64::from(f32::MAX), 12.0]),
+        ),
         // パスの数は Chrome の f32 の積み方で読み、相対の点は足すたびに f32 に丸める。左 −25 から右 37 までの幅 62 は f32 で
         // ちょうど表せる
         ("<path d=\"M-25 4H37V9H-25z\"/>".to_owned(), Some([-25.0, 4.0, 37.0, 9.0])),

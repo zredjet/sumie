@@ -895,8 +895,13 @@ pub(crate) fn turn_chain(chain: &mut Chain, axis: [f64; 3], deg: f64) {
         return chain.still();
     }
     let q = (r / 90.0 + 0.5).floor();
-    let rad = (r - q * 90.0) * math::DEG_TO_RAD;
-    let (s, c) = (math::sin(rad), math::cos(rad));
+    let near = r - q * 90.0;
+    let rad = near * math::DEG_TO_RAD;
+    let (mut s, c) = (math::sin(rad), math::cos(rad));
+    // 45 度の奇数倍は、sin と cos の大きさを同じにする（対角線の上の角が、ちょうど 0 の辺に載る）
+    if near.abs() == 45.0 {
+        s = if near < 0.0 { -c } else { c };
+    }
     let (sn, cs) = match (q as i64).checked_rem_euclid(4).unwrap_or(0) {
         0 => (s, c),
         1 => (c, -s),

@@ -2735,6 +2735,12 @@ fn visit(
         return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
     };
     if bounds.is_empty() || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite()) {
+        // 移動だけのパスの線は何も描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。M4 の単位 E2d）
+        let moved = out.lit.need > 0 && bounds.is_empty() && c.visibility == VISIBLE && !out.bbox_only;
+        if moved && item.mode != MODE_CLIP && c.stroke_width > 0.0 {
+            let paints = !matches!(paint(d, item, c.stroke, false, budget)?, Painted::None);
+            lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, paints, budget)?;
+        }
         return Ok(());
     }
     // 中身で決める文書の大きさは描く木の図形だけ（型紙の中身は入れない。移動だけのパスは入れない）
