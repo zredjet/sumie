@@ -19,6 +19,18 @@ fn share<T: ?Sized>(a: &Arc<T>) -> Arc<T> {
     Arc::clone(a)
 }
 
+/// 数えた量（作り終えずに捨てたら `Budget` に返す。`MVec` の `Drop` と同じ約束）。
+struct Counted<'b> {
+    budget: &'b Budget<'b>,
+    bytes: u64,
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
+    }
+}
+
 /// 共有したバイト列の並び（段の結果に残す。`Frozen` と同じく `Budget` から切り離してある）。
 pub(crate) struct FrozenShares {
     v: Vec<SharedBytes>,
@@ -32,8 +44,8 @@ impl FrozenShares {
         clippy::disallowed_methods,
         reason = "mem の中の確保の口（数えてから try_reserve_exact で取り、その内で足す）"
     )]
-    pub(crate) fn of<S>(
-        budget: &Budget<'_>,
+    pub(crate) fn of<'b, S>(
+        budget: &'b Budget<'b>,
         s: &[S],
         bytes_of: impl Fn(&S) -> &SharedBytes,
     ) -> Result<FrozenShares, Error> {
@@ -47,15 +59,18 @@ impl FrozenShares {
             budget.spend(cost::ALLOC_STEP)?;
         }
         budget.charge(bytes)?;
+        // ここから先の誤りは、数えた量を返して止まる（`v` の共有も Drop で返る）
+        let mut counted = Counted { budget, bytes };
         let mut v = Vec::new();
         if v.try_reserve_exact(s.len()).is_err() {
-            budget.release(bytes);
             return Err(budget.out_of_memory(bytes));
         }
         for x in s {
             budget.spend(cost::OP_STEP.saturating_add(cost::copy(SHARE_BYTES)))?;
             v.push(share(bytes_of(x)));
         }
+        // 作り終えたら切り離す（段の勘定には最後まで残る。段の結果の量は `bytes` が持つ）
+        counted.bytes = 0;
         Ok(FrozenShares { v, bytes })
     }
 

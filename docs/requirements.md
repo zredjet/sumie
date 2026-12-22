@@ -162,7 +162,7 @@
 | FR-FO-01 | M | ライブラリはファイルを開かず、フォントを探さない。呼び手がフォントのバイト列の集まり（`FontSet`）を渡す。バイト列は `Arc` で共有して受け、写さない（Kura は mmap したものを渡す） |
 | FR-FO-02 | M | フォントは信用しない入力として読む（範囲の外を読まない・表の大きさで確保しない）。字形ごとの上限（CFF の字形の命令は仕様の上限（積み上げ 48・副手続きの入れ子 10）と手間の上限・複合の glyf の入れ子と部品の数・字形ごとの点の数）と、組版の上限（区切りの中の文字の数に比例する、GSUB・GPOS の当てはめの回数・文脈の照合の歩数・`morx`・`kerx` の状態機械の歩数と、入れ子の lookup の深さ）は、版に入る定数にする（`Limits` に入れない）。字形ごとの上限を超えた字形・壊れた字形は輪郭を空にして警告する。組版の上限を超えたら、それ以上当てはめずに続ける（輪郭は空にしない）。どちらも文書は断らない（ADR-34）。壊れた表は無いものとして警告。`FontSet::new` で壊れた書体は飛ばして報告に数える |
 | FR-FO-03 | M | 選び方：`font-family` の並びを前から、CSS Fonts 3 の照合（幅 → 傾き → 太さ）で選ぶ。書体名は name 表の ID 1・16 のすべての言語（「ヒラギノ角ゴシック」でも当たる）。書体名は name 表の Windows の名前（UTF-16BE）と Mac の名前（Mac Roman）を読み、ASCII の大文字小文字だけを無視して比べる（fontdb の照らし方と M5 で照らす） |
-| FR-FO-04 | M | 総称の書体（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）の割り当ては、総称ごとの書体名の並びで呼び手が渡す（例：`serif` = Times → Hiragino Mincho ProN。`BlinkMacSystemFont` は `system-ui` と同じ。M5 の計画の A6）。既定は名前 1 つずつ（Times New Roman・Arial・Comic Sans MS・Impact・Courier New）で、`system-ui` は空（見つからない書体の扱い）。今の Kura は Times・Helvetica・Apple Chancery・Papyrus・Courier |
+| FR-FO-04 | M | 総称の書体（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）の割り当ては、総称ごとの書体名の並びで呼び手が渡す（例：`serif` = Times → Hiragino Mincho ProN。`BlinkMacSystemFont` は `system-ui` と同じ。ADR-219 (6)）。既定は名前 1 つずつ（Times New Roman・Arial・Comic Sans MS・Impact・Courier New）で、`system-ui` は空（見つからない書体の扱い）。今の Kura は Times・Helvetica・Apple Chancery・Papyrus・Courier |
 | FR-FO-05 | M | 代わりのフォント：選んだ書体にない文字は、文字のまとまり（基の文字と、それに付く結合の記号などの組。結合の記号だけを別の書体にするかは M5 で照らして決める）ごとに、`font-family` の続き → 呼び手が渡す代わりの書体の並び（例：Hiragino Sans）→ `FontSet` の順、でその文字を持つ最初の書体を使う（Chrome と同じ探し方。ADR-219 (5)）。どの字にも箱を返す LastResort は代わりに使わない。絵文字の書体（Apple Color Emoji は sbix と、ほぼ仮の輪郭だけの glyf の両方を持つ）は、その文字の sbix の絵があれば、その文字を持たないと数える（字ごとに数える。ADR-40・ADR-56 (2)）。glyf も CFF も持たない書体（sbix だけ・ビットマップだけ）は字を持つと数えない（ADR-43）。見つからなければ報告の「見つからなかった文字」に載せ、主な書体の .notdef を描く（ADR-219 (5)） |
 | FR-FO-06 | M | 報告に、使ったフォント（呼び手の鍵と書体の番号）を並べる。鍵は呼び手が `FontSource` に 32 バイトで付ける（Kura はファイルの BLAKE3）。ライブラリはハッシュを持たない（ADR-23） |
 | FR-FO-07 | M | `FontSet` の索引（書体名・太さ・幅・傾き・輪郭の表の有無）は `FontSet::new` で作る（手間と確保を `FontLimits` で数え、中止の印を見る）。文書ごとの手間は、木を作る前に文字を実際に組んで数え（ADR-219 (13)(a)）、内部の覚え（キャッシュ）の有無で見積もり・断るかどうかが変わらない（D2） |
@@ -227,7 +227,7 @@
 | ID | 優先 | 要件 |
 |---|---|---|
 | FR-REP-01 | M | 誤りは 4 種：`Limit`（上限）・`Cancelled`（中止）・`Unsupported`（この描画器では描かない。Kura は次の段へ回す）・`Invalid`（壊れた入力。位置つき） |
-| FR-REP-02 | M | `Unsupported` にするもの：FR-IN-02・03・07、FR-IMG-01・02 の `data:image/svg+xml`、文字があるのにフォントの集まりが空のもの。そのほかの対応しない要素・属性・値は、描かずに警告にする（今の Kura で resvg が黙って飛ばしているものを、断るようにしない）（ADR-24）。壊れた画像も描かずに警告にする（ADR-180）。Kura の今と誤りの種類が変わる所は architecture.md §11 |
+| FR-REP-02 | M | `Unsupported` にするもの：FR-IN-02・03・07、FR-IMG-01・02 の `data:image/svg+xml`、文字があるのにフォントの集まりを渡していないか空のもの。そのほかの対応しない要素・属性・値は、描かずに警告にする（今の Kura で resvg が黙って飛ばしているものを、断るようにしない）（ADR-24）。壊れた画像も描かずに警告にする（ADR-180）。Kura の今と誤りの種類が変わる所は architecture.md §11 |
 | FR-REP-03 | M | 報告：使ったフォント（鍵・書体の番号）・見つからなかった文字（文字と数）・使った画像のデコーダの識別子・読まなかった参照（href と要素の位置）・警告（種類と位置）。並びは決まった順（D1・D2） |
 | FR-REP-04 | M | 警告の種類は列挙の型で返す。文言は持たない（呼び手が訳す） |
 

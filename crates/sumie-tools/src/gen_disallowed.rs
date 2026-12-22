@@ -104,7 +104,7 @@ pub(crate) const HAND: &[(&str, &str)] = &[
     // 確保（std の中で数えずに確保する口。ADR-31）
     (
         "core::clone::Clone::clone",
-        "確保：入れ物の clone は std の中で数えずに確保する（`Clone::clone` はすべて禁じ、Arc は mem::share。ADR-41 (6)）",
+        "確保：入れ物の clone は std の中で数えずに確保する（`Clone::clone` はすべて禁じ、Arc の共有は mem::FrozenShares。ADR-41 (6)）",
     ),
     ("core::clone::Clone::clone_from", "確保：同上"),
     ("core::iter::traits::iterator::Iterator::cloned", "確保：要素を clone する（Copy の要素は copied を使う）"),

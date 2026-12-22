@@ -1,6 +1,6 @@
 //! 確保の口（ADR-31・ADR-39。architecture.md §5.1）。
 //!
-//! ライブラリの確保は、ここの入れ物（`MVec`・`MBytes`・`SortedVec`・`SortedMap`・`Frozen`）と `stable_sort` だけで行う。
+//! ライブラリの確保は、ここの入れ物（`MVec`・`MBytes`・`SortedVec`・`SortedMap`・`Frozen`・`FrozenShares`）と `stable_sort` だけで行う。
 //!
 //! - 伸ばすときに `Budget` に数え（確保の前に）、捨てるとき（`Drop`）に返す。山は数えた量の最大
 //! - 数える量は頼んだ容量 × `size_of`（`capacity()` は std の実装に依るので使わない）

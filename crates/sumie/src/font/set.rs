@@ -6,8 +6,9 @@ use crate::error::{Error, Stage};
 use crate::limits::FontLimits;
 use crate::mem::{Frozen, FrozenShares, MVec, Plain};
 
-/// フォントのファイルの中身（共有で受け、写さない。作ったあと変わらないこと：変わると値の約束（D1）が外れる。範囲は読む
-/// たびに確かめるので、変わっても panic はしない）。
+/// フォントのファイルの中身：`Arc<dyn AsRef<[u8]> + Send + Sync>`（`Arc::new(Vec<u8>)` や、mmap を包んで `AsRef<[u8]>` を
+/// 付けた型の `Arc`）。共有で受け、写さない。集まりを作ったあと中身が変わらないこと：変わると値の約束（D1）が外れる
+/// （範囲は読むたびに確かめるので、変わっても panic はしない）。
 pub type FontBytes = crate::mem::SharedBytes;
 
 /// フォントの鍵（呼び手が付ける 32 バイト。報告がどのフォントを使ったかを返すのに使う。Kura はファイルの BLAKE3。ADR-23）。
@@ -41,7 +42,7 @@ pub struct FontSet {
 
 impl FontSet {
     /// 渡されたフォントを順に登録する。手間と確保を `limits` で数え、中止の印を見る。今は鍵とバイト列を持つだけで、
-    /// 中の書体は読まない（M5 の単位 N の次の塊と F で読む）。
+    /// 中の書体は読まず、書体の数の上限（`FontLimits::faces`）も見ない（M5 の単位 N の次の塊と F で読む）。
     pub fn new(sources: &[FontSource], limits: &FontLimits, cancel: &dyn Cancel) -> Result<FontSet, Error> {
         let budget = Budget::new(Stage::FontSet, limits.work, limits.index_bytes, cancel);
         let mut keys: MVec<'_, FontKey> = MVec::with_capacity(&budget, sources.len())?;
@@ -52,7 +53,7 @@ impl FontSet {
         Ok(FontSet { keys: keys.freeze(), data })
     }
 
-    /// フォントが 1 つもないか。
+    /// フォントが 1 つもないか（今は渡されたファイルの数で見る。中の書体を読む塊から、登録した書体の数で見る）。
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }

@@ -81,8 +81,9 @@ impl StyleDefaults<'_> {
 }
 
 /// 総称の書体の割り当て（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）。欄ごとに書体名の並びで、
-/// `font-family` の中の総称をその並びに置き換える（前から見て、文字を持つ書体を使う。例：`serif` = Times → Hiragino Mincho
-/// ProN。M5 の計画の A6）。空の並びは、見つからない書体と同じ扱い。
+/// `font-family` の中の総称をその並びに置き換える（例：`serif` = Times → Hiragino Mincho ProN。ADR-219 (6)。置き換えたあとの
+/// 選び方は FR-FO-03・05）。空の並びは、見つからない書体と同じ扱い。欄は増えうるので、呼び手は
+/// `GenericFamilies { serif: …, ..GenericFamilies::USVG }` の形で作る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenericFamilies<'a> {
     pub serif: &'a [&'a str],

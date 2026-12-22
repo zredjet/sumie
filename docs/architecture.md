@@ -117,7 +117,7 @@ pub struct StyleDefaults<'a> {         // 既定は const の StyleDefaults::USV
     pub fallback: &'a [&'a str],       // 代わりの書体の並び（FR-FO-05）
     pub color_scheme: ColorScheme,     // @media の prefers-color-scheme（既定 Light。ADR-66 (2)）
 }
-pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（M5 の計画の A6）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui は空（見つからない書体の扱い）
+pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（ADR-219 (6)）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui は空（見つからない書体の扱い）
     pub serif: &'a [&'a str], pub sans_serif: &'a [&'a str], pub cursive: &'a [&'a str],
     pub fantasy: &'a [&'a str], pub monospace: &'a [&'a str],
     pub system_ui: &'a [&'a str],      // system-ui と BlinkMacSystemFont
@@ -461,8 +461,8 @@ struct MVec<'b, T> { /* Vec<T> と &'b Budget。伸ばすときに数え、捨�
 struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数えた量。段の結果（Document・Tree・Plan・FontSet）が持つ */ }
 ```
 
-- 確保は `mem` モジュールの入れ物（`MVec`・`MBytes`・`SortedVec`・`SortedMap`・`Frozen`）と、`mem::stable_sort`（作業の
-  領域を `mem` から取る自前の安定な併合の並べ替え）だけで行う
+- 確保は `mem` モジュールの入れ物（`MVec`・`MBytes`・`SortedVec`・`SortedMap`・`Frozen`・`FrozenShares`）と、
+  `mem::stable_sort`（作業の領域を `mem` から取る自前の安定な併合の並べ替え）だけで行う
 - 伸ばし方：見積もりで数が決まるものは、最初に要る量を `try_reserve_exact` でまとめて取り、伸ばさない。決まらないものは
   倍々に伸ばし、新しい領域の大きさを先に `bytes` に足してから古い領域を返す（取り直しの間の両方が `peak` に入る）
 - 数える量は、頼んだ容量 × `size_of::<T>()`（`capacity()` は std の実装に依るので使わない）。`MVec`・`Frozen` に入れる型は
@@ -472,8 +472,9 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 - 段を終えるとき、結果に残す `MVec` は `Frozen` にして `Budget` から切り離し、数えた量を `result_bytes`・`held_bytes` に入れる
   （容量と長さが違っても取り直さない）
 - `mem` の外では、std の中で数えずに確保する口を使わない（一覧は CLAUDE.md。`disallowed-methods`・`disallowed-types`・
-  `disallowed-macros` と `tests/rules.rs`。`Clone::clone` はすべて禁じ、`Arc` の共有は `mem::share` の包みで行う）
-- 呼び手のバイト列（フォント）は写さずに `Arc` を共有し、並びを `mem::FrozenShares` に持つ。数えるのは並びの置き場だけで、
+  `disallowed-macros` と `tests/rules.rs`。`Clone::clone` はすべて禁じ、`Arc` の共有は `mem::FrozenShares` の中だけで行う）
+- 呼び手のバイト列（フォント）は写さずに `Arc` を共有し、並びを `mem::FrozenShares` に持つ。数えるのは並びの置き場だけ
+  （1 つ 16 バイトの定数。`Arc` の大きさは `Plain` の型と違って決まりがないので、超えたら組むときに止める）で、
   バイト列そのものは呼び手のもの
 - 禁じきれない口の漏れは、試験で見つける：試験のバイナリでは確保を数える確保器（`allocation-counter =0.8.1`。ADR-46）を
   `#[global_allocator]` にし、各段の「ヒープの実際の増え ≤ `Budget` の数えた量 ＋ 小さな定数」を照合の集まりで確かめる。

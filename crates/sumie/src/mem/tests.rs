@@ -26,6 +26,42 @@ fn budget(limit: u64) -> Budget<'static> {
     Budget::new(Stage::Build, u64::MAX, limit, &Never)
 }
 
+/// 共有の並び：手間は 1 つずつの払いの和とぴったり同じ、数えた量はヒープの増えと同じ。途中で止まれば（手間・中止）、共有の数も
+/// 数えた量も元に戻る。
+#[test]
+fn frozen_shares_pays_and_returns() {
+    let data: SharedBytes = std::sync::Arc::new(vec![1u8, 2, 3]);
+    let count = || std::sync::Arc::strong_count(&data);
+    let src: Vec<SharedBytes> = (0..10).map(|_| data.clone()).collect();
+    assert_eq!(count(), 11);
+    let full = cost::ALLOC_STEP + 10 * (cost::OP_STEP + cost::copy(16));
+    let b = budget(160);
+    let (s, heap) = measure(|| FrozenShares::of(&b, &src, |x| x).unwrap());
+    assert_eq!((b.work(), b.bytes(), s.bytes(), s.len()), (full, 160, 160, 10));
+    assert_eq!((heap.total, u64::try_from(heap.current).unwrap(), heap.count), (160, 160, 1));
+    assert_eq!(count(), 21);
+    drop(s);
+    assert_eq!(count(), 11);
+    // 手間の上限：どこで止まっても返す
+    for limit in 0..full {
+        let b = Budget::new(Stage::FontSet, limit, u64::MAX, &Never);
+        let e = FrozenShares::of(&b, &src, |x| x).err().unwrap();
+        assert!(matches!(e, Error::Limit(l) if l.resource == Resource::Work), "{limit}: {e:?}");
+        assert_eq!((b.bytes(), b.over_released(), count()), (0, false, 11), "{limit}");
+    }
+    // 中止：ループの途中（最初の印の見どころ）で止まる
+    let many: Vec<SharedBytes> = (0..20_000).map(|_| data.clone()).collect();
+    let flag = AtomicBool::new(true);
+    let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &flag);
+    assert_eq!(FrozenShares::of(&b, &many, |x| x).err(), Some(Error::Cancelled));
+    assert!(b.work() >= CANCEL_INTERVAL && b.work() < 2 * CANCEL_INTERVAL);
+    assert_eq!((b.bytes(), b.over_released(), count()), (0, false, 20_011));
+    // 空なら確保しない
+    let b = budget(0);
+    let (s, heap) = measure(|| FrozenShares::of(&b, &many[..0], |x| x).unwrap());
+    assert_eq!((s.len(), s.bytes(), b.work(), heap.count), (0, 0, 0, 0));
+}
+
 #[test]
 fn mvec_counts_and_returns() {
     let b = budget(1 << 20);
