@@ -847,9 +847,10 @@ fn transform_attr_as(
                 b"scale" => c.scale(a0, if n > 1 { a1 } else { a0 }, 1.0),
                 b"rotate" if n == 3 => {
                     c.translate(a1, a2, 0.0);
-                    c.turn(&rotate(a0, None));
+                    turn_chain(c, [0.0, 0.0, 1.0], a0);
                     c.translate(-a1, -a2, 0.0);
                 }
+                b"rotate" => turn_chain(c, [0.0, 0.0, 1.0], a0),
                 _ => c.turn(&t),
             }
         }
@@ -882,9 +883,25 @@ fn sin_cos_deg(deg: f64) -> (f64, f64) {
     (math::sin(rad), math::cos(rad))
 }
 
-/// 360 度の倍数の角度か。
-pub(crate) fn whole_turn(deg: f64) -> bool {
-    deg % 360.0 == 0.0
+/// 照明の中身の箱を積む並びに、軸 (x, y, z) のまわりの `deg` 度の回転を足す。sin と cos は、角度を近い方の 90 度の倍数に折り返して
+/// から求める（Chrome 159 の箱の辺から：60 度の cos も 240 度の cos も sin 30° = .49999999999999994 の大きさ。描く変形の
+/// [`sin_cos_deg`] とは最後の 1 ビットが違うことがあり、箱の辺が画素の境に載る形で縁が変わる。M4 の単位 E2d）。
+pub(crate) fn turn_chain(chain: &mut Chain, axis: [f64; 3], deg: f64) {
+    let r = deg % 360.0;
+    if r == 0.0 || axis == [0.0; 3] {
+        return chain.still();
+    }
+    let q = (r / 90.0 + 0.5).floor();
+    let rad = (r - q * 90.0) * math::DEG_TO_RAD;
+    let (s, c) = (math::sin(rad), math::cos(rad));
+    let (sn, cs) = match (q as i64).checked_rem_euclid(4).unwrap_or(0) {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    };
+    let [x, y, z] = axis;
+    chain.solid(&Matrix4::spun(x, y, z, sn, cs));
 }
 
 /// `deg` 度の回転（`center` があればその点のまわり）。
@@ -1137,13 +1154,15 @@ pub(crate) fn transform_css_as(
                 (1..=3, Some(t)) => c.translate(r(t.e), r(t.f), 0.0),
                 (4..=6, Some(t)) => c.scale(r(t.a), r(t.d), 1.0),
                 (0, Some(t)) => c.matrix(t),
+                (7, _) => turn_chain(c, [0.0, 0.0, 1.0], a0),
                 (_, Some(t)) => c.turn(t),
                 (12, _) => c.translate(0.0, 0.0, r(a0)),
                 (13, _) => c.translate(r(a0), r(a1), r(a2)),
                 (14, _) => c.scale(1.0, 1.0, r(a0)),
                 (15, _) => c.scale(r(a0), r(a1), r(a2)),
-                (16 | 17, _) if whole_turn(a0) => c.still(),
-                (18, _) if whole_turn(a3) || t4 == Matrix4::IDENTITY => c.still(),
+                (16, _) => turn_chain(c, [1.0, 0.0, 0.0], a0),
+                (17, _) => turn_chain(c, [0.0, 1.0, 0.0], a0),
+                (18, _) => turn_chain(c, [a0, a1, a2], a3),
                 (19, _) if none => c.still(),
                 _ => c.solid(&t4),
             }

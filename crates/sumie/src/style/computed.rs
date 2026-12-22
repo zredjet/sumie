@@ -2268,11 +2268,7 @@ pub(crate) fn chained_transform(
         chain.translate(near(tx + px * w / 100.0), near(ty + py * h / 100.0), near(tz));
     }
     if c.indiv_set & IND_ROTATE != 0 {
-        if values::whole_turn(ra) {
-            chain.still();
-        } else {
-            chain.solid(&values::rotate_matrix([rx, ry, rz, ra]).m);
-        }
+        values::turn_chain(&mut chain, [rx, ry, rz], ra);
     }
     if c.indiv_set & IND_SCALE != 0 {
         chain.scale(near(sx), near(sy), near(sz));

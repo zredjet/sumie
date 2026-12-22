@@ -235,3 +235,26 @@ fn nearly_quadratic_cubic_bounds() {
     add_bounds(&mut r, &seg);
     assert!(r.y1 > 400.0, "{r:?}");
 }
+
+/// 座標軸のまわりの回転は、軸の側の対角がちょうど 1、ほかの 2 つの対角が渡した cos のまま（(1 − cos) + cos は 1 にならない
+/// ことがあり、照明の中身の箱の辺が画素の境から出る。Chrome 159 の箱の辺は 1 ちょうどのもの）。
+#[test]
+fn rotations_about_a_coordinate_axis_keep_the_axis_exact() {
+    let mut off = 0;
+    for deg in 1..360 {
+        let rad = f64::from(deg) * crate::math::DEG_TO_RAD;
+        let (sn, cs) = (crate::math::sin(rad), crate::math::cos(rad));
+        off += usize::from((1.0 - cs) + cs != 1.0);
+        for k in 0..3 {
+            let axis = |i: usize| if i == k { -2.5 } else { 0.0 };
+            let m = Matrix4::spun(axis(0), axis(1), axis(2), sn, cs);
+            for i in 0..3 {
+                assert_eq!(m.at(i, i), if i == k { 1.0 } else { cs }, "{deg} 度・軸 {k}・{i}");
+            }
+        }
+        let m = Matrix4::spun(0.0, 0.0, 1.0, sn, cs);
+        assert!(m.is_2d());
+        assert_eq!(m.flatten(), Transform { a: cs, b: sn, c: -sn, d: cs, e: 0.0, f: 0.0 });
+    }
+    assert!(off > 20, "丸めで 1 から外れる角度がない（{off}）");
+}

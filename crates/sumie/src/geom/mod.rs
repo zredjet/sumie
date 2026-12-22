@@ -310,6 +310,30 @@ impl Matrix4 {
         }
     }
 
+    /// 軸 (x, y, z) のまわりの、sin と cos が `sn`・`cs` の回転（座標軸のまわりなら、`cs` と 1 がそのまま対角に並ぶ。照明の中身の
+    /// 箱の積み方。M4 の単位 E2d）。軸の長さが 0 なら回さない。
+    pub(crate) fn spun(x: f64, y: f64, z: f64, sn: f64, cs: f64) -> Matrix4 {
+        let len = (x * x + y * y + z * z).sqrt();
+        if !(len > 0.0 && len.is_finite()) {
+            return Matrix4::IDENTITY;
+        }
+        let (x, y, z) = (x / len, y / len, z / len);
+        let k = 1.0 - cs;
+        let diag = |v: f64| match v.abs() {
+            0.0 => cs,
+            1.0 => 1.0,
+            _ => v * v * k + cs,
+        };
+        Matrix4 {
+            m: [
+                [diag(x), x * y * k - z * sn, x * z * k + y * sn, 0.0],
+                [x * y * k + z * sn, diag(y), y * z * k - x * sn, 0.0],
+                [x * z * k - y * sn, y * z * k + x * sn, diag(z), 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
     /// 2 次元の 6 項（m00・m10・m01・m11・m03・m13）。w の行と z の列は捨てる。
     pub(crate) fn flatten(&self) -> Transform {
         Transform {
