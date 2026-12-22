@@ -37,7 +37,7 @@ pub(crate) struct Glyf<'a> {
 /// 部品 1 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Part {
+pub(crate) struct GlyphPart {
     /// 部品の点 (x, y) を (xx·x + xy·y, yx·x + yy·y) に変形してから置く
     xx: f64,
     yx: f64,
@@ -52,20 +52,20 @@ pub(crate) struct Part {
     scaled_offset: bool,
     glyph: GlyphId,
 }
-impl Plain for Part {}
+impl Plain for GlyphPart {}
 
 /// 組み立てている複合の字形 1 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Frame {
+pub(crate) struct GlyphFrame {
     /// 部品の並びの中の、自分の始め・次に置く部品・終わり
-    first: usize,
-    next: usize,
-    end: usize,
+    first: u32,
+    next: u32,
+    end: u32,
     /// 自分の点の始め
-    points: usize,
+    points: u32,
 }
-impl Plain for Frame {}
+impl Plain for GlyphFrame {}
 
 // 単純な字形の旗（下の 1 ビットは outline の ON_CURVE）
 const X_SHORT: u8 = 0x02;
@@ -123,7 +123,7 @@ impl<'a> Glyf<'a> {
     }
 
     /// 字形 `g` を組み立てて、点・旗・輪郭ごとの点の数を `s` に入れる（`s` は空で渡す）。
-    pub(super) fn points(
+    pub(super) fn assemble(
         &self,
         budget: &Budget<'_>,
         s: &mut Scratch<'_>,
@@ -144,12 +144,12 @@ impl<'a> Glyf<'a> {
                 }
             }
             let Some(&top) = s.frames.last() else { return Ok(State::Read) };
-            next = s.parts.as_slice().get(top.next..top.end).and_then(|p| p.first()).map(|p| p.glyph);
+            next = s.parts.as_slice().get(at(top.next)..at(top.end)).and_then(|p| p.first()).map(|p| p.glyph);
             if next.is_none() {
                 // 組み終えた複合の字形を、親の部品として置く
                 s.frames.pop();
-                s.parts.truncate(top.first);
-                if !place(budget, s, top.points)? {
+                s.parts.truncate(at(top.first));
+                if !place(budget, s, at(top.points))? {
                     return Ok(State::Broken);
                 }
             }
@@ -194,7 +194,8 @@ impl<'a> Glyf<'a> {
             if s.frames.len() >= MAX_NESTING {
                 return Ok(State::TooComplex);
             }
-            s.frames.push(Frame { first: parts, next: parts, end: s.parts.len(), points })?;
+            let first = small(parts);
+            s.frames.push(GlyphFrame { first, next: first, end: small(s.parts.len()), points: small(points) })?;
             return Ok(State::Read);
         }
         let shift = s.points.get(own).map_or(0.0, |p| p.x);
@@ -207,6 +208,15 @@ impl<'a> Glyf<'a> {
         }
         Ok(State::Read)
     }
+}
+
+/// 積み上げに入れる番号（点は 65,536、部品は 1,024 までなので収まる）と、その戻し。
+fn small(v: usize) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+fn at(v: u32) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
 }
 
 const ZERO: Point = Point::new(0.0, 0.0);
@@ -308,7 +318,7 @@ fn read_parts(budget: &Budget<'_>, s: &mut Scratch<'_>, d: &[u8]) -> Result<Stat
 }
 
 /// 部品 1 つと、その旗と長さ。
-fn read_part(d: &[u8]) -> Option<(Part, u16, usize)> {
+fn read_part(d: &[u8]) -> Option<(GlyphPart, u16, usize)> {
     let (flags, glyph) = (u16_at(d, 0)?, GlyphId(u16_at(d, 2)?));
     let has = |bit: u16| flags & bit != 0;
     let anchored = !has(ARGS_ARE_XY);
@@ -335,7 +345,7 @@ fn read_part(d: &[u8]) -> Option<(Part, u16, usize)> {
         ((1.0, 0.0, 0.0, 1.0), 0)
     };
     let scaled_offset = has(SCALED_OFFSET) && !has(UNSCALED_OFFSET);
-    let part = Part { xx, yx, xy, yy, offset, anchors, anchored, scaled_offset, glyph };
+    let part = GlyphPart { xx, yx, xy, yy, offset, anchors, anchored, scaled_offset, glyph };
     Some((part, flags, at.saturating_add(size)))
 }
 
@@ -343,14 +353,14 @@ fn read_part(d: &[u8]) -> Option<(Part, u16, usize)> {
 /// 合わせる点の番号が外なら `false`。
 fn place(budget: &Budget<'_>, s: &mut Scratch<'_>, child: usize) -> Result<bool, Error> {
     let Some(top) = s.frames.last_mut() else { return Ok(true) };
-    let Some(&part) = s.parts.get(top.next) else { return Ok(false) };
+    let Some(&part) = s.parts.get(at(top.next)) else { return Ok(false) };
     top.next = top.next.saturating_add(1);
     let turn = |p: Point| Point::new(part.xx * p.x + part.xy * p.y, part.yx * p.x + part.yy * p.y);
     let offset = if part.anchored {
         let of = |points: Option<&[Point]>, k: u16| points?.get(usize::from(k)).copied();
         let [parent_no, child_no] = part.anchors;
         let points = s.points.as_slice();
-        let (Some(p), Some(c)) = (of(points.get(top.points..child), parent_no), of(points.get(child..), child_no))
+        let (Some(p), Some(c)) = (of(points.get(at(top.points)..child), parent_no), of(points.get(child..), child_no))
         else {
             return Ok(false);
         };

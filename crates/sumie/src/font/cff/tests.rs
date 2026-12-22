@@ -1,23 +1,40 @@
 //! `CFF ` と Type 2 の命令の並びの試験。値は、手で求めたものと、同じ書体を CoreText に描かせたもの（違うものはそう書く）。
 
-#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use sumie_testkit::font_gen::glyph::{Cff as Font, CffPart, Matrix, charstring};
 use sumie_testkit::font_gen::outline_seeds::ACCENTS;
 use sumie_testkit::font_gen::{Be, FontBuilder};
 
-use super::super::outline::Fixed;
-use super::super::outline::tests::draw;
 use super::*;
+use crate::cancel::Never;
+use crate::fuzzing::{Check, GlyphState, font_outlines};
+use std::sync::Arc;
+use sumie_testkit::font_gen::naive::text;
 
-fn read(font: &Font, upem: u16, g: u16) -> (State, String) {
+/// `g` 番の字形の、状態と書体の単位の輪郭。
+fn draw(file: &[u8], upem: u16, g: u16) -> (GlyphState, String) {
+    let source = crate::FontSource { key: crate::FontKey([0; 32]), data: Arc::new(file.to_vec()) };
+    let mut got = None;
+    let one = u32::from(g)..u32::from(g) + 1;
+    let out = font_outlines(&source, None, one, &Never, &mut |o| got = Some((o.state, text(o.verbs, o.coords, upem))));
+    assert_eq!((out.check, out.glyphs), (Check::Ok, 1));
+    got.unwrap()
+}
+
+fn read(font: &Font, upem: u16, g: u16) -> (GlyphState, String) {
     let metrics = vec![(500, 0); font.chars.len()];
-    let (state, path, _) = draw(&FontBuilder::new(upem, &metrics).with_cff(font).build(), g, &mut Fixed);
-    (state, path)
+    draw(&FontBuilder::new(upem, &metrics).with_cff(font).build(), upem, g)
 }
 
 /// 副手続き 0〜3 を持つ書体の、1 つの命令の並び。
-fn run(program: &str) -> (State, String) {
+fn run(program: &str) -> (GlyphState, String) {
     let subrs = [
         "100 200 rmoveto 300 hlineto 400 vlineto return",
         "100 200 rmoveto 300 hlineto 400 vlineto",
@@ -29,12 +46,12 @@ fn run(program: &str) -> (State, String) {
 
 #[track_caller]
 fn ok(program: &str, want: &str) {
-    assert_eq!(run(program), (State::Read, want.into()), "{program}");
+    assert_eq!(run(program), (GlyphState::Read, want.into()), "{program}");
 }
 
 #[track_caller]
 fn broken(program: &str) {
-    assert_eq!(run(program), (State::Broken, String::new()), "{program}");
+    assert_eq!(run(program), (GlyphState::Broken, String::new()), "{program}");
 }
 
 /// 線と曲線の命令（引数の並びは技術ノート 5177 の 4.1）。
@@ -99,14 +116,14 @@ fn calls_and_ends() {
     broken("-108 callsubr endchar");
     broken("callsubr endchar");
     // 自分を呼ぶ
-    assert_eq!(run("-104 callsubr endchar"), (State::TooComplex, String::new()));
+    assert_eq!(run("-104 callsubr endchar"), (GlyphState::TooComplex, String::new()));
     // 副手続きの番号の偏り：1,240 個から 1,131
     let mut font = Font::new(&["-1131 callsubr endchar", "108 callsubr endchar"]);
     font.parts[0].subrs = vec![charstring("return"); 1240];
     font.parts[0].subrs[0] = charstring("1 2 rmoveto 3 hlineto return");
     font.parts[0].subrs[1239] = charstring("4 5 rmoveto 6 hlineto return");
-    assert_eq!(read(&font, 1000, 0), (State::Read, "M 1 2 L 4 2 Z".into()));
-    assert_eq!(read(&font, 1000, 1), (State::Read, "M 4 5 L 10 5 Z".into()));
+    assert_eq!(read(&font, 1000, 0), (GlyphState::Read, "M 1 2 L 4 2 Z".into()));
+    assert_eq!(read(&font, 1000, 1), (GlyphState::Read, "M 4 5 L 10 5 Z".into()));
 }
 
 /// 幅・移動・hint。何も描かない移動は残らず、移動なしの線は原点から。
@@ -167,17 +184,17 @@ fn arithmetic() {
 #[test]
 fn limits() {
     let ones = |n: usize| format!("0 vmoveto {}hlineto endchar", "1 ".repeat(n));
-    assert_eq!(run(&ones(48)).0, State::Read);
-    assert_eq!(run(&ones(49)), (State::TooComplex, String::new()));
+    assert_eq!(run(&ones(48)).0, GlyphState::Read);
+    assert_eq!(run(&ones(49)), (GlyphState::TooComplex, String::new()));
     let deep: Vec<String> = (0..10).map(|k| format!("{} callsubr return", k + 1 - 107)).collect();
     let deep: Vec<&str> = deep.iter().map(String::as_str).chain(["1 2 rlineto return"]).collect();
     let font = Font::new(&["-106 callsubr endchar", "-107 callsubr endchar"]).subrs(0, &deep);
-    assert_eq!(read(&font, 1000, 0), (State::Read, "M 0 0 L 1 2 Z".into()));
-    assert_eq!(read(&font, 1000, 1).0, State::TooComplex);
+    assert_eq!(read(&font, 1000, 0), (GlyphState::Read, "M 0 0 L 1 2 Z".into()));
+    assert_eq!(read(&font, 1000, 1).0, GlyphState::TooComplex);
     let steps = usize::try_from(MAX_STEPS).unwrap();
     let long = |n: usize| "hstem ".repeat(n - 1) + "endchar";
-    assert_eq!(run(&long(steps)).0, State::Read);
-    assert_eq!(run(&long(steps + 1)).0, State::TooComplex);
+    assert_eq!(run(&long(steps)).0, GlyphState::Read);
+    assert_eq!(run(&long(steps + 1)).0, GlyphState::TooComplex);
 }
 
 /// 古い合成：土台は原点、アクセントは書いてあるずらし。前に描いた分も、前の位置も効かない。
@@ -189,15 +206,15 @@ fn old_accents() {
     let font = Font { charset, ..Font::new(ACCENTS) };
     let (base, accent) = ("M 10 20 L 40 20 L 40 60 Z", "M 507 509 L 567 509 L 567 579 Z");
     let both = format!("{base} {accent}");
-    assert_eq!(read(&font, 1000, 3), (State::Read, both.clone()));
+    assert_eq!(read(&font, 1000, 3), (GlyphState::Read, both.clone()));
     assert_eq!(read(&font, 1000, 4).1, format!("{base} M 507.5 509 L 567.5 509 L 567.5 579 Z"));
-    assert_eq!(read(&font, 1000, 5), (State::Read, format!("M 100 200 L 105 200 L 105 206 Z {both}")));
+    assert_eq!(read(&font, 1000, 5), (GlyphState::Read, format!("M 100 200 L 105 200 L 105 206 Z {both}")));
     // 字形のない字・中でもう 1 度の合成・番号の外・数が足りない
     for g in 6..10 {
-        assert_eq!(read(&font, 1000, g), (State::Broken, String::new()), "{g}");
+        assert_eq!(read(&font, 1000, g), (GlyphState::Broken, String::new()), "{g}");
     }
     let select = Some(vec![0; 1 + ACCENTS.len()]);
-    assert_eq!(read(&Font { select, ..font }, 1000, 3).0, State::Broken);
+    assert_eq!(read(&Font { select, ..font }, 1000, 3).0, GlyphState::Broken);
 }
 
 /// StandardEncoding の端（技術ノート 5176 の付録 B）。
@@ -268,7 +285,7 @@ fn matrices() {
     ];
     for (upem, matrix, want) in alone {
         let font = Font { matrix, ..Font::new(&[SQUARE]) };
-        assert_eq!(read(&font, upem, 0), (State::Read, want.into()), "{upem} {matrix:?}");
+        assert_eq!(read(&font, upem, 0), (GlyphState::Read, want.into()), "{upem} {matrix:?}");
     }
     let cid = [
         (1000, None, None, same),
@@ -285,7 +302,7 @@ fn matrices() {
     for (upem, matrix, part, want) in cid {
         let parts = vec![CffPart { matrix: part, subrs: Vec::new() }];
         let font = Font { matrix, parts, select: Some(vec![0, 0]), ..Font::new(&[SQUARE]) };
-        assert_eq!(read(&font, upem, 0), (State::Read, want.into()), "{upem} {matrix:?} {part:?}");
+        assert_eq!(read(&font, upem, 0), (GlyphState::Read, want.into()), "{upem} {matrix:?} {part:?}");
     }
 }
 
@@ -309,20 +326,20 @@ fn font_dicts() {
     for (select, want) in [(vec![0, 0, 1, 1, 0], [one, two, two, one]), (ranges, [one, one, one, two])] {
         let font = font(select);
         for (g, want) in (0u16..).zip(want) {
-            assert_eq!(read(&font, 1000, g), (State::Read, want.into()), "{g}");
+            assert_eq!(read(&font, 1000, g), (GlyphState::Read, want.into()), "{g}");
         }
     }
     // FD がない・範囲の前と後ろ・決まっていない形
     let outside = Be::new().u8(3).u16(1).u16(1).u8(0).u16(3).0;
     for (select, g) in [(vec![0, 9, 0, 0, 0], 0), (outside.clone(), 0), (outside, 3), (vec![1, 0, 0, 0, 0], 0)] {
-        assert_eq!(read(&font(select), 1000, g).0, State::Broken);
+        assert_eq!(read(&font(select), 1000, g).0, GlyphState::Broken);
     }
 }
 
 /// DICT の数の書き方（技術ノート 5176 の表 3 と表 5 の例）。
 #[test]
 fn dict_numbers() {
-    let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &crate::cancel::Never);
+    let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
     let kind = |d: &[u8]| {
         let mut steps = Steps { budget: &b, left: MAX_STEPS };
         match Dict::read(&mut steps, &[d, &[12, 6]].concat()) {

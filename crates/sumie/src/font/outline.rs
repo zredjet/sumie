@@ -14,7 +14,7 @@
 use super::GlyphId;
 use super::basic::Face;
 use super::cff::Cff;
-use super::glyf::{Frame, Glyf, Part};
+use super::glyf::{Glyf, GlyphFrame, GlyphPart};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -75,8 +75,8 @@ pub(crate) struct Scratch<'b> {
     /// 輪郭ごとの点の数
     pub(super) contours: MVec<'b, u32>,
     /// 組み立てている複合の字形の部品と、その積み上げ
-    pub(super) parts: MVec<'b, Part>,
-    pub(super) frames: MVec<'b, Frame>,
+    pub(super) parts: MVec<'b, GlyphPart>,
+    pub(super) frames: MVec<'b, GlyphFrame>,
     /// 読んだ部品の数（入れ子の中も合わせて）
     pub(super) parts_read: usize,
 }
@@ -136,7 +136,7 @@ impl<'a> Outlines<'a> {
         let state = match self {
             Outlines::Glyf(glyf) => {
                 scratch.clear();
-                let state = glyf.points(budget, scratch, g, vary)?;
+                let state = glyf.assemble(budget, scratch, g, vary)?;
                 if state == State::Read {
                     contours(budget, scratch, glyf.upem(), &mut out)?;
                 }
@@ -223,4 +223,4 @@ fn middle(a: Point, b: Point) -> Point {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

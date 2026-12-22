@@ -14,44 +14,23 @@ use crate::cancel::Never;
 use crate::error::Stage;
 use crate::font::set::FontSet;
 use crate::font::{FaceNo, GlyphId};
-use crate::geom::PathSeg;
 use crate::{FontKey, FontSource};
-use std::fmt::Write;
 use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 use sumie_testkit::font_gen::glyph::{Cff as CffFont, Part as P, Pt, composite, simple};
+use sumie_testkit::font_gen::naive::text;
 
-/// 字形 `g` を読んだ答え：状態と、書体の単位（× upem）に戻した輪郭（`M x y`・`L`・`Q`・`C`・`Z`）と箱。
-pub(in crate::font) fn draw(file: &[u8], g: u16, vary: &mut dyn Vary) -> (State, String, Rect) {
+/// 字形 `g` を読んだ答え：状態と、書体の単位の輪郭（[`text`]）と、箱。
+fn draw(file: &[u8], g: u16, vary: &mut dyn Vary) -> (State, String, Rect) {
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let source = FontSource { key: FontKey([0; 32]), data: Arc::new(file.to_vec()) };
     let set = FontSet::register(&b, &[source], u32::MAX).unwrap();
     let face = set.face(FaceNo(0)).unwrap();
-    let upem = f64::from(face.record().upem);
     let outlines = Outlines::open(&b, face).unwrap().unwrap();
     let mut scratch = Scratch::new(&b);
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     let out = outlines.draw(&b, &mut scratch, GlyphId(g), vary, &mut verbs, &mut coords).unwrap();
-    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-    let mut text = String::new();
-    for seg in path.segments() {
-        // 1 em の座標は 1 度割っただけなので、掛け戻して 10⁻⁶ で丸めれば元の数になる
-        let unit = |v: f64| (v * upem * 1e6).round() / 1e6 + 0.0;
-        let (verb, points) = match seg {
-            PathSeg::Move(p) => ("M", vec![p]),
-            PathSeg::Line(_, to) => ("L", vec![to]),
-            PathSeg::Quad(_, c, to) => ("Q", vec![c, to]),
-            PathSeg::Cubic(_, c1, c2, to) => ("C", vec![c1, c2, to]),
-            PathSeg::Close(..) => ("Z", vec![]),
-            PathSeg::ArcTo(..) => panic!("字形に弧はない"),
-        };
-        text += verb;
-        for p in points {
-            write!(text, " {} {}", unit(p.x), unit(p.y)).unwrap();
-        }
-        text += " ";
-    }
-    (out.state, text.trim_end().to_string(), out.bounds)
+    (out.state, text(verbs.as_slice(), coords.as_slice(), face.record().upem), out.bounds)
 }
 
 /// 左の余白が 0（字形の xMin も 0 になるように、試す輪郭は 0 から始める）の書体の、1 番の字形の輪郭。

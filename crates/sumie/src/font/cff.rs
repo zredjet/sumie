@@ -102,8 +102,8 @@ impl<'a> Index<'a> {
         if i >= self.count {
             return None;
         }
-        let (start, end) = (self.offset(i)?, self.offset(i.checked_add(1)?)?);
-        cut(self.d, start, end.checked_sub(start)?)
+        let (from, to) = (self.offset(i)?, self.offset(i.checked_add(1)?)?);
+        cut(self.d, from, to.checked_sub(from)?)
     }
 
     /// 並びのすぐ後ろの位置（`at` は並びの位置）。
@@ -314,14 +314,14 @@ impl<'a> Cff<'a> {
     pub(super) fn open(budget: &Budget<'_>, face: Face<'a>) -> Result<Option<Cff<'a>>, Error> {
         let Some(table) = face.table(Table::Cff) else { return Ok(None) };
         let mut steps = Steps { budget, left: MAX_STEPS };
-        match Cff::read(&mut steps, table, face.record().upem) {
+        match Cff::read_head(&mut steps, table, face.record().upem) {
             Ok(cff) => Ok(Some(cff)),
             Err(Stop::State(_)) => Ok(None),
             Err(Stop::Error(e)) => Err(e),
         }
     }
 
-    fn read(steps: &mut Steps<'_, '_>, table: &'a [u8], upem: u16) -> Result<Cff<'a>, Stop> {
+    fn read_head(steps: &mut Steps<'_, '_>, table: &'a [u8], upem: u16) -> Result<Cff<'a>, Stop> {
         let head = (table.first(), table.get(2));
         let (Some(1), Some(&size)) = head else { return Err(BROKEN) };
         // 名前・上の DICT・文字列・共通の副手続きが、頭の後ろにこの順で並ぶ
@@ -500,7 +500,7 @@ struct Pen<'p, 'v, 'b> {
 }
 
 impl Pen<'_, '_, '_> {
-    fn moved(&mut self, dx: i64, dy: i64) -> Point {
+    fn move_by(&mut self, dx: i64, dy: i64) -> Point {
         self.x = self.x.saturating_add(dx);
         self.y = self.y.saturating_add(dy);
         self.here()
@@ -524,7 +524,7 @@ impl Pen<'_, '_, '_> {
     }
 
     /// 移動は、次に描くときに書く（何も描かない輪郭を残さない）。
-    fn start(&mut self) -> Result<(), Error> {
+    fn begin(&mut self) -> Result<(), Error> {
         if !self.open {
             let p = self.here();
             self.out.move_to(p)?;
@@ -533,17 +533,17 @@ impl Pen<'_, '_, '_> {
         Ok(())
     }
 
-    fn line(&mut self, dx: i32, dy: i32) -> Result<(), Error> {
-        self.start()?;
-        let p = self.moved(dx.into(), dy.into());
+    fn line_by(&mut self, dx: i32, dy: i32) -> Result<(), Error> {
+        self.begin()?;
+        let p = self.move_by(dx.into(), dy.into());
         self.out.line_to(p)
     }
 
     /// 差は、前の点から順に。
-    fn curve(&mut self, [dxa, dya, dxb, dyb, dxc, dyc]: [i64; 6]) -> Result<(), Error> {
-        self.start()?;
-        let (a, b) = (self.moved(dxa, dya), self.moved(dxb, dyb));
-        let c = self.moved(dxc, dyc);
+    fn curve_by(&mut self, [dxa, dya, dxb, dyb, dxc, dyc]: [i64; 6]) -> Result<(), Error> {
+        self.begin()?;
+        let (a, b) = (self.move_by(dxa, dya), self.move_by(dxb, dyb));
+        let c = self.move_by(dxc, dyc);
         self.out.cubic_to(a, b, c)
     }
 }
@@ -669,7 +669,7 @@ impl<'a> Machine<'a> {
                 12 => {
                     let (&op, after) = rest.split_first().ok_or(BROKEN)?;
                     rest = after;
-                    self.escaped(steps, op, pen)?;
+                    self.two_byte(steps, op, pen)?;
                 }
                 14 => return self.end(pen),
                 _ => rest = self.clearing(b, rest, pen)?,
@@ -715,9 +715,9 @@ impl<'a> Machine<'a> {
                     _ => self.moves::<1>().map(|[dy]| [0, dy])?,
                 };
                 pen.close()?;
-                pen.moved(dx.into(), dy.into());
+                pen.move_by(dx.into(), dy.into());
             }
-            _ => draw(op, self.stack.get(..self.n).unwrap_or(&[]), pen)?,
+            _ => draw_segments(op, self.stack.get(..self.n).unwrap_or(&[]), pen)?,
         }
         self.n = 0;
         self.begun = true;
@@ -725,14 +725,14 @@ impl<'a> Machine<'a> {
     }
 
     /// 12 で始まる 2 バイトの命令（flex・計算・dotsection）。
-    fn escaped(&mut self, steps: &Steps<'_, '_>, op: u8, pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
+    fn two_byte(&mut self, steps: &Steps<'_, '_>, op: u8, pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
         let truth = |t: bool| if t { ONE } else { 0 };
         let fixed = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
         let answer = match op {
             // dotsection（使わなくなった hint）と flex は、積み上げを空にする
             0 | 34..=37 => {
                 if op != 0 {
-                    flex(op, self.stack.get(..self.n).unwrap_or(&[]), pen)?;
+                    draw_flex(op, self.stack.get(..self.n).unwrap_or(&[]), pen)?;
                 }
                 self.n = 0;
                 self.begun = true;
@@ -832,7 +832,7 @@ impl<'a> Machine<'a> {
 }
 
 /// 線と曲線の命令。引数はちょうど使い切る（1 つも描かないのも壊れている）。
-fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
+fn draw_segments(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
     let mut a = args;
     match op {
         // rlineto・rlinecurve（終わりの 6 つが曲線）
@@ -840,13 +840,13 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
             let end = if op == 5 { 0 } else { 6 };
             loop {
                 let [dx, dy] = need(&mut a)?;
-                pen.line(dx, dy)?;
+                pen.line_by(dx, dy)?;
                 if a.len() <= end {
                     break;
                 }
             }
             if op == 25 {
-                pen.curve(need(&mut a)?.map(i64::from))?;
+                pen.curve_by(need(&mut a)?.map(i64::from))?;
             }
         }
         // hlineto・vlineto：横と縦を交互に
@@ -855,9 +855,9 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
             loop {
                 let [d] = need(&mut a)?;
                 if across {
-                    pen.line(d, 0)?
+                    pen.line_by(d, 0)?
                 } else {
-                    pen.line(0, d)?
+                    pen.line_by(0, d)?
                 }
                 across = !across;
                 if a.is_empty() {
@@ -869,14 +869,14 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
         8 | 24 => {
             let end = if op == 8 { 0 } else { 2 };
             loop {
-                pen.curve(need(&mut a)?.map(i64::from))?;
+                pen.curve_by(need(&mut a)?.map(i64::from))?;
                 if a.len() <= end {
                     break;
                 }
             }
             if op == 24 {
                 let [dx, dy] = need(&mut a)?;
-                pen.line(dx, dy)?;
+                pen.line_by(dx, dy)?;
             }
         }
         // vvcurveto・hhcurveto：始めと終わりが縦（横）を向く。余りの 1 つは、1 本目の始めの向きの横（縦）
@@ -888,7 +888,7 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
             loop {
                 let [d1, dxb, dyb, d3] = need(&mut a)?;
                 let d = if op == 26 { [side, d1, dxb, dyb, 0, d3] } else { [d1, side, dxb, dyb, d3, 0] };
-                pen.curve(d.map(i64::from))?;
+                pen.curve_by(d.map(i64::from))?;
                 side = 0;
                 if a.is_empty() {
                     break;
@@ -905,7 +905,7 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
                     [side] = need(&mut a)?;
                 }
                 let d = if across { [d1, 0, dxb, dyb, side, d3] } else { [0, d1, dxb, dyb, d3, side] };
-                pen.curve(d.map(i64::from))?;
+                pen.curve_by(d.map(i64::from))?;
                 across = !across;
                 if a.is_empty() {
                     break;
@@ -918,7 +918,7 @@ fn draw(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
 }
 
 /// flex の命令（浅い曲線 2 つ。線に置き換えず、いつも曲線で描く）。
-fn flex(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
+fn draw_flex(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
     let mut a = args;
     let sum = |v: &[i64]| v.iter().fold(0i64, |s, &d| s.saturating_add(d));
     let (first, second) = match op {
@@ -950,8 +950,8 @@ fn flex(op: u8, args: &[i32], pen: &mut Pen<'_, '_, '_>) -> Result<(), Stop> {
     if !a.is_empty() {
         return Err(BROKEN);
     }
-    pen.curve(first)?;
-    pen.curve(second)?;
+    pen.curve_by(first)?;
+    pen.curve_by(second)?;
     Ok(())
 }
 

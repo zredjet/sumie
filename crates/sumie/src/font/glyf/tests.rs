@@ -1,35 +1,52 @@
 //! `glyf`・`loca` の読みの試験。値は、手で求めたものと、同じ書体を CoreText に描かせたもの（どちらでもないものはそう書く）。
 
-#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use sumie_testkit::font_gen::FontBuilder;
 use sumie_testkit::font_gen::glyph::{
     Part as P, Pt, SCALED_OFFSET, UNSCALED_OFFSET, USE_MY_METRICS, composite, simple,
 };
 
-use super::super::outline::tests::draw;
-use super::super::outline::{Fixed, State};
 use super::*;
+use crate::cancel::Never;
+use crate::fuzzing::{Check, GlyphState, font_outlines};
+use std::sync::Arc;
+use sumie_testkit::font_gen::naive::text;
 
 const TRIANGLE: &[Pt] = &[(100, 0, true), (300, 0, true), (200, 250, true)];
 const SQUARE: &[Pt] = &[(0, 0, true), (100, 0, true), (100, 100, true), (0, 100, true)];
 
-/// 0 番が空、1 番が三角、2 番が四角、3 番から後ろが `more` の書体（左の余白は xMin と同じ）の、`g` 番の答え。
-fn with(more: &[Vec<u8>], g: u16) -> (State, String) {
-    let glyphs = [&[vec![], simple(&[TRIANGLE]), simple(&[SQUARE])], more].concat();
-    let metrics: Vec<_> = glyphs.iter().map(|d| (500, i16_at(d, 2).unwrap_or(0))).collect();
-    let (state, path, _) = draw(&FontBuilder::new(1000, &metrics).with_glyf(&glyphs, true).build(), g, &mut Fixed);
-    (state, path)
+/// `g` 番の字形の、状態と書体の単位の輪郭。
+fn draw(file: &[u8], upem: u16, g: u16) -> (GlyphState, String) {
+    let source = crate::FontSource { key: crate::FontKey([0; 32]), data: Arc::new(file.to_vec()) };
+    let mut got = None;
+    let one = u32::from(g)..u32::from(g) + 1;
+    let out = font_outlines(&source, None, one, &Never, &mut |o| got = Some((o.state, text(o.verbs, o.coords, upem))));
+    assert_eq!((out.check, out.glyphs), (Check::Ok, 1));
+    got.unwrap()
 }
 
-fn parts(p: &[P]) -> (State, String) {
+/// 0 番が空、1 番が三角、2 番が四角、3 番から後ろが `more` の書体（左の余白は xMin と同じ）の、`g` 番の答え。
+fn with(more: &[Vec<u8>], g: u16) -> (GlyphState, String) {
+    let glyphs = [&[vec![], simple(&[TRIANGLE]), simple(&[SQUARE])], more].concat();
+    let metrics: Vec<_> = glyphs.iter().map(|d| (500, i16_at(d, 2).unwrap_or(0))).collect();
+    draw(&FontBuilder::new(1000, &metrics).with_glyf(&glyphs, true).build(), 1000, g)
+}
+
+fn parts(p: &[P]) -> (GlyphState, String) {
     with(&[composite([0; 4], p)], 3)
 }
 
 /// 部品の置き方。CoreText と同じ値（回す行列の、ずらしにも掛ける形だけは OpenType の式どおり）。
 #[test]
 fn parts_are_turned_then_placed() {
-    let ok = |p: &[P], want: &str| assert_eq!(parts(p), (State::Read, want.into()));
+    let ok = |p: &[P], want: &str| assert_eq!(parts(p), (GlyphState::Read, want.into()));
     ok(&[P::at(1, 10, -300)], "M 110 -300 L 310 -300 L 210 -50 Z");
     ok(&[P::at(1, 50, 60).matrix(&[8192])], "M 100 60 L 200 60 L 150 185 Z");
     ok(&[P::at(1, 50, 60).matrix(&[8192, 16384])], "M 100 60 L 200 60 L 150 310 Z");
@@ -54,7 +71,7 @@ fn nested_parts_turn_together() {
     let inner = composite([0; 4], &[P::at(1, 0, 0), P::at(2, 300, 0)]);
     let outer = composite([0; 4], &[P::at(3, 10, 20).matrix(&[8192]), P::at(2, 0, 0)]);
     let want = "M 60 20 L 160 20 L 110 145 Z M 160 20 L 210 20 L 210 70 L 160 70 Z M 0 0 L 100 0 L 100 100 L 0 100 Z";
-    assert_eq!(with(&[inner, outer], 4), (State::Read, want.into()));
+    assert_eq!(with(&[inner, outer], 4), (GlyphState::Read, want.into()));
 }
 
 /// 単純な字形は、部品のときも、自分の左の余白へ横にずれる。複合の字形そのものはずれない（macOS のシステムの書体と CoreText で
@@ -69,16 +86,16 @@ fn simple_glyphs_sit_on_their_bearing() {
     ];
     let font = FontBuilder::new(1000, &[(500, 0), (500, 130), (500, 0), (500, 0)]).with_glyf(&glyphs, true);
     for g in 1..4 {
-        assert_eq!(draw(&font.build(), g, &mut Fixed).1, "M 130 0 L 330 0 L 230 250 Z", "{g}");
+        assert_eq!(draw(&font.build(), 1000, g).1, "M 130 0 L 330 0 L 230 250 Z", "{g}");
     }
     // 余白を読めなければずらさない
-    assert_eq!(draw(&font.clone().without(b"hmtx").build(), 1, &mut Fixed).1, "M 100 0 L 300 0 L 200 250 Z");
+    assert_eq!(draw(&font.clone().without(b"hmtx").build(), 1000, 1).1, "M 100 0 L 300 0 L 200 250 Z");
 }
 
 /// 壊れた字形は空になる（部品が 1 つでも壊れていれば、字形の全部が）。
 #[test]
 fn broken_glyphs_are_empty() {
-    let broken = (State::Broken, String::new());
+    let broken = (GlyphState::Broken, String::new());
     let good = P::at(1, 0, 0);
     assert_eq!(parts(&[good.clone(), P::at(99, 0, 0)]), broken);
     assert_eq!(parts(&[good.clone(), P::anchored(1, 3, 0)]), broken);
@@ -98,12 +115,9 @@ fn broken_glyphs_are_empty() {
 fn locations() {
     let glyphs = [vec![], simple(&[TRIANGLE]), simple(&[SQUARE])];
     let font = |long| FontBuilder::new(1000, &[(500, 0), (500, 100), (500, 0)]).with_glyf(&glyphs, long);
-    let square = (State::Read, "M 0 0 L 100 0 L 100 100 L 0 100 Z");
-    let read = |f: &FontBuilder, g| {
-        let (state, path, _) = draw(&f.build(), g, &mut Fixed);
-        (state, path)
-    };
-    let same = |got: (State, String), want: (State, &str)| assert_eq!((got.0, got.1.as_str()), want);
+    let square = (GlyphState::Read, "M 0 0 L 100 0 L 100 100 L 0 100 Z");
+    let read = |f: &FontBuilder, g| draw(&f.build(), 1000, g);
+    let same = |got: (GlyphState, String), want: (GlyphState, &str)| assert_eq!((got.0, got.1.as_str()), want);
     same(read(&font(true), 2), square);
     same(read(&font(false), 2), square);
     let at = |v: [u32; 4]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
@@ -112,10 +126,10 @@ fn locations() {
     same(read(&font(true).table(b"loca", at([0, 0, size, 0])[..12].to_vec()), 2), square);
     same(read(&font(true).table(b"loca", at([0, 0, size, u32::MAX])), 2), square);
     // 同じ位置は空、戻るものと表の外から始まるものは壊れている
-    same(read(&font(true).table(b"loca", at([0, 0, size, size])), 2), (State::Read, ""));
-    same(read(&font(true).table(b"loca", at([0, 0, size, size - 1])), 2), (State::Broken, ""));
-    same(read(&font(true).table(b"loca", at([0, 0, 9999, 10000])), 2), (State::Broken, ""));
-    same(read(&font(true).table(b"loca", at([0, 0, 9999, 9999])), 2), (State::Read, ""));
+    same(read(&font(true).table(b"loca", at([0, 0, size, size])), 2), (GlyphState::Read, ""));
+    same(read(&font(true).table(b"loca", at([0, 0, size, size - 1])), 2), (GlyphState::Broken, ""));
+    same(read(&font(true).table(b"loca", at([0, 0, 9999, 10000])), 2), (GlyphState::Broken, ""));
+    same(read(&font(true).table(b"loca", at([0, 0, 9999, 9999])), 2), (GlyphState::Read, ""));
 }
 
 /// 上限：入れ子 16・部品 1,024 はよく、1 つ超えると空になる。
@@ -123,15 +137,15 @@ fn locations() {
 fn limits() {
     // 3 番から後ろが、1 つ前の字形を部品にする：n 番の入れ子は n − 2 段
     let chain: Vec<_> = (0..17).map(|k| composite([0; 4], &[P::at(if k == 0 { 1 } else { k + 2 }, 1, 0)])).collect();
-    assert_eq!(with(&chain, 18), (State::Read, "M 116 0 L 316 0 L 216 250 Z".into()));
-    assert_eq!(with(&chain, 19).0, State::TooComplex);
+    assert_eq!(with(&chain, 18), (GlyphState::Read, "M 116 0 L 316 0 L 216 250 Z".into()));
+    assert_eq!(with(&chain, 19).0, GlyphState::TooComplex);
     let many = |n: usize| composite([0; 4], &vec![P::at(0, 0, 0); n]);
     assert_eq!((MAX_NESTING, MAX_PARTS), (16, 1024));
-    assert_eq!(parts(&vec![P::at(0, 0, 0); 1024]).0, State::Read);
-    assert_eq!(parts(&vec![P::at(0, 0, 0); 1025]).0, State::TooComplex);
+    assert_eq!(parts(&vec![P::at(0, 0, 0); 1024]).0, GlyphState::Read);
+    assert_eq!(parts(&vec![P::at(0, 0, 0); 1025]).0, GlyphState::TooComplex);
     // 入れ子の中も合わせて数える
-    assert_eq!(with(&[many(1022), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, State::Read);
-    assert_eq!(with(&[many(1023), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, State::TooComplex);
+    assert_eq!(with(&[many(1022), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, GlyphState::Read);
+    assert_eq!(with(&[many(1023), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, GlyphState::TooComplex);
     // 自分を部品にする字形
-    assert_eq!(parts(&[P::at(3, 0, 0)]).0, State::TooComplex);
+    assert_eq!(parts(&[P::at(3, 0, 0)]).0, GlyphState::TooComplex);
 }

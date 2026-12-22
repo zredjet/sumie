@@ -18,6 +18,27 @@ impl Path {
     }
 }
 
+/// 輪郭を、書体の単位（× upem）の文字列にする：`M x y`・`L x y`・`Q x y x y`・`C …`・`Z` を空白でつなぐ。1 em の座標は 1 度割った
+/// だけなので、掛け戻して 10⁻⁶ で丸めれば元の数になる。
+pub fn text(verbs: &[u8], coords: &[f64], upem: u16) -> String {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for &v in verbs {
+        let (name, n) = match v {
+            0 => ("M", 2),
+            1 => ("L", 2),
+            2 => ("Q", 4),
+            3 => ("C", 6),
+            _ => ("Z", 0),
+        };
+        out.push(name.to_string());
+        // 足す 0 は、−0 を 0 にする
+        out.extend(coords[at..at + n].iter().map(|c| ((c * f64::from(upem) * 1e6).round() / 1e6 + 0.0).to_string()));
+        at += n;
+    }
+    out.join(" ")
+}
+
 /// 読んだ答え。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
