@@ -58,9 +58,8 @@ fn compare(what: &str, data: &[u8], most: u32) -> OutlineOutcome {
     out
 }
 
-/// `tests/fonts/` の書体の全字形。壊れた字形も、上限に当たる字形もない（最後の番号の 1 つ外だけが壊れ扱い）。
-#[test]
-fn whole_fonts_match_the_naive_reading() {
+/// `tests/fonts/` の書体（名前の順）。
+fn font_files() -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     let mut dirs = vec![std::path::PathBuf::from(format!("{}/../../tests/fonts", env!("CARGO_MANIFEST_DIR")))];
     while let Some(d) = dirs.pop() {
@@ -73,13 +72,42 @@ fn whole_fonts_match_the_naive_reading() {
             }
         }
     }
+    files.sort();
     assert!(files.len() >= 18, "{}", files.len());
-    for p in files {
+    files
+}
+
+/// `tests/fonts/` の書体の全字形。壊れた字形も、上限に当たる字形もない（最後の番号の 1 つ外だけが壊れ扱い）。
+#[test]
+fn whole_fonts_match_the_naive_reading() {
+    for p in font_files() {
         let name = p.to_string_lossy();
         let out = compare(&name, &std::fs::read(&p).unwrap(), 65_536);
         assert!(out.faces >= 1 && out.glyphs > 4, "{name} {out:?}");
         assert_eq!((out.broken, out.complex), (out.faces, 0), "{name}");
     }
+}
+
+/// 輪郭のビットが、どのターゲットでも同じ（D1）：`tests/fonts/` の全字形と種の、命令・座標・箱・状態のダイジェスト（FNV-1a）。
+/// 値を変える変更をしたら、版の規則（determinism.md §8）を確かめて書き直す。
+#[test]
+fn outlines_have_the_pinned_bits() {
+    let digest = |files: &mut dyn Iterator<Item = Vec<u8>>| {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat =
+            |v: u64| v.to_le_bytes().iter().for_each(|&b| h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        for data in files {
+            font_outlines(&source(&data), None, 0..65_536, &Never, &mut |g| {
+                eat(g.state as u64);
+                g.verbs.iter().for_each(|&v| eat(u64::from(v)));
+                g.coords.iter().chain(g.bounds.iter().flatten()).for_each(|c| eat(c.to_bits()));
+            });
+        }
+        h
+    };
+    let fonts = digest(&mut font_files().iter().map(|p| std::fs::read(p).unwrap()));
+    let seeds = digest(&mut glyf_seeds().into_iter().chain(cff_seeds()).map(|s| s.1));
+    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 5d34bdfa6bda5fda");
 }
 
 fn seeds_of(target: &str) -> Vec<(String, Vec<u8>)> {
