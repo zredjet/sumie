@@ -30,7 +30,7 @@ fn set(fonts: &[FontBuilder]) -> FontSet {
 }
 
 fn want(weight: i32, stretch: f64, lean: Lean) -> Want {
-    Want { weight: weight * ONE, stretch: (stretch * 65536.0) as i32, lean, pad: [0; 3] }
+    Want { weight: weight * ONE, stretch: (stretch * 65536.0) as i32, lean }
 }
 
 /// 太さ `weight` の立体・ふつうの幅。
@@ -279,6 +279,11 @@ fn variable_styles() {
     {
         let x = of(&skia, &upright(w));
         assert_eq!((x.weight, x.reached), (step * UNIT, (300..=900).contains(&w)), "{w}");
+    }
+    // 目盛りが CSS かの境：1〜1000 はそのまま、少しでも外に出れば段
+    for (min, max, css) in [(1.0, 1000.0, true), (0.5, 1000.0, false), (1.0, 1000.5, false), (100.0, 1001.0, false)] {
+        let x = of(&one(&[(*b"wght", [min, 400.0, max])]), &upright(500));
+        assert_eq!(x.weight, if css { 500 } else { 400 } * UNIT, "{min}〜{max}");
     }
     // 目盛りが比の幅の軸は、% とみない
     assert_eq!(width_range(&skia.record(FaceNo(0)).unwrap().metrics), (NORMAL_WIDTH, NORMAL_WIDTH));

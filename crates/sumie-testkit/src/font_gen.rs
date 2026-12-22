@@ -1013,6 +1013,7 @@ fn select_face(d: &mut Dice<'_>) -> FontBuilder {
         3 => &[(*b"slnt", [-10 * one, 0, 0])],
         4 => &[(*b"slnt", [0, 0, 10 * one]), (*b"wdth", [100 * one, 100 * one, 150 * one])],
         5 => &[(*b"ital", [0, 0, one])],
+        6 => &[(*b"wght", [100 * one, 400 * one, 1001 * one])],
         _ => &[],
     };
     if axes.is_empty() { f } else { f.table(b"fvar", fvar(axes, &[])) }

@@ -52,8 +52,7 @@ const NORMAL_WIDTH: i32 = 100 * ONE;
 const STEPS: [i32; 4] = [300 * ONE, 400 * ONE, 700 * ONE, 900 * ONE];
 
 /// 求める傾き（`oblique` の角度は見ない。向きだけを見る）。
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lean {
     /// 立体（`oblique 0deg` も）
     Upright,
@@ -63,21 +62,15 @@ pub(crate) enum Lean {
     Backward,
 }
 
-impl Plain for Lean {}
-
 /// 求める太さ・幅・傾き（書体の指定のうち、書体の選び方に効くもの。覚えの鍵になるように整数で持つ）。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Want {
     /// 太さ（16.16。1〜1000）
     pub(crate) weight: i32,
     /// 幅（%。16.16）
     pub(crate) stretch: i32,
     pub(crate) lean: Lean,
-    pad: [u8; 3],
 }
-
-impl Plain for Want {}
 
 impl Want {
     pub(crate) fn of(spec: &FontSpec<'_>) -> Want {
@@ -91,16 +84,20 @@ impl Want {
                 Slope::Oblique(a) if a < 0.0 => Lean::Backward,
                 Slope::Oblique(_) | Slope::Normal => Lean::Upright,
             },
-            pad: [0; 3],
         }
     }
 
+    /// 覚えの鍵（太さと幅は 0 以上）。
+    pub(super) fn words(&self) -> [u32; 3] {
+        [self.weight.unsigned_abs(), self.stretch.unsigned_abs(), self.lean as u32]
+    }
+
     /// PostScript の名前で当たった書体をそのまま使うか（[`satisfies`]）を決めるもの：太字・狭い・広い・傾きのどれを求めるか。
-    pub(super) fn asks(&self) -> u8 {
-        u8::from(self.weight >= BOLD)
-            | u8::from(self.stretch < NORMAL_WIDTH) << 1
-            | u8::from(self.stretch > NORMAL_WIDTH) << 2
-            | (self.lean as u8) << 3
+    pub(super) fn asks(&self) -> u32 {
+        u32::from(self.weight >= BOLD)
+            | u32::from(self.stretch < NORMAL_WIDTH) << 1
+            | u32::from(self.stretch > NORMAL_WIDTH) << 2
+            | (self.lean as u32) << 3
     }
 }
 
@@ -381,7 +378,7 @@ pub(super) const NONE: u32 = u32::MAX;
 
 /// 照合の相手になる書体の組：名前の組（`group`）か、書体 1 つ（`group` が [`NONE`] のとき `face`）。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Place {
     group: u32,
     face: u32,
@@ -392,6 +389,11 @@ impl Plain for Place {}
 impl Place {
     /// 相手のない組。
     pub(super) const NONE: Place = Place { group: NONE, face: NONE };
+
+    /// 覚えの鍵。
+    pub(super) fn words(self) -> [u32; 2] {
+        [self.group, self.face]
+    }
 
     fn one(no: FaceNo) -> Place {
         Place { group: NONE, face: no.0 }
@@ -415,7 +417,7 @@ impl Place {
 
 /// 名前 1 つの当たり。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Hit {
     /// 当たった組（PostScript の名前なら、その書体の家）
     place: Place,
@@ -426,6 +428,12 @@ pub(super) struct Hit {
 impl Plain for Hit {}
 
 impl Hit {
+    /// 同じ当たりを見分ける鍵。
+    pub(super) fn words(self) -> [u32; 3] {
+        let [group, face] = self.place.words();
+        [group, face, self.named]
+    }
+
     /// 名前を当てる（家の名前 → 太さまで入った家の名前 → PostScript の名前）。
     pub(super) fn of(set: &FontSet, budget: &Budget<'_>, name: &[u8]) -> Result<Option<Hit>, Error> {
         for kind in [NameKind::Family, NameKind::Legacy] {

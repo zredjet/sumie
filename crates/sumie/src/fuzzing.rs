@@ -4097,6 +4097,8 @@ struct NaiveFonts<'a, 'b> {
     ends: MVec<'b, u32>,
     own: usize,
     main: u32,
+    /// 代わりに使える書体が 1 つもなく、主な書体が形だけのもの（何も持たないとみる）
+    nothing: bool,
 }
 
 impl<'a, 'b> NaiveFonts<'a, 'b> {
@@ -4122,6 +4124,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             ends: MVec::new(budget),
             own: 0,
             main: 0,
+            nothing: false,
         };
         let families = query_families(budget, q.families, &style.generic)?;
         for i in 0..families.families().ends.len() {
@@ -4148,9 +4151,10 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         for k in 0..n.count() {
             if n.usable(k) {
                 n.main = n.choose_in_family(k, |_| true)?.unwrap_or(k);
-                break;
+                return Ok(n);
             }
         }
+        n.nothing = true;
         Ok(n)
     }
 
@@ -4351,19 +4355,21 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
     /// まとまりの書体と、足りないもの（0 はない・1 は記号・2 は基の字）。
     fn pick(&self, cluster: &[char]) -> Result<(u32, u32), Error> {
         use crate::unicode::{Category as C, props};
+        let seen = |c: char| !props(c).ignorable() && !matches!(props(c).category(), C::Cc | C::Zl | C::Zp);
         let mut chars: MVec<'b, char> = MVec::new(self.budget);
         for &c in cluster {
-            if !props(c).ignorable() && !matches!(props(c).category(), C::Cc | C::Zl | C::Zp) {
+            if seen(c) {
                 chars.push(c)?;
             }
         }
         let mut joined: MVec<'b, char> = MVec::new(self.budget);
-        crate::unicode::norm::nfc(self.budget, chars.as_slice().iter().copied(), &mut joined)?;
+        crate::unicode::norm::nfc(self.budget, cluster.iter().copied(), &mut joined)?;
         let Some(&first) = chars.get(0) else { return Ok((self.main, 0)) };
         let base = chars.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).unwrap_or(first);
         let private = |c: char| matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd);
         let whole = |f: u32| {
-            chars.as_slice().iter().all(|&c| self.held(f, c)) || joined.as_slice().iter().all(|&c| self.held(f, c))
+            chars.as_slice().iter().all(|&c| self.held(f, c))
+                || joined.as_slice().iter().all(|&c| !seen(c) || self.held(f, c))
         };
         // 異体字の組：最初の、前に字のあるセレクタ
         let pair = cluster.iter().zip(cluster.iter().skip(1)).find(|(_, s)| {
@@ -4391,6 +4397,9 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
 
     /// `holds` が真の書体を、主な書体・並び・集まりの順に探す。
     fn search(&self, private: bool, holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+        if self.nothing {
+            return Ok(None);
+        }
         if holds(self.main) {
             return Ok(Some(self.main));
         }

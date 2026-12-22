@@ -12,15 +12,14 @@
 //! - 見えない字（Default_Ignorable）・制御文字・行と段落の区切りの字は数えない（描かないので、これがないだけで書体を替えない）
 //! - 字は、そのままか、正準に分解した形で持てばよい。並びの全部を合成した形（NFC）で持ってもよい（字形の列を作る側が、書体の持つ形に
 //!   合わせて分解・合成する）
-//! - 異体字セレクタ（U+FE00〜FE0D・U+E0100〜E01EF）の付いた字は、組を持つ書体を先に探す。なければ、ふつうの形で描く。絵文字の
-//!   表示の指定（U+FE0E・U+FE0F）は見ない
+//! - 異体字セレクタ（U+FE00〜FE0D・U+E0100〜E01EF）の付いた字は、組を持つ書体を先に探す（見るのは、まとまりの最初の 1 組）。なければ、
+//!   ふつうの形で描く。絵文字の表示の指定（U+FE0E・U+FE0F）は見ない
 //! - 私用の字のあるまとまりは、集まりの順では探さない
 //! - どの字にも箱を返す書体（`LastResort`）は、`font-family` で名指ししたときだけ使う
 //!
 //! 覚え：1 度探した答えは、答えを決めるものだけを鍵にして残す（文字の大きさは鍵に入らない）。覚えは勘定にも入る（同じ鍵は 1 度だけ
-//! 払う）ので、同じ順で聞けば、手間も答えも同じになる。答えは覚えの有無に依らない。
-
-use core::cmp::Ordering;
+//! 払う）ので、同じ順で聞けば、手間も答えも同じになる。答えは覚えの有無に依らない。覚えは、ずらしの要らない木（[`Interner`]）で引く
+//! （並べた配列に差し込むと、字の種類の数の 2 乗になる）。
 
 use super::cmap::Variant;
 use super::select::{FaceStyle, Hit, NONE, Place, Want, best, face_style};
@@ -30,9 +29,9 @@ use super::{FaceNo, basic::FaceRecord};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
-use crate::mem::{MVec, Plain, SortedMap, lower_bound_try, stable_sort};
+use crate::mem::{MVec, Plain, stable_sort};
 use crate::unicode::norm::{MAX_DECOMPOSED, decompose_step, nfc};
-use crate::unicode::{Category, props};
+use crate::unicode::{Category, Props, props};
 
 /// 呼び手の代わりの書体の並び（`StyleDefaults` の `fallback` と、言語ごとの 4 本）。
 #[derive(Debug, Clone, Copy)]
@@ -73,8 +72,7 @@ pub(crate) enum Missing {
 }
 
 /// 探す回り：何を持つ書体を探すか。
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Round {
     /// まとまりの全部と、異体字の組
     Variant,
@@ -83,10 +81,6 @@ enum Round {
     /// 基の字だけ
     Base,
 }
-
-impl Plain for Round {}
-
-impl Plain for CjkLang {}
 
 /// 並びの中の始まりと数。
 #[repr(C)]
@@ -110,63 +104,154 @@ impl Span {
     }
 }
 
-/// 中身の同じ並びに、同じ番号を付ける表（番号は初めて見た順）。
-struct Interner<'b, T: Plain + Ord> {
+/// 中身の同じ並び（鍵）に、同じ番号を付ける表（番号は初めて見た順）。
+///
+/// 鍵を「長さ、中身」の 32 ビットの語の列とみて、2 つの鍵が初めて違うビットで分ける 2 進の木で引く。足すだけで、どこもずらさない。
+/// 根から葉までの分かれ目は、番号の数とも、鍵のビットの数とも比べて小さい方までしかない。
+struct Interner<'b, T: Plain> {
     data: MVec<'b, T>,
     spans: MVec<'b, Span>,
-    /// 番号を、長さ・中身の順に並べたもの
-    order: MVec<'b, u32>,
+    forks: MVec<'b, Fork>,
+    /// 根（鍵が 1 つもなければ使わない）
+    root: u32,
 }
 
+/// 木の分かれ目：`word` 番目の語の `mask` のビット（1 つだけ）が 0 か 1 かで、`next` のどちらかへ進む。根から葉へ、後ろの語・下の
+/// ビットに進むだけ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fork {
+    word: u32,
+    mask: u32,
+    /// 進む先（[`LEAF`] の立つものは鍵の番号、ほかは分かれ目の番号）
+    next: [u32; 2],
+}
+
+impl Plain for Fork {}
+
+/// 葉（鍵の番号）の印。
+const LEAF: u32 = 1 << 31;
 /// 1 度に比べる要素の数。
 const COMPARE_CHUNK: usize = 1 << 12;
 
-impl<'b, T: Plain + Ord> Interner<'b, T> {
-    fn new(budget: &'b Budget<'b>) -> Interner<'b, T> {
-        Interner { data: MVec::new(budget), spans: MVec::new(budget), order: MVec::new(budget) }
+impl Fork {
+    /// 鍵 `key` が進む側。
+    fn side<T: Plain + Into<u32>>(&self, key: &[T]) -> usize {
+        usize::from(word(key, self.word) & self.mask != 0)
     }
 
-    /// `key` の番号と、初めて見たか。
-    fn number(&mut self, key: &[T]) -> Result<(u32, bool), Error> {
-        let budget = self.data.budget();
-        let (data, spans) = (self.data.as_slice(), self.spans.as_slice());
-        let compare = |no: u32| {
-            let s = usize::try_from(no).ok().and_then(|k| spans.get(k)).map_or(&[][..], |s| s.of(data));
-            compare_slices(budget, s, key)
-        };
-        let k = lower_bound_try(budget, self.order.as_slice(), |&no| Ok(compare(no)?.is_lt()))?;
-        if let Some(&no) = self.order.get(k)
-            && compare(no)?.is_eq()
-        {
-            return Ok((no, false));
-        }
-        let no = u32::try_from(self.spans.len()).map_err(|_| budget.too_large())?;
-        let at = self.data.len();
-        self.data.append_slice(key)?;
-        self.spans.push(Span::new(budget, at, self.data.len())?)?;
-        self.order.insert(k, no)?;
-        Ok((no, true))
+    fn slot<T: Plain + Into<u32>>(&mut self, key: &[T]) -> &mut u32 {
+        let [zero, one] = &mut self.next;
+        if word(key, self.word) & self.mask != 0 { one } else { zero }
     }
 }
 
-/// 長さ、中身の順に比べる（塊ごとに、比べる前に払う）。
-fn compare_slices<T: Plain + Ord>(budget: &Budget<'_>, a: &[T], b: &[T]) -> Result<Ordering, Error> {
+/// 鍵の `k` 番目の語（0 番目は長さ。終わりの後ろは 0）。
+fn word<T: Plain + Into<u32>>(key: &[T], k: u32) -> u32 {
+    match k.checked_sub(1) {
+        None => u32::try_from(key.len()).unwrap_or(u32::MAX),
+        Some(k) => usize::try_from(k).ok().and_then(|k| key.get(k)).map_or(0, |&x| x.into()),
+    }
+}
+
+/// 2 つの鍵が初めて違う語とビット（塊ごとに、比べる前に払う）。
+fn first_difference<T: Plain + Eq + Into<u32>>(
+    budget: &Budget<'_>,
+    a: &[T],
+    b: &[T],
+) -> Result<Option<(u32, u32)>, Error> {
     budget.spend(1)?;
-    let by_length = a.len().cmp(&b.len());
-    if by_length.is_ne() {
-        return Ok(by_length);
+    let bit = |k: u32| (k, LEAF.checked_shr((word(a, k) ^ word(b, k)).leading_zeros()).unwrap_or(0));
+    if a.len() != b.len() {
+        return Ok(Some(bit(0)));
     }
     let mut k = 0usize;
     while k < a.len() {
         let end = k.saturating_add(COMPARE_CHUNK).min(a.len());
         budget.spend(end.saturating_sub(k) as u64)?;
-        let o = a.get(k..end).unwrap_or(&[]).cmp(b.get(k..end).unwrap_or(&[]));
-        if o.is_ne() {
-            return Ok(o);
+        let (x, y) = (a.get(k..end).unwrap_or(&[]), b.get(k..end).unwrap_or(&[]));
+        if x != y {
+            let same = x.iter().zip(y).take_while(|(x, y)| x == y).count();
+            let at = u32::try_from(k.saturating_add(same)).ok().and_then(|k| k.checked_add(1));
+            return Ok(Some(bit(at.ok_or_else(|| budget.too_large())?)));
         }
         k = end;
     }
-    Ok(Ordering::Equal)
+    Ok(None)
+}
+
+impl<'b, T: Plain + Eq + Into<u32>> Interner<'b, T> {
+    fn new(budget: &'b Budget<'b>) -> Interner<'b, T> {
+        Interner { data: MVec::new(budget), spans: MVec::new(budget), forks: MVec::new(budget), root: LEAF }
+    }
+
+    fn fork(&self, at: u32) -> Option<&Fork> {
+        usize::try_from(at).ok().and_then(|k| self.forks.get(k))
+    }
+
+    /// `key` の番号と、初めて見たか。
+    fn number(&mut self, key: &[T]) -> Result<(u32, bool), Error> {
+        let budget = self.data.budget();
+        let no = u32::try_from(self.spans.len()).ok().filter(|&n| n < LEAF).ok_or_else(|| budget.too_large())?;
+        if no != 0 {
+            // 同じ鍵があるなら、進んだ先の葉がそれ
+            let mut at = self.root;
+            while let Some(f) = self.fork(at) {
+                budget.spend(cost::SEARCH_STEP)?;
+                at = f.next.get(f.side(key)).copied().unwrap_or(LEAF);
+            }
+            let near = at ^ LEAF;
+            let span = usize::try_from(near).ok().and_then(|k| self.spans.get(k));
+            let known = span.map_or(&[][..], |s| s.of(self.data.as_slice()));
+            let Some((word_no, mask)) = first_difference(budget, known, key)? else {
+                return Ok((near, false));
+            };
+            // 葉までの道の、違うビットより手前の分かれ目の次に、新しい分かれ目を挟む
+            let (mut at, mut before) = (self.root, None);
+            while let Some(f) = self.fork(at)
+                && (f.word < word_no || f.word == word_no && f.mask > mask)
+            {
+                budget.spend(cost::SEARCH_STEP)?;
+                before = Some(at);
+                at = f.next.get(f.side(key)).copied().unwrap_or(LEAF);
+            }
+            let new = u32::try_from(self.forks.len()).map_err(|_| budget.too_large())?;
+            let mut fork = Fork { word: word_no, mask, next: [at; 2] };
+            *fork.slot(key) = no | LEAF;
+            self.forks.push(fork)?;
+            match before.and_then(|b| usize::try_from(b).ok()).and_then(|b| self.forks.get_mut(b)) {
+                Some(f) => *f.slot(key) = new,
+                None => self.root = new,
+            }
+        }
+        let at = self.data.len();
+        self.data.append_slice(key)?;
+        self.spans.push(Span::new(budget, at, self.data.len())?)?;
+        Ok((no, true))
+    }
+}
+
+/// 覚え：鍵（語の並び。同じ覚えの中では同じ長さ）の答え。
+struct Memo<'b, V: Plain> {
+    keys: Interner<'b, u32>,
+    /// 鍵の番号ごとの答え
+    values: MVec<'b, V>,
+}
+
+impl<'b, V: Plain> Memo<'b, V> {
+    fn new(budget: &'b Budget<'b>) -> Memo<'b, V> {
+        Memo { keys: Interner::new(budget), values: MVec::new(budget) }
+    }
+
+    /// 覚えた答え。なければ鍵だけを足すので、答えを出したら、次に引く前に [`Memo::put`] で入れる。
+    fn get(&mut self, key: &[u32]) -> Result<Option<V>, Error> {
+        let (no, new) = self.keys.number(key)?;
+        Ok(if new { None } else { usize::try_from(no).ok().and_then(|k| self.values.get(k)).copied() })
+    }
+
+    fn put(&mut self, value: V) -> Result<(), Error> {
+        self.values.push(value)
+    }
 }
 
 /// 書体が持つべき字 1 つと、正準に 1 段ずつ分解した形。`heads[0]` がその字で、`heads[k + 1]` と `tails[k]` は `heads[k]` を 1 段分けた
@@ -238,6 +323,11 @@ struct ClusterRow {
 
 impl Plain for ClusterRow {}
 
+/// 書体が持つかを見る字か（見えない字・制御文字・行と段落の区切りの字は描かないので、数えない）。
+fn counts(p: Props) -> bool {
+    !p.ignorable() && !matches!(p.category(), Category::Cc | Category::Zl | Category::Zp)
+}
+
 /// 私用の字か。
 fn is_private(c: char) -> bool {
     matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd)
@@ -248,36 +338,9 @@ fn is_selector(c: char) -> bool {
     matches!(u32::from(c), 0xfe00..=0xfe0d | 0xe_0100..=0xe_01ef)
 }
 
-/// `font-family` の並びの答えの鍵。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct OwnKey {
-    cluster: u32,
-    list: u32,
-    want: Want,
-    round: Round,
-    pad: [u8; 3],
-}
-
-impl Plain for OwnKey {}
-
-/// 代わりの並び（言語の並びと、いつもの並び）の答えの鍵。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct NearKey {
-    cluster: u32,
-    round: Round,
-    language: u8,
-    /// PostScript の名前の当たりを、そのまま使うかを決めるもの（太字・斜体・狭い・広い）
-    asks: u8,
-    pad: u8,
-}
-
-impl Plain for NearKey {}
-
 /// 見つかった組。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Found {
     place: Place,
     /// `font-family` の並びでない所（代わりの並び・集まりの順）で見つけたか（どの字にも箱を返す書体を使わない）
@@ -297,30 +360,6 @@ struct Near {
 }
 
 impl Plain for Near {}
-
-/// 集まりの順の答えの鍵。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct FarKey {
-    cluster: u32,
-    round: Round,
-    pad: [u8; 3],
-}
-
-impl Plain for FarKey {}
-
-/// 家の中の照合の鍵（主な書体を選ぶときは、まとまりを見ないので `cluster` が [`NONE`]）。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct MatchKey {
-    cluster: u32,
-    found: Found,
-    want: Want,
-    round: Round,
-    pad: [u8; 3],
-}
-
-impl Plain for MatchKey {}
 
 /// いつもの代わりの並びの番号（言語ごとの 4 本は、その前の 0〜3）。
 const USUAL: usize = 4;
@@ -344,11 +383,14 @@ pub(crate) struct FontSelector<'a, 'b> {
     clusters: Interner<'b, char>,
     rows: MVec<'b, ClusterRow>,
     needs: MVec<'b, Need>,
-    /// 値は書体の番号（なければ [`NONE`]。`far`・`matched` も）
-    own: SortedMap<'b, OwnKey, u32>,
-    near: SortedMap<'b, NearKey, Near>,
-    far: SortedMap<'b, FarKey, u32>,
-    matched: SortedMap<'b, MatchKey, u32>,
+    /// `font-family` の並びの答え（書体の番号。なければ [`NONE`]。`far`・`matched` も）
+    own: Memo<'b, u32>,
+    /// 代わりの並び（言語の並びと、いつもの並び）の答え
+    near: Memo<'b, Near>,
+    /// 集まりの順の答え
+    far: Memo<'b, u32>,
+    /// 家の中の照合の答え
+    matched: Memo<'b, u32>,
 }
 
 impl<'a, 'b> FontSelector<'a, 'b> {
@@ -366,10 +408,10 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             clusters: Interner::new(budget),
             rows: MVec::new(budget),
             needs: MVec::new(budget),
-            own: SortedMap::new(budget),
-            near: SortedMap::new(budget),
-            far: SortedMap::new(budget),
-            matched: SortedMap::new(budget),
+            own: Memo::new(budget),
+            near: Memo::new(budget),
+            far: Memo::new(budget),
+            matched: Memo::new(budget),
         }
     }
 
@@ -389,8 +431,9 @@ impl<'a, 'b> FontSelector<'a, 'b> {
 
     /// 字のまとまり `cluster` を描く書体。
     pub(crate) fn pick(&mut self, font: &Font, cluster: &[char]) -> Result<Pick, Error> {
-        // いちばん多い形：1 字だけのまとまりを、主な書体が持つ
+        // いちばん多い形：1 字だけのまとまりを、主な書体が持つ（どの字にも箱を返す書体は、名指ししたかを下で見る）
         if let [c] = cluster
+            && self.set.record(font.main).is_some_and(usable)
             && self.set.has(self.budget, font.main, *c)?
         {
             return Ok(Pick { face: font.main, missing: Missing::Nothing });
@@ -432,11 +475,11 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             return Ok(no);
         }
         let at = self.hits.len();
-        let mut seen: SortedMap<'b, Hit, u8> = SortedMap::new(budget);
+        let mut seen: Interner<'b, u32> = Interner::new(budget);
         for i in 0..families.ends.len() {
             let Some(name) = families.get(i) else { continue };
             if let Some(hit) = Hit::of(self.set, budget, name)?
-                && seen.insert_first(hit, 0)?
+                && seen.number(&hit.words())?.1
             {
                 self.hits.push(hit)?;
             }
@@ -502,11 +545,12 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         Ok(Found { place, substitute: true, pad: [0; 3] })
     }
 
-    /// 家の中の照合（まとまりを見るときは、`round` のものを持つ書体だけが相手）。
+    /// 家の中の照合（まとまり `cluster` の `round` のものを持つ書体だけが相手。主な書体を選ぶときは、まとまりを見ないので [`NONE`]）。
     fn matching(&mut self, cluster: u32, round: Round, found: Found, want: &Want) -> Result<Option<FaceNo>, Error> {
-        let key = MatchKey { cluster, found, want: *want, round, pad: [0; 3] };
+        let ([group, face], [weight, stretch, lean]) = (found.place.words(), want.words());
+        let key = [cluster, round as u32, group, face, found.substitute.into(), weight, stretch, lean];
         let known = |no: u32| (no != NONE).then_some(FaceNo(no));
-        if let Some(&no) = self.matched.get(&key)? {
+        if let Some(no) = self.matched.get(&key)? {
             return Ok(known(no));
         }
         let row = usize::try_from(cluster).ok().and_then(|k| self.rows.get(k)).copied();
@@ -516,7 +560,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             }
             row.map_or(Ok(true), |row| self.holds(no, r, &row, round))
         })?;
-        self.matched.insert_first(key, face.map_or(NONE, |f| f.0))?;
+        self.matched.put(face.map_or(NONE, |f| f.0))?;
         Ok(face)
     }
 
@@ -530,6 +574,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             None => {
                 // 主な書体を集まりの順から取ったとき（`font-family` と代わりの並びの主な書体は、上で見ている）
                 if let Some(r) = self.set.record(font.main)
+                    && usable(r)
                     && self.holds(font.main, r, row, round)?
                 {
                     return Ok(Some(font.main));
@@ -545,8 +590,8 @@ impl<'a, 'b> FontSelector<'a, 'b> {
 
     /// `font-family` の並び：家ごとに、照合で選んだ 1 書体だけを見る。
     fn search_own(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<FaceNo>, Error> {
-        let key = OwnKey { cluster: no, list: font.list, want: font.want, round, pad: [0; 3] };
-        if let Some(&face) = self.own.get(&key)? {
+        let [weight, stretch, lean] = font.want.words();
+        if let Some(face) = self.own.get(&[no, round as u32, font.list, weight, stretch, lean])? {
             return Ok((face != NONE).then_some(FaceNo(face)));
         }
         let mut answer = None;
@@ -563,20 +608,15 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 break;
             }
         }
-        self.own.insert_first(key, answer.map_or(NONE, |f| f.0))?;
+        self.own.put(answer.map_or(NONE, |f| f.0))?;
         Ok(answer)
     }
 
     /// 代わりの並び。
     fn search_near(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<Found>, Error> {
-        let key = NearKey {
-            cluster: no,
-            round,
-            language: font.language.map_or(u8::MAX, |l| l as u8),
-            asks: font.want.asks(),
-            pad: 0,
-        };
-        if let Some(near) = self.near.get(&key)? {
+        // `asks` は、PostScript の名前の当たりをそのまま使うかを決めるもの
+        let language = font.language.map_or(NONE, |l| l as u32);
+        if let Some(near) = self.near.get(&[no, round as u32, language, font.want.asks()])? {
             return Ok(near.there.then_some(near.found));
         }
         let mut answer = None;
@@ -594,14 +634,13 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         }
         let none = Found { place: Place::NONE, substitute: false, pad: [0; 3] };
         let near = Near { found: answer.unwrap_or(none), there: answer.is_some(), pad: [0; 3] };
-        self.near.insert_first(key, near)?;
+        self.near.put(near)?;
         Ok(answer)
     }
 
     /// 集まりの順。
     fn search_far(&mut self, no: u32, row: &ClusterRow, round: Round) -> Result<Option<FaceNo>, Error> {
-        let key = FarKey { cluster: no, round, pad: [0; 3] };
-        if let Some(&face) = self.far.get(&key)? {
+        if let Some(face) = self.far.get(&[no, round as u32])? {
             return Ok((face != NONE).then_some(FaceNo(face)));
         }
         let mut found = None;
@@ -616,7 +655,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 break;
             }
         }
-        self.far.insert_first(key, found.map_or(NONE, |f| f.0))?;
+        self.far.put(found.map_or(NONE, |f| f.0))?;
         Ok(found)
     }
 
@@ -662,7 +701,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 pair = before.map(|b: char| [b.into(), c.into()]);
             }
             before = Some(c);
-            if p.ignorable() || matches!(p.category(), Category::Cc | Category::Zl | Category::Zp) {
+            if !counts(p) {
                 continue;
             }
             private |= is_private(c);
@@ -674,10 +713,17 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         // 記号だけなら、最初の字
         let base = base.or(counted.get(0).copied());
         budget.spend(cost::UNICODE_DECOMPOSE)?;
-        // 合成した形は、並べ替える前の並びから作る
+        // 合成した形は、元の並びから作る（数えない字をはさんだ字と記号は、合成しない）
         let mut composed: MVec<'b, char> = MVec::new(budget);
         if counted.len() > 1 {
-            nfc(budget, counted.as_slice().iter().copied(), &mut composed)?;
+            let mut all: MVec<'b, char> = MVec::new(budget);
+            nfc(budget, chars.iter().copied(), &mut all)?;
+            for &c in all.as_slice() {
+                budget.spend(cost::UNICODE_PROPS)?;
+                if counts(props(c)) {
+                    composed.push(c)?;
+                }
+            }
         }
         let whole = self.distinct(&mut counted)?;
         let end = self.needs.len();

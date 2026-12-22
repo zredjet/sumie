@@ -92,6 +92,62 @@ impl Ask<'_> {
 
 use Missing::{Base, Marks, Nothing};
 
+/// 番号の表は、素直な表と同じ番号を付ける（長さの違う鍵・前が同じ鍵・上のビットだけが違う鍵・空の鍵）。
+#[test]
+fn interner_matches_a_plain_table() {
+    fn run<T: Plain + Eq + Into<u32>>(what: &str, keys: &[Vec<T>]) {
+        let b = budget();
+        let mut x = Interner::new(&b);
+        let mut plain: Vec<&Vec<T>> = vec![];
+        for key in keys {
+            let known = plain.iter().position(|k| *k == key);
+            let no = known.unwrap_or(plain.len());
+            assert_eq!(x.number(key).unwrap(), (u32::try_from(no).unwrap(), known.is_none()), "{what}");
+            if known.is_none() {
+                plain.push(key);
+            }
+        }
+        assert!(plain.len() > 30 && plain.len() < keys.len(), "{what}：{}", plain.len());
+    }
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x5eed_0f23);
+    let mut keys = |most: u64, pool: &[u32]| -> Vec<Vec<u32>> {
+        let mut one = |n: u64| usize::try_from(rng.below(n)).unwrap();
+        (0..2000).map(|_| (0..one(most + 1)).map(|_| pool[one(pool.len() as u64)]).collect()).collect()
+    };
+    run("語", &keys(4, &[0, 1, 2, 3, 0x8000_0000, 0xffff_ffff]));
+    let small = |k: Vec<Vec<u32>>| k.iter().map(|k| k.iter().map(|&c| c as u8).collect()).collect::<Vec<Vec<u8>>>();
+    run("名前", &small(keys(5, &[0, 1, 0x7f, 0xff])));
+    // 塊の境をまたぐ長い鍵
+    let long = |k: Vec<u32>| (0..COMPARE_CHUNK + 2).map(|i| u8::from(k.contains(&(i as u32)))).collect::<Vec<u8>>();
+    run("長い", &keys(3, &[0, 1, 4094, 4095, 4096, 4097]).into_iter().take(300).map(long).collect::<Vec<_>>());
+}
+
+/// 字の種類が増えても、手間は種類の数にほぼ比例する（出た順にも、太さの数にも依らない）。
+#[test]
+fn many_kinds_of_clusters_are_not_quadratic() {
+    let s = set(&[face("Main", "Regular", 400, "x")]);
+    let work = |n: u32| {
+        let b = budget();
+        let empty = FamilyNames::new(&b);
+        let mut x =
+            FontSelector::new(&b, &s, Fallbacks { usual: empty.families(), by_language: [empty.families(); 4] });
+        let fonts: Vec<_> = [400.0, 700.0, 500.0]
+            .map(|weight| x.font(&Ask { weight, ..Ask::default() }.spec(empty.families())).unwrap())
+            .into();
+        let before = b.work();
+        for font in &fonts {
+            for k in 0..n {
+                // 7,919 は素数なので、同じ字は 2 度出ない
+                let c = char::from_u32(0x4e00 + k * 7919 % 20000).unwrap();
+                assert_eq!(x.pick(font, &[c]).unwrap(), Pick { face: FaceNo(0), missing: Base });
+            }
+        }
+        b.work() - before
+    };
+    let (few, many) = (work(2000), work(16000));
+    assert!(many < few * 10, "{few} → {many}");
+}
+
 /// 字ごとの分解の鎖が、全部の字で枠に収まり、最後まで分けてある。
 #[test]
 fn needs_hold_the_whole_chain() {
@@ -105,6 +161,22 @@ fn needs_hold_the_whole_chain() {
             now = step.map(|s| s.0);
         }
         assert_eq!(now, None, "{c:?} の鎖が長い");
+    }
+}
+
+/// 名前の並びは、名前の切れ目まで見分ける（つなぐと同じになる並び）。
+#[test]
+fn name_lists_are_told_apart() {
+    let s =
+        set(&[face("Main", "Regular", 400, "x"), face("Alpha", "Regular", 400, "A"), face("Al", "Regular", 400, "A")]);
+    let b = budget();
+    let none = FamilyNames::new(&b);
+    let mut x = FontSelector::new(&b, &s, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
+    let lists: [(&[&str], u32); 6] =
+        [(&["Alpha"], 1), (&["Al", "pha"], 2), (&["Alp", "ha"], 0), (&["Alpha", ""], 1), (&["", "Alpha"], 1), (&[], 0)];
+    for (names, want) in lists.into_iter().chain(lists) {
+        let names = FamilyNames::of(&b, names).unwrap();
+        assert_eq!(x.font(&Ask::default().spec(names.families())).unwrap().main, FaceNo(want));
     }
 }
 
@@ -298,6 +370,11 @@ fn normalization_forms_are_equal() {
         ("\u{212b}", "\u{c5}", (0, Base)),
         ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}", (1, Nothing)),
         ("\u{d55c}", "\u{1112}\u{1161}\u{11ab}", (1, Nothing)),
+        // 見えない字をはさんだ記号は合成しない。セレクタが後ろにあるだけなら合成する
+        ("e\u{e9}", "e\u{34f}\u{301}", (1, Marks)),
+        ("e\u{e9}", "e\u{200d}\u{301}", (1, Marks)),
+        ("e\u{301}", "e\u{34f}\u{301}", (1, Nothing)),
+        ("e\u{e9}", "e\u{301}\u{fe0f}", (1, Nothing)),
     ] {
         assert_eq!(one(chars, cluster), want, "{chars:?} の書体に {cluster:?}");
     }
@@ -325,6 +402,14 @@ fn variation_sequences_prefer_faces_with_the_pair() {
     let clusters = ["漢", "漢\u{e0100}", "漢\u{e0101}", "漢\u{fe00}", "漢\u{e0102}", "漢\u{fe0f}", "\u{e0100}"];
     let want = [0, 1, 2, 3, 0, 0, 0].map(|k| (k, Nothing));
     assert_eq!(ask.all(&s, &clusters).1, want);
+    // 見るのは最初の 1 組
+    assert_eq!(ask.all(&s, &["漢\u{e0101}\u{e0100}", "漢\u{e0102}\u{e0100}"]).1, [(2, Nothing), (0, Nothing)]);
+    // 見るセレクタの範囲の端
+    for (selector, seen) in [(0xfe00, true), (0xfe0d, true), (0xfe0e, false), (0xe0100, true), (0xe01ef, true)] {
+        let s = set(&[face("Main", "Regular", 400, "漢"), pair("Pair", selector, false)]);
+        let text = format!("漢{}", char::from_u32(selector).unwrap());
+        assert_eq!(ask.one(&s, &text), (u32::from(seen), Nothing), "{selector:x}");
+    }
     // 主な書体が基の字も持たなければ、組のない書体のうち基の字を持つもの
     let s = set(&[face("Main", "Regular", 400, "x"), face("Han", "Regular", 400, "漢")]);
     assert_eq!(ask.one(&s, "漢\u{e0100}"), (1, Nothing));
@@ -342,6 +427,14 @@ fn private_characters_are_not_searched_everywhere() {
     assert_eq!(ask.all(&s, &private).1, [(1, Nothing); 4]);
     (ask.usual, ask.families) = (&[], &["Main", "Icons"]);
     assert_eq!(ask.all(&s, &private).1, [(1, Nothing); 4]);
+    // 範囲の端と、そのすぐ外（U+D7FF は、間に代理の範囲がある）
+    let ends = ["\u{e000}", "\u{f8ff}", "\u{f0000}", "\u{ffffd}", "\u{100000}", "\u{10fffd}"];
+    let outside = ["\u{d7ff}", "\u{f900}", "\u{effff}", "\u{ffffe}", "\u{fffff}", "\u{10fffe}"];
+    let s =
+        set(&[face("Main", "Regular", 400, "A"), face("Icons", "Regular", 400, &[ends, outside].concat().concat())]);
+    let ask = Ask { families: &["Main"], ..Ask::default() };
+    assert_eq!(ask.all(&s, &ends).1, [(0, Base); 6]);
+    assert_eq!(ask.all(&s, &outside).1, [(1, Nothing); 6]);
 }
 
 /// 描かない字がないだけでは、書体を替えない。
@@ -363,6 +456,18 @@ fn invisible_characters_do_not_change_the_face() {
 fn last_resort_is_used_only_by_name() {
     let every =
         named_font("LastResort", "Regular", 400).table(b"cmap", cmap(&[(3, 10, cmap12(13, &[[0, 0x10_ffff, 1]]))]));
+    // ほかに使える書体が 1 つもなくても、名指ししなければ「ない」
+    let empty = face("Empty", "Regular", 400, "");
+    for (only, first) in [
+        (set(std::slice::from_ref(&every)), 0),
+        (set(&[every.clone(), empty.clone()]), 0),
+        (set(&[empty, every.clone()]), 1),
+    ] {
+        let mut ask = Ask { families: &["Nowhere"], usual: &["LastResort"], ..Ask::default() };
+        assert_eq!(ask.all(&only, &["漢", "漢\u{301}", "\u{ad}"]).1, [(0, Base), (0, Base), (0, Nothing)]);
+        ask.families = &["LastResort"];
+        assert_eq!(ask.all(&only, &["漢", "漢\u{301}"]).1, [(first, Nothing); 2]);
+    }
     let s = set(&[every, face("Main", "Regular", 400, "A")]);
     let mut ask = Ask { families: &["Main"], usual: &["LastResort"], ..Ask::default() };
     assert_eq!(ask.one(&s, "漢"), (1, Base));
@@ -419,6 +524,42 @@ fn repeated_clusters_are_cheap() {
     let spec = ask.spec(empty.families());
     let small = x.font(&spec).unwrap();
     assert_eq!(x.font(&FontSpec { size: 99.0, optical: false, ..spec }).unwrap(), small);
+}
+
+/// 小さな引きの手間を、数のまま照らす（払いの抜けと、覚えの抜けを見つけるため）。`cost` の係数・`mem` の払い方・探す順を変えたら、
+/// 増えたか減ったわけを確かめてから、右の数を書き直す。
+#[test]
+fn work_of_small_searches() {
+    let s = set(&[
+        face("Empty", "Regular", 400, ""),
+        face("Main", "Regular", 400, "x"),
+        face("Near", "Regular", 400, "漢A"),
+        face("Near", "Bold", 700, "漢"),
+        face("Far", "Regular", 400, "字A\u{301}"),
+    ]);
+    let ask = |families, usual| Ask { families, usual, ..Ask::default() };
+    let work = |a: Ask<'_>, clusters: &[&str]| a.all(&s, clusters).2;
+    let main = ask(&["Main"], &["Near"]);
+    let got = [
+        // 主な書体を、並びから・代わりの並びから・集まりの順から
+        work(main, &[]),
+        work(ask(&["Nowhere", "Main", "main"], &[]), &[]),
+        work(ask(&[], &["Empty", "Near"]), &[]),
+        work(ask(&[], &["Empty"]), &[]),
+        // まとまりを、主な書体・代わりの並び・集まりの順から、どこにもない字
+        work(main, &["x"]),
+        work(main, &["漢"]),
+        work(main, &["字"]),
+        work(main, &["無"]),
+        work(main, &["A\u{301}"]),
+        work(main, &["A\u{302}\u{200d}"]),
+        // 2 度目は覚えから
+        work(main, &["漢", "漢"]),
+        work(main, &["無", "無"]),
+        // 覚えの木の途中に挟む（字の種類が 4 つ以上）
+        work(main, &["無", "漢", "字", "A", "一", "二"]),
+    ];
+    assert_eq!(got, [832, 1187, 1241, 944, 841, 2565, 2842, 2641, 3852, 4406, 2605, 2676, 7282]);
 }
 
 /// 同じ家の書体が 4,096 個あっても、1 度の引きの手間は書体の数に比例する。
