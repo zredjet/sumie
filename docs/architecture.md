@@ -1021,7 +1021,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 組む順：
 
 1. 文字の塊（chunk）と文字ごとの位置の並び（x・y・dx・dy・rotate）を、SVG 2 の addressable character（符号位置ごと。畳んだ
-   空白は数えない）に割り当てる（resvg の数え方と M5 で照らす）
+   空白は数えない）に割り当てる（Chrome と同じ。ADR-219 (13)(d)・ADR-223 (7)）
 2. 双方向（UAX #9。`direction`・`unicode-bidi` を含む。M6。ADR-14）で向きの区切りを決める
 3. 文字の種類（Unicode の Script・Script_Extensions）で区切り、文字ごとに書体を選ぶ（FR-FO-03〜05）
 4. 区切りごとに、組版の方式（§7.1）で字形を置き換え、位置を決める。OpenType の方式は cmap → GSUB → GPOS（HarfBuzz の
