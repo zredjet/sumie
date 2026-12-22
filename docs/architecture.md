@@ -1111,7 +1111,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 軸の値（16.16）：CSS の値を登録済みの軸に写し（`font-weight` → `wght`・`font-stretch` → `wdth`・`font-size` → `opsz`・`font-style` →
     `ital`・`slnt`）、`font-variation-settings` で上書きし、どれも軸の範囲に収める。`italic` は `ital` を 1、なければ `slnt` を −14。
     `oblique a` は `slnt` を −a で、`ital` では傾けない（a が 14 度以上なら `ital` に触れず、小さければ 0。Chrome と同じ）。`opsz` は変形を
-    見ずに `font-size` をそのまま使う
+    見ずに `font-size` をそのまま使い、`font-optical-sizing: none` なら書体の既定の値にする（`system-ui` でも。Chrome は `system-ui` でだけ
+    `none` を無視する。既知の差）
   - 目盛りが CSS と違う書体（`wght` か `wdth` が 1〜1000 の外へ出る。macOS では Skia だけ）は、連続に動かさず、名前つきの実体を 1 つ選ぶ。
     段の名前を 300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ（Chrome の 442 通りの答えと同じ）
   - 座標：正規化 → `avar`（版 1）→ F2DOT14。計算は 16.16 の整数。`avar` の軸の写しは、−1→−1・0→0・1→1 の 3 つの組がなければ使わない
@@ -1125,7 +1126,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 壊れた `gvar` の字形は、差分の全部を 0 とみなす。組か差分の数の頭打ちを超えた字形は、輪郭を空にして `TooComplex` を返す。CFF2 は
     読まない
   - CoreText と違うが、差が小さいか、手元の `glyf` の可変の書体に 1 つも当たらないもの：複合の字形の点・ずらし・原点を整数に丸めること（差は
-    2/1000 em の内）・送りの小数（CoreText は丸めない）・決まった 3 つの組のない `avar`（CoreText は使う。当たるのは
+    2/1000 em の内）・送りの小数（CoreText も Chrome も丸めない。1 字 0.5 単位の内）・決まった 3 つの組のない `avar`（CoreText は使う。当たるのは
     PingFangUI だけで、輪郭が Apple の `hvgl` なのでどのみち描けない）・横と縦の境をまたぐ差分の塊（CoreText は読めない）・点の数の外の番号
     （CoreText は字形を空にする。ここは読み飛ばす）・始まりと終わりのない組の頂点が 0 でも ±1 でもないとき（CoreText は頂点を ±1 とみる）・
     頂点が全部 0 の組（CoreText は足さない。ここは重み 1 で足す）・同じ点の番号を共有する組どうし（CoreText は差分を足し合わせてから補い、
