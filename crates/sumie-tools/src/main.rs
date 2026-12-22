@@ -28,6 +28,7 @@ mod inject;
 mod json;
 mod kura_compat;
 mod latency;
+mod layout_diff;
 mod lint_probe;
 mod oracle;
 mod oracle_lock;
@@ -59,6 +60,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          乱数の GDEF・GSUB・GPOS・kern の書体で、手元の hb-shape（か harfrust）と照らす
   ot-max [--fonts system|<dir>] [--filter ファイル名の一部] [--jobs N] [--top N]
                                                                          OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
+  layout-diff [--count N] [--seed N] [--svg <file>,…] [--list N] [--keep <dir>]   種つきの乱数の文の字の位置を Chrome の DOM と照らす（M5 の単位 L。理由の分からない違いがあれば誤り）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
@@ -102,6 +104,7 @@ fn main() {
         "shape-diff" => shape_diff::run(rest),
         "ot-diff" => ot_diff::run(rest),
         "ot-max" => ot_max::run(rest),
+        "layout-diff" => layout_diff::run(rest),
         "compare" => compare::run(rest),
         "compare-sumie" => compare_sumie::run(rest),
         "css-sweep" => css_sweep::run(rest),

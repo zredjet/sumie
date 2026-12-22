@@ -1,0 +1,729 @@
+//! `layout-diff`：字の位置（M5 の単位 L。割り当て・並べ方・`text-anchor`・`textLength`）を Chrome の DOM と照らす。
+//!
+//! 種つきの乱数の文（位置の並び・入れ子・字の間・語の間・寄せ・`textLength`・変形・結合の記号・終わりの空白を混ぜる）を作り、Chrome には
+//! 書体を埋め込んだ SVG を、sumie（`fuzzing::text_cells`）には同じ中身の要素の並びを渡して、字ごとの始めと終わりを比べる。書体は
+//! `tests/fonts/` の 4 つで、1 字 1 字形（`cmap` と `hmtx`）。Chrome の側は、カーニング・合字・約物の詰めを CSS で切る。
+//! `--svg` は、書いてある SVG（`tests/svg/m5-probe/` の `b10-*`・`b11-*`）を、書体だけ替えて同じように照らす。
+//!
+//! 比べ方：DOM は、字の始めを 1/64 px の下へ、終わりを上へ丸めて返すので、同じ丸めをしてから比べる。残りの差が [`NEAR`] を超えたら、
+//! 分かっている理由（[`Reason`]）があるかを見て、なければ誤りにする。
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use resvg::usvg::roxmltree::{Document, Node};
+use sumie::fuzzing::{TextCase, TextCell, TextElement, text_cells};
+use sumie::{FontKey, FontLimits, FontSet, FontSource};
+use sumie_testkit::chacha::ChaCha;
+use sumie_testkit::png_stored::base64;
+
+use crate::chrome_dom::{DomChar, DomText, in_parallel, measure};
+use crate::corpus::{arg, check_args, num_arg, workspace_root};
+use crate::oracle::Chrome;
+
+/// 合ったとみなす差（ユーザー単位か画面の px の大きい方で、DOM の丸めを除いたもの）。
+const NEAR: f64 = 0.004;
+/// 1 つの文書に入れる文の数。
+const PER: usize = 60;
+/// 照らす書体（家の名前・ファイル）。
+const FACES: [(&str, &str); 4] = [
+    ("N", "NotoSans-Regular.ttf"),
+    ("M", "NotoMono-Regular.ttf"),
+    ("P", "MPLUS1p-Regular.ttf"),
+    ("S", "SourceSansPro-Regular.ttf"),
+];
+
+/// 要素 1 つに書いたもの。
+#[derive(Debug, Clone, Default)]
+struct Elem {
+    /// `x`・`y`・`dx`・`dy`・`rotate`
+    lists: [Vec<f64>; 5],
+    length: Option<f64>,
+    glyphs: bool,
+    size: Option<f64>,
+    letter: Option<f64>,
+    word: Option<f64>,
+    face: Option<usize>,
+    anchor: Option<u8>,
+    kids: Vec<Kid>,
+}
+
+#[derive(Debug, Clone)]
+enum Kid {
+    Text(String),
+    Elem(Box<Elem>),
+}
+
+const LISTS: [&str; 5] = ["x", "y", "dx", "dy", "rotate"];
+const ANCHORS: [&str; 3] = ["start", "middle", "end"];
+
+/// 文 1 つ。
+#[derive(Debug, Clone)]
+struct Sample {
+    name: String,
+    root: Elem,
+    matrix: [f64; 4],
+    precise: bool,
+}
+
+/// 小数 `digits` 桁までの数。
+fn number(r: &mut ChaCha, lo: f64, hi: f64) -> f64 {
+    let p = [1.0, 10.0, 100.0][r.below(3) as usize];
+    ((lo + r.unit_f64() * (hi - lo)) * p).round() / p
+}
+
+/// 混ぜる機能（文ごとに選ぶ。全部を混ぜた文だけだと、短い反例が出ない）。
+#[derive(Debug, Clone, Copy)]
+struct Mix {
+    shifts: bool,
+    turns: bool,
+    spacing: bool,
+    lengths: bool,
+    marks: bool,
+    odd: bool,
+    faces: bool,
+}
+
+fn text(r: &mut ChaCha, mix: Mix) -> String {
+    const LETTERS: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEHIMNORSTW0123456789.,";
+    let mut out = String::new();
+    if mix.marks && r.chance(1, 12) {
+        out.push('\u{323}');
+    }
+    for _ in 0..r.range(1, 8) {
+        match r.below(100) {
+            0..12 => out.push_str(if r.chance(1, 3) { "  " } else { " " }),
+            12..15 if mix.odd => out.push('\u{a0}'),
+            15..18 if mix.odd => out.push('\u{200b}'),
+            18..24 if mix.marks && out.ends_with(|c: char| c.is_ascii_alphanumeric()) => out.push('\u{323}'),
+            _ => out.push(char::from(*r.pick(LETTERS).unwrap())),
+        }
+    }
+    out
+}
+
+fn element(r: &mut ChaCha, depth: u32, mix: Mix) -> Elem {
+    let mut e = Elem::default();
+    let top = depth == 0;
+    let list = |r: &mut ChaCha, lens: &[usize], lo: f64, hi: f64| {
+        (0..*r.pick(lens).unwrap()).map(|_| number(r, lo, hi)).collect::<Vec<_>>()
+    };
+    if if top { r.chance(7, 10) } else { r.chance(1, 5) } {
+        e.lists[0] = list(r, &[1, 1, 1, 2, 4], 0.0, 900.0);
+    }
+    if if top { r.chance(8, 10) } else { r.chance(3, 20) } {
+        e.lists[1] = list(r, &[1, 1, 1, 2, 3], 20.0, 900.0);
+    }
+    if mix.shifts && r.chance(7, 20) {
+        e.lists[2] = list(r, &[1, 1, 2, 3, 6], -30.0, 40.0);
+    }
+    if mix.shifts && r.chance(1, 5) {
+        e.lists[3] = list(r, &[1, 1, 2, 3], -20.0, 20.0);
+    }
+    if mix.turns && r.chance(1, 5) {
+        let n = *r.pick(&[1, 1, 2, 3]).unwrap();
+        e.lists[4] = (0..n)
+            .map(|_| match r.below(6) {
+                0 | 1 => 0.0,
+                2 => 30.0,
+                3 => -45.0,
+                4 => 90.0,
+                _ => number(r, -180.0, 180.0),
+            })
+            .collect();
+    }
+    if mix.lengths && r.chance(7, 20) {
+        e.length = Some(match r.below(20) {
+            0 => 0.0,
+            1..8 => number(r, 1.0, 500.0),
+            _ => number(r, 50.0, 300.0),
+        });
+        e.glyphs = r.chance(1, 2);
+    }
+    if top || r.chance(1, 5) {
+        e.size = Some(number(r, 6.0, 60.0));
+    }
+    if mix.spacing && r.chance(3, 10) {
+        e.letter = Some(if r.chance(1, 2) { number(r, -30.0, 20.0) } else { number(r, 0.0, 8.0) });
+    }
+    if mix.spacing && r.chance(1, 5) {
+        e.word = Some(number(r, -20.0, 30.0));
+    }
+    if top || (mix.faces && r.chance(3, 10)) {
+        e.face = Some(r.below(3) as usize);
+    }
+    if top || r.chance(2, 5) {
+        e.anchor = Some(r.below(3) as u8);
+    }
+    let mut was_text = false;
+    for _ in 0..if depth < 3 { r.range(1, 3) } else { 1 } {
+        if depth < 3 && (was_text || r.chance(9, 20)) {
+            e.kids.push(Kid::Elem(Box::new(element(r, depth + 1, mix))));
+            was_text = false;
+        } else {
+            e.kids.push(Kid::Text(text(r, mix)));
+            was_text = true;
+        }
+    }
+    e
+}
+
+fn sample(seed: u64, no: usize) -> Sample {
+    let mut key = [0u8; 32];
+    key[..8].copy_from_slice(&seed.to_le_bytes());
+    key[8..16].copy_from_slice(&(no as u64).to_le_bytes());
+    let mut r = ChaCha::chacha8(key);
+    let r = &mut r;
+    let flag = |r: &mut ChaCha| r.chance(1, 2);
+    loop {
+        let mix = Mix {
+            shifts: flag(r),
+            turns: flag(r),
+            spacing: flag(r),
+            lengths: flag(r),
+            marks: flag(r),
+            odd: flag(r),
+            faces: flag(r),
+        };
+        let root = element(r, 0, mix);
+        let plus = |r: &mut ChaCha| ((0.2 + r.unit_f64() * 4.0) * 100.0).round() / 100.0;
+        let any = |r: &mut ChaCha| ((r.unit_f64() * 6.0 - 3.0) * 100.0).round() / 100.0;
+        let matrix = match r.below(5) {
+            0 => [1.0, 0.0, 0.0, 1.0],
+            1 => [16.0, 0.0, 0.0, 16.0],
+            2 => {
+                let v = plus(r);
+                [v, 0.0, 0.0, v]
+            }
+            3 => [plus(r), 0.0, 0.0, plus(r)],
+            _ => [any(r), any(r), any(r), any(r)],
+        };
+        let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+        let precise = r.chance(1, 8);
+        if !walk(&root).chars.is_empty() && singular.abs() > 0.01 {
+            return Sample { name: format!("種 {seed} の {no}"), root, matrix, precise };
+        }
+    }
+}
+
+/// 要素の値を決めて、空白をまとめた字の並びにしたもの。
+#[derive(Debug, Default)]
+struct Walked {
+    chars: Vec<char>,
+    /// 字の要素の番号
+    owners: Vec<u32>,
+    nodes: Vec<u32>,
+    spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone)]
+struct Span {
+    from: u32,
+    to: u32,
+    elem: Elem,
+    size: f64,
+    letter: f64,
+    word: f64,
+    face: usize,
+    anchor: u8,
+}
+
+/// 木をたどって、続く空白を 1 つにまとめ（頭と終わりは捨てる）、要素の範囲と文字の節の境を出す。
+fn walk(root: &Elem) -> Walked {
+    fn go(e: &Elem, outer: Option<usize>, w: &mut Walked) {
+        let from = w.chars.len() as u32;
+        let base = outer.map(|o| w.spans[o].clone());
+        let base = base.unwrap_or(Span {
+            from: 0,
+            to: 0,
+            elem: Elem::default(),
+            size: 16.0,
+            letter: 0.0,
+            word: 0.0,
+            face: 0,
+            anchor: 0,
+        });
+        let me = w.spans.len();
+        w.spans.push(Span {
+            from,
+            to: from,
+            elem: Elem { kids: Vec::new(), ..e.clone() },
+            size: e.size.unwrap_or(base.size),
+            letter: e.letter.unwrap_or(base.letter),
+            word: e.word.unwrap_or(base.word),
+            face: e.face.unwrap_or(base.face),
+            anchor: e.anchor.unwrap_or(base.anchor),
+        });
+        for k in &e.kids {
+            match k {
+                Kid::Elem(e) => go(e, Some(me), w),
+                Kid::Text(t) => {
+                    w.nodes.push(w.chars.len() as u32);
+                    for c in t.chars() {
+                        if c == ' ' && w.chars.last().is_none_or(|&l| l == ' ') {
+                            continue;
+                        }
+                        w.chars.push(c);
+                        w.owners.push(me as u32);
+                    }
+                }
+            }
+        }
+        w.spans[me].to = w.chars.len() as u32;
+    }
+    let mut w = Walked::default();
+    go(root, None, &mut w);
+    if w.chars.last() == Some(&' ') {
+        w.chars.pop();
+        w.owners.pop();
+    }
+    let n = w.chars.len() as u32;
+    for s in &mut w.spans {
+        (s.from, s.to) = (s.from.min(n), s.to.min(n));
+    }
+    w.nodes.retain(|&v| v < n);
+    w
+}
+
+/// 要素を SVG に書く。
+fn write_elem(e: &Elem, tag: &str, extra: &str, out: &mut String) {
+    let _ = write!(out, "<{tag}{extra}");
+    for (name, v) in LISTS.iter().zip(&e.lists) {
+        if !v.is_empty() {
+            let v: Vec<String> = v.iter().map(f64::to_string).collect();
+            let _ = write!(out, " {name}=\"{}\"", v.join(" "));
+        }
+    }
+    if let Some(v) = e.length {
+        let _ = write!(out, " textLength=\"{v}\"");
+        if e.glyphs {
+            out.push_str(" lengthAdjust=\"spacingAndGlyphs\"");
+        }
+    }
+    for (name, v) in [("font-size", e.size), ("letter-spacing", e.letter), ("word-spacing", e.word)] {
+        if let Some(v) = v {
+            let _ = write!(out, " {name}=\"{v}\"");
+        }
+    }
+    if let Some(f) = e.face {
+        let _ = write!(out, " font-family=\"{}\"", FACES[f].0);
+    }
+    if let Some(a) = e.anchor {
+        let _ = write!(out, " text-anchor=\"{}\"", ANCHORS[usize::from(a)]);
+    }
+    out.push('>');
+    for k in &e.kids {
+        match k {
+            Kid::Elem(e) => write_elem(e, "tspan", "", out),
+            Kid::Text(t) => {
+                for c in t.chars() {
+                    if c == ' ' || c.is_ascii_alphanumeric() || c == '.' || c == ',' {
+                        out.push(c);
+                    } else {
+                        let _ = write!(out, "&#x{:x};", u32::from(c));
+                    }
+                }
+            }
+        }
+    }
+    let _ = write!(out, "</{tag}>");
+}
+
+impl Sample {
+    fn svg(&self) -> String {
+        let [a, b, c, d] = self.matrix;
+        let mut out = format!("<g transform=\"matrix({a} {b} {c} {d} 0 0)\"");
+        if self.precise {
+            out.push_str(" text-rendering=\"geometricPrecision\"");
+        }
+        out.push('>');
+        let off = " style=\"font-kerning:none;font-variant-ligatures:none;text-spacing-trim:space-all\"";
+        write_elem(&self.root, "text", off, &mut out);
+        out.push_str("</g>");
+        out
+    }
+}
+
+/// 書いてある SVG の `text`（1 つ目）を読む。[`FACES`] にない書体は 1 つ目に替える。親の `g` は `matrix(…)` と `text-rendering` だけを読む
+/// （`--list` の印字をそのまま読める）。読めない書き方は誤り。
+fn read_svg(path: &Path) -> Result<Sample, String> {
+    fn elem(n: Node<'_, '_>) -> Result<Elem, String> {
+        let mut e = Elem::default();
+        let mut style: BTreeMap<String, String> =
+            n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect();
+        for d in style.remove("style").unwrap_or_default().split(';').filter(|d| !d.trim().is_empty()) {
+            let (k, v) = d.split_once(':').ok_or("style が読めない")?;
+            style.insert(k.trim().to_string(), v.trim().to_string());
+        }
+        let one = |v: &str| v.trim_end_matches("px").parse::<f64>().map_err(|_| format!("数 {v}"));
+        let size = style.get("font-size").map(|v| one(v)).transpose()?;
+        for (k, v) in &style {
+            match k.as_str() {
+                "textLength" => e.length = Some(one(v)?),
+                "lengthAdjust" => e.glyphs = v == "spacingAndGlyphs",
+                "font-size" => e.size = size,
+                // 字の間の % は文字の大きさから
+                "letter-spacing" => {
+                    e.letter = Some(match v.strip_suffix('%') {
+                        Some(p) => one(p)? / 100.0 * size.ok_or("% の相手の大きさ")?,
+                        None => one(v)?,
+                    });
+                }
+                "word-spacing" if v.ends_with('%') => return Err("語の間の %（単位 S が長さに直す）".into()),
+                "word-spacing" => e.word = Some(one(v)?),
+                "text-anchor" => e.anchor = ANCHORS.iter().position(|a| a == v).map(|a| a as u8),
+                "font-family" => e.face = Some(FACES.iter().position(|f| f.0 == v).unwrap_or(0)),
+                "font-kerning" | "font-variant-ligatures" | "text-spacing-trim" => {}
+                _ => {
+                    let list = LISTS.iter().position(|l| l == k).ok_or_else(|| format!("知らない属性 {k}"))?;
+                    e.lists[list] = v
+                        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                        .filter(|v| !v.is_empty())
+                        .map(one)
+                        .collect::<Result<_, _>>()?;
+                }
+            }
+        }
+        for k in n.children() {
+            if k.is_text() {
+                e.kids.push(Kid::Text(k.text().unwrap_or("").to_string()));
+            } else if k.is_element() {
+                e.kids.push(Kid::Elem(Box::new(elem(k)?)));
+            }
+        }
+        Ok(e)
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}：{e}"))?;
+    let doc = Document::parse(&text).map_err(|e| format!("{name}：{e}"))?;
+    let node = doc.descendants().find(|n| n.has_tag_name(("http://www.w3.org/2000/svg", "text")));
+    let node = node.ok_or("text がない")?;
+    let root = elem(node).map_err(|e| format!("{name}：{e}"))?;
+    let group = node.parent().filter(|g| g.has_tag_name(("http://www.w3.org/2000/svg", "g")));
+    let precise = group.and_then(|g| g.attribute("text-rendering")) == Some("geometricPrecision");
+    let mut matrix = [1.0, 0.0, 0.0, 1.0];
+    let written = group.and_then(|g| g.attribute("transform")).and_then(|v| v.strip_prefix("matrix("));
+    for (m, v) in matrix.iter_mut().zip(written.unwrap_or_default().split_ascii_whitespace()) {
+        *m = v.parse().map_err(|_| format!("{name}：変形の数 {v}"))?;
+    }
+    Ok(Sample { name, root, matrix, precise })
+}
+
+/// sumie の答え：まとまりごと。
+fn lay(fonts: &FontSet, s: &Sample, w: &Walked, matrix: [f64; 4]) -> Result<Vec<TextCell>, String> {
+    let spans: Vec<TextElement<'_>> = w
+        .spans
+        .iter()
+        .map(|s| TextElement {
+            chars: [s.from, s.to],
+            lists: s.elem.lists.each_ref().map(Vec::as_slice),
+            length: s.elem.length.unwrap_or(0.0),
+            stretch: s.elem.glyphs,
+            anchor: s.anchor,
+            face: s.face,
+            size: s.size,
+            letter: s.letter,
+            word: s.word,
+        })
+        .collect();
+    let case = TextCase {
+        chars: &w.chars,
+        owners: &w.owners,
+        nodes: &w.nodes,
+        spans: &spans,
+        linear: matrix,
+        precise: s.precise,
+    };
+    let mut out = Vec::new();
+    text_cells(fonts, &case, &mut |c| out.push(c)).map_err(|e| format!("{e:?}"))?;
+    Ok(out)
+}
+
+/// 分かっている、合わない理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    /// Chrome は変形の数を単精度で 1 桁ずつ読むので、f32 の終わりの桁が違い、0.01 px の切り捨ての境をまたぐ
+    Matrix,
+    /// かけらの幅が 1/64 px の境のすぐ近くで、Chrome の送りの足し方の誤差で切り上げが 1 目盛りずれる
+    Edge,
+    /// 節の境をまたぐまとまりの残りが前にあると、Chrome は `dx`・`dy`・`rotate` の切れ目を、残りの数だけ後ろの字にずらす。残りが 1 つなら幅の切り上げが
+    /// 1 回増えるだけで、2 つ以上なら、書いた値がずれた先の字へ動く
+    Shifted,
+    /// 1 文だけの文書で測れば合う：Chrome は、同じ文書のほかの文が作った、ごく近い大きさの書体を使い回す
+    Neighbor,
+}
+
+/// Chrome の変形の数の読み方に合う丸め（単精度で 1 桁ずつ）。
+fn chrome_number(v: f64) -> f64 {
+    let text = v.abs().to_string();
+    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
+    let digit = |c: char| c.to_digit(10).unwrap_or(0) as f32;
+    let whole = whole.chars().fold(0.0f32, |x, c| x * 10.0 + digit(c));
+    let (mut sum, mut unit) = (0.0f32, 1.0f32);
+    for c in part.chars() {
+        unit *= 0.1;
+        sum += digit(c) * unit;
+    }
+    f64::from(whole + sum).copysign(v)
+}
+
+/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。
+fn gap(c: &TextCell, first: bool, d: &DomChar) -> f64 {
+    let s = c.scale;
+    let floor = |v: f64| (f64::from((v * s) as f32) * 64.0).floor() / 64.0 / s;
+    let ceil = |v: f64| (f64::from((v * s) as f32) * 64.0).ceil() / 64.0 / s;
+    let (a, b) = match (c.to < c.from, c.piece_chars) {
+        (false, _) => (c.from, c.to),
+        // 負の幅：1 字だけのかけらは点、2 字以上は左右を入れ替える
+        (true, 1) => (c.from, c.from),
+        (true, _) => (c.to, c.from),
+    };
+    let (from, to) = (floor(a), if a == b { floor(a) } else { ceil(b) });
+    let (cos, sin) = (c.rotate.to_radians().cos(), c.rotate.to_radians().sin());
+    let point = |u: f64| [c.origin[0] + c.stretch * u * cos, c.origin[1] + u * sin];
+    let tick = 1.0 / 64.0 / s;
+    let slack = [if first { 0.0 } else { c.stretch * tick }, if first { 0.0 } else { tick }];
+    let (p, q) = (point(from), point(to));
+    [
+        ((p[0] - d.start[0]).abs() - slack[0]).max(0.0),
+        ((p[1] - d.start[1]).abs() - slack[1]).max(0.0),
+        ((q[0] - d.end[0]).abs() - c.stretch * tick).max(0.0),
+        ((q[1] - d.end[1]).abs() - tick).max(0.0),
+    ]
+    .into_iter()
+    .fold(0.0, |m, v| if v.is_nan() { f64::INFINITY } else { m.max(v) })
+}
+
+/// 文 1 つの、いちばん大きい差と、その字。
+fn worst(cells: &[TextCell], w: &Walked, d: &DomText) -> (f64, usize) {
+    let units: usize = w.chars.iter().map(|c| c.len_utf16()).sum();
+    if units != d.chars.len() {
+        return (f64::INFINITY, 0);
+    }
+    let mut out = (0.0, 0);
+    let mut unit = 0;
+    for (i, c) in w.chars.iter().enumerate() {
+        let found = cells.iter().find(|x| x.chars[0] as usize <= i && i < x.chars[1] as usize);
+        let v = found.map_or(f64::INFINITY, |x| gap(x, x.head && x.chars[0] as usize == i, &d.chars[unit]));
+        if v > out.0 {
+            out = (v, i);
+        }
+        unit += c.len_utf16();
+    }
+    out
+}
+
+/// かけらの幅が、1/64 px の境のすぐ近くか。Chrome の送りは 1/65536 px 刻みらしく（字ごとに 1/1024 目盛りまで小さい）、足すときに単精度の
+/// 誤差も付く。
+fn on_edge(cells: &[TextCell]) -> bool {
+    let mut glyphs = 0.0;
+    cells.iter().any(|c| {
+        glyphs += 1.0;
+        let ticks = c.to * c.scale * 64.0;
+        let near = c.last && ticks != 0.0 && (ticks - ticks.round()).abs() < 8e-3 + glyphs / 1024.0;
+        if c.last {
+            glyphs = 0.0;
+        }
+        near
+    })
+}
+
+/// 文 1 つの答え合わせ。
+enum Verdict {
+    /// 合った（いちばん大きい差と、外接の箱）
+    Near(f64, Sides),
+    Known(Reason),
+    /// 差と、その字の番号
+    Bad(f64, usize),
+}
+
+/// 送りの箱の左右と、Chrome の外接の箱の左右の比べ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sides {
+    /// 回転がある（箱に高さがいる）か、幅のあるかけらがない
+    Skipped,
+    Same,
+    /// Chrome の箱の方が広い。Chrome の箱は送りの箱と字の形の和なので、`f`・`j`・記号・負の間の文でふつうに起きる（和を取るのは木の仕事）
+    Wider,
+    /// 送りの箱が Chrome の箱からはみ出した（その量）
+    Outside(f64),
+}
+
+/// いちばん大きい横の伸び（1 以上）。
+fn widest(cells: &[TextCell]) -> f64 {
+    cells.iter().map(|c| c.stretch).fold(1.0, f64::max)
+}
+
+fn sides(cells: &[TextCell], d: &DomText) -> Sides {
+    if cells.iter().any(|c| c.rotate != 0.0) {
+        return Sides::Skipped;
+    }
+    let boxes = cells.iter().filter(|c| c.head && c.width > 0.0);
+    let ends = boxes.map(|c| (c.origin[0], c.origin[0] + c.stretch * c.width));
+    let Some((from, to)) = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return Sides::Skipped };
+    let (left, right) = (d.bbox[0] - from, to - d.bbox[0] - d.bbox[2]);
+    // 端のかけらの幅が 1/64 px の境にあれば、1 目盛りは違ってよい
+    let tick = if on_edge(cells) { widest(cells) / 64.0 / cells[0].scale } else { 0.0 };
+    if left.max(right) >= NEAR + tick {
+        Sides::Outside(left.max(right))
+    } else if left.min(right) <= -NEAR {
+        Sides::Wider
+    } else {
+        Sides::Same
+    }
+}
+
+fn judge(fonts: &FontSet, s: &Sample, d: &DomText) -> Result<Verdict, String> {
+    let w = walk(&s.root);
+    let cells = lay(fonts, s, &w, s.matrix)?;
+    let (v, at) = worst(&cells, &w, d);
+    // Chrome の位置は単精度なので（400 px で 3e-5）、`textLength` で伸ばすと、その倍率だけ誤差も広がる
+    let near = NEAR.max(widest(&cells) * 2.5e-4);
+    if v < near {
+        return Ok(Verdict::Near(v, sides(&cells, d)));
+    }
+    let read = lay(fonts, s, &w, s.matrix.map(chrome_number))?;
+    if worst(&read, &w, d).0 < near {
+        return Ok(Verdict::Known(Reason::Matrix));
+    }
+    // 1 目盛りずつのずれより大きければ、別の理由がある
+    let pieces = cells.iter().filter(|c| c.last).count() as f64;
+    let ticks = v < 2.0 * pieces * widest(&cells) / 64.0 / cells[0].scale + NEAR;
+    let tails = cells.iter().filter(|c| c.tail).count();
+    Ok(if ticks && (on_edge(&cells) || on_edge(&read)) {
+        Verdict::Known(Reason::Edge)
+    } else if tails > 1 || (ticks && tails > 0) {
+        Verdict::Known(Reason::Shifted)
+    } else {
+        Verdict::Bad(v, at)
+    })
+}
+
+/// 文を `per` 個ずつ 1 つの文書に入れて、Chrome で測る。
+fn measure_all(
+    chrome: &Chrome,
+    samples: &[&Sample],
+    per: usize,
+    style: &str,
+    dir: &Path,
+) -> Result<Vec<DomText>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (i, c) in samples.chunks(per).enumerate() {
+        let body: String = c.iter().map(|s| s.svg()).collect();
+        let doc = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2000\" height=\"2000\"><style>{style}</style>{body}</svg>"
+        );
+        let f = dir.join(format!("{i:03}.svg"));
+        std::fs::write(&f, doc).map_err(|e| e.to_string())?;
+        files.push(f);
+    }
+    let work = std::env::temp_dir().join(format!("sumie-layout-chrome-{}", std::process::id()));
+    let found = in_parallel(files.len(), &work, |i, work| measure(chrome, &files[i], &[], work));
+    let _ = std::fs::remove_dir_all(&work);
+    let mut texts = Vec::new();
+    for d in found? {
+        if let Some(f) = d.faces.iter().find(|f| f.1 != "loaded" && f.1 != "unloaded") {
+            return Err(format!("書体 {} が {}", f.0, f.1));
+        }
+        texts.extend(d.texts);
+    }
+    if texts.len() != samples.len() {
+        return Err(format!("文 {} に、測れた text が {}", samples.len(), texts.len()));
+    }
+    Ok(texts)
+}
+
+/// `layout-diff [--count N] [--seed N] [--svg <file>,…] [--list N] [--keep <dir>]`
+pub fn run(args: &[String]) -> Result<(), String> {
+    check_args(args, &["--count", "--seed", "--svg", "--list", "--keep"], &[], 0)?;
+    let (count, seed) = (num_arg::<usize>(args, "--count", 1200)?, num_arg::<u64>(args, "--seed", 1)?);
+    let list = num_arg::<usize>(args, "--list", 10)?;
+    let dir = workspace_root().join("tests/fonts/resvg");
+    let mut style = String::new();
+    let mut sources = Vec::new();
+    for (i, (family, file)) in FACES.iter().enumerate() {
+        let bytes = std::fs::read(dir.join(file)).map_err(|e| format!("{file}：{e}"))?;
+        let _ = write!(style, "@font-face{{font-family:{family};src:url(data:font/ttf;base64,{})}}", base64(&bytes));
+        sources.push(FontSource { key: FontKey([i as u8; 32]), data: Arc::new(bytes) });
+    }
+    let fonts = FontSet::new(&sources, &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    let mut samples = Vec::new();
+    match arg(args, "--svg") {
+        Some(files) => {
+            for f in files.split(',') {
+                match read_svg(Path::new(f)) {
+                    Ok(s) => samples.push(s),
+                    Err(e) => println!("飛ばした {e}"),
+                }
+            }
+        }
+        None => samples.extend((0..count).map(|no| sample(seed, no))),
+    }
+    let work = std::env::temp_dir().join(format!("sumie-layout-{}", std::process::id()));
+    let put = arg(args, "--keep").map_or_else(|| work.join("docs"), PathBuf::from);
+    let chrome = Chrome::find()?;
+    let all: Vec<&Sample> = samples.iter().collect();
+    let texts = measure_all(&chrome, &all, PER, &style, &put)?;
+    let mut known: BTreeMap<Reason, usize> = BTreeMap::new();
+    let (mut near, mut bad) = (0.0f64, Vec::new());
+    let (mut same, mut wider, mut outside) = (0usize, 0usize, 0usize);
+    for (s, d) in samples.iter().zip(&texts) {
+        match judge(&fonts, s, d)? {
+            Verdict::Near(v, b) => {
+                near = near.max(v);
+                match b {
+                    Sides::Skipped => {}
+                    Sides::Same => same += 1,
+                    Sides::Wider => wider += 1,
+                    Sides::Outside(by) => {
+                        outside += 1;
+                        println!("-- {}：箱が {by:.4} はみ出す\n   {}", s.name, s.svg());
+                    }
+                }
+            }
+            Verdict::Known(r) => *known.entry(r).or_default() += 1,
+            Verdict::Bad(..) => bad.push(s),
+        }
+    }
+    // 合わない文は、1 文だけの文書で測り直す
+    let alone = measure_all(&chrome, &bad, 1, &style, &work.join("alone"))?;
+    let _ = std::fs::remove_dir_all(&work);
+    let mut left = Vec::new();
+    for (s, d) in bad.into_iter().zip(&alone) {
+        match judge(&fonts, s, d)? {
+            Verdict::Near(..) => *known.entry(Reason::Neighbor).or_default() += 1,
+            Verdict::Known(r) => *known.entry(r).or_default() += 1,
+            Verdict::Bad(v, at) => left.push((s, d, v, at)),
+        }
+    }
+    left.sort_by_key(|b| b.0.svg().len());
+    println!(
+        "文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・合わない {}。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
+        samples.len(),
+        samples.iter().map(|s| walk(&s.root).chars.len()).sum::<usize>(),
+        samples.len() - known.values().sum::<usize>() - left.len(),
+        left.len()
+    );
+    for (s, d, v, at) in left.iter().take(list) {
+        let w = walk(&s.root);
+        println!("-- {}：差 {v:.4}、{at} 番目の字 {:?}\n   {}", s.name, w.chars.get(*at), s.svg());
+        for c in lay(&fonts, s, &w, s.matrix)? {
+            let end = c.origin[0] + c.stretch * c.to * c.rotate.to_radians().cos();
+            let start = c.origin[0] + c.stretch * c.from * c.rotate.to_radians().cos();
+            print!(" {start:.3}..{end:.3}@{:.3}", c.origin[1]);
+        }
+        println!();
+        for c in &d.chars {
+            print!(" {:.3}..{:.3}@{:.3}", c.start[0], c.end[0], c.start[1]);
+        }
+        println!();
+    }
+    if left.is_empty() && outside == 0 {
+        Ok(())
+    } else {
+        Err(format!("理由の分からない違いが {} 文、箱のはみ出しが {outside} 文", left.len()))
+    }
+}
