@@ -36,19 +36,19 @@ Cargo.toml                 # workspace。[workspace.lints]（受け継ぐのは 
 rust-toolchain.toml        # ツールチェーンの固定
 crates/sumie/              # ライブラリ（本番の依存は libm だけ）。段ごとのモジュールは docs/architecture.md §2
 crates/sumie/clippy.toml   # 決定性と安全の厳しい規則（disallowed-methods・disallowed-types・disallowed-macros）。ライブラリだけ
-crates/sumie-testkit/      # 試験の共通の道具（自前の ChaCha8・種つきの変異・確保を数える確保器の包み）
+crates/sumie-testkit/      # 試験の共通の道具（自前の ChaCha8・種つきの変異・確保を数える確保器の包み・書体の組み立て器）
 crates/sumie/tests/        # 結合テスト（rules.rs：src の走査、golden.rs、region.rs、stack.rs、limits.rs、alloc.rs …）
 crates/sumie/goldens/      # render-v<N>.jsonl（凍結した版は追記だけ）
 crates/sumie-tools/        # 照合（resvg・Chrome）・計測・重い入力の生成・Unicode の表の生成（本番に入らない）
 fuzz/                      # cargo-fuzz（独立の workspace）
 tests/svg/                 # 自作の試験の SVG
-tests/fonts/               # 試験用のフォント（写しを許すライセンスのものだけ。出どころの一覧つき。M5 で作る）
+tests/fonts/               # 試験用のフォント（写しを許すライセンスのものだけ。出どころとライセンスは README.md）
 corpus/                    # 照合の集まり（取り込んだ試験の SVG と実例の SVG。出どころ・版・ライセンスの写しつき。ADR-21・ADR-59）
 scripts/                   # verify.sh・clippy.sh・check-deps.sh・check-goldens-append-only.sh・fuzz-seeds.sh・lint-probe/
 docs/                      # 正本の文書
 ```
 
-（M0 で作った。`tests/fonts/` は M5 から。ほかに `.github/workflows/ci.yml`、git の外の `local/`（W3C の試験・重い入力・照合の結果）。`scripts/lint-probe/` は禁じる口の試しのクレート）
+（ほかに `.github/workflows/ci.yml`、git の外の `local/`（W3C の試験・重い入力・照合の結果）。`scripts/lint-probe/` は禁じる口の試しのクレート）
 
 ## コマンド
 
@@ -110,7 +110,7 @@ docs/                      # 正本の文書
 - 再帰しない（`tests/rules.rs` が自分の名前を呼ぶ関数を拾う走査と、レビューの観点で見張る）。木のたどり・CSS のセレクタの照合・参照の展開・フィルタの連鎖・CFF の副手続き・複合の glyf は、明示の
   積み上げで書く
 - 確保は `mem` モジュールの口だけ（中で `try_reserve_exact`。捨てるときに `Budget` へ返す。段の結果は `Frozen` に移す）。
-  `Vec::with_capacity`・`push` での伸長・`collect`・`to_vec`・`Clone::clone`（すべて。`Arc` の共有は `mem::share`）・
+  `Vec::with_capacity`・`push` での伸長・`collect`・`to_vec`・`Clone::clone`（すべて。`Arc` の共有は `mem::FrozenShares`）・
   `Extend::extend`・`extend_from_slice`・`resize`・`String::from`・`Vec::from`・`to_string`・`Box::new`・`Arc::new` などを `mem`
   の外で使わない。`MVec`・`Frozen` に入れる型は `#[repr(C)]` か基本の型だけ。段に入る前に「見積もり ≤ 上限」を確かめ、
   `Budget` の上限は見積もりの値にする。漏れは確保を数える確保器の試験で見つける。見積もりは実際に確保する大きさ・回る数に
