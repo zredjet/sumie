@@ -165,6 +165,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let added = arg(args, "--add").unwrap_or("").split(',').filter(|p| !p.is_empty()).map(PathBuf::from);
     let sources = font_files(&dirs).into_iter().chain(added).map(|p| load(&p)).collect::<Result<Vec<_>, _>>()?;
     let set = FontSet::new(&sources, &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    if set.faces().is_empty() {
+        return Err("読める書体が 1 つもない".into());
+    }
     let mut names = vec![String::from("?"); set.faces().len()];
     font_names(&set, &mut |kind, name, face| {
         if kind == 2 {
