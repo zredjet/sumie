@@ -321,3 +321,20 @@ fn growing_is_linear() {
         assert!(c < a * 9, "{back} {keep}：{a} {c}");
     }
 }
+
+/// 1 つを、作った字形の並びに替える。頭打ちに当たれば何も書かない。
+#[test]
+fn expanding_makes_each_glyph() {
+    let b = budget();
+    let mut g = filled(&b, 3, 5);
+    g.keep(1).unwrap();
+    assert!(g.expand(3, |k| glyph(100 + k as u16, 7)).unwrap());
+    assert_eq!((g.behind(0).unwrap().id.0, g.rest(), g.written()), (102, 1, 4));
+    g.behind_mut(1).unwrap().cluster = 9;
+    assert!(g.behind_mut(4).is_none());
+    assert!(!g.expand(2, |_| glyph(0, 0)).unwrap() && g.capped());
+    g.rewind().unwrap();
+    assert_eq!(ids(&g), [(10, 0), (100, 7), (101, 9), (102, 7), (12, 2)]);
+    let mut none = filled(&b, 0, 5);
+    assert!(!none.expand(2, |_| glyph(0, 0)).unwrap() && !none.capped());
+}

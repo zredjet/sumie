@@ -1,0 +1,161 @@
+//! OpenType の組版の試験の道具と、段をまたぐ試験。手作りの表の書体で組み、手で求めた字形・まとまり・位置と照らす。表と型ごとの試験は、
+//! それぞれのモジュールの隣にある。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+
+use sumie_testkit::font_gen::ot::{
+    Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value, lettered,
+};
+
+use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
+use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
+
+/// 字形 1〜8 の字。字形 9 から後ろは、置き換えた先だけに出る。送りは 500＋3×番号。
+pub(super) const CHARS: [char; 9] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"'];
+pub(super) const TEST: [u8; 4] = *b"test";
+
+/// 求め（書かない所は、文字の種類・言語の名前なし・`test` を 1）。
+#[derive(Clone, Copy)]
+pub(super) struct Try<'a> {
+    pub(super) scripts: &'a [[u8; 4]],
+    pub(super) langs: &'a [[u8; 4]],
+    pub(super) features: &'a [([u8; 4], u32, u32, bool)],
+    pub(super) ranges: &'a [([u8; 4], u32, u32, u32)],
+    pub(super) coords: &'a [i16],
+}
+
+pub(super) const PLAIN: Try<'static> =
+    Try { scripts: &[], langs: &[], features: &[(TEST, 1, 0, false)], ranges: &[], coords: &[] };
+
+pub(super) fn shape(spec: &Spec, text: &str, by: Try<'_>) -> (Vec<ShapedGlyph>, OtOutcome) {
+    let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let Try { scripts, langs, features, ranges, coords } = by;
+    let mut out = Vec::new();
+    let seen = ot_shape(&set, 0, &OtInput { text, scripts, langs, features, ranges, coords }, &Never, &mut |g| {
+        out.push(g);
+    });
+    assert_eq!((seen.check, seen.limited, seen.cancelled), (Check::Ok, false, false));
+    assert_eq!(seen.glyphs, out.len());
+    (out, seen)
+}
+
+/// 「番号.まとまり」の並び。
+pub(super) fn glyphs_by(spec: &Spec, text: &str, by: Try<'_>) -> String {
+    let one = |g: &ShapedGlyph| format!("{}.{}", g.glyph, g.cluster);
+    shape(spec, text, by).0.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn glyphs(spec: &Spec, text: &str) -> String {
+    glyphs_by(spec, text, PLAIN)
+}
+
+/// 「番号+送り@ずれ」の並び（ずれが 0 なら書かない）。
+pub(super) fn places_by(spec: &Spec, text: &str, by: Try<'_>) -> String {
+    let one = |g: &ShapedGlyph| match g.offset {
+        [0, 0] => format!("{}+{}", g.glyph, g.advance[0]),
+        [x, y] => format!("{}+{}@{x},{y}", g.glyph, g.advance[0]),
+    };
+    shape(spec, text, by).0.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn places(spec: &Spec, text: &str) -> String {
+    places_by(spec, text, PLAIN)
+}
+
+/// `test` の feature が `on` の lookup を当てる表。
+pub(super) fn layout(on: &[u16], lookups: Vec<Lookup>) -> Option<LayoutSpec> {
+    Some(LayoutSpec::simple(&[(TEST, on.to_vec())], lookups))
+}
+
+pub(super) fn gsub(on: &[u16], lookups: Vec<Lookup>) -> Spec {
+    Spec { gsub: layout(on, lookups), ..Spec::default() }
+}
+
+pub(super) fn gpos(on: &[u16], lookups: Vec<Lookup>) -> Spec {
+    Spec { gpos: layout(on, lookups), ..Spec::default() }
+}
+
+/// 字形の分類（1 基本・2 合字・3 記号）。
+pub(super) fn classes(list: &[(u16, u16)]) -> Option<GdefSpec> {
+    Some(GdefSpec { classes: Some(Classes::of(list)), ..GdefSpec::default() })
+}
+
+pub(super) fn single(map: &[(u16, u16)]) -> Lookup {
+    Lookup::new(1, vec![Sub::Single(map.to_vec())])
+}
+
+pub(super) fn point(x: i16, y: i16) -> Option<Anchor> {
+    Some(Anchor::new(x, y))
+}
+
+/// 表のない書体は、字のまま。
+#[test]
+fn a_font_without_tables_is_left_alone() {
+    assert_eq!(glyphs(&Spec::default(), "abc"), "1.0 2.1 3.2");
+    assert_eq!(places(&Spec::default(), "ab"), "1+503 2+506");
+    assert_eq!(places(&Spec::default(), ""), "");
+}
+
+/// lookup は、feature の順でなく、段・番号の順に当てる。
+#[test]
+fn lookups_go_in_the_order_of_stages_and_numbers() {
+    let lookups = vec![single(&[(1, 10), (11, 13)]), single(&[(1, 11), (10, 12)])];
+    let features = [(*b"aaaa", vec![1]), (*b"bbbb", vec![0])];
+    let spec = Spec { gsub: Some(LayoutSpec::simple(&features, lookups)), ..Spec::default() };
+    let by =
+        |a, b| glyphs_by(&spec, "a", Try { features: &[(*b"aaaa", 1, a, false), (*b"bbbb", 1, b, false)], ..PLAIN });
+    // 同じ段なら番号の順：1 → 10 → 12
+    assert_eq!(by(0, 0), "12.0");
+    // `aaaa` が先の段なら：1 → 11 → 13
+    assert_eq!(by(0, 1), "13.0");
+    assert_eq!(by(1, 0), "12.0");
+}
+
+/// 引用符を記号に分類する GDEF は使わない（使うと送りが 0 になる）。
+#[test]
+fn a_gdef_that_calls_the_quote_a_mark_is_not_used() {
+    let bad = Spec { gdef: classes(&[(3, 3), (9, 3)]), ..Spec::default() };
+    assert_eq!(places(&bad, "a\"c"), "1+503 9+527 3+509");
+    // 引用符が基本の字形なら、記号の送りは 0 になる（位置の表がないので、その分だけ左へずれる）
+    let good = Spec { gdef: classes(&[(3, 3), (9, 1)]), ..Spec::default() };
+    assert_eq!(places(&good, "a\"c"), "1+503 9+527 3+0@-509,0");
+}
+
+/// 記号の送りは、GPOS があれば 0 にするだけ、なければ左へもずらす。交わる向きの `kern` は、位置を決める表に数える。
+#[test]
+fn marks_lose_their_advance() {
+    let gdef = classes(&[(3, 3)]);
+    let nothing = Spec { gdef: gdef.clone(), ..Spec::default() };
+    assert_eq!(places(&nothing, "ac"), "1+503 3+0@-509,0");
+    let with = Spec { gpos: layout(&[], vec![]), ..nothing.clone() };
+    assert_eq!(places(&with, "ac"), "1+503 3+0");
+    let kern = |flags| Spec { kern: vec![(flags, KernPairs::Sorted(vec![(7, 8, 1)]))], ..nothing.clone() };
+    assert_eq!(places(&kern(1), "ac"), "1+503 3+0@-509,0");
+    assert_eq!(places(&kern(5), "ac"), "1+503 3+0");
+}
+
+/// 置き換えで記号になった字形は、記号として置く（分類は、置き換えたあとの字形で決まる）。
+#[test]
+fn classes_follow_the_replaced_glyph() {
+    let spec = Spec {
+        gdef: classes(&[(1, 1), (12, 3)]),
+        gsub: layout(&[0], vec![single(&[(2, 12)])]),
+        gpos: layout(
+            &[0],
+            vec![Lookup::new(
+                1,
+                vec![Sub::Value(Cover::of(&[12]), 1, Value { nums: [7, 0, 0, 0], ..Value::default() })],
+            )],
+        ),
+        ..Spec::default()
+    };
+    assert_eq!(places(&spec, "ab"), "1+503 12+0@7,0");
+}

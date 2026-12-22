@@ -81,3 +81,6 @@ impl<'a> Layout<'a> {
         g.flags = gdef::with_class(g.flags, class);
     }
 }
+
+#[cfg(test)]
+mod tests;

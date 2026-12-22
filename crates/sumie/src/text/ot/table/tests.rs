@@ -1,1 +1,83 @@
-//! まだ
+//! 共有の表の形の試験：カバレッジと分類の定義は、2 つの形とも手本（一覧の線形の探し）と照らす。壊れた表は「ない」。
+#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used)]
+
+use sumie_testkit::chacha::ChaCha;
+use sumie_testkit::font_gen::ot::{Classes, Cover, LayoutSpec, Lookup as LookupSpec, Node, Sub};
+
+use super::*;
+
+/// 乱数の一覧で、カバレッジの番号と分類が手本と同じ。
+#[test]
+fn coverage_and_classes_match_a_plain_search() {
+    let mut r = ChaCha::from_u64(1);
+    for _ in 0..300 {
+        let mut glyphs: Vec<u16> = (0..r.below(12)).map(|_| u16::try_from(r.below(30)).unwrap() + 65_505).collect();
+        glyphs.sort_unstable();
+        glyphs.dedup();
+        let list: Vec<(u16, u16)> = glyphs.iter().map(|&g| (g, u16::try_from(r.below(3)).unwrap())).collect();
+        for ranges in [false, true] {
+            let cover = Cover { glyphs: glyphs.clone(), ranges }.build();
+            let classes = Classes { list: list.clone(), ranges }.build();
+            for g in 65_500..=u16::MAX {
+                let at = glyphs.iter().position(|&x| x == g).map(|i| u16::try_from(i).unwrap());
+                assert_eq!(cover_index(&cover, GlyphId(g)), at);
+                assert_eq!(glyph_class(&classes, GlyphId(g)), list.iter().find(|x| x.0 == g).map_or(0, |x| x.1));
+            }
+        }
+    }
+}
+
+/// 途中で切れた表・知らない形・並びの崩れた表でも、答えが 1 つに決まる。
+#[test]
+fn broken_tables_have_no_glyphs() {
+    for ranges in [false, true] {
+        let cover = Cover { glyphs: vec![2, 3, 4, 9], ranges }.build();
+        let whole: Vec<_> = (0..12).map(|g| cover_index(&cover, GlyphId(g))).collect();
+        for n in 0..cover.len() {
+            let cut = cover.get(..n).unwrap();
+            for (g, full) in (0u16..12).zip(&whole) {
+                let found = cover_index(cut, GlyphId(g));
+                assert!(found.is_none() || found == *full);
+            }
+        }
+    }
+    assert_eq!(cover_index(&[0, 3, 0, 1, 0, 2], GlyphId(2)), None);
+    assert_eq!(glyph_class(&[0, 3, 0, 1, 0, 2, 0, 1], GlyphId(1)), 0);
+    // 番号があふれる範囲
+    let overflow = [0, 2, 0, 1, 0, 0, 0xff, 0xff, 0xff, 0xf0];
+    assert_eq!(cover_index(&overflow, GlyphId(15)), Some(u16::MAX));
+    assert_eq!(cover_index(&overflow, GlyphId(16)), None);
+}
+
+/// 位置の先に置いた lookup は、どの中身も同じ型でなければ、違う中身だけを飛ばす。
+#[test]
+fn extension_lookups_carry_one_kind() {
+    let subs = vec![Sub::Shift(Cover::of(&[1]), 1), Sub::Shift(Cover::of(&[2]), 1)];
+    let lookup = LookupSpec { extended: true, flag: 8, filter: Some(3), ..LookupSpec::new(1, subs) };
+    let d = LayoutSpec::simple(&[], vec![lookup]).build(false);
+    let table = LayoutTable::read(&d).unwrap();
+    let l = table.lookup(0, 7).unwrap();
+    assert_eq!((l.kind, l.len(), l.props), (1, 2, LookupProps { flag: 0x18, filter: Some(3) }));
+    assert!(l.sub(0).is_some() && l.sub(1).is_some() && l.sub(2).is_none());
+    assert!(table.lookup(1, 7).is_none());
+    // 外の型の番号が違えば、知らない型の lookup
+    assert_eq!(table.lookup(0, 9).unwrap().kind, 7);
+    let part = |kind| Some(Node::new().u16(1).u16(kind).link32(Some(vec![0; 4])).build());
+    let mixed = Node::new().u16(7).u16(0).u16(3).link(part(1)).link(part(4)).link(part(1)).build();
+    let list = Node::new().u16(1).link(Some(mixed)).build();
+    let d = Node::new().u16(1).u16(0).link(None).link(None).link(Some(list)).build();
+    let l = LayoutTable::read(&d).unwrap().lookup(0, 7).unwrap();
+    assert_eq!((l.kind, [0, 1, 2].map(|i| l.sub(i).is_some())), (1, [true, false, true]));
+}
+
+/// 大きい方の版が 1 の表だけを読む。
+#[test]
+fn only_major_version_one() {
+    let d = LayoutSpec::simple(&[], vec![]).build(false);
+    assert!(LayoutTable::read(&d).is_some());
+    let mut other = d.clone();
+    *other.get_mut(1).unwrap() = 2;
+    assert!(
+        LayoutTable::read(&other).is_none() && LayoutTable::read(&[]).is_none() && LayoutTable::read(&[0]).is_none()
+    );
+}

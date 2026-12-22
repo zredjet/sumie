@@ -1,1 +1,73 @@
-//! まだ
+//! 字形の分類と、飛ばす旗の試験（lookup での効き方は `gsub` の隣）。
+#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used)]
+
+use sumie_testkit::font_gen::ot::{Classes, Cover, GdefSpec};
+
+use super::*;
+
+fn glyph(id: u16, flags: u16) -> Glyph {
+    Glyph { flags, ..Glyph::new(GlyphId(id), 0) }
+}
+
+/// 分類の旗は 1 つだけ立つ。知らない分類・書いていない字形は 0。
+#[test]
+fn class_flags() {
+    let d = GdefSpec { classes: Some(Classes::of(&[(1, 1), (2, 2), (3, 3), (4, 4), (5, 9)])), ..GdefSpec::default() }
+        .build();
+    let g = Gdef::read(&d);
+    assert!(g.has_classes());
+    assert_eq!([1, 2, 3, 4, 5, 6].map(|i| g.class_flag(GlyphId(i))), [BASE, LIGATURE, MARK, 0, 0, 0]);
+    assert!(!Gdef::default().has_classes());
+    assert_eq!(with_class(MARK | LIGATED, BASE), BASE | LIGATED);
+}
+
+/// 置き換えた字形の分類：GDEF の分類、なければ推し量った分類、それもなければもとの分類。見えない字の旗は外れる。
+#[test]
+fn replaced_glyphs_are_classed_again() {
+    let d = GdefSpec { classes: Some(Classes::of(&[(7, 3)])), ..GdefSpec::default() }.build();
+    let old = BASE | MULTIPLIED | crate::text::buffer::IGNORABLE;
+    assert_eq!(reclassed(&Gdef::read(&d), old, GlyphId(7), LIGATURE), MARK | MULTIPLIED);
+    assert_eq!(reclassed(&Gdef::read(&d), old, GlyphId(8), LIGATURE), MULTIPLIED);
+    assert_eq!(reclassed(&Gdef::default(), old, GlyphId(7), LIGATURE), LIGATURE | MULTIPLIED);
+    assert_eq!(reclassed(&Gdef::default(), old, GlyphId(7), 0), BASE | MULTIPLIED);
+}
+
+/// 記号の分類と組は、記号の字形だけに効く。組の旗があれば、分類の桁は見ない。
+#[test]
+fn filters_only_touch_marks() {
+    let d = GdefSpec {
+        mark_classes: Some(Classes::of(&[(1, 1), (2, 2)])),
+        mark_sets: Some(vec![Cover::of(&[1])]),
+        ..GdefSpec::default()
+    }
+    .build();
+    let gdef = Gdef::read(&d);
+    let skips = |flag, filter, g| gdef.skips(LookupProps { flag, filter }, &g);
+    let by = |flag, filter| [1, 2, 3].map(|i| skips(flag, filter, glyph(i, MARK)));
+    assert_eq!(by(0, None), [false; 3]);
+    assert_eq!(by(0x100, None), [false, true, true]);
+    assert_eq!(by(0x10, Some(0)), [false, true, true]);
+    assert_eq!(by(0x210, Some(0)), [false, true, true]);
+    assert_eq!(by(0x10, Some(1)), [true; 3]);
+    assert_eq!(by(8, None), [true; 3]);
+    assert!(
+        !skips(0x118, Some(1), glyph(2, BASE)) && skips(2, None, glyph(2, BASE)) && skips(4, None, glyph(2, LIGATURE))
+    );
+}
+
+/// 途中で切れた表でも読める所だけを読む。
+#[test]
+fn broken_tables_read_what_is_there() {
+    let d = GdefSpec {
+        classes: Some(Classes::of(&[(1, 3)])),
+        mark_classes: Some(Classes::of(&[(1, 1)])),
+        mark_sets: Some(vec![Cover::of(&[1])]),
+        ..GdefSpec::default()
+    }
+    .build();
+    for n in 0..d.len() {
+        let g = Gdef::read(d.get(..n).unwrap());
+        assert!(g.class_flag(GlyphId(1)) == MARK || g.class_flag(GlyphId(1)) == 0);
+        let _ = g.skips(LookupProps { flag: 0x110, filter: Some(0) }, &glyph(1, MARK));
+    }
+}

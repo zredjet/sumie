@@ -50,3 +50,11 @@ fn extremes_do_not_overflow() {
     assert!(s.take(&b, 1).unwrap());
     assert!(matches!(s.take(&b, 1), Err(Error::Limit(l)) if l.resource == Resource::Work));
 }
+
+/// 決まった持ち分は、字の数に依らない。
+#[test]
+fn fixed_quota_is_exact() {
+    let mut s = Steps::fixed(10);
+    assert!(s.take_remembered(7) && s.left() == 3);
+    assert!(!s.take_remembered(4) && s.exhausted());
+}
