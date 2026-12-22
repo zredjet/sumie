@@ -196,13 +196,20 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
 
 ## M5　フォントの読み取りと文字の組版
 
-- [ ] 始める前に、resvg 0.48.1 が可変フォントの軸（`wght`・`wdth`）を動かすかを確かめ、decisions.md に追記する（ADR-14 (4)）
+新しいモジュールだけの単位は、M4 の残りと並べて先に始める。`style`・`doc`・`tree`・`plan` に触る単位は、M4 の E2 が m0 に
+入ったあと（例外：足場の、`Resources` の移しと `GenericFamilies` の型の変更の 2 コミットと、共有のファイルの目印。ADR-219 (2)）。
+
+- [x] 始める前に、resvg 0.48.1 が可変フォントの軸（`wght`・`wdth`）を動かすかを確かめ、decisions.md に追記する（ADR-14 (4)。
+  resvg も Chrome も動かす。ADR-219）
 - [ ] sfnt・cmap（形式 0・4・6・12・13・14）・hmtx・name・OS/2・post・glyf・loca・CFF
 - [ ] OpenType の組版：GDEF・GSUB・GPOS・OpenType の `kern`
 - [ ] AAT の組版（ラテン文字・和文の分）：`morx` の非文脈・合字・文脈の副表・`kerx`（`ankr`）・Apple の形の `kern`・`trak`。
   状態機械の歩数の上限（ADR-29）
-- [ ] `white-space` のまとめの新しい値（`collapse`・`preserve nowrap` など）と、`unicode-bidi` の `-webkit-` の別名の描き方
-  （M2 は壊れた値・受けるだけ。ADR-107 (5)）
+- [ ] 可変フォント（`wght`・`wdth`・`slnt`・`ital`・`opsz`・`font-variation-settings`。CFF2 は v1 の外。ADR-219 (1)）
+- [ ] 太字・斜体・small-caps の合成（ADR-219 (7)）
+- [ ] 字形の位置の寄せと曲線の粗さ（macOS の Chrome と同じ。ADR-219 (9)）
+- [ ] `white-space` のまとめの新しい値（`collapse`・`preserve nowrap` など。M2 は壊れた値。ADR-107 (5)）
+- [ ] M6 の機能（`textPath`・双方向・縦書きなど）を含む文字は `NotYet` で断る（ADR-219 (13)(c)）
 - [ ] 字形ごとの上限と組版の上限（版に入る定数）。字形ごとの上限を超えた字形・壊れた字形は輪郭を空にして警告、組版の上限を
   超えたらそれ以上当てはめずに続ける（ADR-34）
 - [ ] 試験用の AAT のフォントを作る（`gen-fonts`：写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。
@@ -210,15 +217,18 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
 - [ ] `FontSet`（`Arc` で共有するバイト列・索引・`FontLimits` と中止・選び方・総称の書体・代わりの並び・輪郭の表のない書体を
   数えない）・`FontKey`・報告
 - [ ] 組版（addressable character への位置の割り当て・塊・`text-anchor`・spacing・`textLength`・組版の方式の選び方（OpenType・
-  AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（`FontSet` の索引の組版の係数）
+  AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（木を作る前に、実際に組んで
+  数える。ADR-219 (13)(a)）
 - [ ] 和文の横書きとラテン系（FR-TX-09・10）
 - [ ] 縦書き（`writing-mode` の vertical-*・sideways-*・tb・tb-rl）の rect・image の論理の大きさ（inline-size が高さになる組）を
   描く（M3 では `NotYet(WritingMode)`。単位 B の 2 回目のレビュー）
 - [ ] Unicode の表の生成（`gen-unicode`）
 - [ ] ファズの対象：フォントの各表・CFF・`morx`・`kerx`・組版
 
-**完了条件**：文字の集まりで基準を満たす（試験用のフォント（AAT のものを含む）と、手元の macOS のシステムのフォントの両方。
-AAT だけの Times・Helvetica・Apple Chancery のカーニング、Courier などの `morx` の合字、SF・New York の `trak` を含む）／Kura の文字の
+**完了条件**：文字の集まりで基準（ADR-219 (11)）を満たす（試験用のフォントと、手元の macOS のシステムのフォントの両方。
+AAT だけの Times・Helvetica・Apple Chancery のカーニング、Courier などの `morx` の合字、SF の `trak` を含む）／New York の `trak` は、照らせる
+Chrome の絵がないので `hb-shape` と照らす（ADR-219 (12)）／AAT の試験用のフォントは harfrust と resvg で照らす（Chrome は
+ウェブの書体の AAT の表を読まない。ADR-219 (13)(e)）／Kura の文字の
 攻撃の例（6,000 字の塊・100 字の text × 400・1,000 字の text を use で 400 回・1 字の tspan × 1,000・1,000 字の text を
 pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内で描くか断る／壊れたフォントで panic しない／フォントのファズを各 1 時間
 
@@ -236,7 +246,7 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 - [ ] 双方向（UAX #9）・ヘブライ文字・アラビア文字の接続（ADR-14 (2)）。OpenType の書体と、AAT の書体（GeezaPro・Raanana
   など。`morx` の並べ替え・挿入の副表を足す。ADR-29）の両方
 - [ ] 縦書き（重ければ v1.x へ回すことを相談する。ADR-14 (3)）
-- [ ] 可変フォント（M5 の前の確かめで入れると決めたときだけ。ADR-14 (4)）
+- [ ] `unicode-bidi` の `-webkit-` の別名の描き方（M2 は受けるだけ。ADR-107 (5)・ADR-219 (13)(f)）
 
 **完了条件**：文字の集まりの残りで基準を満たす（GeezaPro のアラビア文字の接続を含む）／Kura の textPath の攻撃の例（拡大 10¹⁸・
 区間 2 万に 5,000 字・相対の命令の積み重ね）を見積もりの内で描くか断る（時間 ≤ 手間 × 2 ns）／Kura の互換の例 S6（区切りの
