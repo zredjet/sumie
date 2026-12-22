@@ -128,6 +128,15 @@ pub fn glyf_seeds() -> Vec<(&'static str, Vec<u8>)> {
         composite(none, &[Part::at(0, 1, 0)]),
         composite(none, &[Part::at(1, 0, 0), Part::at(0, 1, 0)]),
     ];
+    // 点のない輪郭ばかりの字形：合わせてちょうど 65,536 本と、65,537 本
+    let empties = |n: usize| -> Vec<&[Pt]> { std::iter::once(SQUARE).chain(vec![&[][..]; n - 1]).collect() };
+    let hollow = [
+        simple(&empties(32_767)),
+        simple(&[SQUARE, SQUARE]),
+        composite(none, &[Part::at(0, 1, 0), Part::at(0, 2, 0), Part::at(1, 3, 0)]),
+        composite(none, &[Part::at(0, 1, 0), Part::at(0, 2, 0), Part::at(1, 3, 0), Part::at(4, 0, 0)]),
+        simple(&[SQUARE]),
+    ];
     let mut lies = straight(&shapes[..4]).with_glyf(&shapes[..4], true);
     if let Some((_, loca)) = lies.tables.iter_mut().find(|t| &t.0 == b"loca") {
         // 逆順・表の外・切れた終わり
@@ -145,6 +154,7 @@ pub fn glyf_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("many-parts", straight(&many).with_glyf(&many, true).build()),
         ("too-many-parts", straight(&too_many).with_glyf(&too_many, true).build()),
         ("full", straight(&full).with_glyf(&full, true).build()),
+        ("hollow", straight(&hollow).with_glyf(&hollow, true).build()),
         ("lies", lies.build()),
         (
             "collection",
@@ -327,6 +337,21 @@ pub fn cff_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("matrix-rounded", font(2048, &with(["0.00048828125", "0", "0", "4.8828E-4", "0", "0"]))),
         ("matrix-skew", font(1000, &with(skew))),
         ("matrix-zero", font(1000, &with(["0"; 6]))),
+        // 桁の多い実数（std の読みの遅い道に入る）
+        (
+            "matrix-long",
+            font(
+                1000,
+                &with([
+                    "0.000499999999999999999999999999999999999999999999999999999999",
+                    "0",
+                    "0",
+                    "6.0900646260688080112993392582881547470041048195480943608E-4",
+                    "0",
+                    "0",
+                ]),
+            ),
+        ),
         ("matrix-huge", font(1000, &with(["1E300", "0", "0", "1E300", "0", "0"]))),
         ("kind-1", font(1000, &Cff { kind: Some(1), ..Cff::new(PROGRAMS) })),
         ("kind-2", font(1000, &Cff { kind: Some(2), ..Cff::new(&PROGRAMS[..4]) })),

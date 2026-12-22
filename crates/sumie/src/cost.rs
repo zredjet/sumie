@@ -448,6 +448,8 @@ pub(crate) const INDEX_STEP: u64 = 8;
 pub(crate) const GLYPH: u64 = 64;
 pub(crate) const GLYPH_POINT: u64 = 4;
 pub(crate) const CFF_STEP: u64 = 8;
+/// DICT の長い実数 1 つを数にする手間（桁の多い数は、std の読みの遅い道に入る）。
+pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
 

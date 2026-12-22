@@ -6,7 +6,8 @@
 //!   合成は壊れ扱い
 //! - 仕様に決めのないものの決め（版に入る）：
 //!   - `random` は、いつも 1/2
-//!   - `endchar` か `return` のないまま終わる並びは、そこで終わる（CoreText・skrifa と同じ）。いちばん外の `return` も終わり
+//!   - `endchar` のないまま終わる並びは、そこで終わる。いちばん外の `return` も終わり（CoreText は、この字形を空にする）。`return` の
+//!     ない副手続きは、呼び手に戻る（CoreText は、字形をそこで終える）。どちらも本物の書体では見ていない
 //!   - 引数の数が合わない・決まっていない命令・0 で割る・負の平方根・置き場の外は、壊れている（輪郭を空にする）。hint の命令の
 //!     余りの引数は捨てる。`put` していない所の `get` は 0
 //!   - 行列（FontMatrix）は [`font_matrix`]
@@ -16,7 +17,7 @@
 
 use super::GlyphId;
 use super::basic::Face;
-use super::bytes::{cut, i16_at, i32_at, tail, u16_at};
+use super::bytes::{clipped, cut, i16_at, i32_at, tail, u16_at};
 use super::outline::State;
 use super::sfnt::Table;
 use crate::budget::Budget;
@@ -62,6 +63,26 @@ impl Steps<'_, '_> {
         self.budget.spend(cost::CFF_STEP)?;
         self.left = self.left.checked_sub(1).ok_or(Stop::State(State::TooComplex))?;
         Ok(())
+    }
+
+    /// DICT の引数の値。読めない実数は壊れている。
+    fn number(&self, v: Arg<'_>) -> Result<f64, Stop> {
+        match v {
+            Arg::Whole(v) => Ok(v.into()),
+            Arg::Real(digits) => {
+                // 19 字までは f64 への読みが速い道で終わる。長いものは、作り方しだいで 1 つ 10 µs かかる
+                let n = digits.len().saturating_mul(2);
+                self.budget.spend(if n <= 20 { cost::number(n as u64) } else { cost::CFF_LONG_REAL })?;
+                real(digits).ok_or(BROKEN)
+            }
+        }
+    }
+
+    /// 位置か長さ。書いていない・負の数・大きすぎる数・端数のある数なら 0（ない）になる。
+    fn place(&self, v: Option<Arg<'_>>) -> Result<usize, Stop> {
+        let Some(v) = v else { return Ok(0) };
+        let v = self.number(v)?;
+        Ok(if v >= 0.0 && v <= f64::from(i32::MAX) && v.fract() == 0.0 { v as usize } else { 0 })
     }
 }
 
@@ -122,6 +143,14 @@ impl<'a> Index<'a> {
     }
 }
 
+/// DICT の引数 1 つ。実数は、使うものだけを、並びを読み終えてから数にする（[`Steps::number`]）。
+#[derive(Debug, Clone, Copy)]
+enum Arg<'a> {
+    Whole(i32),
+    /// 半バイトずつの 10 進の字（終わりの印のある所まで）
+    Real(&'a [u8]),
+}
+
 /// DICT から読む値。
 #[derive(Debug, Clone, Copy, Default)]
 struct Dict {
@@ -138,10 +167,11 @@ struct Dict {
 }
 
 impl Dict {
-    /// DICT を読む。使う値だけを取り、ほかは飛ばす。
+    /// DICT を読む。使う値だけを取り、ほかは飛ばす。同じ命令が 2 度あれば、後のもの。
     fn read(steps: &mut Steps<'_, '_>, d: &[u8]) -> Result<Dict, Stop> {
-        let mut out = Dict::default();
-        let (mut args, mut n) = ([0f64; MAX_STACK], 0usize);
+        let (mut charset, mut char_strings, mut subrs, mut kind) = (None, None, None, None);
+        let (mut fd_array, mut fd_select, mut private, mut matrix, mut cid) = (None, None, None, None, false);
+        let (mut args, mut n) = ([Arg::Whole(0); MAX_STACK], 0usize);
         let mut at = 0usize;
         while let Some(&b) = d.get(at) {
             steps.step()?;
@@ -156,19 +186,37 @@ impl Dict {
                     } else {
                         u16::from(b)
                     };
-                    out.set(op, args);
+                    let last = args.last().copied();
+                    match op {
+                        15 => charset = last,
+                        17 => char_strings = last,
+                        18 => {
+                            private = match args {
+                                [.., size, at] => Some((*size, *at)),
+                                _ => None,
+                            }
+                        }
+                        19 => subrs = last,
+                        CHARSTRING_TYPE => kind = last,
+                        FONT_MATRIX => matrix = <[Arg<'_>; 6]>::try_from(args).ok(),
+                        ROS => cid = true,
+                        FD_ARRAY => fd_array = last,
+                        FD_SELECT => fd_select = last,
+                        _ => {}
+                    }
                     n = 0;
                     continue;
                 }
-                28 => (i16_at(d, at).map(f64::from), 2),
-                29 => (i32_at(d, at).map(f64::from), 4),
-                30 => match real(tail(d, at).unwrap_or(&[])) {
-                    Some((v, size)) => (Some(v), size),
-                    None => (None, 0),
-                },
+                28 => (i16_at(d, at).map(|v| Arg::Whole(v.into())), 2),
+                29 => (i32_at(d, at).map(Arg::Whole), 4),
+                30 => {
+                    let digits = real_digits(tail(d, at).unwrap_or(&[])).ok_or(BROKEN)?;
+                    steps.budget.spend(cost::scan(digits.len() as u64))?;
+                    (Some(Arg::Real(digits)), digits.len())
+                }
                 32..=254 => {
                     let (v, size) = small_number(b, d.get(at).copied()).ok_or(BROKEN)?;
-                    (Some(f64::from(v)), size)
+                    (Some(Arg::Whole(v.into())), size)
                 }
                 _ => (None, 0),
             };
@@ -176,33 +224,33 @@ impl Dict {
             n = n.saturating_add(1);
             at = at.saturating_add(size);
         }
-        Ok(out)
-    }
-
-    /// 命令 `op` の値を入れる。位置は、負の数・大きすぎる数・端数のある数なら 0（ない）になる。
-    fn set(&mut self, op: u16, args: &[f64]) {
-        let last = args.last().copied();
-        let place = |v: Option<f64>| match v {
-            Some(v) if v >= 0.0 && v <= f64::from(i32::MAX) && v.fract() == 0.0 => v as usize,
-            _ => 0,
-        };
-        match op {
-            15 => self.charset = place(last),
-            17 => self.char_strings = place(last),
-            18 => {
-                self.private = match args {
-                    [.., size, at] => Some((place(Some(*size)), place(Some(*at)))),
-                    _ => None,
-                }
-            }
-            19 => self.subrs = place(last),
-            CHARSTRING_TYPE => self.kind = last,
-            FONT_MATRIX => self.matrix = args.try_into().ok(),
-            ROS => self.cid = true,
-            FD_ARRAY => self.fd_array = place(last),
-            FD_SELECT => self.fd_select = place(last),
-            _ => {}
-        }
+        Ok(Dict {
+            charset: steps.place(charset)?,
+            char_strings: steps.place(char_strings)?,
+            private: match private {
+                Some((size, at)) => Some((steps.place(Some(size))?, steps.place(Some(at))?)),
+                None => None,
+            },
+            subrs: steps.place(subrs)?,
+            matrix: match matrix {
+                Some([a, b, c, d, e, f]) => Some([
+                    steps.number(a)?,
+                    steps.number(b)?,
+                    steps.number(c)?,
+                    steps.number(d)?,
+                    steps.number(e)?,
+                    steps.number(f)?,
+                ]),
+                None => None,
+            },
+            fd_array: steps.place(fd_array)?,
+            fd_select: steps.place(fd_select)?,
+            cid,
+            kind: match kind {
+                Some(v) => Some(steps.number(v)?),
+                None => None,
+            },
+        })
     }
 }
 
@@ -226,50 +274,55 @@ fn small_number(b: u8, next: Option<u8>) -> Option<(i16, usize)> {
     }
 }
 
-/// DICT の実数（半バイトずつの 10 進の字）と、そのバイト数。64 字を超えるもの・読めないもの・有限でないものは `None`。
-fn real(d: &[u8]) -> Option<(f64, usize)> {
-    let mut text = [0u8; 64];
+/// DICT の実数の、半バイトの字の数の頭打ち。超える実数のある DICT は壊れている。
+const MAX_DIGITS: usize = 64;
+
+/// 実数の、終わりの印（半バイトの 15）のある所までのバイト列。
+fn real_digits(d: &[u8]) -> Option<&[u8]> {
+    let near = clipped(d, 0, MAX_DIGITS / 2 + 1);
+    let last = near.iter().position(|&b| b >> 4 == 15 || b & 15 == 15)?;
+    let digits = near.get(..=last)?;
+    // 65 字目が字で、終わりの印がその後ろなら長すぎる
+    (last < MAX_DIGITS / 2 || digits.last()? >> 4 == 15).then_some(digits)
+}
+
+/// 実数の値。読めないもの・有限でないものは `None`。
+fn real(digits: &[u8]) -> Option<f64> {
+    // 1 字が 2 バイト（E-）になっても収まる
+    let mut text = [0u8; 2 * MAX_DIGITS];
     let mut n = 0usize;
-    let mut put = |c: u8| {
-        *text.get_mut(n)? = c;
-        n = n.saturating_add(1);
-        Some(())
-    };
-    let mut size = 0usize;
-    'bytes: loop {
-        let &b = d.get(size)?;
-        size = size.saturating_add(1);
-        for half in [b >> 4, b & 15] {
-            match half {
-                0..=9 => put(b'0'.saturating_add(half))?,
-                10 => put(b'.')?,
-                11 => put(b'E')?,
-                12 => {
-                    put(b'E')?;
-                    put(b'-')?;
-                }
-                14 => put(b'-')?,
-                15 => break 'bytes,
-                _ => return None,
-            }
+    for half in digits.iter().flat_map(|&b| [b >> 4, b & 15]).take_while(|&half| half != 15) {
+        let c: &[u8] = match half {
+            0..=9 => &[b'0'.saturating_add(half)],
+            10 => b".",
+            11 => b"E",
+            12 => b"E-",
+            14 => b"-",
+            _ => return None,
+        };
+        for &c in c {
+            *text.get_mut(n)? = c;
+            n = n.saturating_add(1);
         }
     }
     let v: f64 = core::str::from_utf8(text.get(..n)?).ok()?.parse().ok()?;
-    v.is_finite().then_some((v, size))
+    v.is_finite().then_some(v)
 }
 
 /// 書体の単位から 1 em の座標への変形。`None` なら 1/upem 倍。
 ///
 /// 書体の単位は `head` の upem で決まり、行列はふつう 1/upem の丸めた書き方なので、次の行列は「1/upem」と読む：
-/// - どちらの DICT にも書いていない・仕様の既定（0.001）とちょうど同じ
+/// - どちらの DICT にも書いていない
 /// - 1/upem との違いが 2⁻¹⁰ の内（丸めた書き方。整数の座標を整数のまま保つ）
 /// - 値が有限でない・つぶれる（行列式が 0）・大きさか平行移動が 1/upem・1 em から 256 倍より離れている（ありえない行列）
 ///
-/// ほかは書いてあるとおりに掛ける（平行移動は 1 em の単位）。CID の書体は、FD の行列のあとに上の DICT の行列を掛ける（書いてある方
-/// だけでよい）。
+/// ほかは書いてあるとおりに掛ける（平行移動は 1 em の単位）。仕様の既定（0.001 倍）とちょうど同じ行列は、upem が 1000 でない書体に
+/// 書いてあっても 1/upem 倍とみなす。CID の書体は、FD の行列のあとに上の DICT の行列を掛ける（書いてある方だけでよい）。
 fn font_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: u16) -> Option<Transform> {
+    let upem = f64::from(upem);
     let of = |m: [f64; 6]| {
-        let [a, b, c, d, e, f] = m;
+        let [a, b, c, d, e, f] =
+            if m == [0.001, 0.0, 0.0, 0.001, 0.0, 0.0] { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m };
         Transform { a, b, c, d, e, f }
     };
     let m = match (top.map(of), part.map(of)) {
@@ -277,13 +330,12 @@ fn font_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: u16) -> Opti
         (Some(m), None) | (None, Some(m)) => m,
         (Some(top), Some(part)) => top.then(&part),
     };
-    let upem = f64::from(upem);
     let linear = [m.a, m.b, m.c, m.d].map(|v| (v * upem).abs());
     let size = linear.iter().fold(0.0, |s, &v| math::max(s, v));
     let moved = math::max(m.e.abs(), m.f.abs());
     let near = |v: f64| (v * upem - 1.0).abs() <= 1.0 / 1024.0;
     let straight = m.b == 0.0 && m.c == 0.0 && m.e == 0.0 && m.f == 0.0;
-    let plain = straight && ((near(m.a) && near(m.d)) || (m.a == 0.001 && m.d == 0.001));
+    let plain = straight && near(m.a) && near(m.d);
     let odd = !m.finite() || m.det() == 0.0 || !(1.0 / 256.0..=256.0).contains(&size) || moved > 256.0;
     (!plain && !odd).then_some(m)
 }

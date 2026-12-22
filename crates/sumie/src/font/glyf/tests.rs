@@ -146,6 +146,11 @@ fn limits() {
     // 入れ子の中も合わせて数える
     assert_eq!(with(&[many(1022), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, GlyphState::Read);
     assert_eq!(with(&[many(1023), composite([0; 4], &[P::at(3, 0, 0), P::at(0, 0, 0)])], 4).0, GlyphState::TooComplex);
+    // 点のない輪郭も、輪郭の数に入れる
+    let hollow = simple(&[&[SQUARE][..], &vec![&[][..]; 32_766]].concat());
+    let twice = |more: P| [hollow.clone(), composite([0; 4], &[P::at(3, 0, 0), P::at(3, 0, 0), P::at(2, 0, 0), more])];
+    assert_eq!(with(&twice(P::at(2, 0, 0)), 4).0, GlyphState::Read);
+    assert_eq!(with(&[&twice(P::at(5, 0, 0))[..], &[simple(&[SQUARE, SQUARE])]].concat(), 4).0, GlyphState::TooComplex);
     // 自分を部品にする字形
     assert_eq!(parts(&[P::at(3, 0, 0)]).0, GlyphState::TooComplex);
 }

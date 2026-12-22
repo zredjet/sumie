@@ -7,8 +7,8 @@
 //! - 部品のずらしは変形を掛けない。SCALED_COMPONENT_OFFSET があり UNSCALED_COMPONENT_OFFSET がないときだけ、変形を掛ける
 //! - 点どうしの合わせは、親がそこまでに置いた点と、変形した部品の点の番号で合わせる（点が 1 つの輪郭も数える。仮の点は数えない）
 //! - hinting の命令・ROUND_XY_TO_GRID・重なりの印は読み飛ばす（ADR-14）
-//! - 壊れている：表が途中で切れた・輪郭の終わりの番号が戻る・`loca` が逆順・字形や点の番号が外。上限：点の合計
-//!   [`MAX_POINTS`]・入れ子 [`MAX_NESTING`]・部品の合計 [`MAX_PARTS`]（自分を部品にする字形は、入れ子の上限で止まる）
+//! - 壊れている：表が途中で切れた・輪郭の終わりの番号が戻る・`loca` が逆順・字形や点の番号が外。上限：点の合計と
+//!   輪郭の合計 [`MAX_POINTS`]・入れ子 [`MAX_NESTING`]・部品の合計 [`MAX_PARTS`]（自分を部品にする字形は、入れ子の上限で止まる）
 
 use super::GlyphId;
 use super::basic::Face;
@@ -223,6 +223,10 @@ const ZERO: Point = Point::new(0.0, 0.0);
 
 /// 単純な字形の点（`d` は頭の後ろから）を `s` に足す。
 fn read_points(budget: &Budget<'_>, s: &mut Scratch<'_>, d: &[u8], contours: usize) -> Result<State, Error> {
+    // 点のない輪郭も作れるので、輪郭の数も同じ頭打ちで切る（点のある輪郭は、点より多くならない）
+    if s.contours.len().saturating_add(contours) > MAX_POINTS {
+        return Ok(State::TooComplex);
+    }
     let ends = Records::new(d, 0, contours, 2);
     let mut n = 0usize;
     for k in 0..contours {

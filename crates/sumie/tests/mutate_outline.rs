@@ -107,7 +107,7 @@ fn outlines_have_the_pinned_bits() {
     };
     let fonts = digest(&mut font_files().iter().map(|p| std::fs::read(p).unwrap()));
     let seeds = digest(&mut glyf_seeds().into_iter().chain(cff_seeds()).map(|s| s.1));
-    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 5d34bdfa6bda5fda");
+    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 dcacc7b950fa85a7");
 }
 
 fn seeds_of(target: &str) -> Vec<(String, Vec<u8>)> {
@@ -159,6 +159,7 @@ fn seeds_reach_every_path() {
         ("many-parts", (1, 4, 1, 0)),
         ("too-many-parts", (1, 4, 1, 1)),
         ("full", (1, 5, 1, 1)),
+        ("hollow", (1, 6, 1, 1)),
         ("lies", (1, 5, 2, 0)),
         ("collection", (2, 38, 8, 1)),
         ("programs", (1, 70, 24, 2)),
@@ -179,6 +180,7 @@ fn seeds_reach_every_path() {
         ("matrix-rounded", (1, 3, 1, 0)),
         ("matrix-skew", (1, 3, 1, 0)),
         ("matrix-zero", (1, 3, 1, 0)),
+        ("matrix-long", (1, 3, 1, 0)),
         ("matrix-huge", (1, 3, 1, 0)),
         ("kind-1", (0, 0, 0, 0)),
         ("kind-2", (1, 5, 1, 0)),
@@ -235,7 +237,7 @@ fn mutated(rng: &mut ChaCha, seed: &[u8], tags: &[&[u8; 4]]) -> Vec<u8> {
 fn mutate(target: &str, n: usize, seed: u64, tags: &[&[u8; 4]]) {
     let seeds = seeds_of(target);
     // 1 件が重い種（上限まで回る）は、回数を減らす
-    let heavy = ["full", "long", "calls", "doubling", "many-parts", "too-many-parts"];
+    let heavy = ["full", "long", "calls", "doubling", "many-parts", "too-many-parts", "hollow"];
     let (heavy, light): (Vec<_>, Vec<_>) = seeds.iter().partition(|s| heavy.contains(&s.0.as_str()));
     let mut rng = ChaCha::from_u64(seed);
     let (mut read, mut broken, mut complex) = (0usize, 0usize, 0usize);

@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::geom::{self, PathRef, PathWriter, Point, Rect};
 use crate::mem::MVec;
 
-/// 1 つの字形の点の数の頭打ち（複合は部品の点の合計。版に入る定数。実物の最大は 4,970）。
+/// 1 つの字形の点の数と、輪郭の数の頭打ち（複合は部品の合計。版に入る定数。実物の最大は点 4,970・輪郭 258）。
 pub(crate) const MAX_POINTS: usize = 1 << 16;
 
 /// 字形を読んだ答え。

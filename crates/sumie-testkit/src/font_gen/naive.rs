@@ -125,7 +125,7 @@ pub fn outline(file: &[u8], face: u32, glyph: u16) -> Answer {
     let answer = match (font.table(b"glyf"), font.table(b"loca"), font.table(b"CFF ")) {
         (Some(glyf), Some(loca), _) => {
             let long = head(b"head", 50) != Some(0);
-            TrueType { font, glyf, loca, long, glyphs, points: 0, parts: 0 }.path(glyph, upem as f64)
+            TrueType { font, glyf, loca, long, glyphs, points: 0, parts: 0, contours: 0 }.path(glyph, upem as f64)
         }
         (_, _, Some(cff)) => match Compact::open(font, cff) {
             Ok(mut c) => c.path(glyph, upem as f64),
@@ -153,6 +153,7 @@ struct TrueType<'a> {
     /// ここまでに読んだ点と部品の数
     points: usize,
     parts: usize,
+    contours: usize,
 }
 
 impl TrueType<'_> {
@@ -208,6 +209,10 @@ impl TrueType<'_> {
     fn simple(&mut self, d: Span, contours: usize) -> Read<Vec<Vec<Dot>>> {
         let f = self.font;
         let num = |at: usize, n: usize| f.num(d, at, n).ok_or(Broken);
+        self.contours += contours;
+        if self.contours > MAX_POINTS {
+            return Err(Broken);
+        }
         let ends = (0..contours).map(|k| num(10 + 2 * k, 2).map(|e| e + 1)).collect::<Read<Vec<_>>>()?;
         if ends.windows(2).any(|w| w[0] > w[1]) {
             return Err(Broken);
@@ -443,7 +448,8 @@ impl<'a> Compact<'a> {
     fn dict(&mut self, s: Span) -> Read<Dict> {
         let d = self.bytes(s);
         let mut out = Vec::new();
-        let mut args: Vec<f64> = Vec::new();
+        // 実数は字のまま持ち、使うものだけを終わりに数にする
+        let mut args: Vec<Result<i64, String>> = Vec::new();
         let mut k = 0;
         let byte = |k: usize| d.get(k).copied().map(usize::from).ok_or(Broken);
         while k < d.len() {
@@ -459,14 +465,15 @@ impl<'a> Compact<'a> {
                 }
                 28 => {
                     k += 2;
-                    signed(byte(k - 2)? << 8 | byte(k - 1)?, 16) as f64
+                    Ok(signed(byte(k - 2)? << 8 | byte(k - 1)?, 16))
                 }
                 29 => {
                     k += 4;
-                    signed((0..4).try_fold(0, |v, i| Ok(v << 8 | byte(k - 4 + i)?))?, 32) as f64
+                    Ok(signed((0..4).try_fold(0, |v, i| Ok(v << 8 | byte(k - 4 + i)?))?, 32))
                 }
                 30 => {
                     let mut text = String::new();
+                    let mut halves = 0;
                     'read: loop {
                         let b = byte(k)?;
                         k += 1;
@@ -478,17 +485,20 @@ impl<'a> Compact<'a> {
                                 12 => "E-",
                                 14 => "-",
                                 15 => break 'read,
-                                _ => return Err(Broken),
+                                _ => "?",
                             };
+                            halves += 1;
+                            if halves > 64 {
+                                return Err(Broken);
+                            }
                         }
                     }
-                    let v = if text.len() > 64 { None } else { text.parse::<f64>().ok() };
-                    v.filter(|v| v.is_finite()).ok_or(Broken)?
+                    Err(text)
                 }
-                32..=254 => short(b, || {
+                32..=254 => Ok(short(b, || {
                     k += 1;
                     byte(k - 1)
-                })? as f64,
+                })?),
                 _ => return Err(Broken),
             };
             args.push(v);
@@ -496,7 +506,32 @@ impl<'a> Compact<'a> {
                 return Err(Broken);
             }
         }
-        Ok(out)
+        // 使う命令ごとの、いちばん後のものだけ：（命令, 使う引数の数）
+        let used = [
+            (15, 1),
+            (17, 1),
+            (18, 2),
+            (19, 1),
+            (256 + 6, 1),
+            (256 + 7, 6),
+            (256 + 30, 0),
+            (256 + 36, 1),
+            (256 + 37, 1),
+        ];
+        let mut kept = Vec::new();
+        for (op, n) in used {
+            let Some((_, args)) = out.iter().rev().find(|e: &&(usize, Vec<Result<i64, String>>)| e.0 == op) else {
+                continue;
+            };
+            // 行列は、ちょうど 6 つのときだけ
+            let args = if args.len() < n || (n == 6 && args.len() != 6) { &[] } else { &args[args.len() - n..] };
+            let number = |v: &Result<i64, String>| match v {
+                Ok(v) => Ok(*v as f64),
+                Err(text) => text.parse().ok().filter(|v: &f64| v.is_finite()).ok_or(Broken),
+            };
+            kept.push((op, args.iter().map(number).collect::<Read<Vec<f64>>>()?));
+        }
+        Ok(kept)
     }
 
     /// 副手続きの並びの位置（なければ 0）。
@@ -748,7 +783,11 @@ fn place(d: &Dict, op: usize) -> usize {
 
 /// 1/upem と読む行列なら `None`。
 fn em_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: f64) -> Option<[f64; 6]> {
-    let m = match (top, part) {
+    // 既定とちょうど同じものは、1/upem と書いてあるのと同じ
+    let of = |m: [f64; 6]| {
+        if m == [0.001, 0.0, 0.0, 0.001, 0.0, 0.0] { [1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0] } else { m }
+    };
+    let m = match (top.map(of), part.map(of)) {
         (None, m) | (m, None) => m?,
         // 先に part、あとに top
         (Some(t), Some(p)) => [
@@ -762,7 +801,7 @@ fn em_matrix(top: Option<[f64; 6]>, part: Option<[f64; 6]>, upem: f64) -> Option
     };
     let near = |v: f64| (v * upem - 1.0).abs() <= 1.0 / 1024.0;
     let straight = [m[1], m[2], m[4], m[5]] == [0.0; 4];
-    if straight && (near(m[0]) && near(m[3]) || [m[0], m[3]] == [0.001; 2]) {
+    if straight && near(m[0]) && near(m[3]) {
         return None;
     }
     let size = m[..4].iter().map(|v| (v * upem).abs()).fold(0.0, f64::max);

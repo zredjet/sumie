@@ -1,4 +1,5 @@
-//! `CFF ` と Type 2 の命令の並びの試験。値は、手で求めたものと、同じ書体を CoreText に描かせたもの（違うものはそう書く）。
+//! `CFF ` と Type 2 の命令の並びの試験。値は、仕様の文から手で求めたもの。同じ書体を CoreText に描かせて、
+//! 違うと分かっているものは、そう書く。
 
 #![allow(
     clippy::disallowed_macros,
@@ -111,10 +112,13 @@ fn calls_and_ends() {
     }
     ok("-107 callsubr 5 hlineto endchar 6 vlineto", &format!("{body} L 405 600 Z"));
     ok("-107 callgsubr 4 vlineto endchar", "M 1 2 L 4 2 L 4 6 Z");
+    // いちばん外の return（CoreText は、字形を空にする）
     ok("1 2 rmoveto 3 hlineto return 4 vlineto endchar", "M 1 2 L 4 2 Z");
     broken("-103 callsubr endchar");
     broken("-108 callsubr endchar");
     broken("callsubr endchar");
+    // return のない副手続きから戻ったあとも続く（CoreText は、副手続きの終わりで字形を終える）
+    ok("-106 callsubr 5 hlineto endchar", &format!("{body} L 405 600 Z"));
     // 自分を呼ぶ
     assert_eq!(run("-104 callsubr endchar"), (GlyphState::TooComplex, String::new()));
     // 副手続きの番号の偏り：1,240 個から 1,131
@@ -124,6 +128,13 @@ fn calls_and_ends() {
     font.parts[0].subrs[1239] = charstring("4 5 rmoveto 6 hlineto return");
     assert_eq!(read(&font, 1000, 0), (GlyphState::Read, "M 1 2 L 4 2 Z".into()));
     assert_eq!(read(&font, 1000, 1), (GlyphState::Read, "M 4 5 L 10 5 Z".into()));
+    // 33,900 個から 32,768（33,899 個までは 1,131）
+    for (count, first) in [(1239, -107), (33_899, -1131), (33_900, -32_768)] {
+        let mut font = Font::new(&[&format!("{first} callsubr endchar")]);
+        font.parts[0].subrs = vec![charstring("return"); count];
+        font.parts[0].subrs[0] = charstring("1 2 rmoveto 3 hlineto return");
+        assert_eq!(read(&font, 1000, 0), (GlyphState::Read, "M 1 2 L 4 2 Z".into()), "{count}");
+    }
 }
 
 /// 幅・移動・hint。何も描かない移動は残らず、移動なしの線は原点から。
@@ -145,6 +156,11 @@ fn widths_moves_and_hints() {
     ok(&format!("{hints} 1 2 3 4 5 6 7 8 hintmask #15 1 2 rmoveto 3 hlineto endchar"), "M 1 2 L 4 2 Z");
     ok(&format!("{hints} 1 2 3 4 5 6 7 8 9 10 cntrmask #1515 1 2 rmoveto 3 hlineto endchar"), "M 1 2 L 4 2 Z");
     broken("10 20 hstemhm hintmask");
+    // 1 つ目の命令が hintmask なら、幅が付くことがある。flex には付かない
+    ok("77 10 20 hintmask #80 1 2 rmoveto 3 hlineto endchar", "M 1 2 L 4 2 Z");
+    ok("77 hintmask 1 2 rmoveto 3 hlineto endchar", "M 1 2 L 4 2 Z");
+    ok("10 20 30 40 50 60 70 hflex endchar", "M 0 0 C 10 0 30 30 70 30 C 120 30 180 0 250 0 Z");
+    broken("77 10 20 30 40 50 60 70 hflex endchar");
 }
 
 /// 計算の命令（値は 16.16。丸めは、いちばん近い数へ）。
@@ -168,6 +184,7 @@ fn arithmetic() {
     x("77 31 put 31 get 30 get add", "77");
     x("1 2 exch drop", "2");
     x("4 dup mul", "16");
+    // CoreText では、roll が何もしない
     ok("0 vmoveto 1 2 3 4 3 1 roll rlineto endchar", "M 0 0 L 1 4 L 3 7 Z");
     ok("0 vmoveto 1 2 3 4 3 -1 roll rlineto endchar", "M 0 0 L 1 3 L 5 5 Z");
     ok("0 vmoveto 1 2 0 7 roll rlineto endchar", "M 0 0 L 1 2 Z");
@@ -195,6 +212,14 @@ fn limits() {
     let long = |n: usize| "hstem ".repeat(n - 1) + "endchar";
     assert_eq!(run(&long(steps)).0, GlyphState::Read);
     assert_eq!(run(&long(steps + 1)).0, GlyphState::TooComplex);
+    // 合成は、2 つの字と自分を合わせて数える（自分は 5 歩）
+    let pair = |one: usize, two: usize| {
+        let charset = Some(Be::new().u8(0).u16(2).u16(3).u16(4).0);
+        let chars = ["endchar", &long(one), &long(two), "7 9 33 34 endchar"];
+        read(&Font { charset, ..Font::new(&chars) }, 1000, 3).0
+    };
+    assert_eq!(pair(steps / 2, steps / 2 - 5), GlyphState::Read);
+    assert_eq!(pair(steps / 2, steps / 2 - 4), GlyphState::TooComplex);
 }
 
 /// 古い合成：土台は原点、アクセントは書いてあるずらし。前に描いた分も、前の位置も効かない。
@@ -262,7 +287,7 @@ fn matrices() {
     let same = "M 100 200 L 400 200 L 400 600 Z";
     let half = "M 50 100 L 200 100 L 200 300 Z";
     let flat = |a: &'static str| Some([a, "0", "0", a, "0", "0"]);
-    let alone: [(u16, Option<Matrix>, &str); 16] = [
+    let alone: [(u16, Option<Matrix>, &str); 23] = [
         (1000, None, same),
         (2048, None, same),
         (1000, flat("0.001"), same),
@@ -272,6 +297,19 @@ fn matrices() {
         (2048, flat("4.8828E-4"), same),
         (2048, flat("0.000488"), same),
         (1792, flat("0.000558036"), same),
+        // 1/upem との差が 2⁻¹⁰ の内（0.0009765625）と外
+        (1000, flat("0.0010009"), same),
+        (1000, flat("0.0009991"), same),
+        (1000, flat("0.001001"), "M 100.1 200.2 L 400.4 200.2 L 400.4 600.6 Z"),
+        (1000, flat("0.000999"), "M 99.9 199.8 L 399.6 199.8 L 399.6 599.4 Z"),
+        // ずらしは 256 em まで
+        (
+            1000,
+            Some(["0.001", "0", "0", "0.001", "256", "-256"]),
+            "M 256100 -255800 L 256400 -255800 L 256400 -255400 Z",
+        ),
+        (1000, Some(["0.001", "0", "0", "0.001", "256.5", "0"]), same),
+        (1000, Some(["0.001", "0", "0", "0.001", "0", "-256.5"]), same),
         (1000, flat("0.0005"), half),
         (1000, flat("0.01"), "M 1000 2000 L 4000 2000 L 4000 6000 Z"),
         (1000, Some(["0.001", "0", "0.0002", "0.001", "0", "0"]), "M 140 200 L 440 200 L 520 600 Z"),
@@ -296,6 +334,9 @@ fn matrices() {
         (1000, flat("0.001"), flat("0.001"), same),
         (1000, flat("0.001"), flat("1"), same),
         (1000, flat("0.001"), flat("0.5"), half),
+        // どちらの DICT の既定も 1/upem
+        (2048, flat("0.001"), flat("0.5"), half),
+        (2048, flat("0.5"), flat("0.001"), half),
         // CoreText は 1,000 倍にする
         (1000, flat("1"), flat("0.001"), same),
     ];
@@ -342,10 +383,7 @@ fn dict_numbers() {
     let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
     let kind = |d: &[u8]| {
         let mut steps = Steps { budget: &b, left: MAX_STEPS };
-        match Dict::read(&mut steps, &[d, &[12, 6]].concat()) {
-            Ok(d) => d.kind,
-            Err(_) => None,
-        }
+        Dict::read(&mut steps, &[d, &[12, 6]].concat()).ok().map(|d| d.kind)
     };
     let want: [(&[u8], f64); 13] = [
         (&[0x8b], 0.0),
@@ -363,19 +401,70 @@ fn dict_numbers() {
         (&[0xfe, 0xff], -1131.0),
     ];
     for (d, v) in want {
-        assert_eq!(kind(d), Some(v), "{d:x?}");
+        assert_eq!(kind(d), Some(Some(v)), "{d:x?}");
     }
-    // 決まっていない頭・途中で切れた数・字にならない実数・有限でない実数
-    for d in [
-        &[22u8][..],
-        &[31],
-        &[255],
-        &[0x1d, 0, 0],
-        &[0x1e, 0x12],
-        &[0x1e, 0xdf],
-        &[0x1e, 0xff],
-        &[0x1e, 0x1b, 0x99, 0x9f],
-    ] {
+    // 決まっていない頭・途中で切れた数・字にならない実数・有限でない実数（1E999）
+    let huge = [0x1e, 0x1b, 0x99, 0x9f];
+    for d in [&[22u8][..], &[31], &[255], &[0x1d, 0], &[0x1e, 0x12], &[0x1e, 0xdf], &[0x1e, 0xff], &huge] {
         assert_eq!(kind(d), None, "{d:x?}");
     }
+    // 使わない実数（下線の太さ 12 4）は、値を見ない。終わりまでの長さだけを見る：64 字まで
+    let unused = |real: &[u8]| kind(&[&[0x1e], real, &[12, 4, 0x8d]].concat());
+    assert_eq!(unused(&[0xdd, 0xff]), Some(Some(2.0)));
+    assert_eq!(unused(&huge[1..]), Some(Some(2.0)));
+    assert_eq!(unused(&[&[0x11; 32][..], &[0xff]].concat()), Some(Some(2.0)));
+    assert_eq!(unused(&[&[0x11; 32][..], &[0x1f]].concat()), None);
+    assert_eq!(kind(&[&[0x1e][..], &[0x11; 32], &[0xf0]].concat()), Some(Some("1".repeat(64).parse().unwrap())));
+}
+
+/// 手間は、歩数・桁・探した数だけ払う。
+#[test]
+fn pays_by_the_counts() {
+    let work = |font: &Font, g: u16| {
+        let file = FontBuilder::new(1000, &vec![(500, 0); font.chars.len()]).with_cff(font).build();
+        let source = crate::FontSource { key: crate::FontKey([0; 32]), data: Arc::new(file) };
+        let mut work = 0;
+        font_outlines(&source, None, g.into()..u32::from(g) + 1, &Never, &mut |o| work = o.work);
+        work
+    };
+    let one = |text: &str| work(&Font::new(&[text]), 0);
+    assert_eq!(one("endchar"), cost::GLYPH + cost::CFF_STEP);
+    assert_eq!(one(&("1 2 add drop dotsection ".repeat(9) + "endchar")), cost::GLYPH + (9 * 5 + 1) * cost::CFF_STEP);
+    // 字形ごとに読む FD の DICT（実数 6 つと命令 1 つ。0.0005 は 4 バイト、0 は 1 バイト）と、FDSelect の探し
+    let cid = |matrix, select| {
+        let parts = vec![CffPart { matrix, subrs: Vec::new() }];
+        work(&Font { parts, select: Some(select), ..Font::new(&["endchar"; 5]) }, 1)
+    };
+    let direct = || vec![0u8; 6];
+    let real = |s: &'static str| Some([s, "0", "0", s, "0", "0"]);
+    let plain = cid(None, direct());
+    let zeros = 4 * (cost::scan(1) + cost::number(2));
+    let short = zeros + 2 * (cost::scan(4) + cost::number(8));
+    assert_eq!(cid(real("0.0005"), direct()), plain + 7 * cost::CFF_STEP + short);
+    let long = zeros + 2 * (cost::scan(13) + cost::CFF_LONG_REAL);
+    assert_eq!(cid(real("0.0005000000000000000000"), direct()), plain + 7 * cost::CFF_STEP + long);
+    let ranges = Be::new().u8(3).u16(4).u16(0).u8(0).u16(1).u8(0).u16(2).u8(0).u16(3).u8(0).u16(5).0;
+    assert_eq!(cid(None, ranges), plain + 2 * cost::SEARCH_STEP);
+    // 合成の字を charset から探す：2 行目と 5 行目
+    let charset = |row: u16| {
+        Some(
+            (1..6)
+                .fold(Be::new().u8(0), |b, k| {
+                    b.u16(if k == row {
+                        3
+                    } else if k == 1 {
+                        2
+                    } else {
+                        99
+                    })
+                })
+                .0,
+        )
+    };
+    let pair = |row| {
+        let chars = ["endchar", "endchar", "endchar", "endchar", "endchar", "endchar", "7 9 33 34 endchar"];
+        work(&Font { charset: charset(row).map(|c| [c, vec![0, 98]].concat()), ..Font::new(&chars) }, 6)
+    };
+    assert_eq!(pair(2), cost::GLYPH + (5 + 2 + 1 + 2) * cost::CFF_STEP);
+    assert_eq!(pair(5), cost::GLYPH + (5 + 2 + 1 + 5) * cost::CFF_STEP);
 }
