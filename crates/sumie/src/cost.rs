@@ -382,6 +382,59 @@ pub(crate) const SHAPE_STEP: u64 = 8;
 // M5 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）
 
 // U：字の区切り・分解と合成
+/// 字 1 つの属性を引く・まとまりの区切りを決める・正準に分解し切る（4 字まで。2 分の探索を含む）・2 字を合成する・大文字にする・
+/// 並べ替えの前に結合のクラスを見る手間（仮。R で校正する）。属性・分解・合成・大文字を 1 字ずつ引く口は払わないので、呼び手が
+/// これで払う。
+pub(crate) const UNICODE_PROPS: u64 = 4;
+pub(crate) const UNICODE_CLUSTER: u64 = 12;
+pub(crate) const UNICODE_DECOMPOSE: u64 = 96;
+pub(crate) const UNICODE_COMPOSE: u64 = 32;
+pub(crate) const UNICODE_UPPER: u64 = 24;
+pub(crate) const UNICODE_ORDER: u64 = 8;
+
+/// `n` 字をまとまりに区切る手間と確保の上限（空の並びに積むとき。どの字の前でも区切るのが最悪）。
+pub(crate) const fn unicode_clusters(n: u64) -> (u64, u64) {
+    let (work, bytes) = pushes(n, 8);
+    (work.saturating_add(n.saturating_mul(UNICODE_CLUSTER)), bytes)
+}
+
+/// `n` 個（1 つ `size` バイト）を正準の順に並べる手間と確保の上限（並びごとの並べ替えの手間は、全部が 1 つの並びのときと、並び
+/// 1 つ 9 個ごとの作業の領域の決まった分の和より小さい）。
+pub(crate) const fn unicode_order(n: u64, size: u64) -> (u64, u64) {
+    let fixed = (n / 9).saturating_mul(ALLOC_STEP.saturating_add(OP_STEP).saturating_add(2));
+    let work = n.saturating_mul(UNICODE_ORDER).saturating_add(stable_sort(n, size)).saturating_add(fixed);
+    (work, stable_sort_bytes(n, size))
+}
+
+/// `n` 字の NFD・NFC を空の並びに作る手間と確保の上限（1 字は 4 字まで増える。途中の並び 1 本と出る並び 1 本はどちらも
+/// 1 つ 4 バイト）。
+pub(crate) const fn unicode_normalize(n: u64) -> (u64, u64) {
+    let m = n.saturating_mul(4);
+    let (push_work, push_bytes) = pushes(m, 4);
+    let (order_work, order_bytes) = unicode_order(m, 4);
+    let work = n
+        .saturating_mul(UNICODE_DECOMPOSE)
+        .saturating_add(m.saturating_mul(UNICODE_COMPOSE))
+        .saturating_add(push_work.saturating_mul(2))
+        .saturating_add(order_work);
+    (work, push_bytes.saturating_mul(2).saturating_add(order_bytes))
+}
+
+/// 空の入れ物に `n` 個（1 つ `size` バイト）を 1 つずつ積む手間と、確保の山の上限（倍々に伸ばす：伸ばす回数・写しの和・伸ばす
+/// ときに同時に生きる新旧の領域）。
+const fn pushes(n: u64, size: u64) -> (u64, u64) {
+    if n == 0 {
+        return (0, 0);
+    }
+    let grows = ceil_log2(n).saturating_add(1);
+    let cap = if n < 2 { 4 } else { n.saturating_mul(2) };
+    let each = OP_STEP.saturating_add(copy(size));
+    let work = n
+        .saturating_mul(each)
+        .saturating_add(grows.saturating_mul(ALLOC_STEP.saturating_add(1)))
+        .saturating_add(copy(cap.saturating_mul(size)));
+    (work, cap.saturating_mul(size).saturating_mul(3) / 2)
+}
 
 // F：索引を作る・書体を選ぶ
 

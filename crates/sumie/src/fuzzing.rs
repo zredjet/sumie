@@ -2486,6 +2486,422 @@ pub fn shape_run(
 
 // U：字の区切り・分解と合成
 
+/// [`unicode_ops`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnicodeOutcome {
+    pub check: Check,
+    /// 数えた確保の山・合計・回数（試験で、ヒープの実際の値と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    pub work: u64,
+    pub limited: bool,
+    pub cancelled: bool,
+    /// 字の数・まとまりの数・NFD で増えた字の数・NFC で NFD から減った字の数
+    pub chars: usize,
+    pub clusters: usize,
+    pub split: usize,
+    pub joined: usize,
+}
+
+/// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・残りを文字列でなく [`UNICODE_PICKS`] の番号の並びとして読む。
+const UNICODE_LIMIT: u8 = 0x80;
+const UNICODE_PICK: u8 = 0x40;
+
+/// 区切り・分解と合成の規則に当たりやすい字（番号で選ぶ）。
+static UNICODE_PICKS: [char; 64] = [
+    '\r',
+    '\n',
+    '\t',
+    'a',
+    'e',
+    'i',
+    '1',
+    ' ',
+    // ハングル：L・V・T・T（終わりの子音なしの番号）・LV・LVT
+    '\u{1100}',
+    '\u{1161}',
+    '\u{11a8}',
+    '\u{11a7}',
+    '\u{ac00}',
+    '\u{ac01}',
+    '\u{d7a3}',
+    '\u{1175}',
+    // 結合の記号（クラス 230・230・230・220・202・216・1・240・7・8・9・10）
+    '\u{300}',
+    '\u{301}',
+    '\u{308}',
+    '\u{323}',
+    '\u{327}',
+    '\u{31b}',
+    '\u{334}',
+    '\u{345}',
+    '\u{93c}',
+    '\u{3099}',
+    '\u{94d}',
+    '\u{5b0}',
+    // クラス 0 の結合の記号・分解する記号
+    '\u{34f}',
+    '\u{344}',
+    '\u{f73}',
+    '\u{f71}',
+    // インド系：子音・子音・つながりの記号・後ろの母音・前の母音
+    '\u{915}',
+    '\u{937}',
+    '\u{9cd}',
+    '\u{995}',
+    '\u{93e}',
+    '\u{903}',
+    '\u{9c7}',
+    '\u{9be}',
+    // 前に付く字・国旗・絵文字・肌の色・つなぎ
+    '\u{600}',
+    '\u{110bd}',
+    '\u{1f1e6}',
+    '\u{1f1ff}',
+    '\u{1f468}',
+    '\u{2764}',
+    '\u{1f3fd}',
+    '\u{200d}',
+    '\u{fe0f}',
+    '\u{200c}',
+    '\u{e0020}',
+    // 分解と合成：合成済み・1 字への分解・合成の除外・2 つ目もクラス 0
+    '\u{e9}',
+    '\u{1ed9}',
+    '\u{212b}',
+    '\u{958}',
+    '\u{1d15e}',
+    '\u{16d67}',
+    '\u{16d63}',
+    '\u{113c2}',
+    '\u{1611e}',
+    '\u{304b}',
+    // 大文字
+    '\u{df}',
+    '\u{1f80}',
+    '\u{ffff}',
+];
+
+/// 字のまとまりの区切り（`unicode::cluster`）・正準の分解と合成（`unicode::norm`）・大文字への写し（`unicode::case`）。頭の 2 バイトは
+/// 旗と手間の上限、残りは UTF-8（壊れた所は U+FFFD）か、決まった字の番号の並び。確かめること：区切りがすき間なく全部を覆い、規則を
+/// 1 つずつ後ろへ見る書き方と同じ・NFD と NFC が、逐語の書き方と同じで、くり返しても変わらず、互いに移り合う・手間と確保が `cost`
+/// の式の内・1 回の払い・返しすぎ・大文字がそれ以上変わらない。
+pub fn unicode_ops(data: &[u8]) -> UnicodeOutcome {
+    unicode_ops_with(data, &Never)
+}
+
+/// [`unicode_ops`] を、渡した中止の印で回す。
+pub fn unicode_ops_with(data: &[u8], cancel: &dyn Cancel) -> UnicodeOutcome {
+    let flags = data.first().copied().unwrap_or(0);
+    let limit = if flags & UNICODE_LIMIT != 0 {
+        1u64.checked_shl(u32::from(data.get(1).copied().unwrap_or(0) % 24)).unwrap_or(u64::MAX)
+    } else {
+        1 << 40
+    };
+    let budget = Budget::new(Stage::Build, limit, 1 << 40, cancel);
+    let mut out = UnicodeOutcome {
+        check: Check::Ok,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        limited: false,
+        cancelled: false,
+        chars: 0,
+        clusters: 0,
+        split: 0,
+        joined: 0,
+    };
+    let r = run_unicode_ops(&budget, data.get(2..).unwrap_or(&[]), flags & UNICODE_PICK != 0, &mut out);
+    out.check = match r {
+        Ok(Check::Violation(v)) => Check::Violation(v),
+        Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
+        _ if budget.over_released() || budget.bytes() != 0 => Check::Violation("数えた確保を返し違えた"),
+        _ if budget.max_spend() >= CANCEL_INTERVAL => Check::Violation("1 回の払いが中止の間隔を超えた"),
+        Err(Error::Limit(_)) => {
+            out.limited = true;
+            Check::Ok
+        }
+        Err(Error::Cancelled) => {
+            out.cancelled = true;
+            Check::Ok
+        }
+        Err(_) => Check::Violation("Limit・Cancelled でない誤り"),
+        Ok(c) => c,
+    };
+    (out.charged_total, out.charges) = budget.charged();
+    (out.counted_peak, out.work) = (budget.peak(), budget.work());
+    out
+}
+
+fn run_unicode_ops<'b>(
+    budget: &'b Budget<'b>,
+    data: &[u8],
+    pick: bool,
+    out: &mut UnicodeOutcome,
+) -> Result<Check, Error> {
+    use crate::unicode::cluster::clusters;
+    use crate::unicode::norm::{compose, decompose_step, nfc, nfd};
+    use crate::unicode::{case, props};
+    let mut text: MVec<'_, char> = MVec::new(budget);
+    if pick {
+        for &b in data {
+            text.push(UNICODE_PICKS.get(usize::from(b % 64)).copied().unwrap_or('a'))?;
+        }
+    } else {
+        for chunk in data.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                text.push(c)?;
+            }
+            if !chunk.invalid().is_empty() {
+                text.push(char::REPLACEMENT_CHARACTER)?;
+            }
+        }
+    }
+    let text = text.as_slice();
+    let n = text.len() as u64;
+    out.chars = text.len();
+
+    let before = Before::of(budget);
+    let mut found = MVec::new(budget);
+    clusters(budget, text.iter().copied(), &mut found)?;
+    if !before.within(budget, cost::unicode_clusters(n)) {
+        return Ok(Check::Violation("区切る手間か確保が見積もりを超えた"));
+    }
+    out.clusters = found.len();
+    let mut at = 0u32;
+    for c in found.as_slice() {
+        if c.start != at || c.end <= c.start {
+            return Ok(Check::Violation("まとまりが空か、すき間か重なりがある"));
+        }
+        at = c.end;
+    }
+    if u64::from(at) != n {
+        return Ok(Check::Violation("まとまりが終わりまで届かない"));
+    }
+    if text.len() <= 512 {
+        let mut starts = found.as_slice().iter().map(|c| c.start as usize).peekable();
+        for i in 0..text.len() {
+            budget.spend(cost::OP_STEP)?;
+            if starts.next_if_eq(&i).is_some() != naive_break(text, i) {
+                return Ok(Check::Violation("区切りが、規則を後ろへ見る書き方と違う"));
+            }
+        }
+    }
+
+    let mut forms = [MVec::new(budget), MVec::new(budget)];
+    let [d, c] = &mut forms;
+    for (form, compose) in [(&mut *d, false), (&mut *c, true)] {
+        let before = Before::of(budget);
+        if compose {
+            nfc(budget, text.iter().copied(), form)?
+        } else {
+            nfd(budget, text.iter().copied(), form)?
+        }
+        if !before.within(budget, cost::unicode_normalize(n)) {
+            return Ok(Check::Violation("正規化の手間か確保が見積もりを超えた"));
+        }
+    }
+    out.split = d.len().saturating_sub(text.len());
+    out.joined = d.len().saturating_sub(c.len());
+    if text.len() <= 256 {
+        let naive = naive_nfd(budget, text)?;
+        if naive.as_slice() != d.as_slice() {
+            return Ok(Check::Violation("NFD が、逐語の書き方と違う"));
+        }
+        if naive_compose(budget, naive)?.as_slice() != c.as_slice() {
+            return Ok(Check::Violation("NFC が、逐語の書き方と違う"));
+        }
+    }
+    for from in [&*d, &*c] {
+        let mut again = MVec::new(budget);
+        nfd(budget, from.as_slice().iter().copied(), &mut again)?;
+        if again.as_slice() != d.as_slice() {
+            return Ok(Check::Violation("NFD をくり返すか、NFC から作ると変わる"));
+        }
+        again.clear();
+        nfc(budget, from.as_slice().iter().copied(), &mut again)?;
+        if again.as_slice() != c.as_slice() {
+            return Ok(Check::Violation("NFC をくり返すか、NFD から作ると変わる"));
+        }
+    }
+
+    let lang = case::CaseLang::of(data);
+    for &c in text {
+        budget
+            .spend(cost::UNICODE_PROPS + cost::UNICODE_DECOMPOSE + cost::UNICODE_COMPOSE + 5 * cost::UNICODE_UPPER)?;
+        if let Some((a, Some(b))) = decompose_step(c)
+            && compose(a, b).is_some_and(|x| x != c)
+        {
+            return Ok(Check::Violation("分解した 2 字が、ほかの字に合成される"));
+        }
+        let upper = case::upper(c, lang);
+        if upper.as_slice().is_empty() || upper.as_slice().iter().any(|&u| case::upper(u, lang).changed(u)) {
+            return Ok(Check::Violation("大文字がないか、大文字がさらに変わる"));
+        }
+        if props(c).scripts().next().is_none() {
+            return Ok(Check::Violation("文字の種類がない"));
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// `text` の `i` 番目の字の前で区切るか：UAX #29 の規則を、状態を持たずに、その場で後ろへ戻って見る（`unicode::cluster` を照らす相手）。
+fn naive_break(text: &[char], i: usize) -> bool {
+    use crate::unicode::{Break as B, Conjunct, Props, props};
+    // `i` から `k` 字前の字
+    let back = |k: usize| i.checked_sub(k).and_then(|j| text.get(j)).map(|&c| props(c));
+    // `k` 字前から後ろへ、`skip` の字を飛ばした先の字
+    let past = |mut k: usize, skip: fn(Props) -> bool| {
+        while back(k).is_some_and(skip) {
+            k = k.saturating_add(1);
+        }
+        back(k)
+    };
+    let (Some(p), Some(&next)) = (back(1), text.get(i)) else { return true };
+    let next = props(next);
+    let control = |b: B| matches!(b, B::Cr | B::Lf | B::Control);
+    let (a, b) = (p.grapheme_break(), next.grapheme_break());
+    if a == B::Cr && b == B::Lf {
+        return false;
+    }
+    if control(a) || control(b) {
+        return true;
+    }
+    let hangul = (a == B::L && matches!(b, B::L | B::V | B::Lv | B::Lvt))
+        || (matches!(a, B::Lv | B::V) && matches!(b, B::V | B::T))
+        || (matches!(a, B::Lvt | B::T) && b == B::T);
+    if hangul || matches!(b, B::Extend | B::Zwj | B::SpacingMark) || a == B::Prepend {
+        return false;
+    }
+    if next.conjunct() == Conjunct::Consonant
+        && past(1, |p| p.conjunct() == Conjunct::Extend).is_some_and(|p| p.conjunct() == Conjunct::Linker)
+    {
+        return false;
+    }
+    if next.pictographic()
+        && a == B::Zwj
+        && past(2, |p| p.grapheme_break() == B::Extend).is_some_and(Props::pictographic)
+    {
+        return false;
+    }
+    let mut flags = 0usize;
+    while back(flags.saturating_add(1)).is_some_and(|p| p.grapheme_break() == B::RegionalIndicator) {
+        flags = flags.saturating_add(1);
+    }
+    !(b == B::RegionalIndicator && flags % 2 == 1)
+}
+
+/// NFD を逐語に：分解できる字がなくなるまで全体を 1 段ずつ分解し、隣り合う逆順の記号をなくなるまで入れ替える（UAX #15 と
+/// Unicode の本文 §3.11 の並べ替え。`unicode::norm` を照らす相手）。
+fn naive_nfd<'b>(budget: &'b Budget<'b>, text: &[char]) -> Result<MVec<'b, char>, Error> {
+    use crate::unicode::{norm::decompose_step, props};
+    let mut v = MVec::new(budget);
+    v.append_slice(text)?;
+    loop {
+        let mut next = MVec::new(budget);
+        let mut changed = false;
+        for &c in v.as_slice() {
+            budget.spend(cost::UNICODE_DECOMPOSE)?;
+            match decompose_step(c) {
+                None => next.push(c)?,
+                Some((a, b)) => {
+                    changed = true;
+                    next.push(a)?;
+                    if let Some(b) = b {
+                        next.push(b)?;
+                    }
+                }
+            }
+        }
+        v = next;
+        if !changed {
+            break;
+        }
+    }
+    loop {
+        let mut swapped = false;
+        for i in 1..v.len() {
+            budget.spend(cost::OP_STEP)?;
+            if let Some([a, b]) = v.as_mut_slice().get_mut(i.saturating_sub(1)..=i)
+                && props(*b).ccc() != 0
+                && props(*b).ccc() < props(*a).ccc()
+            {
+                core::mem::swap(a, b);
+                swapped = true;
+            }
+        }
+        if !swapped {
+            return Ok(v);
+        }
+    }
+}
+
+/// 合成を逐語に（Unicode の本文 §3.11 の D117）：前の字から順に、いちばん近い前のクラス 0 の字との間をその都度なめて、遮るものが
+/// なく、合成した字があれば置き換える。
+fn naive_compose<'b>(budget: &'b Budget<'b>, v: MVec<'b, char>) -> Result<MVec<'b, char>, Error> {
+    use crate::unicode::{norm::compose, props};
+    let mut out: MVec<'b, char> = MVec::new(budget);
+    for &c in v.as_slice() {
+        let class = props(c).ccc();
+        let mut at = out.len();
+        let mut blocked = false;
+        let mut joined = false;
+        while let Some(k) = at.checked_sub(1) {
+            budget.spend(cost::OP_STEP)?;
+            let Some(slot) = out.get_mut(k) else { break };
+            let between = props(*slot).ccc();
+            if between == 0 {
+                if !blocked && let Some(x) = compose(*slot, c) {
+                    *slot = x;
+                    joined = true;
+                }
+                break;
+            }
+            blocked |= between >= class;
+            at = k;
+        }
+        if !joined {
+            out.push(c)?;
+        }
+    }
+    Ok(out)
+}
+
+/// 字 1 つの属性の全部を、決まった順のバイトで渡す（`gen-unicode --check` が元のデータと照らす。並びは `unicode::describe`）。
+pub fn unicode_describe(c: char, out: &mut dyn FnMut(&[u8])) {
+    crate::unicode::describe(c, out);
+}
+
+/// `text` をまとまりに区切り、範囲（字の番号）を順に渡す（`gen-unicode --check` が GraphemeBreakTest と照らす）。
+pub fn unicode_clusters(text: &[char], out: &mut dyn FnMut(u32, u32)) -> Result<(), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut found = MVec::new(&budget);
+    crate::unicode::cluster::clusters(&budget, text.iter().copied(), &mut found)?;
+    for c in found.as_slice() {
+        out(c.start, c.end);
+    }
+    Ok(())
+}
+
+/// `text` の NFC（`compose` が偽なら NFD）を順に渡す（`gen-unicode --check` が NormalizationTest と照らす）。
+pub fn unicode_normalize(text: &[char], compose: bool, out: &mut dyn FnMut(char)) -> Result<(), Error> {
+    use crate::unicode::norm::{nfc, nfd};
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut v = MVec::new(&budget);
+    let chars = text.iter().copied();
+    if compose {
+        nfc(&budget, chars, &mut v)?
+    } else {
+        nfd(&budget, chars, &mut v)?
+    }
+    for &c in v.as_slice() {
+        out(c);
+    }
+    Ok(())
+}
+
 // F：cmap・name・書体の選び方
 
 // G：glyf・CFF

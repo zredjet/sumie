@@ -1,0 +1,498 @@
+//! 表が元のデータのままであることと、区切り・分解と合成・大文字の例。元のデータ（リポジトリの外）との全件の照らしは
+//! `gen-unicode --check` がする。ここはその結果のダイジェスト（`DIGESTS.txt`）と、試験の抜き出し（`testdata/`）で見る。
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation
+)]
+
+use super::case::{CaseLang, MAX_UPPER, upper};
+use super::cluster::clusters;
+use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
+use super::{Break, Category, Cluster, Conjunct, Script, describe, props};
+use crate::Never;
+use crate::budget::Budget;
+use crate::cost;
+use crate::error::{Error, Stage};
+use crate::mem::{MVec, Plain};
+
+const DIGESTS: &str = include_str!("DIGESTS.txt");
+const GRAPHEMES: &str = include_str!("testdata/graphemes.txt");
+const NORMALIZATION: &str = include_str!("testdata/normalization.txt");
+
+fn budget() -> Budget<'static> {
+    Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never)
+}
+
+/// `DIGESTS.txt` の行の終わりの欄。
+fn digest(head: &str) -> &'static str {
+    DIGESTS.lines().find_map(|l| l.strip_prefix(head)?.strip_prefix(' ')).unwrap_or_else(|| panic!("{head} の行がない"))
+}
+
+fn codes(s: &str) -> Vec<char> {
+    s.split_ascii_whitespace().map(|x| char::from_u32(u32::from_str_radix(x, 16).unwrap()).unwrap()).collect()
+}
+
+/// まとまりの長さの並び。
+fn lens(text: &[char]) -> Vec<usize> {
+    let b = budget();
+    let mut out = MVec::new(&b);
+    clusters(&b, text.iter().copied(), &mut out).unwrap();
+    let mut at = 0;
+    out.as_slice()
+        .iter()
+        .map(|c| {
+            assert_eq!(c.start, at);
+            at = c.end;
+            (c.end - c.start) as usize
+        })
+        .collect()
+}
+
+fn form(text: &[char], composed: bool) -> Vec<char> {
+    let b = budget();
+    let mut out = MVec::new(&b);
+    let chars = text.iter().copied();
+    if composed { nfc(&b, chars, &mut out) } else { nfd(&b, chars, &mut out) }.unwrap();
+    out.as_slice().to_vec()
+}
+
+fn s(text: &str) -> Vec<char> {
+    text.chars().collect()
+}
+
+#[test]
+fn generated_files_are_unchanged() {
+    let files: [(&str, &[u8]); 3] = [
+        ("output tables.rs", include_bytes!("tables.rs")),
+        ("output testdata/graphemes.txt", GRAPHEMES.as_bytes()),
+        ("output testdata/normalization.txt", NORMALIZATION.as_bytes()),
+    ];
+    for (name, bytes) in files {
+        assert_eq!(
+            blake3::hash(bytes).to_hex().as_str(),
+            digest(name),
+            "{name} が手で変わった（gen-unicode で作り直す）"
+        );
+    }
+}
+
+/// 全部の字の属性（種類・クラス・文字の種類・区切り・旗・分解・大文字）が、元のデータから作ったダイジェストと同じ。
+#[test]
+fn properties_of_every_char_match_the_digest() {
+    let mut h = blake3::Hasher::new();
+    let mut last = Vec::new();
+    for c in '\0'..=char::MAX {
+        let mut d = Vec::new();
+        describe(c, &mut |b| d.extend_from_slice(b));
+        if d != last {
+            h.update(&u32::from(c).to_be_bytes());
+            h.update(&d);
+            last = d;
+        }
+    }
+    assert_eq!(h.finalize().to_hex().as_str(), digest("properties"));
+}
+
+#[test]
+fn official_grapheme_tests() {
+    let mut n = 0;
+    for l in GRAPHEMES.lines().filter(|l| !l.starts_with('#')) {
+        let want: Vec<usize> = l
+            .split('÷')
+            .map(|c| c.split_ascii_whitespace().filter(|&x| x != "×").count())
+            .filter(|&n| n != 0)
+            .collect();
+        assert_eq!(lens(&codes(&l.replace(['÷', '×'], " "))), want, "{l}");
+        n += 1;
+    }
+    assert_eq!(n, 853);
+}
+
+#[test]
+fn official_normalization_tests() {
+    let mut n = 0;
+    for l in NORMALIZATION.lines().filter(|l| !l.starts_with('#')) {
+        let v: Vec<Vec<char>> = l.split(';').map(codes).collect();
+        let [source, c, d, kc, kd] = &v[..] else { panic!("{l}") };
+        for (from, want_c, want_d) in [(source, c, d), (c, c, d), (d, c, d), (kc, kc, kd), (kd, kc, kd)] {
+            assert_eq!(form(from, true), *want_c, "{l}");
+            assert_eq!(form(from, false), *want_d, "{l}");
+        }
+        n += 1;
+    }
+    assert!(n > 500, "{n}");
+}
+
+/// 規則ごとの例。GB9c は 18.0.0 で、前の子音が要らなくなった（17 までは「つながりの記号・子音」だけでは切れた）。
+#[test]
+fn cluster_rules() {
+    for (text, want) in [
+        ("", &[][..]),
+        ("ab", &[1, 1]),
+        ("\r\n\n\r", &[2, 1, 1]),                                      // GB3〜GB5
+        ("\n\u{301}", &[1, 1]),                                        // GB4：制御文字には付かない
+        ("e\u{301}\u{323}x", &[3, 1]),                                 // GB9
+        ("\u{1100}\u{1161}\u{11a8}\u{1100}", &[3, 1]),                 // GB6〜GB8
+        ("\u{ac00}\u{11a8}\u{ac01}\u{1161}", &[2, 1, 1]),              // LVT の後ろの V は切れる
+        ("\u{915}\u{903}\u{915}", &[2, 1]),                            // GB9a
+        ("\u{600}1", &[2]),                                            // GB9b
+        ("\u{915}\u{94d}\u{937}", &[3]),                               // GB9c
+        ("\u{915}\u{94d}\u{200d}\u{937}", &[4]),                       // 間の ZWJ・結合の記号を飛ばす
+        ("\u{94d}\u{937}", &[2]),                                      // 前の子音がなくても（18.0.0）
+        ("a\u{94d}\u{937}", &[3]),                                     // 同じ
+        ("\u{915}\u{200d}\u{937}", &[2, 1]),                           // つながりの記号がなければ切れる
+        ("\u{915}\u{94d}\u{903}\u{937}", &[3, 1]),                     // 間に別の記号があれば切れる
+        ("\u{1f468}\u{200d}\u{1f469}\u{200d}a", &[4, 1]),              // GB11
+        ("\u{2764}\u{fe0f}\u{200d}\u{1f525}", &[4]),                   // GB11：間の異体字セレクタ
+        ("a\u{200d}\u{1f468}", &[2, 1]),                               // 絵文字でない字の後ろ
+        ("\u{1f468}\u{200d}\u{200d}\u{1f468}", &[3, 1]),               // ZWJ が 2 つ
+        ("\u{1f468}\u{1f3fd}", &[2]),                                  // 肌の色は Extend
+        ("\u{1f1ef}\u{1f1f5}\u{1f1fa}\u{1f1f8}\u{1f1ef}", &[2, 2, 1]), // GB12・GB13
+        ("\u{1f1ef}a\u{1f1f5}\u{1f1fa}", &[1, 1, 2]),
+        ("\u{1f1ef}\u{200d}\u{1f1f5}\u{1f1fa}", &[2, 2]), // 間に ZWJ があれば数え直す
+    ] {
+        assert_eq!(lens(&s(text)), want, "{text:?}");
+    }
+}
+
+/// `out` に前からあるものは変えず、番号は渡した字の頭から。
+#[test]
+fn appends_after_what_is_there() {
+    let b = budget();
+    let mut out = MVec::new(&b);
+    clusters(&b, "ab".chars(), &mut out).unwrap();
+    clusters(&b, "e\u{301}".chars(), &mut out).unwrap();
+    let c = |start, end| Cluster { start, end };
+    assert_eq!(out.as_slice(), &[c(0, 1), c(1, 2), c(0, 2)]);
+    let mut out = MVec::new(&b);
+    out.push('e').unwrap();
+    nfc(&b, "\u{301}o\u{308}".chars(), &mut out).unwrap();
+    nfd(&b, "\u{f6}".chars(), &mut out).unwrap();
+    assert_eq!(out.as_slice(), s("e\u{301}\u{f6}o\u{308}"));
+}
+
+#[test]
+fn decomposition_and_composition() {
+    let all = |c: char| decompose(c).as_slice().to_vec();
+    assert_eq!(decompose_step('a'), None);
+    assert_eq!(decompose_step('\u{e9}'), Some(('e', Some('\u{301}'))));
+    assert_eq!(decompose_step('\u{212b}'), Some(('\u{c5}', None))); // 1 字への分解
+    assert_eq!(all('\u{212b}'), s("A\u{30a}"));
+    assert_eq!(all('\u{1ed9}'), s("o\u{323}\u{302}"));
+    assert_eq!(all('\u{1f82}'), s("\u{3b1}\u{313}\u{300}\u{345}")); // いちばん長い 4 字
+    // ハングル：LVT は LV と T に、LV は L と V に。端の字
+    assert_eq!(decompose_step('\u{d7a3}'), Some(('\u{d788}', Some('\u{11c2}'))));
+    assert_eq!(decompose_step('\u{ac00}'), Some(('\u{1100}', Some('\u{1161}'))));
+    assert_eq!(decompose_step('\u{d7a4}'), None);
+    assert_eq!(all('\u{d7a3}'), s("\u{1112}\u{1175}\u{11c2}"));
+    assert_eq!(compose('\u{1112}', '\u{1175}'), Some('\u{d788}'));
+    assert_eq!(compose('\u{d788}', '\u{11c2}'), Some('\u{d7a3}'));
+    assert_eq!(compose('\u{ac00}', '\u{11a7}'), None); // T の 1 つ前は、終わりの子音でない
+    assert_eq!(compose('\u{ac00}', '\u{11c3}'), None);
+    assert_eq!(compose('\u{ac01}', '\u{11a8}'), None);
+    assert_eq!(compose('\u{1113}', '\u{1161}'), None);
+    assert_eq!(compose('\u{1100}', '\u{1176}'), None);
+    // 合成の除外：載っているもの・1 字への分解・クラスが 0 でない字の絡むもの
+    assert_eq!(compose('\u{915}', '\u{93c}'), None);
+    assert_eq!(all('\u{958}'), s("\u{915}\u{93c}"));
+    assert_eq!(compose('\u{308}', '\u{301}'), None);
+    assert_eq!(form(&s("\u{212b}"), true), s("\u{c5}"));
+    // 2 つ目もクラス 0 の字
+    assert_eq!(compose('\u{9c7}', '\u{9be}'), Some('\u{9cb}'));
+    assert_eq!(form(&s("\u{9c7}\u{300}\u{9be}"), true), s("\u{9c7}\u{300}\u{9be}"));
+    // 遮る字：同じクラスは遮り、小さいクラスは遮らない
+    assert_eq!(form(&s("a\u{323}\u{301}"), true), s("\u{1ea1}\u{301}"));
+    assert_eq!(form(&s("a\u{334}\u{301}"), true), s("\u{e1}\u{334}"));
+    assert_eq!(form(&s("a\u{305}\u{301}"), true), s("a\u{305}\u{301}"));
+    assert_eq!(form(&s("a\u{34f}\u{301}"), true), s("a\u{34f}\u{301}")); // クラス 0 の結合の記号
+    assert_eq!(form(&s("\u{301}a"), true), s("\u{301}a")); // 頭の記号に相手はない
+    assert_eq!(form(&s("\u{16d63}\u{16d67}\u{16d67}"), true), s("\u{16d6a}")); // 続けて合成
+}
+
+/// 1 段の分解と合成は、除外の字を除いて逆の写し。分解の長さと、その先の字は上限の内。
+#[test]
+fn decomposition_round_trips() {
+    let (mut pairs, mut longest) = (0, 0);
+    for c in '\0'..=char::MAX {
+        let all = decompose(c);
+        longest = longest.max(all.as_slice().len());
+        assert!(all.as_slice().iter().all(|&d| decompose_step(d).is_none()), "{c:?}");
+        if let Some((a, Some(b))) = decompose_step(c) {
+            assert_eq!(decompose_step(b), None, "{c:?}");
+            if let Some(x) = compose(a, b) {
+                assert_eq!(x, c);
+                pairs += 1;
+            }
+        }
+    }
+    assert_eq!(longest, MAX_DECOMPOSED);
+    assert_eq!(pairs, 961 + 11172);
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Marked {
+    ccc: u8,
+    id: u32,
+}
+
+impl Plain for Marked {}
+
+/// 並べ替えは、クラス 0 の字を境に、続く並びの中だけで安定（差し込みと併合の境の長さも）。手間と確保は見積もりの内。
+#[test]
+fn canonical_order_is_stable_within_runs() {
+    let classes = [230u8, 220, 230, 1, 9, 220, 7, 202, 230, 1];
+    for run in [0usize, 1, 2, 7, 8, 9, 10, 100, 3000] {
+        for tail in [0usize, 3] {
+            let mut v: Vec<Marked> = Vec::new();
+            for _ in 0..3 {
+                v.push(Marked { ccc: 0, id: 0 });
+                v.extend((0..run).map(|i| Marked { ccc: classes[(i * 7 + i / 10) % classes.len()], id: 0 }));
+            }
+            v.extend((0..tail).map(|_| Marked { ccc: 0, id: 0 }));
+            for (i, m) in v.iter_mut().enumerate() {
+                m.id = i as u32;
+            }
+            let mut want = v.clone();
+            for part in want.split_mut(|m| m.ccc == 0) {
+                part.sort_by_key(|m| m.ccc);
+            }
+            let b = budget();
+            canonical_order(&b, &mut v, |m| m.ccc).unwrap();
+            assert_eq!(v, want, "{run}");
+            let (work, bytes) = cost::unicode_order(v.len() as u64, size_of::<Marked>() as u64);
+            assert!(b.work() <= work && b.peak() <= bytes, "{run}：{} > {work}・{} > {bytes}", b.work(), b.peak());
+            assert_eq!(b.bytes(), 0);
+        }
+    }
+}
+
+/// どの長さ・どの並びでも、払う手間と確保の山は `cost` の式の内（空の入れ物の伸ばしの段差を全部通る）。長さに比例する。
+#[test]
+fn work_stays_within_the_formulas() {
+    let patterns: [&[char]; 6] = [
+        &['a'],
+        &['\u{1f82}'],
+        &['\u{301}', '\u{323}'],
+        &[
+            'a', '\u{301}', '\u{323}', '\u{327}', '\u{301}', '\u{334}', '\u{301}', '\u{323}', '\u{1}', '\u{345}',
+            '\u{300}',
+        ],
+        &['\u{ac01}'],
+        &['\u{1100}', '\u{1161}', '\u{11a8}'],
+    ];
+    for p in patterns {
+        for n in (0..70).chain([127, 128, 129, 1000, 4096, 4097, 50_000]) {
+            let text: Vec<char> = p.iter().copied().cycle().take(n).collect();
+            let b = budget();
+            let mut out = MVec::new(&b);
+            clusters(&b, text.iter().copied(), &mut out).unwrap();
+            let (work, bytes) = cost::unicode_clusters(n as u64);
+            assert!(b.work() <= work && b.peak() <= bytes, "{p:?} × {n}");
+            for composed in [false, true] {
+                let b = budget();
+                let mut out = MVec::new(&b);
+                let chars = text.iter().copied();
+                if composed { nfc(&b, chars, &mut out) } else { nfd(&b, chars, &mut out) }.unwrap();
+                let (work, bytes) = cost::unicode_normalize(n as u64);
+                assert!(b.work() <= work && b.peak() <= bytes, "{p:?} × {n}：{} {work}", b.work());
+            }
+        }
+    }
+    let per = |n: u64| cost::unicode_normalize(n).0 / n;
+    assert!(per(1 << 24) < 2 * per(1 << 10), "手間が長さに比例しない");
+}
+
+/// 手間が足りなければ、読む前に断る。字の番号が 32 ビットを超える前にも、手間の上限が先に来る。
+#[test]
+fn refuses_when_the_budget_runs_out() {
+    let b = Budget::new(Stage::Build, 1000, 1 << 20, &Never);
+    let mut read = 0usize;
+    let mut out = MVec::new(&b);
+    let endless = core::iter::repeat('a').inspect(|_| read += 1);
+    assert!(matches!(clusters(&b, endless, &mut out), Err(Error::Limit(_))));
+    assert!(read as u64 <= 1000 / cost::UNICODE_CLUSTER + 1, "{read}");
+}
+
+#[test]
+fn uppercase() {
+    let root = |c: char| upper(c, CaseLang::Root).as_slice().to_vec();
+    assert_eq!(root('a'), ['A']);
+    assert_eq!(root('i'), ['I']);
+    assert_eq!(root('A'), ['A']);
+    assert_eq!(root('1'), ['1']);
+    assert_eq!(root('\u{df}'), ['S', 'S']);
+    assert_eq!(root('\u{fb03}'), ['F', 'F', 'I']); // 合字の ffi
+    assert_eq!(root('\u{1f80}'), ['\u{1f08}', '\u{399}']);
+    assert_eq!(root('\u{1c6}'), ['\u{1c4}']); // 見出しの字でなく、大文字
+    assert_eq!(root('\u{131}'), ['I']);
+    assert_eq!(root('\u{10d0}'), ['\u{1c90}']); // グルジア文字
+    assert_eq!(root('\u{3c2}'), ['\u{3a3}']);
+    let turkic = |c: char| upper(c, CaseLang::Turkic).as_slice().to_vec();
+    assert_eq!(turkic('i'), ['\u{130}']);
+    assert_eq!(turkic('\u{131}'), ['I']);
+    assert_eq!(turkic('a'), ['A']);
+    assert!(upper('a', CaseLang::Root).changed('a') && !upper('A', CaseLang::Root).changed('A'));
+    let mut longest = 0;
+    for c in '\0'..=char::MAX {
+        for lang in [CaseLang::Root, CaseLang::Turkic] {
+            let u = upper(c, lang);
+            longest = longest.max(u.as_slice().len());
+            assert!(!u.as_slice().is_empty() && u.as_slice().iter().all(|&x| !upper(x, lang).changed(x)), "{c:?}");
+        }
+    }
+    assert_eq!(longest, MAX_UPPER);
+}
+
+#[test]
+fn case_languages() {
+    for lang in ["tr", "TR", "tr-TR", "az", "Az_Latn", "az-"] {
+        assert_eq!(CaseLang::of(lang.as_bytes()), CaseLang::Turkic, "{lang}");
+    }
+    for lang in ["", "t", "en", "tra", "trk-TR", "lt", "x-tr", " tr", "tr "] {
+        assert_eq!(CaseLang::of(lang.as_bytes()), CaseLang::Root, "{lang}");
+    }
+}
+
+#[test]
+fn properties() {
+    // 表の番号の約束：列挙の並びと、決まった 3 つの文字の種類
+    for (i, (c, _)) in super::CATEGORIES.iter().enumerate() {
+        assert_eq!(*c as usize, i);
+    }
+    assert!(super::BREAKS.iter().enumerate().all(|(i, b)| *b as usize == i));
+    assert!(super::CONJUNCTS.iter().enumerate().all(|(i, c)| *c as usize == i));
+    let tags = [Script::COMMON, Script::INHERITED, Script::UNKNOWN].map(Script::tag);
+    assert_eq!(tags, [*b"Zyyy", *b"Zinh", *b"Zzzz"]);
+
+    let script = |c: char| props(c).script().tag();
+    let scripts =
+        |c: char| props(c).scripts().map(|s| String::from_utf8(s.tag().to_vec()).unwrap()).collect::<Vec<_>>();
+    assert_eq!(script('a'), *b"Latn");
+    assert_eq!(script('漢'), *b"Hani");
+    assert_eq!(script('あ'), *b"Hira");
+    assert_eq!(props('1').script(), Script::COMMON);
+    assert_eq!(props('\u{301}').script(), Script::INHERITED);
+    assert_eq!(props('\u{378}').script(), Script::UNKNOWN);
+    assert_eq!(scripts('a'), ["Latn"]);
+    assert_eq!(scripts('1'), ["Zyyy"]);
+    assert_eq!(scripts('ー'), ["Hira", "Kana"]);
+    assert!(scripts('。').contains(&"Hani".to_string()) && scripts('。').contains(&"Kana".to_string()));
+
+    assert_eq!(props('A').category(), Category::Lu);
+    assert_eq!(props('\u{301}').category(), Category::Mn);
+    assert_eq!(props('\u{e000}').category(), Category::Co);
+    assert_eq!(props('\u{378}').category(), Category::Cn);
+    assert_eq!(props(char::MAX).category(), Category::Cn);
+    assert!(Category::Mc.is_mark() && Category::Me.is_mark() && Category::Mn.is_mark() && !Category::Lo.is_mark());
+    assert_eq!((props('\u{301}').ccc(), props('\u{3099}').ccc(), props('a').ccc()), (230, 8, 0));
+    // クラスが 0 でない字は結合の記号だけ、割り当てのない字の文字の種類はわからない
+    for c in '\0'..=char::MAX {
+        let p = props(c);
+        assert!(p.ccc() == 0 || p.category().is_mark(), "{c:?}");
+        assert!(p.category() != Category::Cn || p.script() == Script::UNKNOWN, "{c:?}");
+    }
+
+    for (c, ignorable) in [('\u{200d}', true), ('\u{fe0f}', true), ('\u{ad}', true), ('\u{e0100}', true), (' ', false)]
+    {
+        assert_eq!(props(c).ignorable(), ignorable, "{c:?}");
+    }
+    // 右から左：ヘブライ・アラビアの字と数字・向きを変える字・割り当てのない右から左の範囲
+    for c in ['\u{5d0}', '\u{627}', '\u{661}', '\u{200f}', '\u{202e}', '\u{202b}', '\u{2067}', '\u{7bf}', '\u{10fff}'] {
+        assert!(props(c).rtl(), "{c:?}");
+    }
+    for c in ['a', '1', ' ', '(', '\u{301}', '漢', '\u{200e}', '\u{202a}', '\u{2066}', '\u{2068}', '\u{6f1}'] {
+        assert!(!props(c).rtl(), "{c:?}");
+    }
+    assert!(props('\u{1f600}').pictographic() && props('\u{a9}').pictographic() && !props('1').pictographic());
+    assert_eq!(props('\u{1f1ef}').grapheme_break(), Break::RegionalIndicator);
+    assert_eq!(props('\u{94d}').conjunct(), Conjunct::Linker);
+}
+
+/// 手間の係数の目安（1 単位 ≈ 1 ns）：1 字あたりの時間と、払った手間。いちばん重い並びで測る。
+#[test]
+#[ignore = "手で回す：cargo test -p sumie --release --lib -- --ignored unicode::tests::calibrate --nocapture"]
+fn calibrate() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    const N: usize = 1 << 16;
+    let fill = |p: &[char]| -> Vec<char> { p.iter().copied().cycle().take(N).collect() };
+    // 表の広い範囲をとびとびに引く（覚えの外れを含む）
+    let wide: Vec<char> = (0..N as u32).filter_map(|i| char::from_u32(i.wrapping_mul(0x9e37) % 0x3_0000)).collect();
+    let decomposing: Vec<char> =
+        ('\0'..=char::MAX).filter(|&c| decompose_step(c).is_some_and(|d| d.1.is_some())).collect();
+    let texts: [(&str, Vec<char>); 7] = [
+        ("英字", fill(&['a', 'b', ' '])),
+        ("とびとび", wide),
+        ("4 字に分かれる字", fill(&['\u{1f82}'])),
+        ("分解する字のすべて", fill(&decomposing)),
+        ("結合の記号の長い並び", fill(&['\u{301}', '\u{323}', '\u{327}', '\u{334}', '\u{345}'])),
+        ("短い逆順の並び", fill(&['a', '\u{301}', '\u{323}', '\u{327}', '\u{334}'])),
+        ("ハングル", fill(&['\u{ac01}', '\u{d7a3}'])),
+    ];
+    let time = |f: &dyn Fn() -> u64| {
+        let mut best = (f64::MAX, 0);
+        for _ in 0..15 {
+            let t = Instant::now();
+            let work = f();
+            best = (best.0.min(t.elapsed().as_nanos() as f64), work);
+        }
+        format!("{:6.1} ns（払い {:5.1}）", best.0 / N as f64, best.1 as f64 / N as f64)
+    };
+    let each = |text: &[char], per: u64, f: &dyn Fn(char) -> usize| {
+        time(&|| {
+            black_box(text.iter().map(|&c| f(c)).sum::<usize>());
+            per * text.len() as u64
+        })
+    };
+    for (name, text) in &texts {
+        println!("{name}");
+        println!("  属性    {}", each(text, cost::UNICODE_PROPS, &|c| usize::from(props(c).ccc())));
+        println!("  分解    {}", each(text, cost::UNICODE_DECOMPOSE, &|c| decompose(c).as_slice().len()));
+        println!("  大文字  {}", each(text, cost::UNICODE_UPPER, &|c| upper(c, CaseLang::Turkic).as_slice().len()));
+        let pairs: Vec<(char, char)> = text
+            .iter()
+            .map(|&c| match decompose_step(c) {
+                Some((a, Some(b))) => (a, b),
+                _ => (c, '\u{301}'),
+            })
+            .collect();
+        println!(
+            "  合成    {}",
+            time(&|| {
+                black_box(pairs.iter().filter(|p| compose(p.0, p.1).is_some()).count());
+                cost::UNICODE_COMPOSE * N as u64
+            })
+        );
+        println!(
+            "  区切り  {}",
+            time(&|| {
+                let b = budget();
+                let mut out = MVec::new(&b);
+                clusters(&b, text.iter().copied(), &mut out).unwrap();
+                black_box(out.len());
+                b.work()
+            })
+        );
+        for (form, composed) in [("NFD", false), ("NFC", true)] {
+            println!(
+                "  {form}     {}",
+                time(&|| {
+                    let b = budget();
+                    let mut out = MVec::new(&b);
+                    let chars = text.iter().copied();
+                    if composed { nfc(&b, chars, &mut out) } else { nfd(&b, chars, &mut out) }.unwrap();
+                    black_box(out.len());
+                    b.work()
+                })
+            );
+        }
+    }
+}
