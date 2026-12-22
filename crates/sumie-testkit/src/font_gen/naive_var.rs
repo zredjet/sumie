@@ -295,8 +295,18 @@ impl<'a> VarFace<'a> {
         fits.then_some(s)
     }
 
-    /// 字形の送り（書体の単位の整数）。
+    /// 字形の送り（書体の単位の整数。負にはしない）。
     pub fn advance(&self, glyph: u16, coords: &[i16]) -> Option<i128> {
+        self.signed_advance(glyph, coords).map(|v| v.max(0))
+    }
+
+    /// 0 で止める前の送り。
+    pub fn signed_advance(&self, glyph: u16, coords: &[i16]) -> Option<i128> {
+        self.exact_advance(glyph, coords).map(|(base, delta)| base + div(delta, ONE))
+    }
+
+    /// 既定の実体の送りと、丸める前の差分（16.16）。
+    pub fn exact_advance(&self, glyph: u16, coords: &[i16]) -> Option<(i128, i128)> {
         let g = usize::from(glyph);
         let (hmtx, hhea, maxp) = (self.font.table(b"hmtx")?, self.font.table(b"hhea")?, self.font.table(b"maxp")?);
         let glyphs = self.font.num(maxp, 4, 2)?;
@@ -307,7 +317,7 @@ impl<'a> VarFace<'a> {
         }
         let base = self.font.num(hmtx, 4 * g.min(last), 2)? as i128;
         if coords.iter().all(|c| *c == 0) {
-            return Some(base);
+            return Some((base, 0));
         }
         let hvar = self.font.table(b"HVAR").filter(|t| self.font.num(*t, 0, 2) == Some(1));
         let delta = match hvar.and_then(|t| Some((t, self.whole(self.sub(t, 4, 4)?)?))) {
@@ -317,7 +327,7 @@ impl<'a> VarFace<'a> {
             }
             None => self.phantom(g, coords),
         };
-        Some((base + div(delta, ONE)).max(0))
+        Some((base, delta))
     }
 
     /// 番号の写し（読めないか、項がなければ `None`）。

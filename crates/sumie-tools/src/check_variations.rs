@@ -7,14 +7,22 @@
 //!   写しは、Chrome の答えと照らした単体の試験が見る）。
 //! - 座標・送り・x の高さ・大文字の高さは同じ数、輪郭は点ごとに [`NEAR`] の内で同じことを見る。輪郭は、仕様から別に書いた読み（testkit の
 //!   `naive_var`）とはビットまで同じことを見る。
-//! - 受ける違いは 2 つだけ：複合の字形の左の余白の扱いの差（ADR-229 (3)）と、部品のずらしの差分と原点（仮の点の 1 つ目）の差分を
+//! - 輪郭で受ける違いは 2 つだけ：複合の字形の左の余白の扱いの差（ADR-229 (3)）と、部品のずらしの差分と原点（仮の点の 1 つ目）の差分を
 //!   skrifa が整数に丸めること。輪郭ごとにあるべきずれを、仮の点の動きも入れて計算し、そのとおりのときだけ受ける。
+//! - 送りで受ける違いも 2 つだけ：skrifa は負の送りを 0 で止めず、`HVAR` のない書体では USE_MY_METRICS の部品の差分を使う（Chrome は
+//!   使わない）。別に書いた読みで両方の答えを計算し、そのとおりのときだけ受ける。
+//! - 半分のきわの丸めの分かれ目は別に数える：skrifa が整数に丸める差分が半分から [`TIE`] の内にあって、1 単位（輪郭は、外の部品の
+//!   行列を通した分）だけ違うもの。
+//!
+//! `check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]`：軸の表（`font_gen::var_mix`）の値を種つきの乱数で混ぜて
+//! 作った書体を、軸の境の両側・`avar` の折れ点の両側・頂点の両側・乱数の値で同じように照らす。CSS の指定からの座標は、別に書いた読みと
+//! 照らす。軸の表の値と、2 軸の掛け合わせがどれだけ出たかも出す。
 //!
 //! システムの書体から作った結果は手元（`local/`）だけに置き、リポジトリに入れない。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use skrifa::instance::{Location, Size};
@@ -25,7 +33,8 @@ use skrifa::{FontRef, GlyphId, MetadataProvider as _, Tag};
 use sumie::fuzzing::{Check, GlyphState, VarAsk, VarGlyph, font_variations};
 use sumie::{FontKey, FontSource};
 use sumie_testkit::font_gen::naive::{Answer, varied};
-use sumie_testkit::font_gen::naive_var::{Ask, Counts, VarFace};
+use sumie_testkit::font_gen::naive_var::{Ask, Counts, Style, VarFace};
+use sumie_testkit::font_gen::var_mix::{Mixed, mixed};
 use sumie_testkit::jsonl::Line;
 
 use crate::check_outlines::{Builder, Contour, Point, from_sumie};
@@ -35,6 +44,15 @@ use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
 /// 輪郭の点の差の上限（書体の単位）。skrifa は 26.6 の画素に丸めるので、16 倍で描かせても 1/1024 単位の丸めが残り、組ごとの丸めも
 /// 積もる（手元の書体の最大は、組の多い Roboto Flex の 0.020。同じ点は、fontTools の小数の答えとは 0.0005 までで合う）。
 const NEAR: f64 = 0.03;
+/// [`NEAR`] の、乱数の形での値：入れ子の部品の行列が、丸めの残りを 2 倍ほどまで広げる（20 万字形で見た最大は 0.04 の内）。
+const NEAR_MIXED: f64 = 0.06;
+
+/// 丸めの分かれ目とみる、差分の半分からの近さ（単位）。重みは 16.16 なので、差分 900 で 0.014 までずれる。
+const TIE: f64 = 0.02;
+
+fn near_half(v: f64) -> bool {
+    (v - v.floor() - 0.5).abs() <= TIE
+}
 
 /// 軸の値の組 1 つ：何の組かと、軸ごとの値。
 type Place = (String, Vec<([u8; 4], f64)>);
@@ -88,6 +106,10 @@ enum Kind {
     Same,
     /// 輪郭が、計算したとおりにずれる（複合の字形の左の余白の扱いの差と、skrifa の丸め）
     Shifted,
+    /// 送りが、計算したとおりに違う（負の送りを 0 で止めるのと、`HVAR` のない書体で USE_MY_METRICS の部品の差分を使わないの）
+    AdvanceRule,
+    /// 1 単位の差で、差分が [`TIE`] の内で半分のきわにある（重みの 16.16 の丸めの順が skrifa と違い、丸めが分かれる）
+    Tie,
     BothBroken,
     Coords,
     Outline,
@@ -104,6 +126,8 @@ impl Kind {
         match self {
             Kind::Same => "同じ",
             Kind::Shifted => "計算したとおりのずれ（左の余白の扱いと、skrifa の丸め）",
+            Kind::AdvanceRule => "計算したとおりの送りの差（0 で止める・USE_MY_METRICS の部品の差分を使わない）",
+            Kind::Tie => "半分のきわの丸めの分かれ目（1 単位。輪郭は、部品の行列を通した分）",
             Kind::BothBroken => "どちらも読めない",
             Kind::Coords => "座標が違う",
             Kind::Outline => "輪郭が違う",
@@ -117,7 +141,7 @@ impl Kind {
     }
 
     fn explained(self) -> bool {
-        matches!(self, Kind::Same | Kind::Shifted)
+        matches!(self, Kind::Same | Kind::Shifted | Kind::AdvanceRule | Kind::Tie)
     }
 }
 
@@ -165,6 +189,33 @@ fn rounded(v: f64) -> f64 {
     (v + 0.5).floor()
 }
 
+/// skrifa が仮の点を取る字形：複合の字形に USE_MY_METRICS の部品があれば、その部品（入れ子ならその中も）。
+fn metrics_glyph(font: &FontRef<'_>, g: GlyphId) -> GlyphId {
+    let (Ok(loca), Ok(glyf)) = (font.loca(None), font.glyf()) else { return g };
+    let mut whole = g;
+    for _ in 0..=1024 {
+        let Some(Glyph::Composite(c)) = loca.get_glyf(whole, &glyf).ok().flatten() else { break };
+        let own = c.components().filter(|p| p.flags.contains(CompositeGlyphFlags::USE_MY_METRICS)).last();
+        let Some(own) = own else { break };
+        whole = own.glyph.into();
+    }
+    whole
+}
+
+/// skrifa が整数に丸める動き：どの字形も原点の横、複合の字形はさらに部品のずらし。
+fn rounded_moves(font: &FontRef<'_>, moves: &BTreeMap<usize, Vec<(f64, f64)>>) -> Vec<f64> {
+    let (Ok(loca), Ok(glyf)) = (font.loca(None), font.glyf()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (g, m) in moves {
+        let (own, phantom) = m.split_at(m.len() - 4);
+        out.push(phantom[0].0);
+        if matches!(loca.get_glyf(GlyphId::new(*g as u32), &glyf), Ok(Some(Glyph::Composite(_)))) {
+            out.extend(own.iter().flat_map(|p| [p.0, p.1]));
+        }
+    }
+    out
+}
+
 /// 点が 2 つ以上の輪郭ごとの、あるべきずれ（sumie − skrifa）。`gap` は字形ごとの（左の余白 − 頭の xMin − 原点の動き）。sumie は、
 /// 単純な字形をそれぞれ `gap` だけ、複合の字形をそれぞれ（−原点の動き）だけずらし、skrifa は字形の全体の `gap` だけをずらす。
 /// 点どうしを合わせる部品があって、どれかがずれるなら、計算しない（空）。
@@ -178,13 +229,7 @@ fn shifts(
 ) -> Vec<Point> {
     let (Ok(loca), Ok(glyf)) = (font.loca(None), font.glyf()) else { return Vec::new() };
     let get = |g| loca.get_glyf(g, &glyf).ok().flatten();
-    let mut whole = g;
-    for _ in 0..=1024 {
-        let Some(Glyph::Composite(c)) = get(whole) else { break };
-        let own = c.components().filter(|p| p.flags.contains(CompositeGlyphFlags::USE_MY_METRICS)).last();
-        let Some(own) = own else { break };
-        whole = own.glyph.into();
-    }
+    let whole = metrics_glyph(font, g);
     // 原点の動きも、整数に丸める（単純な字形は、送りの表のある書体だけ。出力を測った）
     let rounds = matches!(get(whole), Some(Glyph::Composite(_))) || font.hvar().is_ok();
     let origin = moves.get(&(whole.to_u32() as usize)).filter(|_| rounds).map_or(0.0, |m| m[m.len() - 4].0);
@@ -297,7 +342,7 @@ impl Tally {
 }
 
 /// `glyf` の可変の書体 1 つを、軸の値の組 1 つで照らす。
-fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most: u32) -> Tally {
+fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most: u32, near: f64) -> Tally {
     let mut t = Tally { places: 1, ..Tally::default() };
     let face = format!("{name}#{index}");
     let Ok(font) = FontRef::from_index(data, index) else { return t };
@@ -324,83 +369,106 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
         settings: &ask.settings,
     }];
     let mut first = true;
-    let read =
-        font_variations(&source, Some(index), &list, 0..glyphs.min(most), &sumie::Never, &mut |g: &VarGlyph<'_>| {
-            let o = &g.outline;
-            let at = format!("{face}:{}", o.glyph);
-            let moved = coords.iter().any(|c| *c != 0);
-            if (if moved { &coords[..] } else { &[] }) != g.coords {
-                return t.add(&at, &place.0, Kind::Coords, format!("{:?} と {coords:?}", g.coords));
+    let read = font_variations(&source, Some(index), &list, 0..glyphs.min(most), &sumie::Never, &mut |g: &VarGlyph<
+        '_,
+    >| {
+        let o = &g.outline;
+        let at = format!("{face}:{}", o.glyph);
+        let moved = coords.iter().any(|c| *c != 0);
+        if (if moved { &coords[..] } else { &[] }) != g.coords {
+            return t.add(&at, &place.0, Kind::Coords, format!("{:?} と {coords:?}", g.coords));
+        }
+        if std::mem::take(&mut first) {
+            let of = |v: Option<f32>| v.map(f64::from).filter(|v| *v > 0.0);
+            let ours = [g.heights[2], g.heights[3]].map(|v| Some(f64::from(v)).filter(|v| *v > 0.0));
+            let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
+                (Some(a), Some(b)) => (a - b).abs() <= 0.5,
+                (a, b) => a == b,
+            };
+            // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
+            let theirs = [(2, heights.x_height), (3, heights.cap_height)]
+                .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
+            if !(same(ours[0], theirs[0]) && same(ours[1], theirs[1])) {
+                t.add(&at, &place.0, Kind::Heights, format!("{ours:?} と {theirs:?}"));
             }
-            if std::mem::take(&mut first) {
-                let of = |v: Option<f32>| v.map(f64::from).filter(|v| *v > 0.0);
-                let ours = [g.heights[2], g.heights[3]].map(|v| Some(f64::from(v)).filter(|v| *v > 0.0));
-                let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
-                    (Some(a), Some(b)) => (a - b).abs() <= 0.5,
-                    (a, b) => a == b,
-                };
-                // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
-                let theirs = [(2, heights.x_height), (3, heights.cap_height)]
-                    .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
-                if !(same(ours[0], theirs[0]) && same(ours[1], theirs[1])) {
-                    t.add(&at, &place.0, Kind::Heights, format!("{ours:?} と {theirs:?}"));
-                }
-            }
-            // 別に書いた読み。通った字形ごとの、点の動きを覚える
-            let mut moves_of: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-            let mut counts = Counts::default();
-            let spec = varied(data, index, o.glyph, &mut |g, points, contours| {
-                let moves = match &naive {
-                    Some(n) if moved => n.moves(&mut counts, g, points, contours, &coords)?,
-                    _ => vec![(0.0, 0.0); points.len()],
-                };
-                moves_of.insert(g, moves.clone());
-                Some(moves)
-            });
-            larger(&mut t.tuples, counts.tuples, || at.clone());
-            larger(&mut t.deltas, counts.deltas, || at.clone());
-            larger(&mut t.work, o.work.max(g.advance_work), || at.clone());
-            let id = GlyphId::from(o.glyph);
-            let mut pen = Builder::new(16.0);
-            let theirs =
-                outlines.get(id).is_some_and(|v| v.draw(DrawSettings::unhinted(size, &location), &mut pen).is_ok());
-            let kind = match (o.state, theirs) {
-                (GlyphState::TooComplex, _) => Kind::TooComplex,
-                (GlyphState::Broken, true) => Kind::Broken,
-                (GlyphState::Broken, false) => Kind::BothBroken,
-                (GlyphState::Read, false) => Kind::OnlySumie,
-                (GlyphState::Read, true) => {
-                    if !matches!(&spec, Answer::Outline(p) if p.verbs == o.verbs && p.coords == o.coords) {
-                        Kind::Naive
-                    } else {
-                        let gap = |g: GlyphId| {
-                            let head = glyf_table.as_ref().and_then(|(l, t)| l.get_glyf(g, t).ok().flatten());
-                            let x_min = head.map_or(0.0, |g| f64::from(g.x_min()));
-                            let own = bearing.left_side_bearing(g).map_or(0.0, |b| f64::from(b) - x_min);
-                            own - moves_of.get(&(g.to_u32() as usize)).map_or(0.0, |m| m[m.len() - 4].0)
-                        };
-                        let shifts = shifts(&font, id, &gap, &moves_of);
-                        let far = deviation(&from_sumie(o.verbs, o.coords, upem, false), &pen.finish(), &shifts);
-                        match far {
-                            Some((d, _)) if d <= NEAR => {
-                                larger(&mut t.deviation, d, || at.clone());
-                                if shifts.iter().all(|s| s[0].abs() <= NEAR && s[1].abs() <= NEAR) {
-                                    Kind::Same
-                                } else {
-                                    Kind::Shifted
-                                }
+        }
+        // 別に書いた読み。通った字形ごとの、点の動きを覚える
+        let mut moves_of: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut counts = Counts::default();
+        let spec = varied(data, index, o.glyph, &mut |g, points, contours| {
+            let moves = match &naive {
+                Some(n) if moved => n.moves(&mut counts, g, points, contours, &coords)?,
+                _ => vec![(0.0, 0.0); points.len()],
+            };
+            moves_of.insert(g, moves.clone());
+            Some(moves)
+        });
+        larger(&mut t.tuples, counts.tuples, || at.clone());
+        larger(&mut t.deltas, counts.deltas, || at.clone());
+        larger(&mut t.work, o.work.max(g.advance_work), || at.clone());
+        let id = GlyphId::from(o.glyph);
+        let mut pen = Builder::new(16.0);
+        let theirs =
+            outlines.get(id).is_some_and(|v| v.draw(DrawSettings::unhinted(size, &location), &mut pen).is_ok());
+        let kind = match (o.state, theirs) {
+            (GlyphState::TooComplex, _) => Kind::TooComplex,
+            (GlyphState::Broken, true) => Kind::Broken,
+            (GlyphState::Broken, false) => Kind::BothBroken,
+            (GlyphState::Read, false) => Kind::OnlySumie,
+            (GlyphState::Read, true) => {
+                if !matches!(&spec, Answer::Outline(p) if p.verbs == o.verbs && p.coords == o.coords) {
+                    Kind::Naive
+                } else {
+                    let gap = |g: GlyphId| {
+                        let head = glyf_table.as_ref().and_then(|(l, t)| l.get_glyf(g, t).ok().flatten());
+                        let x_min = head.map_or(0.0, |g| f64::from(g.x_min()));
+                        let own = bearing.left_side_bearing(g).map_or(0.0, |b| f64::from(b) - x_min);
+                        own - moves_of.get(&(g.to_u32() as usize)).map_or(0.0, |m| m[m.len() - 4].0)
+                    };
+                    let shifts = shifts(&font, id, &gap, &moves_of);
+                    let far = deviation(&from_sumie(o.verbs, o.coords, upem, false), &pen.finish(), &shifts);
+                    match far {
+                        Some((d, _)) if d <= near => {
+                            larger(&mut t.deviation, d, || at.clone());
+                            if shifts.iter().all(|s| s[0].abs() <= NEAR && s[1].abs() <= NEAR) {
+                                Kind::Same
+                            } else {
+                                Kind::Shifted
                             }
-                            far => return t.add(&at, &place.0, Kind::Outline, format!("差 {far:?}")),
                         }
+                        // skrifa が整数に丸める動きが半分のきわにあって、1 単位だけ違う（外の部品の行列で広がる。乱数の形の
+                        // 行列は 1 段で 1.5 倍まで）
+                        Some((d, _))
+                            if d <= 1.5 + near && rounded_moves(&font, &moves_of).into_iter().any(near_half) =>
+                        {
+                            Kind::Tie
+                        }
+                        far => return t.add(&at, &place.0, Kind::Outline, format!("差 {far:?}")),
                     }
                 }
-            };
-            t.add(&at, &place.0, kind, String::new());
-            let (ours, theirs) = (g.advance.map(f64::from), metrics.advance_width(id).map(f64::from));
-            if ours != theirs {
-                t.add(&at, &place.0, Kind::Advance, format!("{ours:?} と {theirs:?}"));
             }
-        });
+        };
+        t.add(&at, &place.0, kind, String::new());
+        let (ours, theirs) = (g.advance.map(f64::from), metrics.advance_width(id).map(f64::from));
+        if ours != theirs {
+            // skrifa の送りが、0 で止めず、`HVAR` がなければ差分だけを USE_MY_METRICS の部品から取ったとおりか
+            let of =
+                |g: GlyphId, coords: &[i16]| naive.as_ref()?.signed_advance(u16::try_from(g.to_u32()).ok()?, coords);
+            let from = if font.hvar().is_ok() { id } else { metrics_glyph(&font, id) };
+            let moved = of(from, &coords).zip(of(from, &[])).map(|(v, base)| v - base);
+            let expected = moved.zip(of(id, &[])).map(|(by, base)| (base + by) as f64);
+            let own = ours == of(id, &coords).map(|v| v.max(0) as f64);
+            let exact = naive.as_ref().and_then(|n| n.exact_advance(u16::try_from(from.to_u32()).ok()?, &coords));
+            let tie = exact.is_some_and(|(_, delta)| near_half(delta as f64 / 65_536.0));
+            let kind = match (theirs, expected) {
+                _ if !own => Kind::Advance,
+                (a, b) if a == b => Kind::AdvanceRule,
+                (Some(a), Some(b)) if tie && (a - b).abs() == 1.0 => Kind::Tie,
+                _ => Kind::Advance,
+            };
+            t.add(&at, &place.0, kind, format!("{ours:?} と {theirs:?}"));
+        }
+    });
     t.glyphs = read.glyphs;
     if let Check::Violation(what) = read.check {
         t.errors.push(format!("{face}（{}）：{what}", place.0));
@@ -410,8 +478,131 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
     t
 }
 
+/// CSS の指定からの座標を、別に書いた読みと照らす。
+fn check_css(name: &str, data: &Arc<Vec<u8>>, ask: &Ask) -> Tally {
+    let mut t = Tally::default();
+    let source = FontSource { key: FontKey([0; 32]), data: data.clone() };
+    let coords = VarFace::open(data, 0).map_or(Vec::new(), |f| f.coords(ask));
+    let want: &[i16] = if coords.iter().any(|c| *c != 0) { &coords } else { &[] };
+    let list = [VarAsk {
+        weight: ask.weight,
+        stretch: ask.stretch,
+        style: match ask.style {
+            Style::Normal => (0, 0.0),
+            Style::Italic => (1, 0.0),
+            Style::Oblique(a) => (2, a),
+        },
+        size: ask.size,
+        optical: ask.optical,
+        settings: &ask.settings,
+    }];
+    let read = font_variations(&source, Some(0), &list, 0..1, &sumie::Never, &mut |g: &VarGlyph<'_>| {
+        if g.coords != want {
+            t.add(name, "CSS", Kind::Coords, format!("{ask:?}：{:?} と {want:?}", g.coords));
+        }
+    });
+    if read.glyphs != 1 || read.check != Check::Ok {
+        t.errors.push(format!("{name}（{ask:?}）：{:?}", read.check));
+    }
+    t
+}
+
+/// 軸の表の、値ごとの数と、2 軸の掛け合わせごとの数。
+#[derive(Debug, Default)]
+struct Spread {
+    values: BTreeMap<&'static str, BTreeMap<&'static str, usize>>,
+    pairs: BTreeMap<[(&'static str, &'static str); 2], usize>,
+}
+
+impl Spread {
+    fn add(&mut self, m: &Mixed) {
+        for place in &m.places {
+            let mut all = m.traits.clone();
+            all.push(("当てる値", place.0));
+            all.sort_unstable();
+            for (k, a) in all.iter().enumerate() {
+                *self.values.entry(a.0).or_default().entry(a.1).or_default() += 1;
+                for b in &all[k + 1..] {
+                    *self.pairs.entry([*a, *b]).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    /// 2 軸の掛け合わせのうち、1 度も出なかったもの（出しようのないものは除く）。
+    fn missing(&self) -> Vec<String> {
+        let all: Vec<_> = self.values.iter().flat_map(|(a, v)| v.keys().map(move |v| (*a, *v))).collect();
+        let mut out = Vec::new();
+        for (k, a) in all.iter().enumerate() {
+            for b in all[k + 1..].iter().filter(|b| b.0 != a.0) {
+                let never = |x: &str, y: &str| [a.1, b.1] == [x, y] || [a.1, b.1] == [y, x];
+                let none = a.1 == "ない" || b.1 == "ない";
+                // 折れ点は avar の、実体は名前つきの実体のある書体にだけある
+                let bends = none && [a.0, b.0].contains(&"avar") && [a.1, b.1].contains(&"折れ点の両側");
+                let instance = never("ない", "実体") && [a.0, b.0].contains(&"実体");
+                if !self.pairs.contains_key(&[*a, *b]) && !bends && !instance {
+                    out.push(format!("{}={} × {}={}", a.0, a.1, b.0, b.1));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 乱数の形 `count` 個を、種 `seed` から順に照らす。
+fn random(seed: u64, count: u64, jobs: usize) -> (Tally, Spread) {
+    let (next, results) = (AtomicU64::new(0), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..jobs {
+            s.spawn(|| {
+                while let Some(k) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|k| *k < count) {
+                    let m = mixed(seed + k);
+                    let (name, data) = (format!("種 {}", seed + k), Arc::new(m.data.clone()));
+                    let mut t = Tally { faces: 1, ..Tally::default() };
+                    for (what, values) in &m.places {
+                        t.join(check_place(&name, &data, 0, &((*what).into(), values.clone()), 65_536, NEAR_MIXED));
+                    }
+                    for ask in &m.css {
+                        t.join(check_css(&name, &data, ask));
+                    }
+                    results.lock().unwrap_or_else(|e| e.into_inner()).push((k, t, m));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by_key(|r| r.0);
+    let (mut t, mut spread) = (Tally::default(), Spread::default());
+    for (_, one, m) in results {
+        t.join(one);
+        spread.add(&m);
+    }
+    (t, spread)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, check_args, num_arg};
+    if arg(args, "--random").is_some() {
+        check_args(args, &["--random", "--seed", "--jobs", "--out"], &[], 0)?;
+        let count = num_arg::<u64>(args, "--random", 0)?;
+        let (t, spread) = random(num_arg(args, "--seed", 0)?, count, num_arg::<usize>(args, "--jobs", 4)?.max(1));
+        for (axis, values) in &spread.values {
+            let values: Vec<_> = values.iter().map(|(v, n)| format!("{v} {n}")).collect();
+            println!("{axis}：{}", values.join("・"));
+        }
+        let missing = spread.missing();
+        let least = spread.pairs.values().min().copied().unwrap_or(0);
+        println!(
+            "2 軸の掛け合わせ {}（いちばん少ないもの {least} 組）・出なかったもの {}",
+            spread.pairs.len(),
+            missing.len()
+        );
+        report(&t, arg(args, "--out"))?;
+        return match missing.first() {
+            Some(first) => Err(format!("出なかった掛け合わせ {}（{first} など。--random を増やす）", missing.len())),
+            None => t.verdict(),
+        };
+    }
     check_args(args, &["--fonts", "--list", "--filter", "--jobs", "--glyphs", "--out"], &[], 0)?;
     let mut files = match (arg(args, "--list"), arg(args, "--fonts")) {
         (Some(_), Some(_)) => return Err("--fonts と --list は一緒に使えない".into()),
@@ -449,7 +640,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 while let Some((k, (name, data, index, place))) =
                     Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, work.get(k)?)))
                 {
-                    let t = check_place(name, data, *index, place, most);
+                    let t = check_place(name, data, *index, place, most, NEAR);
                     results.lock().unwrap_or_else(|e| e.into_inner()).push((k, t));
                 }
             });
@@ -461,7 +652,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for (_, one) in results {
         t.join(one);
     }
+    report(&t, arg(args, "--out"))?;
+    t.verdict()
+}
 
+/// 数と例を出し、`out` に違いの一覧を書く。
+fn report(t: &Tally, out: Option<&str>) -> Result<(), String> {
     for e in &t.errors {
         println!("誤り：{e}");
     }
@@ -475,14 +671,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let samples = t.samples.get(kind).map_or(String::new(), |s| format!("：{}", s.join("・")));
         println!("{n:>9} {}{samples}", kind.name());
     }
-    if let Some(out) = arg(args, "--out") {
+    if let Some(out) = out {
         let mut text = t.lines.join("\n");
         if !text.is_empty() {
             text.push('\n');
         }
         std::fs::write(out, text).map_err(|e| format!("{out}：{e}"))?;
     }
-    t.verdict()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -497,7 +693,7 @@ mod tests {
         let data = Arc::new(data);
         let mut t = Tally::default();
         for place in places(&FontRef::from_index(&data, 0).unwrap()) {
-            t.join(check_place(name, &data, 0, &place, 5));
+            t.join(check_place(name, &data, 0, &place, 5, NEAR));
         }
         t
     }
@@ -512,6 +708,37 @@ mod tests {
             let n = |k| t.kinds.get(&k).copied().unwrap_or(0);
             assert!(n(Kind::Same) >= 40 && n(Kind::Shifted) >= 4, "{name}：{:?}", t.kinds);
         }
+    }
+
+    /// 乱数の形も skrifa と合い、軸の表の 2 軸の掛け合わせが全部出る。種が同じなら同じ形。
+    #[test]
+    fn mixed_fonts_match_skrifa() {
+        let (t, spread) = random(0, 200, 2);
+        assert_eq!(t.verdict(), Ok(()), "{:?}", t.samples);
+        assert_eq!(spread.missing(), Vec::<String>::new());
+        let n = |k| t.kinds.get(&k).copied().unwrap_or(0);
+        assert!(n(Kind::Same) > 5_000 && n(Kind::Shifted) > 1_000 && n(Kind::AdvanceRule) > 20, "{:?}", t.kinds);
+        assert_eq!(n(Kind::BothBroken), 0);
+        assert!(mixed(7).data == mixed(7).data && mixed(7).data != mixed(8).data);
+    }
+
+    /// 出なかった掛け合わせを見つける。折れ点と実体は、`avar` と名前つきの実体のない書体では出ようがない。
+    #[test]
+    fn missing_pairs_are_found() {
+        let of = |traits: Vec<(&'static str, &'static str)>, places: &[&'static str]| Mixed {
+            data: Vec::new(),
+            traits,
+            places: places.iter().map(|p| (*p, Vec::new())).collect(),
+            css: Vec::new(),
+        };
+        let mut s = Spread::default();
+        s.add(&of(vec![("avar", "ない"), ("実体", "ある")], &["端", "実体"]));
+        s.add(&of(vec![("avar", "曲げる"), ("実体", "ない")], &["端", "折れ点の両側"]));
+        let missing = s.missing();
+        assert_eq!(missing.len(), 4, "{missing:?}");
+        s.add(&of(vec![("avar", "曲げる"), ("実体", "ある")], &["実体", "折れ点の両側"]));
+        s.add(&of(vec![("avar", "ない"), ("実体", "ない")], &["端"]));
+        assert_eq!(s.missing(), Vec::<String>::new());
     }
 
     #[test]
@@ -533,6 +760,7 @@ mod tests {
         assert_eq!(far(&[bent(0.004)], &[line(0.0)], &[[0.0, 0.0]]), Some(0.004));
         assert_eq!(far(&[bent(0.04)], &[line(0.0)], &[[0.0, 0.0]]), None);
         assert_eq!([rounded(0.5), rounded(-0.5), rounded(-0.51)], [1.0, 0.0, -1.0]);
+        assert_eq!([22.5028, -37.4995, 22.53, 0.0].map(near_half), [true, true, false, false]);
     }
 
     /// 理由の分からない違いが 1 つでもあれば、また 1 つも読まなければ誤り。

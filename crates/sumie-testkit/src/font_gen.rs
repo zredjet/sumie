@@ -1121,6 +1121,7 @@ pub mod aat;
 
 pub mod naive_var;
 pub mod var;
+pub mod var_mix;
 
 #[cfg(test)]
 mod tests {

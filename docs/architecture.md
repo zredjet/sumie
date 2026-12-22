@@ -1354,7 +1354,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1381,6 +1381,7 @@ regenerate_renders`）が受け持つ。
 | `bench` | resvg 単体と同じ入力で時間・確保のピークを比べる（1 件ずつ子のプロセス `bench-one`）。タイルで描いたときの合計の時間も測る（M2 から） |
 | `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で）。`--against skrifa` は、名前とその引き・値・可変の軸・U+0000〜10FFFF の全部の字の字形と持つ字・異体字の組・同じ家の書体・飛ばした書体を、read-fonts と skrifa の読みと照らす（索引の決めは道具の側にも別に書いてあり、違いが 1 つでもあれば誤りで終わる。副表の選び方など、決めが skrifa と違うための違いは、誤りにせず分けて数える。飛ばした書体は、索引の歩の数え方を道具の側にも書いて、飛ばすはずの書体と理由を作り、報告の全部と両方の向きで比べる） |
 | `check-outlines` | 字形の輪郭の照らし：書体の全字形を sumie と skrifa で読み、書体の単位で比べる（可変の書体は既定の位置。skrifa は出力だけを使う）。輪郭の数と順・始めの点・向き・座標が同じことを見て、理由の分かっている違いは数えるだけにする：複合の字形のずれ（左の余白の扱いの差（ADR-229 (3)）から輪郭ごとに計算した量のとおりのものだけ）・CFF の座標の小数（skrifa は小さい方の整数に切り捨てる。こちらも切り捨てれば同じものだけ）。CFF は、全字形を testkit の別に書いた読みともビットで比べる。ほかの違い・壊れた字形・字形ごとの上限に当たる字形・輪郭の表があるのに読めない書体があれば誤りで終わる。`--list` で道の一覧（1 行に 1 つ）を渡せる |
+| `check-variations` | 可変の書体の照らし（§7.1 の V）：`glyf` の可変の書体の全字形を、軸の端・間・名前つきの実体の値で sumie と skrifa に読ませ、座標・送り・高さと輪郭を比べる（skrifa は出力だけを使う）。輪郭と座標は、testkit の別に書いた読み（`naive_var`）ともビットで比べる。理由の分かっている違いは、計算した量のとおりのものだけを数える：左の余白の扱いと skrifa の丸め・負の送りを 0 で止めること・USE_MY_METRICS の部品の送りの差分を使わないこと・半分のきわの丸めの分かれ目。`--random <数>` は、軸の数・既定の位置・目盛り・`avar`・`HVAR`・`gvar`・`MVAR`・点の番号・頂点・領域・名前つきの実体などを種つきの乱数で混ぜた書体を作り、境の両側の値でも照らして、2 軸の掛け合わせが全部出たかも見る（ADR-233 (1) の、絵に出ない単位の突き合わせ） |
 | `font-pick` | 書体の選び方の照らし（§7.1）：問いの表（家の並び・太さ・幅・傾き・言語・文字）ごとに、sumie と resvg が選んだ書体を表に書き、同じ問いの SVG を書き出す（Chrome が使った書体と比べるため） |
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |

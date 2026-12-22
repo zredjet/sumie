@@ -77,6 +77,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          字形の輪郭を skrifa と照らす（M5 の単位 G。既定は --fonts system --jobs 4。<dir> はフォルダの直下の ttf・otf・ttc だけ）。理由の分からない違い・壊れた字形・上限に当たる字形・読めない書体があれば誤り
   font-pick <問い.tsv> [--fonts system|<dir>] [--add <file>,…] [--out <file>] [--svg <dir>] [--per N]   sumie と resvg が選んだ書体を表に書き、同じ問いを Chrome に見せる SVG を作る（M5 の単位 F）
   check-variations [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--glyphs N] [--out <file>]
+  check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]
                                                                          可変の書体の座標・輪郭・送り・高さを、軸の端・間・名前つきの実体で skrifa と照らす（M5 の単位 V。引数は check-outlines と同じ。--glyphs は書体ごとに読む字形の数の上限）。理由の分からない違い・上限に当たる字形があれば誤り
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
   gen-fonts [--check] [--python <道>]                                     AAT の試験の書体を作る・置いてあるものと照らす（tests/fonts/aat/）
