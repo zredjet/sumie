@@ -404,8 +404,14 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
             // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
             let theirs = [(2, heights.x_height), (3, heights.cap_height)]
                 .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
-            if !(same(ours[0], theirs[0]) && same(ours[1], theirs[1])) {
-                t.add(&at, &place.0, Kind::Heights, format!("{ours:?} と {theirs:?}"));
+            let exact = naive.as_ref().map_or([0; 4], |n| n.exact_heights(&coords));
+            for k in 0..2 {
+                let (a, b) = (ours[k], theirs[k]);
+                let tie =
+                    near_half(exact[k + 2] as f64 / 65_536.0) && a.zip(b).is_some_and(|(a, b)| (a - b).abs() <= 1.0);
+                if !same(a, b) {
+                    t.add(&at, &place.0, if tie { Kind::Tie } else { Kind::Heights }, format!("{a:?} と {b:?}"));
+                }
             }
         }
         // 別に書いた読み。通った字形ごとの、点の動きを覚える
