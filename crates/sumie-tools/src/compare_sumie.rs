@@ -2,7 +2,7 @@
 //! ADR-56 (1)・ADR-61・ADR-89 (2)・ADR-101 (2)・ADR-102・ADR-103・ADR-199・ADR-205 (1)(2)）。
 //!
 //! `compare-sumie [--root <index.jsonl のあるフォルダ>] [--filter <道の一部>] [--all] [--limit N] [--jobs N] [--min-side N]
-//! [--cache <dir>,…] [--out <dir>]`
+//! [--cache <dir>,…] [--fonts none|system|<フォルダ>] [--out <dir>]`
 //!
 //! - 集まり：既定は照合の集まり（`corpus/index.jsonl` の `scope` が in のもの。`--all` ですべて）と、このリポジトリの試しの
 //!   SVG（`tests/svg/` の m0・m1-probe・m2-probe・m3-probe・m3・m4-probe・m4。倍率 1 で比べる：non-scaling の線などの試しは、
@@ -34,6 +34,9 @@
 //!   写しに合否がない（`compare` の出力だけ）か一部の回（`partial`）の写しだけか、写しの絵がなくて前の回の合否を今の基準で
 //!   測り直せないものがあれば「不確か」、`--root`・`--filter`・`--limit`・`--all` で一部か別の集まりを流したときと既定でない
 //!   `--min-side` のときは「参考」
+//! - 書体：`--fonts` を渡すと、その書体を sumie・resvg・Chrome に渡す（[`crate::gate_fonts`]。既定の `none` は、文字のある
+//!   文書を外す今までの関門）。書体の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う（絵も、前の回の
+//!   合否も）
 //! - 出力：`<out>/report.jsonl`（`basis` は当てた基準、`*_pass` はその基準の合否）・`<out>/summary.txt`・`<out>/index.html`
 //!   （外れの大きい順。絵は `<out>/img/`）。`--out` は `--cache` のフォルダと同じにできない（初めに絵を消すので）
 
@@ -47,6 +50,7 @@ use sumie_testkit::jsonl::Line;
 
 use crate::compare::{DEFAULT_MIN_SIDE, Metrics, measure};
 use crate::corpus::{arg, workspace_root};
+use crate::gate_fonts::GateFonts;
 use crate::image::{self, Rgba};
 use crate::oracle::{Chrome, Fonts, Resvg};
 
@@ -1055,8 +1059,9 @@ fn refusal_after_resvg(scale: u32) -> Refusal {
     if scale > 1 { Refusal::SumieOnly } else { Refusal::Both }
 }
 
-/// 写しの在りか（道 → 写しの並び。フォルダの順）。フォルダか `report.jsonl` がなければ誤り。
-fn load_cache(dirs: &[PathBuf]) -> Result<BTreeMap<String, Vec<Cached>>, String> {
+/// 写しの在りか（道 → 写しの並び。フォルダの順）。書体の印（渡さなければ None）が違う写しは読まない。フォルダか
+/// `report.jsonl` がなければ誤り。
+fn load_cache(dirs: &[PathBuf], fonts: Option<&str>) -> Result<BTreeMap<String, Vec<Cached>>, String> {
     let mut out: BTreeMap<String, Vec<Cached>> = BTreeMap::new();
     for d in dirs {
         let report = d.join("report.jsonl");
@@ -1069,7 +1074,7 @@ fn load_cache(dirs: &[PathBuf]) -> Result<BTreeMap<String, Vec<Cached>>, String>
             else {
                 continue;
             };
-            if input.is_empty() {
+            if input.is_empty() || line.get_str("fonts") != fonts {
                 continue;
             }
             out.entry(p.to_string()).or_default().push(Cached {
@@ -1176,7 +1181,7 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
 pub fn run(args: &[String]) -> Result<(), String> {
     crate::corpus::check_args(
         args,
-        &["--root", "--out", "--jobs", "--min-side", "--filter", "--limit", "--cache"],
+        &["--root", "--out", "--jobs", "--min-side", "--filter", "--limit", "--cache", "--fonts"],
         &["--all"],
         0,
     )?;
@@ -1186,7 +1191,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let min_side = crate::corpus::num_arg::<u32>(args, "--min-side", DEFAULT_MIN_SIDE)?;
     let cache_dirs: Vec<PathBuf> =
         arg(args, "--cache").map(|c| c.split(',').map(PathBuf::from).collect()).unwrap_or_default();
-    let cache = load_cache(&cache_dirs)?;
+    let fonts = GateFonts::parse(arg(args, "--fonts").unwrap_or("none"))?;
+    let fonts = fonts.as_ref();
+    let cache = load_cache(&cache_dirs, fonts.map(|f| f.mark.as_str()))?;
     // 出力のフォルダは初めに絵を消すので、写しのフォルダと同じにしない
     if let Ok(out) = out_dir.canonicalize()
         && cache_dirs.iter().any(|d| d.canonicalize().is_ok_and(|d| d == out))
@@ -1203,20 +1210,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(out_dir.join("img"));
     std::fs::create_dir_all(out_dir.join("img")).map_err(|e| e.to_string())?;
     let chrome = Chrome::find()?;
-    let resvg = Resvg::new(&Fonts::parse("none")?);
+    let no_fonts = Resvg::new(&Fonts::None);
+    let resvg = fonts.map_or(&no_fonts, |f| &f.resvg);
     eprintln!("{} 件（絵の写し {} 件）を {jobs} 並びで比べる（{}）", items.len(), cache.len(), chrome.version);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Outcome>> = Mutex::new(Vec::new());
     std::thread::scope(|s| -> Result<(), String> {
         for t in 0..jobs {
             let (items, next, results, resvg, chrome, out_dir, cache) =
-                (&items, &next, &results, &resvg, &chrome, &out_dir, &cache);
+                (&items, &next, &results, resvg, &chrome, &out_dir, &cache);
             let spawned = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, move || {
                 let work = out_dir.join(format!("work-{t}"));
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(k) else { break };
-                    let o = one(k, item, out_dir, &work, resvg, chrome, cache);
+                    let o = one(k, item, out_dir, &work, resvg, chrome, cache, fonts);
                     if k % 100 == 0 {
                         eprintln!("{k}/{}", items.len());
                     }
@@ -1230,7 +1238,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     })?;
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|o| o.id);
-    write_outputs(&out_dir, &results, &chrome.version, &cache, partial)?;
+    write_outputs(&out_dir, &results, &chrome.version, &cache, partial, fonts)?;
     println!("{} に report.jsonl・summary.txt・index.html を書いた", out_dir.display());
     if let Ok(text) = std::fs::read_to_string(out_dir.join("summary.txt"))
         && let Some(i) = text.find("## NFR-11 の合否")
@@ -1259,6 +1267,7 @@ fn one(
     resvg: &Resvg,
     chrome: &Chrome,
     cache: &BTreeMap<String, Vec<Cached>>,
+    fonts: Option<&GateFonts>,
 ) -> Outcome {
     let mut o = Outcome { id, path: item.path.clone(), scale: 1, ..Outcome::default() };
     if let Some(f) = item.features.split(',').find(|f| SKIP_MARKS.contains(f)) {
@@ -1290,7 +1299,11 @@ fn one(
             o.chrome_used = (!legacy).then(|| chrome.version.clone());
             return Some(b);
         }
-        match chrome.render(&item.file, w, h, css, work) {
+        let drawn = match fonts.filter(|_| features.contains(&"text")) {
+            Some(f) => f.shoot(chrome, &svg, (w, h), css, work),
+            None => chrome.render(&item.file, w, h, css, work),
+        };
+        match drawn {
             Ok((b, attempts)) => {
                 o.chrome_attempts = attempts;
                 o.chrome_used = Some(chrome.version.clone());
@@ -1433,6 +1446,7 @@ fn write_outputs(
     chrome: &str,
     cache: &BTreeMap<String, Vec<Cached>>,
     partial: bool,
+    fonts: Option<&GateFonts>,
 ) -> Result<(), String> {
     let mut jsonl = String::new();
     for o in results {
@@ -1444,6 +1458,9 @@ fn write_outputs(
         // 使った Chrome の絵の版（版の分からない写しを使ったものは書かない：次の回も版の分からない写しとして数える）
         if let Some(v) = o.chrome_used.as_deref() {
             l = l.str("chrome", v);
+        }
+        if let Some(f) = fonts {
+            l = l.str("fonts", f.mark.as_str());
         }
         if let Some(m) = o.sr.as_ref().or(o.sc.as_ref()) {
             l = l.int("w", m.w).int("h", m.h).int("n_all", m.n_all);
@@ -1476,6 +1493,9 @@ fn write_outputs(
         sumie::RENDERER,
         crate::corpus::cpu_name()
     );
+    if let Some(f) = fonts {
+        let _ = writeln!(s, "書体：{}\n", f.about);
+    }
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     for o in results.iter().filter(|o| !o.excluded.is_empty()) {
         *reasons.entry(o.excluded.clone()).or_default() += 1;

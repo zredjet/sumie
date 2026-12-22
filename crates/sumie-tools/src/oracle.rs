@@ -54,6 +54,15 @@ impl Fonts {
             d => Err(format!("--fonts は system・none かフォルダ（{d} がない）")),
         }
     }
+
+    /// 書体を読むフォルダ。
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        match self {
+            Fonts::System => SYSTEM_FONT_DIRS.iter().map(PathBuf::from).collect(),
+            Fonts::None => Vec::new(),
+            Fonts::Dir(d) => vec![d.clone()],
+        }
+    }
 }
 
 /// フォルダの ttf・otf・ttc（入れ子は見ない・シンボリックリンクと 1 GiB を超えるものは飛ばす）を道の名前の順に。
@@ -77,28 +86,32 @@ pub fn font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// fontdb の集まりを作る（Kura の `SvgFonts::new` と同じ順と総称の書体）。
 pub fn font_db(fonts: &Fonts) -> fontdb::Database {
+    let files = font_files(&fonts.dirs()).into_iter().filter_map(|p| std::fs::read(p).ok().map(Arc::new));
+    font_db_of(files, &KURA_GENERIC)
+}
+
+/// 渡した順の書体と、総称の割り当てから（`generic` は [`KURA_GENERIC`] と同じ並び）。
+fn font_db_of(files: impl Iterator<Item = Arc<Vec<u8>>>, generic: &[(&str, &str); 5]) -> fontdb::Database {
     let mut db = fontdb::Database::new();
-    db.set_serif_family(KURA_GENERIC[0].1);
-    db.set_sans_serif_family(KURA_GENERIC[1].1);
-    db.set_cursive_family(KURA_GENERIC[2].1);
-    db.set_fantasy_family(KURA_GENERIC[3].1);
-    db.set_monospace_family(KURA_GENERIC[4].1);
-    let dirs: Vec<PathBuf> = match fonts {
-        Fonts::System => SYSTEM_FONT_DIRS.iter().map(PathBuf::from).collect(),
-        Fonts::None => Vec::new(),
-        Fonts::Dir(d) => vec![d.clone()],
-    };
-    for p in font_files(&dirs) {
-        if let Ok(bytes) = std::fs::read(&p) {
-            db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
-        }
+    db.set_serif_family(generic[0].1);
+    db.set_sans_serif_family(generic[1].1);
+    db.set_cursive_family(generic[2].1);
+    db.set_fantasy_family(generic[3].1);
+    db.set_monospace_family(generic[4].1);
+    for bytes in files {
+        db.load_font_source(fontdb::Source::Binary(bytes));
     }
     db
 }
 
+/// 書体のファイル（道と中身）。
+pub type FontFile = (PathBuf, Arc<Vec<u8>>);
+
 /// resvg の照合の相手。
 pub struct Resvg {
     db: Arc<fontdb::Database>,
+    /// 書体の指定がないときの書体（`None` は usvg の既定）
+    default_family: Option<String>,
 }
 
 /// 描いた結果と、文字に使った書体（書体名の並び。重ならない）。
@@ -109,7 +122,16 @@ pub struct ResvgOut {
 
 impl Resvg {
     pub fn new(fonts: &Fonts) -> Resvg {
-        Resvg { db: Arc::new(font_db(fonts)) }
+        Resvg { db: Arc::new(font_db(fonts)), default_family: None }
+    }
+
+    /// 渡した順の書体・総称の割り当て・書体の指定がないときの書体で（文字の関門）。
+    pub fn with_fonts(
+        files: impl Iterator<Item = Arc<Vec<u8>>>,
+        generic: &[(&str, &str); 5],
+        default_family: &str,
+    ) -> Resvg {
+        Resvg { db: Arc::new(font_db_of(files, generic)), default_family: Some(default_family.to_string()) }
     }
 
     pub fn faces(&self) -> usize {
@@ -125,8 +147,16 @@ impl Resvg {
                 resolve_string: Box::new(|_, _| None),
             },
             fontdb: self.db.clone(),
-            ..usvg::Options::default()
+            ..self.style()
         }
+    }
+
+    fn style(&self) -> usvg::Options<'static> {
+        let mut o = usvg::Options::default();
+        if let Some(f) = &self.default_family {
+            o.font_family.clone_from(f);
+        }
+        o
     }
 
     /// 木を作る（大きさを読むのにも使う）。
@@ -156,7 +186,7 @@ impl Resvg {
                 }),
             },
             fontdb: self.db.clone(),
-            ..usvg::Options::default()
+            ..self.style()
         };
         let tree = usvg::Tree::from_data(svg, &opts).map_err(|e| format!("usvg：{e}"))?;
         let list = seen.lock().map(|v| v.clone()).unwrap_or_default();

@@ -12,6 +12,7 @@ mod corpus;
 mod corpus_real;
 mod css_sweep;
 mod decoder;
+mod gate_fonts;
 mod gen_disallowed;
 mod gen_heavy;
 mod gen_unicode;
@@ -47,7 +48,8 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          harfrust と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
-  compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N] [--out …]
+  compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
+      [--fonts none|system|<フォルダ>] [--out …]
                                                                          sumie を resvg・Chrome と比べ、NFR-11 の合否を出す（ADR-199）
   css-sweep [--out local/css-sweep]                                      CSS のどのプロパティが Chrome の絵を変えるかを洗い出し、sumie と照らす
   bench [--root corpus|local/heavy] [--repeat N] [--timeout 秒] [--out …]  resvg 単体の時間と確保の山

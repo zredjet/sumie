@@ -10,7 +10,7 @@
 //! （`serif` など）には `@font-face` が効かない（[`Inject::rename`] で名前に替える）。
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use harfrust::{FontRef, Tag};
 use skrifa::MetadataProvider as _;
@@ -19,7 +19,7 @@ use skrifa::string::StringId;
 use sumie_testkit::png_stored::base64;
 
 use crate::image::Rgba;
-use crate::oracle::{Chrome, file_url, font_files};
+use crate::oracle::{Chrome, FontFile, file_url};
 
 /// 確かめの升の大きさと、書体ごとの升の数（書体＋Courier・書体＋Papyrus・Courier だけ・Papyrus だけ）。
 const CELL: u32 = 160;
@@ -50,6 +50,8 @@ pub struct Inject {
     pub antialiased: bool,
     /// 引用符のない総称を置き換える名前（`serif` → `Noto Serif` など）
     pub generics: Vec<(String, String)>,
+    /// 書体の指定が 1 つもないときの書体（文書のどの指定よりも弱い）
+    pub default_family: Option<String>,
 }
 
 /// sfnt の `index` 番目の書体の表の一覧の位置。
@@ -154,13 +156,12 @@ impl WebFace {
     }
 }
 
-/// フォルダの書体のすべて（道の名前の順、TTC は番号の順。resvg に渡す順と同じ）。
-pub fn faces_in(dirs: &[PathBuf]) -> Result<Vec<WebFace>, String> {
+/// 読んだファイルの書体のすべて（渡した順、TTC は番号の順。resvg に渡す順と同じ）。
+pub fn faces_from(files: &[FontFile]) -> Result<Vec<WebFace>, String> {
     let mut out = Vec::new();
-    for p in font_files(dirs) {
-        let b = std::fs::read(&p).map_err(|e| format!("{}：{e}", p.display()))?;
-        for i in 0..face_count(&b) {
-            out.push(WebFace::new(&b, i).map_err(|e| format!("{}（{i}）：{e}", p.display()))?);
+    for (p, b) in files {
+        for i in 0..face_count(b) {
+            out.push(WebFace::new(b, i).map_err(|e| format!("{}（{i}）：{e}", p.display()))?);
         }
     }
     Ok(out)
@@ -218,12 +219,13 @@ fn root_at(svg: &[u8]) -> Result<usize, String> {
 
 impl Inject {
     /// 文書の字面に家の名前が出てくる書体だけにする（写しを小さくする。名前は大文字と小文字を区別しない）。置き換える総称の
-    /// 名前も残す。
+    /// 名前と、指定がないときの書体も残す。
     pub fn only_named_in(&self, svg: &[u8]) -> Inject {
         let text = String::from_utf8_lossy(svg).to_lowercase();
         let used = |f: &str| {
             let f = f.to_lowercase();
-            text.contains(&f) || self.generics.iter().any(|(_, to)| to.to_lowercase() == f)
+            text.contains(&f)
+                || self.generics.iter().map(|(_, to)| to).chain(&self.default_family).any(|to| to.to_lowercase() == f)
         };
         Inject { faces: self.faces.iter().filter(|f| used(&f.family)).cloned().collect(), ..self.clone() }
     }
@@ -232,6 +234,10 @@ impl Inject {
         let mut css: String = self.faces.iter().map(WebFace::css).collect();
         if self.antialiased {
             css.push_str(":root{-webkit-font-smoothing:antialiased}");
+        }
+        if let Some(f) = &self.default_family {
+            // 根の要素の属性は CSS のどの規則よりも弱いので、属性があれば当てない。`:where` は文書の `<style>` に負ける
+            let _ = write!(css, ":where(:root:not([font-family])){{font-family:{}}}", css_string(f));
         }
         css
     }
