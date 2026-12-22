@@ -666,7 +666,9 @@ pub(super) fn paint(
         budget.spend(reader_walk(env.prims, first))?;
         let rd = Reader::new(env, first, p.linear, &view, lv)?;
         budget.spend(rd.cost())?;
-        let a = rd.pf_at(z.x0, z.y0, true)[3];
+        // 区域は枠の外へ出ることがある（[`reads`]）ので、[`flat`] の確かめた枠の内の画素を読む
+        let f = p.tile;
+        let a = rd.pf_at(hold(z.x0, f.x0, f.x1), hold(z.y0, f.y0, f.y1), true)[3];
         Some(if p.linear != 0 { f32::from(super::color::to8(a)) * super::INV255 } else { a })
     } else {
         None
