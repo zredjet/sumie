@@ -1090,8 +1090,9 @@ mod tests {
 
     use sumie::{FontKey, FontLimits, FontSource};
     use sumie_testkit::font_gen::{
-        FontBuilder, NameRecord, Os2, Segment4, Selector, cmap, cmap_seeds, cmap4, cmap12, cmap14, collection, english,
-        fvar, hostile_fonts, name, named_font, os2, post, sbix, set_seeds, shared_cmap, stat, utf16,
+        FontBuilder, NameRecord, Os2, Segment4, Selector, cmap, cmap_seeds, cmap4, cmap4_bomb, cmap12, cmap14,
+        collection, english, fvar, hostile_fonts, name, named_font, os2, post, sbix, set_seeds, shared_cmap, stat,
+        utf16,
     };
 
     use super::*;
@@ -1324,15 +1325,21 @@ mod tests {
         let mut faces = vec![dots(65_536, 0); 8];
         faces.extend([dots(1, 0), plain().table(b"cmap", dotted(0, 0))]);
         assert_eq!(over(collection(&faces)), ["#8：ファイルごとの範囲の数"]);
+        // 歩数（2²² = 2¹⁸ × 16）：歩を使い切る 16 書体の後ろは、ふつうの書体でも足りない
+        let bomb = plain().table(b"cmap", cmap4_bomb(1)).table(b"sbix", sbix(4, &[vec![], vec![], vec![]]));
+        let faces = |n| [vec![bomb.clone(); n], vec![plain()]].concat();
+        let out = over(collection(&faces(16)));
+        assert_eq!((out.len(), &*out[15], &*out[16]), (17, "#15：書体ごとの歩数", "#16：ファイルごとの歩数"));
+        assert_eq!(over(collection(&faces(15))).len(), 15);
         // 書体の数
         assert_eq!(over(collection(&vec![plain(); 258])), ["#256：書体の数"]);
     }
 
     #[test]
     fn hostile_fonts_are_skipped_like_the_index() {
-        // 手間を使い切ろうとする書体（重なった区切り・絵の組・長い名前など）。歩はファイルごとの分まで届く
-        let all: BTreeSet<String> = hostile_fonts(17).into_iter().flat_map(|(_, file)| over(file)).collect();
-        for limit in ["書体ごとの歩数", "ファイルごとの歩数", "ファイルごとの名前の長さ"] {
+        // 手間を使い切ろうとする書体（重なった区切り・絵の組・長い名前など）
+        let all: BTreeSet<String> = hostile_fonts(4).into_iter().flat_map(|(_, file)| over(file)).collect();
+        for limit in ["書体ごとの歩数", "ファイルごとの名前の長さ"] {
             assert!(all.iter().any(|s| s.ends_with(limit)), "{limit}：{all:?}");
         }
         // 飛ばした書体の名前は、ファイルごとの数に入れない
