@@ -16,7 +16,7 @@
 
 | ファイル | バイト | ライセンス | 著作権（書体の中の表示） | 中身 | SHA-256 |
 |---|---|---|---|---|---|
-| `Amiri-Regular.ttf` | 536,984 | OFL 1.1（`Amiri-LICENSE-OFL.txt`） | Copyright (c) 2010-2016, Khaled Hosny <khaledhosny@eglug.org>. | アラビア文字とラテン文字 | `f3615b08cc3d78409474c28ed7c9e0fb5cc42435e12080a385e1a4163ab46708` |
+| `Amiri-Regular.ttf` | 536,984 | OFL 1.1（`Amiri-LICENSE-OFL.txt`） | Copyright (c) 2010-2016, Khaled Hosny <khaledhosny@eglug.org>. Portions copyright (c) 2010, Sebastian Kosch <sebastian@aldusleaf.org>. | アラビア文字とラテン文字 | `f3615b08cc3d78409474c28ed7c9e0fb5cc42435e12080a385e1a4163ab46708` |
 | `CFF-and-SBIX.otf` | 38,872 | Apache 2.0（告知 `CFF-and-SBIX-LICENSE-APACHE.txt`・全文 `Yellowtail-LICENSE-Apache2.txt`） | （書体の中になし。告知の文に Copyright 2019 Simon Cozens. All rights reserved.） | A・B だけの小さな試験の書体。CFF の輪郭と、A の絵（sbix） | `f717b87deba80a58bca6d47b90c179ac24820e10c4c02156a8e8d0978aab1122` |
 | `MPLUS1p-Regular.ttf` | 1,754,732 | OFL 1.1（`MPLUS1p-LICENSE-OFL.txt`） | Copyright 2016 The M+ Project Authors. | 和文（縦書きの字形つき） | `c6a5f15dcbce870497c580de7fa578a75eb8846d2b5603a65eb8fb69ab949892` |
 | `NotoMono-Regular.ttf` | 107,848 | OFL 1.1（`Noto-LICENSE-OFL.txt`） | Copyright 2007 Google Inc. All Rights Reserved. | 等幅 | `41fd7ccc82375e2a1e47f0cc2c941c14d7c99ba2f57cf69c9f738d07fb257686` |
