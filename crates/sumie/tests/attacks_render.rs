@@ -456,3 +456,76 @@ fn long_lists_with_folded_css_functions_are_drawn() {
 // ---- 照明（M4 の単位 E2d） ----
 
 // ---- feTurbulence（M4 の単位 E2e） ----
+
+/// 結果を元の絵の中に切る段（[`noise_bomb`]）。
+const IN_SOURCE: &str = r#"<feComposite in2="SourceGraphic" operator="in"/>"#;
+const FAR_REGION: &str = r#"filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6" height="2e6""#;
+
+/// ±1e6 の領域の filter（`prims` の結果を元の絵の中に切る）をキャンバスいっぱいの矩形に掛けた文書。元の絵を読まない filter
+/// だけの文書は描く項目を持たないので、切った結果で雑音が画素を描いたかを見る。
+fn noise_bomb(w: u32, prims: &str) -> String {
+    svg(
+        w,
+        &format!(
+            r##"<filter id="f" {FAR_REGION}>{prims}{IN_SOURCE}</filter><rect width="{w}" height="{w}" filter="url(#f)"/>"##
+        ),
+    )
+}
+
+fn noise(oct: &str, more: &str) -> String {
+    format!(r#"<feTurbulence baseFrequency=".05" numOctaves="{oct}" {more}/>"#)
+}
+
+/// feTurbulence：1 画素の手間はオクターブの数に比例し、9 で頭打ち。Kura の `render_budget_refuses_resource_bombs` の numOctaves
+/// 4,000,000,000（±1e6 の領域。Kura は断る）は i32 の外なので 1 オクターブ、2,147,483,647 と 1,000 は 9 オクターブで、要る範囲は
+/// キャンバスの分だけ（ADR-216）。あふれる周波数・逆の大きな変形は透明に描く。
+#[test]
+fn turbulence_octaves_stay_within_estimates() {
+    for oct in ["4000000000", "2147483647", "1000", "9"] {
+        assert_eq!(run(oct, &noise_bomb(256, &noise(oct, ""))), DRAWN, "{oct}");
+    }
+    // 1000² の 1,000 オクターブ（9 で頭打ち）も既定の上限の内
+    assert_eq!(run("1000²", &noise_bomb(1000, &noise("1000", r#"type="fractalNoise""#))), DRAWN);
+    // つなぎ目：タイルは ±1e6 の領域。小さな・空の部分領域
+    assert_eq!(run("stitch", &noise_bomb(64, &noise("9", r#"stitchTiles="stitch""#))), DRAWN);
+    assert_eq!(run("stitch 1", &noise_bomb(64, &noise("9", r#"stitchTiles="stitch" width="1" height="1""#))), BLANK);
+    // 拡大・回した群の下
+    for t in ["scale(1e5)", "scale(1e-3)", "translate(20 9) rotate(30) scale(9)", "matrix(1e-30 0 0 1e-30 0 0)"] {
+        let body = format!(
+            r##"<filter id="f" {FAR_REGION}>{}{IN_SOURCE}</filter><g transform="{t}"><rect width="64" height="64" filter="url(#f)"/></g>"##,
+            noise("9", "")
+        );
+        let seen = run(t, &svg(64, &body));
+        assert!(matches!(seen, Seen::Drawn { .. } | Seen::Skipped), "{t}：{seen:?}");
+    }
+    // あふれる周波数・雑音のない形は透明
+    for f in ["3e38", "1e38 3e38"] {
+        let prim = format!(r#"<feTurbulence baseFrequency="{f}" numOctaves="9"/>"#);
+        assert_eq!(run(f, &noise_bomb(64, &prim)), BLANK, "{f}");
+    }
+    assert_eq!(run("oct -1", &noise_bomb(64, &noise("-1", ""))), BLANK);
+    assert_eq!(run("oct 0", &noise_bomb(64, &noise("0", ""))), BLANK);
+}
+
+/// 種の違う feTurbulence を多数並べた filter は、読まれないものは表の手間だけ、重ねたものは描く手間で数え、既定の上限を超えれば
+/// 断る。filter を掛けた図形が多ければ、使いごとに表を作る手間と大きさも数える。
+#[test]
+fn many_turbulences_stay_within_estimates() {
+    // 種の違う雑音を多数：最後の 1 つだけが読まれる（ほかは区域が空。表は計画が作る）
+    let many: String = (0..2_000).map(|i| noise("1", &format!(r#"seed="{i}""#))).collect();
+    assert_eq!(run("many", &noise_bomb(16, &many)), DRAWN);
+    // 全部を feMerge で重ねる
+    let merged = |n: usize| {
+        let list: String = (0..n).map(|i| noise("9", &format!(r#"seed="{i}" result="r{i}""#))).collect();
+        let nodes: String = (0..n).map(|i| format!(r#"<feMergeNode in="r{i}"/>"#)).collect();
+        format!("{list}<feMerge>{nodes}</feMerge>")
+    };
+    assert_eq!(run("merge × 40", &noise_bomb(64, &merged(40))), DRAWN);
+    assert_eq!(run("merge × 2000", &noise_bomb(1024, &merged(2_000))), Seen::Refused(Stage::Render, Resource::Work));
+    // 使いごとに filter の表を作る：図形を多数
+    let uses: String = (0..500)
+        .map(|i| format!(r##"<rect x="{}" y="{}" width="2" height="2" filter="url(#g)"/>"##, i % 60, i / 60))
+        .collect();
+    let small = format!(r#"<filter id="g">{}{IN_SOURCE}</filter>{uses}"#, noise("3", ""));
+    assert_eq!(run("uses × 500", &svg(64, &small)), DRAWN);
+}

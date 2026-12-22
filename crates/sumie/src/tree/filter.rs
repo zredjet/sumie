@@ -94,8 +94,8 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix。E2 で足す）。ほかを
-/// 含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix、E2e：feTurbulence。E2 で
+/// 足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     match kind {
         P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
@@ -105,7 +105,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
         // E2d：照明
         P_DIFFUSE | P_SPECULAR => false,
         // E2e：feTurbulence
-        P_TURBULENCE => false,
+        P_TURBULENCE => true,
         _ => false,
     }
 }
@@ -310,6 +310,7 @@ pub(crate) mod slot {
     pub(crate) const LIGHT_FIRST: usize = 3;
     /// feTurbulence：baseFrequency（2 つ）・numOctaves・seed
     pub(crate) const TURB_OCTAVES: usize = 2;
+    pub(crate) const TURB_SEED: usize = 3;
 }
 
 const BLUR: &[NumSpec] = &[num2(b"stdDeviation", 0, 0.0, 0.0)];
@@ -333,7 +334,7 @@ const CONVOLVE: &[NumSpec] = &[
 const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
 
 /// feTurbulence（M4 の単位 E2e）
-const TURB: &[NumSpec] = &[num2(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num(b"seed", 3, 0.0)];
+const TURB: &[NumSpec] = &[num2_32(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num32(b"seed", 3, 0.0)];
 
 /// 照明（M4 の単位 E2d）
 const DIFFUSE: &[NumSpec] = &[num(b"surfaceScale", 0, 1.0), num(b"diffuseConstant", 1, 1.0)];
