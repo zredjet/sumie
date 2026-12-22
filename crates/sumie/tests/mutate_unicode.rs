@@ -18,9 +18,11 @@ use sumie_testkit::alloc::{assert_heap_within, measure};
 use sumie_testkit::mutate::cases;
 use sumie_testkit::stack::on_small_stack;
 
-/// 頭の 1 バイト目の旗（`fuzzing::unicode_ops`）：手間の上限を 2 バイト目で小さくする・残りを決まった字の番号として読む。
+/// 頭の 1 バイト目の旗（`fuzzing::unicode_ops`）：手間の上限を 2 バイト目で小さくする・残りを決まった字の番号として読む・大文字を
+/// トルコ語で写す。
 const LIMIT: u8 = 0x80;
 const PICK: u8 = 0x40;
+const TURKIC: u8 = 0x20;
 
 /// fuzz/seeds/unicode と同じもの（名前と中身。書き直すのは `write_unicode_seeds`）。
 fn seeds() -> Vec<(&'static str, Vec<u8>)> {
@@ -34,7 +36,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("emoji", text("👨\u{200d}👩\u{200d}👧\u{fe0f}🏽❤\u{fe0f}\u{200d}🔥🇯🇵🇺🇸🇯a\u{200d}👨1\u{fe0f}\u{20e3}")),
         ("japanese", text("か\u{3099}き\u{3099}\u{3099}ハ\u{309a}ー「漢\u{e0100}字」𠮷")),
         ("rtl", text("\u{600}1\u{5d0}\u{5b0}\u{5bc}\u{fb2a}\u{202e}ا\u{655}\u{653}آ\u{6f1}")),
-        ("turkic", b"tr-iI\xc4\xb1\xc4\xb0i\xcc\x87".to_vec()),
+        ("turkic", [&[TURKIC, 0], "iIıİi\u{307} ßﬁ".as_bytes()].concat()),
         ("broken", b"\0\0a\xcc\x81\xcc\xf0\x9f\x91\xed\xa0\x80\xc0\x80\xff e\xcc".to_vec()),
         // 決まった字の番号の並び：全部を 1 度ずつ・結合の記号の長い並び・国旗・つながり・分解の記号の取り合わせ
         ("picks-all", picks([PICK, 0], &(0..64).collect::<Vec<u8>>())),

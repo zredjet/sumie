@@ -2504,9 +2504,11 @@ pub struct UnicodeOutcome {
     pub joined: usize,
 }
 
-/// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・残りを文字列でなく [`UNICODE_PICKS`] の番号の並びとして読む。
+/// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・残りを文字列でなく [`UNICODE_PICKS`] の番号の並びとして読む・大文字を
+/// トルコ語で写す。
 const UNICODE_LIMIT: u8 = 0x80;
 const UNICODE_PICK: u8 = 0x40;
+const UNICODE_TURKIC: u8 = 0x20;
 
 /// 区切り・分解と合成の規則に当たりやすい字（番号で選ぶ）。
 static UNICODE_PICKS: [char; 64] = [
@@ -2613,7 +2615,7 @@ pub fn unicode_ops_with(data: &[u8], cancel: &dyn Cancel) -> UnicodeOutcome {
         split: 0,
         joined: 0,
     };
-    let r = run_unicode_ops(&budget, data.get(2..).unwrap_or(&[]), flags & UNICODE_PICK != 0, &mut out);
+    let r = run_unicode_ops(&budget, data.get(2..).unwrap_or(&[]), flags, &mut out);
     out.check = match r {
         Ok(Check::Violation(v)) => Check::Violation(v),
         Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
@@ -2638,14 +2640,14 @@ pub fn unicode_ops_with(data: &[u8], cancel: &dyn Cancel) -> UnicodeOutcome {
 fn run_unicode_ops<'b>(
     budget: &'b Budget<'b>,
     data: &[u8],
-    pick: bool,
+    flags: u8,
     out: &mut UnicodeOutcome,
 ) -> Result<Check, Error> {
     use crate::unicode::cluster::clusters;
     use crate::unicode::norm::{compose, decompose_step, nfc, nfd};
     use crate::unicode::{case, props};
     let mut text: MVec<'_, char> = MVec::new(budget);
-    if pick {
+    if flags & UNICODE_PICK != 0 {
         for &b in data {
             text.push(UNICODE_PICKS.get(usize::from(b % 64)).copied().unwrap_or('a'))?;
         }
@@ -2727,7 +2729,7 @@ fn run_unicode_ops<'b>(
         }
     }
 
-    let lang = case::CaseLang::of(data);
+    let lang = if flags & UNICODE_TURKIC != 0 { case::CaseLang::of(b"tr") } else { case::CaseLang::of(data) };
     for &c in text {
         budget
             .spend(cost::UNICODE_PROPS + cost::UNICODE_DECOMPOSE + cost::UNICODE_COMPOSE + 5 * cost::UNICODE_UPPER)?;
