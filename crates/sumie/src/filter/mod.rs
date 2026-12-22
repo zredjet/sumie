@@ -231,7 +231,7 @@ pub(crate) struct PlanPrim {
     /// 入力の範囲（入力の表の始めと数。入力は [`IN_SOURCE_GRAPHIC`]・[`IN_SOURCE_ALPHA`] か、filter の中の前のプリミティブの番号）
     pub(crate) inputs: [u32; 2],
     /// ぼかしの箱の幅（x・y。1 以下の軸は入力のまま）。feMorphology は半径、feConvolveMatrix は order（x・y。積は
-    /// [`conv::CONV_AREA`] 以下）
+    /// [`conv::CONV_AREA`] 以下）、feTurbulence は 1 つ目がオクターブの数（M4 の単位 E2e）
     pub(crate) d: [u32; 2],
     /// ぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（x・y。描く座標系の画素。計画と見積もりの後ろ向きが箱の届きと大きい方をとる。
     /// M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）。feConvolveMatrix は target（x・y。order 未満）
@@ -288,7 +288,7 @@ pub(crate) struct PlanPrim {
     /// data: の画像の feImage の写し方（[`SAMPLE_LINEAR`]・[`SAMPLE_CUBIC`]・[`SAMPLE_NEAR`]。M4 の単位 E1c。ADR-209 (3)(c)）
     pub(crate) sample: u8,
     /// feConvolveMatrix の端のモード（[`conv::EDGE_DUPLICATE`]・[`conv::EDGE_WRAP`]・ほかは none）と preserveAlpha（1。M4 の
-    /// 単位 E2b）
+    /// 単位 E2b）。feTurbulence の `keep` は fractalNoise か（1。M4 の単位 E2e）
     pub(crate) edge: u8,
     pub(crate) keep: u8,
     /// feConvolveMatrix が入りの決まった色を 8 ビットに丸めずに読むか（[`FLAT_ALL`]・[`FLAT_EACH`]・ほかは 8 ビットに置いて

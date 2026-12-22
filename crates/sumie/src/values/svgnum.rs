@@ -181,7 +181,7 @@ pub(crate) fn number(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Optio
     number_as(s, range, budget, false)
 }
 
-/// 数を 1 つ、Chrome の f32 の積み方で（[`chrome_f32`]。filter の色のプリミティブの数。値は f32 で表せる f64）。
+/// 数を 1 つ、Chrome の f32 の積み方で（[`chrome_f32`]。filter の色のプリミティブの数・feTurbulence の seed など。値は f32 で表せる f64）。
 pub(crate) fn number_f32(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
     number_as(s, range, budget, true)
 }
@@ -198,7 +198,8 @@ pub(crate) fn number_pair(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<
     number_pair_as(s, range, budget, false)
 }
 
-/// 数 1〜2 個を、Chrome の f32 の積み方で（[`chrome_f32`]。feMorphology の radius。値は f32 で表せる f64。ADR-212 (1)(a)）。
+/// 数 1〜2 個を、Chrome の f32 の積み方で（[`chrome_f32`]。feMorphology の radius・feTurbulence の baseFrequency。
+/// 値は f32 で表せる f64。ADR-212 (1)(a)・ADR-216 (1)(a)）。
 pub(crate) fn number_pair_f32(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<(f64, f64)>, Error> {
     number_pair_as(s, range, budget, true)
 }

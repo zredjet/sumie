@@ -94,8 +94,8 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix。E2 で足す）。ほかを
-/// 含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix、
+/// E2e：feTurbulence。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     match kind {
         P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
@@ -239,12 +239,13 @@ const HOW_NUM: u8 = 0;
 const HOW_NUM2: u8 = 1;
 const HOW_INT: u8 = 2;
 const HOW_INT2: u8 = 3;
-/// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数と feConvolveMatrix の数。
-/// `svgnum::number_f32`。ADR-207・ADR-213）。並びは、欄に並びの長さを置き、数は決まった欄のあとに続ける（並びの属性は
+/// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数・feConvolveMatrix の数・
+/// feTurbulence の seed。`svgnum::number_f32`。ADR-207・ADR-213・ADR-216）。並びは、欄に並びの長さを置き、数は決まった欄のあとに続ける（並びの属性は
 /// どれも f32 の積み方で読む）
 const HOW_NUM32: u8 = 5;
 const HOW_LIST32: u8 = 6;
-/// 数 1〜2 個を、同じく f32 で 1 桁ずつ積んで読む（feMorphology の radius。`svgnum::number_pair_f32`。ADR-212 (1)(a)）
+/// 数 1〜2 個を、同じく f32 で 1 桁ずつ積んで読む（feMorphology の radius・feTurbulence の baseFrequency。
+/// `svgnum::number_pair_f32`。ADR-212 (1)(a)・ADR-216 (1)(a)）
 const HOW_NUM2_32: u8 = 7;
 
 /// 数の属性 1 つ（`slot` は欄の番号で、書いた印・壊れた印のビットの番号も同じ）。
