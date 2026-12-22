@@ -50,9 +50,10 @@ const GROUPS: [(&str, &[Case], u8); 14] = [
 ];
 
 /// 照明は Chrome と同じ（ADR-215）：値（`VALUE`）・法線の枠（`EDGE`）・文法と光源の選び方（`SYNTAX`）・変形と単位（`UNITS`）・
-/// 決まった色の α（`FLAT`）・光源が面に触れる形とあふれる大きさ（`SPECIAL`）・連鎖（`CHAIN`）は ±1（指数の大きい冪とちょうど
-/// 半分の丸め。縮小の下は ±2）の内。linearRGB（`SPACE`）は暗い色で線形の 8 ビットの ±1 が sRGB の最大 4 になる。回した・斜めの群の下
-/// （`LOCAL`）は局所の面の縁の差だけ。既知の差は `KNOWN`（ADR-215 (8)）。
+/// 決まった色の α（`FLAT`）・光源が面に触れる形とあふれる大きさ（`SPECIAL`）・linearRGB（`SPACE`）・連鎖（`CHAIN`）は ±1
+/// （指数の大きい冪とちょうど半分の丸め。縮小の下は ±2）の内。回した・斜めの群の下（`LOCAL`）は局所の面の縁の差だけ。
+/// 中身の箱（`CONTENT`）・後ろの段が要る範囲を狭める形（`NARROW`）・段ごとの値の箱（`REACH`）は、どの辺で縁の画素を
+/// くり返すかまで同じ。feImage（`IMAGE`）は写しの丸めの差だけ。既知の差は `KNOWN`（ADR-215 (8)）。
 #[test]
 fn lighting_matches_chrome() {
     for (name, cases, most) in GROUPS {
@@ -408,7 +409,8 @@ fn shrunken_images_are_sampled_by_their_readers() {
 }
 
 /// 決まった色（feFlood）を読む照明の決め（ADR-215 (6)）：区域の画素とその隣（枠の内）がどれも決まった色の箱に収まれば、入りを
-/// 写さずに α を 1 つの値で読む。はみ出す形・タイル越しは 8 ビットの中の区画から。
+/// 写さずに α を 1 つの値で読む（ずらし・入り 1 つの feMerge・折り返さないか隙間なく敷くタイル越しも）。はみ出す形は 8 ビットの
+/// 中の区画から。
 #[test]
 fn flat_heights_are_read_once_when_the_taps_stay_inside() {
     const LIN: &str = "";
@@ -840,13 +842,22 @@ fn sizes(src: &str) -> (u64, u64, u64) {
     (tot.fkernels, plan.fkernels.as_slice().len() as u64, tot.layer_work)
 }
 
-/// 文書のただ 1 つの filter の使いの中身の箱（置いていなければ None、決められなければ空の箱）。
-fn content_box_of(src: &str) -> Option<[f64; 4]> {
+/// 文書のただ 1 つの filter の使いの中身の箱（置かなければ None、決められなければ Some(None)）。
+fn content_box_of(src: &str) -> Option<Option<[f64; 4]>> {
+    let boxes = content_boxes_of(src);
+    assert_eq!(boxes.len(), 1, "{src}");
+    boxes[0]
+}
+
+/// 文書の filter の使いごとの中身の箱。
+fn content_boxes_of(src: &str) -> Vec<Option<Option<[f64; 4]>>> {
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
-    assert_eq!(t.fuses.as_slice().len(), 1, "{src}");
-    let b = t.effects.as_slice().get(t.fuses.as_slice()[0].vis as usize)?.bbox;
-    Some(if b.is_empty() { [0.0; 4] } else { [b.x0, b.y0, b.x1, b.y1] })
+    let of = |vis: u32| {
+        let b = t.effects.as_slice().get(vis as usize)?.bbox;
+        Some((!b.is_empty()).then_some([b.x0, b.y0, b.x1, b.y1]))
+    };
+    t.fuses.as_slice().iter().filter(|u| u.segs != 0).map(|u| of(u.vis)).collect()
 }
 
 /// 中身の箱（ADR-215 (3)）を置く filter：照明があるもの（中身を直に読まなくても、光源がなくても）。プリミティブでない子は
@@ -862,7 +873,7 @@ fn content_boxes_are_kept_for_filters_with_lights() {
         ))
     };
     let lit = |attrs: &str| diffuse(attrs, FAR);
-    let (own, off) = (Some([3.0, 4.0, 13.0, 9.0]), "<feOffset in=\"SourceAlpha\" result=\"o\"/>");
+    let (own, off) = (Some(Some([3.0, 4.0, 13.0, 9.0])), "<feOffset in=\"SourceAlpha\" result=\"o\"/>");
     for (body, want) in [
         (lit(""), own),
         (specular("in=\"SourceGraphic\"", FAR), own),
@@ -877,37 +888,93 @@ fn content_boxes_are_kept_for_filters_with_lights() {
     }
 }
 
-/// 中身の箱の値と、決められない形（空の箱）。
+/// 中身の箱の値と、何も描かない中身（面積 0 の箱）・決められない形（空の箱）。
 #[test]
 fn content_boxes_follow_the_visible_rects() {
-    let at = |attrs: &str, body: &str| {
-        content_box_of(&doc64(
-            "",
-            &format!(
-                "<filter id=\"f\">{}</filter><marker id=\"m\"><path d=\"M0 0H3V3Z\"/></marker>\
-                 <mask id=\"k\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></mask>\
-                 <g filter=\"url(#f)\" {attrs}>{body}</g>",
-                diffuse("", FAR)
-            ),
-        ))
-    };
+    let defs = format!(
+        "<filter id=\"f\">{}</filter><filter id=\"o\"><feOffset/></filter><marker id=\"m\"><path d=\"M0 0H3V3Z\"/></marker>\
+         <mask id=\"k\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></mask>",
+        diffuse("", FAR)
+    );
     let r = "<rect x=\"3.5\" y=\"4\" width=\"9\" height=\"5\"/>";
-    let none = Some([0.0; 4]);
+    let own = Some([3.0, 4.0, 13.0, 9.0]);
     for (body, want) in [
-        (r.to_owned(), Some([3.0, 4.0, 13.0, 9.0])),
+        (r.to_owned(), own),
         // 図形の座標系で外へ丸めてから写し、群の座標系でもう 1 度丸める
         (format!("<g transform=\"translate(.5 .5)\">{r}</g>"), Some([3.0, 4.0, 14.0, 10.0])),
         (
             format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"2\" visibility=\"hidden\"/>"),
             Some([3.0, 1.0, 23.0, 9.0]),
         ),
-        (format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"0\"/>"), Some([3.0, 4.0, 13.0, 9.0])),
-        (format!("{r}<rect x=\"20\" width=\"3\" height=\"2\" display=\"none\"/>"), Some([3.0, 4.0, 13.0, 9.0])),
+        (format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"0\"/>"), own),
+        (format!("{r}<rect x=\"20\" width=\"3\" height=\"2\" display=\"none\"/>"), own),
+        // 幅は f32 に丸めてから整数へ外へ
+        ("<rect x=\"3\" y=\"4\" width=\"10.0000000001\" height=\"5\"/>".to_owned(), own),
+        // 引けない mask・clip-path は、書かなかったのと同じ
+        (format!("<g mask=\"url(#none)\" clip-path=\"url(#none)\">{r}</g>"), own),
+        // 何も描かない中身・面積 0 の図形（回した群の中でも面積は付かない）
+        (String::new(), Some([0.0; 4])),
+        ("<rect width=\"3\" height=\"2\" display=\"none\"/>".to_owned(), Some([0.0; 4])),
+        ("<path d=\"M3 4.5H9\"/>".to_owned(), Some([0.0; 4])),
+        ("<g transform=\"rotate(20)\"><path d=\"M3 4.5H9\"/></g>".to_owned(), Some([0.0; 4])),
         // 決められない：marker・mask を掛けた子
-        ("<path d=\"M3 4H9\" marker-end=\"url(#m)\"/>".to_owned(), none),
-        (format!("<g mask=\"url(#k)\">{r}</g>"), none),
+        ("<path d=\"M3 4H9\" marker-end=\"url(#m)\"/>".to_owned(), None),
+        (format!("<g mask=\"url(#k)\">{r}</g>"), None),
     ] {
-        assert_eq!(at("", &body), want, "{body}");
+        assert_eq!(
+            content_box_of(&doc64("", &format!("{defs}<g filter=\"url(#f)\">{body}</g>"))),
+            Some(want),
+            "{body}"
+        );
+    }
+    // 決められない使い：filter を掛けた子の外・根の svg・feImage の参照先の中。並びが 2 つ以上なら箱を置かない
+    let g = |inner: &str| format!("<g filter=\"url(#f)\">{inner}</g>");
+    let nested = content_boxes_of(&doc64("", &format!("{defs}{}", g(&format!("<g filter=\"url(#o)\">{r}</g>")))));
+    assert_eq!(nested.iter().filter(|b| b.is_some()).collect::<Vec<_>>(), [&Some(None)]);
+    assert_eq!(content_box_of(&doc64("filter=\"url(#f)\"", &format!("{defs}{r}"))), Some(None));
+    let target = format!(
+        "{defs}<filter id=\"i\"><feImage href=\"#t\"/></filter><defs><g id=\"t\">{}</g></defs><rect width=\"9\" height=\"9\" filter=\"url(#i)\"/>",
+        g(r)
+    );
+    let seen = content_boxes_of(&doc64("", &target));
+    assert_eq!(seen.iter().filter(|b| b.is_some()).collect::<Vec<_>>(), [&Some(None)], "{seen:?}");
+    for list in ["url(#f) url(#none)", "url(#f) url(#o)", "url(#f) opacity(.5)"] {
+        let src = doc64("", &format!("{defs}<g style=\"filter:{list}\">{r}</g>"));
+        assert!(content_boxes_of(&src).iter().all(Option::is_none), "{list}");
+    }
+}
+
+/// 枠を決める手間は計画の見積もりに入る：プリミティブの多い照明の filter（要素を指す feImage の層のある形も）でも、計画の手間は
+/// 見積もりの内。入力の多い feMerge でも、1 回の払いは中止の間隔の内。
+#[test]
+fn deciding_the_frames_is_estimated_and_paid_in_chunks() {
+    let lit = diffuse("", FAR);
+    let shifts = "<feOffset/>".repeat(400);
+    let merge = |n: usize| format!("<feMerge>{}</feMerge>", "<feMergeNode/>".repeat(n));
+    let image = "<feImage href=\"#e\" result=\"i\"/>";
+    for (name, body) in [
+        ("多い段", format!("{shifts}{lit}")),
+        ("feImage の層", format!("{image}{shifts}{lit}")),
+        ("feImage の層 8 つ", format!("{}{shifts}{lit}", image.repeat(8))),
+        // 枠を 2 度決める形（feTile の折り返し）
+        ("feImage の層 30 と折り返し", format!("{}<feTile/>{shifts}{lit}", image.repeat(30))),
+        ("多い入力", format!("{}{lit}", merge(8_192))),
+    ] {
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\">{body}</filter><defs><rect id=\"e\" width=\"4\" height=\"4\"/></defs><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+            ),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let (mut ew, mut pw) = (crate::doc::Watch::default(), crate::doc::Watch::default());
+        let est = t.estimate_watch(&RenderOptions::DEFAULT, &Never, &mut ew).unwrap();
+        t.plan_watch(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never, &mut pw).unwrap();
+        assert!(pw.work <= est.plan.work, "{name}：{} > 見積もり {}", pw.work, est.plan.work);
+        for w in [&ew, &pw] {
+            assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{name}：1 回の払い {}", w.max_spend);
+        }
     }
 }
 

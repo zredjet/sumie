@@ -268,15 +268,16 @@ fn heights_repeat_the_frame_and_read_zero_outside_the_copy() {
         let hs = Heights { mid: &mid, m, frame };
         for y in frame.y0 - 2..frame.y1 + 2 {
             let rows = hs.rows(y);
-            for (x, on) in (frame.x0 - 3..frame.x1 + 3).flat_map(|x| [(x, true), (x, false)]) {
-                let got = hs.column(&rows, x, on);
+            for (x, d) in (frame.x0 - 3..frame.x1 + 3).flat_map(|x| [(x, -1), (x, 0), (x, 1)]) {
+                let got = hs.column(&rows, x, d);
                 for (k, g) in got.iter().enumerate() {
-                    let px = if on { x.clamp(frame.x0, frame.x1 - 1) } else { x };
+                    let on = x >= frame.x0 && x < frame.x1;
+                    let px = if on { (x + d).clamp(frame.x0, frame.x1 - 1) } else { x + d };
                     let row = y - 1 + k as i64;
                     let held = y >= frame.y0 && y < frame.y1;
                     let py = if held { row.clamp(frame.y0, frame.y1 - 1) } else { row };
                     let inside = px >= m.x0 && px < m.x1 && py >= m.y0 && py < m.y1;
-                    assert_eq!(*g, if inside { i32::from(a(px, py)) } else { 0 }, "{n} ({x}, {y}) {k} {on}");
+                    assert_eq!(*g, if inside { i32::from(a(px, py)) } else { 0 }, "{n} ({x} {d}, {y}) {k}");
                 }
             }
         }

@@ -41,7 +41,7 @@ const CONE_EDGE: f64 = 0.016;
 /// [`PlanPrim::sample`]：段（mipmap）を使わずに写す縮めた画像（[`plain_images`]）。段 0 の双線形（実数の重み）。
 const SAMPLE_PLAIN: u8 = 3;
 
-/// 鏡面とスポットの指数の範囲（版に入る定数。ADR-198 (5)）。
+/// 鏡面とスポットの指数の範囲（版に入る定数。ADR-198 (4)(f)）。
 const EXP_MIN: f64 = 1.0;
 const EXP_MAX: f64 = 128.0;
 
@@ -57,7 +57,7 @@ pub(super) fn shape(p: &Prim, _nums: &[f64], _cx: &PrimCx, q: &mut PlanPrim) {
 }
 
 /// 出力の箱 `b` のために読む入りの箱（1 画素の隣。枠の外は読まない）。計画の後ろ向きは枠を決める前なので自分の部分領域で切り、
-/// 描く段は枠（⊆ 部分領域。区域は枠の内）で切る。
+/// 描く段は枠（⊆ 部分領域）で切る。区域は枠の外へ出ることがある（枠の外の画素も、枠の縁の画素をくり返して照らす：[`Heights`]）。
 pub(super) fn reads(p: &PlanPrim, b: PixelBox, mode: Back) -> PixelBox {
     meet(expand(b, 1, 1), if matches!(mode, Back::Zone) { p.tile } else { p.sub })
 }
@@ -96,7 +96,7 @@ pub(crate) fn frames(
     needs: &mut [PixelBox],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    if !lit(prims) {
+    if !has_light(prims) {
         return Ok(());
     }
     plain_images(prims, inputs, budget)?;
@@ -180,7 +180,8 @@ fn plain_images(prims: &mut [PlanPrim], inputs: &[u32], budget: &Budget<'_>) -> 
     for i in (0..n).rev() {
         let Some(p) = prims.get(i).copied() else { continue };
         let ins = inputs_of(&p, inputs);
-        budget.spend(cost::FILTER_ZONE.saturating_mul((ins.len() as u64).saturating_add(1)))?;
+        let k = (ins.len() as u64).saturating_add(1);
+        Payer::new(budget, k, cost::FILTER_ZONE).steps(k)?;
         let own = if i.saturating_add(1) == n { SMOOTH } else { p.flat & 3 };
         let lit = if p.kind == K_LIGHT { LIT } else { p.flat & LIT };
         let via = match p.kind {
@@ -210,7 +211,7 @@ fn plain_images(prims: &mut [PlanPrim], inputs: &[u32], budget: &Budget<'_>) -> 
 }
 
 /// 照明があるか（プリミティブの並びはもう作り終えていて、払いは作る手間の内）。
-fn lit(prims: &[PlanPrim]) -> bool {
+fn has_light(prims: &[PlanPrim]) -> bool {
     prims.iter().any(|p| p.kind == K_LIGHT)
 }
 
@@ -227,7 +228,8 @@ fn forward(
     for i in 0..prims.len() {
         let Some(p) = prims.get(i).copied() else { continue };
         let ins = inputs_of(&p, inputs);
-        budget.spend(cost::FILTER_ZONE.saturating_mul((ins.len() as u64).saturating_add(1)))?;
+        let k = (ins.len() as u64).saturating_add(1);
+        Payer::new(budget, k, cost::FILTER_ZONE).steps(k)?;
         let of = |k: usize, wide: bool| match ins.get(k) {
             Some(&(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA)) => src,
             Some(&j) if (j as usize) < i && wide => prims.get(j as usize).map_or(PixelBox::EMPTY, |o| o.crop),
@@ -302,20 +304,23 @@ fn bounds(p: &PlanPrim, n: usize, wide: bool, of: impl Fn(usize) -> PixelBox) ->
     }
 }
 
-/// 使い `fuse` の中身の箱（画素）。木の段が箱を持たせていないか（照明のない filter・箱を決められない）、空なら None。
+/// 使い `fuse` の中身の箱（画素）。木の段が箱を持たせていないか（照明のない filter）、箱を決められなければ None。中身が何も描かなければ
+/// 空の箱。
 fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<PixelBox> {
     let u = tree.fuses.as_slice().get(fuse as usize)?;
     let b = tree.effects.as_slice().get(u.vis as usize)?.bbox;
     if b.is_empty() {
         return None;
     }
-    let c = super::to_px([b.x0, b.y0, b.x1, b.y1], m);
-    (!c.is_empty()).then_some(c)
+    if !(b.x1 > b.x0 && b.y1 > b.y0) {
+        return Some(PixelBox::EMPTY);
+    }
+    Some(super::to_px([b.x0, b.y0, b.x1, b.y1], m))
 }
 
 /// [`frames`] がプリミティブ `prims`・入力 `ni` 個の層に払う手間の上限（照明のない層は 0）。
 pub(crate) fn frames_work(prims: &[PlanPrim], ni: u64) -> u64 {
-    if lit(prims) { cost::light_frames(prims.len() as u64, ni) } else { 0 }
+    if has_light(prims) { cost::light_frames(prims.len() as u64, ni) } else { 0 }
 }
 
 /// 照明 `p`（区域 `z`。枠は決まっている）が入りの値 `v`（[`PlanPrim::vfrac`] が `fr`）の決まった色の α を 1 つの値で読むか：
@@ -367,7 +372,7 @@ fn cap(v: f64) -> f32 {
 
 /// 角 `deg`（度。f32 で読んだ値）のラジアン（Chrome と同じく f32 に丸める：大きな角で効く）。
 fn radians(deg: f64) -> f64 {
-    f64::from((deg * (core::f64::consts::PI / 180.0)) as f32)
+    f64::from((deg * crate::math::DEG_TO_RAD) as f32)
 }
 
 /// 計画の表を求める（`nums` は木の数（どれも f32 で読んだ有限の値）、`color` は sRGB の 0〜255 の光の色）。スポットの pointsAt と
@@ -425,8 +430,10 @@ fn table(p: &PlanPrim, nums: &[f64], color: [f64; 3], cx: &PrimCx) -> Option<[f3
         let v = [crate::math::cos(az) * c * a, crate::math::sin(az) * c * d, crate::math::sin(el) * up];
         l = unit(v).unwrap_or([0.0; 3]);
     }
-    // スポットでない鏡面で、高さか点光源の位置が f32 をあふれる：Chrome はどの画素も、光が面の真下から当たる画素（[`Lamp::pixel`]
-    // の `blind`）と同じ色。平らな面を真上から f32 の最大の定数で照らす表にして、同じ色を出す（正でない定数の黒が先）
+    // `over`：高さか点光源の位置が f32 をあふれる。スポットでない鏡面なら、Chrome はどの画素も、光が面の真下から当たる画素
+    // （[`Lamp::pixel`] の `blind`）と同じ色。表を差し替えて同じ色を出す：高さ 0 の平らな面・真上からの遠い光（向きの z
+    // が f32 の最大）・定数も f32 の最大・指数 1。光の 3 成分がどれも 0 でなければ 1（白）、どれかが 0 なら 0（透明）。正でない
+    // 定数の不透明な黒が先
     let over = !(fits(ss) && l.iter().all(|&v| fits(v)));
     if over && p.keep != 0 && p.edge != LIGHT_SPOT && num(1) > 0.0 {
         let c = color.map(tone);
@@ -584,13 +591,12 @@ impl Heights<'_> {
         self.mid.get(at..at.saturating_add(w)).unwrap_or(&[])
     }
 
-    /// 3 つの行の、列 `x`（列が枠の内の画素を照らすとき：`on` は枠の内へ寄せる。写した箱の外は 0）の α。
-    fn column(&self, rows: &[&[u8]; 3], x: i64, on: bool) -> [i32; 3] {
-        let x = if on { hold(x, self.frame.x0, self.frame.x1) } else { x };
-        let at = usize::try_from(x.saturating_sub(self.m.x0))
-            .ok()
-            .filter(|_| x < self.m.x1)
-            .map(|c| c.saturating_mul(4).saturating_add(3));
+    /// 列 `at` の画素を照らすために読む、3 つの行の列 `at + d` の α（`at` が枠の内なら枠の内へ寄せる。写した箱の外は 0：行の並び
+    /// の外）。
+    fn column(&self, rows: &[&[u8]; 3], at: i64, d: i64) -> [i32; 3] {
+        let (x, f) = (at.saturating_add(d), self.frame);
+        let x = if at >= f.x0 && at < f.x1 { hold(x, f.x0, f.x1) } else { x };
+        let at = usize::try_from(x.saturating_sub(self.m.x0)).ok().map(|c| c.saturating_mul(4).saturating_add(3));
         rows.map(|r| at.and_then(|i| r.get(i)).map_or(0, |&a| i32::from(a)))
     }
 }
@@ -662,12 +668,11 @@ pub(super) fn paint(
         let (mut l, mut c) = ([0; 3], [0; 3]);
         for x in z.x0..z.x1 {
             pay.step()?;
-            let on = x >= hs.frame.x0 && x < hs.frame.x1;
             // 行の頭と、枠の内と外の境で読み直す
             if x == z.x0 || x == hs.frame.x0 || x == hs.frame.x1 {
-                (l, c) = (hs.column(&rows, x.saturating_sub(1), on), hs.column(&rows, x, on));
+                (l, c) = (hs.column(&rows, x, -1), hs.column(&rows, x, 0));
             }
-            let r = hs.column(&rows, x.saturating_add(1), on);
+            let r = hs.column(&rows, x, 1);
             let v = match (&lamp, whole) {
                 (Some(k), Some(a)) => k.pixel(x, y, [0.0; 2], a),
                 (Some(k), None) => k.pixel(x, y, slope(l, c, r), (f64::from(c[1]) / 255.0) as f32),

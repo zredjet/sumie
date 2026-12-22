@@ -1369,6 +1369,9 @@ fn resolve_inputs(
         budget.spend(cost::OP_STEP)?;
         let Some(p) = set.prims.get(first.saturating_add(k) as usize).copied() else { break };
         let default = if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) };
+        if matches!(p.kind, P_DIFFUSE | P_SPECULAR) {
+            reads |= HAS_LIGHT;
+        }
         for j in 0..p.inputs[1] {
             budget.spend(cost::OP_STEP)?;
             let slot_at = p.inputs[0].saturating_add(j) as usize;
@@ -1400,9 +1403,6 @@ fn resolve_inputs(
             };
             if resolved == IN_SOURCE_ALPHA {
                 reads |= READS_ALPHA;
-            }
-            if matches!(p.kind, P_DIFFUSE | P_SPECULAR) {
-                reads |= HAS_LIGHT;
             }
             if let Some(x) = set.inputs.get_mut(slot_at) {
                 *x = resolved;

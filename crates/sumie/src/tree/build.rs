@@ -1321,7 +1321,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             && o.vall & (VALL_MARKER | VALL_LAYER) == 0
             && let Some(e) = out.effects.get_mut(o.filters[0].saturating_add(o.filters[1]) as usize)
         {
-            e.bbox = visible_px(o.vbox);
+            // 中身が何も描かなければ、決められないものと分けて面積 0 の箱
+            let v = visible_px(o.vbox);
+            e.bbox = if v.is_empty() { Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { v };
         }
         // pattern の中身と feImage の参照先の中身：Chrome 158 は、この 2 つの中身を絵として記録するときに「層・描く命令 1 つ・
         // 層を下ろす」の並びをもう 1 度畳む（描く木と同じ 1 度目の畳みのあとに）。効く filter の残らない filter の群の層は、
@@ -1578,7 +1580,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // marker を付けた図形・% の長さがあることを、型紙の根まで伝える（M4 の単位 E1c）
         if o.kind == 0 {
             p.vall |= o.vall;
-            if has_filter || o.fx[1] != crate::xml::NONE {
+            if has_filter || (o.fx[1] != crate::xml::NONE && o.fx[1] != FX_DEAD) {
                 p.vall |= VALL_LAYER;
             }
         }
@@ -3415,10 +3417,11 @@ fn visible_need(out: &Out<'_>) -> u32 {
 
 /// 見える矩形を整数へ外へ丸める（Chrome の filter の中身の絵の箱：図形ごとに自分の座標系で丸め、filter を掛けた要素の子の
 /// 座標系で和をとってもう 1 度丸める。間の群では丸めない。Chrome 159 の絵から決めた。M4 の単位 E2d。ADR-215 (3)）。面積 0 の箱は
-/// そのまま（[`visible_union`] が捨てる）。有限の箱を受け取り、値は f32 の範囲に切って f32 に丸めてから。
+/// 空にする（feImage の参照先と違い、回した群で写しても面積が付かない）。有限の箱か [`Rect::EMPTY`] を受け取り、値は f32 の範囲に
+/// 切って f32 に丸めてから。
 fn visible_px(b: Rect) -> Rect {
     if !(b.x1 > b.x0 && b.y1 > b.y0) {
-        return b;
+        return Rect::EMPTY;
     }
     let near = |v: f64| crate::math::clamp(v, f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
     let (lo, hi) = (|v: f64| f64::from(near(v).floor()), |v: f64| f64::from(near(v).ceil()));
