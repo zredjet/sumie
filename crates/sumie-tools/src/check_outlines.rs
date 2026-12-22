@@ -44,13 +44,13 @@ use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
 /// 最大は 0.00113）。
 const NEAR: f64 = 0.002;
 
-type Point = [f64; 2];
+pub(crate) type Point = [f64; 2];
 
 /// 線か曲線 1 本（始めの点を含む。点の数が 2 なら線・3 なら 2 次・4 なら 3 次）。
-type Segment = Vec<Point>;
+pub(crate) type Segment = Vec<Point>;
 
 /// 輪郭 1 つ（1 点につぶれていれば空）。
-type Contour = Vec<Segment>;
+pub(crate) type Contour = Vec<Segment>;
 
 /// 照らしの答え。並びは要約に出す順。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,7 +105,7 @@ fn judge(ours: GlyphState, theirs: bool, compare: impl FnOnce() -> Kind) -> Kind
 
 /// 輪郭を組み立てる。閉じる線を足し、1 点につぶれた線と曲線を捨てて、書き方をそろえる。
 #[derive(Default)]
-struct Builder {
+pub(crate) struct Builder {
     contours: Vec<Contour>,
     start: Point,
     at: Point,
@@ -118,7 +118,7 @@ fn close_to(a: Point, b: Point) -> bool {
 }
 
 impl Builder {
-    fn new(scale: f64) -> Builder {
+    pub(crate) fn new(scale: f64) -> Builder {
         Builder { scale, ..Builder::default() }
     }
 
@@ -149,7 +149,7 @@ impl Builder {
         self.at = self.start;
     }
 
-    fn finish(mut self) -> Vec<Contour> {
+    pub(crate) fn finish(mut self) -> Vec<Contour> {
         self.end();
         self.contours
     }
@@ -174,7 +174,7 @@ impl OutlinePen for Builder {
 }
 
 /// sumie の命令と座標（1 em の座標）から。`upem` は 1 em の単位の数。`whole` なら、小数を skrifa のように切り捨てる。
-fn from_sumie(verbs: &[u8], coords: &[f64], upem: f64, whole: bool) -> Vec<Contour> {
+pub(crate) fn from_sumie(verbs: &[u8], coords: &[f64], upem: f64, whole: bool) -> Vec<Contour> {
     let mut b = Builder::new(1.0);
     // skrifa は 1/1024 単位に丸めてから小さい方の整数にする（出力を測った）
     let unit = |v: f64| if whole { ((v * upem * 1024.0).round() / 1024.0).floor() } else { v * upem };
