@@ -26,7 +26,6 @@ use crate::doc::walk::{
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
-use crate::image::Resources;
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
@@ -34,6 +33,7 @@ use crate::style::computed::{
     G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
+use crate::tree::resources::Resources;
 use crate::tree::{
     CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Effect, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL,
     JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PaintRec, PathNode, STROKE_FIRST,
@@ -91,8 +91,8 @@ const SLOT_EMPTY: DeclSlot = DeclSlot { a: [0, 0], b: [0, 0], done: 0, pct: 0, p
 
 impl<'s> Document<'s> {
     /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（ラスターの画像は
-    /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は今は
-    /// フォントの集まりを受けないので `Unsupported`（`TextWithoutFonts`））、展開の数を `Limits::instances` と比べる（超えれば
+    /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は
+    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、あっても今はまだ描かない（`NotYet`））、展開の数を `Limits::instances` と比べる（超えれば
     /// `Limit`（`Instances`））。手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、
     /// 宣言ごとに 1 度だけ読む分の和と、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：見積もりの段で
     /// 読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・`Memory`。段は
@@ -256,7 +256,11 @@ impl<'s> Document<'s> {
             return unsupported(Feature::Image);
         }
         if self.needs.text {
-            return unsupported(Feature::TextWithoutFonts);
+            // フォントを渡しても、文字を木に入れる単位（M5 の T）まではまだ描かない
+            return unsupported(match res.fonts {
+                Some(f) if !f.is_empty() => Feature::NotYet(Later::Text),
+                _ => Feature::TextWithoutFonts,
+            });
         }
         Ok(())
     }

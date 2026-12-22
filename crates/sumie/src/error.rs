@@ -102,7 +102,7 @@ pub enum Feature {
     NestedSvg,
     /// 呼び手の画像のデコーダが読めない形式（[`crate::ImageError::Unsupported`]。ADR-172）
     ImageFormat,
-    /// 文字があるのにフォントの集まりが空
+    /// 文字があるのに、フォントの集まりを渡していないか空
     TextWithoutFonts,
     /// まだ描かない機能（M2〜M6 の一時の印。M7 までになくす。ADR-89 (1)）
     NotYet(Later),
@@ -146,6 +146,8 @@ pub enum Later {
     /// 縦書き（`writing-mode`）の rect・image の論理の大きさ（inline-size・block-size。幅と高さの組が入れ替わる。文字の
     /// 組版と同じ M5。単位 B の 2 回目のレビュー）
     WritingMode,
+    /// 文字（フォントの集まりを渡しても、字を木に入れて描く単位（M5 の S・T・P）ができるまで）
+    Text,
 }
 
 /// 壊れた入力・呼び手の誤り。

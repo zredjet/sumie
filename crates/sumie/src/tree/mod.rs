@@ -9,6 +9,7 @@ pub(crate) mod image;
 pub(crate) mod marker;
 pub(crate) mod paint;
 pub(crate) mod pattern;
+pub(crate) mod resources;
 pub(crate) mod shape;
 
 use crate::doc::{PixelSize, Size};
@@ -194,7 +195,7 @@ pub(crate) fn code_later(c: u8) -> Option<crate::error::Later> {
 }
 
 /// 型紙の印にできる種類の表（符号は位置 ＋ 1。版の中で並びを変えない）。
-const LATERS: [crate::error::Later; 15] = {
+const LATERS: [crate::error::Later; 16] = {
     use crate::error::Later::*;
     [
         Gradient,
@@ -212,6 +213,7 @@ const LATERS: [crate::error::Later; 15] = {
         Supports,
         DisplayContents,
         WritingMode,
+        Text,
     ]
 };
 

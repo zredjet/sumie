@@ -17,6 +17,7 @@ mod css;
 mod doc;
 mod error;
 mod filter;
+mod font;
 mod geom;
 mod image;
 mod limits;
@@ -40,14 +41,16 @@ pub use crate::budget::Estimate;
 pub use crate::cancel::{Cancel, Never};
 pub use crate::doc::{Document, Needs, PixelSize, Size};
 pub use crate::error::{Error, Feature, Invalid, InvalidReason, Later, LimitError, Resource, Stage, Unsupported};
-pub use crate::image::{ImageDecoder, ImageError, Resources};
-pub use crate::limits::{Limits, RenderLimits};
+pub use crate::font::set::{FontBytes, FontKey, FontSet, FontSource};
+pub use crate::image::{ImageDecoder, ImageError};
+pub use crate::limits::{FontLimits, Limits, RenderLimits};
 pub use crate::pixmap::PixmapMut;
 pub use crate::plan::{Plan, RenderEstimate, RenderOptions};
 pub use crate::render::PixelRect;
 pub use crate::report::{Report, UnreadRef, Warning, WarningKind};
 pub use crate::style::{ColorScheme, GenericFamilies, ParseOptions, StyleDefaults};
 pub use crate::tree::Tree;
+pub use crate::tree::resources::Resources;
 
 /// 描画器の識別子。値を変える変更で数を上げる（determinism.md §8）。開発中は 0、M7 で 1 に凍結する。
 pub const RENDERER: &str = "sumie-render/0";

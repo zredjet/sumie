@@ -1,6 +1,6 @@
 //! 画像のデコーダの口と、`data:` の URL の読み（層 0。ADR-16・ADR-172・FR-IMG-01・02）。
 //!
-//! - 呼び手が [`ImageDecoder`] を [`Resources`] で渡す。渡さなければ、描く木に入りうる `<image>` は `Unsupported`（今の Kura と
+//! - 呼び手が [`ImageDecoder`] を資源（`Resources`。`tree::resources`）で渡す。渡さなければ、描く木に入りうる `<image>` は `Unsupported`（今の Kura と
 //!   同じ。href が `#` で始まるものは壊れた画像として警告にするので除く。ADR-180）。デコーダの中の手間・確保・中止は呼び手の
 //!   責め（勘定の外。FR-LIM-05）。出力の置き場はこちらで確保して数える
 //! - `data:` の URL は WHATWG の URL と Fetch の data: URL の決まりで自前で読む（[`data_url`]）。外を指す href は読まない
@@ -32,33 +32,6 @@ pub enum ImageError {
     Invalid,
     /// デコーダの上限（[`Resource::ImageDecoder`]）
     Limit,
-}
-
-/// 木を作る段に渡す資源（M5 でフォントの集まりを足す。欄を足しても呼び手が壊れないよう、外では `NONE`・`with_images`・
-/// `default` で作る）。
-#[derive(Clone, Copy, Default)]
-#[non_exhaustive]
-pub struct Resources<'a> {
-    /// 画像のデコーダ（なければ `<image>` は `Unsupported`。href が `#` で始まるものは壊れた画像の警告。ADR-16・FR-IMG-01・ADR-180）
-    pub images: Option<&'a dyn ImageDecoder>,
-}
-
-impl Resources<'static> {
-    /// 何も渡さない。
-    pub const NONE: Resources<'static> = Resources { images: None };
-}
-
-impl<'a> Resources<'a> {
-    /// 画像のデコーダを渡す。
-    pub fn with_images(images: &'a dyn ImageDecoder) -> Resources<'a> {
-        Resources { images: Some(images) }
-    }
-}
-
-impl core::fmt::Debug for Resources<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Resources").field("images", &self.images.map(|d| d.id())).finish()
-    }
 }
 
 /// デコーダの誤りを木を作る段の誤りに移す（`position` は `<image>` の要素の入力の位置）。壊れた画像は None（描かずに警告。

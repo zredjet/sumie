@@ -9,6 +9,7 @@
 //! - 写し・埋めの手間は `cost` の式で、`CANCEL_INTERVAL` 未満の塊ごとに前払いする
 //! - 入れる型は `Plain`（`#[repr(C)]` か基本の型で `Copy`。`tests/rules.rs` が見張る）
 //! - 段の結果に残すものは `freeze` で `Frozen` にする（`Budget` から切り離す。取り直さない）
+//! - 呼び手のバイト列（フォント）は写さずに `Arc` を共有する。`Arc` を持つのは `FrozenShares` だけ（ほかの入れ物は `Copy` の型だけ）
 //! - 手間は操作ごとに `cost` の式で払う。`MVec` の `push`・`append_slice`・`resize_to`・`insert` は `cost::append`・`resize`・
 //!   `insert` とぴったり同じ（試験で照らす）。`SortedVec`・`SortedMap` は `sorted_insert`・`map_insert` 以下（最悪の位置の式）
 //! - 入れる型の大きさは `MAX_PLAIN_SIZE` まで（組むときに止める。1 回の spend を `CANCEL_INTERVAL` 未満に保つ）
@@ -17,15 +18,16 @@
 //!
 //! このモジュールの中だけは、std の確保の口と、範囲を確かめて使う口を、理由を書いて許す（`#[expect(…, reason)]`）。
 
+mod shares;
 mod sort;
 mod sorted;
-
-use std::sync::Arc;
 
 use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
+pub(crate) use shares::FrozenShares;
+pub use shares::SharedBytes;
 pub(crate) use sort::{stable_sort, stable_sort_try};
 pub(crate) use sorted::{SortedMap, SortedVec, lower_bound, lower_bound_try};
 
@@ -360,13 +362,6 @@ pub(crate) fn bytes_eq(budget: &Budget<'_>, a: &[u8], b: &[u8]) -> Result<bool, 
         return Ok(false);
     }
     Ok(bytes_cmp(budget, a, b)? == core::cmp::Ordering::Equal)
-}
-
-/// `Arc` を共有する（`Clone::clone` を mem の外で使わないための包み。ADR-41 (6)）。
-#[expect(clippy::disallowed_methods, reason = "Arc の共有は数を増やすだけで確保しない")]
-#[expect(dead_code, reason = "M5 の FontSet（フォントのバイト列の共有）から使う")]
-pub(crate) fn share<T: ?Sized>(a: &Arc<T>) -> Arc<T> {
-    Arc::clone(a)
 }
 
 #[cfg(test)]

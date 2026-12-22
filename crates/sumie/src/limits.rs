@@ -1,4 +1,5 @@
-//! 上限（requirements.md §2.10・architecture.md §3）。呼び手が渡し、段に入る前に「見積もり ≤ 上限」を確かめる。
+//! 上限（requirements.md §2.10・architecture.md §3）。呼び手が渡し、段に入る前に「見積もり ≤ 上限」を確かめる
+//! （[`FontLimits`] だけは、`FontSet::new` が作りながら数える）。
 //! 既定の値は requirements.md §2.10 の表（M7 で校正する。Kura は自分の値を渡す）。
 
 /// 読む・木を作る段の上限。`Document` が写して持ち、`build` でも使う。
@@ -86,5 +87,28 @@ impl RenderLimits {
 impl Default for RenderLimits {
     fn default() -> RenderLimits {
         RenderLimits::DEFAULT
+    }
+}
+
+/// フォントの集まりを作る（`FontSet::new`）ときの上限（requirements.md §2.10）。超えたら集まりを作らずに `Limit` を返す
+/// （書体ごとの頭打ちとは別：頭打ちを超えた書体は飛ばして報告に載せる。M5 の単位 F）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontLimits {
+    /// 書体の数（TTC は中の書体を 1 つずつ数える）
+    pub faces: u32,
+    /// 手間
+    pub work: u64,
+    /// 索引の確保（作る途中の山も同じ上限で数える）
+    pub index_bytes: u64,
+}
+
+impl FontLimits {
+    /// 既定の上限（requirements.md §2.10）。
+    pub const DEFAULT: FontLimits = FontLimits { faces: 4096, work: 1 << 30, index_bytes: 64 << 20 };
+}
+
+impl Default for FontLimits {
+    fn default() -> FontLimits {
+        FontLimits::DEFAULT
     }
 }

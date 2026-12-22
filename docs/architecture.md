@@ -138,13 +138,13 @@ impl<'s> Document<'s> {
     pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）。文字は M5
     pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error>;
 }
-#[non_exhaustive]                                      // 外では Resources::NONE・with_images・default で作る（C7 の 2 回目のレビュー）
-pub struct Resources<'a> {                             // Resources::NONE・Resources::with_images（M3 の C7。ADR-172）
-    pub fonts: &'a FontSet,                            // M5 で足す
+#[non_exhaustive]                                      // 外では Resources::NONE・with_images・with_fonts・default で作り、もう片方を and_images・and_fonts で継ぎ足す
+pub struct Resources<'a> {                             // 層 4 の tree::resources に置く（font の型を持つため。M5 の単位 N）
+    pub fonts: Option<&'a FontSet>,                    // ないか空なら、文字のある文書は Unsupported（TextWithoutFonts）。あっても、文字を描く単位（M5 の S・T・P）までは NotYet（Text）
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01。href が # で始まるものは壊れた画像の警告：ADR-180）
 }
 
-// ---- フォント（ADR-23・ADR-34・ADR-40）----
+// ---- フォント（ADR-23・ADR-34・ADR-40。M5 の単位 N で骨を置いた：faces・report は中の書体を読む塊と単位 F で足す）----
 pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;           // 中身は共有で受け、写さない（Kura の mmap をそのまま）
 pub struct FontSource { pub key: FontKey, pub data: FontBytes }     // TTC は中の書体をすべて登録する
 pub struct FontKey(pub [u8; 32]);                                    // 呼び手の鍵（Kura はファイルの BLAKE3）
@@ -152,6 +152,8 @@ impl FontSet {                                                       // 'static�
     pub fn new(sources: &[FontSource], limits: &FontLimits, cancel: &dyn Cancel) -> Result<FontSet, Error>;
     pub fn faces(&self) -> &[FaceId];                  // 登録した書体の並び（鍵と書体の番号）。呼び手は集まり全体のダイジェストを作れる
     pub fn report(&self) -> &FontSetReport;            // 飛ばした書体（壊れた・空の入れ物）
+    pub fn is_empty(&self) -> bool;
+    pub fn held_bytes(&self) -> u64;                   // 持ち続ける量（渡されたバイト列そのものは含めない）
 }
 
 // ---- 画像（ADR-16。M3 で作る）----
@@ -249,7 +251,7 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
 | 入力のバイト数・符号化・svgz・DTD のパラメタ実体と外部の実体・XML の整形式 | `estimate_parse`・`parse` |
 | 実体の展開・節の数・深さ・読む手間 | `estimate_parse`（読む段の道を走らせて測る。ADR-70）・`parse` |
 | `<image>` があるのにデコーダがない（href が `#` で始まるものを除く：壊れた画像の警告。ADR-180）・`data:image/svg+xml` | `parse` で `Document::needs` に載り、`estimate_build` が `Unsupported` を返す |
-| 文字があるのにフォントの集まりが空 | 同上 |
+| 文字があるのに、フォントの集まりを渡していないか空 | 同上 |
 | 展開の数・木を作る手間（組版を含む）・木を作る確保 | `estimate_build` |
 | キャンバスの大きさ・描く節の数・一時の画像・計画と描く手間 | `Tree::estimate` |
 
@@ -468,6 +470,8 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   （容量と長さが違っても取り直さない）
 - `mem` の外では、std の中で数えずに確保する口を使わない（一覧は CLAUDE.md。`disallowed-methods`・`disallowed-types`・
   `disallowed-macros` と `tests/rules.rs`。`Clone::clone` はすべて禁じ、`Arc` の共有は `mem::share` の包みで行う）
+- 呼び手のバイト列（フォント）は写さずに `Arc` を共有し、並びを `mem::FrozenShares` に持つ。数えるのは並びの置き場だけで、
+  バイト列そのものは呼び手のもの
 - 禁じきれない口の漏れは、試験で見つける：試験のバイナリでは確保を数える確保器（`allocation-counter =0.8.1`。ADR-46）を
   `#[global_allocator]` にし、各段の「ヒープの実際の増え ≤ `Budget` の数えた量 ＋ 小さな定数」を照合の集まりで確かめる。
   libtest のスレッドと出力の捕まえの確保が雑音にならないよう、スレッドごとに数える（ADR-46）
