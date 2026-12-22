@@ -4,11 +4,13 @@
 //! - read-fonts の読んだ表の中身に、索引の決め（ADR-222）をここで別に当てて「あるはずの値」を作り、書体ごとに全部を比べる。違いが
 //!   1 つでもあれば誤り。字の引きと持つ字は、U+0000〜10FFFF の全部の字で比べる
 //! - 字形は、skrifa の `charmap` の答えとも比べる。skrifa は副表の選び方が違い、形 0・6・13 と Mac Roman の副表を引かないので、次の 3 つの
-//!   どれかで説明のつく違いは「決めによる違い」として分けて出す：引かない副表を使う書体の「ない」・その字を 2 つ以上の区切りが受け
-//!   持つ・どの字の答えも、書体の別の 1 つの副表を引いた答えと同じ。つかないものは誤り
-//! - 索引が頭打ちを超えたと言って飛ばした書体は、ここで数えても超えているときだけ「決めによる違い」
+//!   どれかで説明のつく違いは「決めによる違い」として分けて出す：引かない副表を使う書体の「ない」・区切りの重なりか並びの崩れで、
+//!   その字の答えが区切りの選び方で分かれる・どの字の答えも、書体の別の 1 つの副表を引いた答えと同じ。つかないものは誤り
+//! - 飛ばした書体は、索引の歩の数え方（determinism.md §8.1）をここにも書いて、飛ばすはずの書体と理由を作り、報告の全部と比べる。
+//!   頭打ちを超えた書体を持っていても、超えていない書体を飛ばしても誤り
 //! - 壊れた表（数の欄が嘘の副表・表が 256 を超える書体など）は、読む範囲が相手と違うので、壊れた書体では違いが出る
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,14 +20,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use skrifa::charmap::MapVariant;
 use skrifa::raw::TableProvider as _;
 use skrifa::raw::tables::cmap::CmapSubtable;
-use skrifa::raw::tables::name::MacRomanMapping;
+use skrifa::raw::tables::name::{MacRomanMapping, NameRecord};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _, Tag};
 use sumie::fuzzing::{
     font_axes, font_face_info, font_family, font_glyph, font_has, font_named, font_names, font_ranges, font_variant,
 };
 use sumie::{FontSet, SkipReason};
-
-use crate::inject::face_count;
 
 const NAME_KINDS: [&str; 3] = ["家の名前", "太さまで入った家の名前", "PostScript の名前"];
 
@@ -61,6 +61,10 @@ fn word(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(at)?, *d.get(at + 1)?]))
 }
 
+fn number(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
 /// 書体の表のバイト列（なければ空）。
 fn table<'a>(font: &FontRef<'a>, tag: &[u8; 4]) -> &'a [u8] {
     font.table_data(Tag::new(tag)).map_or(&[], |d| d.as_bytes())
@@ -75,58 +79,53 @@ struct NameTable {
     main: Option<String>,
     /// 様式の名前（英語の ID 17 の最初。なければ英語の ID 2 の最初）
     style: String,
-    /// 頭打ちの照らしに使う数：名前の数と長さの合計（UTF-8。どちらも ID 16 と同じ ID 1 を含む）・記録の長さの最大・記録の数
-    count: usize,
-    bytes: usize,
-    longest: usize,
-    records: usize,
+}
+
+/// 使う符号化の、名前の記録 1 つ。
+struct NameRow {
+    id: u16,
+    english: bool,
+    /// `name` に書かれた長さ
+    raw: usize,
+    /// ASCII だけを小文字にした名前（読めないか、頭打ちより長ければ空）
+    text: String,
+}
+
+/// 名前の記録の全部（使わない符号化か、文字が表の外なら `None`）。
+fn name_rows(font: &FontRef<'_>) -> Vec<Option<NameRow>> {
+    let Ok(name) = font.name() else { return Vec::new() };
+    let row = |r: &NameRecord| {
+        let at = r.string_offset().to_u32() as usize;
+        let raw = name.string_data().as_bytes().get(at..at + usize::from(r.length()))?;
+        let text = match (r.platform_id(), r.encoding_id()) {
+            (0 | 3, _) | (1, 0) if raw.len() > NAME_BYTES => None,
+            // 符号化の番号によらず UTF-16BE とみなす。組の崩れたものと半端なバイトは捨てる
+            (0 | 3, _) => {
+                let units: Option<Vec<u16>> = raw.chunks(2).map(|c| word(c, 0)).collect();
+                units.and_then(|u| String::from_utf16(&u).ok())
+            }
+            (1, 0) => r.string(name.string_data()).ok().map(|s| s.chars().collect()),
+            _ => return None,
+        };
+        let english = matches!((r.platform_id(), r.language_id()), (3, 0x409) | (0 | 1, 0));
+        let text = text.unwrap_or_default().to_ascii_lowercase();
+        Some(NameRow { id: r.name_id().to_u16(), english, raw: raw.len(), text })
+    };
+    name.name_record().iter().map(row).collect()
 }
 
 fn read_names(font: &FontRef<'_>) -> NameTable {
-    let mut out = NameTable::default();
-    let Ok(name) = font.name() else { return out };
-    out.records = name.name_record().len();
-    // 使う符号化の、読めた名前：番号・英語か・ASCII だけを小文字にした名前（記録の順）
-    let rows: Vec<(u16, bool, String)> = name
-        .name_record()
-        .iter()
-        .filter_map(|r| {
-            // 頭打ちより長い名前のある書体は、索引に入らない（`longest` で見る）
-            if usize::from(r.length()) > NAME_BYTES {
-                return None;
-            }
-            let text = match (r.platform_id(), r.encoding_id()) {
-                // 符号化の番号によらず UTF-16BE とみなす。組の崩れたものと半端なバイトは捨てる
-                (0 | 3, _) => {
-                    let at = r.string_offset().to_u32() as usize;
-                    let raw = name.string_data().as_bytes().get(at..at + usize::from(r.length()))?;
-                    let units: Vec<u16> = raw.chunks(2).map(|c| word(c, 0)).collect::<Option<_>>()?;
-                    String::from_utf16(&units).ok()?
-                }
-                (1, 0) => r.string(name.string_data()).ok()?.chars().collect(),
-                _ => return None,
-            };
-            let english = matches!((r.platform_id(), r.language_id()), (3, 0x409) | (0 | 1, 0));
-            (!text.is_empty()).then(|| (r.name_id().to_u16(), english, text.to_ascii_lowercase()))
-        })
-        .collect();
-    let of = |id: u16| rows.iter().filter(move |r| r.0 == id);
-    let first_english = |id: u16| of(id).find(|r| r.1).map(|r| r.2.clone());
-    let all = |id: u16| of(id).map(|r| r.2.clone()).collect::<BTreeSet<_>>();
+    let rows: Vec<NameRow> = name_rows(font).into_iter().flatten().filter(|r| !r.text.is_empty()).collect();
+    let of = |id: u16| rows.iter().filter(move |r| r.id == id);
+    let first_english = |id: u16| of(id).find(|r| r.english).map(|r| r.text.clone());
+    let all = |id: u16| of(id).map(|r| r.text.clone()).collect::<BTreeSet<_>>();
     let family = if of(16).next().is_some() { 16 } else { 1 };
     let legacy = if family == 16 { &all(1) - &all(16) } else { BTreeSet::new() };
-    out.names = [all(family), legacy, all(6)];
-    out.main = first_english(family).or_else(|| of(family).next().map(|r| r.2.clone()));
-    let counted: Vec<_> = [16, 1, 6].into_iter().flat_map(all).collect();
-    (out.count, out.bytes) = (counted.len(), counted.iter().map(String::len).sum());
-    out.longest = (name.name_record().iter())
-        .filter(|r| matches!((r.platform_id(), r.encoding_id()), (0 | 3, _) | (1, 0)))
-        .filter(|r| matches!(r.name_id().to_u16(), 1 | 2 | 6 | 16 | 17))
-        .map(|r| r.length().into())
-        .max()
-        .unwrap_or(0);
-    out.style = first_english(17).or_else(|| first_english(2)).unwrap_or_default();
-    out
+    NameTable {
+        names: [all(family), legacy, all(6)],
+        main: first_english(family).or_else(|| of(family).next().map(|r| r.text.clone())),
+        style: first_english(17).or_else(|| first_english(2)).unwrap_or_default(),
+    }
 }
 
 /// 区切りの字形の出し方。
@@ -153,6 +152,8 @@ struct Sub {
     words: Vec<u16>,
     /// 使う区切りの数（終わりの字が減る所で止める）
     kept: usize,
+    /// 区切りの並びが崩れているか（始めか終わりの字が減る・始めが終わりより後ろ）。引く側の探し方で、答えが分かれる
+    messy: bool,
 }
 
 impl Sub {
@@ -200,7 +201,10 @@ impl Sub {
         };
         let falls = segments.windows(2).position(|w| w[1].last < w[0].last);
         let kept = falls.map_or(segments.len(), |k| k + 1);
-        Some(Sub { form, segments, words, kept })
+        let messy = kept < segments.len()
+            || segments.iter().any(|s| s.first > s.last)
+            || segments.windows(2).any(|w| w[1].first < w[0].first);
+        Some(Sub { form, segments, words, kept, messy })
     }
 
     /// 区切り `s` の符号 `c` の字形の番号（0 はない）。
@@ -235,21 +239,10 @@ impl Sub {
     /// 符号 `c` の答えが区切りの選び方で分かれる（受け持つ区切りが 2 つ以上あるか、並びの崩れた副表の）とき、`g` がその答えの
     /// どれかか。
     fn may_answer(&self, c: u32, g: impl Fn(u32) -> bool) -> bool {
-        let falls = self.kept < self.segments.len();
         let mut hits = self.segments.iter().filter(|s| (s.first..=s.last).contains(&c)).peekable();
         let first = hits.next().map(|s| self.pick(s, c));
-        (falls || hits.peek().is_some()) && (first.is_some_and(&g) || hits.any(|s| g(self.pick(s, c))) || falls && g(0))
-    }
-
-    /// 持つ字の範囲を作るのに要る歩数：使う区切り 1 つと、1 字ずつ引く字 1 つが 1 歩（重なった字は 1 度だけ）。
-    fn steps(&self) -> u64 {
-        let (mut steps, mut floor) = (0, 0);
-        for s in &self.segments[..self.kept] {
-            let chars = (u64::from(s.last.min(0x10_ffff)) + 1).saturating_sub(s.first.max(floor).into());
-            steps += 1 + if matches!(s.glyphs, Glyphs::Words(..)) { chars } else { 0 };
-            floor = s.last.saturating_add(1);
-        }
-        steps
+        (self.messy || hits.peek().is_some())
+            && (first.is_some_and(&g) || hits.any(|s| g(self.pick(s, c))) || self.messy && g(0))
     }
 }
 
@@ -262,8 +255,8 @@ struct Chars {
     subs: Vec<((u16, u16), Rc<Sub>)>,
     /// 使う副表の番号と、引いた字形（符号の番号で並ぶ）
     main: Option<(usize, Vec<u32>)>,
-    /// 記号用の副表の字形
-    symbol: Option<Vec<u32>>,
+    /// 記号用の副表の番号と、その字形
+    symbol: Option<(usize, Vec<u32>)>,
     /// 字の Mac Roman のバイト（使う副表が Mac Roman のときだけ）
     mac: Option<BTreeMap<u32, u32>>,
     /// 字形の数
@@ -288,7 +281,7 @@ impl Chars {
         let pick = |last| ORDER.iter().find_map(|&id| find(id, last));
         let main = pick(false).or_else(|| pick(true));
         let read = |k: usize| (k, subs[k].1.glyphs());
-        let symbol = find((3, 0), false).map(|k| subs[k].1.glyphs());
+        let symbol = find((3, 0), false).map(read);
         let mac = main.filter(|&m| subs[m].0.0 == 1);
         let mac = mac.map(|_| (0..=255u8).map(|b| (u32::from(MacRomanMapping.decode(b)), u32::from(b))).collect());
         let main = main.map(read);
@@ -309,11 +302,10 @@ impl Chars {
         self.real(*glyphs.get(c as usize)?)
     }
 
-    fn glyph(&self, c: char) -> Option<u32> {
-        let c = u32::from(c);
+    fn glyph(&self, c: u32) -> Option<u32> {
         let code = self.mac.as_ref().map_or(Some(c), |m| m.get(&c).copied());
         let main = self.main.as_ref().zip(code).and_then(|(m, c)| self.at(&m.1, c));
-        main.or_else(|| self.symbol.as_ref().filter(|_| c < 0x100).and_then(|s| self.at(s, 0xf000 + c)))
+        main.or_else(|| self.symbol.as_ref().filter(|_| c < 0x100).and_then(|s| self.at(&s.1, 0xf000 + c)))
     }
 
     /// 字形のありうる字の終わり（これより後ろは「ない」）。
@@ -330,12 +322,12 @@ impl Chars {
         let unread = main.is_some_and(|((platform, _), s)| *platform == 1 || matches!(s.form, 0 | 6 | 13));
         let (mut decided, mut rest) = (Vec::new(), Vec::new());
         for &(c, b) in other {
-            let a = self.glyph(c);
+            let a = self.glyph(c.into());
             if a == b {
                 continue;
             }
-            let split = main.is_some_and(|m| m.1.may_answer(c.into(), |g| self.real(g) == b));
-            let list = if unread && b.is_none() || split { &mut decided } else { &mut rest };
+            let split = || main.is_some_and(|m| m.1.may_answer(c.into(), |g| self.real(g) == b));
+            let list = if unread && b.is_none() || split() { &mut decided } else { &mut rest };
             list.push(line(c, a, b));
         }
         // 残りは、どの字の答えも別の 1 つの副表の答えと同じなら、skrifa がその副表を選んだもの
@@ -355,42 +347,56 @@ impl Chars {
     }
 }
 
-/// 字形ごとの、`sbix` のどれかの大きさに絵があるか。
-fn pictures(font: &FontRef<'_>, glyphs: u16) -> Vec<bool> {
-    let mut out = vec![false; usize::from(glyphs)];
-    let Ok(sbix) = font.sbix() else { return out };
-    for strike in sbix.strikes().iter().filter_map(Result::ok) {
-        for (g, has) in (0u32..).zip(&mut out) {
-            *has = *has || matches!(strike.glyph_data(GlyphId::new(g)), Ok(Some(_)));
+/// `sbix` の絵。
+struct Pictures {
+    /// 組（大きさ）の数
+    strikes: usize,
+    /// 字形ごとの、どれかの組に絵があるかと、それがわかるまでに見る組の数
+    glyphs: Vec<(bool, u64)>,
+}
+
+impl Pictures {
+    fn new(font: &FontRef<'_>, glyphs: u16) -> Pictures {
+        let mut out = Pictures { strikes: 0, glyphs: vec![(false, 0); usize::from(glyphs)] };
+        let Ok(sbix) = font.sbix() else { return out };
+        for strike in sbix.strikes().iter() {
+            out.strikes += 1;
+            for (g, (has, seen)) in (0u32..).zip(&mut out.glyphs).filter(|g| !g.1.0) {
+                *seen += 1;
+                *has = strike.as_ref().is_ok_and(|s| matches!(s.glyph_data(GlyphId::new(g)), Ok(Some(_))));
+            }
         }
+        out
     }
-    out
+}
+
+/// 輪郭の表があるか（長さ 0 の表は、ないのと同じ）。
+fn has_outlines(font: &FontRef<'_>) -> bool {
+    let there = |t: &[u8; 4]| !table(font, t).is_empty();
+    there(b"glyf") && there(b"loca") || there(b"CFF ")
 }
 
 /// 書体の字形と持つ字の、あるはずの値。
 struct Truth {
     chars: Chars,
-    /// 字形ごとの、絵があるか
-    drawn: Vec<bool>,
+    pictures: Pictures,
     outlines: bool,
 }
 
 impl Truth {
     fn new(font: &FontRef<'_>, glyphs: u16) -> Truth {
-        // 長さ 0 の表は、ないのと同じ
-        let there = |t: &[u8; 4]| !table(font, t).is_empty();
-        let outlines = there(b"glyf") && there(b"loca") || there(b"CFF ");
-        Truth { chars: Chars::new(font, glyphs), drawn: pictures(font, glyphs), outlines }
+        let (chars, pictures) = (Chars::new(font, glyphs), Pictures::new(font, glyphs));
+        Truth { chars, pictures, outlines: has_outlines(font) }
     }
 
-    fn has(&self, c: char) -> bool {
-        self.outlines && self.chars.glyph(c).is_some_and(|g| !self.drawn[g as usize])
+    fn has(&self, c: u32) -> bool {
+        self.outlines && self.chars.glyph(c).is_some_and(|g| !self.pictures.glyphs[g as usize].0)
     }
 
     /// 持つ字の範囲（小さい順・重ならない・隣り合わない）。
     fn ranges(&self, last: char) -> Vec<(u32, u32)> {
         let mut out: Vec<(u32, u32)> = Vec::new();
-        for c in ('\0'..=last.min(self.chars.end())).filter(|&c| self.has(c)).map(u32::from) {
+        for c in ('\0'..=last.min(self.chars.end())).map(u32::from).filter(|&c| self.has(c)) {
             match out.last_mut() {
                 Some(r) if r.1 + 1 == c => r.1 = c,
                 _ => out.push((c, c)),
@@ -498,27 +504,33 @@ fn check_values(out: &mut Found, set: &FontSet, n: usize, font: &FontRef<'_>) ->
     Ok(())
 }
 
-/// `last` までの全部の字の字形と、持つ字と、異体字の組。
-fn check_chars(out: &mut Found, set: &FontSet, n: usize, font: &FontRef<'_>, last: char) -> Result<(), String> {
+/// `last` までの全部の字の字形と、持つ字。`other` は、字の skrifa の答え。
+fn check_chars(
+    out: &mut Found,
+    set: &FontSet,
+    n: usize,
+    font: &FontRef<'_>,
+    other: impl Fn(char) -> Option<u32>,
+    last: char,
+) -> Result<(), String> {
     let i = font_face_info(set, n).ok_or("索引に書体がない")?;
-    let (map, truth) = (font.charmap(), Truth::new(font, i.glyphs));
+    let truth = Truth::new(font, i.glyphs);
     let chars = &truth.chars;
     out.check("どの字にも箱を返す書体か", i.last_resort, chars.last_resort());
-    let (mut glyphs, mut has, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut glyphs, mut has, mut answers) = (Vec::new(), Vec::new(), Vec::new());
     for c in '\0'..=last {
         let u = u32::from(c);
-        let (held, want) = (font_glyph(set, n, c).map(u32::from), chars.glyph(c));
+        let (held, want) = (font_glyph(set, n, c).map(u32::from), chars.glyph(u));
         out.chars += u64::from(held.is_some());
         if held != want {
             glyphs.push(format!("U+{u:04X} 索引 {held:?}・相手 {want:?}"));
         }
-        if font_has(set, n, c) != truth.has(c) {
-            has.push(format!("U+{u:04X} 相手 {}", truth.has(c)));
+        if font_has(set, n, c) != truth.has(u) {
+            has.push(format!("U+{u:04X} 相手 {}", truth.has(u)));
         }
-        other.push((c, map.map(c).and_then(|g| chars.real(g.to_u32()))));
+        answers.push((c, other(c).and_then(|g| chars.real(g))));
     }
-    let (decided, others) = chars.judge(&other);
-    let some = |list: &[String]| format!("{} 件：{}", list.len(), list[..list.len().min(4)].join("、"));
+    let (decided, others) = chars.judge(&answers);
     out.note = (!decided.is_empty()).then(|| some(&decided));
     let (mut held, want) = (Vec::new(), truth.ranges(last));
     // 途中まで見るときだけ、索引の範囲もそこで切る
@@ -527,19 +539,40 @@ fn check_chars(out: &mut Found, set: &FontSet, n: usize, font: &FontRef<'_>, las
     if let Some(k) = (0..held.len().max(want.len())).find(|&k| held.get(k) != want.get(k)) {
         out.check("持つ字の範囲", held.get(k), want.get(k));
     }
+    for (what, list) in [("字形", glyphs), ("字形（skrifa）", others), ("持つ字", has)] {
+        if !list.is_empty() {
+            out.bad.push((what, some(&list)));
+        }
+    }
+    Ok(())
+}
 
-    // 異体字：相手の組に出る字と選択子の、全部の掛け合わせ（どちらかだけにある組も拾う）。両方の並びにある組は「ふつうの字形」
+/// 一覧の数と、初めの 4 つ。
+fn some(list: &[String]) -> String {
+    format!("{} 件：{}", list.len(), list[..list.len().min(4)].join("、"))
+}
+
+/// 異体字の組。
+fn check_variants(out: &mut Found, set: &FontSet, n: usize, font: &FontRef<'_>) {
+    let map = font.charmap();
+    let count = font.maxp().map_or(0, |t| t.num_glyphs());
+    // 両方の並びにある組は「ふつうの字形」
     let mut pairs = BTreeMap::new();
     for (c, selector, v) in map.variant_mappings() {
         if let (Some(c), Some(s)) = (char::from_u32(c), char::from_u32(selector)) {
             match v {
                 MapVariant::UseDefault => _ = pairs.insert((c, s), Some(0)),
-                MapVariant::Variant(g) => _ = pairs.entry((c, s)).or_insert(chars.real(g.to_u32())),
+                MapVariant::Variant(g) => {
+                    _ = pairs.entry((c, s)).or_insert(Some(g.to_u32()).filter(|g| (1..count.into()).contains(g)))
+                }
             }
         }
     }
     out.variants = pairs.len() as u64;
-    let bases: BTreeSet<char> = pairs.keys().map(|k| k.0).chain('A'..='C').collect();
+    // 引くのは、相手の組に出る字とその前後の字・選択子の、全部の掛け合わせ（索引だけにある組も拾う）
+    let near = |c: char| [u32::from(c).wrapping_sub(1), u32::from(c), u32::from(c) + 1];
+    let bases = pairs.keys().flat_map(|k| near(k.0)).filter_map(char::from_u32);
+    let bases: BTreeSet<char> = bases.chain('A'..='C').collect();
     let selectors: BTreeSet<char> = pairs.keys().map(|k| k.1).chain(['\u{fe00}', '\u{fe0f}', '\u{e0100}']).collect();
     let mut wrong = Vec::new();
     for &c in &bases {
@@ -550,86 +583,338 @@ fn check_chars(out: &mut Found, set: &FontSet, n: usize, font: &FontRef<'_>, las
             }
         }
     }
-    for (what, list) in [("字形", glyphs), ("字形（skrifa）", others), ("持つ字", has), ("異体字", wrong)] {
-        if !list.is_empty() {
-            out.bad.push((what, some(&list)));
-        }
+    // 選択子があると言う副表から、相手が組を 1 つも読めなければ、照らしていない
+    let raw = table(font, b"cmap");
+    let claims = |at: usize| word(raw, at) == Some(14) && raw.get(at + 6..at + 10).is_some_and(|n| n != [0; 4]);
+    let records = font.cmap().map(|t| t.encoding_records().to_vec()).unwrap_or_default();
+    let mut claimed = records.iter().filter(|r| (r.platform_id() as u16, r.encoding_id()) == (0, 5));
+    if pairs.is_empty() && claimed.any(|r| claims(r.subtable_offset().to_u32() as usize)) {
+        wrong.push("相手が組を 1 つも読めない".into());
     }
-    Ok(())
+    if !wrong.is_empty() {
+        out.bad.push(("異体字", some(&wrong)));
+    }
 }
 
 /// 集まりの `n` 番目の書体を、同じ書体を相手が読んだものと照らす。
 fn check_face(set: &FontSet, n: usize, font: &FontRef<'_>, last: char) -> Result<Found, String> {
     let mut out = Found { names: Some(read_names(font)), ..Found::default() };
     check_values(&mut out, set, n, font)?;
-    check_chars(&mut out, set, n, font, last)?;
+    let map = font.charmap();
+    check_chars(&mut out, set, n, font, |c| map.map(c).map(|g| g.to_u32()), last)?;
+    check_variants(&mut out, set, n, font);
     Ok(out)
 }
 
-/// 書体の頭打ち（ADR-222 (9)。版に入る定数を、ここにも別に書く）。
+/// 頭打ち（ADR-222 (9)。版に入る定数を、ここにも別に書く）。
 const FACE_STEPS: u64 = 1 << 18;
 const FILE_STEPS: u64 = 1 << 22;
+/// 続いた歩を、先にまとめて払う数
+const STEP_CHUNK: usize = 1 << 12;
 const FACE_NAMES: usize = 256;
 const FILE_NAMES: usize = 4096;
 const NAME_BYTES: usize = 1024;
 const FILE_NAME_BYTES: usize = 131_072;
 const FACE_RANGES: usize = 65_536;
 const FILE_RANGES: usize = 524_288;
-const COLLECTION_FACES: u32 = 256;
+const COLLECTION_FACES: usize = 256;
 
-/// ファイルの書体ごとの、本当に超えている頭打ち（なければ `None`）。歩数は少なくとも要る分だけを数え、ファイルごとの分は、その書体
-/// までの全部を足す（`cmap` を共有する書体は 1 度だけ）。
-fn over_limits(bytes: &[u8], faces: u32) -> Vec<Option<&'static str>> {
-    let (mut steps, mut names, mut text, mut ranges) = (0, 0, 0, 0);
-    let mut shared = BTreeSet::new();
-    let mut one = |k: u32| {
-        let font = FontRef::from_index(bytes, k).ok().filter(usable)?;
-        let glyphs = font.maxp().ok()?.num_glyphs();
-        let t = read_names(&font);
-        let mut own = t.records as u64 + t.bytes as u64 / 2;
-        let place = |tag| (table(&font, tag).as_ptr() as usize, table(&font, tag).len());
-        let mut held = 0;
-        let truth = Truth::new(&font, glyphs);
-        if shared.insert((place(b"cmap"), place(b"sbix"), glyphs, truth.outlines)) {
-            let main = truth.chars.main.as_ref().map_or(0, |m| truth.chars.subs[m.0].1.steps());
-            own += truth.chars.records as u64 + main;
-            held = truth.ranges(char::MAX).len();
-        }
-        steps += own;
-        names += t.names.iter().map(BTreeSet::len).sum::<usize>();
-        text += t.bytes;
-        ranges += held;
-        let limits = [
-            (own > FACE_STEPS, "書体ごとの歩数"),
-            (t.count > FACE_NAMES, "書体ごとの名前の数"),
-            (t.longest > NAME_BYTES, "名前の長さ"),
-            (held > FACE_RANGES, "書体ごとの範囲の数"),
-            (steps > FILE_STEPS, "ファイルごとの歩数"),
-            (names > FILE_NAMES, "ファイルごとの名前の数"),
-            (text > FILE_NAME_BYTES, "ファイルごとの名前の長さ"),
-            (ranges > FILE_RANGES, "ファイルごとの範囲の数"),
-        ];
-        limits.iter().find(|l| l.0).map(|l| l.1)
-    };
-    (0..faces.min(COLLECTION_FACES)).map(&mut one).collect()
+/// 超えた頭打ちの名前。
+type Limit = &'static str;
+
+/// 1 つのファイルの書体の、頭打ちの勘定。歩を払う順も、途中で飛ばした書体の後ろに残る歩を決めるので、determinism.md §8.1 のとおり。
+struct Meter {
+    /// 書体とファイルの、残りの歩
+    face: u64,
+    file: u64,
+    /// 持つ書体の、名前の数・名前の長さ・範囲の数の合計
+    names: usize,
+    text: usize,
+    ranges: usize,
+    /// 範囲を作った書体の、`cmap` と `sbix` の場所・字形の数・輪郭の有無（同じなら共有する）
+    seen: BTreeSet<([usize; 4], u16, bool)>,
+    /// 今の書体の範囲の数と、最後の範囲の次の字
+    own: usize,
+    next: u32,
 }
 
-/// 要る表（`head`・`maxp`・`hhea`）を相手が読めて、1 em の大きさと字形の数が 0 でないか。
-fn usable(font: &FontRef<'_>) -> bool {
-    font.head().is_ok_and(|t| t.units_per_em() != 0)
-        && font.maxp().is_ok_and(|t| t.num_glyphs() != 0)
-        && font.hhea().is_ok()
+impl Meter {
+    fn new() -> Meter {
+        Meter { face: 0, file: FILE_STEPS, names: 0, text: 0, ranges: 0, seen: BTreeSet::new(), own: 0, next: 0 }
+    }
+
+    /// `n` 歩を 1 度に払う（足りなければ、1 歩も払わない）。
+    fn take(&mut self, n: usize) -> Result<(), Limit> {
+        let n = n as u64;
+        if n > self.face {
+            return Err("書体ごとの歩数");
+        }
+        if n > self.file {
+            return Err("ファイルごとの歩数");
+        }
+        (self.face, self.file) = (self.face - n, self.file - n);
+        Ok(())
+    }
+
+    /// `n` 歩を 1 歩ずつ払う。
+    fn ones(&mut self, n: u64) -> Result<(), Limit> {
+        (0..n).try_for_each(|_| self.take(1))
+    }
+
+    /// 次の書体を数える。超えたら、歩のほかは足さない。
+    fn add(&mut self, font: &FontRef<'_>, glyphs: u16) -> Result<(), Limit> {
+        self.face = FACE_STEPS;
+        let (names, text) = self.names_of(&name_rows(font))?;
+        let (names, text) = (self.names + names, self.text + text);
+        if names > FILE_NAMES {
+            return Err("ファイルごとの名前の数");
+        }
+        if text > FILE_NAME_BYTES {
+            return Err("ファイルごとの名前の長さ");
+        }
+        self.take(read_axes(font).0.len())?;
+        let place =
+            |tag| Some(table(font, tag)).filter(|t| !t.is_empty()).map_or([0; 2], |t| [t.as_ptr() as usize, t.len()]);
+        let ([a, b], [c, d]) = (place(b"cmap"), place(b"sbix"));
+        let of = ([a, b, c, d], glyphs, has_outlines(font));
+        if !self.seen.contains(&of) {
+            self.own = 0;
+            self.cover(&Truth::new(font, glyphs))?;
+            self.seen.insert(of);
+            self.ranges += self.own;
+        }
+        (self.names, self.text) = (names, text);
+        Ok(())
+    }
+
+    /// 書体の名前の数（ID 16 と同じ ID 1 を外したあと）と、長さの合計（外す前。UTF-8）。
+    fn names_of(&mut self, rows: &[Option<NameRow>]) -> Result<(usize, usize), Limit> {
+        // 名前の ID と文字
+        let mut held: Vec<(u16, &str)> = Vec::new();
+        let (mut text, mut styles) = (0, BTreeSet::new());
+        for row in rows {
+            self.take(1)?;
+            let Some(r) = row else { continue };
+            // 様式の名前は、読めるものが見つかるまでの英語のものだけ
+            let used = match r.id {
+                1 | 6 | 16 => true,
+                2 | 17 => r.english && !styles.contains(&r.id),
+                _ => false,
+            };
+            if !used {
+                continue;
+            }
+            if r.raw > NAME_BYTES {
+                return Err("名前の長さ");
+            }
+            self.take(r.raw / 2)?;
+            if r.text.is_empty() {
+                continue;
+            }
+            if matches!(r.id, 2 | 17) {
+                styles.insert(r.id);
+            } else if !self.known(&held, r.id, &r.text)? {
+                if held.len() >= FACE_NAMES {
+                    return Err("書体ごとの名前の数");
+                }
+                text += r.text.len();
+                held.push((r.id, &r.text));
+            }
+        }
+        // ID 16 と同じ ID 1 を、前に詰めながら外す
+        let (family, mut kept) = (held.iter().any(|h| h.0 == 16), 0);
+        for k in 0..held.len() {
+            let h = held[k];
+            if !(h.0 == 1 && family && self.known(&held, 16, h.1)?) {
+                held[kept] = h;
+                kept += 1;
+            }
+        }
+        Ok((kept, text))
+    }
+
+    /// 同じ ID の同じ名前がもうあるか。
+    fn known(&mut self, held: &[(u16, &str)], id: u16, name: &str) -> Result<bool, Limit> {
+        for h in held {
+            let near = h.0 == id && h.1.len() == name.len();
+            self.take(if near { name.len() / 64 + 1 } else { 1 })?;
+            if near && h.1 == name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// `cmap` の区切りと、持つ字の範囲。
+    fn cover(&mut self, t: &Truth) -> Result<(), Limit> {
+        let chars = &t.chars;
+        self.ones(chars.records as u64)?;
+        let sub = |m: &(usize, Vec<u32>)| Rc::clone(&chars.subs[m.0].1);
+        let (main, symbol) = (chars.main.as_ref().map(sub), chars.symbol.as_ref().map(sub));
+        // 区切りを、終わりの字が減る所まで確かめる
+        for s in main.iter().chain(&symbol) {
+            let mut at = 0;
+            while at < s.segments.len() && at <= s.kept {
+                let k = (s.segments.len() - at).min(STEP_CHUNK);
+                self.take(k)?;
+                at += k;
+            }
+        }
+        if !t.outlines {
+            return Ok(());
+        }
+        if let Some(mac) = &chars.mac {
+            return mac.keys().try_for_each(|&c| self.take(1).and_then(|()| self.put(t, c)));
+        }
+        let mut floor = 0;
+        if symbol.is_some_and(|s| s.kept != 0) {
+            floor = 0x100;
+            (0..floor).try_for_each(|c| self.take(1).and_then(|()| self.put(t, c)))?;
+        }
+        let Some(main) = main else { return Ok(()) };
+        for s in &main.segments[..main.kept] {
+            self.take(1)?;
+            let (first, last) = (s.first.max(floor), s.last.min(0x10_ffff));
+            floor = floor.max(s.last.saturating_add(1));
+            if first > last {
+                continue;
+            }
+            match s.glyphs {
+                // 1 字ずつ引く
+                Glyphs::Words(..) => {
+                    for from in (first..=last).step_by(STEP_CHUNK) {
+                        let to = last.min(from + (STEP_CHUNK as u32 - 1));
+                        self.take((to - from) as usize + 1)?;
+                        (from..=to).try_for_each(|c| self.put(t, c))?;
+                    }
+                }
+                // どの字も同じ字形なので、絵を見るのは 1 度だけ
+                Glyphs::Same(g) => {
+                    if let Some(p) = chars.real(g).map(|g| t.pictures.glyphs[g as usize]) {
+                        self.ones(p.1)?;
+                        (first..=last).filter(|_| !p.0).try_for_each(|c| self.push(c))?;
+                    }
+                }
+                _ => (first..=last).try_for_each(|c| self.put(t, c))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 字 `c` に字形があり、絵がなければ、範囲に足す（`sbix` があれば、字 1 つと見た組 1 つが 1 歩）。
+    fn put(&mut self, t: &Truth, c: u32) -> Result<(), Limit> {
+        let Some(g) = t.chars.glyph(c) else { return Ok(()) };
+        let (drawn, seen) = t.pictures.glyphs[g as usize];
+        if t.pictures.strikes > 0 {
+            self.ones(1 + seen)?;
+        }
+        if drawn { Ok(()) } else { self.push(c) }
+    }
+
+    /// 範囲に字を足す（サロゲートは除く）。
+    fn push(&mut self, c: u32) -> Result<(), Limit> {
+        if (0xd800..0xe000).contains(&c) {
+            return Ok(());
+        }
+        if self.own == 0 || self.next != c {
+            if self.own >= FACE_RANGES {
+                return Err("書体ごとの範囲の数");
+            }
+            if self.ranges + self.own >= FILE_RANGES {
+                return Err("ファイルごとの範囲の数");
+            }
+            self.own += 1;
+        }
+        self.next = c + 1;
+        Ok(())
+    }
+}
+
+/// 相手に読ませるバイト列。書体の数の欄が、並びにある数より大きい TTC（途中で切れたもの）は、相手が丸ごと読まないので、欄をある数に
+/// 直す（索引は、あるところまで読む）。
+fn readable(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let have = (bytes.len().saturating_sub(12) / 4) as u32;
+    if !bytes.starts_with(b"ttcf") || number(bytes, 8).is_none_or(|n| n <= have) {
+        return Cow::Borrowed(bytes);
+    }
+    let mut fixed = bytes.to_vec();
+    fixed[8..12].copy_from_slice(&have.to_be_bytes());
+    Cow::Owned(fixed)
+}
+
+/// ファイルから飛ばすはずの書体：番号（ファイルごとなら `None`）と理由と、超えた頭打ち。
+type Skip = (Option<u32>, SkipReason, Option<Limit>);
+
+/// ファイルの、索引が持つはずの書体の番号と、飛ばすはずの書体（報告の順）。
+fn expected(bytes: &[u8]) -> (Vec<u32>, Vec<Skip>) {
+    let (mut held, mut skips) = (Vec::new(), Vec::new());
+    // ファイルが言う書体の数と、並びにある数
+    let (claimed, have) = match (bytes.get(..4), word(bytes, 4), number(bytes, 8)) {
+        (Some([0, 1, 0, 0] | b"OTTO" | b"true"), ..) => (1, 1),
+        (Some(b"ttcf"), Some(1 | 2), Some(n)) => {
+            (n as usize, (n as usize).min(COLLECTION_FACES).min((bytes.len() - 12) / 4))
+        }
+        _ => return (held, vec![(None, SkipReason::NotAFont, None)]),
+    };
+    if claimed == 0 {
+        skips.push((None, SkipReason::EmptyCollection, None));
+    }
+    let (mut meter, font) = (Meter::new(), readable(bytes));
+    for k in 0..have as u32 {
+        match FontRef::from_index(&font, k).ok().and_then(|f| Some((usable(&f)?, f))) {
+            None => skips.push((Some(k), SkipReason::BrokenFace, None)),
+            Some((glyphs, font)) => match meter.add(&font, glyphs) {
+                Ok(()) => held.push(k),
+                Err(limit) => skips.push((Some(k), SkipReason::TooComplex, Some(limit))),
+            },
+        }
+    }
+    if have < claimed {
+        skips.push(if have == COLLECTION_FACES {
+            (Some(have as u32), SkipReason::TooManyFaces, Some("書体の数"))
+        } else {
+            (Some(have as u32), SkipReason::TruncatedCollection, None)
+        });
+    }
+    (held, skips)
+}
+
+/// 索引の持つ書体の番号と報告が、あるはずのものと違えば、初めの違い。
+fn skip_difference(held: &[u32], report: &[(Option<u32>, SkipReason)], want: &(Vec<u32>, Vec<Skip>)) -> Option<String> {
+    let k = (0..report.len().max(want.1.len())).find(|&k| report.get(k).copied() != want.1.get(k).map(|s| (s.0, s.1)));
+    if let Some(k) = k {
+        return Some(format!("報告の {k} 件目：索引 {:?}・相手 {:?}", report.get(k), want.1.get(k)));
+    }
+    let k = (0..held.len().max(want.0.len())).find(|&k| held.get(k) != want.0.get(k))?;
+    Some(format!("持つ書体の {k} 番目：索引 {:?}・相手 {:?}", held.get(k), want.0.get(k)))
+}
+
+/// 要る表（`head`・`maxp`・`hhea`）を相手が読めて、1 em の大きさと字形の数が 0 でなければ、字形の数。
+fn usable(font: &FontRef<'_>) -> Option<u16> {
+    font.head().ok().filter(|t| t.units_per_em() != 0)?;
+    font.hhea().ok()?;
+    font.maxp().ok().map(|t| t.num_glyphs()).filter(|&n| n != 0)
 }
 
 /// 集まり全体の照らしの結果。
 #[derive(Default)]
 struct Outcome {
     bad: Vec<Bad>,
-    /// 決めによる違い：skrifa と字形の違う書体と、頭打ちで飛ばした書体
+    /// skrifa と字形が違う書体（決めによる違い）と、決めのとおりに頭打ちで飛ばした書体
     notes: Vec<String>,
     skipped: Vec<String>,
     chars: u64,
     variants: u64,
+}
+
+/// 引く名前：ある名前と、その隣の「ない」はずの名前（1 字長い・1 字短い・空）。
+fn asked_names<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    let mut out = BTreeSet::from([String::new()]);
+    for name in names {
+        let short = name.char_indices().next_back().map_or("", |(k, _)| &name[..k]);
+        out.extend([name.into(), format!("{name}x"), short.into()]);
+    }
+    out
 }
 
 /// 集まりの名前の全部と、その引きと、同じ家の書体。
@@ -658,14 +943,11 @@ fn check_names(out: &mut Outcome, set: &FontSet, faces: &[(String, Found)]) {
         }
     };
     let of = |m: &ByName, key: &(u16, String)| m.get(key).cloned().unwrap_or_default();
-    // 引く名前：ある名前と、その前後の「ない」はずの名前（1 字長い・1 字短い・空）を、どの種類でも
-    let mut asked = BTreeSet::from([String::new()]);
-    for key in held.keys().chain(want.keys()).collect::<BTreeSet<_>>() {
+    let keys: BTreeSet<_> = held.keys().chain(want.keys()).collect();
+    for key in &keys {
         check(NAME_KINDS[usize::from(key.0)], &key.1, &of(&held, key), &of(&want, key));
-        let short: String = key.1.chars().take(key.1.chars().count() - 1).collect();
-        asked.extend([key.1.clone(), format!("{}x", key.1), short]);
     }
-    for name in asked {
+    for name in asked_names(keys.iter().map(|k| &*k.1)) {
         for kind in 0..3 {
             // ASCII の大文字と小文字は同じとみなす
             let mut found = Vec::new();
@@ -682,21 +964,8 @@ fn check_names(out: &mut Outcome, set: &FontSet, faces: &[(String, Found)]) {
     }
 }
 
-/// 集まりの書体を全部照らす。`files` は集まりに渡した順で、鍵の初めの 4 バイトがその番号（big-endian）。字は `last` まで見る（道具は
-/// 全部。試験は短くする）。
-fn compare(set: &FontSet, files: &[(String, &[u8])], jobs: usize, last: char) -> Outcome {
-    let count = set.faces().len();
-    // 書体 1 つの結果。相手が読めない書体は、それを違いにする
-    let one = |n: usize| {
-        let failed = |e| Found { bad: vec![("相手が読めない", e)], ..Found::default() };
-        let Some(i) = font_face_info(set, n) else {
-            return (format!("{n} 番目"), failed("索引に書体がない".into()));
-        };
-        let (name, bytes) = &files[i.source as usize];
-        let read = FontRef::from_index(bytes, i.index).map_err(|e| e.to_string());
-        let found = read.and_then(|font| check_face(set, n, &font, last));
-        (format!("{name}#{}", i.index), found.unwrap_or_else(failed))
-    };
+/// `0..count` を `jobs` 本で手分けし、番号の順に返す。
+fn parallel<T: Send>(count: usize, jobs: usize, one: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..jobs.clamp(1, count.max(1)) {
@@ -710,7 +979,26 @@ fn compare(set: &FontSet, files: &[(String, &[u8])], jobs: usize, last: char) ->
     });
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|r| r.0);
-    let faces: Vec<(String, Found)> = results.into_iter().map(|r| r.1).collect();
+    results.into_iter().map(|r| r.1).collect()
+}
+
+/// 集まりの書体を全部照らす。`files` は集まりに渡した順で、鍵の初めの 4 バイトがその番号（big-endian）。字は `last` まで見る（道具は
+/// 全部。試験は短くする）。
+fn compare(set: &FontSet, files: &[(String, &[u8])], jobs: usize, last: char) -> Outcome {
+    let count = set.faces().len();
+    let fonts: Vec<Cow<'_, [u8]>> = files.iter().map(|f| readable(f.1)).collect();
+    // 書体 1 つの結果。相手が読めない書体は、それを違いにする
+    let one = |n: usize| {
+        let failed = |e| Found { bad: vec![("相手が読めない", e)], ..Found::default() };
+        let Some(i) = font_face_info(set, n) else {
+            return (format!("{n} 番目"), failed("索引に書体がない".into()));
+        };
+        let (name, bytes) = (&files[i.source as usize].0, &fonts[i.source as usize]);
+        let read = FontRef::from_index(bytes, i.index).map_err(|e| e.to_string());
+        let found = read.and_then(|font| check_face(set, n, &font, last));
+        (format!("{name}#{}", i.index), found.unwrap_or_else(failed))
+    };
+    let faces: Vec<(String, Found)> = parallel(count, jobs, one);
 
     let mut out = Outcome::default();
     for (id, found) in &faces {
@@ -732,35 +1020,27 @@ fn compare(set: &FontSet, files: &[(String, &[u8])], jobs: usize, last: char) ->
             ));
         }
     }
-    // 索引が飛ばした書体のうち、相手が要る表を全部読めるもの。頭打ちを超えたと言うものは、ここで数えても超えているときだけ、
-    // 決めによる違い
-    let held: BTreeSet<(u32, u32)> = places.into_iter().collect();
-    for ((name, bytes), k) in files.iter().zip(0u32..) {
-        // TTC の書体の数の欄は信用しない（位置の並びにある分まで）
-        let faces = face_count(bytes).min((bytes.len() / 4) as u32);
-        let mut limits = None;
-        for index in (0..faces).filter(|&index| !held.contains(&(k, index))) {
-            if !FontRef::from_index(bytes, index).is_ok_and(|f| usable(&f)) {
-                continue;
-            }
-            let skip = set.report().skipped().find(|s| {
-                let rest = matches!(s.reason, SkipReason::TooManyFaces | SkipReason::TruncatedCollection);
-                s.key.0[..4] == k.to_be_bytes() && s.index.is_none_or(|i| i == index || rest && i <= index)
-            });
-            let limit = match skip.map(|s| s.reason) {
-                Some(SkipReason::TooManyFaces) if index >= COLLECTION_FACES => Some("書体の数"),
-                Some(SkipReason::TooComplex) => {
-                    let all: &Vec<_> = limits.get_or_insert_with(|| over_limits(bytes, faces));
-                    all.get(index as usize).copied().flatten()
-                }
-                _ => None,
-            };
-            match (limit, skip) {
-                (Some(limit), _) => out.skipped.push(format!("{name}#{index}：{limit}")),
-                (None, Some(s)) => out.bad.push(("飛ばした書体", format!("{name}#{index}：索引の理由 {:?}", s.reason))),
-                (None, None) => out.bad.push(("飛ばした書体", format!("{name}#{index}：報告にもない"))),
-            }
+    // 持つ書体と、飛ばした書体の報告
+    let (mut held, mut report) = (BTreeMap::<u32, Vec<u32>>::new(), BTreeMap::<u32, Vec<_>>::new());
+    for (source, index) in places {
+        held.entry(source).or_default().push(index);
+    }
+    for s in set.report().skipped() {
+        let source = u32::from_be_bytes([s.key.0[0], s.key.0[1], s.key.0[2], s.key.0[3]]);
+        report.entry(source).or_default().push((s.index, s.reason));
+    }
+    let wants = parallel(files.len(), jobs, |k| expected(files[k].1));
+    for (((name, _), want), k) in files.iter().zip(&wants).zip(0u32..) {
+        let (held, report) = (held.remove(&k).unwrap_or_default(), report.remove(&k).unwrap_or_default());
+        if let Some(s) = skip_difference(&held, &report, want) {
+            out.bad.push(("飛ばした書体", format!("{name}：{s}")));
+            continue;
         }
+        let over = want.1.iter().filter_map(|&(index, _, limit)| Some((index?, limit?)));
+        out.skipped.extend(over.map(|(index, limit)| format!("{name}#{index}：{limit}")));
+    }
+    if !report.is_empty() {
+        out.bad.push(("飛ばした書体", format!("渡していないファイルの報告：{report:?}")));
     }
     out
 }
@@ -792,10 +1072,16 @@ fn report(faces: usize, out: &Outcome) -> Result<(), String> {
         out.skipped.len(),
         out.bad.len()
     );
-    if faces == 0 {
-        return Err("照らす書体が 1 つもない（--fonts を確かめる）".into());
+    if !out.bad.is_empty() {
+        return Err(format!("skrifa との違い {}", out.bad.len()));
     }
-    if out.bad.is_empty() { Ok(()) } else { Err(format!("skrifa との違い {}", out.bad.len())) }
+    if faces == 0 {
+        return Err(format!(
+            "照らす書体が 1 つもない（頭打ちで飛ばした書体は {}。--fonts を確かめる）",
+            out.skipped.len()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -805,7 +1091,7 @@ mod tests {
     use sumie::{FontKey, FontLimits, FontSource};
     use sumie_testkit::font_gen::{
         FontBuilder, NameRecord, Os2, Segment4, Selector, cmap, cmap_seeds, cmap4, cmap12, cmap14, collection, english,
-        fvar, name, named_font, os2, post, sbix, set_seeds, stat, utf16,
+        fvar, hostile_fonts, name, named_font, os2, post, sbix, set_seeds, shared_cmap, stat, utf16,
     };
 
     use super::*;
@@ -969,7 +1255,7 @@ mod tests {
         let broken = pair(&sans, &sans.clone().without(b"head"));
         assert!(differences(broken.clone(), &pair(&sans, &sans)).contains("飛ばした書体"));
         assert_eq!(differences(broken.clone(), &broken), BTreeSet::new());
-        assert_eq!(differences(pair(&sans, &sans), &sans.build()), BTreeSet::from(["相手が読めない"]));
+        assert_eq!(differences(pair(&sans, &sans), &sans.build()), BTreeSet::from(["相手が読めない", "飛ばした書体"]));
         // 要る表の中身が 0 の書体は、どちらも使わない
         let zero = pair(&sans, &sans.clone().patch(b"head", 18, &[0, 0]));
         assert_eq!(differences(zero.clone(), &zero), BTreeSet::new());
@@ -980,33 +1266,158 @@ mod tests {
         assert_eq!(outcome(file.clone(), &file, 'z').bad, Vec::<Bad>::new());
     }
 
+    /// `file` の、頭打ちで飛ばした書体（索引と相手が合うことも見る）。
+    fn over(file: Vec<u8>) -> Vec<String> {
+        let out = outcome(file.clone(), &file, 'z');
+        assert_eq!(out.bad, Vec::<Bad>::new());
+        out.skipped.iter().map(|s| s.replace("書体#", "#")).collect()
+    }
+
+    /// 1 つおきの字だけの組が `n` 個の、形 12 の `cmap`（サロゲートに掛からない所。記録を `more` 個足す）。
+    fn dotted(n: u32, more: usize) -> Vec<u8> {
+        let groups: Vec<[u32; 3]> = (0..n).map(|k| 0x1_0000 + k * 2).map(|c| [c, c, 1]).collect();
+        // 使わない組（platform 9）の記録は、歩だけが増える
+        let mut tables = vec![(3, 10, cmap12(12, &groups))];
+        tables.extend(vec![(9, 9, cmap12(12, &[])); more]);
+        cmap(&tables)
+    }
+
     #[test]
-    fn skipped_faces_must_be_over_a_limit() {
-        let third = named_font("Test Sans", "Italic", 400);
-        let long = plain().table(b"name", name(&[english(1, &"x".repeat(513))]));
-        let many: Vec<NameRecord> = (0..257).map(|k| english(1, &format!("N{k}"))).collect();
-        let many = plain().table(b"name", name(&many));
-        // 索引は 2 つ目を飛ばす。相手の読んだ書体が頭打ちを超えていれば決め、いなければ誤り
-        for (over, limit) in [(long, "名前の長さ"), (many, "書体ごとの名前の数")] {
-            let held = collection(&[plain(), over, third.clone()]);
-            let out = outcome(held.clone(), &held, 'z');
-            assert_eq!((out.bad, out.skipped), (vec![], vec![format!("書体#1：{limit}")]));
-            assert!(differences(held, &collection(&[plain(), plain(), third.clone()])).contains("飛ばした書体"));
+    fn every_limit_is_counted_like_the_index() {
+        let names = |id, n: usize, len: usize| {
+            let all: Vec<_> = (0..n).map(|k| english(id, &format!("{k:0len$}"))).collect();
+            plain().table(b"name", name(&all))
+        };
+        let none = Vec::<String>::new();
+        // 書体ごと：ちょうどは持ち、1 つ超えれば飛ばす
+        assert_eq!(over(names(1, 1, 512).build()), none);
+        assert_eq!(over(collection(&[names(1, 1, 513), plain()])), ["#0：名前の長さ"]);
+        assert_eq!(over(names(1, 256, 4).build()), none);
+        assert_eq!(over(collection(&[names(1, 257, 4), plain()])), ["#0：書体ごとの名前の数"]);
+        let dots = |n, more| plain().table(b"cmap", dotted(n, more));
+        assert_eq!(over(dots(65_536, 0).build()), none);
+        assert_eq!(over(collection(&[dots(65_537, 0), plain()])), ["#0：書体ごとの範囲の数"]);
+        // 続いた字の組なら、範囲は増えない。歩は 1 組に 2 歩（ちょうどの所を、記録の数で 1 歩ずつ探す）
+        let joined = |n: u32, more| {
+            let groups: Vec<[u32; 3]> = (0..n).map(|k| [k, k, 1]).collect();
+            let mut tables = vec![(3, 10, cmap12(12, &groups))];
+            tables.extend(vec![(9, 9, cmap12(12, &[])); more]);
+            collection(&[plain().table(b"cmap", cmap(&tables)), plain()])
+        };
+        let (mut fits, mut less) = (0, 100);
+        while fits + 1 < less {
+            let more = (fits + less) / 2;
+            *(if over(joined(131_035, more)).is_empty() { &mut fits } else { &mut less }) = more;
         }
-        // 区切りが歩数の頭打ちより多い副表
-        let groups: Vec<[u32; 3]> = (0..(1 << 18) + 1).map(|k| [k * 2, k * 2, 1]).collect();
-        let file = plain().table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])).build();
-        assert_eq!(over_limits(&file, 1), [Some("書体ごとの歩数")]);
-        // ファイルごとの分は、足して超えた所から
-        let names = |n: u32| (0..200).map(|k| english(1, &format!("{n}-{k}"))).collect::<Vec<_>>();
-        let faces: Vec<_> = (0..22).map(|n| plain().table(b"name", name(&names(n)))).collect();
-        let limits = over_limits(&collection(&faces), 22);
-        assert_eq!(limits.iter().position(Option::is_some), Some(20));
-        assert_eq!(limits[20], Some("ファイルごとの名前の数"));
-        // 書体の数の頭打ち
-        let file = collection(&vec![plain(); 258]);
-        let out = outcome(file.clone(), &file, '\0');
-        assert_eq!((out.bad, out.skipped), (vec![], vec!["書体#256：書体の数".into(), "書体#257：書体の数".into()]));
+        assert!(0 < fits && less < 100, "{fits}");
+        // 1 つ目が超えたら、同じ `cmap` の 2 つ目も数え直して飛ばす
+        assert_eq!(over(shared_cmap(&dots(65_537, 0), &plain())), ["#0：書体ごとの範囲の数", "#1：書体ごとの範囲の数"]);
+
+        // ファイルごと：名前の数（ID 16 と同じ ID 1 は入れない）
+        let faces = vec![names(1, 256, 4); 17];
+        assert_eq!(over(collection(&faces)), ["#16：ファイルごとの名前の数"]);
+        assert_eq!(over(collection(&faces[..16])), none);
+        // 名前の長さ（131,072 = 512 × 32 × 8）
+        let faces = vec![names(1, 32, 512); 9];
+        assert_eq!(over(collection(&faces)), ["#8：ファイルごとの名前の長さ"]);
+        // 範囲（524,288 = 65,536 × 8）。超えた書体の後ろも、足りる書体は持つ
+        let mut faces = vec![dots(65_536, 0); 8];
+        faces.extend([dots(1, 0), plain().table(b"cmap", dotted(0, 0))]);
+        assert_eq!(over(collection(&faces)), ["#8：ファイルごとの範囲の数"]);
+        // 書体の数
+        assert_eq!(over(collection(&vec![plain(); 258])), ["#256：書体の数"]);
+    }
+
+    #[test]
+    fn hostile_fonts_are_skipped_like_the_index() {
+        // 手間を使い切ろうとする書体（重なった区切り・絵の組・長い名前など）。歩はファイルごとの分まで届く
+        let all: BTreeSet<String> = hostile_fonts(17).into_iter().flat_map(|(_, file)| over(file)).collect();
+        for limit in ["書体ごとの歩数", "ファイルごとの歩数", "ファイルごとの名前の長さ"] {
+            assert!(all.iter().any(|s| s.ends_with(limit)), "{limit}：{all:?}");
+        }
+        // 飛ばした書体の名前は、ファイルごとの数に入れない
+        let many: Vec<NameRecord> = (0..5000).map(|k| english(1, &format!("N{k}"))).collect();
+        let file = collection(&[plain(), plain().table(b"name", name(&many)), plain()]);
+        assert_eq!(over(file), ["#1：書体ごとの名前の数"]);
+    }
+
+    #[test]
+    fn skipped_faces_are_compared_both_ways() {
+        let long = plain().table(b"name", name(&[english(1, &"x".repeat(513))]));
+        let (skipped, normal) = (collection(&[plain(), long]), collection(&[plain(), plain()]));
+        // 頭打ちを超えていないのに飛ばした・超えたのに持っている
+        assert!(differences(skipped.clone(), &normal).contains("飛ばした書体"));
+        assert!(differences(normal.clone(), &skipped).contains("飛ばした書体"));
+        // フォントでないもの・書体のない TTC・途中で切れた並びも、報告の全部を比べる
+        let empty = collection(&[]);
+        let cut = [&b"ttcf"[..], &[0, 1, 0, 0, 0, 0, 0, 5], &[0xff; 8]].concat();
+        let broken = plain().without(b"head").build();
+        let files = [vec![0; 40], empty, cut, broken, normal.clone()];
+        for (a, x) in files.iter().enumerate() {
+            for (b, y) in files.iter().enumerate() {
+                let out = outcome(x.clone(), y, 'z');
+                assert_eq!(out.bad.iter().any(|b| b.0 == "飛ばした書体"), a != b, "{a} {b}：{:?}", out.bad);
+            }
+        }
+        // 書体の数の欄だけが大きい TTC でも、ある書体は照らす
+        let mut many = normal.clone();
+        many[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        let bad = outcome(many.clone(), &many, 'z').bad;
+        assert!(!bad.iter().any(|b| b.1.starts_with("書体#0：") || b.1.starts_with("書体#1：")), "{bad:?}");
+        let want = |held: &[u32], skips: &[Skip]| (held.to_vec(), skips.to_vec());
+        let (broken, complex) = (SkipReason::BrokenFace, SkipReason::TooComplex);
+        let one = want(&[0, 2], &[(Some(1), broken, None)]);
+        let differs = |held: &[u32], report: &[_]| skip_difference(held, report, &one).is_some();
+        assert!(!differs(&[0, 2], &[(Some(1), broken)]));
+        // 報告にない・理由が違う・持つ書体も報告に載せる・同じ報告が 2 件・持つ番号が違う
+        assert!(differs(&[0, 2], &[]));
+        assert!(differs(&[0, 2], &[(Some(1), complex)]));
+        assert!(differs(&[0, 2], &[(Some(1), broken), (Some(2), complex)]));
+        assert!(differs(&[0, 2], &[(Some(1), broken), (Some(1), broken)]));
+        assert!(differs(&[0], &[(Some(1), broken)]) && differs(&[0, 1, 2], &[(Some(1), broken)]));
+    }
+
+    #[test]
+    fn names_that_are_not_there_are_asked() {
+        let asked = asked_names(["ab", "a", "中文"].into_iter());
+        assert_eq!(asked, ["", "a", "ab", "abx", "ax", "中", "中文", "中文x"].map(String::from).into());
+    }
+
+    #[test]
+    fn unexplained_answers_of_skrifa_are_differences() {
+        let file = plain().build();
+        let source = FontSource { key: FontKey([0; 32]), data: Arc::new(file.clone()) };
+        let set = FontSet::new(&[source], &FontLimits::DEFAULT, &sumie::Never).unwrap();
+        let font = FontRef::new(&file).unwrap();
+        let found = |answer: &dyn Fn(char) -> Option<u32>| {
+            let mut out = Found::default();
+            check_chars(&mut out, &set, 0, &font, answer, 'z').unwrap();
+            (out.bad.iter().map(|b| b.0).collect::<Vec<_>>(), out.note.is_some())
+        };
+        let right = |c: char| font.charmap().map(c).map(|g| g.to_u32());
+        assert_eq!(found(&right), (vec![], false));
+        assert_eq!(found(&|c| right(c).filter(|_| c != 'B')), (vec!["字形（skrifa）"], false));
+    }
+
+    #[test]
+    fn variants_next_to_the_known_ones_are_asked() {
+        // 「ふつうの字形」の範囲だけが 1 字広い
+        let of = |last: u8| {
+            let s = Selector { selector: 0xfe00, defaults: vec![(0x4e00, last)], glyphs: vec![] };
+            plain()
+                .table(b"cmap", cmap(&[(0, 5, cmap14(&[s])), (3, 1, cmap4(&[Segment4::new(0xffff, 0xffff, 1)]))]))
+                .build()
+        };
+        for (a, b) in [(0, 1), (1, 0), (3, 4), (4, 3)] {
+            assert_eq!(differences(of(a), &of(b)), BTreeSet::from(["異体字"]), "{a} {b}");
+        }
+        // 選択子の数の欄だけが 1 つ多い副表：相手は 1 つも読めない
+        let mut file = of(1);
+        let at = file.windows(2).position(|w| w == [0, 14]).unwrap();
+        let at =
+            (at..file.len()).find(|&k| file[k..].starts_with(&[0, 14]) && file[k + 6..k + 10] == [0, 0, 0, 1]).unwrap();
+        file[at + 9] = 200;
+        assert_eq!(differences(file.clone(), &file), BTreeSet::from(["異体字"]));
     }
 
     #[test]
@@ -1014,7 +1425,7 @@ mod tests {
         let judge = |file: &FontBuilder, change: &[(char, Option<u32>)]| {
             let file = file.build();
             let chars = Chars::new(&FontRef::new(&file).unwrap(), 4);
-            let mut other: Vec<_> = ('\0'..='z').map(|c| (c, chars.glyph(c))).collect();
+            let mut other: Vec<_> = ('\0'..='z').map(|c| (c, chars.glyph(c.into()))).collect();
             for &(c, g) in change {
                 other[c as usize].1 = g;
             }
@@ -1043,6 +1454,12 @@ mod tests {
         assert_eq!(judge(&twice, &[('B', Some(3))]), (1, 0));
         assert_eq!(judge(&twice, &[('B', None)]), (0, 1));
         assert_eq!(judge(&twice, &[('A', Some(2))]), (0, 1));
+        // 1 つの区切りだけが受け持つ字でも、並びが崩れていれば、引き方で答えが分かれる（入れ子の区切り・始めが終わりより後ろ）
+        let nested = chars(&[(3, 1, four(&[(0x50, 0x50, 0xffb1), (0x4f, 0x51, 0xffb2)]))]);
+        assert_eq!(judge(&nested, &[('O', Some(1)), ('Q', None)]), (2, 0));
+        assert_eq!(judge(&nested, &[('O', Some(3))]), (0, 1));
+        let turned = chars(&[(3, 1, four(&[(0x41, 0x42, 0xffc0), (0x70, 0x65, 1), (0x66, 0x67, 0xff9b)]))]);
+        assert_eq!(judge(&turned, &[('f', None), ('g', Some(3))]), (1, 1));
         // 並びの崩れた副表では、引けない字も決め
         let falls = chars(&[(3, 10, cmap12(12, &[[0x61, 0x62, 1], [0x41, 0x42, 1]]))]);
         assert_eq!(judge(&falls, &[('a', None), ('A', Some(1)), ('B', Some(3))]), (2, 1));
@@ -1060,7 +1477,9 @@ mod tests {
         let file = plain().build();
         assert_eq!(report(1, &outcome(file.clone(), &file, 'z')), Ok(()));
         assert!(report(1, &outcome(file.clone(), &named_font("Test Sans", "Bold", 700).build(), 'z')).is_err());
-        assert!(report(0, &Outcome::default()).is_err());
+        assert!(report(0, &Outcome::default()).unwrap_err().contains("書体が 1 つもない"));
+        let bad = Outcome { bad: vec![("字形", String::new())], ..Outcome::default() };
+        assert!(report(0, &bad).unwrap_err().contains("違い 1"));
         // 鍵が、渡した順の番号と違う
         let source = FontSource { key: FontKey([1; 32]), data: Arc::new(file.clone()) };
         let set = FontSet::new(&[source], &FontLimits::DEFAULT, &sumie::Never).unwrap();
