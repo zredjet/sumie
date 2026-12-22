@@ -53,9 +53,9 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle chrome <in.svg> <out.png>                                       Chrome のヘッドレスで描く（大きさは resvg と同じ）
   dom <in.svg>… [--props 名,名] [--chars]                                Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
   shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文] [--base harfrust|hb]
-                                                                         harfrust と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
-  ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N]
-                                                                         乱数の GDEF・GSUB・GPOS・kern の書体で、harfrust と照らす
+                                                                         正（harfrust か手元の hb-shape）と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
+  ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N] [--save <dir>] [--against hb|harfrust [--confirm]]
+                                                                         乱数の GDEF・GSUB・GPOS・kern の書体で、手元の hb-shape（か harfrust）と照らす
   ot-max [--fonts system|<dir>] [--filter ファイル名の一部] [--jobs N] [--top N]
                                                                          OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布

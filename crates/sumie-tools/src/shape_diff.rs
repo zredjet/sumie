@@ -10,8 +10,9 @@
 //! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
-//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` で GPOS を
-//!   持つ書体には、正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。
+//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
+//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号のずれだけは比べない（形の
+//!   大きさから置くのは単位 H）。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。
@@ -504,8 +505,12 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
 }
 
 fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Done {
-    // 記号の位置は GPOS が決める（なければ、形の大きさから置く決めが要る。H が作る）
-    let marked = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_some();
+    let marked = plan.method == ShapeMethod::OpenType;
+    // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（H が作る。ここでは送りまでを比べる）
+    let unplaced = marked && font.table_data(Tag::new(b"GPOS")).is_none();
+    let seen = |all: &[Shaped]| -> Vec<Shaped> {
+        all.iter().map(|g| if unplaced { Shaped { offset: [0, 0], ..*g } } else { *g }).collect()
+    };
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
         None => inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
@@ -522,7 +527,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     }
     let mut bad = Vec::new();
     for ((input, a), b) in inputs.iter().zip(&a).zip(&b) {
-        if let Some(kind) = difference(a, b) {
+        if let Some(kind) = difference(&seen(a), &seen(b)) {
             let features: Vec<String> = input.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
             let line = Line::new()
                 .str("face", name.as_str())
