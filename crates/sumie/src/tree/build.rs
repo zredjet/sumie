@@ -2576,10 +2576,6 @@ fn visit(
         return Ok(());
     }
     let local = n.local.of(input);
-    // 縦書きの論理の大きさ（幅と高さの組が入れ替わる。黙って横書きの組で描かない。単位 B の 2 回目のレビュー）
-    if c.logical_vertical != 0 && matches!(local, b"rect" | b"image") {
-        return not_yet(Later::WritingMode);
-    }
     // feImage の参照先の型紙の中の % の長さの印（[`mark_relative`]）。先に読んだ破線の並びは下で使い回す
     let dash_read = mark_relative(d, item, local, keys, slots, out, budget)?;
     // 画像（C7。ADR-172）

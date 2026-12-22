@@ -184,9 +184,6 @@ pub(crate) struct Computed {
     pub(crate) indiv_known: u8,
     /// 書字の向きが縦（`writing-mode` の vertical-*・sideways-*・tb・tb-rl。受け継ぐ）
     pub(crate) vertical: u8,
-    /// 論理の大きさ（inline-size など）を書いた要素が縦書きか、その要素の width・height を `inherit` で受け継ぐ（受け継がない。
-    /// 木を作る段が rect・image で断る：組が入れ替わる）
-    pub(crate) logical_vertical: u8,
     /// `mask-mode` の頭の層の値（[`MASK_MODE_MATCH`]・[`MASK_MODE_ALPHA`]・[`MASK_MODE_LUMINANCE`] と印 [`MASK_MODE_UNSURE`]。
     /// 受け継がない。`inherit` は親の値。ADR-136）
     pub(crate) mask_mode: u8,
@@ -549,7 +546,6 @@ impl Computed {
             indiv_set: 0,
             indiv_known: 1,
             vertical: 0,
-            logical_vertical: 0,
             mask_mode: MASK_MODE_MATCH,
             raw3: RAW3_2D,
             origin_z: 0.0,
@@ -626,6 +622,8 @@ pub(crate) struct PropIds {
     css_transform: [Option<PropertyId>; 5],
     content_visibility: Option<PropertyId>,
     writing_mode: Option<PropertyId>,
+    /// 縦書きの幅と高さの宣言を置く名前（`block-size`・`inline-size`）
+    vertical_size: [Option<PropertyId>; 2],
     origin_parts: [Option<PropertyId>; 3],
 }
 
@@ -688,6 +686,7 @@ impl PropIds {
             ],
             content_visibility: lookup(b"content-visibility", false),
             writing_mode: lookup(b"writing-mode", false),
+            vertical_size: [b"block-size".as_slice(), b"inline-size"].map(|n| lookup(n, false)),
             origin_parts: [
                 lookup(b"-webkit-transform-origin-x", false),
                 lookup(b"-webkit-transform-origin-y", false),
@@ -743,7 +742,8 @@ struct Picked {
     css_transform: [Option<Specified>; 5],
     content_visibility: Option<Specified>,
     writing_mode: Option<Specified>,
-    /// 論理の大きさの宣言がある
+    /// 論理の大きさを書いた要素の、縦書きの幅と高さの宣言（物理の名前と合わせた組の勝ち。`cascade::VERTICAL_SIZE`）と、その印
+    vertical_size: [Option<Specified>; 2],
     logical: bool,
     /// 直接書いた `-webkit-transform-origin-x` などの成分の宣言がある（全体の言葉も。`all` が置いたものは除く。変形の原点を
     /// 解けないとみなす）
@@ -861,11 +861,13 @@ fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>)
                 None => continue,
             }
         } else {
-            // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）。論理の大きさの宣言は印だけ
-            if let Some(crate::style::props::Kind::CssBox(crate::style::props::BoxRule::Logical)) =
-                prop(sp.prop).map(|q| q.kind)
+            // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）。縦書きの組の大きさだけを取っておく
+            if sp.pad[2] == crate::style::cascade::VERTICAL_SIZE
+                && let Some(k) = ids.vertical_size.iter().position(|g| id == *g)
+                && let Some(x) = p.vertical_size.get_mut(k)
             {
                 p.logical = true;
+                *x = Some(sp);
             }
             continue;
         };
@@ -999,7 +1001,6 @@ pub(crate) fn compute(
         origin_z: 0.0,
         indiv: [0.0; 10],
         indiv_pct: [0.0; 2],
-        logical_vertical: 0,
         mask_mode: MASK_MODE_MATCH,
         clip_url: CPaint::NONE,
         mask_url: CPaint::NONE,
@@ -1010,6 +1011,7 @@ pub(crate) fn compute(
     };
     let mut p = Picked::default();
     pick(&mut p, specs, ids, budget)?;
+    c.vertical = writing(parent, &mut p, ids, bufs, budget)?;
     let p = p;
     // 全体の言葉：Some(true) は親の値、Some(false) は初期の値、None は値を読む
     let wide = |s: &Specified| -> Option<bool> {
@@ -1216,22 +1218,40 @@ pub(crate) fn compute(
             c.fx |= FX_CONTENTS;
         }
     }
-    // 書字の向き（受け継ぐ）と、論理の大きさを書いた縦書きの要素の印
-    if let Some(s) = p.writing_mode.as_ref() {
-        budget.spend(cost::OP_STEP)?;
-        c.vertical = match wide(s) {
-            Some(true) => parent.vertical,
-            Some(false) => 0,
-            None => u8::from(vertical_mode(bufs.of(s.src), s.value, budget)?),
-        };
-    }
-    // 縦書きの論理の大きさの印は、width・height の `inherit` で子にも伝える（親の組が入れ替わっている）
-    let wh_inherit = [G_WIDTH, G_HEIGHT]
-        .iter()
-        .any(|&k| p.geo.get(k).and_then(|x| x.as_ref()).is_some_and(|s| s.wide == WIDE_INHERIT));
-    c.logical_vertical = u8::from((p.logical && c.vertical != 0) || (wh_inherit && parent.logical_vertical != 0));
     transform(&mut c, parent, &p, bufs, base, budget)?;
     Ok(c)
+}
+
+/// 書字の向き（受け継ぐ）を求める。論理の大きさを書いた縦書きの要素では、幅と高さの宣言を縦書きの組の勝ちに替える（幅は
+/// `block-size`、高さは `inline-size` と組む。ADR-115 (4)）。
+#[inline(never)]
+fn writing(
+    parent: &Computed,
+    p: &mut Picked,
+    ids: &PropIds,
+    bufs: &Bufs<'_>,
+    budget: &Budget<'_>,
+) -> Result<u8, Error> {
+    let vertical = match p.writing_mode.as_ref() {
+        None => parent.vertical,
+        Some(s) => {
+            budget.spend(cost::OP_STEP)?;
+            match s.wide {
+                WIDE_NONE => u8::from(vertical_mode(bufs.of(s.src), s.value, budget)?),
+                WIDE_INITIAL => 0,
+                _ => parent.vertical,
+            }
+        }
+    };
+    if p.logical && vertical != 0 {
+        for (g, from) in [G_WIDTH, G_HEIGHT].into_iter().zip(p.vertical_size) {
+            let Some(&Some(id)) = ids.geo.get(g) else { continue };
+            if let Some(x) = p.geo.get_mut(g) {
+                *x = from.map(|s| Specified { prop: id, pad: [0; 3], ..s });
+            }
+        }
+    }
+    Ok(vertical)
 }
 
 /// 単位のない長さを受ける宣言か（プレゼンテーション属性・SVG のプロパティ・`style` 属性の `font-size` など）。

@@ -1736,15 +1736,11 @@ fn unit_b_round2() {
     assert!(shadows(
         "<g style=\"display:contents;filter:drop-shadow(1px 1px)\"><rect width=\"5\" height=\"5\" style=\"filter:inherit\"/></g>"
     ));
-    // 縦書きの rect・image の論理の大きさ（属性の書き方も）
-    assert_eq!(
-        not_yet("<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>"),
-        Later::WritingMode
-    );
-    assert_eq!(
-        not_yet("<g writing-mode=\"tb\"><rect width=\"9\" height=\"9\" style=\"width:4px;block-size:3px\"/></g>"),
-        Later::WritingMode
-    );
+    // 縦書きの rect の論理の大きさ：幅は block-size、高さは inline-size と組む（属性の書き方も。M5 の単位 S）
+    let g = "<g style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>";
+    assert_eq!(rect_size(g), (9.0, 3.0));
+    let g = "<g writing-mode=\"tb\"><rect width=\"9\" height=\"9\" style=\"width:4px;block-size:3px\"/></g>";
+    assert_eq!(rect_size(g), (3.0, 9.0));
     let t = build(&svg(
         "<g style=\"writing-mode:horizontal-tb\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>",
     ))
@@ -1801,18 +1797,11 @@ fn unit_b_round3() {
     );
     // writing-mode の別名
     for decl in ["-webkit-writing-mode:vertical-rl", "-epub-writing-mode:vertical-lr"] {
-        assert_eq!(
-            not_yet(&format!("<g style=\"{decl}\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>")),
-            Later::WritingMode,
-            "{decl}"
-        );
+        let g = format!("<g style=\"{decl}\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>");
+        assert_eq!(rect_size(&g), (9.0, 3.0), "{decl}");
     }
-    assert_eq!(
-        not_yet(
-            "<style>g{-webkit-writing-mode:vertical-rl}</style><g><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>"
-        ),
-        Later::WritingMode
-    );
+    let g = "<style>g{-webkit-writing-mode:vertical-rl}</style><g><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g>";
+    assert_eq!(rect_size(g), (9.0, 3.0));
     // contents の要素の条件は子を隠さない。switch の子の contents は断る
     let t = build(&svg("<g style=\"display:contents\" systemLanguage=\"zz\"><rect width=\"5\" height=\"5\"/></g>"))
         .unwrap();
@@ -1838,13 +1827,11 @@ fn unit_b_round3() {
         let b = t.nodes.as_slice()[0].bounds;
         assert!((b.x1 - b.x0 - 100.0).abs() < 1e-9, "{rect}：{b:?}");
     }
-    // 縦書きの祖先の論理の大きさを width: inherit で受け継ぐのも断る
-    assert_eq!(
-        not_yet(
-            "<g style=\"writing-mode:vertical-rl;inline-size:100px\"><rect height=\"100\" style=\"width:inherit\"/></g>"
-        ),
-        Later::WritingMode
-    );
+    // 縦書きの祖先の inline-size は高さ：height: inherit が受け継ぎ、width: inherit は auto（大きさのない rect）のまま
+    let g = "<g style=\"writing-mode:vertical-rl;inline-size:100px\"><rect width=\"9\" style=\"height:inherit\"/></g>";
+    assert_eq!(rect_size(g), (9.0, 100.0));
+    let g = "<g style=\"writing-mode:vertical-rl;inline-size:100px\"><rect height=\"9\" style=\"width:inherit\"/></g>";
+    assert_eq!(build(&svg(g)).unwrap().nodes.as_slice().len(), 0);
     // -webkit-transform-origin-x などは値を合わせないので、変形があれば断る
     assert_eq!(
         not_yet("<rect width=\"5\" height=\"5\" style=\"transform:rotate(90deg);-webkit-transform-origin-x:50px\"/>"),
@@ -1869,22 +1856,57 @@ fn unit_b_round3() {
     assert_eq!(d.styles.shadow.roots.len(), 2);
 }
 
+/// 中身の 1 つ目の図形の幅と高さ。
+fn rect_size(body: &str) -> (f64, f64) {
+    let t = build(&svg(body)).unwrap();
+    let b = t.nodes.as_slice().iter().find(|n| n.owner == 0).unwrap().bounds;
+    (b.x1 - b.x0, b.y1 - b.y0)
+}
+
+/// 縦書きの幅と高さの組の勝ち（CSS Logical 1 §4。値は Chrome 159 の getBBox。ADR-115 (4)）：幅は `width` と `block-size`、高さは
+/// `height` と `inline-size` を、強さと順で 1 つの組として決める。横書きの組の勝ち負けは関係しない。
+#[test]
+fn vertical_logical_sizes_cascade_with_physical() {
+    let v = |sheet: &str, rect: &str| {
+        rect_size(&format!(
+            "<style>{sheet}</style><g style=\"writing-mode:vertical-lr\"><rect class=\"a\" {rect}/></g>"
+        ))
+    };
+    // あとの宣言が勝つ。どちらの組でも負けた宣言は残らない
+    assert_eq!(v("", "style=\"width:4px;height:5px;inline-size:6px;block-size:7px\""), (7.0, 6.0));
+    assert_eq!(v("", "style=\"inline-size:6px;block-size:7px;width:4px;height:5px\""), (4.0, 5.0));
+    // 横書きの組では inline-size に負ける width が、縦書きでは勝つ
+    assert_eq!(v("", "height=\"8\" style=\"width:4px;inline-size:6px\""), (4.0, 6.0));
+    // 別名は同じプロパティ
+    assert_eq!(v("", "style=\"-webkit-logical-width:3px;inline-size:6px;-webkit-logical-height:2px\""), (2.0, 6.0));
+    assert_eq!(v("", "style=\"inline-size:6px;-webkit-logical-width:3px;width:9px\""), (9.0, 3.0));
+    // !important と詳細度
+    assert_eq!(v(".a{block-size:3px!important}", "height=\"8\" style=\"width:4px\""), (3.0, 8.0));
+    assert_eq!(v(".a{width:3px}rect{block-size:9px;inline-size:2px}", "height=\"8\""), (3.0, 2.0));
+    // 全体の言葉と親の値
+    assert_eq!(v("g{width:11px;inline-size:12px}", "style=\"block-size:inherit;inline-size:inherit\""), (11.0, 12.0));
+    // 要素ごとに空にする（前の要素の物理の名前を引きずらない）
+    let g = "<g style=\"writing-mode:vertical-lr\"><rect width=\"9\" height=\"9\"/><rect height=\"5\" style=\"inline-size:3px\"/></g>";
+    assert_eq!(build(&svg(g)).unwrap().nodes.as_slice().len(), 1);
+    // 入れ子の svg の論理の大きさは大きさの組に入らない（横書きと同じ）
+    let g = "<g style=\"writing-mode:vertical-lr\"><svg width=\"50\" height=\"50\" style=\"inline-size:3px\"><rect width=\"9\" height=\"9\"/></svg></g>";
+    assert_eq!(rect_size(g), (9.0, 9.0));
+}
+
 /// 単位 B の 4 回目のレビュー：接頭辞つきの writing-mode の言葉・根の svg の論理の大きさ・contents の use の url の効果・
 /// `-webkit-transform-origin-x` の全体の言葉・条件の偽の contents の use と入れ子の svg。
 #[test]
 fn unit_b_round4() {
     let r30 = "<rect width=\"100\" height=\"100\" style=\"inline-size:30px\"/>";
     // -webkit-writing-mode は Chrome の 3 つの言葉だけ（ほかは捨てて前の宣言のまま）
-    assert_eq!(
-        not_yet(&format!("<g style=\"writing-mode:vertical-rl;-webkit-writing-mode:lr\">{r30}</g>")),
-        Later::WritingMode
-    );
-    assert_eq!(
-        not_yet(&format!("<g style=\"writing-mode:vertical-rl;-epub-writing-mode:tb-rl\">{r30}</g>")),
-        Later::WritingMode
-    );
-    build(&svg(&format!("<g style=\"-webkit-writing-mode:tb\">{r30}</g>"))).unwrap();
-    assert_eq!(not_yet(&format!("<g style=\"-webkit-writing-mode:vertical-lr\">{r30}</g>")), Later::WritingMode);
+    for (style, want) in [
+        ("writing-mode:vertical-rl;-webkit-writing-mode:lr", (100.0, 30.0)),
+        ("writing-mode:vertical-rl;-epub-writing-mode:tb-rl", (100.0, 30.0)),
+        ("-webkit-writing-mode:tb", (30.0, 100.0)),
+        ("-webkit-writing-mode:vertical-lr", (100.0, 30.0)),
+    ] {
+        assert_eq!(rect_size(&format!("<g style=\"{style}\">{r30}</g>")), want, "{style}");
+    }
     let sup = |q: &str| {
         let src = svg(&format!(
             "<style>@supports ({q}) {{ rect {{ fill: red }} }}</style><rect id=\"r\" width=\"5\" height=\"5\"/>"
@@ -4826,10 +4848,6 @@ fn patterns_follow_review4() {
     for (el, l) in [
         (r##"<rect width="5" height="5" style="clip-path: circle(calc(5px + 1%))"/>"##, Later::Clip),
         (r##"<rect width="5" height="5" style="offset-path: path('M0 0 L12 12')"/>"##, Later::CssTransform),
-        (
-            r##"<g style="writing-mode:vertical-rl"><rect width="9" height="9" style="inline-size:3px"/></g>"##,
-            Later::WritingMode,
-        ),
         (r##"<rect width="5" height="5" mask="url(#mm) calc(10)"/>"##, Later::Mask),
     ] {
         let doc = format!(
@@ -6512,10 +6530,10 @@ fn feimage_nested_targets() {
     // 参照先の中のまだ描かない要素は型紙に印を付け、その feImage の filter を使う要素で断る（M4 の単位 E1c）。使われない filter の
     // feImage は断らない
     let later = "<filter id=\"g\"><feImage href=\"#t\"/></filter>\
-         <defs><g id=\"t\" style=\"writing-mode:vertical-rl\"><rect width=\"9\" height=\"9\" style=\"inline-size:3px\"/></g></defs>";
+         <defs><g id=\"t\"><rect width=\"9\" height=\"9\" style=\"offset-path:path('M0 0 L12 12')\"/></g></defs>";
     assert_eq!(
         nyet_of(&svg(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"))),
-        Later::WritingMode
+        Later::CssTransform
     );
     build_checked(&svg(&format!("{later}<rect width=\"5\" height=\"5\"/>")));
     // 祖先を指す feImage：参照の段は包みも輪に数えるので、要素から filter の並びへの辺を取り除く（url だけなら filter なしで

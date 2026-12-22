@@ -131,6 +131,10 @@ pub(crate) const DECL_UNSURE: u8 = 1;
 /// `all` の全体の言葉から置いた宣言の印（`pad[2]`）。
 pub(crate) const FROM_ALL: u8 = 1;
 
+/// 縦書きの組で決めた大きさの印（`pad[2]`）：論理の大きさを書いた要素の `block-size` の所に縦書きの幅、`inline-size` の所に
+/// 縦書きの高さの勝ちを置く（[`Out::vertical_sizes`]）。
+pub(crate) const VERTICAL_SIZE: u8 = 2;
+
 /// 条件の値（`cond_ok` と規則の `active`）：偽・真・分からない（分からない規則は真とみなして照らし、宣言に印を付ける）。
 const COND_FALSE: u8 = 0;
 const COND_TRUE: u8 = 1;
@@ -687,6 +691,8 @@ fn cascade_scope<'b>(
         idx_base,
         quiet,
         box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
+        physical: [Slot::empty(); 2],
+        logical: false,
     };
     out.box_bits.resize_to(hi.saturating_sub(lo) as usize, 0)?;
     out.slots.resize_to(slots, Slot::empty())?;
@@ -743,6 +749,20 @@ fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget
 }
 
 impl Slot {
+    /// 決まった候補の場所。
+    fn of(key: Key, spec: Specified) -> Slot {
+        Slot {
+            set: 1,
+            pad: [0; 3],
+            key_tier: u32::from(key.tier),
+            key_layer: key.layer,
+            key_spec: key.spec,
+            key_order: key.order,
+            key_idx: key.idx,
+            spec,
+        }
+    }
+
     const fn empty() -> Slot {
         Slot {
             set: 0,
@@ -787,6 +807,9 @@ struct Shorthands {
     collapse: Option<PropertyId>,
     wrap: Option<PropertyId>,
     decoration: Option<PropertyId>,
+    /// `width`・`height` と、縦書きで幅・高さになる論理の名前（`block-size`・`inline-size` と `-webkit-` の別名の順）
+    sizes: [Option<PropertyId>; 2],
+    crossed: [[Option<PropertyId>; 2]; 2],
 }
 
 impl Shorthands {
@@ -808,6 +831,12 @@ impl Shorthands {
             collapse: lookup(b"white-space-collapse", false),
             wrap: lookup(b"text-wrap-mode", false),
             decoration: lookup(b"text-decoration-line", false),
+            sizes: [b"width".as_slice(), b"height"].map(|n| lookup(n, false)),
+            crossed: [
+                [b"block-size".as_slice(), b"-webkit-logical-height"],
+                [b"inline-size", b"-webkit-logical-width"],
+            ]
+            .map(|x| x.map(|n| lookup(n, false))),
         }
     }
 
@@ -865,6 +894,10 @@ struct Out<'a, 'b> {
     quiet: bool,
     /// 範囲の節ごとの、CSS の箱のプロパティの効く印（`props::BOX_ROOT` など。`inherit` が親の印を受け継ぐ）
     box_bits: MVec<'b, u8>,
+    /// この要素の、物理の名前だけで決めた幅と高さの勝ち（縦書きの組はこれと論理の名前から決める）
+    physical: [Slot; 2],
+    /// この要素に、大きさの組に入る論理の名前の宣言がある
+    logical: bool,
 }
 
 impl Out<'_, '_> {
@@ -962,7 +995,7 @@ impl Out<'_, '_> {
         // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
         // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
         // （子の `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3・4 回目のレビュー）。入れ子の svg・use・symbol
-        // の width・height は属性なので写さない。論理の名前の宣言も残し、縦書きの要素は木を作る段が断る（組が高さと幅に入れ替わる）
+        // の width・height は属性なので写さない。縦書きの組（幅は block-size、高さは inline-size）は要素の終わりに決める
         if let Some(n) = self.node()
             && n.ns == NS_SVG
             && !(matches!(n.local.of(self.input), b"use" | b"symbol")
@@ -976,6 +1009,7 @@ impl Out<'_, '_> {
             if !phys.is_empty()
                 && let Some(id) = lookup(phys, false)
             {
+                self.logical = true;
                 self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
             }
         }
@@ -1009,6 +1043,15 @@ impl Out<'_, '_> {
             && (local == b"use" || local == b"symbol" || (local == b"svg" && n.parent != NONE))
         {
             return Ok(());
+        }
+        if let Some(k) = self.short.sizes.iter().position(|&x| x == Some(prop)) {
+            // 横書きの組で論理の名前に負けても、物理の名前だけの勝ちは別に持つ（縦書きの組が使う）
+            let unsure = if self.rule_unsure { DECL_UNSURE } else { 0 };
+            if let Some(s) = self.physical.get_mut(k)
+                && (s.set == 0 || key >= s.key())
+            {
+                *s = Slot::of(key, Specified { pad: [0, unsure, 0], ..spec });
+            }
         }
         self.put(prop, key, spec)
     }
@@ -1199,18 +1242,34 @@ impl Out<'_, '_> {
         } else {
             spec
         };
-        *s = Slot {
-            set: 1,
-            pad: [0; 3],
-            key_tier: u32::from(key.tier),
-            key_layer: key.layer,
-            key_spec: key.spec,
-            key_order: key.order,
-            key_idx: key.idx,
-            spec,
-        };
+        *s = Slot::of(key, spec);
         if first {
             self.touched.push(prop)?;
+        }
+        Ok(())
+    }
+
+    /// 論理の大きさを書いた要素の、縦書きの幅と高さの勝ちを決め、`block-size`・`inline-size` の所に置く（計算した値が縦書きの
+    /// 要素で使う。物理の名前と論理の名前は 1 つの組でカスケードする。CSS Logical 1 §4・Chrome と同じ。ADR-115 (4)）。
+    #[inline(never)]
+    fn vertical_sizes(&mut self) -> Result<(), Error> {
+        self.logical = false;
+        for (k, names) in self.short.crossed.into_iter().enumerate() {
+            let mut best = self.physical.get(k).copied().filter(|s| s.set != 0);
+            for id in names.into_iter().flatten() {
+                let Some(s) = self.slots.get(usize::from(id)).copied().filter(|s| s.set != 0) else { continue };
+                if best.is_none_or(|b| s.key() >= b.key()) {
+                    best = Some(s);
+                }
+            }
+            let (Some(b), Some(id)) = (best, names.into_iter().flatten().next()) else { continue };
+            let Some(s) = self.slots.get_mut(usize::from(id)) else { continue };
+            let first = s.set == 0;
+            let [on, unsure, _] = b.spec.pad;
+            *s = Slot::of(b.key(), Specified { prop: id, pad: [on, unsure, VERTICAL_SIZE], ..b.spec });
+            if first {
+                self.touched.push(id)?;
+            }
         }
         Ok(())
     }
@@ -1232,6 +1291,10 @@ impl Out<'_, '_> {
             self.budget.spend(cost::OP_STEP)?;
             self.index.push(start)?;
         }
+        if self.logical {
+            self.vertical_sizes()?;
+        }
+        self.physical = [Slot::empty(); 2];
         // 候補を置いたプロパティだけを、番号の順に書き出す
         stable_sort(self.budget, self.touched.as_mut_slice(), |a, b| a < b)?;
         // CSS の箱のプロパティの効く印（`inherit` は親の印。範囲の外の親は影の根の主の use で、分からないので効くとみなす）
