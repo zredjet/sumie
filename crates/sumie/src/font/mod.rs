@@ -7,7 +7,8 @@
 //!
 //! 中のモジュール：[`bytes`]（読みの口）・[`sfnt`]（表の一覧・TTC）・[`basic`]（基本の表と、書体を読む口）・[`varstore`]（可変の差分の
 //! 置き場）・[`set`]（集まり）・[`spec`]（書体の指定）・[`cmap`]（字から字形）・[`name`]（名前）・[`metrics`]（太さ・幅・傾き・高さと、
-//! 可変の軸）。M5 の単位 F の 2 本目（`select`・`fallback`）・G（`glyf`・`cff`・`outline`）・V（`var`・`gvar`・`axes`）が足す。
+//! 可変の軸）・[`outline`]（字形の輪郭。[`glyf`]・[`cff`]）。M5 の単位 F の 2 本目（`select`・`fallback`）・V（`var`・`gvar`・`axes`）が
+//! 足す。
 
 pub(crate) mod basic;
 pub(crate) mod bytes;
