@@ -1,10 +1,10 @@
 //! ファズの種と、頭打ちに当てる重い表（1 → 多の重ね・互いを呼ぶ文脈・同じ大きな並びを指す多数の feature と可変の条件・筆記体の
-//! つなぎと記号の長い鎖・長い規則の並び）。
+//! つなぎと記号の長い鎖・長い規則の並び・深い入れ子の底での増え・長い合字）。
 
 use super::random::{self, ALL, CHARS, Want};
 use super::{
-    Anchor, Classes, Cover, GdefSpec, LangSys, LayoutSpec, Lookup, Rule, Script, Spec, Sub, Value, VariationRow,
-    lettered,
+    Anchor, Classes, Cover, GdefSpec, KernPairs, LangSys, LayoutSpec, Lookup, Rule, Script, Spec, Sub, Value,
+    VariationRow, lettered,
 };
 use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, fvar};
@@ -12,44 +12,92 @@ use crate::font_gen::{FontBuilder, fvar};
 /// ファズの入力の終わりの、字の並びと求めを決めるバイトの数（前が書体のファイル）。
 pub const TAIL: usize = 20;
 
-/// ファズの対象 `shape_ot` の種：型ごとの乱数の表と、小さくした爆弾。
-pub fn seeds() -> Vec<(String, Vec<u8>)> {
-    let tail = |r: &mut ChaCha| (0..TAIL).map(|_| r.below(256) as u8).collect::<Vec<u8>>();
-    let one = |gsub, gpos, kern| Want { gsub, gpos, kern, varied: true };
-    let kinds: [(&str, Want<'_>); 15] = [
-        ("single", one(&[1], &[1], false)),
-        ("multiple", one(&[2], &[4], false)),
-        ("alternate", one(&[3], &[], false)),
-        ("ligature", one(&[2, 4], &[5], false)),
-        ("context", one(&[1, 2, 5], &[], false)),
-        ("chained", one(&[1, 4, 6], &[], false)),
-        ("reverse", one(&[8], &[], false)),
-        ("pair", one(&[], &[2], true)),
-        ("cursive", one(&[], &[3], false)),
-        ("mark-ligature", one(&[4], &[4, 5, 6], false)),
-        ("position-context", one(&[], &[1, 2, 7], false)),
-        ("position-chained", one(&[], &[1, 4, 8], false)),
-        ("kern", one(&[], &[], true)),
-        ("all-1", ALL),
-        ("all-2", ALL),
-    ];
-    let mut out: Vec<(String, Vec<u8>)> = kinds
+/// 型ごとの乱数の表の、名前・作るもの・当たる規則が 1 つはある表。
+pub const KINDS: [(&str, Want<'static>, &[[u8; 4]]); 17] = {
+    const fn one(gsub: &'static [u16], gpos: &'static [u16], kern: bool) -> Want<'static> {
+        Want { gsub, gpos, kern, varied: true }
+    }
+    const SUBST: &[[u8; 4]] = &[*b"GSUB"];
+    const PLACE: &[[u8; 4]] = &[*b"GPOS"];
+    const BOTH: &[[u8; 4]] = &[*b"GPOS", *b"GSUB"];
+    [
+        ("single", one(&[1], &[1], false), BOTH),
+        ("multiple", one(&[2], &[4], false), BOTH),
+        ("alternate", one(&[3], &[], false), SUBST),
+        ("ligature", one(&[2, 4], &[5], false), BOTH),
+        ("context", one(&[1, 2, 5], &[], false), SUBST),
+        ("chained", one(&[1, 4, 6], &[], false), SUBST),
+        ("reverse", one(&[8], &[], false), SUBST),
+        ("pair", one(&[], &[2], false), PLACE),
+        ("cursive", one(&[], &[3], false), PLACE),
+        ("mark", one(&[], &[4, 6], false), PLACE),
+        ("mark-ligature", one(&[4], &[4, 5, 6], false), BOTH),
+        ("position-context", one(&[], &[1, 2, 7], false), PLACE),
+        ("position-chained", one(&[], &[1, 4, 8], false), PLACE),
+        ("kern", one(&[], &[], true), &[*b"kern"]),
+        ("substitution-kern", one(&[1, 2, 4], &[], true), &[*b"GSUB", *b"kern"]),
+        ("all-1", ALL, BOTH),
+        ("all-2", ALL, BOTH),
+    ]
+};
+
+/// 型ごとの乱数の表を持つ書体のファイルと、終わりのバイト。
+pub fn random_file(r: &mut ChaCha, want: &Want<'_>) -> Vec<u8> {
+    let mut file = random::font(&random::spec(r, want)).build();
+    file.extend((0..TAIL).map(|_| r.below(256) as u8));
+    file
+}
+
+/// 書体のファイル（終わりのバイトつき）で、挙げた表がどれも結果に効くか（隠すと結果が変わるか）。
+pub type Works<'a> = &'a dyn Fn(&[u8], &[[u8; 4]]) -> bool;
+
+/// ファズの対象 `shape_ot` の種：型ごとの乱数の表と、小さくした爆弾。乱数の表は、`works` に合うまで引き直す。
+pub fn seeds(works: Works<'_>) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = KINDS
         .iter()
-        .enumerate()
-        .map(|(k, (name, want))| {
-            let mut r = ChaCha::from_u64(0x0710 + k as u64);
-            let spec = random::spec(&mut r, want);
-            let mut file = random::font(&spec).build();
-            file.extend(tail(&mut r));
-            (name.to_string(), file)
+        .zip(0u64..)
+        .map(|((name, want, tables), k)| {
+            let mut r = ChaCha::from_u64(0x0710 + k);
+            let file = (0..10_000).map(|_| random_file(&mut r, want)).find(|f| f.len() < 8192 && works(f, tables));
+            (name.to_string(), file.unwrap_or_else(|| panic!("{name}：当たる表が引けない")))
         })
         .collect();
-    let mut r = ChaCha::from_u64(0x0720);
-    for (name, font, _) in bombs(8) {
+    for (name, size, text) in SMALL {
+        let font = bombs(size).into_iter().find(|b| b.0 == name).expect("爆弾の名前").1;
         let mut file = font.build();
-        file.extend(tail(&mut r));
+        file.extend(tail(text));
         out.push((format!("bomb-{name}"), file));
     }
+    out
+}
+
+/// 種にする爆弾の、名前・大きさ・くり返す 10 字。ファイルを 8 KiB より小さく保ったまま、40 字で頭打ちに当たる大きさ（計画の頭打ちは、この
+/// 大きさでは作れない）。
+pub const SMALL: [(&str, u16, &str); 14] = [
+    ("doubling", 8, "aaaaaaaaaa"),
+    ("nested-doubling", 1, "aaaaaaaaaa"),
+    ("nested-growth", 1, "aaaaaaaaaa"),
+    ("mutual", 1, "ebebebebeb"),
+    ("shared-features", 64, "ababababab"),
+    ("repeated-feature", 64, "ababababab"),
+    ("cursive-swing", 450, "ababababab"),
+    ("mark-chain", 600, "accccccccc"),
+    ("long-rules", 100, "eeeeeeeeee"),
+    ("many-subtables", 1000, "eeeeeeeeee"),
+    ("far-pairs", 100, "accccccccb"),
+    ("one-cluster", 1, "aaaaaaaaaa"),
+    ("wide-kern", 12, "ababababab"),
+    ("long-joins", 1, "eeeeeeeeee"),
+];
+
+/// 爆弾の 10 字を、4 回くり返して組むバイト（`shape_ot` の読み方。どの feature も当て、座標は既定）。
+fn tail(text: &str) -> [u8; TAIL] {
+    let mut out = [0u8; TAIL];
+    for (to, c) in out.iter_mut().zip(text.chars().cycle().take(10)) {
+        *to = ('a'..='f').position(|x| x == c).expect("爆弾の字は a〜f") as u8;
+    }
+    // 長さ・くり返し・feature・`ss01` の値
+    out[10..14].copy_from_slice(&[9, 3, 0b0010_0101, 1]);
     out
 }
 
@@ -67,26 +115,34 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
         gpos: Some(LayoutSpec::simple(&[(*b"mark", on)], lookups)),
         ..Spec::default()
     };
-    let text = |s: &str| s.repeat(usize::from(size).min(200) * 8 / s.chars().count());
+    let text = |s: &str| s.repeat(usize::from(size).min(64) * 8 / s.chars().count());
     let mut out = Vec::new();
     let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, 16)), text));
 
+    let single = |from, to| Lookup::new(1, vec![Sub::Single(vec![(from, to)])]);
     let double = Lookup::new(2, vec![Sub::Lists(vec![(1, vec![1, 1])])]);
-    let n = size.min(400);
+    let n = size.min(600);
     put("doubling", gsub(every(n), vec![double.clone(); usize::from(n)]), text("a"));
 
     // 増やす lookup を文脈の中から何度も呼ぶ
     let records = |to: &[u16]| to.iter().map(|&l| (0, l)).collect::<Vec<_>>();
     let call = |to: &[u16]| Lookup::new(5, vec![Sub::Covers([vec![], covers(&[1]), vec![]], records(to))]);
-    put("nested-doubling", gsub(vec![0], vec![call(&[1; 70]), double]), text("ab"));
+    put("nested-doubling", gsub(vec![0], vec![call(&[1; 70]), double]), text("a"));
 
-    put("mutual", gsub(vec![0, 1], vec![call(&[1, 1, 1]), call(&[0, 0, 0])]), text("ab"));
+    // 63 段の入れ子の底で 1 字形を 64 に増やす：場所のずらしが、段の数だけ重なる
+    let deep: Vec<Lookup> =
+        (1..64).map(|k| call(&[k])).chain([Lookup::new(2, vec![Sub::Lists(vec![(1, vec![1; 64])])])]).collect();
+    put("nested-growth", gsub(vec![0], deep), text("a"));
+
+    // 頭打ちに当たっても結果に効いたとわかるように、先に e を a にする
+    let first = single(5, 1);
+    put("mutual", gsub(vec![0, 1, 2], vec![first.clone(), call(&[2, 2, 2]), call(&[1, 1, 1])]), text("eb"));
 
     // どの feature も同じ大きな並びを指し、可変の条件の行が何度も差し替える
     let tags: Vec<[u8; 4]> = [b"ccmp", b"kern", b"liga", b"rvrn", b"ss01", b"ss02"].map(|t| *t).to_vec();
     let many: Vec<([u8; 4], Vec<u16>)> =
         tags.iter().map(|&t| (t, (0..size.saturating_mul(4)).map(|k| k % 2).collect())).collect();
-    let mut table = LayoutSpec::simple(&many, vec![Lookup::new(1, vec![Sub::Single(vec![(1, 2)])]); 2]);
+    let mut table = LayoutSpec::simple(&many, vec![single(1, 2); 2]);
     let row = |k: u16| VariationRow {
         conditions: vec![(0, -16384, 16384), (1, i16::try_from(k).unwrap_or(0) + 1, 0)],
         swaps: vec![(0, vec![1])],
@@ -97,11 +153,11 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
     out.push(("shared-features", spec.tables(lettered(&CHARS, 16)).table(b"fvar", fvar(&axes, &[])), text("ab")));
     let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, 16)), text));
 
-    // 文字の種類と言語の一覧が長い
+    // 言語の系が、同じ feature を何度も指す
     let long = LangSys { required: None, features: (0..size.saturating_mul(17)).map(|_| 0).collect() };
     let script = Script { tag: *b"DFLT", default: Some(long), langs: Vec::new() };
     let features = vec![(*b"liga", vec![0])];
-    let lookups = vec![Lookup::new(1, vec![Sub::Single(vec![(1, 2)])])];
+    let lookups = vec![single(1, 2)];
     let repeated = LayoutSpec { scripts: vec![script], features, lookups, variations: Vec::new() };
     put("repeated-feature", Spec { gsub: Some(repeated), ..Spec::default() }, text("ab"));
 
@@ -124,15 +180,35 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
     let ahead: Vec<u16> = vec![1; usize::from(size)];
     let rule = Rule { back: vec![], input: vec![1], ahead: [ahead, vec![9]].concat(), records: vec![(0, 0)] };
     let rules = vec![rule; usize::from(size.min(100))];
-    put("long-rules", gsub(vec![0], vec![Lookup::new(6, vec![Sub::Glyphs(vec![(1, rules)])])]), text("a"));
+    put(
+        "long-rules",
+        gsub(vec![0, 1], vec![first.clone(), Lookup::new(6, vec![Sub::Glyphs(vec![(1, rules)])])]),
+        text("e"),
+    );
     let nothing = Lookup { extended: true, ..Lookup::new(1, vec![Sub::Single(vec![(15, 1)]); usize::from(size)]) };
     let k = size.div_ceil(25);
-    put("many-subtables", gsub(every(k), vec![nothing; usize::from(k)]), "a".repeat(40));
+    let many = [vec![first.clone()], vec![nothing; usize::from(k)]].concat();
+    put("many-subtables", gsub(every(k + 1), many), "e".repeat(40));
 
     // 間の字形をすべて飛ばして探す組
     let pair = Sub::Pairs([4, 0], vec![(1, vec![(2, Value::advance(1), Value::default())])]);
     let far = Lookup { flag: 8, ..Lookup::new(2, vec![pair]) };
     put("far-pairs", gpos(every(n), vec![far; usize::from(n)]), format!("a{}b", text("c")));
+
+    // 1 字を 16 の字形に増やし、同じまとまりの長い並びで合字を重ねる
+    let ligature = |to: u16| Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(to, vec![1])])])]);
+    let grow = Lookup::new(2, vec![Sub::Lists(vec![(1, vec![1; 16])])]);
+    put("one-cluster", gsub(vec![0, 1, 2, 3], vec![grow, ligature(1), ligature(1), ligature(2)]), text("a"));
+
+    // 並びの向きと交わる向きの、どの組にも値のある `kern` の副表
+    let pairs = |v: i16| KernPairs::Sorted((1..=8).flat_map(|a| (1..=8).map(move |b| (a, b, v))).collect());
+    let kern = (0..n).map(|k| (if k % 2 == 0 { 1 } else { 5 }, pairs(k as i16 + 1))).collect();
+    put("wide-kern", Spec { kern, ..Spec::default() }, text("ab"));
+
+    // 63 字形の長い合字が、終わりの 1 字形の前まで合う
+    let joined = |n: usize| (2, [vec![1; n], vec![9]].concat());
+    let long = Lookup::new(4, vec![Sub::Ligatures(vec![(1, (0..62).rev().map(joined).collect())])]);
+    put("long-joins", gsub(vec![0, 1, 2], vec![first, long.clone(), long]), text("e"));
     out
 }
 
@@ -142,7 +218,7 @@ mod tests {
 
     #[test]
     fn names_are_unique_and_files_are_small() {
-        let seeds = seeds();
+        let seeds = seeds(&|_, _| true);
         let mut names: Vec<&String> = seeds.iter().map(|s| &s.0).collect();
         names.sort_unstable();
         names.dedup();
