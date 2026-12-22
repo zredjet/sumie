@@ -7,7 +7,7 @@ use sumie_testkit::font_gen::ot::{Cover, LayoutSpec, Lookup, Rule, Spec, Sub, Va
 
 use super::*;
 use crate::fuzzing::{OtInput, ot_shape};
-use crate::text::ot::tests::{TEST, glyphs, gsub, single};
+use crate::text::ot::tests::{TEST, classes, glyphs, gsub, places, single};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 /// 字：a・b と、ZWNJ・ZWJ・単語をつなぐ字・タグの字。
@@ -21,7 +21,15 @@ fn passed(spec: &Spec, tag: [u8; 4], hit: impl Fn(&[(u32, i32)]) -> bool) -> Vec
         let text = format!("a{}b", CHARS.get(*k).unwrap());
         let mut out = Vec::new();
         let features = [(tag, 1, 0, false)];
-        let input = OtInput { text: &text, scripts: &[], langs: &[], features: &features, ranges: &[], coords: &[], join_marks: false };
+        let input = OtInput {
+            text: &text,
+            scripts: &[],
+            langs: &[],
+            features: &features,
+            ranges: &[],
+            coords: &[],
+            join_marks: false,
+        };
         let _ = ot_shape(&set, 0, &input, &Never, &mut |g| out.push((g.glyph, g.advance[0])));
         hit(&out)
     };
@@ -57,11 +65,32 @@ fn hidden_characters_can_match() {
 #[test]
 fn long_sequences_do_not_match() {
     let run = |n: usize| "a".repeat(n);
-    let ligature = |n: usize| gsub(&[0], vec![Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![1; n - 1])])])])]);
+    let ligature =
+        |n: usize| gsub(&[0], vec![Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![1; n - 1])])])])]);
     assert_eq!(glyphs(&ligature(MAX_CONTEXT), &run(MAX_CONTEXT)), "10.0");
     assert!(!glyphs(&ligature(MAX_CONTEXT + 1), &run(MAX_CONTEXT + 1)).contains("10."));
     let rule = Rule { back: vec![1; 100], input: vec![], ahead: vec![1; 100], records: vec![(0, 1)] };
     let around = gsub(&[0], vec![Lookup::new(6, vec![Sub::Glyphs(vec![(2, vec![rule])])]), single(&[(2, 10)])]);
     assert!(glyphs(&around, &format!("{}b{}", run(100), run(100))).contains("10.100"));
     assert!(!glyphs(&around, &format!("{}b{}", run(100), run(99))).contains("10."));
+}
+
+/// 合字の別の部分に付いた記号どうしは続きにならない。ただし、その合字を飛ばす lookup では続きになる：置き換えだけで、位置ではならない。
+#[test]
+fn marks_of_different_parts_match_only_in_substitution() {
+    let ligature = Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![2])])])]) };
+    let marks = |flag| Lookup { flag, ..Lookup::new(4, vec![Sub::Ligatures(vec![(3, vec![(11, vec![3])])])]) };
+    let gdef = || classes(&[(3, 3), (10, 2)]);
+    let joined = |flag| Spec { gdef: gdef(), ..gsub(&[0, 1], vec![ligature.clone(), marks(flag)]) };
+    assert_eq!(glyphs(&joined(4), "acbc"), "10.0 11.0");
+    assert_eq!(glyphs(&joined(0), "acbc"), "10.0 3.0 3.3");
+    let twice = Rule { back: vec![], input: vec![3], ahead: vec![], records: vec![(0, 1)] };
+    let raise = |flag| Lookup { flag, ..Lookup::new(7, vec![Sub::Glyphs(vec![(3, vec![twice.clone()])])]) };
+    let up = Lookup::new(1, vec![Sub::Value(Cover::of(&[3]), 2, Value { nums: [0, 40, 0, 0], ..Value::default() })]);
+    let placed = |flag| Spec {
+        gpos: Some(LayoutSpec::simple(&[(TEST, vec![0])], vec![raise(flag), up.clone()])),
+        ..Spec { gdef: gdef(), ..gsub(&[0], vec![ligature.clone()]) }
+    };
+    let raised = |flag, text| places(&placed(flag), text).contains("@0,40");
+    assert_eq!([raised(4, "acbc"), raised(0, "acbc"), raised(0, "cc")], [false, false, true]);
 }

@@ -350,8 +350,12 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         Ok(Some(k))
     }
 
-    /// すぐ前に続く合字 `no` の仲間をさかのぼり、合字そのものがあって、この lookup がそれを飛ばすか。
+    /// すぐ前に続く合字 `no` の仲間をさかのぼり、合字そのものがあって、この lookup がそれを飛ばすか。置き換えだけの決めで、位置では
+    /// いつも偽（harfrust と本家の HarfBuzz の動きに合わせる）。
     fn passes_ligature<V: View>(&mut self, v: &V, no: u16, props: LookupProps) -> Result<bool, Stop> {
+        if self.side == Side::Gpos {
+            return Ok(false);
+        }
         let mut k = 0usize;
         while let Some(g) = v.behind(k).filter(|g| g.lig.no == no) {
             self.take_steps(1)?;
@@ -650,3 +654,6 @@ fn same_part(first: Lig, g: Lig) -> bool {
         g.no == 0 || g.part == 0 || g.no == first.no
     }
 }
+
+#[cfg(test)]
+mod tests;
