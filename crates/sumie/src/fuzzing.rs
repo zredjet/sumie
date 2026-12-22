@@ -2481,7 +2481,10 @@ pub fn shape_run(
 ) -> Result<bool, Error> {
     match input.method {
         // O
-        ShapeMethod::OpenType => Ok(false),
+        ShapeMethod::OpenType => {
+            ot_shape_run(fonts, face, input, out);
+            Ok(true)
+        }
         // K
         ShapeMethod::Aat => {
             let ShapeInput { text, lang, features, point_size, .. } = *input;
@@ -4707,6 +4710,239 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
 }
 
 // O：GSUB・GPOS
+
+/// [`ot_shape`] の求め（組み方は H の決める所なので、そのまま渡す）。
+#[derive(Debug, Clone, Copy)]
+pub struct OtInput<'a> {
+    pub text: &'a str,
+    /// 書体の文字の種類と言語の系の名前（試す順）
+    pub scripts: &'a [[u8; 4]],
+    pub langs: &'a [[u8; 4]],
+    /// feature の名前・値・段・字の範囲で値が変わるか
+    pub features: &'a [([u8; 4], u32, u32, bool)],
+    /// 字の範囲での値：名前・始まり・終わりの次・値（名前・始まりの順。重ならない）
+    pub ranges: &'a [([u8; 4], u32, u32, u32)],
+    /// 正規化した可変の座標（F2DOT14）
+    pub coords: &'a [i16],
+}
+
+/// [`ot_shape`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtOutcome {
+    pub check: Check,
+    /// 数えた確保の山・合計・回数（試験で、ヒープの実際の値と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    pub work: u64,
+    pub limited: bool,
+    pub cancelled: bool,
+    /// 字の数・置き換えたあとの字形の数
+    pub chars: usize,
+    pub glyphs: usize,
+    /// 計画を作った歩数と、使った歩数（計画の分を含む）
+    pub plan_steps: u64,
+    pub steps: u64,
+    /// 頭打ち：計画・歩数・字形の数
+    pub complex: bool,
+    pub exhausted: bool,
+    pub capped: bool,
+}
+
+/// 書体（集まりの `face` 番目）で、OpenType の表だけで組む。書体がなければ、何も組まない。
+pub fn ot_shape(
+    fonts: &crate::FontSet,
+    face: usize,
+    input: &OtInput<'_>,
+    cancel: &dyn Cancel,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> OtOutcome {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
+    let mut seen = OtOutcome {
+        check: Check::Ok,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        limited: false,
+        cancelled: false,
+        chars: 0,
+        glyphs: 0,
+        plan_steps: 0,
+        steps: 0,
+        complex: false,
+        exhausted: false,
+        capped: false,
+    };
+    let no = crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX));
+    let done = fonts.face(no).map_or(Ok(()), |f| ot_run(&budget, &f, input, &mut seen, out));
+    match done {
+        Ok(()) => {}
+        Err(Error::Cancelled) => seen.cancelled = true,
+        Err(_) => seen.limited = true,
+    }
+    if budget.bytes() != 0 {
+        seen.check = Check::Violation("組み終えたあとに、数えた確保が残った");
+    }
+    seen.work = budget.work();
+    seen.counted_peak = budget.peak();
+    (seen.charged_total, seen.charges) = budget.charged();
+    seen
+}
+
+fn ot_run<'b>(
+    budget: &'b Budget<'b>,
+    face: &crate::font::basic::Face<'_>,
+    input: &OtInput<'_>,
+    seen: &mut OtOutcome,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> Result<(), Error> {
+    use crate::font::sfnt::Tag;
+    use crate::font::{Coord, GlyphId};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ};
+    use crate::text::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
+    use crate::text::ot::{Layout, gpos::Placing, gsub};
+    use crate::text::steps::{Steps, glyph_limit};
+    use crate::unicode::{Category, props};
+
+    let layout = Layout::for_face(face, budget)?;
+    let mut scripts = MVec::new(budget);
+    let mut langs = MVec::new(budget);
+    let mut features = MVec::new(budget);
+    let mut ranges = MVec::new(budget);
+    let mut coords = MVec::new(budget);
+    for &t in input.scripts {
+        scripts.push(Tag(t))?;
+    }
+    for &t in input.langs {
+        langs.push(Tag(t))?;
+    }
+    for &(tag, value, stage, ranged) in input.features {
+        // `mark`・`mkmk`・`curs` は、つなぐ印を飛ばさない（ほかの feature の決めは H）
+        let keep = matches!(&tag, b"mark" | b"mkmk" | b"curs");
+        features.push(FontFeature { tag: Tag(tag), value, stage, ranged, keep_zwj: keep, keep_zwnj: keep })?;
+    }
+    for &(tag, start, end, value) in input.ranges {
+        ranges.push(FeatureRange { tag: Tag(tag), start, end, value })?;
+    }
+    for &c in input.coords {
+        coords.push(Coord(c))?;
+    }
+    let ask = Ask {
+        scripts: scripts.as_slice(),
+        langs: langs.as_slice(),
+        features: features.as_slice(),
+        coords: coords.as_slice(),
+    };
+    let plan = Plan::new(budget, &layout, &ask)?;
+    seen.plan_steps = plan.steps();
+    seen.complex = plan.complex();
+
+    let chars = input.text.chars().count();
+    seen.chars = chars;
+    let mut steps = Steps::new(chars as u64);
+    let whole = steps.left();
+    steps.take_remembered(plan.steps());
+    let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars as u64));
+    for (i, c) in input.text.chars().enumerate() {
+        budget.spend(cost::UNICODE_PROPS)?;
+        let own = props(c);
+        let mut g = Glyph::new(face.glyph(budget, c)?.unwrap_or(GlyphId(0)), u32::try_from(i).unwrap_or(u32::MAX));
+        if own.ignorable() {
+            g.flags = IGNORABLE
+                | match c {
+                    '\u{200c}' => ZWNJ,
+                    '\u{200d}' => ZWJ,
+                    '\u{34f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0020}'..='\u{e007f}' => HIDDEN,
+                    _ => 0,
+                };
+        }
+        layout.classify(&mut g, own.category() == Category::Mn && !own.ignorable());
+        buffer.push(g)?;
+    }
+    gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;
+    seen.capped = buffer.capped();
+    let glyphs = buffer.glyphs();
+    seen.glyphs = glyphs.len();
+    let mut pos: MVec<'b, GlyphPos> = MVec::with_capacity(budget, glyphs.len())?;
+    for g in glyphs {
+        budget.spend(cost::OP_STEP)?;
+        let advance = face.advance(g.id).unwrap_or(0);
+        pos.push(GlyphPos { x_advance: i32::from(advance), ..GlyphPos::default() })?;
+    }
+    let mut placing = Placing::new(budget, glyphs, pos.as_mut_slice())?;
+    placing.place(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
+    // GPOS に `kern` がなければ `kern` 表も当てる（ADR-42）
+    if !plan.has(Side::Gpos, Tag(*b"kern")) {
+        placing.kern(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
+    }
+    placing.drop_mark_advances(budget, !layout.places_marks())?;
+    placing.finish(budget)?;
+    seen.exhausted = steps.exhausted();
+    seen.steps = whole.saturating_sub(steps.left());
+    for (g, p) in glyphs.iter().zip(pos.as_slice()) {
+        budget.spend(cost::OP_STEP)?;
+        out(ShapedGlyph {
+            glyph: u32::from(g.id.0),
+            cluster: g.cluster,
+            advance: [p.x_advance, p.y_advance],
+            offset: [p.x_offset, p.y_offset],
+        });
+    }
+    Ok(())
+}
+
+/// [`shape_run`] の OpenType の枝。文字の種類と言語の写し・既定の feature は、H の組版ができるまでの仮のもの（照らしの入力の字だけ）。
+fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out: &mut dyn FnMut(ShapedGlyph)) {
+    use crate::unicode::{Script, props};
+    let mut scripts = input.text.chars().map(|c| props(c).script());
+    let own = scripts.find(|s| ![Script::COMMON, Script::INHERITED, Script::UNKNOWN].contains(s));
+    let script = own.map(|s| match &s.tag() {
+        b"Hira" | b"Kana" => *b"kana",
+        b"Laoo" => *b"lao ",
+        b"Yiii" => *b"yi  ",
+        [a, rest @ ..] => {
+            let [b, c, d] = *rest;
+            [a | 0x20, b, c, d]
+        }
+    });
+    let lang: &[[u8; 4]] = match input.lang {
+        "en" => &[*b"ENG "],
+        "de" => &[*b"DEU "],
+        "tr" => &[*b"TRK "],
+        "ro" => &[*b"ROM "],
+        "vi" => &[*b"VIT "],
+        "el" => &[*b"ELL "],
+        "ru" => &[*b"RUS "],
+        "sr" => &[*b"SRB "],
+        "ja" => &[*b"JAN "],
+        "zh-Hans" => &[*b"ZHS "],
+        "ko" => &[*b"KOR "],
+        _ => &[],
+    };
+    let hangul = script == Some(*b"hang");
+    const DEFAULT: [&[u8; 4]; 17] = [
+        b"abvm", b"blwm", b"calt", b"ccmp", b"clig", b"curs", b"dist", b"kern", b"liga", b"locl", b"ltra", b"ltrm",
+        b"mark", b"mkmk", b"rclt", b"rlig", b"rvrn",
+    ];
+    let mut features = [([0; 4], 0, 0, false); 32];
+    let on = DEFAULT.iter().map(|&&t| (t, u32::from(!(hangul && t == *b"calt")), u32::from(t != *b"rvrn"), false));
+    let asked = input.features.iter().map(|&(t, v)| (t, v, 1, false));
+    let mut n = 0usize;
+    for (slot, f) in features.iter_mut().zip(on.chain(asked)) {
+        *slot = f;
+        n = n.saturating_add(1);
+    }
+    let ask = OtInput {
+        text: input.text,
+        scripts: script.as_slice(),
+        langs: lang,
+        features: features.get(..n).unwrap_or(&[]),
+        ranges: &[],
+        coords: &[],
+    };
+    ot_shape(fonts, face, &ask, &Never, out);
+}
 
 // K：morx・kerx
 

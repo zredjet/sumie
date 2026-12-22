@@ -1,0 +1,83 @@
+//! OpenType の組版：GDEF・GSUB・GPOS と、OpenType の形の `kern`（architecture.md §7.2）。
+//!
+//! H が使う順：
+//! 1. [`Layout::for_face`]（書体ごと）→ [`Plan::new`]（書体・文字の種類・言語・feature の組・座標ごと。覚えてよい）
+//! 2. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
+//! 3. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → GPOS に `kern` がなければ `kern` →
+//!    `drop_mark_advances` → `finish`
+//!
+//! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
+//! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。
+
+mod context;
+pub(crate) mod gdef;
+pub(crate) mod gpos;
+pub(crate) mod gsub;
+mod kern;
+pub(crate) mod plan;
+mod table;
+mod variations;
+
+use crate::budget::Budget;
+use crate::error::Error;
+use crate::font::basic::Face;
+use crate::font::sfnt::Table;
+use crate::text::buffer::Glyph;
+use gdef::{BASE, Gdef, MARK};
+use plan::Side;
+use table::LayoutTable;
+
+/// 書体 1 つの、組版の表（借りるだけ）。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Layout<'a> {
+    gdef: Gdef<'a>,
+    tables: [Option<LayoutTable<'a>>; 2],
+    kern: Option<&'a [u8]>,
+}
+
+impl<'a> Layout<'a> {
+    /// 引用符（U+0022）の字形を結合の記号に分類する GDEF は、壊れたものとして読まない（Times New Roman の斜体の古い版など。読むと、
+    /// 引用符の送りが 0 になる。Chrome と HarfBuzz も、これらの書体の GDEF を使わない）。
+    pub(crate) fn for_face(face: &Face<'a>, budget: &Budget<'_>) -> Result<Layout<'a>, Error> {
+        let read = |t: Table| face.table(t);
+        let mut gdef = read(Table::Gdef).map(Gdef::read).unwrap_or_default();
+        if gdef.has_classes()
+            && let Some(quote) = face.glyph(budget, '"')?
+            && gdef.class_flag(quote) == MARK
+        {
+            gdef = Gdef::default();
+        }
+        Ok(Layout {
+            gdef,
+            tables: [Table::Gsub, Table::Gpos].map(|t| read(t).and_then(LayoutTable::read)),
+            kern: read(Table::Kern).filter(|d| kern::is_open_type(d)),
+        })
+    }
+
+    fn side_table(&self, side: Side) -> Option<LayoutTable<'a>> {
+        self.tables.get(side as usize).copied().flatten()
+    }
+
+    /// GSUB か GPOS を持つか（H が組版の方式を選ぶのに見る）。
+    pub(crate) fn has(&self, side: Side) -> bool {
+        self.side_table(side).is_some()
+    }
+
+    /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）を持つか（持たない書体では、送りを 0 にする記号を左へずらす）。
+    pub(crate) fn places_marks(&self) -> bool {
+        self.has(Side::Gpos) || self.kern.is_some_and(kern::has_cross_stream)
+    }
+
+    /// 組む前の字形に、分類の旗を付ける。GDEF に字形の分類がなければ、`mark`（もとの字が送りのない結合の記号で、見えない字で
+    /// ないか）から決める。
+    pub(crate) fn classify(&self, g: &mut Glyph, mark: bool) {
+        let class = if self.gdef.has_classes() {
+            self.gdef.class_flag(g.id)
+        } else if mark {
+            MARK
+        } else {
+            BASE
+        };
+        g.flags = gdef::with_class(g.flags, class);
+    }
+}

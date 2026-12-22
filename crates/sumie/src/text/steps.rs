@@ -34,6 +34,11 @@ impl Steps {
         Steps { left: chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE), out: false }
     }
 
+    /// 字の数に依らない、決まった持ち分（組む計画を作る仕事など。計画の中身は、使う区切りの長さで変えない）。
+    pub(crate) fn fixed(n: u64) -> Steps {
+        Steps { left: n, out: false }
+    }
+
     /// 残りの歩数。
     pub(crate) fn left(&self) -> u64 {
         self.left

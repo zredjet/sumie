@@ -1,0 +1,135 @@
+//! GDEF：字形の分類・結合の記号の分類と組・可変の差分の置き場（OpenType の「GDEF」の章）と、lookup の旗で飛ばす字形。
+//!
+//! 分類は字形の旗（[`BASE`]・[`LIGATURE`]・[`MARK`]）に写して持つ。GDEF に字形の分類がない書体では、組む前に H が字の種類から付けた旗
+//! （結合の記号なら [`MARK`]）を、置き換えのたびに仕様の決めで引き継ぐ。
+
+use super::table::{IGNORE_MARKS, LookupProps, cover_index, glyph_class, sub, sub32};
+use crate::budget::Budget;
+use crate::cost;
+use crate::error::Error;
+use crate::font::bytes::{Records, offset32_at, tail, u16_at, u32_at};
+use crate::font::varstore::VarStore;
+use crate::font::{Coord, GlyphId};
+use crate::mem::MVec;
+use crate::text::buffer::Glyph;
+
+/// 字形の旗（[`Glyph::flags`]。下の 4 つの桁は `buffer` のもの）：基本の字形・合字・結合の記号（GDEF の分類の 1・2・3）。
+pub(crate) const BASE: u16 = 0x10;
+pub(crate) const LIGATURE: u16 = 0x20;
+pub(crate) const MARK: u16 = 0x40;
+const CLASSES: u16 = BASE | LIGATURE | MARK;
+/// 合字の置き換えで作った字形・1 → 多の置き換えで作った字形。
+pub(super) const LIGATED: u16 = 0x80;
+pub(super) const MULTIPLIED: u16 = 0x100;
+
+/// GDEF の表。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Gdef<'a> {
+    classes: Option<&'a [u8]>,
+    mark_classes: Option<&'a [u8]>,
+    mark_sets: Option<&'a [u8]>,
+    store: Option<(VarStore<'a>, &'a [u8])>,
+}
+
+impl<'a> Gdef<'a> {
+    pub(super) fn read(d: &'a [u8]) -> Gdef<'a> {
+        if u16_at(d, 0) != Some(1) {
+            return Gdef::default();
+        }
+        let minor = u16_at(d, 2).unwrap_or(0);
+        let store = sub32(d, 14).filter(|_| minor >= 3).and_then(|s| Some((VarStore::read(s)?, s)));
+        Gdef {
+            classes: sub(d, 4),
+            mark_classes: sub(d, 10),
+            mark_sets: sub(d, 12).filter(|s| minor >= 2 && u16_at(s, 0) == Some(1)),
+            store,
+        }
+    }
+
+    /// 字形の分類を持つか。
+    pub(super) fn has_classes(&self) -> bool {
+        self.classes.is_some()
+    }
+
+    /// 字形 `id` の分類の旗（分類がない・知らない分類なら 0）。
+    pub(super) fn class_flag(&self, id: GlyphId) -> u16 {
+        match self.classes.map_or(0, |d| glyph_class(d, id)) {
+            1 => BASE,
+            2 => LIGATURE,
+            3 => MARK,
+            _ => 0,
+        }
+    }
+
+    /// 結合の記号の組 `set` に入る字形か。
+    fn in_mark_set(&self, set: u16, id: GlyphId) -> bool {
+        let find = |d: &'a [u8]| {
+            let sets = Records::new(d, 4, usize::from(u16_at(d, 2)?), 4);
+            cover_index(tail(d, offset32_at(sets.get(usize::from(set))?, 0)?)?, id)
+        };
+        self.mark_sets.and_then(find).is_some()
+    }
+
+    /// 旗 `props` の lookup が飛ばす字形か。飛ばす字形の種類は旗の桁（2・4・8）が分類の順に並ぶ。
+    pub(super) fn skips(&self, props: LookupProps, g: &Glyph) -> bool {
+        let kinds = (props.flag & 0xe) << 3;
+        if g.flags & kinds & CLASSES != 0 {
+            return true;
+        }
+        if g.flags & MARK == 0 {
+            return false;
+        }
+        if let Some(set) = props.filter {
+            return !self.in_mark_set(set, g.id);
+        }
+        // 上の 8 桁は、残す記号の分類（0 なら分類で飛ばさない）
+        let wanted = props.flag >> 8;
+        wanted != 0 && self.mark_classes.map_or(0, |d| glyph_class(d, g.id)) != wanted
+    }
+
+    /// 可変の差分を足すための、領域の重み（置き場がないか、座標がすべて既定なら空）。
+    pub(super) fn region_weights<'b>(&self, budget: &'b Budget<'b>, coords: &[Coord]) -> Result<MVec<'b, i32>, Error> {
+        match self.store {
+            Some((store, _)) if coords.iter().any(|c| c.0 != 0) => store.scalars(budget, coords),
+            _ => Ok(MVec::new(budget)),
+        }
+    }
+
+    /// 番号の指す差分（16.16）と、掛けて足した列の数（歩に数える）。
+    pub(super) fn store_delta(
+        &self,
+        budget: &Budget<'_>,
+        (outer, inner): (u16, u16),
+        scalars: &[i32],
+    ) -> Result<(i64, u64), Error> {
+        let Some((store, d)) = self.store else { return Ok((0, 0)) };
+        budget.spend(cost::OP_STEP)?;
+        let item = u32_at(d, usize::from(outer).saturating_mul(4).saturating_add(8))
+            .and_then(|at| tail(d, usize::try_from(at).ok()?));
+        let columns = item.and_then(|i| u16_at(i, 4)).unwrap_or(0);
+        Ok((store.delta(budget, outer, inner, scalars)?, u64::from(columns)))
+    }
+}
+
+/// 置き換えた字形の旗：GDEF に分類があればその字形の分類、なければ `guess`（0 なら、もとの旗のまま）。
+pub(super) fn reclassed(gdef: &Gdef<'_>, flags: u16, id: GlyphId, guess: u16) -> u16 {
+    let class = if gdef.has_classes() {
+        gdef.class_flag(id)
+    } else if guess != 0 {
+        guess
+    } else {
+        flags & CLASSES
+    };
+    with_class(flags & !crate::text::buffer::IGNORABLE, class)
+}
+
+/// 旗 `flags` の、分類の桁だけを `class` に替える。
+pub(super) fn with_class(flags: u16, class: u16) -> u16 {
+    flags & !CLASSES | class
+}
+
+/// 結合の記号だけを飛ばす lookup の旗（結合の記号が付く相手を探すとき）。
+pub(super) const SKIP_MARKS: LookupProps = LookupProps { flag: IGNORE_MARKS, filter: None };
+
+#[cfg(test)]
+mod tests;

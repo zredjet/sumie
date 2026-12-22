@@ -16,6 +16,15 @@ use crate::mem::{MVec, Plain};
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
+/// 見えない字のうち、つながない印（ZWNJ）・つなぐ印（ZWJ）・ほかの字に効いて飛ばしてはいけないもの（モンゴル文字の異体字の印・
+/// タグの字・CGJ）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合で飛ばすかを決めるのに見る。
+#[allow(dead_code, reason = "H が付け、O が見る")]
+pub(crate) const ZWNJ: u16 = 2;
+#[allow(dead_code, reason = "H が付け、O が見る")]
+pub(crate) const ZWJ: u16 = 4;
+#[allow(dead_code, reason = "H が付け、O が見る")]
+pub(crate) const HIDDEN: u16 = 8;
+
 /// 合字の部分への結び（O が付ける。ほかは 0 のまま）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,6 +132,11 @@ impl<'b> GlyphBuffer<'b> {
         self.output.get(self.output.len().checked_sub(k)?.checked_sub(1)?)
     }
 
+    pub(crate) fn behind_mut(&mut self, k: usize) -> Option<&mut Glyph> {
+        let at = self.output.len().checked_sub(k)?.checked_sub(1)?;
+        self.output.get_mut(at)
+    }
+
     /// 次の `n` 個（残りより多ければ残りの全部）を、そのまま書く側へ写す。
     pub(crate) fn keep(&mut self, n: usize) -> Result<(), Error> {
         let n = n.min(self.rest());
@@ -162,6 +176,23 @@ impl<'b> GlyphBuffer<'b> {
             self.output.push(Glyph { flags, cluster, ..Glyph::new(id, source) })?;
         }
         self.at = to;
+        Ok(true)
+    }
+
+    /// 次の 1 個を、`make` の作る `n` 個（2 以上）に置き換えて書く。頭打ちの決めは [`GlyphBuffer::replace`] と同じ。
+    pub(crate) fn expand(&mut self, n: usize, make: impl Fn(usize) -> Glyph) -> Result<bool, Error> {
+        let total = self.written().saturating_add(self.rest()).saturating_sub(1).saturating_add(n);
+        if self.rest() == 0 {
+            return Ok(false);
+        }
+        if self.capped || total > self.limit {
+            self.capped = true;
+            return Ok(false);
+        }
+        for k in 0..n {
+            self.output.push(make(k))?;
+        }
+        self.at = self.at.saturating_add(1);
         Ok(true)
     }
 

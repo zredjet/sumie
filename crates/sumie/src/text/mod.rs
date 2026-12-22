@@ -9,6 +9,7 @@
 
 pub(crate) mod aat;
 pub(crate) mod buffer;
+pub(crate) mod ot;
 pub(crate) mod steps;
 
 use crate::mem::Plain;

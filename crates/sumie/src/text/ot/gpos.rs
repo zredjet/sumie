@@ -1,0 +1,529 @@
+//! GPOS：字形の位置（OpenType の「GPOS」の章）。型 1〜6 をここで当て、7・8 は [`super::context`]、9 は表の読みが開く。左から右の横書き
+//! だけ（右から左と縦書きは M6）。
+//!
+//! 順は 3 段：[`Placing::apply`]（計画の lookup を全部）→ [`Placing::drop_mark_advances`]（結合の記号の送りを 0 に。するかは H が決める）
+//! → [`Placing::finish`]（つなぎと記号の位置を、相手の位置に足し込む）。記号の位置は「相手の原点からのずれ」で覚え、間の送りは最後に
+//! 引く：あとの lookup か 2 段目で送りが変わっても、記号は相手からずれない。
+//!
+//! 数は書体の単位の整数。ヒンティングの表（Device）は見ず、可変の差分（VariationIndex）だけを足す。
+
+use super::Layout;
+use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, settled};
+use super::gdef::{MARK, MULTIPLIED, SKIP_MARKS};
+use super::plan::{FeatureRange, Plan, Side};
+use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, cover_index, find16, glyph_class, sub};
+use crate::budget::Budget;
+use crate::error::Error;
+use crate::font::bytes::{Records, i16_at, offset16_at, tail, u16_at};
+use crate::font::varstore::round_delta;
+use crate::mem::{MVec, Plain};
+use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, ZWJ};
+use crate::text::steps::Steps;
+
+/// ほかの字形への結び。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Link {
+    /// 相手の番号 ＋ 1（0 は結びなし）
+    to: u32,
+    /// 結合の記号の結び（真）か、筆記体のつなぎ（偽）か
+    mark: bool,
+}
+
+impl Plain for Link {}
+
+/// 位置を決めている途中のもの。
+pub(crate) struct Placing<'g, 'b> {
+    glyphs: &'g [Glyph],
+    pos: &'g mut [GlyphPos],
+    at: usize,
+    links: MVec<'b, Link>,
+    /// 結びを足し込む要るか（結びを作ったか、並びと交わる向きに動かしたか）
+    linked: bool,
+    /// 今の lookup で最後に見つけた、記号の付く相手の番号と、探し終えた位置（記号ごとに頭までさかのぼると、記号の長い並びで 2 乗に
+    /// なる）
+    base: Option<usize>,
+    searched: usize,
+    /// 結びをたどる途中の置き場
+    path: MVec<'b, u32>,
+}
+
+impl<'g, 'b> Placing<'g, 'b> {
+    /// `pos` は `glyphs` と同じ数で、送りがもう入っている。
+    pub(crate) fn new(
+        budget: &'b Budget<'b>,
+        glyphs: &'g [Glyph],
+        pos: &'g mut [GlyphPos],
+    ) -> Result<Placing<'g, 'b>, Error> {
+        let mut links = MVec::new(budget);
+        links.resize_to(glyphs.len(), Link::default())?;
+        Ok(Placing { glyphs, pos, at: 0, links, linked: false, base: None, searched: 0, path: MVec::new(budget) })
+    }
+
+    /// 計画の GPOS の lookup を全部当てる。歩数の頭打ちに当たれば、そこまでの位置で終わる。
+    pub(crate) fn place(
+        &mut self,
+        budget: &'b Budget<'b>,
+        steps: &mut Steps,
+        layout: &Layout<'_>,
+        plan: &Plan<'b>,
+        ranges: &[FeatureRange],
+    ) -> Result<(), Error> {
+        let Some(table) = layout.side_table(Side::Gpos) else { return Ok(()) };
+        for &now in plan.lookups(Side::Gpos) {
+            let Some(lookup) = table.lookup(now.index, Side::Gpos.extension()) else { continue };
+            let mut cx = Cx::new(budget, steps, (layout.gdef, table), (plan, Side::Gpos), ranges, now);
+            (self.at, self.base, self.searched) = (0, None, 0);
+            let mut pass = || -> Result<(), Stop> {
+                while let Some(k) = cx.candidate(self.glyphs.get(self.at..).unwrap_or(&[]), &lookup)? {
+                    self.at = self.at.saturating_add(k);
+                    if !cx.apply(self, now.index, &lookup)? {
+                        self.at = self.at.saturating_add(1);
+                    }
+                }
+                Ok(())
+            };
+            settled(pass())?;
+            if steps.exhausted() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `kern` 表を当てる（GPOS のあと。GPOS に `kern` がないとき、H が呼ぶ）。
+    pub(crate) fn kern(
+        &mut self,
+        budget: &Budget<'_>,
+        steps: &mut Steps,
+        layout: &Layout<'_>,
+        plan: &Plan<'_>,
+        ranges: &[FeatureRange],
+    ) -> Result<(), Error> {
+        let links = &mut self.links;
+        let moved = super::kern::apply(budget, steps, layout, (plan, ranges), self.glyphs, self.pos, || {
+            for (k, l) in links.as_mut_slice().iter_mut().enumerate() {
+                budget.spend(1)?;
+                if l.to == 0 {
+                    *l = Link { to: short(k), mark: false };
+                }
+            }
+            Ok(())
+        })?;
+        self.linked |= moved;
+        Ok(())
+    }
+
+    /// 結合の記号（GDEF の分類）の送りを 0 にする。`pull` なら、その分だけ左へずらす：位置を決める表のない書体で、送りの中に描いて
+    /// ある記号を、前の字に重ねる。
+    pub(crate) fn drop_mark_advances(&mut self, budget: &Budget<'_>, pull: bool) -> Result<(), Error> {
+        for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
+            budget.spend(1)?;
+            if g.flags & MARK != 0 {
+                if pull {
+                    p.x_offset = p.x_offset.saturating_sub(p.x_advance);
+                }
+                (p.x_advance, p.y_advance) = (0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// 結びを足し込んで終える。どの字形も 1 度だけ、相手の位置が決まってから決める（輪になった結びは、たどり始めた所で切る）。
+    pub(crate) fn finish(mut self, budget: &'b Budget<'b>) -> Result<(), Error> {
+        if !self.linked {
+            return Ok(());
+        }
+        // 字形の前までの送りの和
+        let mut before: MVec<'b, i64> = MVec::with_capacity(budget, self.pos.len())?;
+        let mut sum = 0i64;
+        for p in self.pos.iter() {
+            before.push(sum)?;
+            sum = sum.saturating_add(i64::from(p.x_advance));
+        }
+        for i in 0..self.links.len() {
+            budget.spend(1)?;
+            // 結びを外しながら相手をたどる（外した字形は、決まったか、今たどっている途中）
+            let mut k = i;
+            self.path.clear();
+            while let Some(link) = self.links.get_mut(k).filter(|l| l.to != 0) {
+                self.path.push(short(k))?;
+                self.path.push(link.to | if link.mark { MARK_BIT } else { 0 })?;
+                k = (link.to as usize).saturating_sub(1);
+                *link = Link::default();
+            }
+            while let (Some(to), Some(from)) = (self.path.pop(), self.path.pop()) {
+                budget.spend(1)?;
+                self.follow(from as usize, to, before.as_slice());
+            }
+        }
+        Ok(())
+    }
+
+    /// 字形 `i` の位置に、相手（番号 ＋ 1 と、記号の結びかの桁）の位置を足す。
+    fn follow(&mut self, i: usize, to: u32, before: &[i64]) {
+        let j = ((to & !MARK_BIT) as usize).saturating_sub(1);
+        let Some(other) = self.pos.get(j).copied() else { return };
+        let Some(own) = self.pos.get_mut(i) else { return };
+        own.y_offset = own.y_offset.saturating_add(other.y_offset);
+        if to & MARK_BIT != 0 {
+            let at = |k: usize| before.get(k).copied().unwrap_or(0);
+            let x = i64::from(own.x_offset)
+                .saturating_add(i64::from(other.x_offset))
+                .saturating_sub(at(i).saturating_sub(at(j)));
+            own.x_offset = narrow(x);
+        }
+    }
+
+    /// 値の記録 `r`（形 `format`。位置は `d` の頭から）を、字形 `i` の位置に足す。
+    fn add_value(&mut self, cx: &mut Cx<'_, '_, '_>, i: usize, d: &[u8], r: &[u8], format: u16) -> Result<(), Stop> {
+        let mut at = 0usize;
+        let mut sums = [0i32; 4];
+        for bit in 0..8usize {
+            if !1u16.checked_shl(bit as u32).is_some_and(|b| format & b != 0) {
+                continue;
+            }
+            let v = if bit < 4 {
+                i32::from(i16_at(r, at).unwrap_or(0))
+            } else {
+                round_delta(device_delta(cx, offset16_at(r, at).and_then(|o| tail(d, o)))?)
+            };
+            if let Some(s) = sums.get_mut(bit & 3) {
+                *s = s.saturating_add(v);
+            }
+            at = at.saturating_add(2);
+        }
+        if let Some(p) = self.pos.get_mut(i) {
+            let [x, y, advance, _] = sums;
+            p.x_offset = p.x_offset.saturating_add(x);
+            p.y_offset = p.y_offset.saturating_add(y);
+            // 縦の送りは縦書きだけ（M6）
+            p.x_advance = p.x_advance.saturating_add(advance);
+        }
+        Ok(())
+    }
+
+    /// 型 2：今の字形と次の字形の組。
+    fn adjust_pair(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>, g: Glyph) -> Result<bool, Stop> {
+        let Leaf { d, index, props, .. } = leaf;
+        let Some((first, second)) = u16_at(d, 4).zip(u16_at(d, 6)) else { return Ok(false) };
+        let (one, two) = (value_size(first), value_size(second));
+        let view = Fixed { glyphs: self.glyphs, at: self.at };
+        let Some(k) = cx.neighbor(&view, Way::Ahead, props)? else { return Ok(false) };
+        let Some(next) = view.ahead(k).map(|g| g.id) else { return Ok(false) };
+        let (base, record) = match u16_at(d, 0) {
+            Some(1) => {
+                let Some(set) = super::table::table_at(d, 8, usize::from(index)) else { return Ok(false) };
+                let size = one.saturating_add(two).saturating_add(2);
+                let records = Records::new(set, 2, u16_at(set, 0).map_or(0, usize::from), size);
+                (set, find16(&records, next.0).and_then(|r| r.get(2..)))
+            }
+            Some(2) => {
+                let class = |at: usize, id| sub(d, at).map_or(0, |c| glyph_class(c, id));
+                let (a, b) = (class(8, g.id), class(10, next));
+                let (Some(n), Some(m)) = (u16_at(d, 12), u16_at(d, 14)) else { return Ok(false) };
+                if a >= n || b >= m {
+                    return Ok(false);
+                }
+                let row = usize::from(a).saturating_mul(usize::from(m)).saturating_add(usize::from(b));
+                let size = one.saturating_add(two);
+                let at = row.saturating_mul(size).saturating_add(16);
+                (d, tail(d, at).and_then(|r| r.get(..size)))
+            }
+            _ => return Ok(false),
+        };
+        let Some(record) = record else { return Ok(false) };
+        let to = self.at.saturating_add(k);
+        self.add_value(cx, self.at, base, record, first)?;
+        self.add_value(cx, to, base, record.get(one..).unwrap_or(&[]), second)?;
+        // 2 つ目の字形も動かしたなら、その次から続ける
+        self.at = if second != 0 { to.saturating_add(1) } else { to };
+        Ok(true)
+    }
+
+    /// 型 3：前の字形の出口を、今の字形の入口に重ねる。
+    fn cursive(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>) -> Result<bool, Stop> {
+        let Leaf { d, index, props, .. } = leaf;
+        let records = Records::new(d, 6, u16_at(d, 4).map_or(0, usize::from), 4);
+        let point = |cx: &mut Cx<'_, '_, '_>, index: u16, at: usize| {
+            let a = records.get(usize::from(index)).and_then(|r| tail(d, offset16_at(r, at)?));
+            anchor(cx, a)
+        };
+        let Some(entry) = point(cx, index, 0)? else { return Ok(false) };
+        let view = Fixed { glyphs: self.glyphs, at: self.at };
+        let Some(k) = cx.neighbor(&view, Way::Behind, props)? else { return Ok(false) };
+        let Some(before) = view.behind(k).map(|g| g.id) else { return Ok(false) };
+        let Some(other) = sub(d, 2).and_then(|c| cover_index(c, before)) else { return Ok(false) };
+        let Some(exit) = point(cx, other, 2)? else { return Ok(false) };
+        let (i, j) = (self.at.saturating_sub(k).saturating_sub(1), self.at);
+        // 横：前の字形の送りを出口までにし、今の字形を入口の分だけ引く
+        if let Some(p) = self.pos.get_mut(i) {
+            p.x_advance = round_delta(exit[0]).saturating_add(p.x_offset);
+        }
+        if let Some(p) = self.pos.get_mut(j) {
+            let d = round_delta(entry[0]).saturating_add(p.x_offset);
+            p.x_advance = p.x_advance.saturating_sub(d);
+            p.x_offset = p.x_offset.saturating_sub(d);
+        }
+        // 縦：ふつうは前の字形が並びの線に残り、旗が立てば今の字形（つなぎの終わり）が残る
+        let y = round_delta(entry[1]).saturating_sub(round_delta(exit[1]));
+        let (child, parent, y) = if props.flag & RIGHT_TO_LEFT != 0 { (i, j, y) } else { (j, i, y.saturating_neg()) };
+        self.reroot(cx, child, parent)?;
+        self.link(child, Link { to: short(parent).saturating_add(1), mark: false });
+        self.set_y(child, y);
+        // 相手がこの字形に結ばれていたなら（記号として付いていたときも）切る（輪にしない）
+        if self.links.get(parent).is_some_and(|l| l.to == short(child).saturating_add(1)) {
+            self.link(parent, Link::default());
+            self.set_y(parent, 0);
+        }
+        self.at = j.saturating_add(1);
+        Ok(true)
+    }
+
+    /// `child` がもう筆記体のつなぎでほかの字形に結ばれていれば、その結びを根まで逆向きにする（`child` が新しい根になる）。新しい
+    /// 相手 `parent` に当たれば、その手前まで。向きを変えるのは根の側から：結びが輪になっていたときの値も、これで決まる。
+    fn reroot(&mut self, cx: &mut Cx<'_, '_, '_>, child: usize, parent: usize) -> Result<(), Stop> {
+        self.path.clear();
+        let mut at = child;
+        while let Some(to) = self.cursive_link(at) {
+            cx.take_steps(1)?;
+            self.link(at, Link::default());
+            if to == parent {
+                break;
+            }
+            self.path.push(short(at))?;
+            at = to;
+        }
+        while let Some(from) = self.path.pop() {
+            let y = self.y(from as usize);
+            self.link(at, Link { to: from.saturating_add(1), mark: false });
+            self.set_y(at, y.saturating_neg());
+            at = from as usize;
+        }
+        Ok(())
+    }
+
+    fn cursive_link(&self, i: usize) -> Option<usize> {
+        self.links.get(i).filter(|l| !l.mark).and_then(|l| (l.to as usize).checked_sub(1))
+    }
+
+    fn link(&mut self, i: usize, link: Link) {
+        self.linked = true;
+        if let Some(l) = self.links.get_mut(i) {
+            *l = link;
+        }
+    }
+
+    fn y(&self, i: usize) -> i32 {
+        self.pos.get(i).map_or(0, |p| p.y_offset)
+    }
+
+    fn set_y(&mut self, i: usize, y: i32) {
+        if let Some(p) = self.pos.get_mut(i) {
+            p.y_offset = y;
+        }
+    }
+
+    /// 型 4・5：今の字形（記号）を、すぐ前の「記号でない字形」に付ける。
+    fn on_base(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>, g: Glyph) -> Result<bool, Stop> {
+        let Leaf { kind, d, index, .. } = leaf;
+        let covered = |id| sub(d, 4).and_then(|c| cover_index(c, id));
+        let Some(to) = self.find_base(cx, |s, j, g| kind == 5 || !s.continues(j) || covered(g.id).is_some())? else {
+            return Ok(false);
+        };
+        let Some(other) = self.glyphs.get(to).copied() else { return Ok(false) };
+        let Some(found) = covered(other.id) else { return Ok(false) };
+        let (Some(marks), Some(array)) = (sub(d, 8), sub(d, 10)) else { return Ok(false) };
+        let classes = u16_at(d, 6).unwrap_or(0);
+        let (rows, row) = if kind == 4 {
+            (array, usize::from(found))
+        } else {
+            let Some(ligature) = super::table::table_at(array, 0, usize::from(found)) else { return Ok(false) };
+            let Some(count) = u16_at(ligature, 0).map(usize::from).filter(|&n| n != 0) else { return Ok(false) };
+            // 付く部分を覚えていて、それがこの合字のものならその部分、でなければ最後の部分
+            let part = usize::from(g.lig.part);
+            let own = g.lig.no != 0 && g.lig.no == other.lig.no && part != 0;
+            (ligature, if own { part.min(count) } else { count }.saturating_sub(1))
+        };
+        self.attach(cx, (marks, index), (rows, row), classes, to)
+    }
+
+    /// 字形 `j` が、1 → 多の置き換えで、すぐ前の字形に続けて作ったものか。
+    fn continues(&self, j: usize) -> bool {
+        let (Some(g), Some(p)) = (self.glyphs.get(j), j.checked_sub(1).and_then(|k| self.glyphs.get(k))) else {
+            return false;
+        };
+        g.flags & p.flags & MULTIPLIED != 0
+            && p.flags & MARK == 0
+            && g.lig.part != 0
+            && g.lig.no == p.lig.no
+            && u16::from(g.lig.part) == u16::from(p.lig.part).saturating_add(1)
+    }
+
+    /// 記号の付く相手：今の字形の前の、記号でも見えない字でもなく、`fits` に合うもの。前の記号が見た所より前は、もう見ない（前の記号の
+    /// 相手が、今の記号の相手にもなる）。
+    fn find_base(
+        &mut self,
+        cx: &mut Cx<'_, '_, '_>,
+        fits: impl Fn(&Self, usize, &Glyph) -> bool,
+    ) -> Result<Option<usize>, Stop> {
+        if self.searched > self.at {
+            (self.base, self.searched) = (None, 0);
+        }
+        for j in (self.searched..self.at).rev() {
+            cx.take_steps(1)?;
+            let Some(g) = self.glyphs.get(j) else { break };
+            let hidden = g.flags & IGNORABLE != 0 && !(cx.now.keep_zwj && g.flags & ZWJ != 0);
+            // 1 → 多で続けて作った字形のうち、付けられるのは 1 つ目（2 つ目からは、この中身のカバレッジにあるときだけ）
+            if !hidden && !cx.gdef.skips(SKIP_MARKS, g) && cx.own_value(g)? != 0 && fits(self, j, g) {
+                self.base = Some(j);
+                break;
+            }
+        }
+        self.searched = self.at;
+        Ok(self.base)
+    }
+
+    /// 型 6：今の字形（記号）を、すぐ前の記号に付ける。
+    fn on_mark(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>, g: Glyph) -> Result<bool, Stop> {
+        let Leaf { d, index, props, .. } = leaf;
+        // 字形の種類で飛ばす旗は見ず、記号の分類と組だけで飛ばす
+        let props = LookupProps { flag: props.flag & !(IGNORE_MARKS | 6), ..props };
+        let view = Fixed { glyphs: self.glyphs, at: self.at };
+        let Some(k) = cx.neighbor(&view, Way::Behind, props)? else { return Ok(false) };
+        let Some(other) = view.behind(k).copied().filter(|o| o.flags & MARK != 0) else { return Ok(false) };
+        // 同じ基本の字形か、合字の同じ部分に付くものどうし。違っても、片方が記号の合字なら付ける
+        let (a, b) = (g.lig, other.lig);
+        let fits = if a.no == b.no { a.no == 0 || a.part == b.part } else { false }
+            || a.no != b.no && (a.no != 0 && a.part == 0 || b.no != 0 && b.part == 0);
+        if !fits {
+            return Ok(false);
+        }
+        let Some(row) = sub(d, 4).and_then(|c| cover_index(c, other.id)) else { return Ok(false) };
+        let (Some(marks), Some(array)) = (sub(d, 8), sub(d, 10)) else { return Ok(false) };
+        let to = self.at.saturating_sub(k).saturating_sub(1);
+        self.attach(cx, (marks, index), (array, usize::from(row)), u16_at(d, 6).unwrap_or(0), to)
+    }
+
+    /// 記号の点（`marks` の `index` 番目）を、相手 `to` の点（`rows` の `row` 行の、記号の分類の列）に重ねる。
+    fn attach(
+        &mut self,
+        cx: &mut Cx<'_, '_, '_>,
+        (marks, index): (&[u8], u16),
+        (rows, row): (&[u8], usize),
+        classes: u16,
+        to: usize,
+    ) -> Result<bool, Stop> {
+        let marks_at = Records::new(marks, 2, u16_at(marks, 0).map_or(0, usize::from), 4);
+        let Some(record) = marks_at.get(usize::from(index)) else { return Ok(false) };
+        let Some(class) = u16_at(record, 0).filter(|&c| c < classes) else { return Ok(false) };
+        let size = usize::from(classes).saturating_mul(2);
+        let table = Records::new(rows, 2, u16_at(rows, 0).map_or(0, usize::from), size);
+        let own = offset16_at(record, 2).and_then(|at| tail(marks, at));
+        let other = table.get(row).and_then(|r| tail(rows, offset16_at(r, usize::from(class).saturating_mul(2))?));
+        // 相手に点がなければ付けない（あとの中身が付けるかもしれない）
+        let Some(there) = anchor(cx, other)? else { return Ok(false) };
+        let here = anchor(cx, own)?.unwrap_or([0, 0]);
+        if let Some(p) = self.pos.get_mut(self.at) {
+            p.x_offset = round_delta(there[0].saturating_sub(here[0]));
+            p.y_offset = round_delta(there[1].saturating_sub(here[1]));
+        }
+        self.link(self.at, Link { to: short(to).saturating_add(1), mark: true });
+        self.at = self.at.saturating_add(1);
+        Ok(true)
+    }
+}
+
+/// 結びの相手の番号に重ねて、記号の結びかを書く桁（字形の数は 2³¹ に届かない）。
+const MARK_BIT: u32 = 1 << 31;
+
+fn short(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(0) & !MARK_BIT
+}
+
+fn narrow(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// 形 `format` の値の記録の大きさ。
+fn value_size(format: u16) -> usize {
+    (format.count_ones() as usize).saturating_mul(2)
+}
+
+/// 点の座標（16.16。形 1〜3。形 2 の輪郭の点の番号はヒンティングのためのもので、見ない）。可変の差分の端数は、
+/// 記号の点では差を取ってから、筆記体のつなぎの点では 1 つずつ丸める（harfrust と同じ）。
+fn anchor(cx: &mut Cx<'_, '_, '_>, d: Option<&[u8]>) -> Result<Option<[i64; 2]>, Stop> {
+    let Some(d) = d else { return Ok(None) };
+    let (Some(format), Some(x), Some(y)) = (u16_at(d, 0), i16_at(d, 2), i16_at(d, 4)) else { return Ok(None) };
+    let mut at = [i64::from(x) << 16, i64::from(y) << 16];
+    if format == 3 {
+        for (v, k) in at.iter_mut().zip([6usize, 8]) {
+            *v = v.saturating_add(device_delta(cx, sub(d, k))?);
+        }
+    }
+    Ok((1..=3).contains(&format).then_some(at))
+}
+
+/// 可変の差分（16.16。VariationIndex の表。ヒンティングの表なら 0）。
+fn device_delta(cx: &mut Cx<'_, '_, '_>, d: Option<&[u8]>) -> Result<i64, Stop> {
+    let Some(d) = d.filter(|d| u16_at(d, 4) == Some(0x8000)) else { return Ok(0) };
+    let plan = cx.plan;
+    let (Some(at), false) = (u16_at(d, 0).zip(u16_at(d, 2)), plan.scalars.is_empty()) else { return Ok(0) };
+    let (sum, columns) = cx.gdef.store_delta(cx.budget, at, plan.scalars.as_slice())?;
+    cx.take_steps(columns)?;
+    Ok(sum)
+}
+
+impl View for Placing<'_, '_> {
+    fn ahead(&self, k: usize) -> Option<&Glyph> {
+        self.glyphs.get(self.at.checked_add(k)?)
+    }
+
+    fn behind(&self, k: usize) -> Option<&Glyph> {
+        self.glyphs.get(self.at.checked_sub(k)?.checked_sub(1)?)
+    }
+}
+
+impl Target for Placing<'_, '_> {
+    fn total(&self) -> usize {
+        self.glyphs.len()
+    }
+
+    fn at(&self) -> usize {
+        self.at
+    }
+
+    fn go(&mut self, to: usize) -> Result<(), Error> {
+        self.at = to;
+        Ok(())
+    }
+
+    fn leaf(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>) -> Result<bool, Stop> {
+        let Some(&g) = self.glyphs.get(self.at) else { return Ok(false) };
+        let Leaf { kind, d, index, .. } = leaf;
+        match (kind, u16_at(d, 0)) {
+            (1, Some(format @ (1 | 2))) => {
+                let Some(values) = u16_at(d, 4) else { return Ok(false) };
+                let size = value_size(values);
+                let at = if format == 1 {
+                    6
+                } else if u16_at(d, 6).is_some_and(|n| index < n) {
+                    usize::from(index).saturating_mul(size).saturating_add(8)
+                } else {
+                    return Ok(false);
+                };
+                self.add_value(cx, self.at, d, tail(d, at).unwrap_or(&[]), values)?;
+                self.at = self.at.saturating_add(1);
+                Ok(true)
+            }
+            (2, _) => self.adjust_pair(cx, leaf, g),
+            (3, Some(1)) => self.cursive(cx, leaf),
+            (4 | 5, Some(1)) => self.on_base(cx, leaf, g),
+            (6, Some(1)) => self.on_mark(cx, leaf, g),
+            _ => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
