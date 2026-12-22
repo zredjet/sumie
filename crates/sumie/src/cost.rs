@@ -401,8 +401,8 @@ pub(crate) const fn unicode_clusters(n: u64) -> (u64, u64) {
 /// `n` 個（1 つ `size` バイト）を正準の順に並べる手間と確保の上限（並びごとの並べ替えの手間は、全部が 1 つの並びのときと、併合で
 /// 並べるいちばん短い並び（`unicode::norm::SHORT_RUN` の次の長さ）ごとの、作業の領域の決まった分の和より小さい）。
 pub(crate) const fn unicode_order(n: u64, size: u64) -> (u64, u64) {
-    let long = (crate::unicode::norm::SHORT_RUN as u64).saturating_add(1);
-    let fixed = (n / long).saturating_mul(ALLOC_STEP.saturating_add(OP_STEP).saturating_add(2));
+    const LONG: u64 = crate::unicode::norm::SHORT_RUN as u64 + 1;
+    let fixed = (n / LONG).saturating_mul(ALLOC_STEP.saturating_add(OP_STEP).saturating_add(2));
     let work = n.saturating_mul(UNICODE_ORDER).saturating_add(stable_sort(n, size)).saturating_add(fixed);
     (work, stable_sort_bytes(n, size))
 }
