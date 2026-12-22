@@ -1,5 +1,6 @@
 //! 書体の索引の書き出しと測り（`sumie-tools check-fonts`。M5 の単位 F）。フォントのファイルを 1 つの集まりにし、`FontSet::new` の
-//! 時間・手間・確保を測って、書体ごとの値と名前を JSON の行で書く。ほかの読み手の答えと照らすのに使う。
+//! 時間・手間・確保を測って、書体ごとの値と名前を JSON の行で書く。`--against skrifa` は、索引を skrifa の読みと照らす
+//! （`font_truth.rs`）。
 //!
 //! システムの書体から作った結果は手元（`local/`）だけに置き、リポジトリに入れない。
 
@@ -79,13 +80,19 @@ fn fastest(sources: &[FontSource], repeat: u32) -> Result<f64, String> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--fonts", "--out", "--repeat"], &["--ranges", "--hostile"], 0)?;
+    check_args(args, &["--fonts", "--out", "--repeat", "--against", "--jobs"], &["--ranges", "--hostile"], 0)?;
     if args.iter().any(|a| a == "--hostile") {
         return hostile(num_arg::<u32>(args, "--repeat", 9)?.max(1));
     }
     let dir = PathBuf::from(arg(args, "--fonts").unwrap_or("/System/Library/Fonts"));
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join("local/fonts/index.jsonl"));
     let repeat = num_arg::<u32>(args, "--repeat", 5)?.max(1);
+    let against = match arg(args, "--against") {
+        None => false,
+        Some("skrifa") => true,
+        Some(o) => return Err(format!("--against は skrifa（{o} は知らない）")),
+    };
+    let jobs = num_arg::<usize>(args, "--jobs", 6)?;
     let with_ranges = args.iter().any(|a| a == "--ranges");
 
     let mut files = Vec::new();
@@ -182,5 +189,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&out, lines).map_err(|e| format!("{}：{e}", out.display()))
+    std::fs::write(&out, lines).map_err(|e| format!("{}：{e}", out.display()))?;
+    if against {
+        let bytes: Vec<&[u8]> = sources.iter().map(|s| (*s.data).as_ref()).collect();
+        crate::font_truth::run(&set, &files, &bytes, jobs)?;
+    }
+    Ok(())
 }

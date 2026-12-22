@@ -1148,7 +1148,7 @@ regenerate_renders`）が受け持つ。
 | `gen-heavy` | 重い入力の生成（下の表）。種と引数を固定し、作った入力のダイジェストを記録する |
 | `gen-fonts` | （M5 から）試験用の AAT のフォントの生成（写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。作り方と出どころを `tests/fonts/` の一覧に書く） |
 | `bench` | resvg 単体と同じ入力で時間・確保のピークを比べる（1 件ずつ子のプロセス `bench-one`）。タイルで描いたときの合計の時間も測る（M2 から） |
-| `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で） |
+| `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で）。`--against skrifa` は、名前・値・可変の軸・U+0000〜10FFFF の全部の字の字形と持つ字・異体字の組を skrifa・read-fonts の読みと照らす（索引の決めは道具の側にも別に書いてあり、違いが 1 つでもあれば誤りで終わる） |
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
 | `shape-diff` | 組版の照らし：harfrust と、ほかの組版（今は `hb-shape`。O・K・H のあとは sumie の `shape_run`）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
