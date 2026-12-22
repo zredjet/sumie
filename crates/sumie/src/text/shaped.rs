@@ -25,6 +25,9 @@ pub(crate) mod marks {
     pub(crate) const WARN_COMPLEX: u32 = 1 << 5;
     /// 警告：カラーの絵文字がある（色の絵は描かない）
     pub(crate) const WARN_EMOJI: u32 = 1 << 6;
+    /// つながる文字（アラビア・シリア・モンゴル・パスパ・ンコ・マンダ・ロヒンギャ）の区切り。字の間（`letter-spacing`）を入れるのは、
+    /// 語の間（`word-spacing`）も入る空白の後ろだけ（Chrome 159 の実測。数字や記号の後ろにも入らない）
+    pub(crate) const CURSIVE: u32 = 1 << 7;
 }
 
 /// 字形の旗（[`RunGlyph::flags`] のビット）。
@@ -77,6 +80,8 @@ pub(crate) struct RunGlyph {
     pub(crate) source: u32,
     /// 送りとずれ（[`ShapedRun::em`] の単位）
     pub(crate) pos: GlyphPos,
+    /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から数える）
+    pub(crate) tracks: u32,
 }
 
 impl Plain for RunGlyph {}
