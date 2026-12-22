@@ -4,9 +4,9 @@
 //! - 太さまで入った家の名前（同じ言語の ID 16 がある ID 1。「Avenir Next Medium」など）
 //! - PostScript の名前（ID 6）
 //!
-//! どれも、すべての言語のものを使う。全体の名前（ID 4）では当てない。読むのは UTF-16（platform 0 と 3）と Mac Roman（platform 1 の
-//! 符号化 0）。ほかの Mac の符号化・読めない名前（組の崩れたサロゲート・半端なバイト）・空の名前は、ない名前とみなす。
-//! 比べ方は ASCII の大文字と小文字だけを無視する：小文字にした UTF-8 で索引に置く。
+//! どれも、すべての言語のものを使う。全体の名前（ID 4）では当てない。読むのは UTF-16（platform 0 と 3）・Mac Roman（platform 1 の
+//! 符号化 0）・ほかの Mac の符号化のうち [`MAC_NAMES`] の 13 個。それより外の Mac の符号化・読めない名前（組の崩れたサロゲート・半端な
+//! バイト）・空の名前は、ない名前とみなす。比べ方は ASCII の大文字と小文字だけを無視する：小文字にした UTF-8 で索引に置く。
 
 use super::basic::{Quota, Stop};
 use super::bytes::{Records, cut, tail, u16_at};
@@ -19,6 +19,24 @@ use crate::mem::{MVec, Plain, bytes_eq};
 pub(crate) const MAX_FACE_NAMES: usize = 256;
 /// 1 つの名前の、`name` に書かれた長さ（バイト）の頭打ち（版に入る定数。使う名前だけを見る。macOS の `/System/Library/Fonts` の最大は 74）。
 pub(crate) const MAX_NAME_BYTES: usize = 1024;
+
+/// 古い Mac の文字コードだけで書かれた、macOS の書体の名前（platform 1 の符号化・書体の中のバイト列・名前。版に入る定数）。文字コードの
+/// 対応の表は持たず、バイト列がこれと同じ記録だけを読む。
+pub(crate) const MAC_NAMES: [(u16, &[u8], &str); 13] = [
+    (25, b"\xbb\xaa\xce\xc4\xba\xda\xcc\xe5", "华文黑体"),
+    (25, b"\xbb\xaa\xce\xc4\xb7\xc2\xcb\xce", "华文仿宋"),
+    (25, b"\xbb\xaa\xce\xc4\xbf\xac\xcc\xe5", "华文楷体"),
+    (25, b"\xbb\xaa\xce\xc4\xcb\xce\xcc\xe5", "华文宋体"),
+    (2, b"\xc4\xd7\xb6\xc2 Pro", "儷黑 Pro"),
+    (2, b"\xc4\xd7\xa7\xba Pro", "儷宋 Pro"),
+    (2, b"\xc4\xab\xaaG\xc4\xd7\xa4\xa4\xb6\xc2", "蘋果儷中黑"),
+    (2, b"\xc4\xab\xaaG\xc4\xd7\xb2\xd3\xa7\xba", "蘋果儷細宋"),
+    (3, b"\xb1\xc3\xbc\xad\xc3\xbc", "궁서체"),
+    (3, b"\xc7\xca\xb1\xe2\xc3\xbc", "필기체"),
+    (3, b"PC\xb8\xed\xc1\xb6", "PC명조"),
+    (3, b"\xc7\xec\xb5\xe5\xb6\xf3\xc0\xceA", "헤드라인A"),
+    (5, b"\xf8\xf2\xf0\xf0\xe4", "רעננה"),
+];
 
 /// 名前の種類（当てる順は F の 2 本目が決める）。
 #[repr(u16)]
@@ -95,6 +113,8 @@ struct Row<'a> {
     language: u16,
     id: u16,
     raw: &'a [u8],
+    /// [`MAC_NAMES`] の名前
+    fixed: Option<&'static str>,
 }
 
 impl Row<'_> {
@@ -109,12 +129,16 @@ fn name_row<'a>(d: &'a [u8], list: &Records<'a>, i: usize) -> Option<Row<'a>> {
     let r = list.get(i)?;
     let number = |at| u16_at(r, at);
     let (platform, encoding) = (number(0)?, number(2)?);
-    if !matches!((platform, encoding), (0 | 3, _) | (1, 0)) {
+    if !matches!((platform, encoding), (0 | 3, _) | (1, 0 | 2 | 3 | 5 | 25)) {
         return None;
     }
     let storage = tail(d, usize::from(u16_at(d, 4)?))?;
     let raw = cut(storage, usize::from(number(10)?), usize::from(number(8)?))?;
-    Some(Row { platform, language: number(4)?, id: number(6)?, raw })
+    let mut fixed = None;
+    if platform == 1 && encoding != 0 {
+        fixed = Some(MAC_NAMES.iter().find(|n| n.0 == encoding && n.1 == raw)?.2);
+    }
+    Some(Row { platform, language: number(4)?, id: number(6)?, raw, fixed })
 }
 
 /// 書体 `face` の名前を読み、`text` と `entries` に足す（`d` は `name` の表）。同じ種類の同じ名前は 1 つにする。
@@ -269,6 +293,12 @@ fn put_name(r: &Row<'_>, quota: &mut Quota<'_>, out: &mut MVec<'_, u8>) -> Resul
     quota.take(u32::try_from(r.raw.len() / 2).unwrap_or(u32::MAX))?;
     if r.raw.is_empty() {
         return Ok(false);
+    }
+    if let Some(name) = r.fixed {
+        for &b in name.as_bytes() {
+            out.push(lower(b))?;
+        }
+        return Ok(true);
     }
     if r.platform == 1 {
         for &b in r.raw {

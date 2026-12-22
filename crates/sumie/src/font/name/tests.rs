@@ -100,6 +100,18 @@ fn family_is_decided_for_each_language() {
     }
 }
 
+/// 古い Mac の文字コードの名前は、表の 13 個だけを読む。
+#[test]
+fn old_mac_encodings_are_read_from_the_table() {
+    for (encoding, raw, want) in MAC_NAMES {
+        let got = names(&[(1, encoding, 33, 1, raw.to_vec()), english(1, "Plain")]);
+        assert_eq!(got, owned(&[(Family, &want.to_ascii_lowercase(), false), (Family, "plain", true)]));
+        // 符号化が違うか、バイト列が少しでも違えば読まない
+        let near = [(1, encoding ^ 1, 33, 1, raw.to_vec()), (1, encoding, 33, 1, raw[1..].to_vec())];
+        assert!(near.into_iter().all(|r| names(&[r]).is_empty()), "{want}");
+    }
+}
+
 /// まとめる名前は、英語の家の名前の最初。なければ最初の家の名前。
 #[test]
 fn main_family_prefers_english() {

@@ -3388,7 +3388,7 @@ fn naive_name(file: &[u8], index: u32, i: u64, out: &mut MVec<'_, u8>) -> Result
     let row = lo.saturating_add(6).saturating_add(i.saturating_mul(12));
     let n = |k: u64| naive_num(file, hi, row.saturating_add(k.saturating_mul(2)), 2).unwrap_or(u64::MAX);
     let (platform, id, len) = (n(0), n(3), n(4));
-    if !matches!(id, 1 | 2 | 6 | 16 | 17) || !(matches!(platform, 0 | 3) || (platform, n(1)) == (1, 0)) {
+    if !matches!(id, 1 | 2 | 6 | 16 | 17) || !matches!(platform, 0 | 1 | 3) {
         return Ok(None);
     }
     let Some(store) = naive_num(file, hi, lo.saturating_add(4), 2) else { return Ok(None) };
@@ -3402,6 +3402,19 @@ fn naive_name(file: &[u8], index: u32, i: u64, out: &mut MVec<'_, u8>) -> Result
         let (bytes, len) = crate::css::select::utf8_pub(c.into());
         out.append_slice(bytes.get(..len).unwrap_or(&[]))
     };
+    if platform == 1 && n(1) != 0 {
+        // 古い Mac の文字コードは、表にある名前だけ
+        let same = |raw: &[u8]| raw.len() as u64 == len && (0..).zip(raw).all(|(k, &b)| byte(k) == u32::from(b));
+        for (encoding, raw, name) in crate::font::name::MAC_NAMES {
+            if u64::from(encoding) == n(1) && same(raw) {
+                for c in name.chars() {
+                    put(c)?;
+                }
+                return Ok(Some(id));
+            }
+        }
+        return Ok(None);
+    }
     if platform == 1 {
         for k in 0..len {
             put(char::from_u32(crate::font::cmap::mac_char(byte(k) as u8)).unwrap_or('?'))?;

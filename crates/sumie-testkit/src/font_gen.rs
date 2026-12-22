@@ -674,9 +674,19 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         (3, 1, 0x411, 1, utf16("テスト")),
         english(1, "Test Sans"),
     ];
+    // 古い Mac の文字コードの名前：読むもの（繁体・簡体）と、バイト列か符号化の違うもの
+    let old = [
+        (1, 0, 0, 1, b"Test Sans".to_vec()),
+        (1, 2, 19, 1, b"\xc4\xd7\xb6\xc2 Pro".to_vec()),
+        (1, 2, 19, 6, b"\xc4\xd7\xb6\xc2 Pro2".to_vec()),
+        (1, 3, 33, 1, b"\xbb\xaa\xce\xc4\xcb\xce\xcc\xe5".to_vec()),
+        (1, 25, 33, 16, b"\xbb\xaa\xce\xc4\xcb\xce\xcc\xe5".to_vec()),
+        (1, 25, 33, 1, b"\xbb\xaa\xce\xc4\xba\xda\xcc\xe5".to_vec()),
+    ];
     vec![
         ("plain", plain().build()),
         ("typographic", typographic.build()),
+        ("old-mac-names", plain().table(b"name", name(&old)).build()),
         ("style-names", plain().table(b"name", name(&styles)).build()),
         ("style-both", plain().table(b"name", name(&both)).build()),
         ("style-regular-wide", named_font("Test Sans", "Regular Wide", 400).build()),
