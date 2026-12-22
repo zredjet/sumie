@@ -988,7 +988,17 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 
 単位ごとの決め（足す単位が、自分の行の下に書く）：
 
-- U（字の区切り・分解と合成）：まだ
+- U（字の区切り・分解と合成）：表と、それだけで決まる仕事を `unicode`（層 0）に置く。Unicode の版は 18.0.0
+  - 字 1 つの属性は 3 段の表で引く（`unicode::props`）。`Script` の番号は表の中だけのもので、外へは ISO 15924 の 4 文字の名前を出す
+  - まとまりの区切り（`unicode::cluster`）は UAX #29 の拡張書記素クラスタ。前から 1 度なめ、後ろへ戻って見る規則は状態で持つ（2 乗に
+    ならない）。18.0.0 で GB9c が変わり、つながりの記号（Linker）の後ろの子音は、その前に子音がなくても切れない
+  - 分解と合成（`unicode::norm`）は正準だけ。1 段の口と文字列の全体の口（NFC・NFD）を持つ。結合の記号の並べ替えは、8 個までは
+    差し込み、超えれば `mem::stable_sort`。ハングルは計算で分ける。合成済みの字を分けるか戻すかを書体を見て決めるのは H
+  - 大文字への写し（`unicode::case`）は 1 → 多と、トルコ語・アゼルバイジャン語の `i` → `İ`。リトアニア語の点を消す決まり
+    （前の字を見る）は持たない
+  - 右から左の字の印（`Props::rtl`）は、Bidi_Class が R・AL・AN・RLE・RLO・RLI の字。このどれもない左から右の段落は、並べ替えが起きない（UAX #9）。
+    M6 までは断る印に使う
+  - 字 1 つを引く口は手間を払わない。呼び手が `cost` の「U」の係数で払う
 
 - O（OpenType の組版）：まだ
 
@@ -999,18 +1009,27 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 - L（位置・合成）：まだ
 
 Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデータベース（UCD。版と SHA-256 を固定）から生成して
-`src/unicode/` にコミットする。手で書き換えない。生成する属性：
+`src/unicode/` にコミットする。手で書き換えない（出どころ・ライセンス・版の上げ方は `src/unicode/README.md`）。生成する属性：
 
 | UCD のファイル | 属性 | 使い道 |
 |---|---|---|
-| UnicodeData.txt | General_Category・Canonical_Combining_Class・分解 | 結合の記号・mark の並べ・書体にない合成済みの文字を分解して探す |
-| CompositionExclusions.txt・DerivedNormalizationProps.txt | 合成の除外 | 分解した文字の合成 |
+| UnicodeData.txt | General_Category・Canonical_Combining_Class・正準の分解・1 → 1 の大文字 | 結合の記号・mark の並べ・書体にない合成済みの文字を分解して探す・小型の大文字の合成 |
+| CompositionExclusions.txt・DerivedNormalizationProps.txt | 合成の除外（2 つを互いに照らす） | 分解した文字の合成 |
+| SpecialCasing.txt | 1 → 多の大文字・言語ごとの大文字 | 小型の大文字の合成 |
+| Scripts.txt・ScriptExtensions.txt・PropertyValueAliases.txt | Script・Script_Extensions（4 文字の名前） | 文字の種類の区切り |
+| DerivedCoreProperties.txt | Default_Ignorable_Code_Point・Indic_Conjunct_Break | ZWJ・異体字セレクタなどを描かない・まとまりの区切り（GB9c） |
+| auxiliary/GraphemeBreakProperty.txt | Grapheme_Cluster_Break | まとまりの区切り |
+| emoji/emoji-data.txt | Extended_Pictographic | まとまりの区切り（GB11） |
+| extracted/DerivedBidiClass.txt | Bidi_Class（M5 は右から左の字の印だけ） | M6 まで断る印。UAX #9 |
+
+試験だけに使うもの：auxiliary/GraphemeBreakTest.txt・NormalizationTest.txt。M6 で足すもの（使うまで表に出さない）：
+
+| UCD のファイル | 属性 | 使い道 |
+|---|---|---|
+| extracted/DerivedBidiClass.txt | Bidi_Class の全部の値 | UAX #9 |
 | BidiBrackets.txt | Bidi_Paired_Bracket・Bidi_Paired_Bracket_Type | UAX #9 の N0 |
 | BidiMirroring.txt | Bidi_Mirroring_Glyph | 右から左の鏡の文字 |
-| extracted/DerivedBidiClass.txt | Bidi_Class | UAX #9 |
 | extracted/DerivedJoiningType.txt・ArabicShaping.txt | Joining_Type（載らない Mn・Me・Cf を T とする規則を含む）・Joining_Group | アラビア文字の接続 |
-| Scripts.txt・ScriptExtensions.txt | Script・Script_Extensions | 文字の種類の区切り |
-| DerivedCoreProperties.txt | Default_Ignorable_Code_Point | ZWJ・異体字セレクタなどを描かない |
 | VerticalOrientation.txt | Vertical_Orientation | 縦書き（UAX #50） |
 
 ---
