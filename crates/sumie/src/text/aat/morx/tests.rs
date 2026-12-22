@@ -8,7 +8,7 @@
 )]
 
 use sumie_testkit::font_gen::aat::{
-    LAST, STORE, action, contextual, insertion, letters, ligature, lookup, rearrangement,
+    Chain, DESCENDING, LAST, STORE, action, contextual, insertion, letters, ligature, lookup, morx, rearrangement,
 };
 
 use crate::fuzzing::AatInput;
@@ -18,7 +18,10 @@ type Entries<'a> = &'a [(u16, u16, &'a [u16])];
 
 /// 字形と、まとまりだけ。
 fn ids(kind: u32, body: Vec<u8>, text: &str) -> String {
-    let all = line(letters(ALL).table(b"morx", only(kind, body)), text);
+    clusters(&line(letters(ALL).table(b"morx", only(kind, body)), text))
+}
+
+fn clusters(all: &str) -> String {
     all.split(' ').map(|g| g.split('@').next().unwrap()).collect::<Vec<_>>().join(" ")
 }
 
@@ -258,4 +261,98 @@ fn truncated_tables() {
             );
         }
     }
+}
+
+/// 部品はちょうど 64 まで。
+#[test]
+fn a_ligature_takes_sixty_four_glyphs() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 4), (3, 5)], &[row, row], &[(0, 0, &[0]), (0, 0x8000, &[0]), (0, 0xa000, &[0])]);
+    let run = |n: usize| {
+        let actions: Vec<u32> = (1..=n).map(|k| if k == n { LAST } else { 0 }).collect();
+        ids(2, ligature(&m, &actions, &[0; 32], &[20, 20], ALL), &("A".repeat(n - 1) + "CD"))
+    };
+    assert_eq!((run(63).as_str(), run(64).as_str()), ("20=0 4=63", "20=0 4=64"));
+    // 65 は積みきれず、合字にならない（HarfBuzz は 64 個を回り続けて、どれも消してしまう。システムの書体に例はない）
+    assert_eq!(run(65).split(' ').count(), 66);
+}
+
+/// 合字は、端の字形と同じまとまりの、範囲の外の字形も巻き込む（前も後ろも。後ろから当てても同じ）。
+#[test]
+fn ligatures_take_whole_clusters() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let join = |a: u16, b: u16, to: u16| {
+        let m = machine(6, &[(a, 4), (b, 5)], &[row, row], &[(0, 0, &[0]), (0, 0x8000, &[0]), (0, 0xa000, &[0])]);
+        ligature(&m, &[0, LAST], &[0; 32], &[to, to], ALL)
+    };
+    let run = |kind: u32, second: Vec<u8>, text: &str| {
+        let subtables = vec![(2, 1, join(2, 3, 20)), (kind, 1, second)];
+        let table = morx(&[Chain { default: 1, features: vec![], subtables }]);
+        clusters(&line(letters(ALL).table(b"morx", table), text))
+    };
+    // B D C → 20（D は同じまとまりに残る）のあと、A と 20、D と E
+    assert_eq!(run(2, join(1, 20, 21), "ABDCE"), "21=0 4=0 5=4");
+    assert_eq!(run(2, join(4, 5, 22), "ABDCEF"), "1=0 20=1 22=1 6=5");
+    assert_eq!(run(2 | DESCENDING, join_back(), "ABDCEF"), "1=0 20=1 22=1 6=5");
+}
+
+/// 終わりから：E を積んで、D で動く。
+fn join_back() -> Vec<u8> {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(4, 5), (5, 4)], &[row, row], &[(0, 0, &[0]), (0, 0x8000, &[0]), (0, 0xa000, &[0])]);
+    ligature(&m, &[0, LAST], &[0; 32], &[22, 22], ALL)
+}
+
+/// 版 1 の表も当てる（HarfBuzz・harfrust・CoreText）。版 0 は読まない。
+#[test]
+fn table_versions() {
+    let run = |version: u8| {
+        let mut table = only(4, lookup(6, &[(3, 20)], 2, ALL));
+        table[1] = version;
+        clusters(&line(letters(ALL).table(b"morx", table), "ABCD"))
+    };
+    assert_eq!([run(1), run(2), run(3)], ["1=0 2=1 20=2 4=3"; 3]);
+    assert_eq!(run(0), "1=0 2=1 3=2 4=3");
+}
+
+/// 並べ替え：A で始め、B で終わって `verb` の動き。
+fn between(verb: u16) -> Vec<u8> {
+    let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+    let m = machine(
+        6,
+        &[(1, 4), (2, 5)],
+        &[start, start, &[2, 2, 2, 2, 2, 3]],
+        &[(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2000 | verb, &[])],
+    );
+    rearrangement(&m, ALL)
+}
+
+/// 並べ替えのうち、動かす字形しかない範囲を反対の端へ送るものは、字形が動かず、まとまりだけが 1 つになる。本当に動く並びと、64 字形を
+/// 超える範囲（動かさない）の境目。
+#[test]
+fn rearrangements_that_move_nothing() {
+    for verb in [4, 6] {
+        assert_eq!(ids(0, between(verb), "ABC"), "1=0 2=0 3=2");
+    }
+    let later = |verb: u16, text: &str| {
+        let input = AatInput { text, ..AatInput::default() };
+        shape(letters(ALL).table(b"morx", only(0, between(verb))).build(), &input).0.later
+    };
+    assert!(later(1, "AB") && later(2, "AB") && later(4, "ACB") && later(6, "ACB"));
+    // 動かす数より短い範囲は、何も起きない
+    assert!(!later(12, "ACB") && later(12, "ACCB"));
+    let long = |n: usize| "A".to_owned() + &"C".repeat(n - 2) + "B";
+    assert!(later(1, &long(64)) && !later(1, &long(65)));
+    // 重なる範囲：後ろから当てると、始めの側の外（D）は、もとのまとまりに残る
+    let overlap = |back: bool| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0, 0];
+        let glyphs = if back { [(2, 6), (3, 5), (4, 4)] } else { [(1, 4), (2, 5), (3, 6)] };
+        let states: [&[u16]; 5] =
+            [start, start, &[0, 0, 0, 0, 0, 2, 0], &[0, 0, 0, 0, 0, 3, 0], &[0, 0, 0, 0, 0, 0, 4]];
+        let entries: Entries<'_> =
+            &[(0, 0, &[]), (2, 0x8000, &[]), (3, 0x6004, &[]), (4, 0xa004, &[]), (0, 0x2004, &[])];
+        ids(if back { DESCENDING } else { 0 }, rearrangement(&machine(7, &glyphs, &states, entries), ALL), "ABCDE")
+    };
+    assert_eq!(overlap(false), "1=0 2=0 3=0 4=3 5=4");
+    assert_eq!(overlap(true), "1=0 2=1 3=1 4=2 5=4");
 }

@@ -1,5 +1,5 @@
 //! AAT の試験の書体（`tests/fonts/aat/`。作り方は `gen_fonts.py`）の組版の結果を、期待値で固定する（M5 の単位 K）。期待値は HarfBuzz 15.2.0
-//! の出力で、harfrust 0.12.0 とも同じ。書き方は「字形=もとの字+送り@ずれ」。結合の記号を基の字と
+//! の出力で、harfrust 0.12.0 とも同じ（`trak` の書体だけは、整数に丸めた hb-shape の送り。組版の口は端数のまま渡す）。書き方は「字形=もとの字+送り@ずれ」。結合の記号を基の字と
 //! 1 つのまとまりにするのは前の段（単位 H）なので、ここでは字ごとに分かれる。
 
 #![allow(
@@ -27,7 +27,7 @@ fn font(name: &str) -> Font {
 impl Font {
     fn shape(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> (AatOutcome, Vec<ShapedGlyph>) {
         let mut glyphs = Vec::new();
-        let input = AatInput { text, features, point_size: Some(size) };
+        let input = AatInput { text, features, point_size: Some(size), ..AatInput::default() };
         let out = aat_shape(&self.0, 0, &input, &Never, &mut |g| glyphs.push(g));
         assert_eq!((out.check, out.stopped), (Check::Ok, false), "{text}");
         (out, glyphs)

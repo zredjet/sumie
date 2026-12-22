@@ -26,7 +26,14 @@ fn set_of(font: &[u8]) -> FontSet {
 }
 
 fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMut(ShapedGlyph)) -> AatOutcome {
-    let input = AatInput { text: &case.text, features: &case.features, point_size: Some(case.size) };
+    let input = AatInput {
+        text: &case.text,
+        features: &case.features,
+        lang: case.lang,
+        ltag: table_of(case.font, b"ltag"),
+        classes: &case.classes,
+        point_size: Some(case.size),
+    };
     aat_shape(set, 0, &input, cancel, out)
 }
 
@@ -117,7 +124,7 @@ fn shapes_have_the_pinned_values() {
         shapes.eat(u32::from(out.later) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "75ee4521f9ddab80 33c166e07baf47ee");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "c21b36ce8621e0a1 78b81bdeecc1c6c3");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、
@@ -173,7 +180,7 @@ fn mutate(n: usize, seed: u64, tags: &[&[u8; 4]]) {
     assert!(shaped > n / 2 && stopped > n / 100 && later > n / 100, "{shaped} {stopped} {later} / {n}");
 }
 
-const SUBSTITUTION: &[&[u8; 4]] = &[b"morx", b"morx", b"morx", b"feat", b"cmap"];
+const SUBSTITUTION: &[&[u8; 4]] = &[b"morx", b"morx", b"morx", b"feat", b"ltag", b"cmap"];
 const POSITIONING: &[&[u8; 4]] = &[b"kerx", b"kerx", b"kern", b"ankr", b"trak", b"hmtx"];
 
 #[test]

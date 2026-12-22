@@ -2,7 +2,7 @@
 //! `kern` の狭い形（行はバイト、次の状態は行の位置）の 2 つがあり、違いはここで吸収する。
 
 use super::lookup::Lookup;
-use super::{DELETED, DONT_ADVANCE};
+use super::{DELETED, DONT_ADVANCE, SET_MARK};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
@@ -13,6 +13,9 @@ use crate::text::steps::Steps;
 const END: u16 = 0;
 const OUTSIDE: u16 = 1;
 const GONE: u16 = 2;
+
+/// 並びがこの数の字形以上なら、もう置き換わった字形も、動き出す字形とみなす（[`any_start`]）。
+pub(super) const MANY: usize = 4;
 
 /// 字形のクラスの引き方。
 #[derive(Debug, Clone, Copy)]
@@ -85,10 +88,10 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// 字形のクラス。表が言う行の幅を超えるクラスは、表にない字形と同じ。
-    fn class(&self, g: GlyphId) -> usize {
+    /// 表に載っている字形のクラス。表が言う行の幅を超えるクラスは、表にない字形と同じ。
+    fn listed(&self, g: GlyphId) -> Option<usize> {
         if g == DELETED {
-            return GONE.into();
+            return Some(GONE.into());
         }
         let class = match self.classes {
             Classes::Wide(l) => l.u16(g).map(usize::from),
@@ -96,7 +99,19 @@ impl<'a> Machine<'a> {
                 g.0.checked_sub(first).and_then(|k| classes.get(usize::from(k))).map(|&c| c.into())
             }
         };
-        class.filter(|&c| c < self.width).unwrap_or(OUTSIDE.into())
+        class.filter(|&c| c < self.width)
+    }
+
+    fn class(&self, g: GlyphId) -> usize {
+        self.listed(g).unwrap_or(OUTSIDE.into())
+    }
+
+    /// 始まりの状態から何かを始められる字形か：クラスの表に載っていて（クラス 1 と書いてあってもよい）、始まりの行の遷移が、始まりの
+    /// ほかの状態へ進むか、印を付けるか、動きを持つ。
+    fn can_start(&self, g: GlyphId, a: &dyn Act) -> bool {
+        self.listed(g)
+            .and_then(|c| self.transition(0, c))
+            .is_some_and(|e| e.next != Some(0) || e.flags & SET_MARK != 0 || a.moves(&e))
     }
 
     fn transition(&self, state: usize, class: usize) -> Option<Entry<'a>> {
@@ -124,6 +139,12 @@ fn entries(d: &[u8], more: usize) -> Records<'_> {
 pub(super) trait Act {
     /// 今の字形（終わりなら `None`）
     fn glyph(&self, at: usize) -> Option<GlyphId>;
+    /// 前の副表が置き換えて、並びから消えた字形の `k` 番目（`morx` だけ）
+    fn replaced(&self, _k: usize) -> Option<GlyphId> {
+        None
+    }
+    /// 遷移が、副表の種類ごとの動きを持つか
+    fn moves(&self, e: &Entry<'_>) -> bool;
     /// 遷移の動き。終わりの遷移では `end` が真（`at` は字形の数）。歩数を使い切ったら偽
     fn act(
         &mut self,
@@ -135,7 +156,37 @@ pub(super) trait Act {
     ) -> Result<bool, Error>;
 }
 
-/// 初めの字形から終わりまで動かす。1 つの遷移が 1 歩と、クラスの表を探す分（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりの
+/// 並びに、始まりの状態から何かを始められる字形があるか。見る字形 1 つが、遷移 1 つと同じ歩数。歩数を使い切ったら `None`。
+///
+/// 1 つもなければ、HarfBuzz（Chrome）は副表ごと飛ばす。仕様と CoreText は飛ばさないので、「表にない字形」のクラスで動き出す副表では
+/// 結果が変わる：Ayuthaya などのタイ文字の書体で、声調の記号の形が、同じ区切りのほかの字で変わる。並びが 4 字形以上のときは、`morx` の
+/// 初めから現れた字形の全部（もう置き換わったものも）で見る。
+fn any_start(m: &Machine<'_>, a: &dyn Act, steps: &mut Steps, budget: &Budget<'_>) -> Result<Option<bool>, Error> {
+    let each = m.each();
+    let mut len = 0usize;
+    while let Some(g) = a.glyph(len) {
+        if !steps.take(budget, each)? {
+            return Ok(None);
+        }
+        if m.can_start(g, a) {
+            return Ok(Some(true));
+        }
+        len = len.saturating_add(1);
+    }
+    let mut k = 0usize;
+    while let Some(g) = a.replaced(k).filter(|_| len >= MANY) {
+        if !steps.take(budget, each)? {
+            return Ok(None);
+        }
+        if m.can_start(g, a) {
+            return Ok(Some(true));
+        }
+        k = k.saturating_add(1);
+    }
+    Ok(Some(false))
+}
+
+/// 初めの字形から終わりまで動かす（動き出す字形がなければ、何もしない：[`any_start`]）。1 つの遷移が 1 歩と、クラスの表を探す分（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりの
 /// クラスで 1 度だけ動く。行か遷移が表の外なら、そこで終わる。歩数を使い切ったら偽。
 pub(super) fn run_machine(
     m: &Machine<'_>,
@@ -143,6 +194,11 @@ pub(super) fn run_machine(
     steps: &mut Steps,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
+    match any_start(m, a, steps, budget)? {
+        None => return Ok(false),
+        Some(false) => return Ok(true),
+        Some(true) => {}
+    }
     let (mut state, mut at) = (0usize, 0usize);
     let each = m.each();
     loop {

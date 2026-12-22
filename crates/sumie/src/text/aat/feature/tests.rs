@@ -7,7 +7,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, morx};
+use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, ltag, morx};
 
 use super::{NAMES, wanted};
 use crate::fuzzing::AatInput;
@@ -20,12 +20,23 @@ fn names_are_sorted() {
 
 /// 旗 k が立つと、k 番目の字（字形 k+1）が字形 k+11 になる書体で、立った旗の番号を並べる。
 fn flags(default: u32, rows: &[(u16, u16, u32, u32)], kinds: &[(u16, u16)], features: &[(&[u8; 4], u32)]) -> String {
+    flags_in(default, rows, kinds, features, "", None)
+}
+
+fn flags_in(
+    default: u32,
+    rows: &[(u16, u16, u32, u32)],
+    kinds: &[(u16, u16)],
+    features: &[(&[u8; 4], u32)],
+    lang: &str,
+    ltag: Option<&[u8]>,
+) -> String {
     let subtables = (0..8u16).map(|k| (4, 1 << k, lookup(6, &[(k + 1, u32::from(k) + 11)], 2, ALL))).collect();
     let feat = feat(&kinds.iter().map(|k| (k.0, k.1, vec![0, 1])).collect::<Vec<_>>());
     let morx = morx(&[Chain { default, features: rows.to_vec(), subtables }]);
     let font = letters(ALL).table(b"feat", feat).table(b"morx", morx).build();
     let features: Vec<([u8; 4], u32)> = features.iter().map(|f| (*f.0, f.1)).collect();
-    let input = AatInput { text: "ABCDEFGH", features: &features, point_size: None };
+    let input = AatInput { text: "ABCDEFGH", features: &features, lang, ltag, ..AatInput::default() };
     let (_, glyphs) = shape(font, &input);
     glyphs.iter().enumerate().filter(|g| g.1.glyph > 10).map(|g| g.0.to_string()).collect()
 }
@@ -96,4 +107,43 @@ fn values_and_unknown_names() {
     let mut two = table.clone();
     two[1] = 2;
     assert_eq!(wanted(&b, &ask, Some(&two)).unwrap().len(), 0);
+}
+
+/// 種類 39 の行（鎖の旗の番号, 設定）のうち、書体の `ltag` の札が文の言語に当たるものを並べる。
+fn spoken(tags: &[&str], version: u32, lang: &str) -> String {
+    let rows = (0..8u16).map(|k| (39, k, 1 << k, KEEP)).collect::<Vec<_>>();
+    flags_in(0, &rows, &[], &[], lang, Some(&ltag(version, tags)))
+}
+
+/// 言語の行：設定は `ltag` の札の番号（1 から）で、文の言語が札と同じか、札に続きを足したものなら効く。当たる札の全部が効く。
+#[test]
+fn rows_for_a_language() {
+    let of = |lang| spoken(&["sr", "sr-Latn", "zh-Hant", "sr"], 1, lang);
+    assert_eq!(["sr", "SR", "sr-RS", "sr_RS", "sr-latn-RS"].map(of), ["14", "14", "14", "14", "124"]);
+    assert_eq!(["zh-Hant", "zh-hant-TW"].map(of), ["3", "3"]);
+    assert_eq!(["zh", "zh-Hans", "srb", "s", "en", ""].map(of), [""; 6]);
+    assert_eq!(["sr-RS", "sr"].map(|l| spoken(&["SR_rs", ""], 1, l)), ["1", ""]);
+    // 版 0 の表は読まない
+    assert_eq!([0, 1, 2].map(|v| spoken(&["sr"], v, "sr")), ["", "1", "1"]);
+}
+
+/// 言語の行も、`feat` に種類がなくても、ファイルの順に当てる。
+#[test]
+fn language_rows_apply_in_file_order() {
+    let tags = ltag(1, &["sr"]);
+    let of = |default, rows: &[_], asked: &[_], lang| flags_in(default, rows, &[(1, 0)], asked, lang, Some(&tags));
+    assert_eq!(["sr", "en"].map(|l| of(2, &[(39, 1, 1, !2)], &[], l)), ["0", "1"]);
+    let (off, lang) = ((1, 3, 1, KEEP), (39, 1, 2, !1));
+    assert_eq!(["sr", "en"].map(|l| of(0, &[off, lang], &[(b"liga", 0)], l)), ["1", "0"]);
+    assert_eq!(["sr", "en"].map(|l| of(0, &[lang, off], &[(b"liga", 0)], l)), ["01", "0"]);
+}
+
+/// 途中で切れた `ltag` でも落ちない。
+#[test]
+fn broken_language_tables() {
+    let whole = ltag(1, &["sr", "de"]);
+    for n in 0..whole.len() {
+        let got = flags_in(0, &[(39, 1, 1, KEEP), (39, 2, 2, KEEP)], &[], &[], "de", Some(&whole[..n]));
+        assert!(got.is_empty(), "{n}");
+    }
 }

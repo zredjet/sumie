@@ -4,15 +4,17 @@
 use super::kerx::pair;
 use super::lookup::search_steps;
 use super::state::{Act, Entry, Machine, run_machine};
-use super::{CROSS_STREAM, Order, Placing, VARIATION, VERTICAL, next_subtable};
+use super::{CROSS_STREAM, Order, Placing, SET_MARK, VERTICAL, next_subtable};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, clipped, cut, i16_at, tail, u16_at, u32_at};
 use crate::text::steps::Steps;
 
-/// 遷移の旗：今の字形を積む。下の 14 ビットは値の並びの位置。
-const PUSH: u16 = 0x8000;
+/// 可変の書体の値（組の数は見ない。HarfBuzz と同じ）。
+const VARIATION: u32 = 0x2000_0000;
+
+/// 遷移の旗の下の 14 ビット：値の並びの位置。
 const VALUES: u16 = 0x3fff;
 
 /// 積み上げの深さ。超えたら、積まずに空にする。
@@ -160,6 +162,10 @@ impl Act for Shifts<'_, '_, '_, '_> {
         self.p.id(self.order.place(at)?)
     }
 
+    fn moves(&self, e: &Entry<'_>) -> bool {
+        e.flags & VALUES != 0
+    }
+
     fn act(
         &mut self,
         at: usize,
@@ -168,7 +174,7 @@ impl Act for Shifts<'_, '_, '_, '_> {
         steps: &mut Steps,
         budget: &Budget<'_>,
     ) -> Result<bool, Error> {
-        if e.flags & PUSH != 0 {
+        if e.flags & SET_MARK != 0 {
             match self.stack.get_mut(self.len) {
                 Some(slot) => {
                     *slot = at;

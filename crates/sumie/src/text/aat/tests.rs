@@ -15,13 +15,16 @@ use sumie_testkit::font_gen::aat::{
 };
 use sumie_testkit::font_gen::{FontBuilder, stat};
 
-use super::{Links, NONE, PREVIOUS, work};
+use super::{DELETED, Links, NONE, PREVIOUS, finish, work};
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::cost;
 use crate::error::Stage;
+use crate::font::GlyphId;
 use crate::fuzzing::{AatInput, AatOutcome, Check, ShapedGlyph, aat_shape};
-use crate::text::buffer::GlyphPos;
+use crate::mem::MVec;
+use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos};
+use crate::text::steps::STEPS_PER_CHAR;
 use crate::{FontKey, FontLimits, FontSet, FontSource};
 
 pub(super) const N: u16 = 0xffff;
@@ -132,6 +135,135 @@ fn clusters_of_deleted_glyphs_are_kept() {
     assert_eq!(line(gone(&[(1, 0xffff)]), "ABCD"), "2=0@0,0 3=2@520,0 4=3@1050,0");
     assert_eq!(line(gone(&[(1, 0xffff), (2, 0xffff)]), "ABCD"), "3=0@0,0 4=3@530,0");
     assert_eq!(line(gone(&[(1, 0xffff), (2, 0xffff)]), "AB"), "");
+    assert_eq!(line(gone(&[(2, 0xffff)]), "ABABA"), "1=0@0,0 1=2@510,0 1=4@1020,0");
+}
+
+/// 文の全体を 1 つのまとまりにしてから、その一部を消す書体（B で始め、D で終わる）。
+fn one_cluster() -> FontBuilder {
+    let row = |c: &[u16]| c.to_vec();
+    let m = Machine {
+        classes: 6,
+        glyphs: vec![(2, 4), (4, 5)],
+        form: 6,
+        states: vec![row(&[0, 0, 0, 0, 1, 0]), row(&[0, 0, 0, 0, 1, 0]), row(&[2, 2, 2, 2, 2, 3])],
+        entries: vec![(0, 0, vec![0]), (2, 0x8000, vec![0]), (2, 0, vec![0]), (0, 0xa000, vec![0])],
+    };
+    let whole = ligature(&m, &[0, LAST], &[0; 32], &[1, 1], ALL);
+    let subtables = vec![(2, 1, whole), (4, 1, lookup(6, &[(1, 0xffff)], 2, ALL))];
+    letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }]))
+}
+
+/// 頭で消した字形が多く、まとまりが長くても、片付けの手間は字形の数に比例する。
+#[test]
+fn deleting_the_head_of_a_long_cluster_is_linear() {
+    assert_eq!(line(one_cluster(), "BAACCD"), "3=0@0,0 3=0@530,0");
+    for n in [200usize, 2000, 20000] {
+        let b = budget();
+        let mut buffer = GlyphBuffer::new(&b, usize::MAX);
+        let mut pos: MVec<'_, GlyphPos> = MVec::new(&b);
+        for k in 0..n {
+            let id = if k < n / 2 { DELETED } else { GlyphId(1) };
+            buffer.push(Glyph { cluster: 0, ..Glyph::new(id, k as u32) }).unwrap();
+            pos.push(GlyphPos::default()).unwrap();
+        }
+        let before = b.work();
+        finish(&mut buffer, &mut pos).unwrap();
+        assert_eq!((buffer.glyphs().len(), pos.len()), (n - n / 2, n - n / 2));
+        let each = (b.work() - before) / n as u64;
+        assert!((cost::OP_STEP..=5 * cost::OP_STEP).contains(&each), "{n}：{each}");
+    }
+}
+
+/// GPOS のある書体の使い方：位置を決める前に、空の `pos` で消した字形を取り除く。全部が消えても、残っても、まとまりは同じに移る。
+#[test]
+fn glyphs_can_be_removed_before_positions() {
+    let b = budget();
+    let run = |ids: &[u16]| {
+        let mut buffer = GlyphBuffer::new(&b, usize::MAX);
+        for (k, &id) in ids.iter().enumerate() {
+            buffer.push(Glyph::new(GlyphId(id), k as u32)).unwrap();
+        }
+        finish(&mut buffer, &mut MVec::new(&b)).unwrap();
+        buffer.glyphs().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(&[N, 1, N, 2]), [(1, 0), (2, 3)]);
+    assert_eq!(run(&[1, 2]), [(1, 0), (2, 1)]);
+    assert_eq!((run(&[N, N]), run(&[])), (vec![], vec![]));
+}
+
+/// GDEF に字形のクラスがあれば、対のカーニングが飛ばす記号は、置き換えたあとの字形のクラスで決まる。合字の部品として消えた字形だけは、
+/// 消える前の字形のクラスのまま（合字とその次の字形が隣り合うようになる）。
+#[test]
+fn marks_are_classified_after_the_substitutions() {
+    let pairs = [(1, 3, -100), (1, 4, -50), (2, 3, -60), (20, 3, -200), (21, 3, -70)];
+    let to = |g: u16, v: u32| (4, 1, lookup(6, &[(g, v)], 2, ALL));
+    let run = |morx_table: Vec<u8>, marks: &[u16]| {
+        let classes: Vec<u8> = (0..ALL).map(|g| if marks.contains(&g) { 3 } else { 1 }).collect();
+        let font = letters(ALL).table(b"morx", morx_table).table(b"kerx", kerx(2, &[(0, kerx0(&pairs))]));
+        places(&shape(font.build(), &AatInput { text: "ABC", classes: &classes, ..AatInput::default() }).1)
+    };
+    let chain = |subtables| morx(&[Chain { default: 1, features: vec![], subtables }]);
+    let turned = || chain(vec![to(2, 21)]);
+    assert_eq!(run(turned(), &[2]), "1=0@0,0 21=1@510,0 3=2@1150,0");
+    // B（510 の次）は、記号の字形 21 になって飛ばされ、A と C の対が当たる（字形 21 の送り 710 は、試験の書体のまま）
+    assert_eq!(run(turned(), &[21]), "1=0@0,0 21=1@460,0 3=2@1120,0");
+    // 置き換えで消した字形は、もとが記号でも、間に残る
+    assert_eq!(run(chain(vec![to(2, 0xffff)]), &[2]), "1=0@0,0 3=2@510,0");
+    assert_eq!(run(chain(vec![to(2, 21), to(21, 0xffff)]), &[2, 21]), "1=0@0,0 3=2@510,0");
+    // 合字の部品が記号だったら、合字と次の字形の対が当たる
+    assert_eq!(run(joining(), &[2]), "20=0@0,0 3=2@500,0");
+    assert_eq!(run(joining(), &[21]), "20=0@0,0 3=2@700,0");
+}
+
+/// 副表のない鎖だけを並べた大きな表でも、鎖の数だけ歩数を引き、使い切ったら止まる。
+#[test]
+fn empty_chains_take_steps() {
+    let run = |n: usize| {
+        let chains = (0..n).map(|_| Chain { default: 1, features: vec![], subtables: vec![] }).collect::<Vec<_>>();
+        shape(letters(ALL).table(b"morx", morx(&chains)).build(), &AatInput { text: "A", ..AatInput::default() }).0
+    };
+    assert_eq!((run(3).steps, run(300).steps), (3, 300));
+    let r = run(20_000);
+    assert!(r.stopped && r.steps == 1024 + (1 << 14), "{r:?}");
+}
+
+/// 歩数を使い切り、結び・消去・`trak` を重ねても、歩数の外の手間は 1 字あたりの分（[`cost::AAT_GLYPH`]）に収まる。
+#[test]
+fn work_outside_the_steps_stays_in_its_share() {
+    let stay = Machine {
+        classes: 5,
+        glyphs: (1..23).map(|g| (g, 4)).collect(),
+        form: 0,
+        states: vec![vec![1; 5]; 2],
+        entries: vec![(0, 0, vec![N]), (0, 0xc000, vec![0])],
+    };
+    let hook = Machine {
+        states: vec![vec![0, 0, 1, 0, 1]; 2],
+        entries: vec![(0, 0, vec![N]), (0, 0x8000, vec![0])],
+        ..stay.clone()
+    };
+    let stuck = || (1, kerx1(&stay, &[1, 2, 3, -1], ALL));
+    let linked = (4, kerx4(&hook, &Attach::Places(vec![[1, 2, 3, 4]]), ALL));
+    let crossed = (CROSS_STREAM, kerx0(&[(23, 23, 1)]));
+    let track = Track { sizes: vec![10 << 16, 20 << 16], tracks: vec![(0, vec![100, 100])] };
+    let mut most = 0;
+    for first in [linked, crossed] {
+        let gone = only(4, lookup(6, &[(1, 0xffff)], 2, ALL));
+        let font = letters(ALL).table(b"morx", gone).table(b"kerx", kerx(2, &[first, stuck()]));
+        let font = font.table(b"trak", trak(Some(&track), None)).table(b"STAT", stat()).build();
+        for (n, pattern) in [(1, "B"), (300, "BA"), (300, "B"), (300, "BBBA"), (400, "AB"), (400, "A")] {
+            let text: String = pattern.chars().cycle().take(n).collect();
+            let r = shape(font.clone(), &AatInput { text: &text, ..AatInput::default() }).0;
+            let n = n as u64;
+            let free = r.work - r.steps * cost::SHAPE_STEP;
+            let share = work(n, 0) - work(n - 1, 0) - STEPS_PER_CHAR * cost::SHAPE_STEP;
+            assert_eq!(share, cost::AAT_GLYPH);
+            assert!(r.stopped && free <= n * share + cost::ALLOC_STEP * 64, "{n} {pattern}：{free}");
+            most = most.max(free / n * u64::from(n > 100));
+        }
+    }
+    // 分は、測った最大の 3 倍より大きくない
+    assert!((cost::AAT_GLYPH / 3..=cost::AAT_GLYPH).contains(&most), "{most}");
 }
 
 fn at(x_advance: i32, x_offset: i32, y_offset: i32) -> GlyphPos {
@@ -154,16 +286,16 @@ fn resolved(to: &[u32], pos: &[GlyphPos]) -> Vec<(i32, i32)> {
 fn links_are_followed_without_recursion() {
     let pos = [at(100, 1, 1), at(200, 2, 20), at(300, 3, 300), at(400, 4, 4000)];
     assert_eq!(resolved(&[NONE; 4], &pos), [(1, 1), (2, 20), (3, 300), (4, 4000)]);
-    // 3 → 2 → 1 → 0：相手の始めまで戻り、相手のずれを足す
-    let chain = [(1, 1), (2 + 1 - 100, 21), (3 + 2 + 1 - 300, 321), (4 + 3 + 2 + 1 - 600, 4321)];
+    // 3 → 2 → 1 → 0：相手の始めまで戻り、相手の横のずれを足す（縦は、結んだときに足してある）
+    let chain = [(1, 1), (2 + 1 - 100, 20), (3 + 2 + 1 - 300, 300), (4 + 3 + 2 + 1 - 600, 4000)];
     assert_eq!(resolved(&[NONE, 0, 1, 2], &pos), chain);
     // 0 → 3（後ろの字形）
-    assert_eq!(resolved(&[3, NONE, NONE, NONE], &pos)[0], (1 + 4 + 600, 4001));
+    assert_eq!(resolved(&[3, NONE, NONE, NONE], &pos)[0], (1 + 4 + 600, 1));
     // 前の字形から、行から離れる動きだけを引き継ぐ
     assert_eq!(resolved(&[PREVIOUS; 4], &pos), [(1, 1), (2, 21), (3, 321), (4, 4321)]);
     // 輪は、初めに着いた字形を、まだ動いていないものとみなして始める
-    assert_eq!(resolved(&[1, 0, NONE, NONE], &pos)[..2], [(1 - 97 + 100, 22), (2 + 1 - 100, 21)]);
-    assert_eq!(resolved(&[0, NONE, NONE, 9], &pos), [(1 + 1, 2), (2, 20), (3, 300), (4, 4000)]);
+    assert_eq!(resolved(&[1, 0, NONE, NONE], &pos)[..2], [(1 - 97 + 100, 1), (2 + 1 - 100, 20)]);
+    assert_eq!(resolved(&[0, NONE, NONE, 9], &pos), [(1 + 1, 1), (2, 20), (3, 300), (4, 4000)]);
 }
 
 /// 長い連なりでもスタックを使わず、手間は字形の数に比例する。
@@ -179,9 +311,21 @@ fn long_chains_are_linear() {
     let before = b.work();
     let mut pos = vec![at(1, 0, 1); n];
     links.settle(&mut pos).unwrap();
-    assert_eq!((pos[0].x_offset, pos[0].y_offset), (n as i32 - 1, n as i32));
+    assert_eq!((pos[0].x_offset, pos[0].y_offset), (n as i32 - 1, 1));
     let each = (b.work() - before) / n as u64;
-    assert!(each < 16 * cost::OP_STEP, "{each}");
+    assert!((3 * cost::OP_STEP..16 * cost::OP_STEP).contains(&each), "{each}");
+}
+
+/// 行から離れる動きの初めの副表で、前の結びは外れる。あとの結びは、その字形だけ引き継ぎを切る。
+#[test]
+fn cross_stream_and_attachments() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 4), (2, 5)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0, &[0])]);
+    let hook = || (4, kerx4(&m, &Attach::Places(vec![[100, 200, 7, 9]]), ALL));
+    let cross = || (CROSS_STREAM, kerx0(&[(3, 4, 7)]));
+    let run = |tables: &[(u32, Vec<u8>)]| line(letters(ALL).table(b"kerx", kerx(2, tables)), "ABCDA");
+    assert_eq!(run(&[hook(), cross()]), "1=0@0,0 2=1@603,191 3=2@1030,191 4=3@1560,198 1=4@2100,198");
+    assert_eq!(run(&[cross(), hook()]), "1=0@0,0 2=1@93,191 3=2@1030,191 4=3@1560,198 1=4@2100,198");
 }
 
 /// 行から離れる動きは、そこから後ろの字形に続く。

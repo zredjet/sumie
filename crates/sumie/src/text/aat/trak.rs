@@ -1,22 +1,19 @@
 //! `trak`：大きさに応じて、字の間を詰めるか広げる。値は大きさごとに書いてあり、間は線形に補う。
+//!
+//! 値は端数のまま返し、[`super::super::buffer::GlyphPos`]（整数）には足さない：Chrome も丸めない（SF の 13.25 px は −14.5）。1 つの字に見える
+//! 並び（まとまり）ごとに 1 度、字の間（`letter-spacing`）と同じ所で足す。
 
 use super::lookup::first_where;
-use crate::budget::Budget;
-use crate::cost;
-use crate::error::Error;
 use crate::font::bytes::{Records, i16_at, i32_at, offset16_at, tail, u16_at, u32_at};
-use crate::text::buffer::{Glyph, GlyphPos};
 
 /// 大きさが分からないとき（`font-size` が 0 か、渡されないとき）の大きさ。
 const DEFAULT_SIZE: f64 = 12.0;
 
-/// 横書きの字の間に足す量（書体の単位）。`trak` を使うのは、`STAT` も持つ書体だけ（呼び手が確かめる）。`size` は SVG に書いた
+/// 横書きの字の間に足す量（書体の単位。端数を持つ。有限で、絶対値は 2¹⁵ を超えない）。`trak` を使うのは、`STAT` も持つ書体だけ（呼び手が確かめる）。`size` は SVG に書いた
 /// `font-size`。トラックは 0（ふつう）を使い、なければ、並びの中で 0 をはさむ 2 本の間を補う。
-pub(crate) fn tracking(trak: &[u8], size: Option<f64>) -> i32 {
+pub(crate) fn tracking(trak: &[u8], size: Option<f64>) -> f64 {
     let size = size.filter(|&s| s.is_finite() && s > 0.0).unwrap_or(DEFAULT_SIZE);
-    let v = amount(trak, size).unwrap_or(0.0);
-    // 値は 16 ビットの数の間を補ったものなので、i32 に入る
-    (v + 0.5).floor() as i32
+    amount(trak, size).unwrap_or(0.0)
 }
 
 fn amount(trak: &[u8], size: f64) -> Option<f64> {
@@ -43,27 +40,6 @@ fn between(keys: Records<'_>, x: f64, value: &dyn Fn(usize) -> Option<f64>) -> O
     let Some(before) = k.checked_sub(1).filter(|_| to > x) else { return Some(b) };
     let (from, a) = (key(before)?, value(before)?);
     Some(a + (b - a) * ((x - from) / (to - from)))
-}
-
-/// 字形の送りに `by` を足す。1 つの字に見える並び（字と、それに付く記号など）には 1 度だけ：`inner` の旗のある字形には足さない（並びの
-/// 1 つ目には足す）。
-pub(crate) fn apply(
-    by: i32,
-    inner: u16,
-    glyphs: &[Glyph],
-    pos: &mut [GlyphPos],
-    budget: &Budget<'_>,
-) -> Result<(), Error> {
-    if by == 0 {
-        return Ok(());
-    }
-    for (k, (g, p)) in glyphs.iter().zip(pos).enumerate() {
-        budget.spend(cost::OP_STEP)?;
-        if k == 0 || g.flags & inner == 0 {
-            p.x_advance = p.x_advance.saturating_add(by);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -13,9 +13,9 @@ use sumie_testkit::font_gen::aat::lookup;
 use super::Lookup;
 use crate::font::GlyphId;
 
-const FORMS: [u16; 6] = [0, 2, 4, 6, 8, 10];
+const FORMS: [u16; 5] = [0, 2, 4, 6, 8];
 
-/// どの形も、同じ対応なら同じ値になる。表にない字形は、続きの並びの形（0・8・10）だけ 0 になる。
+/// どの形も、同じ対応なら同じ値になる。表にない字形は、続きの並びの形（0・8）だけ 0 になる。
 #[test]
 fn every_form_gives_the_same_values() {
     let mut rng = ChaCha::from_u64(1);
@@ -33,7 +33,7 @@ fn every_form_gives_the_same_values() {
                     let got = l.u32(GlyphId(g));
                     let inside = match form {
                         0 => g < 60,
-                        8 | 10 => (map[0].0..=map[map.len() - 1].0).contains(&g),
+                        8 => (map[0].0..=map[map.len() - 1].0).contains(&g),
                         _ => want.is_some(),
                     };
                     assert_eq!(
@@ -61,24 +61,15 @@ fn the_sentinel_is_not_a_glyph() {
     }
 }
 
-/// 形 8 の値はいつも 2 バイト（上の試験）。形 10 は、表に書いてある 1・2・4 バイト（ほかの大きさは値なし）。
+/// 形 10 は、どの大きさでも値がない（HarfBuzz・CoreText。システムの書体に例はない）。知らない形も。
 #[test]
-fn trimmed_arrays_with_their_own_width() {
-    let ten = |size: u16, data: &[u8]| {
-        let mut d = vec![0, 10];
-        for v in [size, 5, 2] {
-            d.extend(v.to_be_bytes());
-        }
-        d.extend(data);
-        d
-    };
-    let at = |d: &[u8], g| Lookup::new(d, 2, 20).unwrap().u32(GlyphId(g));
-    assert_eq!([at(&ten(1, &[7, 8]), 5), at(&ten(1, &[7, 8]), 6), at(&ten(1, &[7, 8]), 7)], [Some(7), Some(8), None]);
-    assert_eq!(at(&ten(4, &[0, 1, 0, 2, 0, 0, 0, 9]), 5), Some(0x10002));
-    assert_eq!(Lookup::new(&ten(4, &[0, 1, 0, 2]), 2, 20).unwrap().u16(GlyphId(5)), None);
-    for size in [0, 3, 8] {
-        assert_eq!(at(&ten(size, &[0; 16]), 5), None, "{size}");
+fn the_last_form_has_no_values() {
+    for size in [1, 2, 4] {
+        let d = lookup(10, &[(1, 5), (2, 5)], size, 20);
+        let l = Lookup::new(&d, 2, 20).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|g| l.u32(GlyphId(g))), [None; 4], "{size}");
     }
+    assert!(Lookup::new(&[0, 12, 0, 2, 0, 0], 2, 20).is_none());
 }
 
 /// 表が途中で切れていても、範囲の外を指していても、値がないだけ。

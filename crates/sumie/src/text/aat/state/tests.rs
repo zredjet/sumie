@@ -17,14 +17,24 @@ use crate::text::aat::tests::{ALL, N, budget, machine, only, shape};
 use crate::text::steps::Steps;
 
 /// 何が来たかを書き留めるだけの動き。
+#[derive(Default)]
 struct Trace {
     glyphs: Vec<u16>,
+    replaced: Vec<u16>,
     seen: Vec<(usize, u16, bool)>,
 }
 
 impl Act for Trace {
     fn glyph(&self, at: usize) -> Option<GlyphId> {
         self.glyphs.get(at).map(|&g| GlyphId(g))
+    }
+
+    fn replaced(&self, k: usize) -> Option<GlyphId> {
+        self.replaced.get(k).map(|&g| GlyphId(g))
+    }
+
+    fn moves(&self, e: &Entry<'_>) -> bool {
+        e.flags & 0xff != 0
     }
 
     fn act(&mut self, at: usize, e: &Entry<'_>, end: bool, _: &mut Steps, _: &Budget<'_>) -> Result<bool, Error> {
@@ -35,7 +45,7 @@ impl Act for Trace {
 
 /// 遷移の旗の下の 8 ビットに、その遷移の番号を書いた表を動かす。
 fn trace(d: &[u8], glyphs: &[u16], steps: &mut Steps) -> (bool, Vec<(usize, u16, bool)>) {
-    let mut t = Trace { glyphs: glyphs.to_vec(), seen: Vec::new() };
+    let mut t = Trace { glyphs: glyphs.to_vec(), ..Trace::default() };
     let done = run_machine(&Machine::wide(d, 0, ALL).unwrap(), &mut t, steps, &budget()).unwrap();
     (done, t.seen)
 }
@@ -78,18 +88,19 @@ fn out_of_range_rows_end_the_machine() {
     let (done, seen) = trace(&wide(&m), &[1, 3, 1], &mut Steps::new(3));
     assert!(done);
     assert_eq!(seen, [(0, 0, false), (1, 1, false)]);
-    let m = machine(5, &[(3, 4)], &[&[0, 0, 0, 0, 5000]], &[(0, 0, &[])]);
-    assert_eq!(trace(&wide(&m), &[1, 3, 1], &mut Steps::new(3)).1, [(0, 0, false)]);
+    let m = machine(5, &[(3, 4), (4, 1)], &[&[0, 1, 0, 0, 5000]], &[(0, 0, &[]), (0, 1, &[])]);
+    assert_eq!(trace(&wide(&m), &[4, 3, 1], &mut Steps::new(3)).1, [(0, 1, false)]);
 }
 
 /// 同じ字形に留まり続ける機械は、歩数の持ち分で止まり、組版はそのまま続く（字形は残る）。
 #[test]
 fn a_machine_that_never_moves_is_stopped() {
-    let m = machine(5, &[(3, 4)], &[&[0, 0, 0, 0, 1]], &[(0, 0, &[]), (0, 0x4000, &[])]);
+    let m = machine(5, &[(3, 4)], &[&[0, 0, 0, 0, 1]], &[(0, 0, &[]), (0, 0x4001, &[])]);
     let mut steps = Steps::new(4);
     let (done, seen) = trace(&wide(&m), &[1, 3, 1, 1], &mut steps);
     assert!(!done && steps.exhausted());
-    assert_eq!(seen.len(), 4 * 1024 + (1 << 14));
+    // 動き出す字形を探す 2 歩を除いた全部
+    assert_eq!(seen.len(), 4 * 1024 + (1 << 14) - 2);
 
     let m = machine(5, &[(3, 4)], &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1]], &[(0, 0, &[N, N]), (0, 0x4000, &[N, 0])]);
     let swap = lookup(6, &[(3, 4), (4, 3)], 2, ALL);
@@ -100,6 +111,31 @@ fn a_machine_that_never_moves_is_stopped() {
     assert!(r.stopped);
     assert_eq!(glyphs.len(), 4);
     assert_eq!([glyphs[0].glyph, glyphs[1].glyph, glyphs[3].glyph], [1, 2, 5]);
+}
+
+/// 始まりの状態から何かを始められる字形が並びに 1 つもなければ、副表ごと飛ばす（期待値は HarfBuzz の出力）。4 字形以上なら、もう
+/// 置き換わった字形も数える。
+#[test]
+fn a_machine_starts_only_with_a_glyph_that_can_start() {
+    // 字形 3 がクラス 4、字形 5 がクラス 9（行の幅の外）、字形 6 がクラス 1。クラス 1 は、いつも動く
+    let run = |start: (u16, u16), glyphs: &[u16], replaced: &[u16]| {
+        let entries: [(u16, u16, &[u16]); 3] = [(0, 0, &[]), (0, 1, &[]), (start.0, start.1, &[])];
+        let m = machine(5, &[(3, 4), (5, 9), (6, 1)], &[&[0, 1, 0, 0, 2], &[0, 1, 0, 0, 2]], &entries);
+        let mut t = Trace { glyphs: glyphs.to_vec(), replaced: replaced.to_vec(), ..Trace::default() };
+        let d = wide(&m);
+        assert!(run_machine(&Machine::wide(&d, 0, ALL).unwrap(), &mut t, &mut Steps::new(9), &budget()).unwrap());
+        !t.seen.is_empty()
+    };
+    // 進む・印・動きのどれかがあれば始められる。留まるだけ・何もしない遷移では始められない
+    assert_eq!([(1, 0), (0, 0x8000), (0, 2)].map(|e| run(e, &[1, 3], &[])), [true; 3]);
+    assert_eq!([(0, 0), (0, 0x4000), (0, 0x2000)].map(|e| run(e, &[1, 3], &[])), [false; 3]);
+    // 表にない字形と、行の幅を超えるクラスの字形は、クラス 1 が動いても数えない。クラス 1 と書いてある字形は数える
+    assert_eq!([&[1, 2][..], &[1, 5], &[1, 6]].map(|g| run((0, 0), g, &[])), [false, false, true]);
+    // 置き換わった字形は、4 字形から
+    for (n, want) in [(1, false), (3, false), (4, true), (9, true)] {
+        assert_eq!(run((1, 0), &vec![1; n], &[2, 3]), want, "{n}");
+        assert!(!run((1, 0), &vec![1; n], &[2, 5]), "{n}");
+    }
 }
 
 /// 続きの欄：0xFFFF は「ない」、欄の外も「ない」。

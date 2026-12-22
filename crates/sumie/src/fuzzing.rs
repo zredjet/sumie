@@ -2484,7 +2484,7 @@ pub fn shape_run(
         // K
         ShapeMethod::Aat => {
             let ShapeInput { text, features, point_size, .. } = *input;
-            let input = AatInput { text, features, point_size: point_size.map(f64::from) };
+            let input = AatInput { text, features, point_size: point_size.map(f64::from), ..AatInput::default() };
             let r = aat_shape(fonts, face, &input, &Never, out);
             if r.later {
                 let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
@@ -4714,6 +4714,11 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
 pub struct AatInput<'a> {
     pub text: &'a str,
     pub features: &'a [([u8; 4], u32)],
+    /// 文の言語の札（空なら指定なし）と、書体の `ltag`
+    pub lang: &'a str,
+    pub ltag: Option<&'a [u8]>,
+    /// 書体の GDEF の字形のクラス（字形の番号の順。GDEF に分類の表がなければ空）。3 が記号
+    pub classes: &'a [u8],
     /// `trak` に使う大きさ
     pub point_size: Option<f64>,
 }
@@ -4758,6 +4763,13 @@ pub fn aat_plain(c: char) -> bool {
     let rtl = p.rtl()
         || matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff);
     c == ' ' || !(odd || joined || rtl || decompose_step(c).is_some())
+}
+
+/// 前の字に付く記号（左から右の文字の種類の、見えない字でないもの）か。分解・合成・並べ替えのかからない並びかは、照らす側が
+/// [`unicode_normalize`] で確かめる。
+pub fn aat_mark(c: char) -> bool {
+    let p = crate::unicode::props(c);
+    p.category().is_mark() && !p.ignorable() && !p.rtl() && !matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfb4f)
 }
 
 /// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを左から右に組む（単位 K の照らしと変異の試験の口）。確かめること：字形が増えない・消した
@@ -4814,7 +4826,7 @@ fn run_aat(
 ) -> Result<Check, Error> {
     use crate::font::GlyphId;
     use crate::font::sfnt::Table;
-    use crate::text::aat::{DELETED, Links, Placing, feature, finish, kern, kerx, morx, trak};
+    use crate::text::aat::{DELETED, Links, Placing, classed, feature, finish, kern, kerx, morx, trak};
     use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE};
     use crate::text::steps::{Steps, glyph_limit};
 
@@ -4838,13 +4850,21 @@ fn run_aat(
     if let Some(d) = face.table(Table::Morx) {
         r.shaped = true;
         let wanted = feature::wanted(budget, input.features, face.table(Table::Feat))?;
-        match morx::substitute(d, glyphs, wanted.as_slice(), &mut buffer, &mut steps, budget)? {
+        let asked = feature::Asked { wanted: wanted.as_slice(), lang: input.lang.as_bytes(), ltag: input.ltag };
+        match morx::substitute(d, glyphs, &asked, &mut buffer, &mut steps, budget)? {
             morx::Done::All => {}
             morx::Done::Stopped => r.stopped = true,
             morx::Done::Later => {
                 r.later = true;
                 return Ok(Check::Ok);
             }
+        }
+    }
+    // 対のカーニングが飛ばす記号は、GDEF に分類の表があれば、置き換えたあとの字形で決める
+    for k in 0..if input.classes.is_empty() { 0 } else { buffer.rest() } {
+        if let Some(g) = buffer.ahead_mut(k) {
+            let mark = input.classes.get(usize::from(classed(g).0)) == Some(&3);
+            g.flags = g.flags & !AAT_MARK | if mark { AAT_MARK } else { 0 };
         }
     }
     let line = buffer.glyphs();
@@ -4878,7 +4898,14 @@ fn run_aat(
     let links = placing.links;
     if let (Some(d), Some(_)) = (face.table(Table::Trak), face.table(Table::Stat)) {
         r.shaped = true;
-        trak::apply(trak::tracking(d, input.point_size), AAT_INNER, line, pos.as_mut_slice(), budget)?;
+        // 照らす相手（書体の単位で組ませた hb-shape）は整数に丸め、結びを直す前に、まとまりの 1 つ目の字形の送りに足す
+        let by = (trak::tracking(d, input.point_size) + 0.5).floor() as i32;
+        for (k, (g, p)) in line.iter().zip(pos.as_mut_slice()).enumerate() {
+            budget.spend(cost::OP_STEP)?;
+            if k == 0 || g.flags & AAT_INNER == 0 {
+                p.x_advance = p.x_advance.saturating_add(by);
+            }
+        }
     }
     links.settle(pos.as_mut_slice())?;
     finish(&mut buffer, &mut pos)?;

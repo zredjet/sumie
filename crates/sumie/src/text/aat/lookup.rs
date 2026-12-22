@@ -1,5 +1,5 @@
 //! 字形から値を引く表（Lookup Table）。状態機械のクラス・`morx` の置き換え・`kerx` の行と列・`ankr` の点の位置に使う。形は 0・2・4・
-//! 6・8・10 の 6 つ。
+//! 6・8 の 5 つを読む。形 10 は、HarfBuzz も CoreText も値を当てず、システムの書体に例もないので、値のない表とみなす。
 
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, cut, tail, u16_at, u32_at};
@@ -7,7 +7,7 @@ use crate::font::bytes::{Records, cut, tail, u16_at, u32_at};
 /// 値の並びの読み方。
 #[derive(Debug, Clone, Copy)]
 enum Form<'a> {
-    /// 形 0・8・10：`first` 番の字形から順に並んだ値
+    /// 形 0・8：`first` 番の字形から順に並んだ値
     Array { first: u16, values: Records<'a> },
     /// 形 2・4・6：字形の範囲（形 6 は 1 つの字形）の並び。小さい順
     Ranges { rows: Records<'a>, kind: u16 },
@@ -33,7 +33,7 @@ pub(super) fn search_steps(n: usize) -> u64 {
     u64::from(usize::BITS.saturating_sub(n.leading_zeros()).checked_div(3).unwrap_or(0))
 }
 
-/// 字形から値を引く表。値は 1 つ `size` バイト（形 8 はいつも 2 バイト、形 10 は表に書いてある大きさ）。
+/// 字形から値を引く表。値は 1 つ `size` バイト（形 8 はいつも 2 バイト）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lookup<'a> {
     d: &'a [u8],
@@ -58,10 +58,7 @@ impl<'a> Lookup<'a> {
             }
             // 形 8 の値は、呼び手の言う大きさに依らず 2 バイト（仕様）
             8 => Form::Array { first: u16_at(d, 2)?, values: Records::new(d, 6, u16_at(d, 4)?.into(), 2) },
-            10 => {
-                let size = usize::from(u16_at(d, 2)?);
-                Form::Array { first: u16_at(d, 4)?, values: Records::new(d, 8, u16_at(d, 6)?.into(), size) }
-            }
+            10 => Form::Array { first: 0, values: Records::new(d, 0, 0, size) },
             _ => return None,
         };
         Some(Lookup { d, size, form })
@@ -98,7 +95,7 @@ impl<'a> Lookup<'a> {
         }
     }
 
-    /// 16 ビットの値。形 10 の 1・4 バイトの値も読む（16 ビットに入らなければ `None`）。
+    /// 16 ビットの値（入らなければ `None`）。
     pub(crate) fn u16(&self, g: GlyphId) -> Option<u16> {
         u16::try_from(self.u32(g)?).ok()
     }
@@ -106,7 +103,6 @@ impl<'a> Lookup<'a> {
     pub(crate) fn u32(&self, g: GlyphId) -> Option<u32> {
         let v = self.value(g)?;
         match v.len() {
-            1 => v.first().map(|&b| b.into()),
             2 => u16_at(v, 0).map(u32::from),
             4 => u32_at(v, 0),
             _ => None,

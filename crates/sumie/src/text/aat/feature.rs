@@ -4,7 +4,7 @@
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
-use crate::font::bytes::{Records, u16_at, u32_at};
+use crate::font::bytes::{Records, cut, u16_at, u32_at};
 use crate::mem::{MVec, Plain, lower_bound, stable_sort};
 use crate::text::steps::Steps;
 
@@ -168,6 +168,41 @@ pub(crate) fn wanted<'b>(
     Ok(out)
 }
 
+/// 鎖に求めるもの。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Asked<'a> {
+    /// [`wanted`] の並び
+    pub(crate) wanted: &'a [Wanted],
+    /// 文の言語の札（`lang`。空なら指定なし）
+    pub(crate) lang: &'a [u8],
+    /// 書体の `ltag`
+    pub(crate) ltag: Option<&'a [u8]>,
+}
+
+/// 言語で字形を選ぶ種類。設定は、`ltag` の札の番号（1 から）。
+const LANGUAGE: u16 = 39;
+
+/// `ltag` の `setting` 番目（1 から）の札。
+fn tag(ltag: &[u8], setting: u16) -> Option<&[u8]> {
+    if u32_at(ltag, 0)? == 0 {
+        return None;
+    }
+    let count = usize::try_from(u32_at(ltag, 8)?).unwrap_or(usize::MAX);
+    let row = Records::new(ltag, 12, count, 4).get(usize::from(setting).checked_sub(1)?)?;
+    cut(ltag, u16_at(row, 0)?.into(), u16_at(row, 2)?.into())
+}
+
+/// 文の言語が、書体の札と同じか、それに `-` で続きを足したものか（ASCII の大文字と小文字、`_` と `-` は区別しない）。
+fn speaks(lang: &[u8], tag: &[u8]) -> bool {
+    let plain = |b: &u8| match *b {
+        b'_' => b'-',
+        b if b.is_ascii_uppercase() => b | 0x20,
+        b => b,
+    };
+    let Some((head, rest)) = lang.split_at_checked(tag.len()) else { return false };
+    !tag.is_empty() && rest.first().is_none_or(|b| plain(b) == b'-') && head.iter().map(plain).eq(tag.iter().map(plain))
+}
+
 /// 求めた設定に、鎖の行の（種類, 設定）があるか（1 つしか選べない種類の組は 0 なので、2 か所を見る）。
 fn asked(wanted: &[Wanted], kind: u16, setting: u16) -> bool {
     [0, setting & !1].into_iter().any(|group| {
@@ -177,17 +212,20 @@ fn asked(wanted: &[Wanted], kind: u16, setting: u16) -> bool {
     })
 }
 
-/// 鎖の旗：既定の旗から始め、求めた設定の行ごとに、行の順に、残す旗と足す旗を当てる。1 行が 1 歩と、求めた設定を探す分。
-/// 歩数を使い切ったら `None`。
+/// 鎖の旗：既定の旗から始め、求めた設定と、文の言語に当たる行ごとに、行の順に、残す旗と足す旗を当てる。1 行が 1 歩と、求めた設定を
+/// 探す分。言語の行は、`feat` に種類がなくても効き（HarfBuzz・harfrust）、札を比べる 8 バイトごとに 1 歩を足す。歩数を使い切ったら
+/// `None`。
 pub(super) fn chain_flags(
     default: u32,
     rows: Records<'_>,
-    wanted: &[Wanted],
+    of: &Asked<'_>,
     steps: &mut Steps,
     budget: &Budget<'_>,
 ) -> Result<Option<u32>, Error> {
     let mut flags = default;
-    if wanted.is_empty() {
+    let wanted = of.wanted;
+    let ltag = of.ltag.filter(|_| !of.lang.is_empty());
+    if wanted.is_empty() && ltag.is_none() {
         return Ok(Some(flags));
     }
     let each = search_steps(wanted.len()).saturating_mul(2).saturating_add(1);
@@ -202,7 +240,12 @@ pub(super) fn chain_flags(
             break;
         };
         let old = (kind, setting) == (LETTER_CASE, OLD_SMALL_CAPS) && asked(wanted, LOWER_CASE, SMALL_CAPS);
-        if old || asked(wanted, kind, setting) {
+        // 文の言語より長い札は、当たらない
+        let name = ltag.filter(|_| kind == LANGUAGE).and_then(|d| tag(d, setting)).filter(|t| t.len() <= of.lang.len());
+        if !steps.take(budget, name.map_or(0, |t| (t.len() >> 3) as u64))? {
+            return Ok(None);
+        }
+        if old || asked(wanted, kind, setting) || name.is_some_and(|t| speaks(of.lang, t)) {
             flags = flags & disable | enable;
         }
     }

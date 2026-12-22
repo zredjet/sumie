@@ -1,4 +1,4 @@
-//! 期待値は HarfBuzz 15.2.0 の出力（harfrust は、ちょうど半分の負の値だけ、0 から遠い側に丸める）。
+//! 期待値は HarfBuzz 15.2.0 の出力。書体の単位で組ませると整数に丸まるので、照らすときだけ、同じ丸め（半分は大きい側へ）をかける。
 #![allow(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
@@ -15,8 +15,12 @@ fn sizes(v: &[i32]) -> Vec<i32> {
     v.iter().map(|x| x << 16).collect()
 }
 
+fn rounded(trak: &[u8], size: Option<f64>) -> i32 {
+    (tracking(trak, size) + 0.5).floor() as i32
+}
+
 fn at(t: &Track, size: f64) -> i32 {
-    tracking(&trak(Some(t), None), Some(size))
+    rounded(&trak(Some(t), None), Some(size))
 }
 
 /// 大きさの間は線形に補い、外は端の値。大きさがなければ 12。
@@ -43,13 +47,21 @@ fn sizes_are_interpolated() {
     for (size, v) in want {
         assert_eq!(at(&t, size), v, "{size}");
     }
-    assert_eq!(tracking(&trak(Some(&t), None), None), 90);
+    assert_eq!(rounded(&trak(Some(&t), None), None), 90);
     for size in [f64::NAN, f64::INFINITY, -5.0] {
         assert_eq!(at(&t, size), 90);
     }
 }
 
-/// 半分は大きい側へ丸める。
+/// 端数は残す（Chrome は、SF の 13.25 px の −14.5 を丸めない）。
+#[test]
+fn fractions_stay() {
+    let t = Track { sizes: sizes(&[13, 14]), tracks: vec![(0, vec![-12, -22])] };
+    let v = |size| tracking(&trak(Some(&t), None), Some(size));
+    assert_eq!([v(13.0), v(13.25), v(13.5), v(14.0)], [-12.0, -14.5, -17.0, -22.0]);
+}
+
+/// 照らすときの丸め：半分は大きい側へ。
 #[test]
 fn halves_round_up() {
     for (to, want) in [(3, [0, 1, 1, 1, 2, 2, 2, 2, 3]), (-3, [0, -1, -1, -1, -1, -2, -2, -2, -3])] {
@@ -78,16 +90,16 @@ fn the_normal_track() {
 #[test]
 fn missing_and_broken_tables() {
     let t = Track { sizes: sizes(&[10, 20]), tracks: vec![(0, vec![100, 100])] };
-    assert_eq!(tracking(&trak(None, Some(&t)), Some(12.0)), 0);
+    assert_eq!(rounded(&trak(None, Some(&t)), Some(12.0)), 0);
     let whole = trak(Some(&t), None);
     let mut old = whole.clone();
     old[1] = 2;
-    assert_eq!(tracking(&old, Some(12.0)), 0);
+    assert_eq!(rounded(&old, Some(12.0)), 0);
     for n in 0..whole.len() {
-        let v = tracking(&whole[..n], Some(12.0));
+        let v = rounded(&whole[..n], Some(12.0));
         assert!((0..=100).contains(&v), "{n}：{v}");
     }
-    assert_eq!(tracking(&trak(Some(&Track { sizes: vec![], tracks: vec![(0, vec![])] }), None), Some(12.0)), 0);
+    assert_eq!(rounded(&trak(Some(&Track { sizes: vec![], tracks: vec![(0, vec![])] }), None), Some(12.0)), 0);
 }
 
 /// 値の端の表でも、あふれない。

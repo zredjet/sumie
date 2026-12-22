@@ -6,7 +6,7 @@
 use super::ankr::Anchors;
 use super::lookup::{Lookup, first_where, search_steps};
 use super::state::{Act, Entry, Machine, index, run_machine};
-use super::{CROSS_STREAM, NONE, Order, Placing, VARIATION, VERTICAL, next_subtable};
+use super::{CROSS_STREAM, NONE, Order, Placing, SET_MARK, VERTICAL, next_subtable};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
@@ -16,9 +16,6 @@ use crate::text::steps::Steps;
 /// 終わりの字形から当てる。対の形（0・2・6）では、この旗のある副表を HarfBuzz（Chrome）は使わない（例は Arial Hebrew の、ヘブライ
 /// 文字の記号どうしの対だけ）。
 const BACKWARDS: u32 = 0x1000_0000;
-
-/// 遷移の旗：形 1 なら「今の字形を積む」、形 4 なら「今の字形を印にする」。
-const PUSH: u16 = 0x8000;
 
 /// 形 1 の、覚えておく積んだ字形の数。
 const DEPTH: usize = 8;
@@ -42,8 +39,9 @@ pub(crate) fn apply_kerx(
         }
         let Some(s) = next_subtable(&mut rest, 12) else { break };
         let (coverage, tuples) = (u32_at(s, 4).unwrap_or(0), u32_at(s, 8).unwrap_or(0));
-        // 縦だけの副表（例：ヒラギノ角ゴシック W8）と、可変の書体の値は、横書きの左から右では使わない（HarfBuzz と同じ）
-        if coverage & (VERTICAL | VARIATION) == 0 && tuples == 0 && !subtable(s, coverage, anchors, p, steps, budget)? {
+        // 縦だけの副表（例：ヒラギノ角ゴシック W8）と、可変の書体の値（組の数が 0 でない。旗は見ない）は、横書きの左から右では使わない
+        // （HarfBuzz と同じ）
+        if coverage & VERTICAL == 0 && tuples == 0 && !subtable(s, coverage, anchors, p, steps, budget)? {
             return Ok(false);
         }
     }
@@ -79,7 +77,12 @@ fn subtable(
         }
         1 => {
             let (Some(m), Some(values)) = (Machine::wide(body, 2, p.count), part(body, 16)) else { return Ok(true) };
-            run_machine(&m, &mut Shifts { p, order, values, cross, last: [0; DEPTH], top: 0 }, steps, budget)
+            run_machine(
+                &m,
+                &mut Shifts { p, order, values, cross, last: [0; DEPTH], top: 0, pushed: false },
+                steps,
+                budget,
+            )
         }
         2 => {
             let side = |at: usize| part(s, at).and_then(|d| Lookup::new(d, 2, p.count));
@@ -129,11 +132,16 @@ struct Shifts<'p, 'r, 'b, 'a> {
     /// 最後に積んだ 8 つの字形（はじめは全部 1 つ目の字形）と、次に積む所
     last: [usize; DEPTH],
     top: usize,
+    pushed: bool,
 }
 
 impl Act for Shifts<'_, '_, '_, '_> {
     fn glyph(&self, at: usize) -> Option<GlyphId> {
         self.p.id(self.order.place(at)?)
+    }
+
+    fn moves(&self, e: &Entry<'_>) -> bool {
+        index(e, 0).is_some()
     }
 
     fn act(
@@ -144,13 +152,15 @@ impl Act for Shifts<'_, '_, '_, '_> {
         steps: &mut Steps,
         budget: &Budget<'_>,
     ) -> Result<bool, Error> {
-        if e.flags & PUSH != 0 {
+        if e.flags & SET_MARK != 0 {
+            self.pushed = true;
             if let Some(slot) = self.last.get_mut(self.top) {
                 *slot = at;
             }
             self.top = self.top.saturating_add(1).checked_rem(DEPTH).unwrap_or(0);
         }
-        let Some(first) = index(e, 0) else { return Ok(true) };
+        // 1 つも積んでいなければ、何も動かさない（HarfBuzz・CoreText）
+        let Some(first) = index(e, 0).filter(|_| self.pushed) else { return Ok(true) };
         let mut values = tail(self.values, first.saturating_mul(2)).unwrap_or(&[]);
         let mut slot = self.top;
         // −1（0xFFFF）か、表の終わりまで
@@ -205,6 +215,10 @@ impl Act for Attach<'_, '_, '_, '_> {
         self.p.id(self.order.place(at)?)
     }
 
+    fn moves(&self, e: &Entry<'_>) -> bool {
+        index(e, 0).is_some()
+    }
+
     fn act(
         &mut self,
         at: usize,
@@ -224,14 +238,21 @@ impl Act for Attach<'_, '_, '_, '_> {
             && let (Some(a), Some(b)) = (self.p.id(mark), self.p.id(here))
             && let Some([a, b]) = self.points(k, a, b)
         {
+            // 横のずれは、送りが決まってから相手の分を足す（`Links::settle`）。縦のずれには、今の相手のずれを足しておく：相手があとの
+            // 副表で動いても、ついて行かない（HarfBuzz）。自分に結べば、書いたばかりの自分のずれが足される
+            let up = i32::from(a[1]).saturating_sub(b[1].into());
             if let Some(p) = self.p.pos.get_mut(here) {
                 p.x_offset = i32::from(a[0]).saturating_sub(b[0].into());
-                p.y_offset = i32::from(a[1]).saturating_sub(b[1].into());
+                p.y_offset = up;
+            }
+            let base = self.p.pos.get(mark).map_or(0, |p| p.y_offset);
+            if let Some(p) = self.p.pos.get_mut(here) {
+                p.y_offset = up.saturating_add(base);
             }
             let to = if mark == here { None } else { u32::try_from(mark).ok() };
             self.p.links.set(self.p.glyphs.len(), here, to.unwrap_or(NONE))?;
         }
-        if e.flags & PUSH != 0 {
+        if e.flags & SET_MARK != 0 {
             self.mark = here;
         }
         Ok(true)

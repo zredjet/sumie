@@ -103,7 +103,7 @@ fn stateful_backwards_and_at_the_end() {
 fn classes_of_pairs() {
     let (left, right) = ([(1, 1), (2, 0)], [(2, 1), (3, 0)]);
     let rows = [vec![5, 6], vec![7, 8]];
-    for form in [0, 2, 4, 6, 8, 10] {
+    for form in [0, 2, 4, 6, 8] {
         let wide = kerx2(&left, &right, &rows, form, ALL);
         assert_eq!(line(font(&[(2, wide)]), "ABC"), "1=0@0,0 2=1@518,0 3=2@1043,0", "形 {form}");
         for long in [false, true] {
@@ -236,4 +236,52 @@ fn a_stuck_machine_is_stopped() {
     let (r, glyphs) = shape(font, &AatInput { text: "CAB", ..AatInput::default() });
     assert!(r.stopped);
     assert_eq!(glyphs.len(), 3);
+}
+
+/// 可変の書体の値の副表（組の数が 0 でない）は使わない。旗だけでは決めない。
+#[test]
+fn variation_tuples() {
+    let plain = kerx0(&[(1, 2, -50), (2, 3, -31), (3, 4, 7)]);
+    assert_eq!(line(font(&[(0x2000_0000, plain.clone())]), "ABCD"), "1=0@0,0 2=1@460,0 3=2@949,0 4=3@1486,0");
+    let mut tuples = kerx(2, &[(0, plain)]);
+    tuples[8 + 11] = 2;
+    let font = letters(ALL).table(b"kerx", tuples);
+    assert_eq!(line(font, "ABCD"), "1=0@0,0 2=1@510,0 3=2@1030,0 4=3@1560,0");
+}
+
+/// 形 1：1 度も積んでいなければ、値があっても何も動かさない（HarfBuzz・CoreText）。
+#[test]
+fn values_need_a_pushed_glyph() {
+    let run = |flags| {
+        let m = machine(5, &[(2, 4)], &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1]], &[(0, 0, &[N]), (0, flags, &[0])]);
+        stateful(&m, &[30, -1], 0, "ABC")
+    };
+    assert_eq!(run(0), "1=0@0,0 2=1@510,0 3=2@1030,0");
+    assert_eq!(run(0x8000), "1=0@0,0 2=1@540,0 3=2@1060,0");
+}
+
+/// 印にした字形に留まって、同じ字形を結ぶ：横は自分の始めから、縦は 2 度足される（HarfBuzz。harfrust は 1 度）。
+#[test]
+fn a_glyph_attached_to_itself() {
+    let m = machine(
+        5,
+        &[(1, 4)],
+        &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1], &[0, 0, 0, 0, 2]],
+        &[(0, 0, &[N]), (2, 0xc000, &[N]), (0, 0, &[0])],
+    );
+    let places = Attach::Places(vec![[100, 200, 7, 9]]);
+    assert_eq!(attached(&m, &places, 0, "BAB"), "2=0@0,0 1=1@613,382 2=2@1030,0");
+}
+
+/// 結びの縦のずれは、結んだときの相手のずれに足す：相手があとの副表で動いても、ついて行かない。横は、あとで動いた相手に付く。
+#[test]
+fn later_subtables_move_only_the_horizontal_offset() {
+    let hook = |mark: u16, to: u16, y: i16| {
+        let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+        let m = machine(6, &[(mark, 4), (to, 5)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0, &[0])]);
+        (4, kerx4(&m, &Attach::Places(vec![[100, y, 0, 0]]), ALL))
+    };
+    // C を B に結んでから、B を A に結ぶ。逆の順なら、縦も続く
+    assert_eq!(line(font(&[hook(2, 3, 30), hook(1, 2, 50)]), "ABC"), "1=0@0,0 2=1@100,50 3=2@200,30");
+    assert_eq!(line(font(&[hook(1, 2, 50), hook(2, 3, 30)]), "ABC"), "1=0@0,0 2=1@100,50 3=2@200,80");
 }

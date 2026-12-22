@@ -115,3 +115,35 @@ fn no_kerning_keeps_stateful_cross_stream() {
     assert_eq!(off(1, stateful()), still);
     assert_eq!(off(KERN_CROSS_STREAM, pairs()), still);
 }
+
+/// 形 1 は、8 つまでしか積まない。超えて積んだら、積み上げを空にして始め直す。
+#[test]
+fn stateful_values_overflow_the_stack() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 4), (2, 5)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0, &[0])]);
+    let values: Vec<i16> = (1..=12).map(|k| if k == 12 { 121 } else { k * 10 }).collect();
+    let last = |n: usize| {
+        let all = line(font(&[(1, kern1(&m, &values))]), &("A".repeat(n) + "B"));
+        all.split(' ').skip(n - 1).map(str::to_owned).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(last(7), "1=6@3340,0 2=7@3850,0");
+    assert_eq!(last(8), "1=7@3930,0 2=8@4440,0");
+    assert_eq!(last(9), "1=8@4080,0 2=9@4590,0");
+    // 9 つ目で空になり、10 個目だけが積んである
+    assert_eq!(last(10), "1=9@4600,0 2=10@5110,0");
+}
+
+/// 形 2：左の表の値が、値の並びより前を指す行は、動かさない。
+#[test]
+fn rows_before_the_values() {
+    let two = kern2(&[(1, 1), (2, 0)], &[(2, 1), (3, 0)], &[vec![5, 6], vec![7, 8]]);
+    // 左の表（副表の頭の 8 バイトから数えた位置）の、A の値を書き換える
+    let left = usize::from(u16::from_be_bytes([two[2], two[3]])) - 8;
+    let first = usize::from(u16::from_be_bytes([two[left], two[left + 1]]));
+    let at = left + 4 + 2 * (1 - first);
+    for row in [0u8, 2, 8, 14] {
+        let mut table = two.clone();
+        table[at..at + 2].copy_from_slice(&[0, row]);
+        assert_eq!(line(font(&[(2, table)]), "ABC"), "1=0@0,0 2=1@510,0 3=2@1035,0", "{row}");
+    }
+}
