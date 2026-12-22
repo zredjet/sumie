@@ -81,7 +81,8 @@ pub struct RenderEstimate {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrawItem {
-    /// 辺の範囲（始めと数）
+    /// 塗り（[`ITEM_PAINT`]）と clip の節（[`ITEM_CLIP_PAINT`]）は辺の範囲（始めと数）。ほかの種類は辺を持たず、mask・filter・
+    /// プリミティブの番号や層の数（種類の説明）。辺の数は [`DrawItem::edge_count`] で読む
     pub(crate) edges: [u32; 2],
     /// 画素の外接矩形（要る範囲の中。x0・y0・x1・y1）
     pub(crate) bbox: [i64; 4],
@@ -214,6 +215,12 @@ impl DrawItem {
 
     pub(crate) fn fill_rule(&self) -> FillRule {
         if self.rule == 1 { FillRule::EvenOdd } else { FillRule::NonZero }
+    }
+
+    /// 項目の辺の数。辺を持つのは塗りと clip の節だけ：ほかの種類の `edges[1]` は番号か層の数なので 0（領域が空になった
+    /// feImage の番号は `u32::MAX` で、辺の数とみると約 16 GiB の行の置き場を頼み、見積もりが通ったのに計画が断る）。
+    pub(crate) fn edge_count(&self) -> u32 {
+        if matches!(self.kind, ITEM_PAINT | ITEM_CLIP_PAINT) { self.edges[1] } else { 0 }
     }
 
     /// 細い線の項目か（ADR-183）。

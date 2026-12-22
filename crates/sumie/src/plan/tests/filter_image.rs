@@ -549,6 +549,116 @@ fn feimage_documents_pass_the_render_checks() {
     }
 }
 
+/// pattern のタイルの中の feImage：タイルの行の置き場は、中身の項目の辺の数だけで取る（層の項目の `edges[1]` はプリミティブの
+/// 番号か残した層の数で、辺の数ではない。領域が空になった feImage の番号は `u32::MAX`）。見積もりが通れば計画も通る
+/// （D2。E2e の 2 回目のレビューの S4）。
+fn tile_docs() -> Vec<(&'static str, String)> {
+    let doc = |defs: &str, body: &str| {
+        doc120(&format!(
+            "<defs><rect id=\"t\" width=\"5\" height=\"5\" fill=\"red\"/>{defs}<pattern id=\"pt\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">{body}</pattern></defs>\
+             <rect width=\"50\" height=\"30\" fill=\"url(#pt)\"/><rect x=\"60\" y=\"40\" width=\"30\" height=\"20\" fill=\"#06c\"/>"
+        ))
+    };
+    let fe = "<filter id=\"f\"><feImage href=\"#t\"/></filter>";
+    let long = |n: usize| {
+        format!(
+            "<filter id=\"f\">{}<feImage href=\"#t\"/></filter>",
+            "<feFlood flood-color=\"#0a0\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/>".repeat(n)
+        )
+    };
+    let far = "<rect x=\"5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>";
+    let near = "<rect x=\"4\" y=\"4\" width=\"9\" height=\"9\" filter=\"url(#f)\"/>";
+    vec![
+        // filter の領域が ±2²² 画素の外で空になる（右・左・下・回した枠）
+        ("far-x", doc(fe, far)),
+        ("far-left", doc(fe, "<rect x=\"-5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        ("far-y", doc(fe, "<rect y=\"5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        (
+            "far-rotated",
+            doc(fe, "<g transform=\"rotate(30)\"><rect x=\"9e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/></g>"),
+        ),
+        // 空の領域のものと、辺を持つ塗り・見える feImage が同じタイルに並ぶ
+        ("far-and-near", doc(fe, &format!("<circle cx=\"10\" cy=\"10\" r=\"6\" fill=\"#fc0\"/>{far}{near}"))),
+        // 入れ子の型紙と marker の中・clip-path と mask の中
+        (
+            "far-nested",
+            doc(
+                &format!(
+                    "{fe}<pattern id=\"in\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\">{far}</pattern>"
+                ),
+                "<rect width=\"15\" height=\"15\" fill=\"url(#in)\"/>",
+            ),
+        ),
+        (
+            "far-marker",
+            doc(
+                &format!(
+                    "{fe}<marker id=\"mk\" markerWidth=\"9\" markerHeight=\"9\" overflow=\"visible\">{far}</marker>"
+                ),
+                "<path d=\"M2 2 L12 12\" stroke=\"#333\" marker-end=\"url(#mk)\"/>",
+            ),
+        ),
+        (
+            "far-clip-mask",
+            doc(
+                &format!(
+                    "{fe}<clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath><mask id=\"m\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/>{far}</mask>"
+                ),
+                &format!(
+                    "<g clip-path=\"url(#c)\" mask=\"url(#m)\"><rect width=\"12\" height=\"12\" fill=\"#c0c\"/>{far}</g>"
+                ),
+            ),
+        ),
+        // 領域は空でなく、番号（後ろのプリミティブ）か残した層の数が、塗りの辺の数より大きい
+        ("late", doc(&long(200), near)),
+        ("layers", doc(&format!("<filter id=\"f\">{}</filter>", "<feImage href=\"#t\"/>".repeat(40)), near)),
+    ]
+}
+
+#[test]
+fn feimage_in_tiles_takes_rows_for_edges_only() {
+    let mut bad = Vec::new();
+    for (name, src) in tile_docs() {
+        for head in [[0u8, 0, 0, 0], [8, 0, 0, 0], [1, 37, 41, 0x35], [5, 9, 99, 0x77]] {
+            let mut data = head.to_vec();
+            data.extend_from_slice(src.as_bytes());
+            let out = crate::fuzzing::render_ops_limited(
+                &data,
+                &crate::fuzzing::fuzz_resources(),
+                &crate::limits::Limits::DEFAULT,
+                &crate::limits::RenderLimits::DEFAULT,
+            );
+            if out.check != crate::fuzzing::Check::Ok || !out.drew {
+                bad.push(format!("{name} {head:?} {:?} drew={}", out.check, out.drew));
+            }
+        }
+    }
+    // タイルの行の置き場の辺の数 ≤ 見積もりの辺の数（番号や層の数がまじると、置き場の余裕に隠れて上の確かめを通りうる）
+    for (name, src) in tile_docs() {
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let (_, _, tot) = t.estimate_with(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never).unwrap();
+        let plan = match t.plan(&RenderOptions::DEFAULT, &Never) {
+            Ok(p) => p,
+            Err(e) => {
+                bad.push(format!("{name}：見積もりが通ったのに計画が {e:?}"));
+                continue;
+            }
+        };
+        let budget = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
+        assert!(!plan.tiles.as_slice().is_empty(), "{name}");
+        for tile in plan.tiles.as_slice() {
+            let at = tile.items[0] as usize;
+            let items = &plan.items.as_slice()[at..at + tile.items[1] as usize];
+            let n = crate::render::max_item_edges(items, &budget).unwrap();
+            if n > tot.max_item_edges {
+                bad.push(format!("{name}：行の置き場の辺 {n} > 見積もり {}", tot.max_item_edges));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// 範囲の見積もり自身の払い（見積もりの段の手間）は、feImage の文書でも見積もりが `estimate_work` と比べる上限（`region_self`）の
 /// 内（参照先の層の節をたどる分と、層を filter の終わりまで残す置き場の分も。E1c の 2 回目のレビューの軽微）。
 #[test]

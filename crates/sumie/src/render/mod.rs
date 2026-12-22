@@ -411,7 +411,7 @@ impl View<'_> {
     /// 項目の辺。
     pub(crate) fn edges_of(&self, it: &crate::plan::DrawItem) -> &[crate::raster::Edge] {
         let start = it.edges[0] as usize;
-        self.edges.get(start..start.saturating_add(it.edges[1] as usize)).unwrap_or(&[])
+        self.edges.get(start..start.saturating_add(it.edge_count() as usize)).unwrap_or(&[])
     }
 
     /// 項目の辺のうち、画素の行の範囲 `b` にかかりうるもの（[`Plan::region_edges`] と同じ）。
@@ -599,7 +599,7 @@ impl View<'_> {
                     .saturating_add((edges.len() as u64).saturating_mul(crate::raster::hair::HAIR_SEGMENT))
                     .saturating_add(steps.saturating_mul(crate::raster::hair::HAIR_STEP))
                     .saturating_add(steps.saturating_mul(2).saturating_mul(per))
-                    .saturating_add(crate::plan::region_search(u64::from(it.edges[1])));
+                    .saturating_add(crate::plan::region_search(u64::from(it.edge_count())));
                 continue;
             }
             // 据えた clip の下の塗りは画素ごとに被覆を掛ける（ADR-131）
@@ -649,7 +649,7 @@ impl View<'_> {
                 .saturating_add(crossings.saturating_mul(cost::SUB_CROSS_WORK))
                 .saturating_add(cells.saturating_mul(cost::RASTER_CELL))
                 .saturating_add(cost::raster_spans(cells, b.height(), b.width()))
-                .saturating_add(crate::plan::region_search(u64::from(it.edges[1])));
+                .saturating_add(crate::plan::region_search(u64::from(it.edge_count())));
         }
         drop((fx, parked));
         let (frame, peak_bytes) =
@@ -1376,6 +1376,16 @@ fn budget_of<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
+/// 項目 `items` の辺の数の最大（[`crate::plan::DrawItem::edge_count`]。項目ごとに 1 歩払う）。
+pub(crate) fn max_item_edges(items: &[crate::plan::DrawItem], b: &Budget<'_>) -> Result<u64, Error> {
+    let mut max = 0u64;
+    for it in items {
+        b.spend(cost::OP_STEP)?;
+        max = max.max(u64::from(it.edge_count()));
+    }
+    Ok(max)
+}
+
 /// 計画の pattern のタイルを、描く順（内のタイルが先）に窓の画素の置き場へ描く（窓が格子の端をまたげば 2 × 2 までの切れ端に
 /// 分けて描く。値は窓に依らない：範囲の描画と同じ。計画の段の勘定で払う。C4）。
 pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(), Error> {
@@ -1397,11 +1407,7 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(),
         let range = (t.items[0] as usize)..(t.items[0] as usize).saturating_add(t.items[1] as usize);
         let items = plan.items.as_slice().get(range).unwrap_or(&[]);
         // 行の置き場はタイルの中身の項目の辺の最大で取る（見積もりと同じ）
-        let mut max_edges = 0u64;
-        for it in items {
-            b.spend(cost::OP_STEP)?;
-            max_edges = max_edges.max(u64::from(it.edges[1]));
-        }
+        let max_edges = max_item_edges(items, b)?;
         let view = View {
             items,
             edges: plan.edges.as_slice(),
