@@ -18,7 +18,11 @@ pub(crate) mod lang;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod script;
 pub(crate) mod shaped;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod space;
 pub(crate) mod steps;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod trim;
 
 use crate::mem::Plain;
 
