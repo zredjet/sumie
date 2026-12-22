@@ -6,7 +6,7 @@
 //! - 1 つの TTC の中で、同じ `cmap` を指して字の持ち方が同じ書体は、範囲を 1 度だけ作って共有する
 
 use super::super::FaceNo;
-use super::super::basic::{FaceRecord, NO_FAMILY, Quota, Stop};
+use super::super::basic::{FaceRecord, Quota, Stop};
 use super::super::bytes::{Records, tail, u32_at};
 use super::super::cmap::{CharRange, Cmap, Run};
 use super::super::metrics::Metrics;
@@ -353,8 +353,13 @@ impl Index {
         at.checked_add(n).and_then(|end| self.members.as_slice().get(at..end)).unwrap_or(&[])
     }
 
-    /// 名前が `name` の書体（渡した順。ASCII の大文字と小文字は同じとみなす）。
-    pub(super) fn named(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<&[FaceNo], Error> {
+    /// 組の番号（名前の行の番号）から、その書体の並び。
+    pub(super) fn group(&self, no: u32) -> &[FaceNo] {
+        self.faces_of(usize::try_from(no).ok().and_then(|k| self.names.as_slice().get(k)))
+    }
+
+    /// 名前が `name` の組の番号（ASCII の大文字と小文字は同じとみなす）。
+    pub(super) fn find(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<Option<u32>, Error> {
         let text = self.text.as_slice();
         let names = self.names.as_slice();
         // 比べるのは、短い方の終わりまで
@@ -364,16 +369,19 @@ impl Index {
         };
         let k = lower_bound_try(budget, names, |r| Ok(compare(r)?.is_gt()))?;
         match names.get(k) {
-            Some(r) if compare(r)?.is_eq() => Ok(self.faces_of(Some(r))),
-            _ => Ok(&[]),
+            Some(r) if compare(r)?.is_eq() => Ok(u32::try_from(k).ok()),
+            _ => Ok(None),
         }
+    }
+
+    /// 名前が `name` の書体（渡した順。ASCII の大文字と小文字は同じとみなす）。
+    pub(super) fn named(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<&[FaceNo], Error> {
+        Ok(self.find(budget, kind, name)?.map_or(&[], |no| self.group(no)))
     }
 
     /// 書体と同じ家の書体（自分を含む。渡した順。家の名前がなければ空）。
     pub(super) fn family(&self, r: &FaceRecord) -> &[FaceNo] {
-        if r.family == NO_FAMILY {
-            return &[];
-        }
-        self.faces_of(usize::try_from(r.family).ok().and_then(|k| self.names.as_slice().get(k)))
+        // 家の名前がない印（`NO_FAMILY`）は、どの組の番号とも重ならない
+        self.group(r.family)
     }
 }

@@ -437,6 +437,11 @@ impl Cmap {
         Ok(())
     }
 
+    /// 異体字の組の表があるか（なければ [`Cmap::variant_of`] はいつも `None`）。
+    pub(crate) fn has_variants(&self) -> bool {
+        self.variants != 0
+    }
+
     /// 字 `c` と異体字セレクタ `selector` の組（`d` は `cmap` の表、`glyphs` は字形の数）。
     #[allow(dead_code, reason = "F の 2 本目と H が使う")]
     pub(crate) fn variant_of(

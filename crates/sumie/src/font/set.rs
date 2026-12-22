@@ -1,7 +1,7 @@
 //! フォントの集まり（architecture.md §3 の「フォント」。ADR-23・ADR-34 (2)(3)）。
 
 use super::FaceNo;
-use super::basic::{Face, FaceRecord};
+use super::basic::{Face, FaceRecord, NO_FAMILY};
 use super::cmap::CharRange;
 use super::name::NameKind;
 use super::sfnt::{Container, MAX_COLLECTION_FACES};
@@ -229,21 +229,33 @@ impl FontSet {
         Some(Face::new(self.data.get(usize::try_from(record.source).ok()?)?, record))
     }
 
+    /// 名前が `name` の書体の組の番号。ASCII の大文字と小文字は同じとみなす。
+    pub(crate) fn find(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<Option<u32>, Error> {
+        self.index.find(budget, kind, name)
+    }
+
+    /// 組の書体（渡した順）。番号は [`FontSet::find`] か [`FontSet::family_no`] のもの（ほかは空）。
+    pub(crate) fn group(&self, no: u32) -> &[FaceNo] {
+        self.index.group(no)
+    }
+
+    /// `no` 番目の書体の家の組の番号（家の名前がなければ `None`）。
+    pub(crate) fn family_no(&self, no: FaceNo) -> Option<u32> {
+        self.record(no).map(|r| r.family).filter(|&f| f != NO_FAMILY)
+    }
+
     /// 名前が `name` の書体（渡した順）。ASCII の大文字と小文字は同じとみなす。
-    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
     pub(crate) fn named(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<&[FaceNo], Error> {
         self.index.named(budget, kind, name)
     }
 
     /// `no` 番目の書体と同じ家の書体（自分を含む。渡した順）。家の名前のない書体は空。
-    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
     pub(crate) fn family(&self, no: FaceNo) -> &[FaceNo] {
         self.record(no).map_or(&[], |r| self.index.family(r))
     }
 
     /// `no` 番目の書体が字 `c` を持つか：字形があり（`Face::glyph`）、書体に輪郭の表があり、字形に絵（`sbix`）がない。どの字にも箱を
     /// 返す書体（`FaceRecord::cmap` の `last_resort`）を代わりに使わないのは、選ぶ側の決め。
-    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
     pub(crate) fn has(&self, budget: &Budget<'_>, no: FaceNo, c: char) -> Result<bool, Error> {
         match self.record(no) {
             Some(r) => self.index.has(budget, r, c.into()),
@@ -261,7 +273,8 @@ impl FontSet {
         self.index.names()
     }
 
-    fn record(&self, no: FaceNo) -> Option<&FaceRecord> {
+    /// `no` 番目の書体の、読んで確かめたもの。
+    pub(crate) fn record(&self, no: FaceNo) -> Option<&FaceRecord> {
         self.records.as_slice().get(usize::try_from(no.0).ok()?)
     }
 }
