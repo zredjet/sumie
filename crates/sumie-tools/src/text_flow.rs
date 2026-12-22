@@ -6,9 +6,18 @@ use sumie::fuzzing::{FlowPart, text_flows};
 use crate::json::quote;
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let [path] = args else { return Err("使い方：textflow <in.svg>".into()) };
+    // ブラウザーと照らすときは、既定の文字の大きさを 16 にする（sumie の既定は 12）
+    crate::corpus::check_args(args, &["--font-size"], &[], 1)?;
+    let mut opts = sumie::ParseOptions::DEFAULT;
+    opts.style.font_size = crate::corpus::num_arg(args, "--font-size", opts.style.font_size)?;
+    let Some(path) =
+        args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || args[i - 1] != "--font-size"))
+    else {
+        return Err("使い方：textflow <in.svg> [--font-size N]".into());
+    };
+    let path = path.1;
     let data = std::fs::read(path).map_err(|e| format!("{path}：{e}"))?;
-    let doc = sumie::parse(&data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    let doc = sumie::parse(&data, &opts, &sumie::Never).map_err(|e| format!("{e:?}"))?;
     let nums = |v: &[f64]| format!("[{}]", v.iter().map(f64::to_string).collect::<Vec<_>>().join(","));
     // `text` ごとの（要素, 字の符号位置と要素と節の頭か, 印）
     let mut texts: Vec<(Vec<String>, Vec<String>, String)> = Vec::new();
