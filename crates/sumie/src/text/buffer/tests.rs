@@ -57,34 +57,39 @@ fn ligature_multiple_and_delete() {
     assert_eq!((g.rest(), g.written()), (5, 0));
 }
 
-/// もとの字はいちばん小さいもの、旗は 1 つ目のもの。
+/// もとの字はいちばん小さいもの、旗は 1 つ目のもの（見えない字の旗は外れる）。
 #[test]
 fn replaced_glyphs_keep_the_first_character() {
     let b = budget();
     let mut g = GlyphBuffer::new(&b, 9);
-    for (id, flags, cluster) in [(1, IGNORABLE, 7), (2, 0, 5), (3, 0, 6)] {
+    for (id, flags, cluster) in [(1, IGNORABLE | 4, 7), (2, 8, 5), (3, 0, 6)] {
         g.push(Glyph { id: GlyphId(id), flags, cluster }).unwrap();
     }
     g.replace(3, &[GlyphId(4), GlyphId(5)]).unwrap();
     for k in 0..2 {
-        assert_eq!((g.behind(k).unwrap().flags, g.behind(k).unwrap().cluster), (IGNORABLE, 5));
+        assert_eq!((g.behind(k).unwrap().flags, g.behind(k).unwrap().cluster), (4, 5));
     }
+    // 写すだけなら、旗はそのまま
+    g.push(Glyph { id: GlyphId(1), flags: IGNORABLE, cluster: 8 }).unwrap();
+    g.keep(1).unwrap();
+    assert_eq!(g.behind(0).unwrap().flags, IGNORABLE);
 }
 
-/// 頭打ち：増やす置き換えだけを断る。
+/// 頭打ち：増やす置き換えだけを断る。1 度当たったら、減ったあとも増やさない。
 #[test]
 fn growth_is_capped() {
     let b = budget();
     let mut g = filled(&b, 4, 5);
     assert!(g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
-    assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+    // 残りが足りないのは、頭打ちではない
+    assert!(!g.replace(9, &[GlyphId(1)]).unwrap() && !g.capped());
+    assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap() && g.capped());
     assert_eq!((g.rest(), g.written()), (3, 2));
     assert!(g.replace(1, &[GlyphId(9)]).unwrap());
-    // 減らせば、また増やせる
     assert!(g.replace(2, &[GlyphId(3)]).unwrap());
     g.rewind().unwrap();
     assert_eq!(g.rest(), 4);
-    assert!(g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+    assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap() && g.capped());
 }
 
 /// 文脈の lookup の形：先へ進んで増やしてから、増やす前の位置へ戻る。
@@ -140,7 +145,7 @@ fn matches_a_flat_model() {
         let limit = 8 + rng.below(60) as usize;
         let mut g = filled(&b, n, limit);
         let mut model: Vec<(u16, u32)> = (0..n).map(|i| (10 + i, u32::from(i))).collect();
-        let mut at = 0usize;
+        let (mut at, mut capped) = (0usize, false);
         for op in random_ops(&mut rng) {
             match op {
                 Op::Keep(k) => {
@@ -148,8 +153,10 @@ fn matches_a_flat_model() {
                     at = (at + k).min(model.len());
                 }
                 Op::Replace(k, with) => {
-                    let fits =
-                        k > 0 && at + k <= model.len() && (with.len() <= k || model.len() - k + with.len() <= limit);
+                    let there = k > 0 && at + k <= model.len();
+                    let grows = with.len() > k;
+                    capped |= there && grows && model.len() - k + with.len() > limit;
+                    let fits = there && !(grows && capped);
                     assert_eq!(g.replace(k, &with).unwrap(), fits, "{round}");
                     if fits {
                         let c = model[at..at + k].iter().map(|m| m.1).min().unwrap();
@@ -167,7 +174,7 @@ fn matches_a_flat_model() {
                     at = 0;
                 }
             }
-            assert_eq!((g.written(), g.rest()), (at, model.len() - at), "{round}");
+            assert_eq!((g.written(), g.rest(), g.capped()), (at, model.len() - at, capped), "{round}");
             let peek = |x: Option<&Glyph>| x.map(|g| (g.id.0, g.cluster));
             assert_eq!(peek(g.ahead(1)), model.get(at + 1).copied());
             assert_eq!(peek(g.behind(1)), at.checked_sub(2).map(|i| model[i]));
@@ -202,21 +209,48 @@ fn counts_what_it_allocates() {
     }
 }
 
-/// 1 → 多をくり返しても、手間は書いた字形の数に比例する（2 乗にならない）。
+/// 払いは、読む字形・写す字形ごと。長い置き換えも塊に分けて払う。
+#[test]
+fn pays_per_glyph() {
+    let b = budget();
+    let mut g = GlyphBuffer::new(&b, usize::MAX);
+    let n = 150_000usize;
+    for i in 0..n {
+        g.push(glyph(1, i as u32)).unwrap();
+    }
+    let paid = |f: &mut dyn FnMut()| {
+        let w = b.work();
+        f();
+        b.work() - w
+    };
+    assert_eq!(paid(&mut || assert!(g.replace(n, &[]).unwrap())), n as u64);
+    assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
+
+    let mut g = filled(&b, 1000, 1000);
+    // 写す：1 回の決まった手間と、置き場を作る手間と、16 バイトごと（字形は 8 バイト）
+    let keep = cost::OP_STEP + cost::ALLOC_STEP + cost::copy(1000 * 8);
+    assert_eq!(paid(&mut || g.keep(1000).unwrap()), keep);
+    assert_eq!(paid(&mut || g.back(1000).unwrap()), cost::OP_STEP + 1000);
+}
+
+/// 1 → 多をくり返しても、手間は書いた字形の数に比例する（2 乗にならない）。広げては頭まで戻る形は、読む側の前の置き場を
+/// 作り直すので、置き場を残りの数だけ余分に取らないと 2 乗になる。
 #[test]
 fn growing_is_linear() {
-    let work = |n: u16| {
+    let work = |n: u16, back: usize, keep: usize| {
         let b = budget();
         let mut g = filled(&b, n, usize::MAX);
         let w = b.work();
-        while g.rest() > 0 {
-            g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap();
-            g.back(1).unwrap();
-            g.keep(1).unwrap();
+        for _ in 0..n {
+            assert!(g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+            g.back(back).unwrap();
+            g.keep(keep).unwrap();
         }
         g.rewind().unwrap();
         b.work() - w
     };
-    let (a, c) = (work(500), work(4000));
-    assert!(c < a * 9, "{a} {c}");
+    for (back, keep) in [(1, 1), (2, 0)] {
+        let (a, c) = (work(500, back, keep), work(4000, back, keep));
+        assert!(c < a * 9, "{back} {keep}：{a} {c}");
+    }
 }

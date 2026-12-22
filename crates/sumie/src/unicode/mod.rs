@@ -3,8 +3,8 @@
 
 use crate::mem::Plain;
 
-/// 字のまとまり（UAX #29 の拡張書記素クラスタ）：文の中の字（符号位置）の番号の範囲。まとまりの間で書体を替えず（F）、
-/// 位置と `letter-spacing` もまとまりごとに割り当てる（L）。U が区切り、F・H・L が使う。
+/// 字のまとまり（UAX #29 の拡張書記素クラスタ）：文の中の字（符号位置）の番号の範囲（`start` から `end` の前
+/// まで）。まとまりの間で書体を替えず（F）、位置と `letter-spacing` もまとまりごとに割り当てる（L）。U が区切り、F・H・L が使う。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code, reason = "U が区切り、F・H・L が使う")]

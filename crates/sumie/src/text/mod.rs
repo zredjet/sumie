@@ -4,8 +4,8 @@
 //! 中のモジュール：[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。M5 の単位 O（`ot/`）・K（`aat/`）・H（`item`・`normalize`・
 //! `shape`）・L（`layout`・`synth`）が足す。
 //!
-//! 数の決まり（M5 の計画 §3.6）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で「大きさ ÷ upem」を
-//! 掛ける。
+//! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で
+//! 「大きさ ÷ upem」を掛ける。
 
 pub(crate) mod buffer;
 pub(crate) mod steps;
@@ -20,8 +20,8 @@ pub(crate) struct OutlineNo(pub(crate) u32);
 
 impl Plain for OutlineNo {}
 
-/// 線形の変形（2 × 2）の番号。大きさ・`rotate`・`textLength` の伸び縮み・縮めた大文字・upem の違う代わりの書体は、どれも字ごとに
-/// 線形の変形が違うので、変形は別の表で共有する。
+/// 線形の変形（2 × 2）の番号。文字の大きさ・`rotate`・`textLength` の伸び縮み・縮めた大文字は、字ごとに線形の変形が違いうるので、
+/// 変形は別の表で共有する（輪郭は 1 em の座標なので、書体の upem は入らない）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[allow(dead_code, reason = "T が付け、P が読む")]

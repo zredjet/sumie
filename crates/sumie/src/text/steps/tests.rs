@@ -15,8 +15,16 @@ fn quota_runs_out_once() {
     assert!(!s.exhausted());
     // 残り 2 に 3 歩：引けない。残りも捨てる（あとの小さな仕事だけが当たることはない）
     assert!(!s.take(&b, 3).unwrap());
-    assert!(s.exhausted() && !s.take(&b, 1).unwrap() && !s.take_remembered(1));
+    assert!(s.exhausted() && !s.take(&b, 1).unwrap() && !s.take_remembered(0));
     assert_eq!(b.work(), cost::SHAPE_STEP * (STEPS_BASE - 2));
+}
+
+/// ちょうど使い切ったのは、止まったのではない（全部当てはめた）。
+#[test]
+fn spending_it_all_is_not_exhausted() {
+    let mut s = Steps::new(0);
+    assert!(s.take_remembered(STEPS_BASE) && !s.exhausted());
+    assert!(s.take_remembered(0) && !s.take_remembered(1) && s.exhausted());
 }
 
 /// 覚えに当たっても、残りの減り方は同じ（手間だけが違う）。

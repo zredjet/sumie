@@ -5,13 +5,14 @@
 //! [`GlyphBuffer::replace`] で進み、終わりに [`GlyphBuffer::rewind`] で書く側を次の読む側にする（写さずに入れ替える）。文脈の lookup の
 //! 中の置き換えは、[`GlyphBuffer::back`] で戻って当てる。長さの変わらない書き換え（AAT の状態機械など）は [`GlyphBuffer::ahead_mut`]。
 
-use crate::budget::Budget;
+use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 
-/// 見えない字（Default_Ignorable）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にする。
+/// 見えない字（Default_Ignorable）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にする。置き換えた字形
+/// からは外れる（[`GlyphBuffer::replace`]）。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
@@ -50,13 +51,15 @@ pub(crate) struct GlyphBuffer<'b> {
     output: MVec<'b, Glyph>,
     /// 字形の数（まだ読んでいないものと書いたものの和）の頭打ち
     limit: usize,
+    /// 頭打ちに当たったか
+    capped: bool,
 }
 
 #[allow(dead_code, reason = "H が作り、O・K が置き換える")]
 impl<'b> GlyphBuffer<'b> {
     /// 空の並び。`limit` は字形の数の頭打ち（[`super::steps::glyph_limit`]）。
     pub(crate) fn new(budget: &'b Budget<'b>, limit: usize) -> GlyphBuffer<'b> {
-        GlyphBuffer { input: MVec::new(budget), at: 0, output: MVec::new(budget), limit }
+        GlyphBuffer { input: MVec::new(budget), at: 0, output: MVec::new(budget), limit, capped: false }
     }
 
     /// 読む側の終わりに 1 つ足す（組み始める前に並べる）。
@@ -97,26 +100,41 @@ impl<'b> GlyphBuffer<'b> {
         Ok(())
     }
 
-    /// 次の `n` 個（1 以上）を `with` に置き換えて書く。旗は置き換える 1 つ目のもの、もとの字はいちばん小さいもの（同じ字に
-    /// 当たる前後の字形まで広げるのは O・K）。`with` が空なら消す。残りが足りないか、増やすと頭打ちを超えるなら、何もせずに偽。
+    /// 次の `n` 個（1 以上）を `with` に置き換えて書く。もとの字はいちばん小さいもの（同じ字に当たる前後の字形まで広げるのは
+    /// O・K）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・H が
+    /// harfrust の出力と照らして確かめる）。`with` が空なら消す。
+    ///
+    /// 残りが足りないか、字形を増やす置き換えが頭打ちに当たれば、何もせずに偽（後ろの方は [`GlyphBuffer::capped`] で見分ける）。
+    /// 1 度当たったら、あとで減っても増やす置き換えはしない（歩数を使い切ったときと同じく、そこで終わり）。
     pub(crate) fn replace(&mut self, n: usize, with: &[GlyphId]) -> Result<bool, Error> {
         let to = self.at.saturating_add(n);
         let Some(used) = self.input.as_slice().get(self.at..to) else { return Ok(false) };
         let Some(first) = used.first() else { return Ok(false) };
         let total = self.written().saturating_add(self.rest()).saturating_sub(n).saturating_add(with.len());
-        if with.len() > n && total > self.limit {
+        if with.len() > n && (self.capped || total > self.limit) {
+            self.capped = true;
             return Ok(false);
         }
-        self.input.budget().spend(cost::copy(used.len() as u64))?;
-        let (flags, mut cluster) = (first.flags, first.cluster);
-        for g in used {
-            cluster = cluster.min(g.cluster);
+        let (flags, mut cluster) = (first.flags & !IGNORABLE, first.cluster);
+        let mut rest = used;
+        while !rest.is_empty() {
+            let (part, next) = rest.split_at_checked(chunk_len(1)).unwrap_or((rest, &[]));
+            self.input.budget().spend(part.len() as u64)?;
+            for g in part {
+                cluster = cluster.min(g.cluster);
+            }
+            rest = next;
         }
         for &id in with {
             self.output.push(Glyph { id, flags, cluster })?;
         }
         self.at = to;
         Ok(true)
+    }
+
+    /// 字形の数の頭打ちに当たったか（増やす置き換えを断ったことがある。O・K はそれ以上当てはめず、H が見て T が警告を載せる）。
+    pub(crate) fn capped(&self) -> bool {
+        self.capped
     }
 
     /// 書いたもののうち後ろの `n` 個（書いた数より多ければ全部）を、読む側へ戻す。
