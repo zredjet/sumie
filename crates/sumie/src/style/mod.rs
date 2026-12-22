@@ -91,7 +91,7 @@ impl StyleDefaults<'_> {
     }
 }
 
-/// 総称の書体の割り当て（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）。欄ごとに書体名の並びで、
+/// 総称の書体の割り当て（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`・`math`）。欄ごとに書体名の並びで、
 /// `font-family` の中の総称をその並びに置き換える（例：`serif` = Times → Hiragino Mincho ProN。ADR-219 (6)。置き換えたあとの
 /// 選び方は FR-FO-03・05）。空の並びは、見つからない書体と同じ扱い。欄は増えうるので、呼び手は
 /// `GenericFamilies { serif: …, ..GenericFamilies::USVG }` の形で作る。
@@ -104,11 +104,13 @@ pub struct GenericFamilies<'a> {
     pub monospace: &'a [&'a str],
     /// `system-ui`（`BlinkMacSystemFont` も同じに扱う）
     pub system_ui: &'a [&'a str],
+    /// `math`（macOS の Chrome は STIX Two Math）
+    pub math: &'a [&'a str],
 }
 
 impl GenericFamilies<'static> {
     /// FR-FO-04 の既定（macOS のほかの fontdb の既定と同じ名前 1 つずつ。fontdb は macOS では fantasy を Papyrus にする）。
-    /// `system-ui` は空（usvg は知らない名前として扱う）。
+    /// `system-ui` と `math` は空（usvg は知らない名前として扱う）。
     pub const USVG: GenericFamilies<'static> = GenericFamilies {
         serif: &["Times New Roman"],
         sans_serif: &["Arial"],
@@ -116,6 +118,7 @@ impl GenericFamilies<'static> {
         fantasy: &["Impact"],
         monospace: &["Courier New"],
         system_ui: &[],
+        math: &[],
     };
 }
 

@@ -11,12 +11,13 @@ fn default_fallbacks_are_empty() {
     assert!(all.iter().all(|f| f.is_empty()));
 }
 
-/// 総称の書体の既定（版に入る定数。determinism.md §8.1）：usvg の既定と同じ名前 1 つずつで、`system-ui` は空。
+/// 総称の書体の既定（版に入る定数。determinism.md §8.1）：usvg の既定と同じ名前 1 つずつで、`system-ui` と `math` は空。
 #[test]
 fn default_generic_families() {
     let g = StyleDefaults::USVG.generic;
     assert_eq!(g, GenericFamilies::USVG);
-    let all = [g.serif, g.sans_serif, g.cursive, g.fantasy, g.monospace, g.system_ui];
-    let want: [&[&str]; 6] = [&["Times New Roman"], &["Arial"], &["Comic Sans MS"], &["Impact"], &["Courier New"], &[]];
+    let all = [g.serif, g.sans_serif, g.cursive, g.fantasy, g.monospace, g.system_ui, g.math];
+    let want: [&[&str]; 7] =
+        [&["Times New Roman"], &["Arial"], &["Comic Sans MS"], &["Impact"], &["Courier New"], &[], &[]];
     assert_eq!(all, want);
 }

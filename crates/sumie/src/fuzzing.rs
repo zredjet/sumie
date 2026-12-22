@@ -3843,6 +3843,7 @@ fn query_families<'b>(
                     Generic::Fantasy => generics.fantasy,
                     Generic::Monospace => generics.monospace,
                     Generic::SystemUi => generics.system_ui,
+                    Generic::Math => generics.math,
                 };
                 out.add_all(FamilyNames::of(budget, list)?.families())?;
             }

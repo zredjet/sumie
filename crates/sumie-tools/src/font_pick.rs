@@ -184,6 +184,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             fantasy: &generic[3],
             monospace: &generic[4],
             system_ui: &[SYSTEM_UI],
+            math: &["STIX Two Math"],
         },
         ..StyleDefaults::USVG
     };

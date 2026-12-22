@@ -290,6 +290,7 @@ pub(crate) enum Generic {
     Fantasy,
     Monospace,
     SystemUi,
+    Math,
 }
 
 /// `font-family` の名前 1 つ（escape を解き、引用符のない名前は空白を 1 つにまとめたもの）が総称か。引用符つきの名前は総称でないが、
@@ -310,6 +311,7 @@ pub(crate) fn generic(name: &[u8], quoted: bool) -> Option<Generic> {
         () if is(b"cursive") => Generic::Cursive,
         () if is(b"fantasy") => Generic::Fantasy,
         () if is(b"monospace") => Generic::Monospace,
+        () if is(b"math") => Generic::Math,
         () => return None,
     })
 }

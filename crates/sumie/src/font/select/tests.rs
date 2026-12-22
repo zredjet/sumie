@@ -328,7 +328,7 @@ fn wants_are_fixed_point() {
 /// `BlinkMacSystemFont` だけは大文字と小文字を区別する。
 #[test]
 fn generic_names() {
-    use Generic::{Cursive, Fantasy, Monospace, SansSerif, Serif, SystemUi};
+    use Generic::{Cursive, Fantasy, Math, Monospace, SansSerif, Serif, SystemUi};
     for (n, quoted, want) in [
         ("serif", false, Some(Serif)),
         ("Sans-Serif", false, Some(SansSerif)),
@@ -345,7 +345,9 @@ fn generic_names() {
         ("serif", true, None),
         ("-apple-system", false, None),
         ("ui-serif", false, None),
-        ("math", false, None),
+        ("Math", false, Some(Math)),
+        ("math", true, None),
+        ("emoji", false, None),
         ("sans serif", false, None),
         ("", false, None),
     ] {

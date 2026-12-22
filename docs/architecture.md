@@ -122,10 +122,11 @@ pub struct StyleDefaults<'a> {         // 既定は const の StyleDefaults::USV
     pub fallback_zh_hant: &'a [&'a str], pub fallback_ko: &'a [&'a str],   // fallback より先。既定はすべて空）
     pub color_scheme: ColorScheme,     // @media の prefers-color-scheme（既定 Light。ADR-66 (2)）
 }
-pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（ADR-219 (6)）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui は空（見つからない書体の扱い）
+pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（ADR-219 (6)）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui と math は空（見つからない書体の扱い）
     pub serif: &'a [&'a str], pub sans_serif: &'a [&'a str], pub cursive: &'a [&'a str],
     pub fantasy: &'a [&'a str], pub monospace: &'a [&'a str],
     pub system_ui: &'a [&'a str],      // system-ui と BlinkMacSystemFont
+    pub math: &'a [&'a str],           // macOS の Chrome は STIX Two Math
 }
 pub enum ColorScheme { Light, Dark }
 
@@ -998,8 +999,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     旗とも名前とも太さとも食い違って macOS が扱う書体で、PostScript の名前で当て、集まりを作り終えるときに印を付ける
   - `wght` の軸の範囲が 1〜1000 の外に出る書体（Skia）は、目盛りが CSS と違うとみて、300・400・700・900 の段のいちばん近いもの（同じ
     近さなら太い方）を選ぶ。`wdth` の最小が 1 未満なら、その軸を幅として見ない
-  - 総称は、引用符のない `serif`・`sans-serif`・`cursive`・`fantasy`・`monospace` と、引用符があっても効く `system-ui`（どれも大文字と
-    小文字は同じ）・`BlinkMacSystemFont`（書いたままの形だけ）。呼び手の並びに置き換えるだけで、言語では替えない。`math`・`emoji`・
+  - 総称は、引用符のない `serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`math` と、引用符があっても効く `system-ui`（どれも大文字と
+    小文字は同じ）・`BlinkMacSystemFont`（書いたままの形だけ）。呼び手の並びに置き換えるだけで、言語では替えない。`emoji`・
     `ui-serif` などは総称とみない（名前として当てる）
 
 - F（代わりの書体。`fallback`）：
