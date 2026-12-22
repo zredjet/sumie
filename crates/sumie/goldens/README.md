@@ -18,7 +18,7 @@ determinism.md §10。入力と画素のダイジェストを版つきで凍結�
 | `path` | 入力の場所の手がかり（workspace の根からの相対の道。`tests/svg/` か `corpus/` の下。`..` なし）。照らすときはダイジェストで引くので、入力を動かしても古い行は壊れない |
 | `fonts` | フォントの鍵（`tests/fonts/` のファイルの BLAKE3）の並びを `,` でつないだもの（なければ空） |
 | `decoder` | 画像のデコーダの識別子（なければ空） |
-| `style` | 読みの設定（architecture.md §3 の `StyleDefaults`）。既定（`StyleDefaults::USVG`）なら `default`、ほかは正規の並びの BLAKE3（並べ方は M1 で `StyleDefaults` を作るときに決めてここに書く） |
+| `style` | 読みの設定（architecture.md §3 の `StyleDefaults`）。既定（`StyleDefaults::USVG`）なら `default`、ほかは正規の並びの BLAKE3（並べ方は、既定でない設定の行を初めて足すときに決めてここに書く。欄の全部を入れる：言語ごとの代わりの並び 4 本（`fallback_ja`・`fallback_zh_hans`・`fallback_zh_hant`・`fallback_ko`）と、`generic` の `math` も） |
 | `scale` | 倍率（正規の 10 進の字句：`1`・`0.5`。符号・指数・末尾の 0 なし） |
 | `region` | 範囲（`x,y,w,h`。正規の 10 進。w・h は 1 以上で、`width`・`height` と同じ。全体なら空） |
 | `width`・`height` | 画素の大きさ |
