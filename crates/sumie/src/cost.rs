@@ -549,6 +549,9 @@ pub(crate) const fn aat_replaced(most: u64) -> u64 {
 
 // H：字の並びを作る・方式の選び
 
+/// 値の組 2 つの、長さの決まった欄を比べる（長さの決まらない欄は [`copy`] で足す）。
+pub(crate) const STYLE_ALIKE: u64 = 64;
+
 // L：位置
 
 // S：文字の値と節のたどり

@@ -1,0 +1,89 @@
+//! 組版の出力：L（位置）が読む、区切りごとの書体と字形の並び。木も計算した値も知らない。
+//!
+//! 画素の位置は、区切りの中の送りの和（i64）に「大きさ × [`ShapedRun::scale`] ÷ [`ShapedRun::em`]」を最後に 1 度だけ掛けて作る。
+
+use super::buffer::GlyphPos;
+use super::input::TextRange;
+use crate::font::{CoordsNo, FaceNo, GlyphId};
+use crate::mem::{MVec, Plain};
+
+/// 区切りの印（[`ShapedRun::marks`] のビット）。
+#[allow(dead_code, reason = "H が立て、L・T が読む")]
+pub(crate) mod marks {
+    /// 太字を合成する（求めた太さが 500 を超え、当たった書体が太字でなく、`wght` の軸も届かず、`font-synthesis` が許すとき）。
+    /// 量は L が決める
+    pub(crate) const EMBOLDEN: u32 = 1 << 0;
+    /// 斜体を合成する（斜体を求め、当たった書体が斜体でなく、軸でも傾かず、`font-synthesis` が許すとき）
+    pub(crate) const SLANT: u32 = 1 << 1;
+    /// 縮めた大文字で描く字（`ShapedRun::scale` に倍率が入っている）
+    pub(crate) const SMALL: u32 = 1 << 2;
+    /// M6 で描くもの：右から左の字がある
+    pub(crate) const LATER_BIDI: u32 = 1 << 3;
+    /// M6 で描くもの：`morx` の並べ替え・挿入が本当に起きた
+    pub(crate) const LATER_REORDER: u32 = 1 << 4;
+    /// 警告：並べ替えの要るインド系の字がある（並べ替えずに描く）
+    pub(crate) const WARN_COMPLEX: u32 = 1 << 5;
+    /// 警告：カラーの絵文字がある（色の絵は描かない）
+    pub(crate) const WARN_EMOJI: u32 = 1 << 6;
+}
+
+/// 字形の旗（[`RunGlyph::flags`] のビット）。
+#[allow(dead_code, reason = "H が立て、L・T が読む")]
+pub(crate) mod glyph_flags {
+    /// 書体が見つからなかった字（.notdef で描く。T が報告に載せる。もとの字は [`super::RunGlyph::source`]）
+    pub(crate) const MISSING: u16 = 1 << 0;
+    /// 描くものがない（見えない字・空白の幅だけの字）。輪郭を読まなくてよい
+    pub(crate) const BLANK: u16 = 1 << 1;
+}
+
+/// 区切り 1 つ。並びは、もとの字の順（左から右だけ。M6 で、見た目の順にする）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "H が作り、L が読む")]
+pub(crate) struct ShapedRun {
+    /// もとの字（[`super::input::TextInput::chars`] の範囲）
+    pub(crate) chars: TextRange,
+    /// 字形（[`ShapedText::glyphs`] の範囲）
+    pub(crate) glyphs: TextRange,
+    pub(crate) face: FaceNo,
+    /// 可変の座標（V が付けた番号。0 は既定の実体）
+    pub(crate) coords: CoordsNo,
+    /// 初めの字の値の組の番号（区切りの中の値の組は、番号が違っても中身が同じ）
+    pub(crate) style: u32,
+    /// [`marks`] のビット
+    pub(crate) marks: u32,
+    /// 字形の送りとずれの単位で測った 1 em。ふつうは書体の upem で、割り切れない幅の空白が入る区切りだけ、その決まった倍
+    pub(crate) em: u32,
+    pub(crate) pad: u32,
+    /// 文字の大きさに掛ける倍率（縮めた大文字の 0.7 と、`font-size-adjust`）
+    pub(crate) scale: f64,
+    /// 1 つの字に見える並びごとに 1 度足す、書体の `trak` の量（[`ShapedRun::em`] の単位。端数のまま）
+    pub(crate) track: f64,
+}
+
+impl Plain for ShapedRun {}
+
+/// 字形 1 つ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "H が作り、L が読む")]
+pub(crate) struct RunGlyph {
+    pub(crate) id: GlyphId,
+    /// [`glyph_flags`] のビット
+    pub(crate) flags: u16,
+    /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受ける）
+    pub(crate) cluster: u32,
+    /// 字形を作った字（同じく、もとの字の番号）
+    pub(crate) source: u32,
+    /// 送りとずれ（[`ShapedRun::em`] の単位）
+    pub(crate) pos: GlyphPos,
+}
+
+impl Plain for RunGlyph {}
+
+/// `text` 要素 1 つ分の出力。
+#[allow(dead_code, reason = "H が作り、L が読む")]
+pub(crate) struct ShapedText<'b> {
+    pub(crate) runs: MVec<'b, ShapedRun>,
+    pub(crate) glyphs: MVec<'b, RunGlyph>,
+}

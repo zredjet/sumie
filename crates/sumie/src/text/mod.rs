@@ -1,8 +1,8 @@
 //! 段 3 の後半：文字の組版（architecture.md §7.2）。字の並びと書体から、字形の並びと位置を作る。木を知らない（木に入れるのは
 //! `tree`）。
 //!
-//! 中のモジュール：[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。M5 の単位 O（`ot/`）・K（`aat/`）・H（`item`・`normalize`・
-//! `shape`）・L（`layout`・`synth`）が足す。
+//! 中のモジュール：[`input`]（組版の入力）・[`shaped`]（L に渡す出力）・[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。M5 の単位
+//! O（`ot/`）・K（`aat/`）・H（`item`・`normalize`・`shape`）・L（`layout`・`synth`）が足す。
 //!
 //! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で
 //! 「大きさ ÷ upem」を掛ける。
@@ -10,6 +10,8 @@
 pub(crate) mod aat;
 pub(crate) mod buffer;
 pub(crate) mod ot;
+pub(crate) mod input;
+pub(crate) mod shaped;
 pub(crate) mod steps;
 
 use crate::mem::Plain;
