@@ -155,7 +155,7 @@ fn full(attrs: &str) -> Vec<u8> {
     draw(&doc64("", &f)).0
 }
 
-/// 属性の文法（Chrome 159 で 72 の書き方を照らした決まり。ADR-216 (2)）：
+/// 属性の文法（Chrome 159 で 77 の書き方を照らした決まり。ADR-216 (2)）：
 /// - baseFrequency は 1〜2 個の数。書かない・読めない・3 個・片方でも負は 0 0（fractalNoise は灰、turbulence は透明）
 /// - numOctaves は整数。読めない・i32 の外は 1、10 以上は 9 と同じ、負は透明、0 は雑音なし
 /// - seed は数。0 の向きに切り捨て、±2147483520 で頭打ち、読めなければ 0。type・stitchTiles はちょうどの言葉だけ

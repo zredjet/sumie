@@ -16,4 +16,4 @@
 <svg x="128" y="40" width="64" height="40"><filter id="f-big-t1e38_0_1-o9" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="1e38 0.1" numOctaves="9" seed="3"/></filter><g filter="url(#f-big-t1e38_0_1-o9)"><rect width="64" height="40" fill="#d63"/></g></svg>
 <!-- big-f1e38-o0 -->
 <svg x="192" y="40" width="64" height="40"><filter id="f-big-f1e38-o0" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="1e38" numOctaves="0" seed="3"/></filter><g filter="url(#f-big-f1e38-o0)"><rect width="64" height="40" fill="#d63"/></g></svg>
-</svg>
+<rect width="9" height="5" fill="#369"/></svg>

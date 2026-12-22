@@ -40,4 +40,4 @@
 <svg x="192" y="120" width="64" height="40"><filter id="f-st-obb" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x=".1" y=".1" width=".5" height=".7"/></filter><g filter="url(#f-st-obb)"><rect x="10" y="6" width="50" height="30"/></g></svg>
 <!-- st-tile -->
 <svg x="256" y="120" width="64" height="40"><filter id="f-st-tile" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="6" width="19" height="13"/><feTile/></filter><g filter="url(#f-st-tile)"><rect width="64" height="40" fill="#d63"/></g></svg>
-</svg>
+<rect width="9" height="5" fill="#369"/></svg>

@@ -66,4 +66,4 @@
 <svg x="64" y="200" width="64" height="40"><filter id="f-seed16777219" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="16777219"/></filter><g filter="url(#f-seed16777219)"><rect width="64" height="40" fill="#d63"/></g></svg>
 <!-- seed0.9999 -->
 <svg x="128" y="200" width="64" height="40"><filter id="f-seed0_9999" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="0.9999"/></filter><g filter="url(#f-seed0_9999)"><rect width="64" height="40" fill="#d63"/></g></svg>
-</svg>
+<rect width="9" height="5" fill="#369"/></svg>
