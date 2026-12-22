@@ -739,7 +739,18 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 
 - feDisplacementMap（M4 の単位 E2c。ADR-214。`filter::disp`）：まだ描かない
 
-- 照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215。`filter::light`）：まだ描かない
+- 照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215。`filter::light`）：入りの α を高さとする面（z =
+  surfaceScale × α）を、画素の中心ごとに照らす。法線はどの画素にも内側の Sobel の式（係数 1/4）を当て、仕様の端の式は使わない
+  （Chrome と同じ）。隣が法線の枠（`PlanPrim` の `tile`）の外なら端の画素をくり返し、枠の内で入りの部分領域の外は透明（高さ 0）。
+  枠は自分の部分領域 ∩ filter の領域を外へ丸めた箱で、出る箱（計画の要る範囲）の辺が入りの部分領域の内か同じ所にある側だけ、
+  入りの部分領域の辺まで（辺ごとに計画の段で決める：`light::frame`。描く範囲に依らない）。拡散は 定数 × N·L × 色 で不透明、
+  鏡面は 定数 × (N·H)^指数 × 色 で α は 3 成分の最大。どちらも入りの外も部分領域の全体に値を持つので、区域は部分領域の
+  全体（中身の箱で狭めない）。スポットは向き −L·S の冪を掛け、円錐の縁を余弦の差 0.016 の幅でぼかす。画素で変わらない値
+  （位置・向き・色・定数・指数。14 個）は計画の f32 の表に作る（`light::table`）：x・y は描く変形で写し、z・pointsAtZ・
+  surfaceScale には横と縦の倍率の平均（符号つき）を掛け、objectBoundingBox の z の単位は箱の対角線 / √2。決まった色（feFlood）を
+  読む照明は、区域の画素とその隣（枠の内）がどれも決まった色の箱に収まれば、中の区画を持たずに α を 1 つの値で読む（sRGB の
+  照明は 8 ビットに丸めない。`light::flat`）。光源は直下の SVG の初めの 1 つだけで、なければ透明。kernelUnitLength は読まない。
+  手間は出る画素に比例し、鏡面とスポットは冪を 1 つずつ足す（`light::pixel_work`）。Chrome との残る差は ADR-215 (8)
 
 - feTurbulence（M4 の単位 E2e。ADR-216。`filter::turb`）：仕様（SVG 1.1 §15.24）の Perlin の雑音を、Chrome と同じ丸めの f32 で
   求める。入りを読まず、部分領域の全体を塗る。計画の表（`fkernels`）に、画素 → ユーザー単位の写し・周波数・つなぎ目の格子の数
