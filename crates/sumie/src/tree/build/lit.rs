@@ -6,8 +6,8 @@
 //! - **E**：数える図形すべて（塗りも線もない図形・visibility: hidden の図形も）の丸めない箱。f32 の [左, 上, 幅, 高さ] で持ち
 //!   （右は 左 ＋ 幅 の f32）、変形のある要素ごとに 1 段ずつ、角を f64 で写して f32 に丸め、幅を取り直す。filter を掛けた要素の子の
 //!   座標系まで写して、外へ丸める。要素の変形は関数の並びから積み直す（[`crate::geom::Chain`]）
-//! - **P**：描かれる図形（塗りか線が none でなく、visible。透明な塗りも）の箱を、図形の座標系で外へ丸めてから写したもの。写したあとは
-//!   丸めない
+//! - **P**：描かれる図形（塗りか線が none でなく、visible。透明な塗りと、線のない line の塗りも）の箱を、図形の座標系で外へ丸めてから、
+//!   filter を掛けた要素の子の座標系へ 1 度に写したもの（E と違って、間の要素ごとに外接矩形を取り直さない）。写したあとは丸めない
 //!
 //! 画素への写しと丸めは計画の段（`filter::light`）がする。面積 0 の箱は足さない。
 
@@ -33,15 +33,23 @@ const EMPTY32: Box32 = [0.0; 4];
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LitBox {
-    /// 子の座標系から親の子の座標系への変形（Chrome の丸めで組んだもの。`exact` が 0 なら閉じるときに求める）
+    /// 子の座標系から親の子の座標系への変形（Chrome の丸めで組んだもの。`exact` が 0 なら閉じるときに求める）。照明のある filter を
+    /// 掛けた要素では、`run` の図形の根までの変形（外の照明の箱は、filter を掛けた子があれば決めないので、写しには要らない）
     own: Transform,
-    /// P（子の座標系）
+    /// P（子の座標系。照明のある filter を掛けた要素の置き場だけ）と、まだ写していない、続けて描く図形の箱の和（[`drawn`]）
     p: Rect,
+    run: Rect,
     /// E（子の座標系。[`Box32`]）
     e: [f32; 4],
     /// 開いた要素の積み上げの深さ
     depth: u32,
     exact: u32,
+    /// 照明のある filter を掛けた、いちばん内の要素の、置き場の中の位置（P はそこだけに足す）
+    root: u32,
+    /// 描く所の番号（変形・不透明度・混ぜ方・切り抜きが変わると変わる）と、`run` の番号
+    spot: u32,
+    run_spot: u32,
+    pad: [u8; 4],
 }
 
 impl Plain for LitBox {}
@@ -79,6 +87,8 @@ pub(super) struct Lit<'b> {
     fill: Box32,
     shaped: bool,
     line: bool,
+    /// 使った描く所の番号（[`LitBox::spot`]）の最大
+    spots: u32,
 }
 
 impl<'b> Lit<'b> {
@@ -93,7 +103,24 @@ impl<'b> Lit<'b> {
             fill: EMPTY32,
             shaped: false,
             line: false,
+            spots: 0,
         }
+    }
+
+    /// 深さ `depth` の開いた要素の置き場を積む。`root`：中の図形の P をここに集める（照明のある filter を掛けた要素と、箱を親へ
+    /// 伝えない要素）。`split`：描く所が親と変わる。
+    fn enter(&mut self, own: Transform, exact: u32, depth: u32, root: bool, split: bool) -> Result<(), Error> {
+        let at = u32::try_from(self.stack.len()).unwrap_or(u32::MAX);
+        let (mut home, mut spot) = self.stack.last().map_or((at, 0), |x| (x.root, x.spot));
+        if root {
+            home = at;
+        }
+        if root || split {
+            self.spots = self.spots.saturating_add(1);
+            spot = self.spots;
+        }
+        let (p, run, e) = (Rect::EMPTY, Rect::EMPTY, EMPTY32);
+        self.stack.push(LitBox { own, p, run, e, depth, exact, root: home, spot, run_spot: 0, pad: [0; 4] })
     }
 }
 
@@ -235,13 +262,14 @@ fn widened([x, y, w, h]: Box32, d: f32) -> Box32 {
 }
 
 /// 要素を開いた（開いた要素の積み上げに積んだあとに呼ぶ）：照明のある filter を掛けた要素（`root`）か、その中なら、箱の置き場を
-/// 積む。
+/// 積む（`split`：不透明度・混ぜ方・切り抜きのある要素）。
 #[inline(never)]
 pub(super) fn open(
     d: &Document<'_>,
     item: &WalkItem,
     out: &mut Out<'_>,
     root: bool,
+    split: bool,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let depth = u32::try_from(out.open.len()).unwrap_or(u32::MAX);
@@ -250,7 +278,21 @@ pub(super) fn open(
     } else {
         (own_transform(d, item, out, budget)?, 1)
     };
-    out.lit.stack.push(LitBox { own, p: Rect::EMPTY, e: EMPTY32, depth, exact })
+    let above = out.open.len().checked_sub(2).and_then(|k| out.open.get(k));
+    let moved = !item.ctm_known || above.is_some_and(|o| o.ctm_children != item.ctm_children);
+    out.lit.enter(own, exact, depth, root, split || moved)
+}
+
+/// 箱を親へ伝えない要素を開いた：中の図形の P を外の要素に足さない置き場を積む。
+pub(super) fn apart(out: &mut Out<'_>) -> Result<(), Error> {
+    let at = depth(out);
+    out.lit.enter(Transform::IDENTITY, 0, at, true, true)
+}
+
+/// 表示の領域の切り取りの群を開いた。
+pub(super) fn window(out: &mut Out<'_>) -> Result<(), Error> {
+    let at = depth(out);
+    out.lit.enter(Transform::IDENTITY, 0, at, false, true)
 }
 
 /// 積み直していない変形：拡大と移動だけなら数を f32 に丸め、ほかは f64 のまま。
@@ -367,15 +409,14 @@ fn viewport_place(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
     Ok(item.ctm.invert().map_or(Transform::IDENTITY, |inv| rounded(&inv.then(&item.ctm_children))))
 }
 
-/// 深さ `depth` の開いた要素の箱に足す（`e` は E、`p` は P）。
-fn add(lit: &mut Lit<'_>, depth: u32, e: Box32, p: Rect) -> Result<(), Error> {
+/// 深さ `depth` の開いた要素の箱 E に足す。
+fn add(lit: &mut Lit<'_>, depth: u32, e: Box32) -> Result<(), Error> {
     if !lit.stack.last().is_some_and(|x| x.depth == depth) {
-        // 表示の領域の切り取りの群など、[`open`] を通らずに開いたもの
-        lit.stack.push(LitBox { own: Transform::IDENTITY, p: Rect::EMPTY, e: EMPTY32, depth, exact: 0 })?;
+        // [`open`]・[`apart`]・[`window`] を通らずに開いたもの
+        lit.enter(Transform::IDENTITY, 0, depth, false, false)?;
     }
     if let Some(x) = lit.stack.last_mut() {
         x.e = union32(x.e, e);
-        x.p = union64(x.p, p);
     }
     Ok(())
 }
@@ -399,8 +440,8 @@ pub(super) fn shape(
 ) -> Result<(), Error> {
     let (b, line) = match key {
         Some(k) => decl_box(d, keys, k, out, budget)?,
-        // 幅か高さが 0（とみなす大きさ）の rect・circle・ellipse は、線があっても数えない
-        None => (b.filter(|b| local == b"line" || solid(b)), local == b"line"),
+        // 幅か高さが 0（とみなす大きさ）の rect は、線があっても数えない（circle・ellipse は、半径が正なら線の分を数える）
+        None => (b.filter(|b| local != b"rect" || solid(b)), local == b"line"),
     };
     let lit = &mut out.lit;
     (lit.last, lit.fill, lit.shaped, lit.line) = (Rect::EMPTY, b.unwrap_or(EMPTY32), b.is_some(), line);
@@ -422,7 +463,7 @@ pub(super) fn count(
     }
     let b = stroke_out(lit.fill, &item.computed, local, lit.line, ctm, &seen);
     lit.last = round_out(&b);
-    add(lit, at, b, Rect::EMPTY)
+    add(lit, at, b)
 }
 
 /// 画像の表示の領域（左・上・幅・高さ）を E に足す（[`shape`] と同じ）。
@@ -430,7 +471,7 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
     let b = view.map(near);
     let at = depth(out);
     (out.lit.last, out.lit.fill) = (round_out(&b), b);
-    add(&mut out.lit, at, b, Rect::EMPTY)
+    add(&mut out.lit, at, b)
 }
 
 /// 線の端の点の箱（line の要素）。
@@ -441,10 +482,35 @@ pub(super) fn line_box(p1: crate::geom::Point, p2: crate::geom::Point) -> Option
     path_box(&r)
 }
 
-/// 最後に見た図形・画像が描かれる：その箱を P に足す。
-pub(super) fn drawn(out: &mut Out<'_>) -> Result<(), Error> {
-    let (at, p) = (depth(out), out.lit.last);
-    add(&mut out.lit, at, EMPTY32, p)
+/// 見える図形・画像を描く所に来た（`paints`：塗りか線を描く）。描くなら、その箱（[`Lit::last`]）を P に足す。
+///
+/// Chrome は、変形・不透明度・混ぜ方・切り抜きの同じ所で続けて描く図形をひとまとめにし、その箱の和を、照明のある filter を掛けた
+/// いちばん内の要素の子の座標系へ 1 度に写す（間の要素ごとには外接矩形を取り直さない）。塗りも線もない図形も、まとまりは分ける
+/// （どれも Chrome 159 の絵から。共有のメモの m4-e2d-tools/box4/u2.py）。`ctm` は図形の根までの変形。
+#[inline(never)]
+pub(super) fn drawn(
+    lit: &mut Lit<'_>,
+    open: &mut [super::Open],
+    ctm: &Transform,
+    paints: bool,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    budget.spend(cost::OP_STEP)?;
+    let last = if paints { lit.last } else { Rect::EMPTY };
+    let Some((root, spot)) = lit.stack.last().map(|x| (x.root as usize, x.spot)) else { return Ok(()) };
+    let Some(x) = lit.stack.get_mut(root) else { return Ok(()) };
+    if x.run_spot != spot {
+        let to = (x.depth as usize).checked_sub(1).and_then(|k| open.get(k)).map(|o| o.ctm_children);
+        if let Some(to) = to
+            && !x.flush(&to, budget)?
+            && let Some(o) = open.last_mut()
+        {
+            o.vall |= VALL_MARKER;
+        }
+        (x.run_spot, x.own) = (spot, *ctm);
+    }
+    x.run = union64(x.run, last);
+    Ok(())
 }
 
 /// 宣言 `key` のパスを Chrome の f32 の積み方で読んだ箱と、移動と直線 1 つだけのパスか（2 度目からは覚えを返す）。
@@ -478,37 +544,66 @@ fn decl_box(
     Ok((b, line))
 }
 
-/// 深さ `depth` の開いた要素を閉じる：箱を下ろす（置き場を積んでいなければ None）。
-pub(super) fn close(out: &mut Out<'_>, depth: u32) -> Option<LitBox> {
-    if out.lit.stack.last().is_some_and(|x| x.depth == depth) { out.lit.stack.pop() } else { None }
+/// 深さ `depth` の開いた要素 `o` を閉じる：箱を下ろす（置き場を積んでいなければ None）。
+pub(super) fn close(
+    out: &mut Out<'_>,
+    depth: u32,
+    o: &mut super::Open,
+    budget: &Budget<'_>,
+) -> Result<Option<LitBox>, Error> {
+    if !out.lit.stack.last().is_some_and(|x| x.depth == depth) {
+        return Ok(None);
+    }
+    let mut b = out.lit.stack.pop();
+    if let Some(b) = b.as_mut()
+        && !b.flush(&o.ctm_children, budget)?
+    {
+        o.vall |= VALL_MARKER;
+    }
+    Ok(b)
 }
 
 impl LitBox {
+    /// 続けて描いた図形の箱の和 `run` を、この要素の子の座標系（`to`：根までの変形）へ写して P に足す。f64 のまま写す（画素への
+    /// 丸めのゆとりが写しの丸めを吸う）。写した箱が有限でなければ偽（箱を決められない）。
+    fn flush(&mut self, to: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
+        if !area(&self.run) {
+            return Ok(true);
+        }
+        budget.spend(cost::OP_STEP.saturating_mul(8))?;
+        let run = core::mem::replace(&mut self.run, Rect::EMPTY);
+        let p = if *to == self.own {
+            run
+        } else {
+            // この要素の変形が逆にできなければ、描くものがない
+            let Some(inv) = to.invert() else { return Ok(true) };
+            run.transformed(&inv.then(&self.own))
+        };
+        let fine = [p.x0, p.y0, p.x1, p.y1].iter().all(|v| v.is_finite());
+        if fine {
+            self.p = union64(self.p, p);
+        }
+        Ok(fine)
+    }
+
     /// 中身の箱（子の座標系）：E を外へ丸めたものと P の和（どちらも空なら空）。
     pub(super) fn bounds(&self) -> Rect {
         union64(round_out(&self.e), self.p)
     }
 }
 
-/// 閉じた要素の箱 `b` を、親（今の開いた要素）の子の座標系へ写して足す（`from`・`to` は要素と親の子に掛ける変形）。P は f64 のまま
-/// 写す（画素への丸めのゆとりが写しの丸めを吸う）。写した P が有限でなければ、箱を決められない印を付ける。
+/// 閉じた要素の箱 `b` を、親（今の開いた要素）の子の座標系へ写して足す（`from`・`to` は要素と親の子に掛ける変形。P は [`drawn`] が
+/// 直に足した）。
 #[inline(never)]
 pub(super) fn close_into_parent(out: &mut Out<'_>, b: &LitBox, from: &Transform, to: &Transform) -> Result<(), Error> {
     let at = depth(out);
     if from == to {
-        return add(&mut out.lit, at, b.e, b.p);
+        return add(&mut out.lit, at, b.e);
     }
     // 親の変形が逆にできなければ、描くものがない
     let Some(rel) = to.invert().map(|inv| inv.then(from)) else { return Ok(()) };
     let own = if b.exact != 0 { b.own } else { rounded(&rel) };
-    let p = if area(&b.p) { b.p.transformed(&rel) } else { Rect::EMPTY };
-    if area(&b.p) && ![p.x0, p.y0, p.x1, p.y1].iter().all(|v| v.is_finite()) {
-        if let Some(o) = out.open.last_mut() {
-            o.vall |= VALL_MARKER;
-        }
-        return Ok(());
-    }
-    add(&mut out.lit, at, map32(&b.e, &own), p)
+    add(&mut out.lit, at, map32(&b.e, &own))
 }
 
 /// [`LitBox`]・[`DeclBox`] の大きさ（木を作る段の重みと照らす試験のため）。

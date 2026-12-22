@@ -6,7 +6,7 @@
 //! - 2 次曲線：極の t を f32 で求め、値を `((c − 2b + a) t + 2 (b − a)) t + a` で求める
 //! - 3 次曲線：導関数の判別式だけ f64、ほかは f32。値は同じくホーナー法
 //! - 弧：中心を半径 1 の円の座標で求め、120 度以下ずつの重みつき 2 次曲線に分けた点から求める。90 度ずつに分かれ、（拡げたあとの）
-//!   半径と終わりの点がどれも整数なら、分けた点も整数に丸める
+//!   半径と終わりの点がどれも整数なら、分けた点も整数に丸める。回る角が π/10⁶ 以下なら線（両端の点だけ）
 //!
 //! 有限でない値が出たら、f64 の [`super::add_bounds`] の値を使う。
 
@@ -18,28 +18,31 @@ use crate::math;
 
 /// 区間の外接矩形を `r` に足す（点はどれも f32 の値）。弧は [`arc`] が作ったもの。
 pub(crate) fn cover(r: &mut Rect, seg: &PathSeg) {
-    let near = |v: f64| v as f32;
+    let xs = |p: [Point; 4]| p.map(|p| p.x as f32);
+    let ys = |p: [Point; 4]| p.map(|p| p.y as f32);
     let mut b = Rect::EMPTY;
     let mut fine = true;
-    // 端の点の間へ、x と y の極の値を足す
-    let mut put = |b: &mut Rect, ts: [Option<f32>; 2], x: bool, end: Point| {
-        for v in ts.into_iter().flatten() {
-            fine = fine && v.is_finite();
-            b.add(if x { Point::new(f64::from(v), end.y) } else { Point::new(end.x, f64::from(v)) });
-        }
+    // 端の点と、x と y の極の点（どちらの軸の極でも、その t の点の x と y の両方）
+    let mut put = |b: &mut Rect, x: f32, y: f32| {
+        fine = fine && x.is_finite() && y.is_finite();
+        b.add(Point::new(f64::from(x), f64::from(y)));
     };
     match *seg {
         PathSeg::Quad(p0, p1, p2) => {
+            let (x, y) = (xs([p0, p1, p2, p2]), ys([p0, p1, p2, p2]));
             b.add(p0);
             b.add(p2);
-            put(&mut b, [quad(near(p0.x), near(p1.x), near(p2.x)), None], true, p2);
-            put(&mut b, [quad(near(p0.y), near(p1.y), near(p2.y)), None], false, p2);
+            for t in [quad_turn(&x), quad_turn(&y)].into_iter().flatten() {
+                put(&mut b, quad_at(&x, t), quad_at(&y, t));
+            }
         }
         PathSeg::Cubic(p0, p1, p2, p3) => {
+            let (x, y) = (xs([p0, p1, p2, p3]), ys([p0, p1, p2, p3]));
             b.add(p0);
             b.add(p3);
-            put(&mut b, cubic(near(p0.x), near(p1.x), near(p2.x), near(p3.x)), true, p3);
-            put(&mut b, cubic(near(p0.y), near(p1.y), near(p2.y), near(p3.y)), false, p3);
+            for t in cubic_turns(&x).into_iter().chain(cubic_turns(&y)).flatten() {
+                put(&mut b, cubic_at(&x, t), cubic_at(&y, t));
+            }
         }
         PathSeg::ArcTo(p, a) => {
             let [x0, y0, x1, y1] = a.m;
@@ -117,19 +120,26 @@ fn parts(turn: f64) -> u32 {
     }
 }
 
-/// 2 次曲線の 1 つの軸の極の値。
-fn quad(a: f32, b: f32, c: f32) -> Option<f32> {
+/// 2 次曲線の 1 つの軸（終わりの値は使わない）の極の t。
+fn quad_turn(&[a, b, c, _]: &[f32; 4]) -> Option<f32> {
     let den = (a - b) - b + c;
     let t = (a - b) / den;
-    let (p, q) = ((c - 2.0 * b) + a, 2.0 * (b - a));
     // den が 0 なら t は有限でなく、区間の外
-    (t > 0.0 && t < 1.0).then_some((p * t + q) * t + a)
+    (t > 0.0 && t < 1.0).then_some(t)
 }
 
-/// 3 次曲線の 1 つの軸の極の値。
-fn cubic(a: f32, b: f32, c: f32, d: f32) -> [Option<f32>; 2] {
+fn quad_at(&[a, b, c, _]: &[f32; 4], t: f32) -> f32 {
+    (((c - 2.0 * b) + a) * t + 2.0 * (b - a)) * t + a
+}
+
+/// 3 次曲線の 1 つの軸の極の t。
+fn cubic_turns(&[a, b, c, d]: &[f32; 4]) -> [Option<f32>; 2] {
+    roots((d - a) + 3.0 * (b - c), 2.0 * (((a - b) - b) + c), b - a)
+}
+
+fn cubic_at(&[a, b, c, d]: &[f32; 4], t: f32) -> f32 {
     let (p, q, r) = ((d + 3.0 * (b - c)) - a, 3.0 * ((c - 2.0 * b) + a), 3.0 * (b - a));
-    roots((d - a) + 3.0 * (b - c), 2.0 * (((a - b) - b) + c), b - a).map(|t| t.map(|t| ((p * t + q) * t + r) * t + a))
+    ((p * t + q) * t + r) * t + a
 }
 
 /// 2 次式 `a t² + b t + c` の、0 と 1 の間の根。
@@ -145,13 +155,17 @@ fn roots(a: f32, b: f32, c: f32) -> [Option<f32>; 2] {
     [q / a, c / q].map(|t| (t > 0.0 && t < 1.0).then_some(t))
 }
 
-/// 重み `w` の 2 次曲線の 1 つの軸の極の値。
-fn conic(p0: f32, p1: f32, p2: f32, w: f32) -> [Option<f32>; 2] {
+/// 重み `w` の 2 次曲線の 1 つの軸の極の t。
+fn conic_turns([p0, p1, p2]: [f32; 3], w: f32) -> [Option<f32>; 2] {
     let (d, e) = (p2 - p0, w * (p1 - p0));
+    roots(w * d - d, d - 2.0 * e, e)
+}
+
+fn conic_at([p0, p1, p2]: [f32; 3], w: f32, t: f32) -> f32 {
     let g = p1 * w;
     let (a, b) = ((p2 - 2.0 * g) + p0, 2.0 * (g - p0));
     let u = 2.0 * (w - 1.0);
-    roots(w * d - d, d - 2.0 * e, e).map(|t| t.map(|t| ((a * t + b) * t + p0) / ((-u * t + u) * t + 1.0)))
+    ((a * t + b) * t + p0) / ((-u * t + u) * t + 1.0)
 }
 
 /// 度の角の (cos, sin)（90 度の倍数はちょうどの値）。
@@ -169,8 +183,15 @@ fn turn(deg: f64) -> (f32, f32) {
     (math::cos(r) as f32, math::sin(r) as f32)
 }
 
-/// 0 とみなす sin・cos の大きさ（分けた点の角）。
-const NEAR_ZERO: f32 = 1.0 / 4096.0;
+/// 0 とみなす sin・cos の大きさ（分けた点の角。2⁻¹⁶）。
+const NEAR_ZERO: f32 = 1.0 / 65_536.0;
+/// 90 度ずつとみなす、90 度からのずれ（ラジアン。2⁻¹²）。
+const NEAR_QUARTER: f64 = 1.0 / 4096.0;
+/// 線とみなす、弧の回る角（ラジアン。Chrome の絵では f32 の 3.0994e-6 が線、3.2187e-6 が弧）。
+const LINE_TURN: f64 = core::f64::consts::PI / 1e6;
+
+/// 中心の真左の点の角：π に最も近い f32 の 1 つ下（π を超えない最大の f32。Chrome 159 の、上端と左端が 0 に載る半円の箱から）。
+const LEFT: f32 = 3.141_592_5;
 
 /// 端点の形の弧（点と数はどれも f32 の値）を、`m` に外接矩形 [左, 上, 右, 下] を入れた弧にする（[`cover`] だけが読む。線になる
 /// 弧は None）。
@@ -207,7 +228,13 @@ fn arc_box(p: Point, [mut rx, mut ry]: [f32; 2], phi: f64, plus: bool, sweep: bo
     let k = if plus { k } else { -k };
     let (ex, ey) = (ex * k, ey * k);
     let (cx, cy) = ((ax + bx) * 0.5 - ey, (ay + by) * 0.5 + ex);
-    let angle = |x: f32, y: f32| math::atan2(f64::from(y - cy), f64::from(x - cx)) as f32;
+    let angle = |x: f32, y: f32| {
+        let (u, v) = (x - cx, y - cy);
+        if v == 0.0 && u < 0.0 {
+            return if v.is_sign_negative() { -LEFT } else { LEFT };
+        }
+        math::atan2(f64::from(v), f64::from(u)) as f32
+    };
     let from = angle(ax, ay);
     let mut turn = angle(bx, by) - from;
     let full = (2.0 * core::f64::consts::PI) as f32;
@@ -219,20 +246,24 @@ fn arc_box(p: Point, [mut rx, mut ry]: [f32; 2], phi: f64, plus: bool, sweep: bo
     if !turn.is_finite() {
         return None;
     }
+    let mut b = Rect::EMPTY;
+    b.add(p);
+    b.add(end);
+    // 回る角がごく小さい弧（半径が弦の 3 × 10⁵ 倍を超える）は線になる
+    if f64::from(turn).abs() <= LINE_TURN {
+        return Some(b);
+    }
     let n = parts(f64::from(turn));
     let step = turn / n as f32;
     let t = math::tan(f64::from(0.5 * step)) as f32;
     let w = (0.5 + math::cos(f64::from(step)) as f32 * 0.5).sqrt();
     let whole = |v: f32| v == v.floor();
-    let quarter = (f64::from(step).abs() - core::f64::consts::FRAC_PI_2).abs() < f64::from(NEAR_ZERO);
+    let quarter = (f64::from(step).abs() - core::f64::consts::FRAC_PI_2).abs() < NEAR_QUARTER;
     let round = quarter && whole(rx) && whole(ry) && whole(x1) && whole(y1);
     let put = |v: f32| if round { (v + 0.5).floor() } else { v };
     let m = [c * rx, -s * ry, s * rx, c * ry];
     let map = |x: f32, y: f32| [put(m[0] * x + m[1] * y), put(m[2] * x + m[3] * y)];
     let flat = |v: f64| if (v as f32).abs() <= NEAR_ZERO { 0.0 } else { v as f32 };
-    let mut b = Rect::EMPTY;
-    b.add(p);
-    b.add(end);
     let (mut cur, mut at) = ([x0, y0], from);
     let mut fine = true;
     for i in 1..=n {
@@ -246,11 +277,9 @@ fn arc_box(p: Point, [mut rx, mut ry]: [f32; 2], phi: f64, plus: bool, sweep: bo
             b.add(Point::new(f64::from(x), f64::from(y)));
         };
         add(to[0], to[1]);
-        for x in conic(cur[0], mid[0], to[0], w).into_iter().flatten() {
-            add(x, to[1]);
-        }
-        for y in conic(cur[1], mid[1], to[1], w).into_iter().flatten() {
-            add(to[0], y);
+        let (xs, ys) = ([cur[0], mid[0], to[0]], [cur[1], mid[1], to[1]]);
+        for t in conic_turns(xs, w).into_iter().chain(conic_turns(ys, w)).flatten() {
+            add(conic_at(xs, w, t), conic_at(ys, w, t));
         }
         cur = to;
     }

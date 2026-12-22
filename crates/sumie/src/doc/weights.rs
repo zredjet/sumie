@@ -75,7 +75,7 @@ pub(crate) const TASK_BYTES: u64 = 120;
 /// 平らにする段の持ち主ごとの節と群の鎖の欄 1 つ（節か群の番号。`tree::flat::Links`。ADR-211）の大きさ
 pub(crate) const LINK_BYTES: u64 = 4;
 /// 照明の中身の箱の積み上げの 1 段（`tree::build::lit::LitBox`）と宣言ごとの箱（`DeclBox`）の大きさ（M4 の単位 E2d）
-pub(crate) const LIT_BOX_BYTES: u64 = 104;
+pub(crate) const LIT_BOX_BYTES: u64 = 152;
 pub(crate) const LIT_DECL_BYTES: u64 = 20;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
@@ -411,9 +411,9 @@ fn lit_decl(g: &mut Globals, bytes: u64, read: u64, verbs: u64, coords: u64) {
     g.lit_coords = g.lit_coords.max(coords);
 }
 
-/// 照明の中身の箱のために、要素 1 つが払う手間（`tree::build::lit`。M4 の単位 E2d）：置き場を 2 つまで積み（自分と表示の領域の
-/// 切り取りの群）、変形の指定（`moved` バイト。字句と数に、数の読み直し）を探して読み直し、表示の領域の属性（`view`：見る属性の数と
-/// 値のバイト数。svg と symbol だけ）を読み直し、宣言の鍵を引き（`keys` 個）、閉じて親に写す。
+/// 照明の中身の箱のために、要素 1 つが払う手間（`tree::build::lit`。M4 の単位 E2d）：置き場を 3 つまで積み（自分・型紙の根・
+/// 表示の領域の切り取りの群）、変形の指定（`moved` バイト。字句と数に、数の読み直し）を探して読み直し、表示の領域の属性（`view`：見る属性の数と
+/// 値のバイト数。svg と symbol だけ）を読み直し、宣言の鍵を引き（`keys` 個）、描かれる箱を filter の要素へ写し、閉じて親に写す。
 fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
     specs
         .saturating_mul(cost::OP_STEP)
@@ -423,9 +423,9 @@ fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
         )
         .saturating_add(view.0.saturating_mul(cost::OP_STEP))
         .saturating_add(view.1.saturating_mul(cost::BUILD_BYTE))
-        .saturating_add(cost::OP_STEP.saturating_add(cost::copy(LIT_BOX_BYTES)).saturating_mul(2))
+        .saturating_add(cost::OP_STEP.saturating_add(cost::copy(LIT_BOX_BYTES)).saturating_mul(3))
         .saturating_add(cost::search(keys))
-        .saturating_add(cost::OP_STEP.saturating_mul(8))
+        .saturating_add(cost::OP_STEP.saturating_mul(17))
 }
 
 /// 小文字にする（ASCII の文字だけ。std の Unicode の表に依らない）。

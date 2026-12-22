@@ -427,7 +427,7 @@ pub(crate) fn build_tree_with(
                 content_sized: false,
             };
             crate::tree::paint::gradient_root(d, item, &base, &mut out.grads, budget)?;
-            return out.open.push(Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
+            return open_apart(&mut out, Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
         }
         // pattern の要素：表に集めて、中身の型紙を始める（C4）
         if item.content_root == MODE_PATTERN {
@@ -455,7 +455,7 @@ pub(crate) fn build_tree_with(
         }
         // 描かない入れ物の中の、型紙への道
         if !item.rendered {
-            return out.open.push(Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
+            return open_apart(&mut out, Open::new(item, crate::xml::NONE, owner, OPEN_PASS));
         }
         open_group(d, item, &mut out, budget)?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)?;
@@ -1037,7 +1037,8 @@ fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: b
     let mut o = Open::new(item, gi, owner, 0);
     o.shape = SHAPE_VIEWPORT;
     o.vsupp = inherited_vsupp(out);
-    out.open.push(o)
+    out.open.push(o)?;
+    if out.lit.need > 0 { lit::window(out) } else { Ok(()) }
 }
 
 /// marker の箱の切り取りの節（中身の座標系の矩形。持ち主は番兵。画素の中心で切る：反エイリアスなし。ADR-114 (7)）。
@@ -1203,9 +1204,18 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     }
     out.open.push(o)?;
     if out.lit.need > 0 {
-        lit::open(d, item, out, moves & FILT_VISIBLE != 0, budget)?;
+        // 続けて描く図形のまとまりが分かれる効果（isolation だけなら分かれない）
+        let clipped = fx[0] != crate::xml::NONE && fx[0] != FX_DEAD;
+        let split = clipped || o.shape != crate::xml::NONE || opacity < 1.0 || o.self_blend != 0;
+        lit::open(d, item, out, moves & FILT_VISIBLE != 0, split, budget)?;
     }
     Ok(())
+}
+
+/// 箱を親へ伝えない要素（型紙の根と素通しの入れ物）を開く。中の図形は、外の照明の中身の箱に入らない（M4 の単位 E2d）。
+fn open_apart(out: &mut Out<'_>, o: Open) -> Result<(), Error> {
+    out.open.push(o)?;
+    if out.lit.need > 0 { lit::apart(out) } else { Ok(()) }
 }
 
 /// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（根の要素でなく、混ぜ方がなく、中身が塗りか
@@ -1216,7 +1226,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     let depth = u32::try_from(out.open.len()).map_err(|_| too_big())?;
     let Some(mut o) = out.open.pop() else { return Ok(()) };
     // 照明の中身の箱（M4 の単位 E2d）
-    let lit_box = if out.lit.need > 0 { lit::close(out, depth) } else { None };
+    let lit_box = if out.lit.need > 0 { lit::close(out, depth, &mut o, budget)? } else { None };
     budget.spend(cost::OP_STEP)?;
     // 効果（url の clip-path・mask と CSS の基本の形と filter。ADR-130・M4 の単位 C）
     let has_filter = o.filters[1] > 0;
@@ -2051,7 +2061,7 @@ fn start_image(
     o.template = at;
     // 根が開いている間、中の図形と画像の見える矩形を集める（根を下ろすときに型紙に書く。M4 の単位 E1c）
     out.vbox_need = out.vbox_need.saturating_add(1);
-    out.open.push(o)
+    open_apart(out, o)
 }
 
 /// feImage のプリミティブに参照先の型紙の番号を引く（描かない参照先・型紙のないものは NONE で透明。M4 の単位 C2）。
@@ -2195,7 +2205,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
     if kind == TEMPLATE_CLIP {
         o.fx[0] = effect_targets(d, item, budget)?.0[0];
     }
-    out.open.push(o)
+    open_apart(out, o)
 }
 
 /// mask の要素の `mask-type` が alpha か（受け継がない。指定の値の言葉）。
@@ -2816,6 +2826,12 @@ fn visit(
             *p = cp;
         }
     }
+    // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。M4 の単位 E2d）
+    if out.lit.need > 0 {
+        let flat = local == b"line" && c.fill.kind != crate::style::computed::PAINT_NONE;
+        let paints = fill.is_some() || stroke.is_some() || flat;
+        lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, paints, budget)?;
+    }
     // marker だけの節（塗りも線もない）も作る（頂点を求める）
     if fill.is_none() && stroke.is_none() && !marked {
         return Ok(());
@@ -2826,9 +2842,6 @@ fn visit(
     } else {
         Rect::EMPTY
     };
-    if out.lit.need > 0 && (fill.is_some() || stroke.is_some()) {
-        lit::drawn(out)?;
-    }
     let l = &c.line;
     let mut flags = 0u8;
     if fill.is_some() {
@@ -3076,7 +3089,7 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     // 写す元の矩形（f32）が画像の全体でない（slice が画像を切る）印：要素を指す feImage の層の中で写し方を分ける（Chrome 158 は
     // 切られる画像を素の画像の道で、切られない画像を pattern のタイルの中と同じ道で写す。ADR-209 (1)(f)）
     if out.lit.need > 0 {
-        lit::drawn(out)?;
+        lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, true, budget)?;
     }
     let whole = [0.0f32, 0.0, iw as f32, ih as f32];
     let cropped = if src_rect == whole { 0.0 } else { 1.0 };
