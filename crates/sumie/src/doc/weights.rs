@@ -14,7 +14,7 @@ use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Specified, Styles, WIDE_INHE
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
 use crate::xml::lex::Span;
-use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, XmlDoc};
+use crate::xml::{KIND_ELEMENT, KIND_TEXT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
 /// 木のパスの節（`tree::PathNode`）と、木を作る段の宣言の鍵と読んだ結果の大きさ（doc は層の下なので木の型を見ない。木の
 /// 試験が同じことを確かめる）。
@@ -1045,6 +1045,28 @@ pub(crate) fn node_weights<'b>(
         }
     }
     Ok((w, g, groupish, fitems))
+}
+
+/// 節ごとの、文字を持つ要素（`text`・`tspan`・`textPath` と、その中の `a`）が木に作りうる節の数の上限：直下の文字の節の数 ＋ 1
+/// （m5-plan.md §3.4。書体の替わり・`rotate` では節を分けない）。ほかの節は 0。
+pub(crate) fn text_parts<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, u32>, Error> {
+    let nodes = doc.nodes.as_slice();
+    let mut parts: MVec<'b, u32> = MVec::with_capacity(budget, nodes.len())?;
+    for node in nodes {
+        budget.spend(cost::OP_STEP)?;
+        let up = parts.get(node.parent as usize).copied().unwrap_or(0);
+        let holds = node.kind == KIND_ELEMENT && node.ns == NS_SVG && {
+            let local = node.local.of(input);
+            local == b"text" || (up != 0 && matches!(local, b"tspan" | b"textPath" | b"a"))
+        };
+        if node.kind == KIND_TEXT
+            && let Some(x) = parts.get_mut(node.parent as usize).filter(|x| **x != 0)
+        {
+            *x = x.saturating_add(1);
+        }
+        parts.push(u32::from(holds))?;
+    }
+    Ok(parts)
 }
 
 /// filter の要素と、その子・孫の節（文字の節も：型紙を集める段がなめる）の数と、それらの属性の数と値のバイト数を数える

@@ -345,16 +345,53 @@ fn reference_lists_are_shared() {
     assert_eq!(get("r"), [("f".into(), EDGE_FILTER, false)]);
 }
 
-/// textPath・tref の href は描き直さないので輪にしない（文書の 2 回目のレビュー）。
+/// textPath の href は描き直さないので輪にしない（文書の 2 回目のレビュー）。tref は描かないので、href も塗りも辺にしない
+/// （ADR-227 (8)）。
 #[test]
 fn text_hrefs_are_not_cycles() {
-    for body in [
-        r##"<text id="t">ab<tref xlink:href="#t"/></text>"##,
-        r##"<g id="g"><text><textPath href="#g">x</textPath></text></g>"##,
-    ] {
-        let (_, _, _, cycles) = run(body);
-        assert_eq!(cycles, 0, "{body}");
-    }
+    let (edges, _, _, cycles) = run(r##"<g id="g"><text><textPath id="p" href="#g">x</textPath></text></g>"##);
+    assert_eq!((edges, cycles), (vec![("p".into(), vec![("g".into(), EDGE_TEXT, false)])], 0));
+    let (edges, _, _, cycles) =
+        run(r##"<linearGradient id="l"/><text id="t">ab<tref id="r" xlink:href="#t" fill="url(#l)"/></text>"##);
+    assert_eq!((edges, cycles), (vec![], 0));
+}
+
+/// 文字の中の要素の辺：字を持つ `a` は受け継いだ塗りを使い、tspan と `a` の効果は要素の辺になる。文字の外の `a` は塗らない
+/// （B19・ADR-227 (8)）。
+#[test]
+fn text_content_edges() {
+    let defs = r##"<linearGradient id="l"/><filter id="f"/><mask id="m"/><clipPath id="c"/><g id="k"/>"##;
+    let (edges, ..) = run(&format!(
+        r##"{defs}<a id="o" fill="url(#l)"><text id="t">x<a id="a" stroke="url(#l)" mask="url(#m)">y</a><tspan id="s"
+            filter="url(#f)" clip-path="url(#c)">z</tspan></text></a><use id="u" href="#t"/>"##
+    ));
+    let get = |id: &str| edges.iter().find(|e| e.0 == id).map(|e| e.1.clone()).unwrap_or_default();
+    let has = |id: &str, to: &str, kind: u8| get(id).iter().any(|e| e.0 == to && e.1 == kind && !e.2);
+    assert_eq!(get("o"), []);
+    assert!(has("t", "l", EDGE_FILL));
+    assert!(has("a", "l", EDGE_FILL) && has("a", "l", EDGE_STROKE) && has("a", "m", EDGE_MASK));
+    assert!(has("s", "l", EDGE_FILL) && has("s", "f", EDGE_FILTER) && has("s", "c", EDGE_CLIP));
+    // clipPath の中では塗りの辺を張らない
+    let (edges, ..) = run(r##"<linearGradient id="l"/><clipPath><text><a fill="url(#l)">x</a></text></clipPath>"##);
+    assert_eq!(edges, []);
+}
+
+/// 文字の節の数え：木に作りうる節は、文字の節の数 ＋ 中の要素の数 ＋ 1。塗りの参照先は文字の節ごとに数える。
+#[test]
+fn text_parts_count_nodes() {
+    let shapes = |body: &str| {
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">{body}</svg>");
+        crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap().refs().weights.shapes
+    };
+    assert_eq!(shapes("<text>a</text>"), 2);
+    assert_eq!(shapes("<text>a<tspan>b</tspan>c<a>d<!-- -->e</a></text>"), 4 + 1 + 2 + 1);
+    assert_eq!(shapes("<text/><rect/>"), 2);
+    // 文字の外の a・tspan の字は数えない
+    assert_eq!(shapes("<a>a</a><rect/><text/>"), 2);
+    let rects = "<rect/>".repeat(20);
+    let count = |t: &str| run(&format!("<pattern id=\"P\">{rects}</pattern><text fill=\"url(#P)\">{t}</text>")).2;
+    assert_eq!(count("a"), 3 + 21);
+    assert_eq!(count("a<!-- -->b<!-- -->c"), 3 + 3 * 21);
 }
 
 /// marker の中の context-fill・context-stroke は、marker を付けた要素の塗りの参照先の中身を作るので、塗りの参照先は marker の

@@ -1,10 +1,10 @@
 //! 参照の辺・輪・展開の数・条件（architecture.md §4.3・FR-CO-05・FR-ST-05・FR-IN-08）。
 //!
 //! - 辺は保守的に張る（輪を見落とさない側に倒す）：要素 → 子（暗に。節の鎖）、`href`（use・feImage・グラデーション・
-//!   pattern・textPath・tref。filter の href は Chrome がたどらないので張らない。ADR-198 (4)(g)）、受け継がない `url(#)`
+//!   pattern・textPath。tref は描かないので張らない：ADR-227 (8)。filter の href は Chrome がたどらないので張らない。ADR-198 (4)(g)）、受け継がない `url(#)`
 //!   （clip-path・mask・filter）、受け継ぐ `url(#)`（fill・stroke・marker-start・marker-mid・marker-end。行きがけの順に
 //!   最も近い祖先の指定を持ち、塗る要素と use・feImage から張る）
-//! - 受け継がない参照は値ごとの並びの節（XML の節の数から後ろ）で共有する（ADR-81 (3)）。textPath・tref の `href` は
+//! - 受け継がない参照は値ごとの並びの節（XML の節の数から後ろ）で共有する（ADR-81 (3)）。textPath の `href` は
 //!   文字の辺で、輪にも展開にも入れない
 //! - 輪は強連結成分（Tarjan。明示の積み上げ）で見つけ、輪のある成分の中の、文書の順に後ろ向きの参照の辺と並びの節に入る辺を
 //!   取り除く（警告。1 度の歩き。取り除く辺はどれももとの図の輪の上にある。ADR-82 (2)）
@@ -41,11 +41,11 @@ pub(crate) const HIDDEN_SWITCH: u8 = 2;
 pub(crate) const HIDDEN_SWITCH_USE: u8 = 4;
 
 /// 辺の種類。
-/// 中身を作らない `href`（グラデーション・textPath・tref）
+/// 中身を作らない `href`（グラデーション）
 pub(crate) const EDGE_HREF: u8 = 0;
 /// 中身を参照ごとに作る `href`（use・feImage・pattern。filter の href はたどらない：Chrome と同じ。ADR-198 (4)(g)）
 pub(crate) const EDGE_USE: u8 = 9;
-/// 文字の `href`（textPath の道・tref の文字。描き直さないので輪にも展開にも入れない。文書の 2 回目のレビュー）
+/// 文字の `href`（textPath の道。描き直さないので輪にも展開にも入れない。文書の 2 回目のレビュー）
 pub(crate) const EDGE_TEXT: u8 = 10;
 pub(crate) const EDGE_CLIP: u8 = 1;
 pub(crate) const EDGE_MASK: u8 = 2;
@@ -136,10 +136,10 @@ impl Refs {
 
 /// `href` で中身を参照する要素。
 fn href_element(local: &[u8]) -> bool {
-    matches!(local, b"use" | b"feImage" | b"linearGradient" | b"radialGradient" | b"pattern" | b"textPath" | b"tref")
+    matches!(local, b"use" | b"feImage" | b"linearGradient" | b"radialGradient" | b"pattern" | b"textPath")
 }
 
-/// 塗りの辺を張る要素（図形・文字。use・feImage は中身が use の文脈で受け継ぐので塗る要素とみなす）。
+/// 塗りの辺を張る要素（図形・文字。文字の中の `a` は [`IN_TEXT`] で見る。use・feImage は中身が use の文脈で受け継ぐので塗る要素とみなす）。
 fn paints(local: &[u8]) -> bool {
     matches!(
         local,
@@ -153,7 +153,6 @@ fn paints(local: &[u8]) -> bool {
             | b"text"
             | b"tspan"
             | b"textPath"
-            | b"tref"
             | b"use"
             | b"feImage"
     )
@@ -225,10 +224,15 @@ impl Plain for Lists {}
 #[derive(Debug, Clone, Copy)]
 struct Inherited {
     t: [u32; 5],
-    /// clipPath の中（clipPath 自身の子孫。影の木では影の道の上で。clip は形だけを使うので塗りと線の辺を張らない：ありもしない輪で
-    /// 参照を取り除かない。Chrome と同じ。ADR-149）
-    clip: u32,
+    /// いる所の印（[`IN_CLIP`]・[`IN_TEXT`]。影の木では影の道の上で）
+    place: u32,
 }
+
+/// clipPath の中（clipPath 自身の子孫。clip は形だけを使うので塗りと線の辺を張らない：ありもしない輪で参照を取り除かない。Chrome と
+/// 同じ。ADR-149）。
+const IN_CLIP: u32 = 1;
+/// `text` の中（字を持つ `a` は塗りを使う。文字の外の `a` は塗らない）。
+const IN_TEXT: u32 = 2;
 
 impl Plain for Inherited {}
 
@@ -243,7 +247,7 @@ struct CtxState {
 impl Plain for CtxState {}
 
 impl CtxState {
-    const EMPTY: CtxState = CtxState { inh: Inherited { t: [NONE; 5], clip: 0 }, lists: Lists { t: [NONE; 3] } };
+    const EMPTY: CtxState = CtxState { inh: Inherited { t: [NONE; 5], place: 0 }, lists: Lists { t: [NONE; 3] } };
 }
 
 /// 影の根 `r` の文脈の、節 `i` の親の状態（影の根そのものは影の根の子で、受け継ぐものは use の辺が持つので空）。
@@ -738,9 +742,9 @@ pub(crate) fn build(
         start.push(edges.len() as u32)?;
         let parent = node.parent;
         let parent_inh = if parent == NONE {
-            Inherited { t: [NONE; 5], clip: 0 }
+            Inherited { t: [NONE; 5], place: 0 }
         } else {
-            inh.get(parent as usize).copied().unwrap_or(Inherited { t: [NONE; 5], clip: 0 })
+            inh.get(parent as usize).copied().unwrap_or(Inherited { t: [NONE; 5], place: 0 })
         };
         sweep.advance(&styles.shadow, i as u32)?;
         if node.kind != KIND_ELEMENT {
@@ -834,7 +838,7 @@ pub(crate) fn build(
                 {
                     let kind = if matches!(local, b"use" | b"feImage" | b"pattern") {
                         EDGE_USE
-                    } else if matches!(local, b"textPath" | b"tref") {
+                    } else if local == b"textPath" {
                         EDGE_TEXT
                     } else {
                         EDGE_HREF
@@ -998,7 +1002,9 @@ fn node_specs(
         }
         let mut own = parent_inh;
         if local == b"clipPath" {
-            own.clip = 1;
+            own.place |= IN_CLIP;
+        } else if local == b"text" {
+            own.place |= IN_TEXT;
         }
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
@@ -1146,14 +1152,14 @@ fn node_specs(
         // 受け継いだ参照の辺（塗る要素・marker を付ける要素）。marker の辺を塗りの辺より先に張る（marker の中の
         // context-fill・context-stroke が要素の塗りを使うので、展開の数で塗りの倍率を決めるときに marker を数え終えている。
         // 文書の 3 回目のレビュー）
-        if paints(local) {
+        if paints(local) || (local == b"a" && own.place & IN_TEXT != 0) {
             for k in [2usize, 3, 4, 0, 1] {
                 let marker = k >= 2;
                 if marker && !markable(local) {
                     continue;
                 }
                 // clipPath の中の塗りと線は使わない（形だけ）
-                if !marker && own.clip != 0 {
+                if !marker && own.place & IN_CLIP != 0 {
                     continue;
                 }
                 let (Some(&t), Some(&kind)) = (own.t.get(k), INH_KINDS.get(k)) else { continue };
@@ -1186,6 +1192,8 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
     // 要素ごとの木を作る段の重み（並びの節の辺を足す前の、要素の辺の数で）
     let (weights, mut globals, groupish, fitems) =
         crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
+    // 文字の節（字を持つ要素ごとの、木に作りうる節の数。文字のない文書では空で、払いも確保もない）
+    let texts = if styles.text { crate::doc::weights::text_parts(doc, input, budget)? } else { MVec::new(budget) };
     // 参照の辺の数（要素の辺と並びの節の辺。M4 の単位 C）
     globals.set_edges(u64::from(start.last().copied().unwrap_or(0)).saturating_add(ledges.len() as u64));
     // 並びの節の辺（並びの番号の順）
@@ -1210,9 +1218,10 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         weights.as_slice(),
         groupish.as_slice(),
         fitems.as_slice(),
+        texts.as_slice(),
         budget_ref(budget),
     )?;
-    drop((weights, groupish, fitems));
+    drop((weights, groupish, fitems, texts));
     let instances = root.instances;
     // 覚えは位置の順（足した順は節の順なので、位置の順になっている）
     let mut exact_notes: MVec<'_, RefNote> = MVec::with_capacity(budget, notes.len())?;
@@ -1692,12 +1701,13 @@ fn count_instances<'b>(
     weights: &[u64],
     groupish: &[u8],
     fitems: &[crate::doc::weights::FilterCount],
+    texts: &[u32],
     budget: &'b Budget<'b>,
 ) -> Result<(crate::doc::weights::Expanded, MVec<'b, u8>), Error> {
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
-    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, None, budget)?;
+    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, texts, None, budget)?;
     // 2 度目に要るのは取り除いた辺の行き先の 1 度目の数だけ（1 度目の表を先に捨てて確保の山を小さくする）
     let mut targets: MVec<'_, u32> = MVec::new(budget);
     for e in edges {
@@ -1752,7 +1762,8 @@ fn count_instances<'b>(
         edges,
         n,
     };
-    let second = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, Some(&prev), budget)?;
+    let second =
+        count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, texts, Some(&prev), budget)?;
     let root = second.as_slice().first().copied().unwrap_or(Tally::ZERO);
     // 型紙にする clipPath・mask とそこへの道：数えが届いた要素の clip-path・mask の参照の行き先（ADR-123）
     let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
@@ -2017,6 +2028,7 @@ fn count_pass<'b>(
     weights: &[u64],
     groupish: &[u8],
     fitems: &[crate::doc::weights::FilterCount],
+    texts: &[u32],
     prev: Option<&Prev<'_>>,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, Tally>, Error> {
@@ -2045,14 +2057,16 @@ fn count_pass<'b>(
             Some(_) => {
                 let l = local_of(i).unwrap_or(&[]);
                 // 画像の要素も節を 1 つ作る（矩形のパス。C7）
-                let shape = (paints(l) && !matches!(l, b"use" | b"feImage")) || l == b"image";
+                let shape = u64::from((paints(l) && !matches!(l, b"use" | b"feImage")) || l == b"image");
+                // 文字の中の要素は、文字の節ごとに 1 つ（塗りを使う）と、自分の 1 つ
+                let parts = texts.get(i as usize).copied().map_or(0, u64::from);
                 let mark = markable(l) && !matches!(l, b"use" | b"feImage");
                 let b = bits(i);
                 Tally {
                     count: 1,
-                    paints: u64::from(shape),
+                    paints: shape.max(parts),
                     marks: u64::from(mark),
-                    users: u64::from(shape),
+                    users: shape.max(parts.saturating_sub(1)),
                     mpaint: 0,
                     inh: [u64::from(b & 1 != 0), u64::from(b & 2 != 0), u64::from(b & 4 != 0)],
                     work: weight(i),

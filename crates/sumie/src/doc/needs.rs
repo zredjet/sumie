@@ -189,9 +189,9 @@ fn needs_into(
         } else {
             (hidden & HIDDEN_SELF) | if switch_hidden { HIDDEN_SWITCH } else { 0 }
         };
-        // 箱を作らない（display: contents かそれを受け継ぎうる）g・use・入れ子の svg は、自分の条件が偽でも子を描く（walk と
-        // 同じ。単位 B の 3 回目のレビュー）
-        if hidden == HIDDEN_SELF && matches!(local, b"g" | b"use" | b"svg") {
+        // 箱を作らない（display: contents かそれを受け継ぎうる）g・use・入れ子の svg と、文字の中の tspan は、自分の条件が偽でも
+        // 子を描く（walk・textflow と同じ。単位 B の 3 回目のレビュー）
+        if hidden == HIDDEN_SELF && matches!(local, b"g" | b"use" | b"svg" | b"tspan") {
             let contents = match flags.get(i as usize) {
                 Some(&f) => f & FLAG_CONTENTS != 0,
                 None => maybe_contents(styles.of(i), ids, bufs, budget)?,
