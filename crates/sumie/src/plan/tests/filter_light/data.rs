@@ -3750,4 +3750,32 @@ pub(super) const KNOWN: &[(&str, &str, &str, &str, u8)] = &[
         "72*00000000 2*a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 36*a4a4a4ff 888888ff 2*000000ff 888888ff 2*a4a4a4ff 16*00000000 2*a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 36*a4a4a4ff 888888ff 2*000000ff 888888ff 2*a4a4a4ff 16*00000000 2*a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 36*a4a4a4ff 888888ff 2*000000ff 888888ff 2*a4a4a4ff 16*00000000 2*a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 36*a4a4a4ff 888888ff 2*000000ff 888888ff 2*a4a4a4ff 16*00000000 2*a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 36*a4a4a4ff 888888ff 2*000000ff 888888ff 2*a4a4a4ff 8*00000000",
         28,
     ),
+    (
+        "clip-offset",
+        "<clipPath id=\"cx\"><rect x=\"8\" y=\"5\" width=\"44\" height=\"26\"/></clipPath><g clip-path=\"url(#cx)\"><g filter=\"url(#f)\"><rect x=\"8\" y=\"2\" width=\"44\" height=\"26\"/></g><filter id=\"f\" color-interpolation-filters=\"sRGB\"><feDiffuseLighting in=\"SourceAlpha\" surfaceScale=\"4\"><feDistantLight azimuth=\"30\" elevation=\"45\"/></feDiffuseLighting><feOffset dy=\"3\"/></filter></g>",
+        "",
+        "8*00000000 000000ff 42*b4b4b4ff c3c3c3ff 20*00000000 000000ff 42*b4b4b4ff c3c3c3ff 20*00000000 000000ff 42*b4b4b4ff c3c3c3ff 20*00000000 000000ff 42*b4b4b4ff c3c3c3ff 20*00000000 000000ff 42*b4b4b4ff c3c3c3ff 20*00000000 000000ff 42*b4b4b4ff c3c3c3ff 12*00000000",
+        180,
+    ),
+    (
+        "clip-erode",
+        "<clipPath id=\"cx\"><rect x=\"8\" y=\"5\" width=\"44\" height=\"26\"/></clipPath><g clip-path=\"url(#cx)\"><g filter=\"url(#f)\"><rect x=\"4\" y=\"2\" width=\"44\" height=\"26\"/></g><filter id=\"f\" color-interpolation-filters=\"sRGB\"><feDiffuseLighting in=\"SourceAlpha\" surfaceScale=\"4\"><feDistantLight azimuth=\"30\" elevation=\"45\"/></feDiffuseLighting><feMorphology radius=\"4 3\"/></filter></g>",
+        "",
+        "8*00000000 000000ff 40*b4b4b4ff 23*00000000 000000ff 40*b4b4b4ff 23*00000000 000000ff 40*b4b4b4ff 23*00000000 000000ff 40*b4b4b4ff 23*00000000 000000ff 40*b4b4b4ff 23*00000000 000000ff 40*838383ff 15*00000000",
+        180,
+    ),
+    (
+        "image-offset",
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-60\" y=\"-60\" width=\"240\" height=\"200\" color-interpolation-filters=\"sRGB\"><feImage href=\"{b}\" x=\"8\" y=\"5\" width=\"40\" height=\"24\" preserveAspectRatio=\"none\" result=\"t\"/><feOffset dx=\"3\" dy=\"2\" result=\"o\"/><feDiffuseLighting in=\"o\" surfaceScale=\"4\" ><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting></filter><g filter=\"url(#f)\" ><rect width=\"9\" height=\"9\"/></g>",
+        "",
+        "8*00000000 a4a4a4ff a5a5a5ff b3b3b3ff c1c1c1ff 34*c3c3c3ff c2c2c2ff c1c1c1ff 24*00000000 a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 33*a4a4a4ff 2*888888ff 24*00000000 a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 33*a4a4a4ff 2*888888ff 24*00000000 a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 33*a4a4a4ff 2*888888ff 24*00000000 a4a4a4ff b8b8b8ff 2*969696ff b8b8b8ff 33*a4a4a4ff 2*888888ff 24*00000000 a4a4a4ff b8b8b8ff 949494ff 909090ff 939393ff 33*7d7d7dff 646464ff 656565ff 16*00000000",
+        64,
+    ),
+    (
+        "box-inherit",
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-20\" y=\"-20\" width=\"104\" height=\"80\" color-interpolation-filters=\"sRGB\"><feComponentTransfer in=\"SourceAlpha\" result=\"t\"><feFuncA type=\"discrete\" tableValues=\"0 1 1 1 1 1 1 1\"/></feComponentTransfer><feDiffuseLighting surfaceScale=\"4\"><feDistantLight azimuth=\"30\" elevation=\"45\"/></feDiffuseLighting><feComposite in2=\"t\" operator=\"in\"/></filter><g filter=\"url(#f)\" ><g style=\"transform:translate(-20.42px,6.1px) scale(0.05)\"><g style=\"transform:inherit\"><path d=\"M14976.4 238H26976.4V9038H14976.4z\"/></g></g></g>",
+        "",
+        "80*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 18*00000000",
+        180,
+    ),
 ];
