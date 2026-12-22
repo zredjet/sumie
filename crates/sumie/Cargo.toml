@@ -4,7 +4,8 @@ description = "決定的で安全な SVG の描画器（RGBA8・乗算済み）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# Unicode の表（src/unicode/）を組み込むので、根の MIT OR Apache-2.0 に Unicode License v3 を足す（src/unicode/README.md）
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 publish.workspace = true
 # ライブラリは [features] と build.rs を持たない（ビルドで振る舞いを分けない。tests/rules.rs が見張る）
 

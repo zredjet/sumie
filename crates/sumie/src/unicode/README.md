@@ -9,7 +9,7 @@
   取った日は 2026-12-22）。リポジトリには入れない（git の外の `local/unicode-18.0.0/` に、同じ並びのフォルダで置く）
 - ライセンス：Unicode License v3（SPDX は `Unicode-3.0`。全文は [`LICENSE-UNICODE`](LICENSE-UNICODE)）。リポジトリのほかの所の MIT・Apache-2.0 とは
   別で、表（`tables.rs`）と試験の抜き出し（`testdata/`）に掛かる。**表を組み込んだものを配るときは、この著作権の表示と許諾の文を
-  添える**（添えた文書の中でもよい）
+  添える**（添えた文書の中でもよい）。`crates/sumie/Cargo.toml` の `license` は `(MIT OR Apache-2.0) AND Unicode-3.0`
 - コード（`tables.rs` のほかの `.rs`）は、仕様（UAX #15・#24・#29・#44、Unicode の本文 §3.11・§3.12）から書いた。ICU・HarfBuzz などのコードは使っていない
 
 ## 作り方と照らし方

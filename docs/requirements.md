@@ -28,7 +28,8 @@
 - 本番の依存は `libm = "=0.2.16"`（`default-features = false`）だけ。ほかを足すときは理由を書いて承認を得る
 - resvg・usvg・tiny-skia などのコードを写さない。W3C の SVG 1.1・SVG 2・CSS・OpenType・Apple の TrueType の仕様
   （AAT）・Unicode の仕様から書く。resvg は dev 依存の照合の相手として使う（`=0.48.1`。Kura と同じ）
-- crates.io に公開しない（`publish = false`。ADR-11）。ライセンスは MIT OR Apache-2.0（ADR-12）
+- crates.io に公開しない（`publish = false`。ADR-11）。ライセンスは MIT OR Apache-2.0（ADR-12）。Unicode の表と試験の抜き出しは
+  Unicode License v3 で、ライブラリを組み込んだものを配るときは `crates/sumie/src/unicode/LICENSE-UNICODE` の文を添える
 - 「Kura が今 resvg で読めているもの」を v1 で落とさない（§3 NFR-10）
 
 ### 1.3 用語
