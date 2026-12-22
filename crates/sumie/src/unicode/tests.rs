@@ -275,6 +275,23 @@ fn canonical_order_is_stable_within_runs() {
     }
 }
 
+/// 長い並びも 2 乗にならない：クラスを見る回数は、比べる手間を払った分の内（払わずに回る差し込みを、長い並びに使わない）。
+#[test]
+fn canonical_order_does_not_go_quadratic() {
+    for n in [8usize, 9, 1000, 20_000] {
+        let mut v: Vec<Marked> = (0..n).map(|i| Marked { ccc: 240 - (i * 239 / n) as u8, id: i as u32 }).collect();
+        let looked = core::cell::Cell::new(0u64);
+        let b = budget();
+        canonical_order(&b, &mut v, |m| {
+            looked.set(looked.get() + 1);
+            m.ccc
+        })
+        .unwrap();
+        assert!(v.windows(2).all(|w| (w[0].ccc, w[0].id) < (w[1].ccc, w[1].id)));
+        assert!(looked.get() <= b.work(), "{n} 個：クラスを {} 回見て、払いは {}", looked.get(), b.work());
+    }
+}
+
 /// どの長さ・どの並びでも、払う手間と確保の山は `cost` の式の内（空の入れ物の伸ばしの段差を全部通る）。長さに比例する。
 #[test]
 fn work_stays_within_the_formulas() {
