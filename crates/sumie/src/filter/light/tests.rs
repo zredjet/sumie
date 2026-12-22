@@ -106,11 +106,45 @@ fn tables_clamp_the_constants() {
     }
     assert_eq!(table_at("Diffuse", "diffuseConstant=\"-2\"", far, &c)[1], 0.0);
     assert_eq!(table_at("Specular", "specularConstant=\"-2\"", far, &c)[1], -2.0);
-    for (v, want) in [("0", 0.0), ("60", 0.5), ("-60", 0.5), ("90", 0.0), ("170", 0.0), ("400", 0.0), ("x", 0.0)] {
+    let cones =
+        [("0", 0.0), ("60", 0.5), ("-60", 0.5), ("90", 0.0), ("-100", 0.0), ("170", 0.0), ("400", 0.0), ("x", 0.0)];
+    for (v, want) in cones {
         let s = table_at("Diffuse", "", &format!("{SPOT} limitingConeAngle=\"{v}\"/>"), &c);
         assert!((s[12] - want).abs() < 1e-7, "{v}：{}", s[12]);
     }
     assert_eq!(table_at("Diffuse", "", &format!("{SPOT}/>"), &c)[12], 0.0);
+}
+
+/// 高さ（surfaceScale）か点光源の位置が f32 をあふれる鏡面（ADR-215 (7)）：遠い光と点光源は、どの画素も光が真下から当たる画素と
+/// 同じ（光の色の 3 成分がどれも 0 でなければ白、どれかが 0 なら透明。正でない定数の黒が先）。スポットと拡散は光らない。
+#[test]
+fn overflowing_surfaces_follow_the_blind_pixels() {
+    let c = cx([2.0, 2.0, 0.0, 0.0], USER);
+    let far = "<feDistantLight azimuth=\"30\" elevation=\"45\"/>";
+    let spot = format!("{SPOT}/>");
+    let at = |el: &str, attrs: &str, light: &str| {
+        let (q, v) = plan_of(&tree(el, attrs, light), &c, false);
+        let k = Lamp::new(&q, &v.unwrap()).unwrap();
+        let px = k.pixel(3, 2, [0.5, -2.0], 0.3);
+        assert_eq!(k.pixel(-900, 7, [0.0; 2], 1.0), px, "{el} {attrs} {light}");
+        px
+    };
+    for (attrs, light) in [
+        ("surfaceScale=\"3e38\"", far),
+        ("surfaceScale=\"-3e38\"", far),
+        ("surfaceScale=\"3e38\"", "<fePointLight x=\"5\"/>"),
+        ("", "<fePointLight x=\"3e38\"/>"),
+        ("", "<fePointLight y=\"-3e38\"/>"),
+        ("", "<fePointLight z=\"3e38\"/>"),
+    ] {
+        assert_eq!(at("Specular", attrs, light), [255; 4], "{attrs} {light}");
+        assert_eq!(at("Specular", &format!("{attrs} lighting-color=\"#010203\""), light), [255; 4]);
+        assert_eq!(at("Specular", &format!("{attrs} lighting-color=\"#0f0\""), light), [0; 4]);
+        assert_eq!(at("Specular", &format!("{attrs} specularConstant=\"0\""), light), [0, 0, 0, 255]);
+        assert_eq!(at("Diffuse", attrs, light), [0, 0, 0, 255], "{attrs} {light}");
+    }
+    assert_eq!(at("Specular", "surfaceScale=\"3e38\"", &spot), [0; 4]);
+    assert_eq!(at("Diffuse", "surfaceScale=\"3e38\"", &spot), [0, 0, 0, 255]);
 }
 
 /// 色：自分の空間の 8 ビット（linearRGB は線形の 8 ビットに丸めてから使う）。高さがあふれる面の色は 0。
@@ -220,7 +254,8 @@ fn pixels_follow_the_edge_rules() {
     }
 }
 
-/// 面の読み（[`Heights`]）：枠の外は端の画素のくり返し、枠の内で写した箱の外は 0。素朴な読みと、枠と箱の小さな形の総当たりで同じ。
+/// 面の読み（[`Heights`]）：枠の内の画素を照らすとき、枠の外は端の画素のくり返し、枠の内で写した箱の外は 0。枠の外の画素を
+/// 照らすとき（軸ごとに）はくり返さず、枠の外は 0。素朴な読みと、枠と箱の小さな形の総当たりで同じ。
 #[test]
 fn heights_repeat_the_frame_and_read_zero_outside_the_copy() {
     let a = |x: i64, y: i64| (x * 37 + y * 91 + 1000) as u8;
@@ -231,14 +266,17 @@ fn heights_repeat_the_frame_and_read_zero_outside_the_copy() {
         let m = if m.is_empty() { PixelBox::EMPTY } else { m };
         let mid: Vec<u8> = (m.y0..m.y1).flat_map(|y| (m.x0..m.x1).flat_map(move |x| [9, 9, 9, a(x, y)])).collect();
         let hs = Heights { mid: &mid, m, frame };
-        for y in frame.y0..frame.y1 {
-            let rows = [hs.row(y - 1), hs.row(y), hs.row(y + 1)];
-            for x in frame.x0 - 1..=frame.x1 {
-                let got = hs.column(&rows, x);
+        for y in frame.y0 - 2..frame.y1 + 2 {
+            let rows = hs.rows(y);
+            for (x, on) in (frame.x0 - 3..frame.x1 + 3).flat_map(|x| [(x, true), (x, false)]) {
+                let got = hs.column(&rows, x, on);
                 for (k, g) in got.iter().enumerate() {
-                    let (px, py) = (x.clamp(frame.x0, frame.x1 - 1), (y - 1 + k as i64).clamp(frame.y0, frame.y1 - 1));
+                    let px = if on { x.clamp(frame.x0, frame.x1 - 1) } else { x };
+                    let row = y - 1 + k as i64;
+                    let held = y >= frame.y0 && y < frame.y1;
+                    let py = if held { row.clamp(frame.y0, frame.y1 - 1) } else { row };
                     let inside = px >= m.x0 && px < m.x1 && py >= m.y0 && py < m.y1;
-                    assert_eq!(*g, if inside { i32::from(a(px, py)) } else { 0 }, "{n} ({x}, {y}) {k}");
+                    assert_eq!(*g, if inside { i32::from(a(px, py)) } else { 0 }, "{n} ({x}, {y}) {k} {on}");
                 }
             }
         }

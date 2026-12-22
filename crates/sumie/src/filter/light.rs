@@ -3,16 +3,18 @@
 //! 入りの α を高さとする面（高さ z = surfaceScale × α）の画素ごとの法線を、隣の 8 画素の α の差から求め、光源への向きとの内積で
 //! 照らす（Filter Effects 1 §9.12・§9.22。式の端の形は Chrome 159 の出力に合わせた）。
 //!
-//! - **法線**：どの画素にも内側の Sobel の式（係数 1/4）を当てる。隣が枠（[`frame`]：自分の部分領域 ∩ filter の領域を外へ丸めた箱）の
-//!   外なら端の画素をくり返す。枠の内で入りの部分領域の外は透明（高さ 0）。仕様の端の式（片側の差と別の係数）は使わない
+//! - **法線**：どの画素にも内側の Sobel の式（係数 1/4）を当てる。隣が枠（[`frame`]：自分の部分領域 ∩ filter の領域を外へ丸めた箱を、
+//!   要る範囲が入りの箱の内に収まる側だけ入りの箱の辺まで縮めたもの）の外なら端の画素をくり返す。枠の内で入りの部分領域の外は
+//!   透明（高さ 0）。仕様の端の式（片側の差と別の係数）は使わない
 //! - **光源への向き**：画素の中心 (x + 0.5, y + 0.5, z) から。遠い光はどの画素も同じ
 //! - **拡散**：定数 × N·L × 光の色（不透明）。**鏡面**：H = L + (0, 0, 1) を正規化して 定数 × (N·H)^指数 × 光の色、α は 3 成分の最大
 //!   （乗算済み）
 //! - **スポット**：向き −L·S の冪を光の色に掛け、円錐の縁を [`CONE_EDGE`] の幅でぼかす
 //! - **座標系**：x・y は描く変形で写し、z・pointsAtZ・surfaceScale は横と縦の倍率の平均（符号つき）を掛ける
 //!
-//! 画素で変わらない値は計画の段で f32 の表（[`table`]）に 1 度だけ求める。画素の計算は f64 の四則・`sqrt`・`crate::math` の `pow`
-//! だけで、NaN・∞ を作らない（長さの 2 乗が 0 か f32 の最大を超える向きは 0 にする：[`unit`]）。
+//! 画素で変わらない値は計画の段で f32 の表（[`table`]）に 1 度だけ求める。画素の計算は f64 の四則・`sqrt`・`crate::math` の `pow` と、
+//! Chrome に合わせた f32 の積（高さ surfaceScale × α、最後の値 × 色 × 255）だけ。表の値にも画素の値にも NaN・∞ を作らない（長さの
+//! 2 乗が 0 か f32 の最大を超える向きは 0 にし：[`unit`]、表へ入れる値と最後の値は f32 の端に切る：[`cap`]）。
 
 use super::{
     Back, Env, K_LIGHT, Level, NO_SLOT, PlanPrim, PrimCx, Reader, Val, contains, expand, fill_mid, meet, mid_work,
@@ -140,19 +142,23 @@ fn table(p: &PlanPrim, nums: &[f64], color: [f64; 3], cx: &PrimCx) -> Option<[f3
     let num = |i: usize| nums.get(i).copied().unwrap_or(0.0);
     let at = |i: usize| num(slot::LIGHT_FIRST.saturating_add(i));
     let (a, d) = (cx.m.a, cx.m.d);
-    // 高さ（surfaceScale・z）の倍率：横と縦の平均。符号つき（片方の軸だけの反転は 0 で平らな面、両方の反転は裏返し）
-    let up = (a + d) / 2.0;
+    // 高さ（surfaceScale・z）の倍率：横と縦の平均。符号つき（|a| = |d| の片方の軸だけの反転は 0 で平らな面、両方の反転は裏返し）
+    // （先に半分にする：有限の a・d からあふれない）
+    let up = a / 2.0 + d / 2.0;
     let [bx, by, bw, bh] = cx.unit;
     // objectBoundingBox の z の単位は箱の対角線 / √2（surfaceScale は箱では変えない）
     let uz = ((bw * bw + bh * bh) / 2.0).sqrt();
     let ss = num(0) * up;
-    // 色：自分の空間の 8 ビット（linearRGB は線形の 8 ビットに丸めてから使う）。高さがあふれる面は光らない（Chrome と同じ）
-    let lit = if ss <= f64::from(f32::MAX) && ss >= f64::from(f32::MIN) { 1.0f32 } else { 0.0 };
-    let col = color.map(|c| {
+    // 色：自分の空間の 8 ビット（linearRGB は線形の 8 ビットに丸めてから使う）。高さがあふれる面は、拡散とスポットなら光らない
+    // （Chrome と同じ。ほかの鏡面は下の `over`）
+    let fits = |v: f64| v <= f64::from(f32::MAX) && v >= f64::from(f32::MIN);
+    let lit = if fits(ss) { 1.0f32 } else { 0.0 };
+    let tone = |c: f64| {
         let c = crate::math::clamp(c, 0.0, 255.0);
         let v = if p.linear != 0 { super::s2l(c / 255.0) * 255.0 } else { c };
-        f32::from(super::round8(v, 255)) * lit * super::INV255
-    });
+        f32::from(super::round8(v, 255)) * super::INV255
+    };
+    let col = color.map(|c| tone(c) * lit);
     let clamp_exp = |e: f64| crate::math::clamp(e, EXP_MIN, EXP_MAX) as f32;
     // 光源の位置（利用者の単位と画素）。遠い光は向き
     let place = |k: usize| [bx + at(k) * bw, by + at(k.saturating_add(1)) * bh, at(k.saturating_add(2)) * uz];
@@ -184,6 +190,14 @@ fn table(p: &PlanPrim, nums: &[f64], color: [f64; 3], cx: &PrimCx) -> Option<[f3
         let c = crate::math::cos(el);
         let v = [crate::math::cos(az) * c * a, crate::math::sin(az) * c * d, crate::math::sin(el) * up];
         l = unit(v).unwrap_or([0.0; 3]);
+    }
+    // スポットでない鏡面で、高さか点光源の位置が f32 をあふれる：Chrome はどの画素も、光が面の真下から当たる画素（[`Lamp::pixel`]
+    // の `blind`）と同じ色。平らな面を真上から f32 の最大の定数で照らす表にして、同じ色を出す（正でない定数の黒が先）
+    let over = !(fits(ss) && l.iter().all(|&v| fits(v)));
+    if over && p.keep != 0 && p.edge != LIGHT_SPOT && num(1) > 0.0 {
+        let c = color.map(tone);
+        let c = if c.iter().all(|&c| c > 0.0) { 1.0 } else { 0.0 };
+        return Some([0.0, f32::MAX, 1.0, c, c, c, 0.0, 0.0, f32::MAX, 0.0, 0.0, 0.0, 0.0, EXP_MIN as f32]);
     }
     let (sx, sy, sz) = (s[0] as f32, s[1] as f32, s[2] as f32);
     Some([
@@ -310,7 +324,8 @@ impl Lamp {
     }
 }
 
-/// 中の区画（入りの α）を枠の内で読む口。
+/// 中の区画（入りの α）を枠の内で読む口。枠の内の画素を照らすときは枠の外の隣を縁の画素で読み、枠の外の画素（後ろの段が隠す）を
+/// 照らすときは、枠の外をどこも 0 で読む：写した箱（描く範囲に依る）に縁の画素が入っていなくても、値が範囲に依らない。
 struct Heights<'a> {
     mid: &'a [u8],
     m: PixelBox,
@@ -318,9 +333,15 @@ struct Heights<'a> {
 }
 
 impl Heights<'_> {
-    /// 行 `y` の画素の並び（枠の内へ寄せた行。写した箱の外なら空）。
+    /// 行 `y` を照らすために読む 3 つの行の画素の並び（枠と写した箱の外なら空）。
+    fn rows(&self, y: i64) -> [&[u8]; 3] {
+        let on = y >= self.frame.y0 && y < self.frame.y1;
+        [y.saturating_sub(1), y, y.saturating_add(1)]
+            .map(|v| self.row(if on { hold(v, self.frame.y0, self.frame.y1) } else { v }))
+    }
+
+    /// 行 `y` の画素の並び（写した箱の外なら空）。
     fn row(&self, y: i64) -> &[u8] {
-        let y = hold(y, self.frame.y0, self.frame.y1);
         if y < self.m.y0 || y >= self.m.y1 {
             return &[];
         }
@@ -329,9 +350,9 @@ impl Heights<'_> {
         self.mid.get(at..at.saturating_add(w)).unwrap_or(&[])
     }
 
-    /// 3 つの行の、列 `x`（枠の内へ寄せる。写した箱の外は 0）の α。
-    fn column(&self, rows: &[&[u8]; 3], x: i64) -> [i32; 3] {
-        let x = hold(x, self.frame.x0, self.frame.x1);
+    /// 3 つの行の、列 `x`（列が枠の内の画素を照らすとき：`on` は枠の内へ寄せる。写した箱の外は 0）の α。
+    fn column(&self, rows: &[&[u8]; 3], x: i64, on: bool) -> [i32; 3] {
+        let x = if on { hold(x, self.frame.x0, self.frame.x1) } else { x };
         let at = usize::try_from(x.saturating_sub(self.m.x0))
             .ok()
             .filter(|_| x < self.m.x1)
@@ -403,11 +424,16 @@ pub(super) fn paint(
     for y in z.y0..z.y1 {
         budget.spend(cost::OP_STEP)?;
         let mut pay = Payer::new(budget, z.width(), pixel_work(p));
-        let rows = [hs.row(y.saturating_sub(1)), hs.row(y), hs.row(y.saturating_add(1))];
-        let (mut l, mut c) = (hs.column(&rows, z.x0.saturating_sub(1)), hs.column(&rows, z.x0));
+        let rows = hs.rows(y);
+        let (mut l, mut c) = ([0; 3], [0; 3]);
         for x in z.x0..z.x1 {
             pay.step()?;
-            let r = hs.column(&rows, x.saturating_add(1));
+            let on = x >= hs.frame.x0 && x < hs.frame.x1;
+            // 行の頭と、枠の内と外の境で読み直す
+            if x == z.x0 || x == hs.frame.x0 || x == hs.frame.x1 {
+                (l, c) = (hs.column(&rows, x.saturating_sub(1), on), hs.column(&rows, x, on));
+            }
+            let r = hs.column(&rows, x.saturating_add(1), on);
             let v = match (&lamp, whole) {
                 (Some(k), Some(a)) => k.pixel(x, y, [0.0; 2], a),
                 (Some(k), None) => k.pixel(x, y, slope(l, c, r), (f64::from(c[1]) / 255.0) as f32),

@@ -579,7 +579,11 @@ fn random_doc(r: &mut Rng) -> String {
     let pre = match r.i(8) {
         0 => format!("<feFlood flood-opacity=\".3\" {}/>", own(r)),
         1 => format!("<feOffset in=\"SourceAlpha\" dx=\"{}\" {}/>", r.f(-4, 5), own(r)),
-        2 => format!("<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\"/>", r.f(0, 3)),
+        // objectBoundingBox の標準偏差は箱との割合（大きいと、その 1 文書が試験の時間のほとんどを占める）
+        2 => {
+            let s = if obb { r.f(0, 3) / 16.0 } else { r.f(0, 3) };
+            format!("<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{s}\"/>")
+        }
         3 => format!("<feOffset {}/><feTile {}/>", own(r), own(r)),
         4 => format!("<feFlood flood-opacity=\".7\" {}/><feOffset dx=\"{}\"/>", own(r), r.f(-3, 4)),
         5 => diffuse(&own(r), FAR),

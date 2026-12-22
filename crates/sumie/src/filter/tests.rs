@@ -342,6 +342,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let stride = (need.width() * 4) as usize;
     let fin = final_of(&f, n, work.as_slice(), need);
     let mut lv: MVec<'_, Level> = MVec::with_capacity(&b, n).unwrap();
+    let before = b.work();
     execute(
         &prims,
         &c.inputs,
@@ -367,7 +368,66 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
         + region_work(n as u64, c.inputs.len() as u64)
         + cost::ALLOC_STEP * 2;
     assert!(spent <= bound, "払い {spent} > 式 {bound}");
+    // 照明のある鎖は余裕なしで比べる（決まった色の α を 1 度だけ読む手間のような小さな項の漏れも拾う）
+    if prims.iter().any(|p| p.kind == K_LIGHT) {
+        let (paid, bound) = (spent - before, work_of(&prims, &c.inputs, work.as_slice(), &fin));
+        assert!(paid <= bound, "画素の払い {paid} > 式 {bound}");
+        // 払いの下側：照らす画素の数に、画素ごとの手間（鏡面とスポットは冪を 1 つずつ）を掛けたもの
+        let least: u64 = prims
+            .iter()
+            .zip(work.as_slice())
+            .filter(|(p, _)| p.kind == K_LIGHT)
+            .map(|(p, w)| {
+                let pows = u64::from(p.keep != 0) + u64::from(p.edge == crate::tree::filter::LIGHT_SPOT);
+                w.zone.area() * (cost::LIGHT_PIXEL + cost::POW * pows + cost::FILTER_PUT)
+            })
+            .sum();
+        assert!(paid >= least, "画素の払い {paid} < 照らす画素の手間 {least}");
+    }
     target
+}
+
+/// 決まった色だけを照らす鎖（feFlood → 照明、feFlood → sRGB の feTile → 照明）：どちらも α を 1 つの値で読む道を通り、払いは式の内
+/// （[`run_at`] が余裕なしで比べる）で、範囲の描画は全体の切り出しと同じ。
+#[test]
+fn flat_lights_pay_within_the_work() {
+    let fr = bx(0, 0, 24, 20);
+    for (linear, tiled, edge) in (0..12).map(|i| (i as u8 % 2, i % 4 > 1, 1 + (i / 4) as u8)) {
+        let mut flood = PRIM_ZERO;
+        flood.kind = K_FLOOD;
+        flood.sub = fr;
+        flood.linear = linear;
+        flood.color = [10.0, 20.0, 30.0, 0.4];
+        let mut tile = PRIM_ZERO;
+        tile.kind = K_TILE;
+        tile.sub = fr;
+        tile.tile = fr;
+        tile.inputs = [0, 1];
+        let mut q = PRIM_ZERO;
+        q.kind = K_LIGHT;
+        q.edge = edge;
+        q.linear = linear;
+        q.sub = bx(3, 2, 20, 17);
+        q.inputs = [u32::from(tiled), 1];
+        let mut c = Chain::new(vec![flood], vec![0, 1], fr);
+        if tiled {
+            c.prims.push(tile);
+        }
+        c.tables = (0..table_len(&q)).map(|i| 0.5 + i as f32 / 8.0).collect();
+        c.prims.push(q);
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        let (mut prims, mut needs) = (c.prims.clone(), vec![PixelBox::EMPTY; c.prims.len()]);
+        plan_back(&mut prims, &c.inputs, fr, fr, needs.as_mut_slice(), &b).unwrap();
+        zones(&mut prims, &c.inputs, fr, &needs, &b).unwrap();
+        assert!(prims.last().unwrap().flat != 0, "α を 1 つの値で読まない（{linear}・{tiled}・{edge}）");
+        let all = run(&c, fr, fr, false);
+        let part = bx(5, 4, 9, 11);
+        let cut = run(&c, fr, part, false);
+        for y in part.y0..part.y1 {
+            let (at, from) = ((((y - part.y0) * 4) * 4) as usize, ((y * 24 + part.x0) * 4) as usize);
+            assert_eq!(cut[at..at + 16], all[from..from + 16], "{y} 行目（{linear}・{tiled}・{edge}）");
+        }
+    }
 }
 
 /// 区域の前向きを中身の箱から始めた描画は、filter の領域の全体から始めた描画と同じ（前向きが狭すぎると全体の描画でも黙って
