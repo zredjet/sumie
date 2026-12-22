@@ -1,0 +1,43 @@
+//! 段 3 の後半：文字の組版（architecture.md §7.2）。字の並びと書体から、字形の並びと位置を作る。木を知らない（木に入れるのは
+//! `tree`）。
+//!
+//! 中のモジュール：[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。M5 の単位 O（`ot/`）・K（`aat/`）・H（`item`・`normalize`・
+//! `shape`）・L（`layout`・`synth`）が足す。
+//!
+//! 数の決まり（M5 の計画 §3.6）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で「大きさ ÷ upem」を
+//! 掛ける。
+
+pub(crate) mod buffer;
+pub(crate) mod steps;
+
+use crate::mem::Plain;
+
+/// 輪郭の番号（輪郭の表の添字。表の鍵は `font::OutlineKey`。T が付ける）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[allow(dead_code, reason = "T が付け、P が読む")]
+pub(crate) struct OutlineNo(pub(crate) u32);
+
+impl Plain for OutlineNo {}
+
+/// 線形の変形（2 × 2）の番号。大きさ・`rotate`・`textLength` の伸び縮み・縮めた大文字・upem の違う代わりの書体は、どれも字ごとに
+/// 線形の変形が違うので、変形は別の表で共有する。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[allow(dead_code, reason = "T が付け、P が読む")]
+pub(crate) struct LinearNo(pub(crate) u32);
+
+impl Plain for LinearNo {}
+
+/// 字形の項目：木の「字形の並び」の節に入る 1 つ。輪郭（1 em の座標）に線形の変形を掛け、原点（節のユーザー単位）に置く。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "L の位置から T が作り、P が描く")]
+pub(crate) struct GlyphItem {
+    pub(crate) outline: OutlineNo,
+    pub(crate) linear: LinearNo,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+}
+
+impl Plain for GlyphItem {}

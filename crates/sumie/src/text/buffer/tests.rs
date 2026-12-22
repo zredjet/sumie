@@ -1,0 +1,222 @@
+//! 字形の並びの試験：`Vec` 1 本の手本と、乱数の操作の列で照らす。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation
+)]
+
+use sumie_testkit::alloc::measure;
+use sumie_testkit::chacha::ChaCha;
+
+use super::*;
+use crate::cancel::Never;
+use crate::error::Stage;
+
+fn budget() -> Budget<'static> {
+    Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never)
+}
+
+fn glyph(id: u16, cluster: u32) -> Glyph {
+    Glyph { id: GlyphId(id), flags: 0, cluster }
+}
+
+fn ids(b: &GlyphBuffer<'_>) -> Vec<(u16, u32)> {
+    b.glyphs().iter().map(|g| (g.id.0, g.cluster)).collect()
+}
+
+fn filled<'b>(b: &'b Budget<'b>, n: u16, limit: usize) -> GlyphBuffer<'b> {
+    let mut g = GlyphBuffer::new(b, limit);
+    for i in 0..n {
+        g.push(glyph(10 + i, u32::from(i))).unwrap();
+    }
+    g
+}
+
+#[test]
+fn ligature_multiple_and_delete() {
+    let b = budget();
+    let mut g = filled(&b, 5, 100);
+    g.keep(1).unwrap();
+    // 2 つを 1 つに（合字）
+    assert!(g.replace(2, &[GlyphId(99)]).unwrap());
+    assert_eq!((g.behind(0).unwrap().id, g.behind(1).unwrap().id, g.behind(2)), (GlyphId(99), GlyphId(10), None));
+    assert_eq!((g.ahead(0).unwrap().id, g.ahead(1).unwrap().id, g.ahead(2)), (GlyphId(13), GlyphId(14), None));
+    // 1 つを 3 つに
+    assert!(g.replace(1, &[GlyphId(1), GlyphId(2), GlyphId(3)]).unwrap());
+    // 1 つを消す
+    assert!(g.replace(1, &[]).unwrap());
+    assert_eq!((g.rest(), g.written()), (0, 5));
+    g.rewind().unwrap();
+    assert_eq!(ids(&g), [(10, 0), (99, 1), (1, 3), (2, 3), (3, 3)]);
+    // 残りより多い置き換え・0 個の置き換えは何もしない
+    assert!(!g.replace(6, &[GlyphId(0)]).unwrap() && !g.replace(0, &[GlyphId(0)]).unwrap());
+    assert_eq!((g.rest(), g.written()), (5, 0));
+}
+
+/// もとの字はいちばん小さいもの、旗は 1 つ目のもの。
+#[test]
+fn replaced_glyphs_keep_the_first_character() {
+    let b = budget();
+    let mut g = GlyphBuffer::new(&b, 9);
+    for (id, flags, cluster) in [(1, IGNORABLE, 7), (2, 0, 5), (3, 0, 6)] {
+        g.push(Glyph { id: GlyphId(id), flags, cluster }).unwrap();
+    }
+    g.replace(3, &[GlyphId(4), GlyphId(5)]).unwrap();
+    for k in 0..2 {
+        assert_eq!((g.behind(k).unwrap().flags, g.behind(k).unwrap().cluster), (IGNORABLE, 5));
+    }
+}
+
+/// 頭打ち：増やす置き換えだけを断る。
+#[test]
+fn growth_is_capped() {
+    let b = budget();
+    let mut g = filled(&b, 4, 5);
+    assert!(g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+    assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+    assert_eq!((g.rest(), g.written()), (3, 2));
+    assert!(g.replace(1, &[GlyphId(9)]).unwrap());
+    // 減らせば、また増やせる
+    assert!(g.replace(2, &[GlyphId(3)]).unwrap());
+    g.rewind().unwrap();
+    assert_eq!(g.rest(), 4);
+    assert!(g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap());
+}
+
+/// 文脈の lookup の形：先へ進んで増やしてから、増やす前の位置へ戻る。
+#[test]
+fn goes_back_past_the_room() {
+    let b = budget();
+    let mut g = filled(&b, 3, 100);
+    g.keep(1).unwrap();
+    let many: Vec<GlyphId> = (0..8).map(GlyphId).collect();
+    assert!(g.replace(1, &many).unwrap());
+    // 読んだのは 2 つ、書いたのは 9 つ：全部戻すには置き場が足りない
+    g.back(9).unwrap();
+    assert_eq!((g.rest(), g.written()), (10, 0));
+    assert_eq!(g.ahead(0).unwrap().id, GlyphId(10));
+    assert_eq!(g.ahead(8).unwrap().id, GlyphId(7));
+    assert_eq!(g.ahead(9).unwrap().id, GlyphId(12));
+    // 書いた数より多く戻すのは、全部戻すのと同じ
+    g.keep(2).unwrap();
+    g.back(usize::MAX).unwrap();
+    assert_eq!((g.rest(), g.written()), (10, 0));
+}
+
+/// 1 つの操作。
+enum Op {
+    Keep(usize),
+    Replace(usize, Vec<GlyphId>),
+    Back(usize),
+    Rewind,
+}
+
+fn random_ops(rng: &mut ChaCha) -> Vec<Op> {
+    (0..60)
+        .map(|_| {
+            let k = rng.below(5) as usize;
+            match rng.below(6) {
+                0 | 1 => Op::Keep(k),
+                2 | 3 => Op::Replace(k, (0..rng.below(7)).map(|_| GlyphId(rng.below(500) as u16)).collect()),
+                4 if rng.below(3) == 0 => Op::Rewind,
+                _ => Op::Back(k * 3),
+            }
+        })
+        .collect()
+}
+
+/// 乱数の操作の列を、1 本の `Vec` と位置で書いた手本と照らす。
+#[test]
+fn matches_a_flat_model() {
+    let mut rng = ChaCha::from_u64(0x5eed_0a02);
+    let mut rooms = 0;
+    for round in 0..400 {
+        let b = budget();
+        let n = rng.below(12) as u16;
+        let limit = 8 + rng.below(60) as usize;
+        let mut g = filled(&b, n, limit);
+        let mut model: Vec<(u16, u32)> = (0..n).map(|i| (10 + i, u32::from(i))).collect();
+        let mut at = 0usize;
+        for op in random_ops(&mut rng) {
+            match op {
+                Op::Keep(k) => {
+                    g.keep(k).unwrap();
+                    at = (at + k).min(model.len());
+                }
+                Op::Replace(k, with) => {
+                    let fits =
+                        k > 0 && at + k <= model.len() && (with.len() <= k || model.len() - k + with.len() <= limit);
+                    assert_eq!(g.replace(k, &with).unwrap(), fits, "{round}");
+                    if fits {
+                        let c = model[at..at + k].iter().map(|m| m.1).min().unwrap();
+                        model.splice(at..at + k, with.iter().map(|w| (w.0, c)));
+                        at += with.len();
+                    }
+                }
+                Op::Back(n) => {
+                    rooms += usize::from(n.min(at) > g.at);
+                    g.back(n).unwrap();
+                    at -= n.min(at);
+                }
+                Op::Rewind => {
+                    g.rewind().unwrap();
+                    at = 0;
+                }
+            }
+            assert_eq!((g.written(), g.rest()), (at, model.len() - at), "{round}");
+            let peek = |x: Option<&Glyph>| x.map(|g| (g.id.0, g.cluster));
+            assert_eq!(peek(g.ahead(1)), model.get(at + 1).copied());
+            assert_eq!(peek(g.behind(1)), at.checked_sub(2).map(|i| model[i]));
+        }
+        g.rewind().unwrap();
+        assert_eq!(ids(&g), model, "{round}");
+    }
+    assert!(rooms > 20, "置き場を作る道の例が少ない（{rooms}）");
+}
+
+/// 数えた確保はヒープの増えと同じで、捨てれば 0 に戻る。1 回の払いは小さい。
+#[test]
+fn counts_what_it_allocates() {
+    let mut rng = ChaCha::from_u64(0x5eed_0a03);
+    for _ in 0..100 {
+        let ops = random_ops(&mut rng);
+        let b = budget();
+        let ((), heap) = measure(|| {
+            let mut g = filled(&b, 9, 200);
+            for op in &ops {
+                match op {
+                    Op::Keep(k) => g.keep(*k).unwrap(),
+                    Op::Replace(k, with) => _ = g.replace(*k, with).unwrap(),
+                    Op::Back(n) => g.back(*n).unwrap(),
+                    Op::Rewind => g.rewind().unwrap(),
+                }
+            }
+        });
+        assert_eq!((heap.current, b.bytes(), b.over_released()), (0, 0, false));
+        assert_eq!((heap.total, heap.count), b.charged());
+        assert!(heap.peak <= b.peak() && b.max_spend() < 200, "{} {}", b.peak(), b.max_spend());
+    }
+}
+
+/// 1 → 多をくり返しても、手間は書いた字形の数に比例する（2 乗にならない）。
+#[test]
+fn growing_is_linear() {
+    let work = |n: u16| {
+        let b = budget();
+        let mut g = filled(&b, n, usize::MAX);
+        let w = b.work();
+        while g.rest() > 0 {
+            g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap();
+            g.back(1).unwrap();
+            g.keep(1).unwrap();
+        }
+        g.rewind().unwrap();
+        b.work() - w
+    };
+    let (a, c) = (work(500), work(4000));
+    assert!(c < a * 9, "{a} {c}");
+}

@@ -30,7 +30,9 @@ mod raster;
 mod render;
 mod report;
 mod style;
+mod text;
 mod tree;
+mod unicode;
 mod values;
 mod xml;
 
