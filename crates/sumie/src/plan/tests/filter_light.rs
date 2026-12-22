@@ -1053,6 +1053,33 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
     }
 }
 
+/// 決まった形の書き方かを見る走査（α が 0 に丸まる色。属性だけ）は、木の段の見積もりの内。長い値でも、1 回の払いは中止の間隔の内。
+#[test]
+fn reading_clear_colors_is_estimated() {
+    let color = |pad: usize| format!("rgb(255 {}128 40 / .0019)", " ".repeat(pad));
+    let (long, short) = (color(300_000), color(60));
+    let one = |c: &str| format!("<feDiffuseLighting lighting-color=\"{c}\"/>");
+    for (name, body) in [
+        ("長い色", format!("<filter id=\"f\">{}</filter>", one(&long))),
+        ("長い color", format!("<g color=\"{long}\"><filter id=\"f\">{}</filter></g>", one("currentColor"))),
+        ("多い色", format!("<filter id=\"f\">{}</filter>", one(&short).repeat(900))),
+        ("多い color", format!("<g color=\"{short}\">").repeat(900) + &"</g>".repeat(900)),
+        (
+            "use の写し",
+            format!("<defs><g id=\"g\" color=\"{}\"/></defs>{}", color(3_000), "<use href=\"#g\"/>".repeat(900)),
+        ),
+    ] {
+        let src = doc64("", &(body + "<rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let mut w = crate::doc::Watch::default();
+        d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
+        eprintln!("{name}: {} / {}", w.work, est.work);
+        assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);
+        assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{name}：1 回の払い {}", w.max_spend);
+    }
+}
+
 /// 枠を決める手間は計画の見積もりに入る：プリミティブの多い照明の filter（要素を指す feImage の層のある形も）でも、計画の手間は
 /// 見積もりの内。入力の多い feMerge でも、1 回の払いは中止の間隔の内。
 #[test]

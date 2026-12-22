@@ -1,0 +1,7 @@
+ 0f<svg xmlns="http://www.w3.org/2000/svg" width="128" height="40" viewBox="0 0 128 40">
+<!-- E2d boxes 8 -->
+<!-- turn-2-ns-1 -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-turn-2-ns-1" filterUnits="userSpaceOnUse" x="-20" y="-20" width="104" height="80" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha" result="t"><feFuncA type="discrete" tableValues="0 1 1 1 1 1 1 1"/></feComponentTransfer><feDiffuseLighting surfaceScale="4"><feDistantLight azimuth="30" elevation="45"/></feDiffuseLighting><feComposite in2="t" operator="in"/></filter><g filter="url(#f-turn-2-ns-1)" ><g transform="translate(6 -7)"><g fill-opacity="0" stroke-opacity="0"><g transform="skewX(20)"><g transform="rotate(30)"><circle cx="9.5" cy="15" r="2" fill="none" stroke="#246" stroke-width="2" vector-effect="non-scaling-stroke"/></g></g></g><rect x="-2" y="10" width="18" height="16"/></g></g></svg>
+<!-- tiny-round-1 -->
+<svg x="64" y="0" width="64" height="40"><filter id="f-tiny-round-1" filterUnits="userSpaceOnUse" x="-20" y="-20" width="104" height="80" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha" result="t"><feFuncA type="discrete" tableValues="0 1 1 1 1 1 1 1"/></feComponentTransfer><feDiffuseLighting surfaceScale="4"><feDistantLight azimuth="30" elevation="45"/></feDiffuseLighting><feComposite in2="t" operator="in"/></filter><g filter="url(#f-tiny-round-1)" ><rect x="8" y="6" width="20" height="12"/><circle cx="36" cy="19" r="1e-7" stroke="#000" stroke-width="6" visibility="hidden"/></g></svg>
+</svg>

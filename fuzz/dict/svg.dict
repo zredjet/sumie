@@ -226,6 +226,9 @@
 " limitingConeAngle=\""
 " lighting-color=\""
 " kernelUnitLength=\""
+"rotateX(240deg)"
+"rotate3d(1,1,0,60deg)"
+"rgb(255 128 40 / .0019)"
 
 # feTurbulence（M4 の単位 E2e）
 "<feTurbulence"
