@@ -1102,6 +1102,12 @@ fn load_cache(dirs: &[PathBuf], fonts: Option<&str>) -> Result<BTreeMap<String, 
     Ok(out)
 }
 
+/// `data:` で SVG を埋め込んでいるか（外側に文字がなくても、埋め込みの文字に書体が要る。[`GateFonts::shoot`] が印を付ける）。
+fn embeds_svg(svg: &[u8]) -> bool {
+    const HEAD: &[u8] = b"data:image/svg";
+    svg.windows(HEAD.len()).any(|w| w.eq_ignore_ascii_case(HEAD))
+}
+
 /// 報告の書体の並び（`,` でつないだ名前）を読む。
 fn font_names(s: &str) -> Vec<String> {
     s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect()
@@ -1323,7 +1329,7 @@ fn one(
             o.chrome_used = (!legacy).then(|| chrome.version.clone());
             return Some(b);
         }
-        let drawn = match fonts.filter(|_| features.contains(&"text")) {
+        let drawn = match fonts.filter(|_| features.contains(&"text") || embeds_svg(&svg)) {
             Some(f) => f.shoot(chrome, &svg, (w, h), css, work).map(|(b, attempts, used)| {
                 o.chrome_fonts = Some(used);
                 (b, attempts)
@@ -1827,6 +1833,14 @@ mod tests {
 
     /// 中身で基準を選ぶ（試しの SVG は印を持たない）。filter を含むものは 16/255・1% で、平らな所の差を候補にしない
     /// （ADR-205 (1)）。グラデーションだけのものは 16/255・1% で、Chrome との平らな所の差は候補のまま（ADR-206 (5)）。
+    #[test]
+    fn embedded_svg_is_seen_without_text_outside() {
+        assert!(embeds_svg(b"<image href='data:image/svg+xml;base64,AA=='/>"));
+        assert!(embeds_svg(b"<image href='DATA:image/SVG+xml,%3Csvg/%3E'/>"));
+        assert!(!embeds_svg(b"<image href='data:image/png;base64,AA=='/>"));
+        assert!(!embeds_svg(b""));
+    }
+
     #[test]
     fn bases_follow_contents() {
         let filter = corpus::features(b"<svg><rect filter='url(#f)'/></svg>");

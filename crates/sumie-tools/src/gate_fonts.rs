@@ -396,12 +396,23 @@ mod tests {
             "<filter id=\"i\"><feImage href=\"#t\"/></filter><defs><text id=\"t\" x=\"10\" y=\"70\" font-size=\"60\" font-family=\"&f;\">Hag5</text></defs><rect width=\"400\" height=\"100\" filter=\"url(#i)\"/>",
         );
         assert!(e.unwrap_err().contains("注ぎ込んでいない書体"));
-        for (inner, seen) in [("%3Ctext y='50'%3EHag%3C/text%3E", true), ("%3Crect width='9' height='9'/%3E", false)] {
+        let embedded = |inner: &str| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='100'>{inner}</svg>").into_bytes()
+        };
+        let utf16 =
+            |s: Vec<u8>| [0xff, 0xfe].into_iter().chain(s.into_iter().flat_map(|b| [b, 0])).collect::<Vec<u8>>();
+        for (inner, seen) in [
+            (embedded("<text y='50'>Hag</text>"), true),
+            (utf16(embedded("<text y='50'>Hag</text>")), true),
+            (embedded("<rect width='9' height='9'/>"), false),
+        ] {
+            // 外側に文字のない文書でも付く
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\"><image width=\"400\" height=\"100\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='100'%3E{inner}%3C/svg%3E\"/><text y=\"70\">Hag</text></svg>"
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\"><image width=\"400\" height=\"100\" href=\"data:image/svg+xml;base64,{}\"/></svg>",
+                sumie_testkit::png_stored::base64(&inner)
             );
             let (_, _, used) = fonts.shoot(&chrome, svg.as_bytes(), (400, 100), (400.0, 100.0), &work).unwrap();
-            assert_eq!(used.other.iter().any(|o| o == EMBEDDED), seen, "{inner}");
+            assert_eq!(used.other.iter().any(|o| o == EMBEDDED), seen, "{svg}");
         }
         let _ = std::fs::remove_dir_all(&work);
     }

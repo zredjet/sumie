@@ -91,7 +91,9 @@ const SCRIPT: &str = r#"(async props => {
   const refs = hrefs('feImage').filter(h => h[0] === '#').map(h => t(() => decodeURIComponent(h.slice(1))) || h.slice(1));
   let embedded = 0;
   for (const h of hrefs('image, feImage')) if (/^data:image\/svg/i.test(h)) {
-    const svg = await fetch(h).then(r => r.text(), () => '<text>');
+    const b = new Uint8Array(await fetch(h).then(r => r.arrayBuffer(), () => new TextEncoder().encode('<text>').buffer));
+    const utf16 = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : null;
+    const svg = new TextDecoder(utf16 || 'utf-8').decode(b);
     if (/<([\w-]+:)?text[\s>]|data:image\/svg/i.test(svg)) embedded++;
   }
   return JSON.stringify({ texts, refs, embedded, faces: [...document.fonts].map(f => [f.family, f.status]) });
@@ -384,7 +386,8 @@ struct TextNode {
 }
 
 /// 木を文書の順にたどって `text` を集める（`text` の中の `text` の文字は、外側のすべてにも数える）。`outer` は、いまいる `text` の、
-/// 文字の節の入れ先、`refs` は `feImage` が引く要素の名前（`defs` の中でも描かれる）。
+/// 文字の節の入れ先、`refs` は `feImage` が引く要素の名前（`defs` の中でも描かれるとみる。使われて
+/// いない filter のものも数えるので、描かれない文字で誤りになりうるが、描かれる文字は見落とさない）。
 fn text_nodes(node: &Json, place: Place, outer: Option<usize>, refs: &[&str], out: &mut Vec<TextNode>) {
     let id = node.get("nodeId").and_then(Json::num).unwrap_or(f64::NAN);
     let (mut place, mut inside) = (place, outer);
