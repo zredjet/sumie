@@ -4233,12 +4233,9 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         (bold, sloped || axis, sloped)
     }
 
-    /// 幅の範囲（%）。
+    /// 幅（%）。軸の範囲は見ない。
     fn widths(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
-        match m.axis(crate::font::metrics::RegisteredAxis::Width) {
-            Some(r) if r.min >= 65536 => (f64::from(r.min) / 65536.0, f64::from(r.max) / 65536.0),
-            _ => (f64::from(m.stretch) / 10.0, f64::from(m.stretch) / 10.0),
-        }
+        (f64::from(m.stretch) / 10.0, f64::from(m.stretch) / 10.0)
     }
 
     /// 太さの範囲。目盛りの違う軸は、300・400・700・900 のいちばん近い段（境は中ほど）。

@@ -114,7 +114,7 @@ fn ties_prefer_plain_faces() {
     assert_eq!(choose(&set(&fonts), "Alpha", &upright(700)), Some(2));
 }
 
-/// 可変の書体は軸の範囲で照らす。範囲に入れば、同じ太さの書体と同じに近い。
+/// 可変の書体の太さは軸の範囲で照らす。範囲に入れば、同じ太さの書体と同じに近い。幅は、軸があっても書いてある段だけを見る。
 #[test]
 fn variable_faces_match_by_their_ranges() {
     let s = set(&[weighted(700), variable(&[(*b"wght", [300.0, 400.0, 650.0])]), weighted(900)]);
@@ -122,9 +122,14 @@ fn variable_faces_match_by_their_ranges() {
         assert_eq!(choose(&s, "Alpha", &upright(w)), Some(k), "{w}");
     }
     let s = set(&[wide(400, 3), variable(&[(*b"wdth", [80.0, 100.0, 125.0])])]);
-    for (stretch, k) in [(100.0, 1), (80.0, 1), (79.0, 0), (75.0, 0), (125.0, 1), (150.0, 1)] {
+    for (stretch, k) in [(100.0, 1), (99.0, 0), (80.0, 0), (75.0, 0), (125.0, 1), (150.0, 1)] {
         assert_eq!(choose(&s, "Alpha", &want(400, stretch, Lean::Upright)), Some(k), "{stretch}");
     }
+    // 幅の軸を持つ立体と、持たない斜体（macOS の画面の書体の形）：狭い斜体を求めれば斜体
+    let italic = named_font("Alpha", "Italic", 400);
+    let s = set(&[variable(&[(*b"wdth", [30.0, 100.0, 150.0])]), italic]);
+    assert_eq!(choose(&s, "Alpha", &want(400, 75.0, Lean::Forward)), Some(1));
+    assert_eq!(choose(&s, "Alpha", &want(400, 75.0, Lean::Upright)), Some(0));
 }
 
 /// 名前の当て方：家の名前 → 太さまで入った家の名前 → PostScript の名前。全体の名前（ID 4）では当てない。
@@ -285,11 +290,6 @@ fn variable_styles() {
         let x = of(&one(&[(*b"wght", [min, 400.0, max])]), &upright(500));
         assert_eq!(x.weight, if css { 500 } else { 400 } * UNIT, "{min}〜{max}");
     }
-    // 幅の軸の最小が 1% なら % とみる
-    let narrow = one(&[(*b"wdth", [1.0, 100.0, 200.0])]);
-    assert_eq!(width_range(&narrow.record(FaceNo(0)).unwrap().metrics), (UNIT, 200 * UNIT));
-    // 目盛りが比の幅の軸は、% とみない
-    assert_eq!(width_range(&skia.record(FaceNo(0)).unwrap().metrics), (NORMAL_WIDTH, NORMAL_WIDTH));
     // 傾きの軸：持つか、求めた向きへ傾くか
     let lean = |axes: &[([u8; 4], [f64; 3])]| {
         let s = one(axes);

@@ -123,15 +123,8 @@ pub(crate) fn weight_axis_is_css(r: &AxisRange) -> bool {
     r.min >= ONE && r.max <= 1000 * ONE
 }
 
-/// 書体の幅の範囲（%。16.16）。`wdth` の目盛りが % なら（Skia は比）、その範囲。
-fn width_range(m: &Metrics) -> (i32, i32) {
-    match m.axis(RegisteredAxis::Width).filter(|r| r.min >= ONE) {
-        Some(r) => (r.min, r.max),
-        None => (static_width(m), static_width(m)),
-    }
-}
-
-/// 軸を当てる前の幅（%。16.16）。元は 0.1% の単位（多くて 2000）なので、あふれない。
+/// 書体の幅（%。16.16）。幅の軸があっても、書いてある段（`usWidthClass`）だけを見る（Chrome と同じ）。元は 0.1% の単位（多くて 2000）
+/// なので、あふれない。
 fn static_width(m: &Metrics) -> i32 {
     i32::try_from((i64::from(m.stretch) << 16) / 10).unwrap_or(NORMAL_WIDTH)
 }
@@ -226,8 +219,9 @@ impl Gap {
     }
 
     /// 幅：100% 以下を求めたら狭い方から、超えれば広い方から。
-    fn width(want: i32, range: (i32, i32)) -> Gap {
-        if want <= NORMAL_WIDTH { Gap::of(want, range, 1, 2) } else { Gap::of(want, range, 2, 1) }
+    fn width(want: i32, width: i32) -> Gap {
+        let (below, above) = if want <= NORMAL_WIDTH { (1, 2) } else { (2, 1) };
+        Gap::of(want, (width, width), below, above)
     }
 
     /// 太さ：400〜500 は 500 まで → 細い方 → 太い方、400 未満は細い方から、500 を超えれば太い方から。
@@ -258,7 +252,7 @@ impl Rank {
     pub(super) fn of(m: &Metrics, want: &Want) -> Rank {
         let style = face_style(m, want);
         Rank {
-            width: Gap::width(want.stretch, width_range(m)),
+            width: Gap::width(want.stretch, static_width(m)),
             slope: match want.lean {
                 Lean::Upright => style.sloped,
                 Lean::Forward | Lean::Backward => !(style.sloped || style.slants),
