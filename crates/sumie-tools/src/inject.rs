@@ -283,11 +283,14 @@ impl Inject {
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         let has = |family: &str, c: char| self.faces.iter().any(|f| same(&f.family, family) && f.chars.contains(&c));
         let fallback: Vec<String> = if self.only_faces {
-            // 字面の字のすべて（参照は 1 つずつ解く）。要らない字（要素の名前など）も数えるが、足りないことはない
+            // 字面の字のすべて（参照は 1 つずつ解く）と、その大文字と小文字（`text-transform`・小型の大文字）。要らない字（要素の
+            // 名前など）も数える
             let mut chars: BTreeSet<char> = text.chars().collect();
             for r in text.split('&').skip(1).filter_map(|r| r.split_once(';')) {
                 chars.extend(decode(&format!("&{};", r.0)).iter().flat_map(|s| s.chars().collect::<Vec<_>>()));
             }
+            let cases: Vec<char> = chars.iter().flat_map(|c| c.to_uppercase().chain(c.to_lowercase())).collect();
+            chars.extend(cases);
             let first: BTreeSet<usize> =
                 chars.iter().filter_map(|c| self.fallback.iter().position(|f| has(f, *c))).chain([0]).collect();
             first.iter().filter_map(|i| self.fallback.get(*i).cloned()).collect()

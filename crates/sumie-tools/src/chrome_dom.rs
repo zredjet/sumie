@@ -6,6 +6,7 @@
 //! 開いて測る（[`measure`]）。**1 つの Chrome では 1 つの文書しか測らない**：Chrome は組んだ字の並びや大きさで形の変わる書体を
 //! 文書をまたいで覚えていて、続けて測ると前の文書しだいで結果が変わる（`text-spacing-trim` の値だけが違う同じ文など）。
 //! fd は `sh` の付け替えと名前つきのパイプで渡す（道具でも `unsafe` を書かない）。文書の台本は動かさず、外の名前も引かない。
+//! `use` で写した文字は、Chrome の影の木をたどって書体と計算した値だけを測る（位置を測る口は、影の木に届かない）。
 //! 絵は撮らない：関門の絵は `<img>` で撮る（[`crate::oracle::Chrome::render`]・[`crate::inject`]）。
 
 use std::fmt::Write as _;
@@ -46,6 +47,8 @@ pub struct DomFont {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DomText {
     pub text: String,
+    /// その場所に描かれるか（`defs` と、`use` で写していない `symbol` の中は描かれない）
+    pub drawn: bool,
     pub length: f64,
     pub bbox: [f64; 4],
     pub chars: Vec<DomChar>,
@@ -59,6 +62,8 @@ pub struct DomText {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DomDoc {
     pub texts: Vec<DomText>,
+    /// `use` で写した `text`（書体と計算した値だけ。長さと箱は NaN、字は空）
+    pub copies: Vec<DomText>,
     /// 注ぎ込んだ `@font-face` ごとの家の名前と状態（`loaded` のほかは描けていない）
     pub faces: Vec<(String, String)>,
 }
@@ -211,7 +216,8 @@ impl Dom {
             quote(&self.session)
         );
         self.to.write_all(m.as_bytes()).map_err(|e| e.to_string())?;
-        let (mut answered, mut loaded) = (false, false);
+        // 初めの about:blank の読み終わりを拾わないように、頁が移ってからの読み終わりだけを見る
+        let (mut answered, mut moved, mut loaded) = (false, false, false);
         while !(answered && loaded) {
             let j = self.receive()?;
             if j.get("id").and_then(Json::num) == Some(id as f64) {
@@ -220,7 +226,14 @@ impl Dom {
                 }
                 answered = true;
             }
-            loaded |= j.get("method").and_then(Json::str) == Some("Page.loadEventFired");
+            match j.get("method").and_then(Json::str) {
+                Some("Page.frameNavigated") => {
+                    let url = j.at("params.frame.url").and_then(Json::str);
+                    moved |= url.is_some_and(|u| u != "about:blank");
+                }
+                Some("Page.loadEventFired") => loaded |= moved,
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -242,56 +255,68 @@ impl Dom {
             return Err(format!("{}：Chrome が XML を読めない：{e}", file.display()));
         }
         let mut doc = read_doc(&j);
-        let fonts = self.fonts()?;
-        if fonts.len() != doc.texts.len() {
-            return Err(format!("text の数が合わない（{} と {}）", fonts.len(), doc.texts.len()));
+        let tree = self.call("DOM.getDocument", "{\"depth\":-1,\"pierce\":true}")?;
+        let mut found = Vec::new();
+        text_nodes(tree.get("root").ok_or("根がない")?, Place { drawn: true, copy: false }, None, &mut found);
+        let (copies, own): (Vec<_>, Vec<_>) = found.into_iter().partition(|t| t.place.copy);
+        if own.len() != doc.texts.len() {
+            return Err(format!("text の数が合わない（{} と {}）", own.len(), doc.texts.len()));
         }
-        for (t, f) in doc.texts.iter_mut().zip(fonts) {
-            t.fonts = f;
+        for (t, f) in doc.texts.iter_mut().zip(own) {
+            t.drawn = f.place.drawn;
+            t.fonts = self.fonts(&f)?;
+        }
+        for f in copies {
+            let r = self.call("CSS.getComputedStyleForNode", &format!("{{\"nodeId\":{}}}", f.id))?;
+            let all = r.get("computedStyle").map(Json::arr).unwrap_or_default();
+            let value = |k: &&str| {
+                let one = all.iter().find(|s| s.get("name").and_then(Json::str) == Some(k));
+                one.and_then(|s| s.get("value")).and_then(Json::str).unwrap_or("").to_string()
+            };
+            doc.copies.push(DomText {
+                text: f.nodes.iter().map(|(_, t)| t.as_str()).collect(),
+                drawn: f.place.drawn,
+                length: f64::NAN,
+                bbox: [f64::NAN; 4],
+                chars: Vec::new(),
+                styles: props.iter().map(value).collect(),
+                fonts: self.fonts(&f)?,
+            });
         }
         Ok(doc)
     }
 
-    /// `text` ごとの、使った書体。要素に聞くと、すぐ下の子の文字までしか足されない（孫は落ちる）ので、文字の節ごとに聞いて足す。
-    fn fonts(&mut self) -> Result<Vec<Vec<DomFont>>, String> {
-        let doc = self.call("DOM.getDocument", "{\"depth\":-1}")?;
-        let mut texts = Vec::new();
-        text_nodes(doc.get("root").ok_or("根がない")?, None, &mut texts);
-        let mut out = Vec::new();
-        for nodes in texts {
-            let mut list: Vec<DomFont> = Vec::new();
-            for n in nodes {
-                let r = self.call("CSS.getPlatformFontsForNode", &format!("{{\"nodeId\":{n}}}"))?;
-                let str_of = |f: &Json, k: &str| f.get(k).and_then(Json::str).unwrap_or("").to_string();
-                for f in r.get("fonts").map(Json::arr).unwrap_or_default() {
-                    let one = DomFont {
-                        family: str_of(f, "familyName"),
-                        post_script: str_of(f, "postScriptName"),
-                        web: f.get("isCustomFont") == Some(&Json::Bool(true)),
-                        glyphs: f.get("glyphCount").and_then(Json::num).unwrap_or(0.0) as u64,
-                    };
-                    let same = |l: &&mut DomFont| {
-                        (&l.family, &l.post_script, l.web) == (&one.family, &one.post_script, one.web)
-                    };
-                    match list.iter_mut().find(same) {
-                        Some(l) => l.glyphs += one.glyphs,
-                        None => list.push(one),
-                    }
+    /// 使った書体。要素に聞くと、すぐ下の子の文字までしか足されない（孫は落ちる）ので、文字の節ごとに聞いて足す。
+    fn fonts(&mut self, text: &TextNode) -> Result<Vec<DomFont>, String> {
+        let mut list: Vec<DomFont> = Vec::new();
+        for (n, _) in &text.nodes {
+            let r = self.call("CSS.getPlatformFontsForNode", &format!("{{\"nodeId\":{n}}}"))?;
+            let str_of = |f: &Json, k: &str| f.get(k).and_then(Json::str).unwrap_or("").to_string();
+            for f in r.get("fonts").map(Json::arr).unwrap_or_default() {
+                let one = DomFont {
+                    family: str_of(f, "familyName"),
+                    post_script: str_of(f, "postScriptName"),
+                    web: f.get("isCustomFont") == Some(&Json::Bool(true)),
+                    glyphs: f.get("glyphCount").and_then(Json::num).unwrap_or(0.0) as u64,
+                };
+                let same =
+                    |l: &&mut DomFont| (&l.family, &l.post_script, l.web) == (&one.family, &one.post_script, one.web);
+                match list.iter_mut().find(same) {
+                    Some(l) => l.glyphs += one.glyphs,
+                    None => list.push(one),
                 }
             }
-            list.sort();
-            out.push(list);
         }
-        Ok(out)
+        list.sort();
+        Ok(list)
     }
 }
 
 /// Chrome を立てて `file`（SVG）を開き、`text` ごとに測る。`props` は計算した値を読むプロパティ、`work` は使い捨ての作業の
-/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。誤りは 1 度だけ
-/// 測り直す（並べて回すと、まれに Chrome が途中で終わる）。
+/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。まれに Chrome が
+/// 途中で終わるので、誤りは呼び手が 1 度だけやり直す（[`in_parallel`]・[`crate::gate_fonts`]）。
 pub fn measure(chrome: &Chrome, file: &Path, props: &[&str], work: &Path) -> Result<DomDoc, String> {
-    let once = || Dom::open(chrome, work)?.measure(file, props);
-    once().or_else(|_| once())
+    Dom::open(chrome, work)?.measure(file, props)
 }
 
 /// 並べて走らせる Chrome の数。
@@ -332,25 +357,63 @@ pub fn in_parallel<T: Send>(
     Ok(all.into_iter().map(|(_, v)| v).collect())
 }
 
-/// 木を文書の順にたどり、`text` の要素ごとに、中の文字の節の番号を集める（`text` の中の `text` は、両方に数える）。
-fn text_nodes(node: &Json, inside: Option<usize>, out: &mut Vec<Vec<f64>>) {
-    let mut inside = inside;
-    if node.get("localName").and_then(Json::str) == Some("text") {
-        inside = Some(out.len());
-        out.push(Vec::new());
+/// 木の中の場所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    drawn: bool,
+    /// `use` の影の木の中
+    copy: bool,
+}
+
+/// 木の中の `text` 要素：要素の番号と、中の文字の節（番号と文字）。
+#[derive(Debug)]
+struct TextNode {
+    id: f64,
+    place: Place,
+    nodes: Vec<(f64, String)>,
+}
+
+/// 木を文書の順にたどって `text` を集める（`text` の中の `text` の文字は、外側のすべてにも数える）。`outer` は、いまいる `text` の、
+/// 文字の節の入れ先。
+fn text_nodes(node: &Json, place: Place, outer: Option<usize>, out: &mut Vec<TextNode>) {
+    let id = node.get("nodeId").and_then(Json::num).unwrap_or(f64::NAN);
+    let (mut place, mut inside) = (place, outer);
+    match node.get("localName").and_then(Json::str).unwrap_or("") {
+        "text" => {
+            inside = Some(out.len());
+            out.push(TextNode { id, place, nodes: Vec::new() });
+        }
+        "defs" | "symbol" => place.drawn = false,
+        // 使われたときに描かれる
+        "clipPath" | "mask" | "pattern" | "marker" => place.drawn = true,
+        _ => {}
     }
-    if let (Some(3.0), Some(t), Some(id)) =
-        (node.get("nodeType").and_then(Json::num), inside, node.get("nodeId").and_then(Json::num))
+    if node.get("nodeType").and_then(Json::num) == Some(3.0)
+        && let Some(t) = inside
     {
-        out[t].push(id);
+        out[t].nodes.push((id, node.get("nodeValue").and_then(Json::str).unwrap_or("").to_string()));
     }
     for c in node.get("children").map(Json::arr).unwrap_or_default() {
-        let before = out.len();
-        text_nodes(c, inside, out);
-        // 内側の `text` の分を外側にも足す
-        if let Some(t) = inside {
-            let nested: Vec<f64> = out[before..].concat();
-            out[t].extend(nested);
+        text_nodes(c, place, inside, out);
+    }
+    if inside != outer
+        && let (Some(o), Some(t)) = (outer, inside)
+    {
+        // 内側の `text` の分を外側にも足す（内側の、さらに内側の分は、もう入っている）
+        let nested = out[t].nodes.clone();
+        out[o].nodes.extend(nested);
+    }
+    for root in node.get("shadowRoots").map(Json::arr).unwrap_or_default() {
+        for c in root.get("children").map(Json::arr).unwrap_or_default() {
+            // `use` が `symbol` を指すと、写しの頭の `symbol` は描かれる
+            let place = Place { copy: true, ..place };
+            if c.get("localName").and_then(Json::str) == Some("symbol") {
+                for c in c.get("children").map(Json::arr).unwrap_or_default() {
+                    text_nodes(c, place, None, out);
+                }
+            } else {
+                text_nodes(c, place, None, out);
+            }
         }
     }
 }
@@ -365,6 +428,7 @@ fn read_doc(j: &Json) -> DomDoc {
         .iter()
         .map(|t| DomText {
             text: t.get("text").and_then(Json::str).unwrap_or("").to_string(),
+            drawn: true,
             length: t.get("length").and_then(Json::num).unwrap_or(f64::NAN),
             bbox: fixed(&t.get("bbox").map(Json::nums).unwrap_or_default()),
             chars: t
@@ -394,7 +458,7 @@ fn read_doc(j: &Json) -> DomDoc {
         .collect();
     let faces = j.get("faces").map(Json::arr).unwrap_or_default();
     let name = |f: &Json, i: usize| f.arr().get(i).and_then(Json::str).unwrap_or("").to_string();
-    DomDoc { texts, faces: faces.iter().map(|f| (name(f, 0), name(f, 1))).collect() }
+    DomDoc { texts, copies: Vec::new(), faces: faces.iter().map(|f| (name(f, 0), name(f, 1))).collect() }
 }
 
 /// `dom <in.svg>… [--props a,b] [--chars]`：測った結果を JSON の行で、渡した順に出す（調べものの台本が読む）。
@@ -428,58 +492,43 @@ fn nums(v: &[f64]) -> String {
     format!("[{}]", v.iter().map(|x| num(*x)).collect::<Vec<_>>().join(","))
 }
 
-/// 文書の測りを 1 行の JSON にする（数は 1 万分の 1 に丸める）。
+/// 文書の測りを 1 行の JSON にする（数は 1 万分の 1 に丸める）。`use` の写しは `copies` に、文字・計算した値・書体だけを書く。
 pub fn doc_json(name: &str, d: &DomDoc, chars: bool) -> String {
-    let mut o = format!("{{\"file\":{},\"faces\":[", quote(name));
-    for (i, (f, s)) in d.faces.iter().enumerate() {
-        let _ = write!(o, "{}[{},{}]", if i > 0 { "," } else { "" }, quote(f), quote(s));
-    }
-    o.push_str("],\"texts\":[");
-    for (i, t) in d.texts.iter().enumerate() {
-        let _ = write!(
-            o,
-            "{}{{\"text\":{},\"n\":{},\"length\":{},\"bbox\":{},\"styles\":[{}],\"fonts\":[",
-            if i > 0 { "," } else { "" },
+    let list = |v: Vec<String>| format!("[{}]", v.join(","));
+    let faces = d.faces.iter().map(|(f, s)| format!("[{},{}]", quote(f), quote(s))).collect();
+    let styles = |t: &DomText| list(t.styles.iter().map(|s| quote(s)).collect());
+    let fonts = |t: &DomText| {
+        let one = |f: &DomFont| format!("[{},{},{},{}]", quote(&f.family), quote(&f.post_script), f.web, f.glyphs);
+        list(t.fonts.iter().map(one).collect())
+    };
+    let char_json = |c: &DomChar| nums(&[&c.start[..], &c.end, &c.extent, &[c.rotation]].concat());
+    let text = |t: &DomText| {
+        let mut o = format!(
+            "{{\"text\":{},\"drawn\":{},\"n\":{},\"length\":{},\"bbox\":{},\"styles\":{},\"fonts\":{}",
             quote(&t.text),
+            t.drawn,
             t.chars.len(),
             num(t.length),
             nums(&t.bbox),
-            t.styles.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",")
+            styles(t),
+            fonts(t)
         );
-        for (k, f) in t.fonts.iter().enumerate() {
-            let _ = write!(
-                o,
-                "{}[{},{},{},{}]",
-                if k > 0 { "," } else { "" },
-                quote(&f.family),
-                quote(&f.post_script),
-                f.web,
-                f.glyphs
-            );
-        }
-        o.push(']');
         if chars {
-            o.push_str(",\"chars\":[");
-            for (k, c) in t.chars.iter().enumerate() {
-                let all = [
-                    c.start[0],
-                    c.start[1],
-                    c.end[0],
-                    c.end[1],
-                    c.extent[0],
-                    c.extent[1],
-                    c.extent[2],
-                    c.extent[3],
-                    c.rotation,
-                ];
-                let _ = write!(o, "{}{}", if k > 0 { "," } else { "" }, nums(&all));
-            }
-            o.push(']');
+            let _ = write!(o, ",\"chars\":{}", list(t.chars.iter().map(char_json).collect()));
         }
-        o.push('}');
-    }
-    o.push_str("]}");
-    o
+        o + "}"
+    };
+    let copy = |t: &DomText| {
+        let (text, drawn) = (quote(&t.text), t.drawn);
+        format!("{{\"text\":{text},\"drawn\":{drawn},\"styles\":{},\"fonts\":{}}}", styles(t), fonts(t))
+    };
+    format!(
+        "{{\"file\":{},\"faces\":{},\"texts\":{},\"copies\":{}}}",
+        quote(name),
+        list(faces),
+        list(d.texts.iter().map(text).collect()),
+        list(d.copies.iter().map(copy).collect())
+    )
 }
 
 #[cfg(test)]
@@ -502,6 +551,43 @@ mod tests {
         let back = Json::parse(&line).unwrap();
         assert_eq!(back.at("texts").unwrap().arr()[0].at("chars").unwrap().arr()[1].nums()[8], 8.0);
         assert_eq!(back.at("texts").unwrap().arr()[0].at("fonts").unwrap().arr()[0].arr()[1].str(), Some("A-R"));
+    }
+
+    #[test]
+    fn finds_the_texts_in_the_tree() {
+        let t = |id: u32, s: &str| format!("{{\"nodeId\":{id},\"nodeType\":3,\"nodeValue\":\"{s}\"}}");
+        let e = |id: u32, name: &str, inner: &str| {
+            format!("{{\"nodeId\":{id},\"nodeType\":1,\"localName\":\"{name}\",\"children\":[{inner}]}}")
+        };
+        let used = |id: u32, inner: &str| {
+            format!("{{\"nodeId\":{id},\"localName\":\"use\",\"shadowRoots\":[{{\"children\":[{inner}]}}]}}")
+        };
+        let nested =
+            e(2, "text", &[t(3, "a"), e(4, "text", &[t(5, "b"), e(6, "text", &t(7, "c"))].join(","))].join(","));
+        let defs =
+            [e(9, "text", &t(10, "d")), e(11, "mask", &e(12, "text", "")), used(13, &e(14, "text", ""))].join(",");
+        let symbol = used(15, &e(16, "symbol", &e(17, "text", &t(18, "e"))));
+        let all = e(1, "svg", &[nested, e(8, "defs", &defs), symbol, e(19, "symbol", &e(20, "text", ""))].join(","));
+        let mut out = Vec::new();
+        text_nodes(&Json::parse(&all).unwrap(), Place { drawn: true, copy: false }, None, &mut out);
+        let got: Vec<_> = out
+            .iter()
+            .map(|t| {
+                let text: String = t.nodes.iter().map(|(_, t)| t.as_str()).collect();
+                (t.id as u32, t.place.drawn, t.place.copy, text)
+            })
+            .collect();
+        let want = [
+            (2, true, false, "abc"),
+            (4, true, false, "bc"),
+            (6, true, false, "c"),
+            (9, false, false, "d"),
+            (12, true, false, ""),
+            (14, false, true, ""),
+            (17, true, true, "e"),
+            (20, false, false, ""),
+        ];
+        assert_eq!(got, want.map(|(i, d, c, t)| (i, d, c, t.to_string())));
     }
 
     #[test]
@@ -539,6 +625,21 @@ mod tests {
         std::fs::write(&f, svg.replace("</text>", "</text><script>document.querySelector('text').remove()</script>"))
             .unwrap();
         assert_eq!(measure(&chrome, &f, &[], &dir.join("work")).unwrap().texts.len(), 1);
+        // `use` の写しは、写した側から受け継ぐ書体で描く。`defs` の中は、その場所には描かない
+        let body = "<defs><text id=\"a\" y=\"30\">ab</text><symbol id=\"s\"><text>c</text></symbol></defs><g style=\"font-family:Courier\"><use href=\"#a\" font-size=\"9\"/></g><use href=\"#s\" font-family=\"Arial\"/><clipPath id=\"c\"><use href=\"#a\" font-family=\"Papyrus\"/></clipPath>";
+        let uses = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\">{body}</svg>");
+        std::fs::write(&f, uses).unwrap();
+        let d = measure(&chrome, &f, &["font-size"], &dir.join("work")).unwrap();
+        assert_eq!(d.texts.iter().map(|t| t.drawn).collect::<Vec<_>>(), [false, false]);
+        let copies: Vec<_> = d
+            .copies
+            .iter()
+            .map(|t| (t.text.as_str(), t.drawn, t.styles[0].as_str(), t.fonts[0].family.as_str()))
+            .collect();
+        assert_eq!(
+            copies,
+            [("ab", true, "9px", "Courier"), ("c", true, "16px", "Arial"), ("ab", true, "16px", "Papyrus")]
+        );
         std::fs::write(&f, svg.replace("</text>", "</text><g>")).unwrap();
         assert!(measure(&chrome, &f, &[], &dir.join("work")).unwrap_err().contains("XML"));
         assert!(!dir.join("work").exists());

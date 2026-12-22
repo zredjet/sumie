@@ -185,7 +185,9 @@ fn family_at(value: &str) -> Option<usize> {
     let size = |w: &str| {
         let w = w.split('/').next().unwrap_or("").to_ascii_lowercase();
         let number = w.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+'));
-        let unit = w.ends_with(|c: char| c.is_ascii_alphabetic() || c == '%');
+        // `oblique 10deg` の角度は大きさでない
+        let angle = ["deg", "grad", "rad", "turn"].iter().any(|u| w.ends_with(u));
+        let unit = !angle && w.ends_with(|c: char| c.is_ascii_alphabetic() || c == '%');
         SIZES.contains(&w.as_str()) || (number && (unit || w == "0")) || w.contains('(')
     };
     let mut k = words.iter().position(|r| size(&value[r.clone()]))?;
@@ -315,6 +317,7 @@ pub fn rewrite(svg: &str, map: Map<'_>, tail: &[String]) -> Result<String, Strin
     let find = |from: usize, pat: &str| svg.get(from..).and_then(|s| s.find(pat)).map(|n| from + n + pat.len());
     // `<style>` の中身の始まり
     let mut style: Option<usize> = None;
+    let mut root = true;
     let mut put = |r: Range<usize>, new: &str| {
         out.push_str(&svg[done..r.start]);
         out.push_str(new);
@@ -362,7 +365,7 @@ pub fn rewrite(svg: &str, map: Map<'_>, tail: &[String]) -> Result<String, Strin
                 while j < b.len() && !is_space(b[j]) && !matches!(b[j], b'=' | b'>') {
                     j += 1;
                 }
-                let key = &svg[key..j];
+                let (start, key) = (key, &svg[key..j]);
                 while j < b.len() && (is_space(b[j]) || b[j] == b'=') {
                     j += 1;
                 }
@@ -380,8 +383,12 @@ pub fn rewrite(svg: &str, map: Map<'_>, tail: &[String]) -> Result<String, Strin
                 let new = if key == "style" { css(&text, true, map, tail) } else { family_list(&text, map, tail) };
                 if let Some(new) = new {
                     put(value, &encode(&new));
+                } else if root && key == "font-family" {
+                    // 根の要素の、無効な並びと `inherit` などは、指定がないのと同じ。属性があると、代わりの書体が当たらない
+                    put(start..j, "");
                 }
             }
+            root = false;
             i = j + 1;
             if name == "style" && b[j - 1] != b'/' {
                 style = Some(i);
@@ -432,11 +439,15 @@ mod tests {
         assert_eq!(r("<t font-family = 'A  B, Gone,&quot;Gone&quot;, SERIF'/>"), "<t font-family = ''A B','S','D''/>");
         assert_eq!(r("<t font-family=\"Test&#32;\u{a0}X\"/>"), "<t font-family=\"'Test \u{a0}X','D'\"/>");
         assert_eq!(r("<t font-family=\"Gone\"/>"), "<t font-family=\"'D'\"/>");
-        // 無効な並び・全体の語・DTD の実体・記述子はそのまま
+        // 無効な並び・全体の語・DTD の実体・記述子はそのまま（根の要素では、無効な並びと全体の語の属性を外す）
         for s in ["", "A,", ",A", "12px", "Source Sans 3", "'A", "inherit", "INITIAL", "&f;"] {
-            let s = format!("<t font-family=\"{s}\"/>");
-            assert_eq!(r(&s), s);
+            let t = format!("<g><t font-family=\"{s}\"/></g>");
+            assert_eq!(r(&t), t);
+            if s != "&f;" {
+                assert_eq!(r(&format!("<t a=\"\" font-family=\"{s}\" b=\"\"/>")), "<t a=\"\"  b=\"\"/>");
+            }
         }
+        assert_eq!(r("<t font-family=\"&f;\"/>"), "<t font-family=\"&f;\"/>");
         for s in
             ["<font-face font-family=\"serif\"/>", "<t x:font-family=\"serif\"/>", "<t a=\"font-family='serif'\"/>"]
         {
@@ -470,6 +481,8 @@ mod tests {
         assert_eq!(d("font:12px/ 2 A"), "font:12px/ 2 'A','D'");
         assert_eq!(d("font:small-caps x-large A"), "font:small-caps x-large 'A','D'");
         assert_eq!(d("font:calc(1px + 2px) A"), "font:calc(1px + 2px) 'A','D'");
+        assert_eq!(d("font:oblique 10deg 40px A"), "font:oblique 10deg 40px 'A','D'");
+        assert_eq!(d("font:oblique -.1turn 40px A"), "font:oblique -.1turn 40px 'A','D'");
         for s in ["font:caption", "font:inherit", "font:12px", "font:700 serif"] {
             assert_eq!(d(s), s);
         }

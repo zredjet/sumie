@@ -1,5 +1,6 @@
 //! `shape-diff`：組版の照らし（m5-plan.md §5.3・A4）。書体・字の並び・feature・軸・大きさを与え、2 つの組版の、字形の番号・
-//! まとまり・送り・ずれを全部比べる。
+//! まとまり・送り・ずれを全部比べる。軸と大きさ（`trak`）は [`Input`] に口があるだけで、`run` の入力はまだ渡さない（可変と `trak` を
+//! 作る単位が足す）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb] [--jobs N] [--out <file>]`
 //!
@@ -150,6 +151,9 @@ impl Engine for HbShape {
             let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, text.as_bytes()));
             let got = child.wait_with_output().map_err(|e| format!("hb-shape：{e}"))?;
             writer.join().map_err(|_| "hb-shape に書けない")?.map_err(|e| format!("hb-shape：{e}"))?;
+            if !got.status.success() {
+                return Err(format!("hb-shape が失敗した：{}（{}）", face.file.display(), got.status));
+            }
             let got = String::from_utf8_lossy(&got.stdout).into_owned();
             let lines: Vec<&str> = got.lines().collect();
             if lines.len() != ids.len() {

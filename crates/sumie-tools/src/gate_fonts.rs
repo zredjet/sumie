@@ -148,19 +148,20 @@ impl GateFonts {
     ) -> Result<(Rgba, u32, Used), String> {
         let (svg, inject) = self.inject.document(svg)?;
         let (img, attempts) = chrome.render_injected(&Shot { svg, px, css }, &inject, work)?;
-        let dom = measure(chrome, &work.join("shot.svg"), &["-webkit-font-smoothing"], &work.join("dom"))?;
+        let dom = || measure(chrome, &work.join("shot.svg"), &["-webkit-font-smoothing"], &work.join("dom"));
+        let dom = dom().or_else(|_| dom())?;
         Ok((img, attempts, used(&dom, &inject)?))
     }
 }
 
-/// Chrome が使った書体。太らせが切れていないか、注ぎ込んだ書体の 1 つで全部の字を描ける文を、注ぎ込んでいない書体で描いていたら
+/// Chrome が、その場所に描く文（`use` の写しを含む）に使った書体。太らせが切れていないか、注ぎ込んだ書体の 1 つで全部の字を描ける文を、注ぎ込んでいない書体で描いていたら
 /// 誤り。
 fn used(dom: &DomDoc, inject: &Inject) -> Result<Used, String> {
     if let Some((f, s)) = dom.faces.iter().find(|(_, s)| s == "error") {
         return Err(format!("Chrome が注ぎ込んだ書体を読めない：{f}（{s}）"));
     }
     let mut out = Used::default();
-    for t in &dom.texts {
+    for t in dom.texts.iter().chain(&dom.copies).filter(|t| t.drawn) {
         if t.styles.first().is_none_or(|s| s != "antialiased") {
             return Err(format!("Chrome の字の太らせが切れていない：{}", t.text.trim()));
         }
@@ -285,15 +286,18 @@ mod tests {
             web,
             glyphs: 1,
         };
-        let doc = |text: &str, fonts: Vec<_>, smoothing: &str| DomDoc {
-            texts: vec![crate::chrome_dom::DomText {
-                text: text.into(),
-                length: 0.0,
-                bbox: [0.0; 4],
-                chars: Vec::new(),
-                styles: vec![smoothing.into()],
-                fonts,
-            }],
+        let text = |text: &str, fonts: Vec<_>, smoothing: &str| crate::chrome_dom::DomText {
+            text: text.into(),
+            drawn: true,
+            length: 0.0,
+            bbox: [0.0; 4],
+            chars: Vec::new(),
+            styles: vec![smoothing.into()],
+            fonts,
+        };
+        let doc = |t: &str, fonts: Vec<_>, smoothing: &str| DomDoc {
+            texts: vec![text(t, fonts, smoothing)],
+            copies: Vec::new(),
             faces: Vec::new(),
         };
         let x1 = Inject { faces: vec![face("A", "abc"), face("B", "漢")], only_faces: true, ..Inject::default() };
@@ -304,6 +308,12 @@ mod tests {
         assert!(used(&doc("a", vec![font("A", true)], "auto"), &x1).is_err());
         let x2 = used(&doc("a", both(), "antialiased"), &Inject::default()).unwrap();
         assert_eq!((x2.given.len(), x2.other.len()), (3, 0));
+        // `use` の写しも見る。その場所に描かない文は見ない
+        let mut copied = doc("a", both(), "antialiased");
+        copied.copies = std::mem::take(&mut copied.texts);
+        assert!(used(&copied, &x1).is_err());
+        copied.copies[0].drawn = false;
+        assert_eq!(used(&copied, &x1).unwrap(), Used::default());
         for (name, base) in [
             ("RobotoFlex-Regular_opsz280000_wght2BC0000_GRADFF380000_wdth", "RobotoFlex-Regular"),
             ("A_B-Regular_wght", "A_B-Regular"),
@@ -339,6 +349,8 @@ mod tests {
             ("font-family=\"sans-serif\"", "", ""),
             ("", "<style>svg{font-family:fantasy}</style>", ""),
             ("style=\"font-family:'Source Sans Pro'\"", "", ""),
+            ("font-family=\"\"", "", ""),
+            ("font-family=\"Source Sans 3\"", "", ""),
         ] {
             let svg = format!(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\" {root}>{style}<text x=\"10\" y=\"70\" font-size=\"60\" {attrs}>Hag5 Rxe</text></svg>"
@@ -351,6 +363,24 @@ mod tests {
             assert_eq!(used.given, names.into_iter().map(|n| n.1).collect::<Vec<_>>(), "{root}{style}{attrs}");
             assert!(used.other.is_empty());
             assert!(ink > 1000 && far * 50 < ink, "{root}{style}{attrs}：墨 {ink}・違い {far}");
+        }
+        // `use` の側から受け継ぐ書体：渡した書体なら使った書体に出て、渡していない書体なら誤り
+        let shoot = |entity: &str, using: &str| {
+            let svg = format!(
+                "<!DOCTYPE svg [<!ENTITY f \"{entity}\">]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\"><defs><text id=\"a\" x=\"10\" y=\"70\" font-size=\"60\">Hag5 Rxe</text></defs>{using}</svg>"
+            );
+            fonts.shoot(&chrome, svg.as_bytes(), (400, 100), (400.0, 100.0), &work).map(|(_, _, used)| used.given)
+        };
+        for using in
+            ["<use href=\"#a\" font-family=\"Noto Sans\"/>", "<g font-family=\"Noto Sans\"><use href=\"#a\"/></g>"]
+        {
+            assert_eq!(shoot("", using).unwrap(), ["NotoSans-Regular"], "{using}");
+        }
+        for using in
+            ["<use href=\"#a\" font-family=\"&f;\"/>", "<use href=\"#a\" style=\"--f:Papyrus;font-family:var(--f)\"/>"]
+        {
+            let e = shoot("Papyrus", using).unwrap_err();
+            assert!(e.contains("注ぎ込んでいない書体"), "{using}：{e}");
         }
         let _ = std::fs::remove_dir_all(&work);
     }
