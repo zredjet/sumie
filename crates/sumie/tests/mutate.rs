@@ -597,16 +597,19 @@ fn assert_stage_heap(heap: &sumie_testkit::alloc::Heap, out: &StageOutcome, what
     assert_eq!(heap.current, 0, "{what}：返していない確保");
 }
 
-/// 種そのものと、構造を保つ変異（`n` 件）と、構造も壊す変異（`n / 4` 件）を通す。確かめの終わりまで届いた変異の件数を、構造を
-/// 保つもの・壊すものの順に返す（種はほぼすべて届くので、割合に混ぜない）。種は、`unreached` に名前を挙げたもの（上限を狙って作った種で、見積もりが安全に断る）だけが
-/// 届かず、ほかはすべて確かめの終わりまで届く（ファズの作り直しの 1 回目のレビュー）。
+/// 種そのものと、構造を保つ変異（`n` 件）と、構造も壊す変異（`n / 2` 件）を通す。確かめの終わりまで届いた変異の件数を、構造を
+/// 保つもの・壊すものの順に返す（種はほぼすべて届くので、割合に混ぜない）。種は、`unreached` に名前を挙げたもの（上限を狙って
+/// 作った種で、見積もりが安全に断る）だけが届かず、ほかはすべて確かめの終わりまで届く（ファズの作り直しの 1 回目のレビュー）。
 fn stage_cases(target: &str, seed: u64, n: usize, unreached: &[&str], run: fn(&[u8]) -> StageOutcome) -> [usize; 2] {
     let named = named_fuzz_seeds(target);
     let seeds: Vec<Vec<u8>> = named.iter().map(|(_, b)| b.clone()).collect();
     let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+    // 長さの上限は、いちばん長い種に足しても切れない大きさ（切ると、長い種の変異は必ず読めなくなり、何も確かめない。S4 の 3 回目の
+    // レビュー：4,096 で切っていて、描く段の種 154 件のうち 48 件の変異が 1 つも届いていなかった）
+    let room = refs.iter().map(|s| s.len()).max().unwrap_or(0) + 4096;
     let mut all: Vec<Vec<u8>> = seeds.clone();
-    all.extend(value_cases(seed, n, &refs, SHAPE_DICT, 4096));
-    all.extend(cases(seed ^ 1, n / 4, &refs, SHAPE_DICT, 4096));
+    all.extend(value_cases(seed, n, &refs, SHAPE_DICT, room));
+    all.extend(cases(seed ^ 1, n / 2, &refs, SHAPE_DICT, room));
     // 描く段の入力は頭の 4 バイトが倍率と範囲：変異ごとに変える（種の範囲だけを見ない。単位 4 の 2 回目のレビュー）
     if target == "render" {
         let mut rng = sumie_testkit::chacha::ChaCha::from_u64(seed ^ 2);
@@ -654,7 +657,8 @@ const RENDER_UNREACHED: &[&str] = &["use-pattern-no-content"];
 #[test]
 fn build_survives_seeded_mutations() {
     let [kept, broken] = stage_cases("tree", 0x5eed_000b, 2000, TREE_UNREACHED, build_ops);
-    assert!(kept * 2 > 2000 && broken > 0, "木まで届いた変異 {kept}/2000・{broken}");
+    // 乱数の種 24 通りで、構造を保つ変異は 88〜92% 届く
+    assert!(kept * 5 > 2000 * 4 && broken > 0, "木まで届いた変異 {kept}/2000・{broken}");
 }
 
 /// 描く段まで（`fuzzing::render_ops`）の種と種つきの変異：形の約束・範囲の一致・同じ画素・ヒープの山 ≤ 数えた山・
@@ -662,9 +666,9 @@ fn build_survives_seeded_mutations() {
 #[test]
 fn render_survives_seeded_mutations() {
     let [kept, broken] = stage_cases("render", 0x5eed_000c, 600, RENDER_UNREACHED, render_ops);
-    // 種を足すと変異の選ばれ方が変わる：構造を保つ変異は乱数の種で 48〜57% ほど届くので、揺れの外の 40% で見る。構造を壊す
-    // 変異はほとんどが読めなくなるので、届くものがあることだけを見る
-    assert!(kept * 5 > 600 * 2 && broken > 0, "描く段の終わりまで届いた変異 {kept}/600・{broken}");
+    // 種を足すと変異の選ばれ方が変わる：構造を保つ変異は乱数の種 24 通りで 73〜80% 届くので、揺れの外の 60% で見る。構造を
+    // 壊す変異はほとんどが読めなくなるので、届くものがあることだけを見る
+    assert!(kept * 5 > 600 * 3 && broken > 0, "描く段の終わりまで届いた変異 {kept}/600・{broken}");
 }
 
 /// ファズと単位 4 の 1 回目のレビューが見つけた入力：見積もりが上限を超えて断る文書（太さ 2×10³⁷ の線・use の倍々 18 段）
