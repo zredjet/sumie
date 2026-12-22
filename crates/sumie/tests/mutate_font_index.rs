@@ -17,7 +17,7 @@ use sumie::fuzzing::{Check, FontIndexOutcome, font_cmap, font_set, font_set_with
 use sumie::{Cancel, FontKey, FontSource};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::{FontBuilder, cmap_seeds, cmap4_bomb, collection, named_font, set_seeds};
+use sumie_testkit::font_gen::{cmap_seeds, hostile_fonts, named_font, set_seeds};
 use sumie_testkit::stack::on_small_stack;
 
 fn source(key: u8, data: &[u8]) -> FontSource {
@@ -184,26 +184,24 @@ fn font_cmap_survives_seeded_mutations() {
     assert!(faces > n / 2 && chars > 20 * n, "{faces} {chars} / {n}");
 }
 
-/// 重なった区切り（どの区切りも全部の字を持つと言う `cmap`）を持つ書体を並べた TTC。書体ごとに別の位置の `cmap` なので共有しない。
-fn bombs(faces: usize) -> Vec<u8> {
-    let one: FontBuilder = named_font("Bomb", "Regular", 400).table(b"cmap", cmap4_bomb(200));
-    collection(&vec![one; faces])
-}
-
 /// 集まりを作る途中のどこで中止しても、勘定が崩れず、確保をすべて返す。中止は、印が立った最初の確かめで返る。
 #[test]
 fn index_survives_cancellation() {
-    let file = [source(1, &bombs(4))];
-    let full = font_set(&file);
-    assert_eq!((full.check, full.faces, full.cancelled), (Check::Ok, 4, false));
-    let checks = u32::try_from(full.work >> 16).unwrap();
-    assert!(checks > 20, "{}", full.work);
-    for calls in 0..checks {
-        let c = AfterCalls { left: AtomicU32::new(calls) };
-        let (out, heap) = measure(|| font_set_with(&file, &c));
-        assert_eq!((out.check, out.cancelled, heap.current), (Check::Ok, true, 0), "{calls} 回で中止");
-        assert!(out.work < (u64::from(calls) + 2) << 16, "{calls} 回：{} 単位まで回った", out.work);
+    let mut checked = 0;
+    for (name, file) in hostile_fonts(4) {
+        let file = [source(1, &file)];
+        let full = font_set(&file);
+        assert_eq!((full.check, full.faces + full.skipped, full.cancelled), (Check::Ok, 4, false), "{name}");
+        let checks = u32::try_from(full.work >> 16).unwrap();
+        for calls in (0..checks).step_by(usize::try_from(checks / 8 + 1).unwrap()) {
+            let c = AfterCalls { left: AtomicU32::new(calls) };
+            let (out, heap) = measure(|| font_set_with(&file, &c));
+            assert_eq!((out.check, out.cancelled, heap.current), (Check::Ok, true, 0), "{name}：{calls} 回で中止");
+            assert!(out.work < (u64::from(calls) + 2) << 16, "{name}：{calls} 回で {} 単位まで回った", out.work);
+            checked += 1;
+        }
     }
+    assert!(checked > 40, "{checked}");
 }
 
 /// 決まった回数だけ読んだら立つ中止の印。
@@ -220,7 +218,7 @@ impl Cancel for AfterCalls {
 /// 種と、重い TTC を、128 KiB のスタックで読む。
 #[test]
 fn index_on_a_small_stack() {
-    let files: Vec<_> = set_seeds().into_iter().chain(cmap_seeds()).chain([("bombs", bombs(3))]).collect();
+    let files: Vec<_> = set_seeds().into_iter().chain(cmap_seeds()).chain(hostile_fonts(2)).collect();
     for (name, data) in files {
         let sources = around_good(&data);
         let file = source(1, &data);

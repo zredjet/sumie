@@ -653,6 +653,7 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         let faces = [plain(), long.clone(), named_font("Test Sans", "Italic", 400)];
         collection(&faces)
     };
+    let every = cmap(&[(3, 10, cmap12(12, &[[0, 0x10_ffff, 1]]))]);
     // 名前を 2 つ読んだあとで、長すぎる名前で飛ばす書体（足しかけた名前を戻す）
     let half = {
         let bad = [english(1, "Half"), english(6, "Half-Regular"), (1, 0, 0, 1, vec![b'x'; 1100])];
@@ -666,6 +667,8 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("collection-too-complex", nested),
         ("collection-half-read", half),
         ("sbix", plain().table(b"sbix", sbix(4, &[vec![2], vec![], vec![3]])).build()),
+        // 全部の字を、組が 1 つもない絵の表と照らす
+        ("sbix-no-strikes", plain().table(b"cmap", every).table(b"sbix", sbix(4, &[])).build()),
         ("no-outlines", plain().without(b"glyf").build()),
         ("no-names", plain().without(b"name").without(b"OS/2").without(b"cmap").build()),
     ]
@@ -739,6 +742,31 @@ pub fn cmap_seeds() -> Vec<(&'static str, Vec<u8>)> {
             shared_cmap(&FontBuilder::new(1000, &[(500, 0); 40]).with_empty_outlines().table(b"cmap", table), &small)
         }),
         ("descending", font(cmap(&[(3, 10, cmap12(12, &[[0x41, 0x42, 1], [0x61, 0x62, 3], [0x51, 0x52, 5]]))]))),
+    ]
+}
+
+/// 索引を作る手間を使い切ろうとする TTC（道ごとに 1 つ。`faces` 書体を並べる。書体ごとに別の位置の表なので共有しない）。中止の試験と、`check-fonts --hostile` の時間の測りが使う。
+pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let base = || named_font("Bomb", "Regular", 400);
+    let wide = |glyphs: u16| FontBuilder::new(1000, &vec![(1, 0); usize::from(glyphs)]).with_empty_outlines();
+    let all = |f: FontBuilder| collection(&vec![f; faces]);
+    // 字形 1〜65,534 を、全部の字に折り返して割り当てる
+    let every: Vec<[u32; 3]> = (0..17).map(|k| [k * 65_534, (k * 65_534 + 65_533).min(0x10_ffff), 1]).collect();
+    let every = || cmap(&[(3, 10, cmap12(12, &every))]);
+    let groups: Vec<_> = (0..130_000u32).map(|k| [k * 2, k * 2, 1]).collect();
+    let mac = |id: u16, n: usize, len: usize| {
+        let text = |k: usize| [&vec![b'q'; len][..], format!("{k:04}").as_bytes()].concat();
+        name(&(0..n).map(|k| (1, 0, 0, id, text(k))).collect::<Vec<_>>())
+    };
+    vec![
+        ("重なった区切り", all(base().table(b"cmap", cmap4_bomb(200)))),
+        ("区切りの数", all(base().table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])))),
+        ("絵の組 0 個", all(wide(u16::MAX).table(b"cmap", every()).table(b"sbix", sbix(0, &[])))),
+        ("絵の組 1 個", all(wide(u16::MAX).table(b"cmap", every()).table(b"sbix", sbix(0, &[vec![]])))),
+        ("絵の組 200 個", all(wide(2000).table(b"cmap", every()).table(b"sbix", sbix(2000, &vec![vec![]; 200])))),
+        ("長い名前", all(base().table(b"name", mac(1, 60, 990)))),
+        ("短い名前", all(base().table(b"name", mac(1, 250, 0)))),
+        ("長い様式の名前", all(base().table(b"name", mac(2, 60, 990)))),
     ]
 }
 

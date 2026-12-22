@@ -48,8 +48,41 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// 索引を作る手間を使い切ろうとする書体で、払った手間が時間に見合うか（1 単位 2 ns まで。ADR-190 (4)）。払わずに回る所があれば、桁で
+/// 外れる。
+fn hostile(repeat: u32) -> Result<(), String> {
+    let mut slow = 0;
+    for (name, file) in sumie_testkit::font_gen::hostile_fonts(256) {
+        let sources = [FontSource { key: FontKey([0; 32]), data: Arc::new(file) }];
+        let (best, work) = (fastest(&sources, repeat)?, font_set_cost(&sources).map_err(|e| format!("{e:?}"))?.1);
+        let per = best * 1e9 / work as f64;
+        slow += usize::from(per >= 2.0);
+        println!(
+            "{name}：{:.2} ms・手間 {work}（既定の上限の {:.1}%）・{per:.2} ns／単位",
+            best * 1e3,
+            work as f64 * 100.0 / FontLimits::DEFAULT.work as f64
+        );
+    }
+    if slow > 0 { Err(format!("1 単位が 2 ns 以上の書体が {slow} 件ある")) } else { Ok(()) }
+}
+
+/// 集まりを作る時間（秒。いちばん速い回）。
+fn fastest(sources: &[FontSource], repeat: u32) -> Result<f64, String> {
+    let mut best = f64::INFINITY;
+    for _ in 0..repeat {
+        let start = Instant::now();
+        let set = FontSet::new(sources, &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
+        best = best.min(start.elapsed().as_secs_f64());
+        drop(set);
+    }
+    Ok(best)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--fonts", "--out", "--repeat"], &["--ranges"], 0)?;
+    check_args(args, &["--fonts", "--out", "--repeat"], &["--ranges", "--hostile"], 0)?;
+    if args.iter().any(|a| a == "--hostile") {
+        return hostile(num_arg::<u32>(args, "--repeat", 9)?.max(1));
+    }
     let dir = PathBuf::from(arg(args, "--fonts").unwrap_or("/System/Library/Fonts"));
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join("local/fonts/index.jsonl"));
     let repeat = num_arg::<u32>(args, "--repeat", 5)?.max(1);
@@ -69,13 +102,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect::<Result<_, String>>()?;
 
     // 時間（いちばん速い回）と、確保の山
-    let mut best = f64::INFINITY;
-    for _ in 0..repeat {
-        let start = Instant::now();
-        let set = FontSet::new(&sources, &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-        best = best.min(start.elapsed().as_secs_f64());
-        drop(set);
-    }
+    let best = fastest(&sources, repeat)?;
     let mut built = None;
     let heap = allocation_counter::measure(|| built = Some(font_set_cost(&sources)));
     let (set, work, peak) = built.ok_or("集まりを作れない")?.map_err(|e| format!("{e:?}"))?;
