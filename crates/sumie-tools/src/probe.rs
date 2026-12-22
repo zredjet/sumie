@@ -6,7 +6,7 @@
 //! 結果は `<out>/README.md`（表）と `local/probe/result.jsonl` に書く。試しの SVG はこのリポジトリのために書いたもの。
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sumie_testkit::jsonl::Line;
 
@@ -720,7 +720,7 @@ pub(crate) fn judge(img: &crate::image::Rgba, p: &Probe) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--out", "--set", "--filter"], &[], 0)?;
+    check_args(args, &["--out", "--set", "--filter", "--dir"], &[], 0)?;
     let root = workspace_root();
     // 試しの組：m1（既定。セレクタ・カスケード・値・大きさ）か m2（パスの文法と図形。ADR-89）
     let set = arg(args, "--set").unwrap_or("m1");
@@ -734,13 +734,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m4-probe"));
         return crate::probe_m4::run(&out, &root, arg(args, "--filter"));
     }
-    if arg(args, "--filter").is_some() {
-        return Err("--filter は m3・m4 の組だけで使える".into());
+    if set == "m5" {
+        // M5 の照らし（文字。m5-plan.md §7 の B 群）。--dir は、そのフォルダの SVG を同じ道で描いて測るだけ
+        if let Some(d) = arg(args, "--dir") {
+            return crate::probe_m5::run_dir(Path::new(d));
+        }
+        let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m5-probe"));
+        return crate::probe_m5::run(&out, &root, arg(args, "--filter"));
+    }
+    if arg(args, "--filter").is_some() || arg(args, "--dir").is_some() {
+        return Err("--filter は m3・m4・m5、--dir は m5 の組だけで使える".into());
     }
     let (list, default_out, title) = match set {
         "m1" => (probes(), "tests/svg/m1-probe", "# M1 の照らし（試しの SVG）"),
         "m2" => (crate::probe_m2::probes(), "tests/svg/m2-probe", "# M2 の照らし（試しの SVG）"),
-        other => return Err(format!("知らない組：{other}（m1・m2・m3・m4）")),
+        other => return Err(format!("知らない組：{other}（m1・m2・m3・m4・m5）")),
     };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join(default_out));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;

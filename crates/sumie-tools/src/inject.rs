@@ -98,7 +98,8 @@ impl WebFace {
         let bytes = single_sfnt(bytes, index).ok_or("書体の表の一覧が壊れている")?;
         let font = FontRef::new(&bytes).map_err(|e| format!("書体を読めない：{e}"))?;
         let name = |ids: &[StringId]| {
-            ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(|s| s.chars().collect::<String>()))
+            ids.iter()
+                .find_map(|id| font.localized_strings(*id).english_or_first().map(|s| s.chars().collect::<String>()))
         };
         let family = name(&[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]).ok_or("家の名前がない")?;
         let post_script = name(&[StringId::POSTSCRIPT_NAME]).unwrap_or_default();
@@ -120,13 +121,21 @@ impl WebFace {
             None => write!(descriptors, ";font-stretch:{stretch}%"),
         };
         // 確かめに使う字：輪郭のある ASCII の英数字（なければ、書体の初めの輪郭のある字）
-        let (map, metrics) = (font.charmap(), font.glyph_metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()));
+        let (map, metrics) = (
+            font.charmap(),
+            font.glyph_metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()),
+        );
         let inked = |c: char| {
             map.map(c).and_then(|g| metrics.bounds(g)).is_some_and(|b| b.x_max > b.x_min && b.y_max > b.y_min)
         };
         let mut sample: String = "Hag5&Rx".chars().filter(|c| *c != '&' && inked(*c)).take(4).collect();
         if sample.is_empty() {
-            sample = map.mappings().filter_map(|(c, _)| char::from_u32(c)).find(|c| inked(*c)).ok_or("描ける字がない")?.to_string();
+            sample = map
+                .mappings()
+                .filter_map(|(c, _)| char::from_u32(c))
+                .find(|c| inked(*c))
+                .ok_or("描ける字がない")?
+                .to_string();
         }
         let style = format!(
             "font-weight:{weight};font-style:{};font-stretch:{stretch}%",
@@ -293,7 +302,8 @@ impl Inject {
             return Ok(svg);
         }
         let at = root_at(&svg)?;
-        let pi = format!("<?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,{}\"?>", base64(css.as_bytes()));
+        let pi =
+            format!("<?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,{}\"?>", base64(css.as_bytes()));
         Ok([&svg[..at], pi.as_bytes(), &svg[at..]].concat())
     }
 
@@ -312,9 +322,10 @@ impl Inject {
         let mut s = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{h}\">", CELL * CELLS);
         for (i, (family, sample, style)) in rows.iter().enumerate() {
             let family = css_string(family);
-            for (k, list) in [format!("{family},Courier"), format!("{family},Papyrus"), "Courier".into(), "Papyrus".into()]
-                .iter()
-                .enumerate()
+            for (k, list) in
+                [format!("{family},Courier"), format!("{family},Papyrus"), "Courier".into(), "Papyrus".into()]
+                    .iter()
+                    .enumerate()
             {
                 let _ = write!(
                     s,
@@ -330,7 +341,8 @@ impl Inject {
 
     /// 確かめの絵を読む。描けていない書体があれば、その名前を並べた誤り。
     fn check(&self, img: &Rgba) -> Result<(), String> {
-        let names = self.faces.iter().map(|f| format!("{}（{}）", f.family, f.post_script)).chain(self.system.iter().cloned());
+        let names =
+            self.faces.iter().map(|f| format!("{}（{}）", f.family, f.post_script)).chain(self.system.iter().cloned());
         let mut bad = Vec::new();
         for (i, name) in names.enumerate() {
             let y0 = i as u32 * CELL_H;
@@ -350,7 +362,11 @@ impl Inject {
                 bad.push(name);
             }
         }
-        if bad.is_empty() { Ok(()) } else { Err(format!("Chrome が注ぎ込んだ書体で描いていない：{}", bad.join("・"))) }
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Chrome が注ぎ込んだ書体で描いていない：{}", bad.join("・")))
+        }
     }
 }
 
@@ -431,7 +447,9 @@ mod tests {
     fn puts_the_instruction_before_the_root() {
         let inj = Inject { antialiased: true, ..Inject::default() };
         let out = String::from_utf8(inj.apply(b"<?xml version=\"1.0\"?><svg/>").unwrap()).unwrap();
-        assert!(out.starts_with("<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,"));
+        assert!(
+            out.starts_with("<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,")
+        );
         assert!(out.ends_with("\"?><svg/>"));
         assert_eq!(Inject::default().apply(b"<svg/>").unwrap(), b"<svg/>");
         assert_ne!(inj.mark(), Inject::default().mark());
@@ -446,7 +464,10 @@ mod tests {
         let r = |s: &str| String::from_utf8(inj.rename(s.as_bytes())).unwrap();
         assert_eq!(r("<t font-family=\"serif\">serif</t>"), "<t font-family=\"'Noto Serif'\">serif</t>");
         assert_eq!(r("<t font-family='A, sans-serif'/>"), "<t font-family='A,\"Noto Sans\"'/>");
-        assert_eq!(r("<style>t{font-family: 'serif', SERIF}</style>"), "<style>t{font-family: 'serif','Noto Serif'}</style>");
+        assert_eq!(
+            r("<style>t{font-family: 'serif', SERIF}</style>"),
+            "<style>t{font-family: 'serif','Noto Serif'}</style>"
+        );
         assert_eq!(r("<t style=\"font-family:serif;x:serif\"/>"), "<t style=\"font-family:'Noto Serif';x:serif\"/>");
         assert_eq!(r("font-family font-family"), "font-family font-family");
     }
@@ -504,11 +525,18 @@ mod tests {
         assert_eq!(face.family, "STIX Two Text");
         face.family = "Injected".into();
         let svg = |f: &str| {
-            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"50\"><text x=\"8\" y=\"36\" font-size=\"32\" font-family=\"{f}\">Hamburg first</text></svg>")
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"50\"><text x=\"8\" y=\"36\" font-size=\"32\" font-family=\"{f}\">Hamburg first</text></svg>"
+            )
         };
-        let inj = Inject { faces: vec![face], system: vec!["STIX Two Text".into()], antialiased: true, ..Inject::default() };
+        let inj =
+            Inject { faces: vec![face], system: vec!["STIX Two Text".into()], antialiased: true, ..Inject::default() };
         let dir = std::env::temp_dir().join(format!("sumie-inject-{}", std::process::id()));
-        let shot = |f: &str, inj: &Inject| Shot { svg: inj.apply(svg(f).as_bytes()).unwrap(), px: (400, 50), css: (400.0, 50.0) };
+        let shot = |f: &str, inj: &Inject| Shot {
+            svg: inj.apply(svg(f).as_bytes()).unwrap(),
+            px: (400, 50),
+            css: (400.0, 50.0),
+        };
         let shots = [shot("Injected", &inj), shot("STIX Two Text", &inj), shot("Times", &inj)];
         let (img, _) = chrome.render_injected(&shots, &inj, &dir).unwrap();
         assert!(img[0] == img[1] && img[0] != img[2]);
@@ -516,7 +544,10 @@ mod tests {
         broken.faces[0].bytes[40..400].fill(0xff);
         broken.system.push("No Such Font".into());
         let e = chrome.render_injected(&[shot("Injected", &broken)], &broken, &dir).unwrap_err();
-        assert!(e.contains("Injected（STIXTwoText") && e.contains("No Such Font") && !e.contains("STIX Two Text"), "{e}");
+        assert!(
+            e.contains("Injected（STIXTwoText") && e.contains("No Such Font") && !e.contains("STIX Two Text"),
+            "{e}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

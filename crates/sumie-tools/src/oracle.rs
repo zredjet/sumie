@@ -191,6 +191,47 @@ impl Resvg {
     }
 }
 
+/// resvg が置いた字形 1 つ（m5-plan.md の単位 A：Chrome の DOM の測りと、書体と位置を比べる）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedGlyph {
+    /// もとの字（まとまりの初めの字形にだけ入る）
+    pub text: String,
+    pub post_script: String,
+    pub glyph: u32,
+    /// 字形の原点（text の座標系）
+    pub at: (f32, f32),
+}
+
+/// `text` 要素ごとの、resvg が置いた字形（群の中もたどる。文書の順）。
+pub fn placed_glyphs(tree: &usvg::Tree) -> Vec<Vec<PlacedGlyph>> {
+    fn walk(g: &usvg::Group, db: &fontdb::Database, out: &mut Vec<Vec<PlacedGlyph>>) {
+        for n in g.children() {
+            match n {
+                usvg::Node::Group(c) => walk(c, db, out),
+                usvg::Node::Text(t) => out.push(
+                    t.layouted()
+                        .iter()
+                        .flat_map(|s| &s.positioned_glyphs)
+                        .map(|p| {
+                            let m = p.outline_transform();
+                            PlacedGlyph {
+                                text: p.text.clone(),
+                                post_script: db.face(p.font).map(|f| f.post_script_name.clone()).unwrap_or_default(),
+                                glyph: u32::from(p.id.0),
+                                at: (m.tx, m.ty),
+                            }
+                        })
+                        .collect(),
+                ),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree.root(), tree.fontdb(), &mut out);
+    out
+}
+
 /// 木の文字に使われた書体（`ファミリー名（PostScript 名）`）を並べる。pattern・mask・clipPath・フィルタの中の木もたどる。
 pub fn fonts_used(tree: &usvg::Tree) -> Vec<String> {
     let db = tree.fontdb();

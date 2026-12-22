@@ -112,7 +112,10 @@ impl Engine for HbShape {
     fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Vec<Vec<Shaped>>, String> {
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, p) in inputs.iter().enumerate() {
-            groups.entry(format!("{}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size)).or_default().push(i);
+            groups
+                .entry(format!("{}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size))
+                .or_default()
+                .push(i);
         }
         let mut out = vec![Vec::new(); inputs.len()];
         for ids in groups.into_values() {
@@ -246,7 +249,12 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64) -> Vec<Input> {
     texts
         .iter()
         .flat_map(|(lang, text)| {
-            sets.iter().map(|f| Input { text: text.clone(), lang: lang.clone(), features: f.clone(), ..Input::default() })
+            sets.iter().map(|f| Input {
+                text: text.clone(),
+                lang: lang.clone(),
+                features: f.clone(),
+                ..Input::default()
+            })
         })
         .collect()
 }
@@ -331,7 +339,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::thread::scope(|s| {
         for _ in 0..num_arg::<usize>(args, "--jobs", 6).unwrap_or(6).max(1) {
             s.spawn(|| {
-                while let Some((k, job)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, jobs.get(k)?))) {
+                while let Some((k, job)) =
+                    Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, jobs.get(k)?)))
+                {
                     let r = one(job, arg(args, "--filter"), random, seed, other.as_ref());
                     results.lock().unwrap_or_else(|e| e.into_inner()).push((k, r));
                 }

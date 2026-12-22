@@ -267,7 +267,8 @@ impl Dom {
     }
 
     fn query(&mut self, node: f64, selector: &str) -> Result<Vec<f64>, String> {
-        let r = self.call("DOM.querySelectorAll", &format!("{{\"nodeId\":{node},\"selector\":{}}}", quote(selector)))?;
+        let r =
+            self.call("DOM.querySelectorAll", &format!("{{\"nodeId\":{node},\"selector\":{}}}", quote(selector)))?;
         Ok(r.get("nodeIds").map(Json::nums).unwrap_or_default())
     }
 }
@@ -377,7 +378,14 @@ pub fn doc_json(name: &str, d: &DomDoc, chars: bool) -> String {
             o.push_str(",\"chars\":[");
             for (k, c) in t.chars.iter().enumerate() {
                 let all = [
-                    c.start[0], c.start[1], c.end[0], c.end[1], c.extent[0], c.extent[1], c.extent[2], c.extent[3],
+                    c.start[0],
+                    c.start[1],
+                    c.end[0],
+                    c.end[1],
+                    c.extent[0],
+                    c.extent[1],
+                    c.extent[2],
+                    c.extent[3],
                     c.rotation,
                 ];
                 let _ = write!(o, "{}{}", if k > 0 { "," } else { "" }, nums(&all));
