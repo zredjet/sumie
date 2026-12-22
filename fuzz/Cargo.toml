@@ -183,6 +183,12 @@ doc = false
 bench = false
 
 # V（avar・gvar）
+[[bin]]
+name = "font_var"
+path = "fuzz_targets/font_var.rs"
+test = false
+doc = false
+bench = false
 
 # H（組版の全体）
 
