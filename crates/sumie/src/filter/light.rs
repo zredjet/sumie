@@ -304,8 +304,8 @@ fn bounds(p: &PlanPrim, n: usize, wide: bool, of: impl Fn(usize) -> PixelBox) ->
     }
 }
 
-/// 使い `fuse` の中身の箱（画素）：数える箱の全体と、そのうち描かれる図形だけの箱。木の段が箱を持たせていないか（照明のない filter）、箱を決められなければ None。中身が何も描かなければ
-/// 空の箱。
+/// 使い `fuse` の中身の箱（画素）：数える箱の全体と、そのうち描かれる図形だけの箱。木の段が箱を持たせていないか（照明のない
+/// filter）、箱を決められなければ None。中身が何も描かなければ空の箱。
 fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<[PixelBox; 2]> {
     let vis = tree.fuses.as_slice().get(fuse as usize)?.vis;
     let of = |k: u32| pixel_box(&tree.effects.as_slice().get(vis.checked_add(k)? as usize)?.bbox, m);

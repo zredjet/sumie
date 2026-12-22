@@ -1932,7 +1932,8 @@ fn plain_color(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
             b'e' | b'E' => before.is_ascii_digit() || before == b'.',
             b'-' => !start || (bare && next == b'.'),
             b'.' => bare,
-            b'%' => !gap(next),
+            // α は割合でない
+            b'%' => !gap(next) || parts > 3,
             _ => false,
         };
         if bad {
@@ -2355,7 +2356,11 @@ pub(crate) fn chained_transform(
     let near = |v: f64| f64::from(v as f32);
     let mut chain = Chain::new(origin.0, origin.1, c.origin_z);
     let [tx, ty, tz, rx, ry, rz, ra, sx, sy, sz] = c.indiv;
-    if (c.indiv_set & IND_TRANSLATE != 0 && tz != 0.0) || (c.indiv_set & IND_ROTATE != 0 && (rx != 0.0 || ry != 0.0)) {
+    // 奥行きの成分（拡大の z は 1 でなければ）。2 次元の変形は変わらない
+    let deep = (c.indiv_set & IND_TRANSLATE != 0 && tz != 0.0)
+        || (c.indiv_set & IND_ROTATE != 0 && (rx != 0.0 || ry != 0.0))
+        || (c.indiv_set & IND_SCALE != 0 && sz != 1.0);
+    if deep {
         chain.raise();
     }
     if c.indiv_set & IND_TRANSLATE != 0 {

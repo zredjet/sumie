@@ -420,7 +420,8 @@ pub(super) fn open(
         (own_transform(d, item, out, budget)?, 1)
     };
     let above = out.open.len().checked_sub(2).and_then(|k| out.open.get(k));
-    let moved = !item.ctm_known || above.is_some_and(|o| o.ctm_children != item.ctm_children);
+    // transform-box が view-box でない図形の変形は、あとで解く（[`boxed_transform`]）
+    let moved = above.is_some_and(|o| o.ctm_children != item.ctm_children);
     let kind = match how {
         Shown { root: true, .. } => BASE,
         Shown { layer: true, .. } => LAYER,
@@ -583,11 +584,18 @@ pub(super) fn boxed_transform(
     let [x, y, w, h] = b.map(f64::from);
     let [ax, px, ay, py] = c.origin_spec;
     let origin = (x + ax + px * w / 100.0, y + ay + py * h / 100.0);
-    let Some((own, _)) = chained(d, item, root, Some((w, h)), origin, budget)? else { return Ok(()) };
+    let own = chained(d, item, root, Some((w, h)), origin, budget)?;
+    let spot = lit.fresh();
     if let Some(top) = lit.stack.last_mut()
         && top.depth == at
     {
-        (top.own, top.exact) = (own, 1);
+        // 2 次元の恒等の変形なら、描く所は変わらない
+        if own != Some((Transform::IDENTITY, false)) {
+            top.spot = spot;
+        }
+        if let Some((own, _)) = own {
+            (top.own, top.exact) = (own, 1);
+        }
     }
     Ok(())
 }
@@ -642,6 +650,8 @@ pub(super) fn shape(
         // 幅か高さが 0（とみなす大きさ）の rect は、線があっても数えない（circle・ellipse は、半径が正なら線の分を数える）
         None => (b.filter(|b| local != b"rect" || solid(b)), local == b"line"),
     };
+    // f64 の大きい値を f32 に丸めた ±∞ は、f32 の端に切る
+    let b = b.map(|b| b.map(|v| near(f64::from(v))));
     let lit = &mut out.lit;
     (lit.last, lit.fill, lit.shaped, lit.line) = (Rect::EMPTY, b.unwrap_or([0.0; 4]), b.is_some(), line);
     Ok(())

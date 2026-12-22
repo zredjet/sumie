@@ -2840,7 +2840,8 @@ fn visit(
             *p = cp;
         }
     }
-    // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。M4 の単位 E2d）
+    // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。塗りを解く手間は、見積もりの塗りの分の余り：
+    // 上で解いていない。M4 の単位 E2d）
     if out.lit.need > 0 {
         let flat = local == b"line" && !in_clip && !matches!(paint(d, item, c.fill, true, budget)?, Painted::None);
         let paints = fill.is_some() || stroke.is_some() || flat;

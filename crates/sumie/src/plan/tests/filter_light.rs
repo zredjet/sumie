@@ -940,6 +940,21 @@ fn content_boxes_follow_the_visible_rects() {
             "{body}"
         );
     }
+    // 決められない：根の座標系では有限でも、写した先で有限でない（直に集めるとき・層を閉じるとき・前後のまとまりを写すとき）
+    let wrap =
+        |t: &str, n: usize, b: &str| format!("{}{b}{}", format!("<g transform=\"{t}\">").repeat(n), "</g>".repeat(n));
+    let far = "<rect width=\"1e38\" height=\"1e38\"/>";
+    let huge = wrap("scale(1e30)", 10, far);
+    for body in [
+        format!("{huge}{r}"),
+        format!("{r}{huge}"),
+        format!("<g opacity=\".5\">{huge}</g>"),
+        wrap("scale(1e30)", 10, &format!("<g opacity=\".5\">{far}</g>")),
+    ] {
+        let src =
+            doc64("", &format!("{defs}{}", wrap("scale(1e-30)", 5, &format!("<g filter=\"url(#f)\">{body}</g>"))));
+        assert_eq!(content_box_of(&src), Some(None), "{body}");
+    }
     // 決められない使い：filter を掛けた子の外・根の svg・feImage の参照先の中。並びが 2 つ以上なら箱を置かない
     let g = |inner: &str| format!("<g filter=\"url(#f)\">{inner}</g>");
     let nested = content_boxes_of(&doc64("", &format!("{defs}{}", g(&format!("<g filter=\"url(#o)\">{r}</g>")))));
@@ -955,6 +970,30 @@ fn content_boxes_follow_the_visible_rects() {
         let src = doc64("", &format!("{defs}<g style=\"filter:{list}\">{r}</g>"));
         assert!(content_boxes_of(&src).iter().all(Option::is_none), "{list}");
     }
+}
+
+/// 溜めたまとまりを閉じるときに回す手間は、まとまりの数だけ払う：続けて描く図形が 1 つのまとまりになる形（恒等の変形）と、1 つずつ
+/// 分かれる形（拡大）を、照明の有無の差で比べる。
+#[test]
+fn pending_runs_are_paid_one_by_one() {
+    const N: u64 = 2_000;
+    let work = |fe: &str, k: u32| {
+        let shapes = format!("<rect width=\"2\" height=\"2\" transform=\"scale({k})\"/>").repeat(N as usize);
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\">{fe}</filter><g filter=\"url(#f)\"><g style=\"isolation:isolate\">{shapes}\
+                 <rect width=\"2\" height=\"2\" style=\"mix-blend-mode:screen\"/></g></g>"
+            ),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let mut w = crate::doc::Watch::default();
+        d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
+        w.work
+    };
+    let more = |k: u32| work("<feDiffuseLighting/>", k) - work("<feFuffuseLighting/>", k);
+    let (one, many) = (more(1), more(2));
+    assert!(many >= one + 17 * crate::cost::OP_STEP * (N - 1), "{one} {many}");
 }
 
 /// 中身の箱を集める手間と確保は、木を作る段の見積もりに入る：宣言の読み直し（パスのデータ・points・変形・viewBox）と、開いた要素
