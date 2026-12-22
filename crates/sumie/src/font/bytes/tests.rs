@@ -13,6 +13,10 @@ fn numbers_at_the_edges() {
     assert_eq!((u32_at(D, 1), u32_at(D, 2)), (Some(0x01ff_fe7f), None));
     assert_eq!((i32_at(D, 0), i32_at(D, usize::MAX)), (Some(i32::from_be_bytes([0x80, 0x01, 0xff, 0xfe])), None));
     assert_eq!((offset32_at(D, 0), offset32_at(D, 2)), (Some(0x8001_fffe), None));
+    assert_eq!((offset16_at(D, 1), offset16_at(D, 4)), (Some(0x01ff), None));
+    // 0 は NULL
+    let zero = [0u8; 4];
+    assert_eq!((offset16_at(&zero, 0), offset32_at(&zero, 0), u32_at(&zero, 0)), (None, None, Some(0)));
     // 位置と長さの和があふれても、範囲の外として返る
     for at in [usize::MAX, usize::MAX - 1, usize::MAX - 3] {
         assert_eq!((i8_at(D, at), u16_at(D, at), u32_at(D, at)), (None, None, None));

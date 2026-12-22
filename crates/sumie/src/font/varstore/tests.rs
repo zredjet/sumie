@@ -75,6 +75,15 @@ fn axis_edges() {
     }
 }
 
+/// 重みの積の丸め（版に入る値）。1/3 は 21845、2/3 は 43691（割り算の四捨五入）なので、1/3 × 1/3 は 21845² ÷ 2¹⁶ = 7281.56 →
+/// 7282、1/3 × 2/3 は 14563.44 → 14563、2/3 × 2/3 は 29127.56 → 29128。
+#[test]
+fn products_round_to_nearest() {
+    let store = var_store(2, &[vec![[0, 3, 3]; 2]], &[]);
+    let at = |c: [i16; 2]| VarStore::read(&store).unwrap().scalars(&budget(), &c.map(Coord)).unwrap().as_slice()[0];
+    assert_eq!([at([1, 1]), at([1, 2]), at([2, 1]), at([2, 2]), at([3, 1])], [7282, 14563, 14563, 29128, 21845]);
+}
+
 /// 差分の 4 つの幅と、正の数・負の数の端。
 #[test]
 fn delta_widths() {
@@ -101,6 +110,15 @@ fn broken_stores_have_no_delta() {
     for at in [(0, 1), (1, 0), (0xffff, 0xffff)] {
         assert_eq!(delta(&store, at, &[D]), 0);
     }
+    // 差分の表の位置が 0（NULL）：置き場の頭を差分の表と読まない
+    let mut null = store.clone();
+    null[8..12].fill(0);
+    for at in [(0, 0), (0, 1), (0, 9)] {
+        assert_eq!(delta(&null, at, &[D]), 0);
+    }
+    let mut null = store.clone();
+    null[2..6].fill(0);
+    assert!(VarStore::read(&null).is_none());
     // 差分の表が、ない領域を指す
     let store = var_store(1, &[vec![[0, D, D]]], &[VarData { regions: vec![7], ..good.clone() }]);
     assert_eq!(delta(&store, (0, 0), &[D]), 0);

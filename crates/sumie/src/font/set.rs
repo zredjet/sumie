@@ -35,7 +35,8 @@ impl core::fmt::Debug for FontSource {
     }
 }
 
-/// 書体 1 つの名（渡したフォントの鍵と、その中の書体の番号。TTC でなければ 0）。
+/// 書体 1 つの名（渡したフォントの鍵と、その中の書体の番号。TTC でなければ 0）。呼び手が鍵として作って比べられるように、欄は
+/// この 2 つで決めてある（`non_exhaustive` にしない）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FaceId {
@@ -58,6 +59,8 @@ pub enum SkipReason {
     BrokenFace,
     /// 1 つの TTC の書体の数が頭打ち（版に入る定数。256）を超えた（この番号から後ろの書体を読まなかった）
     TooManyFaces,
+    /// TTC の書体の並びが途中で切れている（この番号から後ろの書体を読めなかった）
+    TruncatedCollection,
 }
 
 impl Plain for SkipReason {}
@@ -73,7 +76,7 @@ pub struct SkippedFace {
     pub reason: SkipReason,
 }
 
-/// 番号がないことの印（書体の番号は [`MAX_COLLECTION_FACES`] まで）。
+/// 番号がないことの印（書体の番号は [`MAX_COLLECTION_FACES`] を超えない）。
 const NO_INDEX: u32 = u32::MAX;
 
 #[repr(C)]
@@ -146,7 +149,7 @@ impl FontSet {
                 skipped.push(entry(s.key, NO_INDEX, SkipReason::NotAFont))?;
                 continue;
             };
-            if c.faces() == 0 {
+            if c.claimed == 0 {
                 skipped.push(entry(s.key, NO_INDEX, SkipReason::EmptyCollection))?;
             }
             for (i, index) in (0..c.faces()).zip(0u32..) {
@@ -162,8 +165,12 @@ impl FontSet {
                 faces.push(FaceId { key: s.key, index })?;
                 records.push(record)?;
             }
-            if c.over {
-                skipped.push(entry(s.key, MAX_COLLECTION_FACES, SkipReason::TooManyFaces))?;
+            // 言った数より前で終えたら、そこから後ろをまとめて 1 件
+            let read = u32::try_from(c.faces()).unwrap_or(u32::MAX);
+            if read < c.claimed {
+                let many = read == MAX_COLLECTION_FACES;
+                let reason = if many { SkipReason::TooManyFaces } else { SkipReason::TruncatedCollection };
+                skipped.push(entry(s.key, read, reason))?;
             }
         }
         let report = FontSetReport { skipped: skipped.freeze() };

@@ -34,7 +34,7 @@ fn container_heads() {
     for v in [&[0, 1, 0, 0], b"OTTO", b"true"] {
         let file = f.clone().version(v).build();
         let c = Container::read(&file).unwrap();
-        assert_eq!((c.faces(), c.over), (1, false));
+        assert_eq!((c.faces(), c.claimed), (1, 1));
         assert!(tables(&file, 0).is_some());
     }
     for v in [b"typ1", b"wOFF", b"wOF2", b"ttcf", &[0, 2, 0, 0]] {
@@ -123,7 +123,7 @@ fn collections() {
     let f = FontBuilder::new(1000, &[(500, 0)]);
     let file = collection(&[f.clone(), f.clone().version(b"typ1"), f.clone().version(b"OTTO")]);
     let c = Container::read(&file).unwrap();
-    assert_eq!((c.faces(), c.over), (3, false));
+    assert_eq!((c.faces(), c.claimed), (3, 3));
     assert!(tables(&file, 0).is_some() && tables(&file, 1).is_none() && tables(&file, 2).is_some());
     assert!(tables(&file, 3).is_none());
     // 版 2.0 も読む。3.0 は読まない
@@ -134,7 +134,7 @@ fn collections() {
     assert!(Container::read(&v).is_none());
     // 位置の並びが途中で切れている：ある分だけ
     let c = Container::read(&file[..12 + 6]).unwrap();
-    assert_eq!((c.faces(), c.over), (1, false));
+    assert_eq!((c.faces(), c.claimed), (1, 3));
     // 書体の数の頭打ち（同じ書体を 300 回指す）
     let at = u32::try_from(12 + 4 * 300).unwrap();
     let mut b = Be::new().bytes(b"ttcf").u16(1).u16(0).u32(u32::MAX);
@@ -143,7 +143,7 @@ fn collections() {
     }
     let file = b.bytes(b"OTTO").zeros(8).0;
     let c = Container::read(&file).unwrap();
-    assert_eq!((c.faces(), c.over), (256, true));
+    assert_eq!((c.faces(), c.claimed), (256, u32::MAX));
     assert!(tables(&file, 255).is_some());
 }
 

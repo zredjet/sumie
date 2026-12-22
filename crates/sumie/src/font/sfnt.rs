@@ -24,7 +24,7 @@ pub(crate) const MAX_COLLECTION_FACES: u32 = 256;
 /// 1 つの TTC の書体がすべて同じ大きな一覧を指しても、索引を作る手間が [`MAX_COLLECTION_FACES`] との積で止まる。
 pub(crate) const MAX_TABLES: u32 = 256;
 
-/// 使う表。並びは [`TableDir`] の欄の番号。括弧の中は読む単位（M5 の計画 §2.4）。
+/// 使う表。並びは [`TableDir`] の欄の番号。括弧の中は読む単位（architecture.md §7.1）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Table {
@@ -128,8 +128,8 @@ pub(crate) struct Container<'a> {
     file: &'a [u8],
     /// TTC の、書体ごとの表の一覧の位置（1 書体のファイルなら `None`）
     offsets: Option<Records<'a>>,
-    /// 書体の数の頭打ちを超えたか
-    pub(crate) over: bool,
+    /// ファイルが言う書体の数（1 書体のファイルなら 1。読むのは [`Container::faces`] 個だけ）
+    pub(crate) claimed: u32,
 }
 
 /// 1 書体の sfnt の頭か（TrueType の輪郭・CFF の輪郭・Apple の `true`。`typ1` は輪郭が読めないので入れない）。
@@ -142,7 +142,7 @@ impl<'a> Container<'a> {
     pub(crate) fn read(file: &'a [u8]) -> Option<Container<'a>> {
         let magic = cut(file, 0, 4)?;
         if is_sfnt(magic) {
-            return Some(Container { file, offsets: None, over: false });
+            return Some(Container { file, offsets: None, claimed: 1 });
         }
         // TTC の版は 1.0 と 2.0（2.0 は署名の欄が後ろに付くだけ）
         if magic != b"ttcf" || !matches!(u16_at(file, 4)?, 1 | 2) {
@@ -151,10 +151,10 @@ impl<'a> Container<'a> {
         let claimed = u32_at(file, 8)?;
         let count = claimed.min(MAX_COLLECTION_FACES);
         let offsets = Records::new(file, 12, usize::try_from(count).ok()?, 4);
-        Some(Container { file, offsets: Some(offsets), over: claimed > MAX_COLLECTION_FACES })
+        Some(Container { file, offsets: Some(offsets), claimed })
     }
 
-    /// 書体の数（[`MAX_COLLECTION_FACES`] まで。位置の並びが途中で切れていれば、ある分だけ）。
+    /// 読む書体の数（[`MAX_COLLECTION_FACES`] まで。位置の並びが途中で切れていれば、ある分だけ）。
     pub(crate) fn faces(&self) -> usize {
         self.offsets.map_or(1, |o| o.len())
     }

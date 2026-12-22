@@ -55,11 +55,12 @@ fn metrics_that_lie() {
     };
     let good = FontBuilder::new(1000, METRICS);
     assert_eq!(read(&good.clone().without(b"hmtx"), 0), (None, None));
-    // 2 組と半分しかない：手元の最後の組の送りを使う
+    // 4 組と言うが、2 組と半分しかない：送りは手元の最後の組のもの、余白はない（切れた組の送りを余白と読まない）
     let short = good.clone().table(b"hmtx", vec![1, 0, 0, 1, 2, 0, 0, 2, 3, 0]);
-    assert_eq!((read(&short, 1), read(&short, 3)), ((Some(0x200), Some(2)), (Some(0x200), None)));
-    let empty = good.clone().table(b"hmtx", vec![1, 0]);
-    assert_eq!(read(&empty, 0), (None, Some(0x100)));
+    assert_eq!(read(&short, 1), (Some(0x200), Some(2)));
+    assert_eq!((read(&short, 2), read(&short, 3)), ((Some(0x200), None), (Some(0x200), None)));
+    let half = good.clone().table(b"hmtx", vec![1, 0]);
+    assert_eq!(read(&half, 0), (None, None));
     // 組の数が字形より多い（余りは使わない）・0（送りがない）
     let mut hhea = vec![0u8; 36];
     hhea[34..].copy_from_slice(&u16::MAX.to_be_bytes());

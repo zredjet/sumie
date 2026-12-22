@@ -45,9 +45,15 @@ pub(crate) fn i32_at(d: &[u8], at: usize) -> Option<i32> {
     array(d, at).map(i32::from_be_bytes)
 }
 
-/// `at` に書いてある 32 ビットの位置（`Offset32`）。
+/// `at` に書いてある 16 ビットの位置（`Offset16`）。0 は「ない」（NULL。OpenType のデータ型の決め）なので `None`。
+pub(crate) fn offset16_at(d: &[u8], at: usize) -> Option<usize> {
+    u16_at(d, at).filter(|&o| o != 0).map(usize::from)
+}
+
+/// `at` に書いてある 32 ビットの位置（`Offset32`）。0 は「ない」（NULL）なので `None`。0 が頭を指す表（`loca` など。仕様が
+/// NULL と言わないもの）は [`u32_at`] で読む。
 pub(crate) fn offset32_at(d: &[u8], at: usize) -> Option<usize> {
-    usize::try_from(u32_at(d, at)?).ok()
+    u32_at(d, at).filter(|&o| o != 0).and_then(|o| usize::try_from(o).ok())
 }
 
 /// 同じ大きさの記録の並び。手元に全部がある記録だけを数える（数の嘘と途中で切れた並びは、短い並びになる）。

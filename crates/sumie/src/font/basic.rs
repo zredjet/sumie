@@ -61,31 +61,30 @@ impl<'a> Face<'a> {
         self.record
     }
 
-    /// `hmtx` の、組のうち手元にある数（言った数・字形の数・表の長さの、いちばん小さいもの）。
-    fn long_metrics(&self, hmtx: &[u8]) -> u16 {
-        let have = u16::try_from(hmtx.len() / 4).unwrap_or(u16::MAX);
-        self.record.long_metrics.min(self.record.glyphs).min(have)
+    /// `hmtx` の、送りと左の余白の組の数（`hhea` の言う数。字形の数まで）。余白だけの並びは、この組の後ろから始まる。
+    fn long_metrics(&self) -> u16 {
+        self.record.long_metrics.min(self.record.glyphs)
     }
 
-    /// 横書きの送り（書体の単位。可変の差分は入らない）。組より後ろの字形は、最後の組の送りを使う（仕様）。字形の番号が数の
-    /// 外か、`hmtx` がなければ `None`（送りの決めは使う側）。
+    /// 横書きの送り（書体の単位。可変の差分は入らない）。組より後ろの字形は、最後の組の送りを使う（仕様）。表が途中で切れて
+    /// いれば、手元にある最後の組。字形の番号が数の外か、組が 1 つもなければ `None`（送りの決めは使う側）。
     pub(crate) fn advance(&self, g: GlyphId) -> Option<u16> {
         let hmtx = self.table(Table::Hmtx)?;
         if g.0 >= self.record.glyphs {
             return None;
         }
-        let k = g.0.min(self.long_metrics(hmtx).checked_sub(1)?);
+        let have = u16::try_from(hmtx.len() / 4).unwrap_or(u16::MAX);
+        let k = g.0.min(self.long_metrics().min(have).checked_sub(1)?);
         u16_at(hmtx, usize::from(k).saturating_mul(4))
     }
 
-    /// 左の余白（書体の単位）。組より後ろの字形は、組の後ろの 2 バイトの並びから読む。
+    /// 左の余白（書体の単位）。組より後ろの字形は、組の後ろの 2 バイトの並びから読む。手元になければ `None`。
     pub(crate) fn left_bearing(&self, g: GlyphId) -> Option<i16> {
         let hmtx = self.table(Table::Hmtx)?;
         if g.0 >= self.record.glyphs {
             return None;
         }
-        let long = self.long_metrics(hmtx);
-        let (long, g) = (usize::from(long), usize::from(g.0));
+        let (long, g) = (usize::from(self.long_metrics()), usize::from(g.0));
         let at = match g.checked_sub(long) {
             None => g.saturating_mul(4).saturating_add(2),
             Some(k) => long.saturating_mul(4).saturating_add(k.saturating_mul(2)),

@@ -111,6 +111,25 @@ fn a_huge_collection_is_cut() {
     assert_eq!(skipped, [(Some(256), SkipReason::TooManyFaces)]);
 }
 
+/// TTC の書体の並びが途中で切れている：ある分は登録し、そこから後ろをまとめて 1 件載せる。
+#[test]
+fn a_cut_collection_says_where_it_stops() {
+    let run = |claimed: u32, offsets: usize| {
+        let head = 12 + 4 * u32::try_from(offsets).unwrap();
+        let mut b = Be::new().bytes(b"ttcf").u16(1).u16(0).u32(claimed);
+        for _ in 0..offsets {
+            b = b.u32(head);
+        }
+        let s = set(&[source(1, &Arc::new(b.0))]);
+        s.report().skipped().map(|x| (x.index, x.reason)).collect::<Vec<_>>()
+    };
+    let broken = |i| (Some(i), SkipReason::BrokenFace);
+    assert_eq!(run(3, 2), [broken(0), broken(1), (Some(2), SkipReason::TruncatedCollection)]);
+    assert_eq!(run(1000, 1), [broken(0), (Some(1), SkipReason::TruncatedCollection)]);
+    assert_eq!(run(1000, 0), [(Some(0), SkipReason::TruncatedCollection)]);
+    assert_eq!(run(0, 0), [(None, SkipReason::EmptyCollection)]);
+}
+
 /// 書体の数の上限は、登録する書体だけを数える。
 #[test]
 fn face_limit() {
