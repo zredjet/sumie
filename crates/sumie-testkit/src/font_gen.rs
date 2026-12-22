@@ -835,7 +835,7 @@ pub enum SelectSlope {
 }
 
 /// 書体の持つ字の候補（[`select_case`] が、書体ごとにこの中から選ぶ）。
-const SELECT_CHARS: [char; 24] = [
+const SELECT_CHARS: [char; 27] = [
     'A',
     'e',
     '\u{e9}',
@@ -860,10 +860,13 @@ const SELECT_CHARS: [char; 24] = [
     '\u{20d7}',
     '\u{f900}',
     ' ',
+    '-',
+    '\u{2010}',
+    '\u{2003}',
 ];
 
 /// 問いの文字の候補（まとまりごと）。
-const SELECT_TEXT: [&str; 37] = [
+const SELECT_TEXT: [&str; 43] = [
     "A",
     "e",
     "\u{e9}",
@@ -901,6 +904,12 @@ const SELECT_TEXT: [&str; 37] = [
     "\r\n",
     "\u{f900}",
     " ",
+    "\u{a0}",
+    "\u{2001}",
+    "\u{200a}\u{301}",
+    "\u{205f}",
+    "\u{2010}",
+    "\u{2011}",
 ];
 
 /// 家・太さまで入った家・PostScript の名前と、当たらない名前・総称。

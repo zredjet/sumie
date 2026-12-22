@@ -4338,6 +4338,13 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
     fn held(&self, f: u32, c: char) -> bool {
         let ranges = self.set.ranges(crate::font::FaceNo(f));
         let has = |c: char| ranges.iter().any(|r| r.first <= c.into() && u32::from(c) <= r.last);
+        // 元の字の字形で描ける空白とハイフン
+        let space =
+            c == '\u{a0}' || (0x2000..0x200b).contains(&u32::from(c)) || matches!(u32::from(c), 0x202f | 0x205f);
+        let hyphen = c == '\u{2010}' || c == '\u{2011}';
+        if (space && has(' ')) || (hyphen && (has('-') || has('\u{2010}'))) {
+            return true;
+        }
         let (mut c, mut tails) = (c, true);
         for _ in 0..8 {
             if has(c) {

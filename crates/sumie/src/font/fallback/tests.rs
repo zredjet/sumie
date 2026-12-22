@@ -488,6 +488,38 @@ fn invisible_characters_do_not_change_the_face() {
     assert_eq!(ask.one(&s, "\u{a0}"), (1, Nothing));
 }
 
+/// 幅の違う空白とハイフンは、元の字を持つ書体なら「持つ」（その書体の空白や `-` で描く）。似たほかの字は、そうみない。
+#[test]
+fn spaces_and_hyphens_stay_in_the_face() {
+    let all: String = (0x2000..=0x206f).chain([0xa0, 0x1680, 0x2212, 0x3000]).filter_map(char::from_u32).collect();
+    let wide = || face("All", "Regular", 400, &format!("{all}x -"));
+    let of = |main: &str, c: u32| {
+        let s = set(&[face("Main", "Regular", 400, main), wide()]);
+        Ask { families: &["Main"], ..Ask::default() }.one(&s, &char::from_u32(c).unwrap().to_string()).0
+    };
+    let moved = |main: &str| -> Vec<u32> {
+        (0x2000..=0x2027).chain([0xa0, 0x1680, 0x202f, 0x205f, 0x2212, 0x3000]).filter(|&c| of(main, c) == 0).collect()
+    };
+    // 見えない字（U+200B〜200F）は、どの書体でもよい
+    let hidden = [0x200b, 0x200c, 0x200d, 0x200e, 0x200f];
+    let with = |more: &[u32]| {
+        let mut v = [&hidden, more].concat();
+        v.sort_by_key(|&c| (c < 0x2000, c > 0x2027, c));
+        v
+    };
+    let kept = |main| {
+        let mut v = moved(main);
+        v.sort_by_key(|&c| (c < 0x2000, c > 0x2027, c));
+        v
+    };
+    assert_eq!(kept("x"), with(&[]));
+    let spaces: Vec<u32> = (0x2000..=0x200a).chain([0xa0, 0x202f, 0x205f]).collect();
+    assert_eq!(kept("x "), with(&spaces));
+    assert_eq!(kept("x-"), with(&[0x2010, 0x2011]));
+    assert_eq!(kept("x\u{2010}"), with(&[0x2010, 0x2011]));
+    assert_eq!(kept("x\u{2011}"), with(&[0x2011]));
+}
+
 /// どの字にも箱を返す書体は、名指ししたときだけ使う。
 #[test]
 fn last_resort_is_used_only_by_name() {
@@ -596,7 +628,7 @@ fn work_of_small_searches() {
         // 覚えの木の途中に挟む（字の種類が 4 つ以上）
         work(main, &["無", "漢", "字", "A", "一", "二"]),
     ];
-    assert_eq!(got, [832, 1187, 1241, 944, 841, 2565, 2842, 2641, 3852, 4406, 2605, 2676, 7282]);
+    assert_eq!(got, [832, 1187, 1241, 944, 841, 2567, 2844, 2643, 3856, 4410, 2607, 2678, 7298]);
 }
 
 /// 同じ家の書体が 4,096 個あっても、1 度の引きの手間は書体の数に比例する。

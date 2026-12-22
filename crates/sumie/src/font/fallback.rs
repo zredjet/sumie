@@ -12,6 +12,7 @@
 //! - 見えない字（Default_Ignorable）・制御文字・行と段落の区切りの字は数えない（描かないので、これがないだけで書体を替えない）
 //! - 字は、そのままか、正準に分解した形で持てばよい。並びの全部を合成した形（NFC）で持ってもよい（字形の列を作る側が、書体の持つ形に
 //!   合わせて分解・合成する）
+//! - 幅の違う空白とハイフン（[`stand_ins`] の 16 字）は、元の字（U+0020・U+002D・U+2010）を持てばよい。その書体の空白や `-` で描く
 //! - 異体字セレクタ（U+FE00〜FE0D・U+E0100〜E01EF）の付いた字は、組を持つ書体を先に探す（見るのは、まとまりの最初の 1 組）。なければ、
 //!   ふつうの形で描く。絵文字の表示の指定（U+FE0E・U+FE0F）は見ない
 //! - 絵の表（`sbix`）を持つ書体は、2 字以上（合成して 1 字になるものは 1 字とみる）のまとまりを持たない。字ごとには輪郭があっても、組むと絵だけの字形 1 つになり（キーキャップの
@@ -264,6 +265,8 @@ impl<'b, V: Plain> Memo<'b, V> {
 struct Need {
     heads: [u32; MAX_DECOMPOSED],
     tails: [u32; MAX_DECOMPOSED],
+    /// 代わりに持てばよい字（[`stand_ins`]。ないなら [`NONE`]）
+    like: [u32; 2],
 }
 
 impl Plain for Need {}
@@ -271,7 +274,7 @@ impl Plain for Need {}
 impl Need {
     /// 手間は [`cost::UNICODE_DECOMPOSE`] を呼び手が払う。
     fn of(c: char) -> Need {
-        let mut need = Need { heads: [NONE; MAX_DECOMPOSED], tails: [NONE; MAX_DECOMPOSED] };
+        let mut need = Need { heads: [NONE; MAX_DECOMPOSED], tails: [NONE; MAX_DECOMPOSED], like: stand_ins(c) };
         let mut head = Some(c);
         let mut tail = None;
         // 段の数は、字の数の上限より少ない（試験が全部の字で確かめる）。`tails` は 1 つずらして置く
@@ -292,6 +295,11 @@ impl Need {
     /// `has` が真の字だけで書けるか。
     fn met(&self, mut has: impl FnMut(char) -> Result<bool, Error>) -> Result<bool, Error> {
         let mut held = |c: u32| char::from_u32(c).map_or(Ok(false), &mut has);
+        for &c in self.like.iter().take_while(|&&c| c != NONE) {
+            if held(c)? {
+                return Ok(true);
+            }
+        }
         for (&head, &tail) in self.heads.iter().zip(&self.tails) {
             if head == NONE {
                 return Ok(false);
@@ -304,6 +312,17 @@ impl Need {
             }
         }
         Ok(false)
+    }
+}
+
+/// 書体が持たなくても、その書体のほかの字の字形で描く字と、その元の字（Chrome と同じ。版に入る定数）：幅の違う空白は U+0020、
+/// ハイフンは U+002D、改行しないハイフンは U+2010 か U+002D。字形と幅を作るのは、字形の列を作る側。
+fn stand_ins(c: char) -> [u32; 2] {
+    match c {
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => [0x20, NONE],
+        '\u{2010}' => [0x2d, NONE],
+        '\u{2011}' => [0x2010, 0x2d],
+        _ => [NONE; 2],
     }
 }
 
