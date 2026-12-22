@@ -3,7 +3,8 @@
 //! - 複合の字形は再帰でなく積み上げで組み立てる。部品は書いてある順に置き、変形はその部品の中を組み終えてから掛ける
 //! - 横の位置：**単純な字形は、部品として使うときも、それぞれ（左の余白 − 頭の xMin）だけ横にずらす。複合の字形そのものは、頭の
 //!   xMin・左の余白・USE_MY_METRICS に依らず、ずらさない**（CoreText ＝ macOS の Chrome がシステムの書体に使う描き方。ふつうの
-//!   書体はこの差が 0 で、効くのは差のある一部の字形だけ）
+//!   書体はこの差が 0 で、効くのは差のある一部の字形だけ）。可変の差分が原点（仮の点の 1 つ目）を動かした分は、単純な字形でも複合の
+//!   字形でも、入れ子の中でも、それぞれ逆へずらす（CoreText と同じ）
 //! - 部品のずらしは変形を掛けない。SCALED_COMPONENT_OFFSET があり UNSCALED_COMPONENT_OFFSET がないときだけ、変形を掛ける
 //! - 点どうしの合わせは、親がそこまでに置いた点と、変形した部品の点の番号で合わせる（点が 1 つの輪郭も数える。仮の点は数えない）
 //! - hinting の命令・ROUND_XY_TO_GRID・重なりの印は読み飛ばす（ADR-14）
@@ -64,6 +65,8 @@ pub(crate) struct GlyphFrame {
     end: u32,
     /// 自分の点の始め
     points: u32,
+    /// 可変の差分が原点を横に動かした分（自分の部品を、この分だけ逆へずらす）
+    drift: f64,
 }
 impl Plain for GlyphFrame {}
 
@@ -189,6 +192,7 @@ impl<'a> Glyf<'a> {
         }
 
         if count < 0 {
+            let drift = s.points.get(own).map_or(0.0, |p| p.x - origin);
             let moved = s.points.as_slice().get(points..own).unwrap_or(&[]);
             for (part, p) in s.parts.as_mut_slice().get_mut(parts..).unwrap_or(&mut []).iter_mut().zip(moved) {
                 part.offset = *p;
@@ -198,7 +202,8 @@ impl<'a> Glyf<'a> {
                 return Ok(State::TooComplex);
             }
             let first = small(parts);
-            s.frames.push(GlyphFrame { first, next: first, end: small(s.parts.len()), points: small(points) })?;
+            let end = small(s.parts.len());
+            s.frames.push(GlyphFrame { first, next: first, end, points: small(points), drift })?;
             return Ok(State::Read);
         }
         let shift = s.points.get(own).map_or(0.0, |p| p.x);
@@ -362,6 +367,7 @@ fn place(budget: &Budget<'_>, s: &mut Scratch<'_>, child: usize) -> Result<bool,
     let Some(top) = s.frames.last_mut() else { return Ok(true) };
     let Some(&part) = s.parts.get(at(top.next)) else { return Ok(false) };
     top.next = top.next.saturating_add(1);
+    let top = *top;
     let turn = |p: Point| Point::new(part.xx * p.x + part.xy * p.y, part.yx * p.x + part.yy * p.y);
     let offset = if part.anchored {
         let of = |points: Option<&[Point]>, k: u16| points?.get(usize::from(k)).copied();
@@ -374,9 +380,10 @@ fn place(budget: &Budget<'_>, s: &mut Scratch<'_>, child: usize) -> Result<bool,
         let c = turn(c);
         Point::new(p.x - c.x, p.y - c.y)
     } else if part.scaled_offset {
-        turn(part.offset)
+        let p = turn(part.offset);
+        Point::new(p.x - top.drift, p.y)
     } else {
-        part.offset
+        Point::new(part.offset.x - top.drift, part.offset.y)
     };
     for p in s.points.as_mut_slice().get_mut(child..).unwrap_or(&mut []) {
         budget.spend(cost::GLYPH_POINT)?;

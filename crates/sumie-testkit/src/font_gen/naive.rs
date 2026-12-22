@@ -333,13 +333,16 @@ impl TrueType<'_, '_, '_> {
         if depth > MAX_NESTING {
             return Err(TooMuch);
         }
+        // 原点の動いた分だけ、部品を逆へずらす（点どうしで合わせる部品は、合わせる相手がもうずれている）
+        let drift = moves[parts.len()].0;
         let mut all: Vec<Vec<Dot>> = Vec::new();
         for (k, (flags, glyph, args, m, _)) in parts.into_iter().enumerate() {
             let child = self.glyph(glyph, depth)?;
             let turn = |x: f64, y: f64| (m[0] * x + m[2] * y, m[1] * x + m[3] * y);
             let (dx, dy) = if flags & 2 != 0 {
                 let (dx, dy) = (points[k].0 + moves[k].0, points[k].1 + moves[k].1);
-                if flags & 0x1800 == 0x0800 { turn(dx, dy) } else { (dx, dy) }
+                let (dx, dy) = if flags & 0x1800 == 0x0800 { turn(dx, dy) } else { (dx, dy) };
+                (dx - drift, dy)
             } else {
                 let there = *all.iter().flatten().nth(args.0).ok_or(Broken)?;
                 let here = *child.iter().flatten().nth(args.1).ok_or(Broken)?;
