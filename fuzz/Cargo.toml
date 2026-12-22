@@ -169,6 +169,12 @@ bench = false
 # O（GSUB・GPOS）
 
 # K（morx・kerx）
+[[bin]]
+name = "shape_aat"
+path = "fuzz_targets/shape_aat.rs"
+test = false
+doc = false
+bench = false
 
 # V（avar・gvar）
 

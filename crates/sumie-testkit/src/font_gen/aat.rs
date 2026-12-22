@@ -820,7 +820,7 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let all = RANDOM_GLYPHS;
     let mut out = Vec::new();
     let mut add = |name: &str, flags: u8, text: &[u8], font: Vec<u8>| {
-        out.push((name.to_owned(), Case::write(flags, 25, text, &font)));
+        out.push((name.to_owned(), Case::write(flags, 24, text, &font)));
     };
     let words: Vec<Vec<u8>> = {
         let mut rng = ChaCha::from_u64(7);
@@ -854,7 +854,11 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let narrow = kern(&[(1, kern1(&stuck(&[0], 0x8000), &[2, 4, 7]))]);
     add("stuck-kern", 0, &abc, letters(all).table(b"kern", narrow).build());
     // 並べ替え・挿入（M6）
-    let turn = Machine { entries: vec![(0, 0, vec![]), (1, 0xa001, vec![])], ..stuck(&[], 0) };
+    let turn = Machine {
+        states: vec![vec![0, 0, 0, 0, 1], vec![0, 0, 0, 0, 1], vec![0, 2, 0, 0, 1]],
+        entries: vec![(0, 0, vec![]), (2, 0x8000, vec![]), (0, 0x2001, vec![])],
+        ..stuck(&[], 0)
+    };
     let put =
         Machine { entries: vec![(0, 0, vec![0xffff; 2]), (1, 0x8000 | 1 << 5, vec![0, 0xffff])], ..stuck(&[], 0) };
     add("rearrange", 0, &abc, letters(all).table(b"morx", one(0, rearrangement(&turn, all))).build());
