@@ -214,6 +214,17 @@
 # feDisplacementMap（M4 の単位 E2c）
 
 # 照明（M4 の単位 E2d）
+"<feDiffuseLighting "
+"<feSpecularLighting "
+"<feDistantLight azimuth=\"30\" elevation=\"45\"/>"
+"<fePointLight x=\"9\" y=\"9\" z=\"9\"/>"
+"<feSpotLight pointsAtX=\"9\" pointsAtY=\"9\" z=\"9\" "
+" surfaceScale=\""
+" diffuseConstant=\""
+" specularConstant=\""
+" specularExponent=\""
+" limitingConeAngle=\""
+" lighting-color=\""
 
 # feTurbulence（M4 の単位 E2e）
 "<feTurbulence"

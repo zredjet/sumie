@@ -31,6 +31,11 @@
 
 - `e2c/`：feDisplacementMap（M4 の単位 E2c。ADR-214）
 
-- `e2d/`：照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215）
+- `e2d/`：照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215）：`value.svg`（光源 3 種 × 拡散・鏡面、定数・指数・円錐・色）・
+  `edge.svg`（法線の枠：自分の部分領域と入りの部分領域の辺ごとの決まり）・`syntax.svg`（壊れた値と光源の選び方）・
+  `space-chain.svg`（linearRGB の filter と、ほかのプリミティブとの前後）・`units.svg`（拡大・反転・viewBox・objectBoundingBox）・
+  `local.svg`（回した・斜めの群）・`flat.svg`（決まった色の高さ）・`special.svg`（光源が面に触れる・真下・あふれる大きさ）・
+  `content.svg`（よくある使い方）・`contexts.svg`（filter の並び・入れ子・pattern・mask・marker・clip の中）・`known.svg`（既知の差。
+  ADR-215 (8)）。値の行は `crates/sumie/src/plan/tests/filter_light/data.rs` と同じ組
 
 - `e2e/`：feTurbulence（M4 の単位 E2e。ADR-216）：`value.svg`（値：種類・周波数（片方が 0・大きなもの）・オクターブ 0〜9・種の端（負・小数・頭打ち・f32 で読む大きな整数））・`big.svg`（大きな周波数：点が f32 であふれる画素は透明、オクターブ 0 の fractalNoise は周波数に依らず灰）・`point.svg`（点：画素の中心をユーザー単位に戻して 0.5 を足す。拡大・反転・90° と 180° の回転・遠いずらし・部分領域と filter の領域の原点・viewBox・objectBoundingBox。入れ子の svg の切り抜きの下は Chrome の原点が切り抜きの箱に依るので、±1 の画素が約 170 個ある（単体の文書では画素まで同じ））・`stitch.svg`（つなぎ目：タイルは部分領域の幅と高さを f32 に丸めてから整数へ切り捨てたもの。1 未満ならつながない。拡大・反転・feTile）・`chain.svg`（続くプリミティブと色の空間：頭が `l-` は既定の linearRGB。±1、ぼかしは 2）・`local.svg`（局所の面：回転・斜め。sRGB の雑音は写しの双線形の差で最大 8、linearRGB は ±1）・`syntax.svg`（属性の文法：baseFrequency・numOctaves・seed・type・stitchTiles の既定に戻る値と透明にする値）・`content.svg`（よくある使い方：紙の粒・雲・大理石・斑点・filter の並び・入れ子・pattern と marker・mask と clip-path・つながるタイルの pattern）。`origin.svg`（層の原点：続く段が雑音の一部だけを読む feOffset・feConvolveMatrix。入れ子の svg を使わずに並べ、ずらしは画素で整数。拡大の下では、原点が 1 画素違うだけで多くの画素が変わる）。値（種の端も）・大きな周波数・点・つなぎ目・連鎖・局所の面は crates/sumie/src/plan/tests/filter_turb/data.rs と同じ並び
