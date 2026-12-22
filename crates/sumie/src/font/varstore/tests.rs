@@ -122,8 +122,8 @@ fn broken_stores_have_no_delta() {
     // 差分の表が、ない領域を指す
     let store = var_store(1, &[vec![[0, D, D]]], &[VarData { regions: vec![7], ..good.clone() }]);
     assert_eq!(delta(&store, (0, 0), &[D]), 0);
-    // 大きい方で書く列が領域の数より多い（words の欄は表の頭から 2 バイト目）
-    let mut store = var_store(1, &[vec![[0, D, D]]], &[good]);
+    // 大きい方で書く列が、列の数より多い（words の欄は表の頭から 2 バイト目）。読めるだけのバイトが後ろにあっても差分 0
+    let mut store = var_store(1, &[vec![[0, D, D]]], &[VarData { rows: vec![vec![5]; 9], ..good }]);
     let at = usize::try_from(u32::from_be_bytes(store[8..12].try_into().unwrap())).unwrap();
     store[at + 3] = 2;
     assert_eq!(delta(&store, (0, 0), &[D]), 0);
@@ -149,6 +149,12 @@ fn caps() {
     let store = |axes: u16, regions: usize| var_store(axes, &vec![vec![[0, D, D]; usize::from(axes)]; regions], &[]);
     assert!(VarStore::read(&store(64, 1)).is_some() && VarStore::read(&store(65, 1)).is_none());
     assert!(VarStore::read(&store(1, 2048)).is_some() && VarStore::read(&store(1, 2049)).is_none());
+    // 差分の表の列の数（同じ領域を何度でも指せる）
+    let wide = |n: usize| {
+        let data = VarData { regions: vec![0; n], words: 0, long: false, rows: vec![vec![1; n]] };
+        delta(&var_store(1, &[vec![[0, D, D]]], &[data]), (0, 0), &[D])
+    };
+    assert_eq!((wide(2048), wide(2049)), (2048 << 16, 0));
     // 軸が 0：領域は大きさ 0 の記録なので 1 つもない
     let b = budget();
     let zero = store(0, 3);

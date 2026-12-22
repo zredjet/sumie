@@ -33,12 +33,13 @@ fn every_font_registers() {
     assert_eq!(faces, want);
 }
 
-/// 基本の表と可変の差分の置き場の決まり（ファズの対象と同じ確かめ）。置き場を持つのは可変の書体だけでない（GDEF の版 1.3）。
+/// 基本の表と可変の差分の置き場の決まり（ファズの対象と同じ確かめ）。置き場を持つのは、可変の RobotoFlex
+/// だけ（HVAR・MVAR・GDEF の 3 つ）。
 #[test]
 fn every_font_keeps_the_rules() {
     for (name, source) in resvg_fonts() {
         let out = font_sfnt(&source);
         assert_eq!((out.check, out.faces), (Check::Ok, 1), "{name}");
-        assert!(out.stores > 0 || !name.starts_with("RobotoFlex"), "{name}");
+        assert_eq!(out.stores, if name.starts_with("RobotoFlex") { 3 } else { 0 }, "{name}");
     }
 }

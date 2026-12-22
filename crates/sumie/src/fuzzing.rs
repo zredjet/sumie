@@ -2089,7 +2089,7 @@ pub struct FontOutcome {
 
 /// フォントのファイル 1 つを集まりにして、登録した書体の基本の表と可変の差分の置き場を読む（M5 の単位 N の対象
 /// `font_sfnt`）。確かめること：同じ入力で同じ集まり・勘定が崩れない・手間が書体の数の式の内・持ち続ける量が数えた量と
-/// 同じ・表の範囲と基本の数と送りと左の余白と可変の差分が、別の書き方で読み直した値（[`naive_num`] から後ろ）と同じ。
+/// 同じ・表の範囲と基本の数と送りと左の余白と可変の差分が、別の書き方で読み直した値（`naive_num` から後ろ）と同じ。
 pub fn font_sfnt(source: &crate::FontSource) -> FontOutcome {
     font_sfnt_with(source, &Never)
 }

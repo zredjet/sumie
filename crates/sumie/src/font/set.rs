@@ -12,7 +12,8 @@ use crate::mem::{Frozen, FrozenShares, MVec, Plain};
 
 /// フォントのファイルの中身：`Arc<dyn AsRef<[u8]> + Send + Sync>`（`Arc::new(Vec<u8>)` や、mmap を包んで `AsRef<[u8]>` を
 /// 付けた型の `Arc`）。共有で受け、写さない。集まりを作ったあと中身が変わらないこと：変わると値の約束（D1）が外れる
-/// （範囲は読むたびに確かめるので、変わっても panic はしない）。
+/// （範囲は読むたびに確かめるので、中身が変わっても panic はしない）。mmap したファイルを短く切ると、OS がプロセスを止めうる
+/// （ライブラリでは防げない）。
 pub type FontBytes = crate::mem::SharedBytes;
 
 /// フォントの鍵（呼び手が付ける 32 バイト。報告がどのフォントを使ったかを返すのに使う。Kura はファイルの BLAKE3。ADR-23）。
@@ -71,7 +72,8 @@ impl Plain for SkipReason {}
 pub struct SkippedFace {
     /// 渡したフォントの鍵
     pub key: FontKey,
-    /// その中の書体の番号（ファイルごと飛ばしたら `None`）
+    /// その中の書体の番号（ファイルごと飛ばしたら `None`）。[`SkipReason::TooManyFaces`] と [`SkipReason::TruncatedCollection`] では、
+    /// この番号から後ろの全部をまとめて 1 件にする
     pub index: Option<u32>,
     pub reason: SkipReason,
 }
@@ -96,7 +98,8 @@ pub struct FontSetReport {
 }
 
 impl FontSetReport {
-    /// 飛ばした書体（渡した順、その中では書体の番号の順）。
+    /// 飛ばした書体（渡した順、その中では書体の番号の順）。後ろをまとめた 1 件があるので、件数は書体の数と限らない
+    /// （[`SkippedFace::index`]）。
     pub fn skipped(&self) -> impl ExactSizeIterator<Item = SkippedFace> + '_ {
         self.skipped.as_slice().iter().map(|s| SkippedFace {
             key: s.key,

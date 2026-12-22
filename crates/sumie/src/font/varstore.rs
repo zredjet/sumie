@@ -3,7 +3,8 @@
 //! - 座標は正規化した F2DOT14（[`Coord`]）、領域の重みと差分は 16.16 の整数で計算する（どのターゲットでも同じ）。
 //!   重みは軸ごとに、割り算と積で 1 度ずつ四捨五入する。差分を書体の単位の整数にする丸めは [`round_delta`] の 1 か所
 //! - 領域の重みは座標だけで決まるので、座標ごとに 1 度だけ求めて（[`VarStore::scalars`]）使い回す
-//! - 壊れた所は差分 0（表の外を指す番号・数の嘘・NULL の位置）。軸か領域の数が頭打ちを超えた置き場は、ないものとして扱う
+//! - 壊れた所は差分 0（表の外を指す番号・数の嘘・NULL の位置）。軸か領域の数が頭打ちを超えた置き場は、ないものとして扱う。列の
+//!   数が領域の頭打ちを超えた差分の表は、差分 0
 
 use super::Coord;
 use super::bytes::{Records, i8_at, i16_at, i32_at, offset32_at, tail, u16_at};
@@ -12,7 +13,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::mem::MVec;
 
-/// 軸の数と領域の数の頭打ち（版に入る定数。macOS のシステムの書体の最大は 4 軸・74 領域、Roboto Flex は 13 軸・84 領域）。
+/// 軸の数と、領域の数（差分の表 1 つの列の数も同じ）の頭打ち（版に入る定数。macOS のシステムの書体の最大は 4 軸・74 領域、Roboto Flex は 13 軸・84 領域）。
 pub(crate) const MAX_AXES: usize = 64;
 pub(crate) const MAX_REGIONS: usize = 2048;
 

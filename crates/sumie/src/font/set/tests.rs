@@ -167,6 +167,28 @@ fn limits_at_every_step() {
     assert!(FontSet::new(&sources, &FontLimits { faces: 4, work, index_bytes: peak }, &Never).is_ok());
 }
 
+/// 払いは、共有・ファイルごと・書体ごと・表の一覧の行ごと・並びに足す分の和ちょうど。
+#[test]
+fn pays_per_file_face_and_table() {
+    let (good, bad) = (Arc::new(font().build()), Arc::new(b"junk".to_vec()));
+    let sources = [source(1, &good), source(2, &bad), source(3, &good)];
+    let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let set = FontSet::register(&b, &sources, 9).unwrap();
+    // 同じ共有と、同じ並びを作る手間
+    let parts = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let _shares = FrozenShares::of(&parts, &sources, |s| &s.data).unwrap();
+    let (mut faces, mut records, mut skipped) = (MVec::new(&parts), MVec::new(&parts), MVec::new(&parts));
+    for no in 0..2 {
+        faces.push(set.faces()[no]).unwrap();
+        records.push(*set.face(FaceNo(u32::try_from(no).unwrap())).unwrap().record()).unwrap();
+    }
+    skipped.push(set.report.skipped.as_slice()[0]).unwrap();
+    _ = (faces.freeze(), records.freeze(), skipped.freeze());
+    let tables = u64::from(u16::from_be_bytes([good[4], good[5]]));
+    let want = 3 * cost::OP_STEP + 2 * (cost::FONT_FACE + tables * cost::OP_STEP);
+    assert_eq!(b.work() - parts.work(), want);
+}
+
 /// 中止の印は `CANCEL_INTERVAL` ごとに見る（数の多い集まりなら途中で止まり、共有を返す）。
 #[test]
 fn cancels_midway() {
