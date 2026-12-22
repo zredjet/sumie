@@ -588,7 +588,7 @@ const KNOWN: &[Known] = &[
     // feDisplacementMapを描くようになって集まりに入った（M4 の E2c）
 
     // 照明を描くようになって集まりに入った（M4 の E2d）
-
+    rule("tests/svg/m4/e2d/known.svg", LIGHT_KNOWN, 0.03307, 0.27223, 0, 251),
     // feTurbulenceを描くようになって集まりに入った（M4 の E2e）
 ];
 
@@ -622,6 +622,8 @@ const CONV_AREA_LIN: &str = "ADR-198 (4)(e)・ADR-213 (4)(d)：面積（order �
 // feDisplacementMapの既知の差（M4 の E2c）
 
 // 照明の既知の差（M4 の E2d）
+/// 照明の既知の差を集めた 1 枚（ADR-215 (8)）。
+const LIGHT_KNOWN: &str = "ADR-215 (8)：照明の既知の差を集めた 1 枚。`b-filtered`・`l-*` は中身の箱を決められない形（filter を掛けた子・filter の並び）、`clip-*`・`input-visible*` は照明の入りの箱の辺が切り抜きか枚の縁とちょうど重なる形、`post-*`・`two-readers`・`t-shadow-in` は照明の結果を 2 つの読み手が違う範囲で読む形、`image-*` は描く範囲からはみ出した feImage、`down-*` は縮めた feImage を縮小の平均を使う読み手と使わない読み手の両方が読む形（縁の 1 画素か、画像の細かい模様の中）。`b-stroke-round` は見える矩形の丸い角の倍（ADR-209 (2)(b)）、`exp-128-*` は Chrome の冪の近似";
 
 // feTurbulenceの既知の差（M4 の E2e）
 
