@@ -35,17 +35,23 @@ pub(crate) struct Layout<'a> {
     kern: Option<&'a [u8]>,
 }
 
+/// 結合の記号ではない字のうち、壊れた GDEF を見分けるのに見るもの：引用符・Ƃ・ˊ（版に入る）。
+const NEVER_MARKS: [char; 3] = ['"', '\u{182}', '\u{2ca}'];
+
 impl<'a> Layout<'a> {
-    /// 引用符（U+0022）の字形を結合の記号に分類する GDEF は、壊れたものとして読まない（Times New Roman の斜体の古い版など。読むと、
-    /// 引用符の送りが 0 になる。Chrome と HarfBuzz も、これらの書体の GDEF を使わない）。
+    /// ラテン文字の決まった字（[`NEVER_MARKS`]）の字形を結合の記号に分類する GDEF は、壊れたものとして読まない（macOS では、
+    /// Times New Roman の斜体・Courier New の立体・Tahoma の 6 書体。読むと、その字の送りが 0 になる。Chrome と HarfBuzz も、これらの
+    /// 書体の GDEF を使わない）。
     pub(crate) fn for_face(face: &Face<'a>, budget: &Budget<'_>) -> Result<Layout<'a>, Error> {
         let read = |t: Table| face.table(t);
         let mut gdef = read(Table::Gdef).map(Gdef::read).unwrap_or_default();
-        if gdef.has_classes()
-            && let Some(quote) = face.glyph(budget, '"')?
-            && gdef.class_flag(quote) == MARK
-        {
-            gdef = Gdef::default();
+        for c in NEVER_MARKS {
+            if gdef.has_classes()
+                && let Some(g) = face.glyph(budget, c)?
+                && gdef.class_flag(g) == MARK
+            {
+                gdef = Gdef::default();
+            }
         }
         Ok(Layout {
             gdef,

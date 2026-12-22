@@ -18,7 +18,7 @@ use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 /// 字形 1〜8 の字。字形 9 から後ろは、置き換えた先だけに出る。送りは 500＋3×番号。
-pub(super) const CHARS: [char; 9] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"'];
+pub(super) const CHARS: [char; 11] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"', '\u{182}', '\u{2ca}'];
 pub(super) const TEST: [u8; 4] = *b"test";
 
 /// 求め（書かない所は、文字の種類・言語の名前なし・`test` を 1）。
@@ -125,14 +125,18 @@ fn lookups_go_in_the_order_of_stages_and_numbers() {
     assert_eq!(by(1, 0), "12.0");
 }
 
-/// 引用符を記号に分類する GDEF は使わない（使うと送りが 0 になる）。
+/// 引用符・Ƃ・ˊ のどれかを記号に分類する GDEF は、丸ごと使わない（使うと送りが 0 になる）。
 #[test]
-fn a_gdef_that_calls_the_quote_a_mark_is_not_used() {
-    let bad = Spec { gdef: classes(&[(3, 3), (9, 3)]), ..Spec::default() };
-    assert_eq!(places(&bad, "a\"c"), "1+503 9+527 3+509");
-    // 引用符が基本の字形なら、記号の送りは 0 になる（位置の表がないので、その分だけ左へずれる）
-    let good = Spec { gdef: classes(&[(3, 3), (9, 1)]), ..Spec::default() };
-    assert_eq!(places(&good, "a\"c"), "1+503 9+527 3+0@-509,0");
+fn a_gdef_that_calls_a_letter_a_mark_is_not_used() {
+    for (k, c) in [(9, '"'), (10, '\u{182}'), (11, '\u{2ca}')] {
+        let text = format!("a{c}c");
+        let bad = Spec { gdef: classes(&[(3, 3), (k, 3)]), ..Spec::default() };
+        let own = 500 + 3 * k;
+        assert_eq!(places(&bad, &text), format!("1+503 {k}+{own} 3+509"));
+        // 基本の字形なら、記号の送りは 0 になる（位置の表がないので、その分だけ左へずれる）
+        let good = Spec { gdef: classes(&[(3, 3), (k, 1)]), ..Spec::default() };
+        assert_eq!(places(&good, &text), format!("1+503 {k}+{own} 3+0@-509,0"));
+    }
 }
 
 /// 記号の送りは、GPOS があれば 0 にするだけ、なければ左へもずらす。交わる向きの `kern` は、位置を決める表に数える。
