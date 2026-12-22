@@ -186,16 +186,31 @@ pub(crate) struct Prop {
     pub(crate) attr: bool,
     /// CSS でも単位のない長さを受けるか（SVG のプロパティ。CSS のプロパティは属性でだけ受ける。Chrome と同じ。ADR-74）
     pub(crate) unitless: bool,
+    /// `style` 属性の宣言でだけ、単位のない長さを受けるか（規則では受けない。Chrome と同じ。M5 の単位 S）
+    pub(crate) inline_unitless: bool,
     pub(crate) kind: Kind,
 }
 
+impl Prop {
+    /// 出どころが `origin`（`cascade::ORIGIN_ATTR` など）の宣言が、単位のない長さを受けるか。
+    pub(crate) fn unitless_in(&self, origin: u8) -> bool {
+        use crate::style::cascade::{ORIGIN_ATTR, ORIGIN_STYLE};
+        origin == ORIGIN_ATTR || self.unitless || (self.inline_unitless && origin == ORIGIN_STYLE)
+    }
+}
+
 const fn p(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
-    Prop { name, inherited, attr, unitless: false, kind }
+    Prop { name, inherited, attr, unitless: false, inline_unitless: false, kind }
+}
+
+/// `style` 属性の宣言でだけ、単位のない長さを受けるプロパティ。
+const fn pi(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
+    Prop { name, inherited, attr, unitless: false, inline_unitless: true, kind }
 }
 
 /// CSS でも単位のない長さを受けるプロパティ。
 const fn pu(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
-    Prop { name, inherited, attr, unitless: true, kind }
+    Prop { name, inherited, attr, unitless: true, inline_unitless: false, kind }
 }
 
 const LINECAP: &[&[u8]] = &[b"butt", b"round", b"square"];
@@ -469,7 +484,7 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"font-family", true, true, Kind::FontFamily),
     p(b"font-feature-settings", true, false, Kind::FontFeatures),
     p(b"font-kerning", true, false, Kind::Keywords(FONT_KERNING)),
-    p(b"font-size", true, true, Kind::FontSize),
+    pi(b"font-size", true, true, Kind::FontSize),
     // font-size-adjust と white-space は属性としては読まない（Chrome と同じ。ADR-223 (9)）
     p(b"font-size-adjust", true, false, Kind::FontSizeAdjust),
     p(b"font-stretch", true, true, Kind::FontStretch),
@@ -479,13 +494,13 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"font-weight", true, true, Kind::FontWeight),
     p(b"glyph-orientation-horizontal", true, true, Kind::Raw),
     p(b"glyph-orientation-vertical", true, true, Kind::Raw),
-    p(b"height", false, true, Kind::SizeAuto),
+    pi(b"height", false, true, Kind::SizeAuto),
     p(b"image-rendering", true, true, Kind::Keywords(IMAGE_RENDERING)),
     p(b"inline-size", false, false, Kind::CssBox(BoxRule::Logical)),
     // 属性としては読まない（Chrome と同じ。resvg の試験も style の中だけ。ADR-119）
     p(b"isolation", false, false, Kind::Keywords(ISOLATION)),
     p(b"kerning", true, true, Kind::Raw),
-    p(b"letter-spacing", true, true, Kind::Spacing),
+    pi(b"letter-spacing", true, true, Kind::Spacing),
     p(b"lighting-color", false, true, Kind::Color),
     p(b"line-height", true, false, Kind::LineHeight),
     p(b"margin", false, false, Kind::CssBox(BoxRule::Lengths { max: 4, auto: true, neg: true })),
@@ -564,8 +579,8 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"vector-effect", false, true, Kind::Keywords(VECTOR_EFFECT)),
     p(b"visibility", true, true, Kind::Keywords(VISIBILITY)),
     p(b"white-space", true, false, Kind::Byte(ByteRule::WhiteSpace)),
-    p(b"width", false, true, Kind::SizeAuto),
-    p(b"word-spacing", true, true, Kind::Spacing),
+    pi(b"width", false, true, Kind::SizeAuto),
+    pi(b"word-spacing", true, true, Kind::Spacing),
     p(b"writing-mode", true, true, Kind::Keywords(WRITING_MODE)),
     pu(b"x", false, true, Kind::Length),
     pu(b"y", false, true, Kind::Length),

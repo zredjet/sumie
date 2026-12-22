@@ -1147,7 +1147,7 @@ pub(crate) fn compute(
                 c.sw_is_pct = 0;
             }
             None => {
-                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = unitless_of(s);
                 let l = Values::new(bufs.of(s.src), s.value, budget).length(unitless)?.filter(|l| l.value >= 0.0);
                 match l {
                     Some(l) if l.unit == Unit::Percent => {
@@ -1234,6 +1234,11 @@ pub(crate) fn compute(
     Ok(c)
 }
 
+/// 単位のない長さを受ける宣言か（プレゼンテーション属性・SVG のプロパティ・`style` 属性の `font-size` など）。
+fn unitless_of(s: &Specified) -> bool {
+    prop(s.prop).is_some_and(|p| p.unitless_in(s.origin))
+}
+
 /// 文字の大きさの言葉の倍率（CSS Fonts 4 §2.5 の表。`medium` は既定の文字の大きさ）。
 const FONT_SIZE_SCALE: &[(&[u8], f64)] = &[
     (b"xx-small", 3.0 / 5.0),
@@ -1277,7 +1282,7 @@ fn font_size(
             .map(|&(_, k)| k * base.default_font)
             .filter(|x| x.is_finite()));
     }
-    let unitless = s.origin == ORIGIN_ATTR;
+    let unitless = unitless_of(s);
     let Some(l) = v.length(unitless)? else { return Ok(None) };
     // em・% などは親の文字の大きさと行の高さに対して
     let out = match l.unit {
@@ -1414,7 +1419,7 @@ fn line_style(
                 // 実線にする。展開した要素ごとに字句を読まない：単位 3 のレビュー）
                 c.line.dash = s.value;
                 c.line.dash_src = s.src;
-                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = unitless_of(s);
                 c.line.dash_unitless = u8::from(unitless);
             }
         }
@@ -1425,7 +1430,7 @@ fn line_style(
             Some(true) => pl.dash_offset,
             Some(false) => init.dash_offset,
             None => {
-                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = unitless_of(s);
                 Values::new(bufs.of(s.src), s.value, budget).length(unitless)?.unwrap_or(pl.dash_offset)
             }
         };
@@ -1619,7 +1624,7 @@ fn geometry(
                     }
                     continue;
                 }
-                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = unitless_of(s);
                 let Some(l) = v.length(unitless)? else { continue };
                 if !v.at_end()? {
                     continue;

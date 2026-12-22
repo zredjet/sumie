@@ -263,17 +263,17 @@ fn revert_layer_escapes_and_attributes() {
     assert_eq!(get(&out, "a", "fill"), None);
 }
 
-/// 大きさの決まらない文書では vw などは壊れた値（警告して属性の値に戻る）。CSS の width は単位のない数を受けない。
+/// 大きさの決まらない文書では vw などは壊れた値（警告して属性の値に戻る）。規則の width は単位のない数を受けない。
 #[test]
 fn viewport_units_and_unitless_css() {
-    let svg = format!(
-        "<svg {SVG}><rect id=\"r\" width=\"5\" style=\"width: 10vw\"/><rect id=\"s\" width=\"5\" style=\"width: 100\"/></svg>"
-    );
+    let svg =
+        format!("<svg {SVG}><rect id=\"r\" width=\"5\" style=\"width: 10vw\"/><rect id=\"s\" width=\"5\"/></svg>");
     let input = svg.as_bytes();
     let b0 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b0, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b0, Stage::Parse).unwrap();
-    let sb = SheetBuilder::new(&b0);
+    let mut sb = SheetBuilder::new(&b0);
+    sb.add(b"#s { width: 100 }", None, 0).unwrap();
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: None, font_size: 12.0 };
     let st = cascade(&doc, input, &sheet, &env, true, &b0).unwrap();
@@ -286,6 +286,25 @@ fn viewport_units_and_unitless_css() {
     assert_eq!(st.warnings.len(), 2);
     let out = run(&svg, "");
     assert_eq!(get(&out, "r", "width"), Some("10vw"));
+}
+
+/// `style` 属性の宣言だけは、`font-size`・`letter-spacing`・`word-spacing`・`width`・`height` の単位のない長さを受ける（規則と
+/// `font` のまとめ・`transform-origin` では受けない。Chrome と同じ。M5 の単位 S）。
+#[test]
+fn style_attribute_takes_unitless_lengths() {
+    let names = ["font-size", "letter-spacing", "word-spacing", "width", "height"];
+    for name in names {
+        let svg = format!("<svg {SVG}><rect id=\"r\" {name}=\"7\" style=\"{name}: 30\"/></svg>");
+        assert_eq!(get(&run(&svg, ""), "r", name), Some("30"), "{name}");
+        // 規則の 40 は壊れた値：style 属性が勝つ・なければ属性の値
+        assert_eq!(get(&run(&svg, &format!("rect {{ {name}: 40 !important }}")), "r", name), Some("30"), "{name}");
+        let svg = format!("<svg {SVG}><rect id=\"r\" {name}=\"7\"/></svg>");
+        assert_eq!(get(&run(&svg, &format!("rect {{ {name}: 40 }}")), "r", name), Some("7"), "{name}");
+    }
+    let svg = format!("<svg {SVG}><rect id=\"r\" style=\"width: -5; font: 30 Arial; transform-origin: 5 5\"/></svg>");
+    let out = run(&svg, "");
+    assert_eq!((get(&out, "r", "width"), get(&out, "r", "font-size")), (None, None));
+    assert_eq!(get(&out, "r", "transform-origin"), None);
 }
 
 /// use・symbol・入れ子の svg の width・height は CSS のプロパティにしない（外側の svg・rect は読む）。`font` の長い値は

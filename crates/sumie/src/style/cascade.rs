@@ -581,7 +581,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>)
         for k in r.decls.start..r.decls.end {
             budget.spend(cost::OP_STEP)?;
             let Some(d) = sheet.decls.as_slice().get(k as usize) else { continue };
-            let mut info = check_decl(text, d, viewport, budget)?;
+            let mut info = check_decl(text, d, ORIGIN_RULE, viewport, budget)?;
             if info.prop != u16::MAX && info.ok == 0 {
                 warns.push(Warn { pos: r.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
             }
@@ -724,8 +724,8 @@ pub(crate) fn decl_prop(text: &[u8], d: &Decl, budget: &Budget<'_>) -> Result<Op
     Ok(lookup_css(buf.get(..n).unwrap_or(&[])))
 }
 
-/// 宣言の名前と値を確かめる（知らない名前は prop が u16::MAX）。
-fn check_decl(text: &[u8], d: &Decl, viewport: bool, budget: &Budget<'_>) -> Result<DeclInfo, Error> {
+/// 出どころ `origin`（規則か `style` 属性）の宣言の名前と値を確かめる（知らない名前は prop が u16::MAX）。
+fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget<'_>) -> Result<DeclInfo, Error> {
     let Some(id) = decl_prop(text, d, budget)? else {
         return Ok(DeclInfo { prop: u16::MAX, wide: 0, ok: 0, font: NONE });
     };
@@ -733,7 +733,7 @@ fn check_decl(text: &[u8], d: &Decl, viewport: bool, budget: &Budget<'_>) -> Res
     let ok = match (w, prop(id)) {
         (Some(_), _) => true,
         (None, Some(p)) => {
-            let cx = Ctx { attr: false, unitless: p.unitless, viewport };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(origin), viewport };
             valid(p.kind, text, d.value, cx, budget)?
         }
         (None, None) => false,
@@ -1340,7 +1340,7 @@ impl Out<'_, '_> {
         })?;
         for (k, d) in list.as_slice().iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            let info = check_decl(buf, d, self.viewport, budget)?;
+            let info = check_decl(buf, d, ORIGIN_STYLE, self.viewport, budget)?;
             if info.prop == u16::MAX {
                 continue;
             }
