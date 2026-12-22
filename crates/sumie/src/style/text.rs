@@ -9,6 +9,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, Token, decode_string, ident_is};
 use crate::error::Error;
+use crate::mem::Plain;
 use crate::style::props::Kind;
 use crate::style::valid::{Check, Ctx};
 use crate::values::Values;
@@ -17,16 +18,22 @@ use crate::xml::lex::Span;
 /// 1 バイトに読む値の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ByteRule {
-    /// `font-variant-caps`・`-ligatures`・`-numeric`・`-east-asian`・`-position`（[`Variant`] の欄の番号）
+    /// `font-variant-caps`・`-ligatures`・`-numeric`・`-east-asian`・`-position`（[`VariantSet`] の欄の番号）
     Variant(u8),
     /// `auto`（1）か `none`（0）：`font-synthesis-*`・`font-optical-sizing`
     Switch,
-    /// `white-space` のまとめ（空白を残すなら [`WS_PRESERVE`]）
+    /// `white-space` のまとめ（[`WS_PRESERVE`] と [`WS_WRAP`] の組）
     WhiteSpace,
+    /// `text-wrap-mode`（折り返すなら [`WS_WRAP`]）
+    WrapMode,
+    /// `text-wrap` のまとめ（[`ByteRule::WrapMode`] の分だけを読む）
+    Wrap,
     /// `white-space-collapse`
     Collapse,
     /// `text-spacing-trim`（[`TRIM_NORMAL`] など）
     Trim,
+    /// `text-transform`（[`TRANSFORM_NONE`] など）
+    Transform,
     /// `text-decoration` のまとめ（線の種類だけを読む。[`LINE_UNDER`] など）
     Decoration,
     /// `text-decoration-line`
@@ -37,12 +44,21 @@ pub(crate) enum ByteRule {
 pub(crate) const WS_COLLAPSE: u8 = 0;
 /// 空白を残す（`pre`・`pre-wrap`・`break-spaces`・`preserve`）。
 pub(crate) const WS_PRESERVE: u8 = 1;
+/// 折り返す（`text-wrap-mode: wrap`）。SVG の文字は折り返さないが、空白を残すときは、空白だけの文字の節がないのと同じになる（Chrome と
+/// 同じ）。
+pub(crate) const WS_WRAP: u8 = 2;
 
 /// `text-spacing-trim`：指定がないのと同じ（`normal`・`space-first`）・詰めない（`space-all`）・文の頭の開きも詰める
 /// （`trim-start`）。
 pub(crate) const TRIM_NORMAL: u8 = 0;
 pub(crate) const TRIM_SPACE_ALL: u8 = 1;
 pub(crate) const TRIM_START: u8 = 2;
+
+/// `text-transform`。`math-auto` は 1 字だけの数式の変数を斜めの字に替える値で、SVG の文字では持たない（`none` と同じ。既知の差）。
+pub(crate) const TRANSFORM_NONE: u8 = 0;
+pub(crate) const TRANSFORM_UPPER: u8 = 1;
+pub(crate) const TRANSFORM_LOWER: u8 = 2;
+pub(crate) const TRANSFORM_CAPITALIZE: u8 = 3;
 
 /// 飾りの線の種類の位（`blink` は描かないので 0。綴りの誤りの印（`spelling-error`・`grammar-error`）も線を引く）。
 pub(crate) const LINE_UNDER: u8 = 1;
@@ -53,7 +69,7 @@ pub(crate) const LINE_ERROR: u8 = 8;
 /// `font-variant` の長い名前の値（どれも 0 が `normal`）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Variant {
+pub(crate) struct VariantSet {
     /// [`CAPS_SMALL`] など
     pub(crate) caps: u8,
     /// 2 ビットずつ：ふつう・任意・昔・文脈の合字（1 が当てる、2 が当てない）
@@ -68,7 +84,9 @@ pub(crate) struct Variant {
     pub(crate) position: u8,
 }
 
-impl Variant {
+impl Plain for VariantSet {}
+
+impl VariantSet {
     /// `font-variant: none`（合字を全部やめる）。
     pub(crate) const NO_LIGATURES: u8 = 0b1010_1010;
 
@@ -78,7 +96,7 @@ impl Variant {
     }
 }
 
-/// [`Variant::caps`] の値。
+/// [`VariantSet::caps`] の値。
 pub(crate) const CAPS_SMALL: u8 = 1;
 pub(crate) const CAPS_ALL_SMALL: u8 = 2;
 pub(crate) const CAPS_PETITE: u8 = 3;
@@ -86,7 +104,7 @@ pub(crate) const CAPS_ALL_PETITE: u8 = 4;
 pub(crate) const CAPS_UNICASE: u8 = 5;
 pub(crate) const CAPS_TITLING: u8 = 6;
 
-/// [`Variant::ligatures`] の組の位置（2 ビットの左への寄せ）と値。
+/// [`VariantSet::ligatures`] の組の位置（2 ビットの左への寄せ）と値。
 pub(crate) const LIG_COMMON: u8 = 0;
 pub(crate) const LIG_DISCRETIONARY: u8 = 2;
 pub(crate) const LIG_HISTORICAL: u8 = 4;
@@ -94,7 +112,7 @@ pub(crate) const LIG_CONTEXTUAL: u8 = 6;
 pub(crate) const LIG_ON: u8 = 1;
 pub(crate) const LIG_OFF: u8 = 2;
 
-/// [`Variant::numeric`] の位。
+/// [`VariantSet::numeric`] の位。
 pub(crate) const NUM_LINING: u8 = 1;
 pub(crate) const NUM_OLDSTYLE: u8 = 2;
 pub(crate) const NUM_PROPORTIONAL: u8 = 1 << 2;
@@ -104,13 +122,13 @@ pub(crate) const NUM_STACKED: u8 = 2 << 4;
 pub(crate) const NUM_ORDINAL: u8 = 1 << 6;
 pub(crate) const NUM_ZERO: u8 = 1 << 7;
 
-/// [`Variant::east_asian`] の位（漢字の形は 1〜6 の数）。
+/// [`VariantSet::east_asian`] の位（漢字の形は 1〜6 の数）。
 pub(crate) const EA_FORMS: u8 = 7;
 pub(crate) const EA_FULL: u8 = 1 << 3;
 pub(crate) const EA_PROPORTIONAL: u8 = 2 << 3;
 pub(crate) const EA_RUBY: u8 = 1 << 5;
 
-/// [`Variant::position`] の値。
+/// [`VariantSet::position`] の値。
 pub(crate) const POS_SUB: u8 = 1;
 pub(crate) const POS_SUPER: u8 = 2;
 
@@ -210,15 +228,15 @@ fn variant_words(v: &mut Values<'_, '_>, only: Option<u8>) -> Result<Option<[u8;
 }
 
 /// `font-variant` のまとめ：`normal`・`none`（合字を全部やめる）・長い名前の言葉の並び（順を問わない）。
-pub(crate) fn font_variant(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Variant>, Error> {
+pub(crate) fn font_variant(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<VariantSet>, Error> {
     let mut v = Values::new(s, range, budget_ref(budget));
     if v.eat_ident(b"normal")? {
-        return Ok(v.at_end()?.then_some(Variant::default()));
+        return Ok(v.at_end()?.then_some(VariantSet::default()));
     }
     if v.eat_ident(b"none")? {
-        return Ok(v.at_end()?.then_some(Variant { ligatures: Variant::NO_LIGATURES, ..Variant::default() }));
+        return Ok(v.at_end()?.then_some(VariantSet { ligatures: VariantSet::NO_LIGATURES, ..VariantSet::default() }));
     }
-    Ok(variant_words(&mut v, None)?.map(|[caps, ligatures, numeric, east_asian, position, _]| Variant {
+    Ok(variant_words(&mut v, None)?.map(|[caps, ligatures, numeric, east_asian, position, _]| VariantSet {
         caps,
         ligatures,
         numeric,
@@ -271,13 +289,15 @@ pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budg
             }
             // `none` は合字の名前だけが受ける
             if set == 1 && v.eat_ident(b"none")? {
-                return Ok(v.at_end()?.then_some(Variant::NO_LIGATURES));
+                return Ok(v.at_end()?.then_some(VariantSet::NO_LIGATURES));
             }
             Ok(variant_words(&mut v, Some(set))?.and_then(|o| o.get(usize::from(set)).copied()))
         }
         ByteRule::Switch => one(&mut v, &[(b"auto", 1), (b"none", 0)]),
         ByteRule::Collapse => one(&mut v, COLLAPSE_WORDS),
         ByteRule::WhiteSpace => white_space(&mut v),
+        ByteRule::WrapMode => one(&mut v, WRAP_WORDS),
+        ByteRule::Wrap => text_wrap(&mut v),
         ByteRule::Trim => one(
             &mut v,
             &[
@@ -285,6 +305,16 @@ pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budg
                 (b"space-first", TRIM_NORMAL),
                 (b"space-all", TRIM_SPACE_ALL),
                 (b"trim-start", TRIM_START),
+            ],
+        ),
+        ByteRule::Transform => one(
+            &mut v,
+            &[
+                (b"none", TRANSFORM_NONE),
+                (b"uppercase", TRANSFORM_UPPER),
+                (b"lowercase", TRANSFORM_LOWER),
+                (b"capitalize", TRANSFORM_CAPITALIZE),
+                (b"math-auto", TRANSFORM_NONE),
             ],
         ),
         ByteRule::DecorationLine => {
@@ -303,12 +333,42 @@ const COLLAPSE_WORDS: &[(&[u8], u8)] = &[
     (b"break-spaces", WS_PRESERVE),
 ];
 
-/// `white-space`：昔の 1 つの言葉か、`white-space-collapse` の言葉と `wrap`・`nowrap` を順を問わずに 1 つずつ（折り返しは
-/// SVG の文字に効かない）。
+/// `text-wrap-mode` の言葉。
+const WRAP_WORDS: &[(&[u8], u8)] = &[(b"wrap", WS_WRAP), (b"nowrap", 0)];
+
+/// `text-wrap`：`text-wrap-mode` の言葉と `text-wrap-style` の言葉を、順を問わずに 1 つずつ（書いていない折り返しは `wrap`）。
+fn text_wrap(v: &mut Values<'_, '_>) -> Result<Option<u8>, Error> {
+    const STYLES: &[&[u8]] = &[b"auto", b"balance", b"pretty", b"stable"];
+    let (mut mode, mut style) = (None, false);
+    // 2 つを超える言葉は、どちらかが 2 度目になる
+    loop {
+        let t = v.next()?;
+        let is = |x: &[u8]| t.kind == Tk::Ident && ident_is(v.s, t.inner, t.escaped, x);
+        if let Some(&(_, b)) = WRAP_WORDS.iter().find(|(x, _)| is(x)) {
+            if mode.is_some() {
+                return Ok(None);
+            }
+            mode = Some(b);
+        } else if !style && STYLES.iter().any(|x| is(x)) {
+            style = true;
+        } else {
+            return Ok(None);
+        }
+        if v.at_end()? {
+            return Ok(Some(mode.unwrap_or(WS_WRAP)));
+        }
+    }
+}
+
+/// `white-space`：昔の 1 つの言葉か、`white-space-collapse` の言葉と `text-wrap-mode` の言葉を順を問わずに 1 つずつ。
 fn white_space(v: &mut Values<'_, '_>) -> Result<Option<u8>, Error> {
-    const SINGLE: &[(&[u8], u8)] =
-        &[(b"normal", WS_COLLAPSE), (b"pre", WS_PRESERVE), (b"pre-wrap", WS_PRESERVE), (b"pre-line", WS_COLLAPSE)];
-    let (mut collapse, mut wrap) = (None, false);
+    const SINGLE: &[(&[u8], u8)] = &[
+        (b"normal", WS_COLLAPSE | WS_WRAP),
+        (b"pre", WS_PRESERVE),
+        (b"pre-wrap", WS_PRESERVE | WS_WRAP),
+        (b"pre-line", WS_COLLAPSE | WS_WRAP),
+    ];
+    let (mut collapse, mut wrap) = (None, None);
     let mut n = 0u32;
     while !v.at_end()? {
         v.budget().spend(cost::OP_STEP)?;
@@ -324,17 +384,17 @@ fn white_space(v: &mut Values<'_, '_>) -> Result<Option<u8>, Error> {
                 return Ok(None);
             }
             collapse = Some(b);
-        } else if is(b"wrap") || is(b"nowrap") {
-            if wrap {
+        } else if let Some(&(_, b)) = WRAP_WORDS.iter().find(|(x, _)| is(x)) {
+            if wrap.is_some() {
                 return Ok(None);
             }
-            wrap = true;
+            wrap = Some(b);
         } else {
             return Ok(None);
         }
         n = n.saturating_add(1);
     }
-    Ok((n > 0).then_some(collapse.unwrap_or(WS_COLLAPSE)))
+    Ok((n > 0).then_some(collapse.unwrap_or(WS_COLLAPSE) | wrap.unwrap_or(WS_WRAP)))
 }
 
 /// 飾りの線の種類（`none`・`spelling-error`・`grammar-error`、または `underline`・`overline`・`line-through`・`blink` を

@@ -1,0 +1,649 @@
+//! 文字の計算した値（FR-TX-03・04・07・09。ADR-223・ADR-225・ADR-227）。
+//!
+//! 文字だけに効く値は [`Computed`] に欄を足さず、この型に分けて持つ：[`Computed`] はたどりが深さごとに積むので、欄を足すと文字のない
+//! 文書まで手間と確保が増える。文字のたどり（`doc::textflow`）だけが、`text` に着いたときに祖先の分から求める。
+//!
+//! - 長さの決まらない値（書体の並び・feature・軸）は、宣言の場所（[`TextDecl`]）のまま持つ。読むのは組版の前（`style::text` の口）
+//! - 字の間・語の間の % は割合のまま受け継ぎ、使う要素の文字の大きさで解く（[`TextValues::letter_spacing`]。B10。Chrome と同じ）
+//! - 言語は、いちばん近い `xml:lang` か `lang` を書いた要素の番号（同じ要素に両方あれば `xml:lang`。空なら言語なし）
+//! - 空白の扱いだけは要素の種類（[`Role`]）で決まりが違う：`text` は親から受け継がず、`xml:space` か `collapse` に戻る（Chrome の既定の
+//!   規則。CSS の `white-space` が勝つ）。`xml:space` が効くのは `text` と `tspan` だけ
+
+use crate::budget::Budget;
+use crate::cost;
+use crate::css::lex::{Kind as Tk, ident_is};
+use crate::error::Error;
+use crate::mem::Plain;
+use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
+use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, unitless_of};
+use crate::style::props::{FONT_STRETCH, PROPS, PropertyId, TEXT_PROPS, lookup, prop};
+use crate::style::text::{self, TRANSFORM_NONE, TRIM_NORMAL, VariantSet, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
+use crate::values::{Unit, Values};
+use crate::xml::lex::Span;
+use crate::xml::{NONE, NS_NONE, NS_XML, Node, XmlDoc};
+
+/// 宣言の場所（置き場 `src` の中の範囲）。`set` が 0 なら初期の値。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct TextDecl {
+    pub(crate) span: Span,
+    pub(crate) src: u8,
+    pub(crate) set: u8,
+    pub(crate) pad: [u8; 2],
+}
+
+impl Plain for TextDecl {}
+
+/// 傾きの種類（`font-style`。角度は [`TextValues::angle`]）。
+pub(crate) const SLANT_NORMAL: u8 = 0;
+pub(crate) const SLANT_ITALIC: u8 = 1;
+pub(crate) const SLANT_OBLIQUE: u8 = 2;
+/// `oblique` だけを書いたときの角度（CSS Fonts 4 §2.4）。
+const OBLIQUE_ANGLE: f64 = 14.0;
+
+/// `font-kerning`（`auto` と `normal` は別の値：境で組版の区切りが切れる。Chrome と同じ）。
+pub(crate) const KERN_AUTO: u8 = 0;
+pub(crate) const KERN_NORMAL: u8 = 1;
+pub(crate) const KERN_NONE: u8 = 2;
+
+/// `text-anchor`。
+pub(crate) const ANCHOR_START: u8 = 0;
+pub(crate) const ANCHOR_MIDDLE: u8 = 1;
+pub(crate) const ANCHOR_END: u8 = 2;
+
+/// 基準線の動く印（[`TextValues::baseline`]）：`dominant-baseline`（受け継ぐ）・`alignment-baseline`・`baseline-shift`（要素の中の字の
+/// 全部に効く）。
+pub(crate) const BASE_DOMINANT: u8 = 1;
+pub(crate) const BASE_ALIGNMENT: u8 = 2;
+pub(crate) const BASE_SHIFT: u8 = 4;
+
+/// 文字の計算した値。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextValues {
+    /// `font-family`（`style::text::families`）
+    pub(crate) family: TextDecl,
+    /// `font-feature-settings`（`style::text::features`）・`font-variation-settings`（`style::text::variations`）
+    pub(crate) features: TextDecl,
+    pub(crate) variations: TextDecl,
+    /// 文字の大きさ（[`Computed::font_size`] と同じ。0 なら字を描かない）
+    pub(crate) size: f64,
+    /// 太さ（1〜1000）・幅（%）・`oblique` の角度（度。ほかは 0）
+    pub(crate) weight: f64,
+    pub(crate) stretch: f64,
+    pub(crate) angle: f64,
+    /// `font-size-adjust` の数（`from-font` なら 0）
+    pub(crate) adjust: f64,
+    /// 字の間・語の間（% なら文字の大きさに対する %。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
+    letter: f64,
+    word: f64,
+    /// `font-size-adjust: from-font` を書いた要素（値を持つ並びの中の番号。書いた要素の書体で数に直してから受け継ぐ）
+    pub(crate) adjust_owner: u32,
+    /// 言語を書いた要素（節の番号。なければ NONE）と、`xml:lang` か
+    pub(crate) lang_node: u32,
+    pub(crate) lang_xml: u8,
+    letter_pct: u8,
+    word_pct: u8,
+    /// [`SLANT_NORMAL`] など
+    pub(crate) slant: u8,
+    /// `font-size-adjust` の計量（`style::text::ADJUST_NONE` など）と、`from-font` か
+    pub(crate) adjust_metric: u8,
+    pub(crate) adjust_from: u8,
+    /// `font-variant-*`
+    pub(crate) variant: VariantSet,
+    /// `font-synthesis-*` で合成してよいか（太さ・傾き・小型の大文字）
+    pub(crate) synth: [u8; 3],
+    /// `font-optical-sizing: auto` か
+    pub(crate) optical: u8,
+    /// [`KERN_AUTO`] など
+    pub(crate) kerning: u8,
+    /// `style::text::TRIM_NORMAL` など
+    pub(crate) trim: u8,
+    /// `text-rendering`（0 `auto`・1 `optimizeSpeed`・2 `optimizeLegibility`・3 `geometricPrecision`）
+    pub(crate) rendering: u8,
+    /// [`ANCHOR_START`] など
+    pub(crate) anchor: u8,
+    /// `direction: rtl` か
+    pub(crate) rtl: u8,
+    /// `unicode-bidi`（0 `normal`・1 `embed`・2 `isolate`・3 `bidi-override`・4 `isolate-override`・5 `plaintext`。受け継がない）
+    pub(crate) bidi: u8,
+    /// 空白を残すか（[`WS_PRESERVE`]）と、折り返す値か（[`WS_WRAP`]）
+    pub(crate) space: u8,
+    pub(crate) wrap: u8,
+    /// `style::text::TRANSFORM_NONE` など
+    pub(crate) transform: u8,
+    /// 自分と祖先の飾りの線（`style::text::LINE_UNDER` など。中の `none` では消えない）
+    pub(crate) lines: u8,
+    /// 基準線の動く印（[`BASE_DOMINANT`] など）と、受け継がない 2 つの自分の値
+    pub(crate) baseline: u8,
+    base_own: u8,
+    /// 縦書きか（[`Computed::vertical`] と同じ）
+    pub(crate) vertical: u8,
+    pad: [u8; 1],
+}
+
+impl Plain for TextValues {}
+
+impl TextValues {
+    /// 初期の値（根の要素の親）。
+    pub(crate) fn initial(size: f64) -> TextValues {
+        TextValues {
+            family: TextDecl::default(),
+            features: TextDecl::default(),
+            variations: TextDecl::default(),
+            size,
+            weight: 400.0,
+            stretch: 100.0,
+            angle: 0.0,
+            adjust: 0.0,
+            letter: 0.0,
+            word: 0.0,
+            adjust_owner: NONE,
+            lang_node: NONE,
+            lang_xml: 0,
+            letter_pct: 0,
+            word_pct: 0,
+            slant: SLANT_NORMAL,
+            adjust_metric: text::ADJUST_NONE,
+            adjust_from: 0,
+            variant: VariantSet::default(),
+            synth: [1; 3],
+            optical: 1,
+            kerning: KERN_AUTO,
+            trim: TRIM_NORMAL,
+            rendering: 0,
+            anchor: ANCHOR_START,
+            rtl: 0,
+            bidi: 0,
+            space: WS_COLLAPSE,
+            wrap: WS_WRAP,
+            transform: TRANSFORM_NONE,
+            lines: 0,
+            baseline: 0,
+            base_own: 0,
+            vertical: 0,
+            pad: [0; 1],
+        }
+    }
+
+    /// 字の間（ユーザー単位）。
+    pub(crate) fn letter_spacing(&self) -> f64 {
+        self.spacing(self.letter, self.letter_pct)
+    }
+
+    /// 語の間（ユーザー単位）。
+    pub(crate) fn word_spacing(&self) -> f64 {
+        self.spacing(self.word, self.word_pct)
+    }
+
+    fn spacing(&self, v: f64, pct: u8) -> f64 {
+        let v = if pct != 0 { v * self.size / 100.0 } else { v };
+        if v.is_finite() { v } else { 0.0 }
+    }
+
+    /// 箱のない要素（`display: contents`）：自分の `alignment-baseline`・`baseline-shift` は効かず、親 `parent` までの分だけが残る。
+    pub(crate) fn unshift(&mut self, parent: &TextValues) {
+        self.baseline = (self.baseline & BASE_DOMINANT) | (parent.baseline & (BASE_ALIGNMENT | BASE_SHIFT));
+    }
+
+    /// 言語の札（書いていないか空なら空）。
+    pub(crate) fn lang<'a>(&self, doc: &'a XmlDoc, input: &'a [u8], budget: &Budget<'_>) -> Result<&'a [u8], Error> {
+        let Some(n) = doc.node(self.lang_node) else { return Ok(b"") };
+        let ns = if self.lang_xml != 0 { NS_XML } else { NS_NONE };
+        Ok(doc.attr(input, n, ns, b"lang", budget)?.unwrap_or(b""))
+    }
+}
+
+/// 要素の種類（空白の扱いと、受け継がない基準線の値の効き方が違う）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// `text` の外（祖先）
+    Outer,
+    /// `text`
+    Text,
+    /// `tspan`（`display: contents` も）
+    Span,
+    /// 文字の中の `a`
+    Link,
+}
+
+/// 値の欄（[`TextIds`] の表の中身。0 は文字の値でない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Slot {
+    None,
+    Family,
+    Features,
+    Variations,
+    Weight,
+    Stretch,
+    Style,
+    Adjust,
+    Letter,
+    Word,
+    Caps,
+    Ligatures,
+    Numeric,
+    EastAsian,
+    Position,
+    SynthWeight,
+    SynthStyle,
+    SynthCaps,
+    Optical,
+    Kerning,
+    Trim,
+    Rendering,
+    Anchor,
+    Direction,
+    Bidi,
+    Space,
+    Wrap,
+    Transform,
+    Lines,
+    Dominant,
+    Alignment,
+    Shift,
+}
+
+const SLOTS: [(&[u8], Slot); 31] = [
+    (b"font-family", Slot::Family),
+    (b"font-feature-settings", Slot::Features),
+    (b"font-variation-settings", Slot::Variations),
+    (b"font-weight", Slot::Weight),
+    (b"font-stretch", Slot::Stretch),
+    (b"font-style", Slot::Style),
+    (b"font-size-adjust", Slot::Adjust),
+    (b"letter-spacing", Slot::Letter),
+    (b"word-spacing", Slot::Word),
+    (b"font-variant-caps", Slot::Caps),
+    (b"font-variant-ligatures", Slot::Ligatures),
+    (b"font-variant-numeric", Slot::Numeric),
+    (b"font-variant-east-asian", Slot::EastAsian),
+    (b"font-variant-position", Slot::Position),
+    (b"font-synthesis-weight", Slot::SynthWeight),
+    (b"font-synthesis-style", Slot::SynthStyle),
+    (b"font-synthesis-small-caps", Slot::SynthCaps),
+    (b"font-optical-sizing", Slot::Optical),
+    (b"font-kerning", Slot::Kerning),
+    (b"text-spacing-trim", Slot::Trim),
+    (b"text-rendering", Slot::Rendering),
+    (b"text-anchor", Slot::Anchor),
+    (b"direction", Slot::Direction),
+    (b"unicode-bidi", Slot::Bidi),
+    (b"white-space-collapse", Slot::Space),
+    (b"text-wrap-mode", Slot::Wrap),
+    (b"text-transform", Slot::Transform),
+    (b"text-decoration-line", Slot::Lines),
+    (b"dominant-baseline", Slot::Dominant),
+    (b"alignment-baseline", Slot::Alignment),
+    (b"baseline-shift", Slot::Shift),
+];
+
+/// プロパティの番号から値の欄への表（1 度だけ引いて作る）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextIds {
+    slots: [Slot; PROPS.len().saturating_add(TEXT_PROPS.len())],
+}
+
+impl TextIds {
+    pub(crate) fn new() -> TextIds {
+        let mut slots = [Slot::None; PROPS.len().saturating_add(TEXT_PROPS.len())];
+        for (name, slot) in SLOTS {
+            if let Some(x) = lookup(name, false).and_then(|id| slots.get_mut(usize::from(id))) {
+                *x = slot;
+            }
+        }
+        TextIds { slots }
+    }
+
+    fn slot(&self, id: PropertyId) -> Slot {
+        self.slots.get(usize::from(id)).copied().unwrap_or(Slot::None)
+    }
+}
+
+/// 計算に要る、要素の外のもの。
+#[derive(Clone, Copy)]
+pub(crate) struct TextCx<'a> {
+    pub(crate) doc: &'a XmlDoc,
+    pub(crate) bufs: Bufs<'a>,
+    pub(crate) ids: &'a TextIds,
+    pub(crate) base: Base,
+}
+
+/// 要素の文字の計算した値を求める。`parent` は親の値、`specs` は要素の指定の値、`c` は要素の計算した値（文字の大きさ・行の高さ・
+/// 書字の向き）、`own` はこの要素の値を置く番号（[`TextValues::adjust_owner`]）。
+#[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
+pub(crate) fn text_values(
+    cx: &TextCx<'_>,
+    parent: &TextValues,
+    specs: &[Specified],
+    n: &Node,
+    node: u32,
+    role: Role,
+    c: &Computed,
+    own: u32,
+    budget: &Budget<'_>,
+) -> Result<TextValues, Error> {
+    let budget = budget_ref(budget);
+    budget.spend(cost::TEXT_VALUES)?;
+    let input = cx.bufs.input;
+    let init = TextValues::initial(cx.base.default_font);
+    // 受け継がないものは初期の値から
+    let mut v = TextValues { size: c.font_size, vertical: c.vertical, bidi: 0, base_own: 0, ..*parent };
+    let (mut space, mut wrap) = (None, None);
+    for s in specs {
+        budget.spend(cost::OP_STEP)?;
+        let slot = cx.ids.slot(s.prop);
+        if slot == Slot::None {
+            continue;
+        }
+        if slot == Slot::Space {
+            space = Some(*s);
+            continue;
+        }
+        if slot == Slot::Wrap {
+            wrap = Some(*s);
+            continue;
+        }
+        let inherited = prop(s.prop).is_some_and(|p| p.inherited);
+        // 全体の言葉は、値を写す相手（親か初期の値）
+        let from = match s.wide {
+            WIDE_INHERIT => Some(parent),
+            WIDE_UNSET | WIDE_REVERT if inherited => Some(parent),
+            WIDE_INITIAL | WIDE_UNSET | WIDE_REVERT => Some(&init),
+            WIDE_NONE => None,
+            _ => continue,
+        };
+        match from {
+            Some(from) => copy_slot(&mut v, slot, from),
+            None => read_slot(&mut v, slot, s, cx, parent, c, own, budget)?,
+        }
+    }
+    v.lines |= parent.lines;
+    // `alignment-baseline` と `baseline-shift` は `text` とその中の要素だけに効き、中の字の全部を動かす
+    let dominant = v.baseline & BASE_DOMINANT;
+    v.baseline = match role {
+        Role::Outer => dominant,
+        Role::Text => dominant | v.base_own,
+        Role::Span | Role::Link => dominant | v.base_own | (parent.baseline & (BASE_ALIGNMENT | BASE_SHIFT)),
+    };
+    // 言語
+    for (ns, xml) in [(NS_XML, 1), (NS_NONE, 0)] {
+        if cx.doc.find_attr(input, n, ns, b"lang", budget)?.is_some() {
+            v.lang_node = node;
+            v.lang_xml = xml;
+            break;
+        }
+    }
+    (v.space, v.wrap) = ws_pair(cx, parent, space, wrap, n, role, budget)?;
+    Ok(v)
+}
+
+/// 空白を残すか（`white-space-collapse`）と、折り返す値か（`text-wrap-mode`）。
+fn ws_pair(
+    cx: &TextCx<'_>,
+    parent: &TextValues,
+    space: Option<Specified>,
+    wrap: Option<Specified>,
+    n: &Node,
+    role: Role,
+    budget: &Budget<'_>,
+) -> Result<(u8, u8), Error> {
+    // 宣言の値（`text` には受け継ぎより強い既定の規則（`collapse nowrap`）がある）
+    let declared = |s: Specified, initial: u8, ruled: u8, parent: u8| match s.wide {
+        WIDE_NONE => s.pad[0],
+        WIDE_INITIAL => initial,
+        WIDE_REVERT if role == Role::Text => ruled,
+        _ => parent,
+    };
+    let attr = match role {
+        Role::Text | Role::Span => cx.doc.attr(cx.bufs.input, n, NS_XML, b"space", budget)?,
+        Role::Outer | Role::Link => None,
+    };
+    let unset = match (attr, role) {
+        (Some(b"preserve"), _) => (WS_PRESERVE, 0),
+        (Some(_), _) | (None, Role::Text) => (WS_COLLAPSE, 0),
+        (None, _) => (parent.space, parent.wrap),
+    };
+    Ok((
+        space.map_or(unset.0, |s| declared(s, WS_COLLAPSE, WS_COLLAPSE, parent.space)),
+        wrap.map_or(unset.1, |s| declared(s, WS_WRAP, 0, parent.wrap)),
+    ))
+}
+
+/// 欄の値を `from` から写す。
+fn copy_slot(v: &mut TextValues, slot: Slot, from: &TextValues) {
+    match slot {
+        Slot::None | Slot::Space | Slot::Wrap => {}
+        Slot::Family => v.family = from.family,
+        Slot::Features => v.features = from.features,
+        Slot::Variations => v.variations = from.variations,
+        Slot::Weight => v.weight = from.weight,
+        Slot::Stretch => v.stretch = from.stretch,
+        Slot::Style => {
+            v.slant = from.slant;
+            v.angle = from.angle;
+        }
+        Slot::Adjust => {
+            v.adjust = from.adjust;
+            v.adjust_metric = from.adjust_metric;
+            v.adjust_from = from.adjust_from;
+            v.adjust_owner = from.adjust_owner;
+        }
+        Slot::Letter => {
+            v.letter = from.letter;
+            v.letter_pct = from.letter_pct;
+        }
+        Slot::Word => {
+            v.word = from.word;
+            v.word_pct = from.word_pct;
+        }
+        Slot::Caps => v.variant.caps = from.variant.caps,
+        Slot::Ligatures => v.variant.ligatures = from.variant.ligatures,
+        Slot::Numeric => v.variant.numeric = from.variant.numeric,
+        Slot::EastAsian => v.variant.east_asian = from.variant.east_asian,
+        Slot::Position => v.variant.position = from.variant.position,
+        Slot::SynthWeight => v.synth[0] = from.synth[0],
+        Slot::SynthStyle => v.synth[1] = from.synth[1],
+        Slot::SynthCaps => v.synth[2] = from.synth[2],
+        Slot::Optical => v.optical = from.optical,
+        Slot::Kerning => v.kerning = from.kerning,
+        Slot::Trim => v.trim = from.trim,
+        Slot::Rendering => v.rendering = from.rendering,
+        Slot::Anchor => v.anchor = from.anchor,
+        Slot::Direction => v.rtl = from.rtl,
+        Slot::Bidi => v.bidi = from.bidi,
+        Slot::Transform => v.transform = from.transform,
+        // 親の線は要素の値に依らず足す
+        Slot::Lines => {}
+        Slot::Dominant => v.baseline = (v.baseline & !BASE_DOMINANT) | (from.baseline & BASE_DOMINANT),
+        Slot::Alignment => v.base_own = (v.base_own & !BASE_ALIGNMENT) | (from.base_own & BASE_ALIGNMENT),
+        Slot::Shift => v.base_own = (v.base_own & !BASE_SHIFT) | (from.base_own & BASE_SHIFT),
+    }
+}
+
+/// 欄の値を宣言から読む（形はカスケードが確かめてある。読めなければ親か初期の値のまま）。
+#[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
+fn read_slot(
+    v: &mut TextValues,
+    slot: Slot,
+    s: &Specified,
+    cx: &TextCx<'_>,
+    parent: &TextValues,
+    c: &Computed,
+    own: u32,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let buf = cx.bufs.of(s.src);
+    let decl = TextDecl { span: s.value, src: s.src, set: 1, pad: [0; 2] };
+    let byte = s.pad[0];
+    let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+    match slot {
+        Slot::None | Slot::Space | Slot::Wrap => {}
+        Slot::Family => v.family = decl,
+        Slot::Features => v.features = decl,
+        Slot::Variations => v.variations = decl,
+        Slot::Weight => v.weight = weight(buf, s.value, parent.weight, budget)?,
+        Slot::Stretch => v.stretch = stretch(buf, s.value, budget)?.unwrap_or(parent.stretch),
+        Slot::Style => (v.slant, v.angle) = slant(buf, s.value, budget)?,
+        Slot::Adjust => {
+            if let Some(a) = text::size_adjust(buf, s.value, budget)? {
+                v.adjust_metric = a.metric;
+                v.adjust = a.value.unwrap_or(0.0);
+                v.adjust_from = u8::from(a.metric != text::ADJUST_NONE && a.value.is_none());
+                v.adjust_owner = if v.adjust_from != 0 { own } else { NONE };
+            }
+        }
+        Slot::Letter => {
+            if let Some((x, pct)) = spacing(s, buf, c, &cx.base, budget)? {
+                (v.letter, v.letter_pct) = (x, pct);
+            }
+        }
+        Slot::Word => {
+            if let Some((x, pct)) = spacing(s, buf, c, &cx.base, budget)? {
+                (v.word, v.word_pct) = (x, pct);
+            }
+        }
+        Slot::Caps => v.variant.caps = byte,
+        Slot::Ligatures => v.variant.ligatures = byte,
+        Slot::Numeric => v.variant.numeric = byte,
+        Slot::EastAsian => v.variant.east_asian = byte,
+        Slot::Position => v.variant.position = byte,
+        Slot::SynthWeight => v.synth[0] = byte,
+        Slot::SynthStyle => v.synth[1] = byte,
+        Slot::SynthCaps => v.synth[2] = byte,
+        Slot::Optical => v.optical = byte,
+        Slot::Trim => v.trim = byte,
+        Slot::Transform => v.transform = byte,
+        Slot::Lines => v.lines = byte,
+        Slot::Kerning => v.kerning = word_of(buf, s.value, &[b"auto", b"normal", b"none"], budget)?,
+        Slot::Rendering => {
+            const WORDS: &[&[u8]] = &[b"auto", b"optimizespeed", b"optimizelegibility", b"geometricprecision"];
+            v.rendering = word_of(buf, s.value, WORDS, budget)?;
+        }
+        Slot::Anchor => v.anchor = word_of(buf, s.value, &[b"start", b"middle", b"end"], budget)?,
+        Slot::Direction => v.rtl = word_of(buf, s.value, &[b"ltr", b"rtl"], budget)?,
+        Slot::Bidi => {
+            const WORDS: &[&[u8]] =
+                &[b"normal", b"embed", b"isolate", b"bidi-override", b"isolate-override", b"plaintext"];
+            let mut x = Values::new(buf, s.value, budget);
+            v.bidi = if x.eat_ident(b"-webkit-isolate")? {
+                2
+            } else if x.eat_ident(b"-webkit-isolate-override")? {
+                4
+            } else if x.eat_ident(b"-webkit-plaintext")? {
+                5
+            } else {
+                word_of(buf, s.value, WORDS, budget)?
+            };
+        }
+        Slot::Dominant => {
+            const STILL: &[&[u8]] = &[b"auto", b"alphabetic", b"use-script", b"no-change", b"reset-size"];
+            let moved = !is_word(buf, s.value, STILL, budget)?;
+            v.baseline = (v.baseline & !BASE_DOMINANT) | flag(moved, BASE_DOMINANT);
+        }
+        Slot::Alignment => {
+            let moved = !is_word(buf, s.value, &[b"auto", b"baseline", b"alphabetic"], budget)?;
+            v.base_own = (v.base_own & !BASE_ALIGNMENT) | flag(moved, BASE_ALIGNMENT);
+        }
+        Slot::Shift => {
+            let mut x = Values::new(buf, s.value, budget);
+            let still = x.eat_ident(b"baseline")? || x.length(true)?.is_some_and(|l| l.value == 0.0);
+            v.base_own = (v.base_own & !BASE_SHIFT) | flag(!still, BASE_SHIFT);
+        }
+    }
+    Ok(())
+}
+
+/// 言葉の表 `words` の中の番号（なければ 0：初期の値）。
+fn word_of(buf: &[u8], value: Span, words: &[&[u8]], budget: &Budget<'_>) -> Result<u8, Error> {
+    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+    let at = words.iter().position(|w| t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, w));
+    Ok(at.and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
+}
+
+/// 値が `words` のどれかの言葉か。
+fn is_word(buf: &[u8], value: Span, words: &[&[u8]], budget: &Budget<'_>) -> Result<bool, Error> {
+    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+    Ok(t.kind == Tk::Ident && words.iter().any(|w| ident_is(buf, t.inner, t.escaped, w)))
+}
+
+/// `font-weight`（`bolder`・`lighter` は CSS Fonts 4 §2.2.1 の表）。
+fn weight(buf: &[u8], value: Span, parent: f64, budget: &Budget<'_>) -> Result<f64, Error> {
+    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+    let is = |w: &[u8]| t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, w);
+    Ok(if t.kind == Tk::Number && (1.0..=1000.0).contains(&t.value) {
+        t.value
+    } else if is(b"normal") {
+        400.0
+    } else if is(b"bold") {
+        700.0
+    } else if is(b"bolder") {
+        match parent {
+            p if p < 350.0 => 400.0,
+            p if p < 550.0 => 700.0,
+            p if p < 900.0 => 900.0,
+            p => p,
+        }
+    } else if is(b"lighter") {
+        match parent {
+            p if p < 100.0 => p,
+            p if p < 550.0 => 100.0,
+            p if p < 750.0 => 400.0,
+            _ => 700.0,
+        }
+    } else {
+        parent
+    })
+}
+
+/// `font-stretch`（CSS Fonts 4 §2.3 の表。[`FONT_STRETCH`] の言葉の順）。
+fn stretch(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
+    const WIDTHS: [f64; 9] = [100.0, 50.0, 62.5, 75.0, 87.5, 112.5, 125.0, 150.0, 200.0];
+    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+    Ok(match t.kind {
+        Tk::Percentage => Some(t.value),
+        Tk::Ident => {
+            let at = FONT_STRETCH.iter().position(|w| ident_is(buf, t.inner, t.escaped, w));
+            at.and_then(|i| WIDTHS.get(i).copied())
+        }
+        _ => None,
+    })
+}
+
+/// `font-style`：種類と角度（`oblique 0deg` は `normal` と同じ。Chrome と同じ）。
+fn slant(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<(u8, f64), Error> {
+    let mut v = Values::new(buf, value, budget_ref(budget));
+    if v.eat_ident(b"italic")? {
+        return Ok((SLANT_ITALIC, 0.0));
+    }
+    if !v.eat_ident(b"oblique")? {
+        return Ok((SLANT_NORMAL, 0.0));
+    }
+    let angle = if v.at_end()? { OBLIQUE_ANGLE } else { v.angle(false)?.unwrap_or(OBLIQUE_ANGLE) };
+    Ok(if angle == 0.0 { (SLANT_NORMAL, 0.0) } else { (SLANT_OBLIQUE, angle) })
+}
+
+/// `letter-spacing`・`word-spacing`：値と % か（解けなければ None：親の値のまま）。
+fn spacing(
+    s: &Specified,
+    buf: &[u8],
+    c: &Computed,
+    base: &Base,
+    budget: &Budget<'_>,
+) -> Result<Option<(f64, u8)>, Error> {
+    let mut v = Values::new(buf, s.value, budget_ref(budget));
+    if v.eat_ident(b"normal")? {
+        return Ok(Some((0.0, 0)));
+    }
+    let Some(l) = v.length(unitless_of(s))? else { return Ok(None) };
+    Ok(match l.unit {
+        Unit::Percent => Some((l.value, 1)),
+        _ => resolve(l, c.font_size, c.line_height, base, Axis::Diag).map(|x| (x, 0)),
+    })
+}
+
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
+}

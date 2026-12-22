@@ -45,6 +45,7 @@ mod probe_m5;
 mod probe_m5_cases;
 mod shape_diff;
 mod sizes;
+mod text_flow;
 mod values;
 mod wellformed;
 
@@ -89,6 +90,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   wellformed [--root corpus] [--kura-fuzz <dir>] [--mutate N]            XML の整形式の厳しさを roxmltree と照らす
   sizes [--root corpus] [--out local/sizes] [--fonts none]                受ける・断ると大きさを resvg と照らす（FR-OUT-02・NFR-10）
   latency [--scale N] [--filter …]                                       敵対的な入力で、ns／単位と中止を読む間の最大を測る
+  textflow <in.svg>                                                      描く木の text ごとの字・位置の並び・文字の値（dom と照らす）
   values [--root corpus] [--out local/values] [--dump <in.svg>]           id のある要素の計算した値を usvg の木と照らす（ADR-63 (5)）";
 
 fn main() {
@@ -130,6 +132,7 @@ fn main() {
         "wellformed" => wellformed::run(rest),
         "latency" => latency::run(rest),
         "sizes" => sizes::run(rest),
+        "textflow" => text_flow::run(rest),
         "values" => values::run(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");

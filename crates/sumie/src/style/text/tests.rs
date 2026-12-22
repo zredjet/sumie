@@ -30,7 +30,7 @@ fn one(name: &str, value: &str) -> Option<u8> {
 }
 
 fn variant(value: &str) -> Option<[u8; 5]> {
-    font_variant(value.as_bytes(), range(value), &budget()).unwrap().map(Variant::bytes)
+    font_variant(value.as_bytes(), range(value), &budget()).unwrap().map(VariantSet::bytes)
 }
 
 /// `font-variant` のまとめ（Chrome 159 の計算した値と照らした形）。
@@ -38,7 +38,7 @@ fn variant(value: &str) -> Option<[u8; 5]> {
 fn font_variant_shorthand_matches_chrome() {
     for (value, want) in [
         ("small-caps", Some([CAPS_SMALL, 0, 0, 0, 0])),
-        ("none", Some([0, Variant::NO_LIGATURES, 0, 0, 0])),
+        ("none", Some([0, VariantSet::NO_LIGATURES, 0, 0, 0])),
         ("normal", Some([0; 5])),
         ("all-small-caps", Some([CAPS_ALL_SMALL, 0, 0, 0, 0])),
         ("small-caps common-ligatures oldstyle-nums", Some([CAPS_SMALL, LIG_ON, NUM_OLDSTYLE, 0, 0])),
@@ -136,21 +136,36 @@ fn one_byte_values_match_chrome() {
             &[("collapse", 0), ("preserve", 1), ("preserve-breaks", 0), ("break-spaces", 1)],
             &["preserve-spaces", "discard", "normal", "pre"],
         ),
+        ("text-wrap-mode", &[("wrap", 2), ("nowrap", 0)], &["balance", "auto", "wrap wrap"]),
+        (
+            "text-wrap",
+            &[
+                ("wrap", 2),
+                ("NOWRAP", 0),
+                ("balance", 2),
+                ("nowrap balance", 0),
+                ("pretty wrap", 2),
+                ("stable", 2),
+                ("auto", 2),
+            ],
+            &["wrap nowrap", "avoid-orphans", "wrap balance pretty", "balance pretty", "10px"],
+        ),
         (
             "white-space",
             &[
-                ("normal", 0),
+                // 1 の位が空白を残す、2 の位が折り返す
+                ("normal", 2),
                 ("pre", 1),
                 ("nowrap", 0),
-                ("pre-wrap", 1),
-                ("break-spaces", 1),
-                ("pre-line", 0),
-                ("collapse", 0),
-                ("preserve", 1),
+                ("pre-wrap", 3),
+                ("break-spaces", 3),
+                ("pre-line", 2),
+                ("collapse", 2),
+                ("preserve", 3),
                 ("collapse nowrap", 0),
                 ("nowrap preserve", 1),
-                ("preserve wrap", 1),
-                ("wrap", 0),
+                ("preserve wrap", 3),
+                ("wrap", 2),
                 ("break-spaces nowrap", 1),
                 ("preserve-breaks nowrap", 0),
             ],

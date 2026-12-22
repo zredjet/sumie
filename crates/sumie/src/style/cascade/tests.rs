@@ -130,6 +130,11 @@ fn text_shorthands_expand_only_with_text() {
     assert_eq!(t("white-space:pre;white-space-collapse:collapse", "white-space-collapse"), Some((none, 0)));
     assert_eq!(t("white-space:revert", "white-space-collapse"), Some((WIDE_REVERT, 0)));
     assert_eq!(t("white-space:pre", "white-space"), None);
+    assert_eq!(t("white-space:pre-wrap", "white-space-collapse"), Some((none, text::WS_PRESERVE)));
+    assert_eq!(t("white-space:pre-wrap", "text-wrap-mode"), Some((none, text::WS_WRAP)));
+    assert_eq!(t("white-space:pre-wrap;text-wrap:nowrap balance", "text-wrap-mode"), Some((none, 0)));
+    assert_eq!(t("text-wrap:nowrap;white-space:revert", "text-wrap-mode"), Some((WIDE_REVERT, 0)));
+    assert_eq!(t("text-wrap:nowrap", "text-wrap"), None);
     assert_eq!(t("text-decoration:red wavy underline", "text-decoration-line"), Some((none, text::LINE_UNDER)));
     assert_eq!(t("font-synthesis:style", "font-synthesis-weight"), Some((none, 0)));
     assert_eq!(t("font-synthesis:style", "font-synthesis-style"), Some((none, 1)));

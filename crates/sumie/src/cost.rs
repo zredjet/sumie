@@ -661,6 +661,12 @@ pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) 
 }
 
 // S：文字の値と節のたどり
+/// 字 1 つを小文字か語頭の大文字にする手間（大文字を引いてから違うものを引く。[`UNICODE_UPPER`] と同じ数え方）。
+pub(crate) const UNICODE_CASE: u64 = 40;
+/// 要素 1 つの文字の計算した値の、宣言の数に依らない分（親の値の写しと、言語・空白の決まり）。
+pub(crate) const TEXT_VALUES: u64 = 64;
+/// 文字の節の字 1 つを読む手間（符号の解き・空白のまとめ・語の境の状態）。
+pub(crate) const TEXT_CHAR: u64 = 16;
 
 // T：文字を木に入れる
 

@@ -338,7 +338,8 @@ pub(crate) const WIDE_REVERT: u8 = 5;
 /// SVG の既定の規則（Chrome の svg.css）が値を決めるプロパティ：根でない要素の `transform-origin: 0 0`、入れ子の svg・
 /// symbol などの `overflow: hidden`、
 /// `text` の `white-space: nowrap`（使う側（`style::text`）が見る。M5 の単位 S）。
-const UA_RULED: [&[u8]; 5] = [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y", b"white-space-collapse"];
+const UA_RULED: [&[u8]; 6] =
+    [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y", b"white-space-collapse", b"text-wrap-mode"];
 
 const fn wide_code(w: Option<Wide>) -> u8 {
     match w {
@@ -784,6 +785,7 @@ struct Shorthands {
     synthesis: [Option<PropertyId>; 3],
     optical: Option<PropertyId>,
     collapse: Option<PropertyId>,
+    wrap: Option<PropertyId>,
     decoration: Option<PropertyId>,
 }
 
@@ -804,6 +806,7 @@ impl Shorthands {
             synthesis: SYNTHESIS_LONGHANDS.map(|n| lookup(n, false)),
             optical: lookup(b"font-optical-sizing", false),
             collapse: lookup(b"white-space-collapse", false),
+            wrap: lookup(b"text-wrap-mode", false),
             decoration: lookup(b"text-decoration-line", false),
         }
     }
@@ -890,9 +893,12 @@ impl Out<'_, '_> {
             let extra: &[crate::style::props::Prop] = if self.text { TEXT_PROPS } else { &[] };
             for (i, p) in PROPS.iter().chain(extra).enumerate() {
                 self.budget.spend(cost::OP_STEP)?;
-                // 文字のある文書では、分けるまとめに文字の 4 つが入る
+                // 文字のある文書では、分けるまとめに文字の 5 つが入る
                 if self.text
-                    && matches!(p.name, b"font-variant" | b"font-synthesis" | b"white-space" | b"text-decoration")
+                    && matches!(
+                        p.name,
+                        b"font-variant" | b"font-synthesis" | b"white-space" | b"text-decoration" | b"text-wrap"
+                    )
                 {
                     continue;
                 }
@@ -1009,8 +1015,8 @@ impl Out<'_, '_> {
 
     /// 文字の値のうち、まとめと 1 バイトに読むものの候補を置く（文字のある文書だけ）。置いたら true。
     ///
-    /// `white-space` は折り返しが SVG の文字に効かないので `white-space-collapse` の欄だけに、`text-decoration` は線の種類
-    /// （`text-decoration-line`）の欄だけに置く。
+    /// `white-space` は `white-space-collapse` と `text-wrap-mode` に分け、`text-wrap` は `text-wrap-mode` の欄だけに、`text-decoration` は
+    /// 線の種類（`text-decoration-line`）の欄だけに置く。
     fn offer_text(
         &mut self,
         prop: PropertyId,
@@ -1031,8 +1037,18 @@ impl Out<'_, '_> {
                 if !matches!(kind, Some(Kind::Byte(_))) {
                     return Ok(false);
                 }
+                if name == b"white-space" {
+                    let b = rec.map_or(0, |r| r.pad[0]);
+                    let halves = [(self.short.collapse, text::WS_PRESERVE), (self.short.wrap, text::WS_WRAP)];
+                    for (id, mask) in halves {
+                        if let Some(id) = id {
+                            self.put(id, key, at(id, b & mask))?;
+                        }
+                    }
+                    return Ok(true);
+                }
                 let id = match name {
-                    b"white-space" => self.short.collapse,
+                    b"text-wrap" => self.short.wrap,
                     b"text-decoration" => self.short.decoration,
                     _ => Some(prop),
                 };

@@ -10,6 +10,7 @@ pub(crate) mod ids;
 pub(crate) mod needs;
 pub(crate) mod refs;
 pub(crate) mod size;
+pub(crate) mod textflow;
 pub(crate) mod walk;
 pub(crate) mod weights;
 

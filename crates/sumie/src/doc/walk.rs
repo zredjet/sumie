@@ -27,6 +27,7 @@ use crate::style::computed::{
     Axis, Base, Bufs, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE, FX_MASK,
     G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds, compute, resolve,
 };
+use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, Node, XmlDoc};
@@ -221,6 +222,43 @@ pub(crate) fn walk_build(
     Ok(())
 }
 
+/// 描く `text` に着いたときに渡す、文字の値の始まり（[`walk_build_text`]）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextStart {
+    /// `text` の値（[`TextValues::adjust_owner`] は [`TextStart::owner`] を指すときも、たどりの中の番号のまま）
+    pub(crate) values: TextValues,
+    /// `font-size-adjust: from-font` を祖先が書いているとき、その祖先の値
+    pub(crate) owner: Option<TextValues>,
+    /// `text` の中の長さの文脈
+    pub(crate) base: Base,
+}
+
+/// [`walk_build`] に、描く `text`（[`WalkItem::rendered`]）の値を添えたもの：`f` を呼ぶ前に `out` へ置く（ほかの要素では空）。
+/// 祖先の値は、初めて `text` に着いたときに求めて、段が外れるまで持つ（`text` のない所では何も払わない）。
+pub(crate) fn walk_build_text(
+    d: &Document<'_>,
+    wants: &[u8],
+    images: &[u32],
+    budget: &Budget<'_>,
+    out: &core::cell::Cell<Option<TextStart>>,
+    f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let budget = budget_ref(budget);
+    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, wants, budget, f)? else { return Ok(()) };
+    w.images = images;
+    let ids = TextIds::new();
+    w.text = Some(TextStack { ids: &ids, values: MVec::new(budget), out });
+    while w.step(f)? {}
+    Ok(())
+}
+
+/// 文字の値の積み上げ（`values` の番号は [`Walker::stack`] と同じ。`text` に着くまでは空のまま）。
+struct TextStack<'a, 'b> {
+    ids: &'a TextIds,
+    values: MVec<'b, TextValues>,
+    out: &'a core::cell::Cell<Option<TextStart>>,
+}
+
 /// [`walk`] に、たどり方を選べるようにしたもの。
 pub(crate) fn walk_with(
     d: &Document<'_>,
@@ -252,6 +290,8 @@ struct Walker<'a, 'd, 'b> {
     wants: &'a [u8],
     /// feImage の参照先のうち描くもの（節の昇順。[`walk_build`]）
     images: &'a [u32],
+    /// 文字の値（[`walk_build_text`] だけ）
+    text: Option<TextStack<'a, 'b>>,
 }
 
 impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
@@ -369,6 +409,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
                 .map(|n| crate::style::props::lookup(n, false)),
             wants,
             images: &[],
+            text: None,
         };
         if opts.build {
             if !root_ok {
@@ -444,6 +485,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
                 } else if done.single == SINGLE_USE {
                     self.ctx.truncate(done.ctx as usize);
                 }
+                self.trim_text();
             }
             return Ok(true);
         }
@@ -760,7 +802,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.clip_url = crate::style::computed::CPaint::NONE;
             own.mask_url = crate::style::computed::CPaint::NONE;
         }
-        f(&item)?;
+        self.deliver(&item, &b, f)?;
         // feImage の参照先：自分の部分木の段の下に、型紙の根としてもう 1 度見る段を積む（部分木を見終えてから見る。計算した値は
         // 文書の親の値を受け継ぎ、表示の領域も文書の位置のもの。変形は恒等から：祖先の変形は効かない。Chrome と同じ。M4 の単位 C2）
         if image_target {
@@ -837,6 +879,64 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             clips: top.clips,
             shadow: top.shadow,
         })
+    }
+
+    /// 要素を `f` に渡す（描く `text` なら文字の値を先に求める。`step` の積み上げの大きさを抑えるために分けた）。
+    #[inline(never)]
+    fn deliver(
+        &mut self,
+        item: &WalkItem,
+        base: &Base,
+        f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.text_start(item, base)?;
+        f(item)
+    }
+
+    /// 段が外れた祖先の文字の値を捨てる。
+    fn trim_text(&mut self) {
+        if let Some(t) = self.text.as_mut() {
+            t.values.truncate(self.stack.len());
+        }
+    }
+
+    /// 描く `text` なら文字の値を求めて渡す（まだ求めていない祖先の分も）。
+    #[inline(never)]
+    fn text_start(&mut self, item: &WalkItem, base: &Base) -> Result<(), Error> {
+        let Some(t) = self.text.as_mut() else { return Ok(()) };
+        let budget = self.budget;
+        let d = self.d;
+        t.out.set(None);
+        let Some(n) = d.xml.node(item.node) else { return Ok(()) };
+        if !item.rendered || n.ns != NS_SVG || n.local.of(d.input) != b"text" {
+            return Ok(());
+        }
+        let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: t.ids, base: *base };
+        let initial = TextValues::initial(base.default_font);
+        for i in t.values.len()..self.stack.len() {
+            let parent = t.values.last().copied().unwrap_or(initial);
+            let Some(frame) = self.stack.get(i) else { break };
+            let v = match d.xml.node(frame.node) {
+                // 1 つだけを見る段は、すぐ下の段と同じ要素
+                Some(a) if frame.single == 0 => {
+                    let specs = d.styles.of_in(frame.shadow, frame.node);
+                    text_values(&cx, &parent, specs, a, frame.node, Role::Outer, &frame.computed, i as u32, budget)?
+                }
+                _ => parent,
+            };
+            t.values.push(v)?;
+        }
+        let parent = t.values.last().copied().unwrap_or(initial);
+        let own = t.values.len() as u32;
+        let specs = d.styles.of_in(item.shadow, item.node);
+        let values = text_values(&cx, &parent, specs, n, item.node, Role::Text, &item.computed, own, budget)?;
+        let owner = if values.adjust_from != 0 && values.adjust_owner != own {
+            t.values.get(values.adjust_owner as usize).copied()
+        } else {
+            None
+        };
+        t.out.set(Some(TextStart { values, owner, base: *base }));
+        Ok(())
     }
 
     /// `node` が feImage の参照先のうち描くものか（[`walk_build`] の `images`）。

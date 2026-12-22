@@ -915,6 +915,16 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
                 out.check = Check::Violation("木の見積もりか要るものが呼ぶたびに違う");
                 return out;
             }
+            // 文字のたどり（木を作る段は、文字を描けるようになるまで `NotYet` で断るので、ここで通す）
+            if d.styles.text && !matches!(b1, Err(Error::Limit(_) | Error::Cancelled)) {
+                match check_flows(&d, cancel) {
+                    Ok(peak) => out.peak = out.peak.max(d.held_bytes().saturating_add(peak)),
+                    Err(what) => {
+                        out.check = Check::Violation(what);
+                        return out;
+                    }
+                }
+            }
             e
         }
         (_, Err(Error::Cancelled)) | (Err(Error::Cancelled), _) => return out,
@@ -4747,6 +4757,192 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
         return Some("輪郭の座標が有限でない");
     }
     None
+}
+
+// S：文字の値と節のたどり
+
+/// `text` の中のたどりの出すもの（[`text_flows`]。照らしの道具と試験が読む）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FlowPart<'a> {
+    /// 描く `text` の始まり（節の番号）
+    Text {
+        node: u32,
+    },
+    /// 要素（0 番が `text`。行きがけの順）。並びはユーザー単位と度
+    Elem {
+        parent: Option<u32>,
+        local: &'a [u8],
+        from: u32,
+        to: u32,
+        x: &'a [f64],
+        y: &'a [f64],
+        dx: &'a [f64],
+        dy: &'a [f64],
+        rotate: &'a [f64],
+        text_length: f64,
+        glyphs: bool,
+        boxless: bool,
+    },
+    /// 直前の要素の文字の値（名前と数）と、宣言のままの値・言語
+    Value {
+        name: &'static str,
+        value: f64,
+    },
+    Raw {
+        name: &'static str,
+        value: &'a [u8],
+    },
+    /// 字（要素の番号と、文字の節の頭か）
+    Char {
+        c: char,
+        elem: u32,
+        first: bool,
+    },
+    /// まだ描かない機能（最初の字のもの）
+    Later {
+        what: crate::error::Later,
+        node: u32,
+    },
+}
+
+/// 描く木の `text` を文書の順にたどり（use は展開する）、中の要素・値・字を `f` に渡す。
+pub fn text_flows(d: &crate::Document<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> Result<(), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    flow_parts(d, &budget, f)
+}
+
+fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> Result<(), Error> {
+    use crate::doc::textflow::{FlowIds, NumRange, text_flow};
+    let ids = FlowIds::new();
+    let start = core::cell::Cell::new(None);
+    let bufs =
+        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    crate::doc::walk::walk_build_text(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
+        let Some(s) = start.take() else { return Ok(()) };
+        let t = text_flow(d, item, &s, &ids, budget)?;
+        f(FlowPart::Text { node: item.node });
+        for e in t.elems.as_slice() {
+            let of = |r: NumRange| t.nums.as_slice().get(r.from as usize..r.to as usize).unwrap_or(&[]);
+            f(FlowPart::Elem {
+                parent: (e.parent != crate::xml::NONE).then_some(e.parent),
+                local: d.xml.node(e.node).map_or(&[], |n| n.local.of(d.input)),
+                from: e.from,
+                to: e.to,
+                x: of(e.x),
+                y: of(e.y),
+                dx: of(e.dx),
+                dy: of(e.dy),
+                rotate: of(e.rotate),
+                text_length: e.text_length,
+                glyphs: e.glyphs != 0,
+                boxless: e.boxless != 0,
+            });
+            let Some(v) = t.values.get(e.values as usize) else { continue };
+            for (name, value) in [
+                ("font-size", v.size),
+                ("font-weight", v.weight),
+                ("font-stretch", v.stretch),
+                ("slant", f64::from(v.slant)),
+                ("angle", v.angle),
+                ("adjust", v.adjust),
+                ("adjust-metric", f64::from(v.adjust_metric)),
+                ("adjust-from", f64::from(v.adjust_from)),
+                ("adjust-owner", f64::from(v.adjust_owner)),
+                ("letter-spacing", v.letter_spacing()),
+                ("word-spacing", v.word_spacing()),
+                ("caps", f64::from(v.variant.caps)),
+                ("ligatures", f64::from(v.variant.ligatures)),
+                ("numeric", f64::from(v.variant.numeric)),
+                ("east-asian", f64::from(v.variant.east_asian)),
+                ("position", f64::from(v.variant.position)),
+                ("synth-weight", f64::from(v.synth[0])),
+                ("synth-style", f64::from(v.synth[1])),
+                ("synth-caps", f64::from(v.synth[2])),
+                ("optical", f64::from(v.optical)),
+                ("kerning", f64::from(v.kerning)),
+                ("trim", f64::from(v.trim)),
+                ("rendering", f64::from(v.rendering)),
+                ("anchor", f64::from(v.anchor)),
+                ("rtl", f64::from(v.rtl)),
+                ("bidi", f64::from(v.bidi)),
+                ("preserve", f64::from(v.space)),
+                ("wrap", f64::from(v.wrap)),
+                ("transform", f64::from(v.transform)),
+                ("lines", f64::from(v.lines)),
+                ("baseline", f64::from(v.baseline)),
+                ("vertical", f64::from(v.vertical)),
+            ] {
+                f(FlowPart::Value { name, value });
+            }
+            for (name, x) in [("family", v.family), ("features", v.features), ("variations", v.variations)] {
+                if x.set != 0 {
+                    f(FlowPart::Raw { name, value: x.span.of(bufs.of(x.src)) });
+                }
+            }
+            f(FlowPart::Raw { name: "lang", value: v.lang(&d.xml, d.input, budget)? });
+        }
+        for c in t.chars.as_slice() {
+            f(FlowPart::Char { c: c.c, elem: c.elem, first: c.first != 0 });
+        }
+        if let Some((what, node)) = t.later {
+            f(FlowPart::Later { what, node });
+        }
+        Ok(())
+    })
+}
+
+/// 文字のたどりの勘定と形を確かめる（[`document_parse`] が、木の見積もりの通った文書で呼ぶ）：払いが中止の間隔を超えない・値が
+/// 有限・字の範囲が親の中・並びが字の数まで・同じ文書なら同じ手間。
+fn check_flows(d: &crate::Document<'_>, cancel: &dyn Cancel) -> Result<u64, &'static str> {
+    // 展開の数は見積もりが抑えるが、`text` の写しごとに中をたどるので、ファズが長くならないよう手間を抑える
+    const WORK: u64 = 1 << 26;
+    let run = |bad: &core::cell::Cell<bool>| {
+        let budget = Budget::new(Stage::Build, WORK, u64::MAX, cancel);
+        let sizes = core::cell::Cell::new((0u32, 0u32));
+        let r = flow_parts(d, &budget, &mut |p| match p {
+            FlowPart::Text { .. } => sizes.set((0, 0)),
+            FlowPart::Elem { parent, from, to, x, y, dx, dy, rotate, text_length, .. } => {
+                let (all, _) = sizes.get();
+                if parent.is_none() {
+                    sizes.set((to, 0));
+                }
+                let max = to.saturating_sub(from) as usize;
+                let lists = [x, y, dx, dy, rotate];
+                let ok = from <= to
+                    && (parent.is_none() || to <= all)
+                    && lists.iter().all(|l| l.len() <= max && l.iter().all(|v| v.is_finite()))
+                    && text_length.is_finite();
+                bad.set(bad.get() || !ok);
+            }
+            FlowPart::Value { value, .. } => bad.set(bad.get() || !value.is_finite()),
+            FlowPart::Char { .. } => {
+                let (all, n) = sizes.get();
+                sizes.set((all, n.saturating_add(1)));
+                bad.set(bad.get() || n >= all);
+            }
+            FlowPart::Raw { .. } | FlowPart::Later { .. } => {}
+        });
+        (r, budget.work(), budget.peak(), budget.over_released() || budget.max_spend() >= CANCEL_INTERVAL)
+    };
+    let bad = core::cell::Cell::new(false);
+    let a = run(&bad);
+    if bad.get() {
+        return Err("文字のたどりの範囲か数が崩れた");
+    }
+    if a.3 {
+        return Err("文字のたどりの勘定が崩れた");
+    }
+    match a.0 {
+        Ok(()) => {}
+        Err(Error::Cancelled) => return Ok(a.2),
+        Err(Error::Limit(l)) if l.resource == Resource::Work => return Ok(a.2),
+        Err(_) => return Err("文字のたどりが誤りを返した"),
+    }
+    let b = run(&bad);
+    if !matches!(b.0, Err(Error::Cancelled)) && (b.1, b.2) != (a.1, a.2) {
+        return Err("文字のたどりの手間か確保が呼ぶたびに違う");
+    }
+    Ok(a.2)
 }
 
 // O：GSUB・GPOS

@@ -153,6 +153,16 @@ pub enum Later {
     // M5 の間だけ断る M6 の機能（textPath・装飾・基線・縦書き・双方向・AAT の並べ替え）は、S・K・H がこの下に足す
     /// AAT の書体の並べ替えと挿入（`morx` の型 0 と 5。M6）
     AatReorder,
+    /// `textPath`（M6）
+    TextPath,
+    /// 文字の飾りの線（`text-decoration`。M6）
+    TextDecoration,
+    /// 基準線を動かす値（`dominant-baseline`・`alignment-baseline`・`baseline-shift`。M6）
+    Baseline,
+    /// 縦書きの文字（M6。[`Later::WritingMode`] は縦書きの rect・image の論理の大きさ）
+    VerticalText,
+    /// 右から左の文（`direction: rtl`。M6）
+    Direction,
 }
 
 /// 壊れた入力・呼び手の誤り。

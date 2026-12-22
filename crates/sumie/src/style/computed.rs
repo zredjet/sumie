@@ -1235,7 +1235,7 @@ pub(crate) fn compute(
 }
 
 /// 単位のない長さを受ける宣言か（プレゼンテーション属性・SVG のプロパティ・`style` 属性の `font-size` など）。
-fn unitless_of(s: &Specified) -> bool {
+pub(crate) fn unitless_of(s: &Specified) -> bool {
     prop(s.prop).is_some_and(|p| p.unitless_in(s.origin))
 }
 
