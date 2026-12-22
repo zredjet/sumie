@@ -119,6 +119,7 @@ fn interner_matches_a_plain_table() {
     run("名前", &small(keys(5, &[0, 1, 0x7f, 0xff])));
     // 塊の境をまたぐ長い鍵
     let long = |k: Vec<u32>| (0..COMPARE_CHUNK + 2).map(|i| u8::from(k.contains(&(i as u32)))).collect::<Vec<u8>>();
+    run("長い", &keys(3, &[0, 1, 4094, 4095, 4096, 4097]).into_iter().take(300).map(long).collect::<Vec<_>>());
     // 番号が 2 バイトに収まらない数
     let b = budget();
     let mut x = Interner::new(&b);
@@ -127,7 +128,6 @@ fn interner_matches_a_plain_table() {
             assert_eq!(x.number(&[k]).unwrap().0, k);
         }
     }
-    run("長い", &keys(3, &[0, 1, 4094, 4095, 4096, 4097]).into_iter().take(300).map(long).collect::<Vec<_>>());
 }
 
 /// 字の種類が増えても、手間は種類の数にほぼ比例する（出た順にも、太さの数にも依らない）。
@@ -463,6 +463,12 @@ fn picture_faces_hold_single_characters_only() {
     assert_eq!(ask.one(&s, "1\u{20e3}"), (0, Marks));
     let named = Ask { families: &["Emoji", "Main"], ..ask };
     assert_eq!(named.all(&s, &["1\u{20e3}", "🇯🇵", "1"]).1, [(0, Marks), (1, Base), (1, Nothing)]);
+    // 合成して 1 字になるものは、合成した字と同じ答え（どちらの形で持っていても）
+    for held in ["1\u{e9}", "1e\u{301}"] {
+        let accents = face("Emoji", "Regular", 400, held).table(b"sbix", sbix(4, &[vec![3]]));
+        let s = set(&[face("Main", "Regular", 400, "1x"), accents]);
+        assert_eq!(ask.all(&s, &["\u{e9}", "e\u{301}", "e\u{301}\u{301}"]).1, [(1, Nothing), (1, Nothing), (0, Base)]);
+    }
     // 大きさの組が 1 つもない表は、ないのと同じ
     let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[]), keycap]);
     assert_eq!(ask.all(&s, &clusters).1, [(1, Nothing); 6]);

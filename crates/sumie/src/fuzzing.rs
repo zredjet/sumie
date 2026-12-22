@@ -4366,8 +4366,9 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         crate::unicode::norm::nfc(self.budget, cluster.iter().copied(), &mut joined)?;
         let Some(&first) = chars.get(0) else { return Ok((self.main, 0)) };
         let base = chars.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).unwrap_or(first);
-        // 絵の表を持つ書体には、1 字だけのまとまりしか任せない
-        let fit = |f: u32| chars.len() == 1 || !self.metrics(f).pictures;
+        // 絵の表を持つ書体には、1 字だけ（合成して 1 字になるものも）のまとまりしか任せない
+        let single = chars.len() == 1 || joined.as_slice().iter().filter(|&&c| seen(c)).count() == 1;
+        let fit = |f: u32| single || !self.metrics(f).pictures;
         let private = |c: char| matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd);
         let whole = |f: u32| {
             fit(f)

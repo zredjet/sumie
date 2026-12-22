@@ -14,7 +14,7 @@
 //!   合わせて分解・合成する）
 //! - 異体字セレクタ（U+FE00〜FE0D・U+E0100〜E01EF）の付いた字は、組を持つ書体を先に探す（見るのは、まとまりの最初の 1 組）。なければ、
 //!   ふつうの形で描く。絵文字の表示の指定（U+FE0E・U+FE0F）は見ない
-//! - 絵の表（`sbix`）を持つ書体は、2 字以上のまとまりを持たない。字ごとには輪郭があっても、組むと絵だけの字形 1 つになり（キーキャップの
+//! - 絵の表（`sbix`）を持つ書体は、2 字以上（合成して 1 字になるものは 1 字とみる）のまとまりを持たない。字ごとには輪郭があっても、組むと絵だけの字形 1 つになり（キーキャップの
 //!   「1」＋ U+20E3、国旗の地域の印 2 つ）、何も描けない
 //! - 私用の字のあるまとまりは、集まりの順では探さない
 //! - どの字にも箱を返す書体（`LastResort`）は、`font-family` で名指ししたときだけ使う
@@ -62,14 +62,15 @@ pub(crate) struct Pick {
     pub(crate) missing: Missing,
 }
 
-/// 選んだ書体に、まとまりの何が足りないか（足りない字は、選んだ書体の .notdef で描き、報告に載せる）。
+/// 選んだ書体に、まとまりの何が足りないか（足りない字は、選んだ書体の .notdef で描き、報告に載せる）。`cmap` を引き直して決めないこと：
+/// 絵の表を持つ書体が主な書体なら、`Base` のまとまり（国旗）でも字形は引ける。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Missing {
     /// 全部ある
     Nothing,
     /// 基の字はあるが、ほかのどれか（多くは記号。つないだ絵文字の 2 つ目からの字や、字母のことも）がない
     Marks,
-    /// 基の字がない（書体は主な書体）
+    /// 基の字がない（書体は主な書体。数える字の全部が .notdef）
     Base,
 }
 
@@ -320,7 +321,7 @@ struct ClusterRow {
     /// 私用の字があるか・基の字が私用の字か
     private: bool,
     private_base: bool,
-    /// 数える字が 2 つ以上あるか（同じ字でも）
+    /// 数える字が、合成した形（NFC）でも 2 つ以上あるか（同じ字でも）
     several: bool,
     pad: u8,
 }
@@ -732,7 +733,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 }
             }
         }
-        let several = counted.len() > 1;
+        let several = counted.len() > 1 && composed.len() > 1;
         let whole = self.distinct(&mut counted)?;
         let end = self.needs.len();
         let mut joined = self.distinct(&mut composed)?;
