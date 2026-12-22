@@ -1,7 +1,7 @@
 //! `shape-diff`：組版の照らし（m5-plan.md §5.3・A4）。書体・字の並び・feature・軸・大きさを与え、2 つの組版の、字形の番号・
 //! まとまり・送り・ずれを全部比べる。
 //!
-//! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb] [--out <file>]`
+//! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb] [--jobs N] [--out <file>]`
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。
 //! - 相手は、いまは手元の `hb-shape`（`--against hb`）だけ：この道具の組み立て方（書体の番号・文字の種類・言語・feature・まとまりの
@@ -276,8 +276,8 @@ struct Job {
     index: u32,
 }
 
-/// 1 書体の結果：名前・入力の数・違い（種類と行）。
-type Done = Result<(String, usize, Vec<(&'static str, String)>), String>;
+/// 1 書体の結果：名前・入力の数（`--filter` で外した書体は None）・違い（種類と行）。
+type Done = Result<(String, Option<usize>, Vec<(&'static str, String)>), String>;
 
 fn one(job: &Job, filter: Option<&str>, random: usize, seed: u64, other: &dyn Engine) -> Done {
     let at = format!("{}#{}", job.file.display(), job.index);
@@ -288,7 +288,7 @@ fn one(job: &Job, filter: Option<&str>, random: usize, seed: u64, other: &dyn En
         .english_or_first()
         .map_or_else(|| at.clone(), |s| s.chars().collect::<String>());
     if filter.is_some_and(|f| !name.contains(f)) {
-        return Ok((name, 0, Vec::new()));
+        return Ok((name, None, Vec::new()));
     }
     let face = Face { file: &job.file, index: job.index, bytes: &bytes };
     let inputs = inputs_for(&font, random, seed);
@@ -308,7 +308,7 @@ fn one(job: &Job, filter: Option<&str>, random: usize, seed: u64, other: &dyn En
             bad.push((kind, line.to_json()));
         }
     }
-    Ok((name, inputs.len(), bad))
+    Ok((name, Some(inputs.len()), bad))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -335,9 +335,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let bytes = std::fs::read(&file).map_err(|e| format!("{}：{e}", file.display()))?;
         jobs.extend((0..face_count(&bytes)).map(|index| Job { file: file.clone(), index }));
     }
+    let threads = num_arg::<usize>(args, "--jobs", 6)?.max(1);
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
-        for _ in 0..num_arg::<usize>(args, "--jobs", 6).unwrap_or(6).max(1) {
+        for _ in 0..threads {
             s.spawn(|| {
                 while let Some((k, job)) =
                     Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, jobs.get(k)?)))
@@ -350,7 +351,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let mut results: Vec<(usize, Done)> = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|(k, _)| *k);
-    let (mut lines, mut faces, mut inputs, mut failed) = (String::new(), 0usize, 0usize, 0usize);
+    let mut lines = String::new();
+    let (mut faces, mut empty, mut inputs, mut failed) = (0usize, 0usize, 0usize, 0usize);
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, r) in results {
         match r {
@@ -358,8 +360,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 failed += 1;
                 println!("読めない：{e}");
             }
-            Ok((name, n, bad)) => {
+            Ok((_, None, _)) => {}
+            Ok((name, Some(n), bad)) => {
                 faces += usize::from(n > 0);
+                empty += usize::from(n == 0);
                 inputs += n;
                 if !bad.is_empty() {
                     println!("{name}：{} / {n} が違う", bad.len());
@@ -373,7 +377,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let wrong: usize = kinds.values().sum();
-    println!("書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}");
+    println!(
+        "書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}"
+    );
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;
     }

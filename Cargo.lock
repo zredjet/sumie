@@ -526,7 +526,6 @@ dependencies = [
  "harfrust",
  "png 0.17.16",
  "png 0.18.1",
- "read-fonts",
  "resvg",
  "skrifa",
  "sumie",

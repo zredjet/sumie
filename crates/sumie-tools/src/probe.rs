@@ -724,6 +724,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let root = workspace_root();
     // 試しの組：m1（既定。セレクタ・カスケード・値・大きさ）か m2（パスの文法と図形。ADR-89）
     let set = arg(args, "--set").unwrap_or("m1");
+    if arg(args, "--dir").is_some() && set != "m5" {
+        return Err("--dir は --set m5 だけ".into());
+    }
     if set == "m3" {
         // M3 の照らし（絵の試しと点の試し。ADR-113 (9)）
         let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m3-probe"));
@@ -742,8 +745,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m5-probe"));
         return crate::probe_m5::run(&out, &root, arg(args, "--filter"));
     }
-    if arg(args, "--filter").is_some() || arg(args, "--dir").is_some() {
-        return Err("--filter は m3・m4・m5、--dir は m5 の組だけで使える".into());
+    if arg(args, "--filter").is_some() {
+        return Err("--filter は m3・m4・m5 の組だけで使える".into());
     }
     let (list, default_out, title) = match set {
         "m1" => (probes(), "tests/svg/m1-probe", "# M1 の照らし（試しの SVG）"),
