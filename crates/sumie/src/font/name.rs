@@ -116,6 +116,8 @@ pub(crate) fn read_names<'b>(
     // ID 17 と ID 2 の様式と、ID 17 があったか
     let (mut style, mut old_style, mut has_style) = (Style::default(), Style::default(), false);
     let mut has_family = false;
+    // 英語の名前がもう出た種類（家の名前・太さまで入った家の名前）
+    let mut english = [false; 2];
     for i in 0..list.len() {
         quota.take(1)?;
         let Some(r) = name_row(d, &list, i) else { continue };
@@ -144,8 +146,12 @@ pub(crate) fn read_names<'b>(
             text.truncate(at);
             continue;
         }
-        // 英語（Windows の 0x0409、Mac の 0、言語のない Unicode）を、まとめる名前の候補にする
-        let main = matches!((r.platform, r.language), (3, 0x0409) | (1 | 0, 0));
+        // 英語（Windows の 0x0409、Mac の 0、言語のない Unicode）の、種類ごとに最初のものを、まとめる名前の候補にする
+        let mut main = matches!((r.platform, r.language), (3, 0x0409) | (1 | 0, 0));
+        if let Some(seen) = english.get_mut(usize::from(kind as u16)) {
+            main = main && !*seen;
+            *seen = *seen || main;
+        }
         let new = tail(text.as_slice(), at).unwrap_or(&[]);
         if let Some(k) = known(base, kind, new, text.as_slice(), entries, quota)? {
             text.truncate(at);

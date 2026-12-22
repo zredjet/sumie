@@ -161,3 +161,18 @@ fn broken_variable_axes() {
     let m = read(&plain().table(b"fvar", good[..30].to_vec()), NONE);
     assert_eq!((m.axis_count, m.axis(RegisteredAxis::Weight)), (0, None));
 }
+
+/// 軸を見る分は、軸ごとに 1 歩を払う。
+#[test]
+fn axes_pay() {
+    let work = |n: usize| {
+        let axes = vec![(*b"wght", [0, 0, ONE]); n];
+        let file = plain().table(b"fvar", if n == 0 { vec![0; 4] } else { fvar(&axes, &[]) }).build();
+        let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+        let tables = Container::read(&file).unwrap().tables(&b, 0).unwrap().unwrap();
+        let before = b.work();
+        Metrics::read(&file, &tables, NONE, &mut Quota::new(&b)).unwrap();
+        b.work() - before
+    };
+    assert_eq!([work(0), work(1), work(MAX_AXES)], [0, 1, 64].map(|n| n * crate::cost::INDEX_STEP));
+}

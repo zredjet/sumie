@@ -80,6 +80,11 @@ fn main_family_prefers_english() {
     assert_eq!(main(&[ja.clone(), (1, 0, 11, 1, b"Mac".to_vec())]).unwrap(), "明朝");
     // 同じ名前が、前に別の言語でも書いてあるとき
     assert_eq!(main(&[ja.clone(), (3, 1, 0x411, 1, utf16("Mincho")), english(1, "MINCHO")]).unwrap(), "mincho");
+    // 前に別の言語で出た名前（A）が英語でも書いてあっても、英語の最初（B）が先
+    let twice = [(3, 1, 0x411, 1, utf16("A")), (0, 3, 0, 1, utf16("B")), english(1, "A")];
+    assert_eq!(main(&twice).unwrap(), "b");
+    // ID 16 の英語は、ID 1 の英語が先にあっても候補になる
+    assert_eq!(main(&[english(1, "L"), (3, 1, 0x411, 16, utf16("家")), english(16, "F")]).unwrap(), "f");
     // ID 16 があるときの ID 1 は、まとめる名前にならない
     assert_eq!(main(&[english(1, "Mincho W3"), (3, 1, 0x411, 16, utf16("明朝"))]).unwrap(), "明朝");
     assert_eq!(main(&[english(6, "Only-PS")]), None);
