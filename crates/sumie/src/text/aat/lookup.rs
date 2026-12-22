@@ -1,5 +1,8 @@
 //! 字形から値を引く表（Lookup Table）。状態機械のクラス・`morx` の置き換え・`kerx` の行と列・`ankr` の点の位置に使う。形は 0・2・4・
-//! 6・8 の 5 つを読む。形 10 は、HarfBuzz も CoreText も値を当てず、システムの書体に例もないので、値のない表とみなす。
+//! 6・8 の 5 つを読む。形 10 は、システムの書体に例がなく、HarfBuzz も CoreText も `morx` と `ankr` では値を当てないので、値のない表と
+//! みなす（HarfBuzz は `kerx` の形 2・6 でだけ当てる）。
+
+use core::cmp::Ordering;
 
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, cut, tail, u16_at, u32_at};
@@ -25,6 +28,24 @@ pub(super) fn first_where(n: usize, is: impl Fn(usize) -> bool) -> usize {
         }
     }
     lo
+}
+
+/// 小さい順の `n` 個の並びを 2 分で探し、初めに当たった所で止まる。`order` は、探すものを `k` 番目と比べた順（読めなければ `None` で、
+/// そこでやめる）。
+///
+/// 同じ鍵が 2 つある並び（Hoefler Text の `kern` に 3 組）や順の崩れた並びで、どれに当たるかは探し方で変わる。真ん中の取り方（切り捨て）と
+/// 止まり方は、HarfBuzz の出力で決めた。
+pub(super) fn first_hit(n: usize, order: impl Fn(usize) -> Option<Ordering>) -> Option<usize> {
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = lo.saturating_add(hi.saturating_sub(lo).saturating_sub(1) >> 1);
+        match order(mid)? {
+            Ordering::Less => hi = mid,
+            Ordering::Equal => return Some(mid),
+            Ordering::Greater => lo = mid.saturating_add(1),
+        }
+    }
+    None
 }
 
 /// `n` 個の並びを 2 分で探す分の歩数（3 回の比べごとに 1 歩）。1 歩の手間は、並びの直接の引きに合わせてあるので、長い並びの探しは別に
@@ -54,7 +75,12 @@ impl<'a> Lookup<'a> {
                     4 => 6,
                     _ => size.checked_add(2)?,
                 };
-                Form::Ranges { rows: Records::new(d, 12, n, Some(unit).filter(|&u| u >= least)?), kind }
+                let rows = |n| Some(Records::new(d, 12, n, Some(unit).filter(|&u| u >= least)?));
+                // 終わりの印（字形が 0xFFFF の行）を数に入れた書体が多い。探す真ん中がずれるので除く
+                let last = rows(n)?.get(n.saturating_sub(1));
+                let word = |at| last.and_then(|r| u16_at(r, at));
+                let ended = word(0) == Some(0xffff) && (kind == 6 || word(2) == Some(0xffff));
+                Form::Ranges { rows: rows(n.saturating_sub(ended.into()))?, kind }
             }
             // 形 8 の値は、呼び手の言う大きさに依らず 2 バイト（仕様）
             8 => Form::Array { first: u16_at(d, 2)?, values: Records::new(d, 6, u16_at(d, 4)?.into(), 2) },
@@ -70,12 +96,15 @@ impl<'a> Lookup<'a> {
         match self.form {
             Form::Array { first, values } => values.get(usize::from(g.checked_sub(first)?)),
             Form::Ranges { rows, kind } => {
-                // 終わりの字形が `g` 以上の、初めの範囲（形 6 は字形そのもの）。範囲の数は 16 ビットなので、16 回で終わる
-                let row = rows.get(first_where(rows.len(), |k| {
-                    rows.get(k).and_then(|r| u16_at(r, 0)).is_none_or(|last| last >= g)
-                }))?;
+                // 行は（終わりの字形, 始めの字形）で始まる（形 6 は字形そのもの）。範囲の数は 16 ビットなので、16 回で終わる
+                let row = rows.get(first_hit(rows.len(), |k| {
+                    let r = rows.get(k)?;
+                    let after = g.cmp(&u16_at(r, 0)?);
+                    let inside = kind != 6 && after.is_lt() && g >= u16_at(r, 2)?;
+                    Some(if inside { Ordering::Equal } else { after })
+                })?)?;
                 if kind == 6 {
-                    return if u16_at(row, 0)? == g { cut(row, 2, self.size) } else { None };
+                    return cut(row, 2, self.size);
                 }
                 let k = usize::from(g.checked_sub(u16_at(row, 2)?)?);
                 if kind == 2 {

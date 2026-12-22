@@ -8,7 +8,7 @@ use crate::font::bytes::{Records, cut, u16_at, u32_at};
 use crate::mem::{MVec, Plain, lower_bound, stable_sort};
 use crate::text::steps::Steps;
 
-use super::lookup::{first_where, search_steps};
+use super::lookup::{first_hit, search_steps};
 
 /// OpenType の名前から（種類, 効かせる設定, 切る設定）。名前の順。効かせる設定が、値そのものになるのは `aalt` だけ。
 #[rustfmt::skip]
@@ -120,12 +120,28 @@ fn key(w: &Wanted) -> (u16, u16) {
     (w.kind, w.group)
 }
 
-/// 書体の `feat` に種類があれば、その旗。
-fn exposed(feat: &[u8], kind: u16) -> Option<u16> {
-    let rows = Records::new(feat, 12, u16_at(feat, 4)?.into(), 12);
-    let kind_at = |k: usize| rows.get(k).and_then(|r| u16_at(r, 0));
-    let k = first_where(rows.len(), |k| kind_at(k).is_none_or(|v| v >= kind));
-    if kind_at(k)? == kind { u16_at(rows.get(k)?, 8) } else { None }
+/// 読む `feat` の行の数の上限（システムの書体では 11 行まで。種類は 40 ほどしかない）。もっと多ければ、`feat` がないものとみなす。
+pub(super) const FEAT_ROWS: u16 = 1024;
+
+/// 書体の `feat` の行。版 1 でないか、行か、どれか 1 つの行の設定の並びが表の外なら、表の全部がないものとみなす（HarfBuzz。Devanagari
+/// Sangam MN と Gujarati Sangam MN の `feat` は、終わりの行が表の外を指すので、どの feature も効かない）。
+fn kinds<'a>(feat: &'a [u8], budget: &Budget<'_>) -> Result<Option<Records<'a>>, Error> {
+    let count = u16_at(feat, 4).filter(|&n| u16_at(feat, 0) == Some(1) && n <= FEAT_ROWS).unwrap_or(0);
+    let rows = Records::new(feat, 12, count.into(), 12);
+    budget.spend(cost::OP_STEP.saturating_mul(count.into()))?;
+    let inside = |r: &[u8]| {
+        let settings = usize::from(u16_at(r, 2)?).checked_mul(4)?;
+        let end = usize::try_from(u32_at(r, 4)?).ok()?.checked_add(settings)?;
+        Some(end <= feat.len())
+    };
+    let whole = rows.len() == count.into() && (0..rows.len()).all(|k| rows.get(k).and_then(inside) == Some(true));
+    Ok(whole.then_some(rows))
+}
+
+/// `feat` に種類があり、設定が 1 つ以上あれば、その旗。
+fn exposed(rows: Records<'_>, kind: u16) -> Option<u16> {
+    let row = rows.get(first_hit(rows.len(), |k| Some(kind.cmp(&u16_at(rows.get(k)?, 0)?)))?)?;
+    u16_at(row, 8).filter(|_| u16_at(row, 2) != Some(0))
 }
 
 /// OpenType の名前と値の並びから、`morx` に求める設定を作る（種類と設定の順。同じ組を 2 度求めたら後のもの）。書体の `feat` に
@@ -136,7 +152,8 @@ pub(crate) fn wanted<'b>(
     feat: Option<&[u8]>,
 ) -> Result<MVec<'b, Wanted>, Error> {
     let mut all: MVec<'b, Wanted> = MVec::new(budget);
-    let Some(feat) = feat.filter(|f| u16_at(f, 0) == Some(1)) else { return Ok(all) };
+    let Some(feat) = feat.filter(|_| !features.is_empty()) else { return Ok(all) };
+    let Some(feat) = kinds(feat, budget)? else { return Ok(all) };
     for (name, value) in features {
         budget.spend(cost::AAT_FEATURE)?;
         let Some(&(tag, kind, on, off)) = NAMES.get(lower_bound(&NAMES, |n| n.0 < name)) else { continue };
@@ -153,7 +170,8 @@ pub(crate) fn wanted<'b>(
         };
         let old = || if (kind, on) == (LOWER_CASE, SMALL_CAPS) { exposed(feat, LETTER_CASE) } else { None };
         let Some(flags) = exposed(feat, kind).or_else(old) else { continue };
-        let group = if flags & EXCLUSIVE != 0 { 0 } else { setting & !1 };
+        // `aalt` は、書体の旗に依らず 1 つしか選べない（HarfBuzz）
+        let group = if flags & EXCLUSIVE != 0 || name == b"aalt" { 0 } else { setting & !1 };
         all.push(Wanted { kind, setting, group, pad: 0 })?;
     }
     stable_sort(budget, all.as_mut_slice(), |a, b| key(a) < key(b))?;

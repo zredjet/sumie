@@ -23,7 +23,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `font_glyf`・`font_cff` | 字形の輪郭の読み（`glyf`・`loca` と `CFF `。1 件で書体 1 つの 80 字形まで）。種だけが違う。同じ字形が 2 度目も同じ輪郭・1 回の払い・返しすぎ・1 字形の手間が上限の内・輪郭の形（移動で始まり閉じて終わる）と箱・壊れた字形が輪郭を残さない・差分を足す口に渡す点の数と、仕様から別に書いた読み（`sumie_testkit::font_gen::naive`）と座標がビット単位で同じこと | `sumie::fuzzing::font_outlines` |
 | `font_select` | 書体の選び方と代わりの書体。入力のバイトから、書体の集まり（多くて 9）・代わりの並び（いつもの 1 本と言語ごとの 4 本）・問い（名前・太さ・幅・傾き・言語・文字）を組む（`sumie_testkit::font_gen::select_case`）。まとまりごとの書体が、覚えを捨てて選んだもの・並びが空の言語を落としたもの・CSS の照合を書いてあるとおりに段ごとに絞る別の書き方の答えと同じ・1 回の払い・返しすぎ | `sumie::fuzzing::font_select` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
-| `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K）。頭の 3 バイトで求める feature・大きさ・字の数を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えない・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
+| `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K）。頭の 3 バイトで求める feature・大きさ・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えない・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
 
 種は `crates/sumie/tests/mutate.rs` の `MEM_SEEDS` と同じにする（試験 `fuzz_seeds_match_mem_seeds` が照らす）。
 `font_sfnt` の種は書体の組み立て器（`sumie_testkit::font_gen::seeds`）が作る（試験 `fuzz_seeds_match_font_seeds` が照らす。組み立て器を変えたら

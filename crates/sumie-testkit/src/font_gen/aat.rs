@@ -615,8 +615,20 @@ pub fn random_ltag(rng: &mut ChaCha) -> Vec<u8> {
 /// 乱数の `feat`。
 pub fn random_feat(rng: &mut ChaCha) -> Vec<u8> {
     let kinds = [1u16, 3, 17, 21, 36, 37, 39].into_iter().filter(|_| rng.chance(2, 3)).collect::<Vec<_>>();
-    let rows: Vec<_> = kinds.iter().map(|&k| (k, if rng.chance(1, 2) { 0x8000 } else { 0 }, vec![0, 1])).collect();
-    feat(&rows)
+    // ときどき、設定のない種類（効かない）
+    let rows: Vec<_> = kinds
+        .iter()
+        .map(|&k| {
+            let flags = if rng.chance(1, 2) { 0x8000 } else { 0 };
+            (k, flags, if rng.chance(1, 8) { vec![] } else { vec![0, 1] })
+        })
+        .collect();
+    let mut d = feat(&rows);
+    // ときどき、終わりの設定が表の外（表の全部が効かない）
+    if rng.chance(1, 8) {
+        d.pop();
+    }
+    d
 }
 
 /// 乱数の `morx`。
@@ -648,17 +660,11 @@ fn a_value(rng: &mut ChaCha) -> i16 {
     rng.range(0, 400) as i16 - 200
 }
 
-/// 乱数の対の並び。
+/// 乱数の対の並び。3 つに 1 つの並びは、同じ対を何度も持つ（実物の Hoefler Text にもある）。
 fn random_pairs(rng: &mut ChaCha) -> Vec<(u16, u16, i16)> {
-    let mut p: Vec<(u16, u16, i16)> = Vec::new();
-    for _ in 0..rng.range(1, 60) {
-        let g = |rng: &mut ChaCha| rng.range(1, u64::from(RANDOM_GLYPHS) - 1) as u16;
-        let (l, r) = (g(rng), g(rng));
-        if !p.iter().any(|p| (p.0, p.1) == (l, r)) {
-            p.push((l, r, a_value(rng)));
-        }
-    }
-    p
+    let most = if rng.chance(1, 3) { 6 } else { u64::from(RANDOM_GLYPHS) - 1 };
+    let g = |rng: &mut ChaCha| rng.range(1, most) as u16;
+    (0..rng.range(1, 60)).map(|_| (g(rng), g(rng), a_value(rng))).collect()
 }
 
 /// 字形とクラスの対の並び。
@@ -943,6 +949,21 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
         0,
         &abc,
         letters(all).table(b"morx", one(1, contextual(&stuck(&[0xffff, 0], 0), &[swap], all))).build(),
+    );
+    // 留まりながら、1 つの字形を次々に新しい番号にする（置き換わった字形の並びが伸びる）
+    let grow = Machine {
+        classes: 5,
+        glyphs: (1..=1000).map(|g| (g, 4)).collect(),
+        form: 8,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![0xffff; 2]), (1, 0x4000, vec![0xffff, 0])],
+    };
+    let next = lookup(8, &(1..=1000).map(|g| (g, u32::from(g % 1000) + 1)).collect::<Vec<_>>(), 2, all);
+    add(
+        "stuck-replaced",
+        0,
+        &[0, 1, 2, 3],
+        letters(all).table(b"morx", one(1, contextual(&grow, &[next], all))).build(),
     );
     let ligatures: Vec<u16> = (0..all).collect();
     let join = ligature(&stuck(&[0], 0xa000), &[0, 0, LAST], &ligatures, &ligatures, all);

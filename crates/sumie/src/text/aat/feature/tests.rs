@@ -9,7 +9,7 @@
 
 use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, ltag, morx};
 
-use super::{NAMES, wanted};
+use super::{FEAT_ROWS, NAMES, wanted};
 use crate::fuzzing::AatInput;
 use crate::text::aat::tests::{ALL, budget, shape};
 
@@ -110,6 +110,54 @@ fn values_and_unknown_names() {
     assert_eq!(wanted(&b, &ask, Some(&two)).unwrap().len(), 0);
 }
 
+/// 1 つでも行か設定の並びが表の外なら、`feat` の全部がないものとみなす（Devanagari Sangam MN・Gujarati Sangam MN）。設定が 1 つもない種類は、
+/// 求めても効かない。
+#[test]
+fn feat_is_used_only_when_whole() {
+    let b = budget();
+    let table = |rows: &[(u16, u16, u32)], count: u16| {
+        let row = |r: &(u16, u16, u32)| {
+            [&u32::to_be_bytes(u32::from(r.0) << 16 | u32::from(r.1))[..], &r.2.to_be_bytes(), &[0, 0, 1, 0]].concat()
+        };
+        let head = [&[0, 1, 0, 0][..], &count.to_be_bytes(), &[0; 6]].concat();
+        [head, rows.iter().flat_map(row).collect(), vec![0; 12]].concat()
+    };
+    let asked = |d: &[u8]| wanted(&b, &[(*b"liga", 0)], Some(d)).unwrap().len();
+    let ends = 12 + 24;
+    for (rows, count, want) in [
+        ([(1, 1, ends), (17, 2, ends + 4)], 2, 1),
+        ([(1, 1, ends), (17, 2, ends + 5)], 2, 0),
+        ([(1, 1, ends), (17, 9, ends)], 2, 0),
+        ([(1, 1, ends), (17, 0, ends + 12)], 2, 1),
+        ([(1, 1, ends), (17, 0, ends + 13)], 2, 0),
+        ([(1, 0, ends), (17, 1, ends)], 2, 0),
+        ([(1, 1, ends), (17, 1, u32::MAX)], 2, 0),
+        ([(1, 1, ends), (17, 1, ends)], 4, 0),
+    ] {
+        assert_eq!(asked(&table(&rows, count)), want, "{rows:?} {count}");
+    }
+    // 版は上の 16 ビットだけを見る
+    let mut minor = table(&[(1, 1, ends), (17, 1, ends)], 2);
+    minor[3] = 1;
+    assert_eq!(asked(&minor), 1);
+    // 行の数の上限（HarfBuzz にはない。実物は 11 まで）
+    let many = |n: u16| {
+        let all: Vec<_> = (0..n).map(|k| (k, 1, 12 + 12 * u32::from(n))).collect();
+        asked(&table(&all, n))
+    };
+    assert_eq!([many(FEAT_ROWS), many(FEAT_ROWS + 1)], [1, 0]);
+}
+
+/// `aalt` は、1 つしか選べない旗がなくても、後に求めた値だけが効く。
+#[test]
+fn the_last_alternate_wins() {
+    let rows: Vec<_> = (0..8u16).map(|k| (17, k, 1 << k, KEEP)).collect();
+    for flag in [0, ONE] {
+        let of = |v: &[u32]| flags(0, &rows, &[(17, flag)], &v.iter().map(|&v| (b"aalt", v)).collect::<Vec<_>>());
+        assert_eq!([of(&[1, 2]), of(&[2, 1]), of(&[1, 5, 3]), of(&[4])], ["2", "1", "3", "4"]);
+    }
+}
+
 /// 種類 39 の行（鎖の旗の番号, 設定）のうち、書体の `ltag` の札が文の言語に当たるものを並べる。
 fn spoken(tags: &[&str], version: u32, lang: &str) -> String {
     let rows = (0..8u16).map(|k| (39, k, 1 << k, KEEP)).collect::<Vec<_>>();
@@ -126,6 +174,21 @@ fn rows_for_a_language() {
     assert_eq!(["sr-RS", "sr"].map(|l| spoken(&["SR_rs", ""], 1, l)), ["1", ""]);
     // 版 0 の表は読まない
     assert_eq!([0, 1, 2].map(|v| spoken(&["sr"], v, "sr")), ["", "1", "1"]);
+}
+
+/// 札を比べる 8 バイトごとに 1 歩（文の言語より長い札は比べない）。
+#[test]
+fn long_tags_take_steps() {
+    let steps = |tag: &str, lang: &str| {
+        let subtables = vec![(4, 1, lookup(6, &[(1, 11)], 2, ALL))];
+        let morx = morx(&[Chain { default: 0, features: vec![(39, 1, 2, KEEP)], subtables }]);
+        let font = letters(ALL).table(b"morx", morx).table(b"ltag", ltag(1, &[tag])).build();
+        shape(font, &AatInput { text: "A", lang, ..AatInput::default() }).0.steps
+    };
+    let lang = "sr-Latn-RS-x-abcdef";
+    let base = steps("sr", lang);
+    assert_eq!(["sr-Latn", "sr-Latn-", "sr-Latn-RS-x-abc", lang].map(|t| steps(t, lang) - base), [0, 1, 2, 2]);
+    assert_eq!([steps("sr-Latn-RS", "sr"), steps("sr", "")], [base, base - 1]);
 }
 
 /// 言語の行も、`feat` に種類がなくても、ファイルの順に当てる。

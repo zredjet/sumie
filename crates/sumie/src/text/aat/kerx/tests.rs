@@ -31,6 +31,38 @@ fn pairs_split_the_value() {
     assert_eq!(line(font(&[(0, pairs()), (0, pairs())]), "ABCD"), "1=0@0,0 2=1@410,0 3=2@868,0 4=3@1412,0");
 }
 
+/// 同じ対が 2 つ以上あれば、2 分で探して初めに当たったもの（真ん中は切り捨て。Hoefler Text の `kern` に 3 組ある）。順が崩れた並びも、
+/// 同じ探し方で見つかるものだけが効く。
+#[test]
+fn repeated_and_unsorted_pairs() {
+    let of = |values: &[i16]| {
+        let same: Vec<_> = values.iter().map(|&v| (1, 2, v)).collect();
+        line(font(&[(0, kerx0(&same))]), "ABC")
+    };
+    let moved = |v: i32| format!("1=0@0,0 2=1@{},0 3=2@{},0", 510 + v, 1030 + v);
+    assert_eq!([of(&[10]), of(&[10, 20]), of(&[10, 20, 40])], [moved(10), moved(10), moved(20)]);
+    assert_eq!([of(&[10, 20, 40, 80]), of(&[10, 20, 40, 80, 160])], [moved(20), moved(40)]);
+    let mut mixed = kerx0(&[(1, 2, 20), (2, 3, 40), (3, 1, 10)]);
+    mixed[16..34].rotate_right(6);
+    assert_eq!(line(font(&[(0, mixed)]), "CABC"), "3=0@0,0 1=1@530,0 2=2@1060,0 3=3@1620,0");
+}
+
+/// 形 2 の、足した値の位置が奇数なら、1 つ前の値。
+#[test]
+fn odd_places_of_values() {
+    let mut run = Vec::new();
+    for (left, right) in [(0, 1), (1, 0), (1, 1), (1, 2), (3, 0), (3, 4)] {
+        let mut t = kerx2(&[(1, 1)], &[(2, 0)], &[vec![10, 20, 40, 80, 160, 320]], 6, ALL);
+        // 形 6 の表の、初めの行の値（頭の 12 バイトは副表の長さと旗）
+        let at = |k: usize| usize::from(u16::from_be_bytes([t[k + 2], t[k + 3]])) - 12 + 12 + 2;
+        let (l, r) = (at(4), at(8));
+        t[l..l + 2].copy_from_slice(&u16::to_be_bytes(left));
+        t[r..r + 2].copy_from_slice(&u16::to_be_bytes(right));
+        run.push(line(font(&[(2, t)]), "AB"));
+    }
+    assert_eq!(run, [520, 520, 530, 530, 530, 590].map(|x| format!("1=0@0,0 2=1@{x},0")));
+}
+
 /// 縦だけの副表・終わりから当てる対の副表（HarfBuzz。harfrust は当てる）・古い版の表は使わない。
 #[test]
 fn unused_subtables() {
@@ -238,7 +270,8 @@ fn a_stuck_machine_is_stopped() {
     assert_eq!(glyphs.len(), 3);
 }
 
-/// 可変の書体の値の副表（組の数が 0 でない）は使わない。旗だけでは決めない。
+/// 可変の書体の値の副表（組の数が 0 でない）は使わない。旗だけでは決めない。HarfBuzz は初めの組の値を当てる（システムの書体に例は
+/// ない。ここの期待値は HarfBuzz の出力でなく、使わないと決めたもの）。
 #[test]
 fn variation_tuples() {
     let plain = kerx0(&[(1, 2, -50), (2, 3, -31), (3, 4, 7)]);

@@ -10,7 +10,7 @@
 
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
-    Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, kerx, kerx0, kerx1, kerx4, letters,
+    Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, contextual, kerx, kerx0, kerx1, kerx4, letters,
     letters_and_marks, ligature, lookup, morx, random, rearrangement, trak,
 };
 use sumie_testkit::font_gen::{FontBuilder, stat};
@@ -83,6 +83,10 @@ pub(super) fn only(kind: u32, body: Vec<u8>) -> Vec<u8> {
 
 /// A と B を字形 20 の合字にする `morx`（B の字形は消える）。
 fn joining() -> Vec<u8> {
+    joining_to(20)
+}
+
+fn joining_to(to: u16) -> Vec<u8> {
     let m = machine(
         6,
         &[(1, 4), (2, 5)],
@@ -90,7 +94,7 @@ fn joining() -> Vec<u8> {
         &[(0, 0, &[0]), (2, 0x8000, &[0]), (0, 0xa000, &[0])],
     );
     let components: Vec<u16> = (0..ALL).collect();
-    only(2, ligature(&m, &[0, LAST], &components, &[0, 0, 0, 20], ALL))
+    only(2, ligature(&m, &[0, LAST], &components, &[0, 0, 0, to], ALL))
 }
 
 /// 消した字形は、位置が決まるまで並びに残る：合字とその次の字形は、対のカーニングでは隣り合わない（Chrome で Hoefler Text の
@@ -169,8 +173,8 @@ fn deleting_the_head_of_a_long_cluster_is_linear() {
         let before = b.work();
         finish(&mut buffer, &mut pos).unwrap();
         assert_eq!((buffer.glyphs().len(), pos.len()), (n - n / 2, n - n / 2));
-        let each = (b.work() - before) / n as u64;
-        assert!((cost::OP_STEP..=5 * cost::OP_STEP).contains(&each), "{n}：{each}");
+        let each = (b.work() - before) as f64 / n as f64;
+        assert!((9.5..10.0).contains(&each), "{n}：{each}");
     }
 }
 
@@ -215,6 +219,21 @@ fn marks_are_classified_after_the_substitutions() {
     assert_eq!(run(joining(), &[21]), "20=0@0,0 3=2@700,0");
 }
 
+/// 合字の値で消した字形も、どのクラスでもない（字形 0 のクラスにならない）：間に残るので、D と C の対は当たらない。
+#[test]
+fn a_ligature_can_delete_itself() {
+    let pairs = kerx0(&[(4, 3, -100), (4, N, -10), (N, 3, -20)]);
+    let run = |to: u16, marks: &[u16]| {
+        let classes: Vec<u8> = (0..ALL).map(|g| if marks.contains(&g) { 3 } else { 1 }).collect();
+        let font = letters(ALL).table(b"morx", joining_to(to)).table(b"kerx", kerx(2, &[(0, pairs.clone())]));
+        places(&shape(font.build(), &AatInput { text: "DABC", classes: &classes, ..AatInput::default() }).1)
+    };
+    for marks in [&[][..], &[0], &[2], &[0, 2], &[0, 1, 2]] {
+        assert_eq!(run(0xffff, marks), "4=0@0,0 3=3@525,0", "{marks:?}");
+    }
+    assert_eq!([run(20, &[0]), run(20, &[0, 2])], ["4=0@0,0 20=1@540,0 3=3@1230,0", "4=0@0,0 20=1@540,0 3=3@1240,0"]);
+}
+
 /// 副表のない鎖だけを並べた大きな表でも、鎖の数だけ歩数を引き、使い切ったら止まる。
 #[test]
 fn empty_chains_take_steps() {
@@ -225,6 +244,62 @@ fn empty_chains_take_steps() {
     assert_eq!((run(3).steps, run(300).steps), (3, 300));
     let r = run(20_000);
     assert!(r.stopped && r.steps == 1024 + (1 << 14), "{r:?}");
+}
+
+/// 1 つの字形が次々に新しい番号になっても、手間は見積もりの式の内（[`shape`] の中で確かめる）。置き換わった字形の並びは、字の数でなく
+/// 番号の数まで伸びるので、短い並びほど重い。
+#[test]
+fn many_replaced_glyphs_stay_in_the_estimate() {
+    // 留まり続ける文脈の機械が、g を g + 1 にする
+    for n in [800u16, 10_000, 30_000] {
+        let m = Machine {
+            classes: 5,
+            glyphs: (1..=n).map(|g| (g, 4)).collect(),
+            form: 8,
+            states: vec![vec![0, 0, 0, 0, 1]; 2],
+            entries: vec![(0, 0, vec![N, N]), (1, 0x4000, vec![N, 0])],
+        };
+        let next = lookup(8, &(1..=n).map(|g| (g, u32::from(g % n) + 1)).collect::<Vec<_>>(), 2, ALL);
+        let font = letters(ALL).table(b"morx", only(1, contextual(&m, &[next], ALL))).build();
+        let r = shape(font, &AatInput { text: "ABCD", ..AatInput::default() }).0;
+        assert!(r.stopped, "{n}");
+    }
+    // 副表ごとに、並びの全部の字形を新しい番号にする
+    for n in [4u16, 48, 200] {
+        let share = STEPS_PER_CHAR as u32 * u32::from(n) + (1 << 14);
+        let g = u32::from(n);
+        let count = (share / (g + 1)).min(65535 / g - 1);
+        let turn = |k: u32| {
+            let from = if k == 0 { 1 } else { k * g };
+            let map: Vec<_> = (0..g).map(|i| ((from + i) as u16, (k + 1) * g + i)).collect();
+            (4, 1, lookup(8, &map, 2, 0))
+        };
+        let subtables = (0..count).map(turn).collect();
+        let font = letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])).build();
+        let text: String = "ABCDEFGHIJKLMNOPQRSTUVW".chars().cycle().take(n.into()).collect();
+        let r = shape(font, &AatInput { text: &text, ..AatInput::default() }).0;
+        assert!(r.work > r.steps * cost::SHAPE_STEP);
+    }
+}
+
+/// 歩数の数え方のうち、種の固定値に出ないもの：同じ番号への置き換えは、置き換わった字形に数えない・非文脈の副表の途中で
+/// 使い切っても止まる。
+#[test]
+fn steps_of_quiet_paths() {
+    let run = |subtables: Vec<(u32, u32, Vec<u8>)>, text: &str| {
+        let font = letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])).build();
+        shape(font, &AatInput { text, ..AatInput::default() }).0
+    };
+    let turn = |v: fn(u16) -> u32| (4, 1, lookup(0, &(1..ALL).map(|g| (g, v(g))).collect::<Vec<_>>(), 2, ALL));
+    // どこからも始められない機械は、並びの字形と、前に置き換わった字形の全部を見て飛ばす
+    let idle = || {
+        let m = machine(4, &[], &[&[0; 4], &[0; 4]], &[(0, 0, &[N, N])]);
+        (1, 1, contextual(&m, &[], ALL))
+    };
+    let of = |v: fn(u16) -> u32| run(vec![turn(v), idle()], "ABCDEF").steps;
+    assert_eq!(of(|g| g.into()) + 6, of(|g| u32::from(g) + 1), "同じ番号への置き換え");
+    let many = run((0..20_000).map(|_| turn(|g| g.into())).collect(), "ABCDEF");
+    assert!(many.stopped && many.steps <= STEPS_PER_CHAR * 6 + (1 << 14), "{many:?}");
 }
 
 /// 歩数を使い切り、結び・消去・`trak` を重ねても、歩数の外の手間は 1 字あたりの分（[`cost::AAT_GLYPH`]）に収まる。
@@ -312,8 +387,9 @@ fn long_chains_are_linear() {
     let mut pos = vec![at(1, 0, 1); n];
     links.settle(&mut pos).unwrap();
     assert_eq!((pos[0].x_offset, pos[0].y_offset), (n as i32 - 1, 1));
-    let each = (b.work() - before) / n as u64;
-    assert!((3 * cost::OP_STEP..16 * cost::OP_STEP).contains(&each), "{each}");
+    let each = (b.work() - before) as f64 / n as f64;
+    // どの段の払いが抜けても、1 字形の分（`OP_STEP`）だけ減る
+    assert!((31.0..32.0).contains(&each), "{each}");
 }
 
 /// 行から離れる動きの初めの副表で、前の結びは外れる。あとの結びは、その字形だけ引き継ぎを切る。
@@ -326,6 +402,14 @@ fn cross_stream_and_attachments() {
     let run = |tables: &[(u32, Vec<u8>)]| line(letters(ALL).table(b"kerx", kerx(2, tables)), "ABCDA");
     assert_eq!(run(&[hook(), cross()]), "1=0@0,0 2=1@603,191 3=2@1030,191 4=3@1560,198 1=4@2100,198");
     assert_eq!(run(&[cross(), hook()]), "1=0@0,0 2=1@93,191 3=2@1030,191 4=3@1560,198 1=4@2100,198");
+}
+
+/// 行から離れる対の副表が 2 つあれば、あとの値に置き換わる（足さない）。
+#[test]
+fn a_later_cross_stream_value_replaces() {
+    let cross = |p: &[_]| (CROSS_STREAM, kerx0(p));
+    let font = letters(ALL).table(b"kerx", kerx(2, &[cross(&[(1, 2, 30)]), cross(&[(1, 2, 70), (2, 3, 5)])]));
+    assert_eq!(line(font, "ABC"), "1=0@0,0 2=1@510,70 3=2@1030,75");
 }
 
 /// 行から離れる動きは、そこから後ろの字形に続く。

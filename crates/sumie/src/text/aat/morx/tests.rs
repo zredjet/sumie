@@ -294,6 +294,14 @@ fn ligatures_take_whole_clusters() {
     assert_eq!(run(2, join(1, 20, 21), "ABDCE"), "21=0 4=0 5=4");
     assert_eq!(run(2, join(4, 5, 22), "ABDCEF"), "1=0 20=1 22=1 6=5");
     assert_eq!(run(2 | DESCENDING, join_back(), "ABDCEF"), "1=0 20=1 22=1 6=5");
+    // 範囲の外の字形も、1 つが 1 歩：動き 2・範囲の 2 字形・外の 2 字形（D と、C の抜けがら）
+    let steps = |second: Vec<u8>| {
+        let table =
+            morx(&[Chain { default: 1, features: vec![], subtables: vec![(2, 1, join(2, 3, 20)), (2, 1, second)] }]);
+        let font = letters(ALL).table(b"morx", table).build();
+        shape(font, &AatInput { text: "ABDCE", ..AatInput::default() }).0.steps
+    };
+    assert_eq!([steps(join(1, 20, 21)), steps(join(1, 9, 21))], [23 + 6, 23]);
 }
 
 /// 終わりから：E を積んで、D で動く。

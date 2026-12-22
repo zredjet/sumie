@@ -479,6 +479,10 @@ pub(crate) const AAT_FEATURE: u64 = 64;
 /// AAT の組版の、歩数で数えない仕事の、字形 1 つあたりの手間の上限（消した字形を除いた写し・結びの並びと、それを位置に直す
 /// 3 度のなめ・字の間を足す）。
 pub(crate) const AAT_GLYPH: u64 = 24 * OP_STEP;
+/// `morx` で置き換わった字形の番号を、重なりなしで `most` 個まで覚える手間（2 バイトの番号の並びと、65,536 個の番号の印）。
+pub(crate) const fn aat_replaced(most: u64) -> u64 {
+    pushes(if most < 1 << 16 { most } else { 1 << 16 }, 2).0.saturating_add(resize(0, 0, 1 << 10, 8).0)
+}
 
 // V：可変の座標・gvar
 

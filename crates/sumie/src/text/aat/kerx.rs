@@ -4,7 +4,7 @@
 //! 形 1 の値の並びの終わり方と積み上げ、形 2 の値の位置（バイト）。
 
 use super::ankr::Anchors;
-use super::lookup::{Lookup, first_where, search_steps};
+use super::lookup::{Lookup, first_hit, search_steps};
 use super::state::{Act, Entry, Machine, index, run_machine};
 use super::{CROSS_STREAM, NONE, Order, Placing, SET_MARK, VERTICAL, next_subtable};
 use crate::budget::Budget;
@@ -39,8 +39,8 @@ pub(crate) fn apply_kerx(
         }
         let Some(s) = next_subtable(&mut rest, 12) else { break };
         let (coverage, tuples) = (u32_at(s, 4).unwrap_or(0), u32_at(s, 8).unwrap_or(0));
-        // 縦だけの副表（例：ヒラギノ角ゴシック W8）と、可変の書体の値（組の数が 0 でない。旗は見ない）は、横書きの左から右では使わない
-        // （HarfBuzz と同じ）
+        // 縦だけの副表（例：ヒラギノ角ゴシック W8）は、横書きの左から右では使わない（HarfBuzz と同じ）。可変の書体の値（組の数が 0 で
+        // ない。旗は見ない）も使わない：HarfBuzz は初めの組の値を当てるが、システムの書体に例がない
         if coverage & VERTICAL == 0 && tuples == 0 && !subtable(s, coverage, anchors, p, steps, budget)? {
             return Ok(false);
         }
@@ -90,8 +90,9 @@ fn subtable(
             // どちらかの表にない字形の対は、動かさない（HarfBuzz・harfrust）
             let search = rows.search().saturating_add(columns.search());
             p.pairs(cross, search, steps, budget, &|a, b| {
+                // 足した位置が奇数なら、1 つ前の値（HarfBuzz）
                 let at = usize::from(rows.u16(a)?).checked_add(columns.u16(b)?.into())?;
-                i16_at(values, at).map(i32::from)
+                i16_at(values, at & !1).map(i32::from)
             })
         }
         4 => {
@@ -229,8 +230,8 @@ impl Act for Attach<'_, '_, '_, '_> {
     ) -> Result<bool, Error> {
         let here = self.order.place(at);
         let action = index(e, 0).filter(|_| self.mark.is_some());
-        // 2 つの字形の点を引く。1 歩と、`ankr` の表を探す分
-        let search = self.anchors.map_or(0, |t| t.point_search()).saturating_mul(2);
+        // 2 つの字形の点を引く。1 歩と、番号で書いてあれば `ankr` の表を探す分
+        let search = self.anchors.filter(|_| self.kind == 1).map_or(0, |t| t.point_search()).saturating_mul(2);
         if action.is_some() && !steps.take(budget, search.saturating_add(1))? {
             return Ok(false);
         }
@@ -262,9 +263,8 @@ impl Act for Attach<'_, '_, '_, '_> {
 /// 字形の対の並び（対の小さい順）から値を引く（`kern` の形 0 も同じ）。
 pub(super) fn pair(pairs: Records<'_>, a: GlyphId, b: GlyphId) -> Option<i32> {
     let want = u32::from(a.0) << 16 | u32::from(b.0);
-    let k = first_where(pairs.len(), |k| pairs.get(k).and_then(|p| u32_at(p, 0)).is_none_or(|v| v >= want));
-    let p = pairs.get(k)?;
-    if u32_at(p, 0)? == want { i16_at(p, 4).map(i32::from) } else { None }
+    let k = first_hit(pairs.len(), |k| Some(want.cmp(&u32_at(pairs.get(k)?, 0)?)))?;
+    i16_at(pairs.get(k)?, 4).map(i32::from)
 }
 
 #[cfg(test)]

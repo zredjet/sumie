@@ -107,7 +107,7 @@ fn seeds_reach_every_path() {
         }
     }
     let named = |all: &[String], prefix: &str| all.iter().filter(|n| n.starts_with(prefix)).count();
-    assert_eq!(named(&stopped, "stuck-"), 4, "{stopped:?}");
+    assert_eq!(named(&stopped, "stuck-"), 5, "{stopped:?}");
     assert!(later.iter().any(|n| n == "rearrange") && later.iter().any(|n| n == "insert"), "{later:?}");
     println!("歩数切れ {stopped:?}・M6 {later:?}");
 }
@@ -123,7 +123,7 @@ fn shapes_have_the_pinned_values() {
         shapes.eat(u32::from(out.later) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "c21b36ce8621e0a1 78b81bdeecc1c6c3");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "e40858d10d3f3ea7 f21d3378937f04bc");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、
@@ -213,7 +213,8 @@ fn stuck_machines_end_at_the_step_limit() {
             let mut glyphs = 0;
             let out = shape(&set, &case, &Never, &mut |_| glyphs += 1);
             assert_eq!(out.check, Check::Ok, "{name}・{chars}");
-            assert_eq!(out.stopped, chars > 1, "{name}・{chars}");
+            // 初めの字 A にもクラスがあるのは `stuck-replaced` だけ
+            assert_eq!(out.stopped, chars > 1 || name == "stuck-replaced", "{name}・{chars}");
             assert!(glyphs > 0 && glyphs <= chars, "{name}・{chars}：{glyphs}");
         }
     }

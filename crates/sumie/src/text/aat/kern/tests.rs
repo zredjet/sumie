@@ -50,6 +50,20 @@ fn classes_of_pairs() {
     assert_eq!(line(font(&[(3, three(3))]), "ABC"), "1=0@0,0 2=1@518,0 3=2@1043,0");
 }
 
+/// 同じ対が 2 つ以上あるときと、順が崩れた並び（[`crate::text::aat::kerx`] と同じ探し方）。
+#[test]
+fn repeated_and_unsorted_pairs() {
+    let of = |values: &[i16]| {
+        let same: Vec<_> = values.iter().map(|&v| (1, 2, v)).collect();
+        line(font(&[(0, kern0(&same))]), "ABC")
+    };
+    let moved = |v: i32| format!("1=0@0,0 2=1@{},0 3=2@{},0", 510 + v, 1030 + v);
+    assert_eq!([of(&[10, 20]), of(&[10, 20, 40, 80]), of(&[10, 20, 40, 80, 160])], [moved(10), moved(20), moved(40)]);
+    let mut mixed = kern0(&[(1, 2, 20), (2, 3, 40), (3, 1, 10)]);
+    mixed[8..26].rotate_right(6);
+    assert_eq!(line(font(&[(0, mixed)]), "CABC"), "3=0@0,0 1=1@530,0 2=2@1060,0 3=3@1620,0");
+}
+
 /// A を積み、B を積んで、値の並びを当てる機械（形 1 の値の位置は、組み立て器が続きの欄 0 番から直す）。
 fn push_and_kern() -> Machine {
     machine(

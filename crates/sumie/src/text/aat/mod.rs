@@ -11,13 +11,21 @@
 //! 2. 書体の GDEF に字形のクラスがあれば、**置き換えたあとの字形**（[`classed`]）のクラスで、結合の記号の旗（[`Placing::skip`]）を
 //!    付け直す。なければ、字の性質で付けた旗のまま（見えない字の旗は、どちらでも残す）
 //! 3. 位置：
-//!    - `kerx`、または GPOS のない書体の Apple の `kern`：消した字形を並びに残したまま（送りは 0 で始める）、字形ごとの送りを
+//!    - `kerx`、または GPOS のない書体の `kern`：消した字形を並びに残したまま（送りは 0 で始める）、字形ごとの送りを
 //!      [`super::buffer::GlyphPos`] に書き、[`kerx::apply_kerx`] か [`kern::apply_kern`]。ほかの字形に結ぶ字形と、行から離れる動きは
-//!      [`Links`] に貯め、[`Links::settle`] で位置に直し、[`finish`] で消した字形を取り除く
+//!      [`Links`] に貯め、[`Links::settle`] で位置に直し、[`finish`] で消した字形を取り除く。`kern` が **OpenType の形でも**（当てるのは
+//!      単位 O の口）、消した字形を残したまま当てる：Helvetica Neue の「ff!」、Athelas の「fl,」の間は詰まらない
 //!    - GPOS のある書体（`kerx` はない）：**先に** [`finish`] で消した字形を取り除き（位置は空の並びを渡す）、GPOS を当てる。GPOS に
 //!      `kern` の feature がなくて Apple の `kern` を使うときも、取り除いたあとに当てる
-//! 4. [`trak::tracking`] の値（端数のまま）を、まとまりごとに 1 度足す。位置を画素の単位に直すのは [`trak::reach`] だけ：
-//!    （送りの和 ＋ まとまりの数 × 量）×（大きさ ÷ upem）。書いた `letter-spacing` は、そのあとに画素の単位で足す
+//! 4. `trak` と `STAT` を持つ書体では、[`trak::tracking`] の値（端数のまま）を字形の送りに足す。足すのは、前の字の続き（結合の記号・
+//!    ZWJ・異体字選択子など、書記素の 2 つ目からの字）から来た字形を**除いた**字形と、並びの 1 つ目の字形（続きでも）。1 つの字から
+//!    できた 2 つの字形には両方に足し、並べ替えで前に出た母音の記号には、並びの頭でなければ足さない。まとまり（`cluster`）では
+//!    決まらない。記号の送りを 0 にするのは、足したあと
+//!
+//!    HarfBuzz は、結びを位置に直す**前**に足す：結ばれた字形は相手から離れない。量は端数なので整数の送りには足さず、位置を画素の
+//!    単位に直すときに [`trak::reach`] で足す：（字形の始めまでの送りの和 ＋ 直したあとのずれ ＋ 個数 × 量）×（大きさ ÷ upem）。
+//!    個数は、その字形より前の、量を足した字形の数。結ばれた字形では、自分でなく**結びの元の字形**の個数を使う。書いた
+//!    `letter-spacing` は、そのあとに画素の単位で足す
 //!
 //! M5 では横書きの左から右だけを組む（縦だけの副表は飛ばす）。どの段も、歩数を使い切ったらそこでやめて偽を返す：呼び手は今の字形の
 //! まま続ける（ADR-34）。
@@ -60,16 +68,26 @@ const SET_MARK: u16 = 0x8000;
 const VERTICAL: u32 = 0x8000_0000;
 /// `kerx`・`kern`：行から離れる向き（横書きなら y）に動かす
 const CROSS_STREAM: u32 = 0x4000_0000;
+
 /// `chars` 字の区切りを、`features` 個の feature を求めて AAT で組む手間の上限（見積もりの式。歩数の持ち分と並べ替える型の大きさに
 /// 依るので、`cost` でなくここに置く：係数は `cost` の「O・K」。字を字形に写す分と、送りを引く分は
 /// 呼び手が足す）。歩数の持ち分が 1 つの区切りの全部の段に効くので、書体の中身に依らない。
 pub(crate) const fn work(chars: u64, features: u64) -> u64 {
-    let steps = chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE).saturating_mul(cost::SHAPE_STEP);
+    let share = chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE);
+    let steps = share.saturating_mul(cost::SHAPE_STEP);
     let fixed = cost::ALLOC_STEP.saturating_mul(64);
+    let rows = if features == 0 { 0 } else { cost::OP_STEP.saturating_mul(feature::FEAT_ROWS as u64) };
     let asked = features
         .saturating_mul(cost::AAT_FEATURE.saturating_mul(2))
-        .saturating_add(cost::stable_sort(features, size_of::<feature::Wanted>() as u64));
-    steps.saturating_add(chars.saturating_mul(cost::AAT_GLYPH)).saturating_add(asked).saturating_add(fixed)
+        .saturating_add(cost::stable_sort(features, size_of::<feature::Wanted>() as u64))
+        .saturating_add(rows);
+    // 置き換わった字形を覚える分：歩数 1 つで増えるのは 1 つまで。数は書体の字形の番号の数で頭打ちなので、短い並びほど重い
+    let old = if chars < state::MANY as u64 { 0 } else { cost::aat_replaced(share) };
+    steps
+        .saturating_add(chars.saturating_mul(cost::AAT_GLYPH))
+        .saturating_add(asked)
+        .saturating_add(old)
+        .saturating_add(fixed)
 }
 
 /// 長さの付いた副表を前から順に渡す。`head` は副表の頭のバイト数で、頭が切れているか、長さが頭より短ければ、そこで終わる。副表の

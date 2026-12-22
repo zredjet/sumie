@@ -218,15 +218,19 @@ impl Line<'_, '_, '_> {
     /// HarfBuzz と harfrust は置き換える）。
     fn replace(&mut self, at: usize, table: &Lookup<'_>) -> Result<(), Error> {
         match self.glyph(at).filter(|&g| g != DELETED).and_then(|g| table.u16(g)) {
-            Some(to) if to == DELETED.0 => {
-                if let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k)) {
-                    g.lig.no = DELETED.0;
-                }
-                self.set(at, DELETED)
-            }
-            Some(to) => self.set(at, GlyphId(to)),
+            Some(to) => self.put(at, to),
             None => Ok(()),
         }
+    }
+
+    /// 表の値を入れる。値で消した字形は、どのクラスでもない（[`super::classed`]）。
+    fn put(&mut self, at: usize, id: u16) -> Result<(), Error> {
+        if id == DELETED.0
+            && let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k))
+        {
+            g.lig.no = DELETED.0;
+        }
+        self.set(at, GlyphId(id))
     }
 
     /// `a` 番目から `b` 番目までを 1 つのまとまりにする。`outer` なら、端の字形と同じまとまりの、外の字形も（合字）。並べ替えでは、
@@ -260,6 +264,7 @@ impl Line<'_, '_, '_> {
             }
             k = k.saturating_add(1);
         }
+        // M5 の左から右では、まとまりはいつも小さい順なので、`first` が `low` と違うことはない（M6 の並べ替えのあとで通る）
         let mut k = from;
         while let Some(before) = k.checked_sub(1).filter(|&k| outer && first != low && cluster(self, k) == Some(first))
         {
@@ -478,7 +483,7 @@ impl Ligature<'_, '_, '_, '_> {
                         self.line.consume(at)?;
                     }
                 }
-                self.line.set(at, GlyphId(id))?;
+                self.line.put(at, id)?;
                 self.stack.drop_top(taken);
                 taken = 0;
                 if !self.line.merge((at, top), true, steps, budget)? {

@@ -61,7 +61,39 @@ fn the_sentinel_is_not_a_glyph() {
     }
 }
 
-/// 形 10 は、どの大きさでも値がない（HarfBuzz・CoreText。システムの書体に例はない）。知らない形も。
+/// 行をそのまま並べた表（形 2・4・6）。
+fn rows(form: u16, unit: u16, rows: &[&[u16]]) -> Vec<u8> {
+    let head = [form, unit, rows.len() as u16, 0, 0, 0];
+    head.iter().chain(rows.iter().copied().flatten()).flat_map(|v| v.to_be_bytes()).collect()
+}
+
+/// 同じ字形の行が 2 つ以上あれば、2 分で探して初めに当たったもの。終わりの印の行は、数に入っていても、1 つだけ除いてから探す（片方だけ
+/// 0xFFFF の範囲は印でない）。期待値は HarfBuzz の出力。
+#[test]
+fn repeated_rows_and_the_counted_sentinel() {
+    let value = |d: &[u8], g: u16| Lookup::new(d, 2, 20).unwrap().u16(GlyphId(g));
+    let six = |values: &[u16], ends: usize| {
+        let all: Vec<[u16; 2]> = values.iter().map(|&v| [3, v]).chain(vec![[0xffff, 0]; ends]).collect();
+        value(&rows(6, 4, &all.iter().map(|r| &r[..]).collect::<Vec<_>>()), 3)
+    };
+    assert_eq!([six(&[11, 12], 0), six(&[11, 12, 13], 0), six(&[11, 12, 13, 14], 0)], [Some(11), Some(12), Some(12)]);
+    assert_eq!([six(&[11, 12], 1), six(&[11, 12, 13], 1), six(&[11, 12, 13, 14], 1)], [Some(11), Some(12), Some(12)]);
+    assert_eq!(six(&[11, 12], 2), Some(12));
+    let two = |end: &[u16]| {
+        let all: [&[u16]; 4] = [&[4, 2, 11], &[4, 3, 12], &[5, 3, 13], end];
+        let d = rows(2, 6, &all[..if end.is_empty() { 3 } else { 4 }]);
+        [2, 3, 4, 5].map(|g| value(&d, g).unwrap())
+    };
+    for end in [&[][..], &[0xffff, 0xffff, 0], &[0xffff, 0xfffe, 0]] {
+        assert_eq!(two(end), [11, 12, 12, 13], "{end:?}");
+    }
+    assert_eq!([2, 3, 4].map(|g| value(&rows(2, 6, &[&[4, 2, 11], &[4, 3, 12]]), g)), [Some(11); 3]);
+    // 印を除くかどうかで真ん中が変わる並び
+    let four = |end: &[u16]| value(&rows(2, 6, &[&[4, 3, 11], &[4, 3, 12], end]), 3);
+    assert_eq!([four(&[0xffff, 0xffff, 0]), four(&[0xffff, 0xfffe, 0])], [Some(11), Some(12)]);
+}
+
+/// 形 10 は、どの大きさでも値がない（`morx`・`ankr` では HarfBuzz・CoreText も。システムの書体に例はない）。知らない形も。
 #[test]
 fn the_last_form_has_no_values() {
     for size in [1, 2, 4] {

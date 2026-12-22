@@ -4817,6 +4817,22 @@ pub fn aat_shape(
     AatOutcome { counted_peak: budget.peak(), charged_total: total, charges: count, ..r }
 }
 
+/// 書体（集まりの `face` 番目）の `trak` が、`size` の大きさで字形に足す量（書体の単位。端数のまま）。`trak` か `STAT` がなければ `None`。
+pub fn aat_tracking(fonts: &crate::FontSet, face: usize, size: Option<f64>) -> Option<f64> {
+    use crate::font::sfnt::Table;
+    let face = fonts.face(crate::font::FaceNo(u32::try_from(face).ok()?))?;
+    face.table(Table::Stat)?;
+    Some(crate::text::aat::trak::tracking(face.table(Table::Trak)?, size))
+}
+
+/// 払った手間が、見積もりの式の内か。
+fn aat_within(work: u64, chars: u64, input: &AatInput<'_>) -> Check {
+    if work > crate::text::aat::work(chars, input.features.len() as u64) {
+        return Check::Violation("AAT の組版の手間が見積もりを超えた");
+    }
+    Check::Ok
+}
+
 fn run_aat(
     budget: &Budget<'_>,
     face: crate::font::basic::Face<'_>,
@@ -4857,7 +4873,9 @@ fn run_aat(
             morx::Done::Stopped => r.stopped = true,
             morx::Done::Later => {
                 r.later = true;
-                return Ok(Check::Ok);
+                r.steps = whole.saturating_sub(steps.left());
+                r.work = budget.work().saturating_sub(start);
+                return Ok(aat_within(r.work, chars, input));
             }
         }
     }
@@ -4923,8 +4941,9 @@ fn run_aat(
     r.work = budget.work().saturating_sub(start);
     r.steps = whole.saturating_sub(steps.left());
     r.glyphs = line.len();
-    if r.work > crate::text::aat::work(chars, input.features.len() as u64) {
-        return Ok(Check::Violation("AAT の組版の手間が見積もりを超えた"));
+    let within = aat_within(r.work, chars, input);
+    if within != Check::Ok {
+        return Ok(within);
     }
     for (g, p) in line.iter().zip(pos.as_slice()) {
         out(ShapedGlyph {
