@@ -54,7 +54,7 @@ use std::path::PathBuf;
 const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle resvg <in.svg> <out.png> [--fonts system|none|<dir>] [--scale S]   resvg（Kura の設定）で描き、使った書体を出す
   oracle chrome <in.svg> <out.png>                                       Chrome のヘッドレスで描く（大きさは resvg と同じ）
-  dom <in.svg>… [--props 名,名] [--chars]                                Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
+  dom <in.svg>… [--props 名,名[,@spans]] [--chars]                       Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
   shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文] [--base harfrust|hb] [--all-faces]
                                                                          正（harfrust か手元の hb-shape）と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
   ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N] [--save <dir>] [--against hb|harfrust [--confirm]]
@@ -91,7 +91,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   sizes [--root corpus] [--out local/sizes] [--fonts none]                受ける・断ると大きさを resvg と照らす（FR-OUT-02・NFR-10）
   latency [--scale N] [--filter …]                                       敵対的な入力で、ns／単位と中止を読む間の最大を測る
   textflow <in.svg>                                                      描く木の text ごとの字・位置の並び・文字の値（dom と照らす）
-  values [--root corpus] [--out local/values] [--dump <in.svg>]           id のある要素の計算した値を usvg の木と照らす（ADR-63 (5)）";
+  values [--root corpus] [--out local/values] [--fonts none|system|<フォルダ>] [--dump <in.svg>]           id のある要素の計算した値を usvg の木と照らす（ADR-63 (5)）";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

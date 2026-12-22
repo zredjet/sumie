@@ -364,8 +364,9 @@ fn compare(
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--root", "--out", "--dump", "--examples", "--filter"], &[], 0)?;
-    let resvg = Resvg::new(&Fonts::parse("none")?);
+    check_args(args, &["--root", "--out", "--dump", "--examples", "--filter", "--fonts"], &[], 0)?;
+    // 文字だけの群は、書体がないと usvg の木から消える（ADR-78 (1) の E）。--fonts system で照らす
+    let resvg = Resvg::new(&Fonts::parse(arg(args, "--fonts").unwrap_or("none"))?);
     if let Some(p) = arg(args, "--dump") {
         return dump(&resvg, p);
     }
