@@ -175,6 +175,8 @@ pub(crate) struct Globals {
     /// stroke-box・border-box になりうる `transform-box` の宣言がある（fill-box・content-box・view-box でない値か、全体の言葉。
     /// 木を作る段が線の箱も求める。C6 の 2 回目のレビュー）
     any_sbox: bool,
+    /// `vector-effect` を書いた要素がある（照明の中身の箱が、写したパスの制御点の箱を求めうる。M4 の単位 E2d）
+    any_effect: bool,
     /// 文書の要素ごとの木を作る段の重みの和（型紙への道をたどる分の上限。ADR-123）
     all_work: u64,
     /// filter の要素の数と、その子の節・孫の節の数、それらと filter の要素の属性の数と値のバイト数（型紙を集める上限。M4 の
@@ -528,6 +530,7 @@ fn global_pass<'b>(
     let effect_ids = [lookup(b"clip-path", false), lookup(b"mask-image", false)];
     let clip_ps = lookup(b"clip-path", false);
     let tbox_id = lookup(b"transform-box", false);
+    let vector_id = lookup(b"vector-effect", false);
     let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let filter_id = lookup(b"filter", false);
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
@@ -599,6 +602,9 @@ fn global_pass<'b>(
                 if s.wide == WIDE_NONE {
                     g.max_filter = g.max_filter.max(s.value.len() as u64);
                 }
+            }
+            if p == vector_id {
+                g.any_effect = true;
             }
             if p == tbox_id {
                 g.any_tbox = true;
@@ -986,8 +992,12 @@ pub(crate) fn node_weights<'b>(
                 })
                 // 移動だけのパスの marker の節の箱（移動の点。marker の要素のある文書だけ。C5 の 1 回目のレビュー）
                 .saturating_add(if g.markers > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
-                // 太さが画面の単位の線の、写したパスの制御点の箱（照明のある文書だけ。M4 の単位 E2d）
-                .saturating_add(if g.lights > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
+                // 太さが画面の単位の線の、写したパスの制御点の箱（照明と vector-effect のある文書だけ。M4 の単位 E2d）
+                .saturating_add(if g.lights > 0 && g.any_effect {
+                    segs.saturating_mul(cost::BOUNDS_SEGMENT)
+                } else {
+                    0
+                })
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
                     segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
