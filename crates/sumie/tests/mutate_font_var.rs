@@ -55,7 +55,12 @@ fn differs(data: &[u8], asks: &[Ask], g: &VarGlyph<'_>) -> Option<String> {
     }
     let mut heights = g.default_heights.map(i128::from);
     for (k, (h, by)) in heights.iter_mut().zip(font.heights(&coords)).enumerate() {
-        *h = if k < 2 || by == 0 { *h + by } else { (*h + by).max(0) };
+        // 書いていない高さ（0）は、差分があっても書いていないまま
+        *h = match k {
+            0 | 1 => *h + by,
+            _ if *h > 0 => (*h + by).max(0),
+            _ => *h,
+        };
     }
     if heights != g.heights.map(i128::from) {
         return Some(format!("高さが {:?}、読み直しは {heights:?}", g.heights));

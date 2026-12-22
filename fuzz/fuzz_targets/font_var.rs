@@ -48,8 +48,13 @@ fuzz_target!(|data: &[u8]| {
         let moved = coords.iter().any(|c| *c != 0);
         assert_eq!(if moved { &coords[..] } else { &[] }, g.coords, "座標（{:?}）", asks[g.ask]);
         for (k, by) in font.heights(&coords).into_iter().enumerate() {
-            let want = i128::from(g.default_heights[k]) + by;
-            let want = if k < 2 || by == 0 { want } else { want.max(0) };
+            let own = i128::from(g.default_heights[k]);
+            // 書いていない高さ（0）は、差分があっても書いていないまま
+            let want = match k {
+                0 | 1 => own + by,
+                _ if own > 0 => (own + by).max(0),
+                _ => own,
+            };
             assert_eq!(want, i128::from(g.heights[k]), "高さの {k} 番");
         }
         assert_eq!(font.advance(o.glyph, &coords), g.advance.map(i128::from), "字形 {} の送り", o.glyph);

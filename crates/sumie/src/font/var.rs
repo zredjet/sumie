@@ -7,7 +7,7 @@
 //! - 送りは `HVAR`。ない書体（macOS では Skia と ThonburiUI）は、`gvar` が仮の点を動かす量から出す（字形そのものの仮の点だけを使い、
 //!   USE_MY_METRICS の部品は見ない。この 2 書体に、その旗の部品はない）。書体の単位の整数に丸め、負にはしない
 //! - 上と下の高さは `MVAR` の `hasc`・`hdsc`（仕様は `OS/2` の値の差分とだけ言うが、`hhea` の高さにも足す。CoreText と同じ）、x の高さと
-//!   大文字の高さは `xhgt`・`cpht`
+//!   大文字の高さは `xhgt`・`cpht`（`OS/2` に書いていない高さには足さず、書いていないままにする）
 //! - `avar` は版 1 だけを読む（版 2 は、ないものとして扱う。macOS の書体に実例はない）。壊れた表は、ないものとして扱う
 
 use super::axes;
@@ -458,6 +458,9 @@ fn heights(budget: &Budget<'_>, face: Face<'_>, coords: &[Coord]) -> Result<Heig
         let (Some(outer), Some(inner)) = (u16_at(row, 4), u16_at(row, 6)) else { continue };
         let by = round_delta(store.delta(budget, outer, inner, scalars.as_slice())?).saturating_mul(sign);
         match tag {
+            // 書いていない高さ（0）に差分だけを足すと、書いてあるように見える（New York の x の高さがそう）
+            b"cpht" if h.cap_height <= 0 => {}
+            b"xhgt" if h.x_height <= 0 => {}
             b"cpht" => h.cap_height = h.cap_height.saturating_add(by).max(0),
             b"hasc" => h.ascent = h.ascent.saturating_add(by),
             b"hdsc" => h.descent = h.descent.saturating_add(by),

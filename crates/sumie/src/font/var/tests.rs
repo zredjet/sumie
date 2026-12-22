@@ -197,6 +197,12 @@ fn heights_from_mvar() {
     assert_eq!(at(&f, 650.0), [805, 250, 485, 201]); // hdsc −50.5 → −50、cpht −499.5 → −499
     let none = light_to_black().table(b"OS/2", os2(&v)).table(b"MVAR", mvar_records(&store(), &[]));
     assert_eq!(at(&none, 900.0), [800, 200, 480, 700]);
+    // `OS/2` に書いていない高さは、書いていないまま（x の高さだけがない書体は New York）
+    let missing = light_to_black()
+        .table(b"OS/2", os2(&Os2 { x_height: 0, ..v }))
+        .table(b"MVAR", mvar_records(&store(), &records));
+    assert_eq!(at(&missing, 900.0), [810, 301, 0, 0]);
+    assert_eq!(at(&missing, 650.0), [805, 250, 0, 201]);
 }
 
 /// 印を立てたあとの、最初の確かめでだけ止める。

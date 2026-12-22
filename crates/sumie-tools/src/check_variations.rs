@@ -339,7 +339,9 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                     (Some(a), Some(b)) => (a - b).abs() <= 0.5,
                     (a, b) => a == b,
                 };
-                let theirs = [of(heights.x_height), of(heights.cap_height)];
+                // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
+                let theirs = [(2, heights.x_height), (3, heights.cap_height)]
+                    .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
                 if !(same(ours[0], theirs[0]) && same(ours[1], theirs[1])) {
                     t.add(&at, &place.0, Kind::Heights, format!("{ours:?} と {theirs:?}"));
                 }
