@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sumie::fuzzing::{Check, GlyphState, OutlineOutcome, VAR_GLYPH_WORK, VarAsk, VarGlyph, font_variations};
-use sumie::{Cancel, FontKey, FontSource};
+use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::alloc::{assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::naive::{Answer, Path, varied};
@@ -47,21 +47,15 @@ fn ask_of(a: &Ask) -> VarAsk<'_> {
 /// 本体の答え 1 つを、別に書いた読みと照らす。
 fn differs(data: &[u8], asks: &[Ask], g: &VarGlyph<'_>) -> Option<String> {
     let o = &g.outline;
-    let font = VarFace::open(data, o.face)?;
+    let Some(font) = VarFace::open(data, o.face) else {
+        return Some(format!("書体 {} は、読み直しでは可変でない", o.face));
+    };
     let coords = font.coords(&asks[g.ask]);
     let moved = coords.iter().any(|c| *c != 0);
     if (if moved { &coords[..] } else { &[] }) != g.coords {
         return Some(format!("座標が {:?}、読み直しは {coords:?}（{:?}）", g.coords, asks[g.ask]));
     }
-    let mut heights = g.default_heights.map(i128::from);
-    for (k, (h, by)) in heights.iter_mut().zip(font.heights(&coords)).enumerate() {
-        // 書いていない高さ（0）は、差分があっても書いていないまま
-        *h = match k {
-            0 | 1 => *h + by,
-            _ if *h > 0 => (*h + by).max(0),
-            _ => *h,
-        };
-    }
+    let heights = font.heights(g.default_heights, &coords);
     if heights != g.heights.map(i128::from) {
         return Some(format!("高さが {:?}、読み直しは {heights:?}", g.heights));
     }
@@ -100,6 +94,9 @@ fn compare(what: &str, data: &[u8], asks: &[Ask], most: u32) -> OutlineOutcome {
     if let Some(wrong) = wrong {
         panic!("{wrong}");
     }
+    let set = FontSet::new(std::slice::from_ref(&file), &FontLimits::default(), &Never).unwrap();
+    let faces = set.faces().iter().filter(|f| VarFace::open(data, f.index).is_some()).count();
+    assert_eq!(out.faces, faces, "{what}：可変の書体の数が、読み直しと違う");
     out
 }
 
@@ -302,7 +299,10 @@ fn variations_survive_seeded_mutations() {
             let from = if k % 50 == 49 { &heavy } else { &light };
             let (name, seed) = from[(k / 50 + k + lane) % from.len()];
             let case = mutated(&mut rng, seed);
-            let out = compare(&format!("{lane} の {k} 件目（{name}）"), &case, &asks(&case)[..2], 40);
+            // 書いてある指定と、太くしたものか左へ傾けたもの
+            let mut list = asks(&case);
+            list.swap(1, 1 + k % 2);
+            let out = compare(&format!("{lane} の {k} 件目（{name}）"), &case, &list[..2], 40);
             faces += out.faces;
             read += out.glyphs - out.broken - out.complex;
             complex += out.complex;

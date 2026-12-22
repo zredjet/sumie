@@ -362,8 +362,19 @@ impl<'a> VarFace<'a> {
         out.unwrap_or(0)
     }
 
-    /// 高さの差分：上・下（下向きに正）・x の高さ・大文字の高さ。
-    pub fn heights(&self, coords: &[i16]) -> [i128; 4] {
+    /// 高さ：上・下（下向きに正）・x の高さ・大文字の高さ。`default` は既定の実体のもの。書いていない x の高さと大文字の高さ（0）は、
+    /// 差分があっても書いていないまま。
+    pub fn heights(&self, default: [i32; 4], coords: &[i16]) -> [i128; 4] {
+        let by = self.height_moves(coords);
+        std::array::from_fn(|k| match i128::from(default[k]) {
+            own if k < 2 => own + by[k],
+            own if own > 0 => (own + by[k]).max(0),
+            own => own,
+        })
+    }
+
+    /// 高さの差分。
+    fn height_moves(&self, coords: &[i16]) -> [i128; 4] {
         let none = [0; 4];
         let Some(t) = self.font.table(b"MVAR").filter(|t| self.font.num(*t, 0, 2) == Some(1)) else { return none };
         let Some(store) = self.sub(t, 10, 2).and_then(|s| self.whole(s)) else { return none };

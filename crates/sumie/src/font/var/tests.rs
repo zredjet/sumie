@@ -70,6 +70,33 @@ fn normalized_coordinates() {
     assert_eq!([coord(&one_sided, 100.0), coord(&one_sided, 900.0)], [0, D]);
 }
 
+/// 払う手間：軸ごと（値を決める段と正規化の段）と、`avar` の写しの組ごと。
+#[test]
+fn pays_by_the_axes() {
+    let work = |axes: usize, map: usize| {
+        let axes: Vec<_> = (0..axes).map(|k| ([b'A' + k as u8; 4], [100 * F, 400 * F, 900 * F])).collect();
+        let mut f = FontBuilder::new(1000, &[(500, 0)]).table(b"fvar", fvar(&axes, &[]));
+        if map > 0 {
+            f = f.table(b"avar", avar(&vec![vec![(0, 0); map]; axes.len()]));
+        }
+        with(&[f], |b, set, vars| {
+            // 既定の実体なので、番号を引く前に終わる。2 度目は置き場を確保しない
+            let mut last = 0;
+            for _ in 0..2 {
+                let before = b.work();
+                vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(400.0)).unwrap();
+                last = b.work() - before;
+            }
+            last
+        })
+    };
+    // 軸 1 つ：名前つきの軸を探す 3 度・値・正規化と、値と座標を置く手間
+    let stored = 2 * cost::OP_STEP + cost::copy(4) + cost::copy(2);
+    let axis = 5 * cost::VAR_AXIS + stored;
+    assert_eq!([work(3, 0) - work(1, 0), work(7, 0) - work(3, 0)], [2 * axis, 4 * axis]);
+    assert_eq!([work(3, 5) - work(3, 0), work(3, 9) - work(3, 5)], [15 * cost::OP_STEP, 12 * cost::OP_STEP]);
+}
+
 /// `avar` の写しと、使わない写し。
 #[test]
 fn axis_maps() {
@@ -158,6 +185,9 @@ fn advances_from_hvar() {
     assert_eq!(mapped(index_map(0, 1, 1, &[(1, 0), (0, 0)])), [Some(0), Some(610), None]);
     // 写しの外は、最後の項
     assert_eq!(mapped(index_map(1, 3, 9, &[(0, 1)])), [Some(399), Some(499), None]);
+    // 下の桁が 9 ビット以上の写し
+    assert_eq!(mapped(index_map(0, 2, 9, &[(0, 1), (1, 0)])), [Some(399), Some(0), None]);
+    assert_eq!(mapped(index_map(0, 3, 16, &[(1, 0), (0, 0)])), [Some(0), Some(610), None]);
     // 差分なしの印と、ない表
     assert_eq!(mapped(index_map(1, 4, 16, &[(0xffff, 0xffff), (2, 0)])), [Some(500), Some(600), None]);
     // 読めない写しは、ないのと同じ

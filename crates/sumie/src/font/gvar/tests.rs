@@ -15,6 +15,18 @@ use crate::{FontKey, FontSource};
 
 /// 1 軸の書体の 0 番の字形の、点の動き。`points` は輪郭の点（仮の点は足す）、`contours` は輪郭ごとの点の数。
 fn moved(data: &[u8], c: i16, points: &[(f64, f64)], contours: &[u32]) -> (State, Vec<(f64, f64)>) {
+    let (state, moves, _) = counted(data, c, points, contours, [0; 2]);
+    (state, moves)
+}
+
+/// [`moved`] と、払った手間（置き場を確保しない 2 度目のもの）。`before` は、先に数えてある組と差分の数。
+fn counted(
+    data: &[u8],
+    c: i16,
+    points: &[(f64, f64)],
+    contours: &[u32],
+    before: [usize; 2],
+) -> (State, Vec<(f64, f64)>, u64) {
     let file = FontBuilder::new(1000, &[(500, 0)])
         .table(b"fvar", fvar(&[(*b"wght", [100 << 16, 400 << 16, 900 << 16])], &[]))
         .table(b"gvar", gvar(1, &[vec![D]], &[data.to_vec()], true));
@@ -24,11 +36,19 @@ fn moved(data: &[u8], c: i16, points: &[(f64, f64)], contours: &[u32]) -> (State
     let gvar = Gvar::open(set.face(FaceNo(0)).unwrap(), 1).unwrap();
     let mut room = Room::new(&b);
     let coords = [Coord(c)];
-    let mut deltas = Deltas::new(Some(gvar), &coords, &mut room);
-    let mut p: Vec<Point> = points.iter().chain(&[(0.0, 0.0); 4]).map(|p| Point { x: p.0, y: p.1 }).collect();
-    let state = deltas.vary(&b, GlyphId(0), &mut p, contours).unwrap();
-    let own = points.iter().chain(&[(0.0, 0.0); 4]);
-    (state, p.iter().zip(own).map(|(p, o)| (p.x - o.0, p.y - o.1)).collect())
+    let own = || points.iter().chain(&[(0.0, 0.0); 4]);
+    let mut read = || {
+        let mut deltas = Deltas::new(Some(gvar), &coords, &mut room);
+        [deltas.tuples, deltas.deltas] = before;
+        let mut p: Vec<Point> = own().map(|p| Point { x: p.0, y: p.1 }).collect();
+        let start = b.work();
+        let state = deltas.vary(&b, GlyphId(0), &mut p, contours).unwrap();
+        (state, p.iter().zip(own()).map(|(p, o)| (p.x - o.0, p.y - o.1)).collect::<Vec<_>>(), b.work() - start)
+    };
+    let first = read();
+    let again = read();
+    assert_eq!((first.0, first.1), (again.0, again.1.clone()));
+    again
 }
 
 /// x だけの動きの、輪郭の点の分。
@@ -57,9 +77,10 @@ fn untouched_points_are_inferred() {
     // 仮の点にだけ触れる組は、輪郭を動かさない
     assert_eq!(xs(&some(&[(5, 99, 0)]), D, &p, &[4]), [0.0; 4]);
     // 補いは元の位置で決まり（組を足した順に依らない）、割り切れない比は 16.16 に丸める
-    let p = [0.0, 1.0, 3.0];
-    let two = [Tuple::some(&[D], &[(0, 0, 0), (2, 1, 0)]), Tuple::some(&[D], &[(0, 100, 0), (2, 100, 0)])];
-    assert_eq!(xs(&two, D, &p, &[3]), [100.0, 100.0 + 21_845.0 / 65_536.0, 101.0]);
+    let p = [0.0, 1.0, 2.0, 3.0];
+    let two = [Tuple::some(&[D], &[(0, 0, 0), (3, 1, 0)]), Tuple::some(&[D], &[(0, 100, 0), (3, 100, 0)])];
+    let part = |v: f64| 100.0 + v / 65_536.0;
+    assert_eq!(xs(&two, D, &p, &[4]), [100.0, part(21_845.0), part(43_691.0), 101.0]);
 }
 
 /// 点の間と差分がいちばん大きくても、比は正しい（積は 64 ビットに入らない）。
@@ -107,9 +128,9 @@ fn tuples_scale_and_add_up() {
     assert_eq!(one(Tuple { peak: vec![], ..t() }, D / 2), 50.0);
 }
 
-/// 壊れた字形は動かない（途中までの組も足さない）。頭打ちを超えた字形はそう答える。
+/// 壊れた字形は動かない（途中までの組も足さない）。
 #[test]
-fn broken_and_crowded_glyphs() {
+fn broken_glyphs() {
     let good = Tuple::all(&[D], &[(100, 0); 5]);
     let none = vec![(0.0, 0.0); 5];
     let read = |d: &[u8]| moved(d, D, &[(0.0, 0.0)], &[1]);
@@ -128,9 +149,76 @@ fn broken_and_crowded_glyphs() {
     assert_eq!((read(&long).1, &long[10..13]), (vec![(100.0, 0.0); 5], &[1, 0, 0][..]));
     long[11] = 1;
     assert_eq!(read(&long).1, none);
-    // 組の数
-    let zero = Tuple { peak: vec![-D], ..Tuple::all(&[], &[(0, 0); 5]) };
-    assert_eq!(read(&glyph_variations(None, &vec![zero.clone(); 4095])).0, State::Read);
+    // 点の番号は 65,535 まで（ない点の差分は読み飛ばす）。16 ビットを超えても、0 番へは戻らない
+    let listed = |first: u16, step: u16| {
+        let mut own = vec![2, 0x81];
+        own.extend([first, step].iter().flat_map(|v| v.to_be_bytes()));
+        own.extend([0x01, 9, 7, 0x81]);
+        read(&[&[0, 1, 0, 10, 0, 10, 0xa0, 0, 0x40, 0][..], &own].concat())
+    };
+    let mut nine = none.clone();
+    nine[0].0 = 9.0;
+    assert_eq!([listed(0, 65_535).1, listed(1, 65_535).1], [nine, none.clone()]);
+    // 組の数の、決まりのない 3 ビットは見ない
+    let mut flagged = whole.clone();
+    flagged[0] |= 0x70;
+    assert_eq!(read(&flagged), read(&whole));
+}
+
+/// 組と差分の頭打ちの、ちょうどの境。差分は、読む点の番号の数と、重みが 0 でない組ごとの、点（仮の点を含む）・輪郭・番号の数の和。
+#[test]
+fn caps_are_exact() {
+    let p = [(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)];
+    let state = |d: &[u8], contours: &[u32], before| counted(d, D, &p, contours, before).0;
+    // 数えた差分が `want` なら、残りがちょうどのとき読め、1 つ足りなければ読めない
+    let check = |d: &[u8], contours: &[u32], want: usize| {
+        assert_eq!(state(d, contours, [0, MAX_DELTAS - want]), State::Read);
+        assert_eq!(state(d, contours, [0, MAX_DELTAS - want + 1]), State::TooComplex);
+    };
+    let all = Tuple::all(&[D], &[(1, 1); 7]);
+    let some = Tuple::some(&[D], &[(0, 1, 1), (2, 1, 1)]);
+    let none = Tuple { peak: vec![-D], ..some.clone() };
+    check(&glyph_variations(None, std::slice::from_ref(&all)), &[3], 7 + 1);
+    check(&glyph_variations(None, std::slice::from_ref(&all)), &[1, 1, 1], 7 + 3);
+    check(&glyph_variations(None, std::slice::from_ref(&some)), &[3], 2 + 7 + 1 + 2);
+    // 共有の並びを読むのは 1 度で、使う組ごとに番号の数を足す。重みが 0 の組は、自分の並びも読まない
+    let shared = Tuple { points: None, ..some.clone() };
+    let mixed = [shared.clone(), shared, all, none.clone()];
+    check(&glyph_variations(Some(&[0, 2]), &mixed[..2]), &[2, 1], 2 + 2 * (7 + 2 + 2));
+    check(&glyph_variations(None, &mixed[2..]), &[3], 7 + 1);
+    // 組は、重みが 0 でも数える
+    let two = glyph_variations(None, &[none.clone(), none]);
+    assert_eq!(state(&two, &[3], [MAX_TUPLES - 2, 0]), State::Read);
+    assert_eq!(state(&two, &[3], [MAX_TUPLES - 1, 0]), State::TooComplex);
+}
+
+/// 払う手間：組・番号・差分・補い・足し合わせの数に比例する。
+#[test]
+fn pays_by_the_counts() {
+    let points = |n: usize| -> Vec<(f64, f64)> { (0..n).map(|k| (k as f64, 0.0)).collect() };
+    let work = |tuples: &[Tuple], n: usize, contours: &[u32]| {
+        let (state, _, work) = counted(&glyph_variations(None, tuples), D, &points(n), contours, [0; 2]);
+        assert_eq!(state, State::Read);
+        work
+    };
+    let sizes = [size_of::<Move>() as u64, size_of::<Touch>() as u64];
+    let filled = |n: u64, size: u64| cost::OP_STEP + cost::fill(n * size);
+    // 組が 1 つもなくても、和を 0 で埋めて、点ごとに足す
+    let base = |n: u64| cost::OP_STEP + filled(n + 4, sizes[0]) + (n + 4) * cost::VAR_DELTA;
+    assert_eq!(work(&[], 9, &[9]), base(9));
+    // 組の頭：軸ごとと 1 つ
+    let head = 2 * cost::VAR_AXIS;
+    let off = Tuple { peak: vec![-D], ..Tuple::all(&[], &[(1, 1); 13]) };
+    assert_eq!(work(&vec![off; 3], 9, &[9]), base(9) + 3 * head);
+    // 全部の点：横と縦の差分
+    let all = Tuple::all(&[D], &[(1, 1); 13]);
+    assert_eq!(work(&vec![all; 2], 9, &[9]), base(9) + 2 * (head + 2 * 13 * cost::VAR_DELTA));
+    // 挙げた点（1 番と 5 番。輪郭は 9 点と 0 点）：番号・点ごとの置き場・横と縦の差分・輪郭・手前の飛ばし・間の点の数えと補い・足し合わせ
+    let some = Tuple::some(&[D], &[(1, 1, 1), (5, 1, 1)]);
+    let number = cost::VAR_DELTA + cost::OP_STEP + cost::copy(2);
+    let inferred = cost::OP_STEP + 7 * (cost::OP_STEP + 2 * cost::VAR_DELTA);
+    let one = 2 * number + filled(13, sizes[1]) + 4 * cost::VAR_DELTA + 2 * cost::OP_STEP + inferred;
+    assert_eq!(work(&[some], 9, &[9, 0]), base(9) + head + one + 13 * cost::VAR_DELTA);
 }
 
 /// 詰め方：並びの長さの境と、2 バイトの数。

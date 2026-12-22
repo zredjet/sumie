@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
 use sumie::fuzzing::{Check, GlyphState, VarAsk, font_variations};
-use sumie::{Cancel, FontKey, FontSource};
+use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::font_gen::naive::{Answer, Path, varied};
 use sumie_testkit::font_gen::naive_var::{Counts, Style, VarFace};
 use sumie_testkit::font_gen::var::asks;
@@ -47,16 +47,7 @@ fuzz_target!(|data: &[u8]| {
         let coords = font.coords(&asks[g.ask]);
         let moved = coords.iter().any(|c| *c != 0);
         assert_eq!(if moved { &coords[..] } else { &[] }, g.coords, "座標（{:?}）", asks[g.ask]);
-        for (k, by) in font.heights(&coords).into_iter().enumerate() {
-            let own = i128::from(g.default_heights[k]);
-            // 書いていない高さ（0）は、差分があっても書いていないまま
-            let want = match k {
-                0 | 1 => own + by,
-                _ if own > 0 => (own + by).max(0),
-                _ => own,
-            };
-            assert_eq!(want, i128::from(g.heights[k]), "高さの {k} 番");
-        }
+        assert_eq!(font.heights(g.default_heights, &coords), g.heights.map(i128::from), "高さ");
         assert_eq!(font.advance(o.glyph, &coords), g.advance.map(i128::from), "字形 {} の送り", o.glyph);
         let mut counts = Counts::default();
         let want = varied(data, o.face, o.glyph, &mut |g, points, contours| {
@@ -72,5 +63,10 @@ fuzz_target!(|data: &[u8]| {
     });
     if let Check::Violation(what) = out.check {
         panic!("font_var：{what}");
+    }
+    // 登録できた書体を可変とみるかどうかも、別に書いた読みと同じ
+    if let Ok(set) = FontSet::new(std::slice::from_ref(&source), &FontLimits::default(), &Never) {
+        let want = set.faces().iter().any(|f| f.index == 0) && VarFace::open(data, 0).is_some();
+        assert_eq!(out.faces, usize::from(want), "可変の書体の数");
     }
 });

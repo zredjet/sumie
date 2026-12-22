@@ -26,13 +26,20 @@ const PLAIN: FontSpec<'static> = FontSpec {
 
 /// 軸の値を、目盛りの数で返す。
 fn read(f: &FontBuilder, spec: &FontSpec<'_>) -> Vec<f64> {
+    counted(f, spec).0
+}
+
+/// [`read`] と、払った手間（置き場を確保しない 2 度目のもの）。
+fn counted(f: &FontBuilder, spec: &FontSpec<'_>) -> (Vec<f64>, u64) {
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let source = FontSource { key: FontKey([0; 32]), data: Arc::new(f.build()) };
     let set = FontSet::register(&b, &[source], u32::MAX).unwrap();
     let face = set.face(FaceNo(0)).unwrap();
     let mut out = MVec::new(&b);
     values(&b, face, &face.fvar().unwrap(), spec, &mut out).unwrap();
-    out.as_slice().iter().map(|&v| f64::from(v) / 65_536.0).collect()
+    let before = b.work();
+    values(&b, face, &face.fvar().unwrap(), spec, &mut out).unwrap();
+    (out.as_slice().iter().map(|&v| f64::from(v) / 65_536.0).collect(), b.work() - before)
 }
 
 /// 軸（名前と、最小・既定・最大の目盛り）だけの書体。
@@ -114,7 +121,8 @@ fn stepped(names: &[NameRecord]) -> FontBuilder {
     FontBuilder::new(1000, &[(500, 0)]).table(b"fvar", fvar(&axes, &instances)).table(b"name", name(names))
 }
 
-/// 目盛りが CSS でない書体は、段の名前を CSS Fonts の照合の順で選ぶ（Skia を Chrome で描いて測った 442 通りの答えと同じ境）。
+/// 目盛りが CSS でない書体は、段の名前を CSS Fonts の照合の順で選ぶ（Skia を Chrome で描いて測った 442 通りの答えと同じ境。文書の中の順で
+/// 答えの変わった 1 通りは、単独の文書の答えとみる）。
 #[test]
 fn unusual_scales_pick_a_named_step() {
     let names: Vec<_> = STEPS.iter().zip(300u16..).map(|(s, id)| en(id, s)).collect();
@@ -177,4 +185,57 @@ fn only_the_unusual_axis_uses_the_step() {
         .table(b"name", name(&[en(300, "Condensed"), en(301, "Extended")]));
     assert_eq!(read(&f, &FontSpec { weight: 555.0, stretch: 80.0, ..PLAIN }), [555.0, 0.75]);
     assert_eq!(read(&f, &FontSpec { weight: 555.0, stretch: 110.0, ..PLAIN }), [555.0, 1.25]);
+}
+
+/// 目盛りが CSS とみるのは、`wght`・`wdth` とも 1〜1000 の内。同じ名前の軸が 2 つあれば、前のもので決める。
+#[test]
+fn the_scale_is_judged_by_the_first_axis() {
+    let spec = FontSpec { weight: 700.0, stretch: 125.0, ..PLAIN };
+    for tag in [b"wght", b"wdth"] {
+        let of = |min: f64, max: f64| read(&font(&[(tag, [min, 100.0, max])]), &spec)[0];
+        let css = if tag == b"wght" { 700.0 } else { 125.0 };
+        assert_eq!([of(1.0, 1000.0), of(1.0, 1000.5), of(0.5, 1000.0)], [css, 100.0, 100.0]);
+        let (inside, outside) = ((tag, [1.0, 100.0, 1000.0]), (tag, [0.5, 1.0, 9.0]));
+        assert_eq!(read(&font(&[inside, outside]), &spec), [css, 9.0]);
+        assert_eq!(read(&font(&[outside, inside]), &spec), [1.0, 100.0]);
+    }
+}
+
+/// `n` 個の実体（`k` 番の太さは `k` ÷ 64、名前は 300 + `k` 番）を持つ、目盛りの違う書体。
+fn many_steps(n: u16, names: &[NameRecord]) -> FontBuilder {
+    let instances: Vec<_> = (0..n).map(|k| (300 + k, vec![fixed(f64::from(k) / 64.0)])).collect();
+    FontBuilder::new(1000, &[(500, 0)])
+        .table(b"fvar", fvar(&[(*b"wght", [0.0, 9.0, 9.0].map(fixed))], &instances))
+        .table(b"name", name(names))
+}
+
+/// 段を探すのは、前から 64 個の実体と 4,096 個の名前まで（版に入る定数）。
+#[test]
+fn step_caps_are_exact() {
+    let pick = |id: u16, before: usize| {
+        let mut names = vec![en(1, ""); before];
+        names.push(en(id, "Regular"));
+        read(&many_steps(65, &names), &PLAIN)[0]
+    };
+    assert_eq!([pick(300 + 63, 0), pick(300 + 64, 0)], [63.0 / 64.0, 9.0]);
+    assert_eq!([pick(310, 4095), pick(310, 4096)], [10.0 / 64.0, 9.0]);
+}
+
+/// 払う手間：軸 1 つにつき、名前つきの軸を探す 3 度と値。目盛りの違う書体は、名前ごとと、段の名前なら実体ごと。
+#[test]
+fn pays_by_the_counts() {
+    let work = |f: &FontBuilder| counted(f, &PLAIN).1;
+    let axes = |n: usize| font(&vec![(b"GRAD", [0.0, 0.0, 9.0]); n]);
+    let stored = cost::OP_STEP + cost::copy(4);
+    assert_eq!(work(&axes(5)) - work(&axes(2)), 3 * (4 * cost::VAR_AXIS + stored));
+    let steps = |n: u16, names: &[NameRecord]| work(&many_steps(n, names));
+    let (none, odd, bold) = (steps(9, &[]), steps(9, &[en(300, "Heavy")]), steps(9, &[en(300, "Bold")]));
+    assert_eq!([odd - none, bold - odd], [cost::OP_STEP + cost::LOOKUP, 9 * cost::OP_STEP]);
+    assert_eq!(steps(20, &[en(300, "Bold")]) - bold, 11 * cost::OP_STEP);
+    // 英語でない記録は、中を見ない
+    assert_eq!(steps(9, &[(3, 1, 0x411, 300, utf16("Bold"))]) - none, cost::OP_STEP);
+    // 指定 1 つにつき、軸ごと
+    let list = [AxisValue { axis: Tag(*b"GRAD"), pad: [0; 4], value: 1.0 }; 3];
+    let set = |k: usize| counted(&axes(5), &FontSpec { variations: &list[..k], ..PLAIN }).1;
+    assert_eq!(set(3) - set(1), 2 * 5 * cost::OP_STEP);
 }

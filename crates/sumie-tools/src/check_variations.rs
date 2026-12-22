@@ -5,10 +5,13 @@
 //!
 //! - skrifa（resvg の下の依存と同じ版）は、出力だけを使い、コードは読まない。軸の値は全部 `font-variation-settings` で渡す（CSS の値からの
 //!   写しは、Chrome の答えと照らした単体の試験が見る）。
-//! - 座標・送り・x の高さ・大文字の高さは同じ数、輪郭は点ごとに [`NEAR`] の内で同じことを見る。輪郭は、仕様から別に書いた読み（testkit の
-//!   `naive_var`）とはビットまで同じことを見る。
+//! - 座標と送りは同じ数、輪郭は点ごとに [`NEAR`] の内で同じことを見る。輪郭は、仕様から別に書いた読み（testkit の `naive_var`）とは
+//!   ビットまで同じことを見る。
+//! - 高さは、書体と軸の値の組ごとに 1 度：4 つとも別に書いた読みと同じ数、x の高さと大文字の高さは skrifa の小数の答えと 0.5 の内で同じ
+//!   ことを見る（上と下の高さは、読む表の選び方が skrifa と違うので、skrifa とは比べない）。
 //! - 輪郭で受ける違いは 2 つだけ：複合の字形の左の余白の扱いの差（ADR-229 (3)）と、部品のずらしの差分と原点（仮の点の 1 つ目）の差分を
-//!   skrifa が整数に丸めること。輪郭ごとにあるべきずれを、仮の点の動きも入れて計算し、そのとおりのときだけ受ける。
+//!   skrifa が整数に丸めること。輪郭ごとにあるべきずれを、仮の点の動きも入れて計算し、そのとおりのときだけ受ける。丸めだけでは出ない
+//!   1 単位を超えるずれは、字形の数と最大を出し、`--out` にも書く。
 //! - 送りで受ける違いも 2 つだけ：skrifa は負の送りを 0 で止めず、`HVAR` のない書体では USE_MY_METRICS の部品の差分を使う（Chrome は
 //!   使わない）。別に書いた読みで両方の答えを計算し、そのとおりのときだけ受ける。
 //! - 半分のきわの丸めの分かれ目は別に数える：skrifa が整数に丸める差分が半分から [`TIE`] の内にあって、1 単位（輪郭は、外の部品の
@@ -283,6 +286,8 @@ struct Tally {
     deltas: (usize, String),
     /// 同じとした輪郭の、点の差の最大
     deviation: (f64, String),
+    /// 受けたずれ（[`Kind::Shifted`]）が 1 単位を超えた字形と、その最大
+    shifted: BTreeMap<String, f64>,
     kinds: BTreeMap<Kind, usize>,
     samples: BTreeMap<Kind, Vec<String>>,
     lines: Vec<String>,
@@ -298,13 +303,16 @@ fn larger<T: PartialOrd>(to: &mut (T, String), v: T, what: impl FnOnce() -> Stri
 impl Tally {
     fn add(&mut self, at: &str, place: &str, kind: Kind, detail: String) {
         *self.kinds.entry(kind).or_default() += 1;
-        if kind.explained() {
-            return;
+        if !kind.explained() {
+            let samples = self.samples.entry(kind).or_default();
+            if samples.len() < 4 {
+                samples.push(format!("{at}（{place}）{detail}"));
+            }
+            self.line(at, place, kind, detail);
         }
-        let samples = self.samples.entry(kind).or_default();
-        if samples.len() < 4 {
-            samples.push(format!("{at}（{place}）{detail}"));
-        }
+    }
+
+    fn line(&mut self, at: &str, place: &str, kind: Kind, detail: String) {
         let line = Line::new().str("glyph", at).str("place", place).str("kind", kind.name()).str("detail", detail);
         self.lines.push(line.to_json());
     }
@@ -317,6 +325,10 @@ impl Tally {
         larger(&mut self.tuples, other.tuples.0, || other.tuples.1);
         larger(&mut self.deltas, other.deltas.0, || other.deltas.1);
         larger(&mut self.deviation, other.deviation.0, || other.deviation.1);
+        for (at, by) in other.shifted {
+            let most = self.shifted.entry(at).or_default();
+            *most = by.max(*most);
+        }
         for (k, n) in other.kinds {
             *self.kinds.entry(k).or_default() += n;
         }
@@ -385,6 +397,10 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                 (Some(a), Some(b)) => (a - b).abs() <= 0.5,
                 (a, b) => a == b,
             };
+            let spec = naive.as_ref().map(|n| n.heights(g.default_heights, &coords));
+            if spec != Some(g.heights.map(i128::from)) {
+                t.add(&at, &place.0, Kind::Heights, format!("{:?} と、読み直しの {spec:?}", g.heights));
+            }
             // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
             let theirs = [(2, heights.x_height), (3, heights.cap_height)]
                 .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
@@ -430,11 +446,12 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                     match far {
                         Some((d, _)) if d <= near => {
                             larger(&mut t.deviation, d, || at.clone());
-                            if shifts.iter().all(|s| s[0].abs() <= NEAR && s[1].abs() <= NEAR) {
-                                Kind::Same
-                            } else {
-                                Kind::Shifted
+                            let most = shifts.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+                            if most > 1.0 {
+                                t.shifted.insert(at.clone(), most);
+                                t.line(&at, &place.0, Kind::Shifted, format!("{most:.3} 単位"));
                             }
+                            if most <= NEAR { Kind::Same } else { Kind::Shifted }
                         }
                         // skrifa が整数に丸める動きが半分のきわにあって、1 単位だけ違う（外の部品の行列で広がる。乱数の形の
                         // 行列は 1 段で 1.5 倍まで）
@@ -565,6 +582,9 @@ fn random(seed: u64, count: u64, jobs: usize) -> (Tally, Spread) {
                     for ask in &m.css {
                         t.join(check_css(&name, &data, ask));
                     }
+                    // 余白と行列をわざと大きくした形なので、大きなずれは数えない
+                    t.shifted.clear();
+                    t.lines.retain(|l| !l.contains(Kind::Shifted.name()));
                     results.lock().unwrap_or_else(|e| e.into_inner()).push((k, t, m));
                 }
             });
@@ -667,6 +687,10 @@ fn report(t: &Tally, out: Option<&str>) -> Result<(), String> {
         t.work.0, t.work.1, t.tuples.0, t.tuples.1, t.deltas.0, t.deltas.1
     );
     println!("同じとした輪郭の、点の差の最大 {:.5} 単位（{}）", t.deviation.0, t.deviation.1);
+    let far = t.shifted.iter().max_by(|a, b| a.1.total_cmp(b.1));
+    if let Some((at, most)) = far {
+        println!("1 単位を超えてずれる字形 {}（最大 {most:.3} 単位、{at}）", t.shifted.len());
+    }
     for (kind, n) in &t.kinds {
         let samples = t.samples.get(kind).map_or(String::new(), |s| format!("：{}", s.join("・")));
         println!("{n:>9} {}{samples}", kind.name());
@@ -772,5 +796,9 @@ mod tests {
         assert_eq!((t.verdict(), t.lines.len()), (Ok(()), 0));
         t.add("a", "b", Kind::Advance, String::new());
         assert!(t.verdict().is_err() && t.lines.len() == 1);
+        // 受けたずれの大きさは、字形ごとの最大を残す
+        let of = |by: f64| Tally { shifted: BTreeMap::from([("a".into(), by)]), ..Tally::default() };
+        [2.0, 5.5, 3.0].map(of).into_iter().for_each(|o| t.join(o));
+        assert_eq!(t.shifted.into_values().collect::<Vec<_>>(), [5.5]);
     }
 }
