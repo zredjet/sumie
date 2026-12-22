@@ -254,6 +254,7 @@ impl Ucd {
         }
         let (mut conjunct, mut seen_c) = (vec![0u8; CODES], vec![false; CODES]);
         let (mut ignorable, mut seen_i) = (vec![false; CODES], vec![false; CODES]);
+        let (mut uppercased, mut seen_u) = (vec![false; CODES], vec![false; CODES]);
         for (line, f) in src.rows("DerivedCoreProperties.txt") {
             match f[..] {
                 [range, "InCB", name] => {
@@ -261,6 +262,9 @@ impl Ucd {
                 }
                 [range, "Default_Ignorable_Code_Point"] => {
                     fill(line, &mut ignorable, &mut seen_i, line.range(range)?, true)?;
+                }
+                [range, "Changes_When_Uppercased"] => {
+                    fill(line, &mut uppercased, &mut seen_u, line.range(range)?, true)?;
                 }
                 [_, _] => {}
                 _ => return line.bad("欄の数"),
@@ -302,6 +306,14 @@ impl Ucd {
             upper_turkic,
         };
         ucd.check_shape()?;
+        // 大文字の写しの照らし：Changes_When_Uppercased は「正準に分解した字のどれかが、大文字で変わる」（UAX #44）
+        for (c, &want) in uppercased.iter().enumerate() {
+            if ucd.full(c as u32).iter().any(|d| ucd.upper.contains_key(d)) != want {
+                return Err(format!(
+                    "U+{c:04X} の大文字が、DerivedCoreProperties.txt の Changes_When_Uppercased と合わない"
+                ));
+            }
+        }
         Ok(ucd)
     }
 

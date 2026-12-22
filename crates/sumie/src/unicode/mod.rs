@@ -204,6 +204,10 @@ pub(crate) struct Props {
 
 impl Plain for Props {}
 
+/// [`Props::scripts`] の数の上限（いちばん多いのは U+0965）。
+#[allow(dead_code, reason = "H が、文字の種類の区切りの手間に使う")]
+pub(crate) const MAX_SCRIPTS: usize = 23;
+
 /// `c` の属性を引く（3 段の表。手間は [`crate::cost::UNICODE_PROPS`] を呼び手が払う）。
 pub(crate) fn props(c: char) -> Props {
     let c = c as usize;
@@ -229,7 +233,8 @@ impl Props {
         Script(self.row[2])
     }
 
-    /// この字を使う文字の種類（Script_Extensions）を、名前の順に。載っていない字は [`Props::script`] の 1 つだけ。
+    /// この字を使う文字の種類（Script_Extensions）を、名前の順に。載っていない字は [`Props::script`] の 1 つだけ。多くて
+    /// [`MAX_SCRIPTS`] 個で、なめる手間は属性を引く手間に入っていない。
     pub(crate) fn scripts(self) -> impl Iterator<Item = Script> + Clone {
         let k = usize::from(self.row[3]);
         let own = if k == 0 { Some(self.script()) } else { None };

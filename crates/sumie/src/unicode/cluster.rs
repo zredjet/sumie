@@ -43,7 +43,7 @@ impl Breaker {
             None => true, // GB1
             Some(prev) => self.splits(prev, b, p),
         };
-        self.odd_flags = b == Break::RegionalIndicator && !(self.odd_flags && self.prev == Some(b));
+        self.odd_flags = b == Break::RegionalIndicator && !self.odd_flags;
         self.emoji = match (self.emoji, b) {
             _ if p.pictographic() => Emoji::Seen,
             (Emoji::Seen, Break::Extend) => Emoji::Seen,
@@ -79,8 +79,8 @@ impl Breaker {
     }
 }
 
-/// `chars` をまとまりに区切り、`out` の後ろに足す（番号は `chars` の頭から）。手間は 1 字ごとに、読む前に払う
-/// （[`cost::unicode_clusters`]）。
+/// `chars` をまとまりに区切り、`out` の後ろに足す（番号は `chars` の頭から）。手間は 1 字ごとに、属性を
+/// 引く前に払う（[`cost::unicode_clusters`]。`chars` が字を作る手間は呼び手が払う）。
 pub(crate) fn clusters(
     budget: &Budget<'_>,
     chars: impl Iterator<Item = char>,

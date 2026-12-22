@@ -15,7 +15,7 @@
 use super::case::{CaseLang, MAX_UPPER, upper};
 use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
-use super::{Break, Category, Cluster, Conjunct, Script, describe, props};
+use super::{Break, Category, Cluster, Conjunct, MAX_SCRIPTS, Script, describe, props};
 use crate::Never;
 use crate::budget::Budget;
 use crate::cost;
@@ -152,6 +152,7 @@ fn cluster_rules() {
         ("\u{1f468}\u{200d}\u{1f469}\u{200d}a", &[4, 1]),              // GB11
         ("\u{2764}\u{fe0f}\u{200d}\u{1f525}", &[4]),                   // GB11：間の異体字セレクタ
         ("a\u{200d}\u{1f468}", &[2, 1]),                               // 絵文字でない字の後ろ
+        ("\u{1f468}\u{200d}\u{301}\u{1f468}", &[3, 1]),                // つなぎと絵文字の間に記号
         ("\u{1f468}\u{200d}\u{200d}\u{1f468}", &[3, 1]),               // ZWJ が 2 つ
         ("\u{1f468}\u{1f3fd}", &[2]),                                  // 肌の色は Extend
         ("\u{1f1ef}\u{1f1f5}\u{1f1fa}\u{1f1f8}\u{1f1ef}", &[2, 2, 1]), // GB12・GB13
@@ -310,7 +311,7 @@ fn work_stays_within_the_formulas() {
     assert!(per(1 << 24) < 2 * per(1 << 10), "手間が長さに比例しない");
 }
 
-/// 手間が足りなければ、読む前に断る。字の番号が 32 ビットを超える前にも、手間の上限が先に来る。
+/// 手間が足りなければ、属性を引く前に断る（終わらない並びでも止まる）。
 #[test]
 fn refuses_when_the_budget_runs_out() {
     let b = Budget::new(Stage::Build, 1000, 1 << 20, &Never);
@@ -393,12 +394,15 @@ fn properties() {
     assert_eq!(props(char::MAX).category(), Category::Cn);
     assert!(Category::Mc.is_mark() && Category::Me.is_mark() && Category::Mn.is_mark() && !Category::Lo.is_mark());
     assert_eq!((props('\u{301}').ccc(), props('\u{3099}').ccc(), props('a').ccc()), (230, 8, 0));
-    // クラスが 0 でない字は結合の記号だけ、割り当てのない字の文字の種類はわからない
+    // クラスが 0 でない字は結合の記号だけ、割り当てのない字の文字の種類はわからない。文字の種類の数の上限
+    let mut most = 0;
     for c in '\0'..=char::MAX {
         let p = props(c);
         assert!(p.ccc() == 0 || p.category().is_mark(), "{c:?}");
         assert!(p.category() != Category::Cn || p.script() == Script::UNKNOWN, "{c:?}");
+        most = most.max(p.scripts().count());
     }
+    assert_eq!(most, MAX_SCRIPTS);
 
     for (c, ignorable) in [('\u{200d}', true), ('\u{fe0f}', true), ('\u{ad}', true), ('\u{e0100}', true), (' ', false)]
     {

@@ -109,7 +109,7 @@ pub(crate) fn compose(a: char, b: char) -> Option<char> {
 }
 
 /// これより長い結合の記号の並びは、差し込みでなく併合で並べる（差し込みは 2 乗になる）。
-const SHORT_RUN: usize = 8;
+pub(crate) const SHORT_RUN: usize = 8;
 
 /// 結合の記号を正準の順に並べる：結合のクラス `ccc` が 0 でないものが続く並びごとに、クラスの小さい順に安定に並べ替える
 /// （0 の字は動かさない）。手間は [`cost::unicode_order`] の内で、塊ごとに払う。
@@ -187,7 +187,8 @@ fn decomposed<'b>(budget: &'b Budget<'b>, chars: impl Iterator<Item = char>) -> 
     Ok(v)
 }
 
-/// `chars` の NFD を、`out` の後ろに足す（`out` に前からある字とは並べ替えない）。手間と確保は [`cost::unicode_normalize`] の内。
+/// `chars` の NFD を、`out` の後ろに足す（`out` に前からある字とは並べ替えない）。手間と確保は [`cost::unicode_normalize`] の内
+/// （`chars` が字を作る手間は呼び手が払う）。
 pub(crate) fn nfd<'b>(
     budget: &'b Budget<'b>,
     chars: impl Iterator<Item = char>,
@@ -200,7 +201,8 @@ pub(crate) fn nfd<'b>(
     Ok(())
 }
 
-/// `chars` の NFC を、`out` の後ろに足す（`out` に前からある字とは合成しない）。手間と確保は [`cost::unicode_normalize`] の内。
+/// `chars` の NFC を、`out` の後ろに足す（`out` に前からある字とは合成しない）。手間と確保は [`cost::unicode_normalize`] の内
+/// （`chars` が字を作る手間は呼び手が払う）。
 pub(crate) fn nfc<'b>(
     budget: &'b Budget<'b>,
     chars: impl Iterator<Item = char>,

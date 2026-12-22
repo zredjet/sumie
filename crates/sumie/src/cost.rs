@@ -398,10 +398,11 @@ pub(crate) const fn unicode_clusters(n: u64) -> (u64, u64) {
     (work.saturating_add(n.saturating_mul(UNICODE_CLUSTER)), bytes)
 }
 
-/// `n` 個（1 つ `size` バイト）を正準の順に並べる手間と確保の上限（並びごとの並べ替えの手間は、全部が 1 つの並びのときと、並び
-/// 1 つ 9 個ごとの作業の領域の決まった分の和より小さい）。
+/// `n` 個（1 つ `size` バイト）を正準の順に並べる手間と確保の上限（並びごとの並べ替えの手間は、全部が 1 つの並びのときと、併合で
+/// 並べるいちばん短い並び（`unicode::norm::SHORT_RUN` の次の長さ）ごとの、作業の領域の決まった分の和より小さい）。
 pub(crate) const fn unicode_order(n: u64, size: u64) -> (u64, u64) {
-    let fixed = (n / 9).saturating_mul(ALLOC_STEP.saturating_add(OP_STEP).saturating_add(2));
+    let long = (crate::unicode::norm::SHORT_RUN as u64).saturating_add(1);
+    let fixed = (n / long).saturating_mul(ALLOC_STEP.saturating_add(OP_STEP).saturating_add(2));
     let work = n.saturating_mul(UNICODE_ORDER).saturating_add(stable_sort(n, size)).saturating_add(fixed);
     (work, stable_sort_bytes(n, size))
 }
@@ -409,7 +410,7 @@ pub(crate) const fn unicode_order(n: u64, size: u64) -> (u64, u64) {
 /// `n` 字の NFD・NFC を空の並びに作る手間と確保の上限（1 字は 4 字まで増える。途中の並び 1 本と出る並び 1 本はどちらも
 /// 1 つ 4 バイト）。
 pub(crate) const fn unicode_normalize(n: u64) -> (u64, u64) {
-    let m = n.saturating_mul(4);
+    let m = n.saturating_mul(crate::unicode::norm::MAX_DECOMPOSED as u64);
     let (push_work, push_bytes) = pushes(m, 4);
     let (order_work, order_bytes) = unicode_order(m, 4);
     let work = n
