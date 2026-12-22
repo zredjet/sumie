@@ -337,6 +337,395 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
 
 // F：cmap・name・OS/2・post・STAT・fvar
 
+impl FontBuilder {
+    /// 表の `at` バイト目から `b` を上書きする（表が短ければ伸ばす）。
+    pub fn patch(mut self, tag: &[u8; 4], at: usize, b: &[u8]) -> FontBuilder {
+        if let Some((_, data)) = self.tables.iter_mut().find(|t| &t.0 == tag) {
+            if data.len() < at + b.len() {
+                data.resize(at + b.len(), 0);
+            }
+            data[at..at + b.len()].copy_from_slice(b);
+        }
+        self
+    }
+
+    /// 中身のない輪郭の表（あることだけがわかる。どの字形も空）を足す。
+    pub fn with_empty_outlines(self) -> FontBuilder {
+        self.table(b"glyf", vec![0; 4]).table(b"loca", vec![0; 4])
+    }
+}
+
+/// `cmap`：副表を（platform, encoding, 中身）の並びで渡す。
+pub fn cmap(tables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut b = Be::new().u16(0).u16(u16::try_from(tables.len()).expect("数")).zeros(tables.len() * 8);
+    for (k, (platform, encoding, data)) in tables.iter().enumerate() {
+        let at = u32::try_from(b.len()).expect("位置");
+        let row = 4 + k * 8;
+        b.put_u16(row, *platform);
+        b.put_u16(row + 2, *encoding);
+        b.put_u32(row + 4, at);
+        b = b.bytes(data);
+    }
+    b.0
+}
+
+/// `cmap` の形 0。
+pub fn cmap0(glyphs: &[u8; 256]) -> Vec<u8> {
+    Be::new().u16(0).u16(262).u16(0).bytes(glyphs).0
+}
+
+/// `cmap` の形 4 の区切り 1 つ：始めと終わりの字・差・字形の並び（空なら差だけ。idRangeOffset が 0）。
+#[derive(Debug, Clone)]
+pub struct Segment4 {
+    pub first: u16,
+    pub last: u16,
+    pub delta: u16,
+    pub glyphs: Vec<u16>,
+}
+
+impl Segment4 {
+    pub fn new(first: u16, last: u16, delta: u16) -> Segment4 {
+        Segment4 { first, last, delta, glyphs: Vec::new() }
+    }
+
+    pub fn with_glyphs(first: u16, last: u16, delta: u16, glyphs: &[u16]) -> Segment4 {
+        Segment4 { first, last, delta, glyphs: glyphs.to_vec() }
+    }
+}
+
+/// `cmap` の形 4（渡したとおりに並べる。終わりの U+FFFF の区切りも渡す）。
+pub fn cmap4(segments: &[Segment4]) -> Vec<u8> {
+    let n = segments.len();
+    let count = u16::try_from(n * 2).expect("区切りの数");
+    let column = |b: Be, f: &dyn Fn(&Segment4) -> u16| segments.iter().fold(b, |b, s| b.u16(f(s)));
+    let mut b = Be::new().u16(4).u16(0).u16(0).u16(count).zeros(6);
+    b = column(b, &|s| s.last).u16(0);
+    b = column(b, &|s| s.first);
+    b = column(b, &|s| s.delta);
+    let places = b.len();
+    b = b.zeros(n * 2);
+    for (k, s) in segments.iter().enumerate() {
+        if !s.glyphs.is_empty() {
+            let at = places + k * 2;
+            let offset = u16::try_from(b.len() - at).expect("字形の並びの位置");
+            b.put_u16(at, offset);
+            b = s.glyphs.iter().fold(b, |b, &g| b.u16(g));
+        }
+    }
+    // 長さは 16 ビットに入る分だけ正しく書く
+    let len = u16::try_from(b.len()).unwrap_or(u16::MAX);
+    b.put_u16(2, len);
+    b.0
+}
+
+/// `cmap` の形 6。
+pub fn cmap6(first: u16, glyphs: &[u16]) -> Vec<u8> {
+    let n = u16::try_from(glyphs.len()).expect("数");
+    glyphs.iter().fold(Be::new().u16(6).u16(10 + n * 2).u16(0).u16(first).u16(n), |b, &g| b.u16(g)).0
+}
+
+/// `cmap` の形 12（続きの字形）か 13（同じ字形）。群は [始めの字, 終わりの字, 字形]。
+pub fn cmap12(form: u16, groups: &[[u32; 3]]) -> Vec<u8> {
+    let n = u32::try_from(groups.len()).expect("数");
+    let head = Be::new().u16(form).u16(0).u32(16 + n * 12).u32(0).u32(n);
+    groups.iter().fold(head, |b, g| b.u32(g[0]).u32(g[1]).u32(g[2])).0
+}
+
+/// 異体字セレクタ 1 つの組。
+#[derive(Debug, Clone, Default)]
+pub struct Selector {
+    pub selector: u32,
+    /// ふつうの字形と同じ字の並び（始めの字と、その後ろの数）
+    pub defaults: Vec<(u32, u8)>,
+    /// 字と字形
+    pub glyphs: Vec<(u32, u16)>,
+}
+
+/// `cmap` の形 14。
+pub fn cmap14(selectors: &[Selector]) -> Vec<u8> {
+    let u24 = |b: Be, v: u32| b.bytes(&v.to_be_bytes()[1..]);
+    let n = selectors.len();
+    let mut b = Be::new().u16(14).u32(0).u32(u32::try_from(n).expect("数"));
+    for s in selectors {
+        b = u24(b, s.selector).zeros(8);
+    }
+    for (k, s) in selectors.iter().enumerate() {
+        let row = 10 + k * 11;
+        if !s.defaults.is_empty() {
+            let at = u32::try_from(b.len()).expect("位置");
+            b.put_u32(row + 3, at);
+            b = b.u32(u32::try_from(s.defaults.len()).expect("数"));
+            b = s.defaults.iter().fold(b, |b, &(c, more)| u24(b, c).u8(more));
+        }
+        if !s.glyphs.is_empty() {
+            let at = u32::try_from(b.len()).expect("位置");
+            b.put_u32(row + 7, at);
+            b = b.u32(u32::try_from(s.glyphs.len()).expect("数"));
+            b = s.glyphs.iter().fold(b, |b, &(c, g)| u24(b, c).u16(g));
+        }
+    }
+    let len = u32::try_from(b.len()).expect("長さ");
+    b.put_u32(2, len);
+    b.0
+}
+
+/// UTF-16（大きい桁が先）。
+pub fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// `name` の記録 1 つ：platform・encoding・言語・ID・文字のバイト列。
+pub type NameRecord = (u16, u16, u16, u16, Vec<u8>);
+
+/// 英語の Windows の名前。
+pub fn english(id: u16, s: &str) -> NameRecord {
+    (3, 1, 0x409, id, utf16(s))
+}
+
+/// `name`（形 0）。
+pub fn name(records: &[NameRecord]) -> Vec<u8> {
+    let n = u16::try_from(records.len()).expect("数");
+    let mut b = Be::new().u16(0).u16(n).u16(6 + n * 12);
+    let mut at = 0u16;
+    for (platform, encoding, language, id, s) in records {
+        let len = u16::try_from(s.len()).expect("名前の長さ");
+        b = b.u16(*platform).u16(*encoding).u16(*language).u16(*id).u16(len).u16(at);
+        at += len;
+    }
+    records.iter().fold(b, |b, r| b.bytes(&r.4)).0
+}
+
+/// `OS/2` に書く値。
+#[derive(Debug, Clone, Copy)]
+pub struct Os2 {
+    pub version: u16,
+    pub weight: u16,
+    pub width: u16,
+    pub selection: u16,
+    pub typo: (i16, i16),
+    pub win: (u16, u16),
+    pub x_height: i16,
+    pub cap_height: i16,
+}
+
+impl Default for Os2 {
+    fn default() -> Os2 {
+        Os2 {
+            version: 4,
+            weight: 400,
+            width: 5,
+            selection: 0x40,
+            typo: (750, -250),
+            win: (900, 300),
+            x_height: 0,
+            cap_height: 0,
+        }
+    }
+}
+
+/// `OS/2`（版 1 までは、x の高さと大文字の高さの欄がない）。
+pub fn os2(v: &Os2) -> Vec<u8> {
+    let b = Be::new().u16(v.version).i16(0).u16(v.weight).u16(v.width).zeros(54).u16(v.selection).zeros(4);
+    let b = b.i16(v.typo.0).i16(v.typo.1).i16(0).u16(v.win.0).u16(v.win.1).zeros(8);
+    if v.version < 2 { b.0 } else { b.i16(v.x_height).i16(v.cap_height).zeros(6).0 }
+}
+
+/// `post`（形 3。`angle` は 16.16 の度）。
+pub fn post(angle: i32) -> Vec<u8> {
+    Be::new().u32(0x0003_0000).i32(angle).zeros(24).0
+}
+
+/// `fvar`：軸の（名前, [最小, 既定, 最大]）と、名前つきの実体の（名前の番号, 軸ごとの値）。値は 16.16。
+pub fn fvar(axes: &[([u8; 4], [i32; 3])], instances: &[(u16, Vec<i32>)]) -> Vec<u8> {
+    let count = |n: usize| u16::try_from(n).expect("数");
+    let mut b = Be::new().u16(1).u16(0).u16(16).u16(2).u16(count(axes.len())).u16(20);
+    b = b.u16(count(instances.len())).u16(count(axes.len() * 4 + 4));
+    for (tag, [min, default, max]) in axes {
+        b = b.bytes(tag).i32(*min).i32(*default).i32(*max).u16(0).u16(256);
+    }
+    for (name, coords) in instances {
+        assert_eq!(coords.len(), axes.len(), "軸の数");
+        b = coords.iter().fold(b.u16(*name).u16(0), |b, &v| b.i32(v));
+    }
+    b.0
+}
+
+/// 中身のない `STAT`（版 1.2。軸も値もない）。
+pub fn stat() -> Vec<u8> {
+    Be::new().u16(1).u16(2).u16(8).u16(0).u32(0).u16(0).u32(0).u16(2).0
+}
+
+/// `sbix`：大きさの組ごとに、絵のある字形の番号の並び（絵の中身は 8 バイトの 0）。
+pub fn sbix(glyphs: u16, strikes: &[Vec<u16>]) -> Vec<u8> {
+    let mut b = Be::new().u16(1).u16(1).u32(u32::try_from(strikes.len()).expect("数")).zeros(strikes.len() * 4);
+    for (k, pictures) in strikes.iter().enumerate() {
+        let at = u32::try_from(b.len()).expect("位置");
+        b.put_u32(8 + k * 4, at);
+        b = b.u16(20 + u16::try_from(k).expect("数")).u16(72);
+        let first = 4 + (u32::from(glyphs) + 1) * 4;
+        let mut next = first;
+        b = b.u32(next);
+        for g in 0..glyphs {
+            next += if pictures.contains(&g) { 8 } else { 0 };
+            b = b.u32(next);
+        }
+        b = b.zeros(usize::try_from(next - first).expect("長さ"));
+    }
+    b.0
+}
+
+/// 形 4 の区切り `n` 個が、どれも U+0000〜FFFF を持つと言う `cmap`（1 字ずつ引く数が n × 65,536 と言う。引く字形の並びは 1 つ）。
+pub fn cmap4_bomb(n: u16) -> Vec<u8> {
+    // どの区切りの位置も、表の頭からの同じ所（並びの始まり）を指させるので、後ろの区切りほど小さい
+    let mut b = Be::new().u16(4).u16(u16::MAX).u16(0).u16(n * 2).zeros(6);
+    b = (0..n).fold(b, |b, _| b.u16(u16::MAX)).u16(0);
+    b = b.zeros(usize::from(n) * 4);
+    b = (0..n).fold(b, |b, k| b.u16((n - k) * 2));
+    for g in 0..=u16::MAX {
+        b = b.u16(1 + g % 2);
+    }
+    cmap(&[(3, 1, b.0)])
+}
+
+/// 名前・太さ・傾き・可変の軸・持つ字のある書体（`font_set` の種と試験）。
+pub fn named_font(family: &str, style: &str, weight: u16) -> FontBuilder {
+    let postscript = format!("{}-{style}", family.replace(' ', ""));
+    FontBuilder::new(1000, &[(500, 0), (600, 10), (620, 0), (300, 0)])
+        .with_empty_outlines()
+        .table(b"cmap", cmap(&[(3, 1, cmap4(&[Segment4::new(0x41, 0x43, 0xffc0), Segment4::new(0xffff, 0xffff, 1)]))]))
+        .table(b"name", name(&[english(1, family), english(2, style), english(6, &postscript)]))
+        .table(b"OS/2", os2(&Os2 { weight, x_height: 500, cap_height: 700, ..Os2::default() }))
+        .table(b"post", post(0))
+}
+
+/// ファズの対象 `font_set` の種。
+pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let plain = || named_font("Test Sans", "Regular", 400);
+    let typographic = plain().table(
+        b"name",
+        name(&[
+            (0, 3, 0, 16, utf16("テスト 😀")),
+            english(16, "Test Sans"),
+            english(1, "Test Sans Black"),
+            (1, 0, 0, 1, b"Test Sans Bl\x8ack".to_vec()),
+            (1, 0, 0, 6, b"TestSans-Black".to_vec()),
+            english(17, "Bold Oblique"),
+            english(4, "Test Sans Black Oblique"),
+            (3, 1, 0x411, 1, vec![0xd8, 0, 0, 0x41]),
+        ]),
+    );
+    let one = 1 << 16;
+    let variable = plain()
+        .table(
+            b"fvar",
+            fvar(
+                &[
+                    (*b"wght", [100 * one, 400 * one, 900 * one]),
+                    (*b"opsz", [8 * one, 12 * one, 144 * one]),
+                    (*b"slnt", [one, 0, 0]),
+                ],
+                &[(256, vec![100 * one, 12 * one, 0]), (257, vec![900 * one, 12 * one, 0])],
+            ),
+        )
+        .table(b"STAT", stat());
+    let shared = {
+        // 同じ cmap を指す 2 書体：2 つ目の一覧の cmap の行を、1 つ目と同じ所に直す
+        let mut c = collection(&[plain(), named_font("Test Sans", "Bold", 700)]);
+        let at = |c: &[u8], k: usize| u32::from_be_bytes(c[k..k + 4].try_into().expect("4 バイト")) as usize;
+        let row = |c: &[u8], dir: usize| {
+            (0..32).map(|k| dir + 12 + 16 * k).find(|&r| &c[r..r + 4] == b"cmap").expect("cmap の行")
+        };
+        let (a, b) = (row(&c, at(&c, 12)), row(&c, at(&c, 16)));
+        c.copy_within(a + 8..a + 16, b + 8);
+        c
+    };
+    // 同じ 60,000 バイトの文字を 5,000 回指す家の名前
+    let long = {
+        let mut n = Be::new().u16(0).u16(5000).u16(6 + 5000 * 12);
+        for _ in 0..5000 {
+            n = n.u16(3).u16(1).u16(0x409).u16(1).u16(60_000).u16(0);
+        }
+        plain().table(b"name", n.zeros(60_000).0)
+    };
+    let nested = {
+        let faces = [plain(), long.clone(), named_font("Test Sans", "Italic", 400)];
+        collection(&faces)
+    };
+    vec![
+        ("plain", plain().build()),
+        ("typographic", typographic.build()),
+        ("variable", variable.build()),
+        ("collection-shared", shared),
+        ("collection-too-complex", nested),
+        ("sbix", plain().table(b"sbix", sbix(4, &[vec![2], vec![], vec![3]])).build()),
+        ("no-outlines", plain().without(b"glyf").build()),
+        ("no-names", plain().without(b"name").without(b"OS/2").without(b"cmap").build()),
+    ]
+}
+
+/// ファズの対象 `font_cmap` の種。
+pub fn cmap_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let font = |c: Vec<u8>| FontBuilder::new(1000, &[(500, 0); 40]).with_empty_outlines().table(b"cmap", c).build();
+    let mut bytes = [0u8; 256];
+    for (k, b) in bytes.iter_mut().enumerate() {
+        *b = (k % 41) as u8;
+    }
+    let four = cmap4(&[
+        Segment4::with_glyphs(0x20, 0x24, 1, &[3, 0, 5, 38, 39]),
+        Segment4::new(0x41, 0x5a, 0u16.wrapping_sub(0x40)),
+        // 重なる区切り・始めが終わりより後ろの区切り
+        Segment4::new(0x50, 0x60, 0u16.wrapping_sub(0x4a)),
+        Segment4::new(0x70, 0x65, 0),
+        // 65,536 で折り返す差
+        Segment4::new(0x100, 0x140, 0xfef0),
+        Segment4::new(0xd700, 0xe010, 0u16.wrapping_sub(0xd6f0)),
+        Segment4::with_glyphs(0xffff, 0xffff, 1, &[]),
+    ]);
+    let variants = cmap14(&[
+        Selector { selector: 0xfe00, defaults: vec![(0x41, 3)], glyphs: vec![(0x46, 7), (0x5b, 99)] },
+        Selector { selector: 0xe0100, defaults: vec![], glyphs: vec![(0x4e00, 9)] },
+    ]);
+    let mut huge = cmap12(12, &[[0x41, 0x5a, 1]]);
+    huge[12..16].copy_from_slice(&u32::MAX.to_be_bytes());
+    vec![
+        ("form-0-mac", font(cmap(&[(1, 0, cmap0(&bytes))]))),
+        ("form-4-14", font(cmap(&[(0, 5, variants), (3, 1, four)]))),
+        ("form-6", font(cmap(&[(0, 3, cmap6(0xfffa, &[1, 2, 0, 4, 5, 6, 7, 40]))]))),
+        (
+            "form-12",
+            font(cmap(&[
+                (3, 1, cmap6(0x41, &[1])),
+                (
+                    3,
+                    10,
+                    cmap12(
+                        12,
+                        &[[0x20, 0x3f, 0], [0x30, 0x50, 3], [0x1_f600, 0x1_f640, 20], [0x10_fff0, 0x11_0010, 1]],
+                    ),
+                ),
+            ])),
+        ),
+        ("form-12-count", font(cmap(&[(3, 10, huge)]))),
+        ("form-13", font(cmap(&[(0, 4, cmap12(13, &[[0, 0x10_ffff, 4]]))]))),
+        (
+            "symbol",
+            font(cmap(&[
+                (0, 3, cmap4(&[Segment4::new(0x61, 0x63, 0u16.wrapping_sub(0x60)), Segment4::new(0xffff, 0xffff, 1)])),
+                (
+                    3,
+                    0,
+                    cmap4(&[
+                        Segment4::new(0xf020, 0xf040, 0u16.wrapping_sub(0xf018)),
+                        Segment4::new(0xffff, 0xffff, 1),
+                    ]),
+                ),
+            ])),
+        ),
+        ("overlapping", font(cmap4_bomb(6))),
+        ("descending", font(cmap(&[(3, 10, cmap12(12, &[[0x41, 0x42, 1], [0x61, 0x62, 3], [0x51, 0x52, 5]]))]))),
+    ]
+}
+
 // G：glyf・loca・CFF
 
 // O：GDEF・GSUB・GPOS・kern（OpenType の形）
