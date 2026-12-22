@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="330" height="46">
+<rect width="330" height="46" fill="#fff"/>
+<defs><text id="r">REF</text><filter id="b"><feGaussianBlur stdDeviation="2"/></filter><mask id="m"><rect width="400" height="60" fill="#fff" fill-opacity=".4"/></mask><clipPath id="c"><rect width="400" height="22"/></clipPath></defs><text x="8" y="32" font-size="26" style="font-family:Arial">abc <tspan mask="url(#m)">REF</tspan> def</text>
+</svg>

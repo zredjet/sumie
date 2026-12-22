@@ -217,7 +217,7 @@ pub fn placed_glyphs(tree: &usvg::Tree) -> Vec<Vec<PlacedGlyph>> {
                             PlacedGlyph {
                                 text: p.text.clone(),
                                 post_script: db.face(p.font).map(|f| f.post_script_name.clone()).unwrap_or_default(),
-                                glyph: u32::from(p.id.0),
+                                glyph: p.id.0,
                                 at: (m.tx, m.ty),
                             }
                         })

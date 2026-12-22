@@ -1,4 +1,5 @@
-//! `probe --set m5` の試しの組（問いごと）。何を見るかと推奨は、共有メモの問いの文書（`m5-b1-questions.md`）と同じ番号。
+//! `probe --set m5` の試しの組（問いごと）。何を見るかと推奨は、共有メモの問いの文書（`m5-b1-questions.md`・`m5-b2-questions.md`）と
+//! 同じ番号。
 
 use crate::probe_m5::{Case, Rec};
 
@@ -6,13 +7,21 @@ use crate::probe_m5::{Case, Rec};
 pub(crate) const QUESTIONS: &[(&str, &str, &str)] = &[
     ("B1", "可変フォントの太さと幅", "1 つの書体の中で太さを動かせる書体。システムの書体のまま選んだとき"),
     ("B2", "大きさで形が変わる書体（macOS の system-ui ＝ SF）", "下の 2 行は、紙の上では同じ 30 px"),
+    ("B3", "太字・斜体の合成（書体に太字や斜体がないとき）", ""),
     ("B5", "書体名の当て方", "当たらなければ、並びの次の書体（この絵では Papyrus）になる"),
     ("B6", "漢字の代わりの書体を、言語の指定で替えるか", "Arial を指定した文の漢字。推奨の列は「替えない」"),
     ("B7", "異体字・絵文字・私用の字", "推奨の列の四角は「書体に字がない」の印。カラーの絵文字は v1 の外"),
     ("B8", "空白の扱い", ""),
     ("B9", "字ごとの位置の指定と、合字・結合文字・そろえ", ""),
     ("B10", "字の間・語の間", ""),
+    ("B11", "文の長さの指定（textLength・lengthAdjust）", ""),
+    ("B13", "文字の外接矩形（グラデーション・filter の範囲の基準）", ""),
+    ("B14", "重なる半透明の字", ""),
+    ("B15", "text-rendering: optimizeSpeed", ""),
     ("B16", "書体の機能の指定（カーニング・合字・数字・小型の大文字など）と、約物の詰め", ""),
+    ("B17", "負の文字の大きさと、とても大きい文字の大きさ", ""),
+    ("B18", "中身のない文字に付けた filter", "赤は filter が塗った範囲"),
+    ("B19", "文字の中の要素（tref・tspan の効果）", ""),
     ("B20", "言語の指定で字の形を替えるか（書体が持つ切り替え）", ""),
     ("B21", "記号の付いた字（結合文字）を、どの書体で描くか", ""),
 ];
@@ -351,9 +360,174 @@ fn b21(out: &mut Vec<Case>) {
     ));
 }
 
+/// 高さのある行。
+fn tall(q: &'static str, name: &str, label: &str, body: String, rec: Rec, h: u32) -> Case {
+    Case { size: (W, h), ..raw(q, name, label, body, rec) }
+}
+
+fn b3(out: &mut Vec<Case>) {
+    let maru = "font-family:'Hiragino Maru Gothic ProN'";
+    for (name, label, extra) in [
+        ("b3-regular", "丸ゴシック（この Mac には 1 つの太さしかない）", ""),
+        ("b3-bold", "同じ書体に太字を指定", ";font-weight:700"),
+        ("b3-italic", "同じ書体に斜体を指定", ";font-style:italic"),
+        ("b3-both", "太字と斜体の両方", ";font-weight:700;font-style:italic"),
+    ] {
+        out.push(line("B3", name, label, &format!("{maru}{extra}"), "丸ゴシック Maru 123", Rec::Chrome));
+    }
+    let body = format!(
+        "<text x=\"8\" y=\"62\" font-size=\"60\" style=\"{maru};font-weight:700\" fill=\"none\" stroke=\"#000\">太字 Ma</text>"
+    );
+    out.push(tall("B3", "b3-stroke", "太字を合成した字を、線だけで描く（線の幅 1）", body, Rec::Chrome, 80));
+}
+
+fn b11(out: &mut Vec<Case>) {
+    let text = |attrs: &str, inner: &str| {
+        format!("<text x=\"8\" y=\"32\" font-size=\"26\" style=\"font-family:Arial\" {attrs}>{inner}</text>")
+    };
+    let all = "lengthAdjust=\"spacingAndGlyphs\"";
+    for (name, label, attrs, inner) in [
+        ("b11-spacing", "幅 200（字の間を広げる）", "textLength=\"200\"".to_string(), "Text length"),
+        ("b11-glyphs", "幅 200（字も伸ばす）", format!("textLength=\"200\" {all}"), "Text length"),
+        ("b11-zero", "幅 0", "textLength=\"0\"".into(), "Text length"),
+        ("b11-letter", "幅 200 と、字の間 5", "textLength=\"200\" letter-spacing=\"5\"".into(), "Text length"),
+        ("b11-chunks", "幅 250。途中に x の指定", "textLength=\"250\"".into(), "abc<tspan x=\"170\">def</tspan>"),
+        (
+            "b11-chunks-glyphs",
+            "同じく、字も伸ばす",
+            format!("textLength=\"250\" {all}"),
+            "abc<tspan x=\"170\">def</tspan>",
+        ),
+        (
+            "b11-nested",
+            "全体が 300、中の tspan が 100",
+            "textLength=\"300\"".into(),
+            "ab<tspan textLength=\"100\">cde</tspan>fg",
+        ),
+        (
+            "b11-tspan",
+            "tspan だけ幅 100（字も伸ばす）",
+            String::new(),
+            "ab<tspan textLength=\"100\" lengthAdjust=\"spacingAndGlyphs\">cde</tspan>fg",
+        ),
+    ] {
+        out.push(raw("B11", name, label, text(&attrs, inner), Rec::Chrome));
+    }
+}
+
+fn b13(out: &mut Vec<Case>) {
+    let paint = "<defs><linearGradient id=\"g\" x2=\"0\" y2=\"1\"><stop offset=\".5\" stop-color=\"#d00\"/>\
+                 <stop offset=\".5\" stop-color=\"#06c\"/></linearGradient></defs>";
+    for (name, label, family) in [
+        ("b13-arial", "Arial（上半分が赤、下半分が青）", "Arial"),
+        ("b13-helvetica", "Helvetica", "Helvetica"),
+        ("b13-times", "Times", "Times"),
+        ("b13-hoefler", "Hoefler Text", "'Hoefler Text'"),
+    ] {
+        let body = format!(
+            "{paint}<text x=\"8\" y=\"62\" font-size=\"60\" style=\"font-family:{family}\" fill=\"url(#g)\">xgH 123</text>"
+        );
+        out.push(tall("B13", name, label, body, Rec::Chrome, 80));
+    }
+    let body = "<defs><filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feOffset/></filter></defs>\
+                <text x=\"40\" y=\"62\" font-size=\"32\" style=\"font-family:Zapfino\" filter=\"url(#f)\">fghj</text>";
+    out.push(tall(
+        "B13",
+        "b13-zapfino",
+        "Zapfino（箱からはみ出す字）に、箱の大きさの filter",
+        body.into(),
+        Rec::Chrome,
+        100,
+    ));
+}
+
+fn b14(out: &mut Vec<Case>) {
+    let tight = "font-family:Arial;letter-spacing:-20px";
+    for (name, label, style, attrs, text) in [
+        ("b14-fill", "塗りを半透明（fill-opacity）", tight, "fill-opacity=\".5\"", "OOO"),
+        (
+            "b14-stroke",
+            "線を半透明（stroke-opacity）",
+            tight,
+            "fill=\"none\" stroke=\"#000\" stroke-width=\"6\" stroke-opacity=\".5\"",
+            "OOO",
+        ),
+        ("b14-group", "文字の全体を半透明（opacity）", tight, "opacity=\".5\"", "OOO"),
+        ("b14-arabic", "アラビア文字（字のつなぎ目が重なる）", "font-family:'Geeza Pro'", "fill-opacity=\".5\"", "سلام"),
+    ] {
+        let body = format!("<text x=\"8\" y=\"56\" font-size=\"60\" style=\"{style}\" {attrs}>{text}</text>");
+        out.push(tall("B14", name, label, body, Rec::Chrome, 84));
+    }
+}
+
+fn b15(out: &mut Vec<Case>) {
+    for (name, value) in [("b15-auto", "auto"), ("b15-speed", "optimizeSpeed")] {
+        let style = format!("font-family:Arial;text-rendering:{value}");
+        out.push(line("B15", name, &format!("text-rendering: {value}"), &style, "Hamburgefonstiv 123", Rec::Chrome));
+    }
+}
+
+fn b17(out: &mut Vec<Case>) {
+    let word = "Hamburg";
+    out.push(raw(
+        "B17",
+        "b17-negative",
+        "font-size が −5（親は 20）",
+        format!(
+            "<g font-size=\"20\"><text x=\"8\" y=\"32\" font-size=\"-5\" style=\"font-family:Arial\">{word}</text></g>"
+        ),
+        Rec::Chrome,
+    ));
+    for (name, label, scale, size) in [
+        ("b17-9000", "font-size 9000 を 1/300 に縮める（30 px）", 300, 9000),
+        ("b17-30000", "font-size 30000 を 1/1000 に縮める（30 px）", 1000, 30000),
+    ] {
+        let body = format!(
+            "<g transform=\"scale({})\"><text x=\"{}\" y=\"{}\" font-size=\"{size}\" style=\"font-family:Arial\">{word}</text></g>",
+            1.0 / f64::from(scale),
+            8 * scale,
+            32 * scale
+        );
+        out.push(raw("B17", name, label, body, if size > 10000 { Rec::Resvg } else { Rec::Chrome }));
+    }
+}
+
+fn b18(out: &mut Vec<Case>) {
+    let filter = "<defs><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"8\" y=\"8\" width=\"100\" height=\"30\">\
+                  <feFlood flood-color=\"red\"/></filter></defs>";
+    for (name, label, attrs, text) in [
+        ("b18-empty", "空の text", "", ""),
+        ("b18-space", "空白だけの text（畳まれて消える）", "", "  "),
+        ("b18-preserved", "空白だけの text（xml:space=\"preserve\"）", "xml:space=\"preserve\"", "  "),
+        ("b18-hidden", "見えない字（visibility: hidden）", "visibility=\"hidden\"", "abc"),
+    ] {
+        let body = format!(
+            "{filter}<text x=\"8\" y=\"32\" font-size=\"26\" style=\"font-family:Arial\" filter=\"url(#f)\" {attrs}>{text}</text>"
+        );
+        out.push(raw("B18", name, label, body, Rec::Chrome));
+    }
+}
+
+fn b19(out: &mut Vec<Case>) {
+    let defs = "<defs><text id=\"r\">REF</text><filter id=\"b\"><feGaussianBlur stdDeviation=\"2\"/></filter>\
+                <mask id=\"m\"><rect width=\"400\" height=\"60\" fill=\"#fff\" fill-opacity=\".4\"/></mask>\
+                <clipPath id=\"c\"><rect width=\"400\" height=\"22\"/></clipPath></defs>";
+    for (name, label, inner) in [
+        ("b19-tref", "tref（ほかの場所の文字を引く、古い要素）", "abc <tref xlink:href=\"#r\"/> def"),
+        ("b19-opacity", "tspan に opacity", "abc <tspan opacity=\".3\">REF</tspan> def"),
+        ("b19-filter", "tspan に filter（ぼかし）", "abc <tspan filter=\"url(#b)\">REF</tspan> def"),
+        ("b19-mask", "tspan に mask", "abc <tspan mask=\"url(#m)\">REF</tspan> def"),
+        ("b19-clip", "tspan に clip-path", "abc <tspan clip-path=\"url(#c)\">REF</tspan> def"),
+        ("b19-link", "文字の中の a に opacity", "abc <a opacity=\".3\">REF</a> def"),
+    ] {
+        let body = format!("{defs}<text x=\"8\" y=\"32\" font-size=\"26\" style=\"font-family:Arial\">{inner}</text>");
+        out.push(raw("B19", name, label, body, Rec::Chrome));
+    }
+}
+
 pub(crate) fn cases() -> Vec<Case> {
     let mut out = Vec::new();
-    for add in [b1, b2, b5, b6, b7, b8, b9, b10, b16, b20, b21] {
+    for add in [b1, b2, b3, b5, b6, b7, b8, b9, b10, b11, b13, b14, b15, b16, b17, b18, b19, b20, b21] {
         add(&mut out);
     }
     out

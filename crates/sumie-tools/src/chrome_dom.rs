@@ -243,33 +243,60 @@ impl Dom {
         Ok(doc)
     }
 
-    /// `text` ごとの、使った書体。
+    /// `text` ごとの、使った書体。要素に聞くと、すぐ下の子の文字までしか足されない（孫は落ちる）ので、文字の節ごとに聞いて足す。
     fn fonts(&mut self) -> Result<Vec<Vec<DomFont>>, String> {
-        let root = self.call("DOM.getDocument", "{\"depth\":0}")?;
-        let root = root.at("root.nodeId").and_then(Json::num).ok_or("根がない")?;
-        let texts = self.query(root, "text")?;
+        let doc = self.call("DOM.getDocument", "{\"depth\":-1}")?;
+        let mut texts = Vec::new();
+        text_nodes(doc.get("root").ok_or("根がない")?, None, &mut texts);
         let mut out = Vec::new();
-        for t in texts {
-            // この口は、中の要素（tspan の入れ子も）の文字まで足して返す
-            let r = self.call("CSS.getPlatformFontsForNode", &format!("{{\"nodeId\":{t}}}"))?;
-            let str_of = |f: &Json, k: &str| f.get(k).and_then(Json::str).unwrap_or("").to_string();
-            let list = r.get("fonts").map(Json::arr).unwrap_or_default().iter().map(|f| DomFont {
-                family: str_of(f, "familyName"),
-                post_script: str_of(f, "postScriptName"),
-                web: f.get("isCustomFont") == Some(&Json::Bool(true)),
-                glyphs: f.get("glyphCount").and_then(Json::num).unwrap_or(0.0) as u64,
-            });
-            let mut list: Vec<DomFont> = list.collect();
+        for nodes in texts {
+            let mut list: Vec<DomFont> = Vec::new();
+            for n in nodes {
+                let r = self.call("CSS.getPlatformFontsForNode", &format!("{{\"nodeId\":{n}}}"))?;
+                let str_of = |f: &Json, k: &str| f.get(k).and_then(Json::str).unwrap_or("").to_string();
+                for f in r.get("fonts").map(Json::arr).unwrap_or_default() {
+                    let one = DomFont {
+                        family: str_of(f, "familyName"),
+                        post_script: str_of(f, "postScriptName"),
+                        web: f.get("isCustomFont") == Some(&Json::Bool(true)),
+                        glyphs: f.get("glyphCount").and_then(Json::num).unwrap_or(0.0) as u64,
+                    };
+                    let same = |l: &&mut DomFont| {
+                        (&l.family, &l.post_script, l.web) == (&one.family, &one.post_script, one.web)
+                    };
+                    match list.iter_mut().find(same) {
+                        Some(l) => l.glyphs += one.glyphs,
+                        None => list.push(one),
+                    }
+                }
+            }
             list.sort();
             out.push(list);
         }
         Ok(out)
     }
+}
 
-    fn query(&mut self, node: f64, selector: &str) -> Result<Vec<f64>, String> {
-        let r =
-            self.call("DOM.querySelectorAll", &format!("{{\"nodeId\":{node},\"selector\":{}}}", quote(selector)))?;
-        Ok(r.get("nodeIds").map(Json::nums).unwrap_or_default())
+/// 木を文書の順にたどり、`text` の要素ごとに、中の文字の節の番号を集める（`text` の中の `text` は、両方に数える）。
+fn text_nodes(node: &Json, inside: Option<usize>, out: &mut Vec<Vec<f64>>) {
+    let mut inside = inside;
+    if node.get("localName").and_then(Json::str) == Some("text") {
+        inside = Some(out.len());
+        out.push(Vec::new());
+    }
+    if let (Some(3.0), Some(t), Some(id)) =
+        (node.get("nodeType").and_then(Json::num), inside, node.get("nodeId").and_then(Json::num))
+    {
+        out[t].push(id);
+    }
+    for c in node.get("children").map(Json::arr).unwrap_or_default() {
+        let before = out.len();
+        text_nodes(c, inside, out);
+        // 内側の `text` の分を外側にも足す
+        if let Some(t) = inside {
+            let nested: Vec<f64> = out[before..].concat();
+            out[t].extend(nested);
+        }
     }
 }
 
