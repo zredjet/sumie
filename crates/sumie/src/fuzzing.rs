@@ -4724,6 +4724,8 @@ pub struct OtInput<'a> {
     pub ranges: &'a [([u8; 4], u32, u32, u32)],
     /// 正規化した可変の座標（F2DOT14）
     pub coords: &'a [i16],
+    /// 結合の記号を、組む前に前の字のまとまりに入れるか（でなければ、1 字ずつ別のまとまり）
+    pub join_marks: bool,
 }
 
 /// [`ot_shape`] の結果。
@@ -4844,10 +4846,16 @@ fn ot_run<'b>(
     let whole = steps.left();
     steps.take_remembered(plan.steps());
     let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars as u64));
+    let mut head = 0u32;
     for (i, c) in input.text.chars().enumerate() {
         budget.spend(cost::UNICODE_PROPS)?;
         let own = props(c);
-        let mut g = Glyph::new(face.glyph(budget, c)?.unwrap_or(GlyphId(0)), u32::try_from(i).unwrap_or(u32::MAX));
+        let at = u32::try_from(i).unwrap_or(u32::MAX);
+        let mut g = Glyph::new(face.glyph(budget, c)?.unwrap_or(GlyphId(0)), at);
+        if input.join_marks && matches!(own.category(), Category::Mn | Category::Mc | Category::Me) {
+            g.cluster = head;
+        }
+        head = g.cluster;
         if own.ignorable() {
             g.flags = IGNORABLE
                 | match c {
@@ -4940,6 +4948,7 @@ fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out
         features: features.get(..n).unwrap_or(&[]),
         ranges: &[],
         coords: &[],
+        join_marks: true,
     };
     ot_shape(fonts, face, &ask, &Never, out);
 }

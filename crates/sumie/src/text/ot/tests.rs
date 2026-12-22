@@ -39,9 +39,15 @@ pub(super) fn shape(spec: &Spec, text: &str, by: Try<'_>) -> (Vec<ShapedGlyph>, 
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let Try { scripts, langs, features, ranges, coords } = by;
     let mut out = Vec::new();
-    let seen = ot_shape(&set, 0, &OtInput { text, scripts, langs, features, ranges, coords }, &Never, &mut |g| {
-        out.push(g);
-    });
+    let seen = ot_shape(
+        &set,
+        0,
+        &OtInput { text, scripts, langs, features, ranges, coords, join_marks: false },
+        &Never,
+        &mut |g| {
+            out.push(g);
+        },
+    );
     assert_eq!((seen.check, seen.limited, seen.cancelled), (Check::Ok, false, false));
     assert_eq!(seen.glyphs, out.len());
     (out, seen)

@@ -21,7 +21,7 @@ fn passed(spec: &Spec, tag: [u8; 4], hit: impl Fn(&[(u32, i32)]) -> bool) -> Vec
         let text = format!("a{}b", CHARS.get(*k).unwrap());
         let mut out = Vec::new();
         let features = [(tag, 1, 0, false)];
-        let input = OtInput { text: &text, scripts: &[], langs: &[], features: &features, ranges: &[], coords: &[] };
+        let input = OtInput { text: &text, scripts: &[], langs: &[], features: &features, ranges: &[], coords: &[], join_marks: false };
         let _ = ot_shape(&set, 0, &input, &Never, &mut |g| out.push((g.glyph, g.advance[0])));
         hit(&out)
     };

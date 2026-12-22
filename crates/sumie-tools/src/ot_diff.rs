@@ -205,6 +205,7 @@ fn sumie(bytes: &Arc<Vec<u8>>, case: &Case) -> Result<Vec<Shaped>, String> {
         features: &features,
         ranges: &ranges,
         coords: &case.coords,
+        join_marks: false,
     };
     let mut out = Vec::new();
     let seen = ot_shape(&set, 0, &input, &sumie::Never, &mut |g| {

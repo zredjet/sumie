@@ -9,7 +9,8 @@
 //! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
-//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。
+//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` で GPOS を
+//!   持つ書体には、正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use harfrust::{Feature, FontRef, Language, ShapeOptions, ShaperData, ShaperInstance, Tag, UnicodeBuffer, Variation};
 use skrifa::MetadataProvider as _;
 use skrifa::string::StringId;
-use sumie::fuzzing::{ShapeInput, ShapeMethod, font_face_info, shape_run};
+use sumie::fuzzing::{ShapeInput, ShapeMethod, font_face_info, shape_run, unicode_normalize};
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::jsonl::Line;
@@ -347,8 +348,47 @@ fn is_plain(c: char) -> bool {
     c == ' ' || (0x3001..=0x3029).contains(&(c as u32)) || PLAIN.iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
 }
 
-/// 書体 1 つの入力：文と乱数の並びのそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool) -> Vec<Input> {
+/// 字に結合の記号（U+0300〜036F）が 1〜3 個ずつ付く並び。正規化で形が変わらないもの（分解しても合成しても同じ）だけを選ぶ。
+fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaCha) -> Vec<String> {
+    let has = |list: &[(u32, u32)]| -> Vec<char> {
+        let all = list.iter().flat_map(|r| r.0..=r.1).filter_map(char::from_u32);
+        all.filter(|&c| c != '\u{34f}' && map.map(c).is_some()).collect()
+    };
+    let bases = has(&[(0x41, 0x5a), (0x61, 0x7a), (0x250, 0x2a8), (0x3b1, 0x3c9), (0x430, 0x44f)]);
+    let marks = has(&[(0x300, 0x36f)]);
+    if bases.is_empty() || marks.is_empty() {
+        return Vec::new();
+    }
+    let same = |c: &[char]| {
+        [false, true].iter().all(|&compose| {
+            let mut out = Vec::new();
+            unicode_normalize(c, compose, &mut |c| out.push(c)).is_ok() && out == c
+        })
+    };
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let mut text = Vec::new();
+        for _ in 0..200 {
+            let mut one = vec![*rng.pick(&bases).expect("空でない")];
+            for _ in 0..rng.range(1, 3) {
+                one.push(*rng.pick(&marks).expect("空でない"));
+            }
+            if same(&one) {
+                text.extend(one);
+                if text.len() > 6 {
+                    break;
+                }
+            }
+        }
+        if !text.is_empty() {
+            out.push(text.into_iter().collect());
+        }
+    }
+    out
+}
+
+/// 書体 1 つの入力：文と乱数の並び（`marked` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
+fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked: bool) -> Vec<Input> {
     let map = font.charmap();
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
@@ -365,6 +405,9 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool) -> Vec<
             let n = rng.range(2, 12);
             texts.push((String::new(), (0..n).filter_map(|_| rng.pick(&has)).collect()));
         }
+    }
+    if marked {
+        texts.extend(marked_texts(&map, 4 * random, &mut rng).into_iter().map(|t| (String::new(), t)));
     }
     let off = |t: &[&str]| t.iter().map(|t| (t.to_string(), 0)).collect::<Vec<_>>();
     let sets = [Vec::new(), off(&["kern"]), off(&["liga", "clig"])];
@@ -423,7 +466,9 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
         return Ok((name, None, Vec::new()));
     }
     let face = Face { file: &job.file, index: job.index, bytes: &bytes };
-    let inputs = inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto);
+    // 記号の位置は GPOS が決める（なければ、形の大きさから置く決めが要る。H が作る）
+    let marked = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_some();
+    let inputs = inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked);
     let shaped = |e: &dyn Engine| e.shape(&face, &inputs).map_err(|e| format!("{at}：{e}"));
     let (Some(a), Some(b)) = (shaped(&Harfrust)?, shaped(plan.other.as_ref())?) else {
         println!("{name}（{at}）：相手が扱わない書体");
@@ -596,6 +641,33 @@ mod tests {
             assert!(!is_plain(c), "{c:?}");
         }
         assert!("Größe Ὅμηρος Съешь 漢字かなカナ「直」、。한글".chars().all(is_plain));
+    }
+
+    /// 記号を足す並びは、分解しても合成しても変わらない。
+    #[test]
+    fn marked_text_is_already_normal() {
+        let file = std::fs::read(TEST_FONTS.to_string() + "/NotoSans-Regular.ttf").unwrap();
+        let font = FontRef::from_index(&file, 0).unwrap();
+        let texts = marked_texts(&font.charmap(), 50, &mut ChaCha::from_u64(1));
+        assert_eq!(texts.len(), 50);
+        for t in texts {
+            let c: Vec<char> = t.chars().collect();
+            for compose in [false, true] {
+                let mut out = Vec::new();
+                unicode_normalize(&c, compose, &mut |c| out.push(c)).unwrap();
+                assert_eq!(out, c);
+            }
+            assert!(!is_plain(*c.get(1).unwrap()));
+        }
+    }
+
+    const TEST_FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg");
+
+    /// 試験用の書体を OpenType の表だけで組むと、harfrust と全部同じ（システムの書体は手元だけで `shape-diff` を回す）。
+    #[test]
+    fn open_type_matches_harfrust_on_the_test_fonts() {
+        let args = ["--fonts", TEST_FONTS, "--against", "sumie", "--method", "ot", "--random", "2", "--jobs", "4"];
+        run(&args.map(String::from)).unwrap();
     }
 
     #[test]
