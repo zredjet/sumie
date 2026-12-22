@@ -273,7 +273,11 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 大きさを中身で決める文書（幅・高さ・viewBox のない根）の表示の領域は、書いた幅・高さ（% は 100 に対する割合）、
         // なければ 100（usvg の既定の大きさ。% の長さを解く基準。大きさそのものは中身の外接矩形で決める。ADR-99 (1)・ADR-102）
         let size = Some(d.size.viewport());
-        let initial = Computed::initial(d.font_size);
+        let mut initial = Computed::initial(d.font_size);
+        // 照明のある文書だけ、光の色の α の書き方を見る（M4 の単位 E2d）
+        if d.refs.weights.lights {
+            initial.fe.current |= crate::style::computed::FE_LIT;
+        }
         let mut base = Base {
             default_font: d.font_size,
             root_font: d.font_size,

@@ -445,6 +445,9 @@ pub(crate) const FE_LIGHTING_CURRENT: u8 = 2;
 /// 0 に丸まる。照明の色だけが見る（ADR-215 (1)）。
 const FE_COLOR_CLEAR: u8 = 4;
 const FE_LIGHTING_CLEAR: u8 = 8;
+/// [`FeColors::current`]：照明のある文書（受け継ぐ。たどりが根の親に立てる）。なければ [`clear_alpha`] を見ない（照明のない文書の
+/// 手間を変えない）。
+pub(crate) const FE_LIT: u8 = 16;
 
 impl FeColors {
     pub(crate) const INITIAL: FeColors = FeColors {
@@ -1065,6 +1068,7 @@ pub(crate) fn compute(
     }
     let font = c.font_size;
     let line = c.line_height;
+    let lit = parent.fe.current & FE_LIT;
     let mut clear = parent.fe.current & FE_COLOR_CLEAR;
     if let Some(s) = p.color.as_ref() {
         budget.spend(cost::OP_STEP)?;
@@ -1078,7 +1082,8 @@ pub(crate) fn compute(
                 let mut v = Values::new(bufs.of(s.src), s.value, budget);
                 match v.color()? {
                     Some(ColorValue::Color(x)) => {
-                        clear = if clear_alpha(&x, v.comma_rgb, s, bufs, budget)? { FE_COLOR_CLEAR } else { 0 };
+                        let gone = lit != 0 && clear_alpha(&x, v.comma_rgb, s, bufs, budget)?;
+                        clear = if gone { FE_COLOR_CLEAR } else { 0 };
                         x
                     }
                     // color の currentColor は inherit
@@ -1087,7 +1092,7 @@ pub(crate) fn compute(
             }
         };
     }
-    c.fe.current |= clear;
+    c.fe.current |= clear | lit;
     for (sp, is_fill) in [(p.fill, true), (p.stroke, false)] {
         let Some(s) = sp.as_ref() else { continue };
         budget.spend(cost::OP_STEP)?;
@@ -1954,7 +1959,9 @@ fn fe_colors(
                 let mut v = Values::new(bufs.of(s.src), s.value, budget);
                 match v.color()? {
                     Some(ColorValue::Color(x)) => {
-                        let clear = bit == FE_LIGHTING_CURRENT && clear_alpha(&x, v.comma_rgb, s, bufs, budget)?;
+                        let clear = bit == FE_LIGHTING_CURRENT
+                            && parent.current & FE_LIT != 0
+                            && clear_alpha(&x, v.comma_rgb, s, bufs, budget)?;
                         (x, if clear { FE_LIGHTING_CLEAR } else { 0 })
                     }
                     Some(ColorValue::CurrentColor) => (Color::BLACK, bit),

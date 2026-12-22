@@ -429,6 +429,11 @@ fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
         .saturating_add(cost::OP_STEP.saturating_mul(33))
 }
 
+/// 型紙への道の要素 1 つが、照明の中身の箱の置き場に払う手間（素通しの入れ物と型紙の根。`tree::build::lit` の `apart` と `close`）。
+fn lit_pass() -> u64 {
+    cost::OP_STEP.saturating_add(cost::copy(LIT_BOX_BYTES)).saturating_mul(2)
+}
+
 /// 小文字にする（ASCII の文字だけ。std の Unicode の表に依らない）。
 trait Lower {
     fn to_ascii_lowercase_checked(self) -> u8;
@@ -1019,7 +1024,7 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(node_push);
         }
         w.push(x.saturating_add(fwork).saturating_add(lwork))?;
-        g.all_work = g.all_work.saturating_add(x);
+        g.all_work = g.all_work.saturating_add(x).saturating_add(if g.lights > 0 { lit_pass() } else { 0 });
         // 入れ子の svg・symbol は表示の領域で切る群と形の clip の節を作りうる（根の svg は切らない。C6）
         let vp_clip = svg && matches!(local, b"svg" | b"symbol") && i != 0;
         groupish.push(u8::from(grp) | (u8::from(shaped) << 1) | (u8::from(vp_clip) << 2))?;

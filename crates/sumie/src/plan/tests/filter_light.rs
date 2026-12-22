@@ -1032,6 +1032,25 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
                 many(500, &|k| format!("<use href=\"#g\" x=\"{k}\" transform=\"scale(.5)\"/>"))
             ),
         ),
+        (
+            "描かない入れ物の中のグラデーションの鎖",
+            format!(
+                "<defs>{}</defs><rect width=\"3\" height=\"3\" fill=\"url(#a0)\"/>",
+                many(300, &|k| { format!("<g><g><g><radialGradient id=\"a{k}\" href=\"#a{}\"/></g></g></g>", k + 1) })
+            ),
+        ),
+        (
+            "描かない入れ物の中の clipPath の鎖",
+            format!(
+                "<defs>{}</defs><rect width=\"3\" height=\"3\" clip-path=\"url(#a0)\"/>",
+                many(300, &|k| {
+                    format!(
+                        "<g><g><clipPath id=\"a{k}\" clip-path=\"url(#a{})\"><path d=\"M1 1h3v3z\"/></clipPath></g></g>",
+                        k + 1
+                    )
+                })
+            ),
+        ),
     ];
     for (name, body) in bodies {
         let run = |fe: &str| {
@@ -1078,6 +1097,31 @@ fn reading_clear_colors_is_estimated() {
         assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);
         assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{name}：1 回の払い {}", w.max_spend);
     }
+}
+
+/// 照明のない文書は、α が 0 に丸まる色の書き方を見る走査を払わない：値の書き方だけが違う（同じ長さ・同じ字句の数の）2 つの文書で、
+/// 読む段と木を作る段の手間が同じ。照明があれば違う。
+#[test]
+fn clear_colors_cost_nothing_without_lighting() {
+    let work = |fe: &str, alpha: &str| {
+        let color = format!("rgb(255 {}128 40 / {alpha})", " ".repeat(3_000));
+        let src = doc64(
+            &format!("color=\"{color}\""),
+            &format!(
+                "<filter id=\"f\" lighting-color=\"{color}\">{fe}</filter><rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+            ),
+        );
+        let mut read = crate::doc::Watch::default();
+        let d =
+            crate::doc::parse_watch(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never, &mut read).unwrap();
+        let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let mut w = crate::doc::Watch::default();
+        d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
+        (read.work, est.work, w.work)
+    };
+    assert_eq!(work("<feOffset/>", ".0019"), work("<feOffset/>", ".0029"));
+    let (clear, faint) = (work("<feDiffuseLighting/>", ".0019"), work("<feDiffuseLighting/>", ".0029"));
+    assert!(clear.2 > faint.2, "{clear:?} {faint:?}");
 }
 
 /// 枠を決める手間は計画の見積もりに入る：プリミティブの多い照明の filter（要素を指す feImage の層のある形も）でも、計画の手間は
