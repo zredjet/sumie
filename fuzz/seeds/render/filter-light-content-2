@@ -1,0 +1,7 @@
+	€€3<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80">
+<!-- E2d content 2 -->
+<!-- spot -->
+<svg x="0" y="0" width="120" height="80"><filter id="f-spot" filterUnits="userSpaceOnUse" x="-40" y="-40" width="200" height="160" ><feDiffuseLighting surfaceScale="1" lighting-color="#ffd890" result="d"><feSpotLight x="20" y="0" z="60" pointsAtX="60" pointsAtY="40" specularExponent="6" limitingConeAngle="28"/></feDiffuseLighting><feComposite in="SourceGraphic" in2="d" operator="arithmetic" k1="1"/></filter><g ><g filter="url(#f-spot)"><rect x="30" y="18" width="50" height="36" rx="6" fill="#2161a1"/><rect x="42" y="26" width="6" height="20" fill="#ffcd01"/><path d="M88 12h18v46h-9v-30h-9z" fill="#e12141"/></g></g></svg>
+<!-- edges-only -->
+<svg x="120" y="0" width="120" height="80"><filter id="f-edges-only" filterUnits="userSpaceOnUse" x="-40" y="-40" width="200" height="160" ><feSpecularLighting surfaceScale="8" specularExponent="6" lighting-color="#8cf"><feDistantLight azimuth="45" elevation="50"/></feSpecularLighting></filter><g ><g filter="url(#f-edges-only)"><rect x="30" y="18" width="50" height="36" rx="6" fill="#2161a1"/><rect x="42" y="26" width="6" height="20" fill="#ffcd01"/><path d="M88 12h18v46h-9v-30h-9z" fill="#e12141"/></g></g></svg>
+</svg>
