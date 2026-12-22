@@ -241,14 +241,15 @@ impl Sub {
         (falls || hits.peek().is_some()) && (first.is_some_and(&g) || hits.any(|s| g(self.pick(s, c))) || falls && g(0))
     }
 
-    /// 索引を作るのに少なくとも要る歩数：区切り 1 つと、1 字ずつ引く字 1 つが 1 歩。
+    /// 持つ字の範囲を作るのに要る歩数：使う区切り 1 つと、1 字ずつ引く字 1 つが 1 歩（重なった字は 1 度だけ）。
     fn steps(&self) -> u64 {
-        let singles = |s: &Segment| match s.glyphs {
-            Glyphs::Words(..) => u64::from(s.last.min(0xffff)).saturating_sub(s.first.into()),
-            _ => 0,
-        };
-        let singles: u64 = self.segments[..self.kept].iter().map(singles).sum();
-        self.kept as u64 + singles.min(0x1_0000)
+        let (mut steps, mut floor) = (0, 0);
+        for s in &self.segments[..self.kept] {
+            let chars = (u64::from(s.last.min(0x10_ffff)) + 1).saturating_sub(s.first.max(floor).into());
+            steps += 1 + if matches!(s.glyphs, Glyphs::Words(..)) { chars } else { 0 };
+            floor = s.last.saturating_add(1);
+        }
+        steps
     }
 }
 
@@ -261,8 +262,8 @@ struct Chars {
     subs: Vec<((u16, u16), Rc<Sub>)>,
     /// 使う副表の番号と、引いた字形（符号の番号で並ぶ）
     main: Option<(usize, Vec<u32>)>,
-    /// 記号用の副表と、その字形
-    symbol: Option<(usize, Vec<u32>)>,
+    /// 記号用の副表の字形
+    symbol: Option<Vec<u32>>,
     /// 字の Mac Roman のバイト（使う副表が Mac Roman のときだけ）
     mac: Option<BTreeMap<u32, u32>>,
     /// 字形の数
@@ -287,7 +288,7 @@ impl Chars {
         let pick = |last| ORDER.iter().find_map(|&id| find(id, last));
         let main = pick(false).or_else(|| pick(true));
         let read = |k: usize| (k, subs[k].1.glyphs());
-        let symbol = find((3, 0), false).map(read);
+        let symbol = find((3, 0), false).map(|k| subs[k].1.glyphs());
         let mac = main.filter(|&m| subs[m].0.0 == 1);
         let mac = mac.map(|_| (0..=255u8).map(|b| (u32::from(MacRomanMapping.decode(b)), u32::from(b))).collect());
         let main = main.map(read);
@@ -312,7 +313,7 @@ impl Chars {
         let c = u32::from(c);
         let code = self.mac.as_ref().map_or(Some(c), |m| m.get(&c).copied());
         let main = self.main.as_ref().zip(code).and_then(|(m, c)| self.at(&m.1, c));
-        main.or_else(|| self.symbol.as_ref().filter(|_| c < 0x100).and_then(|s| self.at(&s.1, 0xf000 + c)))
+        main.or_else(|| self.symbol.as_ref().filter(|_| c < 0x100).and_then(|s| self.at(s, 0xf000 + c)))
     }
 
     /// 字形のありうる字の終わり（これより後ろは「ない」）。
@@ -590,8 +591,8 @@ fn over_limits(bytes: &[u8], faces: u32) -> Vec<Option<&'static str>> {
         let mut held = 0;
         let truth = Truth::new(&font, glyphs);
         if shared.insert((place(b"cmap"), place(b"sbix"), glyphs, truth.outlines)) {
-            let used = truth.chars.main.iter().chain(&truth.chars.symbol).map(|m| truth.chars.subs[m.0].1.steps());
-            own += truth.chars.records as u64 + used.sum::<u64>();
+            let main = truth.chars.main.as_ref().map_or(0, |m| truth.chars.subs[m.0].1.steps());
+            own += truth.chars.records as u64 + main;
             held = truth.ranges(char::MAX).len();
         }
         steps += own;
@@ -835,7 +836,9 @@ mod tests {
         let decided = ["form-0-mac", "form-6", "form-12", "form-13", "symbol", "shared-fewer-glyphs"];
         let skipped = ["collection-too-complex", "collection-half-read"];
         for (what, file) in set_seeds().into_iter().chain(cmap_seeds()) {
-            let out = outcome(file.clone(), &file, '\u{ffff}');
+            // 終わりが U+10FFFF を超える組のある種だけは、終わりまで見る
+            let last = if what == "form-12" { char::MAX } else { '\u{ffff}' };
+            let out = outcome(file.clone(), &file, last);
             if what == "form-12-count" {
                 // 数の欄が嘘の副表：索引はあるところまで読み、read-fonts は丸ごと読まない
                 let kinds: Vec<_> = out.bad.iter().map(|b| b.0).collect();
