@@ -7,37 +7,39 @@ use super::{
     VariationRow, lettered,
 };
 use crate::chacha::ChaCha;
-use crate::font_gen::{FontBuilder, fvar};
+use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
 
 /// ファズの入力の終わりの、字の並びと求めを決めるバイトの数（前が書体のファイル）。
 pub const TAIL: usize = 20;
 
-/// 型ごとの乱数の表の、名前・作るもの・当たる規則が 1 つはある表。
-pub const KINDS: [(&str, Want<'static>, &[[u8; 4]]); 17] = {
+/// 表と lookup の型（0 は、どの型でも）。
+pub type Part = ([u8; 4], u16);
+
+/// 型ごとの乱数の表の、名前・作るもの・結果に効くはずのもの。
+pub const KINDS: [(&str, Want<'static>, &[Part]); 17] = {
     const fn one(gsub: &'static [u16], gpos: &'static [u16], kern: bool) -> Want<'static> {
         Want { gsub, gpos, kern, varied: true }
     }
-    const SUBST: &[[u8; 4]] = &[*b"GSUB"];
-    const PLACE: &[[u8; 4]] = &[*b"GPOS"];
-    const BOTH: &[[u8; 4]] = &[*b"GPOS", *b"GSUB"];
+    const SUBST: [u8; 4] = *b"GSUB";
+    const PLACE: [u8; 4] = *b"GPOS";
     [
-        ("single", one(&[1], &[1], false), BOTH),
-        ("multiple", one(&[2], &[4], false), BOTH),
-        ("alternate", one(&[3], &[], false), SUBST),
-        ("ligature", one(&[2, 4], &[5], false), BOTH),
-        ("context", one(&[1, 2, 5], &[], false), SUBST),
-        ("chained", one(&[1, 4, 6], &[], false), SUBST),
-        ("reverse", one(&[8], &[], false), SUBST),
-        ("pair", one(&[], &[2], false), PLACE),
-        ("cursive", one(&[], &[3], false), PLACE),
-        ("mark", one(&[], &[4, 6], false), PLACE),
-        ("mark-ligature", one(&[4], &[4, 5, 6], false), BOTH),
-        ("position-context", one(&[], &[1, 2, 7], false), PLACE),
-        ("position-chained", one(&[], &[1, 4, 8], false), PLACE),
-        ("kern", one(&[], &[], true), &[*b"kern"]),
-        ("substitution-kern", one(&[1, 2, 4], &[], true), &[*b"GSUB", *b"kern"]),
-        ("all-1", ALL, BOTH),
-        ("all-2", ALL, BOTH),
+        ("single", one(&[1], &[1], false), &[(SUBST, 1), (PLACE, 1)]),
+        ("multiple", one(&[2], &[4], false), &[(SUBST, 2), (PLACE, 4)]),
+        ("alternate", one(&[3], &[], false), &[(SUBST, 3)]),
+        ("ligature", one(&[2, 4], &[5], false), &[(SUBST, 4), (PLACE, 5)]),
+        ("context", one(&[1, 2, 5], &[], false), &[(SUBST, 5)]),
+        ("chained", one(&[1, 4, 6], &[], false), &[(SUBST, 6)]),
+        ("reverse", one(&[8], &[], false), &[(SUBST, 8)]),
+        ("pair", one(&[], &[2], false), &[(PLACE, 2)]),
+        ("cursive", one(&[], &[3], false), &[(PLACE, 3)]),
+        ("mark", one(&[], &[4, 6], false), &[(PLACE, 4), (PLACE, 6)]),
+        ("mark-ligature", one(&[4], &[4, 5, 6], false), &[(SUBST, 4), (PLACE, 5)]),
+        ("position-context", one(&[], &[1, 2, 7], false), &[(PLACE, 7)]),
+        ("position-chained", one(&[], &[1, 4, 8], false), &[(PLACE, 8)]),
+        ("kern", one(&[], &[], true), &[(*b"kern", 0)]),
+        ("substitution-kern", one(&[1, 2, 4], &[], true), &[(SUBST, 0), (*b"kern", 0)]),
+        ("all-1", ALL, &[(SUBST, 5), (PLACE, 8)]),
+        ("all-2", ALL, &[(SUBST, 6), (PLACE, 7)]),
     ]
 };
 
@@ -48,17 +50,17 @@ pub fn random_file(r: &mut ChaCha, want: &Want<'_>) -> Vec<u8> {
     file
 }
 
-/// 書体のファイル（終わりのバイトつき）で、挙げた表がどれも結果に効くか（隠すと結果が変わるか）。
-pub type Works<'a> = &'a dyn Fn(&[u8], &[[u8; 4]]) -> bool;
+/// 書体のファイル（終わりのバイトつき）で、挙げたものがどれも結果に効くか（その型の lookup だけを殺すと、結果が変わるか）。
+pub type Works<'a> = &'a dyn Fn(&[u8], &[Part]) -> bool;
 
 /// ファズの対象 `shape_ot` の種：型ごとの乱数の表と、小さくした爆弾。乱数の表は、`works` に合うまで引き直す。
 pub fn seeds(works: Works<'_>) -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = KINDS
         .iter()
         .zip(0u64..)
-        .map(|((name, want, tables), k)| {
+        .map(|((name, want, parts), k)| {
             let mut r = ChaCha::from_u64(0x0710 + k);
-            let file = (0..10_000).map(|_| random_file(&mut r, want)).find(|f| f.len() < 8192 && works(f, tables));
+            let file = (0..10_000).map(|_| random_file(&mut r, want)).find(|f| f.len() < 8192 && works(f, parts));
             (name.to_string(), file.unwrap_or_else(|| panic!("{name}：当たる表が引けない")))
         })
         .collect();
@@ -68,7 +70,88 @@ pub fn seeds(works: Works<'_>) -> Vec<(String, Vec<u8>)> {
         file.extend(tail(text));
         out.push((format!("bomb-{name}"), file));
     }
+    for (name, font, text, coord) in crafted() {
+        let (mut file, mut tail) = (font.build(), tail(text));
+        // 1 度だけ並べる。座標の頭のバイト
+        (tail[11], tail[16]) = (0, coord);
+        file.extend(tail);
+        out.push((name.to_string(), file));
+    }
     out
+}
+
+/// 乱数の表がめったに通らない道を通る、手作りの表：名前・書体・10 字・1 つ目の軸の座標（端の半分までの、上の 8 桁）。
+pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
+    let gdef = |list: &[(u16, u16)]| GdefSpec { classes: Some(Classes::of(list)), ..GdefSpec::default() };
+    let layout = |tag: &[u8; 4], lookups: Vec<Lookup>| {
+        Some(LayoutSpec::simple(&[(*tag, (0..lookups.len() as u16).collect())], lookups))
+    };
+    let join = |flag, first, rest: &[u16], to| Lookup {
+        flag,
+        ..Lookup::new(4, vec![Sub::Ligatures(vec![(first, vec![(to, rest.to_vec())])])])
+    };
+    let split = |from, to: Vec<u16>| Lookup::new(2, vec![Sub::Lists(vec![(from, to)])]);
+    let call = |g: u16, spot, to| Sub::Covers([vec![], vec![Cover::of(&[g])], vec![]], vec![(spot, to)]);
+    let marks = || vec![(3, 0, Anchor::new(1, 2)), (4, 0, Anchor::new(3, 5)), (13, 0, Anchor::new(7, 11))];
+    let points = |n: i16| (1..=n).map(|k| vec![Some(Anchor::new(100 * k, k))]).collect::<Vec<_>>();
+    let parts = || Lookup::new(5, vec![Sub::MarkLigatures(1, marks(), vec![(10, points(2)), (11, points(5))])]);
+    let classes = || Some(gdef(&[(1, 1), (2, 1), (3, 3), (4, 3), (5, 1), (6, 1), (10, 2), (11, 2), (13, 3)]));
+    // a b → 10、10 e 10 → 11（記号の c と d は、もとの部分に付いたまま）
+    let nested = || vec![join(8, 1, &[2], 10), join(8, 10, &[5, 10], 11)];
+    let joined = |more: Vec<Lookup>| Spec {
+        gdef: classes(),
+        gsub: layout(b"liga", [nested(), more].concat()),
+        gpos: layout(b"mark", vec![parts()]),
+        ..Spec::default()
+    };
+    // つなぎの鎖の終わりの字に、記号を付ける
+    let link = |g: u16| (g, Some(Anchor::new(1, 20)), Some(Anchor::new(30, 40)));
+    let chain = Lookup::new(3, vec![Sub::Cursive(vec![link(1), link(2)])]);
+    let on_chain = Lookup::new(4, vec![Sub::Marks(1, marks(), vec![(2, vec![Some(Anchor::new(9, 9))])])]);
+    let deep = |k: u16| Lookup::new(5, vec![call(1, 0, k + 1), call(1, 0, k + 1)]);
+    let single = Lookup::new(1, vec![Sub::Single(vec![(1, 2)])]);
+    let mutual = |k: u16| Lookup::new(5, vec![call(2, 0, k)]);
+    let regions: Vec<Vec<[i16; 3]>> = (0..1100).map(|k| vec![[0, 1 + k, 1 << 14]]).collect();
+    let rows = VarData { regions: vec![0, 7, 1099], words: 3, long: false, rows: vec![vec![100, -30, 200]] };
+    let varied = Value { nums: [1, 0, 0, 0], vars: [Some((0, 0)), None, None, None] };
+    let gsub = |lookups| Spec { gsub: layout(b"liga", lookups), ..Spec::default() };
+    let axis = fvar(&[(*b"AAAA", [-1 << 16, 0, 1 << 16])], &[]);
+    let fonts = [
+        ("nested-joins", joined(vec![]), "acbdecadbc"),
+        // 合字を飛ばす旗では、別の部分の記号もまとめる
+        ("joined-marks", joined(vec![join(4, 3, &[4], 13)]), "acbdecadbc"),
+        // 1 → 多で増えた字形と、間の記号を、合字にまとめる
+        ("split-joins", joined(vec![split(6, vec![1, 3, 5]), join(8, 1, &[5, 2], 10)]), "fcbdfbcdab"),
+        // 並びの頭の字形を消すと、次の字形とまとまりが 1 つになる
+        ("deletions", gsub(vec![split(1, vec![]), split(2, vec![4, 5])]), "aabcabaacb"),
+        (
+            "mark-on-chain",
+            Spec { gdef: classes(), gpos: layout(b"mark", vec![chain, on_chain]), ..Spec::default() },
+            "abababcdac",
+        ),
+        // 1 つの記録で、場所の頭打ちを超えて増やす
+        ("wide-growth", gsub(vec![Lookup::new(5, vec![call(1, 0, 1)]), split(1, vec![2; 100])]), "aabaabbbbb"),
+        // 入れ子が 1 段だけ深すぎて、底の置き換えに届かない
+        ("too-deep", gsub((0..65).map(deep).chain([single]).collect()), "ababababab"),
+        // 歩数を使い切ったら、`kern` 表は当てない
+        (
+            "spent-kern",
+            Spec { kern: vec![(1, KernPairs::Sorted(vec![(2, 2, 90)]))], ..gsub(vec![mutual(1), mutual(0)]) },
+            "bbbbbbbbbb",
+        ),
+        (
+            "many-regions",
+            Spec {
+                gdef: Some(GdefSpec { store: Some(var_store(1, &regions, &[rows])), ..GdefSpec::default() }),
+                gpos: layout(b"mark", vec![Lookup::new(1, vec![Sub::Value(Cover::of(&[1]), 0x11, varied)])]),
+                ..Spec::default()
+            },
+            "abababcdac",
+        ),
+    ];
+    let coord = |name| if name == "many-regions" { 0x40 } else { 0 };
+    let build = |spec: Spec| spec.tables(lettered(&CHARS, 16)).table(b"fvar", axis.clone());
+    fonts.into_iter().map(|(name, spec, text)| (name, build(spec), text, coord(name))).collect()
 }
 
 /// 種にする爆弾の、名前・大きさ・くり返す 10 字。ファイルを 8 KiB より小さく保ったまま、40 字で頭打ちに当たる大きさ（計画の頭打ちは、この

@@ -10,10 +10,10 @@
 //! 数は書体の単位の整数。ヒンティングの表（Device）は見ず、可変の差分（VariationIndex）だけを足す。
 
 use super::Layout;
-use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, settled};
+use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, covered, settled};
 use super::gdef::{COMBINING, MARK, MULTIPLIED, SKIP_MARKS};
 use super::plan::{FeatureRange, Plan, Side};
-use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, cover_index, find16, glyph_class, sub};
+use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, pay_search, sub};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::bytes::{Records, i16_at, offset16_at, tail, u16_at};
@@ -243,11 +243,12 @@ impl<'g, 'b> Placing<'g, 'b> {
                 let Some(set) = super::table::table_at(d, 8, usize::from(index)) else { return Ok(false) };
                 let size = one.saturating_add(two).saturating_add(2);
                 let records = Records::new(set, 2, u16_at(set, 0).map_or(0, usize::from), size);
+                pay_search(cx.budget, records.len())?;
                 (set, find16(&records, next.0).and_then(|r| r.get(2..)))
             }
             Some(2) => {
-                let class = |at: usize, id| sub(d, at).map_or(0, |c| glyph_class(c, id));
-                let (a, b) = (class(8, g.id), class(10, next));
+                let class = |at: usize, id| sub(d, at).map_or(Ok(0), |c| glyph_class(cx.budget, c, id));
+                let (a, b) = (class(8, g.id)?, class(10, next)?);
                 let (Some(n), Some(m)) = (u16_at(d, 12), u16_at(d, 14)) else { return Ok(false) };
                 if a >= n || b >= m {
                     return Ok(false);
@@ -280,7 +281,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         let view = Fixed { glyphs: self.glyphs, at: self.at };
         let Some(k) = cx.neighbor(&view, Way::Behind, props)? else { return Ok(false) };
         let Some(before) = view.behind(k).map(|g| g.id) else { return Ok(false) };
-        let Some(other) = sub(d, 2).and_then(|c| cover_index(c, before)) else { return Ok(false) };
+        let Some(other) = covered(cx.budget, sub(d, 2), before)? else { return Ok(false) };
         let Some(exit) = point(cx, other, 2)? else { return Ok(false) };
         let (i, j) = (self.at.saturating_sub(k).saturating_sub(1), self.at);
         // 横：前の字形の送りを出口までにし、今の字形を入口の分だけ引く
@@ -367,16 +368,17 @@ impl<'g, 'b> Placing<'g, 'b> {
     /// 型 4・5：今の字形（記号）を、すぐ前の「記号でない字形」に付ける。
     fn on_base(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>, g: Glyph) -> Result<bool, Stop> {
         let Leaf { kind, d, index, .. } = leaf;
-        let covered = |id| sub(d, 4).and_then(|c| cover_index(c, id));
+        let budget = cx.budget;
+        let bases = |id| covered(budget, sub(d, 4), id);
         // 1 → 多で続けて作った字形のうち、付けられるのは 1 つ目（2 つ目からは、この中身のカバレッジにあるときだけ）。型 5 は、すぐ前の字形を
         // 見ずに決める
         let fits = |s: &Self, j: usize, g: &Glyph| {
             let later = if kind == 4 { s.continues(j) } else { g.flags & MULTIPLIED != 0 && g.lig.part != 0 };
-            !later || covered(g.id).is_some()
+            Ok(!later || bases(g.id)?.is_some())
         };
         let Some(to) = self.find_base(cx, fits)? else { return Ok(false) };
         let Some(other) = self.glyphs.get(to).copied() else { return Ok(false) };
-        let Some(found) = covered(other.id) else { return Ok(false) };
+        let Some(found) = bases(other.id)? else { return Ok(false) };
         let (Some(marks), Some(array)) = (sub(d, 8), sub(d, 10)) else { return Ok(false) };
         let classes = u16_at(d, 6).unwrap_or(0);
         let (rows, row) = if kind == 4 {
@@ -409,7 +411,7 @@ impl<'g, 'b> Placing<'g, 'b> {
     fn find_base(
         &mut self,
         cx: &mut Cx<'_, '_, '_>,
-        fits: impl Fn(&Self, usize, &Glyph) -> bool,
+        fits: impl Fn(&Self, usize, &Glyph) -> Result<bool, Error>,
     ) -> Result<Option<usize>, Stop> {
         if self.searched > self.at {
             (self.base, self.searched) = (None, 0);
@@ -418,12 +420,12 @@ impl<'g, 'b> Placing<'g, 'b> {
             cx.take_steps(1)?;
             let Some(g) = self.glyphs.get(j) else { break };
             let hidden = g.flags & IGNORABLE != 0 && !(cx.now.keep_zwj && g.flags & ZWJ != 0);
-            if hidden || cx.gdef.skips(SKIP_MARKS, g) {
+            if hidden || cx.gdef.skips(cx.budget, SKIP_MARKS, g)? {
                 continue;
             }
             // feature を切った字に当たれば、その字にも、前の字にも付けない（harfrust は飛ばして前へ進む）
             let on = cx.own_value(g)? != 0;
-            if !on || fits(self, j, g) {
+            if !on || fits(self, j, g)? {
                 self.base = on.then_some(j);
                 break;
             }
@@ -447,7 +449,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         if !fits {
             return Ok(false);
         }
-        let Some(row) = sub(d, 4).and_then(|c| cover_index(c, other.id)) else { return Ok(false) };
+        let Some(row) = covered(cx.budget, sub(d, 4), other.id)? else { return Ok(false) };
         let (Some(marks), Some(array)) = (sub(d, 8), sub(d, 10)) else { return Ok(false) };
         let to = self.at.saturating_sub(k).saturating_sub(1);
         self.attach(cx, (marks, index), (array, usize::from(row)), u16_at(d, 6).unwrap_or(0), to)

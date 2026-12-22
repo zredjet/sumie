@@ -51,7 +51,7 @@ impl<'a> Layout<'a> {
         for c in NEVER_MARKS {
             if gdef.has_classes()
                 && let Some(g) = face.glyph(budget, c)?
-                && gdef.class_flag(g) == MARK
+                && gdef.class_flag(budget, g)? == MARK
             {
                 gdef = Gdef::default();
             }
@@ -81,15 +81,16 @@ impl<'a> Layout<'a> {
     /// 組む前の字形に、分類の旗を付ける（見えない字の旗を付けたあとに呼ぶ）。`combining` は、もとの字が送りのない結合の記号
     /// （一般カテゴリ Mn。異体字セレクタ U+FE00〜FE0F・U+E0100〜E01EF は除く）か。GDEF に字形の分類がなければ、それが見えない字でない
     /// ものを記号とする。
-    pub(crate) fn classify(&self, g: &mut Glyph, combining: bool) {
+    pub(crate) fn classify(&self, budget: &Budget<'_>, g: &mut Glyph, combining: bool) -> Result<(), Error> {
         let class = if self.gdef.has_classes() {
-            self.gdef.class_flag(g.id)
+            self.gdef.class_flag(budget, g.id)?
         } else if combining && g.flags & IGNORABLE == 0 {
             MARK
         } else {
             BASE
         };
         g.flags = gdef::with_class(g.flags, class) | if combining { COMBINING } else { 0 };
+        Ok(())
     }
 }
 

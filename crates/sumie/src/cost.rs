@@ -477,13 +477,31 @@ pub(crate) const CFF_STEP: u64 = 8;
 pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
+/// OpenType の表の 2 分の探索で、記録 1 つを見る手間（仮。R で校正する）。
+const OT_PROBE: u64 = 6;
+
+/// `n` 個の記録の中の 2 分の探索の手間（カバレッジ・分類・組の値）。16 個までは、呼び手の 1 歩か軽い仕事 1 個に含む。大きな表では、見る
+/// 記録がどれもメモリの別々の所にあり、軽い仕事 1 個の何十倍もかかる。歩数には数えない（値に効かない）。
+#[allow(dead_code, reason = "text::ot が払う")]
+pub(crate) const fn ot_search(n: u64) -> u64 {
+    ceil_log2(n).saturating_sub(4).saturating_mul(OT_PROBE)
+}
+
 /// OpenType の表で区切り 1 つを組む手間（計画を作る分と、書体から字形と送りを引く分を含む）の上：`plan` は計画を作った歩数（集めた
-/// lookup の並べ替えを含むので、1 歩が重い）、`steps` は引いた歩数（軽い仕事は 16 個で 1 歩）、`glyphs` は置き換えたあとの字形の数。
+/// lookup の並べ替えを含むので、1 歩が重い）、`axes` は可変の領域の数 × 軸の数、`steps` は引いた歩数（軽い仕事は `lights` 個で 1 歩。軽い
+/// 仕事 1 個に、いちばん大きな表の探索が 3 度まで付く）、`glyphs` は置き換えたあとの字形の数。
 /// 見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで確かめる。
 #[allow(dead_code, reason = "fuzzing::shape_ot が照らす")]
-pub(crate) const fn ot_shape(chars: u64, plan: u64, steps: u64, glyphs: u64) -> u64 {
-    let per_glyph = chars.saturating_add(glyphs).saturating_mul(64);
-    plan.saturating_mul(64).saturating_add(steps.saturating_mul(80)).saturating_add(per_glyph).saturating_add(1 << 14)
+pub(crate) const fn ot_shape(chars: u64, plan: u64, axes: u64, steps: u64, lights: u64, glyphs: u64) -> u64 {
+    let search = ot_search(1 << 16);
+    let light = SHAPE_LIGHT.saturating_add(search.saturating_mul(3));
+    let step = light.saturating_mul(lights).saturating_add(80);
+    let glyph = search.saturating_mul(4).saturating_add(64);
+    plan.saturating_mul(64)
+        .saturating_add(axes.saturating_mul(VAR_AXIS.saturating_add(16)))
+        .saturating_add(steps.saturating_mul(step))
+        .saturating_add(chars.saturating_add(glyphs).saturating_mul(glyph))
+        .saturating_add(1 << 14)
 }
 
 /// 求める feature 1 つを、名前の表と書体の `feat` で引いて Apple の設定に写す手間。

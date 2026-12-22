@@ -180,7 +180,7 @@ impl<'b> GlyphBuffer<'b> {
     }
 
     /// 次の 1 個を、`make` の作る `n` 個（2 以上）に置き換えて書く。頭打ちの決めは [`GlyphBuffer::replace`] と同じ。
-    pub(crate) fn expand(&mut self, n: usize, make: impl Fn(usize) -> Glyph) -> Result<bool, Error> {
+    pub(crate) fn expand(&mut self, n: usize, make: impl Fn(usize) -> Result<Glyph, Error>) -> Result<bool, Error> {
         let total = self.written().saturating_add(self.rest()).saturating_sub(1).saturating_add(n);
         if self.rest() == 0 {
             return Ok(false);
@@ -190,7 +190,7 @@ impl<'b> GlyphBuffer<'b> {
             return Ok(false);
         }
         for k in 0..n {
-            self.output.push(make(k))?;
+            self.output.push(make(k)?)?;
         }
         self.at = self.at.saturating_add(1);
         Ok(true)

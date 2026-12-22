@@ -7,7 +7,7 @@
 use super::Layout;
 use super::gdef::SKIP_MARKS;
 use super::plan::{FeatureRange, Plan};
-
+use super::table::pay_search;
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
@@ -53,7 +53,8 @@ pub(super) fn has_cross_stream(d: &[u8]) -> bool {
     subtables(d).take(MAX_SUBTABLES).any(|s| s.0 & (HORIZONTAL | CROSS_STREAM) == HORIZONTAL | CROSS_STREAM)
 }
 
-/// `kern` 表を当てる。計画の feature `kern` の値が 0 の字は詰めない。1 歩は、字形 1 つを見る・組 1 つを引く。
+/// `kern` 表を当てる。計画の feature `kern` の値が 0 の字は詰めない。1 歩は、副表 1 つに
+/// 入る・副表 1 つごとに字形 1 つを見る（組を引くのを含む。大きな表の探索の手間は別に払う）。
 ///
 /// 並びと交わる向きの副表が字形を動かしたら、`chain` を呼んで（1 度だけ）、まだ結びのない字形をすぐ前の字形に連ねる：ずれが、次の
 /// 字形にも残る。動かしたら真。GPOS の記号やつなぎの結びは残す（この重なりは、HarfBuzz と harfrust でも値が違う。手元の 1,331 書体に
@@ -107,12 +108,12 @@ fn run_subtable(
             break;
         }
         // 結合の記号と見えない字は、組の 2 つ目にならない（並びの頭なら 1 つ目にはなる）
-        if before.is_some() && (g.flags & IGNORABLE != 0 || layout.gdef.skips(SKIP_MARKS, g)) {
+        if before.is_some() && (g.flags & IGNORABLE != 0 || layout.gdef.skips(budget, SKIP_MARKS, g)?) {
             continue;
         }
         let on = plan.feature_value(KERN, ranges, g.source) != 0;
         if let Some((i, first)) = before.filter(|_| on) {
-            let value = i32::from(pairs.pair_value(first, g.id));
+            let value = i32::from(pairs.pair_value(budget, first, g.id)?);
             let half = value >> 1;
             if cross {
                 if let Some(p) = pos.get_mut(k).filter(|_| value != 0) {
@@ -155,15 +156,18 @@ impl<'a> Pairs<'a> {
         }
     }
 
-    fn pair_value(&self, a: GlyphId, b: GlyphId) -> i16 {
+    fn pair_value(&self, budget: &Budget<'_>, a: GlyphId, b: GlyphId) -> Result<i16, Error> {
         let found = match self {
-            Pairs::Sorted(pairs) => sorted_pair(pairs, u32::from(a.0) << 16 | u32::from(b.0)),
+            Pairs::Sorted(pairs) => {
+                pay_search(budget, pairs.len())?;
+                sorted_pair(pairs, u32::from(a.0) << 16 | u32::from(b.0))
+            }
             Pairs::Classes { d, left, right, array } => {
                 let at = class(left, a).zip(class(right, b)).map(|(l, r)| l.saturating_add(r));
                 at.filter(|at| at >= array).and_then(|at| i16_at(d, at))
             }
         };
-        found.unwrap_or(0)
+        Ok(found.unwrap_or(0))
     }
 }
 

@@ -1,9 +1,12 @@
 //! GSUB・GPOS・GDEF が共有する表の形（OpenType の「Common Table Formats」の章）：カバレッジ・分類の定義・文字の種類と言語の一覧・
 //! feature の一覧・lookup の一覧。
 //!
-//! 読むだけで払わない：2 分の探索は多くて 16 回ほどなので、呼び手の 1 歩（`text::steps`）に入る。並びの順が崩れた表でも、探索は止まる
-//! （見つからないか、どれか 1 つに決まる）。壊れた所は「ない」。
+//! カバレッジと分類を引くと、表の大きさに応じた探索の手間（`cost::ot_search`）を払う。ほかは読むだけで払わない（呼び手の 1 歩に入る）。
+//! 並びの順が崩れた表でも、探索は止まる（見つからないか、どれか 1 つに決まる）。壊れた所は「ない」。
 
+use crate::budget::Budget;
+use crate::cost;
+use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, offset16_at, offset32_at, tail, u16_at};
 use crate::font::sfnt::Tag;
@@ -36,8 +39,21 @@ fn find_range(d: &[u8], g: u16) -> Option<(u16, u16)> {
     (start <= g).then_some((start, u16_at(r, 4)?))
 }
 
+/// `n` 個の記録を 2 分に探す手間を払う。
+pub(super) fn pay_search(budget: &Budget<'_>, n: usize) -> Result<(), Error> {
+    match cost::ot_search(n as u64) {
+        0 => Ok(()),
+        work => budget.spend(work),
+    }
+}
+
 /// カバレッジの表 `d` の中の、字形の番号（なければ `None`）。
-pub(super) fn cover_index(d: &[u8], g: GlyphId) -> Option<u16> {
+pub(super) fn cover_index(budget: &Budget<'_>, d: &[u8], g: GlyphId) -> Result<Option<u16>, Error> {
+    pay_search(budget, u16_at(d, 2).map_or(0, usize::from))?;
+    Ok(find_cover(d, g))
+}
+
+fn find_cover(d: &[u8], g: GlyphId) -> Option<u16> {
     match u16_at(d, 0)? {
         1 => {
             let glyphs = Records::new(d, 4, usize::from(u16_at(d, 2)?), 2);
@@ -53,7 +69,15 @@ pub(super) fn cover_index(d: &[u8], g: GlyphId) -> Option<u16> {
 }
 
 /// 分類の定義 `d` での、字形の分類（書いていない字形と、壊れた表は 0）。
-pub(super) fn glyph_class(d: &[u8], g: GlyphId) -> u16 {
+pub(super) fn glyph_class(budget: &Budget<'_>, d: &[u8], g: GlyphId) -> Result<u16, Error> {
+    // 形 1 は、番号で直に引く
+    if u16_at(d, 0) == Some(2) {
+        pay_search(budget, u16_at(d, 2).map_or(0, usize::from))?;
+    }
+    Ok(find_class(d, g))
+}
+
+fn find_class(d: &[u8], g: GlyphId) -> u16 {
     let found = match u16_at(d, 0) {
         Some(1) => u16_at(d, 2).and_then(|first| {
             let values = Records::new(d, 6, usize::from(u16_at(d, 4)?), 2);

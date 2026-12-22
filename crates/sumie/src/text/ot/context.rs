@@ -9,7 +9,9 @@
 //! 場所から消える。
 //!
 //! 歩数：規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。lookup の中身 1 つを開いて字形 1 つがカバレッジに
-//! あるかを見るのは軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）。
+//! あるかを見るのは軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）：16 個ずつ先に数えるので、途中で当たっても、その 16 個の分を引く。ほかに、
+//! 字の範囲で値の変わる feature 1 つを見る・記号の付いた合字を探して 1 つさかのぼる・合字の後ろの記号 1 つを付け替える・つなぎの結び 1 つを
+//! たどるか逆にする・可変の差分の列 1 つを足すごとに 1 歩。大きな表の 2 分の探索は、歩数に数えず、手間だけを払う（[`super::table`]）。
 
 use super::gdef::Gdef;
 use super::plan::{FeatureRange, Plan, Planned, Side};
@@ -174,13 +176,13 @@ impl<'a> Seq<'a> {
         self.values.len().saturating_sub(self.skip)
     }
 
-    fn fits(&self, i: usize, id: GlyphId) -> bool {
-        let Some(v) = self.values.get(i.saturating_add(self.skip)).and_then(|r| u16_at(r, 0)) else { return false };
-        match self.want {
+    fn fits(&self, budget: &Budget<'_>, i: usize, id: GlyphId) -> Result<bool, Error> {
+        let Some(v) = self.values.get(i.saturating_add(self.skip)).and_then(|r| u16_at(r, 0)) else { return Ok(false) };
+        Ok(match self.want {
             Want::Glyph => v == id.0,
-            Want::Class(d) => glyph_class(d, id) == v,
-            Want::Coverage(d) => v != 0 && tail(d, usize::from(v)).and_then(|c| cover_index(c, id)).is_some(),
-        }
+            Want::Class(d) => glyph_class(budget, d, id)? == v,
+            Want::Coverage(d) => v != 0 && covered(budget, tail(d, usize::from(v)), id)?.is_some(),
+        })
     }
 }
 
@@ -258,7 +260,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         way: Way,
         from: usize,
         (props, role): (LookupProps, Role),
-        fits: impl Fn(&Glyph) -> bool,
+        fits: impl Fn(&Glyph) -> Result<bool, Error>,
     ) -> Result<Option<usize>, Stop> {
         let mut k = from;
         loop {
@@ -268,8 +270,8 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             };
             let Some(g) = g else { return Ok(None) };
             self.take_steps(1)?;
-            if !self.gdef.skips(props, g) {
-                if fits(g) && (role == Role::Around || self.own_value(g)? != 0) {
+            if !self.gdef.skips(self.budget, props, g)? {
+                if fits(g)? && (role == Role::Around || self.own_value(g)? != 0) {
                     return Ok(Some(k));
                 }
                 if !self.may_pass(role, g) {
@@ -285,7 +287,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let from = usize::from(way == Way::Ahead);
         let keep_zwj = self.now.keep_zwj;
         self.next_fit(v, way, from, (props, Role::Input), |g| {
-            g.flags & IGNORABLE == 0 || keep_zwj && g.flags & ZWJ != 0
+            Ok(g.flags & IGNORABLE == 0 || keep_zwj && g.flags & ZWJ != 0)
         })
     }
 
@@ -298,9 +300,9 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         props: LookupProps,
         seq: Seq<'_>,
     ) -> Result<Option<usize>, Stop> {
-        let mut k = from;
+        let (mut k, budget) = (from, self.budget);
         for i in 0..seq.len() {
-            let Some(at) = self.next_fit(v, way, k, (props, Role::Around), |g| seq.fits(i, g.id))? else {
+            let Some(at) = self.next_fit(v, way, k, (props, Role::Around), |g| seq.fits(budget, i, g.id))? else {
                 return Ok(None);
             };
             k = at.saturating_add(1);
@@ -317,7 +319,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         props: LookupProps,
         seq: Seq<'_>,
     ) -> Result<Option<usize>, Stop> {
-        let base = self.spots.len();
+        let (base, budget) = (self.spots.len(), self.budget);
         let count = seq.len();
         let Some(first) = v.ahead(0).map(|g| g.lig) else { return Ok(None) };
         if count >= MAX_CONTEXT {
@@ -328,7 +330,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let mut passes = None;
         let mut k = 1usize;
         for i in 0..count {
-            let found = self.next_fit(v, Way::Ahead, k, (props, Role::Input), |g| seq.fits(i, g.id))?;
+            let found = self.next_fit(v, Way::Ahead, k, (props, Role::Input), |g| seq.fits(budget, i, g.id))?;
             let Some((next, lig)) = found.and_then(|n| Some((n, v.ahead(n)?.lig))) else {
                 self.spots.truncate(base);
                 return Ok(None);
@@ -360,7 +362,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         while let Some(g) = v.behind(k).filter(|g| g.lig.no == no) {
             self.take_steps(1)?;
             if g.lig.part == 0 {
-                return Ok(self.gdef.skips(props, g));
+                return Ok(self.gdef.skips(self.budget, props, g)?);
             }
             k = k.saturating_add(1);
         }
@@ -368,29 +370,28 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
     }
 
     /// `glyphs` のうち、`lookup` が当たりうる（飛ばさず、値が 0 でなく、どれかの中身の 1 つ目のカバレッジにある）初めの字形の番号。
-    /// 字形 1 つに、見た中身の数だけ軽い仕事を数える。
+    /// 字形 1 つに、見た中身の数（16 個ずつの切り上げ）だけ軽い仕事を数える。
     pub(super) fn candidate(&mut self, glyphs: &[Glyph], lookup: &Lookup<'_>) -> Result<Option<usize>, Stop> {
         let (_, chained) = self.contexts();
-        let context = self.is_context(lookup.kind);
+        let (context, budget) = (self.is_context(lookup.kind), self.budget);
         for (k, g) in glyphs.iter().enumerate() {
-            if lookup.len() == 0 || self.gdef.skips(lookup.props, g) {
+            if lookup.len() == 0 || self.gdef.skips(budget, lookup.props, g)? {
                 self.take_light(1)?;
                 continue;
             }
-            let covers = |i| {
+            let first = |i| {
                 let d = lookup.sub(i)?;
-                let first = if context { first_coverage(d, lookup.kind == chained)? } else { sub(d, 2)? };
-                cover_index(first, g.id)
+                if context { first_coverage(d, lookup.kind == chained) } else { sub(d, 2) }
             };
-            let mut covered = false;
+            let mut found = false;
             for i in 0..lookup.len() {
                 self.take_subtable(i, lookup)?;
-                if covers(i).is_some() {
-                    covered = true;
+                if covered(budget, first(i), g.id)?.is_some() {
+                    found = true;
                     break;
                 }
             }
-            if covered && self.own_value(g)? != 0 {
+            if found && self.own_value(g)? != 0 {
                 return Ok(Some(k));
             }
         }
@@ -486,7 +487,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
                 })?;
                 return Ok(true);
             }
-            let Some(index) = sub(d, 2).and_then(|c| cover_index(c, id)) else { continue };
+            let Some(index) = covered(self.budget, sub(d, 2), id)? else { continue };
             if t.leaf(self, Leaf { kind: lookup.kind, d, index, props })? {
                 return Ok(true);
             }
@@ -550,18 +551,19 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let format = u16_at(d, 0);
         if format == Some(3) {
             let Some(parts) = Parts::read(d, 2, chained, true) else { return Ok(None) };
-            if first_coverage(d, chained).and_then(|c| cover_index(c, id)).is_none() {
+            if covered(self.budget, first_coverage(d, chained), id)?.is_none() {
                 return Ok(None);
             }
             return self.fits(t, &parts, [Want::Coverage(d); 3], props);
         }
         let class = |at: usize| sub(d, at).unwrap_or(&[]);
-        let Some(index) = sub(d, 2).and_then(|c| cover_index(c, id)) else { return Ok(None) };
+        let Some(index) = covered(self.budget, sub(d, 2), id)? else { return Ok(None) };
         let (wants, sets_at, index) = match (format, chained) {
             (Some(1), _) => ([Want::Glyph; 3], 4, index),
-            (Some(2), false) => ([Want::Class(class(4)); 3], 6, glyph_class(class(4), id)),
+            (Some(2), false) => ([Want::Class(class(4)); 3], 6, glyph_class(self.budget, class(4), id)?),
             (Some(2), true) => {
-                ([Want::Class(class(4)), Want::Class(class(6)), Want::Class(class(8))], 10, glyph_class(class(6), id))
+                let wants = [Want::Class(class(4)), Want::Class(class(6)), Want::Class(class(8))];
+                (wants, 10, glyph_class(self.budget, class(6), id)?)
             }
             _ => return Ok(None),
         };
@@ -601,6 +603,11 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         }
         Ok(Some(RuleHit { records_at: parts.records_at, records: parts.records, end }))
     }
+}
+
+/// カバレッジ `c`（なければ、どの字形も入らない）の中の、字形の番号。
+pub(super) fn covered(budget: &Budget<'_>, c: Option<&[u8]>, id: GlyphId) -> Result<Option<u16>, Error> {
+    c.map_or(Ok(None), |c| cover_index(budget, c, id))
 }
 
 /// 文脈の中身の、今の字形のカバレッジ。

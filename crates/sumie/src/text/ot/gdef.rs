@@ -56,40 +56,42 @@ impl<'a> Gdef<'a> {
     }
 
     /// 字形 `id` の分類の旗（分類がない・知らない分類なら 0）。
-    pub(super) fn class_flag(&self, id: GlyphId) -> u16 {
-        match self.classes.map_or(0, |d| glyph_class(d, id)) {
+    pub(super) fn class_flag(&self, budget: &Budget<'_>, id: GlyphId) -> Result<u16, Error> {
+        Ok(match self.classes.map_or(Ok(0), |d| glyph_class(budget, d, id))? {
             1 => BASE,
             2 => LIGATURE,
             3 => MARK,
             _ => 0,
-        }
+        })
     }
 
     /// 結合の記号の組 `set` に入る字形か（組が GDEF になければ `None`。中身のない組には、どれも入らない）。
-    fn in_mark_set(&self, set: u16, id: GlyphId) -> Option<bool> {
-        let d = self.mark_sets?;
-        let count = u16_at(d, 2).filter(|&n| set < n)?;
+    fn in_mark_set(&self, budget: &Budget<'_>, set: u16, id: GlyphId) -> Result<Option<bool>, Error> {
+        let Some(d) = self.mark_sets else { return Ok(None) };
+        let Some(count) = u16_at(d, 2).filter(|&n| set < n) else { return Ok(None) };
         let sets = Records::new(d, 4, usize::from(count), 4);
         let cover = sets.get(usize::from(set)).and_then(|r| tail(d, offset32_at(r, 0)?));
-        Some(cover.and_then(|c| cover_index(c, id)).is_some())
+        Ok(Some(cover.map_or(Ok(None), |c| cover_index(budget, c, id))?.is_some()))
     }
 
     /// 旗 `props` の lookup が飛ばす字形か。飛ばす字形の種類は旗の桁（2・4・8）が分類の順に並ぶ。
-    pub(super) fn skips(&self, props: LookupProps, g: &Glyph) -> bool {
+    pub(super) fn skips(&self, budget: &Budget<'_>, props: LookupProps, g: &Glyph) -> Result<bool, Error> {
         let kinds = (props.flag & 0xe) << 3;
         if g.flags & kinds & CLASSES != 0 {
-            return true;
+            return Ok(true);
         }
         if g.flags & MARK == 0 {
-            return false;
+            return Ok(false);
         }
         // GDEF にない組を指す旗は、ないものとみる（HarfBuzz・Chrome と同じ。harfrust は記号を全部飛ばす）
-        if let Some(inside) = props.filter.and_then(|set| self.in_mark_set(set, g.id)) {
-            return !inside;
+        if let Some(set) = props.filter
+            && let Some(inside) = self.in_mark_set(budget, set, g.id)?
+        {
+            return Ok(!inside);
         }
         // 上の 8 桁は、残す記号の分類（0 なら分類で飛ばさない）
         let wanted = props.flag >> 8;
-        wanted != 0 && self.mark_classes.map_or(0, |d| glyph_class(d, g.id)) != wanted
+        Ok(wanted != 0 && self.mark_classes.map_or(Ok(0), |d| glyph_class(budget, d, g.id))? != wanted)
     }
 
     /// 可変の差分を足すための、領域の重み（置き場がないか、座標がすべて既定なら空）。
@@ -115,7 +117,7 @@ impl<'a> Gdef<'a> {
 }
 
 /// 差分の置き場 `d` で、番号の指す行を読むときに掛ける列の数。[`VarStore::delta`] が行を読まずに 0 を返す番号（表の外・位置が 0・
-/// 壊れた表）では 0。
+/// 数の合わない表）では 0。行だけが表の終わりで切れていれば、差分は 0 でも列の数を返す（数えすぎる側）。
 fn delta_columns(d: &[u8], outer: u16, inner: u16) -> u64 {
     let items = Records::new(d, 8, u16_at(d, 6).map_or(0, usize::from), 4);
     let Some(item) = items.get(usize::from(outer)).and_then(|r| tail(d, offset32_at(r, 0)?)) else { return 0 };
@@ -124,15 +126,21 @@ fn delta_columns(d: &[u8], outer: u16, inner: u16) -> u64 {
 }
 
 /// 置き換えた字形の旗：GDEF に分類があればその字形の分類、なければ `guess`（0 なら、もとの旗のまま）。
-pub(super) fn reclassed(gdef: &Gdef<'_>, flags: u16, id: GlyphId, guess: u16) -> u16 {
+pub(super) fn reclassed(
+    budget: &Budget<'_>,
+    gdef: &Gdef<'_>,
+    flags: u16,
+    id: GlyphId,
+    guess: u16,
+) -> Result<u16, Error> {
     let class = if gdef.has_classes() {
-        gdef.class_flag(id)
+        gdef.class_flag(budget, id)?
     } else if guess != 0 {
         guess
     } else {
         flags & CLASSES
     };
-    with_class(flags & !crate::text::buffer::IGNORABLE, class)
+    Ok(with_class(flags & !crate::text::buffer::IGNORABLE, class))
 }
 
 /// 旗 `flags` の、分類の桁だけを `class` に替える。

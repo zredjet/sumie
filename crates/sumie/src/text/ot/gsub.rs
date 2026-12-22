@@ -3,10 +3,10 @@
 //! 計画の lookup を順に、1 つずつ字形の並びの頭から当てる（型 8 だけは終わりから）。置き換えた字形は、同じ lookup ではもう見ない。
 
 use super::Layout;
-use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, settled};
-use super::gdef::{BASE, COMBINING, Gdef, LIGATURE, MARK, MULTIPLIED, reclassed};
+use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, covered, settled};
+use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, reclassed};
 use super::plan::{FeatureRange, Plan, Side};
-use super::table::{Lookup, array16, cover_index, sub, table_at};
+use super::table::{Lookup, array16, sub, table_at};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
@@ -78,7 +78,7 @@ impl Run<'_, '_> {
             let view = Fixed { glyphs: self.buffer.glyphs(), at };
             let Some(&g) = view.glyphs.get(at) else { break };
             cx.take_steps(1)?;
-            if cx.gdef.skips(lookup.props, &g) || cx.own_value(&g)? == 0 {
+            if cx.gdef.skips(cx.budget, lookup.props, &g)? || cx.own_value(&g)? == 0 {
                 continue;
             }
             let mut with = None;
@@ -91,7 +91,7 @@ impl Run<'_, '_> {
                 }
             }
             if let (Some(id), Some(g)) = (with, self.buffer.ahead_mut(at)) {
-                *g = renamed(&cx.gdef, g, id);
+                *g = renamed(cx, g, id)?;
             }
         }
         Ok(())
@@ -99,7 +99,7 @@ impl Run<'_, '_> {
 
     fn write(&mut self, cx: &mut Cx<'_, '_, '_>, id: GlyphId) -> Result<bool, Stop> {
         if let Some(g) = self.buffer.ahead_mut(0) {
-            *g = renamed(&cx.gdef, g, id);
+            *g = renamed(cx, g, id)?;
         }
         self.buffer.keep(1)?;
         Ok(true)
@@ -118,12 +118,12 @@ impl Run<'_, '_> {
             n => cx.take_steps(n as u64)?,
         }
         let guess = if g.flags & LIGATURE != 0 { BASE } else { 0 };
-        let gdef = cx.gdef;
         let make = |k: usize| {
             // 合字の部分に付いた記号なら、その結びを残す
             let part = u8::try_from(k).unwrap_or(u8::MAX);
             let lig = if g.lig.no == 0 { Lig { no: 0, part, parts: 0 } } else { g.lig };
-            Glyph { id: id(k), flags: reclassed(&gdef, g.flags | MULTIPLIED, id(k), guess), lig, ..g }
+            let flags = reclassed(cx.budget, &cx.gdef, g.flags | MULTIPLIED, id(k), guess)?;
+            Ok(Glyph { id: id(k), flags, lig, ..g })
         };
         if self.buffer.expand(with.len(), make)? { Ok(true) } else { Err(Stop::Spent) }
     }
@@ -184,7 +184,7 @@ impl Run<'_, '_> {
         };
         let Some(&first) = self.buffer.ahead(0) else { return Ok(false) };
         let (gone, guess) = if ligature { (MULTIPLIED | COMBINING, LIGATURE) } else { (MULTIPLIED, 0) };
-        let flags = reclassed(&cx.gdef, first.flags & !gone, id, guess);
+        let flags = reclassed(cx.budget, &cx.gdef, first.flags & !gone, id, guess)?;
         let lig = if ligature { Lig { no, part: 0, parts: clamp(parts) } } else { first.lig };
         // 最後にまとめた字形の合字の番号と部分の数、その前までの部分の数
         let (mut last, mut own, mut before) = (first.lig.no, parts_of(&first), 0u32);
@@ -242,8 +242,8 @@ fn moved(lig: Lig, no: u16, before: u32, own: u32) -> Lig {
 }
 
 /// 番号だけを `id` に替えた字形（分類の旗を付け直し、見えない字の旗を外す）。
-fn renamed(gdef: &Gdef<'_>, g: &Glyph, id: GlyphId) -> Glyph {
-    Glyph { id, flags: reclassed(gdef, g.flags, id, 0), ..*g }
+fn renamed(cx: &Cx<'_, '_, '_>, g: &Glyph, id: GlyphId) -> Result<Glyph, Error> {
+    Ok(Glyph { id, flags: reclassed(cx.budget, &cx.gdef, g.flags, id, 0)?, ..*g })
 }
 
 impl Target for Run<'_, '_> {
@@ -329,7 +329,7 @@ fn reverse(
     if u16_at(d, 0) != Some(1) {
         return Ok(None);
     }
-    let Some(index) = sub(d, 2).and_then(|c| cover_index(c, id)) else { return Ok(None) };
+    let Some(index) = covered(cx.budget, sub(d, 2), id)? else { return Ok(None) };
     let whole = |at: usize| {
         let list = array16(d, at);
         (Some(list.len()) == u16_at(d, at).map(usize::from))

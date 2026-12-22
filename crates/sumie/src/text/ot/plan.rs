@@ -280,6 +280,12 @@ impl<'b> Plan<'b> {
         self.steps
     }
 
+    /// 重みを求めた、可変の領域の数（手間は、字の数にも歩数にも依らず、これと軸の数に比例する）。
+    #[allow(dead_code, reason = "fuzzing::shape_ot が手間の式に入れる")]
+    pub(crate) fn regions(&self) -> usize {
+        self.scalars.len()
+    }
+
     /// 頭打ちを超えたか（lookup を 1 つも当てない。H が見て、T が警告を載せる）。
     pub(crate) fn complex(&self) -> bool {
         self.complex

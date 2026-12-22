@@ -4747,6 +4747,8 @@ pub struct OtOutcome {
     /// 計画を作った歩数と、使った歩数（計画の分を含む）
     pub plan_steps: u64,
     pub steps: u64,
+    /// 重みを求めた可変の領域の数
+    pub regions: usize,
     /// 頭打ち：計画・歩数・字形の数
     pub complex: bool,
     pub exhausted: bool,
@@ -4767,6 +4769,7 @@ const OT_NOTHING: OtOutcome = OtOutcome {
     glyphs: 0,
     plan_steps: 0,
     steps: 0,
+    regions: 0,
     complex: false,
     exhausted: false,
     capped: false,
@@ -4801,6 +4804,13 @@ pub fn ot_shape(
     seen.counted_peak = budget.peak();
     (seen.charged_total, seen.charges) = budget.charged();
     seen
+}
+
+/// 組み終えた `seen` の、手間の上（`cost::ot_shape`）。
+pub fn ot_shape_most(seen: &OtOutcome) -> u64 {
+    let axes = seen.regions.saturating_mul(crate::font::varstore::MAX_AXES) as u64;
+    let lights = crate::text::steps::LIGHT_PER_STEP;
+    cost::ot_shape(seen.chars as u64, seen.plan_steps, axes, seen.steps, lights, seen.glyphs as u64)
 }
 
 /// [`shape_ot`] の `tail` のバイトの数。
@@ -4870,7 +4880,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         "字形の数が頭打ちを超えた"
     } else if seen.steps > Steps::new(n).left() || seen.plan_steps > seen.steps && !seen.exhausted {
         "歩数が持ち分を超えた"
-    } else if seen.work > cost::ot_shape(n, seen.plan_steps, seen.steps, seen.glyphs as u64) {
+    } else if seen.work > ot_shape_most(&seen) {
         "手間が式を超えた"
     } else if !ordered || count > 0 && u64::from(last) >= n {
         "まとまりの番号が崩れた"
@@ -4930,6 +4940,7 @@ fn ot_run<'b>(
     let plan = Plan::new(budget, &layout, &ask)?;
     seen.plan_steps = plan.steps();
     seen.complex = plan.complex();
+    seen.regions = plan.regions();
 
     let chars = input.text.chars().count();
     seen.chars = chars;
@@ -4957,7 +4968,7 @@ fn ot_run<'b>(
                 };
         }
         let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
-        layout.classify(&mut g, own.category() == Category::Mn && !selector);
+        layout.classify(budget, &mut g, own.category() == Category::Mn && !selector)?;
         buffer.push(g)?;
     }
     gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;

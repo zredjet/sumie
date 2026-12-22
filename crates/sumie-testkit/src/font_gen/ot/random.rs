@@ -241,7 +241,11 @@ impl Gen<'_> {
     }
 
     fn lookup(&mut self, kinds: &[u16], gpos: bool, count: u16) -> Lookup {
-        let kind = *self.r.pick(kinds).expect("型");
+        // 文脈は後ろの lookup を呼ぶので、終わりの lookup は、できればほかの型にする
+        let plain: Vec<u16> =
+            kinds.iter().copied().filter(|k| !matches!((gpos, k), (false, 5 | 6) | (true, 7 | 8))).collect();
+        let last = self.index + 1 == count && !plain.is_empty();
+        let kind = *self.r.pick(if last { &plain } else { kinds }).expect("型");
         let mut flag = 0;
         if self.r.chance(1, 2) {
             for bit in [2, 4, 8] {
@@ -356,21 +360,22 @@ impl Gen<'_> {
         (0..classes).map(|_| self.some_anchor()).collect()
     }
 
+    /// 規則 1 つ。どの並びも半分は空にする（長い規則は、短い字の並びではほとんど合わない）。
     fn rule(&mut self, count: u16, mut one: impl FnMut(&mut Self) -> u16) -> Rule {
-        Rule {
-            back: self.list(2, &mut one),
-            input: self.list(3, &mut one),
-            ahead: self.list(2, &mut one),
-            records: self.records(count),
-        }
+        let mut short = |s: &mut Self, n: u64| if s.r.chance(1, 2) { Vec::new() } else { s.list(n, &mut one) };
+        let (back, input, ahead) = (short(self, 2), short(self, 3), short(self, 2));
+        let records = self.records(count, input.len() as u16 + 1);
+        Rule { back, input, ahead, records }
     }
 
-    fn records(&mut self, count: u16) -> Vec<(u16, u16)> {
+    /// `len` 個の並びの場所（まれに外も）に、後ろの lookup を当てる記録。
+    fn records(&mut self, count: u16, len: u16) -> Vec<(u16, u16)> {
         let from = self.index + 1;
         if from >= count {
             return Vec::new();
         }
-        (0..self.r.below(4)).map(|_| (self.below(4), from + self.below(count - from))).collect()
+        let spot = |s: &mut Self| if s.r.chance(1, 6) { s.below(4) } else { s.below(len) };
+        (0..self.r.range(1, 4)).map(|_| (spot(self), from + self.below(count - from))).collect()
     }
 
     fn context(&mut self, count: u16) -> Sub {
@@ -394,7 +399,8 @@ impl Gen<'_> {
                 let mut covers =
                     |lo: u64, hi: u64| -> Vec<Cover> { (0..self.r.range(lo, hi)).map(|_| self.cover(2, 3)).collect() };
                 let lists = [covers(0, 2), covers(1, 3), covers(0, 2)];
-                Sub::Covers(lists, self.records(count))
+                let len = lists[1].len() as u16;
+                Sub::Covers(lists, self.records(count, len))
             }
         }
     }

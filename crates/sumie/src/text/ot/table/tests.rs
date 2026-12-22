@@ -20,8 +20,8 @@ fn coverage_and_classes_match_a_plain_search() {
             let classes = Classes { list: list.clone(), ranges }.build();
             for g in 65_500..=u16::MAX {
                 let at = glyphs.iter().position(|&x| x == g).map(|i| u16::try_from(i).unwrap());
-                assert_eq!(cover_index(&cover, GlyphId(g)), at);
-                assert_eq!(glyph_class(&classes, GlyphId(g)), list.iter().find(|x| x.0 == g).map_or(0, |x| x.1));
+                assert_eq!(find_cover(&cover, GlyphId(g)), at);
+                assert_eq!(find_class(&classes, GlyphId(g)), list.iter().find(|x| x.0 == g).map_or(0, |x| x.1));
             }
         }
     }
@@ -32,21 +32,21 @@ fn coverage_and_classes_match_a_plain_search() {
 fn broken_tables_have_no_glyphs() {
     for ranges in [false, true] {
         let cover = Cover { glyphs: vec![2, 3, 4, 9], ranges }.build();
-        let whole: Vec<_> = (0..12).map(|g| cover_index(&cover, GlyphId(g))).collect();
+        let whole: Vec<_> = (0..12).map(|g| find_cover(&cover, GlyphId(g))).collect();
         for n in 0..cover.len() {
             let cut = cover.get(..n).unwrap();
             for (g, full) in (0u16..12).zip(&whole) {
-                let found = cover_index(cut, GlyphId(g));
+                let found = find_cover(cut, GlyphId(g));
                 assert!(found.is_none() || found == *full);
             }
         }
     }
-    assert_eq!(cover_index(&[0, 3, 0, 1, 0, 2], GlyphId(2)), None);
-    assert_eq!(glyph_class(&[0, 3, 0, 1, 0, 2, 0, 1], GlyphId(1)), 0);
+    assert_eq!(find_cover(&[0, 3, 0, 1, 0, 2], GlyphId(2)), None);
+    assert_eq!(find_class(&[0, 3, 0, 1, 0, 2, 0, 1], GlyphId(1)), 0);
     // 番号があふれる範囲
     let overflow = [0, 2, 0, 1, 0, 0, 0xff, 0xff, 0xff, 0xf0];
-    assert_eq!(cover_index(&overflow, GlyphId(15)), Some(u16::MAX));
-    assert_eq!(cover_index(&overflow, GlyphId(16)), None);
+    assert_eq!(find_cover(&overflow, GlyphId(15)), Some(u16::MAX));
+    assert_eq!(find_cover(&overflow, GlyphId(16)), None);
 }
 
 /// 位置の先に置いた lookup は、どの中身も同じ型でなければ、違う中身だけを飛ばす。

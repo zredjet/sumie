@@ -13,11 +13,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::fuzzing::{Check, OT_TAIL, OtInput, OtOutcome, ot_shape, shape_ot};
+use sumie::fuzzing::{Check, OT_TAIL, OtInput, OtOutcome, ot_shape, ot_shape_most, shape_ot};
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::ot::hostile::{KINDS, SMALL, TAIL, bombs, random_file, seeds};
+use sumie_testkit::font_gen::ot::hostile::{KINDS, Part, SMALL, TAIL, bombs, random_file, seeds};
 use sumie_testkit::stack::on_small_stack;
 
 fn set_of(file: &[u8]) -> Option<FontSet> {
@@ -43,15 +43,42 @@ fn without(file: &[u8], tag: &[u8; 4]) -> Vec<u8> {
     f
 }
 
-/// 終わりのバイトの求めで組んだとき、`tables` のどの表も結果に効くか（隠すと、字形か位置が変わる）。
-fn works(file: &[u8], tables: &[[u8; 4]]) -> bool {
+/// 表 `tag` の、型 `kind` の lookup を、どれも知らない型に替えた書体（0 なら、表ごと隠す）。
+fn without_kind(file: &[u8], (tag, kind): Part) -> Vec<u8> {
+    if kind == 0 {
+        return without(file, &tag);
+    }
+    let mut f = file.to_vec();
+    // 変異で壊れた位置は、表の外を指すことがある（0 と読む）
+    let short = |f: &[u8], at: usize| f.get(at..at + 2).map_or(0, |b| usize::from(b[0]) << 8 | usize::from(b[1]));
+    let long = |f: &[u8], at: usize| short(f, at) << 16 | short(f, at + 2);
+    let Some(row) = (12..12 + 16 * short(&f, 4)).step_by(16).find(|&r| f[r..r + 4] == tag) else { return f };
+    let list = long(&f, row + 8) + short(&f, long(&f, row + 8) + 8);
+    let extension = if &tag == b"GSUB" { 7 } else { 9 };
+    for i in 0..short(&f, list) {
+        let lookup = list + short(&f, list + 2 + 2 * i);
+        let mut kinds = vec![lookup];
+        if short(&f, lookup) == extension {
+            kinds = (0..short(&f, lookup + 4)).map(|k| lookup + short(&f, lookup + 6 + 2 * k) + 2).collect();
+        }
+        for at in kinds {
+            if short(&f, at) == usize::from(kind) {
+                f[at] = 0xff;
+            }
+        }
+    }
+    f
+}
+
+/// 終わりのバイトの求めで組んだとき、`parts` のどれも結果に効くか（その型の lookup を殺すと、字形か位置が変わる）。
+fn works(file: &[u8], parts: &[Part]) -> bool {
     let (font, tail) = split(file);
     let shape = |f: &[u8]| set_of(f).map(|s| shape_ot(&s, &tail, &Never).digest);
     let own = shape(&font);
-    own.is_some() && tables.iter().all(|t| shape(&without(&font, t)) != own)
+    own.is_some() && parts.iter().all(|&p| shape(&without_kind(&font, p)) != own)
 }
 
-/// ファズの種（どれも、名前の型の規則が結果に効く）。
+/// ファズの種（どれも、名前の型の lookup が結果に効く）。
 fn effective_seeds() -> Vec<(String, Vec<u8>)> {
     seeds(&works)
 }
@@ -130,7 +157,9 @@ fn write_shape_ot_seeds() {
     for (name, data) in effective_seeds() {
         std::fs::write(format!("{}/{name}", seed_dir()), data).unwrap();
     }
-    std::fs::write(STEPS, steps_and_results()).unwrap();
+    let [steps, work] = steps_and_work();
+    std::fs::write(STEPS, steps).unwrap();
+    std::fs::write(WORK, work).unwrap();
 }
 
 /// 種の爆弾は、40 字で頭打ちに当たる。どれも結果に効く。
@@ -152,8 +181,8 @@ fn seeds_of_bombs_reach_the_limits() {
 fn shaping_survives_seeded_mutations() {
     let (hard, plain): (Vec<_>, Vec<_>) = effective_seeds().into_iter().partition(|s| s.0.starts_with("bomb-"));
     let mut rng = ChaCha::from_u64(0x5eed_0710);
-    // 型ごとの、組めた数と、組版の表のどれかが結果に効いた数
-    let mut seen = vec![(0usize, 0usize); KINDS.len()];
+    // 名前ごとの、組めた数と、挙げた型の lookup が結果に効いた数
+    let mut seen: Vec<(usize, Vec<usize>)> = KINDS.iter().map(|k| (0, vec![0; k.2.len()])).collect();
     let n = 12_000;
     for k in 0..n {
         let kind = k / 2 % KINDS.len();
@@ -164,7 +193,7 @@ fn shaping_survives_seeded_mutations() {
             (s.0.as_str(), &s.1)
         } else {
             // 名前の型の表がある書体まで引き直す（`kern` は、いつもは作らない）
-            let has = |f: &Vec<u8>| KINDS[kind].2.iter().all(|t| without(f, t) != *f);
+            let has = |f: &Vec<u8>| KINDS[kind].2.iter().all(|&p| without_kind(f, p) != *f);
             fresh = (0..).map(|_| random_file(&mut rng, &KINDS[kind].1)).find(has).unwrap();
             (KINDS[kind].0, &fresh)
         };
@@ -176,20 +205,27 @@ fn shaping_survives_seeded_mutations() {
         let what = format!("{k} 件目（{name}）");
         let out = check(&what, k % 8 == 0, &|| shape_ot(&fonts, &tail, &Never));
         if k % 2 == 1 {
-            let plain = [b"GPOS", b"GSUB", b"kern"].iter().fold(file, |f, t| without(&f, t));
+            let changes = |p: &Part| {
+                set_of(&without_kind(&file, *p)).is_some_and(|s| shape_ot(&s, &tail, &Never).digest != out.digest)
+            };
             seen[kind].0 += 1;
-            seen[kind].1 += usize::from(shape_ot(&set_of(&plain).unwrap(), &tail, &Never).digest != out.digest);
+            for (n, p) in seen[kind].1.iter_mut().zip(KINDS[kind].2) {
+                *n += usize::from(changes(p));
+            }
         }
     }
     let all: usize = seen.iter().map(|s| s.0).sum();
     assert!(all > n * 9 / 20, "{seen:?}");
     for ((name, ..), (shaped, worked)) in KINDS.iter().zip(&seen) {
-        assert!(worked * 5 > *shaped, "{name}：{shaped} 件のうち {worked} 件しか効いていない {seen:?}");
+        assert!(
+            worked.iter().all(|&n| n * 20 > *shaped),
+            "{name}：{shaped} 件のうち {worked:?} 件しか効いていない {seen:?}"
+        );
     }
 }
 
-/// 種と、小さい爆弾を長い並びで、大きい爆弾をその並びで組んだときの、歩数とダイジェスト。
-fn steps_and_results() -> String {
+/// 種と、小さい爆弾を長い並びで、大きい爆弾をその並びで組んだときの、歩数とダイジェスト・手間。
+fn steps_and_work() -> [String; 2] {
     let mut now = Vec::new();
     for (name, seed) in effective_seeds() {
         let (file, tail) = split(&seed);
@@ -202,16 +238,29 @@ fn steps_and_results() -> String {
     for (name, font, text) in bombs(60) {
         now.push((format!("large-{name}"), on_bomb(&set_of(&font.build()).unwrap(), &text, &Never)));
     }
-    now.iter().map(|(n, o)| format!("{n} {} {:016x}\n", o.steps, o.digest)).collect()
+    let steps = now.iter().map(|(n, o)| format!("{n} {} {:016x}\n", o.steps, o.digest)).collect();
+    [steps, now.iter().map(|(n, o)| format!("{n} {}\n", o.work)).collect()]
 }
 
 const STEPS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/shape_ot_steps.txt");
+const WORK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/shape_ot_work.txt");
 
 /// 歩数の数え方と結果が変わらない。歩数は頭打ちを通して値に効くので、変えたら版の変更になる（determinism.md §8.1）。種と爆弾を
 /// 変えたときは `write_shape_ot_seeds` で書き直す。
 #[test]
 fn steps_and_results_do_not_change() {
-    let (now, want) = (steps_and_results(), std::fs::read_to_string(STEPS).unwrap());
+    same(&steps_and_work()[0], STEPS);
+}
+
+/// 払う手間が変わらない（払い忘れは、ほかの試験では見つからない）。値には効かないので、係数か払う所を変えたら
+/// `write_shape_ot_seeds` で書き直してよい。
+#[test]
+fn work_does_not_change() {
+    same(&steps_and_work()[1], WORK);
+}
+
+fn same(now: &str, file: &str) {
+    let want = std::fs::read_to_string(file).unwrap();
     let moved: Vec<_> = now.lines().zip(want.lines()).filter(|(a, b)| a != b).collect();
     assert!(now == want, "{moved:#?}");
 }
@@ -252,8 +301,9 @@ fn bombs_stop_at_the_limits() {
         let out = check(name, true, &|| on_bomb(&fonts, &text, &Never));
         println!("{name}：{out:?}");
         let chars = text.chars().count() as u64;
-        let most = 80 * ((chars << 10) + (1 << 14)) + 64 * ((1 << 14) + 33 * chars + (1 << 10)) + (1 << 14);
-        assert!(out.work <= most, "{name} {out:?}");
+        assert!(out.steps <= (chars << 10) + (1 << 14), "{name} {out:?}");
+        assert!(out.glyphs as u64 <= 32 * chars + (1 << 10), "{name} {out:?}");
+        assert!(out.work <= ot_shape_most(&out), "{name} {out:?}");
         let hit = (out.capped, out.complex, out.exhausted);
         assert_eq!(hit, limits_of(name, false), "{name} {out:?}");
     }
