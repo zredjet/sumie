@@ -80,13 +80,16 @@ pub(super) fn work(prims: &[PlanPrim], p: &PlanPrim, vs: (Val, Val), (z, m): (Pi
         .saturating_add(z.area().saturating_mul(pixel_work(read_cost(prims, vs.1, p.linear))))
 }
 
-/// 区域 `z` を求めて区画に置く（`in` は中の区画 `m` に写してから読む）。仮：地図の R・G で読む位置を最も近い画素へずらす。
+/// 区域 `z` を求めて区画に置く（`in` は中の区画 `m` に写してから読む。行の置き場 `_rows` は今は使わない：使うなら要る長さを
+/// `layout` の腕で数える）。仮：地図の R・G で読む位置を最も近い画素へずらす。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
 pub(super) fn paint(
     env: &Env<'_, '_>,
     p: &PlanPrim,
     (first, second): (Val, Val),
     (z, m): (PixelBox, PixelBox),
     (slots, sb): (&mut [u8], usize),
+    _rows: &mut [u64],
     lv: &mut MVec<'_, Level>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {

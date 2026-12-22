@@ -8,6 +8,7 @@
 //! - [`shape`]：幾何（木の数・単位・変形）から形を決める
 //! - [`reads`]：後ろ向き（法線は隣の画素を読む）。描く段（[`Back::Zone`]）は計画（[`Back::Sub`]）の内でなければならない
 //! - [`spreads`]：前向き（値を持ちうる出力の箱）
+//! - [`frame`]：法線の枠（計画の `zones` が決める）
 //! - [`table_len`]・[`table_work`]・[`build`]：計画の f32 の表（光源の位置・色など。画素で変わらない値を計画の段で 1 度だけ求める。
 //!   座標系と単位は [`PrimCx`]）
 //! - [`work`]・[`paint`]：手間の式と描く段。払いは式の内
@@ -38,6 +39,18 @@ pub(super) fn reads(_p: &PlanPrim, b: PixelBox, _mode: Back) -> PixelBox {
 
 /// 入りの箱 `_a` から、値を持ちうる出力の箱（部分領域で切る前）：入りの外の平らな面も光るので部分領域の全体。
 pub(super) fn spreads(p: &PlanPrim, _a: PixelBox) -> PixelBox {
+    p.sub
+}
+
+/// 法線の枠（[`PlanPrim::tile`] に置く。外は枠の端の画素のくり返し）を、入り `_j`（読み手は `_i` 番）と、出る箱（区域 `_z`・
+/// 要る範囲 `_need`：計画の段の値で、描く範囲に依らない）から決める（計画の `zones` が 1 度だけ呼ぶ）。仮：自分の部分領域。
+/// [`reads`] は、計画（[`Back::Sub`]。枠を決める前）では [`PlanPrim::sub`]、描く段では枠を使える（枠 ⊆ `sub`）。
+pub(super) fn frame(
+    _prims: &[PlanPrim],
+    p: &PlanPrim,
+    (_j, _i): (Option<u32>, usize),
+    (_z, _need): (PixelBox, PixelBox),
+) -> PixelBox {
     p.sub
 }
 

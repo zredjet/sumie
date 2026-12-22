@@ -1619,6 +1619,39 @@ fn frac_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> u8 {
     }
 }
 
+/// 入りの値 `v`（[`PlanPrim::vfrac`] が `fr`）が、8 ビットに丸めずに読める決まった色か：そうなら、値が決まった色のままの箱
+/// （端数でずれた値は、画素が欠ける側の 1 画素を除く：[`shift_frac`]）と、決まった色で埋まった 1 段のタイルかを返す。読み手
+/// （feConvolveMatrix：[`conv_flat`]。feDisplacementMap・照明）が、読む箱・出る箱との比べと、自分の空間・自分だけが通す段を足して
+/// 決める。通すものと通さないものの一覧は [`conv_flat`] の前提。
+fn flat_box(prims: &[PlanPrim], inputs: &[u32], v: Val, fr: u8) -> Option<(PixelBox, bool)> {
+    if v.5 != 0 || fr & FRAC_COUNT >= FRAC_MANY {
+        return None;
+    }
+    let tiled = match v.0 {
+        V_CONST => false,
+        V_CHAIN => {
+            let h = v.2 as usize;
+            let t = prims.get(h).filter(|t| t.kind == K_TILE)?;
+            let j = inputs_of(t, inputs).first().copied();
+            let w = value_in(prims, j, h);
+            if w.0 != V_CONST || w.5 != 0 || frac_in(prims, j, h) != 0 || t.tile.is_empty() || !contains(&w.4, &t.tile)
+            {
+                return None;
+            }
+            true
+        }
+        _ => return None,
+    };
+    let cut = |m: u8| i64::from(fr & m != 0);
+    let full = norm(PixelBox {
+        x0: v.4.x0.saturating_add(cut(FRAC_X0)),
+        y0: v.4.y0.saturating_add(cut(FRAC_Y0)),
+        x1: v.4.x1.saturating_sub(cut(FRAC_X1)),
+        y1: v.4.y1.saturating_sub(cut(FRAC_Y1)),
+    });
+    Some((full, tiled))
+}
+
 /// feConvolveMatrix `p`（区域 `z`・入りの区域 `zi`・要る範囲 `need`）が、入りの値 `v`（[`PlanPrim::vfrac`] が `fr`）を決まった色のまま 8 ビットに
 /// 丸めずに読むか（[`PlanPrim::flat`]。Chrome 158 の出力で照らした形。M4 の単位 E2b。ADR-213 (2)(e)）。
 ///
@@ -1646,32 +1679,11 @@ fn conv_flat(
     (z, zi): (PixelBox, PixelBox),
     need: PixelBox,
 ) -> u8 {
-    let count = fr & FRAC_COUNT;
-    if p.linear != 0 || v.5 != 0 || count >= FRAC_MANY || (conv::bounded(p) && p.tile.is_empty()) {
+    if p.linear != 0 || (conv::bounded(p) && p.tile.is_empty()) {
         return 0;
     }
-    let tiled = match v.0 {
-        V_CONST => false,
-        V_CHAIN => {
-            let h = v.2 as usize;
-            let Some(t) = prims.get(h).filter(|t| t.kind == K_TILE) else { return 0 };
-            let j = inputs_of(t, inputs).first().copied();
-            let w = value_in(prims, j, h);
-            if w.0 != V_CONST || w.5 != 0 || frac_in(prims, j, h) != 0 || t.tile.is_empty() || !contains(&w.4, &t.tile)
-            {
-                return 0;
-            }
-            true
-        }
-        _ => return 0,
-    };
-    let cut = |m: u8| i64::from(fr & m != 0);
-    let full = norm(PixelBox {
-        x0: v.4.x0.saturating_add(cut(FRAC_X0)),
-        y0: v.4.y0.saturating_add(cut(FRAC_Y0)),
-        x1: v.4.x1.saturating_sub(cut(FRAC_X1)),
-        y1: v.4.y1.saturating_sub(cut(FRAC_Y1)),
-    });
+    let Some((full, tiled)) = flat_box(prims, inputs, v, fr) else { return 0 };
+    let count = fr & FRAC_COUNT;
     let one = p.d == [1, 1];
     // bias は f32 で読んだ値（[`conv::bias_of`]）
     let plain = p.keep != 0 || p.color[0] == 0.0;
@@ -1718,7 +1730,7 @@ pub(crate) fn zones(
     let src = meet(src, GEOM);
     for i in 0..prims.len() {
         budget.spend(cost::FILTER_ZONE)?;
-        let Some(p) = prims.get(i).copied() else { continue };
+        let Some(mut p) = prims.get(i).copied() else { continue };
         let ins = inputs_of(&p, inputs);
         let zin = |j: Option<u32>| -> PixelBox {
             match j {
@@ -1778,6 +1790,10 @@ pub(crate) fn zones(
             _ => PixelBox::EMPTY,
         };
         let z = meet(meet(f, p.sub), need);
+        // E2d：照明の法線の枠（[`PlanPrim::tile`]）を、入りと出る箱から決める
+        if p.kind == K_LIGHT {
+            p.tile = light::frame(prims, &p, (first, i), (z, need));
+        }
         // 端数の feOffset を通った値か（値を通すだけのプリミティブが受け継ぐ：[`PlanPrim::vfrac`]。何も折り返さないタイルは、
         // Chrome と同じく、端数でずれた値を 8 ビットに置く値として通す）
         let fin = frac_in(prims, first, i);
@@ -1868,6 +1884,7 @@ pub(crate) fn zones(
         };
         if let Some(q) = prims.get_mut(i) {
             q.zone = z;
+            q.tile = p.tile;
             q.mid = mid;
             q.flat = flat;
             q.vfrac = vfrac;
@@ -3327,14 +3344,14 @@ fn later_prim(
     (ins, i): (&[u32], usize),
     zm: (PixelBox, PixelBox),
     slots: (&mut [u8], usize),
-    tables: &[f32],
+    (rows, tables): (&mut [u64], &[f32]),
     lv: &mut MVec<'_, Level>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let v = |n: usize| value_in(env.prims, ins.get(n).copied(), i);
     match p.kind {
         // E2c：feDisplacementMap
-        K_DISP => disp::paint(env, p, (v(0), v(1)), zm, slots, lv, budget),
+        K_DISP => disp::paint(env, p, (v(0), v(1)), zm, slots, rows, lv, budget),
         // E2d：照明
         K_LIGHT => light::paint(env, p, v(0), zm, slots, tables, lv, budget),
         // E2e：feTurbulence
@@ -3868,7 +3885,7 @@ pub(crate) fn execute(
             continue;
         }
         if matches!(p.kind, K_DISP | K_LIGHT | K_TURB) {
-            later_prim(&env, p, (ins, i), (z, w.mid), (&mut *slots, sb), kernels, lv, budget)?;
+            later_prim(&env, p, (ins, i), (z, w.mid), (&mut *slots, sb), (&mut *rows, kernels), lv, budget)?;
             continue;
         }
         if p.kind == K_MERGE {
