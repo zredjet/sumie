@@ -329,8 +329,9 @@ fn the_heaviest_glyph_stays_within_the_bound() {
     };
     let most = work(&heaviest(), 1, GlyphState::Read);
     assert!(most <= VAR_GLYPH_WORK && VAR_GLYPH_WORK / 4 < most, "{most} / {VAR_GLYPH_WORK}");
+    let list = vec![0; 32_767];
     for own in [false, true] {
-        let numbers = work(&numbered(&[0; 32_767], 1024, own).build(), 2, GlyphState::TooComplex);
+        let numbers = work(&numbered(&list, 1024, own).build(), 2, GlyphState::TooComplex);
         assert!(numbers < most, "{numbers} / {most}");
     }
 }

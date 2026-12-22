@@ -209,14 +209,17 @@ impl crate::cancel::Cancel for Once {
     }
 }
 
+/// 印を立てる口を受けて試し、途中で止まったかを返す。
+type Try<'t> = &'t dyn Fn(&mut Variations<'_>, Face<'_>, &dyn Fn()) -> bool;
+
 /// 途中のどこで止まっても、続けて使えば答えは同じ：番号は座標ごとに 1 つのまま、持ち出した置き場も戻っている。
 #[test]
 fn interrupted_calls_leave_the_tables_whole() {
     let dots: Vec<(i16, i16, bool)> = (0..60).map(|k| (k * 3, k % 7, true)).collect();
     let data = [glyph_variations(None, &[Tuple::some(&[D], &[(3, 5, 6), (60, 7, 0), (61, 50, 0)])]), vec![]];
     let plain = light_to_black().with_glyf(&[simple(&[&dots]), vec![]], true).table(b"gvar", gvar(1, &[], &data, true));
-    let every = u64::from(crate::budget::CANCEL_INTERVAL);
-    let try_all = |f: FontBuilder, most: u64, run: &dyn Fn(&mut Variations<'_>, Face<'_>, &dyn Fn()) -> bool| {
+    let every = crate::budget::CANCEL_INTERVAL;
+    let try_all = |f: FontBuilder, most: u64, run: Try<'_>| {
         let bytes = Arc::new(f.build());
         (1..most)
             .filter(|before| {
@@ -228,7 +231,7 @@ fn interrupted_calls_leave_the_tables_whole() {
                 let mut vars = Variations::new(&b);
                 // 確かめの境の `before` 単位手前まで払ってから、印を立てる
                 let arm = || {
-                    while (b.work() + before) % every != 0 {
+                    while !(b.work() + before).is_multiple_of(every) {
                         b.spend((every - (b.work() + before) % every).min(every / 2)).unwrap();
                     }
                     c.0.store(true, std::sync::atomic::Ordering::Relaxed);
