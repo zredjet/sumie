@@ -29,6 +29,7 @@ pub(crate) mod shaped;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod space;
 pub(crate) mod steps;
+pub(crate) mod synth;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod trim;
 
