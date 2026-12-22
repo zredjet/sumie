@@ -42,9 +42,14 @@ fn div(num: i128, den: i128) -> i128 {
     (2 * num + den).div_euclid(2 * den)
 }
 
+/// i32 の端で止める（送りと高さは、足すたびに止める決め）。
+fn stop(v: i128) -> i128 {
+    v.clamp(i32::MIN.into(), i32::MAX.into())
+}
+
 /// 16.16 の数に（端で止める）。
 fn fixed(v: f64) -> i128 {
-    ((v * 65_536.0).round() as i128).clamp(i32::MIN.into(), i32::MAX.into())
+    stop((v * 65_536.0).round() as i128)
 }
 
 /// 可変の軸 1 つ：名前と、最小・既定・最大（16.16）。
@@ -302,7 +307,7 @@ impl<'a> VarFace<'a> {
 
     /// 0 で止める前の送り。
     pub fn signed_advance(&self, glyph: u16, coords: &[i16]) -> Option<i128> {
-        self.exact_advance(glyph, coords).map(|(base, delta)| base + div(delta, ONE))
+        self.exact_advance(glyph, coords).map(|(base, delta)| stop(base + stop(div(delta, ONE))))
     }
 
     /// 既定の実体の送りと、丸める前の差分（16.16）。
@@ -367,14 +372,20 @@ impl<'a> VarFace<'a> {
     pub fn heights(&self, default: [i32; 4], coords: &[i16]) -> [i128; 4] {
         let by = self.height_moves(coords);
         std::array::from_fn(|k| match i128::from(default[k]) {
-            own if k < 2 => own + by[k],
-            own if own > 0 => (own + by[k]).max(0),
+            own if k < 2 => stop(own + by[k]),
+            own if own > 0 => stop(own + by[k]).max(0),
             own => own,
         })
     }
 
-    /// 高さの差分。
+    /// 高さの差分（下の高さは下向きに正）。
     fn height_moves(&self, coords: &[i16]) -> [i128; 4] {
+        let [up, down, x, cap] = self.exact_heights(coords).map(|v| stop(div(v, ONE)));
+        [up, stop(-down), x, cap]
+    }
+
+    /// 丸める前の、高さの差分（16.16。`hasc`・`hdsc`・`xhgt`・`cpht` のまま）。
+    pub fn exact_heights(&self, coords: &[i16]) -> [i128; 4] {
         let none = [0; 4];
         let Some(t) = self.font.table(b"MVAR").filter(|t| self.font.num(*t, 0, 2) == Some(1)) else { return none };
         let Some(store) = self.sub(t, 10, 2).and_then(|s| self.whole(s)) else { return none };
@@ -395,9 +406,9 @@ impl<'a> VarFace<'a> {
             if lo >= rows || field(lo, 0, 4) != name {
                 return 0;
             }
-            div(self.delta(store, field(lo, 4, 2), field(lo, 6, 2), coords), ONE)
+            self.delta(store, field(lo, 4, 2), field(lo, 6, 2), coords)
         };
-        [of(b"hasc"), -of(b"hdsc"), of(b"xhgt"), of(b"cpht")]
+        [b"hasc", b"hdsc", b"xhgt", b"cpht"].map(of)
     }
 
     // ---- gvar ----

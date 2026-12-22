@@ -333,6 +333,14 @@ fn store() -> Vec<u8> {
     )
 }
 
+/// 差分が i32 の端の置き場（8 行。2 つの領域が重なると、端の 2 倍になる）。
+fn ends() -> Vec<u8> {
+    let (low, high) = (i32::MIN, i32::MAX);
+    let rows = [[high, high], [low, low], [high, 0], [low, 0], [high, low], [low, high], [0, high], [0, low]];
+    let data = VarData { regions: vec![0, 1], words: 2, long: true, rows: rows.map(Vec::from).to_vec() };
+    var_store(2, &[vec![[0, D, D], [0, 0, 0]], vec![[0, 0, 0], [0, D, D]]], &[data])
+}
+
 /// 目盛りが CSS でない 2 軸と、名前つきの段（Skia と同じ作り。値は別）。
 fn stepped() -> FontBuilder {
     let axes = [(*b"wght", [F / 2, F, 3 * F]), (*b"wdth", [F / 2, F, F * 3 / 2])];
@@ -484,6 +492,19 @@ pub fn var_seeds() -> Vec<(&'static str, Vec<u8>)> {
             with(
                 hvar(base(true)).table(b"MVAR", mvar_records(&store, &records)).table(b"OS/2", super::os2(&heights)),
                 &ask(800.0, 180.0),
+            ),
+        ),
+        (
+            "ends",
+            with(
+                base(true)
+                    .table(b"HVAR", super::hvar(&ends()))
+                    .table(
+                        b"MVAR",
+                        mvar_records(&ends(), &[(b"cpht", 0, 0), (b"hasc", 0, 1), (b"hdsc", 0, 1), (b"xhgt", 0, 5)]),
+                    )
+                    .table(b"OS/2", super::os2(&heights)),
+                &ask(900.0, 200.0),
             ),
         ),
         ("bent", with(hvar(base(true)).table(b"avar", bent), &ask(520.0, 170.0))),
