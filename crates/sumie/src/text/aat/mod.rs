@@ -166,7 +166,7 @@ pub(crate) struct Placing<'r, 'b> {
     /// 字形と同じ数。字形の送りを入れて渡す
     pub(crate) pos: &'r mut [GlyphPos],
     pub(crate) links: Links<'b>,
-    /// カーニングを効かせるか（`font-kerning: none` なら偽。`kerx` の形 4 の結びだけは、いつも効く）
+    /// カーニングを効かせるか（`font-kerning: none` なら偽。`kerx` の形 4 の結びと、行から離れる形 1 は、いつも効く）
     pub(crate) kern: bool,
     /// 対のカーニングで、右の字形を探すときに飛ばす字形の旗（結合の記号と、見えない字）
     pub(crate) skip: u16,

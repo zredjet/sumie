@@ -66,7 +66,9 @@ fn subtable(
     if cross {
         p.links.cross_stream(order.len)?;
     }
-    if (form != 4 && !p.kern) || (matches!(form, 0 | 2 | 6) && order.back) {
+    // カーニングを求めなくても、結び（形 4）と、行から離れる状態機械（形 1）は効く（HarfBuzz・harfrust）
+    let kept = form == 4 || form == 1 && cross;
+    if (!p.kern && !kept) || (matches!(form, 0 | 2 | 6) && order.back) {
         return Ok(true);
     }
     match form {

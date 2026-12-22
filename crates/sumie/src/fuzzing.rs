@@ -2472,16 +2472,25 @@ pub struct ShapedGlyph {
 /// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。その方式が
 /// まだ組めなければ `false`（中身は、方式ごとに単位 O・K・H が足す）。
 pub fn shape_run(
-    _fonts: &crate::FontSet,
-    _face: usize,
+    fonts: &crate::FontSet,
+    face: usize,
     input: &ShapeInput<'_>,
-    _out: &mut dyn FnMut(ShapedGlyph),
+    out: &mut dyn FnMut(ShapedGlyph),
 ) -> Result<bool, Error> {
     match input.method {
         // O
         ShapeMethod::OpenType => Ok(false),
         // K
-        ShapeMethod::Aat => Ok(false),
+        ShapeMethod::Aat => {
+            let ShapeInput { text, features, point_size, .. } = *input;
+            let input = AatInput { text, features, feat: None, point_size: point_size.map(f64::from) };
+            let r = aat_shape(fonts, face, &input, &Never, out);
+            if r.later {
+                let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
+                return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
+            }
+            Ok(r.shaped && r.check == Check::Ok)
+        }
         // H
         ShapeMethod::Auto => Ok(false),
     }
@@ -4805,7 +4814,7 @@ fn run_aat(
         flags |= if p.category() == crate::unicode::Category::Mn { AAT_MARK } else { 0 };
         flags |= if mark || c == '\u{200d}' { AAT_INNER } else { 0 };
         let id = face.glyph(budget, c)?.unwrap_or(GlyphId(0));
-        buffer.push(Glyph { id, flags, cluster: u32::try_from(k).unwrap_or(u32::MAX) })?;
+        buffer.push(Glyph { flags, ..Glyph::new(id, u32::try_from(k).unwrap_or(u32::MAX)) })?;
     }
     let start = budget.work();
     let mut steps = Steps::new(chars);

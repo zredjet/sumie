@@ -13,6 +13,7 @@ use sumie_testkit::font_gen::aat::{
 
 use super::BACKWARDS;
 use crate::fuzzing::AatInput;
+use crate::text::aat::CROSS_STREAM as CROSS;
 use crate::text::aat::tests::{ALL, N, line, machine, shape};
 
 fn font(tables: &[(u32, Vec<u8>)]) -> sumie_testkit::font_gen::FontBuilder {
@@ -191,6 +192,20 @@ fn no_kerning_keeps_attachments() {
     let input = AatInput { text: "ABCB", features: &[(*b"kern", 0)], ..AatInput::default() };
     let (_, glyphs) = shape(all.build(), &input);
     assert_eq!(crate::text::aat::tests::places(&glyphs), "1=0@0,0 2=1@93,191 3=2@1030,0 2=3@93,191");
+}
+
+/// 行から離れる副表のうち、形 1（状態機械）だけは `font-kerning: none` でも効く（HarfBuzz・harfrust）。
+#[test]
+fn no_kerning_keeps_stateful_cross_stream() {
+    let off = |form: u32, body: Vec<u8>| {
+        let input = AatInput { text: "ABCB", features: &[(*b"kern", 0)], ..AatInput::default() };
+        crate::text::aat::tests::places(&shape(font(&[(form | CROSS, body)]).build(), &input).1)
+    };
+    let stateful = kerx1(&push_and_kern(), &[10, 20, -1], ALL);
+    let still = "1=0@0,0 2=1@510,0 3=2@1030,0 2=3@1560,0";
+    assert_eq!(off(1, stateful.clone()), line(font(&[(1 | CROSS, stateful)]), "ABCB"));
+    assert_eq!(off(0, pairs()), still);
+    assert_eq!(off(2, kerx2(&[(1, 1), (2, 0)], &[(2, 1), (3, 0)], &[vec![5, 6], vec![7, 8]], 6, ALL)), still);
 }
 
 /// 途中で切れた表・歩数の切れ目でも、落ちずに続ける。

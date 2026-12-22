@@ -101,3 +101,17 @@ fn truncated_tables() {
         }
     }
 }
+
+/// `font-kerning: none` で残るのは、行から離れる状態機械（形 1）だけ（HarfBuzz・harfrust）。
+#[test]
+fn no_kerning_keeps_stateful_cross_stream() {
+    let off = |form: u16, body: Vec<u8>| {
+        let input = AatInput { text: "ABCAB", features: &[(*b"kern", 0)], ..AatInput::default() };
+        crate::text::aat::tests::places(&shape(font(&[(form, body)]).build(), &input).1)
+    };
+    let stateful = || kern1(&push_and_kern(), &[10, 21, 40]);
+    let still = "1=0@0,0 2=1@510,0 3=2@1030,0 1=3@1560,0 2=4@2070,0";
+    assert_eq!(off(1 | KERN_CROSS_STREAM, stateful()), "1=0@0,20 2=1@510,30 3=2@1030,30 1=3@1560,50 2=4@2070,60");
+    assert_eq!(off(1, stateful()), still);
+    assert_eq!(off(KERN_CROSS_STREAM, pairs()), still);
+}

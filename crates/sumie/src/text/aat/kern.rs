@@ -61,7 +61,8 @@ fn subtable(
     if cross {
         p.links.cross_stream(p.glyphs.len())?;
     }
-    if !p.kern {
+    // カーニングを求めなくても、行から離れる状態機械（形 1）は効く（HarfBuzz・harfrust）
+    if !p.kern && !(form == 1 && cross) {
         return Ok(true);
     }
     match form {
