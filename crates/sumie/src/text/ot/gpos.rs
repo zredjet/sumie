@@ -11,7 +11,7 @@
 
 use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, settled};
-use super::gdef::{MARK, MULTIPLIED, SKIP_MARKS};
+use super::gdef::{COMBINING, MARK, MULTIPLIED, SKIP_MARKS};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, cover_index, find16, glyph_class, sub};
 use crate::budget::Budget;
@@ -21,6 +21,9 @@ use crate::font::varstore::round_delta;
 use crate::mem::{MVec, Plain};
 use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, ZWJ};
 use crate::text::steps::Steps;
+
+/// 値の記録の形のうち、意味のある桁。
+const VALUE_FORMAT: u16 = 0xff;
 
 /// ほかの字形への結び。
 #[repr(C)]
@@ -40,7 +43,7 @@ pub(crate) struct Placing<'g, 'b> {
     pos: &'g mut [GlyphPos],
     at: usize,
     links: MVec<'b, Link>,
-    /// 結びを足し込む要るか（結びを作ったか、並びと交わる向きに動かしたか）
+    /// 結びを足し込むことが要るか（結びを作ったか、並びと交わる向きに動かしたか）
     linked: bool,
     /// 今の lookup で最後に見つけた、記号の付く相手の番号と、探し終えた位置（記号ごとに頭までさかのぼると、記号の長い並びで 2 乗に
     /// なる）
@@ -93,7 +96,8 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// `kern` 表を当てる（GPOS のあと。GPOS に `kern` がないとき、H が呼ぶ）。
+    /// `kern` 表を当てる（GPOS のあと。GPOS に `kern` がないとき、H が呼ぶ）。計画が頭打ちを超えていれば当てない（GPOS に `kern` が
+    /// あるかを見終えていない）。
     pub(crate) fn kern(
         &mut self,
         budget: &Budget<'_>,
@@ -102,6 +106,9 @@ impl<'g, 'b> Placing<'g, 'b> {
         plan: &Plan<'_>,
         ranges: &[FeatureRange],
     ) -> Result<(), Error> {
+        if plan.complex() {
+            return Ok(());
+        }
         let links = &mut self.links;
         let moved = super::kern::apply(budget, steps, layout, (plan, ranges), self.glyphs, self.pos, || {
             for (k, l) in links.as_mut_slice().iter_mut().enumerate() {
@@ -116,12 +123,17 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// 結合の記号（GDEF の分類）の送りを 0 にする。`pull` なら、その分だけ左へずらす：位置を決める表のない書体で、送りの中に描いて
-    /// ある記号を、前の字に重ねる。
+    /// 結合の記号（GDEF の分類）の送りを 0 にする。`pull`（位置を決める表のない書体。`!`[`Layout::places_marks`]）なら、もとの字が
+    /// 結合の記号の字形も（GDEF がふつうの字に分類していても）0 にし、その分だけ左へずらす：送りの中に描いてある記号を、前の字に
+    /// 重ねる。重ねる字のない、並びの始めに続く記号は除く（HarfBuzz を動かした結果と同じ）。
     pub(crate) fn drop_mark_advances(&mut self, budget: &Budget<'_>, pull: bool) -> Result<(), Error> {
+        // 前に、もとの字が結合の記号でない字形があったか
+        let mut based = false;
         for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
             budget.spend(1)?;
-            if g.flags & MARK != 0 {
+            let combining = g.flags & COMBINING != 0;
+            based |= !combining;
+            if g.flags & MARK != 0 || (pull && combining && based) {
                 if pull {
                     p.x_offset = p.x_offset.saturating_sub(p.x_advance);
                 }
@@ -252,7 +264,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         self.add_value(cx, self.at, base, record, first)?;
         self.add_value(cx, to, base, record.get(one..).unwrap_or(&[]), second)?;
         // 2 つ目の字形も動かしたなら、その次から続ける
-        self.at = if second != 0 { to.saturating_add(1) } else { to };
+        self.at = if second & VALUE_FORMAT != 0 { to.saturating_add(1) } else { to };
         Ok(true)
     }
 
@@ -482,13 +494,13 @@ fn narrow(v: i64) -> i32 {
     i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
 }
 
-/// 形 `format` の値の記録の大きさ。
+/// 形 `format` の値の記録の大きさ（上の 8 桁は予約で、数えない）。
 fn value_size(format: u16) -> usize {
-    (format.count_ones() as usize).saturating_mul(2)
+    ((format & VALUE_FORMAT).count_ones() as usize).saturating_mul(2)
 }
 
-/// 点の座標（16.16。形 1〜3。形 2 の輪郭の点の番号はヒンティングのためのもので、見ない）。可変の差分の端数は、
-/// 記号の点では差を取ってから、筆記体のつなぎの点では 1 つずつ丸める（harfrust と同じ）。
+/// 点の座標（16.16。形 1〜3。形 2 の輪郭の点の番号はヒンティングのためのもので、見ない）。端数の丸めは
+/// 呼び手がする：記号の点とつなぎの縦は 2 点の差を取ってから、つなぎの横は 1 つずつ（HarfBuzz と同じ）。
 fn anchor(cx: &mut Cx<'_, '_, '_>, d: Option<&[u8]>) -> Result<Option<[i64; 2]>, Stop> {
     let Some(d) = d else { return Ok(None) };
     let (Some(format), Some(x), Some(y)) = (u16_at(d, 0), i16_at(d, 2), i16_at(d, 4)) else { return Ok(None) };

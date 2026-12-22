@@ -1,5 +1,5 @@
-//! 乱数の組版の表（種つき）。少ない字形と短い並びで、規則がよく当たるように作る。harfrust との照らし（`sumie-tools ot-diff`）と、
-//! 変異の試験・ファズの種が使う。
+//! 乱数の組版の表（種つき）。少ない字形と短い並びで、規則がよく当たるように作る。本家の HarfBuzz（`hb-shape`）との照らし
+//! （`sumie-tools ot-diff`）と、変異の試験・ファズの種が使う。
 
 use super::{
     Anchor, Bases, Classes, Cover, GdefSpec, KernPairs, KernSub, LangSys, LayoutSpec, Lookup, Marks, Rule, Script,
@@ -8,10 +8,10 @@ use super::{
 use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
 
-/// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、終わりの 4 つは
-/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字）。
-pub const CHARS: [char; 12] =
-    ['a', 'b', 'c', 'd', 'e', 'f', '\u{301}', '\u{302}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e0041}'];
+/// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、終わりの 5 つは
+/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字・結合の記号でもある U+17B4）。
+pub const CHARS: [char; 13] =
+    ['a', 'b', 'c', 'd', 'e', 'f', '\u{301}', '\u{302}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e0041}', '\u{17b4}'];
 /// 字形の数（`cmap` にない字形は、置き換えた先だけに出る）。
 pub const GLYPHS: u16 = 16;
 /// 可変の軸の数。
@@ -32,6 +32,9 @@ pub struct Want<'a> {
 pub const ALL: Want<'static> =
     Want { gsub: &[1, 2, 3, 4, 5, 6, 8], gpos: &[1, 2, 3, 4, 5, 6, 7, 8], kern: true, varied: true };
 
+/// 合字の組：作る字形と、2 つ目からの部分。
+type Join = (u16, Vec<u16>);
+
 struct Gen<'r> {
     r: &'r mut ChaCha,
     varied: bool,
@@ -39,15 +42,19 @@ struct Gen<'r> {
     sets: u16,
     /// 作っている lookup の番号。文脈は、後ろの lookup だけを呼ぶ（輪になった呼びは、頭打ちの決めが相手と違う）
     index: u16,
+    /// 前に作った 1 → 多の書いた並びと、合字の字形。あとの合字が、これをまとめる
+    split: Vec<Vec<u16>>,
+    joined: Vec<u16>,
 }
 
 /// 乱数の書体の表。
 pub fn spec(r: &mut ChaCha, want: &Want<'_>) -> Spec {
     let varied = want.varied && r.chance(1, 2);
-    let mut g = Gen { r, varied, sets: 0, index: 0 };
+    let mut g = Gen { r, varied, sets: 0, index: 0, split: Vec::new(), joined: Vec::new() };
     let gdef = (varied || g.r.chance(4, 5)).then(|| g.gdef());
     let gsub = (!want.gsub.is_empty()).then(|| g.layout(want.gsub, false));
-    let gpos = (!want.gpos.is_empty()).then(|| g.layout(want.gpos, true));
+    // GPOS のない書体は、記号の送りの決めが違う
+    let gpos = (!want.gpos.is_empty() && g.r.chance(5, 6)).then(|| g.layout(want.gpos, true));
     let mut kern = if want.kern && g.r.chance(1, 3) { g.kern() } else { Vec::new() };
     // GPOS と、並びと交わる向きの `kern` の重なりは作らない：字形を結ぶ lookup や、選んだ言語が使わない `kern` の feature があるときの
     // 値が HarfBuzz と harfrust でも違い、実際の書体にもない（手元の 1,331 書体に、交わる向きの副表が 1 つもない）
@@ -71,7 +78,7 @@ pub fn text(r: &mut ChaCha) -> String {
     let n = r.range(1, 14);
     // 見えない字は少なめに
     let visible = !r.chance(1, 3);
-    (0..n).map(|_| CHARS[r.below(if visible { 8 } else { 12 }) as usize]).collect()
+    (0..n).map(|_| CHARS[r.below(if visible { 8 } else { CHARS.len() as u64 }) as usize]).collect()
 }
 
 /// 乱数の座標（F2DOT14）。±8192 では、差分がちょうど半分になりうる（丸めの向きが出る。本家の HarfBuzz は大きい方へ、harfrust は 0 から
@@ -264,12 +271,40 @@ impl Gen<'_> {
             }
             (false, 1) => Sub::Single(self.glyphs(1, 3).into_iter().map(|g| (g, self.glyph())).collect()),
             (false, 2 | 3) => {
-                Sub::Lists(self.glyphs(1, 3).into_iter().map(|g| (g, self.list(3, Self::glyph))).collect())
+                let lists: Vec<(u16, Vec<u16>)> =
+                    self.glyphs(1, 3).into_iter().map(|g| (g, self.list(3, Self::glyph))).collect();
+                if kind == 2 {
+                    self.split.extend(lists.iter().filter(|l| l.1.len() > 1).map(|l| l.1.clone()));
+                }
+                Sub::Lists(lists)
             }
             (false, 4) => {
+                let mut sets: Vec<(u16, Vec<Join>)> = Vec::new();
+                // 前に増やした並びか、前に作った合字を、さらにまとめる
+                for _ in 0..self.r.below(3) {
+                    let mut parts = match (self.r.below(3), self.r.pick(&self.split), self.r.pick(&self.joined)) {
+                        (0, Some(s), _) => s.clone(),
+                        (1, Some(s), _) => [&[1 + self.r.below(8) as u16], s.as_slice()].concat(),
+                        (_, _, Some(&j)) => vec![j, self.glyph()],
+                        _ => continue,
+                    };
+                    if self.r.chance(1, 3) {
+                        parts.push(self.glyph());
+                    }
+                    let (first, own) = (parts.remove(0), self.glyph());
+                    if sets.iter().all(|s| s.0 != first) {
+                        sets.push((first, vec![(own, parts)]));
+                    }
+                }
                 let one = |s: &mut Self| (s.glyph(), s.list(3, Self::glyph));
-                let set = |s: &mut Self| (0..s.r.range(1, 4)).map(|_| one(s)).collect();
-                Sub::Ligatures(self.glyphs(1, 2).into_iter().map(|g| (g, set(self))).collect())
+                for g in self.glyphs(1, 2) {
+                    if sets.iter().all(|s| s.0 != g) {
+                        sets.push((g, (0..self.r.range(1, 4)).map(|_| one(self)).collect()));
+                    }
+                }
+                sets.sort_by_key(|s| s.0);
+                self.joined.extend(sets.iter().flat_map(|s| &s.1).filter(|l| !l.1.is_empty()).map(|l| l.0));
+                Sub::Ligatures(sets)
             }
             (false, 8) => {
                 let around = |s: &mut Self| (0..s.r.below(3)).map(|_| s.cover(2, 3)).collect();

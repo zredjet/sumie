@@ -1,7 +1,7 @@
 //! 計画の試験：文字の種類・言語の選び方、いつも当てる feature、可変の条件、字の範囲、段、頭打ち。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
-use sumie_testkit::font_gen::ot::{LangSys, LayoutSpec, Lookup, Script, Spec, Sub, VariationRow};
+use sumie_testkit::font_gen::ot::{KernPairs, LangSys, LayoutSpec, Lookup, Script, Spec, Sub, VariationRow};
 
 use crate::text::ot::tests::{PLAIN, TEST, Try, glyphs, glyphs_by, shape, single};
 
@@ -161,4 +161,23 @@ fn too_complex_plans_apply_nothing() {
         let (out, seen) = by(40, text);
         assert!(out.iter().all(|g| g.glyph == 1) && seen.complex && !seen.exhausted);
     }
+}
+
+/// 頭打ちを超える計画では、`kern` 表も当てない（GPOS に `kern` があるかを見終えていない）。
+#[test]
+fn too_complex_plans_do_not_kern() {
+    let spec = |lookups: usize| {
+        let gsub = LayoutSpec::simple(&[(TEST, vec![0; lookups])], marked(1));
+        let gpos = LayoutSpec::simple(&[(*b"kern", vec![])], vec![]);
+        let kern = vec![(1, KernPairs::Sorted(vec![(2, 2, -100)]))];
+        Spec { gsub: Some(gsub), gpos: Some(gpos), kern, ..Spec::default() }
+    };
+    let by = Try { features: &[(TEST, 1, 0, false), (*b"kern", 1, 0, false)], ..PLAIN };
+    for (lookups, complex) in [(10, false), (20_000, true)] {
+        let (out, seen) = shape(&spec(lookups), "bb", by);
+        assert_eq!((out.iter().map(|g| g.advance[0]).collect::<Vec<_>>(), seen.complex), (vec![506, 506], complex));
+    }
+    // GPOS がなければ、頭打ちの内では当てる
+    let (out, _) = shape(&Spec { gpos: None, ..spec(10) }, "bb", by);
+    assert_eq!(out.iter().map(|g| g.advance[0]).collect::<Vec<_>>(), [456, 456]);
 }

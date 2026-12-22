@@ -2471,7 +2471,7 @@ pub struct ShapedGlyph {
     pub offset: [i32; 2],
 }
 
-/// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。その方式が
+/// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust や `hb-shape` の結果と照らす口）。その方式が
 /// まだ組めない・組版の頭打ちに当たった・確かめに反したなら `false`（中身は、方式ごとに単位 O・K・H が足す）。
 pub fn shape_run(
     fonts: &crate::FontSet,
@@ -4956,7 +4956,8 @@ fn ot_run<'b>(
                     _ => 0,
                 };
         }
-        layout.classify(&mut g, own.category() == Category::Mn && !own.ignorable());
+        let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+        layout.classify(&mut g, own.category() == Category::Mn && !selector);
         buffer.push(g)?;
     }
     gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;

@@ -18,7 +18,7 @@ fn class_flags() {
     assert!(g.has_classes());
     assert_eq!([1, 2, 3, 4, 5, 6].map(|i| g.class_flag(GlyphId(i))), [BASE, LIGATURE, MARK, 0, 0, 0]);
     assert!(!Gdef::default().has_classes());
-    assert_eq!(with_class(MARK | LIGATED, BASE), BASE | LIGATED);
+    assert_eq!(with_class(MARK | MULTIPLIED, BASE), BASE | MULTIPLIED);
 }
 
 /// 置き換えた字形の分類：GDEF の分類、なければ推し量った分類、それもなければもとの分類。見えない字の旗は外れる。

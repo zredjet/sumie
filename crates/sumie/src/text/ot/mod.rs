@@ -4,8 +4,8 @@
 //! 1. [`Layout::for_face`]（書体ごと）→ [`Plan::new`]（書体・文字の種類・言語・feature の組・座標ごと。覚えてよい）
 //! 2. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
 //! 3. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → GPOS に `kern` がなければ `kern` →
-//!    `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、どれも
-//!    `finish` の前：記号の位置から引く送りは、`finish` で決まる
+//!    `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、`kern` の
+//!    後、`drop_mark_advances` の前：後に置くと、送りのない記号にも足してしまう。`finish` の後では、記号の位置がずれる
 //!
 //! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
 //! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。
@@ -23,8 +23,8 @@ use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::basic::Face;
 use crate::font::sfnt::Table;
-use crate::text::buffer::Glyph;
-use gdef::{BASE, Gdef, MARK};
+use crate::text::buffer::{Glyph, IGNORABLE};
+use gdef::{BASE, COMBINING, Gdef, MARK};
 use plan::Side;
 use table::LayoutTable;
 
@@ -72,22 +72,24 @@ impl<'a> Layout<'a> {
         self.side_table(side).is_some()
     }
 
-    /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）を持つか（持たない書体では、送りを 0 にする記号を左へずらす）。
+    /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）を持つか。持たない書体では、もとの字が結合の記号なら、
+    /// GDEF の分類によらず送りを 0 にし、その分だけ左へずらす（[`gpos::Placing::drop_mark_advances`]）。
     pub(crate) fn places_marks(&self) -> bool {
         self.has(Side::Gpos) || self.kern.is_some_and(kern::has_cross_stream)
     }
 
-    /// 組む前の字形に、分類の旗を付ける。GDEF に字形の分類がなければ、`mark`（もとの字が送りのない結合の記号で、見えない字で
-    /// ないか）から決める。
-    pub(crate) fn classify(&self, g: &mut Glyph, mark: bool) {
+    /// 組む前の字形に、分類の旗を付ける（見えない字の旗を付けたあとに呼ぶ）。`combining` は、もとの字が送りのない結合の記号
+    /// （一般カテゴリ Mn。異体字セレクタ U+FE00〜FE0F・U+E0100〜E01EF は除く）か。GDEF に字形の分類がなければ、それが見えない字でない
+    /// ものを記号とする。
+    pub(crate) fn classify(&self, g: &mut Glyph, combining: bool) {
         let class = if self.gdef.has_classes() {
             self.gdef.class_flag(g.id)
-        } else if mark {
+        } else if combining && g.flags & IGNORABLE == 0 {
             MARK
         } else {
             BASE
         };
-        g.flags = gdef::with_class(g.flags, class);
+        g.flags = gdef::with_class(g.flags, class) | if combining { COMBINING } else { 0 };
     }
 }
 

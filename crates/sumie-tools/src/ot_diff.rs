@@ -612,7 +612,7 @@ mod tests {
             }
             all.update(b"/");
         }
-        assert_eq!(all.finalize().to_hex()[..16], *"a2d3978220d04c39");
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 403);
+        assert_eq!(all.finalize().to_hex()[..16], *"19124702fb41f2c7");
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 387);
     }
 }

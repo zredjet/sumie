@@ -176,6 +176,44 @@ fn marks_lose_their_advance() {
     assert_eq!(places(&kern(5), "ac"), "1+503 3+0");
 }
 
+/// 位置を決める表のない書体では、もとの字が結合の記号なら、GDEF がふつうの字に分類していても送りを 0 にして左へずらす（Georgia の
+/// U+0301 など）。前に字形のない所では 0 にしない。ほかの字と合字にまとめれば、もう記号とみなさない（どれも `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn combining_characters_lose_their_advance_without_gpos() {
+    let marked = |spec: &Spec| {
+        spec.tables(lettered(&['a', 'b', '\u{301}', '\u{34f}'], 24))
+            .table(b"cmap", cmap(&[(3, 10, cmap12(12, &[[0x61, 0x62, 1], [0x301, 0x301, 3], [0x34f, 0x34f, 4]]))]))
+            .build()
+    };
+    let (a, b) = ((1, 503, [0, 0]), (2, 506, [0, 0]));
+    let (kept, gone) = ((3, 509, [0, 0]), (3, 0, [-509, 0]));
+    for class in [0, 1, 2] {
+        let plain = Spec { gdef: classes(&[(3, class)]), ..Spec::default() };
+        let seen = |text| shape_font(marked(&plain), text, false);
+        assert_eq!(seen("a\u{301}\u{301}b"), [a, gone, gone, b]);
+        assert_eq!(seen("\u{301}\u{301}b\u{301}"), [kept, kept, b, gone]);
+        let placed = Spec { gpos: layout(&[], vec![]), ..plain.clone() };
+        assert_eq!(shape_font(marked(&placed), "a\u{301}b", false), [a, kept, b]);
+    }
+    let joined = |rest: Vec<u16>| {
+        let sub = Sub::Ligatures(vec![(3, vec![(7, rest)])]);
+        marked(&Spec { gsub: layout(&[0], vec![Lookup::new(4, vec![sub])]), ..Spec::default() })
+    };
+    assert_eq!(shape_font(joined(vec![2]), "a\u{301}b", false), [a, (7, 521, [0, 0])]);
+    assert_eq!(shape_font(joined(vec![3]), "a\u{301}\u{301}", false), [a, (7, 0, [-521, 0])]);
+    // GDEF のない書体で、見えない結合の記号（U+034F）は、分類の上では記号ではない
+    let bare = |gpos| shape_font(marked(&Spec { gpos, ..Spec::default() }), "a\u{34f}\u{301}", false);
+    assert_eq!(bare(layout(&[], vec![])), [a, (4, 512, [0, 0]), (3, 0, [0, 0])]);
+    assert_eq!(bare(None), [a, (4, 0, [-512, 0]), gone]);
+    // 前の字が消えれば、並びの始め
+    let deleted = Spec {
+        gdef: classes(&[(3, 1)]),
+        gsub: layout(&[0], vec![Lookup::new(2, vec![Sub::Lists(vec![(1, vec![])])])]),
+        ..Spec::default()
+    };
+    assert_eq!(shape_font(marked(&deleted), "a\u{301}b", false), [kept, b]);
+}
+
 /// 置き換えで記号になった字形は、記号として置く（分類は、置き換えたあとの字形で決まる）。
 #[test]
 fn classes_follow_the_replaced_glyph() {

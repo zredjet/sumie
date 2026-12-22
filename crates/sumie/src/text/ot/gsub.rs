@@ -4,7 +4,7 @@
 
 use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, settled};
-use super::gdef::{BASE, Gdef, LIGATED, LIGATURE, MARK, MULTIPLIED, reclassed};
+use super::gdef::{BASE, COMBINING, Gdef, LIGATURE, MARK, MULTIPLIED, reclassed};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{Lookup, array16, cover_index, sub, table_at};
 use crate::budget::Budget;
@@ -154,7 +154,8 @@ impl Run<'_, '_> {
     /// 合字：合った場所（`cx.spots` の `base` から）の字形を `id` 1 つにまとめる。`end` は、最後に合った字形の次の番号。
     ///
     /// 間に飛ばした結合の記号は残し、合字のどの部分に付くかを書き直す：部分の番号は、その前にまとめた字形の部分の数（合字をさらに
-    /// まとめたなら 1 より多い）に、もとの字形の中での部分を足したもの。まとめた最後の字形に付いていた、後ろに続く記号も同じ。
+    /// まとめたなら 1 より多い。1 → 多で増えた 2 つ目からの字形は、2 番目より後にまとめるときは 0）に、もとの字形の中での部分を
+    /// 足したもの。まとめた最後の字形に付いていた、後ろに続く記号も同じ。
     fn ligate(&mut self, cx: &mut Cx<'_, '_, '_>, base: usize, end: usize, id: GlyphId) -> Result<bool, Stop> {
         let start = self.buffer.written();
         // 作るのが合字か：基本の字形に記号だけが続く並びや、記号だけの並びは、合字とみなさない
@@ -163,7 +164,7 @@ impl Run<'_, '_> {
         for k in base..cx.spots.len() {
             let at = cx.spots.get(k).map_or(0, |&s| s as usize).saturating_sub(start);
             let Some(g) = self.buffer.ahead(at) else { return Ok(false) };
-            parts = parts.saturating_add(parts_of(g));
+            parts = parts.saturating_add(if k == base { parts_of(g) } else { later_parts(g) });
             if k == base {
                 first_kind = g.flags;
             } else if g.flags & MARK == 0 {
@@ -182,10 +183,11 @@ impl Run<'_, '_> {
             0
         };
         let Some(&first) = self.buffer.ahead(0) else { return Ok(false) };
-        let flags = reclassed(&cx.gdef, (first.flags | LIGATED) & !MULTIPLIED, id, if ligature { LIGATURE } else { 0 });
+        let (gone, guess) = if ligature { (MULTIPLIED | COMBINING, LIGATURE) } else { (MULTIPLIED, 0) };
+        let flags = reclassed(&cx.gdef, first.flags & !gone, id, guess);
         let lig = if ligature { Lig { no, part: 0, parts: clamp(parts) } } else { first.lig };
-        // 最後にまとめた字形と、その前までの部分の数
-        let (mut last, mut before) = (first, 0u32);
+        // 最後にまとめた字形の合字の番号と部分の数、その前までの部分の数
+        let (mut last, mut own, mut before) = (first.lig.no, parts_of(&first), 0u32);
         if let Some(g) = self.buffer.ahead_mut(0) {
             *g = Glyph { id, flags, lig, ..first };
         }
@@ -196,19 +198,19 @@ impl Run<'_, '_> {
             let gone = k.saturating_sub(base).saturating_sub(1);
             while self.buffer.written().saturating_add(gone) < to {
                 if ligature && let Some(g) = self.buffer.ahead_mut(0) {
-                    g.lig = moved(g.lig, no, before, &last);
+                    g.lig = moved(g.lig, no, before, own);
                 }
                 self.buffer.keep(1)?;
             }
-            before = before.saturating_add(parts_of(&last));
-            let Some(&g) = self.buffer.ahead(0) else { return Ok(true) };
-            last = g;
+            before = before.saturating_add(own);
+            let Some(g) = self.buffer.ahead(0) else { return Ok(true) };
+            (last, own) = (g.lig.no, later_parts(g));
             self.buffer.replace(1, &[])?;
         }
-        if !marks && last.lig.no != 0 {
+        if !marks && last != 0 {
             let mut k = 0usize;
-            while let Some(g) = self.buffer.ahead_mut(k).filter(|g| g.lig.no == last.lig.no && g.lig.part != 0) {
-                g.lig = moved(g.lig, no, before, &last);
+            while let Some(g) = self.buffer.ahead_mut(k).filter(|g| g.lig.no == last && g.lig.part != 0) {
+                g.lig = moved(g.lig, no, before, own);
                 cx.take_steps(1)?;
                 k = k.saturating_add(1);
             }
@@ -222,14 +224,19 @@ fn parts_of(g: &Glyph) -> u32 {
     if g.flags & LIGATURE != 0 && g.lig.parts != 0 { u32::from(g.lig.parts) } else { 1 }
 }
 
+/// 合字の 2 番目より後にまとめる字形の部分の数：1 → 多で増えた 2 つ目からの字形は、前の字形の続きとみて数えない（HarfBuzz を
+/// 動かした結果と同じ）。
+fn later_parts(g: &Glyph) -> u32 {
+    if g.flags & MULTIPLIED != 0 && g.lig.part != 0 { 0 } else { parts_of(g) }
+}
+
 fn clamp(n: u32) -> u8 {
     u8::try_from(n).unwrap_or(u8::MAX)
 }
 
-/// 記号の結び `lig` を、合字 `no` の中の部分に書き直す。`before` は、付いていた字形 `on` の前までの部分の数。もとの結びがなければ、
-/// `on` の最後の部分に付いていたとみなす。
-fn moved(lig: Lig, no: u16, before: u32, on: &Glyph) -> Lig {
-    let own = parts_of(on);
+/// 記号の結び `lig` を、合字 `no` の中の部分に書き直す。`own` は付いていた字形の部分の数、`before` はその前までの部分の数。もとの結びが
+/// なければ、付いていた字形の最後の部分に付いていたとみなす。
+fn moved(lig: Lig, no: u16, before: u32, own: u32) -> Lig {
     let part = if lig.part == 0 { own } else { u32::from(lig.part).min(own) };
     Lig { no, part: clamp(before.saturating_add(part)), parts: 0 }
 }

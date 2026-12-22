@@ -18,9 +18,11 @@ pub(crate) const BASE: u16 = 0x10;
 pub(crate) const LIGATURE: u16 = 0x20;
 pub(crate) const MARK: u16 = 0x40;
 const CLASSES: u16 = BASE | LIGATURE | MARK;
-/// 合字の置き換えで作った字形・1 → 多の置き換えで作った字形。
-pub(super) const LIGATED: u16 = 0x80;
-pub(super) const MULTIPLIED: u16 = 0x100;
+/// 1 → 多の置き換えで作った字形。
+pub(super) const MULTIPLIED: u16 = 0x80;
+/// もとの字が送りのない結合の記号（分類と違い、置き換えても変わらない。ほかの字と合字にまとめたときだけ外す）。位置を決める表の
+/// ない書体で、送りを 0 にするかに使う。
+pub(super) const COMBINING: u16 = 0x100;
 
 /// GDEF の表。
 #[derive(Debug, Clone, Copy, Default)]

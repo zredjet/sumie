@@ -327,3 +327,75 @@ fn later_glyphs_of_a_sequence_are_passed_over() {
     assert_eq!(on(4, split(vec![15, 14]), 2), "2+506 15+0 14+542 3+0");
     assert_eq!(on(5, split(vec![15, 14]), 2), "2+506 15+0 14+542 3+0@-1038,100");
 }
+
+/// 値の記録の形の、上の 8 桁（予約）は数えない：記録の大きさにも、2 つ目の字形を動かしたかにも。
+#[test]
+fn reserved_bits_of_a_value_format_do_not_count() {
+    let list = |format| Sub::Values(format, vec![(1, Value::advance(20)), (2, Value::advance(30))]);
+    for format in [4, 0x204, 0xff04] {
+        assert_eq!(places(&gpos(&[0], vec![Lookup::new(1, vec![list(format)])]), "ab"), "1+523 2+536", "{format:x}");
+    }
+    let pairs = vec![(1, vec![(1, Value::advance(20), Value::default()), (2, Value::advance(30), Value::default())])];
+    for second in [0, 0x100] {
+        let sub = Sub::Pairs([4, second], pairs.clone());
+        assert_eq!(places(&gpos(&[0], vec![Lookup::new(2, vec![sub])]), "aab"), "1+523 1+533 2+506", "{second:x}");
+    }
+}
+
+/// 合字の部分ごとの点（横は 100×部分、縦は部分）を持つ書体：字形 10 は 2 つ、11 は 5 つの部分。記号は字形 3・4・13。
+fn parted(lookups: Vec<Lookup>) -> Spec {
+    let parts = |n: i16| (1..=n).map(|k| vec![point(100 * k, k)]).collect::<Vec<_>>();
+    let marks = vec![(3, 0, Anchor::new(0, 0)), (4, 0, Anchor::new(0, 0)), (13, 0, Anchor::new(0, 0))];
+    let sub = Sub::MarkLigatures(1, marks, vec![(10, parts(2)), (11, parts(5))]);
+    let on: Vec<u16> = (0..lookups.len() as u16).collect();
+    Spec {
+        gdef: classes(&[(1, 1), (2, 1), (3, 3), (4, 3), (5, 1), (6, 1), (7, 1), (10, 2), (11, 2), (13, 3)]),
+        gsub: layout(&on, lookups),
+        ..gpos(&[0], vec![Lookup::new(5, vec![sub])])
+    }
+}
+
+/// 置き換えの後の、「番号」か、記号なら「番号:付いた部分」の並び（部分は、点の縦の位置）。
+fn attached(lookups: Vec<Lookup>, text: &str) -> String {
+    let one = |g: &crate::fuzzing::ShapedGlyph| match g.offset[1] {
+        0 => g.glyph.to_string(),
+        part => format!("{}:{part}", g.glyph),
+    };
+    shape(&parted(lookups), text, PLAIN).0.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// `first` と `rest` を `to` にまとめる（記号は飛ばす）。
+fn join(first: u16, rest: &[u16], to: u16) -> Lookup {
+    Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(first, vec![(to, rest.to_vec())])])]) }
+}
+
+fn split(from: u16, to: &[u16]) -> Lookup {
+    Lookup::new(2, vec![Sub::Lists(vec![(from, to.to_vec())])])
+}
+
+/// 合字をさらに合字にまとめても、間と後ろの記号は、もとの字の部分に付いたまま（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn marks_keep_their_part_in_nested_ligatures() {
+    let nested = || vec![join(1, &[2], 10), join(10, &[5, 10], 11)];
+    assert_eq!(attached(nested(), "acbdecadbc"), "11 3:1 4:2 3:3 4:4 3:5");
+    assert_eq!(attached(nested(), "abeabc"), "11 3:5");
+    assert_eq!(attached(nested(), "acbeabcd"), "11 3:1 3:5 4:5");
+    // 記号だけの合字は、1 つ目の記号の部分に付く
+    let marks = |flag| Lookup { flag, ..Lookup::new(4, vec![Sub::Ligatures(vec![(3, vec![(13, vec![4])])])]) };
+    assert_eq!(attached(vec![join(1, &[2], 10), marks(0)], "acdb"), "10 13:1");
+    assert_eq!(attached(vec![join(1, &[2], 10), marks(4)], "acbd"), "10 13:1");
+    assert_eq!(attached(vec![join(1, &[2], 10), marks(0)], "abcd"), "10 13:2");
+}
+
+/// 1 → 多で増えた 2 つ目からの字形は、合字の 2 番目より後にまとめるとき、部分に数えない（値は `hb-shape` 15.2.0・Chrome 159 と同じ）。
+#[test]
+fn later_glyphs_of_a_sequence_are_not_parts() {
+    assert_eq!(attached(vec![split(1, &[5, 6]), join(5, &[6, 2], 10)], "acb"), "10 3:1");
+    let twice = || vec![split(2, &[5, 5]), join(1, &[5, 5], 10), join(10, &[7], 11)];
+    assert_eq!(attached(twice(), "abcg"), "11 3:2");
+    let thrice = || vec![split(1, &[5, 6, 5]), join(5, &[6, 5], 10), join(10, &[7], 11)];
+    assert_eq!(attached(thrice(), "acg"), "11 3:1");
+    assert_eq!(attached(thrice(), "agc"), "11 3:5");
+    let marked = vec![split(2, &[3, 5]), join(1, &[5], 10), join(10, &[7], 11)];
+    assert_eq!(attached(marked, "abdg"), "11 3:1 4:1");
+}
