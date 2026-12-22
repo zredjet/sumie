@@ -1,6 +1,6 @@
 //! `kerx`：位置の表（広い形）。対のカーニング（形 0・2・6）・状態機械のカーニング（形 1）・ほかの字形への結び（形 4）。
 //!
-//! harfrust 0.12.0 と HarfBuzz（Chrome）・CoreText が食い違う所は、後ろの 2 つに合わせる（ADR-232）：「終わりから」の旗・
+//! harfrust 0.12.0 と HarfBuzz（Chrome）・CoreText が食い違う所は、後ろの 2 つに合わせる（architecture.md §7.2 の K）：「終わりから」の旗・
 //! 形 1 の値の並びの終わり方と積み上げ、形 2 の値の位置（バイト）。
 
 use super::ankr::Anchors;

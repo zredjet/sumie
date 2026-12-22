@@ -1,6 +1,6 @@
 //! AAT の組版（ADR-29・ADR-36）：Apple の TrueType の表 `morx`（置き換え）・`kerx` と `ankr`・Apple の形の `kern`（位置）・`trak`
 //! （字の間）。OpenType の表を持たない macOS のシステムの書体は、これで組む。表の形は Apple の TrueType Reference Manual から書く。
-//! 仕様がはっきり言わない所は、harfrust・HarfBuzz（Chrome の組版）・CoreText に小さな書体を組ませた出力で決めた（ADR-232）。
+//! 仕様がはっきり言わない所は、harfrust・HarfBuzz（Chrome の組版）・CoreText に小さな書体を組ませた出力で決めた（architecture.md §7.2 の K）。
 //!
 //! 中のモジュール：[`lookup`]（字形から値の表）・[`state`]（状態機械）・[`feature`]（求める feature の組）・[`morx`]・[`kerx`]・
 //! [`kern`]・[`ankr`]・[`trak`]。
