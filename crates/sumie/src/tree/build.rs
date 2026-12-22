@@ -2680,7 +2680,7 @@ fn visit(
         return Ok(());
     }
     if out.lit.need > 0 {
-        lit::shape(d, keys, out, item, local, decl.as_ref(), obb32.or(line32), budget)?;
+        lit::shape(d, keys, out, local, decl.as_ref(), obb32.or(line32), budget)?;
     }
     let need = [out.bbox_need, out.sbox_need, out.vbox_need];
     let path = PathRef {
@@ -3576,6 +3576,12 @@ fn shape_geometry(
         t
     };
     let (bounds, only_moves) = node_bounds(path, item, &ctm, local, d.refs.weights.markers > 0, budget)?;
+    if lit.need > 0 {
+        let at = u32::try_from(open.len()).unwrap_or(u32::MAX);
+        // 太さが画面の単位の線は、写したパスの制御点の箱を広げる
+        let seen = if c.line.non_scaling != 0 { crate::geom::box32::hull(path, &ctm, budget)? } else { Rect::EMPTY };
+        lit::count(lit, at, item, local, &ctm, seen)?;
+    }
     Ok(Some((ctm, bounds, only_moves)))
 }
 
@@ -3832,6 +3838,12 @@ fn paid_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>)
 /// 1 つだけが効き、直線のあとに何か（末尾の移動も）があれば違う：Chrome の見える矩形の倍の見分け。ADR-209 (2)(b)。同じなめで
 /// 見るので、手間は増えない）。
 fn local_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>) -> Result<(Rect, bool), Error> {
+    bounds_by(path, Some(t), obb, budget)
+}
+
+/// [`local_bounds`] の中身。`t` が None なら、f32 で読んだパスの箱を Chrome の f32 の演算で求める（[`geom::box32`]。照明の中身の
+/// 箱。M4 の単位 E2d）：閉じる区間だけのパスには末尾の移動も入れる。
+fn bounds_by(path: PathRef<'_>, t: Option<&Transform>, obb: bool, budget: &Budget<'_>) -> Result<(Rect, bool), Error> {
     // 移動の点は、続く移動に置き換わるものを入れない（描く区間の始めの点は区間が入れる）。末尾の移動は、中身で決める文書の
     // 大きさでは描く区間があれば入れ（resvg と同じ。FR-OUT-01。単位 3 の 2 回目のレビュー）、objectBoundingBox（`obb`）
     // では描く区間がないか曲線（2 次・3 次・弧）があれば入れる（Chrome の外接矩形と同じ。ADR-126・ADR-127）
@@ -3848,7 +3860,7 @@ fn local_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>
                 if shape == 1 {
                     shape = 2;
                 }
-                pending = Some(t.apply(p));
+                pending = Some(t.map_or(p, |t| t.apply(p)));
                 continue;
             }
             PathSeg::Quad(..) | PathSeg::Cubic(..) | PathSeg::ArcTo(..) => {
@@ -3858,9 +3870,17 @@ fn local_bounds(path: PathRef<'_>, t: &Transform, obb: bool, budget: &Budget<'_>
             PathSeg::Line(..) => shape = if shape == 0 && pending.is_some() { 1 } else { 2 },
             PathSeg::Close(..) => shape = 2,
         }
-        drawn = true;
         pending = None;
-        geom::add_bounds(&mut r, &geom::transform_seg(&seg, t));
+        match t {
+            Some(t) => {
+                drawn = true;
+                geom::add_bounds(&mut r, &geom::transform_seg(&seg, t));
+            }
+            None => {
+                drawn = drawn || !matches!(seg, PathSeg::Close(..));
+                geom::box32::cover(&mut r, &seg);
+            }
+        }
     }
     let tail = if obb { !drawn || curved } else { drawn };
     if let (true, Some(p)) = (tail, pending) {

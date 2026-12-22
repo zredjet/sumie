@@ -964,6 +964,14 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
     let bodies = [
         ("短い数の多いパス", many(300, &|k| format!("<path d=\"M{k} 1{}\"/>", "h1v1".repeat(40)))),
         ("長い数の多いパス", many(60, &|k| format!("<path d=\"M{k} 1{}\"/>", format!("h.{digits}").repeat(40)))),
+        (
+            "太さが画面の単位の線",
+            format!(
+                "<style>path{{d:path(\"M1 1{}\");stroke:red;vector-effect:non-scaling-stroke}}</style>{}",
+                "h1v1".repeat(2_000),
+                "<path/>".repeat(60)
+            ),
+        ),
         ("とても長い数", format!("<path d=\"M.{} 1h3v3z\"/>", "3".repeat(300_000))),
         (
             "同じ宣言の多い図形",

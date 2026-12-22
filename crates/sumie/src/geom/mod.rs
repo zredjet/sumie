@@ -13,6 +13,7 @@
 
 #![allow(dead_code, reason = "試験と M3 の外接矩形（objectBoundingBox）から使う口がある")]
 
+pub(crate) mod box32;
 pub(crate) mod flatten;
 pub(crate) mod hairline;
 pub(crate) mod sbox;

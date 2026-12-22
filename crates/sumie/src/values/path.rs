@@ -364,7 +364,16 @@ pub(crate) fn path_data_as(
                 if !fin(&[p]) {
                     return Ok(Parsed::Error(at));
                 }
-                w.arc_to(a0, a1, a2, a3 != 0.0, a4 != 0.0, p)?
+                let (large, sweep) = (a3 != 0.0, a4 != 0.0);
+                if f32 {
+                    // 箱だけを持つ弧（[`crate::geom::box32`]）
+                    match crate::geom::box32::arc(cur, a0, a1, a2, large, sweep, p) {
+                        Some(a) => w.arc(a)?,
+                        None => w.line_to(p)?,
+                    }
+                } else {
+                    w.arc_to(a0, a1, a2, large, sweep, p)?
+                }
             }
             _ => {
                 w.close()?;

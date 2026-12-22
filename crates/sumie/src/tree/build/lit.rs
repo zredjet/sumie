@@ -11,7 +11,7 @@
 //!
 //! 画素への写しと丸めは計画の段（`filter::light`）がする。面積 0 の箱は足さない。
 
-use super::{DeclKey, Out, VALL_MARKER, find_key, local_bounds, read_geometry};
+use super::{DeclKey, Out, VALL_MARKER, bounds_by, find_key, read_geometry};
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
@@ -73,9 +73,12 @@ pub(super) struct Lit<'b> {
     decls: MVec<'b, DeclBox>,
     verbs: MVec<'b, u8>,
     coords: MVec<'b, f64>,
-    /// 最後に見た図形・画像の、描かれるときに P に足す矩形（[`drawn`]）と、線を含まない箱（[`boxed_transform`]）
+    /// 最後に見た図形・画像の、描かれるときに P に足す矩形（[`drawn`]）と、線を含まない箱（[`boxed_transform`]。図形で、箱が
+    /// なければ `shaped` が偽。`line`：移動と直線 1 つだけのパスか）
     last: Rect,
     fill: Box32,
+    shaped: bool,
+    line: bool,
 }
 
 impl<'b> Lit<'b> {
@@ -88,6 +91,8 @@ impl<'b> Lit<'b> {
             coords: MVec::new(budget),
             last: Rect::EMPTY,
             fill: EMPTY32,
+            shaped: false,
+            line: false,
         }
     }
 }
@@ -112,14 +117,18 @@ fn corners(b: &Box32) -> [f32; 4] {
     [x, y, plus(x, w), plus(y, h)]
 }
 
-/// 面積のある箱か。
+/// 箱の幅と高さのうち、Chrome が 0 とみなす最大（2⁻²⁰）。
+const TINY: f32 = 1.0 / 1_048_576.0;
+
+/// 面積のある箱か（Chrome と同じく、幅か高さが [`TINY`] 以下なら面積 0）。
 fn solid(b: &Box32) -> bool {
-    b[2] > 0.0 && b[3] > 0.0
+    b[2] > TINY && b[3] > TINY
 }
 
-/// 面積のある矩形か。
+/// 面積のある矩形か（[`solid`] と同じ境）。
 fn area(r: &Rect) -> bool {
-    r.x1 > r.x0 && r.y1 > r.y0
+    let [l, t, r, b] = [r.x0, r.y0, r.x1, r.y1].map(near);
+    solid(&[l, t, minus(r, l), minus(b, t)])
 }
 
 /// 箱の和（面積 0 の箱は足さない）。
@@ -184,24 +193,39 @@ fn round_out(b: &Box32) -> Rect {
     Rect { x0: f64::from(l.floor()), y0: f64::from(t.floor()), x1: f64::from(r.ceil()), y1: f64::from(bt.ceil()) }
 }
 
-/// 箱を変形で 1 段写す（角を f64 で写して f32 に丸め、その外接矩形の幅を f32 で取り直す）。
+/// 箱を変形で 1 段写す（[`map_flat`]。面積 0 の箱は空）。
 fn map32(b: &Box32, t: &Transform) -> Box32 {
-    if !solid(b) {
-        return EMPTY32;
-    }
+    if solid(b) { map_flat(b, t) } else { EMPTY32 }
+}
+
+/// 箱を変形で写す（角を f64 で写して f32 に丸め、その外接矩形の幅を f32 で取り直す）。
+fn map_flat(b: &Box32, t: &Transform) -> Box32 {
     let [x0, y0, x1, y1] = corners(b).map(f64::from);
     let v = Rect { x0, y0, x1, y1 }.transformed(t);
     let (l, u, r, d) = (near(v.x0), near(v.y0), near(v.x1), near(v.y1));
     [l, u, minus(r, l), minus(d, u)]
 }
 
-/// 線の分だけ広げる：太さの半分 × 倍（[`super::stroke_reach`]）を左上から引き、その 2 倍を幅に足す（f32）。
-fn stroke_out(b: Box32, c: &Computed, local: &[u8], line: bool) -> Box32 {
+/// 線の分だけ広げる：太さの半分 × 倍（[`super::stroke_reach`]）を左上から引き、その 2 倍を幅に足す（f32）。太さが画面の単位の線
+/// （non-scaling-stroke）は、根までの変形 `ctm` で写した図形の箱を広げて戻す（逆にできなければ広げない）。写した図形の箱は、rect・
+/// circle・ellipse では箱を写したもの、ほかは写したパスの制御点の箱 `seen`。
+fn stroke_out(b: Box32, c: &Computed, local: &[u8], line: bool, ctm: &Transform, seen: &Rect) -> Box32 {
     if c.stroke.kind == PAINT_NONE || c.stroke_width <= 0.0 {
         return b;
     }
     let half = f64::from(near(c.stroke_width)) / 2.0;
-    widened(b, near(half * f64::from(near(super::stroke_reach(c, local, line)))))
+    let d = near(half * f64::from(near(super::stroke_reach(c, local, line))));
+    if c.line.non_scaling == 0 {
+        return widened(b, d);
+    }
+    match ctm.invert() {
+        Some(back) => {
+            let boxy = matches!(local, b"rect" | b"circle" | b"ellipse");
+            let own = if boxy { None } else { path_box(seen) };
+            map_flat(&widened(own.unwrap_or_else(|| map_flat(&b, ctm)), d), &back)
+        }
+        None => b,
+    }
 }
 
 /// 四方へ `d` だけ広げた箱：左上から引き、2 倍を幅に足す（f32）。
@@ -344,12 +368,12 @@ fn viewport_place(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
 }
 
 /// 深さ `depth` の開いた要素の箱に足す（`e` は E、`p` は P）。
-fn add(out: &mut Out<'_>, depth: u32, e: Box32, p: Rect) -> Result<(), Error> {
-    if !out.lit.stack.last().is_some_and(|x| x.depth == depth) {
+fn add(lit: &mut Lit<'_>, depth: u32, e: Box32, p: Rect) -> Result<(), Error> {
+    if !lit.stack.last().is_some_and(|x| x.depth == depth) {
         // 表示の領域の切り取りの群など、[`open`] を通らずに開いたもの
-        out.lit.stack.push(LitBox { own: Transform::IDENTITY, p: Rect::EMPTY, e: EMPTY32, depth, exact: 0 })?;
+        lit.stack.push(LitBox { own: Transform::IDENTITY, p: Rect::EMPTY, e: EMPTY32, depth, exact: 0 })?;
     }
-    if let Some(x) = out.lit.stack.last_mut() {
+    if let Some(x) = lit.stack.last_mut() {
         x.e = union32(x.e, e);
         x.p = union64(x.p, p);
     }
@@ -361,15 +385,13 @@ fn depth(out: &Out<'_>) -> u32 {
     u32::try_from(out.open.len()).unwrap_or(u32::MAX)
 }
 
-/// 図形を E に足し、箱を [`Lit::last`]・[`Lit::fill`] に置く。`key` は宣言ごとに読む幾何（パスのデータ・points）、なければ
-/// `b` が箱（rect・circle・ellipse・line）。
+/// 図形の線を含まない箱を [`Lit::fill`] に置く。`key` は宣言ごとに読む幾何（パスのデータ・points）、なければ `b` が箱（rect・
+/// circle・ellipse・line）。
 #[inline(never)]
-#[allow(clippy::too_many_arguments, reason = "置き場と図形の値を分けて渡す")]
 pub(super) fn shape(
     d: &Document<'_>,
     keys: &[DeclKey],
     out: &mut Out<'_>,
-    item: &WalkItem,
     local: &[u8],
     key: Option<&DeclKey>,
     b: Option<Box32>,
@@ -377,14 +399,30 @@ pub(super) fn shape(
 ) -> Result<(), Error> {
     let (b, line) = match key {
         Some(k) => decl_box(d, keys, k, out, budget)?,
-        None => (b, local == b"line"),
+        // 幅か高さが 0（とみなす大きさ）の rect・circle・ellipse は、線があっても数えない
+        None => (b.filter(|b| local == b"line" || solid(b)), local == b"line"),
     };
-    (out.lit.last, out.lit.fill) = (Rect::EMPTY, EMPTY32);
-    let Some(fill) = b else { return Ok(()) };
-    let b = stroke_out(fill, &item.computed, local, line);
-    let at = depth(out);
-    (out.lit.last, out.lit.fill) = (round_out(&b), fill);
-    add(out, at, b, Rect::EMPTY)
+    let lit = &mut out.lit;
+    (lit.last, lit.fill, lit.shaped, lit.line) = (Rect::EMPTY, b.unwrap_or(EMPTY32), b.is_some(), line);
+    Ok(())
+}
+
+/// 最後に見た図形（[`shape`]）を、線の分だけ広げて E に足す（`at`：今の開いた要素の深さ、`ctm`：根までの変形、`seen`：写したパスの制御点の箱）。
+#[inline(never)]
+pub(super) fn count(
+    lit: &mut Lit<'_>,
+    at: u32,
+    item: &WalkItem,
+    local: &[u8],
+    ctm: &Transform,
+    seen: Rect,
+) -> Result<(), Error> {
+    if !lit.shaped {
+        return Ok(());
+    }
+    let b = stroke_out(lit.fill, &item.computed, local, lit.line, ctm, &seen);
+    lit.last = round_out(&b);
+    add(lit, at, b, Rect::EMPTY)
 }
 
 /// 画像の表示の領域（左・上・幅・高さ）を E に足す（[`shape`] と同じ）。
@@ -392,7 +430,7 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
     let b = view.map(near);
     let at = depth(out);
     (out.lit.last, out.lit.fill) = (round_out(&b), b);
-    add(out, at, b, Rect::EMPTY)
+    add(&mut out.lit, at, b, Rect::EMPTY)
 }
 
 /// 線の端の点の箱（line の要素）。
@@ -405,8 +443,8 @@ pub(super) fn line_box(p1: crate::geom::Point, p2: crate::geom::Point) -> Option
 
 /// 最後に見た図形・画像が描かれる：その箱を P に足す。
 pub(super) fn drawn(out: &mut Out<'_>) -> Result<(), Error> {
-    let at = depth(out);
-    add(out, at, EMPTY32, out.lit.last)
+    let (at, p) = (depth(out), out.lit.last);
+    add(&mut out.lit, at, EMPTY32, p)
 }
 
 /// 宣言 `key` のパスを Chrome の f32 の積み方で読んだ箱と、移動と直線 1 つだけのパスか（2 度目からは覚えを返す）。
@@ -431,7 +469,7 @@ fn decl_box(
     lit.coords.clear();
     read_geometry(d, key, &mut lit.verbs, &mut lit.coords, &mut out.scratch, &mut out.points, true, budget)?;
     let path = PathRef { verbs: lit.verbs.as_slice(), coords: lit.coords.as_slice() };
-    let (r, line) = local_bounds(path, &Transform::IDENTITY, true, budget)?;
+    let (r, line) = bounds_by(path, None, true, budget)?;
     let b = path_box(&r);
     if let Some(x) = lit.decls.get_mut(i) {
         let state = if b.is_some() { BOXED } else { NO_BOX };
@@ -458,7 +496,7 @@ impl LitBox {
 pub(super) fn close_into_parent(out: &mut Out<'_>, b: &LitBox, from: &Transform, to: &Transform) -> Result<(), Error> {
     let at = depth(out);
     if from == to {
-        return add(out, at, b.e, b.p);
+        return add(&mut out.lit, at, b.e, b.p);
     }
     // 親の変形が逆にできなければ、描くものがない
     let Some(rel) = to.invert().map(|inv| inv.then(from)) else { return Ok(()) };
@@ -470,7 +508,7 @@ pub(super) fn close_into_parent(out: &mut Out<'_>, b: &LitBox, from: &Transform,
         }
         return Ok(());
     }
-    add(out, at, map32(&b.e, &own), p)
+    add(&mut out.lit, at, map32(&b.e, &own), p)
 }
 
 /// [`LitBox`]・[`DeclBox`] の大きさ（木を作る段の重みと照らす試験のため）。

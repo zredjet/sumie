@@ -986,6 +986,8 @@ pub(crate) fn node_weights<'b>(
                 })
                 // 移動だけのパスの marker の節の箱（移動の点。marker の要素のある文書だけ。C5 の 1 回目のレビュー）
                 .saturating_add(if g.markers > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
+                // 太さが画面の単位の線の、写したパスの制御点の箱（照明のある文書だけ。M4 の単位 E2d）
+                .saturating_add(if g.lights > 0 { segs.saturating_mul(cost::BOUNDS_SEGMENT) } else { 0 })
                 // 線の箱（CSS の基本の形の clip-path のある文書だけ。曲線・弧は軸に沿う所と内側の尖りも求める。ADR-134）
                 .saturating_add(if g.any_shape_clip {
                     segs.saturating_mul(cost::BOUNDS_SEGMENT).saturating_add(curve_work)
