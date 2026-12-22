@@ -288,8 +288,9 @@ impl Chars {
         let form = self.main.as_ref().map(|m| self.subs[m.0].form);
         other.is_none() && matches!(form, Some(0 | 6 | 13))
             || self.subs.iter().any(|s| {
-                let codes = [Some(c), Some(0xf000 + c).filter(|_| c < 0x100 && (s.platform, s.encoding) == (3, 0))];
-                codes.into_iter().flatten().flat_map(|c| s.answers(c)).any(|g| self.real(g) == other)
+                let symbol = c < 0x100 && (s.platform, s.encoding) == (3, 0);
+                let shifted = if symbol { s.answers(0xf000 + c) } else { Vec::new() };
+                s.answers(c).into_iter().chain(shifted).any(|g| self.real(g) == other)
             })
     }
 }
@@ -306,8 +307,11 @@ fn pictures(font: &FontRef<'_>, glyphs: u16) -> Vec<bool> {
     out
 }
 
-/// 可変の軸（名前と、最小・既定・最大）と、名前つきの実体の数。
-fn read_axes(font: &FontRef<'_>) -> (Vec<([u8; 4], [i32; 3])>, usize) {
+/// 可変の軸の名前と、最小・既定・最大（16.16）。
+type Axis = ([u8; 4], [i32; 3]);
+
+/// 可変の軸と、名前つきの実体の数。
+fn read_axes(font: &FontRef<'_>) -> (Vec<Axis>, usize) {
     // 軸が 0 か 64 を超えるか、軸の並びが切れていれば、可変でない書体とみなす
     let none = (Vec::new(), 0);
     let Ok(fvar) = font.fvar() else { return none };
