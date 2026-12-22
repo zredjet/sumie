@@ -2,11 +2,14 @@
 //! まとまり・送り・ずれを全部比べる。軸と大きさ（`trak`）は [`Input`] に口があるだけで、`run` の入力はまだ渡さない（可変と `trak` を
 //! 作る単位が足す）。
 //!
-//! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb] [--jobs N] [--out <file>]`
+//! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
+//! [--jobs N] [--out <file>]`
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。
-//! - 相手は、いまは手元の `hb-shape`（`--against hb`）だけ：この道具の組み立て方（書体の番号・文字の種類・言語・feature・まとまりの
-//!   数え方）が合っているかの確かめ。sumie の組版は、単位 O・K・H が [`Engine`] に足す。
+//! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
+//!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
+//! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
+//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。
@@ -15,12 +18,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use harfrust::{Feature, FontRef, Language, ShapeOptions, ShaperData, ShaperInstance, Tag, UnicodeBuffer, Variation};
 use skrifa::MetadataProvider as _;
 use skrifa::string::StringId;
+use sumie::fuzzing::{ShapeInput, ShapeMethod, font_face_info, shape_run};
+use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::jsonl::Line;
 
@@ -54,27 +59,32 @@ pub struct Input {
 pub struct Face<'a> {
     pub file: &'a Path,
     pub index: u32,
-    pub bytes: &'a [u8],
+    pub bytes: &'a Arc<Vec<u8>>,
 }
 
 /// 組版の相手。
 pub trait Engine: Sync {
-    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Vec<Vec<Shaped>>, String>;
+    /// 入力ごとの字形の並び。この相手が扱わない書体なら `None`（理由は相手ごと）。
+    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String>;
 }
 
-fn tag(s: &str) -> Tag {
+fn tag_bytes(s: &str) -> [u8; 4] {
     let mut t = [b' '; 4];
     for (d, b) in t.iter_mut().zip(s.bytes()) {
         *d = b;
     }
-    Tag::new(&t)
+    t
+}
+
+fn tag(s: &str) -> Tag {
+    Tag::new(&tag_bytes(s))
 }
 
 /// harfrust（正）。
 pub struct Harfrust;
 
 impl Engine for Harfrust {
-    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Vec<Vec<Shaped>>, String> {
+    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String> {
         let font = FontRef::from_index(face.bytes, face.index).map_err(|e| format!("書体を読めない：{e}"))?;
         let data = ShaperData::new(&font);
         let one = |input: &Input| {
@@ -102,7 +112,7 @@ impl Engine for Harfrust {
                 })
                 .collect()
         };
-        Ok(inputs.iter().map(one).collect())
+        Ok(Some(inputs.iter().map(one).collect()))
     }
 }
 
@@ -110,7 +120,7 @@ impl Engine for Harfrust {
 pub struct HbShape;
 
 impl Engine for HbShape {
-    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Vec<Vec<Shaped>>, String> {
+    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String> {
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, p) in inputs.iter().enumerate() {
             groups
@@ -173,8 +183,78 @@ impl Engine for HbShape {
                     .collect();
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
+}
+
+/// sumie の組版（`fuzzing::shape_run`）。方式を選べる。登録で飛ばす書体は扱わない。
+pub struct Sumie {
+    pub method: ShapeMethod,
+}
+
+impl Engine for Sumie {
+    fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String> {
+        let source = FontSource { key: FontKey([0; 32]), data: Arc::clone(face.bytes) as _ };
+        let set = FontSet::new(&[source], &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("集まり：{e:?}"))?;
+        let Some(no) = (0..set.faces().len()).find(|&k| font_face_info(&set, k).is_some_and(|i| i.index == face.index))
+        else {
+            return Ok(None);
+        };
+        let one = |input: &Input| {
+            let features: Vec<([u8; 4], u32)> = input.features.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
+            let variations: Vec<([u8; 4], f32)> = input.variations.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
+            let input = ShapeInput {
+                text: &input.text,
+                lang: &input.lang,
+                features: &features,
+                variations: &variations,
+                point_size: input.point_size,
+                method: self.method,
+            };
+            let mut out = Vec::new();
+            let shaped = shape_run(&set, no, &input, &mut |g| {
+                out.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset });
+            });
+            match shaped {
+                Ok(true) => Ok(out),
+                Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めない", self.method)),
+                Err(e) => Err(format!("sumie の組版：{e:?}")),
+            }
+        };
+        inputs.iter().map(one).collect::<Result<_, _>>().map(Some)
+    }
+}
+
+/// `method` で使わない組版の表を隠した書体（隠す表がなければそのまま）。表の一覧の名前の終わりの 1 文字を次の文字に変えるだけ：一覧の
+/// 名前の順が崩れない（隣の名前が、ちょうど次の名前のときだけ同じ名前が並ぶが、そんな表はない）。`kern` は形で見分ける。
+fn hide_tables(file: &Arc<Vec<u8>>, index: u32, method: ShapeMethod) -> Arc<Vec<u8>> {
+    let number = |at: usize, n: usize| {
+        file.get(at..at + n).map_or(0, |b| b.iter().fold(0usize, |v, &b| v << 8 | usize::from(b)))
+    };
+    let head = if file.starts_with(b"ttcf") { number(12 + 4 * index as usize, 4) } else { 0 };
+    let mut rows = Vec::new();
+    for row in (0..number(head + 4, 2)).map(|k| head + 12 + 16 * k) {
+        // Apple の `kern` の版は 32 ビットの 1.0、OpenType の `kern` は 16 ビットの 0
+        let apple = number(number(row + 8, 4), 2) != 0;
+        let hide = match (method, file.get(row..row + 4).unwrap_or(&[])) {
+            (ShapeMethod::OpenType, b"morx" | b"mort" | b"kerx" | b"trak") => true,
+            (ShapeMethod::OpenType, b"kern") => apple,
+            (ShapeMethod::Aat, b"GSUB" | b"GPOS") => true,
+            (ShapeMethod::Aat, b"kern") => !apple,
+            _ => false,
+        };
+        if hide {
+            rows.push(row);
+        }
+    }
+    if rows.is_empty() {
+        return Arc::clone(file);
+    }
+    let mut copy = Vec::clone(file);
+    for row in rows {
+        copy[row + 3] += 1;
+    }
+    Arc::new(copy)
 }
 
 /// 違いの種類（初めに違ったものだけ。字形が違えば、あとは比べても意味がない）。
@@ -229,16 +309,48 @@ const RANGES: &[(u32, u32)] = &[
     (0xac00, 0xd7a3),
 ];
 
+/// 正規化も並べ替えもかからない字の範囲（方式を決めて照らすとき。合成済みの字は入れ、結合の記号・見えない字・右から左の字・組み方の
+/// 特別な文字の種類は入れない）。文字の種類ごとに分ける。
+const PLAIN: &[(u32, u32)] = &[
+    (0x21, 0x7e),
+    (0xae, 0x24f),
+    (0x250, 0x2af),
+    (0x388, 0x3ff),
+    (0x400, 0x482),
+    (0x48a, 0x52f),
+    (0x531, 0x556),
+    (0x561, 0x587),
+    (0x10d0, 0x10fa),
+    (0x13a0, 0x13f5),
+    (0x1e00, 0x1eff),
+    (0x1f00, 0x1ffe),
+    (0x2010, 0x2027),
+    (0x2030, 0x205e),
+    (0x2070, 0x209c),
+    (0x20a0, 0x20c0),
+    (0x2100, 0x218b),
+    (0x2190, 0x23ff),
+    (0x2460, 0x27bf),
+    (0x3041, 0x3096),
+    (0x309b, 0x30ff),
+    (0x4e00, 0x9fff),
+    (0xac00, 0xd7a3),
+];
+
+fn is_plain(c: char) -> bool {
+    c == ' ' || (0x3001..=0x3029).contains(&(c as u32)) || PLAIN.iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
+}
+
 /// 書体 1 つの入力：文と乱数の並びのそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64) -> Vec<Input> {
+fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool) -> Vec<Input> {
     let map = font.charmap();
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
-        .filter(|(_, t)| t.chars().all(|c| map.map(c).is_some()))
+        .filter(|(_, t)| t.chars().all(|c| map.map(c).is_some() && (!plain || is_plain(c))))
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
-    for (lo, hi) in RANGES {
+    for (lo, hi) in if plain { PLAIN } else { RANGES } {
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
@@ -283,20 +395,34 @@ struct Job {
 /// 1 書体の結果：名前・入力の数（`--filter` で外した書体は None）・違い（種類と行）。
 type Done = Result<(String, Option<usize>, Vec<(&'static str, String)>), String>;
 
-fn one(job: &Job, filter: Option<&str>, random: usize, seed: u64, other: &dyn Engine) -> Done {
+/// 照らしの組み立て。
+struct Plan<'a> {
+    filter: Option<&'a str>,
+    random: usize,
+    seed: u64,
+    method: ShapeMethod,
+    other: Box<dyn Engine>,
+}
+
+fn one(job: &Job, plan: &Plan<'_>) -> Done {
     let at = format!("{}#{}", job.file.display(), job.index);
-    let bytes = std::fs::read(&job.file).map_err(|e| format!("{at}：{e}"))?;
+    let bytes = Arc::new(std::fs::read(&job.file).map_err(|e| format!("{at}：{e}"))?);
+    let bytes = hide_tables(&bytes, job.index, plan.method);
     let font = FontRef::from_index(&bytes, job.index).map_err(|e| format!("{at}：{e}"))?;
     let name = font
         .localized_strings(StringId::POSTSCRIPT_NAME)
         .english_or_first()
         .map_or_else(|| at.clone(), |s| s.chars().collect::<String>());
-    if filter.is_some_and(|f| !name.contains(f)) {
+    if plan.filter.is_some_and(|f| !name.contains(f)) {
         return Ok((name, None, Vec::new()));
     }
     let face = Face { file: &job.file, index: job.index, bytes: &bytes };
-    let inputs = inputs_for(&font, random, seed);
-    let (a, b) = (Harfrust.shape(&face, &inputs)?, other.shape(&face, &inputs).map_err(|e| format!("{at}：{e}"))?);
+    let inputs = inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto);
+    let shaped = |e: &dyn Engine| e.shape(&face, &inputs).map_err(|e| format!("{at}：{e}"));
+    let (Some(a), Some(b)) = (shaped(&Harfrust)?, shaped(plan.other.as_ref())?) else {
+        println!("{name}（{at}）：相手が扱わない書体");
+        return Ok((name, None, Vec::new()));
+    };
     let mut bad = Vec::new();
     for ((input, a), b) in inputs.iter().zip(&a).zip(&b) {
         if let Some(kind) = difference(a, b) {
@@ -319,7 +445,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
-        &["--fonts", "--filter", "--random", "--seed", "--against", "--out", "--jobs"],
+        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs"],
         &[],
         0,
     )?;
@@ -328,12 +454,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
         d if Path::new(d).is_dir() => vec![PathBuf::from(d)],
         d => return Err(format!("--fonts は system かフォルダ（{d} がない）")),
     };
-    let other: Box<dyn Engine> = match arg(args, "--against").unwrap_or("hb") {
-        "hb" => Box::new(HbShape),
-        o => return Err(format!("--against は hb（{o} は知らない）")),
+    let method = match arg(args, "--method").unwrap_or("auto") {
+        "auto" => ShapeMethod::Auto,
+        "ot" => ShapeMethod::OpenType,
+        "aat" => ShapeMethod::Aat,
+        o => return Err(format!("--method は auto・ot・aat（{o} は知らない）")),
     };
-    let random = num_arg::<usize>(args, "--random", 4)?;
-    let seed = num_arg::<u64>(args, "--seed", 5)?;
+    let other: Box<dyn Engine> = match arg(args, "--against").unwrap_or("hb") {
+        "hb" if method == ShapeMethod::Auto => Box::new(HbShape),
+        "hb" => return Err("--method は --against sumie と合わせて使う".into()),
+        "sumie" => Box::new(Sumie { method }),
+        o => return Err(format!("--against は hb・sumie（{o} は知らない）")),
+    };
+    let plan = Plan {
+        filter: arg(args, "--filter"),
+        random: num_arg::<usize>(args, "--random", 4)?,
+        seed: num_arg::<u64>(args, "--seed", 5)?,
+        method,
+        other,
+    };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
         let bytes = std::fs::read(&file).map_err(|e| format!("{}：{e}", file.display()))?;
@@ -347,7 +486,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 while let Some((k, job)) =
                     Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, jobs.get(k)?)))
                 {
-                    let r = one(job, arg(args, "--filter"), random, seed, other.as_ref());
+                    let r = one(job, &plan);
                     results.lock().unwrap_or_else(|e| e.into_inner()).push((k, r));
                 }
             });
@@ -407,6 +546,50 @@ mod tests {
         assert_eq!(difference(&[g], &[Shaped { advance: [10, 1], ..g }]), Some("送り"));
         assert_eq!(difference(&[g], &[Shaped { offset: [0, -1], ..g }]), Some("ずれ"));
         assert_eq!(describe(&[g, Shaped { offset: [2, -1], ..g }]), "1=0+10|1=0+10@2,-1|");
+    }
+
+    /// 使わない方の表だけが見えなくなり、残りの表は harfrust が引ける。
+    #[test]
+    fn hides_the_tables_of_the_other_method() {
+        use harfrust::FontRef;
+        use sumie_testkit::font_gen::{FontBuilder, collection};
+        let kern = |apple: bool| if apple { vec![0, 1, 0, 0, 0, 0, 0, 0] } else { vec![0, 0, 0, 0] };
+        let font = |apple| {
+            [b"GDEF", b"GPOS", b"GSUB", b"kerx", b"morx", b"trak"]
+                .iter()
+                .fold(FontBuilder::new(1000, &[(500, 0)]), |f, t| f.table(t, vec![0; 8]))
+                .table(b"kern", kern(apple))
+        };
+        let file = Arc::new(collection(&[font(false), font(true)]));
+        let seen = |f: &[u8], i: u32| {
+            let f = FontRef::from_index(f, i).unwrap();
+            let has = |t: &&[u8; 4]| f.table_data(Tag::new(t)).is_some();
+            [b"GDEF", b"GPOS", b"GSUB", b"kern", b"kerx", b"morx", b"trak", b"hmtx", b"maxp"]
+                .iter()
+                .filter(|t| has(t))
+                .map(|t| String::from_utf8_lossy(*t).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let all = "GDEF GPOS GSUB kern kerx morx trak hmtx maxp";
+        assert_eq!(seen(&hide_tables(&file, 0, ShapeMethod::Auto), 0), all);
+        let ot = hide_tables(&file, 0, ShapeMethod::OpenType);
+        assert_eq!((seen(&ot, 0).as_str(), seen(&ot, 1).as_str()), ("GDEF GPOS GSUB kern hmtx maxp", all));
+        assert_eq!(seen(&hide_tables(&file, 1, ShapeMethod::OpenType), 1), "GDEF GPOS GSUB hmtx maxp");
+        assert_eq!(seen(&hide_tables(&file, 0, ShapeMethod::Aat), 0), "GDEF kerx morx trak hmtx maxp");
+        assert_eq!(seen(&hide_tables(&file, 1, ShapeMethod::Aat), 1), "GDEF kern kerx morx trak hmtx maxp");
+    }
+
+    /// 方式を決めた照らしの入力には、正規化・並べ替えのかかる字がない。
+    #[test]
+    fn plain_text_has_no_marks() {
+        for c in [
+            '\u{301}', '\u{ad}', '\u{34f}', '\u{483}', '\u{5d0}', '\u{627}', '\u{915}', '\u{e33}', '\u{200d}',
+            '\u{2028}',
+        ] {
+            assert!(!is_plain(c), "{c:?}");
+        }
+        assert!("Größe Ὅμηρος Съешь 漢字かなカナ「直」、。한글".chars().all(is_plain));
     }
 
     #[test]

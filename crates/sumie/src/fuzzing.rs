@@ -2469,15 +2469,22 @@ pub struct ShapedGlyph {
     pub offset: [i32; 2],
 }
 
-/// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。組める
-/// ものがまだなければ `false`：中身は単位 O・K・H が足す。今はいつも `false`。
+/// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。その方式が
+/// まだ組めなければ `false`（中身は、方式ごとに単位 O・K・H が足す）。
 pub fn shape_run(
     _fonts: &crate::FontSet,
     _face: usize,
-    _input: &ShapeInput<'_>,
+    input: &ShapeInput<'_>,
     _out: &mut dyn FnMut(ShapedGlyph),
 ) -> Result<bool, Error> {
-    Ok(false)
+    match input.method {
+        // O
+        ShapeMethod::OpenType => Ok(false),
+        // K
+        ShapeMethod::Aat => Ok(false),
+        // H
+        ShapeMethod::Auto => Ok(false),
+    }
 }
 
 // ---- M5 の単位ごとの口（使う単位が、自分の見出しの下に足す）----

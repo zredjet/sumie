@@ -1152,7 +1152,7 @@ regenerate_renders`）が受け持つ。
 | `check-outlines` | 字形の輪郭の照らし：書体の全字形を sumie と skrifa で読み、書体の単位で比べる（可変の書体は既定の位置。skrifa は出力だけを使う）。輪郭の数と順・始めの点・向き・座標が同じことを見て、理由の分かっている違いは数えるだけにする：複合の字形のずれ（左の余白の扱いの差（ADR-229 (3)）から輪郭ごとに計算した量のとおりのものだけ）・CFF の座標の小数（skrifa は小さい方の整数に切り捨てる。こちらも切り捨てれば同じものだけ）。CFF は、全字形を testkit の別に書いた読みともビットで比べる。ほかの違い・壊れた字形・字形ごとの上限に当たる字形・輪郭の表があるのに読めない書体があれば誤りで終わる。`--list` で道の一覧（1 行に 1 つ）を渡せる |
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
-| `shape-diff` | 組版の照らし：harfrust と、ほかの組版（今は `hb-shape`。O・K・H のあとは sumie の `shape_run`）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
+| `shape-diff` | 組版の照らし：harfrust と、ほかの組版（手元の `hb-shape` か、sumie の `shape_run`。方式を OpenType か AAT に決めて照らせる）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 
