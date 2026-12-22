@@ -23,19 +23,23 @@ use crate::text::steps::Steps;
 /// 条件 1 つを見る。超えた書体は、lookup を 1 つも当てない。
 pub(crate) const MAX_PLAN_STEPS: u64 = 1 << 14;
 
-/// 当てたい feature 1 つ。
+/// feature の値の、見る桁（HarfBuzz と同じく下の 8 桁。256 は切ったのと同じ）。
+const VALUE_BITS: u32 = 0xff;
+
+/// 当てたい feature 1 つ。同じ名前を 2 度求めると、後のものが段と `keep_*` も合わせて勝つ：利用者の求めを後ろに足すときは、値のほかを
+/// 元のものから写す。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FontFeature {
     pub(crate) tag: Tag,
-    /// 区切りの全体での値（0 は当てない。型 3 の lookup では、何番目の字形を選ぶか）
+    /// 区切りの全体での値（0 は当てない。型 3 の lookup では、何番目の字形を選ぶか。下の 8 桁だけを見る）
     pub(crate) value: u32,
     /// GSUB の段。小さい段の lookup をすべて当ててから、次の段に進む（GPOS は 1 段だけ）
     pub(crate) stage: u32,
     /// 字の範囲で、0 でない別の値にすることがあるか（あれば、値が 0 でも lookup を集める）
     pub(crate) ranged: bool,
-    /// つなぐ印（ZWJ）・つながない印（ZWNJ）を、照合で飛ばさないか（`mark`・`mkmk`・`curs` など。いくつもの feature が指す
-    /// lookup では、1 つでも飛ばさなければ飛ばさない）
+    /// つなぐ印（ZWJ）・つながない印（ZWNJ）を、照合で飛ばさないか（`mark`・`mkmk` など。`curs` は飛ばす。いくつもの
+    /// feature が指す lookup では、1 つでも飛ばさなければ飛ばさない）
     pub(crate) keep_zwj: bool,
     pub(crate) keep_zwnj: bool,
 }
@@ -322,14 +326,14 @@ fn value_at(f: &FontFeature, ranges: &[FeatureRange], source: u32) -> u32 {
     }
     let after = lower_bound(ranges, |r| (r.tag, r.start) <= (f.tag, source));
     let own = after.checked_sub(1).and_then(|k| ranges.get(k));
-    own.filter(|r| r.tag == f.tag && source < r.end).map_or(f.value, |r| r.value)
+    own.filter(|r| r.tag == f.tag && source < r.end).map_or(f.value, |r| r.value & VALUE_BITS)
 }
 
 /// 求めた feature を、名前の順に 1 つずつにする。
 fn wanted<'b>(budget: &'b Budget<'b>, features: &[FontFeature]) -> Result<MVec<'b, Wanted>, Error> {
     let mut all = MVec::with_capacity(budget, features.len())?;
-    for &feature in features {
-        all.push(Wanted { feature, found: [false; 2] })?;
+    for f in features {
+        all.push(Wanted { feature: FontFeature { value: f.value & VALUE_BITS, ..*f }, found: [false; 2] })?;
     }
     stable_sort(budget, all.as_mut_slice(), |a, b| a.feature.tag < b.feature.tag)?;
     let mut out: MVec<'b, Wanted> = MVec::with_capacity(budget, all.len())?;

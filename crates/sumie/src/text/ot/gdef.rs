@@ -7,8 +7,8 @@ use super::table::{IGNORE_MARKS, LookupProps, cover_index, glyph_class, sub, sub
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
-use crate::font::bytes::{Records, offset32_at, tail, u16_at, u32_at};
-use crate::font::varstore::VarStore;
+use crate::font::bytes::{Records, offset32_at, tail, u16_at};
+use crate::font::varstore::{MAX_REGIONS, VarStore};
 use crate::font::{Coord, GlyphId};
 use crate::mem::MVec;
 use crate::text::buffer::Glyph;
@@ -38,9 +38,11 @@ impl<'a> Gdef<'a> {
         }
         let minor = u16_at(d, 2).unwrap_or(0);
         let store = sub32(d, 14).filter(|_| minor >= 3).and_then(|s| Some((VarStore::read(s)?, s)));
+        let classes = sub(d, 4);
         Gdef {
-            classes: sub(d, 4),
-            mark_classes: sub(d, 10),
+            classes,
+            // 字形の分類がなければ、記号の分類も使わない（HarfBuzz と同じ）
+            mark_classes: classes.and_then(|_| sub(d, 10)),
             mark_sets: sub(d, 12).filter(|s| minor >= 2 && u16_at(s, 0) == Some(1)),
             store,
         }
@@ -61,13 +63,13 @@ impl<'a> Gdef<'a> {
         }
     }
 
-    /// 結合の記号の組 `set` に入る字形か。
-    fn in_mark_set(&self, set: u16, id: GlyphId) -> bool {
-        let find = |d: &'a [u8]| {
-            let sets = Records::new(d, 4, usize::from(u16_at(d, 2)?), 4);
-            cover_index(tail(d, offset32_at(sets.get(usize::from(set))?, 0)?)?, id)
-        };
-        self.mark_sets.and_then(find).is_some()
+    /// 結合の記号の組 `set` に入る字形か（組が GDEF になければ `None`。中身のない組には、どれも入らない）。
+    fn in_mark_set(&self, set: u16, id: GlyphId) -> Option<bool> {
+        let d = self.mark_sets?;
+        let count = u16_at(d, 2).filter(|&n| set < n)?;
+        let sets = Records::new(d, 4, usize::from(count), 4);
+        let cover = sets.get(usize::from(set)).and_then(|r| tail(d, offset32_at(r, 0)?));
+        Some(cover.and_then(|c| cover_index(c, id)).is_some())
     }
 
     /// 旗 `props` の lookup が飛ばす字形か。飛ばす字形の種類は旗の桁（2・4・8）が分類の順に並ぶ。
@@ -79,8 +81,9 @@ impl<'a> Gdef<'a> {
         if g.flags & MARK == 0 {
             return false;
         }
-        if let Some(set) = props.filter {
-            return !self.in_mark_set(set, g.id);
+        // GDEF にない組を指す旗は、ないものとみる（HarfBuzz・Chrome と同じ。harfrust は記号を全部飛ばす）
+        if let Some(inside) = props.filter.and_then(|set| self.in_mark_set(set, g.id)) {
+            return !inside;
         }
         // 上の 8 桁は、残す記号の分類（0 なら分類で飛ばさない）
         let wanted = props.flag >> 8;
@@ -104,11 +107,18 @@ impl<'a> Gdef<'a> {
     ) -> Result<(i64, u64), Error> {
         let Some((store, d)) = self.store else { return Ok((0, 0)) };
         budget.spend(cost::OP_STEP)?;
-        let item = u32_at(d, usize::from(outer).saturating_mul(4).saturating_add(8))
-            .and_then(|at| tail(d, usize::try_from(at).ok()?));
-        let columns = item.and_then(|i| u16_at(i, 4)).unwrap_or(0);
-        Ok((store.delta(budget, outer, inner, scalars)?, u64::from(columns)))
+        let columns = delta_columns(d, outer, inner);
+        Ok((store.delta(budget, outer, inner, scalars)?, columns))
     }
+}
+
+/// 差分の置き場 `d` で、番号の指す行を読むときに掛ける列の数。[`VarStore::delta`] が行を読まずに 0 を返す番号（表の外・位置が 0・
+/// 壊れた表）では 0。
+fn delta_columns(d: &[u8], outer: u16, inner: u16) -> u64 {
+    let items = Records::new(d, 8, u16_at(d, 6).map_or(0, usize::from), 4);
+    let Some(item) = items.get(usize::from(outer)).and_then(|r| tail(d, offset32_at(r, 0)?)) else { return 0 };
+    let (Some(rows), Some(words), Some(n)) = (u16_at(item, 0), u16_at(item, 2), u16_at(item, 4)) else { return 0 };
+    if words & 0x7fff > n || usize::from(n) > MAX_REGIONS || inner >= rows { 0 } else { u64::from(n) }
 }
 
 /// 置き換えた字形の旗：GDEF に分類があればその字形の分類、なければ `guess`（0 なら、もとの旗のまま）。

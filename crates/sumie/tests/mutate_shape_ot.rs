@@ -138,6 +138,7 @@ fn on_bomb(fonts: &FontSet, text: &str, cancel: &dyn Cancel) -> OtOutcome {
         ranges: &[],
         coords: &[0, -1],
         join_marks: true,
+        hide: false,
     };
     ot_shape(fonts, 0, &input, cancel, &mut |_| ())
 }

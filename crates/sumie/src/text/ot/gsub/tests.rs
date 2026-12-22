@@ -79,12 +79,12 @@ fn lookup_flags_choose_what_to_skip() {
     assert_eq!(skips(4, None), "d");
     assert_eq!(skips(8, None), "ef");
     assert_eq!(skips(0xe, None), "cdef");
-    // 残す記号の分類・組。それ以外の記号を飛ばす。ない組なら、記号を全部飛ばす
+    // 残す記号の分類・組。それ以外の記号を飛ばす。ない組なら、組の旗はないものとみる
     assert_eq!(skips(0x100, None), "f");
     assert_eq!(skips(0x200, None), "e");
     assert_eq!(skips(0, Some(0)), "f");
     assert_eq!(skips(0, Some(1)), "e");
-    assert_eq!(skips(0, Some(9)), "ef");
+    assert_eq!([skips(0, Some(9)), skips(0x100, Some(9))], ["", "f"]);
     assert_eq!(skips(0x100, Some(1)), "e");
 }
 

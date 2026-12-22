@@ -1,12 +1,13 @@
-//! `ot-diff`：乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を、harfrust と sumie（`fuzzing::ot_shape`）で組んで、字形の番号・
-//! まとまり・送り・ずれを全部比べる（M5 の単位 O）。実際の書体に出ない組み合わせ（入れ子の文脈・合字の部分と記号・筆記体の
-//! つなぎの付け替え・見えない字）の決めを、harfrust を動かした結果だけから確かめる。
+//! `ot-diff`：乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を、手元の本家の HarfBuzz（`hb-shape`）か harfrust と、sumie
+//! （`fuzzing::ot_shape`）で組んで、字形の番号・まとまり・送り・ずれを全部比べる（M5 の単位 O）。実際の書体に出ない組み合わせ（入れ子の
+//! 文脈・合字の部分と記号・筆記体のつなぎの付け替え・見えない字）の決めを、動かした結果だけから確かめる。正は本家（Chrome と同じ）で、
+//! harfrust は古い動きを残す所がある。
 //!
 //! `ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,型] [--gpos 型,型] [--kern] [--show N] [--save <フォルダ>]
-//! [--against harfrust|hb] [--confirm]`
+//! [--against hb|harfrust] [--confirm]`
 //!
-//! 違いが出たら、違いが残る間だけ書体の表と字の並びを小さくしてから出す（`--save` で、その書体も書く）。見えない字とまとまりの扱いは H の決めなので、harfrust は
-//! 「見えない字を残す」「まとまりを字ごとに数える」で動かす。
+//! 違いが出たら、違いが残る間だけ書体の表と字の並びを小さくしてから出す（`--save` で、その書体も書く）。まとまりは字ごとに数え、見えない字は、半分の入力で
+//! 残し、半分で消す。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,10 +36,12 @@ struct Case {
     /// 名前・値・範囲（字の番号。`None` なら全体）
     features: Vec<Asked>,
     coords: [i16; 2],
+    /// 見えない字を消すか（HarfBuzz の既定。書体に空白の字形がないので、並びから消える）。でなければ、ふつうの字形と同じに残す
+    hide: bool,
 }
 
 /// いつも当てる feature（harfrust の既定の組のうち、乱数の表に出るもの）。
-const DEFAULT: [[u8; 4]; 6] = [*b"ccmp", *b"dist", *b"kern", *b"liga", *b"mark", *b"rvrn"];
+const DEFAULT: [[u8; 4]; 8] = [*b"ccmp", *b"curs", *b"dist", *b"kern", *b"liga", *b"mark", *b"mkmk", *b"rvrn"];
 
 fn random_case(r: &mut ChaCha, want: &Want<'_>) -> Case {
     let mut spec = spec(r, want);
@@ -63,7 +66,7 @@ fn random_case(r: &mut ChaCha, want: &Want<'_>) -> Case {
         });
         features.push((t, value, range));
     }
-    let mut case = Case { spec, text, german: r.chance(1, 3), features, coords };
+    let mut case = Case { spec, text, german: r.chance(1, 3), features, coords, hide: r.chance(1, 2) };
     plain_alternates(r, &mut case);
     case
 }
@@ -103,7 +106,9 @@ fn harfrust(bytes: &[u8], case: &Case) -> Vec<Shaped> {
     buffer.set_script(Script::from_iso15924_tag(Tag::new(b"Latn")).expect("Latn"));
     buffer.set_direction(harfrust::Direction::LeftToRight);
     buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
-    buffer.set_flags(BufferFlags::PRESERVE_DEFAULT_IGNORABLES);
+    if !case.hide {
+        buffer.set_flags(BufferFlags::PRESERVE_DEFAULT_IGNORABLES);
+    }
     if case.german {
         buffer.set_language("de".parse::<Language>().expect("de"));
     }
@@ -135,7 +140,10 @@ fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
         std::env::temp_dir().join(format!("ot-diff-{}-{:?}.ttf", std::process::id(), std::thread::current().id()));
     std::fs::write(&file, bytes).expect("書体を書く");
     let mut c = std::process::Command::new("hb-shape");
-    c.args(["--output-format=json", "--no-glyph-names", "--cluster-level=1", "--preserve-default-ignorables"]);
+    c.args(["--output-format=json", "--no-glyph-names", "--cluster-level=1"]);
+    if !case.hide {
+        c.arg("--preserve-default-ignorables");
+    }
     c.args(["--script=latn", "--direction=ltr"]);
     if case.german {
         c.arg("--language=de");
@@ -155,6 +163,7 @@ fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
     c.arg(format!("--variations=AAAA={},BBBB={}", at[0], at[1]));
     c.arg(format!("--unicodes={}", case.text.chars().map(|c| format!("{:x}", c as u32)).collect::<Vec<_>>().join(",")));
     let out = c.arg(&file).output().expect("hb-shape");
+    let _ = std::fs::remove_file(&file);
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && text.is_empty() {
         // 字形が 1 つも残らなければ、空の行
@@ -162,7 +171,6 @@ fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
     }
     let json = crate::json::Json::parse(&text);
     let json = json.unwrap_or_else(|e| panic!("hb-shape：{e}：{c:?}：{out:?}"));
-    let _ = std::fs::remove_file(&file);
     let n = |g: &crate::json::Json, k: &str| g.get(k).and_then(crate::json::Json::num).unwrap_or(0.0) as i32;
     json.arr()
         .iter()
@@ -206,6 +214,7 @@ fn sumie(bytes: &Arc<Vec<u8>>, case: &Case) -> Result<Vec<Shaped>, String> {
         ranges: &ranges,
         coords: &case.coords,
         join_marks: false,
+        hide: case.hide,
     };
     let mut out = Vec::new();
     let seen = ot_shape(&set, 0, &input, &sumie::Never, &mut |g| {
@@ -231,8 +240,14 @@ fn compare(case: &Case, others: Others) -> Option<(String, String, String)> {
     let own = sumie(&bytes, case);
     let mut kind = None;
     let mut seen = Vec::new();
+    // 見えない字を消したときのまとまりの付け替えは H の決めなので、比べない
+    let plain = |mut v: Vec<Shaped>| {
+        v.iter_mut().filter(|_| case.hide).for_each(|g| g.cluster = 0);
+        v
+    };
+    let own = own.map(plain);
     for other in others {
-        let a = other(&bytes, case);
+        let a = plain(other(&bytes, case));
         let found = match &own {
             Err(e) => e.clone(),
             Ok(b) => difference(&a, b)?.to_string(),
@@ -507,12 +522,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (gsub, gpos) = (gsub.unwrap_or_default(), gpos.unwrap_or_default());
     let want = if all { ALL } else { Want { gsub: &gsub, gpos: &gpos, kern, varied: true } };
     let (count, seed) = (num_arg::<usize>(args, "--count", 20_000)?, num_arg::<u64>(args, "--seed", 1)?);
-    let others: Others = match arg(args, "--against").unwrap_or("harfrust") {
+    let others: Others = match arg(args, "--against").unwrap_or("hb") {
         "harfrust" => HARFRUST,
         "hb" => &[hb_shape],
         o => return Err(format!("--against は harfrust・hb（{o} は知らない）")),
     };
     let confirm = args.iter().any(|a| a == "--confirm");
+    if confirm && arg(args, "--against") != Some("harfrust") {
+        return Err("--confirm は --against harfrust と使う".into());
+    }
     let jobs = num_arg::<usize>(args, "--jobs", 4)?.max(1);
     let mut bad = differing(&(0..count).collect::<Vec<_>>(), seed, &want, jobs, others);
     if confirm {
@@ -578,10 +596,23 @@ fn print_spec(s: &Spec) {
 mod tests {
     use super::*;
 
-    /// 乱数の表で、harfrust と同じ（広い件数は `ot-diff --count` で回す）。違う 3 件は、文脈の記録が後ろの字形から前へ戻る形で、
-    /// harfrust が続きを当て損ねる。本家の HarfBuzz（`hb-shape` 15.2.0）は sumie と同じ（`ot-diff --seed 7 --confirm`）。
+    /// 乱数の表の結果が変わらない。この 4,000 件が本家の HarfBuzz（`hb-shape` 15.2.0）と全部同じことは、手元で確かめた
+    /// （`ot-diff --seed 7 --count 4000`）。乱数の表の作り方を変えたら、そこで確かめ直してから書き換える。harfrust とは、記号の縦の位置・
+    /// 切った字・つなぎの丸めなど、本家と harfrust の違う所だけが違う。
     #[test]
-    fn random_tables_shape_like_harfrust() {
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST), [2208, 2251, 3520]);
+    fn random_tables_keep_their_results() {
+        let mut all = blake3::Hasher::new();
+        for k in 0..4000 {
+            let case = case_of(7, k, &ALL);
+            for g in sumie(&Arc::new(font(&case.spec).build()), &case).expect("頭打ちに当たらない") {
+                let cluster = if case.hide { 0 } else { g.cluster as i32 };
+                for v in [g.glyph as i32, cluster, g.advance[0], g.advance[1], g.offset[0], g.offset[1]] {
+                    all.update(&v.to_be_bytes());
+                }
+            }
+            all.update(b"/");
+        }
+        assert_eq!(all.finalize().to_hex()[..16], *"4a83bc48c985e29e");
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 384);
     }
 }

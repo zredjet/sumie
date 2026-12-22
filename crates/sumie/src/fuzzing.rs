@@ -4726,6 +4726,8 @@ pub struct OtInput<'a> {
     pub coords: &'a [i16],
     /// 結合の記号を、組む前に前の字のまとまりに入れるか（でなければ、1 字ずつ別のまとまり）
     pub join_marks: bool,
+    /// 見えない字の送りを 0 にして、字形も返さないか（でなければ、ふつうの字形と同じに残す）
+    pub hide: bool,
 }
 
 /// [`ot_shape`] の結果。
@@ -4790,6 +4792,10 @@ pub fn ot_shape(
     }
     if budget.bytes() != 0 {
         seen.check = Check::Violation("組み終えたあとに、数えた確保が残った");
+    } else if budget.over_released() {
+        seen.check = Check::Violation("数えた確保を返しすぎた");
+    } else if budget.max_spend() >= CANCEL_INTERVAL {
+        seen.check = Check::Violation("1 回の払いが、中止を見る間隔に届いた");
     }
     seen.work = budget.work();
     seen.counted_peak = budget.peak();
@@ -4808,8 +4814,8 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
 
     // 試験用の書体（`sumie_testkit::font_gen::ot::random`）が持つ字と、持たない字
     const TEXT: [&str; 16] = [
-        "a", "b", "c", "d", "e", "f", "g", "h", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "\u{301}", "\"", "ア",
-        "漢",
+        "a", "b", "c", "d", "e", "f", "\u{301}", "\u{302}", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "g", "\"",
+        "ア", "漢",
     ];
     let [chars @ .., length, times, on, value, start, end, a, b, c, d] = *tail;
     let chars: &[u8; 10] = &chars;
@@ -4825,6 +4831,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         }
     }
     let bit = |k: u32| on.checked_shr(k).unwrap_or(0) & 1 != 0;
+    let hide = value & 4 != 0;
     let set = |t: &[u8; 4], stage: u32| (*t, 1u32, stage, false);
     let coord = |a, b| i16::from_be_bytes([a, b]).checked_div(2).unwrap_or(0);
     let (start, end) = (u32::from(start.min(end)), u32::from(start.max(end)));
@@ -4847,6 +4854,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         ranges: &[(*b"kern", start, end, 1), (*b"liga", start, end, 1), (*b"ss01", start, end, 2)],
         coords: &[coord(a, b), coord(c, d)],
         join_marks: bit(7),
+        hide,
     };
     let (mut count, mut last, mut ordered) = (0usize, 0u32, true);
     let mut seen = ot_shape(fonts, 0, &input, cancel, &mut |g| {
@@ -4858,7 +4866,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         return seen;
     }
     let n = seen.chars as u64;
-    let what = if count != seen.glyphs || seen.glyphs > glyph_limit(n) {
+    let what = if count > seen.glyphs || !hide && count != seen.glyphs || seen.glyphs > glyph_limit(n) {
         "字形の数が頭打ちを超えた"
     } else if seen.steps > Steps::new(n).left() || seen.plan_steps > seen.steps && !seen.exhausted {
         "歩数が持ち分を超えた"
@@ -4903,8 +4911,8 @@ fn ot_run<'b>(
         langs.push(Tag(t))?;
     }
     for &(tag, value, stage, ranged) in input.features {
-        // `mark`・`mkmk`・`curs` は、つなぐ印を飛ばさない（ほかの feature の決めは H）
-        let keep = matches!(&tag, b"mark" | b"mkmk" | b"curs");
+        // `mark`・`mkmk` は、つなぐ印を飛ばさない（`curs` は飛ばす。ほかの feature の決めは H）
+        let keep = matches!(&tag, b"mark" | b"mkmk");
         features.push(FontFeature { tag: Tag(tag), value, stage, ranged, keep_zwj: keep, keep_zwnj: keep })?;
     }
     for &(tag, start, end, value) in input.ranges {
@@ -4968,11 +4976,17 @@ fn ot_run<'b>(
         placing.kern(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
     }
     placing.drop_mark_advances(budget, !layout.places_marks())?;
+    if input.hide {
+        placing.drop_hidden(budget)?;
+    }
     placing.finish(budget)?;
     seen.exhausted = steps.exhausted();
     seen.steps = whole.saturating_sub(steps.left());
     for (g, p) in glyphs.iter().zip(pos.as_slice()) {
         budget.spend(cost::OP_STEP)?;
+        if input.hide && g.flags & IGNORABLE != 0 {
+            continue;
+        }
         let (advance, offset) = ([p.x_advance, p.y_advance], [p.x_offset, p.y_offset]);
         let numbers = [u32::from(g.id.0), g.cluster].map(u32::to_be_bytes);
         for b in numbers.iter().chain(&advance.map(i32::to_be_bytes)).chain(&offset.map(i32::to_be_bytes)).flatten() {
@@ -5033,6 +5047,7 @@ fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out
         ranges: &[],
         coords: &[],
         join_marks: true,
+        hide: true,
     };
     ot_shape(fonts, face, &ask, &Never, out);
 }

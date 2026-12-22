@@ -130,9 +130,10 @@ impl<'a> LayoutTable<'a> {
         tags.iter().chain(&fallback).find_map(|&t| tagged(self.scripts, 0, t))
     }
 
-    /// 文字の種類 `script` の中の言語の系：`tags` の順に探し、どれもなければ既定の系。
+    /// 文字の種類 `script` の中の言語の系：`tags` の順に探し、どれもなければ、名前が `dflt` の系、それもなければ既定の系（HarfBuzz と
+    /// 同じ）。
     pub(super) fn lang_sys(script: &'a [u8], tags: &[Tag]) -> Option<LangSys<'a>> {
-        let own = tags.iter().find_map(|&t| tagged(script, 2, t));
+        let own = tags.iter().chain(&[Tag(*b"dflt")]).find_map(|&t| tagged(script, 2, t));
         let d = own.or_else(|| sub(script, 0))?;
         let required = u16_at(d, 2).filter(|&r| r != u16::MAX);
         Some(LangSys { required, features: array16(d, 4) })

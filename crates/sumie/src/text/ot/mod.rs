@@ -4,7 +4,8 @@
 //! 1. [`Layout::for_face`]（書体ごと）→ [`Plan::new`]（書体・文字の種類・言語・feature の組・座標ごと。覚えてよい）
 //! 2. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
 //! 3. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → GPOS に `kern` がなければ `kern` →
-//!    `drop_mark_advances` → `finish`
+//!    `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、どれも
+//!    `finish` の前：記号の位置から引く送りは、`finish` で決まる
 //!
 //! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
 //! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。
@@ -35,13 +36,15 @@ pub(crate) struct Layout<'a> {
     kern: Option<&'a [u8]>,
 }
 
-/// 結合の記号ではない字のうち、壊れた GDEF を見分けるのに見るもの：引用符・Ƃ・ˊ（版に入る）。
-const NEVER_MARKS: [char; 3] = ['"', '\u{182}', '\u{2ca}'];
+/// 結合の記号ではない字のうち、壊れた GDEF を見分けるのに見るもの：引用符・Ƃ・ː（長音の印）・༼（チベット文字のかっこ）（版に入る）。
+/// 順に Times New Roman・Courier New・Tahoma・Microsoft Himalaya で当たる。ˊ（U+02CA）などは使えない：結合の記号（U+0301）と同じ字形を割り当てた、壊れていない書体がある（Reggae One・
+/// Kiwi Maru など）。
+const NEVER_MARKS: [char; 4] = ['"', '\u{182}', '\u{2d0}', '\u{f3c}'];
 
 impl<'a> Layout<'a> {
-    /// ラテン文字の決まった字（[`NEVER_MARKS`]）の字形を結合の記号に分類する GDEF は、壊れたものとして読まない（macOS では、
+    /// 決まった字（[`NEVER_MARKS`]）の字形を結合の記号に分類する GDEF は、壊れたものとして読まない（macOS では、
     /// Times New Roman の斜体・Courier New の立体・Tahoma の 6 書体。読むと、その字の送りが 0 になる。Chrome と HarfBuzz も、これらの
-    /// 書体の GDEF を使わない）。
+    /// 書体の GDEF を使わない。手元の約 6,300 書体で当たるのは、これらと Microsoft Himalaya だけ）。
     pub(crate) fn for_face(face: &Face<'a>, budget: &Budget<'_>) -> Result<Layout<'a>, Error> {
         let read = |t: Table| face.table(t);
         let mut gdef = read(Table::Gdef).map(Gdef::read).unwrap_or_default();

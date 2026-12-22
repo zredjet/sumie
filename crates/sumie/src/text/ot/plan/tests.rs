@@ -19,6 +19,10 @@ fn table(scripts: Vec<Script>, features: &[([u8; 4], Vec<u16>)], lookups: Vec<Lo
     Spec { gsub: Some(gsub), ..Spec::default() }
 }
 
+fn layout_of(lookups: Vec<Lookup>) -> Spec {
+    table(vec![Script { tag: *b"DFLT", default: Some(lang(None, &[0])), langs: vec![] }], &[(TEST, vec![0])], lookups)
+}
+
 /// 求めた順に探し、なければ `DFLT`・`dflt`・`latn`。言語も求めた順で、なければ既定の系。
 #[test]
 fn scripts_and_languages_fall_back() {
@@ -45,6 +49,26 @@ fn scripts_and_languages_fall_back() {
     let bare = Script { tag: *b"grek", default: None, langs: vec![(*b"ELL ", lang(None, &[2]))] };
     let bare = spec(vec![bare]);
     assert_eq!((by(&bare, &[*b"grek"], &[]), by(&bare, &[*b"grek"], &[*b"ELL "])), ("1.0".into(), "12.0".into()));
+    // 一覧に `dflt` という名前の系があれば、求めた言語の次、既定の系の前（本家の HarfBuzz と同じ）
+    let named = |default| Script {
+        tag: *b"grek",
+        default,
+        langs: vec![(*b"ELL ", lang(None, &[2])), (*b"dflt", lang(None, &[3]))],
+    };
+    for default in [None, Some(lang(None, &[1]))] {
+        let s = spec(vec![named(default)]);
+        assert_eq!((by(&s, &[*b"grek"], &[]), by(&s, &[*b"grek"], &[*b"ELL "])), ("13.0".into(), "12.0".into()));
+    }
+}
+
+/// feature の値は下の 8 桁だけを見る（本家の HarfBuzz と同じ）：256 は切ったのと同じ。範囲の値も。
+#[test]
+fn only_the_low_bits_of_a_value_count() {
+    let spec = layout_of(vec![Lookup::new(3, vec![Sub::Lists(vec![(1, vec![10, 11, 12])])])]);
+    let by = |v| glyphs_by(&spec, "a", Try { features: &[(TEST, v, 0, false)], ..PLAIN });
+    assert_eq!([1, 2, 256, 257, 258, u32::MAX].map(by), ["10.0", "11.0", "1.0", "10.0", "11.0", "1.0"]);
+    let at = |v| glyphs_by(&spec, "a", Try { features: &[(TEST, 1, 0, true)], ranges: &[(TEST, 0, 1, v)], ..PLAIN });
+    assert_eq!([2, 256, 258].map(at), ["11.0", "1.0", "11.0"]);
 }
 
 /// いつも当てる feature は、求めなくても、値が 0 でも当てる。段は、同じ名前を求めていればその段。

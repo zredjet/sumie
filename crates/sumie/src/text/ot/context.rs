@@ -218,9 +218,9 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         if self.steps.take(self.budget, n)? { Ok(()) } else { Err(Stop::Spent) }
     }
 
-    /// lookup の中身 `n` 個のカバレッジを見る歩を引く（少なくとも 1 歩）。
+    /// lookup の中身 `n` 個のカバレッジを見る歩を引く。
     fn take_light(&mut self, n: usize) -> Result<(), Stop> {
-        if self.steps.take_light(self.budget, (n as u64).max(1))? { Ok(()) } else { Err(Stop::Spent) }
+        if self.steps.take_light(self.budget, n as u64)? { Ok(()) } else { Err(Stop::Spent) }
     }
 
     /// lookup の中身を順に見るループの頭：`i` 番目から先の、1 歩分の中身の歩を引く。
@@ -368,13 +368,13 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
     }
 
     /// `glyphs` のうち、`lookup` が当たりうる（飛ばさず、値が 0 でなく、どれかの中身の 1 つ目のカバレッジにある）初めの字形の番号。
-    /// 字形 1 つに、中身の数だけ軽い仕事を数える。
+    /// 字形 1 つに、見た中身の数だけ軽い仕事を数える。
     pub(super) fn candidate(&mut self, glyphs: &[Glyph], lookup: &Lookup<'_>) -> Result<Option<usize>, Stop> {
         let (_, chained) = self.contexts();
         let context = self.is_context(lookup.kind);
         for (k, g) in glyphs.iter().enumerate() {
-            self.take_light(lookup.len())?;
-            if self.gdef.skips(lookup.props, g) {
+            if lookup.len() == 0 || self.gdef.skips(lookup.props, g) {
+                self.take_light(1)?;
                 continue;
             }
             let covers = |i| {
@@ -382,7 +382,15 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
                 let first = if context { first_coverage(d, lookup.kind == chained)? } else { sub(d, 2)? };
                 cover_index(first, g.id)
             };
-            if (0..lookup.len()).any(|i| covers(i).is_some()) && self.own_value(g)? != 0 {
+            let mut covered = false;
+            for i in 0..lookup.len() {
+                self.take_subtable(i, lookup)?;
+                if covers(i).is_some() {
+                    covered = true;
+                    break;
+                }
+            }
+            if covered && self.own_value(g)? != 0 {
                 return Ok(Some(k));
             }
         }
@@ -487,7 +495,11 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
     }
 
     /// 途中の仕事（積み上げの端のもの）の今の記録を当てたあとの字形の数 `total` から、残りの場所と並びの終わりをずらす。
-    fn settle(&mut self, total: usize) -> Result<(), Error> {
+    fn settle(&mut self, total: usize) -> Result<(), Stop> {
+        if let Some(f) = self.frames.last() {
+            // 増えた場所の 1 つごとに 1 歩（入れ子の外の仕事にも、増えた分が重なる）
+            self.take_steps(u64::from(short(total).saturating_sub(f.before)).min(MAX_CONTEXT as u64))?;
+        }
         let Cx { frames, spots, .. } = self;
         let Some(f) = frames.last_mut() else { return Ok(()) };
         let from = (f.spots as usize).saturating_add(f.spot as usize).saturating_add(1);

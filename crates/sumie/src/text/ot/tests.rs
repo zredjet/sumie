@@ -13,12 +13,13 @@ use std::sync::Arc;
 use sumie_testkit::font_gen::ot::{
     Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value, lettered,
 };
+use sumie_testkit::font_gen::{cmap, cmap12};
 
 use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
-/// 字形 1〜11 の字（9 からの 3 つは、壊れた GDEF を見分ける字）。送りは 500＋3×番号。
-pub(super) const CHARS: [char; 11] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"', '\u{182}', '\u{2ca}'];
+/// 字形 1〜12 の字（9 からの 4 つは、壊れた GDEF を見分ける字）。送りは 500＋3×番号。
+pub(super) const CHARS: [char; 12] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"', '\u{182}', '\u{2d0}', '\u{f3c}'];
 pub(super) const TEST: [u8; 4] = *b"test";
 
 /// 求め（書かない所は、文字の種類・言語の名前なし・`test` を 1）。
@@ -42,7 +43,7 @@ pub(super) fn shape(spec: &Spec, text: &str, by: Try<'_>) -> (Vec<ShapedGlyph>, 
     let seen = ot_shape(
         &set,
         0,
-        &OtInput { text, scripts, langs, features, ranges, coords, join_marks: false },
+        &OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide: false },
         &Never,
         &mut |g| {
             out.push(g);
@@ -51,6 +52,18 @@ pub(super) fn shape(spec: &Spec, text: &str, by: Try<'_>) -> (Vec<ShapedGlyph>, 
     assert_eq!((seen.check, seen.limited, seen.cancelled), (Check::Ok, false, false));
     assert_eq!(seen.glyphs, out.len());
     (out, seen)
+}
+
+/// 字の表も手で書いた書体で組んだ、（番号・送り・ずれ）の並び。`hide` は、見えない字を消すか。
+pub(super) fn shape_font(data: Vec<u8>, text: &str, hide: bool) -> Vec<(u32, i32, [i32; 2])> {
+    let data = Arc::new(data);
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let Try { scripts, langs, features, ranges, coords } = PLAIN;
+    let input = OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide };
+    let mut out = Vec::new();
+    let seen = ot_shape(&set, 0, &input, &Never, &mut |g| out.push((g.glyph, g.advance[0], g.offset)));
+    assert_eq!((seen.check, seen.limited, seen.cancelled), (Check::Ok, false, false));
+    out
 }
 
 /// 「番号.まとまり」の並び。
@@ -125,10 +138,10 @@ fn lookups_go_in_the_order_of_stages_and_numbers() {
     assert_eq!(by(1, 0), "12.0");
 }
 
-/// 引用符・Ƃ・ˊ のどれかを記号に分類する GDEF は、丸ごと使わない（使うと送りが 0 になる）。
+/// 引用符・Ƃ・ː・༼ のどれかを記号に分類する GDEF は、丸ごと使わない（使うと送りが 0 になる）。
 #[test]
 fn a_gdef_that_calls_a_letter_a_mark_is_not_used() {
-    for (k, c) in [(9, '"'), (10, '\u{182}'), (11, '\u{2ca}')] {
+    for (k, c) in [(9, '"'), (10, '\u{182}'), (11, '\u{2d0}'), (12, '\u{f3c}')] {
         let text = format!("a{c}c");
         let bad = Spec { gdef: classes(&[(3, 3), (k, 3)]), ..Spec::default() };
         let own = 500 + 3 * k;
@@ -137,6 +150,17 @@ fn a_gdef_that_calls_a_letter_a_mark_is_not_used() {
         let good = Spec { gdef: classes(&[(3, 3), (k, 1)]), ..Spec::default() };
         assert_eq!(places(&good, &text), format!("1+503 {k}+{own} 3+0@-509,0"));
     }
+}
+
+/// 結合の記号（U+0301）と同じ字形をほかの字（ˊ）にも割り当てた書体の GDEF は、壊れていない（Reggae One・Kiwi Maru など）。
+#[test]
+fn a_letter_that_shares_the_glyph_of_a_mark_is_fine() {
+    let spec = Spec { gdef: classes(&[(1, 1), (3, 3)]), ..Spec::default() };
+    let shared = spec
+        .tables(lettered(&['a', 'b', '\u{301}'], 24))
+        .table(b"cmap", cmap(&[(3, 10, cmap12(12, &[[0x61, 0x62, 1], [0x2ca, 0x2ca, 3], [0x301, 0x301, 3]]))]));
+    let out = shape_font(shared.build(), "a\u{2ca}b", false);
+    assert_eq!(out, [(1, 503, [0, 0]), (3, 0, [-509, 0]), (2, 506, [0, 0])]);
 }
 
 /// 記号の送りは、GPOS があれば 0 にするだけ、なければ左へもずらす。交わる向きの `kern` は、位置を決める表に数える。
@@ -156,18 +180,18 @@ fn marks_lose_their_advance() {
 #[test]
 fn classes_follow_the_replaced_glyph() {
     let spec = Spec {
-        gdef: classes(&[(1, 1), (12, 3)]),
-        gsub: layout(&[0], vec![single(&[(2, 12)])]),
+        gdef: classes(&[(1, 1), (13, 3)]),
+        gsub: layout(&[0], vec![single(&[(2, 13)])]),
         gpos: layout(
             &[0],
             vec![Lookup::new(
                 1,
-                vec![Sub::Value(Cover::of(&[12]), 1, Value { nums: [7, 0, 0, 0], ..Value::default() })],
+                vec![Sub::Value(Cover::of(&[13]), 1, Value { nums: [7, 0, 0, 0], ..Value::default() })],
             )],
         ),
         ..Spec::default()
     };
-    assert_eq!(places(&spec, "ab"), "1+503 12+0@7,0");
+    assert_eq!(places(&spec, "ab"), "1+503 13+0@7,0");
 }
 
 /// 1 つの lookup に中身が 2,479 個あっても（BM Kirang Haerang の `calt` と同じ形：同じ字が続いたら 2 つ目を替える）、200 字の文の

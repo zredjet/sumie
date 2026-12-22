@@ -1,9 +1,11 @@
 //! GPOS：字形の位置（OpenType の「GPOS」の章）。型 1〜6 をここで当て、7・8 は [`super::context`]、9 は表の読みが開く。左から右の横書き
 //! だけ（右から左と縦書きは M6）。
 //!
-//! 順は 3 段：[`Placing::apply`]（計画の lookup を全部）→ [`Placing::drop_mark_advances`]（結合の記号の送りを 0 に。するかは H が決める）
-//! → [`Placing::finish`]（つなぎと記号の位置を、相手の位置に足し込む）。記号の位置は「相手の原点からのずれ」で覚え、間の送りは最後に
-//! 引く：あとの lookup か 2 段目で送りが変わっても、記号は相手からずれない。
+//! 順は [`Placing::place`]（計画の lookup を全部）→ [`Placing::kern`]（GPOS に `kern` がないとき）→ [`Placing::drop_mark_advances`]（結合の
+//! 記号の送りを 0 に。するかは H が決める）→ [`Placing::drop_hidden`]（見えない字）→ [`Placing::finish`]（つなぎと記号の位置を、相手の
+//! 位置に足し込む）。記号の横の位置は「相手の原点からのずれ」で覚え、間の送りは最後に
+//! 引く：あとの lookup か 2 段目で送りが変わっても、記号は相手からずれない。縦の位置は、付けた時点の相手の位置で決める：あとの lookup で
+//! 相手が上下しても、記号は動かない（本家の HarfBuzz 15.2.0 と Chrome 159 を動かした結果。harfrust は記号も動かす）。
 //!
 //! 数は書体の単位の整数。ヒンティングの表（Device）は見ず、可変の差分（VariationIndex）だけを足す。
 
@@ -129,6 +131,18 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
+    /// 見えない字（[`IGNORABLE`]。置き換えた字形は除く）の送りと横のずれを 0 にする。[`Placing::finish`] の前に呼ぶ：あとで 0 に
+    /// すると、その送りの向こうの記号がずれる。縦のずれは残す（つながった字形が見る。HarfBuzz を動かした結果と同じ）。
+    pub(crate) fn drop_hidden(&mut self, budget: &Budget<'_>) -> Result<(), Error> {
+        for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
+            budget.spend(1)?;
+            if g.flags & IGNORABLE != 0 {
+                (p.x_advance, p.y_advance, p.x_offset) = (0, 0, 0);
+            }
+        }
+        Ok(())
+    }
+
     /// 結びを足し込んで終える。どの字形も 1 度だけ、相手の位置が決まってから決める（輪になった結びは、たどり始めた所で切る）。
     pub(crate) fn finish(mut self, budget: &'b Budget<'b>) -> Result<(), Error> {
         if !self.linked {
@@ -160,13 +174,14 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// 字形 `i` の位置に、相手（番号 ＋ 1 と、記号の結びかの桁）の位置を足す。
+    /// 字形 `i` の位置に、相手（番号 ＋ 1 と、記号の結びかの桁）の位置を足す：つなぎは縦だけ、記号は横だけ（縦は付けたときに足した）。
     fn follow(&mut self, i: usize, to: u32, before: &[i64]) {
         let j = ((to & !MARK_BIT) as usize).saturating_sub(1);
         let Some(other) = self.pos.get(j).copied() else { return };
         let Some(own) = self.pos.get_mut(i) else { return };
-        own.y_offset = own.y_offset.saturating_add(other.y_offset);
-        if to & MARK_BIT != 0 {
+        if to & MARK_BIT == 0 {
+            own.y_offset = own.y_offset.saturating_add(other.y_offset);
+        } else {
             let at = |k: usize| before.get(k).copied().unwrap_or(0);
             let x = i64::from(own.x_offset)
                 .saturating_add(i64::from(other.x_offset))
@@ -266,7 +281,7 @@ impl<'g, 'b> Placing<'g, 'b> {
             p.x_offset = p.x_offset.saturating_sub(d);
         }
         // 縦：ふつうは前の字形が並びの線に残り、旗が立てば今の字形（つなぎの終わり）が残る
-        let y = round_delta(entry[1]).saturating_sub(round_delta(exit[1]));
+        let y = round_delta(entry[1].saturating_sub(exit[1]));
         let (child, parent, y) = if props.flag & RIGHT_TO_LEFT != 0 { (i, j, y) } else { (j, i, y.saturating_neg()) };
         self.reroot(cx, child, parent)?;
         self.link(child, Link { to: short(parent).saturating_add(1), mark: false });
@@ -324,13 +339,30 @@ impl<'g, 'b> Placing<'g, 'b> {
         }
     }
 
+    /// 字形 `i` の、今の時点の縦の位置（筆記体のつなぎの相手の分も足す。付いた記号は、もう足してある）。
+    fn height(&self, cx: &mut Cx<'_, '_, '_>, i: usize) -> Result<i32, Stop> {
+        let (mut at, mut y) = (i, self.y(i));
+        // つなぎが輪になっていれば、並びの長さだけ見て止まる（本家と同じ値になる）
+        for _ in 1..self.links.len() {
+            let Some(to) = self.cursive_link(at) else { break };
+            cx.take_steps(1)?;
+            y = y.saturating_add(self.y(to));
+            at = to;
+        }
+        Ok(y)
+    }
+
     /// 型 4・5：今の字形（記号）を、すぐ前の「記号でない字形」に付ける。
     fn on_base(&mut self, cx: &mut Cx<'_, '_, '_>, leaf: Leaf<'_>, g: Glyph) -> Result<bool, Stop> {
         let Leaf { kind, d, index, .. } = leaf;
         let covered = |id| sub(d, 4).and_then(|c| cover_index(c, id));
-        let Some(to) = self.find_base(cx, |s, j, g| kind == 5 || !s.continues(j) || covered(g.id).is_some())? else {
-            return Ok(false);
+        // 1 → 多で続けて作った字形のうち、付けられるのは 1 つ目（2 つ目からは、この中身のカバレッジにあるときだけ）。型 5 は、すぐ前の字形を
+        // 見ずに決める
+        let fits = |s: &Self, j: usize, g: &Glyph| {
+            let later = if kind == 4 { s.continues(j) } else { g.flags & MULTIPLIED != 0 && g.lig.part != 0 };
+            !later || covered(g.id).is_some()
         };
+        let Some(to) = self.find_base(cx, fits)? else { return Ok(false) };
         let Some(other) = self.glyphs.get(to).copied() else { return Ok(false) };
         let Some(found) = covered(other.id) else { return Ok(false) };
         let (Some(marks), Some(array)) = (sub(d, 8), sub(d, 10)) else { return Ok(false) };
@@ -360,7 +392,7 @@ impl<'g, 'b> Placing<'g, 'b> {
             && u16::from(g.lig.part) == u16::from(p.lig.part).saturating_add(1)
     }
 
-    /// 記号の付く相手：今の字形の前の、記号でも見えない字でもなく、`fits` に合うもの。前の記号が見た所より前は、もう見ない（前の記号の
+    /// 記号の付く相手：今の字形の前の、記号でも見えない字でもなく、`fits` に合う初めのもの。前の記号が見た所より前は、もう見ない（前の記号の
     /// 相手が、今の記号の相手にもなる）。
     fn find_base(
         &mut self,
@@ -374,9 +406,13 @@ impl<'g, 'b> Placing<'g, 'b> {
             cx.take_steps(1)?;
             let Some(g) = self.glyphs.get(j) else { break };
             let hidden = g.flags & IGNORABLE != 0 && !(cx.now.keep_zwj && g.flags & ZWJ != 0);
-            // 1 → 多で続けて作った字形のうち、付けられるのは 1 つ目（2 つ目からは、この中身のカバレッジにあるときだけ）
-            if !hidden && !cx.gdef.skips(SKIP_MARKS, g) && cx.own_value(g)? != 0 && fits(self, j, g) {
-                self.base = Some(j);
+            if hidden || cx.gdef.skips(SKIP_MARKS, g) {
+                continue;
+            }
+            // feature を切った字に当たれば、その字にも、前の字にも付けない（harfrust は飛ばして前へ進む）
+            let on = cx.own_value(g)? != 0;
+            if !on || fits(self, j, g) {
+                self.base = on.then_some(j);
                 break;
             }
         }
@@ -424,9 +460,10 @@ impl<'g, 'b> Placing<'g, 'b> {
         // 相手に点がなければ付けない（あとの中身が付けるかもしれない）
         let Some(there) = anchor(cx, other)? else { return Ok(false) };
         let here = anchor(cx, own)?.unwrap_or([0, 0]);
+        let y = self.height(cx, to)?;
         if let Some(p) = self.pos.get_mut(self.at) {
             p.x_offset = round_delta(there[0].saturating_sub(here[0]));
-            p.y_offset = round_delta(there[1].saturating_sub(here[1]));
+            p.y_offset = round_delta(there[1].saturating_sub(here[1])).saturating_add(y);
         }
         self.link(self.at, Link { to: short(to).saturating_add(1), mark: true });
         self.at = self.at.saturating_add(1);

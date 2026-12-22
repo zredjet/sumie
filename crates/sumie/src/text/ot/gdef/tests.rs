@@ -32,12 +32,13 @@ fn replaced_glyphs_are_classed_again() {
     assert_eq!(reclassed(&Gdef::default(), old, GlyphId(7), 0), BASE | MULTIPLIED);
 }
 
-/// 記号の分類と組は、記号の字形だけに効く。組の旗があれば、分類の桁は見ない。
+/// 記号の分類と組は、記号の字形だけに効く。組の旗があれば、分類の桁は見ない。GDEF にない組を指す旗は、ないものとみる。
 #[test]
 fn filters_only_touch_marks() {
     let d = GdefSpec {
+        classes: Some(Classes::of(&[(1, 3), (2, 3), (3, 3)])),
         mark_classes: Some(Classes::of(&[(1, 1), (2, 2)])),
-        mark_sets: Some(vec![Cover::of(&[1])]),
+        mark_sets: Some(vec![Cover::of(&[1]), Cover::of(&[])]),
         ..GdefSpec::default()
     }
     .build();
@@ -48,11 +49,27 @@ fn filters_only_touch_marks() {
     assert_eq!(by(0x100, None), [false, true, true]);
     assert_eq!(by(0x10, Some(0)), [false, true, true]);
     assert_eq!(by(0x210, Some(0)), [false, true, true]);
+    // 中身のない組と、ない組
     assert_eq!(by(0x10, Some(1)), [true; 3]);
+    assert_eq!(by(0x10, Some(2)), [false; 3]);
+    assert_eq!(by(0x210, Some(2)), [true, false, true]);
     assert_eq!(by(8, None), [true; 3]);
     assert!(
         !skips(0x118, Some(1), glyph(2, BASE)) && skips(2, None, glyph(2, BASE)) && skips(4, None, glyph(2, LIGATURE))
     );
+}
+
+/// 字形の分類のない GDEF では、記号の分類も使わない（組は使う）。
+#[test]
+fn mark_classes_need_glyph_classes() {
+    let spec = GdefSpec {
+        mark_classes: Some(Classes::of(&[(1, 1)])),
+        mark_sets: Some(vec![Cover::of(&[1])]),
+        ..GdefSpec::default()
+    };
+    let d = spec.build();
+    let skips = |flag, filter| [1, 2].map(|i| Gdef::read(&d).skips(LookupProps { flag, filter }, &glyph(i, MARK)));
+    assert_eq!([skips(0x100, None), skips(0x10, Some(0))], [[true, true], [false, true]]);
 }
 
 /// 途中で切れた表でも読める所だけを読む。

@@ -82,6 +82,7 @@ fn one(file: &Path, bytes: &Arc<Vec<u8>>, index: u32, top: &mut Top) -> Result<(
                     ranges: &[],
                     coords: &[],
                     join_marks: true,
+                    hide: true,
                 };
                 let run = || {
                     let from = Instant::now();

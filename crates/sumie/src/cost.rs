@@ -478,8 +478,8 @@ pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
 /// OpenType の表で区切り 1 つを組む手間（計画を作る分と、書体から字形と送りを引く分を含む）の上：`plan` は計画を作った歩数（集めた
-/// lookup の並べ替えを含むので、1 歩が重い）、`steps` は引いた歩数（軽い仕事は 16 個で 1 歩）、`glyphs` は置き換えたあとの字形の数。見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで
-/// 確かめる。
+/// lookup の並べ替えを含むので、1 歩が重い）、`steps` は引いた歩数（軽い仕事は 16 個で 1 歩）、`glyphs` は置き換えたあとの字形の数。
+/// 見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで確かめる。
 #[allow(dead_code, reason = "fuzzing::shape_ot が照らす")]
 pub(crate) const fn ot_shape(chars: u64, plan: u64, steps: u64, glyphs: u64) -> u64 {
     let per_glyph = chars.saturating_add(glyphs).saturating_mul(64);

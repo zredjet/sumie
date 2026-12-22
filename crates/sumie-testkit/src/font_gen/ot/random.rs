@@ -8,8 +8,10 @@ use super::{
 use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
 
-/// 字の並びに使う字（字形 1 から後ろの順）。終わりの 4 つは見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字）。
-pub const CHARS: [char; 12] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e0041}'];
+/// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、終わりの 4 つは
+/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字）。
+pub const CHARS: [char; 12] =
+    ['a', 'b', 'c', 'd', 'e', 'f', '\u{301}', '\u{302}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e0041}'];
 /// 字形の数（`cmap` にない字形は、置き換えた先だけに出る）。
 pub const GLYPHS: u16 = 16;
 /// 可変の軸の数。
@@ -33,7 +35,7 @@ pub const ALL: Want<'static> =
 struct Gen<'r> {
     r: &'r mut ChaCha,
     varied: bool,
-    /// GDEF の記号の組の数（ない組を指す lookup は、手作りの試験で見る）
+    /// GDEF の記号の組の数
     sets: u16,
     /// 作っている lookup の番号。文脈は、後ろの lookup だけを呼ぶ（輪になった呼びは、頭打ちの決めが相手と違う）
     index: u16,
@@ -78,8 +80,10 @@ pub fn coords(r: &mut ChaCha) -> [i16; 2] {
 }
 
 /// 乱数の GSUB・GPOS の feature の名前（名前の順）。`ss01`・`ss02` は頼んだときだけ、ほかはいつも当てる。
-pub const TAGS: [[[u8; 4]; 5]; 2] =
-    [[*b"ccmp", *b"liga", *b"rvrn", *b"ss01", *b"ss02"], [*b"dist", *b"kern", *b"mark", *b"ss01", *b"ss02"]];
+pub const TAGS: [&[[u8; 4]]; 2] = [
+    &[*b"ccmp", *b"liga", *b"rvrn", *b"ss01", *b"ss02"],
+    &[*b"curs", *b"dist", *b"kern", *b"mark", *b"mkmk", *b"ss01", *b"ss02"],
+];
 
 impl Gen<'_> {
     fn below(&mut self, n: u16) -> u16 {
@@ -187,7 +191,7 @@ impl Gen<'_> {
             })
             .collect();
         let mut features: Vec<([u8; 4], Vec<u16>)> = Vec::new();
-        for t in TAGS[usize::from(gpos)] {
+        for &t in TAGS[usize::from(gpos)] {
             if self.r.chance(2, 3) {
                 let mut own = self.list(3, |g| g.below(count));
                 own.sort_unstable();
@@ -244,7 +248,8 @@ impl Gen<'_> {
         if gpos && kind == 3 && self.r.chance(1, 2) {
             flag |= 1;
         }
-        let filter = (self.sets > 0 && self.r.chance(1, 8)).then(|| self.below(self.sets));
+        // ときどき、GDEF にない組も指す
+        let filter = self.r.chance(1, 8).then(|| self.below(self.sets + 1));
         let subs = (0..self.r.range(1, 3)).map(|_| self.sub(kind, gpos, count)).collect();
         Lookup { kind, flag, filter, extended: self.r.chance(1, 6), subs }
     }

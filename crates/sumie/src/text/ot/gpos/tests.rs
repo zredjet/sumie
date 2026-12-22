@@ -1,10 +1,10 @@
 //! GPOS の型と形ごとの試験（表は手作り。答えは OpenType の「GPOS」の章から手で求めた。字形 g の送りは 500＋3g）。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used)]
 
-use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, Lookup, Rule, Spec, Sub, Value};
+use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, Lookup, Rule, Spec, Sub, Value, lettered};
 use sumie_testkit::font_gen::{VarData, var_store};
 
-use crate::text::ot::tests::{PLAIN, Try, classes, gpos, layout, places, places_by, point};
+use crate::text::ot::tests::{PLAIN, TEST, Try, classes, gpos, layout, places, places_by, point, shape, shape_font};
 
 fn nums(nums: [i16; 4]) -> Value {
     Value { nums, ..Value::default() }
@@ -184,4 +184,123 @@ fn cursive_links_do_not_loop() {
     let spec = gpos(&[0, 1, 2], vec![one(0), one(1), one(0)]);
     // 3 つ目の lookup が、頭の字形を根に戻す
     assert_eq!(places(&spec, "abcd"), places(&gpos(&[0, 1, 2], vec![one(0), one(0), one(0)]), "abcd"));
+}
+
+/// 字形 `m` を、字形 `b` の点 (x, y) に付ける型 4 の lookup。
+fn onto(m: u16, b: u16, x: i16, y: i16) -> Lookup {
+    Lookup::new(4, vec![Sub::Marks(1, vec![(m, 0, Anchor::new(0, 0))], vec![(b, vec![point(x, y)])])])
+}
+
+/// 字形 `g` を (x, y) だけ動かす型 1 の lookup。
+fn moved(g: u16, x: i16, y: i16) -> Lookup {
+    Lookup::new(1, vec![Sub::Value(Cover::of(&[g]), 3, nums([x, y, 0, 0]))])
+}
+
+/// 前の字形の出口の高さ `y` に、次の字形の入口（高さ 0）を重ねる型 3 の lookup。
+fn linked(flag: u16, pairs: &[(u16, u16, i16)]) -> Lookup {
+    let row = |g: u16| {
+        let entry = pairs.iter().find(|p| p.1 == g).and_then(|_| point(0, 0));
+        (g, entry, pairs.iter().find(|p| p.0 == g).and_then(|p| point(500, p.2)))
+    };
+    let rows = (1..=8).map(row).filter(|r| r.1.is_some() || r.2.is_some()).collect();
+    Lookup { flag, ..Lookup::new(3, vec![Sub::Cursive(rows)]) }
+}
+
+/// lookup を順に全部当てたあとの、縦のずれの並び。
+fn heights(gdef: Option<GdefSpec>, lookups: Vec<Lookup>, text: &str) -> Vec<i32> {
+    let on: Vec<u16> = (0..lookups.len() as u16).collect();
+    shape(&Spec { gdef, ..gpos(&on, lookups) }, text, PLAIN).0.iter().map(|g| g.offset[1]).collect()
+}
+
+/// 記号の縦の位置は、付けた時点の相手の位置（つなぎの鎖の分も足す）で決まり、あとで相手が動いても変わらない。値は、どれも本家の
+/// HarfBuzz（`hb-shape` 15.2.0）のもの。Chrome 159 で描いても同じ（harfrust は、あとの動きも足す）。
+#[test]
+fn marks_keep_the_height_they_were_attached_at() {
+    let on = |lookups| heights(None, lookups, "abc");
+    let (cb, ba, up) = (onto(3, 2, 10, 100), onto(2, 1, 20, 1000), moved(2, 3, 7));
+    assert_eq!(on(vec![ba.clone(), cb.clone()]), [0, 1000, 1100]);
+    assert_eq!(on(vec![cb.clone(), ba.clone()]), [0, 1000, 100]);
+    assert_eq!(on(vec![up.clone(), cb.clone()]), [0, 7, 107]);
+    assert_eq!(on(vec![cb.clone(), up]), [0, 7, 100]);
+    assert_eq!(on(vec![ba, cb.clone(), moved(1, 3, 7)]), [7, 1000, 1100]);
+    let chain = linked(0, &[(1, 2, 1000)]);
+    assert_eq!(on(vec![chain.clone(), cb.clone()]), [0, 1000, 1100]);
+    assert_eq!(on(vec![cb.clone(), chain]), [0, 1000, 100]);
+    // 横は、いつも相手に付いて動く
+    assert_eq!(places(&gpos(&[0, 1], vec![cb, moved(2, 3, 7)]), "abc"), "1+503 2+506@3,7 3+509@-493,100");
+}
+
+/// つなぎが輪になったとき、記号の縦の位置は、並びの長さと同じ数の字形を足して止まる（値は本家の HarfBuzz のもの）。
+#[test]
+fn heights_stop_on_a_loop_of_links() {
+    let gdef = || classes(&[(2, 1), (5, 3)]);
+    let ring = || vec![linked(2, &[(1, 3, 40)]), linked(0, &[(1, 2, 1000), (2, 3, 20000)])];
+    let with = |more: Vec<Lookup>| [ring(), more].concat();
+    assert_eq!(heights(gdef(), ring(), "abc"), [20920, 960, 20960]);
+    assert_eq!(heights(gdef(), with(vec![onto(5, 3, 0, 1)]), "abce"), [20920, 960, 20960, 40961]);
+    let tail = with(vec![linked(0, &[(3, 4, 300)]), onto(5, 4, 0, 1)]);
+    assert_eq!(heights(gdef(), tail, "abcde"), [20920, 960, 20960, 21260, 41261]);
+}
+
+/// つなぎの縦は、2 つの点の差を取ってから丸める（本家と同じ。harfrust は 1 つずつ丸める）。横は 1 つずつ。
+#[test]
+fn cursive_heights_round_once() {
+    let rows = (0..8).map(|k| vec![k]).collect();
+    let store = var_store(1, &[vec![[0, 16384, 16384]]], &[VarData { long: false, words: 1, regions: vec![0], rows }]);
+    let at = |x, k| Some(Anchor { format: 3, at: [x, x / 3], vars: [Some((0, k)), Some((0, k))] });
+    let one = |entry, exit| {
+        let list = vec![(1, None, at(300, exit)), (2, at(0, entry), None)];
+        let gdef =
+            GdefSpec { classes: Some(Classes::of(&[(8, 1)])), store: Some(store.clone()), ..GdefSpec::default() };
+        let spec = Spec { gdef: Some(gdef), ..gpos(&[0], vec![Lookup::new(3, vec![Sub::Cursive(list)])]) };
+        places_by(&spec, "ab", Try { coords: &[2048], ..PLAIN })
+    };
+    assert_eq!(one(1, 5), "1+301 2+506@0,100");
+    assert_eq!(one(5, 2), "1+300 2+505@-1,100");
+    assert_eq!(one(1, 7), "1+301 2+506@0,101");
+}
+
+/// 見えない字の送りは、結びを足し込む前に 0 にする：間に見えない字があっても、記号は相手の点から動かない。
+#[test]
+fn hidden_advances_go_before_the_marks_are_placed() {
+    let spec = Spec { gdef: classes(&[(3, 3)]), ..gpos(&[0], vec![onto(3, 1, 10, 100)]) };
+    let run = |hide| shape_font(spec.tables(lettered(&['a', '\u{2060}', 'c'], 24)).build(), "a\u{2060}c", hide);
+    assert_eq!(run(true), [(1, 503, [0, 0]), (3, 0, [-493, 100])]);
+    assert_eq!(run(false), [(1, 503, [0, 0]), (2, 506, [0, 0]), (3, 0, [-999, 100])]);
+}
+
+/// feature を切った字は、記号の相手に数える：その字にも、その前の字にも付けない。
+#[test]
+fn marks_stop_at_a_base_that_is_switched_off() {
+    let spec = Spec { gdef: classes(&[(3, 3)]), ..gpos(&[0], vec![onto(3, 1, 10, 100)]) };
+    let by = |ranges: &[([u8; 4], u32, u32, u32)], text| {
+        places_by(&spec, text, Try { features: &[(TEST, 1, 0, true)], ranges, ..PLAIN })
+    };
+    assert_eq!(by(&[], "ac"), "1+503 3+0@-493,100");
+    assert_eq!(by(&[(TEST, 0, 1, 0)], "ac"), "1+503 3+0");
+    assert_eq!(by(&[(TEST, 1, 2, 0)], "aac"), "1+503 1+503 3+0");
+    assert_eq!(by(&[(TEST, 0, 1, 0)], "aac"), "1+503 1+503 3+0@-493,100");
+}
+
+/// 1 → 多で増えた字形の 2 つ目からは、型 5 でも、カバレッジにあるときだけ相手になる。型 4 と違い、すぐ前の字形は見ない。
+#[test]
+fn later_glyphs_of_a_sequence_are_passed_over() {
+    let split = |to: Vec<u16>| layout(&[0], vec![Lookup::new(2, vec![Sub::Lists(vec![(1, to)])])]);
+    let on = |kind, gsub, base: u16| {
+        let marks = vec![(3, 0, Anchor::new(0, 0))];
+        let sub = if kind == 4 {
+            Sub::Marks(1, marks, vec![(base, vec![point(10, 100)])])
+        } else {
+            Sub::MarkLigatures(1, marks, vec![(base, vec![vec![point(10, 100)]])])
+        };
+        let gdef = classes(&[(3, 3), (15, 3)]);
+        places(&Spec { gdef, gsub, ..gpos(&[0], vec![Lookup::new(kind, vec![sub])]) }, "bac")
+    };
+    for kind in [4, 5] {
+        assert_eq!(on(kind, split(vec![13, 14]), 13), "2+506 13+539 14+542 3+0@-1071,100");
+        assert_eq!(on(kind, split(vec![13, 14]), 14), "2+506 13+539 14+542 3+0@-532,100");
+    }
+    // 1 つ目が記号なら、型 4 は 2 つ目で止まり、型 5 はその前の字形まで進む
+    assert_eq!(on(4, split(vec![15, 14]), 2), "2+506 15+0 14+542 3+0");
+    assert_eq!(on(5, split(vec![15, 14]), 2), "2+506 15+0 14+542 3+0@-1038,100");
 }
