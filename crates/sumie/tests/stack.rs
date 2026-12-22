@@ -232,8 +232,7 @@ fn text_flow_on_a_small_stack() {
         )
     };
     let tspans = body("<tspan dx=\"1\">a <a>", "</a></tspan>", "b").replacen("<tspan", "<text><tspan", 1);
-    let end = tspans.len() - "</svg>".len();
-    let tspans = format!("{}</text></svg>", &tspans[..end]);
+    let tspans = tspans.replace("</svg>", "</text></svg>");
     let long = format!("<text style=\"text-transform:capitalize\">{}</text>", "ab c ".repeat(n));
     let cases = [
         (tspans, n + 1),

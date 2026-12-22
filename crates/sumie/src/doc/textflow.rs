@@ -67,11 +67,11 @@ pub(crate) struct FlowElem {
     pub(crate) node: u32,
     /// 親の要素（[`TextFlow::elems`] の番号。`text` は NONE）
     pub(crate) parent: u32,
-    /// 文字の値（[`TextFlow::values`] の番号）
+    /// 文字の値（[`TextFlow::values`] の番号。親か直前に置いたものと同じ値なら、番号も同じ）
     pub(crate) values: u32,
     /// 描くのに使う計算した値（[`TextFlow::styles`] の番号。箱のない `tspan` は、箱のある親のもの）
     pub(crate) style: u32,
-    /// 自分の計算した値（中の要素が受け継ぐ。箱のある要素なら `style` と同じ）
+    /// 自分の計算した値（中の要素が受け継ぐ。箱のある要素なら `style` と同じ）。値が親か直前に置いたものと同じなら、番号も同じ
     pub(crate) own_style: u32,
     /// 字の範囲（中の要素の字も）
     pub(crate) from: u32,
@@ -195,7 +195,9 @@ pub(crate) fn text_flow<'b>(
     let mut stack = MVec::new(budget);
     let Some(n) = d.xml.node(item.node) else { return Ok(w.out) };
     w.out.styles.push(item.computed)?;
-    let elem = w.push_elem(item.node, NONE, values, (0, 0), false)?;
+    w.out.values.push(values)?;
+    let at = w.out.values.len().saturating_sub(1) as u32;
+    let elem = w.push_elem(item.node, NONE, at, (0, 0), (false, false))?;
     stack.push(FlowFrame { elem, child: n.first_child })?;
     while let Some(top) = stack.last_mut() {
         budget.spend(cost::OP_STEP)?;
@@ -221,19 +223,17 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         &mut self,
         node: u32,
         parent: u32,
-        values: TextValues,
+        values: u32,
         (style, own_style): (u32, u32),
-        on_path: bool,
+        (boxless, on_path): (bool, bool),
     ) -> Result<u32, Error> {
         let id = self.out.elems.len() as u32;
         let from = self.out.chars.len() as u32;
-        let at = self.out.values.len() as u32;
-        self.out.values.push(values)?;
         let none = NumRange::default();
         self.out.elems.push(FlowElem {
             node,
             parent,
-            values: at,
+            values,
             style,
             own_style,
             from,
@@ -245,7 +245,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             rotate: none,
             text_length: 0.0,
             glyphs: 0,
-            boxless: u8::from(style != own_style),
+            boxless: u8::from(boxless),
             on_path: u8::from(on_path),
             pad: [0; 1],
         })?;
@@ -283,8 +283,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let Some(before) = self.out.values.get(up.values as usize).copied() else { return Ok(None) };
         let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: &self.ids.text, base: self.base };
         let mut values = text_values(&cx, &before, specs, n, node, role, &c, own, budget)?;
-        let own_style = self.out.styles.len() as u32;
-        self.out.styles.push(c)?;
+        let own_style = shared(&mut self.out.styles, up.own_style, c, budget)?;
         let style = if contents {
             values.unshift(&before);
             up.style
@@ -292,7 +291,8 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             own_style
         };
         let on_path = up.on_path != 0 || local == b"textPath";
-        self.push_elem(node, parent, values, (style, own_style), on_path).map(Some)
+        let values = shared(&mut self.out.values, up.values, values, budget)?;
+        self.push_elem(node, parent, values, (style, own_style), (contents, on_path)).map(Some)
     }
 
     /// 文字の節 1 つ。
@@ -514,6 +514,21 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         }
         Ok(())
     }
+}
+
+/// 値を置いて番号を返す。親のもの（`up`）か最後に置いたものと同じなら、その番号を使い回す（書き方の同じ `tspan` が並んでも、要素ごとに
+/// 持たない）。
+fn shared<T: Plain + PartialEq>(all: &mut MVec<'_, T>, up: u32, x: T, budget: &Budget<'_>) -> Result<u32, Error> {
+    budget.spend(cost::TEXT_SHARE)?;
+    let len = all.len() as u32;
+    let last = len.saturating_sub(1);
+    for at in [up, last] {
+        if all.get(at as usize) == Some(&x) {
+            return Ok(at);
+        }
+    }
+    all.push(x)?;
+    Ok(len)
 }
 
 /// 長さを解く文脈（文字の大きさ・行の高さと、持つ数の上限）。

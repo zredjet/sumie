@@ -367,6 +367,29 @@ fn trailing_space_cuts_the_lists() {
     assert_eq!((e.text_length, e.glyphs), (0.0, 0));
 }
 
+/// 同じ計算した値は番号を使い回す（`from-font` を書いた要素だけは、書体を選ぶ要素が違うので別に持つ）。
+#[test]
+fn equal_values_are_shared() {
+    let ids = |body: &str| {
+        let f = one(body);
+        let of = |g: &dyn Fn(&FlowElem) -> u32| f.elems.iter().map(g).collect::<Vec<_>>();
+        (of(&|e| e.values), of(&|e| e.style), f.values.len(), f.styles.len())
+    };
+    // 親と同じ・直前と同じ・どちらとも違う
+    let body =
+        "<text>a<tspan>b</tspan><tspan font-size='9'>c</tspan><tspan font-size='9'>d</tspan><tspan>e</tspan></text>";
+    assert_eq!(ids(body), (vec![0, 0, 1, 1, 0], vec![0, 0, 1, 1, 0], 2, 2));
+    let from = "style='font-size-adjust:from-font'";
+    let body = format!("<text>a<tspan {from}>b<tspan>c</tspan></tspan><tspan {from}>d</tspan></text>");
+    let (values, _, n, _) = ids(&body);
+    assert_eq!((values, n), (vec![0, 1, 1, 2], 3));
+    // 箱のない tspan の印は、番号の違いでなく自分の値で付ける
+    let f = one(
+        "<text opacity='.5'><tspan style='display:contents'>a<tspan style='display:contents'>b</tspan></tspan></text>",
+    );
+    assert_eq!(f.elems.iter().map(|e| (e.style, e.boxless)).collect::<Vec<_>>(), [(0, 0), (0, 1), (0, 1)]);
+}
+
 /// `text-transform`（語の境と、節をまたぐ動きは Chrome 159 の字の幅と照らした）。
 #[test]
 fn text_transform() {
@@ -477,7 +500,7 @@ fn from_font_points_at_its_element() {
     let f = one(
         "<g font-family='Q' style='font-size-adjust:from-font'><g font-family='R'><text>a<tspan>b</tspan></text></g></g>",
     );
-    assert_eq!(f.values.len(), 3);
+    assert_eq!(f.values.len(), 2);
     for e in 0..2 {
         assert_eq!((f.v(e).adjust_from, f.v(e).adjust_owner), (1, 0));
     }

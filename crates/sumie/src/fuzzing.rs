@@ -4811,6 +4811,13 @@ pub fn text_flows(d: &crate::Document<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> R
     flow_parts(d, &budget, f)
 }
 
+/// [`text_flows`] の手間と確保の山（計測用）。
+pub fn text_flows_cost(d: &crate::Document<'_>) -> Result<(u64, u64), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    flow_parts(d, &budget, &mut |_| {})?;
+    Ok((budget.work(), budget.peak()))
+}
+
 fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> Result<(), Error> {
     use crate::doc::textflow::{FlowIds, NumRange, text_flow};
     let ids = FlowIds::new();

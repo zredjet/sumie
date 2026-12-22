@@ -667,6 +667,8 @@ pub(crate) const UNICODE_CASE: u64 = 40;
 pub(crate) const TEXT_VALUES: u64 = 64;
 /// 文字の節の字 1 つを読む手間（符号の解き・空白のまとめ・語の境の状態）。
 pub(crate) const TEXT_CHAR: u64 = 16;
+/// 計算した値を、親のものと最後に置いたものの 2 つと比べて使い回す手間。
+pub(crate) const TEXT_SHARE: u64 = 48;
 
 // T：文字を木に入れる
 
