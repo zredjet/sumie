@@ -2,11 +2,13 @@
 //!
 //! まとまりごとに（[`Normalizer::put_cluster`]）：
 //!
-//! 1. 1 字だけなら、書体が持てばそのまま。持たなければ、持つ所まで 1 段ずつ正準に分解する。2 字以上なら、書体が持つ限り深く分解する
+//! 1. 記号の付かない字は、書体が持てばそのまま。持たなければ、持つ所まで 1 段ずつ正準に分解する。記号の付いた字とその記号は、書体が持つ
+//!    限り深く分解する（記号の中に異体字セレクタがあれば、付かない字と同じ）
 //! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。それで足りない字があれば、まとまりの全部を合成した形
 //!    （NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
-//! 3. ハングルの音節だけは別の決まり（[`Normalizer::hangul`]。`hb-shape` 15.2.0 の実測）：音節 1 字にできなければ、途中の形を作らず字母の
-//!    まま組む
+//! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）：
+//!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。タイ文字の「ำ」（U+0E33）とラオ文字の
+//!    U+0EB3 は、上の輪と「า」の 2 つに分け、輪を声調などの記号の前に置く（[`Normalizer::am`]）
 //! 4. 異体字セレクタは、書体がその組を持てば、組の字形にして消す
 //! 5. 見えない字（Default_Ignorable）と制御文字は、幅 0 の印を付ける。書体の置き換えの規則（ZWJ など）が見るので、並びには残す
 //! 6. 書体が持たない空白とハイフンは、[`super::space`] の代わりで描く印を付ける
@@ -72,6 +74,17 @@ struct NormPart {
 
 impl Plain for NormPart {}
 
+impl NormPart {
+    fn new(c: char, source: u32) -> NormPart {
+        // タイ文字の下の母音（クラス 103）は、U+0E3A（9）より前に並べる（`hb-shape` 15.2.0 の実測）
+        let ccc = match props(c).ccc() {
+            103 => 3,
+            ccc => ccc,
+        };
+        NormPart { c, source, glyph: GlyphId(0), ccc, fixed: false, alone: false, pad: [0; 3] }
+    }
+}
+
 /// 書体が持つかを見る字か（見えない字・制御文字・行と段落の区切りの字は見ない。`font::fallback` と同じ）。
 fn counts(c: char) -> bool {
     let p = props(c);
@@ -88,22 +101,31 @@ fn is_selector(c: char) -> bool {
     matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
+/// タイ文字とラオ文字の、上に付く母音と声調（[`Normalizer::am`] の輪が前に出るもの。`hb-shape` 15.2.0 の実測）。
+fn is_above(c: char) -> bool {
+    matches!(c, '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4c}' | '\u{e4e}')
+        || matches!(c, '\u{eb1}' | '\u{eb4}'..='\u{eb7}' | '\u{ebb}' | '\u{ec8}'..='\u{ecc}' | '\u{ece}')
+}
+
 /// 1 つの書体の正規化。作業の並びを使い回す。
 pub(crate) struct Normalizer<'a, 'b> {
     budget: &'b Budget<'b>,
     set: &'a FontSet,
     no: FaceNo,
     face: Option<Face<'a>>,
+    /// AAT の組版（`morx`）で組む書体か
+    aat: bool,
     parts: MVec<'b, NormPart>,
 }
 
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
-        Normalizer { budget, set, no: FaceNo(0), face: None, parts: MVec::new(budget) }
+        Normalizer { budget, set, no: FaceNo(0), face: None, aat: false, parts: MVec::new(budget) }
     }
 
-    /// 書体を替える。
-    pub(crate) fn use_face(&mut self, no: FaceNo) {
+    /// 書体を替える。`aat` は、その書体を AAT の組版（`morx`）で組むか。
+    pub(crate) fn use_face(&mut self, no: FaceNo, aat: bool) {
+        self.aat = aat;
         if self.face.is_none() || no != self.no {
             (self.no, self.face) = (no, self.set.face(no));
         }
@@ -135,11 +157,14 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             return Ok(());
         }
         self.parts.clear();
-        let deep = chars.len() > 1;
+        let mut deep = true;
         let mut from = 0usize;
         while let [t, rest @ ..] = chars.get(from..).unwrap_or(&[]) {
             self.budget.spend(cost::NORM_CHAR)?;
-            let used = self.hangul(*t, rest)?;
+            if from == 0 || !props(t.c).category().is_mark() {
+                deep = !is_selector(t.c) && self.marked(rest)?;
+            }
+            let used = if self.aat { 0 } else { self.hangul(*t, rest)? };
             if used > 0 {
                 from = from.saturating_add(used);
                 continue;
@@ -161,7 +186,9 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 from = from.saturating_add(1);
                 continue;
             }
-            self.split(*t, deep)?;
+            if self.aat || !self.am(*t)? {
+                self.split(*t, deep)?;
+            }
         }
         canonical_order(self.budget, self.parts.as_mut_slice(), |p| p.ccc)?;
         self.recompose()?;
@@ -171,13 +198,29 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         self.put_all(cluster, out)
     }
 
+    /// `rest` の頭に記号が付いていて、その中に異体字セレクタがないか。
+    fn marked(&self, rest: &[CasedChar]) -> Result<bool, Error> {
+        let mut any = false;
+        for n in rest {
+            self.budget.spend(cost::NORM_CHAR)?;
+            if is_selector(n.c) {
+                return Ok(false);
+            }
+            if !props(n.c).category().is_mark() {
+                break;
+            }
+            any = true;
+        }
+        Ok(any)
+    }
+
     /// ハングルの音節 1 つ（字母の並び・音節の字・音節の字と終声）を足し、使った字の数を返す（音節でなければ 0）。
     ///
     /// 書体が音節の全部を 1 字で持てば、それにする。でなければ、字母の並びは字母のまま（初声と中声だけを合わせることはしない）。音節の字は、
     /// 字母の全部（終声が続くなら、初声と中声）を書体が持てば字母に分け、持たなければそのまま。
     fn hangul(&mut self, t: CasedChar, rest: &[CasedChar]) -> Result<usize, Error> {
         let second = rest.first().map(|n| n.c);
-        let tail = |c: Option<char>| c.filter(|c| matches!(c, '\u{11a8}'..='\u{11c2}'));
+        let tail = |c: Option<char>| c.filter(|c| matches!(c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}'));
         // 初声と中声、終声と、使った字の数
         let (two, last, used): (_, _, usize) = match (t.c, second) {
             ('\u{1100}'..='\u{1112}', Some(v @ '\u{1161}'..='\u{1175}')) => {
@@ -193,60 +236,112 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                     (Some((a, b)), last, if last.is_some() { 2 } else { 1 })
                 }
             }
-            _ => return Ok(0),
+            _ => return self.old_hangul(t, rest),
         };
         let Some((l, v)) = two else { return Ok(0) };
         self.budget.spend(cost::NORM_CHAR.saturating_add(cost::UNICODE_COMPOSE))?;
-        // 声点は、送りがあれば（書体にない字の .notdef も）、音節の前に置く
-        let tone = used.checked_sub(1).and_then(|k| rest.get(k)).filter(|n| matches!(n.c, '\u{302e}' | '\u{302f}'));
-        let mut taken = used;
-        if let Some(tone) = tone
-            && let Some(face) = self.face
-            && face.advance(self.held(tone.c)?.unwrap_or(GlyphId(0))).is_some_and(|w| w != 0)
-        {
-            self.jamo(tone.c, tone.source)?;
-            taken = taken.saturating_add(1);
-        }
         let open = compose(l, v);
-        let whole = open.and_then(|c| last.map_or(Some(c), |last| compose(c, last)));
-        if let Some(c) = whole
-            && self.held(c)?.is_some()
-        {
-            self.jamo(c, t.source)?;
-            return Ok(taken);
-        }
+        let whole = match open.and_then(|c| last.map_or(Some(c), |last| compose(c, last))) {
+            Some(c) if self.held(c)?.is_some() => Some(c),
+            _ => None,
+        };
         // 音節の字なら、中声は同じ字から。終声は、同じ字からか、続きの字
         let syllable = matches!(t.c, '\u{ac00}'..='\u{d7a3}');
         let own = last.filter(|_| used == 1);
+        let mut split = !syllable || (self.held(l)?.is_some() && self.held(v)?.is_some());
+        if let Some(last) = own {
+            split = split && self.held(last)?.is_some();
+        }
+        if whole.is_none()
+            && !split
+            && let (Some(open), Some(last)) = (open, own)
+            && self.held(open)?.is_some()
+            && self.held(last)?.is_some()
+        {
+            // 終声つきの音節の字は、「終声のない音節」と終声に分けてもよい（このときだけ、声点は動かない）
+            self.jamo(open, t.source)?;
+            self.jamo(last, t.source)?;
+            return Ok(used);
+        }
+        // 音節の字と終声の 2 字は、1 字にできなければ、書体が音節の字も字母も持つときだけ、声点の前の 1 音節とみる
+        let apart = syllable && used == 2 && whole.is_none() && !(split && self.held(t.c)?.is_some());
+        let taken = used.saturating_add(if apart { 0 } else { self.tone(rest, used)? });
+        if let Some(c) = whole {
+            self.jamo(c, t.source)?;
+            return Ok(taken);
+        }
         let source = |k: usize| rest.get(k).map_or(t.source, |n| n.source);
         let (second, third) = match (syllable, own) {
             (true, Some(_)) => (t.source, t.source),
             (true, None) => (t.source, source(0)),
             (false, _) => (source(0), source(1)),
         };
-        let mut held = !syllable || (self.held(l)?.is_some() && self.held(v)?.is_some());
-        if let Some(last) = own {
-            held = held && self.held(last)?.is_some();
-        }
-        if held {
+        if split {
             self.jamo(l, t.source)?;
             self.jamo(v, second)?;
-        } else if let (Some(open), Some(last)) = (open, own)
-            && self.held(open)?.is_some()
-            && self.held(last)?.is_some()
-        {
-            // 終声つきの音節の字は、「終声のない音節」と終声に分けてもよい
-            self.jamo(open, t.source)?;
         } else {
             self.jamo(t.c, t.source)?;
-            if own.is_some() {
-                return Ok(taken);
-            }
         }
-        if let Some(last) = last {
+        if let Some(last) = last.filter(|_| split || own.is_none()) {
             self.jamo(last, third)?;
         }
         Ok(taken)
+    }
+
+    /// 初声か中声が今の音節にない（古い字母・埋め草）音節 1 つ（初声・中声と、あれば終声）。字母のまま組む。
+    fn old_hangul(&mut self, t: CasedChar, rest: &[CasedChar]) -> Result<usize, Error> {
+        let leads = matches!(t.c, '\u{1100}'..='\u{115f}' | '\u{a960}'..='\u{a97c}');
+        let Some(v) =
+            rest.first().filter(|n| leads && matches!(n.c, '\u{1160}'..='\u{11a7}' | '\u{d7b0}'..='\u{d7c6}'))
+        else {
+            return Ok(0);
+        };
+        let last = rest.get(1).filter(|n| matches!(n.c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}'));
+        self.budget.spend(cost::NORM_CHAR)?;
+        let used: usize = if last.is_some() { 3 } else { 2 };
+        let taken = used.saturating_add(self.tone(rest, used)?);
+        self.jamo(t.c, t.source)?;
+        self.jamo(v.c, v.source)?;
+        if let Some(last) = last {
+            self.jamo(last.c, last.source)?;
+        }
+        Ok(taken)
+    }
+
+    /// `used` 字の音節のすぐ後ろの声点は、送りがあれば（書体にない字の .notdef も）、音節の前に置く。使った字の数を返す。
+    fn tone(&mut self, rest: &[CasedChar], used: usize) -> Result<usize, Error> {
+        let tone = used.checked_sub(1).and_then(|k| rest.get(k)).filter(|n| matches!(n.c, '\u{302e}' | '\u{302f}'));
+        if let Some(tone) = tone
+            && let Some(face) = self.face
+            && face.advance(self.held(tone.c)?.unwrap_or(GlyphId(0))).is_some_and(|w| w != 0)
+        {
+            self.jamo(tone.c, tone.source)?;
+            return Ok(1);
+        }
+        Ok(0)
+    }
+
+    /// タイ文字の「ำ」とラオ文字の U+0EB3 を、上の輪と「า」の 2 つに分ける。輪は、すぐ前に続く上の記号（母音・声調）の前に置く。書体が
+    /// 2 つを持たなければ分けない（`false`）。
+    fn am(&mut self, t: CasedChar) -> Result<bool, Error> {
+        let (ring, aa) = match t.c {
+            '\u{e33}' => ('\u{e4d}', '\u{e32}'),
+            '\u{eb3}' => ('\u{ecd}', '\u{eb2}'),
+            _ => return Ok(false),
+        };
+        if self.held(ring)?.is_none() || self.held(aa)?.is_none() {
+            return Ok(false);
+        }
+        let mut at = self.parts.len();
+        while let Some(before) = at.checked_sub(1)
+            && self.parts.get(before).is_some_and(|p| is_above(p.c))
+        {
+            self.budget.spend(cost::NORM_CHAR)?;
+            at = before;
+        }
+        self.parts.insert(at, NormPart::new(ring, t.source))?;
+        self.put_part(aa, t.source)?;
+        Ok(true)
     }
 
     /// 音節の字か字母を、ほかと合わせない字として足す。
@@ -268,10 +363,12 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         }
     }
 
-    /// 字 1 つを、書体が持つ形に分けて `parts` に足す。`deep` なら持つ限り深く、でなければ持つ所まで浅く。どの形でも持たなければ、
+    /// 字 1 つを、書体が持つ形に分けて `parts` に足す。`deep`（記号の付いた字）なら持つ限り深く、でなければ持つ所まで浅く。どの形でも持たなければ、
     /// そのまま。
     fn split(&mut self, t: CasedChar, deep: bool) -> Result<(), Error> {
         self.budget.spend(cost::NORM_CHAR.saturating_add(cost::UNICODE_DECOMPOSE))?;
+        // ハングルの音節の字は、持てば分けない（分けても、記号でない字母は合わせ直さない）
+        let deep = deep && !matches!(t.c, '\u{ac00}'..='\u{d7a3}');
         let mut tails = ['\0'; MAX_DECOMPOSED];
         let (mut n, mut head) = (0usize, t.c);
         // 持つ形のうち、選んだもの：頭の字と、後ろの字の数
@@ -303,8 +400,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     }
 
     fn put_part(&mut self, c: char, source: u32) -> Result<(), Error> {
-        let ccc = props(c).ccc();
-        self.parts.push(NormPart { c, source, glyph: GlyphId(0), ccc, fixed: false, alone: false, pad: [0; 3] })
+        self.parts.push(NormPart::new(c, source))
     }
 
     /// 書体が持つ合成済みの字に合わせる（正準の合成。並べたあとの `parts` に、前から詰めて書く）。
@@ -319,6 +415,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 && !p.alone
                 && !s.alone
                 && (to == at.saturating_add(1) || last < p.ccc)
+                && props(p.c).category().is_mark()
                 && let Some(c) = compose(s.c, p.c)
                 && self.held(c)?.is_some()
             {
@@ -397,7 +494,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                     _ => match self.borrowed(p.c)? {
                         Some(g) => (g, norm_flags::STAND_IN),
                         None if counts(p.c) => (GlyphId(0), norm_flags::MISSING),
-                        None => (GlyphId(0), norm_flags::HIDDEN),
+                        None => (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN),
                     },
                 }
             };

@@ -165,16 +165,18 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
-    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_face`] でここが替える）。
+    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_face`] でここが替える）。`aat` は、その
+    /// 区切りを AAT の組版（`morx`）で組むか。
     pub(crate) fn normalize(
         &self,
         input: &TextInput<'_>,
         item: &TextItem,
+        aat: bool,
         normalizer: &mut Normalizer<'_, 'b>,
         out: &mut MVec<'_, NormChar>,
     ) -> Result<(), Error> {
         let budget = self.clusters.budget();
-        normalizer.use_face(item.face);
+        normalizer.use_face(item.face, aat);
         let mut plain: MVec<'b, CasedChar> = MVec::new(budget);
         let mut from = item.chars.from;
         for cluster in item.clusters.of(self.clusters.as_slice()) {

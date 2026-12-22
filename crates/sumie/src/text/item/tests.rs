@@ -184,7 +184,7 @@ fn small_capitals() {
         let mut n = Normalizer::new(b, &set);
         let mut out = MVec::new(b);
         for i in items.items.as_slice() {
-            items.normalize(&doc.input(), i, &mut n, &mut out).unwrap();
+            items.normalize(&doc.input(), i, false, &mut n, &mut out).unwrap();
         }
         let got: Vec<_> = out.as_slice().iter().map(|c| (c.c, c.source, c.cluster)).collect();
         let want = [

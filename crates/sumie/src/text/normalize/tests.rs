@@ -9,9 +9,13 @@ use super::*;
 use crate::text::tests::{budget, font_set};
 
 fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
+    parts_with(font, text, missing, false)
+}
+
+fn parts_with(font: FontBuilder, text: &str, missing: Missing, aat: bool) -> Vec<NormChar> {
     let (b, set) = (budget(), font_set(&[font]));
     let mut n = Normalizer::new(&b, &set);
-    n.use_face(FaceNo(0));
+    n.use_face(FaceNo(0), aat);
     let chars: Vec<_> = (10..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
     let mut out = MVec::new(&b);
     n.put_cluster(&chars, missing, &mut out).unwrap();
@@ -121,12 +125,104 @@ fn hangul_syllables() {
     assert_eq!(tone("한\u{302e}", jamo, true), "D55C=1 302E=2");
     assert_eq!(tone("한", "한\u{302e}", false), "302E=0! D55C=1");
     assert_eq!(tone("한", "한\u{302e}", true), "D55C=1 302E=0!");
-    assert_eq!(tone("하\u{302e}\u{11ab}", "하\u{11ab}\u{302e}하", false), "302E=2 D558=1 11AB=3 D558=1");
+    assert_eq!(tone("하\u{302e}\u{11ab}", "하\u{11ab}\u{302e}하", false), "D558=1 11AB=3 302E=2 D558=1");
     assert_eq!(tone(jamo, jamo, false), "302E=4 1112=1 1161=2 11AB=3");
     assert_eq!(tone("a\u{302e}", "a\u{302e}", false), "a=1 302E=2");
     // 全部を合成した形
     let out = parts(char_font("A", "Regular", 400, "한"), "\u{1112}\u{1161}\u{11ab}", Missing::Nothing);
     assert_eq!(show(&out), "D55C=1");
+}
+
+/// 声点が音節の前へ動く書体（`hb-shape` 15.2.0 で、持つ字の 32 通りを読んだ。持つ字だけで描けない組は見ない）。`X` は古い終声、`M` は声点。
+#[test]
+fn hangul_tone_marks() {
+    let all = [('L', '\u{1112}'), ('V', '\u{1161}'), ('T', '\u{11ab}'), ('O', '하'), ('C', '한')];
+    let more = [('X', '\u{11d9}'), ('M', '\u{302f}'), ('Y', '\u{119e}'), ('Z', '\u{a960}')];
+    let letters: Vec<_> = all.into_iter().chain(more).collect();
+    let real = |s: &str| s.chars().map(|k| letters.iter().find(|a| a.0 == k).unwrap().1).collect::<String>();
+    for bits in 0u32..32 {
+        let mut h: String = (0..).zip(all).filter(|(k, _)| bits >> k & 1 != 0).map(|(_, a)| a.0).collect();
+        h.push_str("XMYZ");
+        let has = |s: &str| s.chars().all(|c| h.contains(c));
+        for (text, before) in [
+            ("OM", true),
+            ("LVM", true),
+            ("LVTM", true),
+            ("LVXM", true),
+            ("LYM", true),
+            ("ZVXM", true),
+            ("CM", has("C") || has("LVT")),
+            ("OTM", has("C") || has("LVO")),
+            ("OXM", has("LVO")),
+            ("CXM", false),
+            ("LM", false),
+            ("TM", false),
+        ] {
+            let out = parts(char_font("A", "Regular", 400, &real(&h)), &real(text), Missing::Marks);
+            if out.iter().all(|n| n.flags == 0) {
+                let at = out.iter().position(|n| n.c == '\u{302f}').unwrap();
+                assert_eq!(at, if before { 0 } else { out.len() - 1 }, "{h} / {text}：{}", show(&out));
+            }
+        }
+    }
+}
+
+/// タイ文字の「ำ」とラオ文字の U+0EB3：2 つに分け、輪を上の記号の前へ置く（`hb-shape` 15.2.0 の実測）。
+#[test]
+fn sara_am() {
+    let thai = "ก\u{e4d}\u{e32}\u{e33}\u{e48}\u{e34}\u{e38}\u{e3a}";
+    let lao = "ກ\u{ecd}\u{eb2}\u{eb3}\u{ec8}\u{eb8}";
+    for (held, text, want) in [
+        (thai, "ก\u{e33}", "E01=1 E4D=2 E32=3"),
+        (thai, "ก\u{e48}\u{e33}", "E01=1 E4D=2 E48=5 E32=3"),
+        (thai, "ก\u{e34}\u{e48}\u{e33}", "E01=1 E4D=2 E34=6 E48=5 E32=3"),
+        // 下の母音は越えない
+        (thai, "ก\u{e38}\u{e48}\u{e33}", "E01=1 E38=7 E4D=2 E48=5 E32=3"),
+        (thai, "ก\u{e48}\u{e38}\u{e33}", "E01=1 E38=7 E48=5 E4D=2 E32=3"),
+        (thai, "ก\u{e33}\u{e33}", "E01=1 E4D=2 E32=3 E4D=2 E32=3"),
+        (thai, "ก\u{e48}\u{e4d}\u{e32}", "E01=1 E48=5 E4D=2 E32=3"),
+        // 下の母音は U+0E3A の前
+        (thai, "ก\u{e3a}\u{e38}", "E01=1 E38=7 E3A=8"),
+        (lao, "ກ\u{ec8}\u{eb3}", "E81=1 ECD=2 EC8=5 EB2=3"),
+        (lao, "ກ\u{eb8}\u{eb3}", "E81=1 EB8=6 ECD=2 EB2=3"),
+        // 2 つを持たない書体では分けない
+        ("ก\u{e4d}\u{e33}", "ก\u{e33}", "E01=1 E33=3"),
+        ("ก\u{e32}\u{e33}", "ก\u{e33}", "E01=1 E33=3"),
+    ] {
+        assert_eq!(show(&parts(char_font("A", "Regular", 400, held), text, Missing::Nothing)), want, "{text:?}");
+    }
+    let out = parts(char_font("A", "Regular", 400, thai), "ก\u{e48}\u{e33}", Missing::Nothing);
+    assert_eq!(out.iter().map(|n| (n.source, n.cluster)).collect::<Vec<_>>(), [(10, 10), (12, 10), (11, 10), (12, 10)]);
+}
+
+/// AAT の組版（`morx`）で組む書体では、ハングルとタイ文字の特別な決まりを使わない（`morx` が分けて合わせる）。
+#[test]
+fn letters_are_left_to_morx() {
+    for (held, text, want) in [
+        ("ก\u{e4d}\u{e32}\u{e33}\u{e48}", "ก\u{e48}\u{e33}", "E01=1 E48=5 E33=4"),
+        ("하한\u{11ab}\u{302e}", "하\u{11ab}", "D558=1 11AB=3"),
+        ("하한\u{11ab}\u{302e}", "한\u{302e}", "D55C=2 302E=4"),
+        ("\u{1112}\u{1161}하한\u{11ab}", "\u{1112}\u{1161}\u{11ab}", "1112=1 1161=2 11AB=5"),
+        ("e\u{301}é", "e\u{301}", "E9=3"),
+    ] {
+        let out = parts_with(char_font("A", "Regular", 400, held), text, Missing::Marks, true);
+        assert_eq!(show(&out), want, "{text:?}");
+    }
+}
+
+/// 分ける深さは、記号が付くかで決まる。異体字セレクタがあれば、付かない字と同じ。
+#[test]
+fn depth_depends_on_the_marks() {
+    let held = "e\u{301}\u{327}cçḉ\u{212b}Å\u{200d}";
+    for (text, want) in [
+        ("ḉ\u{200d}", "1E09=6 200D=9~"),
+        ("\u{212b}\u{200d}", "212B=7 200D=9~"),
+        ("\u{212b}\u{301}", "C5=8 301=2"),
+        ("\u{212b}\u{fe00}", "212B=7 FE00=0~"),
+        ("\u{212b}\u{301}\u{fe00}", "212B=7 301=2 FE00=0~"),
+    ] {
+        assert_eq!(show(&parts(char_font("A", "Regular", 400, held), text, Missing::Nothing)), want, "{text:?}");
+    }
 }
 
 /// もとの字の番号：分けた字は元の字、合わせた字は最初の字、まとまりは頭の字。
@@ -253,7 +349,7 @@ fn without_a_face() {
     let mut out = MVec::new(&b);
     for pass in 0..2 {
         n.put_cluster(&[CasedChar { c: 'é', source: pass }], Missing::Nothing, &mut out).unwrap();
-        n.use_face(FaceNo(9));
+        n.use_face(FaceNo(9), false);
     }
     assert_eq!(show(out.as_slice()), "E9=0! E9=0!");
 }
@@ -264,7 +360,7 @@ fn long_clusters_are_not_quadratic() {
     let work = |n: usize| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, "e\u{301}\u{323}")]));
         let mut x = Normalizer::new(&b, &set);
-        x.use_face(FaceNo(0));
+        x.use_face(FaceNo(0), false);
         let marks = ['\u{301}', '\u{323}'].into_iter().cycle().take(n);
         let chars: Vec<_> =
             (0..).zip(['e'].into_iter().chain(marks)).map(|(source, c)| CasedChar { c, source }).collect();
