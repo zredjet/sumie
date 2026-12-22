@@ -1109,7 +1109,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     番号も同じで、既定の実体は 0
   - 軸の値（16.16）：CSS の値を登録済みの軸に写し（`font-weight` → `wght`・`font-stretch` → `wdth`・`font-size` → `opsz`・`font-style` →
     `ital`・`slnt`）、`font-variation-settings` で上書きし、どれも軸の範囲に収める。`italic` は `ital` を 1、なければ `slnt` を −14。
-    `oblique a` は `slnt` を −a。`opsz` は変形を見ずに `font-size` をそのまま使う
+    `oblique a` は `slnt` を −a で、`ital` では傾けない（a が 14 度以上なら `ital` に触れず、小さければ 0。Chrome と同じ）。`opsz` は変形を
+    見ずに `font-size` をそのまま使う
   - 目盛りが CSS と違う書体（`wght` か `wdth` が 1〜1000 の外へ出る。macOS では Skia だけ）は、連続に動かさず、名前つきの実体を 1 つ選ぶ。
     段の名前を 300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ（Chrome の 442 通りの答えと同じ）
   - 座標：正規化 → `avar`（版 1）→ F2DOT14。計算は 16.16 の整数。`avar` の軸の写しは、−1→−1・0→0・1→1 の 3 つの組がなければ使わない

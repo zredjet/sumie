@@ -25,7 +25,8 @@ const F: i32 = ONE;
 
 fn weight(w: f64) -> FontSpec<'static> {
     let families = Families { names: &[], ends: &[] };
-    FontSpec { families, weight: w, stretch: 100.0, slope: Slope::Normal, size: 16.0, optical: true, variations: &[] }
+    let (slope, variations) = (Slope::Normal, &[][..]);
+    FontSpec { families, weight: w, stretch: 100.0, slope, size: 16.0, optical: true, variations, language: None }
 }
 
 /// 書体 1 つと、座標の組の置き場で、試す。

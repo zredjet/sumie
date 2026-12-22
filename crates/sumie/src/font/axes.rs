@@ -8,13 +8,14 @@
 //!   Regular・Bold・Black と Condensed・Extended）を 300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。
 //!   「いちばん近い段」ではない：狭い段と広い段に太字がなく、600 は Black に当たる（Chrome と同じ）
 //! - `font-style` → `ital`・`slnt`：`italic` は、`ital` があれば 1、なければ `slnt` を −14（CSS の `oblique` の既定の角度）。`oblique a` は
-//!   `slnt` を −a（CSS は時計回りに正、`slnt` は反時計回りに正）。右へ傾ける `oblique` で、`slnt` が右へ動かず `ital` があれば、`ital` を
-//!   1 にする。求めた向きに傾くかの境は、書体の選び方（単位 F）の答えと同じ
+//!   `slnt` を −a（CSS は時計回りに正、`slnt` は反時計回りに正）で、`ital` では傾けない：a が 14 度以上なら書体の既定の値のまま、
+//!   それより小さければ 0（Chrome と同じ）
 //! - `font-size` → `opsz`：`font-optical-sizing: auto` のとき、文字の大きさ（ユーザー単位）をそのまま使う。変形は見ない
 
 use super::basic::Face;
 use super::bytes::{Records, cut, tail, u16_at};
 use super::metrics::{AxisRange, Fvar};
+use super::select::weight_axis_is_css;
 use super::sfnt::Table;
 use super::spec::{FontSpec, Slope};
 use crate::budget::Budget;
@@ -32,7 +33,7 @@ const ONE: i32 = 1 << 16;
 const NORMAL_WIDTH: i32 = 100 * ONE;
 const REGULAR: i32 = 400 * ONE;
 const MEDIUM: i32 = 500 * ONE;
-/// `italic` を `slnt` で傾ける角度（度。CSS の `oblique` の既定の角度と同じ）。
+/// `italic` を `slnt` で傾ける角度（度）。CSS の `oblique` の既定の角度と同じで、`oblique` がこれ以上なら `ital` の軸に触れない。
 const ITALIC_ANGLE: i32 = 14 * ONE;
 
 /// 数を 16.16 に（四捨五入。収まらなければ端）。
@@ -45,25 +46,22 @@ fn within(v: i32, r: &AxisRange) -> i32 {
     v.max(r.min).min(r.max)
 }
 
-/// 軸の目盛りが CSS の太さ（1〜1000）か。書体の選び方（単位 F）と同じ境。
-fn is_css_weight(r: &AxisRange) -> bool {
-    r.min >= ONE && r.max <= 1000 * ONE
-}
-
 /// 軸の目盛りが CSS の幅（%）か。
 fn is_percent(r: &AxisRange) -> bool {
     r.min >= ONE && r.max <= 1000 * ONE
 }
 
-/// `font-style` に当たる、`ital` と `slnt` の値（16.16。`slnt` は度で、右へ傾くのが負）。`ital`・`slnt` は書体の軸の範囲。
-fn slope(style: Slope, ital: Option<AxisRange>, slnt: Option<AxisRange>) -> (i32, i32) {
-    let has_italic = ital.is_some_and(|r| r.max > 0);
+/// `font-style` に当たる、`ital` と `slnt` の値（16.16。`slnt` は度で、右へ傾くのが負）。`ital` は書体の軸の範囲。
+fn slope(style: Slope, ital: Option<AxisRange>) -> (i32, i32) {
     match style {
         Slope::Normal => (0, 0),
-        Slope::Italic if has_italic => (ONE, 0),
+        Slope::Italic if ital.is_some_and(|r| r.max > 0) => (ONE, 0),
         Slope::Italic => (0, ITALIC_ANGLE.saturating_neg()),
-        Slope::Oblique(a) if a > 0.0 && has_italic && slnt.is_none_or(|r| r.min >= 0) => (ONE, 0),
-        Slope::Oblique(a) => (0, fixed(-a)),
+        Slope::Oblique(a) => {
+            let angle = fixed(a);
+            let ital = ital.filter(|_| angle >= ITALIC_ANGLE).map_or(0, |r| r.default);
+            (ital, angle.saturating_neg())
+        }
     }
 }
 
@@ -79,13 +77,13 @@ pub(crate) fn values(
     // 同じ名前の軸が 2 つあれば、前のもので決める（書体の選び方と同じ）
     let range =
         |tag: &[u8; 4]| (0..fvar.axes()).filter_map(|i| fvar.axis(i)).find(|a| &a.tag.0 == tag).map(|a| a.range);
-    budget.spend(cost::VAR_AXIS.saturating_mul(fvar.axes() as u64).saturating_mul(4))?;
+    budget.spend(cost::VAR_AXIS.saturating_mul(fvar.axes() as u64).saturating_mul(3))?;
     let (weight, width) = (range(b"wght"), range(b"wdth"));
-    let css_weight = weight.is_none_or(|r| is_css_weight(&r));
+    let css_weight = weight.is_none_or(|r| weight_axis_is_css(&r));
     let percent = width.is_none_or(|r| is_percent(&r));
     let step = if css_weight && percent { None } else { step_for(budget, face, fvar, spec)? };
     let step = step.and_then(|k| fvar.instance(k));
-    let (ital, slnt) = slope(spec.slope, range(b"ital"), range(b"slnt"));
+    let (ital, slnt) = slope(spec.slope, range(b"ital"));
 
     for i in 0..fvar.axes() {
         budget.spend(cost::VAR_AXIS)?;

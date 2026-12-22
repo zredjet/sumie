@@ -166,8 +166,8 @@ impl<'a> VarFace<'a> {
         let css = |tag| self.axis(tag).is_none_or(|r| r[0] >= ONE && r[2] <= 1000 * ONE);
         let (css_weight, percent) = (css(b"wght"), css(b"wdth"));
         let step = if css_weight && percent { None } else { self.step(ask) };
-        let italic_axis = self.axis(b"ital").is_some_and(|r| r[2] > 0);
-        let leans_right = self.axis(b"slnt").is_some_and(|r| r[0] < 0);
+        let italic = self.axis(b"ital");
+        let italic_axis = italic.is_some_and(|r| r[2] > 0);
         let mut out = Vec::new();
         for (k, (tag, [min, default, max])) in self.axes.iter().enumerate() {
             let v = match (tag, ask.style) {
@@ -175,10 +175,11 @@ impl<'a> VarFace<'a> {
                 (b"wdth", _) if percent => fixed(ask.stretch),
                 (b"opsz", _) if ask.optical => fixed(ask.size),
                 (b"ital", Style::Italic) => ONE,
-                (b"ital", Style::Oblique(a)) if a > 0.0 && !leans_right => ONE,
+                // 14 度以上の `oblique` は、この軸に触れない
+                (b"ital", Style::Oblique(a)) if fixed(a) >= 14 * ONE => italic.map_or(0, |r| r[1]),
                 (b"ital", _) => 0,
                 (b"slnt", Style::Italic) if !italic_axis => -14 * ONE,
-                (b"slnt", Style::Oblique(a)) if leans_right || a <= 0.0 || !italic_axis => fixed(-a),
+                (b"slnt", Style::Oblique(a)) => fixed(-a),
                 (b"slnt", _) => 0,
                 _ => step.map_or(*default, |s| s[k]),
             };

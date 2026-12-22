@@ -21,6 +21,7 @@ const PLAIN: FontSpec<'static> = FontSpec {
     size: 16.0,
     optical: true,
     variations: &[],
+    language: None,
 };
 
 /// 軸の値を、目盛りの数で返す。
@@ -68,7 +69,8 @@ fn variation_settings_win() {
     assert_eq!(read(&f, &spec), [333.5, -10.0, 0.0]);
 }
 
-/// 傾き：`italic` は `ital`、なければ `slnt` の −14 度。`oblique` は時計回りに正で、`slnt` は反時計回りに正。
+/// 傾き：`italic` は `ital`、なければ `slnt` の −14 度。`oblique` は時計回りに正で、`slnt` は反時計回りに正。`ital` には、14 度以上なら
+/// 触れず、小さければ 0（どれも、軸の値を棒の高さで読む書体を作って、Chrome で確かめた）。
 #[test]
 fn slopes() {
     let slnt = font(&[(b"slnt", [-20.0, 0.0, 20.0])]);
@@ -80,7 +82,10 @@ fn slopes() {
     let all = |slope| [&slnt, &narrow, &ital, &default_italic].map(|f| get(f, slope)).concat();
     assert_eq!(all(Slope::Normal), [0.0; 4]);
     assert_eq!(all(Slope::Italic), [-14.0, -10.0, 1.0, 1.0]);
-    assert_eq!(all(Slope::Oblique(6.5)), [-6.5, -6.5, 1.0, 1.0]);
+    assert_eq!(all(Slope::Oblique(6.5)), [-6.5, -6.5, 0.0, 0.0]);
+    assert_eq!(all(Slope::Oblique(13.5)), [-13.5, -10.0, 0.0, 0.0]);
+    assert_eq!(all(Slope::Oblique(14.0)), [-14.0, -10.0, 0.0, 1.0]);
+    assert_eq!(all(Slope::Oblique(90.0)), [-20.0, -10.0, 0.0, 1.0]);
     assert_eq!(all(Slope::Oblique(-6.5)), [6.5, 0.0, 0.0, 0.0]);
     assert_eq!(all(Slope::Oblique(0.0)), [0.0; 4]);
     assert_eq!(get(&both, Slope::Italic), [1.0, 0.0]);

@@ -5498,6 +5498,7 @@ fn locate_ask<'b>(
         size: ask.size,
         optical: ask.optical,
         variations: variations.as_slice(),
+        language: None,
     };
     vars.locate(no, face, &spec)
 }
