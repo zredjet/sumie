@@ -27,7 +27,9 @@ use std::sync::{Arc, Mutex};
 
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef, GlyphId16, MetadataProvider as _, Tag};
-use sumie::fuzzing::{AatInput, Check, aat_mark, aat_plain, aat_shape, font_face_info, unicode_normalize};
+use sumie::fuzzing::{
+    AatInput, Check, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_normalize,
+};
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{LANGS, RANDOM_GLYPHS, random};
@@ -49,11 +51,28 @@ const SAMPLES: &[&str] = &[
     "THE QUICK brown fox 0123456789",
 ];
 
-/// 求める feature の組。
-const SETS: [&[(&str, u32)]; 4] = [&[], &[("kern", 0)], &[("liga", 0), ("clig", 0)], &[("smcp", 1), ("onum", 1)]];
+/// どの書体でも試す feature の組。
+const SETS: [Set; 4] = [&[], &[("kern", 0)], &[("liga", 0), ("clig", 0)], &[("smcp", 1), ("onum", 1)]];
 
 /// AAT の設定に写る feature の名前（書体ごとに、ここから乱数で選んだ組でも組む）。
 const TAGS: &str = "aalt afrc c2pc c2sc calt case clig cpsp cswh dlig expt frac fwid halt hist hkna hlig hngl hojo hwid ital jp04 jp78 jp83 jp90 liga lnum mgrk nlck onum ordn palt pcap pkna pnum pwid qwid rlig ruby sinf smcp smpl ss01 ss02 ss03 ss04 ss05 ss06 ss07 ss08 ss09 ss10 ss11 ss12 ss13 ss14 ss15 ss16 ss17 ss18 ss19 ss20 subs sups swsh titl tnam tnum trad twid unic valt vert vhal vkna vpal vrt2 vrtr zero";
+
+/// 求める feature の組。
+type Set = &'static [(&'static str, u32)];
+
+/// 書体の表の、めずらしい所に当たる入力：書体のファイル・字・求める feature。
+const CASES: &[(&str, &str, Set)] = &[
+    // `kern` に、同じ対が 2 つずつある
+    ("Hoefler Text.ttc", "w\u{fe60} y\u{fe60} v\u{fe60}", &[("smcp", 1)]),
+    // `feat` の設定の並びが表の外
+    ("Devanagari Sangam MN.ttc", "क्ष त्र ज्ञ श्र 123", &[("pnum", 1)]),
+    ("Gujarati Sangam MN.ttc", "ક્ષ ત્ર જ્ઞ શ્ર 123", &[("pnum", 1)]),
+    // `aalt` を 2 度
+    ("DevanagariMT.ttc", "क ख ग अ आ झ ण", &[("aalt", 1), ("aalt", 2)]),
+];
+
+/// `trak` だけの書体で、字に付ける記号（分解も合成もしない組になる字は `n`）。
+const MARK: char = '\u{308}';
 
 /// `trak` に渡す大きさ。
 const SIZE: f32 = 24.0;
@@ -187,7 +206,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
     };
     let font = FontRef::from_index(job.face.bytes, index).map_err(|e| format!("{}：{e}", job.name))?;
     let classes = glyph_classes(&font);
-    out.faces += 1;
+    out.faces += usize::from(!job.marks);
     for ((input, hb), rust) in inputs.iter().zip(&hb).zip(&rust) {
         out.inputs += 1;
         let features: Vec<([u8; 4], u32)> =
@@ -228,7 +247,9 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
                 *out.rust_only.entry(kind).or_default() += 1;
                 out.rust_faces.insert(job.name.clone());
             }
-            (Some(_), _) if !job.whole && rounding(&got, hb) => out.rounding += 1,
+            (Some(_), _) if !job.whole && at_half(aat_tracking(&set, no, point_size)) && rounding(&got, hb) => {
+                out.rounding += 1;
+            }
             (Some(kind), _) => match KNOWN.iter().find(|k| k.0 == job.name && k.1 == kind) {
                 Some(k) => *out.known.entry(format!("{}・{kind}：{}", k.0, k.2)).or_default() += 1,
                 None => out.bad.push(
@@ -248,6 +269,11 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
     Ok(())
 }
 
+/// `trak` の量が、丸めの境目（.5）のすぐそばか。
+fn at_half(by: Option<f64>) -> bool {
+    by.is_some_and(|v| ((v - v.floor()) - 0.5).abs() < 1e-3)
+}
+
 /// `trak` の量がちょうど .5 の端で、hb-shape の単精度の計算だけが丸めの向きを変えたか：送りが、どの字形でも同じ 1 だけ違う（まとまりの
 /// 2 つ目からの字形には足さないので、違わない）。Chrome は丸めないので、画素には出ない。
 fn rounding(a: &[Shaped], b: &[Shaped]) -> bool {
@@ -262,6 +288,29 @@ fn rounding(a: &[Shaped], b: &[Shaped]) -> bool {
 fn input(text: String, set: &[(&str, u32)], size: Option<f32>) -> Input {
     let features = set.iter().map(|(t, v)| ((*t).to_owned(), *v)).collect();
     Input { text, features, point_size: size, lang: LANG.to_owned(), ..Input::default() }
+}
+
+/// 乱数の feature の組。ときどき、初めのものを違う値でもう 1 度求める。
+fn random_set<'t>(rng: &mut ChaCha, tags: &[&'t str]) -> Vec<(&'t str, u32)> {
+    let value = |rng: &mut ChaCha, tag: &str| {
+        if tag == "aalt" { rng.below(5) as u32 } else { u32::from(!rng.chance(1, 4)) }
+    };
+    let mut set = Vec::new();
+    for _ in 0..rng.range(1, 3) {
+        let tag = *rng.pick(tags).expect("空でない");
+        set.push((tag, value(rng, tag)));
+    }
+    if rng.chance(1, 4) {
+        let tag = set[0].0;
+        set.push((tag, value(rng, tag)));
+    }
+    set
+}
+
+/// `GPOS` に、記号の位置の feature があるか。
+fn places_marks(font: &FontRef<'_>) -> bool {
+    let Some(list) = font.gpos().ok().and_then(|g| g.feature_list().ok()) else { return false };
+    list.feature_records().iter().any(|r| [b"mark", b"mkmk"].iter().any(|t| r.feature_tag() == Tag::new(t)))
 }
 
 /// 「字＋記号」の乱数の並び（記号のない書体なら空）。正規化で変わる並びは捨てる。
@@ -311,8 +360,14 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             let one = ['n', 'A', 'あ', '一'].into_iter().find(|c| chars.contains(c));
             if let Some(c) = one.filter(|_| has(b"trak") && has(b"STAT") && !has(b"kerx") && kern.is_none()) {
                 let inputs: Vec<Input> = SIZES.iter().map(|&s| input(c.into(), &[], Some(s))).collect();
-                let job = Job { name, face: face(), positions: true, marks: false, whole: true };
-                compare(&job, &inputs, out)?;
+                let job = |marks| Job { name: name.clone(), face: face(), positions: true, marks, whole: true };
+                compare(&job(false), &inputs, out)?;
+                // 記号の字形には足さない（合成した字も、記号の位置の表もない組）
+                if c == 'n' && chars.contains(&MARK) && !places_marks(&font) {
+                    let word = format!("n{MARK}n");
+                    let inputs: Vec<Input> = SIZES.iter().map(|&s| input(word.clone(), &[], Some(s))).collect();
+                    compare(&job(true), &inputs, out)?;
+                }
             }
             continue;
         }
@@ -339,10 +394,13 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         // 同じ組はまとめて 1 度の起動で組むので、組の数を絞り、決まった文と乱数の並びのいくつかに当てる
         let tags: Vec<&str> = TAGS.split(' ').collect();
         for _ in 0..sets {
-            let one = |rng: &mut ChaCha| (*rng.pick(&tags).unwrap_or(&"kern"), if rng.chance(1, 4) { 0 } else { 1 });
-            let set: Vec<(&str, u32)> = (0..rng.range(1, 3)).map(|_| one(&mut rng)).collect();
+            let set = random_set(&mut rng, &tags);
             inputs.extend(words.iter().take(16).map(|w| input(w.clone(), &set, Some(SIZE))));
         }
+        for (_, text, set) in CASES.iter().filter(|c| file == c.0 && c.1.chars().all(|c| all.contains(&c))) {
+            inputs.push(input((*text).to_owned(), set, Some(SIZE)));
+        }
+        let feature_tags = tags;
         // `ltag` の言語（と、その地域つき）
         let tags = font.table_data(Tag::new(b"ltag")).map(|d| languages(d.as_ref())).unwrap_or_default();
         for lang in tags.iter().flat_map(|t| [t.clone(), format!("{t}-XX")]) {
@@ -351,8 +409,12 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         let kerx = has(b"kerx");
         let job = |positions, marks| Job { name: name.clone(), face: face(), positions, marks, whole: true };
         compare(&job(positions, false), &inputs, out)?;
-        let marked: Vec<Input> =
-            marked(&mut rng, &chars, &marks, texts * 3).into_iter().map(|w| input(w, &[], Some(SIZE))).collect();
+        // 記号の入力は、カーニングなし・合字なしなどと、乱数の組でも
+        let words = marked(&mut rng, &chars, &marks, texts * 3);
+        let extra: Vec<_> =
+            (0..if words.is_empty() { 0 } else { sets }).map(|_| random_set(&mut rng, &feature_tags)).collect();
+        let every = SETS.iter().copied().chain(extra.iter().map(Vec::as_slice));
+        let marked: Vec<Input> = every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
         if !marked.is_empty() {
             compare(&job(kerx, true), &marked, out)?;
         }
@@ -382,8 +444,7 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     let tags: Vec<&str> = TAGS.split(' ').collect();
     for _ in 0..3 {
         let lang = rng.pick(&LANGS[1..]).expect("空でない").replace('_', "-");
-        let one = |rng: &mut ChaCha| (*rng.pick(&tags).expect("空でない"), rng.below(2) as u32);
-        let set: Vec<(&str, u32)> = (0..rng.range(0, 3)).map(|_| one(&mut rng)).collect();
+        let set = if rng.chance(1, 4) { Vec::new() } else { random_set(&mut rng, &tags) };
         inputs.extend(words.iter().map(|w| Input { lang: lang.clone(), ..input(w.clone(), &set, size) }));
     }
     let file = dir.join(format!("{seed}.ttf"));
