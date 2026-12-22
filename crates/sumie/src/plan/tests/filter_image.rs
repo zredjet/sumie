@@ -566,13 +566,13 @@ fn tile_docs() -> Vec<(&'static str, String)> {
             "<feFlood flood-color=\"#0a0\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/>".repeat(n)
         )
     };
-    let far = "<rect x=\"5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>";
+    let far = "<rect x=\"2e7\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>";
     let near = "<rect x=\"4\" y=\"4\" width=\"9\" height=\"9\" filter=\"url(#f)\"/>";
     vec![
-        // filter の領域が ±2²² 画素の外で空になる（右・左・下・回した枠）
+        // filter の領域が ±2²² 画素の外で空になる（右・左・下・回した枠。縮める頭でも外）
         ("far-x", doc(fe, far)),
-        ("far-left", doc(fe, "<rect x=\"-5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
-        ("far-y", doc(fe, "<rect y=\"5e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        ("far-left", doc(fe, "<rect x=\"-2e7\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        ("far-y", doc(fe, "<rect y=\"2e7\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
         (
             "far-rotated",
             doc(fe, "<g transform=\"rotate(30)\"><rect x=\"9e6\" width=\"5\" height=\"5\" filter=\"url(#f)\"/></g>"),

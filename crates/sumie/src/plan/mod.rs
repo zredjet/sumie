@@ -2111,9 +2111,8 @@ pub(crate) struct Totals {
     filter_depth: u64,
     scan_width: u64,
     filter_rows: u64,
-    /// 描く手間のうち filter の層の中で足した分（いちばん外の層ごとに、中身・入れ子の層・FB と FE。pattern のタイルの切れ端
-    /// ごとに中身の要る範囲で描き直しうる分。D2b2 の 1 回目のレビュー）
-    fx_work: u64,
+    /// pattern のタイルを描く手間の和（計画の段が `render_tiles` で払う。`plan_work` の内訳：[`tile_window_cost`]）
+    tile_work: u64,
     /// 型紙のプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）
     fx_caps: [u64; 2],
 }
@@ -2315,16 +2314,17 @@ struct TileEst {
     layer_peak: u64,
     layer_depth: u64,
     region_self: u64,
-    /// filter の層の中身の要る範囲の幅の最大・行の置き場の長さの最大・filter の層の中で足した描く手間（M4 の単位 D2b2）
+    /// filter の層の中身の要る範囲の幅の最大・行の置き場の長さの最大（M4 の単位 D2b2）
     scan_width: u64,
     filter_rows: u64,
-    fx_work: u64,
+    /// 中身（塗りと層。filter の層の中も）を格子の全体で 1 度描く手間
+    draw_work: u64,
 }
 
 impl Plain for TileEst {}
 
-/// タイル 1 枚の仕事の見積もり `tt` のうち、窓に依らない分を計画の手間と表に足す（タイルは計画の段が描く。中身を描く手間は
-/// 格子の全体で数えたもの）。窓に依る分の元を返す。
+/// タイル 1 枚の仕事の見積もり `tt` のうち、窓に依らない分を計画の手間と表に足す（タイルは計画の段が描く）。窓に依る分の元を
+/// 返す（中身を描く手間も：切れ端の数が窓で決まる）。
 fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     let items = tt.items.saturating_add(tt.layer_items);
     tot.items = tot.items.saturating_add(items);
@@ -2357,8 +2357,6 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
         .plan_work
         .saturating_add(tt.plan_work)
         .saturating_add(items.saturating_mul(push_cost(size_of::<DrawItem>() as u64)))
-        .saturating_add(tt.render_work)
-        .saturating_add(tt.layer_work)
         .saturating_add(cost::OP_STEP.saturating_mul(8));
     let region_self = tt
         .region_self
@@ -2373,18 +2371,18 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
         region_self,
         scan_width: tt.scan_width,
         filter_rows: tt.filter_rows,
-        fx_work: tt.fx_work,
+        draw_work: tt.render_work.saturating_add(tt.layer_work),
     }
 }
 
 /// タイル 1 枚の窓に依る分（最後の窓で。`tot` はすべての仕事を見たあと）：切れ端ごとの範囲の見積もり（計画の段の勘定で払う）・
-/// 描く段の頭（行の置き場・出力を透明に・filter の層の置き場）・項目ごとの決まった手間と辺の 2 分の探索を計画の手間に足し、
-/// 描く間の一時の山（行の置き場と層の置き場と filter の層の置き場）と窓の画素のバイト数を返す。
+/// 描く段の頭（行の置き場・出力を透明に・filter の層の置き場）・項目ごとの決まった手間と辺の 2 分の探索・中身を描く手間を
+/// `tot.tile_work` に足し（呼び手が計画の手間に足す）、描く間の一時の山（行の置き場と層の置き場と filter の層の置き場）と窓の画素のバイト数を返す。
 ///
 /// filter の層の置き場は計画の全体の数（1 つの filter のプリミティブの数の最大と入れ子の深さの最大）で取るので、タイルの中身に
-/// filter がなくても計画に filter があれば数える。filter の層の中で足した描く手間（中身・入れ子の層・FB と FE）は、切れ端ごとに
-/// 中身の要る範囲（切れ端を filter の届く分だけ広げたもの。大きなぼかしならタイルのほぼ全体）で描き直すので、格子の全体の分に
-/// 切れ端の数 − 1 の分を足す（M4 の単位 D2b2。中身の分は D2b2 の 1 回目のレビュー）。切れ端の数は [`tile_pieces`]。
+/// filter がなくても計画に filter があれば数える。中身を描く手間は、格子の全体で 1 度描く分の、切れ端の数（[`tile_pieces`]）倍：
+/// 横に分けた切れ端は同じ行を 2 度回り（辺の行・交わり・層の行ごとの手間）、filter の層は切れ端ごとに中身の要る範囲（切れ端を
+/// filter の届く分だけ広げたもの。大きなぼかしならタイルのほぼ全体）で描き直す。切れ端 1 つの手間は格子の全体の分を超えない。
 fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, u64) {
     let (ww, wh) = (u64::from(t.win[1]), u64::from(t.win[3]));
     let (fw, fb) = render_frame(ww, wh, ww.max(e.scan_width), e.max_item_edges, e.items);
@@ -2395,10 +2393,10 @@ fn tile_window_cost(tot: &mut Totals, e: &TileEst, t: &tile::PlanTile) -> (u64, 
         fw.saturating_add(lw).saturating_add(xw).saturating_add(e.region_self).saturating_add(once).saturating_add(
             e.items.saturating_mul(cost::OP_STEP.saturating_mul(4).saturating_add(region_search(e.max_item_edges))),
         );
-    tot.plan_work = tot
-        .plan_work
+    tot.tile_work = tot
+        .tile_work
         .saturating_add(per_piece.saturating_mul(TILE_PIECES))
-        .saturating_add(e.fx_work.saturating_mul(tile_pieces(t).saturating_sub(1)));
+        .saturating_add(e.draw_work.saturating_mul(tile_pieces(t)));
     (fb.saturating_add(lb).saturating_add(xb), t.bytes())
 }
 
@@ -2669,6 +2667,7 @@ impl Tree {
             tile_peak = tile_peak.max(peak);
             tile_px = tile_px.saturating_add(px);
         }
+        tot.plan_work = tot.plan_work.saturating_add(tot.tile_work);
         drop(ests);
         let n_tiles = et.tiles.len() as u64;
         let tile_tables =
