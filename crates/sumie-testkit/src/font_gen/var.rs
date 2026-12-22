@@ -378,15 +378,49 @@ pub fn swollen(points: usize, tuples: usize) -> FontBuilder {
         .table(b"gvar", gvar(2, &[vec![D, 0]], &[data], true))
 }
 
-/// 1 つの字形の手間がいちばん大きくなるように作った書体（種にはしない）：差分の頭打ちの手前まで、1 点おきに触れて残りを補わせる組。
+/// 点の番号ばかり多い字形：差分のない番号の並び `list` を持つ部品を、`parts` 回使う。`own` なら、並びは組のもので、終わりの 1 バイトが
+/// 切れている（壊れているので、差分は足されない）。
+pub fn numbered(list: &[u16], parts: usize, own: bool) -> FontBuilder {
+    let mut numbers = pack_points(list);
+    let data = if own {
+        numbers.pop();
+        let size = u16::try_from(numbers.len()).expect("組の大きさ");
+        Be::new().u16(1).u16(8).u16(size).u16(0x2000).bytes(&numbers).0
+    } else {
+        Be::new().u16(0x8000).u16(4).bytes(&numbers).0
+    };
+    let glyphs = [simple(&[SQUARE]), composite([0; 4], &vec![Part::at(0, 3, 0); parts])];
+    FontBuilder::new(1000, &[(500, 0); 2])
+        .with_glyf(&glyphs, true)
+        .table(b"fvar", two_axes())
+        .table(b"gvar", gvar(2, &[vec![D, 0]], &[data, vec![]], true))
+}
+
+/// 補いの積が 64 ビットに入らない字形：`points` 点が右上へ 32,767 ずつ離れ、端の 2 点だけを `times` 回ずつ、逆の向きへいっぱいに動かす。
+pub fn stretched(points: u16, times: usize) -> FontBuilder {
+    let mut glyph = Be::new().i16(1).zeros(8).u16(points - 1).u16(0);
+    // 旗：曲線の上の点・同じ旗のくり返し。横と縦は 2 バイトずつの差
+    for from in (0..points).step_by(256) {
+        glyph = glyph.u8(0x09).u8((points - from).min(256).wrapping_sub(1) as u8);
+    }
+    for _ in 0..2 {
+        glyph = (0..points).fold(glyph, |g, k| g.i16(if k == 0 { 0 } else { i16::MAX }));
+    }
+    let mut moves = vec![(0, i16::MIN, i16::MAX); times];
+    moves.extend(vec![(points - 1, i16::MAX, i16::MIN); times]);
+    FontBuilder::new(1000, &[(500, 0)])
+        .with_glyf(&[glyph.0], true)
+        .table(b"fvar", two_axes())
+        .table(b"gvar", gvar(2, &[], &[glyph_variations(None, &[Tuple::some(&[D, 0], &moves)])], true))
+}
+
+/// 1 つの字形の手間がいちばん大きくなるように作った書体（種にはしない）：差分の頭打ちの手前まで、いちばん長い輪郭の終わりの 1 点だけに
+/// 触れて、残りを補わせる組。
 pub fn heaviest() -> Vec<u8> {
-    let points = 32_000u16;
-    let dots: Vec<Pt> = (0..u32::from(points)).map(|k| ((k * 7 % 199) as i16, (k * 11 % 211) as i16, true)).collect();
-    let touched: Vec<u16> = (0..points).step_by(2).collect();
-    let deltas: Vec<(i16, i16)> = touched.iter().map(|k| ((k % 90) as i16 + 1, -((k % 70) as i16) - 1)).collect();
-    // 差分のデータは 1 組で 65,535 バイトまで
-    let one = Tuple { deltas, ..Tuple::default() };
-    let data = glyph_variations(Some(&touched), &vec![one; 21]);
+    let points = 65_532u32;
+    let dots: Vec<Pt> = (0..points).map(|k| ((k * 7 % 199) as i16, (k * 11 % 211) as i16, true)).collect();
+    let one = Tuple { shared: 0, ..Tuple::some(&[], &[(count(dots.len()) - 1, 3, 4)]) };
+    let data = glyph_variations(None, &vec![one; 15]);
     FontBuilder::new(1000, &[(500, 0)])
         .with_glyf(&[simple(&[&dots])], true)
         .table(b"fvar", two_axes())
@@ -463,6 +497,9 @@ pub fn var_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("too-crowded", with(crowded(1024, 5), &ask(900.0, 100.0))),
         ("swollen", with(swollen(4091, 255), &ask(900.0, 100.0))),
         ("too-swollen", with(swollen(4091, 257), &ask(900.0, 100.0))),
+        ("numbered", with(numbered(&[0; 1100], 953, false), &ask(900.0, 100.0))),
+        ("too-numbered", with(numbered(&[0; 1100], 954, true), &ask(900.0, 100.0))),
+        ("stretched", with(stretched(256, 300), &ask(900.0, 100.0))),
         (
             "collection",
             [collection(&[base(false), stepped(), FontBuilder::new(16, &[(9, 0)])]), tail_of(&ask(700.0, 75.0))]

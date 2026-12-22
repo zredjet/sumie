@@ -62,6 +62,19 @@ fn untouched_points_are_inferred() {
     assert_eq!(xs(&two, D, &p, &[3]), [100.0, 100.0 + 21_845.0 / 65_536.0, 101.0]);
 }
 
+/// 点の間と差分がいちばん大きくても、比は正しい（積は 64 ビットに入らない）。
+#[test]
+fn far_points_and_large_moves_are_inferred() {
+    let far = 32_767.0 * 65_535.0;
+    let (low, high) = (-(1i64 << 47), 1i64 << 47);
+    let at = |t: f64| between(t, (0.0, low), (far, high));
+    assert_eq!([at(0.0), at(far), at(-1.0), at(far + 1.0)], [low, high, low, high]);
+    // 真ん中（far は奇数）は 0 のすぐそば、4 分の 1 は端の半分のすぐそば
+    let step = 1i64 << 18;
+    assert!(at((far - 1.0) / 2.0).abs() <= step && (at((far - 1.0) / 4.0) - low / 2).abs() <= step);
+    assert_eq!(at(1.0) - low, ((1i128 << 48) as f64 / far).round() as i64);
+}
+
 /// 横と縦の差分は 1 本の並び：塊が境をまたいでも、切ってあっても同じ。
 #[test]
 fn runs_may_cross_the_axes() {
@@ -128,9 +141,15 @@ fn packed_numbers() {
     for n in [1u16, 127, 128, 129, 300] {
         let points: Vec<u16> = (0..n).map(|k| k * 200 + if k > 60 { 300 } else { 0 }).collect();
         let d = pack_points(&points);
-        let mut at = 0;
-        assert!(matches!(read_points(&b, &d, &mut at, &mut out), Ok(Points::Listed)), "{n}");
-        assert_eq!((out.as_slice(), at), (&points[..], d.len()), "{n}");
+        let (mut at, mut deltas) = (0, 5);
+        assert!(matches!(read_points(&b, &d, &mut at, &mut deltas, &mut out), Ok(Points::Listed)), "{n}");
+        assert_eq!((out.as_slice(), at, deltas), (&points[..], d.len(), 5 + usize::from(n)), "{n}");
+        // 書いてある数で頭打ちに届けば、1 つも読まない
+        let (mut at, mut deltas) = (0, MAX_DELTAS + 1 - usize::from(n));
+        assert!(matches!(read_points(&b, &d, &mut at, &mut deltas, &mut out), Err(Stop::TooComplex)), "{n}");
+        assert!(out.is_empty(), "{n}");
+        deltas = MAX_DELTAS - usize::from(n);
+        assert!(matches!(read_points(&b, &d, &mut 0, &mut deltas, &mut out), Ok(Points::Listed)), "{n}");
     }
     let deltas: Vec<i16> = (0..400).map(|k| if k % 90 < 70 { 0 } else { k * 37 % 500 - 250 }).collect();
     let d = pack_deltas(&deltas);

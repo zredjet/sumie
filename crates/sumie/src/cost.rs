@@ -542,7 +542,7 @@ pub(crate) const fn aat_replaced(most: u64) -> u64 {
     pushes(if most < 1 << 16 { most } else { 1 << 16 }, 2).0.saturating_add(resize(0, 0, 1 << 10, 8).0)
 }
 
-// V：可変の座標・gvar（差分 1 つは上の VAR_DELTA、組と軸 1 つは OP_STEP。ほかの数は要らない）
+// V：可変の座標・gvar（軸 1 つは上の VAR_AXIS、差分と点の番号 1 つは VAR_DELTA、ほかの 1 歩は OP_STEP）
 
 // H：字の並びを作る・方式の選び
 

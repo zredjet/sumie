@@ -19,7 +19,7 @@ use sumie_testkit::alloc::{assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::naive::{Answer, Path, varied};
 use sumie_testkit::font_gen::naive_var::{Ask, Counts, Style, VarFace};
-use sumie_testkit::font_gen::var::{TAIL, asks, heaviest, var_seeds};
+use sumie_testkit::font_gen::var::{TAIL, asks, heaviest, numbered, var_seeds};
 use sumie_testkit::stack::on_small_stack;
 
 struct Never;
@@ -141,6 +141,10 @@ fn seeds_reach_every_path() {
             "too-crowded" => (1, 12, 3),
             "swollen" => (1, 8, 0),
             "too-swollen" => (1, 8, 2),
+            // 点の番号だけでも数に入る（並びが途中で切れていても。重みが 0 の組の並びは読まない）
+            "numbered" => (1, 12, 0),
+            "too-numbered" => (1, 12, 2),
+            "stretched" => (1, 8, 0),
             "collection" => (2, 72, 0),
             _ => (1, 36, 0),
         };
@@ -232,7 +236,7 @@ fn variations_have_the_pinned_bits() {
     };
     let fonts = digest(&mut font_files().into_iter().map(|f| (f.1, real_asks())));
     let seeds = digest(&mut var_seeds().into_iter().map(|s| (s.1.clone(), asks(&s.1))));
-    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "d1cf9280c8b50ec8 87ea4fa460e2c0df");
+    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "d1cf9280c8b50ec8 e439e48c01bd6297");
 }
 
 /// 変異 1 件：3 件に 2 件は可変の表のどれか 1 つの中だけに、1〜4 か所の 1・2・4 バイトを、端の数か乱数か元の値 ± 1 に書き換える。
@@ -283,7 +287,7 @@ fn mutated(rng: &mut ChaCha, seed: &[u8]) -> Vec<u8> {
 #[test]
 fn variations_survive_seeded_mutations() {
     let seeds = seeds_on_disk();
-    let heavy = ["crowded", "too-crowded", "swollen", "too-swollen"];
+    let heavy = ["crowded", "too-crowded", "swollen", "too-swollen", "numbered", "too-numbered"];
     let (heavy, light): (Vec<_>, Vec<_>) = seeds.iter().partition(|s| heavy.contains(&s.0.as_str()));
     const N: usize = 1000;
     let run = |lane: usize| {
@@ -309,23 +313,33 @@ fn variations_survive_seeded_mutations() {
     assert!(complex > 10, "{complex}");
 }
 
-/// 1 つの字形の手間は、いちばん重く作った字形でも上限の内で、上限も 8 倍までは離れていない。
+/// 1 つの字形の手間は、いちばん重く作った字形でも上限の内で、上限も 4 倍までは離れていない。差分のない点の番号の並びを何度も
+/// 読ませても（壊れていても）、頭打ちで止まる。
 #[test]
 fn the_heaviest_glyph_stays_within_the_bound() {
-    let (mut most, bold) = (0, Ask { weight: 900.0, ..Ask::default() });
-    let out = font_variations(&source(&heaviest()), None, &[ask_of(&bold)], 0..1, &Never, &mut |g| {
-        assert_eq!(g.outline.state, GlyphState::Read);
-        most = most.max(g.outline.work).max(g.advance_work);
-    });
-    assert_eq!((out.check, out.glyphs), (Check::Ok, 1));
-    assert!(most <= VAR_GLYPH_WORK && VAR_GLYPH_WORK / 8 < most, "{most} / {VAR_GLYPH_WORK}");
+    let bold = Ask { weight: 900.0, ..Ask::default() };
+    let work = |data: &[u8], glyphs: u32, want: GlyphState| {
+        let (mut most, mut last) = (0, GlyphState::Broken);
+        let out = font_variations(&source(data), None, &[ask_of(&bold)], 0..glyphs, &Never, &mut |g| {
+            last = g.outline.state;
+            most = most.max(g.outline.work).max(g.advance_work);
+        });
+        assert_eq!((out.check, last), (Check::Ok, want));
+        most
+    };
+    let most = work(&heaviest(), 1, GlyphState::Read);
+    assert!(most <= VAR_GLYPH_WORK && VAR_GLYPH_WORK / 4 < most, "{most} / {VAR_GLYPH_WORK}");
+    for own in [false, true] {
+        let numbers = work(&numbered(&[0; 32_767], 1024, own).build(), 2, GlyphState::TooComplex);
+        assert!(numbers < most, "{numbers} / {most}");
+    }
 }
 
 /// 読む途中のどこで中止しても、勘定が崩れず、確保をすべて返す。中止は、印が立った最初の確かめで返る。
 #[test]
 fn variations_survive_cancellation() {
     let mut checked = 0;
-    let files = var_seeds().into_iter().filter(|s| ["crowded", "swollen", "too-swollen"].contains(&s.0));
+    let files = var_seeds().into_iter().filter(|s| ["crowded", "swollen", "too-swollen", "numbered"].contains(&s.0));
     for (name, data) in files.chain([("heaviest", [heaviest(), vec![0xff; TAIL]].concat())]) {
         let file = source(&data);
         let asks = asks(&data);

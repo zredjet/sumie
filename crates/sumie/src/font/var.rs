@@ -143,7 +143,6 @@ impl<'b> Variations<'b> {
                 return Ok(CoordsNo(near.saturating_add(1)));
             }
         }
-        // 書体の表は、番号を付ける前に読む（誤りで止まっても、木が崩れない）
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let scalars_at = place(self.scalars.len())?;
         if let Some(store) = face.table(Table::Hvar).and_then(hvar_store) {
@@ -158,8 +157,11 @@ impl<'b> Variations<'b> {
             scalars: place(self.scalars.len())?.saturating_sub(scalars_at),
             heights: heights(budget, face, key.coords)?,
         };
+        // 組は、木につなぐ前に足す（誤りで止まっても、木がない組を指さない）
+        self.coords.append_slice(self.now.as_slice())?;
+        self.sets.push(set)?;
         match fork {
-            None => self.root = LEAF,
+            None => self.root = new | LEAF,
             Some((word, mask)) => {
                 // 根からの道の、違うビットより手前の分かれ目の次に、新しい分かれ目を挟む
                 let (mut at, mut before) = (self.root, None);
@@ -185,8 +187,6 @@ impl<'b> Variations<'b> {
                 }
             }
         }
-        self.coords.append_slice(self.now.as_slice())?;
-        self.sets.push(set)?;
         Ok(CoordsNo(new.saturating_add(1)))
     }
 

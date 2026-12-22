@@ -21,8 +21,11 @@ use crate::error::Error;
 use crate::geom::Point;
 use crate::mem::{MVec, Plain};
 
-/// 1 度に読む字形（部品のくり返しも合わせて）の、組の数と差分の数の頭打ち（版に入る定数）。差分の数は、重みが 0 でない組ごとに、
-/// 字形の点の数（仮の点 4 つを含む）・輪郭の数・書いてある点の番号の数の和。
+/// 1 度に読む字形（部品のくり返しも合わせて）の、組の数と差分の数の頭打ち（版に入る定数）。組は、重みが 0 のものも数える。
+///
+/// 差分の数は、次の 2 つの和。どちらも、読む前に足す（途中で壊れていても、読んだ分は減らない）。
+/// - 読む点の番号の並びごとに、書いてある番号の数。共有の並びは字形を読むたびに 1 度、組の並びは重みが 0 でない組ごと
+/// - 重みが 0 でない組ごとに、字形の点の数（仮の点 4 つを含む）・輪郭の数・番号の並びの点の数（並びがなければ 0）
 pub(crate) const MAX_TUPLES: usize = 1 << 12;
 pub(crate) const MAX_DELTAS: usize = 1 << 20;
 
@@ -179,7 +182,7 @@ impl<'r, 'a, 'b> Deltas<'r, 'a, 'b> {
         let body = tail(d, usize::from(from)).ok_or(Stop::Broken)?;
         let (mut head, mut at) = (4usize, 0usize);
         let shared = if count & SHARED_POINTS != 0 {
-            read_points(budget, body, &mut at, &mut self.room.shared)?
+            read_points(budget, body, &mut at, &mut self.deltas, &mut self.room.shared)?
         } else {
             Points::All
         };
@@ -226,7 +229,7 @@ impl<'r, 'a, 'b> Deltas<'r, 'a, 'b> {
     ) -> Result<(), Stop> {
         let room = &mut *self.room;
         let mut at = 0usize;
-        let which = if own { read_points(budget, d, &mut at, &mut room.own)? } else { shared };
+        let which = if own { read_points(budget, d, &mut at, &mut self.deltas, &mut room.own)? } else { shared };
         let list = if own { room.own.as_slice() } else { room.shared.as_slice() };
         let listed = if which == Points::Listed { list.len() } else { 0 };
         self.deltas = self.deltas.saturating_add(points.len()).saturating_add(contours.len()).saturating_add(listed);
@@ -305,8 +308,14 @@ impl Vary for Deltas<'_, '_, '_> {
     }
 }
 
-/// 詰めた点の番号を `at` から `out` に読む（前の中身は消す）。番号は前の番号からの差で書いてある。
-fn read_points(budget: &Budget<'_>, d: &[u8], at: &mut usize, out: &mut MVec<'_, u16>) -> Result<Points, Stop> {
+/// 詰めた点の番号を `at` から `out` に読む（前の中身は消す）。番号は前の番号からの差で書いてある。書いてある数を、先に `deltas` へ足す。
+fn read_points(
+    budget: &Budget<'_>,
+    d: &[u8],
+    at: &mut usize,
+    deltas: &mut usize,
+    out: &mut MVec<'_, u16>,
+) -> Result<Points, Stop> {
     out.clear();
     let mut byte = || {
         let b = d.get(*at).copied().ok_or(Stop::Broken);
@@ -320,6 +329,10 @@ fn read_points(budget: &Budget<'_>, d: &[u8], at: &mut usize, out: &mut MVec<'_,
         128.. => usize::from((first & 0x7f) << 8 | byte()?),
         n => usize::from(n),
     };
+    *deltas = deltas.saturating_add(count);
+    if *deltas > MAX_DELTAS {
+        return Err(Stop::TooComplex);
+    }
     let mut point = 0u16;
     while out.len() < count {
         let run = byte()?;
@@ -420,9 +433,11 @@ fn between(t: f64, a: (f64, i64), b: (f64, i64)) -> i64 {
     if t >= high.0 {
         return high.1;
     }
-    let (part, whole) = ((t - low.0) as i64, (high.0 - low.0) as i64);
-    let move_by = high.1.saturating_sub(low.1).saturating_mul(part).saturating_add(whole / 2);
-    low.1.saturating_add(move_by.checked_div_euclid(whole).unwrap_or(0))
+    // 点の間は 2³¹、差分は 2⁴⁷ に届く（同じ点の番号を何度も書いた字形）。積は 64 ビットに入らない
+    let (part, whole) = (i128::from((t - low.0) as i64), i128::from((high.0 - low.0) as i64));
+    let by = i128::from(high.1).saturating_sub(i128::from(low.1));
+    let share = by.saturating_mul(part).saturating_add(whole / 2).checked_div_euclid(whole).unwrap_or(0);
+    low.1.saturating_add(i64::try_from(share).unwrap_or(0))
 }
 
 #[cfg(test)]

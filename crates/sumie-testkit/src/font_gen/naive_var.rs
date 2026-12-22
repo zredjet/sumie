@@ -429,7 +429,7 @@ impl<'a> VarFace<'a> {
         if d.lo + body.at > d.hi {
             return None;
         }
-        let shared = if head & 0x8000 != 0 { body.points()? } else { None };
+        let shared = if head & 0x8000 != 0 { body.points(counts)? } else { None };
         let mut at = 4;
         for _ in 0..head & 0xfff {
             counts.tuples += 1;
@@ -467,7 +467,7 @@ impl<'a> VarFace<'a> {
                 continue;
             }
             let mut r = Reader { face: self, s: Span { lo: d.lo + from, hi: d.lo + from + size }, at: 0 };
-            let which = if flags & 0x2000 != 0 { r.points()? } else { shared.clone() };
+            let which = if flags & 0x2000 != 0 { r.points(counts)? } else { shared.clone() };
             counts.deltas += points.len() + contours.len() + which.as_ref().map_or(0, Vec::len);
             if counts.deltas > MAX_DELTAS {
                 return None;
@@ -573,13 +573,17 @@ impl Reader<'_, '_> {
 
     /// 点の番号の並び（`None` の中身は、全部の点）。
     #[allow(clippy::option_option)]
-    fn points(&mut self) -> Option<Option<Vec<usize>>> {
+    fn points(&mut self, counts: &mut Counts) -> Option<Option<Vec<usize>>> {
         let mut n = self.take(1)?;
         if n == 0 {
             return Some(None);
         }
         if n > 127 {
             n = (n - 128) * 256 + self.take(1)?;
+        }
+        counts.deltas += n;
+        if counts.deltas > MAX_DELTAS {
+            return None;
         }
         let mut steps = Vec::new();
         while steps.len() < n {
