@@ -89,7 +89,7 @@ fn whole_fonts_match_the_naive_reading() {
     }
 }
 
-/// 輪郭のビットが、どのターゲットでも同じ（D1）：`tests/fonts/` の全字形と種の、命令・座標・箱・状態のダイジェスト（FNV-1a）。
+/// 輪郭のビットが、どのターゲットでも同じ（D1）：`tests/fonts/resvg/` の全字形と種の、命令・座標・箱・状態のダイジェスト（FNV-1a）。
 /// 値を変える変更をしたら、版の規則（determinism.md §8）を確かめて書き直す。
 #[test]
 fn outlines_have_the_pinned_bits() {
@@ -106,7 +106,9 @@ fn outlines_have_the_pinned_bits() {
         }
         h
     };
-    let fonts = digest(&mut font_files().iter().map(|p| std::fs::read(p).unwrap()));
+    // 値を固定するのは `resvg/` の書体だけ（ほかの単位が書体を足しても、値が動かない）
+    let pinned = |p: &&std::path::PathBuf| p.parent().is_some_and(|d| d.ends_with("resvg"));
+    let fonts = digest(&mut font_files().iter().filter(pinned).map(|p| std::fs::read(p).unwrap()));
     let seeds = digest(&mut glyf_seeds().into_iter().chain(cff_seeds()).map(|s| s.1));
     assert_eq!(format!("{fonts:016x} {seeds:016x}"), "2b2b0fd17daecc26 493da12c1184aa83");
 }
