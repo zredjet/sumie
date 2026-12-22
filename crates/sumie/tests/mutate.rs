@@ -597,16 +597,10 @@ fn assert_stage_heap(heap: &sumie_testkit::alloc::Heap, out: &StageOutcome, what
     assert_eq!(heap.current, 0, "{what}：返していない確保");
 }
 
-/// 種そのものと、構造を保つ変異（`n` 件）と、構造も壊す変異（`n / 4` 件）を通す。届いた件数（確かめの終わりまで行った
-/// 件）と全体の件数を返す。種は、`unreached` に名前を挙げたもの（上限を狙って作った種で、見積もりが安全に断る）だけが
+/// 種そのものと、構造を保つ変異（`n` 件）と、構造も壊す変異（`n / 4` 件）を通す。確かめの終わりまで届いた変異の件数を、構造を
+/// 保つもの・壊すものの順に返す（種はほぼすべて届くので、割合に混ぜない）。種は、`unreached` に名前を挙げたもの（上限を狙って作った種で、見積もりが安全に断る）だけが
 /// 届かず、ほかはすべて確かめの終わりまで届く（ファズの作り直しの 1 回目のレビュー）。
-fn stage_cases(
-    target: &str,
-    seed: u64,
-    n: usize,
-    unreached: &[&str],
-    run: fn(&[u8]) -> StageOutcome,
-) -> (usize, usize) {
+fn stage_cases(target: &str, seed: u64, n: usize, unreached: &[&str], run: fn(&[u8]) -> StageOutcome) -> [usize; 2] {
     let named = named_fuzz_seeds(target);
     let seeds: Vec<Vec<u8>> = named.iter().map(|(_, b)| b.clone()).collect();
     let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
@@ -622,20 +616,22 @@ fn stage_cases(
             }
         }
     }
-    let mut reached = 0usize;
+    let (mut kept, mut broken) = (0usize, 0usize);
     let mut seeds_unreached: Vec<&str> = Vec::new();
     for (i, case) in all.iter().enumerate() {
         let (out, heap) = measure(|| run(case));
         assert_eq!(out.check, Check::Ok, "{target} {i} 件目 {:?}", String::from_utf8_lossy(case));
         assert_stage_heap(&heap, &out, &format!("{target} {i} 件目"));
-        if let Some((name, _)) = named.get(i).filter(|_| !out.reached) {
-            seeds_unreached.push(name);
+        match named.get(i) {
+            Some((name, _)) if !out.reached => seeds_unreached.push(name),
+            Some(_) => {}
+            None if i < named.len() + n => kept += usize::from(out.reached),
+            None => broken += usize::from(out.reached),
         }
-        reached += usize::from(out.reached);
     }
     assert_eq!(seeds_unreached, unreached, "{target} の種で確かめの終わりまで届かないもの");
-    eprintln!("{target}：届いた件 {reached}/{}", all.len());
-    (reached, all.len())
+    eprintln!("{target}：届いた変異 {kept}/{n}（構造を保つ）・{broken}/{}（壊す）", all.len() - named.len() - n);
+    [kept, broken]
 }
 
 /// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種。patterns-href-loops は href だけの輪の
@@ -657,17 +653,18 @@ const RENDER_UNREACHED: &[&str] = &["use-pattern-no-content"];
 /// ヒープの山 ≤ 数えた山・返していない確保がないこと。
 #[test]
 fn build_survives_seeded_mutations() {
-    let (reached, n) = stage_cases("tree", 0x5eed_000b, 2000, TREE_UNREACHED, build_ops);
-    assert!(reached * 2 > n, "木まで届いた件 {reached}/{n}");
+    let [kept, broken] = stage_cases("tree", 0x5eed_000b, 2000, TREE_UNREACHED, build_ops);
+    assert!(kept * 2 > 2000 && broken > 0, "木まで届いた変異 {kept}/2000・{broken}");
 }
 
 /// 描く段まで（`fuzzing::render_ops`）の種と種つきの変異：形の約束・範囲の一致・同じ画素・ヒープの山 ≤ 数えた山・
 /// 返していない確保がないこと。
 #[test]
 fn render_survives_seeded_mutations() {
-    let (reached, n) = stage_cases("render", 0x5eed_000c, 600, RENDER_UNREACHED, render_ops);
-    // 種を足すと変異の選ばれ方が変わる：乱数の種 24 通りで 49.3〜55.4%（平均 52.5%）だったので、揺れの外の 45% で見る
-    assert!(reached * 20 > n * 9, "描く段の終わりまで届いた件 {reached}/{n}");
+    let [kept, broken] = stage_cases("render", 0x5eed_000c, 600, RENDER_UNREACHED, render_ops);
+    // 種を足すと変異の選ばれ方が変わる：構造を保つ変異は乱数の種で 48〜57% ほど届くので、揺れの外の 40% で見る。構造を壊す
+    // 変異はほとんどが読めなくなるので、届くものがあることだけを見る
+    assert!(kept * 5 > 600 * 2 && broken > 0, "描く段の終わりまで届いた変異 {kept}/600・{broken}");
 }
 
 /// ファズと単位 4 の 1 回目のレビューが見つけた入力：見積もりが上限を超えて断る文書（太さ 2×10³⁷ の線・use の倍々 18 段）
