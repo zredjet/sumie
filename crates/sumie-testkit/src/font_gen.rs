@@ -667,10 +667,19 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         english(2, "Regular"),
         (1, 0, 0, 2, b"Heavy Oblique".to_vec()),
     ];
+    // ID 17 と ID 2 で印が違う。英語の家の名前より先に、ほかの言語の名前がある
+    let both = [
+        english(2, "Regular"),
+        english(17, "Semi Bold Inclined"),
+        (3, 1, 0x411, 1, utf16("テスト")),
+        english(1, "Test Sans"),
+    ];
     vec![
         ("plain", plain().build()),
         ("typographic", typographic.build()),
         ("style-names", plain().table(b"name", name(&styles)).build()),
+        ("style-both", plain().table(b"name", name(&both)).build()),
+        ("style-regular-wide", named_font("Test Sans", "Regular Wide", 400).build()),
         ("variable", variable.build()),
         ("collection-shared", shared),
         ("collection-too-complex", nested),

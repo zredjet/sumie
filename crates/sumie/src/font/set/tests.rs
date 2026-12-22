@@ -414,6 +414,12 @@ fn file_caps() {
     let names: Vec<NameRecord> = (0..200).map(|k| english(1, &format!("N{k}"))).collect();
     let s = set(&sources(&[collection(&vec![light.table(b"name", name(&names)); 25])]));
     assert_eq!((s.faces().len(), reasons(&s)), (20, vec![SkipReason::TooComplex; 5]));
+    // ID 16 と同じで外した ID 1 は、数に入れない（外す前の数なら 16 書体まで）
+    let same = |id| (0..128).map(move |k| english(id, &format!("N{k}")));
+    let names: Vec<NameRecord> = same(16).chain(same(1)).collect();
+    let twice = named_font("Twice", "Regular", 400).table(b"name", name(&names));
+    let s = set(&sources(&[collection(&vec![twice; 33])]));
+    assert_eq!((s.faces().len(), reasons(&s)), (32, vec![SkipReason::TooComplex]));
     // 名前の長さ：書体ごとに 40 × 500 バイト（合計の頭打ち 131,072 は 6 書体分）
     let names: Vec<NameRecord> = (0..40).map(|k| (1, 0, 0, 1, [&[b'a' + k; 1][..], &[b'x'; 499]].concat())).collect();
     let long = named_font("Long", "Regular", 400).table(b"name", name(&names));
