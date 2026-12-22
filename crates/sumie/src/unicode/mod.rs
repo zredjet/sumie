@@ -128,6 +128,52 @@ impl Script {
     /// 種類のわからない字（Zzzz。割り当てのない符号位置・私用の字）。
     pub(crate) const UNKNOWN: Script = Script(2);
 
+    // 区切りと札の決めで名指しする種類（番号は表が決めるので、名前から引く。試験が、名前のとおりか照らす）
+    pub(crate) const BOPO: Script = Script::named(*b"Bopo");
+    pub(crate) const GREK: Script = Script::named(*b"Grek");
+    pub(crate) const HANG: Script = Script::named(*b"Hang");
+    pub(crate) const HANI: Script = Script::named(*b"Hani");
+    pub(crate) const HIRA: Script = Script::named(*b"Hira");
+    pub(crate) const KANA: Script = Script::named(*b"Kana");
+    pub(crate) const LATN: Script = Script::named(*b"Latn");
+    pub(crate) const YIII: Script = Script::named(*b"Yiii");
+
+    /// 名前から（組み立てのときだけ）。
+    const fn named(tag: [u8; 4]) -> Script {
+        let want = u32::from_be_bytes(tag);
+        let mut rest: &[[u8; 4]] = &tables::SCRIPT_TAGS;
+        let mut no = 0u8;
+        while let [t, tail @ ..] = rest {
+            if u32::from_be_bytes(*t) == want {
+                return Script(no);
+            }
+            rest = tail;
+            no = no.saturating_add(1);
+        }
+        Script::UNKNOWN
+    }
+
+    /// 名前の並びから（組み立てのときだけ）。
+    pub(crate) const fn all_named<const N: usize>(tags: &[[u8; 4]; N]) -> [Script; N] {
+        let mut out = [Script::UNKNOWN; N];
+        let (mut to, mut from): (&mut [Script], &[[u8; 4]]) = (&mut out, tags);
+        while let ([slot, slots @ ..], [t, rest @ ..]) = (to, from) {
+            *slot = Script::named(*t);
+            (to, from) = (slots, rest);
+        }
+        out
+    }
+
+    /// 表の種類の全部（番号の順）。
+    pub(crate) fn all() -> impl Iterator<Item = Script> {
+        (0..=u8::MAX).zip(tables::SCRIPT_TAGS.iter()).map(|(n, _)| Script(n))
+    }
+
+    /// 表の中の番号（集まりをビットで持つのに使う。版で変わるので、外へ出さず、順も決めない）。
+    pub(crate) fn number(self) -> u8 {
+        self.0
+    }
+
     /// ISO 15924 の 4 文字の名前（`Latn` など。OpenType の文字の種類の名前は、使う単位がこれから写す）。
     pub(crate) fn tag(self) -> [u8; 4] {
         tables::SCRIPT_TAGS.get(usize::from(self.0)).copied().unwrap_or(*b"Zzzz")

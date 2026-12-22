@@ -551,6 +551,11 @@ pub(crate) const fn aat_replaced(most: u64) -> u64 {
 
 /// 値の組 2 つの、長さの決まった欄を比べる（長さの決まらない欄は [`copy`] で足す）。
 pub(crate) const STYLE_ALIKE: u64 = 64;
+/// 文字の種類の区切りの、字 1 つ（属性を引く・まとまりの区切り・集まりを重ねる）・使う種類がいくつかある字 1 つ（種類をなめる）・
+/// 閉じ括弧 1 つ（積んだ開き括弧をなめる）・並び 1 つの終わり（順の表から選ぶ）。
+pub(crate) const SCRIPT_CHAR: u64 = 32;
+pub(crate) const SCRIPT_SET: u64 = 24;
+pub(crate) const SCRIPT_CLOSE: u64 = 64;
 
 // L：位置
 
