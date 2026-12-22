@@ -4395,8 +4395,14 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             return Ok(Some(self.main));
         }
         for k in 0..self.ends.len() {
-            if let Some(f) = self.choose(self.group(k), &holds)? {
-                return Ok(Some(f));
+            // `font-family` の家では、照合で選んだ 1 書体だけを見る
+            let found = if k < self.own {
+                self.choose(self.group(k), |_| true)?.filter(|&f| holds(f))
+            } else {
+                self.choose(self.group(k), &holds)?
+            };
+            if found.is_some() {
+                return Ok(found);
             }
         }
         if private {

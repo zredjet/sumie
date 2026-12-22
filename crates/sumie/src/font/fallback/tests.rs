@@ -177,7 +177,30 @@ fn main_face_falls_back_in_order() {
     assert_eq!((ask.all(&s, &[]).0, ask.one(&s, "A")), (1, (1, Nothing)));
 }
 
-/// 家の中では、まとまりを持つ書体だけを相手に照合する。
+/// `font-family` の家では、照合で選んだ 1 書体だけを見る。同じ家のほかの書体が字を持っていても、次の家へ進む（Chrome と同じ）。
+#[test]
+fn named_families_offer_one_face() {
+    let s = set(&[
+        face("Alpha", "Regular", 400, "A"),
+        face("Alpha", "Bold", 700, "AB"),
+        face("Alpha", "Black", 900, "ABCD"),
+        face("Other", "Bold", 700, "ABC"),
+        face("Other", "Regular", 400, "AC\u{301}"),
+    ]);
+    let mut ask = Ask { families: &["Alpha", "Other"], ..Ask::default() };
+    let all = |ask: &Ask<'_>| ask.all(&s, &["A", "B", "C", "D", "A\u{301}", "B\u{301}"]).1;
+    // B は Other の Bold にもあるが、選ぶのは Regular。集まりの順では、最初に持つ書体の家（Alpha）の中から
+    let want = [(0, Nothing), (1, Nothing), (4, Nothing), (2, Nothing), (4, Nothing), (1, Marks)];
+    assert_eq!(all(&ask), want);
+    ask.weight = 700.0;
+    let want = [(1, Nothing), (1, Nothing), (3, Nothing), (2, Nothing), (4, Nothing), (1, Marks)];
+    assert_eq!(all(&ask), want);
+    // 2 つ目の名前が同じ家の別の書体を指せば、それを使う
+    (ask.families, ask.weight) = (&["Alpha", "Alpha-Black"], 400.0);
+    assert_eq!(ask.one(&s, "D"), (2, Nothing));
+}
+
+/// 代わりの並びと集まりの順では、まとまりを持つ書体だけを相手に照合する。
 #[test]
 fn only_faces_with_the_cluster_are_matched() {
     let s = set(&[
@@ -186,7 +209,7 @@ fn only_faces_with_the_cluster_are_matched() {
         face("Alpha", "Black", 900, "ABC"),
         face("Other", "Regular", 400, "ABCD"),
     ]);
-    let ask = Ask { families: &["Alpha", "Other"], ..Ask::default() };
+    let ask = Ask { usual: &["Alpha", "Other"], ..Ask::default() };
     assert_eq!(ask.all(&s, &["A", "B", "C", "D"]).1, [(0, Nothing), (1, Nothing), (2, Nothing), (3, Nothing)]);
     // 集まりの順で見つけた書体も、その家の中から選ぶ（0 番の家の Bold ではなく、同じ字を持つ Regular）
     let s = set(&[

@@ -1,8 +1,11 @@
 //! 字のまとまりごとの書体の引き（[`FontSelector`]）：主な書体と、代わりの書体。
 //!
 //! 探す順は、`font-family` の並び → 字の言語の並び → いつもの代わりの並び → 集まりの順。まとまりの全部を持つ書体を探し、どこにも
-//! なければ、基の字を持つ書体（記号はその書体の .notdef）、それもなければ主な書体（全部が .notdef）。家で見つけたときは、その家の
-//! 「まとまりを持つ書体」だけを相手に、CSS の照合（[`super::select`]）をする。集まりの順で見つけた書体も、その家の中から選ぶ。
+//! なければ、基の字を持つ書体（記号はその書体の .notdef）、それもなければ主な書体（全部が .notdef）。
+//!
+//! - `font-family` の家では、CSS の照合（[`super::select`]）で選んだ 1 書体だけを見る。その書体が持たなければ、同じ家のほかの書体が
+//!   持っていても、次の家へ進む（Chrome と同じ。ふつうの太さの文に、同じ家の極太の字が混ざらない）
+//! - 代わりの並びと集まりの順では、その家の「まとまりを持つ書体」だけを相手に照合する
 //!
 //! 「まとまりを持つ」：
 //!
@@ -245,12 +248,24 @@ fn is_selector(c: char) -> bool {
     matches!(u32::from(c), 0xfe00..=0xfe0d | 0xe_0100..=0xe_01ef)
 }
 
-/// 近くの答えの鍵：`font-family` の並び・言語・代わりの並びで探した答えを決めるもの。
+/// `font-family` の並びの答えの鍵。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct OwnKey {
+    cluster: u32,
+    list: u32,
+    want: Want,
+    round: Round,
+    pad: [u8; 3],
+}
+
+impl Plain for OwnKey {}
+
+/// 代わりの並び（言語の並びと、いつもの並び）の答えの鍵。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct NearKey {
     cluster: u32,
-    list: u32,
     round: Round,
     language: u8,
     /// PostScript の名前の当たりを、そのまま使うかを決めるもの（太字・斜体・狭い・広い）
@@ -329,8 +344,9 @@ pub(crate) struct FontSelector<'a, 'b> {
     clusters: Interner<'b, char>,
     rows: MVec<'b, ClusterRow>,
     needs: MVec<'b, Need>,
+    /// 値は書体の番号（なければ [`NONE`]。`far`・`matched` も）
+    own: SortedMap<'b, OwnKey, u32>,
     near: SortedMap<'b, NearKey, Near>,
-    /// 値は書体の番号（なければ [`NONE`]）
     far: SortedMap<'b, FarKey, u32>,
     matched: SortedMap<'b, MatchKey, u32>,
 }
@@ -350,6 +366,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             clusters: Interner::new(budget),
             rows: MVec::new(budget),
             needs: MVec::new(budget),
+            own: SortedMap::new(budget),
             near: SortedMap::new(budget),
             far: SortedMap::new(budget),
             matched: SortedMap::new(budget),
@@ -505,6 +522,9 @@ impl<'a, 'b> FontSelector<'a, 'b> {
 
     /// `round` のものを持つ書体を、並びの順に探す。
     fn search(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<FaceNo>, Error> {
+        if let Some(face) = self.search_own(font, no, row, round)? {
+            return Ok(Some(face));
+        }
         let found = match self.search_near(font, no, row, round)? {
             Some(found) => found,
             None => {
@@ -523,11 +543,34 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         self.matching(no, round, found, &font.want)
     }
 
-    /// `font-family` の並びの続きと、代わりの並び。
+    /// `font-family` の並び：家ごとに、照合で選んだ 1 書体だけを見る。
+    fn search_own(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<FaceNo>, Error> {
+        let key = OwnKey { cluster: no, list: font.list, want: font.want, round, pad: [0; 3] };
+        if let Some(&face) = self.own.get(&key)? {
+            return Ok((face != NONE).then_some(FaceNo(face)));
+        }
+        let mut answer = None;
+        let span = self.hits_of(font.list);
+        for k in 0..span.of(self.hits.as_slice()).len() {
+            let Some(hit) = span.of(self.hits.as_slice()).get(k).copied() else { break };
+            let found = Found { place: hit.place(self.set, &font.want), substitute: false, pad: [0; 3] };
+            let Some(face) = self.matching(NONE, Round::Whole, found, &font.want)? else { continue };
+            self.budget.spend(cost::TRY_FACE)?;
+            if let Some(r) = self.set.record(face)
+                && self.holds(face, r, row, round)?
+            {
+                answer = Some(face);
+                break;
+            }
+        }
+        self.own.insert_first(key, answer.map_or(NONE, |f| f.0))?;
+        Ok(answer)
+    }
+
+    /// 代わりの並び。
     fn search_near(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<Found>, Error> {
         let key = NearKey {
             cluster: no,
-            list: font.list,
             round,
             language: font.language.map_or(u8::MAX, |l| l as u8),
             asks: font.want.asks(),
@@ -536,15 +579,14 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         if let Some(near) = self.near.get(&key)? {
             return Ok(near.there.then_some(near.found));
         }
-        let [by_language, usual] = self.substitutes(font.language)?;
         let mut answer = None;
-        'lists: for (span, substitute) in [(self.hits_of(font.list), false), (by_language, true), (usual, true)] {
+        'lists: for span in self.substitutes(font.language)? {
             for hit in span.of(self.hits.as_slice()) {
                 let place = hit.place(self.set, &font.want);
                 for (face, r) in place.faces(self.set) {
                     self.budget.spend(cost::TRY_FACE)?;
-                    if !(substitute && !usable(r)) && self.holds(face, r, row, round)? {
-                        answer = Some(Found { place, substitute, pad: [0; 3] });
+                    if usable(r) && self.holds(face, r, row, round)? {
+                        answer = Some(Found { place, substitute: true, pad: [0; 3] });
                         break 'lists;
                     }
                 }
