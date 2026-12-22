@@ -19,6 +19,7 @@ pub(crate) mod input;
 pub(crate) mod item;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod lang;
+pub(crate) mod layout;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod normalize;
 pub(crate) mod ot;
