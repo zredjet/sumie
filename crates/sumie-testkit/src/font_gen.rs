@@ -993,7 +993,9 @@ fn select_face(d: &mut Dice<'_>) -> FontBuilder {
     if shape & 7 == 1 || shape & 7 == 2 {
         names.remove(0);
     }
-    let chars = u32::from_le_bytes([d.byte(), d.byte(), d.byte(), 0]);
+    // 字の候補ごとに 1 ビット
+    const { assert!(SELECT_CHARS.len() <= 32) };
+    let chars = u32::from_le_bytes([d.byte(), d.byte(), d.byte(), d.byte()]);
     let mut held: Vec<u32> =
         (0..).zip(SELECT_CHARS).filter(|(k, _)| chars >> k & 1 != 0).map(|(_, c)| c.into()).collect();
     held.sort_unstable();

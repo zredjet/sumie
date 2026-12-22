@@ -4246,11 +4246,6 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         (bold, sloped || axis, sloped)
     }
 
-    /// 幅（%）。軸の範囲は見ない。
-    fn widths(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
-        (f64::from(m.stretch) / 10.0, f64::from(m.stretch) / 10.0)
-    }
-
     /// 太さの範囲。目盛りの違う軸は、300・400・700・900 のいちばん近い段（境は中ほど）。
     fn weights(&self, m: &crate::font::metrics::Metrics) -> (f64, f64) {
         let w = match m.axis(crate::font::metrics::RegisteredAxis::Weight) {
@@ -4309,7 +4304,11 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             Ok(())
         };
         let inside = |r: (f64, f64), x: f64| r.0 <= x && x <= r.1;
-        let widths = |f: u32| self.widths(&self.metrics(f));
+        // 幅（%）は、軸があっても書いてある段だけ
+        let widths = |f: u32| {
+            let w = f64::from(self.metrics(f).stretch) / 10.0;
+            (w, w)
+        };
         let weights = |f: u32| self.weights(&self.metrics(f));
         let any = f64::INFINITY;
         let order = if self.stretch <= 100.0 { [(true, any), (false, any)] } else { [(false, any), (true, any)] };

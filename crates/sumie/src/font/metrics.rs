@@ -26,7 +26,7 @@ pub(crate) struct AxisRange {
 
 impl Plain for AxisRange {}
 
-/// 書体選びに効く登録済みの軸（[`Metrics::axis`] の番号）。
+/// 索引に範囲を持つ登録済みの軸（[`Metrics::axis`] の番号）。書体の選び方は `Width` を見ない（[`super::select`]）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegisteredAxis {

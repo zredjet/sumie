@@ -103,6 +103,24 @@ fn family_is_decided_for_each_language() {
 /// 古い Mac の文字コードの名前は、表の 13 個だけを読む。
 #[test]
 fn old_mac_encodings_are_read_from_the_table() {
+    // 表とは別に、文字コードの対応から作ったもの（簡体 25・繁体 2・韓国語 3・ヘブライ語 5）
+    let known = [
+        (25, "bbaacec4badacce5", "华文黑体"),
+        (25, "bbaacec4b7c2cbce", "华文仿宋"),
+        (25, "bbaacec4bfaccce5", "华文楷体"),
+        (25, "bbaacec4cbcecce5", "华文宋体"),
+        (2, "c4d7b6c22050726f", "儷黑 Pro"),
+        (2, "c4d7a7ba2050726f", "儷宋 Pro"),
+        (2, "c4abaa47c4d7a4a4b6c2", "蘋果儷中黑"),
+        (2, "c4abaa47c4d7b2d3a7ba", "蘋果儷細宋"),
+        (3, "b1c3bcadc3bc", "궁서체"),
+        (3, "c7cab1e2c3bc", "필기체"),
+        (3, "5043b8edc1b6", "PC명조"),
+        (3, "c7ecb5e5b6f3c0ce41", "헤드라인A"),
+        (5, "f8f2f0f0e4", "רעננה"),
+    ];
+    let held = MAC_NAMES.map(|(e, raw, name)| (e, raw.iter().map(|b| format!("{b:02x}")).collect::<String>(), name));
+    assert_eq!(held, known.map(|(e, raw, name)| (e, raw.to_owned(), name)));
     for (encoding, raw, want) in MAC_NAMES {
         let got = names(&[(1, encoding, 33, 1, raw.to_vec()), english(1, "Plain")]);
         assert_eq!(got, owned(&[(Family, &want.to_ascii_lowercase(), false), (Family, "plain", true)]));
