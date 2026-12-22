@@ -1,8 +1,10 @@
 //! 段 3 の後半：文字の組版（architecture.md §7.2）。字の並びと書体から、字形の並びと位置を作る。木を知らない（木に入れるのは
 //! `tree`）。
 //!
-//! 中のモジュール：[`input`]（組版の入力）・[`shaped`]（L に渡す出力）・[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。M5 の単位 O（`ot/`）・K（`aat/`）・
-//! H（区切り・`shape`）・L（`layout`・`synth`）が足す。
+//! 中のモジュール：[`input`]（組版の入力）・[`shaped`]（L に渡す出力）・[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。組む前の段は
+//! [`item`]（区切り）が、[`script`]（文字の種類）・[`caps`]（大文字の写し）・[`normalize`]（正規化。[`space`] の代わりの空白を使う）を
+//! 順に呼ぶ。[`lang`]（言語から書体の札）・[`trim`]（約物の詰めの印）は、組む側が使う。M5 の単位 O（`ot/`）・K（`aat/`）・
+//! H の後半（`shape`）・L（`layout`・`synth`）が足す。
 //!
 //! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で
 //! 「大きさ ÷ upem」を掛ける。
@@ -13,6 +15,8 @@ pub(crate) mod ot;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod caps;
 pub(crate) mod input;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod item;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod lang;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]

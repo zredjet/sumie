@@ -560,6 +560,9 @@ pub(crate) const SCRIPT_CLOSE: u64 = 64;
 pub(crate) const PUNCT: u64 = 16;
 /// 組む前の正規化の、字 1 つを 1 度なめる手間（属性を引く。分解と合成・字形を引く手間は別に払う）。
 pub(crate) const NORM_CHAR: u64 = 12;
+/// 区切りを作る字 1 つ（まとまりの区切り・属性・大文字にすると変わるか）と、区切り 1 つ（書体の太さと傾きを見る）。
+pub(crate) const ITEM_CHAR: u64 = UNICODE_CLUSTER + UNICODE_UPPER + UNICODE_PROPS;
+pub(crate) const ITEM: u64 = 32;
 /// ギリシャ語の大文字への写しの、字 1 つ（分解・属性・写しと合成）。
 pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UNICODE_UPPER + 4 * UNICODE_PROPS;
 
