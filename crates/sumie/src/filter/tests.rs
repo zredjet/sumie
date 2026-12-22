@@ -72,18 +72,21 @@ fn box_rounding_is_monotone_and_bounded() {
     }
 }
 
-/// 乱れた filter の鎖（feFlood・feOffset・feMerge・ぼかし・色の段。入力は中身・α・前のプリミティブ）。
+/// 乱れた filter の鎖（feFlood・feOffset・feMerge・ぼかし・色の段・ほかの種類（feImage と feConvolveMatrix を除く）。入力は中身・
+/// α・前のプリミティブ）。
 struct Chain {
     prims: Vec<PlanPrim>,
     inputs: Vec<u32>,
     fr: PixelBox,
     /// 色の段の表（[`PlanPrim::aux`] の番号）
     colors: Vec<ColorOp>,
+    /// プリミティブの f32 の表（[`PlanPrim::aux`] の位置から [`table_len`] 個）
+    tables: Vec<f32>,
 }
 
 impl Chain {
     fn new(prims: Vec<PlanPrim>, inputs: Vec<u32>, fr: PixelBox) -> Chain {
-        Chain { prims, inputs, fr, colors: Vec::new() }
+        Chain { prims, inputs, fr, colors: Vec::new(), tables: Vec::new() }
     }
 }
 
@@ -113,12 +116,25 @@ fn op_clear(op: &ColorOp) -> bool {
     if op.kind == color::OP_TABLE { op.table[3 * 256] == 0 } else { op.mat[19] <= 0.0 }
 }
 
+/// 乱れた f32 の表（プリミティブ `q` の [`table_len`] 個）を足し、[`PlanPrim::aux`] を返す（5 つに 1 つは作れなかったもの）。
+fn random_table(r: &mut Rng, q: &PlanPrim, tables: &mut Vec<f32>) -> u32 {
+    if r.i(5) == 0 {
+        return TABLE_VOID;
+    }
+    let at = tables.len() as u32;
+    for _ in 0..table_len(q) {
+        tables.push(r.s(-40, 40) as f32 / 8.0);
+    }
+    at
+}
+
 fn random_chain(r: &mut Rng) -> Chain {
     let fr = bx(r.s(-8, 2), r.s(-8, 2), r.s(20, 34), r.s(18, 30));
     let n = 1 + r.i(6) as usize;
     let mut prims = Vec::new();
     let mut inputs = Vec::new();
     let mut colors = Vec::new();
+    let mut tables: Vec<f32> = Vec::new();
     for k in 0..n {
         let mut q = PRIM_ZERO;
         q.linear = r.i(2) as u8;
@@ -132,7 +148,32 @@ fn random_chain(r: &mut Rng) -> Chain {
             }
         };
         let at = inputs.len() as u32;
-        match r.i(9) {
+        match r.i(12) {
+            // E2c：feDisplacementMap（ずらしの大きさは負も。[`disp::shape`] と同じ届き）
+            9 => {
+                q.kind = K_DISP;
+                q.frac = [r.s(-30, 30) as f64 / 2.0, r.s(-30, 30) as f64 / 2.0];
+                q.d = q.frac.map(|v| ((v.abs() / 2.0).ceil() + 1.0) as u32);
+                inputs.push(pick(r));
+                inputs.push(pick(r));
+                q.inputs = [at, 2];
+            }
+
+            // E2d：照明（5 つに 1 つは表を作れなかったもの：透明）
+            10 => {
+                q.kind = K_LIGHT;
+                q.aux = random_table(r, &q, &mut tables);
+                inputs.push(pick(r));
+                q.inputs = [at, 1];
+            }
+
+            // E2e：feTurbulence（入りはない。5 つに 1 つは表を作れなかったもの：透明）
+            11 => {
+                q.kind = K_TURB;
+                q.aux = random_table(r, &q, &mut tables);
+                q.inputs = [at, 0];
+            }
+
             // feMorphology（M4 の単位 E2a）：片方の軸だけの半径も、区域より大きい半径も
             8 => {
                 q.kind = K_MORPH;
@@ -224,7 +265,7 @@ fn random_chain(r: &mut Rng) -> Chain {
         }
         prims.push(q);
     }
-    Chain { prims, inputs, fr, colors }
+    Chain { prims, inputs, fr, colors, tables }
 }
 
 /// 中身の画素（乗算済み。中身の和の矩形 `u` の外は透明）。
@@ -301,7 +342,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
         &prims,
         &c.inputs,
         work.as_slice(),
-        (&c.colors, &[], &NoRasters),
+        (&c.colors, &c.tables, &NoRasters),
         Bufs {
             src: &src_px,
             src_b: s,

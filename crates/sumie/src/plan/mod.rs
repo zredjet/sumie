@@ -256,7 +256,8 @@ pub struct Plan {
     pub(crate) finputs: Frozen<u32>,
     /// filter の色の段の表（M4 の単位 E1a）
     pub(crate) fcolors: Frozen<crate::filter::ColorOp>,
-    /// feConvolveMatrix の核の表（[`crate::filter::PlanPrim::aux`] の位置から gain・bias・走査の順の核。M4 の単位 E2b）
+    /// プリミティブの f32 の表（[`crate::filter::PlanPrim::aux`] の位置から [`crate::filter::table_len`] 個。feConvolveMatrix は
+    /// gain・bias・走査の順の核。M4 の単位 E2b）
     pub(crate) fkernels: Frozen<f32>,
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
@@ -2097,7 +2098,7 @@ pub(crate) struct Totals {
     finputs: u64,
     /// filter の色の段の数（計画の表の容量。M4 の単位 E1a）
     fcolors: u64,
-    /// feConvolveMatrix の核の表の f32 の数（計画の表の容量。M4 の単位 E2b）
+    /// プリミティブの f32 の表の数（計画の表の容量。[`crate::filter::table_len`] の和。M4 の単位 E2b）
     fkernels: u64,
     max_fprims: u64,
     filter_depth: u64,
@@ -2790,7 +2791,7 @@ impl Tree {
         if tot.filters > 0 {
             tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(7));
         }
-        // feConvolveMatrix の核の表（M4 の単位 E2b）：feConvolveMatrix のある計画だけが置き場を 1 つ取る
+        // プリミティブの f32 の表（M4 の単位 E2b）：表を持つプリミティブのある計画だけが置き場を 1 つ取る
         if tot.fkernels > 0 {
             tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP);
         }

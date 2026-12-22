@@ -150,6 +150,16 @@ pub(crate) const CONV_TAP: u64 = 6;
 pub(crate) const CONV_TAP_KEEP: u64 = 8;
 pub(crate) const CONV_OUT: u64 = 16;
 pub(crate) const CONV_BUILD: u64 = 16;
+
+/// feDisplacementMap（M4 の単位 E2c。仮）：画素 1 つの地図の色から読む位置を求める手間（読む手間と置く手間は別）。
+pub(crate) const DISP_PIXEL: u64 = 16;
+
+/// 照明（M4 の単位 E2d。仮）：画素 1 つの法線と光を求める手間（置く手間は別）。
+pub(crate) const LIGHT_PIXEL: u64 = 64;
+
+/// feTurbulence（M4 の単位 E2e。仮）：画素 1 つの手間（置く手間は別）。
+pub(crate) const TURB_PIXEL: u64 = 64;
+
 /// filter の色の段（M4 の単位 E1a。仮。G で校正する）：8 ビットの乗算済みを乗算しない f32 に読む・行列か表の段 1 つを当てる
 /// （段の前に乗算して外し直す分を含む。行列は libm の f32 の fma 16）・乗算して 8 ビットに置く。
 pub(crate) const COLOR_LOAD: u64 = 8;

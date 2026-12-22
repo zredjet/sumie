@@ -1344,7 +1344,7 @@ impl Live {
     }
 }
 
-/// f32 の表がビットまで同じか（計画の核の表：NaN を持たない値。ADR-213 (7)(d)）。
+/// f32 の表がビットまで同じか（計画のプリミティブの f32 の表：feConvolveMatrix の核など。NaN を持たない値。ADR-213 (7)(d)）。
 fn same_bits(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }

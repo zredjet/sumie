@@ -640,12 +640,12 @@ impl Tree {
             .saturating_add(nc.saturating_mul(color_op_work()));
         // data: の画像の feImage：計画と同じ鍵で画像の段を引くか足し、塗りを 1 つ積む（M4 の単位 E1c）
         for p in prims {
-            // feConvolveMatrix の核の表（計画の FE が作る：gain・bias と核。M4 の単位 E2b）
-            if p.kind == filter::K_CONV {
+            // プリミティブの f32 の表（feConvolveMatrix の核など。計画の FE が作る：[`filter::build_table`]。M4 の単位 E2b）
+            let len = filter::table_len(p);
+            if len > 0 {
                 budget.spend(cost::OP_STEP)?;
-                let area = u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]));
-                tot.fkernels = tot.fkernels.saturating_add(area).saturating_add(filter::conv::CONV_HEAD as u64);
-                tot.plan_work = tot.plan_work.saturating_add(filter::conv::build_work(area));
+                tot.fkernels = tot.fkernels.saturating_add(len);
+                tot.plan_work = tot.plan_work.saturating_add(filter::table_work(p));
                 continue;
             }
             if p.kind != filter::K_RASTER {
@@ -700,7 +700,7 @@ pub(super) struct PlanFx<'b> {
     pub(super) inputs: MVec<'b, u32>,
     /// 色の段の表（M4 の単位 E1a）
     pub(super) colors: MVec<'b, filter::ColorOp>,
-    /// feConvolveMatrix の核の表（プリミティブごとに gain・bias・走査の順の核。M4 の単位 E2b）
+    /// プリミティブの f32 の表（[`filter::build_table`]。feConvolveMatrix は gain・bias・走査の順の核。M4 の単位 E2b）
     pub(super) kernels: MVec<'b, f32>,
     needs: MVec<'b, PixelBox>,
     free: MVec<'b, u32>,
@@ -751,7 +751,7 @@ impl<'b> PlanFx<'b> {
         self.prims = MVec::with_capacity(b, c(tot.fprims)?)?;
         self.inputs = MVec::with_capacity(b, c(tot.finputs)?)?;
         self.colors = MVec::with_capacity(b, c(tot.fcolors)?)?;
-        // 核の表は feConvolveMatrix のある計画だけが取る
+        // f32 の表は、表を持つプリミティブ（feConvolveMatrix など）のある計画だけが取る
         if tot.fkernels > 0 {
             self.kernels = MVec::with_capacity(b, c(tot.fkernels)?)?;
         }
@@ -912,13 +912,13 @@ impl Tree {
                 p.aux = push_raster(self, p, lv, &mut *cx.shaders, b)?.unwrap_or(u32::MAX);
                 continue;
             }
-            // feConvolveMatrix：核を表に作り、プリミティブの番号を表の中の位置に置き換える（あふれうる値の核は作らず、透明に
-            // 描く。M4 の単位 E2b）
-            if p.kind == filter::K_CONV {
+            // f32 の表を持つもの（feConvolveMatrix の核など）：表を作り、プリミティブの番号を表の中の位置に置き換える（作れない
+            // もの（あふれうる値の核など）は透明に描く。M4 の単位 E2b）
+            if filter::table_len(p) > 0 {
                 let at = u32::try_from(fx.kernels.len()).map_err(|_| too_many())?;
-                let n = (p.d[0] as usize).saturating_mul(p.d[1] as usize);
-                let made = filter::conv::build(self, p.aux, n, &mut fx.kernels, b)?;
-                p.aux = if made { at } else { filter::conv::CONV_VOID };
+                let cx = filter::PrimCx::of(p, &geo.m().unwrap_or(Transform::IDENTITY), geo.morph());
+                let made = filter::build_table(self, p, &cx, &mut fx.kernels, b)?;
+                p.aux = if made { at } else { filter::TABLE_VOID };
                 continue;
             }
             if p.kind != filter::K_COLOR {

@@ -68,7 +68,7 @@ pub(crate) const P_TILE: u8 = 16;
 pub(crate) const P_TURBULENCE: u8 = 17;
 
 /// プリミティブの要素の名前と種類。
-const PRIMS: [(&[u8], u8); 17] = [
+pub(crate) const PRIMS: [(&[u8], u8); 17] = [
     (b"feBlend", P_BLEND),
     (b"feColorMatrix", P_COLOR_MATRIX),
     (b"feComponentTransfer", P_COMPONENT_TRANSFER),
@@ -97,22 +97,17 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 /// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix。E2 で足す）。ほかを
 /// 含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
-    matches!(
-        kind,
-        P_FLOOD
-            | P_OFFSET
-            | P_MERGE
-            | P_BLUR
-            | P_COLOR_MATRIX
-            | P_COMPONENT_TRANSFER
-            | P_COMPOSITE
-            | P_BLEND
-            | P_DROP_SHADOW
-            | P_TILE
-            | P_IMAGE
-            | P_MORPHOLOGY
-            | P_CONVOLVE
-    )
+    match kind {
+        P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
+        | P_DROP_SHADOW | P_TILE | P_IMAGE | P_MORPHOLOGY | P_CONVOLVE => true,
+        // E2c：feDisplacementMap
+        P_DISPLACEMENT => false,
+        // E2d：照明
+        P_DIFFUSE | P_SPECULAR => false,
+        // E2e：feTurbulence
+        P_TURBULENCE => false,
+        _ => false,
+    }
 }
 
 /// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。
@@ -309,6 +304,8 @@ pub(crate) mod slot {
     pub(crate) const CONV_BIAS: usize = 3;
     pub(crate) const CONV_TARGET: usize = 4;
     pub(crate) const CONV_KERNEL_LEN: usize = 6;
+    /// feDisplacementMap：scale
+    pub(crate) const DISP_SCALE: usize = 0;
     /// 照明：surfaceScale・diffuseConstant か specularConstant・specularExponent と、光源の欄
     pub(crate) const LIGHT_FIRST: usize = 3;
     /// feTurbulence：baseFrequency（2 つ）・numOctaves・seed
@@ -331,8 +328,14 @@ const CONVOLVE: &[NumSpec] = &[
     int(b"targetY", 5, 0.0),
     list32(b"kernelMatrix", 6),
 ];
+
+/// feDisplacementMap（M4 の単位 E2c）
 const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
+
+/// feTurbulence（M4 の単位 E2e）
 const TURB: &[NumSpec] = &[num2(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num(b"seed", 3, 0.0)];
+
+/// 照明（M4 の単位 E2d）
 const DIFFUSE: &[NumSpec] = &[num(b"surfaceScale", 0, 1.0), num(b"diffuseConstant", 1, 1.0)];
 const SPECULAR: &[NumSpec] =
     &[num(b"surfaceScale", 0, 1.0), num(b"specularConstant", 1, 1.0), num(b"specularExponent", 2, 1.0)];
@@ -1639,6 +1642,12 @@ impl Units {
     /// objectBoundingBox の箱の幅と高さ（使えなければ 0）。
     pub(crate) fn obb_size(&self) -> (f64, f64) {
         (self.bw, self.bh)
+    }
+
+    /// 数の単位（`units` は [`FilterDef::prim_units`]）の原点 x・y と大きさ x・y（ユーザー単位。objectBoundingBox なら外接矩形
+    /// （使えなければ 0）、userSpaceOnUse なら 0・0・1・1）。
+    pub(crate) fn frame(&self, units: u8) -> [f64; 4] {
+        if units == UNITS_OBB { [self.bx, self.by, self.bw, self.bh] } else { [0.0, 0.0, 1.0, 1.0] }
     }
 
     /// 単位を解く（k：x・y・width・height）。

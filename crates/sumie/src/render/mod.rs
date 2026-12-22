@@ -268,7 +268,7 @@ pub(crate) struct View<'a> {
     pub(crate) finputs: &'a [u32],
     /// filter の色の段の表（M4 の単位 E1a）
     pub(crate) fcolors: &'a [crate::filter::ColorOp],
-    /// feConvolveMatrix の核の表（M4 の単位 E2b）
+    /// プリミティブの f32 の表（feConvolveMatrix の核など。M4 の単位 E2b）
     pub(crate) fkernels: &'a [f32],
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,

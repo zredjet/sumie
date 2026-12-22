@@ -31,6 +31,12 @@
 //!   核を f32 で当てる（Chrome 158 と同じ順と丸め）。核はプリミティブの座標系の画素にそのまま当てる（拡大・反転でも大きさと
 //!   向きを変えない）。duplicate・wrap の端の矩形は、自分の部分領域 ∩ filter の領域を内へ丸めた箱（空なら入りを透明として
 //!   読む）。核は計画の FE が計画の表に作る
+//!
+//! - feDisplacementMap（M4 の単位 E2c。[`disp`]）：足場だけ（まだ描かない）
+//!
+//! - 照明（feDiffuseLighting・feSpecularLighting。M4 の単位 E2d。[`light`]）：足場だけ（まだ描かない）
+//!
+//! - feTurbulence（M4 の単位 E2e。[`turb`]）：足場だけ（まだ描かない）
 
 use crate::budget::Budget;
 use crate::cost;
@@ -42,11 +48,15 @@ use crate::raster::{Payer, PixelBox};
 use crate::tree::Tree;
 use crate::tree::filter::{
     FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
-    P_CONVOLVE, P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_MORPHOLOGY, P_OFFSET, P_TILE, UNITS_OBB, Units,
+    P_CONVOLVE, P_DIFFUSE, P_DISPLACEMENT, P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_MORPHOLOGY, P_OFFSET,
+    P_SPECULAR, P_TILE, P_TURBULENCE, Prim, UNITS_OBB, Units,
 };
 
 pub(crate) mod color;
 pub(crate) mod conv;
+pub(crate) mod disp;
+pub(crate) mod light;
+pub(crate) mod turb;
 
 pub(crate) use color::{COLOR_OP_BYTES, ColorOp};
 use color::{INV255, OP_IDENTITY, Px};
@@ -56,7 +66,9 @@ use color::{INV255, OP_IDENTITY, Px};
 /// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
 /// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）・要素を指す feImage
 /// （描く段が filter の中身のあとに描いた層を区画へ写す）・data: の画像の feImage（画像の段から区画へ引く。M4 の単位 E1c。
-/// ADR-209）・feMorphology（窓の最小・最大。M4 の単位 E2a。ADR-212）・feConvolveMatrix（核を当てる。M4 の単位 E2b。ADR-213）。
+/// ADR-209）・feMorphology（窓の最小・最大。M4 の単位 E2a。ADR-212）・feConvolveMatrix（核を当てる。M4 の単位 E2b。ADR-213）・
+/// feDisplacementMap（地図の色で読む位置をずらす。M4 の単位 E2c）・照明（feDiffuseLighting・feSpecularLighting。M4 の単位
+/// E2d）・feTurbulence（M4 の単位 E2e）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
@@ -70,6 +82,9 @@ pub(crate) const K_ELEMENT: u8 = 9;
 pub(crate) const K_RASTER: u8 = 10;
 pub(crate) const K_MORPH: u8 = 11;
 pub(crate) const K_CONV: u8 = 12;
+pub(crate) const K_DISP: u8 = 13;
+pub(crate) const K_LIGHT: u8 = 14;
+pub(crate) const K_TURB: u8 = 15;
 
 /// [`K_MORPH`] の [`PlanPrim::aux`]：dilate（窓の最大。0 は erode：窓の最小）。
 pub(crate) const MORPH_DILATE: u32 = 1;
@@ -122,10 +137,11 @@ pub(crate) const MIN_SIGMA: f64 = 0.03;
 pub(crate) const MAX_CHAIN: u32 = 32;
 
 /// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・feImage・feMorphology・
-/// feConvolveMatrix・深さの上限に達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は
+/// feConvolveMatrix・feDisplacementMap・照明・feTurbulence・深さの上限に達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は
 /// 自分の区画でない）。
 fn producer(p: &PlanPrim, i: usize) -> bool {
     matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER | K_MORPH | K_CONV)
+        || matches!(p.kind, K_DISP | K_LIGHT | K_TURB)
         || (matches!(p.kind, K_COLOR | K_TILE) && p.vbase == V_SLOT && p.vsrc == i as u32)
 }
 
@@ -196,10 +212,11 @@ pub(crate) struct PlanPrim {
     /// feFlood・feDropShadow の影の色（r・g・b は sRGB の 0〜255、α は 0〜1）。feComposite の arithmetic は k1〜k4（f32 で読んだ
     /// 有限の値）。data: の画像の feImage（[`K_RASTER`]）は描く矩形（プリミティブの座標系の画素の実数の x0・y0・x1・y1：置いた
     /// 画像 ∩ 部分領域 ∩ filter の領域。縁の画素は覆いを掛ける。最近傍の写しは辺を整数へ寄せたもの：[`NEAR_EDGE`]）。
-    /// feConvolveMatrix は頭に bias（f32 で読んだ値。正なら透明の所も塗る）
+    /// feConvolveMatrix は頭に bias（f32 で読んだ値。正なら透明の所も塗る）。feDisplacementMap・照明・feTurbulence は filter の
+    /// 領域（[`PrimCx::region`]）
     pub(crate) color: [f64; 4],
     /// data: の画像の feImage：置いた画像の矩形（プリミティブの座標系の画素の実数。画像の左・上・右・下の縁の位置。描く変形が
-    /// 軸を返すなら左 > 右。M4 の単位 E1c）
+    /// 軸を返すなら左 > 右。M4 の単位 E1c）。feDisplacementMap・照明・feTurbulence は数の単位（[`PrimCx::unit`]）
     pub(crate) place: [f64; 4],
     /// feOffset の整数のずらし（描く座標系の画素）
     pub(crate) shift: [i64; 2],
@@ -231,7 +248,8 @@ pub(crate) struct PlanPrim {
     /// （[`K_ELEMENT`] はそのまま：`OP_IMAGE_BEGIN` の `a` と照らす。[`K_RASTER`] は計画の FE から計画の塗りの表の番号。
     /// M4 の単位 E1c）。連鎖の続く url の filter の SourceAlpha を作る色の段は、幾何の間 [`ALPHA_OP`]（M4 の単位 E1d）。
     /// feConvolveMatrix は木のプリミティブの番号で、計画の FE からは計画の `fkernels` の中の位置（核を作れなければ
-    /// [`conv::CONV_VOID`]。M4 の単位 E2b）
+    /// [`conv::CONV_VOID`]。M4 の単位 E2b）。feDisplacementMap・照明・feTurbulence も同じ（表を持たないもの（[`table_len`] が
+    /// 0）は木の番号のまま。表を作れなければ [`TABLE_VOID`]）
     pub(crate) aux: u32,
     /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
     pub(crate) bsrc: u32,
@@ -662,6 +680,15 @@ fn raster_sample(place: [f64; 4], iw: f64, ih: f64, kx: f64, ky: f64) -> u8 {
     }
 }
 
+/// data: の画像を置く倍率（preserveAspectRatio の揃え `align`（0 は none）と、slice か。`kx`・`ky` は箱いっぱいの倍率）。
+fn fit_scale(align: u8, slice: bool, kx: f64, ky: f64) -> (f64, f64) {
+    if align == 0 {
+        return (kx, ky);
+    }
+    let k = if slice { crate::math::max(kx, ky) } else { crate::math::min(kx, ky) };
+    (k, k)
+}
+
 /// preserveAspectRatio の揃え方の番号（[`crate::tree::pattern::align_index`]。0 は none）の、余りを寄せる割合（x・y）。
 fn align_frac(i: u8) -> (f64, f64) {
     match i {
@@ -675,6 +702,87 @@ fn align_frac(i: u8) -> (f64, f64) {
         9 => (1.0, 1.0),
         _ => (0.5, 0.5),
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// プリミティブの f32 の表（計画の `fkernels`）
+
+/// プリミティブの座標系と単位（M4 の単位 E2c〜E2e）：形を決める口（[`geometry`] が呼ぶ `shape`）と、f32 の表を作る口
+/// （[`build_table`]）に渡す。[`geometry`] が作り、単位と領域を [`PlanPrim::place`]・[`PlanPrim::color`] に残すので、計画の FE は
+/// 区間の要素に戻らずに [`PrimCx::of`] で同じ値を作れる。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PrimCx {
+    /// 利用者の座標 → プリミティブの座標系の画素（格子なら描く座標系、局所の面なら局所の画素。線形の部分は a・d だけで、0 でない
+    /// 有限の数。反転なら負）
+    pub(crate) m: Transform,
+    /// 軸ごとの倍率の大きさ（[`morph_scale`] の Chrome の f32 の値を f64 で持つ。格子は `m` の拡大なので負にもなる）
+    pub(crate) ms: [f64; 2],
+    /// 数の単位（primitiveUnits）の原点 x・y と大きさ x・y（ユーザー単位。objectBoundingBox なら外接矩形、ほかは 0・0・1・1）
+    pub(crate) unit: [f64; 4],
+    /// filter の領域（ユーザー単位の x0・y0・x1・y1）
+    pub(crate) region: [f64; 4],
+    /// 自分の部分領域（ユーザー単位の x0・y0・x1・y1。filter の領域で切る前。空なら None）
+    pub(crate) sub: Option<[f64; 4]>,
+}
+
+impl PrimCx {
+    /// [`geometry`] が `q` に残した値と、同じ層の変形 `m`・倍率 `ms` から作る。
+    pub(crate) fn of(q: &PlanPrim, m: &Transform, ms: [f64; 2]) -> PrimCx {
+        PrimCx { m: *m, ms, unit: q.place, region: q.color, sub: (q.user_ok != 0).then_some(q.user) }
+    }
+}
+
+/// 表を作れなかったプリミティブの [`PlanPrim::aux`]（表の外：透明に描く）。
+pub(crate) const TABLE_VOID: u32 = conv::CONV_VOID;
+
+/// プリミティブ `p`（幾何が決めたもの）が計画の表 `fkernels` に持つ f32 の数の上限（持たないものは 0）。見積もりと計画が同じ式で
+/// 数える。
+pub(crate) fn table_len(p: &PlanPrim) -> u64 {
+    match p.kind {
+        K_CONV => u64::from(p.d[0]).saturating_mul(u64::from(p.d[1])).saturating_add(conv::CONV_HEAD as u64),
+        K_DISP => disp::table_len(p),
+        K_LIGHT => light::table_len(p),
+        K_TURB => turb::table_len(p),
+        _ => 0,
+    }
+}
+
+/// [`build_table`] がプリミティブ `p` に払う手間の上限。
+pub(crate) fn table_work(p: &PlanPrim) -> u64 {
+    match p.kind {
+        K_CONV => conv::build_work(u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]))),
+        K_DISP => disp::table_work(p),
+        K_LIGHT => light::table_work(p),
+        K_TURB => turb::table_work(p),
+        _ => 0,
+    }
+}
+
+/// プリミティブ `p`（[`PlanPrim::aux`] は木のプリミティブの番号）の f32 の表を、計画の表 `out` の後ろに [`table_len`] 個まで足す
+/// （計画の FE が、区域を決めたあとに呼ぶ）。作れなければ何も足さずに `false`（透明に描く）。[`table_work`] の内を払う。
+pub(crate) fn build_table(
+    tree: &Tree,
+    p: &PlanPrim,
+    cx: &PrimCx,
+    out: &mut MVec<'_, f32>,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    match p.kind {
+        K_CONV => conv::build(tree, p.aux, (p.d[0] as usize).saturating_mul(p.d[1] as usize), out, budget),
+        K_DISP => disp::build(tree, p, cx, out, budget),
+        K_LIGHT => light::build(tree, p, cx, out, budget),
+        K_TURB => turb::build(tree, p, cx, out, budget),
+        _ => Ok(false),
+    }
+}
+
+/// 計画の表 `tables` の中の、プリミティブ `p` の表（作れなかったもの・足りないものは None）。
+fn table_of<'t>(tables: &'t [f32], p: &PlanPrim) -> Option<&'t [f32]> {
+    if p.aux == TABLE_VOID {
+        return None;
+    }
+    let at = p.aux as usize;
+    tables.get(at..at.saturating_add(usize::try_from(table_len(p)).ok()?))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -926,6 +1034,12 @@ pub(crate) fn geometry(
                     }
                     None => q.kind = K_EMPTY,
                 },
+                // feDisplacementMap・照明・feTurbulence（M4 の単位 E2c・E2d・E2e）：形は各単位の `shape` が決める（[`shape_later`]）
+                P_DISPLACEMENT | P_DIFFUSE | P_SPECULAR | P_TURBULENCE => {
+                    q.aux = d.prims[0].saturating_add(k);
+                    q.color = fr_user;
+                    shape_later(&p, nums, (m, ms), (&un, d.prim_units), &mut q);
+                }
                 // 2 つの入りを重ねる（M4 の単位 E1b）。arithmetic の k1〜k4 は f32 で読んだ有限の値（壊れた値は既定の 0）
                 P_COMPOSITE | P_BLEND if ins.len() == 2 => {
                     q.kind = K_MIX;
@@ -1041,14 +1155,7 @@ pub(crate) fn geometry(
                         let (w, h) = (ux1 - ux0, uy1 - uy0);
                         let align = p.modes.first().copied().unwrap_or(5);
                         let slice = p.modes.get(1).copied().unwrap_or(0) != 0;
-                        let (kx, ky) = (w / iw, h / ih);
-                        let (kx, ky) = if align == 0 {
-                            (kx, ky)
-                        } else if slice {
-                            (crate::math::max(kx, ky), crate::math::max(kx, ky))
-                        } else {
-                            (crate::math::min(kx, ky), crate::math::min(kx, ky))
-                        };
+                        let (kx, ky) = fit_scale(align, slice, w / iw, h / ih);
                         let (pw, ph) = (iw * kx, ih * ky);
                         let (fx, fy) = if align == 0 { (0.0, 0.0) } else { align_frac(align) };
                         let (px0, py0) = (ux0 + (w - pw) * fx, uy0 + (h - ph) * fy);
@@ -1101,6 +1208,24 @@ pub(crate) fn geometry(
         }
     }
     Ok(region)
+}
+
+/// feDisplacementMap・照明・feTurbulence の形を決める（[`geometry`] の積み上げの枠を小さくするため分ける。木の番号・filter の
+/// 領域・部分領域は `q` に入れて渡し、数の単位（`un` の [`Units::frame`]）はここで `q` に入れる）。入りの数が合わなければ
+/// 描かない。
+#[inline(never)]
+fn shape_later(p: &Prim, nums: &[f64], (m, ms): (&Transform, [f64; 2]), (un, units): (&Units, u8), q: &mut PlanPrim) {
+    q.place = un.frame(units);
+    let cx = PrimCx::of(q, m, ms);
+    match (p.kind, q.inputs[1]) {
+        // E2c：feDisplacementMap
+        (P_DISPLACEMENT, 2) => disp::shape(p, nums, &cx, q),
+        // E2d：照明
+        (P_DIFFUSE | P_SPECULAR, 1) => light::shape(p, nums, &cx, q),
+        // E2e：feTurbulence
+        (P_TURBULENCE, _) => turb::shape(p, nums, &cx, q),
+        _ => q.kind = K_EMPTY,
+    }
 }
 
 /// [`geometry`] の手間の上限（プリミティブ `n` 個・入力 `inputs` 個。表に足す分も）。
@@ -1202,6 +1327,8 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
         if x.is_empty() {
             continue;
         }
+        // feDisplacementMap だけは入りごとに読む箱が違う（1 つ目の `in` はずらしの分だけ広く、2 つ目の `in2` は地図）
+        let second = if p.kind == K_DISP { disp::reads(p, x, 1, mode) } else { PixelBox::EMPTY };
         let c = match p.kind {
             K_SHIFT if mode == Back::Zone => moved(x, [p.shift[0].saturating_neg(), p.shift[1].saturating_neg()]),
             K_SHIFT if chrome => shift_bound(x, p.frac),
@@ -1213,6 +1340,12 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_BLUR => expand(x, blur_bound(p, 0), blur_bound(p, 1)),
             K_MORPH => expand(x, i64::from(p.d[0]), i64::from(p.d[1])),
             K_CONV => conv::reads(p, x),
+            // E2c：feDisplacementMap の 1 つ目の入り（2 つ目は `second`）
+            K_DISP => disp::reads(p, x, 0, mode),
+            // E2d：照明
+            K_LIGHT => light::reads(p, x, mode),
+            // 入りを持たない
+            K_TURB => continue,
             K_SHADOW if mode == Back::Paint && reads_blur(prims, p, inputs, i) => continue,
             K_SHADOW if chrome => shift_bound(x, p.frac),
             K_SHADOW => taps_of(x, p.frac),
@@ -1220,8 +1353,9 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_TILE => tile_need(x, &p.tile),
             _ => continue,
         };
-        for &j in inputs_of(p, inputs) {
+        for (n, &j) in inputs_of(p, inputs).iter().enumerate() {
             budget.spend(cost::FILTER_ZONE)?;
+            let c = if p.kind == K_DISP && n > 0 { second } else { c };
             if j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA {
                 src = src.union(&c);
             } else if (j as usize) < i {
@@ -1628,6 +1762,12 @@ pub(crate) fn zones(
             K_CONV if p.keep != 0 && !conv::bounded(&p) => zin(first),
             K_CONV if p.color[0] > 0.0 && p.keep == 0 => p.sub,
             K_CONV => conv::spreads(&p, zin(first)),
+            // E2c：feDisplacementMap
+            K_DISP => disp::spreads(&p, zin(first), zin(ins.get(1).copied())),
+            // E2d：照明
+            K_LIGHT => light::spreads(&p, zin(first)),
+            // E2e：feTurbulence
+            K_TURB => turb::spreads(&p),
             // 影の色の α が 8 ビットで 0 なら透明
             K_SHADOW if shadow_a8(p.color) == 0 => PixelBox::EMPTY,
             K_SHADOW => reach_of(zin(first), p.frac),
@@ -1646,17 +1786,20 @@ pub(crate) fn zones(
             K_TILE if pass && fin != 0 => FRAC_MANY,
             _ => 0,
         };
-        let flat = if p.kind == K_CONV {
-            conv_flat(prims, inputs, &p, (value_in(prims, first, i), fin), (z, zin(first)), need)
-        } else {
-            0
+        let flat = match p.kind {
+            K_CONV => conv_flat(prims, inputs, &p, (value_in(prims, first, i), fin), (z, zin(first)), need),
+            // E2c：feDisplacementMap が決まった色を丸めずに読むか
+            K_DISP => 0,
+            // E2d：照明が決まった色を丸めずに読むか
+            K_LIGHT => 0,
+            _ => 0,
         };
-        let mid = if p.kind == K_CONV && flat != 0 {
+        let mid = if flat != 0 {
             // 決まった色を丸めずに読む：入りを写さない（中の区画を持たない）
             PixelBox::EMPTY
-        } else if p.kind == K_CONV {
+        } else if let Some(b) = mid_reads(&p, z) {
             // 入りを写す所：区域のために読む入りの箱のうち、入りの値のありうる所
-            meet(conv::reads(&p, z), zin(first))
+            meet(b, zin(first))
         } else if passes(&p) == (true, true) && !z.is_empty() {
             // x の段の値のありうる所（行は入りの区域の行。列は `z` の列：`z` は入りの区域を広げた内にあるので、erode を分けなくても同じ）
             // ∩ y の段が読む所
@@ -1680,6 +1823,12 @@ pub(crate) fn zones(
                 }
             }
             K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_MORPH | K_CONV => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            // E2c：feDisplacementMap
+            K_DISP => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            // E2d：照明
+            K_LIGHT => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            // E2e：feTurbulence
+            K_TURB => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
             // feImage：sRGB の乗算済み 8 ビットの区画（中身と同じく、読み手が自分の空間へ直す。プリミティブの
             // color-interpolation-filters は効かない：Chrome 158 と同じ。M4 の単位 E1c。ADR-209 (1)）
             K_ELEMENT | K_RASTER => (V_SLOT, 0, i as u32, [0; 2], p.sub, 0),
@@ -1892,10 +2041,21 @@ pub(crate) fn region(
     Ok(norm(src))
 }
 
-/// プリミティブ `p` が区域 `zone` のために中の区画から読む箱（ぼかし・feMorphology は y の段の届き、feConvolveMatrix は読む
-/// 入りの箱）。計画の中の区域（[`PlanPrim::mid`]）との交わりが描く段の中の区域。
+/// 1 つ目の入りを自分の色の空間の乗算済み 8 ビットで中の区画へ写してから読む（[`fill_mid`]）プリミティブ `p` が、区域 `zone` の
+/// ために読む入りの箱（写さない種類は None）。
+fn mid_reads(p: &PlanPrim, zone: PixelBox) -> Option<PixelBox> {
+    match p.kind {
+        K_CONV => Some(conv::reads(p, zone)),
+        K_DISP => Some(disp::reads(p, zone, 0, Back::Zone)),
+        K_LIGHT => Some(light::reads(p, zone, Back::Zone)),
+        _ => None,
+    }
+}
+
+/// プリミティブ `p` が区域 `zone` のために中の区画から読む箱（ぼかし・feMorphology は y の段の届き、入りを写すものは読む入りの
+/// 箱：[`mid_reads`]）。計画の中の区域（[`PlanPrim::mid`]）との交わりが描く段の中の区域。
 fn mid_need(p: &PlanPrim, zone: PixelBox) -> PixelBox {
-    if p.kind == K_CONV { conv::reads(p, zone) } else { expand(zone, 0, spread(p).1) }
+    mid_reads(p, zone).unwrap_or_else(|| expand(zone, 0, spread(p).1))
 }
 
 /// 局所の面の要る範囲を写す手間（[`local_need`]）。
@@ -1959,6 +2119,12 @@ pub(crate) fn layout<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], work: &Z) -> (u64,
                 }
             }
             K_MERGE | K_MIX => len = len.max(w.zone.width()),
+            // E2c：feDisplacementMap（行の置き場を使わない）
+            K_DISP => {}
+            // E2d：照明（行の置き場を使わない）
+            K_LIGHT => {}
+            // E2e：feTurbulence（行の置き場を使わない）
+            K_TURB => {}
             _ => {}
         }
     }
@@ -2010,6 +2176,14 @@ fn local_copy_cost(per: u64, vlinear: u8) -> u64 {
 /// 入力 `j` を読み手の色の空間 `linear` で 1 画素読む手間。
 fn input_cost(prims: &[PlanPrim], j: Option<u32>, i: usize, linear: u8) -> u64 {
     read_cost(prims, value_in(prims, j, i), linear)
+}
+
+/// 入りの値 `v` を空間 `linear` の乗算済み 8 ビットで中の区域 `m` へ写す手間（[`fill_mid`] の払いの上限：読み手 1 つ・行ごとの
+/// 分・画素ごとに読んで置く分）。
+fn mid_work(prims: &[PlanPrim], v: Val, linear: u8, m: PixelBox) -> u64 {
+    reader_cost(prims, v)
+        .saturating_add(m.height().saturating_mul(cost::OP_STEP))
+        .saturating_add(m.area().saturating_mul(read_cost(prims, v, linear).saturating_add(cost::FILTER_PUT)))
 }
 
 /// 1 本の行（列）のぼかしの手間：決まった分・入る `n_in` 個を読む（1 つ `rc`）・3 つの箱の走る和・出る `n_out` 個を丸めて置く。
@@ -2165,17 +2339,24 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
             // feConvolveMatrix：入りを中の区画に写し（読み手 1 つ）、区域の画素ごとに核を当てて置く（[`conv::pixel_work`]）
             K_CONV => {
                 let v = value_in(prims, ins.first().copied(), i);
-                let m = w.mid;
                 let n = u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]));
                 total = total
-                    .saturating_add(reader_cost(prims, v))
-                    .saturating_add(m.height().saturating_mul(cost::OP_STEP))
-                    .saturating_add(
-                        m.area().saturating_mul(read_cost(prims, v, p.linear).saturating_add(cost::FILTER_PUT)),
-                    )
+                    .saturating_add(mid_work(prims, v, p.linear, w.mid))
                     .saturating_add(z.height().saturating_mul(cost::OP_STEP))
                     .saturating_add(z.area().saturating_mul(conv::pixel_work(n, p.keep != 0)));
             }
+            // feDisplacementMap（M4 の単位 E2c）
+            K_DISP => {
+                let vs = (value_in(prims, ins.first().copied(), i), value_in(prims, ins.get(1).copied(), i));
+                total = total.saturating_add(disp::work(prims, p, vs, (z, w.mid)));
+            }
+            // 照明（M4 の単位 E2d）
+            K_LIGHT => {
+                let v = value_in(prims, ins.first().copied(), i);
+                total = total.saturating_add(light::work(prims, p, v, (z, w.mid)));
+            }
+            // feTurbulence（M4 の単位 E2e）
+            K_TURB => total = total.saturating_add(turb::work(p, z)),
             // 影：読み手 1 つと影の色・画素ごとに 4 画素を読んで混ぜて置く（[`shadow_per`]）
             K_SHADOW => {
                 let v = value_in(prims, ins.first().copied(), i);
@@ -2971,6 +3152,51 @@ fn shadow_prim(
     Ok(())
 }
 
+/// 入り `v` を、プリミティブ `p` の空間の乗算済み 8 ビットで中の区画（区域 `m`）に写し、写した箱を返す（描く段は
+/// `split_slots(slots, p.slot, sb)` の読む側の `slot(p.mid_slot)` と、この箱を [`layer_at`] に渡して読む）。中の区画のない
+/// プリミティブ（入りの値のありうる所を読まない）は空の箱：入りをどこも透明として読む。払いは [`mid_work`] の内。
+fn fill_mid(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    v: Val,
+    m: PixelBox,
+    slots: (&mut [u8], usize),
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<PixelBox, Error> {
+    if p.mid_slot == NO_SLOT || m.is_empty() {
+        return Ok(PixelBox::EMPTY);
+    }
+    fill_slot(env, p, v, (p.mid_slot, m), slots, lv, budget)?;
+    Ok(m)
+}
+
+/// 値 `v` を、`p` の色の空間の乗算済み 8 ビットで、番号 `s` の区画の箱 `b` に置く（読み手を開く手間と、行ごと・画素ごとの
+/// 払い。見積もりの側は [`work_of`] の [`K_COLOR`]・[`K_TILE`] の腕と [`mid_work`]）。
+fn fill_slot(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    v: Val,
+    (s, b): (u32, PixelBox),
+    (slots, sb): (&mut [u8], usize),
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let (view, out) = split_slots(slots, s, sb);
+    budget.spend(reader_walk(env.prims, v))?;
+    let rd = Reader::new(env, v, p.linear, &view, lv)?;
+    let stride = (b.width() as usize).saturating_mul(4);
+    for y in b.y0..b.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let mut pay = Payer::new(budget, b.width(), rd.cost().saturating_add(cost::FILTER_PUT));
+        for x in b.x0..b.x1 {
+            pay.step()?;
+            put(out, &b, stride, x, y, rd.q8(x, y));
+        }
+    }
+    Ok(())
+}
+
 /// [`K_CONV`] を描く（入り `first` を中の区域 `m` に写してから、区域 `z` の画素ごとに核を当てて区画に置く。M4 の単位 E2b。
 /// ADR-213）。核は計画の表 `kernels` の [`PlanPrim::aux`] から（gain・bias・走査の順の核）。作れなかった核
 /// （[`conv::CONV_VOID`]）は透明を置く。払いは [`work_of`] の内。
@@ -2988,23 +3214,8 @@ fn conv_prim(
     if p.flat != 0 {
         return conv_flat_prim(env, p, first, z, (slots, sb), kernels, lv, budget);
     }
-    // 入りを自分の空間の乗算済み 8 ビットで中の区画に写す（核はこの値に当てる：Chrome 158 と同じ。入りの画素ごとに読み手を
-    // 通さない）。中の区画のないプリミティブ（入りの値のありうる所を読まない）は、入りをどこも透明として読む
-    let m = if p.mid_slot == NO_SLOT { PixelBox::EMPTY } else { m };
-    if !m.is_empty() {
-        let (view, out) = split_slots(slots, p.mid_slot, sb);
-        budget.spend(reader_walk(env.prims, first))?;
-        let rd = Reader::new(env, first, p.linear, &view, lv)?;
-        let stride = (m.width() as usize).saturating_mul(4);
-        for y in m.y0..m.y1 {
-            budget.spend(cost::OP_STEP)?;
-            let mut pay = Payer::new(budget, m.width(), rd.cost().saturating_add(cost::FILTER_PUT));
-            for x in m.x0..m.x1 {
-                pay.step()?;
-                put(out, &m, stride, x, y, rd.q8(x, y));
-            }
-        }
-    }
+    // 核は中の区画の値に当てる（Chrome 158 と同じ。入りの画素ごとに読み手を通さない）
+    let m = fill_mid(env, p, first, m, (&mut *slots, sb), lv, budget)?;
     let (view, out) = split_slots(slots, p.slot, sb);
     let mid = view.slot(p.mid_slot);
     let (ox, oy) = (p.d[0] as usize, p.d[1] as usize);
@@ -3105,6 +3316,30 @@ fn conv_flat_prim(
         }
     }
     Ok(())
+}
+
+/// feDisplacementMap・照明・feTurbulence（プリミティブ `i`・入り `ins`）を描く（[`execute`] の積み上げの枠を小さくするため分ける）。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
+#[inline(never)]
+fn later_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    (ins, i): (&[u32], usize),
+    zm: (PixelBox, PixelBox),
+    slots: (&mut [u8], usize),
+    tables: &[f32],
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let v = |n: usize| value_in(env.prims, ins.get(n).copied(), i);
+    match p.kind {
+        // E2c：feDisplacementMap
+        K_DISP => disp::paint(env, p, (v(0), v(1)), zm, slots, lv, budget),
+        // E2d：照明
+        K_LIGHT => light::paint(env, p, v(0), zm, slots, tables, lv, budget),
+        // E2e：feTurbulence
+        _ => turb::paint(p, zm.0, slots, tables, budget),
+    }
 }
 
 /// 影の画素 1 つの手間（1 読みの手間 `read`）：4 画素を読んで影の色を掛け（決まった色が元の値は元の画素ごとに掛ける：
@@ -3565,8 +3800,8 @@ fn put_raster(
 }
 
 /// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の写しの
-/// 矩形 `fin`）。色の段は計画の表 `colors`、feConvolveMatrix の核は計画の表 `kernels`、段の並びは `lv`（容量はプリミティブの
-/// 数以上）。払いは [`work_of`] の内。
+/// 矩形 `fin`）。色の段は計画の表 `colors`、プリミティブの f32 の表（feConvolveMatrix の核など：[`build_table`]）は計画の表
+/// `kernels`、段の並びは `lv`（容量はプリミティブの数以上）。払いは [`work_of`] の内。
 #[allow(clippy::too_many_arguments, reason = "計画の表・置き場・描く先を分けて渡す")]
 pub(crate) fn execute(
     prims: &[PlanPrim],
@@ -3614,19 +3849,7 @@ pub(crate) fn execute(
         }
         if matches!(p.kind, K_COLOR | K_TILE) {
             // 深さの上限の色の段・タイル：自分の連鎖を 8 ビットに置く（ADR-207 (13)）
-            let (view, out) = split_slots(slots, p.slot, sb);
-            let v = own_chain(p, i);
-            budget.spend(reader_walk(prims, v))?;
-            let rd = Reader::new(&env, v, p.linear, &view, lv)?;
-            let stride = (z.width() as usize).saturating_mul(4);
-            for y in z.y0..z.y1 {
-                budget.spend(cost::OP_STEP)?;
-                let mut pay = Payer::new(budget, z.width(), rd.cost().saturating_add(cost::FILTER_PUT));
-                for x in z.x0..z.x1 {
-                    pay.step()?;
-                    put(out, &z, stride, x, y, rd.q8(x, y));
-                }
-            }
+            fill_slot(&env, p, own_chain(p, i), (p.slot, z), (&mut *slots, sb), lv, budget)?;
             continue;
         }
         let ins = inputs_of(p, inputs);
@@ -3642,6 +3865,10 @@ pub(crate) fn execute(
         }
         if p.kind == K_CONV {
             conv_prim(&env, p, first, (z, w.mid), (&mut *slots, sb), kernels, lv, budget)?;
+            continue;
+        }
+        if matches!(p.kind, K_DISP | K_LIGHT | K_TURB) {
+            later_prim(&env, p, (ins, i), (z, w.mid), (&mut *slots, sb), kernels, lv, budget)?;
             continue;
         }
         if p.kind == K_MERGE {

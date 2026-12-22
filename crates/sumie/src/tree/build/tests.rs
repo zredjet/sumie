@@ -212,7 +212,7 @@ fn not_yet_features() {
         )))
         .is_ok()
     );
-    let f = "<filter id=\"f\"><feTurbulence/></filter>";
+    let f = format!("<filter id=\"f\">{}</filter>", undrawn_example());
     assert_eq!(
         not_yet(&format!("{f}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>")),
         Later::Filter
@@ -4713,7 +4713,16 @@ fn patterns_follow_review2() {
     assert!(t.estimate(&opts(1530), &Never).is_ok());
 }
 
-const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f"><feTurbulence/></filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+/// まだ描かない（[`crate::tree::filter::drawn`] が偽の）最初の種類のプリミティブの要素（「まだ描かない filter」の例。種類を描く
+/// ようになると次の種類になる。なくなったら E2 の締めで片づける）。
+fn undrawn_example() -> String {
+    use crate::tree::filter::{PRIMS, drawn};
+    let (name, _) = PRIMS.iter().find(|&&(_, k)| !drawn(k)).unwrap();
+    format!("<{}/>", String::from_utf8_lossy(name))
+}
+
+/// `{later}` はまだ描かないプリミティブ（[`undrawn_example`]）に置き換える。
+const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f">{later}</filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="z" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" style="transform-box: fill-box; transform: rotate(10deg)"/></pattern><rect width="60" height="40" fill="url(#z) green"/></svg>"##;
 const U3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><marker id="mk"><rect width="3" height="3"/></marker><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 0 L5 5" stroke="black" marker-end="url(#mk)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><svg width="3" height="3" overflow="hidden"><rect width="5" height="5"/></svg></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
@@ -4723,7 +4732,10 @@ const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="
 /// 手間で見つけて断る（見積もりの内。前の rev と同じ NotYet）（値は Chrome の乗算済みの画素）。
 #[test]
 fn patterns_follow_review3() {
-    for doc in [U1, U3, U4] {
+    let later = undrawn_example();
+    let u1 = U1.replace("{later}", &later);
+    let u1 = u1.as_str();
+    for doc in [u1, U3, U4] {
         let p = pixel_at(doc);
         assert_eq!(p(2, 2), [255, 0, 0, 255], "{doc}");
         assert_eq!(p(7, 7), [0, 0, 0, 0], "{doc}");
@@ -4738,7 +4750,7 @@ fn patterns_follow_review3() {
     };
     // 使われる中身なら同じ種類で断る
     let direct = |doc: &str| doc.replace("fill=\"url(#p)\"", "fill=\"url(#base)\"");
-    assert_eq!(nyet(&direct(U1)), Later::Filter);
+    assert_eq!(nyet(&direct(u1)), Later::Filter);
     // marker は描く（C5）
     assert!(build(&direct(U3)).is_ok());
     // 入れ子の svg の切り取りは描く（C6）
@@ -4747,7 +4759,7 @@ fn patterns_follow_review3() {
     assert!(build(&U2.replace("width=\"0\"", "width=\"10\"")).is_ok());
     // 描く木のまだ描かない要素は前と同じにその場で断る
     assert_eq!(
-        nyet(&svg("<filter id=\"f\"><feTurbulence/></filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")),
+        nyet(&svg(&format!("<filter id=\"f\">{later}</filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>"))),
         Later::Filter
     );
     // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）
@@ -4816,7 +4828,8 @@ fn patterns_follow_review4() {
         r##"<rect width="60" height="40" fill="url(#base)"/>"##,
     ];
     for u in uses {
-        let doc = U1.replace(r##"<rect width="60" height="40" fill="url(#p)"/>"##, u);
+        let doc =
+            U1.replace("{later}", &undrawn_example()).replace(r##"<rect width="60" height="40" fill="url(#p)"/>"##, u);
         assert_eq!(nyet(&doc), Later::Filter, "{u}");
         checked(&doc);
     }
@@ -5965,7 +5978,7 @@ fn filter_refusal() {
     // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。feColorMatrix・
     // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。feComposite・feBlend・feDropShadow・feTile と drop-shadow() も
     // 描く（単位 E1b）。feImage も描く（単位 E1c）。ほかはまだ描かない
-    let later = "<filter id=\"l\"><feOffset/><feTurbulence/></filter>";
+    let later = format!("<filter id=\"l\"><feOffset/>{}</filter>", undrawn_example());
     assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
     assert!(shadows("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"));
     let drawn =
