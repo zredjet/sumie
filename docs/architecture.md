@@ -19,7 +19,8 @@ crates/sumie/                 # ライブラリ。本番の依存は libm だけ
   src/
   tests/                      # 結合テスト（rules.rs・golden.rs・region.rs・stack.rs・limits.rs・alloc.rs …）
   goldens/                    # render-v<N>.jsonl（凍結した版は追記だけ）・estimate.jsonl（D2）
-crates/sumie-testkit/         # 試験の共通の道具（自前の ChaCha8・種つきの変異・照合の集まりの読み込み・確保を数える確保器の包み）。dev だけ
+crates/sumie-testkit/         # 試験の共通の道具（自前の ChaCha8・種つきの変異・照合の集まりの読み込み・確保を数える確保器の包み・
+                              # 小さな書体の組み立て器 font_gen）。dev だけ
 crates/sumie-tools/           # 照合・計測・生成の道具（本番に入らない。resvg =0.48.1 などに依存してよい）。clippy.toml は別のゆるいもの
 fuzz/                         # cargo-fuzz（nightly。独立の workspace。段ができるまではライブラリの doc(hidden) の fuzzing の入り口を使う。ADR-50）
 tests/svg/                    # 自作の試験の SVG（コミットする）
@@ -99,7 +100,9 @@ pub struct RenderLimits {              // 計画と描く段。Plan が写して
     pub plan_work: u64, pub plan_bytes: u64,        // 計画の手間と、Plan が持ち続ける量
     pub render_work: u64, pub temp_bytes: u64,      // 描く手間と、同時に生きる一時の画像
 }
-pub struct FontLimits { pub faces: u32, pub work: u64, pub index_bytes: u64 }
+pub struct FontLimits {                // FontSet::new。登録する書体の数（飛ばした書体は数えない）・手間・索引の確保（作る途中の山も）
+    pub faces: u32, pub work: u64, pub index_bytes: u64,
+}
 
 // ---- 読む ----
 pub fn estimate_parse(svg: &[u8], opts: &ParseOptions<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;
@@ -131,7 +134,8 @@ impl Report {
 }
 pub struct Warning { pub kind: WarningKind, pub position: Option<u64> }        // #[non_exhaustive]
 pub struct UnreadRef<'a> { pub href: &'a [u8], pub position: u64 }            // #[non_exhaustive]
-pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, …, BrokenImage }  // 壊れた画像（ADR-180）
+pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, …, BrokenImage,   // 壊れた画像（ADR-180）
+    BrokenGlyph, ShapingLimit, UnsupportedScript }     // M5 の文字の単位が載せる（ADR-34・ADR-14 (5)）
 
 impl<'s> Document<'s> {
     pub fn size(&self) -> Option<Size>;                 // ユーザー単位の幅・高さ（None は中身で決まる＝木が要る。ADR-63 (3)）
@@ -141,23 +145,29 @@ impl<'s> Document<'s> {
     pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）。文字は M5
     pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error>;
 }
-#[non_exhaustive]                                      // 外では Resources::NONE・with_images・with_fonts・default で作り、もう片方を and_images・and_fonts で継ぎ足す
-pub struct Resources<'a> {                             // 層 4 の tree::resources に置く（font の型を持つため。M5 の単位 N）
-    pub fonts: Option<&'a FontSet>,                    // ないか空なら、文字のある文書は Unsupported（TextWithoutFonts）。あっても、文字を描く単位（M5 の S・T・P）までは NotYet（Text）
+#[non_exhaustive]                                      // 外では Resources::NONE・with_images・with_fonts・default で作り、もう片方を
+                                                       // and_images・and_fonts で継ぎ足す
+pub struct Resources<'a> {                             // 層 4 の tree::resources に置く（font の型を持つため）
+    pub fonts: Option<&'a FontSet>,                    // ないか、書体が 1 つもなければ、文字のある文書は Unsupported（TextWithoutFonts）。
+                                                       // あっても、文字を描けるようになるまで（M5）は NotYet（Text）
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01。href が # で始まるものは壊れた画像の警告：ADR-180）
 }
 
-// ---- フォント（ADR-23・ADR-34・ADR-40。M5 の単位 N で骨を置いた：faces・report は中の書体を読む塊と単位 F で足す）----
+// ---- フォント（ADR-23・ADR-34・ADR-40）----
 pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;           // 中身は共有で受け、写さない（Kura の mmap をそのまま）
 pub struct FontSource { pub key: FontKey, pub data: FontBytes }     // TTC は中の書体をすべて登録する
 pub struct FontKey(pub [u8; 32]);                                    // 呼び手の鍵（Kura はファイルの BLAKE3）
 impl FontSet {                                                       // 'static。Send + Sync。作ったあと変わらない
     pub fn new(sources: &[FontSource], limits: &FontLimits, cancel: &dyn Cancel) -> Result<FontSet, Error>;
     pub fn faces(&self) -> &[FaceId];                  // 登録した書体の並び（鍵と書体の番号）。呼び手は集まり全体のダイジェストを作れる
-    pub fn report(&self) -> &FontSetReport;            // 飛ばした書体（壊れた・空の入れ物）
-    pub fn is_empty(&self) -> bool;
+    pub fn report(&self) -> &FontSetReport;            // 飛ばした書体
+    pub fn is_empty(&self) -> bool;                    // 登録した書体が 1 つもない（渡したものがすべて壊れていても真）
     pub fn held_bytes(&self) -> u64;                   // 持ち続ける量（渡されたバイト列そのものは含めない）
 }
+pub struct FaceId { pub key: FontKey, pub index: u32 }               // index は TTC の中の番号（TTC でなければ 0）
+impl FontSetReport { pub fn skipped(&self) -> impl ExactSizeIterator<Item = SkippedFace> + '_; }   // 渡した順
+pub struct SkippedFace { pub key: FontKey, pub index: Option<u32>, pub reason: SkipReason }         // #[non_exhaustive]
+pub enum SkipReason { NotAFont, EmptyCollection, BrokenFace, TooManyFaces }                         // #[non_exhaustive]
 
 // ---- 画像（ADR-16。M3 で作る）----
 pub trait ImageDecoder: Sync {
@@ -224,8 +234,8 @@ pub enum Error {
   フォントのバイト列は `Arc` で共有する）ので、Kura は木と計画とフォントの集まりを持っておいて、タイルを何度でも、
   複数のスレッドで同時に描ける
 - 出力は乗算済み。Kura はストレートに戻す式を自分の側で凍結する（determinism.md §1.4）
-- 列挙の型（`Resource`・`Feature`・`InvalidReason`・`Stage`・`WarningKind`・`ColorScheme`・`ImageError`）と、返すだけの
-  構造体（`Warning`・`UnreadRef`）は `#[non_exhaustive]` にする。呼び手が作る設定の構造体（`ParseOptions`・`StyleDefaults`・
+- 列挙の型（`Resource`・`Feature`・`InvalidReason`・`Stage`・`WarningKind`・`SkipReason`・`ColorScheme`・`ImageError`）と、返すだけの
+  構造体（`Warning`・`UnreadRef`・`SkippedFace`）は `#[non_exhaustive]` にする。呼び手が作る設定の構造体（`ParseOptions`・`StyleDefaults`・
   `Limits`）は `..DEFAULT` で書けるように付けない
 
 ### 3.1 形と、誤りを決める段（ADR-37）
@@ -493,7 +503,7 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 | XML | 入力の 1 バイト・実体の展開の 1 バイト |
 | CSS | 宣言の 1 字・セレクタの照合の 1 つの旗（部分 × 要素）・宣言を要素に当てる 1 回と並べ替えの 1 歩 |
 | 参照 | 辺 1 本・展開した要素 1 つ |
-| フォントの集まり | `FontSet::new` で読む表の 1 バイト・索引の 1 項目 |
+| フォントの集まり | `FontSet::new` で読む書体 1 つ・表の一覧の 1 行・索引の 1 項目 |
 | 組版 | 文字ごと・GSUB・GPOS の lookup の 1 回の当てはめ・文脈の 1 字形の照合・`morx`・`kerx` の状態機械の 1 歩・代わりのフォントの索引の 1 回の引き |
 | 計画 | 平坦化で作る点 1 つ・線の外形の点 1 つ・破線 1 本・節 1 つ |
 | ラスタライズ | セル 1 つ・走査線の 1 画素 |
@@ -880,7 +890,29 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 
 ### 7.1 フォントの読み取り（font。ADR-29・ADR-36）
 
-- sfnt の表を共有したバイト列の上で読む。読む口は範囲を確かめる関数だけ（`get(位置, 長さ) -> Option<&[u8]>`）
+中のモジュール（足す単位の名前は M5 の計画のもの）：
+
+| モジュール | 中身 |
+|---|---|
+| `bytes` | 範囲を確かめる読みの口（大きい桁が先の数・範囲の切り出し・同じ大きさの記録の並び） |
+| `sfnt` | 入れ物の頭（1 書体・TTC）と表の一覧 |
+| `basic` | 登録した書体の記録（`FaceRecord`）と、書体を読む口（`Face`：表の範囲・送り・左の余白） |
+| `varstore` | 可変の差分の置き場（GDEF・HVAR・MVAR が同じ形を持つ） |
+| `set` | `FontSet`。`spec` は書体の指定（名前の並び・太さ・幅・傾き・大きさ・軸の値） |
+| `cmap`・`name`・`metrics`・`select`・`fallback`（F）、`glyf`・`cff`・`outline`（G）、`var`・`gvar`・`axes`（V） | これから |
+
+- sfnt の表を共有したバイト列の上で読む。読む口は `font::bytes` の範囲を確かめる関数だけ（範囲の外は `None`）。表は「あると言った長さ」で
+  なく、手元のバイト列の範囲で切ったものを渡す。記録の並びも、手元に全部がある記録だけを数える
+- 入れ物の決め：頭が `00 01 00 00`・`OTTO`・`true` の 1 書体と、版 1・2 の TTC を読む（`typ1` は読まない）。表の重なりは許す。同じ名前の
+  表が 2 つあれば前のもの（長さ 0 の行は除く）。一覧の並び・検査和は見ない
+- 要る表は `head`・`maxp`・`hhea`。ないか短い書体と、upem（1 em の大きさ）か字形の数が 0 の書体は壊れた書体として飛ばす（upem で割るので、
+  0 は NaN・∞ を作る）。仕様の範囲（16〜16384）の外の upem は、0 でなければそのまま使う。`hmtx` がないか短い書体は飛ばさず、送りを「ない」で返す
+- 壊れた 1 書体が集まり全体を断らせない：1 つの TTC の書体の数（256）と 1 書体の表の数（256）に版に入る頭打ちを持ち、超えた書体は飛ばして
+  報告に載せ、超えた表はないものとみなす。`FontLimits` を超えたときだけ `Limit`
+- 可変の差分：座標は正規化した F2DOT14、領域の重みと差分は 16.16 の整数で計算し、丸め（半分は大きい方へ）は 1 か所（`round_delta`）。重みは
+  座標ごとに 1 度だけ求める。軸（64）か領域（2,048）の頭打ちを超える置き場は、ないものとみなす
+- 番号の型を分ける：字形（`GlyphId`）・書体（`FaceNo`）・可変の座標の組（`CoordsNo`）・輪郭（`text::OutlineNo`）・木の節
+- 輪郭の鍵（`OutlineKey`）は、書体・座標の組・合成の傾きと太さ・字形の番号。輪郭は 1 em を 1 とする座標で持つので、文字の大きさは入らない
 - 表：
   - 共通：head・hhea・hmtx・maxp・cmap（形式 0・4・6・12・13・14）・name・OS/2・post・glyf・loca・CFF・STAT（`trak` を当てるか
     の判定）
@@ -888,7 +920,7 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   - AAT の組版（macOS のシステムのフォントの約 2 割。787 書体のうち 165 が `morx` を持ち GSUB を持たない。Times・Helvetica・
     Courier・Apple Chancery・GeezaPro など）：`morx`（副表の形 0 並べ替え・1 文脈・2 合字・4 非文脈・5 挿入）・`kerx`
     （と `ankr`）・`trak`・`kern`（Apple の形。版 0x00010000、副表の形 0〜3）
-  - M6 で縦書き（vhea・vmtx・VORG）。可変フォント（fvar・gvar・avar・HVAR）は M5 の前に決める（ADR-14）
+  - M6 で縦書き（vhea・vmtx・VORG）。可変フォントは fvar・gvar・avar・HVAR・MVAR（M5。ADR-219 (1)）
 - 組版の方式の選び方（HarfBuzz・harfrust と同じ。M5 で resvg の描いた結果と照らして確定する。ADR-36）：
   - 置き換え：横書きは `morx` があれば AAT（GSUB があっても）、なければ GSUB。縦書きは GSUB があれば GSUB
   - 位置（2 段。ADR-42）：(1) `kerx` があれば `kerx`（GSUB と GPOS の両方を当てるときを除く）、なければ GPOS (2) (1) で `kerx` を
@@ -904,21 +936,38 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   型 5・6、GPOS の型 7・8 はほかの lookup を呼ぶ。拡張の型 7・9 を通しても同じ。`morx` の文脈の副表が呼ぶ置き換えも同じに
   扱う）。入れ子は明示の積み上げで書く。超えたら、それ以上当てはめずに続ける（決定的。輪郭は空にしない）
 - 表が壊れていれば、その表がないものとして扱って警告する（GSUB が壊れていれば置き換えなし、など）
-- `FontSet::new` で書体ごとの索引を作る：書体名・太さ・幅・傾き・輪郭の表の有無・組版の係数（GSUB・GPOS の lookup の数・
-  文脈の最長・`morx`・`kerx` の副表と状態の数など。読む手間に上限のある数）・cmap の範囲の並び（文字ごとに「その文字を持つ
-  書体」を引け、代わりのフォントの見積もりを狭められる。持ち方は M5 で決める）。書体名は name 表の Windows の名前（UTF-16BE）と
+- `FontSet::new` で書体ごとの索引を作る：基本の表の数（今ある分）と、書体名・太さ・幅・傾き・輪郭の表の有無・cmap の範囲の並び（文字
+  ごとに「その文字を持つ書体」を引く）（F が足す）。組版の表（GSUB・`morx` など）はなめない（ADR-219 (13) (a)）。書体名は name 表の Windows の名前（UTF-16BE）と
   Mac の名前（Mac Roman）を読み、ASCII の大文字小文字だけを無視して比べる（std の `to_lowercase` を使わない。fontdb の照らし方と
-  M5 で照らす）。手間と確保を `FontLimits` で数え、中止の印を
-  見る。字の範囲（cmap）は文字を引くときに読む
-- 組版の手間の見積もり：1 文字の組版の手間の上限は「版に入る定数 × その書体の係数」。代わりのフォントは、cmap の範囲の
-  並びで引いた「その文字を持つ書体」だけを数えて見積もる。照合の集まりで「手間の見積もり ≤ k × 実際」を目標にする（k は
-  M5・M7 で決める。NFR-05）
+  M5 で照らす）。手間と確保を `FontLimits` で数え、中止の印を見る
+- 組版の手間の見積もり：木を作る前に、木を作る段と同じ関数で文字を実際に組んで、払った手間とできた量を数える（ADR-219 (13) (a)）。照合の
+  集まりで「手間の見積もり ≤ k × 実際」を目標にする（k は M5・M7 で決める。NFR-05）
 - 絵文字の書体（Apple Color Emoji は sbix と glyf の両方を持ち、glyf の字形はほぼすべて仮の輪郭）：その文字の sbix の絵が
   ある書体は、その文字を持たないと数える（字ごとに数える。ADR-40・ADR-56 (2)）。M0 で、raster-images なしの resvg は
   Apple Color Emoji を選んで何も描かない（送りの幅だけ空く）と確かめた。glyf も CFF も持たない書体（sbix だけ・ビットマップ
   だけ）は、これまでどおり字を持つと数えない（ADR-43）
 
+単位ごとの決め（足す単位が、自分の行の下に書く）：
+
+- F（表の読みと索引・選び方）：まだ
+
+- G（輪郭と字形ごとの上限）：まだ
+
+- V（可変の座標と差分）：まだ
+
 ### 7.2 組版（text）
+
+今ある型と口（M5 の足場）：
+
+- 字形の並び（`text::buffer::GlyphBuffer`）は、読む側と書く側の 2 本。1 本の途中に差し込むと、1 → 多の置き換えのたびに後ろをずらして 2 乗の
+  写しになる。lookup ごとに前から写すか置き換え、終わりに入れ替える。文脈の lookup は書いた分を読む側へ戻して当てる
+- 歩数（`text::steps::Steps`）は「持ち分」と「1 歩の手間」を分ける。持ち分は値に効く（使い切ると字形が変わる）ので版に入る定数で、区切りの字の数
+  だけで決まる。1 歩の手間は `cost` の係数で、校正で変えてよい。覚えに当たって仕事をしなかったときも同じだけ引く（引き方が変わると、前に
+  同じ書体の文があったかどうかで字形が変わる）。字形の数の伸びにも同じ形の頭打ちを持つ
+- 字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で「大きさ ÷ upem」を掛ける
+- 木に入る字形の項目（`text::GlyphItem`）は、輪郭の番号・線形の変形の番号・原点
+
+組む順：
 
 1. 文字の塊（chunk）と文字ごとの位置の並び（x・y・dx・dy・rotate）を、SVG 2 の addressable character（符号位置ごと。畳んだ
    空白は数えない）に割り当てる（resvg の数え方と M5 で照らす）
@@ -931,6 +980,18 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
    依らない量で決める（根のユーザー単位に、参照先の path 自身と祖先の変形の拡大を掛けた座標系での誤差）。木を作る段は倍率を
    知らず、`Tree` は倍率をまたいで使うため（ADR-43）
 6. 字形の輪郭を木のパスにする
+
+単位ごとの決め（足す単位が、自分の行の下に書く）：
+
+- U（字の区切り・分解と合成）：まだ
+
+- O（OpenType の組版）：まだ
+
+- K（AAT の組版）：まだ
+
+- H（区切り・方式の選び・feature）：まだ
+
+- L（位置・合成）：まだ
 
 Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデータベース（UCD。版と SHA-256 を固定）から生成して
 `src/unicode/` にコミットする。手で書き換えない。生成する属性：
