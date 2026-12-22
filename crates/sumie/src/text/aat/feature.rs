@@ -8,7 +8,7 @@ use crate::font::bytes::{Records, u16_at, u32_at};
 use crate::mem::{MVec, Plain, lower_bound, stable_sort};
 use crate::text::steps::Steps;
 
-use super::lookup::first_where;
+use super::lookup::{first_where, search_steps};
 
 /// OpenType の名前から（種類, 効かせる設定, 切る設定）。名前の順。効かせる設定が、値そのものになるのは `aalt` だけ。
 #[rustfmt::skip]
@@ -177,7 +177,8 @@ fn asked(wanted: &[Wanted], kind: u16, setting: u16) -> bool {
     })
 }
 
-/// 鎖の旗：既定の旗から始め、求めた設定の行ごとに、行の順に、残す旗と足す旗を当てる。1 行が 1 歩。歩数を使い切ったら `None`。
+/// 鎖の旗：既定の旗から始め、求めた設定の行ごとに、行の順に、残す旗と足す旗を当てる。1 行が 1 歩と、求めた設定を探す分。
+/// 歩数を使い切ったら `None`。
 pub(super) fn chain_flags(
     default: u32,
     rows: Records<'_>,
@@ -189,8 +190,9 @@ pub(super) fn chain_flags(
     if wanted.is_empty() {
         return Ok(Some(flags));
     }
+    let each = search_steps(wanted.len()).saturating_mul(2).saturating_add(1);
     for k in 0..rows.len() {
-        if !steps.take(budget, 1)? {
+        if !steps.take(budget, each)? {
             return Ok(None);
         }
         let Some(r) = rows.get(k) else { break };

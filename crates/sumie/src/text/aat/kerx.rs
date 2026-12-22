@@ -4,7 +4,7 @@
 //! 形 1 の値の並びの終わり方と積み上げ、形 2 の値の位置（バイト）。
 
 use super::ankr::Anchors;
-use super::lookup::{Lookup, first_where};
+use super::lookup::{Lookup, first_where, search_steps};
 use super::state::{Act, Entry, Machine, index, run_machine};
 use super::{CROSS_STREAM, NONE, Order, Placing, VARIATION, VERTICAL, next_subtable};
 use crate::budget::Budget;
@@ -75,7 +75,7 @@ fn subtable(
         0 => {
             let count = u32_at(s, 12).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
             let pairs = Records::new(s, 28, count, 6);
-            p.pairs(cross, steps, budget, &|a, b| pair(pairs, a, b))
+            p.pairs(cross, search_steps(pairs.len()), steps, budget, &|a, b| pair(pairs, a, b))
         }
         1 => {
             let (Some(m), Some(values)) = (Machine::wide(body, 2, p.count), part(body, 16)) else { return Ok(true) };
@@ -85,7 +85,8 @@ fn subtable(
             let side = |at: usize| part(s, at).and_then(|d| Lookup::new(d, 2, p.count));
             let (Some(rows), Some(columns), Some(values)) = (side(16), side(20), part(s, 24)) else { return Ok(true) };
             // どちらかの表にない字形の対は、動かさない（HarfBuzz・harfrust）
-            p.pairs(cross, steps, budget, &|a, b| {
+            let search = rows.search().saturating_add(columns.search());
+            p.pairs(cross, search, steps, budget, &|a, b| {
                 let at = usize::from(rows.u16(a)?).checked_add(columns.u16(b)?.into())?;
                 i16_at(values, at).map(i32::from)
             })
@@ -102,7 +103,8 @@ fn subtable(
             let side = |at: usize| part(s, at).and_then(|d| Lookup::new(d, size, p.count));
             let (Some(rows), Some(columns), Some(values)) = (side(20), side(24), part(s, 28)) else { return Ok(true) };
             let place = |l: &Lookup<'_>, g| usize::try_from(l.u32(g)?).ok();
-            p.pairs(cross, steps, budget, &|a, b| {
+            let search = rows.search().saturating_add(columns.search());
+            p.pairs(cross, search, steps, budget, &|a, b| {
                 let at = place(&rows, a)?.checked_add(place(&columns, b)?)?.checked_mul(size)?;
                 if long { i32_at(values, at) } else { i16_at(values, at).map(i32::from) }
             })
@@ -203,9 +205,22 @@ impl Act for Attach<'_, '_, '_, '_> {
         self.p.id(self.order.place(at)?)
     }
 
-    fn act(&mut self, at: usize, e: &Entry<'_>, _: bool, _: &mut Steps, _: &Budget<'_>) -> Result<bool, Error> {
+    fn act(
+        &mut self,
+        at: usize,
+        e: &Entry<'_>,
+        _: bool,
+        steps: &mut Steps,
+        budget: &Budget<'_>,
+    ) -> Result<bool, Error> {
         let here = self.order.place(at);
-        if let (Some(mark), Some(k), Some(here)) = (self.mark, index(e, 0), here)
+        let action = index(e, 0).filter(|_| self.mark.is_some());
+        // 2 つの字形の点を引く。1 歩と、`ankr` の表を探す分
+        let search = self.anchors.map_or(0, |t| t.point_search()).saturating_mul(2);
+        if action.is_some() && !steps.take(budget, search.saturating_add(1))? {
+            return Ok(false);
+        }
+        if let (Some(mark), Some(k), Some(here)) = (self.mark, action, here)
             && let (Some(a), Some(b)) = (self.p.id(mark), self.p.id(here))
             && let Some([a, b]) = self.points(k, a, b)
         {

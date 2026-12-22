@@ -77,6 +77,14 @@ impl<'a> Machine<'a> {
         })
     }
 
+    /// 遷移 1 つの歩数（クラスの表を探す分を含む）。
+    fn each(&self) -> u64 {
+        match &self.classes {
+            Classes::Wide(l) => l.search().saturating_add(1),
+            Classes::Narrow { .. } => 1,
+        }
+    }
+
     /// 字形のクラス。表が言う行の幅を超えるクラスは、表にない字形と同じ。
     fn class(&self, g: GlyphId) -> usize {
         if g == DELETED {
@@ -127,8 +135,8 @@ pub(super) trait Act {
     ) -> Result<bool, Error>;
 }
 
-/// 初めの字形から終わりまで動かす。1 つの遷移が 1 歩（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりのクラスで 1 度だけ
-/// 動く。行か遷移が表の外なら、そこで終わる。歩数を使い切ったら偽。
+/// 初めの字形から終わりまで動かす。1 つの遷移が 1 歩と、クラスの表を探す分（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりの
+/// クラスで 1 度だけ動く。行か遷移が表の外なら、そこで終わる。歩数を使い切ったら偽。
 pub(super) fn run_machine(
     m: &Machine<'_>,
     a: &mut dyn Act,
@@ -136,8 +144,9 @@ pub(super) fn run_machine(
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     let (mut state, mut at) = (0usize, 0usize);
+    let each = m.each();
     loop {
-        if !steps.take(budget, 1)? {
+        if !steps.take(budget, each)? {
             return Ok(false);
         }
         let g = a.glyph(at);

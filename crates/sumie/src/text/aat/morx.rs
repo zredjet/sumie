@@ -131,8 +131,9 @@ fn subtable(
         }
         4 => {
             let Some(table) = Lookup::new(d, 2, glyphs) else { return Ok(Done::All) };
+            let each = table.search().saturating_add(1);
             for at in 0..line.order.len {
-                if !steps.take(budget, 1)? {
+                if !steps.take(budget, each)? {
                     return Ok(Done::Stopped);
                 }
                 line.replace(at, &table);
@@ -265,11 +266,12 @@ impl Contextual<'_, '_, '_> {
         budget: &Budget<'_>,
     ) -> Result<bool, Error> {
         let Some(k) = table else { return Ok(true) };
-        if !steps.take(budget, 1)? {
+        let table = k.checked_mul(4).and_then(|k| usize::try_from(u32_at(self.tables, k)?).ok());
+        let table = table.and_then(|o| Lookup::new(tail(self.tables, o)?, 2, self.glyphs));
+        if !steps.take(budget, table.map_or(0, |t| t.search()).saturating_add(1))? {
             return Ok(false);
         }
-        let table = k.checked_mul(4).and_then(|k| usize::try_from(u32_at(self.tables, k)?).ok());
-        if let Some(table) = table.and_then(|o| Lookup::new(tail(self.tables, o)?, 2, self.glyphs)) {
+        if let Some(table) = table {
             self.line.replace(at, &table);
         }
         Ok(true)

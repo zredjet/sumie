@@ -2,6 +2,7 @@
 //! 表）。OpenType の形（版 0）は `ot` が読む。
 
 use super::kerx::pair;
+use super::lookup::search_steps;
 use super::state::{Act, Entry, Machine, run_machine};
 use super::{CROSS_STREAM, Order, Placing, VARIATION, VERTICAL, next_subtable};
 use crate::budget::Budget;
@@ -68,7 +69,7 @@ fn subtable(
     match form {
         0 => {
             let pairs = Records::new(s, 16, u16_at(s, 8).unwrap_or(0).into(), 6);
-            p.pairs(cross, steps, budget, &|a, b| pair(pairs, a, b))
+            p.pairs(cross, search_steps(pairs.len()), steps, budget, &|a, b| pair(pairs, a, b))
         }
         1 => {
             let body = tail(s, 8).unwrap_or(&[]);
@@ -81,14 +82,14 @@ fn subtable(
             // 左の値は、副表の頭から行までの位置。右の値は、行の中の列の位置。どちらかの表にない字形の対は、動かさない
             let side = |at: usize| u16_at(s, at).and_then(|o| tail(s, o.into()));
             let (Some(rows), Some(columns), Some(start)) = (side(10), side(12), u16_at(s, 14)) else { return Ok(true) };
-            p.pairs(cross, steps, budget, &|a, b| {
+            p.pairs(cross, 0, steps, budget, &|a, b| {
                 let at = class(rows, a)?.checked_add(class(columns, b)?)?;
                 if at < usize::from(start) { None } else { i16_at(s, at).map(i32::from) }
             })
         }
         3 => {
             let Some(t) = Indexed::new(s) else { return Ok(true) };
-            p.pairs(cross, steps, budget, &|a, b| t.value(a, b))
+            p.pairs(cross, 0, steps, budget, &|a, b| t.value(a, b))
         }
         _ => Ok(true),
     }

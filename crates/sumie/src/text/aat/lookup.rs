@@ -27,6 +27,12 @@ pub(super) fn first_where(n: usize, is: impl Fn(usize) -> bool) -> usize {
     lo
 }
 
+/// `n` 個の並びを 2 分で探す分の歩数（3 回の比べごとに 1 歩）。1 歩の手間は、並びの直接の引きに合わせてあるので、長い並びの探しは別に
+/// 数える。
+pub(super) fn search_steps(n: usize) -> u64 {
+    u64::from(usize::BITS.saturating_sub(n.leading_zeros()).checked_div(3).unwrap_or(0))
+}
+
 /// 字形から値を引く表。値は 1 つ `size` バイト（形 8 はいつも 2 バイト、形 10 は表に書いてある大きさ）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lookup<'a> {
@@ -81,6 +87,14 @@ impl<'a> Lookup<'a> {
                 let values = tail(self.d, u16_at(row, 4)?.into())?;
                 cut(values, k.checked_mul(self.size)?, self.size)
             }
+        }
+    }
+
+    /// 値を 1 度引くときの、探す分の歩数（[`search_steps`]）。
+    pub(super) fn search(&self) -> u64 {
+        match self.form {
+            Form::Array { .. } => 0,
+            Form::Ranges { rows, .. } => search_steps(rows.len()),
         }
     }
 

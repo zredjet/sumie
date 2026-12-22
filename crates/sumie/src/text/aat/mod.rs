@@ -119,6 +119,7 @@ impl<'b> Links<'b> {
         let mut starts: MVec<'_, i64> = MVec::with_capacity(budget, pos.len())?;
         let mut x = 0i64;
         for p in pos.iter() {
+            budget.spend(cost::OP_STEP)?;
             starts.push(x)?;
             x = x.saturating_add(p.x_advance.into());
         }
@@ -180,10 +181,12 @@ impl Placing<'_, '_> {
     }
 
     /// 対のカーニング：今の字形と、飛ばす字形を除いた次の字形の対ごとに `value` を引き、半分ずつ分ける（今の字形の送りを変え、次の
-    /// 字形は送りとずれを変える）。行から離れる動きなら、次の字形のずれに置く。見る字形 1 つが 1 歩。歩数を使い切ったら偽。
+    /// 字形は送りとずれを変える）。行から離れる動きなら、次の字形のずれに置く。見る字形 1 つが 1 歩で、値の表を探す `search` 歩が対ごとに
+    /// 付く。歩数を使い切ったら偽。
     fn pairs(
         &mut self,
         cross: bool,
+        search: u64,
         steps: &mut Steps,
         budget: &Budget<'_>,
         value: &dyn Fn(GlyphId, GlyphId) -> Option<i32>,
@@ -201,6 +204,9 @@ impl Placing<'_, '_> {
                     break g.id;
                 }
             };
+            if !steps.take(budget, search)? {
+                return Ok(false);
+            }
             let v = value(a, b).unwrap_or(0);
             if v != 0 {
                 self.split(from, to, v, cross);

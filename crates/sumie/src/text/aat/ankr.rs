@@ -16,6 +16,11 @@ impl<'a> Anchors<'a> {
         Some(Anchors { at: Lookup::new(part(4)?, 2, glyphs)?, data: part(8)? })
     }
 
+    /// 字形 1 つの点を引くときの、探す分の歩数。
+    pub(super) fn point_search(&self) -> u64 {
+        self.at.search()
+    }
+
     /// 字形の `k` 番目の点（書体の単位）。
     pub(super) fn point(&self, g: GlyphId, k: usize) -> Option<[i16; 2]> {
         let points = tail(self.data, self.at.u16(g)?.into())?;

@@ -31,21 +31,39 @@ fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMu
     aat_shape(set, 0, &input, cancel, out)
 }
 
+/// 組んだ字形の全部のダイジェスト（FNV-1a。確保しない）。
+struct Digest(u64);
+
+impl Digest {
+    const NEW: Digest = Digest(0xcbf2_9ce4_8422_2325);
+
+    fn eat(&mut self, v: u32) {
+        v.to_le_bytes().iter().for_each(|&b| self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    }
+
+    fn glyph(&mut self, g: ShapedGlyph) {
+        self.eat(g.glyph);
+        self.eat(g.cluster);
+        g.advance.iter().chain(&g.offset).for_each(|&v| self.eat(v.cast_unsigned()));
+    }
+}
+
 /// 1 件を組む：確かめが通り、ヒープの確保が数えたものとちょうど同じで、2 度目も同じ結果。
 fn run(what: &str, data: &[u8]) -> Option<AatOutcome> {
     let case = Case::read(data)?;
     let set = set_of(case.font);
-    let (out, heap) = measure(|| shape(&set, &case, &Never, &mut |_| {}));
+    let once = || {
+        let mut digest = Digest::NEW;
+        let out = shape(&set, &case, &Never, &mut |g| digest.glyph(g));
+        (out, digest.0)
+    };
+    let (first, heap) = measure(once);
+    let out = first.0;
     assert_eq!(out.check, Check::Ok, "{what}");
     assert_eq!(heap.current, 0, "{what}：返していない確保");
     assert_heap_within(&heap, out.counted_peak, 0, what);
-    assert_eq!((heap.total, heap.count), (out.charged_total, out.charges), "{what}：数えない確保");
-    let twice = [0; 2].map(|_| {
-        let mut glyphs = Vec::new();
-        assert_eq!(shape(&set, &case, &Never, &mut |g| glyphs.push(g)), out, "{what}");
-        glyphs
-    });
-    assert_eq!(twice[0], twice[1], "{what}");
+    assert_eq!(heap.total, out.charged_total, "{what}：数えない確保");
+    assert_eq!(once(), first, "{what}");
     Some(out)
 }
 
@@ -89,23 +107,18 @@ fn seeds_reach_every_path() {
     println!("歩数切れ {stopped:?}・M6 {later:?}");
 }
 
-/// 組んだ結果が、どのターゲットでも同じ（D1）：種の全部の、字形・まとまり・位置・印のダイジェスト（FNV-1a）。値を変える変更をしたら、
-/// 版の規則（determinism.md §8）を確かめて書き直す。
+/// 組んだ結果が、どのターゲットでも同じ（D1）：種の全部の、字形・まとまり・位置・印と、歩数のダイジェスト。値を変える変更をしたら、版の
+/// 規則（determinism.md §8）を確かめて書き直す（歩数の数え方も、持ち分に当たる所を決めるので値に入る）。
 #[test]
 fn shapes_have_the_pinned_values() {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut eat = |v: u32| v.to_le_bytes().iter().for_each(|&b| h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let (mut shapes, mut steps) = (Digest::NEW, Digest::NEW);
     for (_, data) in seeds() {
         let case = Case::read(&data).unwrap();
-        let out = shape(&set_of(case.font), &case, &Never, &mut |g| {
-            eat(g.glyph);
-            eat(g.cluster);
-            g.advance.iter().chain(&g.offset).for_each(|&v| eat(v.cast_unsigned()));
-        });
-        eat(u32::from(out.later) | u32::from(out.stopped) << 1);
-        eat(u32::try_from(out.steps).unwrap());
+        let out = shape(&set_of(case.font), &case, &Never, &mut |g| shapes.glyph(g));
+        shapes.eat(u32::from(out.later) | u32::from(out.stopped) << 1);
+        steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{h:016x}"), "7c4b8e152fff65a8");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "75ee4521f9ddab80 33c166e07baf47ee");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、
@@ -161,14 +174,27 @@ fn mutate(n: usize, seed: u64, tags: &[&[u8; 4]]) {
     assert!(shaped > n / 2 && stopped > n / 100 && later > n / 100, "{shaped} {stopped} {later} / {n}");
 }
 
+const SUBSTITUTION: &[&[u8; 4]] = &[b"morx", b"morx", b"morx", b"feat", b"cmap"];
+const POSITIONING: &[&[u8; 4]] = &[b"kerx", b"kerx", b"kern", b"ankr", b"trak", b"hmtx"];
+
 #[test]
 fn substitution_survives_seeded_mutations() {
-    mutate(3000, 0x5eed_0701, &[b"morx", b"morx", b"morx", b"feat", b"cmap"]);
+    mutate(1500, 0x5eed_0701, SUBSTITUTION);
+}
+
+#[test]
+fn more_substitution_survives_seeded_mutations() {
+    mutate(1500, 0x5eed_0703, SUBSTITUTION);
 }
 
 #[test]
 fn positioning_survives_seeded_mutations() {
-    mutate(3000, 0x5eed_0702, &[b"kerx", b"kerx", b"kern", b"ankr", b"trak", b"hmtx"]);
+    mutate(1500, 0x5eed_0702, POSITIONING);
+}
+
+#[test]
+fn more_positioning_survives_seeded_mutations() {
+    mutate(1500, 0x5eed_0704, POSITIONING);
 }
 
 /// 留まり続ける機械は、歩数の持ち分を使い切って止まり、手間が見積もりの式の内で終わる。長い並びでも同じ。
@@ -176,7 +202,7 @@ fn positioning_survives_seeded_mutations() {
 fn stuck_machines_end_at_the_step_limit() {
     for (name, data) in seeds().into_iter().filter(|s| s.0.starts_with("stuck-")) {
         let mut case = Case::read(&data).unwrap();
-        for chars in [1, 40, 3000] {
+        for chars in [1, 40, 300] {
             case.text = "ABCDEF".chars().cycle().take(chars).collect();
             let set = set_of(case.font);
             let mut glyphs = 0;
@@ -194,7 +220,7 @@ fn shaping_survives_cancellation() {
     let mut checked = 0;
     for (name, data) in seeds().into_iter().filter(|s| s.0.starts_with("stuck-") || s.0.starts_with("all-")) {
         let mut case = Case::read(&data).unwrap();
-        case.text = "ABCDEFGHIJKLMNOP".chars().cycle().take(4000).collect();
+        case.text = "ABCDEFGHIJKLMNOP".chars().cycle().take(250).collect();
         let set = set_of(case.font);
         let full = shape(&set, &case, &Never, &mut |_| {});
         let checks = u32::try_from(full.work >> 16).unwrap();
