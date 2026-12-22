@@ -1139,7 +1139,22 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 
 - O（OpenType の組版）：まだ
 
-- K（AAT の組版）：まだ
+- K（AAT の組版）：`text::aat`。使い方と段の順は `aat/mod.rs` の頭に書く。仕様（Apple の TrueType Reference Manual）が言わない所は、harfrust・
+  HarfBuzz・CoreText に小さな書体を組ませた出力で決めた。harfrust と HarfBuzz が食い違う所は、Chrome の中にある HarfBuzz に合わせる
+  - `morx` の文脈・合字・非文脈の副表を当てる。並べ替えと挿入（M6）は、本当に字形が動く所があるときだけ印を返す（動かなければ組める）。
+    縦だけの副表・知らない種類・読めない副表は飛ばす
+  - 消した字形（0xFFFF）は、位置が決まるまで送り 0 で並びに残し、終わりに取り除く。だから `morx` で作った合字とその次の字形は、対の
+    カーニングでは隣り合わない（Chrome で、Hoefler Text の「fly」が詰まらないのはこのため）
+  - 対のカーニング（`kerx` の形 0・2・6 と `kern` の形 0・2・3）は、値を半分ずつ、左の字形の送りと右の字形の送り・ずれに分ける。結合の記号と
+    見えない字は飛ばす。`kerx` の形 2 の値の位置はバイトで数える。後ろから当てる旗のある `kerx` の対の副表は使わない
+  - 状態機械のカーニング（形 1）は、`kerx` では最後に積んだ 8 つの字形を、値の並びが終わるまで回る。`kern` では奇数の値で終わる
+  - 結び（`kerx` の形 4）は `ankr` の点と座標だけ。輪郭の点の番号（動き 0）は、システムの書体に例がないので動かさない。結びと、行から離れる
+    動きは番号で貯め、送りが全部決まってからずれに直す
+  - `font-kerning: none` で残るのは、形 4 の結びと、行から離れる形 1 だけ
+  - `trak` は `STAT` もある書体だけに使い、大きさは SVG の `font-size`（変形は見ない。0 以下なら 12）。足すのは、まとまりの間の字形だけ
+  - OpenType の feature の名前は、Apple の種類と設定に写して `morx` の鎖の旗を選ぶ。書体の `feat` にない種類は求めても効かない
+  - 歩数は、状態機械の遷移（同じ字形に留まるものも）・見た字形・動き・鎖の行が 1 歩ずつ。並びを 2 分で探す分は、比べ 3 回ごとに 1 歩を足す
+    （クラスの表・置き換えの表・対の並び・`ankr`）
 
 - H（区切り・方式の選び・feature）：まだ
 
@@ -1214,7 +1229,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`font-pick`・`gen-unicode`・`dom`・`shape-diff` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1236,7 +1251,8 @@ regenerate_renders`）が受け持つ。
 | `oracle-lock` | 照合の相手の依存の閉包の版と checksum を Kura の Cargo.lock と照らして記録する（ADR-57 (1)・ADR-60 (5)） |
 | `gen-disallowed`・`check-lint-probe` | ライブラリの禁じる口の一覧を std の文書から作る・それが本当に拾われるかを試しのクレートで確かめる（ADR-49） |
 | `gen-heavy` | 重い入力の生成（下の表）。種と引数を固定し、作った入力のダイジェストを記録する |
-| `gen-fonts` | （M5 から）試験用の AAT のフォントの生成（写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。作り方と出どころを `tests/fonts/` の一覧に書く） |
+| `gen-fonts` | 試験用の AAT のフォントの生成（写しを許すフォントに fontTools 4.69.1 で `morx`・`kerx`・`ankr`・Apple の `kern`・`trak` を足す。台本は `tests/fonts/aat/gen_fonts.py`、出どころと作り方は `tests/fonts/README.md`）。`--check` は、作り直して、置いてあるものとバイトまで同じかを見る |
+| `check-aat` | AAT の組版の照らし：書体の `morx`・`kerx`・`kern`・`trak` を持つもの全部と、種つきの乱数で作った表の書体を、hb-shape・harfrust と照らす（字形の番号・まとまり・送り・ずれ。どちらも出力だけを使う）。hb-shape と違うもの（理由つきの一覧 `KNOWN` にないもの）があれば誤りで終わり、harfrust とだけ違うものは数える。文字の並びは、前の段（向き・まとまり・正規化）のかからない字だけ。GPOS か OpenType の `kern` を使う書体は置き換えだけを見る。使った歩数の最大も書く |
 | `bench` | resvg 単体と同じ入力で時間・確保のピークを比べる（1 件ずつ子のプロセス `bench-one`）。タイルで描いたときの合計の時間も測る（M2 から） |
 | `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で）。`--against skrifa` は、名前とその引き・値・可変の軸・U+0000〜10FFFF の全部の字の字形と持つ字・異体字の組・同じ家の書体・飛ばした書体を、read-fonts と skrifa の読みと照らす（索引の決めは道具の側にも別に書いてあり、違いが 1 つでもあれば誤りで終わる。副表の選び方など、決めが skrifa と違うための違いは、誤りにせず分けて数える。飛ばした書体は、索引の歩の数え方を道具の側にも書いて、飛ばすはずの書体と理由を作り、報告の全部と両方の向きで比べる） |
 | `check-outlines` | 字形の輪郭の照らし：書体の全字形を sumie と skrifa で読み、書体の単位で比べる（可変の書体は既定の位置。skrifa は出力だけを使う）。輪郭の数と順・始めの点・向き・座標が同じことを見て、理由の分かっている違いは数えるだけにする：複合の字形のずれ（左の余白の扱いの差（ADR-229 (3)）から輪郭ごとに計算した量のとおりのものだけ）・CFF の座標の小数（skrifa は小さい方の整数に切り捨てる。こちらも切り捨てれば同じものだけ）。CFF は、全字形を testkit の別に書いた読みともビットで比べる。ほかの違い・壊れた字形・字形ごとの上限に当たる字形・輪郭の表があるのに読めない書体があれば誤りで終わる。`--list` で道の一覧（1 行に 1 つ）を渡せる |
