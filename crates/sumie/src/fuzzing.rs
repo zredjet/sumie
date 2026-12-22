@@ -4749,7 +4749,27 @@ pub struct OtOutcome {
     pub complex: bool,
     pub exhausted: bool,
     pub capped: bool,
+    /// 字形の並び（番号・まとまり・送り・ずれ）のダイジェスト（FNV-1a）
+    pub digest: u64,
 }
+
+const OT_NOTHING: OtOutcome = OtOutcome {
+    check: Check::Ok,
+    counted_peak: 0,
+    charged_total: 0,
+    charges: 0,
+    work: 0,
+    limited: false,
+    cancelled: false,
+    chars: 0,
+    glyphs: 0,
+    plan_steps: 0,
+    steps: 0,
+    complex: false,
+    exhausted: false,
+    capped: false,
+    digest: 0xcbf2_9ce4_8422_2325,
+};
 
 /// 書体（集まりの `face` 番目）で、OpenType の表だけで組む。書体がなければ、何も組まない。
 pub fn ot_shape(
@@ -4760,22 +4780,7 @@ pub fn ot_shape(
     out: &mut dyn FnMut(ShapedGlyph),
 ) -> OtOutcome {
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
-    let mut seen = OtOutcome {
-        check: Check::Ok,
-        counted_peak: 0,
-        charged_total: 0,
-        charges: 0,
-        work: 0,
-        limited: false,
-        cancelled: false,
-        chars: 0,
-        glyphs: 0,
-        plan_steps: 0,
-        steps: 0,
-        complex: false,
-        exhausted: false,
-        capped: false,
-    };
+    let mut seen = OT_NOTHING;
     let no = crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX));
     let done = fonts.face(no).map_or(Ok(()), |f| ot_run(&budget, &f, input, &mut seen, out));
     match done {
@@ -4789,6 +4794,84 @@ pub fn ot_shape(
     seen.work = budget.work();
     seen.counted_peak = budget.peak();
     (seen.charged_total, seen.charges) = budget.charged();
+    seen
+}
+
+/// [`shape_ot`] の `tail` のバイトの数。
+pub const OT_TAIL: usize = 20;
+
+/// 集まりの 1 つ目の書体で、`tail` の決める字の並び（320 字まで）と feature・字の範囲・座標を、OpenType の表だけで組む（ファズと変異の
+/// 試験）。確かめること：字形の数と歩数が頭打ちの内、手間が歩数と字の数の式の内、まとまりの番号が小さい順で字の数の内、計画が
+/// 頭打ちを超えたら字形の数が変わらない。
+pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cancel) -> OtOutcome {
+    use crate::text::steps::{Steps, glyph_limit};
+
+    // 試験用の書体（`sumie_testkit::font_gen::ot::random`）が持つ字と、持たない字
+    const TEXT: [&str; 16] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "\u{301}", "\"", "ア",
+        "漢",
+    ];
+    let [chars @ .., length, times, on, value, start, end, a, b, c, d] = *tail;
+    let chars: &[u8; 10] = &chars;
+    let mut text = [0u8; 960];
+    let mut used = 0usize;
+    for _ in 0..=times % 32 {
+        for &k in chars.iter().take(usize::from(length % 10).saturating_add(1)) {
+            let one = TEXT.get(usize::from(k % 16)).unwrap_or(&"").as_bytes();
+            for (to, &from) in text.iter_mut().skip(used).zip(one) {
+                *to = from;
+            }
+            used = used.saturating_add(one.len());
+        }
+    }
+    let bit = |k: u32| on.checked_shr(k).unwrap_or(0) & 1 != 0;
+    let set = |t: &[u8; 4], stage: u32| (*t, 1u32, stage, false);
+    let coord = |a, b| i16::from_be_bytes([a, b]).checked_div(2).unwrap_or(0);
+    let (start, end) = (u32::from(start.min(end)), u32::from(start.max(end)));
+    let input = OtInput {
+        text: core::str::from_utf8(text.get(..used).unwrap_or(&[])).unwrap_or(""),
+        scripts: &[*b"latn"],
+        langs: if bit(6) { &[*b"DEU "] } else { &[] },
+        features: &[
+            set(b"ccmp", 0),
+            set(b"curs", 1),
+            set(b"dist", 1),
+            (*b"kern", u32::from(bit(0)), 1, bit(1)),
+            (*b"liga", u32::from(bit(2)), 1, bit(3)),
+            set(b"mark", 1),
+            set(b"mkmk", 1),
+            set(b"rvrn", 0),
+            (*b"ss01", u32::from(value % 4), 1, bit(4)),
+            (*b"ss02", u32::from(bit(5)), 2, false),
+        ],
+        ranges: &[(*b"kern", start, end, 1), (*b"liga", start, end, 1), (*b"ss01", start, end, 2)],
+        coords: &[coord(a, b), coord(c, d)],
+        join_marks: bit(7),
+    };
+    let (mut count, mut last, mut ordered) = (0usize, 0u32, true);
+    let mut seen = ot_shape(fonts, 0, &input, cancel, &mut |g| {
+        ordered &= last <= g.cluster;
+        last = g.cluster;
+        count = count.saturating_add(1);
+    });
+    if seen.check != Check::Ok || seen.cancelled || seen.limited {
+        return seen;
+    }
+    let n = seen.chars as u64;
+    let what = if count != seen.glyphs || seen.glyphs > glyph_limit(n) {
+        "字形の数が頭打ちを超えた"
+    } else if seen.steps > Steps::new(n).left() || seen.plan_steps > seen.steps && !seen.exhausted {
+        "歩数が持ち分を超えた"
+    } else if seen.work > cost::ot_shape(n, seen.plan_steps, seen.steps, seen.glyphs as u64) {
+        "手間が式を超えた"
+    } else if !ordered || count > 0 && u64::from(last) >= n {
+        "まとまりの番号が崩れた"
+    } else if seen.complex && seen.glyphs != seen.chars {
+        "頭打ちを超えた計画が、字形の数を変えた"
+    } else {
+        return seen;
+    };
+    seen.check = Check::Violation(what);
     seen
 }
 
@@ -4890,12 +4973,12 @@ fn ot_run<'b>(
     seen.steps = whole.saturating_sub(steps.left());
     for (g, p) in glyphs.iter().zip(pos.as_slice()) {
         budget.spend(cost::OP_STEP)?;
-        out(ShapedGlyph {
-            glyph: u32::from(g.id.0),
-            cluster: g.cluster,
-            advance: [p.x_advance, p.y_advance],
-            offset: [p.x_offset, p.y_offset],
-        });
+        let (advance, offset) = ([p.x_advance, p.y_advance], [p.x_offset, p.y_offset]);
+        let numbers = [u32::from(g.id.0), g.cluster].map(u32::to_be_bytes);
+        for b in numbers.iter().chain(&advance.map(i32::to_be_bytes)).chain(&offset.map(i32::to_be_bytes)).flatten() {
+            seen.digest = (seen.digest ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+        out(ShapedGlyph { glyph: u32::from(g.id.0), cluster: g.cluster, advance, offset });
     }
     Ok(())
 }

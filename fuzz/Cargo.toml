@@ -167,6 +167,12 @@ doc = false
 bench = false
 
 # O（GSUB・GPOS）
+[[bin]]
+name = "shape_ot"
+path = "fuzz_targets/shape_ot.rs"
+test = false
+doc = false
+bench = false
 
 # K（morx・kerx）
 [[bin]]

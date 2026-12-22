@@ -622,6 +622,7 @@ pub fn lettered(chars: &[char], glyphs: u16) -> FontBuilder {
     FontBuilder::new(1000, &metrics).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))]))
 }
 
+pub mod hostile;
 pub mod random;
 
 #[cfg(test)]
