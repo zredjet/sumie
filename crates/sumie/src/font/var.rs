@@ -32,7 +32,7 @@ const ONE: i32 = 1 << 16;
 /// 座標で動く高さ（書体の単位）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Heights {
+pub(crate) struct FaceHeights {
     /// 上の高さと下の高さ（下は下向きに正）
     pub(crate) ascent: i32,
     pub(crate) descent: i32,
@@ -40,14 +40,14 @@ pub(crate) struct Heights {
     pub(crate) x_height: i32,
     pub(crate) cap_height: i32,
 }
-impl Plain for Heights {}
+impl Plain for FaceHeights {}
 
-impl Heights {
+impl FaceHeights {
     /// 既定の実体の高さ。
-    fn of(face: Face<'_>) -> Heights {
+    fn of(face: Face<'_>) -> FaceHeights {
         let m = &face.record().metrics;
         let (x_height, cap_height) = (m.x_height.into(), m.cap_height.into());
-        Heights { ascent: m.ascent, descent: m.descent, x_height, cap_height }
+        FaceHeights { ascent: m.ascent, descent: m.descent, x_height, cap_height }
     }
 }
 
@@ -62,7 +62,7 @@ struct Set {
     /// `HVAR` の領域の重みの並びの中の始まりと数
     scalars_at: u32,
     scalars: u32,
-    heights: Heights,
+    heights: FaceHeights,
 }
 impl Plain for Set {}
 
@@ -216,8 +216,8 @@ impl<'b> Variations<'b> {
     }
 
     /// 書体の高さ。
-    pub(crate) fn heights(&self, face: Face<'_>, no: CoordsNo) -> Heights {
-        self.set(no).map_or_else(|| Heights::of(face), |s| s.heights)
+    pub(crate) fn heights(&self, face: Face<'_>, no: CoordsNo) -> FaceHeights {
+        self.set(no).map_or_else(|| FaceHeights::of(face), |s| s.heights)
     }
 
     /// 字形 1 つの輪郭を読むときに渡す、差分を足す口（1 度の `Outlines::draw` ごとに作る）。
@@ -433,8 +433,8 @@ fn hvar_store(d: &[u8]) -> Option<VarStore<'_>> {
 }
 
 /// 座標での高さ（`MVAR`。版 1 だけ）。
-fn heights(budget: &Budget<'_>, face: Face<'_>, coords: &[Coord]) -> Result<Heights, Error> {
-    let mut h = Heights::of(face);
+fn heights(budget: &Budget<'_>, face: Face<'_>, coords: &[Coord]) -> Result<FaceHeights, Error> {
+    let mut h = FaceHeights::of(face);
     let Some(d) = face.table(Table::Mvar).filter(|d| u16_at(d, 0) == Some(1)) else { return Ok(h) };
     let Some(store) = offset16_at(d, 10).and_then(|at| VarStore::read(tail(d, at)?)) else { return Ok(h) };
     let size = u16_at(d, 6).map_or(0, usize::from);

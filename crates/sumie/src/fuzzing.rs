@@ -5504,7 +5504,7 @@ fn locate_ask<'b>(
 }
 
 /// 高さの 4 つの数。
-fn four(h: crate::font::var::Heights) -> [i32; 4] {
+fn four(h: crate::font::var::FaceHeights) -> [i32; 4] {
     [h.ascent, h.descent, h.x_height, h.cap_height]
 }
 
