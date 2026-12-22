@@ -68,7 +68,7 @@ RGBA8（乗算済み）
 
 | 層 | モジュール |
 |---|---|
-| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
+| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表と、それで決まる字の区切り・分解と合成・大文字）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
 | 1 幾何の型 | `geom`（変形・パス・平坦化・線の外形・破線。字句を知らない） |
 | 2 読み取り | `xml` → `css` → `values`（`geom` の型を作る）→ `style` → `doc` |
 | 3 フォントと文字 | `font` → `text` |
