@@ -285,6 +285,9 @@ fn variable_styles() {
         let x = of(&one(&[(*b"wght", [min, 400.0, max])]), &upright(500));
         assert_eq!(x.weight, if css { 500 } else { 400 } * UNIT, "{min}〜{max}");
     }
+    // 幅の軸の最小が 1% なら % とみる
+    let narrow = one(&[(*b"wdth", [1.0, 100.0, 200.0])]);
+    assert_eq!(width_range(&narrow.record(FaceNo(0)).unwrap().metrics), (UNIT, 200 * UNIT));
     // 目盛りが比の幅の軸は、% とみない
     assert_eq!(width_range(&skia.record(FaceNo(0)).unwrap().metrics), (NORMAL_WIDTH, NORMAL_WIDTH));
     // 傾きの軸：持つか、求めた向きへ傾くか

@@ -135,6 +135,7 @@ impl<'b> Builder<'b> {
             return Err(Stop::TooComplex);
         }
         record.metrics = Metrics::read(file, &record.tables, style, &mut self.quota)?;
+        record.metrics.pictures = Sbix::with_strikes(file, record).is_some();
         self.chars(file, record)
     }
 
@@ -167,9 +168,7 @@ impl<'b> Builder<'b> {
         let cmap = Cmap::read(d, &mut self.quota)?;
         let base = self.ranges.len();
         if of.outlines {
-            let sbix = record.tables.get(file, Table::Sbix).map(|d| Sbix::read(d, record.glyphs));
-            // 組が 1 つもなければ、絵のある字もない
-            let sbix = sbix.filter(|s| s.strikes.len() > 0);
+            let sbix = Sbix::with_strikes(file, record);
             let room = MAX_FACE_RANGES.min(MAX_FILE_RANGES.saturating_sub(base.saturating_sub(self.file[0])));
             let mut out = Cover { ranges: &mut self.ranges, base, room };
             cmap.runs(d, record.glyphs, &mut self.quota, &mut |quota, run| match &sbix {
@@ -292,6 +291,12 @@ pub(super) struct Sbix<'a> {
 }
 
 impl<'a> Sbix<'a> {
+    /// 書体の絵の表（大きさの組が 1 つもなければ、絵のある字もないので、ないのと同じ）。
+    fn with_strikes(file: &'a [u8], record: &FaceRecord) -> Option<Sbix<'a>> {
+        let read = record.tables.get(file, Table::Sbix).map(|d| Sbix::read(d, record.glyphs));
+        read.filter(|s| s.strikes.len() > 0)
+    }
+
     pub(super) fn read(d: &'a [u8], glyphs: u16) -> Sbix<'a> {
         let n = u32_at(d, 4).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
         Sbix { d, glyphs, strikes: Records::new(d, 8, n, 4) }

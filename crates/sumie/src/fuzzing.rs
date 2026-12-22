@@ -4366,10 +4366,13 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         crate::unicode::norm::nfc(self.budget, cluster.iter().copied(), &mut joined)?;
         let Some(&first) = chars.get(0) else { return Ok((self.main, 0)) };
         let base = chars.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).unwrap_or(first);
+        // 絵の表を持つ書体には、1 字だけのまとまりしか任せない
+        let fit = |f: u32| chars.len() == 1 || !self.metrics(f).pictures;
         let private = |c: char| matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd);
         let whole = |f: u32| {
-            chars.as_slice().iter().all(|&c| self.held(f, c))
-                || joined.as_slice().iter().all(|&c| !seen(c) || self.held(f, c))
+            fit(f)
+                && (chars.as_slice().iter().all(|&c| self.held(f, c))
+                    || joined.as_slice().iter().all(|&c| !seen(c) || self.held(f, c)))
         };
         // 異体字の組：最初の、前に字のあるセレクタ
         let pair = cluster.iter().zip(cluster.iter().skip(1)).find(|(_, s)| {
@@ -4389,7 +4392,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             return Ok((f, 0));
         }
         let one = chars.as_slice().iter().all(|&c| c == first);
-        match self.search(private(base), |f| self.held(f, base))? {
+        match self.search(private(base), |f| fit(f) && self.held(f, base))? {
             Some(f) if !one => Ok((f, 1)),
             _ => Ok((self.main, 2)),
         }

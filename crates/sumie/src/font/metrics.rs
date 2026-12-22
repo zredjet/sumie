@@ -84,7 +84,8 @@ pub(crate) struct Metrics {
     pub(crate) plain: bool,
     /// 上の印より先に見る例外（集まりを作り終えるときに付ける）
     pub(crate) exception: Exception,
-    pad: u8,
+    /// 絵の表（`sbix`）に、大きさの組が 1 つでもあるか（索引が付ける。絵文字は、何字かを絵だけの字形 1 つにまとめる）
+    pub(crate) pictures: bool,
 }
 
 impl Plain for Metrics {}
@@ -108,7 +109,7 @@ impl Metrics {
         sloped: false,
         plain: false,
         exception: Exception::None,
-        pad: 0,
+        pictures: false,
     };
 
     /// 表を読む。`style` は様式の名前から読んだもの。

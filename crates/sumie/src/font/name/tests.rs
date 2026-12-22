@@ -93,6 +93,11 @@ fn family_is_decided_for_each_language() {
     assert_eq!(names(&[english(1, "F"), english(16, "F"), hi(1, "F")]), owned(&[(Family, "f", true)]));
     let broken = [hi(1, "細"), (3, 1, 0x439, 16, vec![0xd8, 0]), english(16, "F")];
     assert_eq!(names(&broken), owned(&[(Legacy, "細", false), (Family, "f", true)]));
+    // 読める ID 16 が 1 つもなければ、記録があっても、ID 1 が家の名前
+    for raw in [vec![0xd8, 0], vec![]] {
+        let only = [english(1, "F"), (3, 1, 0x409, 16, raw)];
+        assert_eq!(names(&only), owned(&[(Family, "f", true)]));
+    }
 }
 
 /// まとめる名前は、英語の家の名前の最初。なければ最初の家の名前。

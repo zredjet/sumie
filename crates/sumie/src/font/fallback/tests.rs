@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use sumie_testkit::font_gen::{self, FontBuilder, Os2, cmap, cmap12, cmap14, english, name, named_font, os2};
+use sumie_testkit::font_gen::{self, FontBuilder, Os2, cmap, cmap12, cmap14, english, name, named_font, os2, sbix};
 
 use super::super::select::FamilyNames;
 use super::super::spec::Slope;
@@ -119,6 +119,14 @@ fn interner_matches_a_plain_table() {
     run("名前", &small(keys(5, &[0, 1, 0x7f, 0xff])));
     // 塊の境をまたぐ長い鍵
     let long = |k: Vec<u32>| (0..COMPARE_CHUNK + 2).map(|i| u8::from(k.contains(&(i as u32)))).collect::<Vec<u8>>();
+    // 番号が 2 バイトに収まらない数
+    let b = budget();
+    let mut x = Interner::new(&b);
+    for _ in 0..2 {
+        for k in 0..70_000u32 {
+            assert_eq!(x.number(&[k]).unwrap().0, k);
+        }
+    }
     run("長い", &keys(3, &[0, 1, 4094, 4095, 4096, 4097]).into_iter().take(300).map(long).collect::<Vec<_>>());
 }
 
@@ -402,6 +410,8 @@ fn variation_sequences_prefer_faces_with_the_pair() {
     let clusters = ["漢", "漢\u{e0100}", "漢\u{e0101}", "漢\u{fe00}", "漢\u{e0102}", "漢\u{fe0f}", "\u{e0100}"];
     let want = [0, 1, 2, 3, 0, 0, 0].map(|k| (k, Nothing));
     assert_eq!(ask.all(&s, &clusters).1, want);
+    // 組は、すぐ前の字とのもの。見えない字をはさめば組でない
+    assert_eq!(ask.all(&s, &["漢\u{200d}\u{e0100}", "漢\u{34f}\u{fe00}"]).1, [(0, Nothing); 2]);
     // 見るのは最初の 1 組
     assert_eq!(ask.all(&s, &["漢\u{e0101}\u{e0100}", "漢\u{e0102}\u{e0100}"]).1, [(2, Nothing), (0, Nothing)]);
     // 見るセレクタの範囲の端
@@ -435,6 +445,27 @@ fn private_characters_are_not_searched_everywhere() {
     let ask = Ask { families: &["Main"], ..Ask::default() };
     assert_eq!(ask.all(&s, &ends).1, [(0, Base); 6]);
     assert_eq!(ask.all(&s, &outside).1, [(1, Nothing); 6]);
+}
+
+/// 絵の表（`sbix`）を持つ書体は、字ごとに輪郭があっても、2 字以上のまとまりを持たない（キーキャップと国旗は、組むと絵だけの字形になる）。
+#[test]
+fn picture_faces_hold_single_characters_only() {
+    let emoji = |strikes: &[Vec<u16>]| face("Emoji", "Regular", 400, "1\u{20e3}🇯🇵♀").table(b"sbix", sbix(4, strikes));
+    let keycap = face("Keycap", "Regular", 400, "1\u{20e3}");
+    let clusters = ["1\u{fe0f}\u{20e3}", "1\u{20e3}", "🇯🇵", "🇯🇯", "♀\u{fe0f}", "🇯"];
+    let ask = Ask { families: &["Main"], usual: &["Emoji"], ..Ask::default() };
+    // 絵の字形があるのは、`cmap` から引けない字形だけ
+    let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[vec![3]]), keycap.clone()]);
+    let want = [(2, Nothing), (2, Nothing), (0, Base), (0, Base), (1, Nothing), (1, Nothing)];
+    assert_eq!(ask.all(&s, &clusters).1, want);
+    // ほかに持つ書体がなければ、基の字だけ。名指しした主な書体でも同じ
+    let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[vec![3]])]);
+    assert_eq!(ask.one(&s, "1\u{20e3}"), (0, Marks));
+    let named = Ask { families: &["Emoji", "Main"], ..ask };
+    assert_eq!(named.all(&s, &["1\u{20e3}", "🇯🇵", "1"]).1, [(0, Marks), (1, Base), (1, Nothing)]);
+    // 大きさの組が 1 つもない表は、ないのと同じ
+    let s = set(&[face("Main", "Regular", 400, "1x"), emoji(&[]), keycap]);
+    assert_eq!(ask.all(&s, &clusters).1, [(1, Nothing); 6]);
 }
 
 /// 描かない字がないだけでは、書体を替えない。

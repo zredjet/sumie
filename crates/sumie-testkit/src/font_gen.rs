@@ -863,7 +863,7 @@ const SELECT_CHARS: [char; 24] = [
 ];
 
 /// 問いの文字の候補（まとまりごと）。
-const SELECT_TEXT: [&str; 34] = [
+const SELECT_TEXT: [&str; 37] = [
     "A",
     "e",
     "\u{e9}",
@@ -877,6 +877,9 @@ const SELECT_TEXT: [&str; 34] = [
     "漢\u{e0100}",
     "漢\u{fe00}",
     "漢\u{e0101}\u{301}",
+    "漢\u{200d}\u{e0100}",
+    "漢\u{34f}\u{fe00}",
+    "\u{301}\u{301}",
     "A\u{fe0f}",
     "か\u{3099}",
     "が",
@@ -1000,6 +1003,10 @@ fn select_face(d: &mut Dice<'_>) -> FontBuilder {
         .table(b"post", post(0));
     if shape >> 6 & 3 != 3 {
         f = f.with_empty_outlines();
+    }
+    // 絵の表（どの字の字形にも絵はないので、1 字ずつなら持つ）
+    if shape >> 3 & 7 == 3 {
+        f = f.table(b"sbix", sbix(4, &[vec![3]]));
     }
     if flags != 0x21 {
         f = f.table(b"OS/2", os2(&Os2 { weight, width, selection: flags, ..Os2::default() }));
