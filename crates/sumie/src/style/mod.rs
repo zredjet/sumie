@@ -9,6 +9,7 @@ pub(crate) mod computed;
 pub(crate) mod cond;
 pub(crate) mod props;
 pub(crate) mod shadow;
+pub(crate) mod text;
 pub(crate) mod valid;
 
 use crate::error::{Error, Invalid, InvalidReason};

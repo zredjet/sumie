@@ -1,11 +1,12 @@
 //! プロパティの表（FR-ST-09・ADR-66 (3)(4)）。名前・受け継ぐか・プレゼンテーション属性か・値の形。
 //!
-//! 名前のバイトの順に並べてあり、番号（[`PropertyId`]）は表の中の位置。CSS の宣言の名前は大文字小文字を問わずに引き、
+//! 名前のバイトの順に並べてあり、番号（[`PropertyId`]）は表の中の位置（文字だけに効くもの（[`TEXT_PROPS`]）は、そのあとに続く）。CSS の宣言の名前は大文字小文字を問わずに引き、
 //! プレゼンテーション属性の名前は区別して引く（XML の属性の名前）。値の形は、カスケードで「壊れた値は無視する」ために
 //! 確かめる形（[`super::valid`]）。形を細かく確かめない（`Raw`）プロパティは、そのプロパティを描く段（M2〜M6）で
 //! 確かめ方を足す。
 
 use crate::mem::lower_bound;
+use crate::style::text::ByteRule;
 
 /// プロパティの番号（表の中の位置）。
 pub(crate) type PropertyId = u16;
@@ -54,6 +55,16 @@ pub(crate) enum Kind {
     Overflow,
     /// `font` のまとめ（カスケードで長い名前に分ける）
     Font,
+    /// `font-variant` のまとめ（属性でも読む。文字のある文書ではカスケードで長い名前に分ける。ADR-223 (9)）
+    FontVariant,
+    /// `font-synthesis` のまとめ（同じ）
+    FontSynthesis,
+    /// 文字の値のうち、カスケードが宣言ごとに 1 度だけ 1 バイトに読むもの（[`super::text::ByteRule`]）
+    Byte(ByteRule),
+    /// `font-feature-settings`・`font-variation-settings`・`font-size-adjust`
+    FontFeatures,
+    FontVariations,
+    FontSizeAdjust,
     /// `background` のまとめ（カスケードで `background-color` に分ける）
     Background,
     /// `background-image`（層ごとに 1 つの画像。根の背景の画像の層を NotYet にするために読む）
@@ -324,7 +335,6 @@ const UNICODE_BIDI: &[&[u8]] = &[
     b"-webkit-isolate-override",
     b"-webkit-plaintext",
 ];
-const WHITE_SPACE: &[&[u8]] = &[b"normal", b"pre", b"nowrap", b"pre-wrap", b"break-spaces", b"pre-line"];
 const CONTENT_VISIBILITY: &[&[u8]] = &[b"visible", b"auto", b"hidden"];
 const TRANSFORM_BOX: &[&[u8]] = &[b"content-box", b"border-box", b"fill-box", b"stroke-box", b"view-box"];
 const FONT_KERNING: &[&[u8]] = &[b"auto", b"normal", b"none"];
@@ -457,14 +467,15 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"flood-opacity", false, true, Kind::Opacity),
     p(b"font", true, false, Kind::Font),
     p(b"font-family", true, true, Kind::FontFamily),
-    p(b"font-feature-settings", true, false, Kind::Raw),
+    p(b"font-feature-settings", true, false, Kind::FontFeatures),
     p(b"font-kerning", true, false, Kind::Keywords(FONT_KERNING)),
     p(b"font-size", true, true, Kind::FontSize),
-    p(b"font-size-adjust", true, true, Kind::Raw),
+    // font-size-adjust と white-space は属性としては読まない（Chrome と同じ。ADR-223 (9)）
+    p(b"font-size-adjust", true, false, Kind::FontSizeAdjust),
     p(b"font-stretch", true, true, Kind::FontStretch),
     p(b"font-style", true, true, Kind::FontStyle),
-    p(b"font-variant", true, true, Kind::Raw),
-    p(b"font-variation-settings", true, false, Kind::Raw),
+    p(b"font-variant", true, true, Kind::FontVariant),
+    p(b"font-variation-settings", true, false, Kind::FontVariations),
     p(b"font-weight", true, true, Kind::FontWeight),
     p(b"glyph-orientation-horizontal", true, true, Kind::Raw),
     p(b"glyph-orientation-vertical", true, true, Kind::Raw),
@@ -543,7 +554,7 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"stroke-opacity", true, true, Kind::Opacity),
     pu(b"stroke-width", true, true, Kind::LengthNonNeg),
     p(b"text-anchor", true, true, Kind::Keywords(TEXT_ANCHOR)),
-    p(b"text-decoration", false, true, Kind::Raw),
+    p(b"text-decoration", false, true, Kind::Byte(ByteRule::Decoration)),
     p(b"text-rendering", true, true, Kind::Keywords(TEXT_RENDERING)),
     p(b"transform", false, false, Kind::Transform),
     p(b"transform-box", false, false, Kind::Keywords(TRANSFORM_BOX)),
@@ -552,13 +563,46 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"unicode-bidi", false, true, Kind::Keywords(UNICODE_BIDI)),
     p(b"vector-effect", false, true, Kind::Keywords(VECTOR_EFFECT)),
     p(b"visibility", true, true, Kind::Keywords(VISIBILITY)),
-    p(b"white-space", true, true, Kind::Keywords(WHITE_SPACE)),
+    p(b"white-space", true, false, Kind::Byte(ByteRule::WhiteSpace)),
     p(b"width", false, true, Kind::SizeAuto),
     p(b"word-spacing", true, true, Kind::Spacing),
     p(b"writing-mode", true, true, Kind::Keywords(WRITING_MODE)),
     pu(b"x", false, true, Kind::Length),
     pu(b"y", false, true, Kind::Length),
 ];
+
+/// 文字だけに効く CSS のプロパティの表（名前のバイトの順。番号は [`PROPS`] のあとに続く。M5 の単位 S）。
+///
+/// カスケードは、文字（`text` の要素）のある文書でだけ、この表の候補を置く場所を持つ：文字のない文書では値がどこにも効かず、
+/// 表が伸びても手間と確保が変わらない。
+pub(crate) const TEXT_PROPS: &[Prop] = &[
+    p(b"font-optical-sizing", true, false, Kind::Byte(ByteRule::Switch)),
+    p(b"font-synthesis", true, false, Kind::FontSynthesis),
+    p(b"font-synthesis-small-caps", true, false, Kind::Byte(ByteRule::Switch)),
+    p(b"font-synthesis-style", true, false, Kind::Byte(ByteRule::Switch)),
+    p(b"font-synthesis-weight", true, false, Kind::Byte(ByteRule::Switch)),
+    p(b"font-variant-caps", true, false, Kind::Byte(ByteRule::Variant(0))),
+    p(b"font-variant-east-asian", true, false, Kind::Byte(ByteRule::Variant(3))),
+    p(b"font-variant-ligatures", true, false, Kind::Byte(ByteRule::Variant(1))),
+    p(b"font-variant-numeric", true, false, Kind::Byte(ByteRule::Variant(2))),
+    p(b"font-variant-position", true, false, Kind::Byte(ByteRule::Variant(4))),
+    p(b"text-decoration-line", false, false, Kind::Byte(ByteRule::DecorationLine)),
+    p(b"text-spacing-trim", true, false, Kind::Byte(ByteRule::Trim)),
+    p(b"white-space-collapse", true, false, Kind::Byte(ByteRule::Collapse)),
+];
+
+/// `font-variant` の長い名前（[`ByteRule::Variant`] の番号の順）。
+pub(crate) const VARIANT_LONGHANDS: [&[u8]; 5] = [
+    b"font-variant-caps",
+    b"font-variant-ligatures",
+    b"font-variant-numeric",
+    b"font-variant-east-asian",
+    b"font-variant-position",
+];
+
+/// `font-synthesis` の長い名前（[`super::text::font_synthesis`] の順）。
+pub(crate) const SYNTHESIS_LONGHANDS: [&[u8]; 3] =
+    [b"font-synthesis-weight", b"font-synthesis-style", b"font-synthesis-small-caps"];
 
 /// 名前（`lower` なら ASCII を小文字にして比べる。CSS の宣言）でプロパティを引く。
 pub(crate) fn lookup(name: &[u8], lower: bool) -> Option<PropertyId> {
@@ -582,8 +626,15 @@ fn lookup_in(name: &[u8], lower: bool, aliases: bool) -> Option<PropertyId> {
     let key: &[u8] = key;
     // Chrome の別名は元の名前と同じプロパティ（カスケードの勝ち負けも同じ。ADR-103）
     let key = if aliases { ALIASES.iter().find(|(a, _)| *a == key).map_or(key, |(_, to)| *to) } else { key };
-    let i = lower_bound(PROPS, |pr| pr.name < key);
-    PROPS.get(i).filter(|pr| pr.name == key).and_then(|_| u16::try_from(i).ok())
+    let find = |table: &[Prop]| {
+        let i = lower_bound(table, |pr| pr.name < key);
+        table.get(i).filter(|pr| pr.name == key).map(|_| i)
+    };
+    let i = match find(PROPS) {
+        Some(i) => i,
+        None => find(TEXT_PROPS)?.checked_add(PROPS.len())?,
+    };
+    u16::try_from(i).ok()
 }
 
 /// プロパティの名前の長さの上限（表のいちばん長い名前 `-webkit-border-bottom-right-radius` が入る）。
@@ -601,7 +652,8 @@ const ALIASES: &[(&[u8], &[u8])] = &[
 
 /// 番号のプロパティ。
 pub(crate) fn prop(id: PropertyId) -> Option<&'static Prop> {
-    PROPS.get(usize::from(id))
+    let i = usize::from(id);
+    PROPS.get(i).or_else(|| TEXT_PROPS.get(i.checked_sub(PROPS.len())?))
 }
 
 #[cfg(test)]

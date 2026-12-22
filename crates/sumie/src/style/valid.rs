@@ -6,6 +6,7 @@ use crate::cost;
 use crate::css::lex::{Kind as Tk, Lexer, ident_is};
 use crate::error::Error;
 use crate::style::props::{BoxRule, Kind};
+use crate::style::text;
 use crate::values::{self, Unit, Values};
 use crate::xml::lex::Span;
 
@@ -72,7 +73,7 @@ pub(crate) enum Check {
 }
 
 impl Check {
-    const fn of(b: bool) -> Check {
+    pub(crate) const fn of(b: bool) -> Check {
         if b { Check::Sure } else { Check::Bad }
     }
 }
@@ -97,6 +98,13 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         // `d` 属性はパスの書き方（SVG 2 では壊れた所までを描くので、形はパスを作る段で確かめる）
         Kind::Path if cx.attr => return Ok(Check::Sure),
         Kind::Font => return Ok(Check::of(font_parts(s, range, cx, budget)?.is_some())),
+        // 文字の値（M5 の単位 S）
+        Kind::FontVariant
+        | Kind::FontSynthesis
+        | Kind::Byte(_)
+        | Kind::FontFeatures
+        | Kind::FontVariations
+        | Kind::FontSizeAdjust => return text::check(kind, s, range, cx, budget),
         // 画像の関数とグラデーションは引数を確かめずに受ける（`@supports` では分からない。単位 3 の 9 回目のレビュー）
         Kind::Background => {
             return Ok(match background_color(s, range, budget)? {
@@ -342,6 +350,12 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         | Kind::Rotate
         | Kind::Scale
         | Kind::Font
+        | Kind::FontVariant
+        | Kind::FontSynthesis
+        | Kind::Byte(_)
+        | Kind::FontFeatures
+        | Kind::FontVariations
+        | Kind::FontSizeAdjust
         | Kind::Background
         | Kind::BackgroundImage
         | Kind::MaskImage

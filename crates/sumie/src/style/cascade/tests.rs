@@ -28,7 +28,7 @@ fn run(svg: &str, css: &str) -> Vec<Row> {
     let sheet = sb.finish().unwrap();
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let env = Env { color_scheme: ColorScheme::Light, size: Some((100.0, 100.0)), font_size: 12.0 };
-    let st = cascade(&doc, input, &sheet, &env, &b3).unwrap();
+    let st = cascade(&doc, input, &sheet, &env, true, &b3).unwrap();
     assert!(b3.max_spend() < crate::budget::CANCEL_INTERVAL);
     assert_eq!(st.index.len(), doc.nodes.len() + 1);
     let mut out = Vec::new();
@@ -76,6 +76,85 @@ fn get<'a>(out: &'a [Row], id: &str, prop: &str) -> Option<&'a str> {
 }
 
 const SVG: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+
+/// 文字の値の 1 バイト（id の要素の、名前の指定の値の全体の言葉と `pad[0]`）。`text` は文字のある文書としてカスケードするか。
+fn byte_of(svg: &str, css: &str, text: bool, id: &str, name: &str) -> Option<(u8, u8)> {
+    let input = svg.as_bytes();
+    let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let counts = crate::xml::count(input, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
+    let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
+    let mut sb = SheetBuilder::new(&b);
+    sb.add(css.as_bytes(), None, 0).unwrap();
+    let sheet = sb.finish().unwrap();
+    let env = Env { color_scheme: ColorScheme::Light, size: Some((100.0, 100.0)), font_size: 12.0 };
+    let st = cascade(&doc, input, &sheet, &env, text, &b).unwrap();
+    let node = (0..doc.nodes.len() as u32).find(|&i| {
+        let n = doc.node(i).unwrap();
+        n.kind == crate::xml::KIND_ELEMENT && doc.attr(input, n, NS_NONE, b"id", &b).unwrap() == Some(id.as_bytes())
+    })?;
+    let want = lookup_css(name.as_bytes()).unwrap();
+    st.of(node).iter().find(|s| s.prop == want).map(|s| (s.wide, s.pad[0]))
+}
+
+/// 文字の値のまとめは、文字のある文書でだけ長い名前に分け、値は宣言ごとに 1 度だけ 1 バイトに読む（M5 の単位 S）。
+#[test]
+fn text_shorthands_expand_only_with_text() {
+    let t = |style: &str, name: &str| {
+        let svg = format!("<svg {SVG}><text id=\"a\" style=\"{style}\">x</text></svg>");
+        byte_of(&svg, "", true, "a", name)
+    };
+    let (none, initial) = (WIDE_NONE, WIDE_INITIAL);
+    // font-variant のまとめは 5 つの長い名前に。あとの長い名前・前の長い名前との順が残る
+    assert_eq!(t("font-variant:small-caps ordinal", "font-variant-caps"), Some((none, text::CAPS_SMALL)));
+    assert_eq!(t("font-variant:small-caps ordinal", "font-variant-numeric"), Some((none, text::NUM_ORDINAL)));
+    assert_eq!(t("font-variant:small-caps ordinal", "font-variant-ligatures"), Some((none, 0)));
+    assert_eq!(t("font-variant:small-caps ordinal", "font-variant"), None);
+    assert_eq!(t("font-variant-caps:unicase;font-variant:none", "font-variant-caps"), Some((none, 0)));
+    assert_eq!(t("font-variant:none;font-variant-ligatures:contextual", "font-variant-ligatures"), Some((none, 64)));
+    assert_eq!(t("font-variant:inherit", "font-variant-position"), Some((WIDE_INHERIT, 0)));
+    // font のまとめ：小型の大文字だけを書け、ほかの長い名前と font-optical-sizing・font-size-adjust は初期の値に戻す。
+    // font-synthesis と text-spacing-trim は戻さない（Chrome と同じ）
+    let pre = "font-variant-numeric:ordinal;font-optical-sizing:none;font-synthesis:none;text-spacing-trim:space-all;font-size-adjust:1;";
+    let f = |v: &str, name: &str| t(&format!("{pre}font:{v}"), name);
+    assert_eq!(f("small-caps 12px a", "font-variant-caps"), Some((none, text::CAPS_SMALL)));
+    assert_eq!(f("12px a", "font-variant-caps"), Some((initial, 0)));
+    for name in ["font-variant-numeric", "font-optical-sizing", "font-size-adjust", "font-variant-position"] {
+        assert_eq!(f("small-caps 12px a", name).map(|x| x.0), Some(initial), "{name}");
+    }
+    assert_eq!(f("12px a", "font-synthesis-style"), Some((none, 0)));
+    assert_eq!(f("12px a", "text-spacing-trim"), Some((none, text::TRIM_SPACE_ALL)));
+    assert_eq!(f("inherit", "font-variant-caps").map(|x| x.0), Some(WIDE_INHERIT));
+    // white-space と text-decoration は、効く部分の欄だけに置く
+    assert_eq!(t("white-space:pre", "white-space-collapse"), Some((none, text::WS_PRESERVE)));
+    assert_eq!(t("white-space-collapse:preserve;white-space:nowrap", "white-space-collapse"), Some((none, 0)));
+    assert_eq!(t("white-space:pre;white-space-collapse:collapse", "white-space-collapse"), Some((none, 0)));
+    assert_eq!(t("white-space:revert", "white-space-collapse"), Some((WIDE_REVERT, 0)));
+    assert_eq!(t("white-space:pre", "white-space"), None);
+    assert_eq!(t("text-decoration:red wavy underline", "text-decoration-line"), Some((none, text::LINE_UNDER)));
+    assert_eq!(t("font-synthesis:style", "font-synthesis-weight"), Some((none, 0)));
+    assert_eq!(t("font-synthesis:style", "font-synthesis-style"), Some((none, 1)));
+    // all：分けた長い名前に同じ言葉を置く
+    assert_eq!(t("white-space:pre;all:initial", "white-space-collapse"), Some((initial, 0)));
+    assert_eq!(t("all:inherit;font-variant:small-caps", "font-variant-caps"), Some((none, 1)));
+    assert_eq!(t("all:inherit", "font-synthesis-weight"), Some((WIDE_INHERIT, 0)));
+    // 規則から来たものも同じ
+    let svg = format!("<svg {SVG}><text id=\"a\" font-variant=\"small-caps\" white-space=\"pre\">x</text></svg>");
+    assert_eq!(
+        byte_of(&svg, "text{font-variant:all-small-caps}", true, "a", "font-variant-caps"),
+        Some((none, text::CAPS_ALL_SMALL))
+    );
+    // 属性で読むのは font-variant だけ（white-space・font-size-adjust は CSS だけ。ADR-223 (9)）
+    assert_eq!(byte_of(&svg, "", true, "a", "font-variant-caps"), Some((none, text::CAPS_SMALL)));
+    assert_eq!(byte_of(&svg, "", true, "a", "white-space-collapse"), None);
+    // 文字のない文書では分けない（まとめのまま 1 つ。文字だけに効く名前は置かない）
+    let g = format!(
+        "<svg {SVG}><g id=\"a\" style=\"font-variant:small-caps;font-optical-sizing:none;white-space:pre\"/></svg>"
+    );
+    assert_eq!(byte_of(&g, "", false, "a", "font-variant"), Some((none, 0)));
+    assert_eq!(byte_of(&g, "", false, "a", "white-space"), Some((none, 0)));
+    assert_eq!(byte_of(&g, "", false, "a", "font-variant-caps"), None);
+    assert_eq!(byte_of(&g, "", false, "a", "font-optical-sizing"), None);
+}
 
 #[test]
 fn cascade_order() {
@@ -197,7 +276,7 @@ fn viewport_units_and_unitless_css() {
     let sb = SheetBuilder::new(&b0);
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: None, font_size: 12.0 };
-    let st = cascade(&doc, input, &sheet, &env, &b0).unwrap();
+    let st = cascade(&doc, input, &sheet, &env, true, &b0).unwrap();
     // どちらも属性の width が勝ち、警告が 2 つ
     for node in [1u32, 2] {
         let w: Vec<_> = st.of(node).iter().filter(|s| prop(s.prop).unwrap().name == b"width").collect();
@@ -234,7 +313,7 @@ fn geometry_width_height_and_font_once() {
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: None, font_size: 12.0 };
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-    cascade(&doc, input, &sheet, &env, &b3).unwrap();
+    cascade(&doc, input, &sheet, &env, true, &b3).unwrap();
     assert!(b3.work() < 20_000_000, "{}", b3.work());
 }
 

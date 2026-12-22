@@ -25,7 +25,7 @@ use crate::mem::Plain;
 use crate::style::cascade::{
     ORIGIN_ATTR, SRC_SHEET, SRC_STORE, Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_UNSET,
 };
-use crate::style::props::{PROPS, PropertyId, lookup};
+use crate::style::props::{PropertyId, lookup, prop};
 use crate::values::{self, Color, ColorValue, Fallback, Length, Matrix4, Paint, Transform, Unit, Values};
 use crate::xml::lex::Span;
 
@@ -863,7 +863,7 @@ fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>)
         } else {
             // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）。論理の大きさの宣言は印だけ
             if let Some(crate::style::props::Kind::CssBox(crate::style::props::BoxRule::Logical)) =
-                PROPS.get(usize::from(sp.prop)).map(|q| q.kind)
+                prop(sp.prop).map(|q| q.kind)
             {
                 p.logical = true;
             }
@@ -1013,7 +1013,7 @@ pub(crate) fn compute(
     let p = p;
     // 全体の言葉：Some(true) は親の値、Some(false) は初期の値、None は値を読む
     let wide = |s: &Specified| -> Option<bool> {
-        let inherited = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.inherited);
+        let inherited = prop(s.prop).is_some_and(|p| p.inherited);
         match s.wide {
             WIDE_NONE => None,
             WIDE_INHERIT => Some(true),
@@ -1147,7 +1147,7 @@ pub(crate) fn compute(
                 c.sw_is_pct = 0;
             }
             None => {
-                let unitless = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
                 let l = Values::new(bufs.of(s.src), s.value, budget).length(unitless)?.filter(|l| l.value >= 0.0);
                 match l {
                     Some(l) if l.unit == Unit::Percent => {
@@ -1414,7 +1414,7 @@ fn line_style(
                 // 実線にする。展開した要素ごとに字句を読まない：単位 3 のレビュー）
                 c.line.dash = s.value;
                 c.line.dash_src = s.src;
-                let unitless = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
                 c.line.dash_unitless = u8::from(unitless);
             }
         }
@@ -1425,7 +1425,7 @@ fn line_style(
             Some(true) => pl.dash_offset,
             Some(false) => init.dash_offset,
             None => {
-                let unitless = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
                 Values::new(bufs.of(s.src), s.value, budget).length(unitless)?.unwrap_or(pl.dash_offset)
             }
         };
@@ -1619,7 +1619,7 @@ fn geometry(
                     }
                     continue;
                 }
-                let unitless = PROPS.get(usize::from(s.prop)).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
+                let unitless = prop(s.prop).is_some_and(|p| p.unitless) || s.origin == ORIGIN_ATTR;
                 let Some(l) = v.length(unitless)? else { continue };
                 if !v.at_end()? {
                     continue;

@@ -705,7 +705,7 @@ pub const CSS_TAIL: &[u8] = b"]]></style><g id=\"g\" class=\"a b\" fill=\"red\">
 /// 1 回の払いが中止の間隔を超えないこと・同じ入力で同じ結果になること・手間が字句の長さにおおよそ比例することを確かめる。
 pub fn values_parse(data: &[u8]) -> Check {
     use crate::style::cond::{Env, media, supports};
-    use crate::style::props::PROPS;
+    use crate::style::props::{PROPS, TEXT_PROPS, prop};
     use crate::style::valid::{Ctx, font_parts, valid, wide};
     let Some((&head, text)) = data.split_first() else { return Check::Ok };
     let (index, text) = match (head & 0x7F, text.split_first()) {
@@ -716,12 +716,13 @@ pub fn values_parse(data: &[u8]) -> Check {
         return Check::Ok;
     }
     let range = crate::xml::lex::Span::new(0, text.len());
-    let Some(p) = PROPS.get(index.checked_rem(PROPS.len()).unwrap_or(0)) else { return Check::Ok };
+    let index = index.checked_rem(PROPS.len().saturating_add(TEXT_PROPS.len())).unwrap_or(0);
+    let Some(p) = u16::try_from(index).ok().and_then(prop) else { return Check::Ok };
     let attr = head & 0x80 != 0;
     // f32 の口で |x| > 3.4e38 に読めた数があるか（f32 の積みは、正しく丸めると f32 の外にあふれる数を f32::MAX に読むことがある：
     // f64 の口が壊れた値とするのはそのときだけ。tests/mutate.rs と同じ。E1a の 1 回目のレビュー）
     let big = |x: f64| x.abs() > 3.4e38;
-    let run = |viewport: bool| -> Result<[bool; 21], Error> {
+    let run = |viewport: bool| -> Result<([bool; 21], u32), Error> {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
         let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
         let env = Env {
@@ -766,6 +767,12 @@ pub fn values_parse(data: &[u8]) -> Check {
                 any
             },
         ];
+        // 書体の名前の並び（確かめていない値でも落ちず、同じ数になる）
+        let mut parts = 0u32;
+        crate::style::text::families(text, range, &b, &mut |_| {
+            parts = parts.saturating_add(1);
+            Ok(())
+        })?;
         if b.max_spend() >= CANCEL_INTERVAL || b.over_released() {
             return Err(Error::Cancelled);
         }
@@ -774,13 +781,13 @@ pub fn values_parse(data: &[u8]) -> Check {
         if b.work() > bound {
             return Err(Error::Cancelled);
         }
-        Ok(out)
+        Ok((out, parts))
     };
     for viewport in [false, true] {
         match (run(viewport), run(viewport)) {
             // 色のプリミティブの f32 の積み（ADR-207 (1)）は f64 の読みより厳しいだけ：f32 で読めれば f64 でも読める（f32::MAX に
             // 読んだ |x| > 3.4e38 の数を除く）
-            (Ok(a), Ok(b)) if a == b && !a[20] && ((a[18] && !a[13]) || (a[19] && !a[17])) => {
+            (Ok((a, _)), Ok((b, _))) if a == b && !a[20] && ((a[18] && !a[13]) || (a[19] && !a[17])) => {
                 return Check::Violation("f32 で読めた数が f64 で読めない");
             }
             (Ok(a), Ok(b)) if a == b => {}

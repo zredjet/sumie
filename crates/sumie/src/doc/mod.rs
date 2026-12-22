@@ -191,7 +191,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let limits = &opts.limits;
     let counts = xml::count(svg, limits, budget, Stage::Parse)?;
     let doc = xml::build(svg, &counts, limits, budget, Stage::Parse)?;
-    let sheet = read_sheets(&doc, svg, budget)?;
+    let (sheet, text) = read_sheets(&doc, svg, budget)?;
     // `@media` と vw などに使う大きさは既定の文字の大きさで解く（根の文字の大きさは `@media` に依りうる。ADR-74 (7)）
     let media_size = size_rule(&doc, svg, opts.style.font_size, budget)?;
     let env = Env {
@@ -199,7 +199,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         size: media_size.known().map(|s| (s.width, s.height)),
         font_size: opts.style.font_size,
     };
-    let styles = cascade(&doc, svg, &sheet, &env, budget)?;
+    let styles = cascade(&doc, svg, &sheet, &env, text, budget)?;
     // 文書の大きさの em などは根の要素の文字の大きさで解く（usvg と同じ）
     let root_font = root_font_size(&doc, svg, &sheet, &styles, opts.style.font_size, env.size, budget)?;
     let size = if root_font == opts.style.font_size { media_size } else { size_rule(&doc, svg, root_font, budget)? };
@@ -306,34 +306,37 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 }
 
 /// 文書の `<style>`（SVG の名前空間・`type` がないか空か `text/css`）を文書の順に規則の並びに読む。中身は子の文字と
-/// CDATA をつないだもの。数えてから、数えた容量で読む。
-fn read_sheets(doc: &XmlDoc, input: &[u8], budget: &Budget<'_>) -> Result<Sheet, Error> {
+/// CDATA をつないだもの。数えてから、数えた容量で読む。同じ走査で、文字（SVG の `text` の要素）のある文書かも見る。
+fn read_sheets(doc: &XmlDoc, input: &[u8], budget: &Budget<'_>) -> Result<(Sheet, bool), Error> {
     let budget = budget_ref(budget);
     let mut scratch: MVec<'_, u8> = MVec::new(budget);
+    let text;
     let counts = {
         let mut b = SheetBuilder::new(budget);
-        each_style(doc, input, budget, &mut scratch, &mut |css, media, pos| b.add(css, media, pos))?;
+        text = each_style(doc, input, budget, &mut scratch, &mut |css, media, pos| b.add(css, media, pos))?;
         b.counts()
     };
     let mut b = SheetBuilder::with_counts(budget, &counts)?;
     each_style(doc, input, budget, &mut scratch, &mut |css, media, pos| b.add(css, media, pos))?;
-    b.finish()
+    Ok((b.finish()?, text))
 }
 
 /// `<style>` を受ける口（中身・media 属性・位置）。
 type StyleFn<'f> = &'f mut dyn FnMut(&[u8], Option<&[u8]>, u32) -> Result<(), Error>;
 
-/// `<style>` ごとに（中身・media 属性・位置）を渡す。
+/// `<style>` ごとに（中身・media 属性・位置）を渡す。返すのは、SVG の `text` の要素があるか。
 fn each_style(
     doc: &XmlDoc,
     input: &[u8],
     budget: &Budget<'_>,
     scratch: &mut MVec<'_, u8>,
     f: StyleFn<'_>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let nodes = doc.nodes.as_slice();
+    let mut text = false;
     for n in nodes {
         budget.spend(cost::OP_STEP)?;
+        text |= n.kind == KIND_ELEMENT && n.ns == NS_SVG && n.local.of(input) == b"text";
         if n.kind != KIND_ELEMENT || n.ns != NS_SVG || n.local.of(input) != b"style" {
             continue;
         }
@@ -356,7 +359,7 @@ fn each_style(
         let media = doc.attr(input, n, NS_NONE, b"media", budget)?;
         f(scratch.as_slice(), media, n.pos)?;
     }
-    Ok(())
+    Ok(text)
 }
 
 /// 規則の並びの覚え・カスケードの警告・参照の覚え（輪と読まなかった参照）を報告にする（数えた容量で）。

@@ -19,8 +19,11 @@ use crate::error::Error;
 use crate::mem::{Frozen, MVec, Plain, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cond::{Env, Tri, media, supports, supports_import};
-use crate::style::props::{PROPS, PropertyId, lookup, lookup_css, prop};
+use crate::style::props::{
+    Kind, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, lookup, lookup_css, prop,
+};
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
+use crate::style::text;
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, NS_NONE, NS_SVG, Node, XmlDoc};
@@ -66,6 +69,8 @@ pub(crate) struct Styles {
     pub(crate) unsure: u32,
     /// use の中身の影の木の指定の値（ADR-114 (8)。文脈で照らし方の変わる規則がなければ空）
     pub(crate) shadow: Shadow,
+    /// 文字だけに効くプロパティ（[`TEXT_PROPS`]）と、まとめから分けた文字の長い名前を持つか（`text` の要素のある文書）
+    pub(crate) text: bool,
 }
 
 impl Styles {
@@ -206,7 +211,21 @@ impl FontRec {
         r
     }
 
-    /// 長い名前の `background-image` の画像の層の印（`pad[0]`）。
+    /// `font-variant`・`font-synthesis` のまとめの長い名前ごとのバイト（`spans` の頭の 2 つに詰める）。
+    fn bytes(b: [u8; 5]) -> FontRec {
+        let mut r = FontRec::default();
+        let [a, b, c, d, e] = b;
+        r.spans[0] = Span { start: u32::from_le_bytes([a, b, c, d]), end: u32::from(e) };
+        r
+    }
+
+    /// [`FontRec::bytes`] で詰めた `k` 番目のバイト。
+    fn byte(&self, k: usize) -> u8 {
+        let [a, b, c, d] = self.spans[0].start.to_le_bytes();
+        [a, b, c, d, self.spans[0].end as u8].get(k).copied().unwrap_or(0)
+    }
+
+    /// 長い名前の `background-image` の画像の層の印・文字の値のバイト（`pad[0]`）。
     fn image(flags: u8) -> FontRec {
         let mut r = FontRec::default();
         r.pad[0] = flags;
@@ -239,6 +258,7 @@ const MASK_UNSURE: u8 = 2;
 pub(crate) const MASK_MODE_UNSURE: u8 = 1;
 
 /// `font` が決める長い名前（初めの 7 つは FontRec の順。残りは `font` が初期の値にするもの）。
+/// 文字のない文書では `font-variant` をまとめのまま持ち、文字のある文書では [`VARIANT_LONGHANDS`] に分ける。
 const FONT_LONGHANDS: [&[u8]; 11] = [
     b"font-style",
     b"font-variant",
@@ -252,6 +272,18 @@ const FONT_LONGHANDS: [&[u8]; 11] = [
     b"font-feature-settings",
     b"font-variation-settings",
 ];
+
+/// 文字の値の、宣言ごとに 1 度だけ読むバイト（1 バイトの値は `pad[0]`、`font-variant`・`font-synthesis` のまとめは長い名前の順）。
+fn text_rec(id: PropertyId, s: &[u8], value: Span, cx: Ctx, budget: &Budget<'_>) -> Result<Option<FontRec>, Error> {
+    Ok(match prop(id).map(|p| p.kind) {
+        Some(Kind::Byte(rule)) => text::byte(rule, s, value, cx, budget)?.map(FontRec::image),
+        Some(Kind::FontVariant) => text::font_variant(s, value, budget)?.map(|v| FontRec::bytes(v.bytes())),
+        Some(Kind::FontSynthesis) => {
+            text::font_synthesis(s, value, budget)?.map(|[a, b, c]| FontRec::bytes([a, b, c, 0, 0]))
+        }
+        _ => None,
+    })
+}
 
 impl Plain for DeclInfo {}
 
@@ -304,8 +336,9 @@ const WIDE_REVERT_LAYER: u8 = 4;
 pub(crate) const WIDE_REVERT: u8 = 5;
 
 /// SVG の既定の規則（Chrome の svg.css）が値を決めるプロパティ：根でない要素の `transform-origin: 0 0`、入れ子の svg・
-/// symbol などの `overflow: hidden`。
-const UA_RULED: [&[u8]; 4] = [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y"];
+/// symbol などの `overflow: hidden`、
+/// `text` の `white-space: nowrap`（使う側（`style::text`）が見る。M5 の単位 S）。
+const UA_RULED: [&[u8]; 5] = [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y", b"white-space-collapse"];
 
 const fn wide_code(w: Option<Wide>) -> u8 {
     match w {
@@ -343,6 +376,8 @@ struct Prep<'b> {
     active: MVec<'b, u8>,
     /// まとめた層ごとの順位
     ranks: MVec<'b, u32>,
+    /// 文字だけに効く値も持つか（[`Styles::text`]）
+    text: bool,
     /// 分からない条件の中で層の名前を書いた文書は 0（根）。ほかは NONE
     unsure: u32,
     viewport: bool,
@@ -359,16 +394,17 @@ struct Acc<'b> {
     unsure: u32,
 }
 
-/// カスケードする。`env` は条件を照らす環境（明暗と文書の大きさ）。
+/// カスケードする。`env` は条件を照らす環境（明暗と文書の大きさ）、`text` は文字（`text` の要素）のある文書か。
 pub(crate) fn cascade(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &Sheet,
     env: &Env,
+    text: bool,
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
-    let mut prep = prepare(sheet, env, budget)?;
+    let mut prep = prepare(sheet, env, text, budget)?;
     let nodes = doc.nodes.len();
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let acc = Acc {
@@ -390,6 +426,7 @@ pub(crate) fn cascade(
         warnings: w.freeze(),
         unsure: out.unsure,
         shadow: Shadow::empty(budget),
+        text,
     })
 }
 
@@ -407,7 +444,7 @@ pub(crate) fn add_shadow(
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
-    let prep = prepare(sheet, env, budget)?;
+    let prep = prepare(sheet, env, styles.text, budget)?;
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let mut roots: MVec<'_, ShadowRoot> = MVec::with_capacity(budget, keys.len())?;
     let mut acc = Acc { specs: MVec::new(budget), index: MVec::new(budget), warns: MVec::new(budget), unsure: NONE };
@@ -476,7 +513,7 @@ fn merge_box_warnings(
 }
 
 /// カスケードの準備をする。
-fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<'b>, Error> {
+fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>) -> Result<Prep<'b>, Error> {
     let text = sheet.text.as_slice();
     // 条件を照らす（外の条件まで含めて真か。外の条件は中の条件より前にあるので、順に 1 度ずつ）
     let nconds = sheet.conds.len();
@@ -591,12 +628,20 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, budget: &'b Budget<'b>) -> Result<Prep<
                 info.font = fonts.len() as u32;
                 fonts.push(FontRec::image(flag))?;
             }
+            // 文字の値のバイトも宣言ごとに 1 度だけ（文字のある文書だけ）
+            if has_text && info.ok != 0 && info.wide == WIDE_NONE {
+                let cx = Ctx { attr: false, unitless: prop(info.prop).is_some_and(|p| p.unitless), viewport };
+                if let Some(rec) = text_rec(info.prop, text, d.value, cx, budget)? {
+                    info.font = fonts.len() as u32;
+                    fonts.push(rec)?;
+                }
+            }
             if let Some(x) = infos.get_mut(k as usize) {
                 *x = info;
             }
         }
     }
-    Ok(Prep { active, ranks, unsure, viewport, warns, infos, fonts })
+    Ok(Prep { active, ranks, text: has_text, unsure, viewport, warns, infos, fonts })
 }
 
 /// 範囲（`scope`。[`Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
@@ -615,8 +660,11 @@ fn cascade_scope<'b>(
 ) -> Result<Acc<'b>, Error> {
     let (lo, hi) = scope.map_or((0, doc.nodes.len() as u32), |(r, e, _)| (r, e));
     let idx_base = acc.index.len();
+    // 文字だけに効くプロパティの場所は、文字のある文書だけが持つ
+    let slots = if prep.text { PROPS.len().saturating_add(TEXT_PROPS.len()) } else { PROPS.len() };
     let mut out = Out {
         short: Shorthands::new(),
+        text: prep.text,
         doc,
         input,
         sheet,
@@ -628,8 +676,8 @@ fn cascade_scope<'b>(
         unsure: acc.unsure,
         viewport: prep.viewport,
         budget,
-        slots: MVec::with_capacity(budget, PROPS.len())?,
-        touched: MVec::with_capacity(budget, PROPS.len())?,
+        slots: MVec::with_capacity(budget, slots)?,
+        touched: MVec::with_capacity(budget, slots)?,
         cur: NONE,
         specs: acc.specs,
         index: acc.index,
@@ -640,7 +688,7 @@ fn cascade_scope<'b>(
         box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
     };
     out.box_bits.resize_to(hi.saturating_sub(lo) as usize, 0)?;
-    out.slots.resize_to(PROPS.len(), Slot::empty())?;
+    out.slots.resize_to(slots, Slot::empty())?;
     matcher.run(scope, &mut out)?;
     out.finish_element()?;
     // 残りの節の始まり（終わりの印を含めて範囲の節の数 ＋ 1）
@@ -730,6 +778,13 @@ struct Shorthands {
     webkit_mask: Option<PropertyId>,
     mask_image: Option<PropertyId>,
     mask_mode: Option<PropertyId>,
+    /// `font-variant`・`font-synthesis` の長い名前と、`font` が戻す `font-optical-sizing`、`white-space`・`text-decoration` の
+    /// 効く部分の名前（文字のある文書だけが使う）
+    variants: [Option<PropertyId>; 5],
+    synthesis: [Option<PropertyId>; 3],
+    optical: Option<PropertyId>,
+    collapse: Option<PropertyId>,
+    decoration: Option<PropertyId>,
 }
 
 impl Shorthands {
@@ -745,6 +800,11 @@ impl Shorthands {
             webkit_mask: lookup(b"-webkit-mask", false),
             mask_image: lookup(b"mask-image", false),
             mask_mode: lookup(b"mask-mode", false),
+            variants: VARIANT_LONGHANDS.map(|n| lookup(n, false)),
+            synthesis: SYNTHESIS_LONGHANDS.map(|n| lookup(n, false)),
+            optical: lookup(b"font-optical-sizing", false),
+            collapse: lookup(b"white-space-collapse", false),
+            decoration: lookup(b"text-decoration-line", false),
         }
     }
 
@@ -768,6 +828,8 @@ impl Shorthands {
 struct Out<'a, 'b> {
     /// まとめのプロパティの長い名前の番号
     short: Shorthands,
+    /// 文字だけに効く値も持つか（[`Styles::text`]）
+    text: bool,
     doc: &'a XmlDoc,
     input: &'a [u8],
     sheet: &'a Sheet,
@@ -825,8 +887,15 @@ impl Out<'_, '_> {
         // 置く（Chrome と同じ。分けるまとめの長い名前はそれぞれの名前で置く。分けずに持つまとめ（`offset`・`mask`・
         // `overflow` など）はそのまま置く。ユーザーの判断。単位 3 の 5 回目のレビュー）
         if PROPS.get(usize::from(prop)).is_some_and(|p| p.name == b"all") {
-            for (i, p) in PROPS.iter().enumerate() {
+            let extra: &[crate::style::props::Prop] = if self.text { TEXT_PROPS } else { &[] };
+            for (i, p) in PROPS.iter().chain(extra).enumerate() {
                 self.budget.spend(cost::OP_STEP)?;
+                // 文字のある文書では、分けるまとめに文字の 4 つが入る
+                if self.text
+                    && matches!(p.name, b"font-variant" | b"font-synthesis" | b"white-space" | b"text-decoration")
+                {
+                    continue;
+                }
                 if matches!(
                     p.name,
                     b"all"
@@ -858,7 +927,7 @@ impl Out<'_, '_> {
 
     /// `all` のほかの名前の候補を置く（`offer` の続き）。
     fn offer_one(&mut self, prop: PropertyId, key: Key, spec: Specified, font: Option<FontRec>) -> Result<(), Error> {
-        let name = PROPS.get(usize::from(prop)).map_or(&[][..], |p| p.name);
+        let name = crate::style::props::prop(prop).map_or(&[][..], |p| p.name);
         // writing-mode の接頭辞つきの名前は writing-mode の欄に置く（値は自分の言葉の表で確かめた。単位 B の 4 回目の
         // レビュー）
         if matches!(name, b"-webkit-writing-mode" | b"-epub-writing-mode")
@@ -880,6 +949,9 @@ impl Out<'_, '_> {
         }
         if name == b"mask" || name == b"-webkit-mask" {
             return self.offer_mask(key, spec, font);
+        }
+        if self.text && self.offer_text(prop, name, key, spec, font)? {
+            return Ok(());
         }
         // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
         // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
@@ -935,6 +1007,50 @@ impl Out<'_, '_> {
         self.put(prop, key, spec)
     }
 
+    /// 文字の値のうち、まとめと 1 バイトに読むものの候補を置く（文字のある文書だけ）。置いたら true。
+    ///
+    /// `white-space` は折り返しが SVG の文字に効かないので `white-space-collapse` の欄だけに、`text-decoration` は線の種類
+    /// （`text-decoration-line`）の欄だけに置く。
+    fn offer_text(
+        &mut self,
+        prop: PropertyId,
+        name: &[u8],
+        key: Key,
+        spec: Specified,
+        rec: Option<FontRec>,
+    ) -> Result<bool, Error> {
+        let at = |id: PropertyId, b: u8| Specified { prop: id, pad: [b, 0, 0], ..spec };
+        let (longhands, n) = match name {
+            b"font-variant" => (self.short.variants, 5),
+            b"font-synthesis" => {
+                let [a, b, c] = self.short.synthesis;
+                ([a, b, c, None, None], 3)
+            }
+            _ => {
+                let kind = crate::style::props::prop(prop).map(|p| p.kind);
+                if !matches!(kind, Some(Kind::Byte(_))) {
+                    return Ok(false);
+                }
+                let id = match name {
+                    b"white-space" => self.short.collapse,
+                    b"text-decoration" => self.short.decoration,
+                    _ => Some(prop),
+                };
+                if let Some(id) = id {
+                    self.put(id, key, at(id, rec.map_or(0, |r| r.pad[0])))?;
+                }
+                return Ok(true);
+            }
+        };
+        for (k, id) in longhands.into_iter().take(n).enumerate() {
+            self.budget.spend(cost::OP_STEP)?;
+            if let Some(id) = id {
+                self.put(id, key, at(id, rec.map_or(0, |r| r.byte(k))))?;
+            }
+        }
+        Ok(true)
+    }
+
     /// `font` を長い名前に分ける（書いていない長い名前と、`font` が初期の値にするほかの長い名前は `initial`）。長い名前の
     /// 範囲は宣言ごとに 1 度だけ求めたもの（`font`）。全体の言葉（`font: inherit` など）は、長い名前もみな同じ言葉。
     fn offer_font(&mut self, key: Key, spec: Specified, font: Option<FontRec>) -> Result<(), Error> {
@@ -946,8 +1062,27 @@ impl Out<'_, '_> {
         } else {
             None
         };
+        // 文字のある文書では、小型の大文字を長い名前に置き、`font` が戻すほかの長い名前も初期の値にする
+        if self.text {
+            let small = rec.is_some_and(|r| r.present & 2 != 0);
+            for (k, id) in self.short.variants.into_iter().chain([self.short.optical]).enumerate() {
+                self.budget.spend(cost::OP_STEP)?;
+                let Some(id) = id else { continue };
+                let s = if rec.is_none() {
+                    Specified { prop: id, ..spec }
+                } else if small && k == 0 {
+                    Specified { prop: id, pad: [text::CAPS_SMALL, 0, 0], ..spec }
+                } else {
+                    Specified { prop: id, value: Span::default(), wide: WIDE_INITIAL, ..spec }
+                };
+                self.put(id, key, s)?;
+            }
+        }
         for (k, id) in self.short.font_longhands.into_iter().enumerate() {
             self.budget.spend(cost::OP_STEP)?;
+            if self.text && k == 1 {
+                continue;
+            }
             let Some(id) = id else { continue };
             let s = match rec {
                 None => Specified { prop: id, ..spec },
@@ -1030,12 +1165,13 @@ impl Out<'_, '_> {
 
     fn put(&mut self, prop: PropertyId, key: Key, spec: Specified) -> Result<(), Error> {
         // `revert` は既定の規則のないプロパティでは `unset` と同じ（ADR-116 (1)）
-        let spec =
-            if spec.wide == WIDE_REVERT && !PROPS.get(usize::from(prop)).is_some_and(|p| UA_RULED.contains(&p.name)) {
-                Specified { wide: WIDE_UNSET, ..spec }
-            } else {
-                spec
-            };
+        let spec = if spec.wide == WIDE_REVERT
+            && !crate::style::props::prop(prop).is_some_and(|p| UA_RULED.contains(&p.name))
+        {
+            Specified { wide: WIDE_UNSET, ..spec }
+        } else {
+            spec
+        };
         let Some(s) = self.slots.get_mut(usize::from(prop)) else { return Ok(()) };
         if s.set != 0 && key < s.key() {
             return Ok(());
@@ -1183,6 +1319,12 @@ impl Out<'_, '_> {
             };
             // 属性の mask はまとめの文法（頭の層の画像と mode を分ける）
             let rec = if w.is_none() { self.short.mask_rec(id, buf, a.value, true, self.budget)? } else { None };
+            // 文字の値のバイト（属性で読むのは `font-variant` と `text-decoration`）
+            let rec = if self.text && w.is_none() && rec.is_none() {
+                text_rec(id, buf, a.value, cx, self.budget)?
+            } else {
+                rec
+            };
             self.offer(id, Key { tier: 0, idx: k as u32, ..Key::default() }, spec, rec)?;
         }
         Ok(())
@@ -1229,7 +1371,15 @@ impl Out<'_, '_> {
             {
                 self.short.mask_rec(info.prop, buf, d.value, false, budget)?
             } else if info.wide == WIDE_NONE {
-                box_flag(info.prop, buf, d.value, budget)?.map(FontRec::image)
+                match box_flag(info.prop, buf, d.value, budget)? {
+                    Some(flag) => Some(FontRec::image(flag)),
+                    None if self.text => {
+                        let unitless = prop(info.prop).is_some_and(|p| p.unitless);
+                        let cx = Ctx { attr: false, unitless, viewport: self.viewport };
+                        text_rec(info.prop, buf, d.value, cx, budget)?
+                    }
+                    None => None,
+                }
             } else {
                 None
             };

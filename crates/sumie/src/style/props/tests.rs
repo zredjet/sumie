@@ -4,13 +4,29 @@ use super::*;
 
 #[test]
 fn table_is_sorted_and_lookup_works() {
-    for w in PROPS.windows(2) {
-        assert!(
-            w[0].name < w[1].name,
-            "{:?} と {:?}",
-            String::from_utf8_lossy(w[0].name),
-            String::from_utf8_lossy(w[1].name)
-        );
+    for table in [PROPS, TEXT_PROPS] {
+        for w in table.windows(2) {
+            assert!(
+                w[0].name < w[1].name,
+                "{:?} と {:?}",
+                String::from_utf8_lossy(w[0].name),
+                String::from_utf8_lossy(w[1].name)
+            );
+        }
+    }
+    // 文字だけに効く表の番号は、元の表のあとに続く（名前はどちらか一方だけにある）
+    for (i, p) in PROPS.iter().chain(TEXT_PROPS).enumerate() {
+        assert_eq!(lookup(p.name, false).map(usize::from), Some(i));
+        assert_eq!(prop(i as u16).unwrap().name, p.name);
+        assert!(p.name.len() <= NAME_MAX);
+    }
+    assert!(prop((PROPS.len() + TEXT_PROPS.len()) as u16).is_none());
+    for name in VARIANT_LONGHANDS.iter().chain(&SYNTHESIS_LONGHANDS) {
+        assert!(TEXT_PROPS.iter().any(|p| p.name == *name));
+    }
+    // Chrome が属性としては読まないもの（ADR-223 (9)）
+    for name in [b"font-size-adjust".as_slice(), b"white-space", b"font-kerning", b"font-feature-settings"] {
+        assert!(!prop(lookup(name, false).unwrap()).unwrap().attr);
     }
     let fill = lookup(b"fill", false).unwrap();
     assert_eq!(prop(fill).unwrap().name, b"fill");
@@ -38,6 +54,11 @@ fn values_fuzz_seeds_point_at_their_properties() {
         ("filter-attr", "filter"),
         ("font", "font"),
         ("font-family", "font-family"),
+        ("font-features", "font-feature-settings"),
+        ("font-size-adjust", "font-size-adjust"),
+        ("font-synthesis", "font-synthesis"),
+        ("font-variant", "font-variant"),
+        ("font-variations", "font-variation-settings"),
         ("mask", "mask"),
         ("media", "fill"),
         ("numbers", "stroke-width"),
@@ -49,9 +70,12 @@ fn values_fuzz_seeds_point_at_their_properties() {
         ("supports", "fill"),
         ("supports-unknown", "fill"),
         ("supports-unread", "fill"),
+        ("text-decoration", "text-decoration"),
+        ("text-spacing-trim", "text-spacing-trim"),
         ("transform-attr", "transform"),
         ("transform-css", "transform"),
         ("viewbox", "fill"),
+        ("white-space", "white-space"),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/values");
     // 隠しファイル（.DS_Store など）は種でない
@@ -62,12 +86,12 @@ fn values_fuzz_seeds_point_at_their_properties() {
         .count();
     assert_eq!(seeds, want.len(), "種と表の名前を合わせる");
     // 属性の書き方（頭のバイトの上の 1 ビット）で読む種
-    let attr = ["fe-numbers", "filter-attr", "origin", "transform-attr"];
+    let attr = ["fe-numbers", "filter-attr", "font-variant", "origin", "text-decoration", "transform-attr"];
     for (file, name) in want {
         let data = std::fs::read(dir.join(file)).unwrap();
         let low = usize::from(data[0] & 0x7F);
         let index = if low == 0x7F { 0x7F + usize::from(data[1]) } else { low };
-        assert_eq!(PROPS[index].name, name.as_bytes(), "{file}");
+        assert_eq!(prop(index as u16).unwrap().name, name.as_bytes(), "{file}");
         assert_eq!(data[0] & 0x80 != 0, attr.contains(&file), "{file} の属性の印");
     }
 }
