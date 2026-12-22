@@ -36,7 +36,8 @@
   `space-chain.svg`（linearRGB の filter と、ほかのプリミティブとの前後）・`units.svg`（拡大・反転・viewBox・objectBoundingBox）・
   `local.svg`（回した・斜めの群）・`flat.svg`（決まった色の高さ）・`special.svg`（光源が面に触れる・真下・あふれる大きさ）・
   `bounds.svg`（中身の箱の縁：中身の形・後ろの段・群の変形・filter の領域）・`narrow.svg`（部分領域の縁：段を通った入りと、後ろの段が
-  要る範囲を狭める形）・`known.svg`（既知の差。ADR-215 (8)）は、`crates/sumie/src/plan/tests/filter_light/data.rs` の組を 64 × 40 の升に
+  要る範囲を狭める形）・`reach.svg`（値の箱：照明の前の段ごと）・`image.svg`（feImage を照明と合成が読む形。縮めた画像の写し方）・
+  `known.svg`（既知の差。ADR-215 (8)）は、`crates/sumie/src/plan/tests/filter_light/data.rs` の組を 64 × 40 の升に
   並べたもの（`edge.svg` のうち `input-visible`・`input-visible-left` は、升の縁で切られると既知の差になるので `known.svg` に置く）。
   `content.svg`（よくある使い方）・`contexts.svg`（filter の並び・入れ子・pattern・mask・marker・clip の中）は 120 × 80 の別の組
 
