@@ -2089,7 +2089,7 @@ pub struct FontOutcome {
 
 /// フォントのファイル 1 つを集まりにして、登録した書体の基本の表と可変の差分の置き場を読む（M5 の単位 N の対象
 /// `font_sfnt`）。確かめること：同じ入力で同じ集まり・勘定が崩れない・手間が書体の数の式の内・持ち続ける量が数えた量と
-/// 同じ・表が手元のバイト列の中・送りと差分の決まり。
+/// 同じ・表の範囲と基本の数と送りと左の余白と可変の差分が、別の書き方で読み直した値（[`naive_num`] から後ろ）と同じ。
 pub fn font_sfnt(source: &crate::FontSource) -> FontOutcome {
     font_sfnt_with(source, &Never)
 }
@@ -2180,51 +2180,259 @@ fn run_font_sfnt<'b>(
         if r.upem == 0 || r.glyphs == 0 {
             return Ok(Check::Violation("upem か字形の数が 0 の書体を登録した"));
         }
-        let hmtx = face.table(Table::Hmtx);
-        if hmtx.is_some_and(|t| t.len() > file.len()) {
-            return Ok(Check::Violation("表がファイルより長い"));
+        for (which, tag) in FONT_TABLES {
+            let want = naive_table(file, r.index, tag)
+                .and_then(|(lo, hi)| file.get(usize::try_from(lo).ok()?..usize::try_from(hi).ok()?));
+            if face.table(which) != want {
+                return Ok(Check::Violation("表の範囲が、読み直したものと違う"));
+            }
         }
-        for g in [0, 1, r.long_metrics.saturating_sub(1), r.long_metrics, r.glyphs.saturating_sub(1)] {
+        let number = |tag: &[u8; 4], at: u64, n: u64| {
+            let (lo, hi) = naive_table(file, r.index, tag)?;
+            naive_num(file, hi, lo.saturating_add(at), n)
+        };
+        let basics = (number(b"head", 18, 2), number(b"maxp", 4, 2), number(b"hhea", 34, 2));
+        if basics != (Some(r.upem.into()), Some(r.glyphs.into()), Some(r.long_metrics.into()))
+            || number(b"head", 50, 2).map(|v| naive_signed(v, 2)) != Some(r.loca_format.into())
+        {
+            return Ok(Check::Violation("基本の数が、読み直したものと違う"));
+        }
+        let near = r.long_metrics;
+        for g in [0, 1, near.saturating_sub(1), near, near.saturating_add(1), r.glyphs.saturating_sub(1), r.glyphs] {
             let (a, l) = (face.advance(GlyphId(g)), face.left_bearing(GlyphId(g)));
-            if a.is_some() != (g < r.glyphs && r.long_metrics > 0 && hmtx.is_some_and(|t| t.len() >= 4)) {
-                return Ok(Check::Violation("送りがあるはずの字形にない（か、ないはずの字形にある）"));
+            if (a.map(u64::from), l.map(i64::from)) != naive_metrics(file, r.index, g.into()) {
+                return Ok(Check::Violation("送りか左の余白が、読み直したものと違う"));
             }
-            if l.is_some() && hmtx.is_none() {
-                return Ok(Check::Violation("hmtx がないのに左の余白がある"));
-            }
-        }
-        if face.advance(GlyphId(r.glyphs)).is_some() || face.left_bearing(GlyphId(r.glyphs)).is_some() {
-            return Ok(Check::Violation("字形の数の外に送りか左の余白がある"));
         }
         let store_at = |t: Table, at: usize, wide: bool| {
             let d = face.table(t)?;
-            let o = if wide {
-                crate::font::bytes::offset32_at(d, at)?
-            } else {
-                usize::from(crate::font::bytes::u16_at(d, at)?)
-            };
+            let o =
+                if wide { crate::font::bytes::offset32_at(d, at)? } else { crate::font::bytes::offset16_at(d, at)? };
             VarStore::read(crate::font::bytes::tail(d, o)?)
         };
-        for store in [store_at(Table::Hvar, 4, true), store_at(Table::Mvar, 10, false), store_at(Table::Gdef, 14, true)]
-        {
-            let Some(store) = store else { continue };
+        for (tag, at, size, store) in [
+            (b"HVAR", 4, 4, store_at(Table::Hvar, 4, true)),
+            (b"MVAR", 10, 2, store_at(Table::Mvar, 10, false)),
+            (b"GDEF", 14, 4, store_at(Table::Gdef, 14, true)),
+        ] {
+            let naive = naive_store(file, r.index, tag, at, size);
+            if store.is_some() != naive.is_some() {
+                return Ok(Check::Violation("差分の置き場があるかどうかが、読み直したものと違う"));
+            }
+            let (Some(store), Some(naive)) = (store, naive) else { continue };
             out.stores = out.stores.saturating_add(1);
             let s = store.scalars(budget, &coords)?;
             if s.as_slice().iter().any(|&x| !(0..=1 << 16).contains(&x)) {
                 return Ok(Check::Violation("可変の領域の重みが 0〜1 でない"));
             }
+            // 既定の座標では、どの領域も効くか効かないかのどちらか（効くのは、どの軸も重みに効かない領域だけ）
             let flat = store.scalars(budget, &[])?;
+            if flat.as_slice().iter().any(|&x| x != 0 && x != 1 << 16) {
+                return Ok(Check::Violation("既定の座標で、領域の重みが途中の値になった"));
+            }
             for (outer, inner) in [(0, 0), (0, 1), (1, 0), (0, 0xffff), (0xffff, 0xffff)] {
-                let d = store.delta(budget, outer, inner, s.as_slice())?;
-                let _ = crate::font::varstore::round_delta(d);
-                // 既定の座標では、頂点が 0 でない領域の重みは 0（重みが残るのは、軸が効かない領域だけ）
-                if flat.as_slice().iter().all(|&x| x == 0) && store.delta(budget, outer, inner, flat.as_slice())? != 0 {
-                    return Ok(Check::Violation("重みが 0 なのに差分がある"));
+                for (scalars, coords) in [(&s, &coords[..]), (&flat, &[][..])] {
+                    let d = store.delta(budget, outer, inner, scalars.as_slice())?;
+                    if d != naive_delta(file, naive, coords, outer.into(), inner.into()).unwrap_or(0) {
+                        return Ok(Check::Violation("可変の差分が、読み直したものと違う"));
+                    }
+                    // 半分は大きい方へ：丸めた値との差は −1/2 より大きく 1/2 以下（i32 の外は端に寄せる）
+                    let off =
+                        i64::from(crate::font::varstore::round_delta(d)).saturating_mul(1 << 16).saturating_sub(d);
+                    if d.unsigned_abs() < 1 << 46 && !(-(1 << 15) + 1..=1 << 15).contains(&off) {
+                        return Ok(Check::Violation("差分の丸めが、いちばん近い整数でない"));
+                    }
                 }
             }
         }
     }
     Ok(Check::Ok)
+}
+
+/// 使う表と、その名前。
+const FONT_TABLES: [(crate::font::sfnt::Table, &[u8; 4]); 26] = {
+    use crate::font::sfnt::Table as T;
+    [
+        (T::Head, b"head"),
+        (T::Hhea, b"hhea"),
+        (T::Hmtx, b"hmtx"),
+        (T::Maxp, b"maxp"),
+        (T::Cmap, b"cmap"),
+        (T::Name, b"name"),
+        (T::Os2, b"OS/2"),
+        (T::Post, b"post"),
+        (T::Stat, b"STAT"),
+        (T::Fvar, b"fvar"),
+        (T::Sbix, b"sbix"),
+        (T::Glyf, b"glyf"),
+        (T::Loca, b"loca"),
+        (T::Cff, b"CFF "),
+        (T::Gdef, b"GDEF"),
+        (T::Gsub, b"GSUB"),
+        (T::Gpos, b"GPOS"),
+        (T::Kern, b"kern"),
+        (T::Morx, b"morx"),
+        (T::Kerx, b"kerx"),
+        (T::Ankr, b"ankr"),
+        (T::Trak, b"trak"),
+        (T::Avar, b"avar"),
+        (T::Gvar, b"gvar"),
+        (T::Hvar, b"HVAR"),
+        (T::Mvar, b"MVAR"),
+    ]
+};
+
+/// ファイルの頭から `at` にある `n` バイトの数（`hi` は読んでよい終わり）。ここから [`naive_delta`] までは、[`font_sfnt`] が
+/// 照らす相手：本体の読みの口（`font::bytes`・`font::sfnt`・`font::varstore`）を使わず、ファイルの頭からの位置だけで読み直す。
+fn naive_num(file: &[u8], hi: u64, at: u64, n: u64) -> Option<u64> {
+    if at.checked_add(n)? > hi.min(file.len() as u64) {
+        return None;
+    }
+    let mut v = 0u64;
+    for k in 0..n {
+        let b = *file.get(usize::try_from(at.saturating_add(k)).ok()?)?;
+        v = v.saturating_mul(256).saturating_add(b.into());
+    }
+    Some(v)
+}
+
+/// `n` バイトの数を、2 の補数の正負の数として読む。
+fn naive_signed(v: u64, n: u64) -> i64 {
+    let full = match n {
+        1 => 1u64 << 8,
+        2 => 1 << 16,
+        _ => 1 << 32,
+    };
+    let v = v.cast_signed();
+    if v.saturating_mul(2) >= full.cast_signed() { v.saturating_sub(full.cast_signed()) } else { v }
+}
+
+/// `index` 番目の書体の表の始まりと終わり（ファイルの終わりで切る。ない・空・外なら `None`）。
+fn naive_table(file: &[u8], index: u32, tag: &[u8; 4]) -> Option<(u64, u64)> {
+    let size = file.len() as u64;
+    let base = if naive_num(file, size, 0, 4)? == u64::from(u32::from_be_bytes(*b"ttcf")) {
+        naive_num(file, size, u64::from(index).saturating_mul(4).saturating_add(12), 4)?
+    } else {
+        0
+    };
+    let count = naive_num(file, size, base.saturating_add(4), 2)?;
+    for i in 0..count.min(crate::font::sfnt::MAX_TABLES.into()) {
+        let row = base.saturating_add(12).saturating_add(i.saturating_mul(16));
+        // 途中で切れた行は読まない
+        let len = naive_num(file, size, row.saturating_add(12), 4)?;
+        if len != 0 && naive_num(file, size, row, 4)? == u64::from(u32::from_be_bytes(*tag)) {
+            let at = naive_num(file, size, row.saturating_add(8), 4)?;
+            return if at < size { Some((at, at.saturating_add(len).min(size))) } else { None };
+        }
+    }
+    None
+}
+
+/// 字形 `g` の送りと左の余白。
+fn naive_metrics(file: &[u8], index: u32, g: u64) -> (Option<u64>, Option<i64>) {
+    let number = |tag: &[u8; 4], at: u64| {
+        let (lo, hi) = naive_table(file, index, tag)?;
+        naive_num(file, hi, lo.saturating_add(at), 2)
+    };
+    let (Some(glyphs), Some(long)) = (number(b"maxp", 4), number(b"hhea", 34)) else { return (None, None) };
+    let Some((lo, hi)) = naive_table(file, index, b"hmtx") else { return (None, None) };
+    if g >= glyphs {
+        return (None, None);
+    }
+    let long = long.min(glyphs);
+    // 送り：自分の組、なければ手元にある最後の組
+    let last = long.min(hi.saturating_sub(lo) / 4).checked_sub(1);
+    let advance = last.and_then(|last| number(b"hmtx", g.min(last).saturating_mul(4)));
+    // 余白：組の後ろの半分か、組の並びの後ろ
+    let at = if g < long {
+        g.saturating_mul(4).saturating_add(2)
+    } else {
+        long.saturating_mul(4).saturating_add(g.saturating_sub(long).saturating_mul(2))
+    };
+    (advance, number(b"hmtx", at).map(|v| naive_signed(v, 2)))
+}
+
+/// 表 `tag` の `at` の位置（`size` バイト）が指す差分の置き場の始まりと終わり。読めない置き場なら `None`。
+fn naive_store(file: &[u8], index: u32, tag: &[u8; 4], at: u64, size: u64) -> Option<(u64, u64)> {
+    use crate::font::varstore::{MAX_AXES, MAX_REGIONS};
+    let (table, hi) = naive_table(file, index, tag)?;
+    let offset = naive_num(file, hi, table.saturating_add(at), size).filter(|&o| o != 0)?;
+    let lo = table.saturating_add(offset);
+    let number = |at: u64, n: u64| naive_num(file, hi, lo.saturating_add(at), n);
+    let list = number(2, 4).filter(|&o| o != 0)?;
+    let (axes, regions) = (number(list, 2)?, number(list.saturating_add(2), 2)?);
+    let ok = number(0, 2)? == 1 && number(6, 2).is_some() && axes <= MAX_AXES as u64 && regions <= MAX_REGIONS as u64;
+    ok.then_some((lo, hi))
+}
+
+/// 置き場の領域 `region` の重み（16.16）。
+fn naive_weight(file: &[u8], (lo, hi): (u64, u64), coords: &[crate::font::Coord], region: u64) -> Option<i64> {
+    let number = |at: u64, n: u64| naive_num(file, hi, lo.saturating_add(at), n);
+    let list = number(2, 4)?;
+    let axes = number(list, 2)?;
+    if axes == 0 || region >= number(list.saturating_add(2), 2)? {
+        return None;
+    }
+    let first = list.saturating_add(4).saturating_add(region.saturating_mul(axes).saturating_mul(6));
+    let mut weight = 1i64 << 16;
+    for a in 0..axes {
+        let at = |k: u64| first.saturating_add(a.saturating_mul(6)).saturating_add(k);
+        let edge = |k: u64| number(at(k), 2).map(|v| naive_signed(v, 2));
+        let (start, peak, end) = (edge(0)?, edge(2)?, edge(4)?);
+        let c = usize::try_from(a).ok().and_then(|a| coords.get(a)).map_or(0, |c| i64::from(c.0));
+        // OpenType の「領域の重みの求め方」の順のまま
+        let (num, den) = if start > peak || peak > end || (start < 0 && end > 0 && peak != 0) || peak == 0 {
+            (1, 1)
+        } else if c < start || c > end {
+            (0, 1)
+        } else if c == peak {
+            (1, 1)
+        } else if c < peak {
+            (c.saturating_sub(start), peak.saturating_sub(start))
+        } else {
+            (end.saturating_sub(c), end.saturating_sub(peak))
+        };
+        // どちらの四捨五入も ⌊(2x + 1) ÷ 2⌋ の形で
+        let f = num.saturating_mul(1 << 17).saturating_add(den).checked_div(den.saturating_mul(2))?;
+        weight = weight.saturating_mul(f).saturating_mul(2).saturating_add(1 << 16) / (1 << 17);
+    }
+    Some(weight)
+}
+
+/// 差分の表 `outer` の行 `inner` の差分（16.16）。壊れていれば `None`（差分 0）。
+fn naive_delta(file: &[u8], store: (u64, u64), coords: &[crate::font::Coord], outer: u64, inner: u64) -> Option<i64> {
+    let (lo, hi) = store;
+    let number = |at: u64, n: u64| naive_num(file, hi, lo.saturating_add(at), n);
+    if outer >= number(6, 2)? {
+        return None;
+    }
+    let item = number(outer.saturating_mul(4).saturating_add(8), 4).filter(|&o| o != 0)?;
+    let (rows, words, columns) =
+        (number(item, 2)?, number(item.saturating_add(2), 2)?, number(item.saturating_add(4), 2)?);
+    let (wide, narrow) = if words >= 0x8000 { (4, 2) } else { (2, 1) };
+    let words = words % 0x8000;
+    if inner >= rows || words > columns || columns > crate::font::varstore::MAX_REGIONS as u64 {
+        return None;
+    }
+    let width = |k: u64| if k < words { wide } else { narrow };
+    let mut row = 0u64;
+    for k in 0..columns {
+        row = row.saturating_add(width(k));
+    }
+    let mut at =
+        item.saturating_add(6).saturating_add(columns.saturating_mul(2)).saturating_add(inner.saturating_mul(row));
+    // 途中で切れた行は、行ごとないとみなす
+    if lo.saturating_add(at).saturating_add(row) > hi {
+        return None;
+    }
+    let mut sum = 0i64;
+    for k in 0..columns {
+        let v = naive_signed(number(at, width(k))?, width(k));
+        at = at.saturating_add(width(k));
+        let region = number(item.saturating_add(6).saturating_add(k.saturating_mul(2)), 2)?;
+        sum = sum.saturating_add(v.saturating_mul(naive_weight(file, store, coords, region).unwrap_or(0)));
+    }
+    Some(sum)
 }
 
 /// 組版の方式（[`ShapeInput::method`]）。
