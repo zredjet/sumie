@@ -1,7 +1,9 @@
-//! 大文字への写し（Uppercase_Mapping：UnicodeData.txt の 1 → 1 と、SpecialCasing.txt の条件のない 1 → 多）。小型の大文字の合成
-//! （FR-TX-17。H）が使う。言語で変わるのはトルコ語とアゼルバイジャン語の `i` → `İ` だけを持つ。リトアニア語の、点を消す行は持たない
-//! （Chrome でも言語なしと同じ）。ギリシャ語（`el`）でアクセントを落とす写しは、Chrome に合わせて持つと決めた。前後の字で決まり、Unicode の
-//! データにもないので、この口でなく H が足す。
+//! 大文字と小文字の写し：大文字（Uppercase_Mapping：UnicodeData.txt の 1 → 1 と、SpecialCasing.txt の条件のない 1 → 多）と、小文字・語頭の
+//! 大文字（`text-transform`）。大文字は小型の大文字の合成（FR-TX-17）も使う。
+//!
+//! 言語で変わるのはトルコ語とアゼルバイジャン語の `i`・`I` だけを持つ。リトアニア語の点の規則は持たない（大文字は Chrome でも言語なしと同じ。
+//! 小文字は既知の差）。ギリシャ語（`el`）でアクセントを落とす写しは、前後の字で決まり、Unicode のデータにもないので、この口でなく、小型の
+//! 大文字の合成が足す。語の終わりの `Σ` → `ς` も前後の字で決まるので、並びを見る呼び手（`doc::textflow`）が決める。
 
 use super::{UPPER, UPPER_MANY, find_packed, props, tables, unpack};
 use crate::mem::lower_bound;
@@ -63,13 +65,8 @@ pub(crate) fn upper(c: char, lang: CaseLang) -> Upper {
     }
     let p = props(c);
     if p.flag(UPPER_MANY) {
-        let code = u32::from(c);
-        let at = lower_bound(&tables::UPPER_MANY, |r| r[0] < code);
-        if let Some(&[key, a, b, d]) = tables::UPPER_MANY.get(at)
-            && key == code
-            && let (Some(a), Some(b), Some(d)) = (char::from_u32(a), char::from_u32(b), char::from_u32(d))
-        {
-            return Upper { chars: [a, b, d], len: if d == '\0' { 2 } else { MAX_UPPER } };
+        if let Some(u) = one_to_many(&tables::UPPER_MANY, c) {
+            return u;
         }
     } else if p.flag(UPPER)
         && let Some(u) = one_to_one(&tables::UPPER, c)
@@ -79,7 +76,40 @@ pub(crate) fn upper(c: char, lang: CaseLang) -> Upper {
     Upper::one(c)
 }
 
+/// `c` を語頭の大文字にする（`text-transform: capitalize`。Titlecase_Mapping。合字と `ß` は後ろの字が小文字のまま）。手間は
+/// [`crate::cost::UNICODE_CASE`] を呼び手が払う。
+pub(crate) fn title(c: char, lang: CaseLang) -> Upper {
+    if let Some(u) = one_to_one(&tables::TITLE, c) {
+        return Upper::one(u);
+    }
+    one_to_many(&tables::TITLE_MANY, c).unwrap_or_else(|| upper(c, lang))
+}
+
+/// `c` を小文字にする（`text-transform: lowercase`。Lowercase_Mapping）。前後の字で決まるもの（語の終わりの `Σ` → `ς`、トルコ語の
+/// `I` の後ろの上の点）は呼び手が見る。手間は [`crate::cost::UNICODE_CASE`] を呼び手が払う。
+pub(crate) fn lower(c: char, lang: CaseLang) -> Upper {
+    match (c, lang) {
+        ('\u{130}', CaseLang::Turkic) => Upper::one('i'),
+        ('I', CaseLang::Turkic) => Upper::one('\u{131}'),
+        // 1 → 多の小文字はこの 1 字だけ（`gen-unicode` が確かめる）
+        ('\u{130}', CaseLang::Root) => Upper { chars: ['i', '\u{307}', '\0'], len: 2 },
+        _ => Upper::one(one_to_one(&tables::LOWER, c).unwrap_or(c)),
+    }
+}
+
 /// 1 → 1 の表を引く。
 fn one_to_one(rows: &[u64], c: char) -> Option<char> {
     unpack(find_packed(rows, u32::from(c).into(), 21)?, 0)
+}
+
+/// 1 → 多の表を引く。
+fn one_to_many(rows: &[[u32; 4]], c: char) -> Option<Upper> {
+    let code = u32::from(c);
+    let at = lower_bound(rows, |r| r[0] < code);
+    let &[key, a, b, d] = rows.get(at)?;
+    if key != code {
+        return None;
+    }
+    let chars = [char::from_u32(a)?, char::from_u32(b)?, char::from_u32(d)?];
+    Some(Upper { chars, len: if d == 0 { 2 } else { MAX_UPPER } })
 }

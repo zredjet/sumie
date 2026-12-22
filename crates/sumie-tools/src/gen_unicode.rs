@@ -226,6 +226,18 @@ struct Ucd {
     upper: BTreeMap<u32, Vec<u32>>,
     /// トルコ語・アゼルバイジャン語で違うもの
     upper_turkic: BTreeMap<u32, Vec<u32>>,
+    /// 小文字（条件のないもの。自分と同じものは載せない）
+    lower: BTreeMap<u32, Vec<u32>>,
+    /// 語頭の大文字（条件のないもの。自分と同じものは載せない）
+    title: BTreeMap<u32, Vec<u32>>,
+}
+
+/// 1 字の写しの表 3 つ（自分と同じものは載せない）。
+#[derive(Default)]
+struct Cases {
+    upper: BTreeMap<u32, Vec<u32>>,
+    lower: BTreeMap<u32, Vec<u32>>,
+    title: BTreeMap<u32, Vec<u32>>,
 }
 
 /// 値の並び `at` の範囲に `v` を置く。`seen` で、同じ符号位置に 2 度書いていないことを確かめる。
@@ -241,7 +253,7 @@ fn fill<T: Clone>(line: Line, at: &mut [T], seen: &mut [bool], (lo, hi): (usize,
 
 impl Ucd {
     fn parse(src: &Sources) -> Result<Ucd, String> {
-        let (category, ccc, bidi, decomposition, mut upper) = unicode_data(src)?;
+        let (category, ccc, bidi, decomposition, mut cases) = unicode_data(src)?;
         let (scripts, script, script_sets, script_set) = script_data(src)?;
         let one_default = |name: &'static str, want: &[&str]| {
             let all: Vec<_> = src.missing(name)?.into_iter().filter(|m| m.2.len() == want.len()).collect();
@@ -259,7 +271,9 @@ impl Ucd {
         }
         let (mut conjunct, mut seen_c) = (vec![0u8; CODES], vec![false; CODES]);
         let (mut ignorable, mut seen_i) = (vec![false; CODES], vec![false; CODES]);
-        let (mut uppercased, mut seen_u) = (vec![false; CODES], vec![false; CODES]);
+        // 大文字・小文字・語頭の大文字で変わる字（写しの照らし）
+        const CHANGES: [&str; 3] = ["Changes_When_Uppercased", "Changes_When_Lowercased", "Changes_When_Titlecased"];
+        let mut changed = [(); 3].map(|()| (vec![false; CODES], vec![false; CODES]));
         for (line, f) in src.rows("DerivedCoreProperties.txt") {
             match f[..] {
                 [range, "InCB", name] => {
@@ -268,10 +282,12 @@ impl Ucd {
                 [range, "Default_Ignorable_Code_Point"] => {
                     fill(line, &mut ignorable, &mut seen_i, line.range(range)?, true)?;
                 }
-                [range, "Changes_When_Uppercased"] => {
-                    fill(line, &mut uppercased, &mut seen_u, line.range(range)?, true)?;
+                [range, name] => {
+                    if let Some(i) = CHANGES.iter().position(|x| *x == name) {
+                        let (values, seen) = &mut changed[i];
+                        fill(line, values, seen, line.range(range)?, true)?;
+                    }
                 }
-                [_, _] => {}
                 _ => return line.bad("欄の数"),
             }
         }
@@ -292,7 +308,8 @@ impl Ucd {
         }
         let rtl = bidi_data(src, &bidi)?;
         let excluded = exclusions(src, &decomposition, &ccc)?;
-        let upper_turkic = special_casing(src, &mut upper)?;
+        let upper_turkic = special_casing(src, &mut cases)?;
+        let Cases { upper, lower, title } = cases;
         let ucd = Ucd {
             category,
             ccc,
@@ -309,14 +326,18 @@ impl Ucd {
             rtl,
             upper,
             upper_turkic,
+            lower,
+            title,
         };
         ucd.check_shape()?;
-        // 大文字の写しの照らし：Changes_When_Uppercased は「正準に分解した字のどれかが、大文字で変わる」（UAX #44）
-        for (c, &want) in uppercased.iter().enumerate() {
-            if ucd.full(c as u32).iter().any(|d| ucd.upper.contains_key(d)) != want {
-                return Err(format!(
-                    "U+{c:04X} の大文字が、DerivedCoreProperties.txt の Changes_When_Uppercased と合わない"
-                ));
+        // 写しの照らし：Changes_When_Uppercased などは「正準に分解した字を写すと変わる」（UAX #44）。語頭の大文字は、分解の頭の字が
+        // 変わるかだけでは決まらない（後ろの字は小文字のまま）ので、分解しない字だけを照らす
+        for (i, map) in [&ucd.upper, &ucd.lower, &ucd.title].into_iter().enumerate() {
+            for (c, &want) in changed[i].0.iter().enumerate() {
+                let full = ucd.full(c as u32);
+                if (i < 2 || full.len() == 1) && full.iter().any(|d| map.contains_key(d)) != want {
+                    return Err(format!("U+{c:04X} の写しが、DerivedCoreProperties.txt の {} と合わない", CHANGES[i]));
+                }
             }
         }
         Ok(ucd)
@@ -339,6 +360,16 @@ impl Ucd {
             if !(1..=3).contains(&u.len()) || u.contains(&0) {
                 return Err(format!("U+{c:04X} の大文字が 1〜3 字でない"));
             }
+        }
+        for (&c, u) in self.title.iter() {
+            if !(1..=3).contains(&u.len()) || u.contains(&0) {
+                return Err(format!("U+{c:04X} の語頭の大文字が 1〜3 字でない"));
+            }
+        }
+        // 1 → 多の小文字は `case.rs` が字で書いている
+        let many: Vec<_> = self.lower.iter().filter(|(_, u)| u.len() != 1).collect();
+        if many != [(&0x130, &vec![0x69, 0x307])] {
+            return Err(format!("1 → 多の小文字が U+0130 だけでない：{many:x?}"));
         }
         if self.upper_turkic.values().any(|u| u.len() != 1) {
             return Err("トルコ語の大文字が 1 字でない".into());
@@ -393,6 +424,9 @@ impl Ucd {
         let upper = self.upper.get(&c).cloned().unwrap_or_else(|| vec![c]);
         chars(&upper);
         chars(self.upper_turkic.get(&c).unwrap_or(&upper));
+        let own = vec![c];
+        chars(self.lower.get(&c).unwrap_or(&own));
+        chars(self.title.get(&c).unwrap_or(&own));
         out
     }
 
@@ -412,13 +446,13 @@ impl Ucd {
     }
 }
 
-type UnicodeData = (Vec<u8>, Vec<u8>, Vec<Option<String>>, BTreeMap<u32, Vec<u32>>, BTreeMap<u32, Vec<u32>>);
+type UnicodeData = (Vec<u8>, Vec<u8>, Vec<Option<String>>, BTreeMap<u32, Vec<u32>>, Cases);
 
-/// UnicodeData.txt：種類・結合のクラス・双方向の種類（照らすだけ）・正準の分解・1 → 1 の大文字。
+/// UnicodeData.txt：種類・結合のクラス・双方向の種類（照らすだけ）・正準の分解・1 → 1 の大文字と小文字と語頭の大文字。
 fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
     let name = "UnicodeData.txt";
     let (mut category, mut ccc, mut bidi) = (vec![0u8; CODES], vec![0u8; CODES], vec![None; CODES]);
-    let (mut decomposition, mut upper) = (BTreeMap::new(), BTreeMap::new());
+    let (mut decomposition, mut cases) = (BTreeMap::new(), Cases::default());
     let mut seen = vec![false; CODES];
     // `<…, First>` の行の、続きを待っている始まり
     let mut first: Option<(usize, String)> = None;
@@ -447,7 +481,7 @@ fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
         fill(line, &mut category, &mut seen, (from, code as usize), gc)?;
         ccc[from..=code as usize].fill(class);
         bidi[from..=code as usize].fill(Some(f[4].to_string()));
-        let mapped = !f[5].is_empty() || !f[12].is_empty();
+        let mapped = !f[5].is_empty() || f[12..].iter().any(|x| !x.is_empty());
         if mapped && from != code as usize {
             return line.bad("範囲の行に写しがある");
         }
@@ -455,17 +489,21 @@ fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
         if !f[5].is_empty() && !f[5].starts_with('<') {
             decomposition.insert(code, line.codes(f[5])?);
         }
-        if !f[12].is_empty() {
-            let u = line.code(f[12])?;
-            if u != code {
-                upper.insert(code, vec![u]);
+        // 語頭の大文字の欄は、空なら大文字と同じ（UAX #44）
+        let title = if f[14].is_empty() { f[12] } else { f[14] };
+        for (map, to) in [(&mut cases.upper, f[12]), (&mut cases.lower, f[13]), (&mut cases.title, title)] {
+            if !to.is_empty() {
+                let u = line.code(to)?;
+                if u != code {
+                    map.insert(code, vec![u]);
+                }
             }
         }
     }
     if first.is_some() {
         return Err(format!("{name}：First の行のまま終わった"));
     }
-    Ok((category, ccc, bidi, decomposition, upper))
+    Ok((category, ccc, bidi, decomposition, cases))
 }
 
 type ScriptData = (Vec<String>, Vec<u8>, Vec<Vec<u8>>, Vec<u8>);
@@ -588,8 +626,8 @@ fn exclusions(src: &Sources, decomposition: &BTreeMap<u32, Vec<u32>>, ccc: &[u8]
     Ok(full)
 }
 
-/// SpecialCasing.txt：条件のない行で `upper` を直し、トルコ語・アゼルバイジャン語で違うものを返す。
-fn special_casing(src: &Sources, upper: &mut BTreeMap<u32, Vec<u32>>) -> Result<BTreeMap<u32, Vec<u32>>, String> {
+/// SpecialCasing.txt：条件のない行で写しを直し、トルコ語・アゼルバイジャン語で違う大文字を返す。
+fn special_casing(src: &Sources, cases: &mut Cases) -> Result<BTreeMap<u32, Vec<u32>>, String> {
     let mut conditional = Vec::new();
     for (line, f) in src.rows("SpecialCasing.txt") {
         // <符号位置>; <小文字>; <見出し>; <大文字>;（<条件>;）
@@ -601,31 +639,54 @@ fn special_casing(src: &Sources, upper: &mut BTreeMap<u32, Vec<u32>>) -> Result<
         if !tail.is_empty() {
             return line.bad("行の終わりに知らない欄");
         }
-        let (code, to) = (line.code(f[0])?, line.codes(f[3])?);
+        let (code, to) = (line.code(f[0])?, [line.codes(f[3])?, line.codes(f[1])?, line.codes(f[2])?]);
         if condition.is_empty() {
-            if to == [code] {
-                upper.remove(&code);
-            } else {
-                upper.insert(code, to);
+            for (map, to) in [&mut cases.upper, &mut cases.lower, &mut cases.title].into_iter().zip(to) {
+                if to == [code] {
+                    map.remove(&code);
+                } else {
+                    map.insert(code, to);
+                }
             }
         } else {
             conditional.push((line, code, to, condition));
         }
     }
     let mut langs: BTreeMap<&str, BTreeMap<u32, Vec<u32>>> = BTreeMap::new();
-    for (line, code, to, condition) in conditional {
-        let root = upper.get(&code).cloned().unwrap_or_else(|| vec![code]);
-        if to == root {
+    // 条件つきの小文字と語頭の大文字（`case.rs` が字で書いているもの。リトアニア語は持たない）
+    let mut written = Vec::new();
+    for (line, code, [upper, lower, title], condition) in conditional {
+        let of = |map: &BTreeMap<u32, Vec<u32>>| map.get(&code).cloned().unwrap_or_else(|| vec![code]);
+        if !condition.starts_with("lt") {
+            if lower != of(&cases.lower) {
+                written.push((condition, code, lower));
+            }
+            if title != of(&cases.title) {
+                written.push((condition, code, title));
+            }
+        }
+        if upper == of(&cases.upper) {
             continue; // 小文字か見出しだけの行
         }
         match condition {
             "tr" | "az" => {
-                langs.entry(condition).or_default().insert(code, to);
+                langs.entry(condition).or_default().insert(code, upper);
             }
             // リトアニア語：点のある字の後ろの、上の点（U+0307）を大文字で消す。持たない
-            "lt After_Soft_Dotted" if code == 0x307 && to.is_empty() => {}
+            "lt After_Soft_Dotted" if code == 0x307 && upper.is_empty() => {}
             _ => return line.bad(format!("知らない条件の大文字「{condition}」")),
         }
+    }
+    let mut want = vec![("Final_Sigma", 0x3a3, vec![0x3c2])];
+    for [lang, after, before] in [["tr", "tr After_I", "tr Not_Before_Dot"], ["az", "az After_I", "az Not_Before_Dot"]]
+    {
+        want.extend([(lang, 0x130, vec![0x69]), (after, 0x307, vec![]), (before, 0x49, vec![0x131])]);
+        want.push((lang, 0x69, vec![0x130]));
+    }
+    want.sort();
+    written.sort();
+    if written != want {
+        return Err(format!("SpecialCasing.txt：条件つきの小文字か語頭の大文字が知っているものと違う：{written:x?}"));
     }
     let (tr, az) = (langs.remove("tr").unwrap_or_default(), langs.remove("az").unwrap_or_default());
     if tr.is_empty() || tr != az {
@@ -726,12 +787,19 @@ fn render_tables(ucd: &Ucd) -> Result<String, String> {
     let single = |m: &BTreeMap<u32, Vec<u32>>| -> Vec<u64> {
         m.iter().filter(|(_, u)| u.len() == 1).map(|(&c, u)| pack(&[c, u[0]])).collect()
     };
-    let many: Vec<[u32; 4]> = ucd
-        .upper
-        .iter()
-        .filter(|(_, u)| u.len() > 1)
-        .map(|(&c, u)| [c, u[0], u[1], u.get(2).copied().unwrap_or(0)])
-        .collect();
+    let several = |m: &BTreeMap<u32, Vec<u32>>| -> Vec<[u32; 4]> {
+        let longer = m.iter().filter(|(_, u)| u.len() > 1);
+        longer.map(|(&c, u)| [c, u[0], u[1], u.get(2).copied().unwrap_or(0)]).collect()
+    };
+    let many = several(&ucd.upper);
+    // 語頭の大文字は、大文字と違うものだけ（変わらない字は自分を書く）
+    let mut title = BTreeMap::new();
+    for &c in ucd.upper.keys().chain(ucd.title.keys()) {
+        let t = ucd.title.get(&c).cloned().unwrap_or_else(|| vec![c]);
+        if ucd.upper.get(&c) != Some(&t) {
+            title.insert(c, t);
+        }
+    }
     let mut s = format!(
         "//! Unicode {VERSION} の表。`cargo run -p sumie-tools -- gen-unicode` が作る。**手で変えない**（作り方は\n\
          //! `crates/sumie-tools/src/gen_unicode.rs`、元のデータの出どころとライセンス（Unicode License v3）は `README.md`・\n\
@@ -803,6 +871,19 @@ fn render_tables(ucd: &Ucd) -> Result<String, String> {
         "UPPER_TURKIC",
         "u64",
         hex(&single(&ucd.upper_turkic)),
+    );
+    table("1 → 1 の小文字（`UPPER` と同じ形）。", "LOWER", "u64", hex(&single(&ucd.lower)));
+    table(
+        "大文字と違う、1 → 1 の語頭の大文字（`UPPER` と同じ形。変わらない字は自分）。",
+        "TITLE",
+        "u64",
+        hex(&single(&title)),
+    );
+    table(
+        "大文字と違う、1 → 多の語頭の大文字（`UPPER_MANY` と同じ形）。",
+        "TITLE_MANY",
+        "[u32; 4]",
+        several(&title).iter().map(|r| format!("[{}]", hex(r).join(", "))).collect(),
     );
     Ok(s)
 }

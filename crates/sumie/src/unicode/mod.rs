@@ -6,7 +6,7 @@
 //! - 字 1 つの属性：[`props`]（種類・結合のクラス・文字の種類・見えない字・右から左の字）
 //! - 字のまとまりの区切り：[`cluster::clusters`]（UAX #29 の拡張書記素クラスタ）
 //! - 正準の分解と合成・結合の記号の並べ替え：[`norm`]（UAX #15。互換の分解はしない）
-//! - 大文字への写し：[`case::upper`]（1 → 多と、トルコ語・アゼルバイジャン語の i）
+//! - 大文字への写し：[`case::upper`]（1 → 多と、トルコ語・アゼルバイジャン語の i）・小文字 [`case::lower`]・語頭の大文字 [`case::title`]
 //!
 //! 長さに比例する仕事をする口（区切り・並べ替え・文字列の分解と合成）は自分で手間を払う。字 1 つを引く口は払わないので、呼び手が
 //! `cost` の「U」の係数で払う。
@@ -330,7 +330,7 @@ impl Props {
 
 /// 字 1 つの属性の全部を、決まった順のバイトで渡す（表と元のデータを照らす口。`gen-unicode --check` と試験が使う）：種類の名前・
 /// 結合のクラス・文字の種類の名前・Script_Extensions の名前の並び・区切り・子音のつながり・旗（見えない・右から左・絵文字）・
-/// 1 段の分解・大文字（言語なし・トルコ語）。並びの前には数、符号位置は大きい桁が先の 4 バイト。
+/// 1 段の分解・大文字（言語なし・トルコ語）・小文字・語頭の大文字（言語なし）。並びの前には数、符号位置は大きい桁が先の 4 バイト。
 pub(crate) fn describe(c: char, out: &mut dyn FnMut(&[u8])) {
     let p = props(c);
     out(CATEGORIES.get(p.category() as usize).map_or(b"??", |x| &x.1));
@@ -355,6 +355,8 @@ pub(crate) fn describe(c: char, out: &mut dyn FnMut(&[u8])) {
     }
     chars(case::upper(c, case::CaseLang::Root).as_slice());
     chars(case::upper(c, case::CaseLang::Turkic).as_slice());
+    chars(case::lower(c, case::CaseLang::Root).as_slice());
+    chars(case::title(c, case::CaseLang::Root).as_slice());
 }
 
 /// 符号位置を 21 ビットずつ詰めた行（小さい順）の並びから、下の `shift` ビットを除いた上の部分（鍵）が `key` に

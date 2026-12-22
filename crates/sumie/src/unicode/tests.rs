@@ -12,7 +12,7 @@
     clippy::cast_possible_truncation
 )]
 
-use super::case::{CaseLang, MAX_UPPER, upper};
+use super::case::{CaseLang, MAX_UPPER, lower, title, upper};
 use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
 use super::{Break, Category, Cluster, Conjunct, MAX_SCRIPTS, Script, describe, props};
@@ -387,6 +387,52 @@ fn uppercase() {
         }
     }
     assert_eq!(longest, MAX_UPPER);
+}
+
+#[test]
+fn lowercase() {
+    let root = |c: char| lower(c, CaseLang::Root).as_slice().to_vec();
+    assert_eq!(root('A'), ['a']);
+    assert_eq!(root('a'), ['a']);
+    assert_eq!(root('I'), ['i']);
+    assert_eq!(root('\u{130}'), ['i', '\u{307}']); // 点のある İ
+    assert_eq!(root('\u{3a3}'), ['\u{3c3}']); // 語の終わりの ς は、並びを見る呼び手が決める
+    assert_eq!(root('\u{1e9e}'), ['\u{df}']);
+    assert_eq!(root('\u{1c5}'), ['\u{1c6}']);
+    assert_eq!(root('\u{1f88}'), ['\u{1f80}']);
+    let turkic = |c: char| lower(c, CaseLang::Turkic).as_slice().to_vec();
+    assert_eq!(turkic('I'), ['\u{131}']);
+    assert_eq!(turkic('\u{130}'), ['i']);
+    assert_eq!(turkic('A'), ['a']);
+    for c in '\0'..=char::MAX {
+        for lang in [CaseLang::Root, CaseLang::Turkic] {
+            let l = lower(c, lang);
+            // 小文字にしたものを、もう 1 度小文字にしても変わらない（トルコ語の `I` は ı）
+            assert!(!l.as_slice().is_empty() && l.as_slice().iter().all(|&x| !lower(x, lang).changed(x)), "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn titlecase() {
+    let root = |c: char| title(c, CaseLang::Root).as_slice().to_vec();
+    assert_eq!(root('a'), ['A']);
+    assert_eq!(root('A'), ['A']);
+    assert_eq!(root('\u{df}'), ['S', 's']);
+    assert_eq!(root('\u{fb03}'), ['F', 'f', 'i']);
+    assert_eq!(root('\u{1c6}'), ['\u{1c5}']); // 大文字でなく見出しの字
+    assert_eq!(root('\u{1c4}'), ['\u{1c5}']);
+    assert_eq!(root('\u{1f80}'), ['\u{1f88}']);
+    assert_eq!(root('\u{149}'), ['\u{2bc}', 'N']);
+    assert_eq!(root('\u{10d0}'), ['\u{10d0}']); // グルジア文字は語頭でも変えない
+    assert_eq!(title('i', CaseLang::Turkic).as_slice(), ['\u{130}']);
+    assert_eq!(title('b', CaseLang::Turkic).as_slice(), ['B']);
+    for c in '\0'..=char::MAX {
+        let t = title(c, CaseLang::Root);
+        // 見出しにしても大文字にしても、大文字にすれば同じ
+        let up = |s: &[char]| s.iter().flat_map(|&x| upper(x, CaseLang::Root).as_slice().to_vec()).collect::<Vec<_>>();
+        assert_eq!(up(t.as_slice()), up(&[c]), "{c:?}");
+    }
 }
 
 #[test]

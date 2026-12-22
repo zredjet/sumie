@@ -30,8 +30,8 @@ cargo run -p sumie-tools --release -- gen-unicode --check --ucd local/unicode-18
 - 公式の試験 `GraphemeBreakTest.txt` の全件と、`NormalizationTest.txt` の全件（NFC・NFD の分）に合う。部 1 に載らない字は変わらない
 
 元のデータの読みの取り違えは、書く前に、元のデータの中の別の欄とで照らす：双方向の種類（UnicodeData.txt と DerivedBidiClass.txt）・
-合成の除外（UAX #15 の決めから求めたものと DerivedNormalizationProps.txt）・大文字（写しのある字と DerivedCoreProperties.txt の
-Changes_When_Uppercased）。区切り・分解・合成は公式の試験が見る。種類・文字の種類・見えない字は `tests.rs` の例だけなので、版を上げるときは
+合成の除外（UAX #15 の決めから求めたものと DerivedNormalizationProps.txt）・大文字・小文字・語頭の大文字（写しのある字と
+DerivedCoreProperties.txt の Changes_When_Uppercased・Changes_When_Lowercased・Changes_When_Titlecased）。区切り・分解・合成は公式の試験が見る。種類・文字の種類・見えない字は `tests.rs` の例だけなので、版を上げるときは
 行の形の変わりを見る。
 
 どちらも手で流す（元のデータがリポジトリにないので CI では流せない）。CI では `tests.rs` が、書いたファイルの BLAKE3 と、全部の字の属性の
