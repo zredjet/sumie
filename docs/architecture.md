@@ -1115,8 +1115,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 | 壊れたフォント | §7.1。表の範囲の外を読まない。壊れた書体は `FontSet` が飛ばし、壊れた表は無いもの、壊れた字形は空として警告 |
 | 巨大な数・座標 | 数は有限の `f64` だけ（FR-ST-15）。変形のあとの点が有限でない節は描かない。決まった箱の外の片側にある曲線は平坦化しない。決まった箱で切ってから固定小数にする。平坦化の点の数は見積もりで抑える（§6.1。ADR-32） |
 
-パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）
-を持つ。
+パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
+`mutate_unicode.rs`・`mutate_font_index.rs`・`mutate_outline.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
 
 ---
 
