@@ -39,7 +39,7 @@ pub(crate) fn apply_kern(
             return Ok(false);
         }
         let Some(s) = next_subtable(&mut rest, 8) else { break };
-        // coverage の旗は `kerx` と同じ並びで、上の 16 ビットにある
+        // coverage の旗は `kerx` と同じ並びで、上の 16 ビットにある。可変の書体の値は使わない（Skia にある。HarfBuzz と同じ）
         let coverage = u16_at(s, 4).unwrap_or(0);
         let flags = u32::from(coverage) << 16;
         if flags & (VERTICAL | VARIATION) == 0

@@ -42,7 +42,7 @@ pub(crate) fn apply_kerx(
         }
         let Some(s) = next_subtable(&mut rest, 12) else { break };
         let (coverage, tuples) = (u32_at(s, 4).unwrap_or(0), u32_at(s, 8).unwrap_or(0));
-        // 縦書きと、可変の書体の値（システムの書体に例がない）は使わない
+        // 縦だけの副表（例：ヒラギノ角ゴシック W8）と、可変の書体の値は、横書きの左から右では使わない（HarfBuzz と同じ）
         if coverage & (VERTICAL | VARIATION) == 0 && tuples == 0 && !subtable(s, coverage, anchors, p, steps, budget)? {
             return Ok(false);
         }
