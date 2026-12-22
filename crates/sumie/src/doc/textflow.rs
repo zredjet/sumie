@@ -38,6 +38,13 @@ pub(crate) struct NumRange {
 
 impl Plain for NumRange {}
 
+impl NumRange {
+    /// 頭の `n` 個までにする（末尾の空白を落としたあとも、並びを字の数までに保つ）。
+    fn cut(&mut self, n: u32) {
+        self.to = self.to.min(self.from.saturating_add(n));
+    }
+}
+
 /// 字 1 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,6 +488,13 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                 // 整数の小さい方
                 e.from = e.from.min(len);
                 e.to = e.to.min(len);
+                let n = e.to.saturating_sub(e.from);
+                for r in [&mut e.x, &mut e.y, &mut e.dx, &mut e.dy, &mut e.rotate] {
+                    r.cut(n);
+                }
+                if n == 0 {
+                    (e.text_length, e.glyphs) = (0.0, 0);
+                }
             }
         }
         let mut seen = NONE;

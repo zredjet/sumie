@@ -354,6 +354,19 @@ fn text_length() {
     }
 }
 
+/// 末尾の空白を落としたあとも、並びは要素の字の数まで（乱数の文書が見つけた）。
+#[test]
+fn trailing_space_cuts_the_lists() {
+    let f = one(
+        "<text x='1 2 3' rotate='1 2'>a<tspan x='5 6' dy='1' textLength='9' lengthAdjust='spacingAndGlyphs'> </tspan></text>",
+    );
+    assert_eq!((f.text.as_str(), f.elems.len()), ("a", 2));
+    let (t, e) = (f.elems[0], f.elems[1]);
+    assert_eq!((t.from, t.to, f.list(t.x), f.list(t.rotate)), (0, 1, &[1.0][..], &[1.0][..]));
+    assert_eq!((e.from, e.to, e.x.from == e.x.to, e.dy.from == e.dy.to), (1, 1, true, true));
+    assert_eq!((e.text_length, e.glyphs), (0.0, 0));
+}
+
 /// `text-transform`（語の境と、節をまたぐ動きは Chrome 159 の字の幅と照らした）。
 #[test]
 fn text_transform() {

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100" xml:lang="ja">
+<style>.t{font:italic 700 12px/1.5 Menlo,serif;letter-spacing:10%;text-transform:capitalize}tspan{white-space:pre-wrap}</style>
+<linearGradient id="l"/><mask id="m"/><path id="q" d="M0 0h9"/>
+<g font-size="150%" text-anchor="middle"><text id="t" class="t" x="10 20%,3em" y="40" dx="1 2" rotate="10 20 30" textLength="50">  ab
+	c<tspan x="5" dy="1em" fill="url(#l)" opacity=".5" xml:space="preserve"> d <!-- x -->e</tspan><a mask="url(#m)" xlink:href="#q">f<tspan style="display:contents">gß</tspan></a> &#160;<![CDATA[ h ]]><tref xlink:href="#t"/><g>x</g></text></g>
+<text lang="tr" style="text-transform:uppercase;font-size-adjust:from-font;font-variant:small-caps;text-wrap:balance;white-space:preserve">i <tspan font-weight="bolder" baseline-shift="super">j</tspan><textPath href="#q">k</textPath></text>
+<use xlink:href="#t" x="5" font-size="9"/><text writing-mode="tb" direction="rtl" text-decoration="underline">z</text>
+</svg>

@@ -219,6 +219,45 @@ fn computed_walk_deep_nesting_on_a_small_stack() {
     assert_eq!(count, n + 3);
 }
 
+/// 文字のたどり（`doc::textflow`）は、2 万段の入れ子の tspan・`a` と、長い 1 つの文と、深い群の中の text を 128 KiB のスタックで
+/// 回る（M5 の単位 S）。
+#[test]
+fn text_flow_on_a_small_stack() {
+    let n = 20_000;
+    let body = |open: &str, close: &str, inner: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">{}{inner}{}</svg>",
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    let tspans = body("<tspan dx=\"1\">a <a>", "</a></tspan>", "b").replacen("<tspan", "<text><tspan", 1);
+    let end = tspans.len() - "</svg>".len();
+    let tspans = format!("{}</text></svg>", &tspans[..end]);
+    let long = format!("<text style=\"text-transform:capitalize\">{}</text>", "ab c ".repeat(n));
+    let cases = [
+        (tspans, n + 1),
+        (body("", "", &long), 5 * n - 1),
+        (body("<g font-size=\"90%\">", "</g>", "<text>ab</text>"), 2),
+    ];
+    for (src, want) in cases {
+        let opts = sumie::ParseOptions {
+            limits: Limits { depth: 200_000, nodes: 400_000, ..Limits::DEFAULT },
+            ..sumie::ParseOptions::DEFAULT
+        };
+        let count = on_small_stack(move || {
+            let d = sumie::parse(src.as_bytes(), &opts, &sumie::Never).unwrap();
+            let mut count = 0usize;
+            sumie::fuzzing::text_flows(&d, &mut |p| {
+                count += usize::from(matches!(p, sumie::fuzzing::FlowPart::Char { .. }));
+            })
+            .unwrap();
+            count
+        });
+        assert!(count >= want, "{count} {want}");
+    }
+}
+
 /// 読む段から全体を描くまでを 128 KiB のスタックで通し、各段の結果と描いた画素に色が付いたか（不透明の画素の数）を返す。
 fn render_small(src: String, limits: Limits) -> Result<usize, sumie::Error> {
     let opts = sumie::ParseOptions { limits, ..sumie::ParseOptions::DEFAULT };

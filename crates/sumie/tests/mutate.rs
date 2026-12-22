@@ -20,6 +20,7 @@ use sumie::fuzzing::{
     math_ops, mem_ops, mem_ops_with, path_ops, render_ops, stroke_ops, values_parse, xml_parse,
 };
 use sumie_testkit::alloc::{assert_heap_within, measure};
+use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::mutate::{cases, value_cases};
 
 /// mem_ops の種：上限の 2 バイトと、(操作, 引数) の並び。
@@ -250,6 +251,150 @@ fn document_survives_seeded_mutations() {
         if out.error.is_some() { err += 1 } else { ok += 1 }
     }
     assert!(ok > 30 && err > 100, "読めた {ok}・読めない {err}");
+}
+
+/// 文字の値とたどりの目印の字句（文書の目印に足す。M5 の単位 S）。
+const TEXT_DICT: &[&[u8]] = &[
+    b"<text>",
+    b"</text>",
+    b"<tspan>",
+    b"<tspan x=\"1 2\" dy=\"1em\">",
+    b"</tspan>",
+    b"<a>",
+    b"</a>",
+    b"<textPath>",
+    b"</textPath>",
+    b"<tref/>",
+    b"<!-- -->",
+    b" x=\"1,2%,3em\"",
+    b" dx=\"1 bad 2\"",
+    b" rotate=\"10 20 30\"",
+    b" textLength=\"9\"",
+    b" xml:space=\"preserve\"",
+    b" xml:lang=\"tr\"",
+    b" style=\"display:contents\"",
+    b"white-space:pre-wrap;",
+    b"text-transform:capitalize;",
+    b"text-transform:uppercase;",
+    b"font-size-adjust:from-font;",
+    b"font:inherit;",
+    b"all:revert;",
+    b"letter-spacing:10%;",
+    b"font-size:0;",
+    b"direction:rtl;",
+    "ßŉ\u{3a3}\u{130}".as_bytes(),
+    b"  \n\t ",
+    "\u{a0}\u{3000}\u{200b}".as_bytes(),
+];
+
+/// 文字のある文書の変異：たどり（`doc::textflow`）が落ちず、ヒープの山 ≤ 数えた山で、すべて返す（M5 の単位 S）。
+#[test]
+fn text_documents_survive_seeded_mutations() {
+    let seeds = named_fuzz_seeds("document");
+    let doc = &seeds.iter().find(|(n, _)| n == "text-flow.svg").unwrap().1;
+    // 種そのものは読めて、字がある
+    let d = sumie::parse(doc, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
+    let mut chars = 0usize;
+    sumie::fuzzing::text_flows(&d, &mut |p| {
+        chars += usize::from(matches!(p, sumie::fuzzing::FlowPart::Char { .. }));
+    })
+    .unwrap();
+    assert!(chars > 25, "{chars}");
+    let dict: Vec<&[u8]> = TEXT_DICT.iter().chain(DOC_DICT).copied().collect();
+    let (mut ok, mut err) = (0usize, 0usize);
+    // 変異（多くは XML として読めない）と、必ず整った乱数の文書
+    let mut all = cases(0x5eed_0053, 500, &[doc], &dict, 4096);
+    let mut rng = ChaCha::from_u64(0x5eed_0054);
+    all.extend((0..500).map(|_| random_text(&mut rng)));
+    for (n, case) in all.iter().enumerate() {
+        let (out, heap) = measure(|| document_parse(case));
+        assert_eq!(out.check, Check::Ok, "{n} 件目 {:?}", String::from_utf8_lossy(case));
+        assert_heap_within(&heap, out.peak, 0, &format!("{n} 件目"));
+        assert_eq!(heap.current, 0, "{n} 件目：返していない確保");
+        if out.error.is_some() { err += 1 } else { ok += 1 }
+    }
+    assert!(ok > 450 && err > 100, "読めた {ok}・読めない {err}");
+}
+
+/// 整った乱数の文字の文書：入れ子の要素・壊れた値の混じった属性と宣言・空白・節の境。
+fn random_text(r: &mut ChaCha) -> Vec<u8> {
+    const NAMES: &[&str] = &["tspan", "tspan", "tspan", "a", "textPath", "tref", "g", "text", "switch"];
+    const ATTRS: &[&str] = &[
+        "x=\"1 2% 3em\"",
+        "y=\"5,bad\"",
+        "dx=\"1 1 1 1 1 1 1 1 1\"",
+        "rotate=\"10,20 30\"",
+        "textLength=\"20%\"",
+        "xml:space=\"preserve\"",
+        "xml:lang=\"az\"",
+        "display=\"none\"",
+        "systemLanguage=\"zz\"",
+        "font-weight=\"lighter\"",
+        "direction=\"rtl\"",
+        "class=\"k\"",
+        "font-size=\"0\"",
+    ];
+    const STYLES: &[&str] = &[
+        "white-space:pre-wrap",
+        "white-space:inherit",
+        "text-wrap:balance",
+        "text-transform:capitalize",
+        "text-transform:uppercase",
+        "font:italic 2em/1 x,y",
+        "all:unset",
+        "all:inherit",
+        "letter-spacing:5%",
+        "font-size-adjust:from-font",
+        "display:contents",
+        "font-variant:small-caps ruby",
+        "baseline-shift:sub",
+        "bogus:1",
+    ];
+    const WORDS: &[&str] =
+        &["ab", " ", "\n\t", "ßŉ", "i\u{307}", "\u{3a3}", "&#160;", "<!-- -->", "<![CDATA[ x ]]>", "、\u{e0100}"];
+    let mut s = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"90\"><style>.k{white-space:pre;font-size:150%}</style>",
+    );
+    for _ in 0..=r.below(3) {
+        let mut open = vec!["text"];
+        s.push_str("<text>");
+        for _ in 0..r.below(40) {
+            match r.below(4) {
+                0 => {
+                    let name = *r.pick(NAMES).unwrap();
+                    s.push_str(&format!("<{name} {} style=\"{}\">", r.pick(ATTRS).unwrap(), r.pick(STYLES).unwrap()));
+                    open.push(name);
+                }
+                1 if open.len() > 1 => s.push_str(&format!("</{}>", open.pop().unwrap())),
+                _ => s.push_str(r.pick(WORDS).unwrap()),
+            }
+        }
+        while let Some(name) = open.pop() {
+            s.push_str(&format!("</{name}>"));
+        }
+    }
+    s.push_str("</svg>");
+    s.into_bytes()
+}
+
+/// 文字のたどりを途中で中止しても、勘定が崩れず、確保をすべて返す（M5 の単位 S）。
+#[test]
+fn text_flow_survives_cancellation() {
+    let text =
+        "<text x=\"1 2 3\" style=\"text-transform:capitalize\">ab <tspan rotate=\"1 2\"> c</tspan></text>".repeat(1000);
+    let big = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">{text}</svg>");
+    let calls = AfterCalls { left: AtomicU32::new(u32::MAX) };
+    assert_eq!(document_parse_cancel(big.as_bytes(), &calls).check, Check::Ok);
+    let all = u32::MAX - calls.left.load(Ordering::Relaxed);
+    // たどりは終わりの側で回る（読む段と見積もりのあと）。読む段の中止は誤りになり、たどりの中止は誤りにならずに終わる
+    let mut cancelled = 0usize;
+    for left in (all / 2..all).step_by((all as usize / 40).max(1)) {
+        let c = AfterCalls { left: AtomicU32::new(left) };
+        let (out, heap) = measure(|| document_parse_cancel(big.as_bytes(), &c));
+        assert_eq!((out.check, heap.current), (Check::Ok, 0), "{left} 回で中止");
+        cancelled += usize::from(out.error.is_none() && c.left.load(Ordering::Relaxed) == 0);
+    }
+    assert!(cancelled > 2, "たどりの中止の道を通らなかった（{all} 回）");
 }
 
 /// 画像のデコーダが大きさを読む所で上限を返す文書（木の見積もりが `Limit(ImageDecoder)` で断る。ADR-172 (2)）も、読む段の
