@@ -30,6 +30,7 @@ mod latency;
 mod lint_probe;
 mod oracle;
 mod oracle_lock;
+mod ot_diff;
 mod probe;
 mod probe_m2;
 mod probe_m3;
@@ -52,6 +53,8 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   dom <in.svg>… [--props 名,名] [--chars]                                Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
   shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>]
                                                                          harfrust と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
+  ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N]
+                                                                         乱数の GDEF・GSUB・GPOS・kern の書体で、harfrust と照らす
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
@@ -90,6 +93,7 @@ fn main() {
         "oracle" => oracle_cmd(rest),
         "dom" => chrome_dom::run(rest),
         "shape-diff" => shape_diff::run(rest),
+        "ot-diff" => ot_diff::run(rest),
         "compare" => compare::run(rest),
         "compare-sumie" => compare_sumie::run(rest),
         "css-sweep" => css_sweep::run(rest),

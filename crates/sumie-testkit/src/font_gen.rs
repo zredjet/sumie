@@ -1111,6 +1111,8 @@ pub mod outline_seeds;
 
 // O：GDEF・GSUB・GPOS・kern（OpenType の形）
 
+pub mod ot;
+
 // K：morx・kerx・ankr・kern（Apple の形）・trak
 
 pub mod aat;

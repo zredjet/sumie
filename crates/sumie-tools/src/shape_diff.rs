@@ -264,7 +264,7 @@ fn hide_tables(file: &Arc<Vec<u8>>, index: u32, method: ShapeMethod) -> Arc<Vec<
 }
 
 /// 違いの種類（初めに違ったものだけ。字形が違えば、あとは比べても意味がない）。
-fn difference(a: &[Shaped], b: &[Shaped]) -> Option<&'static str> {
+pub fn difference(a: &[Shaped], b: &[Shaped]) -> Option<&'static str> {
     let ne = |f: fn(&Shaped) -> [i64; 2]| a.iter().map(f).ne(b.iter().map(f));
     if ne(|g| [i64::from(g.glyph), 0]) {
         Some("字形")
@@ -381,7 +381,7 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool) -> Vec<
         .collect()
 }
 
-fn describe(s: &[Shaped]) -> String {
+pub fn describe(s: &[Shaped]) -> String {
     let mut o = String::new();
     for g in s {
         let _ = write!(o, "{}={}+{}", g.glyph, g.cluster, g.advance[0]);
