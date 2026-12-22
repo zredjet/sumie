@@ -8,7 +8,8 @@
 //! 持つ。置き換えで字形の数が変われば、残りの場所をその分だけずらす：増えた字形は当てた場所のすぐ後ろの場所になり、減った分は後ろの
 //! 場所から消える。
 //!
-//! 歩数：lookup の中身 1 つを字形 1 つに当ててみる・規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。
+//! 歩数：規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。lookup の中身 1 つを開いて字形 1 つがカバレッジに
+//! あるかを見るのは軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）。
 
 use super::gdef::Gdef;
 use super::plan::{FeatureRange, Plan, Planned, Side};
@@ -19,7 +20,7 @@ use crate::font::GlyphId;
 use crate::font::bytes::{Records, offset16_at, tail, u16_at};
 use crate::mem::{MVec, Plain};
 use crate::text::buffer::{Glyph, HIDDEN, IGNORABLE, Lig, ZWJ, ZWNJ};
-use crate::text::steps::Steps;
+use crate::text::steps::{LIGHT_PER_STEP, Steps};
 
 /// 文脈の lookup の入れ子の深さの頭打ち（版に入る定数。超えた lookup は当てない）。
 pub(crate) const MAX_DEPTH: usize = 64;
@@ -217,6 +218,21 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         if self.steps.take(self.budget, n)? { Ok(()) } else { Err(Stop::Spent) }
     }
 
+    /// lookup の中身 `n` 個のカバレッジを見る歩を引く（少なくとも 1 歩）。
+    fn take_light(&mut self, n: usize) -> Result<(), Stop> {
+        if self.steps.take_light(self.budget, (n as u64).max(1))? { Ok(()) } else { Err(Stop::Spent) }
+    }
+
+    /// lookup の中身を順に見るループの頭：`i` 番目から先の、1 歩分の中身の歩を引く。
+    pub(super) fn take_subtable(&mut self, i: usize, lookup: &Lookup<'_>) -> Result<(), Stop> {
+        let batch = LIGHT_PER_STEP as usize;
+        if i.checked_rem(batch) == Some(0) {
+            self.take_light(batch.min(lookup.len().saturating_sub(i)))
+        } else {
+            Ok(())
+        }
+    }
+
     /// 今の lookup の、字形 `g` での値（0 なら当てない）。
     pub(super) fn own_value(&mut self, g: &Glyph) -> Result<u32, Stop> {
         let (value, seen) = self.plan.lookup_value(&self.now, self.ranges, g.source);
@@ -348,12 +364,12 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
     }
 
     /// `glyphs` のうち、`lookup` が当たりうる（飛ばさず、値が 0 でなく、どれかの中身の 1 つ目のカバレッジにある）初めの字形の番号。
-    /// 字形 1 つに、中身の数だけ歩を引く。
+    /// 字形 1 つに、中身の数だけ軽い仕事を数える。
     pub(super) fn candidate(&mut self, glyphs: &[Glyph], lookup: &Lookup<'_>) -> Result<Option<usize>, Stop> {
         let (_, chained) = self.contexts();
         let context = self.is_context(lookup.kind);
         for (k, g) in glyphs.iter().enumerate() {
-            self.take_steps((lookup.len() as u64).max(1))?;
+            self.take_light(lookup.len())?;
             if self.gdef.skips(lookup.props, g) {
                 continue;
             }
@@ -436,7 +452,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let context = self.is_context(lookup.kind);
         let props = lookup.props;
         for i in 0..lookup.len() {
-            self.take_steps(1)?;
+            self.take_subtable(i, lookup)?;
             let Some(d) = lookup.sub(i) else { continue };
             if context {
                 let spots = self.spots.len();

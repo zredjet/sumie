@@ -83,7 +83,7 @@ impl Run<'_, '_> {
             }
             let mut with = None;
             for i in 0..lookup.len() {
-                cx.take_steps(1)?;
+                cx.take_subtable(i, lookup)?;
                 let Some(d) = lookup.sub(i) else { continue };
                 with = reverse(cx, &view, d, lookup, g.id)?;
                 if with.is_some() {

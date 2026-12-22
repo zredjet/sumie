@@ -58,3 +58,19 @@ fn fixed_quota_is_exact() {
     assert!(s.take_remembered(7) && s.left() == 3);
     assert!(!s.take_remembered(4) && s.exhausted());
 }
+
+/// 軽い仕事は 16 個で 1 歩（端数は切り上げ）。手間は 1 個ずつ払う。
+#[test]
+fn light_work_shares_a_step() {
+    let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut s = Steps::fixed(5);
+    for (n, left) in [(1, 4), (16, 3), (17, 1), (0, 1)] {
+        assert!(s.take_light(&b, n).unwrap());
+        assert_eq!(s.left(), left);
+    }
+    assert_eq!(b.work(), cost::SHAPE_LIGHT * 34);
+    assert!(!s.take_light(&b, 17).unwrap() && s.exhausted());
+    assert_eq!(b.work(), cost::SHAPE_LIGHT * 34);
+    let mut s = Steps::fixed(u64::MAX);
+    assert!(s.take_light(&b, 1 << 16).unwrap() && b.max_spend() < crate::budget::CANCEL_INTERVAL);
+}

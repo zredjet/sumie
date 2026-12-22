@@ -392,6 +392,9 @@ pub(crate) const VAR_AXIS: u64 = 8;
 pub(crate) const VAR_DELTA: u64 = 4;
 #[allow(dead_code, reason = "text::steps（O・K）が払う")]
 pub(crate) const SHAPE_STEP: u64 = 8;
+/// 組版の軽い仕事 1 個（lookup の中身 1 つを開いて、字形がカバレッジにあるかを見る）。
+#[allow(dead_code, reason = "text::steps（O・K）が払う")]
+pub(crate) const SHAPE_LIGHT: u64 = 4;
 
 // M5 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）
 
@@ -474,6 +477,15 @@ pub(crate) const CFF_STEP: u64 = 8;
 pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
+/// OpenType の表で区切り 1 つを組む手間（計画を作る分と、書体から字形と送りを引く分を含む）の上：`plan` は計画を作った歩数（集めた
+/// lookup の並べ替えを含むので、1 歩が重い）、`steps` は引いた歩数（軽い仕事は 16 個で 1 歩）、`glyphs` は置き換えたあとの字形の数。見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで
+/// 確かめる。
+#[allow(dead_code, reason = "fuzzing::shape_ot が照らす")]
+pub(crate) const fn ot_shape(chars: u64, plan: u64, steps: u64, glyphs: u64) -> u64 {
+    let per_glyph = chars.saturating_add(glyphs).saturating_mul(64);
+    plan.saturating_mul(64).saturating_add(steps.saturating_mul(80)).saturating_add(per_glyph).saturating_add(1 << 14)
+}
+
 /// 求める feature 1 つを、名前の表と書体の `feat` で引いて Apple の設定に写す手間。
 pub(crate) const AAT_FEATURE: u64 = 64;
 /// AAT の組版の、歩数で数えない仕事の、字形 1 つあたりの手間の上限（見えない字の送りを 0 にする・結びの並びと、それを位置に直す
