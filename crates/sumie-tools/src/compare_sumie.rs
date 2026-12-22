@@ -581,6 +581,11 @@ const KNOWN: &[Known] = &[
     // feConvolveMatrix を描くようになって集まりに入った（M4 の E2b）
     rule("tests/svg/m4/e2b/known.svg", CONV_KNOWN, 0.17950, 0.17125, 255, 11186),
     rule("tests/svg/m4-probe/conv-area-289-lin.svg", CONV_AREA_LIN, 0.64000, 0.64000, 255, 6400),
+    // feDisplacementMapを描くようになって集まりに入った（M4 の E2c）
+
+    // 照明を描くようになって集まりに入った（M4 の E2d）
+
+    // feTurbulenceを描くようになって集まりに入った（M4 の E2e）
 ];
 
 /// 転送の表の段の境（ADR-207 (11)）。
@@ -609,6 +614,13 @@ const MORPH_KNOWN: &str = "ADR-212 (4)：頭打ち前の半径の 2 倍が入り
 const CONV_KNOWN: &str = "ADR-213 (4)(a)(b)：あふれうる大きさの値（核の絶対値の和・量子化した核の絶対値の和 × |gain|・|bias| が 2¹¹⁸ を超える、divisor が非正規数）の feConvolveMatrix は核を作らず透明に描く（NaN・∞ を値に入れない。Chrome は f32 の成り行きの絵：入りと同じ絵・白）。`*-srgb` の升は、sRGB の filter で色の段を通らない結果の、回した・斜めの局所の面の縁の α（ADR-198 (4)(a)。feConvolveMatrix に固有でない）";
 /// 面積が 256 を超える核（ADR-198 (4)(e)・ADR-213 (4)(d)）。
 const CONV_AREA_LIN: &str = "ADR-198 (4)(e)・ADR-213 (4)(d)：面積（order の積）が 256 を超える feConvolveMatrix は透明に描く（sRGB の Chrome と同じ）。linearRGB の filter の Chrome は入力を変換しないまま戻す（崩れた絵。真似ない）";
+
+// feDisplacementMapの既知の差（M4 の E2c）
+
+// 照明の既知の差（M4 の E2d）
+
+// feTurbulenceの既知の差（M4 の E2e）
+
 /// 端数の feOffset（ADR-198 (3)）。
 const FRAC_OFFSET: &str = "ADR-198 (3)：端数の feOffset は局所の面の画素で ⌊dx + 0.5⌋ の整数でずらす（Chrome は動く向きの後ろの縁の 1 列を端数の位置で覆う。その 1 列で最大 63〜128）";
 

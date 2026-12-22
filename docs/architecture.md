@@ -710,6 +710,16 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
   端まで、wrap は部分領域の全体、preserveAlpha でない正の bias も部分領域の全体）、手間は 画素 × 面積（`conv::pixel_work`）。NaN・∞ を作らない：核の絶対値の和・量子化した核の絶対値の和 ×
   |gain|・|bias| が 2¹¹⁸ を超えるか divisor が非正規数なら、核を作らず透明に描く（Chrome は f32 の成り行きの絵：∞・NaN を
   含む。既知の差。境の内は Chrome と同じ。ADR-213 (4)(a)）
+- 計画に f32 の表を持つプリミティブ（ADR-217）：表の長さ・手間・作り方は種類ごとに filter 側が決め（`filter::table_len`・
+  `table_work`・`build_table`）、見積もりと計画の FE は種類を見ずに呼ぶ。作り方には、描く変形・局所の面の倍率・数の単位の
+  枠（外接矩形）・filter の領域・自分の部分領域を 1 つの型（`filter::PrimCx`）で渡す。描く段は計画の表だけを読む
+
+- feDisplacementMap（M4 の単位 E2c。ADR-214。`filter::disp`）：まだ描かない
+
+- 照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215。`filter::light`）：まだ描かない
+
+- feTurbulence（M4 の単位 E2e。ADR-216。`filter::turb`）：まだ描かない
+
 - 頭打ち（版に入る定数。ADR-198 (2)(4)）：feGaussianBlur の σ は局所の面の画素で 532、feMorphology の半径は局所の面の
   画素で 256、feConvolveMatrix は核の面積（order の積）が 256 を超えたら透明、feTurbulence のオクターブは 9（ここまで
   Chrome と同じか ±1。核の面積は sRGB の Chrome と同じで、linearRGB の Chrome の崩れた絵は真似ない既知の差）、

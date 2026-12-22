@@ -211,3 +211,8 @@
 " edgeMode=\"wrap\""
 " edgeMode=\"none\""
 " preserveAlpha=\"true\""
+# feDisplacementMap（M4 の単位 E2c）
+
+# 照明（M4 の単位 E2d）
+
+# feTurbulence（M4 の単位 E2e）

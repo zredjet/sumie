@@ -450,3 +450,9 @@ fn long_lists_with_folded_css_functions_are_drawn() {
         assert_eq!(run(&format!("list {n}"), &svg(8, &body)), DRAWN, "{n}");
     }
 }
+
+// ---- feDisplacementMap（M4 の単位 E2c） ----
+
+// ---- 照明（M4 の単位 E2d） ----
+
+// ---- feTurbulence（M4 の単位 E2e） ----
