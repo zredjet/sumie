@@ -1,14 +1,15 @@
 //! 種つきの変異の試験（CLAUDE.md・architecture.md §9）。種と回数を固定し、`sumie-testkit` の ChaCha8 で作った入力を
 //! ファズの入り口（`sumie::fuzzing`）に通して、不変の条件・panic しないこと・ヒープの山 ≤ 数えた山を確かめる。
 //! 段ごとの対象：M0 の mem・math、M1 の xml・dtd・css・values・document（読む段の全体）、M2 の path・stroke・tree（木を作る
-//! 段）・render（描く段まで）。
+//! 段）・render（描く段まで）、M5 の font_sfnt（フォントの集まり）。
 
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
 )]
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -468,6 +469,155 @@ fn data_url_survives_seeded_mutations() {
         assert_eq!(out, Check::Ok, "{n} 件目 {:?}", String::from_utf8_lossy(case));
         assert_eq!(heap.current, 0, "{n} 件目：返していない確保");
     }
+}
+
+/// フォントの字句（表の名前・入れ物の頭・端の数・F2DOT14 の 1 と −1。`fuzz/dict/sfnt.dict` と同じ）。
+const SFNT_DICT: &[&[u8]] = &[
+    b"head",
+    b"hhea",
+    b"hmtx",
+    b"maxp",
+    b"GDEF",
+    b"HVAR",
+    b"MVAR",
+    b"CFF ",
+    b"ttcf",
+    b"OTTO",
+    b"true",
+    &[0, 1, 0, 0],
+    &[0, 2, 0, 0],
+    &[255; 4],
+    &[255; 2],
+    &[0; 2],
+    &[0, 1],
+    &[1, 0],
+    &[1, 1],
+    &[0x40, 0],
+    &[0xc0, 0],
+    &[0x80, 0],
+    &[0x80, 1],
+    &[0x7f, 255, 255, 255],
+    &[0x80, 0, 0, 0],
+];
+
+fn font(data: &[u8]) -> sumie::FontSource {
+    sumie::FontSource { key: sumie::FontKey([7; 32]), data: std::sync::Arc::new(data.to_vec()) }
+}
+
+/// fuzz/seeds/font_sfnt の種が、組み立て器の出すものと同じ（ずれない）。書き直すのは `write_font_seeds`。
+#[test]
+fn fuzz_seeds_match_font_seeds() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fuzz/seeds/font_sfnt");
+    let want = sumie_testkit::font_gen::seeds();
+    for (name, data) in &want {
+        assert_eq!(&std::fs::read(format!("{dir}/{name}")).unwrap(), data, "{name}");
+    }
+    assert!(std::fs::read_dir(dir).unwrap().count() >= want.len());
+}
+
+#[test]
+#[ignore = "手で回す：組み立て器を変えたときに、種を書き直す"]
+fn write_font_seeds() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fuzz/seeds/font_sfnt");
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, data) in sumie_testkit::font_gen::seeds() {
+        std::fs::write(format!("{dir}/{name}"), data).unwrap();
+    }
+}
+
+/// 頭を壊さない軽い変異：1〜4 か所の 1・2・4 バイトを、端の数か乱数か元の値 ± 1 に書き換え、ときどき終わりを切る。`cases` の
+/// 変異は 1 件に何度も手を入れるので、フォントでは多くが表の一覧で止まる。
+fn light_cases(seed: u64, count: usize, seeds: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(seed);
+    let mut out = Vec::with_capacity(count);
+    for n in 0..count {
+        let mut f = seeds[n % seeds.len()].clone();
+        for _ in 0..rng.range(1, 4) {
+            let size = 1usize << rng.below(3);
+            let Some(room) = f.len().checked_sub(size) else { break };
+            let at = usize::try_from(rng.below(room as u64 + 1)).unwrap();
+            let slot = &mut f[at..at + size];
+            let old = slot.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+            let new = match rng.below(6) {
+                0 => 0,
+                1 => u32::MAX,
+                2 => 0x8000_0000 >> (32 - 8 * size as u32),
+                3 => old.wrapping_add(1),
+                4 => old.wrapping_sub(1),
+                _ => rng.next_u32(),
+            };
+            slot.copy_from_slice(&new.to_be_bytes()[4 - size..]);
+        }
+        if rng.chance(1, 8) {
+            f.truncate(usize::try_from(rng.below(f.len() as u64 + 1)).unwrap());
+        }
+        out.push(f);
+    }
+    out
+}
+
+/// フォントの集まり：種そのものと変異で、集まりの決定性・勘定・表の範囲と、数えた確保 = ヒープの確保。
+#[test]
+fn font_sfnt_survives_seeded_mutations() {
+    let seeds = fuzz_seeds("font_sfnt");
+    let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+    let mut all: Vec<Vec<u8>> = seeds.clone();
+    all.extend(cases(0x5eed_0f01, 4000, &refs, SFNT_DICT, 2048));
+    all.extend(light_cases(0x5eed_0f02, 8000, &seeds));
+    let (mut faces, mut skipped, mut stores) = (0usize, 0usize, 0usize);
+    for (n, case) in all.iter().enumerate() {
+        let source = font(case);
+        let (out, heap) = measure(|| sumie::fuzzing::font_sfnt(&source));
+        assert_eq!(out.check, Check::Ok, "{n} 件目 {case:?}");
+        assert_eq!(heap.current, 0, "{n} 件目：返していない確保");
+        assert_heap_within(&heap, out.counted_peak, 0, &format!("{n} 件目"));
+        assert_eq!(heap.total, out.charged_total, "{n} 件目：数えない確保");
+        assert!(heap.count <= out.charges, "{n} 件目：確保の回数 {} > 数えた {}", heap.count, out.charges);
+        faces += usize::from(out.faces > 0);
+        skipped += usize::from(out.skipped > 0);
+        stores += usize::from(out.stores > 0);
+    }
+    // 登録できる件・飛ばす件・置き場を読む件のどれもある（試験がどの道も通る）
+    let n = all.len();
+    assert!(faces > n / 2 && skipped > n / 10 && stores > n / 5, "{faces} {skipped} {stores} / {n}");
+}
+
+/// 書体の数の頭打ちまで並べた TTC（どの書体も同じ、表の数の頭打ちまでの一覧を指す）。集まりを作る手間のいちばん大きい形。
+fn heaviest_collection() -> Vec<u8> {
+    use sumie_testkit::font_gen::{Be, FontBuilder};
+    let mut f = FontBuilder::new(1000, &[(500, 0)]);
+    for k in 0..252u8 {
+        f = f.table(&[b'z', b'z', b'A' + k / 16, b'A' + k % 16], vec![1]);
+    }
+    let mut face = f.build();
+    let head = 12 + 4 * 256;
+    for k in 0..256 {
+        let at = 12 + 16 * k + 8;
+        let old = u32::from_be_bytes(face[at..at + 4].try_into().unwrap());
+        face[at..at + 4].copy_from_slice(&(old + head).to_be_bytes());
+    }
+    let mut b = Be::new().bytes(b"ttcf").u16(1).u16(0).u32(256);
+    for _ in 0..256 {
+        b = b.u32(head);
+    }
+    b.bytes(&face).0
+}
+
+/// 集まりを作る途中・表を読む途中で中止しても、勘定が崩れず、確保をすべて返す。
+#[test]
+fn font_set_survives_cancellation() {
+    let source = font(&heaviest_collection());
+    let full = sumie::fuzzing::font_sfnt(&source);
+    assert_eq!((full.check, full.faces, full.skipped), (Check::Ok, 256, 0));
+    assert!(full.work > 256 * 1024, "{}", full.work);
+    let mut cancelled = 0u32;
+    for calls in 0..8 {
+        let c = AfterCalls { left: AtomicU32::new(calls) };
+        let (out, heap) = measure(|| sumie::fuzzing::font_sfnt_with(&source, &c));
+        assert_eq!((out.check, heap.current), (Check::Ok, 0), "{calls} 回で中止");
+        cancelled += u32::from(out.cancelled);
+    }
+    assert!((3..8).contains(&cancelled), "中止の道を通らなかった（{cancelled}）");
 }
 
 /// 読む段の全体を途中で中止しても（数える段でも本体でも）、勘定が崩れず、確保をすべて返す。

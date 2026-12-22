@@ -29,6 +29,28 @@ fn mem_ops_on_a_small_stack() {
     assert!(out.work > 100_000);
 }
 
+/// 書体の数の頭打ちを超える TTC を、小さなスタックで集まりにする（表の一覧は 1 書体ずつスタックに置く）。
+#[test]
+fn font_set_on_a_small_stack() {
+    use sumie_testkit::font_gen::{FontBuilder, collection, seeds};
+    let many = collection(&vec![FontBuilder::new(1000, &[(500, 0), (600, 1)]); 300]);
+    let run = |file: Vec<u8>| {
+        let source = sumie::FontSource { key: sumie::FontKey([1; 32]), data: std::sync::Arc::new(file) };
+        on_small_stack(move || sumie::fuzzing::font_sfnt(&source))
+    };
+    let out = run(many);
+    assert_eq!((out.check, out.faces, out.skipped), (Check::Ok, 256, 1));
+    let stores: usize = seeds()
+        .into_iter()
+        .map(|(name, file)| {
+            let out = run(file);
+            assert_eq!(out.check, Check::Ok, "{name}");
+            out.stores
+        })
+        .sum();
+    assert!(stores >= 9, "{stores}");
+}
+
 /// 10 万段の入れ子の XML を、上限を広げて 128 KiB のスタックで読む（歩きは再帰しない）。
 #[test]
 fn xml_deep_nesting_on_a_small_stack() {
