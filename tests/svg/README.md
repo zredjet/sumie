@@ -32,4 +32,4 @@
 
 - `e2d/`：照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215）
 
-- `e2e/`：feTurbulence（M4 の単位 E2e。ADR-216）
+- `e2e/`：feTurbulence（M4 の単位 E2e。ADR-216）：`value.svg`（値：種類・周波数（片方が 0・大きなもの）・オクターブ 0〜9・種の端（負・小数・頭打ち・f32 で読む大きな整数））・`big.svg`（大きな周波数：点が f32 であふれる画素は透明、オクターブ 0 の fractalNoise は周波数に依らず灰）・`point.svg`（点：画素の中心をユーザー単位に戻して 0.5 を足す。拡大・反転・90° と 180° の回転・遠いずらし・部分領域と filter の領域の左上が決める原点・viewBox・objectBoundingBox。入れ子の svg の切り抜きの下は Chrome の原点が切り抜きの箱に依るので、±1 の画素が 168 個ある（単体の文書では画素まで同じ））・`stitch.svg`（つなぎ目：タイルは部分領域の幅と高さを整数へ切り捨てたもの。1 未満ならつながない。拡大・反転・feTile）・`chain.svg`（続くプリミティブと色の空間：頭が `l-` は既定の linearRGB。±1、ぼかしは 2）・`local.svg`（局所の面：回転・斜め。sRGB の雑音は写しの双線形の差で最大 8、linearRGB は ±1）・`syntax.svg`（属性の文法：baseFrequency・numOctaves・seed・type・stitchTiles の既定に戻る値と透明にする値）・`content.svg`（よくある使い方：紙の粒・雲・大理石・斑点・filter の並び・入れ子・pattern と marker・mask と clip-path・つながるタイルの pattern）。値・点・つなぎ目・連鎖・局所の面は crates/sumie/src/plan/tests/filter_turb/data.rs と同じ並び

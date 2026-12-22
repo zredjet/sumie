@@ -1,0 +1,69 @@
+	0D<svg xmlns="http://www.w3.org/2000/svg" width="384" height="240" viewBox="0 0 384 240">
+<!-- feTurbulence（M4 の単位 E2e。ADR-216）：値（種類・周波数・オクターブ・種の端）。64 × 40 の升を並べる。crates/sumie/src/plan/tests/filter_turb/data.rs の VALUE・SEED と同じ並び -->
+<!-- f-0.05_0.08-o1-s0 -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-f-0_05_0_08-o1-s0" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="1" seed="0"/></filter><g filter="url(#f-f-0_05_0_08-o1-s0)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.05_0.08-o1-s0 -->
+<svg x="64" y="0" width="64" height="40"><filter id="f-t-0_05_0_08-o1-s0" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.05 0.08" numOctaves="1" seed="0"/></filter><g filter="url(#f-t-0_05_0_08-o1-s0)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.05_0.08-o3-s3 -->
+<svg x="128" y="0" width="64" height="40"><filter id="f-f-0_05_0_08-o3-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/></filter><g filter="url(#f-f-0_05_0_08-o3-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.05_0.08-o3-s3 -->
+<svg x="192" y="0" width="64" height="40"><filter id="f-t-0_05_0_08-o3-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/></filter><g filter="url(#f-t-0_05_0_08-o3-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.31_0.17-o2-s9 -->
+<svg x="256" y="0" width="64" height="40"><filter id="f-f-0_31_0_17-o2-s9" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="9"/></filter><g filter="url(#f-f-0_31_0_17-o2-s9)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.31_0.17-o2-s9 -->
+<svg x="320" y="0" width="64" height="40"><filter id="f-t-0_31_0_17-o2-s9" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.31 0.17" numOctaves="2" seed="9"/></filter><g filter="url(#f-t-0_31_0_17-o2-s9)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.9-o4-s1 -->
+<svg x="0" y="40" width="64" height="40"><filter id="f-f-0_9-o4-s1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="4" seed="1"/></filter><g filter="url(#f-f-0_9-o4-s1)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.9-o4-s1 -->
+<svg x="64" y="40" width="64" height="40"><filter id="f-t-0_9-o4-s1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.9" numOctaves="4" seed="1"/></filter><g filter="url(#f-t-0_9-o4-s1)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.02-o9-s5 -->
+<svg x="128" y="40" width="64" height="40"><filter id="f-f-0_02-o9-s5" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="9" seed="5"/></filter><g filter="url(#f-f-0_02-o9-s5)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.02-o9-s5 -->
+<svg x="192" y="40" width="64" height="40"><filter id="f-t-0_02-o9-s5" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.02" numOctaves="9" seed="5"/></filter><g filter="url(#f-t-0_02-o9-s5)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.02-o8-s5 -->
+<svg x="256" y="40" width="64" height="40"><filter id="f-f-0_02-o8-s5" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="8" seed="5"/></filter><g filter="url(#f-f-0_02-o8-s5)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.5-o1-s7 -->
+<svg x="320" y="40" width="64" height="40"><filter id="f-t-0_5-o1-s7" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.5" numOctaves="1" seed="7"/></filter><g filter="url(#f-t-0_5-o1-s7)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-1-o2-s7 -->
+<svg x="0" y="80" width="64" height="40"><filter id="f-f-1-o2-s7" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="1" numOctaves="2" seed="7"/></filter><g filter="url(#f-f-1-o2-s7)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.0625-o5-s12 -->
+<svg x="64" y="80" width="64" height="40"><filter id="f-f-0_0625-o5-s12" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.0625" numOctaves="5" seed="12"/></filter><g filter="url(#f-f-0_0625-o5-s12)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-3.7_12.1-o2-s4 -->
+<svg x="128" y="80" width="64" height="40"><filter id="f-t-3_7_12_1-o2-s4" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="3.7 12.1" numOctaves="2" seed="4"/></filter><g filter="url(#f-t-3_7_12_1-o2-s4)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0_0.1-o2-s3 -->
+<svg x="192" y="80" width="64" height="40"><filter id="f-f-0_0_1-o2-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0 0.1" numOctaves="2" seed="3"/></filter><g filter="url(#f-f-0_0_1-o2-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.1_0-o2-s3 -->
+<svg x="256" y="80" width="64" height="40"><filter id="f-t-0_1_0-o2-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.1 0" numOctaves="2" seed="3"/></filter><g filter="url(#f-t-0_1_0-o2-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.004-o2-s8 -->
+<svg x="320" y="80" width="64" height="40"><filter id="f-f-0_004-o2-s8" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.004" numOctaves="2" seed="8"/></filter><g filter="url(#f-f-0_004-o2-s8)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-0.004_0.3-o6-s8 -->
+<svg x="0" y="120" width="64" height="40"><filter id="f-t-0_004_0_3-o6-s8" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.004 0.3" numOctaves="6" seed="8"/></filter><g filter="url(#f-t-0_004_0_3-o6-s8)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0.1-o0-s3 -->
+<svg x="64" y="120" width="64" height="40"><filter id="f-f-0_1-o0-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="3"/></filter><g filter="url(#f-f-0_1-o0-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- f-0-o2-s3 -->
+<svg x="128" y="120" width="64" height="40"><filter id="f-f-0-o2-s3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0" numOctaves="2" seed="3"/></filter><g filter="url(#f-f-0-o2-s3)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- t-17.3_9.1-o3-s5 -->
+<svg x="192" y="120" width="64" height="40"><filter id="f-t-17_3_9_1-o3-s5" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="17.3 9.1" numOctaves="3" seed="5"/></filter><g filter="url(#f-t-17_3_9_1-o3-s5)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed-1 -->
+<svg x="256" y="120" width="64" height="40"><filter id="f-seed-1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="-1"/></filter><g filter="url(#f-seed-1)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed-7 -->
+<svg x="320" y="120" width="64" height="40"><filter id="f-seed-7" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="-7"/></filter><g filter="url(#f-seed-7)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed1.9999 -->
+<svg x="0" y="160" width="64" height="40"><filter id="f-seed1_9999" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="1.9999"/></filter><g filter="url(#f-seed1_9999)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed2147483520 -->
+<svg x="64" y="160" width="64" height="40"><filter id="f-seed2147483520" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="2147483520"/></filter><g filter="url(#f-seed2147483520)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed2147483647 -->
+<svg x="128" y="160" width="64" height="40"><filter id="f-seed2147483647" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="2147483647"/></filter><g filter="url(#f-seed2147483647)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed1e30 -->
+<svg x="192" y="160" width="64" height="40"><filter id="f-seed1e30" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="1e30"/></filter><g filter="url(#f-seed1e30)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed-1e30 -->
+<svg x="256" y="160" width="64" height="40"><filter id="f-seed-1e30" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="-1e30"/></filter><g filter="url(#f-seed-1e30)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed-2147483648 -->
+<svg x="320" y="160" width="64" height="40"><filter id="f-seed-2147483648" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="-2147483648"/></filter><g filter="url(#f-seed-2147483648)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed123456789 -->
+<svg x="0" y="200" width="64" height="40"><filter id="f-seed123456789" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="123456789"/></filter><g filter="url(#f-seed123456789)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed16777219 -->
+<svg x="64" y="200" width="64" height="40"><filter id="f-seed16777219" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="16777219"/></filter><g filter="url(#f-seed16777219)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- seed0.9999 -->
+<svg x="128" y="200" width="64" height="40"><filter id="f-seed0_9999" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="0.9999"/></filter><g filter="url(#f-seed0_9999)"><rect width="64" height="40" fill="#d63"/></g></svg>
+</svg>

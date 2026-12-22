@@ -216,3 +216,10 @@
 # 照明（M4 の単位 E2d）
 
 # feTurbulence（M4 の単位 E2e）
+"<feTurbulence"
+" baseFrequency=\""
+" numOctaves=\""
+" seed=\""
+" stitchTiles=\"stitch\""
+" type=\"fractalNoise\""
+" type=\"turbulence\""

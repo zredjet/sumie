@@ -1,0 +1,51 @@
+	0D<svg xmlns="http://www.w3.org/2000/svg" width="384" height="160" viewBox="0 0 384 160">
+<!-- feTurbulence（M4 の単位 E2e。ADR-216）：続くプリミティブと色の空間（頭が l- は既定の linearRGB）。data.rs の CHAIN と同じ並び -->
+<!-- plain -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-plain" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/></filter><g filter="url(#f-plain)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- plain-t -->
+<svg x="64" y="0" width="64" height="40"><filter id="f-plain-t" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.4" numOctaves="9" seed="3"/></filter><g filter="url(#f-plain-t)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- offset -->
+<svg x="128" y="0" width="64" height="40"><filter id="f-offset" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feOffset dx="7" dy="-3"/></filter><g filter="url(#f-offset)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- blur -->
+<svg x="192" y="0" width="64" height="40"><filter id="f-blur" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feGaussianBlur stdDeviation="1.7"/></filter><g filter="url(#f-blur)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- threshold -->
+<svg x="256" y="0" width="64" height="40"><filter id="f-threshold" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.06" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 9 -4 0 0 0 9 -4 0 0 0 9 -4 0 0 0 0 1"/></filter><g filter="url(#f-threshold)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- in -->
+<svg x="320" y="0" width="64" height="40"><filter id="f-in" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feComposite in2="SourceGraphic" operator="in"/></filter><g filter="url(#f-in)"><rect x="10" y="6" width="40" height="25" fill="#d63"/></g></svg>
+<!-- multiply -->
+<svg x="0" y="40" width="64" height="40"><filter id="f-multiply" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feBlend in2="SourceGraphic" mode="multiply"/></filter><g filter="url(#f-multiply)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- two -->
+<svg x="64" y="40" width="64" height="40"><filter id="f-two" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3" result="a"/><feTurbulence type="turbulence" baseFrequency="0.12" seed="4"/><feBlend in2="a" mode="screen"/></filter><g filter="url(#f-two)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- morph -->
+<svg x="128" y="40" width="64" height="40"><filter id="f-morph" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feMorphology radius="1" operator="dilate"/></filter><g filter="url(#f-morph)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- conv -->
+<svg x="192" y="40" width="64" height="40"><filter id="f-conv" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feConvolveMatrix kernelMatrix="0 1 0 1 -3 1 0 1 0"/></filter><g filter="url(#f-conv)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- merge -->
+<svg x="256" y="40" width="64" height="40"><filter id="f-merge" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feMerge><feMergeNode in="SourceAlpha"/><feMergeNode/></feMerge></filter><g filter="url(#f-merge)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-plain -->
+<svg x="320" y="40" width="64" height="40"><filter id="f-l-plain" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/></filter><g filter="url(#f-l-plain)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-plain-t -->
+<svg x="0" y="80" width="64" height="40"><filter id="f-l-plain-t" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="turbulence" baseFrequency="0.4" numOctaves="9" seed="3"/></filter><g filter="url(#f-l-plain-t)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-offset -->
+<svg x="64" y="80" width="64" height="40"><filter id="f-l-offset" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feOffset dx="7" dy="-3"/></filter><g filter="url(#f-l-offset)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-blur -->
+<svg x="128" y="80" width="64" height="40"><filter id="f-l-blur" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feGaussianBlur stdDeviation="1.7"/></filter><g filter="url(#f-l-blur)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-threshold -->
+<svg x="192" y="80" width="64" height="40"><filter id="f-l-threshold" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="turbulence" baseFrequency="0.06" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 9 -4 0 0 0 9 -4 0 0 0 9 -4 0 0 0 0 1"/></filter><g filter="url(#f-l-threshold)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-in -->
+<svg x="256" y="80" width="64" height="40"><filter id="f-l-in" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feComposite in2="SourceGraphic" operator="in"/></filter><g filter="url(#f-l-in)"><rect x="10" y="6" width="40" height="25" fill="#d63"/></g></svg>
+<!-- l-multiply -->
+<svg x="320" y="80" width="64" height="40"><filter id="f-l-multiply" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feBlend in2="SourceGraphic" mode="multiply"/></filter><g filter="url(#f-l-multiply)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-two -->
+<svg x="0" y="120" width="64" height="40"><filter id="f-l-two" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3" result="a"/><feTurbulence type="turbulence" baseFrequency="0.12" seed="4"/><feBlend in2="a" mode="screen"/></filter><g filter="url(#f-l-two)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-morph -->
+<svg x="64" y="120" width="64" height="40"><filter id="f-l-morph" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feMorphology radius="1" operator="dilate"/></filter><g filter="url(#f-l-morph)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-conv -->
+<svg x="128" y="120" width="64" height="40"><filter id="f-l-conv" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feConvolveMatrix kernelMatrix="0 1 0 1 -3 1 0 1 0"/></filter><g filter="url(#f-l-conv)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- l-merge -->
+<svg x="192" y="120" width="64" height="40"><filter id="f-l-merge" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3"/><feMerge><feMergeNode in="SourceAlpha"/><feMergeNode/></feMerge></filter><g filter="url(#f-l-merge)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- mix-ls -->
+<svg x="256" y="120" width="64" height="40"><filter id="f-mix-ls" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3" color-interpolation-filters="linearRGB"/></filter><g filter="url(#f-mix-ls)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- mix-sl -->
+<svg x="320" y="120" width="64" height="40"><filter id="f-mix-sl" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves="3" seed="3" color-interpolation-filters="sRGB"/></filter><g filter="url(#f-mix-sl)"><rect width="64" height="40" fill="#d63"/></g></svg>
+</svg>

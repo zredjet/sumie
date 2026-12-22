@@ -1,0 +1,43 @@
+	0D<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">
+<!-- feTurbulence（M4 の単位 E2e。ADR-216）：つなぎ目（stitchTiles。タイルは部分領域の幅と高さを整数へ切り捨てたもの。1 未満ならつながない）。data.rs の STITCH と同じ並び -->
+<!-- st-frac -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-st-frac" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.043 0.051" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="33.6" height="27.4"/></filter><g filter="url(#f-st-frac)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-turb -->
+<svg x="64" y="0" width="64" height="40"><filter id="f-st-turb" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="0.083 0.31" numOctaves="3" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-turb)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-lo -->
+<svg x="128" y="0" width="64" height="40"><filter id="f-st-lo" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="1" seed="3" stitchTiles="stitch" x="8" y="4" width="41" height="33"/></filter><g filter="url(#f-st-lo)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-hi -->
+<svg x="192" y="0" width="64" height="40"><filter id="f-st-hi" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.0079 0.0105" numOctaves="1" seed="3" stitchTiles="stitch" x="8" y="4" width="41" height="33"/></filter><g filter="url(#f-st-hi)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-lt1 -->
+<svg x="256" y="0" width="64" height="40"><filter id="f-st-lt1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.3 0.21" numOctaves="3" seed="3" stitchTiles="stitch" x="8" y="4" width="0.9" height="30"/></filter><g filter="url(#f-st-lt1)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-w1 -->
+<svg x="0" y="40" width="64" height="40"><filter id="f-st-w1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.3 0.21" numOctaves="3" seed="3" stitchTiles="stitch" x="8" y="4" width="1.9" height="30"/></filter><g filter="url(#f-st-w1)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-exact -->
+<svg x="64" y="40" width="64" height="40"><filter id="f-st-exact" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.5" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-exact)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-zero -->
+<svg x="128" y="40" width="64" height="40"><filter id="f-st-zero" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0 0.1" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-zero)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-high -->
+<svg x="192" y="40" width="64" height="40"><filter id="f-st-high" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="1e3 0.1" numOctaves="3" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-high)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-1e9 -->
+<svg x="256" y="40" width="64" height="40"><filter id="f-st-1e9" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="turbulence" baseFrequency="1e9 0.1" numOctaves="9" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-1e9)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-1e30 -->
+<svg x="0" y="80" width="64" height="40"><filter id="f-st-1e30" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.1 1e30" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="40" height="30"/></filter><g filter="url(#f-st-1e30)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-origin -->
+<svg x="64" y="80" width="64" height="40"><filter id="f-st-origin" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="3" stitchTiles="stitch" x="33" y="17" width="20" height="12"/></filter><g filter="url(#f-st-origin)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-neg -->
+<svg x="128" y="80" width="64" height="40"><filter id="f-st-neg" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.31 0.17" numOctaves="2" seed="3" stitchTiles="stitch" x="-20" y="-10" width="60" height="44"/></filter><g filter="url(#f-st-neg)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-out -->
+<svg x="192" y="80" width="64" height="40"><filter id="f-st-out" filterUnits="userSpaceOnUse" x="10" y="5" width="40" height="30" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.043 0.051" numOctaves="2" seed="3" stitchTiles="stitch" x="-20" y="-10" width="170" height="120"/></filter><g filter="url(#f-st-out)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-default -->
+<svg x="256" y="80" width="64" height="40"><filter id="f-st-default" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.043 0.051" numOctaves="2" seed="3" stitchTiles="stitch"/></filter><g filter="url(#f-st-default)"><rect width="64" height="40" fill="#d63"/></g></svg>
+<!-- st-scale -->
+<svg x="0" y="120" width="64" height="40"><filter id="f-st-scale" filterUnits="userSpaceOnUse" x="-900" y="-900" width="2000" height="2000" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="20" height="15"/></filter><g transform="scale(2)"><g filter="url(#f-st-scale)"><rect x="-900" y="-900" width="2000" height="2000"/></g></g></svg>
+<!-- st-shrink -->
+<svg x="64" y="120" width="64" height="40"><filter id="f-st-shrink" filterUnits="userSpaceOnUse" x="-900" y="-900" width="2000" height="2000" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="60.6" height="40.2"/></filter><g transform="scale(.7)"><g filter="url(#f-st-shrink)"><rect x="-900" y="-900" width="2000" height="2000"/></g></g></svg>
+<!-- st-flip -->
+<svg x="128" y="120" width="64" height="40"><filter id="f-st-flip" filterUnits="userSpaceOnUse" x="-900" y="-900" width="2000" height="2000" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="4" width="50.6" height="30.2"/></filter><g transform="translate(64 0) scale(-1 1)"><g filter="url(#f-st-flip)"><rect x="-900" y="-900" width="2000" height="2000"/></g></g></svg>
+<!-- st-obb -->
+<svg x="192" y="120" width="64" height="40"><filter id="f-st-obb" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x=".1" y=".1" width=".5" height=".7"/></filter><g filter="url(#f-st-obb)"><rect x="10" y="6" width="50" height="30"/></g></svg>
+<!-- st-tile -->
+<svg x="256" y="120" width="64" height="40"><filter id="f-st-tile" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.083 0.091" numOctaves="2" seed="3" stitchTiles="stitch" x="8" y="6" width="19" height="13"/><feTile/></filter><g filter="url(#f-st-tile)"><rect width="64" height="40" fill="#d63"/></g></svg>
+</svg>
