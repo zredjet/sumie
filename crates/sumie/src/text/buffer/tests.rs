@@ -21,7 +21,7 @@ fn budget() -> Budget<'static> {
 }
 
 fn glyph(id: u16, cluster: u32) -> Glyph {
-    Glyph { id: GlyphId(id), flags: 0, cluster }
+    Glyph::new(GlyphId(id), cluster)
 }
 
 fn ids(b: &GlyphBuffer<'_>) -> Vec<(u16, u32)> {
@@ -63,16 +63,33 @@ fn replaced_glyphs_keep_the_first_character() {
     let b = budget();
     let mut g = GlyphBuffer::new(&b, 9);
     for (id, flags, cluster) in [(1, IGNORABLE | 4, 7), (2, 8, 5), (3, 0, 6)] {
-        g.push(Glyph { id: GlyphId(id), flags, cluster }).unwrap();
+        g.push(Glyph { flags, ..Glyph::new(GlyphId(id), cluster) }).unwrap();
     }
     g.replace(3, &[GlyphId(4), GlyphId(5)]).unwrap();
     for k in 0..2 {
         assert_eq!((g.behind(k).unwrap().flags, g.behind(k).unwrap().cluster), (4, 5));
     }
     // 写すだけなら、旗はそのまま
-    g.push(Glyph { id: GlyphId(1), flags: IGNORABLE, cluster: 8 }).unwrap();
+    g.push(Glyph { flags: IGNORABLE, ..Glyph::new(GlyphId(1), 8) }).unwrap();
     g.keep(1).unwrap();
     assert_eq!(g.behind(0).unwrap().flags, IGNORABLE);
+}
+
+/// 字形を作った字は、まとめても 1 つ目のもの。合字の結びは、置き換えると消える。
+#[test]
+fn merging_keeps_the_source() {
+    let b = budget();
+    let mut g = GlyphBuffer::new(&b, 9);
+    for i in 0..3u16 {
+        let lig = Lig { no: 1, part: 1, parts: 2 };
+        g.push(Glyph { lig, ..Glyph::new(GlyphId(i), 5 - u32::from(i)) }).unwrap();
+    }
+    assert_eq!(g.merge(2).unwrap(), 2);
+    assert_eq!(g.glyphs().iter().map(|g| (g.cluster, g.source)).collect::<Vec<_>>(), [(4, 5), (4, 4), (3, 3)]);
+    g.replace(2, &[GlyphId(7)]).unwrap();
+    assert_eq!(*g.behind(0).unwrap(), Glyph { cluster: 4, ..Glyph::new(GlyphId(7), 5) });
+    g.keep(1).unwrap();
+    assert_eq!(g.behind(0).unwrap().lig, Lig { no: 1, part: 1, parts: 2 });
 }
 
 /// 頭打ち：増やす置き換えだけを断る。1 度当たったら、減ったあとも増やさない。
@@ -98,7 +115,7 @@ fn adds_new_glyphs_beside_the_current() {
     let b = budget();
     let mut g = GlyphBuffer::new(&b, 5);
     for i in 0..2 {
-        g.push(Glyph { id: GlyphId(10 + i), flags: IGNORABLE, cluster: u32::from(i) }).unwrap();
+        g.push(Glyph { flags: IGNORABLE, ..Glyph::new(GlyphId(10 + i), u32::from(i)) }).unwrap();
     }
     // 1 つ目の前に 1 つ、後ろに 2 つ
     assert!(g.add_new(&[GlyphId(1)], 0).unwrap());
@@ -137,6 +154,7 @@ enum Op {
     Keep(usize),
     Replace(usize, Vec<GlyphId>),
     Back(usize),
+    Merge(usize),
     Rewind,
 }
 
@@ -144,8 +162,9 @@ fn random_ops(rng: &mut ChaCha) -> Vec<Op> {
     (0..60)
         .map(|_| {
             let k = rng.below(5) as usize;
-            match rng.below(6) {
+            match rng.below(7) {
                 0 | 1 => Op::Keep(k),
+                6 => Op::Merge(k),
                 2 | 3 => Op::Replace(k, (0..rng.below(7)).map(|_| GlyphId(rng.below(500) as u16)).collect()),
                 4 if rng.below(3) == 0 => Op::Rewind,
                 _ => Op::Back(k * 3),
@@ -158,13 +177,20 @@ fn random_ops(rng: &mut ChaCha) -> Vec<Op> {
 #[test]
 fn matches_a_flat_model() {
     let mut rng = ChaCha::from_u64(0x5eed_0a02);
-    let mut rooms = 0;
+    let (mut rooms, mut merged) = (0, 0);
     for round in 0..400 {
         let b = budget();
         let n = rng.below(12) as u16;
         let limit = 8 + rng.below(60) as usize;
         let mut g = filled(&b, n, limit);
         let mut model: Vec<(u16, u32)> = (0..n).map(|i| (10 + i, u32::from(i))).collect();
+        // まとまりが大きい順に並ぶ形（右から左・並べ替えのあと）も混ぜる
+        if round % 2 == 1 {
+            for (m, g) in model.iter_mut().zip(g.input.as_mut_slice()) {
+                m.1 = 20 - m.1 / 2;
+                g.cluster = m.1;
+            }
+        }
         let (mut at, mut capped) = (0usize, false);
         for op in random_ops(&mut rng) {
             match op {
@@ -189,6 +215,25 @@ fn matches_a_flat_model() {
                     g.back(n).unwrap();
                     at -= n.min(at);
                 }
+                Op::Merge(k) => {
+                    // 端の字形と同じ字の並びまで広げてから、いちばん小さい字にそろえる
+                    let (mut from, mut to) = (at, (at + k).min(model.len()));
+                    let mut want = 0;
+                    if from < to {
+                        let low = model[from..to].iter().map(|m| m.1).min().unwrap();
+                        let (first, last) = (model[from].1, model[to - 1].1);
+                        while low != first && from > 0 && model[from - 1].1 == first {
+                            from -= 1;
+                        }
+                        while low != last && to < model.len() && model[to].1 == last {
+                            to += 1;
+                        }
+                        model[from..to].iter_mut().for_each(|m| m.1 = low);
+                        want = to - from;
+                        merged += usize::from(want > k);
+                    }
+                    assert_eq!(g.merge(k).unwrap(), want as u64, "{round}");
+                }
                 Op::Rewind => {
                     g.rewind().unwrap();
                     at = 0;
@@ -203,6 +248,7 @@ fn matches_a_flat_model() {
         assert_eq!(ids(&g), model, "{round}");
     }
     assert!(rooms > 20, "置き場を作る道の例が少ない（{rooms}）");
+    assert!(merged > 100, "まとまりを前後に広げる例が少ない（{merged}）");
 }
 
 /// 数えた確保はヒープの増えと同じで、捨てれば 0 に戻る。1 回の払いは小さい。
@@ -219,6 +265,7 @@ fn counts_what_it_allocates() {
                     Op::Keep(k) => g.keep(*k).unwrap(),
                     Op::Replace(k, with) => _ = g.replace(*k, with).unwrap(),
                     Op::Back(n) => g.back(*n).unwrap(),
+                    Op::Merge(k) => _ = g.merge(*k).unwrap(),
                     Op::Rewind => g.rewind().unwrap(),
                 }
             }
@@ -247,8 +294,8 @@ fn pays_per_glyph() {
     assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
 
     let mut g = filled(&b, 1000, 1000);
-    // 写す：1 回の決まった手間と、置き場を作る手間と、16 バイトごと（字形は 8 バイト）
-    let keep = cost::OP_STEP + cost::ALLOC_STEP + cost::copy(1000 * 8);
+    // 写す：1 回の決まった手間と、置き場を作る手間と、16 バイトごと（字形は 16 バイト）
+    let keep = cost::OP_STEP + cost::ALLOC_STEP + cost::copy(1000 * 16);
     assert_eq!(paid(&mut || g.keep(1000).unwrap()), keep);
     assert_eq!(paid(&mut || g.back(1000).unwrap()), cost::OP_STEP + 1000);
 }

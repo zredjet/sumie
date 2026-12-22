@@ -16,6 +16,20 @@ use crate::mem::{MVec, Plain};
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
+/// 合字の部分への結び（O が付ける。ほかは 0 のまま）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Lig {
+    /// 合字の番号（0 は合字に関わらない）
+    pub(crate) no: u16,
+    /// 結合の記号が付く部分（1 から。0 はどの部分でもない）。1 → 多で書いた字形では、その中の順（0 から）
+    pub(crate) part: u8,
+    /// 合字そのものなら、部分の数（合字でなければ 0）
+    pub(crate) parts: u8,
+}
+
+impl Plain for Lig {}
+
 /// 組んでいる途中の字形 1 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,9 +39,19 @@ pub(crate) struct Glyph {
     pub(crate) flags: u16,
     /// もとの字（区切りの中の符号位置の番号。合字は、まとめた字形のうちいちばん小さいもの）
     pub(crate) cluster: u32,
+    /// 字形を作った字（まとまりをまとめても変わらない。合字は 1 つ目の字形のもの）。字の範囲に当てる feature の値を引く鍵
+    pub(crate) source: u32,
+    pub(crate) lig: Lig,
 }
 
 impl Plain for Glyph {}
+
+impl Glyph {
+    /// `source` 番目の字の字形（まとまりの始めが違うときは、`cluster` を書き換える）。
+    pub(crate) const fn new(id: GlyphId, source: u32) -> Glyph {
+        Glyph { id, flags: 0, cluster: source, source, lig: Lig { no: 0, part: 0, parts: 0 } }
+    }
+}
 
 /// 字形の位置（書体の単位）。並びが決まってから、字形と同じ数を作る（GPOS・`kerx`・`kern` は数を変えない。O・K が書き、L が読む）。
 #[repr(C)]
@@ -100,9 +124,10 @@ impl<'b> GlyphBuffer<'b> {
         Ok(())
     }
 
-    /// 次の `n` 個（1 以上）を `with` に置き換えて書く。もとの字はいちばん小さいもの（同じ字に当たる前後の字形まで広げるのは
-    /// O・K）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・K・H
-    /// が harfrust の出力と照らして確かめる。AAT で旗を残す決めになれば、K が [`GlyphBuffer::ahead_mut`] で番号だけを書き換える）。`with` が空なら消す。
+    /// 次の `n` 個（1 以上）を `with` に置き換えて書く。もとの字はいちばん小さいもの（同じ字に当たる前後の字形まで広げるなら、先に
+    /// [`GlyphBuffer::merge`]）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・K・H
+    /// が harfrust の出力と照らして確かめる。AAT で旗を残す決めになれば、K が [`GlyphBuffer::ahead_mut`] で番号だけを書き換える）。字形を
+    /// 作った字は 1 つ目のもの、合字の結びは消える。`with` が空なら消す。
     ///
     /// 残りが足りないか、字形を増やす置き換えが頭打ちに当たれば、何もせずに偽（後ろの方は [`GlyphBuffer::capped`] で見分ける）。
     /// 1 度当たったら、あとで減っても増やす置き換えはしない（歩数を使い切ったときと同じく、そこで終わり）。
@@ -115,7 +140,7 @@ impl<'b> GlyphBuffer<'b> {
             self.capped = true;
             return Ok(false);
         }
-        let (flags, mut cluster) = (first.flags & !IGNORABLE, first.cluster);
+        let (flags, source, mut cluster) = (first.flags & !IGNORABLE, first.source, first.cluster);
         let mut rest = used;
         while !rest.is_empty() {
             let (part, next) = rest.split_at_checked(chunk_len(1)).unwrap_or((rest, &[]));
@@ -126,14 +151,53 @@ impl<'b> GlyphBuffer<'b> {
             rest = next;
         }
         for &id in with {
-            self.output.push(Glyph { id, flags, cluster })?;
+            self.output.push(Glyph { flags, cluster, ..Glyph::new(id, source) })?;
         }
         self.at = to;
         Ok(true)
     }
 
+    /// 次の `n` 個（残りより多ければ残りの全部）を 1 つのまとまりにする：もとの字を、その中のいちばん小さいものにそろえる。端の字形と
+    /// 同じ字に当たる前後の字形も、いっしょにそろえる（1 つのまとまりを割らない）。書き換えて見た字形の数を返す：呼び手が歩数から引く
+    /// （前後の同じ字の並びが長いと、`n` よりずっと多いことがある）。
+    pub(crate) fn merge(&mut self, n: usize) -> Result<u64, Error> {
+        let to = self.at.saturating_add(n.min(self.rest()));
+        let inner = self.input.as_slice().get(self.at..to).unwrap_or(&[]);
+        let (Some(first), Some(last)) = (inner.first().map(|g| g.cluster), inner.last().map(|g| g.cluster)) else {
+            return Ok(0);
+        };
+        let budget = self.input.budget();
+        let mut low = first;
+        for g in inner {
+            budget.spend(1)?;
+            low = low.min(g.cluster);
+        }
+        let mut seen = 0u64;
+        // 中と、後ろに続く「最後の字形と同じ字」
+        for (k, g) in self.input.as_mut_slice().iter_mut().enumerate().skip(self.at) {
+            if k >= to && (g.cluster != last || low == last) {
+                break;
+            }
+            budget.spend(1)?;
+            g.cluster = low;
+            seen = seen.saturating_add(1);
+        }
+        // 前に書いた「1 つ目の字形と同じ字」
+        if low != first {
+            for g in self.output.as_mut_slice().iter_mut().rev() {
+                if g.cluster != first {
+                    break;
+                }
+                budget.spend(1)?;
+                g.cluster = low;
+                seen = seen.saturating_add(1);
+            }
+        }
+        Ok(seen)
+    }
+
     /// 書いたものの後ろに、新しい字形を足す（読む側は動かさない。AAT の挿入。今の字形の後ろなら、先に [`GlyphBuffer::keep`] で
-    /// 1 つ写す）。もとの字は `cluster`、旗は立てない。頭打ちに当たれば、何もせずに偽（[`GlyphBuffer::replace`] と同じ決め）。
+    /// 1 つ写す）。もとの字と字形を作った字は `cluster`、旗は立てない。頭打ちに当たれば、何もせずに偽（[`GlyphBuffer::replace`] と同じ決め）。
     pub(crate) fn add_new(&mut self, with: &[GlyphId], cluster: u32) -> Result<bool, Error> {
         if with.is_empty() {
             return Ok(true);
@@ -144,7 +208,7 @@ impl<'b> GlyphBuffer<'b> {
             return Ok(false);
         }
         for &id in with {
-            self.output.push(Glyph { id, flags: 0, cluster })?;
+            self.output.push(Glyph::new(id, cluster))?;
         }
         Ok(true)
     }
@@ -181,7 +245,7 @@ impl<'b> GlyphBuffer<'b> {
         let rest = self.rest();
         let room = n.max(rest);
         let mut next = MVec::with_capacity(self.input.budget(), room.saturating_add(rest))?;
-        next.resize_to(room, Glyph { id: GlyphId(0), flags: 0, cluster: 0 })?;
+        next.resize_to(room, Glyph::new(GlyphId(0), 0))?;
         next.append_slice(self.input.as_slice().get(self.at..).unwrap_or(&[]))?;
         self.input = next;
         self.at = room;
