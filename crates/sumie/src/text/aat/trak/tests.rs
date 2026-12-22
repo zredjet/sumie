@@ -136,10 +136,33 @@ fn fractions_are_added_before_scaling() {
 #[test]
 fn positions_do_not_accumulate() {
     let (by, size) = (-14.5, 13.25);
-    for k in 0..2000u32 {
+    for k in 0..2000i32 {
         let exact = (f64::from(k) * 1195.0 + f64::from(k) * by) * size / 2048.0;
-        let got = reach(i64::from(k) * 1195, k, by, size, 2048);
+        let got = reach(i64::from(k) * 1195, k.into(), by, size, 2048);
         assert!((got - exact).abs() <= exact * f64::EPSILON, "{k}");
     }
     assert_eq!(reach(0, 0, by, size, 2048), 0.0);
+}
+
+/// `f64` の計算の順（determinism.md §8.1）。期待値は、同じ式を Python で計算したビットの並びで、ほかの順（先に割る・先に大きさを掛ける・
+/// 量を分けて掛ける・`b` の側から補う・掛けてから割る）では、どれかの桁が違う。
+#[test]
+fn the_order_of_the_operations() {
+    for (k, bits) in [
+        (5, 0x4043_77c6_a7ef_9db3_u64),
+        (7, 0x404b_4149_5182_a994),
+        (115, 0x408b_fc2d_9168_72b1),
+        (183, 0x4096_4431_9ce0_75f7),
+    ] {
+        assert_eq!(reach(600 * k, k, -14.5, 13.3, 1000).to_bits(), bits, "{k}");
+    }
+    for (a, b, size, bits) in [
+        (3, -7, 11.0, 0x3ff5_5555_5555_5556_u64),
+        (-9, -2, 12.0, 0xc01a_aaaa_aaaa_aaab),
+        (-9, 2, 15.0, 0x3fc5_5555_5555_5580),
+        (-9, 5, 14.0, 0x3fd5_5555_5555_5540),
+    ] {
+        let t = Track { sizes: sizes(&[10, 16]), tracks: vec![(0, vec![a, b])] };
+        assert_eq!(tracking(&trak(Some(&t), None), Some(size)).to_bits(), bits, "{a}..{b}");
+    }
 }

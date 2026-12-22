@@ -4915,18 +4915,37 @@ fn run_aat(
     };
     r.stopped |= !placed;
     let links = placing.links;
-    if let (Some(d), Some(_)) = (face.table(Table::Trak), face.table(Table::Stat)) {
-        r.shaped = true;
-        // 照らす相手（書体の単位で組ませた hb-shape）は整数に丸め、結びを直す前に、まとまりの 1 つ目の字形の送りに足す
-        let by = (trak::tracking(d, input.point_size) + 0.5).floor() as i32;
-        for (k, (g, p)) in line.iter().zip(pos.as_mut_slice()).enumerate() {
-            budget.spend(cost::OP_STEP)?;
-            if k == 0 || g.flags & AAT_INNER == 0 {
-                p.x_advance = p.x_advance.saturating_add(by);
-            }
+    // `text::aat` の「使い方」の 4：見えない字の送りと横のずれは、結びを直す前に 0 にする（記号の送りは H が決めるので、ここでは残す）
+    for (g, p) in line.iter().zip(pos.as_mut_slice()) {
+        budget.spend(cost::OP_STEP)?;
+        if g.flags & IGNORABLE != 0 {
+            (p.x_advance, p.x_offset) = (0, 0);
         }
     }
-    links.settle(pos.as_mut_slice())?;
+    if let (Some(d), Some(_)) = (face.table(Table::Trak), face.table(Table::Stat)) {
+        r.shaped = true;
+        // 「使い方」の 5 のとおり、量の個数を数えて足す（照らす相手は書体の単位で組ませた hb-shape なので、量を整数に丸める）
+        let by = (trak::tracking(d, input.point_size) + 0.5).floor() as i32;
+        let mut before: MVec<'_, i32> = MVec::with_capacity(budget, line.len())?;
+        let mut count = 0i32;
+        for (k, g) in line.iter().enumerate() {
+            budget.spend(cost::OP_STEP)?;
+            before.push(count)?;
+            let takes = (k == 0 || g.flags & AAT_INNER == 0) && g.flags & IGNORABLE == 0;
+            count = count.saturating_add(takes.into());
+        }
+        let roots = links.settle(pos.as_mut_slice())?;
+        for (k, p) in pos.as_mut_slice().iter_mut().enumerate() {
+            budget.spend(cost::OP_STEP)?;
+            let at = |k: usize| before.get(k).copied().unwrap_or(count);
+            let own = at(k.saturating_add(1)).saturating_sub(at(k));
+            let root = roots.get(k).and_then(|&r| usize::try_from(r).ok()).unwrap_or(k);
+            p.x_advance = p.x_advance.saturating_add(by.saturating_mul(own));
+            p.x_offset = p.x_offset.saturating_add(by.saturating_mul(at(root).saturating_sub(at(k))));
+        }
+    } else {
+        links.settle(pos.as_mut_slice())?;
+    }
     finish(&mut buffer, &mut pos)?;
     let line = buffer.glyphs();
     if line.len() != pos.len() || line.iter().any(|g| g.id == DELETED) {

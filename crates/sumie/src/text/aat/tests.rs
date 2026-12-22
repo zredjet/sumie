@@ -10,8 +10,8 @@
 
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
-    Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, contextual, kerx, kerx0, kerx1, kerx4, letters,
-    letters_and_marks, ligature, lookup, morx, random, rearrangement, trak,
+    Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, contextual, feat, kerx, kerx0, kerx1, kerx4,
+    letters, letters_and_marks, ligature, lookup, morx, random, rearrangement, trak,
 };
 use sumie_testkit::font_gen::{FontBuilder, stat};
 
@@ -129,6 +129,32 @@ fn links_are_resolved_before_deleted_glyphs_go() {
     let track = Track { sizes: vec![10 << 16, 20 << 16], tracks: vec![(0, vec![100, 100])] };
     let font = font.table(b"trak", trak(Some(&track), None)).table(b"STAT", stat());
     assert_eq!(line(font, "ABCD"), "20=0@0,0 3=2@-10,45 4=3@1430,0");
+}
+
+/// 見えない字の送りと横のずれは、結びを解く前になくなる（縦のずれは残る）：間の見えない字の幅も、`trak` の量も、結ばれた字形の戻る分に
+/// 入らない。期待値は、字ごとのまとまりで組んだ hb-shape の出力（この書体には空白がないので、HarfBuzz は見えない字の字形を並びから除く。
+/// 19 の位置はここだけのもの）。
+#[test]
+fn ignorable_glyphs_take_no_room_before_the_links() {
+    // A を印にし、ZWJ（字形 19）と C を、印に結んで次の印にする
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = |ignorable: u16| {
+        let glyphs: &[_] = if ignorable == 5 { &[(1, 4), (3, 5), (19, 5)] } else { &[(1, 4), (3, 5)] };
+        machine(6, glyphs, &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0x8000, &[0])])
+    };
+    let run = |linked: u16, by: Option<i16>| {
+        let hook = kerx4(&m(linked), &Attach::Places(vec![[100, 50, 10, 5]]), ALL);
+        let mut font = letters_and_marks(ALL).table(b"kerx", kerx(2, &[(4, hook)]));
+        if let Some(by) = by {
+            let track = Track { sizes: vec![10 << 16, 20 << 16], tracks: vec![(0, vec![by, by])] };
+            font = font.table(b"trak", trak(Some(&track), None)).table(b"STAT", stat());
+        }
+        line(font, "BA\u{200d}CB")
+    };
+    assert_eq!(run(0, None), "2=0@0,0 1=1@520,0 19=2@1030,0 3=3@610,45 2=4@1560,0");
+    assert_eq!(run(0, Some(100)), "2=0@0,0 1=1@620,0 19=2@1230,0 3=3@710,45 2=4@1860,0");
+    assert_eq!(run(5, None), "2=0@0,0 1=1@520,0 19=2@520,45 3=3@610,90 2=4@1560,0");
+    assert_eq!(run(5, Some(100)), "2=0@0,0 1=1@620,0 19=2@620,45 3=3@710,90 2=4@1860,0");
 }
 
 /// 並びの頭で消えた字形のまとまりは、次の字形に移る。全部消えれば何も残らない。
@@ -264,7 +290,7 @@ fn many_replaced_glyphs_stay_in_the_estimate() {
         let r = shape(font, &AatInput { text: "ABCD", ..AatInput::default() }).0;
         assert!(r.stopped, "{n}");
     }
-    // 副表ごとに、並びの全部の字形を新しい番号にする
+    // 副表ごとに、並びの全部の字形を新しい番号にする。48 字からは、番号の全部（65,536 個）に届く
     for n in [4u16, 48, 200] {
         let share = STEPS_PER_CHAR as u32 * u32::from(n) + (1 << 14);
         let g = u32::from(n);
@@ -275,11 +301,32 @@ fn many_replaced_glyphs_stay_in_the_estimate() {
             (4, 1, lookup(8, &map, 2, 0))
         };
         let subtables = (0..count).map(turn).collect();
-        let font = letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])).build();
-        let text: String = "ABCDEFGHIJKLMNOPQRSTUVW".chars().cycle().take(n.into()).collect();
+        let font = letters(n + 1).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])).build();
+        let text: String = ('A'..).take(n.into()).collect();
         let r = shape(font, &AatInput { text: &text, ..AatInput::default() }).0;
         assert!(r.work > r.steps * cost::SHAPE_STEP);
+        // 式は、番号の全部に届いたときの手間に近い（低く見積もれば落ちる）
+        let room = work(g.into(), 0) - r.work;
+        assert!(n != 48 || room * 30 < r.work, "{room}・{}", r.work);
     }
+}
+
+/// `feat` の行を上限まで読み、歩数を使い切っても、手間は見積もりの式の内。
+#[test]
+fn a_long_feat_stays_in_the_estimate() {
+    let stay = Machine {
+        classes: 5,
+        glyphs: vec![(1, 4)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![N, N]), (0, 0x4000, vec![N, 0])],
+    };
+    let table = only(1, contextual(&stay, &[lookup(6, &[(1, 1)], 2, ALL)], ALL));
+    let rows: Vec<_> = (0..1024).map(|k| (k, 0, vec![0])).collect();
+    let font = letters(ALL).table(b"morx", table).table(b"feat", feat(&rows)).build();
+    let r = shape(font, &AatInput { text: "A", features: &[(*b"liga", 0)], ..AatInput::default() }).0;
+    let room = work(1, 1) - r.work;
+    assert!(r.stopped && room < 1024 * cost::OP_STEP, "{room}・{}", r.work);
 }
 
 /// 歩数の数え方のうち、種の固定値に出ないもの：同じ番号への置き換えは、置き換わった字形に数えない・非文脈の副表の途中で
@@ -373,6 +420,24 @@ fn links_are_followed_without_recursion() {
     assert_eq!(resolved(&[0, NONE, NONE, 9], &pos), [(1 + 1, 1), (2, 20), (3, 300), (4, 4000)]);
 }
 
+/// 結びの元の番号：連なりは初めの字形まで。行から離れる動きの引き継ぎは、横に結ばれていない。結びがなければ空。
+#[test]
+fn roots_of_the_links() {
+    let roots = |to: &[u32]| {
+        let b = budget();
+        let mut links = Links::new(&b);
+        for (k, &l) in to.iter().enumerate().filter(|l| *l.1 != NONE) {
+            links.set(to.len(), k, l).unwrap();
+        }
+        links.settle(&mut vec![at(100, 0, 0); to.len()]).unwrap().as_slice().to_vec()
+    };
+    assert_eq!(roots(&[NONE, 0, 1, 2]), [0; 4]);
+    assert_eq!(roots(&[3, NONE, 1, NONE]), [3, 1, 1, 3]);
+    assert_eq!(roots(&[NONE, 0, PREVIOUS, 2]), [0, 0, 2, 2]);
+    assert_eq!(roots(&[1, 0, 0, 9]), [0, 0, 0, 3]);
+    assert_eq!(roots(&[NONE; 4]), []);
+}
+
 /// 長い連なりでもスタックを使わず、手間は字形の数に比例する。
 #[test]
 fn long_chains_are_linear() {
@@ -385,11 +450,12 @@ fn long_chains_are_linear() {
     }
     let before = b.work();
     let mut pos = vec![at(1, 0, 1); n];
-    links.settle(&mut pos).unwrap();
+    let roots = links.settle(&mut pos).unwrap();
     assert_eq!((pos[0].x_offset, pos[0].y_offset), (n as i32 - 1, 1));
+    assert!(roots.as_slice().iter().all(|&r| r as usize == n - 1));
     let each = (b.work() - before) as f64 / n as f64;
     // どの段の払いが抜けても、1 字形の分（`OP_STEP`）だけ減る
-    assert!((31.0..32.0).contains(&each), "{each}");
+    assert!((36.0..37.0).contains(&each), "{each}");
 }
 
 /// 行から離れる動きの初めの副表で、前の結びは外れる。あとの結びは、その字形だけ引き継ぎを切る。

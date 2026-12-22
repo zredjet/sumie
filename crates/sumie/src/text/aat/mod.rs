@@ -17,15 +17,22 @@
 //!      単位 O の口）、消した字形を残したまま当てる：Helvetica Neue の「ff!」、Athelas の「fl,」の間は詰まらない
 //!    - GPOS のある書体（`kerx` はない）：**先に** [`finish`] で消した字形を取り除き（位置は空の並びを渡す）、GPOS を当てる。GPOS に
 //!      `kern` の feature がなくて Apple の `kern` を使うときも、取り除いたあとに当てる
-//! 4. `trak` と `STAT` を持つ書体では、[`trak::tracking`] の値（端数のまま）を字形の送りに足す。足すのは、前の字の続き（結合の記号・
-//!    ZWJ・異体字選択子など、書記素の 2 つ目からの字）から来た字形を**除いた**字形と、並びの 1 つ目の字形（続きでも）。1 つの字から
-//!    できた 2 つの字形には両方に足し、並べ替えで前に出た母音の記号には、並びの頭でなければ足さない。まとまり（`cluster`）では
-//!    決まらない。記号の送りを 0 にするのは、足したあと
+//! 4. 見えない字の送りと横のずれ（縦のずれは残す）と、送りをなくす記号の送りを 0 にするのは、カーニングのあと、**結びを位置に直す前**：
+//!    結ばれた字形が元まで戻る分に、その送りとずれは入らない。消した字形は、結びを直すときはまだ並びにある
+//! 5. `trak` と `STAT` を持つ書体では、[`trak::tracking`] の量（端数のまま）を字形の送りに足す。**足さないのは、次の字から来た字形**
+//!    （並びの 1 つ目の字形には、それでも足す）：
+//!    - 一般の分類が Mn・Mc・Me の字（結合の記号）
+//!    - ZWJ と、ZWJ のすぐ後ろの絵文字、国旗の組の 2 つ目、肌の色（U+1F3FB〜1F3FF）、半角の濁点と半濁点（U+FF9E・FF9F）
 //!
-//!    HarfBuzz は、結びを位置に直す**前**に足す：結ばれた字形は相手から離れない。量は端数なので整数の送りには足さず、位置を画素の
-//!    単位に直すときに [`trak::reach`] で足す：（字形の始めまでの送りの和 ＋ 直したあとのずれ ＋ 個数 × 量）×（大きさ ÷ upem）。
-//!    個数は、その字形より前の、量を足した字形の数。結ばれた字形では、自分でなく**結びの元の字形**の個数を使う。書いた
-//!    `letter-spacing` は、そのあとに画素の単位で足す
+//!    まとまり（`cluster`）や、UAX #29 の書記素では決まらない：1 つの字からできた 2 つの字形には両方に足し、子音のつながり（ગ્લ）の
+//!    2 つ目の子音・ハングルの字母・U+0E33 にも足す。並べ替えで前に出た母音の記号には、並びの頭でなければ足さない
+//!
+//!    送りとずれを、（書体の単位の整数, 量の個数）の組で持つと、HarfBuzz と同じになる：
+//!    - 送りの個数は、量を足す字形で 1、ほかは 0。4 で送りを 0 にする字形は、個数も 0
+//!    - 結びを位置に直すとき、ずれの個数は「結びの元（[`Links::settle`] が返す。GPOS の記号でも同じ）より前の個数の和 − 自分より前の
+//!      個数の和」。結ばれていなければ 0。この和には、消した字形の 1 も入る
+//!    - 字形の位置は [`trak::reach`]（それより前の送りの和 ＋ 自分のずれ, それより前の送りの個数の和 ＋ 自分のずれの個数）。こちらの和は、
+//!      消した字形を取り除いた並びで数える。書いた `letter-spacing` は、そのあとに画素の単位で足す
 //!
 //! M5 では横書きの左から右だけを組む（縦だけの副表は飛ばす）。どの段も、歩数を使い切ったらそこでやめて偽を返す：呼び手は今の字形の
 //! まま続ける（ADR-34）。
@@ -72,6 +79,8 @@ const CROSS_STREAM: u32 = 0x4000_0000;
 /// `chars` 字の区切りを、`features` 個の feature を求めて AAT で組む手間の上限（見積もりの式。歩数の持ち分と並べ替える型の大きさに
 /// 依るので、`cost` でなくここに置く：係数は `cost` の「O・K」。字を字形に写す分と、送りを引く分は
 /// 呼び手が足す）。歩数の持ち分が 1 つの区切りの全部の段に効くので、書体の中身に依らない。
+///
+/// `chars` は、並べた字形の数で、歩数の持ち分（[`Steps::new`]）に渡すのと同じ数：書体にない合成済みの字を分けて並べるなら、分けたあとの数。
 pub(crate) const fn work(chars: u64, features: u64) -> u64 {
     let share = chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE);
     let steps = share.saturating_mul(cost::SHAPE_STEP);
@@ -145,17 +154,22 @@ impl<'b> Links<'b> {
     /// 結びを位置に直す。結んだ字形の横のずれは、相手のずれに、相手の始めまで戻る分を足したものになる（縦のずれは、結んだときに
     /// 相手のずれを足してある：[`kerx`]）。行から離れる動きの引き継ぎは、縦のずれだけに足す。相手が、また別の字形に結ばれて
     /// いれば、そちらを先に直す（輪になっていれば、初めに着いた字形を、まだ結びのないものとみなして始める）。
-    pub(crate) fn settle(mut self, pos: &mut [GlyphPos]) -> Result<(), Error> {
+    ///
+    /// 返すのは、字形ごとの、結びの元の字形（たどった先の、結びのない字形）の番号。結ばれていなければ自分で、結びが 1 つもなければ空の
+    /// 並び（使い方の 5）。
+    pub(crate) fn settle(mut self, pos: &mut [GlyphPos]) -> Result<MVec<'b, u32>, Error> {
         if self.to.is_empty() {
-            return Ok(());
+            return Ok(self.to);
         }
         let budget = self.to.budget();
         // 字形の始めの、行の頭からの距離
         let mut starts: MVec<'_, i64> = MVec::with_capacity(budget, pos.len())?;
+        let mut roots: MVec<'b, u32> = MVec::with_capacity(budget, pos.len())?;
         let mut x = 0i64;
-        for p in pos.iter() {
+        for (k, p) in (0..).zip(pos.iter()) {
             budget.spend(cost::OP_STEP)?;
             starts.push(x)?;
+            roots.push(k)?;
             x = x.saturating_add(p.x_advance.into());
         }
         let mut path: MVec<'_, u32> = MVec::new(budget);
@@ -186,9 +200,13 @@ impl<'b> Links<'b> {
                     p.x_offset = to_i32(back.saturating_add(p.x_offset.into()));
                     p.y_offset = p.y_offset.saturating_add(if cross { base.y_offset } else { 0 });
                 }
+                let root = roots.get(from).copied().filter(|_| !cross);
+                if let (Some(root), Some(slot)) = (root, roots.get_mut(at)) {
+                    *slot = root;
+                }
             }
         }
-        Ok(())
+        Ok(roots)
     }
 }
 
@@ -204,7 +222,8 @@ pub(crate) struct Placing<'r, 'b> {
     pub(crate) links: Links<'b>,
     /// カーニングを効かせるか（`font-kerning: none` なら偽。`kerx` の形 4 の結びと、行から離れる形 1 は、いつも効く）
     pub(crate) kern: bool,
-    /// 対のカーニングで、右の字形を探すときに飛ばす字形の旗（結合の記号と、見えない字）
+    /// 対のカーニングで、右の字形を探すときに飛ばす字形の旗。HarfBuzz が飛ばすのは、GDEF に字形のクラスがなければ、一般の分類が Mn の字
+    /// （Mc・Me は飛ばさない）と、見えない字（Default_Ignorable。ただし U+115F・1160・3164・FFA0・1BCA0〜1BCA3 は飛ばさない）
     pub(crate) skip: u16,
     /// 書体の字形の数
     pub(crate) count: u16,
