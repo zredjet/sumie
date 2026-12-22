@@ -1,0 +1,7 @@
+ 0f<svg xmlns="http://www.w3.org/2000/svg" width="128" height="40" viewBox="0 0 128 40">
+<!-- E2d boxes 11 -->
+<!-- arc-x -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-arc-x" filterUnits="userSpaceOnUse" x="-20" y="-20" width="104" height="80" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha" result="t"><feFuncA type="discrete" tableValues="0 1 1 1 1 1 1 1"/></feComponentTransfer><feDiffuseLighting surfaceScale="4"><feDistantLight azimuth="30" elevation="45"/></feDiffuseLighting><feComposite in2="t" operator="in"/></filter><g filter="url(#f-arc-x)" ><rect x="21" y="9" width="31" height="19"/><path d="M32.5 6A12 12 0 0 0 32.5 30z" visibility="hidden"/></g></svg>
+<!-- cubic-turn -->
+<svg x="64" y="0" width="64" height="40"><filter id="f-cubic-turn" filterUnits="userSpaceOnUse" x="-20" y="-20" width="104" height="80" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha" result="t"><feFuncA type="discrete" tableValues="0 1 1 1 1 1 1 1"/></feComponentTransfer><feDiffuseLighting surfaceScale="4"><feDistantLight azimuth="30" elevation="45"/></feDiffuseLighting><feComposite in2="t" operator="in"/></filter><g filter="url(#f-cubic-turn)" ><rect x="12" y="12" width="40" height="16"/><path d="M48.7 24.7C44.9 12.1 40.998 12.0 41.0 12.0" visibility="hidden"/></g></svg>
+</svg>

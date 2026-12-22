@@ -34,10 +34,11 @@
 - `e2d/`：照明：feDiffuseLighting・feSpecularLighting（M4 の単位 E2d。ADR-215）：`value.svg`（光源 3 種 × 拡散・鏡面、定数・指数・円錐・色）・
   `edge.svg`（法線の枠：自分の部分領域と入りの部分領域の辺ごとの決まり）・`syntax.svg`（壊れた値と光源の選び方）・
   `space-chain.svg`（linearRGB の filter と、ほかのプリミティブとの前後）・`units.svg`（拡大・反転・viewBox・objectBoundingBox）・
-  `local.svg`（回した・斜めの群）・`flat.svg`（決まった色の高さ）・`special.svg`（光源が面に触れる・真下・あふれる大きさ）・
+  `local.svg`（回した・斜めの群）・`flat.svg`（決まった色の高さ）・`special.svg`（光源が面に触れる・真下・あふれる大きさと、
+  linearRGB の照明で黒とみる、ごく小さい α の色の書き方）・
   `bounds.svg`（中身の箱の縁：中身の形・後ろの段・群の変形・filter の領域）・`boxes.svg`（中身の箱の積み方：図形の和・線・
-  パスの数と曲線の箱・太さが画面の単位の線・要素の変形の並び・use・入れ子の svg・transform-box。箱の辺が f32 の丸めの分だけ画素の境から出るかどうかで、縁の
-  1 画素が変わる）・`narrow.svg`（部分領域の縁：段を通った入りと、後ろの段が要る範囲を狭める形）・`reach.svg`（値の箱：照明の前の
+  パスの数と曲線の箱・太さが画面の単位の線・要素の変形の並び・use・入れ子の svg・transform-box・続けて描く図形のまとまりと層になる群・
+  面積 0 の図形。箱の辺が f32 の丸めの分だけ画素の境から出るかどうかで、縁の 1 画素が変わる）・`narrow.svg`（部分領域の縁：段を通った入りと、後ろの段が要る範囲を狭める形）・`reach.svg`（値の箱：照明の前の
   段ごと）・`image.svg`（feImage を照明と合成が読む形。縮めた画像の写し方）・`known.svg`（既知の差。ADR-215 (8)）は、
   `crates/sumie/src/plan/tests/filter_light/data.rs` の組を 64 × 40 の升に並べたもの（`edge.svg` のうち `input-visible`・
   `input-visible-left` は、升の縁で切られると既知の差になるので `known.svg` に置く。`REACH` の空の中身と遠い中身の 7 組は、升の中では照明に
