@@ -269,7 +269,7 @@ pub(super) fn fx_caps<'b>(tree: &Tree, budget: &'b Budget<'b>) -> Result<[u64; 2
         let n = counts.get(at).copied().unwrap_or(0);
         let i = counts.get(at.saturating_add(1)).copied().unwrap_or(0);
         let url = defs.get(u.def as usize).filter(|d| d.kind != FILTER_CSS);
-        let alpha = u64::from(had_url && url.is_some_and(|d| d.reads_alpha != 0));
+        let alpha = u64::from(had_url && url.is_some_and(|d| d.reads & crate::tree::filter::READS_ALPHA != 0));
         had_url |= url.is_some();
         cp = cp.saturating_add(n).saturating_add(alpha);
         ci = ci.saturating_add(i).saturating_add(alpha);
@@ -434,6 +434,8 @@ fn source(
         needs.push(PixelBox::EMPTY)?;
     }
     let ps = prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
+    // 中身を直に読む照明の法線の枠を、中身の箱から決める（M4 の単位 E2d）
+    filter::light::content_frames((tree, fuse, &m), ps, inputs.as_slice(), bound, needs.as_mut_slice(), budget)?;
     let src = filter::plan_back(ps, inputs.as_slice(), need, bound, needs.as_mut_slice(), budget)?;
     Ok((fr, if src.is_empty() { PixelBox::EMPTY } else { src }, at))
 }
@@ -521,6 +523,8 @@ impl Tree {
             .saturating_add(push_cost(size_of::<PixelBox>() as u64))
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         tot.plan_work = tot.plan_work.saturating_add(image_plan_work(n, ni));
+        // 中身の箱（照明。M4 の単位 E2d）
+        tot.plan_work = tot.plan_work.saturating_add(filter::light::content_work(self, f.fuse, n, ni));
         Ok(Area::new(area.grid, z))
     }
 
@@ -610,6 +614,9 @@ impl Tree {
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         // 計画の段の手間と表
         tot.plan_work = tot.plan_work.saturating_add(plan_work(n, ni));
+        // 中身の箱（照明。FB と FE で 2 度。M4 の単位 E2d）
+        let frames = filter::light::content_work(self, f.fuse, n, ni).saturating_mul(2);
+        tot.plan_work = tot.plan_work.saturating_add(frames);
         // 色の段の表（計画の FE が作る。M4 の単位 E1a）
         let nc = prims.iter().filter(|p| p.kind == filter::K_COLOR).count() as u64;
         tot.fcolors = tot.fcolors.saturating_add(nc);

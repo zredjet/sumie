@@ -140,8 +140,9 @@ pub(crate) struct FilterDef {
     pub(crate) per_pixel: u8,
     /// CSS の型紙で、どの関数も α を変えない（1。opacity() の α の行が恒等でなければ 0）
     pub(crate) keeps_alpha: u8,
-    /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（1）
-    pub(crate) reads_alpha: u8,
+    /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（[`READS_ALPHA`]）・どれかの照明が中身（SourceGraphic・
+    /// SourceAlpha）を直に読む（[`READS_LIT`]。M4 の単位 E2d）の印
+    pub(crate) reads: u8,
     /// 要素を指す feImage（型紙を引けたもの）の最初のプリミティブ（[`FilterSet::prims`] の番号。なければ NONE。続きは
     /// [`Prim::next_image`]。平らにする段が使いごとに、プリミティブの数でなく feImage の数だけ歩む。木を作り終えるときに
     /// つなぐ。M4 の単位 E1c）
@@ -149,6 +150,10 @@ pub(crate) struct FilterDef {
 }
 
 impl Plain for FilterDef {}
+
+/// [`FilterDef::reads`] の印。
+pub(crate) const READS_ALPHA: u8 = 1;
+pub(crate) const READS_LIT: u8 = 2;
 
 /// filter のプリミティブ。
 #[repr(C)]
@@ -950,7 +955,7 @@ fn element_def(
         }
     }
     let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
-    let reads_alpha = resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
+    let reads = resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
     set.defs.push(FilterDef {
         region,
         node,
@@ -962,7 +967,7 @@ fn element_def(
         later,
         per_pixel: 0,
         keeps_alpha: 0,
-        reads_alpha: u8::from(reads_alpha),
+        reads,
         first_image: NONE,
     })
 }
@@ -1340,7 +1345,7 @@ fn light(
 }
 
 /// 型紙のプリミティブの入力の名前を解く（`SourceGraphic`・`SourceAlpha` を先に、次に前で最も近い result、なければ前の
-/// プリミティブ（初めなら SourceGraphic））。どれかの入力が SourceAlpha なら真を返す。
+/// プリミティブ（初めなら SourceGraphic））。[`FilterDef::reads`] の印を返す。
 #[allow(clippy::too_many_arguments, reason = "集める途中の置き場をまとめて渡す")]
 fn resolve_inputs(
     d: &Document<'_>,
@@ -1351,9 +1356,9 @@ fn resolve_inputs(
     names: &mut MVec<'_, ResultName>,
     pend: &MVec<'_, u32>,
     budget: &Budget<'_>,
-) -> Result<bool, Error> {
+) -> Result<u8, Error> {
     let attrs = d.xml.attrs.as_slice();
-    let mut alpha = false;
+    let mut reads = 0u8;
     let value = |i: u32| attrs.get(i as usize).map_or(&[][..], |a| d.xml.value(d.input, a));
     // 名前の順（同じ名前はプリミティブの順：並べ替えは安定）
     stable_sort_try(budget, names.as_mut_slice(), |a, b| {
@@ -1393,13 +1398,18 @@ fn resolve_inputs(
                     }
                 }
             };
-            alpha |= resolved == IN_SOURCE_ALPHA;
+            if resolved == IN_SOURCE_ALPHA {
+                reads |= READS_ALPHA;
+            }
+            if matches!(p.kind, P_DIFFUSE | P_SPECULAR) && matches!(resolved, IN_SOURCE_ALPHA | IN_SOURCE_GRAPHIC) {
+                reads |= READS_LIT;
+            }
             if let Some(x) = set.inputs.get_mut(slot_at) {
                 *x = resolved;
             }
         }
     }
-    Ok(alpha)
+    Ok(reads)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1423,7 +1433,7 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
         later: 0,
         per_pixel: 1,
         keeps_alpha: 1,
-        reads_alpha: 0,
+        reads: 0,
         first_image: NONE,
     })?;
     Ok(at)

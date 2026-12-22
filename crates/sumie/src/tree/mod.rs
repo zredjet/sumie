@@ -483,6 +483,11 @@ pub(crate) struct Effect {
 
 impl Plain for Effect {}
 
+/// [`Effect::own`]：filter の並びのすぐ後ろに置く、中身の見える矩形（`bbox`。要素の子の座標系で、並びの filter の効果の `bbox` と
+/// 同じ座標系。決められなければ空）を持つ効果（種類は [`TEMPLATE_FILTER`]、型紙は NONE）。並びが url の filter 1 つだけで、
+/// その filter に中身を直に読む照明があるときだけ置く（M4 の単位 E2d）。
+pub(crate) const EFFECT_VISIBLE: u8 = 3;
+
 /// 表示の並びの 1 つ（計画と描く段が順になめる。ADR-123）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -585,7 +590,10 @@ pub(crate) struct FilterUse {
     /// 連鎖の頭の区間：層の区間がみな色の関数だけの CSS の型紙（1。回転・斜めの下でも描く先の画素ごとに求める。ADR-207 (8)）。
     /// 続きの区間は 0
     pub(crate) pixel: u8,
-    pub(crate) pad: [u8; 6],
+    pub(crate) pad: [u8; 2],
+    /// 中身の箱（見える矩形。[`EFFECT_VISIBLE`] の効果）の [`Tree::effects`] の番号。中身を直に読む照明のない使いは NONE（M4 の
+    /// 単位 E2d）
+    pub(crate) vis: u32,
 }
 
 impl Plain for FilterUse {}

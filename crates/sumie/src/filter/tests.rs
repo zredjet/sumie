@@ -165,6 +165,10 @@ fn random_chain(r: &mut Rng) -> Chain {
                 q.edge = 1 + r.i(3) as u8;
                 q.keep = r.i(2) as u8;
                 q.aux = random_table(r, &q, &mut tables);
+                // 中身の箱から決めた法線の枠（[`light::content_frames`] が置く）
+                if r.i(3) == 0 {
+                    q.tile = bx(r.s(-12, 12), r.s(-12, 12), r.s(13, 40), r.s(13, 40));
+                }
                 inputs.push(pick(r));
                 q.inputs = [at, 1];
             }

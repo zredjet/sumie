@@ -318,6 +318,7 @@ pub(crate) fn build_tree_with(
         root_blend: false,
         bbox_need: 0,
         vbox_need: 0,
+        lit_need: 0,
         sbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
         shapes: MVec::with_capacity(budget, cap(w.clip_shapes)?)?,
@@ -805,6 +806,9 @@ const OPEN_ROOT: u8 = 2;
 /// [`Open::vall`] の印：marker を付けた図形がある・% の長さがある。
 const VALL_MARKER: u8 = 1;
 const VALL_REL: u8 = 2;
+/// [`Open::vall`] の印：部分木（自分は除く）に filter か mask を掛けた要素がある（Chrome の見える矩形は filter で広がり、mask で
+/// 丸めの段が増える。照明の中身の箱を決められないものにする。feImage の型紙は読まない。M4 の単位 E2d）。
+const VALL_LAYER: u8 = 4;
 
 impl Open {
     fn new(item: &WalkItem, group: u32, owner: u32, kind: u8) -> Open {
@@ -913,6 +917,8 @@ const FILT_MAY_MOVE: u8 = 8;
 /// 4・6 回目のレビュー）。
 const FILT_CUT_CLIP: u8 = 16;
 const FILT_CUT_MASK: u8 = 32;
+/// [`Open::filt`] の印：並びのすぐ後ろに中身の見える矩形の効果（[`EFFECT_VISIBLE`]）を置いた（M4 の単位 E2d）。
+const FILT_VISIBLE: u8 = 64;
 
 /// 図形・画像の中身が Chrome の言う空（大きさ 0 以下の rect・circle・ellipse、パスのデータのない・初めの命令の壊れた path、点のない
 /// polyline・polygon、href のない・空の・外を指す image）：filter の群を中身がなくても残す規則から外す（Chrome は filter ごと描か
@@ -1164,6 +1170,10 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
         o.filt |= cut;
         o.filters = filters;
         out.bbox_need = out.bbox_need.saturating_add(1);
+        // 照明の中身の箱：中の図形と画像の見える矩形を集める（M4 の単位 E2d）
+        if moves & FILT_VISIBLE != 0 {
+            out.lit_need = out.lit_need.saturating_add(1);
+        }
         if let Some(rec) = shape {
             o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
             out.shapes.push(rec)?;
@@ -1192,6 +1202,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     // 表示の領域の切り取りの群は外接矩形を要らない（数えていない。C6 の 1 回目のレビュー）
     if has_fx && o.kind == 0 && o.shape != SHAPE_VIEWPORT {
         out.bbox_need = out.bbox_need.saturating_sub(1);
+        if o.filt & FILT_VISIBLE != 0 {
+            out.lit_need = out.lit_need.saturating_sub(1);
+        }
     }
     if o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
         out.sbox_need = out.sbox_need.saturating_sub(1);
@@ -1298,6 +1311,17 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                     live_url |= url && live;
                 }
             }
+        }
+        // 照明の中身の箱（M4 の単位 E2d）：中身の見える矩形を整数へ外へ丸めたもの。marker・filter か mask を掛けた子・有限でない箱
+        // があるか、根の CSS の箱で描く根の svg か、feImage の参照先の中（箱を丸めずに集める）なら決められない（空のまま：計画は
+        // 中身の箱を見ない）
+        if o.filt & FILT_VISIBLE != 0
+            && !root_css
+            && out.vbox_need == 0
+            && o.vall & (VALL_MARKER | VALL_LAYER) == 0
+            && let Some(e) = out.effects.get_mut(o.filters[0].saturating_add(o.filters[1]) as usize)
+        {
+            e.bbox = visible_px(o.vbox);
         }
         // pattern の中身と feImage の参照先の中身：Chrome 158 は、この 2 つの中身を絵として記録するときに「層・描く命令 1 つ・
         // 層を下ろす」の並びをもう 1 度畳む（描く木と同じ 1 度目の畳みのあとに）。効く filter の残らない filter の群の層は、
@@ -1439,7 +1463,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             drop_group(out);
             // 群を残さない filter（中身の空の図形・画像）の、開くときに積んだ効果を外す（図形・画像は中に効果を積まないので
             // 表の終わりにある。3 回目のレビュー）
-            let fx_end = o.filters[0].saturating_add(o.filters[1]) as usize;
+            let seen = u32::from(o.filt & FILT_VISIBLE != 0);
+            let fx_end = o.filters[0].saturating_add(o.filters[1]).saturating_add(seen) as usize;
             if has_filter && fx_end == out.effects.len() {
                 out.effects.truncate(o.filters[0] as usize);
             }
@@ -1523,7 +1548,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // 外接矩形を親の子の座標系へ写して足す（型紙への道は伝えない。Chrome と同じく子の箱を写した和）。feImage の参照先の
         // 型紙の中は、見える矩形も同じに写して足す（M4 の単位 E1c）
         let boxes = out.bbox_need > 0 && !o.bbox.is_empty();
-        let visible = out.vbox_need > 0 && !o.vbox.is_empty();
+        let visible = (out.vbox_need > 0 || out.lit_need > 0) && !o.vbox.is_empty();
         if o.kind == 0 && (boxes || visible) {
             budget.spend(cost::OP_STEP.saturating_mul(8))?;
             let to = if p.ctm_children == o.ctm_children { None } else { Some(p.ctm_children.invert()) };
@@ -1553,6 +1578,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // marker を付けた図形・% の長さがあることを、型紙の根まで伝える（M4 の単位 E1c）
         if o.kind == 0 {
             p.vall |= o.vall;
+            if has_filter || o.fx[1] != crate::xml::NONE {
+                p.vall |= VALL_LAYER;
+            }
         }
         // Chrome が層にする群が中にあることを、外の群まで伝える（層でない要素は中の様子をそのまま。絵の文脈では、1 度目の
         // 畳みが消したただ 1 つの層かどうかも：2 つ目からは層がある印にする）
@@ -1904,6 +1932,17 @@ fn open_filters(
         Ok(())
     })?;
     let count = u32::try_from(out.effects.len()).map_err(|_| too_big())?.saturating_sub(first);
+    // 中身を直に読む照明の filter だけの並び：中身の見える矩形の効果を並びのすぐ後ろに置く（箱は閉じるときに入れる。M4 の
+    // 単位 E2d）
+    let lit = |t: u32| out.fset.defs.get(t as usize).is_some_and(|x| x.reads & crate::tree::filter::READS_LIT != 0);
+    if single
+        && count == 1
+        && d.refs.weights.lit_sources
+        && out.effects.get(first as usize).is_some_and(|e| lit(e.template))
+    {
+        out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, ..effect(crate::xml::NONE) })?;
+        moves |= FILT_VISIBLE;
+    }
     // まだ描かない型紙を使う（pattern・marker・feImage の参照先の中身なら型紙に印。D2・E1・E2 でプリミティブの種類ごとに外す）
     if later && count > 0 && out.refuse_filter {
         let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
@@ -2242,6 +2281,8 @@ struct Out<'b> {
     sbox_need: u32,
     /// 見える矩形の要る開いた要素の数（feImage の参照先の型紙の根。0 なら見える矩形を求めない。M4 の単位 E1c）
     vbox_need: u32,
+    /// 見える矩形の要る開いた要素の数（中身を直に読む照明の filter を掛けた要素。[`FILT_VISIBLE`]。M4 の単位 E2d）
+    lit_need: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
     /// グラデーションの要素と stop と、木の終わりに解く塗り（C3）
@@ -2585,6 +2626,7 @@ fn visit(
         mark_empty(out, item.node);
         return Ok(());
     }
+    let need = [out.bbox_need, out.sbox_need, visible_need(out)];
     let path = PathRef {
         verbs: out
             .verbs
@@ -2597,16 +2639,8 @@ fn visit(
             .get(coords[0] as usize..(coords[0] as usize).saturating_add(coords[1] as usize))
             .unwrap_or(&[]),
     };
-    let geo = shape_geometry(
-        path,
-        item,
-        local,
-        &mut out.open,
-        &mut out.groups,
-        [out.bbox_need, out.sbox_need, out.vbox_need],
-        d.refs.weights.markers > 0,
-        budget,
-    )?;
+    let geo =
+        shape_geometry(path, item, local, &mut out.open, &mut out.groups, need, d.refs.weights.markers > 0, budget)?;
     let Some((ctm, bounds, only_moves)) = geo else {
         return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
     };
@@ -2641,7 +2675,7 @@ fn visit(
     // feImage の参照先の型紙の中の marker を付けた図形：型紙を見える矩形で切らない（Chrome は marker も見える矩形に入れる。
     // M4 の単位 E1c）
     if marked
-        && out.vbox_need > 0
+        && (out.vbox_need > 0 || out.lit_need > 0)
         && let Some(o) = out.open.as_mut_slice().last_mut()
     {
         o.vall |= VALL_MARKER;
@@ -3051,8 +3085,8 @@ fn used_image_size(w: Option<f64>, h: Option<f64>, iw: f64, ih: f64) -> (f64, f6
 /// 画像の表示の領域を、開いた群の clip-path・mask の objectBoundingBox の箱と、feImage の参照先の型紙の見える矩形に入れる
 /// （hidden も入る。値が有限のときだけ）。
 fn image_bbox(out: &mut Out<'_>, view: Rect) {
-    let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
-    if (boxes || visible)
+    let (boxes, visible) = (out.bbox_need > 0, visible_need(out));
+    if (boxes || visible > 0)
         && let Some(o) = out.open.as_mut_slice().last_mut()
         && [view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite())
     {
@@ -3061,8 +3095,8 @@ fn image_bbox(out: &mut Out<'_>, view: Rect) {
             o.sbox = o.sbox.union(&view);
         }
         // feImage の参照先の型紙の中の画像は、表示の領域が見える矩形（Chrome と同じ。M4 の単位 E1c）
-        if visible {
-            o.vbox = visible_union(o.vbox, view);
+        if visible > 0 {
+            o.vbox = visible_union(o.vbox, if visible == VISIBLE_PX { visible_px(view) } else { view });
         }
     }
 }
@@ -3367,6 +3401,34 @@ fn visible_union(acc: Rect, b: Rect) -> Rect {
     }
 }
 
+/// [`visible_need`] の値：見える矩形をそのまま集める（feImage の参照先の型紙の中）・図形ごとに整数へ丸めて集める（中身を直に読む
+/// 照明の filter を掛けた要素の中）。
+const VISIBLE_EXACT: u32 = 1;
+const VISIBLE_PX: u32 = 2;
+
+/// 見える矩形を集めるか（0：集めない）。
+fn visible_need(out: &Out<'_>) -> u32 {
+    if out.vbox_need > 0 {
+        VISIBLE_EXACT
+    } else if out.lit_need > 0 {
+        VISIBLE_PX
+    } else {
+        0
+    }
+}
+
+/// 見える矩形を整数へ外へ丸める（Chrome の filter の中身の絵の箱：図形ごとに自分の座標系で丸め、filter を掛けた要素の子の
+/// 座標系で和をとってもう 1 度丸める。間の群では丸めない。Chrome 159 の絵から決めた。M4 の単位 E2d。ADR-215 (3)）。面積 0 の箱は
+/// そのまま（[`visible_union`] が捨てる）。有限の箱を受け取り、値は f32 の範囲に切って f32 に丸めてから。
+fn visible_px(b: Rect) -> Rect {
+    if !(b.x1 > b.x0 && b.y1 > b.y0) {
+        return b;
+    }
+    let near = |v: f64| crate::math::clamp(v, f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+    let (lo, hi) = (|v: f64| f64::from(near(v).floor()), |v: f64| f64::from(near(v).ceil()));
+    Rect { x0: lo(b.x0), y0: lo(b.y0), x1: hi(b.x1), y1: hi(b.y1) }
+}
+
 /// Chrome が feImage の参照先を描く層を切る「見える矩形」の、図形 1 つの分（図形の座標系。Chrome 158 の絵から決めた式。M4 の
 /// 単位 E1c。ADR-209 (2)）：外接矩形 `b`（塗りも線もない図形・visibility: hidden の図形も入る）を、線があれば（種類が none で
 /// なく太さが正。stroke-opacity・破線は見ない）太さの半分 h の決まった倍だけ四方へ広げる。倍は rect・circle・ellipse が 1、
@@ -3418,7 +3480,7 @@ fn shape_geometry(
             // 有限でない箱（線の太さ × 倍があふれる）は足せないので、型紙を見える矩形で切らない（1 回目のレビュー）
             let v = visible_box(local_b, c, local, line_like);
             if [v.x0, v.y0, v.x1, v.y1].iter().all(|x| x.is_finite()) {
-                o.vbox = visible_union(o.vbox, v);
+                o.vbox = visible_union(o.vbox, if need[2] == VISIBLE_PX { visible_px(v) } else { v });
             } else if !v.is_empty() {
                 o.vall |= VALL_MARKER;
             }

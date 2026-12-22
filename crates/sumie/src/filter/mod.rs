@@ -878,7 +878,7 @@ pub(crate) fn geometry(
         // SourceAlpha：前に url の filter の区間があれば、前の区間の結果の α（α だけを残す色の段を足して読む。Chrome 158 の絵は、
         // 前の結果に `0 0 0 1 0` の行だけの feColorMatrix を掛けて読む形と画素まで同じ）
         let mut alpha = IN_SOURCE_ALPHA;
-        if !css && had_url && def.reads_alpha != 0 && seg > start {
+        if !css && had_url && def.reads & crate::tree::filter::READS_ALPHA != 0 && seg > start {
             budget.spend(cost::FILTER_PRIM)?;
             let in_at = u32::try_from(inputs.len()).map_err(|_| budget.too_large())?;
             inputs.push(src)?;

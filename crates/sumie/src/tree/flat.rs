@@ -25,12 +25,12 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain};
-use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim};
+use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim, READS_ALPHA};
 use crate::tree::{
-    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, Effect, FilterUse, Group, MarkerRec, MarkerUse, MaskInfo,
-    OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP, OP_CLIP_SET,
-    OP_FILTER_BEGIN, OP_FILTER_END, OP_IMAGE_BEGIN, OP_IMAGE_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END, OP_PAINT,
-    OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_FILTER,
+    CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, EFFECT_VISIBLE, Effect, FilterUse, Group, MarkerRec, MarkerUse,
+    MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP,
+    OP_CLIP_SET, OP_FILTER_BEGIN, OP_FILTER_END, OP_IMAGE_BEGIN, OP_IMAGE_END, OP_MARKER, OP_MASK_BEGIN, OP_MASK_END,
+    OP_PAINT, OP_POP, OP_PUSH, OWNER_SHAPE, Op, PAINT_FIRST, PAINT_SECOND, PathNode, TEMPLATE_CLIP, TEMPLATE_FILTER,
     TEMPLATE_IMAGE, TEMPLATE_MARKER, TEMPLATE_PATTERN, TEMPLATE_SHAPE, Template,
 };
 use crate::xml::NONE;
@@ -465,7 +465,7 @@ fn walk_next(
         if d.kind == FILTER_ELEMENT {
             let joins = match w.state {
                 WALK_CHAIN | WALK_PRE => true,
-                WALK_PRE_ALPHA => d.reads_alpha == 0,
+                WALK_PRE_ALPHA => d.reads & READS_ALPHA == 0,
                 _ => false,
             };
             w.state = WALK_CHAIN;
@@ -509,6 +509,10 @@ fn filter_begins(
         return Ok(());
     }
     let start = fo.fuses.len();
+    // 中身の見える矩形（並びのすぐ後ろの効果。M4 の単位 E2d）
+    let after = g.filters[0].saturating_add(g.filters[1]);
+    let seen = effects.get(after as usize).is_some_and(|e| e.kind == TEMPLATE_FILTER && e.own == EFFECT_VISIBLE);
+    let vis = if seen { after } else { crate::xml::NONE };
     let mut w = ListWalk { k: 0, state: WALK_NONE };
     let mut head = start;
     while let Some((k, is_head)) = walk_next(&mut w, g, effects, fo.filters, budget)? {
@@ -527,7 +531,8 @@ fn filter_begins(
             segs: 0,
             vp_known: e.mode,
             pixel: u8::from(is_head && pixel),
-            pad: [0; 6],
+            pad: [0; 2],
+            vis,
         })?;
         if let Some(h) = fo.fuses.as_mut_slice().get_mut(head) {
             h.segs = h.segs.saturating_add(1);

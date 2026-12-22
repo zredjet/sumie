@@ -17,12 +17,15 @@
 //! 2 乗が 0 か f32 の最大を超える向きは 0 にし：[`unit`]、表へ入れる値と最後の値は f32 の端に切る：[`cap`]）。
 
 use super::{
-    Back, Env, K_LIGHT, Level, NO_SLOT, PlanPrim, PrimCx, Reader, Val, contains, expand, fill_mid, meet, mid_work,
-    norm, put, read_cost, reader_walk, split_slots, table_of,
+    Back, Env, GEOM, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, K_BLUR, K_COLOR, K_LIGHT, K_MERGE, K_MIX, K_MORPH, K_SHADOW,
+    K_SHIFT, K_TILE, Level, MIX_ARITHMETIC, MIX_ATOP, MIX_IN, MIX_OUT, MORPH_DILATE, NO_SLOT, PlanPrim, PrimCx, Reader,
+    Val, backward, blur_bound, contains, expand, fill_mid, inputs_of, meet, mid_work, norm, put, read_cost,
+    reader_walk, shift_bound, split_slots, table_of,
 };
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
+use crate::geom::Transform;
 use crate::mem::MVec;
 use crate::raster::{Payer, PixelBox};
 use crate::tree::Tree;
@@ -70,18 +73,148 @@ pub(super) fn frame(
     (j, i): (Option<u32>, usize),
     (z, _need): (PixelBox, PixelBox),
 ) -> PixelBox {
+    // 中身の箱から決めた側（[`content_frames`]。ほかの側は決まった箱の辺）
+    let own = if p.tile.is_empty() { p.sub } else { meet(p.sub, p.tile) };
     let c = norm(super::value_in(prims, j, i).4);
     if z.is_empty() || c.is_empty() {
-        return p.sub;
+        return own;
     }
     let lo = |s: i64, z: i64, c: i64| if z >= c { s.max(c) } else { s };
     let hi = |s: i64, z: i64, c: i64| if z <= c { s.min(c) } else { s };
     norm(PixelBox {
-        x0: lo(p.sub.x0, z.x0, c.x0),
-        y0: lo(p.sub.y0, z.y0, c.y0),
-        x1: hi(p.sub.x1, z.x1, c.x1),
-        y1: hi(p.sub.y1, z.y1, c.y1),
+        x0: lo(own.x0, z.x0, c.x0),
+        y0: lo(own.y0, z.y0, c.y0),
+        x1: hi(own.x1, z.x1, c.x1),
+        y1: hi(own.y1, z.y1, c.y1),
     })
+}
+
+/// 中身（SourceGraphic・SourceAlpha）を照らす照明の法線の枠のうち、中身の箱の縁で決まる側を [`PlanPrim::tile`] に置く
+/// （[`frame`] が読む。決まらない側は決まった箱の辺。どの側も決まらなければ空のまま）。
+///
+/// Chrome は中身の絵を「中身の箱 C ∪ 最後の出力の箱」の大きさで持つ。最後の出力の箱が C の内に収まる側では絵が C の縁で終わり、
+/// 照明の要る範囲（後ろの段の要る範囲を、段ごとに値の箱で狭めながら戻したもの）もその側で入りの箱の内なら、入りの箱の縁の画素を
+/// くり返して読む（ほかの側は縁の外の透明を読む）。C は木の段が集めた見える矩形（[`crate::tree::FilterUse::vis`]。feImage の
+/// 参照先と同じ数え方：ADR-209 (2)(b)）を外へ丸めた箱。値の箱（[`bounds`]）は広い側へ見積もる：広ければ「収まらない」になり、
+/// 中身の箱を見ないときと同じに描く。照明のあとに feTile があれば決めない（Chrome のタイルは入りの全体を読む）。
+///
+/// `needs` は長さ `prims` の空の箱で受け取り、空に戻して返す（置き場を借りるだけ）。計画の値（`bound`：Chrome の境の要る範囲）だけで
+/// 決まるので、描く範囲に依らない。
+pub(crate) fn content_frames(
+    (tree, fuse, m): (&Tree, u32, &Transform),
+    prims: &mut [PlanPrim],
+    inputs: &[u32],
+    bound: PixelBox,
+    needs: &mut [PixelBox],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let Some(c) = content_box(tree, fuse, m) else { return Ok(()) };
+    // 前向き：値の箱（`needs` を借りる）。後ろ向きが段ごとに値の箱で狭めるよう、部分領域の欄に値の箱を置き、部分領域は区域の欄
+    // （[`super::zones`] がこのあと決める）に取っておく。照明は入りの箱を `tile` に置いておく
+    let (mut lit, mut tiled) = (false, false);
+    for i in 0..prims.len() {
+        let Some(p) = prims.get(i).copied() else { continue };
+        let ins = inputs_of(&p, inputs);
+        budget.spend(cost::FILTER_ZONE.saturating_mul((ins.len() as u64).saturating_add(1)))?;
+        let of = |k: usize| match ins.get(k) {
+            Some(&(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA)) => c,
+            Some(&j) if (j as usize) < i => needs.get(j as usize).copied().unwrap_or(PixelBox::EMPTY),
+            _ => PixelBox::EMPTY,
+        };
+        let b = meet(bounds(&p, ins.len(), of), p.sub);
+        let first = of(0);
+        if let Some(x) = needs.get_mut(i) {
+            *x = b;
+        }
+        tiled |= lit && p.kind == K_TILE;
+        lit |= p.kind == K_LIGHT;
+        if let Some(q) = prims.get_mut(i) {
+            q.zone = p.sub;
+            q.sub = b;
+            if p.kind == K_LIGHT {
+                q.tile = first;
+            }
+        }
+    }
+    let last = needs.last().copied().unwrap_or(PixelBox::EMPTY);
+    // 最後の出力の箱が中身の箱の内に収まる側
+    let live = [last.x0 >= c.x0, last.y0 >= c.y0, last.x1 <= c.x1, last.y1 <= c.y1].map(|v| v && !tiled);
+    for x in needs.iter_mut() {
+        budget.spend(cost::FILTER_ZONE)?;
+        *x = PixelBox::EMPTY;
+    }
+    backward(prims, inputs, meet(bound, last), Back::Bound, &mut *needs, budget)?;
+    for (p, x) in prims.iter_mut().zip(needs.iter_mut()) {
+        budget.spend(cost::FILTER_ZONE)?;
+        p.sub = p.zone;
+        p.zone = PixelBox::EMPTY;
+        if p.kind == K_LIGHT {
+            let (b, d) = (p.tile, *x);
+            let on = |k: usize, inside: bool| inside && live.get(k).copied().unwrap_or(false);
+            let any = !b.is_empty() && !d.is_empty();
+            p.tile = PixelBox {
+                x0: if any && on(0, d.x0 >= b.x0) { b.x0 } else { GEOM.x0 },
+                y0: if any && on(1, d.y0 >= b.y0) { b.y0 } else { GEOM.y0 },
+                x1: if any && on(2, d.x1 <= b.x1) { b.x1 } else { GEOM.x1 },
+                y1: if any && on(3, d.y1 <= b.y1) { b.y1 } else { GEOM.y1 },
+            };
+        }
+        *x = PixelBox::EMPTY;
+    }
+    Ok(())
+}
+
+/// プリミティブ `p`（入りは `n` 個。`of` は k 番目の入りの値の箱）の値の箱（部分領域で切る前）：Chrome が段ごとに求める、透明で
+/// ない画素のありうる箱。中身の箱の縁を決めるためだけに使う（区域は [`super::zones`]）。照らしていない種類は部分領域の全体。
+fn bounds(p: &PlanPrim, n: usize, of: impl Fn(usize) -> PixelBox) -> PixelBox {
+    let back = [-p.frac[0], -p.frac[1]];
+    match p.kind {
+        K_SHIFT | K_SHADOW => shift_bound(of(0), back),
+        K_COLOR if p.clear != 0 => of(0),
+        K_MERGE => (0..n).fold(PixelBox::EMPTY, |u, k| u.union(&of(k))),
+        K_MIX => {
+            let (a, b) = (of(0), of(1));
+            match p.aux {
+                MIX_IN => meet(a, b),
+                MIX_OUT => a,
+                MIX_ATOP => b,
+                MIX_ARITHMETIC => {
+                    let [k1, k2, k3, k4] = p.color;
+                    if k4 != 0.0 {
+                        return p.sub;
+                    }
+                    let pick = |on: bool, b: PixelBox| if on { b } else { PixelBox::EMPTY };
+                    pick(k1 != 0.0, meet(a, b)).union(&pick(k2 != 0.0, a)).union(&pick(k3 != 0.0, b))
+                }
+                // over・xor・lighter と feBlend
+                _ => a.union(&b),
+            }
+        }
+        K_BLUR => expand(of(0), blur_bound(p, 0), blur_bound(p, 1)),
+        K_MORPH if p.aux == MORPH_DILATE => expand(of(0), i64::from(p.d[0]), i64::from(p.d[1])),
+        K_MORPH => of(0),
+        _ => p.sub,
+    }
+}
+
+/// 使い `fuse` の中身の箱（画素）。木の段が箱を持たせていないか（中身を直に読む照明がない・箱を決められない）、空なら None。
+fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<PixelBox> {
+    let u = tree.fuses.as_slice().get(fuse as usize)?;
+    let b = tree.effects.as_slice().get(u.vis as usize)?.bbox;
+    if b.is_empty() {
+        return None;
+    }
+    let c = super::to_px([b.x0, b.y0, b.x1, b.y1], m);
+    (!c.is_empty()).then_some(c)
+}
+
+/// [`content_frames`] が使い `fuse` の層（プリミティブ `n` 個・入力 `ni` 個）に払う手間の上限（箱のない使いは 0）。
+pub(crate) fn content_work(tree: &Tree, fuse: u32, n: u64, ni: u64) -> u64 {
+    let has = tree.fuses.as_slice().get(fuse as usize).is_some_and(|u| u.vis != crate::xml::NONE);
+    if !has {
+        return 0;
+    }
+    cost::FILTER_ZONE.saturating_mul(n.saturating_mul(4).saturating_add(ni.saturating_mul(2)))
 }
 
 /// 照明 `p`（区域 `z`。枠は決まっている）が入りの値 `v`（[`PlanPrim::vfrac`] が `fr`）の決まった色の α を 1 つの値で読むか：

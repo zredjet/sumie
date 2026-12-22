@@ -17,25 +17,33 @@ fn expand(inner: &str) -> String {
     inner.replace("{m}", data::SURFACE)
 }
 
-/// データの組を Chrome の行と照らし（置き換えの印を戻してから）、許す差を超えたものを返す。
+/// 行の画素の並びの、まとめた画素（「数*画素」）を戻す。
+fn unroll(rows: &str) -> String {
+    let one = |t: &str| t.split_once('*').map_or_else(|| t.to_owned(), |(n, v)| v.repeat(n.parse().unwrap()));
+    rows.split(' ').map(one).collect()
+}
+
+/// データの組を Chrome の行と照らし（置き換えの印とまとめた画素を戻してから）、許す差を超えたものを返す。
 fn check_all(cases: &[Case]) -> Vec<String> {
-    let inner: Vec<String> = cases.iter().map(|c| expand(c.1)).collect();
+    let text: Vec<(String, String)> = cases.iter().map(|c| (expand(c.1), unroll(c.3))).collect();
     let full: Vec<(&str, &str, &str, &str, u8)> =
-        cases.iter().zip(&inner).map(|(c, s)| (c.0, s.as_str(), c.2, c.3, c.4)).collect();
+        cases.iter().zip(&text).map(|(c, (s, rows))| (c.0, s.as_str(), c.2, rows.as_str(), c.4)).collect();
     check(&full)
 }
 
 /// 組の名前・組・許す差の最大。
-const GROUPS: [(&str, &[Case], u8); 10] = [
+const GROUPS: [(&str, &[Case], u8); 12] = [
     ("value", data::VALUE, 1),
     ("edge", data::EDGE, 1),
     ("syntax", data::SYNTAX, 1),
-    ("space", data::SPACE, 4),
+    ("space", data::SPACE, 1),
     ("chain", data::CHAIN, 1),
     ("units", data::UNITS, 2),
     ("local", data::LOCAL, 16),
     ("flat", data::FLAT, 1),
     ("special", data::SPECIAL, 1),
+    ("content", data::CONTENT, 2),
+    ("narrow", data::NARROW, 1),
     ("known", data::KNOWN, 255),
 ];
 
@@ -691,6 +699,81 @@ fn sizes(src: &str) -> (u64, u64, u64) {
     let (_, _, tot) = t.estimate_with(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never).unwrap();
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
     (tot.fkernels, plan.fkernels.as_slice().len() as u64, tot.layer_work)
+}
+
+/// 文書のただ 1 つの filter の使いの中身の箱（置いていなければ None、決められなければ空の箱）。
+fn content_box_of(src: &str) -> Option<[f64; 4]> {
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    assert_eq!(t.fuses.as_slice().len(), 1, "{src}");
+    let b = t.effects.as_slice().get(t.fuses.as_slice()[0].vis as usize)?.bbox;
+    Some(if b.is_empty() { [0.0; 4] } else { [b.x0, b.y0, b.x1, b.y1] })
+}
+
+/// 中身の箱（ADR-215 (3)）を置く filter：中身を直に読む照明があるもの。先頭のプリミティブの照明は `in` に何が書いてあっても
+/// （引けない名前も中身になる）、2 つ目からは `in` が SourceGraphic・SourceAlpha のもの。プリミティブでない子は数えない。
+#[test]
+fn content_boxes_are_kept_for_lights_on_the_content() {
+    let at = |body: &str| {
+        content_box_of(&doc64(
+            "",
+            &format!(
+                "<filter id=\"f\">{body}</filter><rect x=\"3.5\" y=\"4\" width=\"9\" height=\"5\" filter=\"url(#f)\"/>"
+            ),
+        ))
+    };
+    let lit = |attrs: &str| diffuse(attrs, FAR);
+    let (own, off) = (Some([3.0, 4.0, 13.0, 9.0]), "<feOffset in=\"SourceAlpha\" result=\"o\"/>");
+    for (body, want) in [
+        (lit(""), own),
+        (lit("in=\"nothing\""), own),
+        (lit("in=\"\""), own),
+        (specular("in=\"SourceGraphic\"", FAR), own),
+        (format!("<desc>d</desc><feFuncA/><g/>{}", lit("in=\"o\"")), own),
+        (format!("{off}{}", lit("in=\"SourceAlpha\"")), own),
+        (format!("{off}{}", lit("")), None),
+        (format!("{off}{}", lit("in=\"o\"")), None),
+        (format!("{off}{}", lit("in=\"nothing\"")), None),
+        (off.to_owned(), None),
+        // 光源のない照明は描かないが、箱は置く（見積もりは同じに数える）
+        (diffuse("", ""), own),
+    ] {
+        assert_eq!(at(&body), want, "{body}");
+    }
+}
+
+/// 中身の箱の値と、決められない形（空の箱）。
+#[test]
+fn content_boxes_follow_the_visible_rects() {
+    let at = |attrs: &str, body: &str| {
+        content_box_of(&doc64(
+            "",
+            &format!(
+                "<filter id=\"f\">{}</filter><marker id=\"m\"><path d=\"M0 0H3V3Z\"/></marker>\
+                 <mask id=\"k\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></mask>\
+                 <g filter=\"url(#f)\" {attrs}>{body}</g>",
+                diffuse("", FAR)
+            ),
+        ))
+    };
+    let r = "<rect x=\"3.5\" y=\"4\" width=\"9\" height=\"5\"/>";
+    let none = Some([0.0; 4]);
+    for (body, want) in [
+        (r.to_owned(), Some([3.0, 4.0, 13.0, 9.0])),
+        // 図形の座標系で外へ丸めてから写し、群の座標系でもう 1 度丸める
+        (format!("<g transform=\"translate(.5 .5)\">{r}</g>"), Some([3.0, 4.0, 14.0, 10.0])),
+        (
+            format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"2\" visibility=\"hidden\"/>"),
+            Some([3.0, 1.0, 23.0, 9.0]),
+        ),
+        (format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"0\"/>"), Some([3.0, 4.0, 13.0, 9.0])),
+        (format!("{r}<rect x=\"20\" width=\"3\" height=\"2\" display=\"none\"/>"), Some([3.0, 4.0, 13.0, 9.0])),
+        // 決められない：marker・mask を掛けた子
+        ("<path d=\"M3 4H9\" marker-end=\"url(#m)\"/>".to_owned(), none),
+        (format!("<g mask=\"url(#k)\">{r}</g>"), none),
+    ] {
+        assert_eq!(at("", &body), want, "{body}");
+    }
 }
 
 /// 範囲の見積もり自身の払いは、照明の文書でも見積もりが `estimate_work` と比べる上限（`region_self`）の内。

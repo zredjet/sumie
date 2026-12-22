@@ -110,6 +110,9 @@ pub(crate) struct BuildWeights {
     pub(crate) patterns: u64,
     /// marker の要素の数（C5）
     pub(crate) markers: u64,
+    /// 中身を直に読みうる照明がある（M4 の単位 E2d）：木を作る段は、あるときだけ中身の見える矩形の効果
+    /// （`tree::EFFECT_VISIBLE`）を置く（置く分は filter の効果ごとに 1 つまで見積もる）
+    pub(crate) lit_sources: bool,
     /// filter の型紙を集める（filter の要素と filter の宣言の両方がある。なければ木を作る段は参照の辺もなめない。M4 の単位 C の
     /// 1 回目のレビュー）
     pub(crate) filter_gather: bool,
@@ -175,6 +178,9 @@ pub(crate) struct Globals {
     fe_attr_bytes: u64,
     /// filter の要素の子の feImage の要素の数（参照先の型紙の数と、それをもう 1 度見る段の上限。M4 の単位 C2）
     fe_images: u64,
+    /// filter の要素の子の、中身を直に読みうる照明の数：`in` が SourceGraphic・SourceAlpha か、前にプリミティブのないもの（M4 の
+    /// 単位 E2d）
+    lit_sources: u64,
     /// filter の宣言の値の最大のバイト数（並びの長さの上限）と、filter の宣言（全体の言葉も）があるか（M4 の単位 C）
     max_filter: u64,
     any_filter: bool,
@@ -965,6 +971,27 @@ pub(crate) fn node_weights<'b>(
     Ok((w, g, groupish, fitems))
 }
 
+/// filter のプリミティブの要素の名前（`tree::filter::PRIMS` の名前と同じ。下の層なので別に持ち、試験が照らす。M4 の単位 E2d）。
+pub(crate) const FE_NAMES: [&[u8]; 17] = [
+    b"feBlend",
+    b"feColorMatrix",
+    b"feComponentTransfer",
+    b"feComposite",
+    b"feConvolveMatrix",
+    b"feDiffuseLighting",
+    b"feDisplacementMap",
+    b"feDropShadow",
+    b"feFlood",
+    b"feGaussianBlur",
+    b"feImage",
+    b"feMerge",
+    b"feMorphology",
+    b"feOffset",
+    b"feSpecularLighting",
+    b"feTile",
+    b"feTurbulence",
+];
+
 /// filter の要素と、その子・孫の節（文字の節も：型紙を集める段がなめる）の数と、それらの属性の数と値のバイト数を数える
 /// （M4 の単位 C。`node_weights` の積み上げの枠を小さくするため分ける）。
 #[inline(never)]
@@ -975,9 +1002,13 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
             .get(i as usize)
             .is_some_and(|x| x.kind == KIND_ELEMENT && x.ns == NS_SVG && x.local.of(input) == b"filter")
     };
+    // 直前に見たプリミティブの親（前にプリミティブのない照明の見分け）
+    let mut led = NONE;
     for (i, node) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         let grand = nodes.get(node.parent as usize).map_or(NONE, |p| p.parent);
+        // 中身を直に読みうる照明
+        let mut lit = false;
         let fe_self = is_filter(i as u32);
         let fe_child = is_filter(node.parent);
         let fe_grand = is_filter(grand);
@@ -989,6 +1020,13 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
             if node.kind == KIND_ELEMENT && node.ns == NS_SVG && node.local.of(input) == b"feImage" {
                 g.fe_images = g.fe_images.saturating_add(1);
             }
+            if node.kind == KIND_ELEMENT && node.ns == NS_SVG && FE_NAMES.contains(&node.local.of(input)) {
+                lit = matches!(node.local.of(input), b"feDiffuseLighting" | b"feSpecularLighting");
+                if lit && led != node.parent {
+                    g.lit_sources = g.lit_sources.saturating_add(1);
+                }
+                led = node.parent;
+            }
         }
         if fe_grand {
             g.fe_kids = g.fe_kids.saturating_add(1);
@@ -998,6 +1036,10 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
             for a in doc.attrs_of(node) {
                 budget.spend(cost::OP_STEP)?;
                 g.fe_attr_bytes = g.fe_attr_bytes.saturating_add(a.value.len() as u64);
+                if lit && a.local.of(input) == b"in" && matches!(doc.value(input, a), b"SourceGraphic" | b"SourceAlpha")
+                {
+                    g.lit_sources = g.lit_sources.saturating_add(1);
+                }
             }
         }
     }
@@ -1312,7 +1354,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     // filter（M4 の単位 C）：filter の宣言のある要素ごとにその並びの長さまでの効果と、CSS の関数の型紙・プリミティブ（関数ごとに
     // 1 つ。展開したあとの和）。参照される filter の要素の型紙（要素・子・孫から）
     let filter_fx = e.filtered;
-    let all_effects = effects.saturating_add(filter_fx);
+    // 中身の見える矩形の効果（中身を直に読みうる照明のある文書だけ。M4 の単位 E2d）
+    let lit_fx = if g.lit_sources > 0 { filter_fx } else { 0 };
+    let all_effects = effects.saturating_add(filter_fx).saturating_add(lit_fx);
     let gathered = g.filters > 0 && g.any_filter;
     let (gather_work, gather_peak) = gather_weights(g);
     let f_defs = filter_fx.saturating_add(if gathered { g.filters } else { 0 });
@@ -1648,6 +1692,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         stops: g.stops,
         patterns: g.patterns,
         markers: g.markers,
+        lit_sources: g.lit_sources > 0,
         filter_gather: gathered,
     }
 }
