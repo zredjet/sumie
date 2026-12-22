@@ -18,6 +18,7 @@ mod font_rewrite;
 mod font_truth;
 mod gate_fonts;
 mod gen_disallowed;
+mod gen_fonts;
 mod gen_heavy;
 mod gen_unicode;
 mod image;
@@ -67,6 +68,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          字形の輪郭を skrifa と照らす（M5 の単位 G。既定は --fonts system --jobs 4。<dir> はフォルダの直下の ttf・otf・ttc だけ）。理由の分からない違い・壊れた字形・上限に当たる字形・読めない書体があれば誤り
   font-pick <問い.tsv> [--fonts system|<dir>] [--add <file>,…] [--out <file>] [--svg <dir>] [--per N]   sumie と resvg が選んだ書体を表に書き、同じ問いを Chrome に見せる SVG を作る（M5 の単位 F）
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
+  gen-fonts [--check] [--python <道>]                                     AAT の試験の書体を作る・置いてあるものと照らす（tests/fonts/aat/）
   gen-unicode [--check] [--ucd <フォルダ>]                                Unicode の表を作る・元のデータと公式の試験で照らす（architecture.md §7.2）
   oracle-lock --kura <Kura の Cargo.lock> --rev <コミット>                 照合の相手の依存の版を Kura と照らして記録する
   probe [--set m1|m2|m3|m4|m5] [--out tests/svg/m1-probe] [--filter 名の一部]  範囲を決める試しを resvg・Chrome で描いて表にする（m3・m4 は候補の式とも比べる。--out は表と SVG の置き場だけで、絵・頁・結果は local/ に書く。m5 の --dir は、そのフォルダの SVG を描いて測るだけ）
@@ -102,6 +104,7 @@ fn main() {
         "check-outlines" => check_outlines::run(rest),
         "font-pick" => font_pick::run(rest),
         "check-lint-probe" => lint_probe::run(rest),
+        "gen-fonts" => gen_fonts::run(rest),
         "gen-unicode" => gen_unicode::run(rest),
         "oracle-lock" => oracle_lock::run(rest),
         "probe" => probe::run(rest),
