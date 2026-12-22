@@ -1210,10 +1210,17 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     }
     out.open.push(o)?;
     if out.lit.need > 0 {
-        // 続けて描く図形のまとまりが分かれる効果（isolation だけなら分かれない）
-        let clipped = fx[0] != crate::xml::NONE && fx[0] != FX_DEAD;
-        let split = clipped || o.shape != crate::xml::NONE || opacity < 1.0 || o.self_blend != 0;
-        lit::open(d, item, out, moves & FILT_VISIBLE != 0, split, budget)?;
+        // 続けて描く図形のまとまりが分かれる効果（isolation と引けない clip-path だけなら分かれない）と、中のまとまりを 1 つの箱に
+        // する層（引けない mask と filter も。isolation と clip-path は引けなくても、中に隔てられない混ぜ方の要素があるときだけ）
+        let how = lit::Shown {
+            root: moves & FILT_VISIBLE != 0,
+            layer: (opacity as f32) < 1.0 || o.self_blend != 0 || (!in_clip && (filtered || c.mask_set())),
+            maybe: d.refs.weights.blends
+                && !in_clip
+                && (c.clip_set() || c.fx & crate::style::computed::FX_ISOLATE != 0),
+            split: (fx[0] != crate::xml::NONE && fx[0] != FX_DEAD) || o.shape != crate::xml::NONE,
+        };
+        lit::open(d, item, out, how, budget)?;
     }
     Ok(())
 }
@@ -1357,15 +1364,14 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // 照明の中身の箱（M4 の単位 E2d。[`lit`]）。marker・filter か mask を掛けた子・有限でない箱
         // があるか、根の CSS の箱で描く根の svg か、feImage の参照先の中（箱を丸めずに集める）なら決められない（空のまま：計画は
         // 中身の箱を見ない）
-        if o.filt & FILT_VISIBLE != 0
-            && !root_css
-            && out.vbox_need == 0
-            && o.vall & (VALL_MARKER | VALL_LAYER) == 0
-            && let Some(e) = out.effects.get_mut(o.filters[0].saturating_add(o.filters[1]) as usize)
-        {
-            // 中身が何も描かなければ、決められないものと分けて面積 0 の箱
-            let v = lit_box.map_or(Rect::EMPTY, |b| b.bounds());
-            e.bbox = if v.is_empty() { Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { v };
+        if o.filt & FILT_VISIBLE != 0 && !root_css && out.vbox_need == 0 && o.vall & (VALL_MARKER | VALL_LAYER) == 0 {
+            let at = o.filters[0].saturating_add(o.filters[1]) as usize;
+            for (k, v) in lit_box.map_or([Rect::EMPTY; 2], |b| b.bounds()).into_iter().enumerate() {
+                if let Some(e) = out.effects.get_mut(at.saturating_add(k)) {
+                    // 中身が何も描かなければ、決められないものと分けて面積 0 の箱
+                    e.bbox = if v.is_empty() { Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { v };
+                }
+            }
         }
         // pattern の中身と feImage の参照先の中身：Chrome 158 は、この 2 つの中身を絵として記録するときに「層・描く命令 1 つ・
         // 層を下ろす」の並びをもう 1 度畳む（描く木と同じ 1 度目の畳みのあとに）。効く filter の残らない filter の群の層は、
@@ -1507,7 +1513,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             drop_group(out);
             // 群を残さない filter（中身の空の図形・画像）の、開くときに積んだ効果を外す（図形・画像は中に効果を積まないので
             // 表の終わりにある。3 回目のレビュー）
-            let seen = u32::from(o.filt & FILT_VISIBLE != 0);
+            let seen = if o.filt & FILT_VISIBLE != 0 { 2 } else { 0 };
             let fx_end = o.filters[0].saturating_add(o.filters[1]).saturating_add(seen) as usize;
             if has_filter && fx_end == out.effects.len() {
                 out.effects.truncate(o.filters[0] as usize);
@@ -1990,7 +1996,9 @@ fn open_filters(
     let lit = |t: u32| out.fset.defs.get(t as usize).is_some_and(|x| x.reads & crate::tree::filter::HAS_LIGHT != 0);
     if single && count == 1 && d.refs.weights.lights && out.effects.get(first as usize).is_some_and(|e| lit(e.template))
     {
-        out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, ..effect(crate::xml::NONE) })?;
+        for _ in 0..2 {
+            out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, ..effect(crate::xml::NONE) })?;
+        }
         moves |= FILT_VISIBLE;
     }
     // まだ描かない型紙を使う（pattern・marker・feImage の参照先の中身なら型紙に印。D2・E1・E2 でプリミティブの種類ごとに外す）
@@ -2834,7 +2842,7 @@ fn visit(
     }
     // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。M4 の単位 E2d）
     if out.lit.need > 0 {
-        let flat = local == b"line" && c.fill.kind != crate::style::computed::PAINT_NONE;
+        let flat = local == b"line" && !in_clip && !matches!(paint(d, item, c.fill, true, budget)?, Painted::None);
         let paints = fill.is_some() || stroke.is_some() || flat;
         lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, paints, budget)?;
     }

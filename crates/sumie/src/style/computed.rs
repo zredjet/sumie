@@ -2350,11 +2350,14 @@ pub(crate) fn chained_transform(
     base: &Base,
     origin: (f64, f64),
     budget: &Budget<'_>,
-) -> Result<Option<Transform>, Error> {
+) -> Result<Option<(Transform, bool)>, Error> {
     let budget = budget_ref(budget);
     let near = |v: f64| f64::from(v as f32);
     let mut chain = Chain::new(origin.0, origin.1, c.origin_z);
     let [tx, ty, tz, rx, ry, rz, ra, sx, sy, sz] = c.indiv;
+    if (c.indiv_set & IND_TRANSLATE != 0 && tz != 0.0) || (c.indiv_set & IND_ROTATE != 0 && (rx != 0.0 || ry != 0.0)) {
+        chain.raise();
+    }
     if c.indiv_set & IND_TRANSLATE != 0 {
         let [px, py] = c.indiv_pct;
         let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
@@ -2381,7 +2384,8 @@ pub(crate) fn chained_transform(
             values::transform_css_as(bufs.of(s.src), s.value, viewport, &mut res, Some(&mut chain), budget)?;
         }
     }
-    Ok(chain.finish())
+    let raised = chain.raised();
+    Ok(chain.finish().map(|t| (t, raised)))
 }
 
 /// `mix-blend-mode` の言葉の並び（番号が [`BLEND_NORMAL`] などと `paint::blend` の式の番号。`props` の言葉の表と同じ順。

@@ -923,11 +923,13 @@ fn content_boxes_follow_the_visible_rects() {
         (format!("<g transform=\"translate(20 20)\" style=\"display:contents\">{r}</g>"), own),
         // 引けない mask・clip-path は、書かなかったのと同じ
         (format!("<g mask=\"url(#none)\" clip-path=\"url(#none)\">{r}</g>"), own),
-        // 何も描かない中身・面積 0 の図形（回した群の中でも面積は付かない）
+        // 何も描かない中身・面積 0 の図形
         (String::new(), Some([0.0; 4])),
         ("<rect width=\"3\" height=\"2\" display=\"none\"/>".to_owned(), Some([0.0; 4])),
         ("<path d=\"M3 4.5H9\"/>".to_owned(), Some([0.0; 4])),
-        ("<g transform=\"rotate(20)\"><path d=\"M3 4.5H9\"/></g>".to_owned(), Some([0.0; 4])),
+        // 回した群の中の面積 0 の図形は、写した箱に面積が付く。群に面積のある図形があれば数えない
+        ("<g transform=\"rotate(20)\"><path d=\"M3 4.5H9\"/></g>".to_owned(), Some([1.0, 5.0, 7.0, 8.0])),
+        (format!("<g transform=\"scale(-1)scale(-1)\"><path d=\"M3 4.5H90\"/>{r}<path d=\"M3 4.5H90\"/></g>"), own),
         // 決められない：marker・mask を掛けた子
         ("<path d=\"M3 4H9\" marker-end=\"url(#m)\"/>".to_owned(), None),
         (format!("<g mask=\"url(#k)\">{r}</g>"), None),
@@ -1051,6 +1053,30 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
                 })
             ),
         ),
+        (
+            "閉じるまで溜まるまとまり",
+            format!(
+                "<g transform=\"rotate(9)\" style=\"isolation:isolate\">{}</g>",
+                many(900, &|k| {
+                    let at = ["", "opacity=\".5\"", "style=\"mix-blend-mode:screen\"", "transform=\"scale(2)\""][k % 4];
+                    format!("<rect width=\"2\" height=\"2\" {at}/>")
+                })
+            ),
+        ),
+        (
+            "閉じるまで溜まる、変形だけの図形",
+            format!(
+                "<g style=\"isolation:isolate\">{}<rect width=\"2\" height=\"2\" style=\"mix-blend-mode:screen\"/></g>",
+                many(4_000, &|k| format!("<rect width=\"2\" height=\"2\" transform=\"scale({})\"/>", 2 + k % 2))
+            ),
+        ),
+        ("層の入れ子", "<g opacity=\".5\"><rect width=\"3\" height=\"3\"/>".repeat(300) + &"</g>".repeat(300)),
+        (
+            "層かもしれない群の入れ子",
+            "<svg width=\"9\" height=\"9\" style=\"isolation:isolate\"><rect width=\"3\" height=\"3\"/>".repeat(200)
+                + "<rect width=\"3\" height=\"3\" style=\"mix-blend-mode:screen\"/>"
+                + &"<rect width=\"3\" height=\"3\"/></svg>".repeat(200),
+        ),
     ];
     for (name, body) in bodies {
         let run = |fe: &str| {
@@ -1068,6 +1094,8 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
         let (lit, plain) = (run("<feDiffuseLighting/>"), run("<feFuffuseLighting/>"));
         let (est, real) = (lit.0.work - plain.0.work, lit.1.work.saturating_sub(plain.1.work));
         assert!(real <= est, "{name}：手間の増え {real} > 見積もりの増え {est}");
+        let (est, more) = (lit.0.peak_bytes - plain.0.peak_bytes, lit.1.peak.saturating_sub(plain.1.peak));
+        assert!(more <= est, "{name}：確保の増え {more} > 見積もりの増え {est}");
         assert!(real > 0, "{name}：中身の箱を集めていない");
     }
 }
@@ -1093,7 +1121,6 @@ fn reading_clear_colors_is_estimated() {
         let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
         let mut w = crate::doc::Watch::default();
         d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
-        eprintln!("{name}: {} / {}", w.work, est.work);
         assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);
         assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{name}：1 回の払い {}", w.max_spend);
     }

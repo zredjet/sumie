@@ -74,9 +74,11 @@ pub(crate) const SHAPE_REC_BYTES: u64 = 328;
 pub(crate) const TASK_BYTES: u64 = 120;
 /// 平らにする段の持ち主ごとの節と群の鎖の欄 1 つ（節か群の番号。`tree::flat::Links`。ADR-211）の大きさ
 pub(crate) const LINK_BYTES: u64 = 4;
-/// 照明の中身の箱の積み上げの 1 段（`tree::build::lit::LitBox`）と宣言ごとの箱（`DeclBox`）の大きさ（M4 の単位 E2d）
-pub(crate) const LIT_BOX_BYTES: u64 = 160;
+/// 照明の中身の箱の積み上げの 1 段（`tree::build::lit::LitBox`）・宣言ごとの箱（`DeclBox`）・描く図形のまとまり（`Run`）の大きさ
+/// （M4 の単位 E2d）
+pub(crate) const LIT_BOX_BYTES: u64 = 128;
 pub(crate) const LIT_DECL_BYTES: u64 = 20;
+pub(crate) const LIT_RUN_BYTES: u64 = 120;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -114,8 +116,10 @@ pub(crate) struct BuildWeights {
     /// marker の要素の数（C5）
     pub(crate) markers: u64,
     /// filter の要素の子の照明がある（M4 の単位 E2d）：木を作る段は、あるときだけ中身の見える矩形の効果（`tree::EFFECT_VISIBLE`）を
-    /// 置く（置く分は filter の効果ごとに 1 つまで見積もる）
+    /// 置く（置く分は filter の効果ごとに 2 つまで見積もる）
     pub(crate) lights: bool,
+    /// mix-blend-mode の宣言がある（M4 の単位 E2d）：照明の中身の箱が、isolation と clip-path の群を層になりうるものとして扱う
+    pub(crate) blends: bool,
     /// filter の型紙を集める（filter の要素と filter の宣言の両方がある。なければ木を作る段は参照の辺もなめない。M4 の単位 C の
     /// 1 回目のレビュー）
     pub(crate) filter_gather: bool,
@@ -190,6 +194,8 @@ pub(crate) struct Globals {
     fe_images: u64,
     /// filter の要素の子の照明の数（M4 の単位 E2d）
     lights: u64,
+    /// mix-blend-mode の宣言がある（M4 の単位 E2d）
+    any_blend: bool,
     /// filter の宣言の値の最大のバイト数（並びの長さの上限）と、filter の宣言（全体の言葉も）があるか（M4 の単位 C）
     max_filter: u64,
     any_filter: bool,
@@ -413,8 +419,9 @@ fn lit_decl(g: &mut Globals, bytes: u64, read: u64, verbs: u64, coords: u64) {
 
 /// 照明の中身の箱のために、要素 1 つが払う手間（`tree::build::lit`。M4 の単位 E2d）：置き場を 3 つまで積み（自分・型紙の根・
 /// 表示の領域の切り取りの群）、変形の指定（`moved` バイト。字句と数に、数の読み直し）を探して読み直し、表示の領域の属性（`view`：見る属性の数と
-/// 値のバイト数。svg と symbol だけ）を読み直し、宣言の鍵を引き（`keys` 個）、切り取りの矩形を外の切り取りと合わせ、
-/// 描かれる箱を切り取りの矩形と照らして filter の要素へ写し、閉じて親に写す。
+/// 値のバイト数。svg と symbol だけ）を読み直し、宣言の鍵を引き（`keys` 個）、切り取りの矩形を filter の要素へ写して外の切り取りと
+/// 合わせ（16 歩）、描く図形のまとまりを 2 つまで（図形と、閉じた層）足して切り取りの矩形と照らし、集める要素へ写し（18 歩ずつ）、閉じて
+/// 親に写す。
 fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
     specs
         .saturating_mul(cost::OP_STEP)
@@ -426,7 +433,7 @@ fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
         .saturating_add(view.1.saturating_mul(cost::BUILD_BYTE))
         .saturating_add(cost::OP_STEP.saturating_add(cost::copy(LIT_BOX_BYTES)).saturating_mul(3))
         .saturating_add(cost::search(keys))
-        .saturating_add(cost::OP_STEP.saturating_mul(33))
+        .saturating_add(cost::OP_STEP.saturating_mul(52))
 }
 
 /// 型紙への道の要素 1 つが、照明の中身の箱の置き場に払う手間（素通しの入れ物と型紙の根。`tree::build::lit` の `apart` と `close`）。
@@ -826,6 +833,7 @@ pub(crate) fn node_weights<'b>(
                 let p = Some(s.prop);
                 if p == opacity_id || p == blend_id || p == isolation_id || p == clip_id || p == mask_id {
                     grp = true;
+                    g.any_blend = g.any_blend || p == blend_id;
                 }
                 // filter の宣言（none でも全体の言葉でも。群と filter の効果を作りうる。M4 の単位 C）
                 if p == filter_id {
@@ -1392,8 +1400,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     // filter（M4 の単位 C）：filter の宣言のある要素ごとにその並びの長さまでの効果と、CSS の関数の型紙・プリミティブ（関数ごとに
     // 1 つ。展開したあとの和）。参照される filter の要素の型紙（要素・子・孫から）
     let filter_fx = e.filtered;
-    // 中身の見える矩形の効果（照明のある文書だけ。M4 の単位 E2d）
-    let lit_fx = if g.lights > 0 { filter_fx } else { 0 };
+    // 中身の見える矩形の効果（照明のある文書だけ。filter の並びごとに 2 つ。M4 の単位 E2d）
+    let lit_fx = if g.lights > 0 { filter_fx.saturating_mul(2) } else { 0 };
     let all_effects = effects.saturating_add(filter_fx).saturating_add(lit_fx);
     let gathered = g.filters > 0 && g.any_filter;
     let (gather_work, gather_peak) = gather_weights(g);
@@ -1459,6 +1467,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
     // 開いた要素の積み上げ：段ごとに 1 つと、表示の領域の切り取りの群（群の内）と、marker の型紙の根の上の marker の群（型紙の内）
     // （C6 の 2 回目のレビュー）
     let opens = frames.saturating_add(groups).saturating_add(templates);
+    // 照明の中身の箱の、まだ写していないまとまり：集める要素ごとに 1 つまで。混ぜ方のある文書では、層になるかが閉じるまで分からない
+    // 群が、中の図形と閉じた層の分を溜める（M4 の単位 E2d）
+    let lit_runs = opens.saturating_add(if g.any_blend { shapes.saturating_add(groups) } else { 0 });
     let ctxs = e.depth.saturating_add(1);
     let key_size = KEY_BYTES;
     let slot_size = SLOT_BYTES;
@@ -1648,6 +1659,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                 .saturating_add(cost::fill(keys.saturating_mul(LIT_DECL_BYTES)))
                 .saturating_add(cost::ALLOC_STEP.saturating_add(cost::OP_STEP))
                 .saturating_add(grow_work(opens, LIT_BOX_BYTES))
+                .saturating_add(grow_work(lit_runs, LIT_RUN_BYTES))
                 .saturating_add(grow_work(g.lit_verbs, 1))
                 .saturating_add(grow_work(g.lit_coords, 8))
         } else {
@@ -1699,6 +1711,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // 照明の中身の箱の積み上げ・宣言ごとの箱・パスを読む一時の置き場（M4 の単位 E2d）
         .saturating_add(if g.lights > 0 {
             grow_bytes(opens, LIT_BOX_BYTES)
+                .saturating_add(grow_bytes(lit_runs, LIT_RUN_BYTES))
                 .saturating_add(keys.saturating_mul(LIT_DECL_BYTES))
                 .saturating_add(grow_bytes(g.lit_verbs, 1))
                 .saturating_add(grow_bytes(g.lit_coords, 8))
@@ -1751,6 +1764,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         patterns: g.patterns,
         markers: g.markers,
         lights: g.lights > 0,
+        blends: g.any_blend,
         filter_gather: gathered,
     }
 }

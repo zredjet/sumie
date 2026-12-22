@@ -112,6 +112,8 @@ pub(crate) struct Chain {
     turned: bool,
     /// 奥行きのある関数を通ってからの行列（原点への移動から積んだもの）
     deep: Option<Matrix4>,
+    /// 奥行きの書き方の関数を通ったか（[`Chain::raise`]）
+    raised: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -156,7 +158,7 @@ impl Chain {
     pub(crate) fn new(x: f64, y: f64, z: f64) -> Chain {
         let origin = [round32(x), round32(y), round32(z)];
         let start = Steps { m: Transform::IDENTITY, full: false };
-        let mut chain = Chain { plain: start, about: start, origin, turned: false, deep: None };
+        let mut chain = Chain { plain: start, about: start, origin, turned: false, deep: None, raised: false };
         chain.about.translate(origin[0], origin[1]);
         if origin[2] != 0.0 {
             chain.deep = Some(Matrix4::translate(origin[0], origin[1], origin[2]));
@@ -191,6 +193,17 @@ impl Chain {
     /// 何もしない角度の回転・傾きと `perspective(none)`：積み方は変えず、原点だけを使わせる。
     pub(crate) fn still(&mut self) {
         self.turned = true;
+    }
+
+    /// 奥行きの書き方の関数（`translateZ()`・`rotateX()`・`matrix3d()` など。`perspective()` は除く）を通った：何もしない値でも、Chrome は
+    /// 要素の前後の図形を分けて描く。
+    pub(crate) fn raise(&mut self) {
+        self.raised = true;
+    }
+
+    /// [`Chain::raise`] を通ったか。
+    pub(crate) fn raised(&self) -> bool {
+        self.raised
     }
 
     /// 行列（何もしないものも、通ったら f64 で積む）。

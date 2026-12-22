@@ -79,9 +79,9 @@ pub(super) fn frame(p: &PlanPrim) -> PixelBox {
 /// Chrome は、入りの絵の箱（値の箱）が照明の要る範囲を覆う側ではその縁を絵の端として読み（縁の画素のくり返し）、覆わない側
 /// だけ外を透明として読む。どちらの箱も段ごとに求める（Chrome 159 の絵から決めた。ADR-215 (3)）：
 ///
-/// - **値の箱**（[`forward`]）：中身の箱 C から前向きに、部分領域で切りながら。C は木の段が集めた見える矩形（[`content_box`]）。
-///   最後の出力の見積もりの箱が C からはみ出せば、中身の絵もそこまで広がる（C の縁が絵の端でなくなる）。C を決められない使いでは、
-///   中身の絵を限りなしとみる
+/// - **値の箱**（[`forward`]）：中身の絵の箱から前向きに、部分領域で切りながら。中身の絵の箱は、木の段が集めた中身の箱 C
+///   （[`content_box`]）から求めた最後の出力の見積もりの箱と、描かれる図形だけの箱の和：最後の出力が C からはみ出せばそこまで広がり、
+///   最後の部分領域などで C より狭ければ、描かれる図形まで狭まる。C を決められない使いでは、限りなしとみる
 /// - **要る範囲**（[`Back::Frame`]）：最後の出力の要る範囲 `bound` から後ろ向きに、値の箱で切りながら
 ///
 /// 縮めた feImage の写し方もここで決める（[`plain_images`]）。
@@ -106,7 +106,7 @@ pub(crate) fn frames(
         p.mid = *x;
     }
     let src = match content_box(tree, fuse, m) {
-        Some(c) => c.union(&forward(prims, inputs, c, needs, budget)?.0),
+        Some([c, drawn]) => drawn.union(&forward(prims, inputs, c, needs, budget)?.0),
         None => GEOM,
     };
     // feTile が折り返すか・feConvolveMatrix の端のモードが要るかは、照明の要る範囲まで狭めてから決まる：1 度目の要る範囲で決め、
@@ -304,11 +304,16 @@ fn bounds(p: &PlanPrim, n: usize, wide: bool, of: impl Fn(usize) -> PixelBox) ->
     }
 }
 
-/// 使い `fuse` の中身の箱（画素）。木の段が箱を持たせていないか（照明のない filter）、箱を決められなければ None。中身が何も描かなければ
+/// 使い `fuse` の中身の箱（画素）：数える箱の全体と、そのうち描かれる図形だけの箱。木の段が箱を持たせていないか（照明のない filter）、箱を決められなければ None。中身が何も描かなければ
 /// 空の箱。
-fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<PixelBox> {
-    let u = tree.fuses.as_slice().get(fuse as usize)?;
-    let b = tree.effects.as_slice().get(u.vis as usize)?.bbox;
+fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<[PixelBox; 2]> {
+    let vis = tree.fuses.as_slice().get(fuse as usize)?.vis;
+    let of = |k: u32| pixel_box(&tree.effects.as_slice().get(vis.checked_add(k)? as usize)?.bbox, m);
+    Some([of(0)?, of(1)?])
+}
+
+/// 中身の箱 `b` を `m` で写し、画素へ外へ丸める（空なら決められない。面積 0 なら空の箱）。
+fn pixel_box(b: &crate::geom::Rect, m: &Transform) -> Option<PixelBox> {
     if b.is_empty() {
         return None;
     }

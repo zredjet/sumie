@@ -1153,6 +1153,9 @@ pub(crate) fn transform_css_as(
         };
         if let Some(c) = chain.as_deref_mut() {
             let r = |v: f64| f64::from(v as f32);
+            if (11..=18).contains(&func) {
+                c.raise();
+            }
             match (func, &t2) {
                 (1..=3, Some(t)) => c.translate(r(t.e), r(t.f), 0.0),
                 (4..=6, Some(t)) => c.scale(r(t.a), r(t.d), 1.0),
