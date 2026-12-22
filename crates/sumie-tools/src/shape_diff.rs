@@ -171,6 +171,10 @@ impl Engine for HbShape {
             }
             for (i, l) in ids.iter().zip(lines) {
                 let n = |g: &Json, k: &str| g.get(k).and_then(Json::num).unwrap_or(0.0);
+                // 字形が 1 つも残らないと、空の行になる
+                if l.is_empty() {
+                    continue;
+                }
                 out[*i] = Json::parse(l)?
                     .arr()
                     .iter()

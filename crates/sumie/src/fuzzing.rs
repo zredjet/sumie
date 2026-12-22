@@ -4745,6 +4745,21 @@ pub struct AatOutcome {
 const AAT_MARK: u16 = 0x40;
 const AAT_INNER: u16 = 0x4000;
 
+/// 組む前の仕事（正規化・並べ替え・記号と見えない字の扱い・向き。単位 H）が何もかからない字か：[`aat_shape`] を、書体の全部の字を見る組版と
+/// 照らせる字。
+pub fn aat_plain(c: char) -> bool {
+    use crate::unicode::{Break, Category, norm::decompose_step, props};
+    let p = props(c);
+    let odd =
+        matches!(p.category(), Category::Cf | Category::Zs | Category::Zl | Category::Zp | Category::Co | Category::Cn);
+    // 前後の字と 1 つに見えうる字（記号・国旗・肌の色・ハングル）と、分解する字
+    let joined = p.category().is_mark() || p.ignorable() || p.grapheme_break() != Break::Other;
+    // 右から左の文字の種類の区画。向きを持たない数字と記号だけの並びも、照らす相手は右から左とみなす
+    let rtl = p.rtl()
+        || matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff);
+    c == ' ' || !(odd || joined || rtl || decompose_step(c).is_some())
+}
+
 /// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを左から右に組む（単位 K の照らしと変異の試験の口）。確かめること：字形が増えない・消した
 /// 字形が残らない・まとまりが小さい順で、入力の字を指す・手間が見積もりの式の内・歩数が持ち分の内。
 pub fn aat_shape(
