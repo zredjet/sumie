@@ -484,7 +484,7 @@ pub(crate) fn build_tree_with(
         }
         if item.clips {
             if !own_moves {
-                open_viewport(d, item, &mut out, own_fx || own_may)?;
+                open_viewport(d, item, &mut out, own_fx || own_may, budget)?;
             }
             // 自分の効果が生き残れば切らないので、中の効果を作る子孫はまだ描かない（G。ADR-167 (2)）
             if (own_fx || own_moves || own_may)
@@ -960,7 +960,13 @@ const EFFECT_YIELDS: u8 = 2;
 
 /// 入れ子の svg・use の中の symbol の表示の領域で子を切る群を開く：表示の領域の矩形（要素のユーザー座標系。viewBox の前）を
 /// 形の clip（和の型・反エイリアスの面積の被覆）で切る（Chrome と同じ。要素自身の opacity・clip-path・mask の群の内側。C6）。
-fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: bool) -> Result<(), Error> {
+fn open_viewport(
+    d: &Document<'_>,
+    item: &WalkItem,
+    out: &mut Out<'_>,
+    yields: bool,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     let r = item.vrect;
     if out.bbox_only || r.is_empty() || ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
         return Ok(());
@@ -1038,7 +1044,7 @@ fn open_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, yields: b
     o.shape = SHAPE_VIEWPORT;
     o.vsupp = inherited_vsupp(out);
     out.open.push(o)?;
-    if out.lit.need > 0 { lit::window(out) } else { Ok(()) }
+    if out.lit.need > 0 { lit::window(out, &r, &item.ctm, budget) } else { Ok(()) }
 }
 
 /// marker の箱の切り取りの節（中身の座標系の矩形。持ち主は番兵。画素の中心で切る：反エイリアスなし。ADR-114 (7)）。

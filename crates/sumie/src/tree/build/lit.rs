@@ -34,9 +34,11 @@ const EMPTY32: Box32 = [0.0; 4];
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LitBox {
     /// 子の座標系から親の子の座標系への変形（Chrome の丸めで組んだもの。`exact` が 0 なら閉じるときに求める）。照明のある filter を
-    /// 掛けた要素では、`run` の図形の根までの変形（外の照明の箱は、filter を掛けた子があれば決めないので、写しには要らない）
+    /// 掛けた要素では、`run` の図形の根までの変形（外の照明の箱は、filter を掛けた子があれば決めないので、写しには要らない）。表示の
+    /// 領域の切り取りの群では、`p` の座標系の根までの変形
     own: Transform,
-    /// P（子の座標系。照明のある filter を掛けた要素の置き場だけ）と、まだ写していない、続けて描く図形の箱の和（[`drawn`]）
+    /// 照明のある filter を掛けた要素では、P（子の座標系）と、まだ写していない、続けて描く図形の箱の和（[`drawn`]）。表示の領域の
+    /// 切り取りの群では、`p` が切り取りの矩形（外の切り取りとの共通部分）
     p: Rect,
     run: Rect,
     /// E（子の座標系。[`Box32`]）
@@ -49,8 +51,15 @@ pub(super) struct LitBox {
     /// 描く所の番号（変形・不透明度・混ぜ方・切り抜きが変わると変わる）と、`run` の番号
     spot: u32,
     run_spot: u32,
+    /// いちばん内の表示の領域の切り取りの群の、置き場の中の位置（`root` の中になければ [`NO_WINDOW`]）
+    window: u32,
+    /// `run` が切り取りの矩形と重なるか
+    seen: u32,
     pad: [u8; 4],
 }
+
+/// [`LitBox::window`]：切り取りの群がない。
+const NO_WINDOW: u32 = u32::MAX;
 
 impl Plain for LitBox {}
 
@@ -111,16 +120,18 @@ impl<'b> Lit<'b> {
     /// 伝えない要素）。`split`：描く所が親と変わる。
     fn enter(&mut self, own: Transform, exact: u32, depth: u32, root: bool, split: bool) -> Result<(), Error> {
         let at = u32::try_from(self.stack.len()).unwrap_or(u32::MAX);
-        let (mut home, mut spot) = self.stack.last().map_or((at, 0), |x| (x.root, x.spot));
+        let (mut home, mut spot, mut window) =
+            self.stack.last().map_or((at, 0, NO_WINDOW), |x| (x.root, x.spot, x.window));
         if root {
-            home = at;
+            (home, window) = (at, NO_WINDOW);
         }
         if root || split {
             self.spots = self.spots.saturating_add(1);
             spot = self.spots;
         }
         let (p, run, e) = (Rect::EMPTY, Rect::EMPTY, EMPTY32);
-        self.stack.push(LitBox { own, p, run, e, depth, exact, root: home, spot, run_spot: 0, pad: [0; 4] })
+        let pad = [0; 4];
+        self.stack.push(LitBox { own, p, run, e, depth, exact, root: home, spot, run_spot: 0, window, seen: 0, pad })
     }
 }
 
@@ -289,10 +300,39 @@ pub(super) fn apart(out: &mut Out<'_>) -> Result<(), Error> {
     out.lit.enter(Transform::IDENTITY, 0, at, true, true)
 }
 
-/// 表示の領域の切り取りの群を開いた。
-pub(super) fn window(out: &mut Out<'_>) -> Result<(), Error> {
+/// 表示の領域の切り取りの群を開いた（`r`：切り取りの矩形、`ctm`：その座標系の根までの変形）。
+pub(super) fn window(out: &mut Out<'_>, r: &Rect, ctm: &Transform, budget: &Budget<'_>) -> Result<(), Error> {
     let at = depth(out);
-    out.lit.enter(Transform::IDENTITY, 0, at, false, true)
+    out.lit.enter(*ctm, 0, at, false, true)?;
+    budget.spend(cost::OP_STEP.saturating_mul(8))?;
+    let here = out.lit.stack.len().checked_sub(1);
+    let outer = here.and_then(|k| out.lit.stack.get(k)).and_then(|x| out.lit.stack.get(x.window as usize));
+    let mut clip = *r;
+    if let Some(o) = outer
+        && let Some(inv) = ctm.invert()
+    {
+        clip = common(&clip, &o.p.transformed(&inv.then(&o.own)));
+    }
+    if let Some(x) = here.and_then(|k| out.lit.stack.get_mut(k)) {
+        (x.p, x.window) = (clip, here.and_then(|k| u32::try_from(k).ok()).unwrap_or(NO_WINDOW));
+    }
+    Ok(())
+}
+
+/// 矩形の共通部分（なければ辺が逆になり、面積がない）。
+fn common(a: &Rect, b: &Rect) -> Rect {
+    let (lo, hi) = (crate::math::max, crate::math::min);
+    Rect { x0: lo(a.x0, b.x0), y0: lo(a.y0, b.y0), x1: hi(a.x1, b.x1), y1: hi(a.y1, b.y1) }
+}
+
+/// まとまりの箱 `run`（根までの変形 `own`）が、切り取りの矩形（とその根までの変形）と面積を持って重なるか。写せなければ重なるとみる。
+fn inside(run: &Rect, own: &Transform, clip: Option<&(Rect, Transform)>, budget: &Budget<'_>) -> Result<bool, Error> {
+    let Some((clip, to)) = clip else { return Ok(true) };
+    budget.spend(cost::OP_STEP.saturating_mul(8))?;
+    let Some(inv) = to.invert() else { return Ok(true) };
+    let b = run.transformed(&inv.then(own));
+    let fine = [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite());
+    Ok(!fine || area(&common(&b, clip)))
 }
 
 /// 積み直していない変形：拡大と移動だけなら数を f32 に丸め、ほかは f64 のまま。
@@ -485,7 +525,8 @@ pub(super) fn line_box(p1: crate::geom::Point, p2: crate::geom::Point) -> Option
 /// 見える図形・画像を描く所に来た（`paints`：塗りか線を描く）。描くなら、その箱（[`Lit::last`]）を P に足す。
 ///
 /// Chrome は、変形・不透明度・混ぜ方・切り抜きの同じ所で続けて描く図形をひとまとめにし、その箱の和を、照明のある filter を掛けた
-/// いちばん内の要素の子の座標系へ 1 度に写す（間の要素ごとには外接矩形を取り直さない）。塗りも線もない図形も、まとまりは分ける
+/// いちばん内の要素の子の座標系へ 1 度に写す（間の要素ごとには外接矩形を取り直さない）。塗りも線もない図形も、まとまりは分ける。
+/// 入れ子の svg などの切り取りの矩形と面積を持って重ならないまとまりは入れない（重なれば、切らずに入れる）
 /// （どれも Chrome 159 の絵から。共有のメモの m4-e2d-tools/box4/u2.py）。`ctm` は図形の根までの変形。
 #[inline(never)]
 pub(super) fn drawn(
@@ -497,8 +538,9 @@ pub(super) fn drawn(
 ) -> Result<(), Error> {
     budget.spend(cost::OP_STEP)?;
     let last = if paints { lit.last } else { Rect::EMPTY };
-    let Some((root, spot)) = lit.stack.last().map(|x| (x.root as usize, x.spot)) else { return Ok(()) };
-    let Some(x) = lit.stack.get_mut(root) else { return Ok(()) };
+    let Some(&LitBox { root, spot, window, .. }) = lit.stack.last() else { return Ok(()) };
+    let clip = lit.stack.get(window as usize).map(|x| (x.p, x.own));
+    let Some(x) = lit.stack.get_mut(root as usize) else { return Ok(()) };
     if x.run_spot != spot {
         let to = (x.depth as usize).checked_sub(1).and_then(|k| open.get(k)).map(|o| o.ctm_children);
         if let Some(to) = to
@@ -507,9 +549,12 @@ pub(super) fn drawn(
         {
             o.vall |= VALL_MARKER;
         }
-        (x.run_spot, x.own) = (spot, *ctm);
+        (x.run_spot, x.own, x.run, x.seen) = (spot, *ctm, Rect::EMPTY, 0);
     }
     x.run = union64(x.run, last);
+    if x.seen == 0 && area(&x.run) {
+        x.seen = u32::from(inside(&x.run, &x.own, clip.as_ref(), budget)?);
+    }
     Ok(())
 }
 
@@ -567,7 +612,7 @@ impl LitBox {
     /// 続けて描いた図形の箱の和 `run` を、この要素の子の座標系（`to`：根までの変形）へ写して P に足す。f64 のまま写す（画素への
     /// 丸めのゆとりが写しの丸めを吸う）。写した箱が有限でなければ偽（箱を決められない）。
     fn flush(&mut self, to: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
-        if !area(&self.run) {
+        if self.seen == 0 || !area(&self.run) {
             return Ok(true);
         }
         budget.spend(cost::OP_STEP.saturating_mul(8))?;
