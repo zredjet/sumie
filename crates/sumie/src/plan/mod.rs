@@ -256,6 +256,8 @@ pub struct Plan {
     pub(crate) finputs: Frozen<u32>,
     /// filter の色の段の表（M4 の単位 E1a）
     pub(crate) fcolors: Frozen<crate::filter::ColorOp>,
+    /// feConvolveMatrix の核の表（[`crate::filter::PlanPrim::aux`] の位置から gain・bias・走査の順の核。M4 の単位 E2b）
+    pub(crate) fkernels: Frozen<f32>,
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
 }
@@ -292,6 +294,7 @@ impl Plan {
             .saturating_add(self.fprims.bytes())
             .saturating_add(self.finputs.bytes())
             .saturating_add(self.fcolors.bytes())
+            .saturating_add(self.fkernels.bytes())
     }
 
     /// 画素の大きさ。
@@ -2094,6 +2097,8 @@ pub(crate) struct Totals {
     finputs: u64,
     /// filter の色の段の数（計画の表の容量。M4 の単位 E1a）
     fcolors: u64,
+    /// feConvolveMatrix の核の表の f32 の数（計画の表の容量。M4 の単位 E2b）
+    fkernels: u64,
     max_fprims: u64,
     filter_depth: u64,
     scan_width: u64,
@@ -2336,6 +2341,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.fprims = tot.fprims.saturating_add(tt.fprims);
     tot.finputs = tot.finputs.saturating_add(tt.finputs);
     tot.fcolors = tot.fcolors.saturating_add(tt.fcolors);
+    tot.fkernels = tot.fkernels.saturating_add(tt.fkernels);
     tot.max_fprims = tot.max_fprims.max(tt.max_fprims);
     tot.filter_depth = tot.filter_depth.max(tt.filter_depth);
     tot.filter_rows = tot.filter_rows.max(tt.filter_rows);
@@ -2779,9 +2785,14 @@ impl Tree {
             .saturating_mul(crate::filter::FILTER_BYTES)
             .saturating_add(tot.fprims.saturating_mul(crate::filter::PRIM_BYTES))
             .saturating_add(tot.finputs.saturating_mul(4))
-            .saturating_add(tot.fcolors.saturating_mul(crate::filter::COLOR_OP_BYTES));
+            .saturating_add(tot.fcolors.saturating_mul(crate::filter::COLOR_OP_BYTES))
+            .saturating_add(tot.fkernels.saturating_mul(4));
         if tot.filters > 0 {
             tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(7));
+        }
+        // feConvolveMatrix の核の表（M4 の単位 E2b）：feConvolveMatrix のある計画だけが置き場を 1 つ取る
+        if tot.fkernels > 0 {
+            tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP);
         }
         let held = edge_bytes
             .saturating_add(fx_tables)
@@ -3519,6 +3530,7 @@ impl Tree {
             fprims: fx.prims,
             finputs: fx.inputs,
             fcolors: fx.colors,
+            fkernels: fx.kernels,
             max_fprims: fx.max_prims,
             filter_depth: fx.depth,
         })

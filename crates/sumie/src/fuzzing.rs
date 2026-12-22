@@ -1344,6 +1344,11 @@ impl Live {
     }
 }
 
+/// f32 の表がビットまで同じか（計画の核の表：NaN を持たない値。ADR-213 (7)(d)）。
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
 /// 段の勘定が崩れたか（1 回の払いが中止の間隔以上か、返しすぎ）。
 fn broken(w: &crate::doc::Watch) -> bool {
     w.max_spend >= CANCEL_INTERVAL || w.over_released
@@ -1895,6 +1900,7 @@ pub fn render_ops_limited(
                 && p.filters.as_slice() == plan.filters.as_slice()
                 && p.fprims.as_slice() == plan.fprims.as_slice()
                 && p.finputs.as_slice() == plan.finputs.as_slice()
+                && same_bits(p.fkernels.as_slice(), plan.fkernels.as_slice())
                 && (p.max_fprims, p.filter_depth) == (plan.max_fprims, plan.filter_depth)
                 && p.main_items == plan.main_items
                 && p.background == plan.background

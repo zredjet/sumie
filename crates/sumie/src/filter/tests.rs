@@ -301,7 +301,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
         &prims,
         &c.inputs,
         work.as_slice(),
-        (&c.colors, &NoRasters),
+        (&c.colors, &[], &NoRasters),
         Bufs {
             src: &src_px,
             src_b: s,
@@ -1195,4 +1195,73 @@ fn near_edges_snap_within_a_32nd() {
     ] {
         assert_eq!(near_edge(v), want, "{v}");
     }
+}
+
+/// feOffset のずらしが整数かの比べ（[`shift_whole`]。ADR-213 (2)(e)(vi)）：f32 に丸めた値の、最も近い整数からの差を f32 の 0.001 と
+/// 比べる。f64 の差で比べると、`4.001 − 4`（0.001000000000000334）・`0.999 − 1` が 0.001 を超え、`8.001`（f32 で 8.0010004…）が
+/// 0.001 以下になる：どちらも Chrome 158 と逆。
+#[test]
+fn shifts_near_integers_are_whole() {
+    // 整数のずらし（Chrome 158 は決まった色を丸めずに読む）
+    for v in [
+        0.0,
+        3.0,
+        -7.0,
+        0.001,
+        -0.001,
+        1e-9,
+        0.0005,
+        2.001,
+        3.001,
+        4.001,
+        7.001,
+        16.001,
+        17.001,
+        -4.001,
+        -7.001,
+        -16.001,
+        0.999,
+        -0.999,
+        2.999,
+        7.999,
+        2.999_999_9,
+        8_388_609.0,
+        -8_388_609.0,
+        // 倍率を掛けた値（2 × 3.5005）
+        3.5005 * 2.0,
+    ] {
+        assert!(shift_whole(v), "{v}");
+    }
+    // 端数のずらし（8 ビットに置いて読む）
+    for v in [
+        0.002,
+        -0.002,
+        0.001_000_5,
+        2.998,
+        8.001,
+        8.999,
+        9.001,
+        12.001,
+        15.001,
+        15.999,
+        0.25,
+        0.5,
+        -2.5,
+        1234.5,
+        // 倍率を掛けた値（0.5 × 16.002）
+        16.002 * 0.5,
+    ] {
+        assert!(!shift_whole(v), "{v}");
+    }
+    // f32 に丸めた値で比べる：f32 の 1.001（1.00100004…）・1.999・−8.001 は幅を超える（Chrome は読み手の側の箱の縁の座標に
+    // 足した値で比べるとみられ、差が 0.001 のごく近くは Chrome と決めが違いうる帯：ADR-213 (4)(j)。照らした位置（縁 −20）では
+    // この 3 つを Chrome は整数とみる）
+    assert!(!shift_whole(1.001));
+    assert!(!shift_whole(1.999));
+    assert!(!shift_whole(-8.001));
+    // 境：f32 の 0.001 ちょうどは整数、次の f32 は端数
+    let w = f64::from(FRAC_WHOLE);
+    assert!(shift_whole(w));
+    assert!(!shift_whole(f64::from(f32::from_bits(FRAC_WHOLE.to_bits() + 1))));
+    assert!(shift_whole(-w));
 }

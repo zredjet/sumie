@@ -578,6 +578,9 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m4/e1c/element-paths.svg", FEIMAGE_PATHS, 0.00832, 0.02441, 255, 148),
     // feMorphology を描くようになって集まりに入った（M4 の E2a）
     rule("tests/svg/m4/e2a/known.svg", MORPH_KNOWN, 0.10413, 0.07816, 255, 3216),
+    // feConvolveMatrix を描くようになって集まりに入った（M4 の E2b）
+    rule("tests/svg/m4/e2b/known.svg", CONV_KNOWN, 0.17950, 0.17125, 255, 11186),
+    rule("tests/svg/m4-probe/conv-area-289-lin.svg", CONV_AREA_LIN, 0.64000, 0.64000, 255, 6400),
 ];
 
 /// 転送の表の段の境（ADR-207 (11)）。
@@ -602,6 +605,10 @@ const LOCAL_FRAC_OFFSET: &str = "ADR-198 (3)・ADR-206 (4)(e)：局所の面の�
 const BEYOND_BOX: &str = "ADR-206 (4)(h)：幾何の決まった箱（±2²² 画素）の外の中身は filter の前に箱で切るので、feOffset で戻しても描かない（Chrome は描く）";
 /// feMorphology の既知の差を集めた枚（ADR-212 (4)）。
 const MORPH_KNOWN: &str = "ADR-212 (4)：頭打ち前の半径の 2 倍が入りの箱の幅以上の erode を Chrome は透明にする（sumie は 256 画素で頭打ちの核の結果を描く）。この箱は図形の箱で、子・子孫の要素の filter が広げた分を含まないので、256 以下の半径でも、子孫の filter が図形の箱の外へ広げた中身に出る（Chrome は透明、sumie は広がった中身を削った絵。最大 255）。どちらもユーザーの判断で写さない（仕様に反する見切りで、半径 2.9 なら同じ絵）。積が実数でちょうど x.5 になる半径で、Chrome の f32 の幾何（transform の数の f32 の読み・点から求める外接矩形）の誤差が丸めの向きを決める形（入れ子の拡大 3 × 1.8 と外接矩形は Chrome が切り捨て、sumie は実数の値のとおり切り上げる。f32 で表せない拡大 1.1 と回転の組は Chrome が切り上げ、sumie は切り捨てる。ユーザーの判断で写さない：(4)(g)。回した群の下の倍率そのものは Chrome の式で合わせる：(1)(a)）。sRGB の filter で色の段を通らない結果の、回した局所の面の縁と、斜めの群の下の局所の面の縁（最大 16。feMorphology に固有でない）";
+/// feConvolveMatrix の既知の差を並べた枚（ADR-213 (4)(a)(b)）。
+const CONV_KNOWN: &str = "ADR-213 (4)(a)(b)：あふれうる大きさの値（核の絶対値の和・量子化した核の絶対値の和 × |gain|・|bias| が 2¹¹⁸ を超える、divisor が非正規数）の feConvolveMatrix は核を作らず透明に描く（NaN・∞ を値に入れない。Chrome は f32 の成り行きの絵：入りと同じ絵・白）。`*-srgb` の升は、sRGB の filter で色の段を通らない結果の、回した・斜めの局所の面の縁の α（ADR-198 (4)(a)。feConvolveMatrix に固有でない）";
+/// 面積が 256 を超える核（ADR-198 (4)(e)・ADR-213 (4)(d)）。
+const CONV_AREA_LIN: &str = "ADR-198 (4)(e)・ADR-213 (4)(d)：面積（order の積）が 256 を超える feConvolveMatrix は透明に描く（sRGB の Chrome と同じ）。linearRGB の filter の Chrome は入力を変換しないまま戻す（崩れた絵。真似ない）";
 /// 端数の feOffset（ADR-198 (3)）。
 const FRAC_OFFSET: &str = "ADR-198 (3)：端数の feOffset は局所の面の画素で ⌊dx + 0.5⌋ の整数でずらす（Chrome は動く向きの後ろの縁の 1 列を端数の位置で覆う。その 1 列で最大 63〜128）";
 

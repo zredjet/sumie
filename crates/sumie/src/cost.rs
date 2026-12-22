@@ -142,6 +142,14 @@ pub(crate) const FILTER_PUT: u64 = 8;
 /// 2 度）・出る画素 1 つを 2 つの走る値から求めて置く。
 pub(crate) const MORPH_RUN: u64 = 8;
 pub(crate) const MORPH_OUT: u64 = 12;
+/// feConvolveMatrix（M4 の単位 E2b。仮。G で校正する）：出る画素 1 つの、入りの画素 1 つ（端のモードで位置を写し、中の区画から
+/// 読んで、4 成分を f32 で掛けて足す。preserveAlpha は乗算を外す割り算 3 つ）・出る画素 1 つを切って丸める（置く手間は別）・
+/// 計画の FE が核の値 1 つを確かめて量子化する（表に積む手間は別）。M4 Max・release で入りの画素 1 つは duplicate 3.9 ns・
+/// wrap 5.2 ns・preserveAlpha 4.5 ns（2000 × 2000 の 3 × 3〜9 × 9。ADR-213 (5)(d)）。
+pub(crate) const CONV_TAP: u64 = 6;
+pub(crate) const CONV_TAP_KEEP: u64 = 8;
+pub(crate) const CONV_OUT: u64 = 16;
+pub(crate) const CONV_BUILD: u64 = 16;
 /// filter の色の段（M4 の単位 E1a。仮。G で校正する）：8 ビットの乗算済みを乗算しない f32 に読む・行列か表の段 1 つを当てる
 /// （段の前に乗算して外し直す分を含む。行列は libm の f32 の fma 16）・乗算して 8 ビットに置く。
 pub(crate) const COLOR_LOAD: u64 = 8;

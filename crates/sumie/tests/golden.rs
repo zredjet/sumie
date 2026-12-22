@@ -556,6 +556,12 @@ fn pixels_digest(w: u32, h: u32, px: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// 読む → 木。作れなければ誤りの文（`render` のスタックの枠を小さく保つために分ける）。
+fn build(data: &[u8]) -> Result<sumie::Tree, String> {
+    let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    doc.build(&res(), &sumie::Never).map_err(|e| format!("{e:?}"))
+}
+
 /// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。使った画像のデコーダの識別子も返す。
 #[allow(clippy::type_complexity, reason = "大きさと画素と識別子")]
 fn render(
@@ -563,8 +569,7 @@ fn render(
     scale: f64,
     region: Option<(u32, u32, u32, u32)>,
 ) -> Result<(u32, u32, Vec<u8>, String), String> {
-    let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    let tree = doc.build(&res(), &sumie::Never).map_err(|e| format!("{e:?}"))?;
+    let tree = build(data)?;
     let decoder = tree.report().image_decoder().unwrap_or("").to_string();
     let opts = sumie::RenderOptions { scale, ..sumie::RenderOptions::DEFAULT };
     let plan = tree.plan(&opts, &sumie::Never).map_err(|e| format!("{e:?}"))?;

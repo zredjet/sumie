@@ -94,8 +94,8 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 }
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら
-/// 型紙に印）。
+/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix。E2 で足す）。ほかを
+/// 含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     matches!(
         kind,
@@ -111,6 +111,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
             | P_TILE
             | P_IMAGE
             | P_MORPHOLOGY
+            | P_CONVOLVE
     )
 }
 
@@ -243,9 +244,9 @@ const HOW_NUM: u8 = 0;
 const HOW_NUM2: u8 = 1;
 const HOW_INT: u8 = 2;
 const HOW_INT2: u8 = 3;
-/// 数の並び（欄には並びの長さを置き、数は決まった欄のあとに続ける）
-const HOW_LIST: u8 = 4;
-/// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数。`svgnum::number_f32`。ADR-207）
+/// 数 1 つ・数の並びを、Chrome と同じに f32 で 1 桁ずつ積んで読む（色のプリミティブの数と feConvolveMatrix の数。
+/// `svgnum::number_f32`。ADR-207・ADR-213）。並びは、欄に並びの長さを置き、数は決まった欄のあとに続ける（並びの属性は
+/// どれも f32 の積み方で読む）
 const HOW_NUM32: u8 = 5;
 const HOW_LIST32: u8 = 6;
 /// 数 1〜2 個を、同じく f32 で 1 桁ずつ積んで読む（feMorphology の radius。`svgnum::number_pair_f32`。ADR-212 (1)(a)）
@@ -276,10 +277,6 @@ const fn int2(name: &'static [u8], slot: u8, a: f64, b: f64) -> NumSpec {
     NumSpec { name, how: HOW_INT2, slot, def: [a, b] }
 }
 
-const fn list(name: &'static [u8], slot: u8) -> NumSpec {
-    NumSpec { name, how: HOW_LIST, slot, def: [0.0, 0.0] }
-}
-
 const fn num32(name: &'static [u8], slot: u8, d: f64) -> NumSpec {
     NumSpec { name, how: HOW_NUM32, slot, def: [d, 0.0] }
 }
@@ -307,7 +304,10 @@ pub(crate) mod slot {
     pub(crate) const FUNC_STRIDE: usize = 6;
     pub(crate) const FUNC_TABLE_LEN: usize = 5;
     /// feConvolveMatrix：order（2 つ）・divisor・bias・targetX・targetY・kernelMatrix の長さ
+    pub(crate) const CONV_ORDER: usize = 0;
     pub(crate) const CONV_DIVISOR: usize = 2;
+    pub(crate) const CONV_BIAS: usize = 3;
+    pub(crate) const CONV_TARGET: usize = 4;
     pub(crate) const CONV_KERNEL_LEN: usize = 6;
     /// 照明：surfaceScale・diffuseConstant か specularConstant・specularExponent と、光源の欄
     pub(crate) const LIGHT_FIRST: usize = 3;
@@ -321,13 +321,15 @@ const DROP: &[NumSpec] = &[num(b"dx", 0, 2.0), num(b"dy", 1, 2.0), num2(b"stdDev
 const MORPH: &[NumSpec] = &[num2_32(b"radius", 0, 0.0, 0.0)];
 const COMPOSITE: &[NumSpec] = &[num32(b"k1", 0, 0.0), num32(b"k2", 1, 0.0), num32(b"k3", 2, 0.0), num32(b"k4", 3, 0.0)];
 const MATRIX: &[NumSpec] = &[list32(b"values", 0)];
+/// feConvolveMatrix（M4 の単位 E2b。ADR-213 (1)）：divisor・bias・kernelMatrix は Chrome と同じ f32 の積み方で読む（核の量子化の
+/// 境と値の丸めの境に効く）。order も f32 の積み方で読んで 0 の向きに切り捨てる（`2.9999999` は 3：`svgnum::integer_pair`）
 const CONVOLVE: &[NumSpec] = &[
     int2(b"order", 0, 3.0, 3.0),
-    num(b"divisor", 2, 0.0),
-    num(b"bias", 3, 0.0),
+    num32(b"divisor", 2, 0.0),
+    num32(b"bias", 3, 0.0),
     int(b"targetX", 4, 0.0),
     int(b"targetY", 5, 0.0),
-    list(b"kernelMatrix", 6),
+    list32(b"kernelMatrix", 6),
 ];
 const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
 const TURB: &[NumSpec] = &[num2(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num(b"seed", 3, 0.0)];
@@ -1164,7 +1166,7 @@ fn put_default(nums: &mut [f64], first: usize, s: &NumSpec) {
     let at = first.saturating_add(usize::from(s.slot));
     let width = if matches!(s.how, HOW_NUM2 | HOW_INT2 | HOW_NUM2_32) { 2 } else { 1 };
     for (i, &v) in s.def.iter().take(width).enumerate() {
-        if matches!(s.how, HOW_LIST | HOW_LIST32) {
+        if s.how == HOW_LIST32 {
             break;
         }
         if let Some(x) = nums.get_mut(at.saturating_add(i)) {
@@ -1198,11 +1200,7 @@ fn read_num(
             // 並び：決まった欄のあとに足す（種類ごとに並びの属性は 1 つ。転送の関数の表はチャンネルの順）
             let start = set.nums.len();
             let nums = &mut set.nums;
-            let n = if s.how == HOW_LIST32 {
-                svgnum::number_list_f32(v, range, budget, &mut |x| nums.push(x))?
-            } else {
-                svgnum::number_list(v, range, budget, &mut |x| nums.push(x))?
-            };
+            let n = svgnum::number_list_f32(v, range, budget, &mut |x| nums.push(x))?;
             match n {
                 Some(n) => {
                     if let Some(x) = set.nums.get_mut(at) {

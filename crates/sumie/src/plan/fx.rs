@@ -640,6 +640,14 @@ impl Tree {
             .saturating_add(nc.saturating_mul(color_op_work()));
         // data: の画像の feImage：計画と同じ鍵で画像の段を引くか足し、塗りを 1 つ積む（M4 の単位 E1c）
         for p in prims {
+            // feConvolveMatrix の核の表（計画の FE が作る：gain・bias と核。M4 の単位 E2b）
+            if p.kind == filter::K_CONV {
+                budget.spend(cost::OP_STEP)?;
+                let area = u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]));
+                tot.fkernels = tot.fkernels.saturating_add(area).saturating_add(filter::conv::CONV_HEAD as u64);
+                tot.plan_work = tot.plan_work.saturating_add(filter::conv::build_work(area));
+                continue;
+            }
             if p.kind != filter::K_RASTER {
                 continue;
             }
@@ -692,6 +700,8 @@ pub(super) struct PlanFx<'b> {
     pub(super) inputs: MVec<'b, u32>,
     /// 色の段の表（M4 の単位 E1a）
     pub(super) colors: MVec<'b, filter::ColorOp>,
+    /// feConvolveMatrix の核の表（プリミティブごとに gain・bias・走査の順の核。M4 の単位 E2b）
+    pub(super) kernels: MVec<'b, f32>,
     needs: MVec<'b, PixelBox>,
     free: MVec<'b, u32>,
     stack: MVec<'b, FxFrame>,
@@ -718,6 +728,7 @@ impl<'b> PlanFx<'b> {
             prims: MVec::new(b),
             inputs: MVec::new(b),
             colors: MVec::new(b),
+            kernels: MVec::new(b),
             needs: MVec::new(b),
             free: MVec::new(b),
             stack: MVec::new(b),
@@ -740,6 +751,10 @@ impl<'b> PlanFx<'b> {
         self.prims = MVec::with_capacity(b, c(tot.fprims)?)?;
         self.inputs = MVec::with_capacity(b, c(tot.finputs)?)?;
         self.colors = MVec::with_capacity(b, c(tot.fcolors)?)?;
+        // 核の表は feConvolveMatrix のある計画だけが取る
+        if tot.fkernels > 0 {
+            self.kernels = MVec::with_capacity(b, c(tot.fkernels)?)?;
+        }
         self.needs = MVec::with_capacity(b, c(np)?)?;
         self.free = MVec::with_capacity(b, c(np.saturating_mul(2).saturating_add(2))?)?;
         self.stack = MVec::with_capacity(b, depth)?;
@@ -897,6 +912,15 @@ impl Tree {
                 p.aux = push_raster(self, p, lv, &mut *cx.shaders, b)?.unwrap_or(u32::MAX);
                 continue;
             }
+            // feConvolveMatrix：核を表に作り、プリミティブの番号を表の中の位置に置き換える（あふれうる値の核は作らず、透明に
+            // 描く。M4 の単位 E2b）
+            if p.kind == filter::K_CONV {
+                let at = u32::try_from(fx.kernels.len()).map_err(|_| too_many())?;
+                let n = (p.d[0] as usize).saturating_mul(p.d[1] as usize);
+                let made = filter::conv::build(self, p.aux, n, &mut fx.kernels, b)?;
+                p.aux = if made { at } else { filter::conv::CONV_VOID };
+                continue;
+            }
             if p.kind != filter::K_COLOR {
                 continue;
             }
@@ -1001,7 +1025,7 @@ impl<'b> PlanFx<'b> {
     /// 計画が持ち続ける表（filter・プリミティブ・入力）と、描く段の置き場の大きさ（プリミティブの数の最大・入れ子の深さの
     /// 最大）。一時の置き場は捨てる。
     pub(super) fn finish(self) -> FxTables {
-        let PlanFx { filters, prims, inputs, colors, needs, free, stack, max_prims, depth, .. } = self;
+        let PlanFx { filters, prims, inputs, colors, kernels, needs, free, stack, max_prims, depth, .. } = self;
         drop(needs);
         drop(free);
         drop(stack);
@@ -1010,6 +1034,7 @@ impl<'b> PlanFx<'b> {
             prims: prims.freeze(),
             inputs: inputs.freeze(),
             colors: colors.freeze(),
+            kernels: kernels.freeze(),
             max_prims,
             depth,
         }
@@ -1027,6 +1052,7 @@ pub(super) struct FxTables {
     pub(super) prims: crate::mem::Frozen<PlanPrim>,
     pub(super) inputs: crate::mem::Frozen<u32>,
     pub(super) colors: crate::mem::Frozen<filter::ColorOp>,
+    pub(super) kernels: crate::mem::Frozen<f32>,
     pub(super) max_prims: u64,
     pub(super) depth: u64,
 }

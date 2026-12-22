@@ -7,16 +7,18 @@
 //!   `,` 1 つを受ける（`1,`・`1 2 ,`）。頭の `,`・`1,,2`・数でない字句は壊れた値
 //! - 値は f64 で読む。f32 に丸めると無限になる数（絶対値が 2¹²⁸ − 2¹⁰³ 以上）と、Chrome が断る書き方（正の指数が 38 を
 //!   超える `0.001e39`・整数の部分が前の 0 も数えて 39 桁を超える）は壊れた値。負の指数は大きくても受ける（`1e-400` は 0）。
-//!   Chrome は f32 で積んで読むので、値（`order` の `2.9999999` は Chrome では 3）と、境の近くの整数の部分の桁の多い書き方は
-//!   少し違う（既知の差。f32 に丸めるかとあわせて M7 で問う。ADR-179 (2)・ADR-200 (5)）
-//! - filter の色のプリミティブの数（feColorMatrix の `values`・feComponentTransfer の関数の数・feComposite の `k1`〜`k4`）は
-//!   `*_f32` の口で、Chrome と同じに f32 で 1 桁ずつ積んで読む（`0.9` は正しく丸めた 0.9 より 1 ulp 大きい。転送の表の境が
-//!   これで Chrome と合う。積んだ値が有限でなければ壊れた値。ADR-207）
+//!   Chrome は f32 で積んで読むので、f32 の口で読まない数は、境の近くの整数の部分の桁の多い書き方が少し違う（既知の差。
+//!   f32 に丸めるかとあわせて M7 で問う。ADR-179 (2)・ADR-200 (5)）
+//! - filter の色のプリミティブの数（feColorMatrix の `values`・feComponentTransfer の関数の数・feComposite の `k1`〜`k4`）と、
+//!   feMorphology の `radius`（ADR-212）・feConvolveMatrix の `divisor`・`bias`・`kernelMatrix`（ADR-213）は `*_f32` の口で、
+//!   Chrome と同じに f32 で 1 桁ずつ積んで読む（`0.9` は正しく丸めた 0.9 より 1 ulp 大きい。転送の表の境がこれで Chrome と
+//!   合う。積んだ値が有限でなければ壊れた値。ADR-207）
 //! - 数 1〜2 個（`stdDeviation` など）：1 つなら両方に同じ値。3 つ以上は壊れた値
 //! - 整数（`numOctaves`）：空白* 符号? 数字+ 空白*（前の 0 はよい。空白は wsp と VT。Chrome と同じ）。`,`・小数・指数・i32 の外は
 //!   壊れた値
-//! - 整数 1〜2 個（`order`）：数 1〜2 個の文法で読み、0 の向きに切り捨てて i32 で頭打ちにする（`3.9 2.1` は 3 と 2・`3e9` は
-//!   2147483647。正でなければ壊れた値なのは `order` の定めで、呼び手が確かめる）
+//! - 整数 1〜2 個（`order`）：数 1〜2 個の文法を Chrome と同じ f32 の積み方で読み、0 の向きに切り捨てて i32 で頭打ちにする
+//!   （`3.9 2.1` は 3 と 2・`3e9` は 2147483647・`2.9999999` は f32 で 3.0 になるので 3：Chrome 158 と同じ。ADR-213 (1)。1 未満の
+//!   ときの扱いは `order` の定めで、呼び手が決める）
 //! - 数の並び（`values`・`tableValues`・`kernelMatrix`）：壊れた値なら空の並び（Chrome と同じ）なので、呼び手は全部を読み
 //!   終えてから使う
 //!
@@ -242,13 +244,16 @@ pub(crate) fn integer(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Opti
     Ok(i32::try_from(x).ok())
 }
 
-/// 整数 1〜2 個（数 1〜2 個の文法で読み、0 の向きに切り捨てて i32 で頭打ち）。
+/// 整数 1〜2 個（数 1〜2 個の文法を Chrome の f32 の積み方で読み、0 の向きに切り捨てて i32 で頭打ち。feConvolveMatrix の
+/// `order`。ADR-213 (1)）。
 pub(crate) fn integer_pair(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<(i32, i32)>, Error> {
     // `as` は 0 の向きに切り捨て、i32 の外は端に頭打ちにする（数は有限）
-    Ok(number_pair(s, range, budget)?.map(|(x, y)| (x as i32, y as i32)))
+    Ok(number_pair_f32(s, range, budget)?.map(|(x, y)| (x as i32, y as i32)))
 }
 
-/// 数の並び。数を順に `f` に渡し、並びの長さを返す（壊れた値なら途中まで渡したあとで None）。
+/// 数の並び。数を順に `f` に渡し、並びの長さを返す（壊れた値なら途中まで渡したあとで None）。木の数の並び（`values`・
+/// `tableValues`・`kernelMatrix`）はどれも f32 の口（[`number_list_f32`]）で読むので、この f64 の口を呼ぶのは並びの文法の
+/// 試験とファズの対象だけ（f32 に丸めない並びを読む属性が入るまで、文法の基準として残す）。
 pub(crate) fn number_list(
     s: &[u8],
     range: Span,

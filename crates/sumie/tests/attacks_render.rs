@@ -33,6 +33,8 @@ enum Seen {
     Refused(Stage, Resource),
     /// 上限の内で描いた（背景のほかの画素を描いたか）
     Drawn { drew: bool },
+    /// 断らず、計画が描く項目を 1 つも作らなかった（結果が透明と決まった filter の要素だけの文書）
+    Skipped,
 }
 
 const DRAWN: Seen = Seen::Drawn { drew: true };
@@ -81,9 +83,10 @@ fn run(name: &str, svg: &str) -> Seen {
             assert!(!out.reached, "{name}：公開の口は断るのに確かめが描く段まで届いた");
             Seen::Refused(stage, resource)
         }
+        None if out.reached => Seen::Drawn { drew: out.drew },
         None => {
-            assert!(out.reached, "{name}：断らないのに描く段まで届かない");
-            Seen::Drawn { drew: out.drew }
+            assert!(!out.drew, "{name}：描く項目がないのに画素を描いた");
+            Seen::Skipped
         }
     }
 }
@@ -363,6 +366,75 @@ fn huge_morphology_radii_stay_within_estimates() {
     assert_eq!(run("erode・dilate × 2", &bomb(64, &both.repeat(2))), DRAWN);
     assert_eq!(run("dilate × 40", &bomb(256, &dilate.repeat(40))), Seen::Refused(Stage::Render, Resource::Work));
     assert_eq!(run("dilate × 3000", &bomb(256, &dilate.repeat(3000))), Seen::Refused(Stage::Render, Resource::Work));
+}
+
+/// 面積いっぱい（16 × 16 = 256）の feConvolveMatrix：1 画素の手間は核の面積に比例し、既定の上限の内なら描く。±1e6 の領域でも
+/// 要る範囲はキャンバスから核の分だけ広がるだけで、長く連ねると描く段の手間の見積もりで断る。面積が 256 を超える核（Kura の
+/// `render_budget_refuses_resource_bombs` の order 200。Kura は断る）・数の合わない核・あふれうる値の核は、核を作らず透明
+/// （ADR-213）。
+#[test]
+fn full_area_convolutions_stay_within_estimates() {
+    let region = r#"filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6" height="2e6""#;
+    let bomb = |w: u32, prims: &str| {
+        svg(
+            w,
+            &format!(
+                r##"<filter id="f" {region}>{prims}</filter><rect width="{w}" height="{w}" fill="#c08040" filter="url(#f)"/>"##
+            ),
+        )
+    };
+    let k256 = vec!["0.004"; 256].join(" ");
+    let shaped =
+        |order: &str, more: &str| format!(r#"<feConvolveMatrix order="{order}" kernelMatrix="{k256}" {more}/>"#);
+    let conv = |more: &str| shaped("16", more);
+    for more in [
+        "",
+        r#"edgeMode="wrap""#,
+        r#"edgeMode="none""#,
+        r#"preserveAlpha="true""#,
+        r#"edgeMode="wrap" preserveAlpha="true""#,
+        r#"bias="0.25""#,
+        r#"targetX="0" targetY="15""#,
+    ] {
+        assert_eq!(run(more, &bomb(64, &conv(more))), DRAWN, "{more}");
+    }
+    // 細長い核（256 × 1・1 × 256）
+    assert_eq!(run("256 × 1", &bomb(64, &shaped("256 1", ""))), DRAWN);
+    assert_eq!(run("1 × 256", &bomb(64, &shaped("1 256", r#"edgeMode="wrap""#))), DRAWN);
+    // 拡大した群の下（核は局所の画素で数える）・回した群の下（局所の面）
+    let under = |t: &str| {
+        svg(
+            64,
+            &format!(
+                r##"<filter id="f" {region}>{}</filter><g transform="{t}"><rect width="2" height="2" fill="#c08040" filter="url(#f)"/></g>"##,
+                conv("")
+            ),
+        )
+    };
+    assert_eq!(run("scale 1e3", &under("scale(1e3)")), DRAWN);
+    assert_eq!(run("rotate", &under("translate(20 9) rotate(30) scale(9)")), DRAWN);
+    // 核を作らないもの。面積が上限を超える・数が合わないものは計画の幾何が透明と決め、計画は描く項目を作らない。
+    // あふれうる値・非正規数の divisor は計画が核を作るときに決まり、中身は描いて結果が透明
+    let big = vec!["1"; 200 * 200].join(" ");
+    for (name, prim, seen) in [
+        ("order 200", format!(r#"<feConvolveMatrix order="200" kernelMatrix="{big}"/>"#), Seen::Skipped),
+        ("order 17", shaped("17", ""), Seen::Skipped),
+        ("count", shaped("15", ""), Seen::Skipped),
+        (
+            "3e38",
+            r#"<feConvolveMatrix kernelMatrix="3e38 3e38 3e38 3e38 3e38 3e38 3e38 3e38 3e38"/>"#.to_string(),
+            BLANK,
+        ),
+        ("divisor 1e-40", conv(r#"divisor="1e-40""#), BLANK),
+    ] {
+        assert_eq!(run(name, &bomb(64, &prim)), seen, "{name}");
+    }
+    // 連ね：短いものは描き、長いものは描く段の手間で断る
+    assert_eq!(run("conv × 3", &bomb(64, &conv("").repeat(3))), DRAWN);
+    let mixed = format!("{}{}", conv(r#"edgeMode="wrap""#), conv(r#"preserveAlpha="true""#));
+    assert_eq!(run("wrap・keep × 2", &bomb(64, &mixed.repeat(2))), DRAWN);
+    assert_eq!(run("conv × 60", &bomb(256, &conv("").repeat(60))), Seen::Refused(Stage::Render, Resource::Work));
+    assert_eq!(run("conv × 3000", &bomb(256, &conv("").repeat(3000))), Seen::Refused(Stage::Render, Resource::Work));
 }
 
 /// url の filter と CSS の関数（色とぼかし）を交互に長く並べても、見積もりの内で描く（url のあとの CSS の型紙はその使いの末に、

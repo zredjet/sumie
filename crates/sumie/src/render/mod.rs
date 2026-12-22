@@ -268,6 +268,8 @@ pub(crate) struct View<'a> {
     pub(crate) finputs: &'a [u32],
     /// filter の色の段の表（M4 の単位 E1a）
     pub(crate) fcolors: &'a [crate::filter::ColorOp],
+    /// feConvolveMatrix の核の表（M4 の単位 E2b）
+    pub(crate) fkernels: &'a [f32],
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
 }
@@ -292,6 +294,7 @@ impl Plan {
             fprims: self.fprims.as_slice(),
             finputs: self.finputs.as_slice(),
             fcolors: self.fcolors.as_slice(),
+            fkernels: self.fkernels.as_slice(),
             max_fprims: self.max_fprims,
             filter_depth: self.filter_depth,
         }
@@ -1175,7 +1178,7 @@ impl View<'_> {
             prims,
             self.finputs,
             fx.work.as_slice(),
-            (self.fcolors, &images),
+            (self.fcolors, self.fkernels, &images),
             crate::filter::Bufs {
                 src,
                 src_b: l.b,
@@ -1416,6 +1419,7 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(),
             fprims: plan.fprims.as_slice(),
             finputs: plan.finputs.as_slice(),
             fcolors: plan.fcolors.as_slice(),
+            fkernels: plan.fkernels.as_slice(),
             max_fprims: plan.max_fprims,
             filter_depth: plan.filter_depth,
         };

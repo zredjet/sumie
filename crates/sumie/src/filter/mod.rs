@@ -27,6 +27,10 @@
 //!   倍率は Chrome の f32 の式：[`morph_scale`]）の窓の、
 //!   成分ごとの最小（erode）・最大（dilate）。自分の色の空間の乗算済み 8 ビットで、x を先、y を後。窓の幅ごとの塊の前からと
 //!   後ろからの走る最小・最大で求めるので、手間は半径に依らない（[`morph_line`]）。両方の半径が 0・壊れた文法は入りを通す
+//! - feConvolveMatrix（ADR-213。[`conv`]）：入りを自分の色の空間の乗算済み 8 ビットで中の区画に写してから、区域の画素ごとに
+//!   核を f32 で当てる（Chrome 158 と同じ順と丸め）。核はプリミティブの座標系の画素にそのまま当てる（拡大・反転でも大きさと
+//!   向きを変えない）。duplicate・wrap の端の矩形は、自分の部分領域 ∩ filter の領域を内へ丸めた箱（空なら入りを透明として
+//!   読む）。核は計画の FE が計画の表に作る
 
 use crate::budget::Budget;
 use crate::cost;
@@ -38,10 +42,11 @@ use crate::raster::{Payer, PixelBox};
 use crate::tree::Tree;
 use crate::tree::filter::{
     FILTER_CSS, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, P_BLEND, P_BLUR, P_COLOR_MATRIX, P_COMPONENT_TRANSFER, P_COMPOSITE,
-    P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_MORPHOLOGY, P_OFFSET, P_TILE, UNITS_OBB, Units,
+    P_CONVOLVE, P_DROP_SHADOW, P_FLOOD, P_IMAGE, P_MERGE, P_MORPHOLOGY, P_OFFSET, P_TILE, UNITS_OBB, Units,
 };
 
 pub(crate) mod color;
+pub(crate) mod conv;
 
 pub(crate) use color::{COLOR_OP_BYTES, ColorOp};
 use color::{INV255, OP_IDENTITY, Px};
@@ -51,7 +56,7 @@ use color::{INV255, OP_IDENTITY, Px};
 /// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
 /// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）・要素を指す feImage
 /// （描く段が filter の中身のあとに描いた層を区画へ写す）・data: の画像の feImage（画像の段から区画へ引く。M4 の単位 E1c。
-/// ADR-209）・feMorphology（窓の最小・最大。M4 の単位 E2a。ADR-212）。
+/// ADR-209）・feMorphology（窓の最小・最大。M4 の単位 E2a。ADR-212）・feConvolveMatrix（核を当てる。M4 の単位 E2b。ADR-213）。
 pub(crate) const K_EMPTY: u8 = 0;
 pub(crate) const K_FLOOD: u8 = 1;
 pub(crate) const K_SHIFT: u8 = 2;
@@ -64,6 +69,7 @@ pub(crate) const K_TILE: u8 = 8;
 pub(crate) const K_ELEMENT: u8 = 9;
 pub(crate) const K_RASTER: u8 = 10;
 pub(crate) const K_MORPH: u8 = 11;
+pub(crate) const K_CONV: u8 = 12;
 
 /// [`K_MORPH`] の [`PlanPrim::aux`]：dilate（窓の最大。0 は erode：窓の最小）。
 pub(crate) const MORPH_DILATE: u32 = 1;
@@ -116,9 +122,10 @@ pub(crate) const MIN_SIGMA: f64 = 0.03;
 pub(crate) const MAX_CHAIN: u32 = 32;
 
 /// プリミティブ `i` が区画に値を置くか（ぼかし・入り 2 つ以上の feMerge・2 つの入りを重ねるもの・影・feImage・feMorphology・
-/// 深さの上限に達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は自分の区画でない）。
+/// feConvolveMatrix・深さの上限に達した色の段とタイル・入りを 8 ビットに置くタイル。何も折り返さないタイルが通す入りの区画は
+/// 自分の区画でない）。
 fn producer(p: &PlanPrim, i: usize) -> bool {
-    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER | K_MORPH)
+    matches!(p.kind, K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_ELEMENT | K_RASTER | K_MORPH | K_CONV)
         || (matches!(p.kind, K_COLOR | K_TILE) && p.vbase == V_SLOT && p.vsrc == i as u32)
 }
 
@@ -179,7 +186,8 @@ pub(crate) struct PlanPrim {
     pub(crate) sub: PixelBox,
     /// 区域（前向き ∩ 後ろ向き ∩ 部分領域）
     pub(crate) zone: PixelBox,
-    /// ぼかしの x の段の区域（両方の軸を箱で求めるときだけ）
+    /// ぼかし・feMorphology の x の段の区域（両方の軸を求めるときだけ）。feConvolveMatrix は入りを写す区域（区域のために読む
+    /// 入りの箱 ∩ 入りの区域）
     pub(crate) mid: PixelBox,
     /// 遅れた値の切る矩形（この外は透明）
     pub(crate) crop: PixelBox,
@@ -187,7 +195,8 @@ pub(crate) struct PlanPrim {
     pub(crate) user: [f64; 4],
     /// feFlood・feDropShadow の影の色（r・g・b は sRGB の 0〜255、α は 0〜1）。feComposite の arithmetic は k1〜k4（f32 で読んだ
     /// 有限の値）。data: の画像の feImage（[`K_RASTER`]）は描く矩形（プリミティブの座標系の画素の実数の x0・y0・x1・y1：置いた
-    /// 画像 ∩ 部分領域 ∩ filter の領域。縁の画素は覆いを掛ける。最近傍の写しは辺を整数へ寄せたもの：[`NEAR_EDGE`]）
+    /// 画像 ∩ 部分領域 ∩ filter の領域。縁の画素は覆いを掛ける。最近傍の写しは辺を整数へ寄せたもの：[`NEAR_EDGE`]）。
+    /// feConvolveMatrix は頭に bias（f32 で読んだ値。正なら透明の所も塗る）
     pub(crate) color: [f64; 4],
     /// data: の画像の feImage：置いた画像の矩形（プリミティブの座標系の画素の実数。画像の左・上・右・下の縁の位置。描く変形が
     /// 軸を返すなら左 > 右。M4 の単位 E1c）
@@ -196,17 +205,19 @@ pub(crate) struct PlanPrim {
     pub(crate) shift: [i64; 2],
     /// 遅れた値のずらし（元からの和）
     pub(crate) vshift: [i64; 2],
-    /// タイル：折り返す矩形（入力の部分領域を内へ丸めた整数の矩形。M4 の単位 E1b）
+    /// タイル：折り返す矩形（入力の部分領域を内へ丸めた整数の矩形。M4 の単位 E1b）。feConvolveMatrix の duplicate・wrap：
+    /// 端の矩形（自分の部分領域 ∩ filter の領域を内へ丸めた整数の矩形。M4 の単位 E2b）
     pub(crate) tile: PixelBox,
     /// feDropShadow の影：端数のずらし dx・dy（描く座標系の画素。[`SHIFT_CAP`] で切った有限の値）。feOffset も丸める前の
     /// ずらしを持つ（[`Back::Bound`]・[`Back::Paint`] の Chrome の境と、[`Back::Sub`] の整数のずらしとの和に使う）
     pub(crate) frac: [f64; 2],
     /// 入力の範囲（入力の表の始めと数。入力は [`IN_SOURCE_GRAPHIC`]・[`IN_SOURCE_ALPHA`] か、filter の中の前のプリミティブの番号）
     pub(crate) inputs: [u32; 2],
-    /// ぼかしの箱の幅（x・y。1 以下の軸は入力のまま）
+    /// ぼかしの箱の幅（x・y。1 以下の軸は入力のまま）。feMorphology は半径、feConvolveMatrix は order（x・y。積は
+    /// [`conv::CONV_AREA`] 以下）
     pub(crate) d: [u32; 2],
     /// ぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（x・y。描く座標系の画素。計画と見積もりの後ろ向きが箱の届きと大きい方をとる。
-    /// M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）
+    /// M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）。feConvolveMatrix は target（x・y。order 未満）
     pub(crate) r3: [u32; 2],
     /// 遅れた値の元のプリミティブ（区画・決まった色。ほかは [`NO_SLOT`]）
     pub(crate) vsrc: u32,
@@ -218,7 +229,9 @@ pub(crate) struct PlanPrim {
     /// 色の段：幾何は木のプリミティブの番号、計画の FE からは計画の `fcolors` の番号（M4 の単位 E1a）。[`K_MIX`] は演算
     /// （[`MIX_OVER`] など）、[`K_MERGE`] は feDropShadow の重ねなら [`MERGE_SHADOW`]。feImage は木のプリミティブの番号
     /// （[`K_ELEMENT`] はそのまま：`OP_IMAGE_BEGIN` の `a` と照らす。[`K_RASTER`] は計画の FE から計画の塗りの表の番号。
-    /// M4 の単位 E1c）。連鎖の続く url の filter の SourceAlpha を作る色の段は、幾何の間 [`ALPHA_OP`]（M4 の単位 E1d）
+    /// M4 の単位 E1c）。連鎖の続く url の filter の SourceAlpha を作る色の段は、幾何の間 [`ALPHA_OP`]（M4 の単位 E1d）。
+    /// feConvolveMatrix は木のプリミティブの番号で、計画の FE からは計画の `fkernels` の中の位置（核を作れなければ
+    /// [`conv::CONV_VOID`]。M4 の単位 E2b）
     pub(crate) aux: u32,
     /// 色の段の連鎖の元の区画のプリミティブ（区画でなければ [`NO_SLOT`]。最後の読み手を決める）と、連鎖の段の数
     pub(crate) bsrc: u32,
@@ -256,7 +269,18 @@ pub(crate) struct PlanPrim {
     pub(crate) vcross: u8,
     /// data: の画像の feImage の写し方（[`SAMPLE_LINEAR`]・[`SAMPLE_CUBIC`]・[`SAMPLE_NEAR`]。M4 の単位 E1c。ADR-209 (3)(c)）
     pub(crate) sample: u8,
-    pub(crate) pad: [u8; 4],
+    /// feConvolveMatrix の端のモード（[`conv::EDGE_DUPLICATE`]・[`conv::EDGE_WRAP`]・ほかは none）と preserveAlpha（1。M4 の
+    /// 単位 E2b）
+    pub(crate) edge: u8,
+    pub(crate) keep: u8,
+    /// feConvolveMatrix が入りの決まった色を 8 ビットに丸めずに読むか（[`FLAT_ALL`]・[`FLAT_EACH`]・ほかは 8 ビットに置いて
+    /// 読む。[`zones`] が決める：描く範囲に依らない。[`conv_flat`]。M4 の単位 E2b）
+    pub(crate) flat: u8,
+    /// 遅れた値が通った端数の feOffset の数（[`FRAC_COUNT`] の欄：0・[`FRAC_ONE`]・[`FRAC_MANY`]）と、端数でずれた箱の画素が
+    /// 欠ける側（[`FRAC_X0`] など）。値を通すだけのプリミティブが受け継ぐ（[`zones`] が決める）。sumie は整数でずらすが、Chrome は
+    /// 端数でずらした決まった色を、端のモードで寄せる・折り返す feConvolveMatrix と、2 つ目の端数の feOffset・タイルの前で
+    /// 8 ビットに置く：[`conv_flat`] が見る（M4 の単位 E2b）
+    pub(crate) vfrac: u8,
 }
 
 impl Plain for PlanPrim {}
@@ -298,7 +322,10 @@ const PRIM_ZERO: PlanPrim = PlanPrim {
     paint_wrap: 0,
     vcross: 0,
     sample: 0,
-    pad: [0; 4],
+    edge: 0,
+    keep: 0,
+    flat: 0,
+    vfrac: 0,
 };
 
 /// [`PlanFilter`]・[`PlanPrim`]・[`Work`] の大きさ（見積もりが数える）。
@@ -874,6 +901,31 @@ pub(crate) fn geometry(
                         q.aux = if p.modes.first().copied().unwrap_or(0) == 1 { MORPH_DILATE } else { 0 };
                     }
                 }
+                // feConvolveMatrix（M4 の単位 E2b。ADR-213）：形（order・target）を木の数から決める（透明に描く形は空）。核は
+                // プリミティブの座標系の画素にそのまま当てる（拡大・反転でも大きさと向きを変えない）。核の値は計画の FE が計画の
+                // 表に作る（[`conv::build`]。ここでは読まない：手間はプリミティブ 1 つの決まった分）
+                P_CONVOLVE if ins.len() == 1 => match conv::shape(&p, nums) {
+                    Some([ox, oy, tx, ty]) => {
+                        q.kind = K_CONV;
+                        q.d = [ox, oy];
+                        q.r3 = [tx, ty];
+                        q.aux = d.prims[0].saturating_add(k);
+                        q.edge = p.modes.first().copied().unwrap_or(0);
+                        q.keep = p.modes.get(1).copied().unwrap_or(0);
+                        q.color = [conv::bias_of(nums), 0.0, 0.0, 0.0];
+                        // duplicate・wrap の端の矩形：部分領域 ∩ filter の領域を内へ丸める（出る箱は外へ丸めたまま）。空なら
+                        // 入りをどこも透明として読む（preserveAlpha でない正の bias だけが部分領域を塗る。Chrome 158 で照らした
+                        // 形。ADR-213 (3)）
+                        if conv::bounded(&q) {
+                            q.tile = if q.user_ok != 0 && !css {
+                                meet(to_px_in(q.user, m), to_px_in(fr_user, m))
+                            } else {
+                                PixelBox::EMPTY
+                            };
+                        }
+                    }
+                    None => q.kind = K_EMPTY,
+                },
                 // 2 つの入りを重ねる（M4 の単位 E1b）。arithmetic の k1〜k4 は f32 で読んだ有限の値（壊れた値は既定の 0）
                 P_COMPOSITE | P_BLEND if ins.len() == 2 => {
                     q.kind = K_MIX;
@@ -1160,6 +1212,7 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_BLUR if mode == Back::Zone => expand(x, reach(p.d[0]), reach(p.d[1])),
             K_BLUR => expand(x, blur_bound(p, 0), blur_bound(p, 1)),
             K_MORPH => expand(x, i64::from(p.d[0]), i64::from(p.d[1])),
+            K_CONV => conv::reads(p, x),
             K_SHADOW if mode == Back::Paint && reads_blur(prims, p, inputs, i) => continue,
             K_SHADOW if chrome => shift_bound(x, p.frac),
             K_SHADOW => taps_of(x, p.frac),
@@ -1358,6 +1411,158 @@ fn chain_cost(prims: &[PlanPrim], v: Val, linear: u8, tile: bool) -> (u64, u32, 
     (c, depth_in.saturating_add(1), bsrc)
 }
 
+/// [`PlanPrim::flat`]：読む箱の全体が決まった色（区域のどの画素も同じ値：1 度求めて塗る）。
+pub(crate) const FLAT_ALL: u8 = 1;
+/// [`PlanPrim::flat`]：1 × 1 の核が画素ごとに決まった色か透明を読む。
+pub(crate) const FLAT_EACH: u8 = 2;
+
+/// [`PlanPrim::vfrac`]：通った端数の feOffset の数（1 つ・2 つ以上か 8 ビットに置かれた）と、その数の欄。
+const FRAC_ONE: u8 = 1;
+const FRAC_MANY: u8 = 2;
+const FRAC_COUNT: u8 = 3;
+/// [`PlanPrim::vfrac`]：端数でずれた箱の、画素が欠ける側（左・右・上・下。sumie は最も近い整数でずらすので、端数が正なら
+/// 始めの側、負なら終わりの側の 1 画素が Chrome では埋まらない）。
+const FRAC_X0: u8 = 4;
+const FRAC_X1: u8 = 8;
+const FRAC_Y0: u8 = 16;
+const FRAC_Y1: u8 = 32;
+/// Chrome がずらしを整数とみる幅（f32 の 0.001。版に入る定数。ADR-213 (2)(e)(vi)）：[`shift_whole`]。
+const FRAC_WHOLE: f32 = 0.001;
+
+/// ずらし `v`（描く座標系の画素）が整数のずらしか：f32 に丸めた値の、最も近い整数からの差が [`FRAC_WHOLE`] 以下（差は f32 の値
+/// どうしの引き算なので f64 でちょうど求まる）。`2.9999999`（f32 で 3.0）・`4.001`（f32 で 4.0009999…）は整数、`8.001`（f32 で
+/// 8.0010004…）・`0.002` は端数。Chrome は、読み手の側の箱の縁から 1 を引いた座標に f32 のずらしを足して f32 に丸めた値で
+/// 同じ比べをするとみられ（どの縁かは Chrome の版で違う）、境は縁の座標の大きさで動く（差が 0.001 のごく近くのずらしは
+/// Chrome と決めが違いうる：ADR-213 (4)(j)）。ここの式は縁を 0 としたもの（縁は読み手ごとに違い、ずらす側では決まらない）。
+fn shift_whole(v: f64) -> bool {
+    let v = f64::from(v as f32);
+    let d = v - (v + 0.5).floor();
+    let w = f64::from(FRAC_WHOLE);
+    d <= w && d >= -w
+}
+
+/// 値を通すだけのずらし `p`（入りの値の [`PlanPrim::vfrac`] が `fin`。入りの値の切る矩形を整数でずらした箱が `m`）を通った値の
+/// [`PlanPrim::vfrac`]：整数のずらし（[`shift_whole`]：整数に近いものも）は受け継ぐ。端数のずらしは 1 つ目なら欠ける
+/// 側を覚え、2 つ目なら [`FRAC_MANY`]。自分の部分領域がずらした箱の内で切る側は、欠ける画素ごと切るので、欠ける側から外す。
+fn shift_frac(p: &PlanPrim, fin: u8, m: PixelBox) -> u8 {
+    // 欠ける側は、sumie が実際にずらす整数（[`round_shift`]）からの端数の符号で決める
+    let side = |v: f64, s: i64, lo: u8, hi: u8| -> u8 {
+        let d = v - s as f64;
+        if shift_whole(v) {
+            0
+        } else if d > 0.0 {
+            lo
+        } else if d < 0.0 {
+            hi
+        } else {
+            0
+        }
+    };
+    let sides = side(p.frac[0], p.shift[0], FRAC_X0, FRAC_X1) | side(p.frac[1], p.shift[1], FRAC_Y0, FRAC_Y1);
+    let f = if sides == 0 {
+        fin
+    } else if fin & FRAC_COUNT != 0 {
+        FRAC_MANY
+    } else {
+        FRAC_ONE | sides
+    };
+    if f & FRAC_COUNT != FRAC_ONE {
+        return f & FRAC_COUNT;
+    }
+    let keep = |on: bool, m: u8| if on { m } else { 0 };
+    f & (FRAC_COUNT
+        | keep(p.sub.x0 <= m.x0, FRAC_X0)
+        | keep(p.sub.x1 >= m.x1, FRAC_X1)
+        | keep(p.sub.y0 <= m.y0, FRAC_Y0)
+        | keep(p.sub.y1 >= m.y1, FRAC_Y1))
+}
+
+/// プリミティブ `i` の入力 `j` の値の [`PlanPrim::vfrac`]（中身・入力なしは 0）。
+fn frac_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> u8 {
+    match j {
+        Some(j) if (j as usize) < i => prims.get(j as usize).map_or(0, |o| o.vfrac),
+        _ => 0,
+    }
+}
+
+/// feConvolveMatrix `p`（区域 `z`・入りの区域 `zi`・要る範囲 `need`）が、入りの値 `v`（[`PlanPrim::vfrac`] が `fr`）を決まった色のまま 8 ビットに
+/// 丸めずに読むか（[`PlanPrim::flat`]。Chrome 158 の出力で照らした形。M4 の単位 E2b。ADR-213 (2)(e)）。
+///
+/// - 前提：自分の空間が sRGB で、入りの値が決まった色（feFlood。値を通すだけの feOffset・入り 1 つの feMerge・何も折り返さない
+///   タイルを通したものも）か、決まった色で埋まった 1 段のタイル（タイルの矩形が入りの決まった色の箱に収まり、入りが端数の
+///   feOffset を通っていない）で、空間の違う値を通すだけのプリミティブ（[`PlanPrim::vcross`]）も、2 つの端数の feOffset も、
+///   端数の feOffset のあとの何も折り返さないタイルも通っていない。ほか（色の段の連鎖・2 段からのタイル・穴のあるタイル・
+///   linearRGB の読み手）は 8 ビットに置いて読む
+/// - 出る箱：duplicate・wrap の 1 × 1 でない核と、preserveAlpha でない 0 でない bias は要る範囲 ∩ 部分領域の全体、ほかは
+///   入りの区域を核の届きだけ広げた箱 ∩ 部分領域 ∩ 要る範囲（none の区域。none の preserveAlpha は、区域は入りの区域のまま
+///   だが、決めは同じく広げた箱でする）
+/// - タイルか 1 つの端数の feOffset を通した値を duplicate・wrap が読むなら、出る箱の窓（[`conv::window`]）が端の矩形に収まる
+///   （どの位置も寄せない・折り返さない）ときだけ丸めない。端数の feOffset を通した値を読む wrap は、端の矩形の全体が
+///   決まった色の箱に収まることも要る
+/// - 1 × 1 の核で、preserveAlpha か bias が 0 なら、読む箱に依らず丸めない（[`FLAT_EACH`]：決まった色の箱の内は丸めない値、
+///   外は透明。端数の feOffset 越しでは Chrome と決めが違う形がある：ADR-213 (4)(l)）
+/// - ほかは、読む箱（[`conv::reads`]）の全体が決まった色の箱に収まるときだけ丸めない（[`FLAT_ALL`]）
+/// - 決まった色の箱は値の切る矩形。端数でずれた箱は、画素が欠ける側の 1 画素を除く（[`shift_frac`]）
+/// - 端の矩形が空の duplicate・wrap は入りをどこも透明として読む（丸めるかに依らない）
+fn conv_flat(
+    prims: &[PlanPrim],
+    inputs: &[u32],
+    p: &PlanPrim,
+    (v, fr): (Val, u8),
+    (z, zi): (PixelBox, PixelBox),
+    need: PixelBox,
+) -> u8 {
+    let count = fr & FRAC_COUNT;
+    if p.linear != 0 || v.5 != 0 || count >= FRAC_MANY || (conv::bounded(p) && p.tile.is_empty()) {
+        return 0;
+    }
+    let tiled = match v.0 {
+        V_CONST => false,
+        V_CHAIN => {
+            let h = v.2 as usize;
+            let Some(t) = prims.get(h).filter(|t| t.kind == K_TILE) else { return 0 };
+            let j = inputs_of(t, inputs).first().copied();
+            let w = value_in(prims, j, h);
+            if w.0 != V_CONST || w.5 != 0 || frac_in(prims, j, h) != 0 || t.tile.is_empty() || !contains(&w.4, &t.tile)
+            {
+                return 0;
+            }
+            true
+        }
+        _ => return 0,
+    };
+    let cut = |m: u8| i64::from(fr & m != 0);
+    let full = norm(PixelBox {
+        x0: v.4.x0.saturating_add(cut(FRAC_X0)),
+        y0: v.4.y0.saturating_add(cut(FRAC_Y0)),
+        x1: v.4.x1.saturating_sub(cut(FRAC_X1)),
+        y1: v.4.y1.saturating_sub(cut(FRAC_Y1)),
+    });
+    let one = p.d == [1, 1];
+    // bias は f32 で読んだ値（[`conv::bias_of`]）
+    let plain = p.keep != 0 || p.color[0] == 0.0;
+    let d = if (conv::bounded(p) && !one) || !plain {
+        meet(p.sub, need)
+    } else if p.keep != 0 && !one {
+        // none の preserveAlpha：値の区域は入りの区域（α は入りのまま）だが、Chrome は preserveAlpha でない none と同じ箱で決める
+        meet(meet(conv::spreads(p, zi), p.sub), need)
+    } else {
+        z
+    };
+    if conv::bounded(p)
+        && (tiled || count != 0)
+        && (!contains(&p.tile, &conv::window(p, d))
+            || (count != 0 && p.edge == conv::EDGE_WRAP && !contains(&full, &p.tile)))
+    {
+        return 0;
+    }
+    if one && plain {
+        return FLAT_EACH;
+    }
+    let reads = conv::reads(p, d);
+    if !reads.is_empty() && contains(&full, &reads) { FLAT_ALL } else { 0 }
+}
+
 /// 値 `v` の元の区画のプリミティブ（区画か、区画を元に持つ連鎖）。
 fn slot_src(prims: &[PlanPrim], v: Val) -> Option<usize> {
     match v.0 {
@@ -1417,6 +1622,12 @@ pub(crate) fn zones(
             // feMorphology：dilate は窓の分だけ広がる。erode は広がらない（窓が入りの区域の外にかかる所は透明になる）
             K_MORPH if p.aux == MORPH_DILATE => expand(zin(first), rx, ry),
             K_MORPH => zin(first),
+            // feConvolveMatrix：preserveAlpha は α がその画素の位置の入りのまま（none は入りの区域。duplicate・wrap は端の矩形へ
+            // 寄せた・折り返した先の α なので、核の届きの箱の内：[`conv::spreads`]）。preserveAlpha でない正の bias は透明の所も
+            // 塗る（部分領域の全体。負の bias は透明の所を透明のまま返す）。ほかは核の届きだけ広がる
+            K_CONV if p.keep != 0 && !conv::bounded(&p) => zin(first),
+            K_CONV if p.color[0] > 0.0 && p.keep == 0 => p.sub,
+            K_CONV => conv::spreads(&p, zin(first)),
             // 影の色の α が 8 ビットで 0 なら透明
             K_SHADOW if shadow_a8(p.color) == 0 => PixelBox::EMPTY,
             K_SHADOW => reach_of(zin(first), p.frac),
@@ -1427,7 +1638,26 @@ pub(crate) fn zones(
             _ => PixelBox::EMPTY,
         };
         let z = meet(meet(f, p.sub), need);
-        let mid = if passes(&p) == (true, true) && !z.is_empty() {
+        // 端数の feOffset を通った値か（値を通すだけのプリミティブが受け継ぐ：[`PlanPrim::vfrac`]。何も折り返さないタイルは、
+        // Chrome と同じく、端数でずれた値を 8 ビットに置く値として通す）
+        let fin = frac_in(prims, first, i);
+        let vfrac = match p.kind {
+            K_SHIFT => shift_frac(&p, fin, moved(value_in(prims, first, i).4, p.shift)),
+            K_TILE if pass && fin != 0 => FRAC_MANY,
+            _ => 0,
+        };
+        let flat = if p.kind == K_CONV {
+            conv_flat(prims, inputs, &p, (value_in(prims, first, i), fin), (z, zin(first)), need)
+        } else {
+            0
+        };
+        let mid = if p.kind == K_CONV && flat != 0 {
+            // 決まった色を丸めずに読む：入りを写さない（中の区画を持たない）
+            PixelBox::EMPTY
+        } else if p.kind == K_CONV {
+            // 入りを写す所：区域のために読む入りの箱のうち、入りの値のありうる所
+            meet(conv::reads(&p, z), zin(first))
+        } else if passes(&p) == (true, true) && !z.is_empty() {
             // x の段の値のありうる所（行は入りの区域の行。列は `z` の列：`z` は入りの区域を広げた内にあるので、erode を分けなくても同じ）
             // ∩ y の段が読む所
             meet(expand(zin(first), rx, 0), expand(z, 0, ry))
@@ -1449,7 +1679,7 @@ pub(crate) fn zones(
                     (b, l, s, [sh[0].saturating_add(p.shift[0]), sh[1].saturating_add(p.shift[1])], c, cross(v))
                 }
             }
-            K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_MORPH => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
+            K_BLUR | K_MERGE | K_MIX | K_SHADOW | K_MORPH | K_CONV => (V_SLOT, p.linear, i as u32, [0; 2], p.sub, 0),
             // feImage：sRGB の乗算済み 8 ビットの区画（中身と同じく、読み手が自分の空間へ直す。プリミティブの
             // color-interpolation-filters は効かない：Chrome 158 と同じ。M4 の単位 E1c。ADR-209 (1)）
             K_ELEMENT | K_RASTER => (V_SLOT, 0, i as u32, [0; 2], p.sub, 0),
@@ -1490,6 +1720,8 @@ pub(crate) fn zones(
         if let Some(q) = prims.get_mut(i) {
             q.zone = z;
             q.mid = mid;
+            q.flat = flat;
+            q.vfrac = vfrac;
             q.vbase = vbase;
             q.vlinear = vlinear;
             q.vsrc = vsrc;
@@ -1655,9 +1887,15 @@ pub(crate) fn region(
     for (p, w) in prims.iter().zip(work.as_mut_slice()) {
         budget.spend(cost::FILTER_ZONE)?;
         w.zone = meet(p.zone, w.need);
-        w.mid = if p.mid.is_empty() { PixelBox::EMPTY } else { meet(p.mid, expand(w.zone, 0, spread(p).1)) };
+        w.mid = if p.mid.is_empty() { PixelBox::EMPTY } else { meet(p.mid, mid_need(p, w.zone)) };
     }
     Ok(norm(src))
+}
+
+/// プリミティブ `p` が区域 `zone` のために中の区画から読む箱（ぼかし・feMorphology は y の段の届き、feConvolveMatrix は読む
+/// 入りの箱）。計画の中の区域（[`PlanPrim::mid`]）との交わりが描く段の中の区域。
+fn mid_need(p: &PlanPrim, zone: PixelBox) -> PixelBox {
+    if p.kind == K_CONV { conv::reads(p, zone) } else { expand(zone, 0, spread(p).1) }
 }
 
 /// 局所の面の要る範囲を写す手間（[`local_need`]）。
@@ -1910,6 +2148,33 @@ pub(crate) fn work_of<Z: ZoneArr + ?Sized>(prims: &[PlanPrim], inputs: &[u32], w
                     .saturating_add(readers)
                     .saturating_add(z.height().saturating_mul(row))
                     .saturating_add(z.area().saturating_mul(per));
+            }
+            // feConvolveMatrix が決まった色を丸めずに読む（[`PlanPrim::flat`]）：読み手 1 つ。読む箱の全体が決まった色なら
+            // 1 画素を求めて区域に置き、1 × 1 の核は画素ごとに 1 つ読んで核を当てて置く
+            K_CONV if p.flat != 0 => {
+                let v = value_in(prims, ins.first().copied(), i);
+                let n = u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]));
+                let one = read_cost(prims, v, p.linear).saturating_add(conv::pixel_work(n, p.keep != 0));
+                let (first, per) = if p.flat == FLAT_ALL { (one, cost::FILTER_PUT) } else { (0, one) };
+                total = total
+                    .saturating_add(reader_cost(prims, v))
+                    .saturating_add(first)
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(z.area().saturating_mul(per));
+            }
+            // feConvolveMatrix：入りを中の区画に写し（読み手 1 つ）、区域の画素ごとに核を当てて置く（[`conv::pixel_work`]）
+            K_CONV => {
+                let v = value_in(prims, ins.first().copied(), i);
+                let m = w.mid;
+                let n = u64::from(p.d[0]).saturating_mul(u64::from(p.d[1]));
+                total = total
+                    .saturating_add(reader_cost(prims, v))
+                    .saturating_add(m.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(
+                        m.area().saturating_mul(read_cost(prims, v, p.linear).saturating_add(cost::FILTER_PUT)),
+                    )
+                    .saturating_add(z.height().saturating_mul(cost::OP_STEP))
+                    .saturating_add(z.area().saturating_mul(conv::pixel_work(n, p.keep != 0)));
             }
             // 影：読み手 1 つと影の色・画素ごとに 4 画素を読んで混ぜて置く（[`shadow_per`]）
             K_SHADOW => {
@@ -2706,6 +2971,142 @@ fn shadow_prim(
     Ok(())
 }
 
+/// [`K_CONV`] を描く（入り `first` を中の区域 `m` に写してから、区域 `z` の画素ごとに核を当てて区画に置く。M4 の単位 E2b。
+/// ADR-213）。核は計画の表 `kernels` の [`PlanPrim::aux`] から（gain・bias・走査の順の核）。作れなかった核
+/// （[`conv::CONV_VOID`]）は透明を置く。払いは [`work_of`] の内。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
+fn conv_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    first: Val,
+    (z, m): (PixelBox, PixelBox),
+    (slots, sb): (&mut [u8], usize),
+    kernels: &[f32],
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if p.flat != 0 {
+        return conv_flat_prim(env, p, first, z, (slots, sb), kernels, lv, budget);
+    }
+    // 入りを自分の空間の乗算済み 8 ビットで中の区画に写す（核はこの値に当てる：Chrome 158 と同じ。入りの画素ごとに読み手を
+    // 通さない）。中の区画のないプリミティブ（入りの値のありうる所を読まない）は、入りをどこも透明として読む
+    let m = if p.mid_slot == NO_SLOT { PixelBox::EMPTY } else { m };
+    if !m.is_empty() {
+        let (view, out) = split_slots(slots, p.mid_slot, sb);
+        budget.spend(reader_walk(env.prims, first))?;
+        let rd = Reader::new(env, first, p.linear, &view, lv)?;
+        let stride = (m.width() as usize).saturating_mul(4);
+        for y in m.y0..m.y1 {
+            budget.spend(cost::OP_STEP)?;
+            let mut pay = Payer::new(budget, m.width(), rd.cost().saturating_add(cost::FILTER_PUT));
+            for x in m.x0..m.x1 {
+                pay.step()?;
+                put(out, &m, stride, x, y, rd.q8(x, y));
+            }
+        }
+    }
+    let (view, out) = split_slots(slots, p.slot, sb);
+    let mid = view.slot(p.mid_slot);
+    let (ox, oy) = (p.d[0] as usize, p.d[1] as usize);
+    let n = ox.saturating_mul(oy);
+    let at = p.aux as usize;
+    let k = if p.aux == conv::CONV_VOID {
+        None
+    } else {
+        kernels.get(at..at.saturating_add(n).saturating_add(conv::CONV_HEAD))
+    };
+    let (tx, ty) = (i64::from(p.r3[0]), i64::from(p.r3[1]));
+    // 端の矩形（duplicate・wrap だけが見る）
+    let e = p.tile;
+    let stride = (z.width() as usize).saturating_mul(4);
+    let per = if k.is_some() { conv::pixel_work(n as u64, p.keep != 0) } else { cost::FILTER_PUT };
+    // preserveAlpha の中心：その画素の位置の入り（端のモードを通す：端の矩形の外の縁の画素は、寄せた・折り返した先の α）
+    let center =
+        |x: i64, y: i64| layer_at(mid, &m, conv::edge(x, e.x0, e.x1, p.edge), conv::edge(y, e.y0, e.y1, p.edge));
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let mut pay = Payer::new(budget, z.width(), per);
+        for x in z.x0..z.x1 {
+            pay.step()?;
+            let v = match k {
+                Some(k) => conv::pixel(k, ox, p.keep != 0, center(x, y), |j, i| {
+                    let qx = conv::edge(x.saturating_sub(tx).saturating_add(j as i64), e.x0, e.x1, p.edge);
+                    let qy = conv::edge(y.saturating_sub(ty).saturating_add(i as i64), e.y0, e.y1, p.edge);
+                    layer_at(mid, &m, qx, qy)
+                }),
+                None => [0; 4],
+            };
+            put(out, &z, stride, x, y, v);
+        }
+    }
+    Ok(())
+}
+
+/// [`conv_prim`] の、入りの決まった色を 8 ビットに丸めずに読む形（[`PlanPrim::flat`]。中の区画を持たない。Chrome 158 と
+/// 同じく、決まった色の乗算済み f32 のまま核を当てて、最後に 1 度だけ丸める：[`conv::pixel_wide`]）。[`FLAT_ALL`] は読む箱の
+/// 全体が決まった色なので、区域のどの画素も同じ値（1 画素を求めて置く）。[`FLAT_EACH`] は 1 × 1 の核が画素ごとに、端の
+/// モードを当てた位置の入り（決まった色か透明）を読む。作れなかった核は透明を置く。払いは [`work_of`] の内。
+#[allow(clippy::too_many_arguments, reason = "描く段の置き場をまとめて渡す")]
+fn conv_flat_prim(
+    env: &Env<'_, '_>,
+    p: &PlanPrim,
+    first: Val,
+    z: PixelBox,
+    (slots, sb): (&mut [u8], usize),
+    kernels: &[f32],
+    lv: &mut MVec<'_, Level>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if z.is_empty() {
+        return Ok(());
+    }
+    let (view, out) = split_slots(slots, p.slot, sb);
+    budget.spend(reader_walk(env.prims, first))?;
+    let rd = Reader::new(env, first, p.linear, &view, lv)?;
+    let (ox, oy) = (p.d[0] as usize, p.d[1] as usize);
+    let n = ox.saturating_mul(oy);
+    let at = p.aux as usize;
+    let k = if p.aux == conv::CONV_VOID {
+        None
+    } else {
+        kernels.get(at..at.saturating_add(n).saturating_add(conv::CONV_HEAD))
+    };
+    let keep = p.keep != 0;
+    let one = rd.cost().saturating_add(conv::pixel_work(n as u64, keep));
+    let e = p.tile;
+    let stride = (z.width() as usize).saturating_mul(4);
+    // 読む箱の全体が決まった色：箱の角の 1 画素を読む（どの位置も同じ値）
+    let all = if p.flat == FLAT_ALL {
+        budget.spend(one)?;
+        let b = conv::reads(p, z);
+        let c = rd.pf_at(b.x0, b.y0, true);
+        Some(k.map_or([0; 4], |k| conv::pixel_wide(k, ox, keep, c, |_, _| c)))
+    } else {
+        None
+    };
+    let per = match (all, k) {
+        (None, Some(_)) => one,
+        _ => cost::FILTER_PUT,
+    };
+    for y in z.y0..z.y1 {
+        budget.spend(cost::OP_STEP)?;
+        let mut pay = Payer::new(budget, z.width(), per);
+        for x in z.x0..z.x1 {
+            pay.step()?;
+            let v = match (all, k) {
+                (Some(v), _) => v,
+                (None, Some(k)) => {
+                    let c = rd.pf_at(conv::edge(x, e.x0, e.x1, p.edge), conv::edge(y, e.y0, e.y1, p.edge), true);
+                    conv::pixel_wide(k, ox, keep, c, |_, _| c)
+                }
+                (None, None) => [0; 4],
+            };
+            put(out, &z, stride, x, y, v);
+        }
+    }
+    Ok(())
+}
+
 /// 影の画素 1 つの手間（1 読みの手間 `read`）：4 画素を読んで影の色を掛け（決まった色が元の値は元の画素ごとに掛ける：
 /// [`shadow_flat`]）、重みを求めて混ぜて置く。見積もり（`work_of`）と描く段の払いが同じ式を呼ぶ。
 fn shadow_per(read: u64) -> u64 {
@@ -3164,13 +3565,14 @@ fn put_raster(
 }
 
 /// プリミティブを順に求め（区域 `work` の内だけ）、最後の値を sRGB に戻して下の層 `t` に写す（`t` の矩形 ∩ 最後の写しの
-/// 矩形 `fin`）。色の段は計画の表 `colors`、段の並びは `lv`（容量はプリミティブの数以上）。払いは [`work_of`] の内。
+/// 矩形 `fin`）。色の段は計画の表 `colors`、feConvolveMatrix の核は計画の表 `kernels`、段の並びは `lv`（容量はプリミティブの
+/// 数以上）。払いは [`work_of`] の内。
 #[allow(clippy::too_many_arguments, reason = "計画の表・置き場・描く先を分けて渡す")]
 pub(crate) fn execute(
     prims: &[PlanPrim],
     inputs: &[u32],
     work: &[Work],
-    (colors, images): (&[ColorOp], &dyn Rasters),
+    (colors, kernels, images): (&[ColorOp], &[f32], &dyn Rasters),
     bufs: Bufs<'_>,
     lv: &mut MVec<'_, Level>,
     (t, fin): (Target<'_>, Final),
@@ -3236,6 +3638,10 @@ pub(crate) fn execute(
         }
         if p.kind == K_SHADOW {
             shadow_prim(&env, p, first, z, (&mut *slots, sb), lv, budget)?;
+            continue;
+        }
+        if p.kind == K_CONV {
+            conv_prim(&env, p, first, (z, w.mid), (&mut *slots, sb), kernels, lv, budget)?;
             continue;
         }
         if p.kind == K_MERGE {
