@@ -125,28 +125,59 @@ fn broken_tables() {
     }
 }
 
-/// 様式の名前（ID 17、なければ ID 2）からの傾きと太さ。
+/// 様式の名前からの、太字・傾き・ふつうの名前の印。
 #[test]
 fn styles() {
-    let style = |r: &[NameRecord]| read(&name(r)).unwrap().1;
-    let s = |sloped, weight| Style { sloped, weight };
-    assert_eq!(style(&[english(2, "Regular")]), s(false, None));
+    let style = |r: &[NameRecord]| {
+        let s = read(&name(r)).unwrap().1;
+        [s.bold, s.sloped, s.plain]
+    };
     for (name, want) in [
-        ("Bold", s(false, Some(700))),
-        ("BOLD Italic", s(true, Some(700))),
-        ("Semibold", s(false, Some(600))),
-        ("Bold-ish", s(false, None)),
-        ("Boldface", s(false, None)),
-        ("Extra Bold", s(false, None)),
-        ("65 Oblique", s(true, None)),
-        ("Inclined", s(true, None)),
-        ("Itali", s(false, None)),
+        ("Regular", [false, false, true]),
+        ("ITALIC", [false, true, true]),
+        ("Bold", [true, false, false]),
+        ("BOLD Italic", [true, true, false]),
+        ("Semibold", [true, false, false]),
+        ("ExtraBlack", [true, false, false]),
+        ("85 Heavy Oblique", [true, true, false]),
+        ("Inclined", [false, true, false]),
+        ("Regular ", [false; 3]),
+        ("Medium", [false; 3]),
+        ("Bol", [false; 3]),
+        ("Itali", [false; 3]),
+        ("Blac Heav Obliqu Incline Bbo ld", [false; 3]),
     ] {
         assert_eq!(style(&[english(2, name)]), want, "{name}");
     }
-    // どの言語の名前でもよい。ID 17 が 1 つでもあれば、ID 2 は見ない
-    assert_eq!(style(&[(3, 1, 0x407, 2, utf16("Fett")), english(2, "Bold")]), s(false, Some(700)));
-    assert_eq!(style(&[english(2, "Bold Italic"), english(17, "Medium")]), s(false, None));
+    // 英語の名前だけを見る（Windows・Mac・Unicode のどれでも）
+    assert_eq!(style(&[(3, 1, 0x407, 2, utf16("Bold")), (1, 0, 2, 17, b"Italic".to_vec())]), [false; 3]);
+    assert_eq!(style(&[(3, 1, 0x407, 17, utf16("Fett")), english(2, "Bold")]), [true, false, false]);
+    assert_eq!(style(&[(1, 0, 0, 2, b"Heavy".to_vec())]), [true, false, false]);
+    assert_eq!(style(&[(0, 3, 0, 2, utf16("Oblique"))]), [false, true, false]);
+    // 同じ番号は最初のもの。英語の ID 17 が 1 つでもあれば、ID 2 は見ない
+    assert_eq!(style(&[english(2, "Regular"), english(2, "Bold")]), [false, false, true]);
+    assert_eq!(style(&[english(2, "Bold Italic"), english(17, "Medium")]), [false; 3]);
+    // 読めない名前と空の名前は、ないのと同じ
+    assert_eq!(style(&[(3, 1, 0x409, 17, vec![0xd8, 0]), english(17, ""), english(2, "Black")]), [true, false, false]);
+}
+
+/// 様式の名前は、英語の最初の 1 つだけを読む（読まない名前は、長くても数えない）。
+#[test]
+fn one_style_name_is_paid() {
+    let work = |r: &[NameRecord]| {
+        let d = name(r);
+        let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+        let (mut text, mut entries) = (MVec::new(&b), MVec::new(&b));
+        let before = b.work();
+        read_names(&d, 0, &mut Quota::new(&b), &mut text, &mut entries).unwrap();
+        assert_eq!((text.len(), entries.len()), (0, 0));
+        b.work() - before
+    };
+    let one = work(&[english(2, "Bold")]);
+    // 記録 1 歩と、2 バイトの文字 4 つ（ほかに、置き場に書く分）
+    assert!(one >= (1 + 4) * crate::cost::INDEX_STEP, "{one}");
+    let more = [english(2, "Bold"), english(2, &"x".repeat(2000)), (3, 1, 0x411, 17, utf16(&"x".repeat(2000)))];
+    assert_eq!(work(&more), one + 2 * crate::cost::INDEX_STEP);
 }
 
 /// 名前の頭打ち：書体ごとの数と、1 つの長さ。使わない ID の名前は、長くても数えない。

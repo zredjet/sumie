@@ -659,9 +659,18 @@ pub fn set_seeds() -> Vec<(&'static str, Vec<u8>)> {
         let bad = [english(1, "Half"), english(6, "Half-Regular"), (1, 0, 0, 1, vec![b'x'; 1100])];
         collection(&[plain(), plain().table(b"name", name(&bad)), named_font("Test Sans", "Italic", 400)])
     };
+    // 印を決める様式の名前は、英語の最初の 1 つ（ほかの言語と、2 つ目からは見ない）
+    let styles = [
+        english(1, "Test Sans"),
+        (3, 1, 0x411, 17, utf16("Italic")),
+        english(2, "Extra Black"),
+        english(2, "Regular"),
+        (1, 0, 0, 2, b"Heavy Oblique".to_vec()),
+    ];
     vec![
         ("plain", plain().build()),
         ("typographic", typographic.build()),
+        ("style-names", plain().table(b"name", name(&styles)).build()),
         ("variable", variable.build()),
         ("collection-shared", shared),
         ("collection-too-complex", nested),
@@ -768,6 +777,11 @@ pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
         let text = |k: usize| [&vec![0xaa; len][..], format!("{k:04}").as_bytes()].concat();
         name(&(0..n).map(|k| (1, 0, 0, id, text(k))).collect::<Vec<_>>())
     };
+    // 最後で組が崩れる英語の様式の名前：読めた名前が 1 つもないので、どの記録も終わりまで読む
+    let cut_style = || {
+        let text = [[0x30, 0x42].repeat(511), vec![0xd8, 0]].concat();
+        name(&vec![(3, 1, 0x409, 2, text); 60])
+    };
     vec![
         ("重なった区切り", all(base().table(b"cmap", cmap4_bomb(200)))),
         ("区切りの数", all(base().table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])))),
@@ -776,7 +790,8 @@ pub fn hostile_fonts(faces: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("絵の組 200 個", all(wide(2000).table(b"cmap", every()).table(b"sbix", sbix(2000, &vec![vec![]; 200])))),
         ("長い名前", all(base().table(b"name", mac(1, 60, 990)))),
         ("短い名前", all(base().table(b"name", mac(1, 250, 0)))),
-        ("長い様式の名前", all(base().table(b"name", mac(2, 60, 990)))),
+        ("様式の名前", all(base().table(b"name", mac(2, 1, 990)))),
+        ("崩れた様式の名前", all(base().table(b"name", cut_style()))),
     ]
 }
 

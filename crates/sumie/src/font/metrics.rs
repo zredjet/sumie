@@ -2,9 +2,11 @@
 //!
 //! - 上と下の高さは `hhea`（Chrome と同じ。`USE_TYPO_METRICS` の旗は見ない）。`hhea` の上が 0 以下なら `OS/2` の typo、それも 0 以下
 //!   なら win。下は符号を外した大きさ
-//! - 太さは `OS/2` の値。10〜1000 の外（と `OS/2` なし）は書いていないとみなす。書いていないか 400 のときは、太字の旗（`head`・
-//!   `OS/2`）か様式の名前が太字と言えば、そちらを使う（`OS/2` を 400 のままにした太字の書体が macOS に多い）
-//! - 傾いているかは、旗（`head`・`OS/2`）か様式の名前。`post` の角度だけが 0 でない書体（筆記体など）は、傾いた書体とみなさない
+//! - 太さは `OS/2` の値のまま（10〜1000 の外は 400）。`OS/2` を 400 のままにした太字の書体が macOS に多いが、太さは補わずに太字の印
+//!   （`bold`）を付ける（家の中の太さの照らしは、Chrome も書いてある値でする）。`OS/2` のない書体だけは、`head` の太字の旗があれば 700、
+//!   なければ 400（Chrome は、`OS/2` のない Courier の太字を Courier-Bold で描く）
+//! - 太字の印は、旗（`head`・`OS/2`）か様式の名前。傾きの印も同じ。`post` の角度だけが 0 でない書体（筆記体など）は、傾いた書体と
+//!   みなさない。太さが 600 以上か（可変の書体では、選んだ軸の値で見る）と、印が macOS と食い違う書体の表は、選ぶ側（F の 2 本目）が見る
 
 use super::basic::{Quota, Stop};
 use super::bytes::{Records, i16_at, i32_at, u16_at};
@@ -52,7 +54,7 @@ pub(crate) struct Metrics {
     /// x の高さと大文字の高さ（書体の単位。0 は書いていない）
     pub(crate) x_height: i16,
     pub(crate) cap_height: i16,
-    /// 太さ（10〜1000）
+    /// 太さ（`OS/2` の値。10〜1000）
     pub(crate) weight: u16,
     /// 幅（0.1% の単位。1000 がふつう）
     pub(crate) stretch: u16,
@@ -60,8 +62,12 @@ pub(crate) struct Metrics {
     pub(crate) axis_count: u16,
     /// 登録済みの軸があるか（`RegisteredAxis` の番号のビット）
     present: u8,
-    /// 傾いた書体か（斜体と oblique を分けない）
+    /// 太字の印：旗か様式の名前（太さは見ない）
+    pub(crate) bold: bool,
+    /// 傾きの印：旗か様式の名前（斜体と oblique を分けない）
     pub(crate) sloped: bool,
+    /// 様式の名前が `Regular` か `Italic` か（太さも傾きも幅も同じ書体から選ぶときに使う）
+    pub(crate) plain: bool,
 }
 
 impl Plain for Metrics {}
@@ -81,7 +87,9 @@ impl Metrics {
         stretch: 1000,
         axis_count: 0,
         present: 0,
+        bold: false,
         sloped: false,
+        plain: false,
     };
 
     /// 表を読む。`style` は様式の名前から読んだもの。
@@ -92,12 +100,14 @@ impl Metrics {
 
         let (mac, selection) = (u16_at(head, 44).unwrap_or(0), u16_at(os2, 62).unwrap_or(0));
         // fsSelection：0 は斜体・5 は太字・9 は oblique。macStyle：0 は太字・1 は斜体
-        let bold = mac & 1 != 0 || selection & (1 << 5) != 0;
+        m.weight = match u16_at(os2, 4) {
+            Some(w @ 10..=1000) => w,
+            None if mac & 1 != 0 => 700,
+            _ => 400,
+        };
+        m.bold = mac & 1 != 0 || selection & (1 << 5) != 0 || style.bold;
         m.sloped = mac & 2 != 0 || selection & (1 | 1 << 9) != 0 || style.sloped;
-        m.weight = u16_at(os2, 4).filter(|w| (10..=1000).contains(w)).unwrap_or(400);
-        if m.weight == 400 {
-            m.weight = if bold { 700 } else { style.weight.unwrap_or(400) };
-        }
+        m.plain = style.plain;
         let class = u16_at(os2, 6).and_then(|w| w.checked_sub(1)).map(usize::from);
         m.stretch = class.and_then(|k| STRETCH.get(k)).copied().unwrap_or(1000);
         m.angle = i32_at(table(Table::Post), 4).unwrap_or(0);

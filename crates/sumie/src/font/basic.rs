@@ -101,10 +101,9 @@ pub(crate) struct FaceRecord {
     pub(crate) cmap: Cmap,
     /// 太さ・幅・傾き・高さと、可変の軸の範囲
     pub(crate) metrics: Metrics,
-    /// 持つ字の範囲（集まりの並びの始まりと数）と、字の種類の数。引く口は `FontSet::has`
+    /// 持つ字の範囲（集まりの並びの始まりと数）。引く口は `FontSet::has`
     pub(crate) ranges_at: u32,
     pub(crate) ranges: u32,
-    pub(crate) chars: u32,
     /// 家の名前の番号（集まりの名前の並びの添字。名前がなければ [`NO_FAMILY`]）
     pub(crate) family: u32,
 }
@@ -134,7 +133,6 @@ impl FaceRecord {
             metrics: Metrics::NONE,
             ranges_at: 0,
             ranges: 0,
-            chars: 0,
             family: NO_FAMILY,
         })
     }

@@ -145,22 +145,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let path = quoted(&files[i.source as usize].display().to_string());
         _ = write!(
             lines,
-            "{{\"file\":{path},\"index\":{},\"upem\":{},\"glyphs\":{},\"weight\":{},\"stretch\":{},\"sloped\":{},\"angle\":{},\
-             \"ascent\":{},\"descent\":{},\"x_height\":{},\"cap_height\":{},\"ranges\":{},\"chars\":{},\"last_resort\":{},\
+            "{{\"file\":{path},\"index\":{},\"upem\":{},\"glyphs\":{},\"weight\":{},\"stretch\":{},\"bold\":{},\"sloped\":{},\"plain\":{},\"angle\":{},\
+             \"ascent\":{},\"descent\":{},\"x_height\":{},\"cap_height\":{},\"ranges\":{},\"last_resort\":{},\
              \"instances\":{},\"stat\":{},\"family_size\":{},\"axes\":[{}],\"family\":[{}],\"legacy\":[{}],\"postscript\":[{}]",
             i.index,
             i.upem,
             i.glyphs,
             i.weight,
             i.stretch,
+            i.bold,
             i.sloped,
+            i.plain,
             i.angle,
             i.ascent,
             i.descent,
             i.x_height,
             i.cap_height,
             i.ranges,
-            i.chars,
             i.last_resort,
             i.instances,
             i.stat,

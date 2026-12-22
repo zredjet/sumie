@@ -1,4 +1,4 @@
-# 書体の索引の辞書（対象 font_set・font_cmap）：表の名前・cmap の組と形・name の記録の頭・軸の名前・端の数
+# 書体の索引の辞書（対象 font_set・font_cmap）：表の名前・cmap の組と形・name の記録の頭・軸の名前・端の数・様式の名前
 "cmap"
 "name"
 "OS/2"
@@ -43,3 +43,11 @@
 "\x00\x00\x00\x00"
 "\x7f\xff\xff\xff"
 "\x80\x00\x00\x00"
+"Bold"
+"Black"
+"Heavy"
+"Italic"
+"Oblique"
+"Regular"
+"\x00B\x00o\x00l\x00d"
+"\x00I\x00t\x00a\x00l\x00i\x00c"

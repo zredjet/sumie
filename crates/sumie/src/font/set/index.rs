@@ -60,10 +60,9 @@ struct Coverage {
 struct Seen {
     of: Coverage,
     cmap: Cmap,
-    /// 範囲の並びの始まりと数・字の種類の数
+    /// 範囲の並びの始まりと数
     at: u32,
     n: u32,
-    chars: u32,
 }
 
 impl Plain for Coverage {}
@@ -157,7 +156,7 @@ impl<'b> Builder<'b> {
             }
         };
         record.cmap = seen.cmap;
-        (record.ranges_at, record.ranges, record.chars) = (seen.at, seen.n, seen.chars);
+        (record.ranges_at, record.ranges) = (seen.at, seen.n);
         Ok(())
     }
 
@@ -166,22 +165,20 @@ impl<'b> Builder<'b> {
         let d = record.tables.get(file, Table::Cmap).unwrap_or(&[]);
         let cmap = Cmap::read(d, &mut self.quota)?;
         let base = self.ranges.len();
-        let mut chars = 0u32;
         if of.outlines {
             let sbix = record.tables.get(file, Table::Sbix).map(|d| Sbix::read(d, record.glyphs));
             // 組が 1 つもなければ、絵のある字もない
             let sbix = sbix.filter(|s| s.strikes.len() > 0);
             let room = MAX_FACE_RANGES.min(MAX_FILE_RANGES.saturating_sub(base.saturating_sub(self.file[0])));
-            let mut out = Cover { ranges: &mut self.ranges, base, room, chars: 0 };
+            let mut out = Cover { ranges: &mut self.ranges, base, room };
             cmap.runs(d, record.glyphs, &mut self.quota, &mut |quota, run| match &sbix {
                 Some(s) => out.without_pictures(quota, s, run),
                 None => out.add(run.first, run.last),
             })?;
-            chars = out.chars;
         }
         let place = |n: usize| u32::try_from(n).map_err(|_| self.quota.budget().too_large());
         let (at, n) = (place(base)?, place(self.ranges.len().saturating_sub(base))?);
-        Ok(Seen { of, cmap, at, n, chars })
+        Ok(Seen { of, cmap, at, n })
     }
 
     /// 名前を並べて、索引を仕上げる。`records` の家の番号を埋める。
@@ -238,7 +235,6 @@ struct Cover<'r, 'b> {
     base: usize,
     /// この書体が足せる範囲の数
     room: usize,
-    chars: u32,
 }
 
 /// 字にならない符号位置（サロゲート）の前と後ろ。
@@ -254,8 +250,9 @@ impl Cover<'_, '_> {
 
     fn push(&mut self, first: u32, last: u32) -> Result<(), Stop> {
         // 空の範囲（除いた残りがない）
-        let Some(more) = last.checked_sub(first) else { return Ok(()) };
-        self.chars = self.chars.saturating_add(more).saturating_add(1);
+        if last < first {
+            return Ok(());
+        }
         let held = self.ranges.len().saturating_sub(self.base);
         if held > 0
             && let Some(r) = self.ranges.last_mut()

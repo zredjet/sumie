@@ -166,7 +166,7 @@
 | FR-FO-04 | M | 総称の書体（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）の割り当ては、総称ごとの書体名の並びで呼び手が渡す（例：`serif` = Times → Hiragino Mincho ProN。`BlinkMacSystemFont` は `system-ui` と同じ。ADR-219 (6)）。既定は名前 1 つずつ（Times New Roman・Arial・Comic Sans MS・Impact・Courier New）で、`system-ui` は空（見つからない書体の扱い）。今の Kura は Times・Helvetica・Apple Chancery・Papyrus・Courier |
 | FR-FO-05 | M | 代わりのフォント：選んだ書体にない文字は、文字のまとまり（基の文字と、それに付く結合の記号などの組。結合の記号だけを別の書体にするかは M5 で照らして決める）ごとに、`font-family` の続き → 呼び手が渡す代わりの書体の並び（例：Hiragino Sans）→ `FontSet` の順、でその文字を持つ最初の書体を使う（Chrome と同じ探し方。ADR-219 (5)）。どの字にも箱を返す LastResort は代わりに使わない。絵文字の書体（Apple Color Emoji は sbix と、ほぼ仮の輪郭だけの glyf の両方を持つ）は、その文字の sbix の絵があれば、その文字を持たないと数える（字ごとに数える。ADR-40・ADR-56 (2)）。glyf も CFF も持たない書体（sbix だけ・ビットマップだけ）は字を持つと数えない（ADR-43）。見つからなければ報告の「見つからなかった文字」に載せ、主な書体の .notdef を描く（ADR-219 (5)） |
 | FR-FO-06 | M | 報告に、使ったフォント（呼び手の鍵と書体の番号）を並べる。鍵は呼び手が `FontSource` に 32 バイトで付ける（Kura はファイルの BLAKE3）。ライブラリはハッシュを持たない（ADR-23） |
-| FR-FO-07 | M | `FontSet` の索引（書体名・太さ・幅・傾き・高さ・可変の軸の範囲・輪郭の表の有無・持つ字の範囲）は `FontSet::new` で作る（手間と確保を `FontLimits` で数え、中止の印を見る。書体ごと・ファイルごとの頭打ちを超えた書体は飛ばして報告に載せ、集まりは断らない）。文書ごとの手間は、木を作る前に文字を実際に組んで数え（ADR-219 (13)(a)）、内部の覚え（キャッシュ）の有無で見積もり・断るかどうかが変わらない（D2） |
+| FR-FO-07 | M | `FontSet` の索引（書体名・太さ・幅・太字と傾きの印・高さ・可変の軸の範囲・輪郭の表の有無・持つ字の範囲）は `FontSet::new` で作る（手間と確保を `FontLimits` で数え、中止の印を見る。書体ごと・ファイルごとの頭打ちを超えた書体は飛ばして報告に載せ、集まりは断らない）。文書ごとの手間は、木を作る前に文字を実際に組んで数え（ADR-219 (13)(a)）、内部の覚え（キャッシュ）の有無で見積もり・断るかどうかが変わらない（D2） |
 
 ### 2.9 画像（FR-IMG）
 

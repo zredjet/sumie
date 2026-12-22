@@ -24,7 +24,7 @@ fn with(v: Os2) -> FontBuilder {
     plain().table(b"OS/2", os2(&v))
 }
 
-const NONE: Style = Style { sloped: false, weight: None };
+const NONE: Style = Style { bold: false, sloped: false, plain: false };
 
 /// 高さは `hhea`。上が 0 以下なら typo、それも 0 以下なら win。下は符号を外す。
 #[test]
@@ -64,23 +64,31 @@ fn small_heights() {
     assert_eq!(read(&cut.table(b"OS/2", short), NONE).x_height, 480);
 }
 
-/// 太さ：`OS/2` の値。400 か書いていないときだけ、旗と様式の名前を見る。
+/// 太さ：`OS/2` の値のまま。太字の印：旗か様式の名前（太さは見ない）。
 #[test]
 fn weights() {
-    let get = |weight, selection, mac: u16, style: Option<u16>| {
+    let get = |weight, selection, mac: u16, bold| {
         let f = with(Os2 { weight, selection, ..Os2::default() }).patch(b"head", 44, &mac.to_be_bytes());
-        read(&f, Style { sloped: false, weight: style }).weight
+        let m = read(&f, Style { bold, ..NONE });
+        (m.weight, m.bold)
     };
-    assert_eq!([get(10, 0, 0, None), get(275, 0, 0, None), get(1000, 0, 0, None)], [10, 275, 1000]);
-    // 範囲の外は、書いていないとみなす
-    assert_eq!([0, 5, 9, 1001, u16::MAX].map(|w| get(w, 0, 0, None)), [400; 5]);
-    assert_eq!([get(400, 0x20, 0, None), get(400, 0, 1, None), get(0, 0, 1, None)], [700; 3]);
-    assert_eq!([get(400, 0, 0, Some(700)), get(400, 0, 0, Some(600)), get(400, 0x20, 0, Some(600))], [700, 600, 700]);
-    // 書いてある太さは、旗と名前より先
-    assert_eq!([get(500, 0x20, 1, Some(700)), get(300, 0x20, 1, None)], [500, 300]);
-    // OS/2 がない
-    let bare = |mac: u8| read(&plain().patch(b"head", 45, &[mac]), NONE).weight;
-    assert_eq!((bare(0), bare(1)), (400, 700));
+    let weights = [10, 275, 600, 1000];
+    assert_eq!(weights.map(|w| get(w, 0, 0, false)), weights.map(|w| (w, false)));
+    // 範囲の外は 400
+    assert_eq!([0, 5, 9, 1001, u16::MAX].map(|w| get(w, 0, 0, false)), [(400, false); 5]);
+    // 旗と名前は印だけを変え、太さは変えない
+    assert_eq!([get(400, 0x20, 0, false), get(400, 0, 1, false), get(400, 0, 0, true)], [(400, true); 3]);
+    assert_eq!([get(300, 0x20, 1, true), get(0, 0, 1, false)], [(300, true), (400, true)]);
+    assert_eq!(get(400, !0x20, !1, false), (400, false));
+    // OS/2 がない（か、太さの欄の前で切れている）書体だけは、`head` の太字の旗を太さにする。様式の名前では変えない
+    let bare = |mac: u8, bold| {
+        let f = plain().patch(b"head", 45, &[mac]);
+        [f.clone(), f.table(b"OS/2", vec![0; 5])].map(|f| read(&f, Style { bold, ..NONE })).map(|m| (m.weight, m.bold))
+    };
+    assert_eq!(
+        [bare(0, false), bare(1, false), bare(0, true)],
+        [[(400, false); 2], [(700, true); 2], [(400, true); 2]]
+    );
 }
 
 #[test]
@@ -97,7 +105,8 @@ fn slopes() {
         |selection, mac: u8| read(&with(Os2 { selection, ..Os2::default() }).patch(b"head", 45, &[mac]), NONE).sloped;
     assert_eq!([get(1, 0), get(1 << 9, 0), get(0, 2)], [true; 3]);
     assert_eq!([get(0, 0), get(0x7e, 1), get(0, 0xfd)], [false; 3]);
-    assert!(read(&plain(), Style { sloped: true, weight: None }).sloped);
+    assert!(read(&plain(), Style { sloped: true, ..NONE }).sloped);
+    assert_eq!([read(&plain(), Style { plain: true, ..NONE }).plain, read(&plain(), NONE).plain], [true, false]);
     let m = read(&plain().table(b"post", post(-12 << 16)), NONE);
     assert_eq!((m.angle, m.sloped), (-12 << 16, false));
     assert_eq!(read(&plain(), NONE).angle, 0);

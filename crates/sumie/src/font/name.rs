@@ -57,28 +57,34 @@ impl NameEntry {
     }
 }
 
-/// 様式の名前（ID 17。1 つもない書体は ID 2）から読んだもの。
+/// 様式の名前（英語の ID 17 の最初。なければ英語の ID 2 の最初）から読んだもの。言葉は macOS の書体の太字・斜体の印と合うもの。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Style {
-    /// 傾いているか
+    /// `Bold`・`Black`・`Heavy` を含むか（`Semibold` も）
+    pub(crate) bold: bool,
+    /// `Italic`・`Oblique`・`Inclined` を含むか
     pub(crate) sloped: bool,
-    /// 太字と言う名前の太さ
-    pub(crate) weight: Option<u16>,
+    /// 名前の全部が `Regular` か `Italic` か
+    pub(crate) plain: bool,
 }
 
 impl Style {
-    /// 小文字にした名前 1 つを読み足す。
-    fn add(&mut self, name: &[u8]) {
-        let holds = |word: &[u8]| (0..name.len()).any(|i| cut(name, i, word.len()) == Some(word));
-        self.sloped = self.sloped || holds(b"italic") || holds(b"oblique") || holds(b"inclined");
-        // 名前の頭の 1 語
-        let first = name.split(|&b| b == b' ').next().unwrap_or(&[]);
-        let weight = match first {
-            b"bold" => Some(700),
-            b"semibold" => Some(600),
-            _ => None,
-        };
-        self.weight = self.weight.or(weight);
+    /// 小文字にした名前を 1 度だけなめて読む。
+    fn read(name: &[u8]) -> Style {
+        let mut style = Style { plain: matches!(name, b"regular" | b"italic"), ..Style::default() };
+        for i in 0..name.len() {
+            let rest = tail(name, i).unwrap_or(&[]);
+            match rest.first() {
+                Some(b'b') => style.bold = style.bold || rest.starts_with(b"bold") || rest.starts_with(b"black"),
+                Some(b'h') => style.bold = style.bold || rest.starts_with(b"heavy"),
+                Some(b'i') => {
+                    style.sloped = style.sloped || rest.starts_with(b"italic") || rest.starts_with(b"inclined");
+                }
+                Some(b'o') => style.sloped = style.sloped || rest.starts_with(b"oblique"),
+                _ => {}
+            }
+        }
+        style
     }
 }
 
@@ -88,6 +94,13 @@ struct Row<'a> {
     language: u16,
     id: u16,
     raw: &'a [u8],
+}
+
+impl Row<'_> {
+    /// 英語の名前か（Windows の 0x0409、Mac の 0、言語のない Unicode）。
+    fn english(&self) -> bool {
+        matches!((self.platform, self.language), (3, 0x0409) | (1 | 0, 0))
+    }
 }
 
 /// `i` 番目の記録（文字が表の外なら `None`）。
@@ -113,8 +126,8 @@ pub(crate) fn read_names<'b>(
 ) -> Result<Style, Stop> {
     let list = Records::new(d, 6, usize::from(u16_at(d, 2).unwrap_or(0)), 12);
     let base = entries.len();
-    // ID 17 と ID 2 の様式と、ID 17 があったか
-    let (mut style, mut old_style, mut has_style) = (Style::default(), Style::default(), false);
+    // 英語の ID 17 と ID 2 の、最初のもの
+    let mut styles: [Option<Style>; 2] = [None; 2];
     let mut has_family = false;
     // 英語の名前がもう出た種類（家の名前・太さまで入った家の名前）
     let mut english = [false; 2];
@@ -126,17 +139,13 @@ pub(crate) fn read_names<'b>(
             1 => NameKind::Legacy,
             6 => NameKind::Postscript,
             17 | 2 => {
-                let at = text.len();
-                if put_name(&r, quota, text)? {
-                    let name = tail(text.as_slice(), at).unwrap_or(&[]);
-                    if r.id == 17 {
-                        has_style = true;
-                        style.add(name);
-                    } else {
-                        old_style.add(name);
+                if let Some(held) = styles.get_mut(usize::from(r.id == 2)).filter(|s| s.is_none() && r.english()) {
+                    let at = text.len();
+                    if put_name(&r, quota, text)? {
+                        *held = Some(Style::read(tail(text.as_slice(), at).unwrap_or(&[])));
                     }
+                    text.truncate(at);
                 }
-                text.truncate(at);
                 continue;
             }
             _ => continue,
@@ -146,8 +155,8 @@ pub(crate) fn read_names<'b>(
             text.truncate(at);
             continue;
         }
-        // 英語（Windows の 0x0409、Mac の 0、言語のない Unicode）の、種類ごとに最初のものを、まとめる名前の候補にする
-        let mut main = matches!((r.platform, r.language), (3, 0x0409) | (1 | 0, 0));
+        // 英語の、種類ごとに最初のものを、まとめる名前の候補にする
+        let mut main = r.english();
         if let Some(seen) = english.get_mut(usize::from(kind as u16)) {
             main = main && !*seen;
             *seen = *seen || main;
@@ -169,7 +178,8 @@ pub(crate) fn read_names<'b>(
         entries.push(NameEntry { at: place(at)?, len: place(len)?, face, kind, main, pad: 0 })?;
     }
     settle(base, has_family, text.as_slice(), entries, quota)?;
-    Ok(if has_style { style } else { old_style })
+    let [new, old] = styles;
+    Ok(new.or(old).unwrap_or_default())
 }
 
 /// `new` と同じ、この書体（`base` から後ろ）の種類 `kind` の名前の位置。比べる 1 組も歩に数える（同じ名前を何万回も指す表で、手間が

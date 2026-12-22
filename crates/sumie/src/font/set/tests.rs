@@ -284,7 +284,7 @@ fn finds_faces_by_name() {
     assert!(b.work() < 200, "{}", b.work());
 }
 
-/// 持つ字：範囲・種類の数・サロゲートの切れ目。
+/// 持つ字：範囲・サロゲートの切れ目。
 #[test]
 fn covers_characters() {
     let font = |c: Vec<u8>| FontBuilder::new(1000, &[(1, 0); 9]).with_empty_outlines().table(b"cmap", c);
@@ -298,7 +298,7 @@ fn covers_characters() {
     assert_eq!(ranges(0), [(0x41, 0x45), (0x47, 0x47)]);
     assert_eq!(ranges(1), [(0, 0xd7ff), (0xe000, 0x10_ffff)]);
     let record = |no| *s.face(FaceNo(no)).unwrap().record();
-    assert_eq!([0, 1, 2].map(|n| record(n).chars), [6, 0x11_0000 - 0x800, 0]);
+    assert_eq!(ranges(2), []);
     assert_eq!([0, 1, 2].map(|n| record(n).cmap.last_resort), [false, true, false]);
     assert_eq!(['@', 'A', 'E', 'F', 'G', 'H'].map(|c| has(&s, 0, c)), [false, true, true, false, true, false]);
     assert_eq!(['\0', '\u{d7ff}', '\u{e000}', char::MAX].map(|c| has(&s, 1, c)), [true; 4]);
@@ -341,7 +341,7 @@ fn collections_share_coverage() {
     let s = set(&sources(core::slice::from_ref(shared)));
     let r = |no| *s.face(FaceNo(no)).unwrap().record();
     assert_eq!((r(0).ranges_at, r(0).ranges, r(0).cmap), (r(1).ranges_at, r(1).ranges, r(1).cmap));
-    assert_eq!((r(0).chars, r(0).metrics.weight, r(1).metrics.weight), (3, 400, 700));
+    assert_eq!((r(0).metrics.weight, r(1).metrics.weight), (400, 700));
     // 2 つ目の書体の字形の数だけを 3 に減らすと、U+0043（字形 3）を持たない
     let mut other = shared.clone();
     let at = |c: &[u8], k: usize| usize::try_from(u32::from_be_bytes(c[k..k + 4].try_into().unwrap())).unwrap();
@@ -444,10 +444,11 @@ fn a_bomb_does_not_refuse_the_set() {
 /// 太さ・幅などの値は、書体の記録に入る。
 #[test]
 fn records_hold_the_metrics() {
-    let v = Os2 { weight: 250, width: 3, selection: 1, x_height: 480, cap_height: 690, ..Os2::default() };
-    let s = set(&sources(&[named_font("A", "Regular", 400).table(b"OS/2", os2(&v)).build()]));
+    let v = Os2 { weight: 250, width: 3, selection: 0, x_height: 480, cap_height: 690, ..Os2::default() };
+    let s = set(&sources(&[named_font("A", "Black Italic", 400).table(b"OS/2", os2(&v)).build()]));
     let m = s.face(FaceNo(0)).unwrap().record().metrics;
-    assert_eq!((m.weight, m.stretch, m.sloped, m.x_height, m.cap_height), (250, 750, true, 480, 690));
+    assert_eq!((m.weight, m.stretch, m.x_height, m.cap_height), (250, 750, 480, 690));
+    assert_eq!((m.bold, m.sloped, m.plain), (true, true, false));
     assert_eq!((m.ascent, m.descent), (800, 200));
 }
 
@@ -502,11 +503,11 @@ fn pays_for_every_name() {
     // 使わない名前は、記録だけ
     let unused: Vec<_> = (0..500).map(|_| english(4, "まったく使わない名前")).collect();
     assert_eq!(work_of(&font(&unused)) - base, 500 * cost::INDEX_STEP);
-    // 様式の名前は、記録と文字（ほかに、置き場に書く分）
+    // 様式の名前は、記録と、最初の 1 つの文字（ほかに、置き場に書く分）
     let long = vec![b'q'; 1000];
     let styles: Vec<_> = (0..60).map(|_| (1, 0, 0, 2, long.clone())).collect();
     let paid = work_of(&font(&styles)) - base;
-    let steps = 60 * (1 + 500) * cost::INDEX_STEP;
+    let steps = (60 + 500) * cost::INDEX_STEP;
     assert!(paid >= steps && paid < steps * 3, "{paid} {steps}");
     // 同じ長さの違う名前 60 個は、組ごとに比べる（60 × 59 ÷ 2 組）
     let names: Vec<_> = (0..60).map(|k| (1, 0, 0, 1, [&long[..], &[k]].concat())).collect();

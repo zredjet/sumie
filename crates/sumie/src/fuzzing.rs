@@ -2912,19 +2912,21 @@ pub struct FaceInfo {
     pub index: u32,
     pub upem: u16,
     pub glyphs: u16,
-    /// 太さ（10〜1000）・幅（0.1%）・傾いているか・`post` の角度（16.16）
+    /// 太さ（10〜1000）・幅（0.1%）・`post` の角度（16.16）
     pub weight: u16,
     pub stretch: u16,
-    pub sloped: bool,
     pub angle: i32,
+    /// 太字の印（旗か様式の名前）・傾きの印・様式の名前が `Regular` か `Italic` か
+    pub bold: bool,
+    pub sloped: bool,
+    pub plain: bool,
     /// 上と下の高さ（下は下向きに正）・x の高さ・大文字の高さ（0 は書いていない）
     pub ascent: i32,
     pub descent: i32,
     pub x_height: i16,
     pub cap_height: i16,
-    /// 持つ字の範囲の数と、字の種類の数
+    /// 持つ字の範囲の数
     pub ranges: u32,
-    pub chars: u32,
     /// どの字にも同じ字形を返す書体か（`cmap` の形 13 だけ）
     pub last_resort: bool,
     /// 可変の軸の数（可変でなければ 0）と、名前つきの実体の数
@@ -2948,14 +2950,15 @@ pub fn font_face_info(set: &crate::FontSet, face: usize) -> Option<FaceInfo> {
         glyphs: r.glyphs,
         weight: m.weight,
         stretch: m.stretch,
-        sloped: m.sloped,
         angle: m.angle,
+        bold: m.bold,
+        sloped: m.sloped,
+        plain: m.plain,
         ascent: m.ascent,
         descent: m.descent,
         x_height: m.x_height,
         cap_height: m.cap_height,
         ranges: r.ranges,
-        chars: r.chars,
         last_resort: r.cmap.last_resort,
         axes: m.axis_count,
         instances: f.fvar().map_or(0, |v| v.instances()),
@@ -3150,7 +3153,7 @@ fn run_font_set<'b>(
                 return Ok(Check::Violation("ファイルを並べたら、書体の数が違う"));
             };
             let (a, b) = (a.record(), b.record());
-            if (a.tables, a.index, a.cmap, a.metrics, a.chars) != (b.tables, b.index, b.cmap, b.metrics, b.chars)
+            if (a.tables, a.index, a.cmap, a.metrics) != (b.tables, b.index, b.cmap, b.metrics)
                 || one.ranges(number(m)) != set.ranges(number(k))
                 || b.source != no
             {
@@ -3173,9 +3176,8 @@ fn run_font_set<'b>(
         if let Some(what) = naive_metrics_differ(file, r, naive_style(file, r.index, again)?) {
             return Ok(Check::Violation(what));
         }
-        // 範囲は小さい順・重ならない・隣り合わない・字だけ。和が字の種類の数
+        // 範囲は小さい順・重ならない・隣り合わない・字だけ
         let mut last: Option<u32> = None;
-        let mut chars = 0u64;
         for x in set.ranges(number(k)) {
             let after = last.is_none_or(|l| x.first > l.saturating_add(1));
             if !after || x.first > x.last || char::from_u32(x.first).is_none() || char::from_u32(x.last).is_none() {
@@ -3184,11 +3186,7 @@ fn run_font_set<'b>(
             if x.first < 0xd800 && x.last > 0xdfff {
                 return Ok(Check::Violation("持つ字の範囲に、サロゲートが入った"));
             }
-            chars = chars.saturating_add(u64::from(x.last.saturating_sub(x.first))).saturating_add(1);
             last = Some(x.last);
-        }
-        if chars != u64::from(r.chars) {
-            return Ok(Check::Violation("字の種類の数が、範囲の和と違う"));
         }
         // 書体の名前の 1 つずつが、索引にある
         let mut name: MVec<'_, u8> = MVec::new(again);
@@ -3288,30 +3286,21 @@ fn naive_name_count(file: &[u8], index: u32) -> u64 {
     claimed.min(hi.saturating_sub(lo.saturating_add(6)) / 12)
 }
 
-/// 様式の名前（ID 17、なければ ID 2）の、傾きの言葉があるかと、頭の 1 語が言う太さ（最初のもの）。
-fn naive_style(file: &[u8], index: u32, budget: &Budget<'_>) -> Result<(bool, Option<u64>), Error> {
+/// 英語の様式の名前（ID 17 の最初、なければ ID 2 の最初）が、太字・傾きの言葉を含むかと、`Regular` か `Italic` そのものか。
+fn naive_style(file: &[u8], index: u32, budget: &Budget<'_>) -> Result<[bool; 3], Error> {
     let mut name: MVec<'_, u8> = MVec::new(budget);
-    let mut found = [(false, None, false); 2];
-    for i in 0..naive_name_count(file, index) {
-        let at = match naive_name(file, index, i, &mut name)? {
-            Some(17) => 0usize,
-            Some(2) => 1,
-            _ => continue,
-        };
-        let text = core::str::from_utf8(name.as_slice()).unwrap_or("");
-        let weight = match text.split_once(' ').map_or(text, |t| t.0) {
-            "bold" => Some(700),
-            "semibold" => Some(600),
-            _ => None,
-        };
-        if let Some(f) = found.get_mut(at) {
-            f.0 = f.0 || ["italic", "oblique", "inclined"].iter().any(|w| text.contains(w));
-            f.1 = f.1.or(weight);
-            f.2 = true;
+    for id in [17, 2] {
+        for i in 0..naive_name_count(file, index) {
+            if naive_name(file, index, i, &mut name)? != Some(id) || !naive_english(file, index, i) {
+                continue;
+            }
+            let text = core::str::from_utf8(name.as_slice()).unwrap_or("");
+            let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+            let (bold, sloped) = (any(&["bold", "black", "heavy"]), any(&["italic", "oblique", "inclined"]));
+            return Ok([bold, sloped, text == "regular" || text == "italic"]);
         }
     }
-    let [new, old] = found;
-    Ok(if new.2 { (new.0, new.1) } else { (old.0, old.1) })
+    Ok([false; 3])
 }
 
 /// `name` の `i` 番目の記録が英語か。
@@ -3360,11 +3349,7 @@ fn naive_name(file: &[u8], index: u32, i: u64, out: &mut MVec<'_, u8>) -> Result
 }
 
 /// 寸法を読み直した値と照らす（違うものがあれば、その説明）。
-fn naive_metrics_differ(
-    file: &[u8],
-    r: &crate::font::basic::FaceRecord,
-    style: (bool, Option<u64>),
-) -> Option<&'static str> {
+fn naive_metrics_differ(file: &[u8], r: &crate::font::basic::FaceRecord, style: [bool; 3]) -> Option<&'static str> {
     use crate::font::metrics::RegisteredAxis as A;
     let read = |tag: &[u8; 4], at: u64, n: u64| {
         let (lo, hi) = naive_table(file, r.index, tag)?;
@@ -3393,14 +3378,17 @@ fn naive_metrics_differ(
     if usize::try_from(class).ok().and_then(|c| wide.get(c)).unwrap_or(&1000) != &m.stretch {
         return Some("幅が、読み直したものと違う");
     }
-    let written = read(b"OS/2", 4, 2).filter(|w| (10..=1000).contains(w) && *w != 400);
     let flags = (read(b"head", 44, 2).unwrap_or(0), read(b"OS/2", 62, 2).unwrap_or(0));
-    let bold = if flags.0 & 1 != 0 || flags.1 & 32 != 0 { Some(700) } else { None };
-    if written.or(bold).or(style.1).unwrap_or(400) != u64::from(m.weight) {
+    let unwritten = if flags.0 & 1 != 0 { 700 } else { 400 };
+    let weight = read(b"OS/2", 4, 2).map_or(unwritten, |w| if (10..=1000).contains(&w) { w } else { 400 });
+    if weight != u64::from(m.weight) {
         return Some("太さが、読み直したものと違う");
     }
-    if (flags.0 & 2 != 0 || flags.1 & 0x201 != 0 || style.0) != m.sloped {
-        return Some("傾きが、読み直したものと違う");
+    let [bold, sloped, plain] = style;
+    let bold = bold || flags.0 & 1 != 0 || flags.1 & 32 != 0;
+    let sloped = sloped || flags.0 & 2 != 0 || flags.1 & 0x201 != 0;
+    if [bold, sloped, plain] != [m.bold, m.sloped, m.plain] {
+        return Some("太字・傾き・ふつうの名前の印が、読み直したものと違う");
     }
     if i64::from(m.angle) != signed(b"post", 4, 4) {
         return Some("傾きの角度が、読み直したものと違う");
