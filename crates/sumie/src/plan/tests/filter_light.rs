@@ -4,7 +4,7 @@
 
 use super::filter_image::{check, doc64, draw};
 use super::*;
-use crate::filter::{FLAT_ALL, K_LIGHT, NO_SLOT, PlanPrim};
+use crate::filter::{FLAT_ALL, K_LIGHT, K_RASTER, NO_SLOT, PlanPrim};
 use crate::raster::PixelBox;
 
 mod data;
@@ -12,9 +12,9 @@ mod data;
 /// Chrome の行と照らすデータの 1 組：名前・中身・svg の属性・6 行・許す成分の差。
 type Case = (&'static str, &'static str, &'static str, &'static str, u8);
 
-/// データの中身の置き換えの印（`{m}`：面の絵）を戻す。
+/// データの中身の置き換えの印（`{m}`：面の絵・`{n}` と `{b}`：画像）を戻す。
 fn expand(inner: &str) -> String {
-    inner.replace("{m}", data::SURFACE)
+    inner.replace("{m}", data::SURFACE).replace("{n}", data::NOISE).replace("{b}", data::BLACK)
 }
 
 /// 行の画素の並びの、まとめた画素（「数*画素」）を戻す。
@@ -32,7 +32,7 @@ fn check_all(cases: &[Case]) -> Vec<String> {
 }
 
 /// 組の名前・組・許す差の最大。
-const GROUPS: [(&str, &[Case], u8); 12] = [
+const GROUPS: [(&str, &[Case], u8); 14] = [
     ("value", data::VALUE, 1),
     ("edge", data::EDGE, 1),
     ("syntax", data::SYNTAX, 1),
@@ -44,6 +44,8 @@ const GROUPS: [(&str, &[Case], u8); 12] = [
     ("special", data::SPECIAL, 1),
     ("content", data::CONTENT, 2),
     ("narrow", data::NARROW, 1),
+    ("reach", data::REACH, 1),
+    ("image", data::IMAGE, 6),
     ("known", data::KNOWN, 255),
 ];
 
@@ -266,6 +268,127 @@ fn the_normal_frame_is_decided_per_side() {
         ),
     );
     assert_eq!(light_of(&src).tile, PixelBox { x0: 4, y0: 3, x1: 60, y1: 37 });
+}
+
+/// 法線の枠の決め（`light::frames`）は、払いが見積もりの式の内で、渡した要る範囲と借りた欄を元に戻す：変えるのは照明の枠と、縮めた
+/// feImage の写し方だけ（`crop` は区画の決めがこのあと書く）。照明のない filter では何も払わず、何も変えない。
+#[test]
+fn deciding_the_frames_restores_what_it_borrows() {
+    let area = PixelBox { x0: 0, y0: 0, x1: 64, y1: 40 };
+    let cases = [data::REACH, data::NARROW, data::CONTENT, data::CHAIN, data::IMAGE].concat();
+    let plain =
+        ("plain", "<filter id=\"f\"><feTile in=\"SourceAlpha\"/></filter><rect filter=\"url(#f)\"/>", "", "", 0);
+    let (mut lit, mut most) = (0, 0u64);
+    for c in cases.iter().chain([&plain]) {
+        let src = doc64(c.2, &expand(c.1));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        for (i, u) in t.fuses.as_slice().iter().enumerate() {
+            if u.segs == 0 {
+                continue;
+            }
+            let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+            let (mut prims, mut inputs) = (MVec::new(&b), MVec::new(&b));
+            let m = Transform::IDENTITY;
+            crate::filter::geometry(&t, i as u32, &m, [1.0, 1.0], &mut prims, &mut inputs, &b).unwrap();
+            let mut needs = vec![PixelBox::EMPTY; prims.len()];
+            crate::filter::plan_back(prims.as_mut_slice(), inputs.as_slice(), area, area, &mut needs, &b).unwrap();
+            let (before, kept) = (prims.as_slice().to_vec(), needs.clone());
+            let from = b.work();
+            let ps = prims.as_mut_slice();
+            crate::filter::light::frames((&t, i as u32, &m), ps, inputs.as_slice(), area, &mut needs, &b).unwrap();
+            let paid = b.work() - from;
+            let bound = crate::filter::light::frames_work(ps, inputs.len() as u64);
+            assert!(paid <= bound, "{}：払い {paid} > 式 {bound}", c.0);
+            assert_eq!(needs, kept, "{}", c.0);
+            if !ps.iter().any(|p| p.kind == K_LIGHT) {
+                assert_eq!((paid, bound), (0, 0), "{}", c.0);
+                assert_eq!(ps, before, "{}", c.0);
+                continue;
+            }
+            lit += 1;
+            most = most.max(paid * 100 / bound);
+            for (p, q) in ps.iter().zip(&before) {
+                let mut p = PlanPrim { crop: q.crop, ..*p };
+                match p.kind {
+                    K_LIGHT => p.tile = q.tile,
+                    K_RASTER => p.sample = q.sample,
+                    _ => {}
+                }
+                assert_eq!(p, *q, "{}", c.0);
+            }
+        }
+    }
+    // 式はゆるすぎない（2 度目の決めのある層は、式の値にちょうど届く）
+    assert!(lit > 150 && most == 100, "{lit} {most}");
+}
+
+/// 縮めた feImage の写し方は読み手で決まる（ADR-215 (3)）：2 つの入りの合成と、sRGB の照明・核 1 つの feConvolveMatrix だけが読む
+/// 画像は段（mipmap）を使わず（3）、ほかも読む画像は段を使う（0）。照明のない filter と、縮めない画像は変えない。
+#[test]
+fn shrunken_images_are_sampled_by_their_readers() {
+    const L: &str = "<feDistantLight elevation=\"40\"/>";
+    let lit =
+        |i: &str, attrs: &str| format!("<feDiffuseLighting in=\"{i}\" result=\"l\" {attrs}>{L}</feDiffuseLighting>");
+    let mix = |a: &str, b: &str, op: &str| format!("<feComposite in=\"{a}\" in2=\"{b}\" {op}/>");
+    let (srgb, lin) = (lit("t", ""), lit("t", "color-interpolation-filters=\"linearRGB\""));
+    let own = lit("SourceAlpha", "");
+    let conv = |n: u32, k: &str, a: &str| {
+        format!("<feConvolveMatrix in=\"t\" order=\"{n}\" kernelMatrix=\"{k}\" {a} result=\"c\"/>")
+    };
+    let nine = "0 1 0 1 1 1 0 1 0";
+    let cases: Vec<(String, u8)> = vec![
+        (srgb.clone(), 3),
+        (lin.clone(), 0),
+        (format!("<feOffset in=\"t\" dx=\"3\" result=\"o\"/>{}", lit("o", "")), 3),
+        (format!("<feOffset in=\"t\" dx=\".5\" result=\"o\"/>{}", lit("o", "")), 0),
+        (format!("<feMerge><feMergeNode in=\"t\"/></feMerge>{}", lit("", "")), 3),
+        (format!("<feMerge><feMergeNode in=\"t\"/><feMergeNode/></feMerge>{}", lit("", "")), 0),
+        (format!("<feColorMatrix in=\"t\" type=\"saturate\" values=\".5\" result=\"o\"/>{}", lit("o", "")), 0),
+        // 合成
+        (format!("{srgb}{}", mix("l", "t", "operator=\"in\"")), 3),
+        (format!("{own}{}", mix("l", "t", "operator=\"in\"")), 3),
+        (format!("{lin}{}", mix("l", "t", "operator=\"in\"")), 0),
+        (format!("{own}<feBlend in=\"t\" in2=\"l\" mode=\"multiply\"/>"), 3),
+        (
+            format!("{own}<feColorMatrix in=\"t\" type=\"saturate\" values=\".5\" result=\"o\"/>{}", mix("l", "o", "")),
+            3,
+        ),
+        // 片方の入りをそのまま出す arithmetic は、読み手の読み手で決まる
+        (format!("{own}{}", mix("t", "l", "operator=\"arithmetic\" k2=\"1\"")), 0),
+        (format!("{own}{}", mix("l", "t", "operator=\"arithmetic\" k3=\"1\"")), 0),
+        (format!("{own}{}", mix("t", "l", "operator=\"arithmetic\" k2=\"1\" k3=\"1\"")), 3),
+        // 核の大きさと色の空間
+        (format!("{own}{}{}", conv(1, "1", ""), mix("l", "c", "")), 3),
+        (format!("{own}{}{}", conv(3, nine, ""), mix("l", "c", "")), 0),
+        (format!("{own}{}{}", conv(1, "1", "color-interpolation-filters=\"linearRGB\""), mix("l", "c", "")), 0),
+        // 段を使って読むものも読む・画像が出力
+        (format!("{srgb}<feMerge><feMergeNode in=\"t\"/><feMergeNode in=\"l\"/></feMerge>"), 0),
+        (format!("{srgb}<feTile in=\"t\"/>"), 0),
+        (format!("{srgb}<feMerge><feMergeNode in=\"t\"/></feMerge>"), 0),
+        (format!("{own}{}", mix("SourceAlpha", "SourceGraphic", "")), 0),
+        // 照明のない filter
+        (mix("t", "SourceAlpha", "operator=\"in\""), 0),
+    ];
+    let sample = |body: &str, side: u32| {
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" {BIG} {SRGB}><feImage href=\"{}\" width=\"{side}\" height=\"{side}\" result=\"t\"/>{body}</filter>\
+                 <rect width=\"64\" height=\"40\" filter=\"url(#f)\"/>",
+                data::NOISE
+            ),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+        plan.fprims.as_slice().iter().find(|p| p.kind == K_RASTER).unwrap().sample
+    };
+    for (body, want) in &cases {
+        assert_eq!(sample(body, 9), *want, "{body}");
+    }
+    // 拡大（三次）は変えない
+    assert_eq!(sample(&srgb, 60), 1);
 }
 
 /// 決まった色（feFlood）を読む照明の決め（ADR-215 (6)）：区域の画素とその隣（枠の内）がどれも決まった色の箱に収まれば、入りを
@@ -710,10 +833,10 @@ fn content_box_of(src: &str) -> Option<[f64; 4]> {
     Some(if b.is_empty() { [0.0; 4] } else { [b.x0, b.y0, b.x1, b.y1] })
 }
 
-/// 中身の箱（ADR-215 (3)）を置く filter：中身を直に読む照明があるもの。先頭のプリミティブの照明は `in` に何が書いてあっても
-/// （引けない名前も中身になる）、2 つ目からは `in` が SourceGraphic・SourceAlpha のもの。プリミティブでない子は数えない。
+/// 中身の箱（ADR-215 (3)）を置く filter：照明があるもの（中身を直に読まなくても、光源がなくても）。プリミティブでない子は
+/// 数えない。
 #[test]
-fn content_boxes_are_kept_for_lights_on_the_content() {
+fn content_boxes_are_kept_for_filters_with_lights() {
     let at = |body: &str| {
         content_box_of(&doc64(
             "",
@@ -726,17 +849,13 @@ fn content_boxes_are_kept_for_lights_on_the_content() {
     let (own, off) = (Some([3.0, 4.0, 13.0, 9.0]), "<feOffset in=\"SourceAlpha\" result=\"o\"/>");
     for (body, want) in [
         (lit(""), own),
-        (lit("in=\"nothing\""), own),
-        (lit("in=\"\""), own),
         (specular("in=\"SourceGraphic\"", FAR), own),
-        (format!("<desc>d</desc><feFuncA/><g/>{}", lit("in=\"o\"")), own),
-        (format!("{off}{}", lit("in=\"SourceAlpha\"")), own),
-        (format!("{off}{}", lit("")), None),
-        (format!("{off}{}", lit("in=\"o\"")), None),
-        (format!("{off}{}", lit("in=\"nothing\"")), None),
-        (off.to_owned(), None),
+        (format!("{off}{}", lit("in=\"o\"")), own),
+        (format!("<feFlood/>{}", lit("")), own),
         // 光源のない照明は描かないが、箱は置く（見積もりは同じに数える）
         (diffuse("", ""), own),
+        (off.to_owned(), None),
+        (format!("{off}<desc>{}</desc><g/>", lit("")), None),
     ] {
         assert_eq!(at(&body), want, "{body}");
     }

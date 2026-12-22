@@ -1932,13 +1932,9 @@ fn open_filters(
         Ok(())
     })?;
     let count = u32::try_from(out.effects.len()).map_err(|_| too_big())?.saturating_sub(first);
-    // 中身を直に読む照明の filter だけの並び：中身の見える矩形の効果を並びのすぐ後ろに置く（箱は閉じるときに入れる。M4 の
-    // 単位 E2d）
-    let lit = |t: u32| out.fset.defs.get(t as usize).is_some_and(|x| x.reads & crate::tree::filter::READS_LIT != 0);
-    if single
-        && count == 1
-        && d.refs.weights.lit_sources
-        && out.effects.get(first as usize).is_some_and(|e| lit(e.template))
+    // 照明のある filter 1 つだけの並び：中身の見える矩形の効果を並びのすぐ後ろに置く（箱は閉じるときに入れる。M4 の単位 E2d）
+    let lit = |t: u32| out.fset.defs.get(t as usize).is_some_and(|x| x.reads & crate::tree::filter::HAS_LIGHT != 0);
+    if single && count == 1 && d.refs.weights.lights && out.effects.get(first as usize).is_some_and(|e| lit(e.template))
     {
         out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, ..effect(crate::xml::NONE) })?;
         moves |= FILT_VISIBLE;
@@ -2281,7 +2277,7 @@ struct Out<'b> {
     sbox_need: u32,
     /// 見える矩形の要る開いた要素の数（feImage の参照先の型紙の根。0 なら見える矩形を求めない。M4 の単位 E1c）
     vbox_need: u32,
-    /// 見える矩形の要る開いた要素の数（中身を直に読む照明の filter を掛けた要素。[`FILT_VISIBLE`]。M4 の単位 E2d）
+    /// 見える矩形の要る開いた要素の数（照明のある filter を掛けた要素。[`FILT_VISIBLE`]。M4 の単位 E2d）
     lit_need: u32,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
@@ -3401,8 +3397,8 @@ fn visible_union(acc: Rect, b: Rect) -> Rect {
     }
 }
 
-/// [`visible_need`] の値：見える矩形をそのまま集める（feImage の参照先の型紙の中）・図形ごとに整数へ丸めて集める（中身を直に読む
-/// 照明の filter を掛けた要素の中）。
+/// [`visible_need`] の値：見える矩形をそのまま集める（feImage の参照先の型紙の中）・図形ごとに整数へ丸めて集める（照明のある
+/// filter を掛けた要素の中）。
 const VISIBLE_EXACT: u32 = 1;
 const VISIBLE_PX: u32 = 2;
 

@@ -1311,6 +1311,9 @@ pub(crate) enum Back {
     /// 折り返し、重ねる入りの側は置かない値を読む：色を読む読み手には恒等なので、[`Reader`] は入りの値のまま読む。E1b の
     /// 7 回目〜9 回目のレビュー）
     Paint,
+    /// 照明の法線の枠の決め（[`light::frames`]。Chrome の境）：[`Back::Bound`] と同じで、タイルは要る範囲によらず折り返す矩形の
+    /// 全体を読む。呼び手が部分領域の欄に値の箱を置いて、それで切る（M4 の単位 E2d）
+    Frame,
 }
 
 /// 後ろ向き：最後のプリミティブの出力に要る範囲 `need` から、各プリミティブの出力に要る範囲を `out` に書き、中身
@@ -1336,7 +1339,7 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
         budget.spend(cost::FILTER_ZONE)?;
         let Some(p) = prims.get(i) else { continue };
         let x = meet(out.need(i), if mode == Back::Zone { p.zone } else { p.sub });
-        let chrome = matches!(mode, Back::Bound | Back::Paint);
+        let chrome = matches!(mode, Back::Bound | Back::Paint | Back::Frame);
         out.set_need(i, x);
         if x.is_empty() {
             continue;
@@ -1364,6 +1367,7 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_SHADOW if chrome => shift_bound(x, p.frac),
             K_SHADOW => taps_of(x, p.frac),
             K_TILE if p.pass != 0 && !chrome => x,
+            K_TILE if mode == Back::Frame => p.tile,
             K_TILE => tile_need(x, &p.tile),
             _ => continue,
         };
@@ -1804,9 +1808,9 @@ pub(crate) fn zones(
             _ => PixelBox::EMPTY,
         };
         let z = meet(meet(f, p.sub), need);
-        // E2d：照明の法線の枠（[`PlanPrim::tile`]）を、入りと出る箱から決める
+        // E2d：照明の法線の枠（[`PlanPrim::tile`]）。縮める側は前向きの前に決めてある（[`light::frames`]）
         if p.kind == K_LIGHT {
-            p.tile = light::frame(prims, &p, (first, i), (z, need));
+            p.tile = light::frame(&p);
         }
         // 端数の feOffset を通った値か（値を通すだけのプリミティブが受け継ぐ：[`PlanPrim::vfrac`]。何も折り返さないタイルは、
         // Chrome と同じく、端数でずれた値を 8 ビットに置く値として通す）

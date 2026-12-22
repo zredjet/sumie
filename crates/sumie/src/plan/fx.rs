@@ -434,9 +434,9 @@ fn source(
         needs.push(PixelBox::EMPTY)?;
     }
     let ps = prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
-    // 中身を直に読む照明の法線の枠を、中身の箱から決める（M4 の単位 E2d）
-    filter::light::content_frames((tree, fuse, &m), ps, inputs.as_slice(), bound, needs.as_mut_slice(), budget)?;
     let src = filter::plan_back(ps, inputs.as_slice(), need, bound, needs.as_mut_slice(), budget)?;
+    // 照明の法線の枠を縮める側を決める（M4 の単位 E2d）
+    filter::light::frames((tree, fuse, &m), ps, inputs.as_slice(), bound, needs.as_mut_slice(), budget)?;
     Ok((fr, if src.is_empty() { PixelBox::EMPTY } else { src }, at))
 }
 
@@ -523,8 +523,8 @@ impl Tree {
             .saturating_add(push_cost(size_of::<PixelBox>() as u64))
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         tot.plan_work = tot.plan_work.saturating_add(image_plan_work(n, ni));
-        // 中身の箱（照明。M4 の単位 E2d）
-        tot.plan_work = tot.plan_work.saturating_add(filter::light::content_work(self, f.fuse, n, ni));
+        // 照明の法線の枠（M4 の単位 E2d）
+        tot.plan_work = tot.plan_work.saturating_add(filter::light::frames_work(fx.prims.as_slice(), ni));
         Ok(Area::new(area.grid, z))
     }
 
@@ -614,8 +614,8 @@ impl Tree {
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         // 計画の段の手間と表
         tot.plan_work = tot.plan_work.saturating_add(plan_work(n, ni));
-        // 中身の箱（照明。FB と FE で 2 度。M4 の単位 E2d）
-        let frames = filter::light::content_work(self, f.fuse, n, ni).saturating_mul(2);
+        // 照明の法線の枠（FB と FE で 2 度。M4 の単位 E2d）
+        let frames = filter::light::frames_work(prims, ni).saturating_mul(2);
         tot.plan_work = tot.plan_work.saturating_add(frames);
         // 色の段の表（計画の FE が作る。M4 の単位 E1a）
         let nc = prims.iter().filter(|p| p.kind == filter::K_COLOR).count() as u64;

@@ -159,6 +159,12 @@ pub(crate) const DISP_PIXEL: u64 = 16;
 pub(crate) const LIGHT_PIXEL: u64 = 32;
 pub(crate) const LIGHT_BUILD: u64 = OP_STEP * 4 + 7 * POW;
 
+/// 照明のある filter の層 1 つ（プリミティブ `n` 個・入力 `ni` 個）の法線の枠を決める手間（[`FILTER_ZONE`] の歩み：読み手の印・
+/// 前向き 3 度・後ろ向き 2 度が入りごとに 1 歩ずつ足し、置き場の入れ替え 6 度。M4 の単位 E2d。ADR-215 (9)）。
+pub(crate) const fn light_frames(n: u64, ni: u64) -> u64 {
+    FILTER_ZONE.saturating_mul(n.saturating_mul(12).saturating_add(ni.saturating_mul(6)))
+}
+
 /// feTurbulence（M4 の単位 E2e）：画素 1 つの点を求めて切って丸める手間（置く手間は別）・オクターブ 1 つの 4 成分の雑音・計画の
 /// FE が勾配 1 つを作る（乱数 2 つ・長さ・量子化）。M4 Max・release でオクターブ 1 つは 10〜11 ns、画素 1 つの残りは置く分も
 /// 入れて 16 ns、表 1 つ（勾配 1,024 と並べ替え 256）は 8 µs（1000 × 1000。ADR-216 (6)）。

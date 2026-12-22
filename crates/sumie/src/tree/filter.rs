@@ -140,8 +140,8 @@ pub(crate) struct FilterDef {
     pub(crate) per_pixel: u8,
     /// CSS の型紙で、どの関数も α を変えない（1。opacity() の α の行が恒等でなければ 0）
     pub(crate) keeps_alpha: u8,
-    /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（[`READS_ALPHA`]）・どれかの照明が中身（SourceGraphic・
-    /// SourceAlpha）を直に読む（[`READS_LIT`]。M4 の単位 E2d）の印
+    /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（[`READS_ALPHA`]）・照明がある（[`HAS_LIGHT`]。M4 の
+    /// 単位 E2d）の印
     pub(crate) reads: u8,
     /// 要素を指す feImage（型紙を引けたもの）の最初のプリミティブ（[`FilterSet::prims`] の番号。なければ NONE。続きは
     /// [`Prim::next_image`]。平らにする段が使いごとに、プリミティブの数でなく feImage の数だけ歩む。木を作り終えるときに
@@ -153,7 +153,7 @@ impl Plain for FilterDef {}
 
 /// [`FilterDef::reads`] の印。
 pub(crate) const READS_ALPHA: u8 = 1;
-pub(crate) const READS_LIT: u8 = 2;
+pub(crate) const HAS_LIGHT: u8 = 2;
 
 /// filter のプリミティブ。
 #[repr(C)]
@@ -1401,8 +1401,8 @@ fn resolve_inputs(
             if resolved == IN_SOURCE_ALPHA {
                 reads |= READS_ALPHA;
             }
-            if matches!(p.kind, P_DIFFUSE | P_SPECULAR) && matches!(resolved, IN_SOURCE_ALPHA | IN_SOURCE_GRAPHIC) {
-                reads |= READS_LIT;
+            if matches!(p.kind, P_DIFFUSE | P_SPECULAR) {
+                reads |= HAS_LIGHT;
             }
             if let Some(x) = set.inputs.get_mut(slot_at) {
                 *x = resolved;

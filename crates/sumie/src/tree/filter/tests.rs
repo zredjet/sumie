@@ -436,12 +436,6 @@ fn css_functions() {
     assert_eq!(nums(&p[6]), [1.0, CSS_LEN_MAX, 3.0, 3.0]);
 }
 
-/// 見積もりが照明を数えるときのプリミティブの名前（`doc::weights::FE_NAMES`）は、木の段の表と同じ（M4 の単位 E2d）。
-#[test]
-fn primitive_names_match_estimate() {
-    assert!(PRIMS.iter().map(|p| p.0).eq(crate::doc::weights::FE_NAMES));
-}
-
 /// CSS の関数ごとの数の欄の数は、見積もりの名前ごとの上限（`doc::weights::css_fn_nums`）と同じ（3 回目のレビュー）。
 #[test]
 fn css_function_nums_match_estimate() {

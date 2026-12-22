@@ -264,6 +264,22 @@ pub(crate) fn reads(p: &PlanPrim, b: PixelBox) -> PixelBox {
     super::norm(PixelBox { x0, y0, x1, y1 })
 }
 
+/// 入りの箱 `b` を核の届きの逆だけ広げた箱（左 orderX − 1 − targetX・上 orderY − 1 − targetY・右 targetX・下 targetY。端の
+/// モードを当てない。空は空）。
+pub(crate) fn fans(p: &PlanPrim, b: PixelBox) -> PixelBox {
+    if b.is_empty() {
+        return PixelBox::EMPTY;
+    }
+    let [ox, oy] = p.d.map(i64::from);
+    let [tx, ty] = p.r3.map(i64::from);
+    PixelBox {
+        x0: b.x0.saturating_sub(ox.saturating_sub(1).saturating_sub(tx)),
+        y0: b.y0.saturating_sub(oy.saturating_sub(1).saturating_sub(ty)),
+        x1: b.x1.saturating_add(tx),
+        y1: b.y1.saturating_add(ty),
+    }
+}
+
 /// プリミティブ `p` の入りの箱 `b` から、値を持ちうる出力の画素の箱（[`reads`] の逆。部分領域で切る前）：左 orderX − 1 −
 /// targetX・上 orderY − 1 − targetY・右 targetX・下 targetY に広げる。duplicate・wrap は端の矩形（[`PlanPrim::tile`]）の内の
 /// 入りだけが読まれる（端の矩形が空なら空：入りをどこも透明として読む）：duplicate は、入りが端の矩形の縁の列・行に
@@ -277,14 +293,7 @@ pub(crate) fn spreads(p: &PlanPrim, b: PixelBox) -> PixelBox {
     if p.edge == EDGE_WRAP {
         return p.sub;
     }
-    let [ox, oy] = p.d.map(i64::from);
-    let [tx, ty] = p.r3.map(i64::from);
-    let mut out = PixelBox {
-        x0: b.x0.saturating_sub(ox.saturating_sub(1).saturating_sub(tx)),
-        y0: b.y0.saturating_sub(oy.saturating_sub(1).saturating_sub(ty)),
-        x1: b.x1.saturating_add(tx),
-        y1: b.y1.saturating_add(ty),
-    };
+    let mut out = fans(p, b);
     if p.edge == EDGE_DUPLICATE {
         let e = p.tile;
         if b.x0 <= e.x0 {
