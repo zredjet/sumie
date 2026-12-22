@@ -2906,6 +2906,118 @@ pub fn unicode_normalize(text: &[char], compose: bool, out: &mut dyn FnMut(char)
 
 // F：cmap・name・書体の選び方
 
+/// 集まりの書体 1 つの、索引に入れた値（`sumie-tools` の `check-fonts` が、ほかの読み手の答えと照らす口）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaceInfo {
+    /// 渡されたファイルの番号と、その中の書体の番号
+    pub source: u32,
+    pub index: u32,
+    pub upem: u16,
+    pub glyphs: u16,
+    /// 太さ（10〜1000）・幅（0.1%）・傾いているか・`post` の角度（16.16）
+    pub weight: u16,
+    pub stretch: u16,
+    pub sloped: bool,
+    pub angle: i32,
+    /// 上と下の高さ（下は下向きに正）・x の高さ・大文字の高さ（0 は書いていない）
+    pub ascent: i32,
+    pub descent: i32,
+    pub x_height: i16,
+    pub cap_height: i16,
+    /// 持つ字の範囲の数と、字の種類の数
+    pub ranges: u32,
+    pub chars: u32,
+    /// どの字にも同じ字形を返す書体か（`cmap` の形 13 だけ）
+    pub last_resort: bool,
+    /// 可変の軸の数（可変でなければ 0）と、名前つきの実体の数
+    pub axes: u16,
+    pub instances: usize,
+    /// `STAT` があるか
+    pub stat: bool,
+    /// 同じ家の書体の数（家の名前がなければ 0）
+    pub family: usize,
+}
+
+/// 集まりの `face` 番目の書体の値（なければ `None`）。
+pub fn font_face_info(set: &crate::FontSet, face: usize) -> Option<FaceInfo> {
+    let no = crate::font::FaceNo(u32::try_from(face).ok()?);
+    let f = set.face(no)?;
+    let (r, m) = (f.record(), f.record().metrics);
+    Some(FaceInfo {
+        source: r.source,
+        index: r.index,
+        upem: r.upem,
+        glyphs: r.glyphs,
+        weight: m.weight,
+        stretch: m.stretch,
+        sloped: m.sloped,
+        angle: m.angle,
+        ascent: m.ascent,
+        descent: m.descent,
+        x_height: m.x_height,
+        cap_height: m.cap_height,
+        ranges: r.ranges,
+        chars: r.chars,
+        last_resort: r.cmap.last_resort,
+        axes: m.axis_count,
+        instances: f.fvar().map_or(0, |v| v.instances()),
+        stat: f.table(crate::font::sfnt::Table::Stat).is_some(),
+        family: set.family(no).len(),
+    })
+}
+
+/// 索引の名前を、種類（0 は家・1 は太さまで入った家・2 は PostScript）・小文字の名前・書体の番号で、1 組ずつ順に渡す。
+pub fn font_names(set: &crate::FontSet, out: &mut dyn FnMut(u16, &[u8], u32)) {
+    for (kind, name, faces) in set.names() {
+        for f in faces {
+            out(kind as u16, name, f.0);
+        }
+    }
+}
+
+/// 書体の持つ字の範囲を、小さい順に渡す。
+pub fn font_ranges(set: &crate::FontSet, face: usize, out: &mut dyn FnMut(u32, u32)) {
+    let no = crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX));
+    for r in set.ranges(no) {
+        out(r.first, r.last);
+    }
+}
+
+/// 書体の `cmap` が返す字形（索引を通さない）。
+pub fn font_glyph(set: &crate::FontSet, face: usize, c: char) -> Option<u16> {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let f = set.face(crate::font::FaceNo(u32::try_from(face).ok()?))?;
+    f.glyph(&budget, c).ok()?.map(|g| g.0)
+}
+
+/// 書体の異体字の組：持たなければ `None`、ふつうの字形と同じなら `Some(0)`。
+pub fn font_variant(set: &crate::FontSet, face: usize, c: char, selector: char) -> Option<u16> {
+    use crate::font::cmap::Variant;
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let f = set.face(crate::font::FaceNo(u32::try_from(face).ok()?))?;
+    match f.variant(&budget, c, selector).ok()? {
+        Variant::None => None,
+        Variant::Default => Some(0),
+        Variant::Glyph(g) => Some(g.0),
+    }
+}
+
+/// 書体の可変の軸を、名前・最小・既定・最大（16.16）で順に渡す。
+pub fn font_axes(set: &crate::FontSet, face: usize, out: &mut dyn FnMut([u8; 4], [i32; 3])) {
+    let no = crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX));
+    let Some(fvar) = set.face(no).and_then(|f| f.fvar()) else { return };
+    for a in (0..fvar.axes()).filter_map(|i| fvar.axis(i)) {
+        out(a.tag.0, [a.range.min, a.range.default, a.range.max]);
+    }
+}
+
+/// 集まりを作り、払った手間と、数えた確保の山を返す（`check-fonts` の測り）。
+pub fn font_set_cost(sources: &[crate::FontSource]) -> Result<(crate::FontSet, u64, u64), Error> {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let set = crate::FontSet::register(&budget, sources, u32::MAX)?;
+    Ok((set, budget.work(), budget.peak()))
+}
+
 // G：glyf・CFF
 
 // O：GSUB・GPOS

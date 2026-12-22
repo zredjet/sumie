@@ -4,6 +4,7 @@
 
 mod bench;
 mod bench_sumie;
+mod check_fonts;
 mod compare;
 mod compare_sumie;
 mod corpus;
@@ -46,6 +47,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   kura-compat --kura <一覧> [--dir <SVG の根>]                           Kura の SvgCodec の結果と照らす（NFR-10）
   render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
+  check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
   gen-unicode [--check] [--ucd <フォルダ>]                                Unicode の表を作る・元のデータと公式の試験で照らす（architecture.md §7.2）
   oracle-lock --kura <Kura の Cargo.lock> --rev <コミット>                 照合の相手の依存の版を Kura と照らして記録する
@@ -76,6 +78,7 @@ fn main() {
         "render" => render_cmd(rest),
         "golden" => Err(format!("{cmd} はゴールデンの試験（crates/sumie/tests/golden.rs）の regenerate_* を使う")),
         "gen-disallowed" => gen_disallowed::run(rest),
+        "check-fonts" => check_fonts::run(rest),
         "check-lint-probe" => lint_probe::run(rest),
         "gen-unicode" => gen_unicode::run(rest),
         "oracle-lock" => oracle_lock::run(rest),
