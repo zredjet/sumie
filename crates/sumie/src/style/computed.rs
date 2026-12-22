@@ -1893,32 +1893,46 @@ fn effects(
 /// まま持つ（出力から。共有のメモの m4-e2d-tools/w1.py・w3.py。M4 の単位 E2d）。
 #[inline(never)]
 fn clear_alpha(c: &Color, comma: bool, s: &Specified, bufs: &Bufs<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
-    if !(c.a > 0.0 && c.a * 255.0 < 0.5) {
+    // 決まった形の α は、小数を 7 桁で切ってから丸める（.0019607 は 0、.0019608 は 1/255）
+    if !(c.a > 0.0 && c.a < 0.001_960_8) {
         return Ok(false);
     }
-    if comma {
+    if comma && c.a * 255.0 < 0.5 {
         return Ok(true);
     }
     let v = s.value.of(bufs.of(s.src));
     Ok(s.origin == ORIGIN_ATTR && plain_color(v, budget)?)
 }
 
-/// 決まった形の rgb()・hsl() か：関数の名前は小文字、`)` で終わり、数は数字と `.` と `-` だけ（指数・`+`・注釈・`none` なし）で、α は
-/// 割合でない（`%` の数は、rgb() なら 0 か 3、hsl() なら 2）。
+/// 決まった形の rgb()・hsl() か：関数の名前は小文字、`)` で終わり（すぐ前に空白がない）、数は数字と `.` と `-` だけ（指数・`+`・注釈・
+/// `none` なし）で、成分は空白かコンマで分け、色の成分（hsl() の色相は除く）は `.` か `-.` で始めず、α は割合でない（`%` の数は、
+/// rgb() なら 0 か 3、hsl() なら 2）。
 fn plain_color(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
-    let hsl = v.starts_with(b"hsl(") || v.starts_with(b"hsla(");
-    if !(hsl || v.starts_with(b"rgb(") || v.starts_with(b"rgba(")) || !v.ends_with(b")") {
+    let names: [&[u8]; 4] = [b"rgb(", b"rgba(", b"hsl(", b"hsla("];
+    let hsl = v.starts_with(b"hsl");
+    let Some(v) = names.iter().find_map(|&w| v.strip_prefix(w)).and_then(|v| v.strip_suffix(b")")) else {
+        return Ok(false);
+    };
+    if v.last().is_some_and(u8::is_ascii_whitespace) {
         return Ok(false);
     }
+    let gap = |b: u8| b.is_ascii_whitespace() || b == b',' || b == b'/';
     let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
-    let (mut percents, mut before) = (0u32, 0u8);
+    let (mut percents, mut parts, mut before) = (0u32, 0u32, b' ');
     for (k, &b) in v.iter().enumerate() {
         meter.pay(budget, k)?;
+        let start = gap(before) && !gap(b);
+        parts = parts.saturating_add(u32::from(start));
+        let next = v.get(k.saturating_add(1)).copied().unwrap_or(b' ');
+        let bare = start && parts <= 3 && !(hsl && parts == 1);
         let bad = match b {
             b'+' | b'*' | b'\\' => true,
             // 角の単位 turn の n だけはよい
             b'n' | b'N' => !matches!(before, b'r' | b'R'),
             b'e' | b'E' => before.is_ascii_digit() || before == b'.',
+            b'-' => !start || (bare && next == b'.'),
+            b'.' => bare,
+            b'%' => !gap(next),
             _ => false,
         };
         if bad {
