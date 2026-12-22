@@ -118,6 +118,8 @@ pub struct StyleDefaults<'a> {         // 既定は const の StyleDefaults::USV
     pub languages: &'a [&'a str],      // switch の systemLanguage。既定 ["en"]（usvg と同じ）。ロケールは読まない
     pub generic: GenericFamilies<'a>,  // 総称ごとの書体名の並び（FR-FO-04）
     pub fallback: &'a [&'a str],       // 代わりの書体の並び（FR-FO-05）
+    pub fallback_ja: &'a [&'a str], pub fallback_zh_hans: &'a [&'a str],   // 言語ごとの代わりの並び（日本語・簡体・繁体・韓国語。
+    pub fallback_zh_hant: &'a [&'a str], pub fallback_ko: &'a [&'a str],   // fallback より先。既定はすべて空）
     pub color_scheme: ColorScheme,     // @media の prefers-color-scheme（既定 Light。ADR-66 (2)）
 }
 pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（ADR-219 (6)）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui は空（見つからない書体の扱い）

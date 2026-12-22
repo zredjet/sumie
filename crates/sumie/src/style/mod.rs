@@ -46,6 +46,13 @@ pub struct StyleDefaults<'a> {
     pub generic: GenericFamilies<'a>,
     /// 代わりの書体の並び（FR-FO-05）
     pub fallback: &'a [&'a str],
+    /// 言語ごとの代わりの書体の並び：日本語・中国語の簡体・中国語の繁体（香港とマカオも）・韓国語。字の言語（`xml:lang`・`lang`）が
+    /// 当たる 1 本を、`font-family` の並びのあと、`fallback` より先に探す（字の種類は問わない）。空なら、言語の指定がない字と同じに
+    /// `fallback` へ進む
+    pub fallback_ja: &'a [&'a str],
+    pub fallback_zh_hans: &'a [&'a str],
+    pub fallback_zh_hant: &'a [&'a str],
+    pub fallback_ko: &'a [&'a str],
     /// `@media (prefers-color-scheme)` で照らす明暗（ADR-66 (2)）
     pub color_scheme: ColorScheme,
 }
@@ -66,6 +73,10 @@ impl StyleDefaults<'static> {
         languages: &["en"],
         generic: GenericFamilies::USVG,
         fallback: &[],
+        fallback_ja: &[],
+        fallback_zh_hans: &[],
+        fallback_zh_hant: &[],
+        fallback_ko: &[],
         color_scheme: ColorScheme::Light,
     };
 }

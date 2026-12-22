@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// 代わりの書体の並びの既定は、いつもの並びも言語ごとの 4 本も空（渡さなければ、言語で絵が変わらない）。
+#[test]
+fn default_fallbacks_are_empty() {
+    let s = StyleDefaults::USVG;
+    let all = [s.fallback, s.fallback_ja, s.fallback_zh_hans, s.fallback_zh_hant, s.fallback_ko];
+    assert!(all.iter().all(|f| f.is_empty()));
+}
+
 /// 総称の書体の既定（版に入る定数。determinism.md §8.1）：usvg の既定と同じ名前 1 つずつで、`system-ui` は空。
 #[test]
 fn default_generic_families() {
