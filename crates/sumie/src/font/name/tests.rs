@@ -78,6 +78,8 @@ fn main_family_prefers_english() {
     assert_eq!(main(&[ja.clone(), english(1, "Mincho"), english(1, "Second")]).unwrap(), "mincho");
     assert_eq!(main(&[ja.clone(), (1, 0, 0, 1, b"Mac".to_vec())]).unwrap(), "mac");
     assert_eq!(main(&[ja.clone(), (1, 0, 11, 1, b"Mac".to_vec())]).unwrap(), "明朝");
+    // 同じ名前が、前に別の言語でも書いてあるとき
+    assert_eq!(main(&[ja.clone(), (3, 1, 0x411, 1, utf16("Mincho")), english(1, "MINCHO")]).unwrap(), "mincho");
     // ID 16 があるときの ID 1 は、まとめる名前にならない
     assert_eq!(main(&[english(1, "Mincho W3"), (3, 1, 0x411, 16, utf16("明朝"))]).unwrap(), "明朝");
     assert_eq!(main(&[english(6, "Only-PS")]), None);
@@ -166,6 +168,16 @@ fn one_string_named_many_times() {
         d.0
     };
     assert_eq!(read(&table(2)).unwrap().0.len(), 1);
+    // 256 個の違う名前のあとに、最後の名前を何万回も指す：比べる数も歩に数えるので、頭打ちで止まる
+    let mut d = Be::new().u16(0).u16(u16::MAX).u16(0);
+    for k in 0..u16::MAX {
+        d = d.u16(1).u16(0).u16(0).u16(1).u16(2).u16(6 + k.min(255) * 12 + 4);
+    }
+    // 名前の文字は、記録の中の言語の欄（0 と、記録ごとの番号）を借りる
+    for k in 0..256usize {
+        d.put_u16(6 + k * 12 + 4, u16::try_from(k).unwrap());
+    }
+    assert_eq!(read(&d.0), Err(Stop::TooComplex));
     let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
     let (mut quota, mut text, mut entries) = (Quota::new(&b), MVec::new(&b), MVec::new(&b));
     let got = read_names(&table(1000), 0, &mut quota, &mut text, &mut entries);
