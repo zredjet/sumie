@@ -159,25 +159,30 @@ pub(crate) fn frames(
     Ok(())
 }
 
-/// 縮めた feImage の写し方を読み手で決める：2 つの入りを使う合成と、sRGB の照明・核 1 つの feConvolveMatrix だけが読む画像は、段
-/// （mipmap）を使わない双線形で写す（[`SAMPLE_PLAIN`]。Chrome 159 の絵から決めた：これらの段は、縮めた画像でも縮小の平均を通さず、元の
-/// 画像を画素の中心で引く。ADR-215 (3)）。間には整数のずらし・入り 1 つの feMerge を、合成の前なら色の段も挟んでよい。ほか（素の
-/// 出力・feMerge・feTile・linearRGB の照明など）も読む画像は、区画が 1 つなので段を使うまま（既知の差。ADR-215 (8)）。
+/// 縮めた feImage の写し方を読み手で決める：照明に届く画像（照明が直に読むか、ほかの段を通して読む）のうち、2 つの入りを使う合成と、
+/// sRGB の照明・核 1 つの feConvolveMatrix だけが読むものは、段（mipmap）を使わない双線形で写す（[`SAMPLE_PLAIN`]。Chrome 159 の絵
+/// から決めた：これらの段は、縮めた画像でも縮小の平均を通さず、元の画像を画素の中心で引く。ADR-215 (3)）。間には整数のずらし・入り
+/// 1 つの feMerge を、合成の前なら色の段も挟んでよい。ほか（素の出力・feMerge・feTile・linearRGB の照明など）も読む画像は、区画が
+/// 1 つなので段を使うまま（既知の差。ADR-215 (8)）。
 ///
-/// 照明のない filter でも Chrome は同じだが、まだ合わせていない（共有の側へ申し送り）。
+/// 照明に届かない画像（照明の結果に重ねるだけの画像）と照明のない filter の画像は、Chrome では同じ写し方でも合わせない（一般の形の
+/// 既知の差。照明の有無で写し方を分けない）。照明に届くものだけは、高さの差が明るさの大きな差に広がるので合わせる。
 ///
-/// [`PlanPrim::flat`]（[`super::zones`] がこのあと決める）を読み手の印に借りる（強い方が勝つ）。
+/// [`PlanPrim::flat`]（[`super::zones`] がこのあと決める）を読み手の印に借りる（強い方が勝ち、照明に届く印は足し合わせる）。
 fn plain_images(prims: &mut [PlanPrim], inputs: &[u32], budget: &Budget<'_>) -> Result<(), Error> {
     // 読み手の印：読まれない（0）・2 つの入りの合成だけ・直に読む段も・段を使って読むものも
     const MIX: u8 = 1;
     const DIRECT: u8 = 2;
     const SMOOTH: u8 = 3;
+    // 照明に届く
+    const LIT: u8 = 4;
     let n = prims.len();
     for i in (0..n).rev() {
         let Some(p) = prims.get(i).copied() else { continue };
         let ins = inputs_of(&p, inputs);
         budget.spend(cost::FILTER_ZONE.saturating_mul((ins.len() as u64).saturating_add(1)))?;
-        let own = if i.saturating_add(1) == n { SMOOTH } else { p.flat };
+        let own = if i.saturating_add(1) == n { SMOOTH } else { p.flat & 3 };
+        let lit = if p.kind == K_LIGHT { LIT } else { p.flat & LIT };
         let via = match p.kind {
             K_LIGHT if p.linear == 0 => DIRECT,
             K_CONV if p.linear == 0 && p.d == [1, 1] => DIRECT,
@@ -190,12 +195,13 @@ fn plain_images(prims: &mut [PlanPrim], inputs: &[u32], budget: &Budget<'_>) -> 
         };
         for &j in ins {
             if let Some(q) = prims.get_mut(j as usize).filter(|_| (j as usize) < i) {
-                q.flat = q.flat.max(via);
+                let strong = if q.flat & 3 < via { via } else { q.flat & 3 };
+                q.flat = strong | (q.flat & LIT) | lit;
             }
         }
         if let Some(q) = prims.get_mut(i) {
             q.flat = 0;
-            if q.kind == K_RASTER && matches!(own, MIX | DIRECT) && q.sample == SAMPLE_LINEAR {
+            if q.kind == K_RASTER && matches!(own, MIX | DIRECT) && lit != 0 && q.sample == SAMPLE_LINEAR {
                 q.sample = SAMPLE_PLAIN;
             }
         }

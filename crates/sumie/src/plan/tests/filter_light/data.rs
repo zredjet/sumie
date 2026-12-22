@@ -2644,6 +2644,20 @@ pub(super) const IMAGE: &[(&str, &str, &str, &str, u8)] = &[
         2,
     ),
     (
+        "down-pre",
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-60\" y=\"-60\" width=\"240\" height=\"200\" color-interpolation-filters=\"sRGB\"><feImage href=\"{n}\" x=\"6\" y=\"4\" width=\"14\" height=\"16\" preserveAspectRatio=\"none\" result=\"t\"/><feFlood flood-opacity=\".3\" result=\"k\"/><feComposite in=\"t\" in2=\"k\" operator=\"over\" /><feDiffuseLighting surfaceScale=\"4\" ><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting></filter><g filter=\"url(#f)\" ><rect width=\"9\" height=\"9\"/></g>",
+        "",
+        "5*a4a4a4ff bababaff d4d4d4ff 4a4a4aff 727272ff 7b7b7bff dededeff c1c1c1ff 898989ff c8c8c8ff 6f6f6fff 5a5a5aff 9d9d9dff d4d4d4ff c4c4c4ff 2*000000ff 48*a4a4a4ff adadadff 858585ff 181818ff 555555ff f4f4f4ff fdfdfdff d2d2d2ff 979797ff ebebebff b0b0b0ff 7f7f7fff 808080ff 7a7a7aff 6d6d6dff 3c3c3cff 4c4c4cff 48*a4a4a4ff a2a2a2ff 727272ff 000000ff 070707ff 000000ff 010101ff 0f0f0fff 474747ff fdfdfdff f9f9f9ff 848484ff 7e7e7eff 404040ff 4f4f4fff 070707ff 050505ff 48*a4a4a4ff cececeff eaeaeaff b2b2b2ff b9b9b9ff 5d5d5dff 454545ff e3e3e3ff cbcbcbff 3a3a3aff b9b9b9ff fdfdfdff fcfcfcff dfdfdfff 373737ff 2*000000ff 171*a4a4a4ff",
+        2,
+    ),
+    (
+        "down-pre-lin",
+        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-60\" y=\"-60\" width=\"240\" height=\"200\" ><feImage href=\"{n}\" x=\"6\" y=\"4\" width=\"10\" height=\"8\" preserveAspectRatio=\"none\" result=\"t\"/><feFlood flood-opacity=\".3\" result=\"k\"/><feComposite in=\"t\" in2=\"k\" operator=\"over\" /><feDiffuseLighting surfaceScale=\"4\" ><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting></filter><g filter=\"url(#f)\" ><rect width=\"9\" height=\"9\"/></g>",
+        "",
+        "5*d2d2d2ff 2*d6d6d6ff 656565ff b4b4b4ff f9f9f9ff fafafaff d8d8d8ff bcbcbcff eeeeeeff f5f5f5ff 2*000000ff 52*d2d2d2ff e2e2e2ff d8d8d8ff 969696ff c4c4c4ff e2e2e2ff fefefeff e1e1e1ff 737373ff cacacaff e2e2e2ff 2*000000ff 52*d2d2d2ff c7c7c7ff 8d8d8dff 474747ff 4*000000ff 5c5c5cff 838383ff 4d4d4dff 000000ff 2a2a2aff 239*d2d2d2ff",
+        3,
+    ),
+    (
         "down-relief",
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-60\" y=\"-60\" width=\"240\" height=\"200\" color-interpolation-filters=\"sRGB\"><feImage href=\"{n}\" x=\"6\" y=\"4\" width=\"14\" height=\"16\" preserveAspectRatio=\"none\" result=\"t\"/><feSpecularLighting in=\"t\" surfaceScale=\"4\" specularExponent=\"9\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feSpecularLighting><feComposite in=\"l\" in2=\"t\" operator=\"in\"  result=\"k\"/><feComposite in=\"t\" in2=\"k\" operator=\"arithmetic\" k2=\"1\" k3=\"1\"/></filter><g filter=\"url(#f)\" ><rect width=\"9\" height=\"9\"/></g>",
         "",

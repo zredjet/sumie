@@ -328,14 +328,16 @@ fn deciding_the_frames_restores_what_it_borrows() {
 #[test]
 fn shrunken_images_are_sampled_by_their_readers() {
     const L: &str = "<feDistantLight elevation=\"40\"/>";
+    const LIN: &str = "color-interpolation-filters=\"linearRGB\"";
     let lit =
         |i: &str, attrs: &str| format!("<feDiffuseLighting in=\"{i}\" result=\"l\" {attrs}>{L}</feDiffuseLighting>");
     let mix = |a: &str, b: &str, op: &str| format!("<feComposite in=\"{a}\" in2=\"{b}\" {op}/>");
-    let (srgb, lin) = (lit("t", ""), lit("t", "color-interpolation-filters=\"linearRGB\""));
+    let (srgb, lin) = (lit("t", ""), lit("t", LIN));
     let own = lit("SourceAlpha", "");
-    let conv = |n: u32, k: &str, a: &str| {
-        format!("<feConvolveMatrix in=\"t\" order=\"{n}\" kernelMatrix=\"{k}\" {a} result=\"c\"/>")
-    };
+    // 前の段の結果を照らす
+    let after = |pre: String| format!("{pre}<feDiffuseLighting result=\"l\">{L}</feDiffuseLighting>");
+    let conv =
+        |n: u32, k: &str, a: &str| format!("<feConvolveMatrix in=\"t\" order=\"{n}\" kernelMatrix=\"{k}\" {a}/>");
     let nine = "0 1 0 1 1 1 0 1 0";
     let cases: Vec<(String, u8)> = vec![
         (srgb.clone(), 3),
@@ -345,23 +347,37 @@ fn shrunken_images_are_sampled_by_their_readers() {
         (format!("<feMerge><feMergeNode in=\"t\"/></feMerge>{}", lit("", "")), 3),
         (format!("<feMerge><feMergeNode in=\"t\"/><feMergeNode/></feMerge>{}", lit("", "")), 0),
         (format!("<feColorMatrix in=\"t\" type=\"saturate\" values=\".5\" result=\"o\"/>{}", lit("o", "")), 0),
-        // 合成
+        // 合成：照明も直に読む画像は合わせ、照明に届かない画像は変えない
         (format!("{srgb}{}", mix("l", "t", "operator=\"in\"")), 3),
-        (format!("{own}{}", mix("l", "t", "operator=\"in\"")), 3),
+        (format!("{own}{}", mix("l", "t", "operator=\"in\"")), 0),
         (format!("{lin}{}", mix("l", "t", "operator=\"in\"")), 0),
-        (format!("{own}<feBlend in=\"t\" in2=\"l\" mode=\"multiply\"/>"), 3),
+        (format!("{own}<feBlend in=\"t\" in2=\"l\" mode=\"multiply\"/>"), 0),
+        // 合成を通して照明に届く
+        (after(mix("t", "SourceAlpha", "operator=\"in\"")), 3),
+        (after(mix("SourceAlpha", "t", "operator=\"out\"")), 3),
+        (after("<feBlend in=\"t\" in2=\"SourceAlpha\" mode=\"multiply\"/>".into()), 3),
+        (format!("{}{}", mix("t", "SourceAlpha", "operator=\"in\" result=\"m\""), lit("m", LIN)), 3),
+        (after(format!("{}<feGaussianBlur stdDeviation=\"1\"/>", mix("t", "SourceAlpha", "operator=\"in\""))), 3),
+        (format!("{}{own}{}", mix("t", "SourceAlpha", "result=\"m\""), mix("l", "m", "operator=\"in\"")), 0),
         (
-            format!("{own}<feColorMatrix in=\"t\" type=\"saturate\" values=\".5\" result=\"o\"/>{}", mix("l", "o", "")),
+            after(format!(
+                "<feColorMatrix in=\"t\" type=\"saturate\" values=\".5\" result=\"o\"/>{}",
+                mix("SourceAlpha", "o", "")
+            )),
             3,
         ),
+        // 照明に届く枝と届かない枝：段を使わずに読むものだけなら合わせる
+        (format!("{}{}", after(mix("t", "SourceAlpha", "operator=\"in\"")), mix("l", "t", "operator=\"in\"")), 3),
+        (format!("{}<feTile in=\"t\"/>", after(mix("t", "SourceAlpha", "operator=\"in\""))), 0),
         // 片方の入りをそのまま出す arithmetic は、読み手の読み手で決まる
-        (format!("{own}{}", mix("t", "l", "operator=\"arithmetic\" k2=\"1\"")), 0),
-        (format!("{own}{}", mix("l", "t", "operator=\"arithmetic\" k3=\"1\"")), 0),
-        (format!("{own}{}", mix("t", "l", "operator=\"arithmetic\" k2=\"1\" k3=\"1\"")), 3),
+        (after(mix("t", "SourceAlpha", "operator=\"arithmetic\" k2=\"1\"")), 3),
+        (after(format!("{}<feTile/>", mix("t", "SourceAlpha", "operator=\"arithmetic\" k2=\"1\""))), 0),
+        (after(format!("{}<feTile/>", mix("SourceAlpha", "t", "operator=\"arithmetic\" k3=\"1\""))), 0),
+        (after(format!("{}<feTile/>", mix("t", "SourceAlpha", "operator=\"arithmetic\" k2=\"1\" k3=\"1\""))), 3),
         // 核の大きさと色の空間
-        (format!("{own}{}{}", conv(1, "1", ""), mix("l", "c", "")), 3),
-        (format!("{own}{}{}", conv(3, nine, ""), mix("l", "c", "")), 0),
-        (format!("{own}{}{}", conv(1, "1", "color-interpolation-filters=\"linearRGB\""), mix("l", "c", "")), 0),
+        (after(conv(1, "1", "")), 3),
+        (after(conv(3, nine, "")), 0),
+        (after(conv(1, "1", LIN)), 0),
         // 段を使って読むものも読む・画像が出力
         (format!("{srgb}<feMerge><feMergeNode in=\"t\"/><feMergeNode in=\"l\"/></feMerge>"), 0),
         (format!("{srgb}<feTile in=\"t\"/>"), 0),
