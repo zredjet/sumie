@@ -582,8 +582,8 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 - 手間はセルの数と行の幅で決まり、辺どうしの交わりの数に依らない（Kura が見た「長い辺が多く交わる形で見積もりの 5 倍」が
   起きない）
 - `shape-rendering: crispEdges` は画素の中心で内外を決める（反エイリアスなし。中心が上の端・左の辺にちょうど乗れば外、下の端・
-  右の辺なら内：Skia と同じ。ADR-157 (4)）。`optimizeSpeed` と文字の `text-rendering`
-  は resvg と同じ扱いにする（M2・M5 で照らす）
+  右の辺なら内：Skia と同じ。ADR-157 (4)）。`shape-rendering: optimizeSpeed`
+  は resvg と同じ扱いにする（M2 で照らした）。文字の `text-rendering` では塗り方を変えない（ADR-227 (5)）
 
 ### 6.3 塗りと合成
 
@@ -1101,7 +1101,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を足した。「（M5 から）」などの印のものはまだない。描いた画素を PNG にする口と
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`gen-unicode`・`dom`・`shape-diff` を足した。「（M5 から）」
+などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
 
@@ -1124,7 +1125,12 @@ regenerate_renders`）が受け持つ。
 | `gen-heavy` | 重い入力の生成（下の表）。種と引数を固定し、作った入力のダイジェストを記録する |
 | `gen-fonts` | （M5 から）試験用の AAT のフォントの生成（写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。作り方と出どころを `tests/fonts/` の一覧に書く） |
 | `bench` | resvg 単体と同じ入力で時間・確保のピークを比べる（1 件ずつ子のプロセス `bench-one`）。タイルで描いたときの合計の時間も測る（M2 から） |
-| `gen-unicode` | （M5 から）Unicode の表の生成（§7.2） |
+| `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で） |
+| `gen-unicode` | Unicode の表の生成（§7.2） |
+| `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
+| `shape-diff` | 組版の照らし：harfrust と、ほかの組版（今は `hb-shape`。O・K・H のあとは sumie の `shape_run`）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
+| `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
+| `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 
 **Chrome の描き方**（M0 で決めた。ADR-52・ADR-57 (2)・ADR-60）：SVG を HTML の `<img>`（CSS の画素で resvg の小数のままの大きさ、切り出しは resvg の整数の大きさ W・H）で
 左上に置き、`--headless --disable-gpu --hide-scrollbars --default-background-color=00000000 --force-device-scale-factor=1
