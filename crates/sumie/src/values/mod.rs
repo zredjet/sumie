@@ -232,11 +232,13 @@ pub(crate) struct Values<'s, 'b> {
     lex: Lexer<'s, 'b>,
     peeked: Option<Token>,
     budget: &'b Budget<'b>,
+    /// 最後に読んだ色が、昔の書き方（`,` で区切る）の rgb()・rgba() か（[`Values::color`]）
+    pub(crate) comma_rgb: bool,
 }
 
 impl<'s, 'b> Values<'s, 'b> {
     pub(crate) fn new(s: &'s [u8], range: Span, budget: &'b Budget<'b>) -> Values<'s, 'b> {
-        Values { s, lex: Lexer::over(s, range, budget), peeked: None, budget }
+        Values { s, lex: Lexer::over(s, range, budget), peeked: None, budget, comma_rgb: false }
     }
 
     pub(crate) fn budget(&self) -> &'b Budget<'b> {
@@ -518,6 +520,7 @@ impl<'s, 'b> Values<'s, 'b> {
         if c.iter().any(|x| matches!(x, Comp::Angle(_))) {
             return Ok(None);
         }
+        self.comma_rgb = legacy;
         // 昔の書き方は、3 つとも数か 3 つとも割合（CSS Color 4 §5.1）
         let pct = c.iter().filter(|x| matches!(x, Comp::Pct(_))).count();
         if legacy && pct != 0 && pct != 3 {

@@ -372,8 +372,9 @@ pub(super) fn build(
     let Some(t) = tree.prims.as_slice().get(p.aux as usize) else { return Ok(false) };
     let s = t.nums[0] as usize;
     let nums = tree.prim_nums.as_slice().get(s..s.saturating_add(t.nums[1] as usize)).unwrap_or(&[]);
-    // 光の色の α は、8 ビットで 0 になる色が linearRGB で黒になる（Chrome と同じ）ほかは見ない
-    let clear = p.linear != 0 && super::round8(t.color[3] * 255.0, 255) == 0;
+    // 光の色の α は、0 の色（8 ビットで 0 に丸まる書き方も：`FeColors::used_lighting`）が linearRGB で黒になる（Chrome と同じ）
+    // ほかは見ない
+    let clear = p.linear != 0 && t.color[3] <= 0.0;
     let color = if clear { [0.0; 3] } else { [t.color[0], t.color[1], t.color[2]] };
     let Some(v) = table(p, nums, color, cx) else { return Ok(false) };
     for x in v {

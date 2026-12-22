@@ -430,7 +430,8 @@ pub(crate) struct FeColors {
     pub(crate) lighting: Color,
     /// `flood-opacity`（0〜1。初期の値は 1）
     pub(crate) flood_opacity: f64,
-    /// currentColor の印（[`FE_FLOOD_CURRENT`]・[`FE_LIGHTING_CURRENT`]）
+    /// currentColor の印（[`FE_FLOOD_CURRENT`]・[`FE_LIGHTING_CURRENT`]）と、α が 0 に丸まる色の印（[`FE_COLOR_CLEAR`]・
+    /// [`FE_LIGHTING_CLEAR`]。M4 の単位 E2d）
     pub(crate) current: u8,
     pub(crate) pad: [u8; 7],
 }
@@ -440,6 +441,10 @@ impl Plain for FeColors {}
 /// [`FeColors::current`]：flood-color・lighting-color が currentColor。
 pub(crate) const FE_FLOOD_CURRENT: u8 = 1;
 pub(crate) const FE_LIGHTING_CURRENT: u8 = 2;
+/// [`FeColors::current`]：`color`（受け継ぐ）・lighting-color の α が、Chrome が 8 ビットに置いて持つ書き方（[`clear_alpha`]）で、
+/// 0 に丸まる。照明の色だけが見る（ADR-215 (1)）。
+const FE_COLOR_CLEAR: u8 = 4;
+const FE_LIGHTING_CLEAR: u8 = 8;
 
 impl FeColors {
     pub(crate) const INITIAL: FeColors = FeColors {
@@ -455,9 +460,14 @@ impl FeColors {
         if self.current & FE_FLOOD_CURRENT != 0 { color } else { self.flood }
     }
 
-    /// 使う lighting-color（currentColor を要素の `color` で解く）。
+    /// 使う lighting-color（currentColor を要素の `color` で解く）。α が 8 ビットで 0 に丸まる書き方なら、α は 0。
     pub(crate) fn used_lighting(&self, color: Color) -> Color {
-        if self.current & FE_LIGHTING_CURRENT != 0 { color } else { self.lighting }
+        let (c, clear) = if self.current & FE_LIGHTING_CURRENT != 0 {
+            (color, FE_COLOR_CLEAR)
+        } else {
+            (self.lighting, FE_LIGHTING_CLEAR)
+        };
+        if self.current & clear != 0 { Color { a: 0.0, ..c } } else { c }
     }
 }
 
@@ -1055,18 +1065,29 @@ pub(crate) fn compute(
     }
     let font = c.font_size;
     let line = c.line_height;
+    let mut clear = parent.fe.current & FE_COLOR_CLEAR;
     if let Some(s) = p.color.as_ref() {
         budget.spend(cost::OP_STEP)?;
         c.color = match wide(s) {
             Some(true) => parent.color,
-            Some(false) => Color::BLACK,
-            None => match Values::new(bufs.of(s.src), s.value, budget).color()? {
-                Some(ColorValue::Color(x)) => x,
-                // color の currentColor は inherit
-                _ => parent.color,
-            },
+            Some(false) => {
+                clear = 0;
+                Color::BLACK
+            }
+            None => {
+                let mut v = Values::new(bufs.of(s.src), s.value, budget);
+                match v.color()? {
+                    Some(ColorValue::Color(x)) => {
+                        clear = if clear_alpha(&x, v.comma_rgb, s, bufs, budget)? { FE_COLOR_CLEAR } else { 0 };
+                        x
+                    }
+                    // color の currentColor は inherit
+                    _ => parent.color,
+                }
+            }
         };
     }
+    c.fe.current |= clear;
     for (sp, is_fill) in [(p.fill, true), (p.stroke, false)] {
         let Some(s) = sp.as_ref() else { continue };
         budget.spend(cost::OP_STEP)?;
@@ -1862,6 +1883,48 @@ fn effects(
     Ok(())
 }
 
+/// 色 `c`（宣言 `s` の値。`comma`：昔の書き方の rgb()）の、0 でない α が、Chrome では 8 ビットの 0 になるか。Chrome 159 が α を
+/// 8 ビットに置いて持つのは、昔の書き方の rgb()・rgba() と、属性に決まった形（[`plain_color`]）で書いた色だけで、ほかは小数の
+/// まま持つ（出力から。共有のメモの m4-e2d-tools/w1.py・w3.py。M4 の単位 E2d）。
+#[inline(never)]
+fn clear_alpha(c: &Color, comma: bool, s: &Specified, bufs: &Bufs<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
+    if !(c.a > 0.0 && c.a * 255.0 < 0.5) {
+        return Ok(false);
+    }
+    if comma {
+        return Ok(true);
+    }
+    let v = s.value.of(bufs.of(s.src));
+    Ok(s.origin == ORIGIN_ATTR && plain_color(v, budget)?)
+}
+
+/// 決まった形の rgb()・hsl() か：関数の名前は小文字、`)` で終わり、数は数字と `.` と `-` だけ（指数・`+`・注釈・`none` なし）で、α は
+/// 割合でない（`%` の数は、rgb() なら 0 か 3、hsl() なら 2）。
+fn plain_color(v: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    let hsl = v.starts_with(b"hsl(") || v.starts_with(b"hsla(");
+    if !(hsl || v.starts_with(b"rgb(") || v.starts_with(b"rgba(")) || !v.ends_with(b")") {
+        return Ok(false);
+    }
+    let mut meter = crate::xml::lex::ScanMeter::new(0, v.len());
+    let (mut percents, mut before) = (0u32, 0u8);
+    for (k, &b) in v.iter().enumerate() {
+        meter.pay(budget, k)?;
+        let bad = match b {
+            b'+' | b'*' | b'\\' => true,
+            // 角の単位 turn の n だけはよい
+            b'n' | b'N' => !matches!(before, b'r' | b'R'),
+            b'e' | b'E' => before.is_ascii_digit() || before == b'.',
+            _ => false,
+        };
+        if bad {
+            return Ok(false);
+        }
+        percents = percents.saturating_add(u32::from(b == b'%'));
+        before = b;
+    }
+    Ok(if hsl { percents == 2 } else { percents == 0 || percents == 3 })
+}
+
 /// filter のプリミティブの色（flood-color・lighting-color・flood-opacity。受け継がない：`inherit` は親の計算した値、全体の言葉の
 /// ほかは初期の値。currentColor は印のまま。壊れた値はカスケードが捨てた。M4 の単位 B）。[`compute`] の積み上げの枠を
 /// 小さくするため、中に入れない。
@@ -1880,15 +1943,24 @@ fn fe_colors(
         budget.spend(cost::OP_STEP)?;
         let (color, current) = match wide(s) {
             Some(true) => {
-                let c = if bit == FE_FLOOD_CURRENT { parent.flood } else { parent.lighting };
-                (c, parent.current & bit)
+                if bit == FE_FLOOD_CURRENT {
+                    (parent.flood, parent.current & bit)
+                } else {
+                    (parent.lighting, parent.current & (bit | FE_LIGHTING_CLEAR))
+                }
             }
             Some(false) => continue,
-            None => match Values::new(bufs.of(s.src), s.value, budget).color()? {
-                Some(ColorValue::Color(x)) => (x, 0),
-                Some(ColorValue::CurrentColor) => (Color::BLACK, bit),
-                None => continue,
-            },
+            None => {
+                let mut v = Values::new(bufs.of(s.src), s.value, budget);
+                match v.color()? {
+                    Some(ColorValue::Color(x)) => {
+                        let clear = bit == FE_LIGHTING_CURRENT && clear_alpha(&x, v.comma_rgb, s, bufs, budget)?;
+                        (x, if clear { FE_LIGHTING_CLEAR } else { 0 })
+                    }
+                    Some(ColorValue::CurrentColor) => (Color::BLACK, bit),
+                    None => continue,
+                }
+            }
         };
         if bit == FE_FLOOD_CURRENT {
             fe.flood = color;
