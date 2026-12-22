@@ -121,74 +121,76 @@ pub struct HbShape;
 
 impl Engine for HbShape {
     fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String> {
-        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, p) in inputs.iter().enumerate() {
-            groups
-                .entry(format!("{}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size))
-                .or_default()
-                .push(i);
-        }
-        let mut out = vec![Vec::new(); inputs.len()];
-        for ids in groups.into_values() {
-            let p = &inputs[ids[0]];
-            let mut c = Command::new("hb-shape");
-            c.args(["--output-format=json", "--no-glyph-names", "--text-file=-"]);
-            c.arg(format!("--face-index={}", face.index));
-            if !p.lang.is_empty() {
-                c.arg(format!("--language={}", p.lang));
-            }
-            if !p.features.is_empty() {
-                let f: Vec<String> = p.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
-                c.arg(format!("--features={}", f.join(",")));
-            }
-            if !p.variations.is_empty() {
-                let v: Vec<String> = p.variations.iter().map(|(t, v)| format!("{t}={v}")).collect();
-                c.arg(format!("--variations={}", v.join(",")));
-            }
-            if let Some(s) = p.point_size {
-                c.arg(format!("--font-ptem={s}"));
-            }
-            let mut child = c
-                .arg(face.file)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("hb-shape：{e}"))?;
-            // 1 行が 1 つの入力（入力に改行はない）
-            let text: String = ids.iter().map(|i| format!("{}\n", inputs[*i].text)).collect();
-            let mut stdin = child.stdin.take().ok_or("hb-shape の入力がない")?;
-            let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, text.as_bytes()));
-            let got = child.wait_with_output().map_err(|e| format!("hb-shape：{e}"))?;
-            writer.join().map_err(|_| "hb-shape に書けない")?.map_err(|e| format!("hb-shape：{e}"))?;
-            if !got.status.success() {
-                return Err(format!("hb-shape が失敗した：{}（{}）", face.file.display(), got.status));
-            }
-            let got = String::from_utf8_lossy(&got.stdout).into_owned();
-            let lines: Vec<&str> = got.lines().collect();
-            if lines.len() != ids.len() {
-                return Err(format!("hb-shape の行の数が違う（{} と {}）", lines.len(), ids.len()));
-            }
-            for (i, l) in ids.iter().zip(lines) {
-                let n = |g: &Json, k: &str| g.get(k).and_then(Json::num).unwrap_or(0.0);
-                // 字形が 1 つも残らないと、空の行になる
-                if l.is_empty() {
-                    continue;
-                }
-                out[*i] = Json::parse(l)?
-                    .arr()
-                    .iter()
-                    .map(|g| Shaped {
-                        glyph: n(g, "g") as u32,
-                        cluster: n(g, "cl") as u32,
-                        advance: [n(g, "ax") as i32, n(g, "ay") as i32],
-                        offset: [n(g, "dx") as i32, n(g, "dy") as i32],
-                    })
-                    .collect();
-            }
-        }
-        Ok(Some(out))
+        hb_shape(face, inputs, &[]).map(Some)
     }
+}
+
+/// `hb-shape` で組む。`extra` は足す引数。
+pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec<Vec<Shaped>>, String> {
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, p) in inputs.iter().enumerate() {
+        groups.entry(format!("{}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size)).or_default().push(i);
+    }
+    let mut out = vec![Vec::new(); inputs.len()];
+    for ids in groups.into_values() {
+        let p = &inputs[ids[0]];
+        let mut c = Command::new("hb-shape");
+        c.args(["--output-format=json", "--no-glyph-names", "--text-file=-"]).args(extra);
+        c.arg(format!("--face-index={}", face.index));
+        if !p.lang.is_empty() {
+            c.arg(format!("--language={}", p.lang));
+        }
+        if !p.features.is_empty() {
+            let f: Vec<String> = p.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
+            c.arg(format!("--features={}", f.join(",")));
+        }
+        if !p.variations.is_empty() {
+            let v: Vec<String> = p.variations.iter().map(|(t, v)| format!("{t}={v}")).collect();
+            c.arg(format!("--variations={}", v.join(",")));
+        }
+        if let Some(s) = p.point_size {
+            c.arg(format!("--font-ptem={s}"));
+        }
+        let mut child = c
+            .arg(face.file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("hb-shape：{e}"))?;
+        // 1 行が 1 つの入力（入力に改行はない）
+        let text: String = ids.iter().map(|i| format!("{}\n", inputs[*i].text)).collect();
+        let mut stdin = child.stdin.take().ok_or("hb-shape の入力がない")?;
+        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, text.as_bytes()));
+        let got = child.wait_with_output().map_err(|e| format!("hb-shape：{e}"))?;
+        writer.join().map_err(|_| "hb-shape に書けない")?.map_err(|e| format!("hb-shape：{e}"))?;
+        if !got.status.success() {
+            return Err(format!("hb-shape が失敗した：{}（{}）", face.file.display(), got.status));
+        }
+        let got = String::from_utf8_lossy(&got.stdout).into_owned();
+        let lines: Vec<&str> = got.lines().collect();
+        if lines.len() != ids.len() {
+            return Err(format!("hb-shape の行の数が違う（{} と {}）", lines.len(), ids.len()));
+        }
+        for (i, l) in ids.iter().zip(lines) {
+            let n = |g: &Json, k: &str| g.get(k).and_then(Json::num).unwrap_or(0.0);
+            // 字形が 1 つも残らないと、空の行になる
+            if l.is_empty() {
+                continue;
+            }
+            out[*i] = Json::parse(l)?
+                .arr()
+                .iter()
+                .map(|g| Shaped {
+                    glyph: n(g, "g") as u32,
+                    cluster: n(g, "cl") as u32,
+                    advance: [n(g, "ax") as i32, n(g, "ay") as i32],
+                    offset: [n(g, "dx") as i32, n(g, "dy") as i32],
+                })
+                .collect();
+        }
+    }
+    Ok(out)
 }
 
 /// sumie の組版（`fuzzing::shape_run`）。方式を選べる。登録で飛ばす書体は扱わない。
