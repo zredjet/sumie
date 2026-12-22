@@ -2139,7 +2139,7 @@ fn run_font_sfnt<'b>(
     out: &mut FontOutcome,
 ) -> Result<Check, Error> {
     use crate::font::set::{FaceId, FontSet};
-    use crate::font::sfnt::{MAX_COLLECTION_FACES, MAX_TABLES, Table};
+    use crate::font::sfnt::{MAX_COLLECTION_FACES, Table};
     use crate::font::varstore::VarStore;
     use crate::font::{Coord, FaceNo, GlyphId};
 
@@ -2155,12 +2155,10 @@ fn run_font_sfnt<'b>(
     if set.faces() != other.faces() || !set.report().skipped().eq(other.report().skipped()) || again.work() != work {
         return Ok(Check::Violation("同じフォントで、集まりが違う"));
     }
-    // 手間の上限：書体ごとに、頭の決まった分と、表の一覧と、並びに足す分（伸ばす写しを含む）
+    // 手間の上限：書体ごとに、頭の決まった分と、表の一覧と、並びに足す分（伸ばす写しを含む）。索引を作る分はファイルごと（F）
     let tried = (out.faces as u64).saturating_add(out.skipped as u64);
-    let per_face =
-        cost::FONT_FACE.saturating_add(u64::from(MAX_TABLES).saturating_mul(cost::OP_STEP)).saturating_add(512);
     if tried > u64::from(MAX_COLLECTION_FACES).saturating_add(1)
-        || work > tried.saturating_mul(per_face).saturating_add(512)
+        || work > font_faces_work(tried).saturating_add(FONT_FILE_WORK)
     {
         return Ok(Check::Violation("集まりを作る手間が、書体の数の式を超えた"));
     }
@@ -3016,6 +3014,652 @@ pub fn font_set_cost(sources: &[crate::FontSource]) -> Result<(crate::FontSet, u
     let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
     let set = crate::FontSet::register(&budget, sources, u32::MAX)?;
     Ok((set, budget.work(), budget.peak()))
+}
+
+/// [`font_set`]・[`font_cmap`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontIndexOutcome {
+    pub check: Check,
+    /// 登録した書体の数と、飛ばしたものの数
+    pub faces: usize,
+    pub skipped: usize,
+    /// 頭打ちを超えて飛ばした書体の数
+    pub complex: usize,
+    /// 照らした名前の数（[`font_set`]）と、引いて照らした字の数（[`font_cmap`]）
+    pub names: usize,
+    pub chars: usize,
+    /// 数えた確保の山・合計・回数（照らしのために作った分を含む。試験で、ヒープの実際と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    /// 払った手間（1 つ目の集まりを作った分だけ）
+    pub work: u64,
+    /// 中止で止まったか
+    pub cancelled: bool,
+}
+
+/// 1 つのファイルの書体の索引を作る手間の上限（表の一覧などの、書体ごとの分を除く）。歩数の頭打ち（`font::basic::MAX_FILE_STEPS`
+/// 歩）に、1 歩で書く分（範囲・文字）と、名前の並べ替えを足したもの。
+pub const FONT_FILE_WORK: u64 = 1 << 25;
+
+/// フォントのファイルの並びを集まりにして、名前・寸法・持つ字の範囲を、別の書き方で読み直した値と照らす（M5 の単位 F の対象
+/// `font_set`）。ほかに確かめること：どのファイルも、1 つだけ渡したときと同じ索引になる・手間が上限の内・持ち続ける量が数えた量と
+/// 同じ。
+pub fn font_set(sources: &[crate::FontSource]) -> FontIndexOutcome {
+    font_set_with(sources, &Never)
+}
+
+/// [`font_set`] を、渡した中止の印で回す。
+pub fn font_set_with(sources: &[crate::FontSource], cancel: &dyn Cancel) -> FontIndexOutcome {
+    font_index(sources, cancel, run_font_set)
+}
+
+/// フォントのファイル 1 つを集まりにして、字を引いた答えと、書体が字を持つかを、別の書き方で読み直した値と照らす（M5 の単位 F の
+/// 対象 `font_cmap`）。引く字は、持つ字の範囲と `cmap` の区切りの端のまわりと、決まった字。
+pub fn font_cmap(source: &crate::FontSource) -> FontIndexOutcome {
+    font_index(core::slice::from_ref(source), &Never, run_font_cmap)
+}
+
+type RunIndex = for<'b> fn(
+    &'b Budget<'b>,
+    &'b Budget<'b>,
+    &[crate::FontSource],
+    &crate::FontSet,
+    &mut FontIndexOutcome,
+) -> Result<Check, Error>;
+
+fn font_index(sources: &[crate::FontSource], cancel: &dyn Cancel, run: RunIndex) -> FontIndexOutcome {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, cancel);
+    let again = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let mut out = FontIndexOutcome {
+        check: Check::Ok,
+        faces: 0,
+        skipped: 0,
+        complex: 0,
+        names: 0,
+        chars: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    let built = crate::FontSet::register(&budget, sources, u32::MAX);
+    out.work = budget.work();
+    let result = built.and_then(|set| {
+        out.faces = set.faces().len();
+        out.skipped = set.report().skipped().len();
+        out.complex = set.report().skipped().filter(|s| s.reason == crate::SkipReason::TooComplex).count();
+        // 書体ごとの、頭の決まった分と、表の一覧と、並びに足す分（font_sfnt と同じ式）
+        let tried = (out.faces as u64).saturating_add(out.skipped as u64);
+        if budget.bytes() != set.held_bytes() {
+            return Ok(Check::Violation("集まりの持ち続ける量が、数えた量と違う"));
+        }
+        let files = (sources.len() as u64).saturating_mul(FONT_FILE_WORK.saturating_add(512));
+        if out.work > font_faces_work(tried).saturating_add(files) {
+            return Ok(Check::Violation("集まりを作る手間が、ファイル 1 つの上限を超えた"));
+        }
+        run(&budget, &again, sources, &set, &mut out)
+    });
+    match result {
+        Ok(c) => out.check = c,
+        Err(Error::Cancelled) => out.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => out.check = Check::Violation("上限がないのに、フォントの索引が誤りを返した"),
+    }
+    if out.check == Check::Ok {
+        if budget.over_released() || again.over_released() {
+            out.check = Check::Violation("フォントの索引で、数えた量より多く返した");
+        } else if budget.max_spend().max(again.max_spend()) >= CANCEL_INTERVAL {
+            out.check = Check::Violation("フォントの索引の 1 回の払いが中止の間隔以上");
+        }
+    }
+    let ((total, count), (total2, count2)) = (budget.charged(), again.charged());
+    FontIndexOutcome {
+        counted_peak: budget.peak().saturating_add(again.peak()),
+        charged_total: total.saturating_add(total2),
+        charges: count.saturating_add(count2),
+        ..out
+    }
+}
+
+/// 書体 `tried` 個の、頭と表の一覧を読んで並びに足す手間の上限。
+fn font_faces_work(tried: u64) -> u64 {
+    let lines = u64::from(crate::font::sfnt::MAX_TABLES).saturating_mul(cost::OP_STEP);
+    tried.saturating_mul(cost::FONT_FACE.saturating_add(lines).saturating_add(512)).saturating_add(512)
+}
+
+fn run_font_set<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    sources: &[crate::FontSource],
+    set: &crate::FontSet,
+    out: &mut FontIndexOutcome,
+) -> Result<Check, Error> {
+    use crate::font::FaceNo;
+    use crate::font::name::NameKind;
+    let number = |k: usize| FaceNo(u32::try_from(k).unwrap_or(u32::MAX));
+    // ファイル 1 つずつの集まりを並べたものと同じ
+    let (mut faces, mut skipped) = (0usize, set.report().skipped());
+    for (source, no) in sources.iter().zip(0u32..) {
+        let one = crate::FontSet::register(again, core::slice::from_ref(source), u32::MAX)?;
+        for m in 0..one.faces().len() {
+            let k = faces;
+            faces = faces.saturating_add(1);
+            let (Some(a), Some(b)) = (one.face(number(m)), set.face(number(k))) else {
+                return Ok(Check::Violation("ファイルを並べたら、書体の数が違う"));
+            };
+            let (a, b) = (a.record(), b.record());
+            if (a.tables, a.index, a.cmap, a.metrics, a.chars) != (b.tables, b.index, b.cmap, b.metrics, b.chars)
+                || one.ranges(number(m)) != set.ranges(number(k))
+                || b.source != no
+            {
+                return Ok(Check::Violation("ファイルを並べたら、書体の索引が変わった"));
+            }
+        }
+        for x in one.report().skipped() {
+            if skipped.next() != Some(x) {
+                return Ok(Check::Violation("ファイルを並べたら、飛ばした書体が変わった"));
+            }
+        }
+    }
+    if faces != set.faces().len() || skipped.next().is_some() {
+        return Ok(Check::Violation("ファイルを並べたら、書体の数が違う"));
+    }
+    for k in 0..faces {
+        let Some(face) = set.face(number(k)) else { return Ok(Check::Violation("登録した書体が読めない")) };
+        let r = face.record();
+        let file = usize::try_from(r.source).ok().and_then(|n| sources.get(n)).map_or(&[][..], |s| (*s.data).as_ref());
+        if let Some(what) = naive_metrics_differ(file, r) {
+            return Ok(Check::Violation(what));
+        }
+        // 範囲は小さい順・重ならない・隣り合わない・字だけ。和が字の種類の数
+        let mut last: Option<u32> = None;
+        let mut chars = 0u64;
+        for x in set.ranges(number(k)) {
+            let after = last.is_none_or(|l| x.first > l.saturating_add(1));
+            if !after || x.first > x.last || char::from_u32(x.first).is_none() || char::from_u32(x.last).is_none() {
+                return Ok(Check::Violation("持つ字の範囲の並びが崩れた"));
+            }
+            if x.first < 0xd800 && x.last > 0xdfff {
+                return Ok(Check::Violation("持つ字の範囲に、サロゲートが入った"));
+            }
+            chars = chars.saturating_add(u64::from(x.last.saturating_sub(x.first))).saturating_add(1);
+            last = Some(x.last);
+        }
+        if chars != u64::from(r.chars) {
+            return Ok(Check::Violation("字の種類の数が、範囲の和と違う"));
+        }
+        // 書体の名前の 1 つずつが、索引にある
+        let mut name: MVec<'_, u8> = MVec::new(again);
+        let mut has_family = false;
+        for i in 0..naive_name_count(file, r.index) {
+            has_family = has_family || naive_name(file, r.index, i, &mut name)? == Some(16);
+        }
+        for i in 0..naive_name_count(file, r.index) {
+            let kind = match naive_name(file, r.index, i, &mut name)? {
+                Some(16) => NameKind::Family,
+                Some(1) if !has_family => NameKind::Family,
+                // 家の名前と同じなら、家の名前だけに入る
+                Some(1) if set.named(budget, NameKind::Family, name.as_slice())?.contains(&number(k)) => continue,
+                Some(1) => NameKind::Legacy,
+                Some(6) => NameKind::Postscript,
+                _ => continue,
+            };
+            out.names = out.names.saturating_add(1);
+            if !set.named(budget, kind, name.as_slice())?.contains(&number(k)) {
+                return Ok(Check::Violation("書体の名前が、索引にない"));
+            }
+            if kind == NameKind::Family && !set.family(number(k)).contains(&number(k)) {
+                return Ok(Check::Violation("同じ家の書体の並びに、自分がない"));
+            }
+        }
+    }
+    naive_names_back(sources, again, set)
+}
+
+/// 索引の名前の並びの形と、名前ごとの書体が本当にその名前を持つか。
+fn naive_names_back(sources: &[crate::FontSource], again: &Budget<'_>, set: &crate::FontSet) -> Result<Check, Error> {
+    use crate::font::name::NameKind;
+    let mut before: Option<(NameKind, &[u8])> = None;
+    // 名前の数 × 記録の数が大きすぎる入力は、並びの形だけを見る
+    let mut left = 1u64 << 18;
+    let mut held: MVec<'_, u8> = MVec::new(again);
+    for (kind, name, faces) in set.names() {
+        if before.is_some_and(|b| b >= (kind, name)) || name.is_empty() || name.iter().any(u8::is_ascii_uppercase) {
+            return Ok(Check::Violation("索引の名前の並びが崩れた"));
+        }
+        if core::str::from_utf8(name).is_err() || faces.is_empty() {
+            return Ok(Check::Violation("索引の名前が UTF-8 でないか、書体がない"));
+        }
+        if !faces.iter().zip(faces.iter().skip(1)).all(|(a, b)| a < b) {
+            return Ok(Check::Violation("同じ名前の書体が、渡した順でない"));
+        }
+        before = Some((kind, name));
+        for &no in faces {
+            let Some((index, from)) = set.face(no).map(|f| (f.record().index, f.record().source)) else {
+                return Ok(Check::Violation("索引の名前の書体がない"));
+            };
+            let file = usize::try_from(from).ok().and_then(|n| sources.get(n)).map_or(&[][..], |s| (*s.data).as_ref());
+            let count = naive_name_count(file, index);
+            left = left.saturating_sub(count.saturating_add(1));
+            if left == 0 {
+                return Ok(Check::Ok);
+            }
+            let mut found = false;
+            for i in 0..count {
+                let id = naive_name(file, index, i, &mut held)?;
+                let fits = match kind {
+                    NameKind::Family => matches!(id, Some(16 | 1)),
+                    NameKind::Legacy => id == Some(1),
+                    NameKind::Postscript => id == Some(6),
+                };
+                found = found || fits && held.as_slice() == name;
+            }
+            if !found {
+                return Ok(Check::Violation("索引の名前が、書体の表にない"));
+            }
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// `name` の記録の数。
+fn naive_name_count(file: &[u8], index: u32) -> u64 {
+    let Some((lo, hi)) = naive_table(file, index, b"name") else { return 0 };
+    let claimed = naive_num(file, hi, lo.saturating_add(2), 2).unwrap_or(0);
+    claimed.min(hi.saturating_sub(lo.saturating_add(6)) / 12)
+}
+
+/// `name` の `i` 番目の記録の文字を、小文字の UTF-8 で `out` に書く。使わない ID か読めない名前なら `None`。
+fn naive_name(file: &[u8], index: u32, i: u64, out: &mut MVec<'_, u8>) -> Result<Option<u64>, Error> {
+    out.clear();
+    let Some((lo, hi)) = naive_table(file, index, b"name") else { return Ok(None) };
+    let row = lo.saturating_add(6).saturating_add(i.saturating_mul(12));
+    let n = |k: u64| naive_num(file, hi, row.saturating_add(k.saturating_mul(2)), 2).unwrap_or(u64::MAX);
+    let (platform, id, len) = (n(0), n(3), n(4));
+    if !matches!(id, 1 | 2 | 6 | 16 | 17) || !(matches!(platform, 0 | 3) || (platform, n(1)) == (1, 0)) {
+        return Ok(None);
+    }
+    let Some(store) = naive_num(file, hi, lo.saturating_add(4), 2) else { return Ok(None) };
+    let at = lo.saturating_add(store).saturating_add(n(5));
+    if len == 0 || at.saturating_add(len) > hi {
+        return Ok(None);
+    }
+    let byte = |k: u64| naive_num(file, hi, at.saturating_add(k), 1).unwrap_or(0) as u32;
+    let mut put = |c: char| -> Result<(), Error> {
+        let c = if c.is_ascii_uppercase() { char::from_u32(u32::from(c).saturating_add(32)).unwrap_or(c) } else { c };
+        let (bytes, len) = crate::css::select::utf8_pub(c.into());
+        out.append_slice(bytes.get(..len).unwrap_or(&[]))
+    };
+    if platform == 1 {
+        for k in 0..len {
+            put(char::from_u32(crate::font::cmap::mac_char(byte(k) as u8)).unwrap_or('?'))?;
+        }
+        return Ok(Some(id));
+    }
+    let units = (0..len / 2).map(|k| {
+        byte(k.saturating_mul(2)).saturating_mul(256).saturating_add(byte(k.saturating_mul(2).saturating_add(1))) as u16
+    });
+    for c in char::decode_utf16(units) {
+        let Ok(c) = c else { return Ok(None) };
+        put(c)?;
+    }
+    Ok(if len.is_multiple_of(2) { Some(id) } else { None })
+}
+
+/// 寸法を読み直した値と照らす（違うものがあれば、その説明）。
+fn naive_metrics_differ(file: &[u8], r: &crate::font::basic::FaceRecord) -> Option<&'static str> {
+    use crate::font::metrics::RegisteredAxis as A;
+    let read = |tag: &[u8; 4], at: u64, n: u64| {
+        let (lo, hi) = naive_table(file, r.index, tag)?;
+        naive_num(file, hi, lo.saturating_add(at), n)
+    };
+    let signed = |tag: &[u8; 4], at: u64, n: u64| naive_signed(read(tag, at, n).unwrap_or(0), n);
+    let m = r.metrics;
+    let hhea = (signed(b"hhea", 4, 2), signed(b"hhea", 6, 2));
+    let typo = (signed(b"OS/2", 68, 2), signed(b"OS/2", 70, 2));
+    let win = (read(b"OS/2", 74, 2).unwrap_or(0).cast_signed(), read(b"OS/2", 76, 2).unwrap_or(0).cast_signed());
+    let (up, down) = match (hhea.0 > 0, typo.0 > 0, win.0 > 0) {
+        (true, _, _) => hhea,
+        (_, true, _) => typo,
+        (_, _, true) => win,
+        _ => (0, 0),
+    };
+    if (i64::from(m.ascent), i64::from(m.descent)) != (up, down.saturating_abs()) {
+        return Some("上と下の高さが、読み直したものと違う");
+    }
+    let small = |at| if read(b"OS/2", 0, 2).unwrap_or(0) >= 2 { signed(b"OS/2", at, 2).max(0) } else { 0 };
+    if (i64::from(m.x_height), i64::from(m.cap_height)) != (small(86), small(88)) {
+        return Some("x の高さか大文字の高さが、読み直したものと違う");
+    }
+    let class = read(b"OS/2", 6, 2).unwrap_or(5);
+    let wide = [1000, 500, 625, 750, 875, 1000, 1125, 1250, 1500, 2000];
+    if usize::try_from(class).ok().and_then(|c| wide.get(c)).unwrap_or(&1000) != &m.stretch {
+        return Some("幅が、読み直したものと違う");
+    }
+    // 太さと傾きは、表に書いてある分だけ（様式の名前から決まる分は、名前の試験が照らす）
+    let weight = read(b"OS/2", 4, 2).unwrap_or(0);
+    let flags = (read(b"head", 44, 2).unwrap_or(0), read(b"OS/2", 62, 2).unwrap_or(0));
+    let held = u64::from(m.weight);
+    let fine = if (10..=1000).contains(&weight) && weight != 400 {
+        held == weight
+    } else if flags.0 & 1 != 0 || flags.1 & 32 != 0 {
+        held == 700
+    } else {
+        matches!(held, 400 | 600 | 700)
+    };
+    if !fine {
+        return Some("太さが、読み直したものと違う");
+    }
+    if (flags.0 & 2 != 0 || flags.1 & 0x201 != 0) && !m.sloped {
+        return Some("傾きの旗があるのに、傾いた書体でない");
+    }
+    if i64::from(m.angle) != signed(b"post", 4, 4) {
+        return Some("傾きの角度が、読み直したものと違う");
+    }
+    // 可変の軸
+    let (start, count, size) = (read(b"fvar", 4, 2), read(b"fvar", 8, 2), read(b"fvar", 10, 2));
+    let (start, count, size) = (start.unwrap_or(0), count.unwrap_or(0), size.unwrap_or(0));
+    let end = start.saturating_add(count.saturating_mul(size));
+    let there = naive_table(file, r.index, b"fvar").is_some_and(|(lo, hi)| lo.saturating_add(end) <= hi);
+    let variable = there
+        && read(b"fvar", 0, 2) == Some(1)
+        && (1..=64).contains(&count)
+        && size >= 20
+        && read(b"fvar", 14, 2).is_some();
+    if u64::from(m.axis_count) != if variable { count } else { 0 } {
+        return Some("可変の軸の数が、読み直したものと違う");
+    }
+    for (a, tag) in [(A::Weight, b"wght"), (A::Width, b"wdth"), (A::Slant, b"slnt"), (A::Italic, b"ital")] {
+        let found = (0..u64::from(m.axis_count))
+            .map(|k| start.saturating_add(k.saturating_mul(size)))
+            .find(|&at| read(b"fvar", at, 4) == Some(u32::from_be_bytes(*tag).into()))
+            .map(|at| [4, 8, 12].map(|k| signed(b"fvar", at.saturating_add(k), 4)));
+        let want = found.map(
+            |[min, default, max]| {
+                if min > default || default > max { [default; 3] } else { [min, default, max] }
+            },
+        );
+        if m.axis(a).map(|x| [x.min, x.default, x.max].map(i64::from)) != want {
+            return Some("登録済みの軸の範囲が、読み直したものと違う");
+        }
+    }
+    None
+}
+
+/// 読み直しで使う `cmap` の副表：ファイルの中の始まり・`cmap` の終わり・形。
+type NaiveSub = (u64, u64, u64);
+
+/// `cmap` の副表を、組と形で探す（同じ組なら前のもの）。
+fn naive_sub(file: &[u8], index: u32, want: (u64, u64), forms: &[u64]) -> Option<NaiveSub> {
+    let (lo, hi) = naive_table(file, index, b"cmap")?;
+    for k in 0..naive_num(file, hi, lo.saturating_add(2), 2)? {
+        let row = lo.saturating_add(4).saturating_add(k.saturating_mul(8));
+        let at = naive_num(file, hi, row.saturating_add(4), 4)?;
+        let pair = (naive_num(file, hi, row, 2)?, naive_num(file, hi, row.saturating_add(2), 2)?);
+        if pair != want || at == 0 {
+            continue;
+        }
+        let at = lo.saturating_add(at);
+        if let Some(form) = naive_num(file, hi, at, 2).filter(|f| forms.contains(f)) {
+            return Some((at, hi, form));
+        }
+    }
+    None
+}
+
+/// 副表の `k` 番目の区切りの（始め, 終わり, 残りの数 2 つ）。手元に全部がなければ `None`。
+fn naive_segment(file: &[u8], (at, hi, form): NaiveSub, k: u64) -> Option<(u64, u64, u64, u64)> {
+    let n = |k: u64, size: u64| naive_num(file, hi, at.saturating_add(k), size);
+    match form {
+        0 if k == 0 => Some((0, 255, 0, 0)),
+        6 if k == 0 => {
+            let (first, count) = (n(6, 2)?, n(8, 2)?);
+            if count == 0 {
+                None
+            } else {
+                Some((first, first.saturating_add(count).saturating_sub(1).min(0xffff), 0, 0))
+            }
+        }
+        4 => {
+            let all = n(6, 2)? / 2;
+            if k >= all {
+                return None;
+            }
+            let column = |c: u64, extra: u64| {
+                n(
+                    14u64
+                        .saturating_add(extra)
+                        .saturating_add(c.saturating_mul(all))
+                        .saturating_add(k.saturating_mul(2)),
+                    2,
+                )
+            };
+            Some((column(2, 2)?, column(0, 0)?, column(4, 2)?, column(6, 2)?))
+        }
+        12 | 13 => {
+            let row = 16u64.saturating_add(k.saturating_mul(12));
+            if k >= n(12, 4)? {
+                return None;
+            }
+            Some((n(row, 4)?, n(row.saturating_add(4), 4)?, n(row.saturating_add(8), 4)?, 0))
+        }
+        _ => None,
+    }
+}
+
+/// 副表の字 `c` の字形（頭から順に、終わりが `c` 以上の最初の区切り。終わりの字が減ったら、そこから後ろは読まない）。
+fn naive_pick(file: &[u8], sub: NaiveSub, c: u64) -> u64 {
+    let (at, hi, form) = sub;
+    let n = |k: u64, size: u64| naive_num(file, hi, at.saturating_add(k), size).unwrap_or(0);
+    let (mut k, mut before) = (0u64, 0u64);
+    while let Some((first, last, a, b)) = naive_segment(file, sub, k) {
+        if last < before {
+            return 0;
+        }
+        before = last;
+        if c > last {
+            k = k.saturating_add(1);
+            continue;
+        }
+        let Some(i) = c.checked_sub(first) else { return 0 };
+        return match form {
+            0 => n(i.saturating_add(6), 1),
+            6 => n(i.saturating_mul(2).saturating_add(10), 2),
+            4 if b == 0 => c.saturating_add(a) % 0x1_0000,
+            4 => {
+                let place = 16u64.saturating_add((n(6, 2) / 2).saturating_mul(6)).saturating_add(k.saturating_mul(2));
+                match n(place.saturating_add(b).saturating_add(i.saturating_mul(2)), 2) {
+                    0 => 0,
+                    g => g.saturating_add(a) % 0x1_0000,
+                }
+            }
+            12 => a.saturating_add(i),
+            _ => a,
+        };
+    }
+    0
+}
+
+/// 書体の `cmap` の使う副表（主な副表・Mac Roman か・形 13 か・記号用の副表）。
+fn naive_cmap(file: &[u8], index: u32) -> Option<(NaiveSub, bool, bool, Option<NaiveSub>)> {
+    const ORDER: [(u64, u64); 10] = [(3, 10), (0, 6), (0, 4), (3, 1), (0, 3), (0, 2), (0, 1), (0, 0), (3, 0), (1, 0)];
+    let symbol = naive_sub(file, index, (3, 0), &[0, 4, 6, 12]);
+    for (forms, last) in [(&[0u64, 4, 6, 12][..], false), (&[13][..], true)] {
+        for pair in ORDER {
+            if let Some(sub) = naive_sub(file, index, pair, forms) {
+                return Some((sub, pair == (1, 0), last, symbol));
+            }
+        }
+    }
+    None
+}
+
+/// 字形に絵（`sbix`）があるか。
+fn naive_picture(file: &[u8], index: u32, g: u64) -> bool {
+    let Some((lo, hi)) = naive_table(file, index, b"sbix") else { return false };
+    let n = |at: u64| naive_num(file, hi, at, 4);
+    for k in 0..n(lo.saturating_add(4)).unwrap_or(0) {
+        let Some(o) = n(lo.saturating_add(8).saturating_add(k.saturating_mul(4))) else { return false };
+        let at = lo.saturating_add(o).saturating_add(4).saturating_add(g.saturating_mul(4));
+        if let (Some(a), Some(b)) = (n(at), n(at.saturating_add(4)))
+            && a < b
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 照らす書体の数と、書体ごとに読み直しで見る区切りの数（字の数 × 区切りの数）の上限。
+const CMAP_FACES: usize = 4;
+const CMAP_PROBES: u64 = 1 << 19;
+
+fn run_font_cmap<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    sources: &[crate::FontSource],
+    set: &crate::FontSet,
+    out: &mut FontIndexOutcome,
+) -> Result<Check, Error> {
+    use crate::font::FaceNo;
+    let file = sources.first().map_or(&[][..], |s| (*s.data).as_ref());
+    for no in (0u32..).map(FaceNo).take(set.faces().len().min(CMAP_FACES)) {
+        let Some(face) = set.face(no) else { return Ok(Check::Violation("登録した書体が読めない")) };
+        let r = face.record();
+        let naive = naive_cmap(file, r.index);
+        if r.cmap.last_resort != naive.is_some_and(|n| n.2) {
+            return Ok(Check::Violation("形 13 だけの書体かどうかが、読み直したものと違う"));
+        }
+        let outlines = [b"glyf", b"loca"].iter().all(|t| naive_table(file, r.index, t).is_some())
+            || naive_table(file, r.index, b"CFF ").is_some();
+        // 引く字：決まった字と、持つ字の範囲の端と、区切りの端のまわり
+        let mut probe: MVec<'_, u32> = MVec::new(again);
+        probe
+            .append_slice(&[0, 0x20, 0x41, 0x7f, 0xa0, 0xff, 0x100, 0x2022, 0x20ac, 0xd7ff, 0xe000, 0xf020, 0xf041])?;
+        probe.append_slice(&[0xf0ff, 0xfffe, 0xffff, 0x1_0000, 0x1_f600, 0x10_ffff])?;
+        let mut segments = 0u64;
+        let around = |x: u32| [x.saturating_sub(1), x, x.saturating_add(1)];
+        let ranges = set.ranges(no);
+        for x in ranges.iter().take(24).chain(ranges.iter().rev().take(8)) {
+            probe.append_slice(&around(x.first))?;
+            probe.append_slice(&around(x.last))?;
+        }
+        for (sub, symbol) in naive.iter().flat_map(|n| [(Some(n.0), false), (n.3, true)]) {
+            let Some(sub) = sub else { continue };
+            let mut k = 0u64;
+            while let Some((first, last, ..)) = naive_segment(file, sub, k).filter(|_| segments < 1 << 17) {
+                if k < 24 {
+                    for x in [first, last].map(|x| u32::try_from(x).unwrap_or(u32::MAX)) {
+                        probe.append_slice(&around(if symbol { x.saturating_sub(0xf000) } else { x }))?;
+                    }
+                }
+                (k, segments) = (k.saturating_add(1), segments.saturating_add(1));
+            }
+        }
+        let most = CMAP_PROBES.checked_div(segments.max(1)).unwrap_or(0).max(8);
+        for c in
+            probe.as_slice().iter().take(usize::try_from(most).unwrap_or(usize::MAX)).filter_map(|&c| char::from_u32(c))
+        {
+            let code = u64::from(u32::from(c));
+            let real = |g: u64| if g != 0 && g < u64::from(r.glyphs) { Some(g) } else { None };
+            let want = naive.and_then(|(sub, mac, _, symbol)| {
+                let main = if mac {
+                    let byte = (0..=255u8).find(|&b| u64::from(crate::font::cmap::mac_char(b)) == code);
+                    byte.map_or(0, |b| naive_pick(file, sub, b.into()))
+                } else {
+                    naive_pick(file, sub, code)
+                };
+                let low = symbol.filter(|_| code < 256);
+                real(main).or_else(|| real(naive_pick(file, low?, code.saturating_add(0xf000))))
+            });
+            out.chars = out.chars.saturating_add(1);
+            if face.glyph(budget, c)?.map(|g| u64::from(g.0)) != want {
+                return Ok(Check::Violation("字の字形が、読み直したものと違う"));
+            }
+            let held = outlines && want.is_some_and(|g| !naive_picture(file, r.index, g));
+            if set.has(budget, no, c)? != held {
+                return Ok(Check::Violation("書体が字を持つかが、読み直したものと違う"));
+            }
+        }
+        if let Some(what) = naive_variants_differ(file, budget, &face, probe.as_slice())? {
+            return Ok(Check::Violation(what));
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// 異体字の組を、頭から順に探した答えと照らす（組の並びが字の順に並んでいるものだけ。崩れていれば、引いて落ちないことだけ）。
+fn naive_variants_differ(
+    file: &[u8],
+    budget: &Budget<'_>,
+    face: &crate::font::basic::Face<'_>,
+    probe: &[u32],
+) -> Result<Option<&'static str>, Error> {
+    use crate::font::GlyphId;
+    use crate::font::cmap::Variant;
+    let r = face.record();
+    let table = naive_sub(file, r.index, (0, 5), &[14]);
+    let selectors = [0xfe00, 0xfe0f, 0xe0100, 0xe01ef].map(char::from_u32);
+    let Some((at, hi, _)) = table else {
+        for s in selectors.into_iter().flatten() {
+            if face.variant(budget, 'A', s)? != Variant::None {
+                return Ok(Some("形 14 がないのに、異体字の組がある"));
+            }
+        }
+        return Ok(None);
+    };
+    let n = |k: u64, size: u64| naive_num(file, hi, at.saturating_add(k), size);
+    // `size` バイトの記録の並びから、字 `c`（範囲なら `c` を含むもの）の記録の位置を探す。字の順でなければ `Err`
+    let find = |list: u64, first: u64, size: u64, c: u64, spread: bool| -> Result<Option<u64>, ()> {
+        let count = n(list, 4).unwrap_or(0);
+        let (mut found, mut before) = (None, None);
+        for k in 0..count {
+            let row = first.saturating_add(k.saturating_mul(size));
+            // 途中で切れた記録は読まない
+            if n(row.saturating_add(size).saturating_sub(1), 1).is_none() {
+                break;
+            }
+            let x = n(row, 3).unwrap_or(0);
+            if before.is_some_and(|b| x <= b) || k > 4096 {
+                return Err(());
+            }
+            let more = if spread { n(row.saturating_add(3), 1).unwrap_or(0) } else { 0 };
+            before = Some(x.saturating_add(more));
+            if x <= c && c <= x.saturating_add(more) {
+                found = Some(row);
+            }
+        }
+        Ok(found)
+    };
+    let first = n(10, 3).and_then(|s| char::from_u32(u32::try_from(s).ok()?));
+    for s in selectors.into_iter().chain([first]).flatten() {
+        // どちらの並びも、頭の方の字を足して引く
+        for c in
+            probe.iter().copied().take(64).chain((0..8).map(|k| 0x4e00u32.saturating_add(k))).filter_map(char::from_u32)
+        {
+            let got = face.variant(budget, c, s)?;
+            let want = (|| {
+                let Some(row) = find(6, 10, 11, u32::from(s).into(), false)? else { return Ok(Variant::None) };
+                let place = |k: u64| n(row.saturating_add(k), 4).filter(|&o| o != 0);
+                let c = u64::from(u32::from(c));
+                // どちらの並びも順になっているか（見つかったあとでも確かめる）
+                let plain = place(3).map_or(Ok(None), |o| find(o, o.saturating_add(4), 4, c, true))?;
+                let own = place(7).map_or(Ok(None), |o| find(o, o.saturating_add(4), 5, c, false))?;
+                let glyph = own.and_then(|row| n(row.saturating_add(3), 2)).and_then(|g| u16::try_from(g).ok());
+                Ok::<_, ()>(match (plain, glyph.filter(|&g| g != 0 && g < r.glyphs)) {
+                    (Some(_), _) => Variant::Default,
+                    (None, Some(g)) => Variant::Glyph(GlyphId(g)),
+                    (None, None) => Variant::None,
+                })
+            })();
+            if want.is_ok_and(|w| w != got) {
+                return Ok(Some("異体字の組が、読み直したものと違う"));
+            }
+        }
+    }
+    Ok(None)
 }
 
 // G：glyf・CFF

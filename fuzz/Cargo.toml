@@ -130,6 +130,19 @@ doc = false
 bench = false
 
 # F（cmap・name・書体の選び方）
+[[bin]]
+name = "font_set"
+path = "fuzz_targets/font_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_cmap"
+path = "fuzz_targets/font_cmap.rs"
+test = false
+doc = false
+bench = false
 
 # G（glyf・CFF）
 
