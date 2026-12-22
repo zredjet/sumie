@@ -1,7 +1,7 @@
 //! 画像のデコーダの口と、`data:` の URL の読み（層 0。ADR-16・ADR-172・FR-IMG-01・02）。
 //!
-//! - 呼び手が [`ImageDecoder`] を資源（`Resources`。`tree::resources`）で渡す。渡さなければ、描く木に入りうる `<image>` は `Unsupported`（今の Kura と
-//!   同じ。href が `#` で始まるものは壊れた画像として警告にするので除く。ADR-180）。デコーダの中の手間・確保・中止は呼び手の
+//! - 呼び手が [`ImageDecoder`] を資源（`Resources`。`tree::resources`）で渡す。渡さなければ、描く木に入りうる `<image>` は
+//!   `Unsupported`（今の Kura と同じ。href が `#` で始まるものは壊れた画像として警告にするので除く。ADR-180）。デコーダの中の手間・確保・中止は呼び手の
 //!   責め（勘定の外。FR-LIM-05）。出力の置き場はこちらで確保して数える
 //! - `data:` の URL は WHATWG の URL と Fetch の data: URL の決まりで自前で読む（[`data_url`]）。外を指す href は読まない
 

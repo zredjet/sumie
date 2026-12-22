@@ -92,8 +92,8 @@ const SLOT_EMPTY: DeclSlot = DeclSlot { a: [0, 0], b: [0, 0], done: 0, pct: 0, p
 impl<'s> Document<'s> {
     /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（ラスターの画像は
     /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は
-    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、あっても今はまだ描かない（`NotYet`））、展開の数を `Limits::instances` と比べる（超えれば
-    /// `Limit`（`Instances`））。手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、
+    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、あっても今はまだ描かない（`NotYet`））、展開の数を
+    /// `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、
     /// 宣言ごとに 1 度だけ読む分の和と、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：見積もりの段で
     /// 読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・`Memory`。段は
     /// `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じデコーダの `build`
