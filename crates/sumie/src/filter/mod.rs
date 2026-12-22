@@ -225,7 +225,8 @@ pub(crate) struct PlanPrim {
     /// 遅れた値のずらし（元からの和）
     pub(crate) vshift: [i64; 2],
     /// タイル：折り返す矩形（入力の部分領域を内へ丸めた整数の矩形。M4 の単位 E1b）。feConvolveMatrix の duplicate・wrap：
-    /// 端の矩形（自分の部分領域 ∩ filter の領域を内へ丸めた整数の矩形。M4 の単位 E2b）
+    /// 端の矩形（自分の部分領域 ∩ filter の領域を内へ丸めた整数の矩形。M4 の単位 E2b）。照明：法線の枠（[`zones`] が決める。
+    /// [`light::frame`]。M4 の単位 E2d）
     pub(crate) tile: PixelBox,
     /// feDropShadow の影：端数のずらし dx・dy（描く座標系の画素。[`SHIFT_CAP`] で切った有限の値）。feOffset も丸める前の
     /// ずらしを持つ（[`Back::Bound`]・[`Back::Paint`] の Chrome の境と、[`Back::Sub`] の整数のずらしとの和に使う）
@@ -287,15 +288,17 @@ pub(crate) struct PlanPrim {
     /// 通った（Chrome はそこで空間を往復させるので、同じ空間の読み手も空間を直す値として highp で読む。[`zones`] が決める。
     /// M4 の単位 E1b の 10 回目のレビュー。ADR-208 (1)(e)）
     pub(crate) vcross: u8,
-    /// data: の画像の feImage の写し方（[`SAMPLE_LINEAR`]・[`SAMPLE_CUBIC`]・[`SAMPLE_NEAR`]。M4 の単位 E1c。ADR-209 (3)(c)）
+    /// data: の画像の feImage の写し方（[`SAMPLE_LINEAR`]・[`SAMPLE_CUBIC`]・[`SAMPLE_NEAR`]。M4 の単位 E1c。ADR-209 (3)(c)）。
+    /// [`light::SAMPLE_PLAIN`] は、照明に届く縮めた画像を縮小の段なしの双線形で写す（M4 の単位 E2d）
     pub(crate) sample: u8,
     /// feConvolveMatrix の端のモード（[`conv::EDGE_DUPLICATE`]・[`conv::EDGE_WRAP`]・ほかは none）と preserveAlpha（1。M4 の
-    /// 単位 E2b）。feTurbulence の `keep` は fractalNoise か（1。M4 の単位 E2e）
+    /// 単位 E2b）。照明は光源の種類（[`crate::tree::filter::LIGHT_DISTANT`] など）と、鏡面（1）か拡散（0）か（M4 の単位 E2d）。
+    /// feTurbulence の `keep` は fractalNoise か（1。M4 の単位 E2e）
     pub(crate) edge: u8,
     pub(crate) keep: u8,
     /// feConvolveMatrix が入りの決まった色を 8 ビットに丸めずに読むか（[`FLAT_ALL`]・[`FLAT_EACH`]・ほかは 8 ビットに置いて
     /// 読む。[`zones`] が決める：描く範囲に依らない。[`conv_flat`]。M4 の単位 E2b）。feDisplacementMap では 2 つ目の入り（地図）、
-    /// 照明では入りのこと（[`flat_box`]）
+    /// 照明では入りのこと（[`flat_box`]）で、照明は決まった色の α を 1 つの値で読むか（[`FLAT_ALL`]。[`light::flat`]）
     pub(crate) flat: u8,
     /// 遅れた値が通った端数の feOffset の数（[`FRAC_COUNT`] の欄：0・[`FRAC_ONE`]・[`FRAC_MANY`]）と、端数でずれた箱の画素が
     /// 欠ける側（[`FRAC_X0`] など）。値を通すだけのプリミティブが受け継ぐ（[`zones`] が決める）。sumie は整数でずらすが、Chrome は

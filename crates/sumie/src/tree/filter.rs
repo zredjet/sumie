@@ -95,7 +95,7 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
 
 /// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
 /// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix、
-/// E2e：feTurbulence。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
+/// E2d：feDiffuseLighting・feSpecularLighting、E2e：feTurbulence。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
 pub(crate) fn drawn(kind: u8) -> bool {
     match kind {
         P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
@@ -460,7 +460,6 @@ pub(crate) const FUNC_LINEAR: u8 = 3;
 pub(crate) const FUNC_GAMMA: u8 = 4;
 const FUNC_TYPES: &[&[u8]] = &[b"identity", b"table", b"discrete", b"linear", b"gamma"];
 /// 光源の種類（照明の [`Prim::modes`] の 0）
-#[allow(dead_code, reason = "描く段（M4 の D2・E1・E2）が読む")]
 pub(crate) const LIGHT_NONE: u8 = 0;
 pub(crate) const LIGHT_DISTANT: u8 = 1;
 pub(crate) const LIGHT_POINT: u8 = 2;
