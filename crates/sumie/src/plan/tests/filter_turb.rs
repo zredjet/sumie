@@ -543,6 +543,24 @@ fn lattice_tables_fit_their_estimate() {
     }
 }
 
+/// 格子の表を作る手間（1 つ約 1.5 万）は、計画の見積もりに feTurbulence の数だけ入る。
+#[test]
+fn lattice_work_is_in_the_plan_estimate() {
+    let plan_work = |n: usize, oct: u32| {
+        let src = doc("", &big("f", SRGB, &tb(FR, "0.1", oct, "").repeat(n)), "filter=\"url(#f)\"");
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        t.estimate_with(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never).unwrap().2.plan_work
+    };
+    // 勾配 1,024 と並べ替えの 256 歩：オクターブ 0（表を持たない灰）との差で見る
+    let lattice = 256 * (4 * crate::cost::TURB_GRAD + crate::cost::OP_STEP);
+    for n in [1usize, 5] {
+        let more = plan_work(n, 1) - plan_work(n, 0);
+        let want = n as u64 * lattice;
+        assert!(more >= want && more <= want * 2, "{n} 個：{more} と {want}");
+    }
+}
+
 /// 描く手間はオクターブの数に比例する（10 以上は 9 と同じ）。
 #[test]
 fn turbulence_work_grows_with_the_octaves() {
