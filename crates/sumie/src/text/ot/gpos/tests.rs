@@ -1,5 +1,5 @@
 //! GPOS の型と形ごとの試験（表は手作り。答えは OpenType の「GPOS」の章から手で求めた。字形 g の送りは 500＋3g）。
-#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used)]
+#![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, Lookup, Rule, Spec, Sub, Value, lettered};
 use sumie_testkit::font_gen::{VarData, var_store};
@@ -174,6 +174,29 @@ fn variable_values() {
     assert_eq!(by(16384), "1+613 3+0@-422,580");
     // 100 − 20.5 = 79.5。250 − 79.5 = 170.5 は大きい方へ丸めて 171
     assert_eq!(by(8192), "1+563 3+0@-392,630");
+}
+
+/// 行を読まない差分の番号（何も指さない 0xFFFF・ない表・ない行）は、歩数を使わない。読む番号は、列の数だけ使う。
+#[test]
+fn deltas_that_read_nothing_are_free() {
+    let regions = vec![vec![[0, 16384, 16384]]; 5];
+    let rows = vec![vec![100; 5]; 2];
+    let store = var_store(1, &regions, &[VarData { long: false, words: 5, regions: (0..5).collect(), rows }]);
+    let by = |at| {
+        let value = Value { nums: [0, 0, 10, 0], vars: [None, None, at, None] };
+        let gdef =
+            GdefSpec { classes: Some(Classes::of(&[(3, 3)])), store: Some(store.clone()), ..GdefSpec::default() };
+        let lookup = Lookup::new(1, vec![Sub::Value(Cover::of(&[1]), 0x44, value)]);
+        let (out, seen) =
+            shape(&Spec { gdef: Some(gdef), ..gpos(&[0], vec![lookup]) }, "a", Try { coords: &[16384], ..PLAIN });
+        (out.first().map(|g| g.advance[0]), seen.steps)
+    };
+    let (plain, free) = by(None);
+    assert_eq!(plain, Some(513));
+    assert_eq!(by(Some((0, 1))), (Some(1013), free + 5));
+    for at in [(0xffff, 0xffff), (0, 0xffff), (0, 2), (1, 0)] {
+        assert_eq!(by(Some(at)), (Some(513), free), "{at:?}");
+    }
 }
 
 /// つなぎの向きが途中で変わって、結びが輪になりうる並びでも終わる。
