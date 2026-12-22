@@ -371,6 +371,36 @@ pub(crate) const fn build_paint(href: u64, escaped: bool, ids: u64) -> u64 {
 /// プロパティの表を名前で引く手間（名前を小文字にして写し、表を二分探索する。表は 100 の内なので 7 回ほど比べる）。
 pub(crate) const LOOKUP: u64 = 32;
 
+/// フォント（M5。仮。R で校正する）：書体 1 つの頭と基本の表を読む決まった手間（表の一覧の 1 行は [`OP_STEP`]）・可変の領域の軸
+/// 1 つの重み（割り算と掛け算）・差分 1 つを読んで掛けて足す・組版の 1 歩（`text::steps`）。
+pub(crate) const FONT_FACE: u64 = 64;
+pub(crate) const VAR_AXIS: u64 = 8;
+pub(crate) const VAR_DELTA: u64 = 4;
+#[allow(dead_code, reason = "text::steps（O・K）が払う")]
+pub(crate) const SHAPE_STEP: u64 = 8;
+
+// M5 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）
+
+// U：字の区切り・分解と合成
+
+// F：索引を作る・書体を選ぶ
+
+// G：輪郭を読む
+
+// O・K：組版（1 歩は上の SHAPE_STEP）
+
+// V：可変の座標・gvar
+
+// H：字の並びを作る・方式の選び
+
+// L：位置
+
+// S：文字の値と節のたどり
+
+// T：文字を木に入れる
+
+// P：字の型（平坦化）と置く手間
+
 /// 伸ばしたあとの容量（`cap` で `need` 個が入らないとき。倍々・最小 4）。入れ物と見積もりの両方がこれを使う。
 pub(crate) const fn grow_cap(cap: u64, need: u64) -> u64 {
     let doubled = cap.saturating_mul(2);

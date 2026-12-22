@@ -2067,3 +2067,225 @@ fn draw_rect<'b>(
     }
     Ok(buf)
 }
+
+/// [`font_sfnt`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontOutcome {
+    pub check: Check,
+    /// 登録した書体の数と、飛ばしたものの数
+    pub faces: usize,
+    pub skipped: usize,
+    /// 読めた可変の差分の置き場の数
+    pub stores: usize,
+    /// 数えた確保の山・合計・回数（同じ入力で作った 2 つ目の集まりの分を含む。試験で、ヒープの実際と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    /// 払った手間（1 つ目の集まりと、表の読み）
+    pub work: u64,
+    /// 中止で止まったか
+    pub cancelled: bool,
+}
+
+/// フォントのファイル 1 つを集まりにして、登録した書体の基本の表と可変の差分の置き場を読む（M5 の単位 N の対象
+/// `font_sfnt`）。確かめること：同じ入力で同じ集まり・勘定が崩れない・手間が書体の数の式の内・持ち続ける量が数えた量と
+/// 同じ・表が手元のバイト列の中・送りと差分の決まり。
+pub fn font_sfnt(source: &crate::FontSource) -> FontOutcome {
+    font_sfnt_with(source, &Never)
+}
+
+/// [`font_sfnt`] を、渡した中止の印で回す。
+pub fn font_sfnt_with(source: &crate::FontSource, cancel: &dyn Cancel) -> FontOutcome {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, cancel);
+    let again = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let mut out = FontOutcome {
+        check: Check::Ok,
+        faces: 0,
+        skipped: 0,
+        stores: 0,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
+    match run_font_sfnt(&budget, &again, source, &mut out) {
+        Ok(c) => out.check = c,
+        Err(Error::Cancelled) => out.cancelled = true,
+        Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
+        Err(_) => out.check = Check::Violation("上限がないのに、フォントの読みが誤りを返した"),
+    }
+    if out.check == Check::Ok {
+        if budget.over_released() || again.over_released() {
+            out.check = Check::Violation("フォントの読みで、数えた量より多く返した");
+        } else if budget.max_spend() >= CANCEL_INTERVAL {
+            out.check = Check::Violation("フォントの読みの 1 回の払いが中止の間隔以上");
+        }
+    }
+    let ((total, count), (total2, count2)) = (budget.charged(), again.charged());
+    FontOutcome {
+        counted_peak: budget.peak().saturating_add(again.peak()),
+        charged_total: total.saturating_add(total2),
+        charges: count.saturating_add(count2),
+        work: budget.work(),
+        ..out
+    }
+}
+
+fn run_font_sfnt<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    source: &crate::FontSource,
+    out: &mut FontOutcome,
+) -> Result<Check, Error> {
+    use crate::font::set::{FaceId, FontSet};
+    use crate::font::sfnt::{MAX_COLLECTION_FACES, MAX_TABLES, Table};
+    use crate::font::varstore::VarStore;
+    use crate::font::{Coord, FaceNo, GlyphId};
+
+    let sources = core::slice::from_ref(source);
+    let set = FontSet::register(budget, sources, u32::MAX)?;
+    if budget.bytes() != set.held_bytes() {
+        return Ok(Check::Violation("集まりの持ち続ける量が、数えた量と違う"));
+    }
+    out.faces = set.faces().len();
+    out.skipped = set.report().skipped().len();
+    let work = budget.work();
+    let other = FontSet::register(again, sources, u32::MAX)?;
+    if set.faces() != other.faces() || !set.report().skipped().eq(other.report().skipped()) || again.work() != work {
+        return Ok(Check::Violation("同じフォントで、集まりが違う"));
+    }
+    // 手間の上限：書体ごとに、頭の決まった分と、表の一覧と、並びに足す分（伸ばす写しを含む）
+    let tried = (out.faces as u64).saturating_add(out.skipped as u64);
+    let per_face =
+        cost::FONT_FACE.saturating_add(u64::from(MAX_TABLES).saturating_mul(cost::OP_STEP)).saturating_add(512);
+    if tried > u64::from(MAX_COLLECTION_FACES).saturating_add(1)
+        || work > tried.saturating_mul(per_face).saturating_add(512)
+    {
+        return Ok(Check::Violation("集まりを作る手間が、書体の数の式を超えた"));
+    }
+    let file = (*source.data).as_ref();
+    // 座標は入力の終わりのバイトから作る
+    let mut coords = [Coord(0); 4];
+    for (k, c) in coords.iter_mut().enumerate() {
+        let at = file.len().saturating_sub(8).saturating_add(k.saturating_mul(2));
+        *c = Coord(crate::font::bytes::i16_at(file, at).unwrap_or(0) >> 1);
+    }
+    for (id, no) in set.faces().iter().zip(0u32..) {
+        let Some(face) = set.face(FaceNo(no)) else { return Ok(Check::Violation("登録した書体が読めない")) };
+        let r = face.record();
+        if *id != (FaceId { key: source.key, index: r.index }) || r.source != 0 {
+            return Ok(Check::Violation("書体の番号が合わない"));
+        }
+        if r.upem == 0 || r.glyphs == 0 {
+            return Ok(Check::Violation("upem か字形の数が 0 の書体を登録した"));
+        }
+        let hmtx = face.table(Table::Hmtx);
+        if hmtx.is_some_and(|t| t.len() > file.len()) {
+            return Ok(Check::Violation("表がファイルより長い"));
+        }
+        for g in [0, 1, r.long_metrics.saturating_sub(1), r.long_metrics, r.glyphs.saturating_sub(1)] {
+            let (a, l) = (face.advance(GlyphId(g)), face.left_bearing(GlyphId(g)));
+            if a.is_some() != (g < r.glyphs && r.long_metrics > 0 && hmtx.is_some_and(|t| t.len() >= 4)) {
+                return Ok(Check::Violation("送りがあるはずの字形にない（か、ないはずの字形にある）"));
+            }
+            if l.is_some() && hmtx.is_none() {
+                return Ok(Check::Violation("hmtx がないのに左の余白がある"));
+            }
+        }
+        if face.advance(GlyphId(r.glyphs)).is_some() || face.left_bearing(GlyphId(r.glyphs)).is_some() {
+            return Ok(Check::Violation("字形の数の外に送りか左の余白がある"));
+        }
+        let store_at = |t: Table, at: usize, wide: bool| {
+            let d = face.table(t)?;
+            let o = if wide {
+                crate::font::bytes::offset32_at(d, at)?
+            } else {
+                usize::from(crate::font::bytes::u16_at(d, at)?)
+            };
+            VarStore::read(crate::font::bytes::tail(d, o)?)
+        };
+        for store in [store_at(Table::Hvar, 4, true), store_at(Table::Mvar, 10, false), store_at(Table::Gdef, 14, true)]
+        {
+            let Some(store) = store else { continue };
+            out.stores = out.stores.saturating_add(1);
+            let s = store.scalars(budget, &coords)?;
+            if s.as_slice().iter().any(|&x| !(0..=1 << 16).contains(&x)) {
+                return Ok(Check::Violation("可変の領域の重みが 0〜1 でない"));
+            }
+            let flat = store.scalars(budget, &[])?;
+            for (outer, inner) in [(0, 0), (0, 1), (1, 0), (0, 0xffff), (0xffff, 0xffff)] {
+                let d = store.delta(budget, outer, inner, s.as_slice())?;
+                let _ = crate::font::varstore::round_delta(d);
+                // 既定の座標では、頂点が 0 でない領域の重みは 0（重みが残るのは、軸が効かない領域だけ）
+                if flat.as_slice().iter().all(|&x| x == 0) && store.delta(budget, outer, inner, flat.as_slice())? != 0 {
+                    return Ok(Check::Violation("重みが 0 なのに差分がある"));
+                }
+            }
+        }
+    }
+    Ok(Check::Ok)
+}
+
+/// 組版の方式（[`ShapeInput::method`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeMethod {
+    /// 書体と文字の種類から選ぶ（単位 H）
+    Auto,
+    /// OpenType の表だけ（単位 O の照らし）
+    OpenType,
+    /// AAT の表だけ（単位 K の照らし）
+    Aat,
+}
+
+/// [`shape_run`] の入力（`sumie-tools` の `shape-diff` が渡す）。
+#[derive(Debug, Clone, Copy)]
+pub struct ShapeInput<'a> {
+    pub text: &'a str,
+    /// BCP 47（空なら指定なし）
+    pub lang: &'a str,
+    /// feature の名前と値（既定の組への上書き）
+    pub features: &'a [([u8; 4], u32)],
+    /// 可変の軸の名前と値
+    pub variations: &'a [([u8; 4], f32)],
+    /// `trak` に使う大きさ
+    pub point_size: Option<f32>,
+    pub method: ShapeMethod,
+}
+
+/// 組んだ字形 1 つ（書体の単位）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapedGlyph {
+    pub glyph: u32,
+    /// まとまりの始めの字（符号位置の番号）
+    pub cluster: u32,
+    pub advance: [i32; 2],
+    pub offset: [i32; 2],
+}
+
+/// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust の結果と照らす口）。組める
+/// ものがまだなければ `false`：中身は単位 O・K・H が足す。今はいつも `false`。
+pub fn shape_run(
+    _fonts: &crate::FontSet,
+    _face: usize,
+    _input: &ShapeInput<'_>,
+    _out: &mut dyn FnMut(ShapedGlyph),
+) -> Result<bool, Error> {
+    Ok(false)
+}
+
+// ---- M5 の単位ごとの口（使う単位が、自分の見出しの下に足す）----
+
+// U：字の区切り・分解と合成
+
+// F：cmap・name・書体の選び方
+
+// G：glyf・CFF
+
+// O：GSUB・GPOS
+
+// K：morx・kerx
+
+// V：avar・gvar
+
+// H：組版の全体（`shape_run` の中身も）

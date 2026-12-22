@@ -78,6 +78,11 @@ impl FrozenShares {
         self.v.len()
     }
 
+    /// `i` 番目のバイト列。
+    pub(crate) fn get(&self, i: usize) -> Option<&[u8]> {
+        self.v.get(i).map(|a| (**a).as_ref())
+    }
+
     /// 持ち続ける量（並びの置き場だけ。バイト列そのものは呼び手のもの）。
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes

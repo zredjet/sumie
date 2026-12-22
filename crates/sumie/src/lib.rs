@@ -41,7 +41,7 @@ pub use crate::budget::Estimate;
 pub use crate::cancel::{Cancel, Never};
 pub use crate::doc::{Document, Needs, PixelSize, Size};
 pub use crate::error::{Error, Feature, Invalid, InvalidReason, Later, LimitError, Resource, Stage, Unsupported};
-pub use crate::font::set::{FontBytes, FontKey, FontSet, FontSource};
+pub use crate::font::set::{FaceId, FontBytes, FontKey, FontSet, FontSetReport, FontSource, SkipReason, SkippedFace};
 pub use crate::image::{ImageDecoder, ImageError};
 pub use crate::limits::{FontLimits, Limits, RenderLimits};
 pub use crate::pixmap::PixmapMut;

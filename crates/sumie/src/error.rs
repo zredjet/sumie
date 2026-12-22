@@ -58,6 +58,8 @@ pub enum Resource {
     RenderNodes,
     /// 呼び手の画像のデコーダの上限（[`crate::ImageError::Limit`]。`needed`・`allowed` は 0。ADR-172）
     ImageDecoder,
+    /// 登録する書体の数（`FontLimits::faces`）
+    Faces,
 }
 
 /// 段（どこで断ったか）。
@@ -146,8 +148,9 @@ pub enum Later {
     /// 縦書き（`writing-mode`）の rect・image の論理の大きさ（inline-size・block-size。幅と高さの組が入れ替わる。文字の
     /// 組版と同じ M5。単位 B の 2 回目のレビュー）
     WritingMode,
-    /// 文字（フォントの集まりを渡しても、字を木に入れて描く単位（M5 の S・T・P）ができるまで）
+    /// 文字（フォントの集まりを渡しても、字を木に入れて描けるようになるまで。M5）
     Text,
+    // M5 の間だけ断る M6 の機能（textPath・装飾・基線・縦書き・双方向・AAT の並べ替え）は、S・K・H がこの下に足す
 }
 
 /// 壊れた入力・呼び手の誤り。
