@@ -18,7 +18,7 @@ fn turbulence_matches_chrome() {
         assert!(bad.is_empty(), "{bad:#?}");
     }
     let n: usize = exact.iter().map(|g| g.len()).sum();
-    assert_eq!(n, 90);
+    assert_eq!(n, 93);
     for c in exact.iter().flat_map(|g| g.iter()) {
         assert_eq!(c.4, 0, "{}", c.0);
     }

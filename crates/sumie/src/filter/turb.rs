@@ -14,8 +14,8 @@
 //! - 1 画素（[`noise`]）：オクターブごとに 4 成分を同じ格子から求めて足す。値を 0〜1 に切り、色は切る前の α を掛けてまた切り、
 //!   偶数への丸めで 8 ビットに置く
 //!
-//! NaN・∞ を作らない：表の頭の数が有限でなければ表を作らず（透明）、画素の点がどれかのオクターブであふれるなら、その画素を
-//! 透明にする（Chrome も透明になる）。
+//! 使う値に NaN・∞ を入れない：表の頭の数が有限でなければ表を作らず（透明）、画素の点がどれかのオクターブであふれるなら
+//! （[`fits`]）、その画素を透明にする（Chrome も透明になる）。
 
 use super::color::to8;
 use super::{PlanPrim, PrimCx, put, split_slots, table_of};
@@ -248,7 +248,7 @@ fn quantize(v: f32) -> f32 {
 }
 
 /// f32 の x·y + z を f64 で求めて f32 に丸める（積は f64 でちょうど。Chrome の 1 度だけ丸める積和と違いうるのは、f64 の和の
-/// 丸めが f32 の丸めの境に乗るときだけで、照らした形には出ない。f32 で積を丸めると ±1 の画素が出る）。`math::fma32` は色の段
+/// 丸めが f32 の丸めの境に乗るときだけで、照らした形には出ない。f32 で積を丸めると、拡大の下で最大 3 の画素が出る）。`math::fma32` は色の段
 /// だけのもの（ADR-207 (14)）なので使わない。
 fn fused(x: f32, y: f32, z: f32) -> f32 {
     (f64::from(x) * f64::from(y) + f64::from(z)) as f32
@@ -332,6 +332,11 @@ fn noise(t: &Table<'_>, v: [f32; 2], oct: u32, fractal: bool) -> [f32; 4] {
     if fractal { sum.map(|s| s * 0.5 + 0.5) } else { sum }
 }
 
+/// 点が最後のオクターブ（2^(oct − 1) 倍）でも有限か。そこで有限なら、前のオクターブの点も格子の番号も有限。
+fn fits(v: f32, oct: u32) -> bool {
+    (v * 1u32.checked_shl(oct.saturating_sub(1)).unwrap_or(1) as f32).is_finite()
+}
+
 /// 0〜1 に切る（NaN は 0）。
 fn unit_clamp(v: f32) -> f32 {
     if v > 0.0 { if v < 1.0 { v } else { 1.0 } } else { 0.0 }
@@ -364,19 +369,17 @@ pub(super) fn paint(
     let table = if oct == 0 { None } else { table_of(tables, p).and_then(Table::of) };
     // 表のない画素の色：オクターブが 0（fractalNoise だけ）なら雑音 0 の灰、表を作れなかったものは透明
     let flat = if oct == 0 { color([0.5; 4]) } else { [0; 4] };
-    // 最後のオクターブの倍率（ここで有限なら、前のオクターブの点も格子の番号も有限）
-    let top = 1u32.checked_shl(oct.saturating_sub(1)).unwrap_or(1) as f32;
     let stride = (z.width() as usize).saturating_mul(4);
     for y in z.y0..z.y1 {
         budget.spend(cost::OP_STEP)?;
         let mut pay = Payer::new(budget, z.width(), pixel_work(oct));
-        let v = table.as_ref().map(|t| t.point(1, y)).filter(|v| (v * top).is_finite());
+        let v = table.as_ref().map(|t| t.point(1, y)).filter(|&v| fits(v, oct));
         for x in z.x0..z.x1 {
             pay.step()?;
             let c = match (&table, v) {
                 (Some(t), Some(v)) => {
                     let u = t.point(0, x);
-                    if (u * top).is_finite() { color(noise(t, [u, v], oct, fractal)) } else { [0; 4] }
+                    if fits(u, oct) { color(noise(t, [u, v], oct, fractal)) } else { [0; 4] }
                 }
                 _ => flat,
             };

@@ -272,6 +272,11 @@ fn points_are_user_space_pixel_centers_plus_a_half() {
             assert_eq!([tab.point(0, x), tab.point(1, x)], want, "{m:?} {x} {z:?}");
         }
     }
+    // 写しのずらしは、f32 に丸めたずらしと原点の差に f32 の逆を掛けたもの（f64 で差を取ると、キャンバスの遠くで ±1 の画素が出る）
+    let e = 1234.567f32;
+    assert_eq!(inverse(1.0, 1234.567, 1233.0), (1.0, -(e - 1233.0)));
+    assert_ne!(e - 1233.0, (1234.567f64 - 1233.0) as f32);
+    assert_eq!(inverse(0.7, 1234.567, 1233.0), (1.0 / 0.7f32, -(e - 1233.0) * (1.0 / 0.7f32)));
 }
 
 /// 格子の角（点がどの軸も整数）では雑音は 0：turbulence は透明、fractalNoise は灰。画素の値は描く区域の取り方に依らない。
@@ -338,6 +343,14 @@ fn overflowing_values_are_transparent() {
             assert_eq!(p[3] == 0, i % 24 >= first, "{oct} {i}");
         }
     }
+    // 点は有限でも、あとのオクターブであふれるなら描かない（NaN は色の段で 0 に切られるので、絵だけでは分からない）
+    let (max, half) = (f32::MAX, f32::MAX / 2.0);
+    for (v, oct, want) in
+        [(max, 1, true), (half, 2, true), (max, 2, false), (-half, 3, false), (2e36, 8, true), (2e36, 9, false)]
+    {
+        assert_eq!(fits(v, oct), want, "{v} {oct}");
+    }
+    assert!(!fits(f32::INFINITY, 1) && !fits(f32::NAN, 1));
     for v in ["3.4e38", "1e38 1e38"] {
         assert!(clear(&format!("{fr} baseFrequency=\"{v}\" numOctaves=\"9\""), &cx), "{v}");
     }
@@ -368,6 +381,7 @@ fn colors_are_premultiplied_by_the_unclamped_alpha() {
 /// 合わない位置・短い表は透明（落ちない）。
 #[test]
 fn work_scales_with_the_octaves() {
+    assert_eq!(pixel_work(0), cost::TURB_PIXEL + cost::FILTER_PUT);
     assert_eq!(pixel_work(5) - pixel_work(4), cost::TURB_OCTAVE);
     assert!(pixel_work(TURB_OCTAVES) < crate::budget::CANCEL_INTERVAL);
     const { assert!(LATTICE_WORK < crate::budget::CANCEL_INTERVAL) };

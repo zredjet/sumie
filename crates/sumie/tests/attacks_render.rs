@@ -486,9 +486,12 @@ fn turbulence_octaves_stay_within_estimates() {
     }
     // 1000² の 1,000 オクターブ（9 で頭打ち）も既定の上限の内
     assert_eq!(run("1000²", &noise_bomb(1000, &noise("1000", r#"type="fractalNoise""#))), DRAWN);
-    // つなぎ目：タイルは ±1e6 の領域。小さな・空の部分領域
+    // つなぎ目：タイルは ±1e6 の領域。キャンバスの中の小さな部分領域、キャンバスの外と空の部分領域
     assert_eq!(run("stitch", &noise_bomb(64, &noise("9", r#"stitchTiles="stitch""#))), DRAWN);
-    assert_eq!(run("stitch 1", &noise_bomb(64, &noise("9", r#"stitchTiles="stitch" width="1" height="1""#))), BLANK);
+    let tile = |xywh: &str| noise_bomb(64, &noise("9", &format!(r#"stitchTiles="stitch" {xywh}"#)));
+    assert_eq!(run("stitch 2", &tile(r#"x="3" y="5" width="2" height="2""#)), DRAWN);
+    assert_eq!(run("stitch far", &tile(r#"width="1" height="1""#)), BLANK);
+    assert_eq!(run("stitch 0", &tile(r#"x="3" y="5" width="0" height="9""#)), BLANK);
     // 拡大・回した群の下
     for t in ["scale(1e5)", "scale(1e-3)", "translate(20 9) rotate(30) scale(9)", "matrix(1e-30 0 0 1e-30 0 0)"] {
         let body = format!(
