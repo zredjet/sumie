@@ -7,7 +7,7 @@
 //!   （右は 左 ＋ 幅 の f32）、変形のある要素ごとに 1 段ずつ、角を f64 で写して f32 に丸め、幅を取り直す。filter を掛けた要素の子の
 //!   座標系まで写して、外へ丸める。要素の変形は関数の並びから積み直す（[`crate::geom::Chain`]）
 //! - **P**：描かれる図形（塗りか線が none でなく、visible。透明な塗りと、線のない line の塗りも）の箱を、図形の座標系で外へ丸め、続けて
-//!   描く図形をまとめてから（[`Run`]）、filter を掛けた要素の子の座標系へ 1 度に写したもの。間の要素ごとには外接矩形を取り直さず、
+//!   描く図形をまとめてから（[`ShapeRun`]）、filter を掛けた要素の子の座標系へ 1 度に写したもの。間の要素ごとには外接矩形を取り直さず、
 //!   層になる群（[`LAYER`]・[`MAYBE`]）だけが、中のまとまりを自分の子の座標系の 1 つの箱にする。写したあとは丸めない
 //!
 //! 画素への写しと丸めは計画の段（`filter::light`）がする。
@@ -73,7 +73,7 @@ const MAYBE: u32 = 3;
 /// 変形・不透明度・混ぜ方・切り抜きの同じ所で続けて描く図形のまとまり（[`drawn`]）か、閉じた層の箱（[`close`]）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Run {
+pub(super) struct ShapeRun {
     /// `b` の座標系の根までの変形
     to_root: Transform,
     /// 図形の箱の和（塗りも線もない図形だけなら空：前後のまとまりは分ける）
@@ -84,7 +84,7 @@ pub(super) struct Run {
     spot: u32,
 }
 
-impl Plain for Run {}
+impl Plain for ShapeRun {}
 
 impl Plain for LitBox {}
 
@@ -113,7 +113,7 @@ pub(super) struct Lit<'b> {
     pub(super) need: u32,
     stack: MVec<'b, LitBox>,
     /// まだ写していないまとまり（描く順。集める要素が集めたら消す）
-    runs: MVec<'b, Run>,
+    runs: MVec<'b, ShapeRun>,
     decls: MVec<'b, DeclBox>,
     verbs: MVec<'b, u8>,
     coords: MVec<'b, f64>,
@@ -177,7 +177,7 @@ impl<'b> Lit<'b> {
 
     /// まとまりを列に足す：いちばん内の集める要素の中の前のものと描く所が同じなら合わせ、違えば（集める要素が層かもしれない群で
     /// なければ、前のものを写してから）足す。写した箱が有限でなければ偽。
-    fn append(&mut self, open: &[super::Open], run: Run, budget: &Budget<'_>) -> Result<bool, Error> {
+    fn append(&mut self, open: &[super::Open], run: ShapeRun, budget: &Budget<'_>) -> Result<bool, Error> {
         let Some(&LitBox { home, .. }) = self.stack.last() else { return Ok(true) };
         let Some(&LitBox { kind, from, .. }) = self.stack.get(home as usize) else { return Ok(true) };
         let mut fine = true;
@@ -394,7 +394,7 @@ fn widened([x, y, w, h]: Box32, d: f32) -> Box32 {
     [minus(x, d), minus(y, d), plus(w, twice), plus(h, twice)]
 }
 
-/// 要素のまとまりの扱い（[`open`]）：照明のある filter を掛けた要素か・層になるか・中に混ぜ方の要素があれば層になるか・切り抜きや
+/// 要素のまとまりの扱い（[`open_item`]）：照明のある filter を掛けた要素か・層になるか・中に混ぜ方の要素があれば層になるか・切り抜きや
 /// 引けない効果で描く所が変わるか。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shown {
@@ -406,7 +406,7 @@ pub(super) struct Shown {
 
 /// 要素を開いた（開いた要素の積み上げに積んだあとに呼ぶ）：照明のある filter を掛けた要素か、その中なら、箱の置き場を積む。
 #[inline(never)]
-pub(super) fn open(
+pub(super) fn open_item(
     d: &Document<'_>,
     item: &WalkItem,
     out: &mut Out<'_>,
@@ -619,7 +619,7 @@ fn viewport_place(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Res
 /// 深さ `depth` の開いた要素の箱 E に足す。
 fn add(lit: &mut Lit<'_>, depth: u32, e: Box32) -> Result<(), Error> {
     if !lit.stack.last().is_some_and(|x| x.depth == depth) {
-        // [`open`]・[`apart`]・[`window`] を通らずに開いたもの
+        // [`open_item`]・[`apart`]・[`window`] を通らずに開いたもの
         lit.enter(Transform::IDENTITY, 0, depth, PLAIN, false)?;
     }
     if let Some(x) = lit.stack.last_mut() {
@@ -659,7 +659,7 @@ pub(super) fn shape(
 
 /// 最後に見た図形（[`shape`]）を、線の分だけ広げて E に足す（`at`：今の開いた要素の深さ、`ctm`：根までの変形、`seen`：写したパスの制御点の箱）。
 #[inline(never)]
-pub(super) fn count(
+pub(super) fn count_shape(
     lit: &mut Lit<'_>,
     at: u32,
     item: &WalkItem,
@@ -713,7 +713,7 @@ pub(super) fn drawn(
     let Some(&LitBox { spot, window, .. }) = lit.stack.last() else { return Ok(()) };
     let clip = lit.stack.get(window as usize).map(|x| x.p);
     let (clip, clipped) = (clip.unwrap_or(Rect::EMPTY), u32::from(clip.is_some()));
-    let fine = lit.append(open, Run { to_root: *ctm, b, clip, clipped, spot }, budget)?;
+    let fine = lit.append(open, ShapeRun { to_root: *ctm, b, clip, clipped, spot }, budget)?;
     if !fine && let Some(o) = open.last_mut() {
         o.vall |= VALL_MARKER;
     }
@@ -780,7 +780,7 @@ pub(super) fn close(
     };
     if b.kind != BASE && (some || !b.p.is_empty()) {
         let spot = lit.fresh();
-        let run = Run { to_root: to, b: b.p, clip: Rect::EMPTY, clipped: 0, spot };
+        let run = ShapeRun { to_root: to, b: b.p, clip: Rect::EMPTY, clipped: 0, spot };
         fine = lit.append(out.open.as_slice(), run, budget)? && fine;
     }
     if !fine {
@@ -810,8 +810,8 @@ pub(super) fn close_into_parent(out: &mut Out<'_>, b: &LitBox, from: &Transform,
     add(&mut out.lit, at, map32(&b.e, &own))
 }
 
-/// [`LitBox`]・[`DeclBox`]・[`Run`] の大きさ（木を作る段の重みと照らす試験のため）。
+/// [`LitBox`]・[`DeclBox`]・[`ShapeRun`] の大きさ（木を作る段の重みと照らす試験のため）。
 #[allow(dead_code, reason = "試験が読む")]
 pub(super) const fn sizes() -> [u64; 3] {
-    [size_of::<LitBox>() as u64, size_of::<DeclBox>() as u64, size_of::<Run>() as u64]
+    [size_of::<LitBox>() as u64, size_of::<DeclBox>() as u64, size_of::<ShapeRun>() as u64]
 }

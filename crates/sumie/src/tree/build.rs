@@ -1220,7 +1220,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
                 && (c.clip_set() || c.fx & crate::style::computed::FX_ISOLATE != 0),
             split: (fx[0] != crate::xml::NONE && fx[0] != FX_DEAD) || o.shape != crate::xml::NONE,
         };
-        lit::open(d, item, out, how, budget)?;
+        lit::open_item(d, item, out, how, budget)?;
     }
     Ok(())
 }
@@ -3614,7 +3614,7 @@ fn shape_geometry(
         let at = u32::try_from(open.len()).unwrap_or(u32::MAX);
         // 太さが画面の単位の線は、写したパスの制御点の箱を広げる
         let seen = if c.line.non_scaling != 0 { crate::geom::box32::hull(path, &ctm, budget)? } else { Rect::EMPTY };
-        lit::count(lit, at, item, local, &ctm, seen)?;
+        lit::count_shape(lit, at, item, local, &ctm, seen)?;
     }
     Ok(Some((ctm, bounds, only_moves)))
 }
