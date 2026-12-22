@@ -31,6 +31,7 @@ mod lint_probe;
 mod oracle;
 mod oracle_lock;
 mod ot_diff;
+mod ot_max;
 mod probe;
 mod probe_m2;
 mod probe_m3;
@@ -55,6 +56,8 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          harfrust と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
   ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N]
                                                                          乱数の GDEF・GSUB・GPOS・kern の書体で、harfrust と照らす
+  ot-max [--fonts system|<dir>] [--filter ファイル名の一部] [--jobs N] [--top N]
+                                                                         OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
@@ -94,6 +97,7 @@ fn main() {
         "dom" => chrome_dom::run(rest),
         "shape-diff" => shape_diff::run(rest),
         "ot-diff" => ot_diff::run(rest),
+        "ot-max" => ot_max::run(rest),
         "compare" => compare::run(rest),
         "compare-sumie" => compare_sumie::run(rest),
         "css-sweep" => css_sweep::run(rest),

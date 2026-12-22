@@ -321,7 +321,7 @@ const RANGES: &[(u32, u32)] = &[
 const PLAIN: &[(u32, u32)] = &[
     (0x21, 0x7e),
     (0xae, 0x24f),
-    (0x250, 0x2af),
+    (0x250, 0x2ff),
     (0x388, 0x3ff),
     (0x400, 0x482),
     (0x48a, 0x52f),
@@ -400,6 +400,10 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked:
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
+        }
+        // 範囲の字を順に全部（1 字だけの分類の誤りは、乱数の並びでは当たりにくい。漢字とハングルは除く）
+        if plain && *hi < 0x3000 {
+            texts.extend(has.chunks(40).map(|c| (String::new(), c.iter().collect())));
         }
         for _ in 0..random {
             let n = rng.range(2, 12);
