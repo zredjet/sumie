@@ -19,6 +19,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, ident_is};
 use crate::error::Error;
+use crate::geom::Chain;
 use crate::math;
 use crate::mem::Plain;
 use crate::style::cascade::{
@@ -2244,6 +2245,54 @@ fn transform(
     c.transform = if t.finite() { t } else { Transform::IDENTITY };
     c.transform_known = u8::from(known && t.finite());
     Ok(())
+}
+
+/// 要素の変形を Chrome の丸めで積む（[`crate::geom::Chain`]。照明の中身の箱の縁を画素まで合わせる。M4 の単位 E2d）：原点・translate・
+/// rotate・scale・`transform`（`spec`：勝った宣言。なければ none）の順。参照の箱の幅と高さは `base.viewport`、変形の原点は `origin`。
+/// `inherit` の `transform`・有限でない行列は None（呼び手が計算した行列を使う）。
+pub(crate) fn chained_transform(
+    c: &Computed,
+    spec: Option<&Specified>,
+    bufs: &Bufs<'_>,
+    base: &Base,
+    origin: (f64, f64),
+    budget: &Budget<'_>,
+) -> Result<Option<Transform>, Error> {
+    let budget = budget_ref(budget);
+    let near = |v: f64| f64::from(v as f32);
+    let mut chain = Chain::new(origin.0, origin.1, c.origin_z);
+    let [tx, ty, tz, rx, ry, rz, ra, sx, sy, sz] = c.indiv;
+    if c.indiv_set & IND_TRANSLATE != 0 {
+        let [px, py] = c.indiv_pct;
+        let (w, h) = base.viewport.unwrap_or((0.0, 0.0));
+        chain.translate(near(tx + px * w / 100.0), near(ty + py * h / 100.0), near(tz));
+    }
+    if c.indiv_set & IND_ROTATE != 0 {
+        if values::whole_turn(ra) {
+            chain.still();
+        } else {
+            chain.solid(&values::rotate_matrix([rx, ry, rz, ra]).m);
+        }
+    }
+    if c.indiv_set & IND_SCALE != 0 {
+        chain.scale(near(sx), near(sy), near(sz));
+    }
+    match spec {
+        None => {}
+        Some(s) if s.wide == WIDE_INHERIT => return Ok(None),
+        Some(s) if s.wide != WIDE_NONE => {}
+        Some(s) if s.origin == ORIGIN_ATTR => {
+            values::transform_attr_chain(bufs.of(s.src), s.value, &mut chain, budget)?;
+        }
+        Some(s) => {
+            let mut res = |l: Length, horizontal: bool| {
+                resolve(l, c.font_size, c.line_height, base, if horizontal { Axis::X } else { Axis::Y })
+            };
+            let viewport = base.doc.is_some();
+            values::transform_css_as(bufs.of(s.src), s.value, viewport, &mut res, Some(&mut chain), budget)?;
+        }
+    }
+    Ok(chain.finish())
 }
 
 /// `mix-blend-mode` の言葉の並び（番号が [`BLEND_NORMAL`] などと `paint::blend` の式の番号。`props` の言葉の表と同じ順。

@@ -567,14 +567,19 @@ pub(crate) fn local_out(zone: PixelBox, r: &Transform, need: PixelBox) -> PixelB
 /// （`hypot(cos, sin)` = 1 − 2⁻⁵³ の回転の列の長さ、viewBox の 10⁻¹⁵ のずらしなど）で 1 画素外へ出ない。D2b1 の 3 回目の
 /// レビュー）。
 fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
+    norm(to_px_slack(r, m, 0.0))
+}
+
+/// [`to_px`] の空を直さない箱。辺が整数の外へ `slack` 画素までしか出ていなければ、その整数に置く（照明の中身の箱。M4 の単位 E2d）。
+fn to_px_slack(r: [f64; 4], m: &Transform, slack: f64) -> PixelBox {
     let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
     let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
     let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
-    let x0 = lim(crate::math::min(xa, xb)).floor();
-    let x1 = lim(crate::math::max(xa, xb)).ceil();
-    let y0 = lim(crate::math::min(ya, yb)).floor();
-    let y1 = lim(crate::math::max(ya, yb)).ceil();
-    norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
+    let x0 = (lim(crate::math::min(xa, xb)) + slack).floor();
+    let x1 = (lim(crate::math::max(xa, xb)) - slack).ceil();
+    let y0 = (lim(crate::math::min(ya, yb)) + slack).floor();
+    let y1 = (lim(crate::math::max(ya, yb)) - slack).ceil();
+    PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 }
 }
 
 /// ユーザー単位の矩形を [`to_px`] と同じに写し、内へ丸める（feTile のタイル：Chrome は入力の部分領域を内へ丸めた整数の矩形を
@@ -1356,6 +1361,8 @@ pub(crate) fn backward<A: NeedArr + ?Sized>(
             K_BLUR if mode == Back::Zone => expand(x, reach(p.d[0]), reach(p.d[1])),
             K_BLUR => expand(x, blur_bound(p, 0), blur_bound(p, 1)),
             K_MORPH => expand(x, i64::from(p.d[0]), i64::from(p.d[1])),
+            // 照明の枠の要る範囲は、折り返す核なら（大きさに依らず）端の矩形の全体（Chrome 159 の絵から。E2d）
+            K_CONV if mode == Back::Frame && p.edge == conv::EDGE_WRAP => p.tile,
             K_CONV => conv::reads(p, x),
             // E2c：feDisplacementMap の 1 つ目の入り（2 つ目は `second`）
             K_DISP => disp::reads(p, x, 0, mode),

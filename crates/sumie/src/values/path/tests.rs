@@ -308,3 +308,22 @@ fn overflowing_points_stop() {
         assert!(coords.as_slice().iter().all(|v| v.is_finite()), "{d}");
     }
 }
+
+/// f32 で読み直す字句の手間は、ふつうの読みに足して前もって払う（照明の中身の箱。M4 の単位 E2d）。長すぎる字句は読み直さない。
+#[test]
+fn rereading_the_numbers_is_paid() {
+    let work = |d: &str, f32: bool| {
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let mut verbs = MVec::new(&budget);
+        let mut coords = MVec::new(&budget);
+        let mut w = PathWriter::new(&mut verbs, &mut coords);
+        assert_eq!(path_data_as(d.as_bytes(), &mut w, f32, &budget).unwrap(), Parsed::Complete);
+        budget.work()
+    };
+    let digits = "7".repeat(200);
+    let d = format!("M1.{digits} 2.{digits}H3");
+    let paid = 2 * crate::cost::reread32(202) + crate::cost::reread32(1);
+    assert_eq!(work(&d, true), work(&d, false) + paid);
+    let d = format!("M1.{} 2H3", "7".repeat(300));
+    assert_eq!(work(&d, true), work(&d, false) + 2 * crate::cost::reread32(1));
+}

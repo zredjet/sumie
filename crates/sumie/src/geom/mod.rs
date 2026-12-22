@@ -98,6 +98,140 @@ impl Transform {
     }
 }
 
+/// 変形の並びを Chrome の丸めで積む（照明の中身の箱の縁を画素まで合わせる。M4 の単位 E2d。ADR-215 (3)(イ)）：拡大と移動だけのうちは
+/// 積と和を 1 つずつ f32 に丸め、回転・傾き（何もしない角度のものは除く）・行列を通ったら f64 のまま積む。奥行きのある関数を通ったら 4 × 4 の行列で積む（どれも
+/// Chrome 159 の絵から）。変形の原点は、移動だけの並びには使わず、ほかは原点への移動から積み始める。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chain {
+    /// 原点を使わないもの・原点への移動から積んだもの
+    plain: Steps,
+    about: Steps,
+    origin: [f64; 3],
+    /// 移動のほかの関数を通ったか
+    turned: bool,
+    /// 奥行きのある関数を通ってからの行列（原点への移動から積んだもの）
+    deep: Option<Matrix4>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Steps {
+    m: Transform,
+    /// 回転・傾き・行列を通ったか（f64 で積む）
+    full: bool,
+}
+
+impl Steps {
+    fn translate(&mut self, x: f64, y: f64) {
+        if self.full {
+            self.m = self.m.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
+        } else {
+            self.m.e = round32(round32(self.m.a * x) + self.m.e);
+            self.m.f = round32(round32(self.m.d * y) + self.m.f);
+        }
+    }
+
+    fn scale(&mut self, x: f64, y: f64) {
+        if self.full {
+            self.m = self.m.then(&Transform { a: x, d: y, ..Transform::IDENTITY });
+        } else {
+            self.m.a = round32(self.m.a * x);
+            self.m.d = round32(self.m.d * y);
+        }
+    }
+
+    fn other(&mut self, t: &Transform) {
+        self.m = self.m.then(t);
+        self.full = true;
+    }
+}
+
+/// 最も近い f32 の値（f32 の外は無限：[`Chain::finish`] が確かめる）。
+fn round32(v: f64) -> f64 {
+    f64::from(v as f32)
+}
+
+impl Chain {
+    /// 変形の原点 (`x`, `y`, `z`) で始める。
+    pub(crate) fn new(x: f64, y: f64, z: f64) -> Chain {
+        let origin = [round32(x), round32(y), round32(z)];
+        let start = Steps { m: Transform::IDENTITY, full: false };
+        let mut chain = Chain { plain: start, about: start, origin, turned: false, deep: None };
+        chain.about.translate(origin[0], origin[1]);
+        if origin[2] != 0.0 {
+            chain.deep = Some(Matrix4::translate(origin[0], origin[1], origin[2]));
+        }
+        chain
+    }
+
+    /// 移動（数は f32 の値で渡す）。
+    pub(crate) fn translate(&mut self, x: f64, y: f64, z: f64) {
+        if z != 0.0 || self.deep.is_some() {
+            return self.push(&Matrix4::translate(x, y, z));
+        }
+        self.plain.translate(x, y);
+        self.about.translate(x, y);
+    }
+
+    /// 拡大（数は f32 の値で渡す）。
+    pub(crate) fn scale(&mut self, x: f64, y: f64, z: f64) {
+        if z != 1.0 || self.deep.is_some() {
+            return self.push(&Matrix4::scale(x, y, z));
+        }
+        self.plain.scale(x, y);
+        self.about.scale(x, y);
+        self.turned = true;
+    }
+
+    /// 回転・傾き。
+    pub(crate) fn turn(&mut self, t: &Transform) {
+        if *t == Transform::IDENTITY { self.still() } else { self.matrix(t) }
+    }
+
+    /// 何もしない角度の回転・傾きと `perspective(none)`：積み方は変えず、原点だけを使わせる。
+    pub(crate) fn still(&mut self) {
+        self.turned = true;
+    }
+
+    /// 行列（何もしないものも、通ったら f64 で積む）。
+    pub(crate) fn matrix(&mut self, t: &Transform) {
+        if self.deep.is_some() {
+            return self.push(&Matrix4::from_2d(t));
+        }
+        self.plain.other(t);
+        self.about.other(t);
+        self.turned = true;
+    }
+
+    /// 3 次元の行列（面の中の行列なら [`Chain::matrix`] と同じ）。
+    pub(crate) fn solid(&mut self, t: &Matrix4) {
+        if self.deep.is_none() && t.is_2d() {
+            self.matrix(&t.flatten());
+        } else {
+            self.push(t);
+        }
+    }
+
+    /// 4 × 4 の行列で積む。
+    fn push(&mut self, t: &Matrix4) {
+        let m = self.deep.unwrap_or(Matrix4::from_2d(&self.about.m));
+        self.deep = Some(m.then(t));
+    }
+
+    /// 積み終えた行列（有限でなければ None）。
+    pub(crate) fn finish(mut self) -> Option<Transform> {
+        let [x, y, z] = self.origin;
+        let t = if let Some(m) = self.deep {
+            m.then(&Matrix4::translate(-x, -y, -z)).flatten()
+        } else if self.turned {
+            self.about.translate(-x, -y);
+            self.about.m
+        } else {
+            self.plain.m
+        };
+        t.finite().then_some(t)
+    }
+}
+
 /// 4 × 4 の行列（行の順。点は列ベクトル）。CSS の 3 次元の変形の関数を掛け合わせ、原点の移動まで含めてから 2 次元の 6 項を
 /// 取る（Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。成分は `get` で読む（添字で落ちない）。
 #[derive(Debug, Clone, Copy, PartialEq)]

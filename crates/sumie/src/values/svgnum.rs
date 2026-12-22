@@ -73,7 +73,7 @@ const POW10_F32: [f32; 84] = [
 /// `w = w·10`（位の重み w は 1 から 10 倍ずつ f32 に丸める：重み 10²⁵（下から 26 桁目）から正しく丸めた 10 の冪と違う）、小数の部分は
 /// `f = f·0.1; dec = dec + d·f` を積んで `v = v + dec`、指数は `v = v·10^e`（10^e は f32 に丸めた冪）で、どれも f32 の演算
 /// （積と和を別々に丸める）。0.9 は正しく丸めた 0.9 より 1 ulp 大きい。もう払ったバイトを読み直す。
-fn chrome_f32(sc: &mut Scanner<'_, '_>, i0: usize, i1: usize) -> Result<f32, Error> {
+pub(crate) fn chrome_f32(sc: &mut Scanner<'_, '_>, i0: usize, i1: usize) -> Result<f32, Error> {
     let mut j = i0;
     let neg = sc.at(j)? == Some(b'-');
     if matches!(sc.at(j)?, Some(b'+' | b'-')) {

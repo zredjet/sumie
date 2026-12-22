@@ -43,6 +43,8 @@ use crate::values::{Color, Length, Values, path};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, KIND_ELEMENT, NS_NONE, NS_SVG};
 
+mod lit;
+
 /// 宣言ごとに 1 度だけ読むものの種類。
 const KEY_D_ATTR: u8 = 0;
 const KEY_D_CSS: u8 = 1;
@@ -297,18 +299,15 @@ pub(crate) fn build_tree_with(
     let keys = collect_keys(d, budget)?;
     let mut slots: MVec<'_, DeclSlot> = MVec::with_capacity(budget, keys.len())?;
     slots.resize_to(keys.len(), SLOT_EMPTY)?;
-    let w = &d.refs.weights;
     let mut out = Out {
-        nodes: MVec::with_capacity(budget, cap(w.shapes)?)?,
-        groups: MVec::with_capacity(budget, cap(w.groups)?)?,
-        templates: MVec::with_capacity(budget, cap(w.templates)?)?,
-        // clip・mask の効果の分だけを前もって確保する（filter の効果は並びの長さの上限で大きく見積もるので、積むたびに伸ばす。
-        // M4 の単位 C の 1 回目のレビュー）
-        effects: MVec::with_capacity(budget, cap(w.masks)?)?,
+        nodes: MVec::new(budget),
+        groups: MVec::new(budget),
+        templates: MVec::new(budget),
+        effects: MVec::new(budget),
         open: MVec::new(budget),
-        verbs: MVec::with_capacity(budget, cap(w.verbs)?)?,
-        coords: MVec::with_capacity(budget, cap(w.coords)?)?,
-        dashes: MVec::with_capacity(budget, cap(w.dashes)?)?,
+        verbs: MVec::new(budget),
+        coords: MVec::new(budget),
+        dashes: MVec::new(budget),
         scratch: MVec::new(budget),
         points: MVec::new(budget),
         bbox: Rect::EMPTY,
@@ -318,15 +317,15 @@ pub(crate) fn build_tree_with(
         root_blend: false,
         bbox_need: 0,
         vbox_need: 0,
-        lit_need: 0,
+        lit: lit::Lit::new(budget),
         sbox_need: 0,
         bbox_only: crate::doc::walk::bbox_only_root(d),
-        shapes: MVec::with_capacity(budget, cap(w.clip_shapes)?)?,
-        grads: MVec::with_capacity(budget, cap(w.gradients)?)?,
-        pats: MVec::with_capacity(budget, cap(w.patterns)?)?,
-        gstops: MVec::with_capacity(budget, cap(w.stops)?)?,
+        shapes: MVec::new(budget),
+        grads: MVec::new(budget),
+        pats: MVec::new(budget),
+        gstops: MVec::new(budget),
         pending: MVec::new(budget),
-        markers: MVec::with_capacity(budget, cap(w.markers)?)?,
+        markers: MVec::new(budget),
         muses: MVec::new(budget),
         images,
         img_paints: MVec::new(budget),
@@ -334,6 +333,7 @@ pub(crate) fn build_tree_with(
         refuse_filter,
         image_later: 0,
     };
+    reserve(&mut out, &d.refs.weights, budget)?;
 
     // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
     // 描かない根も。Chrome と同じ。ADR-101 (8)・ADR-102）
@@ -513,6 +513,26 @@ pub(crate) fn build_tree_with(
     }
     drop((targets, image_tmpl));
     finish_tree(d, res, out, paint_background, budget)
+}
+
+/// 木の置き場を重みの分だけ前もって確保する（組み立てる関数の積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn reserve<'b>(out: &mut Out<'b>, w: &crate::doc::weights::BuildWeights, budget: &'b Budget<'b>) -> Result<(), Error> {
+    out.nodes = MVec::with_capacity(budget, cap(w.shapes)?)?;
+    out.groups = MVec::with_capacity(budget, cap(w.groups)?)?;
+    out.templates = MVec::with_capacity(budget, cap(w.templates)?)?;
+    // clip・mask の効果の分だけを前もって確保する（filter の効果は並びの長さの上限で大きく見積もるので、積むたびに伸ばす。M4 の
+    // 単位 C の 1 回目のレビュー）
+    out.effects = MVec::with_capacity(budget, cap(w.masks)?)?;
+    out.verbs = MVec::with_capacity(budget, cap(w.verbs)?)?;
+    out.coords = MVec::with_capacity(budget, cap(w.coords)?)?;
+    out.dashes = MVec::with_capacity(budget, cap(w.dashes)?)?;
+    out.shapes = MVec::with_capacity(budget, cap(w.clip_shapes)?)?;
+    out.grads = MVec::with_capacity(budget, cap(w.gradients)?)?;
+    out.pats = MVec::with_capacity(budget, cap(w.patterns)?)?;
+    out.gstops = MVec::with_capacity(budget, cap(w.stops)?)?;
+    out.markers = MVec::with_capacity(budget, cap(w.markers)?)?;
+    Ok(())
 }
 
 /// たどり終えた木を閉じる（効果の参照先・グラデーションの塗り・表示の並び・大きさ・背景。積み上げの枠を小さくするため分ける）。
@@ -1170,9 +1190,9 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
         o.filt |= cut;
         o.filters = filters;
         out.bbox_need = out.bbox_need.saturating_add(1);
-        // 照明の中身の箱：中の図形と画像の見える矩形を集める（M4 の単位 E2d）
+        // 照明の中身の箱：中の図形と画像の箱を集める（M4 の単位 E2d）
         if moves & FILT_VISIBLE != 0 {
-            out.lit_need = out.lit_need.saturating_add(1);
+            out.lit.need = out.lit.need.saturating_add(1);
         }
         if let Some(rec) = shape {
             o.shape = u32::try_from(out.shapes.len()).map_err(|_| too_big())?;
@@ -1182,6 +1202,9 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
         }
     }
     out.open.push(o)?;
+    if out.lit.need > 0 {
+        lit::open(d, item, out, moves & FILT_VISIBLE != 0, budget)?;
+    }
     Ok(())
 }
 
@@ -1190,7 +1213,10 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
 /// する群がない）なら不透明度を α に掛けて消す（ADR-114 (8)・ADR-119 (3)・ADR-120・ADR-121 (2)）。部分木に様式で混ぜ方の
 /// 要素がない隔てだけの群も消す（ADR-121 (1)・ADR-122 (1)）。
 fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let depth = u32::try_from(out.open.len()).map_err(|_| too_big())?;
     let Some(mut o) = out.open.pop() else { return Ok(()) };
+    // 照明の中身の箱（M4 の単位 E2d）
+    let lit_box = if out.lit.need > 0 { lit::close(out, depth) } else { None };
     budget.spend(cost::OP_STEP)?;
     // 効果（url の clip-path・mask と CSS の基本の形と filter。ADR-130・M4 の単位 C）
     let has_filter = o.filters[1] > 0;
@@ -1203,7 +1229,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     if has_fx && o.kind == 0 && o.shape != SHAPE_VIEWPORT {
         out.bbox_need = out.bbox_need.saturating_sub(1);
         if o.filt & FILT_VISIBLE != 0 {
-            out.lit_need = out.lit_need.saturating_sub(1);
+            out.lit.need = out.lit.need.saturating_sub(1);
         }
     }
     if o.shape != crate::xml::NONE && o.shape != SHAPE_VIEWPORT {
@@ -1312,7 +1338,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 }
             }
         }
-        // 照明の中身の箱（M4 の単位 E2d）：中身の見える矩形を整数へ外へ丸めたもの。marker・filter か mask を掛けた子・有限でない箱
+        // 照明の中身の箱（M4 の単位 E2d。[`lit`]）。marker・filter か mask を掛けた子・有限でない箱
         // があるか、根の CSS の箱で描く根の svg か、feImage の参照先の中（箱を丸めずに集める）なら決められない（空のまま：計画は
         // 中身の箱を見ない）
         if o.filt & FILT_VISIBLE != 0
@@ -1322,7 +1348,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             && let Some(e) = out.effects.get_mut(o.filters[0].saturating_add(o.filters[1]) as usize)
         {
             // 中身が何も描かなければ、決められないものと分けて面積 0 の箱
-            let v = visible_px(o.vbox);
+            let v = lit_box.map_or(Rect::EMPTY, |b| b.bounds());
             e.bbox = if v.is_empty() { Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { v };
         }
         // pattern の中身と feImage の参照先の中身：Chrome 158 は、この 2 つの中身を絵として記録するときに「層・描く命令 1 つ・
@@ -1550,7 +1576,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         // 外接矩形を親の子の座標系へ写して足す（型紙への道は伝えない。Chrome と同じく子の箱を写した和）。feImage の参照先の
         // 型紙の中は、見える矩形も同じに写して足す（M4 の単位 E1c）
         let boxes = out.bbox_need > 0 && !o.bbox.is_empty();
-        let visible = (out.vbox_need > 0 || out.lit_need > 0) && !o.vbox.is_empty();
+        let visible = out.vbox_need > 0 && !o.vbox.is_empty();
         if o.kind == 0 && (boxes || visible) {
             budget.spend(cost::OP_STEP.saturating_mul(8))?;
             let to = if p.ctm_children == o.ctm_children { None } else { Some(p.ctm_children.invert()) };
@@ -1577,6 +1603,16 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 }
             }
         }
+        let to = p.ctm_children;
+        if o.kind == 0
+            && out.lit.need > 0
+            && let Some(b) = lit_box
+        {
+            budget.spend(cost::OP_STEP.saturating_mul(8))?;
+            lit::close_into_parent(out, &b, &o.ctm_children, &to)?;
+        }
+    }
+    if let Some(p) = out.open.last_mut() {
         // marker を付けた図形・% の長さがあることを、型紙の根まで伝える（M4 の単位 E1c）
         if o.kind == 0 {
             p.vall |= o.vall;
@@ -2279,8 +2315,8 @@ struct Out<'b> {
     sbox_need: u32,
     /// 見える矩形の要る開いた要素の数（feImage の参照先の型紙の根。0 なら見える矩形を求めない。M4 の単位 E1c）
     vbox_need: u32,
-    /// 見える矩形の要る開いた要素の数（照明のある filter を掛けた要素。[`FILT_VISIBLE`]。M4 の単位 E2d）
-    lit_need: u32,
+    /// 照明のある filter を掛けた要素（[`FILT_VISIBLE`]）の中身の箱の置き場（M4 の単位 E2d）
+    lit: lit::Lit<'b>,
     /// 大きさを中身で決める文書で根の viewBox の幅か高さが 0（外接矩形だけを集め、何も描かない。ADR-78 (7)）
     bbox_only: bool,
     /// グラデーションの要素と stop と、木の終わりに解く塗り（C3）
@@ -2398,6 +2434,38 @@ fn range_of(start: usize, end: usize) -> Result<[u32; 2], Error> {
 
 fn too_big() -> Error {
     Error::limit(crate::error::Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Build)
+}
+
+/// line の要素の幾何（端の点の属性）を置き場に書き、端の点の f32 の箱を返す（照明の中身の箱。M4 の単位 E2d）。[`visit`] の積み上げの
+/// 枠を小さくするため分ける。
+#[inline(never)]
+fn line_shape(
+    d: &Document<'_>,
+    n: &crate::xml::Node,
+    c: &Computed,
+    base: &Base,
+    out: &mut Out<'_>,
+    budget: &Budget<'_>,
+) -> Result<Option<[f32; 4]>, Error> {
+    // 読めた長さが % か（feImage の参照先の型紙の印。[`visit`] の注）
+    let mut pct = false;
+    let mut get = |name: &[u8], axis: Axis| -> Result<f64, Error> {
+        let (v, p) = attr_length(d, n, name, c, base, axis, budget)?;
+        pct = pct || p;
+        Ok(v.unwrap_or(0.0))
+    };
+    let p1 = Point::new(get(b"x1", Axis::X)?, get(b"y1", Axis::Y)?);
+    let p2 = Point::new(get(b"x2", Axis::X)?, get(b"y2", Axis::Y)?);
+    if pct
+        && out.vbox_need > 0
+        && let Some(o) = out.open.as_mut_slice().last_mut()
+    {
+        o.vall |= VALL_REL;
+    }
+    budget.spend(cost::OP_STEP)?;
+    let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
+    geom::line(&mut pw, p1, p2)?;
+    Ok(lit::line_box(p1, p2))
 }
 
 /// 描く木に入る要素を 1 つ見る（図形ならパスの節を作る）。
@@ -2525,6 +2593,9 @@ fn visit(
     let start_c = out.coords.len();
     // 幾何：宣言ごとに読むもの（パスのデータと points）は置き場の範囲、図形は節ごとに書く
     let mut shared: Option<Ranges> = None;
+    let mut decl: Option<DeclKey> = None;
+    // line の端の点の f32 の箱（照明の中身の箱。M4 の単位 E2d）
+    let mut line32: Option<[f32; 4]> = None;
     let mut shape = 0u8;
     // objectBoundingBox の pattern の f32 の箱（rect・circle・ellipse は形の値から。ほかは外接矩形から。ADR-154）
     let mut obb32: Option<[f32; 4]> = None;
@@ -2536,6 +2607,7 @@ fn visit(
             }
             let kind = if g.d_attr != 0 { KEY_D_ATTR } else { KEY_D_CSS };
             let key = DeclKey::new(g.d_src, g.d, kind);
+            decl = Some(key);
             shared = geometry_slot(d, keys, slots, out, &key, budget)?;
         }
         b"polyline" | b"polygon" => {
@@ -2545,7 +2617,9 @@ fn visit(
             };
             let src = if a.flags & FLAG_IN_STORE != 0 { SRC_STORE } else { SRC_INPUT };
             let kind = if local == b"polygon" { KEY_POLYGON } else { KEY_POLYLINE };
-            shared = geometry_slot(d, keys, slots, out, &DeclKey::new(src, a.value, kind), budget)?;
+            let key = DeclKey::new(src, a.value, kind);
+            decl = Some(key);
+            shared = geometry_slot(d, keys, slots, out, &key, budget)?;
         }
         b"rect" => {
             let (x, y) = (v0(G_X, Axis::X), v0(G_Y, Axis::Y));
@@ -2594,26 +2668,7 @@ fn visit(
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, rx, ry)?;
         }
-        b"line" => {
-            // 読めた長さが % か（feImage の参照先の型紙の印。上の注）
-            let mut pct = false;
-            let mut get = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-                let (v, p) = attr_length(d, n, name, c, &base, axis, budget)?;
-                pct = pct || p;
-                Ok(v.unwrap_or(0.0))
-            };
-            let p1 = Point::new(get(b"x1", Axis::X)?, get(b"y1", Axis::Y)?);
-            let p2 = Point::new(get(b"x2", Axis::X)?, get(b"y2", Axis::Y)?);
-            if pct
-                && out.vbox_need > 0
-                && let Some(o) = out.open.as_mut_slice().last_mut()
-            {
-                o.vall |= VALL_REL;
-            }
-            budget.spend(cost::OP_STEP)?;
-            let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
-            geom::line(&mut pw, p1, p2)?;
-        }
+        b"line" => line32 = line_shape(d, n, c, &base, out, budget)?,
         _ => return Ok(()),
     }
     let (verbs, coords) = match shared {
@@ -2624,7 +2679,10 @@ fn visit(
         mark_empty(out, item.node);
         return Ok(());
     }
-    let need = [out.bbox_need, out.sbox_need, visible_need(out)];
+    if out.lit.need > 0 {
+        lit::shape(d, keys, out, item, local, decl.as_ref(), obb32.or(line32), budget)?;
+    }
+    let need = [out.bbox_need, out.sbox_need, out.vbox_need];
     let path = PathRef {
         verbs: out
             .verbs
@@ -2637,8 +2695,18 @@ fn visit(
             .get(coords[0] as usize..(coords[0] as usize).saturating_add(coords[1] as usize))
             .unwrap_or(&[]),
     };
-    let geo =
-        shape_geometry(path, item, local, &mut out.open, &mut out.groups, need, d.refs.weights.markers > 0, budget)?;
+    let geo = shape_geometry(
+        d,
+        path,
+        item,
+        local,
+        out.root.as_ref(),
+        &mut out.open,
+        &mut out.groups,
+        &mut out.lit,
+        need,
+        budget,
+    )?;
     let Some((ctm, bounds, only_moves)) = geo else {
         return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
     };
@@ -2673,7 +2741,7 @@ fn visit(
     // feImage の参照先の型紙の中の marker を付けた図形：型紙を見える矩形で切らない（Chrome は marker も見える矩形に入れる。
     // M4 の単位 E1c）
     if marked
-        && (out.vbox_need > 0 || out.lit_need > 0)
+        && (out.vbox_need > 0 || out.lit.need > 0)
         && let Some(o) = out.open.as_mut_slice().last_mut()
     {
         o.vall |= VALL_MARKER;
@@ -2758,6 +2826,9 @@ fn visit(
     } else {
         Rect::EMPTY
     };
+    if out.lit.need > 0 && (fill.is_some() || stroke.is_some()) {
+        lit::drawn(out)?;
+    }
     let l = &c.line;
     let mut flags = 0u8;
     if fill.is_some() {
@@ -2922,6 +2993,9 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
             && shown(w, h)
         {
             image_bbox(out, Rect { x0: x, y0: y, x1: x + w, y1: y + h });
+            if out.lit.need > 0 {
+                lit::image(out, [x, y, w, h])?;
+            }
         }
         return Ok(());
     };
@@ -2952,6 +3026,9 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
         y1: f64::from(dst[1] + dst[3]),
     };
     image_bbox(out, view);
+    if out.lit.need > 0 {
+        lit::image(out, [x, y, w, h])?;
+    }
     if !(r.x1 > r.x0 && r.y1 > r.y0) {
         return Ok(());
     }
@@ -2998,6 +3075,9 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     }
     // 写す元の矩形（f32）が画像の全体でない（slice が画像を切る）印：要素を指す feImage の層の中で写し方を分ける（Chrome 158 は
     // 切られる画像を素の画像の道で、切られない画像を pattern のタイルの中と同じ道で写す。ADR-209 (1)(f)）
+    if out.lit.need > 0 {
+        lit::drawn(out)?;
+    }
     let whole = [0.0f32, 0.0, iw as f32, ih as f32];
     let cropped = if src_rect == whole { 0.0 } else { 1.0 };
     let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
@@ -3083,8 +3163,8 @@ fn used_image_size(w: Option<f64>, h: Option<f64>, iw: f64, ih: f64) -> (f64, f6
 /// 画像の表示の領域を、開いた群の clip-path・mask の objectBoundingBox の箱と、feImage の参照先の型紙の見える矩形に入れる
 /// （hidden も入る。値が有限のときだけ）。
 fn image_bbox(out: &mut Out<'_>, view: Rect) {
-    let (boxes, visible) = (out.bbox_need > 0, visible_need(out));
-    if (boxes || visible > 0)
+    let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
+    if (boxes || visible)
         && let Some(o) = out.open.as_mut_slice().last_mut()
         && [view.x0, view.y0, view.x1, view.y1].iter().all(|v| v.is_finite())
     {
@@ -3093,8 +3173,8 @@ fn image_bbox(out: &mut Out<'_>, view: Rect) {
             o.sbox = o.sbox.union(&view);
         }
         // feImage の参照先の型紙の中の画像は、表示の領域が見える矩形（Chrome と同じ。M4 の単位 E1c）
-        if visible > 0 {
-            o.vbox = visible_union(o.vbox, if visible == VISIBLE_PX { visible_px(view) } else { view });
+        if visible {
+            o.vbox = visible_union(o.vbox, view);
         }
     }
 }
@@ -3399,35 +3479,6 @@ fn visible_union(acc: Rect, b: Rect) -> Rect {
     }
 }
 
-/// [`visible_need`] の値：見える矩形をそのまま集める（feImage の参照先の型紙の中）・図形ごとに整数へ丸めて集める（照明のある
-/// filter を掛けた要素の中）。
-const VISIBLE_EXACT: u32 = 1;
-const VISIBLE_PX: u32 = 2;
-
-/// 見える矩形を集めるか（0：集めない）。
-fn visible_need(out: &Out<'_>) -> u32 {
-    if out.vbox_need > 0 {
-        VISIBLE_EXACT
-    } else if out.lit_need > 0 {
-        VISIBLE_PX
-    } else {
-        0
-    }
-}
-
-/// 見える矩形を整数へ外へ丸める（Chrome の filter の中身の絵の箱：図形ごとに自分の座標系で丸め、filter を掛けた要素の子の
-/// 座標系で和をとってもう 1 度丸める。間の群では丸めない。Chrome 159 の絵から決めた。M4 の単位 E2d。ADR-215 (3)）。面積 0 の箱は
-/// 空にする（feImage の参照先と違い、回した群で写しても面積が付かない）。有限の箱か [`Rect::EMPTY`] を受け取り、値は f32 の範囲に
-/// 切って f32 に丸めてから。
-fn visible_px(b: Rect) -> Rect {
-    if !(b.x1 > b.x0 && b.y1 > b.y0) {
-        return Rect::EMPTY;
-    }
-    let near = |v: f64| crate::math::clamp(v, f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
-    let (lo, hi) = (|v: f64| f64::from(near(v).floor()), |v: f64| f64::from(near(v).ceil()));
-    Rect { x0: lo(b.x0), y0: lo(b.y0), x1: hi(b.x1), y1: hi(b.y1) }
-}
-
 /// Chrome が feImage の参照先を描く層を切る「見える矩形」の、図形 1 つの分（図形の座標系。Chrome 158 の絵から決めた式。M4 の
 /// 単位 E1c。ADR-209 (2)）：外接矩形 `b`（塗りも線もない図形・visibility: hidden の図形も入る）を、線があれば（種類が none で
 /// なく太さが正。stroke-opacity・破線は見ない）太さの半分 h の決まった倍だけ四方へ広げる。倍は rect・circle・ellipse が 1、
@@ -3438,18 +3489,22 @@ fn visible_box(b: Rect, c: &Computed, local: &[u8], line_like: bool) -> Rect {
     if b.is_empty() || c.stroke.kind == crate::style::computed::PAINT_NONE || c.stroke_width <= 0.0 {
         return b;
     }
+    let d = c.stroke_width / 2.0 * stroke_reach(c, local, line_like);
+    Rect { x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d }
+}
+
+/// 見える矩形を線の太さの半分の何倍だけ広げるか（[`visible_box`]）。
+fn stroke_reach(c: &Computed, local: &[u8], line_like: bool) -> f64 {
     let l = &c.line;
     let square = if l.cap == 2 { core::f64::consts::SQRT_2 } else { 1.0 };
-    let k = if matches!(local, b"rect" | b"circle" | b"ellipse") {
+    if matches!(local, b"rect" | b"circle" | b"ellipse") {
         1.0
     } else if line_like {
         square
     } else {
         let miter = if l.join == 0 { l.miter_limit } else { 1.0 };
         crate::math::max(crate::math::max(miter, square), 1.0)
-    };
-    let d = c.stroke_width / 2.0 * k;
-    Rect { x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d }
+    }
 }
 
 /// 図形の外接矩形を開いた要素に足し（clip-path・mask の objectBoundingBox と線の箱）、transform-box が view-box でなければ参照の箱で
@@ -3458,13 +3513,15 @@ fn visible_box(b: Rect, c: &Computed, local: &[u8], line_like: bool) -> Rect {
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "置き場の欄を分けて渡す（パスが命令と座標の置き場を借りている）")]
 fn shape_geometry(
+    d: &Document<'_>,
     path: PathRef<'_>,
     item: &WalkItem,
     local: &[u8],
+    root: Option<&Computed>,
     open: &mut MVec<'_, Open>,
     groups: &mut MVec<'_, Group>,
+    lit: &mut lit::Lit<'_>,
     need: [u32; 3],
-    any_marker: bool,
     budget: &Budget<'_>,
 ) -> Result<Option<(Transform, Rect, bool)>, Error> {
     let c = &item.computed;
@@ -3479,7 +3536,7 @@ fn shape_geometry(
             // 有限でない箱（線の太さ × 倍があふれる）は足せないので、型紙を見える矩形で切らない（1 回目のレビュー）
             let v = visible_box(local_b, c, local, line_like);
             if [v.x0, v.y0, v.x1, v.y1].iter().all(|x| x.is_finite()) {
-                o.vbox = visible_union(o.vbox, if need[2] == VISIBLE_PX { visible_px(v) } else { v });
+                o.vbox = visible_union(o.vbox, v);
             } else if !v.is_empty() {
                 o.vall |= VALL_MARKER;
             }
@@ -3511,12 +3568,14 @@ fn shape_geometry(
     let ctm = if item.ctm_known {
         item.ctm
     } else {
-        match box_ctm(path, item, open, groups, budget)? {
-            Some(t) => t,
-            None => return Ok(None),
+        let Some((t, used)) = box_ctm(path, item, open, groups, budget)? else { return Ok(None) };
+        if lit.need > 0 {
+            let at = u32::try_from(open.len()).unwrap_or(u32::MAX);
+            lit::boxed_transform(d, item, root, lit, at, local, used, budget)?;
         }
+        t
     };
-    let (bounds, only_moves) = node_bounds(path, item, &ctm, local, any_marker, budget)?;
+    let (bounds, only_moves) = node_bounds(path, item, &ctm, local, d.refs.weights.markers > 0, budget)?;
     Ok(Some((ctm, bounds, only_moves)))
 }
 
@@ -3579,7 +3638,7 @@ fn box_ctm(
     open: &mut MVec<'_, Open>,
     groups: &mut MVec<'_, Group>,
     budget: &Budget<'_>,
-) -> Result<Option<Transform>, Error> {
+) -> Result<Option<(Transform, Rect)>, Error> {
     let c = &item.computed;
     // 親の子の変形が解けていなければ解けない（clipPath 自身の transform-box など。型紙の中身の親の変形は型紙の座標系。C6 の
     // 1 回目のレビュー）
@@ -3616,7 +3675,7 @@ fn box_ctm(
             g.transform = ctm;
         }
     }
-    Ok(Some(ctm))
+    Ok(Some((ctm, b)))
 }
 
 /// 移動の点の外接矩形（描く区間のないパスの marker の節の箱。C5 の 1 回目のレビュー）。
@@ -3986,14 +4045,35 @@ fn geometry_slot(
     {
         return Ok(Some((s.a, s.b)));
     }
+    let (v0, c0) = (out.verbs.len(), out.coords.len());
+    read_geometry(d, key, &mut out.verbs, &mut out.coords, &mut out.scratch, &mut out.points, false, budget)?;
+    let r = (range_of(v0, out.verbs.len())?, range_of(c0, out.coords.len())?);
+    if let Some(s) = slots.get_mut(i) {
+        *s = DeclSlot { a: r.0, b: r.1, done: 1, pct: 0, pad: [0; 2] };
+    }
+    Ok(Some(r))
+}
+
+/// 宣言 `key` の幾何を読んで `verbs`・`coords` に足す（`f32` なら数を Chrome の積み方で読み、点を足すたびに f32 に丸める：照明の
+/// 中身の箱だけ。M4 の単位 E2d）。`scratch`・`points` は一時の置き場。
+#[allow(clippy::too_many_arguments, reason = "置き場の欄を分けて渡す")]
+fn read_geometry<'b>(
+    d: &Document<'_>,
+    key: &DeclKey,
+    verbs: &mut MVec<'b, u8>,
+    coords: &mut MVec<'b, f64>,
+    scratch: &mut MVec<'_, u8>,
+    points: &mut MVec<'_, Point>,
+    f32: bool,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
     let buf = bufs.of(key.src);
     let span = Span::new(key.start as usize, key.end as usize);
-    let (v0, c0) = (out.verbs.len(), out.coords.len());
     match key.kind {
         KEY_D_ATTR => {
-            let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
-            path::path_data(span.of(buf), &mut pw, budget)?;
+            let mut pw = PathWriter::new(verbs, coords);
+            path::path_data_as(span.of(buf), &mut pw, f32, budget)?;
         }
         KEY_D_CSS => {
             // path("…") の文字列の escape を解いてから読む
@@ -4001,25 +4081,25 @@ fn geometry_slot(
             let f = v.next()?;
             let s = v.next()?;
             if f.kind == Tk::Function && ident_is(buf, f.inner, f.escaped, b"path") && s.kind == Tk::Str {
-                out.scratch.clear();
+                scratch.clear();
                 if s.escaped {
                     for ch in decode_string(buf, s.inner, budget) {
                         let (b, k) = crate::css::select::utf8_pub(ch?);
-                        out.scratch.append_slice(b.get(..k).unwrap_or(&[]))?;
+                        scratch.append_slice(b.get(..k).unwrap_or(&[]))?;
                     }
                 } else {
-                    out.scratch.append_slice(s.inner.of(buf))?;
+                    scratch.append_slice(s.inner.of(buf))?;
                 }
-                let text = out.scratch.as_slice();
-                let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
-                path::path_data(text, &mut pw, budget)?;
+                let text = scratch.as_slice();
+                let mut pw = PathWriter::new(verbs, coords);
+                path::path_data_as(text, &mut pw, f32, budget)?;
             }
         }
         _ => {
-            out.points.clear();
-            if path::points(span.of(buf), &mut out.points, budget)? {
-                let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
-                let pts = out.points.as_slice();
+            points.clear();
+            if path::points_as(span.of(buf), points, f32, budget)? {
+                let mut pw = PathWriter::new(verbs, coords);
+                let pts = points.as_slice();
                 // 点が 1 つの polyline は移動だけ（描かないが marker の頂点になる）、polygon は移動と閉じる区間（長さ 0 の閉じた
                 // 部分パス：線の端を描く）。Chrome と同じ（C5 の 1 回目のレビュー）
                 if !pts.is_empty() {
@@ -4038,11 +4118,7 @@ fn geometry_slot(
             }
         }
     }
-    let r = (range_of(v0, out.verbs.len())?, range_of(c0, out.coords.len())?);
-    if let Some(s) = slots.get_mut(i) {
-        *s = DeclSlot { a: r.0, b: r.1, done: 1, pct: 0, pad: [0; 2] };
-    }
-    Ok(Some(r))
+    Ok(())
 }
 
 /// feImage の参照先の型紙の中の % の長さ（M4 の単位 E1c。ADR-209 (1)(e)）：Chrome 158 は、参照先の描く要素（箱を作る要素。

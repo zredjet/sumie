@@ -591,6 +591,8 @@ fn decl_sizes_match_the_estimate() {
     assert_eq!(super::ctx_edge_size(), crate::doc::weights::CTX_EDGE_BYTES);
     assert_eq!(size_of::<super::Open>() as u64, crate::doc::weights::OPEN_BYTES);
     assert_eq!(size_of::<crate::tree::shape::ShapeRec>() as u64, crate::doc::weights::SHAPE_REC_BYTES);
+    // 照明の中身の箱（M4 の単位 E2d）
+    assert_eq!(super::lit::sizes(), [crate::doc::weights::LIT_BOX_BYTES, crate::doc::weights::LIT_DECL_BYTES]);
 }
 
 /// 群の多い文書（use で 400 回写した不透明度の群）も、木を作る段の見積もりの内で作る（群の表の上限。C1）。

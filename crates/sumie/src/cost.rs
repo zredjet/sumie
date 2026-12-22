@@ -296,6 +296,12 @@ pub(crate) const fn scan(bytes: u64) -> u64 {
     bytes
 }
 
+/// 読んだ数の字句 `bytes` バイトを、f32 の積み方（`values::svgnum::chrome_f32`）で読み直す手間（整数の部分は桁を数えてから下の桁へ戻るので
+/// 2 度。照明の中身の箱のパスのデータと points だけが払う。M4 の単位 E2d）。
+pub(crate) const fn reread32(bytes: u64) -> u64 {
+    scan(bytes).saturating_mul(2)
+}
+
 /// 数の字句を f64 に読む手間（`str::parse::<f64>`。字句のバイト数に比例する。読む分の `scan` とは別に払う）。
 pub(crate) const fn number(bytes: u64) -> u64 {
     bytes.saturating_mul(4).saturating_add(OP_STEP)

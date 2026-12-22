@@ -74,6 +74,9 @@ pub(crate) const SHAPE_REC_BYTES: u64 = 328;
 pub(crate) const TASK_BYTES: u64 = 120;
 /// 平らにする段の持ち主ごとの節と群の鎖の欄 1 つ（節か群の番号。`tree::flat::Links`。ADR-211）の大きさ
 pub(crate) const LINK_BYTES: u64 = 4;
+/// 照明の中身の箱の積み上げの 1 段（`tree::build::lit::LitBox`）と宣言ごとの箱（`DeclBox`）の大きさ（M4 の単位 E2d）
+pub(crate) const LIT_BOX_BYTES: u64 = 104;
+pub(crate) const LIT_DECL_BYTES: u64 = 20;
 pub(crate) const KEY_BYTES: u64 = 12;
 pub(crate) const SLOT_BYTES: u64 = 20;
 
@@ -144,6 +147,11 @@ pub(crate) struct Globals {
     decl_work: u64,
     decl_verbs: u64,
     decl_coords: u64,
+    /// 照明の中身の箱のために宣言をもう 1 度読んで箱を求める手間の和と、宣言 1 つの命令・座標の最大（照明のある文書だけが使う。
+    /// M4 の単位 E2d）
+    lit_work: u64,
+    lit_verbs: u64,
+    lit_coords: u64,
     dashes: u64,
     /// CSS の `d` の値・`points` の値の最大のバイト数（escape を解いた写しと点の一時の置き場）
     max_css_d: u64,
@@ -375,6 +383,7 @@ fn decl(
                 g.decl_work.saturating_add(eff.saturating_mul(cost::PATH_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.decl_verbs = g.decl_verbs.saturating_add(verbs);
             g.decl_coords = g.decl_coords.saturating_add(coords);
+            lit_decl(g, eff, eff.saturating_mul(cost::PATH_BYTE), verbs, coords);
             Ok(n)
         }
         _ => {
@@ -385,6 +394,36 @@ fn decl(
             Ok(PathCount::default())
         }
     }
+}
+
+/// 照明の中身の箱のために、値 `bytes` バイトのパスのデータか points をもう 1 度読んで（読む手間は `read`）箱を求める分を足す
+/// （`tree::build::lit` の宣言ごとの箱。M4 の単位 E2d）。
+fn lit_decl(g: &mut Globals, bytes: u64, read: u64, verbs: u64, coords: u64) {
+    g.lit_work = g
+        .lit_work
+        .saturating_add(read)
+        .saturating_add(cost::reread32(bytes))
+        .saturating_add(verbs.saturating_mul(cost::BOUNDS_SEGMENT))
+        .saturating_add(cost::BUILD_SPEC);
+    g.lit_verbs = g.lit_verbs.max(verbs);
+    g.lit_coords = g.lit_coords.max(coords);
+}
+
+/// 照明の中身の箱のために、要素 1 つが払う手間（`tree::build::lit`。M4 の単位 E2d）：置き場を 2 つまで積み（自分と表示の領域の
+/// 切り取りの群）、変形の指定（`moved` バイト。字句と数に、数の読み直し）を探して読み直し、表示の領域の属性（`view`：見る属性の数と
+/// 値のバイト数。svg と symbol だけ）を読み直し、宣言の鍵を引き（`keys` 個）、閉じて親に写す。
+fn lit_visit(specs: u64, moved: u64, view: (u64, u64), keys: u64) -> u64 {
+    specs
+        .saturating_mul(cost::OP_STEP)
+        .saturating_add(cost::BUILD_SPEC)
+        .saturating_add(
+            moved.saturating_mul(cost::BUILD_BYTE.saturating_add(cost::number(1)).saturating_add(cost::scan(1))),
+        )
+        .saturating_add(view.0.saturating_mul(cost::OP_STEP))
+        .saturating_add(view.1.saturating_mul(cost::BUILD_BYTE))
+        .saturating_add(cost::OP_STEP.saturating_add(cost::copy(LIT_BOX_BYTES)).saturating_mul(2))
+        .saturating_add(cost::search(keys))
+        .saturating_add(cost::OP_STEP.saturating_mul(8))
 }
 
 /// 小文字にする（ASCII の文字だけ。std の Unicode の表に依らない）。
@@ -615,6 +654,8 @@ fn global_pass<'b>(
                     g.decl_work.saturating_add(bytes.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
                 g.decl_verbs = g.decl_verbs.saturating_add(points_verbs(bytes));
                 g.decl_coords = g.decl_coords.saturating_add(points_coords(bytes));
+                let read = bytes.saturating_mul(cost::DECL_BYTE);
+                lit_decl(&mut g, bytes, read, points_verbs(bytes), points_coords(bytes));
             }
         }
     }
@@ -760,6 +801,8 @@ pub(crate) fn node_weights<'b>(
         // その項と数の欄の数の上限（宣言ごとの上限の最大）
         let mut fcount = (0u64, 0u64);
         let mut moved = false;
+        // 変形の宣言の値の最大のバイト数（照明の中身の箱が読み直す。M4 の単位 E2d）
+        let mut move_bytes = 0u64;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
         let mut own_d: Option<PathCount> = None;
@@ -799,6 +842,7 @@ pub(crate) fn node_weights<'b>(
                 }
                 if moves.contains(&p) {
                     moved = true;
+                    move_bytes = move_bytes.max(s.value.len() as u64);
                 }
                 // d と stroke-dasharray は宣言ごとに 1 度だけ読む（計算した値は頭の字句を 1 つ見るだけ）
                 if Some(s.prop) != d_id && Some(s.prop) != dash_id {
@@ -868,6 +912,13 @@ pub(crate) fn node_weights<'b>(
         // filter の宣言のある要素：並びを解いて効果と CSS の関数のプリミティブを積む（M4 の単位 C）
         // （型紙への道をたどる分・集めるたどりの上限 `all_work` には入れない：どちらも filter の並びを解かない。3 回目のレビュー）
         let fwork = if filt { filter_work(fbytes, fcount, ids, edges, g.filters) } else { 0 };
+        // 照明のある文書：中身の箱を集める（描く木をたどるときだけ。M4 の単位 E2d）
+        let lwork = if g.lights > 0 {
+            let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_bytes) } else { (0, 0) };
+            lit_visit(specs, move_bytes, view, g.keys)
+        } else {
+            0
+        };
         // marker を付けうる要素：3 つの marker の url を計算した値から引き（escape を解いて id を引く）、要素の辺をなめ、付けた
         // marker の記録を積み、文脈の塗りに line の塗りと太さ 0 の線の塗りを解く（marker の要素のある文書だけ。C5）
         if g.markers > 0 && crate::doc::refs::markable(local) {
@@ -954,7 +1005,7 @@ pub(crate) fn node_weights<'b>(
                 .saturating_add(write)
                 .saturating_add(node_push);
         }
-        w.push(x.saturating_add(fwork))?;
+        w.push(x.saturating_add(fwork).saturating_add(lwork))?;
         g.all_work = g.all_work.saturating_add(x);
         // 入れ子の svg・symbol は表示の領域で切る群と形の clip の節を作りうる（根の svg は切らない。C6）
         let vp_clip = svg && matches!(local, b"svg" | b"symbol") && i != 0;
@@ -1573,6 +1624,17 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
                 // 参照先への道のまだ描かない種類を型紙に付ける（1 回目のレビュー）
                 .saturating_add(templates.saturating_mul(cost::OP_STEP))
         })
+        // 照明の中身の箱：宣言ごとの箱の表を埋め、宣言をもう 1 度読む（M4 の単位 E2d）
+        .saturating_add(if g.lights > 0 {
+            g.lit_work
+                .saturating_add(cost::fill(keys.saturating_mul(LIT_DECL_BYTES)))
+                .saturating_add(cost::ALLOC_STEP.saturating_add(cost::OP_STEP))
+                .saturating_add(grow_work(opens, LIT_BOX_BYTES))
+                .saturating_add(grow_work(g.lit_verbs, 1))
+                .saturating_add(grow_work(g.lit_coords, 8))
+        } else {
+            0
+        })
         // 置き場を詰めて写す
         .saturating_add(cost::copy(out_bytes))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(32))
@@ -1616,6 +1678,15 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         })
         .saturating_add(if filter_fx == 0 { 0 } else { grow_bytes(all_effects, EFFECT_BYTES) })
         .saturating_add(if g.any_filter { grow_bytes(g.max_filter.saturating_mul(2), 1) } else { 0 })
+        // 照明の中身の箱の積み上げ・宣言ごとの箱・パスを読む一時の置き場（M4 の単位 E2d）
+        .saturating_add(if g.lights > 0 {
+            grow_bytes(opens, LIT_BOX_BYTES)
+                .saturating_add(keys.saturating_mul(LIT_DECL_BYTES))
+                .saturating_add(grow_bytes(g.lit_verbs, 1))
+                .saturating_add(grow_bytes(g.lit_coords, 8))
+        } else {
+            0
+        })
         // グラデーションの一時の表（C3）
         .saturating_add(g.gradients.saturating_mul(GRAD_REC_BYTES.saturating_add(RESOLVED_BYTES)))
         .saturating_add(g.stops.saturating_mul(GSTOP_BYTES))

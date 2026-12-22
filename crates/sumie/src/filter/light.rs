@@ -315,8 +315,24 @@ fn content_box(tree: &Tree, fuse: u32, m: &Transform) -> Option<PixelBox> {
     if !(b.x1 > b.x0 && b.y1 > b.y0) {
         return Some(PixelBox::EMPTY);
     }
-    Some(super::to_px([b.x0, b.y0, b.x1, b.y1], m))
+    let p = super::to_px_slack([b.x0, b.y0, b.x1, b.y1], m, SLACK);
+    // 幾何の決まった箱の外にある中身は、つぶして消さずに、箱の縁の 1 画素として残す（どちらの側にあるかが枠を決める）
+    let keep = |lo: i64, hi: i64| {
+        if lo >= GEOM.x1 {
+            (GEOM.x1.saturating_sub(1), GEOM.x1)
+        } else if hi <= GEOM.x0 {
+            (GEOM.x0, GEOM.x0.saturating_add(1))
+        } else {
+            (lo, hi)
+        }
+    };
+    let ((x0, x1), (y0, y1)) = (keep(p.x0, p.x1), keep(p.y0, p.y1));
+    Some(super::norm(PixelBox { x0, y0, x1, y1 }))
 }
+
+/// 中身の箱を画素へ外へ丸めるときのゆとり（画素）：辺が整数の外へこれより多く出たときだけ、次の画素まで広げる（Chrome 159 の絵の
+/// 縁から測った：.00095 は広げず、.00105 は広げる。ADR-215 (3)(イ)）。
+const SLACK: f64 = 1e-3;
 
 /// [`frames`] がプリミティブ `prims`・入力 `ni` 個の層に払う手間の上限（照明のない層は 0）。
 pub(crate) fn frames_work(prims: &[PlanPrim], ni: u64) -> u64 {

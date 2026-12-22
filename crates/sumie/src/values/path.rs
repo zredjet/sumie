@@ -34,6 +34,9 @@ pub(crate) enum Parsed {
     Error(usize),
 }
 
+/// Chrome の f32 の積み方で読み直す数の字句の長さの上限（[`Scanner::read_number`]）。
+const N32_BYTES: usize = 256;
+
 /// 走査（読むバイトを塊ずつ払う）。filter のプリミティブの数の属性（`values::svgnum`）も使う。
 pub(crate) struct Scanner<'s, 'b> {
     s: &'s [u8],
@@ -163,6 +166,26 @@ impl<'s, 'b> Scanner<'s, 'b> {
         Ok(Some(v))
     }
 
+    /// [`Scanner::number`]。`f32` なら、読んだ字句を Chrome の f32 の積み方で値にする（`values::svgnum::chrome_f32`。[`N32_BYTES`] を
+    /// 超える字句は最も近い f32。有限でなければ読めない数）。
+    fn read_number(&mut self, f32: bool) -> Result<Option<f64>, Error> {
+        let i0 = self.i;
+        let Some(v) = self.number()? else { return Ok(None) };
+        if !f32 {
+            return Ok(Some(v));
+        }
+        let i1 = self.i;
+        let n = i1.saturating_sub(i0);
+        // 長い字句は最も近い f32（払わずに長く回らない）
+        if n > N32_BYTES {
+            let v = v as f32;
+            return Ok(v.is_finite().then_some(f64::from(v)));
+        }
+        self.budget.spend(crate::cost::reread32(n as u64))?;
+        let v = crate::values::svgnum::chrome_f32(self, i0, i1)?;
+        Ok(v.is_finite().then_some(f64::from(v)))
+    }
+
     /// 弧の旗（1 字の `0`・`1`）。
     fn flag(&mut self) -> Result<Option<bool>, Error> {
         let f = match self.at(self.i)? {
@@ -205,6 +228,17 @@ fn is_command(b: u8) -> bool {
 
 /// パスのデータ `s` を読んで `w` に書く（[`Parsed`] を返す。誤りの前までは書く）。
 pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_>) -> Result<Parsed, Error> {
+    path_data_as(s, w, false, budget)
+}
+
+/// [`path_data`]。`f32` なら数を Chrome の f32 の積み方で読み（[`Scanner::read_number`]）、相対の点と映しの点を足すたびに f32 に
+/// 丸める（Chrome のパスの点の値。照明の中身の箱の縁を画素まで合わせる。M4 の単位 E2d。ADR-215 (3)(イ)）。
+pub(crate) fn path_data_as(
+    s: &[u8],
+    w: &mut PathWriter<'_, '_>,
+    f32: bool,
+    budget: &Budget<'_>,
+) -> Result<Parsed, Error> {
     let budget = budget_ref(budget);
     let mut sc = Scanner::new(s, budget);
     sc.skip_wsp()?;
@@ -247,7 +281,7 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
             let v = if cmd.upper() == b'A' && (k == 3 || k == 4) {
                 sc.flag()?.map(|f| if f { 1.0 } else { 0.0 })
             } else {
-                sc.number()?
+                sc.read_number(f32)?
             };
             let Some(v) = v else { return Ok(Parsed::Error(sc.i)) };
             if let Some(x) = a.get_mut(k) {
@@ -256,7 +290,13 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
         }
         let rel = cmd.is_ascii_lowercase();
         let cur = w.current();
-        let pt = |x: f64, y: f64| if rel { Point::new(cur.x + x, cur.y + y) } else { Point::new(x, y) };
+        // 足した値（`f32` なら f32 に丸める：f32 の和と同じ値。あふれれば無限で、下の確かめが誤りにする）
+        let put = |v: f64| if f32 { f64::from(v as f32) } else { v };
+        let pt = |x: f64, y: f64| if rel { Point::new(put(cur.x + x), put(cur.y + y)) } else { Point::new(x, y) };
+        let mirror = |c: Point| {
+            let p = reflect(c, cur);
+            Point::new(put(p.x), put(p.y))
+        };
         let upper = cmd.upper();
         if after_close && !matches!(upper, b'M' | b'Z') {
             w.move_implicit()?;
@@ -276,9 +316,9 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
             }
             b'H' | b'V' => {
                 let p = if upper == b'H' {
-                    Point::new(if rel { cur.x + a0 } else { a0 }, cur.y)
+                    Point::new(if rel { put(cur.x + a0) } else { a0 }, cur.y)
                 } else {
-                    Point::new(cur.x, if rel { cur.y + a0 } else { a0 })
+                    Point::new(cur.x, if rel { put(cur.y + a0) } else { a0 })
                 };
                 if !fin(&[p]) {
                     return Ok(Parsed::Error(at));
@@ -294,7 +334,7 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
                 last_ctrl = c2;
             }
             b'S' => {
-                let c1 = if matches!(prev.upper(), b'C' | b'S') { reflect(last_ctrl, cur) } else { cur };
+                let c1 = if matches!(prev.upper(), b'C' | b'S') { mirror(last_ctrl) } else { cur };
                 let (c2, p) = (pt(a0, a1), pt(a2, a3));
                 if !fin(&[c1, c2, p]) {
                     return Ok(Parsed::Error(at));
@@ -311,7 +351,7 @@ pub(crate) fn path_data(s: &[u8], w: &mut PathWriter<'_, '_>, budget: &Budget<'_
                 last_ctrl = c1;
             }
             b'T' => {
-                let c1 = if matches!(prev.upper(), b'Q' | b'T') { reflect(last_ctrl, cur) } else { cur };
+                let c1 = if matches!(prev.upper(), b'Q' | b'T') { mirror(last_ctrl) } else { cur };
                 let p = pt(a0, a1);
                 if !fin(&[c1, p]) {
                     return Ok(Parsed::Error(at));
@@ -347,6 +387,11 @@ fn reflect(c: Point, about: Point) -> Point {
 /// `points` を読んで点の並びを `out` に足す。途中に誤りがあれば偽を返す（呼び手は何も描かない）。数が奇数なら最後を
 /// 捨てる。
 pub(crate) fn points(s: &[u8], out: &mut MVec<'_, Point>, budget: &Budget<'_>) -> Result<bool, Error> {
+    points_as(s, out, false, budget)
+}
+
+/// [`points`]。`f32` なら数を Chrome の f32 の積み方で読む（[`path_data_as`]）。
+pub(crate) fn points_as(s: &[u8], out: &mut MVec<'_, Point>, f32: bool, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
     let mut sc = Scanner::new(s, budget);
     sc.skip_wsp()?;
@@ -363,7 +408,7 @@ pub(crate) fn points(s: &[u8], out: &mut MVec<'_, Point>, budget: &Budget<'_>) -
         if sc.at(sc.i)?.is_none() {
             return Ok(true);
         }
-        let Some(v) = sc.number()? else { return Ok(false) };
+        let Some(v) = sc.read_number(f32)? else { return Ok(false) };
         first = false;
         match pending.take() {
             Some(x) => out.push(Point::new(x, v))?,

@@ -20,6 +20,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind, Lexer, Token, decode, ident_is};
 use crate::error::Error;
+use crate::geom::Chain;
 use crate::math;
 use crate::mem::{Plain, lower_bound};
 use crate::xml::lex::Span;
@@ -747,6 +748,25 @@ pub(crate) fn transform_none(s: &[u8], range: Span, attr: bool, budget: &Budget<
 /// `rotate`・`skewX`・`skewY`（名前は大文字小文字を区別する）、引数は単位のない数で `,` は省いてよく、名前と `(` の間に
 /// 空白を書ける。CSS の注釈（`/` を含むもの）は書けない。空の値と `none` は単位の行列。読めなければ None。
 pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Transform>, Error> {
+    transform_attr_as(s, range, None, budget)
+}
+
+/// [`transform_attr`]。関数を 1 つずつ `chain` に積む（数は Chrome の f32 の積み方で読む。M4 の単位 E2d）。
+pub(crate) fn transform_attr_chain(
+    s: &[u8],
+    range: Span,
+    chain: &mut Chain,
+    budget: &Budget<'_>,
+) -> Result<Option<Transform>, Error> {
+    transform_attr_as(s, range, Some(chain), budget)
+}
+
+fn transform_attr_as(
+    s: &[u8],
+    range: Span,
+    mut chain: Option<&mut Chain>,
+    budget: &Budget<'_>,
+) -> Result<Option<Transform>, Error> {
     let budget = budget_ref(budget);
     // `/` は SVG の書き方にない（CSS の字句は注釈を黙って飛ばすので、先にバイトで見る）
     if has_byte(s, range, b'/', budget)? {
@@ -784,6 +804,7 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
             _ => return Ok(None),
         };
         let mut a = [0.0f64; 6];
+        let mut a32 = [0.0f64; 6];
         let mut n = 0usize;
         loop {
             if v.eat(Kind::RParen)? {
@@ -792,9 +813,16 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
             if n >= max || (n > 0 && v.eat(Kind::Comma)? && v.peek()?.kind == Kind::RParen) {
                 return Ok(None);
             }
+            let t = v.peek()?;
             let Some(x) = v.number()? else { return Ok(None) };
             if let Some(slot) = a.get_mut(n) {
                 *slot = x;
+            }
+            if chain.is_some()
+                && let Some(slot) = a32.get_mut(n)
+            {
+                // SVG の数の文法で読めない書き方（CSS の字句だけが受ける `1.` など）と f32 の外は f64 の値を丸める
+                *slot = svgnum::number_f32(s, t.span, budget)?.unwrap_or(f64::from(x as f32));
             }
             n = n.saturating_add(1);
         }
@@ -811,6 +839,20 @@ pub(crate) fn transform_attr(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
             b"skewX" => Transform { c: math::tan(a0 * math::DEG_TO_RAD), ..Transform::IDENTITY },
             _ => Transform { b: math::tan(a0 * math::DEG_TO_RAD), ..Transform::IDENTITY },
         };
+        if let Some(c) = chain.as_deref_mut() {
+            let [a0, a1, a2, a3, a4, a5] = a32;
+            match name {
+                b"matrix" => c.matrix(&Transform { a: a0, b: a1, c: a2, d: a3, e: a4, f: a5 }),
+                b"translate" => c.translate(a0, if n > 1 { a1 } else { 0.0 }, 0.0),
+                b"scale" => c.scale(a0, if n > 1 { a1 } else { a0 }, 1.0),
+                b"rotate" if n == 3 => {
+                    c.translate(a1, a2, 0.0);
+                    c.turn(&rotate(a0, None));
+                    c.translate(-a1, -a2, 0.0);
+                }
+                _ => c.turn(&t),
+            }
+        }
         m = m.then(&t);
         if !m.finite() {
             return Ok(None);
@@ -838,6 +880,11 @@ fn sin_cos_deg(deg: f64) -> (f64, f64) {
     }
     let rad = r * math::DEG_TO_RAD;
     (math::sin(rad), math::cos(rad))
+}
+
+/// 360 度の倍数の角度か。
+pub(crate) fn whole_turn(deg: f64) -> bool {
+    deg % 360.0 == 0.0
 }
 
 /// `deg` 度の回転（`center` があればその点のまわり）。
@@ -914,6 +961,18 @@ pub(crate) fn transform_css(
     range: Span,
     viewport: bool,
     resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    budget: &Budget<'_>,
+) -> Result<Option<(CssTransform, bool)>, Error> {
+    transform_css_as(s, range, viewport, resolve, None, budget)
+}
+
+/// [`transform_css`]。`chain` があれば、関数を 1 つずつ積む（移動と拡大の数は最も近い f32、ほかは f64。M4 の単位 E2d）。
+pub(crate) fn transform_css_as(
+    s: &[u8],
+    range: Span,
+    viewport: bool,
+    resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    mut chain: Option<&mut Chain>,
     budget: &Budget<'_>,
 ) -> Result<Option<(CssTransform, bool)>, Error> {
     let budget = budget_ref(budget);
@@ -1072,6 +1131,23 @@ pub(crate) fn transform_css(
             (None, _) if none => Matrix4::IDENTITY,
             (None, _) => Matrix4::perspective(a0),
         };
+        if let Some(c) = chain.as_deref_mut() {
+            let r = |v: f64| f64::from(v as f32);
+            match (func, &t2) {
+                (1..=3, Some(t)) => c.translate(r(t.e), r(t.f), 0.0),
+                (4..=6, Some(t)) => c.scale(r(t.a), r(t.d), 1.0),
+                (0, Some(t)) => c.matrix(t),
+                (_, Some(t)) => c.turn(t),
+                (12, _) => c.translate(0.0, 0.0, r(a0)),
+                (13, _) => c.translate(r(a0), r(a1), r(a2)),
+                (14, _) => c.scale(1.0, 1.0, r(a0)),
+                (15, _) => c.scale(r(a0), r(a1), r(a2)),
+                (16 | 17, _) if whole_turn(a0) => c.still(),
+                (18, _) if whole_turn(a3) || t4 == Matrix4::IDENTITY => c.still(),
+                (19, _) if none => c.still(),
+                _ => c.solid(&t4),
+            }
+        }
         if let Some(t) = t2 {
             m2 = m2.then(&t);
         } else {

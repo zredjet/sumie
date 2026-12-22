@@ -32,7 +32,7 @@ fn check_all(cases: &[Case]) -> Vec<String> {
 }
 
 /// 組の名前・組・許す差の最大。
-const GROUPS: [(&str, &[Case], u8); 14] = [
+const GROUPS: [(&str, &[Case], u8); 15] = [
     ("value", data::VALUE, 1),
     ("edge", data::EDGE, 1),
     ("syntax", data::SYNTAX, 1),
@@ -43,6 +43,7 @@ const GROUPS: [(&str, &[Case], u8); 14] = [
     ("flat", data::FLAT, 1),
     ("special", data::SPECIAL, 1),
     ("content", data::CONTENT, 2),
+    ("boxes", data::BOXES, 0),
     ("narrow", data::NARROW, 1),
     ("reach", data::REACH, 1),
     ("image", data::IMAGE, 6),
@@ -52,7 +53,7 @@ const GROUPS: [(&str, &[Case], u8); 14] = [
 /// 照明は Chrome と同じ（ADR-215）：値（`VALUE`）・法線の枠（`EDGE`）・文法と光源の選び方（`SYNTAX`）・変形と単位（`UNITS`）・
 /// 決まった色の α（`FLAT`）・光源が面に触れる形とあふれる大きさ（`SPECIAL`）・linearRGB（`SPACE`）・連鎖（`CHAIN`）は ±1
 /// （指数の大きい冪とちょうど半分の丸め。縮小の下は ±2）の内。回した・斜めの群の下（`LOCAL`）は局所の面の縁の差だけ。
-/// 中身の箱（`CONTENT`）・後ろの段が要る範囲を狭める形（`NARROW`）・段ごとの値の箱（`REACH`）は、どの辺で縁の画素を
+/// 中身の箱（`CONTENT`）とその積み方（`BOXES`：f32 の丸めの分だけ画素の境から出る辺）・後ろの段が要る範囲を狭める形（`NARROW`）・段ごとの値の箱（`REACH`）は、どの辺で縁の画素を
 /// くり返すかまで同じ。feImage（`IMAGE`）は写しの丸めの差だけ。既知の差は `KNOWN`（ADR-215 (8)）。
 #[test]
 fn lighting_matches_chrome() {
@@ -900,8 +901,9 @@ fn content_boxes_follow_the_visible_rects() {
     let own = Some([3.0, 4.0, 13.0, 9.0]);
     for (body, want) in [
         (r.to_owned(), own),
-        // 図形の座標系で外へ丸めてから写し、群の座標系でもう 1 度丸める
-        (format!("<g transform=\"translate(.5 .5)\">{r}</g>"), Some([3.0, 4.0, 14.0, 10.0])),
+        // 数える箱は丸めずに写して filter を掛けた要素の子の座標系で外へ丸め（4,4 と 13,10）、描かれる箱は図形の座標系で外へ丸めて
+        // から写す（3.5,4.5 と 13.5,9.5）：その和
+        (format!("<g transform=\"translate(.5 .5)\">{r}</g>"), Some([3.5, 4.0, 13.5, 10.0])),
         (
             format!("{r}<rect x=\"20\" y=\"1\" width=\"3\" height=\"2\" visibility=\"hidden\"/>"),
             Some([3.0, 1.0, 23.0, 9.0]),
@@ -910,6 +912,15 @@ fn content_boxes_follow_the_visible_rects() {
         (format!("{r}<rect x=\"20\" width=\"3\" height=\"2\" display=\"none\"/>"), own),
         // 幅は f32 に丸めてから整数へ外へ
         ("<rect x=\"3\" y=\"4\" width=\"10.0000000001\" height=\"5\"/>".to_owned(), own),
+        // パスの数は Chrome の f32 の積み方で読み、相対の点は足すたびに f32 に丸める。左 −25 から右 37 までの幅 62 は f32 で
+        // ちょうど表せる
+        ("<path d=\"M-25 4H37V9H-25z\"/>".to_owned(), Some([-25.0, 4.0, 37.0, 9.0])),
+        // 左 −9.8 から右 12 までの幅は f32 で表せず、次の f32 に上げた 左 ＋ 幅 が 12 を越える
+        ("<path d=\"M-9.8 4H12V9H-9.8z\"/>".to_owned(), Some([-10.0, 4.0, 13.0, 9.0])),
+        // 数 1 つが長くても、最も近い f32 で読む
+        (format!("<path d=\"M3.{}1 4H13V9H3z\"/>", "0".repeat(900)), own),
+        // 自分の箱を作らない要素（display: contents）の変形は使わない
+        (format!("<g transform=\"translate(20 20)\" style=\"display:contents\">{r}</g>"), own),
         // 引けない mask・clip-path は、書かなかったのと同じ
         (format!("<g mask=\"url(#none)\" clip-path=\"url(#none)\">{r}</g>"), own),
         // 何も描かない中身・面積 0 の図形（回した群の中でも面積は付かない）
@@ -941,6 +952,96 @@ fn content_boxes_follow_the_visible_rects() {
     for list in ["url(#f) url(#none)", "url(#f) url(#o)", "url(#f) opacity(.5)"] {
         let src = doc64("", &format!("{defs}<g style=\"filter:{list}\">{r}</g>"));
         assert!(content_boxes_of(&src).iter().all(Option::is_none), "{list}");
+    }
+}
+
+/// 中身の箱を集める手間と確保は、木を作る段の見積もりに入る：宣言の読み直し（パスのデータ・points・変形・viewBox）と、開いた要素
+/// ごとの置き場。照明を持たない同じ形との差どうしでも、見積もりの増えは実際の増え以上。1 回の払いは中止の間隔の内。
+#[test]
+fn content_boxes_are_estimated_and_paid_in_chunks() {
+    let many = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let digits = "9".repeat(30);
+    let bodies = [
+        ("短い数の多いパス", many(300, &|k| format!("<path d=\"M{k} 1{}\"/>", "h1v1".repeat(40)))),
+        ("長い数の多いパス", many(60, &|k| format!("<path d=\"M{k} 1{}\"/>", format!("h.{digits}").repeat(40)))),
+        ("とても長い数", format!("<path d=\"M.{} 1h3v3z\"/>", "3".repeat(300_000))),
+        (
+            "同じ宣言の多い図形",
+            format!("<style>path{{d:path(\"M1 1{}\")}}</style>{}", "h1v1".repeat(200), "<path/>".repeat(400)),
+        ),
+        ("点の多い折れ線", many(40, &|k| format!("<polyline points=\"{k}{}\"/>", ",1 2,3".repeat(200)))),
+        (
+            "長い変形の並び",
+            many(300, &|k| format!("<g transform=\"translate({k}){}\">", "scale(1)rotate(1)".repeat(20)))
+                + &"</g>".repeat(300),
+        ),
+        ("短い変形", many(900, &|k| format!("<g transform=\"scale(1.{k})\"><rect width=\"2\" height=\"2\"/></g>"))),
+        (
+            "CSS の変形",
+            many(500, &|k| {
+                format!(
+                    "<rect width=\"2\" height=\"2\" style=\"translate:{k}px;rotate:3deg;scale:2;transform:{}\"/>",
+                    "translate(1px)".repeat(9)
+                )
+            }),
+        ),
+        (
+            "図形の箱で解く変形",
+            many(500, &|k| {
+                format!(
+                    "<rect width=\"2\" height=\"2\" stroke=\"red\" style=\"transform-box:{};transform-origin:50% 1px;transform:{}\"/>",
+                    if k % 2 == 0 { "fill-box" } else { "stroke-box" },
+                    "translateX(1px)scale(1)".repeat(9)
+                )
+            }),
+        ),
+        (
+            "奥行きの変形",
+            many(500, &|_| {
+                format!(
+                    "<g style=\"transform:{}\"><rect width=\"2\" height=\"2\"/></g>",
+                    "scaleZ(2)translateZ(1px)rotateX(9deg)".repeat(9)
+                )
+            }),
+        ),
+        (
+            "同じ変形の多い要素",
+            format!(
+                "<style>g{{transform:{}}}</style>{}",
+                "scale(1)rotate(1deg)".repeat(200),
+                "<g><path d=\"M1 1h3v3z\"/></g>".repeat(300)
+            ),
+        ),
+        (
+            "入れ子の svg",
+            "<svg x=\"1.1\" y=\"2\" width=\"9\" height=\"9\" viewBox=\"0 0 7 5\">".repeat(200) + &"</svg>".repeat(200),
+        ),
+        ("深い群", "<g>".repeat(900) + "<rect width=\"3\" height=\"3\"/>" + &"</g>".repeat(900)),
+        (
+            "use の写し",
+            format!(
+                "<defs><g id=\"g\"><path d=\"M1 1h3v3z\"/><svg width=\"3\" height=\"3\"><circle r=\"3\"/></svg></g></defs>{}",
+                many(500, &|k| format!("<use href=\"#g\" x=\"{k}\" transform=\"scale(.5)\"/>"))
+            ),
+        ),
+    ];
+    for (name, body) in bodies {
+        let run = |fe: &str| {
+            let src = doc64("", &format!("<filter id=\"f\">{fe}</filter><g filter=\"url(#f)\">{body}</g>"));
+            let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+            let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+            let mut w = crate::doc::Watch::default();
+            d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
+            assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);
+            assert!(w.peak <= est.peak_bytes, "{name}：確保 {} > 見積もり {}", w.peak, est.peak_bytes);
+            assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{name}：1 回の払い {}", w.max_spend);
+            (est, w)
+        };
+        // 同じ長さの、照明でない要素
+        let (lit, plain) = (run("<feDiffuseLighting/>"), run("<feFuffuseLighting/>"));
+        let (est, real) = (lit.0.work - plain.0.work, lit.1.work.saturating_sub(plain.1.work));
+        assert!(real <= est, "{name}：手間の増え {real} > 見積もりの増え {est}");
+        assert!(real > 0, "{name}：中身の箱を集めていない");
     }
 }
 
