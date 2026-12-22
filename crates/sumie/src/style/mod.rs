@@ -80,23 +80,32 @@ impl StyleDefaults<'_> {
     }
 }
 
-/// 総称の書体（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`）の割り当て。
+/// 総称の書体の割り当て（`serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`system-ui`）。欄ごとに書体名の並びで、
+/// `font-family` の中の総称をその並びに置き換える（前から見て、文字を持つ書体を使う。例：`serif` = Times → Hiragino Mincho
+/// ProN。M5 の計画の A6）。空の並びは、見つからない書体と同じ扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenericFamilies<'a> {
-    pub serif: &'a str,
-    pub sans_serif: &'a str,
-    pub cursive: &'a str,
-    pub fantasy: &'a str,
-    pub monospace: &'a str,
+    pub serif: &'a [&'a str],
+    pub sans_serif: &'a [&'a str],
+    pub cursive: &'a [&'a str],
+    pub fantasy: &'a [&'a str],
+    pub monospace: &'a [&'a str],
+    /// `system-ui`（`BlinkMacSystemFont` も同じに扱う）
+    pub system_ui: &'a [&'a str],
 }
 
 impl GenericFamilies<'static> {
-    /// FR-FO-04 の既定（macOS のほかの fontdb の既定と同じ。fontdb は macOS では fantasy を Papyrus にする）。
+    /// FR-FO-04 の既定（macOS のほかの fontdb の既定と同じ名前 1 つずつ。fontdb は macOS では fantasy を Papyrus にする）。
+    /// `system-ui` は空（usvg は知らない名前として扱う）。
     pub const USVG: GenericFamilies<'static> = GenericFamilies {
-        serif: "Times New Roman",
-        sans_serif: "Arial",
-        cursive: "Comic Sans MS",
-        fantasy: "Impact",
-        monospace: "Courier New",
+        serif: &["Times New Roman"],
+        sans_serif: &["Arial"],
+        cursive: &["Comic Sans MS"],
+        fantasy: &["Impact"],
+        monospace: &["Courier New"],
+        system_ui: &[],
     };
 }
+
+#[cfg(test)]
+mod tests;

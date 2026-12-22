@@ -113,12 +113,15 @@ pub struct StyleDefaults<'a> {         // 既定は const の StyleDefaults::USV
     pub font_family: &'a str,          // 既定 "Times New Roman"（usvg と同じ）
     pub font_size: f64,                // 既定 12
     pub languages: &'a [&'a str],      // switch の systemLanguage。既定 ["en"]（usvg と同じ）。ロケールは読まない
-    pub generic: GenericFamilies<'a>,  // serif・sans-serif・cursive・fantasy・monospace（FR-FO-04）
+    pub generic: GenericFamilies<'a>,  // 総称ごとの書体名の並び（FR-FO-04）
     pub fallback: &'a [&'a str],       // 代わりの書体の並び（FR-FO-05）
     pub color_scheme: ColorScheme,     // @media の prefers-color-scheme（既定 Light。ADR-66 (2)）
 }
-pub struct GenericFamilies<'a> { pub serif: &'a str, pub sans_serif: &'a str, pub cursive: &'a str,
-                                 pub fantasy: &'a str, pub monospace: &'a str }   // 既定 GenericFamilies::USVG（FR-FO-04）
+pub struct GenericFamilies<'a> {       // 総称をこの並びに置き換える（M5 の計画の A6）。既定 GenericFamilies::USVG は名前 1 つずつ、system_ui は空（見つからない書体の扱い）
+    pub serif: &'a [&'a str], pub sans_serif: &'a [&'a str], pub cursive: &'a [&'a str],
+    pub fantasy: &'a [&'a str], pub monospace: &'a [&'a str],
+    pub system_ui: &'a [&'a str],      // system-ui と BlinkMacSystemFont
+}
 pub enum ColorScheme { Light, Dark }
 
 // ---- 報告（FR-REP-03・04）----
