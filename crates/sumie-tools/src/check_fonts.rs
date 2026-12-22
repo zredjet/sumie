@@ -82,6 +82,9 @@ fn fastest(sources: &[FontSource], repeat: u32) -> Result<f64, String> {
 pub fn run(args: &[String]) -> Result<(), String> {
     check_args(args, &["--fonts", "--out", "--repeat", "--against", "--jobs"], &["--ranges", "--hostile"], 0)?;
     if args.iter().any(|a| a == "--hostile") {
+        if let Some(a) = args.iter().find(|a| !["--hostile", "--repeat"].contains(&a.as_str()) && a.starts_with("--")) {
+            return Err(format!("{a} は --hostile と合わせて使えない"));
+        }
         return hostile(num_arg::<u32>(args, "--repeat", 9)?.max(1));
     }
     let dir = PathBuf::from(arg(args, "--fonts").unwrap_or("/System/Library/Fonts"));
@@ -92,6 +95,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("skrifa") => true,
         Some(o) => return Err(format!("--against は skrifa（{o} は知らない）")),
     };
+    if !against && arg(args, "--jobs").is_some() {
+        return Err("--jobs は --against skrifa と合わせて使う".into());
+    }
     let jobs = num_arg::<usize>(args, "--jobs", 6)?;
     let with_ranges = args.iter().any(|a| a == "--ranges");
 

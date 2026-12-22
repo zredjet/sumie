@@ -2932,6 +2932,8 @@ pub struct FaceInfo {
     /// 可変の軸の数（可変でなければ 0）と、名前つきの実体の数
     pub axes: u16,
     pub instances: usize,
+    /// 索引に置いた、登録済みの軸（`wght`・`wdth`・`slnt`・`ital`）の最小・既定・最大（16.16。ない軸は `None`）
+    pub registered: [Option<[i32; 3]>; 4],
     /// `STAT` があるか
     pub stat: bool,
     /// 同じ家の書体の数（家の名前がなければ 0）
@@ -2940,9 +2942,11 @@ pub struct FaceInfo {
 
 /// 集まりの `face` 番目の書体の値（なければ `None`）。
 pub fn font_face_info(set: &crate::FontSet, face: usize) -> Option<FaceInfo> {
+    use crate::font::metrics::RegisteredAxis;
     let no = crate::font::FaceNo(u32::try_from(face).ok()?);
     let f = set.face(no)?;
     let (r, m) = (f.record(), f.record().metrics);
+    let axis = |a| m.axis(a).map(|r| [r.min, r.default, r.max]);
     Some(FaceInfo {
         source: r.source,
         index: r.index,
@@ -2962,6 +2966,12 @@ pub fn font_face_info(set: &crate::FontSet, face: usize) -> Option<FaceInfo> {
         last_resort: r.cmap.last_resort,
         axes: m.axis_count,
         instances: f.fvar().map_or(0, |v| v.instances()),
+        registered: [
+            axis(RegisteredAxis::Weight),
+            axis(RegisteredAxis::Width),
+            axis(RegisteredAxis::Slant),
+            axis(RegisteredAxis::Italic),
+        ],
         stat: f.table(crate::font::sfnt::Table::Stat).is_some(),
         family: set.family(no).len(),
     })
@@ -2974,6 +2984,31 @@ pub fn font_names(set: &crate::FontSet, out: &mut dyn FnMut(u16, &[u8], u32)) {
             out(kind as u16, name, f.0);
         }
     }
+}
+
+/// 名前（種類は [`font_names`] と同じ番号）の書体の番号を、順に渡す。
+pub fn font_named(set: &crate::FontSet, kind: u16, name: &[u8], out: &mut dyn FnMut(u32)) {
+    use crate::font::name::NameKind;
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let kinds = [NameKind::Family, NameKind::Legacy, NameKind::Postscript];
+    let Some(kind) = kinds.into_iter().find(|&k| k as u16 == kind) else { return };
+    for f in set.named(&budget, kind, name).unwrap_or(&[]) {
+        out(f.0);
+    }
+}
+
+/// 書体と同じ家の書体の番号を、順に渡す（自分を含む）。
+pub fn font_family(set: &crate::FontSet, face: usize, out: &mut dyn FnMut(u32)) {
+    for f in set.family(crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX))) {
+        out(f.0);
+    }
+}
+
+/// 書体が字を持つか（索引を引く）。
+pub fn font_has(set: &crate::FontSet, face: usize, c: char) -> bool {
+    let budget = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let no = crate::font::FaceNo(u32::try_from(face).unwrap_or(u32::MAX));
+    set.has(&budget, no, c).unwrap_or(false)
 }
 
 /// 書体の持つ字の範囲を、小さい順に渡す。
