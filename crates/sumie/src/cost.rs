@@ -158,10 +158,10 @@ pub(crate) const DISP_PIXEL: u64 = 16;
 pub(crate) const LIGHT_PIXEL: u64 = 64;
 
 /// feTurbulence（M4 の単位 E2e）：画素 1 つの点を求めて切って丸める手間（置く手間は別）・オクターブ 1 つの 4 成分の雑音・計画の
-/// FE が勾配 1 つを作る（乱数 2 つ・長さ・量子化）。M4 Max・release でオクターブ 1 つは 15〜20 ns、画素 1 つの残りは置く分も
-/// 入れて 13 ns、表 1 つ（勾配 1,024 と並べ替え 256）は 8 µs（1000 × 1000。ADR-216 (6)）。
+/// FE が勾配 1 つを作る（乱数 2 つ・長さ・量子化）。M4 Max・release でオクターブ 1 つは 10〜11 ns、画素 1 つの残りは置く分も
+/// 入れて 16 ns、表 1 つ（勾配 1,024 と並べ替え 256）は 8 µs（1000 × 1000。ADR-216 (6)）。
 pub(crate) const TURB_PIXEL: u64 = 16;
-pub(crate) const TURB_OCTAVE: u64 = 32;
+pub(crate) const TURB_OCTAVE: u64 = 16;
 pub(crate) const TURB_GRAD: u64 = 12;
 
 /// filter の色の段（M4 の単位 E1a。仮。G で校正する）：8 ビットの乗算済みを乗算しない f32 に読む・行列か表の段 1 つを当てる
