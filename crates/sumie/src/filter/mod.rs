@@ -292,7 +292,8 @@ pub(crate) struct PlanPrim {
     pub(crate) edge: u8,
     pub(crate) keep: u8,
     /// feConvolveMatrix が入りの決まった色を 8 ビットに丸めずに読むか（[`FLAT_ALL`]・[`FLAT_EACH`]・ほかは 8 ビットに置いて
-    /// 読む。[`zones`] が決める：描く範囲に依らない。[`conv_flat`]。M4 の単位 E2b）
+    /// 読む。[`zones`] が決める：描く範囲に依らない。[`conv_flat`]。M4 の単位 E2b）。feDisplacementMap では 2 つ目の入り（地図）、
+    /// 照明では入りのこと（[`flat_box`]）
     pub(crate) flat: u8,
     /// 遅れた値が通った端数の feOffset の数（[`FRAC_COUNT`] の欄：0・[`FRAC_ONE`]・[`FRAC_MANY`]）と、端数でずれた箱の画素が
     /// 欠ける側（[`FRAC_X0`] など）。値を通すだけのプリミティブが受け継ぐ（[`zones`] が決める）。sumie は整数でずらすが、Chrome は
@@ -709,7 +710,7 @@ fn align_frac(i: u8) -> (f64, f64) {
 
 /// プリミティブの座標系と単位（M4 の単位 E2c〜E2e）：形を決める口（[`geometry`] が呼ぶ `shape`）と、f32 の表を作る口
 /// （[`build_table`]）に渡す。[`geometry`] が作り、単位と領域を [`PlanPrim::place`]・[`PlanPrim::color`] に残すので、計画の FE は
-/// 区間の要素に戻らずに [`PrimCx::of`] で同じ値を作れる。
+/// 区間の要素に戻らずに [`PrimCx::of`] で同じ値を作れる（なので `shape` は `place`・`color` を書き換えない）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PrimCx {
     /// 利用者の座標 → プリミティブの座標系の画素（格子なら描く座標系、局所の面なら局所の画素。線形の部分は a・d だけで、0 でない
@@ -725,18 +726,23 @@ pub(crate) struct PrimCx {
     pub(crate) sub: Option<[f64; 4]>,
 }
 
+/// [`PrimCx`] の単位・領域・部分領域の値の絶対値の頭打ち（2¹⁰⁰）：領域の右下は有限の数の和があふれて ∞ になりうる（`width="1e308"`
+/// の objectBoundingBox）ので、差も f32 に丸めた値も有限になる大きさに切る。
+const CX_CAP: f64 = 1_267_650_600_228_229_401_496_703_205_376.0;
+
 impl PrimCx {
     /// [`geometry`] が `q` に残した値と、同じ層の変形 `m`・倍率 `ms` から作る。
     pub(crate) fn of(q: &PlanPrim, m: &Transform, ms: [f64; 2]) -> PrimCx {
-        PrimCx { m: *m, ms, unit: q.place, region: q.color, sub: (q.user_ok != 0).then_some(q.user) }
+        let cap = |b: [f64; 4]| b.map(|v| crate::math::clamp(v, -CX_CAP, CX_CAP));
+        PrimCx { m: *m, ms, unit: cap(q.place), region: cap(q.color), sub: (q.user_ok != 0).then_some(q.user).map(cap) }
     }
 }
 
 /// 表を作れなかったプリミティブの [`PlanPrim::aux`]（表の外：透明に描く）。
 pub(crate) const TABLE_VOID: u32 = conv::CONV_VOID;
 
-/// プリミティブ `p`（幾何が決めたもの）が計画の表 `fkernels` に持つ f32 の数の上限（持たないものは 0）。見積もりと計画が同じ式で
-/// 数える。
+/// プリミティブ `p`（幾何が決めたもの）が計画の表 `fkernels` に持つ f32 の数（持たないものは 0）。見積もりと計画が同じ式で
+/// 数え、描く段がこの数だけ切り出す：表を作れたなら**ちょうど**この数を積む（[`build_table`]）。
 pub(crate) fn table_len(p: &PlanPrim) -> u64 {
     match p.kind {
         K_CONV => u64::from(p.d[0]).saturating_mul(u64::from(p.d[1])).saturating_add(conv::CONV_HEAD as u64),
@@ -758,8 +764,9 @@ pub(crate) fn table_work(p: &PlanPrim) -> u64 {
     }
 }
 
-/// プリミティブ `p`（[`PlanPrim::aux`] は木のプリミティブの番号）の f32 の表を、計画の表 `out` の後ろに [`table_len`] 個まで足す
-/// （計画の FE が、区域を決めたあとに呼ぶ）。作れなければ何も足さずに `false`（透明に描く）。[`table_work`] の内を払う。
+/// プリミティブ `p`（[`PlanPrim::aux`] は木のプリミティブの番号）の f32 の表を、計画の表 `out` の後ろにちょうど [`table_len`] 個
+/// 足す（計画の FE が、区域を決めたあとに呼ぶ）。作れなければ `false`（透明に描く）。数が合わないものも `false`：短い表を読むと
+/// 後ろのプリミティブの表の値が混じるので、作れなかったものと同じに扱う。[`table_work`] の内を払う。
 pub(crate) fn build_table(
     tree: &Tree,
     p: &PlanPrim,
@@ -767,13 +774,15 @@ pub(crate) fn build_table(
     out: &mut MVec<'_, f32>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
-    match p.kind {
-        K_CONV => conv::build(tree, p.aux, (p.d[0] as usize).saturating_mul(p.d[1] as usize), out, budget),
-        K_DISP => disp::build(tree, p, cx, out, budget),
-        K_LIGHT => light::build(tree, p, cx, out, budget),
-        K_TURB => turb::build(tree, p, cx, out, budget),
-        _ => Ok(false),
-    }
+    let at = out.len();
+    let made = match p.kind {
+        K_CONV => conv::build(tree, p.aux, (p.d[0] as usize).saturating_mul(p.d[1] as usize), out, budget)?,
+        K_DISP => disp::build(tree, p, cx, out, budget)?,
+        K_LIGHT => light::build(tree, p, cx, out, budget)?,
+        K_TURB => turb::build(tree, p, cx, out, budget)?,
+        _ => false,
+    };
+    Ok(made && out.len().saturating_sub(at) as u64 == table_len(p))
 }
 
 /// 計画の表 `tables` の中の、プリミティブ `p` の表（作れなかったもの・足りないものは None）。
@@ -1187,7 +1196,8 @@ pub(crate) fn geometry(
                 }
                 _ => q.kind = K_EMPTY,
             }
-            if q.kind == K_SHIFT && ins.len() != 1 {
+            // 入りを通す種類は入り 1 つだけ（2 つのものは、形を決める所が `inputs` の数を 1 にすれば 1 つ目を通せる）
+            if q.kind == K_SHIFT && q.inputs[1] != 1 {
                 q.kind = K_EMPTY;
             }
             prims.push(q)?;
@@ -1810,8 +1820,9 @@ pub(crate) fn zones(
             K_LIGHT => 0,
             _ => 0,
         };
-        let mid = if flat != 0 {
-            // 決まった色を丸めずに読む：入りを写さない（中の区画を持たない）
+        let mid = if flat != 0 && p.kind != K_DISP {
+            // 決まった色を丸めずに読む：入りを写さない（中の区画を持たない。feDisplacementMap の `flat` は 2 つ目の入り（地図）の
+            // ことなので、1 つ目の入りは写す）
             PixelBox::EMPTY
         } else if let Some(b) = mid_reads(&p, z) {
             // 入りを写す所：区域のために読む入りの箱のうち、入りの値のありうる所

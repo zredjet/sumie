@@ -103,7 +103,7 @@ fn region_and_units() {
     assert_eq!(d.region, [-0.1, -0.1, 1.2, 1.2]);
     // feFlood は描く（M4 の単位 D2）。まだ描かないプリミティブがあれば印
     assert_eq!(d.later, 0);
-    // まだ描かない最初の種類（種類を描くようになると次の種類になる）
+    // まだ描かない最初の種類（種類を描くようになると次の種類になる。なくなったら E2 の締めで片づける）
     let (later, _) = PRIMS.iter().find(|&&(_, k)| !drawn(k)).unwrap();
     let g = gathered(&format!("<filter id=\"f\"><feFlood/><{}/></filter>{R}", String::from_utf8_lossy(later)));
     assert_ne!(g.def("f").later, 0);

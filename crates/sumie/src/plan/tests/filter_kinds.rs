@@ -122,6 +122,59 @@ fn every_kind_has_its_arms() {
     }
 }
 
+/// 計画の f32 の表：作るとちょうど `table_len` 個で、手間が `table_work` の内で、計画の FE が置いた値が、幾何と同じ座標系・単位・
+/// 領域から作り直した値とビットで同じ。3 種は単位と領域を計画のプリミティブに残し、照明は法線の枠を持つ。
+#[test]
+fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    let mut tables = 0;
+    for (kind, el, ..) in KINDS {
+        for (t, m) in [
+            ("", Transform::IDENTITY),
+            ("matrix(-1.5 0 0 1.25 50 -3)", Transform { a: -1.5, b: 0.0, c: 0.0, d: 1.25, e: 50.0, f: -3.0 }),
+        ] {
+            for obb in [false, true] {
+                let name = format!("{el}・{t}・{obb}");
+                let tree = free(&doc(t, if obb { "primitiveUnits=\"objectBoundingBox\"" } else { "" }, el));
+                let plan = tree.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+                let mut p = *plan.fprims.as_slice().last().unwrap();
+                let cx = filter::PrimCx::of(&p, &m, [m.a, m.d]);
+                let later = [filter::K_DISP, filter::K_LIGHT, filter::K_TURB].contains(&p.kind);
+                if later {
+                    // 中身の外接矩形は (9, 8)〜(39, 33)、filter の領域は既定（−10%・120%）
+                    let unit = if obb { [9.0, 8.0, 30.0, 25.0] } else { [0.0, 0.0, 1.0, 1.0] };
+                    assert!(near(cx.unit, unit), "{name}：{:?}", cx.unit);
+                    assert!(near(cx.region, [6.0, 5.5, 42.0, 35.5]), "{name}：{:?}", cx.region);
+                }
+                if p.kind == filter::K_LIGHT {
+                    assert!(!p.tile.is_empty(), "{name}：法線の枠がない");
+                }
+                if [filter::K_CONV, filter::K_LIGHT].contains(&p.kind) {
+                    assert_ne!(p.mid_slot, filter::NO_SLOT, "{name}：入りを写す区画がない");
+                }
+                let len = filter::table_len(&p) as usize;
+                if len == 0 {
+                    continue;
+                }
+                tables += 1;
+                assert_ne!(p.aux, filter::TABLE_VOID, "{name}：表を作れない（長さが違う場合も）");
+                let at = p.aux as usize;
+                // 木のプリミティブの番号（`b` の次）
+                p.aux = 1;
+                assert_eq!(tree.prims.as_slice()[1].kind, kind);
+                let b = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
+                let mut out = crate::mem::MVec::with_capacity(&b, len).unwrap();
+                let w0 = b.work();
+                assert!(filter::build_table(&tree, &p, &cx, &mut out, &b).unwrap(), "{name}");
+                assert!(b.work() - w0 <= filter::table_work(&p), "{name}：手間 {}", b.work() - w0);
+                let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(out.as_slice()), bits(&plan.fkernels.as_slice()[at..at + len]), "{name}");
+            }
+        }
+    }
+    assert!(tables > 0);
+}
+
 /// どの種類も、見積もりの内で計画して描け、範囲の描画が全体の切り出しと同じ（格子・反転と拡大・局所の面、primitiveUnits の両方、
 /// 両方の色の空間）。
 #[test]
