@@ -51,9 +51,34 @@
 | `SourceSansPro-LICENSE-OFL.md` | 4,579 | `e1d1fdcefb57985226c06fa9500d29caacfa2b1f8b8c74db911f13c6cad186a1` |
 | `Yellowtail-LICENSE-Apache2.txt` | 11,560 | `3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5` |
 
+## `aat/`：AAT の試験の書体（自作の表を足したもの）
+
+macOS のシステムの書体の約 2 割は AAT の表（`morx`・`kerx`・Apple の `kern`・`trak`）で組むが、写しを置けない。そこで、`resvg/` の Noto Sans に
+自分で書いた表を足した書体を、道具で作って置く。
+
+- 元の書体：`resvg/NotoSans-Regular.ttf`（2.000、SHA-256 `6b04c8dd65af6b73eb4279472ed1580b29102d6496a377340e80a40cdb3b22c9`）。字は ASCII と
+  少しの記号だけに切り、hint を除いた。輪郭と送りは元のまま
+- 作り方：`aat/gen_fonts.py`（fontTools 4.69.1。PyPI の wheel、SHA-256 `20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835`、
+  MIT。リポジトリには入れない）。`cargo run -p sumie-tools -- gen-fonts` で作り直し、`--check` で、作り直したものと置いてあるものがバイトまで
+  同じかを見る（`--python <道>` で、fontTools の入った Python を渡す）
+- ライセンス：OFL 1.1（`aat/OFL.txt`。著作権・変えたという断り・全文）。元の書体に予約名の指定はないが、「Noto」は商標なので名前に使わない。
+  書体の中の著作権・ライセンスの文は残し、商標・作り手・URL は外した
+- ユーザーの承認：2026-12-23（大きさ・元の書体・ライセンスの一覧を見せて）
+
+| ファイル | バイト | 字形 | 足した表 | 使い道 | SHA-256 |
+|---|---|---|---|---|---|
+| `SumieTestAAT-Regular.ttf` | 30,188 | 161 | `morx`（文脈・合字・非文脈・後ろから）・`feat`・`kerx`（形 0・1・4・6）・`ankr`・`trak`・`STAT` | AAT だけの書体 | `e39dd6817ffc42c1afe433fde9968aa9da732500743bd81b4747471c55b837a2` |
+| `SumieTestAATKern-Regular.ttf` | 21,140 | 161 | Apple の `kern`（形 0〜3、行から離れる動き）・`trak`（`STAT` がないので効かない） | 古い形のカーニングだけの書体 | `7a73881ee2e07383086f3537ad8865bf987e6d612814ad53b35a5f6422b1e228` |
+| `SumieTestAATLater-Regular.ttf` | 14,372 | 161 | `morx` の並べ替えと挿入 | M6 まで断る書体（当たる字は k＋i と = だけ） | `4a0d8792aa0ae559dc1c6e7d242392306d904228caef6b70bafd238709288aec` |
+| `SumieTestAATMixed-Regular.ttf` | 35,480 | 180 | `morx`・`feat`（GDEF・GSUB・GPOS は元の部分集合） | 置き換えは AAT・位置は OpenType の書体 | `e86a7501f335a4c3b9e5737018621a8ad1f1ee7c7def4baacdf71ee5b3610a3c` |
+| `SumieTestAATTrack-Regular.ttf` | 21,432 | 180 | `trak`・`STAT`（GDEF・GSUB・GPOS は元の部分集合） | OpenType で組み、字の間だけ AAT の書体 | `7b196553ee721053ebc6f1218e04231f360be2ef7fe8144af2db1cff36d316c9` |
+
+組んだ結果の期待値は `crates/sumie/tests/aat_fonts.rs` に置く（はじめの 4 つは、hb-shape と harfrust の両方と同じ）。`kerx` の形 2 は、harfrust と
+HarfBuzz で読みが違うので入れていない（組み立て器の書体で試す）。
+
 ## 機能 × 書体（`resvg/` の 18 書体）
 
-足りない機能は、組み立て器（`sumie-testkit` の `font_gen`）か、単位 K の `gen-fonts`（Noto Sans に AAT の表を足す）で作る。
+足りない機能は、組み立て器（`sumie-testkit` の `font_gen`）か、`gen-fonts`（`aat/`）で作る。
 
 | 機能 | ある書体 | 足りない分 |
 |---|---|---|
@@ -71,5 +96,5 @@
 | 結合の記号の位置（mark・mkmk） | Amiri・M PLUS 1p・Noto・Source Sans Pro | |
 | OpenType の `kern` 表 | なし | 組み立て器（単位 O） |
 | 可変（fvar・avar・gvar・HVAR・MVAR・STAT） | RobotoFlex（13 軸） | |
-| AAT（`morx`・`kerx`・`ankr`・`kern`・`trak`） | なし | 単位 K の `gen-fonts`（Noto Sans に表を足す） |
+| AAT（`morx`・`kerx`・`ankr`・`kern`・`trak`） | なし（`aat/` の 5 書体） | 崩れた表・`kerx` の形 2 は組み立て器 |
 | 双方向・接続（M6） | Amiri | |
