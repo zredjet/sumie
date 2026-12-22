@@ -34,9 +34,10 @@ fn flags_in(
     let subtables = (0..8u16).map(|k| (4, 1 << k, lookup(6, &[(k + 1, u32::from(k) + 11)], 2, ALL))).collect();
     let feat = feat(&kinds.iter().map(|k| (k.0, k.1, vec![0, 1])).collect::<Vec<_>>());
     let morx = morx(&[Chain { default, features: rows.to_vec(), subtables }]);
-    let font = letters(ALL).table(b"feat", feat).table(b"morx", morx).build();
+    let font = letters(ALL).table(b"feat", feat).table(b"morx", morx);
+    let font = if let Some(d) = ltag { font.table(b"ltag", d.to_vec()) } else { font }.build();
     let features: Vec<([u8; 4], u32)> = features.iter().map(|f| (*f.0, f.1)).collect();
-    let input = AatInput { text: "ABCDEFGH", features: &features, lang, ltag, ..AatInput::default() };
+    let input = AatInput { text: "ABCDEFGH", features: &features, lang, ..AatInput::default() };
     let (_, glyphs) = shape(font, &input);
     glyphs.iter().enumerate().filter(|g| g.1.glyph > 10).map(|g| g.0.to_string()).collect()
 }

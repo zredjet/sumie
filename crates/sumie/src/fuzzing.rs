@@ -2484,8 +2484,8 @@ pub fn shape_run(
         ShapeMethod::OpenType => Ok(false),
         // K
         ShapeMethod::Aat => {
-            let ShapeInput { text, features, point_size, .. } = *input;
-            let input = AatInput { text, features, point_size: point_size.map(f64::from), ..AatInput::default() };
+            let ShapeInput { text, lang, features, point_size, .. } = *input;
+            let input = AatInput { text, features, lang, classes: &[], point_size: point_size.map(f64::from) };
             let r = aat_shape(fonts, face, &input, &Never, out);
             if r.later {
                 let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
@@ -4715,9 +4715,8 @@ fn outline_shape(verbs: &[u8], coords: &[f64], bounds: &crate::geom::Rect) -> Op
 pub struct AatInput<'a> {
     pub text: &'a str,
     pub features: &'a [([u8; 4], u32)],
-    /// 文の言語の札（空なら指定なし）と、書体の `ltag`
+    /// 文の言語の札（空なら指定なし）
     pub lang: &'a str,
-    pub ltag: Option<&'a [u8]>,
     /// 書体の GDEF の字形のクラス（字形の番号の順。GDEF に分類の表がなければ空）。3 が記号
     pub classes: &'a [u8],
     /// `trak` に使う大きさ
@@ -4851,7 +4850,8 @@ fn run_aat(
     if let Some(d) = face.table(Table::Morx) {
         r.shaped = true;
         let wanted = feature::wanted(budget, input.features, face.table(Table::Feat))?;
-        let asked = feature::Asked { wanted: wanted.as_slice(), lang: input.lang.as_bytes(), ltag: input.ltag };
+        let asked =
+            feature::Asked { wanted: wanted.as_slice(), lang: input.lang.as_bytes(), ltag: face.table(Table::Ltag) };
         match morx::substitute(d, glyphs, &asked, &mut buffer, &mut steps, budget)? {
             morx::Done::All => {}
             morx::Done::Stopped => r.stopped = true,

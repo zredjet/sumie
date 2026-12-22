@@ -8,7 +8,7 @@ use std::sync::Arc;
 use libfuzzer_sys::fuzz_target;
 use sumie::fuzzing::{AatInput, Check, aat_shape};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
-use sumie_testkit::font_gen::aat::{Case, table_of};
+use sumie_testkit::font_gen::aat::Case;
 
 fuzz_target!(|data: &[u8]| {
     let Some(case) = Case::read(data) else { return };
@@ -18,7 +18,6 @@ fuzz_target!(|data: &[u8]| {
         text: &case.text,
         features: &case.features,
         lang: case.lang,
-        ltag: table_of(case.font, b"ltag"),
         classes: &case.classes,
         point_size: Some(case.size),
     };

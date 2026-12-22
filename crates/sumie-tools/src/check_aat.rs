@@ -186,7 +186,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         (hb, rust)
     };
     let font = FontRef::from_index(job.face.bytes, index).map_err(|e| format!("{}：{e}", job.name))?;
-    let (classes, ltag) = (glyph_classes(&font), font.table_data(Tag::new(b"ltag")));
+    let classes = glyph_classes(&font);
     out.faces += 1;
     for ((input, hb), rust) in inputs.iter().zip(&hb).zip(&rust) {
         out.inputs += 1;
@@ -197,14 +197,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         let r = aat_shape(
             &set,
             no,
-            &AatInput {
-                text: &input.text,
-                features: &features,
-                lang: &input.lang,
-                ltag: ltag.as_ref().map(|d| d.as_ref()),
-                classes: &classes,
-                point_size,
-            },
+            &AatInput { text: &input.text, features: &features, lang: &input.lang, classes: &classes, point_size },
             &sumie::Never,
             &mut |g| got.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset }),
         );

@@ -30,7 +30,6 @@ fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMu
         text: &case.text,
         features: &case.features,
         lang: case.lang,
-        ltag: table_of(case.font, b"ltag"),
         classes: &case.classes,
         point_size: Some(case.size),
     };
