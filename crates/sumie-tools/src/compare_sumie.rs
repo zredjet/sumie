@@ -50,9 +50,9 @@ use sumie_testkit::jsonl::Line;
 
 use crate::compare::{DEFAULT_MIN_SIDE, Metrics, measure};
 use crate::corpus::{arg, workspace_root};
-use crate::gate_fonts::GateFonts;
+use crate::gate_fonts::{GateFonts, Used};
 use crate::image::{self, Rgba};
-use crate::oracle::{Chrome, Fonts, Resvg};
+use crate::oracle::{Chrome, Fonts, Resvg, faces_used};
 
 /// 比べに意味がないので外す印（未定義の振る舞い・動き・スクリプト）。
 const SKIP_MARKS: &[&str] = &["ub", "animation", "script"];
@@ -733,6 +733,9 @@ struct Outcome {
     scale: u32,
     /// 描いた入力の BLAKE3（この出力を次の回の `--cache` に使えるように）
     input: String,
+    /// 書体を渡す関門（`--fonts`）で、文字に使った書体：resvg（PostScript の名前。名前の順）と Chrome
+    resvg_fonts: Vec<String>,
+    chrome_fonts: Option<Used>,
 }
 
 /// 基準（図形と単色。ADR-56 (1)・ADR-61）。
@@ -984,6 +987,8 @@ struct Cached {
     basis: Option<Basis>,
     /// 一部か別の集まりを流した回（「参考」）の写し。前の回との比べには使うが、これだけでは「不確か」を抜けない
     partial: bool,
+    /// Chrome が使った書体（書体を渡す関門の写しだけ）
+    chrome_fonts: Option<Used>,
 }
 
 impl Cached {
@@ -1087,10 +1092,19 @@ fn load_cache(dirs: &[PathBuf], fonts: Option<&str>) -> Result<BTreeMap<String, 
                 sc_pass: line.get_bool("sc_pass"),
                 basis: cached_basis(line.get_str("basis")),
                 partial: line.get_bool("partial").unwrap_or(legacy),
+                chrome_fonts: line.get_str("chrome_fonts").map(|given| Used {
+                    given: font_names(given),
+                    other: line.get_str("chrome_other_fonts").map(font_names).unwrap_or_default(),
+                }),
             });
         }
     }
     Ok(out)
+}
+
+/// 報告の書体の並び（`,` でつないだ名前）を読む。
+fn font_names(s: &str) -> Vec<String> {
+    s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect()
 }
 
 /// sumie で描いた結果。
@@ -1292,15 +1306,19 @@ fn one(
         let cached = cache
             .get(&item.path)
             .and_then(|v| v.iter().find(|c| c.scale == u64::from(k) && c.input == digest))
-            .and_then(|c| cached_chrome(c, &chrome.version))
-            .filter(|(b, _)| b.w == w && b.h == h);
-        if let Some((b, legacy)) = cached {
+            .and_then(|c| cached_chrome(c, &chrome.version).map(|(b, legacy)| (b, legacy, c.chrome_fonts.clone())))
+            .filter(|(b, ..)| b.w == w && b.h == h);
+        if let Some((b, legacy, used)) = cached {
             o.legacy_chrome = legacy;
+            o.chrome_fonts = used;
             o.chrome_used = (!legacy).then(|| chrome.version.clone());
             return Some(b);
         }
         let drawn = match fonts.filter(|_| features.contains(&"text")) {
-            Some(f) => f.shoot(chrome, &svg, (w, h), css, work),
+            Some(f) => f.shoot(chrome, &svg, (w, h), css, work).map(|(b, attempts, used)| {
+                o.chrome_fonts = Some(used);
+                (b, attempts)
+            }),
             None => chrome.render(&item.file, w, h, css, work),
         };
         match drawn {
@@ -1321,6 +1339,10 @@ fn one(
             let k = crate::compare::scale_for(w, h, item.min_side);
             let (cw, ch) = Resvg::css_size(&t);
             o.fractional = cw.fract() != 0.0 || ch.fract() != 0.0;
+            if fonts.is_some() {
+                o.resvg_fonts = faces_used(&t).into_iter().map(|(_, post_script)| post_script).collect();
+                o.resvg_fonts.sort();
+            }
             (k, (cw * k as f32, ch * k as f32))
         }
         Err(e) => {
@@ -1462,6 +1484,12 @@ fn write_outputs(
         if let Some(f) = fonts {
             l = l.str("fonts", f.mark.as_str());
         }
+        if let Some(u) = &o.chrome_fonts {
+            l = l
+                .str("resvg_fonts", o.resvg_fonts.join(","))
+                .str("chrome_fonts", u.given.join(","))
+                .str("chrome_other_fonts", u.other.join(","));
+        }
         if let Some(m) = o.sr.as_ref().or(o.sc.as_ref()) {
             l = l.int("w", m.w).int("h", m.h).int("n_all", m.n_all);
         }
@@ -1582,6 +1610,19 @@ fn write_outputs(
         "Chrome を撮れなかった {} 件・やり直して撮れた {retried} 件・大きさが整数でない（Chrome が引き伸ばす）{fractional} 件・版の分からない写しを使った {legacy} 件",
         no_chrome.len()
     );
+    // 書体を渡す関門：Chrome と resvg の書体が違うもの（絵の差のもとが書体の選び方にあるとわかるように）
+    if fonts.is_some() {
+        let used =
+            |o: &Outcome| o.chrome_fonts.as_ref().is_some_and(|u| !u.other.is_empty() || u.given != o.resvg_fonts);
+        let differ: Vec<&&&Outcome> = with_chrome.iter().copied().filter(|o| used(o)).collect();
+        let _ = writeln!(s, "resvg と Chrome の使った書体が違う {} 件：", differ.len());
+        for o in differ {
+            let Some(u) = &o.chrome_fonts else { continue };
+            let other =
+                if u.other.is_empty() { String::new() } else { format!("＋渡していない {}", u.other.join(",")) };
+            let _ = writeln!(s, "  {}：resvg {}・Chrome {}{other}", o.path, o.resvg_fonts.join(","), u.given.join(","));
+        }
+    }
     // 不具合の候補
     let cand: Vec<(&&&Outcome, Vec<&'static str>)> =
         with_chrome.iter().map(|o| (*o, o.candidate())).filter(|(_, w)| !w.is_empty()).collect();
@@ -1821,6 +1862,7 @@ mod tests {
             sc_pass: Some(false),
             basis: cached_basis(None),
             partial: false,
+            chrome_fonts: None,
         };
         assert!(c.has_verdict());
         assert_eq!(c.verdict(Basis::Shape), Some((Some(true), Some(false))));
@@ -1871,6 +1913,7 @@ mod tests {
             sc_pass: Some(false),
             basis: cached_basis(None),
             partial: false,
+            chrome_fonts: None,
         };
         assert_eq!(c.verdict(Basis::Shape), Some((Some(false), Some(false))), "同じ基準は写しの合否のまま");
         assert_eq!(c.verdict(Basis::Filter), Some((Some(true), Some(true))), "filter の基準で測り直す");

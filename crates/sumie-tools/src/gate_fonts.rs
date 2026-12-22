@@ -2,18 +2,23 @@
 //! Chrome の 3 つに渡す。
 //!
 //! - 試験の書体（`--fonts <フォルダ>`。集まり X1）：フォルダの書体だけを使い、Chrome へは処理命令で注ぎ込む
-//!   （[`crate::inject`]）。どの書体にもない字は、Chrome だけがシステムの書体で描く（既知の差）
+//!   （[`crate::inject`]）。写しの家の並びからはほかの名前を外し、末に「指定がないときの書体」とフォルダの順の全部を足す。どの
+//!   書体にもない字は、Chrome だけがシステムの書体で描く（既知の差）
 //! - システムの書体（`--fonts system`。集まり X2）：Kura と同じフォルダと順と総称の割り当て。Chrome へは
-//!   `antialiased`（字の太らせを切る。A8）と、総称と既定の書体だけを注ぎ込む
+//!   `antialiased`（字の太らせを切る。A8）と、総称と既定の書体だけを注ぎ込む。それより先の代わりの書体は Chrome が選ぶ
 //!
-//! 渡したもの（書体のバイト列と順・割り当て・注ぎ込む CSS）から印（[`GateFonts::mark`]）を作り、報告と写しの鍵に入れる：書体が
-//! 1 つでも違えば、前の回の絵も合否も使わない。
+//! 絵を撮った写しは DOM でも測り、Chrome が本当に使った書体を報告に書く（[`Used`]）：渡した書体で描けるはずの文をほかの書体で
+//! 描いていたら誤り、resvg と違う書体になったら要約に並べる。
+//!
+//! 渡したもの（書体のバイト列と順・割り当て・注ぎ込む CSS）と機械の様子から印（[`GateFonts::mark`]）を作り、報告と写しの鍵に
+//! 入れる：書体が 1 つでも違えば、前の回の絵も合否も使わない。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::chrome_dom::{DomDoc, measure};
 use crate::image::Rgba;
-use crate::inject::{Inject, Shot, faces_from};
+use crate::inject::{Inject, Shot, WebFace, faces_from};
 use crate::oracle::{Chrome, FontFile, Fonts, KURA_GENERIC, Resvg, font_files};
 
 /// 試験の書体の総称の割り当て（resvg の試験の書体から選んだもの）。
@@ -24,6 +29,15 @@ const TEST_GENERIC: [(&str, &str); 5] = [
     ("fantasy", "Sedgwick Ave Display"),
     ("monospace", "Noto Mono"),
 ];
+
+/// Chrome が使った書体（PostScript の名前。名前の順）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Used {
+    /// 渡した書体（システムの書体の関門では、使った書体のすべて）
+    pub given: Vec<String>,
+    /// 試験の書体の関門で、渡していない書体（どの試験の書体にもない字を描いた、システムの書体）
+    pub other: Vec<String>,
+}
 
 /// 関門に渡す書体。
 pub struct GateFonts {
@@ -57,38 +71,81 @@ impl GateFonts {
         if let Some((g, f)) = generic.iter().find(|(_, f)| !system && !faces.iter().any(|x| x.family == *f)) {
             return Err(format!("--fonts：{g} に当てる書体 {f} がフォルダにない"));
         }
-        let inject = Inject {
-            faces,
-            system: Vec::new(),
-            antialiased: true,
-            generics,
-            default_family: Some(default_family.clone()),
-        };
-        let mark = mark(&files, &inject);
-        let what = if system {
-            format!("システムの書体（macOS {}）", os_version())
-        } else {
-            "試験の書体".to_string()
-        };
-        let about = format!("{what} {} ファイル・既定の書体 {default_family}・印 {mark}", files.len());
+        if let Some((a, b)) = same_key(&faces) {
+            return Err(format!(
+                "--fonts：{a} と {b} は家の名前と太さ・傾き・幅が同じで、Chrome がどちらを使うか決められない"
+            ));
+        }
+        // 代わりの並び：指定がないときの書体、続けてフォルダの順
+        let mut fallback = vec![default_family.clone()];
+        for f in &faces {
+            if !fallback.iter().any(|x| x.to_lowercase() == f.family.to_lowercase()) {
+                fallback.push(f.family.clone());
+            }
+        }
+        let inject = Inject { faces, system: Vec::new(), antialiased: true, generics, fallback, only_faces: !system };
+        let mark = mark(&files, &inject, &machine());
+        let what = if system { "システムの書体" } else { "試験の書体" };
+        let about = format!(
+            "{what} {} ファイル（macOS {}）・既定の書体 {default_family}・印 {mark}",
+            files.len(),
+            os_version()
+        );
         let resvg = Resvg::with_fonts(files.iter().map(|(_, b)| b.clone()), &generic, &default_family);
         Ok(GateFonts { mark, about, resvg, inject })
     }
 
-    /// Chrome で撮る。文字のある文書だけに注ぎ込む（ほかは、書体を渡さない関門と同じ撮り方）。
+    /// Chrome で撮り、使われた書体を DOM で確かめる。文字のある文書だけに使う（ほかは、書体を渡さない関門と同じ撮り方）。
+    /// 返すのは絵・撮った回数・使った書体。
     pub fn shoot(
         &self,
         chrome: &Chrome,
         svg: &[u8],
-        (w, h): (u32, u32),
+        px: (u32, u32),
         css: (f32, f32),
         work: &Path,
-    ) -> Result<(Rgba, u32), String> {
-        let inject = self.inject.only_named_in(svg);
-        let shot = Shot { svg: inject.apply(svg)?, px: (w, h), css };
-        let (mut out, attempts) = chrome.render_injected(&[shot], &inject, work)?;
-        Ok((out.pop().ok_or("絵がない")?, attempts))
+    ) -> Result<(Rgba, u32, Used), String> {
+        let (svg, inject) = self.inject.document(svg)?;
+        let (img, attempts) = chrome.render_injected(&Shot { svg, px, css }, &inject, work)?;
+        let dom = measure(chrome, &work.join("shot.svg"), &["-webkit-font-smoothing"], &work.join("dom"))?;
+        Ok((img, attempts, used(&dom, &inject)?))
     }
+}
+
+/// Chrome が使った書体。太らせが切れていないか、注ぎ込んだ書体の 1 つで全部の字を描ける文を、注ぎ込んでいない書体で描いていたら
+/// 誤り。
+fn used(dom: &DomDoc, inject: &Inject) -> Result<Used, String> {
+    if let Some((f, s)) = dom.faces.iter().find(|(_, s)| s == "error") {
+        return Err(format!("Chrome が注ぎ込んだ書体を読めない：{f}（{s}）"));
+    }
+    let mut out = Used::default();
+    for t in &dom.texts {
+        if t.styles.first().is_none_or(|s| s != "antialiased") {
+            return Err(format!("Chrome の字の太らせが切れていない：{}", t.text.trim()));
+        }
+        for f in &t.fonts {
+            let given = f.web || !inject.only_faces;
+            if !given && inject.faces.iter().any(|x| x.has_all(&t.text)) {
+                return Err(format!("Chrome が注ぎ込んでいない書体で描いた：{}：{}", f.post_script, t.text.trim()));
+            }
+            let list = if given { &mut out.given } else { &mut out.other };
+            if !list.contains(&f.post_script) {
+                list.push(f.post_script.clone());
+            }
+        }
+    }
+    out.given.sort();
+    out.other.sort();
+    Ok(out)
+}
+
+/// 家の名前（大文字と小文字を区別しない）と記述子の同じ 2 つの書体。
+fn same_key(faces: &[WebFace]) -> Option<(&str, &str)> {
+    let same =
+        |a: &WebFace, b: &WebFace| a.family.to_lowercase() == b.family.to_lowercase() && a.descriptors == b.descriptors;
+    faces.iter().enumerate().find_map(|(i, a)| {
+        faces[i + 1..].iter().find(|b| same(a, b)).map(|b| (a.post_script.as_str(), b.post_script.as_str()))
+    })
 }
 
 /// 書体のファイル（道と中身。Kura と同じ順）。
@@ -99,14 +156,39 @@ fn read_files(dirs: &[PathBuf]) -> Result<Vec<FontFile>, String> {
         .collect()
 }
 
-/// 印：書体のバイト列と順・注ぎ込む中身と割り当て。置き場所（道）は入れない。
-fn mark(files: &[FontFile], inject: &Inject) -> String {
+/// 印：書体のバイト列と順・注ぎ込む中身と割り当て・機械の様子。渡した書体の置き場所（道）は入れない。
+fn mark(files: &[FontFile], inject: &Inject, machine: &str) -> String {
     let mut h = blake3::Hasher::new();
     for (_, b) in files {
         h.update(blake3::hash(b).as_bytes());
     }
     h.update(inject.mark().as_bytes());
+    h.update(machine.as_bytes());
     h.finalize().to_hex()[..16].to_string()
+}
+
+/// 渡していないが、Chrome の選ぶ代わりの書体を変えうるもの：macOS の版・言語の並び・ほかの書体のフォルダのファイル（道と
+/// 大きさ）。
+fn machine() -> String {
+    let languages = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLanguages"]).output();
+    let mut out = os_version();
+    out.extend(languages.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()));
+    let mut dirs = vec![PathBuf::from("/Library/Fonts")];
+    dirs.extend(std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Fonts")));
+    let assets = std::fs::read_dir("/System/Library/AssetsV2").into_iter().flatten().flatten().map(|e| e.path());
+    dirs.extend(assets.filter(|p| p.to_string_lossy().contains("MobileAsset_Font")));
+    let mut files = Vec::new();
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            match e.metadata() {
+                Ok(m) if m.is_dir() => dirs.push(e.path()),
+                Ok(m) => files.push(format!("\n{}\0{}", e.path().display(), m.len())),
+                Err(_) => {}
+            }
+        }
+    }
+    files.sort();
+    out + &files.concat()
 }
 
 /// macOS の版（わからなければ `不明`）。
@@ -124,48 +206,142 @@ fn os_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oracle::faces_used;
 
     #[test]
     fn the_mark_follows_the_bytes_and_the_settings() {
         let file = |p: &str, b: &[u8]| (PathBuf::from(p), Arc::new(b.to_vec()));
         let inject = Inject { antialiased: true, ..Inject::default() };
+        let mark = |f: &[FontFile], i: &Inject| super::mark(f, i, "m");
         let base = mark(&[file("a", b"1"), file("b", b"2")], &inject);
         assert_eq!(base, mark(&[file("x", b"1"), file("y", b"2")], &inject), "置き場所には依らない");
         assert_ne!(base, mark(&[file("a", b"2"), file("b", b"1")], &inject), "順に依る");
         assert_ne!(base, mark(&[file("a", b"12"), file("b", b"")], &inject));
-        let serif = Inject { default_family: Some("Times".into()), ..inject.clone() };
+        assert_ne!(base, super::mark(&[file("a", b"1"), file("b", b"2")], &inject, "n"), "機械の様子に依る");
+        let serif = Inject { fallback: vec!["Times".into()], ..inject.clone() };
         assert_ne!(base, mark(&[file("a", b"1"), file("b", b"2")], &serif), "既定の書体に依る");
     }
 
-    /// 総称・指定なし・名指し・文書の `<style>` のどれでも、resvg と Chrome が同じ書体で描く（違う書体なら墨の大半が違う）。
+    #[test]
+    fn a_font_that_was_not_given_is_seen() {
+        let face = |family: &str, chars: &str| WebFace::for_test(family, chars);
+        let font = |name: &str, web: bool| crate::chrome_dom::DomFont {
+            family: name.into(),
+            post_script: name.into(),
+            web,
+            glyphs: 1,
+        };
+        let doc = |text: &str, fonts: Vec<_>, smoothing: &str| DomDoc {
+            texts: vec![crate::chrome_dom::DomText {
+                text: text.into(),
+                length: 0.0,
+                bbox: [0.0; 4],
+                chars: Vec::new(),
+                styles: vec![smoothing.into()],
+                fonts,
+            }],
+            faces: Vec::new(),
+        };
+        let x1 = Inject { faces: vec![face("A", "abc"), face("B", "漢")], only_faces: true, ..Inject::default() };
+        let both = || vec![font("Z", false), font("B", true), font("A", true)];
+        let got = used(&doc("a漢字", both(), "antialiased"), &x1).unwrap();
+        assert_eq!((got.given, got.other), (vec!["A".to_string(), "B".to_string()], vec!["Z".to_string()]));
+        assert!(used(&doc("a \n b", both(), "antialiased"), &x1).unwrap_err().contains("Z"));
+        assert!(used(&doc("a", vec![font("A", true)], "auto"), &x1).is_err());
+        let x2 = used(&doc("a", both(), "antialiased"), &Inject::default()).unwrap();
+        assert_eq!((x2.given.len(), x2.other.len()), (3, 0));
+        // 同じ家と記述子の重なり
+        assert!(same_key(&x1.faces).is_none());
+        assert_eq!(same_key(&[face("A", ""), face("B", ""), face("a", "")]), Some(("A", "a")));
+    }
+
+    /// 総称・指定なし・名指し・ない名前・足りない字・一括の書き方・文書の `<style>` のどれでも、resvg と Chrome が同じ書体で描く
+    /// （書体の名前が同じ。墨の大半も同じ）。
     #[test]
     #[ignore = "Chrome と tests/fonts/ が要る"]
     fn resvg_and_chrome_use_the_same_fonts() {
-        let dir = crate::corpus::workspace_root().join("tests/fonts/resvg");
-        let fonts = GateFonts::parse(&dir.display().to_string()).unwrap().unwrap();
+        let fonts = test_fonts();
         let chrome = Chrome::find().unwrap();
         let work = std::env::temp_dir().join(format!("sumie-gate-fonts-{}", std::process::id()));
-        let text = "x=\"10\" y=\"70\" font-size=\"60\"";
         for (root, style, attrs) in [
             ("", "", ""),
             ("", "", "font-family=\"serif\""),
             ("", "", "font-family=\"monospace\""),
             ("", "", "font-family=\"Nothing, cursive\""),
-            ("", "", "font-family=\"Noto Sans\" font-weight=\"900\""),
+            ("", "", "font-family=\"Nothing\""),
+            ("", "", "font-family=\"Arial, system-ui\""),
+            ("", "", "style='font-family:serif, monospace'"),
+            ("", "", "style=\"font-family:/*x*/serif !important\""),
+            ("", "", "style=\"font:italic 60px 'Noto Sans', serif\""),
+            ("", "", "font-family=\"Noto&#32;Sans\" font-weight=\"900\""),
             ("font-family=\"sans-serif\"", "", ""),
             ("", "<style>svg{font-family:fantasy}</style>", ""),
             ("style=\"font-family:'Source Sans Pro'\"", "", ""),
         ] {
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\" {root}>{style}<text {text} {attrs}>Hag5 Rxe</text></svg>"
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\" {root}>{style}<text x=\"10\" y=\"70\" font-size=\"60\" {attrs}>Hag5 Rxe</text></svg>"
             );
             let a = fonts.resvg.render(svg.as_bytes(), 1.0).unwrap().img;
-            let (b, _) = fonts.shoot(&chrome, svg.as_bytes(), (400, 100), (400.0, 100.0), &work).unwrap();
+            let names = faces_used(&fonts.resvg.tree(svg.as_bytes()).unwrap());
+            let (b, _, used) = fonts.shoot(&chrome, svg.as_bytes(), (400, 100), (400.0, 100.0), &work).unwrap();
             let ink = a.px.chunks(4).filter(|p| p[3] > 0).count();
             let far = a.px.chunks(4).zip(b.px.chunks(4)).filter(|(p, q)| p[3].abs_diff(q[3]) > 128).count();
+            assert_eq!(used.given, names.into_iter().map(|n| n.1).collect::<Vec<_>>(), "{root}{style}{attrs}");
+            assert!(used.other.is_empty());
             assert!(ink > 1000 && far * 50 < ink, "{root}{style}{attrs}：墨 {ink}・違い {far}");
         }
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// 手元の試験の書体（`SUMIE_TEST_FONTS` か `tests/fonts/resvg`）。
+    fn test_fonts() -> GateFonts {
+        let dir = std::env::var_os("SUMIE_TEST_FONTS")
+            .map_or_else(|| crate::corpus::workspace_root().join("tests/fonts/resvg"), PathBuf::from);
+        GateFonts::parse(&dir.display().to_string()).unwrap().unwrap()
+    }
+
+    /// 照合の集まりの、文字のある文書のすべてを撮り、使った書体を確かめて並べる（`--nocapture` で読む）。誤りが 1 つでもあれば落ちる。
+    #[test]
+    #[ignore = "Chrome と tests/fonts/ が要る。数分かかる"]
+    fn every_text_document_uses_the_given_fonts() {
+        let fonts = test_fonts();
+        let chrome = Chrome::find().unwrap();
+        let root = crate::corpus::workspace_root();
+        let index = std::fs::read_to_string(root.join("corpus/index.jsonl")).unwrap();
+        let files: Vec<String> = index
+            .lines()
+            .filter_map(|l| sumie_testkit::jsonl::Line::parse(l).ok())
+            .filter_map(|l| l.get_str("path").map(str::to_string))
+            .filter(|p| crate::corpus::features(&std::fs::read(root.join(p)).unwrap()).contains(&"text"))
+            .collect();
+        assert!(files.len() > 300, "{}", files.len());
+        let work = std::env::temp_dir().join(format!("sumie-gate-text-{}", std::process::id()));
+        let lines = crate::chrome_dom::in_parallel(files.len(), &work, |i, work| {
+            let svg = std::fs::read(root.join(&files[i])).map_err(|e| e.to_string())?;
+            let Ok(tree) = fonts.resvg.tree(&svg) else {
+                return Ok((false, format!("resvg が断る：{}", files[i])));
+            };
+            let mut names: Vec<String> = faces_used(&tree).into_iter().map(|n| n.1).collect();
+            names.sort();
+            let got = fonts.shoot(&chrome, &svg, Resvg::size(&tree), Resvg::css_size(&tree), work);
+            Ok(match got {
+                Err(e) => (true, format!("誤り：{}：{e}", files[i])),
+                Ok((.., u)) if !u.other.is_empty() => {
+                    (false, format!("渡していない書体：{}：{:?}・resvg {names:?}", files[i], u))
+                }
+                Ok((.., u)) if u.given != names => {
+                    (false, format!("書体が違う：{}：Chrome {:?}・resvg {names:?}", files[i], u.given))
+                }
+                Ok(_) => (false, String::new()),
+            })
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+        for (_, l) in lines.iter().filter(|l| !l.1.is_empty()) {
+            println!("{l}");
+        }
+        println!("{} 件・同じ書体 {}", lines.len(), lines.iter().filter(|l| l.1.is_empty()).count());
+        assert!(lines.iter().all(|l| !l.0));
     }
 
     #[test]

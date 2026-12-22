@@ -262,8 +262,13 @@ pub fn placed_glyphs(tree: &usvg::Tree) -> Vec<Vec<PlacedGlyph>> {
     out
 }
 
-/// 木の文字に使われた書体（`ファミリー名（PostScript 名）`）を並べる。pattern・mask・clipPath・フィルタの中の木もたどる。
+/// 木の文字に使われた書体（`ファミリー名（PostScript 名）`）を並べる。
 pub fn fonts_used(tree: &usvg::Tree) -> Vec<String> {
+    faces_used(tree).iter().map(|(family, post_script)| format!("{family}（{post_script}）")).collect()
+}
+
+/// 木の文字に使われた書体（ファミリー名と PostScript 名）を並べる。pattern・mask・clipPath・フィルタの中の木もたどる。
+pub fn faces_used(tree: &usvg::Tree) -> Vec<(String, String)> {
     let db = tree.fontdb();
     let mut out = Vec::new();
     let mut stack: Vec<&usvg::Group> = vec![tree.root()];
@@ -298,9 +303,9 @@ pub fn fonts_used(tree: &usvg::Tree) -> Vec<String> {
                                 .face(gl.font)
                                 .map(|f| {
                                     let fam = f.families.first().map(|x| x.0.clone()).unwrap_or_default();
-                                    format!("{fam}（{}）", f.post_script_name)
+                                    (fam, f.post_script_name.clone())
                                 })
-                                .unwrap_or_else(|| "?".into());
+                                .unwrap_or_else(|| ("?".into(), "?".into()));
                             if !out.contains(&name) {
                                 out.push(name);
                             }
@@ -392,7 +397,7 @@ impl Chrome {
             if attempt > 0 {
                 let _ = std::fs::remove_dir_all(work.join("profile"));
             }
-            let _slot = chrome_slot();
+            let _slot = chrome_slot()?;
             let mut child = Command::new(&self.exe)
                 .args([
                     "--headless",
@@ -453,13 +458,15 @@ impl Chrome {
 /// Chrome の起動の枠（機械の上のほかの仕事と合わせて 8 まで）。環境変数 `SUMIE_CHROME_LOCKS` のフォルダの
 /// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ枠を取らない（今までと同じ）。
 /// 台本（共有のメモの `m4-par-tools/lib.py`）の `flock` と同じファイルを見る。
-pub(crate) fn chrome_slot() -> Option<std::fs::File> {
-    let dir = PathBuf::from(std::env::var_os("SUMIE_CHROME_LOCKS")?);
+/// フォルダがないか書けなければ誤り（黙って枠なしで走らない）。
+pub(crate) fn chrome_slot() -> Result<Option<std::fs::File>, String> {
+    let Some(dir) = std::env::var_os("SUMIE_CHROME_LOCKS").map(PathBuf::from) else { return Ok(None) };
     loop {
         for i in 0..8 {
-            let f = std::fs::File::create(dir.join(format!("chrome-{i}.lock"))).ok()?;
+            let lock = dir.join(format!("chrome-{i}.lock"));
+            let f = std::fs::File::create(&lock).map_err(|e| format!("SUMIE_CHROME_LOCKS：{}：{e}", lock.display()))?;
             if f.try_lock().is_ok() {
-                return Some(f);
+                return Ok(Some(f));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

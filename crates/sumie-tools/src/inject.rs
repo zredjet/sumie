@@ -6,9 +6,15 @@
 //! 「本当にその書体で描けたか」を見る：同じ字を、代わりの書体だけを変えて（Courier と Papyrus）2 度描く。2 つの絵が同じなら
 //! その書体で描けている。違えば代わりの書体で描いている。
 //!
+//! この確かめが言うのは「注ぎ込んだ書体が、名前で使えるか」だけで、文書の字がその書体で描かれたかは言わない（それは
+//! [`crate::gate_fonts`] が DOM で見る）。試しの字を持つ書体がシステムにもあって、代わりにそれが選ばれるとき（Noto Sans Batak・
+//! Apple Braille など）は、見分けられないので誤りにする。
+//!
 //! 知っておくこと：Chrome は、ウェブの書体の AAT の表（`morx`・`kerx`・Apple の `kern`）を読まない。引用符のない総称
-//! （`serif` など）には `@font-face` が効かない（[`Inject::rename`] で名前に替える）。
+//! （`serif` など）には `@font-face` が効かない。名指しの書体がないとき・名指しの書体に字がないときは、ブラウザの設定と OS の
+//! 言語で決まるシステムの書体で描く。だから文書の書体の指定を書き換えた写しを渡す（[`Inject::document`]）。
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -18,8 +24,12 @@ use skrifa::attribute::Style;
 use skrifa::string::StringId;
 use sumie_testkit::png_stored::base64;
 
+use crate::font_rewrite::{Item, css_string, decode, rewrite};
 use crate::image::Rgba;
 use crate::oracle::{Chrome, FontFile, file_url};
+
+/// 注ぎ込み方の版。写しの作り方か撮り方を変えたら上げる（前の回の絵を写しから使わないように、印に入れる）。
+const VERSION: &str = "inject/2";
 
 /// 確かめの升の大きさと、書体ごとの升の数（書体＋Courier・書体＋Papyrus・Courier だけ・Papyrus だけ）。
 const CELL: u32 = 160;
@@ -36,6 +46,8 @@ pub struct WebFace {
     pub bytes: Vec<u8>,
     /// `@font-face` の太さ・傾き・幅の記述子
     pub descriptors: String,
+    /// 書体の持つ字（cmap）
+    chars: BTreeSet<char>,
     /// 確かめに描く字と、その書体を選ぶための書き方
     sample: String,
     style: String,
@@ -50,8 +62,10 @@ pub struct Inject {
     pub antialiased: bool,
     /// 引用符のない総称を置き換える名前（`serif` → `Noto Serif` など）
     pub generics: Vec<(String, String)>,
-    /// 書体の指定が 1 つもないときの書体（文書のどの指定よりも弱い）
-    pub default_family: Option<String>,
+    /// 代わりの書体の並び。書体の指定が 1 つもないときの書体で、書いてある並びの末にも足す
+    pub fallback: Vec<String>,
+    /// 注ぎ込む書体だけを使う：文書の並びから、ほかの名前（システムの書体に当たりうる）を外す
+    pub only_faces: bool,
 }
 
 /// sfnt の `index` 番目の書体の表の一覧の位置。
@@ -143,7 +157,27 @@ impl WebFace {
             "font-weight:{weight};font-style:{};font-stretch:{stretch}%",
             if slanted { "italic" } else { "normal" }
         );
-        Ok(WebFace { family, post_script, bytes, descriptors, sample, style })
+        let chars = map.mappings().filter_map(|(c, _)| char::from_u32(c)).collect();
+        Ok(WebFace { family, post_script, bytes, descriptors, chars, sample, style })
+    }
+
+    /// 空白のほかの字を、全部この書体が持つか。
+    pub fn has_all(&self, text: &str) -> bool {
+        text.chars().all(|c| c.is_ascii_whitespace() || self.chars.contains(&c))
+    }
+
+    /// 試験用：名前と字だけの書体。
+    #[cfg(test)]
+    pub fn for_test(family: &str, chars: &str) -> WebFace {
+        WebFace {
+            family: family.into(),
+            post_script: family.into(),
+            bytes: family.into(),
+            descriptors: String::new(),
+            chars: chars.chars().collect(),
+            sample: "a".into(),
+            style: String::new(),
+        }
     }
 
     fn css(&self) -> String {
@@ -167,18 +201,23 @@ pub fn faces_from(files: &[FontFile]) -> Result<Vec<WebFace>, String> {
     Ok(out)
 }
 
-/// CSS の文字列（引用符つき）。
-fn css_string(s: &str) -> String {
-    let mut o = String::from("'");
-    for c in s.chars() {
-        if matches!(c, '\'' | '\\' | '<' | '&') || (c as u32) < 0x20 {
-            let _ = write!(o, "\\{:x} ", c as u32);
-        } else {
-            o.push(c);
+/// DOCTYPE の終わり（引用符・内部の宣言（[ … ]）・その中のコメントと処理命令を飛ばす）。`at` は `<!` の位置。
+pub fn doctype_end(svg: &[u8], at: usize) -> Result<usize, String> {
+    let find = |from: usize, pat: &[u8]| {
+        svg.get(from..).and_then(|s| s.windows(pat.len()).position(|w| w == pat)).map(|i| from + i + pat.len())
+    };
+    let (mut j, mut depth) = (at + 2, 0i32);
+    loop {
+        match svg.get(j).ok_or("DOCTYPE が閉じない")? {
+            q @ (b'"' | b'\'') => j = find(j + 1, &[*q]).ok_or("DOCTYPE の引用符が閉じない")?,
+            b'<' if svg[j..].starts_with(b"<!--") => j = find(j + 4, b"-->").ok_or("コメントが閉じない")?,
+            b'<' if svg[j..].starts_with(b"<?") => j = find(j + 2, b"?>").ok_or("処理命令が閉じない")?,
+            b'[' => (j, depth) = (j + 1, depth + 1),
+            b']' => (j, depth) = (j + 1, depth - 1),
+            b'>' if depth == 0 => return Ok(j + 1),
+            _ => j += 1,
         }
     }
-    o.push('\'');
-    o
 }
 
 /// 根の要素の始まりの位置（XML 宣言・コメント・処理命令・DOCTYPE のあと）。UTF-8 でない文書は誤り。
@@ -198,19 +237,7 @@ fn root_at(svg: &[u8]) -> Result<usize, String> {
         } else if rest.starts_with(b"<?") {
             find(i + 2, b"?>").ok_or("処理命令が閉じない")?
         } else if rest.starts_with(b"<!") {
-            // DOCTYPE：引用符・内部の宣言（[ … ]）・その中のコメントと処理命令を飛ばす
-            let (mut j, mut depth) = (i + 2, 0i32);
-            loop {
-                match svg.get(j).ok_or("DOCTYPE が閉じない")? {
-                    q @ (b'"' | b'\'') => j = find(j + 1, &[*q]).ok_or("DOCTYPE の引用符が閉じない")?,
-                    b'<' if svg[j..].starts_with(b"<!--") => j = find(j + 4, b"-->").ok_or("コメントが閉じない")?,
-                    b'<' if svg[j..].starts_with(b"<?") => j = find(j + 2, b"?>").ok_or("処理命令が閉じない")?,
-                    b'[' => (j, depth) = (j + 1, depth + 1),
-                    b']' => (j, depth) = (j + 1, depth - 1),
-                    b'>' if depth == 0 => break j + 1,
-                    _ => j += 1,
-                }
-            }
+            doctype_end(svg, i)?
         } else {
             return Ok(i);
         };
@@ -218,96 +245,88 @@ fn root_at(svg: &[u8]) -> Result<usize, String> {
 }
 
 impl Inject {
-    /// 文書の字面に家の名前が出てくる書体だけにする（写しを小さくする。名前は大文字と小文字を区別しない）。置き換える総称の
-    /// 名前と、指定がないときの書体も残す。
-    pub fn only_named_in(&self, svg: &[u8]) -> Inject {
-        let text = String::from_utf8_lossy(svg).to_lowercase();
-        let used = |f: &str| {
-            let f = f.to_lowercase();
-            text.contains(&f)
-                || self.generics.iter().map(|(_, to)| to).chain(&self.default_family).any(|to| to.to_lowercase() == f)
-        };
-        Inject { faces: self.faces.iter().filter(|f| used(&f.family)).cloned().collect(), ..self.clone() }
-    }
-
     fn css(&self) -> String {
         let mut css: String = self.faces.iter().map(WebFace::css).collect();
         if self.antialiased {
             css.push_str(":root{-webkit-font-smoothing:antialiased}");
         }
-        if let Some(f) = &self.default_family {
+        if !self.fallback.is_empty() {
             // 根の要素の属性は CSS のどの規則よりも弱いので、属性があれば当てない。`:where` は文書の `<style>` に負ける
-            let _ = write!(css, ":where(:root:not([font-family])){{font-family:{}}}", css_string(f));
+            let list: Vec<String> = self.fallback.iter().map(|f| css_string(f)).collect();
+            let _ = write!(css, ":where(:root:not([font-family])){{font-family:{}}}", list.join(","));
         }
         css
     }
 
-    /// 注ぎ込む中身の印（写しの鍵に入れる。書体のバイト列・記述子・太らせ・総称の置き換えのどれが変わっても変わる）。
+    /// 注ぎ込む中身の印（写しの鍵に入れる。注ぎ込み方の版・書体のバイト列・記述子・太らせ・総称・代わりの並びのどれが
+    /// 変わっても変わる）。
     pub fn mark(&self) -> String {
         let mut h = blake3::Hasher::new();
+        h.update(VERSION.as_bytes());
         h.update(self.css().as_bytes());
         for (from, to) in &self.generics {
             h.update(format!("\0{from}\0{to}").as_bytes());
         }
+        h.update(&[0, u8::from(self.only_faces)]);
         h.finalize().to_hex()[..16].to_string()
     }
 
-    /// 引用符のない総称を名前に替える（`font-family` の属性と CSS の宣言の値の中だけ）。
-    fn rename(&self, svg: &[u8]) -> Vec<u8> {
-        if self.generics.is_empty() {
-            return svg.to_vec();
+    /// 文書の写しと、それに注ぎ込むもの：書体の指定の総称を名前に替え、並びの末に代わりの書体を足し、処理命令を置く。
+    ///
+    /// `only_faces` なら、代わりの並びのうち文書の字に要る分（字ごとに、その字を持つ初めの書体）と、名指しの書体だけを注ぎ込む
+    /// （渡した書体の全部を並べたのと同じ絵になり、写しが小さい）。
+    pub fn document(&self, svg: &[u8]) -> Result<(Vec<u8>, Inject), String> {
+        if self.generics.is_empty() && self.fallback.is_empty() && !self.only_faces {
+            return Ok((self.insert(svg)?, self.clone()));
         }
-        let key = b"font-family";
-        let (mut out, mut i) = (Vec::with_capacity(svg.len()), 0);
-        while let Some(at) = svg[i..].windows(key.len()).position(|w| w.eq_ignore_ascii_case(key)) {
-            let mut j = i + at + key.len();
-            while svg.get(j).is_some_and(u8::is_ascii_whitespace) {
-                j += 1;
+        let text = std::str::from_utf8(svg).map_err(|_| "UTF-8 でない文書には注ぎ込めない")?;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let has = |family: &str, c: char| self.faces.iter().any(|f| same(&f.family, family) && f.chars.contains(&c));
+        let fallback: Vec<String> = if self.only_faces {
+            // 字面の字のすべて（参照は 1 つずつ解く）。要らない字（要素の名前など）も数えるが、足りないことはない
+            let mut chars: BTreeSet<char> = text.chars().collect();
+            for r in text.split('&').skip(1).filter_map(|r| r.split_once(';')) {
+                chars.extend(decode(&format!("&{};", r.0)).iter().flat_map(|s| s.chars().collect::<Vec<_>>()));
             }
-            let Some(sep @ (b'=' | b':')) = svg.get(j).copied() else {
-                out.extend_from_slice(&svg[i..j]);
-                i = j;
-                continue;
+            let first: BTreeSet<usize> =
+                chars.iter().filter_map(|c| self.fallback.iter().position(|f| has(f, *c))).chain([0]).collect();
+            first.iter().filter_map(|i| self.fallback.get(*i).cloned()).collect()
+        } else {
+            self.fallback.clone()
+        };
+        let mut named: Vec<String> = fallback.clone();
+        let mut map = |item: &Item| {
+            let (name, bare) = match item {
+                Item::Bare(n) => (n, true),
+                Item::Quoted(n) => (n, false),
+                Item::Other(o) => return Some(o.clone()),
             };
-            j += 1;
-            while svg.get(j).is_some_and(u8::is_ascii_whitespace) {
-                j += 1;
+            let generic = self.generics.iter().find(|(g, _)| bare && g.eq_ignore_ascii_case(name)).map(|(_, to)| to);
+            let to = generic.unwrap_or(name);
+            if self.only_faces && !self.faces.iter().any(|f| same(&f.family, to)) {
+                return None;
             }
-            let quote = (sep == b'=').then(|| svg.get(j).copied()).flatten();
-            j += usize::from(quote.is_some());
-            let end = svg[j..]
-                .iter()
-                .position(|b| match quote {
-                    Some(q) => *b == q,
-                    None => b";}<\"".contains(b),
-                })
-                .map_or(svg.len(), |n| j + n);
-            out.extend_from_slice(&svg[i..j]);
-            let value = String::from_utf8_lossy(&svg[j..end]);
-            // 属性の引用符と違う引用符を使う
-            let q = if quote == Some(b'\'') { '"' } else { '\'' };
-            let parts: Vec<String> = value
-                .split(',')
-                .map(|p| match self.generics.iter().find(|(g, _)| p.trim().eq_ignore_ascii_case(g)) {
-                    Some((_, to)) => format!("{q}{to}{q}"),
-                    None => p.to_string(),
-                })
-                .collect();
-            out.extend_from_slice(parts.join(",").as_bytes());
-            i = end;
-        }
-        out.extend_from_slice(&svg[i..]);
-        out
+            named.push(to.clone());
+            // 1 語の名前は、置き換えない総称（`system-ui` など）かもしれない：引用符を付けると総称でなくなる
+            let word = bare && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+            Some(if word && generic.is_none() && !self.only_faces { name.clone() } else { css_string(to) })
+        };
+        let text = rewrite(text, &mut map, &fallback)?;
+        // `var()` の先や、読まずに残した所の名前のために、字面に出てくる書体も残す
+        let lower = text.to_lowercase();
+        let used = |f: &WebFace| named.iter().any(|n| same(n, &f.family)) || lower.contains(&f.family.to_lowercase());
+        let faces = self.faces.iter().filter(|f| used(f)).cloned().collect();
+        let inject = Inject { faces, fallback, ..self.clone() };
+        Ok((inject.insert(text.as_bytes())?, inject))
     }
 
-    /// 処理命令を根の要素の前に置いた写し。
-    pub fn apply(&self, svg: &[u8]) -> Result<Vec<u8>, String> {
-        let svg = self.rename(svg);
+    /// 処理命令を根の要素の前に置いた写し（文書の書体の指定は替えない）。
+    pub fn insert(&self, svg: &[u8]) -> Result<Vec<u8>, String> {
         let css = self.css();
         if css.is_empty() {
-            return Ok(svg);
+            return Ok(svg.to_vec());
         }
-        let at = root_at(&svg)?;
+        let at = root_at(svg)?;
         let pi =
             format!("<?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,{}\"?>", base64(css.as_bytes()));
         Ok([&svg[..at], pi.as_bytes(), &svg[at..]].concat())
@@ -384,51 +403,46 @@ pub struct Shot {
 }
 
 impl Chrome {
-    /// 何枚かを 1 つの頁に縦に並べて撮る（1 枚ずつ自分の合成の層に置くので、1 枚で撮ったものと同じ絵になる）。同じ頁で、注ぎ込みを
-    /// 確かめる。返すのは、渡した順の絵と撮った回数。
-    pub fn render_injected(&self, shots: &[Shot], inject: &Inject, work: &Path) -> Result<(Vec<Rgba>, u32), String> {
+    /// 1 枚を撮り、同じ頁で注ぎ込みを確かめる。文書は [`Chrome::render`] と同じ置き方（左上・層に分けない）で、確かめの絵は
+    /// その下に、自分の合成の層で置く。返すのは絵と撮った回数。
+    ///
+    /// 1 つの Chrome では 1 枚しか撮らない：Chrome は、組んだ字の並びや大きさで形の変わる書体を文書をまたいで覚えていて、前の
+    /// 文書しだいで絵が変わる（`text-spacing-trim` の値の違う同じ文など）。
+    pub fn render_injected(&self, shot: &Shot, inject: &Inject, work: &Path) -> Result<(Rgba, u32), String> {
         std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
         let work = work.canonicalize().map_err(|e| format!("{}：{e}", work.display()))?;
-        let mut body = String::new();
-        let mut tops = Vec::new();
-        let (mut y, mut width) = (0u32, 800u32);
-        let mut place = |name: String, svg: &[u8], (w, h): (u32, u32), css: (f32, f32)| -> Result<(), String> {
-            let file = work.join(&name);
+        let img = |name: &str, svg: &[u8], css: (f32, f32), style: &str| -> Result<String, String> {
+            let file = work.join(name);
             std::fs::write(&file, svg).map_err(|e| e.to_string())?;
-            let _ = write!(
-                body,
-                "<img src=\"{}\" style=\"top:{y}px;width:{}px;height:{}px\" onerror=\"this.style.display='none';\
+            Ok(format!(
+                "<img src=\"{}\" style=\"width:{}px;height:{}px{style}\" onerror=\"this.style.display='none';\
                  document.documentElement.style.background='rgb(255,0,255)'\">",
                 file_url(&file),
                 css.0,
                 css.1
-            );
-            tops.push((y, w, h));
-            y += h + 8;
-            width = width.max(w + 1);
-            Ok(())
+            ))
         };
-        for (i, s) in shots.iter().enumerate() {
-            place(format!("shot-{i}.svg"), &s.svg, s.px, s.css)?;
-        }
+        let (w, h) = shot.px;
+        let mut body = img("shot.svg", &shot.svg, shot.css, "")?;
         let canary = inject.canary();
-        if let Some((svg, h)) = &canary {
-            let w = CELL * CELLS;
-            place("canary.svg".into(), &inject.apply(svg.as_bytes())?, (w, *h), (w as f32, *h as f32))?;
+        let (cw, top) = (CELL * CELLS, h + 8);
+        let (mut width, mut height) = (w.saturating_add(1).max(800), h.saturating_add(1).max(600));
+        if let Some((svg, ch)) = &canary {
+            let style = format!(";top:{top}px;will-change:transform");
+            body += &img("canary.svg", &inject.insert(svg.as_bytes())?, (cw as f32, *ch as f32), &style)?;
+            (width, height) = (width.max(cw + 1), height.max(top + ch + 1));
         }
         let html = work.join("page.html");
         let page = format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;padding:0;background:transparent;\
-             overflow:hidden}}img{{display:block;position:absolute;left:0;will-change:transform}}</style></head>\
-             <body>{body}</body></html>"
+             overflow:hidden}}img{{display:block;position:absolute;left:0;top:0}}</style></head><body>{body}</body></html>"
         );
         std::fs::write(&html, page).map_err(|e| e.to_string())?;
-        let (full, attempts) = self.shoot(&html, width, y.max(600), &work)?;
-        let mut out: Vec<Rgba> = tops.iter().map(|(top, w, h)| full.crop_at(0, *top, *w, *h)).collect();
-        if canary.is_some() {
-            inject.check(&out.pop().ok_or("確かめの絵がない")?)?;
+        let (full, attempts) = self.shoot(&html, width, height, &work)?;
+        if let Some((_, ch)) = canary {
+            inject.check(&full.crop_at(0, top, cw, ch))?;
         }
-        Ok((out, attempts))
+        Ok((full.crop(w, h), attempts))
     }
 }
 
@@ -452,30 +466,57 @@ mod tests {
     #[test]
     fn puts_the_instruction_before_the_root() {
         let inj = Inject { antialiased: true, ..Inject::default() };
-        let out = String::from_utf8(inj.apply(b"<?xml version=\"1.0\"?><svg/>").unwrap()).unwrap();
+        let out = String::from_utf8(inj.document(b"<?xml version=\"1.0\"?><svg/>").unwrap().0).unwrap();
         assert!(
             out.starts_with("<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/css\" href=\"data:text/css;base64,")
         );
         assert!(out.ends_with("\"?><svg/>"));
-        assert_eq!(Inject::default().apply(b"<svg/>").unwrap(), b"<svg/>");
+        assert_eq!(Inject::default().document(b"<svg/>").unwrap().0, b"<svg/>");
         assert_ne!(inj.mark(), Inject::default().mark());
     }
 
+    /// 書き換えた文書（処理命令は除く）と、注ぎ込む書体と代わりの並び。
+    fn doc(inj: &Inject, s: &str) -> (String, Vec<String>, Vec<String>) {
+        let (out, used) = inj.document(s.as_bytes()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let out = out[out.find("?>").map_or(0, |i| i + 2)..].replace("&apos;", "'");
+        (out, used.faces.iter().map(|f| f.family.clone()).collect(), used.fallback)
+    }
+
     #[test]
-    fn renames_only_bare_generics_in_font_family() {
+    fn only_the_given_faces_are_used() {
         let inj = Inject {
-            generics: vec![("serif".into(), "Noto Serif".into()), ("sans-serif".into(), "Noto Sans".into())],
+            faces: vec![
+                WebFace::for_test("Base", "abcdefghijklmnopqrstuvwxyz"),
+                WebFace::for_test("Wide", "a漢"),
+                WebFace::for_test("Kana", "漢あ"),
+                WebFace::for_test("Extra", "a"),
+            ],
+            generics: vec![("serif".into(), "Base".into())],
+            fallback: vec!["Base".into(), "Wide".into(), "Kana".into(), "Extra".into()],
+            only_faces: true,
             ..Inject::default()
         };
-        let r = |s: &str| String::from_utf8(inj.rename(s.as_bytes())).unwrap();
-        assert_eq!(r("<t font-family=\"serif\">serif</t>"), "<t font-family=\"'Noto Serif'\">serif</t>");
-        assert_eq!(r("<t font-family='A, sans-serif'/>"), "<t font-family='A,\"Noto Sans\"'/>");
-        assert_eq!(
-            r("<style>t{font-family: 'serif', SERIF}</style>"),
-            "<style>t{font-family: 'serif','Noto Serif'}</style>"
-        );
-        assert_eq!(r("<t style=\"font-family:serif;x:serif\"/>"), "<t style=\"font-family:'Noto Serif';x:serif\"/>");
-        assert_eq!(r("font-family font-family"), "font-family font-family");
+        // 名指しの書体は残り、ない名前・システムの書体・ほかの総称は外れる
+        let (s, faces, _) = doc(&inj, "<svg font-family=\"extra, Times, system-ui, 'serif', serif\"/>");
+        assert_eq!(s, "<svg font-family=\"'extra','Base','Base'\"/>");
+        assert_eq!(faces, ["Base", "Extra"]);
+        // 代わりの並びは、字ごとにその字を持つ初めの書体（順は並びのまま。参照で書いた字も数える）
+        assert_eq!(doc(&inj, "<svg font-family=\"No\">漢</svg>").2, ["Base", "Wide"]);
+        assert_eq!(doc(&inj, "<svg>&#x3042;</svg>").2, ["Base", "Kana"]);
+        assert_eq!(doc(&inj, "<svg>&f;&#x6f22;あ</svg>").1, ["Base", "Wide", "Kana"]);
+    }
+
+    #[test]
+    fn system_fonts_keep_their_names() {
+        let inj = Inject {
+            generics: vec![("serif".into(), "Times".into())],
+            fallback: vec!["Times".into(), "Hira".into()],
+            ..Inject::default()
+        };
+        let s = doc(&inj, "<svg font-family=\"Foo Bar, 'A', system-ui, serif\"/>").0;
+        assert_eq!(s, "<svg font-family=\"'Foo Bar','A',system-ui,'Times','Times','Hira'\"/>");
+        assert!(inj.document(&[b'<', 0xff]).is_err());
     }
 
     #[test]
@@ -520,6 +561,34 @@ mod tests {
         assert!(cells([1, 1, 2, 2]) && !cells([2, 2, 2, 2])); // 相手が同じ代わりの書体
     }
 
+    /// 確かめの絵を並べても、文書の絵は 1 枚だけで撮ったもの（[`Chrome::render`]）と画素まで同じ。
+    #[test]
+    #[ignore = "Chrome が要る。数分かかる"]
+    fn the_canary_does_not_change_the_picture() {
+        let chrome = Chrome::find().unwrap();
+        let resvg = crate::oracle::Resvg::new(&crate::oracle::Fonts::None);
+        let mut files: Vec<_> = ["m3", "m4", "m5-probe"]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(crate::corpus::workspace_root().join("tests/svg").join(d)).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "svg"))
+            .collect();
+        files.sort();
+        let inject = Inject { system: vec!["Times".into()], ..Inject::default() };
+        let work = std::env::temp_dir().join(format!("sumie-canary-{}", std::process::id()));
+        let same = crate::chrome_dom::in_parallel(files.len(), &work, |i, work| {
+            let svg = std::fs::read(&files[i]).map_err(|e| e.to_string())?;
+            let Ok(tree) = resvg.tree(&svg) else { return Ok(true) };
+            let (px, css) = (crate::oracle::Resvg::size(&tree), crate::oracle::Resvg::css_size(&tree));
+            let alone = chrome.render(&files[i], px.0, px.1, css, work).map(|x| x.0);
+            Ok(alone == chrome.render_injected(&Shot { svg, px, css }, &inject, work).map(|x| x.0))
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+        let bad: Vec<_> = files.iter().zip(&same).filter(|(_, s)| !**s).map(|(f, _)| f).collect();
+        assert!(files.len() > 100 && bad.is_empty(), "{} 件のうち {bad:?}", files.len());
+    }
+
     /// Chrome のある macOS で手で回す：`cargo test -p sumie-tools -- --ignored injects_fonts`。STIX Two Text を注ぎ込んだ絵が、
     /// システムの書体を名指しした絵と画素まで同じ。壊した書体は誤りになる。
     #[test]
@@ -538,18 +607,16 @@ mod tests {
         let inj =
             Inject { faces: vec![face], system: vec!["STIX Two Text".into()], antialiased: true, ..Inject::default() };
         let dir = std::env::temp_dir().join(format!("sumie-inject-{}", std::process::id()));
-        let shot = |f: &str, inj: &Inject| Shot {
-            svg: inj.apply(svg(f).as_bytes()).unwrap(),
-            px: (400, 50),
-            css: (400.0, 50.0),
+        let draw = |f: &str, inj: &Inject| {
+            let shot = Shot { svg: inj.insert(svg(f).as_bytes()).unwrap(), px: (400, 50), css: (400.0, 50.0) };
+            chrome.render_injected(&shot, inj, &dir).map(|x| x.0)
         };
-        let shots = [shot("Injected", &inj), shot("STIX Two Text", &inj), shot("Times", &inj)];
-        let (img, _) = chrome.render_injected(&shots, &inj, &dir).unwrap();
+        let img = ["Injected", "STIX Two Text", "Times"].map(|f| draw(f, &inj).unwrap());
         assert!(img[0] == img[1] && img[0] != img[2]);
         let mut broken = inj.clone();
         broken.faces[0].bytes[40..400].fill(0xff);
         broken.system.push("No Such Font".into());
-        let e = chrome.render_injected(&[shot("Injected", &broken)], &broken, &dir).unwrap_err();
+        let e = draw("Injected", &broken).unwrap_err();
         assert!(
             e.contains("Injected（STIXTwoText") && e.contains("No Such Font") && !e.contains("STIX Two Text"),
             "{e}"

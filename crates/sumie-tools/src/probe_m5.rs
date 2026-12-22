@@ -12,7 +12,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::chrome_dom::{Dom, DomDoc, doc_json};
+use crate::chrome_dom::{DomDoc, doc_json, in_parallel, measure};
 use crate::image::{Rgba, write_png};
 use crate::inject::{Inject, Shot};
 use crate::json::quote;
@@ -128,12 +128,12 @@ fn draw(cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), 
         std::fs::write(&file, &svg).map_err(|e| format!("{}：{e}", file.display()))?;
         files.push(file);
         let css = (c.size.0 as f32, c.size.1 as f32);
-        shots.push(Shot { svg: inject.apply(svg.as_bytes())?, px: c.size, css });
+        shots.push(Shot { svg: inject.insert(svg.as_bytes())?, px: c.size, css });
         if let Rec::Body(b) = &c.rec {
-            shots.push(Shot { svg: inject.apply(document(b, c.root, c.size).as_bytes())?, px: c.size, css });
+            shots.push(Shot { svg: inject.insert(document(b, c.root, c.size).as_bytes())?, px: c.size, css });
         }
     }
-    // resvg（書体の読み込みは 1 度だけ）・Chrome の絵・DOM の測りを同時に走らせる
+    // resvg（書体の読み込みは 1 度だけ）と Chrome（絵のあとに DOM の測り。1 枚ずつ別の Chrome）を同時に走らせる
     std::thread::scope(|s| {
         let resvg = std::thread::Builder::new()
             .stack_size(256 << 20)
@@ -147,21 +147,12 @@ fn draw(cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), 
                 cases.iter().map(one).collect::<Vec<Result<_, String>>>()
             })
             .map_err(|e| e.to_string())?;
-        let images = s.spawn(|| {
-            let mut out = Vec::new();
-            // 頁の高さを抑えて何回かに分ける
-            for (i, part) in shots.chunks(60).enumerate() {
-                out.extend(chrome.render_injected(part, &inject, &work.join(format!("shots-{i}")))?.0);
-            }
-            Ok::<_, String>(out)
-        });
-        let doms = s.spawn(|| {
-            let mut dom = Dom::open(&chrome, &work.join("dom"))?;
-            files.iter().map(|f| dom.measure(f, &[])).collect::<Result<Vec<_>, String>>()
-        });
-        let gone = |_| "働き手が落ちた".to_string();
-        let (resvg, doms) = (resvg.join().map_err(gone)?, doms.join().map_err(gone)??);
-        let mut images = images.join().map_err(gone)??.into_iter();
+        let images = in_parallel(shots.len(), &work.join("shots"), |i, work| {
+            chrome.render_injected(&shots[i], &inject, work).map(|x| x.0)
+        })?;
+        let doms = in_parallel(files.len(), &work.join("dom"), |i, work| measure(&chrome, &files[i], &[], work))?;
+        let resvg = resvg.join().map_err(|_| "働き手が落ちた".to_string())?;
+        let mut images = images.into_iter();
         let mut next = || images.next().ok_or("絵の数が合わない");
         let mut out = Vec::new();
         for ((c, resvg), dom) in cases.iter().zip(resvg).zip(doms) {
@@ -260,16 +251,14 @@ pub fn run_dir(dir: &Path) -> Result<(), String> {
     let chrome = Chrome::find()?;
     let work = std::env::temp_dir().join(format!("sumie-m5-{}", std::process::id()));
     let resvg = Resvg::new(&Fonts::System);
-    let mut dom = Dom::open(&chrome, &work.join("dom"))?;
     let inject = Inject { antialiased: true, ..Inject::default() };
     let mut shots = Vec::new();
-    let mut lines = Vec::new();
+    let mut resvg_json = Vec::new();
     for f in &files {
         let svg = std::fs::read(f).map_err(|e| e.to_string())?;
         let tree = resvg.tree(&svg).map_err(|e| format!("{}：{e}", f.display()))?;
         write_png(&f.with_extension("resvg.png"), &resvg.render(&svg, 1.0)?.img)?;
-        shots.push(Shot { svg: inject.apply(&svg)?, px: Resvg::size(&tree), css: Resvg::css_size(&tree) });
-        let name = f.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        shots.push(Shot { svg: inject.insert(&svg)?, px: Resvg::size(&tree), css: Resvg::css_size(&tree) });
         let placed: Vec<String> = placed_glyphs(&tree)
             .iter()
             .map(|t| {
@@ -289,17 +278,17 @@ pub fn run_dir(dir: &Path) -> Result<(), String> {
                 format!("[{}]", g.join(","))
             })
             .collect();
-        let d = doc_json(&name, &dom.measure(f, &[])?, true);
-        lines.push(format!("{},\"resvg\":[{}]}}", &d[..d.len() - 1], placed.join(",")));
+        resvg_json.push(placed.join(","));
     }
-    for (part, files) in shots.chunks(60).zip(files.chunks(60)) {
-        let (img, _) = chrome.render_injected(part, &inject, &work.join("shots"))?;
-        for (f, i) in files.iter().zip(&img) {
-            write_png(&f.with_extension("chrome.png"), i)?;
-        }
-    }
-    drop(dom);
+    let lines = in_parallel(files.len(), &work, |i, work| {
+        let (f, name) = (&files[i], files[i].file_stem().unwrap_or_default().to_string_lossy());
+        let (img, _) = chrome.render_injected(&shots[i], &inject, work)?;
+        write_png(&f.with_extension("chrome.png"), &img)?;
+        let d = doc_json(&name, &measure(&chrome, f, &[], &work.join("dom"))?, true);
+        Ok(format!("{},\"resvg\":[{}]}}", &d[..d.len() - 1], resvg_json[i]))
+    });
     let _ = std::fs::remove_dir_all(&work);
+    let lines = lines?;
     std::fs::write(dir.join("result.jsonl"), lines.join("\n") + "\n").map_err(|e| e.to_string())?;
     println!("{} 枚を描いて {} に書いた", files.len(), dir.join("result.jsonl").display());
     Ok(())

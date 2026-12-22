@@ -2,14 +2,17 @@
 //! Chrome が本当に使った書体（開発者向けの口の `CSS.getPlatformFontsForNode`。書体名だけでなく、注ぎ込んだ書体かどうかが
 //! わかる）。
 //!
-//! Chrome を 1 度だけ起動し、開発者向けの口（`--remote-debugging-pipe`：fd 3 で送り、fd 4 で受ける。1 通ごとに 0 のバイト）
-//! で SVG を 1 つずつ開いて測る。fd は `sh` の付け替えと名前つきのパイプで渡す（道具でも `unsafe` を書かない）。
+//! Chrome を起動し、開発者向けの口（`--remote-debugging-pipe`：fd 3 で送り、fd 4 で受ける。1 通ごとに 0 のバイト）で SVG を
+//! 開いて測る（[`measure`]）。**1 つの Chrome では 1 つの文書しか測らない**：Chrome は組んだ字の並びや大きさで形の変わる書体を
+//! 文書をまたいで覚えていて、続けて測ると前の文書しだいで結果が変わる（`text-spacing-trim` の値だけが違う同じ文など）。
+//! fd は `sh` の付け替えと名前つきのパイプで渡す（道具でも `unsafe` を書かない）。文書の台本は動かさず、外の名前も引かない。
 //! 絵は撮らない：関門の絵は `<img>` で撮る（[`crate::oracle::Chrome::render`]・[`crate::inject`]）。
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -62,6 +65,8 @@ pub struct DomDoc {
 
 /// 台本：`text` ごとに測って JSON の文字列で返す。例外になる測り（空の文字など）は null。
 const SCRIPT: &str = r#"(async props => {
+  const bad = document.querySelector('parsererror');
+  if (bad) return JSON.stringify({ error: bad.textContent.trim().replace(/\s+/g, ' ') });
   await document.fonts.ready;
   const t = f => { try { return f(); } catch (e) { return null; } };
   const n = x => Number.isFinite(x) ? x : null;
@@ -79,7 +84,7 @@ const SCRIPT: &str = r#"(async props => {
 })"#;
 
 /// 動いている Chrome と、その 1 つの頁。
-pub struct Dom {
+struct Dom {
     child: Child,
     to: std::fs::File,
     from: Receiver<String>,
@@ -99,7 +104,7 @@ impl Drop for Dom {
 
 impl Dom {
     /// `work` は使い捨ての作業のフォルダ（終わると消す）。
-    pub fn open(chrome: &Chrome, work: &Path) -> Result<Dom, String> {
+    fn open(chrome: &Chrome, work: &Path) -> Result<Dom, String> {
         let err = |e: std::io::Error| format!("Chrome の口：{e}");
         let _ = std::fs::remove_dir_all(work);
         std::fs::create_dir_all(work).map_err(err)?;
@@ -109,7 +114,7 @@ impl Dom {
         if !made.success() {
             return Err("mkfifo が失敗した".into());
         }
-        let slot = chrome_slot();
+        let slot = chrome_slot()?;
         // $0 は道、$1 からは Chrome とその引数。開く順（3 → 4）は、下の 2 つの open と同じ
         let child = Command::new("/bin/sh")
             .args(["-c", "exec \"$@\" 3<\"$0/to\" 4>\"$0/from\""])
@@ -125,6 +130,7 @@ impl Dom {
                 "--force-device-scale-factor=1",
                 "--force-color-profile=srgb",
                 "--allow-file-access-from-files",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
                 "--remote-debugging-pipe",
             ])
             .arg(format!("--user-data-dir={}", work.join("profile").display()))
@@ -159,6 +165,7 @@ impl Dom {
         for m in ["Page.enable", "DOM.enable", "CSS.enable", "Runtime.enable"] {
             dom.call(m, "{}")?;
         }
+        dom.call("Emulation.setScriptExecutionDisabled", "{\"value\":true}")?;
         Ok(dom)
     }
 
@@ -171,7 +178,7 @@ impl Dom {
     }
 
     /// 命令を 1 つ送り、その返事の `result` を返す（途中の知らせは捨てる）。
-    pub fn call(&mut self, method: &str, params: &str) -> Result<Json, String> {
+    fn call(&mut self, method: &str, params: &str) -> Result<Json, String> {
         self.next += 1;
         let id = self.next;
         let mut m = format!("{{\"id\":{id},\"method\":{},\"params\":{params}", quote(method));
@@ -218,8 +225,7 @@ impl Dom {
         Ok(())
     }
 
-    /// `file`（SVG）を開いて、`text` ごとに測る。`props` は計算した値を読むプロパティ。
-    pub fn measure(&mut self, file: &Path, props: &[&str]) -> Result<DomDoc, String> {
+    fn measure(&mut self, file: &Path, props: &[&str]) -> Result<DomDoc, String> {
         self.navigate(file)?;
         let list = props.iter().map(|p| quote(p)).collect::<Vec<_>>().join(",");
         let expr = quote(&format!("{SCRIPT}([{list}])"));
@@ -232,6 +238,9 @@ impl Dom {
             return Err(format!("{}：{why}", file.display()));
         };
         let j = Json::parse(text)?;
+        if let Some(e) = j.get("error").and_then(Json::str) {
+            return Err(format!("{}：Chrome が XML を読めない：{e}", file.display()));
+        }
         let mut doc = read_doc(&j);
         let fonts = self.fonts()?;
         if fonts.len() != doc.texts.len() {
@@ -275,6 +284,50 @@ impl Dom {
         }
         Ok(out)
     }
+}
+
+/// Chrome を立てて `file`（SVG）を開き、`text` ごとに測る。`props` は計算した値を読むプロパティ、`work` は使い捨ての作業の
+/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。
+pub fn measure(chrome: &Chrome, file: &Path, props: &[&str], work: &Path) -> Result<DomDoc, String> {
+    Dom::open(chrome, work)?.measure(file, props)
+}
+
+/// 並べて走らせる Chrome の数。
+const JOBS: usize = 6;
+
+/// `0..n` のそれぞれに `f`（番号と、その働き手の作業のフォルダ）を並べて当て、番号の順の結果にする。誤りは 1 度だけ
+/// やり直し（まれに Chrome が止まる）、また誤りなら全体を誤りにする。
+pub fn in_parallel<T: Send>(
+    n: usize,
+    work: &Path,
+    f: impl Fn(usize, &Path) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    let next = AtomicUsize::new(0);
+    let one = |t: usize| {
+        let (work, mut out) = (work.join(format!("w{t}")), Vec::new());
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                return Ok(out);
+            }
+            match f(i, &work).or_else(|_| f(i, &work)) {
+                Ok(v) => out.push((i, v)),
+                Err(e) => {
+                    next.store(n, Ordering::Relaxed);
+                    return Err(e);
+                }
+            }
+        }
+    };
+    let mut all: Vec<(usize, T)> = std::thread::scope(|s| {
+        let one = &one;
+        let threads: Vec<_> = (0..JOBS.min(n)).map(|t| s.spawn(move || one(t))).collect();
+        let done: Vec<Result<Vec<_>, String>> =
+            threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("働き手が落ちた".into()))).collect();
+        done.into_iter().collect::<Result<Vec<_>, String>>().map(|v| v.into_iter().flatten().collect())
+    })?;
+    all.sort_by_key(|(i, _)| *i);
+    Ok(all.into_iter().map(|(_, v)| v).collect())
 }
 
 /// 木を文書の順にたどり、`text` の要素ごとに、中の文字の節の番号を集める（`text` の中の `text` は、両方に数える）。
@@ -342,7 +395,7 @@ fn read_doc(j: &Json) -> DomDoc {
     DomDoc { texts, faces: faces.iter().map(|f| (name(f, 0), name(f, 1))).collect() }
 }
 
-/// `dom <in.svg>… [--props a,b] [--chars]`：測った結果を JSON の行で出す（調べものの台本が読む）。
+/// `dom <in.svg>… [--props a,b] [--chars]`：測った結果を JSON の行で、渡した順に出す（調べものの台本が読む）。
 pub fn run(args: &[String]) -> Result<(), String> {
     crate::corpus::check_args(args, &["--props"], &["--chars"], usize::MAX)?;
     let props: Vec<&str> = crate::corpus::arg(args, "--props").map(|p| p.split(',').collect()).unwrap_or_default();
@@ -356,9 +409,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         })
         .collect();
     let chrome = Chrome::find()?;
-    let mut dom = Dom::open(&chrome, &std::env::temp_dir().join(format!("sumie-dom-{}", std::process::id())))?;
-    for f in files {
-        println!("{}", doc_json(f, &dom.measure(Path::new(f), &props)?, chars));
+    let work = std::env::temp_dir().join(format!("sumie-dom-{}", std::process::id()));
+    let docs = in_parallel(files.len(), &work, |i, work| measure(&chrome, Path::new(files[i]), &props, work));
+    let _ = std::fs::remove_dir_all(&work);
+    for (f, d) in files.iter().zip(docs?) {
+        println!("{}", doc_json(f, &d, chars));
     }
     Ok(())
 }
@@ -447,6 +502,21 @@ mod tests {
         assert_eq!(back.at("texts").unwrap().arr()[0].at("fonts").unwrap().arr()[0].arr()[1].str(), Some("A-R"));
     }
 
+    #[test]
+    fn runs_in_parallel_in_order() {
+        let w = Path::new("x");
+        assert_eq!(in_parallel(20, w, |i, _| Ok(i * i)).unwrap(), (0..20).map(|i| i * i).collect::<Vec<_>>());
+        assert!(in_parallel(0, w, |_, _| Ok(())).unwrap().is_empty());
+        assert_eq!(in_parallel(20, w, |i, _| if i == 3 { Err("3".to_string()) } else { Ok(i) }).unwrap_err(), "3");
+        // 1 度だけの誤りはやり直す
+        let tries = AtomicUsize::new(0);
+        let once = |i: usize, _: &Path| match tries.fetch_add(1, Ordering::Relaxed) {
+            0 => Err("止まった".to_string()),
+            _ => Ok(i),
+        };
+        assert_eq!(in_parallel(3, w, once).unwrap(), [0, 1, 2]);
+    }
+
     /// Chrome のある macOS で手で回す：`cargo test -p sumie-tools -- --ignored dom_measures`
     #[test]
     #[ignore]
@@ -457,16 +527,19 @@ mod tests {
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\"><text x=\"8\" y=\"30\" font-size=\"20\" font-family=\"Courier\">ab<tspan font-family=\"Arial\">c<tspan font-family=\"Times\">d</tspan></tspan></text></svg>";
         std::fs::write(&f, svg).unwrap();
         let chrome = Chrome::find().unwrap();
-        let mut dom = Dom::open(&chrome, &dir.join("work")).unwrap();
-        for _ in 0..2 {
-            let d = dom.measure(&f, &["font-size"]).unwrap();
-            let t = &d.texts[0];
-            assert_eq!((t.text.as_str(), t.chars.len(), t.styles.as_slice()), ("abcd", 4, &["20px".to_string()][..]));
-            assert!((t.chars[1].start[0] - 20.0).abs() < 0.01, "{:?}", t.chars);
-            let fams: Vec<_> = t.fonts.iter().map(|f| (f.family.as_str(), f.web, f.glyphs)).collect();
-            assert_eq!(fams, [("Arial", false, 1), ("Courier", false, 2), ("Times", false, 1)]);
-        }
-        drop(dom);
+        let d = measure(&chrome, &f, &["font-size"], &dir.join("work")).unwrap();
+        let t = &d.texts[0];
+        assert_eq!((t.text.as_str(), t.chars.len(), t.styles.as_slice()), ("abcd", 4, &["20px".to_string()][..]));
+        assert!((t.chars[1].start[0] - 20.0).abs() < 0.01, "{:?}", t.chars);
+        let fams: Vec<_> = t.fonts.iter().map(|f| (f.family.as_str(), f.web, f.glyphs)).collect();
+        assert_eq!(fams, [("Arial", false, 1), ("Courier", false, 2), ("Times", false, 1)]);
+        // 文書の台本は動かない・壊れた XML は誤り・作業のフォルダは残らない
+        std::fs::write(&f, svg.replace("</text>", "</text><script>document.querySelector('text').remove()</script>"))
+            .unwrap();
+        assert_eq!(measure(&chrome, &f, &[], &dir.join("work")).unwrap().texts.len(), 1);
+        std::fs::write(&f, svg.replace("</text>", "</text><g>")).unwrap();
+        assert!(measure(&chrome, &f, &[], &dir.join("work")).unwrap_err().contains("XML"));
+        assert!(!dir.join("work").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
