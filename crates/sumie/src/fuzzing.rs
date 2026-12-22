@@ -4984,6 +4984,7 @@ fn ot_run<'b>(
 }
 
 /// [`shape_run`] の OpenType の枝。文字の種類と言語の写し・既定の feature は、H の組版ができるまでの仮のもの（照らしの入力の字だけ）。
+/// ハングルの `calt` は、照らしの相手の harfrust に合わせて切る（本家の HarfBuzz 15.2.0 と Chrome 159 は切らない。H は切らない）。
 fn ot_shape_run(fonts: &crate::FontSet, face: usize, input: &ShapeInput<'_>, out: &mut dyn FnMut(ShapedGlyph)) {
     use crate::unicode::{Script, props};
     let mut scripts = input.text.chars().map(|c| props(c).script());

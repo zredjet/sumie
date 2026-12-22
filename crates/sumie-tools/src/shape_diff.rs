@@ -3,7 +3,7 @@
 //! 作る単位が足す）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
-//! [--jobs N] [--out <file>]`
+//! [--jobs N] [--out <file>] [--text <文>]`（`--text` は、その文だけを組んで両方の並びを出す）
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。
 //! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
@@ -409,6 +409,12 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked:
             let n = rng.range(2, 12);
             texts.push((String::new(), (0..n).filter_map(|_| rng.pick(&has)).collect()));
         }
+        // 方式を決めて照らすときは、長い並びも 1 つ（歩数の持ち分は、長いほど決まった分の余裕がなくなる）。同じ字の続きに当たる
+        // 規則があるので、ときどき 2 つ続ける
+        if plain {
+            let one = |rng: &mut ChaCha| rng.pick(&has).map(|&c| [c].repeat(if rng.chance(1, 4) { 2 } else { 1 }));
+            texts.push((String::new(), (0..160).filter_map(|_| one(&mut rng)).flatten().collect()));
+        }
     }
     if marked {
         texts.extend(marked_texts(&map, 4 * random, &mut rng).into_iter().map(|t| (String::new(), t)));
@@ -455,6 +461,8 @@ struct Plan<'a> {
     seed: u64,
     method: ShapeMethod,
     other: Box<dyn Engine>,
+    /// 入力を作らずに、この文だけを組んで両方を出す
+    text: Option<&'a str>,
 }
 
 fn one(job: &Job, plan: &Plan<'_>) -> Done {
@@ -472,12 +480,20 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
     let face = Face { file: &job.file, index: job.index, bytes: &bytes };
     // 記号の位置は GPOS が決める（なければ、形の大きさから置く決めが要る。H が作る）
     let marked = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_some();
-    let inputs = inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked);
+    let inputs = match plan.text {
+        Some(t) => vec![Input { text: t.into(), ..Input::default() }],
+        None => inputs_for(&font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
+    };
     let shaped = |e: &dyn Engine| e.shape(&face, &inputs).map_err(|e| format!("{at}：{e}"));
     let (Some(a), Some(b)) = (shaped(&Harfrust)?, shaped(plan.other.as_ref())?) else {
         println!("{name}（{at}）：相手が扱わない書体");
         return Ok((name, None, Vec::new()));
     };
+    if plan.text.is_some() {
+        for (a, b) in a.iter().zip(&b) {
+            println!("{name}\n  harfrust {}\n  相手     {}", describe(a), describe(b));
+        }
+    }
     let mut bad = Vec::new();
     for ((input, a), b) in inputs.iter().zip(&a).zip(&b) {
         if let Some(kind) = difference(a, b) {
@@ -500,7 +516,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
-        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs"],
+        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs", "--text"],
         &[],
         0,
     )?;
@@ -527,6 +543,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         seed: num_arg::<u64>(args, "--seed", 5)?,
         method,
         other,
+        text: arg(args, "--text"),
     };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {

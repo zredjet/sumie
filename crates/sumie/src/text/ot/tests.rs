@@ -17,7 +17,7 @@ use sumie_testkit::font_gen::ot::{
 use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
-/// 字形 1〜8 の字。字形 9 から後ろは、置き換えた先だけに出る。送りは 500＋3×番号。
+/// 字形 1〜11 の字（9 からの 3 つは、壊れた GDEF を見分ける字）。送りは 500＋3×番号。
 pub(super) const CHARS: [char; 11] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '"', '\u{182}', '\u{2ca}'];
 pub(super) const TEST: [u8; 4] = *b"test";
 
@@ -168,4 +168,17 @@ fn classes_follow_the_replaced_glyph() {
         ..Spec::default()
     };
     assert_eq!(places(&spec, "ab"), "1+503 12+0@7,0");
+}
+
+/// 1 つの lookup に中身が 2,479 個あっても（BM Kirang Haerang の `calt` と同じ形：同じ字が続いたら 2 つ目を替える）、200 字の文の
+/// 持ち分に収まる。
+#[test]
+fn a_lookup_of_many_subtables_fits_the_quota() {
+    let twice = |g: u16| Sub::Covers([vec![Cover::of(&[g])], vec![Cover::of(&[g])], vec![]], vec![(0, 1)]);
+    let subs = (0..2479).map(|k| twice(if k == 2478 { 1 } else { 20 })).collect();
+    let calt = Lookup { extended: true, ..Lookup::new(6, subs) };
+    let spec = Spec { gsub: layout(&[0], vec![calt, single(&[(1, 7)])]), ..Spec::default() };
+    let (out, _) = shape(&spec, &"a".repeat(200), PLAIN);
+    let ids: Vec<u32> = out.iter().map(|g| g.glyph).collect();
+    assert_eq!(ids, [1, 7].repeat(100));
 }
