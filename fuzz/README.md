@@ -18,10 +18,13 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `render` | 木を作る段から描く段まで（`estimate_build`・`build`・`Tree::estimate`・`plan`・`Plan::render_region`・`estimate_region`）。頭の 4 バイトで倍率と範囲を選び、残りを SVG として読む（倍率は 1 バイト目の下の 3 ビットで 1・0.5・2・0.25・0.3・0.7・1.1・2.5、8 の位が立てば範囲を右下の角まで広げる。256 × 256 を超えるキャンバスは全体を描かず、見積もり・計画・範囲の描画までを確かめる。木を作る手間の上限は 2²⁴、計画と描く手間は 2²³、見積もりの段は 2²¹：既定と同じく見積もりの段がいちばん小さい）。見積もりが断れば次の段も同じ誤りで断る・見積もりが通れば次の段が上限か中止で断らない（描く段は範囲の見積もりを Budget の上限にして描き、`Limit` は見積もりの下回りとして落とす。ADR-100 (3)）・段ごとに手間・確保の山・持ち続ける量 ≤ 見積もり、1 回の払いが中止の間隔を超えない、返しすぎない・計画を 2 度作っても辺と勘定が同じ・範囲の見積もりが全体を超えない・範囲の描画が全体の同じ矩形とビット単位で同じ・同じ入力で同じ画素。数えた山と確保の合計・回数（段ごとの実際の値）と届き具合（描く項目がある・背景のほかを描いた・線・破線）を返す | `sumie::fuzzing::render_ops` |
 | `render_gen` | 構造から組み立てた SVG（`sumie_testkit::svg_gen`。バイト列を選択の並びに読み替え、必ず整った SVG を書き出す。要素・属性・値は ADR-100 (3) (b)）を `render`・`tree`・`document` と同じに確かめる。頭の 4 バイトは倍率と範囲。読む段の全体（`document_parse`）は 2 バイト目で 8 件に 1 回。`crates/sumie/tests/mutate.rs` の `generated_documents_render` が同じ生成器で `seeds/render_gen` と種を固定した入力を流す（描く項目のある文書で描く段の終わりまで届く割合 7 割以上（いまは 8 割）、背景のほかを描いた・線・破線が 6 割・5 割・3 割以上） | `sumie::fuzzing::render_ops`・`build_ops`・`document_parse` ＋ `sumie_testkit::svg_gen::svg` |
 | `font_sfnt` | フォントの集まりを作る段（sfnt・TTC の表の一覧、`head`・`maxp`・`hhea`）と、`hmtx` の送り・可変の差分の置き場（HVAR・MVAR・GDEF の指すもの。座標は入力の終わりの 8 バイトから作る）の読み。同じ入力で同じ集まりと手間・1 回の払い・返しすぎ・手間が書体の数の式の内・持ち続ける量が数えた量と同じ・表の範囲と基本の数と送りと左の余白と可変の差分が、別の書き方で読み直した値と同じ・領域の重みが 0〜1。辞書は `dict/sfnt.dict` | `sumie::fuzzing::font_sfnt` |
+| `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
 
 種は `crates/sumie/tests/mutate.rs` の `MEM_SEEDS` と同じにする（試験 `fuzz_seeds_match_mem_seeds` が照らす）。
 `font_sfnt` の種は書体の組み立て器（`sumie_testkit::font_gen::seeds`）が作る（試験 `fuzz_seeds_match_font_seeds` が照らす。組み立て器を変えたら
 `cargo test -p sumie --test mutate -- --ignored write_font_seeds` で書き直す）。
+`unicode` の種は `crates/sumie/tests/mutate_unicode.rs` の `seeds` と同じにする（`fuzz_seeds_match_unicode_seeds` が照らす。書き直すのは
+`cargo test -p sumie --test mutate_unicode -- --ignored`）。
 `xml`・`dtd`・`css`・`values`・`document`・`path`・`stroke`・`tree`・`render`・`render_gen`・`font_sfnt` の種は `crates/sumie/tests/mutate.rs` の種つきの変異の試験も使う（`dtd` は DTD の、`css` は
 CSS の目印の字句で変異させる）。`tree`・`render`・`render_gen` の種は、上限を狙って安全に断る種として名前を挙げたもの（`TREE_UNREACHED`・`RENDER_UNREACHED`。いまは無い）を除いて、確かめの終わりまで届く。libFuzzer の既定の長さ（4096 バイト）
 では、長い名前・大きな実体のような長い入力の場合に届かないので、それは `crates/sumie/src/xml/tests.rs` の試験が受け持つ。
@@ -55,6 +58,8 @@ cargo fuzz run -s none render corpus/render seeds/render -- -dict=dict/svg.dict 
 cargo fuzz run -s none tree corpus/tree seeds/tree -- -dict=dict/svg.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/font_sfnt
 cargo fuzz run -s none font_sfnt corpus/font_sfnt seeds/font_sfnt -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/unicode
+cargo fuzz run -s none unicode corpus/unicode seeds/unicode -- -dict=dict/unicode.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 ```
 
 `-s none` は AddressSanitizer を外す（ライブラリは `forbid(unsafe_code)` で依存は libm だけなので、拾うものがほぼなく、

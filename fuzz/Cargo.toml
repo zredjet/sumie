@@ -122,6 +122,12 @@ doc = false
 bench = false
 
 # U（字の区切り・分解と合成）
+[[bin]]
+name = "unicode"
+path = "fuzz_targets/unicode.rs"
+test = false
+doc = false
+bench = false
 
 # F（cmap・name・書体の選び方）
 
