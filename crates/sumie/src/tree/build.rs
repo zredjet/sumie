@@ -1044,7 +1044,7 @@ fn open_viewport(
     o.shape = SHAPE_VIEWPORT;
     o.vsupp = inherited_vsupp(out);
     out.open.push(o)?;
-    if out.lit.need > 0 { lit::window(out, &r, &item.ctm, budget) } else { Ok(()) }
+    if out.lit.need > 0 { lit::window(out, &r, &item.ctm, yields, budget) } else { Ok(()) }
 }
 
 /// marker の箱の切り取りの節（中身の座標系の矩形。持ち主は番兵。画素の中心で切る：反エイリアスなし。ADR-114 (7)）。

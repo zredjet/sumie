@@ -300,10 +300,21 @@ pub(super) fn apart(out: &mut Out<'_>) -> Result<(), Error> {
     out.lit.enter(Transform::IDENTITY, 0, at, true, true)
 }
 
-/// 表示の領域の切り取りの群を開いた（`r`：切り取りの矩形、`ctm`：その座標系の根までの変形）。
-pub(super) fn window(out: &mut Out<'_>, r: &Rect, ctm: &Transform, budget: &Budget<'_>) -> Result<(), Error> {
+/// 表示の領域の切り取りの群を開いた（`r`：切り取りの矩形、`ctm`：その座標系の根までの変形）。`yields`：要素自身の clip-path・mask・
+/// filter に譲る切り取り（Chrome は表示の領域で切らないので、矩形を持たない。外の切り取りはそのまま効く。参照先が型紙にならず
+/// 切り取りが残る形は木の終わりまで分からないので、消えるまとまりも数える：ADR-215 (8)(q)）。
+pub(super) fn window(
+    out: &mut Out<'_>,
+    r: &Rect,
+    ctm: &Transform,
+    yields: bool,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     let at = depth(out);
     out.lit.enter(*ctm, 0, at, false, true)?;
+    if yields {
+        return Ok(());
+    }
     budget.spend(cost::OP_STEP.saturating_mul(8))?;
     let here = out.lit.stack.len().checked_sub(1);
     let outer = here.and_then(|k| out.lit.stack.get(k)).and_then(|x| out.lit.stack.get(x.window as usize));
