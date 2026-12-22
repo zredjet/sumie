@@ -2,6 +2,8 @@
 
 use super::FaceNo;
 use super::basic::{Face, FaceRecord};
+use super::cmap::CharRange;
+use super::name::NameKind;
 use super::sfnt::{Container, MAX_COLLECTION_FACES};
 use crate::budget::Budget;
 use crate::cancel::Cancel;
@@ -9,6 +11,10 @@ use crate::cost;
 use crate::error::{Error, Resource, Stage};
 use crate::limits::FontLimits;
 use crate::mem::{Frozen, FrozenShares, MVec, Plain};
+
+mod index;
+
+use index::{Builder, Index};
 
 /// フォントのファイルの中身：`Arc<dyn AsRef<[u8]> + Send + Sync>`（`Arc::new(Vec<u8>)` や、mmap を包んで `AsRef<[u8]>` を
 /// 付けた型の `Arc`）。共有で受け、写さない。集まりを作ったあと中身が変わらないこと：変わると値の約束（D1）が外れる
@@ -62,6 +68,8 @@ pub enum SkipReason {
     TooManyFaces,
     /// TTC の書体の並びが途中で切れている（この番号から後ろの書体を読めなかった）
     TruncatedCollection,
+    /// 名前か、持つ字の範囲か、索引を作る手間が頭打ち（版に入る定数）を超えた（ふつうの書体では起きない）
+    TooComplex,
 }
 
 impl Plain for SkipReason {}
@@ -124,6 +132,7 @@ pub struct FontSet {
     faces: Frozen<FaceId>,
     /// `faces` と同じ並び
     records: Frozen<FaceRecord>,
+    index: Index,
     report: FontSetReport,
 }
 
@@ -143,6 +152,7 @@ impl FontSet {
         let mut faces: MVec<'b, FaceId> = MVec::new(budget);
         let mut records: MVec<'b, FaceRecord> = MVec::new(budget);
         let mut skipped: MVec<'b, SkippedEntry> = MVec::new(budget);
+        let mut index = Builder::new(budget);
         let entry = |key, index, reason| SkippedEntry { key, index, reason, pad: [0; 2] };
         for (n, s) in sources.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
@@ -155,17 +165,23 @@ impl FontSet {
             if c.claimed == 0 {
                 skipped.push(entry(s.key, NO_INDEX, SkipReason::EmptyCollection))?;
             }
-            for (i, index) in (0..c.faces()).zip(0u32..) {
+            index.next_file();
+            for (i, face) in (0..c.faces()).zip(0u32..) {
                 let tables = c.tables(budget, i)?;
-                let Some(record) = tables.and_then(|t| FaceRecord::read(file, t, source, index)) else {
-                    skipped.push(entry(s.key, index, SkipReason::BrokenFace))?;
+                let Some(mut record) = tables.and_then(|t| FaceRecord::read(file, t, source, face)) else {
+                    skipped.push(entry(s.key, face, SkipReason::BrokenFace))?;
                     continue;
                 };
+                let no = u32::try_from(faces.len()).map_err(|_| budget.too_large())?;
+                if !index.add_face(file, no, &mut record)? {
+                    skipped.push(entry(s.key, face, SkipReason::TooComplex))?;
+                    continue;
+                }
                 let count = (faces.len() as u64).saturating_add(1);
                 if count > u64::from(most) {
                     return Err(Error::limit(Resource::Faces, count, u64::from(most), budget.stage()));
                 }
-                faces.push(FaceId { key: s.key, index })?;
+                faces.push(FaceId { key: s.key, index: face })?;
                 records.push(record)?;
             }
             // 言った数より前で終えたら、そこから後ろをまとめて 1 件
@@ -176,8 +192,9 @@ impl FontSet {
                 skipped.push(entry(s.key, read, reason))?;
             }
         }
+        let index = index.finish(records.as_mut_slice())?;
         let report = FontSetReport { skipped: skipped.freeze() };
-        Ok(FontSet { data, faces: faces.freeze(), records: records.freeze(), report })
+        Ok(FontSet { data, faces: faces.freeze(), records: records.freeze(), index, report })
     }
 
     /// 登録した書体の並び（渡した順。TTC は中の番号の順）。文字のある文書の値はこの並びの全体に依る（代わりのフォントを順に
@@ -202,13 +219,50 @@ impl FontSet {
             .bytes()
             .saturating_add(self.faces.bytes())
             .saturating_add(self.records.bytes())
+            .saturating_add(self.index.bytes())
             .saturating_add(self.report.skipped.bytes())
     }
 
     /// `no` 番目の書体を読む口。
     pub(crate) fn face(&self, no: FaceNo) -> Option<Face<'_>> {
-        let record = self.records.as_slice().get(usize::try_from(no.0).ok()?)?;
+        let record = self.record(no)?;
         Some(Face::new(self.data.get(usize::try_from(record.source).ok()?)?, record))
+    }
+
+    /// 名前が `name` の書体（渡した順）。ASCII の大文字と小文字は同じとみなす。
+    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
+    pub(crate) fn named(&self, budget: &Budget<'_>, kind: NameKind, name: &[u8]) -> Result<&[FaceNo], Error> {
+        self.index.named(budget, kind, name)
+    }
+
+    /// `no` 番目の書体と同じ家の書体（自分を含む。渡した順）。家の名前のない書体は空。
+    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
+    pub(crate) fn family(&self, no: FaceNo) -> &[FaceNo] {
+        self.record(no).map_or(&[], |r| self.index.family(r))
+    }
+
+    /// `no` 番目の書体が字 `c` を持つか：字形があり（`Face::glyph`）、書体に輪郭の表があり、字形に絵（`sbix`）がない。どの字にも箱を
+    /// 返す書体（`FaceRecord::cmap` の `last_resort`）を代わりに使わないのは、選ぶ側の決め。
+    #[allow(dead_code, reason = "F の 2 本目（書体の選び方）が使う")]
+    pub(crate) fn has(&self, budget: &Budget<'_>, no: FaceNo, c: char) -> Result<bool, Error> {
+        match self.record(no) {
+            Some(r) => self.index.has(budget, r, c.into()),
+            None => Ok(false),
+        }
+    }
+
+    /// `no` 番目の書体の持つ字の範囲（小さい順・重ならない・隣り合わない）。
+    pub(crate) fn ranges(&self, no: FaceNo) -> &[CharRange] {
+        self.record(no).map_or(&[], |r| self.index.ranges(r))
+    }
+
+    /// 索引の名前の全部（種類・小文字の名前・書体の並び。種類と名前の順。試験と道具が照らす）。
+    pub(crate) fn names(&self) -> impl Iterator<Item = (NameKind, &[u8], &[FaceNo])> {
+        self.index.names()
+    }
+
+    fn record(&self, no: FaceNo) -> Option<&FaceRecord> {
+        self.records.as_slice().get(usize::try_from(no.0).ok()?)
     }
 }
 

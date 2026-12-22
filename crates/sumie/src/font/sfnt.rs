@@ -120,6 +120,11 @@ impl TableDir {
         let d = clipped(file, usize::try_from(at).ok()?, usize::try_from(len).ok()?);
         if d.is_empty() { None } else { Some(d) }
     }
+
+    /// 一覧に書いてある位置と長さ（ない表は 0 と 0。同じ表を指す書体を見分けるのに使う）。
+    pub(crate) fn place(&self, t: Table) -> [u32; 2] {
+        [&self.at, &self.len].map(|v| v.get(t as usize).copied().unwrap_or(0))
+    }
 }
 
 /// 入れ物の頭を読んだもの。

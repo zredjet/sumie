@@ -1,0 +1,285 @@
+//! 書体の名前（`name`。OpenType の「name」の章）。名前で当てるのに使うのは 3 種類（ADR の B5）：
+//!
+//! - 家の名前（ID 16。1 つもない書体は ID 1）
+//! - 太さまで入った家の名前（ID 16 のある書体の ID 1。「Avenir Next Medium」など）
+//! - PostScript の名前（ID 6）
+//!
+//! どれも、すべての言語のものを使う。全体の名前（ID 4）では当てない。読むのは UTF-16（platform 0 と 3）と Mac Roman（platform 1 の
+//! 符号化 0）。ほかの Mac の符号化・読めない名前（組の崩れたサロゲート・半端なバイト）・空の名前は、ない名前とみなす。
+//! 比べ方は ASCII の大文字と小文字だけを無視する：小文字にした UTF-8 で索引に置く。
+
+use super::basic::{Quota, Stop};
+use super::bytes::{Records, cut, tail, u16_at};
+use super::cmap::mac_char;
+use crate::error::Error;
+use crate::mem::{MVec, Plain, bytes_eq};
+
+/// 書体ごとの、索引に入れる名前の数の頭打ち（版に入る定数。macOS のシステムの書体の最大は 36）。
+pub(crate) const MAX_FACE_NAMES: usize = 256;
+/// 1 つの名前の、`name` に書かれた長さ（バイト）の頭打ち（版に入る定数。使う名前だけを見る。macOS のシステムの書体の最大は 74）。
+pub(crate) const MAX_NAME_BYTES: usize = 1024;
+
+/// 名前の種類（当てる順は F の 2 本目が決める）。
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NameKind {
+    /// 家の名前
+    Family,
+    /// 太さまで入った家の名前
+    Legacy,
+    Postscript,
+}
+
+/// 索引に入れる名前 1 つ（文字は別の並び）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NameEntry {
+    /// 文字の並びの中の始まりと長さ
+    pub(crate) at: u32,
+    pub(crate) len: u32,
+    /// 集まりの中の書体の番号
+    pub(crate) face: u32,
+    pub(crate) kind: NameKind,
+    /// 同じ家の書体をまとめる名前か（書体ごとに 1 つ。英語の家の名前、なければ最初の家の名前）
+    pub(crate) main: bool,
+    pub(crate) pad: u8,
+}
+
+impl Plain for NameKind {}
+
+impl Plain for NameEntry {}
+
+impl NameEntry {
+    pub(crate) fn text<'a>(&self, all: &'a [u8]) -> &'a [u8] {
+        let (Ok(at), Ok(len)) = (usize::try_from(self.at), usize::try_from(self.len)) else { return &[] };
+        cut(all, at, len).unwrap_or(&[])
+    }
+}
+
+/// 様式の名前（ID 17。1 つもない書体は ID 2）から読んだもの。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Style {
+    /// 傾いているか
+    pub(crate) sloped: bool,
+    /// 太字と言う名前の太さ
+    pub(crate) weight: Option<u16>,
+}
+
+impl Style {
+    /// 小文字にした名前 1 つを読み足す。
+    fn add(&mut self, name: &[u8]) {
+        let holds = |word: &[u8]| (0..name.len()).any(|i| cut(name, i, word.len()) == Some(word));
+        self.sloped = self.sloped || holds(b"italic") || holds(b"oblique") || holds(b"inclined");
+        // 名前の頭の 1 語
+        let first = name.split(|&b| b == b' ').next().unwrap_or(&[]);
+        let weight = match first {
+            b"bold" => Some(700),
+            b"semibold" => Some(600),
+            _ => None,
+        };
+        self.weight = self.weight.or(weight);
+    }
+}
+
+/// 名前の記録 1 つの、使う所。
+struct Row<'a> {
+    platform: u16,
+    language: u16,
+    id: u16,
+    raw: &'a [u8],
+}
+
+/// `i` 番目の記録（文字が表の外なら `None`）。
+fn name_row<'a>(d: &'a [u8], list: &Records<'a>, i: usize) -> Option<Row<'a>> {
+    let r = list.get(i)?;
+    let number = |at| u16_at(r, at);
+    let (platform, encoding) = (number(0)?, number(2)?);
+    if !matches!((platform, encoding), (0 | 3, _) | (1, 0)) {
+        return None;
+    }
+    let storage = tail(d, usize::from(u16_at(d, 4)?))?;
+    let raw = cut(storage, usize::from(number(10)?), usize::from(number(8)?))?;
+    Some(Row { platform, language: number(4)?, id: number(6)?, raw })
+}
+
+/// 書体 `face` の名前を読み、`text` と `entries` に足す（`d` は `name` の表）。同じ種類の同じ名前は 1 つにする。
+pub(crate) fn read_names<'b>(
+    d: &[u8],
+    face: u32,
+    quota: &mut Quota<'b>,
+    text: &mut MVec<'b, u8>,
+    entries: &mut MVec<'b, NameEntry>,
+) -> Result<Style, Stop> {
+    let list = Records::new(d, 6, usize::from(u16_at(d, 2).unwrap_or(0)), 12);
+    let base = entries.len();
+    // ID 17 と ID 2 の様式と、ID 17 があったか
+    let (mut style, mut old_style, mut has_style) = (Style::default(), Style::default(), false);
+    let mut has_family = false;
+    for i in 0..list.len() {
+        quota.take(1)?;
+        let Some(r) = name_row(d, &list, i) else { continue };
+        let kind = match r.id {
+            16 => NameKind::Family,
+            1 => NameKind::Legacy,
+            6 => NameKind::Postscript,
+            17 | 2 => {
+                let at = text.len();
+                if put_name(&r, quota, text)? {
+                    let name = tail(text.as_slice(), at).unwrap_or(&[]);
+                    if r.id == 17 {
+                        has_style = true;
+                        style.add(name);
+                    } else {
+                        old_style.add(name);
+                    }
+                }
+                text.truncate(at);
+                continue;
+            }
+            _ => continue,
+        };
+        let at = text.len();
+        if !put_name(&r, quota, text)? || is_known(base, kind, at, text.as_slice(), entries, quota)? {
+            text.truncate(at);
+            continue;
+        }
+        if entries.len().saturating_sub(base) >= MAX_FACE_NAMES {
+            return Err(Stop::TooComplex);
+        }
+        has_family = has_family || kind == NameKind::Family;
+        // 英語（Windows の 0x0409、Mac の 0、言語のない Unicode）を先に
+        let main = matches!((r.platform, r.language), (3, 0x0409) | (1 | 0, 0));
+        let place = |n: usize| u32::try_from(n).map_err(|_| quota.budget().too_large());
+        let len = text.len().saturating_sub(at);
+        entries.push(NameEntry { at: place(at)?, len: place(len)?, face, kind, main, pad: 0 })?;
+    }
+    settle(base, has_family, text.as_slice(), entries, quota)?;
+    Ok(if has_style { style } else { old_style })
+}
+
+/// `at` から後ろの文字が、この書体の同じ種類の名前にもうあるか。
+fn is_known(
+    base: usize,
+    kind: NameKind,
+    at: usize,
+    text: &[u8],
+    entries: &MVec<'_, NameEntry>,
+    quota: &Quota<'_>,
+) -> Result<bool, Error> {
+    let new = tail(text, at).unwrap_or(&[]);
+    for e in entries.as_slice().get(base..).unwrap_or(&[]) {
+        if e.kind == kind && bytes_eq(quota.budget(), new, e.text(text))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 書体の名前をすべて読んだあとの直し：ID 16 がなければ ID 1 を家の名前にし、あれば家の名前と同じ ID 1 を外す。まとめる名前を
+/// 1 つに決める。
+fn settle(
+    base: usize,
+    has_family: bool,
+    text: &[u8],
+    entries: &mut MVec<'_, NameEntry>,
+    quota: &Quota<'_>,
+) -> Result<(), Error> {
+    let mut keep = base;
+    for i in base..entries.len() {
+        let Some(mut e) = entries.get(i).copied() else { break };
+        if e.kind == NameKind::Legacy {
+            if !has_family {
+                e.kind = NameKind::Family;
+            } else if is_family(base, e.text(text), text, entries, quota)? {
+                continue;
+            }
+        }
+        if let Some(to) = entries.get_mut(keep) {
+            *to = e;
+        }
+        keep = keep.saturating_add(1);
+    }
+    entries.truncate(keep);
+    // まとめる名前：英語の家の名前の最初、なければ家の名前の最初
+    let own = entries.as_mut_slice().get_mut(base..).unwrap_or(&mut []);
+    let english = own.iter().position(|e| e.kind == NameKind::Family && e.main);
+    let main = english.or_else(|| own.iter().position(|e| e.kind == NameKind::Family));
+    for (i, e) in own.iter_mut().enumerate() {
+        e.main = Some(i) == main;
+    }
+    Ok(())
+}
+
+/// `name` が、この書体の家の名前（ID 16）にあるか。
+fn is_family(
+    base: usize,
+    name: &[u8],
+    text: &[u8],
+    entries: &MVec<'_, NameEntry>,
+    quota: &Quota<'_>,
+) -> Result<bool, Error> {
+    for e in entries.as_slice().get(base..).unwrap_or(&[]) {
+        if e.kind == NameKind::Family && bytes_eq(quota.budget(), name, e.text(text))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 名前を小文字にした UTF-8 で `out` に足す（2 バイトにつき 1 歩）。読めないか空なら `false`（足した分は呼び手が戻す）。
+fn put_name(r: &Row<'_>, quota: &mut Quota<'_>, out: &mut MVec<'_, u8>) -> Result<bool, Stop> {
+    if r.raw.len() > MAX_NAME_BYTES {
+        return Err(Stop::TooComplex);
+    }
+    quota.take(u32::try_from(r.raw.len() / 2).unwrap_or(u32::MAX))?;
+    if r.raw.is_empty() {
+        return Ok(false);
+    }
+    if r.platform == 1 {
+        for &b in r.raw {
+            put(out, mac_char(b))?;
+        }
+        return Ok(true);
+    }
+    // 組になる前の、上のサロゲート
+    let mut high: Option<u32> = None;
+    let units = Records::new(r.raw, 0, r.raw.len() / 2, 2);
+    for i in 0..units.len() {
+        let u = u32::from(units.get(i).and_then(|u| u16_at(u, 0)).unwrap_or(0));
+        match (high.take(), u) {
+            (None, 0xd800..=0xdbff) => high = Some(u),
+            (None, 0xdc00..=0xdfff) => return Ok(false),
+            (None, _) => put(out, u)?,
+            (Some(h), 0xdc00..=0xdfff) => {
+                let c = (h & 0x3ff) << 10 | u & 0x3ff;
+                put(out, c.saturating_add(0x1_0000))?;
+            }
+            (Some(_), _) => return Ok(false),
+        }
+    }
+    Ok(high.is_none() && r.raw.len().is_multiple_of(2))
+}
+
+/// 字を UTF-8 で足す（ASCII の大文字は小文字に）。
+fn put(out: &mut MVec<'_, u8>, c: u32) -> Result<(), Error> {
+    let low = |bits: u32| (bits & 0x3f | 0x80) as u8;
+    match c {
+        0..=0x7f => out.push(lower(c as u8)),
+        0x80..=0x7ff => out.append_slice(&[(c >> 6 | 0xc0) as u8, low(c)]),
+        0x800..=0xffff => out.append_slice(&[(c >> 12 | 0xe0) as u8, low(c >> 6), low(c)]),
+        _ => out.append_slice(&[(c >> 18 | 0xf0) as u8, low(c >> 12), low(c >> 6), low(c)]),
+    }
+}
+
+/// ASCII の大文字を小文字に。
+fn lower(b: u8) -> u8 {
+    if b.is_ascii_uppercase() { b | 0x20 } else { b }
+}
+
+/// 名前の比べ：`name`（呼び手の書いたまま）を小文字にしながら、索引の名前（小文字）と比べる。
+pub(crate) fn cmp_name(name: &[u8], held: &[u8]) -> core::cmp::Ordering {
+    name.iter().map(|&b| lower(b)).cmp(held.iter().copied())
+}
+
+#[cfg(test)]
+mod tests;

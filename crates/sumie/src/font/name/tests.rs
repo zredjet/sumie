@@ -1,0 +1,184 @@
+//! 名前の試験。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects
+)]
+
+use sumie_testkit::font_gen::{Be, NameRecord, english, name, utf16};
+
+use super::*;
+use crate::budget::Budget;
+use crate::cancel::Never;
+use crate::cost;
+use crate::error::Stage;
+use crate::font::basic::MAX_FACE_STEPS;
+
+/// 種類・文字・まとめる名前か、の並びと様式。
+type Got = (Vec<(NameKind, String, bool)>, Style);
+
+fn read(d: &[u8]) -> Result<Got, Stop> {
+    let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let (mut quota, mut text, mut entries) = (Quota::new(&b), MVec::new(&b), MVec::new(&b));
+    // 前の書体の名前が並びにあっても、混ざらない
+    text.append_slice(b"before").unwrap();
+    let before = NameEntry { at: 0, len: 6, face: 3, kind: NameKind::Family, main: true, pad: 0 };
+    entries.push(before).unwrap();
+    let style = read_names(d, 7, &mut quota, &mut text, &mut entries)?;
+    assert_eq!(entries.as_slice()[0], before);
+    let got = entries.as_slice()[1..].iter().map(|e| {
+        assert_eq!(e.face, 7);
+        (e.kind, String::from_utf8(e.text(text.as_slice()).to_vec()).unwrap(), e.main)
+    });
+    Ok((got.collect(), style))
+}
+
+fn names(records: &[NameRecord]) -> Vec<(NameKind, String, bool)> {
+    read(&name(records)).unwrap().0
+}
+
+fn owned(v: &[(NameKind, &str, bool)]) -> Vec<(NameKind, String, bool)> {
+    v.iter().map(|&(k, s, m)| (k, s.to_string(), m)).collect()
+}
+
+use NameKind::{Family, Legacy, Postscript};
+
+/// ID 16 があれば ID 1 は太さまで入った名前、なければ家の名前。同じ種類の同じ名前は 1 つ。
+#[test]
+fn three_kinds() {
+    let got = names(&[
+        english(1, "Avenir Next Medium"),
+        english(1, "AVENIR next medium"),
+        english(2, "Regular"),
+        english(4, "全体の名前"),
+        english(6, "AvenirNext-Medium"),
+        english(16, "Avenir Next"),
+        (0, 3, 0, 1, utf16("Avenir Next")),
+        (3, 1, 0x411, 16, utf16("アベニール É")),
+    ]);
+    let want = [
+        (Legacy, "avenir next medium", false),
+        (Postscript, "avenirnext-medium", false),
+        (Family, "avenir next", true),
+        // ASCII の外は小文字にしない
+        (Family, "アベニール É", false),
+    ];
+    assert_eq!(got, owned(&want));
+    let got = names(&[english(1, "Arial"), english(6, "ArialMT"), english(1, "Arial")]);
+    assert_eq!(got, owned(&[(Family, "arial", true), (Postscript, "arialmt", false)]));
+}
+
+/// まとめる名前は、英語の家の名前の最初。なければ最初の家の名前。
+#[test]
+fn main_family_prefers_english() {
+    let ja = (3, 1, 0x411, 1, utf16("明朝"));
+    let main = |r: &[NameRecord]| names(r).into_iter().find(|n| n.2).map(|n| n.1);
+    assert_eq!(main(&[ja.clone(), english(1, "Mincho"), english(1, "Second")]).unwrap(), "mincho");
+    assert_eq!(main(&[ja.clone(), (1, 0, 0, 1, b"Mac".to_vec())]).unwrap(), "mac");
+    assert_eq!(main(&[ja.clone(), (1, 0, 11, 1, b"Mac".to_vec())]).unwrap(), "明朝");
+    // ID 16 があるときの ID 1 は、まとめる名前にならない
+    assert_eq!(main(&[english(1, "Mincho W3"), (3, 1, 0x411, 16, utf16("明朝"))]).unwrap(), "明朝");
+    assert_eq!(main(&[english(6, "Only-PS")]), None);
+}
+
+/// Mac Roman・UTF-16 の読みと、読めない名前。
+#[test]
+fn decoding() {
+    let one =
+        |platform, encoding, b: &[u8]| names(&[(platform, encoding, 0, 1, b.to_vec())]).into_iter().map(|n| n.1).next();
+    assert_eq!(one(1, 0, b"Caf\x8e \xd2X\xd3 \xdb").as_deref(), Some("café “x” €"));
+    assert_eq!(one(3, 1, &utf16("😀 Ａ字")).as_deref(), Some("😀 Ａ字"));
+    assert_eq!(one(3, 0, &utf16("Sym")).as_deref(), Some("sym"));
+    assert_eq!(one(0, 4, &utf16("Uni")).as_deref(), Some("uni"));
+    // ほかの Mac の符号化（1 は日本語）と、知らない platform
+    assert_eq!((one(1, 1, b"\x96\xbe"), one(2, 1, &utf16("Iso")), one(4, 0, b"X")), (None, None, None));
+    // 空・半端なバイト・組の崩れたサロゲート
+    for b in [&b""[..], b"\0A\0", b"\xd8\x00", b"\xd8\x00\0A", b"\xdc\x00", b"\xd8\x00\xd8\x00\xdc\x00"] {
+        assert_eq!(one(3, 1, b), None, "{b:?}");
+    }
+    // どの長さの UTF-8 も std と同じ
+    for c in ['\u{7f}', '\u{80}', '\u{7ff}', '\u{800}', '\u{ffff}', '\u{10000}', '\u{10ffff}'] {
+        assert_eq!(one(3, 1, &utf16(&c.to_string())), Some(c.to_string()));
+    }
+}
+
+/// 文字が表の外・記録が途中で切れている・表がない。
+#[test]
+fn broken_tables() {
+    let mut d = name(&[english(1, "First"), english(6, "Second")]);
+    let whole = d.len();
+    d.truncate(whole - 1);
+    assert_eq!(read(&d).unwrap().0, owned(&[(Family, "first", true)]));
+    d.truncate(6 + 12 + 11);
+    assert_eq!(read(&d).unwrap().0, []);
+    for d in [&[][..], &[0, 0, 0xff], &[0, 0, 0xff, 0xff, 0, 0]] {
+        assert_eq!(read(d).unwrap(), (vec![], Style::default()));
+    }
+}
+
+/// 様式の名前（ID 17、なければ ID 2）からの傾きと太さ。
+#[test]
+fn styles() {
+    let style = |r: &[NameRecord]| read(&name(r)).unwrap().1;
+    let s = |sloped, weight| Style { sloped, weight };
+    assert_eq!(style(&[english(2, "Regular")]), s(false, None));
+    for (name, want) in [
+        ("Bold", s(false, Some(700))),
+        ("BOLD Italic", s(true, Some(700))),
+        ("Semibold", s(false, Some(600))),
+        ("Bold-ish", s(false, None)),
+        ("Boldface", s(false, None)),
+        ("Extra Bold", s(false, None)),
+        ("65 Oblique", s(true, None)),
+        ("Inclined", s(true, None)),
+        ("Itali", s(false, None)),
+    ] {
+        assert_eq!(style(&[english(2, name)]), want, "{name}");
+    }
+    // どの言語の名前でもよい。ID 17 が 1 つでもあれば、ID 2 は見ない
+    assert_eq!(style(&[(3, 1, 0x407, 2, utf16("Fett")), english(2, "Bold")]), s(false, Some(700)));
+    assert_eq!(style(&[english(2, "Bold Italic"), english(17, "Medium")]), s(false, None));
+}
+
+/// 名前の頭打ち：書体ごとの数と、1 つの長さ。使わない ID の名前は、長くても数えない。
+#[test]
+fn caps() {
+    let many = |n: usize| {
+        let r: Vec<_> = (0..n).map(|k| english(1, &format!("F{k}"))).collect();
+        read(&name(&r)).map(|g| g.0.len())
+    };
+    assert_eq!((many(MAX_FACE_NAMES), many(MAX_FACE_NAMES + 1)), (Ok(MAX_FACE_NAMES), Err(Stop::TooComplex)));
+    let long = |id, bytes: usize| read(&name(&[(1, 0, 0, id, vec![b'x'; bytes])])).map(|g| g.0.len());
+    assert_eq!((long(1, MAX_NAME_BYTES), long(1, MAX_NAME_BYTES + 1)), (Ok(1), Err(Stop::TooComplex)));
+    assert_eq!((long(4, 60_000), long(2, MAX_NAME_BYTES + 1)), (Ok(0), Err(Stop::TooComplex)));
+}
+
+/// 同じ文字を 65,535 回指す表：同じ名前は 1 つだけ持つ。長ければ歩数の頭打ちで止まる。
+#[test]
+fn one_string_named_many_times() {
+    let table = |len: u16| {
+        let mut d = Be::new().u16(0).u16(u16::MAX).u16(0);
+        for _ in 0..u16::MAX {
+            d = d.u16(1).u16(0).u16(0).u16(1).u16(len).u16(100);
+        }
+        d.0
+    };
+    assert_eq!(read(&table(2)).unwrap().0.len(), 1);
+    let b = Budget::new(Stage::FontSet, u64::MAX, u64::MAX, &Never);
+    let (mut quota, mut text, mut entries) = (Quota::new(&b), MVec::new(&b), MVec::new(&b));
+    let got = read_names(&table(1000), 0, &mut quota, &mut text, &mut entries);
+    assert_eq!(got, Err(Stop::TooComplex));
+    // 払いは歩数の頭打ちに比例する（文字を書く分と、比べる分を足しても 4 倍まで）
+    assert!(b.work() < 4 * u64::from(MAX_FACE_STEPS) * cost::INDEX_STEP, "{}", b.work());
+}
+
+#[test]
+fn compares_ignoring_ascii_case() {
+    use core::cmp::Ordering::{Equal, Greater, Less};
+    assert_eq!(cmp_name(b"ARIAL Black", b"arial black"), Equal);
+    assert_eq!((cmp_name(b"Arial", b"arial black"), cmp_name(b"B", b"arial")), (Less, Greater));
+    // ASCII の外は、そのまま比べる
+    assert_ne!(cmp_name("É".as_bytes(), "é".as_bytes()), Equal);
+}

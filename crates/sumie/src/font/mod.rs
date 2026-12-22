@@ -6,11 +6,14 @@
 //! - 字形の番号・輪郭の番号・木の節の番号は別々の型にする（取り違えを組むときに止める）
 //!
 //! 中のモジュール：[`bytes`]（読みの口）・[`sfnt`]（表の一覧・TTC）・[`basic`]（基本の表と、書体を読む口）・[`varstore`]（可変の差分の
-//! 置き場）・[`set`]（集まり）・[`spec`]（書体の指定）。M5 の単位 F（`cmap`・`name`・`metrics`・`select`・`fallback`）・G（`glyf`・`cff`・
-//! `outline`）・V（`var`・`gvar`・`axes`）が足す。
+//! 置き場）・[`set`]（集まり）・[`spec`]（書体の指定）・[`cmap`]（字から字形）・[`name`]（名前）・[`metrics`]（太さ・幅・傾き・高さと、
+//! 可変の軸）。M5 の単位 F の 2 本目（`select`・`fallback`）・G（`glyf`・`cff`・`outline`）・V（`var`・`gvar`・`axes`）が足す。
 
 pub(crate) mod basic;
 pub(crate) mod bytes;
+pub(crate) mod cmap;
+pub(crate) mod metrics;
+pub(crate) mod name;
 pub(crate) mod set;
 pub(crate) mod sfnt;
 pub(crate) mod spec;
