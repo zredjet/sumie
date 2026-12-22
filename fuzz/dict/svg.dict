@@ -225,6 +225,7 @@
 " specularExponent=\""
 " limitingConeAngle=\""
 " lighting-color=\""
+" kernelUnitLength=\""
 
 # feTurbulence（M4 の単位 E2e）
 "<feTurbulence"
