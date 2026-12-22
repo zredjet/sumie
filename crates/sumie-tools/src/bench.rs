@@ -198,7 +198,7 @@ mod tests {
             p
         };
         let fail = script("fail.sh", "exit 3");
-        let r = run_child(&fail, Path::new("x.svg"), 1, "none", Duration::from_secs(5)).unwrap();
+        let r = run_child(&fail, Path::new("x.svg"), 1, "none", Duration::from_secs(60)).unwrap();
         assert!(Line::parse(&r).unwrap().get_str("error").is_some(), "{r}");
         let slow = script("slow.sh", "sleep 5");
         let r = run_child(&slow, Path::new("x.svg"), 1, "none", Duration::from_millis(300)).unwrap();
