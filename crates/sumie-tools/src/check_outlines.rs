@@ -1,0 +1,550 @@
+//! `check-outlines`：字形の輪郭の照らし（M5 の単位 G）。書体の全字形を sumie と skrifa の両方で読み、輪郭を書体の単位で比べる。
+//!
+//! `check-outlines [--fonts system|<dir>] [--list <道の一覧>] [--filter <ファイル名の一部>] [--jobs N] [--out <file>]`
+//!
+//! - skrifa（resvg の下の依存と同じ版）は、出力だけを使い、コードは読まない。可変の書体は既定の位置で比べる。
+//! - 違いは [`Kind`] に分ける。理由の分かっている違い（ADR-229）は数えるだけで、ほかの違い・壊れた字形・上限に当たる字形が
+//!   1 つでもあれば終わりの状態は 1。
+//! - skrifa は字形の左の余白の扱いが違い（ADR-229 (3)）、複合の字形が横にずれる。ずれの量が正しいかは、この照らしでは分からない
+//!   （CoreText と照らして決めた）。輪郭の向きの違い（ADR-229 (10)）は CoreText との間だけのもので、ここには出ない。
+//!
+//! システムの書体から作った結果は手元（`local/`）だけに置き、リポジトリに入れない。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use skrifa::MetadataProvider as _;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlineGlyphFormat, OutlinePen};
+use skrifa::raw::TableProvider as _;
+use skrifa::raw::tables::glyf::Glyph;
+use skrifa::{FontRef, GlyphId, Tag};
+use sumie::fuzzing::{Check, GlyphState, font_outlines};
+use sumie::{FontKey, FontSource};
+use sumie_testkit::jsonl::Line;
+
+use crate::inject::face_count;
+use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
+
+/// 同じとみなす差（書体の単位）。skrifa は座標を 26.6 の画素に丸めるので、拡大して描かせてもこれだけは残る。
+const NEAR: f64 = 0.0035;
+
+type Point = [f64; 2];
+
+/// 線か曲線 1 本（始めの点を含む。点の数が 2 なら線・3 なら 2 次・4 なら 3 次）。
+type Segment = Vec<Point>;
+
+/// 輪郭 1 つ。
+type Contour = Vec<Segment>;
+
+/// 照らしの答え。並びは要約に出す順。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    /// 同じ（閉じる線を書くかどうかと、長さ 0 の線は、[`Builder`] がそろえるので見ない）
+    Same,
+    /// 始めの点の取り方か、面積のない輪郭があるかだけが違う（塗りは同じ）
+    Writing,
+    /// 複合の字形の輪郭が横にずれる：左の余白の扱い（ADR-229 (3)）
+    Shifted,
+    /// CFF の座標の違いが 1 単位の内：skrifa は小数を落とす
+    Fraction,
+    /// どちらも読めない
+    BothBroken,
+    Different,
+    /// sumie だけが壊れているとした
+    Broken,
+    /// sumie の字形ごとの上限に当たった
+    TooComplex,
+    /// skrifa だけが読めない
+    OnlySumie,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Same => "同じ",
+            Kind::Writing => "書き方だけが違う",
+            Kind::Shifted => "横のずれ（左の余白の扱い）",
+            Kind::Fraction => "CFF の小数（1 単位の内）",
+            Kind::BothBroken => "どちらも読めない",
+            Kind::Different => "違う",
+            Kind::Broken => "sumie だけが読めない",
+            Kind::TooComplex => "字形ごとの上限に当たる",
+            Kind::OnlySumie => "skrifa だけが読めない",
+        }
+    }
+
+    /// 理由の分かっている違いか。
+    fn explained(self) -> bool {
+        matches!(self, Kind::Same | Kind::Writing | Kind::Shifted | Kind::Fraction)
+    }
+}
+
+/// 輪郭を組み立てる。閉じる線を足し、長さ 0 の線を捨てて、書き方をそろえる。
+#[derive(Default)]
+struct Builder {
+    contours: Vec<Contour>,
+    open: Contour,
+    start: Point,
+    at: Point,
+    /// 受けた座標を割る数
+    scale: f64,
+}
+
+fn close_to(a: Point, b: Point) -> bool {
+    (a[0] - b[0]).abs() <= NEAR && (a[1] - b[1]).abs() <= NEAR
+}
+
+impl Builder {
+    fn new(scale: f64) -> Builder {
+        Builder { scale, ..Builder::default() }
+    }
+
+    fn start(&mut self, p: Point) {
+        self.end();
+        self.start = p.map(|v| v / self.scale);
+        self.at = self.start;
+    }
+
+    fn segment(&mut self, rest: &[Point]) {
+        let mut s = vec![self.at];
+        s.extend(rest.iter().map(|p| p.map(|v| v / self.scale)));
+        self.at = s[s.len() - 1];
+        if s.len() > 2 || !close_to(s[0], s[1]) {
+            self.open.push(s);
+        }
+    }
+
+    fn end(&mut self) {
+        if !close_to(self.at, self.start) {
+            self.open.push(vec![self.at, self.start]);
+        }
+        self.at = self.start;
+        if !self.open.is_empty() {
+            self.contours.push(std::mem::take(&mut self.open));
+        }
+    }
+
+    fn finish(mut self) -> Vec<Contour> {
+        self.end();
+        self.contours
+    }
+}
+
+impl OutlinePen for Builder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start([x.into(), y.into()]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.segment(&[[x.into(), y.into()]]);
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.segment(&[[cx.into(), cy.into()], [x.into(), y.into()]]);
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.segment(&[[ax.into(), ay.into()], [bx.into(), by.into()], [x.into(), y.into()]]);
+    }
+    fn close(&mut self) {
+        self.end();
+    }
+}
+
+/// sumie の命令と座標（1 em の座標）から。`upem` は 1 em の単位の数。
+fn from_sumie(verbs: &[u8], coords: &[f64], upem: f64) -> Vec<Contour> {
+    let mut b = Builder::new(1.0 / upem);
+    let mut points = coords.as_chunks::<2>().0.iter().copied();
+    for v in verbs {
+        match v {
+            0 => b.start(points.next().unwrap_or_default()),
+            1..=3 => {
+                let rest: Vec<Point> = points.by_ref().take(usize::from(*v)).collect();
+                b.segment(&rest);
+            }
+            _ => b.end(),
+        }
+    }
+    b.finish()
+}
+
+/// 面積のない輪郭か（どの点も 1 本の直線の上）。
+fn flat(c: &Contour) -> bool {
+    let a = c[0][0];
+    let points = || c.iter().flatten().map(|p| [p[0] - a[0], p[1] - a[1]]);
+    let far = points().max_by(|p, q| p[0].hypot(p[1]).total_cmp(&q[0].hypot(q[1]))).unwrap_or_default();
+    let length = far[0].hypot(far[1]);
+    length <= NEAR || points().all(|p| (p[0] * far[1] - p[1] * far[0]).abs() <= 0.02 * length)
+}
+
+/// 輪郭が、始めの点の取り方のほかは同じか。`slide` なら、輪郭の全体が横にずれていてもよい。
+fn same_contour(a: &Contour, b: &Contour, near: f64, slide: bool) -> bool {
+    a.len() == b.len()
+        && (0..a.len()).any(|turn| {
+            let dx = if slide { a[turn][0][0] - b[0][0][0] } else { 0.0 };
+            a[turn..].iter().chain(&a[..turn]).zip(b).all(|(p, q)| {
+                p.len() == q.len()
+                    && p.iter().zip(q).all(|(p, q)| (p[0] - q[0] - dx).abs() <= near && (p[1] - q[1]).abs() <= near)
+            })
+        })
+}
+
+fn same_contours(a: &[Contour], b: &[Contour], near: f64, slide: bool) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_contour(a, b, near, slide))
+}
+
+/// 字形の種類（理由のある違いは、当てはまる種類の字形だけで受ける）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Simple,
+    Composite,
+    Cff,
+}
+
+/// どちらも読めた字形の輪郭を比べる。
+fn compare(shape: Shape, a: &[Contour], b: &[Contour]) -> Kind {
+    // 始めの点まで同じか
+    let exact = |a: &Contour, b: &Contour| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| close_to(*p, *q)))
+    };
+    if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| exact(a, b)) {
+        return Kind::Same;
+    }
+    let solid = |c: &[Contour]| c.iter().filter(|c| !flat(c)).cloned().collect::<Vec<_>>();
+    let (a, b) = (solid(a), solid(b));
+    if same_contours(&a, &b, NEAR, false) {
+        Kind::Writing
+    } else if shape == Shape::Composite && same_contours(&a, &b, NEAR, true) {
+        Kind::Shifted
+    } else if shape == Shape::Cff && same_contours(&a, &b, 1.0 + NEAR, false) {
+        Kind::Fraction
+    } else {
+        Kind::Different
+    }
+}
+
+/// ファイル 1 つの結果。
+#[derive(Debug, Default)]
+struct Tally {
+    faces: usize,
+    glyphs: usize,
+    /// 1 つの字形の手間の最大と、その字形
+    most: (u64, String),
+    kinds: BTreeMap<Kind, usize>,
+    /// 種類ごとの初めのいくつか（要約に出す）
+    samples: BTreeMap<Kind, Vec<String>>,
+    /// 書き方のほかに違うもの（JSON の行）
+    lines: Vec<String>,
+    /// 輪郭の表がないか、sumie が読まない表（CFF2）だけの書体
+    without: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl Tally {
+    fn add(&mut self, face: &str, glyph: u16, char: Option<char>, kind: Kind) {
+        *self.kinds.entry(kind).or_default() += 1;
+        if kind == Kind::Same {
+            return;
+        }
+        let samples = self.samples.entry(kind).or_default();
+        if samples.len() < 3 {
+            samples.push(format!("{face}:{glyph}"));
+        }
+        if kind != Kind::Writing {
+            let line = Line::new().str("face", face).int("glyph", glyph).str("kind", kind.name());
+            let line = match char {
+                Some(c) => line.str("char", format!("U+{:04X}", u32::from(c))),
+                None => line,
+            };
+            self.lines.push(line.to_json());
+        }
+    }
+
+    /// あとのファイルの結果を足す。
+    fn join(&mut self, other: Tally) {
+        self.faces += other.faces;
+        self.glyphs += other.glyphs;
+        if other.most.0 > self.most.0 {
+            self.most = other.most;
+        }
+        for (k, n) in other.kinds {
+            *self.kinds.entry(k).or_default() += n;
+        }
+        for (k, s) in other.samples {
+            let all = self.samples.entry(k).or_default();
+            all.extend(s);
+            all.truncate(8);
+        }
+        self.lines.extend(other.lines);
+        self.without.extend(other.without);
+        self.errors.extend(other.errors);
+    }
+
+    /// 理由の分からない違いの数。
+    fn unexplained(&self) -> usize {
+        self.kinds.iter().filter(|(k, _)| !k.explained()).map(|(_, n)| n).sum()
+    }
+}
+
+/// ファイル 1 つの、書体ごとの全字形を照らす（輪郭の表が前の書体と同じ書体は飛ばす）。
+fn check_file(path: &Path) -> Tally {
+    let mut t = Tally::default();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let data = match std::fs::read(path) {
+        Ok(d) => Arc::new(d),
+        Err(e) => {
+            t.errors.push(format!("{name}：{e}"));
+            return t;
+        }
+    };
+    let source = FontSource { key: FontKey([0; 32]), data: data.clone() };
+    let mut seen = BTreeSet::new();
+    for index in 0..face_count(&data) {
+        let face = format!("{name}#{index}");
+        let font = match FontRef::from_index(&data, index) {
+            Ok(f) => f,
+            Err(e) => {
+                t.errors.push(format!("{face}：skrifa が書体を読めない（{e}）"));
+                continue;
+            }
+        };
+        let tables = [b"glyf", b"loca", b"CFF ", b"CFF2", b"hmtx", b"hhea", b"head", b"maxp"]
+            .map(|tag| font.table_data(Tag::new(tag)).map(|d| (d.as_bytes().as_ptr() as usize, d.len())));
+        if seen.insert(tables) {
+            check_face(&mut t, &face, &source, index, &font);
+        }
+    }
+    t
+}
+
+fn check_face(t: &mut Tally, face: &str, source: &FontSource, index: u32, font: &FontRef<'_>) {
+    let has = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
+    if !(has(b"glyf") || has(b"CFF ") || has(b"CFF2")) {
+        // 絵だけの書体（`head` もないことがある）
+        t.without.push(face.into());
+        return;
+    }
+    let (Ok(head), Ok(maxp)) = (font.head(), font.maxp()) else {
+        t.errors.push(format!("{face}：head か maxp がない"));
+        return;
+    };
+    let upem = f64::from(head.units_per_em());
+    let outlines = font.outline_glyphs();
+    let format = outlines.format();
+    // skrifa の座標は、glyf は 26.6、CFF は 16.16 の画素。丸めが小さく、あふれない倍率で描かせる
+    let zoom = if format == Some(OutlineGlyphFormat::Glyf) { 16.0 } else { 4.0 };
+    let size = Size::new((upem * zoom) as f32);
+    let glyf = font.loca(None).ok().zip(font.glyf().ok());
+    let shape = |g: GlyphId| match &glyf {
+        _ if format != Some(OutlineGlyphFormat::Glyf) => Shape::Cff,
+        Some((loca, glyf)) if matches!(loca.get_glyf(g, glyf), Ok(Some(Glyph::Composite(_)))) => Shape::Composite,
+        _ => Shape::Simple,
+    };
+    let chars: BTreeMap<u32, char> =
+        font.charmap().mappings().filter_map(|(c, g)| Some((g.to_u32(), char::from_u32(c)?))).collect();
+    let read = font_outlines(source, Some(index), 0..u32::from(maxp.num_glyphs()), &sumie::Never, &mut |g| {
+        let id = GlyphId::from(g.glyph);
+        let mut pen = Builder::new(zoom);
+        let theirs = outlines
+            .get(id)
+            .is_some_and(|o| o.draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen).is_ok());
+        let kind = match (g.state, theirs) {
+            (GlyphState::TooComplex, _) => Kind::TooComplex,
+            (GlyphState::Broken, true) => Kind::Broken,
+            (GlyphState::Broken, false) => Kind::BothBroken,
+            (GlyphState::Read, false) => Kind::OnlySumie,
+            (GlyphState::Read, true) => compare(shape(id), &from_sumie(g.verbs, g.coords, upem), &pen.finish()),
+        };
+        t.add(face, g.glyph, chars.get(&g.glyph.into()).copied(), kind);
+        if g.work > t.most.0 {
+            t.most = (g.work, format!("{face}:{}", g.glyph));
+        }
+    });
+    if read.check != Check::Ok {
+        t.errors.push(format!("{face}：{:?}", read.check));
+    }
+    t.glyphs += read.glyphs;
+    if read.faces > 0 {
+        t.faces += 1;
+        return;
+    }
+    // CFF2 は v1 の外（ADR-229 (2)）
+    match format {
+        None => t.without.push(face.into()),
+        Some(OutlineGlyphFormat::Cff2) => t.without.push(format!("{face}（CFF2）")),
+        Some(f) => t.errors.push(format!("{face}：sumie だけが輪郭の表（{f:?}）を読めない")),
+    }
+}
+
+/// ファイルを並べて照らし、道の順に足す。
+fn check_files(files: &[PathBuf], jobs: usize) -> Tally {
+    let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..jobs {
+            s.spawn(|| {
+                while let Some((k, file)) =
+                    Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|k| Some((k, files.get(k)?)))
+                {
+                    let t = check_file(file);
+                    results.lock().unwrap_or_else(|e| e.into_inner()).push((k, t));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by_key(|(k, _)| *k);
+    let mut all = Tally::default();
+    for (_, t) in results {
+        all.join(t);
+    }
+    all
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    use crate::corpus::{arg, check_args, num_arg};
+    check_args(args, &["--fonts", "--list", "--filter", "--jobs", "--out"], &[], 0)?;
+    let mut files = match (arg(args, "--list"), arg(args, "--fonts")) {
+        (Some(_), Some(_)) => return Err("--fonts と --list は一緒に使えない".into()),
+        (Some(list), None) => {
+            let text = std::fs::read_to_string(list).map_err(|e| format!("{list}：{e}"))?;
+            text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+        }
+        (None, None | Some("system")) => font_files(&SYSTEM_FONT_DIRS.map(PathBuf::from)),
+        (None, Some(d)) if Path::new(d).is_dir() => font_files(&[PathBuf::from(d)]),
+        (None, Some(d)) => return Err(format!("--fonts は system かフォルダ（{d} がない）")),
+    };
+    if let Some(part) = arg(args, "--filter") {
+        files.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(part)));
+    }
+    let t = check_files(&files, num_arg::<usize>(args, "--jobs", 4)?.max(1));
+
+    for e in &t.errors {
+        println!("誤り：{e}");
+    }
+    if !t.without.is_empty() {
+        println!("輪郭の表を読まない書体 {}：{}", t.without.len(), t.without.join("・"));
+    }
+    println!(
+        "ファイル {}・書体 {}・字形 {}・1 字形の手間の最大 {}（{}）",
+        files.len(),
+        t.faces,
+        t.glyphs,
+        t.most.0,
+        t.most.1
+    );
+    for (kind, n) in &t.kinds {
+        let samples = t.samples.get(kind).map_or(String::new(), |s| format!("：{}", s.join("・")));
+        println!("{n:>9} {}{samples}", kind.name());
+    }
+    if let Some(out) = arg(args, "--out") {
+        let mut text = t.lines.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        std::fs::write(out, text).map_err(|e| format!("{out}：{e}"))?;
+    }
+    if t.glyphs == 0 {
+        return Err("読んだ字形が 1 つもない（--fonts・--list・--filter を確かめる）".into());
+    }
+    match (t.unexplained(), t.errors.len()) {
+        (0, 0) => Ok(()),
+        (n, e) => Err(format!("理由の分からない違い {n}・誤り {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 線だけの輪郭（終わりは閉じる）。
+    fn polygon(points: &[Point]) -> Contour {
+        let mut b = Builder::new(1.0);
+        b.start(points[0]);
+        for p in &points[1..] {
+            b.segment(&[*p]);
+        }
+        b.finish().remove(0)
+    }
+
+    fn moved(c: &Contour, dx: f64, dy: f64) -> Contour {
+        c.iter().map(|s| s.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
+    }
+
+    const SQUARE: [Point; 4] = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+
+    #[test]
+    fn sumie_outlines_are_scaled_to_font_units() {
+        // 三角と、2 次・3 次の曲線を 1 つずつ持つ輪郭。閉じる線は足し、長さ 0 の線は捨てる
+        let verbs = [0, 1, 1, 1, 5, 0, 2, 3, 5];
+        let coords = [
+            0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.5, // 三角
+            0.0, 0.0, 0.1, 0.1, 0.2, 0.0, 0.3, 0.1, 0.4, 0.1, 0.0, 0.0,
+        ];
+        let got = from_sumie(&verbs, &coords, 1000.0);
+        assert_eq!(got.len(), 2);
+        assert!(same_contour(&got[0], &polygon(&[[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]]), NEAR, false));
+        assert_eq!(got[1].iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+        assert!(close_to(got[1][1][0], [200.0, 0.0]) && close_to(got[1][1][3], [0.0, 0.0]));
+    }
+
+    #[test]
+    fn differences_are_named() {
+        let a = polygon(&SQUARE);
+        let mut turned = SQUARE;
+        turned.rotate_left(1);
+        let turned = polygon(&turned);
+        let line = polygon(&[[5.0, 5.0], [9.0, 9.0]]);
+        for shape in [Shape::Simple, Shape::Composite, Shape::Cff] {
+            let kind = |b: &[Contour]| compare(shape, std::slice::from_ref(&a), b);
+            let one = |b: Contour| kind(&[b]);
+            assert_eq!(one(a.clone()), Kind::Same);
+            assert_eq!(one(turned.clone()), Kind::Writing);
+            assert_eq!(kind(&[line.clone(), a.clone()]), Kind::Writing);
+            // 横のずれは複合の字形だけ、1 単位の内の違いは CFF だけで受ける
+            let slid = if shape == Shape::Composite { Kind::Shifted } else { Kind::Different };
+            assert_eq!(one(moved(&a, 7.0, 0.0)), slid);
+            assert_eq!(one(moved(&a, 7.0, 7.0)), Kind::Different);
+            let near = if shape == Shape::Cff { Kind::Fraction } else { Kind::Different };
+            assert_eq!(one(moved(&a, 0.5, 0.5)), near);
+            assert_eq!(one(moved(&a, 0.0, 1.1)), Kind::Different);
+            // 向き・輪郭の数・点の数の違いは、どの字形でも違い
+            assert_eq!(one(polygon(&SQUARE.map(|[x, y]| [y, x]))), Kind::Different);
+            assert_eq!(kind(&[a.clone(), a.clone()]), Kind::Different);
+            assert_eq!(one(polygon(&SQUARE[..3])), Kind::Different);
+            assert_eq!(kind(&[]), Kind::Different);
+        }
+        // 輪郭ごとに違う量のずれも受ける
+        let two = [a.clone(), moved(&a, 200.0, 0.0)];
+        assert_eq!(compare(Shape::Composite, &two, &[a.clone(), moved(&a, 203.0, 0.0)]), Kind::Shifted);
+    }
+
+    #[test]
+    fn a_curve_is_not_a_line() {
+        // 端が同じでも、線と曲線・2 次と 3 次は違う
+        let shape = |rest: &[Point]| {
+            let mut b = Builder::new(1.0);
+            b.start([0.0, 0.0]);
+            b.segment(rest);
+            b.segment(&[[50.0, 90.0]]);
+            b.finish()
+        };
+        let line = shape(&[[100.0, 0.0]]);
+        let quad = shape(&[[50.0, 0.0], [100.0, 0.0]]);
+        let cubic = shape(&[[50.0, 0.0], [50.0, 0.0], [100.0, 0.0]]);
+        assert_eq!(compare(Shape::Cff, &line, &quad), Kind::Different);
+        assert_eq!(compare(Shape::Cff, &quad, &cubic), Kind::Different);
+    }
+
+    /// リポジトリの試験の書体（18 書体）の全字形。違いは、左の余白の扱いだけ（ADR-229 (3)）。
+    #[test]
+    fn the_test_fonts_agree() {
+        let dir = crate::corpus::workspace_root().join("tests/fonts/resvg");
+        let t = check_files(&font_files(&[dir]), 4);
+        assert_eq!(t.errors, Vec::<String>::new());
+        assert_eq!(t.without, Vec::<String>::new());
+        assert_eq!((t.faces, t.glyphs), (18, 44_660));
+        let kinds: Vec<(Kind, usize)> = t.kinds.into_iter().collect();
+        assert_eq!(kinds, [(Kind::Same, 44_627), (Kind::Shifted, 33)]);
+    }
+}

@@ -1124,7 +1124,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`gen-unicode`・`dom`・`shape-diff` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`gen-unicode`・`dom`・`shape-diff` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1149,6 +1149,7 @@ regenerate_renders`）が受け持つ。
 | `gen-fonts` | （M5 から）試験用の AAT のフォントの生成（写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。作り方と出どころを `tests/fonts/` の一覧に書く） |
 | `bench` | resvg 単体と同じ入力で時間・確保のピークを比べる（1 件ずつ子のプロセス `bench-one`）。タイルで描いたときの合計の時間も測る（M2 から） |
 | `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で）。`--against skrifa` は、名前とその引き・値・可変の軸・U+0000〜10FFFF の全部の字の字形と持つ字・異体字の組・同じ家の書体・飛ばした書体を、read-fonts と skrifa の読みと照らす（索引の決めは道具の側にも別に書いてあり、違いが 1 つでもあれば誤りで終わる。副表の選び方など、決めが skrifa と違うための違いは、誤りにせず分けて数える。飛ばした書体は、索引の歩の数え方を道具の側にも書いて、飛ばすはずの書体と理由を作り、報告の全部と両方の向きで比べる） |
+| `check-outlines` | 字形の輪郭の照らし：書体の全字形を sumie と skrifa で読み、書体の単位で比べる（可変の書体は既定の位置。skrifa は出力だけを使う）。理由の分かっている違い（始めの点・面積のない輪郭・複合の字形の横のずれ・skrifa が落とす CFF の小数）は数えるだけで、ほかの違い・壊れた字形・字形ごとの上限に当たる字形があれば誤りで終わる。横のずれは、量が正しいかまでは見ない（ADR-229 (3)）。`--list` で道の一覧を渡せる |
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
 | `shape-diff` | 組版の照らし：harfrust と、ほかの組版（今は `hb-shape`。O・K・H のあとは sumie の `shape_run`）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
