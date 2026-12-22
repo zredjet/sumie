@@ -2,7 +2,8 @@
 //! （[`super::outline::Vary`]）。
 //!
 //! - 差分の組ごとに、座標から重み（16.16。[`super::varstore`] と同じ三角）を求め、差分に掛けて 16.16 の整数で足す。足し終えて
-//!   から 1 度だけ点に足し、丸めない
+//!   から 1 度だけ点に足し、丸めない（CoreText は、複合の字形の点とずらしと原点を整数に丸める。差は 2/1000 em の内）
+//! - 横の差分の全部のあとに縦の差分の全部が並ぶ、1 本の並びとして読む（仕様の文のとおり。塊が横と縦の境をまたいでもよい）
 //! - 単純な字形で、組が一部の点だけを動かすときは、触れていない点の差分を、輪郭ごとに両隣の触れた点から補う（元の位置で、横と
 //!   縦を別々に）。複合の字形の部品と仮の点は補わない
 //! - 表が壊れている字形（途中で切れた・ない組を指す・決まりのない差分の形）は、差分の全部を 0 とみなす（途中までは足さない）。
@@ -52,16 +53,16 @@ impl<'a> Gvar<'a> {
     /// 表の頭。形が 1 でない・軸の数が `fvar`（`axes`）と違う・短いなら `None`。
     pub(crate) fn open(face: Face<'a>, axes: usize) -> Option<Gvar<'a>> {
         let d = face.table(Table::Gvar)?;
-        let number = |at| u16_at(d, at).map(usize::from);
+        let word = |at| u16_at(d, at).map(usize::from);
         let far = |at| u32_at(d, at).and_then(|v| usize::try_from(v).ok());
-        if number(0)? != 1 || number(4)? != axes {
+        if word(0)? != 1 || word(4)? != axes {
             return None;
         }
-        let long = number(14)? & 1 != 0;
+        let long = word(14)? & 1 != 0;
         Some(Gvar {
             axes,
-            peaks: Records::new(d, far(8)?, number(6)?, axes.saturating_mul(2)),
-            offsets: Records::new(d, 20, number(12)?.saturating_add(1), if long { 4 } else { 2 }),
+            peaks: Records::new(d, far(8)?, word(6)?, axes.saturating_mul(2)),
+            offsets: Records::new(d, 20, word(12)?.saturating_add(1), if long { 4 } else { 2 }),
             long,
             data: tail(d, far(16)?)?,
         })
@@ -104,18 +105,18 @@ impl Plain for Move {}
 /// 1 つの組の、点 1 つの差分（16.16。重みを掛ける前）と、組が触れた点か。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct Step {
+pub(super) struct Touch {
     by: Move,
     touched: bool,
 }
-impl Plain for Step {}
+impl Plain for Touch {}
 
 /// 差分を足す作業の置き場（字形と書体をまたいで使い回す）。
 pub(crate) struct Room<'b> {
     /// 点ごとの、差分の和
     total: MVec<'b, Move>,
     /// 1 つの組の、点ごとの差分
-    steps: MVec<'b, Step>,
+    steps: MVec<'b, Touch>,
     /// 組どうしで共有する点の番号と、組ごとの点の番号
     shared: MVec<'b, u16>,
     own: MVec<'b, u16>,
@@ -247,7 +248,7 @@ impl<'r, 'a, 'b> Deltas<'r, 'a, 'b> {
             return Ok(());
         }
         room.steps.clear();
-        room.steps.resize_to(points.len(), Step::default())?;
+        room.steps.resize_to(points.len(), Touch::default())?;
         for axis in axes {
             for &k in list {
                 budget.spend(cost::VAR_DELTA)?;
@@ -367,7 +368,7 @@ impl Values<'_> {
 ///
 /// 前後（輪郭を回って）のいちばん近い触れた点 2 つから、横と縦を別々に決める。触れた点が 1 つなら、どの点もその差分になり、
 /// 1 つもなければ動かない。
-fn infer(budget: &Budget<'_>, points: &[Point], steps: &mut [Step]) -> Result<(), Error> {
+fn infer(budget: &Budget<'_>, points: &[Point], steps: &mut [Touch]) -> Result<(), Error> {
     let n = steps.len();
     let mut first = 0usize;
     while steps.get(first).is_some_and(|s| !s.touched) {

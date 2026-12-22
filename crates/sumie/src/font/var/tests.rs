@@ -141,7 +141,7 @@ fn advances(f: &FontBuilder, w: f64) -> [Option<i32>; 3] {
     with(std::slice::from_ref(f), |_, set, vars| {
         let face = set.face(FaceNo(0)).unwrap();
         let no = vars.locate(FaceNo(0), face, &weight(w)).unwrap();
-        [0, 1, 2].map(|g| vars.advance(face, no, GlyphId(g)).unwrap())
+        [0, 1, 2].map(|g| vars.glyph_advance(face, no, GlyphId(g)).unwrap())
     })
 }
 

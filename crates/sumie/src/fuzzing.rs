@@ -5576,7 +5576,7 @@ fn run_font_variations(
                 let Ok(g) = u16::try_from(g) else { break };
                 let id = GlyphId(g);
                 let start = budget.work();
-                let advance = vars.advance(face, at, id)?;
+                let advance = vars.glyph_advance(face, at, id)?;
                 let advance_work = budget.work().saturating_sub(start);
                 verbs.clear();
                 points.clear();
@@ -5602,7 +5602,7 @@ fn run_font_variations(
                 if second != first
                     || verbs.as_slice() != verbs2.as_slice()
                     || points.as_slice() != points2.as_slice()
-                    || others.advance(face, other, id)? != advance
+                    || others.glyph_advance(face, other, id)? != advance
                 {
                     return Ok(Check::Violation("2 度目に読んだ可変の字形が違う"));
                 }

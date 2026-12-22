@@ -92,13 +92,22 @@ pub fn pack_deltas(deltas: &[i16]) -> Vec<u8> {
 
 /// 字形 1 つの差分のデータ。`shared` は、組どうしで共有する点の番号（空の並びは、全部の点）。
 pub fn glyph_variations(shared: Option<&[u16]>, tuples: &[Tuple]) -> Vec<u8> {
+    packed_variations(shared, tuples, false)
+}
+
+/// [`glyph_variations`]。`joined` なら、横と縦の差分を 1 本の並びとして詰める（塊が境をまたぐ。仕様は 1 本の並びとして読むが、本物の
+/// 書体は境で切り、skrifa と fontTools はまたぐ塊を読まない）。
+pub fn packed_variations(shared: Option<&[u16]>, tuples: &[Tuple], joined: bool) -> Vec<u8> {
     let mut heads = Be::new();
     let mut body = shared.map_or_else(Vec::new, pack_points);
     for t in tuples {
         let mut data = t.points.as_deref().map_or_else(Vec::new, pack_points);
-        // 横と縦は続けて詰める（並びが境をまたぐこともある）
-        let both: Vec<i16> = t.deltas.iter().map(|d| d.0).chain(t.deltas.iter().map(|d| d.1)).collect();
-        data.extend(pack_deltas(&both));
+        let (x, y): (Vec<i16>, Vec<i16>) = t.deltas.iter().copied().unzip();
+        if joined {
+            data.extend(pack_deltas(&[x, y].concat()));
+        } else {
+            data.extend([pack_deltas(&x), pack_deltas(&y)].concat());
+        }
         let flags = if t.peak.is_empty() { t.shared } else { 0x8000 }
             | if t.middle.is_some() { 0x4000 } else { 0 }
             | if t.points.is_some() { 0x2000 } else { 0 };
@@ -235,8 +244,9 @@ fn shapes() -> Vec<Vec<u8>> {
     ]
 }
 
-/// 2 軸の、字形ごとの差分（[`shapes`] の順）。
-fn moves() -> Vec<Vec<u8>> {
+/// 2 軸の、字形ごとの差分（[`shapes`] の順）。`joined` は [`packed_variations`] に渡す。
+fn moves(joined: bool) -> Vec<Vec<u8>> {
+    let glyph_variations = |shared: Option<&[u16]>, tuples: &[Tuple]| packed_variations(shared, tuples, joined);
     let (x, y) = ([D, 0], [0, D]);
     let phantom = [(0, 0), (40, 0), (0, 0), (0, 0)];
     let with = |own: &[(i16, i16)]| [own, &phantom].concat();
@@ -274,10 +284,16 @@ fn moves() -> Vec<Vec<u8>> {
                 Tuple::all(&[-D, D], &[(1, -1); 12]).between(&[-D, 0], &[0, D]),
             ],
         ),
-        // 部品の位置
-        glyph_variations(None, &[Tuple::all(&x, &with(&[(13, 5), (-300, 256)])), Tuple::some(&y, &[(1, 9, 9)])]),
-        glyph_variations(None, &[Tuple::all(&x, &with(&[(13, 5), (100, 100)]))]),
-        glyph_variations(None, &[Tuple::some(&x, &[(0, 21, 22), (2, 23, 24)])]),
+        // 部品の位置と、複合の字形の原点（入れ子の内と外・点どうしの合わせのある字形）
+        glyph_variations(
+            None,
+            &[Tuple::all(&x, &with(&[(13, 5), (-300, 256)])), Tuple::some(&y, &[(1, 9, 9), (2, -15, 3)])],
+        ),
+        glyph_variations(
+            None,
+            &[Tuple::all(&x, &with(&[(13, 5), (100, 100)])), Tuple::some(&[D, D], &[(2, 45, 0), (3, 45, 0)])],
+        ),
+        glyph_variations(None, &[Tuple::some(&x, &[(0, 21, 22), (1, 37, 0), (2, 23, 24)])]),
         glyph_variations(
             Some(&[]),
             &[
@@ -295,13 +311,13 @@ fn two_axes() -> Vec<u8> {
     fvar(&[(*b"wght", [100 * F, 400 * F, 900 * F]), (*b"wdth", [50 * F, 100 * F, 200 * F])], &[])
 }
 
-/// 字形 8 個・差分つきの書体（`HVAR`・`MVAR` はまだない）。
+/// 字形 8 個・差分つきの書体（`HVAR`・`MVAR` はまだない）。`long` でなければ 2 バイトの位置で、差分の塊は横と縦の境をまたぐ。
 fn base(long: bool) -> FontBuilder {
     let metrics = [(500, 0), (400, 100), (110, 0), (120, 4), (600, 0), (600, 7), (700, 0), (800, 90)];
     FontBuilder::new(1000, &metrics)
         .with_glyf(&shapes(), long)
         .table(b"fvar", two_axes())
-        .table(b"gvar", gvar(2, &[vec![D, 0], vec![0, D]], &moves(), long))
+        .table(b"gvar", gvar(2, &[vec![D, 0], vec![0, D]], &moves(!long), long))
 }
 
 /// 2 軸・3 領域、差分の表 2 つ（8 行と 2 行）の置き場。
@@ -409,7 +425,7 @@ pub fn var_seeds() -> Vec<(&'static str, Vec<u8>)> {
         hvar(base(true)).table(b"fvar", fvar(&axes, &[]))
     };
     // 壊れた差分：形が決まりのない並び・ない共有の頂点・途中で切れた組・点の数より長い点の並び・戻る位置
-    let mut odd = moves();
+    let mut odd = moves(false);
     let last = odd[1].len() - 1;
     odd[1][last] = 0xff;
     odd[2] = glyph_variations(

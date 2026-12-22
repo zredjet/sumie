@@ -40,6 +40,7 @@ pub(crate) struct Heights {
     pub(crate) x_height: i32,
     pub(crate) cap_height: i32,
 }
+impl Plain for Heights {}
 
 impl Heights {
     /// 既定の実体の高さ。
@@ -122,11 +123,11 @@ impl<'b> Variations<'b> {
         let Some(fvar) = face.table(Table::Fvar).and_then(Fvar::read) else { return Ok(CoordsNo(0)) };
         axes::values(self.budget, face, &fvar, spec, &mut self.values)?;
         normalize(self.budget, face, &fvar, self.values.as_slice(), &mut self.now)?;
-        self.number(no, face)
+        self.intern(no, face)
     }
 
     /// いま作っている座標（`now`）の番号。初めて見た組なら、重みと高さを求めて足す。
-    fn number(&mut self, face_no: FaceNo, face: Face<'_>) -> Result<CoordsNo, Error> {
+    fn intern(&mut self, face_no: FaceNo, face: Face<'_>) -> Result<CoordsNo, Error> {
         let budget = self.budget;
         self.budget.spend(cost::OP_STEP)?;
         if self.now.as_slice().iter().all(|c| c.0 == 0) {
@@ -228,7 +229,7 @@ impl<'b> Variations<'b> {
     }
 
     /// 字形の横書きの送り（書体の単位の整数）。字形の番号が外か、送りの表がなければ `None`。
-    pub(crate) fn advance(&mut self, face: Face<'_>, no: CoordsNo, g: GlyphId) -> Result<Option<i32>, Error> {
+    pub(crate) fn glyph_advance(&mut self, face: Face<'_>, no: CoordsNo, g: GlyphId) -> Result<Option<i32>, Error> {
         let budget = self.budget;
         budget.spend(cost::OP_STEP)?;
         let Some(advance) = face.advance(g).map(i32::from) else { return Ok(None) };

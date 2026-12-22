@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 use sumie_testkit::font_gen::fvar;
-use sumie_testkit::font_gen::var::{D, Tuple, glyph_variations, gvar, pack_deltas, pack_points};
+use sumie_testkit::font_gen::var::{D, Tuple, glyph_variations, gvar, pack_deltas, pack_points, packed_variations};
 
 use super::*;
 use crate::cancel::Never;
@@ -60,6 +60,18 @@ fn untouched_points_are_inferred() {
     let p = [0.0, 1.0, 3.0];
     let two = [Tuple::some(&[D], &[(0, 0, 0), (2, 1, 0)]), Tuple::some(&[D], &[(0, 100, 0), (2, 100, 0)])];
     assert_eq!(xs(&two, D, &p, &[3]), [100.0, 100.0 + 21_845.0 / 65_536.0, 101.0]);
+}
+
+/// 横と縦の差分は 1 本の並び：塊が境をまたいでも、切ってあっても同じ。
+#[test]
+fn runs_may_cross_the_axes() {
+    let t = [Tuple::all(&[D], &[(1, 5), (2, 6), (3, 7), (4, 8), (0, 0), (9, 0), (1, 0), (1, 0)])];
+    let p = [(0.0, 0.0); 4];
+    let [apart, joined] = [false, true].map(|j| packed_variations(None, &t, j));
+    assert_ne!(apart.len(), joined.len());
+    let want = moved(&apart, D, &p, &[4]);
+    assert_eq!((want.0, want.1[3], want.1[5]), (State::Read, (4.0, 8.0), (9.0, 0.0)));
+    assert_eq!(moved(&joined, D, &p, &[4]), want);
 }
 
 /// 組の重み：頂点までの比・間の領域・反対の側。同じ点の差分は積む。

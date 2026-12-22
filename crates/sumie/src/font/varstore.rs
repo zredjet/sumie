@@ -131,7 +131,10 @@ impl<'a> IndexMap<'a> {
     pub(crate) fn get(&self, k: usize) -> Option<(u16, u16)> {
         let last = self.entries.len().checked_sub(1)?;
         let v = self.entries.get(k.min(last))?.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
-        let (outer, inner) = (v >> self.inner, v & 0xffff_ffff_u32.wrapping_shr(32u32.saturating_sub(self.inner)));
+        let (outer, inner) = (
+            v.checked_shr(self.inner).unwrap_or(0),
+            v & 0xffff_ffff_u32.wrapping_shr(32u32.saturating_sub(self.inner)),
+        );
         // 16 ビットに入らない差分の表の番号は、ない表
         Some((u16::try_from(outer).unwrap_or(u16::MAX), u16::try_from(inner).unwrap_or(u16::MAX)))
     }

@@ -83,7 +83,7 @@ pub(crate) fn values(
     let (weight, width) = (range(b"wght"), range(b"wdth"));
     let css_weight = weight.is_none_or(|r| is_css_weight(&r));
     let percent = width.is_none_or(|r| is_percent(&r));
-    let step = if css_weight && percent { None } else { step(budget, face, fvar, spec)? };
+    let step = if css_weight && percent { None } else { step_for(budget, face, fvar, spec)? };
     let step = step.and_then(|k| fvar.instance(k));
     let (ital, slnt) = slope(spec.slope, range(b"ital"), range(b"slnt"));
 
@@ -117,7 +117,7 @@ pub(crate) fn values(
 type Step = (i32, i32);
 
 /// 指定に当たる名前つきの実体の番号。段の名前を持つ実体がなければ `None`（軸は既定の値のまま）。
-fn step(budget: &Budget<'_>, face: Face<'_>, fvar: &Fvar<'_>, spec: &FontSpec<'_>) -> Result<Option<usize>, Error> {
+fn step_for(budget: &Budget<'_>, face: Face<'_>, fvar: &Fvar<'_>, spec: &FontSpec<'_>) -> Result<Option<usize>, Error> {
     let want = (fixed(spec.weight), fixed(spec.stretch));
     let names = face.table(Table::Name).unwrap_or(&[]);
     let count = usize::from(u16_at(names, 2).unwrap_or(0));
@@ -152,14 +152,14 @@ fn english<'a>(names: &'a [u8], row: &[u8]) -> Option<(u16, &'a [u8])> {
 
 /// 段の名前（語は Light・Regular・Bold・Black・Condensed・Extended だけ。大文字と小文字は区別しない）を読む。ほかの語があれば `None`。
 fn step_of(text: &[u8]) -> Option<Step> {
-    // 2 バイトずつの符号は、上の桁の 0 を除く（1 バイトの符号の名前に 0 は出ない）
+    // 2 バイトずつの符号は、上の桁の 0 を除く（1 バイトの符号の名前に 0 は出ない）。小文字にする `| 0x20` でほかの字が英字にはならない
     let mut name = [0u8; 32];
     if text.len() > name.len().saturating_mul(2) {
         return None;
     }
     let mut len = 0usize;
     for &b in text.iter().filter(|b| **b != 0) {
-        *name.get_mut(len)? = b.to_ascii_lowercase();
+        *name.get_mut(len)? = b | 0x20;
         len = len.saturating_add(1);
     }
     let (mut weight, mut width) = (None, None);
