@@ -47,6 +47,16 @@ fn subtables_add_up() {
     assert_eq!(places_by(&many, "ab", ON), "1+518 2+521@15,0");
 }
 
+/// 副表は 64 個まで。
+#[test]
+fn subtables_stop_at_the_limit() {
+    let many = |n: usize| spec((0..n).map(|_| (1, sorted(&[(1, 2, 2)]))).collect());
+    assert_eq!(
+        [63, 64, 65].map(|n| places_by(&many(n), "ab", ON)),
+        ["1+566 2+569@63,0", "1+567 2+570@64,0", "1+567 2+570@64,0"]
+    );
+}
+
 /// 並びと交わる向き：動いた字形から後ろに、ずれが残る。
 #[test]
 fn cross_stream_shifts_the_rest() {

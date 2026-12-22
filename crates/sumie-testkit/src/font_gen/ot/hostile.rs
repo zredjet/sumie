@@ -108,7 +108,9 @@ pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
     let link = |g: u16| (g, Some(Anchor::new(1, 20)), Some(Anchor::new(30, 40)));
     let chain = Lookup::new(3, vec![Sub::Cursive(vec![link(1), link(2)])]);
     let on_chain = Lookup::new(4, vec![Sub::Marks(1, marks(), vec![(2, vec![Some(Anchor::new(9, 9))])])]);
-    let deep = |k: u16| Lookup::new(5, vec![call(1, 0, k + 1), call(1, 0, k + 1)]);
+    // 2 つ目の中身は、深すぎて当てない所でも見ない（見ると歩数が増える）
+    let two = |to| Sub::Covers([vec![], vec![Cover::of(&[1]), Cover::of(&[2])], vec![]], vec![(0, to)]);
+    let deep = |k: u16| Lookup::new(5, vec![call(1, 0, k + 1), two(k + 1)]);
     let single = Lookup::new(1, vec![Sub::Single(vec![(1, 2)])]);
     let mutual = |k: u16| Lookup::new(5, vec![call(2, 0, k)]);
     let regions: Vec<Vec<[i16; 3]>> = (0..1100).map(|k| vec![[0, 1 + k, 1 << 14]]).collect();

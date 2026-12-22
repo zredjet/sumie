@@ -173,7 +173,8 @@ fn too_complex_plans_do_not_kern() {
         Spec { gsub: Some(gsub), gpos: Some(gpos), kern, ..Spec::default() }
     };
     let by = Try { features: &[(TEST, 1, 0, false), (*b"kern", 1, 0, false)], ..PLAIN };
-    for (lookups, complex) in [(10, false), (20_000, true)] {
+    // 言語の系の feature 2 つと、lookup 16,382 個で、ちょうど計画の歩数の頭打ち
+    for (lookups, complex) in [(10, false), (16_382, false), (16_383, true), (20_000, true)] {
         let (out, seen) = shape(&spec(lookups), "bb", by);
         assert_eq!((out.iter().map(|g| g.advance[0]).collect::<Vec<_>>(), seen.complex), (vec![506, 506], complex));
     }

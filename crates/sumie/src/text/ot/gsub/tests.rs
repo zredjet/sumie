@@ -190,6 +190,22 @@ fn reverse_chained_substitution() {
     assert_eq!(glyphs(&reverse(&[3, 4], &[5]), "dcaecda"), "4.0 3.1 2.2 5.3 3.4 4.5 1.6");
 }
 
+/// GDEF に分類のない書体で、合字を 1 → 多で分けた字形は、基本の字形とみなす（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn split_ligatures_become_bases_without_gdef() {
+    let join = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![2])])])]);
+    let split = Lookup::new(2, vec![Sub::Lists(vec![(10, vec![5, 6])])]);
+    let by = |flag| {
+        let last = Lookup { flag, ..single(&[(5, 9), (10, 9)]) };
+        let whole = glyphs(&gsub(&[0, 1], vec![join.clone(), last.clone()]), "ab");
+        [whole, glyphs(&gsub(&[0, 1, 2], vec![join.clone(), split.clone(), last]), "ab")]
+    };
+    // 飛ばすもの：なし・基本の字形・合字
+    assert_eq!(by(0), ["9.0", "9.0 6.0"]);
+    assert_eq!(by(2), ["9.0", "5.0 6.0"]);
+    assert_eq!(by(4), ["10.0", "9.0 6.0"]);
+}
+
 /// 文脈が自分を呼ぶ・互いを呼ぶ表でも、深さと歩数の頭打ちで終わり、字形は残る。
 #[test]
 fn contexts_that_call_each_other_stop() {
@@ -204,6 +220,15 @@ fn contexts_that_call_each_other_stop() {
     let once = Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], vec![(0, 0), (0, 1)])]);
     let (out, seen) = shape(&gsub(&[0], vec![once, single(&[(1, 9)])]), "ab", PLAIN);
     assert_eq!((out[0].glyph, seen.exhausted), (9, false));
+}
+
+/// 入れ子は 64 段まで（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn nesting_stops_at_the_limit() {
+    let call = |to: u16| Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], vec![(0, to)]);
+    let nested =
+        |n: u16| gsub(&[0], (1..=n).map(|k| Lookup::new(5, vec![call(k)])).chain([single(&[(1, 9)])]).collect());
+    assert_eq!([64, 65].map(|n| glyphs(&nested(n), "a")), ["9.0", "1.0"]);
 }
 
 /// 倍々に増やす表は、字形の数の頭打ちで止まる。

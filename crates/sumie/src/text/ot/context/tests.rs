@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use sumie_testkit::font_gen::ot::{Cover, LayoutSpec, Lookup, Rule, Spec, Sub, Value, lettered};
+use sumie_testkit::font_gen::ot::{Anchor, Cover, LayoutSpec, Lookup, Rule, Spec, Sub, Value, lettered};
 
 use super::*;
-use crate::fuzzing::{OtInput, ot_shape};
+use crate::fuzzing::{OtInput, ShapedGlyph, ot_shape};
 use crate::text::ot::tests::{TEST, classes, glyphs, gsub, places, single};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
@@ -15,26 +15,32 @@ const CHARS: [char; 6] = ['a', 'b', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e004
 
 /// a と b の間に置いて、当たる見えない字の番号（字形 3〜6）。
 fn passed(spec: &Spec, tag: [u8; 4], hit: impl Fn(&[(u32, i32)]) -> bool) -> Vec<usize> {
+    let one = |k: &usize| hit(&between(spec, tag, *k).iter().map(|g| (g.glyph, g.advance[0])).collect::<Vec<_>>());
+    (2..6).filter(one).collect()
+}
+
+/// a と b の間に `k` 番目の見えない字を置いて組んだ、縦のずれの並び。
+fn offsets(spec: &Spec, tag: [u8; 4], k: usize) -> Vec<i32> {
+    between(spec, tag, k).iter().map(|g| g.offset[1]).collect()
+}
+
+fn between(spec: &Spec, tag: [u8; 4], k: usize) -> Vec<ShapedGlyph> {
     let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
-    let one = |k: &usize| {
-        let text = format!("a{}b", CHARS.get(*k).unwrap());
-        let mut out = Vec::new();
-        let features = [(tag, 1, 0, false)];
-        let input = OtInput {
-            text: &text,
-            scripts: &[],
-            langs: &[],
-            features: &features,
-            ranges: &[],
-            coords: &[],
-            join_marks: false,
-            hide: false,
-        };
-        let _ = ot_shape(&set, 0, &input, &Never, &mut |g| out.push((g.glyph, g.advance[0])));
-        hit(&out)
+    let text = format!("a{}b", CHARS.get(k).unwrap());
+    let input = OtInput {
+        text: &text,
+        scripts: &[],
+        langs: &[],
+        features: &[(tag, 1, 0, false)],
+        ranges: &[],
+        coords: &[],
+        join_marks: false,
+        hide: false,
     };
-    (2..6).filter(one).collect()
+    let mut out = Vec::new();
+    let _ = ot_shape(&set, 0, &input, &Never, &mut |g| out.push(g));
+    out
 }
 
 /// 置き換える並びでは ZWNJ（つながない印）とほかの字に効く字を飛ばさず、文脈では ZWNJ も飛ばす。位置では、どれも飛ばす。
@@ -52,6 +58,35 @@ fn hidden_characters_are_passed() {
     let pair = |tag| Spec { gpos: Some(LayoutSpec::simple(&[(tag, vec![0])], vec![pair.clone()])), ..Spec::default() };
     let closer = |out: &[(u32, i32)]| out.first().is_some_and(|g| g.1 == 453);
     assert_eq!(passed(&pair(TEST), TEST, closer), [2, 3, 4, 5]);
+}
+
+/// つなぐ印・つながない印を自分で扱う feature（`mark` など）では、置き換える並びで ZWJ を、文脈で ZWNJ を飛ばさない。位置では ZWJ だけを
+/// 飛ばさない（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn some_features_see_the_joiners() {
+    const MARK: [u8; 4] = *b"mark";
+    let on = |lookups| Some(LayoutSpec::simple(&[(MARK, vec![0])], lookups));
+    let joined = |out: &[(u32, i32)]| out.first().is_some_and(|g| g.0 == 10);
+    let ligature = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![2])])])]);
+    assert_eq!(passed(&Spec { gsub: on(vec![ligature]), ..Spec::default() }, MARK, joined), [4]);
+    let covers = |g| vec![Cover::of(&[g])];
+    let chain = Lookup::new(6, vec![Sub::Covers([vec![], covers(1), covers(2)], vec![(0, 1)])]);
+    let chain = Spec { gsub: on(vec![chain, single(&[(1, 10)])]), ..Spec::default() };
+    assert_eq!(passed(&chain, MARK, joined), [3, 4]);
+    let pair = Lookup::new(2, vec![Sub::Pairs([4, 0], vec![(1, vec![(2, Value::advance(-50), Value::default())])])]);
+    let closer = |out: &[(u32, i32)]| out.first().is_some_and(|g| g.1 == 453);
+    assert_eq!(passed(&Spec { gpos: on(vec![pair]), ..Spec::default() }, MARK, closer), [2, 4, 5]);
+    // 記号 b を a に付ける：間の ZWJ は、付ける相手を探す所で止まる
+    let marks = vec![(2, 0, Anchor::new(0, 0))];
+    let base = vec![(1, vec![Some(Anchor::new(0, 70))])];
+    let attach = Lookup::new(4, vec![Sub::Marks(1, marks, base)]);
+    let attach = |tag| Spec {
+        gdef: classes(&[(1, 1), (2, 3)]),
+        gpos: Some(LayoutSpec::simple(&[(tag, vec![0])], vec![attach.clone()])),
+        ..Spec::default()
+    };
+    let up = |tag| [2, 3, 4, 5].map(|k| offsets(&attach(tag), tag, k).last() == Some(&70));
+    assert_eq!([up(TEST), up(MARK)], [[true; 4], [true, false, true, true]]);
 }
 
 /// 見えない字も、求める字形に合えば使う。
