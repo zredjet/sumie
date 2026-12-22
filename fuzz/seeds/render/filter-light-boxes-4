@@ -1,0 +1,5 @@
+ 0f<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40" viewBox="0 0 64 40">
+<!-- E2d boxes 4 -->
+<!-- sum-many-1 -->
+<svg x="0" y="0" width="64" height="40"><filter id="f-sum-many-1" filterUnits="userSpaceOnUse" x="-20" y="-20" width="104" height="80" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceAlpha" result="t"><feFuncA type="discrete" tableValues="0 1 1 1 1 1 1 1"/></feComponentTransfer><feDiffuseLighting surfaceScale="4"><feDistantLight azimuth="30" elevation="45"/></feDiffuseLighting><feComposite in2="t" operator="in"/></filter><g filter="url(#f-sum-many-1)" ><rect x="-14.7" y="-22.6" width="54.7" height="44.6"/><rect x="37" y="-24" width="1.2" height="17.2"/><rect x="7" y="10" width="33" height="12"/></g></svg>
+</svg>
