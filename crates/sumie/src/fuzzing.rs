@@ -2489,7 +2489,8 @@ pub fn shape_run(
                 let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
                 return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
             }
-            Ok(r.shaped && r.check == Check::Ok)
+            // AAT の表のない書体は、字ごとの字形と送りのまま
+            Ok(r.check == Check::Ok)
         }
         // H
         ShapeMethod::Auto => Ok(false),
