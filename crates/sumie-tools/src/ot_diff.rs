@@ -598,7 +598,7 @@ mod tests {
 
     /// 乱数の表の結果が変わらない。この 4,000 件が本家の HarfBuzz（`hb-shape` 15.2.0）と全部同じことは、手元で確かめた
     /// （`ot-diff --seed 7 --count 4000`）。乱数の表の作り方を変えたら、そこで確かめ直してから書き換える。harfrust とは、記号の縦の位置・
-    /// 切った字・つなぎの丸めなど、本家と harfrust の違う所だけが違う。
+    /// 切った字・ちょうど半分の差分の丸めなど、本家と harfrust の違う所だけが違う。
     #[test]
     fn random_tables_keep_their_results() {
         let mut all = blake3::Hasher::new();
@@ -612,7 +612,7 @@ mod tests {
             }
             all.update(b"/");
         }
-        assert_eq!(all.finalize().to_hex()[..16], *"4a83bc48c985e29e");
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 384);
+        assert_eq!(all.finalize().to_hex()[..16], *"a2d3978220d04c39");
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 403);
     }
 }

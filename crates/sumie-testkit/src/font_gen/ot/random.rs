@@ -74,9 +74,10 @@ pub fn text(r: &mut ChaCha) -> String {
     (0..n).map(|_| CHARS[r.below(if visible { 8 } else { 12 }) as usize]).collect()
 }
 
-/// 乱数の座標（F2DOT14）。差分がちょうど半分にならない値だけ：半分の丸めは、仕様（大きい方へ）と HarfBuzz（0 から遠い方へ）が違う。
+/// 乱数の座標（F2DOT14）。±8192 では、差分がちょうど半分になりうる（丸めの向きが出る。本家の HarfBuzz は大きい方へ、harfrust は 0 から
+/// 遠い方へ）。
 pub fn coords(r: &mut ChaCha) -> [i16; 2] {
-    core::array::from_fn(|_| *r.pick(&[0, 0, 1 << 14, -(1 << 14), 5000, -3333]).expect("空でない"))
+    core::array::from_fn(|_| *r.pick(&[0, 0, 1 << 14, -(1 << 14), 5000, -3333, 1 << 13, -(1 << 13)]).expect("空でない"))
 }
 
 /// 乱数の GSUB・GPOS の feature の名前（名前の順）。`ss01`・`ss02` は頼んだときだけ、ほかはいつも当てる。
