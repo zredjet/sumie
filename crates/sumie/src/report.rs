@@ -10,7 +10,6 @@
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::{Error, Resource};
-use crate::font::set::FaceId;
 use crate::mem::{Frozen, MVec, Plain, stable_sort};
 
 /// 警告の種類（版に入らない。足してよい。determinism.md §8）。
@@ -68,6 +67,24 @@ pub struct UnreadRef<'a> {
     /// 参照を書いた要素の入力のバイトの位置
     pub position: u64,
 }
+
+/// フォントの鍵（呼び手が付ける 32 バイト。報告がどのフォントを使ったかを返すのに使う。Kura はファイルの BLAKE3。ADR-23）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FontKey(pub [u8; 32]);
+
+impl Plain for FontKey {}
+
+/// 書体 1 つの名（渡したフォントの鍵と、その中の書体の番号。TTC でなければ 0）。呼び手が鍵として作って比べられるように、欄は
+/// この 2 つで決めてある（`non_exhaustive` にしない）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FaceId {
+    pub key: FontKey,
+    pub index: u32,
+}
+
+impl Plain for FaceId {}
 
 /// 渡したどの書体にもなかった文字 1 つと、その数。
 #[non_exhaustive]

@@ -23,12 +23,8 @@ use index::{Builder, Index};
 /// （ライブラリでは防げない）。
 pub type FontBytes = crate::mem::SharedBytes;
 
-/// フォントの鍵（呼び手が付ける 32 バイト。報告がどのフォントを使ったかを返すのに使う。Kura はファイルの BLAKE3。ADR-23）。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FontKey(pub [u8; 32]);
-
-impl Plain for FontKey {}
+/// 書体の名（報告にも載るので、報告の層に置く）。
+pub use crate::report::{FaceId, FontKey};
 
 /// 渡すフォント 1 つ（1 ファイル。TTC は中の書体をすべて登録する）。
 pub struct FontSource {
@@ -42,17 +38,6 @@ impl core::fmt::Debug for FontSource {
         f.debug_struct("FontSource").field("key", &self.key).field("len", &(*self.data).as_ref().len()).finish()
     }
 }
-
-/// 書体 1 つの名（渡したフォントの鍵と、その中の書体の番号。TTC でなければ 0）。呼び手が鍵として作って比べられるように、欄は
-/// この 2 つで決めてある（`non_exhaustive` にしない）。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FaceId {
-    pub key: FontKey,
-    pub index: u32,
-}
-
-impl Plain for FaceId {}
 
 /// 書体を飛ばした理由（版に入らない。足してよい）。
 #[non_exhaustive]
