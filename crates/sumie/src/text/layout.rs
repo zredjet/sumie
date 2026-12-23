@@ -390,7 +390,7 @@ impl Ruler {
         }
     }
 
-    /// 進んだ長さ（画面の px）。`trak` の足し方を直すのはここだけ。
+    /// 進んだ長さ（画面の px）。`trak` を足した回数は [`Builder::run`] が数える。
     fn length(&self, a: &Advance) -> f64 {
         a.px + f64::from(a.letters) * self.letter + f64::from(a.words) * self.word + a.tracks as f64 * self.track
     }
@@ -550,8 +550,10 @@ impl<'b> Builder<'_, 'b> {
     /// 新しいかけらの、長さ 0 のまとまりにする。次のまとまりは、`x`・`y` を書いた字か節の頭でなければ、そのかけらに続く（書いた `rotate` は
     /// 効かず、`dx`・`dy` はさらに次へ送る）。Chrome 159 の実測。
     ///
-    /// `trak` を足した回数は [`RunGlyph::tracks`] のとおり。区切りの終わりまでの回数は渡されないので、最後のまとまりでは、初めの字の字形に
-    /// だけ足したものとみなす（見えない字と、次の字から来た字形には足さない。`text::aat` の「使い方」の 5）。
+    /// `trak` を足した回数は [`RunGlyph::tracks`] のとおり。まとまりの終わりは次の字形の回数で、区切りの終わりまでの回数は渡されないので、最後の
+    /// まとまりでは、初めの字の字形（見えない字を除く）にだけ足したものとみなす。どちらも仮の数え方で、`text::aat` の「使い方」の 5 と違う所が
+    /// ある：区切りの終わりの、子音のつながりの 2 つ目・ハングルの字母・U+0E33 の後ろの半分（足りない）と、自分の番号で始まる記号と、ZWJ の
+    /// 後ろの絵文字（余る）。次のまとまりが、前のまとまりの字に結ばれた字形で始まるとき（足りない）。字形の位置はどれも合う。
     fn run(
         &mut self,
         no: u32,
@@ -583,19 +585,16 @@ impl<'b> Builder<'_, 'b> {
             let key = glyphs.get(g).map_or(from, |x| x.cluster.max(from));
             let piece = number(self.budget, self.works.len().saturating_sub(1))?;
             let start = (base + ruler.length(&gone)) / s;
-            let (first, head) = (g, glyphs.get(g).map_or(0, |x| x.source));
-            // このまとまりのあとの回数（区切りの終わりだけで使う）
+            // このまとまりのあとの回数（区切りの終わりだけで使う）と、`trak` を足す字
             let mut last = tracks;
+            let head = glyphs.get(g).map(|x| x.source).filter(|&i| run.track != 0.0 && !invisible(char_at(input, i)));
             while let Some(glyph) = glyphs.get(g) {
                 if tail || (glyph.cluster > key && glyph.cluster < end) {
                     break;
                 }
                 glyph_toll.step(self.budget)?;
                 gone.tracks = since(glyph.tracks, origin);
-                if run.track != 0.0 {
-                    let own = glyph.source == head && !invisible(char_at(input, head));
-                    last = last.max(glyph.tracks.saturating_add(u32::from(own)));
-                }
+                last = last.max(glyph.tracks.saturating_add(u32::from(head == Some(glyph.source))));
                 let x = (base + ruler.length(&gone)) / s + f64::from(glyph.pos.x_offset) * ruler.unit;
                 let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
                 let source = number(self.budget, at(run.glyphs.from).saturating_add(g))?;
@@ -604,9 +603,7 @@ impl<'b> Builder<'_, 'b> {
                 g = g.saturating_add(1);
             }
             if !tail {
-                if g > first {
-                    tracks = glyphs.get(g).map_or(last, |x| x.tracks);
-                }
+                tracks = glyphs.get(g).map_or(last, |x| x.tracks);
                 gone.tracks = since(tracks, origin);
                 let (letter, word) = takes_spacing(char_at(input, from), run.marks);
                 gone.letters = gone.letters.saturating_add(u32::from(letter));

@@ -6103,8 +6103,9 @@ fn run_text_layout<'b>(
             if joined && mark.is_none() && (kind == 11 || run.chars.from != i) {
                 break;
             }
-            // 記号と見えない字には足さない。前の字に結ばれた記号は、前の字の分だけ戻る
-            let own = u32::from(mark.is_none() && !crate::text::buffer::invisible(c.c));
+            // 記号と見えない字には足さない。前の字に結ばれた記号は、前の字の分だけ戻る。前のまとまりに入っても、足す字がある（子音の
+            // つながりの 2 つ目など）
+            let own = u32::from((mark.is_none() || k & 3 == 2) && !crate::text::buffer::invisible(c.c));
             let count = if mark.is_some() && k & 1 == 1 { tracks.saturating_sub(1) } else { tracks };
             tracks = tracks.saturating_add(own);
             let cluster = mark.unwrap_or(cluster);

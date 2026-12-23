@@ -853,6 +853,13 @@ fn tracking_follows_the_counts_of_glyphs() {
     let two = vec![(0.0, 6.0), (6.0, 12.0)];
     assert_eq!(ends("a\u{301}b", &marked, &[(0, 0), (1, 1), (2, 1)]), (two.clone(), vec![0.0, 4.0, 6.0]));
     assert_eq!(ends("a\u{301}b", &marked, &[(0, 0), (1, 0), (2, 1)]), (two, vec![0.0, 3.0, 6.0]));
+    // 子音のつながりの 2 つ目にも足す：まとまりの終わりは、次の字形の回数で決まる
+    let joined = [wide(0), (0, 500, [0, 0]), (0, 500, [0, 0]), wide(3)];
+    let counts = [(0, 0), (1, 1), (2, 1), (3, 2)];
+    assert_eq!(
+        ends("\u{a97}\u{acd}\u{ab2}a", &joined, &counts),
+        (vec![(0.0, 17.0), (17.0, 23.0)], vec![0.0, 6.0, 11.0, 17.0])
+    );
     // 区切りの終わりの、記号・結ばれた記号・見えない字・1 字からできた 2 つの字形
     let last = |text: &'static str, glyphs: &[(u32, i32, [i32; 2])], counts: &[(u32, u32)]| {
         ends(text, glyphs, counts).0.last().unwrap().1
@@ -1246,6 +1253,28 @@ fn extreme_numbers_stay_finite() {
             }
         }
     }
+    // `trak` の量と回数（減る並びも）
+    for track in BAD.into_iter().chain([1.0, -12.25]) {
+        for scale in [1.0, 1e30, 1e-30] {
+            for counts in [[0, u32::MAX, 0, 5, 1], [u32::MAX; 5], [9, 7, 5, 3, 1]] {
+                let counts: Vec<(u32, u32)> = (0..).zip(counts).collect();
+                let mut c = Case::new("ab cd", &[at_chars(0, 5).length(100.0, g), at_chars(2, 3).dx(&[1.0])]);
+                (c.scale, c.nodes) = (scale, vec![0, 3]);
+                let l = lay(&c.tracks(track, &counts));
+                let ends = l.cells.iter().flat_map(|c| [c.from, c.to]);
+                let all = ends
+                    .chain(l.glyphs.iter().map(|g| g.x))
+                    .chain(l.pieces.iter().flat_map(|p| [p.x, p.stretch, p.width]));
+                assert!(all.into_iter().all(f64::is_finite), "{track} {scale} {counts:?}\n{l:?}");
+            }
+        }
+    }
+    // 数でない量は 0 とみなす
+    let ends = |track: f64| {
+        let c = Case::new("ab", &[at_chars(0, 2)]).tracks(track, &[(0, 0), (1, 1)]);
+        lay(&c).cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>()
+    };
+    assert_eq!((ends(f64::NAN), ends(0.0)), (vec![(0.0, 5.0), (5.0, 10.0)], vec![(0.0, 5.0), (5.0, 10.0)]));
     let all: Vec<f64> = BAD.iter().map(|&v| text_scale([v, 0.0, 0.0, v])).map(usable_scale).collect();
     assert!(all.iter().all(|s| *s > 0.0 && s.is_finite()), "{all:?}");
 }
