@@ -95,23 +95,6 @@ pub(crate) fn primitive_kind(local: &[u8]) -> Option<u8> {
     PRIMS.iter().find(|(n, _)| *n == local).map(|&(_, k)| k)
 }
 
-/// 描く単位まで来たプリミティブ（D2：feFlood・feOffset・feMerge・feGaussianBlur、E1a：feColorMatrix・feComponentTransfer、
-/// E1b：feComposite・feBlend・feDropShadow・feTile、E1c：feImage、E2a：feMorphology、E2b：feConvolveMatrix、
-/// E2d：feDiffuseLighting・feSpecularLighting、E2e：feTurbulence。E2 で足す）。ほかを含む型紙は使う要素を断る（pattern・marker の中身なら型紙に印）。
-pub(crate) fn drawn(kind: u8) -> bool {
-    match kind {
-        P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
-        | P_DROP_SHADOW | P_TILE | P_IMAGE | P_MORPHOLOGY | P_CONVOLVE => true,
-        // E2c：feDisplacementMap
-        P_DISPLACEMENT => true,
-        // E2d：照明
-        P_DIFFUSE | P_SPECULAR => true,
-        // E2e：feTurbulence
-        P_TURBULENCE => true,
-        _ => false,
-    }
-}
-
 /// 様式がなければ飛ばすプリミティブ（色を計算した値から読む）。
 fn needs_style(kind: u8) -> bool {
     matches!(kind, P_FLOOD | P_DROP_SHADOW | P_DIFFUSE | P_SPECULAR)
@@ -135,8 +118,6 @@ pub(crate) struct FilterDef {
     pub(crate) pct: u8,
     /// [`FILTER_ELEMENT`]・[`FILTER_CSS`]
     pub(crate) kind: u8,
-    /// まだ描かないプリミティブ（[`drawn`] でないもの）があれば `tree::later_code` の符号（使う要素を断る。0 なら描く）
-    pub(crate) later: u8,
     /// 描く先の画素ごとに求める（1）：CSS の型紙で、プリミティブがすべて色の行列（CSS の色の関数）のもの。回転・斜めの下でも
     /// 局所の面を作らず描く先の格子で求める（Chrome と同じ。ADR-207 (8)）
     pub(crate) per_pixel: u8,
@@ -145,6 +126,8 @@ pub(crate) struct FilterDef {
     /// filter の要素の型紙で、どれかのプリミティブが SourceAlpha を読む（[`READS_ALPHA`]）・照明がある（[`HAS_LIGHT`]。M4 の
     /// 単位 E2d）の印
     pub(crate) reads: u8,
+    /// 余り（0）
+    pub(crate) pad: u8,
     /// 要素を指す feImage（型紙を引けたもの）の最初のプリミティブ（[`FilterSet::prims`] の番号。なければ NONE。続きは
     /// [`Prim::next_image`]。平らにする段が使いごとに、プリミティブの数でなく feImage の数だけ歩む。木を作り終えるときに
     /// つなぐ。M4 の単位 E1c）
@@ -982,7 +965,6 @@ fn element_def(
         kids_layout: flags & LOOK_KIDS_LAYOUT != 0,
         base,
     };
-    let mut later = 0u8;
     let mut ch = n.first_child;
     while let Some(c) = d.xml.node(ch) {
         budget.spend(cost::OP_STEP)?;
@@ -992,14 +974,9 @@ fn element_def(
             continue;
         }
         let Some(kind) = primitive_kind(c.local.of(input)) else { continue };
-        let before = set.prims.len();
-        let k = u32::try_from(before).map_err(|_| budget.too_large())?.saturating_sub(first);
+        let k = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
         let look = find_look(looks, child, budget)?;
         prim(&cx, c, child, kind, k, look, set, names, pend, budget)?;
-        // まだ描かないプリミティブ（積んだものだけ。様式がなくて飛ばしたものは数えない）
-        if set.prims.len() > before && !drawn(kind) {
-            later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
-        }
     }
     let count = u32::try_from(set.prims.len()).map_err(|_| budget.too_large())?.saturating_sub(first);
     let reads = resolve_inputs(d, first, count, input_first, set, names, pend, budget)?;
@@ -1011,10 +988,10 @@ fn element_def(
         prim_units,
         pct,
         kind: FILTER_ELEMENT,
-        later,
         per_pixel: 0,
         keeps_alpha: 0,
         reads,
+        pad: 0,
         first_image: NONE,
     })
 }
@@ -1517,10 +1494,10 @@ pub(crate) fn start_css(set: &mut FilterSet<'_>, budget: &Budget<'_>) -> Result<
         prim_units: UNITS_USER,
         pct: 0,
         kind: FILTER_CSS,
-        later: 0,
         per_pixel: 1,
         keeps_alpha: 1,
         reads: 0,
+        pad: 0,
         first_image: NONE,
     })?;
     Ok(at)
@@ -1628,9 +1605,6 @@ pub(crate) fn push_css(
     })?;
     if let Some(x) = set.defs.get_mut(def as usize) {
         x.prims[1] = k.saturating_add(1);
-        if !drawn(kind) {
-            x.later = crate::tree::later_code(crate::error::Later::Filter).unwrap_or(0);
-        }
         // blur()・drop-shadow() が 1 つでもあれば局所の面で求める
         if kind != P_COLOR_MATRIX {
             x.per_pixel = 0;

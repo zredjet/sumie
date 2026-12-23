@@ -195,8 +195,8 @@ fn not_yet_features() {
     assert!(shadows("<rect width=\"5\" height=\"5\" filter=\"drop-shadow(1 2)\"/>"));
     // marker は描く（M3 の C5）
     assert!(build(&svg("<marker id=\"m\"/><path d=\"M0 0 L5 5\" stroke=\"red\" marker-end=\"url(#m)\"/>")).is_ok());
-    // marker の要素の filter と中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
-    // strokeWidth の倍率 0・表示の領域が空）では断らない（C5 の 1 回目のレビュー）。描くプリミティブの filter は marker の
+    // marker の中身のまだ描かない要素は、使われたら断る。使われない中身（clipPath の子・visibility: hidden・
+    // strokeWidth の倍率 0・表示の領域が空）では断らない（C5 の 1 回目のレビュー）。filter は marker の
     // 要素にも中身にも描く（M4 の単位 D2b2）
     let p = "<path d=\"M10 10 L50 10\" stroke=\"black\" marker-start=\"url(#m)\"";
     let drawn = "<filter id=\"f\"><feFlood flood-color=\"red\"/></filter>";
@@ -212,13 +212,9 @@ fn not_yet_features() {
         )))
         .is_ok()
     );
-    let f = format!("<filter id=\"f\">{}</filter>", undrawn_example());
-    assert_eq!(
-        not_yet(&format!("{f}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker>{p}/>")),
-        Later::Filter
-    );
-    let inner = format!("{f}<marker id=\"m\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>");
-    assert_eq!(not_yet(&format!("{inner}{p}/>")), Later::Filter);
+    let later = "<rect width=\"3\" height=\"3\" style=\"offset-path: path('M0 0 L12 12')\"/>";
+    let inner = format!("<marker id=\"m\">{later}</marker>");
+    assert_eq!(not_yet(&format!("{inner}{p}/>")), Later::CssTransform);
     for user in [
         format!("<clipPath id=\"c\">{p}/></clipPath><rect width=\"5\" height=\"5\" clip-path=\"url(#c)\"/>"),
         format!("{p} visibility=\"hidden\"/>"),
@@ -226,8 +222,7 @@ fn not_yet_features() {
     ] {
         assert!(build(&svg(&format!("{inner}{user}"))).is_ok(), "{user}");
     }
-    let empty =
-        format!("{f}<marker id=\"m\" markerWidth=\"0\"><rect width=\"3\" height=\"3\" filter=\"url(#f)\"/></marker>");
+    let empty = format!("<marker id=\"m\" markerWidth=\"0\">{later}</marker>");
     assert!(build(&svg(&format!("{empty}{p}/>"))).is_ok());
     // 入れ子の svg は表示の領域で切る（C6）
     let p = pixel_at(&svg("<svg width=\"5\" height=\"5\"><rect width=\"9\" height=\"9\"/></svg>"));
@@ -4718,29 +4713,18 @@ fn patterns_follow_review2() {
     assert!(t.estimate(&opts(1530), &Never).is_ok());
 }
 
-/// まだ描かない（[`crate::tree::filter::drawn`] が偽の）最初の種類のプリミティブの要素（「まだ描かない filter」の例。種類を描く
-/// ようになると次の種類になる。なくなったら E2 の締めで片づける）。
-fn undrawn_example() -> String {
-    use crate::tree::filter::{PRIMS, drawn};
-    let (name, _) = PRIMS.iter().find(|&&(_, k)| !drawn(k)).unwrap();
-    format!("<{}/>", String::from_utf8_lossy(name))
-}
-
-/// `{later}` はまだ描かないプリミティブ（[`undrawn_example`]）に置き換える。
-const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><filter id="f">{later}</filter><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" filter="url(#f)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
+/// base の中身はまだ描かない要素（offset-path）。
+const U1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="5" height="5" style="offset-path: path('M0 0 L12 12')"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U2: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="z" patternUnits="userSpaceOnUse" width="0" height="10"><rect width="5" height="5" style="transform-box: fill-box; transform: rotate(10deg)"/></pattern><rect width="60" height="40" fill="url(#z) green"/></svg>"##;
 const U3: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><marker id="mk"><rect width="3" height="3"/></marker><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 0 L5 5" stroke="black" marker-end="url(#mk)"/></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 const U4: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><pattern id="base" patternUnits="userSpaceOnUse" width="10" height="10"><svg width="3" height="3" overflow="hidden"><rect width="5" height="5"/></svg></pattern><pattern id="p" href="#base"><rect width="5" height="5" fill="red"/></pattern><rect width="60" height="40" fill="url(#p)"/></svg>"##;
 
-/// C4 の 3 回目のレビューの照らし（ADR-151）：使われない pattern の中身のまだ描かない要素（filter・transform-box・marker・切り取りの
+/// C4 の 3 回目のレビューの照らし（ADR-151）：使われない pattern の中身のまだ描かない要素（offset-path・transform-box・marker・切り取りの
 /// ある入れ子の svg）では断らない（使われれば同じ種類で断る）、子を持つ pattern どうしの href だけの輪は pattern の数に比例する
 /// 手間で見つけて断る（見積もりの内。前の rev と同じ NotYet）（値は Chrome の乗算済みの画素）。
 #[test]
 fn patterns_follow_review3() {
-    let later = undrawn_example();
-    let u1 = U1.replace("{later}", &later);
-    let u1 = u1.as_str();
-    for doc in [u1, U3, U4] {
+    for doc in [U1, U3, U4] {
         let p = pixel_at(doc);
         assert_eq!(p(2, 2), [255, 0, 0, 255], "{doc}");
         assert_eq!(p(7, 7), [0, 0, 0, 0], "{doc}");
@@ -4755,7 +4739,7 @@ fn patterns_follow_review3() {
     };
     // 使われる中身なら同じ種類で断る
     let direct = |doc: &str| doc.replace("fill=\"url(#p)\"", "fill=\"url(#base)\"");
-    assert_eq!(nyet(&direct(u1)), Later::Filter);
+    assert_eq!(nyet(&direct(U1)), Later::CssTransform);
     // marker は描く（C5）
     assert!(build(&direct(U3)).is_ok());
     // 入れ子の svg の切り取りは描く（C6）
@@ -4764,8 +4748,8 @@ fn patterns_follow_review3() {
     assert!(build(&U2.replace("width=\"0\"", "width=\"10\"")).is_ok());
     // 描く木のまだ描かない要素は前と同じにその場で断る
     assert_eq!(
-        nyet(&svg(&format!("<filter id=\"f\">{later}</filter><rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>"))),
-        Later::Filter
+        nyet(&svg("<rect width=\"5\" height=\"5\" style=\"offset-path: path('M0 0 L12 12')\"/>")),
+        Later::CssTransform
     );
     // href だけの輪：子を持つ pattern の組 100 と、自分を指す 1000（見積もりが通れば build は NotYet）
     let mut loops = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>"##);
@@ -4833,9 +4817,8 @@ fn patterns_follow_review4() {
         r##"<rect width="60" height="40" fill="url(#base)"/>"##,
     ];
     for u in uses {
-        let doc =
-            U1.replace("{later}", &undrawn_example()).replace(r##"<rect width="60" height="40" fill="url(#p)"/>"##, u);
-        assert_eq!(nyet(&doc), Later::Filter, "{u}");
+        let doc = U1.replace(r##"<rect width="60" height="40" fill="url(#p)"/>"##, u);
+        assert_eq!(nyet(&doc), Later::CssTransform, "{u}");
         checked(&doc);
     }
     // visit のほかの種類：上書きされた鎖の元の中身なら描き、直接使えば断る
@@ -5854,13 +5837,13 @@ fn nyet_of(doc: &str) -> Later {
     }
 }
 
-/// 読んで、まだ描かない filter を断らずに木を作る（見積もり ≥ 実際も確かめる。M4 の単位 C）。
-fn build_free(src: &str) -> Tree {
+/// 読んで木を作る（見積もり ≥ 実際も確かめる。M4 の単位 C）。
+fn build_checked(src: &str) -> Tree {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let head = src.get(..src.len().min(300)).unwrap_or(src);
     let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap_or_else(|e| panic!("{e:?}: {head}"));
     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
-    let t = super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap_or_else(|e| panic!("{e:?}: {head}"));
+    let t = super::build_tree(&d, &crate::Resources::NONE, &b).unwrap_or_else(|e| panic!("{e:?}: {head}"));
     let w = Watch::of(&b);
     assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
     assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);
@@ -5890,8 +5873,9 @@ const FS: &str = "<filter id=\"f\"><feOffset dx=\"1\"/></filter><filter id=\"e\"
 #[test]
 fn filter_lists_resolve() {
     let one = |v: &str| {
-        let t =
-            build_free(&svg(&format!("{FS}<rect id=\"r\"/><rect width=\"10\" height=\"10\" style=\"filter: {v}\"/>")));
+        let t = build_checked(&svg(&format!(
+            "{FS}<rect id=\"r\"/><rect width=\"10\" height=\"10\" style=\"filter: {v}\"/>"
+        )));
         if t.groups.is_empty() { None } else { Some(group_filters(&t, 0)) }
     };
     assert_eq!(one("url(#f)"), Some(vec![(0, 1)]));
@@ -5914,7 +5898,7 @@ fn filter_lists_resolve() {
 /// 作らない要素では使わない）と効果の箱・変形・表示の領域。
 #[test]
 fn filter_groups_and_effects() {
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{FS}<g transform=\"translate(5 6)\" filter=\"url(#f)\"><rect x=\"1\" y=\"2\" width=\"10\" height=\"20\"/></g>"
     )));
     assert_eq!(t.groups.len(), 1);
@@ -5925,7 +5909,7 @@ fn filter_groups_and_effects() {
     assert_eq!((e.transform.e, e.transform.f), (5.0, 6.0));
     assert_eq!((e.mode, e.vp), (1, [100.0, 100.0]));
     // 中身のない群も残し、外の群も残す
-    let t = build_free(&svg(&format!("{FS}<g opacity=\"0.5\"><g filter=\"url(#f)\"/></g>")));
+    let t = build_checked(&svg(&format!("{FS}<g opacity=\"0.5\"><g filter=\"url(#f)\"/></g>")));
     assert_eq!(t.groups.len(), 2);
     assert_eq!(group_filters(&t, 1), vec![(0, 1)]);
     // 中身の節のない filter の群は、描かない節を 1 つ持つ（入れ子を範囲で表す。M4 の単位 D2）
@@ -5934,28 +5918,28 @@ fn filter_groups_and_effects() {
     let n = t.nodes.as_slice()[g1.first as usize];
     assert_eq!((n.flags, n.bounds.is_empty()), (0, true));
     // 不透明度を α に畳まない
-    let t = build_free(&svg(&format!("{FS}<rect width=\"10\" height=\"10\" opacity=\"0.5\" filter=\"url(#f)\"/>")));
+    let t = build_checked(&svg(&format!("{FS}<rect width=\"10\" height=\"10\" opacity=\"0.5\" filter=\"url(#f)\"/>")));
     assert_eq!(t.groups.as_slice()[0].opacity, 0.5);
     assert_eq!(t.nodes.as_slice()[0].fill[3], 1.0);
     // 引けない filter は、部分木に混ぜ方があれば隔てる
     let blend = "<rect width=\"10\" height=\"10\" style=\"mix-blend-mode: multiply\"/>";
-    let t = build_free(&svg(&format!("{FS}<g filter=\"url(#none)\">{blend}</g>")));
+    let t = build_checked(&svg(&format!("{FS}<g filter=\"url(#none)\">{blend}</g>")));
     let g = t.groups.as_slice()[0];
     assert_eq!((g.isolate, g.filters[1]), (1, 0));
     // clipPath の中身と display: contents では使わない（隔てもしない）
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{FS}<clipPath id=\"c\"><rect width=\"10\" height=\"10\" filter=\"url(#f)\"/></clipPath><rect width=\"10\" height=\"10\" clip-path=\"url(#c)\"/><g style=\"display: contents\" filter=\"url(#f)\">{blend}</g>"
     )));
     assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
     assert!(t.groups.as_slice().iter().all(|g| g.isolate == 0));
     // marker の要素の filter は marker の群（型紙の中）に、pattern の要素の filter は使わない（ADR-198 (4)(m)）
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{FS}<marker id=\"m\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></marker><path d=\"M10 10 L50 10\" stroke=\"black\" marker-start=\"url(#m)\"/>"
     )));
     let marked: Vec<_> = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).collect();
     assert_eq!(marked.len(), 1);
     assert_eq!(t.templates.as_slice()[marked[0].owner as usize - 1].kind, crate::tree::TEMPLATE_MARKER);
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{FS}<pattern id=\"p\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" filter=\"url(#f)\"><rect width=\"3\" height=\"3\"/></pattern><rect width=\"10\" height=\"10\" fill=\"url(#p)\"/>"
     )));
     assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
@@ -5965,7 +5949,7 @@ fn filter_groups_and_effects() {
 /// 使う要素の color で解く。
 #[test]
 fn filter_css_context() {
-    let t = build_free(&svg(
+    let t = build_checked(&svg(
         "<g style=\"font-size: 10px; color: red; filter: drop-shadow(1em 2px 1em)\"><g style=\"font-size: 20px; color: blue; filter: inherit\"><rect width=\"10\" height=\"10\"/></g></g>",
     ));
     for (gi, rgb) in [(0usize, [255.0, 0.0, 0.0]), (1, [0.0, 0.0, 255.0])] {
@@ -5980,22 +5964,21 @@ fn filter_css_context() {
     }
 }
 
-/// M4 の単位 C：まだ描かない filter は、描く木なら断り、pattern・marker の中身なら型紙に印（使われたら断る）。引けない filter
-/// だけなら断らない。
+/// filter は、プリミティブのどの種類も CSS の関数も描き、断らない（M4 の単位 D2〜E2）。引けない filter・プリミティブのない filter
+/// も断らず、参照の輪は辺を取り除いて警告する。
 #[test]
-fn filter_refusal() {
-    // feFlood・feOffset・feMerge・feGaussianBlur とプリミティブのない filter は描く（M4 の単位 D2）。feColorMatrix・
-    // feComponentTransfer と CSS の色の関数も描く（単位 E1a）。feComposite・feBlend・feDropShadow・feTile と drop-shadow() も
-    // 描く（単位 E1b）。feImage も描く（単位 E1c）。ほかはまだ描かない
-    let later = format!("<filter id=\"l\"><feOffset/>{}</filter>", undrawn_example());
-    assert_eq!(not_yet(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#l)\"/>")), Later::Filter);
+fn filters_are_not_refused() {
+    let all: String =
+        crate::tree::filter::PRIMS.iter().map(|(n, _)| format!("<{}/>", String::from_utf8_lossy(n))).collect();
+    for el in ["<rect width=\"5\" height=\"5\" filter=\"url(#a)\"/>", "<svg filter=\"url(#a)\"/>"] {
+        assert!(build(&svg(&format!("<filter id=\"a\">{all}</filter>{el}"))).is_ok(), "{el}");
+    }
     assert!(shadows("<rect width=\"5\" height=\"5\" style=\"filter: drop-shadow(1px 1px)\"/>"));
     let drawn =
         "<filter id=\"d\"><feComposite in2=\"SourceAlpha\"/><feBlend mode=\"hue\"/><feTile/><feDropShadow/></filter>";
     assert!(build(&svg(&format!("{drawn}<rect width=\"5\" height=\"5\" filter=\"url(#d)\"/>"))).is_ok());
     let colors = "<filter id=\"c\"><feColorMatrix type=\"saturate\" values=\"0\"/><feComponentTransfer/></filter>";
     assert!(build(&svg(&format!("{colors}<rect width=\"5\" height=\"5\" filter=\"url(#c) invert(1)\"/>"))).is_ok());
-    assert_eq!(not_yet(&format!("{later}<svg filter=\"url(#l)\"/>")), Later::Filter);
     for el in ["<rect width=\"5\" height=\"5\" filter=\"url(#e)\"/>", "<svg filter=\"url(#f)\"/>"] {
         assert!(build(&svg(&format!("{FS}{el}"))).is_ok(), "{el}");
     }
@@ -6036,35 +6019,22 @@ fn filter_refusal() {
     for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {
         assert!(build(&svg(&doc)).is_ok(), "{doc}");
     }
-    // 断らない口：輪の中の要素には関数だけが残る
+    // 輪の中の要素には関数だけが残る
     for doc in [format!("{f}{r2}"), format!("{r2}{f}")] {
-        let t = build_free(&svg(&doc));
+        let t = build_checked(&svg(&doc));
         let gi = t.groups.as_slice().iter().position(|g| g.filters[1] > 0).expect("filter の群");
         assert_eq!(group_filters(&t, gi).len(), 1, "{doc}");
     }
     // 輪の外の s：feImage の辺が前向き（filter が前）なら r を型紙にし、後ろ向きなら参照先なし
-    let t = build_free(&svg(&format!("{f}{r}{s}")));
+    let t = build_checked(&svg(&format!("{f}{r}{s}")));
     let p = t.prims.as_slice().iter().find(|p| p.kind == crate::tree::filter::P_IMAGE).expect("feImage");
     assert_ne!(p.image, crate::xml::NONE);
     let tm = t.templates.as_slice()[p.image as usize];
     assert_eq!(tm.kind, crate::tree::TEMPLATE_IMAGE);
     assert_eq!(tm.end - tm.first, 1);
-    let t = build_free(&svg(&format!("{r}{f}{s}")));
+    let t = build_checked(&svg(&format!("{r}{f}{s}")));
     let p = t.prims.as_slice().iter().find(|p| p.kind == crate::tree::filter::P_IMAGE).expect("feImage");
     assert_eq!((p.href, p.image), (crate::xml::NONE, crate::xml::NONE));
-}
-
-/// 断らない口で作り、断りを返す。
-fn free_err(src: &str) -> Later {
-    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let mut w = Watch::default();
-    match d.build_watch_filters(&crate::Resources::NONE, &Never, &mut w, None) {
-        Err(Error::Unsupported(u)) => match u.feature {
-            Feature::NotYet(l) => l,
-            f => panic!("{f:?}"),
-        },
-        r => panic!("{:?}", r.map(|t| t.nodes.len())),
-    }
 }
 
 /// M4 の単位 C の 1 回目のレビュー：use の影の木で受け継ぐ filter（要素から filter への辺がない）も引き、入れ子の svg・symbol の
@@ -6078,14 +6048,14 @@ fn filter_round1_fixes() {
         "<defs><g id=\"g0\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"inherit\"/></g></defs><use href=\"#r\" filter=\"url(#f)\"/>",
         "<defs><g id=\"g0\" filter=\"inherit\"><rect width=\"5\" height=\"5\"/></g></defs><use href=\"#g0\" filter=\"url(#f)\"/>",
     ] {
-        let t = build_free(&svg(&format!("{f}{body}")));
+        let t = build_checked(&svg(&format!("{f}{body}")));
         let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
         assert_eq!(n, 2, "{body}");
     }
     // 表示の領域の切り取り（形の clip の効果を指す群）があるか（2 つ以上の並びの url は、切り取りを譲る形で開いて閉じるときに
     // 外す：効果は表に残り、群が指さなくなる。M4 の単位 E1d。ADR-210 (3)(d)）
     let clipped = |style: &str| {
-        let t = build_free(&svg(&format!(
+        let t = build_checked(&svg(&format!(
             "{f}<svg width=\"5\" height=\"5\" style=\"{style}\"><rect width=\"9\" height=\"9\"/></svg>"
         )));
         let es = t.effects.as_slice();
@@ -6108,10 +6078,10 @@ fn filter_round1_fixes() {
         ("clip-path=\"url(#c)\"", "style=\"filter: opacity(1)\""),
         ("filter=\"url(#f)\"", "filter=\"url(#f)\""),
     ] {
-        let src = svg(&format!(
+        let src = format!(
             "{f}<clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath><svg width=\"5\" height=\"5\" {outer}><rect width=\"9\" height=\"9\" {inner}/></svg>"
-        ));
-        assert_eq!(free_err(&src), Later::Viewport, "{outer} {inner}");
+        );
+        assert_eq!(not_yet(&src), Later::Viewport, "{outer} {inner}");
     }
     // 長い並びの宣言が 1 つあっても、ほかの要素の見積もりは自分の並びの長さで数える（既定の上限で断らない）
     let long = "url(#f) ".repeat(250);
@@ -6121,7 +6091,7 @@ fn filter_round1_fixes() {
     let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
     // 前は並びの最大の長さを要素ごとに掛けて 29G の手間（既定の上限 2³¹ で断る）。今は 2.7 億・1.8 億バイト（実際は 2,600 万・3,000 万）
     assert!(e.work < 1 << 29 && e.peak_bytes < 256 << 20, "{} {}", e.work, e.peak_bytes);
-    build_free(&src);
+    build_checked(&src);
 }
 
 /// M4 の単位 C：filter の敵対的な文書でも、見積もり ≥ 実際（手間・確保・結果）。
@@ -6167,11 +6137,11 @@ fn filter_estimates_hold() {
         "</g>".repeat(150)
     )));
     for d in &docs {
-        build_free(d);
+        build_checked(d);
     }
 }
 
-/// M4 の単位 C：ファズの filter の種は、断らない口で作り終え、見積もり ≥ 実際で、filter の群を持つ。
+/// M4 の単位 C：ファズの filter の種は、作り終え、見積もり ≥ 実際で、filter の群を持つ。
 #[test]
 fn filter_fuzz_seeds_build() {
     for src in [
@@ -6180,7 +6150,7 @@ fn filter_fuzz_seeds_build() {
         include_str!("../../../../../fuzz/seeds/tree/filter-feimage-cycle"),
         include_str!("../../../../../fuzz/seeds/tree/filter-feimage-targets"),
     ] {
-        let t = build_free(src);
+        let t = build_checked(src);
         assert!(t.groups.as_slice().iter().any(|g| g.filters[1] > 0), "{src}");
         assert!(!t.filters.as_slice().is_empty());
     }
@@ -6197,7 +6167,7 @@ fn filter_round2_fixes() {
         ("drop-shadow(1e308in 10px 0 lime)", vec![edge, 10.0, 0.0, 0.0]),
         ("drop-shadow(-1e308in 0)", vec![-edge, 0.0, 0.0, 0.0]),
     ] {
-        let t = build_free(&svg(&format!("<rect width=\"5\" height=\"5\" style=\"filter: {css}\"/>")));
+        let t = build_checked(&svg(&format!("<rect width=\"5\" height=\"5\" style=\"filter: {css}\"/>")));
         let p = t.prims.as_slice()[0];
         let nums = &t.prim_nums.as_slice()[p.nums[0] as usize..(p.nums[0] + p.nums[1]) as usize];
         assert_eq!(nums, want.as_slice(), "{css}");
@@ -6205,7 +6175,7 @@ fn filter_round2_fixes() {
     let f = "<filter id=\"fl\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"20\"><feFlood flood-color=\"lime\"/></filter>";
     // filter の群の数（群を残さないなら、開くときに積んだ効果も残さない。3 回目のレビュー）
     let groups = |el: &str| {
-        let t = build_free(&svg(&format!("{f}{el}")));
+        let t = build_checked(&svg(&format!("{f}{el}")));
         let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
         let fx = t.effects.as_slice().iter().filter(|e| e.kind == crate::tree::TEMPLATE_FILTER).count();
         assert_eq!(fx, n, "{el}");
@@ -6252,7 +6222,7 @@ fn filter_round2_fixes() {
     let o = "<filter id=\"o\"><feOffset dx=\"20\"/></filter>";
     // （子の形の数、表示の領域の切り取りの効果があるか）
     let kept = |body: &str| {
-        let t = build_free(&svg(&format!("{o}{body}")));
+        let t = build_checked(&svg(&format!("{o}{body}")));
         // 中身のない filter の群に置く描かない節は数えない（M4 の単位 D2）
         let shapes = t
             .nodes
@@ -6282,7 +6252,7 @@ fn filter_round2_fixes() {
     // 根の svg の filter の効果：大きさの決まる文書は根の CSS の箱の座標系（viewBox の前）と箱、大きさを中身で決める文書は中身の
     // 座標系と外接矩形（clip-path・mask と同じ。仮で、D2 で照らす）
     let root_fx = |attrs: &str| {
-        let t = build_free(&format!(
+        let t = build_checked(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" {attrs} filter=\"url(#o)\">{o}<rect x=\"20\" y=\"20\" width=\"5\" height=\"5\"/></svg>"
         ));
         let fx: Vec<_> = t
@@ -6345,7 +6315,7 @@ fn filter_paths_on_a_small_stack() {
             let opts = ParseOptions { limits, ..ParseOptions::DEFAULT };
             let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
             let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
-            let t = super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap();
+            let t = super::build_tree(&d, &crate::Resources::NONE, &b).unwrap();
             t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count()
         });
         assert_eq!(n, groups);
@@ -6365,7 +6335,7 @@ fn many_filtered_elements_estimate_tightly() {
         let d = crate::doc::parse_watch(src.as_bytes(), &ParseOptions::DEFAULT, &Never, &mut pw).unwrap();
         let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
         let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
-        super::build_tree_with(&d, &crate::Resources::NONE, &b, false).unwrap();
+        super::build_tree(&d, &crate::Resources::NONE, &b).unwrap();
         let w = Watch::of(&b);
         assert!(w.work <= e.work && w.peak <= e.peak_bytes, "{style}");
         (e.work as f64 / w.work as f64, e.peak_bytes as f64 / w.peak as f64, pw.work as f64)
@@ -6414,7 +6384,7 @@ fn one_image(body: &str) -> Option<Vec<crate::tree::PathNode>> {
     let src = svg(&format!(
         "<filter id=\"g\"><feImage href=\"#t\"/></filter>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
     ));
-    let t = build_free(&src);
+    let t = build_checked(&src);
     assert!(t.templates.as_slice().windows(2).all(|w| w[0].node <= w[1].node), "{body}");
     let mut v = image_nodes(&t);
     assert_eq!(v.len(), 1, "{body}");
@@ -6461,14 +6431,14 @@ fn feimage_targets() {
         assert!(one_image(body).is_none(), "描かない：{body}");
     }
     // 根は描かない（filter を使う要素はどれも根の子孫で、輪になる）
-    let t = build_free(
+    let t = build_checked(
         "<svg id=\"t\" xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><filter id=\"g\"><feImage href=\"#t\"/></filter>\
          <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>",
     );
     assert_eq!(image_nodes(&t), [None]);
     // 引けない参照も参照先なし（外の参照・data: の画像は単位 C3）
     for h in ["#none", "#"] {
-        let t = build_free(&svg(&format!(
+        let t = build_checked(&svg(&format!(
             "<rect id=\"t\" width=\"3\" height=\"3\"/><filter id=\"g\"><feImage href=\"{h}\"/></filter>\
              <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
         )));
@@ -6497,7 +6467,7 @@ fn feimage_template_space() {
     .unwrap();
     assert_eq!(n[0].transform, crate::geom::Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 4.0, f: 0.0 });
     // 描く木の中の参照先は、描く木にも型紙にも節を作る
-    let t = build_free(&svg(
+    let t = build_checked(&svg(
         "<filter id=\"g\"><feImage href=\"#t\"/></filter><g transform=\"translate(10 0)\"><rect id=\"t\" width=\"3\" height=\"3\"/></g>\
          <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
     ));
@@ -6511,7 +6481,7 @@ fn feimage_template_space() {
 #[test]
 fn feimage_nested_targets() {
     // a の中に b：a の型紙は 2 つ、b の型紙は 1 つの節。同じ参照先は同じ型紙
-    let t = build_free(&svg(
+    let t = build_checked(&svg(
         "<filter id=\"g\"><feImage href=\"#b\"/><feImage href=\"#a\"/><feImage href=\"#b\"/></filter>\
          <defs><g id=\"a\"><rect id=\"b\" width=\"3\" height=\"3\"/><rect width=\"1\" height=\"1\"/></g></defs>\
          <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
@@ -6523,7 +6493,7 @@ fn feimage_nested_targets() {
     assert_eq!(p[0].image, p[2].image);
     assert!(t.templates.as_slice().windows(2).all(|w| w[0].node <= w[1].node));
     // pattern の中の参照先：pattern の型紙と feImage の型紙の両方に節を作る（並びは節の順）
-    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+    let t = build_checked(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
          <pattern id=\"p\" width=\"5\" height=\"5\"><rect id=\"t\" width=\"3\" height=\"3\"/></pattern>\
          <rect width=\"5\" height=\"5\" fill=\"url(#p)\" filter=\"url(#g)\"/>"));
     let kinds: Vec<_> = t.templates.as_slice().iter().map(|m| m.kind).collect();
@@ -6537,7 +6507,7 @@ fn feimage_nested_targets() {
         nyet_of(&svg(&format!("{later}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"))),
         Later::WritingMode
     );
-    build_free(&svg(&format!("{later}<rect width=\"5\" height=\"5\"/>")));
+    build_checked(&svg(&format!("{later}<rect width=\"5\" height=\"5\"/>")));
     // 祖先を指す feImage：参照の段は包みも輪に数えるので、要素から filter の並びへの辺を取り除く（url だけなら filter なしで
     // 描き、警告）
     let t = build(&svg(
@@ -6549,12 +6519,12 @@ fn feimage_nested_targets() {
     assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
     // 文書の位置の祖先から `inherit` で受け継ぐ filter が自分を指す：参照の段が輪を切って警告し、型紙は 1 度だけ作る（描く段は
     // 展開の積み上げで型紙の輪も止める：単位 D2）
-    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+    let t = build_checked(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
          <g filter=\"url(#g)\"><rect id=\"t\" width=\"5\" height=\"5\" filter=\"inherit\"/></g>"));
     assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
     assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
     // 参照先の use の輪は今までどおり断る（型紙の中でも参照の段が辺を取り除く）
-    let t = build_free(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
+    let t = build_checked(&svg("<filter id=\"g\"><feImage href=\"#t\"/></filter>\
          <defs><g id=\"t\"><use href=\"#t\"/><rect width=\"3\" height=\"3\"/></g></defs>\
          <rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"));
     assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
@@ -6583,7 +6553,7 @@ fn feimage_layers_follow_the_filter_content() {
     let defs = "<defs><rect id=\"a\" width=\"3\" height=\"3\"/><g id=\"b\"><rect width=\"1\" height=\"1\"/><rect width=\"2\" height=\"2\"/></g></defs>";
     let f =
         "<filter id=\"f\"><feOffset/><feImage href=\"#b\"/><feImage href=\"#none\"/><feImage href=\"#a\"/></filter>";
-    let t = build_free(&svg(&format!("{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")));
+    let t = build_checked(&svg(&format!("{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>")));
     let prim = |k: usize| {
         let at: Vec<u32> = (0..t.prims.len() as u32)
             .filter(|&i| t.prims.as_slice()[i as usize].kind == crate::tree::filter::P_IMAGE)
@@ -6614,7 +6584,7 @@ fn feimage_layers_follow_the_filter_content() {
     assert_eq!(t.prims.as_slice()[prim(2) as usize].next_image, crate::xml::NONE);
     // 2 つの要素が使う：使いごとに並べる。群の filter の並び（url を 2 つ）は 1 つの層の 2 つの区間で、feImage の層は区間の順・
     // プリミティブの順に並び、終わりが層の数（4）を持つ（M4 の単位 E1d。ADR-210 (2)）
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{defs}{f}<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/><rect width=\"4\" height=\"4\" filter=\"url(#f) url(#f)\"/>"
     )));
     let m = layer_marks(&t);
@@ -6627,7 +6597,7 @@ fn feimage_layers_follow_the_filter_content() {
         [FB, OP_PAINT, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, IB, OP_PAINT, OP_PAINT, IE, IB, OP_PAINT, IE, FE]
     );
     // 領域の解けない使い（objectBoundingBox の単位で外接矩形が空）は層を並べない。data: の画像も並べない
-    let t = build_free(&svg(&format!("{defs}{f}<g filter=\"url(#f)\"/>")));
+    let t = build_checked(&svg(&format!("{defs}{f}<g filter=\"url(#f)\"/>")));
     let m: Vec<_> = layer_marks(&t).into_iter().filter(|x| x.0 != OP_PAINT).collect();
     assert_eq!(m, [(FB, 0), (FE, 0)]);
     let src = svg(
@@ -6637,7 +6607,7 @@ fn feimage_layers_follow_the_filter_content() {
     let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
     assert_eq!(layer_marks(&t), [(FB, 0), (OP_PAINT, 0), (FE, 0)]);
     // 中身の変形：使いの変形 · 部分領域の原点へのずらし（書かなければ filter の領域の原点。拡大しない）
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "{defs}<filter id=\"u\" filterUnits=\"userSpaceOnUse\" x=\"7\" y=\"9\" width=\"50\" height=\"50\"><feImage href=\"#a\"/><feImage href=\"#a\" x=\"20\"/><feImage href=\"#a\" x=\"-3\" y=\"4.5\" width=\"2\"/></filter>\
          <g transform=\"translate(100 0) scale(2)\"><rect width=\"5\" height=\"5\" filter=\"url(#u)\"/></g>"
     )));
@@ -6666,10 +6636,10 @@ fn feimage_layers_fit_the_estimate() {
     let f = format!("<filter id=\"f\">{fe}</filter>");
     // 200 の要素が 30 の feImage の filter を使う
     let uses = "<rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>".repeat(200);
-    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{uses}")))), 6000);
+    assert_eq!(layers(&build_checked(&svg(&format!("{defs}{f}{uses}")))), 6000);
     // url を 4 つ並べた filter の並び × 50
     let lists = "<rect width=\"5\" height=\"5\" filter=\"url(#f) url(#f) blur(1px) url(#f) url(#f)\"/>".repeat(50);
-    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{lists}")))), 6000);
+    assert_eq!(layers(&build_checked(&svg(&format!("{defs}{f}{lists}")))), 6000);
     // inherit で受け継ぐ入れ子の群（どの段も自分の層を持つ）
     let n = 40;
     let nest = format!(
@@ -6677,7 +6647,7 @@ fn feimage_layers_fit_the_estimate() {
         "<g filter=\"inherit\">".repeat(n),
         "</g>".repeat(n)
     );
-    assert_eq!(layers(&build_free(&svg(&format!("{defs}{f}{nest}")))), 30 * (n + 2));
+    assert_eq!(layers(&build_checked(&svg(&format!("{defs}{f}{nest}")))), 30 * (n + 2));
     // use で写す filter つきの要素（入れ子の use：写しごとに層）
     let used = format!(
         "{defs}{f}<defs><rect id=\"u\" width=\"5\" height=\"5\" filter=\"url(#f)\"/><g id=\"v\">{}</g><g id=\"w\">{}</g></defs>{}",
@@ -6685,14 +6655,14 @@ fn feimage_layers_fit_the_estimate() {
         "<use href=\"#v\"/>".repeat(5),
         "<use href=\"#w\"/>".repeat(4)
     );
-    assert_eq!(layers(&build_free(&svg(&used))), 30 * 100);
+    assert_eq!(layers(&build_checked(&svg(&used))), 30 * 100);
     // pattern と marker の中身の filter（型紙の並びにも層を並べる）
     let tmpl = format!(
         "{defs}{f}<pattern id=\"p\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><rect width=\"4\" height=\"4\" filter=\"url(#f)\"/></pattern>\
          <marker id=\"m\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"2\" height=\"2\" filter=\"url(#f)\"/></marker>\
          <rect width=\"50\" height=\"50\" fill=\"url(#p)\"/><path d=\"M0 0 L10 0 L20 5\" stroke=\"#000\" marker-mid=\"url(#m)\"/>"
     );
-    assert_eq!(layers(&build_free(&svg(&tmpl))), 60);
+    assert_eq!(layers(&build_checked(&svg(&tmpl))), 60);
     // 参照先の中の要素が別の feImage の filter を使う（参照先の型紙の写しの中にも層）
     let chain = format!(
         "{defs}<filter id=\"g\"><feImage href=\"#t\"/></filter><defs><rect id=\"k\" width=\"4\" height=\"4\" filter=\"url(#g)\"/></defs>\
@@ -6700,7 +6670,7 @@ fn feimage_layers_fit_the_estimate() {
         "<feImage href=\"#k\"/>".repeat(20),
         "<rect width=\"5\" height=\"5\" filter=\"url(#h)\"/>".repeat(20)
     );
-    assert_eq!(layers(&build_free(&svg(&chain))), 20 * 20 * 2);
+    assert_eq!(layers(&build_checked(&svg(&chain))), 20 * 20 * 2);
 }
 
 /// M4 の単位 C2：feImage の型紙の見積もり ≥ 実際（多くの feImage が大きな参照先を指す・入れ子の参照先の鎖・use で広がる
@@ -6710,14 +6680,14 @@ fn feimage_estimates() {
     let rects = "<rect width=\"3\" height=\"3\"/>".repeat(200);
     // 同じ大きな参照先を 300 の feImage が指す
     let fe = "<feImage href=\"#t\"/>".repeat(300);
-    build_free(&svg(&format!(
+    build_checked(&svg(&format!(
         "<filter id=\"g\">{fe}</filter><defs><g id=\"t\">{rects}</g></defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
     )));
     // 入れ子の参照先の鎖（どの段も参照先：型紙の節は段の数の 2 乗）
     let n = 60;
     let fe: String = (0..n).map(|i| format!("<feImage href=\"#t{i}\"/>")).collect();
     let open: String = (0..n).map(|i| format!("<g id=\"t{i}\"><rect width=\"3\" height=\"3\"/>")).collect();
-    let t = build_free(&svg(&format!(
+    let t = build_checked(&svg(&format!(
         "<filter id=\"g\">{fe}</filter><defs>{open}{}</defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
         "</g>".repeat(n)
     )));
@@ -6727,7 +6697,7 @@ fn feimage_estimates() {
     let n = 400;
     let fe: String = (0..n).map(|i| format!("<feImage href=\"#t{i}\"/>")).collect();
     let open: String = (0..n).map(|i| format!("<g id=\"t{i}\"><rect width=\"3\" height=\"3\"/>")).collect();
-    build_free(&svg(&format!(
+    build_checked(&svg(&format!(
         "<filter id=\"g\">{fe}</filter><defs>{open}{}</defs><rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>",
         "</g>".repeat(n)
     )));
@@ -6743,11 +6713,11 @@ fn feimage_estimates() {
         .map(|i| format!("<filter id=\"f{i}\"><feImage href=\"#u4\"/><feImage href=\"#u3\"/></filter>"))
         .collect();
     let users: String = (0..20).map(|i| format!("<rect width=\"5\" height=\"5\" filter=\"url(#f{i})\"/>")).collect();
-    let t = build_free(&svg(&format!("{filters}<defs>{chain}</defs>{users}")));
+    let t = build_checked(&svg(&format!("{filters}<defs>{chain}</defs>{users}")));
     let lens: Vec<_> = image_nodes(&t).iter().take(2).map(|v| v.as_ref().map(Vec::len)).collect();
     assert_eq!(lens, [Some(256), Some(64)]);
     // pattern・marker・mask の中の参照先と、参照先の中の pattern・marker・clip-path・mask・filter
-    build_free(&svg(&format!(
+    build_checked(&svg(&format!(
         "<filter id=\"g\"><feImage href=\"#t\"/><feImage href=\"#q\"/></filter><filter id=\"h\"><feOffset/></filter>\
          <clipPath id=\"c\"><rect width=\"2\" height=\"2\"/></clipPath><mask id=\"m\"><rect width=\"2\" height=\"2\" fill=\"white\"/></mask>\
          <marker id=\"k\"><g id=\"q\">{rects}</g></marker>\
@@ -6843,7 +6813,7 @@ fn feimage_later_marks() {
         .collect();
     assert!(!marks.is_empty());
     assert!(marks.iter().all(|&l| l == Some(Later::DisplayContents)), "{marks:?}");
-    // 使う filter の中なら、今までどおり断る（filter がまだ描かない）
+    // 使う filter の中なら、断る
     let doc = svg("<filter id=\"f\"><feImage href=\"#t\"/></filter>\
          <defs><g id=\"t\"><switch><g style=\"display:contents\"><rect width=\"3\" height=\"3\"/></g></switch></g></defs>\
          <rect width=\"5\" height=\"5\" filter=\"url(#f)\"/>");
@@ -6859,20 +6829,17 @@ fn feimage_cut_per_context() {
     let doc = svg("<filter id=\"f1\"><feOffset dx=\"1\"/></filter><filter id=\"f2\"><feImage href=\"#r\"/></filter>\
          <g filter=\"url(#f1)\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"inherit\"/></g>\
          <use href=\"#r\" filter=\"url(#f2)\"/>");
-    let t = build_free(&doc);
+    let t = build_checked(&doc);
     // 群の filter：g の f1・文書の rect の f1（受け継ぐ）・use の f2・影の木の rect の f2・feImage の型紙の rect の f1（文書の
     // 位置の値）
     let n = t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count();
     assert_eq!(n, 5);
     assert_eq!(image_nodes(&t)[0].as_ref().map(Vec::len), Some(1));
-    // 文書の文脈だけの輪（規則が文書の r にだけ当たる）に、影の木の文脈の生きた並びが並ぶ：どちらの文脈の並びも引くが、まだ描かない
-    // 印を付ける（使えば断る。今の文脈の並びが分からない。2 回目のレビュー）。use がなければ切る（filter なしで描き、警告）
+    // 文書の文脈だけの輪（規則が文書の r にだけ当たる）に、影の木の文脈の生きた並びが並ぶ：断る（今の文脈の並びが分からない。
+    // 2 回目のレビュー）。use がなければ切る（filter なしで描き、警告）
     let style = "<style>svg > g > rect { filter: url(#f) }</style>";
     let fs = "<filter id=\"f\"><feImage href=\"#r\"/></filter><filter id=\"h\"><feOffset dx=\"1\"/></filter>";
     let g = "<g id=\"w\"><rect id=\"r\" width=\"5\" height=\"5\" filter=\"url(#h)\"/></g>";
-    let t = build_free(&svg(&format!("{style}{fs}{g}<use href=\"#w\" x=\"10\"/>")));
-    assert_eq!(t.groups.as_slice().iter().filter(|g| g.filters[1] > 0).count(), 2);
-    assert!(t.report().warnings().any(|w| w.kind == crate::report::WarningKind::ReferenceCycle));
     assert_eq!(not_yet(&format!("{style}{fs}{g}<use href=\"#w\" x=\"10\"/>")), Later::Filter);
     let t = build(&svg(&format!("{style}{fs}{g}"))).unwrap();
     assert!(t.groups.as_slice().iter().all(|g| g.filters[1] == 0));
@@ -6912,7 +6879,7 @@ fn feimage_visible_boxes() {
             "<filter id=\"g\"><feImage href=\"#t\"/></filter><marker id=\"m\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"4\" height=\"4\"/></marker>\
              {body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/>"
         ));
-        let t = build_free(&src);
+        let t = build_checked(&src);
         let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap();
         (m.region, m.vis_all)
     };
@@ -7049,7 +7016,7 @@ fn feimage_visible_boxes() {
 /// M4 の単位 E1c の 3 回目のレビュー：feImage の参照先の型紙の % の長さの印（`Template::rel`）と、参照先の最も近い表示の領域
 /// （`Template::view`。ADR-209 (1)(e)）。印は Chrome 158 が「表示の領域 → 部分領域」の写しで描く形と同じ（箱を作る要素の、その
 /// 種類に効く幾何のプロパティと、図形の計算した stroke-width・stroke-dasharray・stroke-dashoffset の %。描かれなくても数える）。
-/// 見積もり ≥ 実際（破線の宣言を線のない図形でも読む分）も `build_free` が確かめる。
+/// 見積もり ≥ 実際（破線の宣言を線のない図形でも読む分）も `build_checked` が確かめる。
 #[test]
 fn feimage_percent_marks() {
     let mark = |attrs: &str, body: &str| {
@@ -7057,7 +7024,7 @@ fn feimage_percent_marks() {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\" {attrs}><filter id=\"g\"><feImage href=\"#t\"/></filter>\
              <style>.w{{width:50%}}.sw{{stroke-width:5%}}</style>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>"
         );
-        let t = build_free(&src);
+        let t = build_checked(&src);
         let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap();
         (m.rel, m.view)
     };
@@ -7268,7 +7235,7 @@ fn feimage_percent_marks() {
 #[test]
 fn unrendered_svg_viewports_resolve_template_percentages() {
     let clip_box = |attrs: &str| {
-        let t = build_free(&format!(
+        let t = build_checked(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\"><svg {attrs}><defs><clipPath id=\"c\"><rect x=\"50%\" y=\"50%\" width=\"10\" height=\"6\"/></clipPath></defs></svg><rect width=\"64\" height=\"40\" clip-path=\"url(#c)\"/></svg>"
         ));
         let m = t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_CLIP).copied().unwrap();
@@ -7296,7 +7263,7 @@ fn feimage_maps() {
     use crate::geom::Transform;
     use crate::tree::filter::image_map;
     let of = |body: &str| {
-        let t = build_free(&format!(
+        let t = build_checked(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\"><filter id=\"g\"><feImage href=\"#t\"/></filter>{body}<rect width=\"5\" height=\"5\" filter=\"url(#g)\"/></svg>"
         ));
         t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).copied().unwrap()
@@ -7359,7 +7326,7 @@ fn filter_lists_flatten_to_layers_and_chains() {
     // 使いの並び（区間ごとに、型紙の種類（u は filter の要素、c は CSS の型紙）と区間の数。色の関数だけの層の頭は p を付ける）・
     // FB の指す使い・FE の数・層の数
     let shape = |list: &str, el: &str| -> (String, Vec<u32>, usize, usize) {
-        let t = build_free(&svg(&format!("{defs}<{el} style=\"filter: {list}\"/>")));
+        let t = build_checked(&svg(&format!("{defs}<{el} style=\"filter: {list}\"/>")));
         let uses: Vec<String> = t
             .fuses
             .as_slice()
@@ -7420,7 +7387,7 @@ fn filter_lists_flatten_to_layers_and_chains() {
     // pattern の中身と feImage の参照先の中身では、不透明度が 1 未満でも畳む（Chrome は filter のない群と同じ絵）。mask・marker の
     // 中身と use の影の木は描く木と同じく層のまま（表示の並びの全体の層の数で見る。1 回目のレビュー）
     let pushes = |body: &str| {
-        let t = build_free(&svg(&format!("{defs}{body}")));
+        let t = build_checked(&svg(&format!("{defs}{body}")));
         (t.ops.as_slice().iter().filter(|o| o.kind == OP_PUSH).count(), t.fuses.len())
     };
     let faded = |list: &str| format!("<{rect} id=\"t\" opacity=\".5\" style=\"filter: {list}\"/>");
@@ -7518,7 +7485,7 @@ fn picture_contexts_fold_dead_filter_groups_twice() {
     // 葉（塗りが #c63 の節）の塗りの α と、0 でない不透明度の層の並び（表示の並びの順。feImage の参照先の外の層・mask の層は
     // 文脈ごとの基準 `base` との差で見る）
     let shape = |ctx: usize, e: &str| -> (f64, Vec<f64>) {
-        let t = build_free(&svg(&format!("{defs}{}", wrap(ctx, e))));
+        let t = build_checked(&svg(&format!("{defs}{}", wrap(ctx, e))));
         let a: Vec<f64> =
             t.nodes.as_slice().iter().filter(|n| n.fill[0] == 204.0 && n.fill[1] == 102.0).map(|n| n.fill[3]).collect();
         // pattern の中身の節は、型紙の節の並びに 2 度載る（同じ値）
@@ -7733,7 +7700,7 @@ fn picture_contexts_fold_dead_filter_groups_twice() {
         // 線だけの葉：線の α に掛かる
         let line = "<path d=\"M0 2h5\" fill=\"none\" stroke=\"#c63\" stroke-width=\"2\" stroke-opacity=\".9\"/>";
         let stroke = |spec: &str| {
-            let t = build_free(&svg(&format!("{defs}{}", wrap(ctx, &chain(spec, line)))));
+            let t = build_checked(&svg(&format!("{defs}{}", wrap(ctx, &chain(spec, line)))));
             let a: Vec<f64> = t.nodes.as_slice().iter().filter(|n| n.stroke[0] == 204.0).map(|n| n.stroke[3]).collect();
             assert!(!a.is_empty() && a.iter().all(|v| *v == a[0]), "{spec}：{a:?}");
             a[0]
@@ -7749,7 +7716,7 @@ fn picture_contexts_fold_dead_filter_groups_twice() {
         for paint in ["gr", "pp"] {
             let leaf = format!("<rect width=\"5\" height=\"5\" fill=\"url(#{paint})\" fill-opacity=\".45\"/>");
             let painted = |spec: &str| {
-                let t = build_free(&svg(&format!("{defs}{paints}{}", wrap(ctx, &chain(spec, &leaf)))));
+                let t = build_checked(&svg(&format!("{defs}{paints}{}", wrap(ctx, &chain(spec, &leaf)))));
                 let a: Vec<f64> = t
                     .nodes
                     .as_slice()
@@ -7862,7 +7829,7 @@ fn fold_alpha8_matches_measured_values() {
     }
 }
 
-/// 長い filter の並びでも、木を作る段の見積もり ≥ 実際（[`build_free`] が確かめる。M4 の単位 E1d）：飛ばす filter だけの長い
+/// 長い filter の並びでも、木を作る段の見積もり ≥ 実際（[`build_checked`] が確かめる。M4 の単位 E1d）：飛ばす filter だけの長い
 /// 並び（畳む群・畳まない群）・飛ばす filter の間の生きた filter・CSS の関数と url の互い違い・要素を指す feImage のある型紙の
 /// くり返し・多くの要素が同じ並びを使う。
 #[test]
@@ -7895,7 +7862,7 @@ fn long_filter_lists_fit_the_build_estimate() {
         (0..60).map(|_| format!("{rect} style=\"filter: url(#z) url(#i) invert(1) url(#a)\"/>")).collect::<String>(),
         (0..200).map(|_| format!("{rect} style=\"filter: url(#z) url(#z)\"/>")).collect::<String>(),
     ] {
-        build_free(&svg(&format!("{defs}{body}")));
+        build_checked(&svg(&format!("{defs}{body}")));
     }
 }
 
@@ -7911,8 +7878,9 @@ fn viewport_clip_yields_to_live_url_filters() {
     );
     // 切り取りの残った群の数（形の clip の効果を指す群）
     let clipped = |attrs: &str, inner: &str| -> usize {
-        let t =
-            build_free(&svg(&format!("{defs}<svg x=\"10\" y=\"6\" width=\"30\" height=\"20\" {attrs}>{inner}</svg>")));
+        let t = build_checked(&svg(&format!(
+            "{defs}<svg x=\"10\" y=\"6\" width=\"30\" height=\"20\" {attrs}>{inner}</svg>"
+        )));
         let es = t.effects.as_slice();
         t.groups
             .as_slice()
@@ -8233,7 +8201,7 @@ fn only_the_sole_content_of_a_layer_is_marked() {
     let mask = format!("<mask id=\"m\">{one}</mask>");
     // 見える矩形の効果（1 つめ）の印の並び
     let marks = |body: &str| {
-        let t = build_free(&svg(&format!("{f}{body}")));
+        let t = build_checked(&svg(&format!("{f}{body}")));
         let seen = t.effects.as_slice().iter().filter(|e| e.own == crate::tree::EFFECT_VISIBLE).map(|e| e.single);
         let seen: Vec<u8> = seen.collect();
         assert!(seen.chunks(2).all(|p| p.len() == 2 && p[1] == 0), "{body}");

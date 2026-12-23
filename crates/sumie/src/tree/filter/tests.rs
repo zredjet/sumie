@@ -101,12 +101,6 @@ fn region_and_units() {
     let d = g.def("f");
     assert_eq!((d.units, d.prim_units, d.pct, d.kind), (UNITS_OBB, UNITS_USER, 0, FILTER_ELEMENT));
     assert_eq!(d.region, [-0.1, -0.1, 1.2, 1.2]);
-    // feFlood は描く（M4 の単位 D2）。まだ描かないプリミティブがあれば印
-    assert_eq!(d.later, 0);
-    // まだ描かない最初の種類（種類を描くようになると次の種類になる。なくなったら E2 の締めで片づける）
-    let (later, _) = PRIMS.iter().find(|&&(_, k)| !drawn(k)).unwrap();
-    let g = gathered(&format!("<filter id=\"f\"><feFlood/><{}/></filter>{R}", String::from_utf8_lossy(later)));
-    assert_ne!(g.def("f").later, 0);
     let g = gathered(&format!(
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"10\" width=\"50%\" style=\"font-size: 20px\" \
          height=\"2em\"><feFlood/></filter>{R}"

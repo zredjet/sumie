@@ -782,13 +782,12 @@ fn broken_images_with_known_size_count_in_bounding_boxes() {
     }
 }
 
-/// filter を断らずに木を作る（見積もり ≥ 実際を確かめる。M4 の単位 C3：feImage はまだ描かないので、使う要素を断らない道で
-/// 型紙を見る）。
+/// 木を作る（見積もり ≥ 実際を確かめる。M4 の単位 C3）。
 fn build_filters_with(src: &str, res: &Resources<'_>) -> crate::tree::Tree {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let e = d.estimate_build(res, &Never).unwrap_or_else(|e| panic!("{e:?}: {src}"));
     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
-    let t = crate::tree::build::build_tree_with(&d, res, &b, false).unwrap_or_else(|e| panic!("{e:?}: {src}"));
+    let t = crate::tree::build::build_tree(&d, res, &b).unwrap_or_else(|e| panic!("{e:?}: {src}"));
     let w = Watch::of(&b);
     assert!(w.work <= e.work, "手間の見積もり {} < 実際 {}: {src}", e.work, w.work);
     assert!(w.peak <= e.peak_bytes, "確保の見積もり {} < 実際 {}: {src}", e.peak_bytes, w.peak);

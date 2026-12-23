@@ -445,11 +445,10 @@ fn alive<'f>(g: &Group, effects: &[Effect], filters: &'f [FilterDef], k: u32) ->
 ///   1 つの連鎖として求める：続く url の filter は前の区間の結果を SourceGraphic に、その α を SourceAlpha にする（ADR-210
 ///   (1)）。頭に畳んだ色の関数は url の filter の SourceGraphic の上の色の段になる（Chrome は色の段を遅らせ、連鎖の最後の値が
 ///   色の段の連鎖なら局所の面を写したあとに、ぼかし・merge などで連鎖が切れればその前に当てる。ADR-207 (8)）
-/// - CSS の型紙（まだ描かない関数を含まない）：開いた url の filter の連鎖か CSS の型紙の続きがあればその区間（前の区間の
+/// - CSS の型紙：開いた url の filter の連鎖か CSS の型紙の続きがあればその区間（前の区間の
 ///   結果の続き。その色の空間で 8 ビットに置かずに当たる。ADR-207 (17)）。なければ層の頭で、CSS の型紙の続きを開く。木を作る
 ///   段は引けた url ごとに CSS の型紙を切るので、間の url の filter を飛ばした CSS の関数は 2 つの型紙になる：同じ層の区間に
 ///   して、書かなかった並び（1 つの型紙）と同じ絵にする（Chrome と同じ。E1d の 1 回目のレビューの重大。ADR-210 (3)）
-/// - まだ描かない関数を含む CSS の型紙は連鎖を切って自分だけの層にする（使う文書は断る）
 fn walk_next(
     w: &mut ListWalk,
     g: &Group,
@@ -470,10 +469,6 @@ fn walk_next(
             };
             w.state = WALK_CHAIN;
             return Ok(Some((k, !joins)));
-        }
-        if d.later != 0 {
-            w.state = WALK_NONE;
-            return Ok(Some((k, true)));
         }
         if w.state == WALK_CHAIN {
             return Ok(Some((k, false)));

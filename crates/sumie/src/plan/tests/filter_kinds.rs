@@ -1,9 +1,8 @@
 //! filter のプリミティブの 17 の種類のどれも、木 → 計画 → 描く の種類ごとの腕を持つこと（M4 の単位 E2 の足場）。`filter` の
 //! `_ =>` の腕は知らない種類を黙って受ける（透明・手間 0・入りに要る範囲なし）ので、種類を足して腕を忘れると、絵が欠けるか
-//! 見積もりが足りなくなる。まだ描かない種類（`tree::filter::drawn` が偽）も、断らない口（`build_watch_filters`）で作って確かめる。
+//! 見積もりが足りなくなる。
 
 use super::*;
-use crate::error::{Error, Feature, Later};
 use crate::filter::{self, Back, Final};
 use crate::raster::PixelBox;
 use crate::tree::filter as tf;
@@ -61,29 +60,21 @@ fn doc(t: &str, attrs: &str, el: &str) -> String {
     )
 }
 
-/// まだ描かない filter を断らずに作った木。
-fn free(src: &str) -> Tree {
+/// 文書の木。
+fn tree(src: &str) -> Tree {
     let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
-    let mut w = crate::doc::Watch::default();
-    d.build_watch_filters(&crate::Resources::NONE, &Never, &mut w, None).unwrap()
+    d.build(&crate::Resources::NONE, &Never).unwrap()
 }
 
-/// 例の要素は種類の番号の順にそろい、描く種類の文書は断らず、まだ描かない種類の文書は断る。
+/// 例の要素は種類の番号の順にそろい、表の種類のすべてを含み、どの種類の文書も断らない。
 #[test]
-fn kinds_are_listed_and_refused_until_drawn() {
+fn every_kind_is_listed_and_built() {
+    assert_eq!(KINDS.len(), tf::PRIMS.len());
     for (i, (kind, el, ..)) in KINDS.iter().enumerate() {
         assert_eq!(usize::from(*kind), i + 1);
         let name = el.split(['<', ' ', '>']).nth(1).unwrap();
         assert_eq!(tf::primitive_kind(name.as_bytes()), Some(*kind), "{name}");
-        let src = doc("", "", el);
-        let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
-        match d.build(&crate::Resources::NONE, &Never) {
-            Ok(_) => assert!(tf::drawn(*kind), "{name}"),
-            Err(Error::Unsupported(u)) => {
-                assert!(u.feature == Feature::NotYet(Later::Filter) && !tf::drawn(*kind), "{name}：{u:?}");
-            }
-            Err(e) => panic!("{name}：{e:?}"),
-        }
+        assert!(!tree(&doc("", "", el)).prims.as_slice().is_empty(), "{name}");
     }
 }
 
@@ -93,7 +84,7 @@ fn kinds_are_listed_and_refused_until_drawn() {
 fn every_kind_has_its_arms() {
     for (_, el, inputs, own) in KINDS {
         for t in ["", "rotate(20 24 20)"] {
-            let plan = free(&doc(t, "", el)).plan(&RenderOptions::DEFAULT, &Never).unwrap();
+            let plan = tree(&doc(t, "", el)).plan(&RenderOptions::DEFAULT, &Never).unwrap();
             let (prims, ins) = (plan.fprims.as_slice(), plan.finputs.as_slice());
             let last = prims.len() - 1;
             let p = prims[last];
@@ -138,7 +129,7 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
         ] {
             for obb in [false, true] {
                 let name = format!("{el}・{t}・{obb}");
-                let tree = free(&doc(t, if obb { "primitiveUnits=\"objectBoundingBox\"" } else { "" }, el));
+                let tree = tree(&doc(t, if obb { "primitiveUnits=\"objectBoundingBox\"" } else { "" }, el));
                 let plan = tree.plan(&RenderOptions::DEFAULT, &Never).unwrap();
                 let mut p = *plan.fprims.as_slice().last().unwrap();
                 let b = crate::budget::Budget::new(crate::error::Stage::Plan, u64::MAX, u64::MAX, &Never);
@@ -187,7 +178,7 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
 fn frames_of_overflowing_regions_are_finite() {
     for (kind, el, ..) in KINDS {
         let plan =
-            free(&doc("", "width=\"1e308\" height=\"1e308\"", el)).plan(&RenderOptions::DEFAULT, &Never).unwrap();
+            tree(&doc("", "width=\"1e308\" height=\"1e308\"", el)).plan(&RenderOptions::DEFAULT, &Never).unwrap();
         let p = plan.fprims.as_slice().last().unwrap();
         if ![tf::P_DISPLACEMENT, tf::P_DIFFUSE, tf::P_SPECULAR, tf::P_TURBULENCE].contains(&kind) {
             continue;
@@ -211,7 +202,7 @@ fn every_kind_stays_within_estimates_and_matches_regions() {
         for t in ["", "matrix(-1.5 0 0 1.25 50 -3)", "rotate(20 24 20)"] {
             for attrs in ["", "primitiveUnits=\"objectBoundingBox\"", "color-interpolation-filters=\"sRGB\""] {
                 let name = format!("{el}・{t}・{attrs}");
-                let tree = free(&doc(t, attrs, el));
+                let tree = tree(&doc(t, attrs, el));
                 let opts = RenderOptions::DEFAULT;
                 let est = tree.estimate(&opts, &Never).unwrap();
                 let plan = tree.plan(&opts, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));

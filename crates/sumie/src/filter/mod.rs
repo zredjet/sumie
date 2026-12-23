@@ -65,7 +65,7 @@ pub(crate) mod turb;
 pub(crate) use color::{COLOR_OP_BYTES, ColorOp};
 use color::{INV255, OP_IDENTITY, Px};
 
-/// プリミティブの描き方（[`PlanPrim::kind`]）：透明（入りのない feMerge・まだ描かないもの）・決まった色（feFlood）・入力を
+/// プリミティブの描き方（[`PlanPrim::kind`]）：透明（入りのない feMerge）・決まった色（feFlood）・入力を
 /// ずらして切る（feOffset・入り 1 つの feMerge・値を失わないぼかし）・3 つの箱のぼかし・入り 2 つ以上の feMerge・色の段
 /// （feColorMatrix・feComponentTransfer。M4 の単位 E1a）・2 つの入りを重ねる（feComposite・feBlend）・feDropShadow の影（端数の
 /// ずらしを双線形で引いて影の色を掛ける）・タイル（座標を入力の部分領域へ折り返す段。M4 の単位 E1b）・要素を指す feImage

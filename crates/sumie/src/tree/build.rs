@@ -220,25 +220,6 @@ impl<'s> Document<'s> {
         r
     }
 
-    /// [`Document::build_watch`] と同じに、filter を断らずに作る（まだ描かない filter の型紙と群も作る。`limit` があれば
-    /// その見積もりを上限にする。M4 の単位 C。ファズと試験が、描く段に渡る前から見積もり ≥ 実際を確かめる）。
-    pub(crate) fn build_watch_filters(
-        &self,
-        res: &Resources<'_>,
-        cancel: &dyn Cancel,
-        watch: &mut crate::doc::Watch,
-        limit: Option<&Estimate>,
-    ) -> Result<Tree, Error> {
-        self.check_build(res)?;
-        let budget = match limit {
-            Some(e) => Budget::new(Stage::Build, e.work, e.peak_bytes, cancel),
-            None => Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel),
-        };
-        let r = build_tree_with(self, res, &budget, false);
-        *watch = crate::doc::Watch::of(&budget);
-        r
-    }
-
     /// 木を作る前に決まる断り（展開の数・画像・文字）。
     fn check_build(&self, res: &Resources<'_>) -> Result<(), Error> {
         let n = self.refs.instances;
@@ -274,16 +255,6 @@ const BUILD_FIXED_BYTES: u64 = 4096;
 
 /// 木を作る（`budget` は見積もりの値を上限にしたもの）。
 pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
-    build_tree_with(d, res, budget, true)
-}
-
-/// 木を作る（`refuse_filter` が偽なら、まだ描かない filter を断らずに型紙と群を作る：木を作る段の試験だけが使う）。
-pub(crate) fn build_tree_with(
-    d: &Document<'_>,
-    res: &Resources<'_>,
-    budget: &Budget<'_>,
-    refuse_filter: bool,
-) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
     // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
     let unsure = d.styles.unsure;
@@ -331,7 +302,6 @@ pub(crate) fn build_tree_with(
         images,
         img_paints: MVec::new(budget),
         fset,
-        refuse_filter,
         image_later: 0,
     };
     reserve(&mut out, &d.refs.weights, budget)?;
@@ -1890,8 +1860,8 @@ fn href_target(
 /// - ほか：引けない url と、プリミティブのない filter を飛ばす。CSS の関数の続きは 1 つの CSS の型紙（関数ごとに 1 つの
 ///   プリミティブ）にする。残りがなければ filter なし
 ///
-/// まだ描かない型紙を使うか、要素の filter の参照の辺を輪として取り除いたなら、pattern・marker の中身なら型紙に印を付け、
-/// ほかは断る（`refuse_filter` が偽なら断らない）。
+/// 要素の filter の参照の辺を、文書と use の影の木の一方の文脈だけの輪として取り除いたなら、pattern・marker・feImage の参照先の
+/// 中身なら型紙に印を付け、ほかは断る（M7 まで）。
 #[inline(never)]
 fn open_filters(
     d: &Document<'_>,
@@ -1984,7 +1954,7 @@ fn open_filters(
             if !single && !out.fset.has_prims(i) {
                 return Ok(());
             }
-            later |= mixed || out.fset.defs.get(i as usize).is_some_and(|x| x.later != 0);
+            later |= mixed;
             out.effects.push(effect(i))?;
             css = None;
             moves |= if single { FILT_MOVES } else { FILT_MAY_MOVE };
@@ -2011,8 +1981,6 @@ fn open_filters(
             &base,
             budget,
         )?;
-        // まだ描かない関数（足すごとに型紙の印を見る）
-        later |= out.fset.defs.get(def as usize).is_some_and(|y| y.later != 0);
         Ok(())
     })?;
     let count = u32::try_from(out.effects.len()).map_err(|_| too_big())?.saturating_sub(first);
@@ -2025,8 +1993,8 @@ fn open_filters(
         }
         moves |= FILT_VISIBLE;
     }
-    // まだ描かない型紙を使う（pattern・marker・feImage の参照先の中身なら型紙に印。D2・E1・E2 でプリミティブの種類ごとに外す）
-    if later && count > 0 && out.refuse_filter {
+    // 今の文脈の並びが分からない filter（`mixed`）を使う（pattern・marker・feImage の参照先の中身なら型紙に印）
+    if later && count > 0 {
         let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
         later_in(out.templates.as_mut_slice(), owner.checked_sub(1), Later::Filter, pos)?;
     }
@@ -2384,8 +2352,6 @@ struct Out<'b> {
     img_paints: MVec<'b, ImgPaint>,
     /// filter の型紙（filter の要素のものは木を作る段の初めに集め、CSS の関数のものは群を開くときに足す。M4 の単位 C）
     fset: crate::tree::filter::FilterSet<'b>,
-    /// まだ描かない filter を断る（木を作る段の試験だけが偽にして、型紙と群を見る）
-    refuse_filter: bool,
     /// feImage の参照先への道（描かない入れ物の中）で見つけた、まだ描かない種類（[`crate::tree::later_code`]。0 はない）：
     /// 参照先の型紙のどれにも印を付ける（M4 の単位 C2 の 1 回目のレビュー）
     image_later: u8,
