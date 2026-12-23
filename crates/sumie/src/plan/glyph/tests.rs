@@ -1011,7 +1011,7 @@ fn cusps_at_an_end_keep_their_round_tips() {
     let p = Point::new;
     let l = Transform { a: 256.0, b: 0.0, c: 0.0, d: 256.0, e: 0.0, f: 0.0 };
     let mut bad = Vec::new();
-    // 閉じる側（字形の向き）の両方で。閉じる線は、角の尖りが先を覆わないように、ほとんど折り返す
+    // 閉じる側（字形の向き）の両方と、逆の並びで。閉じる線は、角の尖りが先を覆わないように、ほとんど折り返す
     let places = [(0, 0), (0, 611), (37, 611), (1300, -701)];
     for (at, side, back) in places.iter().flat_map(|&at| [(at, -0.01, false), (at, 0.01, false), (at, 0.01, true)]) {
         for (x, y) in (-40..=40).flat_map(|x| (-40..=40).map(move |y| (x, y))) {
