@@ -23,8 +23,8 @@ use crate::text::steps::Steps;
 /// 条件 1 つを見る。超えた書体は、lookup を 1 つも当てない。
 pub(crate) const MAX_PLAN_STEPS: u64 = 1 << 14;
 
-/// feature の値の、見る桁（HarfBuzz と同じく下の 8 桁。256 は切ったのと同じ）。
-const VALUE_BITS: u32 = 0xff;
+/// feature の値の、見る桁（HarfBuzz と同じく下の 8 桁。256 は切ったのと同じ。`morx` では全部の桁を見る）。
+pub(crate) const VALUE_BITS: u32 = 0xff;
 
 /// 当てたい feature 1 つ。同じ名前を 2 度求めると、値と `ranged` は後のもの、段と `keep_*` は初めのものになる：利用者の求めは、既定の組の
 /// 後ろに足せばよい（HarfBuzz を動かした結果と同じ）。字の範囲だけの求めでは、`value` に、その前までの全体の値を写す（範囲の外の値になる）。

@@ -709,6 +709,29 @@ fn track_counts_leave_out_deleted_glyphs() {
     assert_eq!(seen("aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
 }
 
+/// 送りを 0 にして左へ戻した字形（位置を決める表のない書体で、`GDEF` の分類が記号の、ふつうの字）は、`trak` の 1 回分も戻し、幅の端数も残さない
+/// （`hb-shape` 15.2.0）。
+#[test]
+fn dropped_widths_take_their_track_and_fraction_along() {
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
+    // a 1・b 2（記号）・空白 3（記号）
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 3), (3, 3)]), ..Spec::default() };
+    let font = spec.tables(main("ab ")).table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let set = font_set(&[font]);
+    let seen = |text: &str| {
+        with(&one(text, |s| s.size = 12.0), &set, |out| {
+            let em = out.runs.as_slice()[0].em;
+            let row = |g: &RunGlyph| (g.pos.x_advance, g.pos.x_offset, g.flags & glyph_flags::TRACKED != 0, g.tracks);
+            (em, out.glyphs.as_slice().iter().map(row).collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(seen("aba"), (1_000, vec![(307, 0, true, 0), (0, -314, false, 0), (307, 0, true, 1)]));
+    // U+2004 は 1/3 em
+    let (em, glyphs) = seen("a\u{2004}a");
+    assert!(em > 1_000);
+    assert_eq!((glyphs[1].0, glyphs[1].2, glyphs[1].3), (0, false, 0));
+}
+
 /// 半角空白の字形に替わった全角空白（`proportional-width` など）は、主な書体でなければ 1 em のまま（Chrome 159 で、`Helvetica, "Hiragino Sans"` の
 /// ような並びの乱数の文 1,200 個を照らした）。
 #[test]
@@ -1114,6 +1137,26 @@ fn refused_picture_fonts_leave_no_glyphs() {
     }
 }
 
+/// 頭の字の字形が消えたら、そのまとまりは次の字形に移す：ひと続きに組む書体でも、1 字ずつ組む書体でも。
+#[test]
+fn the_first_cluster_survives_a_deleted_glyph() {
+    let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(2, 0xffff)], 2, 7));
+    let chain = Chain { default: 1, subtables: vec![gone], ..Chain::default() };
+    let font = || main("abc").table(b"morx", aat::morx(core::slice::from_ref(&chain)));
+    for font in [font(), font().table(b"sbix", sbix(7, &[vec![5]]))] {
+        let set = font_set(&[font]);
+        let seen = |text: &str| {
+            with(&one(text, |_| {}), &set, |out| {
+                out.glyphs.as_slice().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(seen("bac"), [(1, 0), (3, 2)]);
+        assert_eq!(seen("bbac"), [(1, 0), (3, 3)]);
+        assert_eq!(seen("abc"), [(1, 0), (3, 2)]);
+        assert_eq!(seen("bb"), []);
+    }
+}
+
 /// 軸の値は、値の組の比べと同じ f32 で書体に渡す（同じ番号の値の組が、どちらを先に組んでも同じ送りになる）。文字の大きさは、`opsz` の軸のある
 /// 書体でだけ座標を変える。
 #[test]
@@ -1159,6 +1202,24 @@ fn axis_values_are_the_compared_ones() {
     assert_eq!(coords(b"opsz", true), [1, 2, 3]);
     assert_eq!(coords(b"opsz", false), [0, 0, 0]);
     assert_eq!(coords(b"XXXX", true), [0, 0, 0]);
+}
+
+/// `kern` の値は下の 8 桁だけを見る：256 は切ったのと同じ（`hb-shape` 15.2.0。`kern` 表・`kerx`・`GPOS` とも）。
+#[test]
+fn kern_values_are_read_by_their_low_byte() {
+    let table = || main("ab").table(b"kern", aat::kern(&[(0, aat::kern0(&[(1, 2, -40)]))]));
+    let kerx = || main("ab").table(b"kerx", aat::kerx(2, &[(0, aat::kerx0(&[(1, 2, -40)]))]));
+    let gpos =
+        Spec { gpos: layout(&[(b"kern", 0)], vec![pairs(&[(1, 2, -40)])]), ..Spec::default() }.tables(main("ab"));
+    for font in [table(), kerx(), gpos] {
+        let set = font_set(&[font]);
+        let width = |value: u32| {
+            let mut doc = one("ab", |s| s.features = TextRange { from: 0, to: 1 });
+            doc.features = vec![FeatureValue { tag: Tag(*b"kern"), value }];
+            with(&doc, &set, |out| out.glyphs.as_slice().iter().map(|g| g.pos.x_advance).sum::<i32>())
+        };
+        assert_eq!([1, 0, 256, 257, 512].map(width), [581, 621, 621, 581, 621]);
+    }
 }
 
 /// 使う設定の数の頭打ち：名前の順で初めの 256 個だけを当て、警告の印を付ける。

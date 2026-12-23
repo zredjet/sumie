@@ -30,7 +30,7 @@ use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
 use super::ot::gdef::{Combining, MARK};
 use super::ot::gpos::{self, MarkWidths};
-use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
+use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side, VALUE_BITS};
 use super::ot::{Layout, gsub};
 use super::script::{ScriptTags, font_scripts};
 use super::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
@@ -441,7 +441,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
         let settings = docs.book.settings(&numbers);
         wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
-        let kern = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"kern"))? != Some(0);
+        let kern = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"kern"))?;
+        let kern = kern.is_none_or(|v| v & VALUE_BITS != 0);
         let wanted = match parts.morx {
             // `wanted` は後のものを残すが、Chrome 159 は、`morx` では先に求めたものを残す（`hb-shape` 15.2.0 は後のもの）
             Some(_) => {
@@ -493,6 +494,18 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         if found & REFUSED != 0 {
             out.glyphs.truncate(glyphs_from);
+        }
+        // 1 字ずつ組む書体で、頭の字の字形が残らなければ、そのまとまりは次の字形に移す（ひと続きに組む書体では、中で移している）
+        if let Some(head) = self.room.norm.as_slice().first().filter(|_| item.single) {
+            let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
+            let first = rest.first().map(|g| g.cluster);
+            for g in rest {
+                budget.spend(1)?;
+                if Some(g.cluster) != first {
+                    break;
+                }
+                g.cluster = g.cluster.min(head.cluster);
+            }
         }
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let track = parts.trak.map_or(0.0, |d| aat::trak::tracking(d, Some(style.size)));
@@ -605,7 +618,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let mut pos: MVec<'b, GlyphPos> = MVec::with_capacity(budget, glyphs.len())?;
         // 送りの、書体の単位に入らない端数（1 em を `EM_PARTS` 倍に分けた単位）と、`trak` を足すか
         let mut extra: MVec<'b, i32> = MVec::with_capacity(budget, glyphs.len())?;
-        let mut owns: MVec<'b, u32> = MVec::with_capacity(budget, glyphs.len())?;
+        let mut owns: MVec<'b, i32> = MVec::with_capacity(budget, glyphs.len())?;
         for (k, g) in glyphs.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             let (advance, rest) = if g.id == DELETED {
@@ -635,7 +648,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
 
         // 位置
-        let owns_out = owns.as_mut_slice();
+        let (owns_out, extra_out) = (owns.as_mut_slice(), extra.as_mut_slice());
         let roots = if first == FirstWay::Kerx || (first == FirstWay::Nothing && way.parts.apple_kern.is_some()) {
             let mut placing = aat::Placing {
                 glyphs,
@@ -654,7 +667,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
             }
             let links = placing.links;
             if let Some((widths, pull)) = way.zeroed(first, false) {
-                gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, |k| forget(owns_out, k))?;
+                gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, |k| {
+                    forget(owns_out, extra_out, pull, k)
+                })?;
             }
             gpos::drop_ignored(budget, glyphs, pos.as_mut_slice())?;
             links.settle(pos.as_mut_slice())?
@@ -666,7 +681,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let early = way.ways.marks == MarkTime::Before;
             if let Some((widths, pull)) = zeroed.filter(|_| early) {
                 let (glyphs, pos) = placing.parts();
-                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, k))?;
+                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, extra_out, pull, k))?;
             }
             if gpos_on {
                 placing.place(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice())?;
@@ -696,7 +711,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             }
             if let Some((widths, pull)) = zeroed.filter(|_| !early) {
                 let (glyphs, pos) = placing.parts();
-                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, k))?;
+                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, extra_out, pull, k))?;
             }
             placing.drop_hidden(budget)?;
             placing.finish(budget)?
@@ -873,9 +888,12 @@ fn stand_in_of(n: &NormChar) -> Option<StandIn> {
     stand_in(n.c).or(Some(StandIn { glyph: [' ', ' '], width: space::Width::Same }))
 }
 
-/// `trak` の数え方から、量を足した印を外す。
-fn forget(owns: &mut [u32], k: usize) {
+/// 送りを 0 にした字形の、`trak` の回数と端数もなくす。0 にした分だけ左へずらすなら、回数は -1 にする（[`Placed::owns`]）。
+fn forget(owns: &mut [i32], extra: &mut [i32], pull: bool, k: usize) {
     if let Some(slot) = owns.get_mut(k) {
+        *slot = if pull && *slot > 0 { -1 } else { 0 };
+    }
+    if let Some(slot) = extra.get_mut(k) {
         *slot = 0;
     }
 }
@@ -1109,7 +1127,8 @@ struct Placed<'x> {
     pos: &'x [GlyphPos],
     roots: &'x [u32],
     extra: &'x [i32],
-    owns: &'x [u32],
+    /// `trak` の量を足す回数（1 か 0）。-1 は、足した分ごと左へ戻した字形
+    owns: &'x [i32],
 }
 
 impl Placed<'_> {
@@ -1130,7 +1149,7 @@ impl Placed<'_> {
             // 手間：`push` が 1 つずつ
             for (own, extra) in self.owns.iter().zip(self.extra) {
                 before.push(sum)?;
-                sum.count = sum.count.saturating_add(i64::from(*own));
+                sum.count = sum.count.saturating_add((*own).max(0).into());
                 sum.extra = sum.extra.saturating_add(i64::from(*extra));
             }
         }
@@ -1165,7 +1184,7 @@ impl Placed<'_> {
             let missing = g.id == GlyphId(0) && source.is_some_and(|n| n.flags & norm_flags::MISSING != 0);
             let flags = (if missing { glyph_flags::MISSING } else { 0 })
                 | (if g.flags & IGNORABLE != 0 { glyph_flags::BLANK } else { 0 })
-                | if own != 0 { glyph_flags::TRACKED } else { 0 };
+                | if own > 0 { glyph_flags::TRACKED } else { 0 };
             let back_x = i32::try_from(back.extra).unwrap_or(0);
             // 端数は、細かい単位の区切りにだけある
             let (extra, back_x) = if fine == 1 { (0, 0) } else { (extra, back_x) };
@@ -1175,7 +1194,7 @@ impl Placed<'_> {
                 x_offset: p.x_offset.saturating_mul(fine).saturating_add(back_x),
                 y_offset: p.y_offset.saturating_mul(fine),
             };
-            let at = i64::from(*tracks).saturating_add(back.count).max(0);
+            let at = i64::from(*tracks).saturating_add(back.count).saturating_add(own.min(0).into()).max(0);
             out.push(RunGlyph {
                 id: g.id,
                 flags,
@@ -1184,7 +1203,7 @@ impl Placed<'_> {
                 pos,
                 tracks: u32::try_from(at).unwrap_or(u32::MAX),
             })?;
-            *tracks = tracks.saturating_add(own);
+            *tracks = tracks.saturating_add((own > 0).into());
         }
         Ok(())
     }
