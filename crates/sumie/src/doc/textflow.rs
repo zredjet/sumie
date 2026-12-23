@@ -21,12 +21,12 @@ use crate::doc::walk::{TextStart, WalkItem};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
-use crate::style::text::{TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_UPPER, WS_PRESERVE, WS_WRAP};
+use crate::style::text::{TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, attr_at, text_values};
 use crate::unicode::case::{CaseLang, lower, title, upper};
 use crate::unicode::{Category, props};
 use crate::values::svgnum::number_list_f32;
-use crate::values::{Unit, Values};
+use crate::values::Values;
 use crate::xml::lex::Span;
 use crate::xml::{KIND_TEXT, NONE, NS_SVG, Node};
 
@@ -69,8 +69,8 @@ pub(crate) struct FlowElem {
     pub(crate) node: u32,
     /// 親の要素（[`TextFlow::elems`] の番号。`text` は NONE）
     pub(crate) parent: u32,
-    /// 文字の値（[`TextFlow::values`] の番号。親か直前に置いたものと同じ値なら、番号も同じ）。箱のない `tspan` でも自分の値が効くが、直の字の
-    /// 飾りの線と基準線だけは `boxed` の要素の値（Chrome と同じ）
+    /// 文字の値（[`TextFlow::values`] の番号。親か直前に置いたものと同じ値なら、番号も同じ）。箱のない `tspan` でも自分の値が効くが、
+    /// 飾りの線と決まった基準線だけは、箱のある親のもの（Chrome と同じ）
     pub(crate) values: u32,
     /// 塗りと線と不透明度などの計算した値（[`TextFlow::styles`] の番号。箱のない `tspan` は、箱のある親のもの。可視だけは自分の
     /// もの：[`FlowElem::visible`]）
@@ -82,11 +82,13 @@ pub(crate) struct FlowElem {
     /// 字の範囲（中の要素の字も）
     pub(crate) from: u32,
     pub(crate) to: u32,
-    /// 位置の並び（ユーザー単位。`rotate` は度。終わりの値はその要素の残りの字にも効く）
+    /// 位置の並び（ユーザー単位）。`from` から順に、並びにある数の字だけに効く（後ろの字は、祖先の並びにその字の分があればそれを使う）。中の
+    /// 要素の並びが勝つ
     pub(crate) x: NumRange,
     pub(crate) y: NumRange,
     pub(crate) dx: NumRange,
     pub(crate) dy: NumRange,
+    /// 字の向き（度）。`x` などと違い、終わりの値がその要素の残りの字にも効く
     pub(crate) rotate: NumRange,
     /// `textLength`（ユーザー単位。0 なら指定なし）
     pub(crate) text_length: f64,
@@ -109,9 +111,10 @@ pub(crate) struct TextFlow<'b> {
     pub(crate) styles: MVec<'b, Computed>,
     pub(crate) nums: MVec<'b, f64>,
     pub(crate) chars: MVec<'b, FlowChar>,
-    /// まだ描かない機能（M6）を使う最初の字の種類と、その要素の節
+    /// まだ描かない機能（M6）の種類と、使う要素の節：段落（`text`）の向きと、行の中に作った右から左の部分を先に見て、なければ最初に使う字
+    /// のもの
     pub(crate) later: Option<(Later, u32)>,
-    /// 解けない長さがあった（大きさの決まらない文書の、表示の領域の単位と %）。その値は書いていないとみてある。木を作る段が、変形の
+    /// 解けない長さがあった（大きさの決まらない文書の、`vw` など表示の領域の単位。% は既定の領域で解ける）。その値は書いていないとみてある。木を作る段が、変形の
     /// 解けない要素（`WalkItem::ctm_known`）と同じに断る
     pub(crate) unsure: bool,
 }
@@ -161,6 +164,8 @@ struct FlowWalk<'a, 'd, 'b> {
     budget: &'b Budget<'b>,
     out: TextFlow<'b>,
     last: LastChar,
+    /// 同じ箱の中で、直前の子が空白で終わる文字の節か（箱のない `tspan` の境と、描かない子は飛ばして見る）
+    tail: bool,
     word: WordState,
 }
 
@@ -189,6 +194,7 @@ pub(crate) fn text_flow<'b>(
             unsure: false,
         },
         last: LastChar::Start,
+        tail: false,
         word: WordState::Out,
     };
     // `font-size-adjust: from-font` を書いた祖先の値を、番号で指せるように先に置く
@@ -302,16 +308,12 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let own = self.out.values.len() as u32;
         let Some(before) = self.out.values.get(up.values as usize).copied() else { return Ok(None) };
         let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: &self.ids.text, base: self.base };
-        let mut values = text_values(&cx, &before, specs, d.styles.attrs.of(node), role, &c, own, budget)?;
+        let values = text_values(&cx, &before, specs, d.styles.attrs.of(node), role, &c, own, budget)?;
         let own_style = shared(&mut self.out.styles, up.own_style, c, budget)?;
-        let style = if contents {
-            values.unbox(&before);
-            up.style
-        } else {
-            own_style
-        };
+        let style = if contents { up.style } else { own_style };
         let on_path = up.on_path != 0 || local == b"textPath";
         let values = shared(&mut self.out.values, up.values, values, budget)?;
+        self.tail &= contents;
         self.push_elem(node, parent, values, (style, own_style), (contents, on_path)).map(Some)
     }
 
@@ -324,16 +326,19 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let keep = v.space == WS_PRESERVE;
         let lang = if v.transform == 0 { CaseLang::Root } else { CaseLang::of(v.lang(&d.xml, d.input)) };
         let text = d.xml.text(d.input, n);
-        if keep
-            && v.wrap == WS_WRAP
+        // 空白だけの節は、残す値では折り返すとき、まとめる値では空白で終わる文字の節のすぐ後ろのとき、ないのと同じ（Chrome と同じ。
+        // 後の方は、残す空白の後ろに箱のない `tspan` の空白が続くときだけ見える）
+        let drops = if keep { v.wrap == WS_WRAP } else { v.space == WS_COLLAPSE && self.tail };
+        if (drops || text.is_empty())
             && self.skip_while(text, 0, |b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))? == text.len()
         {
             return Ok(());
         }
+        self.tail = matches!(text.last(), Some(b' ' | b'\t' | b'\n' | b'\r'));
         let (mut at, mut first) = (0usize, true);
         self.word = WordState::after(self.out.chars.as_slice().last().map(|x| x.c));
-        // 語の終わりの `Σ` を決める、前の字
-        let mut cased = false;
+        // 語の終わりの `Σ` を決める、前の字と、点のある i にした `I` の点を待っているか
+        let (mut cased, mut dotted) = (false, false);
         while let Some((c, next)) = char_at(text, at) {
             budget.spend(cost::TEXT_CHAR)?;
             at = next;
@@ -363,16 +368,14 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                 }
                 TRANSFORM_LOWER => {
                     budget.spend(cost::UNICODE_CASE)?;
-                    let after = char_at(text, at);
                     if c == 'Σ' && cased && !cased_after(text, at, budget)? {
                         self.emit('ς', elem, &mut first)?;
-                    } else if c == 'I'
-                        && lang == CaseLang::Turkic
-                        && let Some(('\u{307}', next)) = after
-                    {
-                        // トルコ語の `I` と上の点は、点のある i
-                        at = next;
+                    } else if c == 'I' && lang == CaseLang::Turkic && dot_after(text, at, budget)? {
+                        // トルコ語の `I` と上の点は、点のある i（間の記号は残る）
+                        dotted = true;
                         self.emit('i', elem, &mut first)?;
+                    } else if c == '\u{307}' && dotted {
+                        dotted = false;
                     } else {
                         for &x in lower(c, lang).as_slice() {
                             self.emit(x, elem, &mut first)?;
@@ -400,6 +403,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let to = self.out.chars.len() as u32;
         let Some(mut e) = self.out.elems.get(elem as usize).copied() else { return Ok(()) };
         e.to = to;
+        self.tail &= e.boxless != 0;
         // `a` の並びと、`textPath` の位置の並びは効かない（[`TextAttrTable`] が持たない。Chrome と同じ）
         if e.boxless == 0 && e.from < to {
             let attrs = d.styles.attrs.of(e.node);
@@ -436,7 +440,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             return Ok(None);
         }
         let out = resolve(upright(l, unit.vertical), unit.size, unit.line, &self.base, axis);
-        if out.is_none() && (l.unit == Unit::Percent || l.unit.viewport()) {
+        if out.is_none() && l.unit.viewport() {
             self.out.unsure = true;
         }
         Ok(out)
@@ -531,7 +535,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             self.out.later = Some((what, e.node));
             return Ok(());
         }
-        // 字ごとの機能。線と基準線は、箱のある要素の値で見る（箱のない `tspan` に書いた線と基準線は、直の字には効かない）
+        // 字ごとの機能
         let mut seen = NONE;
         for c in self.out.chars.as_slice() {
             budget.spend(cost::OP_STEP)?;
@@ -541,8 +545,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             seen = c.elem;
             let Some(e) = self.out.elems.get(seen as usize) else { continue };
             let Some(v) = self.out.values.get(e.values as usize) else { continue };
-            let up = self.out.elems.get(e.boxed as usize).and_then(|b| self.out.values.get(b.values as usize));
-            if let Some(l) = later_of(v, up.unwrap_or(v), e.on_path != 0, e.visible != 0) {
+            if let Some(l) = later_of(v, e.on_path != 0, e.visible != 0) {
                 self.out.later = Some((l, e.node));
                 break;
             }
@@ -576,18 +579,18 @@ struct LengthCx {
     vertical: u8,
 }
 
-/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は、箱のある要素の値 `up` で決まり、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
+/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
 /// 印を付ける）。
-fn later_of(v: &TextValues, up: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
+fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
     if on_path {
         Some(Later::TextPath)
     } else if v.vertical != 0 {
         Some(Later::VerticalText)
     } else if v.rtl != 0 {
         Some(Later::Direction)
-    } else if visible && up.baseline != 0 {
+    } else if visible && v.baseline != 0 {
         Some(Later::Baseline)
-    } else if visible && up.lines != 0 {
+    } else if visible && v.lines != 0 {
         Some(Later::TextDecoration)
     } else {
         None
@@ -821,6 +824,22 @@ fn case_ignorable(c: char) -> bool {
                 | '\u{ff0e}'
                 | '\u{ff1a}'
         )
+}
+
+/// `at` から、`I` に付く上の点（U+0307）があるか。間には、`I` の上に付かない記号（結合の級が 0 と 230 のほか）だけがあってよい。次の
+/// `I` で止まるので、節の全体で 1 度ずつしか見ない。
+fn dot_after(s: &[u8], mut at: usize, budget: &Budget<'_>) -> Result<bool, Error> {
+    while let Some((c, next)) = char_at(s, at) {
+        budget.spend(cost::TEXT_CHAR)?;
+        if c == '\u{307}' {
+            return Ok(true);
+        }
+        if matches!(props(c).ccc(), 0 | 230) {
+            return Ok(false);
+        }
+        at = next;
+    }
+    Ok(false)
 }
 
 /// `at` から、飛ばす字のあとの字に大文字小文字の区別があるか（次の区別のある字で止まるので、節の全体で 1 度ずつしか見ない）。

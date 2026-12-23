@@ -148,6 +148,14 @@ fn contents_conditions_keep_images() {
     let raster = |b: &str| needs_of(b).raster_images;
     assert!(raster(&format!("<g style=\"display:contents\" systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
     assert!(!raster(&format!("<g systemLanguage=\"zz\"><image href=\"{PNG}\"/></g>")));
+    // 文字の中の `tspan` も同じ
+    let text = |style: &str| {
+        raster(&format!(
+            "<pattern id=\"p\"><image href=\"{PNG}\"/></pattern><text>a<tspan style=\"{style}\" systemLanguage=\"zz\">\
+             <tspan fill=\"url(#p)\">b</tspan></tspan></text>"
+        ))
+    };
+    assert!(text("display:contents") && !text(""));
 }
 
 /// M4 の単位 C3：feImage の data: の画像は、描く要素の filter の並びが指す filter の直下のものだけを数えて一覧に入れる。

@@ -52,7 +52,8 @@ pub struct DomText {
     pub length: f64,
     pub bbox: [f64; 4],
     pub chars: Vec<DomChar>,
-    /// 頼んだプロパティの計算した値（頼んだ順。`@spans` を頼むと、続けて、中の箱を持つ tspan・a・textPath の名前と値）
+    /// 頼んだプロパティの計算した値（頼んだ順。`@spans` を頼むと、続けて、中の tspan・a・textPath（自分も祖先も
+    /// `display: none` でないもの）の名前と値）
     pub styles: Vec<String>,
     /// text とその中の要素が使った書体（名前の順）
     pub fonts: Vec<DomFont>,
@@ -82,15 +83,16 @@ const SCRIPT: &str = r#"(async props => {
   const inline = /^(tspan|a|textPath)$/;
   const boxed = (x, e) => { for (; x !== e; x = x.parentNode)
     if (!inline.test(x.localName) || getComputedStyle(x).display === 'none') return false; return true; };
+  const names = props.filter(k => k !== '@spans');
   const spans = e => !props.includes('@spans') ? [] : [...e.querySelectorAll('tspan,a,textPath')].filter(x => boxed(x, e))
-    .flatMap(x => { const c = getComputedStyle(x); return [x.localName, ...props.map(k => c.getPropertyValue(k))]; });
+    .flatMap(x => { const c = getComputedStyle(x); return [x.localName, ...names.map(k => c.getPropertyValue(k))]; });
   const texts = [...document.querySelectorAll('text')].map(e => {
     const c = t(() => e.getNumberOfChars()) || 0, chars = [];
     for (let i = 0; i < c; i++) chars.push([...p(t(() => e.getStartPositionOfChar(i))), ...p(t(() => e.getEndPositionOfChar(i))),
       ...r(t(() => e.getExtentOfChar(i))), n(t(() => e.getRotationOfChar(i)))]);
     const s = getComputedStyle(e);
     return { text: e.textContent, length: n(t(() => e.getComputedTextLength())), bbox: r(t(() => e.getBBox())), chars,
-      styles: props.map(k => s.getPropertyValue(k)).concat(spans(e)) };
+      styles: names.map(k => s.getPropertyValue(k)).concat(spans(e)) };
   });
   const hrefs = q => [...document.querySelectorAll(q)].map(e => t(() => e.href.baseVal.trim()) || '');
   const refs = hrefs('feImage').filter(h => h[0] === '#').map(h => t(() => decodeURIComponent(h.slice(1))) || h.slice(1));

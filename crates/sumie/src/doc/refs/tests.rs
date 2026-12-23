@@ -363,14 +363,18 @@ fn text_content_edges() {
     let defs = r##"<linearGradient id="l"/><filter id="f"/><mask id="m"/><clipPath id="c"/><g id="k"/>"##;
     let (edges, ..) = run(&format!(
         r##"{defs}<a id="o" fill="url(#l)"><text id="t">x<a id="a" stroke="url(#l)" mask="url(#m)">y</a><tspan id="s"
-            filter="url(#f)" clip-path="url(#c)">z</tspan></text></a><use id="u" href="#t"/>"##
+            filter="url(#f)" clip-path="url(#c)">z<a id="d" stroke="url(#l)">w</a></tspan></text></a><use id="u" href="#t"/>"##
     ));
     let get = |id: &str| edges.iter().find(|e| e.0 == id).map(|e| e.1.clone()).unwrap_or_default();
     let has = |id: &str, to: &str, kind: u8| get(id).iter().any(|e| e.0 == to && e.1 == kind && !e.2);
     assert_eq!(get("o"), []);
     assert!(has("t", "l", EDGE_FILL));
     assert!(has("a", "l", EDGE_FILL) && has("a", "l", EDGE_STROKE) && has("a", "m", EDGE_MASK));
+    assert!(has("d", "l", EDGE_FILL) && has("d", "l", EDGE_STROKE));
     assert!(has("s", "l", EDGE_FILL) && has("s", "f", EDGE_FILTER) && has("s", "c", EDGE_CLIP));
+    // `text` の外の `tspan` の中の `a` は塗らない
+    let (edges, ..) = run(r##"<linearGradient id="l"/><tspan><a fill="url(#l)">x</a></tspan>"##);
+    assert_eq!(edges, []);
     // clipPath の中では塗りの辺を張らない
     let (edges, ..) = run(r##"<linearGradient id="l"/><clipPath><text><a fill="url(#l)">x</a></text></clipPath>"##);
     assert_eq!(edges, []);
@@ -386,6 +390,8 @@ fn text_parts_count_nodes() {
     assert_eq!(shapes("<text>a</text>"), 2);
     assert_eq!(shapes("<text>a<tspan>b</tspan>c<a>d<!-- -->e</a></text>"), 4 + 1 + 2 + 1);
     assert_eq!(shapes("<text/><rect/>"), 2);
+    // `text` の中の `text`（`use` で指せば描く）
+    assert_eq!(shapes("<text>a<text>b</text></text>"), 4);
     // 文字の外の a・tspan の字は数えない
     assert_eq!(shapes("<a>a</a><rect/><text/>"), 2);
     let rects = "<rect/>".repeat(20);

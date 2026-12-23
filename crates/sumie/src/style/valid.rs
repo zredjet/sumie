@@ -925,6 +925,7 @@ const FONT_SIZE_WORDS: &[&[u8]] = &[
     b"x-large",
     b"xx-large",
     b"xxx-large",
+    b"-webkit-xxx-large",
     b"larger",
     b"smaller",
 ];

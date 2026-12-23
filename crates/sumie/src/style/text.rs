@@ -43,8 +43,11 @@ pub(crate) enum ByteRule {
     Shadow,
 }
 
-/// 空白をまとめる（`normal`・`nowrap`・`pre-line`・`collapse`・`preserve-breaks`）。
+/// 空白をまとめる（`normal`・`nowrap`・`collapse`）。
 pub(crate) const WS_COLLAPSE: u8 = 0;
+/// 空白をまとめて、改行だけを残す（`pre-line`・`preserve-breaks`。SVG の文字では改行も空白になるので、まとめるのと同じ。違うのは、空白だけの
+/// 文字の節を捨てるところだけ）。
+pub(crate) const WS_BREAKS: u8 = 4;
 /// 空白を残す（`pre`・`pre-wrap`・`break-spaces`・`preserve`）。
 pub(crate) const WS_PRESERVE: u8 = 1;
 /// 折り返す（`text-wrap-mode: wrap`）。SVG の文字は折り返さないが、空白を残すときは、空白だけの文字の節がないのと同じになる（Chrome と
@@ -369,7 +372,7 @@ fn shadow(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
 const COLLAPSE_WORDS: &[(&[u8], u8)] = &[
     (b"collapse", WS_COLLAPSE),
     (b"preserve", WS_PRESERVE),
-    (b"preserve-breaks", WS_COLLAPSE),
+    (b"preserve-breaks", WS_BREAKS),
     (b"break-spaces", WS_PRESERVE),
 ];
 
@@ -406,7 +409,7 @@ fn white_space(v: &mut Values<'_, '_>) -> Result<Option<u8>, Error> {
         (b"normal", WS_COLLAPSE | WS_WRAP),
         (b"pre", WS_PRESERVE),
         (b"pre-wrap", WS_PRESERVE | WS_WRAP),
-        (b"pre-line", WS_COLLAPSE | WS_WRAP),
+        (b"pre-line", WS_BREAKS | WS_WRAP),
     ];
     let (mut collapse, mut wrap) = (None, None);
     let mut n = 0u32;

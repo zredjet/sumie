@@ -696,9 +696,9 @@ fn index_matches_unindexed(svg: &[u8], css: &[u8]) -> bool {
 /// [`css_parse`] の文書の頭（CSS の前）。
 pub const CSS_HEAD: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" xmlns:xl=\"http://www.w3.org/1999/xlink\" width=\"120\" height=\"80\" xml:lang=\"en-US\"><style><![CDATA[";
 /// [`css_parse`] の文書の終わり（CSS のあと）。
-pub const CSS_TAIL: &[u8] = b"]]></style><g id=\"g\" class=\"a b\" fill=\"red\"><rect id=\"r\" class=\"c\" width=\"5\" height=\"5\" style=\"stroke: blue\"/><x:q id=\"q\"/><circle r=\"1\" lang=\"fr\"/><g><g><path d=\"M0 0\"/></g></g><a xl:href=\"#r\"><text>t</text></a><g/></g></svg>";
+pub const CSS_TAIL: &[u8] = b"]]></style><g id=\"g\" class=\"a b\" fill=\"red\"><rect id=\"r\" class=\"c\" width=\"5\" height=\"5\" style=\"stroke: blue\"/><x:q id=\"q\"/><circle r=\"1\" lang=\"fr\"/><g><g><path d=\"M0 0\"/></g></g><a xl:href=\"#r\"><text>t<tspan class=\"a\">u</tspan></text></a><g/></g></svg>";
 
-/// 値の読みの口（style の値の確かめ・values の読み・`@media`・`@supports`・`filter` の url と関数の並び・filter のプリミティブの
+/// 値の読みの口（style の値の確かめ・文字だけに効く値の読み（`style::text`）・values の読み・`@media`・`@supports`・`filter` の url と関数の並び・filter のプリミティブの
 /// 数の属性（`values::svgnum`））を通す（ファズの `values` の対象）。頭の 1 バイトで
 /// プロパティ（下の 7 ビット。0x7F なら次の 1 バイトを足して 127 番より後ろも選ぶ）と、属性か（上の 1 ビット）を選び、残りを
 /// 値の字句にする（正しい UTF-8 でなければ何もしない）。
@@ -4782,6 +4782,8 @@ pub enum FlowPart<'a> {
         text_length: f64,
         glyphs: bool,
         boxless: bool,
+        /// 箱のあるいちばん近い要素（自分も）
+        boxed: u32,
         visible: bool,
     },
     /// 直前の要素の文字の値（名前と数）と、宣言のままの値・言語
@@ -4838,8 +4840,9 @@ fn flow_holds(t: &crate::doc::textflow::TextFlow<'_>) -> bool {
                 && t.values.get(e.values as usize).is_some_and(owned)
                 && e.style < styles
                 && e.own_style < styles
-                && elems.get(e.boxed as usize).is_some_and(|b| b.boxless == 0)
-                && (e.boxed as usize == i) == (e.boxless == 0)
+                && Some(e.boxed) == if e.boxless == 0 { Some(i as u32) } else { up.map(|u| u.boxed) }
+                && (e.boxless == 0 || up.is_some_and(|u| u.style == e.style))
+                && (e.boxless != 0 || e.style == e.own_style)
                 && [e.x, e.y, e.dx, e.dy, e.rotate].iter().all(|r| {
                     r.from <= r.to && r.to <= nums && r.to.saturating_sub(r.from) <= e.to.saturating_sub(e.from)
                 })
@@ -4882,6 +4885,7 @@ fn flow_parts(
                 text_length: e.text_length,
                 glyphs: e.glyphs != 0,
                 boxless: e.boxless != 0,
+                boxed: e.boxed,
                 visible: e.visible != 0,
             });
             let Some(v) = t.values.get(e.values as usize) else { continue };

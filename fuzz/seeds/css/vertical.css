@@ -1,0 +1,3 @@
+g { writing-mode: vertical-rl; font-size: 3vb; line-height: 2vi }
+rect.c { width: 4px; inline-size: 50vb !important; block-size: 10vi } #r { height: inherit; -webkit-logical-width: 3px }
+circle { writing-mode: horizontal-tb; stroke-width: 1vi; stroke-dashoffset: 2vb; transform: translate(1vi, 2vb); translate: 1vb 1vi }

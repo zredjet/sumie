@@ -791,11 +791,17 @@ fn filter_colors_and_interpolation() {
 /// 文字の大きさの言葉：既定が 9〜16 なら Chrome の表、ほかは CSS Fonts 4 の倍率。
 #[test]
 fn font_size_keywords() {
-    let words = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+    let words =
+        ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "-webkit-xxx-large"];
     for (default, want) in [
         (12.0, [9.0, 9.0, 10.0, 12.0, 14.0, 18.0, 24.0, 36.0]),
         (16.0, [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0]),
         (9.0, [9.0, 9.0, 9.0, 9.0, 11.0, 14.0, 18.0, 27.0]),
+        (10.0, [9.0, 9.0, 9.0, 10.0, 12.0, 15.0, 20.0, 30.0]),
+        (11.0, [9.0, 9.0, 10.0, 11.0, 13.0, 17.0, 22.0, 33.0]),
+        (13.0, [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0]),
+        (14.0, [9.0, 10.0, 12.0, 14.0, 17.0, 21.0, 28.0, 42.0]),
+        (15.0, [9.0, 10.0, 13.0, 15.0, 18.0, 23.0, 30.0, 45.0]),
         (20.0, [12.0, 15.0, 160.0 / 9.0, 20.0, 24.0, 30.0, 40.0, 60.0]),
         (12.5, [7.5, 9.375, 100.0 / 9.0, 12.5, 15.0, 18.75, 25.0, 37.5]),
     ] {
@@ -812,7 +818,8 @@ fn font_size_keywords() {
         })
         .unwrap();
         let got: Vec<f64> = got.into_iter().filter(|&x| x != 50.0).collect();
-        assert!(got.len() == 8 && got.iter().zip(want).all(|(&a, b)| close(a, b)), "{default}：{got:?}");
+        assert_eq!((got.len(), got[8]), (9, got[7]));
+        assert!(got.iter().zip(want).all(|(&a, b)| close(a, b)), "{default}：{got:?}");
     }
 }
 

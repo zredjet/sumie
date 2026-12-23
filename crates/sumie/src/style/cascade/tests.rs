@@ -118,6 +118,7 @@ fn text_shorthands_expand_only_with_text() {
     let f = |v: &str, name: &str| t(&format!("{pre}font:{v}"), name);
     assert_eq!(f("small-caps 12px a", "font-variant-caps"), Some((none, text::CAPS_SMALL)));
     assert_eq!(f("12px a", "font-variant-caps"), Some((initial, 0)));
+    assert_eq!(f("small-caps 12px a", "font-variant"), None);
     for name in ["font-variant-numeric", "font-optical-sizing", "font-size-adjust", "font-variant-position"] {
         assert_eq!(f("small-caps 12px a", name).map(|x| x.0), Some(initial), "{name}");
     }
@@ -130,6 +131,8 @@ fn text_shorthands_expand_only_with_text() {
     assert_eq!(t("white-space:pre;white-space-collapse:collapse", "white-space-collapse"), Some((none, 0)));
     assert_eq!(t("white-space:revert", "white-space-collapse"), Some((WIDE_REVERT, 0)));
     assert_eq!(t("white-space:pre", "white-space"), None);
+    assert_eq!(t("white-space:pre-line", "white-space-collapse"), Some((none, text::WS_BREAKS)));
+    assert_eq!(t("white-space:pre-line", "text-wrap-mode"), Some((none, text::WS_WRAP)));
     assert_eq!(t("white-space:pre-wrap", "white-space-collapse"), Some((none, text::WS_PRESERVE)));
     assert_eq!(t("white-space:pre-wrap", "text-wrap-mode"), Some((none, text::WS_WRAP)));
     assert_eq!(t("white-space:pre-wrap;text-wrap:nowrap balance", "text-wrap-mode"), Some((none, 0)));
@@ -449,7 +452,7 @@ fn mask_shorthand_expands() {
     assert_eq!(get(&out, "l", "mask-mode"), Some("luminance"));
 }
 
-/// 描かない `text-shadow` は、宣言した要素ごとに 1 度だけ警告する（文字のない文書では知らない名前）。
+/// 描かない `text-shadow` は、宣言した要素ごとに 1 度だけ警告する（文字のない文書では、値を確かめるだけで警告しない）。
 #[test]
 fn text_shadow_is_ignored_with_a_warning() {
     let count = |body: &str| {
@@ -491,12 +494,16 @@ fn text_names_have_aliases() {
 /// 値の分からない `@supports` の中の論理の大きさも、分からない宣言として数える（縦書きの勝ちに写したあとも）。
 #[test]
 fn unsure_logical_sizes_are_counted() {
-    let unsure = |decl: &str| {
+    let with = |decl: &str, own: &str| {
         let svg = format!(
-            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (width: calc(1px + 1%)) {{ rect {{ {decl} }} }}</style><rect/></svg>"
+            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (width: calc(1px + 1%)) {{ rect {{ {decl} }} }}</style>\
+             <rect style=\"{own}\"/></svg>"
         );
         let d = crate::doc::parse(svg.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
         d.styles().unsure != NONE
     };
+    let unsure = |decl: &str| with(decl, "");
     assert!(unsure("fill: red") && unsure("inline-size: 5px") && unsure("block-size: 5px"));
+    // 横書きの組で負けた物理の名前も、縦書きの組で勝つ
+    assert!(with("width: 5px", "inline-size:3px") && !with("width: 5px", "inline-size:3px;width:3px;block-size:3px"));
 }

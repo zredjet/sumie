@@ -1320,7 +1320,9 @@ fn font_size(
         if is(b"math") {
             return Ok(Some(parent.font_size));
         }
-        let Some(at) = FONT_SIZE_SCALE.iter().position(|(w, _)| is(w)) else { return Ok(None) };
+        // `-webkit-xxx-large` は `xxx-large` の別名（Chrome と同じ）
+        let word = |w: &[u8]| is(w) || (w == b"xxx-large" && is(b"-webkit-xxx-large"));
+        let Some(at) = FONT_SIZE_SCALE.iter().position(|(w, _)| word(w)) else { return Ok(None) };
         // 表の行は、`medium`（4 つ目）が既定の大きさのもの
         let row = FONT_SIZES.iter().find(|r| r[3] == base.default_font);
         let size = match row {

@@ -8317,6 +8317,58 @@ fn inline_units_in_shape_attributes() {
     assert!(x(h, "vw") != x(h, "vh"));
 }
 
+/// 変形の 2 つ目の長さの `vi`・`vb` と、縦書きの大きさの組：弱い宣言が後から来る形と、受け継いだ書字の向き。
+#[test]
+fn vertical_groups_and_second_lengths() {
+    let y = |style: &str| {
+        let body = format!("<rect writing-mode=\"vertical-rl\" width=\"5\" height=\"5\" style=\"{style}\"/>");
+        let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"300\">";
+        build(&format!("{head}{body}</svg>")).unwrap().nodes.as_slice()[0].bounds.y0
+    };
+    for (unit, want) in [("vi", 30.0), ("vb", 50.0), ("vh", 30.0)] {
+        assert_eq!(y(&format!("transform:translate(1px,10{unit})")), want, "{unit}");
+        assert_eq!(y(&format!("translate:1px 10{unit}")), want, "{unit}");
+    }
+    let v = |sheet: &str, rect: &str| {
+        rect_size(&format!(
+            "<style>{sheet}</style><g style=\"writing-mode:vertical-lr\"><rect class=\"a\" {rect}/></g>"
+        ))
+    };
+    assert_eq!(v("rect.a{width:3px;height:4px}rect{width:9px;height:8px}", ""), (3.0, 4.0));
+    assert_eq!(v("rect.a{block-size:3px;inline-size:4px}rect{width:9px;height:8px}", ""), (3.0, 4.0));
+    assert_eq!(v("rect.a{width:3px;height:4px}rect{block-size:9px;inline-size:8px}", ""), (3.0, 4.0));
+    assert_eq!(v("", "style=\"writing-mode:inherit;block-size:3px;inline-size:4px\""), (3.0, 4.0));
+    // 物理の名前の中でも `!important` が勝つ
+    assert_eq!(v("", "style=\"width:3px!important;width:9px;block-size:7px;height:4px\""), (3.0, 4.0));
+    // `use` の論理の大きさは組に入らない（中の要素が受け継いでも見えない）
+    let used = |style: &str| {
+        let r = "<defs><rect id=\"q\" width=\"5\" height=\"6\" style=\"width:inherit;height:inherit\"/></defs>";
+        let g = format!(
+            "{r}<g style=\"writing-mode:vertical-lr;width:8px;height:9px\"><use href=\"#q\" style=\"{style}\"/></g>"
+        );
+        build(&svg(&g)).unwrap().nodes.as_slice().iter().filter(|n| n.owner == 0).count()
+    };
+    assert_eq!((used("inline-size:3px;block-size:4px"), used("")), (0, 0));
+    // 割合の混じった変形を受け継ぐ子・個別の変形のあと・奥行きの基準点
+    let x = |style: &str| {
+        let body = format!(
+            "<g writing-mode=\"vertical-rl\" style=\"{style}\"><rect id=\"r\" width=\"5\" height=\"5\" style=\"transform:inherit\"/></g>"
+        );
+        let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"300\">";
+        let b = build(&format!("{head}{body}</svg>")).unwrap().nodes.as_slice()[0].bounds;
+        [b.x0, b.y0, b.x1, b.y1]
+    };
+    for style in [
+        "transform:translate(10{},10%)",
+        "translate:1px;transform:translate(10{})",
+        "transform:rotateY(45deg);transform-origin:0 0 10{}",
+    ] {
+        let at = |unit: &str| x(&style.replace("{}", unit));
+        assert_eq!((at("vi"), at("vb")), (at("vh"), at("vw")), "{style}");
+        assert!(at("vh") != at("vw"), "{style}");
+    }
+}
+
 /// 型紙の印の符号は、並びを変えない（印を持つ木の値が版の中で変わらないように、足すのは末だけ）。
 #[test]
 fn later_codes_keep_their_order() {

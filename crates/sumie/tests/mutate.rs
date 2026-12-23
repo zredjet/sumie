@@ -377,6 +377,72 @@ fn random_text(r: &mut ChaCha) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// 整った乱数の図形の文書（縦書き・論理の大きさ・`vi`・`vb`）を、木を作る段と描く段まで通す（M5 の単位 S）。
+#[test]
+fn vertical_shapes_survive() {
+    const MODES: &[&str] = &["vertical-rl", "vertical-lr", "sideways-rl", "horizontal-tb", "tb", "inherit"];
+    const SIZES: &[&str] =
+        &["inline-size", "block-size", "-webkit-logical-width", "-webkit-logical-height", "width", "height"];
+    const VALUES: &[&str] = &["9px", "3vi", "20vb", "50%", "inherit", "auto", "-1px", "1e9px", "2em", "max-content"];
+    const EXTRA: &[&str] = &[
+        "transform:translate(1vi,2vb)",
+        "translate:3vb 1vi",
+        "stroke:red;stroke-width:2vi",
+        "font-size:3vb;line-height:2vi",
+        "x:3vi;y:4vb",
+        "rx:1vb",
+        "stroke:blue;stroke-dasharray:1vi 2vb;stroke-dashoffset:1vi",
+        "opacity:0.5",
+    ];
+    let mut r = ChaCha::from_u64(0x5eed_0055);
+    let (n, mut reached, mut drew) = (240usize, 0usize, 0usize);
+    for i in 0..n {
+        let mut s = String::from(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"40\"><defs><rect id=\"r\" style=\"inline-size:9px;block-size:5vb\"/></defs>",
+        );
+        let mut open = Vec::new();
+        for _ in 0..=r.below(12) {
+            let mut style = String::new();
+            if r.below(2) == 0 {
+                style.push_str(&format!("writing-mode:{};", r.pick(MODES).unwrap()));
+            }
+            for _ in 0..r.below(4) {
+                let important = if r.below(5) == 0 { "!important" } else { "" };
+                style.push_str(&format!("{}:{}{important};", r.pick(SIZES).unwrap(), r.pick(VALUES).unwrap()));
+            }
+            if r.below(2) == 0 {
+                style.push_str(r.pick(EXTRA).unwrap());
+            }
+            match r.below(6) {
+                0 => {
+                    s.push_str(&format!("<g style=\"{style}\">"));
+                    open.push("g");
+                }
+                1 => {
+                    s.push_str(&format!("<svg x=\"1vi\" width=\"30\" height=\"9vb\" style=\"{style}\">"));
+                    open.push("svg");
+                }
+                2 => s.push_str(&format!("<use href=\"#r\" x=\"3vi\" y=\"2vb\" style=\"{style}\"/>")),
+                _ => s.push_str(&format!("<rect x=\"{}\" width=\"7\" height=\"6\" style=\"{style}\"/>", r.below(40))),
+            }
+        }
+        while let Some(name) = open.pop() {
+            s.push_str(&format!("</{name}>"));
+        }
+        s.push_str("</svg>");
+        let (out, heap) = measure(|| build_ops(s.as_bytes()));
+        assert_eq!(out.check, Check::Ok, "木 {i} 件目 {s}");
+        assert_stage_heap(&heap, &out, &format!("木 {i} 件目"));
+        let data = [&[0u8, 0, 0, 0], s.as_bytes()].concat();
+        let (out, heap) = measure(|| render_ops(&data));
+        assert_eq!(out.check, Check::Ok, "{i} 件目 {s}");
+        assert_stage_heap(&heap, &out, &format!("{i} 件目"));
+        reached += usize::from(out.reached);
+        drew += usize::from(out.drew);
+    }
+    assert!(reached * 10 >= n * 7 && drew * 10 >= n * 5, "届いた {reached}・描いた {drew} / {n}");
+}
+
 /// 文字のたどりを途中で中止しても、勘定が崩れず、確保をすべて返す（M5 の単位 S）。
 #[test]
 fn text_flow_survives_cancellation() {

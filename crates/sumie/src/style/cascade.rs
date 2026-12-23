@@ -816,6 +816,7 @@ struct Shorthands {
     /// `width`・`height` と、縦書きで幅・高さになる論理の名前（`block-size`・`inline-size` と `-webkit-` の別名の順）
     sizes: [Option<PropertyId>; 2],
     crossed: [[Option<PropertyId>; 2]; 2],
+    writing_mode: Option<PropertyId>,
 }
 
 impl Shorthands {
@@ -843,6 +844,7 @@ impl Shorthands {
                 [b"inline-size", b"-webkit-logical-width"],
             ]
             .map(|x| x.map(|n| lookup(n, false))),
+            writing_mode: lookup(b"writing-mode", false),
         }
     }
 
@@ -976,7 +978,7 @@ impl Out<'_, '_> {
         // writing-mode の接頭辞つきの名前は writing-mode の欄に置く（値は自分の言葉の表で確かめた。単位 B の 4 回目の
         // レビュー）
         if matches!(name, b"-webkit-writing-mode" | b"-epub-writing-mode")
-            && let Some(id) = lookup(b"writing-mode", false)
+            && let Some(id) = self.short.writing_mode
         {
             return self.put(id, key, Specified { prop: id, ..spec });
         }
@@ -1002,22 +1004,20 @@ impl Out<'_, '_> {
         // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
         // （子の `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3・4 回目のレビュー）。入れ子の svg・use・symbol
         // の width・height は属性なので写さない。縦書きの組（幅は block-size、高さは inline-size）は要素の終わりに決める
-        if let Some(n) = self.node()
+        let [width, height] = self.short.sizes;
+        let phys = match name {
+            b"inline-size" | b"-webkit-logical-width" => width,
+            b"block-size" | b"-webkit-logical-height" => height,
+            _ => None,
+        };
+        if let Some(id) = phys
+            && let Some(n) = self.node()
             && n.ns == NS_SVG
             && !(matches!(n.local.of(self.input), b"use" | b"symbol")
                 || (n.local.of(self.input) == b"svg" && n.parent != NONE))
         {
-            let phys: &[u8] = match name {
-                b"inline-size" | b"-webkit-logical-width" => b"width",
-                b"block-size" | b"-webkit-logical-height" => b"height",
-                _ => b"",
-            };
-            if !phys.is_empty()
-                && let Some(id) = lookup(phys, false)
-            {
-                self.logical = true;
-                self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
-            }
+            self.logical = true;
+            self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
         }
         // CSS の箱のプロパティ：同じ絵にならない印を置く（求めていなければ同じ絵にならないとみなす。値は読み直さない）。
         // rect の論理の大きさは全体の言葉（initial・unset・revert・inherit）でも幅・高さの属性に勝つので印を置く（Chrome と
@@ -1088,7 +1088,8 @@ impl Out<'_, '_> {
                 }
                 if name == b"white-space" {
                     let b = rec.map_or(0, |r| r.pad[0]);
-                    let halves = [(self.short.collapse, text::WS_PRESERVE), (self.short.wrap, text::WS_WRAP)];
+                    let halves =
+                        [(self.short.collapse, text::WS_PRESERVE | text::WS_BREAKS), (self.short.wrap, text::WS_WRAP)];
                     for (id, mask) in halves {
                         if let Some(id) = id {
                             self.put(id, key, at(id, b & mask))?;

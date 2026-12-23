@@ -121,6 +121,11 @@ fn one_byte_values_match_chrome() {
             ],
             &["jis04 jis78", "none"],
         ),
+        (
+            "text-transform",
+            &[("none", 0), ("math-auto", 0), ("uppercase", 1), ("lowercase", 2), ("CAPITALIZE", 3)],
+            &["full-width", "full-size-kana", "uppercase full-width", "math-auto none", "auto"],
+        ),
         ("font-variant-position", &[("normal", 0), ("sub", 1), ("super", 2)], &["none", "sub super"]),
         ("font-synthesis-weight", &[("auto", 1), ("none", 0)], &["weight", "auto none"]),
         ("font-synthesis-style", &[("auto", 1), ("none", 0)], &["oblique-only"]),
@@ -133,7 +138,7 @@ fn one_byte_values_match_chrome() {
         ),
         (
             "white-space-collapse",
-            &[("collapse", 0), ("preserve", 1), ("preserve-breaks", 0), ("break-spaces", 1)],
+            &[("collapse", 0), ("preserve", 1), ("preserve-breaks", 4), ("break-spaces", 1)],
             &["preserve-spaces", "discard", "normal", "pre"],
         ),
         ("text-wrap-mode", &[("wrap", 2), ("nowrap", 0)], &["balance", "auto", "wrap wrap"]),
@@ -153,13 +158,13 @@ fn one_byte_values_match_chrome() {
         (
             "white-space",
             &[
-                // 1 の位が空白を残す、2 の位が折り返す
+                // 1 の位が空白を残す、2 の位が折り返す、4 の位が改行を残す
                 ("normal", 2),
                 ("pre", 1),
                 ("nowrap", 0),
                 ("pre-wrap", 3),
                 ("break-spaces", 3),
-                ("pre-line", 2),
+                ("pre-line", 6),
                 ("collapse", 2),
                 ("preserve", 3),
                 ("collapse nowrap", 0),
@@ -167,7 +172,7 @@ fn one_byte_values_match_chrome() {
                 ("preserve wrap", 3),
                 ("wrap", 2),
                 ("break-spaces nowrap", 1),
-                ("preserve-breaks nowrap", 0),
+                ("preserve-breaks nowrap", 4),
             ],
             &[
                 "balance",

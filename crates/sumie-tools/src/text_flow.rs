@@ -28,13 +28,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let Some((elems, chars, later, unsure)) = texts.last_mut() else { return };
         match p {
             FlowPart::Text { .. } => {}
-            FlowPart::Elem { parent, local, from, to, x, y, dx, dy, rotate, text_length, glyphs, boxless, visible } => {
+            FlowPart::Elem {
+                parent,
+                local,
+                from,
+                to,
+                x,
+                y,
+                dx,
+                dy,
+                rotate,
+                text_length,
+                glyphs,
+                boxless,
+                boxed,
+                visible,
+            } => {
                 let parent = parent.map_or("null".into(), |p| p.to_string());
                 let lists = [("x", x), ("y", y), ("dx", dx), ("dy", dy), ("rotate", rotate)];
                 let lists: String = lists.iter().map(|(k, v)| format!("\"{k}\":{},", nums(v))).collect();
                 elems.push(format!(
                     "\"local\":{},\"parent\":{parent},\"from\":{from},\"to\":{to},{lists}\"textLength\":{text_length},\
-                     \"glyphs\":{glyphs},\"boxless\":{boxless},\"visible\":{visible}",
+                     \"glyphs\":{glyphs},\"boxless\":{boxless},\"boxed\":{boxed},\"visible\":{visible}",
                     quote(&String::from_utf8_lossy(local)),
                 ));
             }

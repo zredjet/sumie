@@ -136,6 +136,36 @@ fn white_space_collapses_across_elements() {
     }
 }
 
+/// まとめる空白だけの節は、同じ箱の中で、空白で終わる文字の節のすぐ後ろにあれば、ないのと同じ（残す空白のあとでも 1 つ増えない）。箱のない
+/// 要素の境と描かない子は飛ばして見る（字の数は Chrome 159 と照らした）。
+#[test]
+fn space_only_nodes_after_a_space_vanish() {
+    let t = |body: &str| {
+        let body =
+            body.replace("<c>", "<tspan style='display:contents;white-space:normal'>").replace("</c>", "</tspan>");
+        one(&format!("<text style='white-space:pre'>{body}</text>")).text
+    };
+    for (body, want) in [
+        ("a <c> </c>b", "a b"),
+        ("a&#9;<c>&#10; </c>b", "a b"),
+        ("a&#13;<c> </c>b", "a b"),
+        ("a <c> <!-- --> </c>b", "a b"),
+        ("a <!-- --><title>t</title><g>x</g><c> </c>b", "a b"),
+        ("a <c><tspan display='none'>x</tspan> </c>b", "a b"),
+        ("a <c><![CDATA[]]> </c>b", "a b"),
+        // 空白で終わらない節・箱のある要素の後ろと中・ほかの字のある節・改行を残す値では残る
+        ("a\u{a0}<c> </c>b", "a\u{a0} b"),
+        ("a <tspan/><c> </c>b", "a  b"),
+        ("<tspan>a </tspan><c> </c>b", "a  b"),
+        ("a <tspan style='white-space:normal'> </tspan>b", "a  b"),
+        ("a <c> c</c>b", "a  cb"),
+        ("a <c><tspan style='display:contents;white-space:pre-line'> </tspan></c>b", "a  b"),
+        ("a <c><tspan style='display:contents;white-space:nowrap'> </tspan></c>b", "a b"),
+    ] {
+        assert_eq!(t(body), want, "{body}");
+    }
+}
+
 /// 空白を残すかの決まり（Chrome と同じ）：`text` は受け継がない。
 #[test]
 fn white_space_does_not_reach_text_by_inheritance() {
@@ -694,6 +724,27 @@ fn values_read_from_declarations() {
     assert_eq!(v("writing-mode:vertical-rl;letter-spacing:10vi").letter_spacing(), 10.0);
 }
 
+/// 並びの単位は、書いた要素自身の値で解く：行の高さ・書字の向き・文字の大きさ。% は入れ子の svg の表示の領域。
+#[test]
+fn position_lists_use_their_own_element() {
+    let f = one("<text>a<tspan x='1lh 1em' dx='10vi' rotate='7' textLength='5' style='line-height:30px;font-size:8px;\
+         writing-mode:vertical-rl'>bc</tspan></text>");
+    let e = f.elems[1];
+    assert_eq!((f.list(e.x), f.list(e.dx)), (&[30.0, 8.0][..], &[10.0][..]));
+    assert_eq!((f.list(e.rotate), e.text_length, f.elems[0].text_length), (&[7.0][..], 5.0, 0.0));
+    let f = one("<svg width='50' height='20'><text x='50%' y='50%' letter-spacing='10%'>a</text></svg>");
+    assert_eq!((f.list(f.elems[0].x), f.list(f.elems[0].y)), (&[25.0][..], &[10.0][..]));
+    // 字のない要素の属性は読まない（解けない長さの印も付かない）
+    let open = |body: &str| {
+        flows(&format!("<svg xmlns='http://www.w3.org/2000/svg'><rect width='9' height='9'/>{body}</svg>"))[0].unsure
+    };
+    assert!(open("<text>a<tspan x='1vw'>b</tspan></text>"));
+    assert!(!open("<text>a<tspan x='1vw'/></text>") && !open("<text x='1%'>a</text>"));
+    // `xml:lang` は、書いた順に依らず `lang` に勝つ
+    let f = one("<text lang='fr' xml:lang='ja'>a<tspan xml:lang='de' lang='en'>b</tspan></text>");
+    assert_eq!(f.lang, ["ja", "de"]);
+}
+
 /// `font-size-adjust: from-font` は、書いた要素の値の番号を指す（書いた要素の書体で数に直してから受け継ぐ）。
 #[test]
 fn from_font_points_at_its_element() {
@@ -702,12 +753,14 @@ fn from_font_points_at_its_element() {
     );
     assert_eq!(f.values.len(), 2);
     for e in 0..2 {
-        assert_eq!((f.v(e).adjust_from, f.v(e).adjust_owner), (1, 0));
+        assert_eq!((f.v(e).adjust_from, f.v(e).adjust_owner, f.values[0].adjust_owner), (1, 0, 0));
     }
     assert!(f.values[0].family != f.v(0).family);
     let f = one("<text>a<tspan style='font-size-adjust:from-font'>b<tspan>c</tspan></tspan></text>");
     let own = f.elems[1].values;
     assert_eq!((f.v(0).adjust_from, f.v(1).adjust_owner, f.v(2).adjust_owner), (0, own, own));
+    let f = one("<text style='font-size-adjust:from-font'>a<tspan font-weight='700'>b</tspan></text>");
+    assert_eq!((f.elems[0].values, f.v(0).adjust_owner, f.v(1).adjust_owner), (0, 0, 0));
     let f = one("<g><g><text style='font-size-adjust:from-font'>a</text></g></g>");
     assert_eq!((f.values.len(), f.v(0).adjust_from, f.v(0).adjust_owner), (1, 1, 0));
     let f = one("<g style='font-size-adjust:from-font'><text style='font-size-adjust:0.5'>a</text></g>");
@@ -797,11 +850,69 @@ fn later_features() {
             Some(Later::Baseline),
         ),
         ("<text dominant-baseline='hanging'><tspan dominant-baseline='alphabetic'>a</tspan></text>", None),
+        ("<text dominant-baseline='hanging'><tspan dominant-baseline='use-script'>a</tspan></text>", None),
+        ("<text visibility='hidden' dominant-baseline='hanging'>a</text>", None),
+        // `no-change`・`reset-size` は、箱のある親の決まった基準線
+        ("<text dominant-baseline='no-change'>a<tspan dominant-baseline='reset-size'>b</tspan></text>", None),
+        (
+            "<text dominant-baseline='hanging'><tspan dominant-baseline='no-change'>a</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        (
+            "<text>a<a dominant-baseline='middle'><tspan dominant-baseline='reset-size'><tspan>b</tspan></tspan></a></text>",
+            Some(Later::Baseline),
+        ),
+        ("<g dominant-baseline='hanging'><text dominant-baseline='reset-size'>a</text></g>", Some(Later::Baseline)),
+        (
+            "<text dominant-baseline='hanging'><tspan dominant-baseline='alphabetic'>\
+             <tspan dominant-baseline='no-change'>a</tspan></tspan></text>",
+            None,
+        ),
+        (
+            "<text><tspan style='display:contents;dominant-baseline:hanging'>\
+             <tspan dominant-baseline='no-change'>a</tspan></tspan></text>",
+            None,
+        ),
+        (
+            "<g dominant-baseline='middle'><g style='display:contents;dominant-baseline:alphabetic'>\
+             <text dominant-baseline='no-change'>a</text></g></g>",
+            Some(Later::Baseline),
+        ),
+        (
+            "<text dominant-baseline='hanging'><tspan style='display:contents;dominant-baseline:alphabetic'>\
+             <tspan dominant-baseline='no-change'>a</tspan></tspan></text>",
+            Some(Later::Baseline),
+        ),
+        (
+            "<text dominant-baseline='hanging'><tspan style='display:contents;dominant-baseline:auto'>\
+             <tspan>a</tspan></tspan></text>",
+            Some(Later::Baseline),
+        ),
+        // `alignment-baseline` は書いた要素の直の字だけ、`baseline-shift` は中の全部
+        ("<text alignment-baseline='hanging'><tspan>a</tspan></text>", None),
+        ("<text>a<tspan alignment-baseline='middle'>b</tspan></text>", Some(Later::Baseline)),
+        (
+            "<text alignment-baseline='middle'><tspan alignment-baseline='inherit'>a</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        ("<text alignment-baseline='middle'><tspan style='display:contents'>a</tspan></text>", Some(Later::Baseline)),
+        ("<text alignment-baseline='baseline' baseline-shift='baseline'>a</text>", None),
+        ("<text alignment-baseline='alphabetic' dominant-baseline='middle'>a</text>", None),
+        (
+            "<text dominant-baseline='middle'><tspan alignment-baseline='alphabetic' dominant-baseline='auto'>a</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        ("<g baseline-shift='5'><text>a</text></g>", None),
+        ("<text baseline-shift='5'><tspan baseline-shift='0'>a</tspan></text>", Some(Later::Baseline)),
+        // 箱のない要素の線は、`text` の外でも中へ届かない
+        ("<g style='display:contents;text-decoration:underline'><text>a</text></g>", None),
         ("<text>a<tspan dominant-baseline='hanging'><tspan dominant-baseline='auto'>b</tspan></tspan></text>", None),
         ("<g writing-mode='tb'><text>a</text></g>", Some(Later::VerticalText)),
         ("<text writing-mode='vertical-rl' visibility='hidden'>a</text>", Some(Later::VerticalText)),
         ("<text writing-mode='rl'>a</text>", None),
         ("<text direction='rtl'>a</text>", Some(Later::Direction)),
+        ("<text>a<tspan direction='rtl'>b</tspan></text>", Some(Later::Direction)),
+        ("<text>a<tspan writing-mode='tb'>b</tspan></text>", Some(Later::VerticalText)),
         ("<text unicode-bidi='bidi-override'>a</text>", None),
         ("<text direction='rtl'> </text>", None),
         // 段落の向きと、行の中に作った右から左の部分は、中の字の値に依らない
@@ -836,10 +947,66 @@ fn text_in_use() {
     assert_eq!((all[0].text.as_str(), &all[0].lang[..]), ("a b", &["ja".to_string(), "de".to_string()][..]));
     assert_eq!((all[0].v(0).weight, all[1].v(0).weight), (300.0, 400.0));
     assert_eq!(all[1].lang, ["", "de"]);
+    // 規則は、写した木の中で当て直す（写しの外の祖先を見る規則は効かない）：`text` の祖先・`text`・中の要素
+    let all = doc("<style>.a g{letter-spacing:3px}.a text{font-weight:700}.a tspan{font-size:9px}</style>\
+         <g class='a'><g id='g'><text>a<tspan>b</tspan></text></g></g><use href='#g'/>");
+    let of = |f: &Flow| (f.v(0).letter_spacing(), f.v(0).weight, f.v(1).size);
+    assert_eq!(all.iter().map(of).collect::<Vec<_>>(), [(3.0, 700.0, 9.0), (0.0, 400.0, 20.0)]);
     // `use` に書いた相対の値は 1 度だけ効く
     let all = doc("<defs><text id='t'>a</text><g id='g'><text>a</text></g></defs>\
          <use href='#t' font-weight='bolder'/><g font-weight='300'><use href='#g' font-weight='bolder'/></g>");
     assert_eq!(all.iter().map(|f| f.v(0).weight).collect::<Vec<_>>(), [700.0, 400.0]);
+}
+
+/// ほかの名前空間の `text` は文字とみない（文字だけの値も、属性の表も持たない）。
+#[test]
+fn foreign_text_is_not_text() {
+    let holds = |body: &str| {
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' xmlns:q='urn:q' width='9' height='9'>{body}</svg>");
+        crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap().styles.text
+    };
+    assert!(holds("<g><text/></g>") && !holds("<q:text>a</q:text><tspan>a</tspan>"));
+}
+
+/// トルコ語の小文字：`I` に付く上の点は、間にほかの位置の記号があっても、点のある i にまとめる（Chrome 159 の字の数）。
+#[test]
+fn turkic_dots() {
+    for (from, tr, en) in [
+        ("I\u{307}x", "ix", "i\u{307}x"),
+        ("Ix", "ıx", "ix"),
+        ("I\u{327}\u{307}x", "i\u{327}x", "i\u{327}\u{307}x"),
+        ("I\u{301}\u{307}x", "ı\u{301}\u{307}x", "i\u{301}\u{307}x"),
+        ("I\u{5bf}\u{307}\u{307}", "i\u{5bf}\u{307}", "i\u{5bf}\u{307}\u{307}"),
+        ("II\u{327}\u{307}I\u{327}", "ıi\u{327}ı\u{327}", "ii\u{327}\u{307}i\u{327}"),
+        ("x\u{307}", "x\u{307}", "x\u{307}"),
+    ] {
+        for (lang, want) in [("tr", tr), ("az", tr), ("en", en)] {
+            let f = one(&format!("<text lang='{lang}' style='text-transform:lowercase'>{from}</text>"));
+            assert_eq!(f.text, want, "{lang} {from:?}");
+        }
+    }
+}
+
+/// 語の境と語の終わりの `Σ` の決まりを、すべての字で凍らせる（決まりは、割り当てのある字の全部を Chrome 159 と照らして決めた）。
+#[test]
+fn word_tables_match_the_digest() {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut h = blake3::Hasher::new();
+    for c in (0..=0x0010_ffff).filter_map(char::from_u32) {
+        let mut bits = WordState::after(Some(c)) as u32;
+        for from in [WordState::Out, WordState::Head, WordState::Letter, WordState::Digit, WordState::Middle] {
+            let mut to = from;
+            let head = to.advance(c);
+            bits = bits << 4 | (to as u32) << 1 | u32::from(head);
+        }
+        let mut buf = [0; 4];
+        let after = cased_after(c.encode_utf8(&mut buf).as_bytes(), 0, &budget).unwrap();
+        h.update(
+            &(bits << 3 | u32::from(is_cased(c)) << 2 | u32::from(case_ignorable(c)) << 1 | u32::from(after))
+                .to_le_bytes(),
+        );
+    }
+    assert_eq!(h.finalize().to_hex().as_str(), "472e5acc2f4087ac27b8232ca4780423e556ffb1c2829ab321434aae09fd4362");
 }
 
 /// 深い入れ子・長い文・たくさんの並びでも、払いが中止の間隔を超えず、手間が大きさに比例する。
@@ -884,4 +1051,22 @@ fn work_is_linear() {
         let (a, b) = (work(&f(1000)), work(&f(4000)));
         assert!(b < a * 5, "{i}: {a} {b}");
     }
+    // 払いの下の限り：字・要素・値・使い回し・写し・属性の走査のどれも払う
+    let n = 1000u64;
+    let of = |attrs: &str, body: &str| work(&doc(format!("<text {attrs}>{}</text>", body.repeat(1000))));
+    let (none, upper) = (of("", "a"), of("style='text-transform:uppercase'", "a"));
+    assert!(none > n * cost::TEXT_CHAR && upper - none >= n * cost::UNICODE_UPPER);
+    let lower = of("style='text-transform:lowercase'", "a");
+    assert!(lower - none >= n * cost::UNICODE_CASE);
+    let sigma = of("style='text-transform:lowercase'", "Σ'''");
+    assert!(sigma >= n * (4 * (cost::TEXT_CHAR + cost::UNICODE_CASE) + 3 * cost::TEXT_CHAR));
+    // 閉じた数：たどりの 1 歩ずつ（要素と終わり）・要素・計算した値・文字の値・2 つの使い回し・印の確かめ
+    let spans = of("", "<tspan/>");
+    let hidden = of("", "<tspan display='none'/>");
+    assert!(hidden >= n * cost::TEXT_ELEM);
+    assert!(spans - hidden >= n * (cost::TEXT_VALUES + 2 * cost::TEXT_SHARE), "{spans} {hidden}");
+    let list = |k: usize| work(&doc(format!("<text x='{}'>a</text>", "1 ".repeat(k))));
+    assert!(list(2000) - list(1000) >= 2 * n * cost::OP_STEP);
+    let gap = |k: usize| work(&doc(format!("<text x='1{}'>a</text>", " ".repeat(k))));
+    assert!(gap(2000) - gap(1000) >= n * cost::OP_STEP);
 }
