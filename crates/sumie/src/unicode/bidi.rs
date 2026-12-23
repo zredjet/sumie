@@ -11,7 +11,10 @@
 //!
 //! - X9 で取り除く字（埋め込み・上書きの始めと終わり、ZWJ などの BN）の段は、計算が終わったあとの、前の残る字の段（なければ次の残る字、
 //!   それもなければ段落の段）。取り除く字だけのために段の切れ目ができない
-//! - 段落の区切り（B）は段落の終わりに 1 つだけのはずだが、途中にあっても、開いているものを全部閉じる中立の字（段は段落の段）として続ける
+//! - 上書き（LRO・RLO）の中の結合の記号は、括弧に付く記号（N0 の終わりの決まり）とみない。種類は X6 で変わっていて、W1 の前にはもう NSM で
+//!   ない
+//! - 段落の区切り（B）は段落の終わりに 1 つだけのはずだが、途中にあっても、開いているものを全部閉じる中立の字（段は段落の段）として続ける。
+//!   段落の向き（P2）はその先の字まで探し、FSI の向きはそこまでしか探さない
 
 use super::{Bidi, mirror, props};
 use crate::budget::Budget;
@@ -28,7 +31,7 @@ pub(crate) enum Base {
     Auto,
 }
 
-/// 制御の字で深くできる段の上限（BD2 の max_depth）。数字の段はこれより 1 つ深くなりうる。
+/// 制御の字で深くできる段の上限（BD2 の max_depth）。字の段はこれより 1 つ深くなりうる（I1・I2）。
 pub(crate) const MAX_DEPTH: u8 = 125;
 /// 括弧の対を探す積み上げの上限（BD16）。開く括弧がこれより深く入れ子になった並びでは、括弧の対を 1 つも使わない。
 pub(crate) const MAX_BRACKETS: usize = 63;
@@ -44,7 +47,7 @@ const NONE: u32 = u32::MAX;
 /// 段落 1 つ（`text`。終わりに段落の区切りがあってもよい。全体が 1 行に並ぶ）の字ごとの段を `out` に書き（前の中身は捨てる）、段落の段
 /// （0 か 1）を返す。手間と確保は [`cost::bidi_levels`]。
 pub(crate) fn levels(budget: &Budget<'_>, text: &[char], base: Base, out: &mut MVec<'_, u8>) -> Result<u8, Error> {
-    if u32::try_from(text.len()).is_err() {
+    if text.len() >= NONE as usize {
         return Err(budget.too_large());
     }
     let mut class = MVec::with_capacity(budget, text.len())?;
@@ -437,6 +440,7 @@ fn numbers(budget: &Budget<'_>, items: &mut [SeqChar], sos: Bidi) -> Result<(), 
         prev = if was == Bidi::Et { was } else { c };
         let c = if c == Bidi::En && strong == Bidi::L { Bidi::L } else { c };
         for x in items.get_mut(i..end).unwrap_or(&mut []) {
+            budget.spend(cost::BIDI_STEP)?;
             x.class = c;
         }
         i = end;
@@ -462,13 +466,9 @@ fn strong_bit(c: Bidi) -> u8 {
     }
 }
 
-/// 正準に同じ括弧（U+2329・U+232A と U+3008・U+3009 だけ。`gen-unicode` が確かめる）を 1 つにする。
+/// 閉じる括弧の、正準に同じもの（U+232A と U+3009 だけ。`gen-unicode` が確かめる）を 1 つにする。
 fn same_bracket(c: char) -> char {
-    match c {
-        '\u{2329}' => '\u{3008}',
-        '\u{232a}' => '\u{3009}',
-        _ => c,
-    }
+    if c == '\u{232a}' { '\u{3009}' } else { c }
 }
 
 /// 閉じるのを待つ開く括弧。
@@ -539,7 +539,7 @@ fn neutrals(
     // いちばん近い強い字の向き・まだ決めていない中立の字の始め・直前が N0 で決まった括弧ならその向き
     let (mut before, mut waiting, mut bracket) = (sos, 0usize, None);
     for i in 0..=items.len() {
-        budget.spend(cost::BIDI_NEUTRAL)?;
+        budget.spend(cost::BIDI_STEP)?;
         let class = match items.get(i).copied() {
             None => eos,
             Some(x) => {
@@ -563,21 +563,18 @@ fn neutrals(
         let Some(side) = strength(class) else { continue };
         // N1・N2
         let between = if side == before { side } else { own };
-        for x in items.get(waiting..i).unwrap_or(&[]) {
-            write(out, x.at, level.saturating_add(raise(level, between)));
+        // 中立の字はいくらでも続きうるので、書く分もここで払う（見て回る分とまとめて先に払うと、書き終えるまで中止の印を読まない）
+        let end = i.saturating_add(1);
+        for (k, x) in (waiting..).zip(items.get(waiting..end.min(items.len())).unwrap_or(&[])) {
+            budget.spend(cost::BIDI_STEP)?;
+            let class = if k == i { class } else { between };
+            if let Some(out) = out.get_mut(x.at as usize) {
+                *out = level.saturating_add(raise(level, class));
+            }
         }
-        if let Some(x) = items.get(i) {
-            write(out, x.at, level.saturating_add(raise(level, class)));
-        }
-        (before, waiting) = (side, i.saturating_add(1));
+        (before, waiting) = (side, end);
     }
     Ok(())
-}
-
-fn write(out: &mut [u8], at: u32, level: u8) {
-    if let Some(x) = out.get_mut(at as usize) {
-        *x = level;
-    }
 }
 
 /// 決まった種類で段をいくつ上げるか（I1・I2）。
@@ -636,10 +633,12 @@ impl Plain for LevelGroup {}
 /// 段ごとに裏返す代わりに、積み上げで 1 度だけなめる：ある段以上の続く固まりは、その段の字と、それより深い固まりが、偶数の段なら左から、
 /// 奇数の段なら右から並んだもの。積み上げには、まだ続くかもしれない固まりを、浅い段から順に置く。
 pub(crate) fn visual_order(budget: &Budget<'_>, levels: &[u8], out: &mut MVec<'_, u32>) -> Result<(), Error> {
-    if u32::try_from(levels.len()).is_err() {
+    if levels.len() >= NONE as usize {
         return Err(budget.too_large());
     }
+    // 使い回す `out` の伸びも見積もりに収まるように、ほかより先に取る
     out.clear();
+    out.resize_to(levels.len(), NONE)?;
     // 見た目の順で次の番号
     let mut next: MVec<'_, u32> = MVec::new(budget);
     next.resize_to(levels.len(), NONE)?;
@@ -666,7 +665,6 @@ pub(crate) fn visual_order(budget: &Budget<'_>, levels: &[u8], out: &mut MVec<'_
         match open.last_mut() {
             Some(g) => *g = join(next, *g, deep),
             None => {
-                out.resize_to(levels.len(), NONE)?;
                 let mut at = deep.first;
                 for slot in out.as_mut_slice() {
                     budget.spend(cost::BIDI_STEP)?;

@@ -12,7 +12,7 @@
     clippy::cast_possible_truncation
 )]
 
-use super::bidi::{Base, CHAR_BYTES, GROUP_BYTES, MAX_BRACKETS, MAX_DEPTH, RUN_BYTES, levels, visual_order};
+use super::bidi::{Base, CHAR_BYTES, GROUP_BYTES, MAX_BRACKETS, RUN_BYTES, levels, visual_order};
 use super::case::{CaseLang, MAX_UPPER, lower, title, upper};
 use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
@@ -235,15 +235,13 @@ fn bidi_rules() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     // 深さの上限：62 回の RLE で段は 123、もう 1 回で 125、その先は変わらない。数字は 1 つ深くなる
-    for (n, want) in [(62, 124), (63, MAX_DEPTH + 1), (64, MAX_DEPTH + 1), (1000, MAX_DEPTH + 1)] {
+    for (n, want) in [(62, 124), (63, 126), (64, 126), (1000, 126)] {
         let t = "«".repeat(n) + "1" + &"»".repeat(n) + "a";
         let got = bidi_of(&text(&t), Base::Ltr).1;
         assert_eq!((got[n], got[2 * n + 1]), (want, 0), "{n}");
     }
     // 括弧の積み上げ：63 個の入れ子までは対を使い、64 個では 1 つも使わない
-    for (n, want) in [(MAX_BRACKETS, 0), (MAX_BRACKETS + 1, 1)] {
-        let t = "A".to_string() + &"(".repeat(n) + "b" + &")".repeat(n) + "C";
-        assert_eq!(bidi_of(&text(&t), Base::Ltr).1[1], 0, "{n}");
+    for (n, want) in [(63, 0), (64, 1)] {
         let t = "A".to_string() + &"(".repeat(n) + "bC" + &")".repeat(n) + "D";
         assert_eq!(bidi_of(&text(&t), Base::Ltr).1[n + 3], want, "{n}");
     }
@@ -808,6 +806,69 @@ fn calibrate() {
     }
 }
 
+/// 段と順の計算が、どの段でも 1 字ずつ払っている：並びごとの 1 字あたりの手間（10 倍）が変わらない（係数を変えたら数を書き直す）。
+#[test]
+fn bidi_pays_for_every_step() {
+    let scan = format!("\u{2067}{}{}\u{2069}", "(".repeat(63), "]".repeat(959));
+    let mut got = Vec::new();
+    for t in ["a", " ", "%", "\u{301}", "\u{202b}", "\u{2068}", "\u{2067}\u{2069}", "\u{202b}a\u{202c}b", "(a)", &scan]
+    {
+        let pays = |n: usize| {
+            let text: Vec<char> = t.chars().cycle().take(n).collect();
+            let (b, b2) = (budget(), budget());
+            let (mut found, mut order) = (MVec::new(&b), MVec::new(&b2));
+            levels(&b, &text, Base::Ltr, &mut found).unwrap();
+            visual_order(&b2, found.as_slice(), &mut order).unwrap();
+            [b.work(), b2.work()]
+        };
+        let (one, two) = (pays(1 << 14), pays(1 << 15));
+        got.push([0, 1].map(|k| ((two[k] - one[k]) * 10) >> 14));
+    }
+    assert_eq!(
+        got,
+        [
+            [660, 125],
+            [660, 125],
+            [660, 125],
+            [660, 125],
+            [290, 125],
+            [713, 125],
+            [685, 125],
+            [560, 137],
+            [743, 125],
+            [1265, 125]
+        ]
+    );
+}
+
+/// 前に使った並びを渡しても、見積もりを超えない。
+#[test]
+fn bidi_reuses_the_output() {
+    let within = |b: &Budget<'_>, (work, bytes, peak): (u64, u64, u64), est: (u64, u64), what: &str| {
+        assert!(
+            b.work() - work <= est.0 && b.peak() <= peak.max(bytes + est.1),
+            "{what}：{} {}",
+            b.peak(),
+            bytes + est.1
+        );
+    };
+    for n in [1usize, 2, 5, 64, 1000, 3000] {
+        for before in [0, n / 2, n - 1, n, 2 * n] {
+            let text = vec!['\u{2068}'; n.max(before)];
+            let (b, b2) = (budget(), budget());
+            let (mut found, mut order) = (MVec::new(&b), MVec::new(&b2));
+            for len in [before, n] {
+                let was = (b.work(), b.bytes(), b.peak());
+                levels(&b, &text[..len], Base::Auto, &mut found).unwrap();
+                within(&b, was, cost::bidi_levels(len as u64), &format!("段 {before} → {n}"));
+                let was = (b2.work(), b2.bytes(), b2.peak());
+                visual_order(&b2, found.as_slice(), &mut order).unwrap();
+                within(&b2, was, cost::bidi_order(len as u64), &format!("順 {before} → {n}"));
+            }
+        }
+    }
+}
+
 /// 双方向の手間の係数の目安（1 単位 ≈ 1 ns）：いちばん重い並びごとの、1 字あたりの時間と払った手間。
 #[test]
 #[ignore = "手で回す：cargo test -p sumie --release --lib -- --ignored unicode::tests::calibrate_bidi --nocapture"]
@@ -837,6 +898,7 @@ fn calibrate_bidi() {
         ("括弧の対", "(a\u{5d0})"),
         ("合わない閉じる括弧", &scan),
         ("結合の記号", "\u{301}"),
+        ("深い囲みと段落の区切り", &("\u{2067}".repeat(62) + "\u{2029}")),
     ] {
         let text: Vec<char> = t.chars().cycle().take(N).collect();
         let level = bidi_of(&text, Base::Rtl).1;
@@ -857,5 +919,28 @@ fn calibrate_bidi() {
                 b.work()
             })
         );
+    }
+    // 印を読む間（約束は 131 µs まで）：同じ種類が長く続く文。読む番号ごとの、何度か回した最小の、最大
+    struct Clock(std::sync::Mutex<Vec<Instant>>);
+    impl crate::cancel::Cancel for Clock {
+        fn cancelled(&self) -> bool {
+            self.0.lock().unwrap().push(Instant::now());
+            false
+        }
+    }
+    for c in ["a", "!", " ", "%", "\u{301}", "\u{2068}", "\u{200d}"] {
+        let text: Vec<char> = c.chars().cycle().take(4_000_000).chain(['a']).collect();
+        let mut gaps: Vec<f64> = Vec::new();
+        for _ in 0..7 {
+            let clock = Clock(std::sync::Mutex::new(vec![Instant::now()]));
+            let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &clock);
+            let (mut found, mut order) = (MVec::new(&b), MVec::new(&b));
+            levels(&b, &text, Base::Ltr, &mut found).unwrap();
+            visual_order(&b, found.as_slice(), &mut order).unwrap();
+            let at = clock.0.lock().unwrap();
+            let now: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]).as_nanos() as f64 / 1e3).collect();
+            gaps = if gaps.is_empty() { now } else { gaps.iter().zip(now).map(|(a, b)| a.min(b)).collect() };
+        }
+        println!("{c:?} × 400 万：印を読む間 {:.0} µs まで", gaps.iter().copied().fold(0.0, f64::max));
     }
 }

@@ -90,9 +90,9 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             "picks-numbers",
             picks(RTL, &[EN, CS, EN, ET, ET, AL, EN, CS, NSM, EN, AN, CS, AN, ET, EN, L, ET, EN, 16, EN]),
         ),
-        ("picks-deep-embeddings", picks(0, &deep(&[LRE, RLE, RLO], &[PDF]))),
-        ("picks-deep-isolates", picks(AUTO, &deep(&[LRI, FSI, RLI], &[PDI]))),
-        ("picks-deep-mixed", picks(RTL, &deep(&[RLI, LRO, FSI, RLE], &[PDI, PDF, PDF]))),
+        ("picks-deep-embeddings", picks(0, &deep(&[LRE, LRO], &[PDF]))),
+        ("picks-deep-isolates", picks(AUTO, &deep(&[LRI, FSI], &[PDI]))),
+        ("picks-deep-mixed", picks(RTL, &deep(&[RLI, RLO, RLE], &[PDI, PDF, PDF]))),
         (
             "picks-isolates",
             picks(AUTO, &[FSI, WS, LRI, L, PDI, R, PDI, EN, RLI, PDI, NSM, LRO, FSI, AL, PDI, PDI, ON, PDF, RLI, AN]),
@@ -168,6 +168,7 @@ fn seeds_reach_the_end() {
         assert_ok(&out, &heap, name);
         assert_eq!(out.limited, name == "limited", "{name}");
         assert_eq!(out.compared, name != "limited" && name != "levels", "{name}");
+        assert!(!name.starts_with("picks-deep") || out.deepest >= 124, "{name}：{}", out.deepest);
     }
 }
 
@@ -219,7 +220,8 @@ fn random_texts_match_the_rules() {
     let runs: usize = std::env::var("SUMIE_BIDI_RUNS").ok().map_or(10_000, |s| s.parse().unwrap());
     for n in 0..runs {
         let few: Vec<u8> = (0..4).map(|_| rng.below(64) as u8).collect();
-        let len = 1 + rng.below(if n % 8 == 0 { 192 } else { 24 }) as usize;
+        let longest = if rng.below(8) == 0 { 192 } else { 24 };
+        let len = 1 + rng.below(longest) as usize;
         let mut data = vec![PICK | rng.below(4) as u8, 0];
         for _ in 0..len {
             data.push(match n % 4 {
@@ -236,13 +238,34 @@ fn random_texts_match_the_rules() {
     assert!(moved > runs / 3, "{moved}");
 }
 
+/// 深さの上限の前後での、あふれた埋め込みと囲みの数え方（X2〜X7）：深い入れ子の後ろに、制御の字と括弧を乱数でつなぐ。
+#[test]
+fn overflows_match_the_rules() {
+    let picks = [LRE, RLE, LRO, RLO, LRI, RLI, FSI, PDF, PDF, PDF, PDI, PDI, PDI, L, R, EN, ON, OPEN, CLOSE];
+    let mut rng = ChaCha::from_u64(0x5eed_0604);
+    let mut deep = 0;
+    for n in 0..4_000 {
+        let start = [LRE, RLE, LRO, RLO, LRI, RLI][rng.below(6) as usize];
+        let mut data = vec![PICK | rng.below(2) as u8, 0];
+        data.extend(std::iter::repeat_n(start, 58 + rng.below(8) as usize));
+        for _ in 0..rng.below(40) {
+            data.push(picks[rng.below(picks.len() as u64) as usize]);
+        }
+        let out = bidi_ops(&data);
+        assert!(out.check == Check::Ok && out.compared, "{n} 件目：{:?} {:?}", out.check, shrunk(data));
+        deep += usize::from(out.deepest >= 124);
+    }
+    assert!(deep > 1_500, "{deep}");
+}
+
 /// 段の並びだけの見た目の順を、段ごとに裏返す書き方と照らす。
 #[test]
 fn random_levels_match_reversal() {
     let mut rng = ChaCha::from_u64(0x5eed_0603);
     for n in 0..20_000 {
         let top = [2, 3, 5, 9, 126, 256][n % 6];
-        let len = rng.below(if n % 16 == 0 { 512 } else { 20 }) as usize;
+        let longest = if rng.below(16) == 0 { 512 } else { 20 };
+        let len = rng.below(longest) as usize;
         let data: Vec<u8> = [LEVELS, 0].into_iter().chain((0..len).map(|_| rng.below(top) as u8)).collect();
         let out = bidi_ops(&data);
         assert_eq!((out.check, out.chars), (Check::Ok, len), "{n} 件目 {data:?}");
@@ -289,7 +312,8 @@ fn bidi_survives_cancellation() {
 /// 区切り・深い段と浅い段の行き来など。どれも手間は長さにほぼ比例する（2 乗にならない）。
 #[test]
 fn long_runs_on_a_small_stack() {
-    let scans: Vec<u8> = [OPEN; 63].into_iter().chain([SQUARE_CLOSE; 937]).collect();
+    // 開く括弧が 64 個になると探しをやめるので、囲みで分ける
+    let scans: Vec<u8> = [&[RLI][..], &[OPEN; 63], &[SQUARE_CLOSE; 935], &[PDI]].concat();
     let dives: Vec<u8> = [&[RLI; 62][..], &[L], &[PDI; 62], &[L]].concat();
     let texts: [&[u8]; 24] = [
         &[FSI],

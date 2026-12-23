@@ -68,7 +68,7 @@ RGBA8（乗算済み）
 
 | 層 | モジュール |
 |---|---|
-| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表と、それで決まる字の区切り・分解と合成・大文字と小文字）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
+| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表と、それで決まる字の区切り・分解と合成・大文字と小文字・双方向の段と順）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
 | 1 幾何の型 | `geom`（変形・パス・平坦化・線の外形・破線。字句を知らない） |
 | 2 読み取り | `xml` → `css` → `values`（`geom` の型を作る）→ `style` → `doc` |
 | 3 フォントと文字 | `font` → `text` |
@@ -1509,8 +1509,9 @@ M6 の単位ごとの決め（足す単位が、自分の行の下に書く）�
 
 - B（双方向の段と見た目の順・M6 の表）：`unicode::bidi`（層 0）。仕様は UAX #9 の改訂 52（Unicode 18.0.0）で、段落 1 つの字ごとの段を決める
   `levels` と、1 行の段の並びから見た目の順を作る `visual_order` の 2 つの口を持つ
-  - `levels` が受けるのは、段落 1 つ（`text` の全体。字の U+2029・U+0085 では切る）の字に、CSS の `direction`・`unicode-bidi` と塊の囲みを
-    表す制御の字を差し込んだ並び（作るのは Y）。段落の向きは左から右・右から左・初めの強い字（P2・P3）の 3 つ
+  - `levels` が受けるのは、段落 1 つの字に、CSS の `direction`・`unicode-bidi` と塊の囲みを表す制御の字を差し込んだ並び。段落は `text` の全体で、
+    字の U+2029・U+0085 があればそこで切る。切るのも、切った先で囲み・埋め込み・上書きを開き直すのも、制御の字を差し込むのも呼び手（Y）。
+    段落の向きは左から右・右から左・初めの強い字（P2・P3）の 3 つ
   - `visual_order` は段の並びだけを見るので、字でも、字のまとまりでも、字形の並びでも使える。1 つのまとまりに 1 つの段を渡すこと
   - 手間は字の数に比例する。囲みの始めと終わりの対（BD9）・FSI の初めの強い字・段の区切りのつなぎ（BD13）・括弧の対（BD16）・見た目の順（L2）は、
     どれも積み上げを使って並びを 1 度なめるだけで決める。1 字あたりに頭打ちの付く手間は、閉じる括弧の相手の探し（63 歩まで）だけ。
@@ -1518,7 +1519,8 @@ M6 の単位ごとの決め（足す単位が、自分の行の下に書く）�
   - X9 で取り除く字（埋め込みと上書きの始めと終わり・ZWJ などの BN）にも段を付ける：前の残る字の段、頭では次の残る字の段、それもなければ段落の
     段。取り除く字だけのために段の区切りができない（UAX #9 はどこに置くかを決めていない。§5.2 の勧めは、頭では段落の段）
   - 上書き（LRO・RLO）の中の結合の記号は、括弧に付く記号（N0 の終わりの決まり）とみない。種類は X6 で変わっていて、W1 の前にはもう NSM でないため
-  - 段落の途中に段落の区切り（B）があるのは呼び手の約束違反だが、開いているものを全部閉じる中立の字として続ける（落ちない）
+  - 段落の途中に段落の区切り（B）があるのは呼び手の約束違反だが、開いているものを全部閉じる中立の字として続ける（落ちない）。段落の向きはその先の
+    字まで探し、FSI の向きはそこまでしか探さない
   - 接続の種類（`Props::joining`）は Joining_Type の 6 つに、シリア文字の形を選ぶのに要る Joining_Group の 2 つ（ALAPH・DALATH RISH。どちらも R）を
     足した 8 つ。縦書きの向き（`Props::vertical`）は 4 つ。鏡の字は `unicode::mirror`
 
@@ -1597,8 +1599,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 | 巨大な数・座標 | 数は有限の `f64` だけ（FR-ST-15）。変形のあとの点が有限でない節は描かない。決まった箱の外の片側にある曲線は平坦化しない。決まった箱で切ってから固定小数にする。平坦化の点の数は見積もりで抑える（§6.1。ADR-32） |
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
-`mutate_unicode.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・`mutate_shape_ot.rs`・
-`mutate_shape_aat.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
+`mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・
+`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
 
 ---
 

@@ -2760,7 +2760,7 @@ fn naive_bidi<'b>(
             _ => matches!(b, B::Rle | B::Rlo | B::Rli),
         };
         let new = least(rtl);
-        let valid = new <= crate::unicode::bidi::MAX_DEPTH && overflow_isolates == 0 && overflow_embeddings == 0;
+        let valid = new <= 125 && overflow_isolates == 0 && overflow_embeddings == 0;
         match b {
             // X2〜X5
             B::Rle | B::Lre | B::Rlo | B::Lro => {
