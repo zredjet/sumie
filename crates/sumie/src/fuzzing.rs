@@ -6076,6 +6076,9 @@ fn run_text_layout<'b>(
         if far(p.x, n.x) || far(p.y, n.y) || far(p.stretch, n.stretch) {
             return Ok(Check::Violation("かけらの位置か伸びが、素朴な求め方と違う"));
         }
+        if far(p.width * p.stretch, n.width) {
+            return Ok(Check::Violation("かけらの幅が、素朴な求め方と違う"));
+        }
         let cells = laid.cells.as_slice().get(p.cells.from as usize..p.cells.to as usize).unwrap_or(&[]);
         if cells.last().is_none_or(|c| far(c.to, n.length)) {
             return Ok(Check::Violation("かけらの長さが、素朴な求め方と違う"));

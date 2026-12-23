@@ -304,6 +304,9 @@ fn a_cluster_across_nodes_starts_an_empty_piece() {
     c.spans[1] = at_chars(2, 5).dx(&[3.0, 4.0, 1.0]).dy(&[0.0, 6.0]);
     c.spans.push(at_chars(4, 5).x(&[50.0]));
     assert_heads(&lay(&c), &[(0, 0.0, 0.0), (2, 10.0, 0.0), (4, 51.0, 6.0)]);
+    // y を書けば、c の `dy` は消え、`dx` は残る
+    c.spans[2] = at_chars(4, 5).y(&[50.0]);
+    assert_heads(&lay(&c), &[(0, 0.0, 0.0), (2, 10.0, 0.0), (4, 23.0, 50.0)]);
     c.spans.truncate(2);
     // `textLength` の端には、c の見えない位置（自分のずれを足した所）も入る
     c.spans[1] = at_chars(2, 5).dx(&[0.0, -5.0]).length(30.0, LengthFit::SpacingAndGlyphs);
@@ -550,6 +553,12 @@ fn widths_round_up_to_the_pixel_grid() {
     c.scale = 4.0;
     // 20.04 × 64 = 1282.56 → 1283/64 を 4 で割る
     assert_heads(&lay(&c), &[(0, 0.0, 0.0), (1, 1283.0 / 256.0, 0.0), (2, 2566.0 / 256.0, 0.0)]);
+    // 出力の幅は、切り上げたあと・伸ばす前
+    c.spans[0] = at_chars(0, 3).length(2.0 * 3.0 * 1283.0 / 256.0, LengthFit::SpacingAndGlyphs);
+    let l = lay(&c);
+    let cut = (f64::from(4.0_f32 * 15.03) * 64.0).ceil() / 256.0;
+    assert_eq!(l.pieces.iter().map(|p| p.width).collect::<Vec<_>>(), [cut]);
+    assert!(l.pieces[0].stretch > 1.9);
 }
 
 /// 端の数でも、NaN と ±∞ を出さない。
