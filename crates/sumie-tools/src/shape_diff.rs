@@ -789,6 +789,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             names[0]
         ));
     }
+    if arg(args, "--text").is_some() && arg(args, "--texts").is_some() {
+        return Err("--text と --texts は、どちらか 1 つ".into());
+    }
     let lines = match arg(args, "--texts") {
         Some(p) => {
             let all = std::fs::read_to_string(p).map_err(|e| format!("{p}：{e}"))?;
