@@ -290,7 +290,7 @@ fn numbers_and_words() {
 fn children_and_subregion() {
     let g = gathered(&format!(
         "<filter id=\"f\" primitiveUnits=\"userSpaceOnUse\">\
-           <feComponentTransfer x=\"10%\" y=\"5\" width=\"bad\">\
+           <feComponentTransfer x=\"10%\" y=\"5\" width=\"bad\" height=\"\">\
              <feFuncR type=\"table\" tableValues=\"0 1\"/>\
              <feFuncR type=\"linear\" slope=\"2\"/>\
              <feFuncA type=\"discrete\" tableValues=\"1 0.5 0\"/>\
@@ -299,7 +299,7 @@ fn children_and_subregion() {
            <feDiffuseLighting lighting-color=\"red\" surfaceScale=\"2\">\
              <feFoo/><fePointLight x=\"1\" y=\"2\" z=\"3\"/><feDistantLight azimuth=\"9\"/>\
            </feDiffuseLighting>\
-           <feSpecularLighting/>\
+           <feSpecularLighting x=\"10 20\" y=\"5foo\"/>\
          </filter>{R}"
     ));
     let p = g.prims("f");
@@ -310,8 +310,10 @@ fn children_and_subregion() {
     assert_eq!(n[12..18], [1.0, 0.0, 1.0, 3.0, 0.0, 0.0]);
     assert_eq!(n[18..24], [1.0, 0.0, 1.0, 1.0, 0.0, 3.0]);
     assert_eq!(n[24..], [1.0, 0.5, 0.0]);
-    assert_eq!((p[0].sub_set, p[0].sub_bad, p[0].sub_pct), (0b0111, 0b0100, 0b0001));
-    assert_eq!(p[0].sub[..2], [0.1, 5.0]);
+    // 壊れた値は、書いた 0（x・y）と 100%（幅・高さ）
+    assert_eq!((p[0].sub_set, p[0].sub_pct), (0b1111, 0b1101));
+    assert_eq!(p[0].sub, [0.1, 5.0, 1.0, 1.0]);
+    assert_eq!((p[2].sub_set, p[2].sub_pct, p[2].sub), (0b0011, 0b0011, [0.0; 4]));
     assert_eq!(p[1].modes[0], LIGHT_POINT);
     assert_eq!(p[1].color, [255.0, 0.0, 0.0, 1.0]);
     let n = g.nums(&p[1]);

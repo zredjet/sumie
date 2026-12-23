@@ -183,8 +183,8 @@ pub(crate) fn result_space(d: &FilterDef, prims: &[Prim]) -> u8 {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Prim {
-    /// 部分領域の x・y・width・height（`sub_set` のビットが立ち `sub_bad` のビットが立たないものだけ。単位は型紙の
-    /// primitiveUnits で、`sub_pct` のビットは %：userSpaceOnUse なら表示の領域に対する割合）
+    /// 部分領域の x・y・width・height（`sub_set` のビットが立つものだけ。壊れた値は、書いた 0・0・100%・100% とみる。Chrome と
+    /// 同じ。単位は型紙の primitiveUnits で、`sub_pct` のビットは %：userSpaceOnUse なら表示の領域に対する割合）
     pub(crate) sub: [f64; 4],
     /// 色（flood は flood-opacity を掛けた flood-color、照明は lighting-color。r・g・b は 0〜255、α は 0〜1。currentColor は
     /// プリミティブの color で解いた）
@@ -204,9 +204,8 @@ pub(crate) struct Prim {
     pub(crate) kind: u8,
     /// color-interpolation-filters が linearRGB
     pub(crate) linear: u8,
-    /// 部分領域の書いた印・壊れた印・% の印（x・y・width・height の順のビット）
+    /// 部分領域の書いた印と % の印（x・y・width・height の順のビット）
     pub(crate) sub_set: u8,
-    pub(crate) sub_bad: u8,
     pub(crate) sub_pct: u8,
     /// 値が「汚れた」入りに依るか（[`TAINT_SELF`] など。feDisplacementMap が地図を使わずに `in` を通すかの決め。M4 の単位 E2c）
     pub(crate) taint: u8,
@@ -1050,7 +1049,6 @@ fn prim(
         kind,
         linear: 0,
         sub_set: 0,
-        sub_bad: 0,
         sub_pct: 0,
         taint: 0,
         pad: [0; 2],
@@ -1098,16 +1096,13 @@ fn prim(
                     let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
                     p.sub_set |= bit;
                     let axis = REGION.get(k).map_or(Axis::X, |r| r.1);
-                    match region_len(v, font, cx.base, axis, budget)? {
-                        Some((x, is_pct)) => {
-                            if let Some(s) = p.sub.get_mut(k) {
-                                *s = x;
-                            }
-                            if is_pct {
-                                p.sub_pct |= bit;
-                            }
-                        }
-                        None => p.sub_bad |= bit,
+                    let (x, is_pct) =
+                        region_len(v, font, cx.base, axis, budget)?.unwrap_or((if k < 2 { 0.0 } else { 1.0 }, true));
+                    if let Some(s) = p.sub.get_mut(k) {
+                        *s = x;
+                    }
+                    if is_pct {
+                        p.sub_pct |= bit;
                     }
                 } else if let Some(s) = specs.iter().find(|s| s.name == name) {
                     read_num(set, nums_first, s, v, &mut p, budget)?;
@@ -1590,7 +1585,6 @@ pub(crate) fn push_css(
         kind,
         linear: 0,
         sub_set: 0,
-        sub_bad: 0,
         sub_pct: 0,
         taint,
         pad: [0; 2],
@@ -1790,7 +1784,7 @@ impl Units {
         let mut r = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
         for (c, o) in r.iter_mut().enumerate() {
             let bit = 1u8.checked_shl(c as u32).unwrap_or(0);
-            if p.sub_set & bit == 0 || p.sub_bad & bit != 0 {
+            if p.sub_set & bit == 0 {
                 continue;
             }
             *o = self.resolve(def.prim_units, p.sub_pct, c, p.sub.get(c).copied().unwrap_or(0.0));

@@ -664,7 +664,7 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 /// プリミティブ `p`（既定の部分領域は `base`：ユーザー単位の x0・y0・x1・y1）の部分領域が、型紙 `def` の領域と重ならないか。
 fn apart(un: &Units, def: &crate::tree::filter::FilterDef, p: &Prim, base: Option<[f64; 4]>) -> bool {
     let own = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
-    let own = un.single(def.prim_units, p.sub_pct, p.sub_set & !p.sub_bad, p.sub, own);
+    let own = un.single(def.prim_units, p.sub_pct, p.sub_set, p.sub, own);
     !overlaps(own, un.single(def.units, def.pct, 15, def.region, [0.0; 4]))
 }
 
@@ -1120,7 +1120,7 @@ pub(crate) fn geometry(
                     q.user = [x, y, x + w, y + h];
                     // 部分領域と filter の領域がユーザー単位で交わらなければ、同じ画素に掛かっていても空（feTile のほか。M4 の共有の直し）
                     // 1 つも書かなければ、受け継いだ矩形の決めを引き継ぐ（f64 の辺から幅を引き直すと、f32 の和で 1 目盛りだけ重なる矩形が離れる）
-                    let kept = p.sub_set & !p.sub_bad == 0 && (meets & 1 != 0 || (meets != 0 && ins.len() == 1));
+                    let kept = p.sub_set == 0 && (meets & 1 != 0 || (meets != 0 && ins.len() == 1));
                     let off = if kept { meets & 1 == 0 } else { apart(&un, &def, &p, base) };
                     q.user_ok = if off { 2 } else { 1 };
                     q.sub = if p.kind != P_TILE && off { PixelBox::EMPTY } else { meet(to_px(q.user, m), fr) };
