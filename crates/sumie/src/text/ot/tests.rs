@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use sumie_testkit::font_gen::ot::{
-    Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value, lettered,
+    Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Script, Spec, Sub, Value, lettered,
 };
 use sumie_testkit::font_gen::{cmap, cmap12};
 
@@ -250,6 +250,12 @@ fn the_formula_covers_plans_and_long_asks() {
         let seen = shape(&gsub(&[0], vec![single(&[(1, 2)])]), "", by).1;
         assert!(seen.work > 250_000 && seen.work <= ot_shape_most(&seen), "{seen:?}");
     }
+    // 名前は、GSUB と GPOS の一覧で 1 度ずつ探す
+    let list = |k: u16| Script { tag: [b'a', b'a', (k >> 8) as u8, k as u8], default: None, langs: vec![] };
+    let both = LayoutSpec { scripts: (0..5000).map(list).collect(), ..LayoutSpec::simple(&[], vec![]) };
+    let spec = Spec { gsub: Some(both.clone()), gpos: Some(both), ..Spec::default() };
+    let seen = shape(&spec, "", Try { scripts: &names, ..PLAIN }).1;
+    assert!(seen.work <= ot_shape_most(&seen) && ot_shape_most(&seen) * 2 < 3 * seen.work, "{seen:?}");
 }
 
 /// 表のない書体は、字のまま。

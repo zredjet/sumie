@@ -387,17 +387,19 @@ fn block_end(lines: &[&str], at: usize) -> usize {
     lines.len() - 1
 }
 
+/// 並びを順に見る口。
+#[rustfmt::skip]
+const WALKS: [&str; 23] = [
+    ".any(", ".all(", ".find(", ".find_map(", ".position(", ".rposition(", ".for_each(", ".try_for_each(", ".fold(", ".try_fold(",
+    ".reduce(", ".count()", ".max()", ".min()", ".max_by_key(", ".min_by_key(", ".max_by(", ".min_by(", ".contains(", ".nth(",
+    ".skip_while(", ".map_while(", ".eq(",
+];
+
 /// `src` のループと、並びを順に見る口のうち、中で手間も歩数も払わず、すぐ上に「手間：」の注（だれが払うか・なぜ払わなくてよいか）もない
 /// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。字面で書き忘れを拾う目安なので、払いが一部の枝の中だけにあるもの、
 /// `filter(…).next()` のようなつなぎ、注の誤りは見ない：足りているかは、手間の控えと `searches_pay_first` などが見る。
 fn unpaid(src: &str) -> Vec<String> {
     const PAYS: [&str; 5] = [".spend(", "steps.take(", "take_steps(", "take_light(", "take_subtable("];
-    #[rustfmt::skip]
-    const WALKS: [&str; 23] = [
-        ".any(", ".all(", ".find(", ".find_map(", ".position(", ".rposition(", ".for_each(", ".try_for_each(", ".fold(", ".try_fold(",
-        ".reduce(", ".count()", ".max()", ".min()", ".max_by_key(", ".min_by_key(", ".max_by(", ".min_by(", ".contains(", ".nth(",
-        ".skip_while(", ".map_while(", ".eq(",
-    ];
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
@@ -409,8 +411,11 @@ fn unpaid(src: &str) -> Vec<String> {
         let is_loop = has("while") || has("loop") || has("for") && has("in");
         let body = &lines[i..=block_end(&lines, i)];
         let pays = body.iter().any(|l| PAYS.iter().any(|p| l.split("//").next().unwrap().contains(p)));
-        // 数の範囲（`(1..=3).contains(…)`）は並びを見ない
-        let walks = WALKS.iter().any(|w| code.replace(").contains(", "").contains(w));
+        // 数の範囲の `(1..=3).contains(…)` は、並びを見ない
+        let range = |w, before: &str| {
+            w == ".contains(" && before.ends_with(')') && before.rsplit('(').next().unwrap().contains("..")
+        };
+        let walks = WALKS.iter().any(|&w| code.split_once(w).is_some_and(|(before, _)| !range(w, before)));
         if code.contains("lower_bound") || !said && (is_loop && !pays || walks) {
             out.push(format!("{}：{code}", i + 1));
         }
@@ -431,16 +436,20 @@ fn the_scan_sees_loops_and_walks() {
         "for g in list {\nsteps.take_remembered(1);\n}",
         "for g in list { // budget.spend(1)\n}",
         "// 払わない\nfor g in list {\n}",
-        "list.iter().max()",
-        "list.contains(&g)",
+        "list.as_slice().contains(&g)",
+        "(1..n).any(f)",
         "// 手間：上で払った\nlower_bound(list, f)",
     ] {
         assert_eq!(seen(bad), 1, "{bad}");
+    }
+    for walk in WALKS {
+        assert_eq!(seen(&format!("list.iter(){walk}")), 1, "{walk}");
     }
     for good in [
         "for g in list {\nbudget.spend(1)?;\n}",
         "// 手間：4 つ\n// 続き\nfor g in list {\n}",
         "impl Plain for Link {}",
+        "Ok((1..=3).contains(&format))",
     ] {
         assert_eq!(seen(good), 0, "{good}");
     }

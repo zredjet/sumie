@@ -18,7 +18,7 @@ use crate::font::sfnt::Tag;
 pub(super) fn search(budget: &Budget<'_>, n: usize, before: impl Fn(usize) -> bool) -> Result<usize, Error> {
     budget.spend(cost::ot_search(n as u64))?;
     let (mut lo, mut hi) = (0usize, n);
-    // 手間：上で、見る記録の数の上を払った
+    // 手間：上で、件数の桁に応じて払った（回るのは、桁の数か、それより 1 つ多いだけ）
     while lo < hi {
         let mid = lo.midpoint(hi);
         if before(mid) {
