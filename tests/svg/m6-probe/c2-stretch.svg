@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="335" height="50">
+<rect width="335" height="50" fill="#fff"/>
+<text x="8" y="30" font-family="'Noto Sans'" font-size="20" style="text-decoration:underline dotted" textLength="95" lengthAdjust="spacingAndGlyphs">Hanoi</text>
+<text x="118" y="30" font-family="'Noto Sans'" font-size="20" style="text-decoration:underline dashed" textLength="95" lengthAdjust="spacingAndGlyphs">Hanoi</text>
+<text x="228" y="30" font-family="'Noto Sans'" font-size="20" style="text-decoration:underline wavy" textLength="95" lengthAdjust="spacingAndGlyphs">Hanoi</text>
+
+</svg>

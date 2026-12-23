@@ -23,13 +23,13 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
         "C1",
         "飾りの線の位置",
         "下線の上の端 ＝ ceil(t/2)、上線の上の端 ＝ −(A ＋ floor(t))、取り消し線の中心 ＝ −A/3。線は字と\
-         同じだけ動くが、`tspan` の中の字では、`tspan` の箱のずれの和を画面の px で四捨五入する（字は丸めない）。`dominant-baseline=\"middle\"` の\
-         上線は、x の高さ ÷ 2 が整数でなければ、さらに 1 px 上。",
+         同じだけ動く。`tspan` の中では、箱のずれの和を画面の px で四捨五入した分だけ、字も線も動く（DOM の値は丸めない）。\
+         `dominant-baseline=\"middle\"` の上線は、x の高さ ÷ 2 が整数でなければ、さらに 1 px 上。",
     ),
     (
         "C2",
         "二重・点線・破線・波の形",
-        "二重は t ＋ 1 ずらした 2 本（取り消し線は floor(t ＋ 1)）。点線は w ≤ 3 なら四角、4 からは丸。破線は両端が棒で終わる。波は\
+        "二重は t ＋ 1 ずらした 2 本（取り消し線は floor(t ＋ 1)）。点線は w ≤ 3 なら四角（短い線は、2w までは通し、3w までは点と間を 3 等分）、4 からは丸。破線は両端が棒で終わる。波は\
          周期 2·floor(2t ＋ 1) ＋ 1。点線・破線は画素に寄せ、実線・二重は寄せない。",
     ),
     (
@@ -42,7 +42,7 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
         "途切れ",
         "下線と上線は、帯に当たる字形の左右 min(t, 13) までを空ける（取り消し線は途切れない）。漢字・仮名と、全角の字のほとんどは途切れない。\
          「/」「\\」「_」も途切れない。結合記号は、塊の頭の字で決まる。太さが 1 px に足りない線も途切れる。\
-         点線・破線は、`tspan` の丸めで線だけが動いた分を引いた高さで、当たるかを見る。",
+         基準線のずれた `tspan` では、丸めて動いたあとの字と線で、当たるかを見る。",
     ),
     (
         "C5",
@@ -71,7 +71,7 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
     (
         "C9",
         "右から左と縦書きの箱",
-        "右から左は [x − 送り, x]。縦書きの幅は A ＋ D を x を中心に置いたもの、`sideways` は [x − D, x ＋ A]。`rotate` の軸は (x − (A ＋ D)/2, y ＋ A)。",
+        "右から左は [x − 送り, x]。縦書きの幅は A ＋ D を x を中心に置いたもの、`sideways` は [x − D, x ＋ A]。`rotate` の軸は（箱の左の端, 箱の上の端 ＋ A）。",
     ),
     ("C10", "`middle` の x の高さ", "「x」の字形の上の端 ÷ 2（`OS/2` の値より字形が先）。"),
     (
@@ -122,6 +122,14 @@ fn lines(out: &mut Vec<Case>) {
         + &shifted("288", "", " alignment-baseline=\"middle\"");
     let label = "基準線のずれ（`baseline-shift` 3.5・−2.6、`dominant-baseline` の `middle`・`hanging`、`alignment-baseline=\"middle\"`）";
     out.push(case("C1", "c1-baseline", label, (360, 76), body));
+    let line = "text-decoration:underline";
+    let middle = " dominant-baseline=\"middle\"";
+    let body = text("8", "40.4", 16.0, NOTO, line, middle, "Eat")
+        + &text("48", "40.4", 16.0, NOTO, line, middle, "<tspan>Eat</tspan>")
+        + &text("108", "40.4", 16.0, NOTO, line, "", "<tspan dy=\"-1.7\">Eat</tspan>")
+        + &text("148", "40.4", 16.0, NOTO, line, "", "<tspan baseline-shift=\"1.7\">Eat</tspan>");
+    let label = "字の丸め（`y` は 40.4）：`middle` の `text` の直下と `tspan` の中、`dy=\"-1.7\"` と `baseline-shift=\"1.7\"`。どちらも右の組が 1 px 上";
+    out.push(case("C1", "c1-rounded", label, (190, 60), body));
     for (shape, ja) in &SHAPES[1..] {
         let mut body = String::new();
         for (i, (kind, _)) in KINDS.iter().enumerate() {
@@ -159,6 +167,20 @@ fn lines(out: &mut Vec<Case>) {
         .map(|(i, s)| text(&(8 + 46 * i).to_string(), "26", 24.0, NOTO, "text-decoration:underline dashed", "", s))
         .collect();
     out.push(case("C2", "c2-dashed-short", "短い破線（棒 2 つに足りない長さから）", (340, 46), body));
+    let body = [14.0, 18.0, 20.0, 24.0, 26.0, 30.0, 34.0, 38.0]
+        .iter()
+        .enumerate()
+        .map(|(i, fs)| text(&(8 + 30 * i).to_string(), "36", *fs, NOTO, "text-decoration:underline dotted", "", "i"))
+        .collect();
+    out.push(case("C2", "c2-dotted-short", "短い点線（1 字だけの下線。14〜38 px）", (250, 56), body));
+    let body = [("dotted", 8), ("dashed", 118), ("wavy", 228)]
+        .map(|(shape, x)| {
+            let stretch = " textLength=\"95\" lengthAdjust=\"spacingAndGlyphs\"";
+            text(&x.to_string(), "30", 20.0, NOTO, &format!("text-decoration:underline {shape}"), stretch, "Hanoi")
+        })
+        .concat();
+    let label = "`spacingAndGlyphs` で伸ばした字の点線・破線・波（線も一緒に伸びる）";
+    out.push(case("C2", "c2-stretch", label, (335, 50), body));
     let body = [("solid", 8.0), ("double", 68.0), ("dotted", 128.0), ("dashed", 188.0), ("wavy", 248.0)]
         .iter()
         .map(|(shape, x)| {
@@ -269,6 +291,12 @@ fn skips(out: &mut Vec<Case>) {
         "結合記号（下の点・下の線）",
         (340, 70),
         text("8", "40", 38.0, NOTO, deco, "", "a\u{323}n\u{323}b\u{331}x\u{323}\u{331}"),
+    );
+    one(
+        "c4-mark-cjk",
+        "漢字に付いた記号は途切れず、ラテンの字に付いた記号は途切れる",
+        (340, 70),
+        text("8", "40", 38.0, MPLUS, deco, "", "永\u{323}永\u{331}a\u{323}n\u{331}"),
     );
 }
 
@@ -453,7 +481,7 @@ fn bidi(out: &mut Vec<Case>) {
     one("dx", "`dx` では切れない", "", "سلا<tspan dx=\"6\">م ab!</tspan>");
     one("tail", "終わりの空白（右から左）", rtl, "ab  <tspan x=\"170\" y=\"64\">ab  </tspan>");
     one("path", "textPath の前で切れる", "", "سلام!<textPath path=\"M20 64H380\">سلام 12!</textPath>ab");
-    one("isolate", "CSS の囲みは塊の先へ続かない", "", {
+    one("isolate", "CSS の囲みは塊ごとに閉じて、次の塊で開き直す", "", {
         "ab<tspan direction=\"rtl\" style=\"unicode-bidi:isolate\">12 cd<tspan x=\"170\" y=\"64\">34 ef!</tspan></tspan>"
     });
     one("override", "字で書いた U+202E は塊の先へ続かない", "", "ab&#x202e;cd<tspan x=\"170\" y=\"64\">efg</tspan>");
@@ -503,6 +531,14 @@ fn boxes(out: &mut Vec<Case>) {
         "writing-mode:vertical-rl;text-orientation:sideways",
         "",
         "漢Ag",
+    );
+    one(
+        "sideways-rotate",
+        "text-orientation: sideways の rotate=\"30\"（軸は中心の線の右へ動く）",
+        MPLUS,
+        "writing-mode:vertical-rl;text-orientation:sideways",
+        " rotate=\"30\"",
+        "漢A",
     );
     one("upright", "text-orientation: upright", MPLUS, "writing-mode:vertical-rl;text-orientation:upright", "", "漢Ag");
     let body = text("60", "130", 28.0, AMIRI, "writing-mode:vertical-rl;direction:rtl", "", "سلام");

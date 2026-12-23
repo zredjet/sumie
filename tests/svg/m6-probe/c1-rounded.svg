@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="190" height="60">
+<rect width="190" height="60" fill="#fff"/>
+<text x="8" y="40.4" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline" dominant-baseline="middle">Eat</text>
+<text x="48" y="40.4" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline" dominant-baseline="middle"><tspan>Eat</tspan></text>
+<text x="108" y="40.4" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline"><tspan dy="-1.7">Eat</tspan></text>
+<text x="148" y="40.4" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline"><tspan baseline-shift="1.7">Eat</tspan></text>
+
+</svg>
