@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "866af433e9276c01fe76d4e878af2c04cd588f86bf334da6aa3cabab69345b6c";
+    const SMALL_DIGEST: &str = "db697e55a804e100d776dde64db70b104d5f025292eaf1d5df037b34c5bfd5f6";
 
     #[test]
     fn small_versions_are_fixed() {

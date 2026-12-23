@@ -334,7 +334,7 @@ fn texts(size: Size) -> Vec<Input> {
             params,
             Draw,
             if name == "text-marks-missing-100000" {
-                "まとまりの全部を持つ書体を探すときに、書体ごとに 10 万個をなめ直さない。試験の書体では、数えた手間で見る（選びは上限の約 17%。なめ直せば、18 書体でも約 5 割か、それ以上）。システムの書体なら、なめ直せば断る"
+                "まとまりの全部を持つ書体を探すときに、書体ごとに 10 万個をなめ直さない。試験の書体では、数えた手間で見る（選びは上限の約 17%。なめ直せば、18 書体でも約 5 割から 10 割）。システムの書体なら、なめ直せば断る"
             } else {
                 "記号の位置（-sorted- では並べ替えも）が 2 乗にならない（正しければ、組版は上限の約 57%・-sorted- は約 66%。2 乗なら断る）"
             },
@@ -698,7 +698,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-fe-image",
         "400×200・約 1,000 字の text × 10 の群を feImage で引く filter を、全面の rect 100 個に掛ける（約 100 万字）",
         Draw,
-        "feImage の参照先の文字の見積もりの漏れ（漏れていれば、見積もりの段を通ったあと、計画か描く段の手間が見積もりを超えて断る）",
+        "feImage の参照先の文字の見積もりの漏れ（漏れていれば、見積もりの段を通ったあと、木を作る段・計画・描く段のどれかの手間か確保が、見積もりを超えて断る。参照の倍だけの漏れは断らないことがあるので、数えた木の手間の見積もりに、参照の数の 100 が掛かっているかを見る）",
         document(400, 200, LATIN, "", &{
             let rects = "<rect width=\"400\" height=\"200\" filter=\"url(#f)\"/>\n".repeat(size.of(100, 3));
             format!(
@@ -710,7 +710,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-filtered-tile",
         "400×200・約 1,000 字の text × 10 の 400×200 のタイルの pattern で塗った全面の rect 100 個に、ぼかしの filter を掛ける（木を作る手間は約 100 万字の分で、塗るタイルは 1 枚を共有する）",
         Draw,
-        "filter の中の pattern のタイルの文字の見積もりの漏れ（漏れていれば、見積もりの段を通ったあと、木を作る段か計画の段の手間が見積もりを超えて断る。描く段は、ほぼ全部がぼかしの手間）",
+        "filter の中の pattern のタイルの文字の見積もりの漏れ（漏れていれば、見積もりの段を通ったあと、木を作る段か計画の段の手間が見積もりを超えて断る。参照の倍だけの漏れは断らないので、数えた木の手間の見積もりに、参照の数の 100 が掛かっているかを見る。描く段は、ほぼ全部がぼかしの手間）",
         document(400, 200, LATIN, "", &{
             let rects =
                 "<rect width=\"400\" height=\"200\" fill=\"url(#p)\" filter=\"url(#f)\"/>\n".repeat(size.of(100, 3));
@@ -892,6 +892,17 @@ mod tests {
             assert!(letters.len() == n && letters.is_sorted_by(|a, b| a > b), "{name}：大きい順の、別々の字");
         }
         assert_eq!(distinct(letters("text-usual-japanese")), 571);
+        for (name, n) in [
+            ("text-settings-inherited", 100_000),
+            ("text-axes-inherited", 10_000),
+            ("text-settings-texts-1000", 10_000),
+            ("text-axes-texts-2000", 10_000),
+        ] {
+            let lists = values(&input(name).svg, "style");
+            let list = lists.iter().max_by_key(|l| l.len()).expect("指定");
+            let tags = list.split('\'').skip(1).step_by(2).collect();
+            assert_eq!(distinct(tags), n, "{name} の別々の札");
+        }
         // くり返しの数
         for (name, what, n) in [
             ("text-use-400", "<use ", 400),
@@ -995,12 +1006,12 @@ mod tests {
             &[" y=\"20\" font-size=\"12\"", " y=\"35\" font-size=\"20\" stroke=\"#c00\" stroke-width=\".4\""],
         ),
         ("text-use-doubling-style", &["\"bold\"", "\"italic\"", "\"condensed\"", "letter-spacing=\"1\""]),
-        ("text-optical-sizes-", &["font-family=\"'Roboto Flex',system-ui\"", " font-size=\"8.000\""]),
+        ("text-optical-sizes-", &["font-family=\"'Roboto Flex',system-ui\"", " font-size=\"8.000\"", "\">Rg</tspan>"]),
         ("text-settings-inherited", &["style=\"font-feature-settings:'aaaa' 1,'aaab' 1"]),
         ("text-axes-inherited", &["font-family=\"'Roboto Flex',system-ui\"", ":'aaaa' 1,'aaab' 1"]),
         ("text-nested-rotate-1000", &["<tspan rotate=\"5\"><tspan rotate=\"5\">"]),
         ("text-nested-rotate-outer-1000", &["<text y=\"100\"><tspan rotate=\"5\"><tspan><tspan>"]),
-        ("text-length-glyphs-", &[" lengthAdjust=\"spacingAndGlyphs\" textLength=\"15."]),
+        ("text-length-glyphs-", &[" lengthAdjust=\"spacingAndGlyphs\" textLength=\"15.", "\">Glyph</text>"]),
         ("text-spaces-", &["<text xml:space=\"preserve\" y=\"50\">          "]),
         ("text-empty-tspans-", &["<text y=\"80\">A<tspan/><tspan/>", "<tspan/>B</text>"]),
         (
@@ -1029,7 +1040,7 @@ mod tests {
                 "<text y=\"8\" font-size=\"10\">L",
             ],
         ),
-        ("text-tref-", &["<text y=\"50\"><tref xlink:href=\"#t\"/></text>"]),
+        ("text-tref-", &["<text y=\"50\"><tref xlink:href=\"#t\"/></text>", "<text id=\"t\">tref "]),
         (
             "text-fe-image",
             &[

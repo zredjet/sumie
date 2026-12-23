@@ -22,8 +22,8 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{
-    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_axes, font_glyph,
-    font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape,
+    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, ItemSpan, OtInput, VarAsk, aat_shape, font_axes,
+    font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape, text_items,
 };
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
@@ -447,7 +447,11 @@ fn have_the_sizes_they_say(size: Size) {
     };
     let mut coords = [0; 64];
     coords[0] = 8192;
-    assert_eq!(shape("font-var-regions", &coords).0.regions, size.of(2048, 64));
+    // 領域の重み（領域 × 軸 × 8）は、組版と送りのそれぞれで払う
+    let regions = size.of(2048u16, 64);
+    let weights = u64::from(regions).saturating_mul(64 * 8);
+    let done = shape("font-var-regions", &coords).0;
+    assert!(done.regions == usize::from(regions) && done.work >= weights, "{}", done.work);
     assert_eq!(shape("font-gsub-cluster-positions", &[]).1, size.of(6000, 60));
     assert_eq!(shape("font-gsub-cluster-positions", &[]).2, 1);
     for what in [" x=\"0 1 ", " rotate=\"0 1 ", " dx=\"0 1 ", " letter-spacing=\"1\"", " textLength=\"400\""] {
@@ -488,6 +492,32 @@ fn have_the_sizes_they_say(size: Size) {
     assert!(
         ["font-weight=\"700\"", "font-style=\"italic\""].iter().all(|a| bold.contains(a)) && !bold.contains("stroke")
     );
+    // 書体は太字でも斜体でもないので、どちらも合成する
+    let slanted = FontQuery {
+        families: &[("Sumie Bomb", true)],
+        weight: 700.0,
+        stretch: 100.0,
+        slope: FontSlope::Italic,
+        language: "",
+        text: &['A'; 4],
+    };
+    let span = ItemSpan {
+        font: slanted,
+        caps: 0,
+        trim: 0,
+        features: &[],
+        proportional: false,
+        axes: &[],
+        spacing: 0.0,
+        synthesis: [true; 3],
+        placed: &[],
+        apart: &[],
+    };
+    let mut marks = Vec::new();
+    let bold = font_set(&input("font-cff-curves-bold").fonts).unwrap();
+    text_items(&bold, &StyleDefaults::USVG, &[span], &|_, _, _| 0, &mut |p| marks.push(p.marks & 3), &mut |_| ())
+        .unwrap();
+    assert_eq!(marks, [3; 4]);
     // 曲線の字は、字の型に寄る大きさ（1 em の内）
     for name in ["font-cff-curves", "font-cff-curves-bold"] {
         let source = FontSource { key: FontKey([0; 32]), data: Arc::new(input(name).fonts.first().unwrap().clone()) };
@@ -521,7 +551,15 @@ fn have_the_sizes_they_say(size: Size) {
     };
     let mut advances = Vec::new();
     let asks = [400.0, 650.0, 900.0].map(ask);
-    font_variations(&regions, Some(0), &asks, 1..2, &Never, &mut |v| advances.extend(v.advance));
+    let mut paid = Vec::new();
+    let done = font_variations(&regions, Some(0), &asks, 0..2, &Never, &mut |v| {
+        paid.push(v.advance_work);
+        advances.extend(v.advance);
+    });
+    // 既定の太さの 400 のほかの 2 組は、重みを 1 度ずつと、字形ごとに差分（領域 1 つに 4）を払う
+    let deltas = weights / 128;
+    assert!(paid.iter().skip(2).all(|p| *p >= deltas), "{paid:?}");
+    assert!(done.work >= weights.saturating_mul(2), "{}", done.work);
     advances.sort_unstable();
     advances.dedup();
     assert_eq!(advances.len(), 3, "{advances:?}");

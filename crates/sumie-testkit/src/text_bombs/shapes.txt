@@ -35,7 +35,7 @@ font-glyf-turned-each 小 字 20・要素 2・違う要素 2・長い値 28・�
 font-gpos-cursive-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-cursive-chain 小 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-cursive-swing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3984）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-cursive-swing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3384）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-swing 小 字 3000・要素 2・違う要素 2・長い値 28・書体 1（3384）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-far-pairs 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3932）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-far-pairs 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-mark-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
