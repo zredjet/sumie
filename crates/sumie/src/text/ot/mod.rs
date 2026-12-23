@@ -77,8 +77,9 @@ impl<'a> Layout<'a> {
     }
 
     /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）があるか。`gpos` は、この区切りで GPOS を当てるか（書体が持っていても、
-    /// H が当てないと決める区切りがある）。`kern` は、この区切りの文字の種類が `kern` 表を許すか（architecture.md §7.1。タイなどでは
-    /// 許さない。feature の値は見ない）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
+    /// H が当てないと決める区切りがある）。`kern` は、この区切りの文字の種類と GSUB で選ばれた名前が `kern` 表を許すか
+    /// （architecture.md §7.1。タイなどでは許さない。feature の値は見ない）。Apple の形の `kern` の交わる向きの副表は、HarfBuzz は数えるが、
+    /// ここでは見ない（AAT の組版が読む。H が合わせる）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
     /// （[`gpos::Placing::drop_mark_advances`]）。
     pub(crate) fn places_marks(&self, gpos: bool, kern: bool) -> bool {
         gpos && self.has(Side::Gpos) || kern && self.crosses

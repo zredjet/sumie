@@ -198,7 +198,7 @@ fn cross_stream_needs_no_gpos() {
     assert_eq!(layout_of(&by(*b"zzzz"), false), ([0, 50, 50], true));
     let along = Spec { kern: vec![(1, sorted(&[(1, 2, 20)]))], ..by(*b"zzzz") };
     assert_eq!([true, false].map(|gpos| layout_of(&along, gpos).1), [true, false]);
-    // `kern` 表を当てない文字の種類では、交わる向きの副表も、記号の位置を決める表に数えない
+    // `kern` 表を許さない区切り（文字の種類と、GSUB で選ばれた名前で決まる）では、交わる向きの副表も、記号の位置を決める表に数えない
     let data = Arc::new(spec(subs()).tables(lettered(&CHARS, 24)).build());
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
