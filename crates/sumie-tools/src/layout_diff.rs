@@ -306,6 +306,7 @@ fn own_ticks(way: u64, [units, em, px]: [f64; 3], gaps: [f64; 2], scale: f64) ->
     let step = match (ratio, way) {
         (true, _) => single(units / em) * single(px),
         (false, 7) => units * single(px) / em,
+        (false, 10) => units * single(single(px) / em),
         (false, _) => units * (single(px) / em),
     };
     let gaps = gaps.map(|v| match way {
@@ -320,7 +321,7 @@ fn own_ticks(way: u64, [units, em, px]: [f64; 3], gaps: [f64; 2], scale: f64) ->
 }
 
 /// [`own_ticks`] の、間違い方の数。
-const WAYS: u64 = 9;
+const WAYS: u64 = 10;
 
 /// 1 字ごとに切れる同じ字の並びで、`way` の丸め方の違いがあれば、かけらの幅が 1 目盛り変わるように、大きさと間を選んだもの（差は、字の数だけ
 /// 積もる。乱数だけの文では、1/64 px の境の 1/65,536 px となりに来る幅は、ほとんど出ない）。変形は、[`chrome_number`] で読んでも変わらない
@@ -366,6 +367,8 @@ fn aimed_line(fonts: &FontSet, r: &mut ChaCha, name: String, way: u64) -> Result
         for _ in 0..5_000 {
             // 割る順の違いは、送りが大きい所に出やすい（f32 の終わりの桁が、1/65,536 px に近い）
             let on_screen = match way {
+                // 境のすぐそばと、少し離れた所
+                4 if r.chance(1, 2) => 255.0 + (r.unit_f64() * 200.0).round() / 100.0,
                 4 => number(r, 200.0, 320.0),
                 7 => number(r, 100.0, 256.0),
                 9 => number(r, 300.0, 900.0),
