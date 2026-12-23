@@ -11,8 +11,9 @@
 //! （黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
 //! 替えて組む：左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを裏返して左から右に組むだけで、右から左の道を通らない（残りの
 //! 1 件は、その道を見る）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る
-//! （シリア文字だけのつなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
-//! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
+//! （シリア文字だけのつなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。鏡になる字（括弧）も乱数の字にないので、
+//! 鏡の誤りは `shape-diff --direction rtl` で見る。見えない字を消す半分の入力では、まとまりを比べない（付け替えの決めは H のもの。残りの半分で比べる）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
+//! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。同じ組版で向きも同じなら、誤りにする（何も確かめない）。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -606,6 +607,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if arg(args, "--own").is_none_or(|o| o == "sumie") {
         sumie_takes(pair.directions[0])?;
     }
+    let names = [arg(args, "--own").unwrap_or("sumie"), arg(args, "--against").unwrap_or("hb")];
+    if names[0] == names[1] && pair.directions[0] == pair.directions[1] {
+        return Err(format!(
+            "自分と相手がどちらも {} で、向きも同じ：--own か --against か --against-direction を変える",
+            names[0]
+        ));
+    }
     let jobs = num_arg::<usize>(args, "--jobs", 4)?.max(1);
     let mut bad = differing(&(0..count).collect::<Vec<_>>(), seed, &want, jobs, pair);
     if confirm {
@@ -639,7 +647,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         println!("相手  {a}\n自分  {b}");
     }
-    let names = [arg(args, "--own").unwrap_or("sumie"), arg(args, "--against").unwrap_or("hb")];
     let [own, against] = pair.directions;
     println!("自分 {}（{own:?}）・相手 {}（{against:?}）・入力 {count}・違い {}", names[0], names[1], bad.len());
     if bad.is_empty() { Ok(()) } else { Err(format!("違い {}", bad.len())) }
@@ -742,10 +749,22 @@ mod tests {
         for d in [Direction::Rtl, Direction::Ttb] {
             assert!(sumie(&bytes, &case, d).is_err(), "{d:?}");
         }
-        for list in ["--direction rtl", "--direction ttb", "--own hb --against harfrust --confirm"] {
-            // 1 件も組まずに断る（0 件なら、違いも 0）
-            let args: Vec<String> = format!("--count 0 {list}").split(' ').map(String::from).collect();
-            assert!(run(&args).is_err(), "{list}");
+    }
+
+    /// 組む前に断る：sumie に渡せない向き、使えない `--confirm`、何も確かめない組（同じ組版どうし・0 件）。
+    #[test]
+    fn useless_runs_are_refused() {
+        for (list, why) in [
+            ("--count 1 --direction rtl", "向き"),
+            ("--count 1 --direction ttb", "向き"),
+            ("--count 1 --own hb --against harfrust --confirm", "--confirm"),
+            ("--count 1 --own harfrust --against harfrust", "どちらも harfrust"),
+            ("--count 1 --own hb --direction rtl", "どちらも hb"),
+            ("--count 0 --against harfrust", "--count"),
+        ] {
+            let args: Vec<String> = list.split(' ').map(String::from).collect();
+            let e = run(&args).expect_err(list);
+            assert!(e.contains(why) && !e.starts_with("違い"), "{list}：{e}");
         }
     }
 }

@@ -990,6 +990,18 @@ mod tests {
         assert_eq!(extra_ranges(Auto, Direction::Rtl, true), RTL_MORE);
     }
 
+    /// シリア文字だけのつなぎの形が必ず当たる語と、ティフナグの語が、足した文にある（この道具の試験は組まない：字を持つ書体が
+    /// `tests/fonts/` にない。形が変わることは、本家で 1 つずつ切って確かめた）。
+    #[test]
+    fn the_added_texts_reach_every_joining_form() {
+        let has = |part: &str| RTL_SAMPLES.iter().flat_map(|s| s.1.split(' ')).any(|w| w == part || w.ends_with(part));
+        // `fin2`：つながらない字のあとの、語の終わりのアラフ。`fin3`：ダラト・リシュのあと
+        assert!(has("\u{717}\u{710}") && has("\u{715}\u{710}") && has("\u{72a}\u{710}"));
+        // `init`・`medi`・`fina`：つながる字が 3 つ以上。`med2`：リシュのあとの、語の中のアラフ
+        assert!(has("\u{721}\u{720}\u{71f}\u{710}") && has("\u{72a}\u{710}\u{712}"));
+        assert!(RTL_SAMPLES.iter().any(|s| s.1.chars().all(|c| ('\u{2d30}'..='\u{2d67}').contains(&c))));
+    }
+
     /// 同じ組版どうしを同じ向きで比べると、何も確かめていないのに「違い 0」になるので、組む前に断る。
     #[test]
     fn the_same_engine_on_both_sides_is_an_error() {
