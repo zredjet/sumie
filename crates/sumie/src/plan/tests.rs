@@ -143,6 +143,7 @@ impl Builder {
             fuses: MVec::new(&b).freeze(),
             images: MVec::new(&b).freeze(),
             image_px: MVec::new(&b).freeze(),
+            text: crate::tree::text::TextParts::EMPTY,
             verbs: verbs.freeze(),
             coords: coords.freeze(),
             dashes: dashes.freeze(),

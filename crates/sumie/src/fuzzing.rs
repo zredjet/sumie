@@ -1460,6 +1460,7 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
         && a.dashes.as_slice() == b.dashes.as_slice()
         && a.images.as_slice() == b.images.as_slice()
         && a.image_px.as_slice() == b.image_px.as_slice()
+        && a.text.same_tables(&b.text)
         && a.markers.as_slice() == b.markers.as_slice()
         && a.marker_uses.as_slice() == b.marker_uses.as_slice()
         && a.filters.as_slice() == b.filters.as_slice()

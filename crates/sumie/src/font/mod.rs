@@ -59,10 +59,10 @@ pub(crate) struct CoordsNo(pub(crate) u32);
 
 impl Plain for CoordsNo {}
 
-/// 合成の量（書体に太字・斜体がないとき。L が決め、T が輪郭を作る）。どちらも 16.16 の整数で、0 は合成なし。
+/// 合成の量（書体に太字・斜体がないとき。L が決め、T が輪郭の鍵に持ち、P が描く外形に掛ける）。どちらも 16.16 の整数で、0 は合成なし。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code, reason = "L が決め、T が輪郭を作る")]
+#[allow(dead_code, reason = "L が決め、P が掛ける")]
 pub(crate) struct Synth {
     /// 傾き（縦 1 に対する横のずれ）
     pub(crate) slant: i32,

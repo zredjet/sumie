@@ -11,6 +11,7 @@ pub(crate) mod paint;
 pub(crate) mod pattern;
 pub(crate) mod resources;
 pub(crate) mod shape;
+pub(crate) mod text;
 
 use crate::doc::{PixelSize, Size};
 use crate::error::Error;
@@ -49,6 +50,9 @@ pub(crate) const JOIN_BEVEL: u8 = 2;
 pub(crate) const SHAPE_RECT: u8 = 1;
 /// 角の丸い rect・circle・ellipse（線の箱を太さの半分だけ広げる図形。[`crate::plan`] の中身の箱が見る。ADR-246 (4)）。
 pub(crate) const SHAPE_ROUND: u8 = 2;
+/// 節の図形の種類（[`PathNode::shape`]）：字形の並び（中身は [`Tree::glyph_run`]。塗りの規則はいつも非ゼロで、marker は付かない。
+/// M5 の単位 T）。
+pub(crate) const SHAPE_GLYPHS: u8 = 3;
 
 /// 描くパスの節。
 #[repr(C)]
@@ -71,14 +75,15 @@ pub(crate) struct PathNode {
     pub(crate) font_size: f64,
     pub(crate) line_height: f64,
     pub(crate) viewport: [f64; 2],
-    /// 置き場の範囲（始めと長さ）：命令・座標・破線
+    /// 置き場の範囲（始めと長さ）：命令・座標・破線。[`SHAPE_GLYPHS`] の節では、`verbs` は字形の項目、`coords` はかけらの範囲
+    /// （[`text::TextParts`]。パスとして読まない：[`Tree::path`] は空を返す）
     pub(crate) verbs: [u32; 2],
     pub(crate) coords: [u32; 2],
     pub(crate) dashes: [u32; 2],
     pub(crate) flags: u8,
     pub(crate) cap: u8,
     pub(crate) join: u8,
-    /// 図形の種類（[`SHAPE_RECT`]・[`SHAPE_ROUND`] か 0）
+    /// 図形の種類（[`SHAPE_RECT`]・[`SHAPE_ROUND`]・[`SHAPE_GLYPHS`] か 0）
     pub(crate) shape: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]。ADR-123）
     pub(crate) owner: u32,
@@ -644,6 +649,8 @@ pub struct Tree {
     /// 画像と、その画素（RGBA8 の乗算済み。C7。ADR-172）
     pub(crate) images: Frozen<image::ImageRec>,
     pub(crate) image_px: Frozen<u8>,
+    /// 字形の並びの節の中身と、輪郭・線形の変形の表（M5 の単位 T）
+    pub(crate) text: text::TextParts,
     /// 群の入れ子の深さの上限（同時に開く群の数。見積もりと計画の群のカーソルと開いた層の並びの容量）
     pub(crate) group_depth: u32,
     pub(crate) verbs: Frozen<u8>,
@@ -699,6 +706,7 @@ impl Tree {
             self.fuses.bytes(),
             self.images.bytes(),
             self.image_px.bytes(),
+            self.text.table_bytes(),
             self.verbs.bytes(),
             self.coords.bytes(),
             self.dashes.bytes(),
@@ -708,8 +716,11 @@ impl Tree {
         .fold(0u64, |a, &b| a.saturating_add(b))
     }
 
-    /// 節のパス。
+    /// 節のパス（字形の並びの節は空：[`Tree::glyph_run`] で読む）。
     pub(crate) fn path(&self, n: &PathNode) -> PathRef<'_> {
+        if n.shape == SHAPE_GLYPHS {
+            return PathRef { verbs: &[], coords: &[] };
+        }
         let range = |r: [u32; 2]| (r[0] as usize)..(r[0] as usize).saturating_add(r[1] as usize);
         PathRef {
             verbs: self.verbs.as_slice().get(range(n.verbs)).unwrap_or(&[]),

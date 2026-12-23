@@ -602,11 +602,7 @@ fn finish_tree<'b>(
         Some(s) => s,
         None => content_size(&out.bbox),
     };
-    let background = match (paint_background, out.root.as_ref()) {
-        (true, Some(r)) => background_of(d, r, budget)?,
-        (true, None) => background_of(d, &Computed::initial(d.font_size), budget)?,
-        _ => [0.0; 4],
-    };
+    let background = if paint_background { root_background(d, out.root.as_ref(), budget)? } else { [0.0; 4] };
     let (root_font, root_line) =
         out.root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
     let mut report = d.report.copy_in(budget, out.images.broken.as_slice(), crate::report::WarningKind::BrokenImage)?;
@@ -637,6 +633,7 @@ fn finish_tree<'b>(
         images: exact(image_recs)?,
         // 画素の置き場は読む前に大きさの和で 1 度だけ取った（詰めて写さない：写すと画素が 2 倍の山になる）
         image_px: image_px.freeze(),
+        text: crate::tree::text::TextParts::EMPTY,
         group_depth: flat.depth,
         verbs: exact(out.verbs)?,
         coords: exact(out.coords)?,
@@ -648,6 +645,15 @@ fn finish_tree<'b>(
         root_blend: out.root_blend && !out.bbox_only,
         report,
     })
+}
+
+/// 根の背景（根の要素を通らなかった木は初期値で読む。初期値の `Computed` を [`finish_tree`] の積み上げの枠に置かないため分ける）。
+#[inline(never)]
+fn root_background(d: &Document<'_>, root: Option<&Computed>, budget: &Budget<'_>) -> Result<[f64; 4], Error> {
+    match root {
+        Some(r) => background_of(d, r, budget),
+        None => background_of(d, &Computed::initial(d.font_size), budget),
+    }
 }
 
 /// 根の要素の `background-color`（`currentColor` は根の `color`。書いていない・読めなければ透明。resvg・Chrome と同じく描く。
