@@ -218,6 +218,12 @@ impl Tree {
         })
     }
 
+    /// 節 1 つを、描く節の数（`RenderLimits::render_nodes`）で数える量：図形は 1、字形の並びは字形と線の項目の数（空でも 1）。`use` の
+    /// 写しは項目を分け合うので、節の数だけでは描く量がわからない。
+    pub(crate) fn drawn_count(&self, n: &PathNode) -> u64 {
+        self.glyph_run(n).map_or(1, |r| (r.glyphs.len() as u64).saturating_add(r.line_count()).max(1))
+    }
+
     /// 輪郭（表の外なら None）。
     pub(crate) fn outline(&self, no: OutlineNo) -> Option<(&OutlineRec, PathRef<'_>)> {
         let rec = self.text.outlines.as_slice().get(no.0 as usize)?;

@@ -102,6 +102,8 @@ fn glyph_nodes_are_not_paths() {
     assert!(tree.path(&node).verbs.is_empty() && tree.path(&node).coords.is_empty());
     let run = tree.glyph_run(&node).unwrap();
     assert_eq!((run.glyphs.len(), run.pieces.len(), run.line_count()), (2, 1, 0));
+    let empty = PathNode { verbs: [0, 0], coords: [0, 0], ..node };
+    assert_eq!([shape, node, empty].map(|n| tree.drawn_count(&n)), [1, 2, 1]);
     let (rec, path) = tree.outline(run.glyphs[0].outline).unwrap();
     assert_eq!((rec.bounds, path.coords), (bounds, &[5.0, 6.0, 7.0, 8.0][..]));
     assert!(tree.outline(run.glyphs[1].outline).is_none(), "表の外の番号");

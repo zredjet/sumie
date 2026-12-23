@@ -56,7 +56,7 @@ pub struct RenderLimits {
     /// キャンバスの 1 辺と画素の数
     pub canvas_side: u32,
     pub canvas_pixels: u64,
-    /// 描く節の数（pattern などの描き直しを含む）
+    /// 描く節の数（pattern などの描き直しを含む。文字は、字形と飾りの線 1 つずつを 1 と数える）
     pub render_nodes: u64,
     /// 見積もり自身の手間と確保（`Tree::estimate`・`Plan::estimate_region`）
     pub estimate_work: u64,
