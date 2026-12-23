@@ -223,7 +223,7 @@ pub(super) static OWN_WIDTHS: [Tag; 9] = [
 fn wish(book: &mut StyleBook<'_>, input: &TextInput<'_>, no: u32) -> Result<SpacingTrim, Error> {
     let trims = |s: &&TextStyle| s.trim != SpacingTrim::SpaceAll && s.variants & variants::PROPORTIONAL_WIDTH == 0;
     let Some(style) = input.style(no).filter(trims) else { return Ok(SpacingTrim::SpaceAll) };
-    Ok(if book.own_widths(input, style)? { SpacingTrim::SpaceAll } else { style.trim })
+    Ok(if book.widths(input, style)?.own { SpacingTrim::SpaceAll } else { style.trim })
 }
 
 /// 字ごとの、詰める印。`shapes` は、もとの字（[`TextInput::chars`]）の番号から、その字を描く書体の [`PunctShapes`] を返す（詰めうる字に

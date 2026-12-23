@@ -534,7 +534,8 @@ pub fn text_items(
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let (text, lists) = (Text::new(&budget, style, spans)?, FallbackLists::new(&budget, style)?);
     let input = text.input();
-    let (mut selector, mut book) = (FontSelector::new(&budget, set, lists.all()), StyleBook::new(&budget));
+    let mut selector = FontSelector::new(&budget, set, lists.all());
+    let mut book = StyleBook::new(&budget);
     let built = build_items(
         &budget,
         set,

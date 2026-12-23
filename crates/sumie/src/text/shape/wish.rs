@@ -4,7 +4,7 @@
 //! 同じものを 2 度求めたら、OpenType の表では後のものが勝ち、`morx` では先のものが勝つ。
 
 use super::super::caps::CapsWay;
-use super::super::input::{CapsVariant, FeatureValue, Kerning, TextInput, TextRendering, TextStyle, single, variants};
+use super::super::input::{CapsVariant, FeatureValue, Kerning, TextRendering, TextStyle, single, variants};
 use super::super::item::TextItem;
 use super::super::normalize::NormChar;
 use super::super::ot::plan::{FeatureRange, FontFeature};
@@ -13,7 +13,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::font::sfnt::Tag;
-use crate::mem::{MVec, stable_sort};
+use crate::mem::MVec;
 use crate::unicode::{Break, Category, props};
 
 /// いつも当てる組（横書きの左から右。HarfBuzz の既定の組のうち、`rand` を除く。`hb-shape` 15.2.0 の動き）。名前の順。
@@ -84,10 +84,11 @@ fn caps_features(caps: CapsVariant, way: CapsWay) -> &'static [Tag] {
     }
 }
 
-/// 値の組が求める feature を、当てる順に `out` に並べる（前の中身は捨てる）。
+/// 値の組が求める feature を、当てる順に `out` に並べる（前の中身は捨てる）。`settings` は、並べた `font-feature-settings`
+/// （[`StyleBook::settings`](super::super::book::StyleBook::settings)）。
 pub(super) fn asked_features(
     budget: &Budget<'_>,
-    input: &TextInput<'_>,
+    settings: &[FeatureValue],
     style: &TextStyle,
     way: CapsWay,
     chws: bool,
@@ -122,37 +123,10 @@ pub(super) fn asked_features(
     for &tag in caps_features(style.caps, way) {
         add(tag, 1)?;
     }
-    append_settings(budget, input.features(style), out)?;
+    out.append_slice(settings)?;
     for &(_, tag) in POSITIONS.iter().filter(|v| has(v.0)) {
         out.push(FeatureValue { tag, value: 1 })?;
     }
-    Ok(())
-}
-
-/// `font-feature-settings` の並びを、名前の順に `out` の後ろに足す（同じ名前は後の値だけ。Chrome 159）。
-fn append_settings(
-    budget: &Budget<'_>,
-    settings: &[FeatureValue],
-    out: &mut MVec<'_, FeatureValue>,
-) -> Result<(), Error> {
-    let from = out.len();
-    out.append_slice(settings)?;
-    let own = out.as_mut_slice().get_mut(from..).unwrap_or(&mut []);
-    stable_sort(budget, own, |a, b| a.tag.0 < b.tag.0)?;
-    // 残すものを前へ詰める
-    let mut kept = 0usize;
-    let mut before = None;
-    for k in 0..own.len() {
-        budget.spend(1)?;
-        let Some(&f) = own.get(k) else { break };
-        if before.replace(f.tag) != Some(f.tag) {
-            kept = kept.saturating_add(1);
-        }
-        if let Some(slot) = kept.checked_sub(1).and_then(|k| own.get_mut(k)) {
-            *slot = f;
-        }
-    }
-    out.truncate(from.saturating_add(kept));
     Ok(())
 }
 

@@ -8,6 +8,7 @@
 //! 文字の種類の決めは、`hb-shape` 15.2.0 に手作りの書体を 178 の種類で組ませて読んだ（単位 O・K）。
 
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::basic::Face;
 use crate::font::sfnt::{Table, Tag};
@@ -109,6 +110,10 @@ pub(super) struct FaceParts<'a> {
     pub(super) trak: Option<&'a [u8]>,
     /// `GSUB` の文字の種類の一覧に `thai` がある
     pub(super) thai: bool,
+    /// 可変の軸を持つ
+    pub(super) varies: bool,
+    /// `opsz` の軸を持つ
+    pub(super) optical: bool,
 }
 
 impl<'a> FaceParts<'a> {
@@ -119,6 +124,12 @@ impl<'a> FaceParts<'a> {
         thai: bool,
     ) -> Result<FaceParts<'a>, Error> {
         let apple_kern = face.table(Table::Kern).filter(|d| aat::kern::is_apple(d));
+        let fvar = face.fvar();
+        let mut optical = false;
+        for k in 0..fvar.map_or(0, |f| f.axes()) {
+            budget.spend(cost::VAR_AXIS)?;
+            optical |= fvar.and_then(|f| f.axis(k)).is_some_and(|a| &a.tag.0 == b"opsz");
+        }
         Ok(FaceParts {
             face,
             layout,
@@ -131,6 +142,8 @@ impl<'a> FaceParts<'a> {
             ltag: face.table(Table::Ltag),
             trak: face.table(Table::Trak).filter(|_| face.table(Table::Stat).is_some()),
             thai,
+            varies: fvar.is_some(),
+            optical,
         })
     }
 

@@ -40,7 +40,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             own
         } else {
             let main_item = TextItem { face: main, substitute: false, ..*item };
-            let at = self.item_coords(docs.variations, input, &main_item, style, &numbers)?;
+            let at = self.item_coords((docs.book, docs.variations), input, &main_item, style, &numbers)?;
             let synth = synth_marks(docs.selector.style(main, &font), style);
             self.aspect(docs.variations, (main, at, synth), metric)?
         };

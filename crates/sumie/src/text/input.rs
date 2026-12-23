@@ -276,7 +276,8 @@ impl<'a> TextInput<'a> {
     /// 書体の指定。`language` は、言語の札が当たる代わりの並び（[`StyleNumbers::fallback`](super::book::StyleNumbers)）。
     ///
     /// 数は、続けて組むかの比べと同じく f32 に丸めて渡す（[`single`]）：続けて組む 2 つの値の組は、書体の選びでも同じ指定になる。
-    /// 軸の値（`variations`）は置き場のまま渡し、丸めない（書体の選びは軸の値を見ない。座標は、区切りの初めの字の値の組のもの）。
+    /// 軸の値（`variations`）は置き場のまま（書体の選びは軸の値を見ない）。座標を決める側は、並べて f32 に丸めたもの
+    /// （[`StyleBook::axis_values`](super::book::StyleBook)）に替えて渡す。
     pub(crate) fn spec(&self, style: &TextStyle, language: Option<CjkLang>) -> FontSpec<'a> {
         let rounded = |n: f64| f64::from(single(n));
         FontSpec {

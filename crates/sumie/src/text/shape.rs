@@ -45,6 +45,7 @@ use crate::font::fallback::{FontSelector, Memo};
 use crate::font::outline::{Outlines, Scratch};
 use crate::font::set::FontSet;
 use crate::font::sfnt::Tag;
+use crate::font::spec::FontSpec;
 use crate::font::var::Variations;
 use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::geom::sbox::{Pen, add_stroke_bounds};
@@ -123,6 +124,8 @@ pub(crate) struct Shaper<'a, 'b> {
     caps: Memo<'b, CapsWay>,
     places: Memo<'b, CoordsNo>,
     puncts: Memo<'b, PunctShapes>,
+    /// 書体の `GPOS` に `chws` があるか（書体と文字の種類ごと）
+    chws: Memo<'b, bool>,
     /// `font-size-adjust` の、書体の寸法
     aspects: Memo<'b, f64>,
     room: Room<'b>,
@@ -158,6 +161,8 @@ struct RunWay<'a, 'x> {
     tracked: bool,
     /// 全角空白がこの字形（書体の半角空白）になったら、送りを 1 em にする（[`Shaper::wide_space`]）
     wide_space: Option<GlyphId>,
+    /// `morx` に求める設定
+    wanted: &'x [aat::feature::Wanted],
 }
 
 /// 組む字の範囲と、出力に残すもとの字の範囲。
@@ -181,6 +186,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             caps: Memo::new(budget),
             places: Memo::new(budget),
             puncts: Memo::new(budget),
+            chws: Memo::new(budget),
             aspects: Memo::new(budget),
             room: Room {
                 norm: MVec::new(budget),
@@ -214,7 +220,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 None => None,
             };
             coords.push(match numbers {
-                Some((style, numbers)) => self.item_coords(variations, input, item, style, &numbers)?,
+                Some((style, numbers)) => self.item_coords((book, variations), input, item, style, &numbers)?,
                 None => CoordsNo(0),
             })?;
         }
@@ -241,7 +247,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             budget.spend(cost::ITEM)?;
             let Some(style) = input.style(item.style) else { break };
             let numbers = docs.book.numbers(input, docs.selector, style)?;
-            let coords = self.item_coords(docs.variations, input, item, style, &numbers)?;
+            let coords = self.item_coords((docs.book, docs.variations), input, item, style, &numbers)?;
             self.shape_item(docs, input, &items, (item, coords, item.chars), &[], &mut out)?;
         }
         Ok(out)
@@ -255,24 +261,26 @@ impl<'a, 'b> Shaper<'a, 'b> {
     /// 区切りの可変の座標の番号。
     fn item_coords(
         &mut self,
-        variations: &mut Variations<'b>,
+        (book, variations): (&StyleBook<'b>, &mut Variations<'b>),
         input: &TextInput<'_>,
         item: &TextItem,
         style: &TextStyle,
         numbers: &StyleNumbers,
     ) -> Result<CoordsNo, Error> {
         let Some(parts) = self.parts(item.face)? else { return Ok(CoordsNo(0)) };
-        if parts.face.fvar().is_none() {
+        // 文字の大きさで変わるのは `opsz` の軸だけ
+        let optical = style.optical && parts.optical;
+        if !parts.varies {
             return Ok(CoordsNo(0));
         }
-        let kinds = (style.posture as u32) << 2 | u32::from(style.optical) << 1 | u32::from(item.substitute);
+        let kinds = (style.posture as u32) << 2 | u32::from(optical) << 1 | u32::from(item.substitute);
         let [weight, stretch, angle, size] =
             [style.weight, style.stretch, style.angle, style.size].map(|n| (single(n) + 0.0).to_bits());
-        let key = [item.face.0, numbers.axes, kinds, weight, stretch, angle, size];
+        let key = [item.face.0, numbers.axes, kinds, weight, stretch, angle, if optical { size } else { 0 }];
         if let Some(known) = self.places.get(&key)? {
             return Ok(known);
         }
-        let spec = input.spec(style, numbers.fallback);
+        let spec = FontSpec { variations: book.axis_values(numbers), ..input.spec(style, numbers.fallback) };
         let no = variations.locate(item.face, parts.face, &spec, item.substitute)?;
         self.places.put(no)?;
         Ok(no)
@@ -412,6 +420,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             return Ok(());
         }
         let (Some(style), Some(parts)) = (input.style(item.style), self.parts(item.face)?) else { return Ok(()) };
+        let numbers = docs.book.numbers(input, docs.selector, style)?;
         let row = punct_row(input, docs.selector, docs.book, item)?;
         self.room.norm.clear();
         let ways = Ways { aat: parts.morx.is_some(), thai: parts.thai };
@@ -425,12 +434,22 @@ impl<'a, 'b> Shaper<'a, 'b> {
             fine |= stand_in_of(n).is_some_and(|s| space::is_fine(s.width));
             spaced |= n.c == WIDE_SPACE;
         }
-        let wide_space = if spaced { self.wide_space(docs, input, item, style)? } else { None };
+        let wide_space =
+            if spaced { self.wide_space(numbers.font(input, docs.selector, style)?.main, item.face)? } else { None };
         let scripts = font_scripts(item.script);
         let chosen = parts.layout.chosen_script(budget, Side::Gsub, scripts.as_slice())?;
-        let chws = style.trim != SpacingTrim::SpaceAll && !self.keeps_widths(input, style)?;
-        wish::asked_features(budget, input, style, item.caps, chws, &mut self.room.asked)?;
+        let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
+        let settings = docs.book.settings(&numbers);
+        wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
         let kern = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"kern"))? != Some(0);
+        let wanted = match parts.morx {
+            // `wanted` は後のものを残すが、Chrome 159 は、`morx` では先に求めたものを残す（`hb-shape` 15.2.0 は後のもの）
+            Some(_) => {
+                let asked = self.room.asked.as_slice().iter().rev().map(|f| (f.tag.0, f.value));
+                aat::feature::wanted(budget, asked, parts.feat)?
+            }
+            None => MVec::new(budget),
+        };
         let way = RunWay {
             no: item.face,
             parts,
@@ -445,6 +464,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             fine: if fine { EM_PARTS } else { 1 },
             tracked: parts.trak.is_some(),
             wide_space,
+            wanted: wanted.as_slice(),
         };
         // 詰める字。書体の `GPOS` に `chws` があれば、範囲の中の組はそちらに任せて、端の字だけに `halt` を当てる
         let own = self.puncts_in(docs.variations, item, coords, &row, trims, &way)?;
@@ -455,7 +475,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let plan = self.plan(docs.variations, (item.face, &parts), coords, item.script, row.tags)?;
 
         let glyphs_from = out.glyphs.len();
-        let mut found = item.marks;
+        let mut found = item.marks | if docs.book.cuts(&numbers) { marks::CAPPED } else { 0 };
         let len = self.room.norm.len();
         let each = if item.single { 1 } else { len.max(1) };
         let mut from = 0usize;
@@ -494,32 +514,11 @@ impl<'a, 'b> Shaper<'a, 'b> {
     ///
     /// Chrome 159 は、`proportional-width` などで半角空白の字形に替わった全角空白を、書体が持たないとみて、並びの次の書体・システムの書体の順に
     /// 描き直し、どれも同じなら主な書体に戻る。主な書体が全角空白を持たなければ、幅は 1 em になる。次の書体は探さず、いつも 1 em にする。
-    fn wide_space(
-        &mut self,
-        docs: &mut TextDocs<'_, 'a, 'b>,
-        input: &TextInput<'_>,
-        item: &TextItem,
-        style: &TextStyle,
-    ) -> Result<Option<GlyphId>, Error> {
-        let main = docs.book.numbers(input, docs.selector, style)?.font(input, docs.selector, style)?.main;
-        match self.parts(item.face)?.filter(|_| main != item.face) {
+    fn wide_space(&mut self, main: FaceNo, own: FaceNo) -> Result<Option<GlyphId>, Error> {
+        match self.parts(own)?.filter(|_| main != own) {
             Some(parts) => parts.face.glyph(self.budget, ' '),
             None => Ok(None),
         }
-    }
-
-    /// `font-feature-settings` で、字の幅を自分で決めているか（`chws` を当てない `palt`・`halt`）。
-    fn keeps_widths(&mut self, input: &TextInput<'_>, style: &TextStyle) -> Result<bool, Error> {
-        let mut own = [false; 2];
-        for f in input.features(style) {
-            self.budget.spend(cost::WIDTH_FEATURE)?;
-            for (slot, tag) in own.iter_mut().zip([*b"palt", *b"halt"]) {
-                if f.tag == Tag(tag) {
-                    *slot = f.value != 0;
-                }
-            }
-        }
-        Ok(own.contains(&true))
     }
 
     /// 書体の `GPOS` に `chws` があれば、区切りの約物の分類（端の字を見分けるのに使う）。
@@ -541,13 +540,18 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if !any || way.parts.first() != FirstWay::Gpos {
             return Ok(None);
         }
-        let mut found = [false];
-        let wanted = [Tag(*b"chws")];
-        way.parts.layout.find_features(budget, Side::Gpos, way.scripts.as_slice(), &wanted, &mut found)?;
-        if found == [false] {
-            return Ok(None);
-        }
-        self.punct_shapes(variations, item, coords, row).map(Some)
+        let has = match self.chws.get(&[item.face.0, u32::from(way.script.number())])? {
+            Some(known) => known,
+            None => {
+                let mut found = [false];
+                let wanted = [Tag(*b"chws")];
+                way.parts.layout.find_features(budget, Side::Gpos, way.scripts.as_slice(), &wanted, &mut found)?;
+                let [has] = found;
+                self.chws.put(has)?;
+                has
+            }
+        };
+        if has { self.punct_shapes(variations, item, coords, row).map(Some) } else { Ok(None) }
     }
 
     /// `room.norm` の `part` の字をひと続きに組み、残す字形を `out` の後ろに足す。返すのは、足す区切りの印。
@@ -573,10 +577,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 置き換え
         let first = way.parts.first();
         if let Some(morx) = way.parts.morx {
-            // `wanted` は後のものを残すが、Chrome 159 は、`morx` では先に求めたものを残す（`hb-shape` 15.2.0 は後のもの）
-            let asked = room.asked.as_slice().iter().rev().map(|f| (f.tag.0, f.value));
-            let wanted = aat::feature::wanted(budget, asked, way.parts.feat)?;
-            let asked = aat::feature::Asked { wanted: wanted.as_slice(), lang: way.lang, ltag: way.parts.ltag };
+            let asked = aat::feature::Asked { wanted: way.wanted, lang: way.lang, ltag: way.parts.ltag };
             let count = way.parts.face.record().glyphs;
             match aat::morx::substitute(morx, count, &asked, &mut buffer, &mut steps, budget)? {
                 aat::morx::Done::All | aat::morx::Done::Stopped => {}

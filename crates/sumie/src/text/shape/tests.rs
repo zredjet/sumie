@@ -16,6 +16,7 @@ use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, sbix, stat};
 use super::*;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
+use crate::font::spec::AxisValue;
 use crate::text::input::{AdjustMetric, Kerning, Posture, TextRendering};
 use crate::text::tests::{Doc, budget, font_set};
 
@@ -998,6 +999,72 @@ fn refused_picture_fonts_leave_no_glyphs() {
     }
 }
 
+/// 軸の値は、値の組の比べと同じ f32 で書体に渡す（同じ番号の値の組が、どちらを先に組んでも同じ送りになる）。文字の大きさは、`opsz` の軸のある
+/// 書体でだけ座標を変える。
+#[test]
+fn axis_values_are_the_compared_ones() {
+    use sumie_testkit::font_gen::{VarData, fvar, hvar, var_store};
+    let set = |axis: &[u8; 4], most: i32| {
+        let store = var_store(
+            1,
+            &[vec![[0, 1 << 14, 1 << 14]]],
+            &[VarData { regions: vec![0], words: 1, long: false, rows: vec![vec![32_767]; 8] }],
+        );
+        let axes = [(*axis, [0, 0, most << 16])];
+        font_set(&[main("ab").table(b"fvar", fvar(&axes, &[])).table(b"HVAR", hvar(&store))])
+    };
+    // 16.16 では違い、f32 では同じ 2 つ
+    let near = [39_321_499.0 / 65_536.0, 39_321_500.0 / 65_536.0];
+    let advances = |order: &[f64]| {
+        let mut doc = Doc::default();
+        for (k, &value) in order.iter().enumerate() {
+            doc.axes.push(AxisValue { axis: Tag(*b"XXXX"), pad: [0; 4], value });
+            let at = TextRange { from: k as u32, to: k as u32 + 1 };
+            let s = doc.style(&["Main"], "", |s| s.axes = at);
+            doc.text(s, "a");
+            doc.chars.last_mut().unwrap().placed = true;
+        }
+        with(&doc, &set(b"XXXX", 1_000), |out| {
+            out.glyphs.as_slice().iter().map(|g| g.pos.x_advance).collect::<Vec<_>>()
+        })
+    };
+    let one = advances(&near[..1])[0];
+    assert!(one > 10_000);
+    for order in [[0, 1], [1, 0], [1, 1]] {
+        assert_eq!(advances(&order.map(|k| near[k])), [one, one]);
+    }
+    let coords = |axis: &[u8; 4], optical: bool| {
+        let mut doc = Doc::default();
+        for size in [16.0, 32.0, 48.0] {
+            let s = doc.style(&["Main"], "", |s| (s.size, s.optical) = (size, optical));
+            doc.text(s, "a");
+        }
+        with(&doc, &set(axis, 64), |out| out.runs.as_slice().iter().map(|r| r.coords.0).collect::<Vec<_>>())
+    };
+    assert_eq!(coords(b"opsz", true), [1, 2, 3]);
+    assert_eq!(coords(b"opsz", false), [0, 0, 0]);
+    assert_eq!(coords(b"XXXX", true), [0, 0, 0]);
+}
+
+/// 使う設定の数の頭打ち：名前の順で初めの 256 個だけを当て、警告の印を付ける。
+#[test]
+fn too_many_settings_are_cut_and_marked() {
+    let spec = Spec { gsub: layout(&[(b"zzzz", 0)], vec![singles(&[(1, 2)])]), ..Spec::default() };
+    let set = font_set(&[spec.tables(main("ab"))]);
+    let seen = |others: u32| {
+        let mut doc = Doc::default();
+        let zzzz = FeatureValue { tag: Tag(*b"zzzz"), value: 1 };
+        let others = (0..others).map(|k| FeatureValue { tag: Tag((k + (1 << 24)).to_be_bytes()), value: 1 });
+        doc.features = core::iter::once(zzzz).chain(others).collect();
+        let all = TextRange { from: 0, to: doc.features.len() as u32 };
+        let s = doc.style(&["Main"], "", |s| s.features = all);
+        doc.text(s, "a");
+        with(&doc, &set, |out| (out.glyphs.as_slice()[0].id.0, out.runs.as_slice()[0].marks & marks::CAPPED != 0))
+    };
+    assert_eq!(seen(255), (2, false));
+    assert_eq!(seen(256), (1, true));
+}
+
 /// 計画を作る歩数も、区切りの持ち分から引く。計画の頭打ちを超えた書体は、何も当てずに印を付ける。
 #[test]
 fn plans_count_against_the_quota() {
@@ -1035,5 +1102,60 @@ fn runs_that_hit_a_limit_are_marked() {
         });
         let [(true, n), (false, 1), (false, 1)] = seen[..] else { panic!("{seen:?}") };
         assert!((1..=most).contains(&n), "{n}");
+    }
+}
+
+/// 手間は、区切りの数と、値や書体の表の長さの積にならない：長い `font-feature-settings`・`font-variation-settings` を多くの区切りが分け合い、
+/// 覚えきれない数の書体が 1 字ずつ替わるとき。
+#[test]
+fn work_is_not_a_product_of_runs_and_lengths() {
+    use sumie_testkit::font_gen::{fvar, sbix};
+    let names = ["A", "B", "C", "D", "E"];
+    // 5 書体が 1 字ずつ持つ。`tables` は、書体ごとに足す表
+    let set = |tables: &dyn Fn(FontBuilder) -> FontBuilder| {
+        let one = |(name, c): (&&str, char)| tables(char_font(name, "Regular", 400, &c.to_string()));
+        font_set(&names.iter().zip("abcde".chars()).map(one).collect::<Vec<_>>())
+    };
+    // `chars` 字。`split` なら、値の組が 1 字ごとに違う（設定と軸の範囲は同じ）
+    let work = |set: &FontSet, chars: usize, settings: usize, split: bool| {
+        let mut doc = Doc::default();
+        let tag = |k: usize| Tag((0x2020_2020 + k as u32).to_be_bytes());
+        doc.features = (0..settings).map(|k| FeatureValue { tag: tag(k), value: 1 }).collect();
+        doc.axes = (0..settings).map(|k| AxisValue { axis: tag(k), pad: [0; 4], value: 1.0 }).collect();
+        let all = TextRange { from: 0, to: settings as u32 };
+        let base = doc.style(&names, "", |s| (s.features, s.axes) = (all, all));
+        for (k, c) in "abcde".chars().cycle().take(chars).enumerate() {
+            let mut style = base;
+            if split {
+                style = doc.styles.len() as u32;
+                doc.styles.push(TextStyle { weight: 100.0 + k as f64 / 8.0, size: 8.0 + k as f64, ..doc.styles[0] });
+            }
+            doc.text(style, &c.to_string());
+        }
+        let b = budget();
+        let none = FamilyNames::new(&b);
+        let mut docs = TextDocs {
+            selector: &mut FontSelector::new(
+                &b,
+                set,
+                Fallbacks { usual: none.families(), by_language: [none.families(); 4] },
+            ),
+            book: &mut StyleBook::new(&b),
+            variations: &mut Variations::new(&b),
+        };
+        let out = Shaper::new(&b, set).shape_text(&mut docs, &doc.input()).unwrap();
+        assert_eq!(out.runs.len(), chars);
+        b.work()
+    };
+    let feat = aat::feat(&[(1, 0, vec![2, 3])]);
+    let morx = aat::morx(&[Chain { default: 1, ..Chain::default() }]);
+    let one_by_one =
+        |f: FontBuilder| f.table(b"morx", morx.clone()).table(b"feat", feat.clone()).table(b"sbix", sbix(5, &[]));
+    let varied = |f: FontBuilder| f.table(b"fvar", fvar(&[(*b"wght", [100 << 16, 400 << 16, 900 << 16])], &[]));
+    for (what, set) in [("ふつう", set(&|f| f)), ("1 字ずつ", set(&one_by_one)), ("可変", set(&varied))] {
+        for split in [false, true] {
+            let (small, large) = (work(&set, 400, 400, split), work(&set, 1_600, 1_600, split));
+            assert!(large < small * 9 / 2, "{what} {split}：{small} {large}");
+        }
     }
 }
