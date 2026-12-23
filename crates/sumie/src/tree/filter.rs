@@ -114,7 +114,7 @@ pub(crate) struct FilterDef {
     /// [`UNITS_USER`]・[`UNITS_OBB`]
     pub(crate) units: u8,
     pub(crate) prim_units: u8,
-    /// `region` の % のビット（x・y・width・height の順。userSpaceOnUse だけ）
+    /// `region` の % のビット（x・y・width・height の順。objectBoundingBox では、f32 で解く式を選ぶだけ：[`Units::single`]）
     pub(crate) pct: u8,
     /// [`FILTER_ELEMENT`]・[`FILTER_CSS`]
     pub(crate) kind: u8,
@@ -184,7 +184,7 @@ pub(crate) fn result_space(d: &FilterDef, prims: &[Prim]) -> u8 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Prim {
     /// 部分領域の x・y・width・height（`sub_set` のビットが立ち `sub_bad` のビットが立たないものだけ。単位は型紙の
-    /// primitiveUnits で、`sub_pct` のビットは userSpaceOnUse の %：表示の領域に対する割合）
+    /// primitiveUnits で、`sub_pct` のビットは %：userSpaceOnUse なら表示の領域に対する割合）
     pub(crate) sub: [f64; 4],
     /// 色（flood は flood-opacity を掛けた flood-color、照明は lighting-color。r・g・b は 0〜255、α は 0〜1。currentColor は
     /// プリミティブの color で解いた）
@@ -866,11 +866,9 @@ fn ci_attr(v: &[u8], budget: &Budget<'_>) -> Result<Option<bool>, Error> {
     })
 }
 
-/// 領域・部分領域の長さ（壊れた値は None）。userSpaceOnUse の % は割合と印（真）、objectBoundingBox の % は 100 で割った割合、
-/// ほかはユーザー単位の数。
+/// 領域・部分領域の長さ（壊れた値は None）と、% で書いたかの印。% は 100 で割った割合、ほかはユーザー単位の数。
 fn region_len(
     v: &[u8],
-    units: u8,
     font: (f64, f64),
     base: &Base,
     axis: Axis,
@@ -882,7 +880,7 @@ fn region_len(
         return Ok(None);
     }
     if l.unit == Unit::Percent {
-        return Ok(Some((l.value / 100.0, units == UNITS_USER)));
+        return Ok(Some((l.value / 100.0, true)));
     }
     Ok(resolve(l, font.0, font.1, base, axis).map(|x| (x, false)))
 }
@@ -936,10 +934,10 @@ fn element_def(
     }
     // 領域（既定は -10%・-10%・120%・120%。壊れた値は既定）
     let mut region = [-0.1, -0.1, 1.2, 1.2];
-    let mut pct = if units == UNITS_USER { 0b1111u8 } else { 0 };
+    let mut pct = 0b1111u8;
     for (k, &(_, axis)) in REGION.iter().enumerate() {
         let Some(v) = lens.get(k).copied().flatten() else { continue };
-        let Some((x, is_pct)) = region_len(v, units, font, base, axis, budget)? else { continue };
+        let Some((x, is_pct)) = region_len(v, font, base, axis, budget)? else { continue };
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         if let Some(r) = region.get_mut(k) {
             *r = x;
@@ -959,7 +957,6 @@ fn element_def(
     let cx = PrimCx {
         d,
         images,
-        prim_units,
         filter_linear: linear,
         kids_styled: flags & LOOK_KIDS_STYLED != 0,
         kids_layout: flags & LOOK_KIDS_LAYOUT != 0,
@@ -1001,7 +998,6 @@ struct PrimCx<'a, 'd, 'i> {
     d: &'a Document<'d>,
     /// 読んだ画像の表（feImage の data: のラスターの画像。M4 の単位 C3）
     images: &'a Images<'i>,
-    prim_units: u8,
     filter_linear: bool,
     kids_styled: bool,
     kids_layout: bool,
@@ -1102,7 +1098,7 @@ fn prim(
                     let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
                     p.sub_set |= bit;
                     let axis = REGION.get(k).map_or(Axis::X, |r| r.1);
-                    match region_len(v, cx.prim_units, font, cx.base, axis, budget)? {
+                    match region_len(v, font, cx.base, axis, budget)? {
                         Some((x, is_pct)) => {
                             if let Some(s) = p.sub.get_mut(k) {
                                 *s = x;
@@ -1749,26 +1745,29 @@ impl Units {
         }
     }
 
-    /// x・y・幅・高さを f32 だけで解く（交わりを比べるときだけに使う。Chrome 159 の出力に合わせた式：箱の辺 + 値 × 箱の幅を f32 で
-    /// 計算する）。`set` のビットが立っていない値は `base` のもの。
+    /// x・y・幅・高さを f32 だけで解く（交わりを比べるときだけに使う。Chrome 159 の出力に合わせた式：箱の辺 + 値 × 箱の幅を、1 段ごとに
+    /// f32 に丸めて計算する。% は、書いた数のまま幅を掛けてから 100 で割る）。`set` のビットが立っていない値は `base` のもの。
     pub(crate) fn single(&self, units: u8, pct: u8, set: u8, v: [f64; 4], base: [f64; 4]) -> [f32; 4] {
         let mut r = base.map(|b| b as f32);
         for (k, (o, v)) in r.iter_mut().zip(v).enumerate() {
-            let (v, bit) = (v as f32, 1u8.checked_shl(k as u32).unwrap_or(0));
+            let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
             if set & bit == 0 {
                 continue;
             }
-            *o = if units == UNITS_OBB {
-                match k {
-                    0 => self.bx as f32 + v * self.bw as f32,
-                    1 => self.by as f32 + v * self.bh as f32,
-                    2 => v * self.bw as f32,
-                    _ => v * self.bh as f32,
-                }
-            } else if pct & bit != 0 {
-                v * self.vp.get(k & 1).copied().unwrap_or(0.0) as f32
+            let obb = units == UNITS_OBB;
+            let size = if obb { [self.bw, self.bh] } else { self.vp };
+            let size = size.get(k & 1).copied().unwrap_or(0.0) as f32;
+            let len = if pct & bit != 0 {
+                (v * 100.0) as f32 * size / 100.0
+            } else if obb {
+                v as f32 * size
             } else {
-                v
+                v as f32
+            };
+            *o = match k {
+                0 if obb => self.bx as f32 + len,
+                1 if obb => self.by as f32 + len,
+                _ => len,
             };
         }
         r

@@ -30,12 +30,13 @@ fn offsets_near_halves_match_chrome() {
 /// 部分領域が filter の領域とユーザー単位で交わらない（触れるだけも）プリミティブは、同じ画素に掛かっていても何も出さない：塗るもの
 /// （feFlood・feTurbulence・照明・偏りのある feConvolveMatrix）も、中身を読むものも、上下左右のどちらへ離れていても。右と下の辺は
 /// f32 の「x + 幅」で、2⁻²⁰ までの重なりは重ならない（`sum-*`：書いた数の上では触れるだけの辺が重なる・重ならない・ちょうど境。
-/// objectBoundingBox の単位は、箱の辺 + 値 × 箱の幅も f32 で計算する）。
+/// objectBoundingBox の単位は、箱の辺 + 値 × 箱の幅も f32 で計算する）。% は、書いた数 × 大きさ ÷ 100 を 1 段ごとに f32 で解く
+/// （`pct-*`・既定の領域の `default-*`：触れるだけの辺が、重なる向きと離れる向き）。壊れた幅・高さは既定のまま（`bad-*`）。
 #[test]
 fn subregions_apart_from_the_region_match_chrome() {
     let bad = check(data::APART);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::APART.len(), 32);
+    assert_eq!(data::APART.len(), 47);
     assert!(data::APART.iter().all(|c| c.4 == 0));
 }
 

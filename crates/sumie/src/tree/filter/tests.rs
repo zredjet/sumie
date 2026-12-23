@@ -94,12 +94,12 @@ fn only_referenced_filters() {
     assert_eq!(g.ids, ["g"]);
 }
 
-/// 領域と単位（既定は objectBoundingBox の -10%・120%。userSpaceOnUse の % は割合と印）。
+/// 領域と単位（既定は objectBoundingBox の -10%・120%。% は割合と印で、既定の値も % で書いたものとして扱う）。
 #[test]
 fn region_and_units() {
     let g = gathered(&format!("<filter id=\"f\"><feFlood/></filter>{R}"));
     let d = g.def("f");
-    assert_eq!((d.units, d.prim_units, d.pct, d.kind), (UNITS_OBB, UNITS_USER, 0, FILTER_ELEMENT));
+    assert_eq!((d.units, d.prim_units, d.pct, d.kind), (UNITS_OBB, UNITS_USER, 0b1111, FILTER_ELEMENT));
     assert_eq!(d.region, [-0.1, -0.1, 1.2, 1.2]);
     let g = gathered(&format!(
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"10\" width=\"50%\" style=\"font-size: 20px\" \
@@ -109,13 +109,13 @@ fn region_and_units() {
     assert_eq!(d.units, UNITS_USER);
     assert_eq!(d.region, [10.0, -0.1, 0.5, 40.0]);
     assert_eq!(d.pct, 0b0110);
-    // objectBoundingBox の % は 100 で割り、ほかはユーザー単位の数。壊れた値・ちょうどでない単位の言葉は既定
+    // objectBoundingBox でも % は割合と印、ほかはユーザー単位の数。壊れた値・ちょうどでない単位の言葉は既定
     let g = gathered(&format!(
         "<filter id=\"f\" filterUnits=\" userSpaceOnUse\" x=\"10%\" y=\"0.5\" width=\"abc\" primitiveUnits=\"objectBoundingBox\">\
          <feFlood/></filter>{R}"
     ));
     let d = g.def("f");
-    assert_eq!((d.units, d.prim_units, d.pct), (UNITS_OBB, UNITS_OBB, 0));
+    assert_eq!((d.units, d.prim_units, d.pct), (UNITS_OBB, UNITS_OBB, 0b1101));
     assert_eq!(d.region, [0.1, 0.5, 1.2, 1.2]);
 }
 
