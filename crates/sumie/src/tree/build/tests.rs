@@ -8622,17 +8622,6 @@ fn clip_shapes_drawn_elsewhere_make_no_cycle() {
             "{p}<clipPath id=\"c\"><rect width=\"4\" height=\"40\"/><marker><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></marker></clipPath>{all}"
         ),
         format!("{inherited}<defs>{grouped}</defs><use href=\"#r\" x=\"30\" fill=\"red\"/>"),
-        // 形に書いた filter も使わない（filter の feImage が、pattern で塗った図形を描いても輪でない）
-        format!(
-            "<clipPath>{r}</clipPath><filter id=\"f\"><feImage href=\"#r\"/></filter>{p}<clipPath id=\"c\"><rect width=\"4\" height=\"40\" filter=\"url(#f)\"/></clipPath>{all}"
-        ),
-        format!(
-            "{p}<filter id=\"f\"><feImage href=\"#r\"/></filter><clipPath id=\"c\">{r}<rect width=\"4\" height=\"9\" filter=\"url(#f)\"/></clipPath>{all}<rect y=\"20\" width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
-        ),
-        // 形に書いた mask も使わない（mask の中身が pattern で塗られていても輪でない）
-        format!(
-            "{p}<clipPath id=\"c\"><mask id=\"m\"><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></mask><rect width=\"4\" height=\"40\" mask=\"url(#m)\"/></clipPath>{all}"
-        ),
     ];
     let shape = "<clipPath id=\"s\"><rect width=\"4\" height=\"40\"/></clipPath>";
     for form in &forms {
@@ -8669,6 +8658,55 @@ fn clip_shapes_drawn_elsewhere_make_no_cycle() {
     let cut = doc("fill=\"url(#p)\"", "clip-path=\"url(#s)\"");
     assert!(pixels(&cut) != pixels(&doc("", "")));
     assert!(pixels(&cut) == pixels(&doc("", "clip-path=\"url(#s)\"")));
+}
+
+/// 切り抜きの形に書いた mask・filter も参照の輪に数える（切り抜きには効かないが、Chrome は輪とみることがある）：輪なら切って
+/// 警告し、違う絵を黙って描かない。関係のない所に clipPath の中の塗りがあっても、形の mask は消えない。
+#[test]
+fn clip_shape_masks_and_filters_count_as_cycles() {
+    let mask =
+        |inner: &str| format!("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" width=\"40\" height=\"40\">{inner}</mask>");
+    let r = "<clipPath><rect id=\"r\" x=\"4\" y=\"4\" width=\"30\" height=\"30\" fill=\"url(#p)\"/></clipPath>";
+    let p = |size: u32, fill: &str| {
+        format!(
+            "<pattern id=\"p\" width=\"{size}\" height=\"{size}\" patternUnits=\"userSpaceOnUse\"><rect width=\"{size}\" height=\"{size}\" fill=\"{fill}\" clip-path=\"url(#c)\"/></pattern>"
+        )
+    };
+    let c = |effect: &str| format!("<clipPath id=\"c\"><rect width=\"4\" height=\"40\" {effect}/></clipPath>");
+    let by_mask = mask("<use href=\"#r\"/>");
+    let by_filter = "<filter id=\"m\"><feImage href=\"#r\"/></filter>";
+    for src in [
+        format!(
+            "{r}{}{by_mask}{}<rect width=\"40\" height=\"40\" mask=\"url(#m)\"/>",
+            p(8, "white"),
+            c("mask=\"url(#m)\"")
+        ),
+        format!("{by_mask}{}{r}{}<use href=\"#r\"/>", c("mask=\"url(#m)\""), p(40, "lime")),
+        format!("{by_filter}{}{r}{}<use href=\"#r\"/>", c("filter=\"url(#m)\""), p(40, "lime")),
+    ] {
+        let text = svg(&src);
+        let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let cycles = d.report().warnings().filter(|w| w.kind == crate::report::WarningKind::ReferenceCycle).count();
+        assert!(cycles > 0, "{src}");
+    }
+    // 1 つ目は何も描かず、2 つ目は切り抜かずに塗る（Chrome と同じ）
+    let first = svg(&format!(
+        "{r}{}{by_mask}{}<rect width=\"40\" height=\"40\" mask=\"url(#m)\"/>",
+        p(8, "white"),
+        c("mask=\"url(#m)\"")
+    ));
+    assert!(pixels(&first).iter().all(|&x| x == 0));
+    let second = svg(&format!("{by_mask}{}{r}{}<use href=\"#r\"/>", c("mask=\"url(#m)\""), p(40, "lime")));
+    assert!(pixels(&second) == pixels(&second.replace(" clip-path=\"url(#c)\"", "")));
+    let other = "<clipPath><rect id=\"z\" width=\"4\" height=\"4\" fill=\"url(#q)\"/></clipPath><use href=\"#z\"/><pattern id=\"q\" width=\"8\" height=\"8\"/>";
+    let marked = format!(
+        "<clipPath id=\"c\"><path id=\"r\" mask=\"url(#m)\" marker-end=\"url(#a)\" d=\"M4 8h28v16h-28z\"/></clipPath>\
+         <marker id=\"a\" markerUnits=\"userSpaceOnUse\" markerWidth=\"12\" markerHeight=\"12\" overflow=\"visible\"><use href=\"#r\"/></marker>{}\
+         <path fill=\"blue\" clip-path=\"url(#c)\" marker-end=\"url(#a)\" d=\"M12 8h24v16h-24z\"/>",
+        mask("<rect width=\"10\" height=\"40\" fill=\"white\"/>")
+    );
+    let alone = pixels(&svg(&marked));
+    assert!(alone.iter().any(|&x| x != 0) && alone == pixels(&svg(&format!("{other}{marked}"))));
 }
 
 /// 写しに現れない要素（mask の中身など）の値は、写しの中では「書いていない」のでなく「ない」：外側から受け継ぐ塗りの辺を張らず、

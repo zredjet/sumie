@@ -1551,9 +1551,8 @@ fn conditions_pass(
     Ok(false)
 }
 
-/// 参照の図の節の見方。clipPath の中の図形は、clipPath から入れば切り抜きの形（塗り・線・filter・mask を使わない）、use などから
-/// 入れば絵として描くので、同じ節を分けて歩く（分けないと、pattern の中身を、その pattern で塗った図形の形で切るだけの文書が輪に
-/// 見える）。
+/// 参照の図の節の見方。clipPath の中の図形は、clipPath から入れば切り抜きの形（塗りと線を使わない）、use などから入れば絵として
+/// 描くので、同じ節を分けて歩く（分けないと、pattern の中身を、その pattern で塗った図形の形で切るだけの文書が輪に見える）。
 ///
 /// 図の節の番号は、絵が節の番号、形が節の番号 ＋ `total`。分けるのは、clipPath の中の塗りの辺を足した文書だけ
 /// （[`restore_held`]。ほかの文書の手間は変わらない）。
@@ -1597,14 +1596,15 @@ impl<'a> Views<'a> {
         if self.split && (self.shape(s) || clip()) { self.as_shape(c) } else { c }
     }
 
-    /// 図の節 `s` から、辺 `e` の先へ。形では、塗り・線・filter・mask をたどらず（切り抜きの形に効かず、木を作る段も使わない）、use の
-    /// 中身へは形のまま、clip-path と marker の先へは絵として入る（marker も形には効かないが、Chrome はいつも輪とみる）。
+    /// 図の節 `s` から、辺 `e` の先へ。形では、塗りと線をたどらず、use の中身へは形のまま、ほかの参照先へは絵として入る。形の
+    /// marker・mask・filter も切り抜きには効かないが、Chrome は輪とみることがある（marker はいつも、mask と filter は書いた順に
+    /// よる）ので、たどる（輪なら切って警告する。たどらないと、違う絵を黙って描く）。
     fn follow(self, s: u32, e: &Edge) -> Option<u32> {
         if !self.shape(s) {
             return Some(e.target);
         }
         match e.kind {
-            EDGE_FILL | EDGE_STROKE | EDGE_FILTER | EDGE_MASK => None,
+            EDGE_FILL | EDGE_STROKE => None,
             EDGE_USE => Some(self.as_shape(e.target)),
             _ => Some(e.target),
         }
@@ -2062,7 +2062,7 @@ fn count_instances<'b>(
     let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     wants.resize_to(n, 0)?;
     let counted = |s: u32| second.as_slice().get(s as usize).is_some_and(|t| t.count != NOT_YET);
-    // 絵として届いたか・どちらかの見方で届いたか（塗りと mask の参照先は、絵として届いた要素のものだけ）
+    // 絵として届いたか・どちらかの見方で届いたか（塗りの参照先は、絵として届いた要素のものだけ）
     let drawn = |i: usize| counted(i as u32);
     let reached = |i: usize| drawn(i) || (views.split && counted(views.as_shape(i as u32)));
     // 型紙そのものの節（型紙ごとに 1 度。中の参照の写しを含む数えでも、型紙の数だけ足すので指数にならない）
@@ -2078,8 +2078,7 @@ fn count_instances<'b>(
         let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
         for e in edges.get(a..b).unwrap_or(&[]) {
             budget.spend(cost::OP_STEP)?;
-            // 形の mask は使わない（数えも入らない。[`Views::follow`]）
-            if !(e.kind == EDGE_CLIP || (e.kind == EDGE_MASK && drawn(i))) || e.removed != 0 {
+            if !matches!(e.kind, EDGE_CLIP | EDGE_MASK) || e.removed != 0 {
                 continue;
             }
             if (e.target as usize) < n {

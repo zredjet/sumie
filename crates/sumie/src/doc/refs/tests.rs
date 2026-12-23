@@ -456,14 +456,14 @@ fn shape_use_contents_inherit_lists() {
     assert_eq!(split.map(|x| x - (split[0] - plain[0])), plain);
 }
 
-/// 切り抜きの形だけに使う図形（描かない `use` が指していても）の塗りの pattern と mask は数えに届かないので、型紙の印も付けない
+/// 切り抜きの形だけに使う図形（描かない `use` が指していても）の塗りの pattern は数えに届かないので、型紙の印も付けない
 /// （付けると、見積もりに入らない型紙を作る）。形を切る clipPath には付ける。
 #[test]
-fn shape_paints_and_masks_want_no_templates() {
+fn shape_paints_want_no_pattern_templates() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
-        <pattern id=\"q\"><rect/></pattern><pattern id=\"p\"><rect/></pattern><clipPath id=\"s\"><rect/></clipPath><mask id=\"m\"><rect/></mask>\
+        <pattern id=\"q\"><rect/></pattern><pattern id=\"p\"><rect/></pattern><clipPath id=\"s\"><rect/></clipPath>\
         <clipPath><rect id=\"z\" fill=\"url(#q)\"/></clipPath><use href=\"#z\"/>\
-        <clipPath id=\"c\"><rect id=\"r\" fill=\"url(#p)\" clip-path=\"url(#s)\" mask=\"url(#m)\"/></clipPath><defs><use href=\"#r\"/></defs><rect clip-path=\"url(#c)\"/></svg>";
+        <clipPath id=\"c\"><rect id=\"r\" fill=\"url(#p)\" clip-path=\"url(#s)\"/></clipPath><defs><use href=\"#r\"/></defs><rect clip-path=\"url(#c)\"/></svg>";
     let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let b = Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &Never);
     let want = |id: &[u8]| {
@@ -471,7 +471,7 @@ fn shape_paints_and_masks_want_no_templates() {
         let i = nodes.iter().position(|n| d.xml().attr(svg.as_bytes(), n, NS_NONE, b"id", &b).unwrap() == Some(id));
         d.refs().wants.as_slice().get(i.unwrap()).copied().unwrap() != 0
     };
-    assert_eq!([b"q", b"p", b"m", b"s", b"c"].map(|id| want(id)), [true, false, false, true, true]);
+    assert_eq!([b"q", b"p", b"s", b"c"].map(|id| want(id)), [true, false, true, true]);
 }
 
 /// 種つきの xorshift（試験の入力を作るだけ）。
@@ -531,7 +531,7 @@ fn random_doc(r: &mut Rng, size: usize) -> String {
 
 /// 輪を取り除いたあとの図に輪がなく、取り除いた辺はどれももとの図の輪の上にある（乱数の文書 3,000 件と、mask を clipPath と線に替えた
 /// 2,000 件。文書の 3 回目のレビュー）。clipPath の中の塗りの辺を持つ文書では、節を絵（番号そのまま）と形（番号 ＋ 節の数）に
-/// 分けた図で見る：clipPath から子へは形、形の子と use の中身も形、clip-path と marker の先は絵で、形の塗り・線・filter・mask は使わない。
+/// 分けた図で見る：clipPath から子へは形、形の子と use の中身も形、ほかの参照先は絵で、形の塗りと線は使わない。
 /// 取り除いた辺は、この図か、clipPath の中の塗りの辺を足す前の図（見方を分けない）の輪の上にある。
 #[test]
 fn removed_edges_are_on_cycles_and_leave_no_cycle() {
@@ -579,7 +579,7 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
         // 文書の節 `i` から `t` への辺の、図の中の辺
         let arcs = |i: usize, t: usize, kind: u8| {
             let mut arcs = vec![(i, t)];
-            if split && !paint(kind) && !matches!(kind, EDGE_FILTER | EDGE_MASK) {
+            if split && !paint(kind) {
                 arcs.push((i + total, t + if kind == EDGE_USE { total } else { 0 }));
             }
             arcs
