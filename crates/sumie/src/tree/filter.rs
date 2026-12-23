@@ -1707,8 +1707,10 @@ impl Units {
     /// 決まらなければ % は 0 で領域が空）。
     pub(crate) fn new(bbox: crate::geom::Rect, vp: [f64; 2], vp_known: bool) -> Units {
         let (bw, bh) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
-        let obb_ok = !bbox.is_empty() && bw > 0.0 && bh > 0.0 && bw.is_finite() && bh.is_finite();
-        let (bx, by, bw, bh) = if obb_ok { (bbox.x0, bbox.y0, bw, bh) } else { (0.0, 0.0, 0.0, 0.0) };
+        // 幅か高さが 0 の箱（横線・縦線・点）も、位置と 0 でない側の大きさは使う（Chrome と同じ）。領域だけは、どちらかが 0 なら解けない
+        let known = bw >= 0.0 && bh >= 0.0 && bw.is_finite() && bh.is_finite();
+        let obb_ok = known && bw > 0.0 && bh > 0.0;
+        let (bx, by, bw, bh) = if known { (bbox.x0, bbox.y0, bw, bh) } else { (0.0, 0.0, 0.0, 0.0) };
         Units { bx, by, bw, bh, vp: if vp_known { vp } else { [0.0; 2] }, obb_ok }
     }
 

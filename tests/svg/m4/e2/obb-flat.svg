@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="120">
+<!-- 外接矩形の幅か高さが 0 の要素の primitiveUnits="objectBoundingBox"：位置と 0 でない側の大きさはそのまま使う。行：横線・縦線・点、列：feFlood の部分領域・feOffset・feGaussianBlur・feDropShadow・feMorphology・点光源 -->
+<filter id="flood-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="2" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feFlood flood-color="#d62" x=".2" y=".2" width=".5"/></filter>
+<filter id="offset-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="66" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feOffset dx=".2" dy=".2"/></filter>
+<filter id="blur-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="130" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation=".08"/></filter>
+<filter id="shadow-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="194" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feDropShadow dx=".2" dy=".3" stdDeviation="0" flood-color="#d62"/></filter>
+<filter id="morph-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="258" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius=".1"/></filter>
+<filter id="light-h" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="322" y="2" width="60" height="36" color-interpolation-filters="sRGB"><feDiffuseLighting lighting-color="#fd8" surfaceScale="2"><fePointLight x=".5" y=".5" z=".4"/></feDiffuseLighting></filter>
+<filter id="flood-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="2" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feFlood flood-color="#d62" x=".2" y=".2" height=".5"/></filter>
+<filter id="offset-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="66" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feOffset dx=".2" dy=".2"/></filter>
+<filter id="blur-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="130" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation=".08"/></filter>
+<filter id="shadow-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="194" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feDropShadow dx=".2" dy=".3" stdDeviation="0" flood-color="#d62"/></filter>
+<filter id="morph-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="258" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius=".1"/></filter>
+<filter id="light-v" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="322" y="42" width="60" height="36" color-interpolation-filters="sRGB"><feDiffuseLighting lighting-color="#fd8" surfaceScale="2"><fePointLight x=".5" y=".5" z=".4"/></feDiffuseLighting></filter>
+<filter id="flood-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="2" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feFlood flood-color="#d62" x=".2" y=".2" width=".5"/></filter>
+<filter id="offset-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="66" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feOffset dx=".2" dy=".2"/></filter>
+<filter id="blur-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="130" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation=".08"/></filter>
+<filter id="shadow-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="194" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feDropShadow dx=".2" dy=".3" stdDeviation="0" flood-color="#d62"/></filter>
+<filter id="morph-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="258" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feMorphology operator="dilate" radius=".1"/></filter>
+<filter id="light-p" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox" x="322" y="82" width="60" height="36" color-interpolation-filters="sRGB"><feDiffuseLighting lighting-color="#fd8" surfaceScale="2"><fePointLight x=".5" y=".5" z=".4"/></feDiffuseLighting></filter>
+<path d="M16 18h28" stroke="#26c" stroke-width="12" filter="url(#flood-h)"/>
+<path d="M80 18h28" stroke="#26c" stroke-width="12" filter="url(#offset-h)"/>
+<path d="M144 18h28" stroke="#26c" stroke-width="12" filter="url(#blur-h)"/>
+<path d="M208 18h28" stroke="#26c" stroke-width="12" filter="url(#shadow-h)"/>
+<path d="M272 18h28" stroke="#26c" stroke-width="12" filter="url(#morph-h)"/>
+<path d="M336 18h28" stroke="#26c" stroke-width="12" filter="url(#light-h)"/>
+<path d="M30 48v22" stroke="#26c" stroke-width="12" filter="url(#flood-v)"/>
+<path d="M94 48v22" stroke="#26c" stroke-width="12" filter="url(#offset-v)"/>
+<path d="M158 48v22" stroke="#26c" stroke-width="12" filter="url(#blur-v)"/>
+<path d="M222 48v22" stroke="#26c" stroke-width="12" filter="url(#shadow-v)"/>
+<path d="M286 48v22" stroke="#26c" stroke-width="12" filter="url(#morph-v)"/>
+<path d="M350 48v22" stroke="#26c" stroke-width="12" filter="url(#light-v)"/>
+<path d="M30 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#flood-p)"/>
+<path d="M94 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#offset-p)"/>
+<path d="M158 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#blur-p)"/>
+<path d="M222 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#shadow-p)"/>
+<path d="M286 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#morph-p)"/>
+<path d="M350 98h0" stroke="#26c" stroke-width="12" stroke-linecap="square" filter="url(#light-p)"/>
+</svg>

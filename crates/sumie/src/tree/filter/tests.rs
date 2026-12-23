@@ -325,6 +325,32 @@ fn children_and_subregion() {
 }
 
 /// flood の色（flood-opacity を掛け、currentColor はプリミティブの color）。
+/// 外接矩形の幅か高さが 0 の要素（横線・縦線・点）も、箱の位置と 0 でない側の大きさは使い、filter の領域だけは解けない。箱のない要素
+/// （空の群）と裏返った箱は、位置も大きさも 0。
+#[test]
+fn flat_boxes_keep_their_place() {
+    let new = |x0, y0, x1, y1| Units::new(crate::geom::Rect { x0, y0, x1, y1 }, [100.0, 50.0], true);
+    let inf = f64::INFINITY;
+    let cases = [
+        (new(10.0, 20.0, 40.0, 60.0), [10.0, 20.0, 30.0, 40.0], true),
+        (new(10.0, 20.0, 40.0, 20.0), [10.0, 20.0, 30.0, 0.0], false),
+        (new(10.0, 20.0, 10.0, 60.0), [10.0, 20.0, 0.0, 40.0], false),
+        (new(10.0, 20.0, 10.0, 20.0), [10.0, 20.0, 0.0, 0.0], false),
+        (new(40.0, 20.0, 10.0, 60.0), [0.0; 4], false),
+        (new(inf, inf, -inf, -inf), [0.0; 4], false),
+        (new(-inf, 0.0, inf, 1.0), [0.0; 4], false),
+    ];
+    let g = gathered(
+        "<filter id=\"f\"/><filter id=\"u\" filterUnits=\"userSpaceOnUse\"/>\
+         <rect width=\"9\" height=\"9\" filter=\"url(#f) url(#u)\"/>",
+    );
+    for (u, want, ok) in cases {
+        assert_eq!(u.frame(UNITS_OBB), want);
+        assert_eq!(u.region(g.def("f")).is_some(), ok);
+        assert!(u.region(g.def("u")).is_some());
+    }
+}
+
 #[test]
 fn flood_colors() {
     let g = gathered(&format!(

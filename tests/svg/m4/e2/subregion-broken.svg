@@ -28,8 +28,8 @@
 <rect x="72" y="92" width="64" height="40" fill="#27c" filter="url(#y-2)"/>
 <rect x="140" y="92" width="64" height="40" fill="#27c" filter="url(#width-2)"/>
 <rect x="208" y="92" width="64" height="40" fill="#27c" filter="url(#height-2)"/>
-<rect x="4" y="136" width="64" height="40" fill="#27c" filter="url(#x-3)"/>
-<rect x="72" y="136" width="64" height="40" fill="#27c" filter="url(#y-3)"/>
-<rect x="140" y="136" width="64" height="40" fill="#27c" filter="url(#width-3)"/>
-<rect x="208" y="136" width="64" height="40" fill="#27c" filter="url(#height-3)"/>
+<rect x="16" y="144" width="40" height="24" fill="#27c" filter="url(#x-3)"/>
+<rect x="84" y="144" width="40" height="24" fill="#27c" filter="url(#y-3)"/>
+<rect x="152" y="144" width="40" height="24" fill="#27c" filter="url(#width-3)"/>
+<rect x="220" y="144" width="40" height="24" fill="#27c" filter="url(#height-3)"/>
 </svg>
