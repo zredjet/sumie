@@ -56,6 +56,9 @@ pub(crate) struct UseRoot {
 
 impl Plain for UseRoot {}
 
+/// [`Shadow::index`] の、写しに現れない節（写しで消える要素とその中身。値は空）の印。
+pub(crate) const ABSENT: u32 = 1 << 31;
+
 /// 影の木の指定の値（参照先と言語ごと）。
 #[derive(Debug)]
 pub(crate) struct Shadow {
@@ -63,7 +66,7 @@ pub(crate) struct Shadow {
     pub(crate) roots: Frozen<ShadowRoot>,
     /// 根ごと・節の番号の順、同じ節はプロパティの番号の順
     pub(crate) specs: Frozen<Specified>,
-    /// 節ごとの `specs` の始まり（根ごとに部分木の節の数 ＋ 1）
+    /// 節ごとの `specs` の始まり（根ごとに部分木の節の数 ＋ 1）。写しに現れない節は [`ABSENT`] を足して持つ
     pub(crate) index: Frozen<u32>,
     /// use ごとの中身の影の根（文脈・use の節の順）
     pub(crate) uses: Frozen<UseRoot>,
@@ -107,15 +110,26 @@ impl Shadow {
 
     /// 影の根 `root` の中の節 `node` の指定の値（`node` が部分木の外か、`root` が NONE なら None）。
     pub(crate) fn of(&self, root: u32, node: u32) -> Option<&[Specified]> {
+        let at = self.at(root, node)?;
+        let ix = self.index.as_slice();
+        let a = (*ix.get(at)? & !ABSENT) as usize;
+        let b = (*ix.get(at.saturating_add(1))? & !ABSENT) as usize;
+        self.specs.as_slice().get(a..b)
+    }
+
+    /// 節 `node` が影の根 `root` の写しに現れないか（値の空は「書いていない」でなく「ない」：参照の辺も隠れる印も、この文脈では
+    /// 見ない）。
+    pub(crate) fn absent(&self, root: u32, node: u32) -> bool {
+        self.at(root, node).and_then(|at| self.index.as_slice().get(at)).is_some_and(|x| x & ABSENT != 0)
+    }
+
+    /// 影の根 `root` の中の節 `node` の、`index` の中の位置。
+    fn at(&self, root: u32, node: u32) -> Option<usize> {
         let r = self.roots.as_slice().get(root as usize)?;
         if node < r.node || node >= r.end {
             return None;
         }
-        let at = (r.index as usize).saturating_add(node.saturating_sub(r.node) as usize);
-        let ix = self.index.as_slice();
-        let a = *ix.get(at)? as usize;
-        let b = *ix.get(at.saturating_add(1))? as usize;
-        self.specs.as_slice().get(a..b)
+        Some((r.index as usize).saturating_add(node.saturating_sub(r.node) as usize))
     }
 }
 

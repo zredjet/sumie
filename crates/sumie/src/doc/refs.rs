@@ -965,7 +965,7 @@ pub(crate) fn build(
         cache,
         edge_keys,
     ));
-    restore_held(doc, input, &mut start, &mut edges, held.as_slice(), budget)?;
+    let split = restore_held(doc, input, &mut start, &mut edges, held.as_slice(), budget)?;
     drop(held);
     let parts = Parts {
         start,
@@ -977,6 +977,7 @@ pub(crate) fn build(
         styles,
         sheet: sheet.text.as_slice(),
         ids: ids.entries.len() as u64,
+        split,
     };
     finish(doc, input, parts, lists.as_slice(), budget)
 }
@@ -991,8 +992,9 @@ struct HeldEdge {
 
 impl Plain for HeldEdge {}
 
-/// clipPath の中で張らなかった塗りの辺のうち、use・feImage がその中を指していて描くもの（指す節がその節か、いちばん内側の clipPath
-/// までの祖先）を、節の辺の終わりに足す。
+/// clipPath の中で張らなかった塗りの辺のうち、中を絵として描きうるもの（いちばん内側の clipPath までの間に、use・feImage の参照先か、
+/// 絵として描く入れ物（pattern・mask・marker）がある節のもの）を、節の辺の終わりに足す。足したら真：輪の取り除きと展開の数えは、
+/// 節を絵と形の 2 つの見方に分ける（[`Views`]）。
 fn restore_held(
     doc: &XmlDoc,
     input: &[u8],
@@ -1000,13 +1002,13 @@ fn restore_held(
     edges: &mut MVec<'_, Edge>,
     held: &[HeldEdge],
     budget: &Budget<'_>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if held.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
-    // 参照先の部分木の中か（clipPath の中は、その中の参照先だけ）
+    // 絵として描きうる部分木の中か（clipPath から中は、その中で始まるものだけ）
     let mut drawn: MVec<'_, u8> = MVec::with_capacity(budget, nodes.len())?;
     drawn.resize_to(nodes.len(), 0)?;
     for e in edges.as_slice() {
@@ -1019,10 +1021,14 @@ fn restore_held(
     }
     for (i, n) in nodes.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        let clip = n.ns == NS_SVG && n.local.of(input) == b"clipPath";
+        let local = if n.ns == NS_SVG { n.local.of(input) } else { &[][..] };
         let up = drawn.get(n.parent as usize).copied().unwrap_or(0);
         if let Some(x) = drawn.get_mut(i) {
-            *x = if clip { 0 } else { *x | up };
+            *x = match local {
+                b"clipPath" => 0,
+                b"pattern" | b"mask" | b"marker" => 1,
+                _ => *x | up,
+            };
         }
     }
     let is_drawn = |h: &HeldEdge| drawn.get(h.node as usize).copied() == Some(1);
@@ -1032,7 +1038,7 @@ fn restore_held(
         any |= is_drawn(h);
     }
     if !any {
-        return Ok(());
+        return Ok(false);
     }
     let mut new_start: MVec<'_, u32> = MVec::with_capacity(budget, start.len())?;
     let mut new_edges: MVec<'_, Edge> = MVec::with_capacity(budget, edges.len().saturating_add(held.len()))?;
@@ -1065,7 +1071,8 @@ fn restore_held(
     start.clear();
     start.append_slice(new_start.as_slice())?;
     edges.clear();
-    edges.append_slice(new_edges.as_slice())
+    edges.append_slice(new_edges.as_slice())?;
+    Ok(true)
 }
 
 /// 節ごとの指定の値の処理が使う状態（`build` のスタックの枠を小さく保つ。文脈ごとに同じ処理を流す）。
@@ -1150,27 +1157,30 @@ fn node_specs(
     for c in 0..nctx {
         let root = if c == 0 { NONE } else { active.get(c.saturating_sub(1)).copied().unwrap_or(NONE) };
         let in_shadow = root != NONE;
-        let (specs, parent_inh, parent_lists) = if in_shadow {
-            let p = ctx_parent(&styles.shadow, sstate.as_slice(), root, i as u32, parent);
-            (styles.of_in(root, i as u32), p.inh, p.lists)
-        } else {
-            (doc_specs, doc_parent_inh, doc_parent_lists)
-        };
         if c == 1 {
             // 文書の文脈で張った辺を鍵にする
             for e in edges.as_slice().get(node_edges..).unwrap_or(&[]) {
                 add_edge_key(edge_keys, *e, budget)?;
             }
         }
+        // 写しに現れない節は、その文脈の辺を持たない（中の参照先は、受け継ぐもののない影の根の子として始まる）
+        if in_shadow && styles.shadow.absent(root, i as u32) {
+            continue;
+        }
+        let (specs, parent_inh, parent_lists) = if in_shadow {
+            let p = ctx_parent(&styles.shadow, sstate.as_slice(), root, i as u32, parent);
+            (styles.of_in(root, i as u32), p.inh, p.lists)
+        } else {
+            (doc_specs, doc_parent_inh, doc_parent_lists)
+        };
         let mut own = parent_inh;
         if local == b"clipPath" {
             own.place |= IN_CLIP;
         } else if local == b"text" {
             own.place |= IN_TEXT;
-        } else if matches!(local, b"pattern" | b"mask" | b"marker") {
-            // clipPath の中に書いても、中身は形でなく絵として描く
-            own.place &= !IN_CLIP;
         }
+        // clipPath の中かは、文脈に依らず文書の位置で決める（影の木の文脈の根は、受け継ぐものを持たずに始まる）
+        own.place |= doc_parent_inh.place & IN_CLIP;
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
             budget.spend(cost::OP_STEP)?;
@@ -1328,7 +1338,7 @@ fn node_specs(
                     continue;
                 }
                 let e = Edge { target: t, kind, removed: 0, pad: [0; 2] };
-                // clipPath の中の塗りと線は使わない（形だけ）。use・feImage が中を指すときのために取っておく
+                // clipPath の中の塗りと線は使わない（形だけ）。中を絵として描くときのために取っておく（[`restore_held`]）
                 if !marker && own.place & IN_CLIP != 0 {
                     if !in_shadow || add_edge_key(edge_keys, Edge { kind: kind | HELD_KEY, ..e }, budget)? {
                         held.push(HeldEdge { node: i as u32, edge: e })?;
@@ -1354,11 +1364,13 @@ struct Parts<'b> {
     styles: &'b Styles,
     sheet: &'b [u8],
     ids: u64,
+    /// clipPath の中の塗りの辺を足したか（[`restore_held`]）
+    split: bool,
 }
 
 /// 並びの節の辺を足し、輪を取り除き、展開の数を求めて表を閉じる（`build` の残り。`build` のスタックの枠を小さく保つ）。
 fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budget: &Budget<'_>) -> Result<Refs, Error> {
-    let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids } = parts;
+    let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids, split } = parts;
     // 要素ごとの木を作る段の重み（並びの節の辺を足す前の、要素の辺の数で）
     let (weights, mut globals, groupish, fitems) =
         crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
@@ -1378,7 +1390,8 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
     }
     // 輪を取り除き、展開の数を求める
     let start = start.freeze();
-    remove_cycles(doc, input, start.as_slice(), &mut edges, &mut notes, list_pos.as_slice(), budget)?;
+    let views = Views::new(doc, input, start.len().saturating_sub(1), split);
+    remove_cycles(doc, input, start.as_slice(), &mut edges, &mut notes, list_pos.as_slice(), views, budget)?;
     let (root, wants) = count_instances(
         doc,
         input,
@@ -1389,6 +1402,7 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         groupish.as_slice(),
         fitems.as_slice(),
         texts.as_slice(),
+        views,
         budget_ref(budget),
     )?;
     drop((weights, groupish, fitems, texts));
@@ -1521,6 +1535,64 @@ fn conditions_pass(
     Ok(false)
 }
 
+/// 参照の図の節の見方。clipPath の中の図形は、clipPath から入れば切り抜きの形（塗りと線を使わない）、use などから入れば絵として
+/// 描くので、同じ節を分けて歩く（分けないと、pattern の中身を、その pattern で塗った図形の形で切るだけの文書が輪に見える）。
+///
+/// 図の節の番号は、絵が節の番号、形が節の番号 ＋ `total`。分けるのは、clipPath の中の塗りの辺を足した文書だけ
+/// （[`restore_held`]。ほかの文書の手間は変わらない）。
+#[derive(Clone, Copy)]
+struct Views<'a> {
+    nodes: &'a [Node],
+    input: &'a [u8],
+    /// 節（XML の節と並びの節）の数
+    total: u32,
+    split: bool,
+}
+
+impl<'a> Views<'a> {
+    fn new(doc: &'a XmlDoc, input: &'a [u8], total: usize, split: bool) -> Views<'a> {
+        Views { nodes: doc.nodes.as_slice(), input, total: total as u32, split }
+    }
+
+    /// 図の節の数。
+    fn len(self) -> usize {
+        (self.total as usize).saturating_mul(if self.split { 2 } else { 1 })
+    }
+
+    fn shape(self, s: u32) -> bool {
+        self.split && s >= self.total
+    }
+
+    /// 図の節 `s` の、文書の節。
+    fn node(self, s: u32) -> u32 {
+        if self.shape(s) { s.saturating_sub(self.total) } else { s }
+    }
+
+    /// 節 `t` の形の見方（分けない文書では、絵と同じ）。
+    fn as_shape(self, t: u32) -> u32 {
+        if self.split { t.saturating_add(self.total) } else { t }
+    }
+
+    /// 図の節 `s` から、子 `c` へ。
+    fn child(self, s: u32, c: u32) -> u32 {
+        let clip =
+            || self.nodes.get(s as usize).is_some_and(|x| x.ns == NS_SVG && x.local.of(self.input) == b"clipPath");
+        if self.split && (self.shape(s) || clip()) { self.as_shape(c) } else { c }
+    }
+
+    /// 図の節 `s` から、辺 `e` の先へ（形の塗りと線はたどらない。use の中身は同じ見方で、ほかの参照先は絵として描く）。
+    fn follow(self, s: u32, e: &Edge) -> Option<u32> {
+        if !self.shape(s) {
+            return Some(e.target);
+        }
+        match e.kind {
+            EDGE_FILL | EDGE_STROKE => None,
+            EDGE_USE => Some(self.as_shape(e.target)),
+            _ => Some(e.target),
+        }
+    }
+}
+
 /// 強連結成分を求める歩きの表（Tarjan）。
 struct Tarjan<'a, 'b> {
     index: &'a mut MVec<'b, u32>,
@@ -1569,10 +1641,11 @@ impl Plain for SccFrame {}
 /// - 図は、子の辺（要素の子）と参照の辺（文字の辺を除く）。節は XML の節と並びの節（`list_pos` の数。XML の節の数から後ろ）
 /// - 強連結成分（Tarjan。明示の積み上げ）を求め、輪のある成分（2 つ以上の節か、自分への辺）の中で、文書の順に後ろ向きの
 ///   参照の辺（行き先の番号 ≦ 元の番号）と、並びの節に入る辺を取り除く。子の辺はいつも前向き（節の番号は行きがけの順）、
-///   並びの節は成分の中から入れなくなるので、残りに輪はない
+///   並びの節は成分の中から入れなくなるので、残りに輪はない（節の見方を分けても、番号は節の番号で比べるので同じ。[`Views`]）
 /// - 取り除く辺はどれも、もとの図の輪の上にある（輪の参照だけを除く。FR-CO-05）。どの辺を除くかは文書の順で決まり、少ない
 ///   数を選ぶとは限らない（M2 の木を作る段が use の文脈で確かめる。ADR-78 (8)）
 /// - 並びの節から出る辺は取り除かない（並びは要素で共有するので、輪の上の要素の、並びに入る辺を取り除く）
+#[allow(clippy::too_many_arguments, reason = "参照の表の部分をまとめて渡す")]
 fn remove_cycles(
     doc: &XmlDoc,
     input: &[u8],
@@ -1580,6 +1653,7 @@ fn remove_cycles(
     edges: &mut MVec<'_, Edge>,
     notes: &mut MVec<'_, RefNote>,
     list_pos: &[u32],
+    views: Views<'_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
@@ -1591,8 +1665,8 @@ fn remove_cycles(
     }
     // グラデーションの子は描かない（stop と入れ子のグラデーションを集めるだけ）ので、子の辺を張らない（グラデーションの子が
     // グラデーションを指しても輪でない。Chrome と同じに描く。ADR-144）
-    let first_child = |i: u32| {
-        nodes.get(i as usize).map_or(NONE, |x| {
+    let first_child = |s: u32| {
+        nodes.get(views.node(s) as usize).map_or(NONE, |x| {
             if x.kind == KIND_ELEMENT
                 && x.ns == NS_SVG
                 && matches!(x.local.of(input), b"linearGradient" | b"radialGradient")
@@ -1604,6 +1678,7 @@ fn remove_cycles(
         })
     };
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
+    let first_edge = |s: u32| edge_start(views.node(s));
     // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐ（中身は自分の子）ので、描くときの輪を作らない：辺を張らない
     // （上書きした鎖の元の中身が自分を指しても輪でない。Chrome と同じに描く。href だけの輪は鎖を解く段が見る。ADR-150）
     let attrs_only = |src: usize, e: &Edge| -> Result<bool, Error> {
@@ -1624,14 +1699,14 @@ fn remove_cycles(
         }
         Ok(false)
     };
-    let mut index: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
-    index.resize_to(total, NONE)?;
-    let mut low: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
-    low.resize_to(total, 0)?;
-    let mut on: MVec<'_, u8> = MVec::with_capacity(budget, total)?;
-    on.resize_to(total, 0)?;
-    let mut comp: MVec<'_, u32> = MVec::with_capacity(budget, total)?;
-    comp.resize_to(total, NONE)?;
+    let mut index: MVec<'_, u32> = MVec::with_capacity(budget, views.len())?;
+    index.resize_to(views.len(), NONE)?;
+    let mut low: MVec<'_, u32> = MVec::with_capacity(budget, views.len())?;
+    low.resize_to(views.len(), 0)?;
+    let mut on: MVec<'_, u8> = MVec::with_capacity(budget, views.len())?;
+    on.resize_to(views.len(), 0)?;
+    let mut comp: MVec<'_, u32> = MVec::with_capacity(budget, views.len())?;
+    comp.resize_to(views.len(), NONE)?;
     let mut sizes: MVec<'_, u32> = MVec::new(budget);
     let mut sstack: MVec<'_, u32> = MVec::new(budget);
     let mut call: MVec<'_, SccFrame> = MVec::new(budget);
@@ -1644,7 +1719,7 @@ fn remove_cycles(
         }
         let mut t =
             Tarjan { index: &mut index, low: &mut low, on: &mut on, sstack: &mut sstack, next: &mut next_index };
-        t.enter(root, &mut call, first_child(root), edge_start(root))?;
+        t.enter(root, &mut call, first_child(root), first_edge(root))?;
         while let Some(top) = call.last().copied() {
             budget.spend(cost::OP_STEP)?;
             // 次の行き先：子（要素だけ）、次に参照の辺（飛ばす子と辺も 1 つずつ払う）
@@ -1655,12 +1730,13 @@ fn remove_cycles(
                 let c = frame.child;
                 frame.child = nodes.get(c as usize).map_or(NONE, |x| x.next_sibling);
                 if nodes.get(c as usize).is_some_and(|x| x.kind == KIND_ELEMENT) {
-                    next = c;
+                    next = views.child(top.node, c);
                     break;
                 }
             }
             if next == NONE {
-                let end = edge_start(top.node.saturating_add(1));
+                let node = views.node(top.node);
+                let end = edge_start(node.saturating_add(1));
                 while frame.edge < end {
                     budget.spend(cost::OP_STEP)?;
                     let k = frame.edge;
@@ -1668,9 +1744,10 @@ fn remove_cycles(
                     if let Some(e) = edges.get(k as usize)
                         && e.removed == 0
                         && e.kind != EDGE_TEXT
-                        && !attrs_only(top.node as usize, e)?
+                        && !attrs_only(node as usize, e)?
+                        && let Some(t) = views.follow(top.node, e)
                     {
-                        next = e.target;
+                        next = t;
                         break;
                     }
                 }
@@ -1688,7 +1765,7 @@ fn remove_cycles(
                             sstack: &mut sstack,
                             next: &mut next_index,
                         };
-                        t.enter(next, &mut call, first_child(next), edge_start(next))?;
+                        t.enter(next, &mut call, first_child(next), first_edge(next))?;
                     }
                     Some(ix) if on.get(next as usize).copied() == Some(1) => {
                         if let Some(l) = low.get_mut(top.node as usize) {
@@ -1729,26 +1806,33 @@ fn remove_cycles(
             }
         }
     }
+    // 図の節 `s` から辺 `e` が、輪のある成分の中の辺か（形の見方は、入らなかった節に成分がない）
+    let in_cycle = |s: u32, e: &Edge| {
+        let c = comp.get(s as usize).copied().unwrap_or(NONE);
+        c != NONE
+            && views.follow(s, e).is_some_and(|t| {
+                comp.get(t as usize).copied() == Some(c) && (t == s || sizes.get(c as usize).copied().unwrap_or(0) > 1)
+            })
+    };
     // 輪のある成分の中の、後ろ向きの参照の辺と並びの節に入る辺を取り除く（元の節の順に。警告は位置の順になる）
     for src in 0..total {
         budget.spend(cost::OP_STEP)?;
         let a = edge_start(src as u32) as usize;
         let b = edge_start((src as u32).saturating_add(1)) as usize;
-        let cs = comp.get(src).copied().unwrap_or(NONE);
         for k in a..b {
             budget.spend(cost::OP_STEP)?;
             let Some(e) = edges.get(k).copied() else { continue };
-            if e.removed != 0
-                || e.kind == EDGE_TEXT
-                || comp.get(e.target as usize).copied() != Some(cs)
-                || attrs_only(src, &e)?
-            {
+            if e.removed != 0 || e.kind == EDGE_TEXT {
                 continue;
             }
+            // どちらかの見方で輪の上にあるか
+            let mut cyclic = in_cycle(src as u32, &e);
+            if views.split {
+                budget.spend(cost::OP_STEP)?;
+                cyclic |= in_cycle(views.as_shape(src as u32), &e);
+            }
             let t = e.target as usize;
-            let cyclic = t == src || sizes.get(cs as usize).copied().unwrap_or(0) > 1;
-            let cut = cyclic && src < n && (t >= n || t <= src);
-            if !cut {
+            if !cyclic || attrs_only(src, &e)? || src >= n || !(t >= n || t <= src) {
                 continue;
             }
             if let Some(x) = edges.get_mut(k) {
@@ -1872,18 +1956,23 @@ fn count_instances<'b>(
     groupish: &[u8],
     fitems: &[crate::doc::weights::FilterCount],
     texts: &[u32],
+    views: Views<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<(crate::doc::weights::Expanded, MVec<'b, u8>), Error> {
     let budget = budget_ref(budget);
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
-    let first = count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, texts, None, budget)?;
+    let first =
+        count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, texts, None, views, budget)?;
     // 2 度目に要るのは取り除いた辺の行き先の 1 度目の数だけ（1 度目の表を先に捨てて確保の山を小さくする）
     let mut targets: MVec<'_, u32> = MVec::new(budget);
     for e in edges {
         budget.spend(cost::OP_STEP)?;
         if e.removed != 0 {
             targets.push(e.target)?;
+            if views.split && e.kind == EDGE_USE {
+                targets.push(views.as_shape(e.target))?;
+            }
         }
     }
     let kept = sort_dedup(budget, &mut targets)?;
@@ -1932,13 +2021,28 @@ fn count_instances<'b>(
         edges,
         n,
     };
-    let second =
-        count_pass(doc, input, start, edges, inherit_bits, weights, groupish, fitems, texts, Some(&prev), budget)?;
+    let second = count_pass(
+        doc,
+        input,
+        start,
+        edges,
+        inherit_bits,
+        weights,
+        groupish,
+        fitems,
+        texts,
+        Some(&prev),
+        views,
+        budget,
+    )?;
     let root = second.as_slice().first().copied().unwrap_or(Tally::ZERO);
     // 型紙にする clipPath・mask とそこへの道：数えが届いた要素の clip-path・mask の参照の行き先（ADR-123）
     let mut wants: MVec<'b, u8> = MVec::with_capacity(budget, n)?;
     wants.resize_to(n, 0)?;
-    let reached = |i: usize| second.as_slice().get(i).is_some_and(|t| t.count != NOT_YET);
+    let counted = |s: u32| second.as_slice().get(s as usize).is_some_and(|t| t.count != NOT_YET);
+    // 絵として届いたか・どちらかの見方で届いたか（塗りの参照先は、絵として届いた要素のものだけ）
+    let drawn = |i: usize| counted(i as u32);
+    let reached = |i: usize| drawn(i) || (views.split && counted(views.as_shape(i as u32)));
     // 型紙そのものの節（型紙ごとに 1 度。中の参照の写しを含む数えでも、型紙の数だけ足すので指数にならない）
     let mut template_paints = 0u64;
     let tally_paints =
@@ -1971,13 +2075,13 @@ fn count_instances<'b>(
             }
         }
     }
-    // pattern：数えが届いた要素の塗り・線の参照先の pattern と、その href の鎖（輪として取り除いていない辺）に型紙の印を付ける
+    // pattern：数えが絵として届いた要素の塗り・線の参照先の pattern と、その href の鎖（輪として取り除いていない辺）に型紙の印を付ける
     // （中身は型紙として 1 度だけ作る。型紙の節を重みに足す。C4）
     let is_pattern =
         |t: u32| nodes.get(t as usize).is_some_and(|x| x.ns == crate::xml::NS_SVG && x.local.of(input) == b"pattern");
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
-        if !reached(i) {
+        if !drawn(i) {
             continue;
         }
         let a = start.get(i).copied().unwrap_or(0) as usize;
@@ -2130,7 +2234,7 @@ fn mark_bit(
     Ok(true)
 }
 
-/// 2 度目の数えに渡す、取り除いた辺の行き先の 1 度目の数と、本当の輪を見分ける表。
+/// 2 度目の数えに渡す、取り除いた辺の行き先（図の節。[`Views`]）の 1 度目の数と、本当の輪を見分ける表。
 struct Prev<'a> {
     /// 取り除いた辺の行き先（並べて重なりを除いたもの）と、その 1 度目の数
     targets: &'a [u32],
@@ -2200,11 +2304,12 @@ fn count_pass<'b>(
     fitems: &[crate::doc::weights::FilterCount],
     texts: &[u32],
     prev: Option<&Prev<'_>>,
+    views: Views<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, Tally>, Error> {
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
-    let total = start.len().saturating_sub(1);
+    let total = views.len();
     if n == 0 {
         return Ok(MVec::new(budget));
     }
@@ -2214,14 +2319,17 @@ fn count_pass<'b>(
     on_stack.resize_to(total, 0)?;
     let mut stack: MVec<'_, CountFrame> = MVec::new(budget);
     let mut acc: MVec<'_, Tally> = MVec::new(budget);
-    let first_child = |i: u32| nodes.get(i as usize).map_or(NONE, |x| x.first_child);
+    // 引数は図の節（[`Views`]）
+    let first_child = |s: u32| nodes.get(views.node(s) as usize).map_or(NONE, |x| x.first_child);
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
-    let local_of = |i: u32| nodes.get(i as usize).filter(|x| x.ns == NS_SVG).map(|x| x.local.of(input));
-    let is_use = |i: u32| local_of(i).is_some_and(|l| matches!(l, b"use" | b"feImage"));
+    let first_edge = |s: u32| edge_start(views.node(s));
+    let local_of = |s: u32| nodes.get(views.node(s) as usize).filter(|x| x.ns == NS_SVG).map(|x| x.local.of(input));
+    let is_use = |s: u32| local_of(s).is_some_and(|l| matches!(l, b"use" | b"feImage"));
     // 節を数え始めるときの自分の分
-    let bits = |i: u32| inherit_bits.get(i as usize).copied().unwrap_or(0);
+    let bits = |s: u32| inherit_bits.get(views.node(s) as usize).copied().unwrap_or(0);
     let weight = |i: u32| weights.get(i as usize).copied().unwrap_or(0);
-    let own = |i: u32| -> Tally {
+    let own = |s: u32| -> Tally {
+        let i = views.node(s);
         match nodes.get(i as usize) {
             None => Tally::ZERO,
             Some(_) => {
@@ -2345,7 +2453,7 @@ fn count_pass<'b>(
             stack.push(CountFrame {
                 node: s0,
                 child: first_child(s0),
-                edge: edge_start(s0),
+                edge: first_edge(s0),
                 content: NONE,
                 mult: 1,
                 mult2: 0,
@@ -2380,11 +2488,12 @@ fn count_pass<'b>(
                         }
                         continue;
                     }
-                    next = Some((c, 0, 1, 0));
+                    next = Some((views.child(top.node, c), 0, 1, 0));
                     break;
                 }
                 if next.is_none() {
-                    let end = edge_start(top.node.saturating_add(1));
+                    let node = views.node(top.node);
+                    let end = edge_start(node.saturating_add(1));
                     while frame.edge < end {
                         budget.spend(cost::OP_STEP)?;
                         let k = frame.edge;
@@ -2393,6 +2502,7 @@ fn count_pass<'b>(
                         if !instancing(e, nodes, input) {
                             continue;
                         }
+                        let Some(target) = views.follow(top.node, e) else { continue };
                         let from_use = is_use(top.node);
                         // 輪として取り除いた辺：1 度目は飛ばす。2 度目は、本当の輪でなければ先の 1 度目の数を足す（行き先へは
                         // 入らない。本当の輪は M2 も描かない。ADR-87 (1)）。取り除いた clip-path・mask・marker の参照は、木を
@@ -2412,17 +2522,17 @@ fn count_pass<'b>(
                             {
                                 continue;
                             }
-                            Some(p) if p.true_cycle(top.node, e.target, budget)? => {
+                            Some(p) if p.true_cycle(node, e.target, budget)? => {
                                 if e.kind == EDGE_USE && from_use {
                                     frame.content = NONE;
                                     frame.content_prev = 0;
                                 }
                                 continue;
                             }
-                            Some(p) => Some(p.tally(e.target, budget)?),
+                            Some(p) => Some(p.tally(target, budget)?),
                         };
                         if e.kind == EDGE_USE && from_use {
-                            frame.content = e.target;
+                            frame.content = target;
                             frame.content_prev = u8::from(removed);
                             if let Some(t) = prev_t {
                                 if let Some(a) = acc.last_mut() {
@@ -2430,7 +2540,7 @@ fn count_pass<'b>(
                                 }
                                 continue;
                             }
-                            next = Some((e.target, 1, 1, 0));
+                            next = Some((target, 1, 1, 0));
                             break;
                         }
                         // 塗りの参照先は「この要素の塗りを使う要素」の数の倍（自分・use の中身の塗る要素・marker の中の塗る要素。
@@ -2472,7 +2582,7 @@ fn count_pass<'b>(
                             }
                             continue;
                         }
-                        next = Some((e.target, link, mult, mult2));
+                        next = Some((target, link, mult, mult2));
                         break;
                     }
                 }
@@ -2493,7 +2603,7 @@ fn count_pass<'b>(
                             stack.push(CountFrame {
                                 node: t,
                                 child: first_child(t),
-                                edge: edge_start(t),
+                                edge: first_edge(t),
                                 content: NONE,
                                 mult,
                                 mult2,
@@ -2524,11 +2634,13 @@ fn count_pass<'b>(
             break;
         }
         let mut found = None;
-        while let Some(e) = edges.get(scan) {
+        // 見方を分けた文書では、辺ごとに 2 度（絵と形）見る
+        while let Some(e) = edges.get(if views.split { scan >> 1 } else { scan }) {
             budget.spend(cost::OP_STEP)?;
+            let as_shape = views.split && scan & 1 == 1;
             scan = scan.saturating_add(1);
-            if e.removed != 0 {
-                found = Some(e.target);
+            if e.removed != 0 && (!as_shape || e.kind == EDGE_USE) {
+                found = Some(if as_shape { views.as_shape(e.target) } else { e.target });
                 break;
             }
         }

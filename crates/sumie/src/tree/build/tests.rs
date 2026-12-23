@@ -8529,6 +8529,7 @@ fn paints_inside_clip_paths_survive_references() {
             "{{<g fill=\"url(#q)\"><path id=\"r\" d=\"M5 5H30V30\" stroke-width=\"6\" stroke=\"url(#q)\"/></g>}}{used}"
         ),
         format!("{{<symbol id=\"r\">{}</symbol>}}{used}", rect("")),
+        format!("{{<path id=\"r\" d=\"M5 5H30V30\" stroke-width=\"9\" stroke=\"url(#q)\"/>}}{used}"),
         format!("{{{}}}<rect width=\"40\" height=\"40\" filter=\"url(#f)\"/>", rect("id=\"r\"")),
         format!(
             "{{<pattern id=\"p\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">{}</pattern>}}<rect width=\"40\" height=\"40\" fill=\"url(#p)\"/>",
@@ -8594,6 +8595,110 @@ fn layered_copies_skip_removed_elements() {
     let unsure = "@supports (offset-path: ray(45deg)) { @media all { .p{fill:red} } }";
     let hidden = format!("<style>.q{{x:1px}} @layer a{{.q{{x:2px}}}} .p{{fill:blue!important}} {unsure}</style>{body}");
     assert!(build(&svg(&hidden)).is_ok());
+}
+
+/// clipPath の中の図形を、切り抜きの形にも絵にも使うとき、形のほうの塗りは使わない：塗りの pattern の中身をその clipPath で切っても
+/// 輪にならない（Chrome 159 と同じ）。形だけの clipPath を別に書いた文書と同じ絵になり、辺も取り除かない。
+#[test]
+fn clip_shapes_drawn_elsewhere_make_no_cycle() {
+    let pat = |inner: &str| {
+        format!("<pattern id=\"p\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\">{inner}</pattern>")
+    };
+    let p = pat("<rect width=\"8\" height=\"8\" fill=\"blue\" clip-path=\"url(#c)\"/>");
+    let grouped = pat("<g clip-path=\"url(#c)\"><rect width=\"8\" height=\"8\" fill=\"blue\"/></g>");
+    let r = "<rect id=\"r\" width=\"4\" height=\"40\" fill=\"url(#p)\"/>";
+    let line = "<path id=\"r\" d=\"M0 0H4V40H0Z\" stroke=\"url(#p)\" stroke-width=\"3\"/>";
+    let all = "<rect width=\"40\" height=\"40\" fill=\"url(#p)\"/>";
+    let inherited = "<g fill=\"url(#p)\"><clipPath id=\"c\"><rect id=\"r\" width=\"4\" height=\"40\"/></clipPath><rect width=\"40\" height=\"30\"/></g>";
+    let forms = [
+        format!("{p}<clipPath id=\"c\">{r}</clipPath><use href=\"#r\" x=\"20\"/>{all}"),
+        format!("<clipPath id=\"c\">{r}</clipPath>{p}<use href=\"#r\" x=\"20\"/>{all}"),
+        format!("{p}<clipPath id=\"c\">{line}</clipPath><use href=\"#r\" x=\"20\"/>{all}"),
+        format!("{p}<clipPath id=\"c\">{r}</clipPath><defs><use href=\"#r\"/></defs>{all}"),
+        format!("{p}<clipPath id=\"c\">{r}</clipPath><use href=\"#r\" display=\"none\"/>{all}"),
+        format!("{p}<clipPath id=\"c\"><use href=\"#r\"/>{r}</clipPath>{all}"),
+        format!("{p}<clipPath id=\"c\"><use href=\"#r\"/></clipPath><clipPath>{r}</clipPath>{all}"),
+        format!(
+            "{p}<clipPath id=\"c\"><rect width=\"4\" height=\"40\"/><marker><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></marker></clipPath>{all}"
+        ),
+        format!("{inherited}<defs>{grouped}</defs><use href=\"#r\" x=\"30\" fill=\"red\"/>"),
+    ];
+    let shape = "<clipPath id=\"s\"><rect width=\"4\" height=\"40\"/></clipPath>";
+    for form in &forms {
+        for css in ["", ".p{x:1px} @layer a{.p{x:2px}}", "a>b{x:1px}"] {
+            let src = svg(&format!("<style>{css}</style>{shape}{form}"));
+            let want = pixels(&src.replace("url(#c)", "url(#s)"));
+            assert!(want.iter().any(|&x| x != 0), "{form}");
+            assert!(pixels(&src) == want, "{css} {form}");
+            let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+            assert!((0..d.xml.nodes.len() as u32).all(|i| d.refs.of(i).iter().all(|e| e.removed == 0)), "{css} {form}");
+        }
+    }
+    // 写しの中だけで当たる塗りも同じ
+    let css = "<style>.q{fill:red} @layer a{.q.q{fill:url(#p)}}</style>";
+    let src = svg(&format!(
+        "{css}{shape}{p}<clipPath id=\"c\"><rect id=\"r\" class=\"q\" width=\"4\" height=\"40\"/></clipPath><use href=\"#r\" x=\"20\"/>{all}"
+    ));
+    assert!(pixels(&src) == pixels(&src.replace("url(#c)", "url(#s)")));
+    // 形の塗りの pattern には型紙を作らず（見積もりに入れない）、形を切る clipPath には作る
+    let q = "<pattern id=\"q\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\"><rect width=\"5\" height=\"9\"/></pattern><clipPath><rect id=\"z\" width=\"9\" height=\"9\" fill=\"url(#q)\"/></clipPath><use href=\"#z\"/>";
+    let many = "<rect width=\"2\" height=\"8\"/>".repeat(200);
+    let doc = |fill: &str, clip: &str| {
+        svg(&format!(
+            "{q}{shape}{}<clipPath id=\"c\"><rect width=\"9\" height=\"40\" {fill} {clip}/></clipPath><rect width=\"40\" height=\"40\" fill=\"red\" clip-path=\"url(#c)\"/>",
+            pat(&many)
+        ))
+    };
+    let work = |src: &str| {
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        d.estimate_build(&crate::Resources::NONE, &Never).unwrap().work
+    };
+    let (plain, filled) = (work(&doc("fill=\"red\"", "")), work(&doc("fill=\"url(#p)\"", "")));
+    assert!(filled < plain + 20_000, "{plain} → {filled}");
+    let cut = doc("fill=\"url(#p)\"", "clip-path=\"url(#s)\"");
+    assert!(pixels(&cut) != pixels(&doc("", "")));
+    assert!(pixels(&cut) == pixels(&doc("", "clip-path=\"url(#s)\"")));
+}
+
+/// 写しに現れない要素（mask の中身など）の値は、写しの中では「書いていない」のでなく「ない」：外側から受け継ぐ塗りの辺を張らず、
+/// 描かない画像の印も失わない。
+#[test]
+fn elements_absent_from_copies_have_no_values() {
+    let p = "<pattern id=\"p\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><rect width=\"8\" height=\"8\" fill=\"blue\" mask=\"url(#m)\"/></pattern>\
+             <g id=\"o\" fill=\"url(#p)\"><mask id=\"m\"><rect width=\"5\" height=\"40\" fill=\"white\"/></mask><rect width=\"30\" height=\"30\"/></g><use href=\"#o\" y=\"5\"/>";
+    let image = "<g id=\"o\"><mask id=\"m\"><image style=\"display:none\" href=\"x.svg\" width=\"9\" height=\"9\"/><rect width=\"20\" height=\"40\" fill=\"white\"/></mask>\
+                 <rect width=\"30\" height=\"30\"/></g><rect y=\"20\" width=\"40\" height=\"20\" fill=\"red\" mask=\"url(#m)\"/><use href=\"#o\"/>";
+    // 消える要素が写しの末にあっても同じ
+    let last = p.replace(
+        "<mask id=\"m\"><rect width=\"5\" height=\"40\" fill=\"white\"/></mask><rect width=\"30\" height=\"30\"/></g>",
+        "<rect width=\"30\" height=\"30\"/><mask id=\"m\"><rect width=\"5\" height=\"40\" fill=\"white\"/></mask></g>",
+    );
+    assert!(last != p);
+    for body in [p, last.as_str(), image] {
+        let draw = |css: &str| pixels(&svg(&format!("<style>{css}</style>{body}")));
+        let want = draw("");
+        assert!(want.iter().any(|&x| x != 0));
+        for css in [".z{x:1px} @layer a{.z{x:2px}}", "a>b{x:1px}"] {
+            assert!(draw(css) == want, "{css} {body}");
+        }
+    }
+}
+
+/// 写しの中だけで当たる塗りも、clipPath の中を絵として描くときに残る。層の写しは、同じ参照先を 2 度指しても続きの参照先を飛ばさない。
+#[test]
+fn layered_copies_keep_their_own_paints() {
+    let p = "<pattern id=\"p\" width=\"4\" height=\"4\" patternUnits=\"userSpaceOnUse\"><rect width=\"2\" height=\"4\" fill=\"red\"/></pattern>";
+    // 写しは層の順を見ないので、強さの大きい層の中の規則が勝つ
+    let css = "<style>.q{fill:lime} @layer a{.q.q{fill:url(#p)}}</style>";
+    let clip = "<g id=\"o\"><clipPath><rect id=\"r\" class=\"q\" width=\"30\" height=\"30\"/></clipPath></g><use href=\"#o\"/><use href=\"#r\"/>";
+    let plain = format!("{p}<rect width=\"30\" height=\"30\" fill=\"url(#p)\"/>");
+    assert!(pixels(&svg(&format!("{css}{p}{clip}"))) == pixels(&svg(&plain)));
+    let two = "<defs><rect id=\"a\" class=\"q\" width=\"9\" height=\"9\"/><rect id=\"b\" class=\"q\" y=\"10\" width=\"30\" height=\"20\"/></defs>\
+               <use href=\"#a\"/><use href=\"#a\"/><use href=\"#a\"/><use href=\"#b\"/>";
+    let plain = format!(
+        "{p}<rect width=\"9\" height=\"9\" fill=\"url(#p)\"/><rect y=\"10\" width=\"30\" height=\"20\" fill=\"url(#p)\"/>"
+    );
+    assert!(pixels(&svg(&format!("{css}{p}{two}"))) == pixels(&svg(&plain)));
 }
 
 /// 層のある文書の、入れ子の参照先（それぞれを `use` が指す）と多くの `use`：読む段の手間は文書の大きさに比例し、木を作る段の実際は

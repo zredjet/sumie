@@ -345,7 +345,7 @@ fn hidden_flags(
     Ok((read_word(specs, ids[0], b"none", bufs, budget)?, cv_effective(specs, local, ids, bufs, budget)?))
 }
 
-/// 影の木があるとき、節ごとに「文書と、節を含むどの影の木でも隠れる」印（なければ空）。
+/// 影の木があるとき、節ごとに「文書と、節の現れるどの影の木でも隠れる」印（なければ空）。
 fn shadow_flags<'b>(
     doc: &XmlDoc,
     styles: &Styles,
@@ -367,6 +367,9 @@ fn shadow_flags<'b>(
         let (mut none, mut cv) = hidden_flags(styles.of(i as u32), local, ids, bufs, budget)?;
         let mut contents = maybe_contents(styles.of(i as u32), ids, bufs, budget)?;
         for &r in sweep.active() {
+            if styles.shadow.absent(r, i as u32) {
+                continue;
+            }
             let specs = styles.of_in(r, i as u32);
             let (a, b) = hidden_flags(specs, local, ids, bufs, budget)?;
             none &= a;

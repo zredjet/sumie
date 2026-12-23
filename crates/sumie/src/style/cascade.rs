@@ -483,9 +483,8 @@ pub(crate) fn cascade(
 }
 
 /// 影の根の鍵 `keys`（参照先と言語。鍵の順）ごとに、参照先の部分木を影の木として照らし直して `styles` に足す（`uses` は
-/// use ごとの中身の影の根の表。`kept` があれば、外側の
-/// 参照先の根が中の参照先を兼ね、印のある節だけを照らす。警告は文書の照合で出したものだけ。
-/// ADR-114 (8)）。
+/// use ごとの中身の影の根の表。`kept` があれば、外側の参照先の根が中の参照先を兼ね、印のある節だけを照らす。警告は文書の
+/// 照合で出したものだけ。ADR-114 (8)）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 pub(crate) fn add_shadow(
     styles: Styles,
@@ -761,9 +760,11 @@ fn cascade_scope<'b>(
     // 残りの節の始まり（終わりの印を含めて範囲の節の数 ＋ 1）
     let n = out.specs.len() as u32;
     let last = idx_base.saturating_add(hi.saturating_sub(lo) as usize);
+    let skipped = out.skipped();
     while out.index.len() <= last {
         budget.spend(cost::OP_STEP)?;
-        out.index.push(n)?;
+        let end = out.index.len() == last;
+        out.index.push(if end { n } else { n | skipped })?;
     }
     let Out { specs, index, warns, unsure, nested, .. } = out;
     Ok(Acc { specs, index, warns, unsure, nested })
@@ -1334,6 +1335,11 @@ impl Out<'_, '_> {
         Ok(())
     }
 
+    /// 照らさなかった節の、始まりの印（写しの照らしだけ）。
+    fn skipped(&self) -> u32 {
+        if matches!(self.kind, Scope::Doc) { 0 } else { crate::style::shadow::ABSENT }
+    }
+
     /// 要素の決めた指定の値を書き出し、次の要素のために空にする。プレゼンテーション属性と style 属性をここで足す。
     fn finish_element(&mut self) -> Result<(), Error> {
         if self.cur == NONE {
@@ -1349,7 +1355,8 @@ impl Out<'_, '_> {
         let at = self.idx_base.saturating_add(e.saturating_sub(self.base) as usize);
         while self.index.len() <= at {
             self.budget.spend(cost::OP_STEP)?;
-            self.index.push(start)?;
+            let mark = if self.index.len() < at { self.skipped() } else { 0 };
+            self.index.push(start | mark)?;
         }
         if self.logical {
             self.vertical_sizes()?;
