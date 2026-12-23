@@ -50,7 +50,7 @@ fn displacement_matches_chrome() {
             assert!(c.4 <= most, "{name} {}：許す差 {}", c.0, c.4);
         }
     }
-    assert_eq!(groups.map(|(_, cases)| cases.len()), [57, 23, 139, 13, 50, 130, 17, 10, 16, 9, 5]);
+    assert_eq!(groups.map(|(_, cases)| cases.len()), [57, 23, 139, 13, 50, 160, 17, 10, 16, 9, 5]);
     assert_eq!(data::CHAIN.iter().filter(|c| c.4 != 0).map(|c| c.0).collect::<Vec<_>>(), ["blur-then"]);
 }
 
