@@ -5,8 +5,8 @@ use crate::font_gen::aat::{self, table_of};
 use crate::font_gen::glyph::{Cff, Part, Pt, charstring, composite, simple};
 use crate::font_gen::ot::{Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Spec, Sub, hostile, lettered as short_font};
 use crate::font_gen::{
-    Be, FontBuilder, Os2, Selector, cmap, cmap4_bomb, cmap12, cmap14, collection, english, fvar, name, named_font, os2,
-    post, sbix,
+    Be, FontBuilder, Os2, Selector, VarData, cmap, cmap4_bomb, cmap12, cmap14, collection, english, fvar,
+    gdef_with_store, hvar, name, named_font, os2, post, sbix, var_store,
 };
 
 /// 書体の家の名前。
@@ -160,12 +160,12 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         Size::Small => hostile::SMALL.iter().find(|s| s.0 == name).expect("爆弾の名前").1,
     };
     let mut full = if size == Size::Full { hostile::bombs(1000) } else { Vec::new() };
-    let mut short = None;
+    let (mut short, mut plans, mut cluster) = (None, None, None);
     for (from, name, params, look) in NOTES {
         let mut all = if size == Size::Full { std::mem::take(&mut full) } else { hostile::bombs(sized(from)) };
         let at = all.iter().position(|b| b.0 == from).expect("爆弾の名前");
         let (_, font, text) = all.swap_remove(at);
-        // many-subtables は 1 歩が重く、6,000 字では頭打ちより先に、木を作る段の手間の上限（2^28）を超える
+        // many-subtables は 1 歩が重く、6,000 字では頭打ちより先に、見積もりの段の手間の上限（2^28）を超える
         let (count, length) = match from {
             "many-subtables" => ("3,000", size.of(3000, 60)),
             // 規則の終わりまで照らす長さ
@@ -183,8 +183,11 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "far-pairs" => format!("a{}b", "c".repeat(length - 2)),
             _ => text.chars().cycle().take(length).collect(),
         };
-        if from == "doubling" {
-            short = Some(font.clone());
+        match from {
+            "doubling" => short = Some(font.clone()),
+            "shared-features" => plans = Some(font.clone()),
+            "one-cluster" => cluster = Some(font.clone()),
+            _ => {}
         }
         let params = format!("400×200・{count} 字の text 1 つ・{params}");
         // この 3 つは、1 字の歩数が頭打ち（1,024）に届かない
@@ -225,6 +228,41 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             ),
         ),
         short.expect("doubling の書体"),
+    ));
+    out.push(one(
+        "font-gsub-plans-10000",
+        "400×200・1 字の text × 1 万（font-feature-settings の値がどれも違う）・font-gsub-shared-features と同じ書体",
+        Expect::Either,
+        "当てはめの計画の手間（1 つが頭打ちまで） × 区切りの鍵の数",
+        page("", &[]).replace(
+            "</svg>",
+            &format!(
+                "{}</svg>",
+                each(size.of(10_000, 5), |i| format!(
+                    "<text x=\"{}\" y=\"{}\" style=\"font-feature-settings:'ss01' {i}\">a</text>\n",
+                    i % 40 * 10,
+                    10 + i / 1000 * 20,
+                ))
+            ),
+        ),
+        plans.expect("shared-features の書体"),
+    ));
+    let list = |f: &dyn Fn(usize) -> usize| each(length, |k| format!("{} ", f(k)));
+    let many = "a".repeat(length);
+    let lines = [
+        format!("x=\"{}\" y=\"40\"", list(&|k| k % 400).trim_end()),
+        format!("rotate=\"{}\" y=\"80\"", list(&|k| k % 360).trim_end()),
+        "letter-spacing=\"1\" y=\"120\"".to_string(),
+        "textLength=\"400\" lengthAdjust=\"spacingAndGlyphs\" y=\"160\"".to_string(),
+    ];
+    let lines = lines.iter().map(|a| format!("<text {a}>{many}</text>\n")).collect::<String>();
+    out.push(one(
+        "font-gsub-cluster-positions",
+        "400×200・6,000 字の text 4 つ（字ごとの x・字ごとの rotate・letter-spacing・textLength）・font-gsub-one-cluster と同じ書体",
+        Expect::Draw,
+        "まとまりの途中の字の位置を探す手間が 2 乗にならない",
+        page("", &[]).replace("</svg>", &format!("{lines}</svg>")),
+        cluster.expect("one-cluster の書体"),
     ));
     const STUCK: [(&str, &str, &str, &[u8; 4], &str); 6] = [
         ("stuck-morx", "font-morx-stuck", "同じ字形に留まり続ける morx の文脈の副表", b"morx", "歩数の頭打ち"),
@@ -269,8 +307,8 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
     // upem 16 で ±32,767 の座標（1 em の 2,048 倍）
     let far: &[_] = &[(-32767, -32767, true), (0, -32767, true), (32767, -32767, true), (32767, 0, true)];
     let far = [far, &[(32767, 32767, true), (0, 32767, true), (-32767, 32767, true), (-32767, 0, true)]].concat();
-    // 左の余白も箱の左の端に合わせる（合わせないと、横は 0 から始まる箱に動く）
-    let huge = FontBuilder::new(16, &[(8, 0), (8, -32767), (8, 0)]);
+    // 左の余白も箱の左の端に合わせる（合わせないと、横は 0 から始まる箱に動く）。送りは 0（送ると、後ろの字は右の外に出る）
+    let huge = FontBuilder::new(16, &[(8, 0), (0, -32767), (8, 0)]);
     let huge = named(huge.with_glyf(&[vec![], simple(&[&far]), square.clone()], true)).table(b"cmap", latin(3)).build();
     // 字の型に寄せるのは 256 px までなので、1000 は 1 字ずつのパスの道、256 と 20 は型の箱の大きさで外れる
     for (px, name, params) in [
@@ -426,6 +464,33 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             named(FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&heavy_cff(kind)).table(b"cmap", latin(2))).build(),
         ));
     }
+    // 太字と斜体のない書体なので、太らせと傾けを合成する
+    out.push(one(
+        "font-cff-curves-bold",
+        "400×200・font-cff-curves と同じ書体の、太字の斜体で線のある 1 万字（合成の太字と傾き）",
+        Expect::Either,
+        "重い輪郭の太らせ（線の外形）の手間と、太らせた点の数",
+        page("font-weight=\"700\" font-style=\"italic\" stroke=\"red\"", &text("A")),
+        named(FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&heavy_cff("curves")).table(b"cmap", latin(2))).build(),
+    ));
+    out.push(one(
+        "font-var-regions",
+        "400×200・軸 64 本・領域 2,048 個の HVAR と GDEF の可変の書体・太さの座標がどれも違う 100 字の tspan 1,000 個",
+        Expect::Either,
+        "座標の組ごとの領域の重み（領域 × 軸）と、字ごとの送りの差分（領域の数）。どちらも組版の歩数に数えない",
+        page(
+            "",
+            &[each(size.of(1000, 10), |i| {
+                format!(
+                    "<tspan x=\"4\" style=\"font-variation-settings:'wght' {}.{:03}\">{}</tspan>\n",
+                    400 + i / 2,
+                    i % 2 * 500,
+                    "A".repeat(100)
+                )
+            })],
+        ),
+        var_regions(size.of(2048, 64)),
+    ));
     let chars = size.of(4000u16, 20);
     let turned = heavy_composites(chars);
     let distinct: String = (0..chars).map(|k| char::from_u32(0x4e00 + u32::from(k)).expect("漢字")).collect();
@@ -457,6 +522,33 @@ fn gvar_tuples(tuples: u16) -> Vec<u8> {
     }
     // 共有の頂点（1.0）と詰め物、字形の中身
     b.i16(1 << 14).u16(0).bytes(&glyph.0).0
+}
+
+/// 軸 64 本（1 本目が `wght`）と、`wght` だけに効く `regions` 個の領域を持つ `HVAR` と `GDEF` の書体（字形は 2 つ）。
+fn var_regions(regions: u16) -> Vec<u8> {
+    const D: i16 = 1 << 14;
+    let axes: Vec<([u8; 4], [i32; 3])> = (0..64u8)
+        .map(|k| {
+            (
+                if k == 0 { *b"wght" } else { [b'X', b'0', b'0' + k / 10, b'0' + k % 10] },
+                [100 << 16, 400 << 16, 900 << 16],
+            )
+        })
+        .collect();
+    // 頂点が 0 の軸は重みを変えないが、1 本ずつ見る
+    let region = |k: u16| {
+        let mut r = vec![[0; 3]; 64];
+        r[0] = [0, D - i16::try_from(k).expect("小さい"), D];
+        r
+    };
+    let list: Vec<_> = (0..regions).map(region).collect();
+    let rows = vec![vec![1; usize::from(regions)]; 2];
+    let store = var_store(64, &list, &[VarData { long: false, words: 0, regions: (0..regions).collect(), rows }]);
+    lettered(1000, &[vec![], simple(&[SQUARE])])
+        .table(b"fvar", fvar(&axes, &[]))
+        .table(b"HVAR", hvar(&store))
+        .table(b"GDEF", gdef_with_store(&store))
+        .build()
 }
 
 /// 命令の数の上限の近くまで回す CFF の字形 1 つ（1 番）。
@@ -493,7 +585,11 @@ fn lies(size: Size, out: &mut Vec<Input>) {
     let mut put = |name, params, look, font: Vec<u8>| {
         // 字形の位置か、字形の書体の番号が引けない 2 つは、字形が壊れる
         let broken = ["font-loca-reversed", "font-cff-fdselect"].contains(&name);
-        let expect = if broken { Expect::NoOutline } else { Expect::Ignored };
+        let expect = match name {
+            "font-cmap13-all" => Expect::Draw,
+            _ if broken => Expect::NoOutline,
+            _ => Expect::Ignored,
+        };
         out.push(one(name, params, expect, look, text(), font));
     };
     let mut groups = cmap12(12, &[[0x41, 0x43, 1]]);
@@ -507,7 +603,7 @@ fn lies(size: Size, out: &mut Vec<Input>) {
     put(
         "font-cmap13-all",
         "400×200・全部の字（U+0000〜10FFFF）を 1 つの字形に当てる cmap の形 13",
-        "持つ字の範囲を 1 字ずつ数えない",
+        "嘘ではない正しい表：名指しなら全部の字を 1 つの字形の箱で描く（代わりの書体には使わない）。持つ字の範囲を 1 字ずつ数えない",
         plain().table(b"cmap", cmap(&[(3, 10, cmap12(13, &[[0, 0x10_ffff, 1]]))])).build(),
     );
     let loca = [0u32, u32::MAX, 40, 20, 0].iter().fold(Be::new(), |b, &v| b.u32(v)).0;
@@ -527,12 +623,12 @@ fn lies(size: Size, out: &mut Vec<Input>) {
         "表の数で確保しない・範囲を引く手間",
         named(FontBuilder::new(1000, &[(500, 0); 4]).with_cff(&cid)).table(b"cmap", latin(4)).build(),
     );
-    let mut selectors = cmap14(&[Selector { selector: 0xfe00, defaults: vec![(0x41, 2)], glyphs: vec![(0x42, 3)] }]);
+    let mut selectors = cmap14(&[Selector { selector: 0xfe00, defaults: vec![(0x41, 0)], glyphs: vec![(0x42, 3)] }]);
     selectors[6..10].copy_from_slice(&u32::MAX.to_be_bytes());
     put(
         "font-cmap14-count",
         "400×200・異体字セレクタの数が 2^32−1 の cmap の形 14（本当は 1 つ）",
-        "表の数で確保しない・長さの内だけを引く",
+        "表の数で確保しない・長さの内だけを引く（二分して探すので、本物の組も引けず、どの字も異体字なしで描く）",
         plain().table(b"cmap", cmap(&[(0, 5, selectors), (3, 10, cmap12(12, &[[0x41, 0x43, 1]]))])).build(),
     );
     let mut strikes = sbix(4, &[vec![2]]);
@@ -540,7 +636,7 @@ fn lies(size: Size, out: &mut Vec<Input>) {
     put(
         "font-sbix-strikes",
         "400×200・大きさの組の数が 2^32−1 の sbix（本当の組は 1 つ）",
-        "表の数で確保しない・絵のある字形の調べ（絵のある B は持たない字と数え、ほかの書体を探す）",
+        "表の数で確保しない・絵のある字形の調べ（絵のある B と、表の後ろの語を組の位置と読んで絵があると見える A は、持たない字と数えてほかの書体を探す）",
         plain().table(b"sbix", strikes).build(),
     );
 }

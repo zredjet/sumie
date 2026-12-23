@@ -46,7 +46,7 @@ pub enum Expect {
     Capped,
     /// 壊れているか、字形ごとの上限に当たる字形の輪郭を空にして警告する
     NoOutline,
-    /// 数の嘘のある表の、嘘の所だけを無いものとして描く
+    /// 数の嘘のある表の、嘘の所を無いものとして描く（本物の行を巻き込んで引けなくなることもある。字は .notdef か、ほかの書体で描く）
     Ignored,
     /// 書体の集まりを作る段で、その書体だけを飛ばす
     Skipped,
@@ -343,6 +343,26 @@ fn texts(size: Size) -> Vec<Input> {
         }),
     );
     put(
+        "text-settings-inherited",
+        "200×100・機能の札 10 万個の font-feature-settings と軸の札 1 万個の font-variation-settings を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
+        Either,
+        "長い指定の確保と、区切りごとに当てる手間（札の数 × 区切りの数）",
+        document(200, 100, LATIN, "", &{
+            // 36 進の 4 字（どれも違う札）
+            let tag = |k: usize| -> String {
+                let digit =
+                    |d: usize| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[k / 36usize.pow(d as u32) % 36]);
+                [3, 2, 1, 0].map(digit).iter().collect()
+            };
+            let list = |n: usize| each(n, |k| format!("{}'{}' 1", if k == 0 { "" } else { "," }, tag(k)));
+            let (features, axes) = (list(size.of(100_000, 100)), list(size.of(10_000, 20)));
+            let tspans = each(size.of(1000, 20), |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97));
+            format!(
+                "<text y=\"50\" style=\"font-feature-settings:{features};font-variation-settings:{axes}\">{tspans}</text>"
+            )
+        }),
+    );
+    put(
         "text-missing-100000",
         "1000×1000・別々の、ほぼどの書体にもない字 10 万字（CJK の拡張の漢字 69,489（M PLUS 1p に 7 字だけある）と、私用の面の字）",
         Either,
@@ -389,6 +409,58 @@ fn texts(size: Size) -> Vec<Input> {
         Draw,
         "位置の並びを引く手間が 段の数 × 字の数 にならない",
         nested("<tspan dx=\"1\" dy=\".1\">a"),
+    );
+    put(
+        "text-length-glyphs-10000",
+        "1000×1000・textLength がどれも違う 5 字の text × 1 万（lengthAdjust=\"spacingAndGlyphs\"。横の倍率が 1 万通り）",
+        Either,
+        "横だけの倍率の数だけ、覚えの組か字の型が増える",
+        document(1000, 1000, LATIN, "font-size=\"8\"", &{
+            each(size.of(10_000, 30), |i| {
+                format!(
+                    "<text x=\"{}\" y=\"{}\" lengthAdjust=\"spacingAndGlyphs\" textLength=\"{}.{:03}\">Glyph</text>\n",
+                    i % 40 * 25,
+                    8 + i / 40 * 4,
+                    15 + i / 1000,
+                    i % 1000
+                )
+            })
+        }),
+    );
+    put(
+        "text-spaces-1000000",
+        "200×100・xml:space=\"preserve\" の空白 100 万字と、中身のない tspan 10 万個",
+        Either,
+        "描くもののない字と区切りの手間（空白にも字形の幅がある・空の tspan は区切りを作らない）",
+        document(200, 100, LATIN, "", &{
+            let spaces = " ".repeat(size.of(1_000_000, 300));
+            let empty = "<tspan/>".repeat(size.of(100_000, 50));
+            format!("<text xml:space=\"preserve\" y=\"50\">{spaces}A</text>\n<text y=\"80\">A{empty}B</text>")
+        }),
+    );
+    put(
+        "text-extreme-numbers",
+        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さ・線の太さを、±1e38・3.4e38・1e-38・0・-1 にした text 1 つずつ",
+        Either,
+        "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）",
+        document(400, 200, LATIN, "font-size=\"20\"", &{
+            let names = [
+                "x",
+                "y",
+                "dx",
+                "dy",
+                "rotate",
+                "letter-spacing",
+                "word-spacing",
+                "font-size",
+                "textLength",
+                "stroke=\"red\" stroke-width",
+                "lengthAdjust=\"spacingAndGlyphs\" textLength",
+            ];
+            let numbers = ["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"];
+            let all = names.iter().flat_map(|a| numbers.iter().map(move |v| (a, v)));
+            all.map(|(a, v)| format!("<text {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")).collect::<String>()
+        }),
     );
     put(
         "text-x-list-1000000",
@@ -451,7 +523,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-scales-10000",
         "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
         Either,
-        "線形の変形の数だけ字の型が増える（覚えの組は 1 つ）",
+        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4）",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -620,4 +692,78 @@ pub fn benches(size: Size) -> Vec<Input> {
         page("'Sumie Test AAT','Apple Chancery'", 16, 48, 20, &mut |_| plain(prose::english(&mut r, 120))),
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ` 属性="…"` の値。
+    fn values<'a>(svg: &'a str, key: &str) -> Vec<&'a str> {
+        let key = format!(" {key}=\"");
+        svg.split(key.as_str()).skip(1).filter_map(|s| s.split_once('"')).map(|s| s.0).collect()
+    }
+
+    fn distinct<T: Ord>(mut v: Vec<T>) -> usize {
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    }
+
+    /// 説明に書いた数だけ、違うもの・くり返すものがある（作り方を変えたときに、狙いの数が黙って減らない）。
+    #[test]
+    fn inputs_have_the_numbers_they_say() {
+        let all = bombs(Size::Full);
+        let input = |name: &str| all.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name} がない"));
+        // 違う値の数
+        for (name, key, n) in [
+            ("text-use-doubling-size", "font-size", 12),
+            ("text-optical-sizes-10000", "font-size", 10_000),
+            ("text-use-contexts-10000", "font-size", 10_000),
+            ("text-use-scales-10000", "transform", 10_000),
+            ("text-length-glyphs-10000", "textLength", 10_000),
+            ("font-gsub-doubling-short", "font-size", 10_000),
+            ("font-gsub-plans-10000", "style", 10_000),
+            ("font-var-regions", "style", 1000),
+            ("font-same-family-4096", "font-weight", 999),
+        ] {
+            // 根の大きさなど、1 つだけの値も数に入る
+            let got = distinct(values(&input(name).svg, key));
+            assert!((n..=n + 1).contains(&got), "{name} の {key}：{got}");
+        }
+        let angles = values(&input("text-rotate-list-100000").svg, "rotate");
+        assert_eq!(distinct(angles.iter().flat_map(|a| a.split(' ')).collect()), 100_000);
+        assert!(distinct(input("text-missing-100000").svg.chars().collect()) >= 100_000);
+        // くり返しの数
+        for (name, what, n) in [
+            ("text-use-400", "<use ", 400),
+            ("text-tspans-1000", "<tspan>A", 1000),
+            ("text-redraw-pattern-3000", " fill=\"url(#p)\"", 3000),
+            ("text-redraw-clip-3000", " clip-path=\"url(#p)\"", 3000),
+            ("text-redraw-mask-3000", " mask=\"url(#p)\"", 3000),
+            ("text-marks-100000", "\u{301}", 100_000),
+            ("text-marks-sorted-100000", "\u{345}\u{301}\u{323}\u{327}\u{334}", 20_000),
+            ("text-families-100000", ",F", 99_999),
+            ("text-settings-inherited", "' 1", 110_000),
+            ("text-nested-rotate-1000", " rotate=\"5\"", 1000),
+            ("text-nested-length-1000", " textLength=\"5000\"", 1000),
+            ("text-nested-shift-1000", " dx=\"1\" dy=\".1\"", 1000),
+            ("text-x-list-1000000", "9 ", 999_999),
+            ("text-marker-10000", "L", 10_001),
+            ("text-tref-10000", "<tref ", 10_000),
+            ("text-spaces-1000000", "<tspan/>", 100_000),
+            ("font-huge-glyphs", "font-size=\"1000\"", 1),
+            ("font-huge-glyphs-256", "font-size=\"256\"", 1),
+            ("font-huge-glyphs-20", "font-size=\"20\"", 1),
+        ] {
+            assert_eq!(input(name).svg.matches(what).count(), n, "{name} の {what}");
+        }
+        // TTC の頭の書体の数
+        let faces = |name: &str| -> u32 {
+            input(name).fonts.iter().map(|f| u32::from_be_bytes([f[8], f[9], f[10], f[11]])).sum()
+        };
+        assert_eq!([faces("font-same-family-4096"), faces("font-faces-4097")], [4096, 4097]);
+        let names: Vec<&str> = all.iter().map(|i| i.name).collect();
+        assert_eq!(distinct(names.clone()), names.len(), "名前が重なる");
+    }
 }

@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{
-    AatInput, Check, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_outlines, font_variations,
-    ot_shape,
+    AatInput, Check, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_has, font_outlines,
+    font_variant, font_variations, ot_shape,
 };
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
@@ -54,6 +54,7 @@ fn every_text_input_is_refused_until_text_is_drawn() {
                     assert_eq!((l.stage, l.resource, l.needed), (Stage::FontSet, Resource::Faces, 4097), "{}", i.name);
                     continue;
                 }
+                (Expect::NoSet, Ok(_)) => panic!("{}：断るはずの集まりを作った", i.name),
                 (_, set) => set.unwrap_or_else(|e| panic!("{}：{e:?}", i.name)),
             };
             assert!(!set.is_empty(), "{}", i.name);
@@ -111,7 +112,8 @@ fn first_text(svg: &str) -> &str {
 }
 
 /// 組版の頭打ちに当たる爆弾と、当たる頭打ち。どれも OpenType は「計画・歩数・字形の数」、AAT は「歩数」のどれか。
-const STOPS: [(&str, &str); 18] = [
+const STOPS: [(&str, &str); 19] = [
+    ("font-gsub-plans-10000", "計画"),
     ("font-gsub-doubling", "字形の数"),
     ("font-gsub-doubling-short", "字形の数"),
     ("font-gsub-nested-doubling", "字形の数"),
@@ -133,7 +135,8 @@ const STOPS: [(&str, &str); 18] = [
 ];
 
 /// 頭打ちに当たらない爆弾が、それでも使う歩数（小さい版での下限。ふつうの書体なら 0 歩）。
-const STEPS: [(&str, u64); 4] = [
+const STEPS: [(&str, u64); 5] = [
+    ("font-gsub-cluster-positions", 6000),
     ("font-gpos-far-pairs", 6000),
     ("font-gsub-one-cluster", 6000),
     ("font-kern-wide", 700),
@@ -152,7 +155,8 @@ const EMPTY: [(&str, &str, GlyphState); 7] = [
 ];
 
 /// 四角（5 つの命令）でない字：初めの字の、命令の数と手間の下限。
-const HEAVY: [(&str, usize, u64); 9] = [
+const HEAVY: [(&str, usize, u64); 10] = [
+    ("font-cff-curves-bold", 15_000, 700_000),
     ("font-huge-glyphs", 9, 0),
     ("font-huge-glyphs-256", 9, 0),
     ("font-huge-glyphs-20", 9, 0),
@@ -165,9 +169,8 @@ const HEAVY: [(&str, usize, u64); 9] = [
 ];
 
 /// 表の中に残っているはずの嘘。
-const LIES: [(&str, &[u8; 4], &[u8]); 6] = [
+const LIES: [(&str, &[u8; 4], &[u8]); 5] = [
     ("font-cmap12-count", b"cmap", &[0xff; 4]),
-    ("font-cmap13-all", b"cmap", &[0, 0, 0, 0, 0, 0x10, 0xff, 0xff, 0, 0, 0, 1]),
     ("font-cmap14-count", b"cmap", &[0xff; 4]),
     ("font-sbix-strikes", b"sbix", &[0, 1, 0, 1, 0xff, 0xff, 0xff, 0xff]),
     ("font-loca-reversed", b"loca", &[0xff; 4]),
@@ -203,7 +206,7 @@ fn hostile_fonts_do_what_is_expected() {
     hit_their_marks(Size::Small);
 }
 
-/// 大きい版でも同じ所に当たり、組版の手間は木を作る段の既定の上限の内（`Capped` は「断る」でなく「頭打ちで続ける」）。
+/// 大きい版でも同じ所に当たり、組版の手間は見積もりの段の既定の上限の内（`Capped` は「断る」でなく「頭打ちで続ける」）。
 #[test]
 #[ignore = "大きい版（debug では長い）"]
 fn large_hostile_fonts_do_what_is_expected() {
@@ -243,8 +246,8 @@ fn hit_their_marks(size: Size) {
         let expected: Vec<&str> = STOPS.iter().filter(|s| s.0 == i.name).map(|s| s.1).collect();
         assert_eq!(stops, expected, "{}：{ot:?} {aat:?}", i.name);
         // 短い文の並びは、字の数に依らない分が重なって、頭打ちに当たる前に断られてもよい
-        let short = i.name == "font-gsub-doubling-short";
-        assert_eq!(expected.is_empty(), i.expect != Expect::Capped && !short, "{}", i.name);
+        let short = i.expect == Expect::Either;
+        assert!(short || expected.is_empty() == (i.expect != Expect::Capped), "{}", i.name);
         if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
             assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
         }
@@ -256,8 +259,8 @@ fn hit_their_marks(size: Size) {
         assert_eq!(empty.is_some(), i.expect == Expect::NoOutline, "{}", i.name);
         assert_eq!(LIES.iter().any(|l| l.0 == i.name) && empty.is_none(), i.expect == Expect::Ignored, "{}", i.name);
         let heavy = HEAVY.iter().find(|h| h.0 == i.name);
-        // 太さの違う家の爆弾は、中身が tspan で始まる（ほかの書体の爆弾と同じ、四角の字形）
-        let letters = if i.name == "font-same-family-4096" { "A" } else { text };
+        // 中身が tspan で始まる爆弾は、どれも A を描く
+        let letters = if text.contains('<') { "A" } else { text };
         let mut seen = Vec::new();
         for c in letters.chars().filter(|c| c.is_alphabetic()) {
             if seen.contains(&c) || (heavy.is_some() && !seen.is_empty()) {
@@ -276,6 +279,24 @@ fn hit_their_marks(size: Size) {
         }
         assert!(!seen.is_empty(), "{}", i.name);
     }
+}
+
+/// 数の嘘は、本物の行も巻き込む：絵の表では、絵のない A まで「絵がある」（字の書体としては持たない字）になり、異体字の表では、本物の
+/// 組も引けない。別々の字の爆弾は、字ごとに別の字形を指す。
+#[test]
+fn lies_and_letters_are_seen_as_described() {
+    let inputs = bombs(Size::Small);
+    let set = |name: &str| font_set(&inputs.iter().find(|i| i.name == name).unwrap().fonts).unwrap();
+    let sbix = set("font-sbix-strikes");
+    assert_eq!(['A', 'B', 'C'].map(|c| font_has(&sbix, 0, c)), [false, false, true]);
+    let selectors = set("font-cmap14-count");
+    assert_eq!(['A', 'B'].map(|c| font_variant(&selectors, 0, c, '\u{fe00}')), [None, None]);
+    let turned = inputs.iter().find(|i| i.name == "font-glyf-turned-each").unwrap();
+    let mut glyphs: Vec<u16> =
+        first_text(&turned.svg).chars().map(|c| font_glyph(&set(turned.name), 0, c).unwrap()).collect();
+    glyphs.sort_unstable();
+    glyphs.dedup();
+    assert_eq!(glyphs.len(), first_text(&turned.svg).chars().count());
 }
 
 /// 巨大な字は、描く座標の箱（±2^22）の境を、置いた位置だけでも、字の箱の端でも、両側からまたぐ。
