@@ -55,7 +55,8 @@ use std::path::PathBuf;
 
 const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle resvg <in.svg> <out.png> [--fonts system|none|<dir>] [--scale S]   resvg（Kura の設定）で描き、使った書体を出す
-  oracle chrome <in.svg> <out.png>                                       Chrome のヘッドレスで描く（大きさは resvg と同じ）
+  oracle chrome <in.svg> <out.png> [--fonts system|none|<dir>]           Chrome のヘッドレスで描く（大きさは resvg と同じ。<dir> の書体は
+                                                                         文字の関門と同じように注ぎ込む）
   dom <in.svg>… [--props 名,名[,@spans]] [--chars]                       Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
   shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against harfrust|hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb] [--against-direction 向き]
                                                                          正（harfrust か手元の hb-shape）と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
@@ -65,14 +66,16 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
   layout-diff [--count N] [--seed N] [--svg <file>,…] [--list N] [--keep <dir>]   種つきの乱数の文の字の位置を Chrome の DOM と照らす（M5 の単位 L。理由の分からない違いがあれば誤り）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
-  bench-sumie <file>… [--repeat N] [--scale s] [--tile N]   sumie の段ごとの時間と見積もり（ns／単位）
+  bench-sumie <file>… [--fonts none|system|<フォルダ>] [--repeat N] [--scale s] [--tile N]
+                                                                         sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
       [--fonts none|system|<フォルダ>] [--out …]
                                                                          sumie を resvg・Chrome と比べ、NFR-11 の合否を出す（ADR-199）
   css-sweep [--out local/css-sweep]                                      CSS のどのプロパティが Chrome の絵を変えるかを洗い出し、sumie と照らす
   bench [--root corpus|local/heavy] [--repeat N] [--timeout 秒] [--out …]  resvg 単体の時間と確保の山
   corpus import-resvg|fetch-w3c|fetch-real|index …                       照合の集まり（ADR-21・ADR-59。取ったものは照らしてから写す）
-  gen-heavy [--out local/heavy]                                          重い入力を作る（architecture.md §10）
+  gen-heavy [--small] [--out local/heavy]                                重い入力を作る（architecture.md §10。--small は文字の入力の
+                                                                         小さい版だけ）
   kura-compat --kura <一覧> [--dir <SVG の根>]                           Kura の SvgCodec の結果と照らす（NFR-10）
   render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
@@ -191,15 +194,24 @@ fn oracle_cmd(args: &[String]) -> Result<(), String> {
         "chrome" => {
             let tree = resvg.tree(&svg)?;
             let (w, h) = oracle::Resvg::size(&tree);
-            let (cw, ch) = oracle::Resvg::css_size(&tree);
+            let css = oracle::Resvg::css_size(&tree);
             let chrome = oracle::Chrome::find()?;
+            // フォルダの書体は、文字の関門と同じように注ぎ込む
+            let folder = has_text && matches!(fonts, oracle::Fonts::Dir(_));
+            let given = if folder { gate_fonts::GateFonts::load(&fonts).map(Some) } else { Ok(None) }?;
             let work = std::env::temp_dir().join(format!("sumie-chrome-{}", std::process::id()));
-            let shot = chrome.render(&input, w, h, (cw, ch), &work);
+            let shot = match &given {
+                Some(g) => g.shoot(&chrome, &svg, (w, h), css, &work).map(|(img, n, used)| (img, n, Some(used))),
+                None => chrome.render(&input, w, h, css, &work).map(|(img, n)| (img, n, None)),
+            };
             // 失敗しても作業のフォルダを残さない
             let _ = std::fs::remove_dir_all(&work);
-            let (img, attempts) = shot?;
+            let (img, attempts, used) = shot?;
             image::write_png(&output, &img)?;
             println!("{w}×{h}（{}・{attempts} 回）", chrome.version);
+            if let Some(u) = used {
+                println!("使った書体：{}・渡していない書体：{}", u.given.join("・"), u.other.join("・"));
+            }
             Ok(())
         }
         _ => Err("oracle resvg|chrome <in.svg> <out.png>".into()),

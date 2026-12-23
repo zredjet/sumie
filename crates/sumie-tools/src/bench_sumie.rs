@@ -1,10 +1,13 @@
 //! `bench-sumie`：sumie の段ごとの時間と見積もりを測る（M2 から。ADR-19・NFR-07。roadmap M2 の完了条件の S1・S4・地図風の線）。
 //!
-//! `bench-sumie <file>… [--repeat N] [--scale s] [--tile N]`
+//! `bench-sumie <file>… [--fonts none|system|<フォルダ>] [--repeat N] [--scale s] [--tile N]`
 //!
 //! 1 件ごとに、読む・木を作る・計画・描く（全体）の時間（`--repeat` 回の最小）と、`estimate_parse`・`estimate_build`・
 //! `Tree::estimate` の手間を並べ、時間 ÷ 手間（ns／単位）を出す。`--tile N` なら N × N のタイルで描いた合計の時間も
 //! （範囲の描画。ADR-13）。見積もりが上限を超えれば、どの段で断ったかを書く（描く前に断る）。
+//!
+//! `--fonts` は文字のある文書に渡す書体（既定は渡さない）。集まりを作る時間を頭の 1 行に書く。`gen-heavy` の書体の爆弾は、
+//! `index.jsonl` の `fonts` のフォルダを渡す。集まりを作れなければ、断った理由の行を書いて終わる。
 //!
 //! 見積もりの段（`estimate_parse`・`estimate_build`・`Tree::estimate`・全体の `estimate_region`）も時間を測り、その段が
 //! 自分で払った手間の下限（中止の印を読んだ回数 × 2¹⁶。印は払った手間が 2¹⁶ の倍数を越えるたびに読む）で割った ns／単位の
@@ -17,6 +20,7 @@ use std::time::Instant;
 use sumie_testkit::jsonl::Line;
 
 use crate::corpus::{arg, num_arg};
+use crate::gate_fonts::{SumieFonts, SumieInput};
 
 fn min_time<T>(repeat: u32, mut f: impl FnMut() -> Result<T, String>) -> Result<(T, f64), String> {
     let mut best = f64::INFINITY;
@@ -65,7 +69,7 @@ fn estimate_stage<T>(
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    crate::corpus::check_args(args, &["--repeat", "--scale", "--tile"], &[], usize::MAX)?;
+    crate::corpus::check_args(args, &["--fonts", "--repeat", "--scale", "--tile"], &[], usize::MAX)?;
     let repeat = num_arg::<u32>(args, "--repeat", 3)?.max(1);
     let scale: f64 = arg(args, "--scale").map(|s| s.parse().map_err(|e| format!("{e}"))).transpose()?.unwrap_or(1.0);
     if !(scale.is_finite() && scale > 0.0) {
@@ -88,10 +92,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         v
     };
+    let from = arg(args, "--fonts").unwrap_or("none");
+    let fonts = match SumieFonts::parse(from)?.transpose() {
+        Ok(f) => f,
+        // 集まりを断る書体の爆弾も、結果の 1 つ
+        Err(e) => {
+            println!("{}", Line::new().str("fonts", from).str("refused", format!("FontSet::new：{e:?}")).to_json());
+            return Ok(());
+        }
+    };
+    if let Some(f) = &fonts {
+        let l = Line::new().str("fonts", from).int("faces", f.set.faces().len() as u64);
+        let l = l.int("skipped", f.set.report().skipped().len() as u64).int("held_bytes", f.set.held_bytes());
+        println!("{}", l.str("set_ms", format!("{:.3}", f.set_ms)).to_json());
+    }
+    let input = match &fonts {
+        Some(f) => f.sumie(),
+        None => SumieInput::no_fonts(),
+    };
     for f in files {
         let svg = std::fs::read(f).map_err(|e| format!("{f}：{e}"))?;
         let mut l = Line::new().str("file", f.as_str());
-        let popts = sumie::ParseOptions::DEFAULT;
+        let popts = input.parse;
         let pe = sumie::estimate_parse(&svg, &popts, &sumie::Never);
         let (doc, parse_ms) =
             match min_time(repeat, || sumie::parse(&svg, &popts, &sumie::Never).map_err(|e| format!("{e:?}"))) {
@@ -103,27 +125,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
         let parse_work = pe.map(|e| e.work).unwrap_or(0);
         l = estimate_stage(l, "estimate_parse", repeat, |c| sumie::estimate_parse(&svg, &popts, c));
-        l = estimate_stage(l, "estimate_build", repeat, |c| doc.estimate_build(&crate::decoder::resources(), c));
+        l = estimate_stage(l, "estimate_build", repeat, |c| doc.estimate_build(&input.resources, c));
         l = l
             .int("parse_work", parse_work)
             .str("parse_ms", format!("{parse_ms:.3}"))
             .str("parse_ns_per_unit", format!("{:.3}", parse_ms * 1e6 / parse_work.max(1) as f64));
-        let be = match doc.estimate_build(&crate::decoder::resources(), &sumie::Never) {
+        let be = match doc.estimate_build(&input.resources, &sumie::Never) {
             Ok(e) => e,
             Err(e) => {
                 println!("{}", l.str("refused", format!("estimate_build：{e:?}")).to_json());
                 continue;
             }
         };
-        let (tree, build_ms) = match min_time(repeat, || {
-            doc.build(&crate::decoder::resources(), &sumie::Never).map_err(|e| format!("{e:?}"))
-        }) {
-            Ok(x) => x,
-            Err(e) => {
-                println!("{}", l.int("build_work", be.work).str("refused", format!("build：{e}")).to_json());
-                continue;
-            }
-        };
+        let (tree, build_ms) =
+            match min_time(repeat, || doc.build(&input.resources, &sumie::Never).map_err(|e| format!("{e:?}"))) {
+                Ok(x) => x,
+                Err(e) => {
+                    println!("{}", l.int("build_work", be.work).str("refused", format!("build：{e}")).to_json());
+                    continue;
+                }
+            };
         l = l
             .int("build_work", be.work)
             .str("build_ms", format!("{build_ms:.3}"))

@@ -4,20 +4,25 @@
 //! 書く。作るものは決まっている（超越関数を使わず、角は定数の表。どの OS でも同じバイト列。試験 `digests_are_fixed` が
 //! BLAKE3 を照らす）ので、git には入れない。
 //!
+//! 文字の入力（`text-*`・`font-*`。M5）の作り手は [`sumie_testkit::text_bombs`]。書体の爆弾は、渡す書体を `fonts/<名前>/` に
+//! 並べ、`index.jsonl` の `fonts` に書く（`bench-sumie --fonts` に渡す）。`--small` は文字の入力の小さい版だけを
+//! `local/heavy-small` に作る（形を目で見るため）。
+//!
 //! Kura の遅い入力 S1〜S7 は、Kura の `docs/editing.md` §9.5・`svg_worker` の注釈と、Kura の試験の入力（`SLOW_SHAPE`・
 //! `SLOW_DECODE`・pattern の入れ子）から作る。S1・S4 の 1 本・pattern の入れ子は Kura の試験の入力と同じ形。ほかは説明から
 //! 作った同じ性質の入力（Kura の元の入力の写しではない）。地図風の線と S5 は Kura の元の引数が分からない（architecture.md §10）。
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::jsonl::Line;
+use sumie_testkit::text_bombs::{Input, Size, benches, bombs};
 
 use crate::corpus::{arg, workspace_root};
 
-/// 作る入力（名前・引数の説明・中身）。
-fn inputs() -> Vec<(&'static str, &'static str, String)> {
+/// 図形の入力（名前・引数の説明・中身）。
+fn shapes() -> Vec<(&'static str, &'static str, String)> {
     vec![
         (
             "map-lines",
@@ -124,20 +129,40 @@ fn inputs() -> Vec<(&'static str, &'static str, String)> {
     ]
 }
 
+/// 文字の入力（爆弾と計測）。
+fn texts(size: Size) -> Vec<Input> {
+    let mut out = bombs(size);
+    out.extend(benches(size));
+    out
+}
+
+/// 入力の印：SVG の BLAKE3。渡す書体があれば、長さと中身を続けたもの。
+fn digest(svg: &str, fonts: &[Vec<u8>]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(svg.as_bytes());
+    for f in fonts {
+        h.update(&(f.len() as u64).to_le_bytes());
+        h.update(f);
+    }
+    h.finalize().to_hex().to_string()
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    crate::corpus::check_args(args, &["--out"], &[], 0)?;
-    let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join("local/heavy"));
+    crate::corpus::check_args(args, &["--out"], &["--small"], 0)?;
+    let small = args.iter().any(|a| a == "--small");
+    let folder = if small { "local/heavy-small" } else { "local/heavy" };
+    let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join(folder));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut index = String::new();
     let mut changed = Vec::new();
-    for (name, params, svg) in inputs() {
-        let digest = blake3::hash(svg.as_bytes()).to_hex().to_string();
-        if DIGESTS.iter().find(|(n, _)| *n == name).map(|(_, d)| *d) != Some(digest.as_str()) {
-            changed.push(name);
+    let mut add = |name: &'static str, svg: &str, fonts: &[Vec<u8>], params: &str, notes: Option<(&str, &str)>| {
+        let now = digest(svg, fonts);
+        if !small && recorded(name) != Some(now.as_str()) {
+            changed.push(format!("    (\"{name}\", \"{now}\"),\n"));
         }
         let file = format!("{name}.svg");
-        std::fs::write(out.join(&file), &svg).map_err(|e| e.to_string())?;
-        let l = Line::new()
+        std::fs::write(out.join(&file), svg).map_err(|e| e.to_string())?;
+        let mut l = Line::new()
             .str("path", file.as_str())
             .str("source", "gen-heavy")
             .str("category", name)
@@ -146,17 +171,55 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .str("blake3", blake3::hash(svg.as_bytes()).to_hex().to_string())
             .str("features", crate::corpus::features(svg.as_bytes()).join(","))
             .str("params", params);
+        if let Some((expect, look)) = notes {
+            l = l.str("expect", expect).str("look", look);
+        }
+        if !fonts.is_empty() {
+            l = l.str("fonts", write_fonts(&out, name, fonts)?);
+        }
         index.push_str(&l.to_json());
         index.push('\n');
-        println!("{name}：{} バイト", svg.len());
+        println!("{name}：{} バイト・書体 {} バイト", svg.len(), fonts.iter().map(Vec::len).sum::<usize>());
+        Ok::<(), String>(())
+    };
+    if !small {
+        for (name, params, svg) in shapes() {
+            add(name, &svg, &[], params, None)?;
+        }
+    }
+    for i in texts(if small { Size::Small } else { Size::Full }) {
+        add(i.name, &i.svg, &i.fonts, &i.params, Some((i.expect.text(), i.look)))?;
     }
     std::fs::write(out.join("index.jsonl"), index).map_err(|e| e.to_string())?;
     if !changed.is_empty() {
         return Err(format!(
-            "記録した BLAKE3（DIGESTS）と違う入力：{changed:?}（作り方を変えたなら DIGESTS と architecture.md §10 を直す）"
+            "記録した BLAKE3（DIGESTS）と違う入力（作り方を変えたなら DIGESTS と architecture.md §10 を直す）：\n{}",
+            changed.concat()
         ));
     }
     Ok(())
+}
+
+/// 書体の爆弾の書体を `fonts/<名前>/` に、渡す順の名前で書く。書いたフォルダ（`out` から）を返す。
+fn write_fonts(out: &Path, name: &str, fonts: &[Vec<u8>]) -> Result<String, String> {
+    let folder = format!("fonts/{name}");
+    let dir = out.join(&folder);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (k, f) in fonts.iter().enumerate() {
+        let kind = match f.first_chunk::<4>() {
+            Some(b"ttcf") => "ttc",
+            Some(b"OTTO") => "otf",
+            _ => "ttf",
+        };
+        std::fs::write(dir.join(format!("{k:03}.{kind}")), f).map_err(|e| e.to_string())?;
+    }
+    Ok(folder)
+}
+
+/// 記録した BLAKE3。
+fn recorded(name: &str) -> Option<&'static str> {
+    DIGESTS.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
 }
 
 fn head(w: u32, h: u32) -> String {
@@ -504,6 +567,88 @@ const DIGESTS: &[(&str, &str)] = &[
     ("bomb-dashes-1", "e1306a3fe7d5d1d75f4bfab4b40a3e062b8e71fc038ce09890ffb0598a16245a"),
     ("bomb-dashes-1000", "add7485bb15e03197780d4b85675f0db8d31b146d1f20e8332c29f00aa137e16"),
     ("hair-dash-1000", "15e911e3bd4794f2a4ae8135a36a23e59a4bed4bde526b5a801207a8f245b1c6"),
+    ("text-chunk-6000", "f54f0c35226e25466519ec3cba772986d3f52144cec5ac13524a43e16c5ec2df"),
+    ("text-labels-400", "df3dd470ac69e8a65b4af476d540d3e225ad86bfd8ea1e6b9385e5ea8a4800aa"),
+    ("text-use-400", "55e58fbebc0493acc93ffaecc5e980d62b67fafc8dcec870228085ce5e85c11f"),
+    ("text-tspans-1000", "c46d14e7907115f261ff8739dfdca6fbeee6fd9ec24c4f8b952b7ce0bebe6135"),
+    ("text-redraw-pattern-3000", "ebaf9b97ebcd36e0d24f9ff8d1821adc0dbfe308a92998f08e4178b2f706b58d"),
+    ("text-redraw-clip-3000", "f8532164a23ab21a2c672c7aea398c92c07f58570794088de4873f58f6c32ca7"),
+    ("text-redraw-mask-3000", "c9a5013cf088e50a3c9e58eabd69d84aa2da79416d499a32bc19240614450545"),
+    ("text-usual-labels-200", "010805dde8b550075b09976ff5162bdf2367d9bbf0246a5b429c8445fb02e667"),
+    ("text-usual-rows-300", "64364bcdd26bf2fc23b239c9428a33ac8d77dca61dc17a51185b60e5d017c50d"),
+    ("text-usual-english", "1d87fec222215acb003eaba482a25b629e32598c1f5dd027b23802ee85427565"),
+    ("text-usual-japanese", "5081bbf533c4fa7b86865e28dfd9248ee06615c1e3c13c5b1d1cba016848669a"),
+    ("text-title-on-a-figure", "291b42da4f413c7a52ce9c46ea375f6e513ed69db45c2d44af1cae4ceaf0e975"),
+    ("text-use-doubling-size", "3ca1c5c868a9fb8e3de2a5e195dd196979e5e29e654ae1a08b04f4dcb9e9e23f"),
+    ("text-use-doubling-style", "c83d7f0bcf33595bc51efb93c3013dca3de42ecc81ff918b9c516ac392d4502c"),
+    ("text-optical-sizes-10000", "53288a7f3160bfdb306168ccd492ac8bc1364c2530f40a48dfd419209c092416"),
+    ("text-marks-100000", "6b252845f45b4dcb020318e12caacd0406f2191e3ee574f12767e474874b1d84"),
+    ("text-marks-sorted-100000", "1bdd9b4bc436fb55f41b30447677aebcb1be4b547029dcc8fc3b314abaf30f29"),
+    ("text-families-100000", "7f5aee503b5d862dbfc9aa1cdda14431c81da45430ee7e201df46f07fcc30030"),
+    ("text-families-inherited", "fe023ddd56826ca2e4898dd9122bd8be88b853b43eed359c5de04ddf5dc5dc5d"),
+    ("text-missing-100000", "92e75c5bbd877ef33d7baa4837177add30e5c0e9a285735ab79665fecb317fa9"),
+    ("text-nested-rotate-1000", "2ebe8c6dce7a8cf158eacc74569312918ebc39832cb5f8257de0d7a8e70c6475"),
+    ("text-nested-length-1000", "275dc1ddb25ae6a6fe365eb30be2c444a90cd17804ec6e465f4519fc2334923e"),
+    ("text-nested-shift-1000", "3726056e09686e57b42c8844993100e9a8346302664b63f453d1a7107848eaef"),
+    ("text-x-list-1000000", "58111bd2e65e5e9fc4ee62c0ed9732ff7bf93bf590427fe61bebcd4f5ed68ee0"),
+    ("text-rotate-list-100000", "1b89fc3350447983e1af004060d825f1cc49cdafaa04cd9c4ec031e419e23f67"),
+    ("text-marker-10000", "7942ae8c96b0ba87cc338eb4aab36de7c1f043acc488cafdcbbde6a4233c02df"),
+    ("text-use-contexts-10000", "e86e1b4576eb22d538655d2360f9d424464e93f3d33a1fb17a009f9d5e5f3a4f"),
+    ("text-tref-10000", "9b890eee3857d28ad8197efa1d4b85c659fec734832c568df4ac1a8cee1cd32f"),
+    ("text-fe-image", "5e0dbdaab9fb540973610c939c6b8e9ca1c2157c16453dc1f2f421eb185ba27a"),
+    ("text-filtered-tile", "540745126943298cc2c0678d0a6de4890367a813f18e37a5998d3baf6780d298"),
+    ("text-hair-strokes", "36a808044d8bb414f4ee8a2ab45bad0caa7b1207d3298f925f5348aa1ecaa5d4"),
+    ("text-fine-dashes", "32f24149ee84f0d70c23df543938b44646da17e5a2a1ace358519782d6ae4458"),
+    ("font-gsub-doubling", "d88f7fd40b6d1185eca805578fdb6fd0b1adb8cb4de3ea3001b406d242af2bb0"),
+    ("font-gsub-nested-doubling", "696272a887549e0bfb5e09fb8889c5ab0fc5dfd7040ee805804eed2ccc8fbdc5"),
+    ("font-gsub-nested-growth", "8ea61d8b706a87ef4a6d1e7d7d0ae473e47348e0a4545916192dd3a719b52852"),
+    ("font-gsub-mutual", "cfb4db0c226d2fbcd98a1442340c19758862ef4af2e72f7f8e771fae367c0966"),
+    ("font-gsub-shared-features", "265ecc5eaf9df2f3258aba8685a87305c57afa591e018d27afe19ccce6a4b39c"),
+    ("font-gsub-repeated-feature", "aee18af70dede2b97c94cc3480a3faba2ce80cc009c6d7dabdde755ab7e0b7fc"),
+    ("font-gpos-cursive-swing", "fe91d44708c46c854d0d79a6d011ea088132e754e780d00d31ad0df78075084b"),
+    ("font-gpos-mark-chain", "22197f115472b4284f7b21cba977c55cce655f711874edcd24a8131b87826e6b"),
+    ("font-gsub-long-rules", "75f8198e88a07a05ba1a614fb58889dd287085b1aff10bd1fc4ed0d210eb2a73"),
+    ("font-gsub-many-subtables", "64179f8d2841a6dad389468b5d5599cc6a0cdb5d01029b42403473c5f6cb78e3"),
+    ("font-gpos-far-pairs", "ae9d3a50bf819f129ef56eb7c2cf512f998c8fc0d27b98dfe273be5931469df7"),
+    ("font-gsub-one-cluster", "f9ca603e90be0b7d29cc9d9199ae80aaa7c16c313c9a6072952c92663d7d4f87"),
+    ("font-kern-wide", "2e54fa062565670ee5f6a54fd28b1c6e7f1ec806a198326a8f5bc94476a61faf"),
+    ("font-gsub-long-joins", "7bae7ae2561c2b086ae8df8d4e2bce4a575ff0362503153339fa8d8259ffb8c9"),
+    ("font-gsub-doubling-short", "7b6846fdb3e90996d70fcf515e5b884188dd3aa365e4074f5d791b5735f55e4a"),
+    ("font-morx-stuck", "e5798b1a4813b5b696569658387c67d160a53e9df6453718530091e2d867fab6"),
+    ("font-morx-stuck-replacing", "e2ed2276d2ee164153056ae36379eb04ab83d1be39a96b4d471e2272a878848b"),
+    ("font-morx-stuck-ligature", "659d883f2ae0917e7768507de0cd6d9056a48e11677f41590af50a4c8cc56373"),
+    ("font-morx-chains", "f20f45fd169b77dfdf1d3cb9d6b2451317a17d607ad4771a7ea0a7af1a28babc"),
+    ("font-kerx-stuck", "78387433d56383d95b3417c197d3aafe166377b8d23d9eafb0459521b8344fdd"),
+    ("font-kern-stuck", "b0c236bfac52832d0459a14763e5a1b8bb63b4d7ce22ec2d4a6d28c8c20c8c02"),
+    ("font-huge-glyphs", "39d3af7cf27238ef7f4bcedd27185d1d0898801902cecc63bbe60678ffd4d3b4"),
+    ("font-glyf-self", "ee3c44b43814858348d07e38d27793f22f0ffee67f7f02656b1b4cc8e2ced684"),
+    ("font-glyf-doubling", "4c592427d8b4638edeead633b263ee4a9d09317d3b18346e177680916d82023a"),
+    ("font-cff-calls", "8d7fa5196b5ba4f5d070f05b0fa09f3eb2744ef181965608359444c309c679de"),
+    ("font-glyf-flags", "214641b1c40a95bae7c0fd6b880e74e469f470537465d7a071fbe724b9dbb649"),
+    ("font-gvar-tuples", "df04bd9f3be01143895970da9ea8191a0207aca2130d276d68753e7922af6558"),
+    ("font-cff-curves", "63404ebc078bc64cf183df294b5a0b3de2f53882774eb53bf09bbdf0da27c86d"),
+    ("font-cff-rolls", "7d04cc7fd9e69fe6230d9fd583ea2e7f983ef39b19fb7319be2c8b45a1ec16ae"),
+    ("font-glyf-turned-each", "5bae6fcc9cb9a08371c5fc95360168e3826855067f1151255185e31f84f07e7f"),
+    ("font-cmap12-count", "90b51f598ba33349b048d62eced9424791d99937d7445dcb41a4bb2e74502af6"),
+    ("font-cmap13-all", "984b2e3443b073eb39ed9d1596e705a2c0e08c9bbecb962a216e5216556bd48f"),
+    ("font-loca-reversed", "003c0104ac9f258be8e53ce49fffbd5ed87a8232b22001b4a9e0cd72cc7b10a6"),
+    ("font-cff-fdselect", "161ee4be0c6fe3882f4a0a365a36b6b262d6bfe3ec7002aed71a8ed1d472ca7c"),
+    ("font-cmap14-count", "2b2ef164f1398854a23ba7d2d13f119da2b3f12f9c1e3233a09f6512baa57500"),
+    ("font-sbix-strikes", "2d0b9c35768b92ddb6b76ce0c616e1b95086504cd711078e5e7ee7c7b8f3a337"),
+    ("font-cmap4-overlap", "c773c360d194906bb1e15994c0f2e828dd447f2f84dacf835f65d5ed8585c334"),
+    ("font-cmap12-ranges", "e37cd31e3a5f658bb0dc920eb72a72997b058551edb17b3bf2f4e758328bcb77"),
+    ("font-name-records", "398bdaa70532d0b818177826466e72c8b9ca0d021b643d3e0021984693c4fab7"),
+    ("font-ttc-count", "3f47839210c517c657321429264f92d67f54ac810fca6c711012124272233e2b"),
+    ("font-ttc-truncated", "3f5acdf91b70e6b83545fef0d3f1026656e4b24bd909a2bef338a7ba88e3bb6c"),
+    ("font-same-family-4096", "e11ff1a588c714b1b88db12f15d957eab26a1448ece32d75ff03165868a6768b"),
+    ("font-faces-4097", "ed4d0c134ccf2918596d22f4167de76557ab5aa34d05d659b44fb84021bd126b"),
+    ("text-bench-english", "9f1dca724d54ec3c5218c3688a1845b4a3018a80547db4604396018fed09233d"),
+    ("text-bench-japanese", "9f18eb99cf3cc07635506feb872b106328bbbedf57fd7fc399ecd9bac282d0b6"),
+    ("text-bench-mixed", "6f6f84be9e922bddc8d908d06c221bb5abe01e0c3daf13136d08156fdd938714"),
+    ("text-bench-large", "26f8ae993d4da709ca0bf26ffd5a2f91ff78b7715cd6db28477ceb149b9590ca"),
+    ("text-bench-small", "d326e3adb8d434fa9b578a11e84f106acf3928d030768e2ea91d09e7644339bc"),
+    ("text-bench-variable", "55412492a00be3822e846ad9abf60f3f033e04917626007051330b38799c34f8"),
+    ("text-bench-aat", "bd5d433a27e7333023c618b976c321782cedb42b9e176352273299e6307885ac"),
 ];
 
 #[cfg(test)]
@@ -512,8 +657,8 @@ mod tests {
 
     #[test]
     fn digests_are_fixed() {
-        let got: Vec<(&str, String)> =
-            inputs().into_iter().map(|(n, _, svg)| (n, blake3::hash(svg.as_bytes()).to_hex().to_string())).collect();
+        let mut got: Vec<(&str, String)> = shapes().into_iter().map(|(n, _, svg)| (n, digest(&svg, &[]))).collect();
+        got.extend(texts(Size::Full).into_iter().map(|i| (i.name, digest(&i.svg, &i.fonts))));
         assert_eq!(got.len(), DIGESTS.len());
         for ((n, d), (en, ed)) in got.iter().zip(DIGESTS) {
             assert_eq!(n, en);
