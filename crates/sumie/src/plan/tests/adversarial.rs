@@ -1240,3 +1240,50 @@ fn review_fuzz_inputs_stay_within_the_estimates() {
         assert_eq!(out.check, crate::fuzzing::Check::Ok, "{name}");
     }
 }
+
+/// 1 つずつ足して伸ばす置き場は、伸ばす間に古い領域と新しい領域の両方が生きる：計画の見積もりは両方を数える（2ᵏ ＋ 1 個で
+/// 最大の約 3 倍）。描かれない所の clip-path の群（据える被覆の矩形と、入れ子の深さの積み上げ）を並べる・入れ子にする・filter の
+/// 中に置く文書を、個数を 2 の冪の前後で振って、見積もりが通れば計画も通ることを確かめる（単位 E2d のレビューの札の 16）。
+#[test]
+fn growing_lists_count_both_copies_in_the_plan_estimate() {
+    let clip = "<clipPath id=\"c\"><circle cx=\"3\" cy=\"3\" r=\"2\"/></clipPath>";
+    let far = |s: String| format!("<g transform=\"translate(1000)\">{s}</g>");
+    let one = "<g clip-path=\"url(#c)\"><rect width=\"5\" height=\"5\"/></g>";
+    let mut bad = Vec::new();
+    for k in 0..9u32 {
+        for n in [(1usize << k).saturating_sub(1), 1 << k, (1 << k) + 1, (1 << k) + (1 << k) / 4 + 1] {
+            let nest = format!(
+                "{}<rect width=\"5\" height=\"5\"/>{}",
+                "<g clip-path=\"url(#c)\">".repeat(n.min(200)),
+                "</g>".repeat(n.min(200))
+            );
+            let docs = [
+                ("並べる", far(one.repeat(n))),
+                ("入れ子", far(nest)),
+                (
+                    "filter の中",
+                    format!(
+                        "<filter id=\"f\"><feOffset dx=\"1\"/></filter><g filter=\"url(#f)\">{}</g>",
+                        far(one.repeat(n))
+                    ),
+                ),
+            ];
+            for (name, body) in docs {
+                let src =
+                    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"48\">{clip}{body}</svg>");
+                let mut data = vec![8u8, 128, 128, 0];
+                data.extend_from_slice(src.as_bytes());
+                let out = crate::fuzzing::render_ops_limited(
+                    &data,
+                    &crate::Resources::NONE,
+                    &crate::limits::Limits::DEFAULT,
+                    &crate::limits::RenderLimits::DEFAULT,
+                );
+                if out.check != crate::fuzzing::Check::Ok {
+                    bad.push(format!("{name} {n} 個：{:?}", out.check));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} 件：{}", bad.len(), bad.iter().take(6).cloned().collect::<Vec<_>>().join("・"));
+}

@@ -489,8 +489,10 @@ fn estimates_match_the_golden() {
     let index = input_index(&root);
     let mut errs = Vec::new();
     let mut n = 0usize;
+    let mut names = BTreeSet::new();
     for (i, raw) in text.lines().enumerate() {
         let line = Line::parse(raw).unwrap();
+        names.insert(line.get_str("name").unwrap_or_default().to_string());
         let keys: Vec<&str> = line.fields.iter().map(|(k, _)| k.as_str()).collect();
         if keys != ESTIMATE_KEYS {
             errs.push(format!("{} 行：鍵が {ESTIMATE_KEYS:?} でない", i + 1));
@@ -511,6 +513,15 @@ fn estimates_match_the_golden() {
     assert!(
         n >= 100,
         "estimate.jsonl の行が少ない（{n}）。`cargo test -p sumie --test golden -- --ignored regenerate_estimates` で作る"
+    );
+    // 載せる決まりの入力（[`estimate_inputs`]）は、どれも行がある（足した文書の行の作り忘れ）
+    let missing: Vec<String> =
+        estimate_inputs(&index).into_iter().map(|(p, _)| p).filter(|p| !names.contains(p)).collect();
+    assert!(
+        missing.is_empty(),
+        "estimate.jsonl に行のない入力が {} 件（`-- --ignored regenerate_estimates` で作り直す）：{:?}",
+        missing.len(),
+        missing.iter().take(5).collect::<Vec<_>>()
     );
     assert!(
         errs.is_empty(),

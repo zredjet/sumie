@@ -2429,12 +2429,11 @@ impl Plain for PlanLayer {}
 /// 限りのない矩形（層の和の上限の既定）。
 const UNLIMITED: PixelBox = PixelBox { x0: i64::MIN, y0: i64::MIN, x1: i64::MAX, y1: i64::MAX };
 
-/// 据える clip の被覆の矩形の元の置き場（矩形を 1 つずつ足して伸ばす並びと、入れ子の深さの積み上げ。ADR-131）。
+/// 据える clip の被覆の矩形の元の置き場（矩形を 1 つずつ足して伸ばす並びと、入れ子の深さの積み上げ。ADR-131。
+/// どちらも容量なしで始めて伸ばすので、伸ばす間は古い領域と新しい領域の両方を数える）。
 fn active_bytes(n: u64, depth: u64) -> u64 {
-    n.saturating_add(4)
-        .saturating_mul(2)
-        .saturating_mul(size_of::<PixelBox>() as u64)
-        .saturating_add(depth.saturating_add(4).saturating_mul(2).saturating_mul(4))
+    crate::doc::weights::grow_bytes(n, size_of::<PixelBox>() as u64)
+        .saturating_add(crate::doc::weights::grow_bytes(depth, 4))
 }
 
 /// 据えた clip の被覆の層を上から飛ばした描く先の番号と、飛ばした層の矩形の交わり（描く先がなければ None。ADR-131）。
