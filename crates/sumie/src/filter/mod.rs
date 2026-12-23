@@ -1051,7 +1051,9 @@ pub(crate) fn geometry(
                 }
                 P_OFFSET => {
                     q.kind = K_SHIFT;
-                    q.shift = [round_shift(num(0) * ux * sx), round_shift(num(1) * uy * sy)];
+                    // 積は f32 に丸めてから整数へ丸める（桁の切れた小数の .49999999 は .5。feMorphology の半径と同じ。M4 の共有の直し）
+                    let whole = |v: f64| round_shift(f64::from(v as f32));
+                    q.shift = [whole(num(0) * ux * sx), whole(num(1) * uy * sy)];
                     // 何も折り返さないタイルを決める Chrome の境は端数のずらしのまま（[`Back::Bound`]。E1b の 7 回目のレビュー）
                     q.frac = [cap_shift(num(0) * ux * sx), cap_shift(num(1) * uy * sy)];
                 }
