@@ -473,6 +473,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let Room { asked, ranges, features, .. } = &mut self.room;
         wish::plan_features(budget, asked.as_slice(), ranges.as_slice(), features)?;
         let plan = self.plan(docs.variations, (item.face, &parts), coords, item.script, row.tags)?;
+        if let Some(p) = self.plans.rows.get(plan).and_then(|p| p.as_ref()) {
+            wish::settle_ranges(budget, &p.plan, self.room.asked.as_slice(), self.room.ranges.as_mut_slice())?;
+        }
 
         let glyphs_from = out.glyphs.len();
         let mut found = item.marks | if docs.book.cuts(&numbers) { marks::CAPPED } else { 0 };

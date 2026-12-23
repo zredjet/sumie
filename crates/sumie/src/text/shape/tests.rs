@@ -796,6 +796,68 @@ fn fractions_and_jamo_take_whole_groups() {
     }
 }
 
+/// 分数と字母の範囲の値：全体の値が 0 なら当てず、ほかの値なら 1 との和。自動の分数は、`frac` か、`numr` と `dnom` の両方がある書体だけ
+/// （`hb-shape` 15.2.0。3 つの値 4 通りずつの組から）。
+#[test]
+fn fractions_follow_the_settings_and_the_font() {
+    // 字形：1 が 1・2 が 2・U+2044 が 3・a が 4。`numr` は 1 から 5・6・7、`dnom` は 2 から 8・9・10、`frac` は U+2044 から 11・12・13
+    let shaped = |on: &[&str], settings: &[(&[u8; 4], u32)]| {
+        let from = |tag: &str| match tag {
+            "numr" => (1, 5),
+            "dnom" => (2, 8),
+            _ => (3, 11),
+        };
+        let lookups = on.iter().map(|t| from(t)).map(|(g, to)| {
+            Lookup::new(3, vec![Sub::Lists(vec![(g, vec![to, to + 1, to + 2]), (4, vec![to, to + 1, to + 2])])])
+        });
+        let lookups = lookups.collect::<Vec<_>>();
+        let tags: Vec<[u8; 4]> = on.iter().map(|t| t.as_bytes().try_into().unwrap()).collect();
+        let features: Vec<_> = tags.iter().zip(0u16..).collect();
+        let more: String = ('\u{e000}'..='\u{e008}').collect();
+        let spec = Spec { gsub: layout(&features, lookups), ..Spec::default() };
+        let set = font_set(&[spec.tables(main(&format!("12\u{2044}a{more}")))]);
+        let mut doc = one("a1\u{2044}2a", |_| {});
+        doc.features = settings.iter().map(|&(tag, value)| FeatureValue { tag: Tag(*tag), value }).collect();
+        doc.styles[0].features = TextRange { from: 0, to: settings.len() as u32 };
+        with(&doc, &set, |out| out.glyphs.as_slice().iter().map(|g| g.id.0).collect::<Vec<_>>())
+    };
+    let all: &[&str] = &["dnom", "frac", "numr"];
+    for (on, settings, want) in [
+        (all, &[] as &[(&[u8; 4], u32)], [4, 5, 11, 8, 4]),
+        (all, &[(b"frac", 0)], [4, 5, 3, 8, 4]),
+        (all, &[(b"numr", 0)], [4, 1, 11, 8, 4]),
+        (all, &[(b"dnom", 0)], [4, 5, 11, 2, 4]),
+        (all, &[(b"frac", 0), (b"numr", 0)], [4, 1, 3, 2, 4]),
+        (all, &[(b"frac", 0), (b"dnom", 0)], [4, 1, 3, 2, 4]),
+        (all, &[(b"numr", 2)], [6, 7, 11, 8, 6]),
+        (all, &[(b"numr", 256)], [4, 5, 11, 8, 4]),
+        (all, &[(b"frac", 0), (b"numr", 2)], [6, 7, 3, 8, 6]),
+        (all, &[(b"frac", 2)], [12, 5, 13, 8, 12]),
+        (&["dnom", "numr"], &[], [4, 5, 3, 8, 4]),
+        (&["dnom", "numr"], &[(b"frac", 0)], [4, 5, 3, 8, 4]),
+        (&["dnom", "numr"], &[(b"dnom", 0)], [4, 1, 3, 2, 4]),
+        (&["dnom", "numr"], &[(b"numr", 2), (b"dnom", 0)], [6, 6, 3, 2, 6]),
+        (&["numr"], &[], [4, 1, 3, 2, 4]),
+        (&["dnom"], &[], [4, 1, 3, 2, 4]),
+        (&["frac", "numr"], &[], [4, 5, 11, 2, 4]),
+        (&["frac", "numr"], &[(b"frac", 0)], [4, 1, 3, 2, 4]),
+    ] {
+        assert_eq!(shaped(on, settings), want, "{on:?} {settings:?}");
+    }
+    // 字母も同じ
+    let jamo = |value: Option<u32>| {
+        let lookups = vec![Lookup::new(3, vec![Sub::Lists(vec![(1, vec![3, 4, 5]), (2, vec![3, 4, 5])])])];
+        let spec = Spec { gsub: layout(&[(b"ljmo", 0)], lookups), ..Spec::default() };
+        let set = font_set(&[spec.tables(main("\u{1100}\u{1161}\u{e000}\u{e001}\u{e002}"))]);
+        let mut doc = one("\u{1100}\u{1161}", |_| {});
+        doc.features = value.iter().map(|&value| FeatureValue { tag: Tag(*b"ljmo"), value }).collect();
+        doc.styles[0].features = TextRange { from: 0, to: doc.features.len() as u32 };
+        with(&doc, &set, |out| out.glyphs.as_slice().iter().map(|g| g.id.0).collect::<Vec<_>>())
+    };
+    let seen = [None, Some(0), Some(1), Some(2), Some(256)].map(jamo);
+    assert_eq!(seen, [[3, 2], [1, 2], [3, 3], [5, 4], [3, 2]]);
+}
+
 /// 書体の寸法（1 em に対する比）：同じ形の書体を Chrome 159 に組ませて、倍率の逆数を測ったもの。
 #[test]
 fn size_adjust_measures_match_chrome() {

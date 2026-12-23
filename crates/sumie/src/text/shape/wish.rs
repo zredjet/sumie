@@ -7,7 +7,7 @@ use super::super::caps::CapsWay;
 use super::super::input::{CapsVariant, FeatureValue, Kerning, TextRendering, TextStyle, single, variants};
 use super::super::item::TextItem;
 use super::super::normalize::NormChar;
-use super::super::ot::plan::{FeatureRange, FontFeature};
+use super::super::ot::plan::{FeatureRange, FontFeature, Plan, Side};
 use super::super::trim::{Punct, PunctShapes};
 use crate::budget::Budget;
 use crate::cost;
@@ -152,6 +152,8 @@ fn is_digit(c: char) -> bool {
 /// - `halt`：詰める約物（`trims` はもとの字ごと）。`shapes` があれば（書体が `chws` を持つ）、続けて組む範囲の端の字だけ
 /// - `frac`・`numr`・`dnom`：両側に数字のある U+2044 と、その数字の続き。続く分数は、間の数字をどちらも使う（`hb-shape` 15.2.0）
 /// - `ljmo`・`vjmo`・`tjmo`：1 字の音節にならなかった、初声・中声（・終声）の続き（`hb-shape` 15.2.0）
+///
+/// 値は 1。計画を作ったあとに [`settle_ranges`] が決め直す。
 pub(super) fn ranged_features(
     budget: &Budget<'_>,
     item: &TextItem,
@@ -243,6 +245,57 @@ fn fraction_at(budget: &Budget<'_>, norm: &[NormChar], at: usize) -> Result<Opti
         to = to.saturating_add(1);
     }
     Ok((from < at && to > after).then_some((from, to)))
+}
+
+/// 計画 `plan` と、全体に求めた値（`asked`）から、範囲の値を決め直す（`hb-shape` 15.2.0）：
+///
+/// - 分数と字母は、全体の値が 0 と書いてあれば当てず、ほかの値なら 1 とのビットごとの和にする
+/// - 自動の分数は、書体に `frac` があるか、`numr` と `dnom` の両方があるときだけ（全体の値が 0 のものは、ないと数える）
+pub(super) fn settle_ranges(
+    budget: &Budget<'_>,
+    plan: &Plan<'_>,
+    asked: &[FeatureValue],
+    ranges: &mut [FeatureRange],
+) -> Result<(), Error> {
+    let asked_value = |tag: Tag| last_value(budget, asked, tag);
+    let mut known: Option<(Tag, u32)> = None;
+    let mut auto = None;
+    for r in ranges {
+        budget.spend(1)?;
+        if r.tag == Tag(*b"halt") {
+            continue;
+        }
+        let value = match known.filter(|k| k.0 == r.tag) {
+            Some((_, value)) => value,
+            None => {
+                let whole = asked_value(r.tag)?;
+                let slash = matches!(&r.tag.0, b"frac" | b"numr" | b"dnom");
+                let runs = match auto {
+                    _ if !slash => true,
+                    Some(on) => on,
+                    None => {
+                        let has = |tag: &[u8; 4]| {
+                            let tag = Tag(*tag);
+                            Ok(asked_value(tag)?.is_none_or(|v| v != 0)
+                                && (plan.has(budget, Side::Gsub, tag)? || plan.has(budget, Side::Gpos, tag)?))
+                        };
+                        let on = has(b"frac")? || (has(b"numr")? && has(b"dnom")?);
+                        auto = Some(on);
+                        on
+                    }
+                };
+                let value = match whole {
+                    None => u32::from(runs),
+                    Some(v) if v != 0 && runs => v | 1,
+                    Some(v) => v,
+                };
+                known = Some((r.tag, value));
+                value
+            }
+        };
+        r.value = value;
+    }
+    Ok(())
 }
 
 /// 計画に渡す組：いつも当てる組・求めたもの・字の範囲だけに当てるもの（`ranges` の名前。全体の値は、求めた値のまま）。
