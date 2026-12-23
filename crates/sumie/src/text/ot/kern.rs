@@ -37,6 +37,7 @@ type Subtable<'a> = (u16, &'a [u8]);
 fn subtables(d: &[u8]) -> impl Iterator<Item = Subtable<'_>> {
     let count = u16_at(d, 2).unwrap_or(0);
     let mut at = Some(4usize);
+    // 手間：回す側が 1 つずつ（どれも `MAX_SUBTABLES` まで）
     (1..=count).map_while(move |i| {
         let from = at?;
         let rest = tail(d, from)?;

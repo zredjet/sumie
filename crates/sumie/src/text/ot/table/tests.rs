@@ -20,16 +20,31 @@ fn find_class(d: &[u8], g: GlyphId) -> u16 {
     free(|b| glyph_class(b, d, g))
 }
 
-/// 探索は、16 個を超える並びで、数の桁に応じて先に払う。答えは線形の探しと同じで、並びが崩れていても止まる。
+/// 探索は、見る記録の数（16 個を超える並びでは桁ごとにもっと）を先に払う。答えは線形の探しと同じで、並びが崩れていても止まる。
 #[test]
 fn searches_pay_first() {
     for n in [0usize, 1, 16, 17, 32, 33, 4096, 1 << 20] {
         let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
         assert_eq!(search(&b, n, |i| i < n / 3).unwrap(), n / 3);
         assert_eq!(b.work(), cost::ot_search(n as u64), "{n}");
-        let small = Budget::new(Stage::Build, 5, u64::MAX, &Never);
-        assert_eq!(search(&small, n, |_| n <= 16 || panic!("払う前に見た")).is_err(), n > 16, "{n}");
+        let none = Budget::new(Stage::Build, 0, u64::MAX, &Never);
+        assert_eq!(search(&none, n, |_| n <= 1 || panic!("払う前に見た")).is_err(), n > 1, "{n}");
         assert!(free(|b| search(b, n, |i| i % 2 == 0)) <= n);
+    }
+}
+
+/// 文字の種類・言語の名前は、探すたびに、1 つ見る分と一覧の探索の分を払う。
+#[test]
+fn names_pay_for_every_search() {
+    let name = |k: u32| Tag((0x6100_0000 + k).to_be_bytes());
+    for n in [1u32, 17, 5000] {
+        let mut list = vec![0; 2];
+        list.extend(u16::try_from(n).unwrap().to_be_bytes());
+        (0..n).for_each(|k| list.extend([&name(2 * k).0[..], &[0, 0]].concat()));
+        let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let asked = [name(1), name(9999), name(2 * n - 2), name(0)];
+        assert_eq!(first_tagged(&b, &list, 2, &asked).unwrap(), Some(&[][..]));
+        assert_eq!(b.work(), 3 * (cost::OP_STEP + cost::ot_search(u64::from(n))), "{n}");
     }
 }
 

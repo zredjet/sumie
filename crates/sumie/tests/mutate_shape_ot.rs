@@ -388,40 +388,29 @@ fn block_end(lines: &[&str], at: usize) -> usize {
 }
 
 /// `src` のループと、並びを順に見る口のうち、中で手間も歩数も払わず、すぐ上に「手間：」の注（だれが払うか・なぜ払わなくてよいか）もない
-/// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。書き忘れを拾う目安で、払いがまれな枝の中だけにあるものや、ここにない口は
-/// 見逃す：足りているかは、手間の控えと `searches_pay_first` などが見る。
+/// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。字面で書き忘れを拾う目安なので、払いが一部の枝の中だけにあるもの、
+/// `filter(…).next()` のようなつなぎ、注の誤りは見ない：足りているかは、手間の控えと `searches_pay_first` などが見る。
 fn unpaid(src: &str) -> Vec<String> {
-    const PAYS: [&str; 5] = [".spend(", "steps.take", "take_steps(", "take_light(", "take_subtable("];
-    const WALKS: [&str; 15] = [
-        ".any(",
-        ".all(",
-        ".find(",
-        ".find_map(",
-        ".position(",
-        ".rposition(",
-        ".for_each(",
-        ".try_for_each(",
-        ".fold(",
-        ".try_fold(",
-        ".count()",
-        ".max_by_key(",
-        ".min_by_key(",
-        ".max_by(",
-        ".min_by(",
+    const PAYS: [&str; 5] = [".spend(", "steps.take(", "take_steps(", "take_light(", "take_subtable("];
+    #[rustfmt::skip]
+    const WALKS: [&str; 23] = [
+        ".any(", ".all(", ".find(", ".find_map(", ".position(", ".rposition(", ".for_each(", ".try_for_each(", ".fold(", ".try_fold(",
+        ".reduce(", ".count()", ".max()", ".min()", ".max_by_key(", ".min_by_key(", ".max_by(", ".min_by(", ".contains(", ".nth(",
+        ".skip_while(", ".map_while(", ".eq(",
     ];
-    let lines: Vec<&str> = src.lines().take_while(|l| *l != "#[cfg(test)]").collect();
+    let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let code = l.split("//").next().unwrap().trim();
         // 上に続く注の中の「手間：」
         let notes = lines[..i].iter().rev().take_while(|l| l.trim().starts_with("//"));
         let said = notes.into_iter().any(|l| l.contains("手間："));
-        let is_loop =
-            ["for ", "while ", "loop "].iter().any(|k| code.starts_with(k) || code.contains(&format!(": {k}")))
-                && !code.starts_with("for <");
+        let has = |word| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word);
+        let is_loop = has("while") || has("loop") || has("for") && has("in");
         let body = &lines[i..=block_end(&lines, i)];
         let pays = body.iter().any(|l| PAYS.iter().any(|p| l.split("//").next().unwrap().contains(p)));
-        let walks = WALKS.iter().any(|w| code.contains(w));
+        // 数の範囲（`(1..=3).contains(…)`）は並びを見ない
+        let walks = WALKS.iter().any(|w| code.replace(").contains(", "").contains(w));
         if code.contains("lower_bound") || !said && (is_loop && !pays || walks) {
             out.push(format!("{}：{code}", i + 1));
         }
@@ -429,24 +418,53 @@ fn unpaid(src: &str) -> Vec<String> {
     out
 }
 
-/// `text::ot` のループは、中で払うか、だれが払うかを「手間：」の注に書く。2 分の探索は、払う口（`table::search`）だけに書く。
+/// 走査が拾う書き方と、拾わない書き方。
+#[test]
+fn the_scan_sees_loops_and_walks() {
+    let seen = |body: &str| unpaid(&format!("fn f() {{\n{body}\n}}")).len();
+    for bad in [
+        "for g in list {\n}",
+        "let r = loop {\n};",
+        "return loop {\n};",
+        "1 => while a {\n}",
+        "'all: for g in list {\n}",
+        "for g in list {\nsteps.take_remembered(1);\n}",
+        "for g in list { // budget.spend(1)\n}",
+        "// 払わない\nfor g in list {\n}",
+        "list.iter().max()",
+        "list.contains(&g)",
+        "// 手間：上で払った\nlower_bound(list, f)",
+    ] {
+        assert_eq!(seen(bad), 1, "{bad}");
+    }
+    for good in [
+        "for g in list {\nbudget.spend(1)?;\n}",
+        "// 手間：4 つ\n// 続き\nfor g in list {\n}",
+        "impl Plain for Link {}",
+    ] {
+        assert_eq!(seen(good), 0, "{good}");
+    }
+}
+
+/// `text::ot`（中のフォルダも）と、その使う `buffer`・`steps` のループは、中で払うか、だれが払うかを「手間：」の注に書く。2 分の探索は、払う口
+/// （`table::search`）だけに書く。
 #[test]
 fn loops_pay_or_say_why() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/text/ot");
-    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let text = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/text"));
+    let (mut left, mut files) = (vec![text.join("ot")], vec![text.join("buffer.rs"), text.join("steps.rs")]);
+    while let Some(dir) = left.pop() {
+        for p in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() { left.push(p) } else { files.push(p) }
+        }
+    }
     files.retain(|p| p.extension().is_some_and(|e| e == "rs") && !p.ends_with("tests.rs"));
     files.sort();
-    assert!(files.len() >= 9, "{files:?}");
+    assert!(files.len() >= 11, "{files:?}");
     let mut loops = 0;
     for p in files {
         let src = std::fs::read_to_string(&p).unwrap();
         loops += src.lines().filter(|l| l.trim().starts_with("for ") || l.trim().starts_with("while ")).count();
         assert_eq!(unpaid(&src), [""; 0], "{}", p.display());
     }
-    assert!(loops > 40, "{loops}");
-    // 走査そのものの確かめ
-    let bad = "fn f() {\n    for x in y {\n        g(x);\n    }\n    a.iter().any(h);\n    lower_bound(s, h);\n}\n";
-    assert_eq!(unpaid(bad).len(), 3);
-    let good = "fn f() {\n    // 手間：2 つ\n    for x in y {\n        g(x);\n    }\n    while z {\n        budget.spend(1)?;\n    }\n}\n";
-    assert_eq!(unpaid(good), [""; 0]);
+    assert!(loops > 50, "{loops}");
 }

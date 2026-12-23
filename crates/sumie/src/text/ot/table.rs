@@ -16,12 +16,9 @@ use crate::font::sfnt::Tag;
 /// 払う（`cost::ot_search`）。`text::ot` の 2 分の探索は、表の記録も、求めや字の範囲の並びも、すべてここを通る（ほかに書くと、
 /// `tests/mutate_shape_ot.rs` の `loops_pay_or_say_why` が落ちる）。
 pub(super) fn search(budget: &Budget<'_>, n: usize, before: impl Fn(usize) -> bool) -> Result<usize, Error> {
-    match cost::ot_search(n as u64) {
-        0 => {}
-        work => budget.spend(work)?,
-    }
+    budget.spend(cost::ot_search(n as u64))?;
     let (mut lo, mut hi) = (0usize, n);
-    // 手間：上で払った
+    // 手間：上で、見る記録の数の上を払った
     while lo < hi {
         let mid = lo.midpoint(hi);
         if before(mid) {

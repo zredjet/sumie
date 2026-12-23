@@ -206,6 +206,22 @@ fn values_pay_for_the_ranges_they_search() {
     }
 }
 
+/// 書体の feature 1 つごとに、求めの並びを探す手間を払う（どちらの数も、外から来る）。
+#[test]
+fn features_pay_for_the_list_they_search() {
+    let name = |k: u32| (0x6161_6161 + k).to_be_bytes();
+    let asked: Vec<_> = (0..3000).map(|k| (name(k), 1, 0, false)).collect();
+    let by = |n: u32| {
+        let own: Vec<_> = (0..n).map(|k| (name(k), vec![])).collect();
+        let spec = Spec { gsub: Some(LayoutSpec::simple(&own, vec![])), ..Spec::default() };
+        shape(&spec, "", Try { features: &asked, ..PLAIN }).1
+    };
+    let (none, all) = (by(0), by(3000));
+    assert_eq!(all.steps - none.steps, 3000);
+    assert_eq!(all.work - none.work, 3000 * (cost::SHAPE_STEP + cost::OP_STEP + cost::ot_search(3000)));
+    assert!(all.work <= ot_shape_most(&all), "{all:?}");
+}
+
 /// 手間の式（`cost::ot_shape`）は、計画だけ・求めだけが大きいときも、払った手間の上で、離れすぎてもいない。
 #[test]
 fn the_formula_covers_plans_and_long_asks() {
@@ -220,6 +236,19 @@ fn the_formula_covers_plans_and_long_asks() {
         let asked: Vec<_> = (0..n).map(|k| (name(k), 1, 0, false)).collect();
         let seen = shape(&spec, "a", Try { features: &asked, ..PLAIN }).1;
         assert!(seen.work <= ot_shape_most(&seen) && ot_shape_most(&seen) < 4 * seen.work, "{n} {seen:?}");
+    }
+    // 字がなくても、範囲・名前・座標を写して探す分
+    let ranges: Vec<_> = (0..100_000).map(|k| (TEST, k, k + 1, 1)).collect();
+    let (names, coords) = (vec![*b"zzzz"; 60_000], vec![1; 60_000]);
+    let long = [
+        Try { ranges: &ranges, ..PLAIN },
+        Try { scripts: &names, ..PLAIN },
+        Try { langs: &names, ..PLAIN },
+        Try { coords: &coords, ..PLAIN },
+    ];
+    for by in long {
+        let seen = shape(&gsub(&[0], vec![single(&[(1, 2)])]), "", by).1;
+        assert!(seen.work > 250_000 && seen.work <= ot_shape_most(&seen), "{seen:?}");
     }
 }
 

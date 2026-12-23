@@ -169,11 +169,13 @@ impl<'b> GlyphBuffer<'b> {
         while !rest.is_empty() {
             let (part, next) = rest.split_at_checked(chunk_len(1)).unwrap_or((rest, &[]));
             self.input.budget().spend(part.len() as u64)?;
+            // 手間：上で塊ごとに払った
             for g in part {
                 cluster = cluster.min(g.cluster);
             }
             rest = next;
         }
+        // 手間：`push` が 1 つずつ
         for &id in with {
             self.output.push(Glyph { flags, cluster, ..Glyph::new(id, source) })?;
         }
@@ -191,6 +193,7 @@ impl<'b> GlyphBuffer<'b> {
             self.capped = true;
             return Ok(false);
         }
+        // 手間：`push` が 1 つずつ
         for k in 0..n {
             self.output.push(make(k)?)?;
         }
@@ -248,6 +251,7 @@ impl<'b> GlyphBuffer<'b> {
             self.capped = true;
             return Ok(false);
         }
+        // 手間：`push` が 1 つずつ
         for &id in with {
             self.output.push(Glyph::new(id, cluster))?;
         }

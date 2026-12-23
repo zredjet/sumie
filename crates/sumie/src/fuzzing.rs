@@ -4747,6 +4747,9 @@ pub struct OtOutcome {
     /// 求めた feature と、字の範囲の数
     pub features: usize,
     pub ranges: usize,
+    /// 求めた文字の種類と言語の名前の数と、座標の数
+    pub names: usize,
+    pub coords: usize,
     /// 計画を作った歩数と、使った歩数（計画の分を含む）
     pub plan_steps: u64,
     pub steps: u64,
@@ -4772,6 +4775,8 @@ const OT_NOTHING: OtOutcome = OtOutcome {
     glyphs: 0,
     features: 0,
     ranges: 0,
+    names: 0,
+    coords: 0,
     plan_steps: 0,
     steps: 0,
     regions: 0,
@@ -4818,6 +4823,8 @@ pub fn ot_shape_most(seen: &OtOutcome) -> u64 {
         glyphs: seen.glyphs as u64,
         features: seen.features as u64,
         ranges: seen.ranges as u64,
+        names: seen.names as u64,
+        coords: seen.coords as u64,
         plan: seen.plan_steps,
         axes: seen.regions.saturating_mul(crate::font::varstore::MAX_AXES) as u64,
         steps: seen.steps.saturating_sub(seen.plan_steps),
@@ -4951,6 +4958,7 @@ fn ot_run<'b>(
         coords: coords.as_slice(),
     };
     (seen.features, seen.ranges) = (ask.features.len(), ranges.len());
+    (seen.names, seen.coords) = (ask.scripts.len().saturating_add(ask.langs.len()), ask.coords.len());
     let plan = Plan::new(budget, &layout, &ask)?;
     seen.plan_steps = plan.steps();
     seen.complex = plan.complex();

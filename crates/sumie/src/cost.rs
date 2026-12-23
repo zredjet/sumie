@@ -477,14 +477,16 @@ pub(crate) const CFF_STEP: u64 = 8;
 pub(crate) const CFF_LONG_REAL: u64 = 1 << 14;
 
 // O・K：組版（1 歩は上の SHAPE_STEP）
-/// OpenType の表の 2 分の探索で、記録 1 つを見る手間（仮。R で校正する）。
+/// OpenType の表の 2 分の探索で、16 個を超えた分の桁ごとに足す手間（仮。R で校正する）。
 const OT_PROBE: u64 = 6;
 
-/// `n` 個の並びの中の 2 分の探索の手間（書体の表の記録と、求めや字の範囲の並び）。16 個までは、呼び手の 1 歩か軽い仕事 1 個に含む。大きな
-/// 並びでは、見る所がどれもメモリの別々の所にあり、軽い仕事 1 個の何十倍もかかる。歩数には数えない（値に効かない）。
+/// `n` 個の並びの中の 2 分の探索の手間（書体の表の記録と、求めや字の範囲の並び）。小さな並びでも、見る記録 1 つに 1（軽い仕事 1 個の中で探索を
+/// 3 度することがあり、払わないと 1 単位の重さが何倍も違う）。大きな並びでは、見る所がどれもメモリの別々の所にあり、軽い仕事 1 個の何十倍も
+/// かかるので、桁ごとに [`OT_PROBE`] を足す。歩数には数えない（値に効かない）。
 #[allow(dead_code, reason = "text::ot が払う")]
 pub(crate) const fn ot_search(n: u64) -> u64 {
-    ceil_log2(n).saturating_sub(4).saturating_mul(OT_PROBE)
+    let digits = ceil_log2(n);
+    digits.saturating_add(digits.saturating_sub(4).saturating_mul(OT_PROBE))
 }
 
 /// [`ot_shape`] の数えるもの。
@@ -497,6 +499,9 @@ pub(crate) struct OtWork {
     /// 求めた feature と、字の範囲の数
     pub(crate) features: u64,
     pub(crate) ranges: u64,
+    /// 求めた文字の種類と言語の名前の数と、座標の数
+    pub(crate) names: u64,
+    pub(crate) coords: u64,
     /// 計画を作った歩数と、可変の領域の数 × 軸の数
     pub(crate) plan: u64,
     pub(crate) axes: u64,
@@ -506,7 +511,8 @@ pub(crate) struct OtWork {
 }
 
 /// OpenType の表で区切り 1 つを組む手間（計画を作る分と、書体から字形と送りを引く分を含む）の上。計画の 1 歩は、集めた lookup の
-/// 並べ替えと、当てるときに lookup を順に回す分を含めて約 109。軽い仕事 1 個には、いちばん大きな表の探索が 3 度まで付く。
+/// 並べ替えと、当てるときに lookup を順に回す分を含めて約 109。軽い仕事 1 個には、いちばん大きな表の探索が 3 度まで付く。求めの並びの 1 個ごとの
+/// 分は、`fuzzing::ot_run` が写す手間（8）を含む。名前は GSUB と GPOS で 1 度ずつ探す。
 /// 見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで確かめる。
 #[allow(dead_code, reason = "fuzzing::shape_ot が照らす")]
 pub(crate) const fn ot_shape(w: &OtWork) -> u64 {
@@ -518,6 +524,8 @@ pub(crate) const fn ot_shape(w: &OtWork) -> u64 {
     w.plan
         .saturating_mul(ot_search(w.features).saturating_add(128))
         .saturating_add(w.features.saturating_mul(feature))
+        .saturating_add(w.names.saturating_mul(search.saturating_add(8).saturating_mul(2)))
+        .saturating_add(w.ranges.saturating_add(w.coords).saturating_mul(8))
         .saturating_add(w.axes.saturating_mul(VAR_AXIS.saturating_add(16)))
         .saturating_add(w.steps.saturating_mul(step))
         .saturating_add(w.chars.saturating_add(w.glyphs).saturating_mul(glyph))
