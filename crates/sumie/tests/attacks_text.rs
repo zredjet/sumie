@@ -90,14 +90,16 @@ fn every_text_input_is_refused_until_text_is_drawn() {
     });
 }
 
-/// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は `text-missing-*` と `text-marks-missing-*` だけ。
+/// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は、名前に `-missing-` のあるものだけ。
 fn fonts_are_the_ones_named(size: Size) {
     let (names, files): (Vec<String>, Vec<Vec<u8>>) = test_fonts().into_iter().unzip();
     let set = font_set(&files).unwrap();
     let (noto, mplus) = ("NotoSans-Regular.ttf", "MPLUS1p-Regular.ttf");
     for i in [bombs(size), benches(size)].concat().iter().filter(|i| i.fonts.is_empty()) {
         let wanted: &[&str] = match i.name {
-            "text-optical-sizes-10000" | "text-axes-inherited" | "text-bench-variable" => &["RobotoFlex.subset.ttf"],
+            "text-optical-sizes-10000" | "text-axes-inherited" | "text-axes-texts-2000" | "text-bench-variable" => {
+                &["RobotoFlex.subset.ttf"]
+            }
             "text-usual-japanese" | "text-bench-japanese" | "text-bench-large" => &[mplus],
             "text-bench-mixed" => &[mplus, noto],
             "text-bench-aat" => &["SumieTestAAT-Regular.ttf"],

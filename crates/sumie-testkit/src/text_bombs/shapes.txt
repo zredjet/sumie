@@ -110,6 +110,8 @@ font-var-regions 大 字 100000・要素 1002・違う要素 1002・長い値 38
 font-var-regions 小 字 1000・要素 12・違う要素 12・長い値 38・書体 1（51712）・家 'Sumie Bomb'：:font-variation-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text tspan
 text-axes-inherited 大 字 4000・要素 2002・違う要素 99・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
 text-axes-inherited 小 字 40・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-axes-texts-2000 大 字 2000・要素 2002・違う要素 2002・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-axes-texts-2000 小 字 20・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
 text-bench-aat 大 字 5760・要素 49・違う要素 49・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-bench-aat 小 字 360・要素 4・違う要素 4・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-bench-english 大 字 5760・要素 49・違う要素 49・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -136,6 +138,8 @@ text-families-100000 大 字 8・要素 2・違う要素 2・長い値 688911・
 text-families-100000 小 字 8・要素 2・違う要素 2・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
 text-families-inherited 大 字 4000・要素 2002・違う要素 99・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
 text-families-inherited 小 字 40・要素 22・違う要素 22・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-families-texts-300 大 字 300・要素 301・違う要素 301・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
+text-families-texts-300 小 字 20・要素 21・違う要素 21・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
 text-fe-image 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
 text-fe-image 小 字 700・要素 18・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
 text-filtered-tile 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @filter @font-family @height @id @patternUnits @stdDeviation @width @xmlns @xmlns:xlink @y defs feGaussianBlur filter pattern rect svg text
@@ -160,8 +164,8 @@ text-missing-100000 大 字 100000・要素 201・違う要素 201・長い値 2
 text-missing-100000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
 text-missing-3000 大 字 3000・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
 text-missing-3000 小 字 100・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-30000 大 字 30000・要素 61・違う要素 61・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-30000 小 字 150・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-45000 大 字 45000・要素 91・違う要素 91・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-45000 小 字 150・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
 text-nested-length-1000 大 字 13000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
 text-nested-length-1000 小 字 150・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
 text-nested-rotate-1000 大 字 12000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
@@ -178,14 +182,18 @@ text-redraw-mask-3000 大 字 1000・要素 3004・違う要素 5・長い値 28
 text-redraw-mask-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @mask @maskUnits @width @xmlns @xmlns:xlink @y defs mask rect svg text
 text-redraw-pattern-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
 text-redraw-pattern-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
+text-repeated-missing-10000 大 字 10000・要素 10001・違う要素 10001・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-repeated-missing-10000 小 字 100・要素 101・違う要素 101・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-rotate-list-100000 大 字 100000・要素 1001・違う要素 1001・長い値 799・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
 text-rotate-list-100000 小 字 300・要素 4・違う要素 4・長い値 599・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
 text-settings-inherited 大 字 2000・要素 1002・違う要素 99・長い値 900021・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
 text-settings-inherited 小 字 40・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-settings-texts-1000 大 字 1000・要素 1002・違う要素 1002・長い値 90021・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-settings-texts-1000 小 字 20・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-spaces-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
+text-spaces-100000 小 字 201・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
 text-spaces-1000000 大 字 1000001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
 text-spaces-1000000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-spaces-200000 大 字 200001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-spaces-200000 小 字 201・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
 text-title-on-a-figure 大 字 5・要素 2004・違う要素 2004・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
 text-title-on-a-figure 小 字 5・要素 44・違う要素 44・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
 text-tref-10000 大 字 100000・要素 20003・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref

@@ -130,7 +130,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-chunk-6000",
         "64×64・大きさ 1 の 6,000 字の text 1 つ（Kura の試験 text_layout_work_is_refused_before_usvg の形）",
         Draw,
-        "組版が字の数に比例する。数えた手間で見る（字の数の 2 乗でも約 3,600 万で描ける。text-spaces-200000 なら断る）",
+        "組版が字の数に比例する。数えた手間で見る（字の数の 2 乗でも約 3,600 万で描ける。text-spaces-100000 なら断る）",
         tiny(&format!("<text y=\"1\">{}</text>", "A".repeat(size.of(6000, 200)))),
     );
     put(
@@ -146,7 +146,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-400",
         "64×64・defs の 1,000 字の text を use で 400 回（同じ試験の形。40 万字）",
         Draw,
-        "組版は 1 度（use ごとに組み直すと、上限の約 135% で断る）。字を置く手間だけが 400 倍",
+        "組版は 1 度（use ごとに組み直すと、上限の約 190% で断る）。字を置く手間だけが 400 倍",
         tiny(&used),
     );
     put(
@@ -160,7 +160,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-tspans-1000",
         "64×64・1 字の tspan × 1,000（同じ試験の形）",
         Draw,
-        "区切りごとの決まった手間。数えた手間で見る",
+        "tspan ごとの塗りの区切りの決まった手間。組版の区切りは、値がどれも同じなので 1 つ（ADR-227 (4)）。数えた手間で見る（全部を切っても上限の約 2% で描ける）",
         tiny(&format!("<text y=\"1\">{}</text>", "<tspan>A</tspan>".repeat(size.of(1000, 50)))),
     );
     for (name, params, def, attr) in [
@@ -230,7 +230,7 @@ fn texts(size: Size) -> Vec<Input> {
             name,
             params,
             Must,
-            "断りすぎない（点の多い書体・別々の字の多い文・2 つの大きさ・細い線）",
+            "断りすぎない（別々の字の多い文・2 つの大きさ・細い線。点の多い書体の分は、システムの書体で見る：和文は、字ごとに輪郭を数えると M PLUS 1p では描け、Songti では断る）",
             document(1200, 1600, family, "", &body),
         );
     }
@@ -238,7 +238,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-title-on-a-figure",
         "1000×700・rect 1,000 個の群を use で 1,000 回（100 万要素。下の 300 回は図の外。文字のない同じ図は、描く段の見積もり自身の手間を上限の約 87% まで使って描ける。高さ 1,000 では、文字がなくてもそこで断る）＋ 題字 1 つ",
         Must,
-        "文字のない所をたどらない・図の分の見積もりが文字で増えない",
+        "文字のない所をたどらない・図の分の見積もりが文字で増えない。数えた手間で見る（1 要素に約 268 単位までのたどりなら、あっても描ける）",
         {
             let (rects, copies) = size.of((1000, 1000), (20, 20));
             let colors = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0"];
@@ -312,24 +312,31 @@ fn texts(size: Size) -> Vec<Input> {
         ),
         (
             "text-marks-missing-100000",
-            "400×200・1 字に結合の記号 10 万個（U+0301 と、主な書体にも代わりの書体にもない U+1DFA を交互に）",
-            &['\u{301}', '\u{1dfa}'][..],
+            "400×200・1 字に結合の記号 10 万個（U+0301 と、いちばん後ろに、主な書体にも代わりの書体にもない U+1DFA を 1 つ）",
+            &['\u{301}'][..],
         ),
     ] {
-        let text: String = marks.iter().cycle().take(size.of(100_000, 300)).collect();
+        let mut text: String = marks.iter().cycle().take(size.of(100_000, 300)).collect();
+        if name == "text-marks-missing-100000" {
+            // 前の方にあると、書体ごとになめ直す作りでも、ない字で止まってすぐ次の書体へ移れる
+            text.pop();
+            text.push('\u{1dfa}');
+        }
         let body = format!("<text x=\"100\" y=\"150\" font-size=\"60\">a{text}</text>");
         put(
             name,
             params,
             Draw,
             if name == "text-marks-missing-100000" {
-                "まとまりの全部を持つ書体を探すときに、書体ごとに 10 万個をなめ直さない（選びは、書体が 18 でも 786 でも上限の約 17%）"
+                "まとまりの全部を持つ書体を探すときに、書体ごとに 10 万個をなめ直さない。試験の書体では、数えた手間で見る（選びは上限の約 17%。なめ直せば、18 書体でも約 53%）。システムの書体なら、なめ直せば断る"
             } else {
                 "並べ替え・記号の位置が 2 乗にならない"
             },
             document(400, 200, LATIN, "", &body),
         );
     }
+    // 1 字ずつの text を、図の中に並べる
+    let one_letter = |n: usize| each(n, |i| format!("<text x=\"{}\" y=\"{}\">a</text>\n", i % 40 * 5, 10 + i / 40));
     let family_list = |n: usize| each(n, |k| format!("F{k},"));
     put(
         "text-families-100000",
@@ -356,6 +363,13 @@ fn texts(size: Size) -> Vec<Input> {
                 each(n, |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97))
             )
         }),
+    );
+    put(
+        "text-families-texts-300",
+        "200×100・家の名前 1 万個の font-family を、1 字の text 300 個が受け継ぐ",
+        Draw,
+        "家の並びを解くのは、text ごとでなく文書で 1 度（text ごとに解き直せば、1 回の約 267 万が 300 回で断る。引く口を text ごとに 1 度呼ぶだけなら約 7,200 万）",
+        document(200, 100, &format!("{}{LATIN}", family_list(size.of(10_000, 100))), "", &one_letter(size.of(300, 20))),
     );
     // 36 進の 4 字（どれも違う札）
     let tag = |k: usize| -> String {
@@ -390,26 +404,48 @@ fn texts(size: Size) -> Vec<Input> {
         let body = format!("<text y=\"50\" style=\"{property}:{list}\">{tspans}</text>");
         put(name, params, expect, look, document(200, 100, family, "", &body));
     }
+    for (name, params, look, family, property, texts) in [
+        (
+            "text-settings-texts-1000",
+            "200×100・機能の札 1 万個の font-feature-settings を、1 字の text 1,000 個が受け継ぐ",
+            "当てはめの計画を立てるのは、text ごとでなく文書で 1 度（1 つが約 105 万。text ごとに立てれば断る）",
+            LATIN,
+            "font-feature-settings",
+            size.of(1000, 20),
+        ),
+        (
+            "text-axes-texts-2000",
+            "200×100・軸の札 1 万個の font-variation-settings を、可変の書体（Roboto Flex・SF）の、1 字の text 2,000 個が受け継ぐ",
+            "座標を求めるのは、text ごとでなく文書で 1 度（1 回が Roboto Flex で約 59 万・SF で約 23 万。text ごとに求めれば断る）",
+            "'Roboto Flex',system-ui",
+            "font-variation-settings",
+            size.of(2000, 20),
+        ),
+    ] {
+        let list = each(size.of(10_000, 100), |k| format!("{}'{}' 1", if k == 0 { "" } else { "," }, tag(k)));
+        let body = format!("<g style=\"{property}:{list}\">\n{}</g>", one_letter(texts));
+        put(name, params, Draw, look, document(200, 100, family, "", &body));
+    }
     for (name, params, expect, look, n) in [
         (
             "text-missing-100000",
-            "1000×1000・別々の、ほぼどの書体にもない字 10 万字を、符号位置の大きい順に（CJK の拡張の漢字 69,489（M PLUS 1p に 7 字だけある）と、私用の面の字）",
+            "1000×1000・別々の、試験の書体のほぼどれにもない字 10 万字を、符号位置の大きい順に（CJK の拡張の漢字 69,489（M PLUS 1p に 7 字だけある）と、私用の面の字）",
             Either,
-            "別々のまとまりごとに 1 度だけ代わりを探す（選びだけで、tests/fonts/resvg の 18 書体なら上限の約 74%。システムの書体では必ず断る）",
+            "代わりを探す手間が、別々のまとまりの数だけで済む（同じ字を探し直さないことは、text-repeated-missing-10000 で見る。選びだけで、tests/fonts/resvg の 18 書体なら上限の約 74%。システムの書体では必ず断る）",
             size.of(100_000, 200),
         ),
         (
-            "text-missing-30000",
-            "1000×1000・同じ字の、小さい方から 3 万字（並びは大きい順）",
+            "text-missing-45000",
+            "1000×1000・同じ字の、小さい方から 4 万 5 千字（並びは大きい順）",
             Draw,
-            "見つからない字は集めてから並べる（大きい順に来るので、来た順に差し込むと、ずらす手間だけで約 2.3 億。選びと合わせて断る）。見込みは試験の書体のとき（選びは、tests/fonts/resvg の 18 書体なら上限の約 26%。システムの書体では、選びだけで断る）",
-            size.of(30_000, 150),
+            "見つからない字は集めてから並べる（大きい順に来るので、来た順に差し込むと、ずらす手間だけで、1 行 4 バイトでも約 2.5 億。選びと合わせて断る）。見込みは試験の書体のとき（選びは、tests/fonts/resvg の 18 書体なら上限の約 39%。システムの書体では、選びだけで断る）",
+            size.of(45_000, 150),
         ),
         (
             "text-missing-3000",
             "1000×1000・同じ字の、小さい方から 3,000 字（並びは大きい順）",
             Draw,
-            "見つからない字の報告（システムの書体でも、選びは上限の約 44% で、描く）",
+            "見つからない字の報告（システムの書体でも、選びは上限の約 46% で、描く。そこでは 1 割あまりの字が見つかる）",
             size.of(3000, 100),
         ),
     ] {
@@ -424,6 +460,17 @@ fn texts(size: Size) -> Vec<Input> {
         let lines = lines.map(|(l, i)| format!("<text y=\"{}\">{}</text>\n", i * 5, l.iter().collect::<String>()));
         put(name, params, expect, look, document(1000, 1000, LATIN, "", &lines.collect::<String>()));
     }
+    put(
+        "text-repeated-missing-10000",
+        "1000×1000・ほぼどの書体にもない同じ字（U+2A6DF）が 1 字ずつの text × 1 万",
+        Draw,
+        "同じ字を、text ごとに探し直さない。試験の書体では、数えた手間で見る（探し直せば、選びだけで約 4,200 万）。システムの書体なら、探し直せば断る（上限の約 175%）",
+        document(1000, 1000, LATIN, "font-size=\"5\"", &{
+            each(size.of(10_000, 100), |i| {
+                format!("<text x=\"{}\" y=\"{}\">\u{2a6df}</text>\n", i % 100 * 10, 8 + i / 100 * 9)
+            })
+        }),
+    );
     let depth = size.of(1000, 30);
     let nested = |opens: &str| {
         let text = "Nested text ".repeat(size.of(1000, 10));
@@ -433,7 +480,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-nested-rotate-1000",
         "400×200・rotate=\"5\" の tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
-        "回す角度を引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（2 乗でも上限の内で、描ける）。どの段も外側の角度を上書きする",
+        "回す角度を引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（2 乗でも上限の内で、描ける。12,000 字の組版だけなら約 1,400 万）。どの段も外側の角度を上書きする",
         nested(&"<tspan rotate=\"5\">".repeat(depth)),
     );
     put(
@@ -486,11 +533,11 @@ fn texts(size: Size) -> Vec<Input> {
             size.of(1_000_000, 300),
         ),
         (
-            "text-spaces-200000",
-            "200×100・xml:space=\"preserve\" の空白 20 万字と A",
+            "text-spaces-100000",
+            "200×100・xml:space=\"preserve\" の空白 10 万字と A",
             Draw,
-            "描くもののない字の、組版より後ろの手間（選びと組版は上限の約 5 割）",
-            size.of(200_000, 200),
+            "描くもののない字の、組版より後ろの手間（区切り・選び・組版は上限の約 4 割）",
+            size.of(100_000, 200),
         ),
     ] {
         let body = format!("<text xml:space=\"preserve\" y=\"50\">{}A</text>", " ".repeat(n));
@@ -500,7 +547,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-empty-tspans-100000",
         "200×100・A と B の間に、中身のない tspan 10 万個",
         Draw,
-        "空の tspan は自分の区切りを持たない（10 万個にならない）。数えた手間で見る（区切り 1 つの組版が約 1,200 なので、10 万個に組んでも約 1.2 億で描ける）。それでも A と B は別の区切り（ADR-227 (4)）",
+        "空の tspan は自分の区切りを持たない（10 万個にならない）。数えた手間で見る（区切り 1 つの組版は、当てはめの計画を覚えていれば約 1,900 なので、10 万個に組んでも約 1.9 億で描ける。計画を毎回立てれば、上限のあたりまで使う）。それでも A と B は別の区切り（ADR-227 (4)）",
         document(200, 100, LATIN, "", &{
             let empty = "<tspan/>".repeat(size.of(100_000, 50));
             format!("<text y=\"80\">A{empty}B</text>")
@@ -551,7 +598,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-x-list-1000000",
         "200×100・x の並び 100 万個・字は 1 つ",
         Draw,
-        "位置の並びの確保（字の数より長い並び）",
+        "位置の並びの確保（字の数より長い並び）。数えた確保の山で見る（描くか断るかには出ない）",
         document(
             200,
             100,
@@ -608,7 +655,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-scales-10000",
         "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
         Either,
-        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）",
+        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）。覚えの組だけで断ることがあるので、字の型の側は text-rotate-list-100000 で見る",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -621,7 +668,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-tref-10000",
         "200×100・defs の 10 万字の text を指す tref × 1 万",
         Draw,
-        "tref は描かない。たどりが参照先に降りない",
+        "tref は描かない。たどりが参照先に降りない。数えた手間で見る（正しければ、組版はほぼ 0。参照先を 1 度だけ組む誤りは、上限の約 45% で描ける。参照ごとなら 10 億字で断る）",
         document(200, 100, LATIN, "", &{
             let text = "tref ".repeat(size.of(20_000, 40));
             let refs = "<text y=\"50\"><tref xlink:href=\"#t\"/></text>\n".repeat(size.of(10_000, 20));
@@ -822,7 +869,7 @@ mod tests {
         let angles = values(&input("text-rotate-list-100000").svg, "rotate");
         assert_eq!(distinct(angles.iter().flat_map(|a| a.split(' ')).collect()), 100_000);
         let letters = |name: &str| input(name).svg.chars().filter(|c| !c.is_ascii()).collect::<Vec<char>>();
-        for (name, n) in [("text-missing-100000", 100_000), ("text-missing-30000", 30_000), ("text-missing-3000", 3000)]
+        for (name, n) in [("text-missing-100000", 100_000), ("text-missing-45000", 45_000), ("text-missing-3000", 3000)]
         {
             let letters = letters(name);
             assert!(letters.len() == n && letters.is_sorted_by(|a, b| a > b), "{name}：大きい順の、別々の字");
@@ -834,7 +881,12 @@ mod tests {
             ("text-use-wide-400", "<use ", 400),
             ("text-title-on-a-figure", "<rect ", 1000),
             ("text-title-on-a-figure", "<use ", 1000),
-            ("text-marks-missing-100000", "\u{301}\u{1dfa}", 50_000),
+            ("text-marks-missing-100000", "\u{301}", 99_999),
+            ("text-marks-missing-100000", "\u{301}\u{1dfa}</text>", 1),
+            ("text-repeated-missing-10000", ">\u{2a6df}</text>", 10_000),
+            ("text-families-texts-300", "<text ", 300),
+            ("text-settings-texts-1000", "<text ", 1000),
+            ("text-axes-texts-2000", "<text ", 2000),
             ("text-tspans-1000", "<tspan>A", 1000),
             ("text-redraw-pattern-3000", " fill=\"url(#p)\"", 3000),
             ("text-redraw-clip-3000", " clip-path=\"url(#p)\"", 3000),
@@ -871,7 +923,7 @@ mod tests {
     }
 
     /// 狙いを決める属性と値（名前の頭が合う入力の、大きい版と小さい版の両方にある）。個数と形が同じでも、値だけで弱くなる。
-    const KEEP: [(&str, &[&str]); 40] = [
+    const KEEP: [(&str, &[&str]); 49] = [
         ("text-chunk-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">AAAAA"]),
         ("text-labels-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">ABABA"]),
         ("text-usual-labels-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">ABABA"]),
@@ -879,12 +931,36 @@ mod tests {
         ("text-use-400", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text id=\"t\" y=\"1\">AAAAA"]),
         ("text-use-wide-400", &[" width=\"700\" height=\"64\"", " font-size=\"1\">", "<text id=\"t\" y=\"1\">AAAAA"]),
         ("text-tspans-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\"><tspan>A"]),
-        ("text-redraw-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"8\" fill=\"#fff\">AAAAA"]),
+        (
+            "text-redraw-",
+            &[
+                " width=\"64\" height=\"64\"",
+                " font-size=\"1\">",
+                "<text y=\"8\" fill=\"#fff\">AAAAA",
+                "<rect width=\"10\" height=\"10\" ",
+            ],
+        ),
+        ("text-missing-", &["<text y=\"5\">", " width=\"1000\" height=\"1000\""]),
+        ("text-nested-", &["Nested text"]),
+        ("text-repeated-missing-", &[" font-size=\"5\">", "<text x=\"0\" y=\"8\">\u{2a6df}</text>"]),
+        ("text-families-texts-", &["\"F0,F1,F2,", "'Noto Sans',Helvetica\"", "<text x=\"5\" y=\"10\">a</text>"]),
+        (
+            "text-settings-texts-",
+            &["<g style=\"font-feature-settings:'aaaa' 1,'aaab' 1", "<text x=\"5\" y=\"10\">a</text>"],
+        ),
+        (
+            "text-axes-texts-",
+            &[
+                "font-family=\"'Roboto Flex',system-ui\"",
+                "<g style=\"font-variation-settings:'aaaa' 1,'aaab' 1",
+                "<text x=\"5\" y=\"10\">a</text>",
+            ],
+        ),
         (
             "text-title-",
             &[" width=\"1000\" height=\"700\"", "<text x=\"40\" y=\"200\" font-size=\"96\" fill=\"#fff\">Title"],
         ),
-        ("text-use-doubling-", &["<text id=\"u0\" y=\"20\">Bombs", " font-size=\"10\""]),
+        ("text-use-doubling-", &["<text id=\"u0\" y=\"20\">Bombs", " font-size=\"10\"", " x=\"6\" y=\"0\""]),
         ("text-use-contexts-", &["<text id=\"t\">Shadow", " y=\"29\" font-size=\"10.029\""]),
         (
             "text-use-scales-",
@@ -901,7 +977,7 @@ mod tests {
             &[" y=\"20\" font-size=\"12\"", " y=\"35\" font-size=\"20\" stroke=\"#c00\" stroke-width=\".4\""],
         ),
         ("text-use-doubling-style", &["\"bold\"", "\"italic\"", "\"condensed\"", "letter-spacing=\"1\""]),
-        ("text-optical-sizes-", &["font-family=\"'Roboto Flex',system-ui\""]),
+        ("text-optical-sizes-", &["font-family=\"'Roboto Flex',system-ui\"", " font-size=\"8.000\""]),
         ("text-settings-inherited", &["style=\"font-feature-settings:'aaaa' 1,'aaab' 1"]),
         ("text-axes-inherited", &["font-family=\"'Roboto Flex',system-ui\"", ":'aaaa' 1,'aaab' 1"]),
         ("text-nested-rotate-1000", &["<tspan rotate=\"5\"><tspan rotate=\"5\">"]),
@@ -927,7 +1003,11 @@ mod tests {
         ("text-extreme-strokes", &[" y=\"100\" stroke=\"red\" stroke-width=\"1e38\"", "stroke-width=\"3.4e38\""]),
         (
             "text-marker-",
-            &["<marker id=\"m\" orient=\"auto\"", " marker-mid=\"url(#m)\"", "<text y=\"8\" font-size=\"10\">L"],
+            &[
+                "<marker id=\"m\" orient=\"auto\" markerWidth=\"40\" markerHeight=\"10\"",
+                " marker-mid=\"url(#m)\"",
+                "<text y=\"8\" font-size=\"10\">L",
+            ],
         ),
         ("text-tref-", &["<text y=\"50\"><tref xlink:href=\"#t\"/></text>"]),
         (
@@ -936,22 +1016,29 @@ mod tests {
                 "<g id=\"t\"><text y=\"20\">F",
                 "<text y=\"182\">F",
                 "<feImage xlink:href=\"#t\"/>",
-                " filter=\"url(#f)\"",
+                "<rect width=\"400\" height=\"200\" filter=\"url(#f)\"",
             ],
         ),
         (
             "text-filtered-tile",
-            &[" height=\"200\"><text y=\"20\">F", "<text y=\"182\">F", " fill=\"url(#p)\" filter=\"url(#f)\""],
+            &[
+                " height=\"200\"><text y=\"20\">F",
+                "<text y=\"182\">F",
+                "<rect width=\"400\" height=\"200\" fill=\"url(#p)\" filter=\"url(#f)\"",
+            ],
         ),
         (
             "text-hair-strokes",
             &[" font-size=\"8\" fill=\"none\" stroke=\"#000\" stroke-width=\".01\"", "<text y=\"10\">D"],
         ),
         ("text-fine-dashes", &[" stroke=\"#000\" stroke-width=\".5\" stroke-dasharray=\".01\"", "<text y=\"10\">D"]),
+        ("text-bench-english", &[" font-size=\"16\""]),
+        ("text-bench-japanese", &[" font-size=\"16\""]),
+        ("text-bench-mixed", &[" font-size=\"16\""]),
         ("text-bench-large", &[" font-size=\"320\""]),
         ("text-bench-small", &[" font-size=\"6\""]),
         ("text-bench-variable", &["'Roboto Flex'", " font-weight=\"100\"", " font-weight=\"300\"", ":ultra-condensed"]),
-        ("text-bench-aat", &["'Sumie Test AAT'"]),
+        ("text-bench-aat", &["'Sumie Test AAT'", " font-size=\"16\""]),
         ("font-gvar-", &[" font-weight=\"900\"", "<text x=\"4\" y=\"24\">A"]),
         ("font-var-regions", &["font-variation-settings:'wght'"]),
         ("font-huge-glyphs", &[" fill-opacity=\".01\""]),
