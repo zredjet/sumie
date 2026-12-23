@@ -2642,9 +2642,7 @@ fn visit(
             let ry = crate::math::min(ry, h / 2.0);
             // Chrome が枠の描き方で描くのは rx と ry の両方が 0 の rect だけ（片方だけ 0 は角の丸みなしでもパスで描く。
             // 単位 1 の 8 回目・単位 3 の 6 回目のレビュー）
-            if rx <= 0.0 && ry <= 0.0 {
-                shape = crate::tree::SHAPE_RECT;
-            }
+            shape = if rx <= 0.0 && ry <= 0.0 { crate::tree::SHAPE_RECT } else { crate::tree::SHAPE_ROUND };
             budget.spend(cost::OP_STEP)?;
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::rect(&mut pw, x, y, w, h, rx, ry)?;
@@ -2653,6 +2651,7 @@ fn visit(
             let (cx, cy) = (v0(G_CX, Axis::X), v0(G_CY, Axis::Y));
             let r = v0(G_R, Axis::Diag);
             obb32 = Some(round_box(cx, cy, r, r));
+            shape = crate::tree::SHAPE_ROUND;
             budget.spend(cost::OP_STEP)?;
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, r, r)?;
@@ -2668,6 +2667,7 @@ fn visit(
                 (Some(a), Some(b)) => (a, b),
             };
             obb32 = Some(round_box(cx, cy, rx, ry));
+            shape = crate::tree::SHAPE_ROUND;
             budget.spend(cost::OP_STEP)?;
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, rx, ry)?;

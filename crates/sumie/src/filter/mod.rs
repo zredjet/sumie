@@ -159,7 +159,7 @@ fn own_chain(p: &PlanPrim, i: usize) -> Val {
 const EXACT_FROM: u32 = 256;
 
 /// 幾何の決まった箱（±2²² 画素。CSS の関数だけの filter の領域。ADR-198 (4)(b)）。
-const GEOM: PixelBox = PixelBox { x0: -(BOX as i64), y0: -(BOX as i64), x1: BOX as i64, y1: BOX as i64 };
+pub(crate) const GEOM: PixelBox = PixelBox { x0: -(BOX as i64), y0: -(BOX as i64), x1: BOX as i64, y1: BOX as i64 };
 
 /// 計画の filter の使い 1 つ（`Plan::filters`。`ITEM_FILTER_BEGIN`・`ITEM_FILTER_END` の `edges[0]`）。
 #[repr(C)]
@@ -184,6 +184,9 @@ pub(crate) struct PlanFilter {
     /// 置くもの（群・mask・clip・marker・要素を指す feImage を挟んでも）を実数の重みで、それ以外（タイルの中でも、外に filter の
     /// 中身の層があるもの）を画像と同じ 1/16 の重みで写し、ほとんど整数の移動の写しはどちらでも最近傍で写す
     pub(crate) copy: u32,
+    /// 縮む面（[`squeezed`]）の、最後の値の箱（[`light::last_box`]。局所の画素）：最後の写しは、この箱の縁でも実数の重みにする。
+    /// ほかは限りなし（ADR-246 (4)）
+    pub(crate) tight: PixelBox,
 }
 
 impl PlanFilter {
@@ -197,6 +200,7 @@ impl PlanFilter {
         ninputs: 0,
         local: 0,
         copy: COPY_SIXTEENTHS,
+        tight: GEOM,
     };
 }
 
@@ -328,7 +332,8 @@ pub(crate) struct PlanPrim {
     /// 遅れた値が通った端数の feOffset の数（[`FRAC_COUNT`] の欄：0・[`FRAC_ONE`]・[`FRAC_MANY`]）と、端数でずれた箱の画素が
     /// 欠ける側（[`FRAC_X0`] など）。値を通すだけのプリミティブが受け継ぐ（[`zones`] が決める）。sumie は整数でずらすが、Chrome は
     /// 端数でずらした決まった色を、端のモードで寄せる・折り返す feConvolveMatrix と、2 つ目の端数の feOffset・タイルの前で
-    /// 8 ビットに置く：[`conv_flat`] が見る（M4 の単位 E2b）
+    /// 8 ビットに置く：[`conv_flat`] が見る（M4 の単位 E2b）。最後の段の値が 0 でなければ、局所の面の最後の写しの重みも変わる
+    /// （`plan::fx` の `FxGeo::copy`。ADR-246 (8)）
     pub(crate) vfrac: u8,
 }
 
@@ -668,8 +673,8 @@ fn apart(un: &Units, def: &crate::tree::filter::FilterDef, p: &Prim, base: Optio
 /// .00095 と .00105 でも：ADR-215 (3)(イ)）。
 const EDGE_SLACK: f64 = 1e-3;
 
-/// [`to_px`] の空を直さない箱（照明の中身の箱。M4 の単位 E2d）。
-fn to_px_raw(r: [f64; 4], m: &Transform) -> PixelBox {
+/// [`to_px`] の空を直さない箱（照明の中身の箱〔M4 の単位 E2d〕と、縮む面の中身の箱）。
+pub(crate) fn to_px_raw(r: [f64; 4], m: &Transform) -> PixelBox {
     let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
     let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
     let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
@@ -775,7 +780,7 @@ fn near_zero(v: f64) -> bool {
 }
 
 /// 倍率と 1 の差・傾きが、どれも [`NEAR_TOL`] 以下か。
-fn nearly_moves(r: &Transform) -> bool {
+pub(crate) fn nearly_moves(r: &Transform) -> bool {
     near_zero(r.a - 1.0) && near_zero(r.b) && near_zero(r.c) && near_zero(r.d - 1.0)
 }
 
@@ -2493,15 +2498,16 @@ pub(crate) struct Final {
     pub(crate) out: PixelBox,
     pub(crate) inv: Option<Transform>,
     pub(crate) copy: u32,
+    pub(crate) tight: PixelBox,
 }
 
 /// filter `f` の最後の写し（格子なら最後のプリミティブの区域 `work`、局所の面なら出力の矩形 ∩ 外の要る範囲 `outer`）。
 pub(crate) fn final_of<Z: ZoneArr + ?Sized>(f: &PlanFilter, n: usize, work: &Z, outer: PixelBox) -> Final {
     if f.local != 0 {
-        return Final { out: meet(f.out, outer), inv: Some(f.inv), copy: f.copy };
+        return Final { out: meet(f.out, outer), inv: Some(f.inv), copy: f.copy, tight: f.tight };
     }
     let out = n.checked_sub(1).map_or(PixelBox::EMPTY, |l| work.zm(l).0);
-    Final { out, inv: None, copy: COPY_SIXTEENTHS }
+    Final { out, inv: None, copy: COPY_SIXTEENTHS, tight: GEOM }
 }
 
 /// プリミティブを求めて最後の値を下の層へ写す手間（範囲の見積もりと全体の見積もりが同じ式を払う。描く段はこの内で払う）。
@@ -4312,9 +4318,11 @@ pub(crate) fn execute(
     let how = if near {
         Mix::Near
     } else if fin.copy == COPY_SIXTEENTHS && vlin == 0 && !rd.ops && !rd.cross && stored {
-        // ぼかし・タイルと、値のまま通した要素の feImage の縁は、どの変形でも矩形の被覆で切られる
-        let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE | K_ELEMENT) || inv.max_scale() > SQUEEZED;
-        Mix::Coarse(if cut { prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub) } else { GEOM })
+        // ぼかし・タイルと、値のまま通した要素の feImage の縁は、どの変形でも矩形の被覆で切られる。縮む面では、部分領域だけで
+        // なく最後の値の箱の縁も（ADR-246 (4)）
+        let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE | K_ELEMENT) || squeezed(&inv);
+        let sub = prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub);
+        Mix::Coarse(if cut { meet(sub, fin.tight) } else { GEOM })
     } else {
         Mix::Fine(vlin != 0)
     };
@@ -4333,12 +4341,15 @@ pub(crate) fn execute(
 /// （斜めなら 21.1002° から。Chrome 159 の照らし。[`Mix::Coarse`]。版に入る定数）。
 const SQUEEZED: f64 = 1.25;
 
+/// 局所の面（描く先 → 局所の画素が `inv`）が、描く先で [`SQUEEZED`] を超えて縮むか。
+pub(crate) fn squeezed(inv: &Transform) -> bool {
+    inv.max_scale() > SQUEEZED
+}
+
 /// 局所の面の最後の写しの重み：画像の写しと同じ 1/16 の重みの整数の双線形（重みも和も切り捨て。[`crate::paint::mix16`]。
-/// 4 画素のどれかが中身の矩形（最後の部分領域。描く範囲にも中身の大きさにも依らない）の外なら実数の重み：Chrome が縁を、双線形で
-/// なく矩形を塗る被覆で切る所。最大の差は実数の重みのほうが小さい）か、実数の重み（中身は、値を置いた空間が linearRGB か）。
-/// 倍率が 0.8 を下回る面では、Chrome は部分領域の内側にある中身の縁（図形の塗りの矩形など）も被覆で切る：木の段が中身の箱を
-/// 持たせない filter では見分けられず、1/16 の重みのまま（既知の差。縁の 1 画素。ADR-246）。ほとんど整数の移動の写しは最近傍
-/// （[`copies_nearest`]）。
+/// 4 画素のどれかが中身の矩形（最後の部分領域。縮む面では、それと最後の値の箱 [`PlanFilter::tight`] の交わり。どちらも計画の値で、描く
+/// 範囲に依らない）の外なら実数の重み：Chrome が縁を、双線形でなく矩形を塗る被覆で切る所。最大の差は実数の重みのほうが小さい）か、
+/// 実数の重み（中身は、値を置いた空間が linearRGB か）。ほとんど整数の移動の写しは最近傍（[`copies_nearest`]）。
 #[derive(Clone, Copy)]
 enum Mix {
     Coarse(PixelBox),

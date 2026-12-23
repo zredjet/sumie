@@ -17,10 +17,10 @@
 //! 2 乗が 0 か f32 の最大を超える向きは 0 にし：[`unit`]、表へ入れる値と最後の値は f32 の端に切る：[`cap`]）。
 
 use super::{
-    Back, Env, GEOM, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, K_BLUR, K_COLOR, K_CONV, K_DISP, K_LIGHT, K_MERGE, K_MIX,
-    K_MORPH, K_RASTER, K_SHADOW, K_SHIFT, K_TILE, Level, MIX_ARITHMETIC, MIX_ATOP, MIX_IN, MIX_OUT, MORPH_DILATE,
-    NO_SLOT, PlanPrim, PrimCx, Reader, SAMPLE_LINEAR, Val, backward, blur_bound, contains, conv, expand, fill_mid,
-    inputs_of, meet, mid_work, put, read_cost, reader_walk, shift_bound, split_slots, table_of,
+    Back, Env, GEOM, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, K_BLUR, K_COLOR, K_CONV, K_DISP, K_FLOOD, K_LIGHT, K_MERGE,
+    K_MIX, K_MORPH, K_RASTER, K_SHADOW, K_SHIFT, K_TILE, Level, MIX_ARITHMETIC, MIX_ATOP, MIX_IN, MIX_OUT,
+    MORPH_DILATE, NO_SLOT, PlanPrim, PrimCx, Reader, SAMPLE_LINEAR, Val, backward, blur_bound, contains, conv, expand,
+    fill_mid, inputs_of, meet, mid_work, put, read_cost, reader_walk, shift_bound, split_slots, table_of,
 };
 use crate::budget::Budget;
 use crate::cost;
@@ -236,10 +236,7 @@ fn forward(
             Some(&j) if (j as usize) < i => out.get(j as usize).copied().unwrap_or(PixelBox::EMPTY),
             _ => PixelBox::EMPTY,
         };
-        // 中身をそのまま（sRGB で）読むタイルは折り返さないので、見積もりの箱も狭い
-        let same = p.kind == K_TILE && p.linear == 0 && ins.first() == Some(&IN_SOURCE_GRAPHIC);
-        let wide = if same { of(0, true) } else { bounds(&p, ins.len(), true, |k| of(k, true)) };
-        let wide = meet(wide, p.sub);
+        let wide = wide_box(&p, ins, |k| of(k, true));
         let b = if p.kind == K_MIX { wide } else { meet(bounds(&p, ins.len(), false, |k| of(k, false)), p.sub) };
         let first = of(0, false);
         if let Some(x) = out.get_mut(i) {
@@ -254,6 +251,49 @@ fn forward(
     }
     let wide = prims.last().map_or(PixelBox::EMPTY, |p| p.crop);
     Ok((wide, out.last().copied().unwrap_or(PixelBox::EMPTY)))
+}
+
+/// プリミティブ `p` の見積もりの箱（部分領域で切る。`of` は k 番目の入りの見積もりの箱）。
+fn wide_box(p: &PlanPrim, ins: &[u32], of: impl Fn(usize) -> PixelBox) -> PixelBox {
+    // 中身をそのまま（sRGB で）読むタイルは折り返さないので、見積もりの箱も狭い
+    let same = p.kind == K_TILE && p.linear == 0 && ins.first() == Some(&IN_SOURCE_GRAPHIC);
+    let wide = if same { of(0) } else { bounds(p, ins.len(), true, of) };
+    meet(wide, p.sub)
+}
+
+/// 中身の箱 `ink` から前向きに求めた、最後の値の見積もりの箱（[`PlanPrim::crop`] を借りる。[`super::zones`] がこのあと決める）。
+/// 中身の絵は、[`frames`] と同じに、最後の出力が `ink` からはみ出せばそこまで広がるので、2 度運ぶ。Chrome は最後の値の絵の縁を矩形の
+/// 被覆で切り、箱が中身より広がる終わり方（影や塗りつぶしに重ねたもの）では、中身の縁は絵の中にある。縮む局所の面の最後の写しが縁を
+/// 見分けるのに使う（ADR-246 (4)）。払いは [`cost::last_box`]。
+pub(crate) fn last_box(
+    prims: &mut [PlanPrim],
+    inputs: &[u32],
+    ink: PixelBox,
+    budget: &Budget<'_>,
+) -> Result<PixelBox, Error> {
+    let mut b = PixelBox::EMPTY;
+    for _ in 0..2u8 {
+        let src = ink.union(&b);
+        for i in 0..prims.len() {
+            let Some(p) = prims.get(i).copied() else { continue };
+            let ins = inputs_of(&p, inputs);
+            let k = (ins.len() as u64).saturating_add(1);
+            Payer::new(budget, k, cost::FILTER_ZONE).steps(k)?;
+            let of = |k: usize| match ins.get(k) {
+                Some(&(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA)) => src,
+                Some(&j) if (j as usize) < i => prims.get(j as usize).map_or(PixelBox::EMPTY, |o| o.crop),
+                _ => PixelBox::EMPTY,
+            };
+            // 透明な塗りつぶしは絵を持たない（重ねる相手の箱を広げない）
+            let none = p.kind == K_FLOOD && p.color[3] <= 0.0;
+            let wide = if none { PixelBox::EMPTY } else { wide_box(&p, ins, of) };
+            if let Some(q) = prims.get_mut(i) {
+                q.crop = wide;
+            }
+        }
+        b = prims.last().map_or(PixelBox::EMPTY, |p| p.crop);
+    }
+    Ok(b)
 }
 
 /// プリミティブ `p`（入りは `n` 個。`of` は k 番目の入りの値の箱）の値の箱（部分領域で切る前）：Chrome が段ごとに求める、透明で

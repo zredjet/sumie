@@ -16,6 +16,9 @@ pub(super) fn draw(src: &str) -> (Vec<u8>, u32, u32) {
     (px, w, h)
 }
 
+/// 試しの画像（16 × 16。ファズのデコーダが読む data: の URL）。
+pub(super) const IMAGE: &str = data::IMG;
+
 /// 64 × 40 の文書（svg の属性 `attrs`・中身 `inner`）。
 pub(super) fn doc64(attrs: &str, inner: &str) -> String {
     format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"40\" {attrs}>{inner}</svg>")

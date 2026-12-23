@@ -45,8 +45,10 @@ pub(crate) const JOIN_ROUND: u8 = 1;
 pub(crate) const JOIN_BEVEL: u8 = 2;
 
 /// 節の図形の種類（[`PathNode::shape`]）：角の丸みのない rect（Chrome は miter の継ぎ目の rect の線を Skia の枠の描き方で
-/// 描き、細い線でも角を四角くする。ADR-103）。ほかは 0。
+/// 描き、細い線でも角を四角くする。ADR-103）。ほかの基本の図形（角の丸い rect・circle・ellipse）は [`SHAPE_ROUND`]、パスは 0。
 pub(crate) const SHAPE_RECT: u8 = 1;
+/// 角の丸い rect・circle・ellipse（線の箱を太さの半分だけ広げる図形。[`crate::plan`] の中身の箱が見る。ADR-246 (4)）。
+pub(crate) const SHAPE_ROUND: u8 = 2;
 
 /// 描くパスの節。
 #[repr(C)]
@@ -76,7 +78,7 @@ pub(crate) struct PathNode {
     pub(crate) flags: u8,
     pub(crate) cap: u8,
     pub(crate) join: u8,
-    /// 図形の種類（[`SHAPE_RECT`] か 0）
+    /// 図形の種類（[`SHAPE_RECT`]・[`SHAPE_ROUND`] か 0）
     pub(crate) shape: u8,
     /// 描く木なら 0、型紙 k の中なら k ＋ 1（[`Tree::templates`]。ADR-123）
     pub(crate) owner: u32,

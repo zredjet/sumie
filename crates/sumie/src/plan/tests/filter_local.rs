@@ -1,32 +1,35 @@
 //! 局所の面（回転・斜めの下の filter）の最後の写しの重みを、Chrome 159 の出力と照らす。
 
-use super::filter_image::check;
+use super::filter_image::{check, doc64};
+use super::*;
 
 mod data;
 
 /// sRGB に置いた画素（SourceGraphic か区画）は、画像と同じ 1/16 の重みの双線形（重みも和も切り捨て）で写し、Chrome と画素まで
 /// 同じ（ぼかしは ±1）：8 つの変形・最後のプリミティブの種類・置く場所（filter の中身・要素を指す feImage・群・mask・marker）。pattern の
-/// タイルの中でも、外に filter の中身の層があれば同じ（`in-TF`・`in-TFG`・`in-TFI`・`in-TIF`）。描く先で縮む面も、縁でない所は
+/// タイルの中でも、外に filter の中身の層があれば同じ（`in-TF`・`in-TFG`・`in-TFI`・`in-TIF`・
+/// 要素を指す feImage と中身を重ねる `in-T-image`）。描く先で縮む面も、縁でない所は
 /// 同じ（`squeezed-*`：領域が画面を覆う）。縮む向きの倍率が 0.8 より上（斜めなら 21.1002° まで）なら、縁も画素まで同じ
 /// （`edge-under`：斜め 21°）。割り切れない拡大の下の直角の回しでは、画素が格子に乗り、隣の画素は混ざらない（`grid-*`）。
 #[test]
 fn stored_pixels_are_copied_with_sixteenths() {
     let bad = check(data::COPY);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::COPY.len(), 33);
+    assert_eq!(data::COPY.len(), 34);
     // ぼかしと、縮めて回した面の 1 成分、割り切れない拡大の図形の縁だけは、値そのものの ±1 が残る
     let near = |n: &str| matches!(n, "blur" | "squeezed-squash" | "grid-quarter" | "grid-back");
     assert!(data::COPY.iter().all(|c| c.4 == u8::from(near(c.0))));
 }
 
 /// Chrome が矩形の被覆で切る縁（縮む向きの倍率が 0.8 を下回る面・ぼかし・feTile・値のまま通した要素の feImage）は、実数の重みのまま
-/// （最大の差が 1/16 の重みより小さい）：中は画素まで同じで、縁の画素だけが違う（既知の差）。しきい値の 0.8 は、上の側を
-/// `edge-under`、下の側を `edge-solid`（斜め 21.2° のべた塗り）が見張る。
+/// （最大の差が 1/16 の重みより小さい）：中は画素まで同じで、縁の画素だけが違う（既知の差）。領域からはみ出して
+/// 区画に置いてから折り返すタイル（`edge-tile-spill`）も同じ。しきい値の 0.8 は、上の側を `edge-under`、下の側を
+/// `edge-solid`（斜め 21.2° のべた塗り）が見張る。
 #[test]
 fn covered_edges_keep_real_weights() {
     let bad = check(data::EDGE);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::EDGE.len(), 9);
+    assert_eq!(data::EDGE.len(), 10);
     assert!(data::EDGE.iter().all(|c| c.4 <= 31));
 }
 
@@ -63,18 +66,277 @@ fn tiles_and_converted_values_are_copied_with_real_weights() {
 fn copies_close_to_whole_moves_take_the_pixels_as_they_are() {
     let bad = check(data::WINDOW);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::WINDOW.len(), 20);
+    assert_eq!(data::WINDOW.len(), 21);
     let off: Vec<(&str, u8)> = data::WINDOW.iter().filter(|c| c.4 > 0).map(|c| (c.0, c.4)).collect();
     assert_eq!(off, [("linear-in", 1), ("image-in", 6)]);
 }
 
-/// 窓に入るかが点（Chrome が写す層の左上）しだいのもの（中身を読む値と、端数の feOffset を通った値）は、実数の重みで写す：影の並び（途中の値の箱）・画面の縁に
-/// 近い中身と画面の外まで広がる中身・外の切り抜き・回す中心のどれでも、Chrome との差は 1/16 の重みの内（窓の中と決めてしまうと、
-/// 外れたときの差は隣の画素との差そのものになる）。
+/// 窓に入るかが点（Chrome が写す層の左上）しだいのもの（中身を読む値と、端数の feOffset を通った値）は、実数の重みで写す：影の並び
+/// （途中の値の箱）・画面の縁に近い中身と画面の外まで広がる中身・外の切り抜き・回す中心のどれでも、Chrome との差は 1/16 の重みの内
+/// （窓の中と決めてしまうと、外れたときの差は隣の画素との差そのものになる）。端数の feOffset を通った値は、倍率と傾きが窓の中なら、
+/// ずれがどこも窓の外でも（`part-moved*`。1/16 の重みでは最大 6）。feFlood を混ぜた値（`flood*`：Chrome が写す層の左上が、塗りつぶしの
+/// 箱の角へ動く）と、data: の画像のある filter（`raster*`：Chrome は画像を描く先へ直に写す）も。
 #[test]
 fn copies_whose_window_depends_on_the_layer_keep_real_weights() {
     let bad = check(data::MAYBE);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::MAYBE.len(), 18);
-    assert!(data::MAYBE.iter().all(|c| c.4 <= 16));
+    assert_eq!(data::MAYBE.len(), 24);
+    assert!(data::MAYBE.iter().all(|c| c.4 <= if c.0.starts_with("part") { 0 } else { 16 }));
+}
+
+/// 窓は、点のありうる箱のどこでも見る（64 × 40 の文書。傾き `k` の回しで、点の横の位置 × k が .001 を超えれば窓の外）：外の要る範囲
+/// （キャンバス）・それより広い、中身に要る範囲・その 1 画素外。
+#[test]
+fn the_window_holds_over_every_box_the_layer_may_start_in() {
+    let copy = |k: f64, prims: &str| {
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-80\" y=\"-60\" width=\"260\" height=\"160\" \
+                 color-interpolation-filters=\"sRGB\">{prims}</filter>\
+                 <g transform=\"matrix(1 {k} -{k} 1 0 0)\"><g filter=\"url(#f)\">{PLATE}</g></g>"
+            ),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        t.plan(&RenderOptions::DEFAULT, &Never).unwrap().filters.as_slice()[0].copy
+    };
+    let (near, real, coarse) = (crate::filter::COPY_NEAR, crate::filter::COPY_REAL, crate::filter::COPY_SIXTEENTHS);
+    // 中身に要る範囲は、キャンバスを写した箱（−1〜65）の 1 画素外（66）まで。その 1 画素外（67）も見る：66 × k と 67 × k の間に .001
+    assert_eq!([0.0000148, 0.000015].map(|k| copy(k, MERGE)), [near, real]);
+    // 左へ 40 ずらすと、中身に要る範囲は 106 まで
+    let left = "<feOffset dx=\"-40\"/>";
+    assert_eq!([0.0000092, 0.0000096].map(|k| copy(k, left)), [near, real]);
+    // 中身を読まない、端数でずれた値：小さい部分領域でも、キャンバスの全体（1 画素外の 66 まで）で見る
+    let part = "<feTurbulence baseFrequency=\".1\" x=\"2\" y=\"2\" width=\"9\" height=\"9\"/><feOffset dx=\"2.4\"/>";
+    assert_eq!([0.000015, 0.0000153].map(|k| copy(k, part)), [near, real]);
+    // 中身を読む値も、中身に要る範囲が小さいとき（小さい部分領域）は、キャンバスの全体で見る
+    let little = "<feOffset x=\"2\" y=\"2\" width=\"9\" height=\"9\"/>";
+    assert_eq!([0.0000148, 0.0000153].map(|k| copy(k, little)), [near, real]);
+    // 中身を読まない値の点は利用者の原点に決まるので、傾きが窓の中ならいつも最近傍。feFlood があれば、点は箱のどこかになる
+    let turb = "<feTurbulence baseFrequency=\".1\"/>";
+    let tint = "<feTurbulence baseFrequency=\".1\" result=\"n\"/><feFlood/><feComposite in2=\"n\" operator=\"in\"/>";
+    assert_eq!([turb, tint].map(|p| copy(0.0009, p)), [near, real]);
+    assert_eq!([turb, tint].map(|p| copy(0.000001, p)), [near, near]);
+    // data: の画像のある filter は、いつも実数の重み
+    let image = "<feImage href=\"{img}\" width=\"16\" height=\"16\"/><feGaussianBlur stdDeviation=\"1\"/>"
+        .replace("{img}", filter_image::IMAGE);
+    assert_eq!(copy(0.000001, &image), real);
+    // 傾きが窓の外
+    assert_eq!(["", part].map(|p| copy(0.0011, if p.is_empty() { MERGE } else { p })), [coarse; 2]);
+}
+
+/// 縮む面（倍率 0.8 未満）では、Chrome は最後の値の絵の縁も矩形の被覆で切る（ADR-246 (4)）。絵の箱が中身と同じ終わり方（`tight-*`：
+/// 重ね 1 つ・透明な塗りつぶしとの重ね・合成・ずらし・群・中の filter）は、中身の縁を実数の重みで写す（被覆とは違う：既知の差）。
+/// 箱が中身より広がる終わり方（`loose-*`：影・塗りつぶしとの重ねと混ぜ・clip で切った中身・miter の線・中の filter の外まである
+/// 中身・離れた図形・marker の、切り取られて見えない中身）は 1/16 の重みのまま（縁の外は画素まで同じ）。`half-inner` は左が広く右が同じ。
+#[test]
+fn squeezed_copies_find_the_edges_of_the_last_value() {
+    let bad = check(data::SNUG);
+    assert!(bad.is_empty(), "{bad:#?}");
+    let most: Vec<(&str, u8)> = data::SNUG.iter().map(|c| (c.0, c.4)).collect();
+    // `tight-two`・`tight-group` は 2 つの図形の境、`loose-miter` は線の縁、`loose-clip` は clip の縁の濃さの差も入る
+    let want = [
+        ("tight-merge", 7),
+        ("tight-clear", 7),
+        ("tight-over", 7),
+        ("tight-moved", 7),
+        ("tight-two", 24),
+        ("tight-group", 12),
+        ("tight-inner", 17),
+        ("half-inner", 6),
+        ("loose-inner", 0),
+        ("tight-iso", 35),
+        ("loose-clip", 15),
+        ("loose-miter", 13),
+        ("loose-flood", 5),
+        ("loose-shadow", 1),
+        ("loose-blend", 5),
+        ("tight-marker", 7),
+        ("loose-marker", 0),
+        ("loose-far", 0),
+    ];
+    assert_eq!(most, want);
+}
+
+/// 最初の filter の使いの、最後の値の箱（[`crate::filter::PlanFilter::tight`]）。変形は 2 つの軸の長さが 1 の斜め（局所の画素 = 利用者の
+/// 単位。いちばん縮む向きは 0.447 倍）。
+fn tight_of(transform: &str, prims: &str, body: &str) -> [i64; 4] {
+    let src = doc64(
+        "",
+        &format!(
+            "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-90\" y=\"-80\" width=\"200\" height=\"190\">{prims}</filter>\
+             <clipPath id=\"c\"><path d=\"M14 9H30V22H14Z\"/></clipPath><mask id=\"k\"><circle cx=\"20\" cy=\"16\" r=\"6\" fill=\"#fff\"/></mask>\
+             <clipPath id=\"e\" clip-path=\"url(#c)\"><circle cx=\"20\" cy=\"16\" r=\"6\"/><path d=\"M12 9L31 13L20 25Z\"/></clipPath>\
+             <marker id=\"m\" markerUnits=\"userSpaceOnUse\" markerWidth=\"9\" markerHeight=\"9\" overflow=\"visible\"><path d=\"M-3 -5H6V4H-3Z\"/></marker>\
+             <filter id=\"i\" filterUnits=\"userSpaceOnUse\" x=\"20\" y=\"9\" width=\"22\" height=\"13\"><feFlood/></filter>\
+             <g transform=\"{transform}\"><g filter=\"url(#f)\">{body}</g></g>"
+        ),
+    );
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let b = plan.filters.as_slice()[0].tight;
+    [b.x0, b.y0, b.x1, b.y1]
+}
+
+/// 中身の箱と最後の値の箱の手間は、見積もりの内（ADR-246 (5)）：描く範囲の外の図形（平らにしないので、箱の手間だけが残る）を
+/// 節・区間・filter の段・入れ子を増やして並べ、縮む面・縮まない面の filter に置く。
+#[test]
+fn the_boxes_are_paid_within_the_estimates() {
+    let line = |n: usize| {
+        let points: String = (0..n).map(|i| format!("L{} {}", 900 + i % 7, i % 11)).collect();
+        format!("<path d=\"M900 0{points}\" stroke=\"#000\"/>")
+    };
+    let steps = |n: usize| {
+        "<feOffset dx=\"1\" result=\"a\"/><feMerge><feMergeNode/><feMergeNode in=\"a\"/><feMergeNode in=\"SourceGraphic\"/></feMerge>".repeat(n)
+    };
+    let filter = |id: &str, n: usize| {
+        format!(
+            "<filter id=\"{id}\" filterUnits=\"userSpaceOnUse\" x=\"-90\" y=\"-80\" width=\"200\" height=\"190\">{}</filter>",
+            steps(n)
+        )
+    };
+    let mut bad = Vec::new();
+    for n in [1usize, 7, 40, 300, 3000] {
+        let few = n.min(40);
+        let bodies = [
+            ("区間", line(n * 10)),
+            ("節", line(3).repeat(n)),
+            ("段", line(3)),
+            ("clip", format!("<g clip-path=\"url(#c)\">{}</g>", line(n * 10))),
+            ("mask", format!("<g mask=\"url(#k)\">{}</g>", line(n * 10))),
+            ("marker", format!("<path d=\"M1 1{}\" marker-mid=\"url(#m)\"/>", "h1".repeat(n.min(300)))),
+            (
+                "入れ子",
+                format!(
+                    "{}{}{}",
+                    "<g filter=\"url(#i)\">".repeat(few.min(12)),
+                    line(n * 10),
+                    "</g>".repeat(few.min(12))
+                ),
+            ),
+            ("並べた入れ子", format!("<g filter=\"url(#i)\">{}</g>", line(5)).repeat(few)),
+            ("use", format!("<g id=\"u\">{}</g>{}", line(n), "<use href=\"#u\"/>".repeat(few))),
+        ];
+        for (name, body) in &bodies {
+            for t in [LEAN, "rotate(20)", "skewX(-50)"] {
+                let src = doc64(
+                    "",
+                    &format!(
+                        "{}{}<clipPath id=\"c\"><circle r=\"9\"/></clipPath><mask id=\"k\"><circle r=\"9\" fill=\"#fff\"/></mask>\
+                         <marker id=\"m\" overflow=\"visible\">{}</marker>\
+                         <g transform=\"{t}\"><g filter=\"url(#f)\">{body}</g></g>",
+                        filter("f", if *name == "段" { few * 4 } else { 2 }),
+                        filter("i", 1),
+                        line(20),
+                    ),
+                );
+                let mut data = vec![8u8, 128, 128, 0];
+                data.extend_from_slice(src.as_bytes());
+                let out = crate::fuzzing::render_ops_limited(
+                    &data,
+                    &crate::Resources::NONE,
+                    &crate::limits::Limits::DEFAULT,
+                    &crate::limits::RenderLimits::DEFAULT,
+                );
+                // `stroked`：断られずに描く段まで通った
+                if out.check != crate::fuzzing::Check::Ok || !out.stroked {
+                    bad.push(format!("{name} {n} {t}：{:?} {}", out.check, out.stroked));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+const LEAN: &str = "matrix(1 0 .8 .6 0 0)";
+const MERGE: &str = "<feMerge><feMergeNode in=\"SourceGraphic\"/></feMerge>";
+const PLATE: &str = "<rect x=\"10\" y=\"7\" width=\"24\" height=\"17\"/>";
+const ALL: [i64; 4] = [-90, -80, 110, 110];
+
+/// 中身の箱（`ink_box`）：線は、基本の図形なら太さの半分だけ、パスなら角（miter は miterlimit 倍）と端（四角い端は √2 倍）のゆとりまで
+/// 広げる。描く範囲の外の図形も、群・clip・中の filter の中身も入る。
+#[test]
+fn the_box_of_the_content_keeps_the_room_for_corners() {
+    let pen = |shape: &str, more: &str| format!("<{shape} stroke=\"#000\" stroke-width=\"4\" {more}/>");
+    let none = PixelBox::EMPTY;
+    let square = "path d=\"M10 7h24v17h-24z\"";
+    for (body, want) in [
+        (PLATE.to_owned(), [10, 7, 34, 24]),
+        // 端の小数は外へ（.001 までは整数）
+        ("<rect x=\"10.5\" y=\"7.0009\" width=\"24\" height=\"17.002\"/>".to_owned(), [10, 7, 35, 25]),
+        (pen("rect x=\"10\" y=\"7\" width=\"24\" height=\"17\"", ""), [8, 5, 36, 26]),
+        (pen("rect x=\"10\" y=\"7\" width=\"24\" height=\"17\" rx=\"3\"", "stroke-linecap=\"square\""), [8, 5, 36, 26]),
+        (pen("circle cx=\"24\" cy=\"16\" r=\"10\"", ""), [12, 4, 36, 28]),
+        (pen("ellipse cx=\"24\" cy=\"16\" rx=\"10\" ry=\"6\"", ""), [12, 8, 36, 24]),
+        (pen(square, ""), [2, -1, 42, 32]),
+        (pen(square, "stroke-miterlimit=\"1.5\""), [7, 4, 37, 27]),
+        (pen(square, "stroke-linejoin=\"round\""), [8, 5, 36, 26]),
+        (pen(square, "stroke-linejoin=\"bevel\" stroke-linecap=\"square\""), [7, 4, 37, 27]),
+        // 直線 1 本は端だけを見る
+        (pen("path d=\"M10 16H34\"", ""), [8, 14, 36, 18]),
+        (pen("line x1=\"10\" y1=\"16\" x2=\"34\" y2=\"16\"", "stroke-linecap=\"square\""), [7, 13, 37, 19]),
+        // 描く範囲の外・群・clip・中の filter（出力 ∪ 中身）・節の変形
+        (format!("{PLATE}<rect x=\"-70\" y=\"-60\" width=\"4\" height=\"4\"/>"), [-70, -60, 34, 24]),
+        (format!("<g opacity=\".5\">{PLATE}<circle cx=\"40\" cy=\"20\" r=\"6\"/></g>"), [10, 7, 46, 26]),
+        (format!("<g clip-path=\"url(#c)\">{PLATE}</g>"), [10, 7, 34, 24]),
+        (format!("<g filter=\"url(#i)\">{PLATE}</g>"), [10, 7, 42, 24]),
+        (format!("<g clip-path=\"url(#e)\">{PLATE}</g>"), [10, 7, 34, 24]),
+        (format!("<g mask=\"url(#k)\">{PLATE}</g>"), [10, 7, 34, 24]),
+        (format!("<g mask=\"url(#k)\" opacity=\".5\"><g clip-path=\"url(#e)\">{PLATE}</g></g>"), [10, 7, 34, 24]),
+        (format!("<g mask=\"url(#k)\"><g filter=\"url(#i)\">{PLATE}</g></g>"), [10, 7, 42, 24]),
+        ("<path d=\"M10 7H34V24H10Z\" marker-start=\"url(#m)\"/>".to_owned(), [7, 2, 34, 24]),
+        (format!("<g transform=\"scale(2 .5)\">{PLATE}</g>"), [20, 3, 68, 12]),
+        // 何も描かない中身
+        (String::new(), [none.x0, none.y0, none.x1, none.y1]),
+    ] {
+        assert_eq!(tight_of(LEAN, MERGE, &body), want, "{body}");
+    }
+}
+
+/// 最後の値の箱（`light::last_box`）：中身の箱を前向きに運ぶ。最後の出力が中身からはみ出せば、中身の絵もそこまで広がる（ずらし・
+/// ぼかしは 2 度運ぶ）。縮まない面と格子は限りなし。
+#[test]
+fn the_box_of_the_last_value_follows_the_chain() {
+    let flood = |a: &str| format!("<feFlood flood-opacity=\"{a}\" result=\"n\"/>");
+    let over = "<feMerge><feMergeNode in=\"n\"/><feMergeNode in=\"SourceGraphic\"/></feMerge>";
+    let own = [10, 7, 34, 24];
+    for (prims, want) in [
+        (MERGE.to_owned(), own),
+        (format!("{}{over}", flood("0")), own),
+        (format!("{}{over}", flood(".5")), ALL),
+        (format!("{}<feComposite in2=\"SourceGraphic\" operator=\"in\"/>", flood("1")), own),
+        (format!("{}<feBlend in2=\"SourceGraphic\"/>", flood("1")), ALL),
+        ("<feOffset dx=\"3\" dy=\"-2\"/>".to_owned(), [13, 3, 40, 22]),
+        (format!("<feOffset dx=\"3\" result=\"n\"/>{over}"), [10, 7, 40, 24]),
+        ("<feMorphology operator=\"dilate\" radius=\"2 1\"/>".to_owned(), [6, 5, 38, 26]),
+        ("<feMorphology radius=\"2 1\"/>".to_owned(), [12, 8, 32, 23]),
+        ("<feColorMatrix type=\"saturate\" values=\".5\"/>".to_owned(), own),
+        ("<feColorMatrix values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 .5\"/>".to_owned(), ALL),
+        ("<feOffset x=\"12\" y=\"-9\" width=\"9\" height=\"20\"/>".to_owned(), [12, 7, 21, 11]),
+    ] {
+        assert_eq!(tight_of(LEAN, &prims, PLATE), want, "{prims}");
+    }
+    let g = crate::filter::GEOM;
+    for t in ["", "scale(.5)", "rotate(30)", "skewX(21)"] {
+        assert_eq!(tight_of(t, MERGE, PLATE), [g.x0, g.y0, g.x1, g.y1], "{t}");
+    }
+    assert_eq!(tight_of("skewX(45)", MERGE, PLATE)[0], 10);
+    // 運びの手間は見積もりの式とちょうど同じ（計画の見積もりでは、ほかの余りに隠れて下回りが見えない）
+    for (prims, n, ni) in [(MERGE.to_owned(), 1, 1), (format!("{}{over}", flood(".5")), 2, 2), (over.repeat(9), 9, 18)]
+    {
+        let src = doc64(
+            "",
+            &format!("<filter id=\"f\">{prims}</filter><g transform=\"{LEAN}\"><g filter=\"url(#f)\">{PLATE}</g></g>"),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+        let (mut own, ins) = (plan.fprims.as_slice().to_vec(), plan.finputs.as_slice());
+        assert_eq!((own.len(), ins.len()), (n, ni), "{prims}");
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        crate::filter::light::last_box(&mut own, ins, PixelBox { x0: 10, y0: 7, x1: 34, y1: 24 }, &b).unwrap();
+        assert_eq!(b.work(), crate::cost::last_box(n as u64, ni as u64), "{prims}");
+    }
 }

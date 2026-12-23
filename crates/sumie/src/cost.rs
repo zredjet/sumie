@@ -168,6 +168,11 @@ pub(crate) const fn light_frames(n: u64, ni: u64) -> u64 {
     FILTER_ZONE.saturating_mul(n.saturating_mul(12).saturating_add(ni.saturating_mul(6)))
 }
 
+/// 縮む局所の面の最後の値の箱（プリミティブ `n` 個・入力 `ni` 個を前向きに 2 度。ADR-246 (4)）。
+pub(crate) const fn last_box(n: u64, ni: u64) -> u64 {
+    FILTER_ZONE.saturating_mul(n.saturating_add(ni)).saturating_mul(2)
+}
+
 /// feTurbulence（M4 の単位 E2e）：画素 1 つの点を求めて切って丸める手間（置く手間は別）・オクターブ 1 つの 4 成分の雑音・計画の
 /// FE が勾配 1 つを作る（乱数 2 つ・長さ・量子化）。M4 Max・release でオクターブ 1 つは 10〜11 ns、画素 1 つの残りは置く分も
 /// 入れて 16 ns、表 1 つ（勾配 1,024 と並べ替え 256）は 8 µs（1000 × 1000。ADR-216 (6)）。

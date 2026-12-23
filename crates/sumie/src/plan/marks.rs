@@ -317,7 +317,7 @@ impl Tree {
                 let end = start.saturating_add(tp.ops[1] as usize);
                 let tops = ops.get(start..end).unwrap_or(&[]);
                 // feMorphology の倍率の比は付けた要素の枠のもの（局所の面の中の marker の中身。`run` に覚えてある）
-                let frame = DrawFrame { scale, morph: top.run.morph, ..DrawFrame::tile(pre) };
+                let frame = DrawFrame { scale, morph: top.run.morph, ink: top.run.ink, ..DrawFrame::tile(pre) };
                 let a0 = bufs.rects.len();
                 active_rects_into(
                     tops,
@@ -382,7 +382,7 @@ impl Tree {
         );
         bufs.steps.push(MarkStep {
             pre: frame.pre,
-            run: DrawFrame { morph: frame.morph, ..DrawFrame::tile(Transform::IDENTITY) },
+            run: DrawFrame { morph: frame.morph, ink: frame.ink, ..DrawFrame::tile(Transform::IDENTITY) },
             ctx,
             node,
             v0: u32::try_from(v0).unwrap_or(u32::MAX),

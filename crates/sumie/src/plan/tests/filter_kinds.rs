@@ -95,7 +95,7 @@ fn every_kind_has_its_arms() {
             assert_eq!(placed, own, "{el}：区画に置くか");
             assert_eq!(p.slot != filter::NO_SLOT, own, "{el}：区画");
             // 描く手間（最後の写しを除く）：区画に置く種類は、前のプリミティブだけのときより区域の画素の数を超えて増える
-            let none = Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS };
+            let none = Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS, tight: filter::GEOM };
             let whole = filter::work_of(prims, ins, prims, &none);
             let before = filter::work_of(&prims[..last], ins, prims, &none);
             assert!(!own || whole - before > p.zone.area(), "{el}：手間 {whole}・{before}");

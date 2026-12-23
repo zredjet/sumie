@@ -1361,6 +1361,7 @@ fn pen_of(n: &PathNode, t: &Transform, mode: &StrokeMode, q: Quality) -> Pen {
 /// `morph` は、中の filter の feMorphology の半径の倍率に掛ける比（軸ごと）：局所の面は、その面の Chrome の f32 の倍率
 /// （[`crate::filter::morph_scale`]）÷ 面の倍率（Chrome は外の層の倍率を掛けた、層からの相対の変形で中の倍率を求める。
 /// ADR-212 (1)(a)）。局所の面の中でなければ 1（marker の中身の枠は外の枠のものを受け継ぐ）。
+/// `ink` は、局所の面の filter の中身か（marker の中身も。pattern のタイルの中は偽。中身の箱を集める：[`ink_box`]）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawFrame {
@@ -1373,6 +1374,7 @@ pub(crate) struct DrawFrame {
     pub(crate) morph: [f64; 2],
     pub(crate) uniform: bool,
     pub(crate) local: bool,
+    pub(crate) ink: bool,
 }
 
 impl crate::mem::Plain for DrawFrame {}
@@ -1397,6 +1399,7 @@ impl DrawFrame {
             morph: [1.0, 1.0],
             uniform: false,
             local: false,
+            ink: false,
         }
     }
 
@@ -1499,6 +1502,41 @@ pub(crate) fn reach_factor(pen: &Pen) -> f64 {
         f = core::f64::consts::SQRT_2;
     }
     f
+}
+
+/// 節 `n` の [`ink_box`] の手間。
+fn ink_work(n: &PathNode) -> u64 {
+    cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT.saturating_mul(u64::from(n.verbs[1])))
+}
+
+/// 局所の面の filter の中身の箱に足す、節 1 つの箱（局所の画素。描く範囲で切らない）：`t`（節 → 局所の画素）で写したパスの外接
+/// 矩形を、線があれば Chrome の線の箱（太さの半分を、パスは角が miter なら miterlimit 倍、四角い端なら √2 倍に広げたもの。基本の
+/// 図形は 1 倍で、直線 1 本は端だけを見る）まで広げ、部分領域と同じに外へ丸める。画素の値でなく、縮む面の最後の写しの縁の見分け
+/// だけに使う（[`crate::filter::light::last_box`]。ADR-246 (4)）。
+fn ink_box(n: &PathNode, path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<PixelBox, Error> {
+    budget.spend(cost::OP_STEP)?;
+    let mut r = Rect::EMPTY;
+    for seg in path.segments() {
+        budget.spend(cost::BOUNDS_SEGMENT)?;
+        // 描く区間の始めの点は区間が入れる
+        if !matches!(seg, PathSeg::Move(_)) {
+            crate::geom::add_bounds(&mut r, &crate::geom::transform_seg(&seg, t));
+        }
+    }
+    if r.is_empty() {
+        return Ok(PixelBox::EMPTY);
+    }
+    let mut d = 0.0;
+    if n.flags & HAS_STROKE != 0 && n.stroke_width > 0.0 {
+        let miter = n.shape == 0 && n.join == crate::tree::JOIN_MITER && path.verbs.len() > 2;
+        let mut f = if miter { math::max(n.miter_limit, 1.0) } else { 1.0 };
+        if n.shape == 0 && n.cap == crate::tree::CAP_SQUARE {
+            f = math::max(f, core::f64::consts::SQRT_2);
+        }
+        d = n.stroke_width / 2.0 * f;
+    }
+    let (dx, dy) = (d * (t.a.abs() + t.c.abs()), d * (t.b.abs() + t.d.abs()));
+    Ok(crate::filter::to_px_raw([r.x0 - dx, r.y0 - dy, r.x1 + dx, r.y1 + dy], &Transform::IDENTITY))
 }
 
 /// 節の、描く座標系の外接矩形の画素（線の広がりを含め、1 画素の余白）と要る範囲の交わり（見積もりと計画が節を丸ごと
@@ -2425,6 +2463,9 @@ struct PlanLayer {
     union: PixelBox,
     /// 和の矩形の上限（いちばん近い clip・mask の層の矩形。なければ限りなし。ADR-124）
     limit: PixelBox,
+    /// 局所の面の filter の中身の箱（[`ink_box`] の和。縮む面の最後の写しが縁を見分ける：[`crate::filter::light::last_box`]。局所の面の
+    /// 中でなければ空のまま。ADR-246 (4)）
+    ink: PixelBox,
 }
 
 impl Plain for PlanLayer {}
@@ -3005,6 +3046,10 @@ impl Tree {
         tot.drawn = tot.drawn.saturating_add(1);
         let b = bound_node(self, n, &frame, area, q, budget)?;
         let t_node = drawable(n, &frame);
+        // 局所の面の中身の箱（計画が払う：[`ink_box`]）
+        if frame.ink {
+            tot.plan_work = tot.plan_work.saturating_add(ink_work(n));
+        }
         // 描く先（据えた clip の被覆の層は飛ばし、その矩形で切る。ADR-131）
         let under = op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0);
         let (t, clip) = est_target(open.as_slice());
@@ -3197,6 +3242,16 @@ impl Tree {
         let under = op.kind == OP_PAINT && cx.layers.last().is_some_and(|l| l.effect == 2);
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
+        // 局所の面の中身の箱（要る範囲の外の節も入る。見積もりと同じに払う）
+        if st.frame.ink {
+            let ink = ink_box(n, self.path(n), &t, b)?;
+            let at = plan_target(cx.layers.as_slice()).0;
+            if let Some(l) = at.and_then(|i| cx.layers.as_mut_slice().get_mut(i))
+                && l.effect == 0
+            {
+                l.ink = l.ink.union(&ink);
+            }
+        }
         let mode = stroke_mode(n, &t, &st.frame);
         if off_need(n, &t, &mode, q, &st.frame, st.area.need) {
             return Ok(());
@@ -4095,7 +4150,7 @@ fn plan_effect(
         let mut it = layer_item(begin, rect, 255, op.mode);
         it.edges = [op.a, 0];
         items.push(it)?;
-        layers.push(PlanLayer { push, effect: 1, union: rect, limit: rect })?;
+        layers.push(PlanLayer { push, effect: 1, union: rect, limit: rect, ink: PixelBox::EMPTY })?;
         return Ok(());
     }
     let Some(l) = layers.pop() else { return Ok(()) };
@@ -4121,7 +4176,7 @@ fn plan_layer(
                 .map_err(|_| Error::limit(Resource::Memory, u64::MAX, u64::from(u32::MAX), Stage::Plan))?;
             items.push(layer_item(ITEM_PUSH, PixelBox::EMPTY, op8, g.blend))?;
             let limit = child_limit(layers.last().map(|p| (p.effect != 0, p.union, p.limit)));
-            layers.push(PlanLayer { push, effect: 0, union: PixelBox::EMPTY, limit })?;
+            layers.push(PlanLayer { push, effect: 0, union: PixelBox::EMPTY, limit, ink: PixelBox::EMPTY })?;
         }
         GroupEvent::Close => {
             let Some(l) = layers.pop() else { return Ok(()) };
@@ -4137,6 +4192,7 @@ fn plan_layer(
                 && p.effect == 0
             {
                 p.union = p.union.union(&l.union.intersect(&clip));
+                p.ink = p.ink.union(&l.ink);
             }
         }
     }

@@ -107,6 +107,11 @@ impl FxGeo {
         }
     }
 
+    /// 局所の面が描く先より細かい（最後の写しが縮む。[`filter::squeezed`]）。
+    fn squeezed(&self) -> bool {
+        matches!(self, FxGeo::Local { inv, .. } if filter::squeezed(inv))
+    }
+
     /// 中身の枠（`frame` は [`fx_geo`] に渡した外の枠。格子と描かないものは外の枠のまま）。局所の面の枠の局所 → 描く先
     /// （キャンバス）とその逆は外の枠の分と積む（non-scaling の線の外形を描く先で作る）。
     pub(super) fn frame(&self, frame: &DrawFrame) -> DrawFrame {
@@ -121,6 +126,7 @@ impl FxGeo {
                 morph: [morph_ratio(ms[0], d.a), morph_ratio(ms[1], d.d)],
                 uniform: false,
                 local: true,
+                ink: true,
             },
             _ => *frame,
         }
@@ -156,21 +162,22 @@ impl FxGeo {
     }
 
     /// 局所の面の最後の写しの重み（[`PlanFilter::copy`]）：ほとんど整数の移動の写しなら最近傍、ほかは開いたときの印 `flags`
-    /// （[`F_FINE`]）のとおり。`s`：中身に要る範囲、`b`：中身の和・最後の値の区域・キャンバスを写した箱の外接、`frac`：最後の値が
-    /// 端数の feOffset を通ったか（どれも計画の値で、描く範囲に依らない）。中身を読まない値（`s` が空）は点が決まる
-    /// （[`filter::copies_nearest`]）。中身を読む値と、端数でずれた値は、点がこれらの箱のどこか（1 画素外まで）としか決まらないので、
-    /// どこでも最近傍なら最近傍、点しだいなら実数の重みにする（最近傍とも 1/16 とも大きくは違わない。
-    /// [`filter::copies_nearest_in`]）。
-    fn copy(&self, s: PixelBox, b: PixelBox, frac: bool, flags: u32) -> u32 {
+    /// （[`F_FINE`]）のとおり。`s`：中身に要る範囲（中身の和はこの内）、`b`：外の要る範囲（根ならキャンバス）を写した箱（最後の値の
+    /// 区域は、この 1 画素外までの内）、`last`：最後の値の印（どれも計画の値で、描く範囲に依らない）。中身を読まない値（`s` が空）は点が
+    /// 決まる（[`filter::copies_nearest`]）。中身を読む値・端数でずれた値・feFlood のある filter の値は、点がこれらの箱のどこか
+    /// （1 画素外まで）としか決まらないので、どこでも最近傍なら最近傍、点しだいなら実数の重みにする（最近傍とも 1/16 とも大きくは
+    /// 違わない。[`filter::copies_nearest_in`]）。端数でずれた値は、倍率と傾きが窓の中なら、どこも窓の外でも実数の重み（層の左上に端数の
+    /// ずらしの残りが入り、1/16 に切り捨てると隣の画素が混ざる）。data: の画像のある filter は、窓の中でも実数の重み。ADR-246 (8)。
+    fn copy(&self, s: PixelBox, b: PixelBox, last: LastValue, flags: u32) -> u32 {
         let FxGeo::Local { d, r, .. } = self else { return filter::COPY_SIXTEENTHS };
-        let near = if s.is_empty() && !frac {
+        let near = if s.is_empty() && !last.frac && !last.flood {
             Some(filter::copies_nearest(r, crate::geom::Point { x: d.e, y: d.f }))
         } else {
             filter::copies_nearest_in(r, filter::expand(s.union(&b), 1, 1))
         };
         match near {
-            Some(true) => filter::COPY_NEAR,
-            Some(false) if flags & F_FINE == 0 => filter::COPY_SIXTEENTHS,
+            Some(true) if !last.image => filter::COPY_NEAR,
+            Some(false) if flags & F_FINE == 0 && !(last.frac && filter::nearly_moves(r)) => filter::COPY_SIXTEENTHS,
             _ => filter::COPY_REAL,
         }
     }
@@ -179,13 +186,31 @@ impl FxGeo {
     /// 矩形も変えないので、ここでは決めない）。
     fn fin(&self, o: PixelBox, need: PixelBox) -> filter::Final {
         match self {
-            FxGeo::Local { r, inv, .. } => {
-                filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv), copy: filter::COPY_SIXTEENTHS }
+            FxGeo::Local { r, inv, .. } => filter::Final {
+                out: filter::local_out(o, r, need),
+                inv: Some(*inv),
+                copy: filter::COPY_SIXTEENTHS,
+                tight: filter::GEOM,
+            },
+            FxGeo::Grid { .. } => {
+                filter::Final { out: o, inv: None, copy: filter::COPY_SIXTEENTHS, tight: filter::GEOM }
             }
-            FxGeo::Grid { .. } => filter::Final { out: o, inv: None, copy: filter::COPY_SIXTEENTHS },
-            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS },
+            FxGeo::Skip => {
+                filter::Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS, tight: filter::GEOM }
+            }
         }
     }
+}
+
+/// 最後の写しの重みを選ぶのに見る、filter の値の印（[`FxGeo::copy`]）。
+#[derive(Debug, Clone, Copy)]
+struct LastValue {
+    /// 最後の値が、端数の feOffset から値を通すだけの段だけを挟んだものか（[`filter::PlanPrim::vfrac`]）
+    frac: bool,
+    /// feFlood があるか（混ぜると、Chrome が写す層の左上が塗りつぶしの箱の角へ動く）
+    flood: bool,
+    /// data: の画像の feImage があるか（Chrome は画像を描く先へ直に写し、拡大した画像も、原点に置かない画像も最近傍にしない）
+    image: bool,
 }
 
 /// feMorphology の倍率（f32）と面の倍率 `s` の比（[`DrawFrame::morph`]。有限の正の数でなければ 1）。
@@ -680,6 +705,10 @@ impl Tree {
         // 照明の法線の枠（FB と FE で 2 度。M4 の単位 E2d）
         let frames = filter::light::frames_work(prims, ni).saturating_mul(2);
         tot.plan_work = tot.plan_work.saturating_add(frames);
+        // 縮む面の最後の値の箱（ADR-246 (4)）
+        if geo.squeezed() {
+            tot.plan_work = tot.plan_work.saturating_add(cost::last_box(n, ni));
+        }
         // 色の段の表（計画の FE が作る。M4 の単位 E1a）
         let nc = prims.iter().filter(|p| p.kind == filter::K_COLOR).count() as u64;
         tot.fcolors = tot.fcolors.saturating_add(nc);
@@ -853,7 +882,7 @@ impl Tree {
         let mut it = layer_item(ITEM_FILTER_BEGIN, PixelBox::EMPTY, 255, 0);
         it.edges = [fi, 0];
         cx.items.push(it)?;
-        cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: s })?;
+        cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: s, ink: PixelBox::EMPTY })?;
         fx.stack.push(FxFrame {
             prev: area.need,
             grid: area.grid,
@@ -910,7 +939,7 @@ impl Tree {
         let mut it = layer_item(ITEM_IMAGE_BEGIN, PixelBox::EMPTY, 255, 0);
         it.edges = [f.fi, j];
         cx.items.push(it)?;
-        cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: z })?;
+        cx.layers.push(PlanLayer { push: item, effect: 0, union: PixelBox::EMPTY, limit: z, ink: PixelBox::EMPTY })?;
         fx.images_open = fx.images_open.saturating_add(1);
         fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         let a = Area::new(area.grid, z);
@@ -965,11 +994,17 @@ impl Tree {
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
+        // 縮む面：最後の値の箱（区域の欄を借りるので、区域より前に）
+        let tight =
+            if geo.squeezed() { filter::light::last_box(prims, fx.inputs.as_slice(), l.ink, b)? } else { filter::GEOM };
         filter::zones(prims, fx.inputs.as_slice(), (u, geo.edge(f.prev, s)), fx.needs.as_slice(), b)?;
         let slots = filter::assign_slots(prims, fx.inputs.as_slice(), &mut fx.free, b)?;
         // 色の段の表を作り、プリミティブの番号を表の番号に置き換える（M4 の単位 E1a）
+        let mut last = LastValue { frac: prims.last().is_some_and(|p| p.vfrac != 0), flood: false, image: false };
         for p in prims.iter_mut() {
             b.spend(cost::OP_STEP)?;
+            last.flood |= p.kind == filter::K_FLOOD;
+            last.image |= p.kind == filter::K_RASTER;
             // data: の画像の feImage：画像の段を引くか足し、塗りを積んで、プリミティブの番号を塗りの番号に置き換える（描けない
             // ものは番号を表の外にして透明。M4 の単位 E1c）
             if p.kind == filter::K_RASTER {
@@ -993,8 +1028,7 @@ impl Tree {
         }
         let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
         let fin = geo.fin(o, f.prev);
-        let frac = prims.last().is_some_and(|p| p.vfrac != 0);
-        let copy = geo.copy(s, u.union(&o).union(&bound), frac, f.flags);
+        let copy = geo.copy(s, bound, last, f.flags);
         // 出力の矩形は描く先の上限と据えた矩形で切る（群の層なら上限、clip・mask の層ならその矩形）
         let (t, clip) = plan_target(cx.layers.as_slice());
         let bound = t
@@ -1014,6 +1048,7 @@ impl Tree {
                 ninputs,
                 local: u32::from(fin.inv.is_some()),
                 copy,
+                tight,
             };
         }
         fx.max_prims = fx.max_prims.max(n as u64);
@@ -1028,6 +1063,11 @@ impl Tree {
             && p.effect == 0
         {
             p.union = p.union.union(&out);
+            // 外の局所の面の中身の箱には、出力と、中の中身（出力に出なくても）が入る
+            if f.frame.ink {
+                let ink = if let FxGeo::Local { r, .. } = &geo { filter::map_box(l.ink, r) } else { l.ink };
+                p.ink = p.ink.union(&out).union(&ink);
+            }
         }
         Ok((outer, f.frame))
     }
