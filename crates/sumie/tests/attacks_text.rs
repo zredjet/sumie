@@ -248,7 +248,8 @@ const STOPS: [(&str, &str); 21] = [
 ];
 
 /// 頭打ちに当たらない爆弾が、それでも使う歩数の下限（大きい版・小さい版。ふつうの書体なら 0 歩）。
-const STEPS: [(&str, [u64; 2]); 7] = [
+const STEPS: [(&str, [u64; 2]); 8] = [
+    ("font-gpos-cursive-few", [4_500_000, 2_200_000]),
     ("font-gpos-cursive-chain", [18_000; 2]),
     ("font-gpos-mark-chain-once", [18_000, 9000]),
     ("font-gsub-cluster-positions", [6000, 60]),
@@ -265,8 +266,8 @@ const LIGHT: [(&str, u64); 2] = [("font-glyf-self", 10_000), ("font-cff-fdselect
 const MOST: [(&str, &str, [u64; 2]); 6] = [
     ("font-gsub-doubling", "字形", [200_000, 3000]),
     ("font-gsub-mutual", "確保", [600_000, 8000]),
-    ("font-gsub-mutual", "手間", [80_000_000, 1_000_000]),
-    ("font-gpos-cursive-swing", "手間", [53_000_000, 26_000_000]),
+    ("font-gsub-mutual", "手間", [66_000_000, 850_000]),
+    ("font-gsub-cluster-positions", "手間", [1_000_000, 10_500]),
     ("font-kern-wide", "歩数", [400_000, 4500]),
     ("font-morx-stuck-replacing", "確保", [500_000, 20_000]),
 ];
@@ -425,9 +426,53 @@ fn hit_their_marks(size: Size) {
     }
 }
 
+/// 区切りと正規化の段：合成の太字と斜体の印と、数えた確保の山。
+fn items_are_built_as_they_say(inputs: &[Input]) {
+    let input = |name: &str| inputs.iter().find(|i| i.name == name).unwrap();
+    // 太らせだけを見る：線があると、太らせなくても断る
+    let bold = &input("font-cff-curves-bold").svg;
+    assert!(
+        ["font-weight=\"700\"", "font-style=\"italic\""].iter().all(|a| bold.contains(a)) && !bold.contains("stroke")
+    );
+    // 書体は太字でも斜体でもないので、どちらも合成する
+    let slanted = FontQuery {
+        families: &[("Sumie Bomb", true)],
+        weight: 700.0,
+        stretch: 100.0,
+        slope: FontSlope::Italic,
+        language: "",
+        text: &['A'; 4],
+    };
+    let span = ItemSpan {
+        font: slanted,
+        caps: 0,
+        trim: 0,
+        features: &[],
+        proportional: false,
+        axes: &[],
+        spacing: 0.0,
+        synthesis: [true; 3],
+        placed: &[],
+        apart: &[],
+    };
+    let mut marks = Vec::new();
+    let bold = font_set(&input("font-cff-curves-bold").fonts).unwrap();
+    text_items(&bold, &StyleDefaults::USVG, &[span], &|_, _, _| 0, &mut |p| marks.push(p.marks & 3), &mut |_| ())
+        .unwrap();
+    assert_eq!(marks, [3; 4]);
+    // 異体字の選択子の数（2^32−1）で確保しない
+    let text = ['A', '\u{fe00}', 'B'];
+    let plain = FontQuery { text: &text, weight: 400.0, slope: FontSlope::Normal, ..slanted };
+    let selectors = font_set(&input("font-cmap14-count").fonts).unwrap();
+    let span = ItemSpan { font: plain, ..span };
+    let peak = text_items(&selectors, &StyleDefaults::USVG, &[span], &|_, _, _| 0, &mut |_| (), &mut |_| ()).unwrap().1;
+    assert!(peak < 100_000, "{peak}");
+}
+
 /// 頭打ちに当たらない爆弾も、説明に書いた大きさの中身を持つ：領域の数・まとまりの数・持つ字の範囲・text の指定。
 fn have_the_sizes_they_say(size: Size) {
     let inputs = bombs(size);
+    items_are_built_as_they_say(&inputs);
     let input = |name: &str| inputs.iter().find(|i| i.name == name).unwrap();
     let shape = |name: &str, coords: &[i16]| {
         let i = input(name);
@@ -500,37 +545,6 @@ fn have_the_sizes_they_say(size: Size) {
     assert!(marks.iter().skip(1).all(|m| m.1[1] == 4), "{:?}", marks.last());
     let ((first, _), (last, _)) = ends("font-gpos-far-pairs");
     assert!(first[0] >= last[0].saturating_add(90), "{first:?} {last:?}");
-    // 太らせだけを見る：線があると、太らせなくても断る
-    let bold = &input("font-cff-curves-bold").svg;
-    assert!(
-        ["font-weight=\"700\"", "font-style=\"italic\""].iter().all(|a| bold.contains(a)) && !bold.contains("stroke")
-    );
-    // 書体は太字でも斜体でもないので、どちらも合成する
-    let slanted = FontQuery {
-        families: &[("Sumie Bomb", true)],
-        weight: 700.0,
-        stretch: 100.0,
-        slope: FontSlope::Italic,
-        language: "",
-        text: &['A'; 4],
-    };
-    let span = ItemSpan {
-        font: slanted,
-        caps: 0,
-        trim: 0,
-        features: &[],
-        proportional: false,
-        axes: &[],
-        spacing: 0.0,
-        synthesis: [true; 3],
-        placed: &[],
-        apart: &[],
-    };
-    let mut marks = Vec::new();
-    let bold = font_set(&input("font-cff-curves-bold").fonts).unwrap();
-    text_items(&bold, &StyleDefaults::USVG, &[span], &|_, _, _| 0, &mut |p| marks.push(p.marks & 3), &mut |_| ())
-        .unwrap();
-    assert_eq!(marks, [3; 4]);
     // 曲線の字は、字の型に寄る大きさ（1 em の内）
     for name in ["font-cff-curves", "font-cff-curves-bold"] {
         let source = FontSource { key: FontKey([0; 32]), data: Arc::new(input(name).fonts.first().unwrap().clone()) };

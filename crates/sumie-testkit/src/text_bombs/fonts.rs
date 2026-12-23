@@ -105,7 +105,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "mutual",
             "font-gsub-mutual",
             "互いを 3 回ずつ呼ぶ文脈の lookup 2 つ",
-            "入れ子の歩数の頭打ち。深さの頭打ちは、数えた確保の山で見る（約 0.4 MB。なければ約 193 MB）。入れ子の記録 1 つの 1 歩は、数えた手間で見る（約 6,300 万。数えなければ約 1.06 億）",
+            "入れ子の歩数の頭打ち。深さの頭打ちは、数えた確保の山で見る（約 0.4 MB。なければ約 193 MB）。入れ子の記録 1 つの 1 歩は、数えた手間で見る（約 6,300 万。数えなければ、副表の歩が代わりに使われて約 7,200 万）",
         ),
         (
             "shared-features",
@@ -123,7 +123,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "cursive-swing",
             "font-gpos-cursive-swing",
             "向きが行き来する筆記体のつなぎの lookup 600 個（結びの根が並びの端から端へ移る）",
-            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪と、記号の高さのたどりの歩数は font-gpos-ring）。根の移し替えの歩数は、数えた手間で見る（約 4,600 万。数えなければ約 6,100 万）",
+            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪と、記号の高さのたどりの歩数は font-gpos-ring）。根の移し替えの歩数の数え漏れは、頭打ちに隠れてここでは見えない（font-gpos-cursive-few で見る）",
         ),
         (
             "mark-chain",
@@ -235,6 +235,9 @@ fn layout(size: Size, out: &mut Vec<Input>) {
     };
     let ends = |g: u16| (g, Some(Anchor::new(1, 2)), Some(Anchor::new(30, 40)));
     let chain = Lookup { flag: 1, ..Lookup::new(3, vec![Sub::Cursive(vec![ends(1), ends(2)])]) };
+    let few = (0..200).map(|k| Lookup { flag: k % 2, ..chain.clone() }).collect();
+    let few = LayoutSpec::simple(&[(*b"mark", (0..200).collect())], few);
+    let swings = Spec { gpos: Some(few), ..Spec::default() };
     let marks = Sub::Marks(1, vec![(3, 0, Anchor::new(1, 1))], vec![(1, vec![Some(Anchor::new(5, 5))])]);
     // 可変の条件は 1 行が約 3 歩
     let row = |k: u16| VariationRow {
@@ -255,6 +258,14 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             base(chain).tables(plain()),
             // 鎖の深さが要るので、小さい版も同じ長さ
             "ab".repeat(3000),
+        ),
+        (
+            "font-gpos-cursive-few",
+            "400×200・font-gpos-cursive-swing と同じ文と、向きが行き来するつなぎの lookup 200 個（歩数の頭打ちに届かない数）",
+            Expect::Draw,
+            "根の移し替えのたどりを、歩数に数える。歩数で見る（6,000 字で約 479 万。数えなければ約 360 万）",
+            swings.tables(plain()),
+            "ab".repeat(size.of(3000, 1500)),
         ),
         (
             "font-gpos-mark-chain-once",
@@ -766,7 +777,7 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         "font-cmap4-overlap",
         "400×200・どれも U+0000〜FFFF を持つと言う区切り 8,000 個の cmap の形 4（言うとおりなら約 5 億字）と、ふつうの書体",
         Expect::Draw,
-        "索引を作る手間（重なった区切りの字を 1 度しか引かない）",
+        "索引を作る手間（重なった区切りの字を 1 度しか引かない。計画 §4 は「その書体だけ飛ばす」と書くが、1 度なら頭打ちに届かないので、飛ばさずに描く）",
         text(),
         vec![boxes(plain(), 4).table(b"cmap", cmap4_bomb(size.of(8000, 200))).build(), good()],
     );

@@ -13,6 +13,8 @@ FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書�
   ひとまとめの家の名前でしか引けない）と、どの書体にもない字（Chrome はシステムの書体で描く。私用の字は四角）。どれも単位の試験か、システムの書体で見る
 - 描く大きさが整数で 18 px 以下の字は、Chrome が高さを合わせるので既知の差になる（ADR-228 (5)）。それを避けるため、`small.svg` と、
   大きさを試す行のほかは、大きさに端数を付けてある
+- 重い文と敵対的な書体（爆弾）はここには置かず、`gen-heavy` が作る（`docs/architecture.md` §10）。狙いの上限を 1 つずつ壊して
+  落ちることを、文字を描くコードで確かめる（M5 の単位 R の後半）まで、爆弾が「通った」ことを安全の根拠にしない
 - `font-size-words.svg` は、この表に入らない（文字のない、実装の端の場合。`../README.md`）
 
 | ファイル | 項目 | 見込み |
@@ -29,7 +31,7 @@ FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書�
 | `spacing.svg` | FR-TX-04 | `letter-spacing` が 0 でなければ合字をほどく（0 と `normal` は残す）。em は px で、% は割合のまま受け継ぐ（% は文字の大きさに対する）。`word-spacing` は切れない空白にも当たる。結合の記号は離れない |
 | `text-length.svg` | FR-TX-04 | 左右の線に合う（字の間を伸ばす・縮める、字ごと伸ばす・縮める）。0 と負は無視。tspan だけ・入れ子・`text-anchor: end`・% 。右の線に合わないのは 3 行（0 と負のほかに）：tspan だけの指定（線に合わせていない。後ろの字は、間 1 つ分だけ余分に離れる）、塊 2 つ（`x` で 2 つ目が動くので、右の線を越える）、`letter-spacing` つきの `spacingAndGlyphs`（最後の字の後ろの間も長さに数えるので、字は右の線の手前で終わる。`letter-spacing` のため合字もほどける）。入れ子では、外側の広げが内側の 1 字目の後ろに入る（ADR-227 (2)） |
 | `white-space.svg` | FR-TX-07 | 畳む・残す。空白は tspan の境をまたいで畳む。改行とタブは空白 1 つ。`white-space`・`white-space-collapse` が `xml:space` に勝つ（どちらも逆の値の `xml:space` を付けてある）。切れない空白・全角の空白・em 空白は畳まない（全角の空白だけは M PLUS 1p から来る）。`pre-line` は畳み、`break-spaces` は残す |
-| `style.svg` | FR-TX-03・07 | 根の `xml:space` と `g` の `white-space` は text に届かず、空白は畳む。`text-transform`（CSS だけ。属性は効かない）の大文字（ß は SS、ﬁ は FI、ŉ は ʼN）・語頭だけ・小文字（語の終わりの Σ は ς）。`style` 属性の `font-size`・`letter-spacing` は単位のない数を受ける。`display: contents` の tspan は、書いた色と `x` を無視して中の字を描く。text に付けたら何も描かない |
+| `style.svg` | FR-TX-03・07 | 根の `xml:space` と `g` の `white-space` は text に届かず、空白は畳む。`text-transform`（CSS だけ。属性は効かない）の大文字（ß は SS、ﬁ は FI、ŉ は ʼN、ǰ は J̌、ΐ は Ϊ́）・語頭だけ・小文字（語の終わりの Σ は ς）。`style` 属性の `font-size`・`letter-spacing` は単位のない数を受ける。`display: contents` の tspan は、書いた色と `x` を無視して中の字を描く。text に付けたら何も描かない |
 | `empty.svg` | FR-TX-08 | 塗りつぶす filter を、字のある text（A）・空（B）・畳まれて消える空白（C）・残した空白（D）・大きさ 0（E）・`display: none` の tspan だけ（F）に掛ける。塗られるのは A・D・E（ADR-227 (7)：大きさ 0 の字でも、範囲が `userSpaceOnUse` なら描く。resvg は 6 つとも塗る）。箱の割合の範囲（下の段）では、大きさ 0（H）と幅のない字だけ（J）は塗られず、`visibility: hidden`（I）と残した空白（K）は塗られる。hidden は `userSpaceOnUse` でも塗られる（L）。箱の空な群（変形のない `g` の中身が E だけ）の中では、Chrome は E も塗らない（この形は、文字では決めていないので、例に入れていない） |
 | `paint.svg` | FR-TX-08 | グラデーションと pattern の箱は text 全体。線・`paint-order`・破線・継ぎ目。半透明の塗りと線は字ごとに重なって濃くなり、`opacity` では濃くならない。反転 |
 | `overlap.svg` | FR-TX-08 | 詰めて重ねた太い線つきの字。塗りと線の順は、`letter-spacing` だけなら字の並び全体で「塗り → 線」、tspan の境・`x`・`dx`・`rotate` で分かれた区切りの境では、後の区切りの塗りが前の区切りの線に重なる（ADR-227 (4)）。`paint-order: stroke` ではその逆。下の 3 行：同じ色の空の tspan と `a` の境・`dy` の当たる字（`0` でも）・`textLength` の字ごとでは区切り、代わりの書体への切り替わり（片仮名）・合成の小型の大文字では区切らない |
@@ -38,7 +40,7 @@ FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書�
 | `small.svg` | FR-TX-08 | 0.8〜18 px の字・細い線・縮める変形。整数の大きさは既知の差 |
 | `containers.svg` | FR-TX-08 | clipPath・mask・pattern・marker・symbol（viewBox の幅で字が切れる）・`use`（文脈から書体と大きさを受け継ぐ）・filter・入れ子の svg・`switch`・objectBoundingBox の clipPath・群の不透明度・tspan に付けたグラデーション（箱は text 全体） |
 | `use-context.svg` | FR-TX-08 | 同じ text を違う文脈から使う `use`（覚えの鍵に要るもの。m5-plan.md §3.4）。規則 `g > text`・`g > text > tspan` は影の木の中で照らすので、`g` を通した 1 行目と 3 行目は太字と赤い斜体、text を直に指す 2 行目はどちらも当たらない（resvg は 3 行とも当てる）。symbol の中の `x="20%"`・`x="100%"`（終わり揃え）・`textLength="30%"` と、入れ子の svg の中の `dx="5%"` は、その `use` か svg の幅の割合 |
-| `fe-image.svg` | FR-TX-08 | feImage の参照先の文字。**Chrome は、参照先に文字があると、参照先の全体を「プリミティブの領域 ÷ 図の大きさ」の比（この例は 0.75 × 0.4）で縮める**（図形だけなら縮めない。resvg はどちらも縮めない）。参照先に描く文字があれば、% がなくても、% の長さを書いた参照先と同じ道（ADR-209 (1)(e)）を通す（M5 の単位 S で決めた。ADR の番号は、S の取り込みで付く。コードは T） |
+| `fe-image.svg` | FR-TX-08 | feImage の参照先の文字。**Chrome は、参照先に文字があると、参照先の全体を「プリミティブの領域 ÷ 図の大きさ」の比（この例は 0.75 × 0.4）で縮める**（図形だけなら縮めない。resvg はどちらも縮めない）。参照先に描く木の `text` があれば（空の `text`・見えない `text`・`use` の中の `text` でも。`display: none`・`defs`・clipPath の中は数えない）、% がなくても、% の長さを書いた参照先と同じ道（ADR-209 (1)(e)）を通す（ADR-251 (11)。コードは T） |
 | `japanese.svg` | FR-TX-09 | かな・漢字・約物・半角と全角・濁点の合成・異体字（右の字だけ形が違う 5 組）・英文との混ざり・合成の太字の線。根の `lang="ja"` は、この書体では何も変えない |
 | `japanese-trim.svg` | FR-TX-09 | 約物の並び。試験の書体は `halt` を持たないので、`text-spacing-trim` のどの値でも**詰まらない**（ADR-226 (3)）。詰まる例は、システムの書体か組み立て器の書体で作る |
 | `latin.svg` | FR-TX-10 | カーニング・合字・分数・合成済みの字と結合の記号（2 つ重ね・ベトナム語）・ギリシャ・キリル・`locl`（セルビア語の斜体・ルーマニア語のコンマ。`lang` と `xml:lang`。ルーマニア語は差が小さく、関門の数え方では見つからない。組版の試験で見る）・見えない字（ソフトハイフンなど）。点線の丸 ◌ だけは Amiri から来る |

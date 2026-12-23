@@ -7,6 +7,10 @@
 //! 同じ作り手から、大きい版（`gen-heavy`。`bench-sumie` が時間を測る）と小さい版（`crates/sumie/tests/attacks_text.rs`）を作る。
 //! 超越関数を使わないので、どの OS でも同じバイト列になる。`text-*` は `tests/fonts/resvg/` の書体を名指しし、続けて macOS の
 //! システムの書体を並べる（どちらの書体の集まりでも測れる）。
+//!
+//! **爆弾が「通った」ことを、まだ安全の根拠にしない。** 文字を描くコードがない所で作ったので、狙いの所を本当に突くかは確かめきれて
+//! いない。文字を描けるようになったら、爆弾ごとに、狙いの上限か払いを 1 つだけ壊した写しで試験が落ちることを見る（M5 の単位 R の
+//! 後半の条件）。
 
 use std::fmt::Write as _;
 
@@ -190,7 +194,7 @@ fn texts(size: Size) -> Vec<Input> {
             name,
             params,
             Either,
-            "参照ごとの塗りの手間（文字の輪郭を参照ごとに数えるか）。1 文を 1 つの path に替えると、木を作る手間だけで上限 2^31 の約 1.7〜3.5 倍になり、見積もりの段で断る。描けたら、数えた木の手間に参照の数が掛かっているかを見る",
+            "参照ごとの塗りの手間（文字の輪郭を参照ごとに数えるか）。1 文を 1 つの path に替えると、木を作る手間だけで上限 2^31 の約 1.7〜4.4 倍になり、見積もりの段で断る。描けたら、数えた木の手間に参照の数が掛かっているかを見る",
             tiny(&body),
         );
     }
@@ -374,7 +378,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-families-texts-300",
         "200×100・家の名前 1 万個の font-family を、1 字の text 300 個が受け継ぐ",
         Draw,
-        "家の並びを解くのは、text ごとでなく文書で 1 度（text ごとに解き直せば、1 回の約 267 万が 300 回で断る。引く口を text ごとに 1 度呼ぶだけなら約 7,200 万）",
+        "家の並びを解くのは、text ごとでなく文書で 1 度（text ごとに解き直せば、1 回の約 267 万が 300 回で断る。引く口を text ごとに 1 度呼ぶだけなら約 7,200 万）。選び手は 1 つのまま、値の読み直しだけを text ごとにすれば約 2.6 億で、描けることがある：描けても、数えた手間を見る（正しければ組版まで全部で約 450 万）",
         document(200, 100, &format!("{}{LATIN}", family_list(size.of(10_000, 100))), "", &one_letter(size.of(300, 20))),
     );
     // 36 進の 4 字（どれも違う札）
@@ -422,7 +426,7 @@ fn texts(size: Size) -> Vec<Input> {
         (
             "text-axes-texts-2000",
             "200×100・軸の札 1 万個の font-variation-settings を、可変の書体（Roboto Flex・SF）の、1 字の text 2,000 個が受け継ぐ",
-            "座標を求めるのは、text ごとでなく文書で 1 度（1 回が Roboto Flex で約 59 万・SF で約 23 万。text ごとに求めれば断る）",
+            "座標を求めるのは、text ごとでなく文書で 1 度（1 回が Roboto Flex で約 59 万・SF で約 16〜23 万。text ごとに求めれば断る）",
             "'Roboto Flex',system-ui",
             "font-variation-settings",
             size.of(2000, 20),
@@ -470,7 +474,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-repeated-missing-10000",
         "1000×1000・ほぼどの書体にもない同じ字（U+2A6DF）が 1 字ずつの text × 1 万",
         Draw,
-        "同じ字を、text ごとに探し直さない。試験の書体では、数えた手間で見る（選びの全部で約 750 万。探し直せば約 4,200 万）。システムの書体なら、探し直せば断る（上限の約 175%）",
+        "同じ字を、text ごとに探し直さない。試験の書体では、数えた手間で見る（選びの全部で約 750〜830 万。探し直せば約 4,200〜6,100 万）。システムの書体なら、探し直せば断る（上限の約 175〜185%）",
         document(1000, 1000, LATIN, "font-size=\"5\"", &{
             each(size.of(10_000, 100), |i| {
                 format!("<text x=\"{}\" y=\"{}\">\u{2a6df}</text>\n", i % 100 * 10, 8 + i / 100 * 9)
@@ -535,7 +539,7 @@ fn texts(size: Size) -> Vec<Input> {
             "text-spaces-1000000",
             "200×100・xml:space=\"preserve\" の空白 100 万字と A",
             Either,
-            "描くもののない字の手間（空白にも字形の幅がある）。書体の選びだけで上限を超える",
+            "描くもののない字の手間（空白にも字形の幅がある）。書体の選びと正規化までで上限を超える（区切りと選びだけなら約 5 割）",
             size.of(1_000_000, 300),
         ),
         (
@@ -900,6 +904,12 @@ mod tests {
             ("text-use-doubling-size", "\"102.048%\""),
             ("text-hair-strokes", "<text y=\"806\">"),
             ("text-length-glyphs-10000", " y=\"1004\""),
+            ("text-families-texts-300", "<text x=\"95\" y=\"17\">"),
+            ("text-settings-texts-1000", "<text x=\"195\" y=\"34\">"),
+            ("text-axes-texts-2000", "<text x=\"195\" y=\"59\">"),
+            ("text-repeated-missing-10000", "<text x=\"990\" y=\"899\">"),
+            ("text-use-contexts-10000", " y=\"999\" font-size=\"19.999\""),
+            ("text-optical-sizes-10000", " font-size=\"107.990\""),
         ] {
             assert!(input(name).svg.contains(last), "{name} に {last} がない");
         }
