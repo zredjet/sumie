@@ -156,6 +156,8 @@ struct RunWay<'a, 'x> {
     fine: i32,
     /// `trak` を足す書体か
     tracked: bool,
+    /// 全角空白がこの字形（書体の半角空白）になったら、送りを 1 em にする（[`Shaper::wide_space`]）
+    wide_space: Option<GlyphId>,
 }
 
 /// 組む字の範囲と、出力に残すもとの字の範囲。
@@ -417,11 +419,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let _ = items.normalize(input, item, ways, &mut self.normalizer, &mut self.room.norm)?;
 
         let upem = parts.face.record().upem;
-        let mut fine = false;
+        let (mut fine, mut spaced) = (false, false);
         for n in self.room.norm.as_slice() {
             budget.spend(cost::SHAPE_CHAR)?;
             fine |= stand_in_of(n).is_some_and(|s| space::is_fine(s.width));
+            spaced |= n.c == WIDE_SPACE;
         }
+        let wide_space = if spaced { self.wide_space(docs, input, item, style)? } else { None };
         let scripts = font_scripts(item.script);
         let chosen = parts.layout.chosen_script(budget, Side::Gsub, scripts.as_slice())?;
         let chws = style.trim != SpacingTrim::SpaceAll && !self.keeps_widths(input, style)?;
@@ -440,6 +444,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             kern,
             fine: if fine { EM_PARTS } else { 1 },
             tracked: parts.trak.is_some(),
+            wide_space,
         };
         // 詰める字。書体の `GPOS` に `chws` があれば、範囲の中の組はそちらに任せて、端の字だけに `halt` を当てる
         let own = self.puncts_in(docs.variations, item, coords, &row, trims, &way)?;
@@ -479,6 +484,24 @@ impl<'a, 'b> Shaper<'a, 'b> {
             scale,
             track: track * f64::from(way.fine),
         })
+    }
+
+    /// 主な書体でない書体で組む全角空白の、詰まった形とみる字形（書体の半角空白）。主な書体なら `None`。
+    ///
+    /// Chrome 159 は、`proportional-width` などで半角空白の字形に替わった全角空白を、書体が持たないとみて、並びの次の書体・システムの書体の順に
+    /// 描き直し、どれも同じなら主な書体に戻る。主な書体が全角空白を持たなければ、幅は 1 em になる。次の書体は探さず、いつも 1 em にする。
+    fn wide_space(
+        &mut self,
+        docs: &mut TextDocs<'_, 'a, 'b>,
+        input: &TextInput<'_>,
+        item: &TextItem,
+        style: &TextStyle,
+    ) -> Result<Option<GlyphId>, Error> {
+        let main = docs.book.numbers(input, docs.selector, style)?.font(input, docs.selector, style)?.main;
+        match self.parts(item.face)?.filter(|_| main != item.face) {
+            Some(parts) => parts.face.glyph(self.budget, ' '),
+            None => Ok(None),
+        }
     }
 
     /// `font-feature-settings` で、字の幅を自分で決めているか（`chws` を当てない `palt`・`halt`）。
@@ -682,6 +705,15 @@ impl<'a, 'b> Shaper<'a, 'b> {
         } else {
             roots
         };
+        if let Some(space) = way.wide_space {
+            for (g, p) in glyphs.iter().zip(pos.as_mut_slice()) {
+                budget.spend(cost::OP_STEP)?;
+                let char_of = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
+                if g.id == space && char_of.is_some_and(|n| n.c == WIDE_SPACE) {
+                    *p = GlyphPos { x_advance: way.parts.face.record().upem.into(), ..GlyphPos::default() };
+                }
+            }
+        }
         // 組み手が途中で止まるのは、持ち分を使い切ったときと、字形の数の頭打ちだけ。`morx` で置き換える書体では、置き換えの計画は使わないが、位置の
         // 計画と同じ 1 つなので、頭打ちは分けずに見る
         let capped = steps.exhausted() || buffer.capped() || plan.complex();
@@ -696,6 +728,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         Ok(if capped { marks::CAPPED } else { 0 })
     }
 }
+
+/// 全角空白。
+const WIDE_SPACE: char = '\u{3000}';
 
 /// 縮めた大文字の倍率（Chrome 159）。
 const SMALL_SCALE: f64 = 0.7;

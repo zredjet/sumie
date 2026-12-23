@@ -656,6 +656,38 @@ fn track_counts_leave_out_deleted_glyphs() {
     assert_eq!(seen("aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
 }
 
+/// 半角空白の字形に替わった全角空白（`proportional-width` など）は、主な書体でなければ 1 em のまま（Chrome 159 で、`Helvetica, "Hiragino Sans"` の
+/// ような並びの乱数の文 1,200 個を照らした）。
+#[test]
+fn narrowed_wide_spaces_of_later_families_stay_one_em() {
+    let font = |family: &str, chars: &str, to: u16| {
+        let kern = pairs(&[(1, to, -40), (to, 1, -40)]);
+        let spec = Spec {
+            gsub: layout(&[(b"pwid", 0)], vec![singles(&[(3, to)])]),
+            gpos: layout(&[(b"kern", 0)], vec![kern]),
+            ..Spec::default()
+        };
+        spec.tables(char_font(family, "Regular", 400, chars))
+    };
+    let wide = "漢 \u{3000}\u{e000}";
+    let shown = |families: &[&str], to: u16, on: u32| {
+        let mut doc = Doc::default();
+        doc.features = vec![FeatureValue { tag: Tag(*b"pwid"), value: on }];
+        let s = doc.style(families, "", |s| s.features = TextRange { from: 0, to: 1 });
+        doc.text(s, "漢\u{3000}漢");
+        show(&doc, &font_set(&[font("Main", "ab", to), font("Next", wide, to), font("Fall", wide, to)]))
+    };
+    // 主な書体（当たらない名前は数えない）は、詰まった送り（314 − 40）
+    assert_eq!(shown(&["Next", "Main"], 2, 1), "1:1+267 2+274 1+307");
+    assert_eq!(shown(&["Nope", "Next"], 2, 1), "1:1+267 2+274 1+307");
+    // `font-family` の 2 つ目からと、代わりの書体
+    assert_eq!(shown(&["Main", "Next"], 2, 1), "1:1+267 2+1000 1+307");
+    assert_eq!(shown(&["Main"], 2, 1), "2:1+267 2+1000 1+307");
+    // 半角空白の字形でなければ、書体の送り
+    assert_eq!(shown(&["Main", "Next"], 4, 1), "1:1+267 4+288 1+307");
+    assert_eq!(shown(&["Main", "Next"], 2, 0), "1:1+307 3+321 1+307");
+}
+
 /// `morx` の書体では、同じ種類の設定は先に求めたものが勝つ：値・設定（名前の順）・`font-variant-position` の順（Chrome 159 で、Hoefler Text・
 /// Apple Chancery・Skia・Zapfino などに同じ組を当てて読んだ。`hb-shape` 15.2.0 は後のものが勝つ）。
 #[test]
