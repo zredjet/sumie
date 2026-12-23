@@ -40,7 +40,7 @@ fn offsets_near_halves_match_chrome() {
 fn subregions_apart_from_the_region_match_chrome() {
     let bad = check(data::APART);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::APART.len(), 50);
+    assert_eq!(data::APART.len(), 51);
     assert!(data::APART.iter().all(|c| c.4 == 0));
 }
 
