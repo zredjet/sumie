@@ -4,10 +4,12 @@
 //! harfrust は古い動きを残す所がある。
 //!
 //! `ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,型] [--gpos 型,型] [--kern] [--show N] [--save <フォルダ>]
-//! [--against hb|harfrust] [--confirm]`
+//! [--against hb|harfrust] [--confirm] [--direction ltr|rtl|ttb] [--own sumie|harfrust|hb] [--against-direction <向き>]`
 //!
 //! 違いが出たら、違いが残る間だけ書体の表と字の並びを小さくしてから出す（`--save` で、その書体も書く）。まとまりは字ごとに数え、見えない字は、半分の入力で
-//! 残し、半分で消す。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
+//! 残し、半分で消す。向きは `--direction`（ふつうは左から右）。sumie の `ot_shape` は向きをまだ受け取らないので、ほかの向きは誤りになる
+//! （黙って左から右に組まない）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
+//! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +24,7 @@ use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::ot::random::{ALL, Want, coords, font, spec, text};
 use sumie_testkit::font_gen::ot::{LayoutSpec, Spec, Sub};
 
-use crate::shape_diff::{Shaped, describe, difference};
+use crate::shape_diff::{Direction, Shaped, describe, difference};
 
 /// 求める feature：名前・値・字の範囲（なければ全体）。
 type Asked = ([u8; 4], u32, Option<(u32, u32)>);
@@ -88,7 +90,7 @@ fn plain_alternates(r: &mut ChaCha, case: &mut Case) {
     }
 }
 
-fn harfrust(bytes: &[u8], case: &Case) -> Vec<Shaped> {
+fn harfrust(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
     let font = FontRef::from_index(bytes, 0).expect("組み立てた書体");
     let data = ShaperData::new(&font);
     let instance = ShaperInstance::from_coords(&font, case.coords.map(NormalizedCoord::from_bits));
@@ -98,7 +100,7 @@ fn harfrust(bytes: &[u8], case: &Case) -> Vec<Shaped> {
         buffer.add(c, i);
     }
     buffer.set_script(Script::from_iso15924_tag(Tag::new(b"Latn")).expect("Latn"));
-    buffer.set_direction(harfrust::Direction::LeftToRight);
+    buffer.set_direction(direction.harfrust().expect("向きを決めて呼ぶ"));
     buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
     if !case.hide {
         buffer.set_flags(BufferFlags::PRESERVE_DEFAULT_IGNORABLES);
@@ -129,7 +131,7 @@ fn harfrust(bytes: &[u8], case: &Case) -> Vec<Shaped> {
 }
 
 /// 手元の `hb-shape`（本家の HarfBuzz）。harfrust が本家と違うときの見分けに使う。1 件ごとに 1 度起動する。
-fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
+fn hb_shape(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
     let file =
         std::env::temp_dir().join(format!("ot-diff-{}-{:?}.ttf", std::process::id(), std::thread::current().id()));
     std::fs::write(&file, bytes).expect("書体を書く");
@@ -138,7 +140,7 @@ fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
     if !case.hide {
         c.arg("--preserve-default-ignorables");
     }
-    c.args(["--script=latn", "--direction=ltr"]);
+    c.arg("--script=latn").arg(direction.hb().expect("向きを決めて呼ぶ"));
     if case.german {
         c.arg("--language=de");
     }
@@ -177,7 +179,10 @@ fn hb_shape(bytes: &[u8], case: &Case) -> Vec<Shaped> {
         .collect()
 }
 
-fn sumie(bytes: &Arc<Vec<u8>>, case: &Case) -> Result<Vec<Shaped>, String> {
+fn sumie(bytes: &Arc<Vec<u8>>, case: &Case, direction: Direction) -> Result<Vec<Shaped>, String> {
+    if direction != Direction::Ltr {
+        return Err(format!("sumie の ot_shape は、向き {direction:?} をまだ受け取らない"));
+    }
     let source = FontSource { key: FontKey([0; 32]), data: Arc::clone(bytes) as _ };
     let set = FontSet::new(&[source], &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("集まり：{e:?}"))?;
     let mut features: Vec<([u8; 4], u32, u32, bool)> =
@@ -223,15 +228,28 @@ fn sumie(bytes: &Arc<Vec<u8>>, case: &Case) -> Result<Vec<Shaped>, String> {
 /// `--confirm` で本家に確かめる件数の上限（1 件ごとにプログラムを 1 度起動する）。
 const MAX_CONFIRM: usize = 500;
 
-/// 照らす相手。
-type Others = &'static [fn(&[u8], &Case) -> Vec<Shaped>];
-const HARFRUST: Others = &[harfrust];
-const BOTH: Others = &[harfrust, hb_shape];
+/// 自分の側の組版（組めない書体と向きは誤り）。
+type Own = fn(&Arc<Vec<u8>>, &Case, Direction) -> Result<Vec<Shaped>, String>;
+
+/// 相手の組版。
+type Engine = fn(&[u8], &Case, Direction) -> Vec<Shaped>;
+
+/// 照らす組。
+#[derive(Clone, Copy)]
+struct Pair {
+    own: Own,
+    others: &'static [Engine],
+    /// 自分と相手の向き（ふだんは同じ）
+    directions: [Direction; 2],
+}
+
+const HARFRUST: &[Engine] = &[harfrust];
+const BOTH: &[Engine] = &[harfrust, hb_shape];
 
 /// どの相手とも違えば、種類（1 つ目の相手との）と両方の結果。
-fn compare(case: &Case, others: Others) -> Option<(String, String, String)> {
+fn compare(case: &Case, pair: Pair) -> Option<(String, String, String)> {
     let bytes = Arc::new(font(&case.spec).build());
-    let own = sumie(&bytes, case);
+    let own = (pair.own)(&bytes, case, pair.directions[0]);
     let mut kind = None;
     let mut seen = Vec::new();
     // 見えない字を消したときのまとまりの付け替えは H の決めなので、比べない
@@ -240,8 +258,8 @@ fn compare(case: &Case, others: Others) -> Option<(String, String, String)> {
         v
     };
     let own = own.map(plain);
-    for other in others {
-        let a = plain(other(&bytes, case));
+    for other in pair.others {
+        let a = plain(other(&bytes, case, pair.directions[1]));
         let found = match &own {
             Err(e) => e.clone(),
             Ok(b) => difference(&a, b)?.to_string(),
@@ -463,25 +481,25 @@ fn smaller_rules(rules: &[sumie_testkit::font_gen::ot::Rule]) -> Vec<Vec<sumie_t
 }
 
 /// 同じ種類の違いが残る間、小さくする。
-fn shrink(case: Case, others: Others) -> Case {
-    let Some(kind) = compare(&case, others).map(|x| x.0) else { return case };
+fn shrink(case: Case, pair: Pair) -> Case {
+    let Some(kind) = compare(&case, pair).map(|x| x.0) else { return case };
     let mut now = case;
     while let Some(next) =
-        smaller(&now).into_iter().find(|c| *c != now && compare(c, others).is_some_and(|x| x.0 == kind))
+        smaller(&now).into_iter().find(|c| *c != now && compare(c, pair).is_some_and(|x| x.0 == kind))
     {
         now = next;
     }
     now
 }
 
-/// `cases` のうち、`others` のどれとも違うもの（番号の順）。
-fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, others: Others) -> Vec<usize> {
+/// `cases` のうち、相手のどれとも違うもの（番号の順）。
+fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, pair: Pair) -> Vec<usize> {
     let (next, bad) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..jobs {
             s.spawn(|| {
                 while let Some(&k) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if compare(&case_of(seed, k, want), others).is_some() {
+                    if compare(&case_of(seed, k, want), pair).is_some() {
                         bad.lock().unwrap_or_else(|e| e.into_inner()).push(k);
                     }
                 }
@@ -501,7 +519,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
-        &["--count", "--seed", "--jobs", "--gsub", "--gpos", "--show", "--save", "--against"],
+        &[
+            "--count",
+            "--seed",
+            "--jobs",
+            "--gsub",
+            "--gpos",
+            "--show",
+            "--save",
+            "--against",
+            "--own",
+            "--direction",
+            "--against-direction",
+        ],
         &["--kern", "--confirm"],
         0,
     )?;
@@ -516,17 +546,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (gsub, gpos) = (gsub.unwrap_or_default(), gpos.unwrap_or_default());
     let want = if all { ALL } else { Want { gsub: &gsub, gpos: &gpos, kern, varied: true, odd: true } };
     let (count, seed) = (num_arg::<usize>(args, "--count", 20_000)?, num_arg::<u64>(args, "--seed", 1)?);
-    let others: Others = match arg(args, "--against").unwrap_or("hb") {
+    let others: &[Engine] = match arg(args, "--against").unwrap_or("hb") {
         "harfrust" => HARFRUST,
         "hb" => &[hb_shape],
         o => return Err(format!("--against は harfrust・hb（{o} は知らない）")),
     };
+    let own = match arg(args, "--own").unwrap_or("sumie") {
+        "sumie" => sumie,
+        "harfrust" => |b: &Arc<Vec<u8>>, c: &Case, d: Direction| Ok(harfrust(b, c, d)),
+        "hb" => |b: &Arc<Vec<u8>>, c: &Case, d: Direction| Ok(hb_shape(b, c, d)),
+        o => return Err(format!("--own は sumie・harfrust・hb（{o} は知らない）")),
+    };
+    let direction = |name: &str, or: Direction| match arg(args, name) {
+        None => Ok(or),
+        Some("auto") => Err(format!("{name} は ltr・rtl・ttb（乱数の字は文字の種類を決めて組むので、auto はない）")),
+        Some(d) => Direction::parse(name, d),
+    };
+    let first = direction("--direction", Direction::Ltr)?;
+    let pair = Pair { own, others, directions: [first, direction("--against-direction", first)?] };
     let confirm = args.iter().any(|a| a == "--confirm");
     if confirm && arg(args, "--against") != Some("harfrust") {
         return Err("--confirm は --against harfrust と使う".into());
     }
     let jobs = num_arg::<usize>(args, "--jobs", 4)?.max(1);
-    let mut bad = differing(&(0..count).collect::<Vec<_>>(), seed, &want, jobs, others);
+    let mut bad = differing(&(0..count).collect::<Vec<_>>(), seed, &want, jobs, pair);
     if confirm {
         // harfrust と違うもののうち、本家の HarfBuzz が sumie と同じものは、harfrust の側の誤り
         if bad.len() > MAX_CONFIRM {
@@ -536,13 +579,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             ));
         }
         let all = bad.len();
-        bad = differing(&bad, seed, &want, jobs, BOTH);
-        println!("本家の HarfBuzz は sumie と同じ {}", all - bad.len());
+        bad = differing(&bad, seed, &want, jobs, Pair { others: BOTH, ..pair });
+        println!("本家の HarfBuzz は {} と同じ {}", arg(args, "--own").unwrap_or("sumie"), all - bad.len());
     }
-    let others = if confirm { BOTH } else { others };
+    let pair = Pair { others: if confirm { BOTH } else { others }, ..pair };
     for &k in bad.iter().take(num_arg::<usize>(args, "--show", 3)?) {
-        let case = shrink(case_of(seed, k, &want), others);
-        let (kind, a, b) = compare(&case, others).unwrap_or_default();
+        let case = shrink(case_of(seed, k, &want), pair);
+        let (kind, a, b) = compare(&case, pair).unwrap_or_default();
         println!("---- {k} 件目：{kind}\n{:?}（独 {}・座標 {:?}）", case.text, case.german, case.coords);
         println!("feature {:?}", case.features.iter().map(|f| (tag(&f.0), f.1, f.2)).collect::<Vec<_>>());
         print_spec(&case.spec);
@@ -550,7 +593,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let file = std::path::Path::new(dir).join(format!("ot-diff-{k}.ttf"));
             std::fs::write(&file, font(&case.spec).build()).map_err(|e| format!("{}：{e}", file.display()))?;
         }
-        println!("相手  {a}\nsumie {b}");
+        println!("相手  {a}\n自分  {b}");
     }
     println!("入力 {count}・違い {}", bad.len());
     if bad.is_empty() { Ok(()) } else { Err(format!("違い {}", bad.len())) }
@@ -596,9 +639,11 @@ mod tests {
     #[test]
     fn random_tables_keep_their_results() {
         let mut all = blake3::Hasher::new();
+        let pair = Pair { own: sumie, others: HARFRUST, directions: [Direction::Ltr; 2] };
         for k in 0..4000 {
             let case = case_of(7, k, &ALL);
-            for g in sumie(&Arc::new(font(&case.spec).build()), &case).expect("頭打ちに当たらない") {
+            for g in sumie(&Arc::new(font(&case.spec).build()), &case, Direction::Ltr).expect("頭打ちに当たらない")
+            {
                 let cluster = if case.hide { 0 } else { g.cluster as i32 };
                 for v in [g.glyph as i32, cluster, g.advance[0], g.advance[1], g.offset[0], g.offset[1]] {
                     all.update(&v.to_be_bytes());
@@ -607,6 +652,31 @@ mod tests {
             all.update(b"/");
         }
         assert_eq!(all.finalize().to_hex()[..16], *"8314596eac0ab7a2");
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 806);
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, pair).len(), 806);
+    }
+
+    /// 同じ相手どうしは、どの向きでも同じ。相手だけ向きを替えると、ほとんどの並びで違いが出る（向きの口が、組む所まで届いている）。
+    #[test]
+    fn a_wrong_direction_is_found() {
+        let own = |b: &Arc<Vec<u8>>, c: &Case, d: Direction| Ok(harfrust(b, c, d));
+        let cases: Vec<usize> = (0..200).collect();
+        let all = [Direction::Ltr, Direction::Rtl, Direction::Ttb];
+        for a in all {
+            for b in all {
+                let pair = Pair { own, others: HARFRUST, directions: [a, b] };
+                let n = differing(&cases, 7, &ALL, 4, pair).len();
+                if a == b { assert_eq!(n, 0, "{a:?}") } else { assert!(n > 150, "{a:?} {b:?}：{n}") }
+            }
+        }
+    }
+
+    /// sumie に渡せない向きは、左から右に組まずに誤りにする。
+    #[test]
+    fn sumie_refuses_directions_it_cannot_take() {
+        let case = case_of(7, 0, &ALL);
+        let bytes = Arc::new(font(&case.spec).build());
+        for d in [Direction::Rtl, Direction::Ttb] {
+            assert!(sumie(&bytes, &case, d).is_err(), "{d:?}");
+        }
     }
 }

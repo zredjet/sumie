@@ -3,12 +3,18 @@
 //! 作る単位が足す）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
-//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb] [--all-faces]`（`--text` は、その文だけを組んで両方の並びを出す。
-//! `--all-faces` は、相手が扱わない書体も誤りにする）
+//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb]
+//! [--against-direction <向き>]`（`--text` は、その文だけを組んで両方の並びを出す。`--all-faces` は、相手が扱わない書体も誤りにする）
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
-//! - 相手は 2 つ。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
+//! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
+//!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。sumie の `shape_run` は向きをまだ受け取らないので、`--against sumie`
+//!   と合わせると誤りになる（黙って左から右に組まない）。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
+//!   見つけることを確かめるのに使う。
+//!   縦は `--base hb` を正にする：縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
+//!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置くヘブライ文字の記号の横のずれも違う（M PLUS 1p）。
+//! - 相手は 3 つ。`--against harfrust`：正と同じもの（上の確かめ用）。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
 //!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
@@ -47,6 +53,50 @@ pub struct Shaped {
     pub offset: [i32; 2],
 }
 
+/// 組む向き。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    /// 文字の種類から決める（HarfBuzz の推し量り）
+    #[default]
+    Auto,
+    Ltr,
+    Rtl,
+    /// 上から下（縦書き）
+    Ttb,
+}
+
+impl Direction {
+    /// `--<name>` の値。
+    pub fn parse(name: &str, value: &str) -> Result<Self, String> {
+        Ok(match value {
+            "auto" => Self::Auto,
+            "ltr" => Self::Ltr,
+            "rtl" => Self::Rtl,
+            "ttb" => Self::Ttb,
+            o => return Err(format!("{name} は auto・ltr・rtl・ttb（{o} は知らない）")),
+        })
+    }
+
+    pub fn harfrust(self) -> Option<harfrust::Direction> {
+        match self {
+            Self::Auto => None,
+            Self::Ltr => Some(harfrust::Direction::LeftToRight),
+            Self::Rtl => Some(harfrust::Direction::RightToLeft),
+            Self::Ttb => Some(harfrust::Direction::TopToBottom),
+        }
+    }
+
+    /// `hb-shape` の引数。
+    pub fn hb(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Ltr => Some("--direction=ltr"),
+            Self::Rtl => Some("--direction=rtl"),
+            Self::Ttb => Some("--direction=ttb"),
+        }
+    }
+}
+
 /// 組む入力。
 #[derive(Debug, Clone, Default)]
 pub struct Input {
@@ -57,6 +107,7 @@ pub struct Input {
     pub variations: Vec<(String, f32)>,
     /// `trak` に渡す大きさ
     pub point_size: Option<f32>,
+    pub direction: Direction,
 }
 
 /// 書体 1 つ。
@@ -103,6 +154,9 @@ impl Engine for Harfrust {
                 buffer.set_language(l);
             }
             buffer.guess_segment_properties();
+            if let Some(d) = input.direction.harfrust() {
+                buffer.set_direction(d);
+            }
             let features: Vec<Feature> = input.features.iter().map(|(t, v)| Feature::new(tag(t), *v, ..)).collect();
             let out = shaper.shape(buffer, ShapeOptions::new().features(&features).point_size(input.point_size));
             out.glyph_infos()
@@ -133,14 +187,15 @@ impl Engine for HbShape {
 pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec<Vec<Shaped>>, String> {
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, p) in inputs.iter().enumerate() {
-        groups.entry(format!("{}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size)).or_default().push(i);
+        let key = format!("{}{:?}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size, p.direction);
+        groups.entry(key).or_default().push(i);
     }
     let mut out = vec![Vec::new(); inputs.len()];
     for ids in groups.into_values() {
         let p = &inputs[ids[0]];
         let mut c = Command::new("hb-shape");
         c.args(["--output-format=json", "--no-glyph-names", "--text-file=-"]).args(extra);
-        c.arg(format!("--face-index={}", face.index));
+        c.arg(format!("--face-index={}", face.index)).args(p.direction.hb());
         if !p.lang.is_empty() {
             c.arg(format!("--language={}", p.lang));
         }
@@ -211,6 +266,9 @@ impl Engine for Sumie {
             return Ok(None);
         };
         let one = |input: &Input| {
+            if !matches!(input.direction, Direction::Auto | Direction::Ltr) {
+                return Err(format!("sumie の shape_run は、向き {:?} をまだ受け取らない", input.direction));
+            }
             let features: Vec<([u8; 4], u32)> = input.features.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let variations: Vec<([u8; 4], f32)> = input.variations.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let input = ShapeInput {
@@ -441,6 +499,9 @@ pub fn describe(s: &[Shaped]) -> String {
     let mut o = String::new();
     for g in s {
         let _ = write!(o, "{}={}+{}", g.glyph, g.cluster, g.advance[0]);
+        if g.advance[1] != 0 {
+            let _ = write!(o, ",{}", g.advance[1]);
+        }
         if g.offset != [0, 0] {
             let _ = write!(o, "@{},{}", g.offset[0], g.offset[1]);
         }
@@ -472,6 +533,8 @@ struct Plan<'a> {
     hb_reads_copy: bool,
     /// 入力を作らずに、この文だけを組んで両方を出す
     text: Option<&'a str>,
+    /// 正と相手の向き（ふだんは同じ）
+    directions: [Direction; 2],
 }
 
 fn one(job: &Job, plan: &Plan<'_>) -> Done {
@@ -516,8 +579,12 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
         None => inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
     };
-    let shaped = |e: &dyn Engine| e.shape(face, &inputs).map_err(|e| format!("{at}：{e}"));
-    let (Some(a), Some(b)) = (shaped(plan.base.as_ref())?, shaped(plan.other.as_ref())?) else {
+    let shaped = |e: &dyn Engine, direction: Direction| {
+        let inputs: Vec<Input> = inputs.iter().map(|i| Input { direction, ..i.clone() }).collect();
+        e.shape(face, &inputs).map_err(|e| format!("{at}：{e}"))
+    };
+    let [own, against] = plan.directions;
+    let (Some(a), Some(b)) = (shaped(plan.base.as_ref(), own)?, shaped(plan.other.as_ref(), against)?) else {
         println!("{name}（{at}）：相手が扱わない書体");
         return Ok((name, None, Vec::new()));
     };
@@ -548,7 +615,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
-        &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs", "--text", "--base"],
+        &[
+            "--fonts",
+            "--filter",
+            "--random",
+            "--seed",
+            "--against",
+            "--method",
+            "--out",
+            "--jobs",
+            "--text",
+            "--base",
+            "--direction",
+            "--against-direction",
+        ],
         &["--all-faces"],
         0,
     )?;
@@ -566,8 +646,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let other: Box<dyn Engine> = match arg(args, "--against").unwrap_or("hb") {
         "hb" if method == ShapeMethod::Auto => Box::new(HbShape),
         "hb" => return Err("--method は --against sumie と合わせて使う".into()),
+        "harfrust" if method == ShapeMethod::Auto => Box::new(Harfrust),
+        "harfrust" => return Err("--method は --against sumie と合わせて使う".into()),
         "sumie" => Box::new(Sumie { method }),
-        o => return Err(format!("--against は hb・sumie（{o} は知らない）")),
+        o => return Err(format!("--against は harfrust・hb・sumie（{o} は知らない）")),
+    };
+    let direction = Direction::parse("--direction", arg(args, "--direction").unwrap_or("auto"))?;
+    let directions = match arg(args, "--against-direction") {
+        Some(d) => [direction, Direction::parse("--against-direction", d)?],
+        None => [direction; 2],
     };
     let base: Box<dyn Engine> = match arg(args, "--base").unwrap_or("harfrust") {
         "harfrust" => Box::new(Harfrust),
@@ -583,6 +670,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         method,
         other,
         text: arg(args, "--text"),
+        directions,
     };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
@@ -662,6 +750,7 @@ mod tests {
         assert_eq!(difference(&[g], &[Shaped { advance: [10, 1], ..g }]), Some("送り"));
         assert_eq!(difference(&[g], &[Shaped { offset: [0, -1], ..g }]), Some("ずれ"));
         assert_eq!(describe(&[g, Shaped { offset: [2, -1], ..g }]), "1=0+10|1=0+10@2,-1|");
+        assert_eq!(describe(&[Shaped { advance: [0, -1000], ..g }]), "1=0+0,-1000|");
     }
 
     /// 使わない方の表だけが見えなくなり、残りの表は harfrust が引ける。
@@ -745,6 +834,53 @@ mod tests {
             "--all-faces",
         ];
         run(&args.map(String::from)).unwrap();
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 向きが同じなら違いがなく、相手だけ向きを替えると、どの組でも違いが出る（向きの口が、組む所まで届いている）。
+    #[test]
+    fn a_wrong_direction_is_found() {
+        let all = ["ltr", "rtl", "ttb"];
+        for own in all {
+            for against in all {
+                let base =
+                    ["--fonts", TEST_FONTS, "--filter", "NotoSans-Regular", "--random", "1", "--against", "harfrust"];
+                let r = run(&args(&[&base[..], &["--direction", own, "--against-direction", against]].concat()));
+                assert_eq!(r.is_ok(), own == against, "{own} {against}：{r:?}");
+            }
+        }
+    }
+
+    /// 右から左は、目に見える順（終わりの字が先）に並び、縦は、横の送りがなく下へ進む。
+    #[test]
+    fn directions_change_the_order_and_the_advance() {
+        let bytes = Arc::new(std::fs::read(TEST_FONTS.to_string() + "/NotoSans-Regular.ttf").unwrap());
+        let face = Face { file: Path::new(""), index: 0, bytes: &bytes };
+        let shape = |direction| {
+            let input = Input { text: "Hamlet".into(), direction, ..Input::default() };
+            Harfrust.shape(&face, &[input]).unwrap().unwrap().remove(0)
+        };
+        let clusters = |s: &[Shaped]| s.iter().map(|g| g.cluster).collect::<Vec<_>>();
+        let (ltr, rtl, ttb) = (shape(Direction::Ltr), shape(Direction::Rtl), shape(Direction::Ttb));
+        assert_eq!(shape(Direction::Auto), ltr);
+        assert_eq!(clusters(&ltr), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(clusters(&rtl), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(clusters(&ttb), clusters(&ltr));
+        assert!(ltr.iter().chain(&rtl).all(|g| g.advance[0] > 0 && g.advance[1] == 0));
+        assert!(ttb.iter().all(|g| g.advance[0] == 0 && g.advance[1] < 0), "{ttb:?}");
+    }
+
+    /// sumie に渡せない向きは、左から右に組まずに誤りにする。
+    #[test]
+    fn sumie_refuses_directions_it_cannot_take() {
+        let base = ["--fonts", TEST_FONTS, "--filter", "NotoSans-Regular", "--random", "1", "--against", "sumie"];
+        for d in ["rtl", "ttb"] {
+            assert!(run(&args(&[&base[..], &["--direction", d]].concat())).is_err(), "{d}");
+        }
+        assert!(Direction::parse("--direction", "up").is_err());
     }
 
     #[test]
