@@ -222,7 +222,9 @@ pub(crate) struct CDecl {
     pub(crate) set: u8,
     /// 宣言の出どころ（`cascade::ORIGIN_ATTR` などの値。プレゼンテーション属性の値は単位のない長さを受ける）
     pub(crate) origin: u8,
-    pub(crate) pad: [u8; 5],
+    /// 宣言した要素が縦書きか（`vi`・`vb` の向き）
+    pub(crate) vertical: u8,
+    pub(crate) pad: [u8; 4],
     pub(crate) font_size: f64,
     pub(crate) line_height: f64,
 }
@@ -235,7 +237,8 @@ impl CDecl {
         src: 0,
         set: 0,
         origin: 0,
-        pad: [0; 5],
+        vertical: 0,
+        pad: [0; 4],
         font_size: 0.0,
         line_height: 0.0,
     };
@@ -365,8 +368,8 @@ pub(crate) struct LineStyle {
     /// 破線の宣言の範囲（`dash_src` の置き場の中。`dash_src` が [`DASH_NONE`] なら実線）
     pub(crate) dash: Span,
     pub(crate) dash_src: u8,
-    /// 破線の宣言は単位のない長さを受ける（属性か SVG のプロパティ）
-    pub(crate) dash_unitless: u8,
+    /// 破線を書いた要素が縦書きか（`vi`・`vb` の向き。inherit は書いた要素のもの）
+    pub(crate) dash_vertical: u8,
     /// 0 非ゼロ・1 偶奇
     pub(crate) fill_rule: u8,
     /// 0 butt・1 round・2 square
@@ -482,7 +485,7 @@ impl LineStyle {
         dash_offset: Length::new(0.0, Unit::None),
         dash: Span { start: 0, end: 0 },
         dash_src: DASH_NONE,
-        dash_unitless: 0,
+        dash_vertical: 0,
         fill_rule: 0,
         cap: 0,
         join: 0,
@@ -1460,7 +1463,7 @@ fn line_style(
             Some(true) => {
                 c.line.dash = pl.dash;
                 c.line.dash_src = pl.dash_src;
-                c.line.dash_unitless = pl.dash_unitless;
+                c.line.dash_vertical = pl.dash_vertical;
             }
             Some(false) => c.line.dash_src = DASH_NONE,
             None => {
@@ -1468,8 +1471,7 @@ fn line_style(
                 // 実線にする。展開した要素ごとに字句を読まない：単位 3 のレビュー）
                 c.line.dash = s.value;
                 c.line.dash_src = s.src;
-                let unitless = unitless_of(s);
-                c.line.dash_unitless = u8::from(unitless);
+                c.line.dash_vertical = c.vertical;
             }
         }
     }
@@ -1791,7 +1793,8 @@ fn effects(
                     src: s.src,
                     set: 1,
                     origin: 0,
-                    pad: [0; 5],
+                    vertical: c.vertical,
+                    pad: [0; 4],
                     font_size: c.font_size,
                     line_height: c.line_height,
                 },
@@ -1809,7 +1812,8 @@ fn effects(
                     src: s.src,
                     set: 1,
                     origin: s.origin,
-                    pad: [0; 5],
+                    vertical: c.vertical,
+                    pad: [0; 4],
                     font_size: c.font_size,
                     line_height: c.line_height,
                 },

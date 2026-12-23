@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::geom::{PathRef, Rect, Transform};
 use crate::mem::{Frozen, Plain};
 use crate::report::Report;
-use crate::style::computed::{Axis, Base, resolve};
+use crate::style::computed::{Axis, Base, resolve, upright};
 use crate::values::Length;
 
 /// 節の印。
@@ -85,6 +85,7 @@ pub(crate) struct PathNode {
     pub(crate) paints: [u32; 2],
     /// 付けた marker（[`Tree::marker_uses`] の番号。なければ [`NO_MARKS`]。型紙の写しも同じ番号を持つ。C5）
     pub(crate) marks: u32,
+    /// 余りの欄に置く印：破線の長さの `vi`・`vb` を縦書きの向きで解くか（1。ほかは 0）
     pub(crate) pad: u32,
     /// 文脈の塗り（[`CTX_FILL`]・[`CTX_STROKE`]）の自分の fill-opacity・stroke-opacity（`fill`・`stroke` は中身の color に
     /// これを掛けたもの：付けた要素の塗りが currentColor なら中身の color で描く。C5）
@@ -733,6 +734,6 @@ impl Tree {
             outermost: false,
             content_sized: false,
         };
-        resolve(l, n.font_size, n.line_height, &base, Axis::Diag)
+        resolve(upright(l, u8::from(n.pad != 0)), n.font_size, n.line_height, &base, Axis::Diag)
     }
 }

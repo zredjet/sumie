@@ -14,7 +14,7 @@ use crate::doc::walk::WalkItem;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try};
-use crate::style::computed::{Axis, Base, resolve};
+use crate::style::computed::{Axis, Base, resolve, upright};
 use crate::tree::{GRAD_PATTERN, PaintRec, SPREAD_PAD};
 use crate::values::{Align, Aspect, Length, Unit, Values, ViewBox};
 use crate::xml::lex::Span;
@@ -68,7 +68,9 @@ pub(crate) struct PatRec {
     pub(crate) has_vp: u8,
     /// 要素の子（名前空間を問わない）を持つ：鎖の中身はこれを持つ最初の pattern
     pub(crate) has_children: u8,
-    pub(crate) pad: [u8; 7],
+    /// 要素が縦書きか（鎖の頭になったとき `vi`・`vb` の向きを決める）
+    pub(crate) vertical: u8,
+    pub(crate) pad: [u8; 6],
 }
 
 impl Plain for PatRec {}
@@ -213,7 +215,8 @@ pub(crate) fn pattern_root(
         cut,
         has_vp: u8::from(base.viewport.is_some()),
         has_children,
-        pad: [0; 7],
+        vertical: c.vertical,
+        pad: [0; 6],
     })
 }
 
@@ -433,7 +436,7 @@ pub(crate) fn paint_of(
             return 0.0;
         }
         let axis = ATTRS.get(k).map_or(Axis::X, |a| a.1);
-        resolve(r.lens.get(k).copied().unwrap_or(ZERO), g.font, g.line, &base, axis).unwrap_or(0.0)
+        resolve(upright(r.lens.get(k).copied().unwrap_or(ZERO), g.vertical), g.font, g.line, &base, axis).unwrap_or(0.0)
     };
     let (x, y, w, h) = (len(0), len(1), len(2), len(3));
     // objectBoundingBox の箱が空かは Chrome と同じく f32 に丸めた点で見る（ADR-144 (5)・ADR-149）

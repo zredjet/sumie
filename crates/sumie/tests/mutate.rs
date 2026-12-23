@@ -392,13 +392,21 @@ fn vertical_shapes_survive() {
         "x:3vi;y:4vb",
         "rx:1vb",
         "stroke:blue;stroke-dasharray:1vi 2vb;stroke-dashoffset:1vi",
+        "clip-path:inset(1vi 0 2vb 0 round 3vi)",
+        "clip-path:polygon(0 0,9vi 0,5vb 80%)",
+        "clip-path:circle(9vb at 3vi 4vb)",
+        "clip-path:inherit",
+        "fill:url(#g)",
+        "fill:url(#p)",
         "opacity:0.5",
     ];
     let mut r = ChaCha::from_u64(0x5eed_0055);
     let (n, mut reached, mut drew) = (240usize, 0usize, 0usize);
     for i in 0..n {
         let mut s = String::from(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"40\"><defs><rect id=\"r\" style=\"inline-size:9px;block-size:5vb\"/></defs>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"40\"><defs><rect id=\"r\" style=\"inline-size:9px;block-size:5vb\"/>\
+             <linearGradient id=\"g\" writing-mode=\"tb\" x1=\"1vi\" x2=\"9vb\" gradientUnits=\"userSpaceOnUse\"><stop/></linearGradient>\
+             <pattern id=\"p\" writing-mode=\"tb\" width=\"3vi\" height=\"2vb\" patternUnits=\"userSpaceOnUse\"><path d=\"M0 0h2v2\"/></pattern></defs>",
         );
         let mut open = Vec::new();
         for _ in 0..=r.below(12) {

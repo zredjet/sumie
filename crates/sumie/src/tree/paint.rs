@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_NONE};
-use crate::style::computed::{Axis, Base, resolve};
+use crate::style::computed::{Axis, Base, resolve, upright};
 use crate::tree::{
     GRAD_LINEAR, GRAD_RADIAL, GRAD_RADIAL_EDGE, HAS_FILL, HAS_STROKE, PaintRec, PathNode, SPREAD_PAD, SPREAD_REFLECT,
     SPREAD_REPEAT, StopRec,
@@ -71,7 +71,9 @@ pub(crate) struct GradRec {
     pub(crate) stop_unsure: u8,
     /// 変形が決まらない（この変形を使う塗りはまだ描かない。ADR-145・ADR-146・ADR-147）
     pub(crate) tf_unsure: u8,
-    pub(crate) pad: [u8; 3],
+    /// 要素が縦書きか（鎖の頭になったとき `vi`・`vb` の向きを決める）
+    pub(crate) vertical: u8,
+    pub(crate) pad: [u8; 2],
 }
 
 impl Plain for GradRec {}
@@ -219,7 +221,8 @@ pub(crate) fn gradient_root(
         inh: [inh_c, inh_o],
         stop_unsure: 0,
         tf_unsure: u8::from(tf_unsure),
-        pad: [0; 3],
+        vertical: c.vertical,
+        pad: [0; 2],
     })
 }
 
@@ -797,7 +800,7 @@ fn paint_of(
             return Some(default);
         }
         let l = lens.get(k).copied().unwrap_or(ZERO);
-        Some(resolve(l, g.font, g.line, &base, axis).unwrap_or(default))
+        Some(resolve(upright(l, g.vertical), g.font, g.line, &base, axis).unwrap_or(default))
     };
     let spread = r.spread.saturating_sub(1).min(SPREAD_REPEAT);
     let (kind, geom) = if g.kind == GRAD_LINEAR {

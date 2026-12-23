@@ -12,7 +12,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain};
-use crate::style::computed::{Axis, Base, Bufs, Computed, resolve};
+use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, upright};
 use crate::values::shape::{
     LP_AUTO, LP_CLOSEST, LP_FARTHEST, Lp, SHAPE_BOX, SHAPE_CIRCLE, SHAPE_ELLIPSE, SHAPE_INSET, SHAPE_PATH,
     SHAPE_POLYGON, SHAPE_RECT, SHAPE_XYWH, Shape,
@@ -31,16 +31,18 @@ pub(crate) struct ShapeRec {
     /// 宣言の置き場（polygon の点・path の文字列を読み直す）
     pub(crate) src: u8,
     pub(crate) has_vp: u8,
-    pub(crate) pad: [u8; 6],
+    /// 宣言した要素が縦書きか（polygon の点の `vi`・`vb` の向き）
+    pub(crate) vertical: u8,
+    pub(crate) pad: [u8; 5],
 }
 
 impl Plain for ShapeRec {}
 
-/// 長さを px に解く（% と単位のない 0 はそのまま。文字の大きさは宣言した要素のもの。解けなければ None）。
-fn fix(l: Length, font: (f64, f64), base: &Base, axis: Axis) -> Option<Length> {
+/// 長さを px に解く（% と単位のない 0 はそのまま。`font` は宣言した要素の文字の大きさ・行の高さ・縦書きか。解けなければ None）。
+fn fix(l: Length, font: (f64, f64, u8), base: &Base, axis: Axis) -> Option<Length> {
     match l.unit {
         Unit::Percent | Unit::None => Some(l),
-        _ => resolve(l, font.0, font.1, base, axis).map(|v| Length::new(v, Unit::Px)),
+        _ => resolve(upright(l, font.2), font.0, font.1, base, axis).map(|v| Length::new(v, Unit::Px)),
     }
 }
 
@@ -56,8 +58,8 @@ pub(crate) fn resolve_clip_shape(
         return Ok(None);
     }
     let Some(mut sh) = crate::values::shape::read_clip_shape(bufs.of(d.src), d.span, budget)? else { return Ok(None) };
-    // em などは宣言した要素の文字の大きさで（inherit は親の値：Chrome と同じ）
-    let font = (d.font_size, d.line_height);
+    // em・vi などは宣言した要素の文字の大きさと書字の向きで（inherit は親の値：Chrome と同じ）
+    let font = (d.font_size, d.line_height, d.vertical);
     let axes: [Axis; 4] = match sh.kind {
         SHAPE_CIRCLE => [Axis::Diag; 4],
         SHAPE_ELLIPSE | SHAPE_XYWH => [Axis::X, Axis::Y, Axis::X, Axis::Y],
@@ -113,7 +115,8 @@ pub(crate) fn resolve_clip_shape(
         line_height: d.line_height,
         src: d.src,
         has_vp,
-        pad: [0; 6],
+        vertical: d.vertical,
+        pad: [0; 5],
     }))
 }
 
@@ -213,7 +216,7 @@ pub(crate) fn write_clip_shape(
             let resolve_pt = |l: Length, basis: f64, axis: Axis| -> f64 {
                 match l.unit {
                     Unit::Percent | Unit::None => px(l, basis),
-                    _ => resolve(l, rec.font_size, rec.line_height, base, axis).unwrap_or(0.0),
+                    _ => resolve(upright(l, rec.vertical), rec.font_size, rec.line_height, base, axis).unwrap_or(0.0),
                 }
             };
             let mut first = true;

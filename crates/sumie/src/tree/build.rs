@@ -2955,7 +2955,7 @@ fn visit(
         owner: out.open.last().map_or(0, |o| o.owner),
         paints: later,
         marks: crate::tree::NO_MARKS,
-        pad: 0,
+        pad: u32::from(l.dash_vertical),
         ctx_opacity: [
             if ctx_paint[0] != NO_PAINT { c.fill_opacity } else { 0.0 },
             if ctx_paint[1] != NO_PAINT { c.stroke_opacity } else { 0.0 },
