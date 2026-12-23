@@ -45,8 +45,9 @@ determinism.md §10。入力と画素のダイジェストを版つきで凍結�
 | `runs`・`glyphs` | 続けて描く並びの数と、字形の数 |
 | `shape` | 並びと字形の BLAKE3。どれもリトルエンディアンで、並びの数（u32）、並びごとに始まり・終わりの字・書体・座標・値の組・印・1 em（u32）・倍率・`trak` の量（f64 のビット）、字形の数（u32）、字形ごとに並び・番号・旗・まとまり・もとの字・`trak` を足す回数・送り x・y・ずれ x・y（i64） |
 
-版 0 の間は、組みを変えたら `cargo test -p sumie --test golden_shape -- --ignored regenerate_shapes` で作り直し、同じコミットに入れる
-（例の一覧は `tests/golden_shape.rs` の `cases`）。版 1 からは後ろに足すだけ。
+版 0 の間は、組みを変えたら `cargo test -p sumie --test golden_shape -- --ignored regenerate_shapes` で作り直し、直しとは別のコミットに、変わった
+行の一覧を付けて入れる（`render-v0.jsonl` と同じ。determinism.md §8.3）。例の一覧は `tests/golden_shape.rs` の `cases` で、ファイルと同じ名前・同じ順
+（試験が照らす）。版 1 からは後ろに足すだけ。
 
 `estimate.jsonl` の 1 行（D2。ADR-63 (4)。鍵はこの順で、値はすべて文字列。行のバイトは正規の形）：
 

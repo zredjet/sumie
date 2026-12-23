@@ -18,7 +18,7 @@ crates/sumie/                 # ライブラリ。本番の依存は libm だけ
   clippy.toml                 # 厳しい規則（disallowed-methods・disallowed-types・disallowed-macros）。ライブラリだけにかかる
   src/
   tests/                      # 結合テスト（rules.rs・golden.rs・region.rs・stack.rs・limits.rs・alloc.rs …）
-  goldens/                    # render-v<N>.jsonl（凍結した版は追記だけ）・estimate.jsonl（D2）
+  goldens/                    # render-v<N>.jsonl・shape-v<N>.jsonl（凍結した版は追記だけ）・estimate.jsonl（D2）
 crates/sumie-testkit/         # 試験の共通の道具（自前の ChaCha8・種つきの変異・照合の集まりの読み込み・確保を数える確保器の包み・
                               # 小さな書体の組み立て器 font_gen・文字の爆弾と計測の入力 text_bombs）。dev だけ
 crates/sumie-tools/           # 照合・計測・生成の道具（本番に入らない。resvg =0.48.1 などに依存してよい）。clippy.toml は別のゆるいもの
@@ -1317,7 +1317,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 使う順：書体ごとに `Layout::for_face` → （書体・文字の種類・言語・feature の組・座標）ごとに `Plan::new` → 区切りごとに、持ち分から
     `Plan::steps()` を引く → `Layout::classify` で字形に分類を付ける → `gsub::substitute` → 送りを入れて `gpos::Placing` の `place` →
     この区切りで当てた GPOS に（選んだ言語の系の）`kern` がなく、文字の種類と GSUB で選ばれた名前が許せば（§7.1）`kern`（GPOS を当てない区切りでは、`place` を呼ばず、書体の GPOS に `kern` があっても当てる）→ `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→
-    `finish`。送りを変える段（`trak` など）は `kern` の後、`drop_mark_advances` の前に置く（後に置くと、送りのない記号にも足してしまう）。
+    `finish`。`trak` の量は送りに足さず、足す字形の印と回数で渡す（下の H。送りを 0 にした字形は、回数からも外す）。
     GDEF の記号の送りだけを 0 にする文字の種類（チベット・ミャンマー・シンハラ・ジャワなど。タイとラオは除く）では、`drop_mark_advances` を `place` の前に呼ぶ（GPOS が
     足した送りは残る）。GSUB で `DFLT`・`latn` が選ばれた書体では、ラテンと同じ順
   - 計画は、区切りの字の数にも、feature を当てる字の範囲（`FeatureRange`。もとの字の番号で決まる）にも依らないので、覚えてよい。当てる順は
@@ -1340,7 +1340,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     当てない GPOS と、文字の種類と GSUB で選ばれた名前が `kern` 表を許さないときの `kern` は数えない。feature `kern` を切っただけなら数える）のない書体では、もとの字が結合の記号（一般カテゴリ Mn）の字形も、GDEF がふつうの字に分類していても 0 にし（Georgia の U+0301 など）、その分だけ左へずらす。
     並びの始めに続く記号（前に、Mn・Mc・Me でない字がない。前の字と組になる異体字セレクタは、記号とみない）と、ほかの字と合字にまとめたものは除く（合字は字とみなす。1 つ目の字が Mc・Me の合字は、
     送りは残るが、続く記号を重ねる字には数えない）。GDEF に字形の分類がない書体では、Mn の字（見えない字を除く）を GDEF の記号とみる（並びの始めのものも 0 になる）。どちらをするかは、文字の種類と、書体の GSUB で選ばれたその名前で違う（`gpos::MarkWidths`。H が決める）。輪郭のある書体では、HarfBuzz は結合のクラスが 0 の Mn の送りを残す（これも H）。HarfBuzz と
-    Chrome は、そういう書体の記号を字形の大きさからも置く：まだなく、H が作る
+    Chrome は、そういう書体の記号を字形の大きさからも置く（下の H の `shape::place`）
   - 見えない字（ZWNJ・ZWJ・そのほか）を照合で飛ばすかは、feature ごとの `keep_zwj`・`keep_zwnj` で決まる（`FontFeature` の説明）。合字の別の
     部分に付いた記号どうしは続きとみなさない。その合字を飛ばす置き換えの lookup だけは、みなす
   - 可変の差分は 16.16 の整数で足す。記号の点とつなぎの縦は 2 点の差を取ってから、つなぎの横と値の記録は 1 つずつ、書体の単位の
@@ -1415,7 +1415,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - OpenType の feature の名前は、Apple の種類と設定に写して `morx` の鎖の旗を選ぶ。書体の `feat` にない種類と、
     設定が 1 つもない種類は、求めても効かない。`feat` の行か設定の並びが 1 つでも表の外なら、`feat` の全部がないものとみなす（HarfBuzz。
     Devanagari Sangam MN・Gujarati Sangam MN）。同じ種類（設定を 1 つしか選べない種類と `aalt`）か、同じ設定の組（効かせる・切る）を 2 度
-    求めたら、後のものが効く。`aalt` の 65,535 を超える値は、どの設定にも当たらないが、前の値は消す。
+    求めたら、後のものが効く（組む本体は、Chrome 159 に合わせて、逆の順に渡す。下の H）。`aalt` の 65,535 を超える値は、どの設定にも当たらないが、前の値は消す。
     鎖の行のうち種類 39（言語）は、`feat` になくても、文の言語が `ltag` の札に当たれば効く
   - 歩数は、状態機械の遷移（同じ字形に留まるものも）・見た字形（動き出す字形を探すときも）・動き・鎖・鎖の行・副表が 1 歩ずつ。並びを 2 分で探す分は、比べ 3 回ごとに 1 歩を足す
     （クラスの表・置き換えの表・対の並び・`ankr`・求める設定の並び）。言語の札は、比べる 8 バイトごとに 1 歩
@@ -1480,22 +1480,29 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 絵の表を持つ書体の区切りには、1 字ずつ組む印を付ける（§7.1）。国旗は国の 2 文字になり（間に U+FE0F・U+200D があっても、国旗にならない組でも同じ）、
     キーキャップはほかの書体の数字と囲みになる
   - 組む本体（`text::shape::Shaper`）は、`text` 1 つ分を区切りの順に組み、`ShapedText`（区切りごとの `ShapedRun` と字形の並び）を返す。順は
-    `text/shape.rs` の頭。覚えるのは、書体の表 4・計画 6・可変の送り・座標の番号・約物の分類・字形の箱で、覚えていてもいなくても、答えも歩数も同じ。
+    `text/shape.rs` の頭。覚えるのは、書体の表 4・計画 6・可変の送り・座標の番号・約物の分類・字形の箱・書体と文字の種類ごとの小型の大文字の描き方と `chws` の
+    ある・なし・`font-size-adjust` の寸法で、覚えていてもいなくても、答えも歩数も同じ（試しの口が、覚えを区切りごとに捨てる組み手と比べる）。
     区切りは 1 度に全部組む（1 字ずつ組む区切りだけは、字ごと）
   - 方式の選び（`shape::ways`）は §7.1 のとおり。位置の 2 段目は、1 段目で `kerx` を当てず、当てた `GPOS` に（選んだ言語の系の）`kern` がないか `GPOS` を
     当てないときに、`kerx`、なければ `kern` 表。`GPOS` を当てたあとの 2 段目は、行に沿う対の副表だけを使う。結合の記号の送りを 0 にする時と、`kern` 表を
-    当てるかは、文字の種類で決まる（ラテンなどは位置のあと、ミャンマー・ジャワなどは前、ハングル・クメールはしない）
+    当てるかは、文字の種類で決まる（ラテンなどは位置のあと、ミャンマー・ジャワなどは前、ハングル・クメールはしない）。Apple の形の `kern` に状態
+    機械の副表（形 1。向きによらず、前から 64 個のうち）があり、その表を使う区切りでは、どの種類でも 0 にしない（Geeza Pro など。`font-kerning: none`
+    でも。`GPOS` の `kern` を当てる区切りと、`kern` 表を当てない種類は除く）
   - 位置を決める表のない書体の結合の記号は、字形の箱（描く点のすべて。曲線の操作点も数え、1 点だけの輪郭は数えない）から置く（`shape::place`）。
     `hb-shape` は `glyf` の頭の箱を使うので、箱の数が中身と違う書体（Times・Hoefler Text など）では違う。Chrome 159 に合わせる
   - 書体にない斜体と太字（合成）は、記号の箱・約物の分類の箱・`font-size-adjust: ex-height` の `x` の上の端に入れる：点（操作点も）ごとに、縦の
     1/4 だけ右へ傾け、太字は傾けたあとの輪郭に太さ 1/32 em の線（角は尖らせ、比の上限 4）を足した箱にする。操作点は太らせない。文字の大きさには
     依らない（Chrome 159 で、手作りの書体の箱の端を 1/1000 em ずつ動かして測った。描くときの太さは大きさで変わる。L）。`cap-height` は合成を見ない
+  - `morx` で消えた字形（合字の 2 つ目からの部品など）は、もとの字が記号でも、見えない字と同じに扱う：記号の基を隠さず、並びの頭では、後ろの記号を
+    置かない。番号 0xFFFF は消えた字形の印なので、`GSUB` がこの番号に替えた字形も落とす（書体の字形は 65,535 個までなので、正しい書体では起きない）
   - feature の組（`shape::wish`）は、いつも当てる 17 個・`font-kerning`・`chws`・`font-variant-*`・小型の大文字・`font-feature-settings`（名前の順。同じ
     名前は後の値だけ）・`font-variant-position` の順に並べる。同じものを 2 度求めたら、OpenType の表では後のものが勝ち、`morx` では先のものが勝つ
     （Chrome 159。`hb-shape` 15.2.0 は、`morx` でも後のもの）。だから `morx` の書体では、値で点けたものは設定で消えず、値で切ったものは設定で戻らない。
     `letter-spacing` が 0 でなければ `liga`・`clig`・`calt` を切り、`dlig`・`hlig` を点けず、`font-variant-ligatures` に書いた値にも勝つ。
-    `optimizeSpeed` は `liga`・`clig`・`calt` を切るが、書いた値に負ける。もとから当てない `dlig`・`hlig` を「切る」とは求めない
-    `frac`・`numr`・`dnom` は両側に数字のある U+2044 だけ、`ljmo`・`vjmo`・`tjmo` は 1 字の音節にならなかった字母の続きだけに当てる
+    `optimizeSpeed` は `liga`・`clig`・`calt` を切るが、書いた値に負ける。もとから当てない `dlig`・`hlig` を「切る」とは求めない。
+    カーニングを切るかは、`kern` の値の下 8 桁が 0 かで見る（`kern` 表・`kerx` も。256 は切ったのと同じ）。
+    `frac`・`numr`・`dnom` は両側に数字のある U+2044 だけに、書体の選んだ言語の系に `frac` がある（全体の値が 0 でない）か、`numr` と `dnom` の
+    両方があるときに当てる。範囲の値は、`font-feature-settings` に書いた値が 0 なら当てず、なければ 1、ほかは「その値 | 1」（`hb-shape` 15.2.0）。`ljmo`・`vjmo`・`tjmo` は 1 字の音節にならなかった字母の続きだけに、同じ値の決まりで当てる
   - 区切りの途中の値：小型の大文字の合成は 0.7 倍（`ShapedRun::scale`）。`font-size-adjust` の倍率も `scale` に入る（`shape::adjust`。縮めた大文字は
     見ない）。`opsz` と `trak` は、倍率を掛ける前の大きさで決まる。`trak` の量は字形の送りに足さず、`ShapedRun::track` と、字形ごとの「自分の送りに足すか」・
     「前までに足した回数」（区切りの頭から、前にある「足す」字形の数）で渡す（付いた記号の回数は、付いた先に戻してある。付いた先が隣の書体の側にあって、
@@ -1512,7 +1519,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     次の書体は探さないので、並びの後ろに替わらない書体（Songti SC・Arial Unicode MS・Osaka など）があれば、Chrome はその書体の幅になる（既知の差）
   - 書体の境をまたぐ合字（`shape::border`）：前の書体が `f` と `i` を合字にし、続く U+0323 を持たないようなとき、足りない字と 1 つのまとまりになった
     字は、まとまりごと後ろの書体で描く（Chrome 159 の Gill Sans・Optima・Futura など）。後ろの書体がその字を持たなければ、境の向こうの字を一緒に
-    組まない。だから `ShapedRun::chars` は、区切りより広いことも狭いこともある（空の並びは出さない）
+    組まない。移す字は 32 字まで。間の区切りの字が全部移って、同じ書体の区切りが続いたら、1 つにして組む（`Hoefler Text, Arial` の
+    `f̱fi̱`）。だから `ShapedRun::chars` は、区切りより広いことも狭いこともある（空の並びは出さない）
   - 断るもの（M6）：右から左の字のある区切り（`marks::LATER_BIDI`）と、`morx` の並べ替え・挿入が本当に起きた区切り（`marks::LATER_REORDER`。
     Ayuthaya・Silom・Sathu・Krungthep の「ำ」、Lao Sangam MN の U+0EB3 など）は、字形を出さず、印だけを付ける（1 字ずつ組む書体でも、
     その区切りの字形は 1 つも残さない）
@@ -1707,7 +1715,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
 `mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・
-`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
+`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の
+ChaCha8）を持つ。
 
 ---
 
