@@ -456,14 +456,14 @@ fn shape_use_contents_inherit_lists() {
     assert_eq!(split.map(|x| x - (split[0] - plain[0])), plain);
 }
 
-/// 切り抜きの形だけに使う図形（描かない `use` が指していても）の塗りの pattern は数えに届かないので、型紙の印も付けない（付けると、見積もりに入らない型紙を作る）。形を
-/// 切る clipPath には付ける。
+/// 切り抜きの形だけに使う図形（描かない `use` が指していても）の塗りの pattern と mask は数えに届かないので、型紙の印も付けない
+/// （付けると、見積もりに入らない型紙を作る）。形を切る clipPath には付ける。
 #[test]
-fn shape_paints_want_no_pattern_templates() {
+fn shape_paints_and_masks_want_no_templates() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
-        <pattern id=\"q\"><rect/></pattern><pattern id=\"p\"><rect/></pattern><clipPath id=\"s\"><rect/></clipPath>\
+        <pattern id=\"q\"><rect/></pattern><pattern id=\"p\"><rect/></pattern><clipPath id=\"s\"><rect/></clipPath><mask id=\"m\"><rect/></mask>\
         <clipPath><rect id=\"z\" fill=\"url(#q)\"/></clipPath><use href=\"#z\"/>\
-        <clipPath id=\"c\"><rect id=\"r\" fill=\"url(#p)\" clip-path=\"url(#s)\"/></clipPath><defs><use href=\"#r\"/></defs><rect clip-path=\"url(#c)\"/></svg>";
+        <clipPath id=\"c\"><rect id=\"r\" fill=\"url(#p)\" clip-path=\"url(#s)\" mask=\"url(#m)\"/></clipPath><defs><use href=\"#r\"/></defs><rect clip-path=\"url(#c)\"/></svg>";
     let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let b = Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &Never);
     let want = |id: &[u8]| {
@@ -471,7 +471,7 @@ fn shape_paints_want_no_pattern_templates() {
         let i = nodes.iter().position(|n| d.xml().attr(svg.as_bytes(), n, NS_NONE, b"id", &b).unwrap() == Some(id));
         d.refs().wants.as_slice().get(i.unwrap()).copied().unwrap() != 0
     };
-    assert_eq!([b"q", b"p", b"s", b"c"].map(|id| want(id)), [true, false, true, true]);
+    assert_eq!([b"q", b"p", b"m", b"s", b"c"].map(|id| want(id)), [true, false, false, true, true]);
 }
 
 /// 種つきの xorshift（試験の入力を作るだけ）。
@@ -531,7 +531,8 @@ fn random_doc(r: &mut Rng, size: usize) -> String {
 
 /// 輪を取り除いたあとの図に輪がなく、取り除いた辺はどれももとの図の輪の上にある（乱数の文書 3,000 件と、mask を clipPath と線に替えた
 /// 2,000 件。文書の 3 回目のレビュー）。clipPath の中の塗りの辺を持つ文書では、節を絵（番号そのまま）と形（番号 ＋ 節の数）に
-/// 分けた図で見る：clipPath から子へは形、形の子と use の中身も形、ほかの参照先は絵で、形の塗り・線・filter は使わない。
+/// 分けた図で見る：clipPath から子へは形、形の子と use の中身も形、clip-path と marker の先は絵で、形の塗り・線・filter・mask は使わない。
+/// 取り除いた辺は、この図か、clipPath の中の塗りの辺を足す前の図（見方を分けない）の輪の上にある。
 #[test]
 fn removed_edges_are_on_cycles_and_leave_no_cycle() {
     let mut r = Rng(0x0c0f_fee5_1234_5678);
@@ -578,12 +579,14 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
         // 文書の節 `i` から `t` への辺の、図の中の辺
         let arcs = |i: usize, t: usize, kind: u8| {
             let mut arcs = vec![(i, t)];
-            if split && !paint(kind) && kind != EDGE_FILTER {
+            if split && !paint(kind) && !matches!(kind, EDGE_FILTER | EDGE_MASK) {
                 arcs.push((i + total, t + if kind == EDGE_USE { total } else { 0 }));
             }
             arcs
         };
         let mut removed: Vec<(usize, usize, u8)> = Vec::new();
+        // 塗りの辺を足す前の図（見方を分けない）
+        let mut whole: Vec<Vec<usize>> = (0..total).map(|i| all[i].iter().map(|&t| t % total).collect()).collect();
         // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐので図に入れない（ADR-150）
         let attrs_only = |i: usize, kind: u8| {
             let n = &doc.nodes.as_slice()[i];
@@ -596,10 +599,13 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
             }
             kind == EDGE_USE && n.kind == KIND_ELEMENT && n.local.of(svg.as_bytes()) == b"pattern" && has
         };
-        for i in 0..total {
+        for (i, before) in whole.iter_mut().enumerate() {
             for e in refs.of(i as u32) {
                 if e.kind == EDGE_TEXT || (i < doc.nodes.len() && attrs_only(i, e.kind)) {
                     continue;
+                }
+                if !(paint(e.kind) && in_clip(i)) {
+                    before.push(e.target as usize);
                 }
                 for (u, v) in arcs(i, e.target as usize, e.kind) {
                     all[u].push(v);
@@ -632,22 +638,24 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
             }
         }
         assert_eq!(seen, states, "{case} 件目：輪が残る\n{svg}");
-        // 取り除いた辺 u → v は、もとの図で v から u に届く（どちらかの見方で輪の上にある）
-        for &e in &removed {
-            let on_cycle = arcs(e.0, e.1, e.2).iter().any(|&(u, v)| {
-                let mut mark = vec![false; states];
-                let mut st = vec![v];
-                mark[v] = true;
-                while let Some(x) = st.pop() {
-                    for &y in &all[x] {
-                        if !mark[y] {
-                            mark[y] = true;
-                            st.push(y);
-                        }
+        // 取り除いた辺 u → v は、もとの図で v から u に届く（どちらかの見方か、足す前の図で、輪の上にある）
+        let reaches = |graph: &[Vec<usize>], v: usize, u: usize| {
+            let mut mark = vec![false; graph.len()];
+            let mut st = vec![v];
+            mark[v] = true;
+            while let Some(x) = st.pop() {
+                for &y in &graph[x] {
+                    if !mark[y] {
+                        mark[y] = true;
+                        st.push(y);
                     }
                 }
-                mark[u]
-            });
+            }
+            mark[u]
+        };
+        for &e in &removed {
+            let before = !(paint(e.2) && in_clip(e.0)) && reaches(&whole, e.1, e.0);
+            let on_cycle = before || arcs(e.0, e.1, e.2).iter().any(|&(u, v)| reaches(&all, v, u));
             assert!(on_cycle, "{case} 件目：輪でない辺 {e:?} を取り除いた\n{svg}");
         }
         // 警告の数は取り除いた辺の数
@@ -657,6 +665,42 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
     // filter の href を辺にしない（M4 の単位 B。Chrome と同じ）ので、取り除く辺は 975（前は 1,000 を超えた）
     assert!(removed_total > 900, "{removed_total}");
     assert!(split_total > 100, "{split_total}");
+}
+
+/// clipPath の中の塗りの辺を足して見方を分けても、ほかの所の輪の切り方は変わらない（乱数の文書の末に、関係のない「切り抜きの形を
+/// 絵としても描く」図形を足して、取り除いた辺を比べる）。
+#[test]
+fn split_views_keep_other_removals() {
+    let mut r = Rng(0x5eed_0f1e_2d3c_4b5a);
+    let mut removed_total = 0usize;
+    for case in 0..3_000 {
+        let size = 5 + r.below(40) as usize;
+        let mut svg = random_doc(&mut r, size);
+        // 中の塗りをなくして clipPath を増やす（見方を分けない文書にする）
+        svg = svg.replace("<mask", "<clipPath").replace("</mask", "</clipPath").replace(" mask=", " clip-path=");
+        svg = svg.replace(" fill=", " filter=").replace(" stroke=", " mask=");
+        let more = svg.replace(
+            "</svg>",
+            "<clipPath><rect id=\"zz\" fill=\"url(#qq)\"/></clipPath><pattern id=\"qq\"/><use href=\"#zz\"/></svg>",
+        );
+        let removed = |svg: &str| {
+            let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+            let refs = d.refs();
+            let mut out: Vec<(usize, u8, usize)> = Vec::new();
+            for i in 0..d.xml().nodes.len() {
+                out.extend(
+                    refs.of(i as u32).iter().enumerate().filter(|(_, e)| e.removed != 0).map(|(k, e)| (i, e.kind, k)),
+                );
+            }
+            let paints = (0..d.xml().nodes.len()).any(|i| refs.of(i as u32).iter().any(|e| e.kind == EDGE_FILL));
+            (out, paints)
+        };
+        let ((a, no), (b, yes)) = (removed(&svg), removed(&more));
+        assert!(!no && yes);
+        assert_eq!(a, b, "{case} 件目\n{svg}");
+        removed_total += a.len();
+    }
+    assert!(removed_total > 500, "{removed_total}");
 }
 
 /// 輪の鎖（pattern X の中の mask の鎖が X を塗る）でも 1 度の歩きで取り除き、手間が鎖の長さに比例する（文書の 3 回目の
