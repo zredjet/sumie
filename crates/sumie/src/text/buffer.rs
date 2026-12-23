@@ -242,8 +242,9 @@ impl<'b> GlyphBuffer<'b> {
     }
 
     /// 書いたものの後ろに、新しい字形を足す（読む側は動かさない。AAT の挿入。今の字形の後ろなら、先に [`GlyphBuffer::keep`] で
-    /// 1 つ写す）。もとの字と字形を作った字は `cluster`、旗は立てない。頭打ちに当たれば、何もせずに偽（[`GlyphBuffer::replace`] と同じ決め）。
-    pub(crate) fn add_new(&mut self, with: &[GlyphId], cluster: u32) -> Result<bool, Error> {
+    /// 1 つ写す）。旗・もとの字・字形を作った字は `like` のもの（見えない字のそばに挿した字形も、見えない）、合字の結びはない。頭打ちに
+    /// 当たれば、何もせずに偽（[`GlyphBuffer::replace`] と同じ決め）。
+    pub(crate) fn add_new(&mut self, with: &[GlyphId], like: Glyph) -> Result<bool, Error> {
         if with.is_empty() {
             return Ok(true);
         }
@@ -254,7 +255,7 @@ impl<'b> GlyphBuffer<'b> {
         }
         // 手間：`push` が 1 つずつ
         for &id in with {
-            self.output.push(Glyph::new(id, cluster))?;
+            self.output.push(Glyph { id, lig: Lig::default(), ..like })?;
         }
         Ok(true)
     }
@@ -307,10 +308,30 @@ impl<'b> GlyphBuffer<'b> {
         Ok(())
     }
 
+    /// まだ読んでいない並びを逆順にする（書いたものには触れない。全部を裏返すのは [`GlyphBuffer::rewind`] のあと）。終わりの字形から
+    /// 当てる副表と、右から左の並びを見た目の順にするとき。位置の並びも作ってあれば、それも [`reversed`] で裏返す。
+    pub(crate) fn reverse(&mut self) -> Result<(), Error> {
+        let budget = self.input.budget();
+        reversed(self.input.as_mut_slice().get_mut(self.at..).unwrap_or(&mut []), budget)
+    }
+
     /// まだ読んでいない並び（[`GlyphBuffer::rewind`] のあとなら全部）。
     pub(crate) fn glyphs(&self) -> &[Glyph] {
         self.input.as_slice().get(self.at..).unwrap_or(&[])
     }
+}
+
+/// 並びを逆順にする。字形の並びは [`GlyphBuffer::reverse`] で、同じ数の位置の並びはこれで裏返す。
+#[allow(dead_code, reason = "右から左の並び（M6）で、位置の並びに使う")]
+pub(crate) fn reversed<T>(items: &mut [T], budget: &Budget<'_>) -> Result<(), Error> {
+    budget.spend(cost::OP_STEP)?;
+    let half = items.len() >> 1;
+    let (head, rest) = items.split_at_mut_checked(half).unwrap_or((&mut [], &mut []));
+    for (a, b) in head.iter_mut().zip(rest.iter_mut().rev()) {
+        budget.spend(2)?;
+        core::mem::swap(a, b);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

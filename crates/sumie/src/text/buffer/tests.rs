@@ -109,7 +109,8 @@ fn growth_is_capped() {
     assert!(!g.replace(1, &[GlyphId(1), GlyphId(2)]).unwrap() && g.capped());
 }
 
-/// 挿入：今の字形とその旗は変えず、書いた側に足す。頭打ちは置き換えと同じ。
+/// 挿入：今の字形は変えず、書いた側に足す。旗・もとの字・字形を作った字は、渡した字形のもの（合字の結びは写さない）。頭打ちは
+/// 置き換えと同じ。
 #[test]
 fn adds_new_glyphs_beside_the_current() {
     let b = budget();
@@ -118,15 +119,51 @@ fn adds_new_glyphs_beside_the_current() {
         g.push(Glyph { flags: IGNORABLE, ..Glyph::new(GlyphId(10 + i), u32::from(i)) }).unwrap();
     }
     // 1 つ目の前に 1 つ、後ろに 2 つ
-    assert!(g.add_new(&[GlyphId(1)], 0).unwrap());
+    let plain = glyph(77, 0);
+    let like = Glyph { flags: IGNORABLE | ZWJ, cluster: 0, source: 1, lig: Lig { no: 5, part: 1, parts: 2 }, ..plain };
+    assert!(g.add_new(&[GlyphId(1)], plain).unwrap());
     g.keep(1).unwrap();
-    assert!(g.add_new(&[GlyphId(2), GlyphId(3)], 0).unwrap());
+    assert!(g.add_new(&[GlyphId(2), GlyphId(3)], like).unwrap());
     assert_eq!((g.rest(), g.written(), g.capped()), (1, 4, false));
-    assert!(!g.add_new(&[GlyphId(4)], 0).unwrap() && g.capped());
-    assert!(g.add_new(&[], 0).unwrap());
+    assert!(!g.add_new(&[GlyphId(4)], plain).unwrap() && g.capped());
+    assert!(g.add_new(&[], plain).unwrap());
     g.rewind().unwrap();
     assert_eq!(ids(&g), [(1, 0), (10, 0), (2, 0), (3, 0), (11, 1)]);
-    assert_eq!(g.glyphs().iter().map(|g| g.flags).collect::<Vec<_>>(), [0, IGNORABLE, 0, 0, IGNORABLE]);
+    let own = |g: &Glyph| (g.flags, g.source, g.lig);
+    let none = Lig::default();
+    let want = [(0, 0), (IGNORABLE, 0), (IGNORABLE | ZWJ, 1), (IGNORABLE | ZWJ, 1), (IGNORABLE, 1)];
+    assert_eq!(g.glyphs().iter().map(own).collect::<Vec<_>>(), want.map(|(f, s)| (f, s, none)));
+}
+
+/// 裏返し：まだ読んでいないものだけを逆順にする。2 度で元に戻る。位置の並びも同じ関数で裏返す。
+#[test]
+fn reverses_what_is_left() {
+    for n in 0..6u16 {
+        let b = budget();
+        let mut g = filled(&b, n, 100);
+        g.keep(1).unwrap();
+        g.reverse().unwrap();
+        let mut want: Vec<(u16, u32)> = (0..n).map(|i| (10 + i, u32::from(i))).collect();
+        want[usize::from(n.min(1))..].reverse();
+        g.rewind().unwrap();
+        assert_eq!(ids(&g), want);
+        g.reverse().unwrap();
+        g.reverse().unwrap();
+        assert_eq!(ids(&g), want);
+        // 位置の並び
+        let mut pos: Vec<GlyphPos> =
+            (0..n).map(|i| GlyphPos { x_advance: i.into(), y_offset: 7, ..GlyphPos::default() }).collect();
+        reversed(&mut pos, &b).unwrap();
+        let back: Vec<i32> = (0..n).rev().map(i32::from).collect();
+        assert_eq!(pos.iter().map(|p| p.x_advance).collect::<Vec<_>>(), back);
+        assert!(pos.iter().all(|p| p.y_offset == 7));
+    }
+    // 払いは字形ごと
+    let b = budget();
+    let mut g = filled(&b, 1001, 2000);
+    let w = b.work();
+    g.reverse().unwrap();
+    assert_eq!(b.work() - w, cost::OP_STEP + 1000);
 }
 
 /// 文脈の lookup の形：先へ進んで増やしてから、増やす前の位置へ戻る。
@@ -156,13 +193,17 @@ enum Op {
     Back(usize),
     Merge(usize),
     Rewind,
+    Add(Vec<GlyphId>),
+    Reverse,
 }
 
 fn random_ops(rng: &mut ChaCha) -> Vec<Op> {
     (0..60)
         .map(|_| {
             let k = rng.below(5) as usize;
-            match rng.below(7) {
+            match rng.below(9) {
+                7 => Op::Add((0..k).map(|_| GlyphId(rng.below(500) as u16)).collect()),
+                8 => Op::Reverse,
                 0 | 1 => Op::Keep(k),
                 6 => Op::Merge(k),
                 2 | 3 => Op::Replace(k, (0..rng.below(7)).map(|_| GlyphId(rng.below(500) as u16)).collect()),
@@ -238,6 +279,19 @@ fn matches_a_flat_model() {
                     g.rewind().unwrap();
                     at = 0;
                 }
+                Op::Add(with) => {
+                    capped |= !with.is_empty() && model.len() + with.len() > limit;
+                    let fits = with.is_empty() || !capped;
+                    assert_eq!(g.add_new(&with, glyph(0, 3)).unwrap(), fits, "{round}");
+                    if fits {
+                        model.splice(at..at, with.iter().map(|w| (w.0, 3)));
+                        at += with.len();
+                    }
+                }
+                Op::Reverse => {
+                    g.reverse().unwrap();
+                    model[at..].reverse();
+                }
             }
             assert_eq!((g.written(), g.rest(), g.capped()), (at, model.len() - at, capped), "{round}");
             let peek = |x: Option<&Glyph>| x.map(|g| (g.id.0, g.cluster));
@@ -267,6 +321,8 @@ fn counts_what_it_allocates() {
                     Op::Back(n) => g.back(*n).unwrap(),
                     Op::Merge(k) => _ = g.merge(*k).unwrap(),
                     Op::Rewind => g.rewind().unwrap(),
+                    Op::Add(with) => _ = g.add_new(with, glyph(0, 0)).unwrap(),
+                    Op::Reverse => g.reverse().unwrap(),
                 }
             }
         });
