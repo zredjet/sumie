@@ -33,6 +33,16 @@ impl Font {
         glyphs
     }
 
+    /// [`shape_run`] が文を断る機能（断らなければ `None`）。
+    fn refusal(&self, text: &str, method: ShapeMethod) -> Option<Later> {
+        let input = ShapeInput { text, lang: "", features: &[], variations: &[], point_size: None, method };
+        match shape_run(&self.0, 0, &input, &mut |_| {}) {
+            Ok(_) => None,
+            Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(later), position: None })) => Some(later),
+            Err(e) => panic!("{text}：{e:?}"),
+        }
+    }
+
     fn line(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> String {
         let glyphs = self.shape(text, size, features);
         let one = |g: &ShapedGlyph| {
@@ -120,6 +130,16 @@ fn rearrangement_and_insertion() {
     assert_eq!(line("kick"), "74=0+258 76=0+534 68=2+480 76=3+534");
     assert_eq!(line("skunk =k"), "84=0+479 76=1+534 86=2+618 79=3+618 76=4+534 1=5+260 14=6+322 30=6+572 76=7+534");
     assert_eq!(line("spy k"), "84=0+479 81=1+615 90=2+510 1=3+260 76=4+534");
+}
+
+/// 組む本体の口は、右から左の字のある文を断る（M6）。
+#[test]
+fn right_to_left_text_is_later() {
+    for f in [font("AATLater"), font("AAT")] {
+        assert_eq!(f.refusal("Hello", ShapeMethod::Auto), None);
+        assert_eq!(f.refusal("Ham \u{5d0}", ShapeMethod::Auto), Some(Later::Direction));
+        assert_eq!(f.refusal("\u{627}", ShapeMethod::Auto), Some(Later::Direction));
+    }
 }
 
 /// 置き換えだけ・字の間だけが AAT の書体（位置と置き換えの残りは OpenType。H が合わせる）の、AAT の分。
