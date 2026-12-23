@@ -8050,3 +8050,96 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
     }
     Ok(())
 }
+
+// P：字の型
+
+/// [`glyph_shape`] の求め。
+#[derive(Debug, Clone, Copy)]
+pub struct GlyphShapeInput {
+    /// 集まりの中の書体の番号と、字形の番号
+    pub face: usize,
+    pub glyph: u16,
+    /// 合成の斜体の傾きと、合成の太字の幅（1 em に対する比。16.16）
+    pub slant: i32,
+    pub bold: i32,
+    /// em（y は上が正）から描く座標（y は下が正）への線形の変形 `[a, b, c, d]`（文字の大きさを含む）と、字の原点
+    pub linear: [f64; 4],
+    pub origin: [f64; 2],
+}
+
+/// [`glyph_shape`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphShapeOutcome {
+    pub check: Check,
+    /// 寄せた字の置き方（位相の x・y、整数のずれの x・y）。寄せない字は `None`（何も渡さない）
+    pub place: Option<[i32; 4]>,
+    /// 輪・輪の点・[`crate::fuzzing`] の外の手間の、実際と上限
+    pub loops: [u64; 2],
+    pub points: [u64; 2],
+    pub work: [u64; 2],
+}
+
+/// 字形 1 つの型を作り、置いた位置の輪を `out` に渡す（輪の始まりは `None`）。輪・点・手間が上限の内で、点が型の箱の内にある
+/// ことを確かめる。
+pub fn glyph_shape(
+    set: &crate::FontSet,
+    input: &GlyphShapeInput,
+    out: &mut dyn FnMut(Option<[f64; 2]>),
+) -> Result<GlyphShapeOutcome, Error> {
+    use crate::font::outline::{Fixed, Outlines, Scratch};
+    use crate::font::{FaceNo, GlyphId, Synth};
+    use crate::geom::{PathRef, Point, Rect, Transform};
+    use crate::plan::glyph::{GlyphShape, Grid};
+    let mut r = GlyphShapeOutcome { check: Check::Ok, place: None, loops: [0; 2], points: [0; 2], work: [0; 2] };
+    let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let Some(face) = u32::try_from(input.face).ok().and_then(|f| set.face(FaceNo(f))) else { return Ok(r) };
+    let Some(outlines) = Outlines::open(&budget, face)? else { return Ok(r) };
+    let (mut verbs, mut coords) = (MVec::new(&budget), MVec::new(&budget));
+    let mut scratch = Scratch::new(&budget);
+    let drawn = outlines.draw(&budget, &mut scratch, GlyphId(input.glyph), &mut Fixed, &mut verbs, &mut coords)?;
+    let [a, b, c, d] = input.linear;
+    let l = Transform { a, b, c, d, e: 0.0, f: 0.0 };
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let shape = GlyphShape::new(&budget, path, Synth { slant: input.slant, bold: input.bold }, &l)?;
+    let frame = shape.frame(&drawn.bounds);
+    let [x, y] = input.origin;
+    let Some(place) = Grid::of(&l).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else { return Ok(r) };
+    r.place = Some([place.phase.x.into(), place.phase.y.into(), place.dx, place.dy]);
+
+    struct Out<'a> {
+        out: &'a mut dyn FnMut(Option<[f64; 2]>),
+        by: Point,
+        frame: Rect,
+        loops: u64,
+        points: u64,
+        inside: bool,
+    }
+    impl crate::geom::stroke::LoopSink for Out<'_> {
+        fn begin(&mut self) -> Result<(), Error> {
+            self.loops = self.loops.saturating_add(1);
+            (self.out)(None);
+            Ok(())
+        }
+        fn point(&mut self, p: Point) -> Result<(), Error> {
+            self.points = self.points.saturating_add(1);
+            let f = self.frame;
+            self.inside &= f.x0 <= p.x && p.x <= f.x1 && f.y0 <= p.y && p.y <= f.y1;
+            (self.out)(Some([p.x + self.by.x, p.y + self.by.y]));
+            Ok(())
+        }
+    }
+    let by = Point::new(place.dx.into(), place.dy.into());
+    let mut sink = Out { out, by, frame, loops: 0, points: 0, inside: true };
+    let start = budget.work();
+    shape.draw(&budget, place.phase, &mut sink)?;
+    let work = budget.work().saturating_sub(start);
+    r.loops = [sink.loops, shape.loops];
+    r.points = [sink.points, shape.points];
+    r.work = [work, shape.work];
+    if !sink.inside {
+        r.check = Check::Violation("型の点が、型の箱の外にある");
+    } else if r.loops[0] > r.loops[1] || r.points[0] > r.points[1] || r.work[0] > r.work[1] {
+        r.check = Check::Violation("型の輪・点・手間のどれかが、上限を超えた");
+    }
+    Ok(r)
+}

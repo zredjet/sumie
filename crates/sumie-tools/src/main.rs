@@ -23,6 +23,7 @@ mod gen_disallowed;
 mod gen_fonts;
 mod gen_heavy;
 mod gen_unicode;
+mod glyph_shape;
 mod image;
 mod inject;
 mod json;
@@ -79,6 +80,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges] [--against skrifa [--jobs N]] | --hostile [--repeat N]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）。--against skrifa は、名前・値・全部の字の字形を skrifa と照らし、違いがあれば誤り。--hostile は、手間を使い切ろうとする自作の書体で、1 単位が 2 ns を超えないかを見る
   check-outlines [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--out <file>]
                                                                          字形の輪郭を skrifa と照らす（M5 の単位 G。既定は --fonts system --jobs 4。<dir> はフォルダの直下の ttf・otf・ttc だけ）。理由の分からない違い・壊れた字形・上限に当たる字形・読めない書体があれば誤り
+  glyph-shape < 求め.tsv                                                   字の型（平坦化した輪。合成の太字も）を <path> の d に書き出す（M5 の単位 P。Chrome の <text> と絵で比べるため。欄は glyph_shape.rs の頭）
   font-pick <問い.tsv> [--fonts system|<dir>] [--add <file>,…] [--out <file>] [--svg <dir>] [--per N]   sumie と resvg が選んだ書体を表に書き、同じ問いを Chrome に見せる SVG を作る（M5 の単位 F）
   check-variations [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--glyphs N] [--out <file>]
   check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]
@@ -123,6 +125,7 @@ fn main() {
         "check-aat" => check_aat::run(rest),
         "check-fonts" => check_fonts::run(rest),
         "check-outlines" => check_outlines::run(rest),
+        "glyph-shape" => glyph_shape::run(rest),
         "font-pick" => font_pick::run(rest),
         "check-variations" => check_variations::run(rest),
         "check-lint-probe" => lint_probe::run(rest),

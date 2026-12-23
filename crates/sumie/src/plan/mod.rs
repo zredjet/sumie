@@ -13,6 +13,7 @@
 //!   同じ形の式なので、全体に含まれる範囲の見積もりは `RenderEstimate.render` を超えない（FR-OUT-06）
 
 mod fx;
+pub(crate) mod glyph;
 pub(crate) mod image;
 mod marks;
 pub(crate) mod tile;
