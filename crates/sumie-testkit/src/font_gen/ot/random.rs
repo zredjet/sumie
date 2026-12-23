@@ -448,13 +448,17 @@ impl Gen<'_> {
                 let (left, right) = (side(self), side(self));
                 kern_offsets((1 + self.below(4), &left), (1 + self.below(4), &right), &values)
             } else {
-                let glyphs = *self.r.pick(&[3u16, 6, GLYPHS]).expect("空でない");
+                let glyphs = *self.r.pick(&[0u16, 1, 3, 6, GLYPHS, GLYPHS]).expect("空でない");
                 let mut small = |n: u16, most: u16| -> Vec<u8> { (0..n).map(|_| self.below(most) as u8).collect() };
                 let (left, right) = (small(glyphs, 4), small(glyphs, 4));
                 let (rows, columns) = (1 + small(1, 3)[0], 1 + small(1, 3)[0]);
                 let index = small(u16::from(rows * columns), count as u16 + 1);
                 kern_indexed(&left, &right, &values, columns, &index)
             };
+            // 後ろの余り
+            if let (true, KernPairs::Raw(_, body)) = (self.r.chance(1, 4), &mut k.1) {
+                body.extend([0, 1, 0, 1]);
+            }
         }
     }
 

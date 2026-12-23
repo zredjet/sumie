@@ -15,8 +15,8 @@ kern 75 731c74430e4333b8
 substitution-kern 904 bd08c78d26df8942
 all-1 10785 be85c6cbbc755f72
 all-2 2761 a3cf8e7be2981981
-odd-1 2454 e21071934a628409
-odd-2 5684 ea3bb642783f76d2
+odd-1 911 45b0b4f6addd3f7a
+odd-2 976 fe691dd28836025a
 odd-kern 72 2165d9ae11baf83f
 bomb-doubling 9069 89210c362b9ee925
 bomb-nested-doubling 18061 9bbc79a916d3b19d
