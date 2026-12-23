@@ -93,7 +93,8 @@ pub fn shape_case(data: &[u8]) -> ShapeCase {
     for s in &mut case.item.spans {
         let kept = case.values.last().copied().filter(|_| d.below(3) != 0);
         let v = kept.unwrap_or_else(|| ShapeValues {
-            size: d.pick(&[0.0, 0.0, 12.0, 0.001, 1000.0, 1e30]),
+            // 0 は 16 px、負は 0 px のこと
+            size: d.pick(&[0.0, -1.0, 12.0, 0.001, 1000.0, 1e30]),
             word_spacing: d.pick(&[0.0, 0.0, -3.0, 7.5]),
             // 決まったビット（32 個のうち 27 個）の 1 つか 2 つ
             variants: if d.below(3) == 0 { 1 << d.below(27) | 1 << d.below(27) } else { 0 },

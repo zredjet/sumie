@@ -12,7 +12,7 @@ use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
 use crate::text::input::TextInput;
 use crate::text::shape::{Shaper, TextDocs};
-use crate::text::shaped::{ShapedText, glyph_flags, marks};
+use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::space::EM_PARTS;
 use crate::text::steps::glyph_limit;
 
@@ -141,7 +141,8 @@ pub fn shape_spans(
 ///   初めの字形は並びの初めの字から始まる。もとの字は、全体の字の中
 /// - M6 で描く並びには、字形がない。書体の持たない字の印は、.notdef にだけ付く
 /// - 字形の数は頭打ちの内。1 em・倍率・量も決まった範囲。主な書体で描く並びの座標と倍率は、[`Shaper::main_font`] の答えと同じ
-/// - 覚えがあってもなくても、答えは同じ
+/// - 並びの字の値の組は、番号が違っても中身が同じ
+/// - 覚えがあってもなくても、答えは同じ。文の後ろ半分だけを組んだ答えは、全体を先に組んだ組み手と、新しい組み手とで同じ
 /// - 勘定が崩れない・1 回の払いが中止の間隔の内
 pub fn shape_texts(set: &crate::FontSet, style: &crate::StyleDefaults<'_>, spans: &[ItemSpan<'_>]) -> ShapeOutcome {
     shape_texts_with(set, style, spans, &Never)
@@ -206,6 +207,14 @@ fn run_shape_texts<'b>(
         }
         for r in shaped.runs.as_slice() {
             let Some(style) = input.style(r.style) else { continue };
+            let head = docs.book.numbers(&input, docs.selector, style)?;
+            for c in r.chars.of(input.chars).iter().filter(|c| c.style != r.style) {
+                let Some(other) = input.style(c.style) else { continue };
+                let numbers = docs.book.numbers(&input, docs.selector, other)?;
+                if !head.alike(style, &numbers, other) {
+                    return Ok(Check::Violation("並びの中に、中身の違う値の組がある"));
+                }
+            }
             let main = shaper.main_font(docs, &input, style)?;
             if !(main.scale >= 0.0 && main.scale <= MOST_SCALE && main.aspect > 0.0 && main.aspect.is_finite()) {
                 return Ok(Check::Violation("主な書体の倍率か寸法がおかしい"));
@@ -219,6 +228,23 @@ fn run_shape_texts<'b>(
         let again = shaper.shape_text(docs, &input)?;
         if again.glyphs.as_slice() != shaped.glyphs.as_slice() || again.runs.as_slice() != shaped.runs.as_slice() {
             return Ok(Check::Violation("組み手の覚えで、組みが変わった"));
+        }
+        let half = input.chars.get(input.chars.len() / 2..).unwrap_or(&[]);
+        let half = TextInput { chars: half, ..input };
+        let after = shaper.shape_text(docs, &half)?;
+        let same = with_docs(budget, set, &lists, |fresh, own| {
+            let first = fresh.shape_text(own, &half)?;
+            // 座標の番号は組み手ごとに違うので、中身で比べる
+            let mut runs = first.runs.as_slice().iter().zip(after.runs.as_slice());
+            Ok(first.glyphs.as_slice() == after.glyphs.as_slice()
+                && first.runs.len() == after.runs.len()
+                && runs.all(|(a, b)| {
+                    *a == ShapedRun { coords: a.coords, ..*b }
+                        && own.variations.coords(a.coords) == docs.variations.coords(b.coords)
+                }))
+        })?;
+        if !same {
+            return Ok(Check::Violation("前に組んだ文で、組みが変わった"));
         }
         shaper.forget_always();
         let plain = shaper.shape_text(docs, &input)?;
@@ -327,10 +353,10 @@ fn broken(
         if count > most(each) {
             return Some("字形の数が、頭打ちを超えた");
         }
-        // 付いた先が、隣の書体の側の字形（この並びにない）のこともある
-        let all = most(input.chars.len());
-        if r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > all)) {
-            return Some("`trak` の量を足す回数が、ありうる字形の数より多い");
+        let own = r.glyphs.of(shaped.glyphs.as_slice());
+        let tracked = own.iter().filter(|g| g.flags & glyph_flags::TRACKED != 0).count();
+        if own.iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > tracked)) {
+            return Some("`trak` の量を足す回数が、並びの足す字形の数より多い");
         }
     }
     // 書体が 1 つもなければ、並びは出ない

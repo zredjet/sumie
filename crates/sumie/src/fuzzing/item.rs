@@ -59,7 +59,7 @@ pub struct ItemSpan<'a> {
 /// 区切りの場所を（違いのほかでは）変えない、組みにだけ効く値。`Default` は、どれも初めの値。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ItemValues {
-    /// `font-size`（0 なら 16）
+    /// `font-size`（0 なら 16、負なら 0）
     pub size: f64,
     pub word_spacing: f64,
     /// `font-variant` の値（`text::input::variants` のビット）
@@ -217,7 +217,11 @@ impl<'b> Text<'b> {
                 weight: s.font.weight,
                 stretch: s.font.stretch,
                 angle,
-                size: if v.size == 0.0 { 16.0 } else { v.size },
+                size: match v.size {
+                    0.0 => 16.0,
+                    s if s < 0.0 => 0.0,
+                    s => s,
+                },
                 letter_spacing: s.spacing,
                 word_spacing: v.word_spacing,
                 adjust: if v.adjust.1 < 0.0 { 0.0 } else { v.adjust.1 },
