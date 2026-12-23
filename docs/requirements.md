@@ -94,7 +94,7 @@
 |---|---|---|
 | FR-SH-01 | M | `path`：パスのデータの文法すべて（暗黙の命令の繰り返し・区切りのない数・弧の旗の詰め書き）。途中で壊れていれば、そこまでを描く（SVG の誤りの扱い）。弧は SVG 1.1 の付録 F の式で中心の形に直し、半径が足りなければ広げる |
 | FR-SH-02 | M | `rect`（`rx`・`ry` の `auto` と半分への切り詰め）・`circle`・`ellipse`（SVG 2 の `auto`）・`line`・`polyline`・`polygon`（数が奇数なら最後を捨てる）。大きさが 0 か負なら描かない |
-| FR-SH-03 | M | `pathLength`（破線と textPath の `startOffset` の割合に効く。Chrome と同じ。resvg は読まない。ADR-91 (2)。non-scaling-stroke との組み合わせと `pathLength="0"`（実線）は ADR-95） |
+| FR-SH-03 | M | `pathLength`（破線と、textPath の `startOffset` の数に効く。`startOffset` の % は道の長さに対する割合で、`pathLength` に依らない。Chrome と同じ。resvg は読まない。ADR-91 (2)。non-scaling-stroke との組み合わせと `pathLength="0"`（破線は実線になる）は ADR-95。textPath での `pathLength="0"` は ADR-240 (3)） |
 | FR-SH-04 | M | 長さの単位：数・px・in・cm・mm・Q・pt・pc・em・ex（em の半分）・ch（em の半分）・ic（1em）・cap（0.7em）・lh（`line-height` の計算した値）・rlh（根の要素の `line-height`）・rem・%（向きに応じた表示の領域の幅・高さ・対角の √2 で割ったもの）・vw・vh・vmin・vmax・vi・vb（横書きなので vi は vw、vb は vh。`@media` と同じ文書の大きさから。中身で大きさが決まる文書では壊れた値）。ch・ic・cap は読む段にフォントがないので CSS Values 4 の代わりの値（ADR-74）。ex・lh・rlh も含めて、M5 でも書体の寸法では解かない（ADR-219 (10)）。単位の大文字小文字は区別しない（ADR-66 (4)）。CSS の宣言では、単位のない長さは SVG のプロパティ（x・y・r・rx・ry・cx・cy・stroke-width・stroke-dashoffset・baseline-shift・stroke-dasharray）だけが受ける（属性はどれも受ける。Chrome と同じ。ADR-74）。`calc()`・`var()` は M1 では読まずに壊れた値として警告する |
 
 ### 2.4 塗りと線（FR-PT）
@@ -138,22 +138,22 @@
 
 | ID | 優先 | 要件 |
 |---|---|---|
-| FR-TX-01 | M | `text`・`tspan`・`textPath`（`href`・`startOffset`・SVG 2 の `path` は resvg が受けるなら）。textPath の弧長の精度は倍率に依らない量で決める（木を作る段は倍率を知らない。ADR-43）。`tref` は描かない（ADR-227 (8)） |
+| FR-TX-01 | M | `text`・`tspan`・`textPath`（`href`・`startOffset`・`side`・SVG 2 の `path` 属性）。`path` 属性が読めれば `href` より優先する。参照先は `path` 要素だけで、ほかの図形なら描かず警告する。あとに続く字は道の終わりから始める（どれも Chrome と同じ。ADR-240 (4)・ADR-244）。textPath の弧長の精度は倍率に依らない量で決め（木を作る段は倍率を知らない。ADR-43）、1 つの区間を分ける数に頭打ちを置く（ADR-240 (3)）。`tref` は描かない（ADR-227 (8)） |
 | FR-TX-02 | M | `x`・`y`・`dx`・`dy`・`rotate` の並び（SVG 2 の addressable character ごと。符号位置ごとで、畳んだ空白は数えない。記号（Mn・Me）には位置を付けず、`x`・`y` が途中にある合字はほどく。Chrome と同じ。ADR-219 (13)(d)・ADR-223 (7)）・text の塊（chunk）ごとの `text-anchor` |
 | FR-TX-03 | M | `font-family`・`font-size`・`font-weight`・`font-style`・`font-stretch`・`font` の一括の書き方・`font-variant`（合字・数字・小型の大文字・東アジア・上付きと下付き。小型の大文字を書体が持たなければ合成する：FR-TX-17）・`font-kerning`・`font-feature-settings`・`font-size-adjust`・`font-synthesis`（後ろの 4 つは CSS だけで読む。ADR-223 (9)） |
 | FR-TX-04 | M | `letter-spacing`・`word-spacing`・`textLength`・`lengthAdjust`（`spacing`・`spacingAndGlyphs`）。`letter-spacing` が 0 でなければ合字をやめる。% は文字の大きさに対する割合（ADR-223 (8)）。`textLength` は SVG 2 の手順で、0 と負は無視する（ADR-227 (2)） |
-| FR-TX-05 | M | `text-decoration`（下線・上線・取り消し線。線の位置と太さはフォントの post・OS/2 から。塗りは装飾を付けた要素のもの） |
-| FR-TX-06 | M | `dominant-baseline`・`alignment-baseline`・`baseline-shift`（resvg が受ける範囲） |
+| FR-TX-05 | M | `text-decoration`（下線・上線・取り消し線。線の形は実線・二重・点・破線・波）（M6）。Chrome と同じに描く：太さは文字の大きさ ÷ 10（`text-decoration-thickness` の `from-font`・長さ・% も読む）、下線と上線は字の輪郭に当たる所を途切れさせ、塗りと線（stroke）は、その字に届く装飾のうちいちばん内側の、装飾を書いた要素のもの。`text-decoration-color`・`text-decoration-skip-ink`・`text-underline-offset`・`text-underline-position` は読まない（ADR-241） |
+| FR-TX-06 | M | `dominant-baseline`・`alignment-baseline`・`baseline-shift`（M6。値は Chrome と同じ：ADR-242） |
 | FR-TX-07 | M | 空白の扱い：`xml:space` と CSS の `white-space`・`white-space-collapse`（両方あれば CSS）。続く空白は tspan の境をまたいで数え、改行とタブは空白 1 つ（Chrome と同じ。ADR-219 (13)(d)・ADR-223 (6)） |
-| FR-TX-08 | M | 文字の塗りと線は他の図形と同じ（グラデーションの外接矩形は text 全体）。`paint-order` も効く。字形の位置の寄せ（軸に沿った字形は横 1/4 画素・縦は整数、回した字形は縦横 1/4 画素、描く大きさが 256 px を超える字形は寄せない。境は ADR-228 (1)〜(3)）と、寄せる字形の曲線の粗さ（弦からのずれが縦横それぞれ 0.2 画素以下）は macOS の Chrome と同じにする。Chrome の字形の太らせと、描く大きさ（変形と倍率のあと）が整数で 18 px 以下のときの高さの合わせは、真似ない（高さの合わせは、M5 の照らしで単純な規則が見つからなかった。ADR-228 (5)）。ADR-219 (8)(9)。文字の外接矩形は、送りの箱と字の形の和（ADR-227 (3)）。半透明の塗りと線は 1 字ずつ重ねる（ADR-227 (4)）。tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` も効く（ADR-227 (8)） |
+| FR-TX-08 | M | 文字の塗りと線は他の図形と同じ（グラデーションの外接矩形は text 全体）。`paint-order` も効く。字形の位置の寄せ（軸に沿った字形は横 1/4 画素・縦は整数、回した字形は縦横 1/4 画素、描く大きさが 256 px を超える字形は寄せない。境は ADR-228 (1)〜(3)）と、寄せる字形の曲線の粗さ（弦からのずれが縦横それぞれ 0.2 画素以下）は macOS の Chrome と同じにする。Chrome の字形の太らせと、描く大きさ（変形と倍率のあと）が整数で 18 px 以下のときの高さの合わせは、真似ない（高さの合わせは、M5 の照らしで単純な規則が見つからなかった。ADR-228 (5)）。ADR-219 (8)(9)。文字の外接矩形は、送りの箱と字の形の和（ADR-227 (3)）で、装飾の線は入れない（ADR-241）。半透明の塗りと線は 1 字ずつ重ねる（ADR-227 (4)）。tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` も効く（ADR-227 (8)） |
 | FR-TX-09 | M | 和文の横書き（かな・漢字・全角の約物。異体字セレクタ（cmap の形式 14）を含む）（M5）。約物の並びを既定で詰める（`text-spacing-trim: space-all` で止め、`trim-start` で文の頭の開き括弧も詰める。ADR-223 (9)・ADR-226） |
 | FR-TX-10 | M | ラテン文字・ギリシャ文字・キリル文字（M5）：OpenType の書体ではカーニング（GPOS のペアと OpenType の `kern`）・合字（GSUB の `liga`・`clig`）・文脈の置き換え（`calt`・`ccmp`・`locl`。`locl` は `lang`・`xml:lang` の言語で切り替える：ADR-223 (10)）・結合の記号の位置（GPOS の mark・mkmk）。AAT だけの書体（Times・Helvetica・Courier・Apple Chancery など。macOS のシステムのフォント 787 書体のうち 165）では `morx` の非文脈・合字・文脈の副表・`kerx`（`ankr`）・Apple の形の `kern`・`trak`（ADR-29）。組版の方式の選び方は HarfBuzz・harfrust と同じにし（architecture.md §7.1。ADR-36）、`trak` は `trak` と `STAT` の両方を持つ書体に当てる（Chrome の `system-ui` と同じ。ADR-219 (12)） |
-| FR-TX-11 | M | 双方向（UAX #9）・ヘブライ文字・アラビア文字（接続の形 `init`・`medi`・`fina`・`isol`・`rlig`、AAT の書体（GeezaPro・Raanana など）では `morx` の並べ替え・挿入を含むすべての副表）。Kura は今 resvg（harfrust）でこれらを描けている（M6。ADR-14・ADR-29） |
-| FR-TX-12 | M | 縦書き（`writing-mode` の `tb`・`tb-rl`・`vertical-rl`・`vertical-lr`。`vert`・`vrt2`・vmtx・UAX #50 の向き。resvg が受ける値に合わせる）（M6。重ければ v1.x へ回すことを相談する。ADR-14） |
+| FR-TX-11 | M | 双方向（UAX #9）・ヘブライ文字・アラビア文字（接続の形 `init`・`medi`・`fina`・`isol`・`rlig`、AAT の書体（GeezaPro・Raanana など）では `morx` の並べ替え・挿入を含むすべての副表）。接続のあるほかの文字（シリア文字・ンコ文字など）も、断らずに同じ仕組みで組む。Kura は今 resvg（harfrust）でこれらを描けている（M6。ADR-14・ADR-29・ADR-240 (5)(6)） |
+| FR-TX-12 | M | 縦書き（`writing-mode` の `tb`・`tb-rl`・`vertical-rl`・`vertical-lr`・`sideways-rl`・`sideways-lr` と `text-orientation`。`vert`・`VORG`・vmtx・UAX #50 の向き）。Chrome に合わせる：`vrt2`・`vkrn`・`vpal` は `font-feature-settings` に書かれたときだけ当て、`tspan` に書いた `writing-mode` は効かせない（M6。ADR-240 (1)・ADR-243・ADR-244） |
 | FR-TX-13 | C | インド系の文字の並べ替え・カラーの絵文字（sbix・CBDT・COLR）（ADR-14。sbix は画像のデコードが要るので、あとで ADR-16 の口を使える） |
 | FR-TX-14 | M | 可変フォント（fvar・gvar・avar・HVAR・MVAR）：`wght`・`wdth`・`slnt`・`ital`・`opsz` の軸を CSS の値と文字の大きさに合わせて動かし、`font-variation-settings` を当てる（M5。resvg も Chrome も軸を動かすことを確かめた。ADR-219 (1)）。CFF2 は v1 の外 |
 | FR-TX-15 | M | フォントの形式：TrueType（glyf）・OpenType CFF・TTC。cmap は形式 0・4・6・12・13・14。WOFF・WOFF2・CFF2・ビットマップだけのフォントは v1 の外 |
-| FR-TX-16 | M | `text-rendering` は塗り方を変えず、`optimizeSpeed` は合字だけをやめ、`geometricPrecision` は送りと字形の大きさを変形の倍率に依らせない（Chrome と同じ。ADR-223 (9)・ADR-227 (5)）。`direction`・`unicode-bidi` は、resvg と Chrome が違えば Chrome に寄せる（M6 で照らす。ADR-219 (13)(d)） |
+| FR-TX-16 | M | `text-rendering` は塗り方を変えず、`optimizeSpeed` は合字だけをやめ、`geometricPrecision` は送りと字形の大きさを変形の倍率に依らせない（Chrome と同じ。ADR-223 (9)・ADR-227 (5)）。`direction`・`unicode-bidi` は、resvg と Chrome が違えば Chrome に寄せ（ADR-219 (13)(d)）、`-webkit-isolate`・`-webkit-isolate-override`・`-webkit-plaintext` はもとの値と同じに扱う（M6。ADR-240 (5)） |
 | FR-TX-17 | M | 合成：太字・斜体の書体がないときの太らせと傾け、小型の大文字がないときの `small-caps`（0.7 倍に縮めた大文字）（M5。ADR-219 (7)・ADR-223 (9)・ADR-224・ADR-227 (1)） |
 
 ### 2.8 フォント（FR-FO）
