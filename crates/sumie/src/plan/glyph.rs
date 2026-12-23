@@ -583,16 +583,21 @@ impl Loops for Placed<'_, '_> {
     fn chords(&mut self, seg: &PathSeg, h: &Halves, pen: &Side, u: Point, v: Point) -> Result<(), Error> {
         let all = h.most();
         let (mut at, mut from, mut last) = (0u32, start_point(seg), u);
+        // 点の計算の丸めの残りは、弦の両端でなく、制御点の座標の大きさで決まる（両端は原点に来うる）
+        let noise = NOISE * spread(seg);
         while at < all {
             at = h.after(at);
             let to = if at >= all { end_point(seg) } else { point_at(seg, f64::from(at) / f64::from(all)) };
             let along = Point::new(to.x - from.x, to.y - from.y);
             // 行って戻る先をまたぐ弦は、長さがほとんど 0 になりうる：丸めの残りを向きとして読まない
-            if wide(along) > NOISE * (wide(from) + wide(to)) {
+            if wide(along) > noise {
                 let along = unit(along);
                 pen.turn(from, last, along, false, self)?;
                 self.point(pen.off(to, along))?;
                 (from, last) = (to, along);
+            } else {
+                // 点を置かない弦の分（数える側は、弦ごとに 5 つの点を見込んでいる）
+                self.budget.spend(cost::FLATTEN_POINT)?;
             }
         }
         pen.turn(from, last, v, false, self)
@@ -728,6 +733,15 @@ fn start_point(seg: &PathSeg) -> Point {
         | PathSeg::Cubic(a, ..)
         | PathSeg::ArcTo(a, _)
         | PathSeg::Close(a, _) => a,
+    }
+}
+
+/// 曲線の点の座標の大きさの和（縦横の大きい方）。
+fn spread(seg: &PathSeg) -> f64 {
+    match *seg {
+        PathSeg::Quad(a, b, c) => wide(a) + wide(b) + wide(c),
+        PathSeg::Cubic(a, b, c, d) => wide(a) + wide(b) + wide(c) + wide(d),
+        _ => wide(start_point(seg)) + wide(end_point(seg)),
     }
 }
 

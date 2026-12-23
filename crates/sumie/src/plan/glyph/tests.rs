@@ -10,7 +10,7 @@
 use super::*;
 use crate::cancel::Never;
 use crate::error::Stage;
-use crate::geom::PathWriter;
+use crate::geom::{ARC, CLOSE, LINE, PathWriter};
 use crate::mem::MVec;
 use sumie_testkit::chacha::ChaCha;
 
@@ -956,6 +956,8 @@ fn folded_curves_keep_their_round_tips() {
         let mut int = |lo: i32, n: u32| f64::from(lo) + (r.unit_f64() * f64::from(n)).floor();
         let (a, d) = (p(int(300, 200), int(300, 200)), p(int(-12, 25), int(-12, 25)));
         let even = d.x.abs().max(d.y.abs()) >= 4.0;
+        // 半分は、その弦の両端（向きの 3 倍の所）を原点に置く：両端の座標からは、丸めの残りの大きさが分からない
+        let a = if even && k % 8 == 0 { p(-3.0 * d.x, -3.0 * d.y) } else { a };
         let len = d.x.hypot(d.y);
         if len < 3.0 {
             continue;
@@ -1196,5 +1198,99 @@ fn shapes_pay_for_every_step() {
             4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring)
         };
         assert_eq!(b.work() - start, want + points, "{bold}");
+    }
+}
+
+/// 半分の中で S の字に曲がる 3 次は、端の向きが揃っていても、まっすぐとみなさない（外の輪は曲線のすぐ横を通る）。
+#[test]
+fn an_s_shaped_half_is_not_straight() {
+    let p = Point::new;
+    let seg = PathSeg::Cubic(p(0.0, 0.0), p(0.2, 0.0), p(0.6, 0.6), p(1.0, -0.6));
+    let build = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(0.0, 0.0)).unwrap();
+        w.cubic_to(p(0.2, 0.0), p(0.6, 0.6), p(1.0, -0.6)).unwrap();
+        w.close().unwrap();
+    };
+    let (r, _) = rings(&build, Synth { slant: 0, bold: 1_311 }, &upright(256.0), NONE);
+    for i in 0..=400 {
+        let q = point_at(&seg, f64::from(i) / 400.0);
+        // 太さの半分は 2.56 画素
+        let d = distance(&r.0[0], p(q.x * 256.0, -q.y * 256.0));
+        assert!(d < 2.56 + 0.4, "{i} {d}");
+    }
+}
+
+/// 命令と座標がでたらめな輪郭（弧・知らない命令・移動や閉じる命令のない列・数の食い違い・有限でない数）でも、落ちず、輪・点・手間の
+/// 上限を守る。
+#[test]
+fn raw_outlines_stay_in_the_limits() {
+    let mut r = ChaCha::from_u64(0x7261_7770);
+    for k in 0..20_000 {
+        let verbs: Vec<u8> = (0..r.below(9))
+            .map(|_| [MOVE, LINE, QUAD, CUBIC, ARC, CLOSE, MOVE_IMPLICIT, 200][r.below(8) as usize])
+            .collect();
+        let want: usize = verbs.iter().map(|&v| coords_of(v)).sum();
+        let len = if k % 4 == 0 { r.below(60) as usize } else { want };
+        let mut number = || match r.below(if k % 3 == 0 { 24 } else { 8 }) {
+            0..=15 => (r.unit_f64() * 1000.0).floor() / 1000.0,
+            16 => 0.0,
+            17 => f64::NAN,
+            18 => f64::INFINITY,
+            19 => f64::NEG_INFINITY,
+            20 => f64::MIN_POSITIVE / 8.0,
+            21 => 1e300,
+            _ => -1e9 * r.unit_f64(),
+        };
+        let coords: Vec<f64> = (0..len).map(|_| number()).collect();
+        let l = if k % 5 == 0 {
+            Transform { a: number(), b: number(), c: number(), d: number(), e: 0.0, f: 0.0 }
+        } else {
+            upright(40.0)
+        };
+        let s = [PLAIN, synth(0.25, 0.04), Synth { slant: i32::MIN, bold: i32::MAX }][k % 3];
+        let b = budget();
+        let shape = GlyphShape::new(&b, PathRef { verbs: &verbs, coords: &coords }, s, &l).unwrap();
+        let (start, mut out) = (b.work(), Count::default());
+        shape.draw(&b, GlyphPhase { x: 1, y: 2 }, &mut out).unwrap();
+        assert!(out.loops <= shape.loops && out.points <= shape.points, "{verbs:?} {coords:?} {l:?}");
+        assert!(b.work() - start <= shape.work, "{verbs:?} {coords:?} {l:?}");
+    }
+}
+
+/// 輪と点の数だけを数える口（始まりのない点も受ける）。
+#[derive(Default)]
+struct Count {
+    loops: u64,
+    points: u64,
+}
+
+impl LoopSink for Count {
+    fn begin(&mut self) -> Result<(), Error> {
+        self.loops += 1;
+        Ok(())
+    }
+
+    fn point(&mut self, _: Point) -> Result<(), Error> {
+        self.points += 1;
+        Ok(())
+    }
+}
+
+/// 字形の輪郭に来ないはずの弧は、終わりの点への線として扱う。
+#[test]
+fn arcs_become_lines() {
+    let b = budget();
+    let coords = [0.1, 0.1, 0.4, 0.4, 0.3, 0.0, 0.0, 0.3, 0.2, 1.4, 0.7, 0.6, 0.2, 0.7];
+    let arc = PathRef { verbs: &[MOVE, ARC, LINE, CLOSE], coords: &coords };
+    let Some(PathSeg::ArcTo(_, to)) = arc.segments().nth(1) else { panic!("弧でない") };
+    let coords = [0.1, 0.1, to.end.x, to.end.y, 0.2, 0.7];
+    let line = PathRef { verbs: &[MOVE, LINE, LINE, CLOSE], coords: &coords };
+    for s in [PLAIN, synth(0.0, 0.04)] {
+        let [x, y] = [arc, line].map(|path| {
+            let mut out = Rings::default();
+            GlyphShape::new(&b, path, s, &upright(40.0)).unwrap().draw(&b, NONE, &mut out).unwrap();
+            out
+        });
+        assert_eq!(x, y);
     }
 }
