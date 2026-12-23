@@ -8221,3 +8221,50 @@ fn skipped_templates_emit_nothing() {
     // 節：mask の中身 2 つ・line・rect・rect の mask の写し 2 つ
     assert_eq!(build(&src).unwrap().nodes.len(), 6);
 }
+
+/// 層（不透明度・混ぜ方の群。自分も）のただ 1 つの中身の filter の要素だけに、要る範囲を切る印が付く（見える矩形の効果の
+/// `single`）。ほかの中身・mask・型紙の中の filter には付かない（M4 の単位 E2c。ADR-214 (4)(c)）。
+#[test]
+fn only_the_sole_content_of_a_layer_is_marked() {
+    let f = "<filter id=\"f\"><feFlood result=\"k\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"k\" scale=\"9\"/></filter>\
+             <filter id=\"g\" filterUnits=\"userSpaceOnUse\" width=\"9\" height=\"9\"><feFlood/></filter>";
+    let one = "<rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>";
+    let rect = "<rect width=\"5\" height=\"5\" stroke=\"red\"/>";
+    let mask = format!("<mask id=\"m\">{one}</mask>");
+    // 見える矩形の効果（1 つめ）の印の並び
+    let marks = |body: &str| {
+        let t = build_free(&svg(&format!("{f}{body}")));
+        let seen = t.effects.as_slice().iter().filter(|e| e.own == crate::tree::EFFECT_VISIBLE).map(|e| e.single);
+        let seen: Vec<u8> = seen.collect();
+        assert!(seen.chunks(2).all(|p| p.len() == 2 && p[1] == 0), "{body}");
+        seen.chunks(2).map(|p| p[0]).collect::<Vec<_>>()
+    };
+    for (body, want) in [
+        (one.replace("/>", " opacity=\".5\"/>"), vec![1]),
+        (one.replace("/>", " style=\"mix-blend-mode:screen\"/>"), vec![1]),
+        (format!("<g opacity=\".5\"><g><g>{one}</g></g></g>"), vec![1]),
+        (format!("<g opacity=\".5\"><g mask=\"url(#none)\">{one}</g></g>"), vec![1]),
+        (format!("<g opacity=\".5\"><g filter=\"url(#f)\">{rect}{rect}</g></g>"), vec![1]),
+        (one.to_string(), vec![0]),
+        (format!("<g style=\"isolation:isolate\">{one}</g>"), vec![0]),
+        (format!("<g opacity=\".5\">{rect}{one}</g>"), vec![0]),
+        (format!("<g opacity=\".5\">{one}{rect}</g>"), vec![0]),
+        (format!("<g opacity=\".5\">{one}{one}</g>"), vec![0, 0]),
+        (format!("<g opacity=\".5\"><g filter=\"url(#g)\"/>{one}</g>"), vec![0]),
+        (format!("<g opacity=\".5\">{one}<g filter=\"url(#g)\"/></g>"), vec![0]),
+        (format!("<g>{one}</g><g opacity=\".5\">{rect}</g>"), vec![0]),
+        (format!("{mask}<g opacity=\".5\" mask=\"url(#m)\">{rect}</g>"), vec![0]),
+        (format!("{mask}<g opacity=\".5\"><g mask=\"url(#m)\">{rect}</g></g>"), vec![0]),
+        (format!("{mask}<g opacity=\".5\"><g mask=\"url(#m)\">{one}</g></g>"), vec![0, 0]),
+        // 層の中で filter のある型紙を閉じたら、どちらにも付けない（型紙の中の filter に付けないため）
+        (format!("<g opacity=\".5\">{one}{mask}</g><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/>"), vec![0, 0]),
+        (
+            format!(
+                "<g opacity=\".5\">{one}<mask id=\"m\">{rect}</mask></g><rect width=\"5\" height=\"5\" mask=\"url(#m)\"/>"
+            ),
+            vec![1],
+        ),
+    ] {
+        assert_eq!(marks(&body), want, "{body}");
+    }
+}

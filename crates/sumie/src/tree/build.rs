@@ -1299,6 +1299,10 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 t.rel = u8::from(o.vall & VALL_REL != 0);
             }
         }
+        // 型紙の中の filter は、外の層の中身ではない（M4 の単位 E2c）
+        if o.held != 0 {
+            out.sole = [crate::xml::NONE, 0];
+        }
         // 外の群の範囲に型紙が入った
         if let Some(p) = out.open.last_mut() {
             p.tmpl = 1;
@@ -1666,8 +1670,8 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         }
         // 中身の節がなくても残す群があることを、外の群まで伝える（M4 の単位 C）
         if (held_filter && layered) || o.held != 0 {
-            // 外の要素の中に先に描くものがあるか、mask を掛けたか、型紙の中なら、外の層のただ 1 つの中身ではない（M4 の単位 E2c）
-            if o.kind != 0 || o.fx[1] != crate::xml::NONE || p.nodes > 0 || p.held != 0 {
+            // mask を掛けた中身は、外の層で切らない（M4 の単位 E2c）
+            if o.fx[1] != crate::xml::NONE && o.fx[1] != FX_DEAD {
                 out.sole = [crate::xml::NONE, 0];
             }
             p.held = 1;
@@ -2353,8 +2357,8 @@ struct Out<'b> {
     root_box: Rect,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
     root_blend: bool,
-    /// 最後に閉じた filter の要素：中身の見える矩形の効果の番号（なければ NONE）と、中の節の数。前にも外にもほかに描くものがない間だけ
-    /// 残す（層のただ 1 つの中身かを、層を閉じるときに決める。M4 の単位 E2c）
+    /// 最後に閉じた filter の要素：中身の見える矩形の効果の番号（なければ NONE）と、中の節の数。層を閉じるとき、層の中の節の数が同じなら、
+    /// ただ 1 つの中身（残る filter の要素はどれも節を 1 つ以上持つ。M4 の単位 E2c）
     sole: [u32; 2],
     /// 外接矩形の要る開いた要素の数（clip-path・mask の群。0 なら図形の外接矩形を求めない）
     bbox_need: u32,

@@ -801,6 +801,23 @@ fn only_plain_tiles_of_the_source_are_the_source_itself() {
     assert_eq!([IN_SOURCE_GRAPHIC, IN_SOURCE_ALPHA].map(|j| own_map(&[], &[], j)), [true, false]);
 }
 
+/// 中身をじかに読む feTile の層の箱は、折り返さなければ中身の箱のまま、折り返せば部分領域の全体。sRGB でなければどちらも部分領域。
+#[test]
+fn plain_tiles_of_the_source_keep_its_box() {
+    let (sub, src) = (bx(0, 0, 60, 40), bx(20, 10, 30, 20));
+    let zone = |pass: u8, linear: u8, from: u32| {
+        let mut t = prim(K_TILE, sub);
+        (t.tile, t.crop, t.pass, t.linear, t.inputs) = (sub, sub, pass, linear, [0, 1]);
+        let ps = &mut [t];
+        forward(ps, &[from], (src, src, true), Turn::Settle, &budget()).unwrap();
+        ps[0].zone
+    };
+    assert_eq!(zone(1, 0, IN_SOURCE_GRAPHIC), src);
+    for (pass, linear, from) in [(0, 0, IN_SOURCE_GRAPHIC), (1, 1, IN_SOURCE_GRAPHIC), (1, 0, IN_SOURCE_ALPHA)] {
+        assert_eq!(zone(pass, linear, from), sub, "{pass} {linear}");
+    }
+}
+
 /// 層のただ 1 つの中身は、要る範囲を、図形すべての箱を filter の終わりまで進めた箱で切る。
 #[test]
 fn an_only_content_is_cut_by_its_layer() {
