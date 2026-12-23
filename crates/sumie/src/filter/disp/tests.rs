@@ -412,7 +412,7 @@ fn unrounded_maps_cover_a_box() {
         [wide, bx(1, 1, 30, 20)].map(|from| tile((c, 0), 0, wide, from)),
         [(sub, RAW | DONE | TURNED), (sub, HOLE | TURNED)]
     );
-    // 折り返す矩形が中身を置く層の箱からはみ出せば、8 ビットに置く
+    // 折り返す矩形が比べる箱からはみ出せば、8 ビットに置く
     let out = |c: Cover, base: PixelBox| {
         let mut p = prim(K_TILE, sub);
         (p.tile, p.place, p.crop) = (t, corners(layer), inner);
@@ -429,6 +429,49 @@ fn unrounded_maps_cover_a_box() {
             assert_eq!(unpacked(packed((b, on))), (b, on));
         }
     }
+}
+
+/// 折り返す矩形と比べる箱：値の元の層の箱（決まった色は、中身を置く層の箱）を、値を通すだけの段がずらした分だけ動かす。
+#[test]
+fn tiles_compare_with_the_layer_the_value_came_from() {
+    let (sub, base, layer) = (bx(-50, -50, 50, 50), bx(1, 2, 30, 20), bx(5, 5, 9, 9));
+    let step = |kind: u8, by: [i64; 2]| {
+        let mut p = prim(kind, sub);
+        (p.shift, p.frac, p.place) = (by, by.map(|v| v as f64), corners(layer));
+        p
+    };
+    let pass = |pass: u8, edge: u8| {
+        let mut p = step(K_TILE, [7, -8]);
+        (p.pass, p.edge) = (pass, edge);
+        p
+    };
+    // 並び `chain` のあとの feTile の箱（塗る色の段のあとの層の箱は、部分領域まで広がる）
+    let after = |chain: &[PlanPrim]| {
+        let mut prims = chain.to_vec();
+        for i in 1..prims.len() {
+            let b = base_in(&prims, &prims[i], (Some(i as u32 - 1), i), base);
+            prims[i].color = carry(&prims[i], b);
+        }
+        let (i, mut last) = (prims.len(), step(K_TILE, [0; 2]));
+        last.place = corners(sub);
+        base_in(&prims, &last, (Some(i as u32 - 1), i), base)
+    };
+    let (flood, color, off) = (step(K_FLOOD, [0; 2]), step(K_COLOR, [0; 2]), step(K_SHIFT, [3, 4]));
+    assert_eq!([after(&[flood]), after(&[flood, color])], [base; 2]);
+    assert_eq!([after(&[flood, off]), after(&[flood, off, color])], [bx(4, 6, 33, 24); 2]);
+    assert_eq!(after(&[flood, off, color, off]), bx(7, 10, 36, 28));
+    assert_eq!([(1, 0), (1, 1), (0, 2)].map(|(p, e)| after(&[flood, off, pass(p, e)])), [bx(11, -2, 40, 16); 3]);
+    // ほかの元：入りの層の箱から始める
+    for kind in [super::super::K_RASTER, super::super::K_BLUR, super::super::K_MERGE, super::super::K_DISP] {
+        let root = step(kind, [0; 2]);
+        assert_eq!([after(&[root]), after(&[root, color])], [sub, layer]);
+        assert_eq!([after(&[root, off]), after(&[root, color, off])], [bx(8, 9, 12, 13); 2]);
+    }
+    assert_eq!(base_in(&[], &off, (Some(IN_SOURCE_GRAPHIC), 0), base), layer);
+    // 折り返したタイルと端数の feOffset のあとは、入りの層の箱に戻る
+    let mut half = off;
+    half.frac = [3.5, 4.0];
+    assert_eq!([after(&[flood, pass(0, 0)]), after(&[flood, half]), after(&[flood, half, color])], [sub, sub, layer]);
 }
 
 /// 色の段が入りを 8 ビットに置いてから通す形と、置いたあとの箱（入りの箱と印・透明を保つか・要る範囲・切る矩形の重なり）。
@@ -541,6 +584,13 @@ fn laid_values_are_premultiplied_again_after_a_conversion() {
             (rd.levels, rd.laid) = (&two[..1], code);
             let low = super::super::placed(c, code);
             assert_eq!(rd.run(c, 1), color::apply(&op, again(low)), "{post} {i}");
+            // 地図でない読み手は置かない
+            if post == 0 {
+                rd.map = false;
+                assert_eq!(rd.run(c, 1), color::apply(&op, c), "{i}");
+                (rd.levels, rd.laid) = (&two, 0);
+                assert_eq!(rd.run(c, 2), color::apply(&op, color::round_trip(color::apply(&op, c))), "{i}");
+            }
             turned += u32::from(color::apply(&op, low) != color::apply(&op, color::round_trip(low)));
         }
     }

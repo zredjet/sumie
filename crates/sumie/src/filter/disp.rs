@@ -811,8 +811,8 @@ pub(super) fn map_read(prims: &[PlanPrim], p: &PlanPrim, (map, i): (Option<u32>,
 
 /// 値を通すだけの・色の段の・決まった色のプリミティブ `p` の値を、feDisplacementMap が地図として 8 ビットに置かずに読める箱
 /// （[`PlanPrim::place`] に置く形（[`packed`]））と、色の段が入りを 8 ビットに置いてから通すか（[`F_LAID`]）。`c` は入りの箱、`cross` は
-/// 入りの色の空間が違うか、`from`・`clip` は入りの部分領域と切る矩形の重なり（[`clip_in`]）、`base` は中身を置く層の箱
-/// （[`settle`]）。[`PlanPrim::place`] は入りの層の箱、[`PlanPrim::crop`] は入りに要る範囲（[`settle`] が置いた）。Chrome 159 の出力で
+/// 入りの色の空間が違うか、`from`・`clip` は入りの部分領域と切る矩形の重なり（[`clip_in`]）、`base` は折り返す矩形と比べる箱
+/// （[`base_in`]）。[`PlanPrim::place`] は入りの層の箱、[`PlanPrim::crop`] は入りに要る範囲（[`settle`] が置いた）。Chrome 159 の出力で
 /// 照らした形（ADR-214 (2)）：
 ///
 /// - 8 ビットの値（中身・区画）は限りなし（[`ALL`]）。色の段（透明を透明のまま返すもの）と整数の feOffset は受け継ぐ。等倍でない画像は
@@ -827,8 +827,9 @@ pub(super) fn map_read(prims: &[PlanPrim], p: &PlanPrim, (map, i): (Option<u32>,
 /// - 何も折り返さない feTile と、要る範囲が 1 周期に収まる feTile は、入りを周期の倍数だけ動かして通す。縁の印が残れば 8 ビットに
 ///   置く。層としては折り返すのに値だけが 1 周期に収まるなら、8 ビットのままの値でなければ折り返したものとして読む
 /// - 折り返す feTile：8 ビットのままの値はそのまま。色の段の値は、もう動かせない印も穴の印（[`HOLE`]：要る範囲に入りの層の箱の外の
-///   所がある）もなく、箱が折り返す矩形（入りの部分領域で切る）を覆い、折り返す矩形が中身を置く層の箱（値を
-///   ずらした分だけ動かして重ねる）に収まるときだけ自分の部分領域になり、ほかは 8 ビットに置く
+///   所がある）もなく、箱が折り返す矩形（入りの部分領域で切る）を覆い、折り返す矩形が `base`（値の元の
+///   層の箱を、ずらした分だけ動かしたもの。決まった色は中身を置く層の箱）に収まるときだけ自分の部分領域になり、ほかは 8 ビットに
+///   置く
 /// - 部分領域が箱を切れば、切れた軸は覆っても丸めずに読まない（切った箱に収まるときだけ）
 ///
 /// 端数でずらした値の縁の 1 画素（Chrome は覆う割合の半端な α で置く。sumie の feOffset は画素へ寄せるので縁を持たない）と、空間を
@@ -940,8 +941,8 @@ pub(super) fn cover(
         _ if p.pass == 0 && p.edge == 1 && !raw => (p.sub, turned),
         _ if p.pass != 0 || p.edge != 0 => {
             let done = if p.edge == 1 && !raw && turned & DONE != 0 { RAW | DONE } else { 0 };
-            // 要る範囲が中身を置く層の箱に収まれば、前の段の穴は残さない（折り返しが付けたものは残す）
-            let on = if on & TURNED == 0 && contains(&base, &p.crop) { on & !HOLE } else { on };
+            // 前の段の穴は残さない（次に折り返すタイルが `base` と比べる）。折り返しが付けたものは残す
+            let on = if on & TURNED == 0 { on & !HOLE } else { on };
             cut(if free { b } else { moved(b, p.shift) }, on | hole | done)
         }
         _ => (p.sub, turned | TURNED),
@@ -1016,23 +1017,25 @@ fn whole(p: &PlanPrim) -> bool {
     p.frac.map(shift_whole) == [true; 2]
 }
 
-/// 値を通すだけの段（色の段と整数の feOffset）が続く間の、ずらしの和（[`PlanPrim::color`] の頭の 2 つに置く。色の段と feOffset は
-/// 使わない欄）：プリミティブ `i` の feOffset・色の段 `p`（入りは `j`）のあとの値。
-pub(super) fn slide(prims: &[PlanPrim], p: &PlanPrim, (j, i): (Option<u32>, usize)) -> [f64; 4] {
-    let [x, y] = slide_in(prims, j, i);
-    match p.kind {
-        K_COLOR => [x as f64, y as f64, 0.0, 0.0],
-        K_SHIFT if whole(p) => [x.saturating_add(p.shift[0]) as f64, y.saturating_add(p.shift[1]) as f64, 0.0, 0.0],
-        _ => [0.0; 4],
+/// feTile（プリミティブ `i` の `p`、入りは `j`）の折り返す矩形が収まるかを比べる箱（[`cover`]）：決まった色なら中身を置く層の箱
+/// `base`、値を通すだけの段のあとならその段が運んだ箱（[`carry`]）、ほか（中身・画像・区画の値）なら入りの層の箱。
+pub(super) fn base_in(prims: &[PlanPrim], p: &PlanPrim, (j, i): (Option<u32>, usize), base: PixelBox) -> PixelBox {
+    match j.filter(|&j| (j as usize) < i).and_then(|j| prims.get(j as usize)) {
+        Some(q) if q.kind == K_FLOOD => base,
+        Some(q) if matches!(q.kind, K_SHIFT | K_COLOR | K_TILE) && !boxed(q.color).is_empty() => boxed(q.color),
+        _ => boxed(p.place),
     }
 }
 
-/// プリミティブ `i` の入り `j` のずらしの和（[`slide`]）。
-pub(super) fn slide_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> [i64; 2] {
-    match j.filter(|&j| (j as usize) < i).and_then(|j| prims.get(j as usize)) {
-        Some(q) if matches!(q.kind, K_SHIFT | K_COLOR) => [q.color[0] as i64, q.color[1] as i64],
-        _ => [0; 2],
-    }
+/// 値を通すだけの段 `p`（色の段・整数の feOffset・折り返さない feTile）のあとの、比べる箱（[`base_in`]）：入りの箱 `b` を、ずらした
+/// 分だけ動かす（段が塗る・切るのは見ない）。[`PlanPrim::color`]（この 3 つの段が使わない欄）に置く。ほかの段は空。
+pub(super) fn carry(p: &PlanPrim, b: PixelBox) -> [f64; 4] {
+    corners(match p.kind {
+        K_COLOR => b,
+        K_SHIFT if whole(p) => moved(b, p.shift),
+        K_TILE if p.pass != 0 || p.edge != 0 => moved(b, p.shift),
+        _ => PixelBox::EMPTY,
+    })
 }
 
 /// 色の段 `i` が、入り `j` を 8 ビットに置くときの空間（[`F_LAID_LINEAR`]）：入りのプリミティブの空間。決まった色（feFlood）をじかに

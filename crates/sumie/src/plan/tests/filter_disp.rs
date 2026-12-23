@@ -50,7 +50,7 @@ fn displacement_matches_chrome() {
             assert!(c.4 <= most, "{name} {}：許す差 {}", c.0, c.4);
         }
     }
-    assert_eq!(groups.map(|(_, cases)| cases.len()), [57, 23, 135, 13, 50, 89, 17, 10, 16, 5, 4]);
+    assert_eq!(groups.map(|(_, cases)| cases.len()), [57, 23, 139, 13, 50, 89, 17, 10, 16, 5, 4]);
     assert_eq!(data::CHAIN.iter().filter(|c| c.4 != 0).map(|c| c.0).collect::<Vec<_>>(), ["blur-then"]);
 }
 
@@ -662,6 +662,27 @@ fn maps_out_of_reach_only_in_the_plan_fit_the_estimate() {
         // 値の区域が空なら、見積もりも `in` の連鎖を数えない
         assert!(n != 0 || est.render.work < 200_000_000, "{:?}", est.render);
     }
+}
+
+/// SourceAlpha を動かす feDisplacementMap は、中身と同じく空間が決まっている：読み手ごとに空間を直す分を見積もりに数えない。
+#[test]
+fn displaced_alpha_is_not_estimated_with_a_conversion() {
+    let open = RenderOptions {
+        limits: RenderLimits { render_work: u64::MAX, estimate_work: u64::MAX, ..RenderLimits::DEFAULT },
+        ..RenderOptions::DEFAULT
+    };
+    let work = |own: &str| {
+        let src = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300\"><filter id=\"f\" {SRGB}>{}<feMerge>{}</feMerge></filter><rect width=\"400\" height=\"300\" filter=\"url(#f)\"/></svg>",
+            dp("20", "RG", &format!("in=\"{own}\" in2=\"SourceGraphic\" result=\"d\"")),
+            "<feMergeNode in=\"d\"/>".repeat(8)
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        t.estimate_with(&open, Quality::DEFAULT, &Never).unwrap().0.render.work
+    };
+    let (alpha, graphic) = (work("SourceAlpha"), work("SourceGraphic"));
+    assert!(alpha <= graphic + graphic / 10, "{alpha} {graphic}");
 }
 
 /// 同じ確かめ：回した群の下（局所の面）。

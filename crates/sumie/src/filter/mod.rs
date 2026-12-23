@@ -218,7 +218,8 @@ pub(crate) struct PlanPrim {
     /// 有限の値）。data: の画像の feImage（[`K_RASTER`]）は描く矩形（プリミティブの座標系の画素の実数の x0・y0・x1・y1：置いた
     /// 画像 ∩ 部分領域 ∩ filter の領域。縁の画素は覆いを掛ける。最近傍の写しは辺を整数へ寄せたもの：[`NEAR_EDGE`]）。
     /// feConvolveMatrix は頭に bias（f32 で読んだ値。正なら透明の所も塗る）。feDisplacementMap・照明・feTurbulence は filter の
-    /// 領域（[`PrimCx::region`]）。feDisplacementMap のある並びの feOffset と色の段は、頭の 2 つがずらしの和（[`disp::slide`]）
+    /// 領域（[`PrimCx::region`]）。feDisplacementMap のある並びの feOffset・色の段・feTile は、
+    /// 折り返す矩形と比べる箱（[`disp::carry`]）
     pub(crate) color: [f64; 4],
     /// data: の画像の feImage：置いた画像の矩形（プリミティブの座標系の画素の実数。画像の左・上・右・下の縁の位置。描く変形が
     /// 軸を返すなら左 > 右。M4 の単位 E1c）。照明・feTurbulence は数の単位（[`PrimCx::unit`]）。feDisplacementMap は、`tile` と
@@ -2005,10 +2006,10 @@ fn zones_in(
         // E2c：遅れた値を feDisplacementMap の地図として 8 ビットに置かずに読める箱
         if maps && matches!(p.kind, K_FLOOD | K_SHIFT | K_COLOR | K_TILE) {
             let c = disp::cover_in(prims, first, i);
-            let base = moved(base, disp::slide_in(prims, first, i));
+            let base = disp::base_in(prims, &p, (first, i), base);
             let from = (disp::sub_in(prims, first, i), disp::clip_in(prims, first, i), base);
-            if matches!(p.kind, K_SHIFT | K_COLOR) {
-                p.color = disp::slide(prims, &p, (first, i));
+            if matches!(p.kind, K_SHIFT | K_COLOR | K_TILE) {
+                p.color = disp::carry(&p, base);
             }
             if p.kind == K_SHIFT {
                 p.tile = disp::clip(&p, from.1);
