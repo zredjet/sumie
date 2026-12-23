@@ -16,6 +16,7 @@ use sumie_testkit::font_gen::{Be, FontBuilder, stat};
 use super::*;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
+use crate::text::input::{Kerning, TextRendering};
 use crate::text::tests::{Doc, budget, font_set};
 
 /// 組んで `f` に渡す。代わりの並びは「Fall」。
@@ -256,4 +257,143 @@ fn track_counts_skip_marks_and_return_to_the_base() {
     // `STAT` がなければ足さない
     let no_stat = font().table(b"trak", aat::trak(Some(&track), None));
     assert_eq!(seen(no_stat, "aa"), (0.0, "1.0 1.0".into()));
+}
+
+/// [`every_feature`] の書体が持つ feature。
+#[rustfmt::skip]
+const EVERY: [&[u8; 4]; 56] = [
+    b"liga", b"clig", b"calt", b"kern", b"chws", b"locl", b"ccmp", b"rlig", b"rclt", b"rvrn", b"ltra", b"ltrm", b"curs", b"dist",
+    b"abvm", b"blwm", b"mark", b"mkmk", b"dlig", b"hlig", b"smcp", b"c2sc", b"pcap", b"c2pc", b"unic", b"titl", b"lnum", b"onum", b"pnum", b"tnum", b"frac", b"afrc",
+    b"ordn", b"zero", b"jp78", b"jp83", b"jp90", b"jp04", b"smpl", b"trad", b"fwid", b"pwid", b"ruby", b"subs", b"sups", b"palt", b"halt", b"ss01",
+    b"vert", b"numr", b"dnom", b"ljmo", b"init", b"case", b"salt", b"swsh",
+];
+
+/// 字 1 つに feature 1 つの書体（`gone` は持たない）で組んで、当たった feature を、既定の組との違い（`+足した -外した`）で並べる。
+fn every_feature(gone: &[&[u8; 4]], set: impl FnOnce(&mut TextStyle), features: &[(&[u8; 4], u32)]) -> String {
+    let count = EVERY.len() as u16;
+    let text: String = (0u32..).take(EVERY.len()).map(|k| char::from_u32(0x250 + k).unwrap()).collect();
+    let mut order: Vec<u16> = (0..count).filter(|&k| !gone.contains(&EVERY[usize::from(k)])).collect();
+    order.sort_by_key(|&k| EVERY[usize::from(k)]);
+    // 字形 k ＋ 1 が、当たれば k ＋ 1 ＋ 数
+    let lookups = order.iter().map(|&k| singles(&[(k + 1, k + 1 + count)])).collect();
+    let on: Vec<_> = order.iter().zip(0..).map(|(&k, at)| (EVERY[usize::from(k)], at)).collect();
+    let spec = Spec { gsub: layout(&on, lookups), ..Spec::default() };
+    let twice: String =
+        text.chars().chain((0..count).map(|k| char::from_u32(0xe000 + u32::from(k)).unwrap())).collect();
+    let mut doc = Doc::default();
+    doc.features = features.iter().map(|f| FeatureValue { tag: Tag(*f.0), value: f.1 }).collect();
+    let all = TextRange { from: 0, to: features.len() as u32 };
+    let s = doc.style(&["Main"], "", |s| (s.features, _) = (all, set(s)));
+    doc.text(s, &text);
+    with(&doc, &font_set(&[spec.tables(main(&twice))]), |out| {
+        let mut show = String::new();
+        for (k, g) in out.glyphs.as_slice().iter().enumerate() {
+            let (on, usual) = (g.id.0 as usize > EVERY.len(), k < 18);
+            if on != usual {
+                show += &format!("{}{} ", if on { "+" } else { "-" }, core::str::from_utf8(EVERY[k]).unwrap());
+            }
+        }
+        show.trim_end().into()
+    })
+}
+
+/// 値ごとに当たる feature（同じ作りの書体で、Chrome 159 が当てた組。初めの 18 が既定の組）。
+#[test]
+fn features_of_each_value_match_chrome() {
+    use crate::text::input::variants as v;
+    type Set = fn(&mut TextStyle);
+    type Row = (Set, &'static [(&'static [u8; 4], u32)], &'static str);
+    let speed = |s: &mut TextStyle| s.rendering = TextRendering::OptimizeSpeed;
+    let rows: &[Row] = &[
+        (|_| {}, &[], ""),
+        (|s| s.word_spacing = 2.0, &[], ""),
+        // 字の間は、書いた合字の値にも勝つ
+        (|s| s.letter_spacing = 2.0, &[], "-liga -clig -calt"),
+        (|s| s.letter_spacing = -1.0, &[], "-liga -clig -calt"),
+        (|s| (s.letter_spacing, s.variants) = (2.0, v::COMMON_LIGATURES | v::CONTEXTUAL), &[], "-liga -clig -calt"),
+        (|s| (s.letter_spacing, s.variants) = (2.0, v::DISCRETIONARY_LIGATURES), &[], "-liga -clig -calt"),
+        (|s| s.letter_spacing = 2.0, &[(b"liga", 1)], "-clig -calt"),
+        (|s| s.letter_spacing = 2.0, &[(b"dlig", 1)], "-liga -clig -calt +dlig"),
+        // 速さは、書いた値に負ける
+        (|s| s.rendering = TextRendering::OptimizeSpeed, &[], "-liga -clig -calt"),
+        (|s| s.variants = v::COMMON_LIGATURES, &[(b"calt", 0)], "-calt"),
+        (|s| s.variants = v::NO_COMMON_LIGATURES, &[], "-liga -clig"),
+        (|s| s.variants = v::NO_CONTEXTUAL, &[], "-calt"),
+        (|s| s.variants = v::DISCRETIONARY_LIGATURES | v::HISTORICAL_LIGATURES, &[], "+dlig +hlig"),
+        (|s| s.kerning = Kerning::None, &[], "-kern"),
+        (|s| s.kerning = Kerning::None, &[(b"kern", 1)], ""),
+        (|s| s.kerning = Kerning::Normal, &[(b"kern", 0)], "-kern"),
+        (|s| s.variants = v::TABULAR_NUMS, &[(b"tnum", 0)], ""),
+        (|s| s.variants = v::SUPER | v::SLASHED_ZERO, &[], "+zero +sups"),
+        (|s| s.caps = CapsVariant::SmallCaps, &[], "+smcp"),
+        (|s| s.caps = CapsVariant::AllSmallCaps, &[], "+smcp +c2sc"),
+        (|s| s.caps = CapsVariant::PetiteCaps, &[], "+pcap"),
+        (|s| s.caps = CapsVariant::AllPetiteCaps, &[], "+pcap +c2pc"),
+        (|s| s.caps = CapsVariant::Unicase, &[], "+unic"),
+        (|s| s.caps = CapsVariant::TitlingCaps, &[], "+titl"),
+        (|s| s.caps = CapsVariant::SmallCaps, &[(b"smcp", 0)], ""),
+        // `chws` は、`space-all` か、0 でない `palt`・`halt` で外れる
+        (|s| s.trim = SpacingTrim::SpaceAll, &[], "-chws"),
+        (|s| s.trim = SpacingTrim::SpaceAll, &[(b"chws", 1)], ""),
+        (|_| {}, &[(b"palt", 1)], "-chws +palt"),
+        (|_| {}, &[(b"halt", 1)], "-chws +halt"),
+        (|_| {}, &[(b"palt", 0)], ""),
+        (|_| {}, &[(b"palt", 1), (b"palt", 0)], ""),
+        // 同じ名前は後が勝つ。既定の組も外せる
+        (|_| {}, &[(b"ss01", 1), (b"ss01", 0)], ""),
+        (|_| {}, &[(b"ss01", 0), (b"ss01", 1)], "+ss01"),
+        (|_| {}, &[(b"locl", 0), (b"rlig", 0), (b"rvrn", 0), (b"mark", 0)], "-locl -rlig -rvrn -mark"),
+    ];
+    for (k, (set, features, want)) in rows.iter().enumerate() {
+        assert_eq!(every_feature(&[], set, features), *want, "{k}");
+    }
+    let both = |bits: u32| every_feature(&[], |s| (s.variants, _) = (bits, speed(s)), &[]);
+    assert_eq!(both(v::COMMON_LIGATURES), "-calt");
+    assert_eq!(both(v::CONTEXTUAL), "-liga -clig");
+    assert_eq!(both(v::DISCRETIONARY_LIGATURES), "-liga -clig -calt +dlig");
+}
+
+/// 両側に数字のある U+2044 だけが分数で、続く分数は間の数字をどちらも使う。初声と中声の続きだけが字母の形になる（`hb-shape` 15.2.0）。
+#[test]
+fn fractions_and_jamo_take_whole_groups() {
+    // 1・U+2044・a と、`numr`・`dnom` の数字
+    let turn = |features: &[(&[u8; 4], u16)], chars: &str, lookups: Vec<Lookup>, text: &str| {
+        let spec = Spec { gsub: layout(features, lookups), ..Spec::default() };
+        let set = font_set(&[spec.tables(main(chars))]);
+        with(&one(text, |_| {}), &set, |out| {
+            out.glyphs.as_slice().iter().map(|g| g.id.0.to_string()).collect::<String>()
+        })
+    };
+    let parts = |text| {
+        let lookups = vec![singles(&[(2, 6)]), singles(&[(1, 4)]), singles(&[(1, 5)])];
+        turn(&[(b"dnom", 2), (b"frac", 0), (b"numr", 1)], "1\u{2044}a\u{e000}\u{e001}\u{e002}", lookups, text)
+    };
+    for (text, want) in [
+        ("\u{2044}", "2"),
+        ("1\u{2044}", "12"),
+        ("\u{2044}1", "21"),
+        ("1\u{2044}a", "123"),
+        ("11\u{2044}1", "4465"),
+        ("a1\u{2044}11", "34655"),
+        ("1\u{2044}1\u{2044}1", "46465"),
+        ("1\u{2044}1\u{2044}\u{2044}1", "465221"),
+    ] {
+        assert_eq!(parts(text), want, "{text}");
+    }
+    // 初声 1・中声 2・終声 3 が、形を変えると 4・5・6
+    let jamo = |text| {
+        let lookups = vec![singles(&[(1, 4)]), singles(&[(2, 5)]), singles(&[(3, 6)])];
+        let on: [(&[u8; 4], u16); 3] = [(b"ljmo", 0), (b"tjmo", 2), (b"vjmo", 1)];
+        turn(&on, "\u{1100}\u{1161}\u{11a8}\u{e000}\u{e001}\u{e002}", lookups, text)
+    };
+    for (text, want) in [
+        ("\u{1100}", "1"),
+        ("\u{1161}\u{11a8}", "23"),
+        ("\u{1100}\u{1161}", "45"),
+        ("\u{1100}\u{1161}\u{11a8}", "456"),
+        ("\u{1100}\u{1100}\u{1161}\u{1161}\u{11a8}", "14523"),
+        ("\u{1100}\u{11a8}", "13"),
+    ] {
+        assert_eq!(jamo(text), want, "{text}");
+    }
 }

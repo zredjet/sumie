@@ -92,11 +92,12 @@ pub(super) fn asked_features(
         Kerning::Normal => add(Tag(*b"kern"), 1)?,
         Kerning::None => add(Tag(*b"kern"), 0)?,
     }
-    // 字の間があるか、速さを求めれば、合字をやめる（`font-variant-ligatures` に書いた値が勝つ）
-    if single(style.letter_spacing) != 0.0 || style.rendering == TextRendering::OptimizeSpeed {
+    let ligatures = [*b"liga", *b"clig", *b"dlig", *b"hlig", *b"calt"].map(Tag);
+    // 速さを求めれば、合字をやめる（`font-variant-ligatures` に書いた値が勝つ）
+    if style.rendering == TextRendering::OptimizeSpeed {
         // 手間：決まった数
-        for tag in [*b"liga", *b"clig", *b"dlig", *b"hlig", *b"calt"] {
-            add(Tag(tag), 0)?;
+        for tag in ligatures {
+            add(tag, 0)?;
         }
     }
     add(Tag(*b"chws"), chws.into())?;
@@ -104,6 +105,13 @@ pub(super) fn asked_features(
     for &(bit, tag, value) in &VARIANTS {
         if style.variants & bit != 0 {
             add(tag, value)?;
+        }
+    }
+    // 字の間があれば、`font-variant-ligatures` に書いた値に依らずやめる
+    if single(style.letter_spacing) != 0.0 {
+        // 手間：決まった数
+        for tag in ligatures {
+            add(tag, 0)?;
         }
     }
     // 手間：多くて 2 つ
@@ -133,8 +141,8 @@ fn is_digit(c: char) -> bool {
 /// 字の範囲だけに当てる feature を、名前・始まりの順に `out` に並べる（番号は `norm` の中の番号）：
 ///
 /// - `halt`：詰める約物（`trims` はもとの字ごと）。`shapes` があれば（書体が `chws` を持つ）、続けて組む範囲の端の字だけ
-/// - `frac`・`numr`・`dnom`：U+2044 の前後の数字の続き（HarfBuzz の既定の動き）
-/// - `ljmo`・`vjmo`・`tjmo`：ハングルの字母
+/// - `frac`・`numr`・`dnom`：両側に数字のある U+2044 と、その数字の続き。続く分数は、間の数字をどちらも使う（`hb-shape` 15.2.0）
+/// - `ljmo`・`vjmo`・`tjmo`：1 字の音節にならなかった、初声・中声（・終声）の続き（`hb-shape` 15.2.0）
 pub(super) fn ranged_features(
     budget: &Budget<'_>,
     item: &TextItem,
@@ -152,77 +160,81 @@ pub(super) fn ranged_features(
         });
         own && edge && n.source >= item.chars.from && n.source < item.chars.to
     };
-    let kinds = |c: char| props(c).grapheme_break();
-    let mut fractions = false;
-    let mut found = [false; 4];
-    for n in norm {
-        budget.spend(cost::SHAPE_CHAR)?;
-        fractions |= n.c == '\u{2044}';
-        let kind = kinds(n.c);
-        for (slot, on) in found.iter_mut().zip([halts(n), kind == Break::L, kind == Break::T, kind == Break::V]) {
-            *slot |= on;
-        }
-    }
+    let kind = |k: Option<usize>| k.and_then(|k| norm.get(k)).map(|n| props(n.c).grapheme_break());
+    // 初声・中声の続きの、初声の番号
+    let syllable =
+        |k: Option<usize>| kind(k) == Some(Break::L) && kind(k.and_then(|k| k.checked_add(1))) == Some(Break::V);
     let hangul = item.script == Script::HANG;
-    let [halt, lead, tail, vowel] = found;
+    let (mut halt, mut slash, mut jamo) = (false, false, false);
+    for (k, n) in norm.iter().enumerate() {
+        budget.spend(cost::SHAPE_CHAR)?;
+        halt |= halts(n);
+        slash |= n.c == '\u{2044}';
+        jamo |= hangul && syllable(Some(k));
+    }
     let tests: [(bool, Tag); 7] = [
-        (fractions, Tag(*b"dnom")),
-        (fractions, Tag(*b"frac")),
+        (slash, Tag(*b"dnom")),
+        (slash, Tag(*b"frac")),
         (halt, Tag(*b"halt")),
-        (lead && hangul, Tag(*b"ljmo")),
-        (fractions, Tag(*b"numr")),
-        (tail && hangul, Tag(*b"tjmo")),
-        (vowel && hangul, Tag(*b"vjmo")),
+        (jamo, Tag(*b"ljmo")),
+        (slash, Tag(*b"numr")),
+        (jamo, Tag(*b"tjmo")),
+        (jamo, Tag(*b"vjmo")),
     ];
     // 手間：決まった 7 回。中のループは字ごとに払う
     for (on, tag) in tests {
         if !on {
             continue;
         }
-        // 前の分数の終わり（続く分数は、前の分数の数字を使わない）
-        let mut free = 0usize;
         for (k, n) in norm.iter().enumerate() {
             budget.spend(cost::SHAPE_CHAR)?;
-            let one = (k, k.saturating_add(1));
-            let range = match &tag.0 {
-                b"halt" => halts(n).then_some(one),
-                b"ljmo" => (kinds(n.c) == Break::L).then_some(one),
-                b"tjmo" => (kinds(n.c) == Break::T).then_some(one),
-                b"vjmo" => (kinds(n.c) == Break::V).then_some(one),
-                _ if n.c == '\u{2044}' && k >= free => {
-                    let (from, to) = fraction_at(budget, norm, free, k)?;
-                    free = to;
-                    match &tag.0 {
-                        b"numr" => Some((from, k)),
-                        b"dnom" => Some((one.1, to)),
-                        _ => Some((from, to)),
-                    }
-                }
-                _ => None,
+            let next = k.saturating_add(1);
+            let own = match &tag.0 {
+                b"halt" => halts(n),
+                b"ljmo" => syllable(Some(k)),
+                b"vjmo" => syllable(k.checked_sub(1)),
+                b"tjmo" => kind(Some(k)) == Some(Break::T) && syllable(k.checked_sub(2)),
+                _ => false,
             };
-            if let Some((from, to)) = range.filter(|r| r.0 < r.1) {
-                let place = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                out.push(FeatureRange { tag, start: place(from), end: place(to), value: 1 })?;
+            let (from, to) = if own {
+                (k, next)
+            } else if n.c == '\u{2044}' {
+                let Some((from, to)) = fraction_at(budget, norm, k)? else { continue };
+                match &tag.0 {
+                    b"numr" => (from, k),
+                    b"dnom" => (next, to),
+                    b"frac" => (from, to),
+                    _ => continue,
+                }
+            } else {
+                continue;
+            };
+            let place = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            // 続く分数の `frac` は、間の数字で重なるので 1 つにする
+            match out.last_mut().filter(|_| tag.0 == *b"frac") {
+                Some(last) if last.tag == tag && last.end >= place(from) => last.end = place(to),
+                _ => out.push(FeatureRange { tag, start: place(from), end: place(to), value: 1 })?,
             }
         }
     }
     Ok(())
 }
 
-/// `at` の U+2044 の、前（`free` から）と後ろの数字の続きを合わせた範囲。
-fn fraction_at(budget: &Budget<'_>, norm: &[NormChar], free: usize, at: usize) -> Result<(usize, usize), Error> {
+/// `at` の U+2044 と、前と後ろの数字の続きを合わせた範囲（どちらかに数字がなければ `None`）。
+fn fraction_at(budget: &Budget<'_>, norm: &[NormChar], at: usize) -> Result<Option<(usize, usize)>, Error> {
     let digit = |k: usize| norm.get(k).is_some_and(|n| is_digit(n.c));
     let mut from = at;
-    while let Some(k) = from.checked_sub(1).filter(|&k| k >= free && digit(k)) {
+    while let Some(k) = from.checked_sub(1).filter(|&k| digit(k)) {
         budget.spend(cost::SHAPE_CHAR)?;
         from = k;
     }
-    let mut to = at.saturating_add(1);
+    let after = at.saturating_add(1);
+    let mut to = after;
     while digit(to) {
         budget.spend(cost::SHAPE_CHAR)?;
         to = to.saturating_add(1);
     }
-    Ok((from, to))
+    Ok((from < at && to > after).then_some((from, to)))
 }
 
 /// 計画に渡す組：いつも当てる組・求めたもの・字の範囲だけに当てるもの（`ranges` の名前。全体の値は、求めた値のまま）。
