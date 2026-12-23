@@ -357,8 +357,8 @@ fn build_items<'b>(
 /// [`super::shape_run`] の、方式を選ぶ枝：書体を選ばずに、全体を 1 つの区切りにして、描くときと同じ組み手（[`Shaper`]）で組む。文字の種類は、
 /// 種類の決まった初めの字のもの（`hb-shape` と同じ）。可変の軸は、書いたもののほかは既定の値。
 ///
-/// 照らす相手の `hb-shape` に揃えて、`trak` の量と空白の幅は書体の単位に丸め、見えない字は空白の字形で渡す。右から左の字のある文と、
-/// `morx` の並べ替えに当たった文は、[`Later::AatReorder`](crate::error::Later::AatReorder) で断る。
+/// 照らす相手の `hb-shape` に揃えて、`trak` の量と空白の幅は書体の単位に丸め、見えない字は空白の字形で渡す。右から左の字のある文は
+/// [`Later::Direction`](crate::error::Later::Direction)、`morx` の並べ替えに当たった文は [`Later::AatReorder`](crate::error::Later::AatReorder) で断る。
 pub(super) fn shape_auto(
     fonts: &crate::FontSet,
     face: usize,
@@ -446,8 +446,13 @@ fn show_glyphs(
     let blank = own.glyph(budget, ' ')?.filter(|g| g.0 != 0);
     let upem = u32::from(own.record().upem);
     for run in shaped.runs.as_slice() {
-        if run.marks & (marks::LATER_BIDI | marks::LATER_REORDER) != 0 {
-            let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
+        let later = if run.marks & marks::LATER_BIDI != 0 {
+            Some(crate::error::Later::Direction)
+        } else {
+            (run.marks & marks::LATER_REORDER != 0).then_some(crate::error::Later::AatReorder)
+        };
+        if let Some(later) = later {
+            let feature = crate::error::Feature::NotYet(later);
             return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
         }
         let fine = f64::from(run.em) / f64::from(upem);
