@@ -51,7 +51,11 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(font.advance(o.glyph, &coords), g.advance.map(i128::from), "字形 {} の送り", o.glyph);
         let mut counts = Counts::default();
         let want = varied(data, o.face, o.glyph, &mut |g, points, contours| {
-            if moved { font.moves(&mut counts, g, points, contours, &coords) } else { Some(vec![(0.0, 0.0); points.len()]) }
+            if moved {
+                font.moves(&mut counts, g, points, contours, &coords)
+            } else {
+                Some(vec![(0.0, 0.0); points.len()])
+            }
         });
         let got = match o.state {
             GlyphState::Read => Answer::Outline(Path { verbs: o.verbs.to_vec(), coords: o.coords.to_vec() }),
