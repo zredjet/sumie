@@ -116,9 +116,9 @@ struct Case {
     scale: f64,
     /// 書体の大きさの調整（縮めた大文字は見ない）
     adjust: f64,
-    /// `trak` の量と、字形ごとの、もとの字・それより前に足した回数（なければ、まとまりの始めの字と 0）
+    /// `trak` の量と、字形ごとの、自分に足すか・それより前に足した回数（なければ、足さずに 0）
     track: f64,
-    tracks: Vec<(u32, u32)>,
+    tracks: Vec<(bool, u32)>,
 }
 
 impl Case {
@@ -137,7 +137,7 @@ impl Case {
             tracks: Vec::new(),
         }
     }
-    fn tracks(mut self, by: f64, of: &[(u32, u32)]) -> Case {
+    fn tracks(mut self, by: f64, of: &[(bool, u32)]) -> Case {
         (self.track, self.tracks) = (by, of.to_vec());
         self
     }
@@ -217,8 +217,9 @@ fn lay(c: &Case) -> Laid {
         let first = g;
         while let Some(&(cluster, x_advance, [x_offset, y_offset])) = all.get(g as usize).filter(|x| x.0 < to) {
             let pos = GlyphPos { x_advance, y_advance: 0, x_offset, y_offset };
-            let (source, tracks) = c.tracks.get(g as usize).copied().unwrap_or((cluster, 0));
-            shaped.glyphs.push(RunGlyph { id: GlyphId(1), flags: 0, cluster, source, pos, tracks }).unwrap();
+            let (own, tracks) = c.tracks.get(g as usize).copied().unwrap_or((false, 0));
+            let flags = if own { glyph_flags::TRACKED } else { 0 };
+            shaped.glyphs.push(RunGlyph { id: GlyphId(1), flags, cluster, source: cluster, pos, tracks }).unwrap();
             g += 1;
         }
         shaped
@@ -832,12 +833,14 @@ fn spacing_skips_hidden_and_joined_chars() {
     assert_eq!(ends("\u{e0001}", 0), [7.0]);
 }
 
-/// `trak` の量は、字形ごとの「それより前に足した回数」で入る（1 em 10 px の 100 単位は 1 px）。区切りの終わりには、最後の字形にも足す：
-/// 見えない字と、次の字から来た字形（結合の記号など）には足さない。
+/// `trak` の量（1 em 10 px の 100 単位は 1 px）：字形の位置には、それより前に足した回数だけ入る。まとまり・区切り・かけらの終わりには、足した
+/// 字形の数だけ入り、次の字形や最後の字形の回数には依らない。
 #[test]
-fn tracking_follows_the_counts_of_glyphs() {
+fn tracking_follows_the_flags_of_glyphs() {
+    const YES: bool = true;
+    const NO: bool = false;
     let all = |text: &str| [at_chars(0, text.chars().count() as u32)];
-    let ends = |text: &'static str, glyphs: &[(u32, i32, [i32; 2])], counts: &[(u32, u32)]| {
+    let lay_text = |text: &'static str, glyphs: &[(u32, i32, [i32; 2])], counts: &[(bool, u32)]| {
         let l = lay(&Case::new(text, &all(text)).glyphs(glyphs).tracks(100.0, counts));
         let xs = l.glyphs.iter().map(|g| g.x).collect::<Vec<_>>();
         (l.cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), xs)
@@ -845,38 +848,58 @@ fn tracking_follows_the_counts_of_glyphs() {
     let wide = |c: u32| (c, 500, [0, 0]);
     let three = [(0.0, 6.0), (6.0, 12.0), (12.0, 18.0)];
     assert_eq!(
-        ends("abc", &[wide(0), wide(1), wide(2)], &[(0, 0), (1, 1), (2, 2)]),
+        lay_text("abc", &[wide(0), wide(1), wide(2)], &[(YES, 0), (YES, 1), (YES, 2)]),
         (three.to_vec(), vec![0.0, 6.0, 12.0])
     );
-    // 記号の字形は、前の字の後ろ。結ばれた記号の回数は、前の字の分だけ戻っている
+    // 記号の字形は、前の字の後ろ。付いた記号の回数は、前の字の分だけ戻っている
     let marked = [wide(0), (0, 0, [-200, 0]), wide(2)];
     let two = vec![(0.0, 6.0), (6.0, 12.0)];
-    assert_eq!(ends("a\u{301}b", &marked, &[(0, 0), (1, 1), (2, 1)]), (two.clone(), vec![0.0, 4.0, 6.0]));
-    assert_eq!(ends("a\u{301}b", &marked, &[(0, 0), (1, 0), (2, 1)]), (two, vec![0.0, 3.0, 6.0]));
-    // 子音のつながりの 2 つ目にも足す：まとまりの終わりは、次の字形の回数で決まる
-    let joined = [wide(0), (0, 500, [0, 0]), (0, 500, [0, 0]), wide(3)];
-    let counts = [(0, 0), (1, 1), (2, 1), (3, 2)];
+    assert_eq!(lay_text("a\u{301}b", &marked, &[(YES, 0), (NO, 1), (YES, 1)]), (two.clone(), vec![0.0, 4.0, 6.0]));
+    assert_eq!(lay_text("a\u{301}b", &marked, &[(YES, 0), (NO, 0), (YES, 1)]), (two, vec![0.0, 3.0, 6.0]));
+    // 次のまとまりが、前の字に付いた記号で始まる（U+200C は自分だけのまとまり）：前のまとまりの終わりは、戻らない
+    let attached = [wide(0), (1, 0, [0, 0]), (2, 0, [-200, 0]), wide(3)];
     assert_eq!(
-        ends("\u{a97}\u{acd}\u{ab2}a", &joined, &counts),
-        (vec![(0.0, 17.0), (17.0, 23.0)], vec![0.0, 6.0, 11.0, 17.0])
+        lay_text("a\u{200c}\u{301}b", &attached, &[(YES, 0), (NO, 1), (NO, 0), (YES, 1)]),
+        (vec![(0.0, 6.0), (6.0, 6.0), (6.0, 6.0), (6.0, 12.0)], vec![0.0, 6.0, 3.0, 6.0])
     );
-    // 区切りの終わりの、記号・結ばれた記号・見えない字・1 字からできた 2 つの字形
-    let last = |text: &'static str, glyphs: &[(u32, i32, [i32; 2])], counts: &[(u32, u32)]| {
-        ends(text, glyphs, counts).0.last().unwrap().1
+    // 先の字形に付く字形：位置だけが先へ進み、まとまりの境は動かない
+    let ahead = [(0, 0, [600, 0]), wide(1), wide(2), wide(3)];
+    assert_eq!(
+        lay_text("\u{301}abc", &ahead, &[(NO, 2), (YES, 0), (YES, 1), (YES, 2)]),
+        (vec![(0.0, 0.0), (0.0, 6.0), (6.0, 12.0), (12.0, 18.0)], vec![8.0, 0.0, 6.0, 12.0])
+    );
+    // 子音のつながりの 2 つ目にも足す：あとに字が続いても、そこで区切りが終わっても同じ
+    let joined = [wide(0), (0, 500, [0, 0]), (0, 500, [0, 0]), wide(3)];
+    let counts = [(YES, 0), (NO, 1), (YES, 1), (YES, 2)];
+    let (cells, xs) = lay_text("\u{a97}\u{acd}\u{ab2}a", &joined, &counts);
+    assert_eq!((cells, xs), (vec![(0.0, 17.0), (17.0, 23.0)], vec![0.0, 6.0, 11.0, 17.0]));
+    // 区切りの終わり：つながり・足さない記号・足す記号（付いていても、離れていても）・見えない字・1 字からできた 2 つの字形
+    let last = |text: &'static str, glyphs: &[(u32, i32, [i32; 2])], counts: &[(bool, u32)]| {
+        lay_text(text, glyphs, counts).0.last().unwrap().1
     };
-    assert_eq!(last("a\u{301}", &marked[..2], &[(0, 0), (1, 1)]), 6.0);
-    assert_eq!(last("a\u{301}", &marked[..2], &[(0, 0), (1, 0)]), 6.0);
-    assert_eq!(last("a\u{200b}", &[wide(0), (1, 0, [0, 0])], &[(0, 0), (1, 1)]), 6.0);
-    assert_eq!(last("a", &[wide(0), wide(0)], &[(0, 0), (0, 1)]), 12.0);
+    assert_eq!(last("\u{a97}\u{acd}\u{ab2}", &joined[..3], &counts[..3]), 17.0);
+    assert_eq!(last("a\u{301}", &marked[..2], &[(YES, 0), (NO, 1)]), 6.0);
+    assert_eq!(last("a\u{301}", &marked[..2], &[(YES, 0), (NO, 0)]), 6.0);
+    assert_eq!(last("a\u{301}", &marked[..2], &[(YES, 0), (YES, 1)]), 7.0);
+    assert_eq!(last("a\u{301}", &marked[..2], &[(YES, 0), (YES, 0)]), 7.0);
+    assert_eq!(last("a\u{200b}", &[wide(0), (1, 0, [0, 0])], &[(YES, 0), (NO, 1)]), 6.0);
+    assert_eq!(last("a", &[wide(0), wide(0)], &[(YES, 0), (YES, 1)]), 12.0);
     // かけらが切れても、区切りが替わっても、そこから数え直す
     let glyphs = [wide(0), wide(1), wide(2)];
     let mut c = Case::new("abc", &[at_chars(0, 3), at_chars(1, 2).dx(&[4.0])]).glyphs(&glyphs);
-    c = c.tracks(100.0, &[(0, 0), (1, 1), (2, 2)]);
+    c = c.tracks(100.0, &[(YES, 0), (YES, 1), (YES, 2)]);
     let l = lay(&c);
     assert_eq!(l.cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), [(0.0, 6.0), (0.0, 6.0), (6.0, 12.0)]);
-    let mut c = Case::new("abc", &all("abc")).glyphs(&glyphs).tracks(100.0, &[(0, 0), (1, 1), (2, 0)]);
+    let mut c = Case::new("abc", &all("abc")).glyphs(&glyphs).tracks(100.0, &[(YES, 0), (YES, 1), (YES, 0)]);
     c.runs = vec![(2, 0, 0), (3, 0, 0)];
     assert_eq!(lay(&c).cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), three);
+    // かけらの頭が、前のかけらの字に付いた記号でも、前のかけらの幅と、かけらの中の後ろの字は変わらない
+    let mut c = Case::new("a\u{200c}\u{301}b", &all("a\u{200c}\u{301}b")).glyphs(&attached);
+    c = c.tracks(100.0, &[(YES, 0), (NO, 1), (NO, 0), (YES, 1)]);
+    c.nodes = vec![0, 2];
+    let l = lay(&c);
+    assert_eq!(l.pieces.iter().map(|p| (p.x, p.width)).collect::<Vec<_>>(), [(0.0, 6.0), (6.0, 6.0)]);
+    assert_eq!(l.glyphs.iter().map(|g| g.x).collect::<Vec<_>>(), [0.0, 6.0, 3.0, 6.0]);
 }
 
 /// `textLength`（`spacing`）：項目の間を広げ、内側の 1 字目の後ろにも外側の間が入る。範囲の後ろの字は、項目の数 × 間だけ動く。
@@ -1257,7 +1280,7 @@ fn extreme_numbers_stay_finite() {
     for track in BAD.into_iter().chain([1.0, -12.25]) {
         for scale in [1.0, 1e30, 1e-30] {
             for counts in [[0, u32::MAX, 0, 5, 1], [u32::MAX; 5], [9, 7, 5, 3, 1]] {
-                let counts: Vec<(u32, u32)> = (0..).zip(counts).collect();
+                let counts = counts.map(|n| (true, n));
                 let mut c = Case::new("ab cd", &[at_chars(0, 5).length(100.0, g), at_chars(2, 3).dx(&[1.0])]);
                 (c.scale, c.nodes) = (scale, vec![0, 3]);
                 let l = lay(&c.tracks(track, &counts));
@@ -1271,7 +1294,7 @@ fn extreme_numbers_stay_finite() {
     }
     // 数でない量は 0 とみなす
     let ends = |track: f64| {
-        let c = Case::new("ab", &[at_chars(0, 2)]).tracks(track, &[(0, 0), (1, 1)]);
+        let c = Case::new("ab", &[at_chars(0, 2)]).tracks(track, &[(true, 0), (true, 1)]);
         lay(&c).cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>()
     };
     assert_eq!((ends(f64::NAN), ends(0.0)), (vec![(0.0, 5.0), (5.0, 10.0)], vec![(0.0, 5.0), (5.0, 10.0)]));
