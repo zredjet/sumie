@@ -1275,7 +1275,7 @@ regenerate_renders`）が受け持つ。
 | 道具 | すること |
 |---|---|
 | `oracle resvg` | resvg 0.48.1（Kura と同じ feature）を、Kura と同じ usvg の設定（総称の書体 Times・Helvetica・Apple Chancery・Papyrus・Courier、フォントを名前の順に登録、languages、`default_size`）で描く（出力は乗算済み）。resvg の下の依存（svgtypes・roxmltree・unicode-script など）の版も Kura の Cargo.lock に揃え、`crates/sumie-tools/oracle-lock.txt`（`oracle-lock` が Kura の lock から書く。Kura の rev つき）と試験で照らす（ADR-57 (1)） |
-| `oracle chrome` | `/Applications/Google Chrome.app` のヘッドレスで描く（決めた描き方は下の「Chrome の描き方」。Chrome の版を記録）。PNG はストレートなので、決めた式で乗算済みに直す |
+| `oracle chrome` | 版を決めた Chrome for Testing（下の「Chrome の置き方」）のヘッドレスで描く（決めた描き方は下の「Chrome の描き方」。Chrome の版を記録）。PNG はストレートなので、決めた式で乗算済みに直す |
 | `compare` | 2 つの描画の差を乗算済みの RGBA8 で測る（ADR-15 の基準）・差の画像・一覧の HTML。行に描いた入力の BLAKE3（`input`）を書く |
 | `compare-sumie` | sumie を resvg・Chrome と比べる（M2 から。ADR-89 (2)）：ub・animation・script の印のものを外し、ほかの印のものも sumie で描く（ADR-103 (2)）。`NotYet` と描かない機能（`TextWithoutFonts`・`Image`・`NestedSvg`・`ImageFormat`・外を指す画像・壊れた画像。ADR-172 (7)・ADR-180）は理由ごとに数えて外し、ADR-78 (4) の例外の断り（マークアップを含む実体）も外す。ほかの断りは sumie だけの断り（不具合の候補）。基準は中身で群を分けて当てる（試しの SVG は印を持たない。ADR-199 (3)・ADR-205 (1)・ADR-206 (5)）：画像を含むもの（sumie が画像のデコーダを使ったもの）は Chrome とだけ 16/255・1%、filter を含むもの（字面の印 `corpus::features` の `filter`。使わない filter の定義だけでも入る）は 16/255・1%（Chrome との平らな所の差を候補にしない）、グラデーションを含むもの（同じく `gradient`：`linearGradient`・`radialGradient` の要素）は 16/255・1%（Chrome との平らな所の差は候補のまま）、ほかは図形と単色の基準（目標の 0.5% と分布はこの群だけで数える）。倍率は長い辺が 200 画素に満たなければ整数倍（試しの SVG は倍率 1）で、resvg が読む段で断ったものは sumie の倍率 1 の大きさから同じ式で決める（ADR-205 (2)）。合否は NFR-11 の当て方で Chrome を相手に数える（ADR-101 (2)・ADR-103 (2)・ADR-104 (7)・ADR-113 (6)・ADR-199）：sumie と Chrome が通る数 ≥ resvg と Chrome が通る数、不具合の候補（sumie だけの断り・resvg との大きさの違い・大きな差の画素、画像を含まないものでは resvg と Chrome が通るのに sumie が両方から外れるもの、画像も filter も含まないものでは Chrome との平らな所の差、画像を含むものでは Chrome との 16/255・1% の外れ）がすべて既知の差（`KNOWN`）、同じ入力・倍率の前の回の写しと比べて前の回に Chrome と通ったもの・集まりの内だったものが外れない、Chrome を撮れないもの 0。Chrome を撮れないものがあるか、前の回の写しがないか、写しに合否がないか一部の回の写しだけか、写しの絵がなくて前の回の合否を今の基準で測り直せないものがあれば「不確か」（前の回に集まりの内だったものを sumie が新しく断って「両方が断る」になったものも、外したものに数える）、一部か別の集まり（`--filter`・`--limit`・`--root`・`--all`）か既定でない倍率なら「参考」。sumie と resvg の画素の差そのものは合否にせず一覧に並べる（大きさの一致と「両方から外れる」の判定には使う）。`--cache` の `compare` の出力の絵を、道・入力のダイジェスト・倍率が同じときだけ使う。report.jsonl は当てた基準（`basis`）とその基準の合否と、一部の回か（`partial`）を書く。基準を書いていない古い写しの合否は図形と単色の基準とみなして、基準が違えば写しの絵から測り直して前の回と比べる（ADR-199 (5)）。`partial` を書いていない古い写しは、`summary.txt` の合否の見出しに「参考」があるか見出しが読めなければ一部の回とみなす（ADR-206 (5)） |
 | `bench-sumie` | sumie の段ごとの時間（読む・木を作る・計画・描く・タイルの合計。`--repeat` 回の最小）と見積もりの手間、時間 ÷ 手間（ns／単位）を並べる（M2 から。NFR-05・NFR-07）。見積もりが断れば、断った段と要る量を書く |
@@ -1300,6 +1300,17 @@ regenerate_renders`）が受け持つ。
 | `shape-diff` | 組版の照らし：harfrust と、ほかの組版（手元の `hb-shape` か、sumie の `shape_run`。方式を OpenType か AAT に決めて照らせる）の、字形の番号・まとまり・送り・ずれを照らす。harfrust は出力だけを使う |
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
+
+**Chrome の置き方**：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。版は道具の
+定数 `oracle::CHROME_VERSION` で決め、本体のリポジトリの `local/chrome/<版>/chrome-mac-arm64/`（git の外。どの worktree からも
+同じ所）に、Google の配布元（`storage.googleapis.com/chrome-for-testing-public/<版>/mac-arm64/chrome-mac-arm64.zip`）の zip を展開して
+置く。出どころ・大きさ・SHA-256 は `local/chrome/README.md` に書く。環境変数 `SUMIE_CHROME` で実行ファイルを替えられる。置いた物が
+なければ誤りにし（`/Applications` の Chrome は使わない）、`--version` の版が違っても誤りにする。ふだんの Chrome を使わないのは、
+画面なしで起こしても同じアプリとして macOS に登録され、使う人の Chrome の起動とぶつかりうることと、自動の更新で照合の相手の版が
+変わるため。起動は機械全体で同時に 8 つまで（既定は `local/chrome/locks` の `flock`。`SUMIE_CHROME_LOCKS` で替える）。Chrome は、道具の
+持つ管が閉じると止まる台本（`oracle::LAUNCH`）を通して起こすので、道具が途中で止められても残らない。Chrome for Testing は窓の上に自動テストの
+知らせの帯（56 画素）を出して頁を縮めるので、`--disable-infobars` で消す。`dom` は窓を `--window-size=756,556`（頁は 756 × 469）に
+決める（幅・高さのない文書は窓に合わせて伸び、字の大きさと測りが変わるため）。
 
 **Chrome の描き方**（M0 で決めた。ADR-52・ADR-57 (2)・ADR-60）：SVG を HTML の `<img>`（CSS の画素で resvg の小数のままの大きさ、切り出しは resvg の整数の大きさ W・H）で
 左上に置き、`--headless --disable-gpu --hide-scrollbars --default-background-color=00000000 --force-device-scale-factor=1

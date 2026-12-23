@@ -10,12 +10,11 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::compare_sumie::{Drawn, render_sumie};
 use crate::corpus::{arg, workspace_root};
 use crate::image::{Rgba, premultiply, write_png};
-use crate::oracle::Chrome;
+use crate::oracle::{Chrome, chrome_slot, output};
 
 /// 絵の 1 辺（CSS の画素）。
 const SIDE: u32 = 64;
@@ -522,22 +521,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let html = work.canonicalize().map_err(|e| e.to_string())?.join("page.html");
     std::fs::write(&html, page).map_err(|e| e.to_string())?;
     eprintln!("Chrome（{}）で洗い出す…", chrome.version);
-    let o = Command::new(&chrome.exe)
-        .args([
-            "--headless",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--force-color-profile=srgb",
-            "--virtual-time-budget=3600000",
-            "--dump-dom",
-        ])
-        .arg(format!("--user-data-dir={}", work.join("profile").display()))
-        .arg(format!("file://{}", html.display()))
-        .output()
-        .map_err(|e| format!("Chrome を起動できない：{e}"))?;
+    let _slot = chrome_slot()?;
+    let mut c = chrome.command(None);
+    c.args([
+        "--headless",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-infobars",
+        "--disable-background-networking",
+        "--force-color-profile=srgb",
+        "--virtual-time-budget=3600000",
+        "--dump-dom",
+    ])
+    .arg(format!("--user-data-dir={}", work.join("profile").display()))
+    .arg(format!("file://{}", html.display()));
+    let o = output(c)?;
     let dom = String::from_utf8_lossy(&o.stdout);
     let start = dom.find("<pre id=\"out\">").ok_or("結果の pre がない")? + "<pre id=\"out\">".len();
     let end = dom[start..].find("</pre>").ok_or("結果の pre が閉じない")? + start;

@@ -107,12 +107,12 @@ struct Dom {
     session: String,
     next: u64,
     work: PathBuf,
-    _slot: Option<std::fs::File>,
+    _slot: std::fs::File,
 }
 
 impl Drop for Dom {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // 標準の入力を閉じると、台本が Chrome を止めて終わる
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.work);
     }
@@ -131,17 +131,19 @@ impl Dom {
             return Err("mkfifo が失敗した".into());
         }
         let slot = chrome_slot()?;
-        // $0 は道、$1 からは Chrome とその引数。開く順（3 → 4）は、下の 2 つの open と同じ
-        let child = Command::new("/bin/sh")
-            .args(["-c", "exec \"$@\" 3<\"$0/to\" 4>\"$0/from\""])
-            .arg(&work)
-            .arg(&chrome.exe)
+        // 台本が管を開く順（3 → 4）は、下の 2 つの open と同じ
+        // 窓は決めた大きさにする（頁は 756 × 469）：幅・高さのない文書は窓に合わせて伸び、字の大きさが変わって測りがずれる。
+        // 自動テストの知らせの帯も頁を縮めるので出さない
+        let child = chrome
+            .command(Some(&work))
             .args([
                 "--headless",
                 "--disable-gpu",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-extensions",
+                "--disable-infobars",
+                "--window-size=756,556",
                 "--disable-background-networking",
                 "--force-device-scale-factor=1",
                 "--force-color-profile=srgb",
@@ -150,7 +152,6 @@ impl Dom {
                 "--remote-debugging-pipe",
             ])
             .arg(format!("--user-data-dir={}", work.join("profile").display()))
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

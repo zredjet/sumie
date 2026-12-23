@@ -6,7 +6,7 @@
 //!   ない（か %）の文書は、usvg 0.48.1 は中身の外接矩形の右下を大きさにする（`width`・`height` のない 50 × 50 の rect は
 //!   50 × 50。100 × 100 ではない）。フォントは Kura と同じく `/System/Library/Fonts` とその `Supplemental` の ttf・otf・ttc
 //!   を、道の名前の順に登録し、総称の書体は Times・Helvetica・Apple Chancery・Papyrus・Courier
-//! - Chrome（`/Applications/Google Chrome.app`）のヘッドレス。SVG を HTML の `<img>` で決めた大きさに置き（画像としての
+//! - Chrome（検証用に版を決めた Chrome for Testing。[`Chrome::find`]）のヘッドレス。SVG を HTML の `<img>` で決めた大きさに置き（画像としての
 //!   SVG は外の資源を読まない）、広い窓で撮って左上を切り出す。窓の幅はヘッドレスでは 500 より小さくできないため
 //!   （ADR-52）。透明の背景・倍率 1・sRGB・GPU を使わないソフトウェアのラスタ化（`--disable-gpu`。機械の GPU と駆動の層で
 //!   縁の値が変わらないように。ADR-57 (2)）。Chrome が SVG を読めないとき（壊れた画像の印を描く）は、`onerror` で窓の右下
@@ -335,8 +335,23 @@ pub struct Chrome {
     pub version: String,
 }
 
-/// Chrome の場所（macOS）。
-pub const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/// 照合に使う Chrome for Testing の版。上げるときは、新しい版の絵と DOM の測りを今の版と照らしてから替える。
+pub const CHROME_VERSION: &str = "159.0.8154.113";
+
+/// 本体のリポジトリの `local/chrome/<版>/` からの道（macOS の arm64）。
+const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+
+/// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を
+/// 止める。`$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
+const LAUNCH: &str = r#"exec 9<&0 </dev/null
+if [ -n "$0" ]; then "$@" 9<&- 3<"$0/to" 4>"$0/from" & else "$@" 9<&- & fi
+c=$!
+{ read -r _ <&9; kill -9 "$c"; } >/dev/null 2>&1 &
+w=$!
+exec 9<&-
+wait "$c"; s=$?
+kill "$w" 2>/dev/null
+exit "$s""#;
 
 /// Chrome の 1 回の撮影の時間の上限（重い入力で止まったままにしない）。
 const CHROME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -346,13 +361,33 @@ const LOAD_ERROR_MARK: [u8; 4] = [255, 0, 255, 255];
 
 impl Chrome {
     pub fn find() -> Result<Chrome, String> {
-        let exe = PathBuf::from(CHROME);
+        let exe = match std::env::var_os("SUMIE_CHROME") {
+            Some(p) => PathBuf::from(p),
+            None => chrome_home()?.join(CHROME_VERSION).join(CHROME_IN_DIR),
+        };
         if !exe.exists() {
-            return Err(format!("Chrome がない：{CHROME}"));
+            return Err(format!("照合用の Chrome がない：{}（置き方は architecture.md §10）", exe.display()));
         }
-        let o = Command::new(&exe).arg("--version").output().map_err(|e| e.to_string())?;
-        let version = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        Ok(Chrome { exe, version })
+        let mut chrome = Chrome { exe, version: String::new() };
+        let mut c = chrome.command(None);
+        c.arg("--version");
+        chrome.version = String::from_utf8_lossy(&output(c)?.stdout).trim().to_string();
+        if chrome.version.rsplit(' ').next() != Some(CHROME_VERSION) {
+            return Err(format!(
+                "Chrome の版が {CHROME_VERSION} でない：{}（{}）",
+                chrome.version,
+                chrome.exe.display()
+            ));
+        }
+        Ok(chrome)
+    }
+
+    /// Chrome を起こす命令（引数と出力の行き先は呼び手が足す）。起こした子の `stdin` を閉じると Chrome が止まるので、
+    /// 終わるまで持っておく（`Child::wait`・`wait_with_output` は先に閉じる）。`pipes` は DOM の口の管のあるフォルダ。
+    pub(crate) fn command(&self, pipes: Option<&Path>) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", LAUNCH]).arg(pipes.unwrap_or(Path::new(""))).arg(&self.exe).stdin(std::process::Stdio::piped());
+        c
     }
 
     /// `svg` を CSS の画素で `css_w × css_h`（小数のまま）に置いて撮り、左上の `w × h` を切り出す（`work` は使い捨ての
@@ -398,7 +433,8 @@ impl Chrome {
                 let _ = std::fs::remove_dir_all(work.join("profile"));
             }
             let _slot = chrome_slot()?;
-            let mut child = Command::new(&self.exe)
+            let mut child = self
+                .command(None)
                 .args([
                     "--headless",
                     "--disable-gpu",
@@ -406,6 +442,7 @@ impl Chrome {
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-extensions",
+                    "--disable-infobars",
                     "--disable-background-networking",
                     "--default-background-color=00000000",
                     "--force-device-scale-factor=1",
@@ -426,7 +463,7 @@ impl Chrome {
                     break;
                 }
                 if start.elapsed() > CHROME_TIMEOUT {
-                    let _ = child.kill();
+                    // 標準の入力を閉じると、台本が Chrome を止めて終わる
                     let _ = child.wait();
                     timed_out = true;
                     break;
@@ -455,18 +492,46 @@ impl Chrome {
     }
 }
 
+/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるまで開けておく）。
+pub(crate) fn output(mut c: Command) -> Result<std::process::Output, String> {
+    let err = |e: std::io::Error| format!("Chrome を起動できない：{e}");
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(err)?;
+    let alive = child.stdin.take();
+    let o = child.wait_with_output().map_err(err)?;
+    drop(alive);
+    Ok(o)
+}
+
+/// 照合用の Chrome と起動の枠を置くフォルダ（本体のリポジトリの `local/chrome`。どの worktree からも同じ所）。
+fn chrome_home() -> Result<PathBuf, String> {
+    let o = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(crate::corpus::workspace_root())
+        .output()
+        .map_err(|e| format!("git を起動できない：{e}"))?;
+    let git = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+    match git.parent() {
+        Some(top) if o.status.success() => Ok(top.join("local/chrome")),
+        _ => Err("本体のリポジトリの場所が分からない".into()),
+    }
+}
+
 /// Chrome の起動の枠（機械の上のほかの仕事と合わせて 8 まで）。環境変数 `SUMIE_CHROME_LOCKS` のフォルダの
-/// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ枠を取らない（今までと同じ）。
+/// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ本体のリポジトリの `local/chrome/locks`。
 /// 台本（共有のメモの `m4-par-tools/lib.py`）の `flock` と同じファイルを見る。
 /// フォルダがないか書けなければ誤り（黙って枠なしで走らない）。
-pub(crate) fn chrome_slot() -> Result<Option<std::fs::File>, String> {
-    let Some(dir) = std::env::var_os("SUMIE_CHROME_LOCKS").map(PathBuf::from) else { return Ok(None) };
+pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
+    let dir = match std::env::var_os("SUMIE_CHROME_LOCKS") {
+        Some(d) => PathBuf::from(d),
+        None => chrome_home()?.join("locks"),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
     loop {
         for i in 0..8 {
             let lock = dir.join(format!("chrome-{i}.lock"));
             let f = std::fs::File::create(&lock).map_err(|e| format!("SUMIE_CHROME_LOCKS：{}：{e}", lock.display()))?;
             if f.try_lock().is_ok() {
-                return Ok(Some(f));
+                return Ok(f);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -489,6 +554,28 @@ pub(crate) fn file_url(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launched_program_ends_with_the_tool() {
+        // Chrome の代わりに sh を起こす（Chrome のない機械でも通る）
+        let sh = Chrome { exe: PathBuf::from("/bin/sh"), version: String::new() };
+        let mut c = sh.command(None);
+        c.args(["-c", "cat; echo \"$1 $2\"; exit 3", "x", "a b", "$0"]);
+        let o = output(c).unwrap();
+        assert_eq!((o.stdout.as_slice(), o.status.code()), (&b"a b $0\n"[..], Some(3)));
+        // 標準の入力を閉じると（道具が落ちたときも同じ）、起こしたものが止まる
+        let mut c = sh.command(None);
+        c.args(["-c", "echo $$; exec sleep 60"]).stdout(std::process::Stdio::piped());
+        let start = std::time::Instant::now();
+        let mut child = c.spawn().unwrap();
+        let mut pid = String::new();
+        let mut from = std::io::BufReader::new(child.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut from, &mut pid).unwrap();
+        child.wait().unwrap();
+        assert!(start.elapsed().as_secs() < 50, "起こしたものが止まらない");
+        let alive = Command::new("/bin/sh").args(["-c", "kill -0 \"$0\" 2>/dev/null", pid.trim()]).status().unwrap();
+        assert!(!alive.success(), "{pid} が残っている");
+    }
 
     #[test]
     fn font_files_are_sorted_by_path_and_skip_links_and_other_files() {
