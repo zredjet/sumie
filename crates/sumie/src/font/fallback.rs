@@ -61,9 +61,9 @@ pub(crate) struct Font {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pick {
     pub(crate) face: FaceNo,
-    /// 代わりの書体として選んだか（可変の軸を、CSS の数でなく名前つきの段の値にする。`Coords::locate` にそのまま渡す）。真になるのは、
-    /// 代わりの並び（言語の並び・いつもの並び）と集まりの順で見つけた、主な書体でない書体だけ。`font-family` に書いた家の書体と、主な
-    /// 書体（代わりの並びや集まりの順から取ったときも、字が足りずに .notdef で描くときも）は偽
+    /// 代わりの書体として選んだか（可変の軸を、CSS の数でなく名前つきの段の値にする。[`super::var::Variations::locate`] にそのまま渡す）。
+    /// 真になるのは、代わりの並び（言語の並び・いつもの並び）と集まりの順で見つけた、主な書体でない書体だけ。`font-family` の並びから
+    /// 選んだ書体と、主な書体（代わりの並びや集まりの順から取ったときも、字が足りずに .notdef で描くときも）は偽
     pub(crate) substitute: bool,
     pub(crate) missing: Missing,
 }

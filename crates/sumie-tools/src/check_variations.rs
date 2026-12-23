@@ -15,8 +15,8 @@
 //! - 送りで受ける違いも 2 つだけ：skrifa は負の送りを 0 で止めず、`HVAR` のない書体では USE_MY_METRICS の部品の差分を使う（Chrome は
 //!   使わない）。別に書いた読みで両方の答えを計算し、そのとおりのときだけ受ける。
 //! - 半分のきわの丸めの分かれ目は別に数える：skrifa が整数に丸める差分が半分から [`TIE`] の内にあって、1 単位（輪郭は、外の部品の
-//!   行列を通した分）だけ違うもの。ちょうど半分（[`HALF`]）は入れない。乱数の形では字形の数に見合う数まで、本物の書体では [`FEW_TIES`]
-//!   までしか受けない（手元の書体では 0 件）。
+//!   行列を通した分）だけ違うもの。ちょうど半分（[`HALF`]）は入れない。乱数の形では字形の数に見合う数までしか
+//!   受けず、本物の書体では 1 つも受けない（手元の書体では 0 件。出たら、手で計算して見る）。
 //!
 //! `check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]`：軸の表（`font_gen::var_mix`）の値を種つきの乱数で混ぜて
 //! 作った書体を、軸の境の両側・`avar` の折れ点の両側・頂点の両側・乱数の値で同じように照らす。CSS の指定からの座標は、別に書いた読みと
@@ -356,21 +356,27 @@ impl Tally {
         self.errors.extend(other.errors);
     }
 
-    /// `per_tie`：この数の字形に 1 つ（と [`FEW_TIES`]）まで、分かれ目を受ける。
-    fn verdict(&self, per_tie: usize) -> Result<(), String> {
+    /// `random`：乱数の形か（分かれ目を [`GLYPHS_PER_TIE`] 字形に 1 つと [`FEW_TIES`] まで受ける。本物の書体では受けない）。
+    fn verdict(&self, random: bool) -> Result<(), String> {
         if self.glyphs == 0 {
             return Err("読んだ字形が 1 つもない（--fonts・--list・--filter を確かめる）".into());
         }
         let unexplained: usize = self.kinds.iter().filter(|(k, _)| !k.explained()).map(|(_, n)| n).sum();
         let ties = self.kinds.get(&Kind::Tie).copied().unwrap_or(0);
         match (unexplained, self.errors.len()) {
-            (0, 0) if ties > self.glyphs / per_tie + FEW_TIES => {
+            (0, 0) if ties > if random { self.glyphs / GLYPHS_PER_TIE + FEW_TIES } else { 0 } => {
                 Err(format!("丸めの分かれ目が多すぎる：字形 {} に {ties}（--out の一覧を見る）", self.glyphs))
             }
             (0, 0) => Ok(()),
             (n, e) => Err(format!("理由の分からない違い {n}・誤り {e}")),
         }
     }
+}
+
+/// 輪郭の差 `far` を、丸めの分かれ目とみるか：skrifa が整数に丸める動きが半分のきわ（`close`）にあって、1 単位だけ違う（外の部品の行列で
+/// 広がる。乱数の形の行列は 1 段で 1.5 倍まで）。
+fn outline_tie(far: Option<f64>, near: f64, close: &[f64]) -> bool {
+    far.is_some_and(|d| d <= 1.5 + near) && !close.is_empty()
 }
 
 /// `glyf` の可変の書体 1 つを、軸の値の組 1 つで照らす。
@@ -499,16 +505,14 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                             }
                             if most <= NEAR { Kind::Same } else { Kind::Shifted }
                         }
-                        // skrifa が整数に丸める動きが半分のきわにあって、1 単位だけ違う（外の部品の行列で広がる。乱数の形の
-                        // 行列は 1 段で 1.5 倍まで）
                         far => {
                             let mut close = rounded_moves(&font, &fine_moves());
                             close.retain(|v| near_half(*v));
                             detail = format!("差 {far:?}・半分のきわの動き {close:?}");
-                            match far {
-                                Some((d, _)) if d <= 1.5 + near && !close.is_empty() => Kind::Tie,
-                                _ => return t.add(&at, &place.0, Kind::Outline, detail),
+                            if !outline_tie(far.map(|f| f.0), near, &close) {
+                                return t.add(&at, &place.0, Kind::Outline, detail);
                             }
+                            Kind::Tie
                         }
                     }
                 }
@@ -672,7 +676,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         report(&t, arg(args, "--out"))?;
         return match missing.first() {
             Some(first) => Err(format!("出なかった掛け合わせ {}（{first} など。--random を増やす）", missing.len())),
-            None => t.verdict(GLYPHS_PER_TIE),
+            None => t.verdict(true),
         };
     }
     check_args(args, &["--fonts", "--list", "--filter", "--jobs", "--glyphs", "--out"], &[], 0)?;
@@ -736,7 +740,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         t.join(one);
     }
     report(&t, arg(args, "--out"))?;
-    t.verdict(usize::MAX)
+    t.verdict(false)
 }
 
 /// 数と例を出し、`out` に違いの一覧を書く。
@@ -791,7 +795,7 @@ mod tests {
     fn built_fonts_match_skrifa() {
         for name in ["plain", "phantom", "map-1"] {
             let t = seed(name);
-            assert_eq!(t.verdict(usize::MAX), Ok(()), "{name}：{:?}", t.samples);
+            assert_eq!(t.verdict(false), Ok(()), "{name}：{:?}", t.samples);
             let n = |k| t.kinds.get(&k).copied().unwrap_or(0);
             assert!(n(Kind::Same) >= 40 && n(Kind::Shifted) >= 4, "{name}：{:?}", t.kinds);
         }
@@ -801,7 +805,7 @@ mod tests {
     #[test]
     fn mixed_fonts_match_skrifa() {
         let (t, spread) = random(0, 200, 2);
-        assert_eq!(t.verdict(GLYPHS_PER_TIE), Ok(()), "{:?}", t.samples);
+        assert_eq!(t.verdict(true), Ok(()), "{:?}", t.samples);
         // 頂点のほとんどは、座標の動ける側にある
         let [stuck, able] = (0..200).map(|s| mixed(s).peaks).fold([0; 2], |a, p| [a[0] + p[0], a[1] + p[1]]);
         assert!(stuck > 0 && able > 10 * stuck, "{stuck} と {able}");
@@ -878,21 +882,27 @@ mod tests {
     /// 理由の分からない違いが 1 つでもあれば、また 1 つも読まなければ誤り。
     #[test]
     fn verdict_fails_on_unexplained() {
-        assert!(Tally::default().verdict(9).is_err());
+        assert!(Tally::default().verdict(true).is_err());
         let mut t = Tally { glyphs: 1, ..Tally::default() };
         t.add("a", "b", Kind::Shifted, String::new());
-        assert_eq!((t.verdict(9), t.lines.len()), (Ok(()), 0));
+        assert_eq!((t.verdict(false), t.lines.len()), (Ok(()), 0));
         t.add("a", "b", Kind::Advance, String::new());
-        assert!(t.verdict(9).is_err() && t.lines.len() == 1);
-        // 分かれ目は、字形の数に見合う数までだけ受け、一覧に書く
-        let ties = |glyphs: usize, n: usize| {
+        assert!(t.verdict(true).is_err() && t.lines.len() == 1);
+        // 分かれ目は、乱数の形の、字形の数に見合う数までだけ受け、一覧に書く
+        let ties = |glyphs: usize, n: usize, random: bool| {
             let mut t = Tally { glyphs, ..Tally::default() };
             (0..n).for_each(|_| t.add("a", "b", Kind::Tie, String::new()));
-            (t.verdict(25_000).is_ok(), t.lines.len())
+            (t.verdict(random).is_ok(), t.lines.len())
         };
         assert_eq!(
-            [ties(1, 2), ties(1, 3), ties(50_000, 4), ties(50_000, 5)],
-            [(true, 2), (false, 3), (true, 4), (false, 5)]
+            [ties(1, 2, true), ties(1, 3, true), ties(50_000, 4, true), ties(50_000, 5, true), ties(50_000, 1, false)],
+            [(true, 2), (false, 3), (true, 4), (false, 5), (false, 1)]
+        );
+        // 輪郭の分かれ目は、半分のきわの動きがあって、1.5 単位の内のものだけ
+        let tie = |d, close: &[f64]| outline_tie(d, 0.05, close);
+        assert_eq!(
+            [tie(Some(1.5), &[2.49]), tie(Some(1.6), &[2.49]), tie(Some(1.0), &[]), tie(None, &[2.49])],
+            [true, false, false, false]
         );
         // 受けたずれの大きさは、字形ごとの最大を残す
         let of = |by: f64| Tally { shifted: BTreeMap::from([("a".into(), by)]), ..Tally::default() };

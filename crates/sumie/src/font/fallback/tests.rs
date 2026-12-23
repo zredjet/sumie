@@ -230,12 +230,14 @@ fn substitutes_are_searched_in_order() {
 /// 代わりの書体の印：`font-family` の家と主な書体は偽、代わりの並びと集まりの順は真。覚えに当たったときも、別の指定のあとでも同じ。
 #[test]
 fn substitutes_are_marked() {
+    let pair = font_gen::Selector { selector: 0xe0101, defaults: vec![], glyphs: vec![(0x6f22, 1)] };
     let s = set(&[
         face("Main", "Regular", 400, "A"),
         face("Second", "Regular", 400, "B"),
         face("Usual", "Regular", 400, "ABCD"),
         face("Tongue", "Regular", 400, "D\u{302}"),
         face("Far", "Regular", 400, "EF\u{301}"),
+        named_font("Pair", "Regular", 400).table(b"cmap", cmap(&[(0, 5, cmap14(&[pair])), (3, 10, held("漢"))])),
     ]);
     let b = budget();
     let of = |names: &[&str]| FamilyNames::of(&b, names).unwrap();
@@ -244,9 +246,10 @@ fn substitutes_are_marked() {
     let mut x = FontSelector::new(&b, &s, Fallbacks { usual: usual.families(), by_language });
     let (named, lost) = (of(&["Main", "Second"]), of(&["Nowhere"]));
     let japanese = Ask { language: Some(CjkLang::Japanese), ..Ask::default() };
-    let clusters = ["D\u{302}", "A", "B", "C", "D", "E", "E\u{302}", "G", "\u{200b}", "A\u{301}"];
-    // 主な書体の早い道を通らないまとまり・名指しの主な書体・名指しの 2 つ目・いつもの並び・言語の並び・集まりの順・基の字だけ・どこにもない・見えない字・記号だけがない
+    let clusters = ["漢\u{e0101}", "D\u{302}", "A", "B", "C", "D", "E", "E\u{302}", "G", "\u{200b}", "A\u{301}"];
+    // 異体字の組・主な書体の早い道を通らないまとまり・名指しの主な書体・名指しの 2 つ目・いつもの並び・言語の並び・集まりの順・基の字だけ・どこにもない・見えない字・記号だけがない
     let named_want = [
+        (5, true),
         (3, true),
         (0, false),
         (1, false),
@@ -260,6 +263,7 @@ fn substitutes_are_marked() {
     ];
     // 主な書体（Tongue）を代わりの並びから取ったとき：主な書体のままなら偽
     let lost_want = [
+        (5, true),
         (3, false),
         (2, true),
         (2, true),

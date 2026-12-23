@@ -13,11 +13,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::fuzzing::{Check, FontQuery, FontSelectOutcome, FontSlope, font_select_with};
+use sumie::fuzzing::{Check, FontQuery, FontSelectOutcome, FontSlope, font_picks, font_select_with};
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::{SelectCase, SelectQuery, SelectSlope, named_font, select_case, select_seeds};
+use sumie_testkit::font_gen::{
+    SelectCase, SelectQuery, SelectSlope, cmap, cmap12, fvar, named_font, select_case, select_seeds,
+};
 use sumie_testkit::stack::on_small_stack;
 
 fn font_set(files: &[Vec<u8>]) -> FontSet {
@@ -89,6 +91,29 @@ fn selection_matches_the_plain_reading() {
         base += out.no_base;
     }
     assert!(picks > 10 * n && substituted > n && marks > n / 5 && base > n, "{picks} {substituted} {marks} {base}");
+}
+
+/// 道具に渡す答えの印（代わりの書体か・軸で傾くか）は、取り違えない。
+#[test]
+fn picks_carry_their_own_flags() {
+    let face = |family: &str, c: u32| {
+        named_font(family, "Regular", 400).table(b"cmap", cmap(&[(3, 10, cmap12(12, &[[c, c, 1]]))]))
+    };
+    let slanted = face("Main", 0x41).table(b"fvar", fvar(&[(*b"slnt", [-10 << 16, 0, 0])], &[]));
+    let set = font_set(&[slanted.build(), face("Far", 0x42).build()]);
+    let ask = |slope| FontQuery {
+        families: &[("Main", false)],
+        weight: 400.0,
+        stretch: 100.0,
+        slope,
+        language: "",
+        text: &['A', 'B'],
+    };
+    let queries = [ask(FontSlope::Normal), ask(FontSlope::Italic)];
+    let mut got = vec![];
+    font_picks(&set, &StyleDefaults::USVG, &queries, &mut |k, p| got.push((k, p.face, p.substitute, p.slants)))
+        .unwrap();
+    assert_eq!(got, [(0, 0, false, false), (0, 1, true, false), (1, 0, false, true), (1, 1, true, false)]);
 }
 
 /// 壊れた書体の集まりでも同じ（読めたものだけが集まりに入る）。
