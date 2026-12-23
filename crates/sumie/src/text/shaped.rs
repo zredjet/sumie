@@ -21,8 +21,6 @@ pub(crate) mod marks {
     pub(crate) const SMALL: u32 = 1 << 2;
     /// M6 で描くもの：右から左の字がある
     pub(crate) const LATER_BIDI: u32 = 1 << 3;
-    /// M6 で描くもの：`morx` の並べ替え・挿入が本当に起きた
-    pub(crate) const LATER_REORDER: u32 = 1 << 4;
     /// 警告：並べ替えの要る文字の種類（[`super::super::item::COMPLEX`]）の字がある（並べ替えずに描く）
     pub(crate) const WARN_COMPLEX: u32 = 1 << 5;
     /// 警告：カラーの絵文字がある（色の絵は描かない）
