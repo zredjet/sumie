@@ -17,8 +17,8 @@
 //! - `wght` か `wdth` の目盛りが CSS と違う（1〜1000 の外に出る）書体：段の名前（Light・Regular・Bold・Black と Condensed・Extended）を
 //!   300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ（macOS では Skia だけ。`wght` は 0.48〜3.2、
 //!   `wdth` は 0.62〜1.3）。「いちばん近い段」ではない：狭い段と広い段に太字がなく、600 は Black に当たる
-//! - 太さ 600 以上で、登録していない軸のある書体：Bold の実体（登録していない軸が太字で動くのは、macOS では `system-ui` の斜体の
-//!   `YAXS` だけ）
+//! - 太さ 600 以上で、登録していない軸のある書体：Bold の実体（macOS で太字の値が既定と違うのは、`system-ui` の斜体と
+//!   SF Mono の `YAXS`。Chrome で届くのは `system-ui` の斜体だけ）
 
 use super::basic::Face;
 use super::bytes::{Records, cut, tail, u16_at};
@@ -41,7 +41,7 @@ const ONE: i32 = 1 << 16;
 const NORMAL_WIDTH: i32 = 100 * ONE;
 const MEDIUM: i32 = 500 * ONE;
 /// 登録していない軸を、太字の実体の値にする太さ。
-const BOLD_FROM: f64 = 600.0;
+const BOLD_FROM: i32 = 600 * ONE;
 /// `italic` を `slnt` で傾ける角度（度）。CSS の `oblique` の既定の角度と同じ。
 const ITALIC_ANGLE: i32 = 14 * ONE;
 
@@ -114,7 +114,7 @@ pub(crate) fn values(
         Some(Seek::Near(scale(spec.weight)))
     } else if !css_weight || !percent {
         Some(Seek::Css(fixed(spec.weight), fixed(spec.stretch)))
-    } else if spec.weight >= BOLD_FROM && axes().any(|a| !is_registered(&a.tag.0)) {
+    } else if fixed(spec.weight) >= BOLD_FROM && axes().any(|a| !is_registered(&a.tag.0)) {
         Some(Seek::Bold)
     } else {
         None

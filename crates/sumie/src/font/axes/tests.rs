@@ -210,6 +210,9 @@ fn bold_moves_the_unregistered_axes() {
     for w in [600.0, 700.0, 1000.0] {
         assert_eq!(get(&sf, w), [17.0, 430.0, w]);
     }
+    // 境は、`wght` に入る 16.16 の値で比べる
+    assert_eq!(get(&sf, 599.999_995), [17.0, 430.0, 600.0]);
+    assert_eq!(get(&sf, 599.999_99), [17.0, 400.0, f64::from(fixed(600.0) - 1) / 65_536.0]);
     // 太さは、`font-variation-settings` でなく `font-weight`
     let list = [AxisValue { axis: Tag(*b"wght"), pad: [0; 4], value: 900.0 }];
     assert_eq!(read(&sf, &FontSpec { variations: &list, ..PLAIN }), [17.0, 400.0, 900.0]);

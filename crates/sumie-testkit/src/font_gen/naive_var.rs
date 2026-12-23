@@ -236,7 +236,7 @@ impl<'a> VarFace<'a> {
             near
         } else if !css_weight || !percent {
             self.css_step(ask)
-        } else if ask.weight >= 600.0 && self.axes.iter().any(|a| own(&a.0)) {
+        } else if fixed(ask.weight) >= fixed(600.0) && self.axes.iter().any(|a| own(&a.0)) {
             self.steps().iter().filter(|s| s.scale == 40 && s.width == 100.0).map(|s| s.at).min()
         } else {
             None
