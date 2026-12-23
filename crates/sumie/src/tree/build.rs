@@ -9,8 +9,8 @@
 //! - 図形（rect・circle・ellipse・line）は、節ごとに長さを解いて書く（% や em は要素の文脈に依る）
 //! - 層に描く群（`opacity` < 1・`mix-blend-mode`・`isolation`）は、描く節の範囲の群の表に積む（M3 の C1。ADR-118・ADR-119・
 //!   ADR-120）
-//! - まだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：グラデーション・pattern の塗り・clip・mask・filter・
-//!   marker・切り取りの要る入れ子の svg と symbol
+//! - まだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：文字と、塗り・clip・mask・filter・marker のうち、まだ合わせて
+//!   いない形（種類は [`Later`]）
 //! - 文書の大きさが中身で決まるときは、描く図形の幾何の外接矩形（線の太さを含まない。`visibility: hidden` は含める）の
 //!   右下（FR-OUT-01）
 

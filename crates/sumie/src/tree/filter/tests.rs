@@ -324,7 +324,6 @@ fn children_and_subregion() {
     assert_eq!(p[2].color, [255.0, 255.0, 255.0, 1.0]);
 }
 
-/// flood の色（flood-opacity を掛け、currentColor はプリミティブの color）。
 /// 外接矩形の幅か高さが 0 の要素（横線・縦線・点）も、箱の位置と 0 でない側の大きさは使い、filter の領域だけは解けない。箱のない要素
 /// （空の群）と裏返った箱は、位置も大きさも 0。
 #[test]
@@ -370,6 +369,7 @@ fn image_and_flood_results_are_srgb() {
     }
 }
 
+/// flood の色（flood-opacity を掛け、currentColor はプリミティブの color）。
 #[test]
 fn flood_colors() {
     let g = gathered(&format!(

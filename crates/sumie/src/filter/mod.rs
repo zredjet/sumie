@@ -999,8 +999,8 @@ pub(crate) const ALPHA_OP: u32 = u32::MAX;
 ///   自分の領域では切らない）、SourceAlpha は前の区間の結果の α（[`ALPHA_OP`] の色の段を区間の頭に足す。前に url の filter の
 ///   区間がなければ中身の α：頭に畳んだ CSS の色の関数は α を変えないか、型紙が SourceAlpha を読まない。ADR-207 (8)）
 /// - CSS の型紙の区間：前の区間の結果の続き。部分領域は限りなし（ぼかしは url の filter の領域の外へも広がる）。色の空間は、
-///   いちばん近い前の url の filter の区間の結果の空間（最後のプリミティブの空間。feFlood は sRGB）で、なければ sRGB（Chrome と
-///   同じ。ADR-207 (17)。平らにする段が飛ばした url の filter は空間を変えない：ADR-210 (3)）
+///   いちばん近い前の url の filter の区間の結果の空間（最後のプリミティブの空間。feFlood と feImage は sRGB）で、なければ sRGB
+///   （Chrome と同じ。ADR-207 (17)・ADR-248 (2)。平らにする段が飛ばした url の filter は空間を変えない：ADR-210 (3)）
 pub(crate) fn geometry(
     tree: &Tree,
     fuse: u32,
@@ -1037,7 +1037,7 @@ pub(crate) fn geometry(
         let Some(fu) = uses.get(fuse.saturating_add(s) as usize).copied() else { break };
         let Some(d) = tree.filters.as_slice().get(fu.def as usize).copied() else { break };
         let def = d;
-        // 外接矩形（objectBoundingBox。幅か高さが 0 なら使えない）と表示の領域（userSpaceOnUse の %）で単位を解く
+        // 外接矩形（objectBoundingBox。幅か高さが 0 なら filter の領域だけは解けない）と表示の領域（userSpaceOnUse の %）で単位を解く
         let un = Units::new(fu.bbox, fu.vp, fu.vp_known != 0);
         let (bw, bh) = un.obb_size();
         let css = d.kind == FILTER_CSS;

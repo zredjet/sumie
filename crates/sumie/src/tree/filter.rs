@@ -4,7 +4,8 @@
 //! （[`FilterDef`]）にし、子のプリミティブを平らな表（[`Prim`]）に置く（入力は [`FilterSet::inputs`]、数は
 //! [`FilterSet::nums`] の範囲）。CSS の関数の続き（url で区切った一続き）は、使う要素の続きごとに 1 つの型紙（関数ごとに
 //! 1 つのプリミティブ。sRGB）にする。値の意味（壊れた値・負の値の描き方）は描く単位が決める。ここでは書いた値を読んで
-//! 置き、書いた印と壊れた印を付ける。
+//! 置き、書いた印と壊れた印を付ける。部分領域の x・y・width・height の壊れた値だけは、ここで 0・0・100%・100% に置き換える
+//! （ADR-248 (2)）。
 //!
 //! プリミティブの色と色の空間は、filter の要素とプリミティブが様式（style）・箱（layout）を持つかで決まる（Chrome と同じ。
 //! 共有のメモの m4-unitC-design-notes.md）：
@@ -1689,7 +1690,8 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
-/// filter の使いの単位の解き方：objectBoundingBox の箱（幅か高さが 0 なら使えない）と、userSpaceOnUse の % の表示の領域。
+/// filter の使いの単位の解き方：objectBoundingBox の箱（幅か高さが 0 なら filter の領域は解けないが、位置と 0 でない側の大きさは
+/// 使う）と、userSpaceOnUse の % の表示の領域。
 /// 幾何（`crate::filter::geometry`）と、平らにする段が要素を指す feImage の中身を写す所（[`image_map`]・[`image_sub`]）が同じ式を使う
 /// （木の段に置く：平らにする段は描く段の filter のモジュールを使えない。architecture.md §2）。
 #[derive(Debug, Clone, Copy)]
@@ -1771,6 +1773,7 @@ impl Units {
 
     /// filter の要素の型紙 `def` の領域（ユーザー単位の x0・y0・x1・y1。空か解けなければ None）。
     pub(crate) fn region(&self, def: &FilterDef) -> Option<[f64; 4]> {
+        // 平らな箱と使えない箱は、下の大きさの確かめでも None になる（大きさが 0 か、0 を掛けたもの）。読む人のために先に分ける
         if def.units == UNITS_OBB && !self.obb_ok {
             return None;
         }
