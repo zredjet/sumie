@@ -23,6 +23,7 @@ use crate::font::name::NameKind;
 use crate::font::set::{FaceId, FontSet};
 use crate::font::var::Variations;
 use crate::geom::{Point, Rect};
+use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
@@ -537,11 +538,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
             let tall = self.piece_height(rows, style, scale)?;
             let (shape, reach) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
-            // 基準の箱は、送りの箱と字の形を足した箱を、横に伸ばしてから回す（Chrome の getBBox と同じ。描く字は回してから伸ばす）
-            let wide = |x: f64| x * piece.stretch;
-            let own = advance(0.0, piece.width, tall).union(&shape);
-            let unstretched = TextPiece { stretch: 1.0, ..*piece };
-            add_box(&mut block.bounds, &unstretched, turn, &Rect { x0: wide(own.x0), x1: wide(own.x1), ..own });
+            block.bounds = block.bounds.union(&reference_box(piece, turn, tall, &shape));
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
             if let Some(p) = &mut part {
                 add_box(&mut p.bounds, piece, turn, &reach);
@@ -705,6 +702,23 @@ fn packed(b: [u8; 4]) -> u32 {
 /// かけらの中の送りの箱：u は `from` から `to`、v は基準線の `up` 上から `down` 下（幅か高さがなければ空）。
 fn advance(from: f64, to: f64, (up, down): (f64, f64)) -> Rect {
     if to > from && up + down > 0.0 { Rect { x0: from, y0: -up, x1: to, y1: down } } else { Rect::EMPTY }
+}
+
+/// かけらの基準の箱（`text` の座標系）：送りの箱と字の形を足した箱を、横に伸ばしてから回す（Chrome の getBBox と同じ。描く字は回してから
+/// 伸ばす）。幅のないかけら（見えない字だけのもの）も、回して幅が出れば入る。
+fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), shape: &Rect) -> Rect {
+    let line = Rect { x0: 0.0, y0: -up, x1: math::max(piece.width, 0.0), y1: down };
+    // 辺は f32 で比べる：直角に回した幅 0 の箱に、計算の誤差の幅を持たせない
+    let sized = |r: &Rect| r.x1 as f32 > r.x0 as f32 && r.y1 as f32 > r.y0 as f32;
+    let own = match (sized(&line), shape.is_empty()) {
+        (true, _) => line.union(shape),
+        (false, false) => *shape,
+        (false, true) => line,
+    };
+    let own = Rect { x0: own.x0 * piece.stretch, x1: own.x1 * piece.stretch, ..own };
+    let mut out = Rect::EMPTY;
+    add_box(&mut out, &TextPiece { stretch: 1.0, ..*piece }, turn, &own);
+    if sized(&out) { out } else { Rect::EMPTY }
 }
 
 /// 合成の太字の線の角（miter）の限り（ADR-227 (1)）：角は、線の幅の半分のこの倍まで出る。

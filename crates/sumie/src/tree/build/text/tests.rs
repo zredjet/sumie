@@ -276,6 +276,18 @@ fn a_turned_letter_turns_its_whole_box() {
     assert!((wide.x1 - turned.x1).abs() < 1e-9 && wide.y1 > flat.x1 * 1.9, "{wide:?}");
 }
 
+/// 幅のない字（ソフトハイフン）は、回して幅が出るときだけ箱に入る。
+#[test]
+fn a_letter_without_width_counts_only_when_turned() {
+    let one = |a: &str| boxes(&svg(&format!("<text x='20' y='40'{a}>i&#xad;</text>")))[0];
+    let alone = |a: &str| boxes(&svg(&format!("<text x='20' y='40'{a}>i</text>")))[0];
+    assert_eq!(one(""), alone(""));
+    assert_eq!(one(" rotate='0 90'"), alone(""));
+    let turned = one(" rotate='0 45'");
+    // 高さは上 11・下 3。右端は、字の送りの終わりから上の角 11 ÷ √2
+    assert!(turned.x1 > alone("").x1 + 7.0 && turned.y1 > 42.0, "{turned:?}");
+}
+
 /// 大きさを中身で決める文書は、送りの箱の右下で決まる（字の形でも、丸めた高さでもない）。
 #[test]
 fn content_size_uses_the_advance_box() {
