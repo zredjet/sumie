@@ -1575,13 +1575,13 @@ impl<'a> Views<'a> {
         (self.total as usize).saturating_mul(if self.split { 2 } else { 1 })
     }
 
-    fn shape(self, s: u32) -> bool {
+    fn is_shape(self, s: u32) -> bool {
         self.split && s >= self.total
     }
 
     /// 図の節 `s` の、文書の節。
-    fn node(self, s: u32) -> u32 {
-        if self.shape(s) { s.saturating_sub(self.total) } else { s }
+    fn doc_node(self, s: u32) -> u32 {
+        if self.is_shape(s) { s.saturating_sub(self.total) } else { s }
     }
 
     /// 節 `t` の形の見方（分けない文書では、絵と同じ）。
@@ -1593,14 +1593,14 @@ impl<'a> Views<'a> {
     fn child(self, s: u32, c: u32) -> u32 {
         let clip =
             || self.nodes.get(s as usize).is_some_and(|x| x.ns == NS_SVG && x.local.of(self.input) == b"clipPath");
-        if self.split && (self.shape(s) || clip()) { self.as_shape(c) } else { c }
+        if self.split && (self.is_shape(s) || clip()) { self.as_shape(c) } else { c }
     }
 
     /// 図の節 `s` から、辺 `e` の先へ。形では、塗りと線をたどらず、use の中身へは形のまま、ほかの参照先へは絵として入る。形の
     /// marker・mask・filter も切り抜きには効かないが、Chrome は輪とみることがある（marker はいつも、mask と filter は書いた順に
     /// よる）ので、たどる（輪なら切って警告するか、断る。たどらないと、違う絵を黙って描く）。
     fn follow(self, s: u32, e: &Edge) -> Option<u32> {
-        if !self.shape(s) {
+        if !self.is_shape(s) {
             return Some(e.target);
         }
         match e.kind {
@@ -1685,7 +1685,7 @@ fn remove_cycles(
     // グラデーションの子は描かない（stop と入れ子のグラデーションを集めるだけ）ので、子の辺を張らない（グラデーションの子が
     // グラデーションを指しても輪でない。Chrome と同じに描く。ADR-144）
     let first_child = |s: u32| {
-        nodes.get(views.node(s) as usize).map_or(NONE, |x| {
+        nodes.get(views.doc_node(s) as usize).map_or(NONE, |x| {
             if x.kind == KIND_ELEMENT
                 && x.ns == NS_SVG
                 && matches!(x.local.of(input), b"linearGradient" | b"radialGradient")
@@ -1697,7 +1697,7 @@ fn remove_cycles(
         })
     };
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
-    let first_edge = |s: u32| edge_start(views.node(s));
+    let first_edge = |s: u32| edge_start(views.doc_node(s));
     // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐ（中身は自分の子）ので、描くときの輪を作らない：辺を張らない
     // （上書きした鎖の元の中身が自分を指しても輪でない。Chrome と同じに描く。href だけの輪は鎖を解く段が見る。ADR-150）
     let attrs_only = |src: usize, e: &Edge| -> Result<bool, Error> {
@@ -1754,7 +1754,7 @@ fn remove_cycles(
                 }
             }
             if next == NONE {
-                let node = views.node(top.node);
+                let node = views.doc_node(top.node);
                 let end = edge_start(node.saturating_add(1));
                 while frame.edge < end {
                     budget.spend(cost::OP_STEP)?;
@@ -2342,16 +2342,16 @@ fn count_pass<'b>(
     let mut stack: MVec<'_, CountFrame> = MVec::new(budget);
     let mut acc: MVec<'_, Tally> = MVec::new(budget);
     // 引数は図の節（[`Views`]）
-    let first_child = |s: u32| nodes.get(views.node(s) as usize).map_or(NONE, |x| x.first_child);
+    let first_child = |s: u32| nodes.get(views.doc_node(s) as usize).map_or(NONE, |x| x.first_child);
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
-    let first_edge = |s: u32| edge_start(views.node(s));
-    let local_of = |s: u32| nodes.get(views.node(s) as usize).filter(|x| x.ns == NS_SVG).map(|x| x.local.of(input));
+    let first_edge = |s: u32| edge_start(views.doc_node(s));
+    let local_of = |s: u32| nodes.get(views.doc_node(s) as usize).filter(|x| x.ns == NS_SVG).map(|x| x.local.of(input));
     let is_use = |s: u32| local_of(s).is_some_and(|l| matches!(l, b"use" | b"feImage"));
     // 節を数え始めるときの自分の分
-    let bits = |s: u32| inherit_bits.get(views.node(s) as usize).copied().unwrap_or(0);
+    let bits = |s: u32| inherit_bits.get(views.doc_node(s) as usize).copied().unwrap_or(0);
     let weight = |i: u32| weights.get(i as usize).copied().unwrap_or(0);
     let own = |s: u32| -> Tally {
-        let i = views.node(s);
+        let i = views.doc_node(s);
         match nodes.get(i as usize) {
             None => Tally::ZERO,
             Some(_) => {
@@ -2514,7 +2514,7 @@ fn count_pass<'b>(
                     break;
                 }
                 if next.is_none() {
-                    let node = views.node(top.node);
+                    let node = views.doc_node(top.node);
                     let end = edge_start(node.saturating_add(1));
                     while frame.edge < end {
                         budget.spend(cost::OP_STEP)?;
