@@ -141,6 +141,8 @@ pub(crate) struct Shaper<'a, 'b> {
     advances: Advances<'b>,
     boxes: Boxes<'b>,
     caps: Memo<'b, CapsWay>,
+    /// 書体の `feat` に小型の大文字があるか（書体ごと。文字の種類と `font-variant-caps` の値に依らない）
+    small: Memo<'b, bool>,
     places: Memo<'b, CoordsNo>,
     puncts: Memo<'b, PunctShapes>,
     /// 書体の `GPOS` に `chws` があるか（書体と文字の種類ごと）
@@ -204,6 +206,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             advances: Advances { dirs: MVec::new(budget), pages: MVec::new(budget) },
             boxes: Boxes::new(budget),
             caps: Memo::new(budget),
+            small: Memo::new(budget),
             places: Memo::new(budget),
             puncts: Memo::new(budget),
             chws: Memo::new(budget),
@@ -234,6 +237,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         self.boxes = Boxes::new(budget);
         self.advances = Advances { dirs: MVec::new(budget), pages: MVec::new(budget) };
         self.caps = Memo::new(budget);
+        self.small = Memo::new(budget);
         self.places = Memo::new(budget);
         self.puncts = Memo::new(budget);
         self.chws = Memo::new(budget);
@@ -250,13 +254,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let mut out = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
         let TextDocs { selector, book, variations } = docs;
         let mut items = {
-            let Shaper { faces, caps, set, forgetful, .. } = self;
+            let Shaper { faces, caps, small, set, forgetful, .. } = self;
             let mut way = |q: CapsQuery| {
                 if *forgetful {
                     faces.clear();
                     *caps = Memo::new(budget);
+                    *small = Memo::new(budget);
                 }
-                caps_way(budget, set, faces, caps, q)
+                caps_way(budget, set, faces, (caps, small), q)
             };
             TextItems::new(budget, input, set, selector, book, &mut way)?
         };
@@ -886,7 +891,7 @@ fn caps_way<'a, 'b>(
     budget: &'b Budget<'b>,
     set: &'a FontSet,
     faces: &mut Recent<(FaceNo, FaceParts<'a>), FACES>,
-    memo: &mut Memo<'b, CapsWay>,
+    (memo, small): (&mut Memo<'b, CapsWay>, &mut Memo<'b, bool>),
     q: CapsQuery,
 ) -> Result<CapsWay, Error> {
     if matches!(q.caps, CapsVariant::Normal | CapsVariant::TitlingCaps) {
@@ -906,7 +911,14 @@ fn caps_way<'a, 'b>(
     parts.layout.find_features(budget, Side::Gsub, scripts.as_slice(), &wanted, &mut found)?;
     let [mut smcp, c2sc, pcap, c2pc, unic] = found;
     if !smcp && let Some(feat) = parts.feat.filter(|_| parts.morx.is_some()) {
-        smcp = aat::feature::has_small_caps(feat, budget)?;
+        smcp = match small.get(&[q.face.0])? {
+            Some(known) => known,
+            None => {
+                let has = aat::feature::has_small_caps(feat, budget)?;
+                small.put(has)?;
+                has
+            }
+        };
     }
     let (own, borrowed) = match q.caps {
         CapsVariant::Normal | CapsVariant::TitlingCaps => (true, false),

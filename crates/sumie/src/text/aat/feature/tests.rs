@@ -10,6 +10,7 @@
 use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, ltag, morx};
 
 use super::{NAMES, has_small_caps, wanted};
+use crate::cost;
 use crate::fuzzing::AatInput;
 use crate::text::aat::tests::{ALL, budget, shape};
 
@@ -227,4 +228,24 @@ fn small_caps_by_setting() {
     // 途中で切れた表は、ないものとみなす
     let whole = feat(&[(37, 0, vec![0, 1])]);
     assert!(!has_small_caps(&whole[..whole.len() - 1], &b).unwrap());
+}
+
+/// 同じ種類の行を並べて、どれも同じ設定の並びを指しても、読むのは種類ごとに 1 行分（行の数 × 設定の数にならない）。
+#[test]
+fn small_caps_reads_one_row_of_a_kind() {
+    const SETTINGS: u16 = u16::MAX;
+    for (kinds, most) in [(vec![37; 1024], 1), (vec![3; 1024], 1), ([vec![3; 512], vec![37; 512]].concat(), 2)] {
+        let b = budget();
+        let mut d = [&[0, 1, 0, 0][..], &1024u16.to_be_bytes(), &[0; 6]].concat();
+        for kind in kinds {
+            d.extend(
+                [&u16::to_be_bytes(kind)[..], &SETTINGS.to_be_bytes(), &(12 + 12 * 1024u32).to_be_bytes(), &[0; 4]]
+                    .concat(),
+            );
+        }
+        d.resize(d.len() + 4 * usize::from(SETTINGS), 0);
+        assert!(!has_small_caps(&d, &b).unwrap());
+        let rows = 2 * 1024;
+        assert!(b.work() <= cost::OP_STEP * (most * u64::from(SETTINGS) + rows), "{}", b.work());
+    }
 }

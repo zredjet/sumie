@@ -1422,6 +1422,39 @@ fn a_mark_dropped_by_greek_capitals_hands_over_its_cluster() {
     assert_eq!(seen, [((0, 1), vec![(1, 0, 0)]), ((1, 3), vec![(1, 1, 2), (2, 1, 2)])]);
 }
 
+/// `feat` に小型の大文字があるかは、書体ごとに 1 度だけ読む（文字の種類の数と `font-variant-caps` の値の数を掛けない）。
+#[test]
+fn feat_is_searched_for_small_caps_once_per_font() {
+    const LETTERS: &str = "a\u{3b1}\u{430}\u{561}\u{10d0}\u{2c81}\u{13a0}\u{10a0}";
+    let work = |settings: usize, values: &[CapsVariant]| {
+        let table = aat::feat(&[(3, 0, vec![0; settings]), (37, 0, vec![0; settings])]);
+        let none = Chain { default: 0, features: vec![], subtables: vec![] };
+        let set = font_set(&[main(LETTERS).table(b"morx", aat::morx(&[none])).table(b"feat", table)]);
+        let mut doc = Doc::default();
+        for &caps in values {
+            let s = doc.style(&["Main"], "", |s| s.caps = caps);
+            doc.text(s, LETTERS);
+        }
+        let b = budget();
+        let none = FamilyNames::new(&b);
+        let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+        let mut docs = TextDocs {
+            selector: &mut FontSelector::new(&b, &set, fallbacks),
+            book: &mut StyleBook::new(&b),
+            variations: &mut Variations::new(&b),
+        };
+        drop(Shaper::new(&b, &set).shape_text(&mut docs, &doc.input()).unwrap());
+        b.work()
+    };
+    use CapsVariant::{AllPetiteCaps, AllSmallCaps, PetiteCaps, SmallCaps, Unicase};
+    let once = 2 * 65_000 * cost::OP_STEP;
+    for values in [&[SmallCaps][..], &[SmallCaps, AllSmallCaps, PetiteCaps, AllPetiteCaps, Unicase]] {
+        let more = work(65_000, values) - work(0, values);
+        // 読むときの分のほかに、表の大きさで変わるもの（開くときの確かめ）を少し見込む
+        assert!((once..once + once / 8).contains(&more), "{} 個：{more}（1 度なら {once}）", values.len());
+    }
+}
+
 /// 軸の値は、値の組の比べと同じ f32 で書体に渡す（同じ番号の値の組が、どちらを先に組んでも同じ送りになる）。文字の大きさは、`opsz` の軸のある
 /// 書体でだけ座標を変える。
 #[test]

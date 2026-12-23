@@ -139,9 +139,14 @@ fn kinds<'a>(feat: &'a [u8], budget: &Budget<'_>) -> Result<Option<Records<'a>>,
     Ok(whole.then_some(rows))
 }
 
+/// 種類の行（行は種類の順に並ぶ）。
+fn row_of<'a>(rows: Records<'a>, kind: u16) -> Option<&'a [u8]> {
+    rows.get(first_hit(rows.len(), |k| Some(kind.cmp(&u16_at(rows.get(k)?, 0)?)))?)
+}
+
 /// `feat` に種類があり、設定が 1 つ以上あれば、その旗。
 fn exposed(rows: Records<'_>, kind: u16) -> Option<u16> {
-    let row = rows.get(first_hit(rows.len(), |k| Some(kind.cmp(&u16_at(rows.get(k)?, 0)?)))?)?;
+    let row = row_of(rows, kind)?;
     u16_at(row, 8).filter(|_| u16_at(row, 2) != Some(0))
 }
 
@@ -185,17 +190,13 @@ pub(crate) fn wanted<'b>(
     Ok(out)
 }
 
-/// `feat` が、小型の大文字を持つか：種類 37（小文字）の値 1 か、種類 3（大文字と小文字）の値 3（`CapsQuery` の決まり）。
+/// `feat` が、小型の大文字を持つか：種類 37（小文字）の値 1 か、種類 3（大文字と小文字）の値 3（`CapsQuery` の決まり）。種類ごとに 1 行だけを
+/// 見る（行の数と、行が分け合える設定の数の積にしない）。多くて 131,070 個の設定を読むので、呼ぶ側は書体ごとに覚える。
 pub(crate) fn has_small_caps(feat: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
     let Some(rows) = kinds(feat, budget)? else { return Ok(false) };
-    for k in 0..rows.len() {
-        budget.spend(cost::OP_STEP)?;
-        let Some(r) = rows.get(k) else { break };
-        let wanted = match u16_at(r, 0) {
-            Some(LOWER_CASE) => SMALL_CAPS,
-            Some(LETTER_CASE) => OLD_SMALL_CAPS,
-            _ => continue,
-        };
+    for (kind, wanted) in [(LOWER_CASE, SMALL_CAPS), (LETTER_CASE, OLD_SMALL_CAPS)] {
+        budget.spend(cost::AAT_FEATURE)?;
+        let Some(r) = row_of(rows, kind) else { continue };
         let (count, at) = (u16_at(r, 2).unwrap_or(0), u32_at(r, 4).and_then(|o| usize::try_from(o).ok()));
         let settings = Records::new(feat, at.unwrap_or(usize::MAX), count.into(), 4);
         for i in 0..settings.len() {
