@@ -17,7 +17,7 @@
 //! - `wght` か `wdth` の目盛りが CSS と違う（1〜1000 の外に出る）書体：段の名前（Light・Regular・Bold・Black と Condensed・Extended）を
 //!   300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ（macOS では Skia だけ。`wght` は 0.48〜3.2、
 //!   `wdth` は 0.62〜1.3）。「いちばん近い段」ではない：狭い段と広い段に太字がなく、600 は Black に当たる
-//! - 太さ 600 以上で、登録していない軸のある書体：Bold の実体（macOS で太字の値が既定と違うのは、`system-ui` の斜体と
+//! - 太さ 600 以上で、登録していない軸のある書体：Bold の実体。その値にするのは、登録していない軸だけ（macOS で太字の値が既定と違うのは、`system-ui` の斜体と
 //!   SF Mono の `YAXS`。Chrome で届くのは `system-ui` の斜体だけ）
 
 use super::basic::Face;
@@ -31,8 +31,9 @@ use crate::cost;
 use crate::error::Error;
 use crate::mem::MVec;
 
-/// 名前つきの段を探すとき、前から見る実体の数と名前の記録の数（版に入る定数。Skia は 10 個と 1,032 個で、使う名前は 56 番目まで）。
-pub(crate) const MAX_STEPS: usize = 64;
+/// 名前つきの段を探すとき、前から見る実体の数と名前の記録の数（版に入る定数。Skia は 10 個と 1,032 個で、使う名前は 56 番目まで。
+/// macOS でいちばん多いのは ADTNumeric の 369 個で、段の名前は 205 番から）。
+pub(crate) const MAX_STEPS: usize = 512;
 pub(crate) const MAX_STEP_NAMES: usize = 4096;
 
 /// 16.16 の 1。
@@ -123,6 +124,8 @@ pub(crate) fn values(
         Some(seek) => step_for(budget, face, fvar, seek)?.and_then(|k| fvar.instance(k)),
         None => None,
     };
+    // 太さで選んだ太字の実体は、登録していない軸だけに使う。ほかの 2 つは、CSS が決めない軸の全部（`opsz` と `slnt` も）
+    let own_only = matches!(seek, Some(Seek::Bold));
     // 代わりの書体は、太さと幅も実体の値（段の名前の実体がなければ、CSS の数）
     let by_css = !substitute || step.is_none();
 
@@ -137,6 +140,7 @@ pub(crate) fn values(
             b"slnt" => slnt,
             _ => None,
         };
+        let step = step.filter(|_| !own_only || !is_registered(&axis.tag.0));
         let value = value.or_else(|| step.and_then(|s| s.coord(i))).unwrap_or(axis.range.default);
         out.push(within(value, &axis.range))?;
     }

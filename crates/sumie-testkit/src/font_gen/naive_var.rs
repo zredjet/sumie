@@ -166,7 +166,7 @@ impl<'a> VarFace<'a> {
             }
             let (css, scale) = weights.first().copied().unwrap_or((Some(400.0), 0));
             let width = widths.first().copied().unwrap_or(100.0);
-            for (at, i) in self.instances.iter().enumerate().take(64) {
+            for (at, i) in self.instances.iter().enumerate().take(512) {
                 if i.0 == id {
                     found.push(Step { css, scale, width, at });
                 }
@@ -241,10 +241,12 @@ impl<'a> VarFace<'a> {
         } else {
             None
         };
+        // 太字の実体は、登録していない軸だけに使う
+        let bold_only = !ask.substitute && css_weight && percent;
         let italic_axis = self.axis(b"ital").is_some_and(|r| r[2] >= ONE);
         let mut out = Vec::new();
         for (k, (tag, [min, default, max])) in self.axes.iter().enumerate() {
-            let rest = step.map_or(*default, |s| self.instances[s].1[k]);
+            let rest = step.filter(|_| !bold_only || own(tag)).map_or(*default, |s| self.instances[s].1[k]);
             let v = match (tag, ask.style) {
                 (b"wght", _) if css_weight && !named => fixed(ask.weight),
                 (b"wdth", _) if percent && !named => fixed(ask.stretch),

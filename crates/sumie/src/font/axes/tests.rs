@@ -218,6 +218,20 @@ fn bold_moves_the_unregistered_axes() {
     assert_eq!(read(&sf, &FontSpec { variations: &list, ..PLAIN }), [17.0, 400.0, 900.0]);
     // Bold がなければ、既定の値
     assert_eq!(get(&of(["Semibold", "Bold Condensed", "Heavy", "Black"]), 700.0), [17.0, 400.0, 700.0]);
+    // 登録済みの軸は、CSS が値を決めないときも、太字の実体の値にしない（`none` の `opsz`・`ital` で傾けるときの `slnt`）
+    let axes = [
+        (*b"opsz", [17.0, 28.0, 28.0].map(fixed)),
+        (*b"slnt", [-20.0, -5.0, 0.0].map(fixed)),
+        (*b"ital", [0.0, 0.0, 1.0].map(fixed)),
+        (*b"YAXS", [400.0, 400.0, 1000.0].map(fixed)),
+    ];
+    let f = FontBuilder::new(1000, &[(500, 0)])
+        .table(b"fvar", fvar(&axes, &[(300, [20.0, -12.0, 0.5, 430.0].map(fixed).to_vec())]))
+        .table(b"name", name(&[en(300, "Bold")]));
+    let spec = FontSpec { weight: 700.0, optical: false, slope: Slope::Italic, ..PLAIN };
+    assert_eq!(read(&f, &spec), [28.0, -5.0, 1.0, 430.0]);
+    // 代わりの書体は、CSS が決めない軸の全部が実体の値
+    assert_eq!(read_substitute(&f, &spec), [20.0, -12.0, 1.0, 430.0]);
 }
 
 /// Skia と同じ 10 個の段（値は、段の番号と太さ・幅がわかる自作のもの）。
@@ -330,15 +344,15 @@ fn many_steps(n: u16, names: &[NameRecord]) -> FontBuilder {
         .table(b"name", name(names))
 }
 
-/// 段を探すのは、前から 64 個の実体と 4,096 個の名前まで（版に入る定数）。
+/// 段を探すのは、前から 512 個の実体と 4,096 個の名前まで（版に入る定数）。
 #[test]
 fn step_caps_are_exact() {
     let pick = |id: u16, before: usize| {
         let mut names = vec![en(1, ""); before];
         names.push(en(id, "Regular"));
-        read(&many_steps(65, &names), &PLAIN)[0]
+        read(&many_steps(513, &names), &PLAIN)[0]
     };
-    assert_eq!([pick(300 + 63, 0), pick(300 + 64, 0)], [63.0 / 64.0, 9.0]);
+    assert_eq!([pick(300 + 511, 0), pick(300 + 512, 0)], [511.0 / 64.0, 9.0]);
     assert_eq!([pick(310, 4095), pick(310, 4096)], [10.0 / 64.0, 9.0]);
 }
 
@@ -362,7 +376,14 @@ fn pays_by_the_counts() {
         counted(&of(tag).table(b"name", name(&names)), &spec, substitute).1 - counted(&of(tag), &spec, substitute).1
     };
     assert_eq!([more(b"GRAD", 600.0, false), more(b"opsz", 400.0, true)], [found; 2]);
-    assert_eq!([more(b"GRAD", 599.0, false), more(b"opsz", 600.0, false)], [0; 2]);
+    assert_eq!(more(b"GRAD", 599.0, false), 0);
+    for tag in [b"wght", b"wdth", b"opsz", b"ital", b"slnt"] {
+        // 目盛りが CSS の範囲の軸にする（そうでない `wght`・`wdth` は、段を探す書体）
+        let of = || font(&[(tag, [1.0, 1.0, 9.0])]);
+        let spec = FontSpec { weight: 700.0, ..PLAIN };
+        let named = of().table(b"name", name(&names));
+        assert_eq!(counted(&named, &spec, false).1, counted(&of(), &spec, false).1, "{tag:?}");
+    }
     // 英語でない記録は、中を見ない
     assert_eq!(steps(9, &[(3, 1, 0x411, 300, utf16("Bold"))]) - none, cost::OP_STEP);
     // 指定 1 つにつき、軸ごと
