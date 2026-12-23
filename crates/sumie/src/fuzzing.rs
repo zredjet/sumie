@@ -6667,7 +6667,7 @@ pub struct TextCase<'a> {
     pub linear: [f64; 4],
     /// `text-rendering: geometricPrecision`
     pub precise: bool,
-    /// 送りを少しだけ変えるまとまり：頭の字の番号（小さい順）と、足す長さ（ユーザー単位）
+    /// 送りを少しだけ変えるまとまり：頭の字の番号（小さい順。字の間の入る字）と、足す長さ（ユーザー単位）
     pub nudges: &'a [(u32, f64)],
 }
 
@@ -6776,14 +6776,16 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
     let (mut cluster, mut small) = (0u32, false);
     // いまの合字の終わりと、いまの区切りに足した長さ
     let (mut covered, mut nudged) = (0u32, 0.0);
+    // 前の字の値の組
+    let mut before: Option<u32> = None;
     for (i, c) in chars.as_slice().iter().enumerate() {
         let (i, g) = (no(i), no(shaped.glyphs.len()));
         let mark = matches!(props(c.c).category(), Category::Mn | Category::Me);
         let joined = mark || matches!(c.c, '\u{200d}' | '\u{ff9e}' | '\u{ff9f}');
         // 値の組の中身が替わるか、組みの切れる字なら、新しい区切り
         let look = |no: u32| case.spans.get(no as usize).map(|e| (e.face, e.small, [e.size, e.letter, e.word]));
-        let other =
-            c.placed || c.apart || shaped.runs.last().is_none_or(|r: &ShapedRun| look(r.style) != look(c.style));
+        let other = c.placed || c.apart || before.is_none_or(|b| look(b) != look(c.style));
+        before = Some(c.style);
         // 縮めた大文字：小文字だけを、大文字の字形で縮める。付いた記号は前の字と同じで、U+200D は縮めない（そこで区切りが切れる）
         let was = small;
         if !mark || other {
@@ -6819,10 +6821,10 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
         if small {
             shown.make_ascii_uppercase();
         }
-        let e = case.spans.get(c.style as usize);
+        let (style, e) = (c.style, case.spans.get(c.style as usize));
         if e.is_some_and(|e| e.ligatures && !small && e.letter == 0.0) {
             // 組みの切れない所まで
-            let same = |c: &&TextChar| !c.placed && !c.apart && look(c.style) == look(run.style);
+            let same = |c: &&TextChar| !c.placed && !c.apart && look(c.style) == look(style);
             let rest = chars.as_slice().iter().skip(i as usize).skip(1).take_while(same).count();
             let end = (i as usize).saturating_add(rest).saturating_add(1);
             let end = end.min(case.nudges.iter().find(|n| n.0 > i).map_or(usize::MAX, |n| n.0 as usize));
@@ -6830,8 +6832,12 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
                 (shown, covered) = (c, i.saturating_add(n));
             }
         }
-        if let Some(e) = e.filter(|e| nudge != 0.0 && e.size > 0.0) {
-            run.track = nudge * f64::from(run.em) / (e.size * run.scale);
+        if nudge != 0.0 {
+            // その区切りだけの値の組で、字の間を変える（大きさ 0 の字の間は、倍率で割れる）
+            let mut s = styles.get(c.style as usize).copied().unwrap_or(PLACE_STYLE);
+            s.letter_spacing += if s.size == 0.0 && !case.precise { nudge * scale } else { nudge };
+            run.style = no(styles.len());
+            styles.push(s)?;
         }
         let id = font_glyph(fonts, run.face.0 as usize, shown).unwrap_or(0);
         let wide = fonts.face(run.face).and_then(|f| f.advance(GlyphId(id))).unwrap_or(0);

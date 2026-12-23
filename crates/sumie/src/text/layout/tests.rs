@@ -760,6 +760,9 @@ fn limits_are_fixed() {
     assert_eq!((k(5.0 * two(60)), k(5.0 * two(61))), (two(60), 1.0));
     let width = |size: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = size)).pieces[0].width;
     assert_eq!((width(two(25) + 8.0), width(two(26) + 0.25)), (two(24) + 4.0, two(25)));
+    let mut big = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = 2.0f64.powi(90));
+    big.adjust = two(50);
+    assert_eq!(lay(&big).runs[0].size, two(96));
     // 字の幅 5 と字の間。単精度に丸めてから切り上げるか、そのままか
     let width = |v: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.letter_spacing = v - 5.0)).pieces[0].width;
     assert_eq!((width(two(25) - 2.5), width(two(25) + 1.0)), (two(25) - 2.0, two(25) + 1.0));
@@ -791,17 +794,22 @@ fn the_estimate_is_tight() {
     }
 }
 
-/// 字形の伸びる段と伸びない段が交互の深い入れ子でも、手間は見積もりの内（段の数は、伸びない要素をまたいで数える。[`lay`] が確かめる）。
+/// 字形の伸びる段と、伸びない段か無いものにする段が交互の深い入れ子でも、手間は見積もりの内（段の数は、それらをまたいで数える。[`lay`] が
+/// 確かめる）。
 #[test]
 fn mixed_nests_stay_within_the_estimate() {
     let text: &'static str = Box::leak("a".repeat(402).into_boxed_str());
-    let spans: Vec<At> = (0..400)
-        .map(|i| {
-            let fit = if i % 2 == 0 { LengthFit::Spacing } else { LengthFit::SpacingAndGlyphs };
-            at_chars(i, 402).dx(&[1.0]).length(500.0 + f64::from(i % 3), fit)
-        })
-        .collect();
-    lay(&Case::new(text, &spans));
+    // 倍率が 2⁶⁰ を超える長さは、書いていないのと同じ
+    for (between, length) in [(LengthFit::Spacing, 500.0), (LengthFit::SpacingAndGlyphs, 1e300)] {
+        let spans: Vec<At> = (0..400)
+            .map(|i| {
+                let span = at_chars(i, 402).dx(&[1.0]);
+                let own = 500.0 + f64::from(i % 3);
+                if i % 2 == 0 { span.length(length, between) } else { span.length(own, LengthFit::SpacingAndGlyphs) }
+            })
+            .collect();
+        lay(&Case::new(text, &spans));
+    }
 }
 
 /// 16 段より外の近似でも、1 つ目のかけらの端は、外の `spacing` で残りと別に動く。中のかけらに幅がなければ、近似は正確なので、段を重ねても 1 段と同じ。
@@ -811,7 +819,7 @@ fn deep_stretches_keep_the_first_piece_apart() {
     let heads = |levels: u32| {
         let deep = (0..levels).map(|i| at_chars(0, 3).length(40.0 + f64::from(i), LengthFit::SpacingAndGlyphs));
         let outer = [
-            at_chars(0, 5).dx(&[0.0, 10.0, 10.0]).length(500.0, LengthFit::SpacingAndGlyphs),
+            at_chars(0, 5).dx(&[7.0, 10.0, 10.0]).length(500.0, LengthFit::SpacingAndGlyphs),
             at_chars(0, 5).length(300.0, LengthFit::Spacing),
             at_chars(0, 4).length(200.0, LengthFit::Spacing),
         ];

@@ -603,7 +603,9 @@ fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool) -> f64 {
     let (cos, sin) = (c.rotate.to_radians().cos(), c.rotate.to_radians().sin());
     let point = |u: f64| [c.origin[0] + c.stretch * u * cos, c.origin[1] + u * sin];
     let tick = 1.0 / 64.0 / s;
-    let slack = [if first { 0.0 } else { c.stretch * tick }, if first { 0.0 } else { tick }];
+    // 負の幅で左右を入れ替えた字の始めは、字の終わり
+    let head = first && (alone || c.to >= c.from);
+    let slack = [if head { 0.0 } else { c.stretch * tick }, if head { 0.0 } else { tick }];
     let (p, q) = (point(from), point(to));
     let turn = (c.rotate - d.rotation).rem_euclid(360.0);
     [
@@ -640,9 +642,10 @@ fn renumbered(cells: &[TextCell]) -> Vec<bool> {
     out
 }
 
-/// 合字のまとまりか（英字が 2 つ以上）。
+/// 合字のまとまりか、節の境で切れた合字の頭か（`f` の後ろに、英字か U+200B がある）。
 fn is_ligature(x: &TextCell, w: &Walked) -> bool {
-    w.chars[x.chars[0] as usize..x.chars[1] as usize].iter().filter(|c| c.is_ascii_lowercase()).count() > 1
+    let chars = &w.chars[x.chars[0] as usize..x.chars[1] as usize];
+    chars[0] == 'f' && chars[1..].iter().any(|&c| c.is_ascii_lowercase() || c == '\u{200b}')
 }
 
 /// 合字のまとまり `x` の中の、`i` 番目の字の持ち分（Chrome の DOM は、幅を字の数で等しく分ける）。合字でなければそのまま。
@@ -716,7 +719,8 @@ fn edges(cells: &[TextCell]) -> Vec<(u32, f64)> {
     let (mut out, mut glyphs, mut own) = (Vec::new(), 0.0, None);
     for c in cells {
         glyphs += 1.0;
-        own = if c.tail { own } else { Some(c.chars[0]) };
+        // 幅のないまとまりに足すと、負の幅になりうる
+        own = if c.tail || c.to == c.from { own } else { Some(c.chars[0]) };
         if !c.last {
             continue;
         }
@@ -1024,10 +1028,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     Sides::Skipped => {}
                     Sides::Same => same += 1,
                     Sides::Wider => wider += 1,
-                    Sides::Outside(by) => {
-                        outside += 1;
-                        println!("-- {}：箱が {by:.4} はみ出す\n   {}", s.name, s.svg(false));
-                    }
+                    Sides::Outside(by) => bad.push((s, by)),
                 }
             }
             Verdict::Known(r, v) => {
@@ -1039,12 +1040,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Verdict::Bad(v, _) => bad.push((s, v)),
         }
     }
-    // 合わない文は、1 文だけの文書で測り直す
+    // 合わない文と、箱がはみ出した文は、1 文だけの文書で測り直す
     let list_of: Vec<&Sample> = bad.iter().map(|b| b.0).collect();
     let alone = measure_all(&chrome, &list_of, 1, &style, &work.join("alone"), false)?;
     let mut left = Vec::new();
     for ((s, before), d) in bad.into_iter().zip(alone) {
         match judge(&fonts, s, &d)? {
+            Verdict::Near(_, Sides::Outside(by)) => {
+                outside += 1;
+                println!("-- {}：箱が {by:.4} はみ出す\n   {}", s.name, s.svg(false));
+            }
             Verdict::Near(..) => explain(Reason::Neighbor, before, s),
             Verdict::Known(r, v) => {
                 explain(r, v, s);
