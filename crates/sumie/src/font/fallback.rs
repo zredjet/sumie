@@ -46,6 +46,13 @@ pub(crate) struct Fallbacks<'a> {
     pub(crate) by_language: [Families<'a>; 4],
 }
 
+/// 解いた `font-family` の並びの番号（[`FontSelector::family_list`]）。中身の同じ並びは同じ番号で、番号は作った [`FontSelector`] の中だけで使う。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FamilyList(u32);
+
+impl Plain for FamilyList {}
+
 /// 書体の指定 1 つを解いたもの（[`FontSelector::font`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Font {
@@ -117,7 +124,7 @@ impl Span {
 ///
 /// 鍵を「長さ、中身」の 32 ビットの語の列とみて、2 つの鍵が初めて違うビットで分ける 2 進の木で引く。足すだけで、どこもずらさない。
 /// 根から葉までの分かれ目は、番号の数とも、鍵のビットの数とも比べて小さい方までしかない。
-struct Interner<'b, T: Plain> {
+pub(crate) struct Interner<'b, T: Plain> {
     data: MVec<'b, T>,
     spans: MVec<'b, Span>,
     forks: MVec<'b, Fork>,
@@ -190,7 +197,7 @@ fn first_difference<T: Plain + Eq + Into<u32>>(
 }
 
 impl<'b, T: Plain + Eq + Into<u32>> Interner<'b, T> {
-    fn new(budget: &'b Budget<'b>) -> Interner<'b, T> {
+    pub(crate) fn new(budget: &'b Budget<'b>) -> Interner<'b, T> {
         Interner { data: MVec::new(budget), spans: MVec::new(budget), forks: MVec::new(budget), root: LEAF }
     }
 
@@ -199,7 +206,7 @@ impl<'b, T: Plain + Eq + Into<u32>> Interner<'b, T> {
     }
 
     /// `key` の番号と、初めて見たか。
-    fn number(&mut self, key: &[T]) -> Result<(u32, bool), Error> {
+    pub(crate) fn number(&mut self, key: &[T]) -> Result<(u32, bool), Error> {
         let budget = self.data.budget();
         let no = u32::try_from(self.spans.len()).ok().filter(|&n| n < LEAF).ok_or_else(|| budget.too_large())?;
         if no != 0 {
@@ -241,24 +248,24 @@ impl<'b, T: Plain + Eq + Into<u32>> Interner<'b, T> {
 }
 
 /// 覚え：鍵（語の並び。同じ覚えの中では同じ長さ）の答え。
-struct Memo<'b, V: Plain> {
+pub(crate) struct Memo<'b, V: Plain> {
     keys: Interner<'b, u32>,
     /// 鍵の番号ごとの答え
     values: MVec<'b, V>,
 }
 
 impl<'b, V: Plain> Memo<'b, V> {
-    fn new(budget: &'b Budget<'b>) -> Memo<'b, V> {
+    pub(crate) fn new(budget: &'b Budget<'b>) -> Memo<'b, V> {
         Memo { keys: Interner::new(budget), values: MVec::new(budget) }
     }
 
     /// 覚えた答え。なければ鍵だけを足すので、答えを出したら、次に引く前に [`Memo::put`] で入れる。
-    fn get(&mut self, key: &[u32]) -> Result<Option<V>, Error> {
+    pub(crate) fn get(&mut self, key: &[u32]) -> Result<Option<V>, Error> {
         let (no, new) = self.keys.number(key)?;
         Ok(if new { None } else { usize::try_from(no).ok().and_then(|k| self.values.get(k)).copied() })
     }
 
-    fn put(&mut self, value: V) -> Result<(), Error> {
+    pub(crate) fn put(&mut self, value: V) -> Result<(), Error> {
         self.values.push(value)
     }
 }
@@ -409,6 +416,8 @@ pub(crate) struct FontSelector<'a, 'b> {
     /// 名前の並びの番号ごとの、当たりの範囲
     lists: MVec<'b, Span>,
     hits: MVec<'b, Hit>,
+    /// 書体の指定（並び・求める値・言語）ごとの、主な書体
+    mains: Memo<'b, FaceNo>,
     clusters: Interner<'b, char>,
     rows: MVec<'b, ClusterRow>,
     needs: MVec<'b, Need>,
@@ -434,6 +443,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             names: Interner::new(budget),
             lists: MVec::new(budget),
             hits: MVec::new(budget),
+            mains: Memo::new(budget),
             clusters: Interner::new(budget),
             rows: MVec::new(budget),
             needs: MVec::new(budget),
@@ -444,10 +454,35 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         }
     }
 
-    /// 書体の指定を解く。集まりが空なら、主な書体は 0 番（ない番号。文字のある文書は、その前に断る）。
+    /// 書体の指定を解く。集まりが空なら、主な書体は 0 番（ない番号。文字のある文書は、その前に断る）。呼ぶたびに名前の並びを全部読むので、同じ
+    /// 並びを何度も使うなら、[`FontSelector::family_list`] の番号を覚えて [`FontSelector::font_in`] を呼ぶ。
     pub(crate) fn font(&mut self, spec: &FontSpec<'_>) -> Result<Font, Error> {
-        let (want, language) = (Want::of(spec), spec.language);
         let list = self.list(spec.families)?;
+        self.resolve(list, Want::of(spec), spec.language)
+    }
+
+    /// `font-family` の並びを解く。手間は名前の長さに比例する。
+    pub(crate) fn family_list(&mut self, families: Families<'_>) -> Result<FamilyList, Error> {
+        self.list(families).map(FamilyList)
+    }
+
+    /// 解いた並びから、書体の指定を解く。同じ指定は 1 度だけ解き、手間は名前の長さに依らない。
+    pub(crate) fn font_in(
+        &mut self,
+        FamilyList(list): FamilyList,
+        want: Want,
+        language: Option<CjkLang>,
+    ) -> Result<Font, Error> {
+        let [weight, stretch, lean] = want.words();
+        if let Some(main) = self.mains.get(&[list, language.map_or(NONE, |l| l as u32), weight, stretch, lean])? {
+            return Ok(Font { main, want, language, list });
+        }
+        let font = self.resolve(list, want, language)?;
+        self.mains.put(font.main)?;
+        Ok(font)
+    }
+
+    fn resolve(&mut self, list: u32, want: Want, language: Option<CjkLang>) -> Result<Font, Error> {
         let found = self.main_place(list, language, &want)?;
         let main = self.matching(NONE, Round::Whole, found, &want)?.unwrap_or(FaceNo(0));
         Ok(Font { main, want, language, list })

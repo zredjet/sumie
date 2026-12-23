@@ -4,7 +4,8 @@
     clippy::disallowed_methods,
     clippy::disallowed_types,
     clippy::unwrap_used,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
 )]
 
 use std::sync::Arc;
@@ -706,6 +707,63 @@ fn work_of_small_searches() {
         work(main, &["無", "漢", "字", "A", "一", "二"]),
     ];
     assert_eq!(got, [832, 1187, 1241, 944, 841, 2567, 2844, 2643, 3856, 4410, 2607, 2678, 7298]);
+}
+
+/// 番号を覚えて使う口（[`FontSelector::family_list`]・[`FontSelector::font_in`]）の答えは、毎回、新しい選びで名前から解いた答えと同じ：
+/// 乱数の並び・太さ・幅・傾き・言語を、覚えを使い回しながら繰り返す。
+#[test]
+fn remembered_lists_give_the_same_fonts() {
+    let names = ["Alpha", "Beta", "Gamma", "Alpha Bold", "Nowhere", "Fall", "", "delta"];
+    let set = set(&[
+        face("Alpha", "Regular", 400, "a"),
+        face("Alpha", "Bold", 700, "ab"),
+        face("Beta", "Light", 300, "b"),
+        face("Beta", "Black", 900, "c漢"),
+        face("Gamma", "Regular", 400, ""),
+        face("Fall", "Regular", 500, "漢字"),
+        face("Delta", "Regular", 400, "が"),
+    ]);
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x5eed_0f02);
+    let mut below = |n: usize| rng.next_u32() as usize % n;
+    let b = budget();
+    for _ in 0..12 {
+        let mut some = |most: usize| -> Vec<&str> { (0..below(most + 1)).map(|_| names[below(names.len())]).collect() };
+        let of = |names: &[&str]| FamilyNames::of(&b, names).unwrap();
+        let usual = of(&some(2));
+        let lists: [_; 4] = core::array::from_fn(|_| of(&some(2)));
+        let by_language = lists.each_ref().map(FamilyNames::families);
+        let fallbacks = Fallbacks { usual: usual.families(), by_language };
+        let families: Vec<_> = (0..8).map(|_| of(&some(4))).collect();
+        let mut known = FontSelector::new(&b, &set, fallbacks);
+        let mut numbers = vec![None; families.len()];
+        for _ in 0..200 {
+            let k = below(families.len());
+            let spec = FontSpec {
+                weight: [1.0, 350.0, 400.0, 500.0, 501.0, 700.0, 1000.0][below(7)],
+                stretch: [75.0, 100.0, 125.0][below(3)],
+                slope: [Slope::Normal, Slope::Italic, Slope::Oblique(14.0), Slope::Oblique(-14.0)][below(4)],
+                language: [
+                    None,
+                    Some(CjkLang::Japanese),
+                    Some(CjkLang::Simplified),
+                    Some(CjkLang::Traditional),
+                    Some(CjkLang::Korean),
+                ][below(5)],
+                ..Ask::default().spec(families[k].families())
+            };
+            let list = match numbers[k] {
+                Some(list) => list,
+                None => *numbers[k].insert(known.family_list(spec.families).unwrap()),
+            };
+            let font = known.font_in(list, Want::of(&spec), spec.language).unwrap();
+            let mut fresh = FontSelector::new(&b, &set, fallbacks);
+            let plain = fresh.font(&spec).unwrap();
+            assert_eq!((font.main, font.want, font.language), (plain.main, plain.want, plain.language), "{spec:?}");
+            for c in ['a', 'b', '漢', 'が', '☃'] {
+                assert_eq!(known.pick(&font, &[c]).unwrap(), fresh.pick(&plain, &[c]).unwrap(), "{spec:?} {c}");
+            }
+        }
+    }
 }
 
 /// 同じ家の書体が 4,096 個あっても、1 度の引きの手間は書体の数に比例する。
