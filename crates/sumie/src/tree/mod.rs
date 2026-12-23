@@ -198,7 +198,7 @@ pub(crate) fn code_later(c: u8) -> Option<crate::error::Later> {
 }
 
 /// 型紙の印にできる種類の表（符号は位置 ＋ 1。版の中で並びを変えない）。
-const LATERS: [crate::error::Later; 22] = {
+const LATERS: [crate::error::Later; 21] = {
     use crate::error::Later::*;
     [
         Gradient,
@@ -217,7 +217,6 @@ const LATERS: [crate::error::Later; 22] = {
         DisplayContents,
         WritingMode,
         Text,
-        AatReorder,
         TextPath,
         TextDecoration,
         Baseline,

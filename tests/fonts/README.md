@@ -69,7 +69,7 @@ macOS のシステムの書体の約 2 割は AAT の表（`morx`・`kerx`・App
 |---|---|---|---|---|---|
 | `SumieTestAAT-Regular.ttf` | 30,188 | 161 | `morx`（文脈・合字・非文脈・後ろから）・`feat`・`kerx`（形 0・1・4・6）・`ankr`・`trak`・`STAT` | AAT だけの書体 | `e39dd6817ffc42c1afe433fde9968aa9da732500743bd81b4747471c55b837a2` |
 | `SumieTestAATKern-Regular.ttf` | 21,140 | 161 | Apple の `kern`（形 0〜3、行から離れる動き）・`trak`（`STAT` がないので効かない） | 古い形のカーニングだけの書体 | `7a73881ee2e07383086f3537ad8865bf987e6d612814ad53b35a5f6422b1e228` |
-| `SumieTestAATLater-Regular.ttf` | 14,372 | 161 | `morx` の並べ替えと挿入 | M6 まで断る書体（当たる字は k＋i と = だけ） | `4a0d8792aa0ae559dc1c6e7d242392306d904228caef6b70bafd238709288aec` |
+| `SumieTestAATLater-Regular.ttf` | 14,372 | 161 | `morx` の並べ替えと挿入 | 並べ替えと挿入だけの書体（当たる字は k＋i と = だけ） | `4a0d8792aa0ae559dc1c6e7d242392306d904228caef6b70bafd238709288aec` |
 | `SumieTestAATMixed-Regular.ttf` | 35,480 | 180 | `morx`・`feat`（GDEF・GSUB・GPOS は元の部分集合） | 置き換えは AAT・位置は OpenType の書体 | `e86a7501f335a4c3b9e5737018621a8ad1f1ee7c7def4baacdf71ee5b3610a3c` |
 | `SumieTestAATTrack-Regular.ttf` | 21,432 | 180 | `trak`・`STAT`（GDEF・GSUB・GPOS は元の部分集合） | OpenType で組み、字の間だけ AAT の書体 | `7b196553ee721053ebc6f1218e04231f360be2ef7fe8144af2db1cff36d316c9` |
 
