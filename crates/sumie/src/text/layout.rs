@@ -68,16 +68,17 @@ pub(crate) enum ChunkAnchor {
 
 impl Plain for ChunkAnchor {}
 
-/// 空白の残し方（`white-space` の計算した値）。
+/// 空白の残し方：`white-space-collapse` が空白を残すか（`preserve`・`break-spaces`）と、残すなら `text-wrap-mode` が `wrap` か（Chrome の実測。
+/// `text` は初めから `nowrap`）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code, reason = "T が作り、L が読む")]
 pub(crate) enum KeptSpaces {
-    /// まとめる（`normal`・`nowrap`・`pre-line`）
+    /// まとめる（`white-space` の `normal`・`nowrap`・`pre-line`）
     None,
-    /// `pre` と、`xml:space="preserve"`
+    /// 残して、折り返さない（`pre` と、`xml:space="preserve"`）
     Pre,
-    /// `pre-wrap`・`break-spaces`
+    /// 残して、折り返す（`pre-wrap`・`break-spaces`）
     Wrap,
 }
 
@@ -320,6 +321,9 @@ fn cut_step(px: f64) -> f64 {
     (narrow(px) * 65536.0).trunc() / 65536.0
 }
 
+/// 送りの丸めの順が替わる、1 em の大きさ（画面の px）。Chrome の実測：255.99 px と 256.01 px で分かれる（256 px ちょうどでは、どちらの順でも同じ値）。
+const BIG_PX: f64 = 256.0;
+
 /// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
 /// 積もって見える）。2²⁵ px 以上（1/64 px を単位とする 32 ビットの整数に入らない長さ）は、そのまま。
 fn cut_width(px: f64) -> f64 {
@@ -366,10 +370,10 @@ struct Ruler {
 
 impl Ruler {
     /// `px` は 1 em の大きさ（画面の px）、`s` は画面への倍率。文字の大きさがちょうど 0 のときだけ、字の間と語の間は倍率で割れる
-    /// （Chrome の実測）。
+    /// （Chrome の実測）。間も倍率も、f32 に丸めてから掛ける。
     fn new(run: &ShapedRun, style: Option<&TextStyle>, px: f64, s: f64) -> Ruler {
         let thin = style.is_some_and(|s| bounded(s.size) == 0.0);
-        let gap = |v: f64| cut_step(if thin { bounded(v) } else { bounded(v) * s });
+        let gap = |v: f64| cut_step(narrow(bounded(v)) * if thin { 1.0 } else { narrow(s) });
         Ruler {
             unit: if run.em == 0 { 0.0 } else { px / s / f64::from(run.em) },
             px: narrow(px),
@@ -387,9 +391,16 @@ impl Ruler {
             + (f64::from(shift) + f64::from(a.tracks) * self.track) * self.unit
     }
 
-    /// 字形 1 つの送り（画面の px）。
+    /// 字形 1 つの送り（画面の px）。[`BIG_PX`] を超える字は、1 em に対する比を f32 に丸めてから掛ける。
     fn step(&self, units: i32) -> f64 {
-        if self.em == 0 { 0.0 } else { cut_step(f64::from(units) * self.px / f64::from(self.em)) }
+        let (units, em) = (f64::from(units), f64::from(self.em));
+        if self.em == 0 {
+            0.0
+        } else if self.px > BIG_PX {
+            cut_step(narrow(units / em) * self.px)
+        } else {
+            cut_step(units * self.px / em)
+        }
     }
 }
 
