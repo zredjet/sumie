@@ -34,7 +34,7 @@ cargo run -p sumie-tools --release -- gen-unicode --check --ucd local/unicode-18
 合成の除外（UAX #15 の決めから求めたものと DerivedNormalizationProps.txt）・大文字・小文字・語頭の大文字（写しのある字と
 DerivedCoreProperties.txt の Changes_When_Uppercased・Changes_When_Lowercased・Changes_When_Titlecased）・鏡の字を持つ字（BidiMirroring.txt と
 UnicodeData.txt の Bidi_Mirrored）・接続の種類（DerivedJoiningType.txt と ArabicShaping.txt）。対の括弧は BidiBrackets.txt を読まずに鏡の字と
-種類から導き、互いに相手を指すことと、正準に同じ組が 1 つだけなことを確かめる。区切り・分解・合成は公式の試験が見る。
+種類から導き、互いに相手を指すことと、正準に同じ組が 1 つだけなことを確かめる。区切り・分解・合成・双方向は公式の試験が見る。
 種類・文字の種類・見えない字・縦書きの向きは `tests.rs` の例だけなので、版を上げるときは行の形の変わりを見る。
 
 どちらも手で流す（元のデータがリポジトリにないので CI では流せない）。CI では `tests.rs` が、書いたファイルの BLAKE3 と、全部の字の属性の

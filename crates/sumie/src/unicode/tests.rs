@@ -197,6 +197,7 @@ fn bidi_rules() {
     let mut wrong = Vec::new();
     for (t, base, want) in [
         ("", Base::Auto, "0:"),
+        ("", Base::Rtl, "1:"),
         ("ab 12", Base::Auto, "0:00000"),
         ("ab 12", Base::Rtl, "1:22222"),
         ("AB 12, c", Base::Auto, "1:11122112"),
@@ -246,7 +247,7 @@ fn bidi_rules() {
     for (n, want) in [(63, 0), (64, 1)] {
         let t = "A".to_string() + &"(".repeat(n) + "bC" + &")".repeat(n) + "D";
         assert_eq!(bidi_of(&text(&t), Base::Ltr).1[n + 3], want, "{n}");
-        // あふれる前に閉じた対も使わない
+        // あふれる前に閉じた対も使わない（BD16 は空の一覧を返す）
         let t = "A(B)a".to_string() + &"(".repeat(n);
         assert_eq!(bidi_of(&text(&t), Base::Ltr).1[3], 1 - want, "{n}");
     }
@@ -857,9 +858,11 @@ fn bidi_reuses_the_output() {
             bytes + est.1
         );
     };
-    for n in [1usize, 2, 5, 64, 1000, 3000] {
-        for before in [0, n / 2, n - 1, n, 2 * n] {
-            let text: Vec<char> = "\u{2067}a1(\u{5d0})\u{2069}% ".chars().cycle().take(n.max(before)).collect();
+    // 段がいろいろに分かれる文と、確保が見積もりに届く文（どの字も段の区切りを作りうる）
+    let texts = ["\u{2067}a1(\u{5d0})\u{2069}% ", "\u{2068}"];
+    for (n, t) in [0usize, 1, 2, 5, 64, 1000, 3000].into_iter().flat_map(|n| texts.map(|t| (n, t))) {
+        for before in [0, n / 2, n.saturating_sub(1), n, 2 * n + 1] {
+            let text: Vec<char> = t.chars().cycle().take(n.max(before)).collect();
             let (b, b2) = (budget(), budget());
             let (mut found, mut order) = (MVec::new(&b), MVec::new(&b2));
             for len in [before, n] {
@@ -938,7 +941,10 @@ fn calibrate_bidi() {
         }
     }
     let far = "\u{2067}".to_string() + &"\u{202b}a\u{202c}b".repeat(16) + "\u{2069}";
-    for c in ["a", "!", " ", "%", "\u{301}", "\u{2068}", "\u{200d}", &far] {
+    // 離れ方のばらばらなつながり（1〜128 回。決まった種の掛け算で散らす）
+    let gap = |k: u32| "\u{202b}a\u{202c}b".repeat((k.wrapping_mul(0x9e37_79b1) >> 25) as usize + 1);
+    let uneven: String = (0..500).map(|k| format!("\u{2067}{}\u{2069}", gap(k))).collect();
+    for c in ["a", "!", " ", "%", "\u{301}", "\u{2068}", "\u{200d}", &far, &uneven] {
         let text: Vec<char> = c.chars().cycle().take(4_000_000).chain(['a']).collect();
         let mut gaps: Vec<f64> = Vec::new();
         for _ in 0..7 {
@@ -951,7 +957,7 @@ fn calibrate_bidi() {
             let now: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]).as_nanos() as f64 / 1e3).collect();
             gaps = if gaps.is_empty() { now } else { gaps.iter().zip(now).map(|(a, b)| a.min(b)).collect() };
         }
-        let c: String = c.chars().take(5).collect();
+        let c: String = c.chars().take(9).collect();
         println!("{c:?} × 400 万：印を読む間 {:.0} µs まで", gaps.iter().copied().fold(0.0, f64::max));
     }
 }
