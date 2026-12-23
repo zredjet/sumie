@@ -245,6 +245,11 @@ impl TextValues {
         }
     }
 
+    /// 言語を書いた属性（`XmlDoc::attrs` の番号。なければ NONE）。同じ番号なら、[`TextValues::lang`] の札も同じ。
+    pub(crate) fn lang_attr(&self) -> u32 {
+        self.lang_at
+    }
+
     /// 言語の札（書いていないか空なら空）。
     pub(crate) fn lang<'a>(&self, doc: &'a XmlDoc, input: &'a [u8]) -> &'a [u8] {
         attr_at(doc, input, self.lang_at).unwrap_or(b"")

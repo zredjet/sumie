@@ -6,6 +6,7 @@
 //! 確保の山・持ち続ける量を返し（見積もりは実際とぴったり同じ）、`parse` は同じ道を走らせて結果を持つ。同じ道なので、
 //! `estimate_parse` と `parse` は同じ誤りを返し（D2）、`estimate_parse` が通れば `parse` も通る（確保器の失敗と中止を除く）。
 
+pub(crate) mod fonts;
 pub(crate) mod ids;
 pub(crate) mod needs;
 pub(crate) mod refs;
@@ -28,6 +29,7 @@ use crate::style::cascade::{SRC_SHEET, SRC_STORE};
 use crate::style::cascade::{Styles, cascade};
 use crate::style::cond::Env;
 use crate::xml::{self, KIND_ELEMENT, KIND_TEXT, NS_NONE, NS_SVG, XmlDoc};
+use fonts::FontDefaults;
 use ids::Ids;
 pub use needs::Needs;
 use refs::Refs;
@@ -50,6 +52,8 @@ pub struct Document<'s> {
     pub(crate) limits: Limits,
     /// 既定の文字の大きさ（`StyleDefaults::font_size`。計算した値の `medium` と根の要素の親の文字の大きさ）
     pub(crate) font_size: f64,
+    /// 書体の既定と、総称・代わりの書体の並び（文字のない文書では空）
+    pub(crate) fonts: FontDefaults,
     /// `@media` と表示の領域の単位（vw など）に使う文書の大きさ（ADR-74 (7)。既定の文字の大きさで解いたもの）
     pub(crate) media_size: Option<(f64, f64)>,
     pub(crate) report: Report,
@@ -107,6 +111,7 @@ impl<'s> Document<'s> {
             self.ids.bytes(),
             self.refs.bytes(),
             self.images.bytes(),
+            self.fonts.bytes(),
             self.report.bytes(),
         ]
         .iter()
@@ -210,6 +215,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
+    let fonts = if needs.text { FontDefaults::copy_of(&opts.style, budget)? } else { FontDefaults::EMPTY };
     Ok(Document {
         input: svg,
         xml: doc,
@@ -222,6 +228,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         size,
         limits: opts.limits,
         font_size: opts.style.font_size,
+        fonts,
         media_size: env.size,
         report,
     })
