@@ -95,17 +95,17 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 /// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_530, 60_643, 3_418, 1_863, 878, 200, 19], 82_321_147));
+    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_530, 60_653, 3_418, 1_863, 878, 200, 19], 82_326_344));
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_737, 61_203, 3_336, 2_105, 908, 213, 25], 82_617_311));
+    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_737, 61_210, 3_336, 2_105, 908, 213, 25], 82_620_973));
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_861, 61_848, 3_425, 1_987, 952, 247, 28], 83_345_945));
+    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_861, 61_864, 3_425, 1_987, 952, 247, 28], 83_353_765));
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {

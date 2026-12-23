@@ -8,7 +8,7 @@
 //!    （NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
 //! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）。
 //!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。音節に付かない声点には、書体が持てば
-//!    点線の丸を添え（[`Normalizer::lone_tone`]）、文字の種類がハングルの区切りでは、2 の合成をしない（`=` ＋ U+0338 は 2 字のまま）。タイ文字の「ำ」（U+0E33）とラオ文字の
+//!    点線の丸を添え（[`Normalizer::lone_tone`]。文に書いてある丸の後ろでも。ここは Chrome 159 で、`hb-shape` は添えない）、文字の種類がハングルの区切りでは、2 の合成をしない（`=` ＋ U+0338 は 2 字のまま）。タイ文字の「ำ」（U+0E33）とラオ文字の
 //!    U+0EB3 は、上の輪と「า」の 2 つに分け、輪を声調などの記号の前に置く（[`Normalizer::am`]）。タイ文字の記号は、`GSUB` に `thai` の
 //!    ない古い書体では、私用領域に置かれた、ずらした形の字形に替える（[`Normalizer::old_thai`]）
 //! 4. 異体字セレクタは、書体がその組を持てば、組の字形にして消す。続く記号と合わせた合成済みの字を書体が持てば、その字の、ふつうの字形になる
@@ -358,13 +358,6 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             }
             from = from.saturating_add(1);
             if !joins && !toned && is_tone(t.c) && self.lone_tone(*t)? {
-                continue;
-            }
-            // 文に書いてある点線の丸は、声点の付く音節とみる
-            if !joins && t.c == CIRCLE && rest.first().is_some_and(|n| is_tone(n.c)) && self.held(CIRCLE)?.is_some() {
-                self.toned = true;
-                from = from.saturating_add(self.tone(rest, 1)?);
-                self.jamo(t.c, t.source)?;
                 continue;
             }
             if let Some(s) = rest.first().filter(|s| is_selector(s.c))
