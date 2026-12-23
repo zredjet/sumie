@@ -19,7 +19,13 @@ pub(crate) const M6: Set = Set {
 
 /// 番号・題・測って決めた式。
 const QUESTIONS: &[(&str, &str, &str)] = &[
-    ("C1", "飾りの線の位置", "下線の上の端 ＝ ceil(t/2)、上線の上の端 ＝ −(A ＋ floor(t))、取り消し線の中心 ＝ −A/3。"),
+    (
+        "C1",
+        "飾りの線の位置",
+        "下線の上の端 ＝ ceil(t/2)、上線の上の端 ＝ −(A ＋ floor(t))、取り消し線の中心 ＝ −A/3。線は字と \
+         同じだけ動くが、`tspan` の中の字では、`tspan` の箱のずれの和を画面の px で四捨五入する（字は丸めない）。`dominant-baseline=\"middle\"` の \
+         上線は、x の高さ ÷ 2 が整数でなければ、さらに 1 px 上。",
+    ),
     (
         "C2",
         "二重・点線・破線・波の形",
@@ -35,17 +41,17 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
         "C4",
         "途切れ",
         "下線と上線は、帯に当たる字形の左右 min(t, 13) までを空ける（取り消し線は途切れない）。漢字・仮名・全角の字は途切れない。\
-         結合記号は、塊の頭の字で決まる。",
+         「/」「\\」「_」も途切れない。結合記号は、塊の頭の字で決まる。太さが 1 px に足りない線も途切れる。",
     ),
     (
         "C5",
         "縦書きの線の側と位置",
-        "下線は `ja` なら右、`en` なら左。上線は逆。取り消し線は中心から A/3 だけ右に寄った b ＋ A/3（b ＝ −(A − D)/2）。",
+        "下線は `ja` なら右、`en` なら左。上線は逆。取り消し線の中心は b ＋ A/3（b ＝ −(A − D)/2 はアルファベットのベースライン）。寝かせた字だけが途切れる。",
     ),
     (
         "C6",
         "道の上の合字・間・rotate・textLength・pathLength",
-        "合字は切らずに中点で置く。`rotate` は `text`・`tspan` のものだけ効く。`textLength` はどの要素でも同じ。`pathLength=\"0\"` は、0 でない \
+        "合字は切らずに中点で置く。`dy` は `rotate` で回したあとの字に直角。`rotate` は `text`・`tspan` のものだけ効く。`textLength` はどの要素でも同じ。`pathLength=\"0\"` は、0 でない \
          数の `startOffset` のときだけ何も描かない。",
     ),
     (
@@ -66,6 +72,12 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
         "右から左は [x − 送り, x]。縦書きの幅は A ＋ D を x を中心に置いたもの、`sideways` は [x − D, x ＋ A]。`rotate` の軸は (x − (A ＋ D)/2, y ＋ A)。",
     ),
     ("C10", "`middle` の x の高さ", "「x」の字形の上の端 ÷ 2（`OS/2` の値より字形が先）。"),
+    (
+        "C11",
+        "線の式は `dominant-baseline` で選ぶ",
+        "字の直下の要素が `central` なら、横書きでも縦書きの式（C5）と言語の決めになる：`ja`・`ko`・札なしの下線は字の上、上線は字の下。 \
+         縦書きに `alphabetic` を書けば、横書きの式で、言語に依らない。",
+    ),
 ];
 
 /// 家の名前は、どれも引用符で囲む（`Mplus 1p` は、囲まないと CSS の名前にならない：数字で始まる語がある）。
@@ -97,6 +109,17 @@ fn lines(out: &mut Vec<Case>) {
             .concat();
         out.push(case("C1", &format!("c1-{kind}"), &format!("{ja}（13・20・34.5・55 px）"), (360, 76), body));
     }
+    let both = "text-decoration:underline overline";
+    let shifted = |x: &str, on_text: &str, on_span: &str| {
+        text(x, "40", 20.0, NOTO, both, on_text, &format!("<tspan{on_span}>Han</tspan>"))
+    };
+    let body = shifted("8", "", " baseline-shift=\"3.5\"")
+        + &shifted("78", "", " baseline-shift=\"-2.6\"")
+        + &shifted("148", " dominant-baseline=\"middle\"", "")
+        + &shifted("218", " dominant-baseline=\"hanging\"", "")
+        + &shifted("288", "", " alignment-baseline=\"middle\"");
+    let label = "基準線のずれ（`baseline-shift` 3.5・−2.6、`dominant-baseline` の `middle`・`hanging`、`alignment-baseline=\"middle\"`）";
+    out.push(case("C1", "c1-baseline", label, (360, 76), body));
     for (shape, ja) in &SHAPES[1..] {
         let mut body = String::new();
         for (i, (kind, _)) in KINDS.iter().enumerate() {
@@ -196,6 +219,14 @@ fn skips(out: &mut Vec<Case>) {
     }
     let deco = "text-decoration:underline;text-decoration-thickness:20px";
     one("c4-limit", "太さ 20px（空けるのは 13 px まで）", (340, 80), text("8", "50", 48.0, NOTO, deco, "", "nnnjnnnn"));
+    let under = "text-decoration:underline";
+    let word = "https://a.jp/q_y\\j";
+    let body = text("8", "24", 14.0, NOTO, under, "", word) + &text("8", "56", 26.0, NOTO, under, "", word);
+    one("c4-url", "「/」「\\」「_」は途切れない", (340, 70), body);
+    let body = [(8, 5.0), (70, 7.0), (150, 8.0), (240, 9.5)]
+        .map(|(x, fs)| text(&x.to_string(), "30", fs, NOTO, under, "", "gypsy jug"))
+        .concat();
+    one("c4-thin", "1 px に足りない太さの線（5・7・8・9.5 px の字）", (340, 46), body);
     let stretch = " textLength=\"300\" lengthAdjust=\"spacingAndGlyphs\"";
     let body = text("8", "40", 38.0, NOTO, "text-decoration:underline", stretch, "ngnjn");
     one("c4-stretch", "横に伸ばした字（空きも伸びる）", (340, 70), body);
@@ -236,6 +267,62 @@ fn vertical_lines(out: &mut Vec<Case>) {
             + &text("90", "8", 33.0, MPLUS, &style, &lang, "漢字A");
         out.push(case("C5", &format!("c5-{name}"), label, (130, 110), body));
     }
+    let body = ["mixed", "upright", "sideways"]
+        .iter()
+        .enumerate()
+        .map(|(i, turn)| {
+            let style = format!("writing-mode:vertical-rl;text-orientation:{turn};text-decoration:underline");
+            text(&(30 + 45 * i).to_string(), "8", 26.0, NOTO, &style, " xml:lang=\"en\"", "gjQy")
+        })
+        .collect();
+    let label = "字の向きと途切れ（`text-orientation` の `mixed`・`upright`・`sideways`。`sideways` の線は横書きの式）";
+    out.push(case("C5", "c5-turned", label, (160, 160), body));
+}
+
+fn chosen_by_baseline(out: &mut Vec<Case>) {
+    let mut one = |name: &str, label: &str, size: (u32, u32), body: String| {
+        out.push(case("C11", &format!("c11-{name}"), label, size, body));
+    };
+    let central = " dominant-baseline=\"central\"";
+    for (name, lang, label) in [
+        ("none", "", "横書きの `central`、札なし（下線・上線・取り消し線・波の下線）"),
+        ("ja", " xml:lang=\"ja\"", "同じく `ja`"),
+        ("en", " xml:lang=\"en\"", "同じく `en`"),
+    ] {
+        let more = format!("{central}{lang}");
+        let body = ["underline", "overline", "line-through", "underline wavy"]
+            .iter()
+            .enumerate()
+            .map(|(i, deco)| {
+                let x = (10 + 85 * i).to_string();
+                text(&x, "36", 24.0, NOTO, &format!("text-decoration:{deco}"), &more, "Click")
+            })
+            .collect();
+        one(name, label, (350, 72), body);
+    }
+    let under = "text-decoration:underline";
+    let body = text("10", "36", 24.0, NOTO, under, central, "ab<tspan dominant-baseline=\"auto\">auto</tspan>")
+        + &text("140", "36", 24.0, NOTO, under, "", "ab<tspan dominant-baseline=\"central\">cent</tspan>")
+        + &text("260", "36", 24.0, NOTO, under, "", "ab<tspan alignment-baseline=\"central\">al</tspan>");
+    let label = "`central` の中の `auto`、`tspan` だけの `central`、`alignment-baseline=\"central\"`（式は変わらない）";
+    one("nested", label, (350, 72), body);
+    let body = ["ja", "en"]
+        .iter()
+        .enumerate()
+        .map(|(i, lang)| {
+            let more = format!(" xml:lang=\"{lang}\" dominant-baseline=\"alphabetic\"");
+            text(
+                &(40 + 60 * i).to_string(),
+                "8",
+                24.0,
+                MPLUS,
+                "writing-mode:vertical-rl;text-decoration:underline",
+                &more,
+                "漢字Ag",
+            )
+        })
+        .collect();
+    one("vertical", "縦書きの `alphabetic`（`ja`・`en`。どちらも左）", (130, 110), body);
 }
 
 fn path(out: &mut Vec<Case>) {
@@ -252,6 +339,9 @@ fn path(out: &mut Vec<Case>) {
         ("letter-spacing", "letter-spacing 4px（合字にしない）", run("letter-spacing:4px", "", "", "office")),
         ("word-spacing", "word-spacing 20px", run("word-spacing:20px", "", "", "of a ffl")),
         ("rotate-text", "`text` の rotate=\"30\"", run("", " rotate=\"30\"", "", "office")),
+        ("dy", "`dy=\"8\"` と、`dy=\"8\"` ＋ rotate=\"45\"", {
+            run("", "", "", "of<tspan dy=\"8\">fi</tspan><tspan rotate=\"45\">ce</tspan>")
+        }),
         ("rotate-tspan", "`tspan` の rotate=\"0 45\"", run("", "", "", "<tspan rotate=\"0 45\">office</tspan>")),
         ("rotate-path", "`textPath` の rotate（効かない）", run("", "", " rotate=\"30\"", "office")),
         ("length-text", "`text` の textLength=\"220\"", run("", " textLength=\"220\"", "", "office")),
@@ -375,6 +465,7 @@ pub(crate) fn cases() -> Vec<Case> {
     lines(&mut out);
     skips(&mut out);
     vertical_lines(&mut out);
+    chosen_by_baseline(&mut out);
     path(&mut out);
     right_to_left(&mut out);
     bidi(&mut out);

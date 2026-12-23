@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="350" height="72">
+<rect width="350" height="72" fill="#fff"/>
+<text x="10" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:underline" dominant-baseline="central">ab<tspan dominant-baseline="auto">auto</tspan></text>
+<text x="140" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:underline">ab<tspan dominant-baseline="central">cent</tspan></text>
+<text x="260" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:underline">ab<tspan alignment-baseline="central">al</tspan></text>
+
+</svg>

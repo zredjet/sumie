@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="350" height="72">
+<rect width="350" height="72" fill="#fff"/>
+<text x="10" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:underline" dominant-baseline="central" xml:lang="ja">Click</text>
+<text x="95" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:overline" dominant-baseline="central" xml:lang="ja">Click</text>
+<text x="180" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:line-through" dominant-baseline="central" xml:lang="ja">Click</text>
+<text x="265" y="36" font-family="'Noto Sans'" font-size="24" style="text-decoration:underline wavy" dominant-baseline="central" xml:lang="ja">Click</text>
+
+</svg>
