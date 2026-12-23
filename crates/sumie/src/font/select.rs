@@ -185,7 +185,7 @@ pub(crate) fn face_style(m: &Metrics, want: &Want) -> FaceStyle {
     // `slnt` は、右へ傾くのが負の角度
     let slants = match want.lean {
         Lean::Upright => false,
-        Lean::Italic => slnt.is_some_and(|r| r.min < 0) || ital.is_some_and(|r| r.max > 0),
+        Lean::Italic => slnt.is_some_and(|r| r.min < 0) || ital.is_some_and(|r| r.max >= ONE),
         Lean::Forward => slnt.is_some_and(|r| r.min < 0),
         Lean::Backward => slnt.is_some_and(|r| r.max > 0),
     };

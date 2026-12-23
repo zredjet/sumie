@@ -315,6 +315,8 @@ fn variable_styles() {
     assert_eq!(lean(&[(*b"slnt", [0.0, 0.0, 10.0])]), (true, false, false, true));
     // `ital` の軸を動かすのは `italic` だけ（Chrome と同じ）
     assert_eq!(lean(&[(*b"ital", [0.0, 0.0, 1.0])]), (true, true, false, false));
+    // 1 に届かない `ital` は動かない（軸の値を作る `axes` と同じ）
+    assert_eq!(lean(&[(*b"ital", [0.0, 0.0, 0.5])]), (true, false, false, false));
 }
 
 /// 求める値の写し：範囲の外は端に、`oblique 0deg` は立体に。
