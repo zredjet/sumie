@@ -269,7 +269,6 @@ fn mark_boxes_count_control_points_but_not_lone_points() {
     assert_eq!(plain(font, "a\u{301}"), "0:1+307 2+0@-204,62");
 }
 
-/// 書体にない太字と斜体（合成）は、記号と約物を見る箱を変える：点ごとに縦の 1/4 ずつ傾け、太さ 1/32 em の線で太らせる。
 fn bold(s: &mut TextStyle) {
     s.weight = 700.0;
 }
@@ -278,7 +277,8 @@ fn slanted(s: &mut TextStyle) {
     s.posture = Posture::Italic;
 }
 
-/// 合成した字形の記号の置き場（Chrome 159 の絵の墨は、横の始まりが 250（斜体でも）、縦の始まりが 563 と 579）。
+/// 書体にない太字と斜体（合成）は、記号と約物を見る箱を変える：点ごとに縦の 1/4 ずつ傾け、太さ 1/32 em の線で太らせる。記号の置き場は、Chrome 159
+/// の絵の墨の端（横の始まりが 250、斜体で 233。縦の始まりが 562、太字で 578）と合う。
 #[test]
 fn marks_follow_the_synthesized_boxes() {
     let boxes = || {
@@ -514,9 +514,13 @@ fn features_of_each_value_match_chrome() {
     assert_eq!(both(v::COMMON_LIGATURES), "-calt");
     assert_eq!(both(v::CONTEXTUAL), "-liga -clig");
     assert_eq!(both(v::DISCRETIONARY_LIGATURES), "-liga -clig -calt +dlig");
+    // ほかの幅の feature では、`chws` は外れない
+    for tag in [b"pwid", b"fwid", b"hwid", b"twid", b"qwid", b"vhal", b"vpal"] {
+        assert!(!every_feature(&[], |_| {}, &[(tag, 1)]).contains("-chws"), "{tag:?}");
+    }
 }
 
-/// 1 字を、字形の番号に 1 つずつ写す `GPOS` の値の表。
+/// `GPOS` で、字形 `g` の送りに `by` を足す表。
 fn widen(g: u16, by: i16) -> Lookup {
     Lookup::new(1, vec![Sub::Values(4, vec![(g, Value::advance(by))])])
 }
@@ -673,6 +677,34 @@ fn track_counts_treat_flags_and_joined_pictures_as_one() {
     assert_eq!(seen("\u{2603}\u{200d}\u{2603}\u{2603}"), [true, false, false, true]);
     // 肌の色の印は、頭にあれば足す
     assert_eq!(seen("\u{1f3fb}\u{2603}\u{1f3fb}"), [true, true, false]);
+}
+
+/// `trak` の量は、書いた文字の大きさで決まる（`font-size-adjust` の倍率を掛ける前。Chrome 159 で、`system-ui` の 9・12・30 px の長さを測った）。
+#[test]
+fn track_sizes_ignore_the_adjustment() {
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
+    let font = main("ab").table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let set = font_set(&[font]);
+    let seen = |size: f64, adjust: f64| {
+        let doc = one("ab", |s| (s.size, s.adjust_metric, s.adjust) = (size, AdjustMetric::ExHeight, adjust));
+        with(&doc, &set, |out| (out.runs.as_slice()[0].scale, out.runs.as_slice()[0].track))
+    };
+    // `x` がないので、OS/2 の 500 から
+    assert_eq!([seen(12.0, 1.0), seen(24.0, 0.25)], [(2.0, -30.0), (0.5, -60.0)]);
+}
+
+/// 私用領域の古いタイ文字の形は、`GSUB` に `thai` の組がない書体でだけ使う（Sukhumvit Set は両方を持つ）。
+#[test]
+fn old_thai_shapes_need_a_font_without_thai() {
+    let font = |tag: [u8; 4]| {
+        let mut gsub = LayoutSpec::simple(&[(*b"liga", vec![0])], vec![singles(&[(9, 9)])]);
+        gsub.scripts[0].tag = tag;
+        Spec { gsub: Some(gsub), ..Spec::default() }.tables(main("\u{e1b}\u{e48}\u{f705}"))
+    };
+    let mark = |font: FontBuilder| {
+        with(&one("\u{e1b}\u{e48}", |_| {}), &font_set(&[font]), |out| out.glyphs.as_slice()[1].id.0)
+    };
+    assert_eq!([mark(font(*b"DFLT")), mark(font(*b"thai"))], [3, 2]);
 }
 
 /// 消した字形は、`trak` の回数に入らない。消した字形をまたいで付いた字形（`kerx` の形 4）の回数も、付いた先より前の旗の数。

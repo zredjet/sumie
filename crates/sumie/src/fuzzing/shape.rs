@@ -5,13 +5,15 @@ use super::item::{FallbackLists, ItemSpan, Text};
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::{Cancel, Never};
 use crate::error::{Error, Resource, Stage};
-use crate::font::CoordsNo;
 use crate::font::fallback::FontSelector;
 use crate::font::var::Variations;
+use crate::font::{CoordsNo, GlyphId};
 use crate::text::book::StyleBook;
+use crate::text::buffer::GlyphPos;
 use crate::text::input::TextInput;
 use crate::text::shape::{Shaper, TextDocs};
 use crate::text::shaped::{ShapedText, glyph_flags, marks};
+use crate::text::space::EM_PARTS;
 use crate::text::steps::glyph_limit;
 
 /// 続けて描く字形の並び 1 つ。
@@ -63,6 +65,8 @@ pub struct ShapeOutcome {
     pub later: usize,
     pub missing: usize,
     pub shifted: usize,
+    /// 並びと字形のすべての欄のダイジェスト（FNV-1a。値が動いたことだけを見る）
+    pub digest: u64,
     /// 数えた確保の山・合計・回数（入力の置き場を含む）
     pub counted_peak: u64,
     pub charged_total: u64,
@@ -131,10 +135,12 @@ pub fn shape_spans(
     Ok((budget.work(), budget.peak()))
 }
 
-/// `text` 1 つ分を通しで 2 度組んで（2 度目は、覚えのある組み手で）、確かめる（対象 `shape`）：
+/// `text` 1 つ分を通しで 3 度組んで（2 度目は覚えのある組み手で、3 度目は覚えを区切りごとに捨てる組み手で）、確かめる（対象 `shape`）：
 ///
-/// - 並びは、字の順に隙間も重なりもなく、字の全部を覆う（書体が 1 つもなければ、並びはない）。まとまりは小さい順で、自分の並びの字を指す
-/// - 字形の数は頭打ちの内。倍率・量は有限
+/// - 並びは、字の順に隙間も重なりもなく、字の全部を覆う（書体が 1 つもなければ、並びはない）。まとまりは小さい順で、自分の並びの字を指し、
+///   初めの字形は並びの初めの字から始まる。もとの字は、全体の字の中
+/// - M6 で描く並びには、字形がない。書体の持たない字の印は、.notdef にだけ付く
+/// - 字形の数は頭打ちの内。1 em・倍率・量も決まった範囲
 /// - 覚えがあってもなくても、答えは同じ
 /// - 勘定が崩れない・1 回の払いが中止の間隔の内
 pub fn shape_texts(set: &crate::FontSet, style: &crate::StyleDefaults<'_>, spans: &[ItemSpan<'_>]) -> ShapeOutcome {
@@ -158,6 +164,7 @@ pub fn shape_texts_with(
         later: 0,
         missing: 0,
         shifted: 0,
+        digest: 0xcbf2_9ce4_8422_2325,
         counted_peak: 0,
         charged_total: 0,
         charges: 0,
@@ -201,8 +208,23 @@ fn run_shape_texts<'b>(
         if again.glyphs.as_slice() != shaped.glyphs.as_slice() || again.runs.as_slice() != shaped.runs.as_slice() {
             return Ok(Check::Violation("組み手の覚えで、組みが変わった"));
         }
+        shaper.forget_always();
+        let plain = shaper.shape_text(docs, &input)?;
+        if plain.glyphs.as_slice() != shaped.glyphs.as_slice() || plain.runs.as_slice() != shaped.runs.as_slice() {
+            return Ok(Check::Violation("覚えのない組み手と、組みが違う"));
+        }
         Ok(Check::Ok)
     })
+}
+
+/// `font-size-adjust` の倍率の上限。
+const MOST_SCALE: f64 = 65_536.0;
+
+/// ダイジェストに値を 1 つ混ぜる。
+fn stir(digest: &mut u64, x: u64) {
+    for b in x.to_le_bytes() {
+        *digest = (*digest ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
 }
 
 /// 並びと字形の決まりの、破れた所。
@@ -219,13 +241,12 @@ fn broken(
             return Some("並びに、隙間か重なりがある");
         }
         (chars, glyphs) = (r.chars.to, r.glyphs.to);
-        if set.record(r.face).is_none() {
-            return Some("並びの書体が、集まりにない");
-        }
-        if input.style(r.style).is_none() || r.em == 0 {
+        let Some(record) = set.record(r.face) else { return Some("並びの書体が、集まりにない") };
+        let fine = u32::from(record.upem).checked_mul(EM_PARTS.unsigned_abs());
+        if input.style(r.style).is_none() || !(r.em == record.upem.into() || Some(r.em) == fine) {
             return Some("並びの値の組か、1 em の大きさがおかしい");
         }
-        if !(r.scale.is_finite() && r.scale >= 0.0 && r.track.is_finite()) {
+        if !(r.scale >= 0.0 && r.scale <= MOST_SCALE && r.track.is_finite()) {
             return Some("並びの倍率か、`trak` の量がおかしい");
         }
         if r.coords != CoordsNo(0) && set.face(r.face).is_none_or(|f| f.fvar().is_none()) {
@@ -234,14 +255,38 @@ fn broken(
         out.capped = out.capped.saturating_add(usize::from(r.marks & marks::CAPPED != 0));
         let later = marks::LATER_BIDI | marks::LATER_REORDER;
         out.later = out.later.saturating_add(usize::from(r.marks & later != 0));
+        if r.marks & later != 0 && r.glyphs.from != r.glyphs.to {
+            return Some("M6 で描く並びに、字形がある");
+        }
+        for x in [r.chars.from, r.chars.to, r.glyphs.to, r.face.0, r.coords.0, r.style, r.marks, r.em] {
+            stir(&mut out.digest, x.into());
+        }
+        stir(&mut out.digest, r.scale.to_bits());
+        stir(&mut out.digest, r.track.to_bits());
+        if r.glyphs.of(shaped.glyphs.as_slice()).first().is_some_and(|g| g.cluster != r.chars.from) {
+            return Some("初めの字形が、並びの初めの字から始まらない");
+        }
         let mut cluster = r.chars.from;
         let mut count = 0usize;
         for g in r.glyphs.of(shaped.glyphs.as_slice()) {
             if g.cluster < cluster || g.cluster >= r.chars.to {
                 return Some("字形のまとまりが、小さい順でないか、並びの外");
             }
+            if usize::try_from(g.source).is_ok_and(|s| s >= input.chars.len()) {
+                return Some("字形のもとの字が、全体の字の外");
+            }
+            if g.flags & glyph_flags::MISSING != 0 && g.id != GlyphId(0) {
+                return Some("書体の持たない字の印が、.notdef でない字形に付いている");
+            }
             cluster = g.cluster;
             count = count.saturating_add(1);
+            let GlyphPos { x_advance, y_advance, x_offset, y_offset } = g.pos;
+            for x in [g.id.0.into(), g.flags.into(), g.cluster, g.source, g.tracks] {
+                stir(&mut out.digest, x.into());
+            }
+            for x in [x_advance, y_advance, x_offset, y_offset] {
+                stir(&mut out.digest, i64::from(x).cast_unsigned());
+            }
             out.missing = out.missing.saturating_add(usize::from(g.flags & glyph_flags::MISSING != 0));
             out.shifted = out.shifted.saturating_add(usize::from(g.pos.x_offset != 0 || g.pos.y_offset != 0));
         }

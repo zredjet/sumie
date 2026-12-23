@@ -106,9 +106,9 @@ fn check_case(what: &str, set: &FontSet, case: &ShapeCase) -> ShapeOutcome {
     out
 }
 
-fn many(seed: u64) -> ([usize; 7], u64) {
+fn many(seed: u64) -> ([usize; 7], u64, u64) {
     let mut rng = ChaCha::from_u64(seed);
-    let (mut all, mut work) = ([0; 7], 0);
+    let (mut all, mut work, mut digest) = ([0; 7], 0, 0u64);
     for k in 0..1_000 {
         let case = shape_case(&bytes(&mut rng, 600));
         let o = check_case(&format!("{k} 件目"), &font_set(&case.item.files), &case);
@@ -116,20 +116,27 @@ fn many(seed: u64) -> ([usize; 7], u64) {
             *sum += n;
         }
         work += o.work;
+        digest = digest.rotate_left(5) ^ o.digest;
     }
-    (all, work)
+    (all, digest, work)
 }
 
-/// 書体の集まりと文の種つきの組。答えの数を凍らせる：字・並び・字形・頭打ちの並び・M6 で描く並び・足りない字・ずらした字形と、手間（払いの抜けを
-/// 見つける）。
+/// 書体の集まりと文の種つきの組。答えの数を凍らせる：字・並び・字形・頭打ちの並び・M6 で描く並び・足りない字・ずらした字形、並びと字形の
+/// すべての欄のダイジェスト（値が動いたら変わる）、手間（払いの抜けを見つける。`cost` の式を直したときだけ変わる）。
 #[test]
 fn texts_keep_the_rules_1() {
-    assert_eq!(many(0x5eed_0a51), ([31_134, 10_180, 23_785, 0, 148, 6_684, 1_593], 85_886_859));
+    assert_eq!(
+        many(0x5eed_0a51),
+        ([38_181, 11_949, 70_136, 364, 120, 8_503, 14_948], 6_037_468_667_342_948_494, 142_603_849)
+    );
 }
 
 #[test]
 fn texts_keep_the_rules_2() {
-    assert_eq!(many(0x5eed_0a61), ([32_891, 10_504, 25_190, 0, 132, 7_326, 1_569], 88_289_320));
+    assert_eq!(
+        many(0x5eed_0a61),
+        ([40_134, 12_434, 48_014, 344, 158, 9_039, 6_490], 18_235_968_970_824_032_080, 142_501_558)
+    );
 }
 
 fn seeds_dir() -> String {

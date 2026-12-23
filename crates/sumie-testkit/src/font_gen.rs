@@ -350,6 +350,24 @@ impl FontBuilder {
     }
 
     /// 中身のない輪郭の表（あることだけがわかる。どの字形も空）を足す。
+    /// 1 em の単位の数だけを替える。
+    pub fn with_upem(mut self, upem: u16) -> FontBuilder {
+        if let Some((_, head)) = self.tables.iter_mut().find(|t| &t.0 == b"head") {
+            head[18..20].copy_from_slice(&upem.to_be_bytes());
+        }
+        self
+    }
+
+    /// `OS/2` の小文字と大文字の高さを 0 にする。
+    pub fn without_heights(mut self) -> FontBuilder {
+        if let Some((_, os2)) = self.tables.iter_mut().find(|t| &t.0 == b"OS/2")
+            && let Some(heights) = os2.get_mut(86..90)
+        {
+            heights.fill(0);
+        }
+        self
+    }
+
     pub fn with_empty_outlines(self) -> FontBuilder {
         self.table(b"glyf", vec![0; 4]).table(b"loca", vec![0; 4])
     }

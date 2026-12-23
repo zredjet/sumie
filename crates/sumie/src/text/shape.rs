@@ -73,6 +73,13 @@ impl<T, const N: usize> Recent<T, N> {
         Recent { rows: core::array::from_fn(|_| None), next: 0 }
     }
 
+    /// 全部を忘れる。
+    fn clear(&mut self) {
+        // 手間：決まった N 個
+        self.rows.iter_mut().for_each(|r| *r = None);
+        self.next = 0;
+    }
+
     /// 入れて、その番号を返す（いちばん前に入れたものを捨てる）。
     fn remember(&mut self, x: T) -> usize {
         let at = self.next;
@@ -129,6 +136,8 @@ pub(crate) struct Shaper<'a, 'b> {
     /// `font-size-adjust` の、書体の寸法
     aspects: Memo<'b, f64>,
     room: Room<'b>,
+    /// 区切りごとに覚えを捨てる（[`Shaper::forget_always`]）
+    forgetful: bool,
 }
 
 /// 作業の置き場。
@@ -194,7 +203,30 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 features: MVec::new(budget),
                 ranges: MVec::new(budget),
             },
+            forgetful: false,
         }
+    }
+
+    /// 覚えを使わない組み手にする（試しの口が、覚えの鍵に抜けがないことを照らす）。
+    pub(crate) fn forget_always(&mut self) {
+        self.forgetful = true;
+    }
+
+    /// 覚えを使わない組み手なら、覚えを空にする。
+    fn refresh(&mut self) {
+        if !self.forgetful {
+            return;
+        }
+        let budget = self.budget;
+        self.faces.clear();
+        self.plans.clear();
+        self.boxes = Boxes::new(budget);
+        self.advances = Advances { dirs: MVec::new(budget), pages: MVec::new(budget) };
+        self.caps = Memo::new(budget);
+        self.places = Memo::new(budget);
+        self.puncts = Memo::new(budget);
+        self.chws = Memo::new(budget);
+        self.aspects = Memo::new(budget);
     }
 
     /// `text` 1 つ分を組む。
@@ -207,8 +239,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let mut out = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
         let TextDocs { selector, book, variations } = docs;
         let mut items = {
-            let Shaper { faces, caps, set, .. } = self;
-            let mut way = |q: CapsQuery| caps_way(budget, set, faces, caps, q);
+            let Shaper { faces, caps, set, forgetful, .. } = self;
+            let mut way = |q: CapsQuery| {
+                if *forgetful {
+                    faces.clear();
+                    *caps = Memo::new(budget);
+                }
+                caps_way(budget, set, faces, caps, q)
+            };
             TextItems::new(budget, input, set, selector, book, &mut way)?
         };
         // 区切りごとの、値の組の番号と座標
@@ -294,6 +332,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         items: &TextItems<'b>,
         coords: &[CoordsNo],
     ) -> Result<MVec<'b, bool>, Error> {
+        self.refresh();
         let budget = self.budget;
         let TextDocs { selector, book, variations } = docs;
         let mut rows: MVec<'b, PunctRow> = MVec::with_capacity(budget, items.items.len())?;
@@ -313,6 +352,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             if let Some((_, shapes)) = known.filter(|k| k.0 == at) {
                 return Ok(shapes);
             }
+            self.refresh();
             let found = match (items.items.get(at), coords.get(at), rows.get(at)) {
                 (Some(item), Some(&coords), Some(row)) => self.punct_shapes(variations, item, coords, row)?,
                 _ => PunctShapes::NONE,
@@ -419,6 +459,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if keep.from >= keep.to {
             return Ok(());
         }
+        self.refresh();
         let (Some(style), Some(parts)) = (input.style(item.style), self.parts(item.face)?) else { return Ok(()) };
         let numbers = docs.book.numbers(input, docs.selector, style)?;
         let row = punct_row(input, docs.selector, docs.book, item)?;

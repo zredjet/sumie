@@ -1,7 +1,9 @@
 //! 組版の通し（M5 の単位 H）の、試しの組：区切りの試しの組（[`super::item`]）の書体に、乱数の組版の表・箱の字形・可変の送りを足し、組みにだけ
-//! 効く値を付けたもの。表は、よく当たるように、字形の番号の小さい方だけを使う。
+//! 効く値を付けたもの。表は、よく当たるように、字形の番号の小さい方だけを使う。乱数の表では通りにくい枝（続く 2 字の合字・小型の大文字などの
+//! 名前・頭打ち・消える字形）は、狙って作った表（[`aimed`]）で通す。
 
 use super::item::{ItemCase, item_case_with};
+use super::ot::{Anchor, Classes, Cover, GdefSpec, LayoutSpec, Lookup, Spec, Sub, Value};
 use super::{Be, Dice, FontBuilder, VarData, aat, fvar, glyph, hvar, ot, stat, var_store};
 use crate::chacha::ChaCha;
 
@@ -26,7 +28,18 @@ pub struct ShapeCase {
 
 /// `font-feature-settings` の候補（[`ot::random::TAGS`] の、頼んだときだけ当てる名前も）。
 type Features = &'static [([u8; 4], u32)];
-const FEATURES: [Features; 10] = [
+/// 使う数の上限（256）を超える並び。
+const LONG: [([u8; 4], u32); 300] = {
+    let mut all = [(*b"aaaa", 1); 300];
+    let mut k = 0;
+    while k < all.len() {
+        all[k].0 = [b'm', b'a' + (k / 676) as u8, b'a' + (k / 26 % 26) as u8, b'a' + (k % 26) as u8];
+        k += 1;
+    }
+    all
+};
+
+const FEATURES: [Features; 18] = [
     &[],
     &[(*b"ss01", 1)],
     &[(*b"ss02", 3), (*b"ss01", 1)],
@@ -37,11 +50,44 @@ const FEATURES: [Features; 10] = [
     &[(*b"mark", 0), (*b"mkmk", 0)],
     &[(*b"palt", 1), (*b"ss01", 65_535)],
     &[(*b"frac", 1), (*b"ccmp", 0), (*b"locl", 0)],
+    &LONG,
+    &[(*b"kern", 256), (*b"frac", 0)],
+    &[(*b"frac", 256), (*b"numr", 0), (*b"ljmo", 0)],
+    &[(*b"dnom", 2), (*b"numr", 3)],
+    &[(*b"liga", 1), (*b"calt", 0), (*b"clig", 2), (*b"dlig", 1), (*b"ss01", 2), (*b"ss02", 1), (*b"kern", 0)],
+    &[(*b"smcp", 0), (*b"c2sc", 1), (*b"unic", 1)],
+    &[(*b"halt", 1), (*b"chws", 0)],
+    &[(*b"chws", 1), (*b"rvrn", 0), (*b"mark", 256)],
+];
+
+/// 書体が持つことのある、もう少しの字：寸法を測る字・分数・合字・いろいろな結合のクラスの記号・ほかの文字。
+const MORE: &str = "xHO0水⁄fij\u{327}\u{31b}\u{331}\u{323}\u{1dce}\u{5b9}\u{302b}\u{361}\u{903}ក";
+
+/// 文の途中に挟む字の並び。
+const SNIPPETS: [&str; 18] = [
+    "1⁄2",
+    "21⁄12⁄1x",
+    "f\u{331}fi\u{331}",
+    "fi\u{331}",
+    "f\u{323}fij",
+    "f\u{323}i\u{331}",
+    "f\u{331}i",
+    "i\u{331}fi",
+    "fi\u{301}\u{361}",
+    "A\u{301}\u{34f}\u{323}",
+    "xHO水",
+    "e\u{327}\u{331}\u{1dce}\u{302b}",
+    "\u{5b9}\u{1dce}\u{31b}",
+    "ក\u{302b}\u{31b}",
+    "क\u{94d}क\u{903}",
+    "「（水）」、",
+    "\u{1112}\u{119e}\u{11ab}",
+    "（\u{3000}「",
 ];
 
 /// `data` から、書体の集まり・文・値を作る（どんなバイト列でも作れる）。
 pub fn shape_case(data: &[u8]) -> ShapeCase {
-    let (item, rest) = item_case_with(data, &mut dressed);
+    let (item, rest) = item_case_with(data, MORE, &mut dressed);
     let mut d = Dice(rest);
     let mut case = ShapeCase { item, values: Vec::new() };
     for s in &mut case.item.spans {
@@ -60,12 +106,99 @@ pub fn shape_case(data: &[u8]) -> ShapeCase {
         if d.below(3) == 0 {
             s.features = d.pick(&FEATURES);
         }
+        // 2 つに 1 つは、決まった並びを挟む
+        for _ in 0..d.below(4).saturating_sub(1) {
+            let at = d.below(s.text.len() + 1);
+            s.text.splice(at..at, d.pick(&SNIPPETS).chars());
+        }
     }
     case
 }
 
 /// 表の名前と、乱数の作り手。
 type Made = (&'static [u8; 4], fn(&mut ChaCha) -> Vec<u8>);
+
+/// 狙って作った組版の表：`kinds` の下 3 桁で、どれを入れるか。
+fn aimed(rng: &mut ChaCha, kinds: u8, glyphs: usize) -> Spec {
+    let glyphs = u16::try_from(glyphs).expect("少ない");
+    let all = || 1..glyphs;
+    let next = |g: u16, by: u16| 1 + (g - 1 + by) % (glyphs - 1);
+    let single = |by: u16| Lookup::new(1, vec![Sub::Single(all().map(|g| (g, next(g, by))).collect())]);
+    let mut lookups = vec![single(1), single(2), single(5)];
+    let mut features: Vec<([u8; 4], Vec<u16>)> = Vec::new();
+    let names = [
+        *b"c2pc", *b"c2sc", *b"ccmp", *b"chws", *b"dnom", *b"frac", *b"halt", *b"liga", *b"ljmo", *b"locl", *b"numr",
+        *b"palt", *b"pcap", *b"pwid", *b"smcp", *b"tjmo", *b"unic", *b"vjmo",
+    ];
+    for tag in names {
+        if rng.chance(1, 2) {
+            features.push((tag, vec![rng.below(3) as u16]));
+        }
+    }
+    let mut add = |features: &mut Vec<([u8; 4], Vec<u16>)>, tag: [u8; 4], on: Vec<Lookup>| {
+        let from = lookups.len() as u16;
+        let own = (from..).take(on.len()).collect();
+        lookups.extend(on);
+        features.retain(|f| f.0 != tag);
+        features.push((tag, own));
+        features.sort_unstable();
+        from
+    };
+    if kinds & 1 != 0 {
+        // 続く番号の 2 字の合字（記号を飛ばすものと、飛ばさないもの）
+        let skip = if rng.chance(1, 2) { 8 } else { 0 };
+        let pairs = all().filter(|g| g % 3 != 0).map(|g| (g, vec![(next(g, 7), vec![next(g, 1)])])).collect();
+        add(&mut features, *b"liga", vec![Lookup { flag: skip, ..Lookup::new(4, vec![Sub::Ligatures(pairs)]) }]);
+    }
+    if kinds & 6 == 6 {
+        // 字形の数の頭打ち（64 倍を 2 度）か、歩数の頭打ち（3 段の入れ子で 1 字を 64³ 回見る）
+        let some = Cover { glyphs: all().filter(|g| g % 5 == 1).collect(), ranges: false };
+        if rng.chance(1, 4) {
+            // 計画の歩数の頭打ち
+            add(&mut features, *b"calt", vec![]);
+            features.iter_mut().filter(|f| &f.0 == b"calt").for_each(|f| f.1 = vec![0; 17_000]);
+        } else if rng.chance(1, 2) {
+            let grow = || Lookup::new(2, vec![Sub::Lists(some.glyphs.iter().map(|&g| (g, vec![g; 64])).collect())]);
+            add(&mut features, *b"ccmp", vec![grow(), grow()]);
+        } else {
+            let from = add(&mut features, *b"ccmp", vec![]);
+            let call =
+                |to: u16| Lookup::new(5, vec![Sub::Covers([vec![], vec![some.clone()], vec![]], vec![(0, to); 64])]);
+            add(&mut features, *b"calt", vec![call(from + 1), call(from + 2), call(from + 3), single(0)]);
+            // 当てるのは、入れ子の頭だけ
+            features.iter_mut().filter(|f| &f.0 == b"calt").for_each(|f| f.1.truncate(1));
+        }
+    }
+    let classes = all().map(|g| (g, if rng.chance(1, 3) { 3 } else { 1 })).collect();
+    let mut spec = Spec {
+        gsub: Some(LayoutSpec::simple(&features, lookups)),
+        gdef: rng
+            .chance(1, 2)
+            .then(|| GdefSpec { classes: Some(Classes { list: classes, ranges: false }), ..GdefSpec::default() }),
+        ..Spec::default()
+    };
+    if rng.chance(1, 4)
+        && let Some(gsub) = &mut spec.gsub
+    {
+        // 組み方が文字の種類の名前で変わるもの
+        let default = gsub.scripts.first().and_then(|s| s.default.clone());
+        for tag in [*b"dev3", *b"khmr", *b"thai"] {
+            gsub.scripts.push(ot::Script { tag, default: default.clone(), langs: Vec::new() });
+        }
+    }
+    if kinds & 2 != 0 {
+        let marks: Vec<_> = all().filter(|g| g % 3 == 0).map(|g| (g, 0, Anchor::new(5, 7))).collect();
+        let bases = all().map(|g| (g, vec![Some(Anchor::new(30, 400))])).collect();
+        let kerns = all().map(|g| (g, vec![(next(g, 1), Value::advance(-40), Value::default())])).collect();
+        let on = [(*b"chws", vec![1]), (*b"kern", vec![1]), (*b"mark", vec![0])];
+        let from = rng.below(3) as usize;
+        spec.gpos = Some(LayoutSpec::simple(
+            &on[from..],
+            vec![Lookup::new(4, vec![Sub::Marks(1, marks, bases)]), Lookup::new(2, vec![Sub::Pairs([4, 0], kerns)])],
+        ));
+    }
+    spec
+}
 
 /// 書体に組版の表などを足して、ファイルにする。
 fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
@@ -74,6 +207,24 @@ fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
     // 組版の表を持つ書体を多めに
     if kinds & 3 != 0 {
         font = ot::random::spec(rng, &ot::random::Want { varied: kinds & 64 != 0, ..ot::random::ALL }).tables(font);
+    }
+    // 4 つに 1 つは、狙って作った表に替える
+    let aim = d.byte();
+    if aim & 0x18 == 0 {
+        font = aimed(rng, aim, glyphs).tables(font);
+        if aim & 0x20 != 0 {
+            // 字形のいくつかを消す `morx`
+            let gone: Vec<(u16, u32)> = (1..).take(glyphs - 1).filter(|g| g % 4 == 2).map(|g| (g, 0xffff)).collect();
+            let all = u16::try_from(glyphs).expect("少ない");
+            let subtables = vec![(aat::BOTH | 4, 1, aat::lookup(6, &gone, 2, all))];
+            font = font.table(b"morx", aat::morx(&[aat::Chain { default: 1, subtables, ..aat::Chain::default() }]));
+        }
+    }
+    if aim & 0x90 == 0x90 {
+        font = font.without_heights();
+    }
+    if aim & 0xc0 == 0xc0 {
+        font = font.with_upem([16, 2_048, 16_384, 999][usize::from(aim & 3)]);
     }
     if kinds & 12 == 12 {
         // Apple の表は、OpenType の `kern` 表と入れ替わる
@@ -109,7 +260,15 @@ fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
     }
     if kinds & 96 != 0 {
         const ONE: i32 = 1 << 16;
-        let axes = [(*b"wght", [100 * ONE, 400 * ONE, 900 * ONE]), (*b"opsz", [8 * ONE, 12 * ONE, 72 * ONE])];
+        // 範囲の端に既定のある軸、幅のない軸、表せる端までの軸
+        let wide = [i32::MIN, 0, i32::MAX];
+        let weight = match aim >> 5 & 7 {
+            0 => [400 * ONE; 3],
+            1 => wide,
+            2 => [400 * ONE, 400 * ONE, 900 * ONE],
+            _ => [100 * ONE, 400 * ONE, 900 * ONE],
+        };
+        let axes = [(*b"wght", weight), (*b"opsz", [8 * ONE, 12 * ONE, 72 * ONE])];
         let up = [0, 1 << 14, 1 << 14];
         let regions = [vec![up, [0; 3]], vec![[-(1 << 14), -(1 << 14), 0], up]];
         let rows = (0..glyphs).map(|_| (0..2).map(|_| rng.below(500) as i32 - 250).collect()).collect();
