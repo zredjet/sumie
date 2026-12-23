@@ -43,6 +43,8 @@ if [[ -n "$quick" ]]; then
 else
   step "試験（release）"
   cargo test --locked -p sumie --release
+  # 書体の爆弾の大きい版（debug では長いので、ふだんは飛ばす）
+  cargo test --locked -p sumie --release --test attacks_text -- --ignored
 
   step "試験（release・target-cpu=native。値がビルドの設定に依らない。determinism.md §1.2）"
   RUSTFLAGS="-C target-cpu=native" CARGO_TARGET_DIR="$root/target/native" cargo test --locked -p sumie --release

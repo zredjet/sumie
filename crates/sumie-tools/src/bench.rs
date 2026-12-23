@@ -75,6 +75,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         fresh(&line, &file)?;
         inputs.push((line, file));
     }
+    if inputs.is_empty() {
+        return Err("測る入力がない（--filter・--without を確かめる）".into());
+    }
     for (line, file) in inputs {
         let path = line.get_str("path").unwrap_or("");
         // 書体の爆弾は、自分の書体で測る
