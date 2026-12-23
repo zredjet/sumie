@@ -224,10 +224,21 @@ pub(crate) struct CDecl {
     pub(crate) origin: u8,
     /// 宣言した要素が縦書きか（`vi`・`vb` の向き）
     pub(crate) vertical: u8,
-    pub(crate) pad: [u8; 4],
+    /// `inherit` で親から受け継いだ値か
+    pub(crate) inherited: u8,
+    /// `filter` の、use の中身が use から受け継いだ値か（それをまた受け継いだ値も。木を作るたどりが入れる）。参照の段は中身の
+    /// 要素に辺を張らないので、値の参照の辺は use の側の要素だけが持つ
+    pub(crate) from_use: u8,
+    /// `filter` の、値の参照の辺の印（[`LINK_CUT`]・[`LINK_LIVE`]。木を作るたどりが、辺を持つ要素で 1 度だけ見て入れる）
+    pub(crate) links: u8,
+    pub(crate) pad: [u8; 1],
     pub(crate) font_size: f64,
     pub(crate) line_height: f64,
 }
+
+/// [`CDecl::links`]：輪として取り除いた参照の辺がある・取り除いていない参照の辺がある。
+pub(crate) const LINK_CUT: u8 = 1;
+pub(crate) const LINK_LIVE: u8 = 2;
 
 impl Plain for CDecl {}
 
@@ -238,7 +249,10 @@ impl CDecl {
         set: 0,
         origin: 0,
         vertical: 0,
-        pad: [0; 4],
+        inherited: 0,
+        from_use: 0,
+        links: 0,
+        pad: [0; 1],
         font_size: 0.0,
         line_height: 0.0,
     };
@@ -1794,7 +1808,10 @@ fn effects(
                     set: 1,
                     origin: 0,
                     vertical: c.vertical,
-                    pad: [0; 4],
+                    inherited: 0,
+                    from_use: 0,
+                    links: 0,
+                    pad: [0; 1],
                     font_size: c.font_size,
                     line_height: c.line_height,
                 },
@@ -1804,7 +1821,7 @@ fn effects(
         // filter の none でない値の宣言の場所（url だけの値も。受け継ぐなら親の場所。M4 の単位 C）
         if bit == FX_FILTER {
             c.filter = match wide(s) {
-                Some(true) => parent.filter,
+                Some(true) => CDecl { inherited: 1, ..parent.filter },
                 Some(false) => CDecl::NONE,
                 None if none_only(s)? => CDecl::NONE,
                 None => CDecl {
@@ -1813,7 +1830,10 @@ fn effects(
                     set: 1,
                     origin: s.origin,
                     vertical: c.vertical,
-                    pad: [0; 4],
+                    inherited: 0,
+                    from_use: 0,
+                    links: 0,
+                    pad: [0; 1],
                     font_size: c.font_size,
                     line_height: c.line_height,
                 },

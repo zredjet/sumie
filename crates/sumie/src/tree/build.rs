@@ -30,7 +30,7 @@ use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
     Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX,
-    G_RY, G_WIDTH, G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
+    G_RY, G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::resources::Resources;
@@ -1891,26 +1891,14 @@ fn open_filters(
     let single = len == 1 && urls == 1;
     // 要素の filter の参照の辺（並びの節への辺。参照の段は要素から出る辺だけを取り除く）を輪として取り除いたなら `cut`：並びの
     // url をどれも引けないものにする（関数は残す。ADR-197 (2)：M4 の filter と feImage の輪は今の参照の段の切り方に従う。Chrome
-    // は filter を掛け、feImage の中で輪を切る：M7）。url は辺でなく参照（文書の中の id）と型紙で引く：use の影の木で受け継ぐ
-    // 値（`inherit`）は、要素から filter への辺を持たない（1 回目のレビュー）
+    // は filter を掛け、feImage の中で輪を切る：M7）。辺の印は、値の辺を持つ要素でたどる段が見たもの（`CDecl::links`）：use の
+    // 中身が use から受け継ぐ値（`inherit`）は、中身の要素の辺には現れない（1 回目のレビュー。中身の要素の辺だけを見ると、
+    // 切った use の filter を中身が掛け、平らにする段が輪を回り続ける）
     // 節の辺は文書と use の影の木の文脈の並びの和：どれも取り除いたら切る。取り除いた並びと取り除いていない並びがあれば（一方の
-    // 文脈だけの輪）、今の文脈の並びが分からないので、引けた filter をまだ描かない印にする（使えば断る。Chrome の輪の切り方にする
-    // M7 まで。レビューの 1・2 回目）
-    let (mut removed, mut live) = (false, false);
-    if urls > 0 {
-        for e in d.refs.of(item.node) {
-            budget.spend(cost::OP_STEP)?;
-            if e.kind == EDGE_FILTER {
-                if e.removed != 0 {
-                    removed = true;
-                } else {
-                    live = true;
-                }
-            }
-        }
-    }
-    let cut = removed && !live;
-    let mixed = removed && live;
+    // 文脈だけの輪）、今の文脈の並びが分からないので、まだ描かない印にする（使えば断る。Chrome の輪の切り方にする M7 まで。
+    // レビューの 1・2 回目）。断るのは木の終わりなので、引けた url も効果には積まない（輪のまま平らにする段へ渡さない）
+    let cut = decl.links & LINK_LIVE == 0;
+    let mixed = decl.links & LINK_CUT != 0;
     let base = Base {
         default_font: d.font_size,
         root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -1954,7 +1942,10 @@ fn open_filters(
             if !single && !out.fset.has_prims(i) {
                 return Ok(());
             }
-            later |= mixed;
+            if mixed {
+                later = true;
+                return Ok(());
+            }
             out.effects.push(effect(i))?;
             css = None;
             moves |= if single { FILT_MOVES } else { FILT_MAY_MOVE };
@@ -1994,7 +1985,7 @@ fn open_filters(
         moves |= FILT_VISIBLE;
     }
     // 今の文脈の並びが分からない filter（`mixed`）を使う（pattern・marker・feImage の参照先の中身なら型紙に印）
-    if later && count > 0 {
+    if later {
         let pos = d.xml.node(item.node).map_or(0, |x| x.pos);
         later_in(out.templates.as_mut_slice(), owner.checked_sub(1), Later::Filter, pos)?;
     }

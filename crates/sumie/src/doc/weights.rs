@@ -931,7 +931,11 @@ pub(crate) fn node_weights<'b>(
         }
         // filter の宣言のある要素：並びを解いて効果と CSS の関数のプリミティブを積む（M4 の単位 C）
         // （型紙への道をたどる分・集めるたどりの上限 `all_work` には入れない：どちらも filter の並びを解かない。3 回目のレビュー）
-        let fwork = if filt { filter_work(fbytes, fcount, ids, edges, g.filters) } else { 0 };
+        if filt {
+            // 要素の辺をなめて、輪として取り除いた参照を探す分（`doc::walk` の `filter_links`。型紙への道をたどるときも）
+            x = x.saturating_add(edges.saturating_mul(cost::OP_STEP));
+        }
+        let fwork = if filt { filter_work(fbytes, fcount, ids, g.filters) } else { 0 };
         // 照明のある文書：中身の箱を集める（描く木をたどるときだけ。M4 の単位 E2d）
         let lwork = if g.lights > 0 {
             let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_bytes) } else { (0, 0) };
@@ -1179,18 +1183,17 @@ pub(crate) fn filter_shape(v: &[u8], budget: &Budget<'_>) -> Result<(u64, u64), 
     Ok((items.min(bound.0), nums.min(bound.1)))
 }
 
-/// filter の宣言のある要素 1 つの手間（`tree::build::open_filters`：並びを 2 度読み、要素の辺をなめて輪で取り除いた参照を
-/// 探し、url ごとに id を引いて型紙の表を 2 分の探索で引き、CSS の関数ごとにプリミティブを積み、効果を積み、閉じるときに箱と
-/// 変形を入れる。`b` はその要素の filter の宣言の値の最大のバイト数、`count` は項と CSS の関数の数の欄の数の上限
-/// （[`filter_shape`]）、`edges` は要素の辺の数、`filters` は filter の要素の数。M4 の単位 C）。
+/// filter の宣言のある要素 1 つの手間（`tree::build::open_filters`：並びを 2 度読み、url ごとに id を引いて型紙の表を 2 分の
+/// 探索で引き、CSS の関数ごとにプリミティブを積み、効果を積み、閉じるときに箱と変形を入れる。`b` はその要素の filter の宣言の
+/// 値の最大のバイト数、`count` は項と CSS の関数の数の欄の数の上限（[`filter_shape`]）、`filters` は filter の要素の数。要素の辺を
+/// なめる分は、たどる段の `filter_links` が払うので要素の重みに入れる。M4 の単位 C）。
 #[inline(never)]
-fn filter_work(b: u64, count: (u64, u64), ids: u64, edges: u64, filters: u64) -> u64 {
+fn filter_work(b: u64, count: (u64, u64), ids: u64, filters: u64) -> u64 {
     let (items, nums) = count;
     let fx = EFFECT_BYTES.saturating_add(FILTER_DEF_BYTES).saturating_add(PRIM_BYTES).saturating_add(4);
     b.saturating_mul(cost::DECL_BYTE)
         .saturating_add(items.saturating_mul(cost::OP_STEP))
         .saturating_mul(2)
-        .saturating_add(edges.saturating_mul(cost::OP_STEP))
         .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
         // url ごとに escape を解いて id を引く（url の中身のバイトの和は値のバイト数まで：決まった分を url ごとに、バイトに比例する
         // 分を値の全体で。写しの切り上げの分も url ごとに）

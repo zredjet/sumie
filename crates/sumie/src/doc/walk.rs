@@ -24,8 +24,9 @@ use crate::doc::refs::{EDGE_FILL, EDGE_STROKE, fits, not_rendered, renders_child
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE, FX_MASK,
-    G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds, compute, resolve, upright,
+    Axis, Base, Bufs, CDecl, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE,
+    FX_MASK, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds,
+    compute, resolve, upright,
 };
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
@@ -334,6 +335,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut c0 = compute(&initial, d.styles.of(0), &ids, &bufs, &root_base, budget)?;
         // 根の `display: contents` は block になる（CSS Display 3 §2.5。Chrome も根の箱を作る）。受け継ぐ子にも渡さない
         c0.fx &= !crate::style::computed::FX_CONTENTS;
+        if opts.build && c0.filter.set != 0 {
+            filter_links(d, 0, false, &mut c0.filter, budget)?;
+        }
         base.root_font = c0.font_size;
         base.root_line = c0.line_height;
         base.outermost = false;
@@ -511,9 +515,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let removed_in_use = in_use && !crate::css::matcher::kept_in_use_shadow(n, input);
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
-        // use の中身は影の木の指定の値（ADR-114 (8)）
-        let specs = d.styles.of_in(top.shadow, next);
-        let comp = compute(&top.computed, specs, &self.ids, &self.bufs, &b, budget)?;
+        let comp = self.computed_of(&top, next, &b)?;
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
@@ -560,7 +562,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // marker の型紙の根で読む。C5）
         let (clips, overflow_unsure) =
             if svg_ns && !box_less && (local == b"svg" || symbol_instance || local == b"marker") {
-                match overflow_x(specs, self.overflow_ids, &self.bufs, budget)? {
+                match overflow_x(d.styles.of_in(top.shadow, next), self.overflow_ids, &self.bufs, budget)? {
                     OverflowX::Clip(c) => (c, false),
                     // 親が決まらなければ marker も決まらない（C6 の 3 回目のレビュー）
                     OverflowX::Inherit if local == b"marker" => match top.clips {
@@ -857,6 +859,18 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         Ok(true)
     }
 
+    /// 親の段 `top` の下の要素 `next` の計算した値（`step` の積み上げの大きさを抑えるために分けた）。
+    #[inline(never)]
+    fn computed_of(&self, top: &Frame, next: u32, base: &Base) -> Result<Computed, Error> {
+        // use の中身は影の木の指定の値（ADR-114 (8)）
+        let specs = self.d.styles.of_in(top.shadow, next);
+        let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, base, self.budget)?;
+        if self.opts.build && comp.filter.set != 0 {
+            filter_links(self.d, next, top.single == SINGLE_USE, &mut comp.filter, self.budget)?;
+        }
+        Ok(comp)
+    }
+
     /// feImage の参照先 `next`（親の段は `top`）をもう 1 度見る段を積む（`step` の積み上げの大きさを抑えるために分けた。M4 の
     /// 単位 C2 の 1 回目のレビュー）。
     #[inline(never)]
@@ -1047,6 +1061,32 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         })?;
         Ok(())
     }
+}
+
+/// 要素 `node` の none でない filter の値（`decl`）に、参照の辺の印を入れる：自分の値と、辺を持つ親から受け継いだ値は、要素の
+/// 辺（参照の段が、文書と use の影の木の文脈ごとに、値の並びへ張ったもの）をなめる。use の中身（`content`）が use から
+/// 受け継いだ値と、それをまた受け継いだ値は、中身の要素が辺を持たないので、use の側で見た印のまま（輪として切った use の filter
+/// を、`inherit` の中身が掛けない）。
+#[inline(never)]
+fn filter_links(
+    d: &Document<'_>,
+    node: u32,
+    content: bool,
+    decl: &mut CDecl,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if decl.inherited != 0 && (content || decl.from_use != 0) {
+        decl.from_use = 1;
+        return Ok(());
+    }
+    decl.links = 0;
+    for e in d.refs.of(node) {
+        budget.spend(cost::OP_STEP)?;
+        if e.kind == crate::doc::refs::EDGE_FILTER {
+            decl.links |= if e.removed != 0 { LINK_CUT } else { LINK_LIVE };
+        }
+    }
+    Ok(())
 }
 
 /// 入れ子の svg・use の中の symbol の表示の領域（[`viewport_of`]）。

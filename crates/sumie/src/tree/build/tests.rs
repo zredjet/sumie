@@ -8893,3 +8893,191 @@ fn css_sizes_of_nested_viewports_reach_children() {
     };
     assert!(clip("") == clip("width:3px;height:4px") && clip("") == clip("writing-mode:tb;inline-size:3px"));
 }
+
+/// 参照の輪と `inherit` の入り混じる乱数の文書（[`random_reference_graphs_fit_the_build_estimate`]）。要素はどれも id を持ち、
+/// use・feImage・filter・mask・clip-path・marker・pattern がどれを指してもよい（輪も自分も。先の要素も）。
+struct Tangle {
+    r: sumie_testkit::chacha::ChaCha,
+    next: u64,
+    ids: u64,
+}
+
+impl Tangle {
+    /// clip-path・mask・filter の値（url・inherit・引けない url・2 つの url）。
+    fn effect(&mut self, name: &str, url: &str, n: u64) -> String {
+        let v = match self.r.below(12) {
+            0..=4 => format!("url(#{url}{})", self.r.below(n)),
+            5..=8 => "inherit".to_string(),
+            9 => "url(#nai)".to_string(),
+            10 if name == "filter" => format!("url(#{url}{}) url(#{url}{})", self.r.below(n), self.r.below(n)),
+            _ => "none".to_string(),
+        };
+        if self.r.chance(1, 3) { format!(" style=\"{name}:{v}\"") } else { format!(" {name}=\"{v}\"") }
+    }
+
+    fn elem(&mut self, depth: u64, out: &mut String) {
+        let id = self.next;
+        self.next += 1;
+        let kind = self.r.below(if depth >= 3 { 7 } else { 12 });
+        let tag = match kind {
+            0..=2 => "rect",
+            3..=6 => "use",
+            7..=10 => "g",
+            _ => "svg",
+        };
+        out.push_str(&format!("<{tag} id=\"e{id}\""));
+        match tag {
+            "rect" => out.push_str(" width=\"9\" height=\"9\""),
+            "use" => out.push_str(&format!(" href=\"#e{}\"", self.r.below(self.ids))),
+            _ => {}
+        }
+        match self.r.below(16) {
+            0..=6 => out.push_str(&self.effect("filter", "f", 3)),
+            7 => out.push_str(&self.effect("mask", "m", 1)),
+            8 => out.push_str(&self.effect("clip-path", "c", 1)),
+            9 => out.push_str(" display=\"contents\""),
+            10 => out.push_str(" fill=\"url(#p0)\""),
+            11 if tag == "rect" => out.push_str(" stroke=\"url(#p0)\""),
+            _ => {}
+        }
+        if self.r.chance(1, 4) {
+            out.push_str(&format!(" class=\"k{}\"", self.r.below(2)));
+        }
+        if tag == "g" || tag == "svg" {
+            out.push('>');
+            for _ in 0..self.r.range(1, 3) {
+                self.elem(depth + 1, out);
+            }
+            out.push_str(&format!("</{tag}>"));
+        } else {
+            out.push_str("/>");
+        }
+    }
+
+    fn filter(&mut self, i: u64, out: &mut String) {
+        out.push_str(&format!("<filter id=\"f{i}\">"));
+        for _ in 0..self.r.range(1, 2) {
+            if self.r.chance(4, 5) {
+                out.push_str(&format!("<feImage href=\"#e{}\"/>", self.r.below(self.ids)));
+            } else {
+                out.push_str("<feOffset dx=\"1\"/>");
+            }
+        }
+        out.push_str("</filter>");
+    }
+
+    fn document(seed: u64) -> String {
+        let mut t = Tangle { r: sumie_testkit::chacha::ChaCha::from_u64(seed), next: 0, ids: 9 };
+        let mut parts: Vec<String> = Vec::new();
+        for i in 0..3 {
+            let mut s = String::new();
+            t.filter(i, &mut s);
+            parts.push(s);
+        }
+        for (i, open, close) in [
+            (0, "<mask id=\"m0\">", "</mask>"),
+            (1, "<clipPath id=\"c0\">", "</clipPath>"),
+            (2, "<pattern id=\"p0\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\">", "</pattern>"),
+        ] {
+            if t.r.chance(1 + i / 2, 3) {
+                let mut s = open.to_string();
+                t.elem(2, &mut s);
+                s.push_str(close);
+                parts.push(s);
+            }
+        }
+        while t.next < t.ids {
+            let mut s = String::new();
+            t.elem(0, &mut s);
+            if t.r.chance(1, 2) {
+                s = format!("<defs>{s}</defs>");
+            }
+            parts.push(s);
+        }
+        // 並びを混ぜる（参照の段が輪を切る辺は、たどる順で決まる）
+        for i in (1..parts.len()).rev() {
+            let j = t.r.below(i as u64 + 1) as usize;
+            parts.swap(i, j);
+        }
+        let rules = ["defs rect", "g>use", ".k0", "g rect", "use", "defs .k1", "svg>g"];
+        let mut style = String::new();
+        for _ in 0..t.r.below(3) {
+            let sel = rules[t.r.below(rules.len() as u64) as usize];
+            let v = if t.r.chance(1, 2) { "inherit".to_string() } else { format!("url(#f{})", t.r.below(3)) };
+            style.push_str(&format!("{sel}{{filter:{v}}}"));
+        }
+        let style = if style.is_empty() { style } else { format!("<style>{style}</style>") };
+        svg(&format!("{style}{}", parts.concat()))
+    }
+}
+
+/// 参照の輪と `inherit` の入り混じる乱数の文書で、見積もりの通った木が見積もりの内で作れて描ける（平らにする段が輪を回り続けない。
+/// M5 の単位 S が見つけた 2 つの形。確かめは `fuzzing::render_ops`：範囲の一致・見積もり ≥ 実際も）。
+#[test]
+fn random_reference_graphs_fit_the_build_estimate() {
+    let count: u64 = std::env::var("SUMIE_TANGLES").ok().and_then(|x| x.parse().ok()).unwrap_or(4000);
+    let (mut built, mut later) = (0u64, 0u64);
+    for seed in 0..count {
+        let src = Tangle::document(seed);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        match d.build(&crate::Resources::NONE, &Never) {
+            Ok(_) => built += 1,
+            Err(Error::Unsupported(_)) => later += 1,
+            Err(e) => panic!("{seed}: {e:?}: {src}"),
+        }
+        let mut data = vec![(seed % 4) as u8, seed as u8, (seed / 7) as u8, (seed / 49) as u8];
+        data.extend_from_slice(src.as_bytes());
+        assert_eq!(crate::fuzzing::render_ops(&data).check, crate::fuzzing::Check::Ok, "{seed}: {src}");
+    }
+    assert!(built > count / 2 && later > 0, "{built} {later}");
+}
+
+/// use の中身が `inherit` で受け継ぐ filter は、use の filter を輪として切ったなら効かない（M5 の単位 S が見つけた形：中身の要素の
+/// 辺だけを見て filter を掛け、平らにする段が輪を回り続けて `Limit` で断っていた）。一方の文脈だけの輪は、使えばまだ描かない。
+#[test]
+fn filters_cut_on_a_use_are_cut_in_its_content() {
+    let f = "<filter id=\"f\"><feImage href=\"#g\"/></filter>";
+    let s = "<defs><g id=\"s\" filter=\"inherit\"><rect id=\"r\" width=\"20\" height=\"20\" filter=\"inherit\"/></g></defs>";
+    let count = |t: &Tree| t.fuses.as_slice().len();
+    // g の中の use は輪（f → g → use → f）として切る：中身の s と r も filter を掛けない。g を描く filter は 1 つ
+    let t = build(&svg(&format!(
+        "{f}{s}<g id=\"g\"><use href=\"#s\" filter=\"url(#f)\"/></g><rect y=\"24\" width=\"20\" height=\"20\" filter=\"url(#f)\"/>"
+    )))
+    .unwrap();
+    assert_eq!(count(&t), 1);
+    // 輪でない use の中身は、受け継いだ filter を掛ける（use・s・r の 3 つ）
+    let t = build(&svg(&format!(
+        "<filter id=\"f\"><feOffset/></filter>{s}<g id=\"g\"><use href=\"#s\" filter=\"url(#f)\"/></g>"
+    )))
+    .unwrap();
+    assert_eq!(count(&t), 3);
+    // 切った use の中の use の中身も
+    let t = build(&svg(&format!(
+        "{f}{s}<defs><use id=\"u\" href=\"#s\" filter=\"inherit\"/></defs>\
+         <g id=\"g\"><use href=\"#u\" filter=\"url(#f)\"/></g><rect y=\"24\" width=\"20\" height=\"20\" filter=\"url(#f)\"/>"
+    )))
+    .unwrap();
+    assert_eq!(count(&t), 1);
+    // 中身の要素が文書の中では別の filter を受け継いでいても、use の中では use の値の印で決める
+    let t = build(&svg(&format!(
+        "{f}<filter id=\"o\"><feOffset/></filter><defs><g filter=\"url(#o)\"><rect id=\"r\" width=\"20\" height=\"20\" filter=\"inherit\"/></g></defs>\
+         <g id=\"g\"><use href=\"#r\" filter=\"url(#f)\"/></g><rect y=\"24\" width=\"20\" height=\"20\" filter=\"url(#f)\"/>"
+    )))
+    .unwrap();
+    assert_eq!(count(&t), 1);
+    // 規則の値は文書の中だけで輪になり、属性の値は影の木だけで効く：今の文脈の並びが分からないので、使えばまだ描かない
+    let mixed = |body: &str| {
+        svg(&format!(
+            "<style>defs rect{{filter:url(#f)}}</style><filter id=\"f\"><feImage href=\"#s\"/></filter>{body}\
+             <use href=\"#s\" x=\"24\"/><defs><rect id=\"s\" width=\"20\" height=\"20\" filter=\"url(#nai)\"/></defs>"
+        ))
+    };
+    let r = build(&mixed("<rect y=\"24\" width=\"20\" height=\"20\" filter=\"url(#f)\"/>"));
+    assert!(
+        matches!(&r, Err(Error::Unsupported(u)) if u.feature == Feature::NotYet(Later::Filter)),
+        "{:?}",
+        r.as_ref().map(|_| ())
+    );
+    // 使わなければ描く
+    assert!(build(&mixed("")).is_ok());
+}
