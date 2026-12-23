@@ -190,10 +190,12 @@ default_base() {
   git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1
 }
 
-self_test() {
-  local t
+# 種類（render・shape）ごとに、同じ確かめを全部する
+self_test_of() {
+  local kind="$1" t out
   t="$(mktemp -d)"
-  (
+  # 終わりまで回ったかは、出した言葉で見る（macOS の bash 3.2 は、決めていない変数で止まっても 0 を返すことがある）
+  out="$(
     trap 'rm -rf "$t"' EXIT
     cd "$t"
     # 利用者の大域の設定（署名・フック）を受け継がない
@@ -204,10 +206,9 @@ self_test() {
     git config commit.gpgsign false
     mkdir -p "$dir" crates/sumie/src
     printf 'pub const RENDERER: &str = "sumie-render/0";\n' > crates/sumie/src/lib.rs
-    printf '{"name":"a"}\n' > "$dir/render-v2.jsonl"
-    printf '{"name":"o"}\n' > "$dir/render-v1.jsonl"
-    printf '{"name":"x"}\n' > "$dir/render-v0.jsonl"
-    printf '{"name":"s"}\n' > "$dir/shape-v2.jsonl"
+    printf '{"name":"a"}\n' > "$dir/$kind-v2.jsonl"
+    printf '{"name":"o"}\n' > "$dir/$kind-v1.jsonl"
+    printf '{"name":"x"}\n' > "$dir/$kind-v0.jsonl"
     git add . && git commit -qm base
     base="$(git rev-parse HEAD)"
     expect() {
@@ -215,99 +216,102 @@ self_test() {
       shift
       check "$@" 2>/dev/null || got=$?
       if [[ "$got" != "$want" ]]; then
-        echo "self-test：$* の結果が $got（期待 $want）" >&2
+        echo "self-test（$kind）：$* の結果が $got（期待 $want）" >&2
         exit 1
       fi
     }
     # 追記はよい
-    printf '{"name":"b"}\n' >> "$dir/render-v2.jsonl"
+    printf '{"name":"b"}\n' >> "$dir/$kind-v2.jsonl"
     expect 0 "$base" 2
     # 今の版の書き換え・末尾を切る
-    printf '{"name":"A"}\n' > "$dir/render-v2.jsonl"
+    printf '{"name":"A"}\n' > "$dir/$kind-v2.jsonl"
     expect 1 "$base" 2
-    printf '{"name":' > "$dir/render-v2.jsonl"
+    printf '{"name":' > "$dir/$kind-v2.jsonl"
     expect 1 "$base" 2
-    git checkout -q -- "$dir/render-v2.jsonl"
-    # 組版のファイルも同じ
-    printf '{"name":"t"}\n' >> "$dir/shape-v2.jsonl"
-    expect 0 "$base" 2
-    expect 1 "$base" 3
-    printf '{"name":"S"}\n' > "$dir/shape-v2.jsonl"
-    expect 1 "$base" 2
-    git checkout -q -- "$dir/shape-v2.jsonl"
+    git checkout -q -- "$dir/$kind-v2.jsonl"
     # 古い版への追記もだめ
-    printf '{"name":"p"}\n' >> "$dir/render-v1.jsonl"
+    printf '{"name":"p"}\n' >> "$dir/$kind-v1.jsonl"
     expect 1 "$base" 2
-    git checkout -q -- "$dir/render-v1.jsonl"
+    git checkout -q -- "$dir/$kind-v1.jsonl"
     # 消す・名前を変えるのはだめ
-    git mv "$dir/render-v2.jsonl" "$dir/render-v3.jsonl"
+    git mv "$dir/$kind-v2.jsonl" "$dir/$kind-v3.jsonl"
     expect 1 "$base" 2
-    git mv "$dir/render-v3.jsonl" "$dir/render-v2.jsonl"
-    rm "$dir/render-v1.jsonl"
+    git mv "$dir/$kind-v3.jsonl" "$dir/$kind-v2.jsonl"
+    rm "$dir/$kind-v1.jsonl"
     expect 1 "$base" 2
-    git checkout -q -- "$dir/render-v1.jsonl"
+    git checkout -q -- "$dir/$kind-v1.jsonl"
     # 基準がない
     expect 2 no-such-rev 2
     expect 0 "$base" 2
     # 今の版が 0 なら版 0 を書き換えてよく、1 以上なら版 0 も凍結（ADR-56 (3)）
-    printf '{"name":"y"}\n' > "$dir/render-v0.jsonl"
+    printf '{"name":"y"}\n' > "$dir/$kind-v0.jsonl"
     expect 0 "$base" 0
     expect 1 "$base" 1
-    git checkout -q -- "$dir/render-v0.jsonl"
+    git checkout -q -- "$dir/$kind-v0.jsonl"
     # 履歴：追記のコミットは通り、書き換えのコミットと消すコミットを拾う
-    printf '{"name":"b"}\n' >> "$dir/render-v2.jsonl"
+    printf '{"name":"b"}\n' >> "$dir/$kind-v2.jsonl"
     git commit -qam append
-    history_check 2>/dev/null || { echo "self-test：履歴の追記を誤って断った" >&2; exit 1; }
-    printf '{"name":"Z"}\n' > "$dir/render-v2.jsonl"
+    history_check 2>/dev/null || { echo "self-test（$kind）：履歴の追記を誤って断った" >&2; exit 1; }
+    printf '{"name":"Z"}\n' > "$dir/$kind-v2.jsonl"
     git commit -qam rewrite
-    if history_check 2>/dev/null; then echo "self-test：履歴の書き換えを見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：履歴の書き換えを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
-    git rm -q "$dir/render-v1.jsonl"
+    git rm -q "$dir/$kind-v1.jsonl"
     git commit -qm delete
-    if history_check 2>/dev/null; then echo "self-test：履歴の消すコミットを見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：履歴の消すコミットを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     # 履歴：版 0 の間の版 0 の書き換えは通り、版を 1 に上げたあと（と上げるコミット）の書き換えを拾う
-    printf '{"name":"w"}\n' > "$dir/render-v0.jsonl"
+    printf '{"name":"w"}\n' > "$dir/$kind-v0.jsonl"
     git commit -qam v0-rewrite
-    history_check 2>/dev/null || { echo "self-test：版 0 の間の版 0 の書き換えを誤って断った" >&2; exit 1; }
+    history_check 2>/dev/null || { echo "self-test（$kind）：版 0 の間の版 0 の書き換えを誤って断った" >&2; exit 1; }
     printf 'pub const RENDERER: &str = "sumie-render/1";\n' > crates/sumie/src/lib.rs
-    printf '{"name":"v"}\n' > "$dir/render-v0.jsonl"
+    printf '{"name":"v"}\n' > "$dir/$kind-v0.jsonl"
     git commit -qam bump-and-rewrite
-    if history_check 2>/dev/null; then echo "self-test：版を上げるコミットの版 0 の書き換えを見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：版を上げるコミットの版 0 の書き換えを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     printf 'pub const RENDERER: &str = "sumie-render/1";\n' > crates/sumie/src/lib.rs
     git commit -qam bump
-    history_check 2>/dev/null || { echo "self-test：版を上げるだけのコミットを誤って断った" >&2; exit 1; }
-    printf '{"name":"u"}\n' > "$dir/render-v0.jsonl"
+    history_check 2>/dev/null || { echo "self-test（$kind）：版を上げるだけのコミットを誤って断った" >&2; exit 1; }
+    printf '{"name":"u"}\n' > "$dir/$kind-v0.jsonl"
     git commit -qam frozen-rewrite
-    if history_check 2>/dev/null; then echo "self-test：凍結した版 0 の書き換えを見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：凍結した版 0 の書き換えを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     # 履歴：版を上げたあとの、古い版への追記（版 0 も版 1 以上も）を拾う
-    printf '{"name":"t"}\n' >> "$dir/render-v0.jsonl"
+    printf '{"name":"t"}\n' >> "$dir/$kind-v0.jsonl"
     git commit -qam frozen-append-v0
-    if history_check 2>/dev/null; then echo "self-test：凍結した版 0 への追記を見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：凍結した版 0 への追記を見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     printf 'pub const RENDERER: &str = "sumie-render/2";\n' > crates/sumie/src/lib.rs
     git commit -qam bump2
-    history_check 2>/dev/null || { echo "self-test：版 2 に上げるだけのコミットを誤って断った" >&2; exit 1; }
-    printf '{"name":"s"}\n' >> "$dir/render-v1.jsonl"
+    history_check 2>/dev/null || { echo "self-test（$kind）：版 2 に上げるだけのコミットを誤って断った" >&2; exit 1; }
+    printf '{"name":"s"}\n' >> "$dir/$kind-v1.jsonl"
     git commit -qam old-append-v1
-    if history_check 2>/dev/null; then echo "self-test：古い版 1 への追記を見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：古い版 1 への追記を見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
-    printf '{"name":"r"}\n' >> "$dir/render-v2.jsonl"
+    printf '{"name":"r"}\n' >> "$dir/$kind-v2.jsonl"
     git commit -qam current-append-v2
-    history_check 2>/dev/null || { echo "self-test：今の版 2 への追記を誤って断った" >&2; exit 1; }
+    history_check 2>/dev/null || { echo "self-test（$kind）：今の版 2 への追記を誤って断った" >&2; exit 1; }
     # 版を下げる・RENDERER の行が読めない・基準の版が今より大きい（ADR-62 (1)）
     printf 'pub const RENDERER: &str = "sumie-render/1";\n' > crates/sumie/src/lib.rs
     git commit -qam downgrade
-    if history_check 2>/dev/null; then echo "self-test：版を下げるコミットを見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：版を下げるコミットを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     printf 'pub const RENDERER: &str = "sumie-render/2"; // 注釈\n' > crates/sumie/src/lib.rs
     git commit -qam unreadable
-    if history_check 2>/dev/null; then echo "self-test：読めない RENDERER の行を見逃した" >&2; exit 1; fi
+    if history_check 2>/dev/null; then echo "self-test（$kind）：読めない RENDERER の行を見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     expect 1 HEAD 1
-  )
+    echo "済"
+  )" || true
+  if [[ "${out##*$'\n'}" != "済" ]]; then
+    echo "self-test（$kind）：途中で止まった" >&2
+    exit 1
+  fi
+}
+
+self_test() {
+  self_test_of render
+  self_test_of shape
   echo "ゴールデンの追記の確かめ：自己試験が通った"
 }
 
