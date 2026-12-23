@@ -297,7 +297,7 @@ struct Loc {
 
 /// 格子の要る範囲。
 fn flat(need: PixelBox) -> OutEdge {
-    OutEdge { need, local: None }
+    OutEdge { need, local: None, read: GEOM }
 }
 
 /// 鎖を要る範囲 `need` で描く（`wide` なら区域の前向きを幾何の決まった箱の全体から始める：中身の外の値は透明なので同じ画素に
@@ -315,7 +315,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let mut needs = vec![PixelBox::EMPTY; n];
     let plan_need = loc.map_or(c.fr, |l| local_need(l.n, &l.inv));
     let bound = loc.map_or(c.fr, |l| local_bound(l.n, &l.inv));
-    let edge = loc.map_or(flat(c.fr), |l| OutEdge { need: l.n, local: Some([l.r, l.inv]) });
+    let edge = loc.map_or(flat(c.fr), |l| OutEdge { need: l.n, local: Some([l.r, l.inv]), read: GEOM });
     plan_back(&mut prims, &c.inputs, plan_need, bound, needs.as_mut_slice(), &bp).unwrap();
     if wide {
         // feDisplacementMap の地図が届くか・層の原点・地図の読み方・途中で 8 ビットに置く色の段（[`disp`]）は値の一部で、中身の箱で

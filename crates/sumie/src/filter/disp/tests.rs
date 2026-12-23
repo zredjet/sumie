@@ -128,7 +128,7 @@ fn settle(
     from: (PixelBox, bool),
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, bool), Error> {
-    super::settle(prims, inputs, super::super::OutEdge { need: out, local: None }, from, budget)
+    super::settle(prims, inputs, super::super::OutEdge { need: out, local: None, read: out }, from, budget)
 }
 
 /// 種類 `kind`・部分領域 `sub` のプリミティブ。
@@ -781,6 +781,23 @@ fn undecided_contents_use_the_drawn_box() {
     assert_eq!(to(bx(-9, 12, -5, 18)), bx(-9, 10, 20, 20));
     let none = |g: PixelBox| beyond(PixelBox::EMPTY, g, out);
     assert_eq!([none(bx(-9, 2, -5, 8)), none(bx(5, 5, 30, 30))], [bx(-9, 2, -5, 8), PixelBox::EMPTY]);
+    // 中身に要る範囲が出力の要る範囲より狭ければ、そこで切られたとみる（後ろの段は 5〜25 だけを出し、中身に −5〜35 を
+    // 求める）。箱が決まっていれば変わらない
+    let wide = bx(-100, -100, 300, 300);
+    let cut = |need: PixelBox, read: PixelBox, boxes: Option<[PixelBox; 2]>| {
+        let (mut p, mut o) = (prim(super::super::K_DISP, wide), prim(K_SHIFT, bx(5, 0, 25, 40)));
+        (p.inputs, p.frac, p.d) = ([0, 2], [20.0, 0.0], [reach(20.0), 0]);
+        content(&mut p, (boxes, false), bx(10, 10, 60, 20));
+        o.inputs = [2, 1];
+        let edge = super::super::OutEdge { need, local: None, read };
+        let ins = [IN_SOURCE_GRAPHIC, IN_SOURCE_GRAPHIC, 0];
+        super::settle(&mut [p, o], &ins, edge, (bx(10, 10, 30, 20), false), &budget()).unwrap().0
+    };
+    let near = bx(0, 0, 30, 40);
+    let ends = |b: PixelBox| (b.x0, b.x1);
+    assert_eq!([wide, near].map(|read| ends(cut(wide, read, None))), [(5, 30), (5, 35)]);
+    assert_eq!(ends(cut(near, wide, None)), (5, 35));
+    assert_eq!([wide, near].map(|read| ends(cut(wide, read, Some([bx(10, 10, 50, 20); 2])))), [(5, 35); 2]);
     // 左へ 90 動いて終わる filter：層の右の辺は、描く範囲の右の辺から決まる
     let sub = bx(-200, -100, 300, 300);
     let base = |src: PixelBox, boxes: Option<[PixelBox; 2]>| {
@@ -857,16 +874,16 @@ fn the_layer_is_cut_in_the_target_space() {
     use crate::geom::Transform;
     let need = bx(-50, -50, 90, 90);
     let cut = bx(10, 20, 30, 24);
-    let grid = super::super::OutEdge { need, local: None };
+    let grid = super::super::OutEdge { need, local: None, read: need };
     assert_eq!([grid.within(None), grid.within(Some(cut))], [need, cut]);
     assert_eq!(grid.within(Some(bx(80, 0, 200, 9))), bx(80, 0, 90, 9));
     // 描く先は (x − y, x + y)：箱は −14〜10 × 30〜54 へ写り、戻すと 8〜32 × 10〜34
     let r = Transform { a: 1.0, b: 1.0, c: -1.0, d: 1.0, e: 0.0, f: 0.0 };
     let inv = Transform { a: 0.5, b: -0.5, c: 0.5, d: 0.5, e: 0.0, f: 0.0 };
-    let turned = super::super::OutEdge { need, local: Some([r, inv]) };
+    let turned = super::super::OutEdge { need, local: Some([r, inv]), read: need };
     assert_eq!([turned.within(None), turned.within(Some(cut))], [bx(-50, -70, 90, 70), bx(8, 10, 32, 34)]);
     // 描く先の要る範囲でも切る：0〜10 × 30〜40
-    let part = super::super::OutEdge { need: bx(0, 0, 90, 40), local: Some([r, inv]) };
+    let part = super::super::OutEdge { need: bx(0, 0, 90, 40), local: Some([r, inv]), read: need };
     assert_eq!(part.within(Some(cut)), bx(15, 10, 25, 20));
     assert!(turned.within(Some(PixelBox::EMPTY)).is_empty());
 }

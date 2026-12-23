@@ -130,12 +130,12 @@ impl FxGeo {
         }
     }
 
-    /// 外の要る範囲 `need` に対する出力の要る範囲の、余白も丸めの残りもないもの（[`filter::OutEdge`]）。
-    fn edge(&self, need: PixelBox) -> filter::OutEdge {
+    /// 外の要る範囲 `need` に対する出力の要る範囲の、余白も丸めの残りもないもの（[`filter::OutEdge`]。`read`：中身に要る範囲）。
+    fn edge(&self, need: PixelBox, read: PixelBox) -> filter::OutEdge {
         match self {
-            FxGeo::Grid { .. } => filter::OutEdge { need, local: None },
-            FxGeo::Local { inv, r, .. } => filter::OutEdge { need, local: Some([*r, *inv]) },
-            FxGeo::Skip => filter::OutEdge { need: PixelBox::EMPTY, local: None },
+            FxGeo::Grid { .. } => filter::OutEdge { need, local: None, read },
+            FxGeo::Local { inv, r, .. } => filter::OutEdge { need, local: Some([*r, *inv]), read },
+            FxGeo::Skip => filter::OutEdge { need: PixelBox::EMPTY, local: None, read },
         }
     }
 
@@ -604,7 +604,7 @@ impl Tree {
         filter::zones_est(
             fx.prims.as_mut_slice(),
             fx.inputs.as_slice(),
-            (u, geo.edge(f.prev)),
+            (u, geo.edge(f.prev, s)),
             fx.needs.as_slice(),
             budget,
         )?;
@@ -910,11 +910,11 @@ impl Tree {
         let il = fx.inputs.len();
         let geo = fx_geo(self, f.fuse, &f.frame, b)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        let (fr, _, at) = source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
+        let (fr, s, at) = source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, b)?;
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
-        filter::zones(prims, fx.inputs.as_slice(), (u, geo.edge(f.prev)), fx.needs.as_slice(), b)?;
+        filter::zones(prims, fx.inputs.as_slice(), (u, geo.edge(f.prev, s)), fx.needs.as_slice(), b)?;
         let slots = filter::assign_slots(prims, fx.inputs.as_slice(), &mut fx.free, b)?;
         // 色の段の表を作り、プリミティブの番号を表の番号に置き換える（M4 の単位 E1a）
         for p in prims.iter_mut() {

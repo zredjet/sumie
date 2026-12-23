@@ -596,6 +596,8 @@ pub(crate) struct OutEdge {
     pub(crate) need: PixelBox,
     /// 局所の面の、局所 → 描く先 `r` とその逆 `inv`
     pub(crate) local: Option<[Transform; 2]>,
+    /// 中身に要る範囲（プリミティブの座標系。中身を描く範囲はここで切られている）
+    pub(crate) read: PixelBox,
 }
 
 impl OutEdge {

@@ -402,7 +402,7 @@ pub(super) fn settle(
     // 数える図形の箱と、描かれる図形の箱
     let (all, drawn) = if drawn == ALL {
         let b = snug(src, geom);
-        (b, beyond(PixelBox { x1: src.x1.min(b.x1), ..src }, geom, out))
+        (b, beyond(PixelBox { x1: src.x1.min(b.x1), ..src }, geom, meet(edge.read, out)))
     } else {
         (geom, drawn)
     };
@@ -448,10 +448,11 @@ fn snug(src: PixelBox, geom: PixelBox) -> PixelBox {
     b
 }
 
-/// 木の段が箱を決められない中身の、描かれる図形の箱：描く範囲 `src` を、要る範囲 `out` の外へ出る辺だけ、外接矩形 `geom` まで広げる
-/// （描く範囲は要る範囲の近くで切られているので、外にある中身はこの箱でしか分からない）。
-fn beyond(src: PixelBox, geom: PixelBox, out: PixelBox) -> PixelBox {
-    let past = [geom.x0 < out.x0, geom.y0 < out.y0, geom.x1 > out.x1, geom.y1 > out.y1];
+/// 木の段が箱を決められない中身の、描かれる図形の箱：描く範囲 `src` を、要る範囲 `read`（中身に要る範囲 ∩ 出力の要る範囲）の外へ出る辺だけ、
+/// 外接矩形 `geom` まで広げる（描く範囲は要る範囲の近くで切られているので、外にある中身はこの箱でしか分からない。あとの feTile が狭ければ、
+/// 中身に要る範囲は出力の要る範囲より狭い）。
+fn beyond(src: PixelBox, geom: PixelBox, read: PixelBox) -> PixelBox {
+    let past = [geom.x0 < read.x0, geom.y0 < read.y0, geom.x1 > read.x1, geom.y1 > read.y1];
     if geom.is_empty() || past == [false; 4] {
         return src;
     }
