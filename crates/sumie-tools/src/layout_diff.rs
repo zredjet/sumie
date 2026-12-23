@@ -443,6 +443,14 @@ fn leftover(r: &mut ChaCha) -> Elem {
     let mut e = Elem { size: Some(20.0), face: Some(LIGATURES), kids, ..Elem::default() };
     (e.lists[0], e.lists[1]) = (vec![50.0], vec![50.0]);
     e.anchor = Some(r.below(3) as u8);
+    if r.chance(1, 4) {
+        // 大きさ 0 の字：節の境でも、記号は前の字に付いたまま（字の間か `textLength` の配り方で見える）
+        e.kids = vec![node("e"), nest(of("\u{323}b")), node("xyz")];
+        (e.size, e.length) = (Some(0.0), Some(80.0));
+        if r.chance(1, 2) {
+            (e.letter, e.length) = (Some(4.0), None);
+        }
+    }
     e
 }
 
@@ -474,8 +482,16 @@ fn indent(r: &mut ChaCha) -> Elem {
     if r.chance(1, 4) {
         inner.lists[1] = vec![70.0];
     }
-    let wrapped = r.chance(1, 4);
-    e.kids = vec![if wrapped { nest(Elem { kids: vec![node(&line)], ..Elem::default() }) } else { node(&line) }];
+    e.kids = match r.below(4) {
+        0 => vec![nest(Elem { kids: vec![node(&line)], ..Elem::default() })],
+        // 頭の空白の途中で、文字の節が分かれる（空白だけの節は、`pre` でないと消える）
+        1 => {
+            let kept = Elem { keeps: e.keeps, kids: vec![node(&line)], ..Elem::default() };
+            e.keeps = Some(1);
+            vec![node(" "), nest(kept)]
+        }
+        _ => vec![node(&line)],
+    };
     if r.chance(1, 2) {
         e.kids.push(nest(inner));
     }
@@ -849,15 +865,15 @@ enum Reason {
 /// 理由つきの文の、ふだんの割合（種 1〜50 の 60,000 文での数）。規則が壊れると、違いがこれらの理由に紛れて増えることがあるので、[`most`] を
 /// 超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
 const USUAL: [(Reason, f64); 6] = [
-    (Reason::Matrix, 461.0 / 6e4),
+    (Reason::Matrix, 459.0 / 6e4),
     (Reason::Edge, 1.0 / 6e4),
-    (Reason::Shifted, 251.0 / 6e4),
-    (Reason::Pulled, 88.0 / 6e4),
+    (Reason::Shifted, 183.0 / 6e4),
+    (Reason::Pulled, 79.0 / 6e4),
     (Reason::Renumbered, 26.0 / 6e4),
     (Reason::Neighbor, 10.0 / 6e4),
 ];
 /// 節の境の照らし（[`joins`]）の、変形の数の読み方で違う割合。
-const READ: f64 = 37.0 / 1.5e4;
+const READ: f64 = 41.0 / 1.5e4;
 
 /// 割合 `rate` の違いが `count` 文に出てよい数：平均に、ばらつき（平方根）の 4 倍と 2 を足したもの。
 fn most(rate: f64, count: usize) -> usize {
@@ -1361,6 +1377,10 @@ fn joins(chrome: &Chrome, fonts: &FontSet, seed: u64, count: usize, style: &str,
         vec![rows(3, "A\u{200c}VA\u{200c}V")],
         vec![rows(4, "A\u{200c}VA\u{200c}V")],
         vec![text("AV"), rows(2, "A\u{200c}V"), text("A\u{200c}V")],
+        // U+200C に結合の記号が付いた、すぐ後ろの字（と、その次の字）に書いたもの
+        vec![rows(3, "A\u{200c}\u{323}VA\u{200c}V")],
+        vec![rows(4, "A\u{200c}\u{323}VA\u{200c}V")],
+        vec![rows(5, "A\u{200c}\u{323}VA\u{200c}V")],
     ];
     let make = |r: &mut ChaCha, no| {
         let kids = r.pick(&pairs).unwrap().clone();
@@ -1386,7 +1406,7 @@ fn joins(chrome: &Chrome, fonts: &FontSet, seed: u64, count: usize, style: &str,
             continue;
         }
         // 見える字は A と V の組だけ。カーニングが効けば、A から V までは、送りだけで並べたものより 1 px より多く短い
-        let letters: Vec<usize> = (0..w.chars.len()).filter(|&i| w.chars[i] != '\u{200c}').collect();
+        let letters: Vec<usize> = (0..w.chars.len()).filter(|&i| matches!(w.chars[i], 'A' | 'V')).collect();
         let ends: Vec<[usize; 2]> = letters.as_chunks::<2>().0.to_vec();
         let cell = |cells: &[TextCell], i: usize| cells.iter().position(|c| c.chars[0] as usize == i).unwrap();
         let start = |i: usize| plain[cell(&plain, i)].origin[0] + plain[cell(&plain, i)].from;
