@@ -39,7 +39,7 @@ fn png_round_trip(p: &[u8]) -> [u8; 4] {
 }
 
 /// 64 × 40 の文書の 6 行（y = 5・9・12・16・21・27）を、PNG の往復を通して 16 進で。
-fn rows(attrs: &str, inner: &str) -> String {
+pub(super) fn rows(attrs: &str, inner: &str) -> String {
     let (px, w, h) = draw(&doc64(attrs, &inner.replace("{img}", data::IMG)));
     assert_eq!((w, h), (64, 40));
     [5usize, 9, 12, 16, 21, 27]
@@ -50,7 +50,7 @@ fn rows(attrs: &str, inner: &str) -> String {
 }
 
 /// 成分の差の最大と、違う成分の数。
-fn spread(got: &str, want: &str) -> (u8, usize) {
+pub(super) fn spread(got: &str, want: &str) -> (u8, usize) {
     let bytes = |s: &str| -> Vec<u8> {
         (0..s.len() / 2).map(|i| u8::from_str_radix(s.get(i * 2..i * 2 + 2).unwrap(), 16).unwrap()).collect()
     };

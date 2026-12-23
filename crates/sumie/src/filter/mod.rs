@@ -294,7 +294,7 @@ pub(crate) struct PlanPrim {
     /// 遅れた値の元（[`V_EMPTY`] など）と、その色の空間（linearRGB なら 1）
     pub(crate) vbase: u8,
     pub(crate) vlinear: u8,
-    /// `user` が空でない
+    /// `user` が空でない（1。filter の領域と重ならなければ 2）
     pub(crate) user_ok: u8,
     /// 区画を空けた（区画を決める間だけ）
     pub(crate) freed: u8,
@@ -666,6 +666,39 @@ fn apart(un: &Units, def: &crate::tree::filter::FilterDef, p: &Prim, base: Optio
     let own = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
     let own = un.single(def.prim_units, p.sub_pct, p.sub_set & !p.sub_bad, p.sub, own);
     !overlaps(own, un.single(def.units, def.pct, 15, def.region, [0.0; 4]))
+}
+
+/// 型紙の `k` 番目のプリミティブの既定の部分領域：入力 `ins`（標準の入力を読まない）の部分領域の和（SVG 1.1 §15.7.3。なければ
+/// None）と、その中に filter の領域と重なるもの（1）・重ならないもの（2）があるか。`at` は filter と型紙の頭の計画の番号。
+fn union_of_inputs(
+    prims: &[PlanPrim],
+    ins: &[u32],
+    at: [usize; 2],
+    k: u32,
+    budget: &Budget<'_>,
+) -> Result<(Option<[f64; 4]>, u8), Error> {
+    let [start, first] = at;
+    let (mut acc, mut meets): (Option<[f64; 4]>, u8) = (None, 0);
+    for &j in ins {
+        budget.spend(cost::OP_STEP)?;
+        // 後ろや自分を指す番号は読まない
+        let o = prims.get(first.saturating_add(j as usize)).filter(|_| j < k);
+        let Some(o) = o.and_then(|o| prims.get(start.saturating_add(o.res as usize))) else { continue };
+        if o.user_ok == 0 {
+            continue;
+        }
+        meets |= if o.user_ok == 1 { 1 } else { 2 };
+        acc = Some(match acc {
+            None => o.user,
+            Some([x0, y0, x1, y1]) => [
+                crate::math::min(x0, o.user[0]),
+                crate::math::min(y0, o.user[1]),
+                crate::math::max(x1, o.user[2]),
+                crate::math::max(y1, o.user[3]),
+            ],
+        });
+    }
+    Ok((acc, meets))
 }
 
 /// 箱を画素に直すとき、整数からこれだけまでのはみ出し（外への丸め）と不足（内への丸め）を整数とみる（画素。版に入る定数。Chrome 159
@@ -1076,46 +1109,21 @@ pub(crate) fn geometry(
                 let std_in = ins.is_empty()
                     || p.kind == P_TILE
                     || ins.iter().any(|&j| j == IN_SOURCE_GRAPHIC || j == IN_SOURCE_ALPHA);
-                let (u, ok) = if std_in {
-                    (fr_user, true)
+                let (base, meets) = if std_in {
+                    (Some(fr_user), 0)
                 } else {
-                    let mut acc = [0.0; 4];
-                    let mut any = false;
-                    for &j in ins {
-                        budget.spend(cost::OP_STEP)?;
-                        if j >= k {
-                            continue;
-                        }
-                        let Some(o) = prims.get(start.saturating_add(map(prims, j) as usize)) else { continue };
-                        if o.user_ok == 0 {
-                            continue;
-                        }
-                        acc = if any {
-                            [
-                                crate::math::min(acc[0], o.user[0]),
-                                crate::math::min(acc[1], o.user[1]),
-                                crate::math::max(acc[2], o.user[2]),
-                                crate::math::max(acc[3], o.user[3]),
-                            ]
-                        } else {
-                            o.user
-                        };
-                        any = true;
-                    }
-                    (acc, any)
+                    union_of_inputs(prims.as_slice(), ins, [start, first], k, budget)?
                 };
-                let base = ok.then_some(u);
                 let [x, y, w, h] = un.sub(&def, &p, base);
                 sub_user = [x, y, w, h];
                 if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
                     q.user = [x, y, x + w, y + h];
-                    q.user_ok = 1;
                     // 部分領域と filter の領域がユーザー単位で交わらなければ、同じ画素に掛かっていても空（feTile のほか。M4 の共有の直し）
-                    q.sub = if p.kind != P_TILE && apart(&un, &def, &p, base) {
-                        PixelBox::EMPTY
-                    } else {
-                        meet(to_px(q.user, m), fr)
-                    };
+                    // 1 つも書かなければ、受け継いだ矩形の決めを引き継ぐ（f64 の辺から幅を引き直すと、f32 の和で 1 目盛りだけ重なる矩形が離れる）
+                    let kept = p.sub_set & !p.sub_bad == 0 && (meets & 1 != 0 || (meets != 0 && ins.len() == 1));
+                    let off = if kept { meets & 1 == 0 } else { apart(&un, &def, &p, base) };
+                    q.user_ok = if off { 2 } else { 1 };
+                    q.sub = if p.kind != P_TILE && off { PixelBox::EMPTY } else { meet(to_px(q.user, m), fr) };
                 }
             }
             // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）
@@ -4322,7 +4330,11 @@ pub(crate) fn execute(
         // なく最後の値の箱の縁も（ADR-246 (4)）
         let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE | K_ELEMENT) || squeezed(&inv);
         let sub = prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub);
-        Mix::Coarse(if cut { meet(sub, fin.tight) } else { GEOM })
+        // 値のまま通す段（feOffset・入り 1 つの feMerge）を挟んでも、絵の縁は値を作った段（ぼかし・タイル・要素の feImage）の部分領域に
+        // ある：その矩形を、通したずらしだけ動かす
+        let made = head.or_else(|| prims.get(src as usize).filter(|_| rd.base == V_SLOT));
+        let made = made.filter(|p| matches!(p.kind, K_ELEMENT | K_BLUR | K_TILE)).map_or(GEOM, |p| moved(p.sub, v.3));
+        Mix::Coarse(if cut { meet(made, meet(sub, fin.tight)) } else { GEOM })
     } else {
         Mix::Fine(vlin != 0)
     };

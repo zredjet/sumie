@@ -17,8 +17,8 @@
 //! 2 乗が 0 か f32 の最大を超える向きは 0 にし：[`unit`]、表へ入れる値と最後の値は f32 の端に切る：[`cap`]）。
 
 use super::{
-    Back, Env, GEOM, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, K_BLUR, K_COLOR, K_CONV, K_DISP, K_FLOOD, K_LIGHT, K_MERGE,
-    K_MIX, K_MORPH, K_RASTER, K_SHADOW, K_SHIFT, K_TILE, Level, MIX_ARITHMETIC, MIX_ATOP, MIX_IN, MIX_OUT,
+    Back, Env, GEOM, IN_SOURCE_ALPHA, IN_SOURCE_GRAPHIC, K_BLUR, K_COLOR, K_CONV, K_DISP, K_EMPTY, K_FLOOD, K_LIGHT,
+    K_MERGE, K_MIX, K_MORPH, K_RASTER, K_SHADOW, K_SHIFT, K_TILE, Level, MIX_ARITHMETIC, MIX_ATOP, MIX_IN, MIX_OUT,
     MORPH_DILATE, NO_SLOT, PlanPrim, PrimCx, Reader, SAMPLE_LINEAR, Val, backward, blur_bound, contains, conv, expand,
     fill_mid, inputs_of, meet, mid_work, put, read_cost, reader_walk, shift_bound, split_slots, table_of,
 };
@@ -284,8 +284,13 @@ pub(crate) fn last_box(
                 Some(&j) if (j as usize) < i => prims.get(j as usize).map_or(PixelBox::EMPTY, |o| o.crop),
                 _ => PixelBox::EMPTY,
             };
-            // 透明な塗りつぶしは絵を持たない（重ねる相手の箱を広げない）
-            let none = p.kind == K_FLOOD && p.color[3] <= 0.0;
+            // 絵を持たない値（透明な塗りつぶし・指す先のない feImage などの透明な段・升に絵のないタイル）は、重ねる相手の箱を広げない
+            let none = match p.kind {
+                K_EMPTY => true,
+                K_FLOOD => p.color[3] <= 0.0,
+                K_TILE => of(0).is_empty(),
+                _ => false,
+            };
             let wide = if none { PixelBox::EMPTY } else { wide_box(&p, ins, of) };
             if let Some(q) = prims.get_mut(i) {
                 q.crop = wide;

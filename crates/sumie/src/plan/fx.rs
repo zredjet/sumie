@@ -1004,8 +1004,9 @@ impl Tree {
         let mut last = LastValue { frac: prims.last().is_some_and(|p| p.vfrac != 0), flood: false, image: false };
         for p in prims.iter_mut() {
             b.spend(cost::OP_STEP)?;
-            last.flood |= p.kind == filter::K_FLOOD;
-            last.image |= p.kind == filter::K_RASTER;
+            // 最後の値に届かない段（区域が空）は数えない
+            last.flood |= p.kind == filter::K_FLOOD && !p.zone.is_empty();
+            last.image |= p.kind == filter::K_RASTER && !p.zone.is_empty();
             // data: の画像の feImage：画像の段を引くか足し、塗りを積んで、プリミティブの番号を塗りの番号に置き換える（描けない
             // ものは番号を表の外にして透明。M4 の単位 E1c）
             if p.kind == filter::K_RASTER {

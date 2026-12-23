@@ -1509,18 +1509,25 @@ fn ink_work(n: &PathNode) -> u64 {
     cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT.saturating_mul(u64::from(n.verbs[1])))
 }
 
-/// 局所の面の filter の中身の箱に足す、節 1 つの箱（局所の画素。描く範囲で切らない）：`t`（節 → 局所の画素）で写したパスの外接
-/// 矩形を、線があれば Chrome の線の箱（太さの半分を、rect・circle・ellipse は 1 倍。ほかは角が miter なら miterlimit 倍
-/// 〔直線 1 本には掛けない〕、四角い端なら √2 倍に広げたもの）まで広げ、部分領域と同じに外へ丸める。画素の値でなく、縮む面の最後の写しの縁の見分け
-/// だけに使う（[`crate::filter::light::last_box`]。ADR-246 (4)）。
-fn ink_box(n: &PathNode, path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<PixelBox, Error> {
+/// 局所の面の filter の中身の箱に足す、節 1 つの箱（局所の画素。描く範囲で切らない）：節の座標のパスの外接矩形を、線があれば
+/// Chrome の線の箱（太さの半分を、rect・circle・ellipse は 1 倍。ほかは角が miter なら miterlimit 倍〔直線 1 本には掛けない〕、
+/// 四角い端なら √2 倍に広げたもの）まで広げ、Chrome と同じに、節の座標・filter の利用者の座標（`user` は利用者 → 局所の画素）・
+/// 局所の画素のそれぞれで整数へ外へ丸める。`t` は節 → 局所の画素。画素の値でなく、縮む面の最後の写しの縁の見分けだけに使う
+/// （[`crate::filter::light::last_box`]。ADR-246 (4)）。
+fn ink_box(
+    n: &PathNode,
+    path: PathRef<'_>,
+    t: &Transform,
+    user: &Transform,
+    budget: &Budget<'_>,
+) -> Result<PixelBox, Error> {
     budget.spend(cost::OP_STEP)?;
     let mut r = Rect::EMPTY;
     for seg in path.segments() {
         budget.spend(cost::BOUNDS_SEGMENT)?;
         // 描く区間の始めの点は区間が入れる
         if !matches!(seg, PathSeg::Move(_)) {
-            crate::geom::add_bounds(&mut r, &crate::geom::transform_seg(&seg, t));
+            crate::geom::add_bounds(&mut r, &seg);
         }
     }
     if r.is_empty() {
@@ -1535,8 +1542,25 @@ fn ink_box(n: &PathNode, path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) 
         }
         d = n.stroke_width / 2.0 * f;
     }
-    let (dx, dy) = (d * (t.a.abs() + t.c.abs()), d * (t.b.abs() + t.d.abs()));
-    Ok(crate::filter::to_px_raw([r.x0 - dx, r.y0 - dy, r.x1 + dx, r.y1 + dy], &Transform::IDENTITY))
+    // 節の座標で整数へ外へ丸め、filter の利用者の座標でも外へ丸めてから、局所の画素へ写す（丸めの許しはどれも部分領域と同じ）
+    let i = Transform::IDENTITY;
+    let own = crate::filter::to_px_raw([r.x0 - d, r.y0 - d, r.x1 + d, r.y1 + d], &i);
+    let (kx, ky) = (user.a, user.d);
+    // 節 → 利用者（`user` は軸に平行）
+    let u = Transform {
+        a: t.a / kx,
+        b: t.b / ky,
+        c: t.c / kx,
+        d: t.d / ky,
+        e: (t.e - user.e) / kx,
+        f: (t.f - user.f) / ky,
+    };
+    let mut q = Rect::EMPTY;
+    for (x, y) in [(own.x0, own.y0), (own.x1, own.y0), (own.x0, own.y1), (own.x1, own.y1)] {
+        q.add(u.apply(Point { x: x as f64, y: y as f64 }));
+    }
+    let b = crate::filter::to_px_raw([q.x0, q.y0, q.x1, q.y1], &i);
+    Ok(crate::filter::to_px_raw([b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], user))
 }
 
 /// 節の、描く座標系の外接矩形の画素（線の広がりを含め、1 画素の余白）と要る範囲の交わり（見積もりと計画が節を丸ごと
@@ -3244,7 +3268,7 @@ impl Tree {
         let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
         // 局所の面の中身の箱（要る範囲の外の節も入る。見積もりと同じに払う）
         if st.frame.ink {
-            let ink = ink_box(n, self.path(n), &t, b)?;
+            let ink = ink_box(n, self.path(n), &t, &st.frame.base_map, b)?;
             let at = plan_target(cx.layers.as_slice()).0;
             if let Some(l) = at.and_then(|i| cx.layers.as_mut_slice().get_mut(i))
                 && l.effect == 0

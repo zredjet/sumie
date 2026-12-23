@@ -1,6 +1,6 @@
 //! 局所の面（回転・斜めの下の filter）の最後の写しの重みを、Chrome 159 の出力と照らす。
 
-use super::filter_image::{check, doc64};
+use super::filter_image::{check, doc64, rows, spread};
 use super::*;
 
 mod data;
@@ -24,13 +24,31 @@ fn stored_pixels_are_copied_with_sixteenths() {
 /// Chrome が矩形の被覆で切る縁（縮む向きの倍率が 0.8 を下回る面・ぼかし・feTile・値のまま通した要素の feImage）は、実数の重みのまま
 /// （最大の差が 1/16 の重みより小さい）：中は画素まで同じで、縁の画素だけが違う（既知の差）。領域からはみ出して
 /// 区画に置いてから折り返すタイル（`edge-tile-spill`）も同じ。しきい値の 0.8 は、上の側を `edge-under`、下の側を
-/// `edge-solid`（斜め 21.2° のべた塗り）が見張る。
+/// `edge-solid`（斜め 21.2° のべた塗り）が見張る。ぼかし・タイル・要素の feImage の部分領域の縁は、値のまま通す段（feOffset・入り 1 つの
+/// feMerge）で終わっても残る（`*-moved`・`edge-blur-merged`：縁を最後の部分領域だけで見分けると、最大の差が 33 → 41 に広がる）。
+/// 縁の外まで重みが替わらないよう、違う成分の数も見る。
 #[test]
 fn covered_edges_keep_real_weights() {
     let bad = check(data::EDGE);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::EDGE.len(), 10);
-    assert!(data::EDGE.iter().all(|c| c.4 <= 31));
+    let off = |c: &(&'static str, &str, &str, &str, u8)| (c.0, spread(&rows(c.2, c.1), c.3));
+    let want = [
+        ("edge-over", (7, 38)),
+        ("edge-skewx", (12, 44)),
+        ("edge-turned", (7, 65)),
+        ("edge-squash", (18, 132)),
+        ("edge-blur", (16, 35)),
+        ("edge-tile", (25, 51)),
+        ("edge-tile-spill", (25, 18)),
+        ("edge-tile-near", (0, 0)),
+        ("edge-solid", (12, 14)),
+        ("image", (34, 50)),
+        ("edge-blur-moved", (33, 65)),
+        ("edge-blur-merged", (33, 60)),
+        ("edge-tile-moved", (18, 66)),
+        ("image-moved", (29, 23)),
+    ];
+    assert_eq!(data::EDGE.iter().map(off).collect::<Vec<_>>(), want);
 }
 
 /// 画素まで同じにはならないが、実数の重みのほうが近いもの：深さの上限で区画に置いた色の段（`chain`：32 段）と、要素を指す feImage
@@ -61,12 +79,12 @@ fn tiles_and_converted_values_are_copied_with_real_weights() {
 /// 外か内か）。中身を読む値の点は中身と結果の広がりで動くので、どこでも窓の中のときだけ（`source-*`・`tile-in`・`cut-in`・
 /// `blur-in`・`conv-in`。`source-part-out` はずらしの端数、`source-slope-out` は傾きが外）。色の段・linearRGB の値・pattern の
 /// タイルの中も同じ。要素を指す feImage だけで終わるもの（`image-in`）は、Chrome が要素を描く先へ直に描くので、縦の細い線だけが違う
-/// （既知の差）。
+/// （既知の差）。最後の値に届かない塗りつぶし・画像（`unused-*`）は決めに入らない。
 #[test]
 fn copies_close_to_whole_moves_take_the_pixels_as_they_are() {
     let bad = check(data::WINDOW);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::WINDOW.len(), 21);
+    assert_eq!(data::WINDOW.len(), 23);
     let off: Vec<(&str, u8)> = data::WINDOW.iter().filter(|c| c.4 > 0).map(|c| (c.0, c.4)).collect();
     assert_eq!(off, [("linear-in", 1), ("image-in", 6)]);
 }
@@ -118,16 +136,20 @@ fn the_window_holds_over_every_box_the_layer_may_start_in() {
     let tint = "<feTurbulence baseFrequency=\".1\" result=\"n\"/><feFlood/><feComposite in2=\"n\" operator=\"in\"/>";
     assert_eq!([turb, tint].map(|p| copy(0.0009, p)), [near, real]);
     assert_eq!([turb, tint].map(|p| copy(0.000001, p)), [near, near]);
-    // data: の画像のある filter は、いつも実数の重み
-    let image = "<feImage href=\"{img}\" width=\"16\" height=\"16\"/><feGaussianBlur stdDeviation=\"1\"/>"
-        .replace("{img}", filter_image::IMAGE);
-    assert_eq!(copy(0.000001, &image), real);
+    // data: の画像の届く値は、いつも実数の重み。画面の外にあって届かなければ、画像のないときと同じ
+    let image = |x: i32| {
+        "<feImage href=\"{img}\" x=\"{x}\" y=\"9\" width=\"16\" height=\"16\"/><feGaussianBlur stdDeviation=\"1\"/>"
+            .replace("{img}", filter_image::IMAGE)
+            .replace("{x}", &x.to_string())
+    };
+    assert_eq!([9, -70].map(|x| copy(0.000001, &image(x))), [real, near]);
     // 傾きが窓の外
     assert_eq!(["", part].map(|p| copy(0.0011, if p.is_empty() { MERGE } else { p })), [coarse; 2]);
 }
 
 /// 縮む面（倍率 0.8 未満）では、Chrome は最後の値の絵の縁も矩形の被覆で切る（ADR-246 (4)）。絵の箱が中身と同じ終わり方（`tight-*`：
-/// 重ね 1 つ・透明な塗りつぶしとの重ね・合成・ずらし・群・中の filter）は、中身の縁を実数の重みで写す（被覆とは違う：既知の差）。
+/// 重ね 1 つ・絵のない値〔透明な塗りつぶし・指す先のない画像と外の画像の feImage・升に絵のないタイル〕との重ね・合成・ずらし・群・中の
+/// filter）は、中身の縁を実数の重みで写す（被覆とは違う：既知の差）。
 /// 箱が中身より広がる終わり方（`loose-*`：影・塗りつぶしとの重ねと混ぜ・clip で切った中身・miter の線・中の filter の外まである
 /// 中身・離れた図形・marker の、切り取られて見えない中身）は 1/16 の重みのまま（縁の外は画素まで同じ）。`half-inner` は左が広く右が同じ。
 #[test]
@@ -151,6 +173,10 @@ fn squeezed_copies_find_the_edges_of_the_last_value() {
         ("loose-miter", 13),
         ("loose-flood", 5),
         ("loose-shadow", 1),
+        ("tight-missing", 7),
+        ("tight-external", 7),
+        ("tight-bare-tile", 7),
+        ("tight-thin", 1),
         ("loose-blend", 5),
         ("tight-marker", 7),
         ("loose-marker", 0),
@@ -288,11 +314,28 @@ fn the_box_of_the_content_keeps_the_room_for_corners() {
         (format!("<g mask=\"url(#k)\"><g filter=\"url(#i)\">{PLATE}</g></g>"), [10, 7, 42, 24]),
         ("<path d=\"M10 7H34V24H10Z\" marker-start=\"url(#m)\"/>".to_owned(), [7, 2, 34, 24]),
         (format!("<g transform=\"scale(2 .5)\">{PLATE}</g>"), [20, 3, 68, 12]),
+        // 整数への丸めは、節の座標と利用者の座標のそれぞれで外へ
+        (format!("<g transform=\"translate(.5 .5)\">{PLATE}</g>"), [10, 7, 35, 25]),
+        (
+            pen("path d=\"M10.2 7H34\"", "transform=\"scale(1.5)\" stroke-width=\"1\"").replacen(
+                " stroke-width=\"4\"",
+                "",
+                1,
+            ),
+            [13, 9, 53, 12],
+        ),
         // 何も描かない中身
         (String::new(), [none.x0, none.y0, none.x1, none.y1]),
     ] {
         assert_eq!(tight_of(LEAN, MERGE, &body), want, "{body}");
     }
+    // 局所の画素が利用者の単位の 2 倍の面：端数の図形は、利用者の単位の整数へ広げてから写す（局所の画素で丸めれば 21・15・69・49）
+    let thin = "<rect x=\"10.6\" y=\"7.6\" width=\"23.6\" height=\"16.6\"/>";
+    let at = |body: &str| tight_of(&format!("{LEAN} scale(2)"), MERGE, body);
+    let whole = "<rect x=\"10\" y=\"7\" width=\"25\" height=\"18\"/>";
+    assert_eq!(at(thin), at(whole));
+    let [x0, y0, x1, y1] = at(whole);
+    assert_eq!([x1 - x0, y1 - y0], [50, 36]);
 }
 
 /// 最後の値の箱（`light::last_box`）：中身の箱を前向きに運ぶ。最後の出力が中身からはみ出せば、中身の絵もそこまで広がる（ずらし・
@@ -306,6 +349,20 @@ fn the_box_of_the_last_value_follows_the_chain() {
         (MERGE.to_owned(), own),
         (format!("{}{over}", flood("0")), own),
         (format!("{}{over}", flood(".5")), ALL),
+        // 絵のない値（指す先のない画像・升に絵のないタイル）は広げない。升に絵があれば、敷いた所まで
+        (format!("<feImage href=\"#none\" result=\"n\"/>{over}"), own),
+        (
+            format!(
+                "<feOffset x=\"44\" y=\"30\" width=\"9\" height=\"7\"/><feTile x=\"-90\" y=\"-80\" width=\"200\" height=\"190\" result=\"n\"/>{over}"
+            ),
+            own,
+        ),
+        (
+            format!(
+                "<feOffset x=\"30\" y=\"20\" width=\"9\" height=\"7\"/><feTile x=\"-90\" y=\"-80\" width=\"200\" height=\"190\" result=\"n\"/>{over}"
+            ),
+            ALL,
+        ),
         (format!("{}<feComposite in2=\"SourceGraphic\" operator=\"in\"/>", flood("1")), own),
         (format!("{}<feBlend in2=\"SourceGraphic\"/>", flood("1")), ALL),
         ("<feOffset dx=\"3\" dy=\"-2\"/>".to_owned(), [13, 3, 40, 22]),
