@@ -230,11 +230,11 @@ fn texts(size: Size) -> Vec<Input> {
     }
     put(
         "text-title-on-a-figure",
-        "1000×1000・rect 1,000 個の群を use で 800 回（80 万要素。文字のない同じ図は既定の上限で描ける。100 万要素では、文字がなくても描く段の見積もり自身の手間の上限で断る）＋ 題字 1 つ",
+        "1000×1000・rect 1,000 個の群を use で 700 回（70 万要素。文字のない同じ図は、描く段の見積もり自身の手間を上限の約 86% まで使って描ける。100 万要素では、文字がなくてもそこで断る）＋ 題字 1 つ",
         Must,
         "文字のない所をたどらない・図の分の見積もりが文字で増えない",
         {
-            let (rects, copies) = size.of((1000, 800), (20, 20));
+            let (rects, copies) = size.of((1000, 700), (20, 20));
             let colors = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0"];
             let row =
                 each(rects, |i| format!("<rect x=\"{i}\" width=\"1\" height=\"1\" fill=\"{}\"/>\n", colors[i % 7]));
@@ -331,7 +331,7 @@ fn texts(size: Size) -> Vec<Input> {
     );
     put(
         "text-families-inherited",
-        "200×100・家の名前 1 万個の font-family を、大きさがどれも違う tspan 1,000 個が受け継ぐ",
+        "200×100・家の名前 1 万個の font-family を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
         Either,
         "家の並びを解くのは指定ごとに 1 度",
         document(200, 100, &format!("{}{LATIN}", family_list(size.of(10_000, 100))), "", &{
@@ -385,7 +385,7 @@ fn texts(size: Size) -> Vec<Input> {
     );
     put(
         "text-nested-shift-1000",
-        "400×200・dx=\"1\" dy=\"1\" と 1 字のある tspan の入れ子 1,000 段の中の 12,000 字",
+        "400×200・dx=\"1\" dy=\".1\" と 1 字のある tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
         "位置の並びを引く手間が 段の数 × 字の数 にならない",
         nested("<tspan dx=\"1\" dy=\".1\">a"),
@@ -576,14 +576,25 @@ pub fn benches(size: Size) -> Vec<Input> {
     let mut r = ChaCha::from_u64(26);
     put(
         "text-bench-variable",
-        "1000×1000・可変の書体（Roboto Flex・SF）の英文 100 字 × 48 行・太さ 100〜1000・幅 50〜150%・大きさ 12〜27（行ごとに違う）・種 26",
+        "1000×1000・可変の書体（Roboto Flex・SF）の英文 100 字 × 48 行・太さ 100〜900・名前の幅 8 つ（行ごとに違う組）・大きさ 12〜27・種 26",
         "軸の値の組ごとの輪郭（gvar）と送り（HVAR）",
-        page("'Roboto Flex',system-ui", 16, 48, 20, &mut |i| {
+        page("'Roboto Flex','.SF NS',system-ui", 16, 48, 20, &mut |i| {
+            // resvg も軸を動かす書き方だけ（100 の倍数の太さと、名前の幅。半端な太さと % の幅は読まない）
+            let widths = [
+                "ultra-condensed",
+                "extra-condensed",
+                "condensed",
+                "semi-condensed",
+                "normal",
+                "semi-expanded",
+                "expanded",
+                "extra-expanded",
+            ];
             let attrs = format!(
-                " font-size=\"{}\" font-weight=\"{}\" style=\"font-stretch:{}%\"",
+                " font-size=\"{}\" font-weight=\"{}\" style=\"font-stretch:{}\"",
                 12 + i % 16,
-                100 + i * 900 / 47,
-                50 + i * 100 / 47
+                100 + i % 9 * 100,
+                widths[i % 8]
             );
             (attrs, prose::english(&mut r, 100))
         }),

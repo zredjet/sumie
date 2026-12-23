@@ -5,7 +5,8 @@
 //! 1 件ずつ子のプロセス（`bench-one`）で測る（遅い入力を時間で止め、確保の山をほかの件と混ぜない）。時間は木を作る分と
 //! 描く分の最小（`--repeat` 回）、確保の山は 1 回目の木を作る・描くの間の山（allocation-counter。スレッドごと。ADR-46）。
 //! `--timeout` は 1 回あたりの秒（子は `--repeat` 倍で止める）。フォントの集まりを作る時間と量は数えない（Kura の集まりは
-//! プロセスで 1 つ）。
+//! プロセスで 1 つ）。一覧の行に `fonts` があれば（`gen-heavy` の書体の爆弾）、`--fonts` でなくそのフォルダの書体を渡し、結果の行にも
+//! 書く。
 //!
 //! 計り方の違い（ADR-57 (4)）：時間は数える確保器（allocation-counter。確保ごとに数え、`alloc_zeroed`・`realloc` は既定の
 //! 写しになる）のもとで測り、道具の release の設定（workspace の既定）は Kura の設定（codegen-units = 1・thin LTO）と違う。
@@ -63,9 +64,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             continue;
         }
         let file = root.join(path);
-        let r = run_child(&exe, &file, repeat, fonts, timeout.saturating_mul(repeat))?;
+        // 書体の爆弾は、自分の書体で測る
+        let own = line.get_str("fonts").map(|f| root.join(f).to_string_lossy().into_owned());
+        let r = run_child(&exe, &file, repeat, own.as_deref().unwrap_or(fonts), timeout.saturating_mul(repeat))?;
         let mut rl = Line::parse(&r).unwrap_or_else(|_| Line::new().str("error", r.as_str()));
         rl.fields.insert(0, ("path".into(), sumie_testkit::jsonl::Value::Str(path.into())));
+        if let Some(f) = &own {
+            rl = rl.str("fonts", f.as_str());
+        }
         if rl.get_bool("timeout") == Some(true) {
             timeouts += 1;
         }

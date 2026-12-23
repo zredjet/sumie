@@ -55,7 +55,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle resvg <in.svg> <out.png> [--fonts system|none|<dir>] [--scale S]   resvg（Kura の設定）で描き、使った書体を出す
-  oracle chrome <in.svg> <out.png> [--fonts system|none|<dir>]           Chrome のヘッドレスで描く（大きさは resvg と同じ。<dir> の書体は
+  oracle chrome <in.svg> <out.png> [--fonts system|<dir>]                Chrome のヘッドレスで描く（大きさは resvg と同じ。<dir> の書体は
                                                                          文字の関門と同じように注ぎ込む）
   dom <in.svg>… [--props 名,名[,@spans]] [--chars]                       Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
   shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against harfrust|hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb] [--against-direction 向き]
@@ -192,6 +192,11 @@ fn oracle_cmd(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "chrome" => {
+            if has_text && matches!(fonts, oracle::Fonts::None) {
+                return Err(
+                    "Chrome はいつもシステムの書体を見るので、文字のある文書を --fonts none では撮れない".into()
+                );
+            }
             let tree = resvg.tree(&svg)?;
             let (w, h) = oracle::Resvg::size(&tree);
             let css = oracle::Resvg::css_size(&tree);

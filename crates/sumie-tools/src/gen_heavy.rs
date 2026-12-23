@@ -147,11 +147,20 @@ fn digest(svg: &str, fonts: &[Vec<u8>]) -> String {
     h.finalize().to_hex().to_string()
 }
 
+/// 小さい版の `params` の頭（作り手の引数の説明は、大きい版のもの）。
+const SMALL: &str = "同じ形の小さい版。大きい版の引数：";
+
 pub fn run(args: &[String]) -> Result<(), String> {
     crate::corpus::check_args(args, &["--out"], &["--small"], 0)?;
     let small = args.iter().any(|a| a == "--small");
     let folder = if small { "local/heavy-small" } else { "local/heavy" };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join(folder));
+    // 大きい版と小さい版は名前が同じなので、片方の置き場をもう片方で上書きしない
+    let old = std::fs::read_to_string(out.join("index.jsonl")).unwrap_or_default();
+    if !old.is_empty() && old.contains(SMALL) != small {
+        let (is, now) = if small { ("大きい版", "小さい版") } else { ("小さい版", "大きい版") };
+        return Err(format!("{} には{is}がある。{now}は別のフォルダに出す（--out）", out.display()));
+    }
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut index = String::new();
     let mut changed = Vec::new();
@@ -170,7 +179,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .int("bytes", svg.len() as u64)
             .str("blake3", blake3::hash(svg.as_bytes()).to_hex().to_string())
             .str("features", crate::corpus::features(svg.as_bytes()).join(","))
-            .str("params", params);
+            .str("params", if small { format!("{SMALL}{params}") } else { params.to_string() });
         if let Some((expect, look)) = notes {
             l = l.str("expect", expect).str("look", look);
         }
@@ -204,7 +213,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn write_fonts(out: &Path, name: &str, fonts: &[Vec<u8>]) -> Result<String, String> {
     let folder = format!("fonts/{name}");
     let dir = out.join(&folder);
-    let _ = std::fs::remove_dir_all(&dir);
+    // 前の回の書体を残さない
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for (k, f) in fonts.iter().enumerate() {
         let kind = match f.first_chunk::<4>() {

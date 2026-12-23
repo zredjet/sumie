@@ -1654,10 +1654,10 @@ regenerate_renders`）が受け持つ。
 | 道具 | すること |
 |---|---|
 | `oracle resvg` | resvg 0.48.1（Kura と同じ feature）を、Kura と同じ usvg の設定（総称の書体 Times・Helvetica・Apple Chancery・Papyrus・Courier、フォントを名前の順に登録、languages、`default_size`）で描く（出力は乗算済み）。resvg の下の依存（svgtypes・roxmltree・unicode-script など）の版も Kura の Cargo.lock に揃え、`crates/sumie-tools/oracle-lock.txt`（`oracle-lock` が Kura の lock から書く。Kura の rev つき）と試験で照らす（ADR-57 (1)） |
-| `oracle chrome` | 版を決めた Chrome for Testing（下の「Chrome の置き方」）のヘッドレスで描く（決めた描き方は下の「Chrome の描き方」。Chrome の版を記録）。PNG はストレートなので、決めた式で乗算済みに直す。`--fonts <フォルダ>` なら、文字のある文書に、文字の関門と同じようにそのフォルダの書体を注ぎ込み、Chrome が使った書体を出す（要素の入れ子が約 30 段を超える文書は、書体を測れないので誤りになる） |
+| `oracle chrome` | 版を決めた Chrome for Testing（下の「Chrome の置き方」）のヘッドレスで描く（決めた描き方は下の「Chrome の描き方」。Chrome の版を記録）。PNG はストレートなので、決めた式で乗算済みに直す。`--fonts <フォルダ>` なら、文字のある文書に、文字の関門と同じようにそのフォルダの書体を注ぎ込み、Chrome が使った書体を出す（総称に当てる試験の書体がないフォルダは受けない。書体の爆弾は resvg だけで見る。要素の入れ子が約 30 段を超える文書は、書体を測れないので誤りになる） |
 | `compare` | 2 つの描画の差を乗算済みの RGBA8 で測る（ADR-15 の基準）・差の画像・一覧の HTML。行に描いた入力の BLAKE3（`input`）を書く |
 | `compare-sumie` | sumie を resvg・Chrome と比べる（M2 から。ADR-89 (2)）：ub・animation・script の印のものを外し、ほかの印のものも sumie で描く（ADR-103 (2)）。`NotYet` と描かない機能（`TextWithoutFonts`・`Image`・`NestedSvg`・`ImageFormat`・外を指す画像・壊れた画像。ADR-172 (7)・ADR-180）は理由ごとに数えて外し、ADR-78 (4) の例外の断り（マークアップを含む実体）も外す。ほかの断りは sumie だけの断り（不具合の候補）。基準は中身で群を分けて当てる（試しの SVG は印を持たない。ADR-199 (3)・ADR-205 (1)・ADR-206 (5)）：画像を含むもの（sumie が画像のデコーダを使ったもの）は Chrome とだけ 16/255・1%、filter を含むもの（字面の印 `corpus::features` の `filter`。使わない filter の定義だけでも入る）は 16/255・1%（Chrome との平らな所の差を候補にしない）、グラデーションを含むもの（同じく `gradient`：`linearGradient`・`radialGradient` の要素）は 16/255・1%（Chrome との平らな所の差は候補のまま）、ほかは図形と単色の基準（目標の 0.5% と分布はこの群だけで数える）。倍率は長い辺が 200 画素に満たなければ整数倍（試しの SVG は倍率 1）で、resvg が読む段で断ったものは sumie の倍率 1 の大きさから同じ式で決める（ADR-205 (2)）。合否は NFR-11 の当て方で Chrome を相手に数える（ADR-101 (2)・ADR-103 (2)・ADR-104 (7)・ADR-113 (6)・ADR-199）：sumie と Chrome が通る数 ≥ resvg と Chrome が通る数、不具合の候補（sumie だけの断り・resvg との大きさの違い・大きな差の画素、画像を含まないものでは resvg と Chrome が通るのに sumie が両方から外れるもの、画像も filter も含まないものでは Chrome との平らな所の差、画像を含むものでは Chrome との 16/255・1% の外れ）がすべて既知の差（`KNOWN`）、同じ入力・倍率の前の回の写しと比べて前の回に Chrome と通ったもの・集まりの内だったものが外れない、Chrome を撮れないもの 0。Chrome を撮れないものがあるか、前の回の写しがないか、写しに合否がないか一部の回の写しだけか、写しの絵がなくて前の回の合否を今の基準で測り直せないものがあれば「不確か」（前の回に集まりの内だったものを sumie が新しく断って「両方が断る」になったものも、外したものに数える）、一部か別の集まり（`--filter`・`--limit`・`--root`・`--all`）か既定でない倍率なら「参考」。sumie と resvg の画素の差そのものは合否にせず一覧に並べる（大きさの一致と「両方から外れる」の判定には使う）。`--cache` の `compare` の出力の絵を、道・入力のダイジェスト・倍率が同じときだけ使う。report.jsonl は当てた基準（`basis`）とその基準の合否と、一部の回か（`partial`）を書く。基準を書いていない古い写しの合否は図形と単色の基準とみなして、基準が違えば写しの絵から測り直して前の回と比べる（ADR-199 (5)）。`partial` を書いていない古い写しは、`summary.txt` の合否の見出しに「参考」があるか見出しが読めなければ一部の回とみなす（ADR-206 (5)） |
-| `bench-sumie` | sumie の段ごとの時間（読む・木を作る・計画・描く・タイルの合計。`--repeat` 回の最小）と見積もりの手間、時間 ÷ 手間（ns／単位）を並べる（M2 から。NFR-05・NFR-07）。見積もりが断れば、断った段と要る量を書く。`--fonts none\|system\|<フォルダ>`（既定は `none`）で渡す書体を選び、頭の 1 行に集まりを作った時間・書体の数・飛ばした数・持つ量を書く。関門の `--fonts` と違って、総称の書体のないフォルダと、家の名前の重なる書体（書体の爆弾）も受ける |
+| `bench-sumie` | sumie の段ごとの時間（読む・木を作る・計画・描く・タイルの合計。`--repeat` 回の最小）と見積もりの手間、時間 ÷ 手間（ns／単位）を並べる（M2 から。NFR-05・NFR-07）。見積もりが断れば、断った段と要る量を書く。`--fonts none\|system\|<フォルダ>`（既定は `none`）で渡す書体を選び、頭の 1 行に集まりを作った時間・書体の数・飛ばした数・持つ量を書く。関門の `--fonts` と違って、総称の書体のないフォルダと、家の名前の重なる書体（書体の爆弾）も受ける。集まりを作る時間は 1 回だけの値なので、集まりを作る段（書体の爆弾の `font-cmap4-overlap`・`font-name-records`・`font-ttc-*`・`font-same-family-4096`、NFR の `FontSet::new`）の時間 ÷ 手間と確保の山は `check-fonts --fonts <フォルダ>` で測る |
 | `corpus` | 照合の集まりの取り込み（出どころ・版・ライセンス・ダイジェストの一覧。resvg の試験・W3C・実例の SVG。ADR-21・ADR-59）と、使っている機能での分類（マイルストーンごとの範囲を選ぶ） |
 | `probe` | M1 の範囲を決める照らし：CSS のセレクタ・アットルール・カスケード・SVG 2 の属性・値の書き方・大きさの端の小さな SVG を `tests/svg/m1-probe/` に書き、resvg と Chrome で描いて、決めた点の色で「効く・効かない」を表にする（`README.md`。ADR-64） |
 | `wellformed` | XML の整形式の照らし：照合の集まり・Kura のファズのコーパス（`--kura-fuzz <dir>`。読むだけで、名前は BLAKE3 にする）・変異（`--mutate N`）・端の例を、roxmltree（usvg が外に出しているもの）と sumie の XML の段（`sumie::fuzzing::xml_parse`）の両方で読み、受ける・断るの食い違いと、どちらも読む文書の木（名前空間・名前・属性・文字。`sumie::fuzzing::xml_tree`。ATTLIST のある文書は比べない）の違いを `local/wellformed/`（`summary.md`・`result.jsonl`・食い違った入力の `diff/`）に書く（FR-IN-04・ADR-65） |
@@ -1764,15 +1764,18 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 文字の入力（M5 の単位 R の材料。m5-plan.md §4 の爆弾の表の全部の行と、計測の文）は、作り手を `sumie-testkit` の `text_bombs` に置く。同じ
 作り手の小さい版を `crates/sumie/tests/attacks_text.rs` が公開の口で通す。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
 `index.jsonl` の `params`・`expect`・`look` に書く。書体の爆弾は、渡す書体を `local/heavy/fonts/<名前>/` に並べる（`index.jsonl` の
-`fonts`。ダイジェストは SVG と書体の全部から）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る。`text-*` は試験の
-書体（`--fonts tests/fonts/resvg`。`text-bench-aat` だけは `tests/fonts/aat`）とシステムの書体（`--fonts system`）のどちらでも測れる。
+`fonts`。記録したダイジェスト（`DIGESTS`）は SVG と書体の全部から、`index.jsonl` の `blake3` は SVG だけから）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る（`bench` は一覧の
+`fonts` を自分で使う）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
+**`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、resvg は字を 1 つも描かず、誤りにもならない）。
+`text-bench-mixed` は sumie だけの計測に使い、resvg との比（NFR-07）には入れない（resvg は家の並びの
+とおりには書体を引かず、システムの書体では Songti でなく Apple SD Gothic Neo などで描く）。`--small` の版は同じ名前なので別のフォルダに出し、`params` の頭に「小さい版」と書く。
 resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも 20 秒で終わらない（`bench` の `--timeout` で切る）：
 
 | 名前 | 中身 | 見込み |
 |---|---|---|
 | `text-chunk-6000`・`text-labels-400`・`text-use-400`・`text-tspans-1000` | Kura の試験 `text_layout_work_is_refused_before_usvg` の 4 つの形 | 描く |
 | `text-redraw-pattern-3000`・`-clip-`・`-mask-` | 1,000 字の text を 3,000 回参照（Kura の試験 `redrawn_points_are_charged_per_reference` の形。300 万字） | 描くか断る |
-| `text-usual-labels-200`・`-rows-300`・`-english`・`-japanese`、`text-title-on-a-figure` | ふつうの量の文と、80 万要素の図に題字 1 つ（100 万要素の図は、文字がなくても描く段の見積もりの手間の上限で断る） | **必ず描く** |
+| `text-usual-labels-200`・`-rows-300`・`-english`・`-japanese`、`text-title-on-a-figure` | ふつうの量の文と、70 万要素の図に題字 1 つ（100 万要素の図は、文字がなくても描く段の見積もりの手間の上限で断る） | **必ず描く** |
 | `text-use-doubling-size`・`-style`、`text-use-contexts-10000`、`text-optical-sizes-10000`、`text-rotate-list-100000`、`text-marker-10000` | 覚えの鍵（書体・大きさ・計算した値・線形の変形）の数を増やすもの | 描くか断る |
 | `text-families-100000`・`-inherited`、`text-missing-100000`、`text-hair-strokes`、`text-fine-dashes` | 家の名前・見つからない字・字ごとの線と破線 | 描くか断る |
 | `text-marks-100000`・`-sorted-100000`、`text-nested-rotate-1000`・`-length-`・`-shift-`、`text-x-list-1000000`、`text-tref-10000`、`text-fe-image`、`text-filtered-tile` | 2 乗になりやすい並びと、見積もりの漏れやすい入れ物 | 描く |
@@ -1788,7 +1791,7 @@ resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さ
 組み立てなどを止めた機械で測った。重い入力は 1 回、集まりは 3 回の最小。時間は木を作る分 ＋ 描く分、確保の山は 1 回目の
 山。山は出力の画像（幅 × 高さ × 4 バイト。`s5` の 64 MB の大半・`map-lines` の 72 MB のうち 67 MB）を含む（sumie の
 `peak_bytes` は出力のバッファを除くので、比べるときは引く）。フォントの集まりを作る分は数えない。ADR-57 (4)。生の結果は
-`local/bench/`（`heavy-resvg.jsonl`：`bench --root local/heavy --repeat 1 --timeout 900`、`corpus-resvg.jsonl`：`bench --root
+`local/bench/`（`heavy-resvg.jsonl`：`bench --root local/heavy --repeat 1 --timeout 900`。M0 の一覧は図形の 26 件だけだった。文字の入力が入ったあとは `--filter` で絞る、`corpus-resvg.jsonl`：`bench --root
 corpus --repeat 3 --timeout 30`。どちらも道具は 3c6233e。`real-resvg.jsonl`：`bench --root corpus --filter real/ --repeat 3
 --timeout 30`。道具の bench は 3c6233e と同じ）。確保の山は allocation-counter が realloc を
 「新しく確保 → 写す → 古いものを放す」として数えるので、伸ばす瞬間の新旧の和を数える。Vec を伸ばしながら使う resvg は、
