@@ -234,6 +234,10 @@ fn broken(
     shaped: &ShapedText<'_>,
     out: &mut ShapeOutcome,
 ) -> Option<&'static str> {
+    // 字形の数の、ありうる最大：組む 1 回ごとに頭打ちがあり、1 字ずつ組む書体では字ごとに 1 回。1 回で組む字は、隣のまとまりも入れて全体の字まで
+    // で、1 字は、大文字に写して 3 字まで、それぞれ分解して 4 字まで（音節は字母 3 つまで）になる
+    let whole = u64::try_from(input.chars.len()).unwrap_or(u64::MAX);
+    let most = |chars: usize| glyph_limit(whole.saturating_mul(12)).saturating_mul(chars);
     let (mut chars, mut glyphs) = (0u32, 0u32);
     (out.chars, out.runs, out.glyphs) = (input.chars.len(), shaped.runs.len(), shaped.glyphs.len());
     for r in shaped.runs.as_slice() {
@@ -290,13 +294,12 @@ fn broken(
             out.missing = out.missing.saturating_add(usize::from(g.flags & glyph_flags::MISSING != 0));
             out.shifted = out.shifted.saturating_add(usize::from(g.pos.x_offset != 0 || g.pos.y_offset != 0));
         }
-        // 1 字ずつ組む並びは、字ごとに頭打ちがある。1 字は、大文字に写して 3 字まで、それぞれ分解して 4 字まで（音節は字母 3 つまで）になる
         let each = usize::try_from(r.chars.to.saturating_sub(r.chars.from)).unwrap_or(usize::MAX);
-        if count > glyph_limit(12).saturating_mul(each) {
+        if count > most(each) {
             return Some("字形の数が、頭打ちを超えた");
         }
         // 付いた先が、隣の書体の側の字形（この並びにない）のこともある
-        let all = glyph_limit(input.chars.len().try_into().unwrap_or(u64::MAX));
+        let all = most(input.chars.len());
         if r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > all)) {
             return Some("`trak` の量を足す回数が、ありうる字形の数より多い");
         }
