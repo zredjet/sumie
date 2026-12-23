@@ -80,6 +80,12 @@ pub fn seeds(works: Works<'_>) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// 結果に効くはずの型を挙げる、手作りの表（[`crafted`]）。
+pub const CRAFTED: [(&str, &[Part]); 2] = [
+    ("spent-kern", &[(*b"GSUB", 5)]),
+    ("large-tables", &[(*b"GSUB", 1), (*b"GSUB", 5), (*b"GSUB", 6), (*b"GPOS", 2), (*b"GPOS", 4), (*b"GPOS", 6)]),
+];
+
 /// 乱数の表がめったに通らない道を通る、手作りの表：名前・書体・10 字・1 つ目の軸の座標（端の半分までの、上の 8 桁）。
 pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
     let gdef = |list: &[(u16, u16)]| GdefSpec { classes: Some(Classes::of(list)), ..GdefSpec::default() };
@@ -112,11 +118,12 @@ pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
     let two = |to| Sub::Covers([vec![], vec![Cover::of(&[1]), Cover::of(&[2])], vec![]], vec![(0, to)]);
     let deep = |k: u16| Lookup::new(5, vec![call(1, 0, k + 1), two(k + 1)]);
     let single = Lookup::new(1, vec![Sub::Single(vec![(1, 2)])]);
-    let mutual = |k: u16| Lookup::new(5, vec![call(2, 0, k)]);
+    let mutual = |k: u16| Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[2])], vec![]], vec![(0, k); 3])]);
     let regions: Vec<Vec<[i16; 3]>> = (0..1100).map(|k| vec![[0, 1 + k, 1 << 14]]).collect();
     let rows = VarData { regions: vec![0, 7, 1099], words: 3, long: false, rows: vec![vec![100, -30, 200]] };
     let varied = Value { nums: [1, 0, 0, 0], vars: [Some((0, 0)), None, None, None] };
     let gsub = |lookups| Spec { gsub: layout(b"liga", lookups), ..Spec::default() };
+    let large = large_tables();
     let axis = fvar(&[(*b"AAAA", [-1 << 16, 0, 1 << 16])], &[]);
     let fonts = [
         ("nested-joins", joined(vec![]), "acbdecadbc"),
@@ -141,6 +148,7 @@ pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
             Spec { kern: vec![(1, KernPairs::Sorted(vec![(2, 2, 90)]))], ..gsub(vec![mutual(1), mutual(0)]) },
             "bbbbbbbbbb",
         ),
+        ("large-tables", large, "fcbedaacda"),
         (
             "many-regions",
             Spec {
@@ -154,6 +162,60 @@ pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
     let coord = |name| if name == "many-regions" { 0x40 } else { 0 };
     let build = |spec: Spec| spec.tables(lettered(&CHARS, 16)).table(b"fvar", axis.clone());
     fonts.into_iter().map(|(name, spec, text)| (name, build(spec), text, coord(name))).collect()
+}
+
+/// カバレッジ・分類・記号の組・組の値の表が、どれも 40 件より多い（2 分の探索の手間を払う）表。使うのは、どれも 1〜3 件。
+fn large_tables() -> Spec {
+    let pads = || (20..100u16).step_by(2);
+    let wide = |g: u16| Cover::of(&[g].into_iter().chain(pads()).collect::<Vec<_>>());
+    let ranged = |own: &[(u16, u16)]| Classes {
+        list: own.iter().copied().chain(pads().map(|g| (g, 1 + g / 2 % 2))).collect(),
+        ranges: true,
+    };
+    let single = |own: &[(u16, u16)]| {
+        Lookup::new(1, vec![Sub::Single(own.iter().copied().chain(pads().map(|g| (g, g))).collect())])
+    };
+    let at = |k: i16| Anchor::new(k, 3 * k);
+    let marks = |own: &[u16]| own.iter().copied().chain(pads()).map(|g| (g, 0, at(g as i16))).collect::<Vec<_>>();
+    let bases = |own: u16| [own].into_iter().chain(pads()).map(|g| (g, vec![Some(at(100))])).collect::<Vec<_>>();
+    let second = |own: u16, v: i16| {
+        [own].into_iter().chain(pads()).map(|g| (g, Value::advance(v), Value::default())).collect::<Vec<_>>()
+    };
+    // f を a に。間の記号 c を分類で飛ばして a の後ろの b を、記号 d を組で飛ばして e の後ろの a を置き換える
+    let rule = Rule { input: vec![2], records: vec![(1, 3)], ..Rule::default() };
+    let by_class = Sub::Classes(
+        wide(1),
+        [Classes::default(), ranged(&[(1, 1), (2, 2)]), Classes::default()],
+        vec![None, Some(vec![rule])],
+    );
+    let after = Sub::Covers([vec![wide(5)], vec![wide(1)], vec![]], vec![(0, 3)]);
+    let gsub = vec![
+        single(&[(6, 1)]),
+        Lookup { flag: 0x200, ..Lookup::new(5, vec![by_class]) },
+        Lookup { filter: Some(0), ..Lookup::new(6, vec![after]) },
+        single(&[(1, 10), (2, 11)]),
+    ];
+    let rows = (0..3).map(|a| (0..3).map(|b| (Value::advance(5 * a + b), Value::default())).collect()).collect();
+    let pairs = [
+        Sub::Pairs([4, 0], vec![(1, second(11, 7))]),
+        Sub::PairClasses([4, 0], wide(10), [ranged(&[(10, 2)]), ranged(&[(1, 1)])], rows),
+    ];
+    let gpos = vec![
+        Lookup { flag: 8, ..Lookup::new(2, pairs.to_vec()) },
+        Lookup::new(4, vec![Sub::Marks(1, marks(&[3, 4]), bases(1))]),
+        Lookup::new(6, vec![Sub::Marks(1, marks(&[4]), bases(3))]),
+    ];
+    Spec {
+        gdef: Some(GdefSpec {
+            classes: Some(ranged(&[(1, 1), (2, 1), (3, 3), (4, 3), (5, 1), (6, 1)])),
+            mark_classes: Some(ranged(&[(3, 1), (4, 2)])),
+            mark_sets: Some(vec![wide(3)]),
+            store: None,
+        }),
+        gsub: Some(LayoutSpec::simple(&[(*b"liga", vec![0, 1, 2])], gsub)),
+        gpos: Some(LayoutSpec::simple(&[(*b"mark", vec![0, 1, 2])], gpos)),
+        kern: Vec::new(),
+    }
 }
 
 /// 種にする爆弾の、名前・大きさ・くり返す 10 字。ファイルを 8 KiB より小さく保ったまま、40 字で頭打ちに当たる大きさ（計画の頭打ちは、この

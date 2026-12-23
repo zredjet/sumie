@@ -1,10 +1,16 @@
 //! `kern` 表の試験（表は手作り。値の半分を前の字形の送りに、残りを今の字形に足す）。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used)]
 
-use sumie_testkit::font_gen::ot::{Classes, KernPairs, KernSub, LayoutSpec, Spec, kern};
+use std::sync::Arc;
+
+use sumie_testkit::font_gen::ot::{Classes, KernPairs, KernSub, LayoutSpec, Spec, kern, lettered};
 
 use super::*;
-use crate::text::ot::tests::{PLAIN, Try, classes, places, places_by};
+use crate::error::Stage;
+use crate::font::FaceNo;
+use crate::text::ot::plan::{Ask, FontFeature};
+use crate::text::ot::tests::{CHARS, PLAIN, Try, classes, places, places_by};
+use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 const ON: Try<'static> = Try { features: &[(*b"kern", 1, 0, false)], ..PLAIN };
 
@@ -54,6 +60,37 @@ fn subtables_stop_at_the_limit() {
     assert_eq!(
         [63, 64, 65].map(|n| places_by(&many(n), "ab", ON)),
         ["1+566 2+569@63,0", "1+567 2+570@64,0", "1+567 2+570@64,0"]
+    );
+}
+
+/// 歩数が尽きたら、そこまでの組だけを詰める。副表に入る 1 歩と、字形ごとの 1 歩。
+#[test]
+fn kerning_stops_when_the_steps_run_out() {
+    let one = spec(vec![(1, sorted(&[(1, 2, 10), (2, 1, 20)])), (1, sorted(&[(1, 2, 100)]))]);
+    let data = Arc::new(one.tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+    let feature = FontFeature { tag: KERN, value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+    let plan =
+        Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] }).unwrap();
+    let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));
+    let run = |n: u64| {
+        let (mut steps, mut pos) = (Steps::fixed(n), [GlyphPos::default(); 3]);
+        apply(&budget, &mut steps, &layout, (&plan, &[]), &glyphs, &mut pos, || Ok(())).unwrap();
+        (pos.map(|p| p.x_advance), steps.exhausted())
+    };
+    assert_eq!(
+        [0, 2, 3, 4, 6, 7, 8].map(run),
+        [
+            ([0, 0, 0], true),
+            ([0, 0, 0], true),
+            ([5, 5, 0], true),
+            ([5, 15, 10], true),
+            ([5, 15, 10], true),
+            ([55, 65, 10], true),
+            ([55, 65, 10], false),
+        ]
     );
 }
 

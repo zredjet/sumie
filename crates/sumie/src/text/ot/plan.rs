@@ -97,7 +97,7 @@ pub(super) struct Planned {
     from: u32,
     to: u32,
     /// 字の範囲で変わらないときの値（0 でない）
-    value: u32,
+    pub(super) value: u32,
 }
 
 impl Plain for Planned {}
@@ -236,7 +236,9 @@ impl<'b> Plan<'b> {
         let Plan { wanted, lookups, links, .. } = self;
         let Some(out) = lookups.get_mut(side as usize) else { return Ok(()) };
         let mut before = None;
+        let budget = links.budget();
         for &e in entries {
+            budget.spend(1)?;
             if before == Some(e) {
                 continue;
             }
@@ -302,21 +304,15 @@ impl<'b> Plan<'b> {
         self.wanted.get(at).filter(|w| w.feature.tag == tag)
     }
 
-    /// 字 `source` での、lookup `p` の値（0 なら当てない）と、見た feature の数。いくつもの feature が指していれば、名前の順で
-    /// 初めの 0 でないもの。
-    pub(super) fn lookup_value(&self, p: &Planned, ranges: &[FeatureRange], source: u32) -> (u32, u64) {
-        if !p.ranged {
-            return (p.value, 0);
-        }
-        let mut seen = 0u64;
-        for &k in self.links.as_slice().get(p.from as usize..p.to as usize).unwrap_or(&[]) {
-            seen = seen.saturating_add(1);
-            let value = self.wanted.get(k as usize).map_or(1, |w| value_at(&w.feature, ranges, source));
-            if value != 0 {
-                return (value, seen);
-            }
-        }
-        (0, seen)
+    /// 字の範囲で値の変わる lookup `p` を指す feature（[`Plan::linked_value`] に渡す番号。名前の順）。範囲がなければ `None`：どの字でも
+    /// `p.value`。
+    pub(super) fn ranged_links(&self, p: &Planned) -> Option<&[u32]> {
+        p.ranged.then(|| self.links.as_slice().get(p.from as usize..p.to as usize).unwrap_or(&[]))
+    }
+
+    /// 字 `source` での、番号 `link` の feature の値（いつも当てる feature は 1）。
+    pub(super) fn linked_value(&self, link: u32, ranges: &[FeatureRange], source: u32) -> u32 {
+        self.wanted.get(link as usize).map_or(1, |w| value_at(&w.feature, ranges, source))
     }
 
     /// 字 `source` での、feature `tag` の値（求めていなければ 0）。
@@ -344,6 +340,7 @@ fn wanted<'b>(budget: &'b Budget<'b>, features: &[FontFeature]) -> Result<MVec<'
     stable_sort(budget, all.as_mut_slice(), |a, b| a.feature.tag < b.feature.tag)?;
     let mut out: MVec<'b, Wanted> = MVec::with_capacity(budget, all.len())?;
     for &w in all.as_slice() {
+        budget.spend(1)?;
         match out.last_mut().filter(|o| o.feature.tag == w.feature.tag) {
             Some(o) => (o.feature.value, o.feature.ranged) = (w.feature.value, w.feature.ranged),
             None => out.push(w)?,

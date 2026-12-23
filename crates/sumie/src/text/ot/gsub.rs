@@ -8,6 +8,7 @@ use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, OTHER_COMBINING, 
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{Lookup, array16, sub, table_at};
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, u16_at};
@@ -27,6 +28,8 @@ pub(crate) fn substitute<'b>(
     let Some(table) = layout.side_table(Side::Gsub) else { return Ok(()) };
     let mut ligatures = 0u16;
     for &now in plan.lookups(Side::Gsub) {
+        // lookup がなくても、字形が 1 つもなくても払う（計画を覚えていれば、区切りごとに回る）
+        budget.spend(cost::SHAPE_STEP)?;
         let Some(lookup) = table.lookup(now.index, Side::Gsub.extension()) else { continue };
         let mut cx = Cx::new(budget, steps, (layout.gdef, table), (plan, Side::Gsub), ranges, now);
         let mut run = Run { buffer: &mut *buffer, ligatures: &mut ligatures };

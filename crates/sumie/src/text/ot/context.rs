@@ -240,11 +240,18 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         }
     }
 
-    /// 今の lookup の、字形 `g` での値（0 なら当てない）。
+    /// 今の lookup の、字形 `g` での値（0 なら当てない）。いくつもの feature が指していれば、名前の順で初めの 0 でないもの。
     pub(super) fn own_value(&mut self, g: &Glyph) -> Result<u32, Stop> {
-        let (value, seen) = self.plan.lookup_value(&self.now, self.ranges, g.source);
-        self.take_steps(seen)?;
-        Ok(value)
+        let plan = self.plan;
+        let Some(links) = plan.ranged_links(&self.now) else { return Ok(self.now.value) };
+        for &k in links {
+            self.take_steps(1)?;
+            let value = plan.linked_value(k, self.ranges, g.source);
+            if value != 0 {
+                return Ok(value);
+            }
+        }
+        Ok(0)
     }
 
     /// 合わなければ飛ばしてよい、見えない字か。ZWJ は、feature が飛ばすと決めるか文脈なら飛ばす。ZWNJ とほかの字に効く字は、GPOS なら

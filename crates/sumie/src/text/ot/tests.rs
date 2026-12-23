@@ -15,7 +15,16 @@ use sumie_testkit::font_gen::ot::{
 };
 use sumie_testkit::font_gen::{cmap, cmap12};
 
+use super::plan::{Ask, FontFeature, Plan};
+use super::{Layout, gpos, gsub};
+use crate::budget::Budget;
+use crate::cost;
+use crate::error::Stage;
+use crate::font::FaceNo;
+use crate::font::sfnt::Tag;
 use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
+use crate::text::buffer::GlyphBuffer;
+use crate::text::steps::Steps;
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 /// 字形 1〜12 の字（9 からの 4 つは、壊れた GDEF を見分ける字）。送りは 500＋3×番号。
@@ -113,6 +122,32 @@ pub(super) fn single(map: &[(u16, u16)]) -> Lookup {
 
 pub(super) fn point(x: i16, y: i16) -> Option<Anchor> {
     Some(Anchor::new(x, y))
+}
+
+/// 覚えた計画で組むとき、当てるもののない lookup（表にない番号・字形の残っていない並び）も、1 つずつ手間を払う。
+#[test]
+fn a_remembered_plan_pays_for_every_lookup() {
+    const N: u16 = 1000;
+    let on: Vec<u16> = (0..N).map(|k| if k < N / 2 { k } else { 5000 + k }).collect();
+    let lookups = vec![single(&[(1, 2)]); usize::from(N / 2)];
+    let spec = Spec { gsub: layout(&on, lookups.clone()), gpos: layout(&on, lookups), ..Spec::default() };
+    let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+    let feature = FontFeature { tag: Tag(TEST), value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+    let plan =
+        Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] }).unwrap();
+    let mut steps = Steps::new(0);
+    let least = u64::from(N) * cost::SHAPE_STEP;
+    let before = budget.work();
+    let mut buffer = GlyphBuffer::new(&budget, 0);
+    gsub::substitute(&budget, &mut steps, &layout, &plan, &[], &mut buffer).unwrap();
+    let middle = budget.work();
+    let mut placing = gpos::Placing::new(&budget, &[], &mut []).unwrap();
+    placing.place(&budget, &mut steps, &layout, &plan, &[]).unwrap();
+    assert!(middle - before >= least && budget.work() - middle >= least, "{before} {middle} {}", budget.work());
+    assert_eq!(steps.left(), Steps::new(0).left());
 }
 
 /// 表のない書体は、字のまま。

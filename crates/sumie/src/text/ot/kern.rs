@@ -9,6 +9,7 @@ use super::gdef::SKIP_MARKS;
 use super::plan::{FeatureRange, Plan};
 use super::table::pay_search;
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, i16_at, tail, u16_at, u32_at};
@@ -49,8 +50,14 @@ fn subtables(d: &[u8]) -> impl Iterator<Item = Subtable<'_>> {
 
 /// 並びと交わる向きに動かす副表があるか。縦の並びの副表も数える（当てない副表でも、あれば記号をずらさない。HarfBuzz を動かした
 /// 結果と同じ）。副表は多くて数個で、壊れた表でも 6 バイトずつ離れているとは限らないので、見る数を限る。
-pub(super) fn has_cross_stream(d: &[u8]) -> bool {
-    subtables(d).take(MAX_SUBTABLES).any(|s| s.0 & CROSS_STREAM != 0)
+pub(super) fn has_cross_stream(budget: &Budget<'_>, d: &[u8]) -> Result<bool, Error> {
+    for (coverage, _) in subtables(d).take(MAX_SUBTABLES) {
+        budget.spend(cost::SHAPE_LIGHT)?;
+        if coverage & CROSS_STREAM != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `kern` 表を当てる。計画の feature `kern` の値が 0 の字は詰めない。1 歩は、副表 1 つに

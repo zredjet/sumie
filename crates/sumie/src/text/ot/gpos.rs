@@ -15,6 +15,7 @@ use super::gdef::{COMBINING, MARK, MULTIPLIED, OTHER_COMBINING, SKIP_MARKS};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, pay_search, sub};
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::bytes::{Records, i16_at, offset16_at, tail, u16_at};
 use crate::font::varstore::round_delta;
@@ -76,6 +77,8 @@ impl<'g, 'b> Placing<'g, 'b> {
     ) -> Result<(), Error> {
         let Some(table) = layout.side_table(Side::Gpos) else { return Ok(()) };
         for &now in plan.lookups(Side::Gpos) {
+            // GSUB と同じく、当てるものがなくても払う
+            budget.spend(cost::SHAPE_STEP)?;
             let Some(lookup) = table.lookup(now.index, Side::Gpos.extension()) else { continue };
             let mut cx = Cx::new(budget, steps, (layout.gdef, table), (plan, Side::Gpos), ranges, now);
             (self.at, self.base, self.searched) = (0, None, 0);

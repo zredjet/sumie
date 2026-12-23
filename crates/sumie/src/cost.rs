@@ -488,7 +488,7 @@ pub(crate) const fn ot_search(n: u64) -> u64 {
 }
 
 /// OpenType の表で区切り 1 つを組む手間（計画を作る分と、書体から字形と送りを引く分を含む）の上：`plan` は計画を作った歩数（集めた
-/// lookup の並べ替えを含むので、1 歩が重い）、`axes` は可変の領域の数 × 軸の数、`steps` は引いた歩数（軽い仕事は `lights` 個で 1 歩。軽い
+/// lookup の並べ替えと、当てるときに lookup を順に回す分を含めて、1 歩が約 105）、`axes` は可変の領域の数 × 軸の数、`steps` は引いた歩数（軽い仕事は `lights` 個で 1 歩。軽い
 /// 仕事 1 個に、いちばん大きな表の探索が 3 度まで付く）、`glyphs` は置き換えたあとの字形の数。
 /// 見積もりは文字を実際に組むので使わない：手間が歩数と字形の数に比例することを、変異の試験とファズで確かめる。
 #[allow(dead_code, reason = "fuzzing::shape_ot が照らす")]
@@ -497,7 +497,7 @@ pub(crate) const fn ot_shape(chars: u64, plan: u64, axes: u64, steps: u64, light
     let light = SHAPE_LIGHT.saturating_add(search.saturating_mul(3));
     let step = light.saturating_mul(lights).saturating_add(80);
     let glyph = search.saturating_mul(4).saturating_add(64);
-    plan.saturating_mul(64)
+    plan.saturating_mul(128)
         .saturating_add(axes.saturating_mul(VAR_AXIS.saturating_add(16)))
         .saturating_add(steps.saturating_mul(step))
         .saturating_add(chars.saturating_add(glyphs).saturating_mul(glyph))

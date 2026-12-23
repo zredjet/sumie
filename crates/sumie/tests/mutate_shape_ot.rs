@@ -17,7 +17,7 @@ use sumie::fuzzing::{Check, OT_TAIL, OtInput, OtOutcome, ot_shape, ot_shape_most
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::ot::hostile::{KINDS, Part, SMALL, TAIL, bombs, random_file, seeds};
+use sumie_testkit::font_gen::ot::hostile::{CRAFTED, KINDS, Part, SMALL, TAIL, bombs, random_file, seeds};
 use sumie_testkit::stack::on_small_stack;
 
 fn set_of(file: &[u8]) -> Option<FontSet> {
@@ -173,6 +173,23 @@ fn seeds_of_bombs_reach_the_limits() {
         assert_eq!((out.capped, out.complex, out.exhausted), limits_of(name, true), "{name} {out:?}");
         let plain = [b"GPOS", b"GSUB", b"kern"].iter().fold(font, |f, t| without(&f, t));
         assert!(shape_ot(&set_of(&plain).unwrap(), &tail, &Never).digest != out.digest, "{name}：何も当たらない");
+    }
+}
+
+/// 手作りの種は、挙げた型の lookup が結果に効く。`spent-kern` は GSUB で歩数を使い切り、`kern` 表を当てない。
+#[test]
+fn crafted_seeds_do_what_they_say() {
+    let seeds = effective_seeds();
+    for (name, parts) in CRAFTED {
+        let file = &seeds.iter().find(|s| s.0 == name).unwrap().1;
+        for &p in parts {
+            assert!(works(file, &[p]), "{name}：{p:?}");
+        }
+        let (font, tail) = split(file);
+        assert_eq!(shape_ot(&set_of(&font).unwrap(), &tail, &Never).exhausted, name == "spent-kern", "{name}");
+        // GSUB で使い切ったあとは、`kern` 表があってもなくても同じ
+        let digest = |f: &[u8]| shape_ot(&set_of(f).unwrap(), &tail, &Never).digest;
+        assert_eq!(digest(&font), digest(&without(&font, b"kern")), "{name}");
     }
 }
 

@@ -36,7 +36,8 @@ deletions 36 5912be0396d0ae16
 mark-on-chain 52 bd677c3802f6e287
 wide-growth 1087 84e766815adcbfe0
 too-deep 2022 4e0f8a034b57496e
-spent-kern 2634 03d0a7d38b590689
+spent-kern 26624 4e0f8a034b57496e
+large-tables 116 07a7a0f5921983db
 many-regions 28 9768e5a4a7306e2d
 long-doubling 2403 c49c8ac2d43eb325
 long-nested-doubling 57632 39ec25270ab1217d
