@@ -40,7 +40,8 @@ pub(crate) struct TextChar {
     pub(crate) c: char,
     /// 値の組の番号（[`TextInput::styles`]）
     pub(crate) style: u32,
-    /// `x` か `y` を書いた字か（頭の字も）。ここで区切り、合字をほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
+    /// この字の前で、いつも切るか：`x` か `y` を書いた字と頭の字、画面への倍率が 1 でないときの文字の節の頭など（立てる所は L が決める。
+    /// 結合の記号に書いた `x`・`y` は数えない）。ここで区切り、まとまりも切り、合字をほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
     pub(crate) placed: bool,
     pub(crate) pad: [u8; 3],
 }

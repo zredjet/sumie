@@ -84,11 +84,14 @@ fn boundaries_in_one_style() {
         ("a☃a", "0:a☃a"),
         // 空白・見えない字・改行では切れない
         ("a\u{200b}a\u{a0}a\na", "0:a\u{200b}a\u{a0}a\na"),
-        // `x`・`y` の付いた字の前（まとまりの途中では切れない）
+        // `x`・`y` の付いた字の前（まとまりも切れる。Chrome 159）
         ("a|a", "0:a|0:a"),
         ("|aa", "0:aa"),
         ("a| |a", "0:a|0: |0:a"),
-        ("e|\u{301}a", "0:e\u{301}a"),
+        ("e|\u{301}a", "0:e|0:\u{301}a"),
+        ("กำ", "0:กำ"),
+        ("ก|ำa", "0:ก|0:ำ|0:a"),
+        ("\u{1f1ef}|\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
         // タイ文字の組（区切りの切り方で、AAT の書体の字の形が変わる）
         ("ก่ ป่", "0:ก่ ป่"),
         ("ก่aป่", "0:ก่|0:a|0:ป่"),
@@ -210,10 +213,10 @@ fn small_capitals() {
         doc.text(plain, "1");
         doc.text(s, "\u{301}1\u{301}");
         doc.text(plain, "1");
-        doc.text(s, "\u{fe0f}\u{301}\u{ad}\u{301}");
+        doc.text(s, "\u{fe0f}\u{301}\u{ad}\u{301}|\u{301}1");
         assert_eq!(
             show(&doc, &fonts()),
-            "0:\u{301}\u{323}|0~:1|0:1|0:\u{301}|0~:1\u{301}|0:1|0~:\u{fe0f}\u{301}\u{ad}\u{301}"
+            "0:\u{301}\u{323}|0~:1|0:1|0:\u{301}|0~:1\u{301}|0:1|0~:\u{fe0f}\u{301}\u{ad}\u{301}|0:\u{301}|0~:1"
         );
     }
     // `font-synthesis` が許さなければ、そのまま
@@ -236,6 +239,33 @@ fn small_capitals() {
     })
     .unwrap();
     assert_eq!(asked, [(0, Script::LATN, 0), (0, Script::KANA, 0), (1, Script::HANI, 0)]);
+}
+
+/// 合成済みの字だけを持つ書体は、分けて書いた字でも替わらず、合成済みの字で組む（Chrome 159。手元の書体の 86 組で同じ）。代わりの
+/// 書体は記号も持つ。
+#[test]
+fn composed_letters_keep_the_font() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "xeéñnがかйи"),
+        char_font("Fall", "Regular", 400, "eénかиxが\u{301}\u{303}\u{3099}\u{306}"),
+    ]);
+    for (apart, whole) in [("e\u{301}", 'é'), ("n\u{303}", 'ñ'), ("か\u{3099}", 'が'), ("и\u{306}", 'й')] {
+        for around in ["", "x"] {
+            let mut doc = Doc::default();
+            let s = doc.style(&["Main"], "", |_| {});
+            doc.text(s, &format!("{around}{apart}{around}"));
+            with(&doc, &set, false, |items, b| {
+                assert!(items.items.as_slice().iter().all(|i| i.face.0 == 0), "{apart}");
+                assert!(items.clusters.as_slice().iter().all(|c| c.missing() == Missing::Nothing), "{apart}");
+                let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+                for i in items.items.as_slice() {
+                    items.normalize(&doc.input(), i, false, &mut n, &mut out).unwrap();
+                }
+                let got: String = out.as_slice().iter().map(|c| c.c).collect();
+                assert_eq!(got, format!("{around}{whole}{around}"));
+            });
+        }
+    }
 }
 
 /// 太字と斜体の合成の印。

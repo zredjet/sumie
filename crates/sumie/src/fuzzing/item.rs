@@ -574,12 +574,12 @@ fn check_items<'b>(
         Some((a, b)) => input.alike(budget, a, b),
         None => Ok(false),
     };
-    // 値の組の中身が同じ続きごとに、まとまりに分ける
+    // 値の組の中身が同じ続きを、`placed` の字の前でも切ってから、まとまりに分ける
     let mut want: MVec<'b, u32> = MVec::new(budget);
     let mut from = 0usize;
     while from < input.chars.len() {
         let mut to = from.saturating_add(1);
-        while to < input.chars.len() && same_style(from, to)? {
+        while input.chars.get(to).is_some_and(|c| !c.placed) && same_style(from, to)? {
             to = to.saturating_add(1);
         }
         let mut found = MVec::new(budget);
@@ -591,7 +591,7 @@ fn check_items<'b>(
     }
     let all = built.items.clusters.as_slice();
     if all.len() != want.len() || all.iter().zip(want.as_slice()).any(|(c, &w)| c.end != w) {
-        return Ok(Some("まとまりが、値の組ごとに UAX #29 で分けた答えと違う"));
+        return Ok(Some("まとまりが、切れ目ごとに UAX #29 で分けた答えと違う"));
     }
     // 前のまとまりの、書体・縮めるか・大文字か・種類と、区切りの番号
     let mut last: Option<(usize, FaceNo, bool, bool, Script)> = None;
@@ -614,9 +614,9 @@ fn check_items<'b>(
         let mut pick = selector.pick(&font, chars.as_slice())?;
         let lang = CaseLang::of(input.lang(style));
         let changes = upper(first.c, lang).as_slice() != [first.c];
-        // 値の組の続きの頭にある結合の記号は、従う字がないので替えない
+        // 前の字とつながらない結合の記号は、従う字がないので替えない
         let run_head = match last {
-            Some((before, ..)) => !same_style(before, start)?,
+            Some((before, ..)) => first.placed || !same_style(before, start)?,
             None => true,
         };
         let own = style.synth_caps && !pretend_caps(pick.face, script) && !(run_head && props(first.c).ccc() > 0);

@@ -3,7 +3,8 @@
 //! 字のまとまり（UAX #29）ごとに書体を選び、次のどれかが変わる所で切る（どれも Chrome 159 と照らした）：
 //!
 //! - 値の組の中身（[`TextInput::alike`]。色のような組版に効かない値では切れない）。まとまりも、ここで必ず切れる
-//! - まとまりの頭の字に `x`・`y` が付いている（まとまりの途中の `x`・`y` は、区切りを作らない）
+//! - [`TextChar::placed`](super::input::TextChar::placed) の字（`x`・`y` を書いた字など）の前。まとまりも切れる（国旗の 2 字も、ZWJ の
+//!   絵文字の並びも。記号に書いた `x`・`y` は、立てる側が数えない）
 //! - 文字の種類（[`super::script`]。全体で 1 度に決める）
 //! - 選んだ書体
 //! - 小型の大文字を合成するときの、縮める字と縮めない字の境
@@ -137,7 +138,7 @@ impl<'b> TextItems<'b> {
         let edge = |run: usize| scripts.get(run).and_then(|r| usize::try_from(r.end).ok()).unwrap_or(usize::MAX);
         let script = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
         // 今のまとまりの始まり
-        let mut start = ClusterStart { at: 0, cut: true, fresh: true };
+        let mut start = ClusterStart { at: 0, cut: true, apart: true };
         let mut before = None::<u32>;
         for (i, c) in input.chars.iter().enumerate() {
             budget.spend(cost::ITEM_CHAR)?;
@@ -146,14 +147,15 @@ impl<'b> TextItems<'b> {
                 Some(b) => input.alike(budget, b, c.style)?,
             };
             before = Some(c.style);
-            if !same {
+            let apart = !same || c.placed;
+            if apart {
                 breaker = Breaker::new();
             }
             let next_script = i >= edge(run);
             let splits = breaker.next(props(c.c)) || next_script;
             if splits && i > 0 {
                 work.add_cluster(start, i, script(run))?;
-                start = ClusterStart { at: i, cut: !same || next_script || c.placed, fresh: !same };
+                start = ClusterStart { at: i, cut: apart || next_script, apart };
             }
             if next_script {
                 run = run.saturating_add(1);
@@ -206,8 +208,8 @@ struct ClusterStart {
     at: usize,
     /// ここで区切りを切る
     cut: bool,
-    /// 値の組の続きの頭
-    fresh: bool,
+    /// 前の字とのつながりがない（値の組の続きの頭か、`placed` の字）
+    apart: bool,
 }
 
 /// 区切りを作る途中。
@@ -255,8 +257,8 @@ impl<F: FnMut(FaceNo, Script, u32) -> Result<bool, Error>> Itemizer<'_, '_, '_, 
         let synthetic = style.synth_caps && !matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let range = TextRange { from: number(start.at)?, to: number(to)? };
-        // 結合の記号は基の字の扱いに従う。基の字のない、値の組の頭の記号は、そのままの大きさ
-        let alone = start.fresh && props(first.c).ccc() != 0;
+        // 結合の記号は基の字の扱いに従う。前の字とのつながりがなければ、そのままの大きさ
+        let alone = start.apart && props(first.c).ccc() != 0;
         if synthetic && !alone && !(self.has_caps)(pick.face, script, first.style)? {
             how = treat(style.caps, changes(first.c, CaseLang::of(self.input.lang(style))));
             if let Some(cased) = self.out.cased.as_ref().filter(|_| how.upper) {
