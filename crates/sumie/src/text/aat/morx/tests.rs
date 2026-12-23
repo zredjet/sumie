@@ -666,6 +666,15 @@ fn steps_of_rearrangements_and_insertions() {
     // 終わりから当てる副表では、終わりから探す
     let back = |text: &str| steps(5 | DESCENDING, put(3, 1, 3), text);
     assert_eq!(back("CAAAA") - back("AAAAC"), 4 + 4);
+    // 印のそばへ戻って挿す：書き終わった所との差。後ろに挿したあとは、そばの字形も書いた側に入る
+    let back_to = |text: &str, flags: u16| {
+        let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+        let m =
+            machine(6, &[(1, 5), (3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 0x8000, &[N, N]), (0, flags, &[N, 0])]);
+        steps(5, insertion(&m, &[20], ALL), text)
+    };
+    let more = |flags: u16| ["CA", "CAA", "CAAA"].map(|t| back_to(t, flags) - back_to(t, 0x20));
+    assert_eq!([more(1), more(0x401)], [[1, 4, 7], [1, 3, 5]]);
     // 合字の両端がもう前の字形のまとまりに入っていれば、外は見ない（C のあとに 20 を `count` 個挿し、C と 1 つ目の 20 を合わせる：まとめる
     // 字形 2 つと、動き 2 つ）
     let join = |count: u16, perform: u16| {
@@ -703,6 +712,18 @@ fn rearrangements_after_the_last_mark() {
     assert_eq!(run(true, Some(4), "EDCBCAE"), "5=0 4=1 3=1 1=1 2=1 3=1 5=6");
     assert_eq!(run(false, None, "EACBCDE"), "5=0 3=1 2=1 1=1 3=1 4=1 5=1");
     assert_eq!(run(true, None, "EDCBCAE"), "5=0 4=0 3=0 1=0 2=0 3=0 5=6");
+}
+
+/// 文の終わりで終わりの印が付けば、範囲は並びの最後の字形まで（期待値は HarfBuzz の出力）。
+#[test]
+fn rearrangements_ending_at_the_end_of_the_text() {
+    let run = |verb: u16| {
+        let start: &[u16] = &[0, 0, 0, 0, 1];
+        let entries: [(u16, u16, &[u16]); 4] = [(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2000 | verb, &[])];
+        let m = machine(5, &[(1, 4)], &[start, start, &[3, 2, 2, 2, 2]], &entries);
+        ids(0, rearrangement(&m, ALL), "ABC")
+    };
+    assert_eq!([1, 2, 3, 5].map(run), ["2=0 3=0 1=0", "3=0 1=0 2=0", "3=0 2=0 1=0", "3=0 2=0 1=0"]);
 }
 
 /// 4 字形からの並びでは、置き換わった字形しか動き出せない機械も流す（期待値は HarfBuzz の出力）。並びにはもう A がないので、3 字形までは

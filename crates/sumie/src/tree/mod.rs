@@ -197,7 +197,7 @@ pub(crate) fn code_later(c: u8) -> Option<crate::error::Later> {
     LATERS.get(usize::from(c.checked_sub(1)?)).copied()
 }
 
-/// 型紙の印にできる種類の表（符号は位置 ＋ 1。版の中で並びを変えない）。
+/// 型紙の印にできる種類の表（符号は位置 ＋ 1。木の中だけの番号で、外には出ない）。
 const LATERS: [crate::error::Later; 21] = {
     use crate::error::Later::*;
     [

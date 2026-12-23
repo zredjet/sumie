@@ -571,6 +571,8 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
     let to = |rng: &mut ChaCha| match rng.below(16) {
         0 => 0xffff,
         1 => 0,
+        // 書体にない番号
+        2 if rng.chance(1, 4) => u32::from(all) + rng.below(40) as u32,
         _ => rng.range(1, u64::from(all) - 1) as u32,
     };
     let map = |rng: &mut ChaCha| some_glyphs(rng, 10).into_iter().map(|g| (g, to(rng))).collect::<Vec<_>>();
@@ -584,7 +586,13 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
         }
         5 => {
             let verb = rng.range(1, 15) as u16;
-            let m = machine(rng, &[0x8000, 0x2000, 0x2000, verb], &[], &mut |_| vec![]);
+            let mut m = machine(rng, &[0x8000, 0x2000, 0x2000, verb], &[], &mut |_| vec![]);
+            // ときどき、遷移ごとに違う動き
+            if rng.chance(1, 3) {
+                for e in m.entries.iter_mut().filter(|e| e.1 & 0xf != 0) {
+                    e.1 = e.1 & !0xf | rng.range(1, 15) as u16;
+                }
+            }
             (0, rearrangement(&m, all))
         }
         6 => {
@@ -595,7 +603,8 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
             let some = |rng: &mut ChaCha| {
                 if many { rng.range(1, 31) as u16 } else { 1 << rng.below(2) | u16::from(rng.chance(1, 3)) }
             };
-            let flags = [0x8000, 0x800, 0x400, some(rng) << 5, some(rng)];
+            // 0x2000・0x1000 は、結果に効かない旗
+            let flags = [0x8000, 0x800, 0x400, 0x2000, 0x1000, some(rng) << 5, some(rng)];
             let m = machine(rng, &flags, &[0xffff, 0xffff], &mut |rng| vec![pick(rng), pick(rng)]);
             (5, insertion(&m, &with, all))
         }
@@ -690,7 +699,9 @@ pub fn random_morx(rng: &mut ChaCha) -> Vec<u8> {
                     let back = if rng.chance(1, 3) { DESCENDING } else { 0 };
                     let both = if rng.chance(1, 2) { BOTH } else { 0 };
                     let logical = if rng.chance(1, 3) { LOGICAL } else { 0 };
-                    (kind | back | both | logical, 1 << rng.below(3), body)
+                    // ときどき、縦だけの副表（使わない）
+                    let tall = if rng.chance(1, 16) { VERTICAL } else { 0 };
+                    (kind | back | both | logical | tall, 1 << rng.below(3), body)
                 })
                 .collect(),
         })
