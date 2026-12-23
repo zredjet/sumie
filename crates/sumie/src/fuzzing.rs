@@ -5990,7 +5990,11 @@ fn run_text_layout<'b>(
                 2 => ChunkAnchor::Middle,
                 _ => ChunkAnchor::End,
             },
-            keeps: if shape & 0x80 != 0 { KeptSpaces::Wrap } else { KeptSpaces::None },
+            keeps: match shape >> 5 {
+                0..4 => KeptSpaces::None,
+                4 => KeptSpaces::Pre,
+                _ => KeptSpaces::Wrap,
+            },
             pad: [0; 5],
         })?;
         open.push(to)?;
@@ -6021,10 +6025,9 @@ fn run_text_layout<'b>(
     let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
     let before = Before::of(budget);
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
+    // 破った範囲は、並びの外も、ほかと重なる所も指せる
     let listed = spans.as_slice().iter().flat_map(|s| [s.x, s.y, s.dx, s.dy]);
-    let listed = listed.fold(0u64, |n, l| n.saturating_add(u64::from(l.to.saturating_sub(l.from))));
-    // 破った範囲は、並びの外を指せる
-    let listed = if broken { numbers.len() as u64 } else { listed };
+    let listed = listed.fold(0u64, |n, l| n.saturating_add(l.of(numbers.as_slice()).len() as u64));
     let est = places_bound(count as u64, spans.len() as u64, listed, nodes.len() as u64);
     if !before.within(budget, est) {
         return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
@@ -6144,7 +6147,7 @@ fn run_text_layout<'b>(
         let inner = i > 0 && place.nodes.contains(&i) && owner(i) != owner(i.saturating_sub(1));
         let auto =
             input.style(c.style).is_some_and(|s| s.rendering != TextRendering::GeometricPrecision && s.size != 0.0);
-        let split = splits_at_joiner(&input, &place, i) || extends(c.c) && splits_after_indent(&input, &place, i);
+        let split = splits_at_joiner(&input, &place, i);
         if c.apart != (inner && auto && scale != 1.0 || split) {
             return Ok(Check::Violation("組みを切る印が、素朴な求め方と違う"));
         }
@@ -6429,7 +6432,8 @@ fn splits_at_joiner(
     start == i || (!held && owner.is_some_and(|s| s.keeps != KeptSpaces::None))
 }
 
-/// 文の頭の空白のすぐ後ろで、かけらが切れる字か：始めの節で、それより前が空白だけのもの。頭のほかに位置を書いた字があれば、切れない。
+/// 文の頭の空白のすぐ後ろで、文字の節の頭と同じに、かけらが切れる字か：始めの節で、それより前が空白だけのもの。頭のほかに位置を書いた字が
+/// あれば、切れない。
 fn splits_after_indent(
     input: &crate::text::input::TextInput<'_>,
     place: &crate::text::layout::PlaceInput<'_>,
@@ -6481,7 +6485,9 @@ fn naive_layout<'b>(
         v.get(i.saturating_sub(s.chars.from) as usize).or(v.last()).copied()
     };
     let spaced = |i: u32| around(i).any(|s| s.length > 0.0 && s.fit == LengthFit::Spacing);
-    let node = |i: u32| place.nodes.contains(&i);
+    // 文字の節の頭と、同じに扱う所
+    let node =
+        |i: u32| place.nodes.contains(&i) || splits_at_joiner(input, place, i) || splits_after_indent(input, place, i);
     let mark = |i: u32| {
         let c = input.chars.get(i as usize).map_or('a', |c| c.c);
         // Grapheme_Extend（肌の色の 5 字を除いた Extend）
@@ -6499,13 +6505,7 @@ fn naive_layout<'b>(
     let moved = |i: u32| shift(i, |s| s.dx).is_some() || shift(i, |s| s.dy).is_some();
     let cut = |i: u32| {
         let own = placed(i) || turned(i).is_some() || moved(i);
-        i == 0
-            || node(i)
-            || spaced(i)
-            || spaced(i.saturating_sub(1))
-            || (own && !mark(i))
-            || splits_at_joiner(input, place, i)
-            || splits_after_indent(input, place, i)
+        i == 0 || node(i) || spaced(i) || spaced(i.saturating_sub(1)) || (own && !mark(i))
     };
 
     // 画面の px の単精度から、16.16 の 0 の側へ
@@ -6765,7 +6765,6 @@ pub struct TextElement<'a> {
     pub word: f64,
     /// 縮めた大文字（書体にその字形がないとき。小文字の英字だけ）
     pub small: bool,
-    /// 空白を残す書き方か（`xml:space="preserve"`・`white-space: pre` など）
     /// 空白の残し方：まとめる・`pre`・`pre-wrap` か `break-spaces`
     pub keeps: u8,
     /// 合字（字の間が 0 のときの `ff`・`fi`・`fl`・`ffi`・`ffl`。字形は U+FB00〜U+FB04 のもの）

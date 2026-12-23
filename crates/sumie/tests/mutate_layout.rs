@@ -151,7 +151,7 @@ fn layouts_have_the_pinned_bits() {
     for case in cases(0x5eed_0702, 4_000, &seeds, DICT, 600) {
         all = (all ^ text_layout_ops(&case).digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "96f0df29f895945c");
+    assert_eq!(format!("{all:016x}"), "be93568bb785dde2");
 }
 
 /// 決まった回数だけ読んだら立つ中止の印。

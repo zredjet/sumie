@@ -7,10 +7,10 @@
 //!   `tspan` が並んでいても切れる）。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision`・大きさ 0 の字では
 //!   続けて組む。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
 //! - U+200C の前では、倍率によらず組みを切る（[`TextChar::apart`]）所が 2 つある。1 つは文字の節の頭。もう 1 つは、空白を残す書き方
-//!   （[`PlaceSpan::keeps`]）の節の途中で、ここではかけらも切る。ただし、節の途中の字に `x`・`y` を書くと、そこから節の終わりまでは切らない
-//!   （U+200C とそれに付いた字のすぐ後ろの字に書いたものは数えない）
-//! - [`KeptSpaces::Wrap`] の、文の頭に続く空白のすぐ後ろでは、かけらだけを切る（同じ節の中だけ。文の 2 字目より後ろのどこかに `x`・`y` を書けば、
-//!   切らない）。すぐ後ろが結合の記号なら、空白とまとまらないように、組みも切る
+//!   （[`PlaceSpan::keeps`]）の節の途中で、ここは文字の節の頭と同じに扱う（かけらも切る）。ただし、節の途中の字に `x`・`y` を書くと、そこから
+//!   節の終わりまでは切らない（U+200C とそれに付いた字のすぐ後ろの字に書いたものは数えない）
+//! - [`KeptSpaces::Wrap`] の、文の頭に続く空白のすぐ後ろは、文字の節の頭と同じに扱う：かけらだけを切り、組みは続く（同じ節の中だけ。文の 2 字目
+//!   より後ろのどこかに `x`・`y` を書けば、切らない）。すぐ後ろが結合の記号なら、節の境をまたぐまとまりの残りになる
 //! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字・上の 2 つの所で切れる
 
 use super::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
@@ -30,7 +30,8 @@ pub(crate) mod place_bits {
     pub(crate) const ROTATE: u32 = 1 << 4;
     /// この字の前でかけらを切る
     pub(crate) const CUT: u32 = 1 << 5;
-    /// 文字の節の頭の字（[`CUT`] と一緒に立つ）：前の字と 1 つのまとまりに組まれていても、この字からかけらを始める
+    /// 文字の節の頭の字と、それと同じに扱う字（U+200C と、文の頭の空白のすぐ後ろ）。[`CUT`] と一緒に立つ：前の字と 1 つのまとまりに組まれて
+    /// いても、残りのかけらのすぐ後ろでも、この字からかけらを始める
     pub(crate) const NODE: u32 = 1 << 6;
 }
 
@@ -173,8 +174,11 @@ pub(crate) fn assign_places<'b>(
             c.placed = false;
             after_joiner = after_joiner || joiner;
             // 前の字と別のまとまりに組まれたとき（書体が替わるなど）だけ読まれる
-            if spaced || spaced_before || split {
+            if spaced || spaced_before {
                 p.set |= place_bits::CUT;
+            }
+            if split {
+                p.set |= place_bits::CUT | place_bits::NODE;
             }
         } else {
             c.placed = no == 0 || p.set & (place_bits::X | place_bits::Y) != 0;
@@ -193,10 +197,9 @@ pub(crate) fn assign_places<'b>(
         (spaced_before, owner_before) = (spaced, owner);
     }
     if let Some(i) = indent.filter(|_| !parted).map(at)
-        && let (Some(c), Some(p)) = (chars.get_mut(i), out.get_mut(i))
+        && let Some(p) = out.get_mut(i)
     {
-        c.apart = c.apart || follows(c.c);
-        p.set |= place_bits::CUT;
+        p.set |= place_bits::CUT | place_bits::NODE;
     }
     Ok(out)
 }

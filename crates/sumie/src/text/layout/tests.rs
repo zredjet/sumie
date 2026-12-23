@@ -472,7 +472,7 @@ fn leading_spaces_stand_alone_when_wrapped() {
     assert_eq!(cuts("   "), (vec![], vec![0]));
     assert_eq!(cuts("\u{a0} ab"), (vec![], vec![0]));
     assert_eq!(cuts("  ~ab"), (vec![2], vec![0, 2]));
-    assert_eq!(cuts(" ^ab"), (vec![1], vec![0, 1]));
+    assert_eq!(cuts(" ^ab"), (vec![], vec![0, 1]));
     assert_eq!(cuts("~ ab"), (vec![], vec![0]));
     assert_eq!(joiner_cuts("  ab", &[at_chars(0, 4).keeps()], &[0]).1, [0]);
     // 節をまたがない。2 字目より後ろのどこかに `x`・`y` を書くと、切れない
@@ -483,6 +483,43 @@ fn leading_spaces_stand_alone_when_wrapped() {
     assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4))], &[0, 1]).1, [0, 1]);
     assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4).y(&[1.0; 2]))], &[0]).1, [0, 1]);
     assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4).dx(&[1.0; 2]))], &[0]).1, [0, 1, 2]);
+}
+
+/// 頭の空白のすぐ後ろの記号は、空白とのまとまりの残りになる：長さは 0 で、次の字はそのかけらに続き、書いた `rotate` は効かず、`dx` は後ろの字だけを
+/// 動かす（Chrome の実測）。
+#[test]
+fn a_mark_after_leading_spaces_is_left_over() {
+    let laid = lay;
+    let lay = |s: At| {
+        let glyphs = [(0, 500, [0, 0]), (0, 0, [0, 0]), (2, 500, [0, 0]), (3, 500, [0, 0])];
+        let c = Case::new(" \u{301}ab", &[At { keeps: KeptSpaces::Wrap, ..s }]).glyphs(&glyphs);
+        let l = laid(&c.style(|s| s.letter_spacing = 2.0));
+        let at = |c: &PlacedCell| {
+            let p = &l.pieces[c.piece as usize];
+            (c.chars.from, p.x + c.from, p.rotate)
+        };
+        l.cells.iter().map(at).collect::<Vec<_>>()
+    };
+    let all = at_chars(0, 4);
+    // 空白 5 ＋ 字の間 2
+    assert_eq!(lay(all), [(0, 0.0, 0.0), (1, 7.0, 0.0), (2, 7.0, 0.0), (3, 14.0, 0.0)]);
+    assert_eq!(lay(all.rotate(&[0.0, 30.0, 60.0])), [(0, 0.0, 0.0), (1, 7.0, 0.0), (2, 7.0, 0.0), (3, 14.0, 60.0)]);
+    assert_eq!(lay(all.dx(&[0.0, 3.0, 4.0])), [(0, 0.0, 0.0), (1, 7.0, 0.0), (2, 7.0, 0.0), (3, 21.0, 0.0)]);
+}
+
+/// 節の境で残った記号のすぐ後ろでも、空白を残す書き方の U+200C は新しいかけらを始める：`textLength` の項目に数える（Chrome の実測）。
+#[test]
+fn kept_joiners_do_not_join_the_leftover() {
+    let glyphs = [(0, 500, [0, 0]), (2, 0, [0, 0]), (3, 500, [0, 0])];
+    let spread = |s: At| {
+        let mut c = Case::new("e\u{301}\u{200c}b", &[s.length(40.0, LengthFit::Spacing)]).glyphs(&glyphs);
+        c.nodes = vec![0, 1];
+        lay(&c)
+    };
+    // 今の長さは 10：空きの 30 を、3 つか 2 つに配る
+    let all = at_chars(0, 4);
+    assert_heads(&spread(all.keeps()), &[(0, 0.0, 0.0), (1, 15.0, 0.0), (2, 25.0, 0.0), (3, 35.0, 0.0)]);
+    assert_heads(&spread(all), &[(0, 0.0, 0.0), (1, 20.0, 0.0), (3, 35.0, 0.0)]);
 }
 
 /// 空白を残す書き方の節の途中の字に `x`・`y` を書くと、その節のそれより後ろの U+200C では切れない。節の頭の字と、U+200C とその記号のすぐ後ろの字に
@@ -507,6 +544,8 @@ fn written_positions_keep_the_joiner_attached() {
     assert_eq!(joiner_cuts("ab~cd", &turned, &[0]).0, [2]);
     let held = at_chars(0, 5).x(&ONES[..2]).keeps();
     assert_eq!(joiner_cuts("ab~cd", &[held], &[0]), (vec![], vec![0, 1]));
+    // 節の頭の記号は、前の節の U+200C に付いたものと数えない
+    assert_eq!(joiner_cuts("a~^b~c", &[at_chars(0, 6).keeps(), at_chars(2, 6).y(&ONES[..2])], &[0, 2]).0, [1]);
     // 節が替われば、また切れる
     assert_eq!(joiner_cuts("ab~cd~e", &[at_chars(0, 7).x(&ONES[..2]).keeps()], &[0, 3]).0, [5]);
 }
@@ -902,13 +941,16 @@ fn steps_are_cut_to_fixed_point() {
     // 497 × 13.33 ÷ 1000 × 64 ＝ 424.00064
     assert_eq!(step(497, 13.3333, 0.0, 0.0, 1.0), 424.0);
     assert_eq!(step(497, 13.35, 0.0, 0.0, 1.0), 425.0);
+    // 大きさも f32 に丸めてから掛ける（f64 のままなら、ちょうど 273 目盛りに切れる）
+    assert_eq!(step(492, 8.6701, 0.0, 0.0, 1.0), 274.0);
     // 1/64 px ＋ 0.9/65,536 px の間は 1 目盛り、1.1/65,536 px 余れば 2 目盛り
     let past = |v: f64| 1.0 / 64.0 + v / 65536.0;
     assert_eq!((step(0, 10.0, past(0.9), 0.0, 1.0), step(0, 10.0, past(1.1), 0.0, 1.0)), (1.0, 2.0));
     assert_eq!((step(0, 10.0, 0.0, past(0.9), 1.0), step(0, 10.0, 0.0, past(1.1), 1.0)), (1.0, 2.0));
     // 別々に切る（和を切ると 1.2/65,536 px 余る）・負の間は 0 の側へ・倍率を掛けてから切る
     assert_eq!(step(0, 10.0, past(0.6), 0.6 / 65536.0, 1.0), 1.0);
-    assert_eq!(step(500, 10.0, -past(0.9), 0.0, 1.0), 319.0);
+    // 送りは 848 目盛りと 1/65,536 px。−0.9/65,536 px の間を下へ切れば、余りがなくなる
+    assert_eq!(step(994, 13.3333, -0.9 / 65536.0, 0.0, 1.0), 849.0);
     assert_eq!((step(0, 10.0, past(0.9) / 4.0, 0.0, 4.0), step(0, 10.0, past(1.1) / 4.0, 0.0, 4.0)), (1.0, 2.0));
 }
 
