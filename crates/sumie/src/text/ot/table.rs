@@ -171,6 +171,7 @@ impl<'a> LayoutTable<'a> {
 
     /// [`LayoutTable::script`] が選ぶ文字の種類の名前。
     pub(super) fn chosen(&self, budget: &Budget<'_>, tags: &[Tag]) -> Result<Option<Tag>, Error> {
+        // 手間：名前は多くて 6 つ。探す手間は `first_tagged` が払う
         for tag in tags.iter().chain(&FALLBACK_SCRIPTS) {
             if first_tagged(budget, self.scripts, 0, core::slice::from_ref(tag))?.is_some() {
                 return Ok(Some(*tag));
