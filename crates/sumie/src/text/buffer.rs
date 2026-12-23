@@ -13,7 +13,6 @@ use crate::mem::{MVec, Plain};
 
 /// 見えない字（[`invisible`]）の旗。H が字から付け、O が照合・記号の相手・詰めで、K が対のカーニングで飛ばし、H が組んだあとの送りを 0 にして、
 /// 字形も描かない。GSUB が置き換えた字形からは外れ（`ot::gdef::reclassed`）、`morx` が置き換えた字形には残る。
-#[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
 /// 見えない字のうち、つながない印（ZWNJ）・つなぐ印（ZWJ）・ほかの字に効いて飛ばしてはいけないもの（モンゴル文字の異体字の印・
@@ -21,11 +20,8 @@ pub(crate) const IGNORABLE: u16 = 1;
 /// CGJ は飛ばしてよい。`hb-shape` 15.2.0 の動き。分解と並べ替えをしたあとの並びで、並べ替えに使うのと同じクラスで比べる：本家のクラスは、タイ・
 /// テルグ・チベット・ヘブライ・アラビアの記号で Unicode のものと違う）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合と、
 /// GPOS で記号の相手を探すとき（ZWJ だけ）に、飛ばすかを決めるのに見る。AAT（K）は見ない。
-#[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const ZWNJ: u16 = 2;
-#[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const ZWJ: u16 = 4;
-#[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const HIDDEN: u16 = 8;
 
 /// 合字の部分への結び（O が付ける。AAT では別の使い方をする：`aat::classed`・`aat::gone`）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
@@ -67,7 +63,6 @@ impl Glyph {
 
 /// 見えない字か：Default_Ignorable の字から、HarfBuzz が幅を残す 8 字（ハングルの埋め草 U+115F・1160・3164・FFA0 と、速記の制御の字
 /// U+1BCA0〜1BCA3）を除いたもの。[`IGNORABLE`] の旗を付けるのは、この字だけ。
-#[allow(dead_code, reason = "H が使う")]
 pub(crate) fn invisible(c: char) -> bool {
     let kept = matches!(u32::from(c), 0x115f | 0x1160 | 0x3164 | 0xffa0 | 0x1bca0..=0x1bca3);
     !kept && crate::unicode::props(c).ignorable()

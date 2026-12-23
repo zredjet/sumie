@@ -96,7 +96,7 @@ pub(crate) struct RunGlyph {
 
 impl Plain for RunGlyph {}
 
-/// `text` 要素 1 つ分の出力。
+/// `text` 要素 1 つ分の出力。書体が 1 つもない集まりでは空（木の段は、その前に `TextWithoutFonts` で断る）。
 pub(crate) struct ShapedText<'b> {
     pub(crate) runs: MVec<'b, ShapedRun>,
     pub(crate) glyphs: MVec<'b, RunGlyph>,

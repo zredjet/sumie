@@ -42,7 +42,6 @@ pub(crate) enum Combining {
 impl Combining {
     /// 一般カテゴリ `category` の字の種類。前の字と組になる異体字セレクタ（U+FE00〜FE0F・U+E0100〜E01EF）は、Mn でも [`Combining::No`]
     /// とする：並びの始めのものと、組のすぐ後ろに続くセレクタだけが Mn のまま（`hb-shape` 15.2.0 の動き）。
-    #[allow(dead_code, reason = "H が Layout::classify に渡す")]
     pub(crate) fn of(category: Category) -> Combining {
         match category {
             Category::Mn => Combining::Spaceless,
