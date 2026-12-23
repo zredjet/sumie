@@ -1334,8 +1334,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - `trak` は `STAT` もある書体だけに使い、大きさは SVG の `font-size`（変形は見ない。0 以下なら 12）。端数のまま、次の字から来た字形を
     除く字形と、並びの 1 つ目の字形の送りに足す（Chrome）：一般の分類が Mn・Mc・Me の字、ZWJ と、そのすぐ後ろの絵文字（Extended_Pictographic）、国旗の組の 2 つ目、
     肌の色、半角の濁点と半濁点。書記素の区切りとは違う（子音のつながりの 2 つ目・ハングルの字母には足す）
-  - `trak` の量は、送りとずれを（書体の単位の整数, 量の個数）の組で持って数え、画素の単位に直す所は `trak::reach` の 1 か所：
-    `(送りの和とずれ ＋ 個数の和 × 量) × (大きさ ÷ upem)` の順に `f64` で計算する（字形ごとに端数を足し上げない）。結ばれた字形のずれの個数は、
+  - `trak` の量は、送りとずれを（書体の単位の整数, 量の個数）の組で持って数え、画面の px に直すのは
+    字の位置の段（§7.2 の L。送りを 1 つずつ切り捨てて足し、量は「回数 ×（量 ×（1 em の px ÷ upem））」を足す）。`trak::reach` は試験の照らし用。結ばれた字形のずれの個数は、
     結びを直す時点の「元の字形より前の個数の和 − 自分より前の個数の和」：結ばれた字形は相手から離れない。間に消した字形があれば、その分だけ
     余計に戻る（Chrome も同じ）。見えない字は、結びを直す前に、送りと横のずれを個数ごと 0 にする。結合の記号の送りを
     0 にするかと順は、文字の種類と書体の持つ表で違う（H）。数え方の全部は `text::aat` の頭の「使い方」の 4・5
@@ -1550,7 +1550,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
 `mutate_unicode.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・`mutate_shape_ot.rs`・
-`mutate_shape_aat.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
+`mutate_shape_aat.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
 
 ---
 
@@ -1558,7 +1558,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`layout-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1590,6 +1590,7 @@ regenerate_renders`）が受け持つ。
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
 | `shape-diff` | 組版の照らし：正（harfrust か、`--base hb` なら手元の本家の `hb-shape`）と、ほかの組版（`hb-shape` か、sumie の `shape_run`。方式を OpenType か AAT に決めて照らせる）の、字形の番号・まとまり・送り・ずれを照らす。どちらも出力だけを使う |
+| `layout-diff` | 字の位置の照らし（§7.2 の L）：種つきの乱数の文（1 字 1 字形の書体）を sumie の割り当てと並べ方で並べ、Chrome の DOM の、字ごとの始め・終わり・回転と比べる。違いは決まった理由に分け、理由ごとの上限を超えるか、理由の分からないものがあれば失敗で終わる（`--count`・`--seed`・`--svg` で手で書いた文・`--list`・`--keep`） |
 | `ot-diff` | 乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を作り、OpenType の組版を、手元の本家の `hb-shape`（`--against harfrust` なら harfrust）と照らす。違いは、違いが残る間だけ小さくして出す。`--confirm` は、harfrust と違うもののうち `hb-shape` とも違うものだけを残す |
 | `ot-max` | OpenType の組版が実際の書体で使う量（1 字あたりの歩数・持ち分に対する割合・計画の歩数・字形の伸び・時間）の最大を測る。乱数の字の並びと、記号や字のくり返しを、既定と端の座標で組む |
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |

@@ -154,7 +154,7 @@
 | FR-TX-14 | M | 可変フォント（fvar・gvar・avar・HVAR・MVAR）：`wght`・`wdth`・`slnt`・`ital`・`opsz` の軸を CSS の値と文字の大きさに合わせて動かし、`font-variation-settings` を当てる（M5。resvg も Chrome も軸を動かすことを確かめた。ADR-219 (1)）。CFF2 は v1 の外 |
 | FR-TX-15 | M | フォントの形式：TrueType（glyf）・OpenType CFF・TTC。cmap は形式 0・4・6・12・13・14。WOFF・WOFF2・CFF2・ビットマップだけのフォントは v1 の外 |
 | FR-TX-16 | M | `text-rendering` は塗り方を変えず、`optimizeSpeed` は合字だけをやめ、`geometricPrecision` は送りと字形の大きさを変形の倍率に依らせない（Chrome と同じ。ADR-223 (9)・ADR-227 (5)）。`direction`・`unicode-bidi` は、resvg と Chrome が違えば Chrome に寄せ（ADR-219 (13)(d)）、`-webkit-isolate`・`-webkit-isolate-override`・`-webkit-plaintext` はもとの値と同じに扱う（M6。ADR-240 (5)） |
-| FR-TX-17 | M | 合成：太字・斜体の書体がないときの太らせと傾け、小型の大文字がないときの `small-caps`（0.7 倍に縮めた大文字）（M5。ADR-219 (7)・ADR-223 (9)・ADR-224・ADR-227 (1)） |
+| FR-TX-17 | M | 合成：太字・斜体の書体がないときの太らせと傾け、小型の大文字がないときの `small-caps`（0.7 倍に縮め、画面の px で整数に四捨五入した大きさの大文字）（M5。ADR-219 (7)・ADR-223 (9)・ADR-224・ADR-227 (1)・ADR-250 (4)） |
 
 ### 2.8 フォント（FR-FO）
 

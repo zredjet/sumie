@@ -1,8 +1,8 @@
 //! `trak`：大きさに応じて、字の間を詰めるか広げる。値は大きさごとに書いてあり、間は線形に補う。
 //!
 //! 値は端数のまま返し、[`super::super::buffer::GlyphPos`]（整数）には足さない：Chrome も丸めない（SF の 13.25 px は −14.5）。どの字形に
-//! 足すかは [`super`] の「使い方」の 5。画素の単位に直すのは [`reach`] だけ：書体の単位のまま送りの和に足し、最後に 1 度だけ
-//! 「大きさ ÷ upem」を掛ける（どのターゲットでも同じ順で、同じ所で丸まる）。
+//! 足すかは [`super`] の「使い方」の 5。画面の px に直して足すのは字の位置の段（`text::layout`。architecture.md
+//! §7.2 の L）。[`reach`] は試験の照らし用。
 //!
 //! 大きさやトラックの順が崩れた表では、選ぶ値が HarfBuzz と違いうる（システムの書体に例はない）。
 
@@ -26,7 +26,7 @@ pub(crate) fn tracking(trak: &[u8], size: Option<f64>) -> f64 {
 ///
 /// 端数を字形ごとに足し上げない：順は「個数 × 量」「＋ 送りの和」「× (大きさ ÷ upem)」で、どれも `f64` の 1 回の演算。書いた
 /// `letter-spacing` などの画素の単位の間は、このあとに足す。
-#[allow(dead_code, reason = "H・L が、字の位置を画素の単位に直すときに使う")]
+#[allow(dead_code, reason = "試験の照らしだけで使う")]
 pub(crate) fn reach(advance: i64, count: i64, by: f64, size: f64, upem: u16) -> f64 {
     (advance as f64 + count as f64 * by) * (size / f64::from(upem))
 }
