@@ -433,6 +433,8 @@ pub(crate) struct FontSelector<'a, 'b> {
     matched: Memo<'b, u32>,
     /// [`FontSelector::pick_by`] の、`font-family` の並びの答え
     turned: Memo<'b, u32>,
+    /// [`FontSelector::pick_by`] の、2 つのまとまりの両方を持つ代わりの書体
+    both: Memo<'b, u32>,
     /// [`FontSelector::listed`] の答え
     listed: Memo<'b, u32>,
 }
@@ -458,6 +460,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             far: Memo::new(budget),
             matched: Memo::new(budget),
             turned: Memo::new(budget),
+            both: Memo::new(budget),
             listed: Memo::new(budget),
         }
     }
@@ -535,6 +538,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
     /// 並びの書体を前から 1 つずつ、その書体の描き方で試す）。`tag` は `turns` の答えを決めるもの（`tag` と書体が同じなら、答えも同じ）。
     ///
     /// 代わりの書体は、`plain` で探す。見つけた書体の `turns` が真なら、`cased` も持つときだけ、それ。なければ `cased` で探し、`turns` が真のものだけを使う。
+    /// 見つけた書体がどちらも使えなければ、`plain` と `cased` の両方を持つ書体（`turns` がどちらでも描ける）を探す。
     pub(crate) fn pick_by(
         &mut self,
         font: &Font,
@@ -605,10 +609,12 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         // 並びの後ろだけを探す（主な書体は、上で見ている）
         let list = self.list(Families { names: &[], ends: &[] })?;
         let rest = Font { main: FaceNo(NONE), list, ..*font };
+        let mut refused = false;
         for (turned, (no, row)) in [(false, plain), (true, cased)] {
             if asks(row)
                 && let Some((face, _)) = self.search(&rest, *no, row, round)?
             {
+                refused = true;
                 let fits = match (turns(face)?, self.set.record(face)) {
                     (true, Some(r)) if !turned => asks(&cased.1) && self.holds(face, r, &cased.1, round)?,
                     (turns, _) => turns == turned,
@@ -619,7 +625,57 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 }
             }
         }
-        Ok(None)
+        // どちらの字を持つ書体もなければ、両方を持つ書体もない
+        let both = refused && asks(&plain.1) && asks(&cased.1);
+        let found = if both { self.search_both(font, rows, round)? } else { None };
+        Ok(found.map(|face| (face, face != font.main)))
+    }
+
+    /// 2 つのまとまりの両方を持つ書体を、代わりの並び、集まりの順に探す。
+    fn search_both(
+        &mut self,
+        font: &Font,
+        [plain, cased]: &[(u32, ClusterRow); 2],
+        round: Round,
+    ) -> Result<Option<FaceNo>, Error> {
+        let ([weight, stretch, lean], language) = (font.want.words(), font.language.map_or(NONE, |l| l as u32));
+        if let Some(face) = self.both.get(&[plain.0, cased.0, round as u32, language, weight, stretch, lean])? {
+            return Ok((face != NONE).then_some(FaceNo(face)));
+        }
+        let holds = |s: &Self, face: FaceNo, r: &FaceRecord| {
+            Ok::<bool, Error>(usable(r) && s.holds(face, r, &plain.1, round)? && s.holds(face, r, &cased.1, round)?)
+        };
+        let mut place = None;
+        'lists: for span in self.substitutes(font.language)? {
+            for hit in span.of(self.hits.as_slice()) {
+                let family = hit.place(self.set, &font.want);
+                for (face, r) in family.faces(self.set) {
+                    self.budget.spend(cost::TRY_FACE)?;
+                    if holds(self, face, r)? {
+                        place = Some(family);
+                        break 'lists;
+                    }
+                }
+            }
+        }
+        let private = if round == Round::Base { plain.1.private_base } else { plain.1.private };
+        if place.is_none() && !private {
+            for (k, _) in (0u32..).zip(self.set.faces()) {
+                self.budget.spend(cost::TRY_FACE)?;
+                if let Some(r) = self.set.record(FaceNo(k))
+                    && holds(self, FaceNo(k), r)?
+                {
+                    place = Some(Place::family(self.set, FaceNo(k)));
+                    break;
+                }
+            }
+        }
+        let face = match place {
+            Some(place) => best(self.set, self.budget, place, &font.want, |face, r| holds(self, face, r))?,
+            None => None,
+        };
+        self.both.put(face.map_or(NONE, |f| f.0))?;
+        Ok(face)
     }
 
     /// `font-family` の並びの家の数（どれも当たらなければ、主な書体だけの並びとみるので 1）。

@@ -5075,6 +5075,11 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
                     return Ok((f, f != self.main, u32::from(round == 2)));
                 }
             }
+            // 書体の描き方に依らない：両方の字を持つもの
+            let holds = |f: u32| self.meets(f, &plain, round) && self.meets(f, &cased, round);
+            if let Some(f) = self.search(if round == 2 { plain.private.1 } else { plain.private.0 }, holds)? {
+                return Ok((f, f != self.main, u32::from(round == 2)));
+            }
         }
         Ok((self.main, false, 2))
     }

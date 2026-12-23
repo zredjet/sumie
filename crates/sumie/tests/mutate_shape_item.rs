@@ -110,17 +110,26 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 /// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_194, 23_520, 60_764, 3_451, 1_602, 922, 230, 19], 105_961_579));
+    assert_eq!(
+        plain_reading(0x5eed_0a11),
+        ([59_526, 49_194, 23_523, 63_498, 3_439, 1_602, 926, 2_296, 19], 106_177_947)
+    );
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_433, 23_697, 61_230, 3_350, 1_716, 933, 218, 21], 106_022_082));
+    assert_eq!(
+        plain_reading(0x5eed_0a21),
+        ([60_041, 49_433, 23_697, 63_970, 3_338, 1_716, 938, 2_281, 21], 106_221_252)
+    );
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_743, 23_901, 61_883, 3_458, 1_547, 959, 253, 29], 107_295_422));
+    assert_eq!(
+        plain_reading(0x5eed_0a31),
+        ([60_611, 49_743, 23_904, 64_917, 3_448, 1_547, 965, 2_451, 29], 107_505_858)
+    );
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {
@@ -222,6 +231,18 @@ fn heavy_choices_are_within_the_limit() {
         let span = ItemCaseSpan { families, language: "", caps: 1, text: text.clone(), ..case.spans[0].clone() };
         let case = ItemCase { spans: vec![span], fallback: names, ..case };
         check_case(&format!("書体 {faces}・飛び飛びの字 {gaps}"), &font_set(&files), &case);
+        // 小文字だけの書体と、自前の小型の大文字を持つ大文字だけの書体が集まりの終わりにあると、両方の字を持つ書体も終わりまで探す（自前のものを
+        // 持つかは書体の番号で決まるので、間に書体を挟んで 4 通り。1 つだけが当たる）
+        let lower: String = marks().chain(deep()).collect();
+        let upper: String = marks().chain('Α'..='Ω').collect();
+        let work = [0, 1, 2, 3].map(|k| {
+            let pad = (0..k).map(|k| (format!("Pad{k}"), &held));
+            let more = pad.chain([("Lower".to_owned(), &lower), ("Upper".to_owned(), &upper)]);
+            let more = more.map(|(name, held)| char_font(&name, "Regular", 400, held).build());
+            let files: Vec<_> = files.iter().cloned().chain(more).collect();
+            check_case(&format!("書体 {faces}・終わりの {k}"), &font_set(&files), &case).work
+        });
+        assert!(work[3] > work[2] * 3 / 2, "{work:?}");
     }
 }
 

@@ -649,8 +649,8 @@ pub fn shape_items_with(
 }
 
 /// 区切り・正規化・約物の印の手間の目安の上限：字と値の組の数と、置き場の長さの和。置き場は 1 度しか読まない。字ごとの手間は、書体ごとに、持つかを
-/// 見る手間（書体の持つ範囲の数の対数）だけ増える。係数は、わざと重くした文（いくつにも分かれる字の一部だけを、多くの書体が持つ）での最大
-/// （書体 1 つに、持つかを見る手間の 30 倍）の 1.5 倍ほどで、証明した上限ではない。
+/// 見る手間（書体の持つ範囲の数の対数）だけ増える。係数は、わざと重くした文（いくつにも分かれる字の一部だけを、多くの書体が持ち、小型の大文字の
+/// 書体を終わりまで 3 度探す）での最大（書体 1 つに、持つかを見る手間の 40 倍）の 1.5 倍ほどで、証明した上限ではない。
 fn item_work_limit(input: &TextInput<'_>, set: &crate::FontSet) -> u64 {
     let units = (input.chars.len() as u64).saturating_add(input.styles.len() as u64).saturating_add(1);
     let bytes = [
@@ -664,7 +664,7 @@ fn item_work_limit(input: &TextInput<'_>, set: &crate::FontSet) -> u64 {
     let faces = (0u32..)
         .zip(set.faces())
         .fold(0u64, |sum, (no, _)| sum.saturating_add(cost::search(set.ranges(FaceNo(no)).len() as u64)));
-    let each = 4_000u64.saturating_add(faces.saturating_mul(45));
+    let each = 4_000u64.saturating_add(faces.saturating_mul(60));
     units.saturating_mul(each).saturating_add(bytes.saturating_mul(60))
 }
 

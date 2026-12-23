@@ -10,7 +10,7 @@
 use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
-use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value};
+use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value};
 use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, sbix, stat};
 
 use super::*;
@@ -1219,6 +1219,24 @@ fn runs_that_touch_after_a_border_moved_are_shaped_together() {
     assert_eq!(seen, [(1, 2, 1.0), (1, 5, 0.7)]);
 }
 
+/// 前の書体の字は、後ろの書体で描く字を「ない字」（字形 0）として組んだものになる（Chrome 159。Apple Chancery は `"日本"` の引用符を、「ない字」の
+/// 後ろでは閉じる方に替え、Waseem は `.` の後ろの「ない字」を詰める）。
+#[test]
+fn missing_neighbours_take_part_in_the_earlier_font() {
+    // 引用符 1・`a` 2・閉じる方 3
+    let only = |g| vec![Cover::of(&[g])];
+    let close = Sub::Covers([only(0), only(1), vec![]], vec![(0, 1)]);
+    let spec = Spec {
+        gsub: layout(&[(b"calt", 0)], vec![Lookup::new(6, vec![close]), singles(&[(1, 3)])]),
+        gpos: layout(&[(b"kern", 0)], vec![pairs(&[(2, 0, -50), (0, 2, -30)])]),
+        ..Spec::default()
+    };
+    let set = font_set(&[spec.tables(main("\"a")), char_font("Fall", "Regular", 400, "日本đ")]);
+    let look = |text| show(&one(text, |_| {}), &set);
+    assert_eq!(look("\"日本\""), "0:1+307|1:1+307 2+314|0:3+321");
+    assert_eq!(look("ađa"), "0:2+264|1:3+321|0:2+314");
+}
+
 /// 境を越えて移すのは 32 字まで（書体が 1 つずつ違う区切りが続いても、手間が字の数に比例する）。
 #[test]
 fn long_groups_stay_on_their_side_of_the_border() {
@@ -1509,7 +1527,6 @@ fn too_many_settings_are_cut_and_marked() {
 /// 計画を作る歩数も、区切りの持ち分から引く。計画の頭打ちを超えた書体は、何も当てずに印を付ける。
 #[test]
 fn plans_count_against_the_quota() {
-    use sumie_testkit::font_gen::ot::Cover;
     // 2 段の入れ子で、1 字を 64² 回見る
     let call = |to: Vec<(u16, u16)>| Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], to)]);
     let seen = |repeats: usize| {
@@ -1525,7 +1542,6 @@ fn plans_count_against_the_quota() {
 /// 持ち分を使い切った区切りと、字形の数の頭打ちに当たった区切りは、そこまでの字形のまま印を付ける。ほかの区切りには効かない。
 #[test]
 fn runs_that_hit_a_limit_are_marked() {
-    use sumie_testkit::font_gen::ot::Cover;
     let gsub =
         |on: Vec<u16>, lookups| Spec { gsub: Some(LayoutSpec::simple(&[(*b"liga", on)], lookups)), ..Spec::default() };
     let call = |to: Vec<(u16, u16)>| Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], to)]);

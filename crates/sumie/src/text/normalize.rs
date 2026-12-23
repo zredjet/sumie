@@ -300,11 +300,11 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     }
 
     /// 後ろの書体で描く、隣のまとまりの字 `chars` を、この書体で組む前の字にして足し、足した字の数を返す（組んだあとで捨てる字。
-    /// [`TextItem::beside`](super::item::TextItem::beside)）。U+3000 は空白の字形を借りる。描ける字形が 1 つもなければ足さない。
+    /// [`TextItem::beside`](super::item::TextItem::beside)）。U+3000 は空白の字形を借りる。この書体が持たない字は「ない字」の字形で足す：Chrome 159 は、その形で続きの全部を組んでから足りないまとまりを
+    /// 描き直すので、「ない字」との組で変わった字形と送りが残る（Apple Chancery の `"日本"` の、閉じる方の引用符）。
     pub(crate) fn put_neighbor(&mut self, chars: &[CasedChar], out: &mut MVec<'_, NormChar>) -> Result<u32, Error> {
         let base = out.len();
         self.put_cluster(chars, Missing::Marks, None, out)?;
-        let mut drawn = false;
         for n in out.as_mut_slice().get_mut(base..).unwrap_or(&mut []) {
             self.budget.spend(cost::OP_STEP)?;
             if n.c == '\u{3000}'
@@ -313,10 +313,6 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             {
                 (n.glyph, n.flags) = (space, norm_flags::STAND_IN);
             }
-            drawn |= n.glyph != GlyphId(0) && n.flags & norm_flags::HIDDEN == 0;
-        }
-        if !drawn {
-            out.truncate(base);
         }
         u32::try_from(out.len().saturating_sub(base)).map_err(|_| self.budget.too_large())
     }

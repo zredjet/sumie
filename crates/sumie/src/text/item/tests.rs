@@ -339,6 +339,25 @@ fn each_font_is_tried_its_own_way() {
     // 代わりの feature は写さない
     let borrowed = [Borrowed; 5];
     assert_eq!(show_ways(&set, &["Lower", "Real"], SmallCaps, &borrowed, "ω"), "2:ω");
+    // どちらで探した書体も使えなければ、両方を持つ書体（`đ` を、大文字を持たない書体と、自前の小型の大文字だけの書体の後ろで）
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "a"),
+        char_font("Small", "Regular", 400, "đa"),
+        char_font("Large", "Regular", 400, "Đ"),
+        char_font("Whole", "Regular", 400, "đĐ"),
+        char_font("Whole", "Bold", 700, "đĐ"),
+        char_font("Last", "Regular", 400, "đĐɪ"),
+    ]);
+    for whole in [Own, Synthetic] {
+        let ways = [Synthetic, Synthetic, Own, whole, whole, whole];
+        let want = if whole == Own { "3:đ|2:Đ" } else { "3~^:đ|2:Đ" };
+        assert_eq!(show_ways(&set, &["Main"], SmallCaps, &ways, "đĐ"), want);
+        // 両方を持つ書体もなければ、箱
+        assert_eq!(
+            show_ways(&set, &["Main"], SmallCaps, &[Synthetic, Synthetic, Own, whole, whole, Synthetic], "ɪ"),
+            "0~^?:ɪ"
+        );
+    }
 }
 
 /// 並びがどれも当たらず、言語ごとに主な書体が違うとき：前の言語で選んだ答えを使い回さない。
@@ -534,17 +553,17 @@ fn neighbors_in_the_earlier_font() {
         (&["Latin"], "A\u{3000}", "A>\u{3000}|\u{3000}"),
         // 基の字だけを持つ：隣は、書体にない記号も入れて組む
         (&["Latin", "Kanji"], "Ao\u{323}A", "A>o?|o\u{323}|o?<A"),
-        // 1 字も持たない隣は足さない
-        (&["Latin", "Kanji"], "ATA", "A>|T|<A"),
+        // 1 字も持たない隣も、「ない字」の字形で足す
+        (&["Latin", "Kanji"], "ATA", "A>?|T|?<A"),
         // 文字の種類が替われば、続けて組まない
         (&["Latin", "Kanji"], "A漢A", "A|漢|A"),
         (&["Latin", "Kanji"], "AT\u{301}", "A>?\u{301}|T?"),
         // 隣の書体が前にあるか、同じ書体
-        (&["Kanji", "Latin"], "Q\u{3000}é", "Q|<\u{3000}>|é"),
+        (&["Kanji", "Latin"], "Q\u{3000}é", "Q|?<\u{3000}>?|é"),
         (&["Kanji", "Latin"], "A\u{3000}A", "A\u{3000}A"),
-        (&["Space", "Latin"], "A\u{3000}A", "A|<\u{3000}>|A"),
+        (&["Space", "Latin"], "A\u{3000}A", "A|?<\u{3000}>?|A"),
         // 主な書体でなくても、隣の書体が字を持てば、前にある
-        (&["Fall", "Latin", "Kanji"], "A\u{3000}", "A|<\u{3000}"),
+        (&["Fall", "Latin", "Kanji"], "A\u{3000}", "A|?<\u{3000}"),
         (&["Nowhere", "Latin", "Kanji"], "A\u{3000}", "A>\u{3000}|\u{3000}"),
         // 続けて組まない所
         (&["Latin", "Kanji"], "A|\u{3000}", "A|\u{3000}"),
@@ -647,7 +666,9 @@ fn hangul_items() {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             let mut faces = Vec::new();
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                // 隣のまとまりは足さない
+                let i = TextItem { beside: 0, ..*i };
+                let _ = items.normalize(&doc.input(), &i, OPEN_TYPE, &mut n, &mut out).unwrap();
                 faces.resize(out.len(), i.face.0);
             }
             assert!(out.as_slice().iter().all(|g| g.flags == 0), "{text:?}");
