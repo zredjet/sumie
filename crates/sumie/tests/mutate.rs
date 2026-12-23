@@ -790,12 +790,12 @@ fn stage_cases(target: &str, seed: u64, n: usize, unreached: &[&str], run: fn(&[
 /// 木を作る段の種のうち、確かめの終わりまで届かないもの（見積もりか作る段が安全に断る種。patterns-href-loops は href だけの輪の
 /// pattern を使うので木を作り終えてから NotYet で断る：断るまでの手間・山 ≤ 見積もりを見る。ADR-151。images-decode-limit は
 /// ファズの画像のデコーダの `decode` が `Limit` を返す道を通す：見積もりは通り、作る段が 2 度とも同じに断り、断るまでの手間・山が見積もりの内かを見る。images-decoder-invalid
-/// （`size` が `Invalid`）は壊れた画像の警告にして作り終えるので届く。ADR-180。filter-… はまだ描かない filter で断る：断らずに
-/// 作る道（filter の型紙と群）の手間・山・結果 ≤ 見積もりを `build_ops` が見る。M4 の単位 C。filter-feimage-cycle は輪で url を
+/// （`size` が `Invalid`）は壊れた画像の警告にして作り終えるので届く。ADR-180。filter の型紙と群の手間・山・結果 ≤ 見積もりは
+/// `build_ops` も見る。M4 の単位 C。filter-feimage-cycle は輪で url を
 /// 外したあとに CSS の色の関数だけが残り、単位 E1a からは描くので届く。filter-lists は drop-shadow() と arithmetic の feComposite
-/// を単位 E1b から描くので届く。filter-feimage-data・filter-feimage-targets は feImage を単位 E1c から描くので届く）。
-const TREE_UNREACHED: &[&str] =
-    &["filter-primitives", "images-decode-limit", "patterns-href-loops", "supports-unknown"];
+/// を単位 E1b から描くので届く。filter-feimage-data・filter-feimage-targets は feImage を単位 E1c から描くので届く。filter-primitives は
+/// feDisplacementMap を単位 E2c から描くので届く）。
+const TREE_UNREACHED: &[&str] = &["images-decode-limit", "patterns-href-loops", "supports-unknown"];
 
 /// 描く段の種のうち、確かめの終わりまで届かないもの（見積もりが上限で安全に断る種と、塗る項目のない種）。use-pattern-no-content
 /// は塗る中身のない use の pattern の塗りで、木を作る段が型紙だけを作る（見積もり ≥ 実際を木を作る段で見る。描く図形を足すと
