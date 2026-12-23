@@ -121,8 +121,8 @@ impl WebFace {
         let post_script = name(&[StringId::POSTSCRIPT_NAME]).unwrap_or_default();
         let a = font.attributes();
         let axis = |tag: &[u8; 4]| font.axes().get_by_tag(Tag::new(tag)).map(|x| (x.min_value(), x.max_value()));
-        // CSS の太さは 1〜1000、幅は 200% まで（軸の範囲が外なら切る）。幅の下は切らない：`50%` から書くと、`font-stretch: 30%` が
-        // 書体の軸の 30 でなく 50 で止まる
+        // CSS の太さは 1〜1000（軸の範囲が外なら切る）。幅は、名前のある値（50%〜200%）の外でも、軸の範囲をそのまま書く：`50%` から
+        // 書くと `font-stretch: 30%` が軸の 30 でなく 50 で止まり、上も同じ
         let clamp = |(lo, hi): (f32, f32), min: f32, max: f32| (lo.max(min), hi.min(max));
         let weight = a.weight.value();
         let range = axis(b"wght").map(|r| clamp(r, 1.0, 1000.0)).filter(|(lo, hi)| lo < hi);
@@ -137,7 +137,7 @@ impl WebFace {
             descriptors.push_str(if slanted { ";font-style:italic" } else { ";font-style:normal" });
         }
         let stretch = a.stretch.percentage();
-        let _ = match axis(b"wdth").map(|r| clamp(r, 1.0, 200.0)).filter(|(lo, hi)| lo < hi) {
+        let _ = match axis(b"wdth").map(|(lo, hi)| (lo.max(1.0), hi)).filter(|(lo, hi)| lo < hi) {
             Some((lo, hi)) => write!(descriptors, ";font-stretch:{lo}% {hi}%"),
             None => write!(descriptors, ";font-stretch:{stretch}%"),
         };
