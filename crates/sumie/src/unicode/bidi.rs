@@ -3,16 +3,16 @@
 //! 段落の切れ目（P1）と、CSS の `direction`・`unicode-bidi` を表す制御の字を差し込むのは呼び手。鏡の字（L4）は [`super::mirror`]、
 //! 結合の記号の順（L3）は組版の受け持ち。
 //!
-//! 手間は字の数に比例する。どの段も並びを前から（か後ろから）決まった回数だけなめ、遠くを見る規則（囲みの始めと終わりの対・FSI の
-//! 初めの強い字・括弧の対・見た目の順の裏返し）は、積み上げか、途中の状態で持つ。1 字あたりの手間に字の数でない頭打ちが付くのは、閉じる
-//! 括弧の相手の探し（[`MAX_BRACKETS`] 歩まで）だけ。
+//! 手間は字の数に比例する。どの処理も並びを前から（か後ろから）決まった回数だけなめ、遠くを見る規則（囲みの始めと終わりの対・FSI の
+//! 初めの強い字・括弧の対・見た目の順の裏返し）は、積み上げか、途中の状態で持つ。1 字の中で歩くのは、閉じる括弧の相手の探し
+//! （[`MAX_BRACKETS`] 歩まで）だけ。
 //!
 //! 規則の外で決めたこと：
 //!
 //! - X9 で取り除く字（埋め込み・上書きの始めと終わり、ZWJ などの BN）の段は、計算が終わったあとの、前の残る字の段（なければ次の残る字、
 //!   それもなければ段落の段）。取り除く字だけのために段の切れ目ができない
-//! - 上書き（LRO・RLO）の中の結合の記号は、括弧に付く記号（N0 の終わりの決まり）とみない。種類は X6 で変わっていて、W1 の前にはもう NSM で
-//!   ない
+//! - 上書き（LRO・RLO）の中の結合の記号は、括弧に付く記号（N0 の終わりの決まり）とみない。「W1 を当てる前の種類が NSM」を、X6 で変わった
+//!   あとの種類で読む（文は、上書きの前の種類とも読める。公式の試験にこの形はない）
 //! - 段落の区切り（B）は段落の終わりに 1 つだけのはずだが、途中にあっても、開いているものを全部閉じる中立の字（段は段落の段）として続ける。
 //!   段落の向き（P2）はその先の字まで探し、FSI の向きはそこまでしか探さない
 
@@ -50,13 +50,18 @@ pub(crate) fn levels(budget: &Budget<'_>, text: &[char], base: Base, out: &mut M
     if text.len() >= NONE as usize {
         return Err(budget.too_large());
     }
+    budget.spend(cost::OP_STEP)?;
+    if text.is_empty() {
+        out.clear();
+        return Ok(u8::from(base == Base::Rtl));
+    }
     let mut class = MVec::with_capacity(budget, text.len())?;
     let (paragraph, marks) = classes(budget, text, base, &mut class)?;
     let class = class.as_slice();
     // 段が決まるまでの間、上書きされた字（X6）の印に使う
     out.clear();
     out.resize_to(text.len(), 0)?;
-    // 段の区切りは、頭のほかは、制御の字か段落の区切り（前と後ろ）でしかできない
+    // 段の区切りは、頭のほかは、制御の字か段落の区切りでしかできない（段落の区切りの後ろは、段落の区切りと同じ段落の段）
     let mut runs = MVec::with_capacity(budget, marks.saturating_add(1).min(text.len()))?;
     explicit(budget, class, paragraph, &mut runs, out.as_mut_slice())?;
     let runs = runs.as_slice();
@@ -73,6 +78,8 @@ pub(crate) fn levels(budget: &Budget<'_>, text: &[char], base: Base, out: &mut M
             gather(budget, text, class, run, out.as_slice(), &mut items)?;
             let next = run.next as usize;
             let Some(&r) = runs.get(next) else { break };
+            // 遠くへ飛ぶ（字も段も、まだ読んでいない所を読む）
+            budget.spend(cost::BIDI_JUMP)?;
             (last, run) = (next, r);
         }
         // X10：両側の段の高い方の向き。囲みの始めで終わる並びの後ろは、閉じていない囲みなので、段落の段と比べる
@@ -105,7 +112,7 @@ fn removed(b: Bidi) -> bool {
     matches!(b, Bidi::Lre | Bidi::Rle | Bidi::Lro | Bidi::Rlo | Bidi::Pdf | Bidi::Bn)
 }
 
-/// 字の双方向の種類を並べ、段落の段（P2・P3）と、段の区切りを作りうる字の数（段落の区切りは 2 と数える）を返す。FSI は、中の初めの
+/// 字の双方向の種類を並べ、段落の段（P2・P3）と、段の区切りを作りうる字の数を返す。FSI は、中の初めの
 /// 強い字で LRI か RLI に替える（X5c）。囲みの対（BD9）は積み上げで 1 度に見る。
 fn classes(budget: &Budget<'_>, text: &[char], base: Base, class: &mut MVec<'_, Bidi>) -> Result<(u8, usize), Error> {
     // 開いている囲み：初めの強い字を待つ FSI の番号（待っていなければ `NONE`）
@@ -137,11 +144,12 @@ fn classes(budget: &Budget<'_>, text: &[char], base: Base, class: &mut MVec<'_, 
             Bidi::B => open.clear(),
             _ => {}
         }
-        marks = marks.saturating_add(match b {
-            Bidi::B => 2,
-            Bidi::Lre | Bidi::Lro | Bidi::Rle | Bidi::Rlo | Bidi::Pdf | Bidi::Lri | Bidi::Rli | Bidi::Pdi => 1,
-            _ => 0,
-        });
+        if matches!(
+            b,
+            Bidi::Lre | Bidi::Lro | Bidi::Rle | Bidi::Rlo | Bidi::Pdf | Bidi::Lri | Bidi::Rli | Bidi::Pdi | Bidi::B
+        ) {
+            marks = marks.saturating_add(1);
+        }
         class.push(b)?;
     }
     let rtl = match base {
@@ -630,12 +638,16 @@ impl Plain for LevelGroup {}
 /// 1 行の段の並びから、見た目の順（左から並べる番号）を `out` に書く（L2。前の中身は捨てる）。字の並びでなくても、字のまとまりや字形の
 /// 並びの段でもよい。手間と確保は [`cost::bidi_order`]。
 ///
+/// 囲みの始めと終わりの字は、並びに入れたまま渡し、順ができてから落とす：先に落とすと、隣り合う 2 つの囲みの中身が 1 つの並びにつながって、
+/// 順が入れ替わる。X9 で取り除く字は、先に落としても順は変わらない。
+///
 /// 段ごとに裏返す代わりに、積み上げで 1 度だけなめる：ある段以上の続く固まりは、その段の字と、それより深い固まりが、偶数の段なら左から、
 /// 奇数の段なら右から並んだもの。積み上げには、まだ続くかもしれない固まりを、浅い段から順に置く。
 pub(crate) fn visual_order(budget: &Budget<'_>, levels: &[u8], out: &mut MVec<'_, u32>) -> Result<(), Error> {
     if levels.len() >= NONE as usize {
         return Err(budget.too_large());
     }
+    budget.spend(cost::OP_STEP)?;
     // 使い回す `out` の伸びも見積もりに収まるように、ほかより先に取る
     out.clear();
     out.resize_to(levels.len(), NONE)?;

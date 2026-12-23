@@ -1,4 +1,4 @@
-//! Unicode の表と、それで決まる区切り・分解と合成・大文字と小文字への写し（architecture.md §7.2）。
+//! Unicode の表と、それで決まる区切り・分解と合成・大文字と小文字への写し・双方向の段と順（architecture.md §7.2）。
 //!
 //! 表（[`tables`]）は、Unicode 18.0.0 の文字のデータベースから `sumie-tools` の `gen-unicode` が作る（手で変えない。出どころと
 //! ライセンスは `README.md`）。std の Unicode の関数は版がツールチェーンで変わるので使わない（determinism.md §4.3）。
@@ -10,8 +10,8 @@
 //! - 大文字への写し：[`case::upper`]（1 → 多と、トルコ語・アゼルバイジャン語の i）・小文字 [`case::lower`]・語頭の大文字 [`case::title`]
 //! - 双方向の段と見た目の順：[`bidi`]（UAX #9）
 //!
-//! 長さに比例する仕事をする口（区切り・並べ替え・文字列の分解と合成）は自分で手間を払う。字 1 つを引く口は払わないので、呼び手が
-//! `cost` の係数（「U」・「S」の `UNICODE_CASE`・「B」の `UNICODE_MIRROR`）で払う。
+//! 長さに比例する仕事をする口（区切り・並べ替え・文字列の分解と合成・双方向の段と順）は自分で手間を払う。字 1 つを引く口は払わないので、
+//! 呼び手が `cost` の係数（「U」・「S」の `UNICODE_CASE`・「B」の `UNICODE_MIRROR`）で払う。
 
 #[allow(dead_code, reason = "Y が使う")]
 pub(crate) mod bidi;

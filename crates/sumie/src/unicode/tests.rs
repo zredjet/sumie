@@ -224,6 +224,8 @@ fn bidi_rules() {
         ("A(b)^ C", Base::Rtl, "1:1121111"),
         ("a(<B=)C", Base::Rtl, "1:2113111"),
         ("A\u{2329}b\u{3009}", Base::Ltr, "0:1000"),
+        // 上書きの中の記号は、括弧に付く記号とみない
+        ("«a(b)»¤^»", Base::Ltr, "0:222222211"),
         // 途中の段落の区切りは、開いているものを全部閉じる
         ("a¤b¶c=d", Base::Ltr, "0:0010000"),
     ] {
@@ -244,6 +246,9 @@ fn bidi_rules() {
     for (n, want) in [(63, 0), (64, 1)] {
         let t = "A".to_string() + &"(".repeat(n) + "bC" + &")".repeat(n) + "D";
         assert_eq!(bidi_of(&text(&t), Base::Ltr).1[n + 3], want, "{n}");
+        // あふれる前に閉じた対も使わない
+        let t = "A(B)a".to_string() + &"(".repeat(n);
+        assert_eq!(bidi_of(&text(&t), Base::Ltr).1[3], 1 - want, "{n}");
     }
 }
 
@@ -806,7 +811,7 @@ fn calibrate() {
     }
 }
 
-/// 段と順の計算が、どの段でも 1 字ずつ払っている：並びごとの 1 字あたりの手間（10 倍）が変わらない（係数を変えたら数を書き直す）。
+/// 段と順の計算が、どの処理でも 1 字ずつ払っている：並びごとの 1 字あたりの手間（10 倍）が変わらない（係数を変えたら数を書き直す）。
 #[test]
 fn bidi_pays_for_every_step() {
     let scan = format!("\u{2067}{}{}\u{2069}", "(".repeat(63), "]".repeat(959));
@@ -836,12 +841,12 @@ fn bidi_pays_for_every_step() {
             [685, 125],
             [560, 137],
             [743, 125],
-            [1265, 125]
+            [1266, 125]
         ]
     );
 }
 
-/// 前に使った並びを渡しても、見積もりを超えない。
+/// 前に使った並びを渡しても、新しい並びに書いたのと同じ段と順になり、見積もりを超えない。
 #[test]
 fn bidi_reuses_the_output() {
     let within = |b: &Budget<'_>, (work, bytes, peak): (u64, u64, u64), est: (u64, u64), what: &str| {
@@ -854,16 +859,19 @@ fn bidi_reuses_the_output() {
     };
     for n in [1usize, 2, 5, 64, 1000, 3000] {
         for before in [0, n / 2, n - 1, n, 2 * n] {
-            let text = vec!['\u{2068}'; n.max(before)];
+            let text: Vec<char> = "\u{2067}a1(\u{5d0})\u{2069}% ".chars().cycle().take(n.max(before)).collect();
             let (b, b2) = (budget(), budget());
             let (mut found, mut order) = (MVec::new(&b), MVec::new(&b2));
             for len in [before, n] {
+                let fresh = bidi_of(&text[..len], Base::Auto);
                 let was = (b.work(), b.bytes(), b.peak());
-                levels(&b, &text[..len], Base::Auto, &mut found).unwrap();
+                let paragraph = levels(&b, &text[..len], Base::Auto, &mut found).unwrap();
                 within(&b, was, cost::bidi_levels(len as u64), &format!("段 {before} → {n}"));
+                assert_eq!((paragraph, found.as_slice().to_vec()), fresh, "{before} → {n}");
                 let was = (b2.work(), b2.bytes(), b2.peak());
                 visual_order(&b2, found.as_slice(), &mut order).unwrap();
                 within(&b2, was, cost::bidi_order(len as u64), &format!("順 {before} → {n}"));
+                assert_eq!(order.as_slice(), order_of(found.as_slice()), "{before} → {n}");
             }
         }
     }
@@ -898,6 +906,7 @@ fn calibrate_bidi() {
         ("括弧の対", "(a\u{5d0})"),
         ("合わない閉じる括弧", &scan),
         ("結合の記号", "\u{301}"),
+        ("離れた囲みのつながり", &("\u{2067}".to_string() + &"\u{202b}a\u{202c}b".repeat(16) + "\u{2069}")),
         ("深い囲みと段落の区切り", &("\u{2067}".repeat(62) + "\u{2029}")),
     ] {
         let text: Vec<char> = t.chars().cycle().take(N).collect();
@@ -928,7 +937,8 @@ fn calibrate_bidi() {
             false
         }
     }
-    for c in ["a", "!", " ", "%", "\u{301}", "\u{2068}", "\u{200d}"] {
+    let far = "\u{2067}".to_string() + &"\u{202b}a\u{202c}b".repeat(16) + "\u{2069}";
+    for c in ["a", "!", " ", "%", "\u{301}", "\u{2068}", "\u{200d}", &far] {
         let text: Vec<char> = c.chars().cycle().take(4_000_000).chain(['a']).collect();
         let mut gaps: Vec<f64> = Vec::new();
         for _ in 0..7 {
@@ -941,6 +951,7 @@ fn calibrate_bidi() {
             let now: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]).as_nanos() as f64 / 1e3).collect();
             gaps = if gaps.is_empty() { now } else { gaps.iter().zip(now).map(|(a, b)| a.min(b)).collect() };
         }
+        let c: String = c.chars().take(5).collect();
         println!("{c:?} × 400 万：印を読む間 {:.0} µs まで", gaps.iter().copied().fold(0.0, f64::max));
     }
 }

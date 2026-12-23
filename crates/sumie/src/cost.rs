@@ -689,6 +689,8 @@ pub(crate) const BIDI_RUN: u64 = 8;
 pub(crate) const BIDI_GATHER: u64 = 8;
 pub(crate) const BIDI_STEP: u64 = 4;
 pub(crate) const BIDI_ORDER: u64 = 8;
+/// 囲みでつながった次の区切りへ飛ぶ手間（字・種類・段・区切りの、離れた所を読む）。
+pub(crate) const BIDI_JUMP: u64 = 64;
 
 /// `n` 字の段落の段を決める手間と確保の上限（[`crate::unicode::bidi::levels`]。空の並びに書くとき）。最悪は、どの字も別の段の区切りに
 /// なる並び（囲みの始めと終わり）と、開く括弧が [`crate::unicode::bidi::MAX_BRACKETS`] 個開いたまま、合わない閉じる括弧が続く並び。
@@ -702,6 +704,8 @@ pub(crate) const fn bidi_levels(n: u64) -> (u64, u64) {
     // 規則：結合の記号とアラビア文字・数字（見る・書く）・括弧・中立の字（見る・書く。並びの終わりも 1 字に数え、並びは字の数まで）と、
     // 終わりの 2 度
     let each = BIDI_CLASS + BIDI_EXPLICIT + BIDI_RUN + BIDI_GATHER + 9 * BIDI_STEP + 3 * OP_STEP;
+    // 飛ぶのは、囲みの始めと終わりの 2 字に 1 度まで
+    let each = each + BIDI_JUMP / 2;
     let each = each
         .saturating_add(bracket)
         .saturating_add(copy(1))
@@ -712,7 +716,7 @@ pub(crate) const fn bidi_levels(n: u64) -> (u64, u64) {
         .saturating_mul(each)
         .saturating_add(open_work)
         .saturating_add(fill(n))
-        .saturating_add(4 * ALLOC_STEP + OP_STEP);
+        .saturating_add(4 * ALLOC_STEP + 2 * OP_STEP);
     // 種類・段・段の区切り・並び。開いている囲み（1 字 4 バイトを倍々に）は、種類のほかを取る前に返す
     let bytes = n.saturating_mul(1 + RUN_BYTES + CHAR_BYTES).saturating_add(grow_cap(0, n));
     (work, bytes)
@@ -731,7 +735,7 @@ pub(crate) const fn bidi_order(n: u64) -> (u64, u64) {
         .saturating_mul(each)
         .saturating_add(fill(n.saturating_mul(4)).saturating_mul(2))
         .saturating_add(copy(512 * GROUP_BYTES))
-        .saturating_add(12 * ALLOC_STEP + 2 * OP_STEP);
+        .saturating_add(12 * ALLOC_STEP + 3 * OP_STEP);
     (work, grow_cap(0, n).saturating_mul(8).saturating_add(open))
 }
 

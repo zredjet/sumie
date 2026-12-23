@@ -208,13 +208,14 @@ fn shrunk(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
-/// 乱数で並べた字を、逐語の書き方と照らす：重みの付け方を並びごとに変える（全部から・囲みと括弧だけ・数字とその記号だけ・決まった
-/// 数種だけ）。
+/// 乱数で並べた字を、逐語の書き方と照らす：重みの付け方を並びごとに変える（全部から・囲みと括弧だけ・数字とその記号だけ・
+/// 上書きと括弧と記号だけ・決まった数種だけ）。
 #[test]
 fn random_texts_match_the_rules() {
     let isolates =
         [L, R, AL, EN, NSM, WS, ON, LRI, RLI, FSI, FSI, PDI, PDI, PDI, OPEN, CLOSE, SQUARE, SQUARE_CLOSE, BN];
     let numbers = [L, R, AL, EN, EN, AN, CS, CS, 16, ET, ET, NSM, NSM, BN, ON, WS, LRO, RLO, PDF, LRE, RLE];
+    let forced = [L, R, EN, NSM, NSM, ON, BN, OPEN, CLOSE, SQUARE, SQUARE_CLOSE, LRO, RLO, RLE, PDF, PDF, RLI, PDI];
     let mut rng = ChaCha::from_u64(0x5eed_0602);
     let mut moved = 0;
     let runs: usize = std::env::var("SUMIE_BIDI_RUNS").ok().map_or(10_000, |s| s.parse().unwrap());
@@ -224,10 +225,11 @@ fn random_texts_match_the_rules() {
         let len = 1 + rng.below(longest) as usize;
         let mut data = vec![PICK | rng.below(4) as u8, 0];
         for _ in 0..len {
-            data.push(match n % 4 {
+            data.push(match n % 5 {
                 0 => rng.below(64) as u8,
                 1 => isolates[rng.below(isolates.len() as u64) as usize],
                 2 => numbers[rng.below(numbers.len() as u64) as usize],
+                3 => forced[rng.below(forced.len() as u64) as usize],
                 _ => few[rng.below(4) as usize],
             });
         }
