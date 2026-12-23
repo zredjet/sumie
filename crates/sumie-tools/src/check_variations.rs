@@ -53,13 +53,18 @@ const NEAR_MIXED: f64 = 0.06;
 /// 丸めの分かれ目とみる、差分の半分からの近さ（単位）。重みは 16.16 なので、差分 900 で 0.014 までずれる。
 const TIE: f64 = 0.02;
 
-/// 受ける分かれ目の数：この数の字形に 1 つと、あと [`FEW_TIES`]（乱数の形で見た割合は 30 万字形に 1 つほど。それより多ければ、丸めの順の差でなく、
+/// 差分がちょうど半分とみる近さ。丸めの順で分かれようがなく、向き（半分は大きい方へ）の誤りなので、分かれ目としては受けない。
+const HALF: f64 = 1e-7;
+
+/// 受ける分かれ目の数：この数の字形に 1 つと、あと [`FEW_TIES`]（乱数の形で見た割合は 5 万字形に 1 つほど。それより多ければ、丸めの順の差でなく、
 /// 半分のきわだけの誤りを疑う）。
-const GLYPHS_PER_TIE: usize = 100_000;
+const GLYPHS_PER_TIE: usize = 25_000;
 const FEW_TIES: usize = 2;
 
+/// 差分 `v`（細かい計算の値）が、丸めの順で答えの分かれうる所か：半分のきわで、ちょうど半分ではない。
 fn near_half(v: f64) -> bool {
-    (v - v.floor() - 0.5).abs() <= TIE
+    let far = (v - v.floor() - 0.5).abs();
+    far > HALF && far <= TIE
 }
 
 /// 軸の値の組 1 つ：何の組かと、軸ごとの値。
@@ -424,11 +429,10 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
             // 書いていない高さに、skrifa は差分だけを足す。sumie は書いていないままにする
             let theirs = [(2, heights.x_height), (3, heights.cap_height)]
                 .map(|(k, v)| of(v).filter(|_| g.default_heights[k] > 0));
-            let exact = naive.as_ref().map_or([0; 4], |n| n.exact_heights(&coords));
+            let exact = naive.as_ref().map_or([0.0; 4], |n| n.fine().exact_heights(&coords));
             for k in 0..2 {
                 let (a, b) = (ours[k], theirs[k]);
-                let tie =
-                    near_half(exact[k + 2] as f64 / 65_536.0) && a.zip(b).is_some_and(|(a, b)| (a - b).abs() <= 1.0);
+                let tie = near_half(exact[k + 2]) && a.zip(b).is_some_and(|(a, b)| (a - b).abs() <= 1.0);
                 if !same(a, b) {
                     t.add(&at, &place.0, if tie { Kind::Tie } else { Kind::Heights }, format!("{a:?} と {b:?}"));
                 }
@@ -448,6 +452,17 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
         larger(&mut t.tuples, counts.tuples, || at.clone());
         larger(&mut t.deltas, counts.deltas, || at.clone());
         larger(&mut t.work, o.work.max(g.advance_work), || at.clone());
+        // 点の動きの、細かい計算の値（分かれ目かを見るときだけ）
+        let fine_moves = || {
+            let (mut all, mut counts) = (BTreeMap::new(), Counts::default());
+            let fine = naive.as_ref().filter(|_| moved).map(VarFace::fine);
+            varied(data, index, o.glyph, &mut |g, points, contours| {
+                let moves = fine.as_ref()?.moves(&mut counts, g, points, contours, &coords)?;
+                all.insert(g, moves.clone());
+                Some(moves)
+            });
+            all
+        };
         let id = GlyphId::from(o.glyph);
         let mut pen = Builder::new(16.0);
         let theirs =
@@ -482,7 +497,7 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                         // skrifa が整数に丸める動きが半分のきわにあって、1 単位だけ違う（外の部品の行列で広がる。乱数の形の
                         // 行列は 1 段で 1.5 倍まで）
                         Some((d, _))
-                            if d <= 1.5 + near && rounded_moves(&font, &moves_of).into_iter().any(near_half) =>
+                            if d <= 1.5 + near && rounded_moves(&font, &fine_moves()).into_iter().any(near_half) =>
                         {
                             Kind::Tie
                         }
@@ -501,8 +516,9 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
             let moved = of(from, &coords).zip(of(from, &[])).map(|(v, base)| v - base);
             let expected = moved.zip(of(id, &[])).map(|(by, base)| (base + by) as f64);
             let own = ours == of(id, &coords).map(|v| v.max(0) as f64);
-            let exact = naive.as_ref().and_then(|n| n.exact_advance(u16::try_from(from.to_u32()).ok()?, &coords));
-            let tie = exact.is_some_and(|(_, delta)| near_half(delta as f64 / 65_536.0));
+            let exact =
+                naive.as_ref().and_then(|n| n.fine().exact_advance(u16::try_from(from.to_u32()).ok()?, &coords));
+            let tie = exact.is_some_and(near_half);
             let kind = match (theirs, expected) {
                 _ if !own => Kind::Advance,
                 (a, b) if a == b => Kind::AdvanceRule,
@@ -829,6 +845,8 @@ mod tests {
         assert_eq!(far(&[bent(0.04)], &[line(0.0)], &[[0.0, 0.0]]), None);
         assert_eq!([rounded(0.5), rounded(-0.5), rounded(-0.51)], [1.0, 0.0, -1.0]);
         assert_eq!([22.5028, -37.4995, 22.53, 0.0].map(near_half), [true, true, false, false]);
+        // ちょうど半分は、分かれ目でない（向きの誤り）
+        assert_eq!([22.5, -37.5, 0.5 + 1e-9].map(near_half), [false; 3]);
     }
 
     /// 理由の分からない違いが 1 つでもあれば、また 1 つも読まなければ誤り。
@@ -847,7 +865,7 @@ mod tests {
             (t.verdict().is_ok(), t.lines.len())
         };
         assert_eq!(
-            [ties(1, 2), ties(1, 3), ties(200_000, 4), ties(200_000, 5)],
+            [ties(1, 2), ties(1, 3), ties(50_000, 4), ties(50_000, 5)],
             [(true, 2), (false, 3), (true, 4), (false, 5)]
         );
         // 受けたずれの大きさは、字形ごとの最大を残す

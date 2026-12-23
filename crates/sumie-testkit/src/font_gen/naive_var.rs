@@ -74,6 +74,8 @@ pub struct VarFace<'a> {
     axes: Vec<Axis>,
     /// 名前つきの実体（名前の番号と、軸ごとの値）
     instances: Vec<(usize, Vec<i128>)>,
+    /// 重みと差分の 1（本体と同じ読みでは 16.16 の 1。[`VarFace::fine`]）
+    unit: i128,
 }
 
 impl<'a> VarFace<'a> {
@@ -106,7 +108,19 @@ impl<'a> VarFace<'a> {
             let values = (0..n).filter_map(|a| long(row + 4 + 4 * a)).collect();
             instances.push((num(row)?, values));
         }
-        Some(VarFace { file, face, font, axes, instances })
+        Some(VarFace { file, face, font, axes, instances, unit: ONE })
+    }
+
+    /// 重みと差分を 2⁻⁴⁰ までの細かさで計算する読み（16.16 の丸めで分かれた答えの、本当の値を見る）。
+    pub fn fine(&self) -> VarFace<'a> {
+        VarFace {
+            file: self.file,
+            face: self.face,
+            font: Font::open(self.file, self.face).expect("前に開けた"),
+            axes: self.axes.clone(),
+            instances: self.instances.clone(),
+            unit: 1 << 40,
+        }
     }
 
     pub fn axes(&self) -> &[Axis] {
@@ -351,7 +365,7 @@ impl<'a> VarFace<'a> {
             }
             let edge = |a: usize, k: usize| self.font.int(s, row + 6 * a + 2 * k).unwrap_or(0);
             let axis = |a: usize| (coord(coords, a), [edge(a, 0), edge(a, 1), edge(a, 2)]);
-            sum += i128::from(v) * weight((0..axes).map(axis));
+            sum += i128::from(v) * weight((0..axes).map(axis), self.unit);
         }
         Some(sum)
     }
@@ -377,11 +391,16 @@ impl<'a> VarFace<'a> {
 
     /// 0 で止める前の送り。
     pub fn signed_advance(&self, glyph: u16, coords: &[i16]) -> Option<i128> {
-        self.exact_advance(glyph, coords).map(|(base, delta)| stop(base + stop(div(delta, ONE))))
+        self.advance_parts(glyph, coords).map(|(base, delta)| stop(base + stop(div(delta, self.unit))))
     }
 
-    /// 既定の実体の送りと、丸める前の差分（16.16）。
-    pub fn exact_advance(&self, glyph: u16, coords: &[i16]) -> Option<(i128, i128)> {
+    /// 丸める前の、送りの差分（書体の単位）。
+    pub fn exact_advance(&self, glyph: u16, coords: &[i16]) -> Option<f64> {
+        self.advance_parts(glyph, coords).map(|(_, delta)| delta as f64 / self.unit as f64)
+    }
+
+    /// 既定の実体の送りと、丸める前の差分（1 は `unit`）。
+    fn advance_parts(&self, glyph: u16, coords: &[i16]) -> Option<(i128, i128)> {
         let g = usize::from(glyph);
         let (hmtx, hhea, maxp) = (self.font.table(b"hmtx")?, self.font.table(b"hhea")?, self.font.table(b"maxp")?);
         let glyphs = self.font.num(maxp, 4, 2)?;
@@ -431,7 +450,7 @@ impl<'a> VarFace<'a> {
         let _: Answer = varied(self.file, self.face, glyph, &mut |g, points, contours| {
             let moves = self.moves(&mut state, g, points, contours, coords)?;
             let n = moves.len();
-            out.get_or_insert(((moves[n - 3].0 - moves[n - 4].0) * 65_536.0) as i128);
+            out.get_or_insert(((moves[n - 3].0 - moves[n - 4].0) * self.unit as f64) as i128);
             None
         });
         out.unwrap_or(0)
@@ -450,12 +469,16 @@ impl<'a> VarFace<'a> {
 
     /// 高さの差分（下の高さは下向きに正）。
     fn height_moves(&self, coords: &[i16]) -> [i128; 4] {
-        let [up, down, x, cap] = self.exact_heights(coords).map(|v| stop(div(v, ONE)));
+        let [up, down, x, cap] = self.height_deltas(coords).map(|v| stop(div(v, self.unit)));
         [up, stop(-down), x, cap]
     }
 
-    /// 丸める前の、高さの差分（16.16。`hasc`・`hdsc`・`xhgt`・`cpht` のまま）。
-    pub fn exact_heights(&self, coords: &[i16]) -> [i128; 4] {
+    /// 丸める前の、高さの差分（書体の単位。`hasc`・`hdsc`・`xhgt`・`cpht` のまま）。
+    pub fn exact_heights(&self, coords: &[i16]) -> [f64; 4] {
+        self.height_deltas(coords).map(|v| v as f64 / self.unit as f64)
+    }
+
+    fn height_deltas(&self, coords: &[i16]) -> [i128; 4] {
         let none = [0; 4];
         let Some(t) = self.font.table(b"MVAR").filter(|t| self.font.num(*t, 0, 2) == Some(1)) else { return none };
         let Some(store) = self.sub(t, 10, 2).and_then(|s| self.whole(s)) else { return none };
@@ -501,7 +524,8 @@ impl<'a> VarFace<'a> {
             // 壊れているか、データがない
             return Some(vec![(0.0, 0.0); points.len()]);
         }
-        Some(sum.iter().map(|m| (m.0 as f64 / 65_536.0, m.1 as f64 / 65_536.0)).collect())
+        let unit = self.unit as f64;
+        Some(sum.iter().map(|m| (m.0 as f64 / unit, m.1 as f64 / unit)).collect())
     }
 
     /// 字形のデータの範囲（ないか、空なら `None`）。
@@ -565,7 +589,7 @@ impl<'a> VarFace<'a> {
                 let (lo, hi) = middle.as_ref().map_or((p.min(0), p.max(0)), |m| (m.0[a], m.1[a]));
                 (coord(coords, a), [lo, p, hi])
             };
-            let scalar = weight((0..axes).map(axis));
+            let scalar = weight((0..axes).map(axis), self.unit);
             if scalar == 0 {
                 continue;
             }
@@ -581,10 +605,10 @@ impl<'a> VarFace<'a> {
             for (vertical, values) in [(false, xs), (true, ys)] {
                 let place: Vec<i128> =
                     points.iter().map(|p| if vertical { p.1 as i128 } else { p.0 as i128 }).collect();
-                let full = spread(which.as_deref(), values, &place, contours);
+                let full = spread(which.as_deref(), values, &place, contours, self.unit);
                 for (s, by) in sum.iter_mut().zip(full) {
                     let to = if vertical { &mut s.1 } else { &mut s.0 };
-                    *to += div(by * scalar, ONE);
+                    *to += div(by * scalar, self.unit);
                 }
             }
         }
@@ -603,29 +627,29 @@ fn coord(coords: &[i16], a: usize) -> i64 {
     coords.get(a).copied().unwrap_or(0).into()
 }
 
-/// 領域の重み（16.16）：軸ごとの（座標, 始まり・頂点・終わり）の三角の積。1 度掛けるごとに四捨五入する。
-fn weight(axes: impl Iterator<Item = (i64, [i64; 3])>) -> i128 {
-    axes.fold(ONE, |w, (c, [lo, peak, hi])| {
+/// 領域の重み（1 は `unit`）：軸ごとの（座標, 始まり・頂点・終わり）の三角の積。1 度掛けるごとに四捨五入する。
+fn weight(axes: impl Iterator<Item = (i64, [i64; 3])>, unit: i128) -> i128 {
+    axes.fold(unit, |w, (c, [lo, peak, hi])| {
         let one = if peak == 0 || lo > peak || peak > hi || (lo < 0 && hi > 0) || c == peak {
-            ONE
+            unit
         } else if c <= lo || c >= hi {
             0
         } else if c < peak {
-            div(i128::from(c - lo) * ONE, i128::from(peak - lo))
+            div(i128::from(c - lo) * unit, i128::from(peak - lo))
         } else {
-            div(i128::from(hi - c) * ONE, i128::from(hi - peak))
+            div(i128::from(hi - c) * unit, i128::from(hi - peak))
         };
-        div(w * one, ONE)
+        div(w * one, unit)
     })
 }
 
-/// 1 つの向きの、全部の点の差分（16.16）：書いてある点の差分から、触れていない点の分を補う。
-fn spread(which: Option<&[usize]>, values: &[i64], place: &[i128], contours: &[usize]) -> Vec<i128> {
-    let Some(list) = which else { return values.iter().map(|v| i128::from(*v) * ONE).collect() };
+/// 1 つの向きの、全部の点の差分（1 は `unit`）：書いてある点の差分から、触れていない点の分を補う。
+fn spread(which: Option<&[usize]>, values: &[i64], place: &[i128], contours: &[usize], unit: i128) -> Vec<i128> {
+    let Some(list) = which else { return values.iter().map(|v| i128::from(*v) * unit).collect() };
     let mut known: Vec<Option<i128>> = vec![None; place.len()];
     for (&k, &v) in list.iter().zip(values) {
         if let Some(slot) = known.get_mut(k) {
-            *slot = Some(slot.unwrap_or(0) + i128::from(v) * ONE);
+            *slot = Some(slot.unwrap_or(0) + i128::from(v) * unit);
         }
     }
     let mut out: Vec<i128> = known.iter().map(|k| k.unwrap_or(0)).collect();
