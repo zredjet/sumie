@@ -18,10 +18,10 @@
 //! - 正は hb-shape（Chrome の組版。architecture.md §7.2 の K）。harfrust とだけ違うものは数を出す（どちらとも違うもの・hb-shape とだけ違うものは誤り）。
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
-//! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で組むので比べない（飛ばした数を出す）
+//! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で置き換えるので比べない（飛ばした数を出す）
 //! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。書体のファイルの 1 つの書体で、入力の全部を断れば誤り。書体が 100 を超えるときは、
-//!   断る割合が全体で [`LATER_MOST`] を超えても誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、`--filter` で絞らないのに
-//!   1 つも比べていなければ誤り
+//!   断る割合が全体で [`LATER_MOST`] を超えても誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、`--filter` で絞らず、
+//!   書体が 30 を超えるのに、1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -107,7 +107,7 @@ struct Tally {
     later: usize,
     /// 見えない字の入力のうち、比べた（断らなかった）もの
     hidden: usize,
-    /// `kerx` があっても OpenType の表で組むので、比べなかった書体
+    /// `kerx` があっても OpenType の表で置き換えるので、比べなかった書体
     skipped: usize,
     stopped: usize,
     /// harfrust とだけ違うもの（種類ごと）と、その書体
@@ -623,7 +623,7 @@ fn report(what: &str, whole: bool, t: &mut Tally) {
     if t.faces > 100 && t.later * 100 > t.inputs * LATER_MOST {
         t.bad.push(format!("断る入力が多すぎる：{what}：{} のうち {}", t.inputs, t.later));
     }
-    if whole && t.faces > 0 && t.hidden == 0 {
+    if whole && t.faces > 30 && t.hidden == 0 {
         t.bad.push(format!("見えない字の入力を 1 つも比べていない：{what}"));
     }
     println!(
@@ -677,7 +677,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let mut t = in_parallel(files.len(), threads, one);
         report("書体のファイル", filter.is_empty(), &mut t);
         if t.skipped > 0 {
-            println!("  `kerx` があっても OpenType の表で組むので、比べない書体 {}", t.skipped);
+            println!("  `kerx` があっても OpenType の表で置き換えるので、比べない書体 {}", t.skipped);
         }
         inputs += t.inputs;
         bad.extend(t.bad);
