@@ -4431,16 +4431,16 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             let found = self.search(chars.as_slice().iter().copied().any(private), |f| {
                 whole(f) && font_variant(self.set, usize_of(f), c, s).is_some()
             })?;
-            if let Some((f, substitute)) = found {
-                return Ok((f, substitute, 0));
+            if let Some((f, stand_in)) = found {
+                return Ok((f, stand_in, 0));
             }
         }
-        if let Some((f, substitute)) = self.search(chars.as_slice().iter().copied().any(private), whole)? {
-            return Ok((f, substitute, 0));
+        if let Some((f, stand_in)) = self.search(chars.as_slice().iter().copied().any(private), whole)? {
+            return Ok((f, stand_in, 0));
         }
         let one = chars.as_slice().iter().all(|&c| c == first);
         match self.search(private(base), |f| fit(f) && self.held(f, base))? {
-            Some((f, substitute)) if !one => Ok((f, substitute, 1)),
+            Some((f, stand_in)) if !one => Ok((f, stand_in, 1)),
             _ => Ok((self.main, false, 2)),
         }
     }
