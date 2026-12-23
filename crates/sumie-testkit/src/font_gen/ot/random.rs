@@ -9,8 +9,9 @@ use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
 
 /// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、次の 6 つは
-/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字・結合の記号でもある U+17B4 と CGJ）、終わりの 2 つはハングルの埋め字（見える）と囲む記号。
-pub const CHARS: [char; 16] = [
+/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字・結合の記号でもある U+17B4 と CGJ）、終わりの 4 つはハングルの埋め字（見える）・囲む
+/// 記号・送りのある記号・異体字セレクタ（見えない）。
+pub const CHARS: [char; 18] = [
     'a',
     'b',
     'c',
@@ -27,9 +28,11 @@ pub const CHARS: [char; 16] = [
     '\u{34f}',
     '\u{3164}',
     '\u{20dd}',
+    '\u{903}',
+    '\u{fe0f}',
 ];
 /// 字形の数（`cmap` にない字形は、置き換えた先だけに出る）。
-pub const GLYPHS: u16 = 18;
+pub const GLYPHS: u16 = 20;
 /// 可変の軸の数。
 pub const AXES: u16 = 2;
 

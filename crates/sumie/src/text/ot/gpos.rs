@@ -11,7 +11,7 @@
 
 use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, covered, settled};
-use super::gdef::{COMBINING, MARK, MULTIPLIED, OTHER_COMBINING, SKIP_MARKS};
+use super::gdef::{COMBINING, MARK, MULTIPLIED, SKIP_MARKS, SPACING};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, pay_search, sub};
 use crate::budget::Budget;
@@ -136,7 +136,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
             budget.spend(1)?;
             let combining = g.flags & COMBINING != 0;
-            based |= g.flags & (COMBINING | OTHER_COMBINING) == 0;
+            based |= g.flags & (COMBINING | SPACING) == 0;
             if g.flags & MARK != 0 || (pull && combining && based) {
                 if pull {
                     p.x_offset = p.x_offset.saturating_sub(p.x_advance);

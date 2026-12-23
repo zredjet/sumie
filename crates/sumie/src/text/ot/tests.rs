@@ -230,14 +230,25 @@ fn combining_characters_lose_their_advance_without_gpos() {
         let placed = Spec { gpos: layout(&[], vec![]), ..plain.clone() };
         assert_eq!(shape_font(marked(&placed), "a\u{301}b", false), [a, kept, b]);
     }
-    // 送りのある記号・囲む記号・異体字セレクタ・見えない記号も、重ねる字にはならない
-    for (c, on) in [('\u{903}', false), ('\u{20dd}', false), ('\u{fe0f}', false), ('\u{34f}', false), (' ', true)] {
+    // 送りのある記号・囲む記号・並びの始めの異体字セレクタ・見えない記号も、重ねる字にはならない。次の字と合字にまとめたら、送りのある
+    // 記号と囲む記号のほかは、字とみなす（値は `hb-shape` 15.2.0 と同じ）
+    let kinds = [
+        ('\u{903}', false, false),
+        ('\u{20dd}', false, false),
+        ('\u{fe0f}', false, true),
+        ('\u{34f}', false, true),
+        (' ', true, true),
+    ];
+    for (c, on, joined_on) in kinds {
         let mut groups = [[0x61, 0x62, 1], [0x301, 0x301, 3], [c as u32, c as u32, 4]];
         groups.sort_unstable();
-        let spec = Spec { gdef: classes(&[(1, 1)]), ..Spec::default() };
+        let join = Lookup::new(4, vec![Sub::Ligatures(vec![(4, vec![(7, vec![2])])])]);
+        let spec = Spec { gdef: classes(&[(1, 1)]), ..gsub(&[0], vec![join]) };
         let font = spec.tables(lettered(&['a'], 24)).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])).build();
-        let seen = shape_font(font, &format!("{c}\u{301}b"), false);
-        assert_eq!(seen, [(4, 512, [0, 0]), if on { gone } else { kept }, b], "{c:?}");
+        let seen = |text: String| shape_font(font.clone(), &text, false);
+        let mark = |on| if on { gone } else { kept };
+        assert_eq!(seen(format!("{c}\u{301}b")), [(4, 512, [0, 0]), mark(on), b], "{c:?}");
+        assert_eq!(seen(format!("{c}b\u{301}")), [(7, 521, [0, 0]), mark(joined_on)], "{c:?}");
     }
     let joined = |rest: Vec<u16>| {
         let sub = Sub::Ligatures(vec![(3, vec![(7, rest)])]);

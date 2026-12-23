@@ -4824,8 +4824,8 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
 
     // 試験用の書体（`sumie_testkit::font_gen::ot::random`）が持つ字と、持たない字
     const TEXT: [&str; 16] = [
-        "a", "b", "c", "d", "e", "f", "\u{301}", "\u{302}", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "g", "\"",
-        "ア", "漢",
+        "a", "b", "c", "d", "e", "f", "\u{301}", "\u{302}", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "\u{20dd}",
+        "\u{903}", "\u{3164}", "漢",
     ];
     let [chars @ .., length, times, on, value, start, end, a, b, c, d] = *tail;
     let chars: &[u8; 10] = &chars;
@@ -4949,8 +4949,8 @@ fn ot_run<'b>(
     steps.take_remembered(plan.steps());
     let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars as u64));
     let mut head = 0u32;
-    // 前の字の結合のクラスと、次の字
-    let (mut before, mut rest) = (0u8, input.text.chars().skip(1));
+    // 前の字の結合のクラス・異体字セレクタの組のすぐ後ろか・次の字
+    let (mut before, mut paired, mut rest) = (0u8, false, input.text.chars().skip(1));
     for (i, c) in input.text.chars().enumerate() {
         budget.spend(cost::UNICODE_PROPS)?;
         let own = props(c);
@@ -4975,7 +4975,11 @@ fn ot_run<'b>(
                 };
         }
         before = own.ccc();
-        layout.classify(budget, &mut g, Combining::of_char(c, own.category()))?;
+        // 異体字セレクタは、前の字と組になれば（書体の組の字形は見ていない）、記号ではない
+        let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+        let pairs = selector && !paired && i > 0;
+        paired = selector && (paired || pairs);
+        layout.classify(budget, &mut g, if pairs { Combining::No } else { Combining::of(own.category()) })?;
         buffer.push(g)?;
     }
     gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;

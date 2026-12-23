@@ -4,7 +4,7 @@
 
 use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, covered, settled};
-use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, OTHER_COMBINING, reclassed};
+use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, reclassed};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{Lookup, array16, sub, table_at};
 use crate::budget::Budget;
@@ -186,8 +186,7 @@ impl Run<'_, '_> {
             0
         };
         let Some(&first) = self.buffer.ahead(0) else { return Ok(false) };
-        let (gone, guess) =
-            if ligature { (MULTIPLIED | COMBINING | OTHER_COMBINING, LIGATURE) } else { (MULTIPLIED, 0) };
+        let (gone, guess) = if ligature { (MULTIPLIED | COMBINING, LIGATURE) } else { (MULTIPLIED, 0) };
         let flags = reclassed(cx.budget, &cx.gdef, first.flags & !gone, id, guess)?;
         let lig = if ligature { Lig { no, part: 0, parts: clamp(parts) } } else { first.lig };
         // 最後にまとめた字形の合字の番号と部分の数、その前までの部分の数

@@ -21,30 +21,32 @@ pub(crate) const MARK: u16 = 0x40;
 const CLASSES: u16 = BASE | LIGATURE | MARK;
 /// 1 → 多の置き換えで作った字形。
 pub(super) const MULTIPLIED: u16 = 0x80;
-/// もとの字が送りのない結合の記号（分類と違い、置き換えても変わらない。ほかの字と合字にまとめたときだけ外す）。位置を決める表の
-/// ない書体で、送りを 0 にするかに使う。
+/// もとの字が送りのない結合の記号（分類と違い、置き換えても変わらない。ほかの字と合字にまとめたときだけ外す：合字は字とみなす）。
+/// 位置を決める表のない書体で、送りを 0 にするかに使う。
 pub(super) const COMBINING: u16 = 0x100;
-/// もとの字が、ほかの結合の記号（[`Combining::Other`]。[`COMBINING`] と同じく、合字にまとめたときだけ外す）。
-pub(super) const OTHER_COMBINING: u16 = 0x200;
+/// もとの字が、送りのある記号か囲む記号（合字にまとめても外さない）。
+pub(super) const SPACING: u16 = 0x200;
 
-/// もとの字の、結合の記号としての種類。
+/// もとの字の、結合の記号としての種類（値は旗の桁）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
 pub(crate) enum Combining {
     /// 結合の記号でない
-    No,
-    /// 送りのない記号（一般カテゴリ Mn。異体字セレクタ U+FE00〜FE0F・U+E0100〜E01EF は除く）
-    Spaceless,
-    /// ほかの記号（Mc・Me と異体字セレクタ）：自分は送りを残すが、続く記号を重ねる字にはならない
-    Other,
+    No = 0,
+    /// 送りのない記号（一般カテゴリ Mn）
+    Spaceless = COMBINING,
+    /// 送りのある記号と囲む記号（Mc・Me）：自分は送りを残すが、続く記号を重ねる字にはならない
+    Spacing = SPACING,
 }
 
 impl Combining {
+    /// 一般カテゴリ `category` の字の種類。前の字と組になる異体字セレクタ（U+FE00〜FE0F・U+E0100〜E01EF）は、Mn でも [`Combining::No`]
+    /// とする：並びの始めのものと、組のすぐ後ろに続くセレクタだけが Mn のまま（`hb-shape` 15.2.0 の動き）。
     #[allow(dead_code, reason = "H が Layout::classify に渡す")]
-    pub(crate) fn of_char(c: char, category: Category) -> Combining {
-        match (c, category) {
-            ('\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}', _) => Combining::Other,
-            (_, Category::Mn) => Combining::Spaceless,
-            (_, Category::Mc | Category::Me) => Combining::Other,
+    pub(crate) fn of(category: Category) -> Combining {
+        match category {
+            Category::Mn => Combining::Spaceless,
+            Category::Mc | Category::Me => Combining::Spacing,
             _ => Combining::No,
         }
     }

@@ -25,7 +25,7 @@ use crate::error::Error;
 use crate::font::basic::Face;
 use crate::font::sfnt::Table;
 use crate::text::buffer::{Glyph, IGNORABLE};
-use gdef::{BASE, COMBINING, Combining, Gdef, MARK, OTHER_COMBINING};
+use gdef::{BASE, Combining, Gdef, MARK};
 use plan::Side;
 use table::LayoutTable;
 
@@ -82,7 +82,7 @@ impl<'a> Layout<'a> {
     }
 
     /// 組む前の字形に、分類の旗を付ける（見えない字の旗を付けたあとに呼ぶ）。`combining` は、もとの字の記号の種類
-    /// （[`Combining::of_char`]）。GDEF に字形の分類がなければ、送りのない記号で、見えない字でないものを記号とする。
+    /// （[`Combining::of`]）。GDEF に字形の分類がなければ、送りのない記号で、見えない字でないものを記号とする。
     pub(crate) fn classify(&self, budget: &Budget<'_>, g: &mut Glyph, combining: Combining) -> Result<(), Error> {
         let class = if self.gdef.has_classes() {
             self.gdef.class_flag(budget, g.id)?
@@ -91,12 +91,7 @@ impl<'a> Layout<'a> {
         } else {
             BASE
         };
-        let own = match combining {
-            Combining::No => 0,
-            Combining::Spaceless => COMBINING,
-            Combining::Other => OTHER_COMBINING,
-        };
-        g.flags = gdef::with_class(g.flags, class) | own;
+        g.flags = gdef::with_class(g.flags, class) | combining as u16;
         Ok(())
     }
 }
