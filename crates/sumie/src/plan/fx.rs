@@ -155,20 +155,22 @@ impl FxGeo {
         }
     }
 
-    /// 局所の面の最後の写しの重み（[`PlanFilter::copy`]）：ほとんど整数の移動の写し（[`filter::copies_nearest`]）なら最近傍、ほかは
-    /// 開いたときの印 `flags`（[`F_FINE`]）のとおり。`s`：中身に要る範囲（中身を読まなければ空）、`b`：中身の和と結果の箱
-    /// （[`filter::copied_box`]）。どれも計画の値で、描く範囲に依らない。
+    /// 局所の面の最後の写しの重み（[`PlanFilter::copy`]）：ほとんど整数の移動の写しなら最近傍、ほかは開いたときの印 `flags`
+    /// （[`F_FINE`]）のとおり。`s`：中身に要る範囲、`b`：中身の和・最後の値の区域・キャンバスを写した箱の外接（どれも計画の値で、
+    /// 描く範囲に依らない）。中身を読まない値（`s` が空）は点が決まる（[`filter::copies_nearest`]）。中身を読む値は、点がこれらの箱の
+    /// どこか（1 画素外まで）としか決まらないので、どこでも最近傍なら最近傍、点しだいなら実数の重みにする（最近傍とも 1/16 とも
+    /// 大きくは違わない。[`filter::copies_nearest_in`]）。
     fn copy(&self, s: PixelBox, b: PixelBox, flags: u32) -> u32 {
         let FxGeo::Local { d, r, .. } = self else { return filter::COPY_SIXTEENTHS };
-        let at = if s.is_empty() {
-            crate::geom::Point { x: d.e, y: d.f }
+        let near = if s.is_empty() {
+            Some(filter::copies_nearest(r, crate::geom::Point { x: d.e, y: d.f }))
         } else {
-            crate::geom::Point { x: b.x0 as f64 - 1.0, y: b.y0 as f64 - 1.0 }
+            filter::copies_nearest_in(r, filter::expand(s.union(&b), 1, 1))
         };
-        match (filter::copies_nearest(r, at), flags & F_FINE != 0) {
-            (true, _) => filter::COPY_NEAR,
-            (false, true) => filter::COPY_REAL,
-            (false, false) => filter::COPY_SIXTEENTHS,
+        match near {
+            Some(true) => filter::COPY_NEAR,
+            Some(false) if flags & F_FINE == 0 => filter::COPY_SIXTEENTHS,
+            _ => filter::COPY_REAL,
         }
     }
 
@@ -990,7 +992,7 @@ impl Tree {
         }
         let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
         let fin = geo.fin(o, f.prev);
-        let copy = geo.copy(s, filter::copied_box(prims, fx.inputs.as_slice(), u, bound), f.flags);
+        let copy = geo.copy(s, u.union(&o).union(&bound), f.flags);
         // 出力の矩形は描く先の上限と据えた矩形で切る（群の層なら上限、clip・mask の層ならその矩形）
         let (t, clip) = plan_target(cx.layers.as_slice());
         let bound = t

@@ -401,7 +401,7 @@ fn contains(outer: &PixelBox, inner: &PixelBox) -> bool {
 }
 
 /// 箱を軸ごとに広げる（空はそのまま）。
-fn expand(b: PixelBox, rx: i64, ry: i64) -> PixelBox {
+pub(crate) fn expand(b: PixelBox, rx: i64, ry: i64) -> PixelBox {
     if b.is_empty() {
         return PixelBox::EMPTY;
     }
@@ -754,43 +754,49 @@ pub(crate) const SAMPLE_LINEAR: u8 = 0;
 pub(crate) const SAMPLE_CUBIC: u8 = 1;
 pub(crate) const SAMPLE_NEAR: u8 = 2;
 
-/// data: の画像の feImage を最近傍で写す窓（倍率の 1 との差・置き場の整数との差。版に入る定数。Chrome 158 の絵では倍率
-/// 1.0009999 と 0.9990000・ずれ 0.0009995 が最近傍、1.0010000 と 0.9989999・ずれ 0.0010033 が三次。ADR-209 (3)(c)）。
+/// 最近傍で写す窓（版に入る定数）：data: の画像の feImage（倍率の 1 との差・置き場の整数との差がこれ未満。Chrome 158 の絵では倍率
+/// 1.0009999 と 0.9990000・ずれ 0.0009995 が最近傍、1.0010000 と 0.9989999・ずれ 0.0010033 が三次。ADR-209 (3)(c)）と、局所の面の
+/// 最後の写し（f32 でこれ以下。[`copies_nearest`]。ADR-246 (8)）が同じ値を使う。
 pub(crate) const NEAR_TOL: f64 = 0.001;
-
-/// 中身を読む filter の、Chrome が最後に写す層の箱（中身の和 `u` と最後の値の箱の和を、キャンバスを写した箱 `bound` で切ったもの。
-/// [`copies_nearest`] の点を決めるだけに使う）：最後の値の箱は区域だが、最後のプリミティブが次のものなら Chrome の箱にする
-/// （Chrome 159 の照らし：二分で測った 49 の組）。feTile は折り返した先が入るので見ない。feComposite は入り 2 つの箱から演算どおり
-/// （in と k1 だけの arithmetic は交わり、out は 1 つ目、atop は 2 つ目）、ぼかしは ⌈3σ⌉ まで広げ、feConvolveMatrix と照明は部分領域の
-/// 全体。途中のプリミティブの箱は区域のまま（箱が数画素違っても、窓の境の傾きが少し動くだけ）。
-pub(crate) fn copied_box(prims: &[PlanPrim], inputs: &[u32], u: PixelBox, bound: PixelBox) -> PixelBox {
-    let Some(last) = prims.last() else { return u };
-    let of = |k: usize| match inputs_of(last, inputs).get(k) {
-        Some(&(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA)) => u,
-        Some(&j) => prims.get(j as usize).map_or(PixelBox::EMPTY, |p| p.zone),
-        None => PixelBox::EMPTY,
-    };
-    let product = last.aux == MIX_ARITHMETIC && last.color.iter().skip(1).all(|&k| k == 0.0);
-    let o = match last.kind {
-        K_TILE => PixelBox::EMPTY,
-        K_MIX if last.aux == MIX_IN || product => meet(of(0), of(1)),
-        K_MIX if last.aux == MIX_OUT => of(0),
-        K_MIX if last.aux == MIX_ATOP => of(1),
-        K_BLUR => expand(of(0), blur_bound(last, 0), blur_bound(last, 1)),
-        K_CONV | K_LIGHT => last.sub,
-        _ => last.zone,
-    };
-    meet(u.union(&meet(o, last.sub)), bound)
-}
 
 /// 局所の面の最後の写し（局所の画素 → 描く先の変形 `r`）を最近傍にするか：Chrome は、ほとんど整数の移動の写しでは、重みを取らずに
 /// 元の画素をそのまま写す（重みを切り捨てると、整数のわずか手前に落ちた点で隣の画素が 1/16 混ざる）。倍率と 1 の差・傾き・
-/// 局所の点 `at` の写り先と整数の差が、どれも f32 で [`NEAR_TOL`] 以下のとき。`at` は、Chrome が写す層の左上：中身を読まない値は
-/// 利用者の座標の原点、中身を読む値は中身と結果の箱の左上の 1 画素外（ADR-246。Chrome 159 の照らし）。
+/// 局所の点 `at` の写り先と整数の差が、どれも f32 で [`NEAR_TOL`] 以下のとき。中身を読まない値の `at` は利用者の座標の原点
+/// （ADR-246。Chrome 159 の照らし）。
 pub(crate) fn copies_nearest(r: &Transform, at: crate::geom::Point) -> bool {
     let q = r.apply(at);
     let whole = |v: f64| v - (v + 0.5).floor();
-    [r.a - 1.0, r.b, r.c, r.d - 1.0, whole(q.x), whole(q.y)].iter().all(|v| (*v as f32).abs() <= NEAR_TOL as f32)
+    nearly_moves(r) && near_zero(whole(q.x)) && near_zero(whole(q.y))
+}
+
+/// f32 で [`NEAR_TOL`] 以下か。
+fn near_zero(v: f64) -> bool {
+    (v as f32).abs() <= NEAR_TOL as f32
+}
+
+/// 倍率と 1 の差・傾きが、どれも [`NEAR_TOL`] 以下か。
+fn nearly_moves(r: &Transform) -> bool {
+    near_zero(r.a - 1.0) && near_zero(r.b) && near_zero(r.c) && near_zero(r.d - 1.0)
+}
+
+/// [`copies_nearest`] の点が箱 `b` の中（辺の上も）の整数の点のどれかとしか決まらないとき、どの点でも最近傍か（`Some(true)`）・
+/// どの点でも最近傍でないか（`Some(false)`）・点しだいか（`None`）。中身を読む値の点は、Chrome が写す層の左上で、中身の広がり・
+/// 途中の値の箱・外の切り抜きで動く。
+pub(crate) fn copies_nearest_in(r: &Transform, b: PixelBox) -> Option<bool> {
+    if !nearly_moves(r) {
+        return Some(false);
+    }
+    let ([x0, x1], [y0, y1]) = ([b.x0 as f64, b.x1 as f64], [b.y0 as f64, b.y1 as f64]);
+    let (mut every, mut any) = (true, true);
+    // 写した先と元の差は 1 次式なので、箱の中の端は角にある
+    for (kx, ky, k) in [(r.a - 1.0, r.c, r.e), (r.b, r.d - 1.0, r.f)] {
+        let lo = crate::math::min(kx * x0, kx * x1) + crate::math::min(ky * y0, ky * y1) + k;
+        let hi = crate::math::max(kx * x0, kx * x1) + crate::math::max(ky * y0, ky * y1) + k;
+        let t = (lo + 0.5).floor();
+        every &= near_zero(lo - t) && near_zero(hi - t);
+        any &= (hi + NEAR_TOL).floor() >= (lo - NEAR_TOL).ceil();
+    }
+    if every { Some(true) } else { (!any).then_some(false) }
 }
 
 /// 最近傍で写す data: の画像の feImage の、描く矩形の辺を整数へ寄せる幅（画素。版に入る定数。Chrome 158 の絵では、辺が整数から

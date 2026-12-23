@@ -1412,6 +1412,70 @@ fn raster_sample_rules() {
     assert_eq!(at(10.0, 6.0, 0.5, 0.5, 0.5, 0.5), SAMPLE_LINEAR);
 }
 
+/// 部分領域と filter の領域の重なり（ADR-245 (3)）：左右・上下のどの側でも、2⁻²⁰ までの重なりは重ならない。
+#[test]
+fn boxes_overlap_beyond_the_least_width_on_every_side() {
+    let least = 1.0f32 / 1_048_576.0;
+    for (d, want) in [(0.0, false), (least, false), (least * 1.25, true), (0.5, true), (-0.25, false)] {
+        // 1〜2 の箱に、右・左・下・上から `d` だけ重なる箱
+        for b in
+            [[2.0 - d, 1.0, 1.0, 1.0], [0.5, 1.0, 0.5 + d, 1.0], [1.0, 2.0 - d, 1.0, 1.0], [1.0, 0.5, 1.0, 0.5 + d]]
+        {
+            assert_eq!(overlaps([1.0; 4], b), want, "{d} {b:?}");
+        }
+    }
+}
+
+/// 局所の面の最後の写しを最近傍にする窓（ADR-246 (8)）：倍率と 1 の差・傾き・点の写り先と整数の差の、6 つのどれも f32 で .001 以下。
+/// どれか 1 つが超えれば窓の外。
+#[test]
+fn nearest_copies_need_every_term_in_the_window() {
+    let at = crate::geom::Point { x: 0.0, y: 0.0 };
+    let by = |k: usize, v: f64| {
+        let mut m = [1.0, 0.0, 0.0, 1.0, 7.0, -3.0];
+        m[k] += v;
+        copies_nearest(&Transform { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] }, at)
+    };
+    for k in 0..6 {
+        for sign in [1.0, -1.0] {
+            // f32 に丸めて .001 になる値（.00100000001）は中
+            assert!(by(k, 0.000_999 * sign) && by(k, 0.001_000_000_01 * sign), "{k} {sign}");
+            assert!(!by(k, 0.001_000_1 * sign) && !by(k, 0.5 * sign), "{k} {sign}");
+        }
+    }
+    // 点は写した先で見る：傾き .0009 の下では、原点から 1 画素までが中、2 画素は外（x の傾きは y を、y の傾きは x を動かす）
+    let turn = Transform { a: 1.0, b: 0.0009, c: -0.0009, d: 1.0, e: 0.0, f: 0.0 };
+    for (x, y, want) in [(1.0, 0.0, true), (0.0, 1.0, true), (2.0, 0.0, false), (0.0, 2.0, false), (0.0, -1.0, true)] {
+        assert_eq!(copies_nearest(&turn, crate::geom::Point { x, y }), want, "{x} {y}");
+    }
+}
+
+/// 点が箱の中のどこかとしか決まらないときの窓（ADR-246 (8)）：「どこでも最近傍」は箱の整数の点のすべてで [`copies_nearest`]、
+/// 「どこでも最近傍でない」はどの点でも違う（箱の点を総当たり）。
+#[test]
+fn nearest_copies_in_a_box_agree_with_every_point() {
+    let mut r = Rng(0x5eed_e2f0_0003);
+    let mut seen = [0u32; 3];
+    for _ in 0..4000 {
+        let s = [1e-6, 3e-5, 2e-4, 1.05e-3][r.i(4) as usize];
+        let shift = [0.0, 0.0012][r.i(2) as usize];
+        let mut v = |k: f64| r.s(-1000, 1000) as f64 / 1000.0 * k;
+        let m = Transform { a: 1.0 + v(s), b: v(s), c: v(s), d: 1.0 + v(s), e: 4.0 + v(shift), f: v(shift) - 9.0 };
+        let (x0, y0) = (r.s(-60, 60), r.s(-60, 60));
+        let b = PixelBox { x0, y0, x1: x0 + r.s(1, 12), y1: y0 + r.s(1, 12) };
+        let near = |x: i64, y: i64| copies_nearest(&m, crate::geom::Point { x: x as f64, y: y as f64 });
+        let hits = (b.y0..=b.y1).flat_map(|y| (b.x0..=b.x1).map(move |x| (x, y))).filter(|&(x, y)| near(x, y)).count();
+        let all = usize::try_from((b.width() + 1) * (b.height() + 1)).expect("箱は小さい");
+        match copies_nearest_in(&m, b) {
+            Some(true) => assert_eq!(hits, all, "{m:?} {b:?}"),
+            Some(false) => assert_eq!(hits, 0, "{m:?} {b:?}"),
+            None => assert!(hits < all, "{m:?} {b:?}"),
+        }
+        seen[copies_nearest_in(&m, b).map_or(2, usize::from)] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 200), "{seen:?}");
+}
+
 /// 最近傍で写す矩形の辺は、整数から 1/32 の内なら整数へ寄せる（Chrome 158：0.031 は寄せ、0.032 は覆いどおり）。
 #[test]
 fn near_edges_snap_within_a_32nd() {

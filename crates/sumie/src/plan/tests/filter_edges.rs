@@ -16,12 +16,12 @@ fn edges_near_integers_match_chrome() {
 }
 
 /// feOffset のずらし（値 × 単位 × 倍率）は、f32 に丸めてから整数へ丸める：.33333333 × 1.5 は .5 とみて 1 画素動く。ちょうど .5 と、
-/// f32 でも .5 にならない値の向きは変わらない。リサンプルの縁（±1）が 2 つに出る。
+/// f32 でも .5 にならない値の向きは変わらない（縦は `rows-*`：境が、見る行に乗る縞）。リサンプルの縁（±1）が 2 つに出る。
 #[test]
 fn offsets_near_halves_match_chrome() {
     let bad = check(data::TIE);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::TIE.len(), 14);
+    assert_eq!(data::TIE.len(), 18);
     let near: Vec<&str> = data::TIE.iter().filter(|c| c.4 != 0).map(|c| c.0).collect();
     assert_eq!(near, ["exact-scaled", "digits"]);
     assert!(data::TIE.iter().all(|c| c.4 <= 1));
