@@ -113,7 +113,7 @@ struct Advances<'b> {
 /// 頁の大きさ。
 const PAGE: usize = 256;
 
-/// 組版が読み書きする、文書に 1 つの相手。
+/// 組版が読み書きする、文書に 1 つの相手（渡す [`TextInput`] の置き場も、文書に 1 組）。
 pub(crate) struct TextDocs<'r, 'a, 'b> {
     pub(crate) selector: &'r mut FontSelector<'a, 'b>,
     pub(crate) book: &'r mut StyleBook<'b>,

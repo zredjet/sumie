@@ -165,6 +165,51 @@ fn shaping_stops_at_item_boundaries() {
     }
 }
 
+/// 文書の `text` は、同じ置き場と同じ組み手で続けて組む：どの順でも、1 つずつ新しい組み手で組んだものと同じ。
+#[test]
+fn texts_of_one_document_do_not_disturb_each_other() {
+    let font = |family, by| {
+        let gsub = layout(&[(b"liga", 0), (b"ss01", 1)], vec![singles(&[(1, 2)]), singles(&[(2, 3)])]);
+        let gpos = layout(&[(b"kern", 0)], vec![pairs(&[(2, 2, by), (3, 3, 2 * by)])]);
+        let spec = Spec { gsub, gpos, ..Spec::default() };
+        spec.tables(char_font(family, "Regular", 400, "abc"))
+    };
+    let set = font_set(&[font("Main", -40), font("Fall", 25)]);
+    let mut doc = Doc::default();
+    let mut ends = vec![0];
+    for (family, on) in [("Main", 0), ("Fall", 1), ("Main", 1), ("Fall", 0), ("Main", 0)] {
+        let from = doc.features.len() as u32;
+        doc.features.push(FeatureValue { tag: Tag(*b"ss01"), value: on });
+        let s = doc.style(&[family], "", |s| s.features = TextRange { from, to: from + 1 });
+        doc.text(s, "aab a");
+        ends.push(doc.chars.len());
+    }
+    let b = budget();
+    let none = FamilyNames::new(&b);
+    let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+    let texts: Vec<_> = ends.windows(2).map(|w| TextInput { chars: &doc.chars[w[0]..w[1]], ..doc.input() }).collect();
+    let shape = |order: &[usize]| {
+        let mut docs = TextDocs {
+            selector: &mut FontSelector::new(&b, &set, fallbacks),
+            book: &mut StyleBook::new(&b),
+            variations: &mut Variations::new(&b),
+        };
+        let mut shaper = Shaper::new(&b, &set);
+        let mut one = |&k: &usize| {
+            let out = shaper.shape_text(&mut docs, &texts[k]).unwrap();
+            (k, out.runs.as_slice()[0].face, out.glyphs.as_slice().to_vec())
+        };
+        let mut all: Vec<_> = order.iter().map(&mut one).collect();
+        all.sort_by_key(|x| x.0);
+        all
+    };
+    let alone: Vec<_> = (0..texts.len()).flat_map(|k| shape(&[k])).collect();
+    assert_eq!(shape(&[0, 1, 2, 3, 4]), alone);
+    assert_eq!(shape(&[4, 2, 0, 3, 1]), alone);
+    let ids = |k: usize| alone[k].2.iter().map(|g| (g.id.0, g.pos.x_advance)).collect::<Vec<_>>();
+    assert_eq!((ids(0) == ids(1), ids(0) == ids(2), ids(0) == ids(3), ids(0) == ids(4)), (false, false, false, true));
+}
+
 /// 結合の記号の位置を決める表のない書体：字形の箱から置く（値は `hb-shape` 15.2.0 の答え。Chrome 159 の絵も同じ）。
 #[test]
 fn marks_are_placed_from_glyph_boxes() {

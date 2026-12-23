@@ -222,6 +222,9 @@ pub(crate) struct TextStyle {
 impl Plain for TextStyle {}
 
 /// `text` 要素 1 つ分の入力。
+///
+/// `chars` のほかは、文書に 1 組の置き場：後ろに足すだけにし、どの `text` にも同じ置き場を渡す。[`super::book::StyleBook`] が範囲で覚えるので、
+/// `text` ごとに別の置き場を渡すと、誤りにならずに、前の `text` の書体や設定で組んでしまう。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TextInput<'a> {
     pub(crate) chars: &'a [TextChar],
