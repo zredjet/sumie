@@ -9,8 +9,8 @@
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
 //! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
-//!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。sumie の `shape_run` は向きをまだ受け取らないので、`--against sumie`
-//!   と合わせると誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
+//!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。`--against sumie` で右から左に組めるのは `--method aat` だけで、ほかの
+//!   方式と縦は誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
 //!   裏返して左から右に組むだけなので、`rtl` には右から左に書く字の並びも足す（[`extra_ranges`]）。`--against-direction` は相手だけの
 //!   向き：わざと違えて、この照らしが向きの違いを見つけることを確かめるのに使う。正と相手が同じ組版で向きも同じなら、誤りにする（何も
 //!   確かめていないのに「違い 0」になる）。
@@ -46,7 +46,9 @@ use std::sync::{Arc, Mutex};
 use harfrust::{Feature, FontRef, Language, ShapeOptions, ShaperData, ShaperInstance, Tag, UnicodeBuffer, Variation};
 use skrifa::MetadataProvider as _;
 use skrifa::string::StringId;
-use sumie::fuzzing::{ShapeInput, ShapeMethod, font_face_info, shape_run, unicode_normalize};
+use sumie::fuzzing::{
+    AatInput, Check, ShapeInput, ShapeMethod, ShapedGlyph, aat_shape, font_face_info, shape_run, unicode_normalize,
+};
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::jsonl::Line;
@@ -270,12 +272,13 @@ pub struct Sumie {
 }
 
 impl Sumie {
-    /// 組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。
-    fn takes(direction: Direction) -> Result<(), String> {
-        if matches!(direction, Direction::Auto | Direction::Ltr) {
-            return Ok(());
+    /// 組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。右から左は、AAT の口（`aat_shape`）だけが受け取る。
+    fn takes(&self, direction: Direction) -> Result<(), String> {
+        match direction {
+            Direction::Auto | Direction::Ltr => Ok(()),
+            Direction::Rtl if self.method == ShapeMethod::Aat => Ok(()),
+            _ => Err(format!("sumie は、方式 {:?} で向き {direction:?} をまだ受け取らない", self.method)),
         }
-        Err(format!("sumie の shape_run は、向き {direction:?} をまだ受け取らない"))
     }
 }
 
@@ -287,22 +290,34 @@ impl Engine for Sumie {
         else {
             return Ok(None);
         };
+        let font = FontRef::from_index(face.bytes, face.index).map_err(|e| format!("書体：{e}"))?;
+        let map = font.charmap();
+        let has = |c: char| map.map(c).is_some();
         let one = |input: &Input| {
-            Self::takes(input.direction)?;
+            self.takes(input.direction)?;
+            let rtl = input.direction == Direction::Rtl;
             let features: Vec<([u8; 4], u32)> = input.features.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let variations: Vec<([u8; 4], f32)> = input.variations.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
-            let input = ShapeInput {
-                text: &input.text,
-                lang: &input.lang,
-                features: &features,
-                variations: &variations,
-                point_size: input.point_size,
-                method: self.method,
-            };
+            let (text, lang) = (input.text.as_str(), input.lang.as_str());
             let mut out = Vec::new();
-            let shaped = shape_run(&set, no, &input, &mut |g| {
+            let mut push = |g: ShapedGlyph| {
                 out.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset });
-            });
+            };
+            let shaped = if rtl {
+                // 左から右に書く文字は、字の並びを裏返して、本来の向きで組む
+                let native = text.chars().any(|c| {
+                    [RTL_PLAIN, RTL_JOINED, RTL_MORE].concat().iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
+                });
+                let point_size = input.point_size.map(f64::from);
+                let (features, classes) = (&features[..], &[][..]);
+                let text = &text.chars().map(|c| mirrored(c, has)).collect::<String>();
+                let input = AatInput { text, features, lang, classes, point_size, rtl: native, turned: !native };
+                Ok(aat_shape(&set, no, &input, &sumie::Never, &mut push).check == Check::Ok)
+            } else {
+                let (features, variations, point_size) = (&features[..], &variations[..], input.point_size);
+                let input = ShapeInput { text, lang, features, variations, point_size, method: self.method };
+                shape_run(&set, no, &input, &mut push)
+            };
             match shaped {
                 Ok(true) => Ok(out),
                 Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めないか、組版の頭打ちに当たった", self.method)),
@@ -311,6 +326,23 @@ impl Engine for Sumie {
         };
         inputs.iter().map(one).collect::<Result<_, _>>().map(Some)
     }
+}
+
+/// 鏡の字の多い範囲（矢印・数学・囲みの字）。AAT の右から左の入力から外す：[`mirrored`] が替えるのは括弧だけなので。
+const MIRRORS: &[(u32, u32)] = &[(0x2190, 0x23ff), (0x2460, 0x27bf)];
+
+/// 右から左に組むときの鏡の字（書体にあれば）。AAT の口は替えないので、渡す前に替える（替えるのは単位 H）。[`PLAIN`] の、[`MIRRORS`] のほかの字の分だけ。
+fn mirrored(c: char, has: impl Fn(char) -> bool) -> char {
+    let pairs = [
+        "()", "<>", "[]", "{}", "«»", "‹›", "⁅⁆", "⁽⁾", "₍₎", "〈〉", "《》", "「」", "『』", "【】", "〔〕", "〖〗",
+        "〘〙", "〚〛",
+    ];
+    let other = pairs.iter().find_map(|p| {
+        let mut p = p.chars();
+        let (a, b) = (p.next()?, p.next()?);
+        if c == a { Some(b) } else { (c == b).then_some(a) }
+    });
+    other.filter(|&o| has(o)).unwrap_or(c)
 }
 
 /// `method` で使わない組版の表を隠した書体（隠す表がなければそのまま）。表の一覧の名前の終わりの 1 文字を次の文字に変えるだけ：一覧の
@@ -513,7 +545,9 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod,
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
-    for (lo, hi) in if plain { PLAIN } else { RANGES }.iter().chain(&extra) {
+    let mirrors: &[_] = if (method, direction) == (ShapeMethod::Aat, Direction::Rtl) { MIRRORS } else { &[] };
+    let ranges = if plain { PLAIN } else { RANGES }.iter().filter(|r| !mirrors.contains(r));
+    for (lo, hi) in ranges.chain(&extra) {
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
@@ -715,7 +749,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => [direction; 2],
     };
     if arg(args, "--against") == Some("sumie") {
-        Sumie::takes(directions[1])?;
+        Sumie { method }.takes(directions[1])?;
     }
     let base: Box<dyn Engine> = match names[0] {
         "harfrust" => Box::new(Harfrust),
@@ -906,6 +940,20 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// AAT の試験の書体を右から左に組んでも、harfrust と全部同じ（左から右に書く文字なので、裏返して組む道）。向きを違えると見つかり、右から左を
+    /// まだ組めない方式と縦は断る。
+    #[test]
+    fn right_to_left_aat_matches_harfrust_on_the_test_fonts() {
+        let aat = format!("{TEST_FONTS}/../aat");
+        let base = ["--fonts", &aat, "--against", "sumie", "--random", "2", "--jobs", "4", "--method"];
+        let with = |more: &[&str]| run(&args(&[&base[..], more].concat()));
+        with(&["aat", "--direction", "rtl"]).unwrap();
+        assert!(with(&["aat", "--direction", "rtl", "--against-direction", "ltr"]).unwrap_err().contains("違い"));
+        for (method, direction) in [("ot", "rtl"), ("auto", "rtl"), ("aat", "ttb")] {
+            assert!(with(&[method, "--direction", direction]).unwrap_err().contains("受け取らない"));
+        }
     }
 
     /// 向きが同じなら違いがなく、相手だけ向きを替えると、どの組でも違いが出る（向きの口が、組む所まで届いている）。同じ組版どうしを
