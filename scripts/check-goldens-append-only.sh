@@ -16,6 +16,7 @@
 #       --history と、main の版のこのスクリプトでの比べで見る）
 #   scripts/check-goldens-append-only.sh --history     履歴のすべてのコミットで、版のファイルが追記だけで、消して
 #       いない（名前を変えていない）かを確かめる（基準に依らない。CI の取り消された回・失敗のあと・force push でも抜けない）。
+#       合わせのコミットは、すべての親と比べる（どれか 1 つの親の追記で、ほかの親の行も全部残っていること）。
 #       版 0 のファイルは、親と子の両方で今の版が 0 のコミットだけ外す。コミットしていない変更も HEAD と比べる
 #   scripts/check-goldens-append-only.sh --self-test   この確かめ自身を、使い捨ての git で試す
 set -euo pipefail
@@ -49,26 +50,39 @@ version_at() {
   fi
 }
 
-# version_order：lib.rs を変えたすべてのコミットで、版が読めて、親より下がっていないかを確かめる。
+# commits_of <道>：道に触れたすべてのコミットと、すべての合わせのコミット。道を渡しただけの `git rev-list` は、片方の親と同じ中身に
+# なった合わせと、もう片方の親の側をたどらない（そこで消えた行を見逃す）。
+commits_of() {
+  { git rev-list --full-history HEAD -- "$1" && git rev-list --merges HEAD; } | sort -u
+}
+
+# parents_of <c>：親の並び（1 行に 1 つ。最初のコミットなら空）
+parents_of() {
+  git rev-list --parents -n 1 "$1" | tr ' ' '\n' | tail -n +2
+}
+
+# version_order：lib.rs を変えたすべてのコミットで、版が読めて、どの親よりも下がっていないかを確かめる。
 version_order() {
-  local bad=0 c p vc vp
+  local bad=0 c p vc vp commits
+  commits="$(commits_of crates/sumie/src/lib.rs)" || return 2
   while IFS= read -r c; do
     [[ -z "$c" ]] && continue
-    p="$(git rev-parse --verify --quiet "$c^" || true)"
     vc="$(version_at "$c")"
     if [[ "$vc" == ERR ]]; then
       echo "$(git rev-parse --short "$c") の RENDERER の行が読めない（決めた形で書く）" >&2
       bad=1
       continue
     fi
-    [[ -z "$p" ]] && continue
-    vp="$(version_at "$p")"
-    [[ "$vp" == ERR ]] && continue
-    if (( vc < vp )); then
-      echo "$(git rev-parse --short "$c") で版を下げた（$vp → $vc。版は下げない。ADR-62 (1)）" >&2
-      bad=1
-    fi
-  done < <(git rev-list HEAD -- crates/sumie/src/lib.rs)
+    while IFS= read -r p; do
+      [[ -z "$p" ]] && continue
+      vp="$(version_at "$p")"
+      [[ "$vp" == ERR ]] && continue
+      if (( vc < vp )); then
+        echo "$(git rev-parse --short "$c") で版を下げた（$vp → $vc。版は下げない。ADR-62 (1)）" >&2
+        bad=1
+      fi
+    done < <(parents_of "$c")
+  done <<< "$commits"
   return "$bad"
 }
 
@@ -132,59 +146,96 @@ check() {
   return "$bad"
 }
 
-# history：版のファイルに触れたすべてのコミットで、親から消していないか、そのコミットの今の版のファイル（とそれより
-# 新しい版）は追記だけか、それより古い版のファイルは変えていない（追記もしていない）かを確かめる。版 0 のファイルは、
-# 親と子の両方で今の版が 0 のコミット（凍結の前）だけ外す。
+# keeps_lines <前> <後>：前の行が、後に全部、同じ順で残っているか（前は空でない）
+keeps_lines() {
+  awk 'BEGIN { n = 0; i = 0 } NR == FNR { a[n++] = $0; next } i < n && $0 "" == a[i] "" { i++ } END { exit (i < n) }' "$1" "$2"
+}
+
+# history_of <c> <今の版> <ファイル> <親…>：コミット 1 つの、版のファイル 1 つを、すべての親と比べる。
+#   - どの親にあったファイルも消さない
+#   - 今の版とそれより新しい版：どれか 1 つの親の追記で、ほかの親の行も全部残す（両方の枝が追記したあとの合わせ）
+#   - 古い版：今の版と同じ版の親と、まったく同じ。ほかの親の行も消さない（枝だけが古い版に追記していたら、どう合わせても
+#     通らない。枝を rebase して、新しい版のファイルに足す）
+#   - 版 0 は、その親とこのコミットの両方で今の版が 0（凍結の前）なら見ない
+# 親が 1 つなら、今の版は追記だけ、古い版は同じ、という決まりになる。
+history_of() {
+  local c="$1" vc="$2" f="$3" p vp vn n bad=0 seen=0 kept=0 old new short
+  shift 3
+  short="$(git rev-parse --short "$c")"
+  vn="${f##*-v}"
+  vn="${vn%.jsonl}"
+  old="$(mktemp)"
+  new="$(mktemp)"
+  if git cat-file -e "$c:$f" 2>/dev/null; then
+    git show "$c:$f" > "$new" || bad=2
+  else
+    rm -f "$new"
+  fi
+  for p in "$@"; do
+    [[ "$bad" == 0 ]] || break
+    git cat-file -e "$p:$f" 2>/dev/null || continue
+    vp="$(version_at "$p")"
+    [[ "$vp" == ERR ]] && vp=0
+    (( vn == 0 && vp == 0 && vc == 0 )) && continue
+    seen=1
+    if [[ ! -f "$new" ]]; then
+      echo "$short で消した（名前を変えた）：$f" >&2
+      bad=1
+    elif ! git show "$p:$f" > "$old"; then
+      bad=2
+    elif cmp -s "$old" "$new"; then
+      kept=1
+    elif (( vn < vc )); then
+      # 凍結の前の版 0 は、中身を問わない（ほかの親か、下の kept が見る）
+      if (( vp == vc )) || { (( vn > 0 || vp > 0 )) && ! keeps_lines "$old" "$new"; }; then
+        echo "$short で古い版を変えた（今の版 $vc）：$f" >&2
+        bad=1
+      fi
+    else
+      # 今の側もファイルに置いてから比べる（`git show` を `head` につなぐと、追記が大きいときに途中で切られて誤りになる）
+      n="$(wc -c < "$old" | tr -d ' ')"
+      if head -c "$n" "$new" | cmp -s - "$old"; then
+        kept=1
+      elif ! keeps_lines "$old" "$new"; then
+        echo "$short で書き換えた：$f" >&2
+        bad=1
+      fi
+    fi
+  done
+  rm -f "$old" "$new"
+  if [[ "$bad" == 0 && "$seen" == 1 && "$kept" == 0 ]]; then
+    echo "$short で書き換えた（どの親の追記でもない）：$f" >&2
+    bad=1
+  fi
+  return "$bad"
+}
+
+# history：版のファイルに触れたすべてのコミットと、すべての合わせのコミットを、すべての親と比べる（[history_of]）。
 history_check() {
-  local bad=0 c p st f name old new n v0_open vc vn
-  version_order || bad=1
+  local bad=0 got=0 c p f vc parents commits
+  version_order || got=$?
+  [[ "$got" == 2 ]] && return 2
+  [[ "$got" == 0 ]] || bad=1
+  commits="$(commits_of "$dir/")" || return 2
   while IFS= read -r c; do
     [[ -z "$c" ]] && continue
-    p="$(git rev-parse --verify --quiet "$c^" || true)"
-    [[ -z "$p" ]] && continue
+    parents="$(parents_of "$c")"
+    [[ -z "$parents" ]] && continue
     vc="$(version_at "$c")"
     [[ "$vc" == ERR ]] && vc=0 # 読めないことは version_order が誤りにする
-    v0_open=""
-    if [[ "$(version_at "$p")" == 0 ]] && [[ "$vc" == 0 ]]; then
-      v0_open=1
-    fi
-    while IFS=$'\t' read -r st f; do
-      name="${f##*/}"
-      case "$name" in
-        render-v0.jsonl | shape-v0.jsonl) [[ -n "$v0_open" ]] && continue ;;
+    while IFS= read -r f; do
+      case "${f##*/}" in
         render-v[0-9]*.jsonl | shape-v[0-9]*.jsonl) ;;
         *) continue ;;
       esac
-      case "$st" in
-        D*)
-          echo "$(git rev-parse --short "$c") で消した（名前を変えた）：$f" >&2
-          bad=1
-          ;;
-        M*)
-          vn="${name#*-v}"
-          vn="${vn%.jsonl}"
-          if (( vn < vc )); then
-            echo "$(git rev-parse --short "$c") で古い版を変えた（今の版 $vc）：$f" >&2
-            bad=1
-            continue
-          fi
-          # 今の側もファイルに置いてから比べる（`git show` を `head` につなぐと、追記が大きいときに `git show` が途中で切られて誤りになる）
-          old="$(mktemp)"
-          new="$(mktemp)"
-          if ! git show "$p:$f" > "$old" || ! git show "$c:$f" > "$new"; then
-            rm -f "$old" "$new"
-            return 2
-          fi
-          n="$(wc -c < "$old" | tr -d ' ')"
-          if ! head -c "$n" "$new" | cmp -s - "$old"; then
-            echo "$(git rev-parse --short "$c") で書き換えた：$f" >&2
-            bad=1
-          fi
-          rm -f "$old" "$new"
-          ;;
-      esac
-    done < <(git diff --no-renames --name-status "$p" "$c" -- "$dir/")
-  done < <(git rev-list HEAD -- "$dir/")
+      got=0
+      # 親の並びは、空白で分ける（コミットの番号だけ）
+      # shellcheck disable=SC2086
+      history_of "$c" "$vc" "$f" $parents || got=$?
+      [[ "$got" == 2 ]] && return 2
+      [[ "$got" == 0 ]] || bad=1
+    done < <(for p in $parents; do git diff --no-renames --name-only "$p" "$c" -- "$dir/"; done | sort -u)
+  done <<< "$commits"
   return "$bad"
 }
 
@@ -262,6 +313,40 @@ self_test_of() {
     git commit -qam big-append
     history_check 2>/dev/null || { echo "self-test（$kind）：履歴の大きな追記を誤って断った" >&2; exit 1; }
     git reset -q --hard HEAD~1
+    # 合わせ：枝の側の古い中身を取って、足した行が消えるのを拾う（main の側で合わせても、枝の側で合わせても）
+    local f="$dir/$kind-v2.jsonl" main side first
+    main="$(git rev-parse HEAD)"
+    git checkout -q --detach HEAD~1
+    git commit -q --allow-empty -m side
+    side="$(git rev-parse HEAD)"
+    for first in "$main $side" "$side $main"; do
+      git checkout -q --detach "${first% *}"
+      git merge -q --no-ff --no-commit "${first#* }" >/dev/null 2>&1 || true
+      git show "$side:$f" > "$f"
+      git add "$f" && git commit -q --allow-empty -m merge-drop
+      if history_check 2>/dev/null; then echo "self-test（$kind）：合わせで消えた行を見逃した" >&2; exit 1; fi
+      # 行を残した合わせは通る
+      git show "$main:$f" > "$f"
+      git add "$f" && git commit -q --amend --allow-empty -m merge-keep
+      history_check 2>/dev/null || { echo "self-test（$kind）：行を残した合わせを誤って断った" >&2; exit 1; }
+    done
+    # 両方の枝が追記したあとの合わせは、どちらの行が先でも通り、片方の行が欠けるか、間に挟めば断る
+    git checkout -q --detach "$side"
+    printf '{"name":"c"}\n' >> "$f"
+    git commit -qam side-append
+    side="$(git rev-parse HEAD)"
+    local lines want
+    for lines in "a b c:0" "a c b:0" "a b:1" "a c:1" "b a c:1" "a b x c:0" "a x b c:1"; do
+      want="${lines#*:}"
+      git checkout -q --detach "$side"
+      git merge -q --no-ff --no-commit "$main" >/dev/null 2>&1 || true
+      for first in ${lines%:*}; do printf '{"name":"%s"}\n' "$first"; done > "$f"
+      git add "$f" && git commit -q --allow-empty -m merge-both
+      local got=0
+      history_check 2>/dev/null || got=$?
+      if [[ "$got" != "$want" ]]; then echo "self-test（$kind）：両方の追記の合わせ（$lines）の結果が $got" >&2; exit 1; fi
+    done
+    git checkout -q --detach "$main"
     printf '{"name":"Z"}\n' > "$dir/$kind-v2.jsonl"
     git commit -qam rewrite
     if history_check 2>/dev/null; then echo "self-test（$kind）：履歴の書き換えを見逃した" >&2; exit 1; fi
@@ -306,6 +391,25 @@ self_test_of() {
     git commit -qam downgrade
     if history_check 2>/dev/null; then echo "self-test（$kind）：版を下げるコミットを見逃した" >&2; exit 1; fi
     git reset -q --hard HEAD~1
+    # 合わせ：版 2 に上げる前から出た枝の側の lib.rs を取って、版が下がるのを拾う。凍結の前の版 0 を書き換えた枝は、凍結した側を取れば通る
+    main="$(git rev-parse HEAD)"
+    git checkout -q --detach "$(git log --format=%H --grep='^v0-rewrite$' -n 1)"
+    printf '{"name":"q"}\n' > "$dir/$kind-v0.jsonl"
+    git commit -qam v0-side
+    side="$(git rev-parse HEAD)"
+    git checkout -q --detach "$main"
+    git merge -q --no-ff --no-commit "$side" >/dev/null 2>&1 || true
+    git checkout -q "$main" -- "$dir/$kind-v0.jsonl" crates/sumie/src/lib.rs
+    git add . && git commit -q --allow-empty -m merge-v0-keep
+    history_check 2>/dev/null || { echo "self-test（$kind）：凍結した版 0 を残した合わせを誤って断った" >&2; exit 1; }
+    git checkout -q "$side" -- "$dir/$kind-v0.jsonl"
+    git add . && git commit -q --amend -m merge-v0-drop
+    if history_check 2>/dev/null; then echo "self-test（$kind）：合わせでの凍結した版 0 の書き換えを見逃した" >&2; exit 1; fi
+    git checkout -q "$main" -- "$dir/$kind-v0.jsonl"
+    git checkout -q "$side" -- crates/sumie/src/lib.rs
+    git add . && git commit -q --amend -m merge-downgrade
+    if history_check 2>/dev/null; then echo "self-test（$kind）：合わせで版が下がるのを見逃した" >&2; exit 1; fi
+    git checkout -q --detach "$main"
     printf 'pub const RENDERER: &str = "sumie-render/2"; // 注釈\n' > crates/sumie/src/lib.rs
     git commit -qam unreadable
     if history_check 2>/dev/null; then echo "self-test（$kind）：読めない RENDERER の行を見逃した" >&2; exit 1; fi
