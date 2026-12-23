@@ -343,13 +343,17 @@ const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Cont
 
 /// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を子ごと
 /// 止める。台本は自分の組で動く（[`Chrome::command`]）ので、道具の組への信号（Ctrl-C・端末が閉じた・`timeout`）は、見張りが
-/// 立つ前でも台本に届かない。止めるのは組ごと（`-$$`。前に `--` を置くと dash で効かない）。
+/// 立つ前でも台本に届かない。止めるのは組ごと（`-$$`。前に `--` を置くと dash で効かない）。macOS では、組を止める瞬間に
+/// 起こしかけの子を取りこぼすことがあるので、見張りは Chrome を起こし終えてから起こす（見張りを起こせなければ、`trap` が組を
+/// 止める）。Chrome の子は取りこぼしても、親がいなくなると自分で終わる。
 /// `$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
 const LAUNCH: &str = r#"exec 9<&0 </dev/null
+trap 'kill -9 "-$$"' EXIT
 if [ -n "$0" ]; then "$@" 9<&- 3<"$0/to" 4>"$0/from" & else "$@" 9<&- & fi
 c=$!
 { read -r _ <&9; kill -9 "-$$"; } >/dev/null 2>&1 &
 w=$!
+trap - EXIT
 exec 9<&-
 wait "$c"; s=$?
 kill -9 "$w" 2>/dev/null
@@ -373,7 +377,7 @@ impl Chrome {
         let mut chrome = Chrome { exe, version: String::new() };
         let mut c = chrome.command(None);
         c.arg("--version");
-        let o = output(c)?;
+        let o = output(c, CHROME_TIMEOUT)?;
         if !o.status.success() {
             let why = String::from_utf8_lossy(&o.stderr);
             return Err(format!(
@@ -443,7 +447,7 @@ impl Chrome {
             attempts = attempt + 1;
             timed_out = false;
             if attempt > 0 {
-                let _ = std::fs::remove_dir_all(work.join("profile"));
+                remove_work(&work.join("profile"));
             }
             let _slot = chrome_slot()?;
             let mut c = self.command(None);
@@ -511,15 +515,21 @@ pub(crate) fn spawn(c: &mut Command) -> Result<std::process::Child, String> {
     c.spawn().map_err(|e| format!("Chrome を起動できない：{e}"))
 }
 
-/// [`output`] の時間の上限（`css-sweep` の 1 回の起動は、混んだ機械でもこの内に終わる）。
-const OUTPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
-
-/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるか `limit` まで開けておく）。
-pub(crate) fn output(c: Command) -> Result<std::process::Output, String> {
-    output_within(c, OUTPUT_TIMEOUT)
+/// 止めた Chrome の作業のフォルダを消す。台本は Chrome と一緒に止まるので、待ち終わっても Chrome がまだ書いていることがある：
+/// 消えるまで少しやり直す（最長 0.5 秒ほどで終わる）。
+pub(crate) fn remove_work(dir: &Path) {
+    for _ in 0..100 {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => return,
+        }
+    }
 }
 
-fn output_within(mut c: Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるか `limit` まで開けておく）。
+pub(crate) fn output(mut c: Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let mut child = spawn(c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()))?;
     let alive = child.stdin.take();
@@ -586,14 +596,22 @@ pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
             }
         }
     };
+    // 1 度あきらめたら、その道具の中では待ち直さない（1 枚ごとに待つと終わらない）
+    static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let stuck = || format!("Chrome の起動の枠が {} 分空かない：{}", SLOT_TIMEOUT.as_secs() / 60, dir.display());
+    if STUCK.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(stuck());
+    }
     let start = std::time::Instant::now();
     let mut told = false;
     loop {
         for i in 0..8 {
             let lock = dir.join(format!("chrome-{i}.lock"));
             let f = std::fs::File::create(&lock).map_err(|e| format!("Chrome の起動の枠：{}：{e}", lock.display()))?;
-            if f.try_lock().is_ok() {
-                return Ok(f);
+            match f.try_lock() {
+                Ok(()) => return Ok(f),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(e) => return Err(format!("Chrome の起動の枠：{}：{e}", lock.display())),
             }
         }
         if !told && start.elapsed().as_secs() >= 60 {
@@ -601,7 +619,8 @@ pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
             eprintln!("Chrome の起動の枠を 60 秒待っている（枠を持ったまま道具を起こしていないか）：{}", dir.display());
         }
         if start.elapsed() > SLOT_TIMEOUT {
-            return Err(format!("Chrome の起動の枠が {} 分空かない：{}", SLOT_TIMEOUT.as_secs() / 60, dir.display()));
+            STUCK.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(stuck());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -630,13 +649,13 @@ mod tests {
         let sh = Chrome { exe: PathBuf::from("/bin/sh"), version: String::new() };
         let mut c = sh.command(None);
         c.args(["-c", "cat; echo \"$1 $2\"; exit 3", "x", "a b", "$0"]);
-        let o = output(c).unwrap();
+        let o = output(c, CHROME_TIMEOUT).unwrap();
         assert_eq!((o.stdout.as_slice(), o.status.code()), (&b"a b $0\n"[..], Some(3)));
         // 時間の上限を過ぎたら止める
         let mut c = sh.command(None);
         c.args(["-c", "sleep 60"]);
         let start = std::time::Instant::now();
-        assert!(output_within(c, std::time::Duration::from_millis(100)).is_err());
+        assert!(output(c, std::time::Duration::from_millis(100)).is_err());
         assert!(start.elapsed().as_secs() < 50, "時間の上限で止まらない");
         // 標準の入力を閉じると（道具が落ちたときも同じ）、起こしたものが、その子も止まる
         let mut c = sh.command(None);
@@ -658,6 +677,7 @@ mod tests {
             assert!(start.elapsed().as_secs() < 50, "起こしたものが残っている：{pids:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(start.elapsed().as_secs() < 50, "自分で終わるまで止まらない");
     }
 
     #[test]

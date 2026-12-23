@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use crate::json::{Json, quote};
-use crate::oracle::{Chrome, chrome_slot, file_url, spawn};
+use crate::oracle::{Chrome, chrome_slot, file_url, remove_work, spawn};
 
 /// 1 通の返事を待つ上限。
 const WAIT: Duration = Duration::from_secs(60);
@@ -114,7 +114,7 @@ impl Drop for Dom {
     fn drop(&mut self) {
         // 標準の入力を閉じると、台本が Chrome を止めて終わる
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.work);
+        remove_work(&self.work);
     }
 }
 

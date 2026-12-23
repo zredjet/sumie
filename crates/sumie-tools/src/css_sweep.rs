@@ -537,7 +537,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     ])
     .arg(format!("--user-data-dir={}", work.join("profile").display()))
     .arg(format!("file://{}", html.display()));
-    let o = output(c)?;
+    // 1 回の起動で全部の組を試すので長い（混んだ機械で 8 分ほど）
+    let o = output(c, std::time::Duration::from_secs(3600))?;
     drop(slot);
     let dom = String::from_utf8_lossy(&o.stdout);
     let start = dom.find("<pre id=\"out\">").ok_or("結果の pre がない")? + "<pre id=\"out\">".len();
