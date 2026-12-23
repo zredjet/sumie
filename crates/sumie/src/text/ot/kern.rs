@@ -6,8 +6,8 @@
 
 use super::Layout;
 use super::gdef::SKIP_MARKS;
-use super::plan::{FeatureRange, Plan};
-use super::table::pay_search;
+use super::plan::{FeatureRange, FontFeature, Plan, value_at};
+use super::table::search_records;
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -76,6 +76,7 @@ pub(super) fn apply(
     mut chain: impl FnMut() -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let Some(d) = layout.kern else { return Ok(false) };
+    let wanted = plan.feature(budget, KERN)?;
     let mut moved = false;
     for (coverage, sub) in subtables(d).take(MAX_SUBTABLES) {
         if !steps.take(budget, 1)? {
@@ -86,7 +87,7 @@ pub(super) fn apply(
         }
         let cross = coverage & CROSS_STREAM != 0;
         if let Some(pairs) = Pairs::read(sub, coverage >> 8)
-            && run_subtable(budget, steps, layout, &pairs, cross, (plan, ranges), glyphs, pos)?
+            && run_subtable(budget, steps, layout, &pairs, cross, (wanted, ranges), glyphs, pos)?
             && !moved
         {
             moved = true;
@@ -103,7 +104,7 @@ fn run_subtable(
     layout: &Layout<'_>,
     pairs: &Pairs<'_>,
     cross: bool,
-    (plan, ranges): (&Plan<'_>, &[FeatureRange]),
+    (wanted, ranges): (Option<FontFeature>, &[FeatureRange]),
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
 ) -> Result<bool, Error> {
@@ -118,7 +119,7 @@ fn run_subtable(
         if before.is_some() && (g.flags & IGNORABLE != 0 || layout.gdef.skips(budget, SKIP_MARKS, g)?) {
             continue;
         }
-        let on = plan.feature_value(KERN, ranges, g.source) != 0;
+        let on = wanted.map_or(Ok(0), |f| value_at(budget, &f, ranges, g.source))? != 0;
         if let Some((i, first)) = before.filter(|_| on) {
             let value = i32::from(pairs.pair_value(budget, first, g.id)?);
             let half = value >> 1;
@@ -165,10 +166,7 @@ impl<'a> Pairs<'a> {
 
     fn pair_value(&self, budget: &Budget<'_>, a: GlyphId, b: GlyphId) -> Result<i16, Error> {
         let found = match self {
-            Pairs::Sorted(pairs) => {
-                pay_search(budget, pairs.len())?;
-                sorted_pair(pairs, u32::from(a.0) << 16 | u32::from(b.0))
-            }
+            Pairs::Sorted(pairs) => sorted_pair(budget, pairs, u32::from(a.0) << 16 | u32::from(b.0))?,
             Pairs::Classes { d, left, right, array } => {
                 let at = class(left, a).zip(class(right, b)).map(|(l, r)| l.saturating_add(r));
                 at.filter(|at| at >= array).and_then(|at| i16_at(d, at))
@@ -179,18 +177,9 @@ impl<'a> Pairs<'a> {
 }
 
 /// 組の並びから、組 `key` の値（同じ組が 2 つあれば、どれか 1 つに決まる）。
-fn sorted_pair(pairs: &Records<'_>, key: u32) -> Option<i16> {
-    let (mut lo, mut hi) = (0usize, pairs.len());
-    while lo < hi {
-        let mid = lo.midpoint(hi);
-        if u32_at(pairs.get(mid)?, 0)? < key {
-            lo = mid.saturating_add(1);
-        } else {
-            hi = mid;
-        }
-    }
-    let r = pairs.get(lo).filter(|r| u32_at(r, 0) == Some(key))?;
-    i16_at(r, 4)
+fn sorted_pair(budget: &Budget<'_>, pairs: &Records<'_>, key: u32) -> Result<Option<i16>, Error> {
+    let i = search_records(budget, pairs, |r| u32_at(r, 0).is_some_and(|v| v < key))?;
+    Ok(pairs.get(i).filter(|r| u32_at(r, 0) == Some(key)).and_then(|r| i16_at(r, 4)))
 }
 
 /// 形 2 の分類の表での、字形の値（表の範囲の外なら `None`）。

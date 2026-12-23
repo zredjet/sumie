@@ -65,7 +65,8 @@ impl super::context::View for Run<'_, '_> {
 impl Run<'_, '_> {
     /// lookup を頭から当てる。
     fn forward(&mut self, cx: &mut Cx<'_, '_, '_>, index: u16, lookup: &Lookup<'_>) -> Result<(), Stop> {
-        // 当たらない字形は、当たる字形が来てからまとめて写す（1 つも当たらない lookup では何も写さない）
+        // 当たらない字形は、当たる字形が来てからまとめて写す（1 つも当たらない lookup では何も写さない）。手間：`candidate` が、見る字形
+        // 1 つに 1 歩から
         while let Some(k) = cx.candidate(self.buffer.glyphs(), lookup)? {
             self.buffer.keep(k)?;
             if !cx.apply(self, index, lookup)? {
@@ -164,6 +165,7 @@ impl Run<'_, '_> {
         // 作るのが合字か：基本の字形に記号だけが続く並びや、記号だけの並びは、合字とみなさない
         let mut parts = 0u32;
         let (mut only_marks, mut first_kind) = (true, 0u16);
+        // 手間：下の `merge` の歩（場所の数は `end` より多くない）
         for k in base..cx.spots.len() {
             let at = cx.spots.get(k).map_or(0, |&s| s as usize).saturating_sub(start);
             let Some(g) = self.buffer.ahead(at) else { return Ok(false) };
@@ -177,7 +179,8 @@ impl Run<'_, '_> {
         let marks = only_marks && first_kind & MARK != 0;
         let ligature = !(only_marks && first_kind & (MARK | BASE) != 0);
         let seen = self.buffer.merge(end)?;
-        cx.take_steps(seen.max(end as u64))?;
+        // `end` 個は必ず見る
+        cx.take_steps(seen)?;
 
         let no = if ligature {
             *self.ligatures = self.ligatures.checked_add(1).unwrap_or(1);
@@ -195,10 +198,12 @@ impl Run<'_, '_> {
             *g = Glyph { id, flags, lig, ..first };
         }
         self.buffer.keep(1)?;
+        // 手間：上の `merge` の歩と、`keep`・`replace` が 1 つずつ
         for k in base.saturating_add(1)..cx.spots.len() {
             let to = cx.spots.get(k).map_or(0, |&s| s as usize);
             // 前にまとめて消した字形の数だけ、書いた位置は前にずれている
             let gone = k.saturating_sub(base).saturating_sub(1);
+            // 手間：同じ
             while self.buffer.written().saturating_add(gone) < to {
                 if ligature && let Some(g) = self.buffer.ahead_mut(0) {
                     g.lig = moved(g.lig, no, before, own);

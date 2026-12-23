@@ -13,7 +13,7 @@ use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, covered, settled};
 use super::gdef::{COMBINING, MARK, MULTIPLIED, SKIP_MARKS, SPACING};
 use super::plan::{FeatureRange, Plan, Side};
-use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, pay_search, sub};
+use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, sub};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -37,6 +37,17 @@ struct Link {
 }
 
 impl Plain for Link {}
+
+/// どの字形を、送りを 0 にする記号とみるか（文字の種類ごとに H が決める。`hb-shape` 15.2.0 の動き：タイ・チベット・ミャンマー・シンハラ・
+/// ジャワは `by_class` だけ、ハングルは `by_char` だけ、デーヴァナーガリー・クメールはどちらもしない。ラテン・ラオなどは両方）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MarkWidths {
+    /// GDEF の分類が記号の字形
+    pub(crate) by_class: bool,
+    /// 位置を決める表のない書体で、もとの字が結合の記号（Mn）の字形（GDEF がふつうの字に分類していても）。並びの始めに続くもの（重ねる字が
+    /// ない）は除く
+    pub(crate) by_char: bool,
+}
 
 /// 位置を決めている途中のもの。
 pub(crate) struct Placing<'g, 'b> {
@@ -83,6 +94,7 @@ impl<'g, 'b> Placing<'g, 'b> {
             let mut cx = Cx::new(budget, steps, (layout.gdef, table), (plan, Side::Gpos), ranges, now);
             (self.at, self.base, self.searched) = (0, None, 0);
             let mut pass = || -> Result<(), Stop> {
+                // 手間：`candidate` が、見る字形 1 つに 1 歩から
                 while let Some(k) = cx.candidate(self.glyphs.get(self.at..).unwrap_or(&[]), &lookup)? {
                     self.at = self.at.saturating_add(k);
                     if !cx.apply(self, now.index, &lookup)? {
@@ -126,18 +138,22 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// 結合の記号（GDEF の分類）の送りを 0 にする。`pull`（位置を決める表のない書体。`!`[`Layout::places_marks`]）なら、もとの字が
-    /// 結合の記号の字形も（GDEF がふつうの字に分類していても）0 にし、その分だけ左へずらす：送りの中に描いてある記号を、前の字に
-    /// 重ねる。GDEF が記号に分類していない字形は、並びの始めに続くもの（重ねる字がない）を除く。GDEF の記号は、始めでも除かない
-    /// （HarfBuzz を動かした結果と同じ）。
-    pub(crate) fn drop_mark_advances(&mut self, budget: &Budget<'_>, pull: bool) -> Result<(), Error> {
+    /// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
+    /// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの
+    /// 始めのものも 0 にする（HarfBuzz を動かした結果と同じ）。
+    pub(crate) fn drop_mark_advances(
+        &mut self,
+        budget: &Budget<'_>,
+        widths: MarkWidths,
+        pull: bool,
+    ) -> Result<(), Error> {
         // 前に、もとの字が結合の記号（Mn・Mc・Me）でない字形があったか
         let mut based = false;
         for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
             budget.spend(1)?;
             let combining = g.flags & COMBINING != 0;
             based |= g.flags & (COMBINING | SPACING) == 0;
-            if g.flags & MARK != 0 || (pull && combining && based) {
+            if (widths.by_class && g.flags & MARK != 0) || (widths.by_char && pull && combining && based) {
                 if pull {
                     p.x_offset = p.x_offset.saturating_sub(p.x_advance);
                 }
@@ -167,6 +183,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         // 字形の前までの送りの和
         let mut before: MVec<'b, i64> = MVec::with_capacity(budget, self.pos.len())?;
         let mut sum = 0i64;
+        // 手間：`push` が 1 つずつ
         for p in self.pos.iter() {
             before.push(sum)?;
             sum = sum.saturating_add(i64::from(p.x_advance));
@@ -176,6 +193,7 @@ impl<'g, 'b> Placing<'g, 'b> {
             // 結びを外しながら相手をたどる（外した字形は、決まったか、今たどっている途中）
             let mut k = i;
             self.path.clear();
+            // 手間：`push` が 1 つずつ
             while let Some(link) = self.links.get_mut(k).filter(|l| l.to != 0) {
                 self.path.push(short(k))?;
                 self.path.push(link.to | if link.mark { MARK_BIT } else { 0 })?;
@@ -210,6 +228,7 @@ impl<'g, 'b> Placing<'g, 'b> {
     fn add_value(&mut self, cx: &mut Cx<'_, '_, '_>, i: usize, d: &[u8], r: &[u8], format: u16) -> Result<(), Stop> {
         let mut at = 0usize;
         let mut sums = [0i32; 4];
+        // 手間：決まった数（差分は `device_delta` が払う）
         for bit in 0..8usize {
             if !1u16.checked_shl(bit as u32).is_some_and(|b| format & b != 0) {
                 continue;
@@ -247,8 +266,7 @@ impl<'g, 'b> Placing<'g, 'b> {
                 let Some(set) = super::table::table_at(d, 8, usize::from(index)) else { return Ok(false) };
                 let size = one.saturating_add(two).saturating_add(2);
                 let records = Records::new(set, 2, u16_at(set, 0).map_or(0, usize::from), size);
-                pay_search(cx.budget, records.len())?;
-                (set, find16(&records, next.0).and_then(|r| r.get(2..)))
+                (set, find16(cx.budget, &records, next.0)?.and_then(|r| r.get(2..)))
             }
             Some(2) => {
                 let class = |at: usize, id| sub(d, at).map_or(Ok(0), |c| glyph_class(cx.budget, c, id));
@@ -326,6 +344,7 @@ impl<'g, 'b> Placing<'g, 'b> {
             self.path.push(short(at))?;
             at = to;
         }
+        // 手間：上で 1 歩ずつ引いた数だけ
         while let Some(from) = self.path.pop() {
             let y = self.y(from as usize);
             self.link(at, Link { to: from.saturating_add(1), mark: false });
@@ -512,6 +531,7 @@ fn anchor(cx: &mut Cx<'_, '_, '_>, d: Option<&[u8]>) -> Result<Option<[i64; 2]>,
     let (Some(format), Some(x), Some(y)) = (u16_at(d, 0), i16_at(d, 2), i16_at(d, 4)) else { return Ok(None) };
     let mut at = [i64::from(x) << 16, i64::from(y) << 16];
     if format == 3 {
+        // 手間：決まった数（差分は `device_delta` が払う）
         for (v, k) in at.iter_mut().zip([6usize, 8]) {
             *v = v.saturating_add(device_delta(cx, sub(d, k))?);
         }

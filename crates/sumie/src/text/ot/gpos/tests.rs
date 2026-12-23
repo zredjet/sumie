@@ -4,6 +4,13 @@
 use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, Lookup, Rule, Spec, Sub, Value, lettered};
 use sumie_testkit::font_gen::{VarData, var_store};
 
+use super::{MarkWidths, Placing};
+use crate::budget::Budget;
+use crate::cancel::Never;
+use crate::error::Stage;
+use crate::font::GlyphId;
+use crate::text::buffer::{Glyph, GlyphPos};
+use crate::text::ot::gdef::{BASE, COMBINING, MARK};
 use crate::text::ot::tests::{PLAIN, TEST, Try, classes, gpos, layout, places, places_by, point, shape, shape_font};
 
 fn nums(nums: [i16; 4]) -> Value {
@@ -411,4 +418,28 @@ fn later_glyphs_of_a_sequence_are_not_parts() {
     assert_eq!(attached(thrice(), "agc"), "11 3:5");
     let marked = vec![split(2, &[3, 5]), join(1, &[5], 10), join(10, &[7], 11)];
     assert_eq!(attached(marked, "abdg"), "11 3:1 4:1");
+}
+
+/// どの字形を記号とみるかは、文字の種類で違う（値は、`a U+0301 b` を `hb-shape` 15.2.0 の `--script` を変えて組んだものと同じ）。
+#[test]
+fn scripts_choose_which_marks_lose_their_advance() {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    // GDEF がふつうの字に分類した記号・GDEF の記号で、（ずれ, 送り）。3 つ目は、GPOS のある書体の GDEF の記号
+    let drop = |by_class, by_char| {
+        [(BASE, true), (MARK, true), (MARK, false)].map(|(class, pull)| {
+            let mut glyphs = [Glyph::new(GlyphId(1), 0), Glyph::new(GlyphId(3), 1)];
+            (glyphs[0].flags, glyphs[1].flags) = (BASE, class | COMBINING);
+            let mut pos = [503, 509].map(|x_advance| GlyphPos { x_advance, ..GlyphPos::default() });
+            let mut placing = Placing::new(&budget, &glyphs, &mut pos).unwrap();
+            placing.drop_mark_advances(&budget, MarkWidths { by_class, by_char }, pull).unwrap();
+            placing.finish(&budget).unwrap();
+            assert_eq!(pos[0].x_advance, 503);
+            (pos[1].x_offset, pos[1].x_advance)
+        })
+    };
+    let (kept, pulled, zero) = ((0, 509), (-509, 0), (0, 0));
+    assert_eq!(drop(true, true), [pulled, pulled, zero], "latn");
+    assert_eq!(drop(true, false), [kept, pulled, zero], "thai");
+    assert_eq!(drop(false, true), [pulled, pulled, kept], "hang");
+    assert_eq!(drop(false, false), [kept, kept, kept], "deva");
 }

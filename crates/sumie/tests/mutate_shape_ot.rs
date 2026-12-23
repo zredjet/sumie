@@ -370,3 +370,67 @@ fn shaping_on_a_small_stack() {
         assert_eq!(out.check, Check::Ok, "{name}");
     }
 }
+
+/// 波かっこの深さを見て、`lines` の `at` 行目から始まるブロックの終わりの行。
+fn block_end(lines: &[&str], at: usize) -> usize {
+    let (mut depth, mut opened) = (0i32, false);
+    for (i, l) in lines.iter().enumerate().skip(at) {
+        let code = l.split("//").next().unwrap();
+        for c in code.chars() {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            opened |= c == '{';
+        }
+        if opened && depth <= 0 {
+            return i;
+        }
+    }
+    lines.len() - 1
+}
+
+/// `src` のループと、並びを順に見る口のうち、中で手間も歩数も払わず、すぐ上に「手間：」の注（だれが払うか・なぜ払わなくてよいか）もない
+/// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。
+fn unpaid(src: &str) -> Vec<String> {
+    const PAYS: [&str; 5] = [".spend(", "steps.take", "take_steps(", "take_light(", "take_subtable("];
+    const WALKS: [&str; 8] =
+        [".any(", ".all(", ".find(", ".find_map(", ".position(", ".for_each(", ".fold(", ".rposition("];
+    let lines: Vec<&str> = src.lines().take_while(|l| *l != "#[cfg(test)]").collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let code = l.split("//").next().unwrap().trim();
+        // 上に続く注の中の「手間：」
+        let notes = lines[..i].iter().rev().take_while(|l| l.trim().starts_with("//"));
+        let said = notes.into_iter().any(|l| l.contains("手間："));
+        let is_loop =
+            ["for ", "while ", "loop "].iter().any(|k| code.starts_with(k) || code.contains(&format!(": {k}")))
+                && !code.starts_with("for <");
+        let body = &lines[i..=block_end(&lines, i)];
+        let pays = body.iter().any(|l| PAYS.iter().any(|p| l.split("//").next().unwrap().contains(p)));
+        let walks = WALKS.iter().any(|w| code.contains(w));
+        if code.contains("lower_bound") || !said && (is_loop && !pays || walks) {
+            out.push(format!("{}：{code}", i + 1));
+        }
+    }
+    out
+}
+
+/// `text::ot` のループは、中で払うか、だれが払うかを「手間：」の注に書く。2 分の探索は、払う口（`table::search`）だけに書く。
+#[test]
+fn loops_pay_or_say_why() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/text/ot");
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    files.retain(|p| p.extension().is_some_and(|e| e == "rs") && !p.ends_with("tests.rs"));
+    files.sort();
+    assert!(files.len() >= 9, "{files:?}");
+    let mut loops = 0;
+    for p in files {
+        let src = std::fs::read_to_string(&p).unwrap();
+        loops += src.lines().filter(|l| l.trim().starts_with("for ") || l.trim().starts_with("while ")).count();
+        assert_eq!(unpaid(&src), [""; 0], "{}", p.display());
+    }
+    assert!(loops > 40, "{loops}");
+    // 走査そのものの確かめ
+    let bad = "fn f() {\n    for x in y {\n        g(x);\n    }\n    a.iter().any(h);\n    lower_bound(s, h);\n}\n";
+    assert_eq!(unpaid(bad).len(), 3);
+    let good = "fn f() {\n    // 手間：2 つ\n    for x in y {\n        g(x);\n    }\n    while z {\n        budget.spend(1)?;\n    }\n}\n";
+    assert_eq!(unpaid(good), [""; 0]);
+}

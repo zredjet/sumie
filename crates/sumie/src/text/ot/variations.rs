@@ -77,8 +77,8 @@ impl<'a> Substitution<'a> {
     }
 
     /// `i` 番目の feature の、差し替えた表（差し替えなければ `None`）。
-    pub(super) fn feature(&self, i: u16) -> Option<&'a [u8]> {
-        pointed32(self.d, find16(&self.rows, i)?, 2)
+    pub(super) fn feature(&self, budget: &Budget<'_>, i: u16) -> Result<Option<&'a [u8]>, Error> {
+        Ok(find16(budget, &self.rows, i)?.and_then(|r| pointed32(self.d, r, 2)))
     }
 }
 

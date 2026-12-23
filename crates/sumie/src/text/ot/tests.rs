@@ -22,7 +22,7 @@ use crate::cost;
 use crate::error::Stage;
 use crate::font::FaceNo;
 use crate::font::sfnt::Tag;
-use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape};
+use crate::fuzzing::{Check, OtInput, OtOutcome, ShapedGlyph, ot_shape, ot_shape_most};
 use crate::text::buffer::GlyphBuffer;
 use crate::text::steps::Steps;
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
@@ -150,6 +150,79 @@ fn a_remembered_plan_pays_for_every_lookup() {
     assert_eq!(steps.left(), Steps::new(0).left());
 }
 
+/// 1 つの lookup を指す feature がいくつあっても、値を見るたびに 1 つずつ払う（歩数が足りなければ、見る前に止まる）。
+#[test]
+fn values_are_paid_for_one_by_one() {
+    let names: Vec<[u8; 4]> = (0..32u8).map(|k| [b'f', b'0' + k / 10, b'0' + k % 10, b' ']).collect();
+    let on: Vec<([u8; 4], Vec<u16>)> = names.iter().map(|&t| (t, vec![0])).collect();
+    let spec = Spec { gsub: Some(LayoutSpec::simple(&on, vec![single(&[(1, 2)])])), ..Spec::default() };
+    let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+    let one = |t| FontFeature { tag: Tag(t), value: 0, stage: 0, ranged: true, keep_zwj: false, keep_zwnj: false };
+    let features: Vec<FontFeature> = names.iter().map(|&t| one(t)).collect();
+    let plan = Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &features, coords: &[] });
+    let plan = plan.unwrap();
+    let paid = |n: u64| {
+        let (before, mut steps) = (budget.work(), Steps::fixed(n));
+        let mut buffer = GlyphBuffer::new(&budget, 9);
+        buffer.push(crate::text::buffer::Glyph::new(crate::font::GlyphId(1), 0)).unwrap();
+        gsub::substitute(&budget, &mut steps, &layout, &plan, &[], &mut buffer).unwrap();
+        budget.work() - before
+    };
+    for n in 3..20 {
+        assert_eq!(paid(n + 1) - paid(n), cost::SHAPE_STEP, "{n}");
+    }
+}
+
+/// 字の範囲の並びは文書から来る：GSUB・GPOS でも `kern` でも、字ごとの値を引くたびに、範囲の数に応じた探索の手間を払う。
+#[test]
+fn values_pay_for_the_ranges_they_search() {
+    const KERN: [u8; 4] = *b"kern";
+    let kern = vec![(1, KernPairs::Sorted(vec![(1, 2, 1)]))];
+    let pair = Lookup::new(2, vec![Sub::Pairs([4, 0], vec![(1, vec![(2, Value::advance(1), Value::default())])])]);
+    let each = |spec: &Spec, tag: [u8; 4], n: u32| {
+        // 組む字より後ろの範囲
+        let ranges: Vec<_> = (0..n).map(|k| (tag, 1000 + 2 * k, 1001 + 2 * k, 0)).collect();
+        let by = Try { features: &[(tag, 1, 0, true)], ranges: &ranges, ..PLAIN };
+        let work = |chars: usize| {
+            let seen = shape(spec, &"a".repeat(chars), by).1;
+            assert!(seen.work <= ot_shape_most(&seen), "{seen:?}");
+            seen.work
+        };
+        work(32) - work(31)
+    };
+    let specs = [
+        (gsub(&[0], vec![single(&[(1, 2)])]), TEST),
+        (gpos(&[0], vec![pair]), TEST),
+        (Spec { kern, ..Spec::default() }, KERN),
+    ];
+    for (k, (spec, tag)) in specs.iter().enumerate() {
+        let (few, many) = (each(spec, *tag, 1), each(spec, *tag, 1 << 14));
+        // 組の lookup は、次の字の値も引く
+        let times = if k == 1 { 2 } else { 1 };
+        assert_eq!(many - few, times * cost::ot_search(1 << 14), "{k}");
+    }
+}
+
+/// 手間の式（`cost::ot_shape`）は、計画だけ・求めだけが大きいときも、払った手間の上で、離れすぎてもいない。
+#[test]
+fn the_formula_covers_plans_and_long_asks() {
+    let on: Vec<u16> = (0..16_000).collect();
+    let spec = gsub(&on, vec![single(&[(1, 2)])]);
+    let seen = shape(&spec, "", PLAIN).1;
+    assert_eq!((seen.steps, seen.complex), (seen.plan_steps, false));
+    assert!(seen.plan_steps > 16_000 && seen.work > seen.plan_steps * 80, "{seen:?}");
+    assert!(seen.work <= ot_shape_most(&seen) && ot_shape_most(&seen) < 2 * seen.work, "{seen:?}");
+    for n in [500u32, 9000] {
+        let name = |k: u32| [b'a' + (k % 26) as u8, b'a' + (k / 26 % 26) as u8, b'a' + (k / 676) as u8, b' '];
+        let asked: Vec<_> = (0..n).map(|k| (name(k), 1, 0, false)).collect();
+        let seen = shape(&spec, "a", Try { features: &asked, ..PLAIN }).1;
+        assert!(seen.work <= ot_shape_most(&seen) && ot_shape_most(&seen) < 4 * seen.work, "{n} {seen:?}");
+    }
+}
+
 /// 表のない書体は、字のまま。
 #[test]
 fn a_font_without_tables_is_left_alone() {
@@ -236,6 +309,7 @@ fn combining_characters_lose_their_advance_without_gpos() {
         ('\u{903}', false, false),
         ('\u{20dd}', false, false),
         ('\u{fe0f}', false, true),
+        ('\u{e0100}', false, true),
         ('\u{34f}', false, true),
         (' ', true, true),
     ];
@@ -249,6 +323,11 @@ fn combining_characters_lose_their_advance_without_gpos() {
         let mark = |on| if on { gone } else { kept };
         assert_eq!(seen(format!("{c}\u{301}b")), [(4, 512, [0, 0]), mark(on), b], "{c:?}");
         assert_eq!(seen(format!("{c}b\u{301}")), [(7, 521, [0, 0]), mark(joined_on)], "{c:?}");
+        // 前の字と組になる異体字セレクタは記号でない。その次のものは記号
+        if matches!(c, '\u{fe0f}' | '\u{e0100}') {
+            let after = seen(format!("b{c}{c}\u{301}"));
+            assert_eq!(after, [b, (4, 512, [0, 0]), (4, 0, [-512, 0]), gone]);
+        }
     }
     let joined = |rest: Vec<u16>| {
         let sub = Sub::Ligatures(vec![(3, vec![(7, rest)])]);

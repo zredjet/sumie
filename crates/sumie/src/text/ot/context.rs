@@ -22,6 +22,7 @@ use super::gdef::Gdef;
 use super::plan::{FeatureRange, Plan, Planned, Side};
 use super::table::{LayoutTable, Lookup, LookupProps, array16, cover_index, glyph_class, sub, table_at};
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, offset16_at, tail, u16_at};
@@ -246,7 +247,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let Some(links) = plan.ranged_links(&self.now) else { return Ok(self.now.value) };
         for &k in links {
             self.take_steps(1)?;
-            let value = plan.linked_value(k, self.ranges, g.source);
+            let value = plan.linked_value(self.budget, k, self.ranges, g.source)?;
             if value != 0 {
                 return Ok(value);
             }
@@ -313,6 +314,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         seq: Seq<'_>,
     ) -> Result<Option<usize>, Stop> {
         let (mut k, budget) = (from, self.budget);
+        // 手間：`next_fit` が、見る字形 1 つに 1 歩ずつ（並びが尽きていれば、そこで終わる）
         for i in 0..seq.len() {
             let Some(at) = self.next_fit(v, way, k, (props, Role::Around), |g| seq.fits(budget, i, g.id))? else {
                 return Ok(None);
@@ -341,6 +343,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         // 今の字形が合字の部分に付いた記号で、その合字をこの lookup が飛ばすか（要るときに 1 度だけ見る）
         let mut passes = None;
         let mut k = 1usize;
+        // 手間：`next_fit` が、見る字形 1 つに 1 歩ずつ（並びが尽きていれば、そこで終わる）
         for i in 0..count {
             let found = self.next_fit(v, Way::Ahead, k, (props, Role::Input), |g| seq.fits(budget, i, g.id))?;
             let Some((next, lig)) = found.and_then(|n| Some((n, v.ahead(n)?.lig))) else {
@@ -521,11 +524,14 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         if before == now {
             return Ok(());
         }
+        // 後ろの場所をずらす分（多くて [`MAX_CONTEXT`] 個）
+        self.budget.spend(cost::OP_STEP.saturating_add(spots.len().saturating_sub(from) as u64))?;
         if let Some(lost) = before.checked_sub(now) {
             // 並びの終わりは、当てた場所より前には来ない
             let lost = lost.min(f.end.saturating_sub(at));
             f.end = f.end.saturating_sub(lost);
             let gone = (lost as usize).min(spots.len().saturating_sub(from));
+            // 手間：上で払った
             for k in from..spots.len().saturating_sub(gone) {
                 let later = spots.get(k.saturating_add(gone)).map_or(0, |s| s.saturating_sub(lost));
                 if let Some(s) = spots.get_mut(k) {
@@ -543,11 +549,13 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             f.next = f.records;
             return Ok(());
         }
+        // 手間：上で払った
         for k in from..spots.len() {
             if let Some(s) = spots.get_mut(k) {
                 *s = s.saturating_add(grown);
             }
         }
+        // 手間：`insert` が 1 つずつ
         for k in (1..=grown).rev() {
             spots.insert(from, at.saturating_add(k))?;
         }

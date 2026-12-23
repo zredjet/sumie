@@ -51,6 +51,7 @@ impl<'a> Layout<'a> {
     pub(crate) fn for_face(face: &Face<'a>, budget: &Budget<'_>) -> Result<Layout<'a>, Error> {
         let read = |t: Table| face.table(t);
         let mut gdef = read(Table::Gdef).map(Gdef::read).unwrap_or_default();
+        // 手間：決まった数（`glyph` と `class_flag` が払う）
         for c in NEVER_MARKS {
             if gdef.has_classes()
                 && let Some(g) = face.glyph(budget, c)?

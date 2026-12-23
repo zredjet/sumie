@@ -5,6 +5,33 @@ use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::ot::{Classes, Cover, LayoutSpec, Lookup as LookupSpec, Node, Sub};
 
 use super::*;
+use crate::Never;
+use crate::error::Stage;
+
+fn free<T>(f: impl Fn(&Budget<'_>) -> Result<T, Error>) -> T {
+    f(&Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never)).unwrap()
+}
+
+fn find_cover(d: &[u8], g: GlyphId) -> Option<u16> {
+    free(|b| cover_index(b, d, g))
+}
+
+fn find_class(d: &[u8], g: GlyphId) -> u16 {
+    free(|b| glyph_class(b, d, g))
+}
+
+/// 探索は、16 個を超える並びで、数の桁に応じて先に払う。答えは線形の探しと同じで、並びが崩れていても止まる。
+#[test]
+fn searches_pay_first() {
+    for n in [0usize, 1, 16, 17, 32, 33, 4096, 1 << 20] {
+        let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        assert_eq!(search(&b, n, |i| i < n / 3).unwrap(), n / 3);
+        assert_eq!(b.work(), cost::ot_search(n as u64), "{n}");
+        let small = Budget::new(Stage::Build, 5, u64::MAX, &Never);
+        assert_eq!(search(&small, n, |_| n <= 16 || panic!("払う前に見た")).is_err(), n > 16, "{n}");
+        assert!(free(|b| search(b, n, |i| i % 2 == 0)) <= n);
+    }
+}
 
 /// 乱数の一覧で、カバレッジの番号と分類が手本と同じ。
 #[test]

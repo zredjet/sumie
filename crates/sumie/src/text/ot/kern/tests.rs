@@ -63,6 +63,17 @@ fn subtables_stop_at_the_limit() {
     );
 }
 
+/// 交わる向きの副表があるか（記号をずらすか）も、64 個目までで見る。
+#[test]
+fn a_cross_stream_subtable_is_looked_for_in_the_first_64() {
+    let list = || sorted(&[(9, 9, 1)]);
+    let after = |n: usize| {
+        let subs = (0..n).map(|_| (1, list())).chain([(5, list())]).collect();
+        places_by(&Spec { gdef: classes(&[(3, 3)]), ..spec(subs) }, "ac", ON)
+    };
+    assert_eq!([0, 63, 64].map(after), ["1+503 3+0", "1+503 3+0", "1+503 3+0@-509,0"]);
+}
+
 /// 歩数が尽きたら、そこまでの組だけを詰める。副表に入る 1 歩と、字形ごとの 1 歩。
 #[test]
 fn kerning_stops_when_the_steps_run_out() {

@@ -8,7 +8,7 @@
 //!
 //! 当てる順は（段・lookup の番号）。同じ段の中では、feature の順でなく lookup の番号の順（仕様）。
 
-use super::table::{LangSys, LayoutTable, array16};
+use super::table::{LangSys, LayoutTable, array16, search};
 use super::{Layout, variations};
 use crate::budget::Budget;
 use crate::cost;
@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::font::Coord;
 use crate::font::bytes::u16_at;
 use crate::font::sfnt::Tag;
-use crate::mem::{MVec, Plain, lower_bound, stable_sort};
+use crate::mem::{MVec, Plain, stable_sort};
 use crate::text::steps::Steps;
 
 /// 計画を作る歩数の頭打ち（版に入る定数）。1 歩は、言語の系の feature 1 つを見る・feature の lookup 1 つを集める・可変の条件の行か
@@ -27,7 +27,7 @@ pub(crate) const MAX_PLAN_STEPS: u64 = 1 << 14;
 const VALUE_BITS: u32 = 0xff;
 
 /// 当てたい feature 1 つ。同じ名前を 2 度求めると、値と `ranged` は後のもの、段と `keep_*` は初めのものになる：利用者の求めは、既定の組の
-/// 後ろに足せばよい（HarfBuzz を動かした結果と同じ）。
+/// 後ろに足せばよい（HarfBuzz を動かした結果と同じ）。字の範囲だけの求めでは、`value` に、その前までの全体の値を写す（範囲の外の値になる）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FontFeature {
@@ -161,6 +161,7 @@ impl<'b> Plan<'b> {
             complex: false,
         };
         let mut steps = Steps::fixed(MAX_PLAN_STEPS);
+        // 手間：2 つ（中で払う）
         for side in [Side::Gsub, Side::Gpos] {
             if let Some(table) = layout.side_table(side) {
                 made.gather(budget, &mut steps, side, &table, ask)?;
@@ -169,6 +170,7 @@ impl<'b> Plan<'b> {
         made.steps = MAX_PLAN_STEPS.saturating_sub(steps.left());
         if steps.exhausted() {
             made.complex = true;
+            // 手間：2 つ（中身は、捨てるだけの型）
             made.lookups.iter_mut().for_each(MVec::clear);
         }
         Ok(made)
@@ -182,15 +184,15 @@ impl<'b> Plan<'b> {
         table: &LayoutTable<'_>,
         ask: &Ask<'_>,
     ) -> Result<(), Error> {
-        let Some(script) = table.script(ask.scripts) else { return Ok(()) };
-        let Some(lang) = LayoutTable::lang_sys(script, ask.langs) else { return Ok(()) };
+        let Some(script) = table.script(budget, ask.scripts)? else { return Ok(()) };
+        let Some(lang) = LayoutTable::lang_sys(budget, script, ask.langs)? else { return Ok(()) };
         let swap = match table.variations() {
             Some(d) => variations::select(budget, steps, d, ask.coords)?,
             None => None,
         };
         let mut entries = MVec::new(budget);
         let mut add = |i: u16, stage: u32, wanted: u32, steps: &mut Steps| -> Result<(), Error> {
-            let own = swap.as_ref().and_then(|s| s.feature(i));
+            let own = swap.as_ref().map_or(Ok(None), |s| s.feature(budget, i))?;
             let Some(d) = own.or_else(|| table.feature(i)) else { return Ok(()) };
             let lookups = array16(d, 2);
             for k in 0..lookups.len() {
@@ -211,7 +213,7 @@ impl<'b> Plan<'b> {
             let Some(i) = features.get(k).and_then(|r| u16_at(r, 0)) else { break };
             let Some(tag) = table.feature_tag(i) else { continue };
             budget.spend(cost::OP_STEP)?;
-            let at = lower_bound(self.wanted.as_slice(), |w| w.feature.tag < tag);
+            let at = self.place_of(budget, tag)?;
             let Some(w) = self.wanted.get_mut(at).filter(|w| w.feature.tag == tag) else { continue };
             // 同じ名前が 2 度あれば、前のもの
             let Some(found) = w.found.get_mut(side as usize).filter(|f| !**f) else { continue };
@@ -223,8 +225,8 @@ impl<'b> Plan<'b> {
         }
         if let Some(i) = required {
             // いつも当てる feature の段は、同じ名前を（切らずに）求めていればその段、なければ初めの段
-            let asked = table.feature_tag(i).and_then(|t| self.wanted_feature(t)).map(|w| w.feature);
-            let stage = asked.filter(|f| f.value != 0 || f.ranged).map_or(0, |f| stage_of(&f));
+            let asked = table.feature_tag(i).map_or(Ok(None), |t| self.wanted_feature(budget, t))?;
+            let stage = asked.map(|w| w.feature).filter(|f| f.value != 0 || f.ranged).map_or(0, |f| stage_of(&f));
             add(i, stage, REQUIRED, steps)?;
         }
         stable_sort(budget, entries.as_mut_slice(), |a, b| a < b)?;
@@ -295,13 +297,18 @@ impl<'b> Plan<'b> {
 
     /// 求めた feature `tag` が、選んだ言語の系にあったか（値が 0 のものも答える）。GPOS に `kern` がなければ `kern` 表も当てる決め
     /// （ADR-42）を H が見る。
-    pub(crate) fn has(&self, side: Side, tag: Tag) -> bool {
-        self.wanted_feature(tag).is_some_and(|w| w.found.get(side as usize) == Some(&true))
+    pub(crate) fn has(&self, budget: &Budget<'_>, side: Side, tag: Tag) -> Result<bool, Error> {
+        Ok(self.wanted_feature(budget, tag)?.is_some_and(|w| w.found.get(side as usize) == Some(&true)))
     }
 
-    fn wanted_feature(&self, tag: Tag) -> Option<&Wanted> {
-        let at = lower_bound(self.wanted.as_slice(), |w| w.feature.tag < tag);
-        self.wanted.get(at).filter(|w| w.feature.tag == tag)
+    /// 求めた feature のうち、名前が `tag` より前でない初めのものの番号。
+    fn place_of(&self, budget: &Budget<'_>, tag: Tag) -> Result<usize, Error> {
+        search(budget, self.wanted.len(), |i| self.wanted.get(i).is_some_and(|w| w.feature.tag < tag))
+    }
+
+    fn wanted_feature(&self, budget: &Budget<'_>, tag: Tag) -> Result<Option<&Wanted>, Error> {
+        let at = self.place_of(budget, tag)?;
+        Ok(self.wanted.get(at).filter(|w| w.feature.tag == tag))
     }
 
     /// 字の範囲で値の変わる lookup `p` を指す feature（[`Plan::linked_value`] に渡す番号。名前の順）。範囲がなければ `None`：どの字でも
@@ -311,29 +318,41 @@ impl<'b> Plan<'b> {
     }
 
     /// 字 `source` での、番号 `link` の feature の値（いつも当てる feature は 1）。
-    pub(super) fn linked_value(&self, link: u32, ranges: &[FeatureRange], source: u32) -> u32 {
-        self.wanted.get(link as usize).map_or(1, |w| value_at(&w.feature, ranges, source))
+    pub(super) fn linked_value(
+        &self,
+        budget: &Budget<'_>,
+        link: u32,
+        ranges: &[FeatureRange],
+        source: u32,
+    ) -> Result<u32, Error> {
+        self.wanted.get(link as usize).map_or(Ok(1), |w| value_at(budget, &w.feature, ranges, source))
     }
 
-    /// 字 `source` での、feature `tag` の値（求めていなければ 0）。
-    pub(super) fn feature_value(&self, tag: Tag, ranges: &[FeatureRange], source: u32) -> u32 {
-        self.wanted_feature(tag).map_or(0, |w| value_at(&w.feature, ranges, source))
+    /// 求めた feature `tag`（字ごとの値は [`value_at`] で引く。名前を引くのは 1 度でよい）。
+    pub(super) fn feature(&self, budget: &Budget<'_>, tag: Tag) -> Result<Option<FontFeature>, Error> {
+        Ok(self.wanted_feature(budget, tag)?.map(|w| w.feature))
     }
 }
 
-/// 字 `source` での feature の値：範囲があればその値、なければ全体の値。
-fn value_at(f: &FontFeature, ranges: &[FeatureRange], source: u32) -> u32 {
+/// 字 `source` での feature の値：範囲があればその値、なければ全体の値。範囲の数は文書で決まるので、引くたびに探索の手間を払う。
+pub(super) fn value_at(
+    budget: &Budget<'_>,
+    f: &FontFeature,
+    ranges: &[FeatureRange],
+    source: u32,
+) -> Result<u32, Error> {
     if !f.ranged {
-        return f.value;
+        return Ok(f.value);
     }
-    let after = lower_bound(ranges, |r| (r.tag, r.start) <= (f.tag, source));
+    let after = search(budget, ranges.len(), |i| ranges.get(i).is_some_and(|r| (r.tag, r.start) <= (f.tag, source)))?;
     let own = after.checked_sub(1).and_then(|k| ranges.get(k));
-    own.filter(|r| r.tag == f.tag && source < r.end).map_or(f.value, |r| r.value & VALUE_BITS)
+    Ok(own.filter(|r| r.tag == f.tag && source < r.end).map_or(f.value, |r| r.value & VALUE_BITS))
 }
 
 /// 求めた feature を、名前の順に 1 つずつにする。
 fn wanted<'b>(budget: &'b Budget<'b>, features: &[FontFeature]) -> Result<MVec<'b, Wanted>, Error> {
     let mut all = MVec::with_capacity(budget, features.len())?;
+    // 手間：`push` が 1 つずつ
     for f in features {
         all.push(Wanted { feature: FontFeature { value: f.value & VALUE_BITS, ..*f }, found: [false; 2] })?;
     }

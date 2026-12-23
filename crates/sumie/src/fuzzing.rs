@@ -4744,6 +4744,9 @@ pub struct OtOutcome {
     /// 字の数・置き換えたあとの字形の数
     pub chars: usize,
     pub glyphs: usize,
+    /// 求めた feature と、字の範囲の数
+    pub features: usize,
+    pub ranges: usize,
     /// 計画を作った歩数と、使った歩数（計画の分を含む）
     pub plan_steps: u64,
     pub steps: u64,
@@ -4767,6 +4770,8 @@ const OT_NOTHING: OtOutcome = OtOutcome {
     cancelled: false,
     chars: 0,
     glyphs: 0,
+    features: 0,
+    ranges: 0,
     plan_steps: 0,
     steps: 0,
     regions: 0,
@@ -4808,9 +4813,16 @@ pub fn ot_shape(
 
 /// 組み終えた `seen` の、手間の上（`cost::ot_shape`）。
 pub fn ot_shape_most(seen: &OtOutcome) -> u64 {
-    let axes = seen.regions.saturating_mul(crate::font::varstore::MAX_AXES) as u64;
-    let lights = crate::text::steps::LIGHT_PER_STEP;
-    cost::ot_shape(seen.chars as u64, seen.plan_steps, axes, seen.steps, lights, seen.glyphs as u64)
+    cost::ot_shape(&cost::OtWork {
+        chars: seen.chars as u64,
+        glyphs: seen.glyphs as u64,
+        features: seen.features as u64,
+        ranges: seen.ranges as u64,
+        plan: seen.plan_steps,
+        axes: seen.regions.saturating_mul(crate::font::varstore::MAX_AXES) as u64,
+        steps: seen.steps.saturating_sub(seen.plan_steps),
+        lights: crate::text::steps::LIGHT_PER_STEP,
+    })
 }
 
 /// [`shape_ot`] の `tail` のバイトの数。
@@ -4903,8 +4915,9 @@ fn ot_run<'b>(
     use crate::font::sfnt::Tag;
     use crate::font::{Coord, GlyphId};
     use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ, invisible};
+    use crate::text::ot::gpos::{MarkWidths, Placing};
     use crate::text::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
-    use crate::text::ot::{Layout, gdef::Combining, gpos::Placing, gsub};
+    use crate::text::ot::{Layout, gdef::Combining, gsub};
     use crate::text::steps::{Steps, glyph_limit};
     use crate::unicode::{Category, props};
 
@@ -4937,6 +4950,7 @@ fn ot_run<'b>(
         features: features.as_slice(),
         coords: coords.as_slice(),
     };
+    (seen.features, seen.ranges) = (ask.features.len(), ranges.len());
     let plan = Plan::new(budget, &layout, &ask)?;
     seen.plan_steps = plan.steps();
     seen.complex = plan.complex();
@@ -4962,7 +4976,7 @@ fn ot_run<'b>(
         }
         head = g.cluster;
         if invisible(c) {
-            // 記号の並べ替えを止めている CGJ
+            // 記号の並べ替えを止めている CGJ（分解と並べ替えをしていない並びで、Unicode のクラスのまま比べる仮の写し）
             let after = if c == '\u{34f}' { next.map_or(0, |n| props(n).ccc()) } else { 0 };
             let stops = after != 0 && before > after;
             g.flags = IGNORABLE
@@ -4995,10 +5009,10 @@ fn ot_run<'b>(
     let mut placing = Placing::new(budget, glyphs, pos.as_mut_slice())?;
     placing.place(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
     // GPOS に `kern` がなければ `kern` 表も当てる（ADR-42）
-    if !plan.has(Side::Gpos, Tag(*b"kern")) {
+    if !plan.has(budget, Side::Gpos, Tag(*b"kern"))? {
         placing.kern(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
     }
-    placing.drop_mark_advances(budget, !layout.places_marks())?;
+    placing.drop_mark_advances(budget, MarkWidths { by_class: true, by_char: true }, !layout.places_marks())?;
     if input.hide {
         placing.drop_hidden(budget)?;
     }

@@ -125,6 +125,7 @@ impl<'a> Gdef<'a> {
     /// 可変の差分を足すための、領域の重み（置き場がないか、座標がすべて既定なら空）。
     pub(super) fn region_weights<'b>(&self, budget: &'b Budget<'b>, coords: &[Coord]) -> Result<MVec<'b, i32>, Error> {
         match self.store {
+            // 手間：軸の数（`fvar` は 64 まで）
             Some((store, _)) if coords.iter().any(|c| c.0 != 0) => store.scalars(budget, coords),
             _ => Ok(MVec::new(budget)),
         }

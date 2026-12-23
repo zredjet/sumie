@@ -28,7 +28,7 @@ fn chosen(d: &[u8], coords: &[i16], quota: u64) -> (Option<u16>, u64) {
     let mut steps = Steps::fixed(quota);
     let coords: Vec<Coord> = coords.iter().map(|&c| Coord(c)).collect();
     let s = select(&b, &mut steps, d, &coords).unwrap();
-    let found = s.and_then(|s| (0..100).find(|&i| s.feature(i).is_some()));
+    let found = s.and_then(|s| (0..100).find(|&i| s.feature(&b, i).unwrap().is_some()));
     (found, quota.saturating_sub(steps.left()))
 }
 

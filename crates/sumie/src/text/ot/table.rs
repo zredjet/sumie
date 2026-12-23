@@ -1,7 +1,8 @@
 //! GSUB・GPOS・GDEF が共有する表の形（OpenType の「Common Table Formats」の章）：カバレッジ・分類の定義・文字の種類と言語の一覧・
 //! feature の一覧・lookup の一覧。
 //!
-//! カバレッジと分類を引くと、表の大きさに応じた探索の手間（`cost::ot_search`）を払う。ほかは読むだけで払わない（呼び手の 1 歩に入る）。
+//! 2 分の探索は [`search`] だけに書き、見る前に、並びの大きさに応じた手間（`cost::ot_search`）を払う。ほかは読むだけで払わない（呼び手の
+//! 1 歩に入る）。
 //! 並びの順が崩れた表でも、探索は止まる（見つからないか、どれか 1 つに決まる）。壊れた所は「ない」。
 
 use crate::budget::Budget;
@@ -11,82 +12,75 @@ use crate::font::GlyphId;
 use crate::font::bytes::{Records, offset16_at, offset32_at, tail, u16_at};
 use crate::font::sfnt::Tag;
 
-/// 記録の並びから、`before`（求めるものがこの記録より後ろか）が偽になる最初の記録。
-fn first_not(records: &Records<'_>, before: impl Fn(&[u8]) -> bool) -> Option<usize> {
-    let (mut lo, mut hi) = (0usize, records.len());
+/// 並べた `n` 個のうち、`before(i)`（求めるものが `i` 番目より後ろか）が偽になる最初の番号（なければ `n`）。見る前に、数に応じた手間を
+/// 払う（`cost::ot_search`）。`text::ot` の 2 分の探索は、表の記録も、求めや字の範囲の並びも、すべてここを通る（ほかに書くと、
+/// `tests/mutate_shape_ot.rs` の `loops_pay_or_say_why` が落ちる）。
+pub(super) fn search(budget: &Budget<'_>, n: usize, before: impl Fn(usize) -> bool) -> Result<usize, Error> {
+    match cost::ot_search(n as u64) {
+        0 => {}
+        work => budget.spend(work)?,
+    }
+    let (mut lo, mut hi) = (0usize, n);
+    // 手間：上で払った
     while lo < hi {
         let mid = lo.midpoint(hi);
-        if records.get(mid).is_some_and(&before) {
+        if before(mid) {
             lo = mid.saturating_add(1);
         } else {
             hi = mid;
         }
     }
-    (lo < records.len()).then_some(lo)
+    Ok(lo)
+}
+
+/// 記録の並びから、`before`（求めるものがこの記録より後ろか）が偽になる最初の記録の番号（なければ数と同じ）。
+pub(super) fn search_records(
+    budget: &Budget<'_>,
+    records: &Records<'_>,
+    before: impl Fn(&[u8]) -> bool,
+) -> Result<usize, Error> {
+    search(budget, records.len(), |i| records.get(i).is_some_and(&before))
 }
 
 /// 頭の 2 バイトの数の順に並ぶ記録から、`key` の記録。
-pub(super) fn find16<'a>(records: &Records<'a>, key: u16) -> Option<&'a [u8]> {
-    let r = records.get(first_not(records, |r| u16_at(r, 0).is_some_and(|v| v < key))?)?;
-    (u16_at(r, 0)? == key).then_some(r)
+pub(super) fn find16<'a>(budget: &Budget<'_>, records: &Records<'a>, key: u16) -> Result<Option<&'a [u8]>, Error> {
+    let i = search_records(budget, records, |r| u16_at(r, 0).is_some_and(|v| v < key))?;
+    Ok(records.get(i).filter(|r| u16_at(r, 0) == Some(key)))
 }
 
 /// 始まり・終わり・値（2 バイトずつ）の範囲の並びから、`g` の入る範囲の始まりと値。
-fn find_range(d: &[u8], g: u16) -> Option<(u16, u16)> {
-    let ranges = Records::new(d, 4, usize::from(u16_at(d, 2)?), 6);
-    let r = ranges.get(first_not(&ranges, |r| u16_at(r, 2).is_some_and(|end| end < g))?)?;
-    let start = u16_at(r, 0)?;
-    (start <= g).then_some((start, u16_at(r, 4)?))
-}
-
-/// `n` 個の記録を 2 分に探す手間を払う。
-pub(super) fn pay_search(budget: &Budget<'_>, n: usize) -> Result<(), Error> {
-    match cost::ot_search(n as u64) {
-        0 => Ok(()),
-        work => budget.spend(work),
-    }
+fn find_range(budget: &Budget<'_>, d: &[u8], g: u16) -> Result<Option<(u16, u16)>, Error> {
+    let ranges = Records::new(d, 4, u16_at(d, 2).map_or(0, usize::from), 6);
+    let i = search_records(budget, &ranges, |r| u16_at(r, 2).is_some_and(|end| end < g))?;
+    let found = ranges.get(i).and_then(|r| u16_at(r, 0).zip(u16_at(r, 4)));
+    Ok(found.filter(|(start, _)| *start <= g))
 }
 
 /// カバレッジの表 `d` の中の、字形の番号（なければ `None`）。
 pub(super) fn cover_index(budget: &Budget<'_>, d: &[u8], g: GlyphId) -> Result<Option<u16>, Error> {
-    pay_search(budget, u16_at(d, 2).map_or(0, usize::from))?;
-    Ok(find_cover(d, g))
-}
-
-fn find_cover(d: &[u8], g: GlyphId) -> Option<u16> {
-    match u16_at(d, 0)? {
-        1 => {
-            let glyphs = Records::new(d, 4, usize::from(u16_at(d, 2)?), 2);
-            let i = first_not(&glyphs, |r| u16_at(r, 0).is_some_and(|v| v < g.0))?;
-            (u16_at(glyphs.get(i)?, 0)? == g.0).then(|| u16::try_from(i).ok())?
+    Ok(match u16_at(d, 0) {
+        Some(1) => {
+            let glyphs = Records::new(d, 4, u16_at(d, 2).map_or(0, usize::from), 2);
+            let i = search_records(budget, &glyphs, |r| u16_at(r, 0).is_some_and(|v| v < g.0))?;
+            glyphs.get(i).filter(|r| u16_at(r, 0) == Some(g.0)).and_then(|_| u16::try_from(i).ok())
         }
-        2 => {
-            let (start, index) = find_range(d, g.0)?;
-            index.checked_add(g.0.saturating_sub(start))
-        }
+        Some(2) => find_range(budget, d, g.0)?.and_then(|(start, index)| index.checked_add(g.0.saturating_sub(start))),
         _ => None,
-    }
+    })
 }
 
 /// 分類の定義 `d` での、字形の分類（書いていない字形と、壊れた表は 0）。
 pub(super) fn glyph_class(budget: &Budget<'_>, d: &[u8], g: GlyphId) -> Result<u16, Error> {
-    // 形 1 は、番号で直に引く
-    if u16_at(d, 0) == Some(2) {
-        pay_search(budget, u16_at(d, 2).map_or(0, usize::from))?;
-    }
-    Ok(find_class(d, g))
-}
-
-fn find_class(d: &[u8], g: GlyphId) -> u16 {
     let found = match u16_at(d, 0) {
+        // 形 1 は、番号で直に引く
         Some(1) => u16_at(d, 2).and_then(|first| {
             let values = Records::new(d, 6, usize::from(u16_at(d, 4)?), 2);
             u16_at(values.get(usize::from(g.0.checked_sub(first)?))?, 0)
         }),
-        Some(2) => find_range(d, g.0).map(|r| r.1),
+        Some(2) => find_range(budget, d, g.0)?.map(|r| r.1),
         _ => None,
     };
-    found.unwrap_or(0)
+    Ok(found.unwrap_or(0))
 }
 
 /// `d` の `at` に書いてある位置（`Offset16`）から後ろ。
@@ -131,7 +125,7 @@ pub(super) struct LangSys<'a> {
 }
 
 /// 書体に名前の挙がった文字の種類がないときに試す名前。`DFLT` のほかに、小文字で書いた古い書体と、`latn` にだけ書いた書体がある。
-const FALLBACK_SCRIPTS: [&[u8; 4]; 3] = [b"DFLT", b"dflt", b"latn"];
+const FALLBACK_SCRIPTS: [Tag; 3] = [Tag(*b"DFLT"), Tag(*b"dflt"), Tag(*b"latn")];
 
 impl<'a> LayoutTable<'a> {
     /// 表の頭。大きい方の版が 1 でない・頭が短いなら `None`。
@@ -149,18 +143,24 @@ impl<'a> LayoutTable<'a> {
     }
 
     /// 文字の種類の表：`tags` の順に探し、どれもなければ [`FALLBACK_SCRIPTS`]。
-    pub(super) fn script(&self, tags: &[Tag]) -> Option<&'a [u8]> {
-        let fallback = FALLBACK_SCRIPTS.map(|t| Tag(*t));
-        tags.iter().chain(&fallback).find_map(|&t| tagged(self.scripts, 0, t))
+    pub(super) fn script(&self, budget: &Budget<'_>, tags: &[Tag]) -> Result<Option<&'a [u8]>, Error> {
+        match first_tagged(budget, self.scripts, 0, tags)? {
+            Some(d) => Ok(Some(d)),
+            None => first_tagged(budget, self.scripts, 0, &FALLBACK_SCRIPTS),
+        }
     }
 
     /// 文字の種類 `script` の中の言語の系：`tags` の順に探し、どれもなければ、名前が `dflt` の系、それもなければ既定の系（HarfBuzz と
     /// 同じ）。
-    pub(super) fn lang_sys(script: &'a [u8], tags: &[Tag]) -> Option<LangSys<'a>> {
-        let own = tags.iter().chain(&[Tag(*b"dflt")]).find_map(|&t| tagged(script, 2, t));
-        let d = own.or_else(|| sub(script, 0))?;
-        let required = u16_at(d, 2).filter(|&r| r != u16::MAX);
-        Some(LangSys { required, features: array16(d, 4) })
+    pub(super) fn lang_sys(budget: &Budget<'_>, script: &'a [u8], tags: &[Tag]) -> Result<Option<LangSys<'a>>, Error> {
+        let own = match first_tagged(budget, script, 2, tags)? {
+            Some(d) => Some(d),
+            None => first_tagged(budget, script, 2, &[Tag(*b"dflt")])?,
+        };
+        Ok(own.or_else(|| sub(script, 0)).map(|d| {
+            let required = u16_at(d, 2).filter(|&r| r != u16::MAX);
+            LangSys { required, features: array16(d, 4) }
+        }))
     }
 
     /// `i` 番目の feature の名前。
@@ -198,15 +198,18 @@ impl<'a> LayoutTable<'a> {
     }
 }
 
-/// 名前（4 バイト）と `Offset16` の記録の並び（`at` に数）から、`tag` の指す所。位置は `d` の頭から。
-fn tagged(d: &[u8], at: usize, tag: Tag) -> Option<&[u8]> {
-    let records = Records::new(d, at.saturating_add(2), usize::from(u16_at(d, at)?), 6);
-    let i = first_not(&records, |r| r.first_chunk::<4>().is_some_and(|t| *t < tag.0))?;
-    let r = records.get(i)?;
-    if r.first_chunk::<4>() != Some(&tag.0) {
-        return None;
+/// 名前（4 バイト）と `Offset16` の記録の並び（`at` に数）から、`tags` の順に探し、初めに見つかったものの指す所。位置は `d` の頭から。
+fn first_tagged<'a>(budget: &Budget<'_>, d: &'a [u8], at: usize, tags: &[Tag]) -> Result<Option<&'a [u8]>, Error> {
+    let records = Records::new(d, at.saturating_add(2), u16_at(d, at).map_or(0, usize::from), 6);
+    for tag in tags {
+        budget.spend(cost::OP_STEP)?;
+        let i = search_records(budget, &records, |r| r.first_chunk::<4>().is_some_and(|t| *t < tag.0))?;
+        let own = records.get(i).filter(|r| r.first_chunk::<4>() == Some(&tag.0));
+        if let Some(found) = own.and_then(|r| tail(d, offset16_at(r, 4)?)) {
+            return Ok(Some(found));
+        }
     }
-    tail(d, offset16_at(r, 4)?)
+    Ok(None)
 }
 
 /// lookup の旗（OpenType の LookupFlag）。

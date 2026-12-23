@@ -3,6 +3,11 @@
 
 use sumie_testkit::font_gen::ot::{KernPairs, LangSys, LayoutSpec, Lookup, Script, Spec, Sub, VariationRow};
 
+use super::{FontFeature, wanted};
+use crate::budget::Budget;
+use crate::cancel::Never;
+use crate::error::Stage;
+use crate::font::sfnt::Tag;
 use crate::text::ot::tests::{PLAIN, TEST, Try, glyphs, glyphs_by, shape, single};
 
 fn lang(required: Option<u16>, features: &[u16]) -> LangSys {
@@ -99,6 +104,18 @@ fn repeated_names() {
     let spec = Spec { gsub: Some(gsub), ..Spec::default() };
     let asked = [(*b"liga", 1, 1, false), (*b"rvrn", 1, 0, false), (*b"rvrn", 1, 1, false)];
     assert_eq!([2, 3].map(|n| glyphs_by(&spec, "ab", Try { features: &asked[..n], ..PLAIN })), ["20.0", "20.0"]);
+    // 印の扱いも初めのもの。範囲だけの求めは、全体の値を写せば、範囲の外が変わらない
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let ask =
+        |value, ranged, keep| FontFeature { tag: Tag(TEST), value, stage: 0, ranged, keep_zwj: keep, keep_zwnj: !keep };
+    for keep in [false, true] {
+        let all = wanted(&budget, &[ask(1, false, keep), ask(2, true, !keep)]).unwrap();
+        assert_eq!(all.as_slice().iter().map(|w| w.feature).collect::<Vec<_>>(), [ask(2, true, keep)]);
+    }
+    let ranges = [(TEST, 0, 1, 0)];
+    let asked = [(TEST, 1, 0, false), (TEST, 1, 0, true)];
+    let spec = layout_of(vec![single(&[(1, 10)])]);
+    assert_eq!(glyphs_by(&spec, "aa", Try { features: &asked, ranges: &ranges, ..PLAIN }), "1.0 10.1");
 }
 
 /// 字の範囲の feature：範囲の中はその値、外は全体の値。合字は 1 つ目の字、型 3 は値で選ぶ。
