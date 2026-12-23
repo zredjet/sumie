@@ -17,6 +17,10 @@ use std::sync::Arc;
 
 use sumie::fuzzing::{FontQuery, FontSlope, ItemSpan, ItemValues, shape_spans};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
+use sumie_testkit::font_gen::Be;
+use sumie_testkit::font_gen::glyph::{Pt, simple};
+use sumie_testkit::font_gen::item::char_font;
+use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Spec, Sub, Value};
 use sumie_testkit::jsonl::Line;
 
 /// 行の鍵（この順）と、値が文字列か。
@@ -41,7 +45,7 @@ fn file() -> PathBuf {
 /// 試験用の書体：BLAKE3 → 中身と、`tests/fonts/` からの道。
 fn fonts() -> BTreeMap<String, (Arc<Vec<u8>>, String)> {
     let mut out = BTreeMap::new();
-    for dir in ["resvg", "aat"] {
+    for dir in ["resvg", "aat", "made"] {
         for f in std::fs::read_dir(path("../../tests/fonts").join(dir)).unwrap() {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "ttf" || e == "otf") {
@@ -52,6 +56,80 @@ fn fonts() -> BTreeMap<String, (Arc<Vec<u8>>, String)> {
         }
     }
     out
+}
+
+/// 約物の墨の箱（左・下・右・上）。1 em は 1,000。閉じの端は、ちょうど半分に置く。
+const PUNCTS: [(char, [i16; 4]); 8] = [
+    ('「', [520, 100, 930, 860]),
+    ('」', [70, -60, 500, 700]),
+    ('（', [640, -80, 940, 880]),
+    ('）', [60, -80, 360, 880]),
+    ('、', [70, -90, 300, 160]),
+    ('。', [60, -70, 330, 200]),
+    ('・', [400, 280, 600, 480]),
+    ('漢', [40, -80, 960, 860]),
+];
+
+/// 約物を詰める書体（`tests/fonts/made/`）：名前と、組み立て器で作った中身。1 つ目は `halt` だけ、2 つ目は `chws` も持つ。
+fn made_fonts() -> [(&'static str, Vec<u8>); 2] {
+    // 角の丸い（曲線の操作点が箱の角にある）字形
+    let shape = |[l, b, r, t]: [i16; 4]| {
+        let (x, y) = (l + (r - l) / 2, b + (t - b) / 2);
+        let points: [Pt; 8] = [
+            (l, y, true),
+            (l, t, false),
+            (x, t, true),
+            (r, t, false),
+            (r, y, true),
+            (r, b, false),
+            (x, b, true),
+            (l, b, false),
+        ];
+        simple(&[&points])
+    };
+    let chars: String = PUNCTS.iter().map(|p| p.0).collect();
+    let none = [const { Vec::new() }; 4];
+    let glyphs: Vec<Vec<u8>> = none
+        .iter()
+        .take(1)
+        .cloned()
+        .chain(PUNCTS.iter().map(|p| shape(p.1)))
+        .chain(none.iter().skip(1).cloned())
+        .collect();
+    let left = |g: usize| g.checked_sub(1).and_then(|g| PUNCTS.get(g)).map_or(0, |p| p.1[0]);
+    let hmtx = (0..glyphs.len()).fold(Be::new(), |b, g| b.u16(1000).i16(left(g)));
+    // 開きは左へ寄せてから、閉じと句読点はそのまま、送りを半分にする
+    let half = |g: u16| Value { nums: [if g == 1 || g == 3 { -500 } else { 0 }, 0, -500, 0], ..Value::default() };
+    let halves = Lookup::new(1, vec![Sub::Values(5, (1..=6).map(|g| (g, half(g))).collect())]);
+    // 閉じの後ろに閉じか開きが続けば、閉じの送りを半分にする
+    let closes = [2, 4, 5, 6].map(|g| (g, (1..=6).map(|n| (n, Value::advance(-500), Value::default())).collect()));
+    let pairs = Lookup::new(2, vec![Sub::Pairs([4, 0], closes.into())]);
+    let build = |family: &str, features: &[([u8; 4], Vec<u16>)]| {
+        let gpos = Some(LayoutSpec::simple(features, vec![halves.clone(), pairs.clone()]));
+        let base = char_font(family, "Regular", 400, &chars).with_glyf(&glyphs, false).table(b"hmtx", hmtx.0.clone());
+        Spec { gpos, ..Spec::default() }.tables(base).build()
+    };
+    [
+        ("SumieTestHalt-Regular.ttf", build("Sumie Test Halt", &[(*b"halt", vec![0])])),
+        ("SumieTestChws-Regular.ttf", build("Sumie Test Chws", &[(*b"chws", vec![1]), (*b"halt", vec![0])])),
+    ]
+}
+
+/// 置いてある書体は、組み立て器で作ったものとバイトまで同じ。
+#[test]
+fn made_fonts_match_the_builder() {
+    for (name, data) in made_fonts() {
+        assert!(std::fs::read(path("../../tests/fonts/made").join(name)).unwrap() == data, "{name}");
+    }
+}
+
+/// 組み立て器を変えたときに、書体を作り直す（組版のゴールデンの行の鍵も変わる）。
+#[test]
+#[ignore = "手で回す：tests/fonts/made/ を作り直す"]
+fn write_made_fonts() {
+    for (name, data) in made_fonts() {
+        std::fs::write(path("../../tests/fonts/made").join(name), data).unwrap();
+    }
 }
 
 /// 値の組 1 つ：`鍵=値` を `;` でつなぐ。書いていない鍵は初めの値。`text` は字の 16 進を空白でつないだもの。
@@ -362,6 +440,7 @@ fn cases() -> Vec<Case> {
         ("small", "size=8"),
         ("large", "size=144"),
         ("axes", "axes=GRAD 100,slnt -7.5"),
+        ("axes-width", "axes=XTRA 380"),
         ("oblique", "italic=1"),
     ] {
         add(
@@ -417,19 +496,39 @@ fn cases() -> Vec<Case> {
             &[(&v, "a\u{301} b\u{323} x\u{302}\u{327}")],
         );
     }
-    // 約物の詰め
-    for trim in 0..4 {
-        let v = format!("font=Mplus 1p;lang=ja;trim={trim}");
-        add(&format!("mplus/trim-{trim}"), &[JAPANESE], "", &[(&v, "「漢字」（かな）。、「重ね『二重』」・：；「")]);
-    }
-    add("mplus/voiced", &[JAPANESE], "", &[("font=Mplus 1p;lang=ja", "か\u{3099}が は\u{309a}ぱ ゝ\u{3099} ｶﾞ")]);
-    add("mplus/chinese", &[JAPANESE], "", &[("font=Mplus 1p;lang=zh-Hant", "「漢」、。")]);
+    cases_of_japanese(&mut add);
     cases_of_many_fonts(&mut add);
     out
 }
 
 /// 例を足す口：名前・書体のファイル・代わりの並び・値の組と文。
 type Add<'a> = &'a mut dyn FnMut(&str, &[&'static str], &'static str, &[(&str, &str)]);
+
+fn cases_of_japanese(add: Add<'_>) {
+    // 約物の詰め（1 つ目の書体は詰める幅を持たないので、どの値でも同じ）
+    for trim in 0..3 {
+        let v = format!("font=Mplus 1p;lang=ja;trim={trim}");
+        add(&format!("mplus/trim-{trim}"), &[JAPANESE], "", &[(&v, "「漢字」（かな）。、「重ね『二重』」・：；「")]);
+    }
+    for (short, file, family) in [
+        ("halt", "made/SumieTestHalt-Regular.ttf", "Sumie Test Halt"),
+        ("chws", "made/SumieTestChws-Regular.ttf", "Sumie Test Chws"),
+    ] {
+        for (name, v) in [
+            ("trim-0", "trim=0"),
+            ("trim-1", "trim=1"),
+            ("trim-2", "trim=2"),
+            ("synthetic", "weight=700;italic=1"),
+            ("off", "features=halt 0,chws 0"),
+            ("on", "trim=1;features=halt 1"),
+        ] {
+            let v = format!("font={family};lang=ja;{v}");
+            add(&format!("{short}/{name}"), &[file], "", &[(&v, "「漢」（漢）。、「漢」・）「（漢」")]);
+        }
+    }
+    add("mplus/voiced", &[JAPANESE], "", &[("font=Mplus 1p;lang=ja", "か\u{3099}が は\u{309a}ぱ ゝ\u{3099} ｶﾞ")]);
+    add("mplus/chinese", &[JAPANESE], "", &[("font=Mplus 1p;lang=zh-Hant", "「漢」、。")]);
+}
 
 fn cases_of_many_fonts(add: Add<'_>) {
     // 書体の替わる文

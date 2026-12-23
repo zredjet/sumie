@@ -76,6 +76,21 @@ macOS のシステムの書体の約 2 割は AAT の表（`morx`・`kerx`・App
 組んだ結果の期待値は `crates/sumie/tests/aat_fonts.rs` に置く（はじめの 4 つは、hb-shape と harfrust の両方と同じ）。`kerx` の形 2 は、harfrust と
 HarfBuzz で読みが違うので入れていない（組み立て器の書体で試す）。
 
+## `made/`：約物を詰める書体（全部自作）
+
+`resvg/`・`aat/` には、約物の詰め（`halt`・`chws`）を持つ書体がない。そこで、`sumie-testkit` の組み立て器で、表も字形（角の丸い四角）も自分で書いた
+書体を作って置く。ほかの書体から取ったものは何もなく、ライセンスはこのリポジトリと同じ（MIT OR Apache-2.0）。
+
+- 字は「」（）、。・漢 の 8 つ。1 em は 1,000 で、送りはどれも 1 em。`」` の墨の右端は、ちょうど半分に置く
+- 作り方：`crates/sumie/tests/golden_shape.rs` の `made_fonts`。置いてあるものがバイトまで同じかを、試験 `made_fonts_match_the_builder` が見る。
+  作り直しは `cargo test -p sumie --test golden_shape -- --ignored write_made_fonts`（ファイルが変われば、組版のゴールデンの行の鍵も変わる）
+- 使うのは組版のゴールデン（`goldens/shape-v<N>.jsonl` の `halt/`・`chws/`）。12 行とも、詰め方は Chrome 159 と同じ（2026-12-24 に照らした）
+
+| ファイル | バイト | 位置の表 | SHA-256 |
+|---|---|---|---|
+| `SumieTestHalt-Regular.ttf` | 1,220 | `GPOS` の `halt` だけ | `78f275d84efd22296ff3ca7bf15aca71232224e3ade2035f695bc0c57d16f12e` |
+| `SumieTestChws-Regular.ttf` | 1,236 | `GPOS` の `halt` と `chws` | `b694144dd57da780b48d75878eb6ea0a637d694216fcae7049b91c2e26eabbd8` |
+
 ## 機能 × 書体（`resvg/` の 18 書体）
 
 足りない機能は、組み立て器（`sumie-testkit` の `font_gen`）か、`gen-fonts`（`aat/`）で作る。

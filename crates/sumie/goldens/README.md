@@ -1,7 +1,7 @@
 # ゴールデン
 
 determinism.md §10。入力と画素のダイジェストを版つきで凍結した行。全ターゲットで同じファイルを照らす
-（`cargo test -p sumie --test golden`）。
+（`cargo test -p sumie --test golden`、組版は `--test golden_shape`）。
 
 | ファイル | 中身 | 書き換え |
 |---|---|---|
