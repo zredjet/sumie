@@ -208,9 +208,9 @@ pub(crate) struct PlanPrim {
     /// 区域（前向き ∩ 後ろ向き ∩ 部分領域）
     pub(crate) zone: PixelBox,
     /// ぼかし・feMorphology の x の段の区域（両方の軸を求めるときだけ）。feConvolveMatrix は入りを写す区域（区域のために読む
-    /// 入りの箱 ∩ 入りの区域）
+    /// 入りの箱 ∩ 入りの区域）。feDisplacementMap は、[`zones`] の頭から自分の番までの間だけ、`in` の層の箱（[`disp::settle`]）
     pub(crate) mid: PixelBox,
-    /// 遅れた値の切る矩形（この外は透明）
+    /// 遅れた値の切る矩形（この外は透明）。feDisplacementMap は、`mid` と同じ間だけ、地図の層の箱
     pub(crate) crop: PixelBox,
     /// 部分領域（ユーザー単位の x0・y0・x1・y1。filter の要素の型紙で、`user_ok` のときだけ。既定の部分領域の和に使う）
     pub(crate) user: [f64; 4],
@@ -224,7 +224,8 @@ pub(crate) struct PlanPrim {
     /// data: の画像の feImage：置いた画像の矩形（プリミティブの座標系の画素の実数。画像の左・上・右・下の縁の位置。描く変形が
     /// 軸を返すなら左 > 右。M4 の単位 E1c）。照明・feTurbulence は数の単位（[`PrimCx::unit`]）。feDisplacementMap は、`tile` と
     /// 合わせて中身の 2 つの箱（[`disp::content`]）。feDisplacementMap のある並びの feFlood・feOffset・色の段・タイルは、丸めずに
-    /// 読める箱（[`disp::cover`]）
+    /// 読める箱と印（[`disp::cover`]）。区域を決めたあとの feDisplacementMap は、読む位置の丸めの原点（`in` の側の x・y、結果の側の
+    /// x・y。[`disp::origin`]）
     pub(crate) place: [f64; 4],
     /// feOffset の整数のずらし（描く座標系の画素）
     pub(crate) shift: [i64; 2],
@@ -233,15 +234,17 @@ pub(crate) struct PlanPrim {
     /// タイル：折り返す矩形（入力の部分領域を内へ丸めた整数の矩形。M4 の単位 E1b）。feConvolveMatrix の duplicate・wrap：
     /// 端の矩形（自分の部分領域 ∩ filter の領域を内へ丸めた整数の矩形。M4 の単位 E2b）。照明：法線の枠（[`zones`] が決める。
     /// [`light::frame`]。M4 の単位 E2d）。feOffset：値を切る矩形の重なり（[`disp::clip`]。計画だけが読む。M4 の単位 E2c）。2 つの
-    /// 入りの重ね：何も捨てない入りの箱の和（[`disp::settle`] の中だけ）
+    /// 入りの重ね：何も捨てない入りの箱の和（[`disp::settle`] の中だけ）。feDisplacementMap は出る箱（自分の部分領域 ∩ 要る範囲）
     pub(crate) tile: PixelBox,
     /// feDropShadow の影：端数のずらし dx・dy（描く座標系の画素。[`SHIFT_CAP`] で切った有限の値）。feOffset も丸める前の
     /// ずらしを持つ（[`Back::Bound`]・[`Back::Paint`] の Chrome の境と、[`Back::Sub`] の整数のずらしとの和に使う）
+    /// feDisplacementMap は読む位置の幅 E（scale を画素に直したもの。符号つき。地図の 0〜1 が −E/2〜+E/2 になる）
     pub(crate) frac: [f64; 2],
     /// 入力の範囲（入力の表の始めと数。入力は [`IN_SOURCE_GRAPHIC`]・[`IN_SOURCE_ALPHA`] か、filter の中の前のプリミティブの番号）
     pub(crate) inputs: [u32; 2],
     /// ぼかしの箱の幅（x・y。1 以下の軸は入力のまま）。feMorphology は半径、feConvolveMatrix は order（x・y。積は
-    /// [`conv::CONV_AREA`] 以下）、feTurbulence は 1 つ目がオクターブの数（M4 の単位 E2e）
+    /// [`conv::CONV_AREA`] 以下）、feTurbulence は 1 つ目がオクターブの数（M4 の単位 E2e）。feDisplacementMap は読む箱の片側の届き
+    /// （地図が届かず feOffset に替わっても残す：[`disp::settle`]）
     pub(crate) d: [u32; 2],
     /// ぼかしの Chrome の要る範囲の片側 ⌈3σ⌉（x・y。描く座標系の画素。計画と見積もりの後ろ向きが箱の届きと大きい方をとる。
     /// M4 の単位 E1b の 6 回目のレビュー。ADR-208 (4)(e)）。feConvolveMatrix は target（x・y。order 未満）
@@ -302,7 +305,8 @@ pub(crate) struct PlanPrim {
     /// 単位 E2b）。照明は光源の種類（[`crate::tree::filter::LIGHT_DISTANT`] など）と、鏡面（1）か拡散（0）か（M4 の単位 E2d）。
     /// feTurbulence の `keep` は fractalNoise か（1。M4 の単位 E2e）。data: の画像の feImage は、描く矩形が元の画素の途中で画像を
     /// 切るか（1。[`disp::torn`]。M4 の単位 E2c）。feDisplacementMap のある filter のタイルは、要る範囲が 1 周期に収まるか
-    /// （[`disp::settle`]。`shift` は動かす量）
+    /// （[`disp::settle`]。`shift` は動かす量）。feDisplacementMap は x・y のチャンネル（0〜3 = R・G・B・A）。[`K_SHIFT`] の `keep` = 1 は
+    /// 切らない素通し、[`K_EMPTY`]・[`K_TILE`] の `keep` = 1 は、feDisplacementMap のある並びで層の箱を持つ印（どれも M4 の単位 E2c）
     pub(crate) edge: u8,
     pub(crate) keep: u8,
     /// feConvolveMatrix が入りの決まった色を 8 ビットに丸めずに読むか（[`FLAT_ALL`]・[`FLAT_EACH`]・ほかは 8 ビットに置いて
