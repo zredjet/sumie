@@ -413,7 +413,7 @@ struct Builder<'a, 'b> {
     scale: f64,
     /// 書いた `dx` の和（縦は [`Builder::finish`] で足す）
     drift_x: f64,
-    /// まとまりの途中の字に書いた `dx`・`dy`（次のまとまりの頭の字のものになる）
+    /// まとまりの途中の字に書いた `dx`・`dy`（次のまとまりの頭の字のものになる。その字が `x`・`y` を持てば、その向きは消える）
     carry: CharPlace,
     /// 前のかけらに続いた頭の字の `dx`・`dy`：その字は動かず、後ろの字だけが動く（次の字が `x`・`y` を持てば、その向きは消える）
     sunk: CharPlace,
@@ -556,12 +556,12 @@ impl<'b> Builder<'_, 'b> {
     fn open_piece(&mut self, from: u32, s: f64) -> Result<(), Error> {
         self.budget.spend(cost::PLACE_PIECE)?;
         let mut head = self.places.get(at(from)).copied().unwrap_or(CharPlace::EMPTY);
-        head.take_shift(&self.carry);
+        // `x`・`y` を書いた字では、前から送られてきたその向きのずれは消える
         if head.set & place_bits::X != 0 {
-            self.sunk.dx = 0.0;
+            (self.carry.dx, self.sunk.dx) = (0.0, 0.0);
         }
         if head.set & place_bits::Y != 0 {
-            self.sunk.dy = 0.0;
+            (self.carry.dy, self.sunk.dy) = (0.0, 0.0);
         }
         head.take_shift(&self.sunk);
         (self.carry, self.sunk) = (CharPlace::EMPTY, CharPlace::EMPTY);
@@ -569,6 +569,7 @@ impl<'b> Builder<'_, 'b> {
             self.pen += self.pen_px / self.scale;
             (self.pen_px, self.scale) = (0.0, s);
         }
+        head.take_shift(&self.carry);
         if head.set & place_bits::X != 0 {
             self.drift_x = 0.0;
         }

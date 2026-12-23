@@ -6305,7 +6305,7 @@ fn naive_layout<'b>(
             && crate::unicode::props(c).grapheme_break() == crate::unicode::Break::Extend
             && !('\u{1f3fb}'..='\u{1f3ff}').contains(&c)
     };
-    let placed = |i: u32| written(i, |s| s.x).is_some() || written(i, |s| s.y).is_some();
+    let placed = |i: u32| !mark(i) && (written(i, |s| s.x).is_some() || written(i, |s| s.y).is_some());
     // 字に書いたずれと、すぐ前の記号に書いたずれ（記号は受けない）
     let shift = |i: u32, list: fn(&PlaceSpan) -> TextRange| {
         let own = if mark(i) { None } else { written(i, list) };
@@ -6380,8 +6380,8 @@ fn naive_layout<'b>(
                     width: 0.0,
                     stretch: 1.0,
                     rotate: head(turned(from)).unwrap_or(0.0),
-                    dx: shift(from, |s| s.dx).unwrap_or(0.0) + late_x + if x.is_some() { 0.0 } else { sunk_x },
-                    dy: shift(from, |s| s.dy).unwrap_or(0.0) + late_y + if y.is_some() { 0.0 } else { sunk_y },
+                    dx: shift(from, |s| s.dx).unwrap_or(0.0) + if x.is_some() { 0.0 } else { late_x + sunk_x },
+                    dy: shift(from, |s| s.dy).unwrap_or(0.0) + if y.is_some() { 0.0 } else { late_y + sunk_y },
                     own_x: x.unwrap_or(0.0),
                     own_y: y.unwrap_or(0.0),
                     has_x: x.is_some(),

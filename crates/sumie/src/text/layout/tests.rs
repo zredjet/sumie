@@ -514,6 +514,23 @@ fn inner_shifts_move_the_hidden_ends() {
 /// 合字の途中に `x` があれば、組版がほどけるように `placed` が立ち、ほどいた形なら書いた位置に来る。
 #[test]
 fn x_inside_a_ligature_splits_it() {
+/// まとまりの途中の字に書いた `dx`・`dy` は、次のまとまりの頭が `x`・`y` を持てば、その向きだけ消える。前の字に付く字に書いたものは、次の字に
+/// `x` があっても足される（Chrome の実測）。
+#[test]
+fn written_positions_drop_the_shifts_before_them() {
+    let lay = |text, glyphs: &[(u32, i32, [i32; 2])], x: &'static [f64], y: &'static [f64]| {
+        let e = at_chars(0, 4).x(&[50.0]).y(&[50.0]).dx(&[0.0, 30.0]).dy(&[0.0, 7.0]);
+        lay(&Case::new(text, &[e, at_chars(2, 4).x(x).y(y)]).glyphs(glyphs))
+    };
+    let joined: &[(u32, i32, [i32; 2])] = &[(0, 1000, [0, 0]), (2, 500, [0, 0]), (3, 500, [0, 0])];
+    let lig = |x, y| lay("fibc", joined, x, y);
+    assert_heads(&lig(&[], &[]), &[(0, 50.0, 50.0), (2, 90.0, 57.0)]);
+    assert_heads(&lig(&[200.0], &[]), &[(0, 50.0, 50.0), (2, 200.0, 57.0)]);
+    assert_heads(&lig(&[], &[90.0]), &[(0, 50.0, 50.0), (2, 90.0, 90.0)]);
+    assert_heads(&lig(&[200.0], &[90.0]), &[(0, 50.0, 50.0), (2, 200.0, 90.0)]);
+    assert_heads(&lay("f\u{323}bc", joined, &[200.0], &[90.0]), &[(0, 50.0, 50.0), (2, 230.0, 97.0)]);
+}
+
     let l = lay(&Case::new("ffi", &[at_chars(0, 3).x(&[0.0, 40.0])]));
     assert_eq!(l.placed, [true, true, false]);
     assert_heads(&l, &[(0, 0.0, 0.0), (1, 40.0, 0.0)]);
