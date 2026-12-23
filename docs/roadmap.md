@@ -246,7 +246,7 @@ pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内�
 ADR-240 (2)）。描き方は Chrome に合わせる。
 
 - [ ] 照らし：Chrome の細かい値の測りと例の SVG（`tests/svg/m6-probe/`）、`shape-diff`・`ot-diff`・`layout-diff` の右から左と縦
-- [ ] 双方向（UAX #9。公式の試験）と、双方向・鏡の字・接続・縦の向きの表の生成（ADR-240 (5)）
+- [x] 双方向（UAX #9。公式の試験）と、双方向・鏡の字・接続・縦の向きの表の生成（ADR-240 (5)・ADR-254）
 - [ ] `morx` の並べ替え・挿入の副表と、AAT の右から左（ADR-29）
 - [ ] ヘブライ文字・アラビア文字の接続（ADR-14 (2)。OpenType の書体と、GeezaPro・Raanana などの AAT の書体の両方）。接続の
   あるほかの文字も断らずに組む（ADR-240 (6)）
