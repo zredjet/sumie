@@ -285,7 +285,7 @@ pub(crate) fn text_scale(linear: [f64; 4]) -> f64 {
 const SCALE_NOISE: f64 = 4.3e-8;
 
 /// 倍率を使える範囲に直す。回転の丸めの誤差は 1 にする：倍率がちょうど 1 かどうかで、節の境で組みが切れるかが変わる（[`assign_places`]）。
-fn usable_scale(s: f64) -> f64 {
+pub(crate) fn usable_scale(s: f64) -> f64 {
     let turn = s > 1.0 - SCALE_NOISE && s < 1.0 + SCALE_NOISE;
     if turn || !(SCALE_MIN..=SCALE_MAX).contains(&s) { 1.0 } else { s }
 }

@@ -414,7 +414,9 @@ fn build_with<'b>(
                 && let Some(t) = out.templates.get_mut(ti as usize)
             {
                 t.children = t.children.saturating_add(1);
-                if use_clip || item.computed.clip_set() {
+                // 文字のある clipPath も子ごと（空の文字でも。Chrome と同じ。M5 の単位 T）
+                let text = d.xml.node(item.node).is_some_and(|x| x.local.of(d.input) == b"text");
+                if use_clip || text || item.computed.clip_set() {
                     t.each = 1;
                 }
             }

@@ -66,7 +66,8 @@ pub(crate) struct PathNode {
     /// 塗りと線の色（r・g・b は 0〜255、α は 0〜1。不透明度を掛けたもの。乗算しない）
     pub(crate) fill: [f64; 4],
     pub(crate) stroke: [f64; 4],
-    /// 線の太さ（節の座標。0 より大きい）・miterlimit・破線の位相・pathLength（0 ならなし）
+    /// 線の太さ（節の座標。0 より大きい）・miterlimit・破線の位相・pathLength（0 ならなし。[`SHAPE_GLYPHS`] の節では、破線の長さを割る数：
+    /// [`Tree::dash_value`] が割る。位相は割ってある）
     pub(crate) stroke_width: f64,
     pub(crate) miter_limit: f64,
     pub(crate) dash_offset: f64,
@@ -436,7 +437,7 @@ pub(crate) struct Template {
     pub(crate) region_obb: u8,
     /// mask-type: alpha
     pub(crate) alpha: u8,
-    /// clipPath を子ごとの型で描く：描く子（use はその参照先も）に none でない clip-path がある、または自身の clip-path が none
+    /// clipPath を子ごとの型で描く：描く子（use はその参照先も）に none でない clip-path があるか `text` がある、または自身の clip-path が none
     /// でなく clipPath に引けない（引けた先が子ごとの型かは平らにする段が鎖に沿って見る。Chrome と同じ。ADR-125）
     pub(crate) each: u8,
     /// pattern の中身の、まだ描かない要素の最初の種類（[`later_code`]。0 はない。使われたら木の終わりに断る。ADR-151）
@@ -746,6 +747,7 @@ impl Tree {
             outermost: false,
             content_sized: false,
         };
-        resolve(upright(l, u8::from(n.pad != 0)), n.font_size, n.line_height, &base, Axis::Diag)
+        let v = resolve(upright(l, u8::from(n.pad != 0)), n.font_size, n.line_height, &base, Axis::Diag)?;
+        Some(if n.shape == SHAPE_GLYPHS && n.path_length > 0.0 { v / n.path_length } else { v })
     }
 }

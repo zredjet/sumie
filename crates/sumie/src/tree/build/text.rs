@@ -67,7 +67,7 @@ pub(super) fn visit_text<'b>(
         }
     }
     let whole = if usable(&block.bounds) { block.bounds } else { Rect::EMPTY };
-    add_boxes(to.out, &whole, &item.computed);
+    add_boxes(to.out, &whole, &item.computed, block.scale);
     if to.out.bbox_only {
         return Ok(());
     }
@@ -90,11 +90,11 @@ pub(super) fn visit_text<'b>(
                 && e.boxless == 0
             {
                 ends.push(e.to)?;
-                open_span(d, &inner_item(item, flow, e), &whole, to.out, budget)?;
+                open_span(d, &inner_item(item, flow, e), &whole, block.scale, to.out, budget)?;
             }
             next = next.saturating_add(1);
         }
-        add_text_part(d, item, flow, part, &whole, to, budget)?;
+        add_text_part(d, item, flow, part, (&whole, block.scale), to, budget)?;
     }
     while to.out.open.len() > base {
         budget.spend(cost::OP_STEP)?;
@@ -280,6 +280,7 @@ fn open_span(
     d: &Document<'_>,
     item: &WalkItem,
     whole: &Rect,
+    scale: f64,
     out: &mut Out<'_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -295,24 +296,31 @@ fn open_span(
     } else if c.fx & FX_MASK != 0 {
         later_in(out.templates.as_mut_slice(), t, Later::Mask, pos)?;
     }
-    add_boxes(out, whole, c);
+    add_boxes(out, whole, c, scale);
     Ok(())
 }
 
+/// 線の太さと破線の長さを割る数。画面の単位の線（non-scaling-stroke）は、図形と違い、画面への倍率 1 つで割った太さの線を、変形で写す：
+/// 縦と横の倍率が違えば太さも向きで違う（Chrome と同じ。`textLength` の伸びと `rotate` も掛かる）。
+fn line_unit(c: &Computed, scale: f64) -> f64 {
+    if c.line.non_scaling != 0 { scale } else { 1.0 }
+}
+
+/// 線の太さ（`text` の座標。線がなければ 0）。
+fn line_width(c: &Computed, scale: f64) -> f64 {
+    if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 { c.stroke_width / line_unit(c, scale) } else { 0.0 }
+}
+
 /// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。
-fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed) {
+fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed, scale: f64) {
     let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
     if !(boxes || visible) || whole.is_empty() {
         return;
     }
     let Some(o) = out.open.as_mut_slice().last_mut() else { return };
     // 線があれば、太さの半分だけ四方へ広げる
-    let grown = if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 {
-        let h = c.stroke_width / 2.0;
-        Rect { x0: whole.x0 - h, y0: whole.y0 - h, x1: whole.x1 + h, y1: whole.y1 + h }
-    } else {
-        *whole
-    };
+    let h = line_width(c, scale) / 2.0;
+    let grown = Rect { x0: whole.x0 - h, y0: whole.y0 - h, x1: whole.x1 + h, y1: whole.y1 + h };
     if boxes {
         o.bbox = o.bbox.union(whole);
         if usable(&grown) {
@@ -335,7 +343,7 @@ fn add_text_part(
     text: &WalkItem,
     flow: &TextFlow<'_>,
     part: &BlockPart,
-    whole: &Rect,
+    (whole, scale): (&Rect, f64),
     to: &mut TextPlace<'_, '_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -344,7 +352,7 @@ fn add_text_part(
     let c = &item.computed;
     let out = &mut *to.out;
     if out.lit.need > 0 {
-        lit::lit_text(out, whole, c)?;
+        lit::lit_text(out, whole, line_width(c, scale))?;
     }
     let bounds = part.bounds.transformed(&item.ctm);
     if e.visible == 0 || part.glyphs[1] == 0 || !usable(&bounds) {
@@ -384,24 +392,26 @@ fn add_text_part(
         let (x0, y0) = (f32x(b.x0), f32x(b.y0));
         pend_paints(out, &p.grads, b, [x0, y0, f32x(b.x1) - x0, f32x(b.y1) - y0])?;
     }
+    let unit = line_unit(c, scale);
     let (w, h) = item.viewport.unwrap_or((0.0, 0.0));
     out.nodes.push(PathNode {
         transform: item.ctm,
         bounds,
         fill: p.fill.unwrap_or([0.0; 4]),
         stroke: p.stroke.unwrap_or([0.0; 4]),
-        stroke_width: c.stroke_width,
+        stroke_width: c.stroke_width / unit,
         miter_limit: c.line.miter_limit,
-        dash_offset,
-        path_length: 0.0,
+        dash_offset: dash_offset / unit,
+        path_length: if dashes[1] > 0 { unit } else { 0.0 },
         font_size: c.font_size,
         line_height: c.line_height,
         viewport: [w, h],
         verbs: part.glyphs,
         coords: part.pieces,
         dashes,
-        // 字形はいつも非ゼロの規則で塗る
-        flags: line_flags(item, p.fill.is_some(), p.stroke.is_some()) & !crate::tree::EVEN_ODD,
+        // 字形はいつも非ゼロの規則で塗る。画面の単位の線は、割った太さのふつうの線にしてある
+        flags: line_flags(item, p.fill.is_some(), p.stroke.is_some())
+            & !(crate::tree::EVEN_ODD | crate::tree::NON_SCALING),
         cap: cap_of(c.line.cap),
         join: join_of(c.line.join),
         shape: SHAPE_GLYPHS,

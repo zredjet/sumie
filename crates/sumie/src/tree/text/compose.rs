@@ -27,7 +27,9 @@ use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
-use crate::text::layout::{TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of};
+use crate::text::layout::{
+    TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
+};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::{GlyphItem, LinearNo};
 
@@ -43,6 +45,8 @@ pub(in crate::tree) struct TextBlock {
     pub(in crate::tree) bounds: Rect,
     /// 大きさを中身で決める文書の箱（送り × 書体の高さ。ADR-58）
     pub(in crate::tree) advance_box: Rect,
+    /// 画面への倍率（使えない倍率は 1。画面の単位の線の太さと破線を割る）
+    pub(in crate::tree) scale: f64,
     /// 警告の印（[`warn`]）
     warn: u32,
     /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
@@ -275,8 +279,15 @@ pub(in crate::tree) struct Composed<'b> {
 /// 字の語に足す印（字は 21 ビット）。
 const TOP_BIT: u32 = 1 << 31;
 
-const EMPTY_BLOCK: TextBlock =
-    TextBlock { parts: [0; 2], lost: [0; 2], bounds: Rect::EMPTY, advance_box: Rect::EMPTY, warn: 0, later: 0 };
+const EMPTY_BLOCK: TextBlock = TextBlock {
+    parts: [0; 2],
+    lost: [0; 2],
+    bounds: Rect::EMPTY,
+    advance_box: Rect::EMPTY,
+    scale: 1.0,
+    warn: 0,
+    later: 0,
+};
 
 impl<'b> TextMaker<'_, '_, 'b> {
     /// 描く `text`（`item`）を組む。
@@ -499,7 +510,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
             arrange_text(budget, &self.values.input(rows), &shaped, &rows.place(flow, scale), places.as_slice())?;
         let lost = self.lost_chars(&shaped, rows)?;
         let from = self.index(self.parts.len())?;
-        let mut block = TextBlock { lost, ..EMPTY_BLOCK };
+        let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };
         if found & (marks::WARN_COMPLEX | marks::WARN_EMOJI) != 0 {
             block.warn |= warn::SCRIPT;
         }

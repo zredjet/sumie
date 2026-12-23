@@ -288,6 +288,48 @@ fn a_letter_without_width_counts_only_when_turned() {
     assert!(turned.x1 > alone("").x1 + 7.0 && turned.y1 > 42.0, "{turned:?}");
 }
 
+/// 画面の単位の線は、画面への倍率 1 つで割った太さ・破線・位相のふつうの線になる。`text` の値は、中の要素の字には効かない。
+#[test]
+fn non_scaling_strokes_are_divided_by_the_scale() {
+    let t = tree(
+        "<g transform='scale(6 2)' stroke='red' stroke-width='3' stroke-dasharray='6 3' stroke-dashoffset='1'>\
+         <text y='20' vector-effect='non-scaling-stroke'>a<tspan>b</tspan></text></g>",
+    );
+    let s = 20f64.sqrt();
+    let n = texts(&t);
+    let dash = |n: &PathNode| t.dash_list(n).iter().map(|&l| t.dash_value(n, l).unwrap()).collect::<Vec<_>>();
+    assert_eq!((n[0].stroke_width, n[0].dash_offset, dash(&n[0])), (3.0 / s, 1.0 / s, vec![6.0 / s, 3.0 / s]));
+    assert_eq!((n[1].stroke_width, n[1].dash_offset, dash(&n[1])), (3.0, 1.0, vec![6.0, 3.0]));
+    assert!(n.iter().all(|n| n.flags & crate::tree::NON_SCALING == 0));
+    // 倍率の使えない変形では、割らない
+    let flat = tree("<g transform='scale(0)'><text stroke='red' vector-effect='non-scaling-stroke'>a</text></g>");
+    assert!(texts(&flat).iter().all(|n| n.stroke_width == 1.0));
+}
+
+/// 見える `text` が子（use の参照先も）にある clipPath は、子ごとの型で描く。空の文字でも同じ。
+#[test]
+fn clip_paths_with_text_are_drawn_child_by_child() {
+    let each = |child: &str| {
+        let t = tree(&format!(
+            "<defs><text id='t' y='20'>a</text><text id='h' visibility='hidden'>a</text></defs>\
+             <clipPath id='c'><rect width='9' height='9'/>{child}</clipPath><rect width='9' height='9' clip-path='url(#c)'/>"
+        ));
+        t.templates.as_slice()[0].each
+    };
+    for child in ["<text>a</text>", "<text/>", "<text> </text>", "<use href='#t'/>", "<text font-size='0'>a</text>"] {
+        assert_eq!(each(child), 1, "{child}");
+    }
+    for child in [
+        "",
+        "<text visibility='hidden'>a</text>",
+        "<text display='none'>a</text>",
+        "<use href='#h'/>",
+        "<g><text>a</text></g>",
+    ] {
+        assert_eq!(each(child), 0, "{child}");
+    }
+}
+
 /// 大きさを中身で決める文書は、送りの箱の右下で決まる（字の形でも、丸めた高さでもない）。
 #[test]
 fn content_size_uses_the_advance_box() {

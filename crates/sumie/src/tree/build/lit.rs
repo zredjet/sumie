@@ -683,17 +683,14 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
     add(&mut out.lit, at, b)
 }
 
-/// 文字の続き 1 つを E に足す：箱は `text` 全体の外接矩形 `whole`（線があれば太さの半分だけ広げる）。
-pub(super) fn lit_text(out: &mut Out<'_>, whole: &Rect, c: &Computed) -> Result<(), Error> {
+/// 文字の続き 1 つを E に足す：箱は `text` 全体の外接矩形 `whole`（線があれば太さ `line` の半分だけ広げる。
+/// なければ 0）。
+pub(super) fn lit_text(out: &mut Out<'_>, whole: &Rect, line: f64) -> Result<(), Error> {
     let Some(b) = path_box(whole) else {
         out.lit.last = Rect::EMPTY;
         return Ok(());
     };
-    let grown = if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 {
-        widened(b, near(f64::from(near(c.stroke_width)) / 2.0))
-    } else {
-        b
-    };
+    let grown = if line > 0.0 { widened(b, near(f64::from(near(line)) / 2.0)) } else { b };
     let at = depth(out);
     (out.lit.last, out.lit.fill) = (round_out(&grown), b);
     add(&mut out.lit, at, grown)
