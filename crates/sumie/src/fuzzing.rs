@@ -4824,7 +4824,7 @@ pub fn text_flows_cost(d: &crate::Document<'_>) -> Result<(u64, u64), Error> {
 }
 
 /// 要素の範囲が重ならずに並び、字の持ち主がその字を範囲に含むいちばん内側の要素で、持ち主の変わる字が文字の節の頭か（要素も字も
-/// 1 度ずつたどる）。
+/// 1 度ずつたどる。同じ持ち主の字に余分に付いた頭の印は、節の境が分からないので見ない：単体の試験が見る）。
 fn owners_hold(t: &crate::doc::textflow::TextFlow<'_>) -> bool {
     let (elems, chars) = (t.elems.as_slice(), t.chars.as_slice());
     // 直前の要素から親へ上がり、同じ親の前の兄弟を見つける。兄弟の終わりより前から始まらない
@@ -4952,6 +4952,9 @@ fn flow_parts(
                 ("lines", f64::from(v.lines)),
                 ("baseline", f64::from(v.baseline)),
                 ("vertical", f64::from(v.vertical)),
+                ("on-path", f64::from(e.on_path)),
+                ("style", f64::from(e.style)),
+                ("own-style", f64::from(e.own_style)),
             ] {
                 f(FlowPart::Value { name, value });
             }

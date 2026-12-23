@@ -17,6 +17,7 @@ pub(crate) mod weights;
 use crate::budget::{Budget, Estimate};
 use crate::cancel::Cancel;
 use crate::cost;
+use crate::css::matcher::Context;
 use crate::css::sheet::{Sheet, SheetBuilder};
 use crate::error::{Error, Stage};
 use crate::limits::Limits;
@@ -205,18 +206,20 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let root_font = root_font_size(&doc, svg, &sheet, &styles, opts.style.font_size, env.size, budget)?;
     let size = if root_font == opts.style.font_size { media_size } else { size_rule(&doc, svg, root_font, budget)? };
     let ids = Ids::build(&doc, svg, budget)?;
-    // use の中身は影の木の中で照らす（文脈で当たり方の変わる規則があるときだけ照らし直す。ADR-114 (8)）
-    let (contextual, lang) = crate::css::matcher::contextual(&sheet, budget)?;
-    let styles = if contextual {
-        let (keys, uses) = refs::shadow_plan(&doc, svg, &sheet, &ids, lang, budget)?;
-        if keys.is_empty() {
-            styles
-        } else {
+    // use の中身は影の木の中で照らす（文脈で効き方の変わる規則があるときだけ照らし直す。ADR-114 (8)）
+    let context = crate::css::matcher::contextual(&sheet, budget)?;
+    let plan = match context {
+        Context::None => None,
+        Context::Layers => Some(refs::layer_plan(&doc, svg, &ids, budget)?),
+        Context::Match { lang } => Some(refs::shadow_plan(&doc, svg, &sheet, &ids, lang, budget)?),
+    };
+    let styles = match plan {
+        Some((keys, uses)) if !keys.is_empty() => {
             let (k, u) = (keys.as_slice(), uses.as_slice());
-            crate::style::cascade::add_shadow(styles, &doc, svg, &sheet, &env, k, u, budget)?
+            let merged = context == Context::Layers;
+            crate::style::cascade::add_shadow(styles, &doc, svg, &sheet, &env, k, u, merged, budget)?
         }
-    } else {
-        styles
+        _ => styles,
     };
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;

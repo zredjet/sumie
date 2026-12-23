@@ -373,6 +373,8 @@ pub(crate) struct Matcher<'a, 'b> {
     /// 直さない：影の根が多いと鍵の数 × 根の数になる。単位 B の 1 回目のレビュー）
     range_seen: MVec<'b, u64>,
     runs: u32,
+    /// 範囲の中の、影の木で消える要素も照らす（入れ子の参照先を 1 つの範囲で兼ねるとき。[`Context::Layers`]）
+    keep_all: bool,
 }
 
 impl<'a, 'b> Matcher<'a, 'b> {
@@ -398,6 +400,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
             words: 0,
             range_seen: MVec::new(budget),
             runs: 0,
+            keep_all: false,
         };
         if sheet.rules.is_empty() {
             return Ok(m);
@@ -506,6 +509,11 @@ impl<'a, 'b> Matcher<'a, 'b> {
         Ok(m)
     }
 
+    /// 範囲の中の、影の木で消える要素も飛ばさずに照らすようにする。
+    pub(crate) fn keep_all(&mut self) {
+        self.keep_all = true;
+    }
+
     /// 照らす。`scope` が `Some((root, end, lang))` なら、節 `root..end`（use の参照先の部分木）を影の木として照らす：根は
     /// 親も兄弟もない影の根の子で（`:first-child` などに当たり、結合子は根を越えない。`:root` には当たらない）、言語は
     /// `lang`（use の側から受け継ぐ言語の属性。なければ NONE）を受け継ぐ。`None` は文書の全体。
@@ -583,7 +591,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
                 continue;
             }
             let e = lo.saturating_add(i) as u32;
-            if scoped && !kept_in_use_shadow(n, input) {
+            if scoped && !self.keep_all && !kept_in_use_shadow(n, input) {
                 skip_until = after_subtree(doc, e, hi, budget)?.saturating_sub(lo);
                 continue;
             }
@@ -845,15 +853,25 @@ fn after_subtree(doc: &XmlDoc, x: u32, hi: usize, budget: &Budget<'_>) -> Result
     Ok(hi)
 }
 
+/// 規則が、影の木（`use` の写し）の中で文書の中と違う効き方をしうるか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Context {
+    /// 同じ
+    None,
+    /// 当たり方は同じで、層の順だけが違う（写しの中では `@layer` の順を見ない。[`crate::style::cascade`]）：どの写しでも同じ値
+    Layers,
+    /// 当たり方が変わりうる（`lang` は `:lang()` があるか：影の根は言語を use の側から受け継ぐので、言語ごとに照らす）
+    Match { lang: bool },
+}
+
 /// 影の木の中で照らすと文書の中と当たり方が変わりうる規則があるか（結合子か、兄弟の位置・`:root`・`:empty`・`:lang()` の
-/// 擬似クラスを持つ複合。`:is()`・`:not()` の中も複合として並ぶ。ADR-114 (8)）と、`:lang()` があるか（影の根は言語を use の
-/// 側から受け継ぐので、言語ごとに照らす）。複合と単純な選択子ごとに払う。
-pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bool), Error> {
+/// 擬似クラスを持つ複合。`:is()`・`:not()` の中も複合として並ぶ。ADR-114 (8)）、なければ層の順が効きうるか（強さの違う層
+/// の規則が 2 つ以上あるか。層のない規則も 1 つの強さ）。複合・単純な選択子・規則ごとに払う。
+pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<Context, Error> {
     if sheet.rules.is_empty() {
-        return Ok((false, false));
+        return Ok(Context::None);
     }
-    // 写しの中では `@layer` の順を見ない（[`crate::style::cascade`]）
-    let mut any = !sheet.layers.is_empty();
+    let mut any = false;
     for c in sheet.compounds.as_slice() {
         budget.spend(cost::OP_STEP)?;
         if c.prev != NONE {
@@ -875,7 +893,20 @@ pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bo
             _ => {}
         }
     }
-    Ok((any, lang))
+    if any {
+        return Ok(Context::Match { lang });
+    }
+    if !sheet.layers.is_empty() {
+        let mut first = None;
+        for r in sheet.rules.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            let layer = sheet.layers.as_slice().get(r.layer as usize).map_or(NONE, |l| l.canon);
+            if *first.get_or_insert(layer) != layer {
+                return Ok(Context::Layers);
+            }
+        }
+    }
+    Ok(Context::None)
 }
 
 /// 生きている複合の印（複合の数の長さ。1 が生きている）。中の並びの複合と左の複合は外の複合より番号が小さいので、番号の

@@ -68,6 +68,8 @@ pub(crate) struct Styles {
     /// 値の分からない `@supports` の条件の規則の宣言が初めて効いた要素（なければ NONE。木を作る段が NotYet で断る。
     /// 分からない条件の中で層の名前を書いた文書は根の 0。影の木で効いたものも。単位 3 の 8 回目のレビュー）
     pub(crate) unsure: u32,
+    /// 入れ子の svg などの大きさの印（`unsure` にはもう入れてある）
+    nested: NestedSize,
     /// use の中身の影の木の指定の値（ADR-114 (8)。文脈で照らし方の変わる規則がなければ空）
     pub(crate) shadow: Shadow,
     /// 文字だけに効くプロパティ（[`TEXT_PROPS`]）と、まとめから分けた文字の長い名前を持つか（`text` の要素のある文書）
@@ -101,6 +103,34 @@ impl Styles {
         let b = ix.get((node as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
         self.specs.as_slice().get(a..b).unwrap_or(&[])
     }
+}
+
+/// 入れ子の svg・use・symbol に CSS で書いた幅と高さは、子の `inherit` だけが使う。値の分からない条件の規則で決まったものは、
+/// どこかの要素が幅か高さを `inherit` で受けるときだけ「分からない」とする。
+#[derive(Debug, Clone, Copy)]
+struct NestedSize {
+    /// 分からない条件の規則で決まった、入れ子の svg などの大きさの最初の要素（なければ NONE）
+    unsure: u32,
+    /// 幅か高さを `inherit` で受ける要素がある
+    inherited: bool,
+}
+
+impl NestedSize {
+    const EMPTY: NestedSize = NestedSize { unsure: NONE, inherited: false };
+
+    fn join(self, o: NestedSize) -> NestedSize {
+        NestedSize { unsure: first_node(self.unsure, o.unsure), inherited: self.inherited || o.inherited }
+    }
+
+    /// 分からないとする要素（なければ NONE）。
+    fn node(self) -> u32 {
+        if self.inherited { self.unsure } else { NONE }
+    }
+}
+
+/// 文書の順で先の節（NONE は「なし」）。
+fn first_node(a: u32, b: u32) -> u32 {
+    if a == NONE || (b != NONE && b < a) { b } else { a }
 }
 
 /// 警告。
@@ -401,6 +431,18 @@ struct Acc<'b> {
     index: MVec<'b, u32>,
     warns: MVec<'b, Warn>,
     unsure: u32,
+    nested: NestedSize,
+}
+
+/// カスケードする範囲の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// 文書
+    Doc,
+    /// `use` の写し（参照先ごと）
+    Use,
+    /// `use` の写し（外側の参照先が中の参照先を兼ねる。[`crate::css::matcher::Context::Layers`]）
+    Merged,
 }
 
 /// カスケードする。`env` は条件を照らす環境（明暗と文書の大きさ）、`text` は文字（`text` の要素）のある文書か。
@@ -421,8 +463,9 @@ pub(crate) fn cascade(
         index: MVec::with_capacity(budget, nodes.saturating_add(1))?,
         warns: core::mem::replace(&mut prep.warns, MVec::new(budget)),
         unsure: prep.unsure,
+        nested: NestedSize::EMPTY,
     };
-    let out = cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, false, budget)?;
+    let out = cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, Scope::Doc, budget)?;
     drop(matcher);
     // 指定の値をぴったりの容量に写す（伸ばしながら集めたので）
     let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, out.specs.len())?;
@@ -434,7 +477,8 @@ pub(crate) fn cascade(
         specs: exact.freeze(),
         index: out.index.freeze(),
         warnings: w.freeze(),
-        unsure: out.unsure,
+        unsure: first_node(out.unsure, out.nested.node()),
+        nested: out.nested,
         shadow: Shadow::empty(budget),
         text,
         attrs,
@@ -442,7 +486,8 @@ pub(crate) fn cascade(
 }
 
 /// 影の根の鍵 `keys`（参照先と言語。鍵の順）ごとに、参照先の部分木を影の木として照らし直して `styles` に足す（`uses` は
-/// use ごとの中身の影の根の表。警告は文書の照合で出したものだけ。ADR-114 (8)）。
+/// use ごとの中身の影の根の表。`merged` なら、外側の参照先の根が中の参照先を兼ねる。警告は文書の照合で出したものだけ。
+/// ADR-114 (8)）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 pub(crate) fn add_shadow(
     styles: Styles,
@@ -452,27 +497,37 @@ pub(crate) fn add_shadow(
     env: &Env,
     keys: &[ShadowKey],
     uses: &[UseRoot],
+    merged: bool,
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
     let prep = prepare(sheet, env, styles.text, budget)?;
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let kind = if merged {
+        matcher.keep_all();
+        Scope::Merged
+    } else {
+        Scope::Use
+    };
     let mut roots: MVec<'_, ShadowRoot> = MVec::with_capacity(budget, keys.len())?;
-    let mut acc = Acc { specs: MVec::new(budget), index: MVec::new(budget), warns: MVec::new(budget), unsure: NONE };
-    let mut unsure = styles.unsure;
+    let mut acc = Acc {
+        specs: MVec::new(budget),
+        index: MVec::new(budget),
+        warns: MVec::new(budget),
+        unsure: NONE,
+        nested: styles.nested,
+    };
     for k in keys {
         budget.spend(cost::OP_STEP)?;
         let end = subtree_end(doc, k.node, budget)?;
         let at = acc.index.len() as u32;
-        acc.unsure = NONE;
-        acc = cascade_scope(&prep, doc, input, sheet, &mut matcher, Some((k.node, end, k.lang)), acc, true, budget)?;
-        if acc.unsure != NONE && (unsure == NONE || acc.unsure < unsure) {
-            unsure = acc.unsure;
-        }
+        acc = cascade_scope(&prep, doc, input, sheet, &mut matcher, Some((k.node, end, k.lang)), acc, kind, budget)?;
         roots.push(ShadowRoot { node: k.node, end, index: at, lang: k.lang })?;
     }
     drop(matcher);
     drop(prep);
+    let nested = acc.nested;
+    let unsure = first_node(first_node(styles.unsure, acc.unsure), nested.node());
     // 影の木だけで効く箱のプロパティの警告を、文書の警告に重ねずに足す（文書の箱の警告は要素の順＝位置の順。単位 B の
     // 1 回目のレビュー）
     let warnings = merge_box_warnings(&styles.warnings, &mut acc.warns, budget)?;
@@ -484,7 +539,7 @@ pub(crate) fn add_shadow(
     let mut table: MVec<'_, UseRoot> = MVec::with_capacity(budget, uses.len())?;
     table.append_slice(uses)?;
     let shadow = Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze() };
-    Ok(Styles { unsure, shadow, warnings, ..styles })
+    Ok(Styles { unsure, nested, shadow, warnings, ..styles })
 }
 
 /// 文書の警告 `doc` に、影の木の箱のプロパティの警告 `extra` のうち、文書にない位置のものを位置の順に 1 度ずつ足す。
@@ -656,7 +711,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>)
 }
 
 /// 範囲（`scope`。[`Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
-/// 足す。`shadow` なら `use` の写しの木：[`Out::shadow`]）。
+/// 足す。`kind` は文書か `use` の写しか：[`Scope`]）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 fn cascade_scope<'b>(
     prep: &Prep<'b>,
@@ -666,7 +721,7 @@ fn cascade_scope<'b>(
     matcher: &mut Matcher<'_, 'b>,
     scope: Option<(u32, u32, u32)>,
     acc: Acc<'b>,
-    shadow: bool,
+    kind: Scope,
     budget: &'b Budget<'b>,
 ) -> Result<Acc<'b>, Error> {
     let (lo, hi) = scope.map_or((0, doc.nodes.len() as u32), |(r, e, _)| (r, e));
@@ -685,6 +740,7 @@ fn cascade_scope<'b>(
         active: prep.active.as_slice(),
         rule_unsure: false,
         unsure: acc.unsure,
+        nested: acc.nested,
         viewport: prep.viewport,
         budget,
         slots: MVec::with_capacity(budget, slots)?,
@@ -695,7 +751,7 @@ fn cascade_scope<'b>(
         warns: acc.warns,
         base: lo,
         idx_base,
-        shadow,
+        kind,
         box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
         physical: [Slot::empty(); 2],
         logical: false,
@@ -711,8 +767,8 @@ fn cascade_scope<'b>(
         budget.spend(cost::OP_STEP)?;
         out.index.push(n)?;
     }
-    let Out { specs, index, warns, unsure, .. } = out;
-    Ok(Acc { specs, index, warns, unsure })
+    let Out { specs, index, warns, unsure, nested, .. } = out;
+    Ok(Acc { specs, index, warns, unsure, nested })
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
@@ -848,6 +904,11 @@ impl Shorthands {
         }
     }
 
+    /// 幅か高さ（縦書きの組の論理の名前も）。
+    fn is_size(&self, id: PropertyId) -> bool {
+        self.sizes.iter().chain(self.crossed.iter().flatten()).any(|&x| x == Some(id))
+    }
+
     /// まとめの `mask`・`-webkit-mask` の頭の層の画像と mode（宣言ごとに 1 度だけ求める。`-webkit-mask` は箱の言葉が違う。
     /// `attr`（プレゼンテーション属性）なら単位のない数も受ける）。
     fn mask_rec(
@@ -884,6 +945,8 @@ struct Out<'a, 'b> {
     rule_unsure: bool,
     /// 値の分からない条件の宣言が初めて効いた要素（[`Styles::unsure`]）
     unsure: u32,
+    /// 入れ子の svg などの大きさの印
+    nested: NestedSize,
     /// 表示の領域の単位を読めるか
     viewport: bool,
     budget: &'b Budget<'b>,
@@ -898,8 +961,9 @@ struct Out<'a, 'b> {
     /// 範囲の頭の節（`index` は `idx_base` から、この節からの位置で書く）
     base: u32,
     idx_base: usize,
-    /// `use` の写しの木か：壊れた値の警告を出さず（属性の値は文書の照合で確かめた。箱のプロパティの警告は出す）、`@layer` の順を見ない
-    shadow: bool,
+    /// 範囲の種類。`use` の写しでは、壊れた値の警告を出さず（属性の値は文書の照合で確かめた。箱のプロパティの警告は出す）、
+    /// `@layer` の順を見ない
+    kind: Scope,
     /// 範囲の節ごとの、CSS の箱のプロパティの効く印（`props::BOX_ROOT` など。`inherit` が親の印を受け継ぐ）
     box_bits: MVec<'b, u8>,
     /// この要素の、物理の名前だけで決めた幅と高さの勝ち（縦書きの組はこれと論理の名前から決める）
@@ -910,7 +974,7 @@ struct Out<'a, 'b> {
 
 impl Out<'_, '_> {
     fn warn_invalid(&mut self, w: Warn) -> Result<(), Error> {
-        if self.shadow {
+        if self.kind != Scope::Doc {
             return Ok(());
         }
         self.warns.push(w)
@@ -1295,15 +1359,22 @@ impl Out<'_, '_> {
         self.physical = [Slot::empty(); 2];
         // 候補を置いたプロパティだけを、番号の順に書き出す
         stable_sort(self.budget, self.touched.as_mut_slice(), |a, b| a < b)?;
-        // CSS の箱のプロパティの効く印（`inherit` は親の印。範囲の外の親は影の根の主の use で、分からないので効くとみなす）
+        // CSS の箱のプロパティの効く印（`inherit` は親の印。範囲の外の親は影の根の主の use で、分からないので効くとみなす。外側の
+        // 参照先が兼ねるときは、写しのない文書と同じに、文書の照合で済んでいるとみる）
         let parent_bits = match n.parent {
             NONE => 0,
             p if p >= self.base => self.box_bits.get(p.saturating_sub(self.base) as usize).copied().unwrap_or(0),
-            _ if self.shadow => u8::MAX,
+            _ if self.kind == Scope::Use => u8::MAX,
             _ => 0,
         };
         let mut bits = 0u8;
         let mut shadow = false;
+        // 幅と高さが属性だけで決まる要素
+        let nested = match n.local.of(self.input) {
+            b"use" | b"symbol" => true,
+            b"svg" => n.parent != NONE,
+            _ => false,
+        };
         for k in 0..self.touched.len() {
             self.budget.spend(cost::OP_STEP)?;
             let Some(&id) = self.touched.get(k) else { continue };
@@ -1311,9 +1382,14 @@ impl Out<'_, '_> {
             s.set = 0;
             let spec = Specified { node: e, ..s.spec };
             if n.ns == NS_SVG {
-                if spec.pad[1] & DECL_UNSURE != 0 && self.unsure == NONE {
-                    self.unsure = e;
+                if spec.pad[1] & DECL_UNSURE != 0 {
+                    if self.short.is_size(id) && nested {
+                        self.nested.unsure = first_node(self.nested.unsure, e);
+                    } else {
+                        self.unsure = first_node(self.unsure, e);
+                    }
                 }
+                self.nested.inherited |= spec.wide == WIDE_INHERIT && self.short.is_size(id);
                 // CSS の箱のプロパティで初期の値と同じ絵にならない値（と、それを `inherit` で受け継ぐもの）の印
                 if let Some(crate::style::props::Kind::CssBox(rule)) = prop(spec.prop).map(|p| p.kind) {
                     let scope = rule.scope();
@@ -1484,7 +1560,7 @@ impl MatchSink for Out<'_, '_> {
         let sheet = self.sheet;
         let Some(r) = sheet.rules.as_slice().get(rule as usize) else { return Ok(()) };
         // 層のない規則は最も強い。`use` の写しの中では層を見ず、詳細度と順だけで決める（Chrome と同じ）
-        let rank = if self.shadow || r.layer == NONE {
+        let rank = if self.kind != Scope::Doc || r.layer == NONE {
             u32::MAX
         } else {
             let canon = sheet.layers.as_slice().get(r.layer as usize).map_or(NONE, |l| l.canon);

@@ -679,6 +679,58 @@ pub(crate) fn shadow_plan<'b>(
     Ok((out, uses))
 }
 
+/// 層の順だけが違うとき（[`crate::css::matcher::Context::Layers`]）の影の木の計画：当たる規則はどの写しでも同じなので、影の根は
+/// 外側の参照先だけにし、その中の入れ子の参照先は外側の根の表を使う。根の範囲が重ならないので、照らし直す手間は文書の大きさに
+/// 比例する（参照先ごとに根を持つと、入れ子の参照先で深さ × 節になる）。返すものは [`shadow_plan`] と同じ。
+pub(crate) fn layer_plan<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    ids: &Ids,
+    budget: &'b Budget<'b>,
+) -> Result<(MVec<'b, ShadowKey>, MVec<'b, UseRoot>), Error> {
+    let mut cx = Cx { doc, input, ids, budget, scratch: MVec::new(budget) };
+    let mut notes: MVec<'_, RefNote> = MVec::new(budget);
+    // use と参照先（`root` に参照先の節を置く。use の節の順）
+    let mut pairs: MVec<'_, UseRoot> = MVec::new(budget);
+    let mut targets: MVec<'_, u32> = MVec::new(budget);
+    for (i, node) in doc.nodes.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if let Some(t) = use_target(&mut cx, &mut notes, node)? {
+            pairs.push(UseRoot { ctx: NONE, node: i as u32, root: t, pad: 0 })?;
+            targets.push(t)?;
+        }
+    }
+    stable_sort(budget, targets.as_mut_slice(), |a, b| a < b)?;
+    let mut keys: MVec<'b, ShadowKey> = MVec::new(budget);
+    let mut ends: MVec<'_, u32> = MVec::new(budget);
+    for &t in targets.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if ends.last().is_none_or(|&e| e <= t) {
+            ends.push(subtree_end(doc, t, budget)?)?;
+            keys.push(ShadowKey { node: t, lang: NONE })?;
+        }
+    }
+    // 節を含む根（なければ NONE）
+    let cover = |x: u32| -> Result<u32, Error> {
+        let k = crate::mem::lower_bound_try(budget, keys.as_slice(), |r| Ok(r.node <= x))?;
+        let Some(k) = k.checked_sub(1) else { return Ok(NONE) };
+        Ok(if ends.get(k).is_some_and(|&e| x < e) { k as u32 } else { NONE })
+    };
+    // 影の根の中の use（根も use も節の順なので、文脈・use の順になる）と、文書の use（文脈は NONE で、いちばん後ろ）
+    let mut uses: MVec<'b, UseRoot> = MVec::with_capacity(budget, pairs.len().saturating_mul(2))?;
+    for inside in [true, false] {
+        for p in pairs.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            let ctx = if inside { cover(p.node)? } else { NONE };
+            if !inside || ctx != NONE {
+                uses.push(UseRoot { ctx, root: cover(p.root)?, ..*p })?;
+            }
+        }
+    }
+    drop((cx, notes, pairs, targets, ends));
+    Ok((keys, uses))
+}
+
 /// 参照の表を作る。`languages` は `systemLanguage` を照らす言語の並び。
 pub(crate) fn build(
     doc: &XmlDoc,

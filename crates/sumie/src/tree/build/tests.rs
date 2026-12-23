@@ -8406,8 +8406,8 @@ fn later_codes_keep_their_order() {
     assert_eq!(crate::tree::code_later(order.len() as u8 + 1), None);
 }
 
-/// 縦書きの要素が書いた `vi`・`vb` は、破線・CSS の形・グラデーション・pattern でも縦の向きで解く。受け継いだ値と href の先の値は、書いた
-/// 要素の向き（84 の組を Chrome 159 の絵と照らした）。
+/// 縦書きの要素が書いた `vi`・`vb` は、破線・CSS の形・グラデーション・pattern でも縦の向きで解く。受け継いだ値は書いた要素の
+/// 向き、href の先の値は使う側（鎖の頭）の要素の向き（84 の組を Chrome 159 の絵と照らした）。
 #[test]
 fn vertical_lengths_in_strokes_shapes_and_paints() {
     let grad = |attrs: &str| {
@@ -8485,6 +8485,103 @@ fn layers_do_not_order_rules_in_use_copies() {
         let got: Vec<f64> = t.nodes.as_slice().iter().map(|n| n.bounds.x1 - n.bounds.x0).collect();
         assert_eq!(got, want, "{css}");
     }
+}
+
+/// 層の順だけが違うときは、入れ子の参照先も外側の根 1 つで照らす。強さの違う層がなければ照らし直さず、当たり方の変わる規則が
+/// あれば参照先ごとに照らす。
+#[test]
+fn layered_copies_share_the_outer_root() {
+    let body = "<g id=\"o\"><clipPath><g id=\"m\"><rect id=\"r\" class=\"p\" height=\"8\"/></g></clipPath></g>\
+                <rect id=\"s\" class=\"p\" height=\"8\"/><use href=\"#o\"/><use href=\"#m\"/><use href=\"#r\"/><use href=\"#s\"/>";
+    let (two, nested) = (".p{width:30px} @layer a{.p{width:12px}}", "g>rect{height:9px}");
+    for (css, roots, want) in [
+        (two.to_owned(), 2, vec![30.0, 12.0, 12.0, 12.0]),
+        ("@layer a{.p{width:12px}} @layer a{.p{width:14px}}".to_owned(), 0, vec![14.0; 4]),
+        ("@layer a,b; .p{width:12px}".to_owned(), 0, vec![12.0; 4]),
+        (format!("{two}{nested}"), 4, vec![30.0, 12.0, 12.0, 12.0]),
+    ] {
+        let text = svg(&format!("<style>{css}</style>{body}"));
+        let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        assert_eq!(d.styles().shadow.roots.len(), roots, "{css}");
+        let got: Vec<f64> = build(&text).unwrap().nodes.as_slice().iter().map(|n| n.bounds.x1 - n.bounds.x0).collect();
+        assert_eq!(got, want, "{css}");
+    }
+}
+
+/// 層のある文書の、入れ子の参照先（それぞれを `use` が指す）と多くの `use`：読む段の手間は文書の大きさに比例し、木を作る段の実際は
+/// 見積もりの内。
+#[test]
+fn layered_copies_cost_grows_with_the_document() {
+    let make = |deep: usize, wide: usize| {
+        let open: String = (0..deep).map(|i| format!("<g id=\"g{i}\">")).collect();
+        let uses: String = (0..deep).map(|i| format!("<use href=\"#g{i}\"/>")).collect();
+        svg(&format!(
+            "<style>.p{{width:9px}} @layer a{{.p{{width:4px}}}}</style><defs>{open}{}{}{uses}</defs>\
+             <use href=\"#g0\"/><use href=\"#g{}\"/>",
+            "<rect class=\"p\" height=\"2\"/>".repeat(wide),
+            "</g>".repeat(deep),
+            deep - 1
+        ))
+    };
+    let parse = |text: &str| {
+        let e = crate::estimate_parse(text.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
+        (e.work, e.peak_bytes)
+    };
+    let (a, b) = (parse(&make(100, 400)), parse(&make(200, 800)));
+    assert!(b.0 < a.0 * 5 / 2 && b.1 < a.1 * 5 / 2, "{a:?} {b:?}");
+    for (deep, wide) in [(1, 300), (60, 5), (200, 100)] {
+        assert_eq!(build(&make(deep, wide)).unwrap().nodes.len(), wide * 2, "{deep} {wide}");
+    }
+}
+
+/// 分からない条件の規則で決まった、入れ子の svg・use・symbol の大きさは、`inherit` で受ける要素があるときだけ断る。
+#[test]
+fn unsure_sizes_of_nested_viewports_need_a_reader() {
+    let text = |css: &str, body: &str| format!("<style>@supports (offset-path: ray(45deg)) {{ {css} }}</style>{body}");
+    let kid = |style: &str| format!("<rect width=\"7\" height=\"9\" style=\"{style}\"/>");
+    let bodies = |style: &str| {
+        let k = kid(style);
+        [
+            format!("<svg class=\"n\" width=\"60\" height=\"50\">{k}</svg>"),
+            format!("<defs><g id=\"r\">{k}</g></defs><use class=\"n\" href=\"#r\"/>"),
+            format!("<defs><symbol class=\"n\" id=\"s\">{k}</symbol></defs><use href=\"#s\"/>"),
+        ]
+    };
+    for css in
+        [".n{width:20px}", "g+.n,.n{height:20px}", ".n{inline-size:20px}", "@layer a{.n{width:2px}} .n{width:3px}"]
+    {
+        for body in bodies("") {
+            // 分からない条件の中の層の名前は、別に断る
+            assert_eq!(build(&svg(&text(css, &body))).is_ok(), !css.contains("@layer"), "{css} {body}");
+        }
+        for style in ["width:inherit", "block-size:inherit"] {
+            for body in bodies(style) {
+                assert_eq!(not_yet(&text(css, &body)), Later::Supports, "{css} {body}");
+            }
+        }
+    }
+    // 自分の大きさに効く要素は、受ける要素がなくても断る
+    assert_eq!(not_yet(&text("rect{width:20px}", &kid(""))), Later::Supports);
+    // 使わない分からない大きさがあっても、受け継ぐ値が決まっていれば描く側に倒さない（どちらを受けるかは見分けない）
+    let other = format!("<svg class=\"n\"/><svg width=\"20\" height=\"20\">{}</svg>", kid("width:inherit"));
+    assert_eq!(not_yet(&text(".n{width:20px}", &other)), Later::Supports);
+}
+
+/// `use` に書いた枠の線を写しの根が `inherit` で受けるときも、描かない印の警告を付ける（文脈で照らし直した文書だけが写しの根を
+/// 見分ける）。
+#[test]
+fn inherited_outlines_of_copies_are_warned() {
+    let count = |css: &str, style: &str| {
+        let text = svg(&format!(
+            "<style>{css}</style><defs><rect id=\"r\" width=\"5\" height=\"5\" style=\"{style}\"/></defs><use href=\"#r\"/>"
+        ));
+        let d = crate::doc::parse(text.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        d.report().warnings().filter(|w| w.kind == crate::report::WarningKind::IgnoredProperty).count()
+    };
+    assert_eq!(count("use{outline:2px solid red} g>rect{x:1px}", "outline:inherit"), 2);
+    assert_eq!(count("use{outline:2px solid red} g>rect{x:1px}", ""), 1);
+    // 層の順だけなら、写しのない文書と同じ
+    assert_eq!(count(".q{x:1px} @layer a{.q{x:2px}}", "outline:inherit"), 0);
 }
 
 /// 入れ子の svg・use・symbol に CSS で書いた大きさは、その要素の大きさにはならないが、子の `inherit` は受ける（Chrome 159 と 432 の組で
