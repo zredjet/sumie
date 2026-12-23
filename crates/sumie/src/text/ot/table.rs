@@ -169,6 +169,16 @@ impl<'a> LayoutTable<'a> {
         }
     }
 
+    /// [`LayoutTable::script`] が選ぶ文字の種類の名前。
+    pub(super) fn chosen(&self, budget: &Budget<'_>, tags: &[Tag]) -> Result<Option<Tag>, Error> {
+        for tag in tags.iter().chain(&FALLBACK_SCRIPTS) {
+            if first_tagged(budget, self.scripts, 0, core::slice::from_ref(tag))?.is_some() {
+                return Ok(Some(*tag));
+            }
+        }
+        Ok(None)
+    }
+
     /// 文字の種類 `script` の中の言語の系：`tags` の順に探し、どれもなければ、名前が `dflt` の系、それもなければ既定の系（HarfBuzz と
     /// 同じ）。
     pub(super) fn lang_sys(budget: &Budget<'_>, script: &'a [u8], tags: &[Tag]) -> Result<Option<LangSys<'a>>, Error> {

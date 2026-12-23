@@ -54,6 +54,43 @@ pub(crate) struct MarkWidths {
     pub(crate) by_char: bool,
 }
 
+/// [`Placing::drop_mark_advances`] の中身（AAT の位置の決め方でも使う）。0 にした字形の番号を `dropped` に渡す。
+pub(crate) fn drop_marks(
+    budget: &Budget<'_>,
+    glyphs: &[Glyph],
+    pos: &mut [GlyphPos],
+    widths: MarkWidths,
+    pull: bool,
+    mut dropped: impl FnMut(usize),
+) -> Result<(), Error> {
+    // 前に、もとの字が結合の記号（Mn・Mc・Me）でない字形があったか
+    let mut based = false;
+    for (k, (g, p)) in glyphs.iter().zip(pos).enumerate() {
+        budget.spend(1)?;
+        let combining = g.flags & COMBINING != 0;
+        based |= g.flags & (COMBINING | SPACING) == 0;
+        if (widths.by_class && g.flags & MARK != 0) || (widths.by_char && pull && combining && based) {
+            if pull {
+                p.x_offset = p.x_offset.saturating_sub(p.x_advance);
+            }
+            (p.x_advance, p.y_advance) = (0, 0);
+            dropped(k);
+        }
+    }
+    Ok(())
+}
+
+/// [`Placing::drop_hidden`] の中身。
+pub(crate) fn drop_ignored(budget: &Budget<'_>, glyphs: &[Glyph], pos: &mut [GlyphPos]) -> Result<(), Error> {
+    for (g, p) in glyphs.iter().zip(pos) {
+        budget.spend(1)?;
+        if g.flags & IGNORABLE != 0 {
+            (p.x_advance, p.y_advance, p.x_offset) = (0, 0, 0);
+        }
+    }
+    Ok(())
+}
+
 /// 位置を決めている途中のもの。
 pub(crate) struct Placing<'g, 'b> {
     glyphs: &'g [Glyph],
@@ -156,38 +193,32 @@ impl<'g, 'b> Placing<'g, 'b> {
         widths: MarkWidths,
         pull: bool,
     ) -> Result<(), Error> {
-        // 前に、もとの字が結合の記号（Mn・Mc・Me）でない字形があったか
-        let mut based = false;
-        for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
-            budget.spend(1)?;
-            let combining = g.flags & COMBINING != 0;
-            based |= g.flags & (COMBINING | SPACING) == 0;
-            if (widths.by_class && g.flags & MARK != 0) || (widths.by_char && pull && combining && based) {
-                if pull {
-                    p.x_offset = p.x_offset.saturating_sub(p.x_advance);
-                }
-                (p.x_advance, p.y_advance) = (0, 0);
-            }
-        }
-        Ok(())
+        drop_marks(budget, self.glyphs, self.pos, widths, pull, |_| {})
     }
 
     /// 見えない字（[`IGNORABLE`]。置き換えた字形は除く）の送りと横のずれを 0 にする。[`Placing::finish`] の前に呼ぶ：あとで 0 に
     /// すると、その送りの向こうの記号がずれる。縦のずれは残す（つながった字形が見る。HarfBuzz を動かした結果と同じ）。
     pub(crate) fn drop_hidden(&mut self, budget: &Budget<'_>) -> Result<(), Error> {
-        for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
-            budget.spend(1)?;
-            if g.flags & IGNORABLE != 0 {
-                (p.x_advance, p.y_advance, p.x_offset) = (0, 0, 0);
-            }
-        }
-        Ok(())
+        drop_ignored(budget, self.glyphs, self.pos)
+    }
+
+    /// 今の字形と位置（送りを変える段が、`kern` と [`Placing::finish`] の間で使う）。
+    pub(crate) fn parts(&mut self) -> (&'g [Glyph], &mut [GlyphPos]) {
+        (self.glyphs, self.pos)
     }
 
     /// 結びを足し込んで終える。どの字形も 1 度だけ、相手の位置が決まってから決める（輪になった結びは、たどり始めた所で切る）。
-    pub(crate) fn finish(mut self, budget: &'b Budget<'b>) -> Result<(), Error> {
+    ///
+    /// 返すのは、字形ごとの、記号の結びの元の字形（たどった先の、記号として結ばれていない字形）の番号。結ばれていなければ自分で、結びが
+    /// 1 つもなければ空の並び（送りを書体の単位でない量で変える段が、同じだけ記号を戻すのに使う。`text::aat` の `Links::settle` と同じ）。
+    pub(crate) fn finish(mut self, budget: &'b Budget<'b>) -> Result<MVec<'b, u32>, Error> {
+        let mut roots: MVec<'b, u32> = MVec::new(budget);
         if !self.linked {
-            return Ok(());
+            return Ok(roots);
+        }
+        // 手間：`push` が 1 つずつ
+        for i in 0..self.pos.len() {
+            roots.push(short(i))?;
         }
         // 字形の前までの送りの和
         let mut before: MVec<'b, i64> = MVec::with_capacity(budget, self.pos.len())?;
@@ -212,9 +243,15 @@ impl<'g, 'b> Placing<'g, 'b> {
             while let (Some(to), Some(from)) = (self.path.pop(), self.path.pop()) {
                 budget.spend(1)?;
                 self.follow(from as usize, to, before.as_slice());
+                if to & MARK_BIT != 0 {
+                    let root = roots.get(((to & !MARK_BIT) as usize).saturating_sub(1)).copied();
+                    if let (Some(root), Some(slot)) = (root, roots.get_mut(from as usize)) {
+                        *slot = root;
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(roots)
     }
 
     /// 字形 `i` の位置に、相手（番号 ＋ 1 と、記号の結びかの桁）の位置を足す：つなぎは縦だけ、記号は横だけ（縦は付けたときに足した）。

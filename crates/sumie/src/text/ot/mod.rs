@@ -22,9 +22,11 @@ mod table;
 mod variations;
 
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::basic::Face;
-use crate::font::sfnt::Table;
+use crate::font::bytes::u16_at;
+use crate::font::sfnt::{Table, Tag};
 use crate::text::buffer::{Glyph, IGNORABLE};
 use gdef::{BASE, Combining, Gdef, MARK};
 use plan::Side;
@@ -76,11 +78,40 @@ impl<'a> Layout<'a> {
         self.side_table(side).is_some()
     }
 
+    /// GSUB か GPOS で、文字の種類の名前 `scripts` から選ばれる名前（書体に名前が 1 つも当たらなければ、代わりに試す `DFLT` など。それもなければ
+    /// `None`）。
+    pub(crate) fn chosen_script(&self, budget: &Budget<'_>, side: Side, scripts: &[Tag]) -> Result<Option<Tag>, Error> {
+        self.side_table(side).map_or(Ok(None), |t| t.chosen(budget, scripts))
+    }
+
+    /// `scripts` から選ばれる文字の種類の、既定の言語の系（`langs` が空なら）に、名前 `wanted` の feature があるか（`found` の同じ番目を立てる）。
+    pub(crate) fn find_features(
+        &self,
+        budget: &Budget<'_>,
+        side: Side,
+        scripts: &[Tag],
+        wanted: &[Tag],
+        found: &mut [bool],
+    ) -> Result<(), Error> {
+        let Some(table) = self.side_table(side) else { return Ok(()) };
+        let Some(script) = table.script(budget, scripts)? else { return Ok(()) };
+        let Some(lang) = LayoutTable::lang_sys(budget, script, &[])? else { return Ok(()) };
+        for r in 0..lang.features.len() {
+            budget.spend(cost::OP_STEP.saturating_mul(2))?;
+            let tag = lang.features.get(r).and_then(|r| u16_at(r, 0)).and_then(|i| table.feature_tag(i));
+            // 手間：`wanted` は決まった短い並び
+            for (w, f) in wanted.iter().zip(found.iter_mut()) {
+                *f |= tag == Some(*w);
+            }
+        }
+        Ok(())
+    }
+
     /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）があるか。`gpos` は、この区切りで GPOS を当てるか（書体が持っていても、
     /// H が当てないと決める区切りがある）。`kern` は、この区切りの文字の種類と GSUB で選ばれた名前が `kern` 表を許すか
     /// （architecture.md §7.1。タイなどでは許さない。feature の値は見ない）。Apple の形の `kern` の交わる向きの副表は、HarfBuzz は数えるが、
-    /// ここでは見ない（AAT の組版が読む。H が合わせる）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
-    /// （[`gpos::Placing::drop_mark_advances`]）。
+    /// ここでは見ない（`text::shape` の `FaceParts::places_marks` が合わせる）。なければ、もとの字が結合の記号なら、GDEF の分類によらず
+    /// 送りを 0 にし、その分だけ左へずらす（[`gpos::Placing::drop_mark_advances`]）。
     pub(crate) fn places_marks(&self, gpos: bool, kern: bool) -> bool {
         gpos && self.has(Side::Gpos) || kern && self.crosses
     }

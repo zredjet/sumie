@@ -11,11 +11,11 @@
 use std::sync::Arc;
 
 use sumie_testkit::font_gen::ot::{
-    Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Script, Spec, Sub, Value, lettered,
+    Anchor, Classes, Cover, GdefSpec, KernPairs, LangSys, LayoutSpec, Lookup, Script, Spec, Sub, Value, lettered,
 };
 use sumie_testkit::font_gen::{cmap, cmap12};
 
-use super::plan::{Ask, FontFeature, Plan};
+use super::plan::{Ask, FontFeature, Plan, Side};
 use super::{Layout, gpos, gsub};
 use crate::budget::Budget;
 use crate::cost;
@@ -420,4 +420,38 @@ fn a_lookup_of_many_subtables_fits_the_quota() {
     let (out, _) = shape(&spec, &"a".repeat(200), PLAIN);
     let ids: Vec<u32> = out.iter().map(|g| g.glyph).collect();
     assert_eq!(ids, [1, 7].repeat(100));
+}
+
+/// 選ばれる文字の種類の名前と、その既定の言語の系が持つ feature。
+#[test]
+fn chosen_scripts_and_their_features() {
+    let script = |tag: &[u8; 4], on: &[u16]| Script {
+        tag: *tag,
+        default: Some(LangSys { required: None, features: on.to_vec() }),
+        langs: vec![(*b"JAN ", LangSys { required: None, features: vec![2] })],
+    };
+    let table = |scripts: Vec<Script>| LayoutSpec {
+        scripts,
+        features: [b"aaaa", b"bbbb", b"cccc"].map(|t| (*t, vec![0])).to_vec(),
+        lookups: vec![single(&[(1, 2)])],
+        variations: vec![],
+    };
+    let spec = Spec {
+        gsub: Some(table(vec![script(b"DFLT", &[0]), script(b"kana", &[1])])),
+        gpos: Some(table(vec![script(b"grek", &[0])])),
+        ..Spec::default()
+    };
+    let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+    let see = |side, script: &[u8; 4]| {
+        let mut found = [false; 3];
+        let wanted = [*b"cccc", *b"bbbb", *b"aaaa"].map(Tag);
+        layout.find_features(&budget, side, &[Tag(*script)], &wanted, &mut found).unwrap();
+        (layout.chosen_script(&budget, side, &[Tag(*script)]).unwrap().map(|t| t.0), found)
+    };
+    assert_eq!(see(Side::Gsub, b"kana"), (Some(*b"kana"), [false, true, false]));
+    assert_eq!(see(Side::Gsub, b"cyrl"), (Some(*b"DFLT"), [false, false, true]));
+    assert_eq!(see(Side::Gpos, b"cyrl"), (None, [false; 3]));
 }
