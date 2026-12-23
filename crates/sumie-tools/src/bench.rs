@@ -60,6 +60,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .to_json();
     lines.push('\n');
     let (mut n, mut total_ms, mut timeouts, mut errors) = (0usize, 0.0f64, 0usize, 0usize);
+    // 測る前に全部を照らす（途中で見つけて止まると、そこまでの長い計測が無駄になる）
+    let mut inputs = Vec::new();
     for l in index.lines() {
         let line = Line::parse(l)?;
         let path = line.get_str("path").unwrap_or("");
@@ -71,6 +73,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let file = root.join(path);
         fresh(&line, &file)?;
+        inputs.push((line, file));
+    }
+    for (line, file) in inputs {
+        let path = line.get_str("path").unwrap_or("");
         // 書体の爆弾は、自分の書体で測る
         let own = line.get_str("fonts").map(|f| root.join(f).to_string_lossy().into_owned());
         let r = run_child(&exe, &file, repeat, own.as_deref().unwrap_or(fonts), timeout.saturating_mul(repeat))?;
