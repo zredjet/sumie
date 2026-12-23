@@ -4902,7 +4902,7 @@ fn ot_run<'b>(
 ) -> Result<(), Error> {
     use crate::font::sfnt::Tag;
     use crate::font::{Coord, GlyphId};
-    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ, invisible};
     use crate::text::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
     use crate::text::ot::{Layout, gdef::Combining, gpos::Placing, gsub};
     use crate::text::steps::{Steps, glyph_limit};
@@ -4961,8 +4961,7 @@ fn ot_run<'b>(
             g.cluster = head;
         }
         head = g.cluster;
-        let shown = matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{1bca0}'..='\u{1bca3}');
-        if own.ignorable() && !shown {
+        if invisible(c) {
             // 記号の並べ替えを止めている CGJ
             let after = if c == '\u{34f}' { next.map_or(0, |n| props(n).ccc()) } else { 0 };
             let stops = after != 0 && before > after;
