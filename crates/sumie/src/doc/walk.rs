@@ -958,8 +958,14 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: t.ids, base: *base };
         let initial = TextLevel { values: TextValues::initial(base.default_font), place: Transform::IDENTITY };
         for i in t.levels.len()..self.stack.len() {
-            let parent = t.levels.last().copied().unwrap_or(initial);
             let Some(frame) = self.stack.get(i) else { break };
+            // feImage の参照先を文書の位置で見る段は、もう 1 度見る段の上に積まれる。親はその 1 つ下
+            let single = |k: usize| self.stack.get(k).is_some_and(|f| f.single == SINGLE_IMAGE);
+            let below = i.checked_sub(1).map(|k| match k.checked_sub(1) {
+                Some(under) if single(k) && frame.mode != MODE_IMAGE => under,
+                _ => k,
+            });
+            let parent = below.and_then(|k| t.levels.get(k)).copied().unwrap_or(initial);
             let values = match d.xml.node(frame.node) {
                 // 1 つだけを見る段は、すぐ下の段と同じ要素
                 Some(_) if frame.single == 0 => {
@@ -971,7 +977,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             };
             let mut place = parent.place;
             if frame.starts_over(d)
-                && let Some(outer) = i.checked_sub(1).and_then(|k| self.stack.get(k))
+                && let Some(outer) = below.and_then(|k| self.stack.get(k))
             {
                 place = place.then(&outer.ctm_children).then(&marker_view(d, frame, base, budget)?);
             }

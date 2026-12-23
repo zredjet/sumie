@@ -207,6 +207,72 @@ fn text_in_templates() {
     assert_eq!(later(&used), Later::VerticalText);
 }
 
+/// 文書の `text` ごとの外接矩形（たどる順）。
+fn boxes(src: &str) -> Vec<Rect> {
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut out = Vec::new();
+    d.each_text_box(&noto(), &budget, &mut |_, [b, _]| out.push(b)).unwrap();
+    out
+}
+
+/// 型紙の中の文字の倍率は、型紙を置いた場所で決まる（使う側の変形・描かない入れ物の変形・型紙自身の変形は数えない）。倍率は箱の高さに出る：
+/// 高さは画面の px で丸めるので、1 なら 11 + 3、0.3 なら (3 + 1) ÷ 0.3。
+#[test]
+fn letters_in_templates_are_sized_where_the_template_stands() {
+    const T: &str = "<text x='9' y='50'>a</text>";
+    let clip = |a: &str| format!("<clipPath id='p'{a}>{T}</clipPath>");
+    let rect = "<rect width='90' height='90' clip-path='url(#p)'/>";
+    let marker =
+        |a: &str| format!("<marker id='p'{a}>{T}</marker><path d='M0 0H50' stroke-width='7' marker-start='url(#p)'/>");
+    let image = "<filter id='f'><feImage href='#p'/></filter><rect width='90' height='90' filter='url(#f)'/>";
+    let (one, three) = (14.0, 4.0 / 0.3);
+    for (body, height) in [
+        (clip("") + rect, one),
+        (clip(" transform='scale(.3)'") + rect, one),
+        (format!("{}<g transform='scale(.3)'>{rect}</g>", clip("")), one),
+        (format!("<g transform='scale(.3)'>{}</g>{rect}", clip("")), three),
+        (format!("<g transform='scale(.3)'><defs>{}</defs></g>{rect}", clip("")), three),
+        (format!("<defs transform='scale(.3)'>{}</defs>{rect}", clip("")), one),
+        (format!("<defs><a transform='scale(.3)'>{}</a></defs>{rect}", clip("")), three),
+        (format!("<g display='none' transform='scale(.3)'>{}</g>{rect}", clip("")), one),
+        (format!("<symbol viewBox='0 0 1000 1000'>{}</symbol>{rect}", clip("")), one),
+        (format!("<svg width='30' height='30' viewBox='0 0 100 100'>{}</svg>{rect}", clip("")), three),
+        (
+            format!("<marker markerWidth='30' markerHeight='40' viewBox='0 0 100 100'>{}</marker>{rect}", clip("")),
+            three,
+        ),
+        (format!("<mask id='m'><g transform='scale(.3)'>{}</g></mask><g mask='url(#m)'>{rect}</g>", clip("")), three),
+        (marker(""), one),
+        (marker(" viewBox='0 0 10 10'"), three),
+        (marker(" transform='scale(.3)'"), one),
+        (marker(" markerWidth='0' viewBox='0 0 10 10' overflow='visible'"), one),
+        (
+            format!(
+                "<pattern id='p' width='1' height='1' viewBox='0 0 9 9' patternTransform='scale(.3)'>{T}</pattern><rect width='90' height='90' fill='url(#p)'/>"
+            ),
+            one,
+        ),
+        (format!("<g transform='scale(.3)'><g id='p' transform='scale(1)'>{T}</g></g>{image}"), three),
+        (format!("<g transform='scale(.5)'><g id='p' transform='scale(.6)'>{T}</g></g>{image}"), three),
+    ] {
+        let got = boxes(&svg(&body));
+        assert!(!got.is_empty() && got.iter().all(|b| (b.y1 - b.y0 - height).abs() < 1e-5), "{body}：{got:?}");
+        build_with(&noto(), &svg(&body)).unwrap();
+    }
+}
+
+/// 回した字は、送りの箱と字の形を足した箱を回す（合成の斜体の字は、送りの箱より右へ出る）。
+#[test]
+fn a_turned_letter_turns_its_whole_box() {
+    let one = |a: &str| boxes(&svg(&format!("<text font-size='50' font-style='italic'{a}>l</text>")))[0];
+    let (flat, turned) = (one(""), one(" rotate='90'"));
+    assert!(flat.x1 > 13.0, "送りの箱より広い：{flat:?}");
+    let want = Rect { x0: -flat.y1, y0: flat.x0, x1: -flat.y0, y1: flat.x1 };
+    let off = [turned.x0 - want.x0, turned.y0 - want.y0, turned.x1 - want.x1, turned.y1 - want.y1];
+    assert!(off.iter().all(|d| d.abs() < 1e-9), "{turned:?} {want:?}");
+}
+
 /// 大きさを中身で決める文書は、送りの箱の右下で決まる（字の形でも、丸めた高さでもない）。
 #[test]
 fn content_size_uses_the_advance_box() {
