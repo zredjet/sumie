@@ -23,6 +23,8 @@ const LIMIT: u8 = 0x80;
 const WILD: u8 = 0x40;
 const LONG: u8 = 0x20;
 const DEEP: u8 = 0x10;
+/// 前提を破った範囲（[`WILD`] がないとき）
+const BROKEN: u8 = 0x08;
 
 /// 決まった式で作った `n` バイト（値がばらければよい）。
 fn noise(mut v: u32, n: usize) -> Vec<u8> {
@@ -53,6 +55,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("precise", mixed([4, 0], 0xf0, 60, 20, 4, 300)),
         ("wild", mixed([WILD | 5, 0], 0xff, 60, 30, 5, 400)),
         ("wild-scale", mixed([WILD | 8, 0], 0x1f, 60, 30, 6, 400)),
+        ("broken", mixed([BROKEN | 1, 0], 0x35, 90, 40, 10, 400)),
         ("long", mixed([LONG | 3, 0], 0x11, 60, 20, 7, 300)),
         ("deep", mixed([DEEP | 1, 0], 0, 100, 60, 8, 500)),
         ("limited", mixed([LIMIT | 1, 9], 0, 60, 20, 9, 300)),

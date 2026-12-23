@@ -5700,11 +5700,12 @@ pub struct TextLayoutOutcome {
 }
 
 /// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・端の数（とても大きい数・NaN など）を混ぜる・字の数を 64 倍にする・要素を
-/// 深い入れ子にする。下の 4 ビットは倍率の番号。
+/// 深い入れ子にする・範囲を壊す（端の数の旗がないとき）。残りの下のビットは倍率の番号。
 const PLACE_LIMIT: u8 = 0x80;
 const PLACE_WILD: u8 = 0x40;
 const PLACE_LONG: u8 = 0x20;
 const PLACE_DEEP: u8 = 0x10;
+const PLACE_BROKEN: u8 = 0x08;
 
 const PLACE_CHARS: [char; 16] = [
     'a',
@@ -5795,7 +5796,7 @@ impl PlaceBytes<'_> {
 }
 
 /// 文字の位置（`text::layout`。M5 の単位 L）：割り当てと並べ方を、バイト列から作った字・要素・組み結果で動かす。確かめること：数が
-/// 有限・まとまりが字の全部を、かけらが字形とまとまりの全部をすき間なく覆う・手間と確保が `cost` の式の内・1 回の払い・返しすぎ、
+/// 有限で大きすぎない・まとまりが字の全部を、かけらが字形とまとまりの全部をすき間なく覆う・手間と確保が `cost` の式の内・1 回の払い・返しすぎ、
 /// 小さい入力では、段 × 字の素朴な求め方と同じ。
 pub fn text_layout_ops(data: &[u8]) -> TextLayoutOutcome {
     text_layout_ops_with(data, &Never)
@@ -5806,6 +5807,9 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
     let flags = data.first().copied().unwrap_or(0);
     let limit = if flags & PLACE_LIMIT != 0 {
         1u64.checked_shl(u32::from(data.get(1).copied().unwrap_or(0) % 20).saturating_add(4)).unwrap_or(u64::MAX)
+    } else if place_broken(flags) {
+        // 区切りが重なれば、見積もりを超えうる
+        1 << 24
     } else {
         1 << 40
     };
@@ -5844,6 +5848,26 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
     (out.charged_total, out.charges) = budget.charged();
     (out.counted_peak, out.work) = (budget.peak(), budget.work());
     out
+}
+
+/// 前提を破った入力（範囲の重なり・すき間・逆順、短い割り当て）にするか。
+fn place_broken(flags: u8) -> bool {
+    flags & (PLACE_WILD | PLACE_BROKEN) == PLACE_BROKEN
+}
+
+/// 範囲を、`k` で決まる形に壊す（半分はそのまま）。
+fn stray(r: &mut crate::text::input::TextRange, k: u8) {
+    match k & 0xf {
+        0 => (r.from, r.to) = (r.to, r.from),
+        1 => r.to = u32::MAX,
+        2 => r.from = 0,
+        3 => r.from = r.from.saturating_add(3),
+        4 => r.to = r.from,
+        5 => r.to = r.to.saturating_add(5),
+        6 => (r.from, r.to) = (u32::MAX, u32::MAX),
+        7 => r.from = r.from.saturating_sub(4),
+        _ => {}
+    }
 }
 
 /// 素の値の組（位置に効くものだけを変える）。
@@ -5893,9 +5917,10 @@ fn run_text_layout<'b>(
     };
     use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, marks};
     let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let wild = flags & PLACE_WILD != 0;
+    let broken = place_broken(flags);
+    let wild = broken || flags & PLACE_WILD != 0;
     let mut b = PlaceBytes { data: data.iter(), wild };
-    let scale = PLACE_SCALES.get(usize::from(flags & if wild { 0xf } else { 0x7 })).copied().unwrap_or(1.0);
+    let scale = PLACE_SCALES.get(usize::from(flags & if wild && !broken { 0xf } else { 0x7 })).copied().unwrap_or(1.0);
 
     // 値の組：大きさ・字の間・語の間・`geometricPrecision`（1 つの文でまざってもよい）
     let mut styles = MVec::new(budget);
@@ -5979,6 +6004,15 @@ fn run_text_layout<'b>(
         style = if i == 0 || k >> 4 == 15 { u32::from(k & 3) } else { style };
         chars.push(TextChar { c, style, placed: false, apart: false, pad: [0; 2] })?;
     }
+    if broken {
+        for (s, &k) in spans.as_mut_slice().iter_mut().zip(tail.iter().rev().cycle()) {
+            stray(&mut s.chars, k >> 4);
+            stray(if k & 1 == 0 { &mut s.x } else { &mut s.rotate }, k);
+        }
+        for (n, &k) in nodes.as_mut_slice().iter_mut().zip(tail.iter().cycle()) {
+            *n = if k & 7 == 0 { u32::from(k) } else { *n };
+        }
+    }
 
     let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
     let before = Before::of(budget);
@@ -6010,7 +6044,12 @@ fn run_text_layout<'b>(
                 },
                 em: if wild && k & 3 == 3 { 0 } else { 1000 },
                 pad: 0,
-                scale: if k & 0xc == 8 { 0.7 } else { 1.0 },
+                // 縮めた大文字か、書体の大きさの調整
+                scale: match k & 0x3c {
+                    0x8 | 0x18 | 0x28 | 0x38 => 0.7,
+                    0x30 | 0x34 => 1.37,
+                    _ => 1.0,
+                },
                 track: if k & 1 == 0 { 0.0 } else { -12.25 },
             })?;
         }
@@ -6046,6 +6085,16 @@ fn run_text_layout<'b>(
         run.glyphs.to = no(shaped.glyphs.len());
     }
 
+    let mut places = places.as_slice();
+    if broken {
+        for (r, &k) in shaped.runs.as_mut_slice().iter_mut().zip(tail.iter().skip(1).cycle()) {
+            stray(&mut r.chars, k >> 4);
+            stray(&mut r.glyphs, k);
+            r.style = r.style.saturating_add(u32::from(k & 1));
+        }
+        let missing = usize::from(kinds.last().copied().unwrap_or(0) & 7);
+        places = places.get(..places.len().saturating_sub(missing)).unwrap_or(&[]);
+    }
     let input = TextInput {
         chars: chars.as_slice(),
         styles: styles.as_slice(),
@@ -6056,7 +6105,12 @@ fn run_text_layout<'b>(
         features: &[],
     };
     let before = Before::of(budget);
-    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    let laid = arrange_text(budget, &input, &shaped, &place, places)?;
+    if broken {
+        // 前提を破った入力では、覆い方は約束しない
+        out.pieces = laid.pieces.len();
+        return Ok(check_numbers(&laid).map_or(Check::Ok, Check::Violation));
+    }
     let size = cost::ArrangeSize {
         chars: count as u64,
         glyphs: shaped.glyphs.len() as u64,
@@ -6069,7 +6123,7 @@ fn run_text_layout<'b>(
         return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
     }
     (out.chars, out.spans, out.pieces) = (count, spans.len(), laid.pieces.len());
-    if let Some(v) = check_layout(&laid, count, shaped.glyphs.len(), shaped.runs.len()) {
+    if let Some(v) = check_layout(&laid, count, &shaped) {
         return Ok(Check::Violation(v));
     }
     if wild || count > 512 || spans.len() > 96 || stretched > u64::from(STRETCH_LEVELS) {
@@ -6087,6 +6141,13 @@ fn run_text_layout<'b>(
     }
     let Some(naive) = naive_layout(budget, &input, &shaped, &place)? else { return Ok(Check::Ok) };
     (out.compared, out.fitted) = (true, fitted > 0);
+    let mut sizes = laid.runs.as_slice().iter().zip(naive.sizes.as_slice());
+    if naive.sizes.len() != laid.runs.len() || sizes.any(|(r, n)| math::max(r.size - n, n - r.size) > 1e-9) {
+        return Ok(Check::Violation("区切りの大きさが、素朴な求め方と違う"));
+    }
+    if naive.points.len() != laid.glyphs.len() {
+        return Ok(Check::Violation("字形の数が、素朴な求め方と違う"));
+    }
     if naive.pieces.len() != laid.pieces.len() || naive.cells.len() != laid.cells.len() {
         return Ok(Check::Violation("かけらかまとまりの数が、素朴な求め方と違う"));
     }
@@ -6126,18 +6187,36 @@ fn run_text_layout<'b>(
     Ok(Check::Ok)
 }
 
+/// 並べた結果の数が、どんな入力でも有限で、±2⁹⁶ の内にある。
+fn check_numbers(laid: &crate::text::layout::TextLayout<'_>) -> Option<&'static str> {
+    let near = |v: &f64| math::max(*v, -*v) <= (1u128 << 96) as f64;
+    if !laid.runs.as_slice().iter().all(|r| near(&r.size) && r.size >= 0.0 && r.scale.is_finite() && r.scale > 0.0) {
+        return Some("大きさか倍率が、有限でないか、大きすぎるか、負");
+    }
+    let mut pieces = laid.pieces.as_slice().iter();
+    if !pieces.all(|p| [p.x, p.y, p.rotate, p.stretch, p.width].iter().chain(&p.linear(1.0)).all(near)) {
+        return Some("かけらの数が、有限でないか、大きすぎる");
+    }
+    if !laid.cells.as_slice().iter().all(|c| near(&c.from) && near(&c.to)) {
+        return Some("まとまりの数が、有限でないか、大きすぎる");
+    }
+    if !laid.glyphs.as_slice().iter().all(|g| near(&g.x) && near(&g.y)) {
+        return Some("字形の位置が、有限でないか、大きすぎる");
+    }
+    None
+}
+
 /// 並べた結果の、いつでも成り立つこと。
 fn check_layout(
     laid: &crate::text::layout::TextLayout<'_>,
     chars: usize,
-    glyphs: usize,
-    runs: usize,
+    shaped: &crate::text::shaped::ShapedText<'_>,
 ) -> Option<&'static str> {
-    if laid.runs.len() != runs || laid.glyphs.len() != glyphs {
+    if laid.runs.len() != shaped.runs.len() || laid.glyphs.len() != shaped.glyphs.len() {
         return Some("区切りか字形の数が、組み結果と違う");
     }
-    if laid.runs.as_slice().iter().any(|r| !(r.size.is_finite() && r.size >= 0.0)) {
-        return Some("大きさが有限でないか負");
+    if let Some(v) = check_numbers(laid) {
+        return Some(v);
     }
     let (mut at, mut glyph, mut cell) = (0u32, 0u32, 0u32);
     for p in laid.pieces.as_slice() {
@@ -6150,13 +6229,8 @@ fn check_layout(
             return Some("かけらにすき間か重なりがある");
         }
         (at, glyph, cell) = (p.chars.to, p.glyphs.to, p.cells.to);
-        if ![p.x, p.y, p.rotate, p.stretch].iter().all(|v| v.is_finite())
-            || p.linear(1.0).iter().any(|v| !v.is_finite())
-        {
-            return Some("かけらの数が有限でない");
-        }
     }
-    if at as usize != chars || glyph as usize != glyphs || cell as usize != laid.cells.len() {
+    if at as usize != chars || glyph as usize != laid.glyphs.len() || cell as usize != laid.cells.len() {
         return Some("かけらが終わりまで届かない");
     }
     let mut at = 0u32;
@@ -6167,20 +6241,24 @@ fn check_layout(
         at = c.chars.to;
         let inside =
             laid.pieces.get(c.piece as usize).is_some_and(|p| p.chars.from <= c.chars.from && at <= p.chars.to);
-        if !inside || !c.from.is_finite() || !c.to.is_finite() {
-            return Some("まとまりが、かけらの外か、有限でない");
+        let run = shaped.runs.get(c.run as usize).map(|r| r.chars);
+        if !inside || run.is_none_or(|r| c.chars.from < r.from || r.to < at) {
+            return Some("まとまりが、かけらか区切りの外");
         }
     }
-    if laid.glyphs.as_slice().iter().zip(0u32..).any(|(g, no)| g.glyph != no || !g.x.is_finite() || !g.y.is_finite()) {
-        return Some("字形の順が違うか、位置が有限でない");
+    let owned = |g: &crate::text::layout::PlacedGlyph| {
+        shaped.runs.get(g.run as usize).is_some_and(|r| (r.glyphs.from..r.glyphs.to).contains(&g.glyph))
+    };
+    if laid.glyphs.as_slice().iter().zip(0u32..).any(|(g, no)| g.glyph != no || !owned(g)) {
+        return Some("字形の順か、区切りの番号が違う");
     }
     let strayed = laid.pieces.as_slice().iter().zip(0u32..).any(|(p, no)| {
-        let glyphs = p.glyphs.of(laid.glyphs.as_slice()).iter().any(|g| g.piece != no || g.run as usize >= runs);
-        let cells = p.cells.of(laid.cells.as_slice()).iter().any(|c| c.piece != no || c.run as usize >= runs);
-        glyphs || cells || !p.width.is_finite()
+        let glyphs = p.glyphs.of(laid.glyphs.as_slice()).iter().any(|g| g.piece != no);
+        let cells = p.cells.of(laid.cells.as_slice()).iter().any(|c| c.piece != no);
+        glyphs || cells
     });
     if strayed {
-        return Some("字形かまとまりの、区切りかかけらの番号が違うか、幅が有限でない");
+        return Some("字形かまとまりの、かけらの番号が違う");
     }
     None
 }
@@ -6245,6 +6323,8 @@ impl Plain for NaivePoint {}
 
 /// 素朴な求め方の答え。
 struct NaiveLayout<'b> {
+    /// 区切りごとの大きさ
+    sizes: MVec<'b, f64>,
     pieces: MVec<'b, NaivePiece>,
     cells: MVec<'b, NaiveCell>,
     points: MVec<'b, NaivePoint>,
@@ -6318,6 +6398,7 @@ fn naive_layout<'b>(
         i == 0 || node(i) || spaced(i) || spaced(i.saturating_sub(1)) || (own && !mark(i))
     };
 
+    let mut sizes = MVec::new(budget);
     let mut pieces: MVec<'b, NaivePiece> = MVec::new(budget);
     let (mut cells, mut points) = (MVec::new(budget), MVec::new(budget));
     let glyphs = shaped.glyphs.as_slice();
@@ -6331,12 +6412,13 @@ fn naive_layout<'b>(
     for run in shaped.runs.as_slice() {
         let Some(style) = input.style(run.style) else { continue };
         let s = if style.rendering == TextRendering::GeometricPrecision { 1.0 } else { place.scale };
-        let shown = (math::max(style.size, 0.0) as f32) * (s as f32);
+        let size = math::max(style.size, 0.0);
         let px = if run.marks & marks::SMALL != 0 {
-            (f64::from(shown * run.scale as f32) + 0.5).floor()
+            (f64::from(size as f32 * s as f32 * run.scale as f32) + 0.5).floor()
         } else {
-            f64::from(shown * 100.0_f32).floor() / 100.0 * run.scale
+            f64::from((size * run.scale) as f32 * s as f32 * 100.0_f32).floor() / 100.0
         };
+        sizes.push(px / s)?;
         let mine = || run.glyphs.of(glyphs).iter();
         let mut from = run.chars.from;
         // いまのまとまりの終わり（節の頭で切る前）
@@ -6548,7 +6630,7 @@ fn naive_layout<'b>(
         }
         from = to;
     }
-    Ok(Some(NaiveLayout { pieces, cells, points, reach }))
+    Ok(Some(NaiveLayout { sizes, pieces, cells, points, reach }))
 }
 
 /// 照らしの要素 1 つ（`sumie-tools` の `layout-diff` が渡す。行きがけの順）。
@@ -6569,6 +6651,8 @@ pub struct TextElement<'a> {
     pub word: f64,
     /// 縮めた大文字（書体にその字形がないとき。小文字の英字だけ）
     pub small: bool,
+    /// 合字（字の間が 0 のときの `ff`・`fi`・`fl`・`ffi`・`ffl`。字形は U+FB00〜U+FB04 のもの）
+    pub ligatures: bool,
 }
 
 /// [`text_cells`] の入力。
@@ -6583,6 +6667,8 @@ pub struct TextCase<'a> {
     pub linear: [f64; 4],
     /// `text-rendering: geometricPrecision`
     pub precise: bool,
+    /// 送りを少しだけ変えるまとまり：頭の字の番号（小さい順）と、足す長さ（ユーザー単位）
+    pub nudges: &'a [(u32, f64)],
 }
 
 /// まとまり 1 つの答え。
@@ -6612,7 +6698,34 @@ pub struct TextCell {
     pub scale: f64,
 }
 
-/// 1 字 1 字形（`cmap` と `hmtx`。結合の記号・半角の濁点・U+200D は前の字に付け、記号と見えない字の送りは 0）で組んで並べ、まとまりごとの位置を渡す。
+/// `chars` の頭から始まる `f` の合字：その字と、覆う字の数（あいだの U+200B と U+200D は飛ばす）。
+fn ligature(chars: &[char]) -> Option<(char, u32)> {
+    let mut found = None;
+    let mut read = 0;
+    for (i, &c) in chars.iter().enumerate() {
+        read = match (read, c) {
+            (1 | 2, '\u{200b}' | '\u{200d}') => read,
+            (0, 'f') => 1,
+            (1, 'f') => 2,
+            (1 | 2, 'i' | 'l') => 3,
+            _ => break,
+        };
+        let shown = match (found, c) {
+            (_, '\u{200b}' | '\u{200d}') => continue,
+            (None, 'f') if read == 2 => '\u{fb00}',
+            (None, 'i') => '\u{fb01}',
+            (None, 'l') => '\u{fb02}',
+            (Some(_), 'i') => '\u{fb03}',
+            (Some(_), 'l') => '\u{fb04}',
+            _ => continue,
+        };
+        found = Some((shown, u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1)));
+    }
+    found
+}
+
+/// 1 字 1 字形（`cmap` と `hmtx`。結合の記号・半角の濁点・U+200D は前の字に付け、記号と見えない字の送りは 0）と `f` の合字で組んで並べ、まとまり
+/// ごとの位置を渡す。
 pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnMut(TextCell)) -> Result<(), Error> {
     use crate::font::{CoordsNo, FaceNo, GlyphId};
     use crate::text::buffer::GlyphPos;
@@ -6661,6 +6774,8 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
     let (mut cluster, mut small) = (0u32, false);
+    // いまの合字の終わりと、いまの区切りに足した長さ
+    let (mut covered, mut nudged) = (0u32, 0.0);
     for (i, c) in chars.as_slice().iter().enumerate() {
         let (i, g) = (no(i), no(shaped.glyphs.len()));
         let mark = matches!(props(c.c).category(), Category::Mn | Category::Me);
@@ -6674,8 +6789,10 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
         if !mark || other {
             small = c.c.is_ascii_lowercase() && case.spans.get(c.style as usize).is_some_and(|e| e.small);
         }
-        let fresh = other || was != small;
+        let nudge = case.nudges.iter().find(|n| n.0 == i).map_or(0.0, |n| n.1);
+        let fresh = other || was != small || nudge != 0.0 || (nudged != 0.0 && !joined && i >= covered);
         if fresh {
+            nudged = nudge;
             let face = case.spans.get(c.style as usize).map_or(0, |e| e.face);
             shaped.runs.push(ShapedRun {
                 chars: TextRange { from: i, to: i },
@@ -6691,12 +6808,30 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
             })?;
         }
         let Some(run) = shaped.runs.last_mut() else { continue };
+        if i < covered {
+            run.chars.to = i.saturating_add(1);
+            continue;
+        }
         if !joined || fresh {
             cluster = i;
         }
         let mut shown = c.c;
         if small {
             shown.make_ascii_uppercase();
+        }
+        let e = case.spans.get(c.style as usize);
+        if e.is_some_and(|e| e.ligatures && !small && e.letter == 0.0) {
+            // 組みの切れない所まで
+            let same = |c: &&TextChar| !c.placed && !c.apart && look(c.style) == look(run.style);
+            let rest = chars.as_slice().iter().skip(i as usize).skip(1).take_while(same).count();
+            let end = (i as usize).saturating_add(rest).saturating_add(1);
+            let end = end.min(case.nudges.iter().find(|n| n.0 > i).map_or(usize::MAX, |n| n.0 as usize));
+            if let Some((c, n)) = ligature(case.chars.get(i as usize..end).unwrap_or(&[])) {
+                (shown, covered) = (c, i.saturating_add(n));
+            }
+        }
+        if let Some(e) = e.filter(|e| nudge != 0.0 && e.size > 0.0) {
+            run.track = nudge * f64::from(run.em) / (e.size * run.scale);
         }
         let id = font_glyph(fonts, run.face.0 as usize, shown).unwrap_or(0);
         let wide = fonts.face(run.face).and_then(|f| f.advance(GlyphId(id))).unwrap_or(0);
