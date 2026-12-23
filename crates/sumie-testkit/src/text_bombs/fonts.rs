@@ -99,7 +99,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "nested-growth",
             "font-gsub-nested-growth",
             "63 段の入れ子の底で 1 字形を 64 に増やす GSUB",
-            "場所のずらしが段の数だけ重なる",
+            "場所のずらしが段の数だけ重なる手間を、歩数に数える（数えなければ、歩数でなく字形の数の頭打ちで止まる）",
         ),
         (
             "mutual",
@@ -408,13 +408,14 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             name,
             params,
             Expect::Either,
-            "座標のあふれ・字の型の箱の大きさの上限（どの字も全面を覆う）",
+            "座標のあふれ・字の型の箱の大きさの上限（どの字も全面を覆う）。正しければ描けるはず（1 字ずつの path に替えて、描く手間が上限の約 47%）。断ったら、大きすぎる箱を字の型に寄せていないかを見る",
             page("fill-opacity=\".01\"", &text("A")).replace("font-size=\"20\"", &format!("font-size=\"{px}\"")),
             huge.clone(),
         ));
     }
     // 描く座標の箱（±2^22）の境を、字の原点と、±524,272 px の字の箱の端がまたぐ所
-    let edges = [4_194_304i32, 4_194_304 - 524_272, 4_194_304 + 524_272];
+    // 境のほかに、位置を 1/256 px と 1/64 px の 32 ビットの整数で持つと、ちょうど 1 周して図の中に戻る所
+    let edges = [4_194_304i32, 4_194_304 - 524_272, 4_194_304 + 524_272, 1 << 24, 1 << 26];
     let spots: Vec<i32> =
         edges.iter().flat_map(|e| (-2..=2).flat_map(move |d| [e + d * 8, -(e + d * 8), e + d, -(e + d)])).collect();
     let far = each(size.of(10_000, 4 * spots.len()), |i| {
@@ -424,9 +425,9 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
     });
     out.push(one(
         "font-far-positions",
-        "400×200・同じ書体の大きさ 256 の字 1 つの text × 1 万・x か y が ±2^22 の境と、字の箱の端がその境に掛かる所",
+        "400×200・同じ書体の大きさ 256 の字 1 つの text × 1 万・x か y が ±2^22 の境と、字の箱の端がその境に掛かる所と、±2^24・±2^26",
         Expect::Either,
-        "ずらしのあふれ・ずらしたあとの箱の境（±2^22）。どれも図の外なので絵は空のままで、あふれて字が現れない",
+        "ずらしのあふれ・ずらしたあとの箱の境（±2^22）。どれも図の外なので、絵は空のまま（絵で見る。箱を確かめずに 32 ビットの整数へ移してあふれると、1/256 px なら 2^24、1/64 px なら 2^26 の字が図の中に現れる）",
         super::document(400, 200, &format!("'{FAMILY}'"), "font-size=\"256\" fill-opacity=\".01\"", &far),
         huge,
     ));
@@ -496,7 +497,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-glyf-flags",
         "400×200・旗のくり返しだけで 65,535 点を持つ（512 バイトの）字形・1 万字",
         Expect::Draw,
-        "点の数の上限の内の、中身の小さい字形の確保と、輪郭を読む手間（全部の点が同じ所にあり、塗るものはない）",
+        "点の数の上限の内の、中身の小さい字形の確保と、輪郭を読む手間（全部の点が同じ所にあり、塗るものはない）。字の型で、読むのは 1 度だけ（字ごとに読めば、上限の約 9 倍で断る）",
         page("", &text("A")),
         lettered(1000, &[vec![], many(points)]).build(),
     ));
@@ -525,8 +526,8 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             15,
             "font-gvar-heavy",
             "同じ字形の、組 15 個の gvar（差分の数の頭打ちのすぐ下）・太さ 900 の 1 万字",
-            Expect::Either,
-            "差分の数の頭打ちのすぐ下（1 字形の手間は、上限 2^26 の約 3 割。全部の点が同じ所にあり、塗るものはない）",
+            Expect::Draw,
+            "差分の数の頭打ちのすぐ下（1 字形の手間は、上限 2^26 の約 3 割。全部の点が同じ所にあり、塗るものはない）。字の型で、読むのは 1 度だけ（字ごとに読めば断る）",
         ),
     ] {
         let font = lettered(1000, &[vec![], many(points)]).table(b"fvar", fvar(&axis, &[]));
@@ -542,8 +543,8 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         out.push(one(
             name,
             params,
-            Expect::Either,
-            "命令の数の頭打ちの近く（1 字形の手間は、上限 2^25 の 3〜6%）。字の型で、読むのは 1 度だけ",
+            Expect::Draw,
+            "命令の数の頭打ちの近く（1 字形の手間は、上限 2^25 の 3〜6%）。字の型で、読むのは 1 度だけ（字ごとに読めば、上限の約 4 倍・9 倍で断る）",
             page("", &text("A")),
             named(FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&heavy_cff(kind)).table(b"cmap", latin(2))).build(),
         ));
@@ -551,10 +552,10 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
     // 太字と斜体のない書体なので、太らせと傾けを合成する
     out.push(one(
         "font-cff-curves-bold",
-        "400×200・font-cff-curves と同じ書体の、太字の斜体で線のある 1 万字（合成の太字と傾き）",
-        Expect::Either,
-        "重い輪郭の太らせ（線の外形）の手間と、太らせた点の数",
-        page("font-weight=\"700\" font-style=\"italic\" stroke=\"red\"", &text("A")),
+        "400×200・font-cff-curves と同じ書体の、太字の斜体の 1 万字（合成の太字と傾き）",
+        Expect::Draw,
+        "重い輪郭の太らせ（線の外形）の手間と、太らせた点の数。字の型ごとに 1 度なら、上限の約 3% で描ける。字ごとに太らせれば断る。太らせた分の数え漏れは、数えた計画の手間で見る（path に替えて、1 つの型で塗りだけは約 530 万・線の外形を足すと約 3,100 万）",
+        page("font-weight=\"700\" font-style=\"italic\"", &text("A")),
         named(FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&heavy_cff("curves")).table(b"cmap", latin(2))).build(),
     ));
     out.push(one(
@@ -639,7 +640,12 @@ fn var_regions(regions: u16) -> Vec<u8> {
 fn heavy_cff(kind: &str) -> Cff {
     let fill = |text: &str, n: usize| charstring(text).repeat(n);
     let heavy = match kind {
-        "curves" => fill("1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 hvcurveto", 2_600),
+        // 行って戻る組なので、1 em の内に収まる（字の型に寄る）
+        "curves" => {
+            let there = (1..=24).map(|k| format!("{k} ")).collect::<String>() + "hvcurveto ";
+            let back = (1..=24).map(|k| format!("-{k} ")).collect::<String>() + "hvcurveto";
+            fill(&(there + &back), 1_300)
+        }
         _ => [fill(&"1 ".repeat(46), 1), fill("46 1 roll", 21_000)].concat(),
     };
     Cff { chars: vec![charstring("endchar"), heavy], ..Cff::new(&[]) }

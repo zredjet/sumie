@@ -699,7 +699,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-huge-glyphs", "be54a40452be4601dfba2d77aa4b8789f7fd693d125b5714e3680840b1b9fb89"),
     ("font-huge-glyphs-256", "c562b30535819e6b98ee68ee96c24f09cde68b1d457f308e3fd867a218c3cb33"),
     ("font-huge-glyphs-20", "7e0d1a076c5b78620454f3ff0ac246c8270830f821be233a17148eb68e736a8d"),
-    ("font-far-positions", "045341dc6c6b9db8b69f7997947a28492c6cdf01a831bfc510cd89e5a94bf800"),
+    ("font-far-positions", "e505e194a5b83e62f42691f3adb2c020001f3d7ed352c42b36337e214b7a321c"),
     ("font-glyf-self", "ee3c44b43814858348d07e38d27793f22f0ffee67f7f02656b1b4cc8e2ced684"),
     ("font-glyf-doubling", "b3ef967a5290d8d79a62fceae007f2d4ae0072cb325edb237a526af1a8f93430"),
     ("font-cff-calls", "8d7fa5196b5ba4f5d070f05b0fa09f3eb2744ef181965608359444c309c679de"),
@@ -707,9 +707,9 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-glyf-points", "9299ae9bfefcb0a23f8485ac295979fa77837d5e0f12fef3fdf04f21579b9b13"),
     ("font-gvar-tuples", "df04bd9f3be01143895970da9ea8191a0207aca2130d276d68753e7922af6558"),
     ("font-gvar-heavy", "ab087c71e897a380f70bcd723df3be9d73bea45291b4fcde1b4d516d93073b0e"),
-    ("font-cff-curves", "63404ebc078bc64cf183df294b5a0b3de2f53882774eb53bf09bbdf0da27c86d"),
+    ("font-cff-curves", "b7d4a42ac2e959a30fdda86210a0f91b2f993af3f41d4e6f6afcb74cbada82a8"),
     ("font-cff-rolls", "7d04cc7fd9e69fe6230d9fd583ea2e7f983ef39b19fb7319be2c8b45a1ec16ae"),
-    ("font-cff-curves-bold", "3cd2525d3ff35e96d4a62bcf4cebb0776c3fb00745e625493b165367c1c1b023"),
+    ("font-cff-curves-bold", "2d25fda5eeaf8e4d2c60e4f211d749d384a155d0dddbb89f70daf0ef4527fe72"),
     ("font-var-regions", "3704eea919cdc8a98530e63c99070256d4dbe80e8747349a8661a36023a94bf1"),
     ("font-glyf-turned-each", "5bae6fcc9cb9a08371c5fc95360168e3826855067f1151255185e31f84f07e7f"),
     ("font-cmap12-count", "3122afe5cbb34119c462edc4d31c6a67c83d01c4752b2688acc836b904c88cf0"),
@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "f5bcad4c7d04cb7975a78214d24b959a9ec5ed5b754ddf6e60611e83d0fe8041";
+    const SMALL_DIGEST: &str = "866af433e9276c01fe76d4e878af2c04cd588f86bf334da6aa3cabab69345b6c";
 
     #[test]
     fn small_versions_are_fixed() {

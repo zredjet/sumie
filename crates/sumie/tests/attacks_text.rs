@@ -10,6 +10,8 @@
 //! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
 //!
 //! T が照らしを替えるときに見るもの：
+//! - 説明にある割合と手間は、文字を描く前に、今ある口（選び・組版・輪郭）と、字を輪郭の path に替えた SVG で測った見積もり。照らす数は、描けるように
+//!   なってから測り直す
 //! - 「描く」のものは、断らないことだけでなく、説明に「数えた手間で見る」「確保の山で見る」とあれば、その数も照らす
 //! - 「描くか断る」の大きい版が断るときは、断ったのが見積もりの段であることまで見る（あとの段で断るのは、見積もりの漏れ）
 //! - `text-extreme-*` は、誤っても字が消えるか動くだけなので、1 つずつの文書の絵を、値ごとに残るはずの字を輪郭の path で置いた絵と比べる
@@ -20,8 +22,8 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{
-    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_has,
-    font_outlines, font_picks, font_variant, font_variations, ot_shape,
+    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_axes, font_glyph,
+    font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape,
 };
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
@@ -481,8 +483,18 @@ fn have_the_sizes_they_say(size: Size) {
     assert!(marks.iter().skip(1).all(|m| m.1[1] == 4), "{:?}", marks.last());
     let ((first, _), (last, _)) = ends("font-gpos-far-pairs");
     assert!(first[0] >= last[0].saturating_add(90), "{first:?} {last:?}");
-    let bold = ["font-weight=\"700\"", "font-style=\"italic\"", "stroke=\"red\""];
-    assert!(bold.iter().all(|a| input("font-cff-curves-bold").svg.contains(a)));
+    // 太らせだけを見る：線があると、太らせなくても断る
+    let bold = &input("font-cff-curves-bold").svg;
+    assert!(
+        ["font-weight=\"700\"", "font-style=\"italic\""].iter().all(|a| bold.contains(a)) && !bold.contains("stroke")
+    );
+    // 曲線の字は、字の型に寄る大きさ（1 em の内）
+    for name in ["font-cff-curves", "font-cff-curves-bold"] {
+        let source = FontSource { key: FontKey([0; 32]), data: Arc::new(input(name).fonts.first().unwrap().clone()) };
+        let mut bounds = None;
+        font_outlines(&source, Some(0), 1..2, &Never, &mut |o| bounds = o.bounds);
+        assert!(bounds.is_some_and(|b| b.iter().all(|v| (0.0..1.0).contains(v)) && b[2] > 0.1), "{name}：{bounds:?}");
+    }
     let set = |name: &str| font_set(&input(name).fonts).unwrap();
     assert!(['A', '\u{ffff}', '\u{10ffff}'].iter().all(|&c| font_has(&set("font-cmap13-all"), 0, c)));
     // 重なる区切り 8,000 個（小さい版は 200 個）。形 4 の区切りは 1 つ 8 バイトで、後ろに字形の並び 65,536 個がある
@@ -492,7 +504,10 @@ fn have_the_sizes_they_say(size: Size) {
         assert!(input(name).svg.contains(&format!("font-size=\"{px}\"")), "{name}");
     }
 
-    // 領域は、送りを本当に変える
+    // 軸は 64 本。領域は、送りを本当に変える
+    let mut axes = Vec::new();
+    font_axes(&font_set(&input("font-var-regions").fonts).unwrap(), 0, &mut |tag, _| axes.push(tag));
+    assert_eq!(axes.len(), 64);
     let regions = input("font-var-regions").fonts.first().unwrap();
     let regions = FontSource { key: FontKey([0; 32]), data: Arc::new(regions.clone()) };
     let ask = |weight: f64| VarAsk {
@@ -615,6 +630,10 @@ fn far_positions_cross_the_edge_of_the_drawing_box() {
                 for d in [-1.0, 0.0, 1.0] {
                     assert!(at.contains(&(sign * (edge + shift + d))), "{axis} {sign} {shift} {d}");
                 }
+            }
+            // 32 ビットの整数で 1/256 px・1/64 px を数えると、ちょうど 1 周する所
+            for turn in [256.0, 64.0] {
+                assert!(at.contains(&(sign * 65536.0 * 65536.0 / turn)), "{axis} {sign} {turn}");
             }
         }
     }

@@ -1,13 +1,13 @@
 font-cff-calls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-calls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves-bold 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves-bold 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves-bold 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-style @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves-bold 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-style @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-fdselect 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-fdselect 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-rolls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-rolls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-rolls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-rolls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cmap12-count 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cmap12-count 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cmap12-ranges 大 字 3・要素 2・違う要素 2・長い値 28・書体 3（6841864）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -20,8 +20,8 @@ font-cmap4-overlap 大 字 3・要素 2・違う要素 2・長い値 28・書体
 font-cmap4-overlap 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（134032）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-faces-4097 大 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'・見込み 集まりを断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-faces-4097 小 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'・見込み 集まりを断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-far-positions 大 字 10000・要素 10001・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-far-positions 小 字 240・要素 241・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-far-positions 大 字 10000・要素 10001・違う要素 181・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-far-positions 小 字 400・要素 401・違う要素 181・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-doubling 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-doubling 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-flags 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -72,8 +72,8 @@ font-gsub-shared-features 大 字 6000・要素 2・違う要素 2・長い値 2
 font-gsub-shared-features 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gsub-variations 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gsub-variations 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-heavy 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-heavy 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-heavy 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-heavy 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gvar-tuples 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（42184）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gvar-tuples 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1632）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-huge-glyphs 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
