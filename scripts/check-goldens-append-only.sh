@@ -194,8 +194,11 @@ default_base() {
 self_test_of() {
   local kind="$1" t out
   t="$(mktemp -d)"
-  # 終わりまで回ったかは、出した言葉で見る（macOS の bash 3.2 は、決めていない変数で止まっても 0 を返すことがある）
+  # 終わりまで回ったかは、出した言葉で見る（macOS の bash 3.2 は、決めていない変数で止まっても 0 を返すことがある）。`|| true` の中では
+  # `set -e` が効かず、用意の失敗を見逃すので、外で切って中で入れる
+  set +e
   out="$(
+    set -e
     trap 'rm -rf "$t"' EXIT
     cd "$t"
     # 利用者の大域の設定（署名・フック）を受け継がない
@@ -302,7 +305,8 @@ self_test_of() {
     git reset -q --hard HEAD~1
     expect 1 HEAD 1
     echo "済"
-  )" || true
+  )"
+  set -e
   if [[ "${out##*$'\n'}" != "済" ]]; then
     echo "self-test（$kind）：途中で止まった" >&2
     exit 1
