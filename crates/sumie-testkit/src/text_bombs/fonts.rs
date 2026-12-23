@@ -195,7 +195,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         out.push(one(name, &params, expect, look, page("", &[text]), font));
     }
     // 歩数は字の数の 2 乗で増えるので、小さい版も頭打ち（1 字 1,024）に届く長さにする
-    let long = size.of(6000, 1200);
+    let (long, rings) = (size.of(6000, 1200), size.of(6000, 4800));
     let glyphs = crate::font_gen::ot::random::GLYPHS;
     let font = ring().tables(short_font(&['a', 'b', 'c', 'd', 'e'], glyphs));
     out.push(one(
@@ -203,7 +203,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         "400×200・6,000 字の text 2 つ・結びが輪になる筆記体のつなぎと記号（1 つの輪の上に長い記号の並び・輪がたくさん）",
         Expect::Capped,
         "輪のたどりが終わる・歩数の頭打ち",
-        page("", &[format!("abc{}", "e".repeat(long - 3)), "abce".repeat(long / 4)]),
+        page("", &[format!("abc{}", "e".repeat(long - 3)), "abce".repeat(rings / 4)]),
         named(boxes(font, usize::from(glyphs))).build(),
     ));
     let length = size.of(6000, 60);
@@ -351,7 +351,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-far-positions",
         "400×200・同じ書体の大きさ 256 の字 1 つの text × 1 万・x か y が ±2^22 の境と、字の箱の端がその境に掛かる所",
         Expect::Either,
-        "ずらしのあふれ・ずらしたあとの箱の境（±2^22）の内と外で同じ絵",
+        "ずらしのあふれ・ずらしたあとの箱の境（±2^22）。どれも図の外なので絵は空のままで、あふれて字が現れない",
         super::document(400, 200, &format!("'{FAMILY}'"), "font-size=\"256\" fill-opacity=\".01\"", &far),
         huge,
     ));
@@ -505,7 +505,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
     let distinct: String = (0..chars).map(|k| char::from_u32(0x4e00 + u32::from(k)).expect("漢字")).collect();
     out.push(one(
         "font-glyf-turned-each",
-        "400×200・65,536 点を行列で 14 段くり返し変形する字形を、別々の字 4,000 個の部品にする（1 字の輪郭の手間が上限に近い）",
+        "400×200・65,536 点を行列で 14 段くり返し変形する字形を、別々の字 4,000 個の部品にする（1 字の輪郭の手間が約 670 万：上限の約 2 割）",
         Expect::Either,
         "1 字形の手間 × 別々の字の数（中身は共有なので、書体は小さい）",
         page("", &[distinct]),
@@ -747,9 +747,9 @@ fn sets(size: Size, out: &mut Vec<Input>) {
             .collect();
         faces.chunks(256).map(collection).collect()
     };
-    let spans = each(size.of(1000, 20), |i| {
-        format!("<tspan font-weight=\"{}\" x=\"{}\">A漢</tspan>\n", 1 + i * 999 / 1000, i % 40 * 10)
-    });
+    let count = size.of(1000, 20);
+    let spans =
+        each(count, |i| format!("<tspan font-weight=\"{}\" x=\"{}\">A漢</tspan>\n", 1 + i * 999 / count, i % 40 * 10));
     put(
         "font-same-family-4096",
         "400×200・同じ家の名前の書体 4,096 個（太さは 1〜1,000 のくり返し）と、太さの違う tspan 1,000 個（どの書体にもない字も 1 つずつ）",

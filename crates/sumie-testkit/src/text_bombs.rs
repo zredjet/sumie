@@ -249,7 +249,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-doubling-size",
         "400×400・5 字の text を use の倍々 12 段で参照し、段ごとに片方の font-size を % で変える（4,096 個。大きさは全部違う）",
         Either,
-        "書体と大きさの組（覚えの組）の数",
+        "書体と大きさの組（覚えの組）の数（鍵は値をそのまま持つ。計画 §3.4。1/100 px に切った大きさを鍵にするなら 42 組だけ）",
         doubled(size.of(12, 4), &|k| {
             // 段ごとに 100.001%・100.002%・100.004%…。積はどの組でも違う
             let v = 100_000 + (1 << k);
@@ -393,21 +393,23 @@ fn texts(size: Size) -> Vec<Input> {
         "text-nested-rotate-1000",
         "400×200・rotate=\"5\" の tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
-        "回す角度を引く手間が 段の数 × 字の数 にならない",
+        "回す角度を引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（2 乗でも上限の内で、描ける）",
         nested("<tspan rotate=\"5\">"),
     );
     put(
         "text-nested-length-1000",
-        "400×200・textLength=\"5000\" の tspan の入れ子 1,000 段の中の 12,000 字",
+        "400×200・textLength=\"5000\" と 1 字のある tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
-        "字の間を合わせる手間が 段の数 × 字の数 にならない",
-        nested("<tspan textLength=\"5000\">"),
+        "字の間を合わせる手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（字は段ごとにあり、どの段も内側の全部をずらす。\
+         ADR-227 (2)）",
+        // 段に字がないと、項目は内側の 1 つだけで、ずらすものがない
+        nested("<tspan textLength=\"5000\">a"),
     );
     put(
         "text-nested-shift-1000",
         "400×200・dx=\"1\" dy=\".1\" と 1 字のある tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
-        "位置の並びを引く手間が 段の数 × 字の数 にならない",
+        "位置の並びを引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る",
         nested("<tspan dx=\"1\" dy=\".1\">a"),
     );
     put(
@@ -509,7 +511,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-contexts-10000",
         "1000×1000・100 字の text を、font-size がどれも違う use 1 万個で参照（影の木ごとに計算した値が違う。100 万字）",
         Either,
-        "覚えの組の数（計算した値が違う影の木ごとに組み直す）",
+        "覚えの組の数（計算した値が違う影の木ごとに組み直す。1/100 px に切った大きさを鍵にするなら 1,000 組）",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -523,7 +525,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-scales-10000",
         "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
         Either,
-        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4）",
+        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -746,8 +748,8 @@ mod tests {
             ("text-families-100000", ",F", 99_999),
             ("text-settings-inherited", "' 1", 110_000),
             ("text-nested-rotate-1000", " rotate=\"5\"", 1000),
-            ("text-nested-length-1000", " textLength=\"5000\"", 1000),
-            ("text-nested-shift-1000", " dx=\"1\" dy=\".1\"", 1000),
+            ("text-nested-length-1000", " textLength=\"5000\">a<", 999),
+            ("text-nested-shift-1000", " dx=\"1\" dy=\".1\">a<", 999),
             ("text-x-list-1000000", "9 ", 999_999),
             ("text-marker-10000", "L", 10_001),
             ("text-tref-10000", "<tref ", 10_000),

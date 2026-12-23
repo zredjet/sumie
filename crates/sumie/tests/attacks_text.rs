@@ -10,12 +10,12 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{
-    AatInput, Check, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_has, font_outlines,
-    font_variant, font_variations, ot_shape,
+    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_has,
+    font_outlines, font_picks, font_variant, font_variations, ot_shape,
 };
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
-    SkipReason, Stage, Unsupported,
+    SkipReason, Stage, StyleDefaults, Unsupported,
 };
 use sumie_testkit::font_gen::aat::table_of;
 use sumie_testkit::stack::on_small_stack;
@@ -104,11 +104,22 @@ fn deep_tspans_are_refused_while_reading() {
     }
 }
 
-/// 初めの text の中身（書体の爆弾の文は、`font-same-family-4096` のほかは、字だけ）。
+/// text の中身。同じものは 1 度だけ（書体の爆弾の文は、`font-same-family-4096` のような tspan のもののほかは、字だけ）。
+fn texts(svg: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for element in svg.split("<text").skip(1) {
+        let (_, inside) = element.split_once('>').unwrap();
+        let text = inside.split_once("</text>").unwrap().0;
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out
+}
+
+/// 初めの text の中身。
 fn first_text(svg: &str) -> &str {
-    let (_, element) = svg.split_once("<text").unwrap();
-    let (_, inside) = element.split_once('>').unwrap();
-    inside.split_once("</text>").unwrap().0
+    texts(svg).first().unwrap()
 }
 
 /// 組版の頭打ちに当たる爆弾と、当たる頭打ち。どれも OpenType は「計画・歩数・字形の数」、AAT は「歩数」のどれか。
@@ -225,34 +236,36 @@ fn hit_their_marks(size: Size) {
         let set = font_set(&i.fonts).unwrap();
         // 飛ばされなければ、集まりの 0 番は 1 つ目のファイルの書体
         let file = if i.expect == Expect::Skipped { i.fonts.last() } else { i.fonts.first() }.unwrap();
-        let text = first_text(&i.svg);
-        let features = [b"ccmp", b"kern", b"liga", b"mark", b"rvrn"].map(|t| (*t, 1, 0, false));
-        let input = OtInput {
-            text,
-            scripts: &[*b"latn"],
-            langs: &[],
-            features: &features,
-            ranges: &[],
-            coords: &[0, 0],
-            join_marks: true,
-            hide: false,
-        };
-        let ot = ot_shape(&set, 0, &input, &Never, &mut |_| ());
-        let aat = aat_shape(&set, 0, &AatInput { text, ..AatInput::default() }, &Never, &mut |_| ());
-        assert_eq!((ot.check, aat.check), (Check::Ok, Check::Ok), "{}", i.name);
-        assert!(ot.work.max(aat.work) < Limits::DEFAULT.estimate_work, "{}：{ot:?} {aat:?}", i.name);
-        let stops =
-            [(ot.complex, "計画"), (ot.exhausted, "歩数"), (ot.capped, "字形の数"), (aat.stopped, "AAT の歩数")];
-        let stops: Vec<&str> = stops.iter().filter(|s| s.0).map(|s| s.1).collect();
-        let expected: Vec<&str> = STOPS.iter().filter(|s| s.0 == i.name).map(|s| s.1).collect();
-        assert_eq!(stops, expected, "{}：{ot:?} {aat:?}", i.name);
-        // 短い文の並びは、字の数に依らない分が重なって、頭打ちに当たる前に断られてもよい
-        let short = i.expect == Expect::Either;
-        assert!(short || expected.is_empty() == (i.expect != Expect::Capped), "{}", i.name);
-        if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
-            assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
+        for text in texts(&i.svg) {
+            let features = [b"ccmp", b"kern", b"liga", b"mark", b"rvrn"].map(|t| (*t, 1, 0, false));
+            let input = OtInput {
+                text,
+                scripts: &[*b"latn"],
+                langs: &[],
+                features: &features,
+                ranges: &[],
+                coords: &[0, 0],
+                join_marks: true,
+                hide: false,
+            };
+            let ot = ot_shape(&set, 0, &input, &Never, &mut |_| ());
+            let aat = aat_shape(&set, 0, &AatInput { text, ..AatInput::default() }, &Never, &mut |_| ());
+            assert_eq!((ot.check, aat.check), (Check::Ok, Check::Ok), "{}", i.name);
+            assert!(ot.work.max(aat.work) < Limits::DEFAULT.estimate_work, "{}：{ot:?} {aat:?}", i.name);
+            let stops =
+                [(ot.complex, "計画"), (ot.exhausted, "歩数"), (ot.capped, "字形の数"), (aat.stopped, "AAT の歩数")];
+            let stops: Vec<&str> = stops.iter().filter(|s| s.0).map(|s| s.1).collect();
+            let expected: Vec<&str> = STOPS.iter().filter(|s| s.0 == i.name).map(|s| s.1).collect();
+            assert_eq!(stops, expected, "{}：{ot:?} {aat:?}", i.name);
+            // 短い文の並びは、字の数に依らない分が重なって、頭打ちに当たる前に断られてもよい
+            let short = i.expect == Expect::Either;
+            assert!(short || expected.is_empty() == (i.expect != Expect::Capped), "{}", i.name);
+            if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
+                assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
+            }
         }
 
+        let text = first_text(&i.svg);
         if let Some((_, tag, lie)) = LIES.iter().find(|l| l.0 == i.name) {
             assert!(table_of(file, tag).unwrap().windows(lie.len()).any(|w| w == *lie), "{}", i.name);
         }
@@ -318,9 +331,57 @@ fn have_the_sizes_they_say(size: Size) {
     assert!(bold.iter().all(|a| input("font-cff-curves-bold").svg.contains(a)));
     let set = |name: &str| font_set(&input(name).fonts).unwrap();
     assert!(['A', '\u{ffff}', '\u{10ffff}'].iter().all(|&c| font_has(&set("font-cmap13-all"), 0, c)));
-    // 重なる区切り 8,000 個（小さい版は 200 個）。形 4 の区切りは 1 つ 8 バイト
+    // 重なる区切り 8,000 個（小さい版は 200 個）。形 4 の区切りは 1 つ 8 バイトで、後ろに字形の並び 65,536 個がある
     let cmap = table_of(input("font-cmap4-overlap").fonts.first().unwrap(), b"cmap").unwrap();
-    assert!(cmap.len() >= size.of(64_000, 1600), "{}", cmap.len());
+    assert!(cmap.len() >= size.of(131_072 + 64_000, 131_072 + 1600), "{}", cmap.len());
+    for (name, px) in [("font-huge-glyphs", "1000"), ("font-huge-glyphs-256", "256"), ("font-huge-glyphs-20", "20")] {
+        assert!(input(name).svg.contains(&format!("font-size=\"{px}\"")), "{name}");
+    }
+
+    // 領域は、送りを本当に変える
+    let regions = input("font-var-regions").fonts.first().unwrap();
+    let regions = FontSource { key: FontKey([0; 32]), data: Arc::new(regions.clone()) };
+    let ask = |weight: f64| VarAsk {
+        weight,
+        stretch: 100.0,
+        style: (0, 0.0),
+        size: 20.0,
+        optical: true,
+        substitute: false,
+        settings: &[],
+    };
+    let mut advances = Vec::new();
+    let asks = [400.0, 650.0, 900.0].map(ask);
+    font_variations(&regions, Some(0), &asks, 1..2, &Never, &mut |v| advances.extend(v.advance));
+    advances.sort_unstable();
+    advances.dedup();
+    assert_eq!(advances.len(), 3, "{advances:?}");
+
+    // 同じ家の書体：太さごとに違う書体を選び、「漢」はどこにもない
+    let family = input("font-same-family-4096");
+    let weights: Vec<f64> =
+        family.svg.split(" font-weight=\"").skip(1).map(|s| s.split_once('"').unwrap().0.parse().unwrap()).collect();
+    let (_, span) = family.svg.split_once("<tspan").unwrap();
+    let letters: Vec<char> = span.split_once('>').unwrap().1.split_once('<').unwrap().0.chars().collect();
+    let query = |&weight: &f64| FontQuery {
+        families: &[("Sumie Bomb", true)],
+        weight,
+        stretch: 100.0,
+        slope: FontSlope::Normal,
+        language: "",
+        text: &letters,
+    };
+    let queries: Vec<FontQuery<'_>> = weights.iter().map(query).collect();
+    let (mut faces, mut missing) = (Vec::new(), Vec::new());
+    font_picks(&set(family.name), &StyleDefaults::USVG, &queries, &mut |_, p| {
+        faces.push(p.face);
+        missing.extend((p.missing == 2).then_some(p.start));
+    })
+    .unwrap();
+    faces.sort_unstable();
+    faces.dedup();
+    assert_eq!((weights.len(), missing.len()), (size.of(1000, 20), weights.len()));
+    assert!(faces.len() >= size.of(900, 15), "{}", faces.len());
 }
 
 #[test]

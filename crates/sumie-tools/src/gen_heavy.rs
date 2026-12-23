@@ -237,16 +237,10 @@ fn write_fonts(out: &Path, name: &str, fonts: &[Vec<u8>]) -> Result<String, Stri
 /// SVG（`svg` は `file` の中身）と渡す書体のフォルダが、一覧の行の印 `made` のままで、今の作り手の作るものか（後ろは記録と照らす。
 /// 小さい版は記録がないので、一覧とだけ照らす）。
 pub fn is_current(line: &Line, svg: &[u8], file: &Path) -> Result<bool, String> {
-    let mut fonts = Vec::new();
-    if let Some(folder) = line.get_str("fonts") {
-        let dir = file.with_file_name(folder);
-        let list = std::fs::read_dir(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
-        let mut files = list.map(|f| f.map(|f| f.path())).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-        files.sort();
-        for f in files {
-            fonts.push(std::fs::read(&f).map_err(|e| format!("{}：{e}", f.display()))?);
-        }
-    }
+    // 渡すときと同じ読み方（書体の拡張子のファイルだけを、道の順に）
+    let own = line.get_str("fonts").map(|f| file.with_file_name(f));
+    let read = |p: &PathBuf| std::fs::read(p).map_err(|e| format!("{}：{e}", p.display()));
+    let fonts = crate::oracle::font_files(own.as_slice()).iter().map(read).collect::<Result<Vec<_>, _>>()?;
     let made = line.get_str("made");
     let small = line.get_str("params").is_some_and(|p| p.starts_with(SMALL));
     let known = small || made == line.get_str("category").and_then(recorded);
@@ -635,7 +629,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-settings-inherited", "decc6cf68fa52031f7479a311be849781136268773ff9018dfbbf47275d1ddab"),
     ("text-missing-100000", "92e75c5bbd877ef33d7baa4837177add30e5c0e9a285735ab79665fecb317fa9"),
     ("text-nested-rotate-1000", "2ebe8c6dce7a8cf158eacc74569312918ebc39832cb5f8257de0d7a8e70c6475"),
-    ("text-nested-length-1000", "275dc1ddb25ae6a6fe365eb30be2c444a90cd17804ec6e465f4519fc2334923e"),
+    ("text-nested-length-1000", "47d759316f431900c818ac039434f69157e4ef36ac4bf786c306c2624a6ba52f"),
     ("text-nested-shift-1000", "3726056e09686e57b42c8844993100e9a8346302664b63f453d1a7107848eaef"),
     ("text-length-glyphs-10000", "44de5f8f3083ec6a508d1eba228f626118c40436546d3529111c99b032634216"),
     ("text-spaces-1000000", "c1b7624229f576c514e410909716fb1c0f12ab09caaa7499ff093c638646f890"),
