@@ -373,7 +373,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let budget = self.budget;
         let Some(parts) = self.parts(item.face)? else { return Ok(PunctShapes::NONE) };
         let synth = item.marks & SYNTH;
-        let key = [item.face.0, coords.0, row.lang, u32::from(row.script.number()), synth];
+        // `locl` を引く種類は、言語で決まる
+        let key = [item.face.0, coords.0, row.lang, synth];
         if let Some(known) = self.puncts.get(&key)? {
             return Ok(known);
         }
