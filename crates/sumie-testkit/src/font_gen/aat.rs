@@ -852,18 +852,13 @@ pub fn shorten(table: &mut [u8], at: usize, count: u32, head: u32, by: u32) {
     }
 }
 
-/// `morx` の、鎖ごとの終わりの副表の長さを短くする（じかに並ぶ値の表は除く：HarfBuzz は、副表に入り切らない値の並びがあれば `morx` の
-/// 全部を使わない）。
+/// `morx` の、鎖ごとの終わりの副表の長さを短くする。
 fn shorten_chains(rng: &mut ChaCha, table: &mut [u8]) {
     let number = |t: &[u8], at: usize| u32::from_be_bytes(*t[at..].first_chunk().expect("組み立てた表"));
     let mut at = 8;
     for _ in 0..number(table, 4) {
         let (size, rows, count) = (number(table, at + 4), number(table, at + 8), number(table, at + 12));
-        let first = at + 16 + 12 * rows as usize;
-        let last = (1..count).fold(first, |at, _| at + number(table, at) as usize);
-        if number(table, last + 4) & 0xff != 4 {
-            shorten(table, first, count, 12, rng.below(120) as u32);
-        }
+        shorten(table, at + 16 + 12 * rows as usize, count, 12, rng.below(120) as u32);
         at += size as usize;
     }
 }

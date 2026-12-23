@@ -87,10 +87,9 @@ pub(crate) fn substitute(
             if on & flags == 0 || coverage & (VERTICAL | BOTH) == VERTICAL {
                 continue;
             }
-            // 状態機械の位置は、副表の外も指せる：`morx` の終わりまで読む（HarfBuzz）。Thonburi などの合字の表は、思わぬ並びで部品の番号が
-            // 大きくなると、後ろの副表の中身を値として読む。じかに並ぶ値（種類 4 の形 0・8）は、副表の終わりまで
-            let near = matches!(u16_at(s, 12), Some(0 | 8)) && coverage & 0xff == 4;
-            let body = if near { tail(s, 12) } else { tail(morx, start.saturating_add(12)) }.unwrap_or(&[]);
+            // 副表の中の位置は、副表の外も指せる：`morx` の終わりまで読む（HarfBuzz）。Thonburi などの合字の表は、思わぬ並びで部品の番号が
+            // 大きくなると、後ろの副表の中身を値として読む
+            let body = tail(morx, start.saturating_add(12)).unwrap_or(&[]);
             let done = subtable(body, coverage, glyphs, buffer, &mut old, steps, budget)?;
             if done != Done::All {
                 return Ok(done);

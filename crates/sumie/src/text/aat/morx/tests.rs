@@ -367,8 +367,41 @@ fn rearrangements_that_move_nothing() {
     assert_eq!(overlap(true), "1=0 2=1 3=1 4=2 5=4");
 }
 
+/// 4 字形からの並びでは、置き換わった字形しか動き出せない機械も流す（期待値は HarfBuzz の出力）。並びにはもう A がないので、3 字形までは
+/// 副表ごと飛ばす。
+#[test]
+fn replaced_glyphs_can_start_a_machine_from_four() {
+    // A を E にしたあと：A がクラス 4 で動き出し、クラス 1（表にない字形）は E を T にする
+    let turn = lookup(6, &[(1, 5)], 2, ALL);
+    let row: &[u16] = &[0, 2, 0, 0, 1];
+    let m = machine(5, &[(1, 4)], &[row, row], &[(0, 0, &[N, N]), (1, 0, &[N, N]), (0, 0, &[N, 0])]);
+    let body = contextual(&m, &[lookup(6, &[(5, 20)], 2, ALL)], ALL);
+    let run = |text: &str| {
+        let subtables = vec![(4, 1, turn.clone()), (1, 1, body.clone())];
+        let table = morx(&[Chain { default: 1, features: vec![], subtables }]);
+        clusters(&line(letters(ALL).table(b"morx", table), text))
+    };
+    assert_eq!(run("AAA"), "5=0 5=1 5=2");
+    assert_eq!(run("AAAA"), "20=0 20=1 20=2 20=3");
+}
+
+/// 歩の数え方のうち、種の固定値に出ないもの：非文脈の副表は、見る字形ごとに、1 歩と、値の表を探す分（並びの長さの 2 進の桁数 ÷ 3）。
+#[test]
+fn substitutions_take_search_steps() {
+    let steps = |form: u16, rows: u16| {
+        // 隣り合わない字形なので、どの形でも 1 つが 1 行になる
+        let map: Vec<_> = (0..rows).map(|k| (1 + 2 * k, 2)).collect();
+        let font = letters(ALL).table(b"morx", only(4, lookup(form, &map, 2, ALL))).build();
+        shape(font, &AatInput { text: "XXXXX", ..AatInput::default() }).0.steps
+    };
+    for form in [2, 4, 6] {
+        assert_eq!([1, 3, 4, 11].map(|n| steps(form, n) - steps(form, 1)), [0, 0, 5, 5], "形 {form}");
+    }
+    assert_eq!(steps(8, 11), steps(8, 1));
+}
+
 /// 副表の中の位置は、副表の外も指せる：`morx` の終わりまで読む（Thonburi などの合字の表は、ふつうは続かない記号の並びで、後ろの副表の中身を
-/// 部品の値として読む）。じかに並ぶ値（種類 4 の形 0・8）だけは、副表の終わりで切れる。
+/// 部品の値として読む）。
 #[test]
 fn positions_reach_past_the_subtable() {
     let row: &[u16] = &[0, 0, 0, 0, 1, 2];
@@ -377,10 +410,13 @@ fn positions_reach_past_the_subtable() {
     let join = |offset| ligature(&m, &[0, action(LAST, offset)], &components, &[0, 0, 0, 20, 21, 22], ALL);
     let next = lookup(6, &[(1, 20), (2, 21)], 2, ALL);
     let swap = machine(5, &[(1, 4)], &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1]], &[(0, 0, &[N, N]), (0, 0, &[N, 0])]);
+    let all: Vec<_> = (0..ALL).map(|g| (g, if g < 3 { [0, 20, 21][usize::from(g)] } else { g.into() })).collect();
     for (kind, body, want) in [
         (1, contextual(&swap, std::slice::from_ref(&next), ALL), "20=0 2=1 3=2"),
         (2, join(0), "20=0 3=2"),
+        (4, lookup(0, &all, 2, ALL), "20=0 21=1 3=2"),
         (4, lookup(2, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
+        (4, lookup(8, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
         (4, lookup(4, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
         (4, next, "20=0 21=1 3=2"),
     ] {
