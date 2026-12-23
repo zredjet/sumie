@@ -99,6 +99,46 @@ fn res() -> sumie::Resources<'static> {
     sumie::Resources::with_images(&TestPng)
 }
 
+/// 試験の書体を渡す行の名前の終わり（`estimate.jsonl`。文字のある文書だけ）。
+const WITH_FONTS: &str = "#fonts";
+
+/// `tests/fonts/` の下の書体のファイル（道の順。機械ごとの一覧の順に依らない）。
+fn font_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.join("tests/fonts")];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for p in rd.flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "ttf" || x == "otf" || x == "ttc") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by_key(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+    out
+}
+
+/// 試験の書体の全部の集まり（道の順。鍵はファイルの BLAKE3）。
+fn all_fonts() -> &'static sumie::FontSet {
+    static SET: std::sync::OnceLock<sumie::FontSet> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let read = |p: PathBuf| {
+            let data = std::fs::read(p).unwrap();
+            sumie::FontSource { key: sumie::FontKey(*blake3::hash(&data).as_bytes()), data: std::sync::Arc::new(data) }
+        };
+        let sources: Vec<sumie::FontSource> = font_files(&workspace()).into_iter().map(read).collect();
+        assert!(sources.len() >= 20, "試験の書体が少ない（{}）", sources.len());
+        sumie::FontSet::new(&sources, &sumie::FontLimits::DEFAULT, &sumie::Never).unwrap()
+    })
+}
+
+/// 文書に渡す資源：文字があれば、試験の書体の全部も渡す。
+fn res_for(doc: &sumie::Document<'_>) -> sumie::Resources<'static> {
+    if doc.needs().text { res().and_fonts(all_fonts()) } else { res() }
+}
+
 /// 入力の場所を引く表（BLAKE3 → 相対の道）。`tests/svg/` と `corpus/` の下の SVG。
 fn input_index(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -128,13 +168,9 @@ fn input_index(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
-/// フォントの鍵を引く表（`tests/fonts/` の下のファイルの BLAKE3）。
+/// フォントの鍵を引く表（`tests/fonts/` の下の書体のファイルの BLAKE3）。
 fn font_index(root: &Path) -> BTreeSet<String> {
-    let Ok(rd) = std::fs::read_dir(root.join("tests/fonts")) else { return BTreeSet::new() };
-    rd.flatten()
-        .filter(|e| e.path().is_file())
-        .map(|e| blake3::hash(&std::fs::read(e.path()).unwrap()).to_hex().to_string())
-        .collect()
+    font_files(root).iter().map(|p| blake3::hash(&std::fs::read(p).unwrap()).to_hex().to_string()).collect()
 }
 
 /// 照らすときに引く表（今の版の行だけが使う）。
@@ -405,9 +441,11 @@ fn estimate_text(r: Result<sumie::Estimate, sumie::Error>) -> String {
 
 /// 入力 `data` の見積もりの行（`estimate_parse`・`estimate_build` の結果、警告と読まなかった参照の並びの数とダイジェスト、
 /// 要るもの（文字・ラスターの画像・SVG の画像を 0 と 1 で）、大きさ（Rust の `{}` の字句か `content`）。読めなければ
-/// 読んだあとの欄は `-`）。
+/// 読んだあとの欄は `-`）。名前が [`WITH_FONTS`] で終わる行は、試験の書体の全部を渡す（報告の並びに、使った書体と見つからなかった
+/// 文字も入る）。
 fn estimate_line(name: &str, data: &[u8]) -> Line {
     let opts = sumie::ParseOptions::DEFAULT;
+    let res = || if name.ends_with(WITH_FONTS) { res().and_fonts(all_fonts()) } else { res() };
     let parse = estimate_text(sumie::estimate_parse(data, &opts, &sumie::Never));
     let (mut tree, mut render, mut region) = ("-".to_string(), "-".to_string(), "-".to_string());
     let (build, report, needs, size) = match sumie::parse(data, &opts, &sumie::Never) {
@@ -453,6 +491,15 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
                 text.push_str(&format!("u {hex} {}\n", u.position));
                 n += 1;
             }
+            for f in rep.fonts() {
+                let hex: String = f.key.0.iter().map(|b| format!("{b:02x}")).collect();
+                text.push_str(&format!("f {hex} {}\n", f.index));
+                n += 1;
+            }
+            for m in rep.missing_chars() {
+                text.push_str(&format!("m {:x} {}\n", u32::from(m.c), m.count));
+                n += 1;
+            }
             let nd = d.needs();
             let bit = |b: bool| if b { '1' } else { '0' };
             (
@@ -481,7 +528,7 @@ fn estimate_line(name: &str, data: &[u8]) -> Line {
 }
 
 /// estimate.jsonl に入れる入力：`tests/svg/` のすべてと、`corpus/` のうち BLAKE3 の頭の 16 進が 0・1・2 のもの（3/16。
-/// rev ごとに作り直すファイルを小さく保つ）。名前は道。
+/// rev ごとに作り直すファイルを小さく保つ）。名前は道。文字のある文書は、試験の書体を渡した行（[`WITH_FONTS`]）も作る。
 fn estimate_inputs(index: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = index
         .iter()
@@ -553,17 +600,34 @@ fn regenerate_estimates() {
         let data = std::fs::read(root.join(&path)).unwrap();
         out.push_str(&estimate_line(&path, &data).to_json());
         out.push('\n');
+        if has_text(&data) {
+            out.push_str(&estimate_line(&format!("{path}{WITH_FONTS}"), &data).to_json());
+            out.push('\n');
+        }
     }
     std::fs::write(goldens().join("estimate.jsonl"), out).unwrap();
 }
 
-/// 版に入る報告のダイジェスト（README の並べ方：使ったフォントの数（u32 LE）と各 32 バイトの鍵と u32 の書体の番号・
-/// 見つからなかった文字の数と各 u32 の符号位置・デコーダの識別子の長さ（u32 LE）とバイト列。M3 はフォントがなく、デコーダは
-/// デコーダに画像を渡したときだけ）。文書が文字を要らないことを確かめてから使う（M5 で中身が入るとき、見落とさずにここで落ちる）。
-fn report_digest(doc: &sumie::Document<'_>, decoder: &str) -> String {
-    let n = doc.needs();
-    assert!(!n.text && !n.svg_images, "報告に中身が入る文書（{n:?}）：report のダイジェストを並べ方どおりに作る");
-    let mut b = vec![0u8; 8];
+/// 読めて、文字のある文書か。
+fn has_text(data: &[u8]) -> bool {
+    sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).is_ok_and(|d| d.needs().text)
+}
+
+/// 版に入る報告のダイジェスト（README の並べ方：使ったフォントの数（u32 LE）と各 32 バイトの鍵と u32 の書体の番号・見つからなかった
+/// 文字の数と各 u32 の符号位置と u64 の数・デコーダの識別子の長さ（u32 LE）とバイト列）。
+fn report_digest(report: &sumie::Report) -> String {
+    let mut b = Vec::new();
+    b.extend_from_slice(&(report.fonts().len() as u32).to_le_bytes());
+    for f in report.fonts() {
+        b.extend_from_slice(&f.key.0);
+        b.extend_from_slice(&f.index.to_le_bytes());
+    }
+    b.extend_from_slice(&(report.missing_chars().len() as u32).to_le_bytes());
+    for m in report.missing_chars() {
+        b.extend_from_slice(&u32::from(m.c).to_le_bytes());
+        b.extend_from_slice(&m.count.to_le_bytes());
+    }
+    let decoder = report.image_decoder().unwrap_or("");
     b.extend_from_slice(&(decoder.len() as u32).to_le_bytes());
     b.extend_from_slice(decoder.as_bytes());
     blake3::hash(&b).to_hex().to_string()
@@ -581,18 +645,23 @@ fn pixels_digest(w: u32, h: u32, px: &[u8]) -> String {
 /// 読む → 木。作れなければ誤りの文（`render` のスタックの枠を小さく保つために分ける）。
 fn build(data: &[u8]) -> Result<sumie::Tree, String> {
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    doc.build(&res(), &sumie::Never).map_err(|e| format!("{e:?}"))
+    doc.build(&res_for(&doc), &sumie::Never).map_err(|e| format!("{e:?}"))
 }
 
-/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。使った画像のデコーダの識別子も返す。
-#[allow(clippy::type_complexity, reason = "大きさと画素と識別子")]
-fn render(
-    data: &[u8],
-    scale: f64,
-    region: Option<(u32, u32, u32, u32)>,
-) -> Result<(u32, u32, Vec<u8>, String), String> {
+/// 描いた 1 枚。
+struct Drawn {
+    width: u32,
+    height: u32,
+    px: Vec<u8>,
+    decoder: String,
+    report: String,
+}
+
+/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。
+fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Result<Drawn, String> {
     let tree = build(data)?;
     let decoder = tree.report().image_decoder().unwrap_or("").to_string();
+    let report = report_digest(tree.report());
     let opts = sumie::RenderOptions { scale, ..sumie::RenderOptions::DEFAULT };
     let plan = tree.plan(&opts, &sumie::Never).map_err(|e| format!("{e:?}"))?;
     let size = plan.pixel_size();
@@ -604,28 +673,34 @@ fn render(
     let mut out = sumie::PixmapMut::new(&mut px, rect.width, rect.height, rect.width as usize * 4)
         .map_err(|e| format!("{e:?}"))?;
     plan.render_region(rect, &mut out, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    Ok((rect.width, rect.height, px, decoder))
+    Ok(Drawn { width: rect.width, height: rect.height, px, decoder, report })
 }
 
 /// 描いた行。
 fn render_line(name: &str, path: &str, data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Option<Line> {
-    let (w, h, px, decoder) = render(data, scale, region).ok()?;
-    let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
+    let d = render(data, scale, region).ok()?;
     let region_text = region.map_or(String::new(), |(x, y, w, h)| format!("{x},{y},{w},{h}"));
+    // 文字のある文書には、試験の書体の全部を渡している（[`res_for`]）
+    let fonts = if has_text(data) {
+        let hash = |p: &PathBuf| blake3::hash(&std::fs::read(p).unwrap()).to_hex().to_string();
+        font_files(&workspace()).iter().map(hash).collect::<Vec<_>>().join(",")
+    } else {
+        String::new()
+    };
     Some(
         Line::new()
             .str("name", name)
             .str("input", blake3::hash(data).to_hex().to_string())
             .str("path", path)
-            .str("fonts", "")
-            .str("decoder", decoder.as_str())
+            .str("fonts", fonts)
+            .str("decoder", d.decoder.as_str())
             .str("style", "default")
             .str("scale", format!("{scale}"))
             .str("region", region_text)
-            .int("width", i128::from(w))
-            .int("height", i128::from(h))
-            .str("pixels", pixels_digest(w, h, &px))
-            .str("report", report_digest(&doc, &decoder)),
+            .int("width", i128::from(d.width))
+            .int("height", i128::from(d.height))
+            .str("pixels", pixels_digest(d.width, d.height, &d.px))
+            .str("report", d.report),
     )
 }
 
@@ -693,15 +768,15 @@ fn region_rows_match_full_crops() {
         let data = std::fs::read(root.join(&path)).unwrap();
         let scale: f64 = get("scale").parse().unwrap();
         let (fw, _, fpx) = full.entry((path.clone(), get("scale"))).or_insert_with(|| {
-            let (fw, fh, fpx, _) = render(&data, scale, None).unwrap();
-            (fw, fh, fpx)
+            let d = render(&data, scale, None).unwrap();
+            (d.width, d.height, d.px)
         });
-        let (rw, rh, rpx, _) = render(&data, scale, Some((x, y, w, h))).unwrap();
-        assert_eq!((rw, rh), (w, h), "{}", get("name"));
+        let d = render(&data, scale, Some((x, y, w, h))).unwrap();
+        assert_eq!((d.width, d.height), (w, h), "{}", get("name"));
         for row in 0..h {
             let at = (((y + row) * *fw + x) * 4) as usize;
             let want = &fpx[at..at + (w * 4) as usize];
-            let got = &rpx[(row * w * 4) as usize..((row + 1) * w * 4) as usize];
+            let got = &d.px[(row * w * 4) as usize..((row + 1) * w * 4) as usize];
             assert_eq!(got, want, "{}：{row} 行目が全体の切り出しと違う", get("name"));
         }
         n += 1;
@@ -770,7 +845,7 @@ fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase
 /// 倍率 1 の画素の大きさ（木を作れなければ None）。
 fn pixel_size(data: &[u8]) -> Option<(u32, u32)> {
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
-    let px = doc.build(&res(), &sumie::Never).ok()?.pixel_size(1.0).ok()?;
+    let px = doc.build(&res_for(&doc), &sumie::Never).ok()?.pixel_size(1.0).ok()?;
     Some((px.width, px.height))
 }
 
@@ -792,7 +867,7 @@ fn regenerate_renders() {
                 Err(_) => continue,
             }
             let doc = sumie::parse(&data, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
-            let tree = doc.build(&res(), &sumie::Never).unwrap();
+            let tree = doc.build(&res_for(&doc), &sumie::Never).unwrap();
             let px = tree.pixel_size(1.0).unwrap();
             if px.width > 512 || px.height > 512 {
                 continue;
