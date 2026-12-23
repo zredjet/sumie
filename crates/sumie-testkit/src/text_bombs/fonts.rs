@@ -212,7 +212,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         "font-gsub-doubling-short",
         "400×200・1 字の text × 1 万（どれも違う大きさ）・font-gsub-doubling と同じ書体",
         Expect::Either,
-        "頭打ちの、字の数に依らない分 × 文の数",
+        "頭打ちの、字の数に依らない分 × 文の数（1/100 px に切った大きさを覚えの鍵にするなら 1,000 組）",
         page("", &[]).replace(
             "</svg>",
             &format!(
@@ -451,7 +451,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             "font-gvar-heavy",
             "同じ字形の、組 15 個の gvar（差分の数の頭打ちのすぐ下）・太さ 900 の 1 万字",
             Expect::Either,
-            "可変の 1 字形の手間の上限の近く（全部の点が同じ所にあり、塗るものはない）",
+            "差分の数の頭打ちのすぐ下（1 字形の手間は、上限 2^26 の約 3 割。全部の点が同じ所にあり、塗るものはない）",
         ),
     ] {
         let font = lettered(1000, &[vec![], many(points)]).table(b"fvar", fvar(&axis, &[]));
@@ -468,7 +468,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             name,
             params,
             Expect::Either,
-            "1 字形の手間の上限（字の型で 1 度だけ）",
+            "命令の数の頭打ちの近く（1 字形の手間は、上限 2^25 の 3〜6%）。字の型で、読むのは 1 度だけ",
             page("", &text("A")),
             named(FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&heavy_cff(kind)).table(b"cmap", latin(2))).build(),
         ));

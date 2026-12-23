@@ -287,7 +287,7 @@ fn hit_their_marks(size: Size) {
             match heavy {
                 Some((_, v, w)) => assert!(verbs >= *v && work >= *w, "{} の {c}：{verbs} {work}", i.name),
                 None => {
-                    assert!(verbs == if state == GlyphState::Read { 5 } else { 0 } || verbs == 9, "{} の {c}", i.name)
+                    assert!(verbs == if state == GlyphState::Read { 5 } else { 0 }, "{} の {c}", i.name)
                 }
             }
         }

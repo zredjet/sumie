@@ -137,7 +137,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-labels-400",
         "64×64・100 字の text × 400（同じ試験の形）",
         Draw,
-        "字の型（覚え）で、輪郭を数えるのは字の種類の数だけ",
+        "字の型（覚え）で、輪郭を数えるのは字の種類の数だけ。数えた手間で見る（字ごとに数えても上限の約 59% で描ける。text-use-400 なら断る）",
         tiny(&label.repeat(size.of(400, 20))),
     );
     put(
@@ -160,7 +160,7 @@ fn texts(size: Size) -> Vec<Input> {
     for (name, params, def, attr) in [
         (
             "text-redraw-pattern-3000",
-            "64×64・1,000 字の text の 64×64 の pattern を 3,000 の rect で参照（Kura の試験 redrawn_points_are_charged_per_reference の形。文字は rect の中に動かした。300 万字）",
+            "64×64・1,000 字の text の 64×64 の pattern を 3,000 の rect で参照（Kura の試験 redrawn_points_are_charged_per_reference の形。文字は rect の中に動かした。木を作る手間は参照ごと（300 万字）で、塗るタイルは 1 枚（1,000 字）を共有する）",
             "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"64\" height=\"64\">T</pattern>",
             "fill=\"url(#p)\"",
         ),
@@ -208,7 +208,7 @@ fn texts(size: Size) -> Vec<Input> {
         ),
         (
             "text-usual-japanese",
-            "1200×1600・実際の文に近い和文 80 字 × 300 行（別々の字 約 560）・大きさ 12 と 20 を交互・2 行おきに 2 行ずつ太さ 0.4 の線・種 11",
+            "1200×1600・実際の文に近い和文 80 字 × 300 行（別々の字 571）・大きさ 12 と 20 を交互・2 行おきに 2 行ずつ太さ 0.4 の線・種 11",
             JAPANESE,
             prose::japanese,
         ),
@@ -331,53 +331,73 @@ fn texts(size: Size) -> Vec<Input> {
     );
     put(
         "text-families-inherited",
-        "200×100・家の名前 1 万個の font-family を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
+        "200×100・家の名前 1 万個の font-family を、大きさ 97 通りの tspan 2,000 個が受け継ぐ",
         Either,
-        "家の並びを解くのは指定ごとに 1 度",
+        "家の並びを引くのは受け継いだ並びごとに 1 度（引く口は、呼ぶたびに並びの長さだけ払う：約 24 万。tspan ごとに呼べば約 4.8 億で断る）",
         document(200, 100, &format!("{}{LATIN}", family_list(size.of(10_000, 100))), "", &{
-            let n = size.of(1000, 20);
+            let n = size.of(2000, 20);
             format!(
                 "<text y=\"50\">{}</text>",
                 each(n, |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97))
             )
         }),
     );
-    put(
-        "text-settings-inherited",
-        "200×100・機能の札 10 万個の font-feature-settings と軸の札 1 万個の font-variation-settings を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
-        Either,
-        "長い指定の確保と、区切りごとに当てる手間（札の数 × 区切りの数）",
-        document(200, 100, LATIN, "", &{
-            // 36 進の 4 字（どれも違う札）
-            let tag = |k: usize| -> String {
-                let digit =
-                    |d: usize| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[k / 36usize.pow(d as u32) % 36]);
-                [3, 2, 1, 0].map(digit).iter().collect()
-            };
-            let list = |n: usize| each(n, |k| format!("{}'{}' 1", if k == 0 { "" } else { "," }, tag(k)));
-            let (features, axes) = (list(size.of(100_000, 100)), list(size.of(10_000, 20)));
-            let tspans = each(size.of(1000, 20), |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97));
-            format!(
-                "<text y=\"50\" style=\"font-feature-settings:{features};font-variation-settings:{axes}\">{tspans}</text>"
-            )
-        }),
-    );
-    put(
-        "text-missing-100000",
-        "1000×1000・別々の、ほぼどの書体にもない字 10 万字（CJK の拡張の漢字 69,489（M PLUS 1p に 7 字だけある）と、私用の面の字）",
-        Either,
-        "別々のまとまりごとに 1 度だけ代わりを探す・見つからない字は集めてから並べる",
-        document(1000, 1000, LATIN, "", &{
-            let missing = ('\u{20000}'..='\u{2a6df}')
-                .chain('\u{2a700}'..='\u{2ebe0}')
-                .chain('\u{30000}'..='\u{323af}')
-                .chain('\u{f0000}'..='\u{ffffd}');
-            let missing: Vec<char> = missing.take(size.of(100_000, 200)).collect();
-            let lines = missing.chunks(500).zip(1..);
-            let lines = lines.map(|(l, i)| format!("<text y=\"{}\">{}</text>\n", i * 5, l.iter().collect::<String>()));
-            lines.collect::<String>()
-        }),
-    );
+    // 36 進の 4 字（どれも違う札）
+    let tag = |k: usize| -> String {
+        let digit = |d: u32| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[k / 36usize.pow(d) % 36]);
+        [3, 2, 1, 0].map(digit).iter().collect()
+    };
+    // 機能の札だけで断ることがあるので、軸の札とは別の文書にする。軸の札は、可変の書体でなければ見ない
+    for (name, params, expect, look, family, property, n) in [
+        (
+            "text-settings-inherited",
+            "200×100・機能の札 10 万個の font-feature-settings を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
+            Either,
+            "長い指定の確保と、当てはめの計画を立てる回数（1 つが約 1,240 万。区切りごとに立てれば断る）",
+            LATIN,
+            "font-feature-settings",
+            size.of(100_000, 100),
+        ),
+        (
+            "text-axes-inherited",
+            "200×100・軸の札 1 万個の font-variation-settings を、可変の書体（Roboto Flex・SF）の、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
+            Either,
+            "座標を求めるのは書体と指定と大きさの組ごとに 1 度（1 回が約 59 万。97 通りで約 5,700 万、区切りごとなら約 5.9 億で断る）",
+            "'Roboto Flex',system-ui",
+            "font-variation-settings",
+            size.of(10_000, 100),
+        ),
+    ] {
+        let list = each(n, |k| format!("{}'{}' 1", if k == 0 { "" } else { "," }, tag(k)));
+        let tspans = each(size.of(1000, 20), |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97));
+        let body = format!("<text y=\"50\" style=\"{property}:{list}\">{tspans}</text>");
+        put(name, params, expect, look, document(200, 100, family, "", &body));
+    }
+    for (name, params, expect, look, n) in [
+        (
+            "text-missing-100000",
+            "1000×1000・別々の、ほぼどの書体にもない字 10 万字（CJK の拡張の漢字 69,489（M PLUS 1p に 7 字だけある）と、私用の面の字）",
+            Either,
+            "別々のまとまりごとに 1 度だけ代わりを探す（試験の書体で、選びだけで上限の約 74%。システムの書体では、選びだけで必ず断る）",
+            size.of(100_000, 200),
+        ),
+        (
+            "text-missing-3000",
+            "1000×1000・同じ字の初めの 3,000 字",
+            Draw,
+            "見つからない字は集めてから並べる（システムの書体でも、選びは上限の約 44%。10 万字の方で断られても、こちらは描く）",
+            size.of(3000, 100),
+        ),
+    ] {
+        let missing = ('\u{20000}'..='\u{2a6df}')
+            .chain('\u{2a700}'..='\u{2ebe0}')
+            .chain('\u{30000}'..='\u{323af}')
+            .chain('\u{f0000}'..='\u{ffffd}');
+        let missing: Vec<char> = missing.take(n).collect();
+        let lines = missing.chunks(500).zip(1..);
+        let lines = lines.map(|(l, i)| format!("<text y=\"{}\">{}</text>\n", i * 5, l.iter().collect::<String>()));
+        put(name, params, expect, look, document(1000, 1000, LATIN, "", &lines.collect::<String>()));
+    }
     let depth = size.of(1000, 30);
     let nested = |open: &str| {
         let text = "Nested text ".repeat(size.of(1000, 10));
@@ -429,20 +449,30 @@ fn texts(size: Size) -> Vec<Input> {
             })
         }),
     );
+    // 空白だけで上限を超えて断ることがあるので、空の tspan とは別の文書にする（1 つにすると、後ろの text まで届かない）
     put(
         "text-spaces-1000000",
-        "200×100・xml:space=\"preserve\" の空白 100 万字と、中身のない tspan 10 万個",
+        "200×100・xml:space=\"preserve\" の空白 100 万字と A",
         Either,
-        "描くもののない字と区切りの手間（空白にも字形の幅がある・空の tspan 10 万個は自分の区切りを持たない。それでも A と B は別の区切り：ADR-227 (4)）",
+        "描くもののない字の手間（空白にも字形の幅がある）",
         document(200, 100, LATIN, "", &{
             let spaces = " ".repeat(size.of(1_000_000, 300));
+            format!("<text xml:space=\"preserve\" y=\"50\">{spaces}A</text>")
+        }),
+    );
+    put(
+        "text-empty-tspans-100000",
+        "200×100・A と B の間に、中身のない tspan 10 万個",
+        Draw,
+        "空の tspan は自分の区切りを持たない（10 万個にならない）。それでも A と B は別の区切り（ADR-227 (4)）",
+        document(200, 100, LATIN, "", &{
             let empty = "<tspan/>".repeat(size.of(100_000, 50));
-            format!("<text xml:space=\"preserve\" y=\"50\">{spaces}A</text>\n<text y=\"80\">A{empty}B</text>")
+            format!("<text y=\"80\">A{empty}B</text>")
         }),
     );
     put(
         "text-extreme-numbers",
-        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さ・線の太さを、±1e38・3.4e38・1e-38・0・-1 にした text 1 つずつ",
+        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さ・線の太さを、±1e38・3.4e38・1e-38・0・-1 にした text 1 つずつ（y のほかは y=\"100\"）",
         Either,
         "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）",
         document(400, 200, LATIN, "font-size=\"20\"", &{
@@ -461,7 +491,12 @@ fn texts(size: Size) -> Vec<Input> {
             ];
             let numbers = ["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"];
             let all = names.iter().flat_map(|a| numbers.iter().map(move |v| (a, v)));
-            all.map(|(a, v)| format!("<text {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")).collect::<String>()
+            all.map(|(a, v)| {
+                // 図の中に置く（基線が 0 のままだと、字はほぼ全部が図の上に出て、描く段が飛ばす）
+                let place = if *a == "y" { "" } else { " y=\"100\"" };
+                format!("<text{place} {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")
+            })
+            .collect::<String>()
         }),
     );
     put(
@@ -561,7 +596,7 @@ fn texts(size: Size) -> Vec<Input> {
     );
     put(
         "text-filtered-tile",
-        "400×200・約 1,000 字の text × 10 の 400×200 のタイルの pattern で塗った全面の rect 100 個に、ぼかしの filter を掛ける（約 100 万字）",
+        "400×200・約 1,000 字の text × 10 の 400×200 のタイルの pattern で塗った全面の rect 100 個に、ぼかしの filter を掛ける（木を作る手間は約 100 万字の分で、塗るタイルは 1 枚を共有する）",
         Draw,
         "filter の中の pattern のタイルの文字の見積もりの漏れ",
         document(400, 200, LATIN, "", &{
@@ -746,14 +781,15 @@ mod tests {
             ("text-marks-100000", "\u{301}", 100_000),
             ("text-marks-sorted-100000", "\u{345}\u{301}\u{323}\u{327}\u{334}", 20_000),
             ("text-families-100000", ",F", 99_999),
-            ("text-settings-inherited", "' 1", 110_000),
+            ("text-settings-inherited", "' 1", 100_000),
+            ("text-axes-inherited", "' 1", 10_000),
             ("text-nested-rotate-1000", " rotate=\"5\"", 1000),
             ("text-nested-length-1000", " textLength=\"5000\">a<", 999),
             ("text-nested-shift-1000", " dx=\"1\" dy=\".1\">a<", 999),
             ("text-x-list-1000000", "9 ", 999_999),
             ("text-marker-10000", "L", 10_001),
             ("text-tref-10000", "<tref ", 10_000),
-            ("text-spaces-1000000", "<tspan/>", 100_000),
+            ("text-empty-tspans-100000", "<tspan/>", 100_000),
             ("font-huge-glyphs", "font-size=\"1000\"", 1),
             ("font-huge-glyphs-256", "font-size=\"256\"", 1),
             ("font-huge-glyphs-20", "font-size=\"20\"", 1),
@@ -767,5 +803,59 @@ mod tests {
         assert_eq!([faces("font-same-family-4096"), faces("font-faces-4097")], [4096, 4097]);
         let names: Vec<&str> = all.iter().map(|i| i.name).collect();
         assert_eq!(distinct(names.clone()), names.len(), "名前が重なる");
+    }
+
+    /// 入力 1 つの形：字の数・要素の数・違う要素（名前と属性）の数・いちばん長い属性の値・書体の数とバイト数・根の家の並び（頭の
+    /// 40 字）・使う要素と属性と CSS の性質の名前。
+    fn shape(i: &Input) -> String {
+        let (mut chars, mut tags, mut longest) = (0, Vec::new(), 0);
+        let mut names = std::collections::BTreeSet::new();
+        for piece in i.svg.split('<').skip(1) {
+            let (tag, text) = piece.split_once('>').expect("要素の終わり");
+            chars += text.chars().filter(|&c| c != '\n').count();
+            if tag.starts_with('/') {
+                continue;
+            }
+            tags.push(tag);
+            names.insert(tag.split([' ', '/']).next().unwrap_or_default().to_string());
+            // 属性の値に `"` はない
+            for pair in tag.split('"').collect::<Vec<_>>().as_chunks::<2>().0 {
+                let (name, value) = (pair[0].trim().trim_end_matches('='), pair[1]);
+                let name = name.rsplit(' ').next().unwrap_or_default();
+                longest = longest.max(value.len());
+                names.insert(format!("@{name}"));
+                if name == "style" {
+                    let properties = value.split(';').filter_map(|p| p.split_once(':'));
+                    names.extend(properties.map(|p| format!(":{}", p.0.trim())));
+                }
+            }
+        }
+        let (count, bytes) = (i.fonts.len(), i.fonts.iter().map(Vec::len).sum::<usize>());
+        let names = names.into_iter().collect::<Vec<_>>().join(" ");
+        let family: String = values(&i.svg, "font-family")[0].chars().take(40).collect();
+        let all = tags.len();
+        format!(
+            "字 {chars}・要素 {all}・違う要素 {}・長い値 {longest}・書体 {count}（{bytes}）・家 {family}：{names}",
+            distinct(tags)
+        )
+    }
+
+    /// 大きい版も小さい版も、`shapes.txt` に書いた形のまま。作り方を変えたら、出た行に直す：字・要素・書体の量が減ったり、狙いの
+    /// 属性が消えたりしたら、爆弾が弱くなっていないかを見る。
+    #[test]
+    fn inputs_have_the_recorded_shapes() {
+        let mut lines = Vec::new();
+        for (size, mark) in [(Size::Full, "大"), (Size::Small, "小")] {
+            for i in bombs(size).iter().chain(&benches(size)) {
+                lines.push(format!("{} {mark} {}", i.name, shape(i)));
+                // 書体の爆弾は、どれも自分の書体を名指しする
+                assert!(i.fonts.is_empty() || i.svg.contains("font-family=\"'Sumie Bomb'\""), "{}", i.name);
+            }
+        }
+        lines.sort_unstable();
+        let recorded: Vec<&str> = include_str!("text_bombs/shapes.txt").lines().collect();
+        let changed: Vec<&String> = lines.iter().filter(|l| !recorded.contains(&l.as_str())).collect();
+        let gone: Vec<&&str> = recorded.iter().filter(|r| !lines.iter().any(|l| l == *r)).collect();
+        assert!(changed.is_empty() && gone.is_empty(), "shapes.txt と違う。\n今：{changed:#?}\n記録：{gone:#?}");
     }
 }
