@@ -1004,6 +1004,42 @@ fn folded_curves_keep_their_round_tips() {
     assert!(tips > 700, "{tips}");
 }
 
+/// 始めの点と真ん中の尖点が、どちらも原点に来る 3 次（制御点が 0・b・−2b・3b の並び）も、先が丸まる：分けた部分の点からは、丸めの
+/// 残りの大きさが分からない。
+#[test]
+fn cusps_at_the_origin_keep_their_round_tips() {
+    let p = Point::new;
+    let l = Transform { a: 256.0, b: 0.0, c: 0.0, d: 256.0, e: 0.0, f: 0.0 };
+    let mut bad = Vec::new();
+    // 閉じる側（字形の向き）の両方で。閉じる線は、角の尖りが先を覆わないように、ほとんど折り返す
+    for side in [-0.01, 0.01] {
+        for (x, y) in (-60..=60).flat_map(|x| (-60..=60).map(move |y| (x, y))) {
+            let len = f64::from(x).hypot(f64::from(y));
+            if len < 30.0 {
+                continue;
+            }
+            let (u, on) = (p(f64::from(x) / len, f64::from(y) / len), |t: i32| {
+                p(f64::from(x * t) / 1000.0, f64::from(y * t) / 1000.0)
+            });
+            let build = |w: &mut PathWriter<'_, '_>| {
+                w.move_to(on(3)).unwrap();
+                w.cubic_to(on(-2), on(1), on(0)).unwrap();
+                w.line_to(p(on(3).x - u.y * side, on(3).y + u.x * side)).unwrap();
+                w.close().unwrap();
+            };
+            let (bold, _) = rings(&build, synth(0.0, 1.0 / 32.0), &l, NONE);
+            // 尖点は原点。外は −u の向き
+            if [(3.2, 0.0), (2.1, 2.3), (2.1, -2.3)]
+                .iter()
+                .any(|&(out, side)| bold.winding(p(-u.x * out - u.y * side, -u.y * out + u.x * side)) == 0)
+            {
+                bad.push((x, y, side));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} {bad:?}", bad.len());
+}
+
 /// 後ろか前の 3 点が重なる 3 次曲線（まっすぐな辺）の四角は、線で書いた四角と同じに太る（角の向きを丸めの残りから読まない）。
 #[test]
 fn cubics_with_three_equal_points_widen_like_lines() {
@@ -1201,6 +1237,23 @@ fn shapes_pay_for_every_step() {
     }
 }
 
+/// 点を置かずに飛ばす弦も、点 1 つの手間を払う。
+#[test]
+fn skipped_chords_pay_too() {
+    let b = budget();
+    // 行って戻る先が、始めの半分の 3 本目の弦の真ん中：輪ごとに 1 本を飛ばす
+    let coords = [0.3, 0.3, 0.37, 0.3, 0.28, 0.3, 0.3, 0.7];
+    let path = PathRef { verbs: &[MOVE, QUAD, LINE, CLOSE], coords: &coords };
+    let shape = GlyphShape::new(&b, path, synth(0.0, 1.0 / 32.0), &upright(256.0)).unwrap();
+    let (start, mut out) = (b.work(), Rings::default());
+    shape.draw(&b, NONE, &mut out).unwrap();
+    let points = (out.count() + out.0.len() as u64) * cost::FLATTEN_POINT;
+    let ring = 3 * cost::JOIN_TANGENT + 2 * cost::GLYPH_WIDEN;
+    let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
+    let paid = 4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring);
+    assert_eq!(b.work() - start - points - paid, u64::from(OUTER + INNER) * cost::FLATTEN_POINT);
+}
+
 /// 半分の中で S の字に曲がる 3 次は、端の向きが揃っていても、まっすぐとみなさない（外の輪は曲線のすぐ横を通る）。
 #[test]
 fn an_s_shaped_half_is_not_straight() {
@@ -1247,7 +1300,7 @@ fn raw_outlines_stay_in_the_limits() {
         } else {
             upright(40.0)
         };
-        let s = [PLAIN, synth(0.25, 0.04), Synth { slant: i32::MIN, bold: i32::MAX }][k % 3];
+        let s = [PLAIN, synth(0.25, 0.04), Synth { slant: i32::MIN, bold: i32::MAX }][k / 3 % 3];
         let b = budget();
         let shape = GlyphShape::new(&b, PathRef { verbs: &verbs, coords: &coords }, s, &l).unwrap();
         let (start, mut out) = (b.work(), Count::default());

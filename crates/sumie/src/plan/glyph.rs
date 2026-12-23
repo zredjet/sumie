@@ -659,6 +659,8 @@ impl Side {
 /// 太字の曲線を [`PARTS`] に分けた部分。
 fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
     let seg = *seg;
+    // 点の計算の丸めの残りは、部分の点でなく、分ける前の制御点の座標の大きさで決まる（部分の点は原点に集まりうる）
+    let noise = NOISE * spread(&seg);
     (0..PARTS).map(move |i| {
         let step = 1.0 / f64::from(PARTS);
         let (s, e) = (f64::from(i) * step, f64::from(i.saturating_add(1)) * step);
@@ -667,7 +669,7 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
         // 端とほとんど同じ制御点（真ん中の尖点・後ろの 3 点が重なる曲線）は、端に重ねる：丸めの残りを向きとして読まない
         let snap = |k: Point, end: Point| {
             let off = wide(Point::new(k.x - end.x, k.y - end.y));
-            if off <= NOISE * (wide(p) + wide(k) + wide(q)) { end } else { k }
+            if off <= noise { end } else { k }
         };
         match seg {
             // 部分の制御点は、始めの点から、始めの傾き × 幅 / 次数だけ進んだ点（終わりからも同じ）
