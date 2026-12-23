@@ -2,13 +2,16 @@
 //!
 //! 順は「S の節のたどり → **割り当て**（[`assign_places`]）→ 組版（H）→ **並べ方**（[`arrange_text`]）」。割り当ては書体を知らず、並べ方は
 //! 組んだ結果の数だけを使う。組んだ結果が拡大の倍率と字の位置に依るのは、割り当ての立てる 2 つの印だけを通して：`TextChar::placed`（`x`・`y`
-//! を書いた字）と `TextChar::apart`（倍率が 1 でないときの節の境）。倍率が違えば、組んだ結果も使い回せない。
+//! を書いた字）と `TextChar::apart`（倍率が 1 でないときの節の境と、一部の U+200C）。倍率が違えば、組んだ結果も使い回せない。
 //!
 //! 言葉：
 //! - **かけら**（[`TextPiece`]）：位置と回転を 1 度に受ける、続きの字。塗りと線を重ねる順の区切りでもある（P が、かけらごとに塗りの全部 →
 //!   線の全部の順で描く）
 //! - **まとまり**（[`PlacedCell`]）：分けられない 1 つ（結合の記号の付いた字・合字）。H の `RunGlyph::cluster` が同じ字形
-//! - **並び**：`x` か `y` を書いた字から、次のそういう字まで。`text-anchor` はこの単位で寄せる
+//! - **塊**：`x` か `y` を書いた字から、次のそういう字まで。`text-anchor` はこの単位で寄せる
+//!
+//! 節の境をまたぐまとまり（合字や記号が `tspan` の境をまたぐ）は、字形を前の部分に置き、残りの字は、そこから始まる新しいかけらの、長さ 0 の
+//! まとまりにする（[`Builder::run`]）。字形が 1 つもないかけらもできる。
 
 mod assign;
 mod length;
@@ -65,6 +68,21 @@ pub(crate) enum ChunkAnchor {
 
 impl Plain for ChunkAnchor {}
 
+/// 空白の残し方（`white-space` の計算した値）。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "T が作り、L が読む")]
+pub(crate) enum KeptSpaces {
+    /// まとめる（`normal`・`nowrap`・`pre-line`）
+    None,
+    /// `pre` と、`xml:space="preserve"`
+    Pre,
+    /// `pre-wrap`・`break-spaces`
+    Wrap,
+}
+
+impl Plain for KeptSpaces {}
+
 /// `lengthAdjust`。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +96,8 @@ pub(crate) enum LengthFit {
 
 impl Plain for LengthFit {}
 
-/// 要素 1 つ（`text`・`tspan`・`a` など）の、位置の指定。[`PlaceInput::spans`] に行きがけの順で並ぶ。
+/// 要素 1 つ（`text`・`tspan`・`a` など）の、位置の指定。[`PlaceInput::spans`] に行きがけの順で並ぶ。`a` と `display: contents` の要素は、位置の
+/// 並びも `textLength` も空にして渡す（Chrome は、書いてあっても読まない。159 の実測）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code, reason = "T が作り、L が読む")]
@@ -97,7 +116,9 @@ pub(crate) struct PlaceSpan {
     pub(crate) fit: LengthFit,
     /// `text-anchor` の計算した値
     pub(crate) anchor: ChunkAnchor,
-    pub(crate) pad: [u8; 6],
+    /// 残す要素に直に入る字では、U+200C の前などで切れる（[`assign_places`]）
+    pub(crate) keeps: KeptSpaces,
+    pub(crate) pad: [u8; 5],
 }
 
 impl Plain for PlaceSpan {}
@@ -125,8 +146,10 @@ pub(crate) struct RunLook {
     /// 1 em の大きさ（ユーザー単位。書体の大きさの調整か縮めた大文字の倍率を掛け、画面の px で切り捨てか四捨五入をしたもの）。0 にもなる
     /// （負の大きさ・小さな縮めた大文字など）
     pub(crate) size: f64,
-    /// 使った画面への倍率（`geometricPrecision` は 1）。`size` に掛けると、画面の px の大きさになる
+    /// 使った画面への倍率（`geometricPrecision` は 1）
     pub(crate) scale: f64,
+    /// 画面の px の、1 em の大きさ（`size` は、これを `scale` で割ったもの。四捨五入や切り捨ての元には、`size × scale` でなくこちらを使う）
+    pub(crate) px: f64,
     pub(crate) synth: Synth,
 }
 
@@ -247,8 +270,8 @@ fn number(budget: &Budget<'_>, n: usize) -> Result<u32, Error> {
     u32::try_from(n).map_err(|_| budget.too_large())
 }
 
-/// 画面への倍率：描く変形の線形の部分 [a, b, c, d] から √((a² + b² + c² + d²) ÷ 2)（B4）。Chrome は変形の数を f32 で持つので、先に
-/// f32 に丸める。
+/// 画面への倍率：`text` の座標から文書の画素までの変形（根の viewBox を含み、書き出しの倍率を含まない）の線形の部分 [a, b, c, d] から
+/// √((a² + b² + c² + d²) ÷ 2)（B4）。Chrome は変形の数を f32 で持つので、先に f32 に丸める。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn text_scale(linear: [f64; 4]) -> f64 {
     let [a, b, c, d] = linear.map(|v| f64::from(v as f32));
@@ -272,7 +295,8 @@ fn cut_px(size: f64, s: f64) -> f64 {
 }
 
 /// 区切りの 1 em の大きさ（画面の px）：書体の大きさの調整を掛けてから、0.01 px へ切り捨てる。縮めた大文字だけは、整数の px へ四捨五入する（.5 は
-/// 上。0 にもなる。積は f32。大きさの調整は見ないので、`run.scale` は 0.7 だけのはず。どちらも Chrome の実測）。
+/// 上。0 にもなる。積は f32 で、画面の px にしてから 0.7 を掛ける。大きさの調整は掛からないので、H は `run.scale` に 0.7 だけを入れる。どちらも
+/// Chrome の実測）。
 fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
     let size = math::max(bounded(size), 0.0);
     let scale = math::max(bounded(run.scale), 0.0);
@@ -281,6 +305,19 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
     }
     let small = f64::from(size as f32 * s as f32 * scale as f32);
     if small.is_finite() { (small + 0.5).floor() } else { size * s * scale }
+}
+
+/// f32 に丸めた値（あふれれば、そのまま）。
+fn narrow(v: f64) -> f64 {
+    let narrow = f64::from(v as f32);
+    if narrow.is_finite() { narrow } else { v }
+}
+
+/// 進んだ長さに足す 1 つ（字形の送り・字の間・語の間。画面の px）：f32 に丸めてから、1/65,536 px の 0 の側へ切り捨てる（Chrome の実測）。
+/// かけらの幅の切り上げ（[`cut_width`]）が 1/64 px の境のどちらに来るかは、この切り捨てで決まる。字ごとに切れる文では、その 1 目盛りが字の数だけ
+/// 積もる。
+fn cut_step(px: f64) -> f64 {
+    (narrow(px) * 65536.0).trunc() / 65536.0
 }
 
 /// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
@@ -294,7 +331,7 @@ fn cut_width(px: f64) -> f64 {
 pub(crate) const JOINED_SCRIPT: u32 = 1 << 7;
 
 /// まとまりの後ろに、字の間と語の間を足すか（`c` はまとまりの始めの字）。語の間は U+0020 と U+00A0 だけ。字の間は、つながる文字と、
-/// 幅のない見えない字（BMP の Default_Ignorable と U+FFFC）には足さない（Chrome 159 の実測）。
+/// 見えない字（BMP の Default_Ignorable と U+FFFC）には足さない（Chrome 159 の実測）。
 fn takes_spacing(c: char, run_marks: u32) -> (bool, bool) {
     if c == ' ' || c == '\u{a0}' {
         return (true, true);
@@ -303,10 +340,10 @@ fn takes_spacing(c: char, run_marks: u32) -> (bool, bool) {
     (run_marks & JOINED_SCRIPT == 0 && !hidden, false)
 }
 
-/// 続きの字の、進んだ長さの数え：書体の単位の送り（整数）・`trak` を足した回数・字の間と語の間の数。長さにするときに 1 度だけ掛ける。
+/// 続きの字の、進んだ長さの数え：送りの和（画面の px。[`cut_step`] の値を、字形の順に足す）・`trak` を足した回数・字の間と語の間の数。
 #[derive(Debug, Clone, Copy, Default)]
 struct Advance {
-    units: i64,
+    px: f64,
     tracks: u32,
     letters: u32,
     words: u32,
@@ -317,18 +354,27 @@ struct Advance {
 struct Ruler {
     /// 書体の単位 1 つ
     unit: f64,
+    /// 1 em の大きさ（画面の px。f32）と、画面への倍率・1 em の単位の数
+    px: f64,
+    scale: f64,
+    em: u32,
     track: f64,
+    /// 字の間と語の間（画面の px。[`cut_step`] の値）
     letter: f64,
     word: f64,
 }
 
 impl Ruler {
-    /// `size` は 1 em の大きさ（ユーザー単位）、`s` は画面への倍率。文字の大きさがちょうど 0 のときだけ、字の間と語の間は倍率で割れる
+    /// `px` は 1 em の大きさ（画面の px）、`s` は画面への倍率。文字の大きさがちょうど 0 のときだけ、字の間と語の間は倍率で割れる
     /// （Chrome の実測）。
-    fn new(run: &ShapedRun, style: Option<&TextStyle>, size: f64, s: f64) -> Ruler {
-        let gap = |v: f64| if style.is_some_and(|s| bounded(s.size) == 0.0) { bounded(v) / s } else { bounded(v) };
+    fn new(run: &ShapedRun, style: Option<&TextStyle>, px: f64, s: f64) -> Ruler {
+        let thin = style.is_some_and(|s| bounded(s.size) == 0.0);
+        let gap = |v: f64| cut_step(if thin { bounded(v) } else { bounded(v) * s });
         Ruler {
-            unit: if run.em == 0 { 0.0 } else { size / f64::from(run.em) },
+            unit: if run.em == 0 { 0.0 } else { px / s / f64::from(run.em) },
+            px: narrow(px),
+            scale: s,
+            em: run.em,
             track: bounded(run.track),
             letter: style.map_or(0.0, |s| gap(s.letter_spacing)),
             word: style.map_or(0.0, |s| gap(s.word_spacing)),
@@ -337,10 +383,13 @@ impl Ruler {
 
     /// 進んだ長さ。`shift` は字形のずれ（書体の単位）。`trak` の足し方を直すのはここだけ。
     fn length(&self, a: &Advance, shift: i32) -> f64 {
-        let units = a.units.saturating_add(i64::from(shift)) as f64;
-        (units + f64::from(a.tracks) * self.track) * self.unit
-            + f64::from(a.letters) * self.letter
-            + f64::from(a.words) * self.word
+        (a.px + f64::from(a.letters) * self.letter + f64::from(a.words) * self.word) / self.scale
+            + (f64::from(shift) + f64::from(a.tracks) * self.track) * self.unit
+    }
+
+    /// 字形 1 つの送り（画面の px）。
+    fn step(&self, units: i32) -> f64 {
+        if self.em == 0 { 0.0 } else { cut_step(f64::from(units) * self.px / f64::from(self.em)) }
     }
 }
 
@@ -430,7 +479,8 @@ struct Builder<'a, 'b> {
 
 /// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
 /// 区切り（[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。区切りは、字も字形も、
-/// 0 から終わりまで順にすき間なく並ぶこと：そうでなければ、答えにもすき間や重なりができる（重なりで見積もりを超えれば `Limit` で止まる）。
+/// 0 から終わりまで順にすき間なく並び、区切りの中の字形は `cluster` の小さい順に並ぶこと：そうでなければ、答えにもすき間や重なりができる
+/// （重なりで見積もりを超えれば `Limit` で止まる）。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn arrange_text<'b>(
     budget: &'b Budget<'b>,
@@ -465,9 +515,9 @@ pub(crate) fn arrange_text<'b>(
         let precise = style.is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
         let s = if precise { 1.0 } else { screen };
         let px = run_px(style.map_or(0.0, |s| s.size), s, run);
-        let look = RunLook { size: bounded(px / s), scale: s, synth: synth_amount(run.marks, px) };
+        let look = RunLook { size: bounded(px / s), scale: s, px: bounded(px), synth: synth_amount(run.marks, px) };
         b.out.runs.push(look)?;
-        let ruler = Ruler::new(run, style, look.size, s);
+        let ruler = Ruler::new(run, style, px, s);
         b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
     }
     b.close_piece()?;
@@ -478,8 +528,7 @@ pub(crate) fn arrange_text<'b>(
 impl<'b> Builder<'_, 'b> {
     /// 区切り 1 つの、まとまりと字形を足す。
     ///
-    /// まとまりの途中に文字の節の頭があれば（合字や記号が `tspan` の境をまたぐ）、字形は前の部分に置き、残りの字は、そこから始まる新しい
-    /// かけらの、長さ 0 のまとまりにする。次のまとまりは、`x`・`y` を書いた字か節の頭でなければ、そのかけらに続く（書いた `rotate` は
+    /// まとまりの途中に文字の節の頭があれば、字形は前の部分に置き、残りの字は、そこから始まる新しいかけらの、長さ 0 のまとまりにする。次のまとまりは、`x`・`y` を書いた字か節の頭でなければ、そのかけらに続く（書いた `rotate` は
     /// 効かず、`dx`・`dy` はさらに次へ送る）。Chrome 159 の実測。
     fn run(
         &mut self,
@@ -520,7 +569,7 @@ impl<'b> Builder<'_, 'b> {
                 let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
                 let source = number(self.budget, at(run.glyphs.from).saturating_add(g))?;
                 self.out.glyphs.push(PlacedGlyph { x, y, glyph: source, run: no, piece, pad: 0 })?;
-                gone.units = gone.units.saturating_add(i64::from(glyph.pos.x_advance));
+                gone.px += ruler.step(glyph.pos.x_advance);
                 g = g.saturating_add(1);
             }
             if !tail {
@@ -670,7 +719,7 @@ impl<'b> Builder<'_, 'b> {
             w.y = y;
             first = false;
         }
-        // 寄せ：並びごとに（端を求めるのと、動かすのとで 2 度）
+        // 寄せ：塊ごとに（端を求めるのと、動かすのとで 2 度）
         let mut toll = Toll::new(works.len().saturating_mul(2), cost::LENGTH_STEP);
         let mut from = 0usize;
         while let Some(head) = works.get(from) {
@@ -730,7 +779,7 @@ impl TextPiece {
         (bounded(self.x + self.stretch * (u * cos - v * sin)), bounded(self.y + (u * sin + v * cos)))
     }
 
-    /// 字形の線形の変形 [a, b, c, d]：1 em の座標（縦は上向き）の輪郭を、大きさ `size` で回し、横に伸ばす（縦は下向きになる）。原点は
+    /// 字形の線形の変形 [a, b, c, d]：1 em の座標（縦は上向き）の輪郭を、大きさ `size`（[`RunLook::size`]）で回し、横に伸ばす（縦は下向きになる）。原点は
     /// [`PlacedGlyph`]。
     pub(crate) fn linear(&self, size: f64) -> [f64; 4] {
         let (cos, sin) = turn_of(self.rotate);

@@ -55,10 +55,19 @@ struct At {
     length: f64,
     fit: LengthFit,
     anchor: ChunkAnchor,
+    keeps: KeptSpaces,
 }
 
 fn at_chars(from: u32, to: u32) -> At {
-    At { from, to, lists: [&[]; 5], length: 0.0, fit: LengthFit::Spacing, anchor: ChunkAnchor::Start }
+    At {
+        from,
+        to,
+        lists: [&[]; 5],
+        length: 0.0,
+        fit: LengthFit::Spacing,
+        anchor: ChunkAnchor::Start,
+        keeps: KeptSpaces::None,
+    }
 }
 
 impl At {
@@ -86,6 +95,9 @@ impl At {
     }
     fn anchor(self, anchor: ChunkAnchor) -> At {
         At { anchor, ..self }
+    }
+    fn keeps(self) -> At {
+        At { keeps: KeptSpaces::Pre, ..self }
     }
 }
 
@@ -176,7 +188,8 @@ fn lay(c: &Case) -> Laid {
                 length: s.length,
                 fit: s.fit,
                 anchor: s.anchor,
-                pad: [0; 6],
+                keeps: s.keeps,
+                pad: [0; 5],
             }
         })
         .collect();
@@ -396,6 +409,108 @@ fn nodes_of_one_parent_are_shaped_together() {
     assert_eq!(heads(&[(0, 4), (1, 3), (1, 2)]), [false, true, true, true]);
 }
 
+/// 組みを切る字と、かけらの始めの字。`text` は、U+200C を `~`、結合の記号を `^` で書く。
+fn joiner_cuts(text: &str, spans: &[At], nodes: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let text: &'static str = Box::leak(text.replace('~', "\u{200c}").replace('^', "\u{323}").into_boxed_str());
+    let mut c = Case::new(text, spans);
+    c.nodes = nodes.to_vec();
+    let l = lay(&c);
+    let apart = (0..).zip(&l.apart).filter(|c| *c.1).map(|c| c.0).collect();
+    (apart, l.starts())
+}
+
+/// 空白を残す書き方の U+200C の前では、倍率によらず、組みもかけらも切れる。見るのは直の親だけ。字の間が負の文では、かけらが分かれるので、
+/// 文の始まりが動く（Chrome の実測：Noto Sans 10.3 px の `abc`+U+200C+`def` を字の間 −9 で書くと、始まりが 10 px 違う）。
+#[test]
+fn kept_spaces_split_before_the_joiner() {
+    let all = |n| at_chars(0, n);
+    assert_eq!(joiner_cuts("ab~cd", &[all(5).keeps()], &[0]), (vec![2], vec![0, 2]));
+    assert_eq!(joiner_cuts("ab~cd", &[all(5)], &[0]), (vec![], vec![0]));
+    assert_eq!(joiner_cuts("ab~cd", &[all(5).keeps(), at_chars(1, 4)], &[0, 1, 4]), (vec![], vec![0, 1, 4]));
+    assert_eq!(joiner_cuts("ab~cd", &[all(5), at_chars(1, 4).keeps()], &[0, 1, 4]), (vec![2], vec![0, 1, 2, 4]));
+    assert_eq!(joiner_cuts("a~~^b", &[all(5).keeps()], &[0]), (vec![1, 2], vec![0, 1, 2]));
+    let mut scaled = Case::new("ab\u{200c}cd", &[all(5).keeps()]);
+    scaled.scale = 2.0;
+    assert_eq!(lay(&scaled).apart, [false, false, true, false, false]);
+    // 文の頭の U+200C と、ほかの見えない字では切れない
+    for text in ["\u{200c}ab", "a\u{200d}b", "a\u{200b}b", "a\u{2060}b"] {
+        let l = lay(&Case::new(text, &[at_chars(0, 3).keeps()]));
+        assert_eq!((l.starts(), l.apart), (vec![0], vec![false; 3]), "{text:?}");
+    }
+    // 字ごとに 5 − 9 = −4 進む（U+200C の後ろにも字の間は入らない）：2 つに分かれると、左の端は 2 つ目の始まり
+    let tight = |spans: &[At]| {
+        let glyphs: Glyphs = (0..5).map(|i| (i, if i == 2 { 0 } else { 500 }, [0, 0])).collect();
+        lay(&Case::new("ab\u{200c}cd", spans).glyphs(&glyphs).style(|s| s.letter_spacing = -9.0)).heads()
+    };
+    assert_eq!(tight(&[at_chars(0, 5)]), [(0, 0.0, 0.0)]);
+    assert_eq!(tight(&[at_chars(0, 5).keeps()]), [(0, 8.0, 0.0), (2, 0.0, 0.0)]);
+}
+
+/// 文字の節の頭の U+200C は、空白の書き方にも倍率にもよらず、組みを切る（Chrome の実測：カーニングを入れた `A<tspan>&#x200c;V</tspan>` の V は、
+/// `AV` でなく、送りだけの所に来る。U+200D・U+200B・U+2060 では切れない）。
+#[test]
+fn joiners_break_shaping_at_node_heads() {
+    let all = |n| at_chars(0, n);
+    assert_eq!(joiner_cuts("a~b", &[all(3), at_chars(1, 3)], &[0, 1]).0, [1]);
+    assert_eq!(joiner_cuts("a~b", &[all(3)], &[0, 1]).0, [1]);
+    assert_eq!(joiner_cuts("a~b", &[all(3)], &[0, 2]).0, []);
+    assert_eq!(joiner_cuts("a~~b", &[all(4)], &[0, 1]).0, [1]);
+    assert_eq!(joiner_cuts("a^b", &[all(3)], &[0, 1]).0, []);
+    for text in ["a\u{200d}b", "a\u{200b}b", "a\u{2060}b"] {
+        assert_eq!(joiner_cuts(text, &[all(3)], &[0, 1]).0, [], "{text:?}");
+    }
+}
+
+/// `pre-wrap`・`break-spaces` の、文の頭に続く空白のすぐ後ろでは、組みは続くが、かけらは切れる（Chrome の実測：Times New Roman 40 px の
+/// 「 AV」で、カーニングは残り、A が `pre` より 1/64 px 右に来る。字の間が負なら、始まりが 1 字分の送りだけ違う）。
+#[test]
+fn leading_spaces_stand_alone_when_wrapped() {
+    let wrap = |s: At| At { keeps: KeptSpaces::Wrap, ..s };
+    let cuts = |text: &str| joiner_cuts(text, &[wrap(at_chars(0, text.chars().count() as u32))], &[0]);
+    assert_eq!(cuts("  ab c"), (vec![], vec![0, 2]));
+    assert_eq!(cuts("a  b "), (vec![], vec![0]));
+    assert_eq!(cuts("   "), (vec![], vec![0]));
+    assert_eq!(cuts("\u{a0} ab"), (vec![], vec![0]));
+    assert_eq!(cuts("  ~ab"), (vec![2], vec![0, 2]));
+    assert_eq!(cuts(" ^ab"), (vec![1], vec![0, 1]));
+    assert_eq!(cuts("~ ab"), (vec![], vec![0]));
+    assert_eq!(joiner_cuts("  ab", &[at_chars(0, 4).keeps()], &[0]).1, [0]);
+    // 節をまたがない。2 字目より後ろのどこかに `x`・`y` を書くと、切れない
+    let parted = |s: At| joiner_cuts("  ab", &[wrap(at_chars(0, 4)), s], &[0, 3]).1;
+    assert_eq!(parted(at_chars(3, 4)), [0, 2, 3]);
+    assert_eq!(parted(at_chars(3, 4).x(&[9.0])), [0, 3]);
+    assert_eq!(parted(at_chars(3, 4).y(&[9.0])), [0, 3]);
+    assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4))], &[0, 1]).1, [0, 1]);
+    assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4).y(&[1.0; 2]))], &[0]).1, [0, 1]);
+    assert_eq!(joiner_cuts("  ab", &[wrap(at_chars(0, 4).dx(&[1.0; 2]))], &[0]).1, [0, 1, 2]);
+}
+
+/// 空白を残す書き方の節の途中の字に `x`・`y` を書くと、その節のそれより後ろの U+200C では切れない。節の頭の字と、U+200C とその記号のすぐ後ろの字に
+/// 書いたものは数えず、`dx`・`rotate` も数えない（Chrome の実測）。
+#[test]
+fn written_positions_keep_the_joiner_attached() {
+    const ONES: [f64; 9] = [1.0; 9];
+    let cuts = |text: &str, n: usize| {
+        let count = text.chars().count() as u32;
+        joiner_cuts(text, &[at_chars(0, count).y(&ONES[..n]).keeps()], &[0]).0
+    };
+    assert_eq!(cuts("abc~d~e", 1), [3, 5]);
+    assert_eq!(cuts("abc~d~e", 2), []);
+    assert_eq!(cuts("a~bcd~e", 3), [1, 5]);
+    assert_eq!(cuts("a~bcd~e", 4), [1]);
+    assert_eq!(cuts("~a~b", 4), [2]);
+    assert_eq!(cuts("a~^b~c", 4), [1, 4]);
+    assert_eq!(cuts("a^b~c", 2), [3]);
+    assert_eq!(cuts("a^b~c", 3), []);
+    // 切れない所では、かけらも続く
+    let turned = [at_chars(0, 5).dx(&ONES[..2]).rotate(&[0.0]).keeps()];
+    assert_eq!(joiner_cuts("ab~cd", &turned, &[0]).0, [2]);
+    let held = at_chars(0, 5).x(&ONES[..2]).keeps();
+    assert_eq!(joiner_cuts("ab~cd", &[held], &[0]), (vec![], vec![0, 1]));
+    // 節が替われば、また切れる
+    assert_eq!(joiner_cuts("ab~cd~e", &[at_chars(0, 7).x(&ONES[..2]).keeps()], &[0, 3]).0, [5]);
+}
+
 /// 前の字に付いて、書いた位置を読み飛ばす字と、読む字（Chrome の実測）。
 #[test]
 fn extending_chars_take_no_position() {
@@ -550,6 +665,25 @@ fn a_cluster_turns_as_one() {
     assert!((l.glyphs[1].x - 102.0).abs() < 1e-9 && (l.glyphs[1].y - 54.0).abs() < 1e-9);
     let m = l.pieces[0].linear(10.0);
     assert!((m[0]).abs() < 1e-9 && (m[1] - 10.0).abs() < 1e-9 && (m[2] - 10.0).abs() < 1e-9 && m[3].abs() < 1e-9);
+}
+
+/// 字形の線形の変形は、縦を裏返し、回してから横だけ伸ばす。原点の置き方（[`TextPiece::point`]）と同じ変形。
+#[test]
+fn glyphs_turn_then_stretch() {
+    // 幅 5 を 20 に伸ばす
+    let piece = |degrees: f64| {
+        let e = at_chars(0, 1).rotate(Box::leak(Box::new([degrees]))).length(20.0, LengthFit::SpacingAndGlyphs);
+        lay(&Case::new("a", &[e])).pieces[0]
+    };
+    assert_eq!(piece(0.0).linear(10.0), [40.0, 0.0, 0.0, -10.0]);
+    let (p, half) = (piece(30.0), 0.75f64.sqrt());
+    let want = [p.stretch * 10.0 * half, 5.0, p.stretch * 5.0, -10.0 * half];
+    let m = p.linear(10.0);
+    assert!(p.stretch > 1.0 && m.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{m:?} {want:?}");
+    // 1 em の点 (0.3, 0.7) は、かけらの中の (3, −7)
+    let q = p.point(turn_of(p.rotate), 3.0, -7.0);
+    let to = [p.x + m[0] * 0.3 + m[2] * 0.7, p.y + m[1] * 0.3 + m[3] * 0.7];
+    assert!((q.0 - to[0]).abs() < 1e-9 && (q.1 - to[1]).abs() < 1e-9, "{q:?} {to:?}");
 }
 
 /// 切れる所の全部と、切れない所。
@@ -730,6 +864,11 @@ fn sizes_are_cut_on_screen() {
     assert!(near(size(15.0, 2.0, marks::SMALL, true).size, 11.0));
     // 積は f32（f64 なら 31.499… → 31）
     assert!(near(size(45.0, 1.0, marks::SMALL, false).size, 32.0));
+    // 画面の px にしてから 0.7 を掛ける（先に 0.7 を掛けると、f32 の積は 31 と 74 になる）
+    assert_eq!((size(18.0, 2.5, marks::SMALL, false).px, size(100.0, 1.05, marks::SMALL, false).px), (32.0, 73.0));
+    // `size × scale` では、ちょうどに戻らない（29.999…）
+    let look = size(25.0, 1.2, 0, false);
+    assert_eq!((look.px, look.scale), (30.0, 1.2));
     // 先に 0.01 px へ切り捨てると 12.495 → 12 になる
     assert!(near(size(17.8589, 1.0, marks::SMALL, false).size, 13.0));
     // 合成の太字の量も、画面の大きさで決まる（9 px 以下 1/24、36 px 以上 1/32）
@@ -746,6 +885,31 @@ fn sizes_are_cut_on_screen() {
     let mut c = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = 12.349);
     c.adjust = 1.5;
     assert!(near(lay(&c).runs[0].size, 18.52));
+}
+
+/// 字形の送りと字の間・語の間は、別々に、画面の px を f32 に丸めてから 1/65,536 px の 0 の側へ切り捨てる。1/64 px の境のすぐ上に来る字では、
+/// 切り上げの 1 目盛りが字の数だけ違う（Chrome の実測：Source Sans Pro 13.3333 px の数字は、どれも 6.625 px ずつ進む）。
+#[test]
+fn steps_are_cut_to_fixed_point() {
+    let step = |units: i32, size: f64, letter: f64, word: f64, scale: f64| {
+        let mut c = Case::new("\u{a0}\u{a0}", &[at_chars(0, 2).rotate(&[0.0])]);
+        c = c
+            .style(|s| (s.size, s.letter_spacing, s.word_spacing) = (size, letter, word))
+            .glyphs(&[(0, units, [0, 0]), (1, units, [0, 0])]);
+        c.scale = scale;
+        (lay(&c).pieces[1].x - lay(&c).pieces[0].x) * scale * 64.0
+    };
+    // 497 × 13.33 ÷ 1000 × 64 ＝ 424.00064
+    assert_eq!(step(497, 13.3333, 0.0, 0.0, 1.0), 424.0);
+    assert_eq!(step(497, 13.35, 0.0, 0.0, 1.0), 425.0);
+    // 1/64 px ＋ 0.9/65,536 px の間は 1 目盛り、1.1/65,536 px 余れば 2 目盛り
+    let past = |v: f64| 1.0 / 64.0 + v / 65536.0;
+    assert_eq!((step(0, 10.0, past(0.9), 0.0, 1.0), step(0, 10.0, past(1.1), 0.0, 1.0)), (1.0, 2.0));
+    assert_eq!((step(0, 10.0, 0.0, past(0.9), 1.0), step(0, 10.0, 0.0, past(1.1), 1.0)), (1.0, 2.0));
+    // 別々に切る（和を切ると 1.2/65,536 px 余る）・負の間は 0 の側へ・倍率を掛けてから切る
+    assert_eq!(step(0, 10.0, past(0.6), 0.6 / 65536.0, 1.0), 1.0);
+    assert_eq!(step(500, 10.0, -past(0.9), 0.0, 1.0), 319.0);
+    assert_eq!((step(0, 10.0, past(0.9) / 4.0, 0.0, 4.0), step(0, 10.0, past(1.1) / 4.0, 0.0, 4.0)), (1.0, 2.0));
 }
 
 /// 版に入る端の値：位置は 2⁹⁶ で頭打ち、`spacingAndGlyphs` の倍率は 2⁶⁰ まで、幅の切り上げは 2²⁵ px まで、画面への倍率は 2^±60 まで（外は 1）で、1 との
@@ -765,7 +929,7 @@ fn limits_are_fixed() {
     assert_eq!(lay(&big).runs[0].size, two(96));
     // 字の幅 5 と字の間。単精度に丸めてから切り上げるか、そのままか
     let width = |v: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.letter_spacing = v - 5.0)).pieces[0].width;
-    assert_eq!((width(two(25) - 2.5), width(two(25) + 1.0)), (two(25) - 2.0, two(25) + 1.0));
+    assert_eq!((width(two(25) - 3.0), width(two(25) + 1.0)), (two(25) - 4.0, two(25) + 1.0));
     let scale = |v: f64| {
         let mut c = Case::new("a", &[at_chars(0, 1)]);
         c.scale = v;
@@ -782,7 +946,7 @@ fn limits_are_fixed() {
     assert_eq!((at(5.0 * two(29) * 0.99), at(5.0 * two(29) * 1.01)), (2.0, 1.0));
 }
 
-/// 1 字ずつ回って寄せて広げる、いちばん重い形では、手間の見積もりの余りは 1 字あたり 2 度の書き直しより小さい（式の数を減らせば、見積もりを超える）。
+/// 1 字ずつ回って寄せて広げる、いちばん重い形では、手間の見積もりの余りは 1 字あたり 2 度の書き直しより小さい。
 #[test]
 fn the_estimate_is_tight() {
     let n = 2049u32;
@@ -810,6 +974,19 @@ fn mixed_nests_stay_within_the_estimate() {
             .collect();
         lay(&Case::new(text, &spans));
     }
+}
+
+/// 段の数は、子のうちいちばん深いもので数える：深い子のあとに浅い子が並んでも、手間は見積もりの内（[`lay`] が確かめる）。
+#[test]
+fn shallow_siblings_do_not_hide_the_depth() {
+    let (levels, n) = (400u32, 402u32);
+    let text: &'static str = Box::leak("a".repeat(n as usize).into_boxed_str());
+    let fit = |s: At| s.dx(&[1.0]).length(500.0, LengthFit::SpacingAndGlyphs);
+    let outer = (0..levels).map(|k| fit(at_chars(0, n - k)));
+    let leaves = (0..levels).rev().map(|k| fit(at_chars(n - k - 1, n - k)));
+    let mut c = Case::new(text, &outer.chain(leaves).collect::<Vec<_>>());
+    c.nodes = (0..n).collect();
+    lay(&c);
 }
 
 /// 16 段より外の近似でも、1 つ目のかけらの端は、外の `spacing` で残りと別に動く。中のかけらに幅がなければ、近似は正確なので、段を重ねても 1 段と同じ。

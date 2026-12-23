@@ -141,6 +141,19 @@ fn layout_survives_seeded_mutations() {
     assert!(compared > n / 4 && fitted > n / 8 && many > n / 8, "{compared}・{fitted}・{many}");
 }
 
+/// 割り当てと並べた結果のビットが、どのターゲットでも同じ（D1）：種と変異（どちらも、端の数と破った範囲を含む）の全部の数のダイジェスト。
+/// 値を変える変更をしたら、版の規則（determinism.md §8）を確かめて書き直す。
+#[test]
+fn layouts_have_the_pinned_bits() {
+    let seeds = seeds();
+    let seeds: Vec<&[u8]> = seeds.iter().map(|(_, d)| &d[..]).collect();
+    let mut all = 0u64;
+    for case in cases(0x5eed_0702, 4_000, &seeds, DICT, 600) {
+        all = (all ^ text_layout_ops(&case).digest).wrapping_mul(0x100_0000_01b3);
+    }
+    assert_eq!(format!("{all:016x}"), "96f0df29f895945c");
+}
+
 /// 決まった回数だけ読んだら立つ中止の印。
 struct AfterCalls(AtomicU32);
 

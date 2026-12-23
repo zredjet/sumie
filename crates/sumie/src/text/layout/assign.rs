@@ -6,9 +6,14 @@
 //! - 倍率が 1 でなければ、直の親が前の字と違う節の頭で、組みを切る（[`TextChar::apart`]。カーニングと合字は続かず、約物の詰めは続く。同じ値の
 //!   `tspan` が並んでいても切れる）。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision`・大きさ 0 の字では
 //!   続けて組む。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
-//! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字で切れる
+//! - U+200C の前では、倍率によらず組みを切る（[`TextChar::apart`]）所が 2 つある。1 つは文字の節の頭。もう 1 つは、空白を残す書き方
+//!   （[`PlaceSpan::keeps`]）の節の途中で、ここではかけらも切る。ただし、節の途中の字に `x`・`y` を書くと、そこから節の終わりまでは切らない
+//!   （U+200C とそれに付いた字のすぐ後ろの字に書いたものは数えない）
+//! - [`KeptSpaces::Wrap`] の、文の頭に続く空白のすぐ後ろでは、かけらだけを切る（同じ節の中だけ。文の 2 字目より後ろのどこかに `x`・`y` を書けば、
+//!   切らない）。すぐ後ろが結合の記号なら、空白とまとまらないように、組みも切る
+//! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字・上の 2 つの所で切れる
 
-use super::{ChunkAnchor, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
+use super::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -85,7 +90,9 @@ struct OpenSpan {
     /// `spacing` の `textLength` の中か
     spaced: bool,
     anchor: ChunkAnchor,
-    pad: [u8; 2],
+    /// [`PlaceSpan::keeps`]
+    keeps: KeptSpaces,
+    pad: [u8; 1],
 }
 
 impl Plain for OpenSpan {}
@@ -93,8 +100,8 @@ impl Plain for OpenSpan {}
 /// 開いている要素 1 つの大きさ（見積もりの式が読む）。
 pub(super) const OPEN_SIZE: u64 = size_of::<OpenSpan>() as u64;
 
-/// 字に位置を割り当て、`chars` の `placed`（頭の字と、`x` か `y` を書いた字）と `apart`（倍率が 1 でないときの、直の親が替わる節の頭）を
-/// 立てる。どちらの字でも組みを切る。答えの並びは `chars` と同じ長さ。
+/// 字に位置を割り当て、`chars` の `placed`（頭の字と、`x` か `y` を書いた字）と `apart`（倍率が 1 でないときの、直の親が替わる節の頭と、
+/// 節の頭か空白を残す書き方の U+200C）を立てる。どちらの字でも組みを切る。答えの並びは `chars` と同じ長さ。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn assign_places<'b>(
     budget: &'b Budget<'b>,
@@ -115,6 +122,10 @@ pub(crate) fn assign_places<'b>(
     // 前の字の、直の親
     let (mut opened, mut owner_before) = (0u32, 0u32);
     let scaled = usable_scale(place.scale) != 1.0;
+    // この節で、`x`・`y` を書いた字の後ろか・前の字が U+200C（かそれに付いた字）か
+    let (mut held, mut after_joiner) = (false, false);
+    // 文の頭から空白だけが続いているか・その空白のすぐ後ろの字・2 字目より後ろに `x`・`y` を書いた字があるか
+    let (mut leading, mut indent, mut parted) = (true, None, false);
     for ((no, c), p) in (0..count).zip(chars.iter_mut()).zip(out.as_mut_slice()) {
         toll.step(budget)?;
         while open.last().is_some_and(|o| o.to <= no) {
@@ -144,17 +155,32 @@ pub(crate) fn assign_places<'b>(
         let unscaled = |s: &TextStyle| s.rendering == TextRendering::GeometricPrecision || bounded(s.size) == 0.0;
         let whole = styles.get(at(c.style)).is_some_and(unscaled);
         let apart = no > 0 && node && owner != owner_before && scaled && !whole;
-        c.apart = apart;
-        if no > 0 && follows(c.c) {
+        let joiner = c.c == '\u{200c}';
+        if node {
+            (held, after_joiner, leading) = (false, false, no == 0);
+        }
+        let keeps = top.map_or(KeptSpaces::None, |o| o.keeps);
+        let split = no > 0 && joiner && (node || !held && keeps != KeptSpaces::None);
+        if leading && c.c != ' ' {
+            leading = false;
+            indent = if no > 0 && keeps == KeptSpaces::Wrap { Some(no) } else { None };
+        }
+        let follows = no > 0 && follows(c.c);
+        c.apart = apart || split;
+        if follows {
             carry.take_shift(p);
             *p = CharPlace { anchor: p.anchor, ..CharPlace::EMPTY };
             c.placed = false;
+            after_joiner = after_joiner || joiner;
             // 前の字と別のまとまりに組まれたとき（書体が替わるなど）だけ読まれる
-            if spaced || spaced_before {
+            if spaced || spaced_before || split {
                 p.set |= place_bits::CUT;
             }
         } else {
             c.placed = no == 0 || p.set & (place_bits::X | place_bits::Y) != 0;
+            parted = parted || (c.placed && no > 0);
+            held = held || (c.placed && no > 0 && !node && !after_joiner);
+            after_joiner = joiner;
             p.take_shift(&carry);
             carry = CharPlace::EMPTY;
             if no == 0 || spaced || spaced_before || p.set != 0 {
@@ -165,6 +191,12 @@ pub(crate) fn assign_places<'b>(
             p.set |= place_bits::CUT | place_bits::NODE;
         }
         (spaced_before, owner_before) = (spaced, owner);
+    }
+    if let Some(i) = indent.filter(|_| !parted).map(at)
+        && let (Some(c), Some(p)) = (chars.get_mut(i), out.get_mut(i))
+    {
+        c.apart = c.apart || follows(c.c);
+        p.set |= place_bits::CUT;
     }
     Ok(out)
 }
@@ -214,7 +246,8 @@ fn open_span(open: &mut MVec<'_, OpenSpan>, span: &PlaceSpan, at: u32, no: u32) 
         rotate_from,
         spaced: spaced || outer.is_some_and(|o| o.spaced),
         anchor: span.anchor,
-        pad: [0; 2],
+        keeps: span.keeps,
+        pad: [0; 1],
     })
 }
 
