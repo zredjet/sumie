@@ -14,12 +14,18 @@
 //!   裏返して左から右に組むだけなので、`rtl` には右から左に書く字の並びも足す（[`extra_ranges`]）。`--against-direction` は相手だけの
 //!   向き：わざと違えて、この照らしが向きの違いを見つけることを確かめるのに使う。正と相手が同じ組版で向きも同じなら、誤りにする（何も
 //!   確かめていないのに「違い 0」になる）。
-//! - `rtl` で見える所（どの道も `--base hb`）：つなぎの形（シリア文字の `fin2`・`fin3`・`med2` も）・`rtla`（ティフナグ）・右から左の `kerx`（ヘブライの
-//!   記号）は `--method auto` だけ。`--method ot` で見えるのは鏡の字（`rtlm`）まで：足した字の並びは裏返しても変わらない書体がほとんどなので、
-//!   GSUB・GPOS を読む順の誤りは `ot-diff` で見る。`--method aat` で見えるのは `morx` まで（右から左の字と `kerx` の両方を持つシステムの書体は
-//!   Arial Hebrew だけで、方式を決めた入力には記号がない）。
-//! - 右から左と縦は `--base hb` を正にする：右から左では、マラヤーラムの記号の並ぶ順（NotoSansMalayalam）と、ヘブライの記号の横のずれ（Arial Hebrew。`kerx`）が harfrust だけ違う。縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
-//!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置く結合の記号の横のずれも違う（ヘブライ・キリルの文字。M PLUS 1p・NotoMono）。
+//! - `rtl` で見える所（どの道も `--base hb`）
+//!   - シリア文字だけのつなぎの形（`fin2`・`fin3`・`med2`）と `rtla`（ティフナグ）は、`--method auto --direction rtl` だけ。アラビア文字のつなぎの形と、
+//!     右から左の `kerx`（ヘブライの記号）は、`--method auto` なら向きを渡さなくても見える。
+//!   - `--method ot` で見えるのは鏡の字まで（`rtlm` を持つシステムの書体は `.SFNS-Regular` と NotoSansOldItalic だけ）：足した字の並びは裏返しても
+//!     変わらない書体がほとんどなので、GSUB・GPOS を読む順の誤りは `ot-diff` で見る。
+//!   - `--method aat` で見えるのは `morx` まで（右から左の字と `kerx` の両方を持つシステムの書体は Arial Hebrew だけで、方式を決めた入力には
+//!     記号がない）。
+//! - 右から左と縦は `--base hb` を正にする（harfrust だけ違うもの。どちらが Chrome と同じかは見ていない）
+//!   - 右から左：インドの文字の記号の並ぶ順（NotoSans の Kannada・Tirhuta・Malayalam、Tamil・Grantha Sangam MN。もともと左から右に書く文字）と、
+//!     SF・New York の一部（数字用など）の送り。ヘブライの記号の横のずれ（Arial Hebrew・Raanana・New Peninim MT など）は、向きを渡さなくても違う。
+//!   - 縦：縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする（`tests/fonts/resvg/` では Yellowtail と
+//!     CFF-and-SBIX）。縦に置く結合の記号の横のずれも違う（ヘブライ・キリルの文字。M PLUS 1p・NotoMono）。
 //! - 相手は 3 つ。`--against harfrust`：正と同じもの（上の確かめ用）。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
@@ -431,12 +437,14 @@ const RTL_JOINED: &[(u32, u32)] = &[(0x621, 0x63a), (0x641, 0x64a), (0x671, 0x6d
 /// 書体が NotoSansTifinagh）。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
 const RTL_MORE: &[(u32, u32)] = &[(0x710, 0x72f), (0x7ca, 0x7ea), (0x2d30, 0x2d67)];
 
-/// 方式を決めない `rtl` で [`SAMPLES`] に足す文：シリア文字の `init`・`medi`・`fina`・`med2`・`fin2`・`fin3` と、ティフナグの `rtla` が、どれも
-/// 1 度は当たる（乱数の並びだけでは、当たる並びが出ないことがある。本家で 1 つずつ切って、形が変わることを確かめた）。
+/// `rtl` で [`SAMPLES`] に足す文：シリア文字の `init`・`medi`・`fina`・`med2`・`fin2`・`fin3` と、ティフナグの `rtla` が、どれも 1 度は当たる
+/// （乱数の並びだけでは、当たる並びが出ないことがある。本家で 1 つずつ切って、形が変わることを確かめた）。終わりの 1 つは、右から左の字と
+/// 並ぶ括弧（範囲ごとの並びでは、括弧が右から左の字と混ざらない）で、方式を決めた照らしにも入る。
 const RTL_SAMPLES: &[(&str, &str)] = &[
     ("syr", "\u{717}\u{710} \u{715}\u{710} \u{712}\u{717}\u{710} \u{717}\u{710}\u{712} \u{715}\u{710}\u{712}"),
     ("syr", "\u{721}\u{720}\u{71f}\u{710} \u{715}\u{72a}\u{710} \u{712}\u{710}\u{72a}\u{710}\u{712}"),
     ("", "\u{2d5c}\u{2d49}\u{2d3c}\u{2d49}\u{2d4f}\u{2d30}\u{2d56}"),
+    ("he", "(\u{5d0}\u{5d1}\u{5d2}) [\u{5d3}] <\u{5d4}>"),
 ];
 
 /// 向きが `rtl` のときに、[`RANGES`]・[`PLAIN`] に足す範囲。
@@ -496,11 +504,12 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod,
     let map = font.charmap();
     let (plain, marked) = (method != ShapeMethod::Auto, method == ShapeMethod::OpenType);
     let extra = extra_ranges(method, direction, font.table_data(Tag::new(b"morx")).is_some());
+    let fits = |c: char| !plain || is_plain(c) || extra.iter().any(|r| (r.0..=r.1).contains(&(c as u32)));
     let more = if direction == Direction::Rtl { RTL_SAMPLES } else { &[] };
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
         .chain(more)
-        .filter(|(_, t)| t.chars().all(|c| map.map(c).is_some() && (!plain || is_plain(c))))
+        .filter(|(_, t)| t.chars().all(|c| map.map(c).is_some() && fits(c)))
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
@@ -966,6 +975,15 @@ mod tests {
             assert!(hebrew(method, Direction::Rtl) >= 9);
             assert_eq!(arabic(&amiri, method, Direction::Rtl), 0);
             assert!(arabic(&morx, method, Direction::Rtl) >= 27);
+        }
+        // 右から左の字と並ぶ括弧
+        let mixed = |method, direction| {
+            let font = FontRef::from_index(&mplus, 0).unwrap();
+            let one = |i: &Input| i.text.contains('(') && i.text.contains('\u{5d0}');
+            inputs_for(&font, 0, 1, method, direction).iter().filter(|i| one(i)).count()
+        };
+        for method in [Auto, OpenType, Aat] {
+            assert_eq!((mixed(method, Direction::Auto), mixed(method, Direction::Rtl)), (0, 3));
         }
         // 方式を決めないときは、ふつうの向きの入力はそのままで、`rtl` にだけ足す
         assert_eq!(extra_ranges(Auto, Direction::Auto, true), []);

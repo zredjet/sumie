@@ -11,7 +11,7 @@
 //! （黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
 //! 替えて組む：左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを裏返して左から右に組むだけで、右から左の道を通らない（残りの
 //! 1 件は、その道を見る）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る
-//! （つなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
+//! （シリア文字だけのつなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
 //! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
