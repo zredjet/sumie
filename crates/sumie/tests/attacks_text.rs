@@ -99,9 +99,9 @@ fn deep_tspans_are_refused_while_reading() {
 
 /// 初めの text の中身（書体の爆弾の文は、`font-same-family-4096` のほかは、字だけ）。
 fn first_text(svg: &str) -> &str {
-    let from = svg.find("<text").unwrap();
-    let rest = svg[from..].split_once('>').unwrap().1;
-    rest.split_once("</text>").unwrap().0
+    let (_, element) = svg.split_once("<text").unwrap();
+    let (_, inside) = element.split_once('>').unwrap();
+    inside.split_once("</text>").unwrap().0
 }
 
 /// 書体の爆弾の見込みは、組版と輪郭の段だけを通しても同じ：頭打ちに当たる爆弾は当たり、輪郭を空にする爆弾は空にし、ほかはふつうに
