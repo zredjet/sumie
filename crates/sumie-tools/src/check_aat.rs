@@ -126,6 +126,8 @@ struct Tally {
     hidden: usize,
     /// 右から左の入力のうち、比べたもの
     turned: usize,
+    /// 向きが文字の種類の本来の向きと逆の入力のうち、比べたもの
+    against: usize,
     /// `kerx` があっても OpenType の表で置き換えるので、比べなかった書体
     skipped: usize,
     stopped: usize,
@@ -155,6 +157,7 @@ impl Tally {
         self.inputs += other.inputs;
         self.hidden += other.hidden;
         self.turned += other.turned;
+        self.against += other.against;
         self.skipped += other.skipped;
         self.stopped += other.stopped;
         self.capped += other.capped;
@@ -189,8 +192,10 @@ struct Job<'a> {
     marks: bool,
     /// 歩数切れを誤りにするか（システムの書体）
     whole: bool,
-    /// 右から左に組むか（`marks` の入力だけ）
+    /// 文字の種類の本来の向きが、右から左か（`marks` の入力だけ）
     rtl: bool,
+    /// 本来の向きと逆の区切りとして組むか（`marks` の入力だけ。`text::aat` の「使い方」の 0）
+    turned: bool,
     /// hb-shape が、記号の送りを 0 にして置き直す書体か（`kerx` のない書体。その分の違いは H の仕事：[`drop_marks`]）
     drops: bool,
     /// hb-shape に言う文字の種類（`marks` の入力だけ。言わなければ、字から決まる）
@@ -264,7 +269,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             }
         };
     let (hb, rust) = if job.marks {
-        let direction = if job.rtl { "--direction=rtl" } else { "--direction=ltr" };
+        let direction = if job.rtl != job.turned { "--direction=rtl" } else { "--direction=ltr" };
         let args: Vec<&str> = ["--cluster-level=1", direction].into_iter().chain(job.script).collect();
         let hb = hb_shape(&job.face, inputs, &args);
         let hb = hb.map_err(|e| format!("{}：{e}", job.name))?;
@@ -293,6 +298,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
                 classes: &classes,
                 point_size,
                 rtl: job.rtl,
+                turned: job.turned,
             },
             &sumie::Never,
             &mut |g| got.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset }),
@@ -320,6 +326,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         }
         out.hidden += usize::from(input.text.chars().any(aat_hidden));
         out.turned += usize::from(job.rtl);
+        out.against += usize::from(job.turned);
         let run = got.chunk_by(|a, b| a.cluster == b.cluster).map(<[_]>::len).max().unwrap_or(0) as u64;
         let chars = input.text.chars().count().max(1) as u64;
         for (most, n) in out.most.iter_mut().zip([r.steps, r.steps * 1000 / chars, run]) {
@@ -513,6 +520,14 @@ fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 3] {
         .map(|w: Vec<String>| w.into_iter().filter(strong).collect())
 }
 
+/// 左から右の文字の種類の並びで、右から左の区切りにしても、字が鏡にならず、字の並びの裏返しだけで組めるか（`text::aat` の「使い方」の 0）。
+/// 古代ハンガリー・古代イタリア・ルーン・ティフィナグの文字は、向きが決まっていない。
+fn reversible(text: &str) -> bool {
+    let open = |c: char| matches!(u32::from(c), 0x16a0..=0x16ff | 0x2d30..=0x2d7f | 0x10300..=0x1032f);
+    let plain = |c: char| c.is_alphanumeric() || aat_mark(c, false) || " .,:;!?-*".contains(c);
+    text.chars().any(char::is_alphabetic) && text.chars().all(|c| plain(c) && !open(c))
+}
+
 /// ファイルの中の、AAT の表で置き換える書体の全部。
 fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Result<(), String> {
     let bytes = Arc::new(std::fs::read(path).map_err(|e| format!("{}：{e}", path.display()))?);
@@ -541,6 +556,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
                     marks,
                     whole: true,
                     rtl: false,
+                    turned: false,
                     drops: false,
                     script: None,
                 };
@@ -563,6 +579,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             marks,
             whole: true,
             rtl: false,
+            turned: false,
             drops: !kerx,
             script: None,
         };
@@ -578,6 +595,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             let inputs: Vec<Input> =
                 every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
             compare(&Job { rtl: true, ..job(*positions, true) }, &inputs, out)?;
+            compare(&Job { rtl: true, turned: true, ..job(*positions, true) }, &inputs[..words.len()], out)?;
         }
         // 絵文字を右から左に：右から左の並びで、消した字形を GPOS の前に取り除く書体は、これだけ
         if file == "Apple Color Emoji.ttc" {
@@ -593,6 +611,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             };
             let words: Vec<Input> = (0..texts * 3).map(|_| input(one(&mut rng), &[], Some(SIZE))).collect();
             compare(&Job { rtl: true, script: Some("--script=Hebr"), ..job(positions, true) }, &words, out)?;
+            compare(&Job { turned: true, ..job(positions, true) }, &words, out)?;
         }
         let chars: Vec<char> = all.iter().copied().filter(|&c| aat_plain(c)).collect();
         let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c, false)).collect();
@@ -640,6 +659,11 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         marked.extend(with_marks);
         if !marked.is_empty() {
             compare(&job(positions, true), &marked, out)?;
+        }
+        // 右から左に（字は、鏡にしない、向きの決まった文字の種類のものだけ）
+        let against: Vec<Input> = inputs.iter().chain(&marked).filter(|i| reversible(&i.text)).cloned().collect();
+        if !against.is_empty() {
+            compare(&Job { turned: true, ..job(positions, true) }, &against, out)?;
         }
         let words = hidden(&mut rng, &all, &chars, texts * 2);
         let hidden: Vec<Input> =
@@ -702,12 +726,28 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     let (mixed, turned) = (mixed(false), mixed(true));
     let file = dir.join(format!("{seed}.ttf"));
     std::fs::write(&file, &bytes[..]).map_err(|e| format!("{}：{e}", file.display()))?;
-    let mut one = |marks: bool, rtl: bool, inputs: &[Input]| {
+    let mut one = |marks: bool, rtl: bool, turned: bool, inputs: &[Input]| {
         let face = Face { file: &file, index: 0, bytes: &bytes };
-        let name = format!("乱数の書体 {seed}{}", if rtl { "（右から左）" } else { "" });
-        compare(&Job { name, face, positions: true, marks, whole: false, rtl, drops, script: None }, inputs, out)
+        let name = format!(
+            "乱数の書体 {seed}{}",
+            match (rtl, turned) {
+                (false, false) => "",
+                (true, false) => "（右から左）",
+                (false, true) => "（逆に右から左）",
+                (true, true) => "（逆に左から右）",
+            }
+        );
+        compare(
+            &Job { name, face, positions: true, marks, whole: false, rtl, turned, drops, script: None },
+            inputs,
+            out,
+        )
     };
-    let r = one(false, false, &inputs).and_then(|()| one(true, false, &mixed)).and_then(|()| one(true, true, &turned));
+    let r = one(false, false, false, &inputs)
+        .and_then(|()| one(true, false, false, &mixed))
+        .and_then(|()| one(true, true, false, &turned))
+        .and_then(|()| one(true, false, true, &mixed))
+        .and_then(|()| one(true, true, true, &turned));
     // 誤りの出た書体は残す（[`run`] が置き場を言う）
     if r.is_ok() && out.bad.is_empty() {
         let _ = std::fs::remove_file(&file);
@@ -762,15 +802,16 @@ fn report(what: &str, whole: bool, t: &mut Tally) {
         t.bad.push(format!("途中でやめた入力が多すぎる：{what}：{} のうち {}", t.inputs, t.stopped));
     }
     // あとから落ちる書体（36）には、右から左の字を持つものがない
-    if whole && t.faces > 30 && (t.hidden == 0 || t.faces > 100 && t.turned == 0) {
-        t.bad.push(format!("見えない字か右から左の入力を、1 つも比べていない：{what}"));
+    if whole && t.faces > 30 && (t.hidden == 0 || t.against == 0 || t.faces > 100 && t.turned == 0) {
+        t.bad.push(format!("見えない字か、右から左か、本来と逆の向きの入力を、1 つも比べていない：{what}"));
     }
     println!(
-        "{what}：書体 {}・入力 {}（見えない字 {}、右から左 {}）・途中でやめた {}（書体 {}、字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
+        "{what}：書体 {}・入力 {}（見えない字 {}、右から左 {}、本来と逆の向き {}）・途中でやめた {}（書体 {}、字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
         t.hidden,
         t.turned,
+        t.against,
         t.stopped,
         t.stopped_faces.len(),
         t.capped,

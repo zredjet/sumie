@@ -21,6 +21,7 @@ fuzz_target!(|data: &[u8]| {
         classes: &case.classes,
         point_size: Some(case.size),
         rtl: case.rtl,
+        turned: case.turned,
     };
     let one = || {
         let mut glyphs = Vec::new();

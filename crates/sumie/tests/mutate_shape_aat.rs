@@ -33,6 +33,7 @@ fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMu
         classes: &case.classes,
         point_size: Some(case.size),
         rtl: case.rtl,
+        turned: case.turned,
     };
     aat_shape(set, 0, &input, cancel, out)
 }
@@ -123,7 +124,7 @@ fn shapes_have_the_pinned_values() {
         shapes.eat(u32::from(out.capped) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "082a4fe73bc81a95 0b01132fde65e0d1");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "72205c7bc8e08d6d 16e2b6088065021d");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、

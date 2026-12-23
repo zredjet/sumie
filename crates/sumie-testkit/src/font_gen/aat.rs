@@ -919,7 +919,7 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     f.build()
 }
 
-/// 1 つの区切りを組む入力：頭の 3 バイトは、求める feature の旗・大きさ（下の 7 ビット）と右から左の印（いちばん上のビット）・字の数（下の 5 ビット）と
+/// 1 つの区切りを組む入力：頭の 3 バイトは、求める feature の旗・大きさ（下の 6 ビット）と本来と逆の向きの印と右から左の印（上の 2 ビット）・字の数（下の 5 ビット）と
 /// 言語（上の 3 ビット。[`LANGS`]）、続く字の数だけのバイトが字、残りが書体。
 /// 種つきの変異の試験とファズの対象 `shape_aat` が使う。
 #[derive(Debug, Clone)]
@@ -928,6 +928,8 @@ pub struct Case<'a> {
     pub features: Vec<([u8; 4], u32)>,
     pub size: f64,
     pub rtl: bool,
+    /// 向きが、文字の種類の本来の向き（`rtl`）と逆の区切りか
+    pub turned: bool,
     pub lang: &'static str,
     /// 書体の GDEF の字形のクラス（字形の番号の順。なければ空）。組み立て器の [`gdef`] の形だけを読む
     pub classes: Vec<u8>,
@@ -962,15 +964,16 @@ impl<'a> Case<'a> {
         Some(Case {
             text: text.iter().map(one).collect(),
             features,
-            size: f64::from(size & 127) / 2.0,
+            size: f64::from(size & 63) / 2.0,
             rtl: size > 127,
+            turned: size & 64 != 0,
             lang: LANGS[usize::from(count >> 5)],
             classes: table_of(font, b"GDEF").map(classes_of).unwrap_or_default(),
             font,
         })
     }
 
-    /// `size` のいちばん上のビットは右から左の印、`lang` は [`LANGS`] の番号、`text` は字の番号（0 が A。0xC0 からは記号など）。
+    /// `size` のいちばん上のビットは右から左の印、その次は本来と逆の向きの印、`lang` は [`LANGS`] の番号、`text` は字の番号（0 が A。0xC0 からは記号など）。
     pub fn write(flags: u8, size: u8, lang: u8, text: &[u8], font: &[u8]) -> Vec<u8> {
         let count = u8::try_from(text.len()).ok().filter(|&n| n < 32).expect("字は 31 まで");
         [&[flags, size, lang << 5 | count], text, font].concat()
@@ -1013,7 +1016,12 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut add = |name: &str, flags: u8, text: &[u8], font: Vec<u8>| {
         let lang = u8::from(name.starts_with("lang"));
-        let size = if name.starts_with("rtl") { 24 | 128 } else { 24 };
+        let size = match name.split('-').next() {
+            Some("rtl") => 24 | 128,
+            Some("against") => 24 | 64,
+            Some("both") => 24 | 192,
+            _ => 24,
+        };
         out.push((name.to_owned(), Case::write(flags, size, lang, text, &font)));
     };
     let words: Vec<Vec<u8>> = {
@@ -1071,6 +1079,11 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut turned = ChaCha::from_u64(9);
     for (k, word) in words.iter().enumerate() {
         add(&format!("rtl-{k}"), 0, word, random(&mut turned));
+    }
+    // 向きが、文字の種類の本来の向きと逆の区切り
+    let mut against = ChaCha::from_u64(10);
+    for (k, word) in words.iter().enumerate() {
+        add(&format!("{}-{k}", if k % 2 == 0 { "against" } else { "both" }), 0, word, random(&mut against));
     }
     // 並べ替え・挿入
     let turn = Machine {

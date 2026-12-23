@@ -2445,7 +2445,7 @@ pub fn shape_run(
         ShapeMethod::Aat => {
             let ShapeInput { text, lang, features, point_size, .. } = *input;
             let point_size = point_size.map(f64::from);
-            let input = AatInput { text, features, lang, classes: &[], point_size, rtl: false };
+            let input = AatInput { text, features, lang, classes: &[], point_size, rtl: false, turned: false };
             // AAT の表のない書体は、字ごとの字形と送りのまま
             Ok(aat_shape(fonts, face, &input, &Never, out).check == Check::Ok)
         }
@@ -6139,6 +6139,8 @@ pub struct AatInput<'a> {
     pub point_size: Option<f64>,
     /// 右から左に組むか
     pub rtl: bool,
+    /// 区切りの向きが、`rtl`（文字の種類の本来の向き）と逆か：字の並びを裏返して組む（`text::aat` の「使い方」の 0）
+    pub turned: bool,
 }
 
 /// [`aat_shape`] の結果。
@@ -6211,13 +6213,13 @@ pub fn aat_hidden(c: char) -> bool {
     crate::unicode::props(c).ignorable()
 }
 
-/// `trak` の量を足さない字か（`text::aat` の「使い方」の 5）。`before` は 1 つ前の字、`flag` は国旗の組の 1 つ目を見たか。
+/// 前の字に続く字か：`trak` の量を足さず、裏返すときに前の字と離さない（`text::aat` の「使い方」の 0・5）。`before` は 1 つ前の字、`flag` は国旗の組の 1 つ目を見たか。
 fn aat_inner(before: Option<char>, flag: &mut bool, c: char) -> bool {
     use crate::unicode::{Break, props};
     let p = props(c);
     let second = std::mem::replace(flag, p.grapheme_break() == Break::RegionalIndicator && !*flag);
     p.category().is_mark()
-        || matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{ff9e}' | '\u{ff9f}')
+        || matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{ff9e}' | '\u{ff9f}' | '\u{e0020}'..='\u{e007f}')
         || before == Some('\u{200d}') && p.pictographic()
         || second && p.grapheme_break() == Break::RegionalIndicator
 }
@@ -6301,15 +6303,32 @@ fn run_aat(
     let chars = u64::try_from(count).unwrap_or(u64::MAX);
     let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars));
     let (mut before, mut flag) = (None, false);
-    for (k, c) in input.text.chars().enumerate() {
+    // 前の字に続く字の印（いちばん上のビット）の付いた字
+    let mut text: MVec<'_, u32> = MVec::with_capacity(budget, count)?;
+    for c in input.text.chars() {
         budget.spend(cost::UNICODE_PROPS)?;
+        text.push(u32::from(c) | if aat_inner(before, &mut flag, c) { 1 << 31 } else { 0 })?;
+        before = Some(c);
+    }
+    let mut put = |k: usize, cluster: usize| -> Result<(), Error> {
+        let packed = text.get(k).copied().unwrap_or(0);
+        let c = char::from_u32(packed & !(1 << 31)).unwrap_or('\0');
         let mut flags = if invisible(c) { IGNORABLE } else { 0 };
         flags |= if crate::unicode::props(c).category() == crate::unicode::Category::Mn { AAT_MARK } else { 0 };
-        flags |= if aat_inner(before, &mut flag, c) { AAT_INNER } else { 0 };
-        before = Some(c);
+        flags |= if packed >> 31 != 0 { AAT_INNER } else { 0 };
         let id = face.glyph(budget, c)?.unwrap_or(GlyphId(0));
-        buffer.push(Glyph { flags, ..Glyph::new(id, u32::try_from(k).unwrap_or(u32::MAX)) })?;
+        let no = |k: usize| u32::try_from(k).unwrap_or(u32::MAX);
+        buffer.push(Glyph { flags, cluster: no(cluster), ..Glyph::new(id, no(k)) })
+    };
+    // 「使い方」の 0：続く字を離さずに、終わりから並べる
+    let mut end = if input.turned { count } else { 0 };
+    while end > 0 {
+        let inner = |k: &usize| text.get(*k).is_some_and(|c| c >> 31 != 0);
+        let from = (0..end).rev().find(|k| !inner(k)).unwrap_or(0);
+        (from..end).try_for_each(|k| put(k, from))?;
+        end = from;
     }
+    (0..if input.turned { 0 } else { count }).try_for_each(|k| put(k, k))?;
     let start = budget.work();
     let mut steps = Steps::new(chars);
     let whole = steps.left();
@@ -6409,11 +6428,12 @@ fn run_aat(
         return Ok(Check::Violation("消した字形か、その印が残ったか、位置の数が字形の数と違う"));
     }
     // もとの字の順の、始めの字形と終わりの字形
-    let ends = if input.rtl { [line.last(), line.first()] } else { [line.first(), line.last()] };
+    let falling = input.rtl != input.turned;
+    let ends = if falling { [line.last(), line.first()] } else { [line.first(), line.last()] };
     if line
         .iter()
         .zip(line.iter().skip(1))
-        .any(|(a, b)| if input.rtl { a.cluster < b.cluster } else { a.cluster > b.cluster })
+        .any(|(a, b)| if falling { a.cluster < b.cluster } else { a.cluster > b.cluster })
         || ends[1].is_some_and(|g| u64::from(g.cluster) >= chars)
         || ends[0].is_some_and(|g| g.cluster != 0)
     {
