@@ -27,6 +27,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `font_var` | 可変の書体の座標・高さ・送り・点の差分（`fvar`・`avar`・`gvar`・`HVAR`・`MVAR`）。入力の終わりの 20 バイトが書体の指定（太さ・幅・傾き・大きさ・代わりの書体か・`font-variation-settings` 2 つまで）で、1 件で最初の書体の 24 字形まで。座標の番号が（書体, 座標）と 1 対 1・指定を逆の順に読んでも同じ答え・既定の実体が差分なしと同じ・1 回の払い・返しすぎ・1 字形の手間が上限の内・どの答えも仕様から別に書いた読み（`sumie_testkit::font_gen::naive_var`）と同じ | `sumie::fuzzing::font_variations` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
 | `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K）。頭の 3 バイトで求める feature・大きさ・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えない・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
+| `text_layout` | 字の位置（割り当て・並べ方・`text-anchor`・`textLength`・合成の量）。入力のバイトから、字・要素の入れ子と位置の並び・組んだ結果（合字・記号・負の送りを含む）を作る。頭の 1 バイトは旗（手間の上限・でたらめな数・長い文・深い入れ子）。かけらとまとまりがすき間なく全部を覆うこと・数が有限・1 回の払い・手間と確保が見積もりの内・くり返しても同じ・段 × 字の素朴な求め方と同じ位置（ふつうの大きさの数で、512 字・96 要素まで） | `sumie::fuzzing::text_layout_ops` |
 
 種は `crates/sumie/tests/mutate.rs` の `MEM_SEEDS` と同じにする（試験 `fuzz_seeds_match_mem_seeds` が照らす）。
 `font_sfnt` の種は書体の組み立て器（`sumie_testkit::font_gen::seeds`）が作る（試験 `fuzz_seeds_match_font_seeds` が照らす。組み立て器を変えたら
@@ -40,6 +41,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 （書き直しは `cargo test -p sumie --test mutate_outline -- --ignored write_outline_seeds`）。
 `font_select` の種も同じ（`select_seeds`・`crates/sumie/tests/mutate_font_select.rs`・`write_font_select_seeds`）。
 `shape_item` の種も同じ（`item::item_seeds`・`crates/sumie/tests/mutate_shape_item.rs`・`write_shape_item_seeds`）。
+`text_layout` の種も同じ（`crates/sumie/tests/mutate_layout.rs` の `seeds`・`write_layout_seeds`）。
 `shape_aat` の種は `sumie_testkit::font_gen::aat::seeds` が作り、`crates/sumie/tests/mutate_shape_aat.rs` が照らして変異にも使う（書き直しは
 `cargo test -p sumie --test mutate_shape_aat -- --ignored write_shape_aat_seeds`）。
 `font_var` の種は `sumie_testkit::font_gen::var::var_seeds` が作り、`crates/sumie/tests/mutate_font_var.rs` が照らして変異にも使う（書き直しは
