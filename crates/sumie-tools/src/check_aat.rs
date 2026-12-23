@@ -18,8 +18,10 @@
 //! - 正は hb-shape（Chrome の組版。architecture.md §7.2 の K）。harfrust とだけ違うものは数を出す（どちらとも違うもの・hb-shape とだけ違うものは誤り）。
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
-//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。断る割合が全体で [`LATER_MOST`] を超えるか、システムの書体の 1 つで入力の全部を
-//!   断れば誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、書体を絞らないときに 1 つも比べていなければ誤り
+//! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で組むので比べない（飛ばした数を出す）
+//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。書体のファイルの 1 つの書体で、入力の全部を断れば誤り。書体が 100 を超えるときは、
+//!   断る割合が全体で [`LATER_MOST`] を超えても誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、`--filter` で絞らないのに
+//!   1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -105,6 +107,8 @@ struct Tally {
     later: usize,
     /// 見えない字の入力のうち、比べた（断らなかった）もの
     hidden: usize,
+    /// `kerx` があっても OpenType の表で組むので、比べなかった書体
+    skipped: usize,
     stopped: usize,
     /// harfrust とだけ違うもの（種類ごと）と、その書体
     rust_only: BTreeMap<&'static str, usize>,
@@ -127,6 +131,7 @@ impl Tally {
         self.inputs += other.inputs;
         self.later += other.later;
         self.hidden += other.hidden;
+        self.skipped += other.skipped;
         self.stopped += other.stopped;
         self.rust_faces.extend(other.rust_faces);
         self.rust_panics += other.rust_panics;
@@ -433,6 +438,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         }
         let face = || Face { file: path, index, bytes: &bytes };
         if !has(b"morx") && has(b"GSUB") {
+            out.skipped += usize::from(has(b"kerx"));
             // OpenType の表で組む書体：`trak` の量だけを、1 字の並びで見る（ほかの表は使わない字を選ぶ）
             let chars: Vec<char> = font.charmap().mappings().filter_map(|m| char::from_u32(m.0)).collect();
             let one = ['n', 'A', 'あ', '一'].into_iter().find(|c| chars.contains(c));
@@ -508,7 +514,8 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         if !hidden.is_empty() {
             compare(&job(positions, true), &hidden, out)?;
         }
-        if out.later - later_before == out.inputs - inputs_before {
+        let inputs = out.inputs - inputs_before;
+        if inputs > 0 && out.later - later_before == inputs {
             out.bad.push(format!("入力の全部を断った：{name}"));
         }
     }
@@ -611,12 +618,12 @@ fn in_parallel(n: usize, threads: usize, one: impl Fn(usize, &mut Tally) -> Resu
     all
 }
 
-fn report(what: &str, t: &mut Tally) {
-    // 書体を絞ったときは、断る割合も書体しだいなので見ない
+fn report(what: &str, whole: bool, t: &mut Tally) {
+    // 書体が少ないと、断る割合も書体しだいなので見ない
     if t.faces > 100 && t.later * 100 > t.inputs * LATER_MOST {
         t.bad.push(format!("断る入力が多すぎる：{what}：{} のうち {}", t.inputs, t.later));
     }
-    if t.faces > 100 && t.hidden == 0 {
+    if whole && t.faces > 0 && t.hidden == 0 {
         t.bad.push(format!("見えない字の入力を 1 つも比べていない：{what}"));
     }
     println!(
@@ -668,7 +675,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if !files.is_empty() {
         let one = |k: usize, t: &mut Tally| system(&files[k], texts, sets, seed + k as u64 * 1000, t);
         let mut t = in_parallel(files.len(), threads, one);
-        report("書体のファイル", &mut t);
+        report("書体のファイル", filter.is_empty(), &mut t);
+        if t.skipped > 0 {
+            println!("  `kerx` があっても OpenType の表で組むので、比べない書体 {}", t.skipped);
+        }
         inputs += t.inputs;
         bad.extend(t.bad);
     }
@@ -677,7 +687,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         std::fs::create_dir(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
         let mut t = in_parallel(count, threads, |k, t| made(seed.wrapping_mul(1 << 20) + k as u64, &dir, t));
         let _ = std::fs::remove_dir(&dir);
-        report("乱数の書体", &mut t);
+        report("乱数の書体", true, &mut t);
         inputs += t.inputs;
         bad.extend(t.bad);
     }
