@@ -653,25 +653,26 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 aat::kern::apply_kern(d, &mut placing, &mut steps, budget)?;
             }
             let links = placing.links;
-            if let Some((widths, pull)) = way.zeroed(first) {
+            if let Some((widths, pull)) = way.zeroed(first, false) {
                 gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, |k| forget(owns_out, k))?;
             }
             gpos::drop_ignored(budget, glyphs, pos.as_mut_slice())?;
             links.settle(pos.as_mut_slice())?
         } else {
             let mut placing = gpos::Placing::new(budget, glyphs, pos.as_mut_slice())?;
-            let zeroed = way.zeroed(first);
+            let gpos_on = first == FirstWay::Gpos;
+            let gpos_kern = gpos_on && plan.has(budget, Side::Gpos, Tag(*b"kern"))?;
+            let zeroed = way.zeroed(first, gpos_kern && way.kern);
             let early = way.ways.marks == MarkTime::Before;
             if let Some((widths, pull)) = zeroed.filter(|_| early) {
                 let (glyphs, pos) = placing.parts();
                 gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, k))?;
             }
-            let gpos_on = first == FirstWay::Gpos;
             if gpos_on {
                 placing.place(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice())?;
             }
             // 2 段目
-            if !(gpos_on && plan.has(budget, Side::Gpos, Tag(*b"kern"))?) {
+            if !gpos_kern {
                 let pairs = way.parts.kerx.is_some() || way.parts.apple_kern.is_some();
                 if gpos_on && pairs {
                     let (glyphs, pos) = placing.parts();
@@ -949,12 +950,14 @@ fn mark_order(c: char) -> u8 {
 }
 
 impl RunWay<'_, '_> {
-    /// 結合の記号の送りを 0 にするか：どの字形を記号とみるかと、0 にした分だけ左へずらすか。
-    fn zeroed(&self, first: FirstWay) -> Option<(MarkWidths, bool)> {
-        let ScriptWays { marks, by_char, .. } = self.ways;
+    /// 結合の記号の送りを 0 にするか：どの字形を記号とみるかと、0 にした分だけ左へずらすか。`gpos_kern` は、`GPOS` の `kern` を当てるか。
+    fn zeroed(&self, first: FirstWay, gpos_kern: bool) -> Option<(MarkWidths, bool)> {
+        let ScriptWays { marks, by_char, kern } = self.ways;
         match first {
             // `kerx` で位置を決める書体は、文字の種類によらず残す
             FirstWay::Kerx => None,
+            // 状態機械のある Apple の形の `kern` を使う区切りも残す（`font-kerning: none` でも）
+            _ if self.parts.kerx.is_none() && self.parts.apple_kinds.machine && kern && !gpos_kern => None,
             // `morx` で置き換える書体は、ふつうの文字の種類だけ。左へはずらさない
             _ if self.parts.morx.is_some() => {
                 (marks == MarkTime::After && by_char).then_some((MarkWidths { by_class: true, by_char: false }, false))

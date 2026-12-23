@@ -18,7 +18,7 @@ const VARIATION: u32 = 0x2000_0000;
 /// 遷移の旗の下の 14 ビット：値の並びの位置。
 const VALUES: u16 = 0x3fff;
 
-/// [`crosses`] が見る副表の数（版に入る定数。OpenType の形の側と同じ）。書体を開くたびに読むので、表の大きさに依らないように限る。
+/// [`kinds`] が見る副表の数（版に入る定数。OpenType の形の側と同じ）。書体を開くたびに読むので、表の大きさに依らないように限る。
 const MOST_SUBTABLES: u32 = 64;
 
 /// 積み上げの深さ。超えたら、積まずに空にする。
@@ -29,19 +29,28 @@ pub(crate) fn is_apple(kern: &[u8]) -> bool {
     u32_at(kern, 0) == Some(0x0001_0000)
 }
 
-/// Apple の形の `kern` の、前から [`MOST_SUBTABLES`] 個の副表に、並びと交わる向きのものがあるか（あれば、結合の記号の位置を決める表とみる。
-/// `hb-shape` 15.2.0）。
-pub(crate) fn crosses(kern: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+/// Apple の形の `kern` にある副表の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Kinds {
+    /// 並びと交わる向きのもの（あれば、結合の記号の位置を決める表とみる。`hb-shape` 15.2.0）
+    pub(crate) crosses: bool,
+    /// 状態機械（形 1。向きによらない）。この表を使う区切りでは、結合の記号の送りを残す（同じ）
+    pub(crate) machine: bool,
+}
+
+/// Apple の形の `kern` の、前から [`MOST_SUBTABLES`] 個の副表の種類。
+pub(crate) fn kinds(kern: &[u8], budget: &Budget<'_>) -> Result<Kinds, Error> {
+    let mut found = Kinds::default();
     let mut rest = tail(kern, 8).unwrap_or(&[]);
     let count = u32_at(kern, 4).unwrap_or(0);
     for k in 1..=count.min(MOST_SUBTABLES) {
         budget.spend(cost::SHAPE_STEP)?;
         let Some(s) = next_subtable(&mut rest, 8, k == count) else { break };
-        if u32::from(u16_at(s, 4).unwrap_or(0)) << 16 & CROSS_STREAM != 0 {
-            return Ok(true);
-        }
+        let coverage = u16_at(s, 4).unwrap_or(0);
+        found.crosses |= u32::from(coverage) << 16 & CROSS_STREAM != 0;
+        found.machine |= coverage & 0xff == 1;
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// Apple の形の `kern` を当てる。歩数を使い切ったら偽（当てた分は残る）。

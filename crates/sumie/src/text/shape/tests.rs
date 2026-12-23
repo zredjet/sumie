@@ -202,6 +202,38 @@ fn marks_reach_over_deleted_glyphs() {
     assert_eq!(show(1, "a\u{200d}\u{302}"), "0:0+0_ 4+0");
 }
 
+/// Apple の形の `kern` に状態機械（形 1）があり、その表を使う区切りでは、記号の送りを残す。使わないのは、`GPOS` の `kern` を当てるときと、
+/// `kern` 表を当てない文字の種類（`hb-shape` 15.2.0。書体の作り 12 通り × 表 6 通り × 文 7 つの照らしから）。
+#[test]
+fn state_machines_in_kern_keep_mark_widths() {
+    let still = Machine {
+        classes: 4,
+        glyphs: vec![],
+        form: 6,
+        states: vec![vec![0; 4]; 2],
+        entries: vec![(0, 0, vec![u16::MAX])],
+    };
+    let machine = || aat::kern1(&still, &[]);
+    let width = |tables: &[(u16, Vec<u8>)], gpos: &[u8; 4], kern: u32, text: &str| {
+        let gpos = layout(&[(gpos, 0)], vec![pairs(&[(5, 5, 1)])]);
+        let font = Spec { gpos, ..Spec::default() }.tables(main("a\u{301}ก\u{e48}"));
+        let mut doc = one(text, |s| s.features = TextRange { from: 0, to: 1 });
+        doc.features = vec![FeatureValue { tag: Tag(*b"kern"), value: kern }];
+        let set = font_set(&[font.table(b"kern", aat::kern(tables))]);
+        with(&doc, &set, |out| out.glyphs.as_slice()[1].pos.x_advance)
+    };
+    let pair = || (0, aat::kern0(&[(5, 5, 1)]));
+    assert_eq!(width(&[pair()], b"dist", 1, "a\u{301}"), 0);
+    for coverage in [1, 0x4001, 0x8001, 0x2001] {
+        assert_eq!(width(&[(coverage, machine())], b"dist", 1, "a\u{301}"), 314, "{coverage:x}");
+        assert_eq!(width(&[pair(), (coverage, machine())], b"dist", 0, "a\u{301}"), 314, "{coverage:x}");
+    }
+    assert_eq!(width(&[(1, machine())], b"kern", 1, "a\u{301}"), 0);
+    assert_eq!(width(&[(1, machine())], b"kern", 0, "a\u{301}"), 314);
+    let (thai, none) = (width(&[(1, machine())], b"dist", 1, "ก\u{e48}"), width(&[pair()], b"dist", 1, "ก\u{e48}"));
+    assert_eq!(thai, none);
+}
+
 /// 結合のクラスごとの置き場（`hb-shape` 15.2.0 の答え。基は送り 307・箱 0〜500、記号の箱は 10〜110・300〜380）。
 #[test]
 fn every_class_has_its_seat() {
@@ -1069,8 +1101,9 @@ fn refused_picture_fonts_leave_no_glyphs() {
     let chain =
         Chain { default: 1, subtables: vec![(aat::BOTH | 5, 1, aat::insertion(&put, &[1], 7))], ..Chain::default() };
     let font = || main("abc").table(b"morx", aat::morx(core::slice::from_ref(&chain)));
-    for font in [font(), font().table(b"sbix", sbix(7, &[]))] {
+    for (font, pictures) in [(font(), false), (font().table(b"sbix", sbix(7, &[vec![5]])), true)] {
         let set = font_set(&[font]);
+        assert_eq!(set.record(crate::font::FaceNo(0)).unwrap().metrics.pictures, pictures);
         let seen = |text: &str| {
             with(&one(text, |_| {}), &set, |out| {
                 (out.runs.as_slice()[0].marks & marks::LATER_REORDER != 0, out.glyphs.len())
@@ -1145,6 +1178,16 @@ fn too_many_settings_are_cut_and_marked() {
     };
     assert_eq!(seen(255), (2, false));
     assert_eq!(seen(256), (1, true));
+    // 軸も同じ
+    let axes = |n: u32| {
+        let mut doc = Doc::default();
+        let axis = |k: u32| AxisValue { axis: Tag(k.to_be_bytes()), pad: [0; 4], value: 1.0 };
+        doc.axes = (0..n).map(axis).collect();
+        let s = doc.style(&["Main"], "", |s| s.axes = TextRange { from: 0, to: n });
+        doc.text(s, "a");
+        with(&doc, &set, |out| out.runs.as_slice()[0].marks & marks::CAPPED != 0)
+    };
+    assert_eq!([256, 257].map(axes), [false, true]);
 }
 
 /// 計画を作る歩数も、区切りの持ち分から引く。計画の頭打ちを超えた書体は、何も当てずに印を付ける。
@@ -1231,8 +1274,9 @@ fn work_is_not_a_product_of_runs_and_lengths() {
     };
     let feat = aat::feat(&[(1, 0, vec![2, 3])]);
     let morx = aat::morx(&[Chain { default: 1, ..Chain::default() }]);
-    let one_by_one =
-        |f: FontBuilder| f.table(b"morx", morx.clone()).table(b"feat", feat.clone()).table(b"sbix", sbix(5, &[]));
+    let one_by_one = |f: FontBuilder| {
+        f.table(b"morx", morx.clone()).table(b"feat", feat.clone()).table(b"sbix", sbix(5, &[vec![2]]))
+    };
     let varied = |f: FontBuilder| f.table(b"fvar", fvar(&[(*b"wght", [100 << 16, 400 << 16, 900 << 16])], &[]));
     for (what, set) in [("ふつう", set(&|f| f)), ("1 字ずつ", set(&one_by_one)), ("可変", set(&varied))] {
         for split in [false, true] {

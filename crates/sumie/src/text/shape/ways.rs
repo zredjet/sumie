@@ -102,8 +102,8 @@ pub(super) struct FaceParts<'a> {
     pub(super) ankr: Option<&'a [u8]>,
     /// Apple の形の `kern`（OpenType の形は `layout` が持つ）
     pub(super) apple_kern: Option<&'a [u8]>,
-    /// `apple_kern` に、並びと交わる向きの副表がある
-    pub(super) apple_crosses: bool,
+    /// `apple_kern` の副表の種類
+    pub(super) apple_kinds: aat::kern::Kinds,
     pub(super) feat: Option<&'a [u8]>,
     pub(super) ltag: Option<&'a [u8]>,
     /// `trak`（`STAT` も持つ書体だけ）
@@ -137,7 +137,7 @@ impl<'a> FaceParts<'a> {
             kerx: face.table(Table::Kerx),
             ankr: face.table(Table::Ankr),
             apple_kern,
-            apple_crosses: apple_kern.map_or(Ok(false), |d| aat::kern::crosses(d, budget))?,
+            apple_kinds: apple_kern.map_or(Ok(Default::default()), |d| aat::kern::kinds(d, budget))?,
             feat: face.table(Table::Feat),
             ltag: face.table(Table::Ltag),
             trak: face.table(Table::Trak).filter(|_| face.table(Table::Stat).is_some()),
@@ -151,7 +151,7 @@ impl<'a> FaceParts<'a> {
     pub(super) fn places_marks(&self, first: FirstWay, ways: ScriptWays) -> bool {
         first == FirstWay::Kerx
             || self.layout.places_marks(first == FirstWay::Gpos, ways.kern)
-            || (ways.kern && self.apple_crosses)
+            || (ways.kern && self.apple_kinds.crosses)
     }
 
     pub(super) fn first(&self) -> FirstWay {

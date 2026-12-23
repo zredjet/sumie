@@ -11,7 +11,7 @@ use sumie_testkit::font_gen::aat::{
     KERN_CROSS_STREAM, KERN_VARIATION, Machine, kern, kern0, kern1, kern2, kern3, letters, shorten,
 };
 
-use super::{crosses, is_apple};
+use super::{Kinds, is_apple, kinds};
 use crate::cost;
 use crate::fuzzing::AatInput;
 use crate::text::aat::tests::{ALL, line, machine, shape};
@@ -229,15 +229,16 @@ fn the_last_subtable_runs_to_the_end_of_the_table() {
     assert_eq!(line(letters(ALL).table(b"kern", table), "AB"), "1=0@0,0 2=1@587,0");
 }
 
-/// 交わる向きの副表は、前から 64 個だけを探す（書体を開くたびに読むので、表の大きさに依らない）。
+/// 副表の種類は、前から 64 個だけを見る（書体を開くたびに読むので、表の大きさに依らない）。
 #[test]
 fn only_the_first_subtables_are_searched() {
     let seen = |plain: usize| {
         let mut tables = vec![(0, vec![]); plain];
-        tables.push((KERN_CROSS_STREAM, vec![]));
+        tables.push((KERN_CROSS_STREAM | 1, vec![]));
         let b = budget();
-        (crosses(&kern(&tables), &b).unwrap(), b.work())
+        (kinds(&kern(&tables), &b).unwrap(), b.work())
     };
     let work = |n: u64| n * cost::SHAPE_STEP;
-    assert_eq!([0, 63, 64, 6_400].map(seen), [(true, work(1)), (true, work(64)), (false, work(64)), (false, work(64))]);
+    let (all, none) = (Kinds { crosses: true, machine: true }, Kinds::default());
+    assert_eq!([0, 63, 64, 6_400].map(seen), [(all, work(1)), (all, work(64)), (none, work(64)), (none, work(64))]);
 }
