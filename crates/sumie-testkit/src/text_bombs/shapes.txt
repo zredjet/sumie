@@ -22,8 +22,8 @@ font-faces-4097 大 字 3・要素 2・違う要素 2・長い値 28・書体 17
 font-faces-4097 小 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-far-positions 大 字 10000・要素 10001・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-far-positions 小 字 240・要素 241・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-doubling 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1100）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-doubling 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1100）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-doubling 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-doubling 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-flags 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-flags 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-points 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1156）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -32,12 +32,16 @@ font-glyf-self 大 字 10000・要素 2・違う要素 2・長い値 28・書体
 font-glyf-self 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（716）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-turned-each 大 字 4000・要素 2・違う要素 2・長い値 28・書体 1（424740）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-glyf-turned-each 小 字 20・要素 2・違う要素 2・長い値 28・書体 1（329220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-chain 小 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-cursive-swing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3984）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-cursive-swing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3384）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-far-pairs 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3932）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-far-pairs 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-mark-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-mark-chain 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain-once 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain-once 小 字 3000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-ring 大 字 12000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gpos-ring 小 字 6000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gsub-cluster-positions 大 字 30000・要素 6・違う要素 6・長い値 22349・書体 1（1388）・家 'Sumie Bomb'：@dx @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @x @xmlns @xmlns:xlink @y svg text
@@ -66,6 +70,8 @@ font-gsub-repeated-feature 大 字 6000・要素 2・違う要素 2・長い値 
 font-gsub-repeated-feature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（35484）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gsub-shared-features 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gsub-shared-features 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-variations 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-variations 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gvar-heavy 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gvar-heavy 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
 font-gvar-tuples 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（42184）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -79,7 +85,7 @@ font-huge-glyphs-256 小 字 40・要素 2・違う要素 2・長い値 28・書
 font-kern-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-kern-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-kern-wide 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（240220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kern-wide 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（6196）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kern-wide 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（41220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-kerx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-kerx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-loca-reversed 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -92,14 +98,18 @@ font-morx-stuck-ligature 大 字 6000・要素 2・違う要素 2・長い値 28
 font-morx-stuck-ligature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-replacing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-replacing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-many 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（4272）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-many 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（4272）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-records 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（721188）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-records 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（4788）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-same 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（721188）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-same 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（8388）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-long 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-long 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-many 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-many 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-records 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-records 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6836）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-same 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-same 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（10436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-same-family-4096 大 字 2000・要素 1002・違う要素 1002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
 font-same-family-4096 小 字 40・要素 22・違う要素 22・長い値 28・書体 2（207624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-same-family-repeated 大 字 10000・要素 10002・違う要素 10002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-same-family-repeated 小 字 100・要素 102・違う要素 102・長い値 28・書体 2（207624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
 font-sbix-strikes 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-sbix-strikes 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-ttc-count 大 字 3・要素 2・違う要素 2・長い値 28・書体 1（262844）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -130,6 +140,8 @@ text-chunk-6000 大 字 6000・要素 2・違う要素 2・長い値 28・書体
 text-chunk-6000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
 text-empty-tspans-100000 大 字 2・要素 100002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
 text-empty-tspans-100000 小 字 2・要素 52・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-doubles 大 字 100・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-doubles 小 字 100・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
 text-extreme-numbers 大 字 320・要素 129・違う要素 129・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
 text-extreme-numbers 小 字 320・要素 129・違う要素 129・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
 text-extreme-strokes 大 字 10・要素 5・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text tspan

@@ -5,9 +5,14 @@
 //! 同じこと（書体を渡さなければ `TextWithoutFonts`、渡せば `NotYet(Text)`）と、書体の集まりが見込みどおりに作れるか（飛ばす・
 //! 断る）を確かめる。T が、見込み（[`Expect`]）どおりに描くか断るかの照らしに替える。
 //!
-//! 見込みは大きい版のもの。文字の爆弾（`text-*`）の小さい版は、`text-extreme-strokes` のほかは量が少ないので、「描くか断る」のものも
+//! 見込みは大きい版のもの。文字の爆弾（`text-*`）の小さい版は、`text-extreme-strokes`・`-doubles` のほかは量が少ないので、「描くか断る」のものも
 //! 描けるはず（大きい版が見積もりの段で断られても、計画と描く段はここで通す）。`text-extreme-*` は、1 つの値が文書を断らせると
 //! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
+//!
+//! T が照らしを替えるときに見るもの：
+//! - 「描く」のものは、断らないことだけでなく、説明に「数えた手間で見る」「確保の山で見る」とあれば、その数も照らす
+//! - 「描くか断る」の大きい版が断るときは、断ったのが見積もりの段であることまで見る（あとの段で断るのは、見積もりの漏れ）
+//! - `text-extreme-*` は、誤っても字が消えるだけなので、1 つずつの文書の絵が空でないことを見る
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_macros, clippy::disallowed_methods)]
 
@@ -153,6 +158,7 @@ fn faces_are_skipped(size: Size) {
         ("font-cmap4-overlap", 2, &[][..]),
         ("font-cmap12-ranges", 1, ranges),
         ("font-name-records", 1, &[SkipReason::TooComplex]),
+        ("font-name-long", 1, &[SkipReason::TooComplex]),
         ("font-name-same", 1, &[SkipReason::TooComplex]),
         ("font-name-many", 1, &[SkipReason::TooComplex]),
         ("font-ttc-count", 256, &[SkipReason::TooManyFaces]),
@@ -214,7 +220,8 @@ fn first_text(svg: &str) -> &str {
 }
 
 /// 組版の頭打ちに当たる爆弾と、当たる頭打ち。どれも OpenType は「計画・歩数・字形の数」、AAT は「歩数」のどれか。
-const STOPS: [(&str, &str); 19] = [
+const STOPS: [(&str, &str); 20] = [
+    ("font-gsub-variations", "計画"),
     ("font-gsub-plans-10000", "計画"),
     ("font-gsub-doubling", "字形の数"),
     ("font-gsub-doubling-short", "字形の数"),
@@ -237,12 +244,22 @@ const STOPS: [(&str, &str); 19] = [
 ];
 
 /// 頭打ちに当たらない爆弾が、それでも使う歩数（小さい版での下限。ふつうの書体なら 0 歩）。
-const STEPS: [(&str, u64); 5] = [
+const STEPS: [(&str, u64); 7] = [
+    ("font-gpos-cursive-chain", 18_000),
+    ("font-gpos-mark-chain-once", 8900),
     ("font-gsub-cluster-positions", 60),
     ("font-gpos-far-pairs", 6000),
     ("font-gsub-one-cluster", 6000),
     ("font-kern-wide", 700),
     ("font-morx-chains", 200),
+];
+
+/// 頭打ちが 1 つなくなっても、ほかの頭打ちで止まるか描けてしまう爆弾の、数の上の限り（大きい版・小さい版）。
+const MOST: [(&str, &str, [u64; 2]); 4] = [
+    ("font-gsub-doubling", "字形", [200_000, 3000]),
+    ("font-gsub-mutual", "確保", [1_000_000, 10_000]),
+    ("font-kern-wide", "歩数", [400_000, 4500]),
+    ("font-morx-stuck-replacing", "確保", [500_000, 20_000]),
 ];
 
 /// 輪郭が空になる字。
@@ -305,20 +322,21 @@ fn outline(file: &[u8], glyph: u32) -> (GlyphState, usize, u64) {
 /// 重いか、嘘は表に残っているか。
 #[test]
 fn hostile_fonts_do_what_is_expected() {
-    hit_their_marks(Size::Small);
+    on_small_stack(|| hit_their_marks(Size::Small));
 }
 
 /// 大きい版でも同じ所に当たり、組版の手間は見積もりの段の既定の上限の内（`Capped` は「断る」でなく「頭打ちで続ける」）。
 #[test]
 #[ignore = "大きい版（debug では長い）"]
 fn large_hostile_fonts_do_what_is_expected() {
-    hit_their_marks(Size::Full);
+    on_small_stack(|| hit_their_marks(Size::Full));
     have_the_sizes_they_say(Size::Full);
 }
 
 fn hit_their_marks(size: Size) {
     let inputs = bombs(size);
     let mut left: Vec<&str> = [STOPS.map(|s| s.0).to_vec(), STEPS.map(|s| s.0).to_vec()].concat();
+    left.extend(MOST.map(|m| m.0));
     left.extend([EMPTY.map(|e| e.0).to_vec(), HEAVY.map(|h| h.0).to_vec(), LIES.map(|l| l.0).to_vec()].concat());
     left.retain(|name| !inputs.iter().any(|i| i.name == *name));
     assert!(left.is_empty(), "表だけにある名前：{left:?}");
@@ -353,6 +371,14 @@ fn hit_their_marks(size: Size) {
             assert!(short || expected.is_empty() == (i.expect != Expect::Capped), "{}", i.name);
             if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
                 assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
+            }
+            if let Some((_, what, most)) = MOST.iter().find(|m| m.0 == i.name) {
+                let seen = match *what {
+                    "歩数" => ot.steps.max(aat.steps),
+                    "字形" => ot.glyphs.max(aat.glyphs) as u64,
+                    _ => ot.counted_peak.max(aat.counted_peak),
+                };
+                assert!(seen <= size.of(most[0], most[1]), "{} の{what}：{ot:?} {aat:?}", i.name);
             }
         }
 
@@ -473,6 +499,33 @@ fn have_the_sizes_they_say(size: Size) {
     faces.dedup();
     assert_eq!((weights.len(), missing.len()), (size.of(1000, 20), weights.len()));
     assert!(faces.len() >= size.of(900, 15), "{}", faces.len());
+
+    // 同じ組のくり返し：1 度だけ選べば軽く、組ごとに選び直せば、大きい版は断る
+    let again = input("font-same-family-repeated");
+    let spans = again.svg.matches(">漢</tspan>").count();
+    let weights: Vec<f64> = (0..10u16).map(|k| f64::from(k) * 100.0 + 1.0).cycle().take(spans).collect();
+    let letters = ['漢'];
+    let query = |&weight: &f64| FontQuery {
+        families: &[("Sumie Bomb", true)],
+        weight,
+        stretch: 100.0,
+        slope: FontSlope::Normal,
+        language: "",
+        text: &letters,
+    };
+    let queries: Vec<FontQuery<'_>> = weights.iter().map(query).collect();
+    let set = set(again.name);
+    let work = |queries: &[FontQuery<'_>]| {
+        let mut missing = Vec::new();
+        let done = font_picks(&set, &StyleDefaults::USVG, queries, &mut |_, p| missing.push(p.missing == 2));
+        assert!(missing.len() == queries.len() && missing.iter().all(|m| *m));
+        done.unwrap().0
+    };
+    let (all, first) = (work(&queries), work(queries.get(..1).unwrap()));
+    assert_eq!(spans, size.of(10_000, 100));
+    assert!(all < Limits::DEFAULT.estimate_work / 20, "{all}");
+    let each = first.saturating_mul(spans as u64);
+    assert!(size == Size::Small || each > Limits::DEFAULT.estimate_work, "{first}");
 }
 
 #[test]

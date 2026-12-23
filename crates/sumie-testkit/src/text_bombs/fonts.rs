@@ -3,7 +3,9 @@
 use super::{Expect, Input, Size, each};
 use crate::font_gen::aat::{self, table_of};
 use crate::font_gen::glyph::{Cff, Part, Pt, charstring, composite, simple};
-use crate::font_gen::ot::{Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Spec, Sub, hostile, lettered as short_font};
+use crate::font_gen::ot::{
+    Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Spec, Sub, VariationRow, hostile, lettered as short_font,
+};
 use crate::font_gen::{
     Be, FontBuilder, Os2, Selector, VarData, cmap, cmap4_bomb, cmap12, cmap14, collection, english, fvar,
     gdef_with_store, hvar, name, named_font, os2, post, sbix, var_store,
@@ -81,7 +83,12 @@ fn one(name: &'static str, params: &str, expect: Expect, look: &'static str, svg
 /// GSUB・GPOS・`kern`（単位 O の爆弾の全部）と、留まり続ける AAT の表。
 fn layout(size: Size, out: &mut Vec<Input>) {
     const NOTES: [(&str, &str, &str, &str); 14] = [
-        ("doubling", "font-gsub-doubling", "1 → 2 の置き換えを 600 回重ねる GSUB（2^600 倍）", "字形の伸びの頭打ち"),
+        (
+            "doubling",
+            "font-gsub-doubling",
+            "1 → 2 の置き換えを 600 回重ねる GSUB（2^600 倍）",
+            "字形の伸びの頭打ち（字形の数で見る：約 19 万。なければ歩数の頭打ちで止まるまで、約 155 万に増える）",
+        ),
         (
             "nested-doubling",
             "font-gsub-nested-doubling",
@@ -94,12 +101,17 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "63 段の入れ子の底で 1 字形を 64 に増やす GSUB",
             "場所のずらしが段の数だけ重なる",
         ),
-        ("mutual", "font-gsub-mutual", "互いを 3 回ずつ呼ぶ文脈の lookup 2 つ", "入れ子の深さと歩数の頭打ち"),
+        (
+            "mutual",
+            "font-gsub-mutual",
+            "互いを 3 回ずつ呼ぶ文脈の lookup 2 つ",
+            "入れ子の歩数の頭打ち。深さの頭打ちは、数えた確保の山で見る（約 0.4 MB。なければ約 193 MB）",
+        ),
         (
             "shared-features",
             "font-gsub-shared-features",
             "同じ 4,000 個の lookup の並びを指す feature 6 つと、可変の条件 1,000 行",
-            "区切りの始め（当てはめの計画）の仕事の頭打ち",
+            "区切りの始め（当てはめの計画）の仕事の頭打ち（lookup の並びだけで届く。可変の条件を数えることは font-gsub-variations で見る）",
         ),
         (
             "repeated-feature",
@@ -111,13 +123,13 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "cursive-swing",
             "font-gpos-cursive-swing",
             "向きが行き来する筆記体のつなぎの lookup 600 個（結びの根が並びの端から端へ移る）",
-            "つなぎの長い鎖のたどり・再帰しない（輪は font-gpos-ring）",
+            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪は font-gpos-ring）",
         ),
         (
             "mark-chain",
             "font-gpos-mark-chain",
             "1 つの基本の字に連なる記号の長い並びと、記号の位置の lookup 600 個",
-            "基本の字までさかのぼる手間が 2 乗にならない",
+            "記号の位置の lookup の歩数の頭打ち（さかのぼる手間が 2 乗にならないことは font-gpos-mark-chain-once で見る）",
         ),
         (
             "long-rules",
@@ -131,7 +143,12 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "当たらない副表 1,000 個の lookup × 40（1 歩の手間がいちばん大きい）",
             "副表の数の歩数・時間 ÷ 手間",
         ),
-        ("far-pairs", "font-gpos-far-pairs", "間の記号をすべて飛ばして探す組の lookup 600 個", "飛ばす字形の歩数"),
+        (
+            "far-pairs",
+            "font-gpos-far-pairs",
+            "間の記号をすべて飛ばして探す組の lookup 600 個",
+            "飛ばす字形の歩数。歩数で見る（数えなくても描ける）",
+        ),
         (
             "one-cluster",
             "font-gsub-one-cluster",
@@ -142,7 +159,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "wide-kern",
             "font-kern-wide",
             "どの組にも値のある OpenType の kern の副表 600 個",
-            "見る副表の数の頭打ち（64 個まで）",
+            "見る副表の数の頭打ち（64 個まで）。歩数と手間で見る（約 38 万歩・上限の約 4%。なければ約 360 万歩・約 35% で、まだ描ける）",
         ),
         (
             "long-joins",
@@ -157,6 +174,8 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         Size::Small if ["shared-features", "repeated-feature"].contains(&name) => 1000,
         // 1 字だけの文（font-gsub-doubling-short）でも、字形の数の頭打ち（1,056）を超える段の数
         Size::Small if name == "doubling" => 12,
+        // 副表の数の頭打ち（64 個）を超える数
+        Size::Small if name == "wide-kern" => 100,
         Size::Small => hostile::SMALL.iter().find(|s| s.0 == name).expect("爆弾の名前").1,
     };
     let mut full = if size == Size::Full { hostile::bombs(1000) } else { Vec::new() };
@@ -206,13 +225,63 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         page("", &[format!("abc{}", "e".repeat(long - 3)), "abce".repeat(rings / 4)]),
         named(boxes(font, usize::from(glyphs))).build(),
     ));
+    // 1 つの lookup だけの、頭打ちに当たらない鎖（当たると、途中で止まって鎖が短い）と、可変の条件だけの計画
+    let base = |lookup: Lookup| Spec {
+        gdef: Some(GdefSpec { classes: Some(Classes::of(&[(3, 3)])), ..GdefSpec::default() }),
+        gpos: Some(LayoutSpec::simple(&[(*b"mark", vec![0])], vec![lookup])),
+        ..Spec::default()
+    };
+    let ends = |g: u16| (g, Some(Anchor::new(1, 2)), Some(Anchor::new(30, 40)));
+    let chain = Lookup { flag: 1, ..Lookup::new(3, vec![Sub::Cursive(vec![ends(1), ends(2)])]) };
+    let marks = Sub::Marks(1, vec![(3, 0, Anchor::new(1, 1))], vec![(1, vec![Some(Anchor::new(5, 5))])]);
+    // 可変の条件は 1 行が約 3 歩
+    let row = |k: u16| VariationRow {
+        conditions: vec![(0, -16384, 16384), (1, i16::try_from(k).expect("小さい") + 1, 0)],
+        swaps: vec![(0, vec![1])],
+    };
+    let swap = Lookup::new(1, vec![Sub::Single(vec![(1, 2)])]);
+    let mut rows = LayoutSpec::simple(&[(*b"liga", vec![0])], vec![swap; 2]);
+    rows.variations = (0..9000).map(row).collect();
+    let axes = [*b"AAAA", *b"BBBB"].map(|t| (t, [-1 << 16, 0, 1 << 16]));
+    let plain = || short_font(&['a', 'b', 'c', 'd', 'e'], glyphs);
+    for (name, params, expect, look, font, text) in [
+        (
+            "font-gpos-cursive-chain",
+            "400×200・6,000 字の text 1 つ・全部の字が 1 本の鎖になる筆記体のつなぎの lookup 1 つ（右から左の旗）",
+            Expect::Draw,
+            "位置を足す仕上げの、深さ 5,999 の鎖を再帰しない。小さいスタック（128 KiB）で組んで見る",
+            base(chain).tables(plain()),
+            // 鎖の深さが要るので、小さい版も同じ長さ
+            "ab".repeat(3000),
+        ),
+        (
+            "font-gpos-mark-chain-once",
+            "400×200・1 つの基本の字に連なる記号 5,999 個と、記号の位置の lookup 1 つ",
+            Expect::Draw,
+            "基本の字までさかのぼる手間が 2 乗にならない（約 18,000 歩。記号ごとに頭までさかのぼれば、歩数の頭打ちに当たる）",
+            base(Lookup::new(4, vec![marks])).tables(plain()),
+            // 2 乗（字の数の 2 乗の半分）が頭打ち（1 字 1,024）を超える長さ
+            format!("a{}", "c".repeat(size.of(6000, 3000) - 1)),
+        ),
+        (
+            "font-gsub-variations",
+            "400×200・1 万字の text 1 つ・feature 1 つ・lookup 1 つに、可変の条件 9,000 行の GSUB",
+            Expect::Capped,
+            "可変の条件も、計画の仕事の頭打ちに数える（数えなければ、計画は数歩で終わる）",
+            Spec { gsub: Some(rows), ..Spec::default() }.tables(plain()).table(b"fvar", fvar(&axes, &[])),
+            "a".repeat(size.of(10_000, 60)),
+        ),
+    ] {
+        let font = named(boxes(font, usize::from(glyphs))).build();
+        out.push(one(name, params, expect, look, page("", &[text]), font));
+    }
     let length = size.of(6000, 60);
     // 頭打ちには字の数に依らない分があるので、短い文を並べた方が字あたりは重い
     out.push(one(
         "font-gsub-doubling-short",
         "400×200・1 字の text × 1 万（どれも違う大きさ）・font-gsub-doubling と同じ書体",
         Expect::Either,
-        "頭打ちの、字の数に依らない分 × 文の数（1/100 px に切った大きさを覚えの鍵にするなら 1,000 組）",
+        "頭打ちの、字の数に依らない分 × 文の数（1/100 px に切った大きさを覚えの鍵にするなら 1,000 組）。組ごとに数えれば上限の約 4 倍で断る。描けたら、組の数えの漏れを疑う",
         page("", &[]).replace(
             "</svg>",
             &format!(
@@ -232,7 +301,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         "font-gsub-plans-10000",
         "400×200・1 字の text × 1 万（font-feature-settings の札 2 つの値の組がどれも違う）・font-gsub-shared-features と同じ書体",
         Expect::Either,
-        "当てはめの計画の手間（1 つが頭打ちまで） × 区切りの鍵の数",
+        "当てはめの計画の手間（1 つが頭打ちまで） × 区切りの鍵の数。上限の約 8 倍で断る。描けたら、計画の数えの漏れを疑う",
         page("", &[]).replace(
             "</svg>",
             &format!(
@@ -269,7 +338,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         "font-gsub-cluster-positions",
         "400×200・6,000 字の text 5 つ（字ごとの x・字ごとの rotate・字ごとの dx・letter-spacing・textLength）・組の合字を 13 段重ねて全部の字を 1 つのまとまりにする GSUB（ccmp）",
         Expect::Draw,
-        "まとまりの途中の字の位置を探す手間と、まとまりを合わせる手間が 2 乗にならない（x の行は、合字をどの字の前でもほどく）",
+        "まとまりの途中の字の位置を探す手間と、まとまりを合わせる手間が 2 乗にならない（x の行は、合字をどの字の前でもほどく）。数えた手間で見る（組版は 1 つの text で上限の約 1%。2 乗でも約 9,000 万で、描ける）",
         page("", &[]).replace("</svg>", &format!("{lines}</svg>")),
         named(boxes(font, usize::from(glyphs))).build(),
     ));
@@ -280,7 +349,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "font-morx-stuck-replacing",
             "留まりながら、字形を次々に新しい番号にする morx の文脈の副表",
             b"morx",
-            "歩数の頭打ち・置き換わった字形の並びの伸び",
+            "歩数の頭打ち。置き換わった字形の並びの伸びは、数えた確保の山で見る（約 0.23 MB。同じ字形を重ねて持てば約 13 MB）",
         ),
         (
             "stuck-ligature",
@@ -289,7 +358,13 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             b"morx",
             "歩数の頭打ち",
         ),
-        ("chains", "font-morx-chains", "副表のない鎖 200 本の morx", b"morx", "鎖の数の歩数"),
+        (
+            "chains",
+            "font-morx-chains",
+            "副表のない鎖 200 本の morx",
+            b"morx",
+            "鎖の数の歩数。歩数で見る（数えなくても描ける）",
+        ),
         ("stuck-kerx", "font-kerx-stuck", "同じ字形に留まり続ける kerx の副表", b"kerx", "歩数の頭打ち"),
         ("stuck-kern", "font-kern-stuck", "同じ字形に留まり続ける Apple の kern の副表", b"kern", "歩数の頭打ち"),
     ];
@@ -378,15 +453,15 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
     let doubling: Vec<Vec<u8>> = (0..=depth + 1)
         .map(|k| match k {
             0 => vec![],
-            k if k > depth => square.clone(),
+            k if k > depth => vec![],
             k => composite(none, &[Part::at(k + 1, 1, 0), Part::at(k + 1, 0, 1)]),
         })
         .collect();
     out.push(one(
         "font-glyf-doubling",
-        "400×200・下の字形を 2 つずつ部品にする 15 段の複合の字形（2^15 個）・1 万字",
+        "400×200・下の字形を 2 つずつ部品にする 15 段の複合の字形（2^15 個。いちばん下は空）・1 万字",
         Expect::NoOutline,
-        "部品の数の上限",
+        "部品の数の上限（いちばん下の字形は空なので、点の数の上限では止まらない）",
         page("", &text("A")),
         lettered(1000, &doubling).build(),
     ));
@@ -486,7 +561,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-var-regions",
         "400×200・軸 64 本・領域 2,048 個の HVAR と GDEF の可変の書体・太さの座標がどれも違う 100 字の tspan 1,000 個",
         Expect::Either,
-        "座標の組ごとの領域の重み（領域 × 軸）と、字ごとの送りの差分（領域の数）。どちらも組版の歩数に数えない",
+        "座標の組ごとの領域の重み（領域 × 軸）と、字ごとの送りの差分（領域の数）。どちらも組版の歩数に数えない。組ごとに数えれば上限の約 4 倍で断る。描けたら、数えの漏れを疑う",
         page(
             "",
             &[each(size.of(1000, 10), |i| {
@@ -507,7 +582,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-glyf-turned-each",
         "400×200・65,536 点を行列で 14 段くり返し変形する字形を、別々の字 4,000 個の部品にする（1 字の輪郭の手間が約 670 万：上限の約 2 割）",
         Expect::Either,
-        "1 字形の手間 × 別々の字の数（中身は共有なので、書体は小さい）",
+        "1 字形の手間 × 別々の字の数（中身は共有なので、書体は小さい）。字ごとに数えれば必ず断る。描けたら、数えの漏れを疑う",
         page("", &[distinct]),
         turned,
     ));
@@ -666,28 +741,38 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         text(),
         vec![boxes(plain(), 4).table(b"cmap", cmap4_bomb(size.of(8000, 200))).build(), good()],
     );
-    let groups: Vec<[u32; 3]> = (0..size.of(500_000, 70_000)).map(|k| [2 * k, 2 * k, 1]).collect();
-    let sparse = |n: usize| plain().table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups[..n]))])).build();
+    let groups: Vec<[u32; 3]> = (0..70_000).map(|k| [2 * k, 2 * k, 1]).collect();
+    let sparse = plain().table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])).build();
+    // 続いた群は持つ字の範囲が 1 つになるので、範囲の数の頭打ちには当たらない
+    let joined: Vec<[u32; 3]> = (0..500_000).map(|k| [k, k, 1]).collect();
+    let joined = || plain().table(b"cmap", cmap(&[(3, 10, cmap12(12, &joined))])).build();
     put(
         "font-cmap12-ranges",
-        "400×200・1 字おきの群の cmap の形 12 の 2 書体（50 万個と 7 万個）と、ふつうの書体",
+        "400×200・cmap の形 12 の 2 書体（1 字ずつの続いた群 50 万個と、1 字おきの群 7 万個）と、ふつうの書体",
         Expect::Skipped,
         "書体ごとの頭打ち（50 万個は索引の歩数 2^18、7 万個は持つ字の範囲の数 65,536）",
         text(),
-        if size == Size::Full { vec![sparse(500_000), sparse(70_000), good()] } else { vec![sparse(70_000), good()] },
+        if size == Size::Full { vec![joined(), sparse, good()] } else { vec![sparse, good()] },
     );
     // 名前の中身は、どれも記録の並びの頭から（数と、`k` 番の長さ）
     let names = |n: u16, len: &dyn Fn(u16) -> u16| {
         let head = Be::new().u16(0).u16(n).u16(6);
         let table = (0..n).fold(head, |b, k| b.u16(3).u16(1).u16(0x409).u16(1).u16(len(k)).u16(0));
-        plain().table(b"name", table.0).build()
+        // 中身が表の外に出ると、頭打ちの前に、壊れた記録として飛ばされる
+        plain().table(b"name", table.zeros(0x800).0).build()
     };
     for (name, params, look, font) in [
         (
             "font-name-records",
             "400×200・同じ 65,534 バイトを 60,000 回指す名前の表（約 4 GB 分）と、ふつうの書体",
-            "1 つの名前の長さの頭打ち（1,024 バイト）",
+            "名前の中身を、言うとおりの長さだけ読まない（長さの頭打ちと歩数の頭打ちのどちらでも飛ばす。長さだけは font-name-long）",
             names(size.of(60_000, 300), &|_| size.of(0xfffe, 0x800)),
+        ),
+        (
+            "font-name-long",
+            "400×200・同じ 2,048 バイトを 4 回指す名前の表と、ふつうの書体",
+            "1 つの名前の長さの頭打ち（1,024 バイト。歩数の頭打ちには届かない）",
+            names(4, &|_| 0x800),
         ),
         (
             "font-name-same",
@@ -754,8 +839,20 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         "font-same-family-4096",
         "400×200・同じ家の名前の書体 4,096 個（太さは 1〜1,000 のくり返し）と、太さの違う tspan 1,000 個（どの書体にもない字も 1 つずつ）",
         Expect::Either,
-        "選ぶ手間（家の中の太さの照らし・代わりを探す書体の数。同じ字を tspan ごとに探し直せば断る）",
+        "選ぶ手間（家の中の太さの照らし・代わりを探す書体の数）。数えた手間で見る（選びと区切りは上限の約 37%。tspan ごとに覚えを捨てれば約 59%）。探し直しは font-same-family-repeated で見る",
         page("", &[spans]),
+        family(size.of(4096, 300)),
+    );
+    let again = each(size.of(10_000, 100), |i| {
+        let (x, y) = (i % 100 * 4, 10 + i / 100 * 2);
+        format!("<tspan font-weight=\"{}\" x=\"{x}\" y=\"{y}\">漢</tspan>\n", 1 + i % 10 * 100)
+    });
+    put(
+        "font-same-family-repeated",
+        "400×200・font-same-family-4096 と同じ書体と、太さ 10 通りをくり返す、どの書体にもない同じ字の tspan 1 万個",
+        Expect::Draw,
+        "同じ組の選びと代わりの引きは 1 度だけ（選びは上限の約 2.5%。tspan ごとに選び直せば約 570% で断る）",
+        page("", &[again]),
         family(size.of(4096, 300)),
     );
     put(
