@@ -1749,6 +1749,31 @@ impl Units {
         }
     }
 
+    /// x・y・幅・高さを f32 だけで解く（交わりを比べるときだけに使う。Chrome 159 の出力に合わせた式：箱の辺 + 値 × 箱の幅を f32 で
+    /// 計算する）。`set` のビットが立っていない値は `base` のもの。
+    pub(crate) fn single(&self, units: u8, pct: u8, set: u8, v: [f64; 4], base: [f64; 4]) -> [f32; 4] {
+        let mut r = base.map(|b| b as f32);
+        for (k, (o, v)) in r.iter_mut().zip(v).enumerate() {
+            let (v, bit) = (v as f32, 1u8.checked_shl(k as u32).unwrap_or(0));
+            if set & bit == 0 {
+                continue;
+            }
+            *o = if units == UNITS_OBB {
+                match k {
+                    0 => self.bx as f32 + v * self.bw as f32,
+                    1 => self.by as f32 + v * self.bh as f32,
+                    2 => v * self.bw as f32,
+                    _ => v * self.bh as f32,
+                }
+            } else if pct & bit != 0 {
+                v * self.vp.get(k & 1).copied().unwrap_or(0.0) as f32
+            } else {
+                v
+            };
+        }
+        r
+    }
+
     /// filter の要素の型紙 `def` の領域（ユーザー単位の x0・y0・x1・y1。空か解けなければ None）。
     pub(crate) fn region(&self, def: &FilterDef) -> Option<[f64; 4]> {
         if def.units == UNITS_OBB && !self.obb_ok {

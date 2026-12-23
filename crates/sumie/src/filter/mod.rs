@@ -637,10 +637,16 @@ fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
     norm(to_px_raw(r, m))
 }
 
-/// ユーザー単位の矩形 2 つ（x0・y0・x1・y1。f32 に丸めて比べる）が重なるか（辺が触れるだけなら重ならない）。
-fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
-    let [a, b] = [a, b].map(|r| r.map(|v| v as f32));
-    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+/// 部分領域と filter の領域の重なりが、これ以下の幅か高さなら重ならないとみる（ユーザー単位。2 の −20 乗。版に入る定数。Chrome 159 の
+/// 出力：9.54e-7 は空、1.07e-6 は描く）。
+const OVERLAP_MIN: f32 = 1.0 / 1_048_576.0;
+
+/// ユーザー単位の矩形 2 つ（x・y・幅・高さ）が重なるか（辺が触れるだけなら重ならない）。Chrome と同じく、右と下の辺を f32 で足して
+/// 比べる：`5.9 + 47.9` と `53.8` のように、書いた数の上では触れるだけの辺が、f32 の和では重なることがある。
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    let [a, b] = [a, b].map(|[x, y, w, h]| [x, y, x + w, y + h]);
+    let gap = |hi: f32, lo: f32| hi - lo > OVERLAP_MIN;
+    gap(a[2], b[0]) && gap(b[2], a[0]) && gap(a[3], b[1]) && gap(b[3], a[1])
 }
 
 /// 箱を画素に直すとき、整数からこれだけまでのはみ出し（外への丸め）と不足（内への丸め）を整数とみる（画素。版に入る定数。Chrome 159
@@ -1038,13 +1044,18 @@ pub(crate) fn geometry(
                     }
                     (acc, any)
                 };
-                let [x, y, w, h] = un.sub(&def, &p, ok.then_some(u));
+                let base = ok.then_some(u);
+                let [x, y, w, h] = un.sub(&def, &p, base);
                 sub_user = [x, y, w, h];
                 if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
                     q.user = [x, y, x + w, y + h];
                     q.user_ok = 1;
                     // 部分領域と filter の領域がユーザー単位で交わらなければ、同じ画素に掛かっていても空（feTile のほか。M4 の共有の直し）
-                    let apart = p.kind != P_TILE && !overlaps(q.user, fr_user);
+                    let apart = p.kind != P_TILE && {
+                        let own = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
+                        let own = un.single(def.prim_units, p.sub_pct, p.sub_set & !p.sub_bad, p.sub, own);
+                        !overlaps(own, un.single(def.units, def.pct, 15, def.region, [0.0; 4]))
+                    };
                     q.sub = if apart { PixelBox::EMPTY } else { meet(to_px(q.user, m), fr) };
                 }
             }
@@ -1062,7 +1073,8 @@ pub(crate) fn geometry(
                 }
                 P_OFFSET => {
                     q.kind = K_SHIFT;
-                    // 積は f32 に丸めてから整数へ丸める（桁の切れた小数の .49999999 は .5。feMorphology の半径と同じ。M4 の共有の直し）
+                    // 積（f64）を 1 度だけ f32 に丸めてから整数へ丸める（桁の切れた小数の .49999999 は .5。値・単位・倍率を 1 つずつ
+                    // f32 で掛ける feMorphology の半径とは違う。M4 の共有の直し）
                     let whole = |v: f64| round_shift(f64::from(v as f32));
                     q.shift = [whole(num(0) * ux * sx), whole(num(1) * uy * sy)];
                     // 何も折り返さないタイルを決める Chrome の境は端数のずらしのまま（[`Back::Bound`]。E1b の 7 回目のレビュー）

@@ -5,12 +5,13 @@ use super::filter_image::check;
 mod data;
 
 /// 領域・部分領域・タイルの折り返す矩形の辺が、整数から .001 画素までずれていても、その整数とみる（`EDGE_SLACK`）：.0009 は整数、
-/// .0011 は次の画素。拡大・反転・objectBoundingBox の単位の下でも、画素にしたあとのずれで決まる。
+/// .0011 は次の画素。拡大・反転・objectBoundingBox の単位の下でも、画素にしたあとのずれで決まる。feConvolveMatrix の端の矩形
+/// （部分領域と領域のどちらの側でも）と、部分領域より狭い領域も同じ。
 #[test]
 fn edges_near_integers_match_chrome() {
     let bad = check(data::SLACK);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::SLACK.len(), 27);
+    assert_eq!(data::SLACK.len(), 31);
     assert!(data::SLACK.iter().all(|c| c.4 == 0));
 }
 
@@ -26,13 +27,15 @@ fn offsets_near_halves_match_chrome() {
     assert!(data::TIE.iter().all(|c| c.4 <= 1));
 }
 
-/// 部分領域が filter の領域とユーザー単位で交わらない（触れるだけも。f32 で比べる）プリミティブは、同じ画素に掛かっていても
-/// 何も出さない：塗るもの（feFlood・feTurbulence・照明・偏りのある feConvolveMatrix）も、中身を読むものも、x・y のどちらが離れていても。
+/// 部分領域が filter の領域とユーザー単位で交わらない（触れるだけも）プリミティブは、同じ画素に掛かっていても何も出さない：塗るもの
+/// （feFlood・feTurbulence・照明・偏りのある feConvolveMatrix）も、中身を読むものも、上下左右のどちらへ離れていても。右と下の辺は
+/// f32 の「x + 幅」で、2⁻²⁰ までの重なりは重ならない（`sum-*`：書いた数の上では触れるだけの辺が重なる・重ならない・ちょうど境。
+/// objectBoundingBox の単位は、箱の辺 + 値 × 箱の幅も f32 で計算する）。
 #[test]
 fn subregions_apart_from_the_region_match_chrome() {
     let bad = check(data::APART);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::APART.len(), 24);
+    assert_eq!(data::APART.len(), 32);
     assert!(data::APART.iter().all(|c| c.4 == 0));
 }
 
