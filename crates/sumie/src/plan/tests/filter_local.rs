@@ -339,4 +339,19 @@ fn the_box_of_the_last_value_follows_the_chain() {
         crate::filter::light::last_box(&mut own, ins, PixelBox { x0: 10, y0: 7, x1: 34, y1: 24 }, &b).unwrap();
         assert_eq!(b.work(), crate::cost::last_box(n as u64, ni as u64), "{prims}");
     }
+    // 見積もりは、縮む面だけでこの手間を足す：縮まない回しとの差が、プリミティブの数にこの式のとおり比例する
+    let work = |transform: &str, n: usize| {
+        let prims = "<feOffset dx=\"1\"/>".repeat(n);
+        let src = doc64(
+            "",
+            &format!(
+                "<filter id=\"f\">{prims}</filter><g transform=\"{transform}\"><g filter=\"url(#f)\">{PLATE}</g></g>"
+            ),
+        );
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        t.estimate(&RenderOptions::DEFAULT, &Never).unwrap().plan.work as i64
+    };
+    let extra = |n: usize| work(LEAN, n) - work("rotate(30)", n);
+    assert_eq!(extra(33) - extra(1), (crate::cost::last_box(33, 33) - crate::cost::last_box(1, 1)) as i64);
 }

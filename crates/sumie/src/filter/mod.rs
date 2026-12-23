@@ -4365,16 +4365,16 @@ enum Mix {
 /// 値は画素の位置と局所の値だけで決まる（範囲の一致）。
 fn bilinear(rd: &Reader<'_>, how: Mix, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
     let q = inv.apply(crate::geom::Point { x: x as f64 + 0.5, y: y as f64 + 0.5 });
-    // 写した点が有限でなければ 4 画素はどの区域よりも外（透明。極端な斜め：D2b1 の 1 回目のレビュー）
-    if !(q.x.is_finite() && q.y.is_finite()) {
-        return [0; 4];
-    }
     // 1/16 の重みは切り捨てるので、写した点を f32 に丸めてから取る：直角の回しで整数の 1e-14 手前に落ちた点が 15/16 になって、隣の
     // 画素が 1/16 混ざることがない（Chrome も f32 で写す）
     let q = match how {
         Mix::Coarse(_) | Mix::Near => crate::geom::Point { x: f64::from(q.x as f32), y: f64::from(q.y as f32) },
         Mix::Fine(_) => q,
     };
+    // 写した点が（f32 に丸めたあとも）有限でなければ 4 画素はどの区域よりも外（透明。極端な斜め：D2b1 の 1 回目のレビュー）
+    if !(q.x.is_finite() && q.y.is_finite()) {
+        return [0; 4];
+    }
     // 最近傍：写した点の入る画素（双線形の 4 画素の 1 つ）を、格子の道と同じに sRGB で読む
     if let Mix::Near = how {
         let (i, j) = (q.x.floor() as i64, q.y.floor() as i64);
