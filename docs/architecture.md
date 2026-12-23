@@ -1109,14 +1109,20 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     高さ（`heights`）・輪郭に足す差分（`deltas`。`Outlines::draw` に渡す `Vary`。1 回の `draw` ごとに作る）を引く。（書体, 座標）が同じなら
     番号も同じで、既定の実体は 0
   - 軸の値（16.16）：CSS の値を登録済みの軸に写し（`font-weight` → `wght`・`font-stretch` → `wdth`・`font-size` → `opsz`・`font-style` →
-    `ital`・`slnt`）、`font-variation-settings` で上書きし、どれも軸の範囲に収める。`italic` は `ital` を 1、なければ `slnt` を −14。
-    `oblique a` は `slnt` を −a で、`ital` では傾けない（a が 14 度以上なら `ital` に触れず、小さければ 0。Chrome と同じ）。`opsz` は変形を
+    `ital`・`slnt`）、`font-variation-settings` で上書きし、どれも軸の範囲に収める。`italic` は、1 に届く `ital` があれば `ital` を 1 にして
+    `slnt` は動かさず、なければ `slnt` を −14。`oblique a` は、角度に依らず `ital` が 0 で `slnt` が −a（Chrome と同じ）。`opsz` は変形を
     見ずに `font-size` をそのまま使い、`font-optical-sizing: none` なら書体の既定の値にする（`system-ui` でも。Chrome は `system-ui` でだけ
     `none` を無視する。既知の差）
   - 目盛りが CSS と違う書体（`wght` か `wdth` が 1〜1000 の外へ出る。macOS では Skia だけ）は、その軸を連続に動かさず、名前つきの実体を
     1 つ選んで、その値にする（登録していない軸と、`font-optical-sizing: none` の `opsz` も、選んだ実体の値）。段の名前を
     300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。Chrome で測った太さ・幅・傾きの 442 通りと同じ
     （うち 1 通りは、ほかの指定と同じ文書に並べたときだけ Chrome の答えが変わった。単独の文書の答えとみる）
+  - 代わりの書体として選んだ書体（`locate` の `substitute`。選ぶ側が教える）も、CSS の数でなく名前つきの実体の値にする：太さを 100 刻みに
+    四捨五入し（100〜900 の内）、幅が 100% に近い段のうち、macOS の太さの目盛り（Regular が 0・Bold が 40・Black が 62 …）で名前がいちばん
+    近い実体。`font-stretch` は見ない。`opsz`・傾き・`font-variation-settings` は CSS のとおり。段の名前の実体がなければ、CSS の数のまま
+    （Chrome で、macOS の 9 つの書体の 100〜900 の 9 段と同じ。SF Compact の Regular は `wght` 457.9）
+  - 太さ 600 以上なら、登録していない軸を、幅 100% の Bold の実体の値にする（なければ既定の値。当たるのは `system-ui` の斜体の `YAXS`
+    だけ）
   - 座標：正規化 → `avar`（版 1）→ F2DOT14。計算は 16.16 の整数。`avar` の軸の写しは、−1→−1・0→0・1→1 の 3 つの組がなければ使わない
   - 点の差分：組ごとの重みと、触れていない点の補いを 16.16 の整数で求め、和を点に足す。丸めない。複合の字形は、部品のずらしと仮の点に
     足す（補わない）。差分が原点（仮の点の 1 つ目）を動かした分は、単純な字形も複合の字形も、入れ子の中でも、それぞれ逆へずらす

@@ -172,7 +172,8 @@ pub fn tail_of(ask: &Ask) -> Vec<u8> {
     };
     let sixteenth = |v: f64| (v * 16.0) as u16;
     let mut b = Be::new().u16((ask.weight * 64.0) as u16).u16(sixteenth(ask.stretch)).u8(kind).i8(angle as i8);
-    b = b.u16(sixteenth(ask.size)).u8(u8::from(ask.optical)).u8(ask.settings.len() as u8);
+    b = b.u16(sixteenth(ask.size)).u8(u8::from(ask.optical) | u8::from(ask.substitute) << 1);
+    b = b.u8(ask.settings.len() as u8);
     for k in 0..2 {
         let (tag, v) = ask.settings.get(k).copied().unwrap_or((TAGS[0], 0.0));
         let at = TAGS.iter().position(|t| *t == tag).expect("知っている軸");
@@ -181,7 +182,8 @@ pub fn tail_of(ask: &Ask) -> Vec<u8> {
     b.0
 }
 
-/// 入力の終わりの [`TAIL`] バイトから作る、書体の指定の並び：書いてあるもの・太さと幅と傾きを変えたもの・既定のもの。
+/// 入力の終わりの [`TAIL`] バイトから作る、書体の指定の並び：書いてあるもの・太さと幅と傾きを変えたもの・太さと幅と傾きと、代わりの書体か
+/// どうかを変えたもの・既定のもの。
 pub fn asks(data: &[u8]) -> Vec<Ask> {
     let mut t = [0u8; TAIL];
     if let Some(end) = data.len().checked_sub(TAIL) {
@@ -205,10 +207,17 @@ pub fn asks(data: &[u8]) -> Vec<Ask> {
         style,
         size: word(6) / 16.0,
         optical: t[8] & 1 != 0,
+        substitute: t[8] & 2 != 0,
         settings,
     };
     let heavier = Ask { weight: first.weight + 260.5, stretch: 87.5, style: Style::Italic, ..first.clone() };
-    let lean = Ask { weight: 250.0, stretch: 140.0, style: Style::Oblique(-first.size), ..first.clone() };
+    let lean = Ask {
+        weight: 250.0,
+        stretch: 140.0,
+        style: Style::Oblique(-first.size),
+        substitute: !first.substitute,
+        ..first.clone()
+    };
     vec![first, heavier, lean, Ask::default()]
 }
 
@@ -365,6 +374,23 @@ fn stepped() -> FontBuilder {
     base(true).table(b"fvar", fvar(&axes, &instances)).table(b"name", name(&names))
 }
 
+/// 目盛りが CSS の太さの軸と、登録していない軸と、名前つきの実体（代わりの書体と、太字の実体の値に使う）。
+fn named() -> FontBuilder {
+    let axes = [(*b"wght", [100 * F, 400 * F, 900 * F]), (*b"GRAD", [-50 * F, 0, 50 * F])];
+    let steps = [
+        ("Thin", 130, 0),
+        ("Regular", 440, 0),
+        ("Medium", 530, 10),
+        ("Bold G1", 700, 40),
+        ("Bold Italic", 690, 25),
+        ("ExtraBold Extended", 800, 30),
+        ("Heavy", 850, 35),
+    ];
+    let instances: Vec<_> = steps.iter().zip(256u16..).map(|(s, id)| (id, vec![s.1 * F, s.2 * F])).collect();
+    let names: Vec<_> = steps.iter().zip(256u16..).map(|(s, id)| english(id, s.0)).collect();
+    base(true).table(b"fvar", fvar(&axes, &instances)).table(b"name", name(&names))
+}
+
 /// 組が多い字形：0 番は、組が `tuples` 個。1 番は、それを部品に `parts` 個並べる。
 pub fn crowded(tuples: usize, parts: usize) -> FontBuilder {
     let glyphs = [simple(&[SQUARE]), composite([0; 4], &vec![Part::at(0, 3, 0); parts])];
@@ -511,6 +537,8 @@ pub fn var_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("slant", with(slanted(false), &Ask { style: Style::Oblique(6.0), size: 40.0, ..Ask::default() })),
         ("italic", with(slanted(true), &Ask { style: Style::Oblique(6.0), size: 9.0, ..Ask::default() })),
         ("steps", with(stepped(), &ask(600.0, 90.0))),
+        ("substitute", with(hvar(named()), &Ask { substitute: true, ..ask(449.5, 80.0) })),
+        ("bold", with(hvar(named()), &ask(640.0, 100.0))),
         ("settings", with(hvar(base(true)), &settings(&[(*b"wght", 5000.0), (*b"wght", 512.25)]))),
         ("broken", with(broken, &ask(900.0, 200.0))),
         ("same-range", with(hvar(base(true)).table(b"fvar", same), &ask(700.0, 200.0))),

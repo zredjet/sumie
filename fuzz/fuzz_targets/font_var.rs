@@ -31,8 +31,8 @@ fuzz_target!(|data: &[u8]| {
                 Style::Italic => (1, 0.0),
                 Style::Oblique(v) => (2, v),
             };
-            let (weight, stretch, size, optical) = (a.weight, a.stretch, a.size, a.optical);
-            VarAsk { weight, stretch, style, size, optical, settings: &a.settings }
+            let (weight, stretch, size) = (a.weight, a.stretch, a.size);
+            VarAsk { weight, stretch, style, size, optical: a.optical, substitute: a.substitute, settings: &a.settings }
         })
         .collect();
     // 重い字形を並べた書体で 1 件が長くならないように、照らす字形を絞る

@@ -393,6 +393,7 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
         style: (0, 0.0),
         size: ask.size,
         optical: ask.optical,
+        substitute: ask.substitute,
         settings: &ask.settings,
     }];
     let read_again = naive.as_ref().map(|n| n.coords(&ask));
@@ -541,6 +542,7 @@ fn check_css(name: &str, data: &Arc<Vec<u8>>, ask: &Ask) -> Tally {
         },
         size: ask.size,
         optical: ask.optical,
+        substitute: ask.substitute,
         settings: &ask.settings,
     }];
     let read = font_variations(&source, Some(0), &list, 0..1, &sumie::Never, &mut |g: &VarGlyph<'_>| {

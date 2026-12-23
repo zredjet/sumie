@@ -5412,6 +5412,8 @@ pub struct VarAsk<'a> {
     pub style: (u8, f64),
     pub size: f64,
     pub optical: bool,
+    /// 代わりの書体として選んだ書体か
+    pub substitute: bool,
     /// `font-variation-settings`
     pub settings: &'a [([u8; 4], f64)],
 }
@@ -5506,7 +5508,7 @@ fn locate_ask<'b>(
         variations: variations.as_slice(),
         language: None,
     };
-    vars.locate(no, face, &spec)
+    vars.locate(no, face, &spec, ask.substitute)
 }
 
 /// 高さの 4 つの数。

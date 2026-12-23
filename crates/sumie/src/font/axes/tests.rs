@@ -26,19 +26,24 @@ const PLAIN: FontSpec<'static> = FontSpec {
 
 /// 軸の値を、目盛りの数で返す。
 fn read(f: &FontBuilder, spec: &FontSpec<'_>) -> Vec<f64> {
-    counted(f, spec).0
+    counted(f, spec, false).0
+}
+
+/// [`read`] の、代わりの書体として選んだとき。
+fn read_substitute(f: &FontBuilder, spec: &FontSpec<'_>) -> Vec<f64> {
+    counted(f, spec, true).0
 }
 
 /// [`read`] と、払った手間（置き場を確保しない 2 度目のもの）。
-fn counted(f: &FontBuilder, spec: &FontSpec<'_>) -> (Vec<f64>, u64) {
+fn counted(f: &FontBuilder, spec: &FontSpec<'_>, substitute: bool) -> (Vec<f64>, u64) {
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let source = FontSource { key: FontKey([0; 32]), data: Arc::new(f.build()) };
     let set = FontSet::register(&b, &[source], u32::MAX).unwrap();
     let face = set.face(FaceNo(0)).unwrap();
     let mut out = MVec::new(&b);
-    values(&b, face, &face.fvar().unwrap(), spec, &mut out).unwrap();
+    values(&b, face, &face.fvar().unwrap(), (spec, substitute), &mut out).unwrap();
     let before = b.work();
-    values(&b, face, &face.fvar().unwrap(), spec, &mut out).unwrap();
+    values(&b, face, &face.fvar().unwrap(), (spec, substitute), &mut out).unwrap();
     (out.as_slice().iter().map(|&v| f64::from(v) / 65_536.0).collect(), b.work() - before)
 }
 
@@ -76,27 +81,140 @@ fn variation_settings_win() {
     assert_eq!(read(&f, &spec), [333.5, -10.0, 0.0]);
 }
 
-/// 傾き：`italic` は `ital`、なければ `slnt` の −14 度。`oblique` は時計回りに正で、`slnt` は反時計回りに正。`ital` には、14 度以上なら
-/// 触れず、小さければ 0（どれも、軸の値を棒の高さで読む書体を作って、Chrome で確かめた）。
+/// 傾き：`italic` は、1 に届く `ital` があれば 1 で、`slnt` は既定のまま。なければ `slnt` の −14 度。`oblique` は、角度に依らず `ital` が 0
+/// で、`slnt` は符号を変えた角度（CSS は時計回りに正、`slnt` は反時計回りに正）。どれも、軸の値を棒の高さで読む書体を作り、1 つの文書に
+/// 1 つの指定で Chrome に描かせて確かめた（1 つの文書に並べると、先の指定の答えがほかにも使われる）。
 #[test]
 fn slopes() {
     let slnt = font(&[(b"slnt", [-20.0, 0.0, 20.0])]);
     let narrow = font(&[(b"slnt", [-10.0, 0.0, 0.0])]);
     let ital = font(&[(b"ital", [0.0, 0.0, 1.0])]);
     let default_italic = font(&[(b"ital", [0.0, 1.0, 1.0])]);
-    let both = font(&[(b"ital", [0.0, 0.0, 1.0]), (b"slnt", [-20.0, 0.0, 0.0])]);
     let get = |f: &FontBuilder, slope| read(f, &FontSpec { slope, ..PLAIN });
     let all = |slope| [&slnt, &narrow, &ital, &default_italic].map(|f| get(f, slope)).concat();
     assert_eq!(all(Slope::Normal), [0.0; 4]);
     assert_eq!(all(Slope::Italic), [-14.0, -10.0, 1.0, 1.0]);
     assert_eq!(all(Slope::Oblique(6.5)), [-6.5, -6.5, 0.0, 0.0]);
-    assert_eq!(all(Slope::Oblique(13.5)), [-13.5, -10.0, 0.0, 0.0]);
-    assert_eq!(all(Slope::Oblique(14.0)), [-14.0, -10.0, 0.0, 1.0]);
-    assert_eq!(all(Slope::Oblique(90.0)), [-20.0, -10.0, 0.0, 1.0]);
+    assert_eq!(all(Slope::Oblique(14.0)), [-14.0, -10.0, 0.0, 0.0]);
+    assert_eq!(all(Slope::Oblique(90.0)), [-20.0, -10.0, 0.0, 0.0]);
     assert_eq!(all(Slope::Oblique(-6.5)), [6.5, 0.0, 0.0, 0.0]);
     assert_eq!(all(Slope::Oblique(0.0)), [0.0; 4]);
-    assert_eq!(get(&both, Slope::Italic), [1.0, 0.0]);
-    assert_eq!(get(&both, Slope::Oblique(6.0)), [0.0, -6.0]);
+    // 両方の軸（`slnt` の既定は −3）
+    let both = |top: f64| font(&[(b"ital", [-1.0, 0.0, top]), (b"slnt", [-20.0, -3.0, 0.0])]);
+    assert_eq!(get(&both(1.0), Slope::Normal), [0.0, 0.0]);
+    assert_eq!(get(&both(1.0), Slope::Italic), [1.0, -3.0]);
+    assert_eq!(get(&both(1.0), Slope::Oblique(6.0)), [0.0, -6.0]);
+    // 1 に届かない `ital` は、ないものとみる
+    for top in [0.0, 0.5, 1.0 - 1.0 / 65_536.0] {
+        assert_eq!(get(&both(top), Slope::Italic), [0.0, -14.0], "{top}");
+    }
+}
+
+/// 太さの軸（300〜900・既定 350）と、`names` の名前の実体を持つ書体。`k` 番の実体の太さは、CSS の数でない 310 + 10`k`。
+fn named_steps(names: &[&str]) -> FontBuilder {
+    let axes = [(*b"wght", [300.0, 350.0, 900.0].map(fixed)), (*b"wdth", [50.0, 100.0, 200.0].map(fixed))];
+    let instances: Vec<_> =
+        (0..names.len() as u16).map(|k| (300 + k, vec![fixed(310.0 + 10.0 * f64::from(k)), fixed(99.0)])).collect();
+    let records: Vec<_> = names.iter().zip(300u16..).map(|(s, id)| en(id, s)).collect();
+    FontBuilder::new(1000, &[(500, 0)]).table(b"fvar", fvar(&axes, &instances)).table(b"name", name(&records))
+}
+
+/// 代わりの書体は、太さを 100 刻みに丸め、その名前の実体の値になる。段の足りない書体の答えは、macOS の書体の Chrome の答え。
+#[test]
+fn substitutes_use_the_named_steps() {
+    let pick = |names: &[&str], weight: f64, stretch: f64| {
+        let v = read_substitute(&named_steps(names), &FontSpec { weight, stretch, ..PLAIN });
+        assert_eq!(v[1], 99.0, "幅も実体の値");
+        names[((v[0] - 310.0) / 10.0) as usize].to_owned()
+    };
+    let sf = ["Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy", "Black"];
+    let noto = ["Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"];
+    // CJK Symbols Fallback・New York・Thonburi UI・Kefa III・Noto Sans Nag Mundari
+    let cases: [(&[&str], [usize; 9]); 7] = [
+        (&sf, [0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        (&noto, [0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        (&["Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy"], [0, 0, 1, 2, 3, 4, 5, 6, 6]),
+        (&["Regular", "Medium", "Semibold", "Bold", "Heavy", "Black"], [0, 0, 0, 0, 1, 2, 3, 4, 5]),
+        (&["Light", "Regular", "Bold"], [0, 0, 0, 1, 2, 2, 2, 2, 2]),
+        (&["Light", "Regular", "Bold", "ExtraBold"], [0, 0, 0, 1, 2, 2, 2, 3, 3]),
+        (&["Regular", "Medium", "SemiBold", "Bold"], [0, 0, 0, 0, 1, 2, 3, 3, 3]),
+    ];
+    for (names, want) in cases {
+        for (k, want) in want.into_iter().enumerate() {
+            let weight = 100.0 * (k + 1) as f64;
+            // 半分は大きい方へ丸める。幅は見ない
+            for (weight, stretch) in [(weight, 100.0), (weight - 50.0, 50.0), (weight + 49.5, 200.0)] {
+                assert_eq!(pick(names, weight, stretch), names[want], "{names:?} の {weight}");
+            }
+        }
+    }
+    // 100〜900 の外は、端の段
+    assert_eq!([1.0, 1000.0].map(|w| pick(&sf, w, 100.0)), ["Ultralight", "Black"]);
+    // 幅が 100% に近い段から選び、同じ近さなら前の実体。傾きの語は読み飛ばし、知らない語のある名前は段でない
+    assert_eq!(pick(&["Bold Condensed", "Black Extended", "Light"], 700.0, 75.0), "Light");
+    assert_eq!(pick(&["Bold Condensed", "Black Extended"], 900.0, 75.0), "Black Extended");
+    assert_eq!(pick(&["Bold G1", "Light", "Bold Italic", "Bold", "DemiBold Oblique"], 700.0, 100.0), "Bold Italic");
+    assert_eq!(pick(&["Bold", "Italic"], 400.0, 100.0), "Italic");
+}
+
+/// 代わりの書体でも、`opsz`・`slnt` と `font-variation-settings` は CSS のとおり。段の名前の実体がなければ、太さと幅も CSS の数。
+#[test]
+fn substitutes_keep_the_other_values() {
+    let axes = [
+        (*b"wght", [100.0, 400.0, 900.0].map(fixed)),
+        (*b"opsz", [8.0, 14.0, 144.0].map(fixed)),
+        (*b"slnt", [-20.0, 0.0, 0.0].map(fixed)),
+        (*b"GRAD", [0.0, 0.0, 9.0].map(fixed)),
+    ];
+    let of = |step: &str| {
+        FontBuilder::new(1000, &[(500, 0)])
+            .table(b"fvar", fvar(&axes, &[(300, vec![fixed(674.0), fixed(30.0), fixed(-7.0), fixed(5.0)])]))
+            .table(b"name", name(&[en(300, step)]))
+    };
+    let spec = FontSpec { weight: 700.0, slope: Slope::Italic, ..PLAIN };
+    assert_eq!(read_substitute(&of("Bold"), &spec), [674.0, 16.0, -14.0, 5.0]);
+    assert_eq!(read_substitute(&of("Bold"), &FontSpec { optical: false, ..spec }), [674.0, 30.0, -14.0, 5.0]);
+    let list = [AxisValue { axis: Tag(*b"wght"), pad: [0; 4], value: 222.0 }];
+    assert_eq!(read_substitute(&of("Bold"), &FontSpec { variations: &list, ..spec }), [222.0, 16.0, -14.0, 5.0]);
+    assert_eq!(read_substitute(&of("Bold G1"), &spec), [700.0, 16.0, -14.0, 0.0]);
+    // 目盛りの違う書体も同じ選び方（求めた家として選んだときは、500 は Regular）
+    let steps: Vec<_> = STEPS.iter().zip(300u16..).map(|(s, id)| en(id, s)).collect();
+    let spec = FontSpec { weight: 500.0, ..PLAIN };
+    let at = |k: usize| 1.0 + k as f64 / 8.0;
+    assert_eq!([read_substitute(&stepped(&steps), &spec)[0], read(&stepped(&steps), &spec)[0]], [at(9), at(4)]);
+}
+
+/// 太さ 600 以上なら、登録していない軸が、幅 100% の Bold の実体の値になる（SFNSItalic の `YAXS`。Chrome で、599 は動かず 600 は動くことを
+/// 確かめた）。ほかの軸は CSS のとおり。
+#[test]
+fn bold_moves_the_unregistered_axes() {
+    let axes = [
+        (*b"opsz", [17.0, 28.0, 28.0].map(fixed)),
+        (*b"YAXS", [400.0, 400.0, 1000.0].map(fixed)),
+        (*b"wght", [1.0, 400.0, 1000.0].map(fixed)),
+    ];
+    let of = |names: [&str; 4]| {
+        let at = |yaxs: f64, wght: f64| vec![fixed(20.0), fixed(yaxs), fixed(wght)];
+        let steps =
+            [(300, at(410.0, 600.0)), (301, at(420.0, 700.0)), (302, at(430.0, 700.0)), (303, at(440.0, 900.0))];
+        FontBuilder::new(1000, &[(500, 0)])
+            .table(b"fvar", fvar(&axes, &steps))
+            .table(b"name", name(&[0, 1, 2, 3].map(|k| en(300 + k, names[usize::from(k)]))))
+    };
+    let sf = of(["Semibold Italic", "Bold Condensed", "Bold Italic", "Black Italic"]);
+    let get = |f: &FontBuilder, weight: f64| read(f, &FontSpec { weight, ..PLAIN });
+    assert_eq!(
+        [599.0, 599.99].map(|w| get(&sf, w)),
+        [[17.0, 400.0, 599.0], [17.0, 400.0, f64::from(fixed(599.99)) / 65_536.0]]
+    );
+    for w in [600.0, 700.0, 1000.0] {
+        assert_eq!(get(&sf, w), [17.0, 430.0, w]);
+    }
+    // 太さは、`font-variation-settings` でなく `font-weight`
+    let list = [AxisValue { axis: Tag(*b"wght"), pad: [0; 4], value: 900.0 }];
+    assert_eq!(read(&sf, &FontSpec { variations: &list, ..PLAIN }), [17.0, 400.0, 900.0]);
+    // Bold がなければ、既定の値
+    assert_eq!(get(&of(["Semibold", "Bold Condensed", "Heavy", "Black"]), 700.0), [17.0, 400.0, 700.0]);
 }
 
 /// Skia と同じ 10 個の段（値は、段の番号と太さ・幅がわかる自作のもの）。
@@ -166,7 +284,7 @@ fn step_names() {
     assert_eq!(pick(&[(1, 0, 0, 302, b"bOLD".to_vec())]), of(2));
     assert_eq!(pick(&[(0, 3, 0, 303, utf16("Bold"))]), of(3));
     assert_eq!(pick(&[(1, 0, 11, 302, b"Bold".to_vec()), (3, 1, 0x411, 303, utf16("Bold"))]), 1.0);
-    let odd = ["Heavy", "Bold Black", "Condensed Extended", "", "Bold  Condensed", "Demi Bold"];
+    let odd = ["Heavy", "Bold Black", "Condensed Extended", "", "Bold  Condensed", "Demi Bold", "Bold G1"];
     assert_eq!(pick(&odd.map(|s| en(301, s))), 1.0);
     assert_eq!(pick(&[en(301, &"Bold ".repeat(20))]), 1.0);
     // 同じ段が 2 つあれば、前の実体
@@ -221,22 +339,32 @@ fn step_caps_are_exact() {
     assert_eq!([pick(310, 4095), pick(310, 4096)], [10.0 / 64.0, 9.0]);
 }
 
-/// 払う手間：軸 1 つにつき、名前つきの軸を探す 3 度と値。目盛りの違う書体は、名前ごとと、段の名前なら実体ごと。
+/// 払う手間：軸 1 つにつき、軸を探す 4 度と値。目盛りの違う書体は、名前ごとと、段の名前なら実体ごと。
 #[test]
 fn pays_by_the_counts() {
-    let work = |f: &FontBuilder| counted(f, &PLAIN).1;
+    let work = |f: &FontBuilder| counted(f, &PLAIN, false).1;
     let axes = |n: usize| font(&vec![(b"GRAD", [0.0, 0.0, 9.0]); n]);
     let stored = cost::OP_STEP + cost::copy(4);
-    assert_eq!(work(&axes(5)) - work(&axes(2)), 3 * (4 * cost::VAR_AXIS + stored));
+    assert_eq!(work(&axes(5)) - work(&axes(2)), 3 * (5 * cost::VAR_AXIS + stored));
     let steps = |n: u16, names: &[NameRecord]| work(&many_steps(n, names));
     let (none, odd, bold) = (steps(9, &[]), steps(9, &[en(300, "Heavy")]), steps(9, &[en(300, "Bold")]));
     assert_eq!([odd - none, bold - odd], [cost::OP_STEP + cost::LOOKUP, 9 * cost::OP_STEP]);
     assert_eq!(steps(20, &[en(300, "Bold")]) - bold, 11 * cost::OP_STEP);
+    // 太字の実体も、代わりの書体の段も、同じ探し方。探さない指定（599・登録していない軸のない書体）は、名前ごとの手間を払わない
+    let names: Vec<_> = vec![en(1, "Bold"); 7];
+    let found = 7 * (cost::OP_STEP + cost::LOOKUP);
+    let of = |tag: &[u8; 4]| font(&[(tag, [0.0, 0.0, 9.0])]);
+    let more = |tag, weight: f64, substitute: bool| {
+        let spec = FontSpec { weight, ..PLAIN };
+        counted(&of(tag).table(b"name", name(&names)), &spec, substitute).1 - counted(&of(tag), &spec, substitute).1
+    };
+    assert_eq!([more(b"GRAD", 600.0, false), more(b"opsz", 400.0, true)], [found; 2]);
+    assert_eq!([more(b"GRAD", 599.0, false), more(b"opsz", 600.0, false)], [0; 2]);
     // 英語でない記録は、中を見ない
     assert_eq!(steps(9, &[(3, 1, 0x411, 300, utf16("Bold"))]) - none, cost::OP_STEP);
     // 指定 1 つにつき、軸ごと
     let list = [AxisValue { axis: Tag(*b"GRAD"), pad: [0; 4], value: 1.0 }; 3];
-    let set = |k: usize| counted(&axes(5), &FontSpec { variations: &list[..k], ..PLAIN }).1;
+    let set = |k: usize| counted(&axes(5), &FontSpec { variations: &list[..k], ..PLAIN }, false).1;
     assert_eq!(set(3) - set(1), 2 * 5 * cost::OP_STEP);
 }
 

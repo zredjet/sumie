@@ -119,11 +119,18 @@ impl<'b> Variations<'b> {
         }
     }
 
-    /// 書体 `no`（`face`）を、指定 `spec` で描くときの座標の組の番号。
-    pub(crate) fn locate(&mut self, no: FaceNo, face: Face<'_>, spec: &FontSpec<'_>) -> Result<CoordsNo, Error> {
+    /// 書体 `no`（`face`）を、指定 `spec` で描くときの座標の組の番号。`substitute` は、求めた家に字がなく、代わりの書体として選んだ書体か
+    /// （名前つきの実体の値にする。[`super::axes`]）。
+    pub(crate) fn locate(
+        &mut self,
+        no: FaceNo,
+        face: Face<'_>,
+        spec: &FontSpec<'_>,
+        substitute: bool,
+    ) -> Result<CoordsNo, Error> {
         self.budget.spend(cost::OP_STEP)?;
         let Some(fvar) = face.table(Table::Fvar).and_then(Fvar::read) else { return Ok(CoordsNo(0)) };
-        axes::values(self.budget, face, &fvar, spec, &mut self.values)?;
+        axes::values(self.budget, face, &fvar, (spec, substitute), &mut self.values)?;
         normalize(self.budget, face, &fvar, self.values.as_slice(), &mut self.now)?;
         self.intern(no, face)
     }

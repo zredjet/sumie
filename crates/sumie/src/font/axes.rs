@@ -1,17 +1,24 @@
 //! 書体の指定（[`FontSpec`]）から、可変の軸の値（`fvar` の目盛り。16.16）を作る。正規化と `avar` は [`super::var`]。
 //!
-//! 順は、(1) 書体の既定の値（目盛りの違う書体は、名前つきの段の値）→ (2) CSS の値を登録済みの軸へ → (3) `font-variation-settings`
-//! （同じ軸はあとの指定が勝つ）。どれも軸の範囲に収める（ADR の決め。Chrome の答えと照らした）。
+//! 順は、(1) CSS の値の決める軸はその値、ほかの軸は、名前つきの実体を 1 つ選ぶ書体ではその値・選ばない書体では既定の値 →
+//! (2) `font-variation-settings`（同じ軸はあとの指定が勝つ）。どれも軸の範囲に収める（ADR の決め。Chrome の答えと照らした）。
 //!
-//! - `font-weight` → `wght`・`font-stretch`（%）→ `wdth`：連続に動かす。目盛りが CSS と違う（1〜1000 の外に出る）軸は、名前つきの
-//!   実体を 1 つ選んで、その値にする（macOS では Skia だけ。`wght` は 0.48〜3.2、`wdth` は 0.62〜1.3）。登録していない軸と、
-//!   `font-optical-sizing: none` の `opsz` も、選んだ実体の値になる。段の名前（Light・Regular・Bold・Black と Condensed・Extended）を
-//!   300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。「いちばん近い段」ではない：狭い段と広い段に
-//!   太字がなく、600 は Black に当たる（Chrome と同じ）
-//! - `font-style` → `ital`・`slnt`：`italic` は、`ital` があれば 1、なければ `slnt` を −14（CSS の `oblique` の既定の角度）。`oblique a` は
-//!   `slnt` を −a（CSS は時計回りに正、`slnt` は反時計回りに正）で、`ital` では傾けない：a が 14 度以上なら書体の既定の値のまま、
-//!   それより小さければ 0（Chrome と同じ）
+//! - `font-weight` → `wght`・`font-stretch`（%）→ `wdth`：CSS の数のまま連続に動かす。名前つきの実体を選ぶのは、下の 3 つ
+//! - `font-style` → `ital`・`slnt`：`italic` は、`ital` の軸（1 に届くもの）があれば 1 で、`slnt` は動かさない。なければ `slnt` を −14
+//!   （CSS の `oblique` の既定の角度）。`oblique a` は、角度に依らず `ital` が 0 で、`slnt` が −a（CSS は時計回りに正、`slnt` は
+//!   反時計回りに正）
 //! - `font-size` → `opsz`：`font-optical-sizing: auto` のとき、文字の大きさ（ユーザー単位）をそのまま使う。変形は見ない
+//!
+//! 名前つきの実体を選ぶのは（[`Seek`]。名前は [`step_of`] が読む）：
+//!
+//! - 代わりの書体として選んだ書体：太さを 100 刻みに丸め、macOS の太さの目盛りで名前のいちばん近い実体にする。`wght`・`wdth` も
+//!   その値で、`font-stretch` は見ない（SF Compact の Regular は `wght` 457.9、CJK Symbols Fallback の Regular は 542 で、CSS の
+//!   数とは違う。Thonburi UI の 500 は Bold）
+//! - `wght` か `wdth` の目盛りが CSS と違う（1〜1000 の外に出る）書体：段の名前（Light・Regular・Bold・Black と Condensed・Extended）を
+//!   300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ（macOS では Skia だけ。`wght` は 0.48〜3.2、
+//!   `wdth` は 0.62〜1.3）。「いちばん近い段」ではない：狭い段と広い段に太字がなく、600 は Black に当たる
+//! - 太さ 600 以上で、登録していない軸のある書体：Bold の実体（登録していない軸が太字で動くのは、macOS では `system-ui` の斜体の
+//!   `YAXS` だけ）
 
 use super::basic::Face;
 use super::bytes::{Records, cut, tail, u16_at};
@@ -32,10 +39,32 @@ pub(crate) const MAX_STEP_NAMES: usize = 4096;
 const ONE: i32 = 1 << 16;
 /// ふつうの幅（%）と、CSS Fonts の照合で太さの探し方が変わる境（16.16）。
 const NORMAL_WIDTH: i32 = 100 * ONE;
-const REGULAR: i32 = 400 * ONE;
 const MEDIUM: i32 = 500 * ONE;
-/// `italic` を `slnt` で傾ける角度（度）。CSS の `oblique` の既定の角度と同じで、`oblique` がこれ以上なら `ital` の軸に触れない。
+/// 登録していない軸を、太字の実体の値にする太さ。
+const BOLD_FROM: f64 = 600.0;
+/// `italic` を `slnt` で傾ける角度（度）。CSS の `oblique` の既定の角度と同じ。
 const ITALIC_ANGLE: i32 = 14 * ONE;
+
+/// 段の名前の語と、CSS の太さ（目盛りの違う書体の段に使う 4 つだけ。[`super::select`] の段とそろえる）・macOS の太さの目盛り
+/// （Regular が 0、Bold が 40）。`thin` は、SF では 100（Ultralight）の次の 200 の段、Noto では 200（ExtraLight）の前の 100 の段の
+/// 名前なので、間に置く。
+const WEIGHTS: [(&[u8], Option<i32>, i32); 12] = [
+    (b"ultralight", None, -80),
+    (b"thin", None, -70),
+    (b"extralight", None, -60),
+    (b"light", Some(300), -40),
+    (b"regular", Some(400), 0),
+    (b"medium", None, 23),
+    (b"semibold", None, 30),
+    (b"demibold", None, 30),
+    (b"bold", Some(700), BOLD),
+    (b"heavy", None, 56),
+    (b"extrabold", None, 56),
+    (b"black", Some(900), 62),
+];
+const BOLD: i32 = 40;
+/// CSS の太さ 100・200・…・900 の、macOS の太さの目盛り。
+const SCALE: [i32; 9] = [-80, -60, -40, 0, 23, 30, BOLD, 56, 62];
 
 /// 数を 16.16 に（四捨五入。収まらなければ端）。
 fn fixed(v: f64) -> i32 {
@@ -52,51 +81,63 @@ fn is_percent(r: &AxisRange) -> bool {
     r.min >= ONE && r.max <= 1000 * ONE
 }
 
-/// `font-style` に当たる、`ital` と `slnt` の値（16.16。`slnt` は度で、右へ傾くのが負）。`ital` は書体の軸の範囲。
-fn slope(style: Slope, ital: Option<AxisRange>) -> (i32, i32) {
+/// `font-style` に当たる、`ital` と `slnt` の値（16.16。`slnt` は度で、右へ傾くのが負。動かさなければ `None`）。`ital` は書体の軸の範囲。
+fn slope(style: Slope, ital: Option<AxisRange>) -> (i32, Option<i32>) {
     match style {
-        Slope::Normal => (0, 0),
-        Slope::Italic if ital.is_some_and(|r| r.max > 0) => (ONE, 0),
-        Slope::Italic => (0, ITALIC_ANGLE.saturating_neg()),
-        Slope::Oblique(a) => {
-            let angle = fixed(a);
-            let ital = ital.filter(|_| angle >= ITALIC_ANGLE).map_or(0, |r| r.default);
-            (ital, angle.saturating_neg())
-        }
+        Slope::Normal => (0, Some(0)),
+        Slope::Italic if ital.is_some_and(|r| r.max >= ONE) => (ONE, None),
+        Slope::Italic => (0, Some(ITALIC_ANGLE.saturating_neg())),
+        Slope::Oblique(a) => (0, Some(fixed(a).saturating_neg())),
     }
 }
 
-/// 書体の指定 `spec` に当たる軸の値を、軸の順に `out` に入れる（前の中身は消す）。
+/// 書体の指定 `spec` に当たる軸の値を、軸の順に `out` に入れる（前の中身は消す）。`substitute` は、代わりの書体として選んだ書体か。
 pub(crate) fn values(
     budget: &Budget<'_>,
     face: Face<'_>,
     fvar: &Fvar<'_>,
-    spec: &FontSpec<'_>,
+    (spec, substitute): (&FontSpec<'_>, bool),
     out: &mut MVec<'_, i32>,
 ) -> Result<(), Error> {
     out.clear();
+    // 軸を 4 度たどる：名前つきの 3 つの軸と、登録していない軸を探す
+    budget.spend(cost::VAR_AXIS.saturating_mul(fvar.axes() as u64).saturating_mul(4))?;
+    let axes = || (0..fvar.axes()).filter_map(|i| fvar.axis(i));
     // 同じ名前の軸が 2 つあれば、前のもので決める（書体の選び方と同じ）
-    let range =
-        |tag: &[u8; 4]| (0..fvar.axes()).filter_map(|i| fvar.axis(i)).find(|a| &a.tag.0 == tag).map(|a| a.range);
-    budget.spend(cost::VAR_AXIS.saturating_mul(fvar.axes() as u64).saturating_mul(3))?;
+    let range = |tag: &[u8; 4]| axes().find(|a| &a.tag.0 == tag).map(|a| a.range);
     let (weight, width) = (range(b"wght"), range(b"wdth"));
     let css_weight = weight.is_none_or(|r| weight_axis_is_css(&r));
     let percent = width.is_none_or(|r| is_percent(&r));
-    let step = if css_weight && percent { None } else { step_for(budget, face, fvar, spec)? };
-    let step = step.and_then(|k| fvar.instance(k));
     let (ital, slnt) = slope(spec.slope, range(b"ital"));
+
+    let seek = if substitute {
+        Some(Seek::Near(scale(spec.weight)))
+    } else if !css_weight || !percent {
+        Some(Seek::Css(fixed(spec.weight), fixed(spec.stretch)))
+    } else if spec.weight >= BOLD_FROM && axes().any(|a| !is_registered(&a.tag.0)) {
+        Some(Seek::Bold)
+    } else {
+        None
+    };
+    let step = match seek {
+        Some(seek) => step_for(budget, face, fvar, seek)?.and_then(|k| fvar.instance(k)),
+        None => None,
+    };
+    // 代わりの書体は、太さと幅も実体の値（段の名前の実体がなければ、CSS の数）
+    let by_css = !substitute || step.is_none();
 
     for i in 0..fvar.axes() {
         budget.spend(cost::VAR_AXIS)?;
         let Some(axis) = fvar.axis(i) else { break };
         let value = match &axis.tag.0 {
-            b"wght" if css_weight => fixed(spec.weight),
-            b"wdth" if percent => fixed(spec.stretch),
-            b"opsz" if spec.optical => fixed(spec.size),
-            b"ital" => ital,
+            b"wght" if css_weight && by_css => Some(fixed(spec.weight)),
+            b"wdth" if percent && by_css => Some(fixed(spec.stretch)),
+            b"opsz" if spec.optical => Some(fixed(spec.size)),
+            b"ital" => Some(ital),
             b"slnt" => slnt,
-            _ => step.and_then(|s| s.coord(i)).unwrap_or(axis.range.default),
+            _ => None,
         };
+        let value = value.or_else(|| step.and_then(|s| s.coord(i))).unwrap_or(axis.range.default);
         out.push(within(value, &axis.range))?;
     }
     for v in spec.variations {
@@ -112,12 +153,50 @@ pub(crate) fn values(
     Ok(())
 }
 
-/// 名前つきの段の太さと幅（CSS の値とみた 16.16）。
-type Step = (i32, i32);
+/// 登録済みの軸か。
+fn is_registered(tag: &[u8; 4]) -> bool {
+    matches!(tag, b"wght" | b"wdth" | b"opsz" | b"ital" | b"slnt")
+}
 
-/// 指定に当たる名前つきの実体の番号。段の名前を持つ実体がなければ `None`（軸は既定の値のまま）。
-fn step_for(budget: &Budget<'_>, face: Face<'_>, fvar: &Fvar<'_>, spec: &FontSpec<'_>) -> Result<Option<usize>, Error> {
-    let want = (fixed(spec.weight), fixed(spec.stretch));
+/// 太さ（CSS の数）を 100 刻みに四捨五入し（100〜900 の内）、macOS の太さの目盛りにする。
+fn scale(weight: f64) -> i32 {
+    let hundreds = fixed(weight).saturating_add(50 * ONE).checked_div(100 * ONE).unwrap_or(0);
+    let place = usize::try_from(hundreds).unwrap_or(0).saturating_sub(1);
+    SCALE.get(place).or(SCALE.last()).copied().unwrap_or(0)
+}
+
+/// 名前つきの実体の選び方。
+#[derive(Debug, Clone, Copy)]
+enum Seek {
+    /// 太さと幅（16.16）に、CSS Fonts の照合の順でいちばん先に当たるもの
+    Css(i32, i32),
+    /// 幅が 100% にいちばん近いもののうち、macOS の目盛りの太さがいちばん近いもの
+    Near(i32),
+    /// 幅が 100% の Bold
+    Bold,
+}
+
+/// 名前つきの段：CSS の太さ（16.16。目盛りの違う書体の段に使わない名前は `None`）・macOS の目盛りの太さ・幅（16.16）。
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    css: Option<i32>,
+    scale: i32,
+    width: i32,
+}
+
+impl Seek {
+    /// 段の、求めたものとの離れ方（小さいほどよい）。求めたものになりえなければ `None`。
+    fn gap(self, step: Step) -> Option<(u8, u32, u8, u32)> {
+        match self {
+            Seek::Css(weight, width) => Some(css_gap((weight, width), (step.css?, step.width))),
+            Seek::Near(scale) => Some((0, step.width.abs_diff(NORMAL_WIDTH), 0, step.scale.abs_diff(scale))),
+            Seek::Bold => (step.width == NORMAL_WIDTH && step.scale == BOLD).then_some((0, 0, 0, 0)),
+        }
+    }
+}
+
+/// `seek` に当たる名前つきの実体の番号。当たる段の名前を持つ実体がなければ `None`。
+fn step_for(budget: &Budget<'_>, face: Face<'_>, fvar: &Fvar<'_>, seek: Seek) -> Result<Option<usize>, Error> {
     let names = face.table(Table::Name).unwrap_or(&[]);
     let count = usize::from(u16_at(names, 2).unwrap_or(0));
     let rows = Records::new(names, 6, count.min(MAX_STEP_NAMES), 12);
@@ -126,11 +205,11 @@ fn step_for(budget: &Budget<'_>, face: Face<'_>, fvar: &Fvar<'_>, spec: &FontSpe
         budget.spend(cost::OP_STEP)?;
         let Some((id, text)) = rows.get(k).and_then(|r| english(names, r)) else { continue };
         budget.spend(cost::LOOKUP)?;
-        let Some(step) = step_of(text) else { continue };
+        let Some(gap) = step_of(text).and_then(|s| seek.gap(s)) else { continue };
         for i in 0..fvar.instances().min(MAX_STEPS) {
             budget.spend(cost::OP_STEP)?;
             // 同じ近さなら、前の実体
-            let rank = (gap(want, step), i);
+            let rank = (gap, i);
             if fvar.instance(i).is_some_and(|v| v.name == id) && best.is_none_or(|b| rank < b) {
                 best = Some(rank);
             }
@@ -149,7 +228,8 @@ fn english<'a>(names: &'a [u8], row: &[u8]) -> Option<(u16, &'a [u8])> {
     Some((number(6)?, cut(storage, usize::from(number(10)?), usize::from(number(8)?))?))
 }
 
-/// 段の名前（語は Light・Regular・Bold・Black・Condensed・Extended だけ。大文字と小文字は区別しない）を読む。ほかの語があれば `None`。
+/// 段の名前（語は [`WEIGHTS`] と Condensed・Extended。傾きの Italic・Oblique は読み飛ばす。大文字と小文字は区別しない）を読む。ほかの
+/// 語（SF の G1 など）があれば `None`。
 fn step_of(text: &[u8]) -> Option<Step> {
     // 2 バイトずつの符号は、上の桁の 0 を除く（1 バイトの符号の名前に 0 は出ない）。小文字にする `| 0x20` でほかの字が英字にはならない
     let mut name = [0u8; 32];
@@ -163,41 +243,32 @@ fn step_of(text: &[u8]) -> Option<Step> {
     }
     let (mut weight, mut width) = (None, None);
     for word in name.get(..len)?.split(|b| *b == b' ') {
-        let (slot, value) = match word {
-            b"light" => (&mut weight, 300),
-            b"regular" => (&mut weight, 400),
-            b"bold" => (&mut weight, 700),
-            b"black" => (&mut weight, 900),
-            b"condensed" => (&mut width, 75),
-            b"extended" => (&mut width, 125),
-            _ => return None,
+        let twice = match word {
+            b"italic" | b"oblique" => false,
+            b"condensed" => width.replace(75).is_some(),
+            b"extended" => width.replace(125).is_some(),
+            _ => weight.replace(WEIGHTS.iter().find(|w| w.0 == word)?).is_some(),
         };
-        if slot.replace(fixed(f64::from(value))).is_some() {
+        if twice {
             return None;
         }
     }
-    Some((weight.unwrap_or(REGULAR), width.unwrap_or(NORMAL_WIDTH)))
+    let (css, scale) = weight.map_or((Some(400), 0), |w| (w.1, w.2));
+    let whole = |v: i32| v.saturating_mul(ONE);
+    Some(Step { css: css.map(whole), scale, width: whole(width.unwrap_or(100)) })
 }
 
-/// 求めた値との離れ方（CSS Fonts の照合の順。小さいほどよい）：幅の側・幅の差・太さの側・太さの差。
-fn gap((weight, width): Step, step: Step) -> (u8, u32, u8, u32) {
-    let side = |below_first: bool, below: bool| if below == below_first { 1u8 } else { 2 };
-    let of_width = match step.1 {
-        w if w == width => 0,
-        // 100% 以下を求めたら狭い方から、超えれば広い方から
-        w => side(width <= NORMAL_WIDTH, w < width),
+/// 求めた太さと幅からの離れ方（CSS Fonts の照合の順。小さいほどよい）：幅の側・幅の差・太さの側・太さの差。
+fn css_gap((weight, width): (i32, i32), step: (i32, i32)) -> (u8, u32, u8, u32) {
+    // 太さは、500 までを求めたら細い方から、超えれば太い方から（500 の段の名前はないので、CSS の「400〜500 はまず 500 まで」は要らない）。
+    // 幅は、100% 以下を求めたら狭い方から、超えれば広い方から
+    let side = |have: i32, want: i32, turn: i32| match have {
+        h if h == want => 0u8,
+        h if (h < want) == (want <= turn) => 1,
+        _ => 2,
     };
-    let of_weight = match step.0 {
-        w if w == weight => 0,
-        // 400〜500 は、500 まで → 細い方 → 太い方
-        w if (REGULAR..=MEDIUM).contains(&weight) => match w {
-            _ if w < weight => 2,
-            _ if w <= MEDIUM => 1,
-            _ => 3,
-        },
-        w => side(weight < REGULAR, w < weight),
-    };
-    (of_width, step.1.abs_diff(width), of_weight, step.0.abs_diff(weight))
+    let (w, s) = (side(step.0, weight, MEDIUM), side(step.1, width, NORMAL_WIDTH));
+    (s, step.1.abs_diff(width), w, step.0.abs_diff(weight))
 }
 
 #[cfg(test)]

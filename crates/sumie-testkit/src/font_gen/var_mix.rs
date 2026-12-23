@@ -20,8 +20,25 @@ const AXES: [([u8; 4], [f64; 2]); 6] = [
     (*b"GRAD", [-1000.0, 1000.0]),
 ];
 /// 段の名前になる語（名前つきの実体に付ける）。
-const NAMES: [&str; 8] =
-    ["Light", "Regular", "Bold", "Black", "Condensed", "Extended", "Black Condensed", "Light Extended"];
+const NAMES: [&str; 17] = [
+    "Light",
+    "Regular",
+    "Bold",
+    "Black",
+    "Condensed",
+    "Extended",
+    "Black Condensed",
+    "Light Extended",
+    "Ultralight",
+    "Thin",
+    "ExtraLight",
+    "Medium",
+    "SemiBold",
+    "Heavy",
+    "Bold Italic",
+    "Bold Extended",
+    "Regular G1",
+];
 const GLYPHS: usize = 6;
 /// 当てる軸の値の軸（[`TABLE`]）の名前。
 pub const PLACE: &str = "当てる値";
@@ -190,6 +207,10 @@ pub fn mixed(seed: u64) -> Mixed {
                 pool.remove(if k == 0 { 0 } else { m.int(0, pool.len() as i32 - 1) as usize });
             if scale != "CSS" && (tag == *b"wght" || tag == *b"wdth") {
                 (lo, hi) = (lo / 150.0, hi / 150.0);
+            }
+            // 1 に届かない `ital` は、`italic` が使わない
+            if tag == *b"ital" && m.rng.chance(1, 4) {
+                hi = 0.5;
             }
             let at = if rest == "混ざる" { m.pick(&["中", "最小", "最大"]) } else { rest };
             let default = match at {
@@ -440,6 +461,7 @@ pub fn mixed(seed: u64) -> Mixed {
             },
             size: f64::from(m.int(1, 3200)) / 16.0,
             optical: m.rng.chance(3, 4),
+            substitute: m.rng.chance(1, 2),
             settings: if m.rng.chance(1, 3) { vec![(m.pick(&axes).0, f64::from(m.int(-20, 950)))] } else { Vec::new() },
         })
         .collect();

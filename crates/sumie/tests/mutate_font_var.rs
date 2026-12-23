@@ -40,8 +40,8 @@ fn ask_of(a: &Ask) -> VarAsk<'_> {
         Style::Italic => (1, 0.0),
         Style::Oblique(v) => (2, v),
     };
-    let (weight, stretch, size, optical) = (a.weight, a.stretch, a.size, a.optical);
-    VarAsk { weight, stretch, style, size, optical, settings: &a.settings }
+    let (weight, stretch, size) = (a.weight, a.stretch, a.size);
+    VarAsk { weight, stretch, style, size, optical: a.optical, substitute: a.substitute, settings: &a.settings }
 }
 
 /// 本体の答え 1 つを、別に書いた読みと照らす。
@@ -238,7 +238,7 @@ fn variations_have_the_pinned_bits() {
     };
     let fonts = digest(&mut font_files().into_iter().map(|f| (f.1, real_asks())));
     let seeds = digest(&mut var_seeds().into_iter().map(|s| (s.1.clone(), asks(&s.1))));
-    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "d1cf9280c8b50ec8 8217cf55531a381e");
+    assert_eq!(format!("{fonts:016x} {seeds:016x}"), "d1cf9280c8b50ec8 69c9745addf9a16a");
 }
 
 /// 変異 1 件：3 件に 2 件は可変の表のどれか 1 つの中だけに、1〜4 か所の 1・2・4 バイトを、端の数か乱数か元の値 ± 1 に書き換える。

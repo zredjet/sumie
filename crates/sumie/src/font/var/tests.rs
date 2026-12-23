@@ -49,7 +49,7 @@ fn light_to_black() -> FontBuilder {
 /// 太さ `w` の座標。
 fn coord(f: &FontBuilder, w: f64) -> i16 {
     with(std::slice::from_ref(f), |_, set, vars| {
-        let no = vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(w)).unwrap();
+        let no = vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(w), false).unwrap();
         vars.coords(no).first().map_or(0, |c| c.0)
     })
 }
@@ -84,15 +84,15 @@ fn pays_by_the_axes() {
             let mut last = 0;
             for _ in 0..2 {
                 let before = b.work();
-                vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(400.0)).unwrap();
+                vars.locate(FaceNo(0), set.face(FaceNo(0)).unwrap(), &weight(400.0), false).unwrap();
                 last = b.work() - before;
             }
             last
         })
     };
-    // 軸 1 つ：名前つきの軸を探す 3 度・値・正規化と、値と座標を置く手間
+    // 軸 1 つ：軸を探す 4 度・値・正規化と、値と座標を置く手間
     let stored = 2 * cost::OP_STEP + cost::copy(4) + cost::copy(2);
-    let axis = 5 * cost::VAR_AXIS + stored;
+    let axis = 6 * cost::VAR_AXIS + stored;
     assert_eq!([work(3, 0) - work(1, 0), work(7, 0) - work(3, 0)], [2 * axis, 4 * axis]);
     assert_eq!([work(3, 5) - work(3, 0), work(3, 9) - work(3, 5)], [15 * cost::OP_STEP, 12 * cost::OP_STEP]);
 }
@@ -140,7 +140,7 @@ fn coordinates_are_numbered_once() {
             let axis = |tag: &[u8; 4], value| AxisValue { axis: Tag(*tag), pad: [0; 4], value };
             let list = [axis(b"AAAA", value()), axis(b"BBBB", value())];
             let spec = FontSpec { variations: &list, ..weight(value()) };
-            let no = vars.locate(FaceNo(face), set.face(FaceNo(face)).unwrap(), &spec).unwrap();
+            let no = vars.locate(FaceNo(face), set.face(FaceNo(face)).unwrap(), &spec, false).unwrap();
             let coords: Vec<i16> = vars.coords(no).iter().map(|c| c.0).collect();
             let Some(k) = (no.0 as usize).checked_sub(1) else {
                 assert!(coords.is_empty());
@@ -168,7 +168,7 @@ fn store() -> Vec<u8> {
 fn advances(f: &FontBuilder, w: f64) -> [Option<i32>; 3] {
     with(std::slice::from_ref(f), |_, set, vars| {
         let face = set.face(FaceNo(0)).unwrap();
-        let no = vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+        let no = vars.locate(FaceNo(0), face, &weight(w), false).unwrap();
         [0, 1, 2].map(|g| vars.glyph_advance(face, no, GlyphId(g)).unwrap())
     })
 }
@@ -218,7 +218,7 @@ fn heights_from_mvar() {
     let at = |f: &FontBuilder, w: f64| {
         with(std::slice::from_ref(f), |_, set, vars| {
             let face = set.face(FaceNo(0)).unwrap();
-            let no = vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+            let no = vars.locate(FaceNo(0), face, &weight(w), false).unwrap();
             let h = vars.heights(face, no);
             [h.ascent, h.descent, h.x_height, h.cap_height]
         })
@@ -280,8 +280,9 @@ fn interrupted_calls_leave_the_tables_whole() {
             })
             .count()
     };
-    let locate =
-        |vars: &mut Variations<'_>, face: Face<'_>, w: f64| vars.locate(FaceNo(0), face, &weight(w)).map(|n| n.0);
+    let locate = |vars: &mut Variations<'_>, face: Face<'_>, w: f64| {
+        vars.locate(FaceNo(0), face, &weight(w), false).map(|n| n.0)
+    };
     let stopped = try_all(light_to_black().table(b"HVAR", hvar(&store())), 400, &|vars, face, arm| {
         let first = [500.0, 600.0].map(|w| locate(vars, face, w).unwrap());
         arm();
@@ -312,10 +313,10 @@ fn located(f: FontBuilder, first: &[f64], last: f64) -> (u32, u64) {
     with(&[f], |b, set, vars| {
         let face = set.face(FaceNo(0)).unwrap();
         for &w in first {
-            vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+            vars.locate(FaceNo(0), face, &weight(w), false).unwrap();
         }
         let before = b.work();
-        let no = vars.locate(FaceNo(0), face, &weight(last)).unwrap();
+        let no = vars.locate(FaceNo(0), face, &weight(last), false).unwrap();
         (no.0, b.work() - before)
     })
 }
@@ -357,7 +358,7 @@ fn heads_of_other_versions() {
         d[at] = v;
         with(&[light_to_black().table(b"MVAR", d)], |_, set, vars| {
             let face = set.face(FaceNo(0)).unwrap();
-            let no = vars.locate(FaceNo(0), face, &weight(900.0)).unwrap();
+            let no = vars.locate(FaceNo(0), face, &weight(900.0), false).unwrap();
             vars.heights(face, no).ascent - vars.heights(face, CoordsNo(0)).ascent
         })
     };
@@ -379,7 +380,7 @@ fn the_room_for_advances_is_reused() {
     let f = light_to_black().with_glyf(&[square, vec![]], true).table(b"gvar", gvar(1, &[], &data, true));
     with(&[f], |b, set, vars| {
         let face = set.face(FaceNo(0)).unwrap();
-        let no = vars.locate(FaceNo(0), face, &weight(900.0)).unwrap();
+        let no = vars.locate(FaceNo(0), face, &weight(900.0), false).unwrap();
         let mut read = || {
             let (work, bytes) = (b.work(), b.bytes());
             assert_eq!(vars.glyph_advance(face, no, GlyphId(0)).unwrap(), Some(550));

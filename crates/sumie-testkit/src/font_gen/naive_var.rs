@@ -28,12 +28,15 @@ pub struct Ask {
     pub style: Style,
     pub size: f64,
     pub optical: bool,
+    /// 代わりの書体として選んだ書体か
+    pub substitute: bool,
     pub settings: Vec<([u8; 4], f64)>,
 }
 
 impl Default for Ask {
     fn default() -> Ask {
-        Ask { weight: 400.0, stretch: 100.0, style: Style::Normal, size: 16.0, optical: true, settings: Vec::new() }
+        let (style, settings) = (Style::Normal, Vec::new());
+        Ask { weight: 400.0, stretch: 100.0, style, size: 16.0, optical: true, substitute: false, settings }
     }
 }
 
@@ -50,6 +53,14 @@ fn stop(v: i128) -> i128 {
 /// 16.16 の数に（端で止める）。
 fn fixed(v: f64) -> i128 {
     stop((v * 65_536.0).round() as i128)
+}
+
+/// 段の名前を持つ実体 1 つ：CSS の太さ（目盛りの違う書体の段に使わない名前は `None`）・macOS の目盛りの太さ・幅（%）・実体の番号。
+struct Step {
+    css: Option<f64>,
+    scale: i32,
+    width: f64,
+    at: usize,
 }
 
 /// 可変の軸 1 つ：名前と、最小・既定・最大（16.16）。
@@ -106,43 +117,69 @@ impl<'a> VarFace<'a> {
         self.axes.iter().find(|a| &a.0 == tag).map(|a| a.1)
     }
 
-    /// 指定に当たる、名前つきの段の値（段の名前の実体がなければ `None`）。
-    fn step(&self, ask: &Ask) -> Option<&Vec<i128>> {
-        let t = self.font.table(b"name")?;
-        let num = |at: usize| self.font.num(t, at, 2);
+    /// 段の名前を持つ実体（名前の記録の順）。
+    fn steps(&self) -> Vec<Step> {
         let mut found = Vec::new();
-        for row in (0..num(2)?.min(4096)).map(|k| 6 + 12 * k) {
+        let Some(t) = self.font.table(b"name") else { return found };
+        let num = |at: usize| self.font.num(t, at, 2);
+        for row in (0..num(2).unwrap_or(0).min(4096)).map(|k| 6 + 12 * k) {
             let field = |k: usize| num(row + 2 * k);
             // 途中で切れた記録で終わる
-            let (Some(p), Some(e), Some(l), Some(id), Some(len), Some(at)) =
-                (field(0), field(1), field(2), field(3), field(4), field(5))
+            let (Some(p), Some(e), Some(l), Some(id), Some(len), Some(at), Some(texts)) =
+                (field(0), field(1), field(2), field(3), field(4), field(5), num(4))
             else {
                 break;
             };
             if !((p == 0 && l == 0) || (p, e, l) == (1, 0, 0) || (p == 3 && l == 0x409)) || len > 64 {
                 continue;
             }
-            let base = num(4)? + at;
-            let Some(text) = (0..len).map(|k| self.font.num(t, base + k, 1)).collect::<Option<Vec<_>>>() else {
+            let Some(text) = (0..len).map(|k| self.font.num(t, texts + at + k, 1)).collect::<Option<Vec<_>>>() else {
                 continue;
             };
             let text: String =
                 text.into_iter().filter(|b| *b != 0).map(|b| (b as u8 as char).to_ascii_lowercase()).collect();
-            let words: Vec<&str> = text.split(' ').collect();
-            let weights = [("light", 300.0), ("regular", 400.0), ("bold", 700.0), ("black", 900.0)];
-            let widths = [("condensed", 75.0), ("extended", 125.0)];
-            let of = |table: &[(&str, f64)]| -> Vec<f64> {
-                words.iter().filter_map(|w| table.iter().find(|t| t.0 == *w)).map(|t| t.1).collect()
-            };
-            let (w, s) = (of(&weights), of(&widths));
-            if w.len() + s.len() != words.len() || w.len() > 1 || s.len() > 1 {
+            if text.chars().count() > 32 {
                 continue;
             }
-            for (k, i) in self.instances.iter().enumerate().take(64).filter(|(_, i)| i.0 == id) {
-                found.push((w.first().copied().unwrap_or(400.0), s.first().copied().unwrap_or(100.0), k, &i.1));
+            // 傾きの語は読み飛ばし、太さの語と幅の語が 1 つまで。ほかの語があれば段でない
+            let (mut weights, mut widths, mut other) = (Vec::new(), Vec::new(), false);
+            for word in text.split(' ') {
+                match word {
+                    "italic" | "oblique" => {}
+                    "condensed" => widths.push(75.0),
+                    "extended" => widths.push(125.0),
+                    "ultralight" => weights.push((None, -80)),
+                    "thin" => weights.push((None, -70)),
+                    "extralight" => weights.push((None, -60)),
+                    "light" => weights.push((Some(300.0), -40)),
+                    "regular" => weights.push((Some(400.0), 0)),
+                    "medium" => weights.push((None, 23)),
+                    "semibold" | "demibold" => weights.push((None, 30)),
+                    "bold" => weights.push((Some(700.0), 40)),
+                    "heavy" | "extrabold" => weights.push((None, 56)),
+                    "black" => weights.push((Some(900.0), 62)),
+                    _ => other = true,
+                }
+            }
+            if other || weights.len() > 1 || widths.len() > 1 {
+                continue;
+            }
+            let (css, scale) = weights.first().copied().unwrap_or((Some(400.0), 0));
+            let width = widths.first().copied().unwrap_or(100.0);
+            for (at, i) in self.instances.iter().enumerate().take(64) {
+                if i.0 == id {
+                    found.push(Step { css, scale, width, at });
+                }
             }
         }
-        // CSS Fonts の照合：探す順に並べた値のうち、最初に当たるもの
+        found
+    }
+
+    /// 目盛りが CSS と違う書体の段：CSS Fonts の照合で当たる実体。
+    fn css_step(&self, ask: &Ask) -> Option<usize> {
+        let mut found: Vec<(f64, f64, usize)> =
+            self.steps().iter().filter_map(|s| Some((s.css?, s.width, s.at))).collect();
+        // 探す順に並べた値のうち、最初に当たるもの
         let order = |want: f64, up_first: bool, have: Vec<f64>| -> Option<f64> {
             let near = |up: bool| {
                 have.iter()
@@ -163,30 +200,61 @@ impl<'a> VarFace<'a> {
         } else {
             order(want_w, want_w > 500.0, have)
         }?;
-        found.iter().filter(|f| f.0 == weight).min_by_key(|f| f.2).map(|f| f.3)
+        found.iter().filter(|f| f.0 == weight).map(|f| f.2).min()
+    }
+
+    /// 代わりの書体の段：幅が 100% に近いもののうち、丸めた太さに近い実体。
+    fn near_step(&self, ask: &Ask) -> Option<usize> {
+        let hundreds = (fixed(ask.weight) + 50 * ONE).div_euclid(100 * ONE);
+        let want = match hundreds {
+            ..=1 => -80,
+            2 => -60,
+            3 => -40,
+            4 => 0,
+            5 => 23,
+            6 => 30,
+            7 => 40,
+            8 => 56,
+            _ => 62,
+        };
+        let steps = self.steps();
+        let width = steps.iter().map(|s| (s.width - 100.0).abs()).min_by(f64::total_cmp)?;
+        let same = || steps.iter().filter(|s| (s.width - 100.0).abs() == width);
+        let near = same().map(|s| (s.scale - want).abs()).min()?;
+        same().filter(|s| (s.scale - want).abs() == near).map(|s| s.at).min()
     }
 
     /// 指定に当たる軸の値（`fvar` の目盛り。16.16）。
     pub fn values(&self, ask: &Ask) -> Vec<i128> {
         let css = |tag| self.axis(tag).is_none_or(|r| r[0] >= ONE && r[2] <= 1000 * ONE);
         let (css_weight, percent) = (css(b"wght"), css(b"wdth"));
-        let step = if css_weight && percent { None } else { self.step(ask) };
-        let italic = self.axis(b"ital");
-        let italic_axis = italic.is_some_and(|r| r[2] > 0);
+        let own = |tag: &[u8; 4]| ![b"wght", b"wdth", b"opsz", b"ital", b"slnt"].contains(&tag);
+        let mut named = false;
+        let step = if ask.substitute {
+            let near = self.near_step(ask);
+            named = near.is_some();
+            near
+        } else if !css_weight || !percent {
+            self.css_step(ask)
+        } else if ask.weight >= 600.0 && self.axes.iter().any(|a| own(&a.0)) {
+            self.steps().iter().filter(|s| s.scale == 40 && s.width == 100.0).map(|s| s.at).min()
+        } else {
+            None
+        };
+        let italic_axis = self.axis(b"ital").is_some_and(|r| r[2] >= ONE);
         let mut out = Vec::new();
         for (k, (tag, [min, default, max])) in self.axes.iter().enumerate() {
+            let rest = step.map_or(*default, |s| self.instances[s].1[k]);
             let v = match (tag, ask.style) {
-                (b"wght", _) if css_weight => fixed(ask.weight),
-                (b"wdth", _) if percent => fixed(ask.stretch),
+                (b"wght", _) if css_weight && !named => fixed(ask.weight),
+                (b"wdth", _) if percent && !named => fixed(ask.stretch),
                 (b"opsz", _) if ask.optical => fixed(ask.size),
-                (b"ital", Style::Italic) => ONE,
-                // 14 度以上の `oblique` は、この軸に触れない
-                (b"ital", Style::Oblique(a)) if fixed(a) >= 14 * ONE => italic.map_or(0, |r| r[1]),
+                (b"ital", Style::Italic) if italic_axis => ONE,
                 (b"ital", _) => 0,
                 (b"slnt", Style::Italic) if !italic_axis => -14 * ONE,
                 (b"slnt", Style::Oblique(a)) => fixed(-a),
-                (b"slnt", _) => 0,
-                _ => step.map_or(*default, |s| s[k]),
+                (b"slnt", Style::Normal) => 0,
+                _ => rest,
             };
             let chosen = ask.settings.iter().rev().find(|s| &s.0 == tag).map_or(v, |s| fixed(s.1));
             out.push(chosen.clamp(*min, *max));
