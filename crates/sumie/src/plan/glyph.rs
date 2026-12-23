@@ -421,7 +421,7 @@ impl<'a> GlyphShape<'a> {
         let (a, b) = (start_point(part), end_point(part));
         let (wa, wb) = (pen.off(a, u), pen.off(b, v));
         if dot(u, v) > 0.0 {
-            if let (Some(_), Some(c)) = (meet(a, u, b, v), meet(wa, u, wb, v))
+            if let Some(c) = meet(wa, u, wb, v)
                 && self.close_enough(part, pen, wa, c, wb)
             {
                 return self.bend(budget, &PathSeg::Quad(wa, c, wb), out);

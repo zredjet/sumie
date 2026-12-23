@@ -806,7 +806,15 @@ fn overlapping_reversed_contours_leave_no_gaps_in_bold() {
             }
             polygon(w, &v);
         };
-        for (name, build) in [("2 つ", &two as &dyn Fn(&mut PathWriter<'_, '_>)), ("2 周", &twice)] {
+        // 逆向きの 1 つの中に、太さより狭い隙間で並ぶ逆向きの 2 つ：隙間には、内側へ広げた帯だけが 2 つ重なる
+        let beside = |w: &mut PathWriter<'_, '_>| {
+            square(w, 0.0, 0.0, 0.6, ccw);
+            square(w, 0.7, 0.0, 0.25, !ccw);
+            square(w, 0.73, 0.05, 0.08, !ccw);
+            square(w, 0.83, 0.05, 0.08, !ccw);
+        };
+        for (name, build) in [("2 つ", &two as &dyn Fn(&mut PathWriter<'_, '_>)), ("2 周", &twice), ("隙間", &beside)]
+        {
             let plain = rings(build, PLAIN, &l, NONE).0;
             let bold = rings(build, synth(0.0, 2.0 * half), &l, NONE).0;
             // 逆向きに 2 重の所がある（試験の形の確かめ）
@@ -831,29 +839,45 @@ fn overlapping_reversed_contours_leave_no_gaps_in_bold() {
 #[test]
 fn a_cusp_in_the_middle_of_a_curve_keeps_both_bands() {
     let p = Point::new;
+    let mut r = ChaCha::from_u64(0x6375_7370);
     let size = 256.0;
-    let cusp = |w: &mut PathWriter<'_, '_>| {
-        w.move_to(p(0.1, 0.1)).unwrap();
-        w.cubic_to(p(0.9, 0.7), p(0.1, 0.7), p(0.9, 0.1)).unwrap();
-        w.close().unwrap();
-    };
-    let fold = |w: &mut PathWriter<'_, '_>| {
-        w.move_to(p(0.1, 0.1)).unwrap();
-        w.quad_to(p(0.9, 0.5), p(0.1, 0.1)).unwrap();
-        w.close().unwrap();
-    };
-    for (name, build, tip, back) in [
-        ("3 次", &cusp as &dyn Fn(&mut PathWriter<'_, '_>), p(0.5, 0.55), p(0.0, -1.0)),
-        ("2 次", &fold, p(0.5, 0.3), p(-0.894_427_19, -0.447_213_6)),
-    ] {
-        let l = Transform { a: size, b: 0.0, c: 0.0, d: size, e: 0.0, f: 0.0 };
-        let (r, _) = rings(build, synth(0.0, 1.0 / 32.0), &l, NONE);
-        // 先から少し戻った所の、両側（太さの半分は 4 画素）
-        for at in [0.6, 1.0, 2.0, 4.0] {
-            for side in [-3.0, -1.5, 0.0, 1.5, 3.0] {
-                let q = p(tip.x * size + back.x * at - back.y * side, tip.y * size + back.y * at + back.x * side);
-                assert!(r.winding(q) != 0, "{name} {at} {side}");
+    let l = Transform { a: size, b: 0.0, c: 0.0, d: size, e: 0.0, f: 0.0 };
+    for k in 0..200 {
+        // 始めの点 a から先 tip へ、向き u で着いて戻る。3 次は、制御点を先の両側に振る
+        let mut at = || p(r.unit_f64(), r.unit_f64());
+        let (a, tip) = (at(), at());
+        let (dx, dy) = (tip.x - a.x, tip.y - a.y);
+        let len = dx.hypot(dy);
+        if len < 0.2 {
+            continue;
+        }
+        let u = p(dx / len, dy / len);
+        let build = |w: &mut PathWriter<'_, '_>| {
+            w.move_to(a).unwrap();
+            if k % 2 == 0 {
+                w.quad_to(p(a.x + 2.0 * dx, a.y + 2.0 * dy), a).unwrap();
+            } else {
+                // 端が (−s, 0)・(s, 0)、制御点が (s, c)・(−s, c) なら、真ん中が尖点（高さは c の 3/4）
+                let (s, c) = (0.3 * len, 4.0 / 3.0 * len);
+                let q = |x: f64, y: f64| p(a.x + u.x * y - u.y * x, a.y + u.y * y + u.x * x);
+                w.cubic_to(q(2.0 * s, c), q(0.0, c), q(2.0 * s, 0.0)).unwrap();
             }
+            w.close().unwrap();
+        };
+        // 3 次の先は、横に s だけずれる
+        let tip = if k % 2 == 0 { tip } else { p(tip.x - u.y * 0.3 * len, tip.y + u.x * 0.3 * len) };
+        let (bold, _) = rings(&build, synth(0.0, 1.0 / 32.0), &l, NONE);
+        // 先から少し戻った所の、両側（太さの半分は 4 画素）
+        for back in [0.6, 1.0, 2.0, 4.0] {
+            for side in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+                let q = p(tip.x * size - u.x * back - u.y * side, tip.y * size - u.y * back + u.x * side);
+                assert!(bold.winding(q) != 0, "{k} {a:?} {tip:?} {back} {side}");
+            }
+        }
+        // 行って戻る 2 次は、先でまっすぐ切れる（先の外を塗らない）
+        for (out, side) in [(0.6, 0.0), (0.6, 3.0), (0.6, -3.0), (2.0, 0.0), (3.5, 0.0)] {
+            let q = p(tip.x * size + u.x * out - u.y * side, tip.y * size + u.y * out + u.x * side);
+            assert!(k % 2 == 1 || bold.winding(q) == 0, "{k} {a:?} {tip:?} の先 {out} {side}");
         }
     }
 }
