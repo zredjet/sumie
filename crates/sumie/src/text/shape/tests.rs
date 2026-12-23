@@ -546,8 +546,9 @@ fn borrowed_spaces_carry_their_fractions() {
 /// 記号の箱の端は、1 em の座標との行き来の誤差で 1 単位ずれない。
 #[test]
 fn box_edges_are_whole_units() {
-    for low in 1..300 {
-        let font = boxes("a\u{301}", &[Some([0, 0, 500, 700 + low]), Some([0, low, 100, 720])]);
+    // 1001〜1023 の奇数は、1/1000 倍して 1000 倍すると、もとの数にならない
+    for low in (1..300).chain(1_001..1_024) {
+        let font = boxes("a\u{301}", &[Some([0, 0, 500, 700 + low]), Some([0, low, 100, low + 20])]);
         assert_eq!(plain(font, "a\u{301}"), "0:1+307 2+0@-204,762", "{low}");
     }
 }
