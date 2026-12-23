@@ -683,7 +683,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             };
             pos.push(GlyphPos { x_advance: advance, ..GlyphPos::default() })?;
             extra.push(rest)?;
-            // 消した字形は送りがないので、`trak` の回数にも入らない
+            // 消した字形は送りがないので、`trak` の回数にも入らない（`hb-shape` は、結ばれた字形を戻す和にだけ 1 と数え、相手から離す）
             let takes = g.id != DELETED && (k == 0 || g.flags & INNER == 0) && g.flags & IGNORABLE == 0;
             owns.push((way.tracked && takes).into())?;
         }
