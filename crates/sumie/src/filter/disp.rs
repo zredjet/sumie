@@ -338,10 +338,6 @@ pub(super) fn cover_in(prims: &[PlanPrim], j: Option<u32>, i: usize) -> Cover {
 /// 値の元（[`source_of`]。[`settle`] から [`super::zones`] が進むまでの間だけ [`PlanPrim::flat`] に置く）：画像の区画をそのまま読む
 /// （色の段・ずらしを通しても。タイルは折り返すと置き直す）。
 const F_RAW: u8 = 2;
-/// 自分か上流に feDisplacementMap がある（[`wants`] が重ねの要る範囲を切るか。[`Turn::Boxes`] の回だけが置く）。
-const F_MOVED: u8 = 16;
-/// 下流の feDisplacementMap の `in` に届く（同じく。[`wants`] が後ろから置く）。
-const F_INTO: u8 = 32;
 /// [`settle`] の間の印：届かない地図の feDisplacementMap を替えた feOffset。
 const F_STILL: u8 = 128;
 /// [`PlanPrim::flat`]：入りを 8 ビットに置いてから通す色の段（地図として読むときだけ。[`super::Reader::run`]）。
@@ -366,9 +362,6 @@ pub(super) const F_LAID_LINEAR: u8 = 8;
 ///   間だけを読む feDisplacementMap には届かない。片方だけが中身そのもの（SourceGraphic）の重ね（[`joins`]）は、中身の層が
 ///   空でなく（次の項）、どちらの入りも捨てられ、その箱（前の重ねでも何も捨てずに進めたもの）の和が読み手の要る範囲にかかれば、
 ///   部分領域の全体（中身と部品の間だけを読むとき）
-/// - 片方の入りの箱の外を捨てる重ね（in・out・atop・片側だけの arithmetic）のうち、上流に feDisplacementMap のあるものと、下流の
-///   feDisplacementMap の `in` に届くものは、要る範囲を自分の出力の箱で切ってから戻す（[`wants`]）：変位の結果を狭く切り抜くと、
-///   その外だけにかかる地図は届かない。地図だけに届く重ねは切らない
 /// - 中身の層は、filter の中で中身か決まった色（feFlood）を読む範囲のどれかが、中身を置く層の箱にかかれば空でない（[`wants`]）。
 ///   空でなければ、中身そのものの地図（SourceGraphic。値を通すだけの feOffset も挟まない。折り返さない feTile は挟んでもよい：
 ///   [`own_map`]）は、どこを読んでも届く
@@ -511,7 +504,6 @@ fn forward(
         let many = ends && matches!(p.kind, super::K_MIX | super::K_MERGE);
         let (mut b, mut from) = ([PixelBox::EMPTY; 3], 0u8);
         let (mut plain, mut whole) = (0u8, PixelBox::EMPTY);
-        let mut moved = p.kind == super::K_DISP || was_disp(&p);
         for (n, &j) in super::inputs_of(&p, inputs).iter().enumerate() {
             budget.spend(cost::FILTER_ZONE)?;
             let (o, f) = match j {
@@ -526,23 +518,19 @@ fn forward(
             // 重ねの入りは、要る範囲（[`wants`] が置いた）にかからなければ捨てる
             note(&mut b, n, if many && meet(o, p.crop).is_empty() { PixelBox::EMPTY } else { o });
             plain = plain.saturating_add(u8::from(j == IN_SOURCE_GRAPHIC));
-            moved = moved || prims.get(j as usize).is_some_and(|o| (j as usize) < i && o.flat & F_MOVED != 0);
             if n == 0 {
                 from = f;
             }
         }
-        // 何も捨てない回の、入りの箱の和（和を箱にしない重ねは出力の箱：[`wants`] が要る範囲を切る）
+        // 何も捨てない回の、入りの箱の和
         if turn == Turn::Boxes && p.kind == super::K_MIX {
-            p.tile = if joins(&p) { whole } else { span(&p, &b) };
+            p.tile = whole;
         }
         // 地図を丸めずに読める箱の元（[`cover`]）
         if matches!(p.kind, K_SHIFT | K_COLOR | K_TILE) {
             p.place = corners(b[0]);
         }
         p.flat = source_of(&p, from);
-        if turn == Turn::Boxes && moved {
-            p.flat |= F_MOVED;
-        }
         if p.kind == K_TILE {
             p.keep = fills(&p, b[0]);
         }
@@ -631,12 +619,6 @@ fn wants(
     for i in (0..prims.len()).rev() {
         budget.spend(cost::FILTER_ZONE)?;
         let Some(mut p) = prims.get(i).copied() else { continue };
-        // 片方の入りの箱の外を捨てる重ね（in・out・atop・片側だけの arithmetic）のうち、上流に feDisplacementMap のあるものと、下流の
-        // feDisplacementMap の `in` に届くものは、要る範囲を出力の箱で切ってから戻す（Chrome 159 の絵から決めた。地図だけに届く重ねは
-        // 切らない：feConvolveMatrix の箱の決めが逆になる）
-        if p.kind == super::K_MIX && p.flat & (F_MOVED | F_INTO) != 0 && !joins(&p) {
-            (p.crop, p.zone, p.mid) = (meet(p.crop, p.tile), meet(p.zone, p.tile), meet(p.mid, p.tile));
-        }
         // 入りに要る範囲（1 つ目・2 つ目からあと）：狭めた範囲から・出る箱の全体から・値に要る範囲から
         let (c, all, near) = if p.kind == super::K_DISP {
             let far = half_out(p.frac);
@@ -662,7 +644,6 @@ fn wants(
         for (n, &j) in super::inputs_of(&p, inputs).iter().enumerate() {
             budget.spend(cost::FILTER_ZONE)?;
             let pick = |v: [PixelBox; 2]| if n == 0 { v[0] } else { v[1] };
-            let into = if p.kind == super::K_DISP { n == 0 } else { p.flat & F_INTO != 0 };
             if matches!(j, IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA) {
                 low = low.union(&pick(all));
                 seen = seen || !meet(pick(all), base).is_empty();
@@ -671,7 +652,6 @@ fn wants(
                 let far = pick(c);
                 o.crop = o.crop.union(&if p.kind == K_TILE { far } else { meet(far, o.sub) });
                 o.zone = o.zone.union(&pick(all));
-                o.flat |= if into { F_INTO } else { 0 };
                 if o.kind != super::K_DISP {
                     o.mid = o.mid.union(&pick(near));
                 }

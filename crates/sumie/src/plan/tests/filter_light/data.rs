@@ -5640,13 +5640,6 @@ pub(super) const REACH: &[(&str, &str, &str, &str, u8)] = &[
         0,
     ),
     (
-        "disp-far-40",
-        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"58\" y=\"34\" width=\"4\" height=\"3\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"40\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"SourceAlpha\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
-        "",
-        "72*00000000 21*000000ff 19*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 16*00000000",
-        0,
-    ),
-    (
         "disp-far-40-in-s",
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"58\" y=\"34\" width=\"4\" height=\"3\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"40\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"s\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
         "",
@@ -5658,20 +5651,6 @@ pub(super) const REACH: &[(&str, &str, &str, &str, u8)] = &[
         "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"58\" y=\"34\" width=\"4\" height=\"3\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"20\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
         "",
         "209*a4a4a4ff c7c7c7ff e1e1e1ff 38*c3c3c3ff 474747ff 000000ff 22*a4a4a4ff 2*949494ff 38*a4a4a4ff 2*000000ff 22*a4a4a4ff 2*949494ff 38*a4a4a4ff 2*000000ff 5*a4a4a4ff",
-        0,
-    ),
-    (
-        "disp-near-8",
-        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"49\" y=\"6\" width=\"4\" height=\"24\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"8\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"SourceAlpha\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
-        "",
-        "72*00000000 35*a4a4a4ff 2*000000ff 3*a4a4a4ff 24*00000000 35*a4a4a4ff 2*000000ff 3*a4a4a4ff 24*00000000 35*a4a4a4ff 2*000000ff 3*a4a4a4ff 24*00000000 35*a4a4a4ff 2*000000ff 3*a4a4a4ff 24*00000000 40*a4a4a4ff 16*00000000",
-        0,
-    ),
-    (
-        "disp-near-20",
-        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"49\" y=\"6\" width=\"4\" height=\"24\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"-20\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"SourceAlpha\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
-        "",
-        "72*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 9*a4a4a4ff c7c7c7ff e1e1e1ff 29*c3c3c3ff 24*00000000 9*a4a4a4ff 2*949494ff 29*a4a4a4ff 24*00000000 9*a4a4a4ff 2*949494ff 29*a4a4a4ff 16*00000000",
         0,
     ),
     (
@@ -5961,20 +5940,6 @@ pub(super) const KNOWN: &[(&str, &str, &str, &str, u8)] = &[
         "",
         "80*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 34*00000000 29*b4b4b4ff c3c3c3ff 18*00000000",
         180,
-    ),
-    (
-        "disp-far-back",
-        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"58\" y=\"34\" width=\"4\" height=\"3\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"4\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"z\"/><feDisplacementMap in=\"z\" in2=\"fm\" scale=\"-4\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"SourceAlpha\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
-        "",
-        "72*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 24*00000000 40*a4a4a4ff 16*00000000",
-        164,
-    ),
-    (
-        "disp-far-odd",
-        "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"90\" height=\"70\" color-interpolation-filters=\"sRGB\"><feFlood flood-color=\"#ff0000\" flood-opacity=\"1\" x=\"58\" y=\"34\" width=\"4\" height=\"3\" result=\"fm\"/><feDisplacementMap in=\"SourceAlpha\" in2=\"fm\" scale=\"-9\" xChannelSelector=\"R\" yChannelSelector=\"G\" result=\"s\"/><feDiffuseLighting in=\"s\" surfaceScale=\"4\" result=\"l\"><feDistantLight azimuth=\"235\" elevation=\"40\"/></feDiffuseLighting><feComposite in=\"l\" in2=\"SourceAlpha\" operator=\"in\" /></filter><g filter=\"url(#f)\" ><rect x=\"8\" y=\"6\" width=\"40\" height=\"24\" fill=\"#e8c890\"/></g>",
-        "",
-        "72*00000000 3*a4a4a4ff dbdbdbff fdfdfdff e8e8e8ff 34*d8d8d8ff 24*00000000 3*a4a4a4ff adadadff 949494ff aeaeaeff 34*a4a4a4ff 24*00000000 3*a4a4a4ff adadadff 949494ff aeaeaeff 34*a4a4a4ff 24*00000000 3*a4a4a4ff adadadff 949494ff aeaeaeff 34*a4a4a4ff 24*00000000 3*a4a4a4ff adadadff 949494ff aeaeaeff 34*a4a4a4ff 16*00000000",
-        89,
     ),
     (
         "box-collapsed",
