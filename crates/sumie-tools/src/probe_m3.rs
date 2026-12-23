@@ -669,7 +669,7 @@ struct Done {
 
 fn draw(
     resvg: &Resvg,
-    chrome: Option<&Chrome>,
+    chrome: &Chrome,
     body: &str,
     file: &Path,
     w: u32,
@@ -677,10 +677,7 @@ fn draw(
     work: &Path,
 ) -> (Result<Rgba, String>, Result<Rgba, String>) {
     let r = resvg.render(body.as_bytes(), 1.0).map(|o| o.img);
-    let c = match chrome {
-        Some(ch) => ch.render(file, w, h, (w as f32, h as f32), work).map(|(img, _)| img),
-        None => Err("Chrome がない".into()),
-    };
+    let c = chrome.render(file, w, h, (w as f32, h as f32), work).map(|(img, _)| img);
     (r, c)
 }
 
@@ -771,8 +768,8 @@ pub(crate) fn run_set(
     let imgdir = root.join(format!("local/decide/{key}"));
     std::fs::create_dir_all(&imgdir).map_err(|e| e.to_string())?;
     let work = root.join(format!("local/probe/work-{key}-{}", std::process::id()));
-    let chrome = Chrome::find().ok();
-    let version = chrome.as_ref().map(|c| c.version.clone()).unwrap_or_else(|| "（Chrome がない）".into());
+    let chrome = Chrome::find()?;
+    let version = chrome.version.clone();
 
     // 絵の試しを並べて描く（Chrome は 1 枚ずつ起動するので 8 並び）
     for s in &shots {
@@ -793,21 +790,14 @@ pub(crate) fn run_set(
                     };
                     let Some(s) = shots.get(i) else { break };
                     let file = out.join(format!("{}.svg", s.name));
-                    let (r, c) = draw(&resvg, chrome.as_ref(), &s.body, &file, s.w, s.h, &work.join(s.name));
+                    let (r, c) = draw(&resvg, &chrome, &s.body, &file, s.w, s.h, &work.join(s.name));
                     let (rr, cr) = match &s.reference {
                         Some(body) => {
                             let rf = work.join(format!("{}.ref.svg", s.name));
                             let _ = std::fs::create_dir_all(&work);
                             let _ = std::fs::write(&rf, body);
-                            let (a, b) = draw(
-                                &resvg,
-                                chrome.as_ref(),
-                                body,
-                                &rf,
-                                s.w,
-                                s.h,
-                                &work.join(format!("{}-ref", s.name)),
-                            );
+                            let (a, b) =
+                                draw(&resvg, &chrome, body, &rf, s.w, s.h, &work.join(format!("{}-ref", s.name)));
                             (Some(a), Some(b))
                         }
                         None => (None, None),
@@ -978,7 +968,7 @@ pub(crate) fn run_set(
                     };
                     let Some(p) = points.get(i) else { break };
                     let file = out.join(format!("{}.svg", p.name));
-                    let (r, c) = draw(&resvg, chrome.as_ref(), &p.body, &file, 100, 100, &work.join(p.name));
+                    let (r, c) = draw(&resvg, &chrome, &p.body, &file, 100, 100, &work.join(p.name));
                     let r = match r {
                         Ok(img) => judge(&img, p),
                         Err(e) => format!("誤り（{e}）"),

@@ -1301,16 +1301,20 @@ regenerate_renders`）が受け持つ。
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 
-**Chrome の置き方**：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。版は道具の
-定数 `oracle::CHROME_VERSION` で決め、本体のリポジトリの `local/chrome/<版>/chrome-mac-arm64/`（git の外。どの worktree からも
-同じ所）に、Google の配布元（`storage.googleapis.com/chrome-for-testing-public/<版>/mac-arm64/chrome-mac-arm64.zip`）の zip を展開して
-置く。出どころ・大きさ・SHA-256 は `local/chrome/README.md` に書く。環境変数 `SUMIE_CHROME` で実行ファイルを替えられる。置いた物が
-なければ誤りにし（`/Applications` の Chrome は使わない）、`--version` の版が違っても誤りにする。ふだんの Chrome を使わないのは、
-画面なしで起こしても同じアプリとして macOS に登録され、使う人の Chrome の起動とぶつかりうることと、自動の更新で照合の相手の版が
-変わるため。起動は機械全体で同時に 8 つまで（既定は `local/chrome/locks` の `flock`。`SUMIE_CHROME_LOCKS` で替える）。Chrome は、道具の
-持つ管が閉じると止まる台本（`oracle::LAUNCH`）を通して起こすので、道具が途中で止められても残らない。Chrome for Testing は窓の上に自動テストの
-知らせの帯（56 画素）を出して頁を縮めるので、`--disable-infobars` で消す。`dom` は窓を `--window-size=756,556`（頁は 756 × 469）に
-決める（幅・高さのない文書は窓に合わせて伸び、字の大きさと測りが変わるため）。
+**Chrome の置き方**（ADR-@@）：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。
+版は道具の定数 `oracle::CHROME_VERSION` で決め、本体のリポジトリの `local/chrome/<版>/chrome-mac-arm64/`（git の外。どの
+worktree からも同じ所）に、Google の配布元（`storage.googleapis.com/chrome-for-testing-public/<版>/mac-arm64/chrome-mac-arm64.zip`）の
+zip を展開して置く。出どころ・大きさ・SHA-256 は ADR と `local/chrome/README.md` に書く。置いた物がないか、`--version` の版が
+違えば誤りにする（`/Applications` の Chrome は使わない）。ふだんの Chrome を使わないのは、画面なしで起こしても同じアプリとして
+macOS に登録され、使う人の Chrome の起動とぶつかりうることと、自動の更新で照合の相手の版が変わるため。
+
+- 版を上げるとき：今の版と新しい版で、同じ SVG の絵と `dom` の測りを比べ、違いをユーザーに見せてから定数を替える
+- 環境変数：`SUMIE_CHROME` で実行ファイルを、`SUMIE_CHROME_LOCKS` で起動の枠のフォルダを替えられる（git の外で動かすときは両方要る）
+- 起動は機械全体で同時に 8 つまで（既定は `local/chrome/locks` の `flock`）
+- Chrome は、道具の持つ管が閉じると止まる台本（`oracle::LAUNCH`）を通して起こす。道具が落ちても、止められても、端末が閉じても
+  残らない
+- Chrome for Testing は窓の上に自動テストの知らせの帯（56 画素）を出して頁を縮めるので、`--disable-infobars` で消す。`dom` は窓を
+  `--window-size=756,556`（頁は 756 × 469）に決める（幅・高さのない文書は窓に合わせて伸び、字の大きさと測りが変わるため）
 
 **Chrome の描き方**（M0 で決めた。ADR-52・ADR-57 (2)・ADR-60）：SVG を HTML の `<img>`（CSS の画素で resvg の小数のままの大きさ、切り出しは resvg の整数の大きさ W・H）で
 左上に置き、`--headless --disable-gpu --hide-scrollbars --default-background-color=00000000 --force-device-scale-factor=1

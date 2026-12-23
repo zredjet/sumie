@@ -342,15 +342,16 @@ pub const CHROME_VERSION: &str = "159.0.8154.113";
 const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 
 /// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を
-/// 止める。`$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
+/// 止める。見張りは、端末が閉じたとき（組への HUP）や `timeout`（組への TERM）に先に死なないように、その 2 つを無視する
+/// （だから止めるのも KILL）。`$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
 const LAUNCH: &str = r#"exec 9<&0 </dev/null
 if [ -n "$0" ]; then "$@" 9<&- 3<"$0/to" 4>"$0/from" & else "$@" 9<&- & fi
 c=$!
-{ read -r _ <&9; kill -9 "$c"; } >/dev/null 2>&1 &
+{ trap '' HUP TERM; read -r _ <&9; kill -9 "$c"; } >/dev/null 2>&1 &
 w=$!
 exec 9<&-
 wait "$c"; s=$?
-kill "$w" 2>/dev/null
+kill -9 "$w" 2>/dev/null
 exit "$s""#;
 
 /// Chrome の 1 回の撮影の時間の上限（重い入力で止まったままにしない）。
@@ -371,7 +372,11 @@ impl Chrome {
         let mut chrome = Chrome { exe, version: String::new() };
         let mut c = chrome.command(None);
         c.arg("--version");
-        chrome.version = String::from_utf8_lossy(&output(c)?.stdout).trim().to_string();
+        let o = output(c)?;
+        if !o.status.success() {
+            return Err(format!("照合用の Chrome を起動できない（{}）：{}", o.status, chrome.exe.display()));
+        }
+        chrome.version = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if chrome.version.rsplit(' ').next() != Some(CHROME_VERSION) {
             return Err(format!(
                 "Chrome の版が {CHROME_VERSION} でない：{}（{}）",
@@ -433,30 +438,28 @@ impl Chrome {
                 let _ = std::fs::remove_dir_all(work.join("profile"));
             }
             let _slot = chrome_slot()?;
-            let mut child = self
-                .command(None)
-                .args([
-                    "--headless",
-                    "--disable-gpu",
-                    "--hide-scrollbars",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-extensions",
-                    "--disable-infobars",
-                    "--disable-background-networking",
-                    "--default-background-color=00000000",
-                    "--force-device-scale-factor=1",
-                    "--force-color-profile=srgb",
-                    "--allow-file-access-from-files",
-                ])
-                .arg(format!("--user-data-dir={}", work.join("profile").display()))
-                .arg(format!("--window-size={ww},{wh}"))
-                .arg(format!("--screenshot={}", shot.display()))
-                .arg(file_url(html))
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Chrome を起動できない：{e}"))?;
+            let mut c = self.command(None);
+            c.args([
+                "--headless",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-infobars",
+                "--disable-background-networking",
+                "--default-background-color=00000000",
+                "--force-device-scale-factor=1",
+                "--force-color-profile=srgb",
+                "--allow-file-access-from-files",
+            ])
+            .arg(format!("--user-data-dir={}", work.join("profile").display()))
+            .arg(format!("--window-size={ww},{wh}"))
+            .arg(format!("--screenshot={}", shot.display()))
+            .arg(file_url(html))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+            let mut child = spawn(&mut c)?;
             let start = std::time::Instant::now();
             loop {
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {
@@ -492,18 +495,30 @@ impl Chrome {
     }
 }
 
+/// [`Chrome::command`] の命令を起こす。1 つずつ起こす：macOS の std は管を作ったあとで「子に渡さない」印を付けるので、
+/// 同時に起こすと、標準の入力の管の書き口がほかの子に渡り、閉じても Chrome がすぐに止まらない。
+pub(crate) fn spawn(c: &mut Command) -> Result<std::process::Child, String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    c.spawn().map_err(|e| format!("Chrome を起動できない：{e}"))
+}
+
 /// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるまで開けておく）。
 pub(crate) fn output(mut c: Command) -> Result<std::process::Output, String> {
-    let err = |e: std::io::Error| format!("Chrome を起動できない：{e}");
-    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(err)?;
+    let mut child = spawn(c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()))?;
     let alive = child.stdin.take();
-    let o = child.wait_with_output().map_err(err)?;
+    let o = child.wait_with_output().map_err(|e| format!("Chrome の出力を読めない：{e}"))?;
     drop(alive);
     Ok(o)
 }
 
 /// 照合用の Chrome と起動の枠を置くフォルダ（本体のリポジトリの `local/chrome`。どの worktree からも同じ所）。
 fn chrome_home() -> Result<PathBuf, String> {
+    static HOME: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_chrome_home).clone()
+}
+
+fn find_chrome_home() -> Result<PathBuf, String> {
     let o = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(crate::corpus::workspace_root())
@@ -512,7 +527,10 @@ fn chrome_home() -> Result<PathBuf, String> {
     let git = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
     match git.parent() {
         Some(top) if o.status.success() => Ok(top.join("local/chrome")),
-        _ => Err("本体のリポジトリの場所が分からない".into()),
+        _ => {
+            Err("本体のリポジトリの場所が分からない（git の外では SUMIE_CHROME と SUMIE_CHROME_LOCKS の両方を渡す）"
+                .into())
+        }
     }
 }
 
@@ -523,13 +541,17 @@ fn chrome_home() -> Result<PathBuf, String> {
 pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
     let dir = match std::env::var_os("SUMIE_CHROME_LOCKS") {
         Some(d) => PathBuf::from(d),
-        None => chrome_home()?.join("locks"),
+        // 作るのは既定の所だけ：書き間違えた道に作ると、別の枠の組になる
+        None => {
+            let dir = chrome_home()?.join("locks");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
+            dir
+        }
     };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
     loop {
         for i in 0..8 {
             let lock = dir.join(format!("chrome-{i}.lock"));
-            let f = std::fs::File::create(&lock).map_err(|e| format!("SUMIE_CHROME_LOCKS：{}：{e}", lock.display()))?;
+            let f = std::fs::File::create(&lock).map_err(|e| format!("Chrome の起動の枠：{}：{e}", lock.display()))?;
             if f.try_lock().is_ok() {
                 return Ok(f);
             }
@@ -567,10 +589,11 @@ mod tests {
         let mut c = sh.command(None);
         c.args(["-c", "echo $$; exec sleep 60"]).stdout(std::process::Stdio::piped());
         let start = std::time::Instant::now();
-        let mut child = c.spawn().unwrap();
+        let mut child = spawn(&mut c).unwrap();
         let mut pid = String::new();
         let mut from = std::io::BufReader::new(child.stdout.take().unwrap());
         std::io::BufRead::read_line(&mut from, &mut pid).unwrap();
+        assert!(pid.trim().parse::<u32>().is_ok(), "番号を読めない：{pid}");
         child.wait().unwrap();
         assert!(start.elapsed().as_secs() < 50, "起こしたものが止まらない");
         let alive = Command::new("/bin/sh").args(["-c", "kill -0 \"$0\" 2>/dev/null", pid.trim()]).status().unwrap();

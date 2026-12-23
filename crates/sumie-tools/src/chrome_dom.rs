@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use crate::json::{Json, quote};
-use crate::oracle::{Chrome, chrome_slot, file_url};
+use crate::oracle::{Chrome, chrome_slot, file_url, spawn};
 
 /// 1 通の返事を待つ上限。
 const WAIT: Duration = Duration::from_secs(60);
@@ -134,28 +134,26 @@ impl Dom {
         // 台本が管を開く順（3 → 4）は、下の 2 つの open と同じ
         // 窓は決めた大きさにする（頁は 756 × 469）：幅・高さのない文書は窓に合わせて伸び、字の大きさが変わって測りがずれる。
         // 自動テストの知らせの帯も頁を縮めるので出さない
-        let child = chrome
-            .command(Some(&work))
-            .args([
-                "--headless",
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-infobars",
-                "--window-size=756,556",
-                "--disable-background-networking",
-                "--force-device-scale-factor=1",
-                "--force-color-profile=srgb",
-                "--allow-file-access-from-files",
-                "--host-resolver-rules=MAP * ~NOTFOUND",
-                "--remote-debugging-pipe",
-            ])
-            .arg(format!("--user-data-dir={}", work.join("profile").display()))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(err)?;
+        let mut c = chrome.command(Some(&work));
+        c.args([
+            "--headless",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-infobars",
+            "--window-size=756,556",
+            "--disable-background-networking",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--allow-file-access-from-files",
+            "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--remote-debugging-pipe",
+        ])
+        .arg(format!("--user-data-dir={}", work.join("profile").display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        let child = spawn(&mut c)?;
         let to = std::fs::OpenOptions::new().write(true).open(&to).map_err(err)?;
         let pipe = std::fs::File::open(&from).map_err(err)?;
         let (send, recv) = channel();

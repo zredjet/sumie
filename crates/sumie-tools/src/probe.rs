@@ -756,7 +756,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join(default_out));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let resvg = Resvg::new(&Fonts::None);
-    let chrome = Chrome::find().ok();
+    let chrome = Chrome::find()?;
     let work = root.join(format!("local/probe/work-{}", std::process::id()));
     let mut lines = String::new();
     let mut md = format!(
@@ -772,12 +772,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(o) => judge(&o.img, &p),
             Err(e) => format!("誤り（{e}）"),
         };
-        let c = match &chrome {
-            Some(ch) => match ch.render(&file, 100, 100, (100.0, 100.0), &work.join(p.name)) {
-                Ok((img, _)) => judge(&img, &p),
-                Err(e) => format!("誤り（{e}）"),
-            },
-            None => "（Chrome がない）".into(),
+        let c = match chrome.render(&file, 100, 100, (100.0, 100.0), &work.join(p.name)) {
+            Ok((img, _)) => judge(&img, &p),
+            Err(e) => format!("誤り（{e}）"),
         };
         if p.group != group {
             group = p.group;

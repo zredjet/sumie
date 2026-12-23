@@ -521,7 +521,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let html = work.canonicalize().map_err(|e| e.to_string())?.join("page.html");
     std::fs::write(&html, page).map_err(|e| e.to_string())?;
     eprintln!("Chrome（{}）で洗い出す…", chrome.version);
-    let _slot = chrome_slot()?;
+    let slot = chrome_slot()?;
     let mut c = chrome.command(None);
     c.args([
         "--headless",
@@ -538,6 +538,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     .arg(format!("--user-data-dir={}", work.join("profile").display()))
     .arg(format!("file://{}", html.display()));
     let o = output(c)?;
+    drop(slot);
     let dom = String::from_utf8_lossy(&o.stdout);
     let start = dom.find("<pre id=\"out\">").ok_or("結果の pre がない")? + "<pre id=\"out\">".len();
     let end = dom[start..].find("</pre>").ok_or("結果の pre が閉じない")? + start;
