@@ -5,7 +5,7 @@
 //! 後ろの書体）。区切り（[`super::super::item`]）は組む前に決めるので、ここで 1 度組んでみて、境を動かす。後ろの書体がその字を持たなければ、合字に
 //! せずに、前の書体で描く（移す字が長すぎるとき〔[`MOST_MOVED`]〕も同じ）。
 
-use super::{Budget, Error, FaceNo, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
+use super::{Budget, Error, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
 use crate::cost;
 use crate::font::CoordsNo;
 use crate::font::fallback::counts;
