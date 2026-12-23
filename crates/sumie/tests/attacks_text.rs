@@ -90,13 +90,12 @@ fn every_text_input_is_refused_until_text_is_drawn() {
     });
 }
 
-/// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は `text-missing-*` だけ。
-#[test]
-fn texts_use_the_fonts_they_name() {
+/// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は `text-missing-*` と `text-marks-missing-*` だけ。
+fn fonts_are_the_ones_named(size: Size) {
     let (names, files): (Vec<String>, Vec<Vec<u8>>) = test_fonts().into_iter().unzip();
     let set = font_set(&files).unwrap();
     let (noto, mplus) = ("NotoSans-Regular.ttf", "MPLUS1p-Regular.ttf");
-    for i in [bombs(Size::Small), benches(Size::Small)].concat().iter().filter(|i| i.fonts.is_empty()) {
+    for i in [bombs(size), benches(size)].concat().iter().filter(|i| i.fonts.is_empty()) {
         let wanted: &[&str] = match i.name {
             "text-optical-sizes-10000" | "text-axes-inherited" | "text-bench-variable" => &["RobotoFlex.subset.ttf"],
             "text-usual-japanese" | "text-bench-japanese" | "text-bench-large" => &[mplus],
@@ -121,16 +120,27 @@ fn texts_use_the_fonts_they_name() {
         };
         let (mut used, mut missing) = (Vec::new(), false);
         font_picks(&set, &StyleDefaults::USVG, &[query], &mut |_, p| {
-            missing |= p.missing == 2;
+            missing |= p.missing != 0;
             let file = set.faces().get(p.face as usize).unwrap().key.0.first().copied().unwrap();
             used.push(names.get(usize::from(file)).unwrap().as_str());
         })
         .unwrap();
         used.sort_unstable();
         used.dedup();
-        assert_eq!(missing, i.name.starts_with("text-missing-"), "{}：足りない字", i.name);
+        assert_eq!(missing, i.name.contains("-missing-"), "{}：足りない字", i.name);
         assert!(missing || used == wanted, "{}：{used:?}", i.name);
     }
+}
+
+#[test]
+fn texts_use_the_fonts_they_name() {
+    fonts_are_the_ones_named(Size::Small);
+}
+
+#[test]
+#[ignore = "大きい版（debug では長い）"]
+fn large_texts_use_the_fonts_they_name() {
+    fonts_are_the_ones_named(Size::Full);
 }
 
 /// 飛ばす理由と、残る書体の数（理由の `TooComplex` は、長さで止まっても歩数で止まっても同じ）。

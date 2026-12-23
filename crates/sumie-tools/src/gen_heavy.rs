@@ -621,6 +621,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-chunk-6000", "f54f0c35226e25466519ec3cba772986d3f52144cec5ac13524a43e16c5ec2df"),
     ("text-labels-400", "df3dd470ac69e8a65b4af476d540d3e225ad86bfd8ea1e6b9385e5ea8a4800aa"),
     ("text-use-400", "55e58fbebc0493acc93ffaecc5e980d62b67fafc8dcec870228085ce5e85c11f"),
+    ("text-use-wide-400", "19cca7a3b184005c612f5eb1064e4d65eb75bed7ee431bc93136d14d66c67b60"),
     ("text-tspans-1000", "c46d14e7907115f261ff8739dfdca6fbeee6fd9ec24c4f8b952b7ce0bebe6135"),
     ("text-redraw-pattern-3000", "ebaf9b97ebcd36e0d24f9ff8d1821adc0dbfe308a92998f08e4178b2f706b58d"),
     ("text-redraw-clip-3000", "f8532164a23ab21a2c672c7aea398c92c07f58570794088de4873f58f6c32ca7"),
@@ -629,19 +630,20 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-usual-rows-300", "64364bcdd26bf2fc23b239c9428a33ac8d77dca61dc17a51185b60e5d017c50d"),
     ("text-usual-english", "6d00433924a0430925f6978ea60dfaac199b3502e48c36037d1dfd71eb7b1867"),
     ("text-usual-japanese", "ccf496011e6e47decc64a6238c7fcbd6b8c95be42ce8119d47599537befa9c77"),
-    ("text-title-on-a-figure", "ed0b69c1a7f6407633ed3815466d59109a951a3b1cd8e83bc308f9cdcdf22b98"),
+    ("text-title-on-a-figure", "067c97c0b75ce7d4d96936b6316f6b33d6829102028fd4628dbc31a571b058e0"),
     ("text-use-doubling-size", "3ca1c5c868a9fb8e3de2a5e195dd196979e5e29e654ae1a08b04f4dcb9e9e23f"),
     ("text-use-doubling-style", "c83d7f0bcf33595bc51efb93c3013dca3de42ecc81ff918b9c516ac392d4502c"),
     ("text-optical-sizes-10000", "53288a7f3160bfdb306168ccd492ac8bc1364c2530f40a48dfd419209c092416"),
     ("text-marks-100000", "6b252845f45b4dcb020318e12caacd0406f2191e3ee574f12767e474874b1d84"),
     ("text-marks-sorted-100000", "1bdd9b4bc436fb55f41b30447677aebcb1be4b547029dcc8fc3b314abaf30f29"),
+    ("text-marks-missing-100000", "58e8fb48b6b90390559d1371fe32567239a86e18bc08054404f521ba9f703da2"),
     ("text-families-100000", "7f5aee503b5d862dbfc9aa1cdda14431c81da45430ee7e201df46f07fcc30030"),
     ("text-families-inherited", "f0362be16c4e4b2dda55f04a177e342781f0d83b7fee6d02ca4da25f4f5f08be"),
     ("text-settings-inherited", "b854d5f992a62572a85b35c4e523e600abf4692372bc228f845655bb030bd056"),
     ("text-axes-inherited", "de14b7f259eaa4cf093c06021c7eb3a671088c3775442df2deb1480c84f21dc2"),
-    ("text-missing-100000", "92e75c5bbd877ef33d7baa4837177add30e5c0e9a285735ab79665fecb317fa9"),
-    ("text-missing-30000", "535e30bc78349f4ba9ff34a820edf8cb49f4c3662fd0a2c89bc8c558f31e1f57"),
-    ("text-missing-3000", "73798ea1d323b9661fe6872143c1c1407180b5cd92f42d283c6c9cec6f9aee1f"),
+    ("text-missing-100000", "8da61dbecaf2b37c8929e9f4b2b3fa00b95253a9fba965235a3e6c9a0730f94f"),
+    ("text-missing-30000", "dd206b2321589e96ba7417fc2c7fde31e2646e7c728cb021870e731706a6d90a"),
+    ("text-missing-3000", "162e9ca2ffb70082c7a6ad932635399e19d15faac27d81c409006d698c1a5f0a"),
     ("text-nested-rotate-1000", "2ebe8c6dce7a8cf158eacc74569312918ebc39832cb5f8257de0d7a8e70c6475"),
     ("text-nested-rotate-outer-1000", "8c5a5606cc80a5490922da74ca11f52f91aad4441eda0190e332b35225663977"),
     ("text-nested-length-1000", "47d759316f431900c818ac039434f69157e4ef36ac4bf786c306c2624a6ba52f"),
@@ -782,7 +784,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "18ed7fa1f01c3c47f53a2a27f9fa55453d9b5878f46757a9ca60370b38ff153f";
+    const SMALL_DIGEST: &str = "8bf58dd4592226c97d67f106632c67ae9ca9ce010c8ddadbf7495d68d5aedc19";
 
     #[test]
     fn small_versions_are_fixed() {

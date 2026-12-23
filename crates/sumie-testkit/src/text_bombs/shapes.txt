@@ -152,6 +152,8 @@ text-marker-10000 大 字 5・要素 5・違う要素 5・長い値 77867・書�
 text-marker-10000 小 字 5・要素 5・違う要素 5・長い値 242・書体 0（0）・家 'Noto Sans',Helvetica：@d @fill @font-family @font-size @height @id @marker-mid @markerHeight @markerUnits @markerWidth @orient @refY @stroke @width @xmlns @xmlns:xlink @y defs marker path svg text
 text-marks-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-marks-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-missing-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-missing-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-marks-sorted-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-marks-sorted-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 text-missing-100000 大 字 100000・要素 201・違う要素 201・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
@@ -184,7 +186,7 @@ text-spaces-1000000 大 字 1000001・要素 2・違う要素 2・長い値 28�
 text-spaces-1000000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
 text-spaces-200000 大 字 200001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
 text-spaces-200000 小 字 201・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-title-on-a-figure 大 字 5・要素 1704・違う要素 1704・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
+text-title-on-a-figure 大 字 5・要素 2004・違う要素 2004・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
 text-title-on-a-figure 小 字 5・要素 44・違う要素 44・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
 text-tref-10000 大 字 100000・要素 20003・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
 text-tref-10000 小 字 200・要素 43・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
@@ -200,6 +202,8 @@ text-use-doubling-style 大 字 5・要素 34・違う要素 34・長い値 30�
 text-use-doubling-style 小 字 5・要素 16・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @font-stretch @font-style @font-weight @height @id @letter-spacing @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
 text-use-scales-10000 大 字 100・要素 10003・違う要素 10003・長い値 30・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
 text-use-scales-10000 小 字 100・要素 33・違う要素 33・長い値 29・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
+text-use-wide-400 大 字 1000・要素 403・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-wide-400 小 字 40・要素 23・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
 text-usual-english 大 字 30000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
 text-usual-english 小 字 600・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
 text-usual-japanese 大 字 24000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
