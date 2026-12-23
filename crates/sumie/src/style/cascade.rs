@@ -118,10 +118,6 @@ struct NestedSize {
 impl NestedSize {
     const EMPTY: NestedSize = NestedSize { unsure: NONE, inherited: false };
 
-    fn join(self, o: NestedSize) -> NestedSize {
-        NestedSize { unsure: first_node(self.unsure, o.unsure), inherited: self.inherited || o.inherited }
-    }
-
     /// 分からないとする要素（なければ NONE）。
     fn node(self) -> u32 {
         if self.inherited { self.unsure } else { NONE }
@@ -487,7 +483,8 @@ pub(crate) fn cascade(
 }
 
 /// 影の根の鍵 `keys`（参照先と言語。鍵の順）ごとに、参照先の部分木を影の木として照らし直して `styles` に足す（`uses` は
-/// use ごとの中身の影の根の表。`merged` なら、外側の参照先の根が中の参照先を兼ねる。警告は文書の照合で出したものだけ。
+/// use ごとの中身の影の根の表。`kept` があれば、外側の
+/// 参照先の根が中の参照先を兼ね、印のある節だけを照らす。警告は文書の照合で出したものだけ。
 /// ADR-114 (8)）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 pub(crate) fn add_shadow(
@@ -498,14 +495,14 @@ pub(crate) fn add_shadow(
     env: &Env,
     keys: &[ShadowKey],
     uses: &[UseRoot],
-    merged: bool,
+    kept: Option<&[u8]>,
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
     let prep = prepare(sheet, env, styles.text, budget)?;
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
-    let kind = if merged {
-        matcher.keep_all();
+    let kind = if let Some(kept) = kept {
+        matcher.only(kept);
         Scope::Merged
     } else {
         Scope::Use

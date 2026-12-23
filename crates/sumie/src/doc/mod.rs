@@ -206,21 +206,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let root_font = root_font_size(&doc, svg, &sheet, &styles, opts.style.font_size, env.size, budget)?;
     let size = if root_font == opts.style.font_size { media_size } else { size_rule(&doc, svg, root_font, budget)? };
     let ids = Ids::build(&doc, svg, budget)?;
-    // use の中身は影の木の中で照らす（文脈で効き方の変わる規則があるときだけ照らし直す。ADR-114 (8)）
-    let context = crate::css::matcher::contextual(&sheet, budget)?;
-    let plan = match context {
-        Context::None => None,
-        Context::Layers => Some(refs::layer_plan(&doc, svg, &ids, budget)?),
-        Context::Match { lang } => Some(refs::shadow_plan(&doc, svg, &sheet, &ids, lang, budget)?),
-    };
-    let styles = match plan {
-        Some((keys, uses)) if !keys.is_empty() => {
-            let (k, u) = (keys.as_slice(), uses.as_slice());
-            let merged = context == Context::Layers;
-            crate::style::cascade::add_shadow(styles, &doc, svg, &sheet, &env, k, u, merged, budget)?
-        }
-        _ => styles,
-    };
+    let styles = shadow_styles(styles, &doc, svg, &sheet, &env, &ids, budget)?;
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
@@ -239,6 +225,36 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         media_size: env.size,
         report,
     })
+}
+
+/// use の中身を影の木の中で照らして、値の表に足す（文脈で効き方の変わる規則があるときだけ照らし直す。ADR-114 (8)）。
+#[inline(never)]
+fn shadow_styles(
+    styles: Styles,
+    doc: &XmlDoc,
+    svg: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    ids: &Ids,
+    budget: &Budget<'_>,
+) -> Result<Styles, Error> {
+    let budget = budget_ref(budget);
+    let (keys, uses, kept) = match crate::css::matcher::contextual(sheet, budget)? {
+        Context::None => return Ok(styles),
+        Context::Layers => {
+            let (keys, uses, kept) = refs::layer_plan(doc, svg, ids, budget)?;
+            (keys, uses, Some(kept))
+        }
+        Context::Match { lang } => {
+            let (keys, uses) = refs::shadow_plan(doc, svg, sheet, ids, lang, budget)?;
+            (keys, uses, None)
+        }
+    };
+    if keys.is_empty() {
+        return Ok(styles);
+    }
+    let (k, u, kept) = (keys.as_slice(), uses.as_slice(), kept.as_ref().map(MVec::as_slice));
+    crate::style::cascade::add_shadow(styles, doc, svg, sheet, env, k, u, kept, budget)
 }
 
 /// 根の要素の文字の大きさ（px）。計算した値と同じ求め方（`style::computed::compute`。言葉・em・%・rem は既定の文字の大きさ、

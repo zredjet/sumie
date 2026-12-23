@@ -8508,6 +8508,94 @@ fn layered_copies_share_the_outer_root() {
     }
 }
 
+/// clipPath の中に書いた図形を `use`・feImage で描くとき、pattern の塗りと線が消えない。clipPath の中の pattern・mask・marker の中身も
+/// 描く（Chrome 159 と 15 の形で照らした）。文脈の規則のない・層だけ・当たり方の変わる文書のどれでも同じ。
+#[test]
+fn paints_inside_clip_paths_survive_references() {
+    let q = "<pattern id=\"q\" width=\"4\" height=\"4\" patternUnits=\"userSpaceOnUse\"><rect width=\"2\" height=\"4\" fill=\"red\"/></pattern>\
+             <filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feImage href=\"#r\"/></filter>";
+    let rect = |attrs: &str| format!("<rect {attrs} width=\"30\" height=\"30\" fill=\"url(#q)\"/>");
+    let draw = |css: &str, wrap: &str, body: &str| {
+        let body = body.replace('{', &format!("<{wrap}>")).replace('}', &format!("</{wrap}>"));
+        pixels(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><style>{css}</style>{q}{body}</svg>"
+        ))
+    };
+    let used = "<use href=\"#r\"/>";
+    let forms = [
+        format!("{{{}}}{used}", rect("id=\"r\"")),
+        format!("{{<g id=\"r\">{}</g>}}{used}", rect("")),
+        format!(
+            "{{<g fill=\"url(#q)\"><path id=\"r\" d=\"M5 5H30V30\" stroke-width=\"6\" stroke=\"url(#q)\"/></g>}}{used}"
+        ),
+        format!("{{<symbol id=\"r\">{}</symbol>}}{used}", rect("")),
+        format!("{{{}}}<rect width=\"40\" height=\"40\" filter=\"url(#f)\"/>", rect("id=\"r\"")),
+        format!(
+            "{{<pattern id=\"p\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">{}</pattern>}}<rect width=\"40\" height=\"40\" fill=\"url(#p)\"/>",
+            rect("")
+        ),
+        format!("{{<mask id=\"m\">{}</mask>}}<rect width=\"40\" height=\"40\" mask=\"url(#m)\"/>", rect("")),
+        format!(
+            "{{<marker id=\"k\" markerWidth=\"20\" markerHeight=\"20\" markerUnits=\"userSpaceOnUse\">{}</marker>}}<path d=\"M5 5H20\" stroke=\"lime\" marker-start=\"url(#k)\"/>",
+            rect("")
+        ),
+    ];
+    for form in &forms {
+        let want = draw("", "defs", form);
+        assert!(want.iter().any(|&x| x != 0), "{form}");
+        for css in ["", "@layer a{.p{x:1px}}", ".p{x:1px} @layer a{.p{x:2px}}", "a>b{x:1px}"] {
+            assert!(draw(css, "clipPath", form) == want, "{css} {form}");
+        }
+    }
+    // 文脈が重なっても、同じ辺は 1 つ
+    for css in ["", "a>b{x:1px}"] {
+        let src = svg(&format!("<style>{css}</style>{q}<clipPath>{}</clipPath>{used}", rect("id=\"r\"")));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let r =
+            (0..d.xml.nodes.len() as u32).find(|&i| d.refs.of(i).iter().any(|e| e.kind == crate::doc::refs::EDGE_FILL));
+        assert_eq!(d.refs.of(r.unwrap()).len(), 1, "{css}");
+    }
+    // 絵として描かない中身の塗りの辺は張らない（pattern の中身をこの clipPath で切っても、輪にならない）
+    let pattern = "<pattern id=\"p\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><rect width=\"4\" height=\"8\" clip-path=\"url(#c)\"/></pattern>";
+    let clip =
+        |fill: &str| format!("<g id=\"o\"><clipPath id=\"c\"><rect width=\"30\" height=\"30\"{fill}/></clipPath></g>");
+    for used in ["", "<use href=\"#o\"/>"] {
+        for first in [true, false] {
+            let doc = |fill: &str| {
+                let (a, b) = if first { (clip(fill), pattern.to_string()) } else { (pattern.to_string(), clip(fill)) };
+                svg(&format!("{a}{b}<rect width=\"40\" height=\"40\" fill=\"url(#p)\"/>{used}"))
+            };
+            let src = doc(" fill=\"url(#p)\"");
+            assert!(pixels(&src) == pixels(&doc("")), "{used} {first}");
+            let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+            assert!(
+                (0..d.xml.nodes.len() as u32).all(|i| d.refs.of(i).iter().all(|e| e.removed == 0)),
+                "{used} {first}"
+            );
+        }
+    }
+    // 自分を使う pattern は、使う形が clipPath の中にあっても断る
+    let own = "<pattern id=\"p\" width=\"8\" height=\"8\"><use href=\"#r\"/></pattern><clipPath><rect id=\"r\" width=\"7\" height=\"8\" fill=\"url(#p)\"/></clipPath><rect width=\"40\" height=\"40\" fill=\"url(#p)\"/>";
+    for css in ["", "@layer a{.p{x:1px}}", ".p{x:1px} @layer a{.p{x:2px}}", "a>b{x:1px}"] {
+        assert_eq!(not_yet(&format!("<style>{css}</style>{own}")), Later::Pattern, "{css}");
+    }
+}
+
+/// 写しで消える要素（clipPath・mask の中身など）は、層の順を見ない値で照らさない：その値からありもしない輪を作らず、分からない条件の
+/// 規則でも断らない。
+#[test]
+fn layered_copies_skip_removed_elements() {
+    let body = "<g id=\"o\"><clipPath id=\"c\"><rect class=\"p\" width=\"20\" height=\"30\"/></clipPath>\
+                <rect x=\"22\" width=\"9\" height=\"9\" fill=\"red\"/></g>\
+                <mask id=\"x\"><rect width=\"40\" height=\"40\" fill=\"white\" clip-path=\"url(#c)\"/></mask>\
+                <rect width=\"40\" height=\"40\" fill=\"blue\" mask=\"url(#x)\"/><use href=\"#o\" y=\"25\"/>";
+    let draw = |css: &str| pixels(&svg(&format!("<style>{css}</style>{body}")));
+    assert!(draw(".p{mask:none} @layer a{.p{mask:url(#x)}}") == draw(""));
+    let unsure = "@supports (offset-path: ray(45deg)) { @media all { .p{fill:red} } }";
+    let hidden = format!("<style>.q{{x:1px}} @layer a{{.q{{x:2px}}}} .p{{fill:blue!important}} {unsure}</style>{body}");
+    assert!(build(&svg(&hidden)).is_ok());
+}
+
 /// 層のある文書の、入れ子の参照先（それぞれを `use` が指す）と多くの `use`：読む段の手間は文書の大きさに比例し、木を作る段の実際は
 /// 見積もりの内。
 #[test]
@@ -8562,6 +8650,14 @@ fn unsure_sizes_of_nested_viewports_need_a_reader() {
     }
     // 自分の大きさに効く要素は、受ける要素がなくても断る
     assert_eq!(not_yet(&text("rect{width:20px}", &kid(""))), Later::Supports);
+    // 外側の svg・写しだけに当たる規則・写しだけが受ける大きさも断る
+    let used = "<defs><g id=\"r\"><rect width=\"9\" height=\"9\"/></g></defs><use href=\"#r\"/>";
+    assert_eq!(not_yet(&text("svg{width:9px}", &kid(""))), Later::Supports);
+    let in_copy = "<defs><path/><rect id=\"r\" width=\"7\" height=\"9\"/></defs><use class=\"n\" href=\"#r\"/>";
+    assert_eq!(not_yet(&text("rect:first-child{fill:red}", in_copy)), Later::Supports);
+    let taken = text(".n{width:20px}", in_copy).replace("</style>", "rect:first-child{width:inherit}</style>");
+    assert_eq!(not_yet(&taken), Later::Supports);
+    assert!(build(&svg(&text(".n{width:20px}", in_copy))).is_ok() && build(&svg(&text(".n{fill:red}", used))).is_ok());
     // 使わない分からない大きさがあっても、受け継ぐ値が決まっていれば描く側に倒さない（どちらを受けるかは見分けない）
     let other = format!("<svg class=\"n\"/><svg width=\"20\" height=\"20\">{}</svg>", kid("width:inherit"));
     assert_eq!(not_yet(&text(".n{width:20px}", &other)), Later::Supports);

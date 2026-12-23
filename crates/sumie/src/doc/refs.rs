@@ -310,6 +310,9 @@ fn find_hit(cache: &MVec<'_, SpecHit>, s: &Specified, budget: &Budget<'_>) -> Re
     Ok(None)
 }
 
+/// 取っておいた塗りの辺の鍵の印（[`edge_key`] の種類に足す）。
+const HELD_KEY: u8 = 0x80;
+
 /// 辺の重なりを除く鍵（参照先と種類）。
 fn edge_key(e: Edge) -> u64 {
     (u64::from(e.target) << 8) | u64::from(e.kind)
@@ -681,13 +684,15 @@ pub(crate) fn shadow_plan<'b>(
 
 /// 層の順だけが違うとき（[`crate::css::matcher::Context::Layers`]）の影の木の計画：当たる規則はどの写しでも同じなので、影の根は
 /// 外側の参照先だけにし、その中の入れ子の参照先は外側の根の表を使う。根の範囲が重ならないので、照らし直す手間は文書の大きさに
-/// 比例する（参照先ごとに根を持つと、入れ子の参照先で深さ × 節になる）。返すものは [`shadow_plan`] と同じ。
+/// 比例する（参照先ごとに根を持つと、入れ子の参照先で深さ × 節になる）。返すものは [`shadow_plan`] のものと、写しに残る節の印（参照先
+/// から、写しで消えない要素だけをたどって届く節。照らすのはこの節だけ）。
+#[allow(clippy::type_complexity, reason = "鍵・表・印の組")]
 pub(crate) fn layer_plan<'b>(
     doc: &XmlDoc,
     input: &[u8],
     ids: &Ids,
     budget: &'b Budget<'b>,
-) -> Result<(MVec<'b, ShadowKey>, MVec<'b, UseRoot>), Error> {
+) -> Result<(MVec<'b, ShadowKey>, MVec<'b, UseRoot>, MVec<'b, u8>), Error> {
     let mut cx = Cx { doc, input, ids, budget, scratch: MVec::new(budget) };
     let mut notes: MVec<'_, RefNote> = MVec::new(budget);
     // use と参照先（`root` に参照先の節を置く。use の節の順）
@@ -727,8 +732,20 @@ pub(crate) fn layer_plan<'b>(
             }
         }
     }
+    let mut kept: MVec<'b, u8> = MVec::with_capacity(budget, doc.nodes.len())?;
+    let mut next = 0usize;
+    for (i, node) in doc.nodes.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let mut reached = kept.get(node.parent as usize).copied() == Some(1);
+        while targets.get(next).is_some_and(|&t| t as usize == i) {
+            budget.spend(1)?;
+            reached = true;
+            next = next.saturating_add(1);
+        }
+        kept.push(u8::from(reached && crate::css::matcher::kept_in_use_shadow(node, input)))?;
+    }
     drop((cx, notes, pairs, targets, ends));
-    Ok((keys, uses))
+    Ok((keys, uses, kept))
 }
 
 /// 参照の表を作る。`languages` は `systemLanguage` を照らす言語の並び。
@@ -786,6 +803,7 @@ pub(crate) fn build(
     let mut sstate: MVec<'_, CtxState> = MVec::new(budget);
     let mut cache: MVec<'_, SpecHit> = MVec::new(budget);
     let mut edge_keys: MVec<'_, u64> = MVec::new(budget);
+    let mut held: MVec<'_, HeldEdge> = MVec::new(budget);
     if !styles.shadow.is_empty() {
         sstate.resize_to(styles.shadow.index.len(), CtxState::EMPTY)?;
     }
@@ -914,6 +932,7 @@ pub(crate) fn build(
                 sstate: &mut sstate,
                 cache: &mut cache,
                 edge_keys: &mut edge_keys,
+                held: &mut held,
                 sheet,
                 styles,
                 inh_keys: &inh_keys,
@@ -946,6 +965,8 @@ pub(crate) fn build(
         cache,
         edge_keys,
     ));
+    restore_held(doc, input, &mut start, &mut edges, held.as_slice(), budget)?;
+    drop(held);
     let parts = Parts {
         start,
         edges,
@@ -958,6 +979,93 @@ pub(crate) fn build(
         ids: ids.entries.len() as u64,
     };
     finish(doc, input, parts, lists.as_slice(), budget)
+}
+
+/// clipPath の中で張らなかった塗りの辺。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct HeldEdge {
+    node: u32,
+    edge: Edge,
+}
+
+impl Plain for HeldEdge {}
+
+/// clipPath の中で張らなかった塗りの辺のうち、use・feImage がその中を指していて描くもの（指す節がその節か、いちばん内側の clipPath
+/// までの祖先）を、節の辺の終わりに足す。
+fn restore_held(
+    doc: &XmlDoc,
+    input: &[u8],
+    start: &mut MVec<'_, u32>,
+    edges: &mut MVec<'_, Edge>,
+    held: &[HeldEdge],
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if held.is_empty() {
+        return Ok(());
+    }
+    let budget = budget_ref(budget);
+    let nodes = doc.nodes.as_slice();
+    // 参照先の部分木の中か（clipPath の中は、その中の参照先だけ）
+    let mut drawn: MVec<'_, u8> = MVec::with_capacity(budget, nodes.len())?;
+    drawn.resize_to(nodes.len(), 0)?;
+    for e in edges.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        if e.kind == EDGE_USE
+            && let Some(x) = drawn.get_mut(e.target as usize)
+        {
+            *x = 1;
+        }
+    }
+    for (i, n) in nodes.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let clip = n.ns == NS_SVG && n.local.of(input) == b"clipPath";
+        let up = drawn.get(n.parent as usize).copied().unwrap_or(0);
+        if let Some(x) = drawn.get_mut(i) {
+            *x = if clip { 0 } else { *x | up };
+        }
+    }
+    let is_drawn = |h: &HeldEdge| drawn.get(h.node as usize).copied() == Some(1);
+    let mut any = false;
+    for h in held {
+        budget.spend(cost::OP_STEP)?;
+        any |= is_drawn(h);
+    }
+    if !any {
+        return Ok(());
+    }
+    let mut new_start: MVec<'_, u32> = MVec::with_capacity(budget, start.len())?;
+    let mut new_edges: MVec<'_, Edge> = MVec::with_capacity(budget, edges.len().saturating_add(held.len()))?;
+    let mut keys: MVec<'_, u64> = MVec::new(budget);
+    let mut k = 0usize;
+    for i in 0..nodes.len() {
+        budget.spend(cost::OP_STEP)?;
+        new_start.push(new_edges.len() as u32)?;
+        let a = start.get(i).copied().unwrap_or(0) as usize;
+        let b = start.get(i.saturating_add(1)).copied().unwrap_or(0) as usize;
+        let own = edges.as_slice().get(a..b).unwrap_or(&[]);
+        new_edges.append_slice(own)?;
+        let first = k;
+        while let Some(h) = held.get(k).filter(|h| h.node as usize == i) {
+            budget.spend(cost::OP_STEP)?;
+            if is_drawn(h) {
+                if k == first {
+                    // 影の木の文脈で張ってあれば重ねない
+                    keys.clear();
+                    for e in own {
+                        add_edge_key(&mut keys, *e, budget)?;
+                    }
+                }
+                push_edge(&mut new_edges, &mut keys, true, h.edge, budget)?;
+            }
+            k = k.saturating_add(1);
+        }
+    }
+    new_start.push(new_edges.len() as u32)?;
+    start.clear();
+    start.append_slice(new_start.as_slice())?;
+    edges.clear();
+    edges.append_slice(new_edges.as_slice())
 }
 
 /// 節ごとの指定の値の処理が使う状態（`build` のスタックの枠を小さく保つ。文脈ごとに同じ処理を流す）。
@@ -975,6 +1083,7 @@ struct NodeWork<'s, 'a, 'b> {
     /// 節ごとの覚え（引いた値と辺の鍵。節ごとに空にする）
     cache: &'s mut MVec<'b, SpecHit>,
     edge_keys: &'s mut MVec<'b, u64>,
+    held: &'s mut MVec<'b, HeldEdge>,
     sheet: &'a Sheet,
     styles: &'a Styles,
     inh_keys: &'s MVec<'b, u32>,
@@ -1011,6 +1120,7 @@ fn node_specs(
         sstate,
         cache,
         edge_keys,
+        held,
         sheet,
         styles,
         inh_keys,
@@ -1057,6 +1167,9 @@ fn node_specs(
             own.place |= IN_CLIP;
         } else if local == b"text" {
             own.place |= IN_TEXT;
+        } else if matches!(local, b"pattern" | b"mask" | b"marker") {
+            // clipPath の中に書いても、中身は形でなく絵として描く
+            own.place &= !IN_CLIP;
         }
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
@@ -1210,14 +1323,19 @@ fn node_specs(
                 if marker && !markable(local) {
                     continue;
                 }
-                // clipPath の中の塗りと線は使わない（形だけ）
-                if !marker && own.place & IN_CLIP != 0 {
+                let (Some(&t), Some(&kind)) = (own.t.get(k), INH_KINDS.get(k)) else { continue };
+                if t == NONE {
                     continue;
                 }
-                let (Some(&t), Some(&kind)) = (own.t.get(k), INH_KINDS.get(k)) else { continue };
-                if t != NONE {
-                    push_edge(edges, edge_keys, in_shadow, Edge { target: t, kind, removed: 0, pad: [0; 2] }, budget)?;
+                let e = Edge { target: t, kind, removed: 0, pad: [0; 2] };
+                // clipPath の中の塗りと線は使わない（形だけ）。use・feImage が中を指すときのために取っておく
+                if !marker && own.place & IN_CLIP != 0 {
+                    if !in_shadow || add_edge_key(edge_keys, Edge { kind: kind | HELD_KEY, ..e }, budget)? {
+                        held.push(HeldEdge { node: i as u32, edge: e })?;
+                    }
+                    continue;
                 }
+                push_edge(edges, edge_keys, in_shadow, e, budget)?;
             }
         }
     }

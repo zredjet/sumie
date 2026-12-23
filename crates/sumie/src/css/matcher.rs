@@ -373,8 +373,9 @@ pub(crate) struct Matcher<'a, 'b> {
     /// 直さない：影の根が多いと鍵の数 × 根の数になる。単位 B の 1 回目のレビュー）
     range_seen: MVec<'b, u64>,
     runs: u32,
-    /// 範囲の中の、影の木で消える要素も照らす（入れ子の参照先を 1 つの範囲で兼ねるとき。[`Context::Layers`]）
-    keep_all: bool,
+    /// 範囲の中で照らす節の印（入れ子の参照先を 1 つの範囲で兼ねるとき。[`Context::Layers`]。なければ、影の木で消える要素を部分木
+    /// ごと飛ばす）
+    kept: Option<&'a [u8]>,
 }
 
 impl<'a, 'b> Matcher<'a, 'b> {
@@ -400,7 +401,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
             words: 0,
             range_seen: MVec::new(budget),
             runs: 0,
-            keep_all: false,
+            kept: None,
         };
         if sheet.rules.is_empty() {
             return Ok(m);
@@ -509,9 +510,9 @@ impl<'a, 'b> Matcher<'a, 'b> {
         Ok(m)
     }
 
-    /// 範囲の中の、影の木で消える要素も飛ばさずに照らすようにする。
-    pub(crate) fn keep_all(&mut self) {
-        self.keep_all = true;
+    /// 範囲の中で照らす節を、印のある節だけにする。
+    pub(crate) fn only(&mut self, kept: &'a [u8]) {
+        self.kept = Some(kept);
     }
 
     /// 照らす。`scope` が `Some((root, end, lang))` なら、節 `root..end`（use の参照先の部分木）を影の木として照らす：根は
@@ -591,7 +592,11 @@ impl<'a, 'b> Matcher<'a, 'b> {
                 continue;
             }
             let e = lo.saturating_add(i) as u32;
-            if scoped && !self.keep_all && !kept_in_use_shadow(n, input) {
+            if let Some(kept) = self.kept {
+                if kept.get(e as usize).copied() != Some(1) {
+                    continue;
+                }
+            } else if scoped && !kept_in_use_shadow(n, input) {
                 skip_until = after_subtree(doc, e, hi, budget)?.saturating_sub(lo);
                 continue;
             }
