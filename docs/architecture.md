@@ -502,6 +502,17 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
     グラデーション・pattern の割合の基準、線の箱、feImage の参照先の見える矩形、照明の中身の箱は、`tspan` のものもこれから決める。
     高さは上と下を画面の px で別々に四捨五入して倍率で割る（Times・Helvetica・Courier の家は、足した高さの 15% を上に足す）。大きさを
     中身で決める文書（ADR-58）だけは、送り × その字の書体の高さの箱（丸めない）で決める
+    - 字の形の箱は、輪郭の制御点まで含む（合成の斜体は傾けたあとの点）。送りの箱と足してから、横に伸ばし（`spacingAndGlyphs`）、最後に回す。
+      描く字は回してから伸ばすので、`rotate` と伸びの両方がある字では、箱と絵が合わない（Chrome と同じ）
+    - 節が持つ、描きうる所の箱（`PathNode::bounds`）は基準の箱と別：描くとおりに回してから伸ばし、合成の太字は線の角の限り（4 倍）まで
+      広げる。線の太さは含まない
+  - 画面への倍率：根の viewBox を含み、書き出しの倍率を含まない。型紙の中の文字の倍率は、型紙を使う所でなく置いた所で決まる（Chrome と同じ）：
+    祖先の `g`・`a`・`switch`・入れ子の svg（表示しないものを除く。描かない入れ物の中のものは数える）と、marker の viewBox を含み、使う側の変形・
+    clipPath の `transform`・pattern の viewBox と `patternTransform`・`markerUnits`・描かない入れ物そのものの変形を含まない
+    （`doc::walk` の `TextStart::place`）。倍率 0 は 1 とみなす
+  - 画面の単位の線（non-scaling-stroke）は、図形と違い、太さ・破線・位相を画面への倍率 1 つで割ったふつうの線にする（縦と横の倍率が違えば、
+    太さも向きで違う。Chrome と同じ）。破線は節の `path_length` に割る数を置き、`Tree::dash_value` が割る。書いた要素の直の字だけに効く
+  - 見える `text` が子（`use` の参照先も）にある clipPath は、空の文字でも、子ごとの型で描く（Chrome と同じ）
   - 文字の中の効果：`tspan` と文字の中の `a` の不透明度・混ぜ方・clip-path・mask・filter は、図形の要素と同じ群にする（箱は `text` 全体）
   - 見積もり：木を作る段と同じ順に、文字のある節（`use`・feImage の参照先まで含めて `text` に届く節）だけをたどって実際に組み、払った
     手間・確保の山・持ち続ける量を足す。作ったものは捨てる。文字のほかの分だけで上限を超える文書では組まない
@@ -1806,7 +1817,7 @@ ChaCha8）を持つ。
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`layout-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`layout-diff`・`box-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1838,6 +1849,7 @@ regenerate_renders`）が受け持つ。
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
 | `shape-diff` | 組版の照らし：正（harfrust か、`--base hb` なら手元の本家の `hb-shape`）と、ほかの組版（`hb-shape`・sumie の `shape_run`（方式を OpenType か AAT に決めて照らせる）・確かめ用の harfrust）の、字形の番号・まとまり・送り・ずれを照らす。どちらも出力だけを使う。`--direction` で右から左・縦に組む（`--against sumie` で右から左に組めるのは `--method aat` だけで、ほかの方式と縦は誤り。鏡の字の多い、矢印と数学の範囲は外す）。`--against-direction` は相手だけの向きで、向きの違いを見つけることを確かめるのに使う。右から左と縦は `--base hb` を正にする（インドの文字の記号の順・ヘブライの記号のずれ・縦の送りの表のない書体などで harfrust が違う）。正と相手が同じ組版で向きも同じなら誤り。`rtl` には、右から左に書く字も足す（左から右の字だけでは、裏返して左から右に組む道しか通らない）：方式を決めないときはシリア文字・ンコ・ティフナグ・古イタリア文字と、ほかの右から左の文字の全部、決めたときはヘブライ・ターナ（`morx` のある書体にはアラビア文字も）、どちらにも括弧の入ったヘブライの文と、`rtlm` を持つ「√」。シリア文字だけのつなぎの形・`rtla`・古イタリア文字の `rtlm`・古ハンガリー文字の `ltrm` の切り忘れ・右から左の `kerx` は、方式を決めないときだけ見える。方式を決めないときは、続けて書く文字などの、字ごとに記号の付く並び・記号の順の決まった文・「ب」200 字の鎖もいつも足し、終わりに、比べた書体と入力の数を文字の種類ごとに、`morx` のない書体とある書体に分けて出す（`morx` のない書体の入力が 0 の文字は、OpenType の組版を確かめていないので、名前を並べる）。`--items` は、文の途中を切り出した区切り（前後の字と文字の種類つき）も組む：区切りの境を越えるつなぎと、向きが逆の区切りは、これがないと見えない（sumie が受け取るまでは、`--against sumie` と合わせると誤り） |
+| `box-diff` | `text` の外接矩形の照らし：木に入れる段が組む箱（`fuzzing::text_boxes`）を、Chrome の DOM の getBBox と比べる。`--axes` は文字の置き場・効果・書体の種類・値の文脈の 2 つずつの組の全部（606 枚）、`--random N --seed S` は種つきの乱数の文書。同じ書体（`--fonts system` か、フォルダ）を渡す。違いがあれば大きい順に並べて誤りで終わる（許しは 0.002 px ＋ 原点からの遠さ × 10⁻⁶）。残る違いは、合成の太字の箱（太らせる幅の差で、字の大きさの 1% ほどまで。横に伸ばした字では伸びの分だけ大きい）・代わりの書体の選び方・大きさを書かない文字の既定（12 と 16） |
 | `layout-diff` | 字の位置の照らし（§7.2 の L）：種つきの乱数の文（1 字 1 字形の書体）を sumie の割り当てと並べ方で並べ、Chrome の DOM の、字ごとの始め・終わり・回転と比べる。違いは決まった理由に分け、理由ごとの上限を超えるか、理由の分からないものがあれば失敗で終わる（`--count`・`--seed`・`--svg` で手で書いた文・`--list`・`--keep`） |
 | `ot-diff` | 乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を作り、OpenType の組版を、手元の本家の `hb-shape`（`--against harfrust` なら harfrust）と照らす。違いは、違いが残る間だけ小さくして出す。`--confirm` は、harfrust と違うもののうち `hb-shape` とも違うものだけを残す。`--direction`・`--against-direction` は向き（`auto` はない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ）として組む。つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表は乱数の表に出ないので、`shape-diff` で見る（シリア文字だけのつなぎの形と `rtla` は `--method auto --direction rtl`）。`--own` で、sumie の代わりに harfrust か `hb-shape` を自分の側に置く |
 | `ot-max` | OpenType の組版が実際の書体で使う量（1 字あたりの歩数・持ち分に対する割合・計画の歩数・字形の伸び・時間）の最大を測る。乱数の字の並びと、記号や字のくり返しを、既定と端の座標で組む |
