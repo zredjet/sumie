@@ -36,7 +36,7 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             font: FontQuery {
                 families: &s.families,
                 weight: s.weight,
-                stretch: 100.0,
+                stretch: s.stretch(),
                 slope: match s.slope {
                     SelectSlope::Normal => FontSlope::Normal,
                     SelectSlope::Italic => FontSlope::Italic,
@@ -92,34 +92,35 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 }
 
 /// 書体の集まりと文の種つきの組（6,000 件を、並べて流せるように 3 つに分ける）。答えの数を凍らせる：字・まとまり・区切り・正規化のあとの字、
-/// 縮めた大文字の区切り・詰める約物・替わった字・U+3000 と組む区切り・古いタイ文字の形。
+/// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), [60_118, 50_000, 24_041, 60_861, 4_571, 2_196, 759, 59, 15]);
+    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_506, 60_642, 3_416, 1_863, 877, 200, 19], 81_999_717));
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), [60_470, 50_158, 24_178, 61_182, 4_508, 2_213, 685, 51, 27]);
+    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_711, 61_202, 3_328, 2_105, 908, 213, 25], 82_307_935));
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), [60_220, 49_909, 24_086, 60_938, 4_238, 2_207, 758, 65, 20]);
+    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_836, 61_849, 3_421, 1_987, 952, 247, 28], 83_014_732));
 }
 
-fn plain_reading(seed: u64) -> [usize; 9] {
+fn plain_reading(seed: u64) -> ([usize; 9], u64) {
     let mut rng = ChaCha::from_u64(seed);
-    let mut all = [0; 9];
+    let (mut all, mut work) = ([0; 9], 0);
     for k in 0..2_000 {
         let case = item_case(&bytes(&mut rng, 500));
         let o = check_case(&format!("{k} 件目"), &font_set(&case.files), &case);
-        let one = [o.chars, o.clusters, o.items, o.glyphs, o.small, o.trimmed, o.changed, o.blanks, o.thai];
+        let one = [o.chars, o.clusters, o.items, o.glyphs, o.small, o.trimmed, o.changed, o.beside, o.thai];
         for (sum, n) in all.iter_mut().zip(one) {
             *sum += n;
         }
+        work += o.work;
     }
-    all
+    (all, work)
 }
 
 /// 壊れた書体の集まりでも同じ（読めたものだけが集まりに入る。2,000 件を 2 つに分ける）。
@@ -178,6 +179,27 @@ fn write_shape_item_seeds() {
     }
 }
 
+/// 国旗の 2 字の組が境でずれて、文字の種類の境がまとまりの途中に来る文。
+#[test]
+fn odd_flags_before_marks() {
+    let (set, case) = long_case("a", 1);
+    let span = |text: &str, placed: Vec<u32>, apart: Vec<u32>| ItemCaseSpan {
+        text: text.chars().collect(),
+        placed,
+        apart,
+        ..case.spans[0].clone()
+    };
+    let other = |text: &str| ItemCaseSpan { weight: 400.0, ..span(text, vec![], vec![]) };
+    for spans in [
+        vec![span("а\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{342}", vec![2], vec![])],
+        vec![span("а\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{342}", vec![], vec![2])],
+        vec![span("β\u{1f1f7}", vec![], vec![]), other("\u{1f1e9}\u{1f1e9}\u{32d}")],
+        vec![span("ま\u{1f1ea}\u{1f1f1}\u{1f1f4}", vec![], vec![2]), other("\u{302a}")],
+    ] {
+        check_case("国旗", &set, &ItemCase { spans, ..case.clone() });
+    }
+}
+
 /// `unit` をくり返した `n` 字の文。
 fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
     let span = ItemCaseSpan {
@@ -200,22 +222,31 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
     (font_set(&fonts), ItemCase { files: vec![], fallback: vec!["Beta"], spans: vec![span], ..ItemCase::default() })
 }
 
-/// 手間は字の数に比例する（同じ字・種類が毎字替わる文・深い括弧・余った閉じ括弧・記号が並ぶ 1 つのまとまり・大文字の写し）。
+/// 手間と確保の山は字の数に比例する（同じ字・種類が毎字替わる文・深い括弧・余った閉じ括弧・記号が並ぶ 1 つのまとまり・大文字の写し・ほかの書体の
+/// U+3000・`x` か `apart` が毎字付く文）。
 #[test]
 fn work_is_proportional_to_the_characters() {
-    for unit in
-        ["a", "aか漢ก", "(「", "(」", "「(a]", "\u{301}\u{323}", "άυ", "、」「", "é\u{e0100}", "ᄒ\u{1161}\u{11ab}"]
-    {
+    let plain =
+        ["a", "aか漢ก", "(「", "(」", "「(a]", "\u{301}\u{323}", "άυ", "、」「", "é\u{e0100}", "ᄒ\u{1161}\u{11ab}"];
+    let more = ["a\u{3000}漢\u{3000}", "a\u{200c}\u{301}", "\u{1f1e6}", "กำ"];
+    // `x`・`apart` の付いた字は、何字おきか
+    let marked = [("a", 1, 0), ("a", 0, 1), ("、", 0, 1), ("(「", 1, 0), ("\u{301}\u{323}", 0, 2), ("\u{1f1e6}", 3, 0)];
+    for (unit, placed, apart) in plain.into_iter().chain(more).map(|u| (u, 0, 0)).chain(marked) {
         let work = |n: usize| {
-            let (set, case) = long_case(unit, n);
+            let (set, mut case) = long_case(unit, n);
+            let every =
+                |step: usize| (0..n as u32).filter(|&k| step > 0 && (k as usize).is_multiple_of(step)).collect();
+            (case.spans[0].placed, case.spans[0].apart) = (every(placed), every(apart));
             let (out, heap) = run(&set, &case, &Never);
             check(unit, &out, &heap);
             assert_eq!(out.chars, n);
-            out.work
+            (out.work, out.counted_peak)
         };
         let (small, large) = (work(1_500), work(6_000));
-        assert!(large < small * 9 / 2, "{unit}：{small} {large}");
-        assert!(large < 6_000 * 3_000, "{unit}：1 字あたり {}", large / 6_000);
+        let what = format!("{unit} {placed} {apart}");
+        assert!(large.0 < small.0 * 9 / 2, "{what}：{small:?} {large:?}");
+        assert!(large.0 < 6_000 * 3_000, "{what}：1 字あたり {}", large.0 / 6_000);
+        assert!(large.1 < small.1 * 9 / 2 && large.1 < 6_000 * 1_000, "{what}：確保の山 {small:?} {large:?}");
     }
 }
 

@@ -7,12 +7,15 @@
 //! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。それで足りない字があれば、まとまりの全部を合成した形
 //!    （NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
 //! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）。
-//!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。タイ文字の「ำ」（U+0E33）とラオ文字の
+//!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。音節に付かない声点には、書体が持てば
+//!    点線の丸を添え（[`Normalizer::lone_tone`]）、文字の種類がハングルの区切りでは、2 の合成をしない（`=` ＋ U+0338 は 2 字のまま）。タイ文字の「ำ」（U+0E33）とラオ文字の
 //!    U+0EB3 は、上の輪と「า」の 2 つに分け、輪を声調などの記号の前に置く（[`Normalizer::am`]）。タイ文字の記号は、`GSUB` に `thai` の
 //!    ない古い書体では、私用領域に置かれた、ずらした形の字形に替える（[`Normalizer::old_thai`]）
 //! 4. 異体字セレクタは、書体がその組を持てば、組の字形にして消す。続く記号と合わせた合成済みの字を書体が持てば、その字の、ふつうの字形になる
 //! 5. 見えない字（Default_Ignorable）と制御文字は、幅 0 の印を付ける。書体の置き換えの規則（ZWJ など）が見るので、並びには残す
-//! 6. 書体が持たない空白とハイフンは、[`super::space`] の代わりで描く印を付ける
+//! 6. 書体が持たない空白とハイフンは、[`super::space`] の代わりで描く印を付ける。U+2028・2029 は、続きの初めの区切り
+//!    （[`TextItem::opens`](super::item::TextItem::opens)）なら書体の字形で、ほかは、書体が持っていても空白の代わりで描く（Chrome 159。手元で
+//!    字形を持つのは Helvetica など 24 書体で、送りはどれも 0）
 //! 7. それでもない字は .notdef。何が足りないかは書体の選びの答え（[`Missing`]）に従う：基の字がなければ、`cmap` を引き直さず全部を
 //!    .notdef にする（絵の表を持つ書体は、描けないまとまりでも字形を引けてしまう）
 
@@ -27,14 +30,18 @@ use crate::font::fallback::Missing;
 use crate::font::set::FontSet;
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
+use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Category, props};
+use crate::unicode::{Break, Category, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
     /// 書体にない字（.notdef で描く。報告に載せる）
     pub(crate) const MISSING: u16 = 1 << 0;
-    /// 見えない字・制御文字（組んだあと、幅を 0 にして描かない。字形の番号は、書体が持つものか .notdef）
+    /// 見えない字・制御文字。字形の番号は、書体が持つものか .notdef。組む側は、OpenType の書体では、`GSUB` の規則が 1 度も当たらずに残った
+    /// ものだけを、幅 0 にして描かない。当たったら（番号が替わらなくても、分かれた字形の全部も、合字も）印を落として、ふつうに描く：Noto Sans
+    /// Mongolian の U+180E や、`fwid` で全角のハイフンになる U+00AD（Chrome 159 と `hb-shape` 15.2.0）。AAT の `morx` では、替わっても
+    /// 幅 0 のまま（`hb-shape`）
     pub(crate) const HIDDEN: u16 = 1 << 1;
     /// ほかの字の字形を借りた空白かハイフン（幅は [`super::super::space::advance`]）
     pub(crate) const STAND_IN: u16 = 1 << 2;
@@ -49,9 +56,9 @@ pub(crate) struct NormChar {
     pub(crate) glyph: GlyphId,
     /// [`norm_flags`] のビット
     pub(crate) flags: u16,
-    /// もとの字の番号（合わせた字は、その最初の字）
+    /// もとの字の番号（合わせた字は、その最初の字）。並べ替えた記号と、音節の前へ動いた声点では、前後する
     pub(crate) source: u32,
-    /// まとまりの最初のもとの字の番号
+    /// 位置を一緒に受ける続きの、最初のもとの字の番号（[`Normalizer::put_cluster`]）
     pub(crate) cluster: u32,
 }
 
@@ -63,6 +70,7 @@ impl Plain for NormChar {}
 struct NormPart {
     c: char,
     source: u32,
+    cluster: u32,
     glyph: GlyphId,
     /// 結合のクラス
     ccc: u8,
@@ -76,13 +84,13 @@ struct NormPart {
 impl Plain for NormPart {}
 
 impl NormPart {
-    fn new(c: char, source: u32) -> NormPart {
+    fn new(c: char, source: u32, cluster: u32) -> NormPart {
         // タイ文字の下の母音（クラス 103）は、U+0E3A（9）より前に並べる（`hb-shape` 15.2.0 の実測）
         let ccc = match props(c).ccc() {
             103 => 3,
             ccc => ccc,
         };
-        NormPart { c, source, glyph: GlyphId(0), ccc, fixed: false, alone: false, pad: [0; 3] }
+        NormPart { c, source, cluster, glyph: GlyphId(0), ccc, fixed: false, alone: false, pad: [0; 3] }
     }
 }
 
@@ -97,10 +105,46 @@ fn is_filler(c: char) -> bool {
     matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
 }
 
+/// ハングルの声点（傍点）と、付く音節がないときの点線の丸。
+fn is_tone(c: char) -> bool {
+    matches!(c, '\u{302e}' | '\u{302f}')
+}
+
+const CIRCLE: char = '\u{25cc}';
+
+/// 行と段落の区切りの字（決まり 6）。
+fn is_line(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// 異体字セレクタ（`cmap` の組を引くもの。モンゴル文字のものは置き換えの規則が見るので、入れない）。
 fn is_selector(c: char) -> bool {
     matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
+
+/// ハングルの音節の字か字母か。
+fn is_hangul(c: char) -> bool {
+    matches!(props(c).grapheme_break(), Break::L | Break::V | Break::T | Break::Lv | Break::Lvt)
+}
+
+/// 前の字の番号を続ける字か（結合の記号・ZWJ など、ふつうの字の後ろでまとまりが切れない字）。
+fn follows(c: char) -> bool {
+    let mut breaker = Breaker::new();
+    breaker.next(props('a'));
+    c != NON_JOINER && !breaker.next(props(c))
+}
+
+/// タイ文字の「ำ」とラオ文字の U+0EB3 の、分けた 2 字（上の輪と「า」）。
+fn am_parts(c: char) -> Option<(char, char)> {
+    match c {
+        '\u{e33}' => Some(('\u{e4d}', '\u{e32}')),
+        '\u{eb3}' => Some(('\u{ecd}', '\u{eb2}')),
+        _ => None,
+    }
+}
+
+/// U+200C。
+const NON_JOINER: char = '\u{200c}';
 
 /// タイ文字とラオ文字の、上に付く母音・声調・輪（[`Normalizer::am`] の輪が前に出るもの。`hb-shape` 15.2.0 の実測）。
 fn is_above(c: char) -> bool {
@@ -115,6 +159,17 @@ pub(crate) struct Ways {
     pub(crate) aat: bool,
     /// 書体の `GSUB` の ScriptList に、タイ文字（`thai`）の記録がある
     pub(crate) thai: bool,
+}
+
+/// 区切りが決めるもの（[`Normalizer::use_item`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ItemWays {
+    /// 文字の種類がハングル
+    pub(crate) hangul: bool,
+    /// 文字の種類がタイ文字
+    pub(crate) thai: bool,
+    /// 続きの初めの区切り（U+2028・2029 を、書体の字形で描く）
+    pub(crate) opens: bool,
 }
 
 /// 古いタイ文字の書体の、ずらした形。
@@ -180,18 +235,25 @@ pub(crate) struct Normalizer<'a, 'b> {
     no: FaceNo,
     face: Option<Face<'a>>,
     ways: Ways,
+    item: ItemWays,
+    /// すぐ前が、声点を付けられる音節
+    toned: bool,
+    /// 足している字の [`NormChar::cluster`]
+    cluster: u32,
     parts: MVec<'b, NormPart>,
 }
 
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
         let ways = Ways { aat: false, thai: true };
-        Normalizer { budget, set, no: FaceNo(0), face: None, ways, parts: MVec::new(budget) }
+        let item = ItemWays { hangul: false, thai: false, opens: true };
+        let parts = MVec::new(budget);
+        Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts }
     }
 
-    /// 区切りを替える：書体と、その組み方（[`Ways::thai`] は、区切りがタイ文字でなければ `true` にする）。
-    pub(crate) fn use_face(&mut self, no: FaceNo, ways: Ways) {
-        self.ways = ways;
+    /// 区切りを替える：書体と、その組み方と、区切りが決めるもの。
+    pub(crate) fn use_item(&mut self, no: FaceNo, ways: Ways, item: ItemWays) {
+        (self.ways, self.item) = (ways, item);
         if self.face.is_none() || no != self.no {
             (self.no, self.face) = (no, self.set.face(no));
         }
@@ -205,30 +267,95 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         }
     }
 
-    /// まとまり 1 つ（もとの字の番号の順。空なら何もしない）を、`out` の後ろに足す。`missing` は、書体の選びの答え。
+    /// まとまり 1 つ（もとの字の番号の順。空なら何もしない）を、`out` の後ろに足す。`missing` は、書体の選びの答え。`before` は、同じ区切りで
+    /// 前のまとまりが足した最後の字の [`NormChar::cluster`]。
+    ///
+    /// [`NormChar::cluster`] は、位置を一緒に受ける続き（`textLength` の配りと字の間の単位）の番号で、UAX #29 のまとまりとは次の所だけ違う
+    /// （`hb-shape` 15.2.0 と、Chrome 159 の `textLength` の配りの実測）：
+    ///
+    /// - U+200C は、自分の番号で始まる（後ろの記号は、U+200C の番号を続ける）
+    /// - ハングルは、音節（字母の並びか、音節の字と終声）ごとに始まる。AAT の書体では、合わさらない字母ごとに始まる
+    /// - 分けなかった「ำ」（U+0E33・U+0EB3。AAT の書体と、「า」か輪を持たない書体）は、自分の番号で始まる
+    /// - U+200B のような、まとまりが必ず切れる字の後ろの結合の記号は、前の番号を続ける
     pub(crate) fn put_cluster(
+        &mut self,
+        chars: &[CasedChar],
+        missing: Missing,
+        before: Option<u32>,
+        out: &mut MVec<'_, NormChar>,
+    ) -> Result<(), Error> {
+        let mut before = before.filter(|_| chars.first().is_some_and(|first| follows(first.c)));
+        let mut rest = chars;
+        while let Some(first) = rest.first() {
+            let mut n = 1usize;
+            while rest.get(n).is_some_and(|t| t.c != NON_JOINER) {
+                self.budget.spend(cost::OP_STEP)?;
+                n = n.saturating_add(1);
+            }
+            self.cluster = before.take().unwrap_or(first.source);
+            self.put_part_of_cluster(rest.get(..n).unwrap_or(&[]), missing, out)?;
+            rest = rest.get(n..).unwrap_or(&[]);
+        }
+        Ok(())
+    }
+
+    /// 後ろの書体で描く、隣のまとまりの字 `chars` を、この書体で組む前の字にして足し、足した字の数を返す（組んだあとで捨てる字。
+    /// [`TextItem::beside`](super::item::TextItem::beside)）。U+3000 は空白の字形を借りる。描ける字形が 1 つもなければ足さない。
+    pub(crate) fn put_neighbor(&mut self, chars: &[CasedChar], out: &mut MVec<'_, NormChar>) -> Result<u32, Error> {
+        let base = out.len();
+        self.put_cluster(chars, Missing::Marks, None, out)?;
+        let mut drawn = false;
+        for n in out.as_mut_slice().get_mut(base..).unwrap_or(&mut []) {
+            self.budget.spend(cost::OP_STEP)?;
+            if n.c == '\u{3000}'
+                && n.flags & norm_flags::MISSING != 0
+                && let Some(space) = self.held(' ')?
+            {
+                (n.glyph, n.flags) = (space, norm_flags::STAND_IN);
+            }
+            drawn |= n.glyph != GlyphId(0) && n.flags & norm_flags::HIDDEN == 0;
+        }
+        if !drawn {
+            out.truncate(base);
+        }
+        u32::try_from(out.len().saturating_sub(base)).map_err(|_| self.budget.too_large())
+    }
+
+    /// U+200C の前で切った続き 1 つ（U+200C をまたいで並べ替わる・合わさる字はない）。
+    fn put_part_of_cluster(
         &mut self,
         chars: &[CasedChar],
         missing: Missing,
         out: &mut MVec<'_, NormChar>,
     ) -> Result<(), Error> {
-        let Some(first) = chars.first() else { return Ok(()) };
-        let cluster = first.source;
         if missing == Missing::Base {
             for t in chars {
                 self.budget.spend(cost::NORM_CHAR)?;
+                // 字母の並びは、OpenType の書体なら 1 つの音節
+                let joined = !self.ways.aat && matches!(props(t.c).grapheme_break(), Break::V | Break::T);
+                if (is_hangul(t.c) && !joined) || am_parts(t.c).is_some() {
+                    self.cluster = t.source;
+                }
                 let flags = if counts(t.c) { norm_flags::MISSING } else { norm_flags::HIDDEN };
-                out.push(NormChar { c: t.c, glyph: GlyphId(0), flags, source: t.source, cluster })?;
+                out.push(NormChar { c: t.c, glyph: GlyphId(0), flags, source: t.source, cluster: self.cluster })?;
             }
             return Ok(());
         }
         self.parts.clear();
+        // ハングルの区切りでは合わせ直さないので、持つ所まで浅く分ける
+        let joins = self.ways.aat || !self.item.hangul;
         let mut deep = true;
         let mut from = 0usize;
         while let [t, rest @ ..] = chars.get(from..).unwrap_or(&[]) {
             self.budget.spend(cost::NORM_CHAR)?;
+            let toned = core::mem::replace(&mut self.toned, false);
             if from == 0 || !props(t.c).category().is_mark() {
-                deep = !is_selector(t.c) && self.marked(rest)?;
+                // 前のまとまりの番号を続ける記号は、前の字に付いた記号と同じに分ける
+                let joined = from == 0 && self.cluster != t.source && props(t.c).category().is_mark();
+                deep = if joined { self.marked(chars)? } else { !is_selector(t.c) && self.marked(rest)? };
+            }
+            if is_hangul(t.c) {
+                self.cluster = t.source;
             }
             let used = if self.ways.aat { 0 } else { self.hangul(*t, rest)? };
             if used > 0 {
@@ -236,6 +363,16 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 continue;
             }
             from = from.saturating_add(1);
+            if !joins && !toned && is_tone(t.c) && self.lone_tone(*t)? {
+                continue;
+            }
+            // 文に書いてある点線の丸は、声点の付く音節とみる
+            if !joins && t.c == CIRCLE && rest.first().is_some_and(|n| is_tone(n.c)) && self.held(CIRCLE)?.is_some() {
+                self.toned = true;
+                from = from.saturating_add(self.tone(rest, 1)?);
+                self.jamo(t.c, t.source)?;
+                continue;
+            }
             if let Some(s) = rest.first().filter(|s| is_selector(s.c))
                 && let Some(glyph) = self.sequence(t.c, s.c)?
             {
@@ -243,6 +380,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 self.parts.push(NormPart {
                     c: t.c,
                     source: t.source,
+                    cluster: self.cluster,
                     glyph,
                     ccc,
                     fixed: true,
@@ -253,18 +391,24 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 continue;
             }
             if self.ways.aat || !self.am(*t)? {
-                self.split(*t, deep)?;
+                if am_parts(t.c).is_some() {
+                    self.cluster = t.source;
+                }
+                self.split(*t, deep && joins)?;
             }
         }
-        if self.ways == (Ways { aat: false, thai: false }) {
+        self.toned = false;
+        if self.item.thai && !self.ways.aat && !self.ways.thai {
             self.old_thai()?;
         }
         canonical_order(self.budget, self.parts.as_mut_slice(), |p| p.ccc)?;
-        self.recompose()?;
+        if joins {
+            self.recompose()?;
+        }
         if missing == Missing::Nothing && !self.complete()? {
             self.whole(chars)?;
         }
-        self.put_all(cluster, out)
+        self.put_all(out)
     }
 
     /// `rest` の頭に記号が付いていて、その中に異体字セレクタがないか。
@@ -334,6 +478,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         }
         // 音節の字と終声の 2 字は、1 字にできなければ、書体が音節の字も字母も持つときだけ、声点の前の 1 音節とみる
         let apart = syllable && used == 2 && whole.is_none() && !(split && self.held(t.c)?.is_some());
+        self.toned = !apart;
         let taken = used.saturating_add(if apart { 0 } else { self.tone(rest, used)? });
         if let Some(c) = whole {
             self.jamo(c, t.source)?;
@@ -352,6 +497,9 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             self.jamo(t.c, t.source)?;
         }
         if let Some(last) = last.filter(|_| split || own.is_none()) {
+            if apart {
+                self.cluster = third;
+            }
             self.jamo(last, third)?;
         }
         Ok(taken)
@@ -368,6 +516,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         let last = rest.get(1).filter(|n| matches!(n.c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}'));
         self.budget.spend(cost::NORM_CHAR)?;
         let used: usize = if last.is_some() { 3 } else { 2 };
+        self.toned = true;
         let taken = used.saturating_add(self.tone(rest, used)?);
         self.jamo(t.c, t.source)?;
         self.jamo(v.c, v.source)?;
@@ -379,25 +528,40 @@ impl<'a, 'b> Normalizer<'a, 'b> {
 
     /// `used` 字の音節のすぐ後ろの声点は、送りがあれば（書体にない字の .notdef も）、音節の前に置く。使った字の数を返す。
     fn tone(&mut self, rest: &[CasedChar], used: usize) -> Result<usize, Error> {
-        let tone = used.checked_sub(1).and_then(|k| rest.get(k)).filter(|n| matches!(n.c, '\u{302e}' | '\u{302f}'));
+        let tone = used.checked_sub(1).and_then(|k| rest.get(k)).filter(|n| is_tone(n.c));
         if let Some(tone) = tone
-            && let Some(face) = self.face
-            && face.advance(self.held(tone.c)?.unwrap_or(GlyphId(0))).is_some_and(|w| w != 0)
+            && self.is_wide(tone.c)?
         {
             self.jamo(tone.c, tone.source)?;
+            self.toned = false;
             return Ok(1);
         }
         Ok(0)
     }
 
+    /// 音節のすぐ後ろでない声点：書体が点線の丸（U+25CC）を持てば、丸を添えて足す（声点に送りがあれば〔声点・丸〕、なければ〔丸・声点〕の順）。
+    /// 持たなければ何もしない（`false`）。
+    fn lone_tone(&mut self, t: CasedChar) -> Result<bool, Error> {
+        if self.held(CIRCLE)?.is_none() {
+            return Ok(false);
+        }
+        let two = if self.is_wide(t.c)? { [t.c, CIRCLE] } else { [CIRCLE, t.c] };
+        for c in two {
+            self.jamo(c, t.source)?;
+        }
+        Ok(true)
+    }
+
+    /// 字の字形（なければ .notdef）に、送りがあるか。
+    fn is_wide(&self, c: char) -> Result<bool, Error> {
+        let Some(face) = self.face else { return Ok(false) };
+        Ok(face.advance(self.held(c)?.unwrap_or(GlyphId(0))).is_some_and(|w| w != 0))
+    }
+
     /// タイ文字の「ำ」とラオ文字の U+0EB3 を、上の輪と「า」の 2 つに分ける。輪は、すぐ前に続く上の記号（母音・声調）の前に置く。書体が
     /// 2 つを持たなければ分けない（`false`）。
     fn am(&mut self, t: CasedChar) -> Result<bool, Error> {
-        let (ring, aa) = match t.c {
-            '\u{e33}' => ('\u{e4d}', '\u{e32}'),
-            '\u{eb3}' => ('\u{ecd}', '\u{eb2}'),
-            _ => return Ok(false),
-        };
+        let Some((ring, aa)) = am_parts(t.c) else { return Ok(false) };
         if self.held(ring)?.is_none() || self.held(aa)?.is_none() {
             return Ok(false);
         }
@@ -408,7 +572,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             self.budget.spend(cost::NORM_CHAR)?;
             at = before;
         }
-        self.parts.insert(at, NormPart::new(ring, t.source))?;
+        self.parts.insert(at, NormPart::new(ring, t.source, self.cluster))?;
         self.put_part(aa, t.source)?;
         Ok(true)
     }
@@ -530,7 +694,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     }
 
     fn put_part(&mut self, c: char, source: u32) -> Result<(), Error> {
-        self.parts.push(NormPart::new(c, source))
+        self.parts.push(NormPart::new(c, source, self.cluster))
     }
 
     /// 書体が持つ合成済みの字に合わせる（正準の合成。並べたあとの `parts` に、前から詰めて書く）。
@@ -579,21 +743,18 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         Ok(true)
     }
 
-    /// まとまりの全部を合成した形で、書体が全部を持つなら、それに替える。
+    /// まとまりの全部を合成した形（か、それを書体が持つ所まで分けた形）で、書体が全部を持つなら、それに替える。
     fn whole(&mut self, chars: &[CasedChar]) -> Result<(), Error> {
         let Some(first) = chars.first() else { return Ok(()) };
         let mut all: MVec<'b, char> = MVec::new(self.budget);
         nfc(self.budget, chars.iter().map(|t| t.c), &mut all)?;
+        self.cluster = self.parts.as_slice().first().map_or(first.source, |p| p.cluster);
+        let before = core::mem::replace(&mut self.parts, MVec::new(self.budget));
         for &c in all.as_slice() {
-            self.budget.spend(cost::NORM_CHAR)?;
-            if counts(c) && self.held(c)?.is_none() {
-                return Ok(());
-            }
+            self.split(CasedChar { c, source: first.source }, false)?;
         }
-        self.parts.clear();
-        for &c in all.as_slice() {
-            self.budget.spend(cost::NORM_CHAR)?;
-            self.put_part(c, first.source)?;
+        if !self.complete()? {
+            self.parts = before;
         }
         Ok(())
     }
@@ -610,7 +771,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     }
 
     /// `parts` を字形にして `out` に足す。
-    fn put_all(&self, cluster: u32, out: &mut MVec<'_, NormChar>) -> Result<(), Error> {
+    fn put_all(&self, out: &mut MVec<'_, NormChar>) -> Result<(), Error> {
         for p in self.parts.as_slice() {
             self.budget.spend(cost::NORM_CHAR)?;
             let (glyph, flags) = if p.fixed {
@@ -618,10 +779,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             } else {
                 let own = self.held(p.c)?;
                 match own {
-                    Some(g) if counts(p.c) || is_filler(p.c) => (g, 0),
-                    _ if !counts(p.c) && !matches!(p.c, '\u{2028}' | '\u{2029}') => {
-                        (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN)
-                    }
+                    Some(g) if counts(p.c) || is_filler(p.c) || is_line(p.c) && self.item.opens => (g, 0),
+                    _ if !counts(p.c) && !is_line(p.c) => (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN),
                     _ => match self.borrowed(p.c)? {
                         Some(g) => (g, norm_flags::STAND_IN),
                         None if counts(p.c) => (GlyphId(0), norm_flags::MISSING),
@@ -629,7 +788,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                     },
                 }
             };
-            out.push(NormChar { c: p.c, glyph, flags, source: p.source, cluster })?;
+            out.push(NormChar { c: p.c, glyph, flags, source: p.source, cluster: p.cluster })?;
         }
         Ok(())
     }

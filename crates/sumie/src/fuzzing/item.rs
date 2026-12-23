@@ -10,11 +10,11 @@ use crate::font::spec::cjk_lang;
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::text::book::StyleBook;
-use crate::text::caps::CasedText;
+use crate::text::caps::{CapsWay, CasedText};
 use crate::text::input::{
     AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange, TextRendering, TextStyle,
 };
-use crate::text::item::{COMPLEX, CURSIVE, TextItems, in_color};
+use crate::text::item::{Beside, COMPLEX, CURSIVE, CapsQuery, TextItem, TextItems, in_color};
 use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
 use crate::text::script::{MAX_BRACKETS, ORDER, ScriptRun, bracket, script_runs, wide_open};
 use crate::text::shaped::marks;
@@ -23,7 +23,7 @@ use crate::text::trim::{Ink, Punct, PunctShapes, trimmed};
 use crate::unicode::case::{CaseLang, upper};
 use crate::unicode::cluster::clusters;
 use crate::unicode::norm::nfd;
-use crate::unicode::{Category, Script, props};
+use crate::unicode::{Break, Category, Script, props};
 
 /// 値の組 1 つと、その字（`text` の中の続き 1 つ）。
 #[derive(Debug, Clone, Copy)]
@@ -62,8 +62,8 @@ pub struct ItemPart {
     /// 大文字に写した字で組む・1 字ずつ組む
     pub upper: bool,
     pub single: bool,
-    /// 隣の U+3000 を、空白の字形で一緒に組む（1 前・2 後ろ）
-    pub blanks: u8,
+    /// 隣のまとまりも、この書体で一緒に組む（1 前・2 後ろ）
+    pub beside: u8,
 }
 
 /// 組む前の字 1 つ。
@@ -89,11 +89,11 @@ pub struct ItemOutcome {
     pub clusters: usize,
     pub items: usize,
     pub glyphs: usize,
-    /// 縮めた大文字の区切り・詰める約物・合わせたか分けた字のあるまとまり・U+3000 と組む区切り・古いタイ文字の形の数
+    /// 縮めた大文字の区切り・詰める約物・合わせたか分けた字のあるまとまり・隣のまとまりの字を足した区切り・古いタイ文字の形の数
     pub small: usize,
     pub trimmed: usize,
     pub changed: usize,
-    pub blanks: usize,
+    pub beside: usize,
     pub thai: usize,
     /// 数えた確保の山・合計・回数（照らしのために作った分を含む）
     pub counted_peak: u64,
@@ -201,7 +201,19 @@ impl<'b> Text<'b> {
                 t.chars.push(TextChar { c, style: no, placed: s.placed.contains(&k), pad: [0; 3] })?;
                 let (placed, apart) = (s.placed.contains(&k), s.apart.contains(&k));
                 t.chars.push(TextChar { c, style: no, placed, apart, pad: [0; 2] })?;
+            let from = t.chars.len();
+            for &c in s.font.text {
+                t.chars.push(TextChar { c, style: no, placed: false, apart: false, pad: [0; 2] })?;
             }
+            let mut mark = |at: &[u32], set: fn(&mut TextChar)| {
+                for k in at.iter().filter_map(|&k| from.checked_add(usize::try_from(k).ok()?)) {
+                    if let Some(c) = t.chars.get_mut(k) {
+                        set(c);
+                    }
+                }
+            };
+            mark(s.placed, |c| c.placed = true);
+            mark(s.apart, |c| c.apart = true);
         }
         Ok(t)
     }
@@ -239,9 +251,13 @@ impl<'b> FallbackLists<'b> {
     }
 }
 
-/// 試しの「書体が大文字の feature を持つか」（本物は、書体の置き換えの表が決める）。
-fn pretend_caps(face: FaceNo, script: Script) -> bool {
-    face.0.wrapping_add(u32::from(script.number())) % 4 == 0
+/// 試しの、書体の大文字の feature（本物は、書体の置き換えの表が決める）。
+fn pretend_caps(q: CapsQuery) -> CapsWay {
+    match (q.face.0.wrapping_add(u32::from(q.script.number())) % 4, q.caps) {
+        (0, _) => CapsWay::Own,
+        (1, CapsVariant::PetiteCaps | CapsVariant::AllPetiteCaps | CapsVariant::Unicase) => CapsWay::Borrowed,
+        _ => CapsWay::Synthetic,
+    }
 }
 
 /// 区切りごとの、正規化のあとの字の始まり。
@@ -249,6 +265,7 @@ struct Built<'b> {
     items: TextItems<'b>,
     glyphs: MVec<'b, NormChar>,
     ends: MVec<'b, u32>,
+    besides: MVec<'b, Beside>,
 }
 
 /// 試しの書体の組み方（本物は、書体の表と文字の種類が決める）。
@@ -262,15 +279,15 @@ fn build_items<'b>(
     set: &crate::FontSet,
     lists: &FallbackLists<'_>,
     input: &TextInput<'_>,
-    caps: fn(FaceNo, Script) -> bool,
+    caps: fn(CapsQuery) -> CapsWay,
     ways: fn(FaceNo) -> Ways,
 ) -> Result<Built<'b>, Error> {
     let (mut selector, mut book) = (FontSelector::new(budget, set, lists.all()), StyleBook::new(budget));
-    let items = TextItems::new(budget, input, set, &mut selector, &mut book, |q| Ok(caps(q.face, q.script)))?;
-    let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget) };
+    let items = TextItems::new(budget, input, set, &mut selector, &mut book, |q| Ok(caps(q)))?;
+    let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget), besides: MVec::new(budget) };
     let mut normalizer = Normalizer::new(budget, set);
     for i in out.items.items.as_slice() {
-        out.items.normalize(input, i, ways(i.face), &mut normalizer, &mut out.glyphs)?;
+        out.besides.push(out.items.normalize(input, i, ways(i.face), &mut normalizer, &mut out.glyphs)?)?;
         out.ends.push(u32::try_from(out.glyphs.len()).map_err(|_| budget.too_large())?)?;
     }
     Ok(out)
@@ -289,10 +306,14 @@ pub fn text_items(
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let (text, lists) = (Text::new(&budget, style, spans)?, FallbackLists::new(&budget, style)?);
     let input = text.input();
-    let built = build_items(&budget, set, &lists, &input, if caps { |_, _| true } else { |_, _| false }, |_| Ways {
-        aat: false,
-        thai: true,
-    })?;
+    let built = build_items(
+        &budget,
+        set,
+        &lists,
+        &input,
+        if caps { |_| CapsWay::Own } else { |_| CapsWay::Synthetic },
+        |_| Ways { aat: false, thai: true },
+    )?;
     let mut from = 0u32;
     for ((no, item), &to) in (0u32..).zip(built.items.items.as_slice()).zip(built.ends.as_slice()) {
         let mut start = item.chars.from;
@@ -307,7 +328,7 @@ pub fn text_items(
                 marks: item.marks,
                 upper: item.upper,
                 single: item.single,
-                blanks: item.blanks,
+                beside: item.beside,
             });
             start = c.end;
         }
@@ -355,7 +376,7 @@ pub fn shape_items_with(
         small: 0,
         trimmed: 0,
         changed: 0,
-        blanks: 0,
+        beside: 0,
         thai: 0,
         counted_peak: 0,
         charged_total: 0,
@@ -420,7 +441,7 @@ fn run_shape_items<'b>(
     }
     let scripts = naive_scripts(again, input.chars)?;
     let mut real: MVec<'b, ScriptRun> = MVec::new(again);
-    script_runs(again, input.chars, |c| c.c, &mut real)?;
+    script_runs(again, input.chars, |c| c.c, |c| c.placed, &mut real)?;
     if real.as_slice() != scripts.as_slice() {
         return Ok(Check::Violation("文字の種類の区切りが、候補を並べて持つ別の書き方と違う"));
     }
@@ -435,7 +456,7 @@ fn naive_scripts<'b>(budget: &'b Budget<'b>, chars: &[TextChar]) -> Result<MVec<
     let mut out: MVec<'b, ScriptRun> = MVec::new(budget);
     let end = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
     let latin = |c: char| u32::from(c) < 0x100 || (0x2010..0x2028).contains(&u32::from(c)) || c == '\u{fffc}';
-    if chars.iter().all(|c| latin(c.c)) {
+    if chars.iter().enumerate().all(|(i, c)| latin(c.c) && (i == 0 || !c.placed)) {
         if !chars.is_empty() {
             out.push(ScriptRun { end: end(chars.len())?, script: Script::LATN, pad: [0; 3] })?;
         }
@@ -664,17 +685,30 @@ fn check_items<'b>(
     if all.len() != want.len() || all.iter().zip(want.as_slice()).any(|(c, &w)| c.end != w) {
         return Ok(Some("まとまりが、切れ目ごとに UAX #29 で分けた答えと違う"));
     }
+    // 文字の種類の境（まとまりの途中に来たら、次のまとまりの頭）
+    let mut edges: MVec<'b, u32> = MVec::new(budget);
+    let mut ends = want.as_slice().iter().copied();
+    for r in scripts {
+        if edges.as_slice().last().is_none_or(|&e| e < r.end) {
+            edges.push(ends.find(|&e| e >= r.end).unwrap_or(u32::MAX))?;
+        }
+    }
     // 続けて組まない字か（全体の頭も）
     let is_cut = |i: usize| {
         i.checked_sub(1).is_none_or(|before| !same_style(before, i))
             || input.chars.get(i).is_none_or(split)
-            || scripts.iter().any(|r| usize::try_from(r.end) == Ok(i))
+            || edges.as_slice().iter().any(|&e| usize::try_from(e) == Ok(i))
     };
-    // 区切りごとの、まとまりの印を合わせたものと、U+3000 の印
+    // 区切りごとの、まとまりの印を合わせたものと、隣のまとまりも組む端
     let mut wanted: MVec<'b, u32> = MVec::new(budget);
-    let mut blanks: MVec<'b, u8> = MVec::new(budget);
+    let mut sides: MVec<'b, u8> = MVec::new(budget);
+    // 続きの初めの区切りか・大文字の描き方
+    let mut opens: MVec<'b, u8> = MVec::new(budget);
+    let mut ways: MVec<'b, u8> = MVec::new(budget);
     // 前のまとまりの、書体・縮めるか・大文字か・種類と、区切りの番号
     let mut last: Option<(usize, FaceNo, bool, bool, Script)> = None;
+    // 前のまとまりが、大文字にすると変わる字か（代わりの feature で描くとき）
+    let mut turned: Option<bool> = None;
     let (mut start, mut item_no, mut chars) = (0usize, 0usize, MVec::new(budget));
     for (k, c) in all.iter().enumerate() {
         let end = usize::try_from(c.end).unwrap_or(usize::MAX);
@@ -702,7 +736,14 @@ fn check_items<'b>(
         }
         let lead = input.chars.get(lead).map(|c| c.c);
         let changes = lead.is_some_and(|c| upper(c, lang).as_slice() != [c]);
-        let own = style.synth_caps && !pretend_caps(pick.face, script) && lead.is_some();
+        let plain = matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
+        let way = match pretend_caps(CapsQuery { face: pick.face, script, caps: style.caps }) {
+            _ if plain => CapsWay::Own,
+            CapsWay::Borrowed if style.caps == CapsVariant::Unicase && style.synth_caps => CapsWay::Synthetic,
+            way => way,
+        };
+        let own = style.synth_caps && way == CapsWay::Synthetic && lead.is_some();
+        let turn = (style.synth_caps && way != CapsWay::Own && lead.is_some()).then_some(changes);
         // （大文字に写す、縮める）
         let (big, small) = match style.caps {
             CapsVariant::SmallCaps | CapsVariant::PetiteCaps if own => (changes, changes),
@@ -734,30 +775,41 @@ fn check_items<'b>(
         }
         // 書体のほかは続けて組める、前のまとまり
         let near = last.filter(|&(_, _, s, b, sc)| !is_cut(start) && (s, b, sc) == (small, big, script));
+        let near = near.filter(|_| turned.is_none() || turn.is_none() || turned == turn);
+        turned = turn;
         let joined = last.is_none() || near.is_some_and(|l| l.1 == pick.face);
         if !joined {
             item_no = item_no.saturating_add(1);
         }
+        if !joined || last.is_none() {
+            opens.push(u8::from(near.is_none()))?;
+            ways.push(way as u8)?;
+        }
         if let Some((before, face, ..)) = near.filter(|_| !joined) {
-            // 主な書体が描くか、U+3000 の書体も持つまとまりなら、空白の字形と一緒に組む
-            let first = |face: FaceNo, blank: FaceNo, from: usize, to: usize| -> Result<bool, Error> {
+            // 並びの前の書体：主な書体か、もう 1 つの書体も持つまとまりを描く書体
+            let all_in = |face: FaceNo, from: usize, to: usize| -> Result<bool, Error> {
                 let mut all = true;
                 for c in input.chars.get(from..to).unwrap_or(&[]) {
-                    all &= set.has(budget, blank, c.c)?;
+                    all &= set.has(budget, face, c.c)?;
                 }
-                Ok(all || face == font.main)
+                Ok(all)
             };
-            let blank = |i: Option<usize>| i.and_then(|i| input.chars.get(i)).is_some_and(|c| c.c == '\u{3000}');
-            if blank(Some(start)) && first(face, pick.face, before, start)? {
-                match blanks.last_mut() {
+            let first = if face == font.main || pick.face == font.main {
+                Some(face == font.main)
+            } else if all_in(pick.face, before, start)? {
+                Some(true)
+            } else {
+                all_in(face, start, end)?.then_some(false)
+            };
+            if first == Some(true) {
+                match sides.last_mut() {
                     Some(b) => *b |= 2,
                     None => return Ok(Some("前の区切りがない")),
                 }
             }
-            let two = blank(start.checked_sub(1)) && first(pick.face, face, start, end)?;
-            blanks.push(u8::from(two))?;
-        } else if blanks.len() <= item_no {
-            blanks.push(0)?;
+            sides.push(u8::from(first == Some(false)))?;
+        } else if sides.len() <= item_no {
+            sides.push(0)?;
         }
         let Some(item) = built.items.items.get(item_no) else { return Ok(Some("区切りの数が足りない")) };
         let inside = usize::try_from(item.clusters.from).is_ok_and(|a| a <= k)
@@ -797,12 +849,17 @@ fn check_items<'b>(
     if built.items.items.as_slice().iter().zip(wanted.as_slice()).any(|(i, &w)| i.marks != w) {
         return Ok(Some("区切りの印が、まとまりごとに見た印を合わせたものと違う"));
     }
-    if !built.items.items.as_slice().iter().map(|i| i.blanks).eq(blanks.as_slice().iter().copied()) {
-        return Ok(Some("U+3000 の隣の印が、まとまりごとに見た答えと違う"));
+    if !built.items.items.as_slice().iter().map(|i| u8::from(i.opens)).eq(opens.as_slice().iter().copied()) {
+        return Ok(Some("続きの初めの印が、まとまりごとに見た答えと違う"));
+    }
+    if !built.items.items.as_slice().iter().map(|i| i.caps as u8).eq(ways.as_slice().iter().copied()) {
+        return Ok(Some("大文字の描き方が、書体の答えと違う"));
+    }
+    if !built.items.items.as_slice().iter().map(|i| i.beside).eq(sides.as_slice().iter().copied()) {
+        return Ok(Some("隣のまとまりも組む端が、まとまりごとに見た答えと違う"));
     }
     let small = built.items.items.as_slice().iter().filter(|i| i.marks & marks::SMALL != 0).count();
     out.small = out.small.saturating_add(small);
-    out.blanks = out.blanks.saturating_add(blanks.as_slice().iter().filter(|&&b| b != 0).count());
     Ok(None)
 }
 
@@ -820,7 +877,7 @@ fn synthesis(
     (if bold { marks::EMBOLDEN } else { 0 }) | if slant { marks::SLANT } else { 0 }
 }
 
-/// 正規化のあとの字：もとの字と正準に同じ・字形と印が書体のとおり・もとの字の番号がまとまりの中。
+/// 正規化のあとの字：もとの字と正準に同じ・字形と印が書体のとおり・もとの字の番号がまとまりの中。隣のまとまりの字も同じに見る。
 fn check_glyphs<'b>(
     budget: &'b Budget<'b>,
     set: &crate::FontSet,
@@ -829,61 +886,206 @@ fn check_glyphs<'b>(
     out: &mut ItemOutcome,
 ) -> Result<Option<&'static str>, Error> {
     let cased = CasedText::new(budget, input)?;
-    // 声点は音節の前へ動き、異体字セレクタは消えることがある
-    let counted =
-        |c: &char| !matches!(c, '\u{302e}' | '\u{302f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    let all = built.items.clusters.as_slice();
     let mut from = 0u32;
-    for (item, &to) in built.items.items.as_slice().iter().zip(built.ends.as_slice()) {
+    let items = built.items.items.as_slice().iter().zip(built.ends.as_slice()).zip(built.besides.as_slice());
+    for ((item, &to), &Beside { before, after }) in items {
         let glyphs = (TextRange { from, to }).of(built.glyphs.as_slice());
+        let (first, last) = (from.saturating_add(before), to.saturating_sub(after));
+        let [head, own, tail] = [(from, first), (first, last), (last, to)]
+            .map(|(from, to)| (TextRange { from, to }).of(built.glyphs.as_slice()));
         from = to;
+        out.beside = out.beside.saturating_add(usize::from(before > 0 || after > 0));
         let Some(face) = set.face(item.face) else {
             if glyphs.iter().any(|g| g.glyph != GlyphId(0)) {
                 return Ok(Some("書体がないのに、字形がある"));
             }
             continue;
         };
-        let (mut start, mut rest) = (item.chars.from, glyphs);
-        for c in item.clusters.of(built.items.clusters.as_slice()) {
-            let range = TextRange { from: start, to: c.end };
+        let one = OneCluster { budget, set, input, cased: cased.as_ref(), item, face: &face };
+        // 隣のまとまり
+        let start_of = |k: u32| {
+            let before = k.checked_sub(1).and_then(|k| all.get(usize::try_from(k).ok()?));
+            before.map_or(0, |c| c.end)
+        };
+        for (side, here) in [(1, head), (2, tail)] {
+            let k = if side == 1 { item.clusters.from.checked_sub(1) } else { Some(item.clusters.to) };
+            let next = k.and_then(|k| Some((k, all.get(usize::try_from(k).ok()?)?)));
+            let Some((k, next)) = next.filter(|_| item.beside & side != 0 && !item.single) else {
+                if !here.is_empty() {
+                    return Ok(Some("印のない端に、隣のまとまりの字がある"));
+                }
+                continue;
+            };
+            let range = TextRange { from: start_of(k), to: next.end };
+            if here.is_empty() {
+                // 足さないのは、この書体が 1 字も描けないときだけ
+                for c in range.of(input.chars) {
+                    if set.has(budget, item.face, c.c)? && !props(c.c).ignorable() && !item.upper {
+                        let p = props(c.c).category();
+                        if !matches!(p, Category::Cc | Category::Zl | Category::Zp) {
+                            return Ok(Some("この書体が描ける隣のまとまりを足していない"));
+                        }
+                    }
+                }
+            } else if let Err(what) = one.check(range, Missing::Marks, None, here, out)? {
+                return Ok(Some(what));
+            }
+        }
+        let (mut start, mut rest, mut before) = (item.chars.from, own, None);
+        for c in item.clusters.of(all) {
             let n = rest.iter().take_while(|g| g.source < c.end).count();
             let (here, after) = (rest.get(..n).unwrap_or(&[]), rest.get(n..).unwrap_or(&[]));
+            match one.check(TextRange { from: start, to: c.end }, c.missing(), before, here, out)? {
+                Ok(last) => before = last,
+                Err(what) => return Ok(Some(what)),
+            }
             (start, rest) = (c.end, after);
-            let (mut a, mut b): (MVec<'b, char>, MVec<'b, char>) = (MVec::new(budget), MVec::new(budget));
-            let mut original: MVec<'b, char> = MVec::new(budget);
-            match cased.as_ref().filter(|_| item.upper) {
-                Some(cased) => {
-                    for c in cased.within(range) {
-                        original.push(c.c)?;
-                    }
-                }
-                None => {
-                    for c in range.of(input.chars) {
-                        original.push(c.c)?;
-                    }
-                }
-            }
-            nfd(budget, original.as_slice().iter().copied().filter(counted), &mut a)?;
-            nfd(budget, here.iter().map(|g| g.c).filter(counted), &mut b)?;
-            if !same_letters(a.as_slice(), b.as_slice()) {
-                return Ok(Some("正規化のあとの字が、もとの字と正準に同じでない"));
-            }
-            let same = here.len() == original.len() && here.iter().zip(original.as_slice()).all(|(g, c)| g.c == *c);
-            out.changed = out.changed.saturating_add(usize::from(!same));
-            for g in here {
-                let first = here.first().map_or(0, |g| g.cluster);
-                if g.cluster != first || !(range.from..range.to).contains(&g.source) || first > g.source {
-                    return Ok(Some("もとの字の番号が、まとまりの外"));
-                }
-                if let Some(what) = check_glyph(budget, set, item.face, &face, c.missing(), g, &mut out.thai)? {
-                    return Ok(Some(what));
-                }
-            }
         }
         if !rest.is_empty() {
             return Ok(Some("区切りより後ろの字の字形がある"));
         }
     }
     Ok(None)
+}
+
+/// まとまり 1 つの、正規化のあとの字の確かめ。
+struct OneCluster<'x, 'i, 'b> {
+    budget: &'b Budget<'b>,
+    set: &'x crate::FontSet,
+    input: &'x TextInput<'i>,
+    cased: Option<&'x CasedText<'b>>,
+    item: &'x TextItem,
+    face: &'x crate::font::basic::Face<'x>,
+}
+
+impl<'b> OneCluster<'_, '_, 'b> {
+    /// まとまり `range` の字が `here` か。`before` は、前のまとまりの最後の番号。答えは、このまとまりの最後の番号。
+    fn check(
+        &self,
+        range: TextRange,
+        missing: Missing,
+        before: Option<u32>,
+        here: &[NormChar],
+        out: &mut ItemOutcome,
+    ) -> Result<Result<Option<u32>, &'static str>, Error> {
+        let (budget, item) = (self.budget, self.item);
+        // 声点は音節の前へ動き、異体字セレクタは消えることがある
+        let counted =
+            |c: &char| !matches!(c, '\u{302e}' | '\u{302f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+        let mut original: MVec<'b, char> = MVec::new(budget);
+        let mut sources: MVec<'b, u32> = MVec::new(budget);
+        match self.cased.filter(|_| item.upper) {
+            Some(cased) => {
+                for c in cased.within(range) {
+                    original.push(c.c)?;
+                    sources.push(c.source)?;
+                }
+            }
+            None => {
+                for (source, c) in (range.from..).zip(range.of(self.input.chars)) {
+                    original.push(c.c)?;
+                    sources.push(source)?;
+                }
+            }
+        }
+        let mut heads: MVec<'b, u32> = MVec::new(budget);
+        let held = |c: char| self.set.has(budget, item.face, c);
+        let kept = |source: u32, c: char| here.iter().any(|g| g.source == source && g.c == c);
+        let texts = (original.as_slice(), sources.as_slice());
+        naive_heads(texts, before, pretend_ways(item.face).aat, missing, held, kept, &mut heads)?;
+        let (mut a, mut b): (MVec<'b, char>, MVec<'b, char>) = (MVec::new(budget), MVec::new(budget));
+        nfd(budget, original.as_slice().iter().copied().filter(counted), &mut a)?;
+        // 声点に添えた点線の丸は、もとの字にない（もとの字の番号は声点のもの）
+        let written = |g: &NormChar| {
+            let at = sources.as_slice().iter().position(|&s| s == g.source).and_then(|k| original.as_slice().get(k));
+            at == Some(&g.c)
+        };
+        let added = |g: &NormChar| g.c == '\u{25cc}' && !written(g);
+        for g in here.iter().filter(|g| added(g)) {
+            // 並べ替えで離れることがあるので、隣とは限らない
+            let tone = here.iter().any(|t| t.source == g.source && matches!(t.c, '\u{302e}' | '\u{302f}'));
+            if !tone || item.script != Script::HANG || pretend_ways(item.face).aat {
+                return Ok(Err("声点のない所に、点線の丸がある"));
+            }
+        }
+        nfd(budget, here.iter().filter(|g| !added(g)).map(|g| g.c).filter(counted), &mut b)?;
+        if !same_letters(a.as_slice(), b.as_slice()) {
+            return Ok(Err("正規化のあとの字が、もとの字と正準に同じでない"));
+        }
+        let same = here.len() == original.len() && here.iter().zip(original.as_slice()).all(|(g, c)| g.c == *c);
+        out.changed = out.changed.saturating_add(usize::from(!same));
+        for g in here {
+            if !(range.from..range.to).contains(&g.source) {
+                return Ok(Err("もとの字の番号が、まとまりの外"));
+            }
+            let head = sources.as_slice().iter().position(|&s| s == g.source).and_then(|k| heads.get(k));
+            if head != Some(&g.cluster) {
+                return Ok(Err("位置を一緒に受ける続きの番号が違う"));
+            }
+            if missing == Missing::Nothing && g.flags & norm_flags::MISSING != 0 {
+                return Ok(Err("書体の選びは全部を持つと答えたのに、書体にない字がある"));
+            }
+            let about = (missing, item.script.tag() == *b"Thai", item.opens);
+            if let Some(what) = check_glyph(budget, self.set, item.face, self.face, about, g, &mut out.thai)? {
+                return Ok(Err(what));
+            }
+        }
+        Ok(Ok(heads.last().copied().or(before)))
+    }
+}
+
+/// 字ごとの、位置を一緒に受ける続きの番号（まとまり 1 つ。`texts` は字と、もとの字の番号）を、前から 1 字ずつ見て出す。`before` は前のまとまりの
+/// 最後の番号、`kept` は、その字がそのままの形で残っているか。
+fn naive_heads(
+    (chars, sources): (&[char], &[u32]),
+    before: Option<u32>,
+    aat: bool,
+    missing: Missing,
+    held: impl Fn(char) -> Result<bool, Error>,
+    kept: impl Fn(u32, char) -> bool,
+    out: &mut MVec<'_, u32>,
+) -> Result<(), Error> {
+    let lead = |c: char| matches!(c, '\u{1100}'..='\u{115f}' | '\u{a960}'..='\u{a97c}');
+    let vowel = |c: char| matches!(c, '\u{1160}'..='\u{11a7}' | '\u{d7b0}'..='\u{d7c6}');
+    let tail = |c: char| matches!(c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}');
+    let open = |c: char| matches!(c, '\u{ac00}'..='\u{d7a3}') && u32::from(c).wrapping_sub(0xac00) % 28 == 0;
+    let mut now = before;
+    // 今の音節の、残りの字の数
+    let mut inside = 0u32;
+    for (k, (&c, &source)) in chars.iter().zip(sources).enumerate() {
+        let next = |n: usize| k.checked_add(n).and_then(|k| chars.get(k)).copied().unwrap_or(' ');
+        let hangul = lead(c) || vowel(c) || tail(c) || matches!(c, '\u{ac00}'..='\u{d7a3}');
+        let own = if inside > 0 {
+            inside = inside.saturating_sub(1);
+            false
+        } else if missing == Missing::Base {
+            c == '\u{200c}'
+                || matches!(c, '\u{e33}' | '\u{eb3}')
+                || (hangul && (aat || !(vowel(c) || tail(c))))
+                || (k == 0 && matches!(props(c).grapheme_break(), Break::V | Break::T))
+        } else if hangul {
+            if !aat && lead(c) && vowel(next(1)) {
+                inside = if tail(next(2)) { 2 } else { 1 };
+            } else if !aat && open(c) && tail(next(1)) {
+                let index = u32::from(c).wrapping_sub(0xac00);
+                let part = |first: u32, n: u32| char::from_u32(first.wrapping_add(n)).unwrap_or(' ');
+                let (l, v) = (part(0x1100, index / 588), part(0x1161, index % 588 / 28));
+                let whole = u32::from(next(1)).wrapping_sub(0x11a7);
+                let joined = (1..28).contains(&whole) && held(part(u32::from(c), whole))?;
+                inside = u32::from(joined || (held(l)? && held(v)? && held(c)?));
+            }
+            true
+        } else if matches!(c, '\u{e33}' | '\u{eb3}') {
+            kept(source, c)
+        } else {
+            c == '\u{200c}'
+        };
+        let goes_on = k > 0 || matches!(props(c).grapheme_break(), Break::Extend | Break::Zwj | Break::SpacingMark);
+        now = now.filter(|_| goes_on && !own).or(Some(source));
+        out.push(now.unwrap_or(source))?;
+    }
+    Ok(())
 }
 
 /// 正準に分けた 2 つの並びが同じか。タイ文字の「ำ」とラオ文字の U+0EB3 は、輪と「า」に分かれることがある（輪は動くので見ない）。
@@ -903,7 +1105,7 @@ fn check_glyph(
     set: &crate::FontSet,
     no: FaceNo,
     face: &crate::font::basic::Face<'_>,
-    missing: Missing,
+    (missing, in_thai, opens): (Missing, bool, bool),
     g: &NormChar,
     old_thai: &mut usize,
 ) -> Result<Option<&'static str>, Error> {
@@ -917,6 +1119,16 @@ fn check_glyph(
         return Ok(((g.glyph, g.flags) != want).then_some("基の字のないまとまりの字形が .notdef でない"));
     }
     let own = glyph(g.c)?;
+    if matches!(g.c, '\u{2028}' | '\u{2029}') {
+        let want = match glyph(' ')? {
+            _ if own.is_some() && opens => 0,
+            Some(_) => norm_flags::STAND_IN,
+            None => norm_flags::HIDDEN,
+        };
+        if g.flags != want {
+            return Ok(Some("行の区切りの字の描き方が違う"));
+        }
+    }
     Ok(match g.flags {
         0 => {
             // 異体字の組の字形は、書体の形 14 の表が決める
@@ -932,7 +1144,7 @@ fn check_glyph(
             // 古いタイ文字の書体（替えるのは、タイ文字の区切りだけ）
             let mut thai = || {
                 let ways = pretend_ways(no);
-                for form in ThaiForm::ALL.into_iter().filter(|_| !ways.aat && !ways.thai) {
+                for form in ThaiForm::ALL.into_iter().filter(|_| in_thai && !ways.aat && !ways.thai) {
                     for c in thai_form(g.c, form).into_iter().flatten() {
                         if glyph(c)? == Some(g.glyph) {
                             *old_thai = old_thai.saturating_add(1);
@@ -952,6 +1164,8 @@ fn check_glyph(
         norm_flags::HIDDEN => (!unseen || g.glyph != own.unwrap_or(GlyphId(0))).then_some("見える字が、幅 0 とされた"),
         norm_flags::STAND_IN => {
             let lent = match stand_in(g.c) {
+                // 隣のまとまりの U+3000
+                None if g.c == '\u{3000}' => glyph(' ')?,
                 Some(s) => glyph(s.glyph[0])?.or(glyph(s.glyph[1])?),
                 None => None,
             };

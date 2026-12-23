@@ -1,6 +1,6 @@
 //! 小型の大文字を合成する字の写し：どの字を大文字にし、どの字を縮めるか。
 //!
-//! 書体が小型の大文字の feature（`smcp` など）を持たないときに使う。持つかを見て使うかを決めるのは、組版の側（H の後半）。
+//! 書体が小型の大文字の feature（`smcp` など）を持たないときに使う。何を持つか（[`CapsWay`]）を書体の表から答えるのは、組む側（H の後半）。
 //!
 //! - 縮めるかは、大文字にすると変わる字か（[`changes`]）で決まる（[`treat`]。Chrome 159 の実測）
 //! - 大文字への写しは [`crate::unicode::case::upper`]。言語がギリシャ語（`el`）の字だけ、アクセントを落とす（[`Greek`]）
@@ -22,6 +22,31 @@ use crate::mem::{MVec, Plain};
 use crate::unicode::case::{CaseLang, upper};
 use crate::unicode::norm::{compose, decompose};
 use crate::unicode::{Category, Script, props};
+
+/// `font-variant-caps` の値を、書体のどの feature で描くか（Chrome 159 で、feature の組 64 通り × 値 6 つを、自作の書体で読んだ）。
+///
+/// | 値 | 自分の feature | 代わり | どちらもない |
+/// |---|---|---|---|
+/// | `small-caps` | `smcp` | — | 合成 |
+/// | `all-small-caps` | `smcp`・`c2sc` の両方 | — | 合成 |
+/// | `petite-caps` | `pcap` | `smcp` | 合成 |
+/// | `all-petite-caps` | `pcap`・`c2pc` の両方 | `smcp`・`c2sc` の両方 | 合成 |
+/// | `unicase` | `unic` | `smcp` | 合成 |
+///
+/// `normal` は何も当てず、`titling-caps` は `titl` を当てる（なければ素のまま）。どちらも [`CapsWay::Own`] とみる。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CapsWay {
+    /// 自分の feature を、全部の字に当てる
+    Own,
+    /// 代わりの feature を当てる。字は写さず縮めないが、大文字にすると変わる字と変わらない字の境で切れる
+    /// （`font-synthesis-small-caps: none` なら切れない）
+    Borrowed,
+    /// feature を当てない。大文字に写して縮める（`font-synthesis-small-caps: none` なら、素のまま）
+    Synthetic,
+}
+
+impl Plain for CapsWay {}
 
 /// 合成するときの、字の扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

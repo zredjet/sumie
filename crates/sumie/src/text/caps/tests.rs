@@ -456,3 +456,26 @@ fn tables_are_frozen() {
     });
     assert_eq!(digest(words), 8_640_509_794_358_197_565);
 }
+
+/// アクセントを落とした母音の後ろに分音記号を足すのは、続けて組む字のすぐ隣だけ（`x` の付いた字の前と、知らない記号の後ろでは足さない。
+/// Chrome 159 と同じ）。
+#[test]
+fn accents_stop_at_the_edge() {
+    assert_eq!(greek("άυ"), "ΑΫ");
+    assert_eq!(greek("ά|υ"), "ΑΥ");
+    assert_eq!(greek("ά\u{20dd}υ"), "Α\u{20dd}Υ");
+}
+
+/// 小さな文の手間を、数のまま照らす（払いの抜けを見つけるため）。
+#[test]
+fn work_of_small_texts() {
+    let got = ["ά", "ή", "ή α", "ά\u{301}"].map(|text| {
+        let mut doc = Doc::default();
+        let s = doc.style(&[], "el", |s| s.caps = CapsVariant::SmallCaps);
+        doc.text(s, text);
+        let b = budget();
+        CasedText::new(&b, &doc.input()).unwrap();
+        b.work()
+    });
+    assert_eq!(got, [583, 583, 1_499, 1_033]);
+}

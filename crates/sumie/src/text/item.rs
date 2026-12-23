@@ -3,20 +3,19 @@
 //! 字のまとまり（UAX #29）ごとに書体を選び、次のどれかが変わる所で切る（どれも Chrome 159 と照らした）：
 //!
 //! - 値の組の中身（[`StyleNumbers::alike`]。色のような組版に効かない値では切れない）。まとまりも、ここで必ず切れる
-//! - `x`・`y` を書いた字（[`TextChar::placed`](super::input::TextChar::placed)）と、倍率が 1 でない文字の節の頭
+//! - `x`・`y` を書いた字（[`TextChar::placed`](super::input::TextChar::placed)）と、組みを切る字
 //!   （[`TextChar::apart`](super::input::TextChar::apart)）の前。まとまりも切れる（国旗の 2 字も、ZWJ の絵文字の並びも）
 //! - 文字の種類（[`super::script`]。全体で 1 度に決める）
 //! - 選んだ書体
-//! - 小型の大文字を合成するときの、縮める字と縮めない字の境
+//! - 小型の大文字を合成するか、代わりの feature で描く（[`CapsWay`]）ときの、大文字にすると変わる字と変わらない字の境
 //!
-//! 空白・改行・見えない字では切れない。区切りの中の字は、組む側（H の後半）がひと続きに組む。隣の区切りとは、U+3000 の所だけ関わる
-//! （[`TextItem::blanks`]）。
+//! 空白・改行・見えない字だからといって切れることはない（書体や文字の種類が替われば切れる）。区切りの中の字は、組む側（H の後半）がひと続きに
+//! 組む。書体だけが替わる境では、並びの前の書体の側が、隣のまとまりも一緒に組む（[`TextItem::beside`]）。
 
 use super::book::{StyleBook, StyleNumbers};
-use super::caps::{CasedChar, CasedText, Treat, changes, treat};
+use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle};
-use super::lang::LangTags;
-use super::normalize::{NormChar, Normalizer, Ways};
+use super::normalize::{ItemWays, NormChar, Normalizer, Ways};
 use super::script::{ScriptRun, script_runs};
 use super::shaped::marks;
 use crate::budget::Budget;
@@ -44,23 +43,39 @@ pub(crate) struct TextItem {
     /// [`marks`] のビット（合成・縮めた大文字・右から左・2 つの警告）
     pub(crate) marks: u32,
     pub(crate) script: Script,
+    /// `font-variant-caps` の描き方。組む側は、これに従って feature を当てる（`Synthetic` なら当てない）
+    pub(crate) caps: CapsWay,
     /// 大文字に写した字で組む
     pub(crate) upper: bool,
     /// 正規化のあとの字を 1 字ずつ組む（絵の表を持つ書体。合字にすると、絵だけの字形になる）
     pub(crate) single: bool,
-    /// 隣の字が、並びの後ろの書体が描く U+3000 か（[`BLANK_BEFORE`]・[`BLANK_AFTER`]）。組む側は、その端に空白（U+0020）の字形を足して組み、
-    /// 足した字形だけを捨てる：空白との組で変わった隣の字の送り（Arial の `A` など）は残る（Chrome 159。書体が U+3000 を持たないとき、
-    /// 空白の字形で組んでから、U+3000 だけを後ろの書体で描き直すため）
-    pub(crate) blanks: u8,
+    /// 続きの初めの区切り（前の区切りとの境が、書体だけの境でない）。U+2028・2029 を書体の字形で描くのは、ここだけ
+    /// （[`Normalizer`] の決まり 6）
+    pub(crate) opens: bool,
+    /// 隣のまとまりも一緒に組む端（[`beside`] のビット）：書体だけが替わる境で、この区切りの書体が、並びの前にある。Chrome 159 は、並びの前の
+    /// 書体で続きの全部を組んでから、足りないまとまりだけを後ろの書体で描き直すので、隣の字との組で変わった送りが残る（記号だけがない
+    /// `To` ＋ U+0323 の `T`、U+3000 の前の `A`）。組む前の字は [`TextItems::normalize`] が足す
+    pub(crate) beside: u8,
 }
 
 impl Plain for TextItem {}
 
-/// [`TextItem::blanks`] のビット：区切りの前・後ろ。
-pub(crate) const BLANK_BEFORE: u8 = 1 << 0;
-pub(crate) const BLANK_AFTER: u8 = 1 << 1;
-/// 全角の空白。
-const BLANK: char = '\u{3000}';
+/// [`TextItem::beside`] のビット：区切りの前・後ろ。
+pub(crate) mod beside {
+    pub(crate) const BEFORE: u8 = 1 << 0;
+    pub(crate) const AFTER: u8 = 1 << 1;
+}
+
+/// [`TextItems::normalize`] が足した字のうち、頭と終わりの、隣のまとまりの字の数。
+#[must_use]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Beside {
+    pub(crate) before: u32,
+    pub(crate) after: u32,
+}
+
+impl Plain for Beside {}
 
 /// 字のまとまり 1 つ（始まりは、前のまとまりの終わり。区切りの初めなら、区切りの始まり）。
 #[repr(C)]
@@ -69,9 +84,9 @@ pub(crate) struct TextCluster {
     /// 終わりの次の字の番号
     pub(crate) end: u32,
     /// 基の字が書体にない
-    base: bool,
+    no_base: bool,
     /// 基の字はあるが、ほかの字がない
-    marks: bool,
+    no_marks: bool,
     pad: [u8; 2],
 }
 
@@ -80,7 +95,7 @@ impl Plain for TextCluster {}
 impl TextCluster {
     /// 書体に足りないもの。
     pub(crate) fn missing(&self) -> Missing {
-        match (self.base, self.marks) {
+        match (self.no_base, self.no_marks) {
             (true, _) => Missing::Base,
             (false, true) => Missing::Marks,
             (false, false) => Missing::Nothing,
@@ -106,14 +121,12 @@ impl Entered<'_> {
     }
 }
 
-/// 書体が、その `font-variant-caps` の feature を持つかの問い（持てば合成しない）。
+/// 書体が、`font-variant-caps` の値 `caps` のための feature のどれを持つかの問い（[`CapsWay`] の表）。見るのは、`GSUB` の文字の種類
+/// `script` の、既定の LangSys だけ（言語の LangSys は、`xml:lang` があっても見ない。Chrome 159）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CapsQuery {
     pub(crate) face: FaceNo,
     pub(crate) script: Script,
-    /// 言語の番号（[`StyleNumbers::lang`]。覚えの鍵に使う）と、書体の札
-    pub(crate) lang: u32,
-    pub(crate) tags: LangTags,
     pub(crate) caps: CapsVariant,
 }
 
@@ -126,26 +139,28 @@ pub(crate) struct TextItems<'b> {
 }
 
 impl<'b> TextItems<'b> {
-    /// 区切る。`has_caps` は、書体がその `font-variant-caps` の feature を持つか（持てば合成しない）。合成しうる字のまとまりごとに呼ぶので、
+    /// 区切る。`caps_way` は、書体が `font-variant-caps` の値をどう描くか（[`CapsQuery`]）。小型の大文字の値の字のまとまりごとに呼ぶので、
     /// 答えは呼び手が覚える。
     ///
-    /// 手間は字の数に比例する。書体の名前や言語の札の長さには依らない（`book` が文書で 1 度だけ読む。書体を選ぶ手間は、[`FontSelector`] の
-    /// 覚えが効く）。
+    /// 手間は、書体を選ぶ分を除いて、字の数に比例する。書体の名前や言語の札の長さには依らない（`book` が文書で 1 度だけ読む）。書体を選ぶ
+    /// 手間は、違うまとまり × 違う指定（並び・太さ・幅・傾き・言語）ごとに 1 度で、多くてもその並びの中で当たった家と、集まりの書体の数に
+    /// 比例する（2 度目からは [`FontSelector`] の覚え）。
     pub(crate) fn new(
         budget: &'b Budget<'b>,
         input: &TextInput<'_>,
         set: &FontSet,
         selector: &mut FontSelector<'_, '_>,
         book: &mut StyleBook<'_>,
-        has_caps: impl FnMut(CapsQuery) -> Result<bool, Error>,
+        caps_way: impl FnMut(CapsQuery) -> Result<CapsWay, Error>,
     ) -> Result<TextItems<'b>, Error> {
         let mut scripts: MVec<'b, ScriptRun> = MVec::new(budget);
-        script_runs(budget, input.chars, |c| c.c, &mut scripts)?;
+        script_runs(budget, input.chars, |c| c.c, |c| c.placed, &mut scripts)?;
         let out =
             TextItems { items: MVec::new(budget), clusters: MVec::new(budget), cased: CasedText::new(budget, input)? };
         let now = Entered { no: 0, found: None };
-        let (buffer, last) = (MVec::new(budget), TextRange::default());
-        let mut work = Itemizer { budget, input, set, selector, book, has_caps, now, buffer, last, out };
+        let buffer = MVec::new(budget);
+        let last = LastCluster { chars: TextRange::default(), changes: None };
+        let mut work = Itemizer { budget, input, set, selector, book, caps_way, now, buffer, last, out };
         let mut breaker = Breaker::new();
         // 文字の種類の並びの番号と、次の並びが始まる字
         let mut run = 0usize;
@@ -160,14 +175,15 @@ impl<'b> TextItems<'b> {
             if fresh {
                 breaker = Breaker::new();
             }
-            let next_script = i >= edge(run);
-            let splits = breaker.next(props(c.c)) || next_script;
+            // 種類の境がまとまりの途中に来たら（国旗の 2 字の組が、値の組か `placed`・`apart` の境でずれたとき）、次のまとまりの頭で切る
+            let splits = breaker.next(props(c.c));
+            let next_script = splits && i >= edge(run);
             if splits && i > 0 {
                 let cut = fresh || next_script;
                 work.add_cluster(start, i, (!cut).then_some(c.c), script(run))?;
                 start = ClusterStart { at: i, cut };
             }
-            if next_script {
+            while splits && i >= edge(run) {
                 run = run.saturating_add(1);
             }
             work.now = entered;
@@ -178,8 +194,11 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
-    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_face`] でここが替える）。`ways` は、その
+    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_item`] でここが替える）。`ways` は、その
     /// 書体の組み方。
+    ///
+    /// [`TextItem::beside`] の端には、隣のまとまりの字も、この書体の字形で足す（この書体が 1 字も描けないまとまりは足さない）。返す数がその字の
+    /// 数。組む側は全部をひと続きに組んでから、隣のまとまりの字形（番号が `item.chars` の外）だけを捨てる。
     pub(crate) fn normalize(
         &self,
         input: &TextInput<'_>,
@@ -187,28 +206,56 @@ impl<'b> TextItems<'b> {
         ways: Ways,
         normalizer: &mut Normalizer<'_, 'b>,
         out: &mut MVec<'_, NormChar>,
-    ) -> Result<(), Error> {
-        let budget = self.clusters.budget();
-        normalizer.use_face(item.face, Ways { thai: ways.thai || item.script.tag() != *b"Thai", ..ways });
-        let mut plain: MVec<'b, CasedChar> = MVec::new(budget);
-        let mut from = item.chars.from;
-        for cluster in item.clusters.of(self.clusters.as_slice()) {
-            budget.spend(cost::OP_STEP)?;
+    ) -> Result<Beside, Error> {
+        let (hangul, thai) = (item.script == Script::HANG, item.script.tag() == *b"Thai");
+        normalizer.use_item(item.face, ways, ItemWays { hangul, thai, opens: item.opens });
+        let all = self.clusters.as_slice();
+        let end = |k: Option<u32>| {
+            let k = k.and_then(|k| usize::try_from(k).ok());
+            k.and_then(|k| all.get(k)).map(|c| c.end)
+        };
+        let mut found = Beside::default();
+        let mut plain = MVec::new(self.clusters.budget());
+        // 1 字ずつ組む書体では、隣の字は関わらない
+        let on = |side: u8| item.beside & side != 0 && !item.single;
+        if on(beside::BEFORE) {
+            let from = end(item.clusters.from.checked_sub(2)).unwrap_or(0);
+            let range = TextRange { from, to: item.chars.from };
+            found.before = normalizer.put_neighbor(self.letters(input, item, range, &mut plain)?, out)?;
+        }
+        let (mut from, base) = (item.chars.from, out.len());
+        for cluster in item.clusters.of(all) {
             let range = TextRange { from, to: cluster.end };
             from = cluster.end;
-            let chars = match self.cased.as_ref().filter(|_| item.upper) {
-                Some(cased) => cased.within(range),
-                None => {
-                    plain.clear();
-                    for (source, c) in (range.from..).zip(range.of(input.chars)) {
-                        plain.push(CasedChar { c: c.c, source })?;
-                    }
-                    plain.as_slice()
-                }
-            };
-            normalizer.put_cluster(chars, cluster.missing(), out)?;
+            let before = out.last().filter(|_| out.len() > base).map(|n| n.cluster);
+            let chars = self.letters(input, item, range, &mut plain)?;
+            normalizer.put_cluster(chars, cluster.missing(), before, out)?;
         }
-        Ok(())
+        if on(beside::AFTER) {
+            let to = end(Some(item.clusters.to)).unwrap_or(item.chars.to);
+            let range = TextRange { from: item.chars.to, to };
+            found.after = normalizer.put_neighbor(self.letters(input, item, range, &mut plain)?, out)?;
+        }
+        Ok(found)
+    }
+
+    /// 組む字の並び（大文字に写す区切りなら、写した字）。
+    fn letters<'x>(
+        &'x self,
+        input: &TextInput<'_>,
+        item: &TextItem,
+        range: TextRange,
+        plain: &'x mut MVec<'b, CasedChar>,
+    ) -> Result<&'x [CasedChar], Error> {
+        self.clusters.budget().spend(cost::OP_STEP)?;
+        if let Some(cased) = self.cased.as_ref().filter(|_| item.upper) {
+            return Ok(cased.within(range));
+        }
+        plain.clear();
+        for (source, c) in (range.from..).zip(range.of(input.chars)) {
+            plain.push(CasedChar { c: c.c, source })?;
+        }
+        Ok(plain.as_slice())
     }
 }
 
@@ -221,6 +268,14 @@ struct ClusterStart {
     cut: bool,
 }
 
+/// 最後に足したまとまり。
+#[derive(Clone, Copy)]
+struct LastCluster {
+    chars: TextRange,
+    /// 大文字にすると変わる字か（それで切れない描き方なら `None`）
+    changes: Option<bool>,
+}
+
 /// 区切りを作る途中。
 struct Itemizer<'i, 'x, 'f, 's, 'k, 'b, F> {
     budget: &'b Budget<'b>,
@@ -228,17 +283,16 @@ struct Itemizer<'i, 'x, 'f, 's, 'k, 'b, F> {
     set: &'x FontSet,
     selector: &'x mut FontSelector<'f, 's>,
     book: &'x mut StyleBook<'k>,
-    has_caps: F,
+    caps_way: F,
     /// 足していないまとまりの値の組
     now: Entered<'i>,
     /// まとまりの字
     buffer: MVec<'b, char>,
-    /// 最後に足したまとまりの字
-    last: TextRange,
+    last: LastCluster,
     out: TextItems<'b>,
 }
 
-impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_, '_, F> {
+impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_, '_, '_, F> {
     /// 値の組に入る。
     fn enter(&mut self, no: u32) -> Result<Entered<'i>, Error> {
         self.budget.spend(cost::STYLE_ALIKE)?;
@@ -254,7 +308,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
         budget.spend(cost::ITEM)?;
         let chars = self.input.chars.get(start.at..to).unwrap_or(&[]);
         // 番号の外れた字（入力の誤り）は、区切りに入れない
-        let Some((first, (style, numbers, font))) = chars.first().zip(self.now.found) else { return Ok(()) };
+        let Some((first, (style, _, font))) = chars.first().zip(self.now.found) else { return Ok(()) };
         self.buffer.clear();
         let mut found = if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 };
         if CURSIVE.contains(&script) {
@@ -273,7 +327,6 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
         }
         let mut pick = self.selector.pick(&font, self.buffer.as_slice())?;
         let mut how = Treat { upper: false, small: false };
-        let synthetic = style.synth_caps && !matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let range = TextRange { from: number(start.at)?, to: number(to)? };
         // 結合の記号は基の字の扱いに従う。続けて組む並びの頭の記号は、後ろの初めの、記号でない字に従い、なければ、そのままの大きさ
@@ -283,11 +336,18 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
         } else {
             Some(first.c)
         };
-        let asked = CapsQuery { face: pick.face, script, lang: numbers.lang, tags: numbers.tags, caps: style.caps };
-        if let Some(lead) = lead.filter(|_| synthetic)
-            && !(self.has_caps)(asked)?
-        {
-            how = treat(style.caps, changes(lead, CaseLang::of(self.input.lang(style))));
+        let mut way = match style.caps {
+            CapsVariant::Normal | CapsVariant::TitlingCaps => CapsWay::Own,
+            caps => (self.caps_way)(CapsQuery { face: pick.face, script, caps })?,
+        };
+        // `smcp` で代える `unicase` は、小文字に写す表がないので合成する（既知の差）
+        if way == CapsWay::Borrowed && style.caps == CapsVariant::Unicase && style.synth_caps {
+            way = CapsWay::Synthetic;
+        }
+        let turns = lead.filter(|_| style.synth_caps && way != CapsWay::Own);
+        let turns = turns.map(|lead| changes(lead, CaseLang::of(self.input.lang(style))));
+        if let Some(changes) = turns.filter(|_| way == CapsWay::Synthetic) {
+            how = treat(style.caps, changes);
             if let Some(cased) = self.out.cased.as_ref().filter(|_| how.upper) {
                 self.buffer.clear();
                 for c in cased.within(range) {
@@ -303,23 +363,22 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
         let end = at.checked_add(1).ok_or_else(|| budget.too_large())?;
         self.out.clusters.push(TextCluster {
             end: range.to,
-            base: pick.missing == Missing::Base,
-            marks: pick.missing == Missing::Marks,
+            no_base: pick.missing == Missing::Base,
+            no_marks: pick.missing == Missing::Marks,
             pad: [0; 2],
         })?;
-        let last = core::mem::replace(&mut self.last, range);
-        let mut blanks = 0;
+        let last = core::mem::replace(&mut self.last, LastCluster { chars: range, changes: turns });
+        let (mut sides, mut opens) = (0, true);
         if !start.cut
             && let Some(item) = self.out.items.last().copied()
             && item.upper == how.upper
             && (item.marks & marks::SMALL != 0) == how.small
+            && last.changes.zip(turns).is_none_or(|(before, now)| before == now)
         {
             let goes_on = item.face == pick.face;
-            let after = first.c == BLANK && !goes_on && self.comes_first(item.face, pick.face, last, &font)?;
-            let blank_before =
-                start.at.checked_sub(1).and_then(|k| self.input.chars.get(k)).is_some_and(|c| c.c == BLANK);
-            if blank_before && !goes_on && self.comes_first(pick.face, item.face, range, &font)? {
-                blanks = BLANK_BEFORE;
+            let after = !goes_on && self.comes_first(item.face, pick.face, last.chars, &font)?;
+            if !goes_on && !after && self.comes_first(pick.face, item.face, range, &font)? {
+                sides = beside::BEFORE;
             }
             if let Some(item) = self.out.items.last_mut() {
                 if goes_on {
@@ -327,8 +386,9 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
                     item.marks |= found;
                     return Ok(());
                 }
-                item.blanks |= if after { BLANK_AFTER } else { 0 };
+                item.beside |= if after { beside::AFTER } else { 0 };
             }
+            opens = false;
         }
         if let Some(face) = self.selector.style(pick.face, &font) {
             if style.synth_weight && style.weight > BOLD_ABOVE && !face.bold && !face.reached {
@@ -350,21 +410,26 @@ impl<'i, F: FnMut(CapsQuery) -> Result<bool, Error>> Itemizer<'i, '_, '_, '_, '_
             style: first.style,
             marks: found,
             script,
+            caps: way,
             upper: how.upper,
             single: self.set.record(pick.face).is_some_and(|r| r.metrics.pictures),
-            blanks,
+            opens,
+            beside: sides,
         })
     }
 
-    /// `cluster` を描く書体 `face` が、隣の U+3000 を描く書体 `blank` より、並びの前にあるか：主な書体は初めに来る。ほかは、`blank` が
-    /// `cluster` の字を全部持てば、前にある（後ろなら `blank` が描いている）。どちらでもない形（2 番目からの書体どうしで、`blank` が字を
+    /// まとまり `cluster` を描く書体 `face` が、隣のまとまりを描く書体 `other` より、並びの前にあるか：主な書体は初めに来る。ほかは、`other`
+    /// が `cluster` の字を全部持てば、前にある（後ろなら `other` が描いている）。どちらでもない形（2 番目からの書体どうしで、`other` が字を
     /// 持たない）は分からないので、後ろとみる。
-    fn comes_first(&self, face: FaceNo, blank: FaceNo, cluster: TextRange, font: &Font) -> Result<bool, Error> {
+    fn comes_first(&self, face: FaceNo, other: FaceNo, cluster: TextRange, font: &Font) -> Result<bool, Error> {
         if face == font.main {
             return Ok(true);
         }
+        if other == font.main {
+            return Ok(false);
+        }
         for c in cluster.of(self.input.chars) {
-            if !self.set.has(self.budget, blank, c.c)? {
+            if !self.set.has(self.budget, other, c.c)? {
                 return Ok(false);
             }
         }

@@ -16,13 +16,18 @@ fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
 /// ふつうの OpenType の書体。
 const PLAIN: Ways = Ways { aat: false, thai: true };
 
+/// 文の区切り（ハングルか声点があれば、ハングルの区切り）。
+fn item_of(text: &str) -> ItemWays {
+    ItemWays { hangul: text.chars().any(|c| is_hangul(c) || is_tone(c)), thai: true, opens: true }
+}
+
 fn parts_with(font: FontBuilder, text: &str, missing: Missing, ways: Ways) -> Vec<NormChar> {
     let (b, set) = (budget(), font_set(&[font]));
     let mut n = Normalizer::new(&b, &set);
-    n.use_face(FaceNo(0), ways);
+    n.use_item(FaceNo(0), ways, item_of(text));
     let chars: Vec<_> = (10..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
     let mut out = MVec::new(&b);
-    n.put_cluster(&chars, missing, &mut out).unwrap();
+    n.put_cluster(&chars, missing, None, &mut out).unwrap();
     out.as_slice().to_vec()
 }
 
@@ -294,6 +299,67 @@ fn old_thai_fonts() {
     assert_eq!(digest(words), 2_928_810_720_347_629_346);
 }
 
+/// 音節に付かない声点と点線の丸（`hb-shape` 15.2.0。乱数の書体と文 16,000 件でも同じ）。`hmtx` の送りを 0 にした書体も見る。
+#[test]
+fn hangul_tones_without_a_syllable() {
+    let held = "가나\u{1112}\u{119e}\u{302e}\u{302f}\u{25cc}(";
+    let flat: String = held.chars().filter(|&c| c != '\u{25cc}').collect();
+    // 文と、声点に送りがあるとき・送りが 0 のとき・丸のない書体の答え
+    for (text, wide, zero, none) in [
+        ("\u{302e}", "302E=5 25CC=7", "25CC=7 302E=5", "302E=5"),
+        ("(\u{302e}", "(=8 302E=5 25CC=7", "(=8 25CC=7 302E=5", "(=7 302E=5"),
+        ("\u{1112}\u{302f}", "1112=3 302F=6 25CC=7", "1112=3 25CC=7 302F=6", "1112=3 302F=6"),
+        ("\u{302e}\u{302f}", "302E=5 25CC=7 302F=6 25CC=7", "25CC=7 302E=5 25CC=7 302F=6", "302E=5 302F=6"),
+        // 音節の後ろなら足さない。2 つ目の声点は、音節に付かない
+        ("가\u{302e}", "302E=5 AC00=1", "AC00=1 302E=5", "302E=5 AC00=1"),
+        ("\u{1112}\u{119e}\u{302e}", "302E=5 1112=3 119E=4", "1112=3 119E=4 302E=5", "302E=5 1112=3 119E=4"),
+        ("가\u{302e}\u{302f}", "302E=5 AC00=1 302F=6 25CC=7", "AC00=1 302E=5 25CC=7 302F=6", "302E=5 AC00=1 302F=6"),
+        // 書いてある丸は、音節とみる
+        ("\u{25cc}\u{302e}", "302E=5 25CC=7", "25CC=7 302E=5", ""),
+    ] {
+        let font = |held: &str, zero: bool| {
+            let hmtx = (0u16..12).flat_map(|g| [if zero && matches!(g, 5 | 6) { 0 } else { 500 }, 0]);
+            char_font("A", "Regular", 400, held).table(b"hmtx", hmtx.flat_map(u16::to_be_bytes).collect())
+        };
+        assert_eq!(show(&parts(font(held, false), text, Missing::Marks)), wide, "{text:?}");
+        assert_eq!(show(&parts(font(held, true), text, Missing::Marks)), zero, "{text:?}：送り 0");
+        if !none.is_empty() {
+            assert_eq!(show(&parts(font(&flat, false), text, Missing::Marks)), none, "{text:?}：丸なし");
+        }
+        // 丸は、AAT の書体と、ほかの文字の種類の区切りでは足さない
+        let aat = parts_with(font(held, false), text, Missing::Marks, Ways { aat: true, thai: true });
+        let written = text.chars().filter(|&c| c == '\u{25cc}').count();
+        assert_eq!(aat.iter().filter(|n| n.c == '\u{25cc}').count(), written, "{text:?}：AAT");
+    }
+}
+
+/// ハングルの区切りでは、記号を並べ替えるが、合わせ直さない（AAT の書体なら、ほかと同じに合わせる）。
+#[test]
+fn hangul_items_do_not_compose() {
+    let run = |held: &str, text: &str, aat: bool, hangul: bool| {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
+        let mut n = Normalizer::new(&b, &set);
+        n.use_item(FaceNo(0), Ways { aat, thai: true }, ItemWays { hangul, thai: false, opens: true });
+        let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::new(&b);
+        n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
+        show(out.as_slice())
+    };
+    let all = "=\u{338}≠\u{323}";
+    for (held, text, hangul, other) in [
+        (all, "=\u{338}", "==1 338=2", "2260=3"),
+        (all, "=\u{338}\u{323}", "==1 338=2 323=4", "2260=3 323=4"),
+        (all, "≠", "2260=3", "2260=3"),
+        (all, "≠\u{323}", "2260=3 323=4", "2260=3 323=4"),
+        ("=\u{338}", "≠", "==1 338=2", "==1 338=2"),
+        ("e\u{301}\u{323}", "e\u{301}\u{323}", "e=1 323=3 301=2", "e=1 323=3 301=2"),
+    ] {
+        assert_eq!(run(held, text, false, true), hangul, "{text:?}");
+        assert_eq!(run(held, text, false, false), other, "{text:?}：ほかの種類");
+        assert_eq!(run(held, text, true, true), other, "{text:?}：AAT");
+    }
+}
+
 /// AAT の組版（`morx`）で組む書体では、ハングルとタイ文字の特別な決まりを使わない（`morx` が分けて合わせる）。
 #[test]
 fn letters_are_left_to_morx() {
@@ -336,10 +402,92 @@ fn sources_and_clusters() {
     assert_eq!(source("\u{1eb9}\u{301}", "e\u{301}\u{323}"), [(10, 10), (11, 10)]);
     assert_eq!(source("한", "\u{1112}\u{1161}\u{11ab}"), [(10, 10)]);
     assert_eq!(source("\u{1112}\u{1161}\u{11ab}", "\u{1112}\u{1161}\u{11ab}"), [(10, 10), (11, 10), (12, 10)]);
-    assert_eq!(source("\u{1112}\u{1161}\u{11ab}", "하\u{11ab}"), [(10, 10), (10, 10), (11, 10)]);
-    assert_eq!(source("하\u{11ab}", "하\u{11ab}"), [(10, 10), (11, 10)]);
+    assert_eq!(source("\u{1112}\u{1161}\u{11ab}", "하\u{11ab}"), [(10, 10), (10, 10), (11, 11)]);
+    assert_eq!(source("하\u{11ab}", "하\u{11ab}"), [(10, 10), (11, 11)]);
     assert_eq!(source("하\u{11ab}", "한"), [(10, 10), (10, 10)]);
     assert_eq!(source("e\u{301}", "é"), [(10, 10), (10, 10)]);
+}
+
+/// 位置を一緒に受ける続きの番号（字形ごと）。番号の境は、Chrome 159 の `textLength` の配りの境（Verdana・Tahoma・Ayuthaya・AppleGothic・
+/// Hiragino Sans など）と `hb-shape` 15.2.0 の番号。
+#[test]
+fn numbers_of_positions() {
+    let aat = Ways { aat: true, thai: true };
+    let held = "abx\u{301}\u{323}กข\u{e48}\u{e4d}\u{e32}\u{e33}가\u{1112}\u{1161}\u{119e}\u{11ab}\u{302e}👩\u{1f3fb}";
+    let numbers = |text: &str, ways: Ways| {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
+        let mut n = Normalizer::new(&b, &set);
+        n.use_item(FaceNo(0), ways, item_of(text));
+        let mut ends = MVec::new(&b);
+        crate::unicode::cluster::clusters(&b, text.chars(), &mut ends).unwrap();
+        let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out: MVec<'_, NormChar> = MVec::new(&b);
+        for c in ends.as_slice() {
+            let before = out.last().map(|n| n.cluster);
+            n.put_cluster(&chars[c.start as usize..c.end as usize], Missing::Nothing, before, &mut out).unwrap();
+        }
+        out.as_slice().iter().map(|n| n.cluster).collect::<Vec<_>>()
+    };
+    for (text, open_type, morx) in [
+        ("ab", &[0, 1][..], &[0, 1][..]),
+        ("a\u{323}\u{301}b", &[0, 0, 0, 3], &[0, 0, 0, 3]),
+        // U+200C
+        ("a\u{200c}b", &[0, 1, 2], &[0, 1, 2]),
+        ("a\u{200c}\u{301}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("a\u{301}\u{200c}b", &[0, 0, 2, 3], &[0, 0, 2, 3]),
+        ("a\u{200c}\u{200d}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("a\u{200d}\u{200c}b", &[0, 0, 2, 3], &[0, 0, 2, 3]),
+        ("a\u{200c}\u{200c}b", &[0, 1, 2, 3], &[0, 1, 2, 3]),
+        ("\u{200c}\u{301}b", &[0, 0, 2], &[0, 0, 2]),
+        ("👩\u{200c}👩b", &[0, 1, 2, 3], &[0, 1, 2, 3]),
+        ("👩\u{1f3fb}\u{200d}👩b", &[0, 0, 0, 0, 4], &[0, 0, 0, 0, 4]),
+        // まとまりの必ず切れる字の後ろ
+        ("x\u{200b}\u{301}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("x\u{ad}\u{301}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("x\u{2060}\u{301}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("x\u{200b}\u{200d}b", &[0, 1, 1, 3], &[0, 1, 1, 3]),
+        ("x\u{200b}\u{200c}b", &[0, 1, 2, 3], &[0, 1, 2, 3]),
+        ("x\u{200c}\u{200b}\u{301}b", &[0, 1, 2, 2, 4], &[0, 1, 2, 2, 4]),
+        ("\u{200b}\u{301}b", &[0, 0, 2], &[0, 0, 2]),
+        // タイ文字の「ำ」（字形は輪と「า」の 2 つ。AAT の書体では分けない）
+        ("ก\u{e33}ข", &[0, 0, 0, 2], &[0, 1, 2]),
+        ("ก\u{e48}\u{e33}ข", &[0, 0, 0, 0, 3], &[0, 0, 2, 3]),
+        ("ก\u{200c}\u{e33}ข", &[0, 1, 1, 1, 3], &[0, 1, 2, 3]),
+        // ハングル
+        ("\u{1112}\u{1161}\u{11ab}b", &[0, 0, 0, 3], &[0, 1, 2, 3]),
+        ("\u{1112}\u{119e}b", &[0, 0, 2], &[0, 1, 2]),
+        ("\u{1112}\u{1112}\u{1161}b", &[0, 1, 1, 3], &[0, 1, 2, 3]),
+        ("\u{1112}\u{1161}\u{200c}\u{11ab}b", &[0, 0, 2, 3, 4], &[0, 1, 2, 3, 4]),
+        ("\u{1112}\u{1161}\u{11ab}\u{11ab}b", &[0, 0, 0, 3, 4], &[0, 1, 2, 3, 4]),
+        ("가\u{11ab}b", &[0, 1, 2], &[0, 1, 2]),
+        ("가\u{302e}b", &[0, 0, 2], &[0, 0, 2]),
+    ] {
+        assert_eq!(numbers(text, PLAIN), open_type, "{text:?}");
+        assert_eq!(numbers(text, aat), morx, "{text:?} AAT");
+    }
+}
+
+/// 前の番号を続ける記号は、前の字に付いた記号と同じに分ける（後ろに異体字セレクタがあれば分けない。`hb-shape` 15.2.0 の答え）。
+#[test]
+fn marks_after_a_break_are_split() {
+    for (text, before, want) in [
+        ("\u{344}", Some(3), "308=2 301=1"),
+        ("\u{344}\u{301}", Some(3), "308=2 301=1 301=1"),
+        ("\u{344}\u{fe00}", Some(3), "344=3 FE00=0~"),
+        ("\u{fe00}\u{344}", Some(3), "FE00=0~ 344=3"),
+        ("\u{344}", None, "344=3"),
+        ("a", Some(3), "a=0!"),
+    ] {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, "\u{301}\u{308}\u{344}")]));
+        let mut n = Normalizer::new(&b, &set);
+        n.use_item(FaceNo(0), PLAIN, item_of(text));
+        let chars: Vec<_> = (10..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::new(&b);
+        n.put_cluster(&chars, Missing::Nothing, before, &mut out).unwrap();
+        assert_eq!(show(out.as_slice()), want, "{text:?}");
+        let number = before.filter(|_| text != "a").unwrap_or(10);
+        assert!(out.as_slice().iter().all(|n| n.cluster == number), "{text:?}");
+    }
 }
 
 /// 書体にない字：足りないものの答えに従う（`cmap` を引き直して決めない）。
@@ -376,9 +524,10 @@ fn invisible_characters() {
         ("a\u{ffa0}", '\u{ffa0}', "FFA0=2"),
         ("a", '\u{115f}', "115F=0~"),
         ("a", '\u{3164}', "3164=0~"),
-        // 行と段落の区切りは、空白の幅
+        // 行と段落の区切りは、書体の字形か、空白の幅
         ("a ", '\u{2028}', "2028=2_"),
-        ("a \u{2028}", '\u{2028}', "2028=2_"),
+        ("a \u{2028}", '\u{2028}', "2028=3"),
+        ("a\u{2029}", '\u{2029}', "2029=2"),
         ("a", '\u{2029}', "2029=0~"),
     ] {
         let out = parts(char_font("A", "Regular", 400, held), &c.to_string(), Missing::Nothing);
@@ -460,8 +609,8 @@ fn without_a_face() {
     let mut n = Normalizer::new(&b, &set);
     let mut out = MVec::new(&b);
     for pass in 0..2 {
-        n.put_cluster(&[CasedChar { c: 'é', source: pass }], Missing::Nothing, &mut out).unwrap();
-        n.use_face(FaceNo(9), PLAIN);
+        n.put_cluster(&[CasedChar { c: 'é', source: pass }], Missing::Nothing, None, &mut out).unwrap();
+        n.use_item(FaceNo(9), PLAIN, item_of(""));
     }
     assert_eq!(show(out.as_slice()), "E9=0! E9=0!");
 }
@@ -472,13 +621,13 @@ fn long_clusters_are_not_quadratic() {
     let work = |n: usize| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, "e\u{301}\u{323}")]));
         let mut x = Normalizer::new(&b, &set);
-        x.use_face(FaceNo(0), PLAIN);
+        x.use_item(FaceNo(0), PLAIN, item_of(""));
         let marks = ['\u{301}', '\u{323}'].into_iter().cycle().take(n);
         let chars: Vec<_> =
             (0..).zip(['e'].into_iter().chain(marks)).map(|(source, c)| CasedChar { c, source }).collect();
         let mut out = MVec::new(&b);
         let before = b.work();
-        x.put_cluster(&chars, Missing::Nothing, &mut out).unwrap();
+        x.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
         assert_eq!(out.len(), n + 1);
         assert!(b.max_spend() < crate::budget::CANCEL_INTERVAL);
         b.work() - before
@@ -495,4 +644,47 @@ fn tables_are_frozen() {
         bits.iter().fold(0, |w, &b| w << 1 | u32::from(b))
     });
     assert_eq!(digest(words), 18_014_897_072_169_093_253);
+}
+
+/// 異体字の組にした記号も、結合のクラスで並ぶ。
+#[test]
+fn marks_with_a_sequence_are_ordered() {
+    let sets = cmap14(&[Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x323, 2)] }]);
+    let font = char_font_with("A", "Regular", 400, "a\u{301}\u{323}", Os2::default().selection, vec![(0, 5, sets)]);
+    assert_eq!(show(&parts(font, "a\u{301}\u{323}\u{fe00}", Missing::Nothing)), "a=1 323=2 301=2");
+}
+
+/// まとまりの全部を合成した字の番号は、初めの字のもの。
+#[test]
+fn source_of_a_whole_cluster() {
+    let out = parts(char_font("A", "Regular", 400, "\u{1ec7}"), "e\u{302}\u{323}", Missing::Nothing);
+    assert_eq!(out.iter().map(|n| (n.c, n.source, n.cluster)).collect::<Vec<_>>(), [('\u{1ec7}', 10, 10)]);
+}
+
+/// 小さなまとまりの手間を、数のまま照らす（払いの抜けを見つけるため）。
+#[test]
+fn work_of_small_clusters() {
+    let old = Ways { aat: false, thai: false };
+    let held = "가각\u{1100}\u{1161}\u{11a8}\u{e01}\u{e48}\u{e4d}\u{e32}\u{e1b}\u{f70a}e\u{301}é";
+    let texts = [
+        "각",
+        "\u{1100}\u{1161}\u{11a8}",
+        "\u{115f}\u{1161}",
+        "\u{e01}\u{e48}\u{e33}",
+        "\u{e01}\u{e48}",
+        "e\u{302}",
+        "\u{1ebf}",
+        "e\u{200c}\u{301}",
+    ];
+    let got = texts.map(|text| {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
+        let mut n = Normalizer::new(&b, &set);
+        n.use_item(FaceNo(0), old, item_of(text));
+        let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::new(&b);
+        let before = b.work();
+        n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
+        b.work() - before
+    });
+    assert_eq!(got, [689, 484, 461, 1_723, 957, 1_643, 1_348, 1_317]);
 }

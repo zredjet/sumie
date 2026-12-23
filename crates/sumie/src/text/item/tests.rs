@@ -20,12 +20,16 @@ use crate::text::tests::{Doc, budget, digest, every_char, font_set};
 
 /// 区切って、`f` に渡す。`caps` は、書体が大文字の feature を持つか。代わりの並びは「Fall」。
 fn with<T>(doc: &Doc, set: &FontSet, caps: bool, f: impl FnOnce(&TextItems<'_>, &Budget<'_>) -> T) -> T {
+    with_way(doc, set, if caps { CapsWay::Own } else { CapsWay::Synthetic }, f)
+}
+
+fn with_way<T>(doc: &Doc, set: &FontSet, way: CapsWay, f: impl FnOnce(&TextItems<'_>, &Budget<'_>) -> T) -> T {
     let b = budget();
     let (usual, none) = (FamilyNames::of(&b, &["Fall"]).unwrap(), FamilyNames::new(&b));
     let fallbacks = Fallbacks { usual: usual.families(), by_language: [none.families(); 4] };
     let mut selector = FontSelector::new(&b, set, fallbacks);
     let mut book = StyleBook::new(&b);
-    let items = TextItems::new(&b, &doc.input(), set, &mut selector, &mut book, |_| Ok(caps)).unwrap();
+    let items = TextItems::new(&b, &doc.input(), set, &mut selector, &mut book, |_| Ok(way)).unwrap();
     // 隙間も重なりもない
     let (mut chars, mut clusters) = (0, 0);
     for i in items.items.as_slice() {
@@ -195,7 +199,7 @@ fn small_capitals() {
         let mut n = Normalizer::new(b, &set);
         let mut out = MVec::new(b);
         for i in items.items.as_slice() {
-            items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
         }
         let got: Vec<_> = out.as_slice().iter().map(|c| (c.c, c.source, c.cluster)).collect();
         let want = [
@@ -229,11 +233,50 @@ fn small_capitals() {
     let mut asked = vec![];
     TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |q| {
         asked.push((q.face.0, q.script, q.caps));
-        Ok(true)
+        Ok(CapsWay::Own)
     })
     .unwrap();
     let caps = CapsVariant::AllSmallCaps;
     assert_eq!(asked, [(0, Script::LATN, caps), (0, Script::KANA, caps), (1, Script::HANI, caps)]);
+}
+
+/// 代わりの feature で描く値：写さず縮めないが、大文字にすると変わる字の境で切れる。自分の feature なら切れない（Chrome 159 の、
+/// feature の組 64 通りの答え）。
+#[test]
+fn borrowed_capitals() {
+    use CapsVariant::*;
+    use CapsWay::{Borrowed, Own, Synthetic};
+    let look = |caps, way, synth, text: &str| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |s| (s.caps, s.synth_caps) = (caps, synth));
+        doc.text(s, text);
+        with_way(&doc, &fonts(), way, |items, _| {
+            let one = |i: &TextItem| {
+                let of: String = i.chars.of(&doc.chars).iter().map(|c| c.c).collect();
+                let how = if i.upper { "^" } else { "" };
+                format!("{how}{}{of}", if i.marks & marks::SMALL != 0 { "~" } else { "" })
+            };
+            let items = items.items.as_slice();
+            assert!(items.iter().all(|i| i.caps == items[0].caps));
+            (items.iter().map(one).collect::<Vec<_>>().join("|"), items[0].caps)
+        })
+    };
+    for (caps, way, synth, want, kept) in [
+        (Normal, Synthetic, true, "aaB1 a", Own),
+        (TitlingCaps, Synthetic, true, "aaB1 a", Own),
+        (SmallCaps, Own, true, "aaB1 a", Own),
+        (SmallCaps, Synthetic, true, "^~aa|B1 |^~a", Synthetic),
+        (SmallCaps, Synthetic, false, "aaB1 a", Synthetic),
+        (PetiteCaps, Borrowed, true, "aa|B1 |a", Borrowed),
+        (AllPetiteCaps, Borrowed, true, "aa|B1 |a", Borrowed),
+        (PetiteCaps, Borrowed, false, "aaB1 a", Borrowed),
+        (Unicase, Own, true, "aaB1 a", Own),
+        // `unicase` を `smcp` で代える写しは持たない（既知の差）
+        (Unicase, Borrowed, true, "aa|~B1 |a", Synthetic),
+        (Unicase, Borrowed, false, "aaB1 a", Borrowed),
+    ] {
+        assert_eq!(look(caps, way, synth, "aaB1 a"), (want.to_string(), kept), "{caps:?} {way:?} {synth}");
+    }
 }
 
 /// 続けて組む並びの頭の結合の記号は、後ろの初めの、記号でない字の扱いに従う。なければ、どの値でもそのままの大きさ（Chrome 159 で、記号の
@@ -275,16 +318,16 @@ fn marks_at_the_head() {
     assert_eq!(show(&doc, &fonts()), "0:\u{301}|0~:1|0~:\u{301}1");
 }
 
-/// 並びの後ろの書体が描く U+3000 の隣（Chrome 159。Arial の `A` は、後ろがほかの書体の U+3000 でも、空白との組の分だけ詰まる）。
+/// 書体だけが替わる境では、並びの前の書体の区切りが、隣のまとまりも一緒に組む（U+3000 は、空白の字形を借りて）。
 #[test]
-fn ideographic_space_of_another_font() {
+fn neighbors_in_the_earlier_font() {
     let set = font_set(&[
-        char_font("Latin", "Regular", 400, "AaéΩ\u{301}Q "),
-        char_font("Kanji", "Regular", 400, "AaΩ漢 \u{3000}"),
+        char_font("Latin", "Regular", 400, "AaéΩ\u{301}Q o"),
+        char_font("Kanji", "Regular", 400, "AaΩ漢 \u{3000}o\u{323}T"),
         char_font("Space", "Regular", 400, "\u{3000}"),
         char_font("Fall", "Regular", 400, "é\u{3000}"),
     ]);
-    // 後ろの U+3000 と組む区切りの字は `字>`、前なら `<字`
+    // 後ろの隣も組む区切りは `字>隣`、前なら `隣<字`（隣の字がなければ、足す字がない）
     let look = |families: &[&str], caps: CapsVariant, text: &str| {
         let mut doc = Doc::default();
         let s = doc.style(families, "", |s| s.caps = caps);
@@ -299,48 +342,63 @@ fn ideographic_space_of_another_font() {
             };
             doc.text(style, part.trim_end_matches(['[', '{', ']']));
         }
-        with(&doc, &set, false, |items, _| {
-            let one = |i: &TextItem| {
-                let of: String = i.chars.of(&doc.chars).iter().map(|c| c.c).collect();
-                let (a, b) = (i.blanks & BLANK_BEFORE != 0, i.blanks & BLANK_AFTER != 0);
-                format!("{}{of}{}", if a { "<" } else { "" }, if b { ">" } else { "" })
+        with(&doc, &set, false, |items, b| {
+            let mut n = Normalizer::new(b, &set);
+            let mut one = |i: &TextItem| {
+                let mut out = MVec::new(b);
+                let found = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let show =
+                    |g: &[NormChar]| g.iter().map(|g| if g.glyph.0 == 0 { '?' } else { g.c }).collect::<String>();
+                let (before, rest) = out.as_slice().split_at(found.before as usize);
+                let (own, after) = rest.split_at(rest.len() - found.after as usize);
+                let sides = [(beside::BEFORE, "<"), (beside::AFTER, ">")];
+                let [a, z] = sides.map(|(side, mark)| if i.beside & side != 0 { mark } else { "" });
+                format!("{}{a}{}{z}{}", show(before), show(own), show(after))
             };
-            items.items.as_slice().iter().map(one).collect::<Vec<_>>().join("|")
+            items.items.as_slice().iter().map(&mut one).collect::<Vec<_>>().join("|")
         })
     };
     let plain = CapsVariant::Normal;
     for (families, text, want) in [
-        (&["Latin", "Kanji"][..], "A\u{3000}", "A>|\u{3000}"),
-        (&["Latin", "Kanji"], "\u{3000}A", "\u{3000}|<A"),
-        (&["Latin", "Kanji"], "A\u{3000}\u{3000}A", "A>|\u{3000}\u{3000}|<A"),
-        (&["Latin", "Kanji"], "A\u{3000}Q\u{3000}", "A>|\u{3000}|<Q>|\u{3000}"),
-        (&["Latin", "Kanji"], "A \u{3000}", "A >|\u{3000}"),
-        (&["Latin", "Kanji"], "é\u{3000}", "é>|\u{3000}"),
+        (&["Latin", "Kanji"][..], "A\u{3000}", "A>\u{3000}|\u{3000}"),
+        (&["Latin", "Kanji"], "\u{3000}A", "\u{3000}|\u{3000}<A"),
+        (&["Latin", "Kanji"], "A\u{3000}\u{3000}A", "A>\u{3000}|\u{3000}\u{3000}|\u{3000}<A"),
+        (&["Latin", "Kanji"], "A\u{3000}Q\u{3000}", "A>\u{3000}|\u{3000}|\u{3000}<Q>\u{3000}|\u{3000}"),
+        (&["Latin", "Kanji"], "A \u{3000}", "A >\u{3000}|\u{3000}"),
+        (&["Latin", "Kanji"], "é\u{3000}", "é>\u{3000}|\u{3000}"),
         (&["Latin", "Kanji"], "Aa", "Aa"),
-        (&["Latin"], "A\u{3000}", "A>|\u{3000}"),
-        // U+3000 の書体が前にあるか、同じ書体
-        (&["Kanji", "Latin"], "Q\u{3000}é", "Q|\u{3000}|é"),
+        (&["Latin"], "A\u{3000}", "A>\u{3000}|\u{3000}"),
+        // 基の字だけを持つ：隣は、書体にない記号も入れて組む
+        (&["Latin", "Kanji"], "Ao\u{323}A", "A>o?|o\u{323}|o?<A"),
+        // 1 字も持たない隣は足さない
+        (&["Latin", "Kanji"], "ATA", "A>|T|<A"),
+        // 文字の種類が替われば、続けて組まない
+        (&["Latin", "Kanji"], "A漢A", "A|漢|A"),
+        (&["Latin", "Kanji"], "AT\u{301}", "A>?\u{301}|T?"),
+        // 隣の書体が前にあるか、同じ書体
+        (&["Kanji", "Latin"], "Q\u{3000}é", "Q|<\u{3000}>|é"),
         (&["Kanji", "Latin"], "A\u{3000}A", "A\u{3000}A"),
-        (&["Space", "Latin"], "A\u{3000}A", "A|\u{3000}|A"),
-        // 主な書体でなくても、U+3000 の書体が字を持てば、前にある
-        (&["Fall", "Latin", "Kanji"], "A\u{3000}", "A|\u{3000}"),
-        (&["Nowhere", "Latin", "Kanji"], "A\u{3000}", "A>|\u{3000}"),
+        (&["Space", "Latin"], "A\u{3000}A", "A|<\u{3000}>|A"),
+        // 主な書体でなくても、隣の書体が字を持てば、前にある
+        (&["Fall", "Latin", "Kanji"], "A\u{3000}", "A|<\u{3000}"),
+        (&["Nowhere", "Latin", "Kanji"], "A\u{3000}", "A>\u{3000}|\u{3000}"),
         // 続けて組まない所
         (&["Latin", "Kanji"], "A|\u{3000}", "A|\u{3000}"),
         (&["Latin", "Kanji"], "A¦\u{3000}¦A", "A|\u{3000}|A"),
-        (&["Latin", "Kanji"], "A[\u{3000}]A", "A>|\u{3000}|<A"),
+        (&["Latin", "Kanji"], "A[\u{3000}]A", "A>\u{3000}|\u{3000}|\u{3000}<A"),
         (&["Latin", "Kanji"], "A{\u{3000}]A", "A|\u{3000}|A"),
     ] {
         assert_eq!(look(families, plain, text), want, "{families:?} {text:?}");
     }
-    // 縮める字とは続かない
+    // 縮める字とは続かない。大文字に写す区切りの隣は、写した字
     let small = CapsVariant::SmallCaps;
-    assert_eq!(look(&["Latin", "Kanji"], small, "a\u{3000}A\u{3000}a"), "a|\u{3000}|<A>|\u{3000}|a");
+    assert_eq!(look(&["Latin", "Kanji"], small, "a\u{3000}A\u{3000}a"), "A|\u{3000}|\u{3000}<A>\u{3000}|\u{3000}|A");
+    assert_eq!(look(&["Latin", "Kanji"], small, "aa\u{323}a"), "A>A?|A\u{323}|A?<A");
     let all = CapsVariant::AllSmallCaps;
-    assert_eq!(look(&["Latin", "Kanji"], all, "a\u{3000}A\u{3000}a"), "a|\u{3000}|<A>|\u{3000}|a");
+    assert_eq!(look(&["Latin", "Kanji"], all, "a\u{3000}A\u{3000}a"), "A|\u{3000}|\u{3000}<A>\u{3000}|\u{3000}|A");
 }
 
-/// 主な書体でない 2 つの書体の前後：U+3000 の書体が隣の字を持てば、隣の字の書体が前。
+/// 主な書体でない 2 つの書体の前後：もう 1 つの書体が字を持てば、字を描く書体が前。どちらも持たなければ分からない。
 #[test]
 fn the_order_of_two_later_fonts() {
     let set = font_set(&[
@@ -348,13 +406,61 @@ fn the_order_of_two_later_fonts() {
         char_font("Latin", "Regular", 400, "AQe\u{301}"),
         char_font("Kanji", "Regular", 400, "Ae\u{3000}"),
     ]);
-    for (text, want) in [("A\u{3000}", 2), ("Q\u{3000}", 0), ("e\u{301}\u{3000}", 0), ("\u{3000}A", 0)] {
+    for (text, want) in [
+        ("A\u{3000}", [2, 0]),
+        ("Q\u{3000}", [0, 0]),
+        ("e\u{301}\u{3000}", [0, 0]),
+        ("\u{3000}A", [0, 1]),
+        ("x\u{3000}", [2, 0]),
+        ("\u{3000}x", [0, 1]),
+        ("Qx", [0, 1]),
+    ] {
         let mut doc = Doc::default();
         let s = doc.style(&["Main", "Latin", "Kanji"], "", |_| {});
         doc.text(s, text);
-        let got = with(&doc, &set, false, |i, _| i.items.as_slice().iter().map(|i| i.blanks).collect::<Vec<_>>());
-        let want = if text.starts_with('\u{3000}') { vec![0, 1] } else { vec![want, 0] };
+        let got = with(&doc, &set, false, |i, _| i.items.as_slice().iter().map(|i| i.beside).collect::<Vec<_>>());
         assert_eq!(got, want, "{text:?}");
+    }
+}
+
+/// U+2028・2029 は、続きの初めの区切りでだけ、書体の字形で描く。後ろの書体の字が間に出たあとは、空白の幅（Chrome 159 の
+/// Helvetica。小型の大文字の境では、続きも切れる）。
+#[test]
+fn line_separators() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "aAbB \u{2028}"),
+        char_font("Later", "Regular", 400, "☃\u{2028}"),
+        char_font("Plain", "Regular", 400, "aAb "),
+    ]);
+    let look = |families: &[&str], caps: CapsVariant, text: &str| {
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", |s| s.caps = caps);
+        let bold = doc.style(families, "", |s| (s.caps, s.weight) = (caps, 700.0));
+        for (k, part) in text.split('|').enumerate() {
+            doc.text(if k == 0 { s } else { bold }, part);
+        }
+        with(&doc, &set, false, |items, b| {
+            let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            }
+            let lines = out.as_slice().iter().filter(|g| g.c == '\u{2028}');
+            lines.map(|g| if g.flags == 0 { '0' } else { '_' }).collect::<String>()
+        })
+    };
+    let (plain, small) = (CapsVariant::Normal, CapsVariant::SmallCaps);
+    for (families, caps, text, want) in [
+        (&["Main", "Later"][..], plain, "A\u{2028}B", "0"),
+        (&["Main", "Later"], plain, "☃\u{2028}B", "_"),
+        (&["Main", "Later"], plain, "A\u{2028}☃A\u{2028}B", "0_"),
+        (&["Main", "Later"], plain, "☃|\u{2028}", "0"),
+        (&["Main", "Later"], small, "☃a\u{2028}b", "0"),
+        (&["Main", "Later"], small, "☃A\u{2028}b", "_"),
+        (&["Nowhere", "Main"], plain, "A\u{2028}B", "0"),
+        // 主な書体が字形を持たなければ、空白の幅
+        (&["Plain", "Main"], plain, "A\u{2028}B", "_"),
+    ] {
+        assert_eq!(look(families, caps, text), want, "{families:?} {text:?}");
     }
 }
 
@@ -376,12 +482,64 @@ fn composed_letters_keep_the_font() {
                 assert!(items.clusters.as_slice().iter().all(|c| c.missing() == Missing::Nothing), "{apart}");
                 let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
                 for i in items.items.as_slice() {
-                    items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                    let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
                 }
                 let got: String = out.as_slice().iter().map(|c| c.c).collect();
                 assert_eq!(got, format!("{around}{whole}{around}"));
             });
         }
+    }
+}
+
+/// 位置を一緒に受ける続きの番号は、区切りごとに始まる（文字の種類が替わる所では、U+200B の後ろの記号も自分の番号。Chrome 159 の `textLength` の
+/// 配りで、Arial の 4 項目と 3 項目）。
+#[test]
+fn numbers_start_in_each_item() {
+    let set = font_set(&[char_font("Main", "Regular", 400, "xbж\u{301}\u{483}\u{200b}")]);
+    for (text, want) in
+        [("x\u{200b}\u{483}b", [0, 1, 2, 3]), ("x\u{200b}\u{301}b", [0, 1, 1, 3]), ("ж\u{200b}\u{483}b", [0, 1, 1, 3])]
+    {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |_| {});
+        doc.text(s, text);
+        with(&doc, &set, false, |items, b| {
+            let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            }
+            assert_eq!(out.as_slice().iter().map(|c| c.cluster).collect::<Vec<_>>(), want, "{text:?}");
+        });
+    }
+}
+
+/// 国旗の 2 字の組が、値の組の境か `x` の字の前で始め直されて、文字の種類の境がまとまりの途中に来ても、まとまりの途中では切らない。
+#[test]
+fn script_edges_wait_for_the_cluster() {
+    let set = font_set(&[char_font("Main", "Regular", 400, "aβб\u{1f1e6}\u{342}\u{483}")]);
+    // `A` は国旗の字、`X` は `x` の付いた国旗の字
+    for (text, want) in [
+        // 種類の境は、4 字目の前（全体の組は 2・3 字目と、4 字目から）
+        ("бAAA\u{342}", "Cyrl:бAA|Grek:A\u{342}"),
+        ("бAXA\u{342}", "Cyrl:бA|Cyrl:AA\u{342}"),
+        ("бAXA\u{342}a", "Cyrl:бA|Cyrl:AA\u{342}|Latn:a"),
+        ("бAXA\u{342}β", "Cyrl:бA|Cyrl:AA\u{342}|Grek:β"),
+        ("бA|AA\u{342}a", "Cyrl:бA|Cyrl:AA\u{342}|Latn:a"),
+    ] {
+        let mut doc = Doc::default();
+        for (k, part) in text.split('|').enumerate() {
+            let s = doc.style(&["Main"], "", |s| s.size = 16.0 + k as f64);
+            doc.text(s, &part.replace(['A', 'X'], "\u{1f1e6}"));
+        }
+        for (k, c) in text.chars().filter(|&c| c != '|').enumerate() {
+            doc.chars[k].placed = c == 'X';
+        }
+        with(&doc, &set, false, |items, _| {
+            let one = |i: &TextItem| {
+                let chars: String = i.chars.of(&doc.chars).iter().map(|c| c.c).collect();
+                format!("{}:{}", core::str::from_utf8(&i.script.tag()).unwrap(), chars.replace('\u{1f1e6}', "A"))
+            };
+            assert_eq!(items.items.as_slice().iter().map(one).collect::<Vec<_>>().join("|"), want, "{text:?}");
+        });
     }
 }
 
@@ -488,7 +646,8 @@ fn bad_input() {
         let mut selector =
             FontSelector::new(&b, &set, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
         let items =
-            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(false)).unwrap();
+            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(CapsWay::Synthetic))
+                .unwrap();
         // 番号の外れた字は、区切りに入らない
         assert_eq!(items.items.as_slice().iter().map(|i| i.chars).collect::<Vec<_>>(), [TextRange { from: 0, to: 2 }]);
     }
@@ -547,7 +706,8 @@ fn work_does_not_follow_the_names() {
         // `text` が 1 つか、1 字ずつの 2,000 個
         for chars in doc.chars.chunks(if kind == 2 { 1 } else { n }) {
             let one = TextInput { chars, ..input };
-            let items = TextItems::new(&budget, &one, &set, &mut selector, &mut book, |_| Ok(false)).unwrap();
+            let items =
+                TextItems::new(&budget, &one, &set, &mut selector, &mut book, |_| Ok(CapsWay::Synthetic)).unwrap();
             assert_eq!(items.items.len(), if kind == 0 { n } else { 1 });
         }
         assert!(budget.max_spend() < CANCEL_INTERVAL);
@@ -573,15 +733,16 @@ fn work_of_small_items() {
         let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
         let mut selector = FontSelector::new(&b, &set, fallbacks);
         let items =
-            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(false)).unwrap();
+            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(CapsWay::Synthetic))
+                .unwrap();
         let split = b.work();
         let (mut n, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
         for i in items.items.as_slice() {
-            items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
         }
         (split, b.work() - split)
     });
-    assert_eq!(got, [(0, 0), (3_113, 611), (5_551, 1_550), (5_215, 1_700), (6_436, 1_157), (6_387, 1_157)]);
+    assert_eq!(got, [(0, 0), (3_114, 612), (5_554, 1_553), (5_217, 1_707), (6_398, 1_449), (6_390, 1_159)]);
 }
 
 /// 版に入る表を凍らせる：並べ替えの要る種類・つながる種類・色の絵で描かれるはずの字。
@@ -594,4 +755,49 @@ fn tables_are_frozen() {
         of(None) | of(Some('\u{fe0e}')) << 1 | of(Some('\u{fe0f}')) << 2
     });
     assert_eq!(digest(color), 9_130_607_290_098_971_817);
+}
+
+/// 古い書体の形に替えるのは、タイ文字の区切りだけ。
+#[test]
+fn old_thai_shapes_only_in_thai_items() {
+    let set = font_set(&[char_font("Main", "Regular", 400, "a\u{e01}\u{e38}\u{f718}")]);
+    let look = |text: &str| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |_| {});
+        doc.text(s, text);
+        with(&doc, &set, false, |items, b| {
+            let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&doc.input(), i, Ways { aat: false, thai: false }, &mut n, &mut out).unwrap();
+            }
+            out.as_slice().iter().map(|g| g.glyph.0).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(look("\u{e01}\u{e38}\u{e38}"), [2, 3, 4]);
+    assert_eq!(look("a\u{e38}"), [1, 3]);
+}
+
+/// 書体の選びが「全部を持つ」と答えたハングルのまとまりは、書体が持つ形（音節の字と終声）で描く。.notdef は出ない。
+#[test]
+fn syllables_the_pick_accepts_are_drawn() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "가\u{11ab}"),
+        char_font("Fall", "Regular", 400, "\u{1100}\u{1161}\u{11ab}간"),
+    ]);
+    for text in ["\u{1100}\u{1161}\u{11ab}", "간", "가\u{11ab}"] {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |_| {});
+        doc.text(s, text);
+        with(&doc, &set, false, |items, b| {
+            let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            }
+            assert_eq!(
+                out.as_slice().iter().map(|g| (g.glyph.0, g.flags)).collect::<Vec<_>>(),
+                [(1, 0), (2, 0)],
+                "{text:?}"
+            );
+        });
+    }
 }

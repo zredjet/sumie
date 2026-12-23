@@ -59,9 +59,16 @@ pub struct ItemCaseSpan {
     pub apart: Vec<u32>,
 }
 
+impl ItemCaseSpan {
+    /// `font-stretch`（約物の詰めの値といっしょに替える）。
+    pub fn stretch(&self) -> f64 {
+        [100.0, 75.0, 125.0][usize::from(self.trim % 3)]
+    }
+}
+
 /// 文に出す字（[`item_case`]）。並びは、近くの番号が 1 つのまとまりや対になりやすいように置く。
 #[rustfmt::skip]
-const ITEM_CHARS: [char; 200] = [
+const ITEM_CHARS: [char; 208] = [
     // ラテン・ギリシャ・キリル文字と記号
     'A', 'e', '\u{301}', '\u{323}', '\u{302}', '\u{308}', '\u{e9}', '\u{1ec7}', '\u{1eb9}', 'ß', 'ﬁ', 'i', 'ı', 'я', '\u{483}', 'α',
     'ή', 'ά', 'υ', 'ϊ', 'ΐ', 'ᾳ', 'ς', '\u{342}', '\u{345}', '\u{344}', '\u{313}', '\u{307}', 'Ή', '1', '2', '.',
@@ -76,6 +83,7 @@ const ITEM_CHARS: [char; 200] = [
     // 漢字・かな・注音・彝文字とハングル
     '漢', '字', '\u{f900}', '々', '〆', '㍻', 'か', 'が', '\u{3099}', 'ー', 'ア', 'ｱ', '､', 'ㄅ', 'ꀀ', '\u{302a}',
     '\u{1112}', '\u{1161}', '\u{11ab}', '하', '한', '\u{302e}', '\u{1100}', '\u{119e}', '가', '각', '\u{11a8}', '㈀', '\u{a960}', '\u{d7b0}', 'ㅎ', '\u{d7a3}',
+    '가', '\u{302e}', '=', '\u{338}', '≠', '\u{25cc}', '\u{302f}', '\u{1112}',
     // ほかの文字：並べ替えの要るもの・右から左・つながるもの・タイ文字
     'ก', '\u{e48}', 'ป', '\u{e31}', 'क', '\u{93f}', '\u{94d}', '\u{951}', '।', 'க', '\u{bc6}', 'ས', 'ש', '\u{5b0}', 'ب', '\u{64b}',
     '،', 'ᠠ', 'ꡀ', 'Ꭰ', 'Ⲁ', 'ա', 'ა', '\u{1cd0}', '\u{20f0}', '\u{485}', '𐀀', '\u{10100}', '\u{16fe4}', '\u{1d165}', '\u{e000}', '\u{378}',
@@ -122,6 +130,14 @@ fn item_face(d: &mut Dice<'_>) -> FontBuilder {
         _ => vec![],
     };
     let font = char_font_with(family, style, weight, &held, selection, tables);
+    // 細い書体は、幅も狭い
+    let font = match style {
+        "Light" => font.table(
+            b"OS/2",
+            os2(&Os2 { weight, selection, width: 3, x_height: 500, cap_height: 700, ..Os2::default() }),
+        ),
+        _ => font,
+    };
     let one = 1 << 16;
     match shape >> 6 {
         0 => font.table(b"sbix", sbix(u16::try_from(held.chars().count() + 4).expect("少ない"), &[vec![2, 5]])),
@@ -191,7 +207,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
         let mut at = d.below(ITEM_CHARS.len());
         for k in 0..u32::try_from(d.below(24)).expect("少ない") {
             let b = usize::from(d.byte());
-            at = if b & 3 == 0 { b * 25 / 32 } else { (at & !7) + (b >> 2 & 7) };
+            at = if b & 3 == 0 { b * 26 / 32 } else { (at & !7) + (b >> 2 & 7) };
             s.text.push(ITEM_CHARS[at % ITEM_CHARS.len()]);
             match b {
                 0xf4.. => s.placed.push(k),

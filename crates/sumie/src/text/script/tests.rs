@@ -21,7 +21,7 @@ fn budget(work: u64) -> Budget<'static> {
 fn runs(text: &str) -> String {
     let b = budget(1 << 40);
     let mut out = MVec::new(&b);
-    script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, &mut out).unwrap();
+    script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
     let mut from = 0;
     let mut parts = Vec::new();
     for r in out.as_slice() {
@@ -319,6 +319,26 @@ fn font_tags() {
     assert_eq!(tags('\u{e000}'), "DFLT");
 }
 
+/// 数字と記号だけの文は、2 字目からに `x`・`y` があると、種類の決まらない並び（`DFLT`）になる（Chrome 159）。
+#[test]
+fn moved_digits_have_no_script() {
+    let run = |text: &str, moved: &[usize]| {
+        let b = budget(1 << 40);
+        let chars: Vec<_> = text.chars().enumerate().map(|(k, c)| (c, moved.contains(&k))).collect();
+        let mut out = MVec::new(&b);
+        script_runs(&b, &chars, |c| c.0, |c| c.1, &mut out).unwrap();
+        let tag = |r: &ScriptRun| font_scripts(r.script).as_slice()[0].0;
+        out.as_slice().iter().map(|r| format!("{}:{}", tag(r).escape_ascii(), r.end)).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(run("11", &[]), "latn:2");
+    assert_eq!(run("11", &[0]), "latn:2");
+    assert_eq!(run("11", &[0, 1]), "DFLT:2");
+    assert_eq!(run("1.", &[1]), "DFLT:2");
+    // ラテン文字があれば、いつもラテン文字
+    assert_eq!(run("1a", &[0, 1]), "latn:2");
+    assert_eq!(run("1é", &[1]), "latn:2");
+}
+
 #[test]
 fn work_is_linear_and_paid() {
     // 閉じ括弧ばかり・対のない括弧ばかり・種類の多い字ばかり・1 字ごとに切れる並び
@@ -326,7 +346,7 @@ fn work_is_linear_and_paid() {
         let work = |n: usize| {
             let b = budget(1 << 40);
             let mut out = MVec::new(&b);
-            script_runs(&b, &unit.chars().cycle().take(n).collect::<Vec<_>>(), |&c| c, &mut out).unwrap();
+            script_runs(&b, &unit.chars().cycle().take(n).collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
             assert!(b.max_spend() < CANCEL_INTERVAL);
             b.work()
         };
@@ -337,7 +357,7 @@ fn work_is_linear_and_paid() {
     // 上限で断る
     let b = budget(100);
     let mut out = MVec::new(&b);
-    assert!(script_runs(&b, &['漢'; 1000], |&c| c, &mut out).is_err());
+    assert!(script_runs(&b, &['漢'; 1000], |&c| c, |_| false, &mut out).is_err());
 }
 
 /// 版に入る表を凍らせる：括弧の対・全角の開き・種類の順と札。
@@ -366,8 +386,25 @@ fn work_of_small_texts() {
     let got = ["abc", "漢", "漢A", "(漢)", "A(漢)", "漢))))", "、。", "\u{965}"].map(|text| {
         let b = budget(1 << 40);
         let mut out = MVec::new(&b);
-        script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, &mut out).unwrap();
+        script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
         b.work()
     });
     assert_eq!(got, [81, 185, 306, 321, 607, 585, 269, 209]);
+}
+
+/// 覚える開き括弧は 32 個まで（Chrome 159：31 個は漢字のまま、32 個からラテン文字）。超えたら、いちばん外から忘れる。
+#[test]
+fn brackets_are_remembered_to_a_depth() {
+    let last = |n: usize| runs(&format!("漢[я{}a]", "(".repeat(n))).rsplit(' ').next().unwrap().to_string();
+    assert_eq!((last(31), last(32)), ("hani:1".into(), "latn:2".into()));
+    // 忘れたあとも、いちばん内の括弧が先に当たる
+    assert_eq!(runs(&format!("漢{}я(a)", "(".repeat(32))), "hani:33 cyrl:2 latn:1 cyrl:1");
+}
+
+/// 手がかりは初めのもの。候補を重ねて狭めたあとも、自分の種類のある字の種類を選ぶ（U+0964 と U+0BE6 は Chrome 159 と同じ）。
+#[test]
+fn hints_and_own_scripts() {
+    assert_eq!(runs("〆\u{1cf5}"), "hani:2");
+    assert_eq!(runs("\u{1cf5}〆"), "bng3:2");
+    assert_eq!(runs("\u{964}\u{be6}"), "tml3:2");
 }

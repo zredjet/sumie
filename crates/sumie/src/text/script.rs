@@ -7,7 +7,7 @@
 //! - どの種類とも使う字（数字・約物）と、前を受け継ぐ字（結合の記号）は、前に付く。頭にあれば後ろに付く
 //! - ただし、どの種類とも使う字のすぐ後ろに、使う種類の決まった記号が付いていれば、記号の種類の字とみる（`1` ＋ U+0342 はギリシャ文字）
 //! - 使う種類がいくつか決まっている字（`「`・`ー`・`、` など）は、今の候補と重ねる。重ならなければ、そこで切る。終わりに 1 つに
-//!   絞れなければ、[`ORDER`] の順で選ぶ
+//!   絞れなければ、[`ORDER`] の順で選ぶ（この順にない種類だけなら、4 文字の名前の順）
 //! - 閉じ括弧は、対になる開き括弧の種類を受ける。漢字・かな・注音の間では受けず、今の種類のまま続ける
 //! - ひらがなとかたかなは分けない（書体の札が同じ）
 //! - 字のまとまりの途中では切らない（ラテン文字にタイの記号を付けたような、つづりにならない並びだけが Chrome と違う）
@@ -187,16 +187,21 @@ impl Current {
             return s;
         }
         let listed = ORDER.iter().copied().find(|&s| self.set.has(s));
+        // 順にない種類だけが残る字は、U+10AF2（マニ文字・古ウイグル文字）と U+12550（楔形文字）だけ
         listed.or_else(|| Script::all().find(|&s| self.set.has(s))).unwrap_or(Script::COMMON)
     }
 }
 
 /// `chars`（字は `letter` で読む）を文字の種類で区切り、`out` の後ろに足す（番号は `chars` の頭から）。手間は字の数に比例する（[`cost::SCRIPT_CHAR`]・
 /// 種類がいくつかある字の [`cost::SCRIPT_SET`]・閉じ括弧の [`cost::SCRIPT_CLOSE`]）。
+///
+/// 全部がラテンとみなす字（数字・ASCII の記号など）なら、全体をラテン文字とする。ただし、2 字目からに `moved`（`x`・`y` を書いた字）があれば、
+/// ふつうの道で決める：数字と記号だけの文は、種類の決まらない並び（書体の札は `DFLT`）になる（Chrome 159）。
 pub(crate) fn script_runs<T>(
     budget: &Budget<'_>,
     chars: &[T],
     letter: impl Fn(&T) -> char,
+    moved: impl Fn(&T) -> bool,
     out: &mut MVec<'_, ScriptRun>,
 ) -> Result<(), Error> {
     let base = out.len();
@@ -204,7 +209,7 @@ pub(crate) fn script_runs<T>(
     let mut n = 0u32;
     for c in chars {
         budget.spend(cost::OP_STEP)?;
-        latin &= plain_latin(letter(c));
+        latin &= plain_latin(letter(c)) && (n == 0 || !moved(c));
         n = n.checked_add(1).ok_or_else(|| budget.too_large())?;
     }
     if n == 0 {
@@ -263,7 +268,7 @@ pub(crate) fn script_runs<T>(
             if let Some(mark) = next.map(|c| props(letter(c))).filter(|p| p.script() == Script::INHERITED) {
                 set_of(budget, mark, &mut set)?;
             }
-            if set.is_empty() && matched.is_none() && wide_open(c) {
+            if set.is_empty() && wide_open(c) {
                 for s in [Script::BOPO, Script::HANG, Script::HANI, Script::KANA, Script::YIII] {
                     set.add(s);
                 }

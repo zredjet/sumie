@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
             font: FontQuery {
                 families: &s.families,
                 weight: s.weight,
-                stretch: 100.0,
+                stretch: s.stretch(),
                 slope: match s.slope {
                     SelectSlope::Normal => FontSlope::Normal,
                     SelectSlope::Italic => FontSlope::Italic,
