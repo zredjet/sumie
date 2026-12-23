@@ -396,7 +396,8 @@ fn animation(local: &[u8]) -> bool {
 }
 
 /// 幾何のプロパティのプレゼンテーション属性を、この要素で読むか（`outer` は外側の svg か）。use・symbol・入れ子の svg の
-/// width・height は XML の属性で、CSS のプロパティにしない（SVG 2 の geometry・Chrome と同じ。木を作る段が属性として読む）。
+/// width・height は XML の属性で、CSS のプロパティにしない（SVG 2 の geometry・Chrome と同じ。木を作る段が属性として読む。
+/// Chrome は `use` の写しの symbol だけ、その属性か use の属性を計算した値にも持つ：子の `inherit` が受けないのは既知の差）。
 fn geometry_ok(local: &[u8], name: &[u8], outer: bool) -> bool {
     match name {
         b"x" | b"y" => matches!(local, b"rect" | b"image" | b"foreignObject" | b"svg" | b"use" | b"symbol"),
