@@ -782,12 +782,12 @@ fn wraps(p: &PlanPrim) -> bool {
 }
 
 /// 入り `j` の地図が中身そのものか：SourceGraphic か、それをじかに読む折り返さない feTile（Chrome は、同じ空間の中身を読むこの
-/// feTile を切らない。ADR-208 (6)(p)）。
+/// feTile を切らない。ADR-208 (6)(p)）。要る範囲が空なら、折り返すものがない。
 fn own_map(prims: &[PlanPrim], inputs: &[u32], j: u32) -> bool {
     j == IN_SOURCE_GRAPHIC
         || prims.get(j as usize).is_some_and(|q| {
             q.kind == K_TILE
-                && q.edge == 2
+                && (q.edge == 2 || q.crop.is_empty())
                 && q.linear == 0
                 && super::inputs_of(q, inputs).first() == Some(&IN_SOURCE_GRAPHIC)
         })

@@ -778,14 +778,17 @@ fn undecided_contents_use_the_drawn_box() {
 /// 中身そのものの地図：SourceGraphic と、それをじかに読む、折り返さない sRGB の feTile だけ。
 #[test]
 fn only_plain_tiles_of_the_source_are_the_source_itself() {
-    let own = |edge: u8, linear: u8, from: u32| {
+    let read = |need: PixelBox, edge: u8, linear: u8, from: u32| {
         let mut p = prim(K_TILE, bx(0, 0, 9, 9));
-        (p.edge, p.linear, p.inputs) = (edge, linear, [0, 1]);
+        (p.crop, p.edge, p.linear, p.inputs) = (need, edge, linear, [0, 1]);
         own_map(&[p], &[from], 0)
     };
+    let own = |edge, linear, from| read(bx(0, 0, 9, 9), edge, linear, from);
     assert!(own(2, 0, IN_SOURCE_GRAPHIC));
     assert_eq!([own(0, 0, IN_SOURCE_GRAPHIC), own(1, 0, IN_SOURCE_GRAPHIC), own(2, 1, IN_SOURCE_GRAPHIC)], [false; 3]);
     assert!(!own(2, 0, IN_SOURCE_ALPHA));
+    // 要る範囲が空のタイルも同じ
+    assert_eq!([0, 1].map(|linear| read(PixelBox::EMPTY, 0, linear, IN_SOURCE_GRAPHIC)), [true, false]);
     assert_eq!([IN_SOURCE_GRAPHIC, IN_SOURCE_ALPHA].map(|j| own_map(&[], &[], j)), [true, false]);
 }
 
