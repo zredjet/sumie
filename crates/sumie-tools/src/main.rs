@@ -80,7 +80,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   kura-compat --kura <一覧> [--dir <SVG の根>]                           Kura の SvgCodec の結果と照らす（NFR-10）
   render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
-  check-aat [--fonts system|none|<フォルダ>] [--filter 名の一部] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]   AAT の組版を hb-shape と harfrust で照らす（M5 の単位 K。LC_ALL=en_US.UTF-8 が要る）
+  check-aat [--fonts system|assets|none|<フォルダ>] [--filter 名の一部] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]   AAT の組版を hb-shape と harfrust で照らす（M5 の単位 K と M6 の単位 M。assets は macOS があとから落とす書体。LC_ALL=en_US.UTF-8 が要る）
   check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges] [--against skrifa [--jobs N]] | --hostile [--repeat N]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）。--against skrifa は、名前・値・全部の字の字形を skrifa と照らし、違いがあれば誤り。--hostile は、手間を使い切ろうとする自作の書体で、1 単位が 2 ns を超えないかを見る
   check-outlines [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--out <file>]
                                                                          字形の輪郭を skrifa と照らす（M5 の単位 G。既定は --fonts system --jobs 4。<dir> はフォルダの直下の ttf・otf・ttc だけ）。理由の分からない違い・壊れた字形・上限に当たる字形・読めない書体があれば誤り

@@ -6213,7 +6213,28 @@ pub fn aat_hidden(c: char) -> bool {
     crate::unicode::props(c).ignorable()
 }
 
-/// 前の字に続く字か：`trak` の量を足さず、裏返すときに前の字と離さない（`text::aat` の「使い方」の 0・5）。`before` は 1 つ前の字、`flag` は国旗の組の 1 つ目を見たか。
+/// 字（L の分類）でなく、前後の字と関わらない字か、国旗の字：本来が右から左の文字の種類の、字のない区切りを作る字。
+pub fn aat_bare(c: char) -> bool {
+    use crate::unicode::{Break, props};
+    let p = props(c);
+    !letter(p.category()) && (c == ' ' || aat_alone(c) || p.grapheme_break() == Break::RegionalIndicator)
+}
+
+fn letter(c: crate::unicode::Category) -> bool {
+    use crate::unicode::Category;
+    matches!(c, Category::Lu | Category::Ll | Category::Lt | Category::Lm | Category::Lo)
+}
+
+/// 本来が右から左の文字の種類の、左から右に組む区切り `text` を、裏返して右から左に組むか（`text::aat` の「使い方」の 0）：十進の数字か国旗の字が
+/// あって、字（L の分類）がなければ、裏返さず、左から右のまま組む。
+pub fn aat_turns(text: &str) -> bool {
+    use crate::unicode::{Break, Category, props};
+    let number = |c: char| props(c).category() == Category::Nd || props(c).grapheme_break() == Break::RegionalIndicator;
+    text.chars().any(|c| letter(props(c).category())) || !text.chars().any(number)
+}
+
+/// 前の字に続く字か：`trak` の量を足さず、裏返すときに前の字と離さない（`text::aat` の「使い方」の 0・5）。`before` は 1 つ前の字、`flag` は
+/// 国旗の組の 1 つ目を見たか。
 fn aat_inner(before: Option<char>, flag: &mut bool, c: char) -> bool {
     use crate::unicode::{Break, props};
     let p = props(c);
@@ -6225,8 +6246,7 @@ fn aat_inner(before: Option<char>, flag: &mut bool, c: char) -> bool {
 }
 
 /// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを組む（単位 K・M の照らしと変異の試験の口）。字形は、左から順に渡す（右から
-/// 左でも）。確かめること：字形の数が頭打ちの内・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内・歩数が
-/// 持ち分の内。
+/// 左でも）。確かめること：字形の数が頭打ちの内・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内。
 pub fn aat_shape(
     fonts: &crate::FontSet,
     face: usize,
