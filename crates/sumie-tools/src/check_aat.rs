@@ -436,7 +436,7 @@ fn hidden(rng: &mut ChaCha, all: &[char], chars: &[char], count: u64) -> Vec<Str
     // 異体字の印は、前の字の字形を選び直しうる（H の仕事）
     let variation = |c: char| matches!(u32::from(c), 0x180b..=0x180d | 0x180f | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef);
     let pool: Vec<char> = all.iter().copied().filter(|&c| aat_hidden(c) && !variation(c)).collect();
-    let none = pool.is_empty() || !chars.contains(&' ');
+    let none = pool.is_empty() || !all.contains(&' ');
     let one = |_| {
         let near = 60.min(chars.len());
         let from = (rng.below(chars.len() as u64) as usize).min(chars.len() - near);
@@ -452,8 +452,8 @@ fn hidden(rng: &mut ChaCha, all: &[char], chars: &[char], count: u64) -> Vec<Str
     (0..if none { 0 } else { count }).map(one).collect()
 }
 
-/// 右から左の字だけの乱数の並びと、「字＋記号」の並び（書体に字がなければ、どちらも空）。
-fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 2] {
+/// 右から左の字だけの乱数の並びと、「字＋記号」の並びと、見えない字を混ぜた並び（書体に字がなければ、どれも空）。
+fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 3] {
     let chars: Vec<char> = all.iter().copied().filter(|&c| aat_rtl(c)).collect();
     let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c, true)).collect();
     if chars.is_empty() {
@@ -472,7 +472,8 @@ fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 2] {
     let words = (0..count).map(|_| one(rng)).collect();
     // U+0640 は文字の種類が Common：それと記号だけの並びは、hb-shape が左から右の文とみなす
     let strong = |w: &String| w.chars().any(|c| c != '\u{640}' && aat_rtl(c));
-    [words, marked(rng, &chars, &marks, count)].map(|w: Vec<String>| w.into_iter().filter(strong).collect())
+    [words, marked(rng, &chars, &marks, count), hidden(rng, all, &chars, count)]
+        .map(|w: Vec<String>| w.into_iter().filter(strong).collect())
 }
 
 /// ファイルの中の、AAT の表で置き換える書体の全部。
@@ -513,12 +514,16 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         let job =
             |positions, marks| Job { name: name.clone(), face: face(), positions, marks, whole: true, rtl: false };
         let all: Vec<char> = font.charmap().mappings().filter_map(|m| char::from_u32(m.0)).collect();
-        // 右から左の字だけの並びと、「字＋記号」の並び
-        let [words, with_marks] =
-            turned(&mut ChaCha::from_u64(seed ^ u64::from(index) << 32 ^ 1 << 63), &all, texts * 3);
-        for (words, positions) in [(words, positions), (with_marks, kerx)].iter().filter(|w| !w.0.is_empty()) {
+        let feature_tags: Vec<&str> = TAGS.split(' ').collect();
+        // 右から左の字だけの並びと、「字＋記号」・見えない字の並び
+        let mut rng = ChaCha::from_u64(seed ^ u64::from(index) << 32 ^ 1 << 63);
+        let [words, with_marks, with_hidden] = turned(&mut rng, &all, texts * 3);
+        let kinds = [(words, positions), (with_marks, kerx), (with_hidden, positions)];
+        for (words, positions) in kinds.iter().filter(|w| !w.0.is_empty()) {
+            let extra: Vec<_> = (0..sets).map(|_| random_set(&mut rng, &feature_tags)).collect();
+            let every = SETS.iter().copied().chain(extra.iter().map(Vec::as_slice));
             let inputs: Vec<Input> =
-                SETS.iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
+                every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
             compare(&Job { rtl: true, ..job(*positions, true) }, &inputs, out)?;
         }
         let chars: Vec<char> = all.iter().copied().filter(|&c| aat_plain(c)).collect();
@@ -540,9 +545,8 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         let mut inputs: Vec<Input> =
             SETS.iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
         // 同じ組はまとめて 1 度の起動で組むので、組の数を絞り、決まった文と乱数の並びのいくつかに当てる
-        let tags: Vec<&str> = TAGS.split(' ').collect();
         for _ in 0..sets {
-            let set = random_set(&mut rng, &tags);
+            let set = random_set(&mut rng, &feature_tags);
             inputs.extend(words.iter().take(16).map(|w| input(w.clone(), &set, Some(SIZE))));
         }
         // めずらしい所に当たる入力。記号があれば、記号の入力といっしょに
@@ -552,7 +556,6 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             .partition(|i| i.text.chars().any(|c| aat_mark(c, false)));
         out.cases += with_marks.len() + plain.len();
         inputs.extend(plain);
-        let feature_tags = tags;
         // `ltag` の言語（と、その地域つき）
         let tags = font.table_data(Tag::new(b"ltag")).map(|d| languages(d.as_ref())).unwrap_or_default();
         for lang in tags.iter().flat_map(|t| [t.clone(), format!("{t}-XX")]) {
