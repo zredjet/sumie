@@ -453,6 +453,80 @@ fn long_lists_with_folded_css_functions_are_drawn() {
 
 // ---- feDisplacementMap（M4 の単位 E2c） ----
 
+/// 途方もない scale の feDisplacementMap：1 画素の手間は scale に依らない。読む箱は scale だけ広がるが、中身の層は中身の箱までなので、
+/// 小さな中身なら描く（ずれた先に中身がなければ透明）。要る範囲いっぱいの中身は、描く段の手間の見積もりで断る。
+#[test]
+fn huge_displacements_stay_within_estimates() {
+    let region = r#"filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6" height="2e6""#;
+    let bomb = |w: u32, prims: &str| {
+        svg(
+            w,
+            &format!(
+                r##"<filter id="f" {region}>{prims}</filter><rect width="{w}" height="{w}" fill="#c08040" filter="url(#f)"/>"##
+            ),
+        )
+    };
+    let own = |scale: &str| {
+        format!(
+            r#"<feDisplacementMap in2="SourceGraphic" scale="{scale}" xChannelSelector="R" yChannelSelector="G" result="r"/>"#
+        )
+    };
+    for scale in ["100", "-333.3", "1e39", "1e300"] {
+        assert_eq!(run(scale, &bomb(256, &own(scale))), DRAWN, "{scale}");
+    }
+    for scale in ["1e4", "1e6", "8388608", "-1e9", "3e38"] {
+        assert_eq!(run(scale, &bomb(256, &own(scale))), BLANK, "{scale}");
+    }
+    // ずれが 0 の地図（α がちょうど 0.5）・届かない地図
+    let half =
+        r#"<feFlood flood-opacity=".5" result="k"/><feDisplacementMap in="SourceGraphic" in2="k" scale="3e38"/>"#;
+    assert_eq!(run("half", &bomb(64, half)), DRAWN);
+    let far = r#"<feFlood x="-9e5" y="-9e5" width="1" height="1" result="k"/><feDisplacementMap in="SourceGraphic" in2="k" scale="30"/>"#;
+    assert_eq!(run("far", &bomb(64, far)), DRAWN);
+    // 拡大した群の下（f32 の外へ出る大きさは透明）・回した群の下（局所の面）
+    let under = |t: &str, scale: &str| {
+        svg(
+            64,
+            &format!(
+                r##"<filter id="f" {region}>{}</filter><g transform="{t}"><rect width="7" height="7" fill="#c08040" filter="url(#f)"/></g>"##,
+                own(scale)
+            ),
+        )
+    };
+    assert_eq!(run("scale 9", &under("scale(9)", "3")), DRAWN);
+    assert_eq!(run("scale 9 1e38", &under("scale(9)", "1e38")), Seen::Skipped);
+    assert_eq!(run("rotate", &under("translate(20 9) rotate(30) scale(5)", "3")), DRAWN);
+    assert_eq!(run("rotate 1e6", &under("translate(20 9) rotate(30) scale(5)", "1e6")), BLANK);
+    // 要る範囲いっぱいの中身
+    let wide = |scale: &str| {
+        svg(
+            256,
+            &format!(
+                r##"<filter id="f" {region}>{}</filter><rect x="-1e6" y="-1e6" width="2e6" height="2e6" fill="#c08040" filter="url(#f)"/>"##,
+                own(scale)
+            ),
+        )
+    };
+    assert_eq!(run("wide 100", &wide("100")), DRAWN);
+    assert_eq!(run("wide 1e6", &wide("1e6")), Seen::Refused(Stage::Render, Resource::Work));
+    // 連ね（途方もない scale の連ねは、途中の値の箱が広がって手間で断る）
+    assert_eq!(run("disp × 3", &bomb(64, &own("9").repeat(3))), DRAWN);
+    assert_eq!(run("disp 1e6 × 3", &bomb(64, &own("1e6").repeat(3))), Seen::Refused(Stage::Render, Resource::Work));
+    assert_eq!(run("disp × 40", &bomb(256, &own("9").repeat(40))), DRAWN);
+    assert_eq!(run("disp × 3000", &bomb(256, &own("9").repeat(3000))), Seen::Refused(Stage::Render, Resource::Work));
+    // 入りの多い feMerge と並んでも、1 回の払いが中止の間隔を超えない（入りごとに払う。1 回目のレビュー）
+    let merge = |n: usize| {
+        let nodes = "<feMergeNode/>".repeat(n);
+        svg(
+            16,
+            &format!(
+                r##"<filter id="f"><feMerge result="k">{nodes}</feMerge><feDisplacementMap in="SourceGraphic" in2="k" scale="9"/></filter><rect width="8" height="8" fill="#08f" filter="url(#f)"/>"##
+            ),
+        )
+    };
+    assert_eq!(run("merge × 20000", &merge(20_000)), DRAWN);
+}
+
 // ---- 照明（M4 の単位 E2d） ----
 
 /// 照明は中身の外も部分領域の全体を塗るので、±1e6 の領域でも手間は要る範囲（キャンバスと、連ねた段ごとの 1 画素の隣）に比例し、

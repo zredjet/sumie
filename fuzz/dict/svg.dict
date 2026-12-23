@@ -212,6 +212,12 @@
 " edgeMode=\"none\""
 " preserveAlpha=\"true\""
 # feDisplacementMap（M4 の単位 E2c）
+"<feDisplacementMap "
+" in2=\""
+" scale=\""
+" xChannelSelector=\"R\""
+" yChannelSelector=\"G\""
+" yChannelSelector=\"A\""
 
 # 照明（M4 の単位 E2d）
 "<feDiffuseLighting "

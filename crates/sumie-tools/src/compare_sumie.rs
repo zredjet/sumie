@@ -585,8 +585,8 @@ const KNOWN: &[Known] = &[
     // feConvolveMatrix を描くようになって集まりに入った（M4 の E2b）
     rule("tests/svg/m4/e2b/known.svg", CONV_KNOWN, 0.17950, 0.17125, 255, 11186),
     rule("tests/svg/m4-probe/conv-area-289-lin.svg", CONV_AREA_LIN, 0.64000, 0.64000, 255, 6400),
-    // feDisplacementMapを描くようになって集まりに入った（M4 の E2c）
-
+    // feDisplacementMap を描くようになって集まりに入った（M4 の E2c）
+    rule("tests/svg/m4/e2c/known.svg", DISP_KNOWN, 0.06934, 0.04239, 255, 1057),
     // 照明を描くようになって集まりに入った（M4 の E2d）
     rule("tests/svg/m4/e2d/known.svg", LIGHT_KNOWN, 0.03101, 0.20744, 0, 598),
     // feTurbulenceを描くようになって集まりに入った（M4 の E2e）
@@ -619,7 +619,8 @@ const CONV_KNOWN: &str = "ADR-213 (4)(a)(b)：あふれうる大きさの値（�
 /// 面積が 256 を超える核（ADR-198 (4)(e)・ADR-213 (4)(d)）。
 const CONV_AREA_LIN: &str = "ADR-198 (4)(e)・ADR-213 (4)(d)：面積（order の積）が 256 を超える feConvolveMatrix は透明に描く（sRGB の Chrome と同じ）。linearRGB の filter の Chrome は入力を変換しないまま戻す（崩れた絵。真似ない）";
 
-// feDisplacementMapの既知の差（M4 の E2c）
+/// feDisplacementMap の既知の差を並べた枚（ADR-214 (6)）。
+const DISP_KNOWN: &str = "ADR-214 (6)：地図が届くかの決めが Chrome と逆になり、−scale/2 と +scale/2 の逆の側へ動く形：端の画素を延ばす核に通した、中身を置く層の外へはみ出す決まった色（(d)。Chrome は全体をその色とみなす）・要る範囲の違う 2 つの所が同じ重ねを読む形（(f)。Chrome は読み手ごとに決める）・値の 0 の色の行列を erode に通した地図の境の隙間（(d)）・領域の外へ出た中身を核に通した地図（(o)）";
 
 // 照明の既知の差（M4 の E2d）
 /// 照明の既知の差を集めた 1 枚（ADR-215 (8)）。
