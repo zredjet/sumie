@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="280" font-family="Noto Sans" font-size="20.5">
+  <text x="10" y="30"><tspan font-weight="100">100 </tspan><tspan font-weight="200">200 </tspan><tspan font-weight="300">300 </tspan><tspan font-weight="400">400 </tspan><tspan font-weight="500">500 </tspan></text>
+  <text x="10" y="60"><tspan font-weight="600">600 </tspan><tspan font-weight="700">700 </tspan><tspan font-weight="800">800 </tspan><tspan font-weight="900">900 </tspan></text>
+  <text x="10" y="90"><tspan font-weight="normal">normal </tspan><tspan font-weight="bold">bold </tspan><tspan font-weight="350">350 </tspan><tspan font-weight="1000">1000 </tspan><tspan font-weight="0">0 (bad)</tspan></text>
+  <text x="10" y="120" font-weight="300">300 <tspan font-weight="bolder">bolder <tspan font-weight="bolder">bolder</tspan></tspan> <tspan font-weight="lighter">lighter</tspan></text>
+  <text x="10" y="150" font-weight="900">900 <tspan font-weight="lighter">lighter <tspan font-weight="lighter">lighter</tspan></tspan></text>
+  <text x="10" y="180" font-style="italic">italic <tspan font-style="normal">normal</tspan> <tspan font-style="oblique">oblique</tspan></text>
+  <text x="10" y="210" style="font-style:oblique 20deg">oblique 20deg</text>
+  <text x="10" y="240" font-stretch="condensed">condensed has no face here</text>
+  <text x="10" y="270" font-weight="300" font-style="italic">light italic takes the italic face</text>
+</svg>

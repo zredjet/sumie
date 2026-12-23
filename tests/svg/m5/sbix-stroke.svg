@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" font-family="'CFF Outlines and SBIX'" font-size="60.5">
+  <text x="10" y="70" stroke="#c00">B</text>
+  <text x="80" y="70" fill="none" stroke="#06c" stroke-width="2">B</text>
+  <text x="150" y="70" font-weight="bold">B</text>
+</svg>

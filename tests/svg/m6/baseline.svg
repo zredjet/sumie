@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="360" font-family="Noto Sans" font-size="20.5">
+  <path d="M0 40H400M0 90H400M0 140H400M0 190H400M0 240H400M0 290H400M0 340H400" stroke="#ccc"/>
+  <text x="10" y="40">xgA</text>
+  <text x="60" y="40" dominant-baseline="middle">middle</text>
+  <text x="150" y="40" dominant-baseline="central">central</text>
+  <text x="240" y="40" dominant-baseline="hanging">hanging</text>
+  <text x="10" y="90" dominant-baseline="mathematical">mathematical</text>
+  <text x="160" y="90" dominant-baseline="ideographic">ideographic</text>
+  <text x="290" y="90" dominant-baseline="alphabetic">alphabetic</text>
+  <text x="10" y="140" dominant-baseline="text-before-edge">text-before</text>
+  <text x="140" y="140" dominant-baseline="text-after-edge">text-after</text>
+  <text x="260" y="140" dominant-baseline="auto">auto</text>
+  <text x="10" y="190">x<tspan alignment-baseline="middle">middle</tspan>x<tspan alignment-baseline="hanging">hanging</tspan>x<tspan alignment-baseline="before-edge">before</tspan>x<tspan alignment-baseline="after-edge">after</tspan></text>
+  <text x="10" y="240">x<tspan alignment-baseline="central">central</tspan>x<tspan alignment-baseline="mathematical">math</tspan>x<tspan alignment-baseline="ideographic">ideo</tspan>x<tspan alignment-baseline="baseline">base</tspan></text>
+  <text x="10" y="290">x<tspan baseline-shift="sub">sub</tspan>x<tspan baseline-shift="super">super</tspan>x<tspan baseline-shift="8">8</tspan>x<tspan baseline-shift="-50%">-50%</tspan>x<tspan baseline-shift=".5em">.5em</tspan>x<tspan baseline-shift="baseline">baseline</tspan></text>
+  <text x="10" y="340">x<tspan baseline-shift="super" font-size="70%">2<tspan baseline-shift="super">3</tspan></tspan> <tspan dominant-baseline="middle">middle <tspan font-size="30.5">big</tspan></tspan> <tspan baseline-shift="super" dy="5">dy 5</tspan></text>
+</svg>

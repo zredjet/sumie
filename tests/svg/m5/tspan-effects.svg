@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="280" font-family="Noto Sans" font-size="30.5" font-weight="bold">
+  <defs>
+    <filter id="f"><feGaussianBlur stdDeviation="1.5"/></filter>
+    <mask id="m"><linearGradient id="w"><stop stop-color="#fff"/><stop offset="1"/></linearGradient><rect width="400" height="280" fill="url(#w)"/></mask>
+    <clipPath id="c"><rect y="135" width="400" height="8"/></clipPath>
+  </defs>
+  <rect y="190" width="400" height="40" fill="#fc0"/>
+  <text x="10" y="40" stroke="#c00" stroke-width="4">a <tspan opacity=".4">opacity</tspan> after</text>
+  <text x="10" y="80">a <tspan filter="url(#f)">filter</tspan> after</text>
+  <text x="10" y="115">a <tspan mask="url(#m)">mask here</tspan> after</text>
+  <text x="10" y="150">a <tspan clip-path="url(#c)">clip path</tspan> after</text>
+  <text x="10" y="185" xml:space="preserve">a <a opacity=".4" xlink:href="#c">link</a> <tspan opacity=".5" fill="#c00">out<tspan opacity=".5">in</tspan></tspan></text>
+  <text x="10" y="222" fill="#06c">a <tspan style="mix-blend-mode:multiply">multiply</tspan> after</text>
+  <text x="10" y="265" opacity=".5" filter="url(#f)">the whole text</text>
+</svg>

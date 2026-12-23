@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Noto Sans" font-size="20.5">
+  <text x="10 40 70 100" y="30 26 30 34">ABCDrest follows</text>
+  <text x="10" y="60" dx="0 5 10 -5" dy="0 4 -8 4">ABCDrest follows</text>
+  <text x="10 50 90" y="90" rotate="0 20 40 -20">ABCDlast one repeats</text>
+  <text x="10 60 110 160" y="120">a  b
+    c   d</text>
+  <text x="10 40 70 100" y="150">&#x65;&#x301;x&#x6f;&#x308;y marks</text>
+  <text x="10 60" y="180" font-family="Noto Serif">ffi <tspan x="80 90 130">ffi ffi</tspan></text>
+  <text x="10" y="210" rotate="10">A<tspan rotate="-10 30">BCD</tspan>E<tspan>F</tspan>G</text>
+  <text x="10 40 70 100 130 160" y="240">A<tspan x="50 80">BC</tspan>D<tspan dx="8" dy="-6">EF</tspan>G</text>
+  <text x="10" y="270">one<tspan x="80">two</tspan><tspan x="150" y="280">three</tspan><tspan y="260"> four</tspan></text>
+  <text x="5%" y="300" dx="1em">percent <tspan dx="2ex">and em</tspan> <tspan dx="5%">5%</tspan></text>
+  <text x="10, 40,70 ,100" y="322">LIST<tspan x="">bad x</tspan></text>
+</svg>

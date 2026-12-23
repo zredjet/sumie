@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" font-family="Noto Serif" font-size="20.5">
+  <text x="10" y="30">office <tspan letter-spacing="5">office</tspan> office</text>
+  <text x="10" y="60" letter-spacing="-2">negative office</text>
+  <text x="10" y="90" letter-spacing=".2em">.2em <tspan font-size="30.5">inherits px</tspan></text>
+  <text x="10" y="120" letter-spacing="10%">10% <tspan font-size="30.5">inherits %</tspan></text>
+  <text x="10" y="150" word-spacing="20">word spacing <tspan word-spacing="0">zero here</tspan></text>
+  <text x="10" y="180" word-spacing="-5" letter-spacing="1">both of them at once</text>
+  <text x="10" y="210" word-spacing="100%">word 100% and no&#xa0;break</text>
+  <text x="10" y="240" letter-spacing="0">0 keeps ffi, <tspan letter-spacing="normal">normal ffi</tspan></text>
+  <text x="10" y="265" letter-spacing="4">e&#x301;a&#x302; marks stay</text>
+  <text x="10" y="290" letter-spacing="bad">bad is dropped</text>
+</svg>

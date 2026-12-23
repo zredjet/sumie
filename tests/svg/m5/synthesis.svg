@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Noto Serif" font-size="24.5">
+  <text x="10" y="35">regular <tspan font-weight="bold">bold</tspan> <tspan font-style="italic">italic</tspan> <tspan font-weight="bold" font-style="italic">both</tspan></text>
+  <text x="10" y="70" font-weight="bold" style="font-synthesis:none">none <tspan font-style="italic">of them</tspan></text>
+  <text x="10" y="105" font-weight="bold" font-style="italic" style="font-synthesis:weight">weight only</text>
+  <text x="200" y="105" font-weight="bold" font-style="italic" style="font-synthesis-weight:none">style only</text>
+  <text x="10" y="140" font-weight="500">500 not, <tspan font-weight="600">600 bold</tspan></text>
+  <text x="10" y="175" font-family="Noto Sans" font-weight="bold" font-style="italic">Sans: italic face, bold made</text>
+  <text x="10" y="210" font-family="'Mplus 1p'"><tspan font-weight="bold">太字</tspan>と<tspan font-style="italic">斜体</tspan>と<tspan font-weight="bold" font-style="italic">両方</tspan></text>
+  <text x="10" y="245" font-family="Roboto Flex" font-variant="small-caps">Small Caps 123 Made <tspan style="font-synthesis:none">Not Made</tspan></text>
+  <text x="10" y="280" font-family="'Mplus 1p'" font-variant="small-caps">Small Caps と éß ﬁ</text>
+  <text x="10" y="318" font-size="30.5" font-weight="bold" fill="none" stroke="#c00">Outline</text>
+  <text x="200" y="318" font-size="30.5" font-weight="bold" style="font-style:oblique 30deg">30deg</text>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="270" font-family="Source Sans Pro" font-size="22.5">
+  <text x="10" y="30">AVATo Ty <tspan style="font-kerning:none">AVATo Ty</tspan> <tspan style="font-kerning:normal">AVATo Ty</tspan></text>
+  <text x="10" y="60" style="font-feature-settings:'smcp'">smcp <tspan style="font-feature-settings:normal">normal</tspan></text>
+  <text x="200" y="60" style="font-feature-settings:'onum' 1,'zero' on">onum zero 1230</text>
+  <text x="10" y="90" style="font-feature-settings:'liga' 0">office <tspan style="font-feature-settings:'kern' off">AVATo Ty</tspan></text>
+  <text x="200" y="90" style="font-feature-settings:'aalt' 2">aalt 2: agl1</text>
+  <text x="10" y="120" style="font-feature-settings:'ss01','cv02' 1">ss01 cv02 agl</text>
+  <text x="200" y="120" style="font-feature-settings:'zzzz',bad">bad: agl1</text>
+  <text x="10" y="150" font-variant="small-caps" style="font-feature-settings:'smcp' 0">Settings Win</text>
+  <text x="200" y="150" style="font-feature-settings:'case'">(H-H) case</text>
+  <text x="10" y="180" style="font-feature-settings:'sups'">x123 <tspan style="font-feature-settings:'subs'">x123</tspan> <tspan style="font-feature-settings:'numr'">x123</tspan></text>
+  <text x="10" y="210" style="font-feature-settings:'frac'">1/2 <tspan style="font-feature-settings:normal">in <tspan style="font-feature-settings:'frac'">3/4</tspan> 5/6</tspan></text>
+  <text x="10" y="240" style="font-feature-settings:'vert'">vert has no effect here</text>
+  <text x="10" y="262" font-size="16.5">office: A<tspan>V</tspan>A across a tspan</text>
+</svg>

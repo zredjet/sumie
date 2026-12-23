@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="150" font-family="Noto Sans" font-size="20.5">
+  <defs><path id="p" d="M10 60H390"/><rect id="r" x="20" y="90" width="300" height="50"/></defs>
+  <text><textPath path="M10 30Q200 0 390 30">path attribute of SVG 2</textPath></text>
+  <text><textPath xlink:href="#p" side="right">side right of SVG 2</textPath></text>
+  <text><textPath xlink:href="#r">along a rect of SVG 2</textPath></text>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="280" font-family="Noto Serif" font-size="20.5">
+  <text x="10" y="30">auto: office AVATo</text>
+  <text x="10" y="60" text-rendering="optimizeSpeed">optimizeSpeed: office AVATo</text>
+  <text x="10" y="90" text-rendering="optimizeLegibility">optimizeLegibility: office AVATo</text>
+  <text x="10" y="120" text-rendering="geometricPrecision">geometricPrecision: office AVATo</text>
+  <g transform="scale(.37)" font-size="55.4">
+    <text x="27" y="410">scaled .37: office AVATo</text>
+    <text x="27" y="490" text-rendering="geometricPrecision">precise .37: office AVATo</text>
+  </g>
+  <text x="10" y="215" text-rendering="optimizeSpeed" letter-spacing="1">speed and spacing: office</text>
+  <text x="10" y="245" text-rendering="optimizeSpeed" style="font-variant-ligatures:common-ligatures">speed, liga on: office</text>
+  <text x="10" y="272" shape-rendering="crispEdges">crispEdges has no effect</text>
+</svg>

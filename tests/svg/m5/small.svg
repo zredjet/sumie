@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" font-family="Noto Sans">
+  <text x="10" y="20" font-size="8">8: Sphinx of black quartz, judge my vow 0123456789</text>
+  <text x="10" y="36" font-size="9">9: Sphinx of black quartz, judge my vow 0123456789</text>
+  <text x="10" y="52" font-size="10">10: Sphinx of black quartz, judge my vow 012345</text>
+  <text x="10" y="70" font-size="12">12: Sphinx of black quartz, judge my vow</text>
+  <text x="10" y="90" font-size="14">14: Sphinx of black quartz, judge my vow</text>
+  <text x="10" y="112" font-size="16">16: Sphinx of black quartz, judge</text>
+  <text x="10" y="136" font-size="18">18: Sphinx of black quartz, judge</text>
+  <text x="10" y="154" font-size="12" fill="none" stroke="#333" stroke-width=".4">stroked 12: Sphinx of black quartz</text>
+  <text x="10" y="170" font-size="4">4: Sphinx of black quartz, judge my vow 0123456789</text>
+  <text x="200" y="170" font-size=".8">.8: Sphinx of black quartz, judge my vow 0123456789</text>
+  <g transform="scale(.1)"><text x="100" y="1900" font-size="120" font-family="'Mplus 1p'">120 を 0.1 倍：小さい字の和文</text></g>
+</svg>

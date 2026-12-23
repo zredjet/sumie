@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260" font-family="'Mplus 1p'" font-size="24.5">
+  <path d="M10 0V260" stroke="#ccc"/>
+  <text x="10" y="35">「あ」「い」、（う）。「え」</text>
+  <text x="10" y="70" style="text-spacing-trim:space-all">「あ」「い」、（う）。「え」</text>
+  <text x="10" y="105" style="text-spacing-trim:trim-start">「あ」「い」、（う）。「え」</text>
+  <text x="10" y="140" style="text-spacing-trim:normal">「（あ）」、。・【い】</text>
+  <text x="10" y="175">「あ」<tspan fill="#c00">「い」</tspan><tspan font-size="30.5">「う」</tspan></text>
+  <text x="10" y="210" letter-spacing="3">「あ」「い」</text>
+  <text x="200" y="210" style="font-kerning:none">「あ」「い」</text>
+  <text x="10" y="245">、、。。「「」」：：；・・</text>
+</svg>

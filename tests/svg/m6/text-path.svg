@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="20.5">
+  <defs>
+    <path id="wave" d="M10 60C60 0 110 0 160 60S290 90 390 30"/>
+    <path id="line" d="M10 120H190M210 120H390"/>
+    <path id="ring" d="M110 220a50 50 0 1 1 -100 0a50 50 0 1 1 100 0z"/>
+    <path id="moved" d="M0 0L150 40" transform="translate(150 170)"/>
+    <path id="short" d="M330 170V250"/>
+    <path id="scaled" d="M10 310H390" pathLength="100"/>
+  </defs>
+  <g fill="none" stroke="#ccc"><use xlink:href="#wave"/><use xlink:href="#line"/><use xlink:href="#ring"/><use xlink:href="#moved"/><use xlink:href="#short"/><use xlink:href="#scaled"/></g>
+  <text><textPath xlink:href="#wave">Along a curve with <tspan fill="#c00" dy="-6">a raised</tspan><tspan dy="6"> tspan</tspan></textPath></text>
+  <text><textPath xlink:href="#line" startOffset="50%" text-anchor="middle">over a gap in the path</textPath></text>
+  <text font-size="16.5"><textPath xlink:href="#ring" startOffset="25%">around a closed circle it stops</textPath></text>
+  <text><textPath xlink:href="#moved" startOffset="20">transform</textPath> after it</text>
+  <text><textPath xlink:href="#short">too long for it</textPath></text>
+  <text><textPath xlink:href="#scaled" startOffset="50">pathLength 50</textPath></text>
+  <text x="40"><textPath xlink:href="#scaled">x 40</textPath></text>
+  <text x="10" y="150"><textPath xlink:href="#none">NO PATH</textPath></text>
+</svg>

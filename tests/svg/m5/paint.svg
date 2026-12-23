@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="40.5" font-weight="bold">
+  <defs>
+    <linearGradient id="g"><stop stop-color="#c00"/><stop offset=".5" stop-color="#fc0"/><stop offset="1" stop-color="#06c"/></linearGradient>
+    <linearGradient id="u" gradientUnits="userSpaceOnUse" x1="0" y1="60" x2="0" y2="100"><stop offset=".5" stop-color="#090"/><stop offset=".5" stop-color="#9c9"/></linearGradient>
+    <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#fd9"/><circle cx="4" cy="4" r="2.5" fill="#c30"/></pattern>
+    <pattern id="b" width=".1" height=".25"><rect width="10" height="6" fill="#36c"/></pattern>
+  </defs>
+  <text x="10" y="45" fill="url(#g)">One<tspan dx="30">box</tspan> <tspan font-size="24.5">for all</tspan></text>
+  <text x="10" y="95" fill="url(#u)">User</text>
+  <text x="130" y="95" fill="url(#p)">Dots</text>
+  <text x="260" y="95" fill="url(#b)">Box</text>
+  <text x="10" y="145" fill="#fc0" stroke="#333" stroke-width="3">Stroke</text>
+  <text x="180" y="145" fill="#fc0" stroke="#333" stroke-width="3" paint-order="stroke">Order</text>
+  <text x="310" y="145" fill="none" stroke="url(#g)">Line</text>
+  <text x="10" y="195" fill-opacity=".5" stroke="#c00" stroke-opacity=".5" stroke-width="6" letter-spacing="-4">Overlap</text>
+  <text x="200" y="195" opacity=".5" fill="#06c" stroke="#c00" stroke-width="6" letter-spacing="-4">Overlap</text>
+  <text x="10" y="245" fill="none" stroke="#333" stroke-width="2" stroke-dasharray="4 2">Dash</text>
+  <text x="140" y="245" fill="none" stroke="#333" stroke-width="5" stroke-linejoin="round">Mk</text>
+  <text x="240" y="245" fill="none" stroke="#333" stroke-width="5" stroke-linejoin="bevel">Mk</text>
+  <text x="10" y="295" fill="#c00">Red<tspan fill="#06c">Blue</tspan><tspan fill="none" stroke="#090">Green</tspan><tspan fill="currentColor" color="#909">C</tspan></text>
+  <text transform="translate(340 280) skewX(-20) scale(1 -1)" font-size="24.5" fill="#666">Flip</text>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" font-family="Noto Sans" font-size="22.5">
+  <text x="10" y="30">AVATAR To Ty P. LT "A" 1/2</text>
+  <text x="10" y="60" font-family="Noto Serif">office affluent fjord AVATAR</text>
+  <text x="10" y="90" font-family="Source Sans Pro">office affluent AVATAR 1⁄2</text>
+  <text x="10" y="120">Déjà vu Žluťoučký kůň Łódź</text>
+  <text x="10" y="150">De&#x301;ja&#x300; Z&#x30c;l a&#x302;&#x301; o&#x323;&#x302; q&#x308; i&#x308; &#x25cc;&#x301;</text>
+  <text x="10" y="180">Ελληνικά άέήίόύώ ΐ ς Ω</text>
+  <text x="10" y="210">Русский текст йё Њ Ђ Ґ</text>
+  <text x="10" y="240" font-style="italic">бгдпт <tspan xml:lang="sr">бгдпт</tspan> <tspan lang="sr">бгдпт</tspan> <tspan lang="ru">бгдпт</tspan></text>
+  <text x="10" y="270">şţ <tspan lang="ro">şţ</tspan> <tspan lang="ro-MD">şţ</tspan> <tspan lang="x-bad">şţ</tspan></text>
+  <text x="10" y="300">ﬁ ﬂ Ĳ ĳ ŋ Ŋ ß ẞ € £ № ™ © ½</text>
+  <text x="10" y="330" font-family="Yellowtail">Yellowtail script</text>
+  <text x="200" y="330" font-family="Sedgwick Ave Display">Sedgwick Ave</text>
+  <text x="10" y="360" font-family="Noto Mono">Mono 0O 1lI {}[] =&gt; !=</text>
+  <text x="10" y="390">soft&#xad;hyphen zwj&#x200d;zwnj&#x200c;zwsp&#x200b;.</text>
+</svg>

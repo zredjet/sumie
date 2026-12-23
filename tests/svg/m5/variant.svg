@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Source Sans Pro" font-size="22.5">
+  <text x="10" y="30" font-variant="small-caps">Small Caps 123</text>
+  <text x="200" y="30" style="font-variant-caps:all-small-caps">All Small Caps</text>
+  <text x="10" y="60">0123456789 <tspan style="font-variant-numeric:oldstyle-nums">0123456789</tspan></text>
+  <text x="10" y="90"><tspan style="font-variant-numeric:proportional-nums">1111 77</tspan> <tspan style="font-variant-numeric:slashed-zero">1000</tspan> <tspan style="font-variant-numeric:diagonal-fractions">1/2 13/64</tspan> <tspan style="font-variant-numeric:ordinal">1a 2o</tspan></text>
+  <text x="10" y="120">H<tspan style="font-variant-position:sub">2</tspan>O x<tspan style="font-variant-position:super">2</tspan> <tspan style="font-variant-position:super">abc</tspan></text>
+  <text x="10" y="150">office <tspan style="font-variant-ligatures:none">office</tspan> <tspan style="font-variant-ligatures:no-common-ligatures">office</tspan> <tspan style="font-variant:none">office</tspan></text>
+  <text x="10" y="180" style="font-variant:small-caps oldstyle-nums">Both in One 123</text>
+  <text x="200" y="180" style="font:small-caps 22.5px 'Noto Serif'">In The Font</text>
+  <text x="10" y="210" style="font-variant-caps:unicase">Unicase</text>
+  <text x="110" y="210" style="font-variant-caps:titling-caps">TITLING</text>
+  <text x="210" y="210" style="font-variant-caps:petite-caps">Petite Caps</text>
+  <g font-family="'Mplus 1p'" font-size="24.5">
+    <text x="10" y="245">国 <tspan style="font-variant-east-asian:traditional">国</tspan> <tspan style="font-variant-east-asian:full-width">ab</tspan> <tspan style="font-variant-east-asian:ruby">かな</tspan></text>
+  </g>
+  <text x="10" y="280" font-family="Noto Sans" font-variant="small-caps">Noto Sans has smcp ß éa</text>
+  <text x="10" y="315" font-variant="small-caps" style="font-variant-caps:bad">bad value is dropped</text>
+</svg>

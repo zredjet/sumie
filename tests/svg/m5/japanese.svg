@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="'Mplus 1p'" font-size="24.5" xml:lang="ja">
+  <text x="10" y="35">吾輩は猫である。名前はない。</text>
+  <text x="10" y="70">カタカナ・ひらがな・漢字の並び</text>
+  <text x="10" y="105">がぎぐ か&#x3099;き&#x3099;く&#x3099; ぱ は&#x309a; ｶﾞｷﾞ</text>
+  <text x="10" y="140">全角ＡＢＣ１２３、半角 ABC 123</text>
+  <text x="10" y="175">叉 叉&#xe0100; 廻 廻&#xe0100; 鮫 鮫&#xe0100; 倦 倦&#xe0101; 厩 厩&#xe0105;</text>
+  <text x="10" y="210" font-family="'Noto Sans','Mplus 1p'">英語 English と日本語の 1 文</text>
+  <text x="10" y="245" font-size="18.5">小さい「かぎ括弧」と（丸括弧）…—〜ー</text>
+  <text x="10 50 90 130" y="280">一字ずつ置く</text>
+  <text x="10" y="315" font-weight="bold" stroke="#c00" stroke-width=".5">太字の線つき</text>
+  <text x="200" y="315" letter-spacing="5">字の間を空ける</text>
+</svg>

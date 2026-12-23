@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="'Sumie Test AAT','Noto Sans'" font-size="22.5">
+  <text x="10" y="30">1st 3rd 0:0 x0 a-&gt;b ~x</text>
+  <text x="10" y="60">office affluent <tspan style="font-variant-ligatures:none">office affluent</tspan></text>
+  <text x="10" y="90">AVATA LVY P,o T.., <tspan style="font-kerning:none">AVATA P,o</tspan></text>
+  <text x="10" y="120">x&#x301;&#x302; c&#x327; marks</text>
+  <text x="10" y="150" font-variant="small-caps">Ham <tspan style="font-variant-numeric:oldstyle-nums">19</tspan></text>
+  <text x="200" y="150" letter-spacing="2">spaced office</text>
+  <text x="10" y="175" font-size="6.5">trak at a small size: Hamburgefonts</text>
+  <text x="10" y="220" font-size="48.5">Hamburg</text>
+  <text x="10" y="250" font-family="'Sumie Test AAT Kern','Noto Sans'">AVATAR Ty P. LT x^2 y^10z</text>
+  <text x="10" y="280" font-family="'Sumie Test AAT Mixed','Noto Sans'">1st office AVATA LVY e&#x301;</text>
+  <text x="10" y="310" font-family="'Sumie Test AAT Track','Noto Sans'">office AVATA <tspan font-size="10.5">small AVATA</tspan></text>
+</svg>

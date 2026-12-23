@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="24.5">
+  <defs><linearGradient id="g"><stop stop-color="#c00"/><stop offset="1" stop-color="#06c"/></linearGradient></defs>
+  <text x="10" y="35"><tspan text-decoration="underline">under gy</tspan> <tspan text-decoration="overline">over</tspan> <tspan text-decoration="line-through">through</tspan></text>
+  <text x="10" y="75" text-decoration="underline overline line-through">all three</text>
+  <text x="160" y="75" text-decoration="underline" fill="#c00">red <tspan fill="#06c">blue text</tspan> red</text>
+  <text x="10" y="115" text-decoration="underline">size <tspan font-size="40.5">big</tspan> <tspan font-size="14.5">small</tspan> <tspan font-family="Noto Serif">serif</tspan></text>
+  <text x="10" y="155" text-decoration="underline" fill="#c00">outer <tspan text-decoration="line-through" fill="#06c">both</tspan> outer</text>
+  <text x="10" y="195" text-decoration="underline" fill="url(#g)">gradient over the text</text>
+  <text x="10" y="235" text-decoration="underline" fill="#ff9" stroke="#333">stroked line</text>
+  <text x="200" y="235" text-decoration="underline">up<tspan dy="-10">dy</tspan><tspan rotate="20">rot</tspan></text>
+  <text x="10" y="275" text-decoration="underline"><tspan x="10">two</tspan><tspan x="100">chunks</tspan> <tspan text-decoration="none">none keeps it</tspan></text>
+  <text x="10" y="312" style="text-decoration:underline 3px #c00">css shorthand</text>
+  <text x="220" y="312" letter-spacing="6" text-decoration="line-through">spaced</text>
+</svg>

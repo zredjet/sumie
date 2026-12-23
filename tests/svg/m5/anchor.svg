@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="280" font-family="Noto Sans" font-size="20.5">
+  <path d="M200 0V280" stroke="#ccc"/>
+  <text x="200" y="30">start</text>
+  <text x="200" y="60" text-anchor="middle">middle</text>
+  <text x="200" y="90" text-anchor="end">end</text>
+  <text x="200" y="120" text-anchor="middle">mid <tspan font-weight="bold" font-size="30.5">big</tspan> dle</text>
+  <text x="100 200 300" y="150" text-anchor="middle">aWide<tspan text-anchor="end">x</tspan></text>
+  <text x="200" y="180" text-anchor="end">end<tspan x="200" y="180" text-anchor="start">start</tspan></text>
+  <text x="200" y="210" text-anchor="middle" dx="20">dx 20</text>
+  <text x="200" y="240" text-anchor="end" letter-spacing="4">spaced </text>
+  <text x="200" y="270" text-anchor="middle"> trim <tspan> both </tspan> </text>
+</svg>

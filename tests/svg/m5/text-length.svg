@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="20.5">
+  <path d="M10 0V330M250 0V330" stroke="#ccc"/>
+  <text x="10" y="30" textLength="240">stretched to 240</text>
+  <text x="10" y="60" textLength="240">squeezed down to the length 240</text>
+  <text x="10" y="90" textLength="240" lengthAdjust="spacingAndGlyphs">stretched</text>
+  <text x="10" y="120" textLength="240" lengthAdjust="spacingAndGlyphs">squeezed down to the length 240</text>
+  <text x="10" y="150" textLength="0">zero is ignored</text>
+  <text x="10" y="180" textLength="-5">negative too</text>
+  <text x="10" y="210">in <tspan textLength="150">a tspan</tspan> only</text>
+  <text x="10" y="240" textLength="240"><tspan textLength="120">nested</tspan> outer</text>
+  <text x="250" y="270" textLength="240" text-anchor="end">anchored end</text>
+  <text x="10" y="300" textLength="240">two <tspan x="150">chunks</tspan></text>
+  <text x="10" y="325" textLength="240" lengthAdjust="spacingAndGlyphs" letter-spacing="3" font-family="Noto Serif">office</text>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="220" font-family="Noto Sans" font-size="20.5">
+  <defs><text id="t">REFERENCED</text></defs>
+  <text x="10" y="30">text <tspan fill="#c00">tspan <tspan font-weight="bold">nested</tspan> back</tspan> end</text>
+  <text x="10" y="60"><a xlink:href="#t" fill="#06c">link</a><tspan/>, <tspan display="none">none</tspan>shown, <tspan visibility="hidden">hidden</tspan> gap</text>
+  <text x="10" y="90">entity &amp; &#x3b1;&#946;&#x3B3; <![CDATA[<cdata>]]></text>
+  <text x="10" y="120">title<title>TITLE</title>, desc<desc>DESC</desc>, rect<rect width="400" height="220"/> skipped</text>
+  <text x="10" y="150">tref [<tref xlink:href="#t"/>] is not drawn</text>
+  <text x="10" y="180">tspan <g>IN A GROUP</g>, <text>TEXT</text> in text</text>
+  <tspan x="10" y="200">NOT IN TEXT</tspan>
+  <text y="214" font-size="12.5" transform="translate(10)">no x; <!-- comment -->comment<?pi x?> and PI</text>
+</svg>

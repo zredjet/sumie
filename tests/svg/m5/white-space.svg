@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Noto Mono" font-size="18.5">
+  <text x="10" y="25">  collapse   the
+	spaces  </text>
+  <text x="10" y="55" xml:space="preserve">  preserve   the
+	spaces  |</text>
+  <text x="10" y="85">a <tspan> b </tspan> c<tspan>  </tspan>d</text>
+  <text x="10" y="115" xml:space="preserve">a <tspan> b </tspan> c<tspan>  </tspan>d</text>
+  <text x="10" y="145" xml:space="preserve">out  <tspan xml:space="default">  in   it  </tspan>  out</text>
+  <text x="10" y="175" style="white-space:pre">  white   space  pre</text>
+  <text x="10" y="205" xml:space="preserve" style="white-space:normal">  css   wins   here</text>
+  <text x="10" y="235" style="white-space-collapse:preserve">  white   space-collapse</text>
+  <text x="10" y="265">
+    <tspan x="10">lines</tspan>
+    <tspan x="100">of tspans</tspan>
+    <tspan>joined</tspan>
+  </text>
+  <text x="10" y="295">no&#xa0;&#xa0;break, &#x3000;ideographic&#x2003;em</text>
+  <text x="200" y="322" text-anchor="end" xml:space="preserve">end   </text>
+  <text x="200" y="322"> start</text>
+</svg>
