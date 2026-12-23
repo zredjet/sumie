@@ -2770,6 +2770,108 @@ fn visit(
         fill = Painted::None;
         stroke = Painted::None;
     }
+    let NodePaints { fill, stroke, marks: later, ctx_opacity, ctx_bits, grads } = node_paints(d, item, fill, stroke)?;
+    // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。塗りを解く手間は、見積もりの塗りの分の余り：
+    // 上で解いていない。M4 の単位 E2d）
+    if out.lit.need > 0 {
+        let flat = local == b"line" && !in_clip && !matches!(paint(d, item, c.fill, true, budget)?, Painted::None);
+        let paints = fill.is_some() || stroke.is_some() || flat;
+        lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, paints, budget)?;
+    }
+    // marker だけの節（塗りも線もない）も作る（頂点を求める）
+    if fill.is_none() && stroke.is_none() && !marked {
+        return Ok(());
+    }
+    // グラデーションの objectBoundingBox の箱（節の座標の外接矩形）
+    let grad_bbox = if grads.iter().any(Option::is_some) {
+        paid_bounds(path, &Transform::IDENTITY, true, budget)?
+    } else {
+        Rect::EMPTY
+    };
+    let mut flags = line_flags(item, fill.is_some(), stroke.is_some());
+    let (dashes, dash_offset) =
+        if stroke.is_some() { used_dash(d, item, keys, slots, out, &base, dash_read, budget)? } else { ([0, 0], 0.0) };
+    // pathLength（負か読めなければ無いもの。0 は倍が無限で破線が実線になる：SVG 2・Chrome。ADR-95 (2)）
+    let path_length = match doc.attr(input, n, NS_NONE, b"pathLength", budget)? {
+        Some(v) => {
+            let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+            match vals.number()? {
+                Some(x) if x >= 0.0 && x.is_finite() && vals.at_end()? => x,
+                _ => -1.0,
+            }
+        }
+        None => -1.0,
+    };
+    if path_length == 0.0 {
+        flags |= PATH_LENGTH_ZERO;
+    }
+    let path_length = if path_length > 0.0 { path_length } else { 0.0 };
+    // グラデーションの塗り：節の座標の箱（objectBoundingBox）と、木の終わりに解く印
+    if grads.iter().any(Option::is_some) {
+        let bbox = grad_bbox;
+        let box32 = obb32.unwrap_or_else(|| {
+            let (x0, y0) = (f32x(bbox.x0), f32x(bbox.y0));
+            [x0, y0, f32x(bbox.x1) - x0, f32x(bbox.y1) - y0]
+        });
+        pend_paints(out, &grads, bbox, box32)?;
+    }
+    let (w, h) = vp.unwrap_or((0.0, 0.0));
+    out.nodes.push(PathNode {
+        transform: ctm,
+        bounds,
+        fill: fill.unwrap_or([0.0; 4]),
+        stroke: stroke.unwrap_or([0.0; 4]),
+        stroke_width: c.stroke_width,
+        miter_limit: c.line.miter_limit,
+        dash_offset,
+        path_length,
+        font_size: c.font_size,
+        line_height: c.line_height,
+        viewport: [w, h],
+        verbs,
+        coords,
+        dashes,
+        flags,
+        cap: cap_of(c.line.cap),
+        join: join_of(c.line.join),
+        shape,
+        owner: out.open.last().map_or(0, |o| o.owner),
+        paints: later,
+        marks: crate::tree::NO_MARKS,
+        pad: u32::from(c.line.dash_vertical),
+        ctx_opacity,
+    })?;
+    attach_marks(out, ctx_bits, mark_targets, mark_ctx.as_ref(), c)?;
+    // 群の節の数（持ち主の同じ節だけ。ADR-124）
+    let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
+    if let Some(o) = out.open.last_mut() {
+        o.nodes = o.nodes.saturating_add(1);
+        o.last = at;
+    }
+    Ok(())
+}
+
+/// 節の塗りと線（[`node_paints`]）。
+struct NodePaints {
+    /// 色（α は塗りの不透明度を掛けたもの。グラデーションなどは α だけ）。描かなければ None
+    fill: Option<[f64; 4]>,
+    stroke: Option<[f64; 4]>,
+    /// まだ描かない塗り・文脈の塗りの印（[`PathNode::paints`]）
+    marks: [u32; 2],
+    ctx_opacity: [f64; 2],
+    /// 使った文脈の塗り（型紙に付ける印。[`attach_marks`]）
+    ctx_bits: u8,
+    /// 木の終わりに解く塗り（参照先・代わりの色・不透明度。[`pend_paints`]）
+    grads: PaintRefs,
+}
+
+/// 塗りと線の、木の終わりに解く参照先（節・代わりの色・不透明度）。
+type PaintRefs = [Option<(u32, Option<Color>, f64)>; 2];
+
+/// 使う塗りと線を、節に書く色と印にする（塗らない line の塗りと太さ 0 の線は、None で渡す）。
+fn node_paints(d: &Document<'_>, item: &WalkItem, fill: Painted, stroke: Painted) -> Result<NodePaints, Error> {
+    let c = &item.computed;
+    let in_clip = item.mode == MODE_CLIP;
     // marker の中身の文脈の塗りの印（型紙に使う印を、節を積むときに付ける）
     let mut ctx_paint = [NO_PAINT; 2];
     let mut ctx_bits = 0u8;
@@ -2786,8 +2888,6 @@ fn visit(
     // まだ描かない塗りは、使われたら断る印にする（描く木から使われる節だけを木の終わりに見る。ADR-150）
     let mut later = [NO_PAINT; 2];
     let fill = match fill {
-        // line は塗らない（面がない。resvg・Chrome と同じ。ADR-90 (3)）
-        _ if local == b"line" => None,
         Painted::NotYet(l) => {
             later[0] = later_or(l)?;
             Some([0.0, 0.0, 0.0, c.fill_opacity])
@@ -2832,32 +2932,24 @@ fn visit(
             *p = cp;
         }
     }
-    // line の塗りは描かないが、照明の中身の箱では描かれる図形に数える（Chrome と同じ。塗りを解く手間は、見積もりの塗りの分の余り：
-    // 上で解いていない。M4 の単位 E2d）
-    if out.lit.need > 0 {
-        let flat = local == b"line" && !in_clip && !matches!(paint(d, item, c.fill, true, budget)?, Painted::None);
-        let paints = fill.is_some() || stroke.is_some() || flat;
-        lit::drawn(&mut out.lit, out.open.as_mut_slice(), &ctm, paints, budget)?;
-    }
-    // marker だけの節（塗りも線もない）も作る（頂点を求める）
-    if fill.is_none() && stroke.is_none() && !marked {
-        return Ok(());
-    }
-    // グラデーションの objectBoundingBox の箱（節の座標の外接矩形）
-    let grad_bbox = if grads.iter().any(Option::is_some) {
-        paid_bounds(path, &Transform::IDENTITY, true, budget)?
-    } else {
-        Rect::EMPTY
-    };
-    let l = &c.line;
+    let ctx_opacity = [
+        if ctx_paint[0] != NO_PAINT { c.fill_opacity } else { 0.0 },
+        if ctx_paint[1] != NO_PAINT { c.stroke_opacity } else { 0.0 },
+    ];
+    Ok(NodePaints { fill, stroke, marks: later, ctx_opacity, ctx_bits, grads })
+}
+
+/// 節の印（塗りと線があるか・塗りの規則・描く順・縁・線の太さの座標系・表示の領域）。
+fn line_flags(item: &WalkItem, fill: bool, stroke: bool) -> u8 {
+    let l = &item.computed.line;
     let mut flags = 0u8;
-    if fill.is_some() {
+    if fill {
         flags |= HAS_FILL;
     }
-    if stroke.is_some() {
+    if stroke {
         flags |= HAS_STROKE;
     }
-    if (if in_clip { l.clip_rule } else { l.fill_rule }) == 1 {
+    if (if item.mode == MODE_CLIP { l.clip_rule } else { l.fill_rule }) == 1 {
         flags |= EVEN_ODD;
     }
     if l.stroke_first != 0 {
@@ -2870,102 +2962,71 @@ fn visit(
     if l.non_scaling != 0 {
         flags |= NON_SCALING;
     }
-    if vp.is_some() {
+    if item.viewport.is_some() {
         flags |= HAS_VP;
     }
-    // 破線（線があるときだけ）。位相は要素の文脈で解く
-    let mut dashes = [0u32, 0];
-    let mut dash_offset = 0.0;
-    if stroke.is_some() && l.dash_src != DASH_NONE {
-        dashes = match dash_read {
-            Some(r) => r,
-            None => dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?.0,
-        };
-        dash_offset = resolve(l.dash_offset, c.font_size, c.line_height, &base, Axis::Diag).unwrap_or(0.0);
+    flags
+}
+
+/// 線の破線の並び（先に読んでいれば `read`）と位相。位相は要素の文脈で解く。
+#[inline(never)]
+#[allow(clippy::too_many_arguments, reason = "宣言の鍵と置き場を分けて渡す")]
+fn used_dash(
+    d: &Document<'_>,
+    item: &WalkItem,
+    keys: &[DeclKey],
+    slots: &mut MVec<'_, DeclSlot>,
+    out: &mut Out<'_>,
+    base: &Base,
+    read: Option<[u32; 2]>,
+    budget: &Budget<'_>,
+) -> Result<([u32; 2], f64), Error> {
+    let c = &item.computed;
+    let l = &c.line;
+    if l.dash_src == DASH_NONE {
+        return Ok(([0, 0], 0.0));
     }
-    // pathLength（負か読めなければ無いもの。0 は倍が無限で破線が実線になる：SVG 2・Chrome。ADR-95 (2)）
-    let path_length = match doc.attr(input, n, NS_NONE, b"pathLength", budget)? {
-        Some(v) => {
-            let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-            match vals.number()? {
-                Some(x) if x >= 0.0 && x.is_finite() && vals.at_end()? => x,
-                _ => -1.0,
-            }
-        }
-        None => -1.0,
+    let dashes = match read {
+        Some(r) => r,
+        None => dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?.0,
     };
-    if path_length == 0.0 {
-        flags |= PATH_LENGTH_ZERO;
-    }
-    let path_length = if path_length > 0.0 { path_length } else { 0.0 };
-    // グラデーションの塗り：節の座標の箱（objectBoundingBox）と、木の終わりに解く印
-    if grads.iter().any(Option::is_some) {
-        let bbox = grad_bbox;
-        let box32 = obb32.unwrap_or_else(|| {
-            let (x0, y0) = (f32x(bbox.x0), f32x(bbox.y0));
-            [x0, y0, f32x(bbox.x1) - x0, f32x(bbox.y1) - y0]
-        });
-        let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
-        for (side, g) in grads.iter().enumerate() {
-            let Some((target, fb, opacity)) = *g else { continue };
-            out.pending.push(crate::tree::paint::Pending {
-                bbox,
-                fallback: fb.map_or([0.0; 4], |col| with_opacity(col, 1.0)),
-                opacity,
-                box32,
-                node,
-                target,
-                side: u8::from(side == 1),
-                has_fallback: u8::from(fb.is_some()),
-                pad: [0; 6],
-            })?;
-        }
-    }
-    let (w, h) = vp.unwrap_or((0.0, 0.0));
-    out.nodes.push(PathNode {
-        transform: ctm,
-        bounds,
-        fill: fill.unwrap_or([0.0; 4]),
-        stroke: stroke.unwrap_or([0.0; 4]),
-        stroke_width: c.stroke_width,
-        miter_limit: l.miter_limit,
-        dash_offset,
-        path_length,
-        font_size: c.font_size,
-        line_height: c.line_height,
-        viewport: [w, h],
-        verbs,
-        coords,
-        dashes,
-        flags,
-        cap: match l.cap {
-            1 => CAP_ROUND,
-            2 => CAP_SQUARE,
-            _ => CAP_BUTT,
-        },
-        join: match l.join {
-            1 => JOIN_ROUND,
-            2 => JOIN_BEVEL,
-            _ => JOIN_MITER,
-        },
-        shape,
-        owner: out.open.last().map_or(0, |o| o.owner),
-        paints: later,
-        marks: crate::tree::NO_MARKS,
-        pad: u32::from(l.dash_vertical),
-        ctx_opacity: [
-            if ctx_paint[0] != NO_PAINT { c.fill_opacity } else { 0.0 },
-            if ctx_paint[1] != NO_PAINT { c.stroke_opacity } else { 0.0 },
-        ],
-    })?;
-    attach_marks(out, ctx_bits, mark_targets, mark_ctx.as_ref(), c)?;
-    // 群の節の数（持ち主の同じ節だけ。ADR-124）
-    let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
-    if let Some(o) = out.open.last_mut() {
-        o.nodes = o.nodes.saturating_add(1);
-        o.last = at;
+    Ok((dashes, resolve(l.dash_offset, c.font_size, c.line_height, base, Axis::Diag).unwrap_or(0.0)))
+}
+
+/// 次に積む節の、木の終わりに解く塗り（グラデーション・pattern）を覚える。`bbox`・`box32` は objectBoundingBox の箱（節の座標）。
+fn pend_paints(out: &mut Out<'_>, grads: &PaintRefs, bbox: Rect, box32: [f32; 4]) -> Result<(), Error> {
+    let node = u32::try_from(out.nodes.len()).map_err(|_| too_big())?;
+    for (side, g) in grads.iter().enumerate() {
+        let Some((target, fb, opacity)) = *g else { continue };
+        out.pending.push(crate::tree::paint::Pending {
+            bbox,
+            fallback: fb.map_or([0.0; 4], |col| with_opacity(col, 1.0)),
+            opacity,
+            box32,
+            node,
+            target,
+            side: u8::from(side == 1),
+            has_fallback: u8::from(fb.is_some()),
+            pad: [0; 6],
+        })?;
     }
     Ok(())
+}
+
+fn cap_of(cap: u8) -> u8 {
+    match cap {
+        1 => CAP_ROUND,
+        2 => CAP_SQUARE,
+        _ => CAP_BUTT,
+    }
+}
+
+fn join_of(join: u8) -> u8 {
+    match join {
+        1 => JOIN_ROUND,
+        2 => JOIN_BEVEL,
+        _ => JOIN_MITER,
+    }
 }
 
 /// 画像の要素の節（C7。ADR-172）：表示の領域（x・y・width・height。auto は画像の大きさ、片方だけなら画像の縦横の比）に
