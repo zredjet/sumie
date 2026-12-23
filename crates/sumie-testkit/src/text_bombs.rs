@@ -202,13 +202,13 @@ fn texts(size: Size) -> Vec<Input> {
     for (name, params, family, write) in [
         (
             "text-usual-english",
-            "1200×1600・実際の文に近い英文 100 字 × 300 行・大きさ 12 と 20 を交互・1 行おきに太さ 0.4 の線・種 11",
+            "1200×1600・実際の文に近い英文 100 字 × 300 行・大きさ 12 と 20 を交互・2 行おきに 2 行ずつ太さ 0.4 の線・種 11",
             LATIN,
             prose::english as fn(&mut ChaCha, usize) -> String,
         ),
         (
             "text-usual-japanese",
-            "1200×1600・実際の文に近い和文 80 字 × 300 行（別々の字 約 560）・大きさ 12 と 20 を交互・1 行おきに太さ 0.4 の線・種 11",
+            "1200×1600・実際の文に近い和文 80 字 × 300 行（別々の字 約 560）・大きさ 12 と 20 を交互・2 行おきに 2 行ずつ太さ 0.4 の線・種 11",
             JAPANESE,
             prose::japanese,
         ),
@@ -445,6 +445,19 @@ fn texts(size: Size) -> Vec<Input> {
                 format!("<use xlink:href=\"#t\" y=\"{}\" font-size=\"{whole}.{rest:03}\"/>\n", i % 1000)
             });
             format!("<defs><text id=\"t\">{text}</text></defs>\n{uses}")
+        }),
+    );
+    put(
+        "text-use-scales-10000",
+        "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
+        Either,
+        "線形の変形の数だけ字の型が増える（覚えの組は 1 つ）",
+        document(1000, 1000, LATIN, "", &{
+            let text = "Shadow tree context ".repeat(5);
+            let uses = each(size.of(10_000, 30), |i| {
+                format!("<use xlink:href=\"#t\" transform=\"translate(0 {}) scale(1.{i:04})\"/>\n", i % 1000)
+            });
+            format!("<defs><text id=\"t\" font-size=\"10\">{text}</text></defs>\n{uses}")
         }),
     );
     put(

@@ -9,11 +9,15 @@
 
 use std::sync::Arc;
 
-use sumie::fuzzing::{AatInput, Check, GlyphState, OtInput, aat_shape, font_glyph, font_outlines, ot_shape};
+use sumie::fuzzing::{
+    AatInput, Check, GlyphOutline, GlyphState, OtInput, VarAsk, aat_shape, font_glyph, font_outlines, font_variations,
+    ot_shape,
+};
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
     SkipReason, Stage, Unsupported,
 };
+use sumie_testkit::font_gen::aat::table_of;
 use sumie_testkit::stack::on_small_stack;
 use sumie_testkit::text_bombs::{Expect, Input, Size, benches, bombs};
 
@@ -68,6 +72,8 @@ fn hostile_faces_are_skipped_one_by_one() {
         ("font-cmap4-overlap", 2, &[][..]),
         ("font-cmap12-ranges", 1, &[SkipReason::TooComplex]),
         ("font-name-records", 1, &[SkipReason::TooComplex]),
+        ("font-name-same", 1, &[SkipReason::TooComplex]),
+        ("font-name-many", 1, &[SkipReason::TooComplex]),
         ("font-ttc-count", 256, &[SkipReason::TooManyFaces]),
     ] {
         let set = font_set(&inputs.iter().find(|i| i.name == name).unwrap().fonts).unwrap();
@@ -104,12 +110,114 @@ fn first_text(svg: &str) -> &str {
     inside.split_once("</text>").unwrap().0
 }
 
-/// 書体の爆弾の見込みは、組版と輪郭の段だけを通しても同じ：頭打ちに当たる爆弾は当たり、輪郭を空にする爆弾は空にし、ほかはふつうに
-/// 通る。
+/// 組版の頭打ちに当たる爆弾と、当たる頭打ち。どれも OpenType は「計画・歩数・字形の数」、AAT は「歩数」のどれか。
+const STOPS: [(&str, &str); 18] = [
+    ("font-gsub-doubling", "字形の数"),
+    ("font-gsub-doubling-short", "字形の数"),
+    ("font-gsub-nested-doubling", "字形の数"),
+    ("font-gsub-nested-growth", "歩数"),
+    ("font-gsub-mutual", "歩数"),
+    ("font-gsub-shared-features", "計画"),
+    ("font-gsub-repeated-feature", "計画"),
+    ("font-gpos-cursive-swing", "歩数"),
+    ("font-gpos-mark-chain", "歩数"),
+    ("font-gpos-ring", "歩数"),
+    ("font-gsub-long-rules", "歩数"),
+    ("font-gsub-many-subtables", "歩数"),
+    ("font-gsub-long-joins", "歩数"),
+    ("font-morx-stuck", "AAT の歩数"),
+    ("font-morx-stuck-replacing", "AAT の歩数"),
+    ("font-morx-stuck-ligature", "AAT の歩数"),
+    ("font-kerx-stuck", "AAT の歩数"),
+    ("font-kern-stuck", "AAT の歩数"),
+];
+
+/// 頭打ちに当たらない爆弾が、それでも使う歩数（小さい版での下限。ふつうの書体なら 0 歩）。
+const STEPS: [(&str, u64); 4] = [
+    ("font-gpos-far-pairs", 6000),
+    ("font-gsub-one-cluster", 6000),
+    ("font-kern-wide", 700),
+    ("font-morx-chains", 200),
+];
+
+/// 輪郭が空になる字。
+const EMPTY: [(&str, &str, GlyphState); 7] = [
+    ("font-glyf-self", "ABC", GlyphState::TooComplex),
+    ("font-glyf-doubling", "A", GlyphState::TooComplex),
+    ("font-glyf-points", "A", GlyphState::TooComplex),
+    ("font-cff-calls", "A", GlyphState::TooComplex),
+    ("font-gvar-tuples", "A", GlyphState::TooComplex),
+    ("font-loca-reversed", "ABC", GlyphState::Broken),
+    ("font-cff-fdselect", "ABC", GlyphState::Broken),
+];
+
+/// 四角（5 つの命令）でない字：初めの字の、命令の数と手間の下限。
+const HEAVY: [(&str, usize, u64); 9] = [
+    ("font-huge-glyphs", 9, 0),
+    ("font-huge-glyphs-256", 9, 0),
+    ("font-huge-glyphs-20", 9, 0),
+    ("font-far-positions", 9, 0),
+    ("font-glyf-flags", 65_535, 1_500_000),
+    ("font-gvar-heavy", 65_535, 15_000_000),
+    ("font-cff-curves", 15_000, 700_000),
+    ("font-cff-rolls", 0, 1_500_000),
+    ("font-glyf-turned-each", 65_536, 6_000_000),
+];
+
+/// 表の中に残っているはずの嘘。
+const LIES: [(&str, &[u8; 4], &[u8]); 6] = [
+    ("font-cmap12-count", b"cmap", &[0xff; 4]),
+    ("font-cmap13-all", b"cmap", &[0, 0, 0, 0, 0, 0x10, 0xff, 0xff, 0, 0, 0, 1]),
+    ("font-cmap14-count", b"cmap", &[0xff; 4]),
+    ("font-sbix-strikes", b"sbix", &[0, 1, 0, 1, 0xff, 0xff, 0xff, 0xff]),
+    ("font-loca-reversed", b"loca", &[0xff; 4]),
+    ("font-cff-fdselect", b"CFF ", &[3, 0xff, 0xff, 0, 0, 0, 0, 4]),
+];
+
+/// 太さ 900 での字形 1 つの輪郭の、状態・命令の数・手間（可変の書体でなければ、そのままの輪郭）。
+fn outline(file: &[u8], glyph: u32) -> (GlyphState, usize, u64) {
+    let source = FontSource { key: FontKey([0; 32]), data: Arc::new(file.to_vec()) };
+    let black = VarAsk {
+        weight: 900.0,
+        stretch: 100.0,
+        style: (0, 0.0),
+        size: 20.0,
+        optical: true,
+        substitute: false,
+        settings: &[],
+    };
+    let mut seen = Vec::new();
+    let mut keep = |o: &GlyphOutline<'_>| seen.push((o.state, o.verbs.len(), o.work));
+    let one = glyph..glyph.saturating_add(1);
+    let varied = font_variations(&source, Some(0), &[black], one.clone(), &Never, &mut |v| keep(&v.outline));
+    let read = if varied.glyphs == 0 { font_outlines(&source, Some(0), one, &Never, &mut keep) } else { varied };
+    assert_eq!(read.check, Check::Ok);
+    let [one] = seen.as_slice() else { panic!("字形 1 つのはずが {seen:?}") };
+    *one
+}
+
+/// 書体の爆弾は、組版と輪郭の段だけを通しても、狙いの所に当たる：頭打ちはどれに当たるか、輪郭はどう空になるか、描くものはどれだけ
+/// 重いか、嘘は表に残っているか。
 #[test]
 fn hostile_fonts_do_what_is_expected() {
-    let mut seen = [0; 3];
-    for i in bombs(Size::Small).iter().filter(|i| !i.fonts.is_empty() && i.expect != Expect::NoSet) {
+    hit_their_marks(Size::Small);
+}
+
+/// 大きい版でも同じ所に当たり、組版の手間は木を作る段の既定の上限の内（`Capped` は「断る」でなく「頭打ちで続ける」）。
+#[test]
+#[ignore = "大きい版（debug では長い）"]
+fn large_hostile_fonts_do_what_is_expected() {
+    hit_their_marks(Size::Full);
+}
+
+fn hit_their_marks(size: Size) {
+    let inputs = bombs(size);
+    let mut left: Vec<&str> = [STOPS.map(|s| s.0).to_vec(), STEPS.map(|s| s.0).to_vec()].concat();
+    left.extend([EMPTY.map(|e| e.0).to_vec(), HEAVY.map(|h| h.0).to_vec(), LIES.map(|l| l.0).to_vec()].concat());
+    left.retain(|name| !inputs.iter().any(|i| i.name == *name));
+    assert!(left.is_empty(), "表だけにある名前：{left:?}");
+
+    for i in inputs.iter().filter(|i| !i.fonts.is_empty() && i.expect != Expect::NoSet) {
         let set = font_set(&i.fonts).unwrap();
         // 飛ばされなければ、集まりの 0 番は 1 つ目のファイルの書体
         let file = if i.expect == Expect::Skipped { i.fonts.last() } else { i.fonts.first() }.unwrap();
@@ -128,23 +236,76 @@ fn hostile_fonts_do_what_is_expected() {
         let ot = ot_shape(&set, 0, &input, &Never, &mut |_| ());
         let aat = aat_shape(&set, 0, &AatInput { text, ..AatInput::default() }, &Never, &mut |_| ());
         assert_eq!((ot.check, aat.check), (Check::Ok, Check::Ok), "{}", i.name);
-        let capped = ot.capped || ot.complex || ot.exhausted || aat.stopped;
-        assert_eq!(capped, i.expect == Expect::Capped, "{}：{ot:?} {aat:?}", i.name);
-        seen[0] += usize::from(capped);
+        assert!(ot.work.max(aat.work) < Limits::DEFAULT.estimate_work, "{}：{ot:?} {aat:?}", i.name);
+        let stops =
+            [(ot.complex, "計画"), (ot.exhausted, "歩数"), (ot.capped, "字形の数"), (aat.stopped, "AAT の歩数")];
+        let stops: Vec<&str> = stops.iter().filter(|s| s.0).map(|s| s.1).collect();
+        let expected: Vec<&str> = STOPS.iter().filter(|s| s.0 == i.name).map(|s| s.1).collect();
+        assert_eq!(stops, expected, "{}：{ot:?} {aat:?}", i.name);
+        // 短い文の並びは、字の数に依らない分が重なって、頭打ちに当たる前に断られてもよい
+        let short = i.name == "font-gsub-doubling-short";
+        assert_eq!(expected.is_empty(), i.expect != Expect::Capped && !short, "{}", i.name);
+        if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
+            assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
+        }
 
+        if let Some((_, tag, lie)) = LIES.iter().find(|l| l.0 == i.name) {
+            assert!(table_of(file, tag).unwrap().windows(lie.len()).any(|w| w == *lie), "{}", i.name);
+        }
+        let empty = EMPTY.iter().find(|e| e.0 == i.name);
+        assert_eq!(empty.is_some(), i.expect == Expect::NoOutline, "{}", i.name);
+        assert_eq!(LIES.iter().any(|l| l.0 == i.name) && empty.is_none(), i.expect == Expect::Ignored, "{}", i.name);
+        let heavy = HEAVY.iter().find(|h| h.0 == i.name);
         // 太さの違う家の爆弾は、中身が tspan で始まる（ほかの書体の爆弾と同じ、四角の字形）
-        let Some(glyph) = font_glyph(&set, 0, text.chars().next().unwrap()).map(u32::from) else {
-            assert_eq!(i.name, "font-same-family-4096");
-            continue;
-        };
-        let source = FontSource { key: FontKey([0; 32]), data: Arc::new(file.clone()) };
-        let mut states = Vec::new();
-        let read = font_outlines(&source, Some(0), glyph..glyph + 1, &Never, &mut |o| states.push(o.state));
-        assert_eq!((read.check, states.len()), (Check::Ok, 1), "{}", i.name);
-        // 可変の値を当てるのは単位 V なので、`gvar` の爆弾の輪郭はまだ既定の位置で読める
-        let empty = i.expect == Expect::NoOutline && i.name != "font-gvar-tuples";
-        assert_eq!(states[0] != GlyphState::Read, empty, "{}：{states:?}", i.name);
-        seen[if empty { 1 } else { 2 }] += 1;
+        let letters = if i.name == "font-same-family-4096" { "A" } else { text };
+        let mut seen = Vec::new();
+        for c in letters.chars().filter(|c| c.is_alphabetic()) {
+            if seen.contains(&c) || (heavy.is_some() && !seen.is_empty()) {
+                continue;
+            }
+            seen.push(c);
+            let (state, verbs, work) = outline(file, font_glyph(&set, 0, c).unwrap().into());
+            let expected = empty.filter(|e| e.1.contains(c)).map_or(GlyphState::Read, |e| e.2);
+            assert_eq!(state, expected, "{} の {c}", i.name);
+            match heavy {
+                Some((_, v, w)) => assert!(verbs >= *v && work >= *w, "{} の {c}：{verbs} {work}", i.name),
+                None => {
+                    assert!(verbs == if state == GlyphState::Read { 5 } else { 0 } || verbs == 9, "{} の {c}", i.name)
+                }
+            }
+        }
+        assert!(!seen.is_empty(), "{}", i.name);
     }
-    assert_eq!(seen, [16, 5, 36], "頭打ち・空の輪郭・読める輪郭");
+}
+
+/// 巨大な字は、描く座標の箱（±2^22）の境を、置いた位置だけでも、字の箱の端でも、両側からまたぐ。
+#[test]
+fn far_positions_cross_the_edge_of_the_drawing_box() {
+    let inputs = bombs(Size::Small);
+    let far = inputs.iter().find(|i| i.name == "font-far-positions").unwrap();
+    let source = FontSource { key: FontKey([0; 32]), data: Arc::new(far.fonts[0].clone()) };
+    let mut bounds = None;
+    font_outlines(&source, Some(0), 1..2, &Never, &mut |o| bounds = o.bounds);
+    // 1 em の 2,048 倍の四角の、大きさ 256 での箱の端
+    let half = 256.0 * 32767.0 / 16.0;
+    assert_eq!(bounds.unwrap().map(|v| v * 256.0), [-half, -half, half, half]);
+    let edge = f64::from(1 << 22);
+    for axis in ["x", "y"] {
+        let at = |svg: &str| -> Vec<f64> {
+            let key = format!(" {axis}=\"");
+            svg.split("<text")
+                .skip(1)
+                .map(|t| t.split_once(&key).unwrap().1.split_once('"').unwrap().0.parse().unwrap())
+                .collect()
+        };
+        let at = at(&far.svg);
+        for sign in [1.0, -1.0] {
+            // 原点・近い方の端・遠い方の端が、境のちょうど上と、1 つ内と、1 つ外
+            for shift in [0.0, half, -half] {
+                for d in [-1.0, 0.0, 1.0] {
+                    assert!(at.contains(&(sign * (edge + shift + d))), "{axis} {sign} {shift} {d}");
+                }
+            }
+        }
+    }
 }

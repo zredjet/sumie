@@ -1762,7 +1762,8 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 | `bomb-dashes-1000` | 同じ線を 1,000 本 | Kura が断る |
 
 文字の入力（M5 の単位 R の材料。m5-plan.md §4 の爆弾の表の全部の行と、計測の文）は、作り手を `sumie-testkit` の `text_bombs` に置く。同じ
-作り手の小さい版を `crates/sumie/tests/attacks_text.rs` が公開の口で通す。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
+作り手の小さい版を `crates/sumie/tests/attacks_text.rs` が公開の口で通し、書体の爆弾がそれぞれ狙いの頭打ちに当たるかを組版と輪郭の段だけでも照らす
+（大きい版は `--ignored`）。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
 `index.jsonl` の `params`・`expect`・`look` に書く。書体の爆弾は、渡す書体を `local/heavy/fonts/<名前>/` に並べる（`index.jsonl` の
 `fonts`。記録したダイジェスト（`DIGESTS`）は SVG と書体の全部から、`index.jsonl` の `blake3` は SVG だけから）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る（`bench` は一覧の
 `fonts` を自分で使う）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
@@ -1776,14 +1777,15 @@ resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さ
 | `text-chunk-6000`・`text-labels-400`・`text-use-400`・`text-tspans-1000` | Kura の試験 `text_layout_work_is_refused_before_usvg` の 4 つの形 | 描く |
 | `text-redraw-pattern-3000`・`-clip-`・`-mask-` | 1,000 字の text を 3,000 回参照（Kura の試験 `redrawn_points_are_charged_per_reference` の形。300 万字） | 描くか断る |
 | `text-usual-labels-200`・`-rows-300`・`-english`・`-japanese`、`text-title-on-a-figure` | ふつうの量の文と、70 万要素の図に題字 1 つ（100 万要素の図は、文字がなくても描く段の見積もりの手間の上限で断る） | **必ず描く** |
-| `text-use-doubling-size`・`-style`、`text-use-contexts-10000`、`text-optical-sizes-10000`、`text-rotate-list-100000`、`text-marker-10000` | 覚えの鍵（書体・大きさ・計算した値・線形の変形）の数を増やすもの | 描くか断る |
+| `text-use-doubling-size`・`-style`、`text-use-contexts-10000`・`-scales-10000`、`text-optical-sizes-10000`、`text-rotate-list-100000`、`text-marker-10000` | 覚えの鍵（書体・大きさ・計算した値・線形の変形）の数を増やすもの | 描くか断る |
 | `text-families-100000`・`-inherited`、`text-missing-100000`、`text-hair-strokes`、`text-fine-dashes` | 家の名前・見つからない字・字ごとの線と破線 | 描くか断る |
 | `text-marks-100000`・`-sorted-100000`、`text-nested-rotate-1000`・`-length-`・`-shift-`、`text-x-list-1000000`、`text-tref-10000`、`text-fe-image`、`text-filtered-tile` | 2 乗になりやすい並びと、見積もりの漏れやすい入れ物 | 描く |
-| `font-gsub-*`・`font-gpos-*`・`font-kern-wide`（単位 O の爆弾 14）、`font-morx-*`・`font-kerx-stuck`・`font-kern-stuck`（単位 K の種 6） | 組版の歩数・字形の伸び・当てはめの計画を使い切る書体と 6,000 字（`font-gsub-doubling-short` は 1 字の text × 1 万） | 頭打ちで続けて描く（`far-pairs`・`one-cluster`・`kern-wide`・`morx-chains` は頭打ちに届かない。`-short` は描くか断る） |
-| `font-huge-glyphs`・`font-cff-curves`・`-rolls`・`font-glyf-turned-each`・`font-glyf-flags` | 巨大な座標と、1 字形の手間の上限に近い字形 | 描くか断る（`-flags` は描く） |
-| `font-glyf-self`・`-doubling`、`font-cff-calls`、`font-gvar-tuples`、`font-loca-reversed`、`font-cff-fdselect` | 字形ごとの上限を超えるか、壊れている字形 | 輪郭を空にして警告 |
+| `font-gsub-*`・`font-gpos-*`・`font-kern-wide`（単位 O の爆弾 14 と、つなぎの輪の `font-gpos-ring`）、`font-morx-*`・`font-kerx-stuck`・`font-kern-stuck`（単位 K の種 6） | 組版の歩数・字形の伸び・当てはめの計画を使い切る書体と 6,000 字（`font-gsub-many-subtables` は 3,000 字。6,000 字では、頭打ちより先に木を作る段の手間の上限を超える。`font-gsub-doubling-short` は 1 字の text × 1 万） | 頭打ちで続けて描く（`far-pairs`・`one-cluster`・`kern-wide`・`morx-chains` は歩数の頭打ちに届かない。`kern` は副表 64 個までしか見ない。`-short` は描くか断る） |
+| `font-huge-glyphs`・`-256`・`-20`、`font-far-positions` | 1 em の 2,048 倍の字の、字の型に寄せない大きさ（1000）と寄せうる大きさ（256・20）、±2²² の境に掛かる位置 | 描くか断る |
+| `font-cff-curves`・`-rolls`、`font-glyf-turned-each`・`-flags`、`font-gvar-heavy` | 1 字形の手間の上限に近い字形 | 描くか断る（`-flags` は描く） |
+| `font-glyf-self`・`-doubling`・`-points`、`font-cff-calls`、`font-gvar-tuples`、`font-loca-reversed`、`font-cff-fdselect` | 字形ごとの上限を超えるか、壊れている字形 | 輪郭を空にして警告 |
 | `font-cmap12-count`・`font-cmap13-all`・`font-cmap14-count`・`font-sbix-strikes` | 数だけ大きい表 | 嘘の所を無いものとして描く |
-| `font-cmap12-ranges`・`font-name-records`・`font-ttc-count`・`-truncated` | 索引の頭打ちを超える書体と、書体の数の嘘 | その書体だけ飛ばす |
+| `font-cmap12-ranges`、`font-name-records`・`-same`・`-many`、`font-ttc-count`・`-truncated` | 索引の頭打ち（索引の歩数・字の範囲の数・名前の長さと数・1 つの TTC の書体の数）を超える書体と、書体の数の嘘 | その書体だけ飛ばす |
 | `font-cmap4-overlap`・`font-same-family-4096`・`font-faces-4097` | 重なった区切り・同じ家の 4,096 書体・上限より 1 つ多い書体 | 描く・描くか断る・集まりを断る |
 | `text-bench-english`・`-japanese`・`-mixed`・`-large`・`-small`・`-variable`・`-aat` | ふつうの文の計測（1000 × 1000） | **必ず描く** |
 
