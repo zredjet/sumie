@@ -2,6 +2,7 @@
 
 > 新しい空のリポジトリ（`git init` 済み）で Claude Code を起動し、この文書をまるごと最初の依頼として貼る。
 > `<…>` の所は貼る前に埋めるか、そのまま貼って最初の質問で決める。
+> （立ち上げのときの記録。照合の相手の Chrome は、今は Chrome for Testing：ADR-236、architecture.md §10）
 
 ---
 
