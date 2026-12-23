@@ -391,7 +391,8 @@ impl Ruler {
             + (f64::from(shift) + f64::from(a.tracks) * self.track) * self.unit
     }
 
-    /// 字形 1 つの送り（画面の px）。[`BIG_PX`] を超える字は、1 em に対する比を f32 に丸めてから掛ける。
+    /// 字形 1 つの送り（画面の px）。[`BIG_PX`] を超える字は、1 em に対する比を f32 に丸めてから掛ける。その下は f64 で、割ってから掛ける
+    /// （掛けてから割ると、f32 への丸めのちょうど真ん中に来る値で、Chrome と 1 桁違うことがある）。
     fn step(&self, units: i32) -> f64 {
         let (units, em) = (f64::from(units), f64::from(self.em));
         if self.em == 0 {
@@ -399,7 +400,7 @@ impl Ruler {
         } else if self.px > BIG_PX {
             cut_step(narrow(units / em) * self.px)
         } else {
-            cut_step(units * self.px / em)
+            cut_step(units * (self.px / em))
         }
     }
 }
