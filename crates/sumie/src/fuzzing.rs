@@ -4746,7 +4746,7 @@ pub struct AatOutcome {
     pub cancelled: bool,
 }
 
-/// 結合の記号（対のカーニングが飛ばす）・見えない字・1 つの字に見える並びの続きの旗。H が決めるまでの、照らしの中だけの番地。
+/// 結合の記号（対のカーニングが飛ばす）と、前の字に続く字（`trak` の量を足さない）の旗。H が決めるまでの、照らしの中だけの番地。
 const AAT_MARK: u16 = 0x40;
 const AAT_INNER: u16 = 0x4000;
 
@@ -4770,6 +4770,22 @@ pub fn aat_plain(c: char) -> bool {
 pub fn aat_mark(c: char) -> bool {
     let p = crate::unicode::props(c);
     p.category().is_mark() && !p.ignorable() && !p.rtl() && !matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfb4f)
+}
+
+/// 幅のない見えない字と、それと間違えやすい、幅を残す字か（Default_Ignorable の全部）。
+pub fn aat_hidden(c: char) -> bool {
+    crate::unicode::props(c).ignorable()
+}
+
+/// `trak` の量を足さない字か（`text::aat` の「使い方」の 5）。`before` は 1 つ前の字、`flag` は国旗の組の 1 つ目を見たか。
+fn aat_inner(before: Option<char>, flag: &mut bool, c: char) -> bool {
+    use crate::unicode::{Break, props};
+    let p = props(c);
+    let second = std::mem::replace(flag, p.grapheme_break() == Break::RegionalIndicator && !*flag);
+    p.category().is_mark()
+        || matches!(c, '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{ff9e}' | '\u{ff9f}')
+        || before == Some('\u{200d}') && p.pictographic()
+        || second && p.grapheme_break() == Break::RegionalIndicator
 }
 
 /// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを左から右に組む（単位 K の照らしと変異の試験の口）。確かめること：字形が増えない・消した
@@ -4843,19 +4859,19 @@ fn run_aat(
     use crate::font::GlyphId;
     use crate::font::sfnt::Table;
     use crate::text::aat::{DELETED, Links, Placing, classed, feature, finish, kern, kerx, morx, trak};
-    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE, invisible};
     use crate::text::steps::{Steps, glyph_limit};
 
     let count = input.text.chars().count();
     let chars = u64::try_from(count).unwrap_or(u64::MAX);
     let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars));
+    let (mut before, mut flag) = (None, false);
     for (k, c) in input.text.chars().enumerate() {
         budget.spend(cost::UNICODE_PROPS)?;
-        let p = crate::unicode::props(c);
-        let mark = p.category().is_mark();
-        let mut flags = if p.ignorable() { IGNORABLE } else { 0 };
-        flags |= if p.category() == crate::unicode::Category::Mn { AAT_MARK } else { 0 };
-        flags |= if mark || c == '\u{200d}' { AAT_INNER } else { 0 };
+        let mut flags = if invisible(c) { IGNORABLE } else { 0 };
+        flags |= if crate::unicode::props(c).category() == crate::unicode::Category::Mn { AAT_MARK } else { 0 };
+        flags |= if aat_inner(before, &mut flag, c) { AAT_INNER } else { 0 };
+        before = Some(c);
         let id = face.glyph(budget, c)?.unwrap_or(GlyphId(0));
         buffer.push(Glyph { flags, ..Glyph::new(id, u32::try_from(k).unwrap_or(u32::MAX)) })?;
     }
@@ -4964,9 +4980,12 @@ fn run_aat(
     if within != Check::Ok {
         return Ok(within);
     }
+    // 見えない字の字形は描かない。hb-shape は空白の字形に替えて出すので、それに揃える（空白のない書体では、そのまま残す）
+    let blank = face.glyph(budget, ' ')?.filter(|g| g.0 != 0);
     for (g, p) in line.iter().zip(pos.as_slice()) {
+        let id = blank.filter(|_| g.flags & IGNORABLE != 0).unwrap_or(g.id);
         out(ShapedGlyph {
-            glyph: g.id.0.into(),
+            glyph: id.0.into(),
             cluster: g.cluster,
             advance: [p.x_advance, p.y_advance],
             offset: [p.x_offset, p.y_offset],

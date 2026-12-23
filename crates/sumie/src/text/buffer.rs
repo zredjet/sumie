@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 
-/// 見えない字（Default_Ignorable）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にする。置き換えた字形
+/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にする。置き換えた字形
 /// からは外れる（[`GlyphBuffer::replace`]）。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
@@ -51,6 +51,14 @@ impl Glyph {
     pub(crate) const fn new(id: GlyphId, source: u32) -> Glyph {
         Glyph { id, flags: 0, cluster: source, source, lig: Lig { no: 0, part: 0, parts: 0 } }
     }
+}
+
+/// 見えない字か：Default_Ignorable の字から、HarfBuzz が幅を残す 8 字（ハングルの埋め草 U+115F・1160・3164・FFA0 と、速記の制御の字
+/// U+1BCA0〜1BCA3）を除いたもの。[`IGNORABLE`] の旗を付けるのは、この字だけ。
+#[allow(dead_code, reason = "H が使う")]
+pub(crate) fn invisible(c: char) -> bool {
+    let kept = matches!(u32::from(c), 0x115f | 0x1160 | 0x3164 | 0xffa0 | 0x1bca0..=0x1bca3);
+    !kept && crate::unicode::props(c).ignorable()
 }
 
 /// 字形の位置（書体の単位）。並びが決まってから、字形と同じ数を作る（GPOS・`kerx`・`kern` は数を変えない。O・K が書き、L が読む）。

@@ -11,7 +11,7 @@
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
     Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, contextual, feat, kerx, kerx0, kerx1, kerx4,
-    letters, letters_and_marks, ligature, lookup, morx, random, rearrangement, trak,
+    letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random, rearrangement, trak,
 };
 use sumie_testkit::font_gen::{FontBuilder, stat};
 
@@ -155,6 +155,48 @@ fn ignorable_glyphs_take_no_room_before_the_links() {
     assert_eq!(run(0, Some(100)), "2=0@0,0 1=1@620,0 19=2@1230,0 3=3@710,45 2=4@1860,0");
     assert_eq!(run(5, None), "2=0@0,0 1=1@520,0 19=2@520,45 3=3@610,90 2=4@1560,0");
     assert_eq!(run(5, Some(100)), "2=0@0,0 1=1@620,0 19=2@620,45 3=3@710,90 2=4@1860,0");
+}
+
+/// 見えない字は、Default_Ignorable の字から、幅を残す 8 字を除いたもの（Default_Ignorable の全部を hb-shape に組ませて、幅が残るのはこの 8 字）。
+#[test]
+fn eight_ignorable_characters_keep_their_room() {
+    let kept: Vec<u32> = ('\0'..=char::MAX)
+        .filter(|&c| crate::unicode::props(c).ignorable() && !crate::text::buffer::invisible(c))
+        .map(u32::from)
+        .collect();
+    assert_eq!(kept, [0x115f, 0x1160, 0x3164, 0xffa0, 0x1bca0, 0x1bca1, 0x1bca2, 0x1bca3]);
+    assert!(!crate::text::buffer::invisible('A') && !crate::text::buffer::invisible('\u{301}'));
+}
+
+/// 前の字に続く字と見えない字の、カーニングと `trak`：U+3164・1BCA0 は、ふつうの字と同じに、幅を残し、カーニングで飛ばさず、量も足す。Mn の
+/// 記号と見えない字は飛ばし、Me の記号は飛ばさない。期待値は、字ごとのまとまりで組んだ hb-shape の出力。
+#[test]
+fn followers_and_ignorables_in_kerning_and_tracking() {
+    // どの字形の対も −20 にする `kerx` の形 0
+    let every: Vec<_> = (1..ALL).flat_map(|a| (1..ALL).map(move |b| (a, b, -20))).collect();
+    let track = Track { sizes: vec![10 << 16, 20 << 16], tracks: vec![(0, vec![100, 100])] };
+    let font = letters_and_others()
+        .table(b"kerx", kerx(2, &[(0, kerx0(&every))]))
+        .table(b"trak", trak(Some(&track), None))
+        .table(b"STAT", stat());
+    let run = |text: &str| line(font.clone(), text);
+    assert_eq!(run("A\u{3164}B\u{ad}C"), "1=0@0,0 13=1@590,0 2=2@1300,0 23=3@1910,0 3=4@1900,0");
+    assert_eq!(
+        run("A\u{1bca0}B\u{305}C\u{20dd}D"),
+        "1=0@0,0 12=1@590,0 2=2@1290,0 9=3@1900,0 3=4@2480,0 10=5@3090,0 4=6@3670,0"
+    );
+    assert_eq!(
+        run("A\u{200d}\u{a9}\u{200d}B\u{200d}\u{ad}\u{a9}"),
+        "1=0@0,0 23=1@600,0 11=2@590,0 23=3@1190,0 2=4@1180,0 23=5@1790,0 23=6@1790,0 11=7@1780,0"
+    );
+    assert_eq!(
+        run("\u{1f1e6}\u{1f1e7}\u{1f1e6}\u{200c}\u{1f1e7}\u{1f1e6}"),
+        "15=0@0,0 16=1@730,0 15=2@1370,0 23=3@2110,0 16=4@2100,0 15=5@2840,0"
+    );
+    assert_eq!(
+        run("\u{1f3fb}\u{1f600}\u{1f3fb}A\u{ff9e}B"),
+        "17=0@0,0 18=1@750,0 17=2@1510,0 1=3@2160,0 14=4@2750,0 2=5@3370,0"
+    );
 }
 
 /// 並びの頭で消えた字形のまとまりは、次の字形に移る。全部消えれば何も残らない。

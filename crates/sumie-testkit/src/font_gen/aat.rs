@@ -476,6 +476,35 @@ pub fn letters_and_marks(glyphs: u16) -> FontBuilder {
 /// 乱数の表で使う字形の数（[`letters`] の字の数 ＋ 1）。
 pub const RANDOM_GLYPHS: u16 = 24;
 
+/// [`random`] の書体が、A〜W のほかに持つ字と、その字形：空白・見えない字・見えない字と間違えやすい幅を残す字（U+3164・1BCA0）・合成しない
+/// 結合の記号（Mn・Me）・前の字に続く字（絵文字・国旗・肌の色・半角の濁点）。
+pub const OTHERS: [(char, u16); 16] = [
+    (' ', 23),
+    ('\u{a9}', 11),
+    ('\u{ad}', 5),
+    ('\u{305}', 9),
+    ('\u{34f}', 6),
+    ('\u{200c}', 7),
+    ('\u{200d}', 8),
+    ('\u{20dd}', 10),
+    ('\u{3164}', 13),
+    ('\u{ff9e}', 14),
+    ('\u{1bca0}', 12),
+    ('\u{1f1e6}', 15),
+    ('\u{1f1e7}', 16),
+    ('\u{1f3fb}', 17),
+    ('\u{1f600}', 18),
+    ('\u{e0061}', 19),
+];
+
+/// [`letters`] に [`OTHERS`] を足したもの。
+pub fn letters_and_others() -> FontBuilder {
+    let latin = [[0x41, 0x41 + u32::from(RANDOM_GLYPHS) - 2, 1]];
+    let mut groups: Vec<[u32; 3]> = OTHERS.iter().map(|&(c, g)| [c.into(), c.into(), g.into()]).chain(latin).collect();
+    groups.sort_by_key(|g| g[0]);
+    letters(RANDOM_GLYPHS).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))]))
+}
+
 /// 小さい順の、重ならない字形の並び。
 fn some_glyphs(rng: &mut ChaCha, most: u64) -> Vec<u16> {
     let mut g: Vec<u16> = (0..rng.range(1, most)).map(|_| 1 + rng.below(u64::from(RANDOM_GLYPHS) - 1) as u16).collect();
@@ -841,7 +870,7 @@ fn shorten_chains(rng: &mut ChaCha, table: &mut [u8]) {
 
 /// 乱数の AAT の書体（`morx`・`kerx` と `ankr` か `kern`・`trak` と `STAT` を、それぞれ半分ほどの割合で持つ）。
 pub fn random(rng: &mut ChaCha) -> Vec<u8> {
-    let mut f = letters(RANDOM_GLYPHS);
+    let mut f = letters_and_others();
     if rng.chance(2, 3) {
         let mut d = random_morx(rng);
         // ときどき、副表の書いてある長さより後ろを読ませる
@@ -917,7 +946,11 @@ impl<'a> Case<'a> {
         let (text, font) = rest.split_at_checked((count & 31).into())?;
         // 組み立て器の書体の字（A から）と、記号・見えない字・書体にない字
         let others = ['\u{300}', '\u{301}', '\u{302}', '\u{200d}', '\u{200c}', ' ', '\u{34f}', '\u{fe0f}'];
-        let one = |&b: &u8| if b < 0xc0 { char::from(b'A' + b % 24) } else { others[usize::from(b % 8)] };
+        let one = |&b: &u8| match b {
+            0..0xc0 => char::from(b'A' + b % 24),
+            0xc0..0xe0 => others[usize::from(b % 8)],
+            _ => OTHERS[usize::from(b % 16)].0,
+        };
         let features = ASKED.iter().enumerate().filter(|f| flags >> f.0 & 1 != 0).map(|f| *f.1).collect();
         Some(Case {
             text: text.iter().map(one).collect(),
