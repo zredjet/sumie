@@ -6605,7 +6605,10 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
         if !mark || fresh {
             cluster = i;
         }
-        let shown = if small { c.c.to_ascii_uppercase() } else { c.c };
+        let mut shown = c.c;
+        if small {
+            shown.make_ascii_uppercase();
+        }
         let id = font_glyph(fonts, run.face.0 as usize, shown).unwrap_or(0);
         let wide = fonts.face(run.face).and_then(|f| f.advance(GlyphId(id))).unwrap_or(0);
         let x_advance = if mark || props(c.c).ignorable() { 0 } else { i32::from(wide) };
