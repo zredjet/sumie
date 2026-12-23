@@ -3,7 +3,8 @@
 //! 作る単位が足す）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
-//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb]`（`--text` は、その文だけを組んで両方の並びを出す）
+//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb] [--all-faces]`（`--text` は、その文だけを組んで両方の並びを出す。
+//! `--all-faces` は、相手が扱わない書体も誤りにする）
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
@@ -548,7 +549,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     crate::corpus::check_args(
         args,
         &["--fonts", "--filter", "--random", "--seed", "--against", "--method", "--out", "--jobs", "--text", "--base"],
-        &[],
+        &["--all-faces"],
         0,
     )?;
     let dirs: Vec<PathBuf> = match arg(args, "--fonts").unwrap_or("system") {
@@ -637,6 +638,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     );
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;
+    }
+    if left_out > 0 && args.iter().any(|a| a == "--all-faces") {
+        return Err(format!("相手が扱わない書体が {left_out} ある"));
     }
     if inputs == 0 {
         return Err("組んだ入力が 1 つもない（--fonts・--filter を確かめる）".into());
@@ -727,7 +731,19 @@ mod tests {
     /// 試験用の書体を OpenType の表だけで組むと、harfrust と全部同じ（システムの書体は手元だけで `shape-diff` を回す）。
     #[test]
     fn open_type_matches_harfrust_on_the_test_fonts() {
-        let args = ["--fonts", TEST_FONTS, "--against", "sumie", "--method", "ot", "--random", "2", "--jobs", "4"];
+        let args = [
+            "--fonts",
+            TEST_FONTS,
+            "--against",
+            "sumie",
+            "--method",
+            "ot",
+            "--random",
+            "2",
+            "--jobs",
+            "4",
+            "--all-faces",
+        ];
         run(&args.map(String::from)).unwrap();
     }
 

@@ -606,7 +606,7 @@ mod tests {
             }
             all.update(b"/");
         }
-        assert_eq!(all.finalize().to_hex()[..16], *"0fe893ce13a8fc8a");
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 473);
+        assert_eq!(all.finalize().to_hex()[..16], *"73609f042522d0bb");
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 471);
     }
 }

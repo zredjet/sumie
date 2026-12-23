@@ -19,7 +19,7 @@ pub const CHARS: [char; 18] = [
     'e',
     'f',
     '\u{301}',
-    '\u{302}',
+    '\u{323}',
     '\u{200c}',
     '\u{200d}',
     '\u{2060}',
@@ -97,7 +97,13 @@ pub fn text(r: &mut ChaCha) -> String {
     let n = r.range(1, 14);
     // 見えない字は少なめに
     let visible = !r.chance(1, 3);
-    (0..n).map(|_| CHARS[r.below(if visible { 8 } else { CHARS.len() as u64 }) as usize]).collect()
+    let mut out: Vec<char> =
+        (0..n).map(|_| CHARS[r.below(if visible { 8 } else { CHARS.len() as u64 }) as usize]).collect();
+    // 正準の順（下の記号が先）に並べておく。CGJ などを挟んだ組は並べ替わらない
+    for run in out.split_mut(|c| !matches!(c, '\u{301}' | '\u{323}')) {
+        run.sort_by_key(|&c| c == '\u{301}');
+    }
+    out.into_iter().collect()
 }
 
 /// 乱数の座標（F2DOT14）。±8192 では、差分がちょうど半分になりうる（丸めの向きが出る。本家の HarfBuzz は大きい方へ、harfrust は 0 から

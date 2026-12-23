@@ -1,7 +1,7 @@
 //! ファズの種と、頭打ちに当てる重い表（1 → 多の重ね・互いを呼ぶ文脈・同じ大きな並びを指す多数の feature と可変の条件・筆記体の
 //! つなぎと記号の長い鎖・長い規則の並び・深い入れ子の底での増え・長い合字）。
 
-use super::random::{self, ALL, CHARS, Want};
+use super::random::{self, ALL, CHARS, GLYPHS, Want};
 use super::{
     Anchor, Classes, Cover, GdefSpec, KernPairs, LangSys, LayoutSpec, Lookup, Rule, Script, Spec, Sub, Value,
     VariationRow, lettered,
@@ -160,7 +160,7 @@ pub fn crafted() -> Vec<(&'static str, FontBuilder, &'static str, u8)> {
         ),
     ];
     let coord = |name| if name == "many-regions" { 0x40 } else { 0 };
-    let build = |spec: Spec| spec.tables(lettered(&CHARS, 16)).table(b"fvar", axis.clone());
+    let build = |spec: Spec| spec.tables(lettered(&CHARS, GLYPHS)).table(b"fvar", axis.clone());
     fonts.into_iter().map(|(name, spec, text)| (name, build(spec), text, coord(name))).collect()
 }
 
@@ -264,7 +264,7 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
     };
     let text = |s: &str| s.repeat(usize::from(size).min(64) * 8 / s.chars().count());
     let mut out = Vec::new();
-    let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, 16)), text));
+    let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, GLYPHS)), text));
 
     let single = |from, to| Lookup::new(1, vec![Sub::Single(vec![(from, to)])]);
     let double = Lookup::new(2, vec![Sub::Lists(vec![(1, vec![1, 1])])]);
@@ -297,8 +297,8 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
     table.variations = (0..size).map(row).collect();
     let axes = [*b"AAAA", *b"BBBB"].map(|t| (t, [-1 << 16, 0, 1 << 16]));
     let spec = Spec { gsub: Some(table.clone()), gpos: Some(table), ..Spec::default() };
-    out.push(("shared-features", spec.tables(lettered(&CHARS, 16)).table(b"fvar", fvar(&axes, &[])), text("ab")));
-    let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, 16)), text));
+    out.push(("shared-features", spec.tables(lettered(&CHARS, GLYPHS)).table(b"fvar", fvar(&axes, &[])), text("ab")));
+    let mut put = |name, spec: Spec, text: String| out.push((name, spec.tables(lettered(&CHARS, GLYPHS)), text));
 
     // 言語の系が、同じ feature を何度も指す
     let long = LangSys { required: None, features: (0..size.saturating_mul(17)).map(|_| 0).collect() };

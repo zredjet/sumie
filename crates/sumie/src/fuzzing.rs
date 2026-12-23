@@ -4836,7 +4836,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
 
     // 試験用の書体（`sumie_testkit::font_gen::ot::random`）が持つ字と、持たない字
     const TEXT: [&str; 16] = [
-        "a", "b", "c", "d", "e", "f", "\u{301}", "\u{302}", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "\u{20dd}",
+        "a", "b", "c", "d", "e", "f", "\u{301}", "\u{323}", "\u{200d}", "\u{200c}", "\u{34f}", "\u{fe0f}", "\u{20dd}",
         "\u{903}", "\u{3164}", "漢",
     ];
     let [chars @ .., length, times, on, value, start, end, a, b, c, d] = *tail;
