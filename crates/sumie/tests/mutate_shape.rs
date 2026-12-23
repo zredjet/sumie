@@ -120,7 +120,7 @@ fn inputs_found_by_fuzzing_keep_the_rules() {
         let o = check_case("ファズの入力", &font_set(&case.item.files), &case);
         (o.runs, o.glyphs, o.capped)
     });
-    assert_eq!(seen, [(4, 18, 0), (19, 1_116, 1), (18, 12_151, 8)]);
+    assert_eq!(seen, [(4, 18, 0), (19, 1_116, 1), (18, 23_239, 11)]);
 }
 
 fn many(seed: u64) -> ([usize; 7], u64, u64) {
@@ -144,7 +144,7 @@ fn many(seed: u64) -> ([usize; 7], u64, u64) {
 fn texts_keep_the_rules_1() {
     assert_eq!(
         many(0x5eed_0a51),
-        ([38_181, 11_949, 70_136, 363, 120, 8_503, 14_948], 12_428_320_191_107_977_962, 142_906_876)
+        ([38_270, 11_928, 67_510, 357, 118, 8_545, 12_834], 8_018_720_852_918_363_437, 142_954_719)
     );
 }
 
@@ -152,7 +152,7 @@ fn texts_keep_the_rules_1() {
 fn texts_keep_the_rules_2() {
     assert_eq!(
         many(0x5eed_0a61),
-        ([40_134, 12_432, 48_014, 347, 158, 9_039, 6_489], 5_565_136_514_200_963_951, 144_330_277)
+        ([40_253, 12_452, 55_950, 348, 161, 9_050, 9_809], 38_241_035_443_487_273, 144_859_660)
     );
 }
 
@@ -160,17 +160,19 @@ fn seeds_dir() -> String {
     format!("{}/../../fuzz/seeds/shape", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// ファズの種が、組み立て器の出すものと同じ（ずれない）で、確かめが通る。書き直すのは `write_shape_seeds`。
+/// ファズの種が、組み立て器の出すものと同じ（ずれない）で、確かめが通り、答えのダイジェストも動かない。書き直すのは `write_shape_seeds`。
 #[test]
 fn fuzz_seeds_match_the_builder() {
-    let mut glyphs = 0;
+    let (mut glyphs, mut digest) = (0, 0u64);
     for (name, data) in shape_seeds() {
         let file = std::fs::read(format!("{}/{name}", seeds_dir())).unwrap_or_else(|e| panic!("{name}：{e}"));
         assert!(file == data, "{name}");
         let case = shape_case(&data);
-        glyphs += check_case(&name, &font_set(&case.item.files), &case).glyphs;
+        let o = check_case(&name, &font_set(&case.item.files), &case);
+        glyphs += o.glyphs;
+        digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert!(glyphs > 200, "{glyphs}");
+    assert_eq!((glyphs, digest), (1_178, 13_660_624_419_466_426_357));
 }
 
 #[test]

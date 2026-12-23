@@ -36,7 +36,7 @@ pub(crate) mod marks {
 pub(crate) mod glyph_flags {
     /// 書体が見つからなかった字（.notdef で描く。T が報告に載せる。もとの字は [`super::RunGlyph::source`]）
     pub(crate) const MISSING: u16 = 1 << 0;
-    /// 描くものがない（見えない字・空白の幅だけの字）。輪郭を読まなくてよい
+    /// 描くものがない：見えない字（置き換えて見えるようになったものを除く）。輪郭を読まなくてよく、送りは 0。ふつうの空白には立てない
     pub(crate) const BLANK: u16 = 1 << 1;
     /// この字形の送りに [`super::ShapedRun::track`] を足す。足すどの字形にも立てる（区切りの最後の字形だけではない）ので、区切りの頭からの旗の数が、
     /// そこまでに足した回数になる

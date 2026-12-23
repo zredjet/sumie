@@ -143,7 +143,7 @@ const ITEM_CHARS: [char; 208] = [
 const ITEM_NAMES: [&str; 6] = ["Alpha", "Beta", "Gamma", "Alpha", "serif", "Nowhere"];
 
 /// 試しの書体 1 つと、字形の数。
-fn item_face(d: &mut Dice<'_>, more: &str) -> (FontBuilder, usize) {
+fn item_face(d: &mut Dice<'_>, more: &str) -> (FontBuilder, String, usize) {
     let family = d.pick(&["Alpha", "Beta", "Alpha", "Gamma"]);
     let (style, weight) = d.pick(&[("Regular", 400), ("Regular", 400), ("Bold", 700), ("Light", 300)]);
     let shape = d.byte();
@@ -218,25 +218,26 @@ fn item_face(d: &mut Dice<'_>, more: &str) -> (FontBuilder, usize) {
             .table(b"fvar", fvar(&[(*b"wght", [100 * one, 400 * one, 900 * one]), (*b"slnt", [-10 * one, 0, 0])], &[])),
         _ => font,
     };
-    (font, held.chars().count() + 4)
+    let glyphs = held.chars().count() + 4;
+    (font, held, glyphs)
 }
 
 /// `data` から、書体の集まり・代わりの並び・文を作る（どんなバイト列でも作れる）。
 pub fn item_case(data: &[u8]) -> ItemCase {
-    item_case_with(data, "", &mut |_, font, _| font.build()).0
+    item_case_with(data, "", &mut |_, font, _, _| font.build()).0
 }
 
-/// [`item_case`] の、書体をファイルにする所（字形の数も渡す）を替えたもの。書体は `more` の字も持つことがある。使い残したバイトも返す。
+/// [`item_case`] の、書体をファイルにする所を替えたもの（渡すのは、書体の持つ字〔字形 1 から〕と、字形の数）。書体は `more` の字も持つことがある。使い残したバイトも返す。
 pub(super) fn item_case_with<'x>(
     data: &'x [u8],
     more: &str,
-    build: &mut dyn FnMut(&mut Dice<'x>, FontBuilder, usize) -> Vec<u8>,
+    build: &mut dyn FnMut(&mut Dice<'x>, FontBuilder, &str, usize) -> Vec<u8>,
 ) -> (ItemCase, &'x [u8]) {
     let mut d = Dice(data);
     let mut case = ItemCase::default();
     for _ in 0..d.below(5) {
-        let (font, glyphs) = item_face(&mut d, more);
-        case.files.push(build(&mut d, font, glyphs));
+        let (font, held, glyphs) = item_face(&mut d, more);
+        case.files.push(build(&mut d, font, &held, glyphs));
     }
     let list = |d: &mut Dice<'_>| -> Vec<&'static str> { (0..d.below(3)).map(|_| d.pick(&ITEM_NAMES)).collect() };
     case.fallback = list(&mut d);

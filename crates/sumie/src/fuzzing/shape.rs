@@ -245,6 +245,14 @@ fn broken(
             return Some("並びに、隙間か重なりがある");
         }
         (chars, glyphs) = (r.chars.to, r.glyphs.to);
+        // 続けて組むのは、位置の付いた字と、組みを切る字の手前まで
+        let own = r.chars.of(input.chars);
+        if own.iter().skip(1).any(|c| c.placed || c.apart) {
+            return Some("組みを切る字が、並びの途中にある");
+        }
+        if own.first().is_some_and(|c| c.style != r.style) {
+            return Some("並びの値の組が、初めの字のものでない");
+        }
         let Some(record) = set.record(r.face) else { return Some("並びの書体が、集まりにない") };
         let fine = u32::from(record.upem).checked_mul(EM_PARTS.unsigned_abs());
         if input.style(r.style).is_none() || !(r.em == record.upem.into() || Some(r.em) == fine) {
@@ -278,6 +286,15 @@ fn broken(
             }
             if usize::try_from(g.source).is_ok_and(|s| s >= input.chars.len()) {
                 return Some("字形のもとの字が、全体の字の外");
+            }
+            if g.source < g.cluster {
+                return Some("字形のもとの字が、まとまりの始めより前");
+            }
+            if g.pos.y_advance != 0 {
+                return Some("横の並びの字形に、縦の送りがある");
+            }
+            if g.flags & glyph_flags::BLANK != 0 && g.pos.x_advance != 0 {
+                return Some("描くもののない字形に、送りがある");
             }
             if g.flags & glyph_flags::MISSING != 0 && g.id != GlyphId(0) {
                 return Some("書体の持たない字の印が、.notdef でない字形に付いている");

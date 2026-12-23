@@ -61,7 +61,7 @@ const FEATURES: [Features; 18] = [
 ];
 
 /// 書体が持つことのある、もう少しの字：寸法を測る字・分数・合字・いろいろな結合のクラスの記号・ほかの文字。
-const MORE: &str = "xHO0水⁄fij\u{327}\u{31b}\u{331}\u{323}\u{1dce}\u{5b9}\u{302b}\u{361}\u{903}ក";
+const MORE: &str = "xHO0水⁄fij\u{327}\u{31b}\u{331}\u{323}\u{1dce}\u{5b9}\u{302b}\u{361}\u{903}ក\u{35c}";
 
 /// 文の途中に挟む字の並び。
 const SNIPPETS: [&str; 18] = [
@@ -73,7 +73,7 @@ const SNIPPETS: [&str; 18] = [
     "f\u{323}i\u{331}",
     "f\u{331}i",
     "i\u{331}fi",
-    "fi\u{301}\u{361}",
+    "fi\u{301}\u{361}\u{35c}",
     "A\u{301}\u{34f}\u{323}",
     "xHO水",
     "e\u{327}\u{331}\u{1dce}\u{302b}",
@@ -118,12 +118,19 @@ pub fn shape_case(data: &[u8]) -> ShapeCase {
 /// 表の名前と、乱数の作り手。
 type Made = (&'static [u8; 4], fn(&mut ChaCha) -> Vec<u8>);
 
-/// 狙って作った組版の表：`kinds` の下 3 桁で、どれを入れるか。
-fn aimed(rng: &mut ChaCha, kinds: u8, glyphs: usize) -> Spec {
+/// 合字にする 2 字（[`SNIPPETS`] に続けて出る字）。
+const JOINED: [[char; 2]; 5] = [['f', 'i'], ['i', 'j'], ['x', 'H'], ['O', '水'], ['A', 'e']];
+
+/// 狙って作った組版の表：`kinds` の下 3 桁で、どれを入れるか。`held` は書体の持つ字（字形 1 から）。
+fn aimed(rng: &mut ChaCha, kinds: u8, held: &str, glyphs: usize) -> Spec {
     let glyphs = u16::try_from(glyphs).expect("少ない");
     let all = || 1..glyphs;
     let next = |g: u16, by: u16| 1 + (g - 1 + by) % (glyphs - 1);
-    let single = |by: u16| Lookup::new(1, vec![Sub::Single(all().map(|g| (g, next(g, by))).collect())]);
+    let at = |c| (1..).zip(held.chars()).find(|h| h.1 == c).map(|h| h.0);
+    let known: Vec<(u16, u16)> = JOINED.iter().filter_map(|&[a, b]| Some((at(a)?, at(b)?))).collect();
+    // 合字にする字は、先に別の字形へ替えない
+    let free = |g: &u16| kinds & 1 == 0 || !known.iter().any(|k| k.0 == *g || k.1 == *g);
+    let single = |by: u16| Lookup::new(1, vec![Sub::Single(all().filter(free).map(|g| (g, next(g, by))).collect())]);
     let mut lookups = vec![single(1), single(2), single(5)];
     let mut features: Vec<([u8; 4], Vec<u16>)> = Vec::new();
     let names = [
@@ -145,9 +152,10 @@ fn aimed(rng: &mut ChaCha, kinds: u8, glyphs: usize) -> Spec {
         from
     };
     if kinds & 1 != 0 {
-        // 続く番号の 2 字の合字（記号を飛ばすものと、飛ばさないもの）
+        // 決まった 2 字と、続く番号の 2 字の合字（記号を飛ばすものと、飛ばさないもの）
         let skip = if rng.chance(1, 2) { 8 } else { 0 };
-        let pairs = all().filter(|g| g % 3 != 0).map(|g| (g, vec![(next(g, 7), vec![next(g, 1)])])).collect();
+        let second = |g| known.iter().find(|k| k.0 == g).map(|k| k.1).or((g % 3 != 0).then(|| next(g, 1)));
+        let pairs = all().filter_map(|g| Some((g, vec![(next(g, 7), vec![second(g)?])]))).collect();
         add(&mut features, *b"liga", vec![Lookup { flag: skip, ..Lookup::new(4, vec![Sub::Ligatures(pairs)]) }]);
     }
     if kinds & 6 == 6 {
@@ -169,7 +177,15 @@ fn aimed(rng: &mut ChaCha, kinds: u8, glyphs: usize) -> Spec {
             features.iter_mut().filter(|f| &f.0 == b"calt").for_each(|f| f.1.truncate(1));
         }
     }
-    let classes = all().map(|g| (g, if rng.chance(1, 3) { 3 } else { 1 })).collect();
+    // 合字の行き先は、合字・ふつうの字・分類なしに分ける（合字の部分に記号を置くのは、合字の分類だけ）
+    let joined = |g: u16| kinds & 1 != 0 && next(g, 7 * (glyphs - 2)) % 3 != 0;
+    let class = |rng: &mut ChaCha, g: u16| match (rng.chance(1, 3), g % 4) {
+        (true, _) => Some(3),
+        (_, 0 | 1) if joined(g) => Some(2),
+        (_, 2) if joined(g) => None,
+        _ => Some(1),
+    };
+    let classes = all().filter_map(|g| Some((g, class(rng, g)?))).collect();
     let mut spec = Spec {
         gsub: Some(LayoutSpec::simple(&features, lookups)),
         gdef: rng
@@ -201,7 +217,7 @@ fn aimed(rng: &mut ChaCha, kinds: u8, glyphs: usize) -> Spec {
 }
 
 /// 書体に組版の表などを足して、ファイルにする。
-fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
+fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, held: &str, glyphs: usize) -> Vec<u8> {
     let kinds = d.byte();
     let rng = &mut ChaCha::from_u64(u64::from_le_bytes([d.byte(), d.byte(), d.byte(), 0, 0, 0, 0, 0]));
     // 組版の表を持つ書体を多めに
@@ -211,7 +227,7 @@ fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
     // 4 つに 1 つは、狙って作った表に替える
     let aim = d.byte();
     if aim & 0x18 == 0 {
-        font = aimed(rng, aim, glyphs).tables(font);
+        font = aimed(rng, aim, held, glyphs).tables(font);
         if aim & 0x20 != 0 {
             // 字形のいくつかを消す `morx`
             let gone: Vec<(u16, u32)> = (1..).take(glyphs - 1).filter(|g| g % 4 == 2).map(|g| (g, 0xffff)).collect();
@@ -293,8 +309,15 @@ fn dressed(d: &mut Dice<'_>, mut font: FontBuilder, glyphs: usize) -> Vec<u8> {
     file
 }
 
+/// 乱数では通りにくい枝を通る種（1 万件に数件しかない組を、数を回して探した）：合字の部分に置く記号、部分に置かない合字の記号、2 字にまたがる記号、
+/// 基の字形が消えた記号、1 em に縮める全角の空白。
+const FOUND: [u64; 9] = [9_337, 31_214, 41_533, 42_990, 44_111, 59_625, 25_075, 16_435, 25_313];
+
 /// ファズの対象 `shape` の種。
 pub fn shape_seeds() -> Vec<(String, Vec<u8>)> {
+    let bytes = |rng: &mut ChaCha, n| (0..n).map(|_| rng.next_u32() as u8).collect();
     let mut rng = ChaCha::from_u64(0x5eed_0a40);
-    (0..32).map(|k| (format!("case-{k:02}"), (0..100 + 14 * k).map(|_| rng.next_u32() as u8).collect())).collect()
+    let any = (0..32).map(|k| (format!("case-{k:02}"), bytes(&mut rng, 100 + 14 * k)));
+    let found = FOUND.iter().map(|&seed| (format!("found-{seed}"), bytes(&mut ChaCha::from_u64(seed), 300)));
+    any.chain(found).collect()
 }
