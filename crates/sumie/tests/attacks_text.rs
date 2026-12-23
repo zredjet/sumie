@@ -12,7 +12,8 @@
 //! T が照らしを替えるときに見るもの：
 //! - 「描く」のものは、断らないことだけでなく、説明に「数えた手間で見る」「確保の山で見る」とあれば、その数も照らす
 //! - 「描くか断る」の大きい版が断るときは、断ったのが見積もりの段であることまで見る（あとの段で断るのは、見積もりの漏れ）
-//! - `text-extreme-*` は、誤っても字が消えるだけなので、1 つずつの文書の絵が空でないことを見る
+//! - `text-extreme-*` は、誤っても字が消えるか動くだけなので、1 つずつの文書の絵を、値ごとに残るはずの字を輪郭の path で置いた絵と比べる
+//!   （図の外へ動く値や大きさ 0 では、正しくても何も残らない。負の長さを捨てない誤りでは、字は残って場所が違う）
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_macros, clippy::disallowed_methods)]
 
@@ -243,16 +244,19 @@ const STOPS: [(&str, &str); 20] = [
     ("font-kern-stuck", "AAT の歩数"),
 ];
 
-/// 頭打ちに当たらない爆弾が、それでも使う歩数（小さい版での下限。ふつうの書体なら 0 歩）。
-const STEPS: [(&str, u64); 7] = [
-    ("font-gpos-cursive-chain", 18_000),
-    ("font-gpos-mark-chain-once", 8900),
-    ("font-gsub-cluster-positions", 60),
-    ("font-gpos-far-pairs", 6000),
-    ("font-gsub-one-cluster", 6000),
-    ("font-kern-wide", 700),
-    ("font-morx-chains", 200),
+/// 頭打ちに当たらない爆弾が、それでも使う歩数の下限（大きい版・小さい版。ふつうの書体なら 0 歩）。
+const STEPS: [(&str, [u64; 2]); 7] = [
+    ("font-gpos-cursive-chain", [18_000; 2]),
+    ("font-gpos-mark-chain-once", [18_000, 9000]),
+    ("font-gsub-cluster-positions", [6000, 60]),
+    ("font-gpos-far-pairs", [3_000_000, 6000]),
+    ("font-gsub-one-cluster", [600_000, 6000]),
+    ("font-kern-wide", [380_000, 3800]),
+    ("font-morx-chains", [200; 2]),
 ];
+
+/// 1 字形の輪郭の手間の上の限り（ほかの頭打ちで止まるか、数えるだけで描けてしまう爆弾）。
+const LIGHT: [(&str, u64); 2] = [("font-glyf-self", 20_000), ("font-cff-fdselect", 2000)];
 
 /// 頭打ちが 1 つなくなっても、ほかの頭打ちで止まるか描けてしまう爆弾の、数の上の限り（大きい版・小さい版）。
 const MOST: [(&str, &str, [u64; 2]); 4] = [
@@ -337,6 +341,7 @@ fn hit_their_marks(size: Size) {
     let inputs = bombs(size);
     let mut left: Vec<&str> = [STOPS.map(|s| s.0).to_vec(), STEPS.map(|s| s.0).to_vec()].concat();
     left.extend(MOST.map(|m| m.0));
+    left.extend(LIGHT.map(|l| l.0));
     left.extend([EMPTY.map(|e| e.0).to_vec(), HEAVY.map(|h| h.0).to_vec(), LIES.map(|l| l.0).to_vec()].concat());
     left.retain(|name| !inputs.iter().any(|i| i.name == *name));
     assert!(left.is_empty(), "表だけにある名前：{left:?}");
@@ -370,7 +375,7 @@ fn hit_their_marks(size: Size) {
             let short = i.expect == Expect::Either;
             assert!(short || expected.is_empty() == (i.expect != Expect::Capped), "{}", i.name);
             if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
-                assert!(ot.steps.max(aat.steps) >= *least, "{}：{ot:?} {aat:?}", i.name);
+                assert!(ot.steps.max(aat.steps) >= size.of(least[0], least[1]), "{}：{ot:?} {aat:?}", i.name);
             }
             if let Some((_, what, most)) = MOST.iter().find(|m| m.0 == i.name) {
                 let seen = match *what {
@@ -401,6 +406,8 @@ fn hit_their_marks(size: Size) {
             let (state, verbs, work) = outline(file, font_glyph(&set, 0, c).unwrap().into());
             let expected = empty.filter(|e| e.1.contains(c)).map_or(GlyphState::Read, |e| e.2);
             assert_eq!(state, expected, "{} の {c}", i.name);
+            let light = LIGHT.iter().find(|l| l.0 == i.name);
+            assert!(light.is_none_or(|l| work <= l.1), "{} の {c}：{work}", i.name);
             match heavy {
                 Some((_, v, w)) => assert!(verbs >= *v && work >= *w, "{} の {c}：{verbs} {work}", i.name),
                 None => {
@@ -444,6 +451,36 @@ fn have_the_sizes_they_say(size: Size) {
     for what in [" x=\"0 1 ", " rotate=\"0 1 ", " dx=\"0 1 ", " letter-spacing=\"1\"", " textLength=\"400\""] {
         assert!(input("font-gsub-cluster-positions").svg.contains(what), "{what}");
     }
+    // 鎖の向きと、飛ばす記号は、組んだ結果に出る：つなぎの根は終わりの字、記号はどれも初めの字に付き、組は記号を挟んで当たる
+    let glyphs = |name: &str| {
+        let features = [(*b"mark", 1, 0, false), (*b"kern", 1, 0, false)];
+        let i = input(name);
+        let text = first_text(&i.svg);
+        let base = OtInput {
+            text,
+            scripts: &[*b"latn"],
+            langs: &[],
+            features: &features,
+            ranges: &[],
+            coords: &[],
+            join_marks: true,
+            hide: false,
+        };
+        let mut out = Vec::new();
+        ot_shape(&font_set(&i.fonts).unwrap(), 0, &base, &Never, &mut |g| out.push((g.advance, g.offset)));
+        assert_eq!(out.len(), text.chars().count());
+        out
+    };
+    let ends = |name: &str| {
+        let all = glyphs(name);
+        (*all.first().unwrap(), *all.last().unwrap())
+    };
+    let ((_, first), (_, last)) = ends("font-gpos-cursive-chain");
+    assert!(first[1] < -200_000 && last[1] == 0, "{first:?} {last:?}");
+    let marks = glyphs("font-gpos-mark-chain-once");
+    assert!(marks.iter().skip(1).all(|m| m.1[1] == 4), "{:?}", marks.last());
+    let ((first, _), (last, _)) = ends("font-gpos-far-pairs");
+    assert!(first[0] >= last[0].saturating_add(90), "{first:?} {last:?}");
     let bold = ["font-weight=\"700\"", "font-style=\"italic\"", "stroke=\"red\""];
     assert!(bold.iter().all(|a| input("font-cff-curves-bold").svg.contains(a)));
     let set = |name: &str| font_set(&input(name).fonts).unwrap();

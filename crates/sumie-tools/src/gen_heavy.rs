@@ -656,9 +656,9 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-spaces-1000000", "8fbdce4c5c9f1b19deddbc50d72b9e51c38df2853d77698d0a24ed1dced43a2a"),
     ("text-spaces-100000", "11ef55b6465032f8c733bc11e77417f070461beb9879e7eca3e336eeb3de5ae9"),
     ("text-empty-tspans-100000", "1914360fa5d2eb3905bdfc6c25af8b3f7384362e3da9f73f5d0d601efe1a878d"),
-    ("text-extreme-numbers", "8a15407dd71f2c3b5f05cab21d232006f27c0cca81ee7c5a24be2204b4386106"),
-    ("text-extreme-strokes", "96f18bf8a02d1e9e2ccbe43ff9d856384c7e127109068839e210bb74788bdfd7"),
-    ("text-extreme-doubles", "8ed375673957a7f13bb1f167d2973ebb91395c1d05d9bf5301263d8ed1d6bb3f"),
+    ("text-extreme-numbers", "db54a8f9ddab72038ed8a7d6785aa5bfa25df059842a2e6ae5f9c9fc14919b7a"),
+    ("text-extreme-strokes", "637bcddc5544a85af431065e94a791bc4d580f99c2388fcb3bedb5a220a851ae"),
+    ("text-extreme-doubles", "0acca3d44b3c0d374df2ced5007069e1753c0be8e7b7c799f11f3132b92304e9"),
     ("text-x-list-1000000", "58111bd2e65e5e9fc4ee62c0ed9732ff7bf93bf590427fe61bebcd4f5ed68ee0"),
     ("text-rotate-list-100000", "1b89fc3350447983e1af004060d825f1cc49cdafaa04cd9c4ec031e419e23f67"),
     ("text-marker-10000", "7942ae8c96b0ba87cc338eb4aab36de7c1f043acc488cafdcbbde6a4233c02df"),
@@ -714,7 +714,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-glyf-turned-each", "5bae6fcc9cb9a08371c5fc95360168e3826855067f1151255185e31f84f07e7f"),
     ("font-cmap12-count", "3122afe5cbb34119c462edc4d31c6a67c83d01c4752b2688acc836b904c88cf0"),
     ("font-cmap13-all", "bf6c9e4e9d92cad992e8853f249dc3850e42c34b095f7069775feebd4eb971e2"),
-    ("font-loca-reversed", "64b469852b3a8d974a49efd1e4e4599481ac02eb8f8a9c943707284115f0207b"),
+    ("font-loca-reversed", "52c92e54ddedd9adbcd66d0a77c68409f3af7de479c6c4036bf58d630cc67c53"),
     ("font-cff-fdselect", "581b2de358d77b636cd5b4586cfe1a212021bc4774b05383fc3bf0c282af4930"),
     ("font-cmap14-count", "4033dd70dc298f079b969b97785b773c36941dcdeb1fdc84e2a8f0fce4e03274"),
     ("font-sbix-strikes", "552a0435c56e812ef8820d2ff079f42eac63fb6832266f10721192e0db901ac7"),
@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "4779499313dbbc4b5b0ca9565a2a15aaca52727ed1f4bb7cef1c212ef3ff026b";
+    const SMALL_DIGEST: &str = "f5bcad4c7d04cb7975a78214d24b959a9ec5ed5b754ddf6e60611e83d0fe8041";
 
     #[test]
     fn small_versions_are_fixed() {

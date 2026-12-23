@@ -1772,7 +1772,7 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 **`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、名指しの書体がないので Noto Serif で描き、誤りにもならない）。
 `text-bench-mixed` は sumie だけの計測に使い、resvg との比（NFR-07）には入れない（resvg は家の並びの
 とおりには書体を引かず、システムの書体では Songti でなく Apple SD Gothic Neo などで描く）。`--small` の版は同じ名前なので別のフォルダに出し、`params` の頭に「小さい版」と書く。
-resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも約 20 秒かかるか終わらず（`bench` の `--timeout` で切る）、`text-extreme-numbers` を試験の書体で描くと panic する：
+resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも約 20 秒かかるか終わらず（`bench` の `--timeout` で切る）、`text-extreme-strokes` を試験の書体で描くと panic する：
 
 | 名前 | 中身 | 見込み |
 |---|---|---|

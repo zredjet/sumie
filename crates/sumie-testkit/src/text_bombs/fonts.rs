@@ -93,7 +93,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "nested-doubling",
             "font-gsub-nested-doubling",
             "文脈の中から 1 → 2 の置き換えを 70 回呼ぶ GSUB（どれも同じ場所に当てるので、2 の冪にはならず、1 字が 65 字形になる）",
-            "入れ子の中の字形の伸びの頭打ち",
+            "入れ子の中の字形の伸びの頭打ち（字形の数で見る：約 19 万。なければ 39 万で、描ける）",
         ),
         (
             "nested-growth",
@@ -111,19 +111,19 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "shared-features",
             "font-gsub-shared-features",
             "同じ 4,000 個の lookup の並びを指す feature 6 つと、可変の条件 1,000 行",
-            "区切りの始め（当てはめの計画）の仕事の頭打ち（lookup の並びだけで届く。可変の条件を数えることは font-gsub-variations で見る）",
+            "区切りの始め（当てはめの計画）の仕事の頭打ち（計画の歩数で見る：2^14。なくても描ける。lookup の並びだけで届く。可変の条件を数えることは font-gsub-variations で見る）",
         ),
         (
             "repeated-feature",
             "font-gsub-repeated-feature",
             "同じ feature を 17,000 回指す言語の系",
-            "区切りの始め（当てはめの計画）の仕事の頭打ち",
+            "区切りの始め（当てはめの計画）の仕事の頭打ち（計画の歩数で見る：2^14。なくても描ける）",
         ),
         (
             "cursive-swing",
             "font-gpos-cursive-swing",
             "向きが行き来する筆記体のつなぎの lookup 600 個（結びの根が並びの端から端へ移る）",
-            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪は font-gpos-ring）",
+            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪とたどりの歩数は font-gpos-ring）",
         ),
         (
             "mark-chain",
@@ -338,7 +338,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         "font-gsub-cluster-positions",
         "400×200・6,000 字の text 5 つ（字ごとの x・字ごとの rotate・字ごとの dx・letter-spacing・textLength）・組の合字を 13 段重ねて全部の字を 1 つのまとまりにする GSUB（ccmp）",
         Expect::Draw,
-        "まとまりの途中の字の位置を探す手間と、まとまりを合わせる手間が 2 乗にならない（x の行は、合字をどの字の前でもほどく）。数えた手間で見る（組版は 1 つの text で上限の約 1%。2 乗でも約 9,000 万で、描ける）",
+        "まとまりの途中の字の位置を探す手間と、まとまりを合わせる手間が 2 乗にならない（x の行は、合字をどの字の前でもほどく）。数えた手間で見る（組版は 5 つ合わせて上限の約 1.2%。2 乗でも約 9,000 万で、描ける）",
         page("", &[]).replace("</svg>", &format!("{lines}</svg>")),
         named(boxes(font, usize::from(glyphs))).build(),
     ));
@@ -443,7 +443,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-glyf-self",
         "400×200・自分を部品にする複合の字形と、互いを部品にする 2 つの複合の字形・1 万字",
         Expect::NoOutline,
-        "部品の輪・再帰しない",
+        "部品の輪・再帰しない。入れ子の深さの頭打ちは、1 字形の輪郭の手間で見る（約 6,500。なければ部品の数の頭打ちで止まるまで、約 16 万）",
         page("", &text("ABCD")),
         lettered(1000, &loops).build(),
     ));
@@ -690,10 +690,10 @@ fn lies(size: Size, out: &mut Vec<Input>) {
         "嘘ではない正しい表：名指しなら全部の字を 1 つの字形の箱で描く（代わりの書体には使わない）。持つ字の範囲を 1 字ずつ数えない",
         plain().table(b"cmap", cmap(&[(3, 10, cmap12(13, &[[0, 0x10_ffff, 1]]))])).build(),
     );
-    let loca = [0u32, u32::MAX, 40, 20, 0].iter().fold(Be::new(), |b, &v| b.u32(v)).0;
+    let loca = [0, u32::MAX - 40, u32::MAX, 20, 0].iter().fold(Be::new(), |b, &v| b.u32(v)).0;
     put(
         "font-loca-reversed",
-        "400×200・位置が逆順で、表の外も指す loca",
+        "400×200・A は表の外を指し、B と C は位置が逆順の loca",
         "範囲の外・長さが負の字形を空にする",
         plain().table(b"loca", loca).build(),
     );
@@ -704,7 +704,7 @@ fn lies(size: Size, out: &mut Vec<Input>) {
     put(
         "font-cff-fdselect",
         "400×200・範囲の数が 65,535 の FDSelect（本当の範囲は 1 つ）を持つ CID の CFF",
-        "表の数で確保しない・範囲を引く手間",
+        "表の数で確保しない。1 字形の輪郭の手間で見る（約 200。数のとおり積めば約 34 万）",
         named(FontBuilder::new(1000, &[(500, 0); 4]).with_cff(&cid)).table(b"cmap", latin(4)).build(),
     );
     let mut selectors = cmap14(&[Selector { selector: 0xfe00, defaults: vec![(0x41, 0)], glyphs: vec![(0x42, 3)] }]);
@@ -777,7 +777,7 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         (
             "font-name-same",
             "400×200・同じ 1,024 バイトの名前を 60,000 回指す名前の表と、ふつうの書体",
-            "名前を読んで照らす歩数の頭打ち（書体ごとに 2^18）",
+            "名前を読んで照らす歩数の頭打ち（書体ごとに 2^18。大きい版はファイルごとの 2^22 でも止まるので、書体ごとの分は小さい版で見る）",
             names(size.of(60_000, 600), &|_| 1024),
         ),
         (

@@ -255,7 +255,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-doubling-size",
         "400×400・5 字の text を use の倍々 12 段で参照し、段ごとに片方の font-size を % で変える（4,096 個。大きさは全部違う）",
         Either,
-        "書体と大きさの組（覚えの組）の数（鍵は値をそのまま持つ。計画 §3.4。1/100 px に切った大きさを鍵にするなら 42 組だけ）",
+        "書体と大きさの組（覚えの組）の数（鍵は値をそのまま持つ。計画 §3.4。1/100 px に切った大きさを鍵にするなら 42 組だけ）。正しければ描けるはず（輪郭を数える手間が上限の約 45% の見積もり）。断ったら、鍵の表に差し込みながら並べていないかを見る",
         doubled(size.of(12, 4), &|k| {
             // 段ごとに 100.001%・100.002%・100.004%…。積はどの組でも違う
             let v = 100_000 + (1 << k);
@@ -266,7 +266,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-doubling-style",
         "400×400・5 字の text を use の倍々 10 段で参照し、段ごとに別の受け継ぐ指定（太さ・傾き・幅・字の間・合字など）を片方に付ける（1,024 組）",
         Either,
-        "計算した値の組の数だけ組み直す",
+        "計算した値の組の数だけ組み直す。正しければ描けるはず（輪郭を数える手間が上限の約 11% の見積もり）。断ったら、鍵の表に差し込みながら並べていないかを見る",
         {
             const ATTRS: [&str; 10] = [
                 "font-weight=\"bold\"",
@@ -287,7 +287,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-optical-sizes-10000",
         "1000×1000・大きさがどれも違う 2 字の tspan 1 万個（光学の軸 opsz のある可変の書体：Roboto Flex・SF）",
         Either,
-        "opsz で輪郭の鍵が大きさごとに増える（軸の範囲があるので、鍵は約 8,000）",
+        "opsz で輪郭の鍵が大きさごとに増える（軸の範囲があるので、鍵は約 8,000）。正しければ描けるはず（輪郭を数える手間が上限の約 32% の見積もり）。断ったら、鍵の表に差し込みながら並べていないかを見る",
         document(1000, 1000, "'Roboto Flex',system-ui", "", &{
             let n = size.of(10_000, 40);
             let tspans = each(n, |i| {
@@ -510,7 +510,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-length-glyphs-10000",
         "1000×1000・textLength がどれも違う 5 字の text × 1 万（lengthAdjust=\"spacingAndGlyphs\"。横の倍率が 1 万通り）",
         Either,
-        "横だけの倍率の数だけ、覚えの組か字の型が増える",
+        "横だけの倍率の数だけ、覚えの組か字の型が増える。正しければ描けるはず（輪郭を数える手間が上限の約 71% の見積もり）。断ったら、鍵の表に差し込みながら並べていないかを見る",
         document(1000, 1000, LATIN, "font-size=\"8\"", &{
             each(size.of(10_000, 30), |i| {
                 format!(
@@ -536,7 +536,7 @@ fn texts(size: Size) -> Vec<Input> {
             "text-spaces-100000",
             "200×100・xml:space=\"preserve\" の空白 10 万字と A",
             Draw,
-            "描くもののない字の、組版より後ろの手間（区切り・選び・組版は上限の約 4 割）",
+            "描くもののない字の、組版より後ろの手間（区切り・選び・組版は上限の約 4 割）。2 乗なら断る。断らない重さは数えた手間で見る",
             size.of(100_000, 200),
         ),
     ] {
@@ -558,7 +558,7 @@ fn texts(size: Size) -> Vec<Input> {
         let all = names.iter().flat_map(|a| numbers.iter().map(move |v| (a, v)));
         let body = all.map(|(a, v)| {
             let place = if *a == "y" { "" } else { " y=\"100\"" };
-            format!("<text{place} {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")
+            format!("<text{place} {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan>e</text>\n")
         });
         document(400, 200, LATIN, "font-size=\"20\"", &body.collect::<String>())
     };
@@ -577,13 +577,16 @@ fn texts(size: Size) -> Vec<Input> {
     ];
     put(
         "text-extreme-numbers",
-        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さを ±1e38・3.4e38・1e-38・0・-1 に、線の太さを -1e38・1e-38・0・-1 にした text 1 つずつ（y のほかは y=\"100\"）",
+        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さを ±1e38・3.4e38・1e-38・0・-1 に、線の太さを -1e38・1e-38・0・-1 にした text 1 つずつ（y のほかは y=\"100\"）。長さは 60 も",
         Draw,
-        "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）。誤っても字が消えるだけで、描くか断るかにも手間にも出ないので、text を 1 つずつの文書にして絵で見る（例：textLength=\"1e38\" は A だけが図の中に残り、0 で割る誤りなら何も残らない）。どれも図形の道なら描けるので、1 つでも文書を断らせたら、残りの値は計画の段（ずらしの整数・字の型の箱）に届かない",
+        "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）。誤っても字が消えるだけで、描くか断るかにも手間にも出ないので、text を 1 つずつの文書にして絵で見る（例：textLength=\"60\" は、字が 1 つの tspan の字の間を 0 で割る誤りなら、後ろの e が消える）。どれも図形の道なら描けるので、1 つでも文書を断らせたら、残りの値は計画の段（ずらしの整数・字の型の箱）に届かない",
         {
             let rest = extreme(&[stroke], &["-1e38", "1e-38", "0", "-1"]);
-            let rest = rest.split_once('\n').map_or("", |r| r.1);
-            extreme(&names, &["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"]).replace("\n</svg>\n", rest)
+            let lengths = extreme(&names[8..], &["60"]);
+            let after = |all: &str| all.split_once('\n').map_or(String::new(), |r| r.1.to_string());
+            extreme(&names, &["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"])
+                .replace("\n</svg>\n", &after(&lengths))
+                .replace("\n</svg>\n", &after(&rest))
         },
     );
     // 図形の道では、計画の手間が張り付いて文書ごと断るので、ほかの極端な数とは別の文書にする
@@ -619,7 +622,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-rotate-list-100000",
         "1000×1000・10 万字と、どれも違う角度 10 万個の rotate の並び（100 字ごとに 1 行）",
         Either,
-        "線形の変形の数だけ字の型が増える",
+        "線形の変形の数だけ字の型が増える。正しければ断るはず（輪郭を数える手間だけで上限の約 1.5 倍の見積もり）。描けたら、数え漏れか、鍵の切り方を見る",
         document(1000, 1000, LATIN, "", &{
             let lines = size.of(1000, 3);
             each(lines, |l| {
@@ -635,7 +638,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-marker-10000",
         "1000×1000・orient=\"auto\" の marker の中の 5 字の text × 頂点 1 万個の path（向きはほぼ全部違う）・種 12",
         Either,
-        "向きの数だけ字の型が増える・頂点ごとの字の数",
+        "向きの数だけ字の型が増える・頂点ごとの字の数。正しければ描けるはず（輪郭を数える手間が上限の約 68% と、頂点の分 の見積もり）。断ったら、鍵の表に差し込みながら並べていないかを見る",
         document(1000, 1000, LATIN, "", &{
             let mut r = ChaCha::from_u64(12);
             let vertices = each(size.of(10_000, 30), |_| format!("L{} {}", r.below(1000), r.below(1000)));
@@ -649,7 +652,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-contexts-10000",
         "1000×1000・100 字の text を、font-size がどれも違う use 1 万個で参照（影の木ごとに計算した値が違う。100 万字）",
         Either,
-        "覚えの組の数（計算した値が違う影の木ごとに組み直す。1/100 px に切った大きさを鍵にするなら 1,000 組）",
+        "覚えの組の数（計算した値が違う影の木ごとに組み直す。1/100 px に切った大きさを鍵にするなら 1,000 組）。正しければ断るはず（組版だけで上限の約 4.9 倍の見積もり）。描けたら、数え漏れか、鍵の切り方を見る",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -663,7 +666,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-scales-10000",
         "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
         Either,
-        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）。覚えの組だけで断ることがあるので、字の型の側は text-rotate-list-100000 で見る",
+        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）。覚えの組だけで断ることがあるので、字の型の側は text-rotate-list-100000 で見る。正しければ断るはず（text-use-contexts-10000 と同じ量）。描けたら、数え漏れか、鍵の切り方を見る",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -908,7 +911,7 @@ mod tests {
             ("text-nested-rotate-outer-1000", " rotate=\"5\"", 1),
             ("text-nested-rotate-outer-1000", "<tspan>", 999),
             ("text-nested-length-1000", " textLength=\"5000\">a<", 999),
-            ("text-extreme-numbers", "<text", 64),
+            ("text-extreme-numbers", "<text", 66),
             ("text-extreme-strokes", "<text", 2),
             ("text-extreme-doubles", "<text", 20),
             ("text-nested-shift-1000", " dx=\"1\" dy=\".1\">a<", 999),
@@ -1005,11 +1008,12 @@ mod tests {
                 " y=\"100\" font-size=\"3.4e38\"",
                 " y=\"100\" font-size=\"1e-38\"",
                 " y=\"100\" textLength=\"0\"",
+                " y=\"100\" textLength=\"60\">A bc<tspan textLength=\"60\">d</tspan>e<",
                 " lengthAdjust=\"spacingAndGlyphs\" textLength=\"3.4e38\"",
                 " stroke=\"red\" stroke-width=\"-1e38\"",
             ],
         ),
-        ("text-extreme-doubles", &[" y=\"100\" font-size=\"1.7e308\"", " y=\"100\" x=\"1e300\""]),
+        ("text-extreme-doubles", &[" y=\"100\" font-size=\"1.7e308\"", "</tspan>e</text>", " y=\"100\" x=\"1e300\""]),
         ("text-extreme-strokes", &[" y=\"100\" stroke=\"red\" stroke-width=\"1e38\"", "stroke-width=\"3.4e38\""]),
         (
             "text-marker-",
@@ -1086,7 +1090,7 @@ mod tests {
     }
 
     /// 入力 1 つの形：字の数・要素の数・違う要素（名前と属性）の数・いちばん長い属性の値・書体の数とバイト数・根の家の並び（頭の
-    /// 40 字）・使う要素と属性と CSS の性質の名前。
+    /// 40 字）・見込み・使う要素と属性と CSS の性質の名前。
     fn shape(i: &Input) -> String {
         let (mut chars, mut tags, mut longest) = (0, Vec::new(), 0);
         let mut names = std::collections::BTreeSet::new();
@@ -1115,8 +1119,9 @@ mod tests {
         let family: String = values(&i.svg, "font-family")[0].chars().take(40).collect();
         let all = tags.len();
         format!(
-            "字 {chars}・要素 {all}・違う要素 {}・長い値 {longest}・書体 {count}（{bytes}）・家 {family}：{names}",
-            distinct(tags)
+            "字 {chars}・要素 {all}・違う要素 {}・長い値 {longest}・書体 {count}（{bytes}）・家 {family}・見込み {}：{names}",
+            distinct(tags),
+            i.expect.text()
         )
     }
 

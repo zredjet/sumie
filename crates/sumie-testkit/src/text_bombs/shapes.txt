@@ -1,236 +1,236 @@
-font-cff-calls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-calls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves-bold 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-curves-bold 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-fdselect 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-fdselect 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-rolls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-rolls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap12-count 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap12-count 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap12-ranges 大 字 3・要素 2・違う要素 2・長い値 28・書体 3（6841864）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap12-ranges 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（841276）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap13-all 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap13-all 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap14-count 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（732）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap14-count 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（732）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap4-overlap 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（196432）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cmap4-overlap 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（134032）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-faces-4097 大 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-faces-4097 小 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-far-positions 大 字 10000・要素 10001・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-far-positions 小 字 240・要素 241・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-doubling 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-doubling 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-flags 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-flags 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-points 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1156）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-points 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1156）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-self 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（716）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-self 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（716）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-turned-each 大 字 4000・要素 2・違う要素 2・長い値 28・書体 1（424740）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-glyf-turned-each 小 字 20・要素 2・違う要素 2・長い値 28・書体 1（329220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-cursive-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-cursive-chain 小 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-cursive-swing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3984）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-cursive-swing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3384）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-far-pairs 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3932）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-far-pairs 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-mark-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-mark-chain 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-mark-chain-once 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-mark-chain-once 小 字 3000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-ring 大 字 12000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gpos-ring 小 字 6000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-cluster-positions 大 字 30000・要素 6・違う要素 6・長い値 22349・書体 1（1388）・家 'Sumie Bomb'：@dx @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-cluster-positions 小 字 300・要素 6・違う要素 6・長い値 169・書体 1（1360）・家 'Sumie Bomb'：@dx @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-doubling 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3888）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-doubling 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1536）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-doubling-short 大 字 10000・要素 10001・違う要素 10001・長い値 28・書体 1（3888）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-doubling-short 小 字 20・要素 21・違う要素 21・長い値 28・書体 1（1536）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-long-joins 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5796）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-long-joins 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5796）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-long-rules 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3732）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-long-rules 小 字 120・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-many-subtables 大 字 3000・要素 2・違う要素 2・長い値 28・書体 1（3676）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-many-subtables 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3676）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-mutual 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1564）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-mutual 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1564）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-nested-doubling 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1796）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-nested-doubling 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1796）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-nested-growth 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3380）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-nested-growth 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3380）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-one-cluster 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1596）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-one-cluster 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1596）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-plans-10000 大 字 10000・要素 10001・違う要素 10001・長い値 43・書体 1（85784）・家 'Sumie Bomb'：:font-feature-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-plans-10000 小 字 5・要素 6・違う要素 6・長い値 39・書体 1（85784）・家 'Sumie Bomb'：:font-feature-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-repeated-feature 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（35484）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-repeated-feature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（35484）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-shared-features 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-shared-features 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-variations 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gsub-variations 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-heavy 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-heavy 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-tuples 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（42184）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
-font-gvar-tuples 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1632）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs-20 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs-20 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs-256 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-huge-glyphs-256 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kern-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kern-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kern-wide 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（240220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kern-wide 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（41220）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kerx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-kerx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-loca-reversed 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-loca-reversed 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-chains 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4552）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-chains 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（4552）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck-ligature 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck-ligature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck-replacing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-morx-stuck-replacing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-long 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-long 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-many 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-many 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-records 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-records 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6836）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-same 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-name-same 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（10436）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-same-family-4096 大 字 2000・要素 1002・違う要素 1002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-font-same-family-4096 小 字 40・要素 22・違う要素 22・長い値 28・書体 2（207624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-font-same-family-repeated 大 字 10000・要素 10002・違う要素 10002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-font-same-family-repeated 小 字 100・要素 102・違う要素 102・長い値 28・書体 2（207624）・家 'Sumie Bomb'：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-font-sbix-strikes 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-sbix-strikes 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-ttc-count 大 字 3・要素 2・違う要素 2・長い値 28・書体 1（262844）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-ttc-count 小 字 3・要素 2・違う要素 2・長い値 28・書体 1（1900）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-ttc-truncated 大 字 3・要素 2・違う要素 2・長い値 28・書体 1（1396）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-ttc-truncated 小 字 3・要素 2・違う要素 2・長い値 28・書体 1（1396）・家 'Sumie Bomb'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-var-regions 大 字 100000・要素 1002・違う要素 1002・長い値 38・書体 1（1591296）・家 'Sumie Bomb'：:font-variation-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text tspan
-font-var-regions 小 字 1000・要素 12・違う要素 12・長い値 38・書体 1（51712）・家 'Sumie Bomb'：:font-variation-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text tspan
-text-axes-inherited 大 字 4000・要素 2002・違う要素 99・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
-text-axes-inherited 小 字 40・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
-text-axes-texts-2000 大 字 2000・要素 2002・違う要素 2002・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
-text-axes-texts-2000 小 字 20・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
-text-bench-aat 大 字 5760・要素 49・違う要素 49・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-aat 小 字 360・要素 4・違う要素 4・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-english 大 字 5760・要素 49・違う要素 49・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-english 小 字 360・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-japanese 大 字 2880・要素 49・違う要素 49・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-japanese 小 字 180・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-large 大 字 9・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-large 小 字 9・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-mixed 大 字 3360・要素 49・違う要素 49・長い値 44・書体 0（0）・家 'Noto Sans',Helvetica,'Mplus 1p','Songti：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-mixed 小 字 210・要素 4・違う要素 4・長い値 44・書体 0（0）・家 'Noto Sans',Helvetica,'Mplus 1p','Songti：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-small 大 字 44800・要素 141・違う要素 141・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-small 小 字 960・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-variable 大 字 4800・要素 49・違う要素 49・長い値 32・書体 0（0）・家 'Roboto Flex','.SF NS',system-ui：:font-stretch @font-family @font-size @font-weight @height @style @width @x @xmlns @xmlns:xlink @y svg text
-text-bench-variable 小 字 300・要素 4・違う要素 4・長い値 32・書体 0（0）・家 'Roboto Flex','.SF NS',system-ui：:font-stretch @font-family @font-size @font-weight @height @style @width @x @xmlns @xmlns:xlink @y svg text
-text-chunk-6000 大 字 6000・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-chunk-6000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-empty-tspans-100000 大 字 2・要素 100002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-empty-tspans-100000 小 字 2・要素 52・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-doubles 大 字 100・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-doubles 小 字 100・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-numbers 大 字 320・要素 129・違う要素 129・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-numbers 小 字 320・要素 129・違う要素 129・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-strokes 大 字 10・要素 5・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text tspan
-text-extreme-strokes 小 字 10・要素 5・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text tspan
-text-families-100000 大 字 8・要素 2・違う要素 2・長い値 688911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-families-100000 小 字 8・要素 2・違う要素 2・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-families-inherited 大 字 4000・要素 2002・違う要素 99・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-families-inherited 小 字 40・要素 22・違う要素 22・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-families-texts-300 大 字 300・要素 301・違う要素 301・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
-text-families-texts-300 小 字 20・要素 21・違う要素 21・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
-text-fe-image 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
-text-fe-image 小 字 700・要素 18・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
-text-filtered-tile 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @filter @font-family @height @id @patternUnits @stdDeviation @width @xmlns @xmlns:xlink @y defs feGaussianBlur filter pattern rect svg text
-text-filtered-tile 小 字 700・要素 18・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @filter @font-family @height @id @patternUnits @stdDeviation @width @xmlns @xmlns:xlink @y defs feGaussianBlur filter pattern rect svg text
-text-fine-dashes 大 字 120000・要素 21・違う要素 21・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @stroke @stroke-dasharray @stroke-width @width @xmlns @xmlns:xlink @y svg text
-text-fine-dashes 小 字 60・要素 3・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @stroke @stroke-dasharray @stroke-width @width @xmlns @xmlns:xlink @y svg text
-text-hair-strokes 大 字 48000・要素 201・違う要素 201・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text
-text-hair-strokes 小 字 60・要素 3・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text
-text-labels-400 大 字 40000・要素 401・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-labels-400 小 字 200・要素 21・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-length-glyphs-10000 大 字 50000・要素 10001・違う要素 10001・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @lengthAdjust @textLength @width @x @xmlns @xmlns:xlink @y svg text
-text-length-glyphs-10000 小 字 150・要素 31・違う要素 31・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @lengthAdjust @textLength @width @x @xmlns @xmlns:xlink @y svg text
-text-marker-10000 大 字 5・要素 5・違う要素 5・長い値 77867・書体 0（0）・家 'Noto Sans',Helvetica：@d @fill @font-family @font-size @height @id @marker-mid @markerHeight @markerUnits @markerWidth @orient @refY @stroke @width @xmlns @xmlns:xlink @y defs marker path svg text
-text-marker-10000 小 字 5・要素 5・違う要素 5・長い値 242・書体 0（0）・家 'Noto Sans',Helvetica：@d @fill @font-family @font-size @height @id @marker-mid @markerHeight @markerUnits @markerWidth @orient @refY @stroke @width @xmlns @xmlns:xlink @y defs marker path svg text
-text-marks-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-marks-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-marks-missing-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-marks-missing-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-marks-sorted-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-marks-sorted-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-missing-100000 大 字 100000・要素 201・違う要素 201・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-100000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-3000 大 字 3000・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-3000 小 字 100・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-45000 大 字 45000・要素 91・違う要素 91・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-missing-45000 小 字 150・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xmlns @xmlns:xlink @y svg text
-text-nested-length-1000 大 字 13000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-length-1000 小 字 150・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-rotate-1000 大 字 12000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-rotate-1000 小 字 120・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-rotate-outer-1000 大 字 12000・要素 1002・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-rotate-outer-1000 小 字 120・要素 32・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-shift-1000 大 字 13000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-nested-shift-1000 小 字 150・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@dx @dy @font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-optical-sizes-10000 大 字 20000・要素 10002・違う要素 10002・長い値 28・書体 0（0）・家 'Roboto Flex',system-ui：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-text-optical-sizes-10000 小 字 80・要素 42・違う要素 42・長い値 28・書体 0（0）・家 'Roboto Flex',system-ui：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-text-redraw-clip-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@clip-path @fill @font-family @font-size @height @id @width @xmlns @xmlns:xlink @y clipPath defs rect svg text
-text-redraw-clip-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@clip-path @fill @font-family @font-size @height @id @width @xmlns @xmlns:xlink @y clipPath defs rect svg text
-text-redraw-mask-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @mask @maskUnits @width @xmlns @xmlns:xlink @y defs mask rect svg text
-text-redraw-mask-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @mask @maskUnits @width @xmlns @xmlns:xlink @y defs mask rect svg text
-text-redraw-pattern-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
-text-redraw-pattern-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
-text-repeated-missing-10000 大 字 10000・要素 10001・違う要素 10001・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-repeated-missing-10000 小 字 100・要素 101・違う要素 101・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-text-rotate-list-100000 大 字 100000・要素 1001・違う要素 1001・長い値 799・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
-text-rotate-list-100000 小 字 300・要素 4・違う要素 4・長い値 599・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
-text-settings-inherited 大 字 2000・要素 1002・違う要素 99・長い値 900021・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
-text-settings-inherited 小 字 40・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
-text-settings-texts-1000 大 字 1000・要素 1002・違う要素 1002・長い値 90021・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
-text-settings-texts-1000 小 字 20・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
-text-spaces-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-spaces-100000 小 字 201・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-spaces-1000000 大 字 1000001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-spaces-1000000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
-text-title-on-a-figure 大 字 5・要素 2004・違う要素 2004・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
-text-title-on-a-figure 小 字 5・要素 44・違う要素 44・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
-text-tref-10000 大 字 100000・要素 20003・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
-text-tref-10000 小 字 200・要素 43・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
-text-tspans-1000 大 字 1000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-tspans-1000 小 字 50・要素 52・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
-text-use-400 大 字 1000・要素 403・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-use-400 小 字 40・要素 23・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-use-contexts-10000 大 字 100・要素 10003・違う要素 10003・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-use-contexts-10000 小 字 100・要素 33・違う要素 33・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-use-doubling-size 大 字 5・要素 40・違う要素 40・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
-text-use-doubling-size 小 字 5・要素 16・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
-text-use-doubling-style 大 字 5・要素 34・違う要素 34・長い値 30・書体 0（0）・家 'Noto Sans',Helvetica：:font-feature-settings :font-kerning @font-family @font-size @font-stretch @font-style @font-variant @font-weight @height @id @letter-spacing @style @width @word-spacing @x @xlink:href @xml:lang @xmlns @xmlns:xlink @y defs g svg text use
-text-use-doubling-style 小 字 5・要素 16・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @font-stretch @font-style @font-weight @height @id @letter-spacing @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
-text-use-scales-10000 大 字 100・要素 10003・違う要素 10003・長い値 30・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
-text-use-scales-10000 小 字 100・要素 33・違う要素 33・長い値 29・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
-text-use-wide-400 大 字 1000・要素 403・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-use-wide-400 小 字 40・要素 23・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
-text-usual-english 大 字 30000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
-text-usual-english 小 字 600・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
-text-usual-japanese 大 字 24000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
-text-usual-japanese 小 字 480・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
-text-usual-labels-200 大 字 20000・要素 201・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-usual-labels-200 小 字 50・要素 6・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
-text-usual-rows-300 大 字 24000・要素 302・違う要素 302・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-text-usual-rows-300 小 字 100・要素 12・違う要素 12・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
-text-x-list-1000000 大 字 1・要素 2・違う要素 2・長い値 1999999・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
-text-x-list-1000000 小 字 1・要素 2・違う要素 2・長い値 999・書体 0（0）・家 'Noto Sans',Helvetica：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-calls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-calls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves-bold 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-curves-bold 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-style @font-weight @height @stroke @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-fdselect 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-fdselect 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-rolls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-rolls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（84684）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap12-count 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap12-count 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap12-ranges 大 字 3・要素 2・違う要素 2・長い値 28・書体 3（6841864）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap12-ranges 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（841276）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap13-all 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap13-all 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap14-count 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（732）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap14-count 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（732）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap4-overlap 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（196432）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cmap4-overlap 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（134032）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-faces-4097 大 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'・見込み 集まりを断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-faces-4097 小 字 3・要素 2・違う要素 2・長い値 28・書体 17（2835328）・家 'Sumie Bomb'・見込み 集まりを断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-far-positions 大 字 10000・要素 10001・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-far-positions 小 字 240・要素 241・違う要素 109・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-doubling 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-doubling 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1076）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-flags 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-flags 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1124）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-points 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1156）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-points 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1156）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-self 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-self 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（716）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-turned-each 大 字 4000・要素 2・違う要素 2・長い値 28・書体 1（424740）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-glyf-turned-each 小 字 20・要素 2・違う要素 2・長い値 28・書体 1（329220）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-chain 小 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1392）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-swing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3984）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-cursive-swing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3384）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-far-pairs 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3932）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-far-pairs 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（4016）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain-once 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-mark-chain-once 小 字 3000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-ring 大 字 12000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gpos-ring 小 字 6000・要素 3・違う要素 3・長い値 28・書体 1（1512）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-cluster-positions 大 字 30000・要素 6・違う要素 6・長い値 22349・書体 1（1388）・家 'Sumie Bomb'・見込み 描く：@dx @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-cluster-positions 小 字 300・要素 6・違う要素 6・長い値 169・書体 1（1360）・家 'Sumie Bomb'・見込み 描く：@dx @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-doubling 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3888）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-doubling 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1536）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-doubling-short 大 字 10000・要素 10001・違う要素 10001・長い値 28・書体 1（3888）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-doubling-short 小 字 20・要素 21・違う要素 21・長い値 28・書体 1（1536）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-long-joins 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5796）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-long-joins 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5796）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-long-rules 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3732）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-long-rules 小 字 120・要素 2・違う要素 2・長い値 28・書体 1（1932）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-many-subtables 大 字 3000・要素 2・違う要素 2・長い値 28・書体 1（3676）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-many-subtables 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3676）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-mutual 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1564）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-mutual 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1564）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-nested-doubling 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1796）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-nested-doubling 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1796）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-nested-growth 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（3380）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-nested-growth 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（3380）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-one-cluster 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1596）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-one-cluster 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1596）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-plans-10000 大 字 10000・要素 10001・違う要素 10001・長い値 43・書体 1（85784）・家 'Sumie Bomb'・見込み 描くか断る：:font-feature-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-plans-10000 小 字 5・要素 6・違う要素 6・長い値 39・書体 1（85784）・家 'Sumie Bomb'・見込み 描くか断る：:font-feature-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-repeated-feature 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（35484）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-repeated-feature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（35484）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-shared-features 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-shared-features 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（85784）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-variations 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gsub-variations 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（307436）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-heavy 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-heavy 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1384）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-tuples 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（42184）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-gvar-tuples 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1632）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs-20 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs-20 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs-256 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-huge-glyphs-256 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（668）・家 'Sumie Bomb'・見込み 描くか断る：@fill-opacity @font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kern-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kern-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1404）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kern-wide 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（240220）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kern-wide 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（41220）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kerx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-kerx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1444）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-loca-reversed 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-loca-reversed 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（684）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-chains 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（4552）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-chains 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（4552）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-ligature 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-ligature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-replacing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-replacing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-long 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-long 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-many 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-many 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6320）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-records 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-records 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（6836）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-same 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（723236）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-name-same 小 字 3・要素 2・違う要素 2・長い値 28・書体 2（10436）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-same-family-4096 大 字 2000・要素 1002・違う要素 1002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-same-family-4096 小 字 40・要素 22・違う要素 22・長い値 28・書体 2（207624）・家 'Sumie Bomb'・見込み 描くか断る：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-same-family-repeated 大 字 10000・要素 10002・違う要素 10002・長い値 28・書体 16（2834624）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-same-family-repeated 小 字 100・要素 102・違う要素 102・長い値 28・書体 2（207624）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-sbix-strikes 大 字 600・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-sbix-strikes 小 字 21・要素 3・違う要素 3・長い値 28・書体 1（744）・家 'Sumie Bomb'・見込み 嘘の所を無いものとして描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-ttc-count 大 字 3・要素 2・違う要素 2・長い値 28・書体 1（262844）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-ttc-count 小 字 3・要素 2・違う要素 2・長い値 28・書体 1（1900）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-ttc-truncated 大 字 3・要素 2・違う要素 2・長い値 28・書体 1（1396）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-ttc-truncated 小 字 3・要素 2・違う要素 2・長い値 28・書体 1（1396）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-var-regions 大 字 100000・要素 1002・違う要素 1002・長い値 38・書体 1（1591296）・家 'Sumie Bomb'・見込み 描くか断る：:font-variation-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text tspan
+font-var-regions 小 字 1000・要素 12・違う要素 12・長い値 38・書体 1（51712）・家 'Sumie Bomb'・見込み 描くか断る：:font-variation-settings @font-family @font-size @height @style @width @x @xmlns @xmlns:xlink @y svg text tspan
+text-axes-inherited 大 字 4000・要素 2002・違う要素 99・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描くか断る：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-axes-inherited 小 字 40・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描くか断る：:font-variation-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-axes-texts-2000 大 字 2000・要素 2002・違う要素 2002・長い値 90023・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描く：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-axes-texts-2000 小 字 20・要素 22・違う要素 22・長い値 923・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描く：:font-variation-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-bench-aat 大 字 5760・要素 49・違う要素 49・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-aat 小 字 360・要素 4・違う要素 4・長い値 33・書体 0（0）・家 'Sumie Test AAT','Apple Chancery'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-english 大 字 5760・要素 49・違う要素 49・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-english 小 字 360・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-japanese 大 字 2880・要素 49・違う要素 49・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-japanese 小 字 180・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-large 大 字 9・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-large 小 字 9・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-mixed 大 字 3360・要素 49・違う要素 49・長い値 44・書体 0（0）・家 'Noto Sans',Helvetica,'Mplus 1p','Songti・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-mixed 小 字 210・要素 4・違う要素 4・長い値 44・書体 0（0）・家 'Noto Sans',Helvetica,'Mplus 1p','Songti・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-small 大 字 44800・要素 141・違う要素 141・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-small 小 字 960・要素 4・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-variable 大 字 4800・要素 49・違う要素 49・長い値 32・書体 0（0）・家 'Roboto Flex','.SF NS',system-ui・見込み 必ず描く：:font-stretch @font-family @font-size @font-weight @height @style @width @x @xmlns @xmlns:xlink @y svg text
+text-bench-variable 小 字 300・要素 4・違う要素 4・長い値 32・書体 0（0）・家 'Roboto Flex','.SF NS',system-ui・見込み 必ず描く：:font-stretch @font-family @font-size @font-weight @height @style @width @x @xmlns @xmlns:xlink @y svg text
+text-chunk-6000 大 字 6000・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-chunk-6000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-empty-tspans-100000 大 字 2・要素 100002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-empty-tspans-100000 小 字 2・要素 52・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-doubles 大 字 120・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-doubles 小 字 120・要素 41・違う要素 41・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-numbers 大 字 396・要素 133・違う要素 133・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-numbers 小 字 396・要素 133・違う要素 133・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@dx @dy @font-family @font-size @height @lengthAdjust @letter-spacing @rotate @stroke @stroke-width @textLength @width @word-spacing @x @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-strokes 大 字 12・要素 5・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text tspan
+text-extreme-strokes 小 字 12・要素 5・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text tspan
+text-families-100000 大 字 8・要素 2・違う要素 2・長い値 688911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描くか断る：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-families-100000 小 字 8・要素 2・違う要素 2・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描くか断る：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-families-inherited 大 字 4000・要素 2002・違う要素 99・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描くか断る：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-families-inherited 小 字 40・要素 22・違う要素 22・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描くか断る：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-families-texts-300 大 字 300・要素 301・違う要素 301・長い値 58911・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描く：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
+text-families-texts-300 小 字 20・要素 21・違う要素 21・長い値 411・書体 0（0）・家 F0,F1,F2,F3,F4,F5,F6,F7,F8,F9,F10,F11,F1・見込み 描く：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
+text-fe-image 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
+text-fe-image 小 字 700・要素 18・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@filter @font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs feImage filter g rect svg text
+text-filtered-tile 大 字 10080・要素 115・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@fill @filter @font-family @height @id @patternUnits @stdDeviation @width @xmlns @xmlns:xlink @y defs feGaussianBlur filter pattern rect svg text
+text-filtered-tile 小 字 700・要素 18・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@fill @filter @font-family @height @id @patternUnits @stdDeviation @width @xmlns @xmlns:xlink @y defs feGaussianBlur filter pattern rect svg text
+text-fine-dashes 大 字 120000・要素 21・違う要素 21・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @stroke @stroke-dasharray @stroke-width @width @xmlns @xmlns:xlink @y svg text
+text-fine-dashes 小 字 60・要素 3・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @stroke @stroke-dasharray @stroke-width @width @xmlns @xmlns:xlink @y svg text
+text-hair-strokes 大 字 48000・要素 201・違う要素 201・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text
+text-hair-strokes 小 字 60・要素 3・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @stroke @stroke-width @width @xmlns @xmlns:xlink @y svg text
+text-labels-400 大 字 40000・要素 401・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-labels-400 小 字 200・要素 21・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-length-glyphs-10000 大 字 50000・要素 10001・違う要素 10001・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @lengthAdjust @textLength @width @x @xmlns @xmlns:xlink @y svg text
+text-length-glyphs-10000 小 字 150・要素 31・違う要素 31・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @lengthAdjust @textLength @width @x @xmlns @xmlns:xlink @y svg text
+text-marker-10000 大 字 5・要素 5・違う要素 5・長い値 77867・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@d @fill @font-family @font-size @height @id @marker-mid @markerHeight @markerUnits @markerWidth @orient @refY @stroke @width @xmlns @xmlns:xlink @y defs marker path svg text
+text-marker-10000 小 字 5・要素 5・違う要素 5・長い値 242・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@d @fill @font-family @font-size @height @id @marker-mid @markerHeight @markerUnits @markerWidth @orient @refY @stroke @width @xmlns @xmlns:xlink @y defs marker path svg text
+text-marks-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-missing-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-missing-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-sorted-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-marks-sorted-100000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-missing-100000 大 字 100000・要素 201・違う要素 201・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-100000 小 字 200・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-3000 大 字 3000・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-3000 小 字 100・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-45000 大 字 45000・要素 91・違う要素 91・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-missing-45000 小 字 150・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xmlns @xmlns:xlink @y svg text
+text-nested-length-1000 大 字 13000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-length-1000 小 字 150・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @textLength @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-rotate-1000 大 字 12000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-rotate-1000 小 字 120・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-rotate-outer-1000 大 字 12000・要素 1002・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-rotate-outer-1000 小 字 120・要素 32・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-shift-1000 大 字 13000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@dx @dy @font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-nested-shift-1000 小 字 150・要素 32・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@dx @dy @font-family @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-optical-sizes-10000 大 字 20000・要素 10002・違う要素 10002・長い値 28・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+text-optical-sizes-10000 小 字 80・要素 42・違う要素 42・長い値 28・書体 0（0）・家 'Roboto Flex',system-ui・見込み 描くか断る：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+text-redraw-clip-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@clip-path @fill @font-family @font-size @height @id @width @xmlns @xmlns:xlink @y clipPath defs rect svg text
+text-redraw-clip-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@clip-path @fill @font-family @font-size @height @id @width @xmlns @xmlns:xlink @y clipPath defs rect svg text
+text-redraw-mask-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @id @mask @maskUnits @width @xmlns @xmlns:xlink @y defs mask rect svg text
+text-redraw-mask-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @id @mask @maskUnits @width @xmlns @xmlns:xlink @y defs mask rect svg text
+text-redraw-pattern-3000 大 字 1000・要素 3004・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
+text-redraw-pattern-3000 小 字 40・要素 24・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@fill @font-family @font-size @height @id @patternUnits @width @xmlns @xmlns:xlink @y defs pattern rect svg text
+text-repeated-missing-10000 大 字 10000・要素 10001・違う要素 10001・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-repeated-missing-10000 小 字 100・要素 101・違う要素 101・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+text-rotate-list-100000 大 字 100000・要素 1001・違う要素 1001・長い値 799・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
+text-rotate-list-100000 小 字 300・要素 4・違う要素 4・長い値 599・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @rotate @width @xmlns @xmlns:xlink @y svg text
+text-settings-inherited 大 字 2000・要素 1002・違う要素 99・長い値 900021・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-settings-inherited 小 字 40・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：:font-feature-settings @font-family @font-size @height @style @width @xmlns @xmlns:xlink @y svg text tspan
+text-settings-texts-1000 大 字 1000・要素 1002・違う要素 1002・長い値 90021・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-settings-texts-1000 小 字 20・要素 22・違う要素 22・長い値 921・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：:font-feature-settings @font-family @height @style @width @x @xmlns @xmlns:xlink @y g svg text
+text-spaces-100000 大 字 100001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
+text-spaces-100000 小 字 201・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
+text-spaces-1000000 大 字 1000001・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
+text-spaces-1000000 小 字 301・要素 2・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @height @width @xml:space @xmlns @xmlns:xlink @y svg text
+text-title-on-a-figure 大 字 5・要素 2004・違う要素 2004・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
+text-title-on-a-figure 小 字 5・要素 44・違う要素 44・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@fill @font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g rect svg text use
+text-tref-10000 大 字 100000・要素 20003・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
+text-tref-10000 小 字 200・要素 43・違う要素 5・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text tref
+text-tspans-1000 大 字 1000・要素 1002・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-tspans-1000 小 字 50・要素 52・違う要素 3・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text tspan
+text-use-400 大 字 1000・要素 403・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-400 小 字 40・要素 23・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-contexts-10000 大 字 100・要素 10003・違う要素 10003・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-contexts-10000 小 字 100・要素 33・違う要素 33・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-doubling-size 大 字 5・要素 40・違う要素 40・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
+text-use-doubling-size 小 字 5・要素 16・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
+text-use-doubling-style 大 字 5・要素 34・違う要素 34・長い値 30・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：:font-feature-settings :font-kerning @font-family @font-size @font-stretch @font-style @font-variant @font-weight @height @id @letter-spacing @style @width @word-spacing @x @xlink:href @xml:lang @xmlns @xmlns:xlink @y defs g svg text use
+text-use-doubling-style 小 字 5・要素 16・違う要素 16・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @font-stretch @font-style @font-weight @height @id @letter-spacing @width @x @xlink:href @xmlns @xmlns:xlink @y defs g svg text use
+text-use-scales-10000 大 字 100・要素 10003・違う要素 10003・長い値 30・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
+text-use-scales-10000 小 字 100・要素 33・違う要素 33・長い値 29・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描くか断る：@font-family @font-size @height @id @transform @width @xlink:href @xmlns @xmlns:xlink defs svg text use
+text-use-wide-400 大 字 1000・要素 403・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-use-wide-400 小 字 40・要素 23・違う要素 4・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @font-size @height @id @width @xlink:href @xmlns @xmlns:xlink @y defs svg text use
+text-usual-english 大 字 30000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-english 小 字 600・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-japanese 大 字 24000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-japanese 小 字 480・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-labels-200 大 字 20000・要素 201・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-usual-labels-200 小 字 50・要素 6・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-usual-rows-300 大 字 24000・要素 302・違う要素 302・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+text-usual-rows-300 小 字 100・要素 12・違う要素 12・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
+text-x-list-1000000 大 字 1・要素 2・違う要素 2・長い値 1999999・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
+text-x-list-1000000 小 字 1・要素 2・違う要素 2・長い値 999・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text
