@@ -11,7 +11,8 @@
 //! 約物の詰め（[`super::trim`]）は、`text` の全体で先に決めた印の字にだけ、書体の `halt` を当てる。書体の `GPOS` に `chws` があれば、続けて
 //! 組む範囲の中の組はそちらが詰める。
 //!
-//! 覚え（[`Shaper`]）は、書体の表・計画（多くて [`PLANS`] 個）・可変の送り・座標の番号・約物の分類。どれも、覚えていてもいなくても答えは同じで、
+//! 覚え（[`Shaper`]）は、書体の表・計画（多くて [`PLANS`] 個）・可変の送り・座標の番号・約物の分類・字形の箱・小型の大文字の描き方・`chws` の
+//! ある・なし・`font-size-adjust` の寸法。どれも、覚えていてもいなくても答えは同じで、
 //! 歩数も同じだけ引く。
 
 mod adjust;
@@ -156,7 +157,6 @@ struct RunWay<'a, 'x> {
     coords: CoordsNo,
     script: Script,
     scripts: ScriptTags,
-    langs: LangTags,
     /// 合成の印（[`SYNTH`]）
     synth: u32,
     /// 書いた言語の札
@@ -498,7 +498,6 @@ impl<'a, 'b> Shaper<'a, 'b> {
             coords,
             script: item.script,
             scripts,
-            langs: row.tags,
             synth: item.marks & SYNTH,
             lang: input.lang(style),
             ways: script_ways(item.script, chosen),

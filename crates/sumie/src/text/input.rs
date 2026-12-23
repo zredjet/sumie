@@ -36,7 +36,6 @@ impl TextRange {
 /// 字 1 つ。空白のまとめと改行の扱いは済んでいる（S）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) struct TextChar {
     pub(crate) c: char,
     /// 値の組の番号（[`TextInput::styles`]）
@@ -62,7 +61,6 @@ impl Plain for TextChar {}
 /// `font-style` の種類（角度は [`TextStyle::angle`]）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) enum Posture {
     Normal,
     Italic,
@@ -74,7 +72,6 @@ impl Plain for Posture {}
 /// `font-kerning`。`auto` と `normal` は別の値（境で区切りが切れる。Chrome と同じ）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) enum Kerning {
     Auto,
     Normal,
@@ -86,7 +83,6 @@ impl Plain for Kerning {}
 /// `font-variant-caps`。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) enum CapsVariant {
     Normal,
     SmallCaps,
@@ -102,7 +98,6 @@ impl Plain for CapsVariant {}
 /// `text-rendering`。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) enum TextRendering {
     Auto,
     OptimizeSpeed,
@@ -115,7 +110,6 @@ impl Plain for TextRendering {}
 /// `text-spacing-trim`（`space-first` は S が `Normal` にする）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) enum SpacingTrim {
     Normal,
     SpaceAll,
@@ -127,7 +121,6 @@ impl Plain for SpacingTrim {}
 /// `font-size-adjust` の、合わせる寸法。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作る")]
 pub(crate) enum AdjustMetric {
     /// `none`
     None,
@@ -143,7 +136,6 @@ impl Plain for AdjustMetric {}
 /// `font-feature-settings` の 1 組。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) struct FeatureValue {
     pub(crate) tag: Tag,
     pub(crate) value: u32,
@@ -152,7 +144,6 @@ pub(crate) struct FeatureValue {
 impl Plain for FeatureValue {}
 
 /// `font-variant-ligatures`・`-numeric`・`-east-asian`・`-position` の値（[`TextStyle::variants`] のビット。0 は全部 `normal`）。
-#[allow(dead_code, reason = "T が立て、H が feature に写す")]
 pub(crate) mod variants {
     pub(crate) const COMMON_LIGATURES: u32 = 1 << 0;
     pub(crate) const NO_COMMON_LIGATURES: u32 = 1 << 1;
@@ -186,7 +177,6 @@ pub(crate) mod variants {
 /// 組版に効く値の組。色のような効かない値は持たない。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) struct TextStyle {
     /// 書体の名前（[`TextInput::names`] の範囲と、[`TextInput::name_ends`] の範囲。終わりの位置は `names` の範囲の始めから数える）
     pub(crate) names: TextRange,
@@ -233,7 +223,6 @@ impl Plain for TextStyle {}
 
 /// `text` 要素 1 つ分の入力。
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
 pub(crate) struct TextInput<'a> {
     pub(crate) chars: &'a [TextChar],
     pub(crate) styles: &'a [TextStyle],
@@ -246,7 +235,6 @@ pub(crate) struct TextInput<'a> {
     pub(crate) features: &'a [FeatureValue],
 }
 
-#[allow(dead_code, reason = "H が使う")]
 impl<'a> TextInput<'a> {
     /// 値の組。
     pub(crate) fn style(&self, no: u32) -> Option<&'a TextStyle> {

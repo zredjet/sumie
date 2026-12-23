@@ -33,7 +33,6 @@ pub(crate) struct Steps {
     out: bool,
 }
 
-#[allow(dead_code, reason = "H が区切りごとに作り、O・K が引く")]
 impl Steps {
     /// `chars` 字の区切りの持ち分。
     pub(crate) fn new(chars: u64) -> Steps {
@@ -98,7 +97,6 @@ fn pay(budget: &Budget<'_>, n: u64, each: u64) -> Result<bool, Error> {
 }
 
 /// `chars` 字の区切りの、字形の数の頭打ち（[`super::buffer::GlyphBuffer::new`] に渡す）。
-#[allow(dead_code, reason = "H が区切りごとに求める")]
 pub(crate) fn glyph_limit(chars: u64) -> usize {
     let n = chars.saturating_mul(GLYPHS_PER_CHAR).saturating_add(GLYPHS_BASE);
     usize::try_from(n).unwrap_or(usize::MAX)

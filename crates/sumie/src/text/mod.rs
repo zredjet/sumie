@@ -3,36 +3,27 @@
 //!
 //! 中のモジュール：[`input`]（組版の入力）・[`shaped`]（L に渡す出力）・[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。組む前の段は
 //! [`item`]（区切り）が、[`book`]（値の組の中身の番号）・[`script`]（文字の種類）・[`caps`]（大文字の写し）・[`normalize`]（正規化。[`space`] の代わりの空白を使う）を
-//! 順に呼ぶ。[`lang`]（言語から書体の札）・[`trim`]（約物の詰めの印）は、組む側が使う。M5 の単位 O（`ot/`）・K（`aat/`）・
-//! H の後半（`shape`）・L（`layout`・`synth`）が足す。
+//! 順に呼ぶ。組む本体は [`shape`] で、置き換えと位置は [`ot`]・[`aat`]、[`lang`]（言語から書体の札）と [`trim`]（約物の詰めの印）も使う。
+//! L（`layout`・`synth`）が足す。
 //!
 //! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32。画面の px にして足すのは L（`text::layout`）。
 
 pub(crate) mod aat;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod book;
 pub(crate) mod buffer;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod caps;
 pub(crate) mod input;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod item;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod lang;
 pub(crate) mod layout;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod normalize;
 pub(crate) mod ot;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod script;
-#[allow(dead_code, reason = "T が使う")]
 pub(crate) mod shape;
 pub(crate) mod shaped;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod space;
 pub(crate) mod steps;
 pub(crate) mod synth;
-#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod trim;
 
 use crate::mem::Plain;

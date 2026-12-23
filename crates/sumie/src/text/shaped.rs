@@ -10,7 +10,6 @@ use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 
 /// 区切りの印（[`ShapedRun::marks`] のビット）。
-#[allow(dead_code, reason = "H が立て、L・T が読む")]
 pub(crate) mod marks {
     /// 太字を合成する（求めた太さが 500 を超え、当たった書体が太字でなく、`wght` の軸も届かず、`font-synthesis` が許すとき）。
     /// 量は L が決める
@@ -34,7 +33,6 @@ pub(crate) mod marks {
 }
 
 /// 字形の旗（[`RunGlyph::flags`] のビット）。
-#[allow(dead_code, reason = "H が立て、L・T が読む")]
 pub(crate) mod glyph_flags {
     /// 書体が見つからなかった字（.notdef で描く。T が報告に載せる。もとの字は [`super::RunGlyph::source`]）
     pub(crate) const MISSING: u16 = 1 << 0;
@@ -48,7 +46,6 @@ pub(crate) mod glyph_flags {
 /// 区切り 1 つ。並びは、もとの字の順（左から右だけ。M6 で、見た目の順にする）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code, reason = "H が作り、L が読む")]
 pub(crate) struct ShapedRun {
     /// もとの字（[`super::input::TextInput::chars`] の範囲）
     pub(crate) chars: TextRange,
@@ -76,7 +73,6 @@ impl Plain for ShapedRun {}
 /// 字形 1 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "H が作り、L が読む")]
 pub(crate) struct RunGlyph {
     /// 組版の表が書いたとおりの番号。壊れた書体では、書体の字形の数の外のことがある（輪郭はない）
     pub(crate) id: GlyphId,
@@ -88,9 +84,9 @@ pub(crate) struct RunGlyph {
     /// Default_Ignorable か U+FFFC なら足さない（字形の幅は見ない。Chrome 159）。[`marks::CURSIVE`] の区切りでは、語の間も入る空白の
     /// 番号にだけ足す
     pub(crate) cluster: u32,
-    /// 字形を作った字（同じく、もとの字の番号）
+    /// 字形を作った字（同じく、もとの字の番号）。書体の境をまたぐ合字では、隣の並びの字のこともある
     pub(crate) source: u32,
-    /// 送りとずれ（[`ShapedRun::em`] の単位）
+    /// 送りとずれ（[`ShapedRun::em`] の単位）。壊れた書体（極端な差分）では i32 の端まで行くので、和は i64 か f64 で取る
     pub(crate) pos: GlyphPos,
     /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から、この字形より前の [`glyph_flags::TRACKED`] の数）。ほかの字形に付く字形
     /// （記号）では、付いた先の字形の前までの回数：`pos` のずれは書体の単位だけなので、間に足した分だけ相手から離れないように戻してある（先の字形に
@@ -101,7 +97,6 @@ pub(crate) struct RunGlyph {
 impl Plain for RunGlyph {}
 
 /// `text` 要素 1 つ分の出力。
-#[allow(dead_code, reason = "H が作り、L が読む")]
 pub(crate) struct ShapedText<'b> {
     pub(crate) runs: MVec<'b, ShapedRun>,
     pub(crate) glyphs: MVec<'b, RunGlyph>,
