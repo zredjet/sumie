@@ -193,6 +193,38 @@ fn frames_of_overflowing_regions_are_finite() {
     }
 }
 
+/// 木 `tree` を見積もりの内で計画して描け、乱数の範囲 `n` 個の描画が全体の切り出しと同じことを確かめ、全体の絵を返す。
+fn draws_within_estimates(name: &str, tree: &Tree, r: &mut Rng, n: u32) -> Vec<u8> {
+    let opts = RenderOptions::DEFAULT;
+    let est = tree.estimate(&opts, &Never).unwrap();
+    let plan = tree.plan(&opts, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));
+    assert!(plan.held_bytes() <= est.plan.result_bytes, "{name}");
+    let (w, h) = (plan.width, plan.height);
+    let part = |rect: PixelRect| {
+        let e = plan.estimate_region(rect, &Never).unwrap();
+        assert!(e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes, "{name}");
+        let mut px = vec![7u8; (rect.width * rect.height * 4) as usize];
+        let stride = (rect.width * 4) as usize;
+        let mut map = PixmapMut::new(&mut px, rect.width, rect.height, stride).unwrap();
+        plan.render_region(rect, &mut map, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));
+        px
+    };
+    let full = part(PixelRect { x: 0, y: 0, width: w, height: h });
+    for _ in 0..n {
+        let (x, y) = (r.i(u64::from(w)) as u32, r.i(u64::from(h)) as u32);
+        let rw = 1 + r.i(u64::from(w - x)) as u32;
+        let rh = 1 + r.i(u64::from(h - y)) as u32;
+        let px = part(PixelRect { x, y, width: rw, height: rh });
+        for yy in 0..rh {
+            let a = (((y + yy) * w + x) * 4) as usize;
+            let b = (yy * rw * 4) as usize;
+            let n = (rw * 4) as usize;
+            assert_eq!(&full[a..a + n], &px[b..b + n], "{name}：({x}, {}) 幅 {rw}", y + yy);
+        }
+    }
+    full
+}
+
 /// どの種類も、見積もりの内で計画して描け、範囲の描画が全体の切り出しと同じ（格子・反転と拡大・局所の面、primitiveUnits の両方、
 /// 両方の色の空間）。
 #[test]
@@ -202,36 +234,64 @@ fn every_kind_stays_within_estimates_and_matches_regions() {
         for t in ["", "matrix(-1.5 0 0 1.25 50 -3)", "rotate(20 24 20)"] {
             for attrs in ["", "primitiveUnits=\"objectBoundingBox\"", "color-interpolation-filters=\"sRGB\""] {
                 let name = format!("{el}・{t}・{attrs}");
-                let tree = tree(&doc(t, attrs, el));
-                let opts = RenderOptions::DEFAULT;
-                let est = tree.estimate(&opts, &Never).unwrap();
-                let plan = tree.plan(&opts, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));
-                assert!(plan.held_bytes() <= est.plan.result_bytes, "{name}");
-                let (w, h) = (plan.width, plan.height);
-                let part = |rect: PixelRect| {
-                    let e = plan.estimate_region(rect, &Never).unwrap();
-                    assert!(e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes, "{name}");
-                    let mut px = vec![7u8; (rect.width * rect.height * 4) as usize];
-                    let stride = (rect.width * 4) as usize;
-                    let mut map = PixmapMut::new(&mut px, rect.width, rect.height, stride).unwrap();
-                    plan.render_region(rect, &mut map, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));
-                    px
-                };
-                let full = part(PixelRect { x: 0, y: 0, width: w, height: h });
+                let full = draws_within_estimates(&name, &tree(&doc(t, attrs, el)), &mut r, 4);
                 // objectBoundingBox の単位では、数が外接矩形の大きさ倍になる（ずらしやぼかしが絵を領域の外へ出しうる）
                 assert!(attrs.contains("objectBoundingBox") || full.iter().any(|&v| v != 0), "{name}：何も描かない");
-                for _ in 0..4 {
-                    let (x, y) = (r.i(u64::from(w)) as u32, r.i(u64::from(h)) as u32);
-                    let rw = 1 + r.i(u64::from(w - x)) as u32;
-                    let rh = 1 + r.i(u64::from(h - y)) as u32;
-                    let px = part(PixelRect { x, y, width: rw, height: rh });
-                    for yy in 0..rh {
-                        let a = (((y + yy) * w + x) * 4) as usize;
-                        let b = (yy * rw * 4) as usize;
-                        let n = (rw * 4) as usize;
-                        assert_eq!(&full[a..a + n], &px[b..b + n], "{name}：({x}, {}) 幅 {rw}", y + yy);
-                    }
-                }
+            }
+        }
+    }
+}
+
+/// 局所の面の最後の写し（ADR-246）の重みの選び方は、描く範囲に依らない：縮む面（倍率が 0.8 を下回る。縁を部分領域で切る）・その
+/// 縁の近く・直角・pattern のタイルの中と、最後の値の種類（中身・ずらし・ぼかし・タイル・重ね・色の段 1 つと 32 段・要素を指す
+/// feImage だけと、それを通したもの・linearRGB）のどの組でも、範囲の描画が全体の切り出しと同じ。
+#[test]
+fn last_copies_match_regions() {
+    let mut r = Rng(0x5eed_e2f0_0002);
+    let el = "<rect id=\"q\" x=\"3\" y=\"2\" width=\"30\" height=\"24\" fill=\"#849\"/>";
+    let long = "<feColorMatrix type=\"hueRotate\" values=\"11\"/>".repeat(32);
+    let ends = [
+        "<feMerge><feMergeNode/></feMerge>",
+        "<feOffset dx=\"2.4\" dy=\"-1.3\"/>",
+        "<feGaussianBlur stdDeviation=\"1.2\"/>",
+        "<feOffset x=\"12\" y=\"8\" width=\"9\" height=\"7\"/><feTile/>",
+        "<feGaussianBlur stdDeviation=\"2\"/><feBlend in2=\"SourceGraphic\" mode=\"multiply\"/>",
+        "<feColorMatrix type=\"saturate\" values=\".3\"/>",
+        &long,
+        "<feImage href=\"#q\"/>",
+        "<feImage href=\"#q\"/><feOffset/>",
+        "<feTurbulence baseFrequency=\".2\" color-interpolation-filters=\"linearRGB\"/>",
+    ];
+    let turns = [
+        "rotate(17 24 20)",
+        "rotate(90 24 20)",
+        "translate(-6 0) skewX(30)",
+        "translate(-4 0) skewX(21.2)",
+        "translate(6 4) scale(1 .5) rotate(45 25 20)",
+    ];
+    for end in ends {
+        for t in turns {
+            for tile in [false, true] {
+                let body = format!(
+                    "<g transform=\"{t}\"><g filter=\"url(#f)\"><rect x=\"8\" y=\"6\" width=\"28\" height=\"22\" fill=\"#c30\"/>\
+                     <circle cx=\"20\" cy=\"16\" r=\"6\" fill=\"#06c\" fill-opacity=\".7\"/></g></g>"
+                );
+                let body = if tile {
+                    format!(
+                        "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"48\" height=\"40\">{body}</pattern>\
+                         <rect width=\"48\" height=\"40\" fill=\"url(#p)\"/>"
+                    )
+                } else {
+                    body
+                };
+                let svg = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"40\"><defs>{el}<filter id=\"f\" \
+                     filterUnits=\"userSpaceOnUse\" x=\"5\" y=\"4\" width=\"34\" height=\"27\" \
+                     color-interpolation-filters=\"sRGB\">{end}</filter></defs>{body}</svg>"
+                );
+                let name = format!("{end}・{t}・タイル {tile}");
+                let full = draws_within_estimates(&name, &tree(&svg), &mut r, 6);
+                assert!(full.iter().any(|&v| v != 0), "{name}：何も描かない");
             }
         }
     }

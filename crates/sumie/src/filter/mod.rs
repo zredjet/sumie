@@ -4246,14 +4246,16 @@ pub(crate) fn execute(
     let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
     let per = local_copy_cost(rd.cost(), vlin).saturating_add(cost::FILTER_PUT);
     // 1/16 の重みは、sRGB に置いた画素（SourceGraphic か区画。タイルなら折り返す元）をそのまま写すときだけ（空間の違う値を通した
-    // もの・色の段・α だけのもの・決まった色・linearRGB の値と、data: の画像の feImage は、どこでも実数の重み）
+    // もの・色の段〔深さの上限で区画に置いたものも〕・α だけのもの・決まった色・linearRGB の値と、data: の画像の feImage は、
+    // どこでも実数の重み）。要素を指す feImage だけで終わるなら実数の重み（Chrome は要素を描く先へ直に描く。実数の重みのほうが近い）
     let head = prims.get(v.2 as usize).filter(|_| v.0 == V_CHAIN);
     let src = head.map_or(v.2, |h| h.bsrc);
     let kind = if rd.base == V_SLOT { prims.get(src as usize).map_or(K_EMPTY, |p| p.kind) } else { K_EMPTY };
-    let stored = matches!(rd.base, V_SOURCE | V_SLOT) && kind != K_RASTER;
+    let lone = prims.get(last).is_some_and(|p| p.kind == K_ELEMENT);
+    let stored = matches!(rd.base, V_SOURCE | V_SLOT) && !matches!(kind, K_RASTER | K_COLOR) && !lone;
     let how = if !fin.fine && vlin == 0 && !rd.ops && !rd.cross && stored {
-        // ぼかしとタイルの縁は、どの変形でも矩形の被覆で切られる
-        let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE) || inv.max_scale() > SQUEEZED;
+        // ぼかし・タイルと、値のまま通した要素の feImage の縁は、どの変形でも矩形の被覆で切られる
+        let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE | K_ELEMENT) || inv.max_scale() > SQUEEZED;
         Mix::Coarse(if cut { prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub) } else { GEOM })
     } else {
         Mix::Fine(vlin != 0)
@@ -4275,7 +4277,9 @@ const SQUEEZED: f64 = 1.25;
 
 /// 局所の面の最後の写しの重み：画像の写しと同じ 1/16 の重みの整数の双線形（重みも和も切り捨て。[`crate::paint::mix16`]。
 /// 4 画素のどれかが中身の矩形（最後の部分領域。描く範囲にも中身の大きさにも依らない）の外なら実数の重み：Chrome が縁を、双線形で
-/// なく矩形を塗る被覆で切る所。1/16 より実数の重みのほうが近い）か、実数の重み（中身は、値を置いた空間が linearRGB か）。
+/// なく矩形を塗る被覆で切る所。最大の差は実数の重みのほうが小さい）か、実数の重み（中身は、値を置いた空間が linearRGB か）。
+/// 倍率が 0.8 を下回る面では、Chrome は部分領域の内側にある中身の縁（図形の塗りの矩形など）も被覆で切る：木の段が中身の箱を
+/// 持たせない filter では見分けられず、1/16 の重みのまま（既知の差。縁の 1 画素。ADR-246）。
 #[derive(Clone, Copy)]
 enum Mix {
     Coarse(PixelBox),
@@ -4294,6 +4298,12 @@ fn bilinear(rd: &Reader<'_>, how: Mix, zone: &PixelBox, inv: &Transform, x: i64,
     if !(q.x.is_finite() && q.y.is_finite()) {
         return [0; 4];
     }
+    // 1/16 の重みは切り捨てるので、写した点を f32 に丸めてから取る：直角の回しで整数の 1e-14 手前に落ちた点が 15/16 になって、隣の
+    // 画素が 1/16 混ざることがない（Chrome も f32 で写す）
+    let q = match how {
+        Mix::Coarse(_) => crate::geom::Point { x: f64::from(q.x as f32), y: f64::from(q.y as f32) },
+        Mix::Fine(_) => q,
+    };
     let (u, v) = (q.x - 0.5, q.y - 0.5);
     let (fu, fv) = (u.floor(), v.floor());
     let (fx, fy) = (u - fu, v - fv);

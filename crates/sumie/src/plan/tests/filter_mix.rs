@@ -103,8 +103,8 @@ fn linear_mixes_are_near_chrome() {
 
 /// feDropShadow の端数のずらし（双線形）とぼかし：.5 ちょうどの所の ±1（Chrome は軸で丸めの向きが違い、出力から決められない。
 /// 1 つの画素の 4 成分まで）のほかは Chrome と同じ。CSS の drop-shadow() も同じ（ずらしは要素の座標で下へ丸める）。拡大 1.5 倍
-/// の局所の面は縦のずらしが 1.5 画素で .5 ちょうどの所が並び、±1 が 16 成分まで（既知の差。ADR-208）。回した群は局所の面の
-/// 最後の写しの差（ADR-198 (4)(a)。色の段のない url の filter と同じ）で最大 8・42 成分まで。linearRGB の url の filter の
+/// の局所の面は縦のずらしが 1.5 画素で .5 ちょうどの所が並び、±1 が 16 成分まで（既知の差。ADR-208）。回した群も
+/// ±1 が 14 成分まで（局所の面の最後の写しの重みは Chrome と同じ。ADR-246）。linearRGB の url の filter の
 /// あとに畳んだ drop-shadow() の色は、Chrome と同じく空間で直さずに linearRGB の値として使う（ADR-208 (3)）。
 #[test]
 fn drop_shadows_match_chrome() {
@@ -121,7 +121,7 @@ fn drop_shadows_match_chrome() {
     for (inner, want) in data::CSS_SHADOW {
         let (worst, n) = spread(&rows48(inner), want);
         let (w_most, most) = if inner.contains("rotate(") {
-            (8, 42)
+            (1, 14)
         } else if inner.contains("scale(1.5)") {
             (1, 16)
         } else {
