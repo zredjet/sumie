@@ -120,23 +120,50 @@ fn font_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 試験の書体の全部の集まり（道の順。鍵はファイルの BLAKE3）。
-fn all_fonts() -> &'static sumie::FontSet {
-    static SET: std::sync::OnceLock<sumie::FontSet> = std::sync::OnceLock::new();
-    SET.get_or_init(|| {
-        let read = |p: PathBuf| {
+/// 試験の書体のファイル（道の順）の、鍵（BLAKE3 の 16 進）と中身。
+fn font_data() -> &'static [(String, std::sync::Arc<Vec<u8>>)] {
+    static DATA: std::sync::OnceLock<Vec<(String, std::sync::Arc<Vec<u8>>)>> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        let read = |p: &PathBuf| {
             let data = std::fs::read(p).unwrap();
-            sumie::FontSource { key: sumie::FontKey(*blake3::hash(&data).as_bytes()), data: std::sync::Arc::new(data) }
+            (blake3::hash(&data).to_hex().to_string(), std::sync::Arc::new(data))
         };
-        let sources: Vec<sumie::FontSource> = font_files(&workspace()).into_iter().map(read).collect();
-        assert!(sources.len() >= 20, "試験の書体が少ない（{}）", sources.len());
-        sumie::FontSet::new(&sources, &sumie::FontLimits::DEFAULT, &sumie::Never).unwrap()
+        font_files(&workspace()).iter().map(read).collect()
     })
 }
 
-/// 文書に渡す資源：文字があれば、試験の書体の全部も渡す。
-fn res_for(doc: &sumie::Document<'_>) -> sumie::Resources<'static> {
-    if doc.needs().text { res().and_fonts(all_fonts()) } else { res() }
+/// 試験の書体の全部の鍵（道の順に `,` でつないだもの。新しく作る行の `fonts`）。
+fn all_font_keys() -> String {
+    let keys: Vec<&str> = font_data().iter().map(|(k, _)| k.as_str()).collect();
+    assert!(keys.len() >= 20, "試験の書体が少ない（{}）", keys.len());
+    keys.join(",")
+}
+
+/// 行の `fonts`（鍵の並び）の集まりを渡す資源。空なら渡さない。照らすときは行に書いた鍵の並びから作るので、`tests/fonts/` に
+/// 書体を足しても、凍結した行の値は変わらない。
+fn res_of(fonts: &str) -> sumie::Resources<'static> {
+    type Sets = std::sync::Mutex<BTreeMap<String, &'static sumie::FontSet>>;
+    static SETS: Sets = std::sync::Mutex::new(BTreeMap::new());
+    if fonts.is_empty() {
+        return res();
+    }
+    let mut sets = SETS.lock().unwrap();
+    let set = *sets.entry(fonts.to_string()).or_insert_with(|| {
+        let source = |k: &str| {
+            let (_, data) = font_data().iter().find(|(key, _)| key == k).unwrap_or_else(|| panic!("書体 {k} がない"));
+            let key = sumie::FontKey(*blake3::hash(data).as_bytes());
+            let data: std::sync::Arc<Vec<u8>> = std::sync::Arc::clone(data);
+            sumie::FontSource { key, data }
+        };
+        let sources: Vec<sumie::FontSource> = fonts.split(',').map(source).collect();
+        Box::leak(Box::new(sumie::FontSet::new(&sources, &sumie::FontLimits::DEFAULT, &sumie::Never).unwrap()))
+    });
+    res().and_fonts(set)
+}
+
+/// 新しく作る行の `fonts`：文字があれば、試験の書体の全部。
+fn fonts_for(data: &[u8]) -> String {
+    if has_text(data) { all_font_keys() } else { String::new() }
 }
 
 /// 入力の場所を引く表（BLAKE3 → 相対の道）。`tests/svg/` と `corpus/` の下の SVG。
@@ -445,7 +472,7 @@ fn estimate_text(r: Result<sumie::Estimate, sumie::Error>) -> String {
 /// 文字も入る）。
 fn estimate_line(name: &str, data: &[u8]) -> Line {
     let opts = sumie::ParseOptions::DEFAULT;
-    let res = || if name.ends_with(WITH_FONTS) { res().and_fonts(all_fonts()) } else { res() };
+    let res = || if name.ends_with(WITH_FONTS) { res_of(&all_font_keys()) } else { res() };
     let parse = estimate_text(sumie::estimate_parse(data, &opts, &sumie::Never));
     let (mut tree, mut render, mut region) = ("-".to_string(), "-".to_string(), "-".to_string());
     let (build, report, needs, size) = match sumie::parse(data, &opts, &sumie::Never) {
@@ -568,6 +595,23 @@ fn estimates_match_the_golden() {
         }
         n += 1;
     }
+    // 行の抜けも見る（作る行の名前と、ファイルの名前の並びが同じ）
+    let mut names: Vec<String> = Vec::new();
+    for (path, _) in estimate_inputs(&index) {
+        let lettered = has_text(&std::fs::read(root.join(&path)).unwrap());
+        names.push(path.clone());
+        names.extend(lettered.then(|| format!("{path}{WITH_FONTS}")));
+    }
+    let listed: Vec<String> =
+        text.lines().map(|raw| Line::parse(raw).unwrap().get_str("name").unwrap().to_string()).collect();
+    if listed != names {
+        let (listed, names): (BTreeSet<_>, BTreeSet<_>) = (listed.iter().collect(), names.iter().collect());
+        errs.push(format!(
+            "行の並びが作る行と違う：足りない {:?}・余る {:?}",
+            names.difference(&listed).take(5).collect::<Vec<_>>(),
+            listed.difference(&names).take(5).collect::<Vec<_>>()
+        ));
+    }
     assert!(
         n >= 100,
         "estimate.jsonl の行が少ない（{n}）。`cargo test -p sumie --test golden -- --ignored regenerate_estimates` で作る"
@@ -643,9 +687,9 @@ fn pixels_digest(w: u32, h: u32, px: &[u8]) -> String {
 }
 
 /// 読む → 木。作れなければ誤りの文（`render` のスタックの枠を小さく保つために分ける）。
-fn build(data: &[u8]) -> Result<sumie::Tree, String> {
+fn build(data: &[u8], fonts: &str) -> Result<sumie::Tree, String> {
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).map_err(|e| format!("{e:?}"))?;
-    doc.build(&res_for(&doc), &sumie::Never).map_err(|e| format!("{e:?}"))
+    doc.build(&res_of(fonts), &sumie::Never).map_err(|e| format!("{e:?}"))
 }
 
 /// 描いた 1 枚。
@@ -657,9 +701,9 @@ struct Drawn {
     report: String,
 }
 
-/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体）。描けなければ誤りの文。
-fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Result<Drawn, String> {
-    let tree = build(data)?;
+/// 読む → 木 → 計画 → 描く（`region` は範囲。なければ全体。`fonts` は渡す書体の鍵の並び）。描けなければ誤りの文。
+fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>, fonts: &str) -> Result<Drawn, String> {
+    let tree = build(data, fonts)?;
     let decoder = tree.report().image_decoder().unwrap_or("").to_string();
     let report = report_digest(tree.report());
     let opts = sumie::RenderOptions { scale, ..sumie::RenderOptions::DEFAULT };
@@ -676,17 +720,17 @@ fn render(data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Resu
     Ok(Drawn { width: rect.width, height: rect.height, px, decoder, report })
 }
 
-/// 描いた行。
-fn render_line(name: &str, path: &str, data: &[u8], scale: f64, region: Option<(u32, u32, u32, u32)>) -> Option<Line> {
-    let d = render(data, scale, region).ok()?;
+/// 描いた行（`fonts` は渡す書体の鍵の並び）。
+fn render_line(
+    name: &str,
+    path: &str,
+    data: &[u8],
+    scale: f64,
+    region: Option<(u32, u32, u32, u32)>,
+    fonts: &str,
+) -> Option<Line> {
+    let d = render(data, scale, region, fonts).ok()?;
     let region_text = region.map_or(String::new(), |(x, y, w, h)| format!("{x},{y},{w},{h}"));
-    // 文字のある文書には、試験の書体の全部を渡している（[`res_for`]）
-    let fonts = if has_text(data) {
-        let hash = |p: &PathBuf| blake3::hash(&std::fs::read(p).unwrap()).to_hex().to_string();
-        font_files(&workspace()).iter().map(hash).collect::<Vec<_>>().join(",")
-    } else {
-        String::new()
-    };
     Some(
         Line::new()
             .str("name", name)
@@ -726,12 +770,14 @@ fn renders_match_the_golden() {
             let p: Vec<u32> = get("region").split(',').map(|v| v.parse().unwrap()).collect();
             (p[0], p[1], p[2], p[3])
         });
-        match render_line(&get("name"), &get("path"), &data, scale, region) {
+        match render_line(&get("name"), &get("path"), &data, scale, region, &get("fonts")) {
             Some(got) if got.to_json() == raw => {}
             Some(got) => {
                 errs.push(format!("{}：\n  ゴールデン {raw}\n  このターゲット {}", get("name"), got.to_json()))
             }
-            None => errs.push(format!("{}：描けない {:?}", get("name"), render(&data, scale, region).err())),
+            None => {
+                errs.push(format!("{}：描けない {:?}", get("name"), render(&data, scale, region, &get("fonts")).err()))
+            }
         }
         n += 1;
     }
@@ -768,10 +814,10 @@ fn region_rows_match_full_crops() {
         let data = std::fs::read(root.join(&path)).unwrap();
         let scale: f64 = get("scale").parse().unwrap();
         let (fw, _, fpx) = full.entry((path.clone(), get("scale"))).or_insert_with(|| {
-            let d = render(&data, scale, None).unwrap();
+            let d = render(&data, scale, None, &get("fonts")).unwrap();
             (d.width, d.height, d.px)
         });
-        let d = render(&data, scale, Some((x, y, w, h))).unwrap();
+        let d = render(&data, scale, Some((x, y, w, h)), &get("fonts")).unwrap();
         assert_eq!((d.width, d.height), (w, h), "{}", get("name"));
         for row in 0..h {
             let at = (((y + row) * *fw + x) * 4) as usize;
@@ -845,7 +891,7 @@ fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase
 /// 倍率 1 の画素の大きさ（木を作れなければ None）。
 fn pixel_size(data: &[u8]) -> Option<(u32, u32)> {
     let doc = sumie::parse(data, &sumie::ParseOptions::DEFAULT, &sumie::Never).ok()?;
-    let px = doc.build(&res_for(&doc), &sumie::Never).ok()?.pixel_size(1.0).ok()?;
+    let px = doc.build(&res_of(&fonts_for(data)), &sumie::Never).ok()?.pixel_size(1.0).ok()?;
     Some((px.width, px.height))
 }
 
@@ -862,18 +908,18 @@ fn regenerate_renders() {
         let data = std::fs::read(root.join(&path)).unwrap();
         if !path.starts_with("tests/svg/") {
             // 大きな集まりの例は 512 × 512 以内だけ（debug の試験を速く保つ）
-            match render(&data, 1.0, Some((0, 0, 1, 1))) {
+            match render(&data, 1.0, Some((0, 0, 1, 1)), &fonts_for(&data)) {
                 Ok(_) => {}
                 Err(_) => continue,
             }
             let doc = sumie::parse(&data, &sumie::ParseOptions::DEFAULT, &sumie::Never).unwrap();
-            let tree = doc.build(&res_for(&doc), &sumie::Never).unwrap();
+            let tree = doc.build(&res_of(&fonts_for(&data)), &sumie::Never).unwrap();
             let px = tree.pixel_size(1.0).unwrap();
             if px.width > 512 || px.height > 512 {
                 continue;
             }
         }
-        if let Some(line) = render_line(&name, &path, &data, scale, region) {
+        if let Some(line) = render_line(&name, &path, &data, scale, region, &fonts_for(&data)) {
             out.push_str(&line.to_json());
             out.push('\n');
         }
