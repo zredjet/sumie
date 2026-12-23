@@ -95,7 +95,7 @@ fn every_kind_has_its_arms() {
             assert_eq!(placed, own, "{el}：区画に置くか");
             assert_eq!(p.slot != filter::NO_SLOT, own, "{el}：区画");
             // 描く手間（最後の写しを除く）：区画に置く種類は、前のプリミティブだけのときより区域の画素の数を超えて増える
-            let none = Final { out: PixelBox::EMPTY, inv: None, fine: false };
+            let none = Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS };
             let whole = filter::work_of(prims, ins, prims, &none);
             let before = filter::work_of(&prims[..last], ins, prims, &none);
             assert!(!own || whole - before > p.zone.area(), "{el}：手間 {whole}・{before}");
@@ -243,7 +243,7 @@ fn every_kind_stays_within_estimates_and_matches_regions() {
 }
 
 /// 局所の面の最後の写し（ADR-246）の重みの選び方は、描く範囲に依らない：縮む面（倍率が 0.8 を下回る。縁を部分領域で切る）・その
-/// 縁の近く・直角・pattern のタイルの中と、最後の値の種類（中身・ずらし・ぼかし・タイル・重ね・色の段 1 つと 32 段・要素を指す
+/// 縁の近く・直角・ほとんど整数の移動（最近傍の窓の内と外）・pattern のタイルの中と、最後の値の種類（中身・ずらし・ぼかし・タイル・重ね・色の段 1 つと 32 段・要素を指す
 /// feImage だけと、それを通したもの・linearRGB）のどの組でも、範囲の描画が全体の切り出しと同じ。
 #[test]
 fn last_copies_match_regions() {
@@ -268,6 +268,9 @@ fn last_copies_match_regions() {
         "translate(-6 0) skewX(30)",
         "translate(-4 0) skewX(21.2)",
         "translate(6 4) scale(1 .5) rotate(45 25 20)",
+        "translate(3 -2) rotate(.05)",
+        "matrix(1 -.0001 .0001 1 0 0)",
+        "rotate(.03 24 20)",
     ];
     for end in ends {
         for t in turns {

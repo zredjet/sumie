@@ -180,10 +180,10 @@ pub(crate) struct PlanFilter {
     pub(crate) ninputs: u32,
     /// 局所の面（回転・斜めの下。ADR-198 (4)(a)・M4 の単位 D2b）なら 1
     pub(crate) local: u32,
-    /// 局所の面の最後の写しを、実数の重みの双線形にする（1）か、1/16 の重みにする（0）か。Chrome は、pattern のタイルに直に
+    /// 局所の面の最後の写しの重み：[`COPY_SIXTEENTHS`]・[`COPY_REAL`]・[`COPY_NEAR`]。Chrome は、pattern のタイルに直に
     /// 置くもの（群・mask・clip・marker・要素を指す feImage を挟んでも）を実数の重みで、それ以外（タイルの中でも、外に filter の
-    /// 中身の層があるもの）を画像と同じ 1/16 の重みで写す
-    pub(crate) fine: u32,
+    /// 中身の層があるもの）を画像と同じ 1/16 の重みで写し、ほとんど整数の移動の写しはどちらでも最近傍で写す
+    pub(crate) copy: u32,
 }
 
 impl PlanFilter {
@@ -196,11 +196,18 @@ impl PlanFilter {
         slots: 0,
         ninputs: 0,
         local: 0,
-        fine: 0,
+        copy: COPY_SIXTEENTHS,
     };
 }
 
 impl Plain for PlanFilter {}
+
+/// 局所の面の最後の写しを 1/16 の重みの双線形にする（[`PlanFilter::copy`]。値の種類によっては実数の重み：[`execute`]）。
+pub(crate) const COPY_SIXTEENTHS: u32 = 0;
+/// 局所の面の最後の写しを実数の重みの双線形にする（[`PlanFilter::copy`]）。
+pub(crate) const COPY_REAL: u32 = 1;
+/// 局所の面の最後の写しを最近傍にする（[`PlanFilter::copy`]。[`copies_nearest`]）。
+pub(crate) const COPY_NEAR: u32 = 2;
 
 /// 計画のプリミティブ 1 つ（`Plan::fprims`）。区域・遅れた値・区画は範囲に依らない。
 #[repr(C)]
@@ -750,6 +757,41 @@ pub(crate) const SAMPLE_NEAR: u8 = 2;
 /// data: の画像の feImage を最近傍で写す窓（倍率の 1 との差・置き場の整数との差。版に入る定数。Chrome 158 の絵では倍率
 /// 1.0009999 と 0.9990000・ずれ 0.0009995 が最近傍、1.0010000 と 0.9989999・ずれ 0.0010033 が三次。ADR-209 (3)(c)）。
 pub(crate) const NEAR_TOL: f64 = 0.001;
+
+/// 中身を読む filter の、Chrome が最後に写す層の箱（中身の和 `u` と最後の値の箱の和を、キャンバスを写した箱 `bound` で切ったもの。
+/// [`copies_nearest`] の点を決めるだけに使う）：最後の値の箱は区域だが、最後のプリミティブが次のものなら Chrome の箱にする
+/// （Chrome 159 の照らし：二分で測った 49 の組）。feTile は折り返した先が入るので見ない。feComposite は入り 2 つの箱から演算どおり
+/// （in と k1 だけの arithmetic は交わり、out は 1 つ目、atop は 2 つ目）、ぼかしは ⌈3σ⌉ まで広げ、feConvolveMatrix と照明は部分領域の
+/// 全体。途中のプリミティブの箱は区域のまま（箱が数画素違っても、窓の境の傾きが少し動くだけ）。
+pub(crate) fn copied_box(prims: &[PlanPrim], inputs: &[u32], u: PixelBox, bound: PixelBox) -> PixelBox {
+    let Some(last) = prims.last() else { return u };
+    let of = |k: usize| match inputs_of(last, inputs).get(k) {
+        Some(&(IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA)) => u,
+        Some(&j) => prims.get(j as usize).map_or(PixelBox::EMPTY, |p| p.zone),
+        None => PixelBox::EMPTY,
+    };
+    let product = last.aux == MIX_ARITHMETIC && last.color.iter().skip(1).all(|&k| k == 0.0);
+    let o = match last.kind {
+        K_TILE => PixelBox::EMPTY,
+        K_MIX if last.aux == MIX_IN || product => meet(of(0), of(1)),
+        K_MIX if last.aux == MIX_OUT => of(0),
+        K_MIX if last.aux == MIX_ATOP => of(1),
+        K_BLUR => expand(of(0), blur_bound(last, 0), blur_bound(last, 1)),
+        K_CONV | K_LIGHT => last.sub,
+        _ => last.zone,
+    };
+    meet(u.union(&meet(o, last.sub)), bound)
+}
+
+/// 局所の面の最後の写し（局所の画素 → 描く先の変形 `r`）を最近傍にするか：Chrome は、ほとんど整数の移動の写しでは、重みを取らずに
+/// 元の画素をそのまま写す（重みを切り捨てると、整数のわずか手前に落ちた点で隣の画素が 1/16 混ざる）。倍率と 1 の差・傾き・
+/// 局所の点 `at` の写り先と整数の差が、どれも f32 で [`NEAR_TOL`] 以下のとき。`at` は、Chrome が写す層の左上：中身を読まない値は
+/// 利用者の座標の原点、中身を読む値は中身と結果の箱の左上の 1 画素外（ADR-246。Chrome 159 の照らし）。
+pub(crate) fn copies_nearest(r: &Transform, at: crate::geom::Point) -> bool {
+    let q = r.apply(at);
+    let whole = |v: f64| v - (v + 0.5).floor();
+    [r.a - 1.0, r.b, r.c, r.d - 1.0, whole(q.x), whole(q.y)].iter().all(|v| (*v as f32).abs() <= NEAR_TOL as f32)
+}
 
 /// 最近傍で写す data: の画像の feImage の、描く矩形の辺を整数へ寄せる幅（画素。版に入る定数。Chrome 158 の絵では、辺が整数から
 /// 0.031 の内なら整数の辺として描き（はみ出しの列を描かず、欠けた列を全部描く）、0.032 からは覆いどおり。ADR-209 (3)(c)）。
@@ -2438,22 +2480,22 @@ const fn line_work(p: &PlanPrim, n_in: u64, n_out: u64, rc: u64) -> u64 {
     if p.kind == K_MORPH { morph_line_work(n_in, n_out, rc) } else { blur_line_work(n_in, n_out, rc) }
 }
 
-/// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形で引く）、
-/// [`PlanFilter::fine`]。
+/// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形か最近傍で引く）、
+/// [`PlanFilter::copy`]。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Final {
     pub(crate) out: PixelBox,
     pub(crate) inv: Option<Transform>,
-    pub(crate) fine: bool,
+    pub(crate) copy: u32,
 }
 
 /// filter `f` の最後の写し（格子なら最後のプリミティブの区域 `work`、局所の面なら出力の矩形 ∩ 外の要る範囲 `outer`）。
 pub(crate) fn final_of<Z: ZoneArr + ?Sized>(f: &PlanFilter, n: usize, work: &Z, outer: PixelBox) -> Final {
     if f.local != 0 {
-        return Final { out: meet(f.out, outer), inv: Some(f.inv), fine: f.fine != 0 };
+        return Final { out: meet(f.out, outer), inv: Some(f.inv), copy: f.copy };
     }
     let out = n.checked_sub(1).map_or(PixelBox::EMPTY, |l| work.zm(l).0);
-    Final { out, inv: None, fine: false }
+    Final { out, inv: None, copy: COPY_SIXTEENTHS }
 }
 
 /// プリミティブを求めて最後の値を下の層へ写す手間（範囲の見積もりと全体の見積もりが同じ式を払う。描く段はこの内で払う）。
@@ -4232,11 +4274,12 @@ pub(crate) fn execute(
         return Ok(());
     }
     let (view, _) = split_slots(slots, NO_SLOT, sb);
-    // 局所の面は最後の値を置いた空間のまま読む（混ぜてから sRGB に戻す）、格子は sRGB で読む
+    // 局所の面は最後の値を置いた空間のまま読む（混ぜてから sRGB に戻す）、格子と最近傍の写しは sRGB で読む
     let v = own_value(prims, last);
     let vlin = v.1;
     budget.spend(reader_walk(prims, v))?;
-    let rd = Reader::new(&env, v, if fin.inv.is_some() { vlin } else { 0 }, &view, lv)?;
+    let near = fin.copy == COPY_NEAR;
+    let rd = Reader::new(&env, v, if fin.inv.is_some() && !near { vlin } else { 0 }, &view, lv)?;
     let Some(inv) = fin.inv else {
         for y in out.y0..out.y1 {
             budget.spend(cost::OP_STEP)?;
@@ -4250,7 +4293,8 @@ pub(crate) fn execute(
     };
     // 局所の面：最後の区域の外は透明として 4 画素を読み、双線形で混ぜる（M4 の単位 D2b。ADR-198 (4)(a)）
     let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
-    let per = local_copy_cost(rd.cost(), vlin).saturating_add(cost::FILTER_PUT);
+    // 最近傍の写し（1 画素を読んで sRGB に戻す）も、見積もりと同じ双線形の手間で払う（4 画素の読みと 1 度の変換の内）
+    let per = local_copy_cost(read_cost(prims, v, vlin), vlin).saturating_add(cost::FILTER_PUT);
     // 1/16 の重みは、sRGB に置いた画素（SourceGraphic か区画。タイルなら折り返す元）をそのまま写すときだけ（空間の違う値を通した
     // もの・色の段〔深さの上限で区画に置いたものも〕・α だけのもの・決まった色・linearRGB の値と、data: の画像の feImage は、
     // どこでも実数の重み）。要素を指す feImage だけで終わるなら実数の重み（Chrome は要素を描く先へ直に描く。実数の重みのほうが近い）
@@ -4259,7 +4303,9 @@ pub(crate) fn execute(
     let kind = if rd.base == V_SLOT { prims.get(src as usize).map_or(K_EMPTY, |p| p.kind) } else { K_EMPTY };
     let lone = prims.get(last).is_some_and(|p| p.kind == K_ELEMENT);
     let stored = matches!(rd.base, V_SOURCE | V_SLOT) && !matches!(kind, K_RASTER | K_COLOR) && !lone;
-    let how = if !fin.fine && vlin == 0 && !rd.ops && !rd.cross && stored {
+    let how = if near {
+        Mix::Near
+    } else if fin.copy == COPY_SIXTEENTHS && vlin == 0 && !rd.ops && !rd.cross && stored {
         // ぼかし・タイルと、値のまま通した要素の feImage の縁は、どの変形でも矩形の被覆で切られる
         let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE | K_ELEMENT) || inv.max_scale() > SQUEEZED;
         Mix::Coarse(if cut { prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub) } else { GEOM })
@@ -4285,11 +4331,13 @@ const SQUEEZED: f64 = 1.25;
 /// 4 画素のどれかが中身の矩形（最後の部分領域。描く範囲にも中身の大きさにも依らない）の外なら実数の重み：Chrome が縁を、双線形で
 /// なく矩形を塗る被覆で切る所。最大の差は実数の重みのほうが小さい）か、実数の重み（中身は、値を置いた空間が linearRGB か）。
 /// 倍率が 0.8 を下回る面では、Chrome は部分領域の内側にある中身の縁（図形の塗りの矩形など）も被覆で切る：木の段が中身の箱を
-/// 持たせない filter では見分けられず、1/16 の重みのまま（既知の差。縁の 1 画素。ADR-246）。
+/// 持たせない filter では見分けられず、1/16 の重みのまま（既知の差。縁の 1 画素。ADR-246）。ほとんど整数の移動の写しは最近傍
+/// （[`copies_nearest`]）。
 #[derive(Clone, Copy)]
 enum Mix {
     Coarse(PixelBox),
     Fine(bool),
+    Near,
 }
 
 /// 局所の面の最後の写しの画素 (x, y)：中心を `inv` で局所へ写した点 q の 4 画素（[⌊q − 0.5⌋, ⌊q − 0.5⌋ + 1]。区域 `zone` の外は
@@ -4307,9 +4355,14 @@ fn bilinear(rd: &Reader<'_>, how: Mix, zone: &PixelBox, inv: &Transform, x: i64,
     // 1/16 の重みは切り捨てるので、写した点を f32 に丸めてから取る：直角の回しで整数の 1e-14 手前に落ちた点が 15/16 になって、隣の
     // 画素が 1/16 混ざることがない（Chrome も f32 で写す）
     let q = match how {
-        Mix::Coarse(_) => crate::geom::Point { x: f64::from(q.x as f32), y: f64::from(q.y as f32) },
+        Mix::Coarse(_) | Mix::Near => crate::geom::Point { x: f64::from(q.x as f32), y: f64::from(q.y as f32) },
         Mix::Fine(_) => q,
     };
+    // 最近傍：写した点の入る画素（双線形の 4 画素の 1 つ）を、格子の道と同じに sRGB で読む
+    if let Mix::Near = how {
+        let (i, j) = (q.x.floor() as i64, q.y.floor() as i64);
+        return if holds(zone, i, j) { rd.q8(i, j) } else { [0; 4] };
+    }
     let (u, v) = (q.x - 0.5, q.y - 0.5);
     let (fu, fv) = (u.floor(), v.floor());
     let (fx, fy) = (u - fu, v - fv);
@@ -4320,6 +4373,7 @@ fn bilinear(rd: &Reader<'_>, how: Mix, zone: &PixelBox, inv: &Transform, x: i64,
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
     let lin = match how {
         Mix::Fine(lin) => lin,
+        Mix::Near => false,
         Mix::Coarse(b) if !(holds(&b, i0, j0) && holds(&b, i1, j1)) => false,
         Mix::Coarse(_) => {
             let k = |f: f64| (f * 16.0) as u32;

@@ -52,3 +52,17 @@ fn tiles_and_converted_values_are_copied_with_real_weights() {
     assert!(data::FINE.iter().all(|c| c.4 <= 1));
     assert_eq!(data::IMGS[0].4, 1);
 }
+
+/// ほとんど整数の移動の写し（傾き・倍率と 1 の差・Chrome が写す層の左上の写り先と整数の差が .001 以下）は、重みを取らずに元の画素を
+/// そのまま写す（`*-in`）。窓のすぐ外（`*-out`）はふつうの重み。層の左上は、中身を読まない値なら利用者の座標の原点
+/// （`moved-*`：移動が回転の外か内か）、中身を読む値なら中身と結果の箱の左上の 1 画素外（`source-*`。feTile は中身だけ：
+/// `tile-out`、in の feComposite は 2 つの入りの交わり：`cut-out`、ぼかしは ⌈3σ⌉ 広げ、feConvolveMatrix は部分領域の全体）。色の段・linearRGB の値・pattern のタイルの中も同じ。要素を指す feImage だけで終わるもの（`image-in`）は、Chrome が
+/// 要素を描く先へ直に描くので、縦の細い線だけが違う（既知の差）。
+#[test]
+fn copies_close_to_whole_moves_take_the_pixels_as_they_are() {
+    let bad = check(data::WINDOW);
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert_eq!(data::WINDOW.len(), 20);
+    let off: Vec<(&str, u8)> = data::WINDOW.iter().filter(|c| c.4 > 0).map(|c| (c.0, c.4)).collect();
+    assert_eq!(off, [("linear-in", 1), ("tile-out", 1), ("image-in", 6)]);
+}

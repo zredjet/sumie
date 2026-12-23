@@ -61,7 +61,7 @@ impl Plain for FxFrame {}
 
 /// 自分か外の filter に、要る範囲を広げる feDisplacementMap がある（見積もりだけが見る。M4 の単位 E2c）。
 const F_MAPS: u32 = 1;
-/// 最後の写しの重みを実数にする（計画だけが見る。[`PlanFilter::fine`]）。
+/// 最後の写しの重みを実数にする（計画だけが見る。[`filter::COPY_REAL`]）。
 const F_FINE: u32 = 2;
 /// 要素を指す feImage の層を開いている（計画だけが見る）。
 const F_IMAGE: u32 = 4;
@@ -155,15 +155,32 @@ impl FxGeo {
         }
     }
 
+    /// 局所の面の最後の写しの重み（[`PlanFilter::copy`]）：ほとんど整数の移動の写し（[`filter::copies_nearest`]）なら最近傍、ほかは
+    /// 開いたときの印 `flags`（[`F_FINE`]）のとおり。`s`：中身に要る範囲（中身を読まなければ空）、`b`：中身の和と結果の箱
+    /// （[`filter::copied_box`]）。どれも計画の値で、描く範囲に依らない。
+    fn copy(&self, s: PixelBox, b: PixelBox, flags: u32) -> u32 {
+        let FxGeo::Local { d, r, .. } = self else { return filter::COPY_SIXTEENTHS };
+        let at = if s.is_empty() {
+            crate::geom::Point { x: d.e, y: d.f }
+        } else {
+            crate::geom::Point { x: b.x0 as f64 - 1.0, y: b.y0 as f64 - 1.0 }
+        };
+        match (filter::copies_nearest(r, at), flags & F_FINE != 0) {
+            (true, _) => filter::COPY_NEAR,
+            (false, true) => filter::COPY_REAL,
+            (false, false) => filter::COPY_SIXTEENTHS,
+        }
+    }
+
     /// 最後の写し（最後の区域 `o` と外の要る範囲 `need` から。局所の面は描く先へ写した矩形と R⁻¹。重みの選び方は、手間も
     /// 矩形も変えないので、ここでは決めない）。
     fn fin(&self, o: PixelBox, need: PixelBox) -> filter::Final {
         match self {
             FxGeo::Local { r, inv, .. } => {
-                filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv), fine: false }
+                filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv), copy: filter::COPY_SIXTEENTHS }
             }
-            FxGeo::Grid { .. } => filter::Final { out: o, inv: None, fine: false },
-            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None, fine: false },
+            FxGeo::Grid { .. } => filter::Final { out: o, inv: None, copy: filter::COPY_SIXTEENTHS },
+            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None, copy: filter::COPY_SIXTEENTHS },
         }
     }
 }
@@ -749,7 +766,7 @@ impl<'b> PlanFx<'b> {
         self.images_open > 0
     }
 
-    /// いま開いている所で始まる filter の、局所の面の最後の写しを実数の重みにするか（[`PlanFilter::fine`]）。いちばん内側の
+    /// いま開いている所で始まる filter の、局所の面の最後の写しを実数の重みにするか（[`filter::COPY_REAL`]）。いちばん内側の
     /// ものが pattern のタイルなら（`tile`：タイルの仕事か）真、filter の中身の層なら偽。要素を指す feImage の層の中は、その
     /// filter の外と同じ。
     fn fine(&self, tile: bool) -> bool {
@@ -962,15 +979,13 @@ impl Tree {
                 p.aux = if made { at } else { filter::TABLE_VOID };
                 continue;
             }
-            if p.kind != filter::K_COLOR {
-                continue;
+            if p.kind == filter::K_COLOR {
+                p.aux = push_color(self, p.aux, &mut fx.colors, b)?;
             }
-            let op = filter::color::build_op(self, p.aux, b)?;
-            p.aux = u32::try_from(fx.colors.len()).map_err(|_| too_many())?;
-            fx.colors.push(op)?;
         }
         let o = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
         let fin = geo.fin(o, f.prev);
+        let copy = geo.copy(s, filter::copied_box(prims, fx.inputs.as_slice(), u, bound), f.flags);
         // 出力の矩形は描く先の上限と据えた矩形で切る（群の層なら上限、clip・mask の層ならその矩形）
         let (t, clip) = plan_target(cx.layers.as_slice());
         let bound = t
@@ -989,7 +1004,7 @@ impl Tree {
                 slots,
                 ninputs,
                 local: u32::from(fin.inv.is_some()),
-                fine: u32::from(f.flags & F_FINE != 0),
+                copy,
             };
         }
         fx.max_prims = fx.max_prims.max(n as u64);
@@ -1007,6 +1022,19 @@ impl Tree {
         }
         Ok((outer, f.frame))
     }
+}
+
+/// 木のプリミティブ `at` の色の段の表を作って `colors` に足し、その番号を返す（[`Tree::plan_fx_end`] の枠を小さく保つため分ける）。
+fn push_color(
+    tree: &Tree,
+    at: u32,
+    colors: &mut MVec<'_, filter::color::ColorOp>,
+    b: &Budget<'_>,
+) -> Result<u32, Error> {
+    let op = filter::color::build_op(tree, at, b)?;
+    let n = u32::try_from(colors.len()).map_err(|_| too_many())?;
+    colors.push(op)?;
+    Ok(n)
 }
 
 /// data: の画像の feImage のプリミティブ `p`（`aux` は木のプリミティブの番号）の、木の画像の番号・写す部分・写す部分の画素 →
