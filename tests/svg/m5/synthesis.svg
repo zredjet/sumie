@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="390" font-family="Noto Serif" font-size="24.5">
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="440" font-family="Noto Serif" font-size="24.5">
   <text x="10" y="35">regular <tspan font-weight="bold">bold</tspan> <tspan font-style="italic">italic</tspan> <tspan font-weight="bold" font-style="italic">both</tspan></text>
   <text x="10" y="70" font-weight="bold" style="font-synthesis:none">none <tspan font-style="italic">of them</tspan></text>
   <text x="10" y="105" font-weight="bold" font-style="italic" style="font-synthesis:weight">weight only</text>
@@ -12,4 +12,6 @@
   <text x="200" y="318" font-size="30.5" font-weight="bold" style="font-style:oblique 30deg">30deg</text>
   <text x="10" y="350" font-family="Noto Mono" font-size="20.5" font-variant="small-caps">άυλος ΐ ή <tspan xml:lang="el">άυλος ΐ ή</tspan></text>
   <text x="10" y="380"><tspan style="font-style:oblique 0deg">oblique 0deg</tspan> <tspan style="font-style:oblique">oblique</tspan></text>
+  <text x="10" y="425" font-weight="bold"><tspan font-size="7.5">7.5 px is thicker for its size</tspan> <tspan font-size="44.5">44.5</tspan></text>
+  <text transform="translate(245 425) scale(.25)" font-size="98" font-weight="bold">scaled .25</text>
 </svg>

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="80" font-family="Noto Sans" font-size="24.5">
+  <text x="10" y="30">line&#x2028;sep. paragraph&#x2029;sep.</text>
+  <text x="10" y="65" font-family="Source Sans Pro">line&#x2028;sep. paragraph&#x2029;sep.</text>
+</svg>

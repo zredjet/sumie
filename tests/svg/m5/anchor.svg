@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" font-family="Noto Sans" font-size="20.5">
-  <path d="M200 0V400" stroke="#ccc"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="430" font-family="Noto Sans" font-size="20.5">
+  <path d="M200 0V430" stroke="#ccc"/>
   <text x="200" y="30">start</text>
   <text x="200" y="60" text-anchor="middle">middle</text>
   <text x="200" y="90" text-anchor="end">end</text>
@@ -13,4 +13,5 @@
   <text x="200" y="330" text-anchor="end">no-break&#xa0;&#xa0;</text>
   <text x="200" y="360" text-anchor="end">zero&#x200b;&#x200d; width&#x200b;</text>
   <text x="200" y="390" text-anchor="end" font-style="italic" font-family="Noto Serif">slanted f</text>
+  <text x="200" y="420" dx="0 -60">AB</text>
 </svg>

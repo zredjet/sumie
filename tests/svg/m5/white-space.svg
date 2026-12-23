@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Noto Mono" font-size="18.5">
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="390" font-family="Noto Mono" font-size="18.5">
   <text x="10" y="25">  collapse   the
 	spaces  </text>
   <text x="10" y="55" xml:space="preserve">  preserve   the
@@ -17,4 +17,7 @@
   <text x="10" y="295">no&#xa0;&#xa0;break, &#x3000;ideographic&#x2003;em</text>
   <text x="200" y="322" text-anchor="end" xml:space="preserve">end   </text>
   <text x="200" y="322"> start</text>
+  <text x="10" y="352" style="white-space:pre-line">  pre   line
+    joins  |</text>
+  <text x="10" y="380" style="white-space:break-spaces">  break   spaces  |</text>
 </svg>

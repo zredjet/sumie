@@ -7,7 +7,7 @@
     <text x="100" y="1450">the size of a letter times the scale is cut to 1/100 of a pixel, so the ends of these two long lines of very small letters are about one pixel apart from each other unless the scale is left out</text>
     <text x="100" y="1600" text-rendering="geometricPrecision">the size of a letter times the scale is cut to 1/100 of a pixel, so the ends of these two long lines of very small letters are about one pixel apart from each other unless the scale is left out</text>
   </g>
-  <text x="10" y="215" text-rendering="optimizeSpeed" letter-spacing="1">speed and spacing: office</text>
+  <text x="10" y="215" text-rendering="optimizeSpeed" style="font-feature-settings:'liga' 1">speed, 'liga' 1: office</text>
   <text x="10" y="245" text-rendering="optimizeSpeed" style="font-variant-ligatures:common-ligatures">speed, liga on: office</text>
   <text x="10" y="272" shape-rendering="crispEdges">crispEdges has no effect</text>
 </svg>
