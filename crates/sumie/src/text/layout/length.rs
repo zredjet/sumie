@@ -5,7 +5,7 @@
 //! - `spacing`：項目が 2 つ以上なら、差 ÷（項目の数 − 1）を δ として、t 番目の項目を t·δ 動かす。ただし内側の要素は、1 つ目のかけらだけ
 //!   t·δ で、残りは (t + 1)·δ（広げる間が、内側の 1 字目の後ろに入る）。後ろの字は（項目の数 × δ）動く
 //! - `spacingAndGlyphs`：今の長さが正なら、位置を左の端から k ＝ 指定 ÷ 今の長さ 倍に広げ、直に持つかけらの字形を k 倍に伸ばす（内側の解いた
-//!   要素の字形は伸びない）。後ろの字は差の分だけ動く。今の長さが正でなければ、その要素は書いていないのと同じ
+//!   要素の字形は伸びない）。後ろの字は差の分だけ動く。今の長さが正でないか、k が 2⁶⁰ を超えれば、その要素は書いていないのと同じ
 //! - 後ろの字へのずれは、次に `x` か `y` を書いた字の前で終わる
 //!
 //! 手間：入れ子の段ごとに字をなめると「段 × 字」になるので、解いた要素は端だけ（1 つ目のかけらと残り）を外側に渡し、動かす量
@@ -179,8 +179,7 @@ pub(super) fn settle_lengths(budget: &Budget<'_>, spans: &[PlaceSpan], works: &m
         if w.head.set & (place_bits::X | place_bits::Y) != 0 {
             drift = 0.0;
         }
-        w.x += drift;
-        w.rest += drift;
+        (w.x, w.rest, w.rest_end) = (w.x + drift, w.rest + drift, w.rest_end + drift);
         w.owner = open;
     }
     while let Some(f) = fitted.get(super::at(open)) {
@@ -315,7 +314,8 @@ fn spread(
         match item {
             Item::TextPiece(p) => {
                 if let Some(w) = works.get_mut(super::at(p)) {
-                    (w.x, w.rest) = (bounded(w.x + own), bounded(w.rest + after));
+                    w.x = bounded(w.x + own);
+                    (w.rest, w.rest_end) = (bounded(w.rest + after), bounded(w.rest_end + after));
                     start.add_piece(w);
                     rest.add_rest(w);
                 }
@@ -374,7 +374,7 @@ fn stretch(
         for p in from..end {
             budget.spend(cost::LENGTH_STEP)?;
             let Some(w) = works.get_mut(super::at(p)) else { break };
-            (w.x, w.rest) = (to(w.x), to(w.rest));
+            (w.x, w.rest, w.rest_end) = (to(w.x), to(w.rest), to(w.rest_end));
             if own {
                 w.stretch = k;
                 w.width = bounded(w.width * k);
@@ -413,7 +413,7 @@ fn hand_down(budget: &Budget<'_>, fitted: &mut [Fitted], works: &mut [Work], fro
         let Some(f) = fitted.get(super::at(w.owner)) else { continue };
         let m = f.total;
         w.x = bounded(m.scale * w.x + if f.first == no { m.head } else { m.rest });
-        w.rest = bounded(m.scale * w.rest + m.rest);
+        (w.rest, w.rest_end) = (bounded(m.scale * w.rest + m.rest), bounded(m.scale * w.rest_end + m.rest));
     }
     Ok(())
 }

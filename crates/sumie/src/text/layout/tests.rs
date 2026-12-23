@@ -102,6 +102,8 @@ struct Case {
     /// なければ 1 字 1 字形・送り 500
     glyphs: Option<Glyphs>,
     scale: f64,
+    /// 書体の大きさの調整（`ShapedRun::scale` に掛ける）
+    adjust: f64,
 }
 
 impl Case {
@@ -115,6 +117,7 @@ impl Case {
             runs: vec![(n, 0, 0)],
             glyphs: None,
             scale: 1.0,
+            adjust: 1.0,
         }
     }
     fn glyphs(mut self, g: &[(u32, i32, [i32; 2])]) -> Case {
@@ -131,6 +134,7 @@ impl Case {
 #[derive(Debug)]
 struct Laid {
     placed: Vec<bool>,
+    apart: Vec<bool>,
     runs: Vec<RunLook>,
     pieces: Vec<TextPiece>,
     glyphs: Vec<PlacedGlyph>,
@@ -175,7 +179,7 @@ fn lay(c: &Case) -> Laid {
         })
         .collect();
     let mut chars: Vec<TextChar> =
-        c.text.chars().map(|c| TextChar { c, style: 0, placed: false, pad: [0; 3] }).collect();
+        c.text.chars().map(|c| TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] }).collect();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let place = PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale };
     let places = assign_places(&budget, &place, &c.styles, &mut chars).unwrap();
@@ -203,7 +207,7 @@ fn lay(c: &Case) -> Laid {
                 marks: run_marks,
                 em: 1000,
                 pad: 0,
-                scale: if run_marks & marks::SMALL == 0 { 1.0 } else { 0.7 },
+                scale: c.adjust * if run_marks & marks::SMALL == 0 { 1.0 } else { 0.7 },
                 track: 0.0,
             })
             .unwrap();
@@ -233,6 +237,7 @@ fn lay(c: &Case) -> Laid {
     assert!(budget.max_spend() < CANCEL_INTERVAL);
     Laid {
         placed: chars.iter().map(|c| c.placed).collect(),
+        apart: chars.iter().map(|c| c.apart).collect(),
         runs: out.runs.as_slice().to_vec(),
         pieces: out.pieces.as_slice().to_vec(),
         glyphs: out.glyphs.as_slice().to_vec(),
@@ -324,23 +329,148 @@ fn a_cluster_across_nodes_starts_an_empty_piece() {
     assert_eq!(l.pieces.iter().map(|p| p.rotate).collect::<Vec<_>>(), [0.0, 40.0, 20.0]);
 }
 
-/// 倍率が 1 でなければ、節の頭で組みを切る印が立つ（記号でも）。`geometricPrecision` と、倍率 1 の回転では立たない。
+/// 倍率が 1 でなければ、直の親が替わる節の頭で、組みだけを切る印が立つ（記号でも。`x`・`y` の印は立たない）。`geometricPrecision` と、倍率 1 の回転では
+/// 立たない。
 #[test]
 fn nodes_break_shaping_when_scaled() {
-    let placed = |scale: f64, precise: bool| {
-        let mut c = Case::new("ab\u{301}cd", &[at_chars(0, 5)]);
+    let apart = |scale: f64, precise: bool| {
+        let mut c = Case::new("ab\u{301}cd", &[at_chars(0, 5), at_chars(2, 4)]);
         (c.nodes, c.scale) = (vec![0, 2, 4], scale);
         if precise {
             c.styles[0].rendering = TextRendering::GeometricPrecision;
         }
-        lay(&c).placed
+        let l = lay(&c);
+        assert_eq!(l.placed, [true, false, false, false, false]);
+        l.apart
     };
-    assert_eq!(placed(2.0, false), [true, false, true, false, true]);
+    assert_eq!(apart(2.0, false), [false, false, true, false, true]);
     let turned = text_scale([0.8, 0.6, -0.6, 0.8]);
     for (scale, precise) in [(1.0, false), (2.0, true), (turned, false), (f64::NAN, false)] {
-        assert_eq!(placed(scale, precise), [true, false, false, false, false], "{scale}");
+        assert_eq!(apart(scale, precise), [false; 5], "{scale}");
     }
-    assert!(placed(1.00001, false)[4]);
+    // どの角度の `rotate` も倍率 1
+    for tenth in 0..3600 {
+        let (sin, cos) = (f64::from(tenth) / 10.0).to_radians().sin_cos();
+        assert_eq!(usable_scale(text_scale([cos, sin, -sin, cos])), 1.0, "{tenth}");
+    }
+    // 6 桁で書いた回転の行列は 1 にならず、7 桁の 30 度と 15 度は 1 になる（Chrome の実測）
+    for (cos, sin, cut) in [
+        (0.642788, 0.766044, true),
+        (0.866025, 0.5, true),
+        (0.965926, 0.258819, true),
+        (0.939693, 0.34202, true),
+        (0.8660254, 0.5, false),
+        (0.9659258, 0.258819, false),
+    ] {
+        assert_eq!(apart(text_scale([cos, sin, -sin, cos]), false)[4], cut, "{cos}");
+    }
+    assert!(apart(1.00001, false)[4]);
+}
+
+/// 組みが切れるのは、直の親が替わる節の境だけ：コメント・CDATA・空の要素で分かれた同じ親の節では続く（Chrome の実測：カーニングを入れた
+/// `A<!-- c -->V` と `A<tspan></tspan>V` の V は、`AV` と同じ所に来る）。かけらは、どの節の境でも切れる。
+#[test]
+fn nodes_of_one_parent_are_shaped_together() {
+    let heads = |spans: &[(u32, u32)]| {
+        let spans: Vec<At> = spans.iter().map(|&(from, to)| at_chars(from, to)).collect();
+        let mut c = Case::new("abcd", &spans);
+        (c.nodes, c.scale) = (vec![0, 1, 2, 3], 2.0);
+        let l = lay(&c);
+        assert_eq!(l.pieces.len(), 4);
+        l.apart
+    };
+    assert_eq!(heads(&[(0, 4)]), [false; 4]);
+    assert_eq!(heads(&[(0, 4), (1, 1), (2, 2)]), [false; 4]);
+    // 同じ値の要素が続く・入れ子から戻る・親の字へ戻る
+    assert_eq!(heads(&[(0, 4), (0, 1), (1, 2)]), [false, true, true, false]);
+    assert_eq!(heads(&[(0, 4), (1, 3), (1, 2)]), [false, true, true, true]);
+}
+
+/// 前の字に付いて、書いた位置を読み飛ばす字と、読む字（Chrome の実測）。
+#[test]
+fn extending_chars_take_no_position() {
+    let split = |text: &'static str| {
+        let l = lay(&Case::new(text, &[at_chars(0, 3).x(&[0.0, 50.0, 90.0]).rotate(&[0.0, 45.0, 0.0])]));
+        assert_eq!(l.placed, [true, l.placed[1], true], "{text:?}");
+        assert_eq!(l.placed[1], l.pieces.iter().any(|p| p.rotate != 0.0), "{text:?}");
+        l.placed[1]
+    };
+    for text in [
+        "ｶ\u{ff9e}b",
+        "ﾊ\u{ff9f}b",
+        "a\u{200c}b",
+        "a\u{301}b",
+        "a\u{20dd}b",
+        "a\u{9be}b",
+        "a\u{d3e}b",
+        "a\u{1b35}b",
+        "a\u{302e}b",
+        "a\u{1d165}b",
+        "a\u{e0041}b",
+        "a\u{fe0f}b",
+        "a\u{3099}b",
+    ] {
+        assert!(!split(text), "{text:?}");
+    }
+    for text in
+        ["a\u{200d}b", "a\u{903}b", "a\u{93e}b", "a\u{1f3fb}b", "a\u{200b}b", "a\u{2060}b", "a\u{ad}b", "a\u{1160}b"]
+    {
+        assert!(split(text), "{text:?}");
+    }
+}
+
+/// 別のまとまりに組まれた記号は、`textLength`（`spacing`）の項目に数える（Chrome の実測：70.26・139.06）。
+#[test]
+fn a_mark_of_its_own_is_an_item() {
+    let mut c = Case::new("a\u{488}bc", &[at_chars(0, 4).length(200.0, LengthFit::Spacing)]);
+    c.runs = vec![(1, 0, 0), (2, 0, 0), (4, 0, 0)];
+    let gap = (200.0 - 20.0) / 3.0;
+    assert_heads(
+        &lay(&c),
+        &[(0, 0.0, 0.0), (1, 5.0 + gap, 0.0), (2, 2.0 * (5.0 + gap), 0.0), (3, 3.0 * (5.0 + gap), 0.0)],
+    );
+}
+
+/// 字形の原点：1 つのかけらの 2 つ目の区切りも、前の区切りの後ろに続く。回してから横だけ伸ばす。
+#[test]
+fn glyph_origins_follow_runs_turns_and_stretches() {
+    let g = LengthFit::SpacingAndGlyphs;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let mut c = Case::new("abc", &[at_chars(0, 3).length(30.0, g)]).glyphs(&[
+        (0, 500, [0, 0]),
+        (1, 500, [100, 200]),
+        (2, 500, [0, 0]),
+    ]);
+    c.runs = vec![(1, 0, 0), (3, 0, marks::EMBOLDEN)];
+    let l = lay(&c);
+    assert_eq!(
+        l.glyphs.iter().map(|g| (g.x, g.y, g.run)).collect::<Vec<_>>(),
+        [(0.0, 0.0, 0), (12.0, -2.0, 1), (20.0, 0.0, 1)]
+    );
+    assert_eq!(l.cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)]);
+    // かけらの中の (1, −2) を 30 度回して、横に 10 倍
+    let c = Case::new("a", &[at_chars(0, 1).rotate(&[30.0]).length(50.0, g)]).glyphs(&[(0, 500, [100, 200])]);
+    let (l, cos) = (lay(&c), 0.75f64.sqrt());
+    assert!(near(l.glyphs[0].x, 10.0 * (cos + 1.0)) && near(l.glyphs[0].y, 0.5 - 2.0 * cos), "{:?}", l.glyphs);
+}
+
+/// 倍率の違う節（`geometricPrecision` の混ざり）は、それぞれの刻みで切り上げた幅を、ユーザー単位で積む。
+#[test]
+fn widths_of_mixed_scales_add_up() {
+    let mut c = Case::new("abcd", &[at_chars(0, 4)]).glyphs(&[
+        (0, 501, [0, 0]),
+        (1, 501, [0, 0]),
+        (2, 501, [0, 0]),
+        (3, 501, [0, 0]),
+    ]);
+    c.styles.push(TextStyle { rendering: TextRendering::GeometricPrecision, ..PLAIN });
+    (c.nodes, c.scale) = (vec![0, 1, 2, 3], 3.0);
+    c.runs = vec![(1, 0, 0), (3, 1, 0), (4, 0, 0)];
+    let l = lay(&c);
+    // 画面で 15.03 px → 962/64 px、精密は 5.01 → 321/64
+    let (a, b) = (962.0 / 64.0 / 3.0, 321.0 / 64.0);
+    assert_heads(&l, &[(0, 0.0, 0.0), (1, a, 0.0), (2, a + b, 0.0), (3, a + 2.0 * b, 0.0)]);
+    assert_eq!(l.runs.iter().map(|r| r.scale).collect::<Vec<_>>(), [3.0, 1.0, 3.0]);
 }
 
 /// 合字の途中の字に書いた `dx`・`dy` は合字の次の字へ。`rotate` は合字の頭の値だけ。
@@ -355,6 +485,23 @@ fn a_ligature_passes_inner_shifts_on() {
     assert_heads(&l, &[(0, 0.0, 0.0), (1, 5.0, 0.0), (4, 5.0 + 9.0 + 14.0, 1.0)]);
     assert_eq!(l.pieces.iter().map(|p| p.rotate).collect::<Vec<_>>(), [0.0, 90.0, 0.0]);
     assert_eq!(l.cells.iter().map(|c| (c.chars.from, c.chars.to)).collect::<Vec<_>>(), [(0, 1), (1, 4), (4, 5)]);
+}
+
+/// 合字の途中の字に書いた `dx` は、その字の見えない位置を動かし、寄せと `textLength` の端に入る（Chrome の実測：`dx="0 -5 -5 -5"` の
+/// 「ffibc」は 10 右から始まり、`text-anchor="end"` の「bffi」は、終わりの i の `dx` が 30 なら、その分だけ左に来る）。
+#[test]
+fn inner_shifts_move_the_hidden_ends() {
+    let lay = |dx: &'static [f64], anchor, length: f64| {
+        let e = at_chars(0, 5).x(&[300.0]).dx(dx).anchor(anchor).length(length, LengthFit::SpacingAndGlyphs);
+        lay(&Case::new("ffibc", &[e]).glyphs(&[(0, 1500, [0, 0]), (3, 500, [0, 0]), (4, 500, [0, 0])]))
+    };
+    let (start, end) = (ChunkAnchor::Start, ChunkAnchor::End);
+    assert_heads(&lay(&[0.0, -5.0, -5.0, -5.0], start, 0.0), &[(0, 310.0, 0.0), (3, 310.0, 0.0)]);
+    assert_heads(&lay(&[0.0, 30.0, -50.0], start, 0.0), &[(0, 320.0, 0.0), (3, 315.0, 0.0)]);
+    assert_heads(&lay(&[0.0, 5.0, 5.0, 5.0], start, 0.0), &[(0, 300.0, 0.0), (3, 330.0, 0.0)]);
+    assert_heads(&lay(&[0.0, 40.0, -50.0], end, 0.0), &[(0, 260.0, 0.0), (3, 265.0, 0.0)]);
+    // 端から端は −10 から 10 までの 20 なので、2 倍に伸びる
+    assert_heads(&lay(&[0.0, -5.0, -5.0, -5.0], start, 50.0), &[(0, 320.0, 0.0), (3, 320.0, 0.0)]);
 }
 
 /// 合字の途中に `x` があれば、組版がほどけるように `placed` が立ち、ほどいた形なら書いた位置に来る。
@@ -554,6 +701,8 @@ fn sizes_are_cut_on_screen() {
     assert!(near(size(15.0, 2.0, marks::SMALL, false).size, 10.5));
     assert!(near(size(0.6, 1.0, marks::SMALL, false).size, 0.0));
     assert!(near(size(15.0, 2.0, marks::SMALL, true).size, 11.0));
+    // 積は f32（f64 なら 31.499… → 31）
+    assert!(near(size(45.0, 1.0, marks::SMALL, false).size, 32.0));
     // 先に 0.01 px へ切り捨てると 12.495 → 12 になる
     assert!(near(size(17.8589, 1.0, marks::SMALL, false).size, 13.0));
     // 合成の太字の量も、画面の大きさで決まる（9 px 以下 1/24、36 px 以上 1/32）
@@ -561,6 +710,58 @@ fn sizes_are_cut_on_screen() {
     assert_eq!((bold(9.0, 1.0, false), bold(9.0, 4.0, false), bold(9.0, 4.0, true)), (2731, 2048, 2731));
     assert_eq!(size(20.0, 1.0, marks::SLANT, false).synth, Synth { slant: 16384, bold: 0 });
     assert_eq!(text_scale([3.0, 4.0, -4.0, 3.0]), 5.0);
+    // 変形の数は f32 に丸める
+    assert!(near(text_scale([0.1, 0.0, 0.0, 0.1]), f64::from(0.1f32)));
+    // 書体の大きさの調整は、切り捨てた大きさに掛ける
+    let mut c = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = 12.349);
+    c.adjust = 1.5;
+    assert!(near(lay(&c).runs[0].size, 18.51));
+}
+
+/// 版に入る端の値：位置は 2⁹⁶ で頭打ち、`spacingAndGlyphs` の倍率は 2⁶⁰ まで、幅の切り上げは 2²⁵ px まで。
+#[test]
+fn limits_are_fixed() {
+    let two = |n: i32| 2.0f64.powi(n);
+    let x = |v: f64| lay(&Case::new("a", &[at_chars(0, 1).x(Box::leak(Box::new([v])))])).pieces[0].x;
+    assert_eq!((x(two(95)), x(two(97)), x(-two(97))), (two(95), two(96), -two(96)));
+    // 今の長さは 5
+    let k = |v: f64| lay(&Case::new("a", &[at_chars(0, 1).length(v, LengthFit::SpacingAndGlyphs)])).pieces[0].stretch;
+    assert_eq!((k(5.0 * two(60)), k(5.0 * two(61))), (two(60), 1.0));
+    let width = |size: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = size)).pieces[0].width;
+    assert_eq!((width(two(25) + 8.0), width(two(26) + 0.25)), (two(24) + 4.0, two(25)));
+}
+
+/// `spacingAndGlyphs` の入れ子は、16 段より外では、内側の端が同じ割合で動くとみなす（版に入る近似）。
+#[test]
+fn deep_stretches_approximate_the_inner_ends() {
+    let ends = |levels: u32| {
+        let text: &'static str = Box::leak("a".repeat(levels as usize + 1).into_boxed_str());
+        let spans: Vec<At> = (0..levels)
+            .map(|i| at_chars(i, levels + 1).dx(&[1.0]).length(40.0 + f64::from(i % 3), LengthFit::SpacingAndGlyphs))
+            .collect();
+        let l = lay(&Case::new(text, &spans));
+        let p = l.pieces.last().unwrap();
+        (p.x, p.x + p.stretch * p.width)
+    };
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    // 16 段は、かけらを段ごとに全部動かす計算と同じ。20 段の、近似しない答えは (13.6912, 54.6912)
+    assert!(near(ends(16), (14.095_481_344_336, 54.095_481_344_336)), "{:?}", ends(16));
+    assert!(near(ends(20), (22.874_060_282_191, 63.874_060_282_191)), "{:?}", ends(20));
+}
+
+/// 払う手間の値（払い忘れを見つける。式や入れ物の伸ばし方を変えたら書き直す）。
+#[test]
+fn spent_work_is_fixed() {
+    let long: &'static str = Box::leak("abcde ".repeat(100).into_boxed_str());
+    let work = |e: &[At]| lay(&Case::new(long, e)).work;
+    let g = LengthFit::SpacingAndGlyphs;
+    let all = [
+        work(&[at_chars(0, 600)]),
+        work(&[at_chars(0, 600).rotate(&[1.0])]),
+        work(&[at_chars(0, 600), at_chars(0, 100).dx(&[1.0, 2.0]), at_chars(100, 200).dy(&[1.0])]),
+        work(&[at_chars(0, 600).length(100.0, LengthFit::Spacing), at_chars(9, 90).rotate(&[1.0]).length(9.0, g)]),
+    ];
+    assert_eq!(all, [68772, 202613, 69314, 222645]);
 }
 
 /// 大きさがちょうど 0 の字の間と語の間は、倍率で割れる（`geometricPrecision` は割れない）。

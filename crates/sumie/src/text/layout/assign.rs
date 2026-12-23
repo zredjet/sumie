@@ -1,10 +1,10 @@
 //! 組む前の割り当て：要素に書いた `x`・`y`・`dx`・`dy`・`rotate` を、字（符号位置）ごとに割り当てる（B9。Chrome 159 の実測）。
 //!
 //! - 内側の要素の並びが勝つ。`rotate` は、並びの終わりの値がその要素の後ろの字へ続く
-//! - 結合の記号（Mn・Me。異体字の指定を含む。文の頭のものを除く）は前の字と動くので、位置を付けない。書いた `x`・`y`・`rotate` は
-//!   読み飛ばし、`dx`・`dy` は次の字に足す
-//! - 倍率が 1 でなければ、文字の節の頭で組みを切る（Chrome は、画面の大きさに直した書体を節ごとに持つので、同じ値の節でも続けて組まない。
-//!   倍率 1 と `geometricPrecision` では続けて組む）。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
+//! - 前の字に付く字（Grapheme_Extend：結合の記号・異体字の指定・半角の濁点・U+200C など。文の頭のものを除く）には位置を付けない。書いた
+//!   `x`・`y`・`rotate` は読み飛ばし、`dx`・`dy` は次の字に足す
+//! - 倍率が 1 でなければ、直の親が前の字と違う節の頭で、組みを切る（[`TextChar::apart`]。カーニングと合字は続かず、約物の詰めは続く。同じ値の
+//!   `tspan` が並んでいても切れる。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision` では続けて組む）。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
 //! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字で切れる
 
 use super::{ChunkAnchor, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
@@ -13,7 +13,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::text::input::{TextChar, TextRange, TextRendering, TextStyle};
-use crate::unicode::{self, Category};
+use crate::unicode::{self, Break, Category};
 
 /// [`CharPlace::set`] のビット。
 pub(crate) mod place_bits {
@@ -76,6 +76,8 @@ impl CharPlace {
 struct OpenSpan {
     /// 終わりの次の字
     to: u32,
+    /// 要素の番号（開いた順）
+    no: u32,
     /// いちばん内側の `rotate` の並びと、それを持つ要素の始めの字
     rotate: TextRange,
     rotate_from: u32,
@@ -90,7 +92,7 @@ impl Plain for OpenSpan {}
 /// 開いている要素 1 つの大きさ（見積もりの式が読む）。
 pub(super) const OPEN_SIZE: u64 = size_of::<OpenSpan>() as u64;
 
-/// 字に位置を割り当て、`chars` の `placed`（ここで組みを切る字：頭の字・`x` か `y` を書いた字・倍率が 1 でないときの節の頭）を立てる。
+/// 字に位置を割り当て、`chars` の `placed`（頭の字と、`x` か `y` を書いた字）と `apart`（倍率が 1 でないときの、直の親が替わる節の頭）を立てる。どちらの字でも組みを切る。
 /// 答えの並びは `chars` と同じ長さ。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn assign_places<'b>(
@@ -109,6 +111,8 @@ pub(crate) fn assign_places<'b>(
     let mut toll = Toll::new(chars.len(), cost::PLACE_CHAR);
     let mut carry = CharPlace::EMPTY;
     let mut spaced_before = false;
+    // 前の字の、直の親
+    let (mut opened, mut owner_before) = (0u32, 0u32);
     let scaled = usable_scale(place.scale) != 1.0;
     for ((no, c), p) in (0..count).zip(chars.iter_mut()).zip(out.as_mut_slice()) {
         toll.step(budget)?;
@@ -118,7 +122,8 @@ pub(crate) fn assign_places<'b>(
         }
         while let Some(span) = spans.next_if(|s| s.chars.from <= no) {
             budget.spend(cost::PLACE_OPEN)?;
-            open_span(&mut open, span, no)?;
+            opened = opened.saturating_add(1);
+            open_span(&mut open, span, no, opened)?;
         }
         let mut node = false;
         while nodes.next_if(|&&n| n <= no).is_some() {
@@ -127,6 +132,7 @@ pub(crate) fn assign_places<'b>(
         }
         let top = open.last();
         let spaced = top.is_some_and(|o| o.spaced);
+        let owner = top.map_or(0, |o| o.no);
         if let Some(o) = top {
             p.anchor = o.anchor;
             if let Some(v) = rotate_at(o, no, place.numbers) {
@@ -135,13 +141,18 @@ pub(crate) fn assign_places<'b>(
         }
         // 節の頭で組みが切れるか
         let precise = styles.get(at(c.style)).is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
-        let apart = node && scaled && !precise;
+        let apart = no > 0 && node && owner != owner_before && scaled && !precise;
+        c.apart = apart;
         if no > 0 && follows(c.c) {
             carry.take_shift(p);
             *p = CharPlace { anchor: p.anchor, ..CharPlace::EMPTY };
-            c.placed = apart;
+            c.placed = false;
+            // 前の字と別のまとまりに組まれたとき（書体が替わるなど）だけ読まれる
+            if spaced || spaced_before {
+                p.set |= place_bits::CUT;
+            }
         } else {
-            c.placed = no == 0 || apart || p.set & (place_bits::X | place_bits::Y) != 0;
+            c.placed = no == 0 || p.set & (place_bits::X | place_bits::Y) != 0;
             p.take_shift(&carry);
             carry = CharPlace::EMPTY;
             if no == 0 || spaced || spaced_before || p.set != 0 {
@@ -151,14 +162,15 @@ pub(crate) fn assign_places<'b>(
         if node {
             p.set |= place_bits::CUT | place_bits::NODE;
         }
-        spaced_before = spaced;
+        (spaced_before, owner_before) = (spaced, owner);
     }
     Ok(out)
 }
 
-/// 前の字と一緒に動く結合の記号か。
+/// 前の字に付いて動く字か（Grapheme_Extend。Grapheme_Cluster_Break の Extend から、肌の色の 5 字（Sk）を除いたもの）。
 fn follows(c: char) -> bool {
-    matches!(unicode::props(c).category(), Category::Mn | Category::Me)
+    let props = unicode::props(c);
+    props.grapheme_break() == Break::Extend && props.category() != Category::Sk
 }
 
 /// 並びを行きがけの順に書く（内側の要素があとなので勝つ）。
@@ -182,9 +194,9 @@ fn write_lists(budget: &Budget<'_>, place: &PlaceInput<'_>, out: &mut [CharPlace
     Ok(())
 }
 
-/// 要素を開く（中に字がなければ何もしない。親をはみ出す範囲は親で切る）。
-fn open_span(open: &mut MVec<'_, OpenSpan>, span: &PlaceSpan, no: u32) -> Result<(), Error> {
-    if span.chars.to <= no {
+/// 字 `at` の前で、`no` 番目の要素を開く（中に字がなければ何もしない。親をはみ出す範囲は親で切る）。
+fn open_span(open: &mut MVec<'_, OpenSpan>, span: &PlaceSpan, at: u32, no: u32) -> Result<(), Error> {
+    if span.chars.to <= at {
         return Ok(());
     }
     let outer = open.last().copied();
@@ -195,6 +207,7 @@ fn open_span(open: &mut MVec<'_, OpenSpan>, span: &PlaceSpan, no: u32) -> Result
     let spaced = span.length > 0.0 && span.fit == LengthFit::Spacing;
     open.push(OpenSpan {
         to: outer.map_or(span.chars.to, |o| span.chars.to.min(o.to)),
+        no,
         rotate,
         rotate_from,
         spaced: spaced || outer.is_some_and(|o| o.spaced),

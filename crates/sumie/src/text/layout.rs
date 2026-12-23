@@ -104,7 +104,7 @@ impl Plain for PlaceSpan {}
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code, reason = "T が作り、L が読む")]
 pub(crate) struct PlaceInput<'a> {
-    /// 要素（行きがけの順。1 つ目は `text` 自身）
+    /// 要素（行きがけの順。1 つ目は `text` 自身）。位置の指定がなくても、直の子に文字の節のある要素はすべて並べる（直の親が替わる所で組みが切れるため）
     pub(crate) spans: &'a [PlaceSpan],
     /// 並びの置き場
     pub(crate) numbers: &'a [f64],
@@ -121,6 +121,8 @@ pub(crate) struct PlaceInput<'a> {
 pub(crate) struct RunLook {
     /// 1 em の大きさ（ユーザー単位。切り捨て・縮めた大文字の倍率まで掛けたもの）
     pub(crate) size: f64,
+    /// 使った画面への倍率（`geometricPrecision` は 1）。`size` に掛けると、画面の px の大きさになる
+    pub(crate) scale: f64,
     pub(crate) synth: Synth,
 }
 
@@ -248,10 +250,14 @@ pub(crate) fn text_scale(linear: [f64; 4]) -> f64 {
     ((a * a + b * b + c * c + d * d) / 2.0).sqrt()
 }
 
-/// 倍率を使える範囲に直す。1 にごく近いもの（回転・拡大と縮小の組の丸めの誤差）は 1 にする：倍率がちょうど 1 かどうかで、節の境で組みが
-/// 切れるかが変わる（[`assign_places`]）。
+/// 倍率 1 とみなす、1 との差。回転の成分を f32 に丸めたときの倍率の誤差の上限（√2 × 2⁻²⁵ ≒ 4.215 × 10⁻⁸）のすぐ上。これより広げない：
+/// 6 桁で書いた回転の行列（1 との差は 10⁻⁷ ほど）は、Chrome でも 1 にならない。
+const SCALE_NOISE: f64 = 4.3e-8;
+
+/// 倍率を使える範囲に直す。回転の丸めの誤差は 1 にする：倍率がちょうど 1 かどうかで、節の境で組みが切れるかが変わる（[`assign_places`]）。
 fn usable_scale(s: f64) -> f64 {
-    if !(SCALE_MIN..=SCALE_MAX).contains(&s) || (s > 1.0 - 1e-6 && s < 1.0 + 1e-6) { 1.0 } else { s }
+    let turn = s > 1.0 - SCALE_NOISE && s < 1.0 + SCALE_NOISE;
+    if turn || !(SCALE_MIN..=SCALE_MAX).contains(&s) { 1.0 } else { s }
 }
 
 /// 文字の大きさ `size`（ユーザー単位）を、画面の px に直して 0.01 px の下へ切り捨てる（B4。積も、100 を掛けた積も f32 に丸める）。
@@ -273,7 +279,7 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
 }
 
 /// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
-/// 積もって見える）。
+/// 積もって見える）。2²⁵ px 以上は、単精度の刻みが 1/64 より粗いので、そのまま。
 fn cut_width(px: f64) -> f64 {
     let narrow = f64::from(px as f32);
     if math::max(narrow, -narrow) < (1u32 << 25) as f64 { (narrow * 64.0).ceil() / 64.0 } else { px }
@@ -337,10 +343,12 @@ impl Ruler {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Work {
-    /// 頭の位置。横は [`settle_lengths`] まで、書いた `x` を入れる前の仮の座標
+    /// 頭の位置。横は [`settle_lengths`] まで、書いた `x` を入れる前の仮の座標。縦は [`Builder::finish`] で決める
     x: f64,
-    /// 2 字目より後ろの字の位置（幅のない点。Chrome は寄せと `textLength` の端に数える。1 字のかけらでは使わない）
+    /// 2 字目より後ろの字の位置（幅のない点）の、いちばん左と右。Chrome は寄せと `textLength` の端に数える。1 字のかけらでは使わない。
+    /// ふつうは頭と同じで、まとまりの途中の字に書いた `dx` の分だけ離れる
     rest: f64,
+    rest_end: f64,
     y: f64,
     width: f64,
     stretch: f64,
@@ -355,6 +363,14 @@ struct Work {
 }
 
 impl Plain for Work {}
+
+impl Work {
+    /// 2 字目より後ろの字の位置を 1 つ入れる。
+    fn add_point(&mut self, x: f64) {
+        let (lo, hi) = if self.many { (self.rest, self.rest_end) } else { (x, x) };
+        (self.rest, self.rest_end, self.many) = (math::min(lo, x), math::max(hi, x), true);
+    }
+}
 
 /// 横の端から端（左, 右）。空は `None`。左は始めの最小、右は終わりの最大で、別々に取る（Chrome と同じ。負の幅では、右が左より左に
 /// 来る）。
@@ -380,7 +396,7 @@ impl Extent {
     /// 2 字以上のかけらの、見えない字の位置（幅のない点）。
     fn add_rest(&mut self, w: &Work) {
         if w.many {
-            self.add(w.rest, w.rest);
+            self.add(w.rest, w.rest_end);
         }
     }
 }
@@ -395,9 +411,8 @@ struct Builder<'a, 'b> {
     pen: f64,
     pen_px: f64,
     scale: f64,
-    /// 書いた `dx`・`dy` の和
+    /// 書いた `dx` の和（縦は [`Builder::finish`] で足す）
     drift_x: f64,
-    drift_y: f64,
     /// まとまりの途中の字に書いた `dx`・`dy`（次のまとまりの頭の字のものになる）
     carry: CharPlace,
     /// 前のかけらに続いた頭の字の `dx`・`dy`：その字は動かず、後ろの字だけが動く（次の字が `x`・`y` を持てば、その向きは消える）
@@ -408,8 +423,8 @@ struct Builder<'a, 'b> {
     length: f64,
 }
 
-/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed` の字は、必ず区切り
-/// （[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。
+/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
+/// 区切り（[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn arrange_text<'b>(
     budget: &'b Budget<'b>,
@@ -432,7 +447,6 @@ pub(crate) fn arrange_text<'b>(
         pen_px: 0.0,
         scale: 1.0,
         drift_x: 0.0,
-        drift_y: 0.0,
         carry: CharPlace::EMPTY,
         sunk: CharPlace::EMPTY,
         glue: false,
@@ -445,7 +459,7 @@ pub(crate) fn arrange_text<'b>(
         let precise = style.is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
         let s = if precise { 1.0 } else { screen };
         let px = run_px(style.map_or(0.0, |s| s.size), s, run);
-        let look = RunLook { size: px / s, synth: synth_amount(run.marks, px) };
+        let look = RunLook { size: px / s, scale: s, synth: synth_amount(run.marks, px) };
         b.out.runs.push(look)?;
         let ruler = Ruler::new(run, style, look.size, s);
         b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
@@ -533,10 +547,6 @@ impl<'b> Builder<'_, 'b> {
             self.sunk.take_shift(&self.carry);
             self.sunk.take_shift(p);
             self.carry = CharPlace::EMPTY;
-            // 描く位置は動かないが、見えない位置（長さの両端に入る）は動く
-            if let Some(w) = self.works.last_mut() {
-                w.rest = bounded(w.x + self.sunk.dx);
-            }
             return false;
         }
         self.works.is_empty() || p.set & place_bits::CUT != 0 || (self.carry.set | self.sunk.set) != 0
@@ -563,12 +573,12 @@ impl<'b> Builder<'_, 'b> {
             self.drift_x = 0.0;
         }
         self.drift_x = bounded(self.drift_x + head.dx);
-        self.drift_y = bounded(self.drift_y + head.dy);
         let x = self.pen + self.pen_px / self.scale + self.drift_x;
         self.works.push(Work {
             x,
             rest: x,
-            y: self.drift_y,
+            rest_end: x,
+            y: 0.0,
             width: 0.0,
             stretch: 1.0,
             head,
@@ -601,7 +611,6 @@ impl<'b> Builder<'_, 'b> {
         let px = cut_width(self.length * self.scale);
         work.width = px / self.scale;
         piece.width = work.width;
-        work.many = piece.chars.to.saturating_sub(piece.chars.from) > 1;
         piece.glyphs.to = glyphs;
         piece.cells.to = cells;
         self.pen_px += px;
@@ -609,7 +618,8 @@ impl<'b> Builder<'_, 'b> {
     }
 
     /// まとまりの字 [from, next) をかけらに入れる。途中に節の頭があれば、その手前まで。入れた終わりの次の字を返す。2 字目より後ろの字に
-    /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` を書いた字は、必ず区切りの頭なので、ここには来ない）。
+    /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` を書いた字は、必ず区切りの頭なので、ここには来ない）。字形は動かないが、
+    /// 見えない位置（長さの両端に入る）は、書いた `dx` の和だけ動く。
     fn pass_chars(&mut self, from: u32, next: u32, toll: &mut Toll) -> Result<u32, Error> {
         let mut to = from;
         while to < next {
@@ -622,6 +632,11 @@ impl<'b> Builder<'_, 'b> {
                 self.carry.take_shift(p);
             }
             toll.step(self.budget)?;
+            if let Some(w) = self.works.last_mut()
+                && to > w.head_char
+            {
+                w.add_point(bounded(w.x + self.sunk.dx + self.carry.dx));
+            }
             to = to.saturating_add(1);
         }
         if let Some(piece) = self.out.pieces.last_mut() {
@@ -644,7 +659,7 @@ impl<'b> Builder<'_, 'b> {
             }
             y = if first || head.set & place_bits::Y != 0 { head.y + head.dy } else { y + head.dy };
             w.x += shift;
-            w.rest += shift;
+            (w.rest, w.rest_end) = (w.rest + shift, w.rest_end + shift);
             w.y = y;
             first = false;
         }

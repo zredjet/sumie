@@ -633,7 +633,8 @@ pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) 
     let (cells_work, cells_bytes) = pushes(n.chars, cell);
     let (works_work, works_bytes) = pushes(n.chars, work);
     let (fitted_work, fitted_bytes) = pushes(n.fitted, fitted);
-    // `textLength`：かけらと要素を、始めに 1 度・解くのに 2 度・配るのに 1 度、`spacingAndGlyphs` の段ごとに 2 度ずつ
+    // `textLength`：かけらは、始めに・長さを測るのに・解くのに（項目を数えるのと書くので 2 度）・配るのに 1 度ずつの 5 度。要素は、測る・解く・配る
+    // の 3 度。`spacingAndGlyphs` の段ごとに、どちらも 2 度ずつ足す
     let settle = n
         .spans
         .saturating_add(n.chars.saturating_mul(5))

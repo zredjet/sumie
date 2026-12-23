@@ -56,6 +56,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("long", mixed([LONG | 3, 0], 0x11, 60, 20, 7, 300)),
         ("deep", mixed([DEEP | 1, 0], 0, 100, 60, 8, 500)),
         ("limited", mixed([LIMIT | 1, 9], 0, 60, 20, 9, 300)),
+        // `textLength` の入れ子で、途中の位置が 10¹¹ を超える
+        ("far", [&[1, 0, 53, 60, 117, 48, 189][..], &[36; 150]].concat()),
     ]
 }
 
@@ -110,7 +112,7 @@ fn layout_seeds_reach_the_end() {
         assert_eq!(out.limited, name == "limited", "{name}");
         assert_eq!(
             out.compared,
-            name.starts_with("mixed") || matches!(name, "empty" | "one" | "precise"),
+            name.starts_with("mixed") || matches!(name, "empty" | "one" | "precise" | "far"),
             "{name} {out:?}"
         );
     }
