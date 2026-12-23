@@ -4256,10 +4256,10 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         };
         let sloped = m.sloped && m.exception != Exception::NotSloped;
         let axis = match self.lean {
-            // `ital` の軸は、`italic` だけが使う
+            // `ital` の軸は、1 に届くものを、`italic` だけが使う
             1 => {
                 m.axis(A::Slant).is_some_and(|r| r.min < 0)
-                    || self.italic && m.axis(A::Italic).is_some_and(|r| r.max > 0)
+                    || self.italic && m.axis(A::Italic).is_some_and(|r| r.max >= 1 << 16)
             }
             -1 => m.axis(A::Slant).is_some_and(|r| r.max > 0),
             _ => false,

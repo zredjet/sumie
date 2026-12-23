@@ -1044,6 +1044,8 @@ fn select_face(d: &mut Dice<'_>) -> FontBuilder {
         4 => &[(*b"slnt", [0, 0, 10 * one]), (*b"wdth", [100 * one, 100 * one, 150 * one])],
         5 => &[(*b"ital", [0, 0, one])],
         6 => &[(*b"wght", [100 * one, 400 * one, 1001 * one])],
+        // 1 に届かない（`italic` が使わない）
+        7 => &[(*b"ital", [0, 0, one / 2])],
         _ => &[],
     };
     if axes.is_empty() { f } else { f.table(b"fvar", fvar(axes, &[])) }
