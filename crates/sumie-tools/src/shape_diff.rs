@@ -11,10 +11,14 @@
 //! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
 //!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。sumie の `shape_run` は向きをまだ受け取らないので、`--against sumie`
 //!   と合わせると誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
-//!   裏返して左から右に組むだけなので、方式を決めた照らしの `rtl` には、右から左に書く字（[`RTL_PLAIN`]。`morx` のある書体には
-//!   アラビア文字も）の並びも足す。OpenType のつながる字（J）は、この口の入力に出ない：`--method auto` か、J が足す口で照らす。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
-//!   見つけることを確かめるのに使う。
-//!   右から左と縦は `--base hb` を正にする：右から左では、マラヤーラムの記号の並ぶ順が harfrust だけ違う（NotoSansMalayalam）。縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
+//!   裏返して左から右に組むだけなので、`rtl` には右から左に書く字の並びも足す（[`extra_ranges`]）。`--against-direction` は相手だけの
+//!   向き：わざと違えて、この照らしが向きの違いを見つけることを確かめるのに使う。正と相手が同じ組版で向きも同じなら、誤りにする（何も
+//!   確かめていないのに「違い 0」になる）。
+//! - `rtl` で見える所（どの道も `--base hb`）：つなぎの形（シリア文字の `fin2`・`fin3`・`med2` も）・`rtla`（ティフナグ）・右から左の `kerx`（ヘブライの
+//!   記号）は `--method auto` だけ。`--method ot` で見えるのは鏡の字（`rtlm`）まで：足した字の並びは裏返しても変わらない書体がほとんどなので、
+//!   GSUB・GPOS を読む順の誤りは `ot-diff` で見る。`--method aat` で見えるのは `morx` まで（右から左の字と `kerx` の両方を持つシステムの書体は
+//!   Arial Hebrew だけで、方式を決めた入力には記号がない）。
+//! - 右から左と縦は `--base hb` を正にする：右から左では、マラヤーラムの記号の並ぶ順（NotoSansMalayalam）と、ヘブライの記号の横のずれ（Arial Hebrew。`kerx`）が harfrust だけ違う。縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
 //!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置く結合の記号の横のずれも違う（ヘブライ・キリルの文字。M PLUS 1p・NotoMono）。
 //! - 相手は 3 つ。`--against harfrust`：正と同じもの（上の確かめ用）。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
@@ -423,10 +427,25 @@ const RTL_PLAIN: &[(u32, u32)] = &[(0x5d0, 0x5ea), (0x780, 0x7a5)];
 /// `morx` のない書体では、組む側がつなぎの形を決めるので、方式の照らしには入れない。
 const RTL_JOINED: &[(u32, u32)] = &[(0x621, 0x63a), (0x641, 0x64a), (0x671, 0x6d3)];
 
-/// 方式を決めた照らしで [`PLAIN`] に足す範囲。
-fn extra_ranges(rtl: bool, morx: bool) -> Vec<(u32, u32)> {
-    let joined = if morx { RTL_JOINED } else { &[] };
-    if rtl { [RTL_PLAIN, joined].concat() } else { Vec::new() }
+/// 方式を決めない `rtl` で [`RANGES`] に足す範囲：シリア文字（つなぎの形が 3 つ多い）・ンコ・ティフナグ（`rtla` を持つただ 1 つのシステムの
+/// 書体が NotoSansTifinagh）。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
+const RTL_MORE: &[(u32, u32)] = &[(0x710, 0x72f), (0x7ca, 0x7ea), (0x2d30, 0x2d67)];
+
+/// 方式を決めない `rtl` で [`SAMPLES`] に足す文：シリア文字の `init`・`medi`・`fina`・`med2`・`fin2`・`fin3` と、ティフナグの `rtla` が、どれも
+/// 1 度は当たる（乱数の並びだけでは、当たる並びが出ないことがある。本家で 1 つずつ切って、形が変わることを確かめた）。
+const RTL_SAMPLES: &[(&str, &str)] = &[
+    ("syr", "\u{717}\u{710} \u{715}\u{710} \u{712}\u{717}\u{710} \u{717}\u{710}\u{712} \u{715}\u{710}\u{712}"),
+    ("syr", "\u{721}\u{720}\u{71f}\u{710} \u{715}\u{72a}\u{710} \u{712}\u{710}\u{72a}\u{710}\u{712}"),
+    ("", "\u{2d5c}\u{2d49}\u{2d3c}\u{2d49}\u{2d4f}\u{2d30}\u{2d56}"),
+];
+
+/// 向きが `rtl` のときに、[`RANGES`]・[`PLAIN`] に足す範囲。
+fn extra_ranges(method: ShapeMethod, direction: Direction, morx: bool) -> Vec<(u32, u32)> {
+    match (direction, method) {
+        (Direction::Rtl, ShapeMethod::Auto) => RTL_MORE.to_vec(),
+        (Direction::Rtl, _) => [RTL_PLAIN, if morx { RTL_JOINED } else { &[] }].concat(),
+        _ => Vec::new(),
+    }
 }
 
 fn is_plain(c: char) -> bool {
@@ -472,23 +491,20 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
     out
 }
 
-/// 書体 1 つの入力：文と乱数の並び（`marked` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(
-    font: &FontRef<'_>,
-    random: usize,
-    seed: u64,
-    plain: bool,
-    marked: bool,
-    extra: &[(u32, u32)],
-) -> Vec<Input> {
+/// 書体 1 つの入力：文と乱数の並び（`ot` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
+fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod, direction: Direction) -> Vec<Input> {
     let map = font.charmap();
+    let (plain, marked) = (method != ShapeMethod::Auto, method == ShapeMethod::OpenType);
+    let extra = extra_ranges(method, direction, font.table_data(Tag::new(b"morx")).is_some());
+    let more = if direction == Direction::Rtl { RTL_SAMPLES } else { &[] };
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
+        .chain(more)
         .filter(|(_, t)| t.chars().all(|c| map.map(c).is_some() && (!plain || is_plain(c))))
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
-    for (lo, hi) in if plain { PLAIN } else { RANGES }.iter().chain(extra) {
+    for (lo, hi) in if plain { PLAIN } else { RANGES }.iter().chain(&extra) {
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
@@ -608,12 +624,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     };
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
-        None => {
-            let plain = plan.method != ShapeMethod::Auto;
-            let rtl = plain && plan.directions[0] == Direction::Rtl;
-            let extra = extra_ranges(rtl, font.table_data(Tag::new(b"morx")).is_some());
-            inputs_for(font, plan.random, plan.seed, plain, marked, &extra)
-        }
+        None => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0]),
     };
     let shaped = |e: &dyn Engine, direction: Direction| {
         let inputs: Vec<Input> = inputs.iter().map(|i| Input { direction, ..i.clone() }).collect();
@@ -680,7 +691,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "aat" => ShapeMethod::Aat,
         o => return Err(format!("--method は auto・ot・aat（{o} は知らない）")),
     };
-    let other: Box<dyn Engine> = match arg(args, "--against").unwrap_or("hb") {
+    let names = [arg(args, "--base").unwrap_or("harfrust"), arg(args, "--against").unwrap_or("hb")];
+    let other: Box<dyn Engine> = match names[1] {
         "hb" if method == ShapeMethod::Auto => Box::new(HbShape),
         "hb" => return Err("--method は --against sumie と合わせて使う".into()),
         "harfrust" if method == ShapeMethod::Auto => Box::new(Harfrust),
@@ -696,11 +708,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if arg(args, "--against") == Some("sumie") {
         Sumie::takes(directions[1])?;
     }
-    let base: Box<dyn Engine> = match arg(args, "--base").unwrap_or("harfrust") {
+    let base: Box<dyn Engine> = match names[0] {
         "harfrust" => Box::new(Harfrust),
         "hb" => Box::new(HbShape),
         o => return Err(format!("--base は harfrust・hb（{o} は知らない）")),
     };
+    if names[0] == names[1] && directions[0] == directions[1] && arg(args, "--text").is_none() {
+        return Err(format!(
+            "正と相手がどちらも {} で、向きも同じ：--against か --against-direction を変える",
+            names[0]
+        ));
+    }
     let plan = Plan {
         hb_reads_copy: method != ShapeMethod::Auto && arg(args, "--base") == Some("hb"),
         base,
@@ -762,8 +780,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let wrong: usize = kinds.values().sum();
     println!(
-        "向き {:?}・相手 {:?}・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}",
-        directions[0], directions[1]
+        "正 {}（{:?}）・相手 {}（{:?}）・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}",
+        names[0], directions[0], names[1], directions[1]
     );
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;
@@ -881,7 +899,8 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    /// 向きが同じなら違いがなく、相手だけ向きを替えると、どの組でも違いが出る（向きの口が、組む所まで届いている）。
+    /// 向きが同じなら違いがなく、相手だけ向きを替えると、どの組でも違いが出る（向きの口が、組む所まで届いている）。同じ組版どうしを
+    /// 同じ向きで比べられるのは、文を渡したときだけ。
     #[test]
     fn a_wrong_direction_is_found() {
         let all = ["ltr", "rtl", "ttb"];
@@ -889,7 +908,8 @@ mod tests {
             for against in all {
                 let base =
                     ["--fonts", TEST_FONTS, "--filter", "NotoSans-Regular", "--random", "1", "--against", "harfrust"];
-                let r = run(&args(&[&base[..], &["--direction", own, "--against-direction", against]].concat()));
+                let text: &[&str] = if own == against { &["--text", "Hamlet AVATAR"] } else { &[] };
+                let r = run(&args(&[&base[..], &["--direction", own, "--against-direction", against], text].concat()));
                 assert_eq!(r.is_ok(), own == against, "{own} {against}：{r:?}");
             }
         }
@@ -921,24 +941,46 @@ mod tests {
         assert_eq!(names, [None, Some("--direction=ltr"), Some("--direction=rtl"), Some("--direction=ttb")]);
     }
 
-    /// 方式を決めた `rtl` の入力には、右から左に書く字の並びも入る（左から右の字だけでは、裏返して左から右に組む道しか通らない）。`morx` の
-    /// ある書体には、つながる字も入る。
+    /// `rtl` の入力には、右から左に書く字の並びも入る（左から右の字だけでは、裏返して左から右に組む道しか通らない）。つながる字は、
+    /// 方式を決めないときと、`morx` のある書体だけ。
     #[test]
     fn right_to_left_inputs_have_right_to_left_letters() {
-        let count = |file: &str, letters: core::ops::RangeInclusive<char>, extra: &[(u32, u32)]| {
-            let bytes = std::fs::read(format!("{TEST_FONTS}/{file}")).unwrap();
-            let font = FontRef::from_index(&bytes, 0).unwrap();
+        use ShapeMethod::{Aat, Auto, OpenType};
+        let read = |file: &str| std::fs::read(format!("{TEST_FONTS}/{file}")).unwrap();
+        let count = |bytes: &[u8], letters: core::ops::RangeInclusive<char>, method, direction| {
+            let font = FontRef::from_index(bytes, 0).unwrap();
             let all = |i: &Input| i.text.chars().all(|c| letters.contains(&c));
-            inputs_for(&font, 2, 1, true, false, extra).iter().filter(|i| all(i)).count()
+            inputs_for(&font, 2, 1, method, direction).iter().filter(|i| all(i)).count()
         };
-        let hebrew = |extra: &[_]| count("MPLUS1p-Regular.ttf", '\u{5d0}'..='\u{5ea}', extra);
-        let arabic = |extra: &[_]| count("Amiri-Regular.ttf", '\u{621}'..='\u{6d3}', extra);
-        for morx in [false, true] {
-            assert_eq!((hebrew(&extra_ranges(false, morx)), arabic(&extra_ranges(false, morx))), (0, 0));
-            assert!(hebrew(&extra_ranges(true, morx)) >= 9);
+        let (mplus, amiri) = (read("MPLUS1p-Regular.ttf"), read("Amiri-Regular.ttf"));
+        // `name` を `morx` と呼び替えたもの（表の並びは崩れない。中身は読まない）
+        let mut morx = amiri.clone();
+        let at = morx.windows(4).position(|w| w == b"name").unwrap();
+        morx[at..at + 4].copy_from_slice(b"morx");
+        let hebrew = |method, direction| count(&mplus, '\u{5d0}'..='\u{5ea}', method, direction);
+        let arabic = |bytes: &[u8], method, direction| count(bytes, '\u{621}'..='\u{6d3}', method, direction);
+        for method in [OpenType, Aat] {
+            for direction in [Direction::Auto, Direction::Ltr, Direction::Ttb] {
+                assert_eq!((hebrew(method, direction), arabic(&morx, method, direction)), (0, 0));
+            }
+            assert!(hebrew(method, Direction::Rtl) >= 9);
+            assert_eq!(arabic(&amiri, method, Direction::Rtl), 0);
+            assert!(arabic(&morx, method, Direction::Rtl) >= 27);
         }
-        assert_eq!(arabic(&extra_ranges(true, false)), 0);
-        assert!(arabic(&extra_ranges(true, true)) >= 27);
+        // 方式を決めないときは、ふつうの向きの入力はそのままで、`rtl` にだけ足す
+        assert_eq!(extra_ranges(Auto, Direction::Auto, true), []);
+        assert_eq!(extra_ranges(Auto, Direction::Rtl, true), RTL_MORE);
+    }
+
+    /// 同じ組版どうしを同じ向きで比べると、何も確かめていないのに「違い 0」になるので、組む前に断る。
+    #[test]
+    fn the_same_engine_on_both_sides_is_an_error() {
+        let same =
+            |list: &[&str]| run(&args(&[&["--fonts", TEST_FONTS], list].concat())).unwrap_err().contains("向きも同じ");
+        assert!(same(&["--base", "hb"]));
+        assert!(same(&["--base", "hb", "--direction", "rtl"]));
+        assert!(same(&["--against", "harfrust"]));
+        assert!(!same(&["--against", "harfrust", "--against-direction", "rtl", "--filter", "どの書体でもない"]));
     }
 
     /// sumie に渡せない向きは、左から右に組まずに誤りにする。

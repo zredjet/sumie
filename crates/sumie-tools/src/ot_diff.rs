@@ -10,7 +10,8 @@
 //! 残し、半分で消す。向きは `--direction`（ふつうは左から右）。sumie の `ot_shape` は向きをまだ受け取らないので、ほかの向きは誤りになる
 //! （黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
 //! 替えて組む：左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを裏返して左から右に組むだけで、右から左の道を通らない（残りの
-//! 1 件は、その道を見る）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
+//! 1 件は、その道を見る）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る
+//! （つなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
 //! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -582,6 +583,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "hb" => &[hb_shape],
         o => return Err(format!("--against は harfrust・hb（{o} は知らない）")),
     };
+    if count == 0 {
+        return Err("--count は 1 以上（0 件では、何も確かめない）".into());
+    }
     let own = match arg(args, "--own").unwrap_or("sumie") {
         "sumie" => sumie,
         "harfrust" => |b: &Arc<Vec<u8>>, c: &Case, d: Direction| Ok(harfrust(b, c, d)),
@@ -635,7 +639,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         println!("相手  {a}\n自分  {b}");
     }
-    println!("向き {:?}・相手 {:?}・入力 {count}・違い {}", pair.directions[0], pair.directions[1], bad.len());
+    let names = [arg(args, "--own").unwrap_or("sumie"), arg(args, "--against").unwrap_or("hb")];
+    let [own, against] = pair.directions;
+    println!("自分 {}（{own:?}）・相手 {}（{against:?}）・入力 {count}・違い {}", names[0], names[1], bad.len());
     if bad.is_empty() { Ok(()) } else { Err(format!("違い {}", bad.len())) }
 }
 
