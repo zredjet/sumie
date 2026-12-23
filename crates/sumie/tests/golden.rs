@@ -1,7 +1,7 @@
 //! ゴールデン（determinism.md §10。`goldens/README.md`）。全ターゲットで同じファイルを照らす。
 //!
 //! 形の確かめ（M0 から）と、今の版の描いた行の照らし（M2 から。行ごとに描き直して画素と報告のダイジェストを照らす）：
-//! - ファイルの名前は `render-v<N>.jsonl`（N は正規の 10 進。N ≤ 今の版）か `estimate.jsonl`。今の版のファイルがある
+//! - ファイルの名前は `render-v<N>.jsonl`・`shape-v<N>.jsonl`（N は正規の 10 進。N ≤ 今の版）か `estimate.jsonl`。今の版のファイルがある
 //! - 各行は鍵の決まった平らな JSON で、バイトが正規の形（読み直して書くと同じ）、名前が重ならない。ファイルは改行で
 //!   終わり、CR を持たない
 //! - 値の字句が正規（scale・region・ダイジェスト）。region は width・height と合う
@@ -273,9 +273,20 @@ fn golden_files_are_well_formed() {
             errs.extend(check_file(&text, false, None).0.into_iter().map(|e| format!("{name}：{e}")));
             continue;
         }
+        // 組版の行の中身は `golden_shape.rs` が見る
+        let shape =
+            name.strip_prefix("shape-v").and_then(|s| s.strip_suffix(".jsonl")).filter(|v| is_canonical_uint(v));
+        if let Some(v) = shape.and_then(|v| v.parse::<u32>().ok()) {
+            if v > current {
+                errs.push(format!("{name}：今の版 {current} より新しい"));
+            }
+            continue;
+        }
         let v = name.strip_prefix("render-v").and_then(|s| s.strip_suffix(".jsonl")).filter(|v| is_canonical_uint(v));
         let Some(v) = v.and_then(|v| v.parse::<u32>().ok()) else {
-            errs.push(format!("{name}：render-v<N>.jsonl（N は正規の 10 進）か estimate.jsonl でない"));
+            errs.push(format!(
+                "{name}：render-v<N>.jsonl・shape-v<N>.jsonl（N は正規の 10 進）か estimate.jsonl でない"
+            ));
             continue;
         };
         if v > current {

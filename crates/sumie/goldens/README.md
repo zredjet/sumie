@@ -6,6 +6,7 @@ determinism.md §10。入力と画素のダイジェストを版つきで凍結�
 | ファイル | 中身 | 書き換え |
 |---|---|---|
 | `render-v<N>.jsonl` | 版 `sumie-render/<N>` の描いた結果（D1） | 凍結した版は**追記だけ**（`scripts/check-goldens-append-only.sh`）。版 0 は今の版が 0 の間（M7 まで）作り直してよい（ADR-20。作り直すときはコミットを分け、差の一覧を付ける）。今の版が 1 以上になったら、版 0 も古い版として凍結する（ADR-56 (3)）。版 0 の作り直しは、版を上げる前に main に入れる（同じ枝で作り直してから版を上げると、main との比べで「古い版を変えた」になる）。今の版より古い版のファイルは追記もしない（ADR-51 (5)） |
+| `shape-v<N>.jsonl` | 組版の結果（D1。字形の番号と位置の整数。画素が動いたときに、組版か塗りかを見分ける） | `render-v<N>.jsonl` と同じ |
 | `estimate.jsonl` | 見積もりと警告の並び（D2。ADR-33） | rev ごとに作り直してよい |
 
 `render-v<N>.jsonl` の 1 行（鍵はこの順。値は文字列か整数。行のバイトは正規の形＝`sumie_testkit::jsonl::Line` で読み直して
@@ -31,6 +32,21 @@ determinism.md §10。入力と画素のダイジェストを版つきで凍結�
 照らすのは今の版のファイルだけ。古い版のファイルは形だけを確かめ（入力を引かない）、凍結したら変えない
 （`check-goldens-append-only.sh`）。古い版の例の名前は、すべて次の版のファイルにもある（版を上げたら全部の例を描き
 直す。ADR-41 (7)）。
+
+`shape-v<N>.jsonl` の 1 行（M5 の単位 H。鍵はこの順。行のバイトは正規の形）。組む入力を全部持ち、`cargo test -p sumie --test golden_shape` が
+行だけから組み直して照らす（どの書体も `tests/fonts/` のもの）：
+
+| 鍵 | 中身 |
+|---|---|
+| `name` | 例の名前（ファイルの中で重ならない） |
+| `fonts` | 書体のファイルの BLAKE3 を、集まりに入れる順に `,` でつないだもの |
+| `fallback` | いつもの代わりの並び（家の名前を `,` でつないだもの。なければ空。言語ごとの並びは空） |
+| `spans` | `text` の中身。値の組 1 つを `鍵=値` の `;` つなぎにし、組と組は `/` でつなぐ。鍵は `font`（家の名前を `,` で）・`size`・`weight`・`stretch`・`italic`・`lang`・`caps`・`trim`・`features`・`axes`（どちらも `名前 値` を `,` で）・`letter-spacing`・`variants`・`kerning`・`rendering`・`adjust`（寸法と値）・`text`（字の 16 進を空白で）。書いていない鍵は初めの値。番号の意味は `sumie::fuzzing` の `ItemSpan`・`ItemValues` |
+| `runs`・`glyphs` | 続けて描く並びの数と、字形の数 |
+| `shape` | 並びと字形の BLAKE3。どれもリトルエンディアンで、並びの数（u32）、並びごとに始まり・終わりの字・書体・座標・値の組・印・1 em（u32）・倍率・`trak` の量（f64 のビット）、字形の数（u32）、字形ごとに並び・番号・旗・まとまり・もとの字・`trak` を足す回数・送り x・y・ずれ x・y（i64） |
+
+版 0 の間は、組みを変えたら `cargo test -p sumie --test golden_shape -- --ignored regenerate_shapes` で作り直し、同じコミットに入れる
+（例の一覧は `tests/golden_shape.rs` の `cases`）。版 1 からは後ろに足すだけ。
 
 `estimate.jsonl` の 1 行（D2。ADR-63 (4)。鍵はこの順で、値はすべて文字列。行のバイトは正規の形）：
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 凍結した版のゴールデン（crates/sumie/goldens/render-v<N>.jsonl）が、基準のコミットから変わっていないかを
+# 凍結した版のゴールデン（crates/sumie/goldens/render-v<N>.jsonl と、組版の shape-v<N>.jsonl）が、基準のコミットから変わっていないかを
 # 確かめる（determinism.md §10・ADR-05・ADR-20・ADR-41 (7)・ADR-56 (3)）。
 #   - 今の版（crates/sumie/src/lib.rs の RENDERER）とそれより新しい版のファイル：基準の中身が今の中身の頭とバイトで
 #     同じ（追記だけ）
 #   - 今の版より古いファイル：基準とまったく同じ（凍結した記録。追記もしない）
 #   - 版は下げない（基準の版が今の版より大きければ誤り。履歴では版が下がるコミットを誤りにする。ADR-62 (1)）
 #   - 基準にあったファイルが消えていない（名前を変えるのも消したのと同じ）
-#   - 版 0（render-v0.jsonl）は、今の版が 0 の間だけ見張らない（作り直してよい。ADR-20）。今の版が 1 以上になったら
+#   - 版 0（render-v0.jsonl・shape-v0.jsonl）は、今の版が 0 の間だけ見張らない（作り直してよい。ADR-20）。今の版が 1 以上になったら
 #     古い版として凍結する（ADR-56 (3)）。estimate.jsonl は見張らない（ADR-33）
 # 作業の木（コミットしていない変更を含む）を基準と比べる。ファイルの名前と行の形は tests/golden.rs が見る。
 #
@@ -99,11 +99,11 @@ check() {
     name="${f##*/}"
     case "$name" in
       estimate.jsonl) continue ;;
-      render-v0.jsonl) [[ "$cur" == 0 ]] && continue ;;
-      render-v[0-9]*.jsonl) ;;
+      render-v0.jsonl | shape-v0.jsonl) [[ "$cur" == 0 ]] && continue ;;
+      render-v[0-9]*.jsonl | shape-v[0-9]*.jsonl) ;;
       *) continue ;;
     esac
-    v="${name#render-v}"
+    v="${name#*-v}"
     v="${v%.jsonl}"
     if [[ ! -f "$f" ]]; then
       echo "消えた：$f（凍結した版のゴールデンは消さない・名前を変えない）" >&2
@@ -151,8 +151,8 @@ history_check() {
     while IFS=$'\t' read -r st f; do
       name="${f##*/}"
       case "$name" in
-        render-v0.jsonl) [[ -n "$v0_open" ]] && continue ;;
-        render-v[0-9]*.jsonl) ;;
+        render-v0.jsonl | shape-v0.jsonl) [[ -n "$v0_open" ]] && continue ;;
+        render-v[0-9]*.jsonl | shape-v[0-9]*.jsonl) ;;
         *) continue ;;
       esac
       case "$st" in
@@ -161,7 +161,7 @@ history_check() {
           bad=1
           ;;
         M*)
-          vn="${name#render-v}"
+          vn="${name#*-v}"
           vn="${vn%.jsonl}"
           if (( vn < vc )); then
             echo "$(git rev-parse --short "$c") で古い版を変えた（今の版 $vc）：$f" >&2
@@ -207,6 +207,7 @@ self_test() {
     printf '{"name":"a"}\n' > "$dir/render-v2.jsonl"
     printf '{"name":"o"}\n' > "$dir/render-v1.jsonl"
     printf '{"name":"x"}\n' > "$dir/render-v0.jsonl"
+    printf '{"name":"s"}\n' > "$dir/shape-v2.jsonl"
     git add . && git commit -qm base
     base="$(git rev-parse HEAD)"
     expect() {
@@ -227,6 +228,13 @@ self_test() {
     printf '{"name":' > "$dir/render-v2.jsonl"
     expect 1 "$base" 2
     git checkout -q -- "$dir/render-v2.jsonl"
+    # 組版のファイルも同じ
+    printf '{"name":"t"}\n' >> "$dir/shape-v2.jsonl"
+    expect 0 "$base" 2
+    expect 1 "$base" 3
+    printf '{"name":"S"}\n' > "$dir/shape-v2.jsonl"
+    expect 1 "$base" 2
+    git checkout -q -- "$dir/shape-v2.jsonl"
     # 古い版への追記もだめ
     printf '{"name":"p"}\n' >> "$dir/render-v1.jsonl"
     expect 1 "$base" 2

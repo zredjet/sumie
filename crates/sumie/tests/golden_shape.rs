@@ -1,0 +1,376 @@
+//! 組版のゴールデン（`goldens/shape-v<N>.jsonl`。`goldens/README.md`）：字形の番号と位置の整数のダイジェスト。画素が動いたときに、組版か塗りかを
+//! 見分ける。行は、組む入力（書体の並び・値の組・字）を全部持つので、行だけから組み直して照らす。
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::disallowed_methods,
+    clippy::disallowed_macros,
+    clippy::disallowed_types
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sumie::fuzzing::{FontQuery, FontSlope, ItemSpan, ItemValues, shape_spans};
+use sumie::{FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
+use sumie_testkit::jsonl::Line;
+
+/// 行の鍵（この順）と、値が文字列か。
+const KEYS: [(&str, bool); 7] = [
+    ("name", true),
+    ("fonts", true),
+    ("fallback", true),
+    ("spans", true),
+    ("runs", false),
+    ("glyphs", false),
+    ("shape", true),
+];
+
+fn path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+fn file() -> PathBuf {
+    path(&format!("goldens/shape-v{}.jsonl", sumie::RENDERER.strip_prefix("sumie-render/").unwrap()))
+}
+
+/// 試験用の書体：BLAKE3 → 中身と、`tests/fonts/` からの道。
+fn fonts() -> BTreeMap<String, (Arc<Vec<u8>>, String)> {
+    let mut out = BTreeMap::new();
+    for dir in ["resvg", "aat"] {
+        for f in std::fs::read_dir(path("../../tests/fonts").join(dir)).unwrap() {
+            let f = f.unwrap().path();
+            if f.extension().is_some_and(|e| e == "ttf" || e == "otf") {
+                let data = std::fs::read(&f).unwrap();
+                let name = format!("{dir}/{}", f.file_name().unwrap().to_str().unwrap());
+                out.insert(blake3::hash(&data).to_hex().to_string(), (Arc::new(data), name));
+            }
+        }
+    }
+    out
+}
+
+/// 値の組 1 つ：`鍵=値` を `;` でつなぐ。書いていない鍵は初めの値。`text` は字の 16 進を空白でつないだもの。
+#[derive(Default)]
+struct Span {
+    families: Vec<(String, bool)>,
+    weight: f64,
+    stretch: f64,
+    italic: bool,
+    lang: String,
+    caps: u8,
+    trim: u8,
+    features: Vec<([u8; 4], u32)>,
+    axes: Vec<([u8; 4], f64)>,
+    spacing: f64,
+    values: ItemValues,
+    text: Vec<char>,
+}
+
+fn named<T: std::str::FromStr>(v: &str) -> Vec<([u8; 4], T)>
+where
+    T::Err: std::fmt::Debug,
+{
+    v.split(',')
+        .map(|f| f.split_once(' ').unwrap())
+        .map(|(n, v)| (*n.as_bytes().as_array().unwrap(), v.parse().unwrap()))
+        .collect()
+}
+
+fn span(text: &str) -> Span {
+    let mut s = Span { weight: 400.0, stretch: 100.0, ..Span::default() };
+    for (k, v) in text.split(';').map(|p| p.split_once('=').unwrap()) {
+        let n = || v.parse::<f64>().unwrap();
+        match k {
+            "font" => s.families = v.split(',').map(|n| (n.to_owned(), false)).collect(),
+            "weight" => s.weight = n(),
+            "stretch" => s.stretch = n(),
+            "italic" => s.italic = v == "1",
+            "lang" => v.clone_into(&mut s.lang),
+            "caps" => s.caps = v.parse().unwrap(),
+            "trim" => s.trim = v.parse().unwrap(),
+            "features" => s.features = named(v),
+            "axes" => s.axes = named(v),
+            "letter-spacing" => s.spacing = n(),
+            "size" => s.values.size = n(),
+            "variants" => s.values.variants = v.parse().unwrap(),
+            "kerning" => s.values.kerning = v.parse().unwrap(),
+            "rendering" => s.values.rendering = v.parse().unwrap(),
+            "adjust" => {
+                s.values.adjust = v.split_once(' ').map(|(m, a)| (m.parse().unwrap(), a.parse().unwrap())).unwrap()
+            }
+            "text" => {
+                let c = |c: &str| char::from_u32(u32::from_str_radix(c, 16).unwrap()).unwrap();
+                s.text = v.split(' ').filter(|c| !c.is_empty()).map(c).collect();
+            }
+            _ => panic!("知らない鍵 {k}"),
+        }
+    }
+    s
+}
+
+/// 行の入力を組んで、答えを付けた行を返す。
+fn shaped(
+    have: &BTreeMap<String, (Arc<Vec<u8>>, String)>,
+    name: &str,
+    fonts: &str,
+    fallback: &str,
+    spans: &str,
+) -> Line {
+    let sources: Vec<FontSource> = (0u8..)
+        .zip(fonts.split(','))
+        .map(|(k, f)| {
+            let data = &have.get(f).unwrap_or_else(|| panic!("{name}：書体 {f} が tests/fonts/ にない")).0;
+            FontSource { key: FontKey([k; 32]), data: data.clone() }
+        })
+        .collect();
+    let set = FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap();
+    let parsed: Vec<Span> = spans.split('/').map(span).collect();
+    let families: Vec<Vec<(&str, bool)>> =
+        parsed.iter().map(|s| s.families.iter().map(|(n, g)| (&**n, *g)).collect()).collect();
+    let items: Vec<ItemSpan<'_>> = parsed
+        .iter()
+        .zip(&families)
+        .map(|(s, families)| ItemSpan {
+            font: FontQuery {
+                families,
+                weight: s.weight,
+                stretch: s.stretch,
+                slope: if s.italic { FontSlope::Italic } else { FontSlope::Normal },
+                language: &s.lang,
+                text: &s.text,
+            },
+            caps: s.caps,
+            trim: s.trim,
+            features: &s.features,
+            proportional: false,
+            spacing: s.spacing,
+            axes: &s.axes,
+            synthesis: [true; 3],
+            placed: &[],
+            apart: &[],
+            values: s.values,
+        })
+        .collect();
+    let list: Vec<&'static str> =
+        fallback.split(',').filter(|n| !n.is_empty()).map(|n| &*n.to_owned().leak()).collect();
+    let style = StyleDefaults { fallback: &list, ..StyleDefaults::USVG };
+    // 並びは u32 の始め・終わり・書体・座標・値の組・印・1 em と、f64 の倍率・`trak`。字形は、欄を i64 で並べる。どれもリトルエンディアン
+    let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+    let (mut run_count, mut glyph_count) = (0u32, 0u32);
+    shape_spans(
+        &set,
+        &style,
+        &items,
+        &mut |r| {
+            run_count += 1;
+            for v in [r.start, r.end, r.face, r.coords, r.style, r.marks, r.em] {
+                runs.extend(v.to_le_bytes());
+            }
+            runs.extend([r.scale, r.track].iter().flat_map(|v| v.to_bits().to_le_bytes()));
+        },
+        &mut |g| {
+            glyph_count += 1;
+            let numbers = [g.run, g.glyph.into(), g.flags.into(), g.cluster, g.source, g.tracks].map(i64::from);
+            let places = [g.advance[0], g.advance[1], g.offset[0], g.offset[1]].map(i64::from);
+            glyphs.extend(numbers.iter().chain(&places).flat_map(|v| v.to_le_bytes()));
+        },
+    )
+    .unwrap();
+    let mut hash = blake3::Hasher::new();
+    hash.update(&run_count.to_le_bytes()).update(&runs).update(&glyph_count.to_le_bytes()).update(&glyphs);
+    Line::new()
+        .str("name", name)
+        .str("fonts", fonts)
+        .str("fallback", fallback)
+        .str("spans", spans)
+        .int("runs", run_count)
+        .int("glyphs", glyph_count)
+        .str("shape", hash.finalize().to_hex().to_string())
+}
+
+/// 今の版のファイルのどの行も、組み直すとバイトまで同じ。
+#[test]
+fn shapes_match_the_goldens() {
+    let have = fonts();
+    let text = std::fs::read_to_string(file()).unwrap();
+    assert!(text.ends_with('\n') && !text.contains('\r'), "改行で終わり、CR を持たない");
+    let (mut names, mut bad) = (BTreeSet::new(), Vec::new());
+    for (no, l) in text.lines().enumerate() {
+        let line = Line::parse(l).unwrap_or_else(|e| panic!("{} 行目：{e}", no + 1));
+        for (k, string) in KEYS {
+            assert!(
+                if string { line.get_str(k).is_some() } else { line.get_int(k).is_some() },
+                "{} 行目の {k}",
+                no + 1
+            );
+        }
+        let at = |k| line.get_str(k).unwrap();
+        assert!(names.insert(at("name").to_owned()), "名前が重なる：{}", at("name"));
+        let now = shaped(&have, at("name"), at("fonts"), at("fallback"), at("spans")).to_json();
+        if now != l {
+            bad.push(format!("{l}\n  → {now}"));
+        }
+    }
+    assert!(names.len() >= 100, "{}", names.len());
+    assert!(bad.is_empty(), "組みが変わった行 {}：\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 版 0 の間だけ：例の一覧から、ファイルを作り直す（版 1 からは、行を後ろに足すだけにする）。
+#[test]
+#[ignore = "手で回す：組みを変えたときに、版 0 の行を作り直す"]
+fn regenerate_shapes() {
+    assert_eq!(sumie::RENDERER, "sumie-render/0", "凍結した版の行は作り直さない");
+    let have = fonts();
+    let key = |name: &str| {
+        let found = have.iter().find(|(_, f)| f.1 == name).unwrap_or_else(|| panic!("{name} がない"));
+        found.0.clone()
+    };
+    let mut out = String::new();
+    for (name, files, fallback, spans) in cases() {
+        let fonts: Vec<String> = files.iter().map(|f| key(f)).collect();
+        out.push_str(&shaped(&have, &name, &fonts.join(","), fallback, &spans).to_json());
+        out.push('\n');
+    }
+    std::fs::write(file(), out).unwrap();
+}
+
+/// 名前・書体のファイル・代わりの並び・値の組。
+type Case = (String, Vec<&'static str>, &'static str, String);
+
+const SANS: &str = "resvg/NotoSans-Regular.ttf";
+const BOLD: &str = "resvg/NotoSans-Bold.ttf";
+const ITALIC: &str = "resvg/NotoSans-Italic.ttf";
+const JAPANESE: &str = "resvg/MPLUS1p-Regular.ttf";
+const FLEX: &str = "resvg/RobotoFlex.subset.ttf";
+const SOURCE: &str = "resvg/SourceSansPro-Regular.ttf";
+
+/// 書体 1 つずつに当てる文。
+const TEXTS: [(&str, &str); 8] = [
+    ("kerning", "AVATAR To, Yo. LT r."),
+    ("ligatures", "office fjord afflict ffl fi\u{323}"),
+    ("marks", "e\u{301}x a\u{323}\u{302} é ệ o\u{308}\u{304} i\u{307} j\u{301} q\u{303}"),
+    ("fractions", "1\u{2044}2 11/12 3\u{2044}4\u{2044}5"),
+    ("spaces", "a\u{2003}b\u{2009}c\u{a0}d\u{2007}e\u{202f}f\u{3000}g\u{2010}h\u{2011}i"),
+    ("invisible", "a\u{200b}b\u{200d}c\u{ad}d\u{fe0f}e\u{2060}f\u{200c}i"),
+    ("greek", "Ελλάδα ΐ ᾳ ώς ΰ"),
+    ("cyrillic", "Привет й и\u{306} Ђ Ґ"),
+];
+
+fn text(t: &str) -> String {
+    t.chars().map(|c| format!("{:x}", u32::from(c))).collect::<Vec<_>>().join(" ")
+}
+
+/// 書体ごとに、どの文も（方式：OpenType・AAT・両方・表のない書体）。
+fn cases_of_each_font(out: &mut Vec<Case>) {
+    let faces: [(&str, &'static str, &str); 13] = [
+        ("noto-sans", SANS, "Noto Sans"),
+        ("noto-serif", "resvg/NotoSerif-Regular.ttf", "Noto Serif"),
+        ("noto-mono", "resvg/NotoMono-Regular.ttf", "Noto Mono"),
+        ("source", SOURCE, "Source Sans Pro"),
+        ("yellowtail", "resvg/Yellowtail-Regular.ttf", "Yellowtail"),
+        ("sedgwick", "resvg/SedgwickAveDisplay-Regular.ttf", "Sedgwick Ave Display"),
+        ("roboto-flex", FLEX, "Roboto Flex"),
+        ("mplus", JAPANESE, "Mplus 1p"),
+        ("aat", "aat/SumieTestAAT-Regular.ttf", "Sumie Test AAT"),
+        ("aat-kern", "aat/SumieTestAATKern-Regular.ttf", "Sumie Test AAT Kern"),
+        ("aat-mixed", "aat/SumieTestAATMixed-Regular.ttf", "Sumie Test AAT Mixed"),
+        ("aat-track", "aat/SumieTestAATTrack-Regular.ttf", "Sumie Test AAT Track"),
+        ("aat-later", "aat/SumieTestAATLater-Regular.ttf", "Sumie Test AAT Later"),
+    ];
+    for (short, file, family) in faces {
+        for (what, t) in TEXTS {
+            out.push((format!("{short}/{what}"), vec![file], "", format!("font={family};text={}", text(t))));
+        }
+    }
+}
+
+fn cases() -> Vec<Case> {
+    let mut out: Vec<Case> = Vec::new();
+    cases_of_each_font(&mut out);
+    let mut add = |name: &str, files: &[&'static str], fallback: &'static str, spans: &[(&str, &str)]| {
+        let spans: Vec<String> = spans.iter().map(|(v, t)| format!("{v};text={}", text(t))).collect();
+        out.push((name.to_owned(), files.to_vec(), fallback, spans.join("/")));
+    };
+    // 値の組
+    let source = |v: &str| format!("font=Source Sans Pro{v}");
+    for (name, values) in [
+        ("small-caps", ";caps=1"),
+        ("all-small-caps", ";caps=2"),
+        ("unicase", ";caps=5"),
+        ("features", ";features=onum 1,ss01 1,liga 0,frac 1"),
+        ("no-kerning", ";kerning=2"),
+        ("speed", ";rendering=1"),
+        ("letter-spacing", ";letter-spacing=2"),
+        ("ex-height", ";adjust=1 0.6"),
+        ("from-font", ";adjust=2 -1"),
+        ("large", ";size=96"),
+    ] {
+        add(&format!("source/{name}"), &[SOURCE], "", &[(&source(values), "Office AVATAR ﬁ 1\u{2044}2 012 é")]);
+    }
+    for caps in 1..=6 {
+        // 小型の大文字の字形のない書体
+        let v = format!("font=Noto Sans;caps={caps}");
+        add(&format!("noto-sans/caps-{caps}"), &[SANS], "", &[(&v, "Straße ﬁ ŉ 12 (a) Ή")]);
+    }
+    for (name, v) in [
+        ("light", "weight=300"),
+        ("heavy", "weight=900"),
+        ("narrow", "stretch=75"),
+        ("small", "size=8"),
+        ("large", "size=144"),
+        ("axes", "axes=GRAD 100,slnt -7.5"),
+        ("oblique", "italic=1"),
+    ] {
+        add(
+            &format!("roboto-flex/{name}"),
+            &[FLEX],
+            "",
+            &[(&format!("font=Roboto Flex;{v}"), "AVATAR To fig e\u{301}")],
+        );
+    }
+    for (name, v) in [("tracks-12", "size=12"), ("tracks-40", "size=40"), ("tracks-spaced", "size=40;letter-spacing=1")]
+    {
+        let v = format!("font=Sumie Test AAT Track;{v}");
+        add(name, &["aat/SumieTestAATTrack-Regular.ttf"], "", &[(&v, "Track e\u{301}a fi")]);
+    }
+    // 約物の詰め
+    for trim in 0..4 {
+        let v = format!("font=Mplus 1p;lang=ja;trim={trim}");
+        add(&format!("mplus/trim-{trim}"), &[JAPANESE], "", &[(&v, "「漢字」（かな）。、「重ね『二重』」・：；「")]);
+    }
+    add("mplus/voiced", &[JAPANESE], "", &[("font=Mplus 1p;lang=ja", "か\u{3099}が は\u{309a}ぱ ゝ\u{3099} ｶﾞ")]);
+    add("mplus/chinese", &[JAPANESE], "", &[("font=Mplus 1p;lang=zh-Hant", "「漢」、。")]);
+    cases_of_many_fonts(&mut add);
+    out
+}
+
+/// 例を足す口：名前・書体のファイル・代わりの並び・値の組と文。
+type Add<'a> = &'a mut dyn FnMut(&str, &[&'static str], &'static str, &[(&str, &str)]);
+
+fn cases_of_many_fonts(add: Add<'_>) {
+    // 書体の替わる文
+    let both = &[SANS, JAPANESE];
+    add("mixed/fallback", both, "Mplus 1p", &[("font=Noto Sans", "abc漢字 deか\u{3099}f\u{3000}g「x」")]);
+    add("mixed/families", both, "", &[("font=Mplus 1p,Noto Sans", "abc漢字 Ελλ ệ")]);
+    add("mixed/no-font", both, "", &[("font=Noto Sans", "a\u{e000}b\u{1f600}\u{1f1ef}\u{1f1f5}")]);
+    let weights = &[SANS, BOLD, ITALIC];
+    let parts = [("font=Noto Sans", "AV"), ("font=Noto Sans;weight=700", "AV"), ("font=Noto Sans;italic=1", "AV")];
+    add("mixed/weights", weights, "", &parts);
+    let same = [("font=Noto Sans", "A"), ("font=Noto Sans;size=16", "V e"), ("font=Noto Sans", "\u{301}")];
+    add("mixed/same-values", weights, "", &same);
+    add("mixed/synthetic", &[SANS], "", &[("font=Noto Sans;weight=700;italic=1", "Bold")]);
+    // 絵の書体は 1 字ずつ・M6 で描くもの・並べ替えの要る文字
+    let sbix = &["resvg/CFF-and-SBIX.otf", SANS];
+    add("sbix/letters", sbix, "", &[("font=CFF Outlines and SBIX,Noto Sans", "ABAB fi")]);
+    add("later/arabic", &["resvg/Amiri-Regular.ttf"], "", &[("font=Amiri", "abc \u{633}\u{644}\u{627}\u{645} x")]);
+    add("later/hebrew", &[SANS], "", &[("font=Noto Sans", "a \u{5e9}\u{5dc} b")]);
+    let complex = "resvg/NotoSansDevanagari-Regular.ttf";
+    add("complex/devanagari", &[complex], "", &[("font=Noto Sans Devanagari", "क\u{94d}ष\u{93f} न\u{947}")]);
+    let complex = "resvg/NotoSansMalayalam-Regular.ttf";
+    add("complex/malayalam", &[complex], "", &[("font=Noto Sans Malayalam", "മ\u{d32}യ\u{d3e}ളം")]);
+}
