@@ -266,13 +266,13 @@ fn cut_px(size: f64, s: f64) -> f64 {
     if hundredths.is_finite() { hundredths.floor() / 100.0 } else { size * s }
 }
 
-/// 区切りの 1 em の大きさ（画面の px）。縮めた大文字だけは、切り捨てる前の大きさに倍率を掛けて、整数の px へ四捨五入する（.5 は上。
-/// 0 にもなる。積は f32。Chrome の実測）。
+/// 区切りの 1 em の大きさ（画面の px）：書体の大きさの調整を掛けてから、0.01 px へ切り捨てる。縮めた大文字だけは、整数の px へ四捨五入する（.5 は
+/// 上。0 にもなる。積は f32。大きさの調整は見ないので、`run.scale` は 0.7 だけのはず。どちらも Chrome の実測）。
 fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
     let size = math::max(bounded(size), 0.0);
     let scale = math::max(bounded(run.scale), 0.0);
     if run.marks & marks::SMALL == 0 {
-        return cut_px(size, s) * scale;
+        return cut_px(size * scale, s);
     }
     let small = f64::from(size as f32 * s as f32 * scale as f32);
     if small.is_finite() { (small + 0.5).floor() } else { size * s * scale }

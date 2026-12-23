@@ -102,7 +102,7 @@ struct Case {
     /// なければ 1 字 1 字形・送り 500
     glyphs: Option<Glyphs>,
     scale: f64,
-    /// 書体の大きさの調整（`ShapedRun::scale` に掛ける）
+    /// 書体の大きさの調整（縮めた大文字は見ない）
     adjust: f64,
 }
 
@@ -207,7 +207,7 @@ fn lay(c: &Case) -> Laid {
                 marks: run_marks,
                 em: 1000,
                 pad: 0,
-                scale: c.adjust * if run_marks & marks::SMALL == 0 { 1.0 } else { 0.7 },
+                scale: if run_marks & marks::SMALL == 0 { c.adjust } else { 0.7 },
                 track: 0.0,
             })
             .unwrap();
@@ -736,10 +736,10 @@ fn sizes_are_cut_on_screen() {
     assert_eq!(text_scale([3.0, 4.0, -4.0, 3.0]), 5.0);
     // 変形の数は f32 に丸める
     assert!(near(text_scale([0.1, 0.0, 0.0, 0.1]), f64::from(0.1f32)));
-    // 書体の大きさの調整は、切り捨てた大きさに掛ける
+    // 書体の大きさの調整は、切り捨てる前の大きさに掛ける（先に切り捨てると 18.51）
     let mut c = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = 12.349);
     c.adjust = 1.5;
-    assert!(near(lay(&c).runs[0].size, 18.51));
+    assert!(near(lay(&c).runs[0].size, 18.52));
 }
 
 /// 版に入る端の値：位置は 2⁹⁶ で頭打ち、`spacingAndGlyphs` の倍率は 2⁶⁰ まで、幅の切り上げは 2²⁵ px まで。
