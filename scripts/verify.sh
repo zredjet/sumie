@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 手元の全チェック（CLAUDE.md の「全チェック」）。CI（.github/workflows/ci.yml）と同じスクリプトを 1 つのターゲットで回し、
-# 手元だけの段（Rosetta 2 の x86_64・ファズの組み立てと種の流し直し）を足す。
+# 手元だけの段（書体の爆弾の大きい版・Rosetta 2 の x86_64・ファズの組み立てと種の流し直し）を足す。
 #
 #   scripts/verify.sh                         全部（飛ばした段があれば最後に並べ、終わりの状態を 3 にする）
 #   SUMIE_VERIFY_QUICK=1 scripts/verify.sh    release・native・x86_64・ファズを飛ばす（終わりの状態は 3）
@@ -44,7 +44,10 @@ else
   step "試験（release）"
   cargo test --locked -p sumie --release
   # 書体の爆弾の大きい版（debug では長いので、ふだんは飛ばす）
-  cargo test --locked -p sumie --release --test attacks_text -- --ignored
+  large="$(cargo test --locked -p sumie --release --test attacks_text -- --ignored)" || { printf '%s\n' "$large"; exit 1; }
+  printf '%s\n' "$large"
+  # 当たる試験がなくても cargo は成功で終わる
+  grep -q '^test result: ok\. [1-9]' <<<"$large" || { echo "書体の爆弾の大きい版の試験がない"; exit 1; }
 
   step "試験（release・target-cpu=native。値がビルドの設定に依らない。determinism.md §1.2）"
   RUSTFLAGS="-C target-cpu=native" CARGO_TARGET_DIR="$root/target/native" cargo test --locked -p sumie --release

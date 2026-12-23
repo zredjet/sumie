@@ -85,7 +85,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         (
             "nested-doubling",
             "font-gsub-nested-doubling",
-            "文脈の中から 1 → 2 の置き換えを 70 回呼ぶ GSUB（2^70 倍）",
+            "文脈の中から 1 → 2 の置き換えを 70 回呼ぶ GSUB（どれも同じ場所に当てるので、2 の冪にはならず、1 字が 65 字形になる）",
             "入れ子の中の字形の伸びの頭打ち",
         ),
         (

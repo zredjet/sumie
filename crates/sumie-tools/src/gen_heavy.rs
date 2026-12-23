@@ -248,11 +248,15 @@ pub fn is_current(line: &Line, svg: &[u8], file: &Path) -> Result<bool, String> 
 }
 
 /// `gen-heavy` の入力が一覧と違えば、その説明（[`crate::bench_sumie`] が知らせる）：SVG か書体が今の作り手の作るものと違う・書体の爆弾に
-/// 別のフォルダの書体を渡している。
+/// 別のフォルダの書体を渡している・文字の入力の名前なのに一覧から引けない。
 pub fn differs(file: &Path, svg: &[u8], from: &str) -> Option<String> {
-    let index = std::fs::read_to_string(file.with_file_name("index.jsonl")).ok()?;
+    let index = std::fs::read_to_string(file.with_file_name("index.jsonl")).unwrap_or_default();
     let name = file.file_name()?.to_str()?;
-    let line = index.lines().filter_map(|l| Line::parse(l).ok()).find(|l| l.get_str("path") == Some(name))?;
+    let line = index.lines().filter_map(|l| Line::parse(l).ok()).find(|l| l.get_str("path") == Some(name));
+    let Some(line) = line else {
+        let ours = texts(Size::Small).iter().any(|i| name.strip_suffix(".svg") == Some(i.name));
+        return ours.then(|| format!("{} が一覧（index.jsonl）にないので、渡す書体を確かめられない", file.display()));
+    };
     if line.get_str("source") != Some("gen-heavy") {
         return None;
     }
@@ -767,6 +771,13 @@ mod tests {
         assert!(told(b"<svg/>", &own).unwrap().contains("作り手"));
         index("w3c");
         assert_eq!(told(b"<svg />", &dir), None);
+        // 一覧がない・行が壊れている
+        let bomb = dir.join("font-gsub-mutual.svg");
+        for index in ["", "{\"path\":\"font-gsub-mutual.svg\""] {
+            std::fs::write(dir.join("index.jsonl"), index).unwrap();
+            assert!(differs(&bomb, b"<svg/>", "none").unwrap().contains("一覧"), "{index}");
+            assert_eq!(told(b"<svg/>", &own), None);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
