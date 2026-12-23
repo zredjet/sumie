@@ -18,6 +18,9 @@ const VARIATION: u32 = 0x2000_0000;
 /// 遷移の旗の下の 14 ビット：値の並びの位置。
 const VALUES: u16 = 0x3fff;
 
+/// [`crosses`] が見る副表の数（版に入る定数。OpenType の形の側と同じ）。書体を開くたびに読むので、表の大きさに依らないように限る。
+const MOST_SUBTABLES: u32 = 64;
+
 /// 積み上げの深さ。超えたら、積まずに空にする。
 const DEPTH: usize = 8;
 
@@ -26,11 +29,12 @@ pub(crate) fn is_apple(kern: &[u8]) -> bool {
     u32_at(kern, 0) == Some(0x0001_0000)
 }
 
-/// Apple の形の `kern` に、並びと交わる向きの副表があるか（あれば、結合の記号の位置を決める表とみる。`hb-shape` 15.2.0）。
+/// Apple の形の `kern` の、前から [`MOST_SUBTABLES`] 個の副表に、並びと交わる向きのものがあるか（あれば、結合の記号の位置を決める表とみる。
+/// `hb-shape` 15.2.0）。
 pub(crate) fn crosses(kern: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
     let mut rest = tail(kern, 8).unwrap_or(&[]);
     let count = u32_at(kern, 4).unwrap_or(0);
-    for k in 1..=count {
+    for k in 1..=count.min(MOST_SUBTABLES) {
         budget.spend(cost::SHAPE_STEP)?;
         let Some(s) = next_subtable(&mut rest, 8, k == count) else { break };
         if u32::from(u16_at(s, 4).unwrap_or(0)) << 16 & CROSS_STREAM != 0 {
