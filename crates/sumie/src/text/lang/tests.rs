@@ -116,6 +116,33 @@ fn letters_and_odd_shapes() {
     assert_eq!(tags("jan"), "-");
 }
 
+/// 英数字・`-`・`_` でない字から後ろは読まない（Chrome 159 の、`GSUB` の札ごとに字形の違う書体での答え）。
+#[test]
+fn a_tag_ends_at_an_odd_character() {
+    for (lang, want) in [
+        ("ja ", "JAN"),
+        ("ja.UTF-8", "JAN"),
+        ("ja;q=1", "JAN"),
+        ("ja\u{a0}", "JAN"),
+        ("en,ja", "ENG"),
+        ("tr.x", "TRK"),
+        ("zh-TW ", "ZHT"),
+        ("zh_TW.UTF-8", "ZHT"),
+        ("ja_JP.UTF-8", "JAN"),
+        ("i-navajo.x", "NAV"),
+        ("i-lux ", "LTZ"),
+        ("i-lux-x", "-"),
+        ("i.lux", "-"),
+        ("en.fonipa", "ENG"),
+        // 頭に付くと、札がない
+        (" ja", "-"),
+        ("(ja)", "-"),
+        ("あja", "-"),
+    ] {
+        assert_eq!(tags(lang).split('>').next().unwrap(), want, "{lang:?}");
+    }
+}
+
 #[test]
 fn work_follows_the_length() {
     let work = |n: usize| {

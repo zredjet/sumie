@@ -14,7 +14,7 @@ use crate::error::Error;
 use crate::font::sfnt::Tag;
 use crate::mem::{Plain, lower_bound};
 
-/// 書体の札を、試す順に（空は、言語の指定なし：書体の既定の LangSys）。
+/// 書体の札を、試す順に。どれも書体になければ（空のときも）、書体の既定の LangSys。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LangTags {
@@ -150,7 +150,8 @@ fn part(s: &[u8]) -> Part {
 /// 1 度に払って読む札のバイト数。
 const TAG_CHUNK: usize = 1 << 12;
 
-/// 言語の札から、書体の札を決める。大文字と小文字、`-` と `_` は区別しない。`x` や `a` のような 1 文字の部分から後ろは見ない。手間は
+/// 言語の札から、書体の札を決める。英数字・`-`・`_` でない字から後ろは読まない（`ja.UTF-8` や `en,ja` は、`ja`・`en`。Chrome 159。
+/// 書体の代わりを選ぶ `cjk_lang` は切らない）。大文字と小文字、`-` と `_` は区別しない。`x` や `a` のような 1 文字の部分から後ろは見ない。手間は
 /// 札の長さに比例する。
 pub(crate) fn font_langs(budget: &Budget<'_>, tag: &[u8]) -> Result<LangTags, Error> {
     budget.spend(cost::LANG_TAG)?;
@@ -165,7 +166,8 @@ pub(crate) fn font_langs(budget: &Budget<'_>, tag: &[u8]) -> Result<LangTags, Er
             budget.spend((n as u64).saturating_mul(cost::LANG_BYTE))?;
             paid = paid.saturating_add(n);
         }
-        if b != b'-' && b != b'_' {
+        let ends = !b.is_ascii_alphanumeric() && b != b'-' && b != b'_';
+        if !ends && b != b'-' && b != b'_' {
             match now.get_mut(len) {
                 Some(to) => *to = lower(b),
                 None => now = [0xff; 8],
@@ -177,13 +179,16 @@ pub(crate) fn font_langs(budget: &Budget<'_>, tag: &[u8]) -> Result<LangTags, Er
         if index == 0 {
             head = now;
             // `i-navajo` のような古い札は、全体で引く
-            if len == 1 {
+            if len == 1 && !ends {
                 return Ok(old_tag(now, tag.get(i.saturating_add(1)..).unwrap_or(&[])));
             }
         } else if len == 1 {
             break;
         } else {
             found.see(now, index);
+        }
+        if ends {
+            break;
         }
         (now, len, index) = ([0; 8], 0, index.saturating_add(1));
     }
@@ -192,6 +197,10 @@ pub(crate) fn font_langs(budget: &Budget<'_>, tag: &[u8]) -> Result<LangTags, Er
 
 /// 1 文字の部分で始まる札。`i-` の 2 つだけを知っている（`i-hak` は中国語）。
 fn old_tag(head: Part, rest: &[u8]) -> LangTags {
+    // 知っている札より長い分は見ない
+    let rest = rest.get(..rest.len().min(9)).unwrap_or(rest);
+    let end = rest.iter().position(|b| !b.is_ascii_alphanumeric() && *b != b'-' && *b != b'_');
+    let rest = end.and_then(|n| rest.get(..n)).unwrap_or(rest);
     if head != part(b"i") {
         return LangTags::NONE;
     }
