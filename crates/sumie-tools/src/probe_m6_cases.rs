@@ -30,7 +30,7 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
         "C2",
         "二重・点線・破線・波の形",
         "二重は t ＋ 1 ずらした 2 本（取り消し線は floor(t ＋ 1)）。点線は w ≤ 3 なら四角（短い線は、2w までは通し、3w までは点と間を 3 等分）、4 からは丸。破線は両端が棒で終わる。波は\
-         周期 2·floor(2t ＋ 1) ＋ 1。点線・破線は画素に寄せ、実線・二重は寄せない。",
+         周期 2·floor(2t ＋ 1) ＋ 1。点線・破線・波は画素に寄せ、実線・二重は寄せない。",
     ),
     (
         "C3",
@@ -71,7 +71,7 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
     (
         "C9",
         "右から左と縦書きの箱",
-        "右から左は [x − 送り, x]。縦書きの幅は A ＋ D を x を中心に置いたもの、`sideways` は [x − D, x ＋ A]。`rotate` の軸は（箱の左の端, 箱の上の端 ＋ A）。",
+        "右から左は [x − 送り, x]。縦書きの幅は A ＋ D を x を中心に置いたもの、`sideways` と `sideways-rl` は [x − D, x ＋ A]、`sideways-lr` は [x − A, x ＋ D]。`rotate` の軸は（箱の左の端, 箱の上の端 ＋ A）。",
     ),
     ("C10", "`middle` の x の高さ", "「x」の字形の上の端 ÷ 2（`OS/2` の値より字形が先）。"),
     (
@@ -161,12 +161,12 @@ fn lines(out: &mut Vec<Case>) {
             .collect();
         out.push(case("C2", &format!("c2-{shape}-small"), &format!("{ja}（3.5〜14 px）"), (510, 36), body));
     }
-    let body = ["i", "ii", "iii", "iiii", "iiiii", "iiiiii", "iiiiiii"]
+    let body = ["i", "c", "e", "n", "C", "iii", "iiii", "iiiiiii"]
         .iter()
         .enumerate()
-        .map(|(i, s)| text(&(8 + 46 * i).to_string(), "26", 24.0, NOTO, "text-decoration:underline dashed", "", s))
+        .map(|(i, s)| text(&(8 + 40 * i).to_string(), "26", 24.0, NOTO, "text-decoration:underline dashed", "", s))
         .collect();
-    out.push(case("C2", "c2-dashed-short", "短い破線（棒 2 つに足りない長さから）", (340, 46), body));
+    out.push(case("C2", "c2-dashed-short", "短い破線（線の長さは 6・11・13・14・15・18・24・43 px。棒 2 つ分の 12 px までは通し、16 px までは棒と間を縮める）", (340, 46), body));
     let body = [14.0, 18.0, 20.0, 24.0, 26.0, 30.0, 34.0, 38.0]
         .iter()
         .enumerate()
@@ -211,6 +211,14 @@ fn lines(out: &mut Vec<Case>) {
         let label = format!("太さ {value}（実線・二重・点線・破線・波）");
         out.push(case("C3", &format!("c3-{name}"), &label, (310, 46), body));
     }
+    let body = [(NOTO, 8), (SOURCE, 98), (AMIRI, 188), (MPLUS, 278)]
+        .map(|(family, x)| {
+            let deco = "text-decoration:underline line-through;text-decoration-thickness:from-font";
+            text(&x.to_string(), "40", 40.0, family, deco, "", "Han")
+        })
+        .concat();
+    let label = "太さ from-font（4 つの書体の `post` の下線の太さ。取り消し線も同じ）";
+    out.push(case("C3", "c3-from-font", label, (390, 60), body));
     let of = |value: &str| format!("text-decoration:underline;text-decoration-thickness:{value}");
     let body = text("8", "32", 26.0, NOTO, &of("2px"), "", "Hanoi")
         + "<g transform=\"scale(2)\">"
@@ -252,7 +260,7 @@ fn skips(out: &mut Vec<Case>) {
     one("c4-limit", "太さ 20px（空けるのは 13 px まで）", (340, 80), text("8", "50", 48.0, NOTO, deco, "", "nnnjnnnn"));
     let under = "text-decoration:underline";
     let word = "https://a.jp/q_y\\j";
-    let body = text("8", "24", 14.0, NOTO, under, "", word) + &text("8", "56", 26.0, NOTO, under, "", word);
+    let body = text("8", "24", 14.0, SOURCE, under, "", word) + &text("8", "56", 26.0, SOURCE, under, "", word);
     one("c4-url", "「/」「\\」「_」は途切れない", (340, 70), body);
     let body = [(8, 5.0), (70, 7.0), (150, 8.0), (240, 9.5)]
         .map(|(x, fs)| text(&x.to_string(), "30", fs, NOTO, under, "", "gypsy jug"))
@@ -261,13 +269,13 @@ fn skips(out: &mut Vec<Case>) {
     let stretch = " textLength=\"300\" lengthAdjust=\"spacingAndGlyphs\"";
     let body = text("8", "40", 38.0, NOTO, "text-decoration:underline", stretch, "ngnjn");
     one("c4-stretch", "横に伸ばした字（空きも伸びる）", (340, 70), body);
-    let deco = "text-decoration:underline;text-decoration-thickness:8px";
     one(
         "c4-cjk",
-        "漢字・仮名・全角の字は途切れない",
+        "漢字・仮名・全角の字は途切れない（どの字も、線の高さまで下に出ている）",
         (340, 70),
-        text("8", "40", 36.0, MPLUS, deco, "", "永ぁーｇｊ（），"),
+        text("8", "40", 36.0, MPLUS, under, "", "永ぐギｇｊ（」，"),
     );
+    let deco = "text-decoration:underline;text-decoration-thickness:8px";
     one(
         "c4-wide",
         "和文の書体でも、ラテンの字は途切れる",
@@ -315,6 +323,14 @@ fn vertical_lines(out: &mut Vec<Case>) {
             + &text("90", "8", 33.0, MPLUS, &style, &lang, "漢字A");
         out.push(case("C5", &format!("c5-{name}"), label, (130, 110), body));
     }
+    for (shape, ja) in &SHAPES[1..] {
+        let style = format!("writing-mode:vertical-rl;text-decoration:underline {shape}");
+        let body = text("30", "8", 20.0, MPLUS, &style, " xml:lang=\"ja\"", "漢字Ag")
+            + &text("90", "8", 33.0, MPLUS, &style, " xml:lang=\"ja\"", "漢字A")
+            + &text("150.4", "8.4", 20.0, MPLUS, &style, " xml:lang=\"en\"", "漢字Ag");
+        let label = format!("縦書きの{ja}（`ja` の 20・33 px と、`en` で端数の位置）");
+        out.push(case("C5", &format!("c5-{shape}"), &label, (180, 110), body));
+    }
     let body = ["mixed", "upright", "sideways"]
         .iter()
         .enumerate()
@@ -325,6 +341,11 @@ fn vertical_lines(out: &mut Vec<Case>) {
         .collect();
     let label = "字の向きと途切れ（`text-orientation` の `mixed`・`upright`・`sideways`。`sideways` の線は横書きの式）";
     out.push(case("C5", "c5-turned", label, (160, 160), body));
+    let line = |mode: &str| format!("writing-mode:{mode};text-decoration:underline");
+    let body = text("40", "8", 26.0, MPLUS, &line("sideways-rl"), "", "漢Ag")
+        + &text("110", "92", 26.0, MPLUS, &line("sideways-lr"), "", "漢Ag");
+    let label = "`sideways-rl` と `sideways-lr` の下線（どちらも字の下側）";
+    out.push(case("C5", "c5-sideways", label, (150, 100), body));
 }
 
 fn chosen_by_baseline(out: &mut Vec<Case>) {
@@ -466,7 +487,12 @@ fn right_to_left(out: &mut Vec<Case>) {
     one("x", "x の並び", "320 270 220", "", "", "سلام لا");
     one("dx", "dx の並び", "320", "", " dx=\"0 -10 5\"", "سلام لا");
     one("letter-spacing", "letter-spacing 6px（ラテンの字だけに効く）", "320", "letter-spacing:6px", "", "سلام abc");
+    let style = "direction:rtl;letter-spacing:6px;text-decoration:underline";
+    let body = text("150", "36", 28.0, MPLUS, style, "", "אבגד");
+    let label = "ヘブライ文字の letter-spacing 6px（間は字の右側。初めの字は、始点から間の分だけ左へ離れる）";
+    let hebrew = case("C7", "c7-letter-spacing-hebrew", label, (170, 60), body);
     one("middle", "text-anchor=\"middle\"", "170", "text-anchor:middle", "", "سلام abc");
+    out.push(hebrew);
 }
 
 fn bidi(out: &mut Vec<Case>) {
@@ -534,13 +560,17 @@ fn boxes(out: &mut Vec<Case>) {
     );
     one(
         "sideways-rotate",
-        "text-orientation: sideways の rotate=\"30\"（軸は中心の線の右へ動く）",
+        "text-orientation: sideways の rotate=\"30\"（軸は x − D。立てた字の x − H/2 より右）",
         MPLUS,
         "writing-mode:vertical-rl;text-orientation:sideways",
         " rotate=\"30\"",
         "漢A",
     );
+    one("sideways-rl", "writing-mode: sideways-rl", MPLUS, "writing-mode:sideways-rl", "", "漢Ag");
+    let body = text("60", "130", 28.0, MPLUS, "writing-mode:sideways-lr", "", "漢Ag");
+    let sideways = case("C9", "c9-sideways-lr", "writing-mode: sideways-lr（下から上へ進む）", (120, 140), body);
     one("upright", "text-orientation: upright", MPLUS, "writing-mode:vertical-rl;text-orientation:upright", "", "漢Ag");
+    out.push(sideways);
     let body = text("60", "130", 28.0, AMIRI, "writing-mode:vertical-rl;direction:rtl", "", "سلام");
     out.push(case("C9", "c9-rtl-vertical", "縦書きの右から左（下から上へ進む）", (120, 140), body));
     let body = text("150", "40", 28.0, AMIRI, "direction:rtl", "", "سلام");
@@ -553,6 +583,10 @@ fn middle(out: &mut Vec<Case>) {
         .concat();
     let guide = "<path d=\"M0 30H330\" stroke=\"#f99\"/>\n";
     out.push(case("C10", "c10-middle", "4 つの書体の middle（横の線が y ＝ 30）", (330, 60), format!("{guide}{body}")));
+    let guide = "<path d=\"M0 120H180\" stroke=\"#f99\"/>\n";
+    let body = text("10", "120", 300.0, AMIRI, "", " dominant-baseline=\"middle\"", "x");
+    let label = "大きい `x`（300 px の Amiri。`OS/2` の `sxHeight` を使うと、字が 1 px 下がる）";
+    out.push(case("C10", "c10-glyph-first", label, (180, 200), format!("{guide}{body}")));
 }
 
 pub(crate) fn cases() -> Vec<Case> {

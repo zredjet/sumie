@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="180" height="200">
+<rect width="180" height="200" fill="#fff"/>
+<path d="M0 120H180" stroke="#f99"/>
+<text x="10" y="120" font-family="'Amiri'" font-size="300" dominant-baseline="middle">x</text>
+
+</svg>
