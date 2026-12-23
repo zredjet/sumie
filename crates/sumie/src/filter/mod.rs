@@ -589,6 +589,28 @@ pub(crate) fn local_edge(n: PixelBox, inv: &Transform) -> PixelBox {
     norm(b)
 }
 
+/// 出力の要る範囲の、余白も丸めの残りもないもの（[`disp::settle`] が、地図が届くかを決める。M4 の単位 E2c）。
+#[derive(Clone, Copy)]
+pub(crate) struct OutEdge {
+    /// 描く先（外の格子）の要る範囲
+    pub(crate) need: PixelBox,
+    /// 局所の面の、局所 → 描く先 `r` とその逆 `inv`
+    pub(crate) local: Option<[Transform; 2]>,
+}
+
+impl OutEdge {
+    /// プリミティブの座標系の要る範囲（局所の面は [`local_edge`]）。`cut` があれば、先に描く先の層をその箱（プリミティブの座標系）を写した
+    /// 外接矩形で切る：Chrome の層の箱は、描く先の軸に平行な矩形。
+    pub(crate) fn within(&self, cut: Option<PixelBox>) -> PixelBox {
+        match (&self.local, cut) {
+            (None, None) => self.need,
+            (None, Some(c)) => meet(self.need, c),
+            (Some([_, inv]), None) => local_edge(self.need, inv),
+            (Some([r, inv]), Some(c)) => local_edge(meet(self.need, local_edge(c, r)), inv),
+        }
+    }
+}
+
 /// 局所の面の出力の矩形：最後の区域 `zone`（局所の画素）を 1 画素広げて局所 → 描く先の変形 `r` で写した外接矩形 ∩ 外の要る
 /// 範囲 `need`（双線形で 0 でない値を持ちうる描く先の画素はみなこの内。M4 の単位 D2b）。余白は描く先で 0.5·σ_min(R) 画素
 /// なので、R の条件数が 10¹¹ を超えるほどの斜め（頭打ちの後でも skewX(89.9999…°) の類）では丸めの誤差が余白を超え、端の
@@ -1818,7 +1840,7 @@ fn slot_src(prims: &[PlanPrim], v: Val) -> Option<usize> {
 pub(crate) fn zones(
     prims: &mut [PlanPrim],
     inputs: &[u32],
-    (src, out): (PixelBox, PixelBox),
+    (src, out): (PixelBox, OutEdge),
     needs: &[PixelBox],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -1830,7 +1852,7 @@ pub(crate) fn zones(
 pub(crate) fn zones_est(
     prims: &mut [PlanPrim],
     inputs: &[u32],
-    (src, out): (PixelBox, PixelBox),
+    (src, out): (PixelBox, OutEdge),
     needs: &[PixelBox],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -1842,7 +1864,7 @@ pub(crate) fn zones_est(
 fn zones_in(
     prims: &mut [PlanPrim],
     inputs: &[u32],
-    (src, out, wide): (PixelBox, PixelBox, bool),
+    (src, out, wide): (PixelBox, OutEdge, bool),
     needs: &[PixelBox],
     budget: &Budget<'_>,
 ) -> Result<(), Error> {

@@ -120,6 +120,17 @@ fn bx(x0: i64, y0: i64, x1: i64, y1: i64) -> PixelBox {
     PixelBox { x0, y0, x1, y1 }
 }
 
+/// 格子の要る範囲 `out` の [`super::settle`]。
+fn settle(
+    prims: &mut [PlanPrim],
+    inputs: &[u32],
+    out: PixelBox,
+    from: (PixelBox, bool),
+    budget: &Budget<'_>,
+) -> Result<(PixelBox, PixelBox, bool), Error> {
+    super::settle(prims, inputs, super::super::OutEdge { need: out, local: None }, from, budget)
+}
+
 /// 種類 `kind`・部分領域 `sub` のプリミティブ。
 fn prim(kind: u8, sub: PixelBox) -> PlanPrim {
     let mut p = PRIM_ZERO;
@@ -838,6 +849,48 @@ fn an_only_content_is_cut_by_its_layer() {
     assert_eq!([5, 6, 37, 38].map(|x| reaches(x, true, false)), [false, true, true, false]);
     // 見積もりは替えない
     assert_eq!([5, 6, 37, 38].map(|x| reaches(x, true, true)), [true; 4]);
+}
+
+/// 出る要る範囲を層の箱で切るとき、局所の面では、箱を描く先へ写した外接矩形で切って戻す（箱そのものより広い）。
+#[test]
+fn the_layer_is_cut_in_the_target_space() {
+    use crate::geom::Transform;
+    let need = bx(-50, -50, 90, 90);
+    let cut = bx(10, 20, 30, 24);
+    let grid = super::super::OutEdge { need, local: None };
+    assert_eq!([grid.within(None), grid.within(Some(cut))], [need, cut]);
+    assert_eq!(grid.within(Some(bx(80, 0, 200, 9))), bx(80, 0, 90, 9));
+    // 描く先は (x − y, x + y)：箱は −14〜10 × 30〜54 へ写り、戻すと 8〜32 × 10〜34
+    let r = Transform { a: 1.0, b: 1.0, c: -1.0, d: 1.0, e: 0.0, f: 0.0 };
+    let inv = Transform { a: 0.5, b: -0.5, c: 0.5, d: 0.5, e: 0.0, f: 0.0 };
+    let turned = super::super::OutEdge { need, local: Some([r, inv]) };
+    assert_eq!([turned.within(None), turned.within(Some(cut))], [bx(-50, -70, 90, 70), bx(8, 10, 32, 34)]);
+    // 描く先の要る範囲でも切る：0〜10 × 30〜40
+    let part = super::super::OutEdge { need: bx(0, 0, 90, 40), local: Some([r, inv]) };
+    assert_eq!(part.within(Some(cut)), bx(15, 10, 25, 20));
+    assert!(turned.within(Some(PixelBox::EMPTY)).is_empty());
+}
+
+/// 地図が始めから届かず feOffset に替わった段も、中身を置く層の箱を決めるときは、替える前の届きだけ広げる。
+#[test]
+fn a_map_that_never_reaches_still_widens_the_source_layer() {
+    let at = |x0: i64, x1: i64| bx(x0, 0, x1, 40);
+    let sub = bx(-100, -100, 300, 300);
+    let base = |never: bool| {
+        let mut p = prim(super::super::K_DISP, sub);
+        (p.inputs, p.frac, p.d) = ([0, 2], [-20.0, 7.0], [reach(-20.0), reach(7.0)]);
+        if never {
+            still(&mut p);
+        }
+        let mut f = prim(K_FLOOD, at(22, 23));
+        f.color = [0.5, 0.5, 0.5, 1.0];
+        let mut q = prim(super::super::K_DISP, sub);
+        (q.inputs, q.frac) = ([2, 2], [12.0, 0.0]);
+        let mut prims = [p, f, q];
+        settle(&mut prims, &[IN_SOURCE_GRAPHIC, IN_SOURCE_ALPHA, 0, 1], sub, (at(20, 28), false), &budget()).unwrap().0
+    };
+    // 20〜28 を 10 と 6、縦は 4 と 0 だけ広げる
+    assert_eq!([base(false), base(true)], [bx(4, -4, 44, 44); 2]);
 }
 
 /// 透明な層は中身を置く層の箱で切られる：かからなければ、ずらしても地図は届かない。色のある層は切られない。

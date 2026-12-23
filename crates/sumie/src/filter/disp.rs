@@ -382,7 +382,7 @@ pub(super) const F_LAID_LINEAR: u8 = 8;
 pub(super) fn settle(
     prims: &mut [PlanPrim],
     inputs: &[u32],
-    out: PixelBox,
+    edge: super::OutEdge,
     (src, wide): (PixelBox, bool),
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, bool), Error> {
@@ -398,6 +398,7 @@ pub(super) fn settle(
     if !maps {
         return Ok((src, src, false));
     }
+    let out = edge.within(None);
     // 数える図形の箱と、描かれる図形の箱
     let (all, drawn) = if drawn == ALL {
         let b = snug(src, geom);
@@ -407,7 +408,7 @@ pub(super) fn settle(
     };
     let ends = forward(prims, inputs, (all, all, false), Turn::Base, budget)?;
     let base = drawn.union(&ends);
-    let out = if one { meet(out, ends) } else { out };
+    let out = if one { edge.within(Some(ends)) } else { out };
     forward(prims, inputs, (base, base, false), Turn::Boxes, budget)?;
     let (low, seen) = wants(prims, inputs, (out, base), budget)?;
     let at = if low.is_empty() {
@@ -556,6 +557,10 @@ fn forward(
             speck(&p, at)
         } else if p.pass != 0 && of_source(&p, inputs) {
             b[0]
+        } else if turn == Turn::Base && was_disp(&p) {
+            // 幾何の段で feOffset に替わったものも、替える前の届きで進める
+            let far = half_out(p.frac.map(|v| v * 2.0));
+            meet(p.sub, expand(b[0], far[0], far[1]))
         } else {
             span(&p, &b)
         };
@@ -709,7 +714,12 @@ fn still(q: &mut PlanPrim) {
 /// 要る範囲が scale だけ広がるもの（走査の幅を中身の層の幅で数える：`plan/fx.rs` の見積もり）：feDisplacementMap と、地図が届かず
 /// 始めから feOffset に替わったもの（[`still`] が残した届きで分かる。ほかの feOffset の届きは 0）。
 pub(crate) fn spreading(p: &PlanPrim) -> bool {
-    p.kind == super::K_DISP || (p.kind == K_SHIFT && p.d != [0; 2])
+    p.kind == super::K_DISP || was_disp(p)
+}
+
+/// 地図が届かず、幾何の段で feOffset に替わった feDisplacementMap か（[`still`] が残した届きで分かる）。
+fn was_disp(p: &PlanPrim) -> bool {
+    p.kind == K_SHIFT && p.d != [0; 2]
 }
 
 /// [`settle`] が地図の届かない feDisplacementMap を替えた feOffset か（[`super::zones`] が進む前に見る）。区域が空なら値も透明に

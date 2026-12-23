@@ -130,12 +130,12 @@ impl FxGeo {
         }
     }
 
-    /// 外の要る範囲 `need` に対するプリミティブの座標系の出力の要る範囲の、余白も丸めの残りもないもの（[`filter::local_edge`]）。
-    fn edge(&self, need: PixelBox) -> PixelBox {
+    /// 外の要る範囲 `need` に対する出力の要る範囲の、余白も丸めの残りもないもの（[`filter::OutEdge`]）。
+    fn edge(&self, need: PixelBox) -> filter::OutEdge {
         match self {
-            FxGeo::Grid { .. } => need,
-            FxGeo::Local { inv, .. } => filter::local_edge(need, inv),
-            FxGeo::Skip => PixelBox::EMPTY,
+            FxGeo::Grid { .. } => filter::OutEdge { need, local: None },
+            FxGeo::Local { inv, r, .. } => filter::OutEdge { need, local: Some([*r, *inv]) },
+            FxGeo::Skip => filter::OutEdge { need: PixelBox::EMPTY, local: None },
         }
     }
 

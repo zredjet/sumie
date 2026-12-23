@@ -295,6 +295,11 @@ struct Loc {
     n: PixelBox,
 }
 
+/// 格子の要る範囲。
+fn flat(need: PixelBox) -> OutEdge {
+    OutEdge { need, local: None }
+}
+
 /// 鎖を要る範囲 `need` で描く（`wide` なら区域の前向きを幾何の決まった箱の全体から始める：中身の外の値は透明なので同じ画素に
 /// なるはず）。描く先は `need` の矩形。
 fn run(c: &Chain, u: PixelBox, need: PixelBox, wide: bool) -> Vec<u8> {
@@ -310,7 +315,7 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let mut needs = vec![PixelBox::EMPTY; n];
     let plan_need = loc.map_or(c.fr, |l| local_need(l.n, &l.inv));
     let bound = loc.map_or(c.fr, |l| local_bound(l.n, &l.inv));
-    let edge = loc.map_or(c.fr, |l| local_edge(l.n, &l.inv));
+    let edge = loc.map_or(flat(c.fr), |l| OutEdge { need: l.n, local: Some([l.r, l.inv]) });
     plan_back(&mut prims, &c.inputs, plan_need, bound, needs.as_mut_slice(), &bp).unwrap();
     if wide {
         // feDisplacementMap の地図が届くか・層の原点・地図の読み方・途中で 8 ビットに置く色の段（[`disp`]）は値の一部で、中身の箱で
@@ -438,7 +443,7 @@ fn flat_lights_pay_within_the_work() {
         let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
         let (mut prims, mut needs) = (c.prims.clone(), vec![PixelBox::EMPTY; c.prims.len()]);
         plan_back(&mut prims, &c.inputs, fr, fr, needs.as_mut_slice(), &b).unwrap();
-        zones(&mut prims, &c.inputs, (fr, fr), &needs, &b).unwrap();
+        zones(&mut prims, &c.inputs, (fr, flat(fr)), &needs, &b).unwrap();
         assert!(prims.last().unwrap().flat != 0, "α を 1 つの値で読まない（{linear}・{tiled}・{edge}）");
         let all = run(&c, fr, fr, false);
         let part = bx(5, 4, 9, 11);
@@ -495,7 +500,7 @@ fn counted(c: &Chain, u: PixelBox, est: bool) -> ([u64; 5], Vec<PlanPrim>) {
     let mut needs = vec![PixelBox::EMPTY; n];
     plan_back(&mut prims, &c.inputs, c.fr, c.fr, needs.as_mut_slice(), &b).unwrap();
     let zones = if est { zones_est } else { zones };
-    zones(&mut prims, &c.inputs, (u, c.fr), &needs, &b).unwrap();
+    zones(&mut prims, &c.inputs, (u, flat(c.fr)), &needs, &b).unwrap();
     let mut free: MVec<'_, u32> = MVec::with_capacity(&b, 2 * n + 2).unwrap();
     let slots = assign_slots(&mut prims, &c.inputs, &mut free, &b).unwrap();
     let (bytes, rows) = layout(&prims, prims.as_slice());
