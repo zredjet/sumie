@@ -21,9 +21,9 @@ use crate::error::Stage;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
 use crate::font::sfnt::Tag;
-use crate::font::spec::{AxisValue, CjkLang};
+use crate::font::spec::{AxisValue, CjkLang, Slope};
 use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, TextRendering};
-use crate::text::tests::{Doc, budget, digest, every_char, font_set};
+use crate::text::tests::{Doc, budget, digest, every_char, font_set, plain_style};
 use crate::text::trim::{PunctShapes, trimmed};
 
 /// 区切って、`f` に渡す。`caps` は、書体が大文字の feature を持つか。代わりの並びは「Fall」。
@@ -995,6 +995,26 @@ fn nearly_equal_values_are_drawn_alike() {
     assert_eq!(look(500.001, 1e-30), marks::EMBOLDEN | marks::SLANT);
 }
 
+/// 書体の指定の 4 つの数は、f32 に丸めて同じなら、同じ数になる。
+#[test]
+fn nearly_equal_values_make_the_same_spec() {
+    let doc = Doc::default();
+    let input = doc.input();
+    let numbers = |n: f64| {
+        let mut style = plain_style();
+        (style.weight, style.stretch, style.angle, style.size, style.posture) = (n, n, n, n, Posture::Oblique);
+        let spec = input.spec(&style, None);
+        let Slope::Oblique(angle) = spec.slope else { panic!("{:?}", spec.slope) };
+        [spec.weight, spec.stretch, angle, spec.size].map(f64::to_bits)
+    };
+    for (a, b) in [(500.0, 500.000_01), (100.000_007, 100.000_008), (0.0, 1e-60), (1e300, f64::MAX)] {
+        assert_eq!(numbers(a), numbers(b), "{a} {b}");
+        assert!(numbers(b).map(f64::from_bits).iter().all(|n| n.is_finite()));
+    }
+    // f32 で違う数は、違うまま
+    assert_ne!(numbers(500.0), numbers(500.001));
+}
+
 /// f32 に丸めて同じ値の組は、書体の選びでも同じ指定：続けて組み、どちらの順でも、別々に見た答えと同じ。
 #[test]
 fn nearly_equal_values_choose_alike() {
@@ -1003,12 +1023,15 @@ fn nearly_equal_values_choose_alike() {
         styled_font("Fall", "Bold", (700, 5, false), "aжЖ"),
         styled_font("Lean", "Regular", (400, 5, false), "a"),
         styled_font("Lean", "Italic", (400, 5, true), "aжЖ"),
+        styled_font("Wide", "Condensed", (400, 3, false), "жЖ"),
+        styled_font("Wide", "Expanded", (400, 7, false), "жЖ"),
     ]);
-    let look = |family: &str, caps: CapsVariant, values: &[(f64, f64)]| {
+    // 太さ・角度・幅
+    let look = |family: &str, caps: CapsVariant, values: &[(f64, f64, f64)]| {
         let mut doc = Doc::default();
-        for &(weight, angle) in values {
+        for &(weight, angle, stretch) in values {
             let s = doc.style(&[family], "", |s| {
-                (s.caps, s.weight, s.posture, s.angle) = (caps, weight, Posture::Oblique, angle);
+                (s.caps, s.weight, s.posture, s.angle, s.stretch) = (caps, weight, Posture::Oblique, angle, stretch);
             });
             doc.text(s, "ж");
         }
@@ -1018,7 +1041,11 @@ fn nearly_equal_values_choose_alike() {
         })
     };
     for caps in [CapsVariant::Normal, CapsVariant::SmallCaps] {
-        for (family, a, b) in [("Fall", (500.0, 0.0), (500.000_01, 0.0)), ("Lean", (400.0, 0.0), (400.0, 1e-60))] {
+        for (family, a, b) in [
+            ("Fall", (500.0, 0.0, 100.0), (500.000_01, 0.0, 100.0)),
+            ("Lean", (400.0, 0.0, 100.0), (400.0, 1e-60, 100.0)),
+            ("Wide", (400.0, 0.0, 100.000_007), (400.0, 0.0, 100.000_008)),
+        ] {
             let [one, other] = [look(family, caps, &[a]), look(family, caps, &[b])];
             assert_eq!(one, other, "{family} {caps:?}");
             let both = vec![(one[0].0, one[0].1, 2)];
