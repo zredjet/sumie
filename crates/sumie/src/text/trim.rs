@@ -15,11 +15,11 @@
 //!
 //! どれも Chrome 159 の実測（字ごとの送り。墨の箱は、手で書いた箱の書体で境を読んだ）で、版に入る（determinism.md §8.1）。
 
-use super::input::{SpacingTrim, TextInput, variants};
+use super::book::StyleBook;
+use super::input::{SpacingTrim, TextInput, TextStyle, variants};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
-use crate::font::fallback::Memo;
 use crate::font::sfnt::Tag;
 use crate::font::spec::CjkLang;
 use crate::mem::{MVec, Plain};
@@ -203,7 +203,7 @@ fn wide_quotes(open: [Option<Ink>; 2], close: [Option<Ink>; 2]) -> bool {
 
 /// 字の幅を自分で決める feature。1 つでも当てる（同じ名前は、後に書いた値が 0 でない）値の組の字は、詰めない（Chrome 159 で、登録された名前など
 /// 約 130 を振って読んだ。`fwid`・`ruby`・`vert`・`chws`・`kern` などでは詰める）。
-static OWN_WIDTHS: [Tag; 9] = [
+pub(super) static OWN_WIDTHS: [Tag; 9] = [
     Tag(*b"halt"),
     Tag(*b"hwid"),
     Tag(*b"palt"),
@@ -215,45 +215,11 @@ static OWN_WIDTHS: [Tag; 9] = [
     Tag(*b"vpal"),
 ];
 
-/// 値の組ごとの、詰め方。`font-feature-settings` は、置き場の範囲ごとに 1 度だけ読む。
-struct TrimWishes<'b> {
-    /// 範囲の feature が、字の幅を決めるか
-    widths: Memo<'b, bool>,
-    /// 前に見た値の組と、その答え
-    last: Option<(u32, SpacingTrim)>,
-}
-
-impl<'b> TrimWishes<'b> {
-    /// 値の組 `no` の詰め方。幅を自分で決める組と、番号の外れた組は `space-all`。
-    fn wish(&mut self, budget: &'b Budget<'b>, input: &TextInput<'_>, no: u32) -> Result<SpacingTrim, Error> {
-        if let Some((_, known)) = self.last.filter(|&(k, _)| k == no) {
-            return Ok(known);
-        }
-        budget.spend(cost::OP_STEP)?;
-        let wish = match input.style(no) {
-            Some(s) if s.trim != SpacingTrim::SpaceAll && s.variants & variants::PROPORTIONAL_WIDTH == 0 => {
-                let own = match self.widths.get(&[s.features.from, s.features.to])? {
-                    Some(known) => known,
-                    None => {
-                        let mut on = [false; OWN_WIDTHS.len()];
-                        for f in input.features(s) {
-                            budget.spend(cost::WIDTH_FEATURE)?;
-                            for (slot, _) in on.iter_mut().zip(&OWN_WIDTHS).filter(|(_, tag)| **tag == f.tag) {
-                                *slot = f.value != 0;
-                            }
-                        }
-                        let own = on.contains(&true);
-                        self.widths.put(own)?;
-                        own
-                    }
-                };
-                if own { SpacingTrim::SpaceAll } else { s.trim }
-            }
-            _ => SpacingTrim::SpaceAll,
-        };
-        self.last = Some((no, wish));
-        Ok(wish)
-    }
+/// 値の組 `no` の詰め方。幅を自分で決める組と、番号の外れた組は `space-all`。
+fn wish(book: &mut StyleBook<'_>, input: &TextInput<'_>, no: u32) -> Result<SpacingTrim, Error> {
+    let trims = |s: &&TextStyle| s.trim != SpacingTrim::SpaceAll && s.variants & variants::PROPORTIONAL_WIDTH == 0;
+    let Some(style) = input.style(no).filter(trims) else { return Ok(SpacingTrim::SpaceAll) };
+    Ok(if book.own_widths(input, style)? { SpacingTrim::SpaceAll } else { style.trim })
 }
 
 /// 字ごとの、詰める印。`shapes` は、もとの字（[`TextInput::chars`]）の番号から、その字を描く書体の [`PunctShapes`] を返す（詰めうる字に
@@ -261,20 +227,34 @@ impl<'b> TrimWishes<'b> {
 ///
 /// `trim-start` の全体の頭の開きも詰める：全体の 1 字目が全角の開きか `“`・`‘`（書体の形は見ない）で、2 字目から後ろに `x`・`y` の付いた
 /// 字が 1 つもないとき。
+///
+/// `book` は、[`super::item::TextItems::new`] に渡したものと同じ、文書に 1 つのもの（長い `font-feature-settings` を多くの `text` が受け継いでも、
+/// 読むのは範囲ごとに 1 度だけ）。
 pub(crate) fn trimmed<'b>(
     budget: &'b Budget<'b>,
     input: &TextInput<'_>,
+    book: &mut StyleBook<'_>,
     mut shapes: impl FnMut(usize) -> Result<PunctShapes, Error>,
 ) -> Result<MVec<'b, bool>, Error> {
     let mut out: MVec<'b, bool> = MVec::new(budget);
-    let mut wishes = TrimWishes { widths: Memo::new(budget), last: None };
+    // 前に見た値の組と、その詰め方
+    let mut known: Option<(u32, SpacingTrim)> = None;
     let mut head = false;
     // 前の字と、その書体（詰めうる字だけ）
     let mut before: Option<(char, Option<PunctShapes>)> = None;
     let mut chunks = false;
     for (i, c) in input.chars.iter().enumerate() {
         budget.spend(cost::PUNCT)?;
-        let wish = if may_trim(c.c) { wishes.wish(budget, input, c.style)? } else { SpacingTrim::SpaceAll };
+        let wish = match known.filter(|&(no, _)| no == c.style) {
+            _ if !may_trim(c.c) => SpacingTrim::SpaceAll,
+            Some((_, wish)) => wish,
+            None => {
+                budget.spend(cost::OP_STEP)?;
+                let wish = wish(book, input, c.style)?;
+                known = Some((c.style, wish));
+                wish
+            }
+        };
         let asked = wish != SpacingTrim::SpaceAll;
         head |= i == 0 && wish == SpacingTrim::TrimStart;
         let own = if asked { Some(shapes(i)?) } else { None };

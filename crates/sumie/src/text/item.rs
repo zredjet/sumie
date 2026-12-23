@@ -191,6 +191,7 @@ impl<'b> TextItems<'b> {
                 work.add_cluster(start, i, (!cut).then_some(c.c), script(run))?;
                 start = ClusterStart { at: i, cut };
             }
+            // 種類の境はまとまりの頭にあり、ずれるのは国旗の組だけなので、1 度に進むのは 1 つか 2 つ
             while splits && i >= edge(run) {
                 run = run.saturating_add(1);
             }
@@ -449,14 +450,18 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         self.cased.clear();
         let mut cased_joining = (0, 0);
         let cased = self.out.cased.as_ref().filter(|_| turns == Some(true) && treat(style.caps, true).upper);
-        for c in cased.map_or(&[][..], |cased| cased.within(range)) {
+        // 写しても変わらないまとまりか（長いことがあるので、払いながら 1 字ずつ比べる）
+        let mut same = true;
+        for (k, c) in cased.map_or(&[][..], |cased| cased.within(range)).iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            count(&mut cased_joining, self.cased.is_empty(), props(c.c).category());
+            count(&mut cased_joining, k == 0, props(c.c).category());
+            same &= self.buffer.get(k) == Some(&c.c);
             self.cased.push(c.c)?;
         }
+        same &= self.cased.len() == self.buffer.len();
         let (caps_way, selector) = (&mut self.caps_way, &mut *self.selector);
         let kind = u32::from(script.number()) << 8 | style.caps as u32;
-        let pick = if cased.is_none() || self.cased.as_slice() == self.buffer.as_slice() {
+        let pick = if cased.is_none() || same {
             selector.pick(&font, self.buffer.as_slice())?
         } else {
             selector.pick_by(&font, [self.buffer.as_slice(), self.cased.as_slice()], kind, |face| {

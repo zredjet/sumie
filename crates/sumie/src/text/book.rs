@@ -10,6 +10,7 @@
 
 use super::input::{TextInput, TextRange, TextStyle, single};
 use super::lang::{LangTags, font_langs, lower as ascii_lower};
+use super::trim::OWN_WIDTHS;
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -54,6 +55,8 @@ pub(crate) struct StyleBook<'b> {
     langs: Memo<'b, LangRow>,
     axes: Memo<'b, u32>,
     features: Memo<'b, u32>,
+    /// 範囲の feature が、字の幅を自分で決めるか
+    widths: Memo<'b, bool>,
     /// 中身ごとの番号
     lang_texts: Interner<'b, u8>,
     axis_words: Interner<'b, u32>,
@@ -68,6 +71,7 @@ impl<'b> StyleBook<'b> {
             langs: Memo::new(budget),
             axes: Memo::new(budget),
             features: Memo::new(budget),
+            widths: Memo::new(budget),
             lang_texts: Interner::new(budget),
             axis_words: Interner::new(budget),
             feature_words: Interner::new(budget),
@@ -130,6 +134,23 @@ impl<'b> StyleBook<'b> {
         Ok(StyleNumbers { families, lang: lang.no, axes, features, tags: lang.tags, fallback })
     }
 
+    /// 値の組の `font-feature-settings` が、字の幅を自分で決めるか（[`OWN_WIDTHS`] のどれかの、後に書いた値が 0 でない）。
+    pub(super) fn own_widths(&mut self, input: &TextInput<'_>, style: &TextStyle) -> Result<bool, Error> {
+        if let Some(known) = self.widths.get(&words(style.features))? {
+            return Ok(known);
+        }
+        let mut on = [false; OWN_WIDTHS.len()];
+        for f in input.features(style) {
+            self.budget.spend(cost::WIDTH_FEATURE)?;
+            for (slot, _) in on.iter_mut().zip(&OWN_WIDTHS).filter(|(_, tag)| **tag == f.tag) {
+                *slot = f.value != 0;
+            }
+        }
+        let own = on.contains(&true);
+        self.widths.put(own)?;
+        Ok(own)
+    }
+
     fn read_lang(&mut self, tag: &[u8]) -> Result<LangRow, Error> {
         let budget = self.budget;
         let mut lower: MVec<'b, u8> = MVec::new(budget);
@@ -179,6 +200,8 @@ fn settle<'b>(budget: &'b Budget<'b>, all: &mut MVec<'b, Setting>) -> Result<MVe
     let mut out: MVec<'b, u32> = MVec::new(budget);
     let nexts = all.as_slice().iter().skip(1).map(Some).chain(core::iter::once(None));
     for (one, next) in all.as_slice().iter().zip(nexts) {
+        // 同じ名前が続く間は何も書かないので、ここで払う
+        budget.spend(cost::OP_STEP)?;
         if next.is_none_or(|n| n.name != one.name) {
             out.append_slice(&[one.name, one.value])?;
         }

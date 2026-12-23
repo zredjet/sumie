@@ -291,13 +291,12 @@ fn pretend_ways(face: FaceNo) -> Ways {
 fn build_items<'b>(
     budget: &'b Budget<'b>,
     set: &crate::FontSet,
-    lists: &FallbackLists<'_>,
+    (selector, book): (&mut FontSelector<'_, '_>, &mut StyleBook<'_>),
     input: &TextInput<'_>,
     caps: &dyn Fn(CapsQuery) -> CapsWay,
     ways: fn(FaceNo) -> Ways,
 ) -> Result<Built<'b>, Error> {
-    let (mut selector, mut book) = (FontSelector::new(budget, set, lists.all()), StyleBook::new(budget));
-    let items = TextItems::new(budget, input, set, &mut selector, &mut book, |q| Ok(caps(q)))?;
+    let items = TextItems::new(budget, input, set, selector, book, |q| Ok(caps(q)))?;
     let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget), besides: MVec::new(budget) };
     let mut normalizer = Normalizer::new(budget, set);
     for i in out.items.items.as_slice() {
@@ -321,10 +320,11 @@ pub fn text_items(
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let (text, lists) = (Text::new(&budget, style, spans)?, FallbackLists::new(&budget, style)?);
     let input = text.input();
+    let (mut selector, mut book) = (FontSelector::new(&budget, set, lists.all()), StyleBook::new(&budget));
     let built = build_items(
         &budget,
         set,
-        &lists,
+        (&mut selector, &mut book),
         &input,
         &|q| match caps(q.face.0, q.script.tag(), q.caps as u8) {
             0 => CapsWay::Own,
@@ -451,17 +451,13 @@ fn run_shape_items<'b>(
 ) -> Result<Check, Error> {
     let (text, lists) = (Text::new(again, style, spans)?, FallbackLists::new(again, style)?);
     let input = text.input();
-    let built = build_items(budget, set, &lists, &input, &pretend_caps, pretend_ways)?;
-    let marks = check_trims(budget, &input, out)?;
+    let (built, wrong) = build_twice(budget, again, set, &lists, &input, out)?;
     out.chars = input.chars.len();
     out.clusters = built.items.clusters.len();
     out.items = built.items.items.len();
     out.glyphs = built.glyphs.len();
-    if let Some(what) = marks {
+    if let Some(what) = wrong {
         return Ok(Check::Violation(what));
-    }
-    if budget.work() > item_work_limit(&input, set.faces().len()) {
-        return Ok(Check::Violation("組版の区切りの手間が、字と名前の長さに比例する上限を超えた"));
     }
     let scripts = naive_scripts(again, input.chars)?;
     let mut real: MVec<'b, ScriptRun> = MVec::new(again);
@@ -628,9 +624,10 @@ fn pretend_shapes(i: usize) -> Result<PunctShapes, Error> {
 fn check_trims<'b>(
     budget: &'b Budget<'b>,
     input: &TextInput<'_>,
+    book: &mut StyleBook<'_>,
     out: &mut ItemOutcome,
 ) -> Result<Option<&'static str>, Error> {
-    let marks = trimmed(budget, input, pretend_shapes)?;
+    let marks = trimmed(budget, input, book, pretend_shapes)?;
     if marks.len() != input.chars.len() {
         return Ok(Some("詰める印の数が、字の数と違う"));
     }
@@ -659,6 +656,57 @@ fn check_trims<'b>(
             return Ok(Some("詰める約物が、字ごとに隣を見た答えと違う"));
         }
         out.trimmed = out.trimmed.saturating_add(usize::from(mark));
+    }
+    Ok(None)
+}
+
+/// 区切って正規化し、詰める印と手間を確かめてから、同じ覚えで後の `text` も回す（[`check_later`]）。
+fn build_twice<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    set: &crate::FontSet,
+    lists: &FallbackLists<'_>,
+    input: &TextInput<'_>,
+    out: &mut ItemOutcome,
+) -> Result<(Built<'b>, Option<&'static str>), Error> {
+    let (mut selector, mut book) = (FontSelector::new(budget, set, lists.all()), StyleBook::new(budget));
+    let built = build_items(budget, set, (&mut selector, &mut book), input, &pretend_caps, pretend_ways)?;
+    let mut wrong = check_trims(budget, input, &mut book, out)?;
+    if wrong.is_none() && budget.work() > item_work_limit(input, set.faces().len()) {
+        wrong = Some("組版の区切りの手間が、字と名前の長さに比例する上限を超えた");
+    }
+    if wrong.is_none() {
+        wrong = check_later(budget, again, set, lists, input, (&mut selector, &mut book))?;
+    }
+    Ok((built, wrong))
+}
+
+/// 同じ文書の後の `text`（字の後ろ半分。置き場と値の組は同じ）を、前の `text` で使った覚えのまま回す。答えは、覚えのないときと同じで、手間に
+/// 置き場の長さは入らない。
+fn check_later<'b>(
+    budget: &'b Budget<'b>,
+    again: &'b Budget<'b>,
+    set: &crate::FontSet,
+    lists: &FallbackLists<'_>,
+    input: &TextInput<'_>,
+    (selector, book): (&mut FontSelector<'_, '_>, &mut StyleBook<'_>),
+) -> Result<Option<&'static str>, Error> {
+    let later = TextInput { chars: input.chars.get(input.chars.len() / 2..).unwrap_or(&[]), ..*input };
+    let before = budget.work();
+    let items = TextItems::new(budget, &later, set, selector, book, |q| Ok(pretend_caps(q)))?;
+    let marks = trimmed(budget, &later, book, pretend_shapes)?;
+    let spent = budget.work().saturating_sub(before);
+    let (mut selector, mut book) = (FontSelector::new(again, set, lists.all()), StyleBook::new(again));
+    let fresh = TextItems::new(again, &later, set, &mut selector, &mut book, |q| Ok(pretend_caps(q)))?;
+    if items.items.as_slice() != fresh.items.as_slice()
+        || items.clusters.as_slice() != fresh.clusters.as_slice()
+        || marks.as_slice() != trimmed(again, &later, &mut book, pretend_shapes)?.as_slice()
+    {
+        return Ok(Some("前の `text` の覚えで、後の `text` の答えが変わった"));
+    }
+    let unread = TextInput { names: &[], name_ends: &[], langs: &[], features: &[], ..later };
+    if spent > item_work_limit(&unread, set.faces().len()) {
+        return Ok(Some("後の `text` の手間に、読み終えた置き場の長さが入っている"));
     }
     Ok(None)
 }

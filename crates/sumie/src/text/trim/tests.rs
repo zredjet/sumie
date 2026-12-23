@@ -286,7 +286,7 @@ fn marked_in(text: &str, font: impl Fn(char) -> PunctShapes) -> String {
     }
     let b = budget();
     let mut asked = vec![];
-    let out = trimmed(&b, &doc.input(), |i| {
+    let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |i| {
         asked.push(i);
         Ok(font(doc.chars[i].c))
     })
@@ -388,7 +388,7 @@ fn styles_that_fix_their_widths() {
             doc.text(no, text);
         }
         let b = budget();
-        let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+        let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |_| Ok(hiragino())).unwrap();
         let one = |(c, &t): (&crate::text::input::TextChar, &bool)| if t { format!("[{}]", c.c) } else { c.c.into() };
         doc.chars.iter().zip(out.as_slice()).map(one).collect::<String>()
     };
@@ -447,15 +447,35 @@ fn long_feature_lists_are_read_once() {
             doc.text(no, "「");
         }
         let b = budget();
-        let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+        let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |_| Ok(hiragino())).unwrap();
         assert_eq!(out.as_slice().iter().filter(|&&t| t).count(), n - 1);
-        assert!(
-            b.work() >= n as u64 * (crate::cost::PUNCT + crate::cost::WIDTH_FEATURE) && b.max_spend() < CANCEL_INTERVAL
-        );
+        assert!(b.max_spend() < CANCEL_INTERVAL);
         b.work()
     };
     let (small, large) = (work(1_000), work(8_000));
     assert!(large < small * 9, "{small} {large}");
+}
+
+/// 長い feature の並びを、1 字ずつの `text` の多くが受け継いでも、文書で 1 度だけ読む。読む分は払う。
+#[test]
+fn feature_lists_are_read_once_in_a_document() {
+    let work = |texts: usize, long: usize| {
+        let mut doc = Doc::default();
+        doc.features = vec![FeatureValue { tag: Tag(*b"kern"), value: 1 }; long];
+        let no = doc.style(&[], "", |s| s.features = TextRange { from: 0, to: long as u32 });
+        doc.text(no, &"「".repeat(texts));
+        let b = budget();
+        let mut book = StyleBook::new(&b);
+        for chars in doc.chars.chunks(1) {
+            let one = TextInput { chars, ..doc.input() };
+            assert_eq!(trimmed(&b, &one, &mut book, |_| Ok(hiragino())).unwrap().as_slice(), [false]);
+        }
+        assert!(b.max_spend() < CANCEL_INTERVAL);
+        b.work()
+    };
+    let (few, many) = (work(1, 50_000) - work(1, 0), work(2_000, 50_000) - work(2_000, 0));
+    assert_eq!(few, 50_000 * crate::cost::WIDTH_FEATURE);
+    assert_eq!(many, few);
 }
 
 /// 手間は字の数に比例する。番号の外れた値の組の字は詰めず、書体も聞かない。
@@ -465,15 +485,17 @@ fn work_and_bad_styles() {
     let s = doc.style(&[], "", |_| {});
     doc.text(s, &"「".repeat(6_000));
     let b = budget();
-    let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+    let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |_| Ok(hiragino())).unwrap();
     assert_eq!(out.as_slice().iter().filter(|&&t| t).count(), 5_999);
     let work = b.work();
     assert!(work < 6_000 * 30 && b.max_spend() < CANCEL_INTERVAL, "{work}");
     let small = Budget::new(crate::error::Stage::Build, 1_000, u64::MAX, &crate::cancel::Never);
-    assert!(trimmed(&small, &doc.input(), |_| Ok(hiragino())).is_err());
+    assert!(trimmed(&small, &doc.input(), &mut StyleBook::new(&small), |_| Ok(hiragino())).is_err());
     doc.chars.truncate(2);
     doc.chars[1].style = 9;
-    let out = trimmed(&b, &doc.input(), |i| if i == 0 { Ok(hiragino()) } else { Err(crate::error::Error::Cancelled) });
+    let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |i| {
+        if i == 0 { Ok(hiragino()) } else { Err(crate::error::Error::Cancelled) }
+    });
     assert_eq!(out.unwrap().as_slice(), [false, false]);
 }
 
@@ -516,7 +538,7 @@ fn work_is_paid() {
     let s = doc.style(&[], "", |_| {});
     doc.text(s, &"「".repeat(6_000));
     let b = budget();
-    trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+    trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |_| Ok(hiragino())).unwrap();
     assert!(b.work() >= 6_000 * crate::cost::PUNCT);
 }
 
@@ -528,6 +550,9 @@ fn only_brackets_are_trimmed_at_the_start() {
     doc.text(s, "、「");
     let b = budget();
     let open = Ink { left: 600, right: 900, advance: 1000 };
-    let out = trimmed(&b, &doc.input(), |_| PunctShapes::new(|_| Ok::<_, crate::error::Error>(Some(open)))).unwrap();
+    let out = trimmed(&b, &doc.input(), &mut StyleBook::new(&b), |_| {
+        PunctShapes::new(|_| Ok::<_, crate::error::Error>(Some(open)))
+    })
+    .unwrap();
     assert!(!out.as_slice()[0]);
 }

@@ -203,6 +203,29 @@ fn language_rows_are_what_the_tag_says() {
     });
 }
 
+/// 計算した値の形にするとき、同じ名前が続く並びでも、1 組ごとに払う（中止を見ずに長くなめない）。
+#[test]
+fn repeated_names_are_paid_for() {
+    let work = |same: bool, n: u32| {
+        let b = budget();
+        let mut all: MVec<'_, Setting> = MVec::new(&b);
+        for k in 0..n {
+            all.push(Setting { name: if same { 7 } else { k }, value: k }).unwrap();
+        }
+        let before = b.work();
+        let out = settle(&b, &mut all).unwrap();
+        assert_eq!(out.as_slice().len(), if same { 2 } else { 2 * n as usize });
+        let sorted = b.work();
+        stable_sort(&b, all.as_mut_slice(), |a, b| a.name < b.name).unwrap();
+        // 並べ替えの分を引いた残り
+        (sorted - before) - (b.work() - sorted)
+    };
+    for n in [1_000, 100_000] {
+        assert!(work(true, n) >= u64::from(n) * cost::OP_STEP, "{n}：{}", work(true, n));
+        assert!(work(false, n) > work(true, n));
+    }
+}
+
 /// 長い置き場は、範囲ごとに 1 度だけ、塊ごとに払って読む。2 度目からは、長さに依らない。
 #[test]
 fn long_pools_are_read_once() {
