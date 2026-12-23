@@ -1149,6 +1149,15 @@ fn runs_that_touch_after_a_border_moved_are_shaped_together() {
         doc.text(s, text);
     }
     assert_eq!(runs(&doc).iter().map(|r| r.1).collect::<Vec<_>>(), [(0, 2), (2, 5)]);
+    // 縮める字と縮めない字の境も、越えない
+    let mut doc = Doc::default();
+    let s = doc.style(&["Caps"], "", |s| s.caps = CapsVariant::SmallCaps);
+    doc.text(s, "F\u{331}fi\u{331}");
+    let upper = |family: &str, chars: &str| spec.tables(char_font(family, "Regular", 400, chars));
+    let set = font_set(&[upper("Caps", "FI"), char_font("Fall", "Regular", 400, "FI\u{331}")]);
+    let seen =
+        with(&doc, &set, |out| out.runs.as_slice().iter().map(|r| (r.face.0, r.chars.to, r.scale)).collect::<Vec<_>>());
+    assert_eq!(seen, [(1, 2, 1.0), (1, 5, 0.7)]);
 }
 
 /// 境を越えて移すのは 32 字まで（書体が 1 つずつ違う区切りが続いても、手間が字の数に比例する）。

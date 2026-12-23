@@ -61,7 +61,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
                     TextRange { from: own.from, to: border }
                 };
                 let short = moved.to.saturating_sub(moved.from) <= MOST_MOVED;
-                if !(missing && short && self.can_draw(input, other.face, moved)?) {
+                if !(missing && short && self.can_draw(input, items, &other, moved)?) {
                     // 合字が隣の字も描いてしまうので、隣とは一緒に組まない
                     if let Some(item) = items.items.get_mut(k) {
                         item.beside &= !side;
@@ -84,11 +84,18 @@ impl<'a, 'b> Shaper<'a, 'b> {
         Ok(keeps)
     }
 
-    /// 書体が `range` の字を全部持つか。
-    fn can_draw(&mut self, input: &TextInput<'_>, face: FaceNo, range: TextRange) -> Result<bool, Error> {
+    /// `item` の書体が、`range` の字（大文字に写す区切りなら、写した字）を全部持つか。
+    fn can_draw(
+        &mut self,
+        input: &TextInput<'_>,
+        items: &TextItems<'b>,
+        item: &TextItem,
+        range: TextRange,
+    ) -> Result<bool, Error> {
         let budget = self.budget;
-        let Some(parts) = self.parts(face)? else { return Ok(false) };
-        for c in range.of(input.chars) {
+        let Some(parts) = self.parts(item.face)? else { return Ok(false) };
+        let mut plain = MVec::new(budget);
+        for c in items.letters(input, item, range, &mut plain)? {
             budget.spend(cost::UNICODE_PROPS)?;
             if counts(c.c, props(c.c)) && parts.face.glyph(budget, c.c)?.is_none() {
                 return Ok(false);
@@ -119,7 +126,8 @@ fn join_touching(
         }
         let Some(before) = last.replace(k) else { continue };
         let (Some(slot), Some(kept)) = (items.get_mut(before), keeps.get_mut(before)) else { continue };
-        let alike = |i: &TextItem| (i.face, i.marks, i.script, i.caps, i.upper);
+        // `opens` のない境では、値の組と文字の種類は同じ
+        let alike = |i: &TextItem| (i.face, i.marks, i.caps, i.upper);
         let same = alike(slot) == alike(&item) && coords.get(before) == coords.get(k) && !item.single;
         if !(same && *kept == slot.chars && keep == item.chars && kept.to == keep.from) {
             continue;

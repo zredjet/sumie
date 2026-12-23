@@ -298,7 +298,7 @@ impl<'b> TextItems<'b> {
     }
 
     /// 組む字の並び（大文字に写す区切りなら、写した字）。
-    fn letters<'x>(
+    pub(super) fn letters<'x>(
         &'x self,
         input: &TextInput<'_>,
         item: &TextItem,
