@@ -664,13 +664,15 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
     (0..PARTS).map(move |i| {
         let step = 1.0 / f64::from(PARTS);
         let (s, e) = (f64::from(i) * step, f64::from(i.saturating_add(1)) * step);
-        let (p, q) =
-            (point_at(&seg, s), if i.saturating_add(1) == PARTS { end_point(&seg) } else { point_at(&seg, e) });
-        // 端とほとんど同じ制御点（真ん中の尖点・後ろの 3 点が重なる曲線）は、端に重ねる：丸めの残りを向きとして読まない
-        let snap = |k: Point, end: Point| {
-            let off = wide(Point::new(k.x - end.x, k.y - end.y));
-            if off <= noise { end } else { k }
+        let first = i == 0;
+        let (p, q) = (point_at(&seg, s), if first { point_at(&seg, e) } else { end_point(&seg) });
+        // ほとんど同じ点（真ん中の尖点・後ろの 3 点が重なる曲線）は、ちょうど重ねる：丸めの残りを向きとして読まない
+        let snap = |k: Point, to: Point| {
+            let off = wide(Point::new(k.x - to.x, k.y - to.y));
+            if off <= noise { to } else { k }
         };
+        // 分けた点（[`PARTS`] が 2 なので、真ん中の 1 つだけ）は曲線の端に、制御点は部分の端に重ねる
+        let (p, q) = if first { (p, snap(q, p)) } else { (snap(p, q), q) };
         match seg {
             // 部分の制御点は、始めの点から、始めの傾き × 幅 / 次数だけ進んだ点（終わりからも同じ）
             PathSeg::Quad(a, b, c) => {

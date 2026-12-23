@@ -1004,40 +1004,47 @@ fn folded_curves_keep_their_round_tips() {
     assert!(tips > 700, "{tips}");
 }
 
-/// 始めの点と真ん中の尖点が、どちらも原点に来る 3 次（制御点が 0・b・−2b・3b の並び）も、先が丸まる：分けた部分の点からは、丸めの
-/// 残りの大きさが分からない。
+/// 真ん中の尖点が、曲線の端の点に戻る 3 次（制御点が 0・b・−2b・3b の並びと、その逆）も、先が丸まる：分けた点と端の点が、計算の
+/// 丸めの分だけ違っても、その差を向きとして読まない。どこに置いても（原点では、端の座標から丸めの大きさが分からない）。
 #[test]
-fn cusps_at_the_origin_keep_their_round_tips() {
+fn cusps_at_an_end_keep_their_round_tips() {
     let p = Point::new;
     let l = Transform { a: 256.0, b: 0.0, c: 0.0, d: 256.0, e: 0.0, f: 0.0 };
     let mut bad = Vec::new();
     // 閉じる側（字形の向き）の両方で。閉じる線は、角の尖りが先を覆わないように、ほとんど折り返す
-    for side in [-0.01, 0.01] {
-        for (x, y) in (-60..=60).flat_map(|x| (-60..=60).map(move |y| (x, y))) {
+    let places = [(0, 0), (0, 611), (37, 611), (1300, -701)];
+    for (at, side, back) in places.iter().flat_map(|&at| [(at, -0.01, false), (at, 0.01, false), (at, 0.01, true)]) {
+        for (x, y) in (-40..=40).flat_map(|x| (-40..=40).map(move |y| (x, y))) {
             let len = f64::from(x).hypot(f64::from(y));
             if len < 30.0 {
                 continue;
             }
-            let (u, on) = (p(f64::from(x) / len, f64::from(y) / len), |t: i32| {
-                p(f64::from(x * t) / 1000.0, f64::from(y * t) / 1000.0)
-            });
+            let u = p(f64::from(x) / len, f64::from(y) / len);
+            let on = |t: i32| p(f64::from(at.0 + x * t) / 1000.0, f64::from(at.1 + y * t) / 1000.0);
+            let away = p(on(3).x - u.y * side, on(3).y + u.x * side);
             let build = |w: &mut PathWriter<'_, '_>| {
-                w.move_to(on(3)).unwrap();
-                w.cubic_to(on(-2), on(1), on(0)).unwrap();
-                w.line_to(p(on(3).x - u.y * side, on(3).y + u.x * side)).unwrap();
+                if back {
+                    w.move_to(on(0)).unwrap();
+                    w.cubic_to(on(1), on(-2), on(3)).unwrap();
+                    w.line_to(away).unwrap();
+                } else {
+                    w.move_to(on(3)).unwrap();
+                    w.cubic_to(on(-2), on(1), on(0)).unwrap();
+                    w.line_to(away).unwrap();
+                }
                 w.close().unwrap();
             };
             let (bold, _) = rings(&build, synth(0.0, 1.0 / 32.0), &l, NONE);
-            // 尖点は原点。外は −u の向き
-            if [(3.2, 0.0), (2.1, 2.3), (2.1, -2.3)]
-                .iter()
-                .any(|&(out, side)| bold.winding(p(-u.x * out - u.y * side, -u.y * out + u.x * side)) == 0)
-            {
-                bad.push((x, y, side));
+            // 外は −u の向き
+            let tip = p(on(0).x * 256.0, on(0).y * 256.0);
+            if [(3.2, 0.0), (2.1, 2.3), (2.1, -2.3)].iter().any(|&(out, side)| {
+                bold.winding(p(tip.x - u.x * out - u.y * side, tip.y - u.y * out + u.x * side)) == 0
+            }) {
+                bad.push((at, x, y, side, back));
             }
         }
     }
-    assert!(bad.is_empty(), "{} {bad:?}", bad.len());
+    assert!(bad.is_empty(), "{} {:?}", bad.len(), bad.iter().step_by(97).collect::<Vec<_>>());
 }
 
 /// 後ろか前の 3 点が重なる 3 次曲線（まっすぐな辺）の四角は、線で書いた四角と同じに太る（角の向きを丸めの残りから読まない）。
