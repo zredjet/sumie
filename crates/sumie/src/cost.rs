@@ -558,7 +558,7 @@ pub(crate) const SCRIPT_SET: u64 = 24;
 pub(crate) const SCRIPT_CLOSE: u64 = 64;
 pub(crate) const SCRIPT_PICK: u64 = 80;
 /// 言語の札の部分 1 つ（知っている部分の表と照らす。バイトを読む手間は [`LANG_BYTE`]）。
-pub(crate) const LANG_PART: u64 = 16;
+pub(crate) const LANG_PART: u64 = 48;
 /// 約物の分類と、詰めるかを決める字 1 つ。
 pub(crate) const PUNCT: u64 = 16;
 /// 組む前の正規化の、字 1 つを 1 度なめる手間（属性を引く。分解と合成・字形を引く手間は別に払う）。

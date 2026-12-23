@@ -112,6 +112,9 @@ fn letters_and_odd_shapes() {
     assert_eq!(tags("a1b"), "-");
     assert_eq!(tags("日本"), "-");
     assert_eq!(tags("ja-verylongsubtag-fonipa"), "IPPH");
+    // `zh-min-nan` は、それで全体のときだけの古い札
+    assert_eq!(tags("zh-min-nan").split('>').next().unwrap(), "ZHS");
+    assert_eq!(tags("zh-min-nan-tw").split('>').next().unwrap(), "ZHT");
     // 書体の札でなく言語の名前なので、`jan` は日本語でない
     assert_eq!(tags("jan"), "-");
 }
@@ -153,6 +156,10 @@ fn work_follows_the_length() {
     };
     assert!(work(200_000) <= work(100_000) * 2 + 1_000);
     assert!(work(100_000) >= 600_000);
+    // 空の部分ばかりでも、部分ごとに払う
+    let b = budget();
+    font_langs(&b, &b"-".repeat(200_000)).unwrap();
+    assert!(b.max_spend() < CANCEL_INTERVAL && b.work() >= 200_000 * cost::LANG_PART);
 }
 
 /// 版に入る表を凍らせる：2 文字と 3 文字の札の全部と、知っている部分の組。
