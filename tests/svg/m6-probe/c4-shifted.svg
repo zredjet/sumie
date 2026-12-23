@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="310" height="60">
+<rect width="310" height="60" fill="#fff"/>
+<text x="8" y="40" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline dotted" dominant-baseline="middle"><tspan>gypsy</tspan></text>
+<text x="68" y="40" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline dashed" dominant-baseline="middle"><tspan>gypsy</tspan></text>
+<text x="128" y="40" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline dotted"><tspan baseline-shift="3.6">gypsy</tspan></text>
+<text x="188" y="40" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline dashed"><tspan baseline-shift="3.6">gypsy</tspan></text>
+<text x="248" y="40" font-family="'Noto Sans'" font-size="16" style="text-decoration:underline dashed"><tspan baseline-shift="-2.3">gypsy</tspan></text>
+
+</svg>

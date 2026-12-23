@@ -22,26 +22,27 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
     (
         "C1",
         "飾りの線の位置",
-        "下線の上の端 ＝ ceil(t/2)、上線の上の端 ＝ −(A ＋ floor(t))、取り消し線の中心 ＝ −A/3。線は字と \
-         同じだけ動くが、`tspan` の中の字では、`tspan` の箱のずれの和を画面の px で四捨五入する（字は丸めない）。`dominant-baseline=\"middle\"` の \
+        "下線の上の端 ＝ ceil(t/2)、上線の上の端 ＝ −(A ＋ floor(t))、取り消し線の中心 ＝ −A/3。線は字と\
+         同じだけ動くが、`tspan` の中の字では、`tspan` の箱のずれの和を画面の px で四捨五入する（字は丸めない）。`dominant-baseline=\"middle\"` の\
          上線は、x の高さ ÷ 2 が整数でなければ、さらに 1 px 上。",
     ),
     (
         "C2",
         "二重・点線・破線・波の形",
-        "二重は t ＋ 1 ずらした 2 本（取り消し線は floor(t ＋ 1)）。点線は w ≤ 3 なら四角、4 からは丸。破線は両端が棒で終わる。波は \
+        "二重は t ＋ 1 ずらした 2 本（取り消し線は floor(t ＋ 1)）。点線は w ≤ 3 なら四角、4 からは丸。破線は両端が棒で終わる。波は\
          周期 2·floor(2t ＋ 1) ＋ 1。点線・破線は画素に寄せ、実線・二重は寄せない。",
     ),
     (
         "C3",
         "太さの端",
-        "丸めて 0 以下の長さと %：実線・二重は線なし、点線・破線は通しの 1 px、波は 1 px の波。長さと % は整数に四捨五入し、倍率を掛けない。",
+        "丸めて 0 以下の長さと %：実線・二重は線なし、点線・破線は通しの 1 px、波は 1 px の波。長さと % は画面の px で整数に四捨五入する。`px`・`em` に倍率は掛からず、% は画面の px での文字の大きさに対する割合。",
     ),
     (
         "C4",
         "途切れ",
-        "下線と上線は、帯に当たる字形の左右 min(t, 13) までを空ける（取り消し線は途切れない）。漢字・仮名・全角の字は途切れない。\
-         「/」「\\」「_」も途切れない。結合記号は、塊の頭の字で決まる。太さが 1 px に足りない線も途切れる。",
+        "下線と上線は、帯に当たる字形の左右 min(t, 13) までを空ける（取り消し線は途切れない）。漢字・仮名と、全角の字のほとんどは途切れない。\
+         「/」「\\」「_」も途切れない。結合記号は、塊の頭の字で決まる。太さが 1 px に足りない線も途切れる。\
+         点線・破線は、`tspan` の丸めで線だけが動いた分を引いた高さで、当たるかを見る。",
     ),
     (
         "C5",
@@ -51,20 +52,21 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
     (
         "C6",
         "道の上の合字・間・rotate・textLength・pathLength",
-        "合字は切らずに中点で置く。`dy` は `rotate` で回したあとの字に直角。`rotate` は `text`・`tspan` のものだけ効く。`textLength` はどの要素でも同じ。`pathLength=\"0\"` は、0 でない \
+        "合字は切らずに中点で置く。`dy` は `rotate` で回したあとの字に直角。飾りの線は字ごとに、回した字に沿って引く。`rotate` は `text`・`tspan` のものだけ効く。`textLength` はどの要素でも同じ。`pathLength=\"0\"` は、0 でない\
          数の `startOffset` のときだけ何も描かない。",
     ),
     (
         "C7",
         "右から左の並べ",
-        "`textLength` は見た目の順の塊の間に足す。`rotate` はもとの字の順で、軸は字の左の端。`x` は字の右の端。つながる文字には \
+        "`textLength` は見た目の順の塊の間に足す。`rotate` はもとの字の順で、軸は字の左の端。`x` は字の右の端。つながる文字には\
          `letter-spacing` の間を足さない（合字は切れる）。",
     ),
     (
         "C8",
         "双方向：塊の囲み",
-        "`x`・`y`・`textPath` で切った塊が 2 つ以上あれば、塊ごとに `text` の `direction` の囲み（LRI・RLI 〜 PDI）で包み、`text` 全体を 1 つの段落 \
-         として解く。終わりの空白が段落の向きに戻るのは、`text` の終わりだけ。",
+        "`x`・`y`・`textPath` で切った塊が 2 つ以上あれば、塊ごとに `text` の `direction` の囲み（LRI・RLI 〜 PDI）で包み、`text` 全体を 1 つの段落\
+         として解く。終わりの空白が段落の向きに戻るのは、`text` の終わりだけ。CSS の囲みは塊ごとに閉じて開き直し、\
+         塊の頭の字から始まる囲みは、前の塊の終わりでも一度開いて閉じる。",
     ),
     (
         "C9",
@@ -75,8 +77,8 @@ const QUESTIONS: &[(&str, &str, &str)] = &[
     (
         "C11",
         "線の式は `dominant-baseline` で選ぶ",
-        "字の直下の要素が `central` なら、横書きでも縦書きの式（C5）と言語の決めになる：`ja`・`ko`・札なしの下線は字の上、上線は字の下。 \
-         縦書きに `alphabetic` を書けば、横書きの式で、言語に依らない。",
+        "字の直下の要素が `central` なら、横書きでも縦書きの式（C5）と言語の決めになる：`ja`・`ko`・札なしの下線は字の上、上線は字の下。\
+         縦書きに `alphabetic` を書けば、横書きの式で、言語に依らない。内側の `auto` は、字を `text` の値の位置へ、線の式を書字方向の既定へ戻す。",
     ),
 ];
 
@@ -105,9 +107,9 @@ fn lines(out: &mut Vec<Case>) {
     for (kind, ja) in KINDS {
         let deco = format!("text-decoration:{kind}");
         let body = [(8, 13.0), (50, 20.0), (120, 34.5), (240, 55.0)]
-            .map(|(x, fs)| text(&x.to_string(), "56", fs, NOTO, &deco, "", "Han"))
+            .map(|(x, fs)| text(&x.to_string(), "72", fs, NOTO, &deco, "", "Han"))
             .concat();
-        out.push(case("C1", &format!("c1-{kind}"), &format!("{ja}（13・20・34.5・55 px）"), (360, 76), body));
+        out.push(case("C1", &format!("c1-{kind}"), &format!("{ja}（13・20・34.5・55 px）"), (360, 94), body));
     }
     let both = "text-decoration:underline overline";
     let shifted = |x: &str, on_text: &str, on_span: &str| {
@@ -125,13 +127,13 @@ fn lines(out: &mut Vec<Case>) {
         for (i, (kind, _)) in KINDS.iter().enumerate() {
             let deco = format!("text-decoration:{kind} {shape}");
             body += &text(&(8 + 60 * i).to_string(), "32", 20.0, NOTO, &deco, "", "Hanoi");
-            body += &text(&(195 + 105 * i).to_string(), "50", 40.0, NOTO, &deco, "", "Hano");
+            body += &text(&(195 + 105 * i).to_string(), "62", 40.0, NOTO, &deco, "", "Hano");
         }
         out.push(case(
             "C2",
             &format!("c2-{shape}"),
             &format!("{ja}（20・40 px の下線・上線・取り消し線）"),
-            (510, 72),
+            (510, 84),
             body,
         ));
         let body = [3.5, 4.5, 6.0, 9.0, 12.0, 14.0]
@@ -149,7 +151,7 @@ fn lines(out: &mut Vec<Case>) {
                 )
             })
             .collect();
-        out.push(case("C2", &format!("c2-{shape}-small"), &format!("{ja}（3.5〜14 px）"), (380, 36), body));
+        out.push(case("C2", &format!("c2-{shape}-small"), &format!("{ja}（3.5〜14 px）"), (510, 36), body));
     }
     let body = ["i", "ii", "iii", "iiii", "iiiii", "iiiiii", "iiiiiii"]
         .iter()
@@ -187,13 +189,15 @@ fn lines(out: &mut Vec<Case>) {
         let label = format!("太さ {value}（実線・二重・点線・破線・波）");
         out.push(case("C3", &format!("c3-{name}"), &label, (310, 46), body));
     }
-    let deco = "text-decoration:underline;text-decoration-thickness:2px";
-    let body = format!(
-        "{}<g transform=\"scale(2)\">{}</g>",
-        text("8", "32", 26.0, NOTO, deco, "", "Hanoi"),
-        text("60", "16", 13.0, NOTO, deco, "", "Hanoi")
-    );
-    out.push(case("C3", "c3-scale", "太さ 2px：26 px のままと、13 px を 2 倍（どちらも画面で 2 px）", (230, 46), body));
+    let of = |value: &str| format!("text-decoration:underline;text-decoration-thickness:{value}");
+    let body = text("8", "32", 26.0, NOTO, &of("2px"), "", "Hanoi")
+        + "<g transform=\"scale(2)\">"
+        + &text("60", "16", 13.0, NOTO, &of("2px"), "", "Hanoi")
+        + &text("115", "16", 13.0, NOTO, &of("12%"), "", "Hanoi")
+        + "</g>";
+    let label =
+        "太さ 2px：26 px のままと、13 px を 2 倍（どちらも画面で 2 px）。右は 2 倍の 12%（26 px の 12% で 3 px）";
+    out.push(case("C3", "c3-scale", label, (330, 46), body));
     let deco = "text-decoration:underline;text-decoration-thickness:40px";
     out.push(case(
         "C3",
@@ -211,7 +215,12 @@ fn skips(out: &mut Vec<Case>) {
         text("8", "50", 20.0, family, deco, "", word) + &text("150", "50", 38.0, family, deco, "", word)
     };
     one("c4-under", "下線と下に出る字", (340, 70), row("text-decoration:underline", NOTO, "ag;jpQ,y"));
-    one("c4-over", "上線と上に出る字", (340, 70), row("text-decoration:overline", NOTO, "aÅlÉfḱb"));
+    one(
+        "c4-over",
+        "上線と、上に重なった記号",
+        (340, 70),
+        row("text-decoration:overline", NOTO, "aÉ\u{302}\u{301}bḱ\u{302}\u{301}o"),
+    );
     one("c4-through", "取り消し線は途切れない", (340, 70), row("text-decoration:line-through", NOTO, "ag;jpQ,y"));
     for (shape, ja) in &SHAPES[1..] {
         let body = row(&format!("text-decoration:underline {shape}"), NOTO, "ag;jpQ,y");
@@ -243,6 +252,17 @@ fn skips(out: &mut Vec<Case>) {
         (340, 70),
         text("8", "40", 36.0, MPLUS, deco, "", "永g永j永"),
     );
+    let shifted = |x: u32, shape: &str, on_text: &str, on_span: &str| {
+        let inner = format!("<tspan{on_span}>gypsy</tspan>");
+        text(&x.to_string(), "40", 16.0, NOTO, &format!("text-decoration:underline {shape}"), on_text, &inner)
+    };
+    let body = shifted(8, "dotted", " dominant-baseline=\"middle\"", "")
+        + &shifted(68, "dashed", " dominant-baseline=\"middle\"", "")
+        + &shifted(128, "dotted", "", " baseline-shift=\"3.6\"")
+        + &shifted(188, "dashed", "", " baseline-shift=\"3.6\"")
+        + &shifted(248, "dashed", "", " baseline-shift=\"-2.3\"");
+    let label = "基準線のずれた `tspan` の点線・破線（`dominant-baseline=\"middle\"` の 2 つ、`baseline-shift` 3.6 の 2 つと −2.3）";
+    one("c4-shifted", label, (310, 60), body);
     let deco = "text-decoration:underline";
     one(
         "c4-mark",
@@ -306,6 +326,13 @@ fn chosen_by_baseline(out: &mut Vec<Case>) {
         + &text("260", "36", 24.0, NOTO, under, "", "ab<tspan alignment-baseline=\"central\">al</tspan>");
     let label = "`central` の中の `auto`、`tspan` だけの `central`、`alignment-baseline=\"central\"`（式は変わらない）";
     one("nested", label, (350, 72), body);
+    let auto = "<tspan dominant-baseline=\"auto\">auto</tspan>";
+    let body =
+        text("10", "36", 24.0, NOTO, under, "", &format!("<tspan dominant-baseline=\"middle\">mid{auto}</tspan>"))
+            + &text("180", "36", 24.0, NOTO, under, " dominant-baseline=\"middle\"", &format!("mid{auto}"));
+    let label =
+        "`middle` の `tspan` の中の `auto`（`text` の値へ戻る）と、`middle` の `text` の中の `auto`（ずれたまま）";
+    one("auto", label, (350, 72), body);
     let body = ["ja", "en"]
         .iter()
         .enumerate()
@@ -359,6 +386,25 @@ fn path(out: &mut Vec<Case>) {
     for (name, label, body) in cases {
         out.push(case("C6", &format!("c6-{name}"), label, size, body));
     }
+    let under = |shape: &str| format!("letter-spacing:4px;text-decoration:underline {shape}");
+    for (shape, ja) in [("solid", "実線"), ("dotted", "点線")] {
+        let label = format!("道の上の下線（{ja}。字ごとに引き直す）");
+        out.push(case("C6", &format!("c6-under-{shape}"), &label, size, run(&under(shape), "", "", "office")));
+    }
+    let body = text("20", "40", 26.0, SOURCE, &under("solid"), " rotate=\"20\"", "office")
+        + &text("170", "40", 26.0, SOURCE, &under("dotted"), " rotate=\"20\"", "office");
+    out.push(case("C6", "c6-under-turned", "`rotate` の字の下線（実線・点線。字ごとに引き直す）", size, body));
+    let after = |style: &str, on_text: &str, inner: &str, next: &str| {
+        format!(
+            "{guide}<text font-family=\"{SOURCE}\" font-size=\"26\" style=\"{style}\"{on_text}><textPath href=\"#p\">{inner}</textPath>{next}</text>"
+        )
+    };
+    let next = "<tspan y=\"94\">y</tspan>";
+    let label = "道のあとの字に `y` だけ：x は、中の `x=\"90\"` も入れて並べた終わりの位置";
+    out.push(case("C6", "c6-after-y", label, size, after("", "", "ab<tspan x=\"90\">cd</tspan>", next)));
+    let next = "<tspan x=\"150\">x</tspan>";
+    let label = "道のあとの字に `x` だけ：y は中身の `dy` の和（40）";
+    out.push(case("C6", "c6-after-x", label, size, after("", "", "o<tspan dy=\"40\">f</tspan>", next)));
     let lengths = [
         ("none", "", "startOffset なし"),
         ("zero", " startOffset=\"0\"", "startOffset=\"0\""),
@@ -412,6 +458,19 @@ fn bidi(out: &mut Vec<Case>) {
     });
     one("override", "字で書いた U+202E は塊の先へ続かない", "", "ab&#x202e;cd<tspan x=\"170\" y=\"64\">efg</tspan>");
     one("close", "字で書いた U+2069 は塊の囲みを先に閉じる", "", "ab<tspan x=\"170\" y=\"64\">س&#x2069;لام!</tspan>");
+    let span = "direction=\"rtl\" style=\"unicode-bidi:embed\"";
+    let inner = format!("<tspan {span}>سلام  </tspan><tspan {span} x=\"170\" y=\"64\">سلام  </tspan>");
+    one(
+        "tail-embed",
+        "左から右の文の中の右から左の埋め込み：1 行目の終わりの空白は字の左、`text` の終わりの空白は右",
+        "",
+        &inner,
+    );
+    let inner = "c אב <tspan x=\"170\" y=\"64\" style=\"direction:rtl;unicode-bidi:bidi-override\">\
+                 <tspan style=\"unicode-bidi:isolate\">אב</tspan>b</tspan>";
+    let label = "塊の頭で始まる入れ子の囲み：前の塊の終わりでも一度開くので、1 行目の終わりの空白はヘブライ文字の左";
+    let more = " xml:space=\"preserve\"";
+    out.push(case("C8", "c8-reopen", label, (400, 84), text("170", "30", 24.0, MPLUS, "", more, inner)));
     let plain = "unicode-bidi:plaintext";
     let space = " xml:space=\"preserve\"";
     let body = text("170", "30", 24.0, AMIRI, plain, space, "سلام  ")

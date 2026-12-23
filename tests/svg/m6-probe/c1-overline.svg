@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="76">
-<rect width="360" height="76" fill="#fff"/>
-<text x="8" y="56" font-family="'Noto Sans'" font-size="13" style="text-decoration:overline">Han</text>
-<text x="50" y="56" font-family="'Noto Sans'" font-size="20" style="text-decoration:overline">Han</text>
-<text x="120" y="56" font-family="'Noto Sans'" font-size="34.5" style="text-decoration:overline">Han</text>
-<text x="240" y="56" font-family="'Noto Sans'" font-size="55" style="text-decoration:overline">Han</text>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="94">
+<rect width="360" height="94" fill="#fff"/>
+<text x="8" y="72" font-family="'Noto Sans'" font-size="13" style="text-decoration:overline">Han</text>
+<text x="50" y="72" font-family="'Noto Sans'" font-size="20" style="text-decoration:overline">Han</text>
+<text x="120" y="72" font-family="'Noto Sans'" font-size="34.5" style="text-decoration:overline">Han</text>
+<text x="240" y="72" font-family="'Noto Sans'" font-size="55" style="text-decoration:overline">Han</text>
 
 </svg>

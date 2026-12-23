@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="100">
+<rect width="320" height="100" fill="#fff"/>
+<text x="20" y="40" font-family="'Source Sans Pro'" font-size="26" style="letter-spacing:4px;text-decoration:underline solid" rotate="20">office</text>
+<text x="170" y="40" font-family="'Source Sans Pro'" font-size="26" style="letter-spacing:4px;text-decoration:underline dotted" rotate="20">office</text>
+
+</svg>
