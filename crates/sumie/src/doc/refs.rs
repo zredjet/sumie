@@ -1535,8 +1535,8 @@ fn conditions_pass(
     Ok(false)
 }
 
-/// 参照の図の節の見方。clipPath の中の図形は、clipPath から入れば切り抜きの形（塗りと線を使わない）、use などから入れば絵として
-/// 描くので、同じ節を分けて歩く（分けないと、pattern の中身を、その pattern で塗った図形の形で切るだけの文書が輪に見える）。
+/// 参照の図の節の見方。clipPath の中の図形は、clipPath から入れば切り抜きの形（塗り・線・filter を使わない）、use などから入れば
+/// 絵として描くので、同じ節を分けて歩く（分けないと、pattern の中身を、その pattern で塗った図形の形で切るだけの文書が輪に見える）。
 ///
 /// 図の節の番号は、絵が節の番号、形が節の番号 ＋ `total`。分けるのは、clipPath の中の塗りの辺を足した文書だけ
 /// （[`restore_held`]。ほかの文書の手間は変わらない）。
@@ -1580,13 +1580,15 @@ impl<'a> Views<'a> {
         if self.split && (self.shape(s) || clip()) { self.as_shape(c) } else { c }
     }
 
-    /// 図の節 `s` から、辺 `e` の先へ（形の塗りと線はたどらない。use の中身は同じ見方で、ほかの参照先は絵として描く）。
+    /// 図の節 `s` から、辺 `e` の先へ。形では、塗り・線・filter をたどらず（切り抜きの形に効かない。Chrome も輪とみない）、use の中身へは
+    /// 形のまま、ほかの参照先（clip-path・marker・mask）へは絵として入る（marker と mask も形には効かないが、Chrome は、marker はいつも、
+    /// mask は書いた順によって輪とみる）。
     fn follow(self, s: u32, e: &Edge) -> Option<u32> {
         if !self.shape(s) {
             return Some(e.target);
         }
         match e.kind {
-            EDGE_FILL | EDGE_STROKE => None,
+            EDGE_FILL | EDGE_STROKE | EDGE_FILTER => None,
             EDGE_USE => Some(self.as_shape(e.target)),
             _ => Some(e.target),
         }
@@ -2075,8 +2077,8 @@ fn count_instances<'b>(
             }
         }
     }
-    // pattern：数えが絵として届いた要素の塗り・線の参照先の pattern と、その href の鎖（輪として取り除いていない辺）に型紙の印を付ける
-    // （中身は型紙として 1 度だけ作る。型紙の節を重みに足す。C4）
+    // pattern：数えが絵として届いた要素の塗り・線の参照先の pattern と、その href の鎖（輪として取り除いていない辺）に型紙の印を
+    // 付ける（中身は型紙として 1 度だけ作る。型紙の節を重みに足す。C4）
     let is_pattern =
         |t: u32| nodes.get(t as usize).is_some_and(|x| x.ns == crate::xml::NS_SVG && x.local.of(input) == b"pattern");
     for i in 0..n {

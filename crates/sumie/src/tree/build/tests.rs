@@ -8622,6 +8622,13 @@ fn clip_shapes_drawn_elsewhere_make_no_cycle() {
             "{p}<clipPath id=\"c\"><rect width=\"4\" height=\"40\"/><marker><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></marker></clipPath>{all}"
         ),
         format!("{inherited}<defs>{grouped}</defs><use href=\"#r\" x=\"30\" fill=\"red\"/>"),
+        // 形に書いた filter も使わない（filter の feImage が、pattern で塗った図形を描いても輪でない）
+        format!(
+            "<clipPath>{r}</clipPath><filter id=\"f\"><feImage href=\"#r\"/></filter>{p}<clipPath id=\"c\"><rect width=\"4\" height=\"40\" filter=\"url(#f)\"/></clipPath>{all}"
+        ),
+        format!(
+            "{p}<filter id=\"f\"><feImage href=\"#r\"/></filter><clipPath id=\"c\">{r}<rect width=\"4\" height=\"9\" filter=\"url(#f)\"/></clipPath>{all}<rect y=\"20\" width=\"9\" height=\"9\" filter=\"url(#f)\"/>"
+        ),
     ];
     let shape = "<clipPath id=\"s\"><rect width=\"4\" height=\"40\"/></clipPath>";
     for form in &forms {

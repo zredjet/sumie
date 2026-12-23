@@ -433,7 +433,27 @@ fn removed_use_targets_are_counted_as_shapes() {
     };
     let (few, many) = (count(0), count(50));
     assert!(few.3 > 0);
-    assert!(many.2 >= few.2 + 50, "{} → {}", few.2, many.2);
+    // 形としての数（塗りの pattern の中身を含む、絵としての数ではない）
+    assert_eq!((few.2, many.2), (16, 66));
+}
+
+/// 切り抜きの形としてだけ届く use の中身でも、use から `inherit` で受け取る参照を、受け取る要素の数だけ数える。
+#[test]
+fn shape_use_contents_inherit_lists() {
+    let count = |fill: &str, k: usize| {
+        let kids = "<rect style=\"clip-path:inherit\"/>".repeat(k);
+        run(&format!(
+            "<pattern id=\"q\"><rect/></pattern><clipPath id=\"k\"><rect/><rect/><rect/></clipPath><defs><g id=\"t\" style=\"clip-path:inherit\">{kids}</g></defs>\
+             <clipPath id=\"c\"><use href=\"#t\" clip-path=\"url(#k)\"/><rect id=\"z\" fill=\"{fill}\"/></clipPath>\
+             <use href=\"#z\"/><rect clip-path=\"url(#c)\"/>"
+        ))
+        .2
+    };
+    // 塗りの辺があると見方を分ける：足した pattern の分だけ増え、ほかの数は分けない文書と同じ
+    let plain = [count("red", 0), count("red", 10)];
+    let split = [count("url(#q)", 0), count("url(#q)", 10)];
+    assert!(plain[1] >= plain[0] + 40, "{plain:?}");
+    assert_eq!(split.map(|x| x - (split[0] - plain[0])), plain);
 }
 
 /// 切り抜きの形だけに使う図形（描かない `use` が指していても）の塗りの pattern は数えに届かないので、型紙の印も付けない（付けると、見積もりに入らない型紙を作る）。形を
@@ -509,9 +529,9 @@ fn random_doc(r: &mut Rng, size: usize) -> String {
     s
 }
 
-/// 輪を取り除いたあとの図に輪がなく、取り除いた辺はどれももとの図の輪の上にある（乱数の文書 3,000 件と、
-/// mask を clipPath と線に替えた 2,000 件。文書の 3 回目のレビュー）。clipPath の中の塗りの辺を持つ文書では、節を絵（番号そのまま）と形（番号 ＋ 節の数）に分けた図で見る：clipPath から
-/// 子へは形、形の子と use の中身も形、ほかの参照先は絵で、形の塗りと線は使わない。
+/// 輪を取り除いたあとの図に輪がなく、取り除いた辺はどれももとの図の輪の上にある（乱数の文書 3,000 件と、mask を clipPath と線に替えた
+/// 2,000 件。文書の 3 回目のレビュー）。clipPath の中の塗りの辺を持つ文書では、節を絵（番号そのまま）と形（番号 ＋ 節の数）に
+/// 分けた図で見る：clipPath から子へは形、形の子と use の中身も形、ほかの参照先は絵で、形の塗り・線・filter は使わない。
 #[test]
 fn removed_edges_are_on_cycles_and_leave_no_cycle() {
     let mut r = Rng(0x0c0f_fee5_1234_5678);
@@ -558,7 +578,7 @@ fn removed_edges_are_on_cycles_and_leave_no_cycle() {
         // 文書の節 `i` から `t` への辺の、図の中の辺
         let arcs = |i: usize, t: usize, kind: u8| {
             let mut arcs = vec![(i, t)];
-            if split && !paint(kind) {
+            if split && !paint(kind) && kind != EDGE_FILTER {
                 arcs.push((i + total, t + if kind == EDGE_USE { total } else { 0 }));
             }
             arcs
