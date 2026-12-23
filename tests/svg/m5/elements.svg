@@ -5,7 +5,7 @@
   <text x="10" y="90">entity &amp; &#x3b1;&#946;&#x3B3; <![CDATA[<cdata>]]></text>
   <text x="10" y="120">title<title>TITLE</title>, desc<desc>DESC</desc>, rect<rect width="400" height="220"/> skipped</text>
   <text x="10" y="150">tref [<tref xlink:href="#t"/>] is not drawn</text>
-  <text x="10" y="180">tspan <g>IN A GROUP</g>, <text>TEXT</text> in text</text>
+  <text x="10" y="180">tspan <g>IN A GROUP</g>, <text>TEXT</text>, <switch><tspan>SWITCH</tspan></switch> in text</text>
   <tspan x="10" y="200">NOT IN TEXT</tspan>
   <text y="214" font-size="12.5" transform="translate(10)">no x; <!-- comment -->comment<?pi x?> and PI</text>
 </svg>

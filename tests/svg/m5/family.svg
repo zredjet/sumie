@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-size="20.5">
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="355" font-size="20.5">
+  <style>.rule{font:italic bold 20.5px "Noto Sans"}</style>
   <text x="10" y="25">No family (default)</text>
   <text x="10" y="55" font-family="serif">serif</text>
   <text x="110" y="55" font-family="sans-serif">sans-serif</text>
@@ -6,7 +7,7 @@
   <text x="10" y="85" font-family="cursive">cursive</text>
   <text x="240" y="85" font-family="system-ui">system-ui</text>
   <text x="110" y="85" font-family="fantasy">fantasy</text>
-  <text x="10" y="115" font-family="No Such Family, 'NOTO SERIF', 'Noto Sans'">case and missing names</text>
+  <text x="10" y="115" font-family="No Such Family, 'NOTO MONO', 'Noto Sans'">case and missing names</text>
   <text x="10" y="145" font-family="Noto   Mono">unquoted Noto Mono</text>
   <text x="10" y="175" font-family="Source Sans Pro">Source Sans Pro</text>
   <text x="200" y="175" font-family="Yellowtail">Yellowtail</text>
@@ -15,4 +16,5 @@
   <text x="10" y="265" font-family="'Mplus 1p','Noto Sans'">list 和文 and back</text>
   <text x="10" y="295" font-family="'CFF Outlines and SBIX','Noto Serif'">BCB: B only in the first</text>
   <text x="10" y="322" style="font-family:'Noto Sans';font-family:bad!;">bad declaration is dropped</text>
+  <text x="10" y="347" class="rule" font-family="Noto Serif">a rule of the style element</text>
 </svg>

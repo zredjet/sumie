@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Source Sans Pro" font-size="22.5">
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="360" font-family="Source Sans Pro" font-size="22.5">
   <text x="10" y="30" font-variant="small-caps">Small Caps 123</text>
   <text x="200" y="30" style="font-variant-caps:all-small-caps">All Small Caps</text>
   <text x="10" y="60">0123456789 <tspan style="font-variant-numeric:oldstyle-nums">0123456789</tspan></text>
@@ -8,11 +8,12 @@
   <text x="10" y="180" style="font-variant:small-caps oldstyle-nums">Both in One 123</text>
   <text x="200" y="180" style="font:small-caps 22.5px 'Noto Serif'">In The Font</text>
   <text x="10" y="210" style="font-variant-caps:unicase">Unicase</text>
-  <text x="110" y="210" style="font-variant-caps:titling-caps">TITLING</text>
+  <text x="110" y="210" style="font-variant-caps:titling-caps">TITL 12</text>
   <text x="210" y="210" style="font-variant-caps:petite-caps">Petite Caps</text>
   <g font-family="'Mplus 1p'" font-size="24.5">
     <text x="10" y="245">国 <tspan style="font-variant-east-asian:traditional">国</tspan> <tspan style="font-variant-east-asian:full-width">ab</tspan> <tspan style="font-variant-east-asian:ruby">かな</tspan></text>
   </g>
   <text x="10" y="280" font-family="Noto Sans" font-variant="small-caps">Noto Sans has smcp ß éa</text>
   <text x="10" y="315" font-variant="small-caps" style="font-variant-caps:bad">bad value is dropped</text>
+  <text x="10" y="350" font-family="Noto Sans">1117 <tspan style="font-variant-numeric:tabular-nums">1117</tspan> <tspan style="font-variant-numeric:lining-nums">1117</tspan> <tspan style="font-variant-numeric:oldstyle-nums proportional-nums">1117</tspan></text>
 </svg>

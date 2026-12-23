@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="24.5">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="370" font-family="Noto Sans" font-size="24.5">
   <defs><linearGradient id="g"><stop stop-color="#c00"/><stop offset="1" stop-color="#06c"/></linearGradient></defs>
   <text x="10" y="35"><tspan text-decoration="underline">under gy</tspan> <tspan text-decoration="overline">over</tspan> <tspan text-decoration="line-through">through</tspan></text>
   <text x="10" y="75" text-decoration="underline overline line-through">all three</text>
@@ -11,4 +11,5 @@
   <text x="10" y="275" text-decoration="underline"><tspan x="10">two</tspan><tspan x="100">chunks</tspan> <tspan text-decoration="none">none keeps it</tspan></text>
   <text x="10" y="312" style="text-decoration:underline 3px #c00">css shorthand</text>
   <text x="220" y="312" letter-spacing="6" text-decoration="line-through">spaced</text>
+  <text x="10" y="350"><tspan style="text-decoration:underline double">double</tspan> <tspan style="text-decoration:underline dotted">dotted</tspan> <tspan style="text-decoration:underline dashed">dashed</tspan> <tspan style="text-decoration:underline wavy">wavy</tspan></text>
 </svg>
