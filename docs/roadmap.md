@@ -232,7 +232,9 @@ AAT だけの Times・Helvetica・Apple Chancery のカーニング、Courier �
 Chrome の絵がないので `hb-shape` と照らす（ADR-219 (12)）／AAT の試験用のフォントは `hb-shape`・harfrust・resvg で照らし、
 食い違えば `hb-shape` に合わせる（Chrome はウェブの書体の AAT の表を読まない。ADR-219 (13)(e)・ADR-234 (1)）／Kura の文字の
 攻撃の例（6,000 字の塊・100 字の text × 400・1,000 字の text を use で 400 回・1 字の tspan × 1,000・1,000 字の text を
-pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内で描くか断る／壊れたフォントで panic しない／フォントのファズを各 1 時間
+pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内で描くか断る／壊れたフォントで panic しない／
+文字の爆弾と計測の文 120 件（`sumie-testkit` の `text_bombs`）を 1 件ずつ、狙った上限か払いを 1 つだけ壊した写しで流し、その爆弾の試験が落ちる
+（それまでは、爆弾が通ったことを安全の根拠にしない。ADR-256 (2)）／フォントのファズを各 1 時間
 
 **依頼文**
 > docs/roadmap.md の M5 を実装してください。最初に計画を出して承認を待ってください。見つからない字の描き方と
