@@ -1036,6 +1036,42 @@ fn ligatures_across_a_font_border_go_to_the_other_font() {
     assert_eq!(show(front, fall("\u{323}fia"), "a\u{323}if"), "1:4+328 1+0@-164,-62 3+321|0:1+307");
 }
 
+/// 間の区切りの字が全部移って、同じ書体の区切りが続いたら、ひと続きに組む：間のカーニングも合字も効く（Chrome 159。Hoefler Text・Zapfino などの
+/// 99 件）。
+#[test]
+fn runs_that_touch_after_a_border_moved_are_shaped_together() {
+    // f 1・i 2・a 3・合字 4
+    let joined = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(4, vec![2])])])]);
+    let spec = Spec { gsub: layout(&[(b"liga", 0)], vec![joined]), ..Spec::default() };
+    let first = || spec.tables(main("fia"));
+    // U+0331 1・f 2・i 3
+    let across = Lookup { flag: 8, ..pairs(&[(2, 2, -50)]) };
+    let kerned = Spec { gdef: marked(&[(1, 3)]), gpos: layout(&[(b"kern", 0)], vec![across]), ..Spec::default() };
+    let set = font_set(&[first(), kerned.tables(char_font("Fall", "Regular", 400, "\u{331}fia"))]);
+    let runs = |doc: &Doc| {
+        with(doc, &set, |out| {
+            let row = |r: &ShapedRun| {
+                let widths = r.glyphs.of(out.glyphs.as_slice()).iter().map(|g| (g.id.0, g.pos.x_advance));
+                (r.face.0, (r.chars.from, r.chars.to), widths.collect::<Vec<_>>())
+            };
+            out.runs.as_slice().iter().map(row).collect::<Vec<_>>()
+        })
+    };
+    let plain = |text: &str| runs(&one(text, |_| {}));
+    let all = vec![(2, 264), (1, 0), (2, 314), (3, 321), (1, 0)];
+    assert_eq!(plain("f\u{331}fi\u{331}"), [(1, (0, 5), all)]);
+    // 間に残る字があれば、つながない
+    let faces = |text: &str| plain(text).iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();
+    assert_eq!(faces("f\u{331}afi\u{331}"), [(1, (0, 2)), (0, (2, 3)), (1, (3, 6))]);
+    // 値の組が違う境は、越えない
+    let mut doc = Doc::default();
+    for (size, text) in [(16.0, "f\u{331}"), (20.0, "fi\u{331}")] {
+        let s = doc.style(&["Main"], "", |s| s.size = size);
+        doc.text(s, text);
+    }
+    assert_eq!(runs(&doc).iter().map(|r| r.1).collect::<Vec<_>>(), [(0, 2), (2, 5)]);
+}
+
 /// 境を越えて移すのは 32 字まで（書体が 1 つずつ違う区切りが続いても、手間が字の数に比例する）。
 #[test]
 fn long_groups_stay_on_their_side_of_the_border() {

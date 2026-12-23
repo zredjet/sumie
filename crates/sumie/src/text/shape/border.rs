@@ -5,7 +5,7 @@
 //! 後ろの書体）。区切り（[`super::super::item`]）は組む前に決めるので、ここで 1 度組んでみて、境を動かす。後ろの書体がその字を持たなければ、合字に
 //! せずに、前の書体で描く（移す字が長すぎるとき〔[`MOST_MOVED`]〕も同じ）。
 
-use super::{Error, FaceNo, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
+use super::{Budget, Error, FaceNo, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
 use crate::cost;
 use crate::font::CoordsNo;
 use crate::font::fallback::counts;
@@ -25,7 +25,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
     /// 区切りごとの、描く字の範囲を決める。境をまたぐ合字があれば、足りない字のある側の区切りを広げる。
     ///
     /// 縮んだ側の区切りは、もとのまま組んで、範囲の外の字形を捨てる（残る字の送りは、合字と並べて組んだもの。Chrome と同じ）。範囲は、字の順に
-    /// 隙間も重なりもなく並ぶ。空の範囲もある。
+    /// 隙間も重なりもなく並ぶ。空の範囲（字を全部渡した区切り）もある。
     pub(super) fn settle_borders(
         &mut self,
         docs: &mut TextDocs<'_, 'a, 'b>,
@@ -80,6 +80,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 }
             }
         }
+        join_touching(budget, items.items.as_mut_slice(), keeps.as_mut_slice(), coords)?;
         Ok(keeps)
     }
 
@@ -95,6 +96,45 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         Ok(true)
     }
+}
+
+/// 間の区切りが字を全部渡して、同じ書体の区切りが続いた所を、1 つの区切りにする：Chrome 159 は、足りない字の続きをまとめて後ろの書体で組むので、
+/// 間のカーニングが効く（`fi` の合字を持ち U+0331 を持たない書体での `f̱fi̱`）。縮んだ区切りは、もとのまま組んで外を捨てるので、つなげない。
+fn join_touching(
+    budget: &Budget<'_>,
+    items: &mut [TextItem],
+    keeps: &mut [TextRange],
+    coords: &[CoordsNo],
+) -> Result<(), Error> {
+    // 空でない、前の区切り
+    let mut last: Option<usize> = None;
+    for k in 0..items.len() {
+        budget.spend(cost::OP_STEP)?;
+        let (Some(&item), Some(&keep)) = (items.get(k), keeps.get(k)) else { break };
+        if item.opens {
+            last = None;
+        }
+        if keep.from >= keep.to {
+            continue;
+        }
+        let Some(before) = last.replace(k) else { continue };
+        let (Some(slot), Some(kept)) = (items.get_mut(before), keeps.get_mut(before)) else { continue };
+        let alike = |i: &TextItem| (i.face, i.marks, i.script, i.caps, i.upper);
+        let same = alike(slot) == alike(&item) && coords.get(before) == coords.get(k) && !item.single;
+        if !(same && *kept == slot.chars && keep == item.chars && kept.to == keep.from) {
+            continue;
+        }
+        slot.chars.to = item.chars.to;
+        slot.clusters.to = item.clusters.to;
+        slot.joins |= item.joins;
+        slot.beside = slot.beside & beside::BEFORE | item.beside & beside::AFTER;
+        *kept = slot.chars;
+        if let Some(gone) = keeps.get_mut(k) {
+            gone.from = gone.to;
+        }
+        last = Some(before);
+    }
+    Ok(())
 }
 
 /// `item` の境を 1 つのまとまりの字形がまたいでいれば、そのまとまりの反対の端と、足りない字があるか（またがなければ `None`）。`glyphs` は、隣の
