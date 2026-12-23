@@ -4092,12 +4092,25 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         style: &crate::StyleDefaults<'_>,
         q: &FontQuery<'_>,
     ) -> Result<NaiveFonts<'a, 'b>, Error> {
-        use crate::font::spec::{CjkLang, cjk_lang};
         let lean = match q.slope {
             FontSlope::Normal => 0,
             FontSlope::Italic => 1,
             FontSlope::Oblique(a) => i8::from(a > 0.0).saturating_sub(i8::from(a < 0.0)),
         };
+        let families = query_families(budget, q.families, &style.generic)?;
+        let language = crate::font::spec::cjk_lang(budget, q.language.as_bytes())?;
+        NaiveFonts::asked_for(budget, set, style, &families.families(), (q.weight, q.stretch, lean), language)
+    }
+
+    fn asked_for(
+        budget: &'b Budget<'b>,
+        set: &'a crate::FontSet,
+        style: &crate::StyleDefaults<'_>,
+        families: &crate::font::spec::Families<'_>,
+        asked: (f64, f64, i8),
+        language: Option<crate::font::spec::CjkLang>,
+    ) -> Result<NaiveFonts<'a, 'b>, Error> {
+        use crate::font::spec::CjkLang;
         let mut n = NaiveFonts {
             budget,
             set,
@@ -4105,18 +4118,20 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             stretch: q.stretch,
             lean,
             italic: matches!(q.slope, FontSlope::Italic),
+            weight: asked.0,
+            stretch: asked.1,
+            lean: asked.2,
             faces: MVec::new(budget),
             ends: MVec::new(budget),
             own: 0,
             main: 0,
             nothing: false,
         };
-        let families = query_families(budget, q.families, &style.generic)?;
-        for i in 0..families.families().ends.len() {
-            n.add_name(families.families().get(i).unwrap_or(&[]), false)?;
+        for i in 0..families.ends.len() {
+            n.add_name(families.get(i).unwrap_or(&[]), false)?;
         }
         n.own = n.ends.len();
-        let by_language: &[&str] = match cjk_lang(budget, q.language.as_bytes())? {
+        let by_language: &[&str] = match language {
             Some(CjkLang::Japanese) => style.fallback_ja,
             Some(CjkLang::Simplified) => style.fallback_zh_hans,
             Some(CjkLang::Traditional) => style.fallback_zh_hant,
@@ -4409,6 +4424,60 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             };
             if let Some(f) = found {
                 return Ok(Some((f, k >= self.own)));
+    /// まとまりの書体と、足りないもの（0 はない・1 は記号・2 は基の字）。
+    fn pick(&self, cluster: &[char]) -> Result<(u32, u32), Error> {
+        self.pick_by([cluster, cluster], &|_| false)
+    }
+
+    /// `turns` が真の書体は 2 つ目の字を、ほかは 1 つ目の字を持つかで選ぶ。
+    fn pick_by(&self, clusters: [&[char]; 2], turns: &dyn Fn(u32) -> bool) -> Result<(u32, u32), Error> {
+        let [plain, cased] =
+            [NaiveCluster::new(self.budget, clusters[0])?, NaiveCluster::new(self.budget, clusters[1])?];
+        if plain.chars.is_empty() && cased.chars.is_empty() {
+            return Ok((self.main, 0));
+        }
+        if self.nothing {
+            return Ok((self.main, 2));
+        }
+        let own = self.own_faces()?;
+        // 1 回り目は異体字の組、2 回り目は全部の字、3 回り目は基の字だけ
+        for round in 0..3u8 {
+            for &f in own.as_slice() {
+                if self.meets(f, if turns(f) { &cased } else { &plain }, round) {
+                    return Ok((f, u32::from(round == 2)));
+                }
+            }
+            for (turned, c) in [(false, &plain), (true, &cased)] {
+                let holds = |f: u32| self.meets(f, c, round);
+                if let Some(f) = self.search(if round == 2 { c.private.1 } else { c.private.0 }, holds)?
+                    && (turns(f) == turned || (!turned && self.meets(f, &cased, round)))
+                {
+                    return Ok((f, u32::from(round == 2)));
+                }
+            }
+        }
+        Ok((self.main, 2))
+    }
+
+    /// 書体が、`round` 回り目の問いに合うか。
+    fn meets(&self, f: u32, c: &NaiveCluster<'_>, round: u8) -> bool {
+        let all = |chars: &MVec<'_, char>| chars.as_slice().iter().all(|&c| self.held(f, c));
+        let fit = c.single || !self.metrics(f).pictures;
+        let whole = fit && (all(&c.chars) || all(&c.joined));
+        let at = usize::try_from(f).unwrap_or(usize::MAX);
+        match round {
+            0 => whole && c.pair.is_some_and(|(c, s)| font_variant(self.set, at, c, s).is_some()),
+            1 => whole,
+            // 字が 1 種類なら、基の字だけを探すことはしない
+            _ => fit && !c.one && c.base.is_some_and(|b| self.held(f, b)),
+        }
+    }
+
+    /// `font-family` の並びの後ろで `holds` が真の書体を、代わりの並び・集まりの順に探す。
+    fn search(&self, private: bool, holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+        for k in self.own..self.ends.len() {
+            if let Some(f) = self.choose(self.group(k), &holds)? {
+                return Ok(Some(f));
             }
         }
         if private {
@@ -4420,6 +4489,76 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             }
         }
         Ok(None)
+    }
+
+    /// `font-family` の家ごとに、照合で選んだ 1 書体。どの家も当たらなければ、主な書体だけ。
+    fn own_faces(&self) -> Result<MVec<'b, u32>, Error> {
+        let mut out: MVec<'b, u32> = MVec::new(self.budget);
+        for k in 0..self.own {
+            if let Some(f) = self.choose(self.group(k), |_| true)? {
+                out.push(f)?;
+            }
+        }
+        if out.is_empty() && !self.nothing {
+            out.push(self.main)?;
+        }
+        Ok(out)
+    }
+}
+
+/// 書体が持つかを見る字か。ハングルの埋め草と速記の制御は、見えない字の印を持つが、ふつうの字と同じ。
+fn naive_seen(c: char) -> bool {
+    use crate::unicode::{Category as C, props};
+    let filler = [0x115f, 0x1160, 0x3164, 0xffa0, 0x1bca0, 0x1bca1, 0x1bca2, 0x1bca3].contains(&u32::from(c));
+    (filler || !props(c).ignorable()) && !matches!(props(c).category(), C::Cc | C::Zl | C::Zp)
+}
+
+/// まとまりの、書体に問う字。
+struct NaiveCluster<'b> {
+    chars: MVec<'b, char>,
+    /// 合成したもの
+    joined: MVec<'b, char>,
+    base: Option<char>,
+    /// 同じ字だけ
+    one: bool,
+    /// 絵の表を持つ書体にも任せる：1 字だけ（合成して 1 字になるものも）のまとまりと、国旗
+    single: bool,
+    /// 異体字の組：最初の、前に字のあるセレクタ
+    pair: Option<(char, char)>,
+    /// 私用領域の字があるか・基の字が私用領域の字か
+    private: (bool, bool),
+}
+
+impl<'b> NaiveCluster<'b> {
+    fn new(budget: &'b Budget<'b>, cluster: &[char]) -> Result<NaiveCluster<'b>, Error> {
+        use crate::unicode::props;
+        let only_seen = |from: &[char]| -> Result<MVec<'b, char>, Error> {
+            let mut out: MVec<'b, char> = MVec::new(budget);
+            for &c in from.iter().filter(|c| naive_seen(**c)) {
+                out.push(c)?;
+            }
+            Ok(out)
+        };
+        let mut joined: MVec<'b, char> = MVec::new(budget);
+        crate::unicode::norm::nfc(budget, cluster.iter().copied(), &mut joined)?;
+        let (own, joined) = (only_seen(cluster)?, only_seen(joined.as_slice())?);
+        let first = own.get(0).copied();
+        let base = own.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).or(first);
+        let private = |c: char| matches!(u32::from(c), 0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd);
+        let flag = own.as_slice().iter().all(|&c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c));
+        let pair = cluster.iter().zip(cluster.iter().skip(1)).find(|(_, s)| {
+            let s = u32::from(**s);
+            (0xfe00..=0xfe0d).contains(&s) || (0xe_0100..=0xe_01ef).contains(&s)
+        });
+        Ok(NaiveCluster {
+            base,
+            one: own.as_slice().iter().all(|&c| Some(c) == first),
+            single: flag || own.len() == 1 || joined.len() == 1,
+            pair: pair.map(|(&c, &s)| (c, s)),
+            private: (own.as_slice().iter().copied().any(private), base.is_some_and(private)),
+            chars: own,
+            joined,
+        })
     }
 }
 

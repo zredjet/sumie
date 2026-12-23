@@ -95,17 +95,17 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 /// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_530, 60_653, 3_418, 1_863, 878, 200, 19], 82_326_344));
+    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_475, 60_765, 3_420, 1_863, 931, 229, 19], 85_225_172));
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_737, 61_210, 3_336, 2_105, 908, 213, 25], 82_620_973));
+    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_688, 61_268, 3_350, 2_105, 940, 228, 25], 85_439_914));
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_861, 61_864, 3_425, 1_987, 952, 247, 28], 83_353_765));
+    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_815, 61_877, 3_421, 1_987, 961, 255, 28], 86_300_161));
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {
@@ -228,7 +228,7 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
 fn work_is_proportional_to_the_characters() {
     let plain =
         ["a", "aか漢ก", "(「", "(」", "「(a]", "\u{301}\u{323}", "άυ", "、」「", "é\u{e0100}", "ᄒ\u{1161}\u{11ab}"];
-    let more = ["a\u{3000}漢\u{3000}", "a\u{200c}\u{301}", "\u{1f1e6}", "กำ"];
+    let more = ["a\u{3000}漢\u{3000}", "a\u{200c}\u{301}", "\u{1f1e6}", "กำ", "\u{3164}", "\u{115f}\u{1160}"];
     // `x`・`apart` の付いた字は、何字おきか
     let marked = [("a", 1, 0), ("a", 0, 1), ("、", 0, 1), ("(「", 1, 0), ("\u{301}\u{323}", 0, 2), ("\u{1f1e6}", 3, 0)];
     for (unit, placed, apart) in plain.into_iter().chain(more).map(|u| (u, 0, 0)).chain(marked) {
@@ -247,6 +247,33 @@ fn work_is_proportional_to_the_characters() {
         assert!(large.0 < small.0 * 9 / 2, "{what}：{small:?} {large:?}");
         assert!(large.0 < 6_000 * 3_000, "{what}：1 字あたり {}", large.0 / 6_000);
         assert!(large.1 < small.1 * 9 / 2 && large.1 < 6_000 * 1_000, "{what}：確保の山 {small:?} {large:?}");
+    }
+}
+
+/// ハングルの埋め草と速記の制御だけが続く文：書体を 1 つずつ探す字でも、手間は「字の数 × 書体の数」の上限（確かめの口が見る）の内で、字の数に
+/// 比例する。どの書体も持たない・最後の書体だけが持つ、の両方。
+#[test]
+fn long_fillers_with_many_fonts() {
+    let all = "\u{115f}\u{1160}\u{3164}\u{ffa0}\u{1bca0}\u{1bca1}\u{1bca2}\u{1bca3}";
+    let name = |k: usize| format!("Font{}{}", char::from(b'A' + (k / 26) as u8), char::from(b'a' + (k % 26) as u8));
+    for last in ["b", all] {
+        let files: Vec<_> =
+            (0..60).map(|k| char_font(&name(k), "Regular", 400, if k == 59 { last } else { "a" }).build()).collect();
+        let set = font_set(&files);
+        assert_eq!(set.faces().len(), 60);
+        let units = all.split_inclusive(|_: char| true).chain([all, "a\u{3164}", "가\u{1160}"]);
+        for unit in units {
+            let work = |n: usize| {
+                let (_, mut case) = long_case(unit, n);
+                case.spans[0].families = vec![("FontAa", false)];
+                case.fallback = vec!["FontAb"];
+                let (out, heap) = run(&set, &case, &Never);
+                check(unit, &out, &heap);
+                out.work
+            };
+            let (small, large) = (work(1_000), work(4_000));
+            assert!(large < small * 9 / 2, "{unit:?}：{small} {large}");
+        }
     }
 }
 

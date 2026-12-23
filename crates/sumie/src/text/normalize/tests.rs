@@ -18,7 +18,7 @@ const PLAIN: Ways = Ways { aat: false, thai: true };
 
 /// 文の区切り（ハングルか声点があれば、ハングルの区切り）。
 fn item_of(text: &str) -> ItemWays {
-    ItemWays { hangul: text.chars().any(|c| is_hangul(c) || is_tone(c)), thai: true, opens: true }
+    ItemWays { hangul: text.chars().any(|c| is_hangul(c) || is_tone(c)), thai: true, opens: true, joins: true }
 }
 
 fn parts_with(font: FontBuilder, text: &str, missing: Missing, ways: Ways) -> Vec<NormChar> {
@@ -348,7 +348,7 @@ fn hangul_items_do_not_compose() {
     let run = |held: &str, text: &str, aat: bool, hangul: bool| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
         let mut n = Normalizer::new(&b, &set);
-        n.use_item(FaceNo(0), Ways { aat, thai: true }, ItemWays { hangul, thai: false, opens: true });
+        n.use_item(FaceNo(0), Ways { aat, thai: true }, ItemWays { hangul, thai: false, opens: true, joins: true });
         let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
         let mut out = MVec::new(&b);
         n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();

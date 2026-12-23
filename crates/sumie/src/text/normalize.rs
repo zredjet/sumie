@@ -4,8 +4,9 @@
 //!
 //! 1. 記号の付かない字は、書体が持てばそのまま。持たなければ、持つ所まで 1 段ずつ正準に分解する。記号の付いた字とその記号は、書体が持つ
 //!    限り深く分解する（記号の中に異体字セレクタがあれば、付かない字と同じ）
-//! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。それで足りない字があれば、まとまりの全部を合成した形
-//!    （NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
+//! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。合わせるのは、一度に組む続きの 2 字目から後ろに結合の記号が
+//!    あるときだけ（[`TextItem::joins`](super::item::TextItem::joins)。Chrome 159 の実測で、`hb-shape` はいつも合わせる）。それで足りない
+//!    字があれば、まとまりの全部を合成した形（NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
 //! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）。
 //!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。音節に付かない声点には、書体が持てば
 //!    点線の丸を添え（[`Normalizer::lone_tone`]。文に書いてある丸の後ろでも。ここは Chrome 159 で、`hb-shape` は添えない）、文字の種類がハングルの区切りでは、2 の合成をしない（`=` ＋ U+0338 は 2 字のまま）。タイ文字の「ำ」（U+0E33）とラオ文字の
@@ -164,6 +165,8 @@ pub(crate) struct ItemWays {
     pub(crate) thai: bool,
     /// 続きの初めの区切り（U+2028・2029 を、書体の字形で描く）
     pub(crate) opens: bool,
+    /// 分けた字を合わせ直す（[`TextItem::joins`](super::item::TextItem::joins)）
+    pub(crate) joins: bool,
 }
 
 /// 古いタイ文字の書体の、ずらした形。
@@ -240,7 +243,7 @@ pub(crate) struct Normalizer<'a, 'b> {
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
         let ways = Ways { aat: false, thai: true };
-        let item = ItemWays { hangul: false, thai: false, opens: true };
+        let item = ItemWays { hangul: false, thai: false, opens: true, joins: true };
         let parts = MVec::new(budget);
         Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts }
     }
@@ -271,6 +274,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     /// - ハングルは、音節（字母の並びか、音節の字と終声）ごとに始まる。AAT の書体では、合わさらない字母ごとに始まる
     /// - 分けなかった「ำ」（U+0E33・U+0EB3。AAT の書体と、「า」か輪を持たない書体）は、自分の番号で始まる
     /// - U+200B のような、まとまりが必ず切れる字の後ろの結合の記号は、前の番号を続ける
+    ///
+    /// `letter-spacing` だけは、番号の最初の字が BMP の Default_Ignorable か U+FFFC なら足さない（L が見る）。
     pub(crate) fn put_cluster(
         &mut self,
         chars: &[CasedChar],
@@ -389,7 +394,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             self.old_thai()?;
         }
         canonical_order(self.budget, self.parts.as_mut_slice(), |p| p.ccc)?;
-        if joins {
+        if joins && self.item.joins {
             self.recompose()?;
         }
         if missing == Missing::Nothing && !self.complete()? {

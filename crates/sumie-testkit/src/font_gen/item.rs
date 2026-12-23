@@ -116,6 +116,18 @@ fn item_face(d: &mut Dice<'_>) -> FontBuilder {
             }
         }
     }
+    // 小型の大文字のために、大文字も持つ書体と、大文字だけを持つ書体
+    if shape >> 6 >= 2 {
+        let lower: Vec<char> = held.chars().filter(|c| c.is_lowercase()).collect();
+        for c in lower.iter().flat_map(|c| c.to_uppercase()) {
+            if !held.contains(c) {
+                held.push(c);
+            }
+        }
+        if shape >> 6 == 3 {
+            held.retain(|c| !lower.contains(&c));
+        }
+    }
     let selection = if shape & 7 == 0 { 0x01 } else { 0x40 };
     let tables = match shape >> 3 & 7 {
         0 | 1 => vec![(
