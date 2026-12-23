@@ -1,12 +1,15 @@
 //! `check-aat`：AAT の組版（M5 の単位 K。`text::aat`）の照らし。`fuzzing::aat_shape` を、手元の `hb-shape` と harfrust（どちらも出力だけを
 //! 使い、コードは読まない）の両方と比べる。
 //!
-//! `check-aat [--fonts system|none|<dir>] [--filter <書体のファイル名の一部>] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]`
+//! `check-aat [--fonts system|assets|none|<dir>] [--filter <書体のファイル名の一部>] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]`
 //!
-//! - 書体：AAT の表を持つシステムの書体（`--fonts`）と、組み立て器の乱数の書体（`--random` 個。副表の形・旗・壊れた値の組み合わせ）
+//! - 書体：AAT の表を持つシステムの書体（`--fonts`。`assets` は、あとから落ちてくる書体の置き場 [`ASSETS`]）と、組み立て器の乱数の書体（`--random` 個。副表の形・旗・壊れた値の組み合わせ）
 //! - 入力：決まった文と、書体が持つ字の乱数の並び（種つき）。前の段（正規化・記号と見えない字の扱い・字のまとまり・向き。単位 H）の
 //!   かからない字だけ。既定の feature のほかに、カーニングなし・合字なし・小型の大文字と旧式の数字と、[`TAGS`] から乱数で選んだ
 //!   `--sets` 個の組でも組む。書体に `ltag` があれば、その言語でも組む
+//! - 見えない字の入力：書体の見えない字（Default_Ignorable。異体字の印を除く）を混ぜた並びも、字ごとのまとまりで組んだ hb-shape とだけ比べる
+//!   （hb-shape は見えない字を空白の字形に替えるので、空白のない書体は除く）。乱数の書体では、絵文字・国旗・肌の色・半角の濁点と、`kerx` が
+//!   あれば結合の記号も混ぜる
 //! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並び（記号はときどき 2 つ以上続く）も、字ごとの
 //!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` のある書体だけ。ほかの書体の記号の置き方は H）
 //! - `trak` だけの書体（SF など。`GSUB` がある）は、合字のない 1 字の並びで、大きさを変えて送りだけを見る
@@ -15,6 +18,7 @@
 //! - 正は hb-shape（Chrome の組版。architecture.md §7.2 の K）。harfrust とだけ違うものは数を出す（どちらとも違うもの・hb-shape とだけ違うものは誤り）。
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
+//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。断る割合が [`LATER_MOST`] を超えたら誤り（何でも断って合格にしない）
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -28,11 +32,12 @@ use std::sync::{Arc, Mutex};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef, GlyphId16, MetadataProvider as _, Tag};
 use sumie::fuzzing::{
-    AatInput, Check, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_describe, unicode_normalize,
+    AatInput, Check, aat_hidden, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_describe,
+    unicode_normalize,
 };
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::aat::{LANGS, RANDOM_GLYPHS, random};
+use sumie_testkit::font_gen::aat::{LANGS, OTHERS, RANDOM_GLYPHS, random, table_of};
 use sumie_testkit::jsonl::Line;
 
 use crate::inject::face_count;
@@ -82,6 +87,12 @@ const SIZE: f32 = 24.0;
 
 /// `trak` だけの書体で見る大きさ（端数は、単精度でちょうど表せるもの）。
 const SIZES: [f32; 16] = [1.0, 5.0, 6.5, 8.0, 9.0, 11.0, 12.0, 13.25, 17.0, 20.0, 23.0, 28.5, 40.0, 60.0, 96.0, 300.0];
+
+/// macOS があとから落とす書体の置き場（この下の `*.asset/AssetData`）。Chrome も使う。
+const ASSETS: &str = "/System/Library/AssetsV2";
+
+/// 断る入力（M6 が要る）の割合の上限（%）。システムの書体の全部で約 4、乱数の書体で約 5。
+const LATER_MOST: usize = 8;
 
 /// 言語を言わない入力に渡す言語（hb-shape は、言わなければ動かす所のロケールを使う）。
 const LANG: &str = "en-US";
@@ -138,7 +149,7 @@ struct Job<'a> {
     face: Face<'a>,
     /// 位置も AAT の表で決めるか（違えば、字形とまとまりだけを比べる）
     positions: bool,
-    /// 記号の入力か（字ごとのまとまりで、hb-shape とだけ比べる）
+    /// 記号か見えない字の入力か（字ごとのまとまりで、hb-shape とだけ比べる）
     marks: bool,
     /// 歩数切れを誤りにするか（システムの書体）
     whole: bool,
@@ -381,6 +392,27 @@ fn marked(rng: &mut ChaCha, chars: &[char], marks: &[char], count: u64) -> Vec<S
     out
 }
 
+/// 見えない字を混ぜた乱数の並び（書体に見えない字か空白がなければ空）。
+fn hidden(rng: &mut ChaCha, all: &[char], chars: &[char], count: u64) -> Vec<String> {
+    // 異体字の印は、前の字の字形を選び直しうる（H の仕事）
+    let variation = |c: char| matches!(u32::from(c), 0x180b..=0x180d | 0x180f | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef);
+    let pool: Vec<char> = all.iter().copied().filter(|&c| aat_hidden(c) && !variation(c)).collect();
+    let none = pool.is_empty() || !chars.contains(&' ');
+    let one = |_| {
+        let near = 60.min(chars.len());
+        let from = (rng.below(chars.len() as u64) as usize).min(chars.len() - near);
+        let mut text = String::new();
+        for _ in 0..rng.range(2, 7) {
+            text.extend(rng.pick(&chars[from..from + near]));
+            while rng.chance(2, 5) {
+                text.extend(rng.pick(&pool));
+            }
+        }
+        text
+    };
+    (0..if none { 0 } else { count }).map(one).collect()
+}
+
 /// ファイルの中の、AAT の表で置き換える書体の全部。
 fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Result<(), String> {
     let bytes = Arc::new(std::fs::read(path).map_err(|e| format!("{}：{e}", path.display()))?);
@@ -464,6 +496,12 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         if !marked.is_empty() {
             compare(&job(kerx, true), &marked, out)?;
         }
+        let words = hidden(&mut rng, &all, &chars, texts * 2);
+        let hidden: Vec<Input> =
+            SETS[..2].iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
+        if !hidden.is_empty() {
+            compare(&job(positions, true), &hidden, out)?;
+        }
     }
     Ok(())
 }
@@ -480,8 +518,8 @@ fn languages(d: &[u8]) -> Vec<String> {
 fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     let mut rng = ChaCha::from_u64(seed);
     let bytes = Arc::new(random(&mut rng));
-    let mut word =
-        || (0..rng.range(1, 14)).map(|_| char::from(b'A' + rng.below(u64::from(RANDOM_GLYPHS) - 1) as u8)).collect();
+    let word_char = |rng: &mut ChaCha| char::from(b'A' + rng.below(u64::from(RANDOM_GLYPHS) - 1) as u8);
+    let mut word = || (0..rng.range(1, 14)).map(|_| word_char(&mut rng)).collect();
     let words: Vec<String> = (0..4).map(|_| word()).collect();
     // 大きさは整数（端数だと、hb-shape の単精度の計算と、ちょうど .5 の境目で違いうる）
     let size = Some(rng.range(3, 100) as f32);
@@ -493,18 +531,47 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
         let set = if rng.chance(1, 4) { Vec::new() } else { random_set(&mut rng, &tags) };
         inputs.extend(words.iter().map(|w| Input { lang: lang.clone(), ..input(w.clone(), &set, size) }));
     }
+    // 見えない字・記号・前の字に続く字を混ぜた並び。記号の送りを 0 にするかは H の仕事なので、0 にしない `kerx` のある書体だけに入れる。
+    // U+3164 はハングルの字なので、頭に置くと組み方が変わる
+    let marks = table_of(&bytes, b"kerx").is_some();
+    let mut word = || {
+        let mut text = String::new();
+        for _ in 0..rng.range(1, 12) {
+            let c = if rng.chance(1, 2) { rng.pick(&OTHERS).map_or('A', |c| c.0) } else { word_char(&mut rng) };
+            let latin = text.contains(|c: char| c.is_ascii_uppercase());
+            if (marks || !aat_mark(c)) && (latin || c != '\u{3164}') {
+                text.push(c);
+            }
+        }
+        text
+    };
+    let mixed: Vec<String> = (0..6).map(|_| word()).filter(|w| !w.is_empty()).collect();
+    let mixed: Vec<Input> = SETS[..2].iter().flat_map(|s| mixed.iter().map(|w| input(w.clone(), s, size))).collect();
     let file = dir.join(format!("{seed}.ttf"));
     std::fs::write(&file, &bytes[..]).map_err(|e| format!("{}：{e}", file.display()))?;
-    let face = Face { file: &file, index: 0, bytes: &bytes };
-    let r = compare(
-        &Job { name: format!("乱数の書体 {seed}"), face, positions: true, marks: false, whole: false },
-        &inputs,
-        out,
-    );
+    let mut one = |marks: bool, inputs: &[Input]| {
+        let face = Face { file: &file, index: 0, bytes: &bytes };
+        compare(&Job { name: format!("乱数の書体 {seed}"), face, positions: true, marks, whole: false }, inputs, out)
+    };
+    let r = one(false, &inputs).and_then(|()| one(true, &mixed));
     if r.is_ok() {
         let _ = std::fs::remove_file(&file);
     }
     r
+}
+
+/// [`ASSETS`] の下の、書体のフォルダ。
+fn assets() -> Vec<PathBuf> {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let fonts = |d: &PathBuf| d.to_string_lossy().contains("MobileAsset_Font");
+    let mut all: Vec<PathBuf> = list(Path::new(ASSETS))
+        .iter()
+        .filter(|d| fonts(d))
+        .flat_map(|d| list(d))
+        .map(|d| d.join("AssetData"))
+        .collect();
+    all.sort();
+    all
 }
 
 /// 仕事を分けて回し、結果を仕事の順に足す。
@@ -534,7 +601,11 @@ fn in_parallel(n: usize, threads: usize, one: impl Fn(usize, &mut Tally) -> Resu
     all
 }
 
-fn report(what: &str, t: &Tally) {
+fn report(what: &str, t: &mut Tally) {
+    // 書体を絞ったときは、断る割合も書体しだいなので見ない
+    if t.faces > 100 && t.later * 100 > t.inputs * LATER_MOST {
+        t.bad.push(format!("断る入力が多すぎる：{what}：{} のうち {}", t.inputs, t.later));
+    }
     println!(
         "{what}：書体 {}・入力 {}・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
@@ -566,9 +637,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let dirs: Vec<PathBuf> = match arg(args, "--fonts").unwrap_or("system") {
         "system" => SYSTEM_FONT_DIRS.iter().map(PathBuf::from).collect(),
+        "assets" => assets(),
         "none" => Vec::new(),
         d if Path::new(d).is_dir() => vec![PathBuf::from(d)],
-        d => return Err(format!("--fonts は system・none かフォルダ（{d} がない）")),
+        d => return Err(format!("--fonts は system・assets・none かフォルダ（{d} がない）")),
     };
     let seed = num_arg::<u64>(args, "--seed", 5)?;
     let threads = num_arg::<usize>(args, "--jobs", 6)?.max(1);
@@ -580,17 +652,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut bad = Vec::new();
     let mut inputs = 0;
     if !files.is_empty() {
-        let t = in_parallel(files.len(), threads, |k, t| system(&files[k], texts, sets, seed + k as u64 * 1000, t));
-        report("書体のファイル", &t);
+        let one = |k: usize, t: &mut Tally| system(&files[k], texts, sets, seed + k as u64 * 1000, t);
+        let mut t = in_parallel(files.len(), threads, one);
+        report("書体のファイル", &mut t);
         inputs += t.inputs;
         bad.extend(t.bad);
     }
     if count > 0 {
         let dir = std::env::temp_dir().join(format!("sumie-check-aat-{}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
-        let t = in_parallel(count, threads, |k, t| made(seed.wrapping_mul(1 << 20) + k as u64, &dir, t));
+        let mut t = in_parallel(count, threads, |k, t| made(seed.wrapping_mul(1 << 20) + k as u64, &dir, t));
         let _ = std::fs::remove_dir(&dir);
-        report("乱数の書体", &t);
+        report("乱数の書体", &mut t);
         inputs += t.inputs;
         bad.extend(t.bad);
     }
