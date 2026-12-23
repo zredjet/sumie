@@ -1581,10 +1581,15 @@ pub fn build_ops(data: &[u8]) -> StageOutcome {
 
 /// [`build_ops`] の、画像のデコーダを渡せるもの（試験が testkit のデコーダを渡す）。
 pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
-    use crate::doc::{Watch, parse_watch};
     let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
+    build_ops_read(data, res, &opts)
+}
+
+/// [`build_ops_with`] の、読みの設定（上限と、代わりの書体の並びなど）も渡せるもの。
+fn build_ops_read(data: &[u8], res: &crate::Resources<'_>, opts: &crate::style::ParseOptions<'_>) -> StageOutcome {
+    use crate::doc::{Watch, parse_watch};
     let mut pw = Watch::default();
-    let parsed = parse_watch(data, &opts, &Never, &mut pw);
+    let parsed = parse_watch(data, opts, &Never, &mut pw);
     let mut m = Live::default();
     m.stage(&pw, 0);
     let out = |c: Check, m: &Live, reached: bool| m.outcome(c, reached, (0, 0));
@@ -8248,4 +8253,43 @@ pub fn text_boxes(d: &crate::Document<'_>, set: &crate::FontSet, f: &mut dyn FnM
         let template = item.mode != crate::doc::walk::MODE_MAIN;
         f(TextBox { position, copy: item.context.is_some(), template, bounds, advance });
     })
+}
+
+/// 文字のある文書を、木を作る段まで通す（ファズの `text` の対象。M5 の単位 T）。[`build_ops`] の確かめに、`text` の箱の値が有限で向きが正しい
+/// ことを足す。描く段は、文字を描く単位が足す。
+pub fn text_ops(data: &[u8], res: &crate::Resources<'_>, style: &crate::style::StyleDefaults<'_>) -> StageOutcome {
+    text_ops_limited(data, res, &crate::style::ParseOptions { limits: FUZZ_LIMITS, style: *style })
+}
+
+/// [`text_ops`] の、上限も渡せるもの（爆弾の試験が既定の上限で回す）。
+pub fn text_ops_limited(
+    data: &[u8],
+    res: &crate::Resources<'_>,
+    opts: &crate::style::ParseOptions<'_>,
+) -> StageOutcome {
+    let mut out = build_ops_read(data, res, opts);
+    if out.check != Check::Ok || !out.reached {
+        return out;
+    }
+    let mut good = true;
+    let mut pw = crate::doc::Watch::default();
+    if let (Ok(d), Some(set)) = (crate::doc::parse_watch(data, opts, &Never, &mut pw), res.fonts) {
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let ends = d.each_text_box(set, &budget, &mut |_, boxes| {
+            for r in boxes.iter().filter(|r| !r.is_empty()) {
+                good &= [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) && r.x0 <= r.x1 && r.y0 <= r.y1;
+            }
+        });
+        let w = crate::doc::Watch::of(&budget);
+        good &= ends.is_ok() && !broken(&w);
+        for (used, held) in [(&pw, 0), (&w, d.held_bytes())] {
+            out.counted_peak = out.counted_peak.max(held.saturating_add(used.peak));
+            out.counted_total = out.counted_total.saturating_add(used.charged);
+            out.counted_count = out.counted_count.saturating_add(used.charges);
+        }
+    }
+    if !good {
+        out.check = Check::Violation("text の箱の値が壊れている");
+    }
+    out
 }

@@ -30,6 +30,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `bidi` | 双方向（UAX #9）の段と見た目の順（M6 の単位 B）。頭の 2 バイトは旗（手間の上限・読み方・段落の向き）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びか、段の並びとして読む。段が、規則を逐語に当てる別の口と同じ（192 字まで）・見た目の順が並べ替えになっていて、段ごとに裏返す別の口と同じ（512 個まで）・段の深さ・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::bidi_ops` |
 | `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K・M6 の単位 M）。頭の 3 バイトで求める feature・大きさと向き（2 バイト目の上の 2 ビット：右から左か、文字の種類の本来の向きと逆か）・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形の数が頭打ちの内・消した字形と挿入の印が残らない・まとまりが順に並び（向きで大きい順か小さい順）、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
 | `text_layout` | 字の位置（割り当て・並べ方・`text-anchor`・`textLength`）。入力のバイトから、字・要素の入れ子と位置の並び・組んだ結果（合字・記号・負の送りを含む）を作る。頭の 1 バイトは旗（手間の上限・でたらめな数・長い文・深い入れ子・前提を破った範囲）で、2 バイト目は手間の上限か、文の頭の空白の形。かけらとまとまりがすき間なく全部を覆うこと・数が有限・1 回の払い・手間と確保が見積もりの内・くり返しても位置と印のビットまで同じ・段 × 字の素朴な求め方と同じかけら・まとまり・字形の位置・区切りの大きさ（ふつうの大きさの数で、512 字・96 要素・`spacingAndGlyphs` 16 個・1 万倍の伸びまで。手間の上限で止まったものと、前提を破った範囲は照らさない。後のほうは、数が有限・払い・返しすぎだけを見る） | `sumie::fuzzing::text_layout_ops` |
+| `text` | 文字のある SVG を、書体の集まりといっしょに木を作る段まで通す（M5 の単位 T）。入力のバイトから、書体 1〜3 個（glyf・CFF・可変・組版の表つき・数バイト壊したもの）・代わりの並び・整った SVG（文字の置き場〔本体・use・型紙の種類・feImage の参照先〕と効果と値の文脈を混ぜたもの）を組む（`sumie_testkit::text_gen::text_case`）。`tree` と同じ確かめ（見積もり ≥ 実際・1 回の払い・返しすぎ・同じ入力で同じ木か同じ断り・見積もりの上限で作っても同じ木）と、`text` の箱の値が有限で向きが正しいこと。描く段は、文字を描く単位 P が足す | `sumie::fuzzing::text_ops` |
 
 種は `crates/sumie/tests/mutate.rs` の `MEM_SEEDS` と同じにする（試験 `fuzz_seeds_match_mem_seeds` が照らす）。
 `font_sfnt` の種は書体の組み立て器（`sumie_testkit::font_gen::seeds`）が作る（試験 `fuzz_seeds_match_font_seeds` が照らす。組み立て器を変えたら
@@ -44,6 +45,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 `font_select` の種も同じ（`select_seeds`・`crates/sumie/tests/mutate_font_select.rs`・`write_font_select_seeds`）。
 `shape_item` の種も同じ（`item::item_seeds`・`crates/sumie/tests/mutate_shape_item.rs`・`write_shape_item_seeds`）。
 `shape` の種も同じ（`shape::shape_seeds`・`crates/sumie/tests/mutate_shape.rs`・`write_shape_seeds`）。
+`text` の種も同じ（`text_gen::text_seeds`・`crates/sumie/tests/text.rs`・`write_text_seeds`）。
 `text_layout` の種も同じ（`crates/sumie/tests/mutate_layout.rs` の `seeds`・`write_layout_seeds`）。
 `shape_aat` の種は `sumie_testkit::font_gen::aat::seeds` が作り、`crates/sumie/tests/mutate_shape_aat.rs` が照らして変異にも使う（書き直しは
 `cargo test -p sumie --test mutate_shape_aat -- --ignored write_shape_aat_seeds`）。
@@ -99,6 +101,8 @@ mkdir -p corpus/shape_item
 cargo fuzz run -s none shape_item corpus/shape_item seeds/shape_item -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/shape
 cargo fuzz run -s none shape corpus/shape seeds/shape -- -max_len=2048 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/text
+cargo fuzz run -s none text corpus/text seeds/text -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/font_var
 cargo fuzz run -s none font_var corpus/font_var seeds/font_var -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/unicode
