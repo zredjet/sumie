@@ -1014,8 +1014,10 @@ impl RunWay<'_, '_> {
         match first {
             // `kerx` で位置を決める書体は、文字の種類によらず残す
             FirstWay::Kerx => None,
+            // `GPOS` で始めても、その `kern` を当てずに `kerx` に回る区切りは残す（ヒラギノの W8 の `font-kerning: none`。Chrome 159）
+            _ if self.parts.kerx.is_some() && !gpos_kern => None,
             // 状態機械のある Apple の形の `kern` を使う区切りも残す（`font-kerning: none` でも）
-            _ if self.parts.kerx.is_none() && self.parts.apple_kinds.machine && kern && !gpos_kern => None,
+            _ if self.parts.apple_kinds.machine && kern && !gpos_kern => None,
             // `morx` で置き換える書体は、ふつうの文字の種類だけ。左へはずらさない
             _ if self.parts.morx.is_some() => {
                 (marks == MarkTime::After && by_char).then_some((MarkWidths { by_class: true, by_char: false }, false))

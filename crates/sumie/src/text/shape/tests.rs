@@ -352,7 +352,7 @@ fn synthesized_ink_decides_the_halves() {
     }
 }
 
-/// 合字の部分ごとの置き場と、基の字形がカーニングで受けたずれ。
+/// 合字の部分ごとの置き場。基の字形がカーニングで受けたずれは、記号に入れない。
 #[test]
 fn marks_follow_ligature_parts_and_kerned_bases() {
     let all = [[0, 0, 300, 500], [0, 0, 300, 500], [0, 0, 300, 500], [0, 0, 100, 100]].map(Some);
@@ -373,9 +373,10 @@ fn marks_follow_ligature_parts_and_kerned_bases() {
         plain(spec.tables(boxes("ab\u{e000}\u{301}", &high)), "a\u{301}\u{301}b\u{301}"),
         "0:3+321 4+0@-291,-19 4+0@-291,143 4+0@-131,-19"
     );
-    // `kern` 表は、量を前後の字形に半分ずつ分け、後ろの字形はその分ずれる。記号も付いていく
+    // `kern` 表は、量を前後の字形に半分ずつ分け、後ろの字形はその分ずれる。記号はずれる前の所に残る（Chrome 159。Times の
+    // `AV̄` の横棒は、V の左の端から見て、`V̄` より 13 px〔200 px の字〕右。`hb-shape` は付いていく）
     let kern = Spec { kern: vec![(1, KernPairs::Sorted(vec![(1, 2, -40)]))], ..Spec::default() };
-    assert_eq!(plain(kern.tables(font()), "ab\u{334}"), "0:1+287 2+294@-20,0 4+0@-207,0");
+    assert_eq!(plain(kern.tables(font()), "ab\u{334}"), "0:1+287 2+294@-20,0 4+0@-187,0");
 }
 
 /// 位置の 2 段：`GPOS` に `kern` がなければ、`kerx` か `kern` 表の、行に沿う対だけを足す。
@@ -561,6 +562,25 @@ fn marks_of_apple_fonts_lose_their_width_by_class() {
     assert_eq!(show("ก\u{e48}", 3), "0:1+307 2+314");
 }
 
+/// `GPOS` と `kerx` を持つ書体で、`GPOS` の `kern` を当てなければ、書体の記号の送りが残る（ヒラギノの W8 の `か゚` に `font-kerning: none`。
+/// Chrome 159）。`GPOS` に `kern` がない書体は、いつも残る。
+#[test]
+fn marks_keep_their_width_when_kerx_takes_over() {
+    let show = |tag: &[u8; 4], kerning: Kerning| {
+        let spec = Spec {
+            gdef: marked(&[(1, 1), (2, 3)]),
+            gsub: layout(&[(b"zzzz", 0)], vec![singles(&[(1, 1)])]),
+            gpos: layout(&[(tag, 0)], vec![pairs(&[(1, 1, -40)])]),
+            ..Spec::default()
+        };
+        let font = spec.tables(main("a\u{301}")).table(b"kerx", aat::kerx(2, &[(0, aat::kerx0(&[(1, 1, -40)]))]));
+        show(&one("a\u{301}", |s| s.kerning = kerning), &font_set(&[font]))
+    };
+    assert_eq!(show(b"kern", Kerning::Auto), "0:1+307 2+0");
+    assert_eq!(show(b"kern", Kerning::None), "0:1+307 2+314");
+    assert_eq!(show(b"zzzz", Kerning::Auto), "0:1+307 2+314");
+}
+
 /// 見えない字のうち、置き換えの照合で飛ばさないもの：モンゴル文字の選び・旗のタグと、記号の並べ替えを止めている U+034F。
 #[test]
 fn some_hidden_characters_are_not_skipped() {
@@ -665,6 +685,14 @@ fn chws_replaces_halt_inside_a_run() {
     // 開きは、範囲の頭だけが端
     assert_eq!(show(&[(b"halt", 2)], "（「"), "0:1+307 2+214");
     assert_eq!(show(&[(b"chws", 0), (b"halt", 2)], "（「"), "0:1+267 2+314");
+    // 全角とみなさない開きの引用符も、開き（墨が左にあるので、詰めると右が減る。Chrome 159 の `trim-start`）
+    let quote = |features: &[(&[u8; 4], u16)]| {
+        let spec = Spec { gpos: layout(features, vec![pairs(&[]), widen(1, -100)]), ..Spec::default() };
+        let font = spec.tables(boxes("“か", &[Some([0, 0, 100, 100]), Some([0, 0, 300, 300])]));
+        self::show(&one("“か", |s| s.trim = SpacingTrim::TrimStart), &font_set(&[font]))
+    };
+    assert_eq!(quote(&[(b"halt", 1)]), quote(&[(b"chws", 0), (b"halt", 1)]));
+    assert_eq!(quote(&[(b"halt", 1)]), "0:1+207 2+314");
 }
 
 /// `trak` は、旗の組の 2 つ目と、つないだ絵文字の後ろの字の前では足さない。
@@ -906,6 +934,20 @@ fn fractions_and_jamo_take_whole_groups() {
     ] {
         assert_eq!(jamo(text), want, "{text}");
     }
+    // `calt` は字母に当てない（音節の字と、ほかの字には当てる）。値の 1 の桁だけなので、2 なら当たる
+    let calt = |value: Option<u32>| {
+        let change = singles(&[(1, 5), (2, 6), (3, 7), (4, 8)]);
+        let spec = Spec { gsub: layout(&[(b"calt", 0)], vec![change]), ..Spec::default() };
+        let font = spec.tables(main("\u{1100}\u{1161}가a\u{e000}\u{e001}\u{e002}\u{e003}"));
+        let mut doc = one("\u{1100}\u{1100}\u{1161}\u{1161}a", |s| {
+            s.features = TextRange { from: 0, to: value.is_some().into() };
+        });
+        doc.features = value.map(|value| FeatureValue { tag: Tag(*b"calt"), value }).into_iter().collect();
+        with(&doc, &font_set(&[font]), |out| {
+            out.glyphs.as_slice().iter().map(|g| g.id.0.to_string()).collect::<String>()
+        })
+    };
+    assert_eq!([None, Some(0), Some(1), Some(2)].map(calt), ["1728", "1324", "1728", "5768"]);
 }
 
 /// 分数と字母の範囲の値：全体の値が 0 なら当てず、ほかの値なら 1 との和。自動の分数は、`frac` か、`numr` と `dnom` の両方がある書体だけ
@@ -1296,7 +1338,8 @@ fn neighbours_that_differ_in_one_value_keep_their_own_shape() {
     .table(b"trak", aat::trak(Some(&track), None))
     .table(b"STAT", stat());
     let set = font_set(&[Spec { gsub: Some(gsub), ..Spec::default() }.tables(font)]);
-    let ways: [(&str, fn(&mut TextStyle)); 9] = [
+    type Way = (&'static str, fn(&mut TextStyle));
+    let ways: [Way; 9] = [
         ("", |s| s.size = 32.0),
         ("tr", |s| s.size = 32.0),
         ("", |s| (s.size, s.optical) = (32.0, false)),

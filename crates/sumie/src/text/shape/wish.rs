@@ -149,11 +149,12 @@ fn is_digit(c: char) -> bool {
 
 /// 字の範囲だけに当てる feature を、名前・始まりの順に `out` に並べる（番号は `norm` の中の番号）：
 ///
+/// - `calt`：ハングルの字母（音節の字と、字母でない字は除く）。値の 1 の桁だけを落とす（`hb-shape` 15.2.0・Chrome 159）
 /// - `halt`：詰める約物（`trims` はもとの字ごと）。`shapes` があれば（書体が `chws` を持つ）、続けて組む範囲の端の字だけ
 /// - `frac`・`numr`・`dnom`：両側に数字のある U+2044 と、その数字の続き。続く分数は、間の数字をどちらも使う（`hb-shape` 15.2.0）
 /// - `ljmo`・`vjmo`・`tjmo`：1 字の音節にならなかった、初声・中声（・終声）の続き（`hb-shape` 15.2.0）
 ///
-/// 値は 1。計画を作ったあとに [`settle_ranges`] が決め直す。
+/// 値は 1（`calt` は 0）。計画を作ったあとに [`settle_ranges`] が決め直す。
 pub(super) fn ranged_features(
     budget: &Budget<'_>,
     item: &TextItem,
@@ -166,7 +167,7 @@ pub(super) fn ranged_features(
         let own = usize::try_from(n.source).ok().and_then(|k| trims.get(k)).copied().unwrap_or(false);
         // `chws` を持つ書体では、開きは区切りの頭、閉じは区切りの終わりだけ
         let edge = shapes.is_none_or(|s| match s.classify(n.c) {
-            Punct::WideOpen => n.source == item.chars.from,
+            Punct::WideOpen | Punct::NarrowOpen => n.source == item.chars.from,
             _ => n.source.checked_add(1) == Some(item.chars.to),
         });
         own && edge && n.source >= item.chars.from && n.source < item.chars.to
@@ -175,14 +176,17 @@ pub(super) fn ranged_features(
     // 初声・中声の続きの、初声の番号
     let syllable =
         |k: Option<usize>| kind(k) == Some(Break::L) && kind(k.and_then(|k| k.checked_add(1))) == Some(Break::V);
-    let (mut halt, mut slash, mut jamo) = (false, false, false);
+    let letter = |k: usize| matches!(kind(Some(k)), Some(Break::L | Break::V | Break::T));
+    let (mut halt, mut slash, mut jamo, mut letters) = (false, false, false, false);
     for (k, n) in norm.iter().enumerate() {
         budget.spend(cost::SHAPE_CHAR)?;
         halt |= halts(n);
         slash |= n.c == '\u{2044}';
         jamo |= syllable(Some(k));
+        letters |= letter(k);
     }
-    let tests: [(bool, Tag); 7] = [
+    let tests: [(bool, Tag); 8] = [
+        (letters, Tag(*b"calt")),
         (slash, Tag(*b"dnom")),
         (slash, Tag(*b"frac")),
         (halt, Tag(*b"halt")),
@@ -191,7 +195,7 @@ pub(super) fn ranged_features(
         (jamo, Tag(*b"tjmo")),
         (jamo, Tag(*b"vjmo")),
     ];
-    // 手間：決まった 7 回。中のループは字ごとに払う
+    // 手間：決まった 8 回。中のループは字ごとに払う
     for (on, tag) in tests {
         if !on {
             continue;
@@ -200,6 +204,7 @@ pub(super) fn ranged_features(
             budget.spend(cost::SHAPE_CHAR)?;
             let next = k.saturating_add(1);
             let own = match &tag.0 {
+                b"calt" => letter(k),
                 b"halt" => halts(n),
                 b"ljmo" => syllable(Some(k)),
                 b"vjmo" => syllable(k.checked_sub(1)),
@@ -223,7 +228,10 @@ pub(super) fn ranged_features(
             // 続く分数の `frac` は、間の数字で重なるので 1 つにする
             match out.last_mut().filter(|_| tag.0 == *b"frac") {
                 Some(last) if last.tag == tag && last.end >= place(from) => last.end = place(to),
-                _ => out.push(FeatureRange { tag, start: place(from), end: place(to), value: 1 })?,
+                _ => {
+                    let value = u32::from(tag != Tag(*b"calt"));
+                    out.push(FeatureRange { tag, start: place(from), end: place(to), value })?;
+                }
             }
         }
     }
@@ -249,7 +257,8 @@ fn fraction_at(budget: &Budget<'_>, norm: &[NormChar], at: usize) -> Result<Opti
 
 /// 計画 `plan` と、全体に求めた値（`asked`）から、範囲の値を決め直す（`hb-shape` 15.2.0）：
 ///
-/// - 分数と字母は、全体の値が 0 と書いてあれば当てず、ほかの値なら 1 とのビットごとの和にする
+/// - 字母の `calt` は、全体の値（なければ 1）から 1 の桁を落とす
+/// - 分数と字母のほかの feature は、全体の値が 0 と書いてあれば当てず、ほかの値なら 1 とのビットごとの和にする
 /// - 自動の分数は、書体に `frac` があるか、`numr` と `dnom` の両方があるときだけ（全体の値が 0 のものは、ないと数える）
 pub(super) fn settle_ranges(
     budget: &Budget<'_>,
@@ -269,6 +278,7 @@ pub(super) fn settle_ranges(
             Some((_, value)) => value,
             None => {
                 let whole = asked_value(r.tag)?;
+                let calt = r.tag == Tag(*b"calt");
                 let slash = matches!(&r.tag.0, b"frac" | b"numr" | b"dnom");
                 let runs = match auto {
                     _ if !slash => true,
@@ -285,6 +295,7 @@ pub(super) fn settle_ranges(
                     }
                 };
                 let value = match whole {
+                    _ if calt => whole.unwrap_or(0) & !1,
                     None => u32::from(runs),
                     Some(v) if v != 0 && runs => v | 1,
                     Some(v) => v,
