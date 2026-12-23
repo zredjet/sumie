@@ -420,7 +420,9 @@ fn positions_reach_past_the_subtable() {
         (4, lookup(4, &[(1, 20), (2, 21)], 2, ALL), "20=0 21=1 3=2"),
         (4, next, "20=0 21=1 3=2"),
     ] {
-        for by in [0, 2, 4, 8] {
+        // 種類 4 は、頭の 4 バイト（形 0 なら字形 0 の値まで）だけを残して切るのも：使う値の全部が副表の外になる
+        let most = if kind == 4 { u32::try_from(body.len()).unwrap() - 4 } else { 0 };
+        for by in [0, 2, 4, 8, most] {
             let mut table = only(kind, body.clone());
             shorten(&mut table, 24, 1, 12, by);
             let got = clusters(&line(letters(ALL).table(b"morx", table), "ABC"));

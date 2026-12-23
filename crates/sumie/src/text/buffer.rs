@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 
-/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にする。置き換えた字形
+/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にして、字形も描かない。置き換えた字形
 /// からは外れる（[`GlyphBuffer::replace`]）。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
