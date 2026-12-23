@@ -37,6 +37,7 @@ FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書�
 | `placement.svg` | FR-TX-08 | 1/8 画素ずつずらした字（横は 1/4 画素・縦は整数に寄せる）、回転・傾き・反転・拡大、256 px を超える字、図の端で切れる字 |
 | `small.svg` | FR-TX-08 | 0.8〜18 px の字・細い線・縮める変形。整数の大きさは既知の差 |
 | `containers.svg` | FR-TX-08 | clipPath・mask・pattern・marker・symbol（viewBox の幅で字が切れる）・`use`（文脈から書体と大きさを受け継ぐ）・filter・入れ子の svg・`switch`・objectBoundingBox の clipPath・群の不透明度・tspan に付けたグラデーション（箱は text 全体） |
+| `use-context.svg` | FR-TX-08 | 同じ text を違う文脈から使う `use`（覚えの鍵に要るもの。m5-plan.md §3.4）。規則 `g > text`・`g > text > tspan` は影の木の中で照らすので、`g` を通した 1 行目と 3 行目は太字と赤い斜体、text を直に指す 2 行目はどちらも当たらない（resvg は 3 行とも当てる）。symbol の中の `x="20%"`・`x="100%"`（終わり揃え）・`textLength="30%"` と、入れ子の svg の中の `dx="5%"` は、その `use` か svg の幅の割合 |
 | `fe-image.svg` | FR-TX-08 | feImage の参照先の文字。**Chrome は、参照先に文字があると、参照先の全体を「プリミティブの領域 ÷ 図の大きさ」の比（この例は 0.75 × 0.4）で縮める**（図形だけなら縮めない。resvg はどちらも縮めない）。参照先に描く文字があれば、% がなくても、% の長さを書いた参照先と同じ道（ADR-209 (1)(e)）を通す（M5 の単位 S で決めた。ADR の番号は、S の取り込みで付く。コードは T） |
 | `japanese.svg` | FR-TX-09 | かな・漢字・約物・半角と全角・濁点の合成・異体字（右の字だけ形が違う 5 組）・英文との混ざり・合成の太字の線。根の `lang="ja"` は、この書体では何も変えない |
 | `japanese-trim.svg` | FR-TX-09 | 約物の並び。試験の書体は `halt` を持たないので、`text-spacing-trim` のどの値でも**詰まらない**（ADR-226 (3)）。詰まる例は、システムの書体か組み立て器の書体で作る |

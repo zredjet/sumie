@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="24.5">
+  <style>g &gt; text { font-weight: bold } g &gt; text &gt; tspan { fill: #c00; font-style: italic; letter-spacing: 3px }</style>
+  <defs>
+    <g id="g"><text id="t">text <tspan>child of g</tspan></text></g>
+    <symbol id="s"><rect width="100%" height="30" fill="#eee"/><text x="20%" y="23">20%</text><text x="100%" y="23" text-anchor="end" textLength="30%">30%</text></symbol>
+    <text id="p" dx="5%">five %</text>
+  </defs>
+  <use xlink:href="#g" x="10" y="30"/>
+  <use xlink:href="#t" x="10" y="65"/>
+  <use xlink:href="#g" x="10" y="100"/>
+  <use xlink:href="#s" x="10" y="115" width="140"/>
+  <use xlink:href="#s" x="10" y="150" width="260"/>
+  <use xlink:href="#s" x="10" y="185" width="380"/>
+  <svg x="10" y="215" width="380"><use xlink:href="#p" y="35"/></svg>
+  <svg x="10" y="245" width="100" overflow="visible"><use xlink:href="#p" y="35"/></svg>
+</svg>
