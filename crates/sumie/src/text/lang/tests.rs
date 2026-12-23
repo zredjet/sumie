@@ -11,6 +11,7 @@ use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::cancel::Never;
 use crate::error::Stage;
+use crate::text::tests::digest;
 
 fn budget() -> Budget<'static> {
     Budget::new(Stage::Build, 1 << 40, 1 << 30, &Never)
@@ -25,7 +26,7 @@ fn tags(lang: &str) -> String {
 
 /// `hb-shape` 15.2.0 で、試す順の全部を読んだもの。
 #[rustfmt::skip]
-const ORDERED: [(&str, &str); 41] = [
+const ORDERED: [(&str, &str); 74] = [
     ("zh-HK", "ZHH"), ("zh-MO", "ZHTM>ZHH"), ("zh-Hant-HK", "ZHH"), ("zh-Hant-MO", "ZHTM>ZHH"), ("zh-yue", "ZHH"),
     ("yue", "ZHH"), ("zh-TW", "ZHT"), ("zh-Hant", "ZHT"), ("zh", "ZHS"), ("zh-Hans", "ZHS"), ("zh-Hans-HK", "ZHS"),
     ("cmn-HK", "ZHH"), ("cmn-MO", "ZHTM>ZHH"), ("lzh", "ZHT"), ("nan-Hant", "ZHT"), ("ga-Latg", "IRT"), ("ro-MD", "MOL>ROM"),
@@ -34,6 +35,16 @@ const ORDERED: [(&str, &str); 41] = [
     ("en-fonipa", "IPPH"), ("ar-fonipa", "IPPH"), ("no-bok", "NOR"), ("no-nyn", "NYN"), ("i-navajo", "NAV>ATH"),
     ("sh", "BOS>HRV>SRB"), ("tw", "TWI>AKA"), ("bi", "BIS>CPP"), ("id", "IND>MLY"), ("in", "IND>MLY"), ("iu", "INU>INUK"),
     ("nv", "NAV>ATH"), ("ml", "MAL>MLR"),
+    // 広東語と文語には、簡体の文字体系だけが効く
+    ("yue-MO", "ZHH"), ("yue-TW", "ZHH"), ("yue-Hans-MO", "ZHS"), ("lzh-HK", "ZHT"), ("lzh-MO", "ZHT"), ("lzh-Hans-TW", "ZHS"),
+    // 大文字にした札が別の言語のもの・後ろの札があるもの
+    ("rom", "ROY"), ("bgr", "QIN"), ("ksh", "KSH0"), ("min", "MIN>MLY"), ("acy", "ACY>ARA"), ("azb", "AZB>AZE"),
+    ("chp", "CHP>SAY>ATH"), ("scs", "SCS>SLA>ATH"), ("xsl", "SSL>SLA>ATH"), ("dv", "DIV>DHV"), ("ga", "IRI>IRT"), ("ko", "KOR>KOH"),
+    // すぐ次の部分が 3 文字の言語
+    ("ar-ary", "MOR>ARA"), ("zh-min-nan", "ZHS"), ("zh-min", "ZHS"), ("no-bok-NO", "BOK"), ("en-deu", "DEU"), ("zh-yue-MO", "ZHTM>ZHH"),
+    // どの言語でも効く部分
+    ("ka-Geok", "KGE"), ("aii-Syrn", "SYRN"), ("en-provenc", "PRO"), ("en-arevmda-fonipa", "HYE"), ("el-polyton-fonnapa", "APPH"),
+    ("en-Syrn-Syre", "SYRE"), ("en-provenc-arevmda", "HYE"), ("en-Geok-fonupa", "UPPH"), ("ka-GE-Geok", "KGE"),
 ];
 
 /// `hb-shape` 15.2.0 で、最初に試す札だけを読んだもの（読む書体に、言語の表で使う札の全部を入れた。そこに札のない `zho`・`jpn` などの
@@ -115,4 +126,26 @@ fn work_follows_the_length() {
     };
     assert!(work(200_000) <= work(100_000) * 2 + 1_000);
     assert!(work(100_000) >= 600_000);
+}
+
+/// 版に入る表を凍らせる：2 文字と 3 文字の札の全部と、知っている部分の組。
+#[test]
+fn tables_are_frozen() {
+    let letters = || (b'a'..=b'z').map(char::from);
+    let two = letters().flat_map(|a| letters().map(move |b| format!("{a}{b}")));
+    let three = letters().flat_map(|a| letters().flat_map(move |b| letters().map(move |c| format!("{a}{b}{c}"))));
+    let parts = [
+        "HK", "MO", "TW", "SG", "MD", "TH", "Hans", "Hant", "Latg", "Syre", "Syrj", "Syrn", "arevmda", "polyton",
+        "provenc", "fonipa", "fonnapa", "fonupa", "bok", "nyn", "yue", "x-hk",
+    ];
+    let heads =
+        ["zh", "cmn", "yue", "nan", "lzh", "hak", "wuu", "ga", "ro", "oc", "syr", "mnw", "hy", "el", "en", "no", "art"];
+    let joined = heads.iter().flat_map(|h| parts.iter().map(move |p| format!("{h}-{p}")));
+    let b = budget();
+    let words = two.chain(three).chain(joined).flat_map(|tag| {
+        let t = font_langs(&b, tag.as_bytes()).unwrap();
+        let tags: Vec<_> = t.as_slice().iter().map(|t| u32::from_be_bytes(t.0)).collect();
+        [tags.len() as u32].into_iter().chain(tags)
+    });
+    assert_eq!(digest(words), 9_200_601_030_021_235_465);
 }
