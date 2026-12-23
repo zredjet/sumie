@@ -190,6 +190,9 @@ fn grid_follows_the_line_of_text() {
         // skewX は並ぶ向きを変えない。skewY は変える
         (t(s, 0.0, s * 0.7, -s), Grid::Across),
         (t(s, s * 0.7, 0.0, -s), Grid::Both),
+        // 縦横の倍率が違えば、縦横の 2 乗平均に対する比（9 倍なら √41 倍）で決まる
+        (t(s, 41f64.sqrt() * s * edge * 0.999, 0.0, -s * 9.0), Grid::Across),
+        (t(s, 41f64.sqrt() * s * edge * 1.001, 0.0, -s * 9.0), Grid::Both),
         // b と a のどちらも小さい（つぶれた字）なら、横が先
         (t(0.0, 0.0, s, -s), Grid::Across),
     ] {
@@ -835,6 +838,49 @@ fn overlapping_reversed_contours_leave_no_gaps_in_bold() {
     }
 }
 
+/// 同じ向きに 3 つ重なる字も、どちら回りでも抜けない（字形全体の向きを逆に決めると、中が抜ける形）。
+#[test]
+fn nested_contours_of_one_direction_stay_filled_in_bold() {
+    for ccw in [true, false] {
+        let build = |w: &mut PathWriter<'_, '_>| {
+            for k in 0..3 {
+                let k = f64::from(k);
+                square(w, 0.1 * k, 0.1 * k, 0.6 - 0.2 * k, ccw);
+            }
+        };
+        let l = Transform { a: 200.0, b: 0.0, c: 0.0, d: 200.0, e: 0.0, f: 0.0 };
+        let (r, _) = rings(&build, synth(0.0, 1.0 / 24.0), &l, NONE);
+        for i in 0..14_400 {
+            let q = Point::new(f64::from(i % 120) + 0.4, f64::from(i / 120) + 0.4);
+            assert!(r.winding(q) != 0, "{ccw} {q:?}");
+        }
+    }
+}
+
+/// 面積の式は、細かい折れ線の和に合う（曲線も）。
+#[test]
+fn signed_area_matches_fine_chords() {
+    let mut r = ChaCha::from_u64(0x6172_6561);
+    for _ in 0..200 {
+        let mut p = || Point::new(r.unit_f64() * 2.0 - 1.0, r.unit_f64() * 2.0 - 1.0);
+        for seg in [PathSeg::Line(p(), p()), PathSeg::Quad(p(), p(), p()), PathSeg::Cubic(p(), p(), p(), p())] {
+            let at = |i: i32| point_at(&seg, f64::from(i) / 2000.0);
+            let sum: f64 = (0..2000).map(|i| cross(at(i), at(i + 1))).sum();
+            assert!((twice_area(&seg) - sum).abs() < 1e-5, "{seg:?} {sum}");
+        }
+    }
+}
+
+/// 負の太字の量は、太らせない。
+#[test]
+fn negative_bold_is_plain() {
+    let build = |w: &mut PathWriter<'_, '_>| circle(w, (0.4, 0.4), 0.35, true);
+    let plain = rings(&build, PLAIN, &upright(EM), NONE);
+    for bold in [-1, -2_048, i32::MIN] {
+        assert_eq!(rings(&build, Synth { slant: 0, bold }, &upright(EM), NONE), plain);
+    }
+}
+
 /// 真ん中に尖点のある曲線（3 次の尖点・行って戻る 2 次）でも、両側の帯が先まで続く。
 #[test]
 fn a_cusp_in_the_middle_of_a_curve_keeps_both_bands() {
@@ -874,10 +920,59 @@ fn a_cusp_in_the_middle_of_a_curve_keeps_both_bands() {
                 assert!(bold.winding(q) != 0, "{k} {a:?} {tip:?} {back} {side}");
             }
         }
-        // 行って戻る 2 次は、先でまっすぐ切れる（先の外を塗らない）
-        for (out, side) in [(0.6, 0.0), (0.6, 3.0), (0.6, -3.0), (2.0, 0.0), (3.5, 0.0)] {
+        // 先は、太さの半分（4 画素）の半円に丸める（Chrome と同じ）
+        for (out, side, ink) in [
+            (3.2, 0.0, true),
+            (2.1, 2.3, true),
+            (2.1, -2.3, true),
+            (4.7, 0.0, false),
+            (3.5, 3.5, false),
+            (3.5, -3.5, false),
+        ] {
             let q = p(tip.x * size + u.x * out - u.y * side, tip.y * size + u.y * out + u.x * side);
-            assert!(k % 2 == 1 || bold.winding(q) == 0, "{k} {a:?} {tip:?} の先 {out} {side}");
+            assert_eq!(bold.winding(q) != 0, ink, "{k} {a:?} {tip:?} の先 {out} {side}");
+        }
+    }
+}
+
+/// 後ろか前の 3 点が重なる 3 次曲線（まっすぐな辺）の四角は、線で書いた四角と同じに太る（角の向きを丸めの残りから読まない）。
+#[test]
+fn cubics_with_three_equal_points_widen_like_lines() {
+    let mut r = ChaCha::from_u64(0x6263_6465);
+    let size = 256.0;
+    for k in 0..200 {
+        let mut f = |lo: f64, by: f64| lo + by * r.unit_f64();
+        let v = [(0.1, 0.1), (0.7, 0.1), (0.7, 0.7), (0.1, 0.7)].map(|(x, y)| Point::new(f(x, 0.2), f(y, 0.2)));
+        let square = |cubic: bool| {
+            move |w: &mut PathWriter<'_, '_>| {
+                w.move_to(v[0]).unwrap();
+                for i in 0..4 {
+                    let (a, b) = (v[i], v[(i + 1) % 4]);
+                    match (cubic, (i + k) % 2) {
+                        (false, _) => w.line_to(b).unwrap(),
+                        (true, 0) => w.cubic_to(b, b, b).unwrap(),
+                        (true, _) => w.cubic_to(a, a, b).unwrap(),
+                    }
+                }
+                w.close().unwrap();
+            }
+        };
+        // 分けた部分の制御点は、端にちょうど重なる
+        let (a, b) = (v[0], v[2]);
+        assert!(
+            matches!(parts(&PathSeg::Cubic(a, a, a, b)).next(), Some(PathSeg::Cubic(p, q, r, _)) if p == q && p == r)
+        );
+        assert!(
+            matches!(parts(&PathSeg::Cubic(a, b, b, b)).last(), Some(PathSeg::Cubic(_, p, q, r)) if p == q && p == r)
+        );
+        let draw = |cubic| rings(&square(cubic), synth(0.0, 1.0 / 32.0), &upright(size), NONE).0;
+        let (want, got) = (draw(false), draw(true));
+        for c in v {
+            for i in 0..400 {
+                let q = Point::new(c.x * size + f64::from(i % 20) - 9.6, -c.y * size + f64::from(i / 20) - 9.6);
+                let near = want.0.iter().map(|ring| distance(ring, q)).fold(f64::MAX, f64::min);
+                assert!(near < 0.4 || (want.winding(q) != 0) == (got.winding(q) != 0), "{k} {q:?}");
+            }
         }
     }
 }
@@ -988,5 +1083,5 @@ fn widened_cubics_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "f5f86cb4472ae0b7");
+    assert_eq!(format!("{h:016x}"), "fc7aec657622430d");
 }

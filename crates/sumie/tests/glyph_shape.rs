@@ -102,12 +102,14 @@ fn phases_shift_the_same_shape() {
     assert!(drawn > 2_000, "{drawn}");
 }
 
-/// 輪のビットが、どのターゲットでも同じ（D1）：試験の書体の字形の、置き方と点のダイジェスト（FNV-1a）。値を変える変更をしたら、
-/// 版の規則（determinism.md §8）を確かめて書き直す。
+/// 輪のビットと手間が、どのターゲットでも同じ（D1・D2）：試験の書体の字形の、置き方と点のダイジェスト（FNV-1a）と、上限と手間の
+/// ダイジェスト。前の方が変わったら、版の規則（determinism.md §8）を確かめて書き直す。後の方は、手間の定数の校正で変わってよい。
 #[test]
 fn shapes_have_the_pinned_bits() {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut eat = |v: u64| v.to_le_bytes().iter().for_each(|&b| h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let eat = |h: &mut u64, v: u64| {
+        v.to_le_bytes().iter().for_each(|&b| *h = (*h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    };
+    let (mut h, mut work) = (0xcbf2_9ce4_8422_2325u64, 0xcbf2_9ce4_8422_2325u64);
     // 3 次曲線は、CFF の種の書体から（programs の 33〜52 番）
     let cubic = cff_seeds().into_iter().filter(|(name, _)| ["programs", "programs-2048", "accents"].contains(name));
     let cubic: Vec<_> = cubic.map(|(name, data)| (name.to_owned(), set(data).unwrap(), (1..56).step_by(1))).collect();
@@ -119,16 +121,16 @@ fn shapes_have_the_pinned_bits() {
                 let (slant, bold) = SYNTHS[(n / 4 + k) % 4];
                 let origin = [300.3 + 0.37 * f64::from(glyph), 200.7 - 0.61 * f64::from(glyph)];
                 let (r, rings) = shape(&name, &set, &GlyphShapeInput { face: 0, glyph, slant, bold, linear, origin });
-                r.place.unwrap().iter().for_each(|&v| eat(u64::from(v.cast_unsigned())));
-                r.points.iter().chain(&r.work).for_each(|&v| eat(v));
+                r.place.unwrap().iter().for_each(|&v| eat(&mut h, u64::from(v.cast_unsigned())));
+                r.points.iter().chain(&r.work).for_each(|&v| eat(&mut work, v));
                 rings.iter().for_each(|ring| {
-                    eat(ring.len() as u64);
-                    ring.iter().flatten().for_each(|v| eat(v.to_bits()));
+                    eat(&mut h, ring.len() as u64);
+                    ring.iter().flatten().for_each(|v| eat(&mut h, v.to_bits()));
                 });
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "94d60bf67d553dec");
+    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["cb3f0c8a67650de4", "f07bd0cd5627c193"]);
 }
 
 fn number(rng: &mut ChaCha) -> f64 {

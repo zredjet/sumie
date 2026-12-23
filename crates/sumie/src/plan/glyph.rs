@@ -49,6 +49,9 @@ const MITER_LIMIT: f64 = 4.0;
 const PARTS: u32 = 2;
 /// まっすぐとみなす、向きの違いの正弦（版に入る定数）。
 const STRAIGHT: f64 = 1.0 / 1_048_576.0;
+/// 曲線の途中の継ぎ目を丸める、向きの違いの余弦（これより大きく曲がれば丸める。版に入る定数）。約 26° で、切り落としたままの欠けは
+/// 太さの半分の 2.5%。丸めた欠けは、行って戻る向きでも 7.6% まで。
+const ROUND: f64 = 0.9;
 /// 計算の丸めの残りとみなす、座標に対する比（版に入る定数）。
 const NOISE: f64 = 1.0 / 1_099_511_627_776.0;
 /// 型の箱の余白（画素）。太字の点が輪郭の箱（太さの尖りの限りまで広げたもの）から出るのは、位相 0.75・縦の丸め 0.125・広げた曲線を
@@ -115,7 +118,8 @@ impl Grid {
         let (qy, dy) = snap(p.y, self != Grid::Across)?;
         let fits =
             |lo: f64, hi: f64, by: i32| hi - lo <= MAX_SPAN && lo + f64::from(by) >= -BOX && hi + f64::from(by) <= BOX;
-        let ok = frame.is_empty() || (fits(frame.x0, frame.x1, dx) && fits(frame.y0, frame.y1, dy));
+        // 空の箱（上下も左右も逆の無限大）は、どこでも収まる
+        let ok = fits(frame.x0, frame.x1, dx) && fits(frame.y0, frame.y1, dy);
         ok.then_some(GlyphPlace { phase: GlyphPhase { x: qx, y: qy }, dx, dy })
     }
 }
@@ -221,6 +225,9 @@ pub(crate) struct GlyphShape<'a> {
 
 impl<'a> GlyphShape<'a> {
     /// 輪郭 `path`（em の座標）・合成の量・線形の変形から、型の元を作る。区間の数の上限は、位相に依らない。
+    ///
+    /// 輪郭はどれも閉じている（`CLOSE` で終わる。`font::outline` はいつも閉じる）。閉じていない輪郭も落ちず、上限も守るが、太字の点が
+    /// 型の箱を出うる。負の太字の量は 0 とみなす。
     pub(crate) fn new(
         budget: &'a Budget<'a>,
         path: PathRef<'a>,
@@ -529,8 +536,8 @@ impl Loops for Counted {
     }
 
     fn chords(&mut self, _: &PathSeg, h: &Halves, _: &Side, _: Point, _: Point) -> Result<(), Error> {
-        // 弦ごとに終わりの点 1 つ、始め・弦の間・終わりの継ぎ目に 2 つずつ
-        self.points = self.points.saturating_add(u64::from(h.most()).saturating_mul(3).saturating_add(2));
+        // 弦ごとに終わりの点 1 つ、始め・弦の間・終わりの継ぎ目に、丸める 3 つと次の始めの 1 つまで
+        self.points = self.points.saturating_add(u64::from(h.most()).saturating_mul(5).saturating_add(4));
         Ok(())
     }
 }
@@ -604,8 +611,17 @@ impl Side {
         Point::new(p.x - d.y * self.h, p.y + d.x * self.h)
     }
 
+    /// 向き `u` から、広げる側と逆へ曲がって `v` になる途中の、真ん中の向き（行って戻る向きどうしでも決まる）。
+    fn halfway(&self, u: Point, v: Point) -> Point {
+        if dot(u, v) > 0.0 {
+            return unit(Point::new(u.x + v.x, u.y + v.y));
+        }
+        let d = unit(Point::new(u.x - v.x, u.y - v.y));
+        if self.h > 0.0 { Point::new(d.y, -d.x) } else { Point::new(-d.y, d.x) }
+    }
+
     /// 頂点 `p` で、向き `u` から `v` に変わる継ぎ目。前の区間の広げた終わりの点のあとに、間の点と、次の区間の広げた始めの点を
-    /// 渡す（向きが変わらなければ渡さない）。`sharp` なら角を尖らせる。
+    /// 渡す（向きが変わらなければ渡さない）。`sharp` なら角を尖らせ、そうでなければ（曲線の途中の継ぎ目）丸める。
     fn turn(&self, p: Point, u: Point, v: Point, sharp: bool, out: &mut dyn Loops) -> Result<(), Error> {
         let (bend, along) = (cross(u, v), dot(u, v));
         if bend.abs() <= STRAIGHT && along > 0.0 {
@@ -618,6 +634,12 @@ impl Side {
             // 尖りの長さと太さの比の 2 乗は 2 / (1 + cos)
             let k = self.h / (1.0 + along);
             out.point(Point::new(p.x - (u.y + v.y) * k, p.y + (u.x + v.x) * k))?;
+        } else if !sharp && along < ROUND {
+            // きつく折り返す所：向きを 4 つに割った間の点を通す
+            let mid = self.halfway(u, v);
+            for d in [self.halfway(u, mid), mid, self.halfway(mid, v)] {
+                out.point(self.off(p, d))?;
+            }
         }
         out.point(self.off(p, v))
     }
@@ -631,7 +653,7 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
         let (s, e) = (f64::from(i) * step, f64::from(i.saturating_add(1)) * step);
         let (p, q) =
             (point_at(&seg, s), if i.saturating_add(1) == PARTS { end_point(&seg) } else { point_at(&seg, e) });
-        // 端とほとんど同じ制御点（真ん中の尖点）は、端に重ねる：丸めの残りを向きとして読まない
+        // 端とほとんど同じ制御点（真ん中の尖点・後ろの 3 点が重なる曲線）は、端に重ねる：丸めの残りを向きとして読まない
         let snap = |k: Point, end: Point| {
             let off = wide(Point::new(k.x - end.x, k.y - end.y));
             if off <= NOISE * (wide(p) + wide(k) + wide(q)) { end } else { k }
@@ -653,7 +675,7 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
                 };
                 let (u, v) = (slope(s), slope(e));
                 let (b, c) = (Point::new(p.x + u.x, p.y + u.y), Point::new(q.x - v.x, q.y - v.y));
-                PathSeg::Cubic(p, snap(b, p), snap(c, q), q)
+                PathSeg::Cubic(p, snap(snap(b, p), q), snap(snap(c, q), p), q)
             }
             _ => seg,
         }
