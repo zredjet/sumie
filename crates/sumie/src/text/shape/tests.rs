@@ -1184,6 +1184,20 @@ fn runs_that_touch_after_a_border_moved_are_shaped_together() {
     let plain = |text: &str| runs(&one(text, |_| {}));
     let all = vec![(2, 264), (1, 0), (2, 314), (3, 321), (1, 0)];
     assert_eq!(plain("f\u{331}fi\u{331}"), [(1, (0, 5), all)]);
+    // つないだ区切りは、どちらかにあれば、分けた字を合わせる
+    let set_of = |next| font_set(&[first(), char_font("Fall", "Regular", 400, next)]);
+    let composed = one("xfi\u{301}", |_| {});
+    assert_eq!(show(&composed, &set_of("xfi\u{301}\u{ed}")), "1:1+307 2+314 5+335");
+    // 後ろの続きは、つないだ後ろの側の区切りのもの：3 つ目の書体の記号が続く所で、間のカーニングが切れない
+    let marks = |g| marked(&[(1, g)]);
+    let across = Lookup { flag: 8, ..pairs(&[(3, 4, -50)]) };
+    let next = Spec { gdef: marks(3), gpos: layout(&[(b"kern", 0)], vec![across]), ..Spec::default() };
+    let next = next.tables(char_font("Next", "Regular", 400, "\u{331}fia"));
+    let three = font_set(&[first(), next, char_font("Fall", "Regular", 400, "\u{331}fia\u{323}")]);
+    let mut doc = Doc::default();
+    let s = doc.style(&["Main", "Next"], "", |_| {});
+    doc.text(s, "f\u{331}fi\u{331}a\u{323}");
+    assert_eq!(self::show(&doc, &three), "1:2+314 1+0 2+314 3+271 1+0|2:4+328 5+0@-164,-62");
     // 間に残る字があれば、つながない
     let faces = |text: &str| plain(text).iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();
     assert_eq!(faces("f\u{331}afi\u{331}"), [(1, (0, 2)), (0, (2, 3)), (1, (3, 6))]);
@@ -1586,4 +1600,57 @@ fn work_is_not_a_product_of_runs_and_lengths() {
             assert!(large < small * 9 / 2, "{what} {split}：{small} {large}");
         }
     }
+}
+
+/// `rvrn` は、ほかの置き換えより先に当てる（lookup の番号の順ではない）。
+#[test]
+fn rvrn_runs_before_the_other_substitutions() {
+    let show = |first: &[u8; 4]| {
+        let gsub = layout(&[(b"ccmp", 0), (first, 1)], vec![singles(&[(2, 3)]), singles(&[(1, 2)])]);
+        plain(Spec { gsub, ..Spec::default() }.tables(main("abc")), "a")
+    };
+    assert_eq!(show(b"rvrn"), "0:3+321");
+    assert_eq!(show(b"rlig"), "0:2+314");
+}
+
+/// 記号の相手を探すとき、ZWJ では止まって付かず、ZWNJ は飛ばす（`hb-shape` 15.2.0）。
+#[test]
+fn marks_do_not_reach_over_a_joiner() {
+    let on = |x, y| vec![Some(Anchor::new(x, y))];
+    let marks = || vec![(2, 0, Anchor::new(0, 0))];
+    let base = Lookup::new(4, vec![Sub::Marks(1, marks(), vec![(1, on(10, 300))])]);
+    let onto = Lookup::new(6, vec![Sub::Marks(1, marks(), vec![(2, on(5, 100))])]);
+    let gpos = layout(&[(b"mark", 0), (b"mkmk", 1)], vec![base, onto]);
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 3)]), gpos, ..Spec::default() };
+    let show = |text| plain(spec.tables(main("a\u{301}\u{200d}\u{200c}")), text);
+    assert_eq!(show("a\u{200d}\u{301}"), "0:1+307 3+0_ 2+0");
+    assert_eq!(show("a\u{301}\u{200d}\u{301}"), "0:1+307 2+0@-297,300 3+0_ 2+0");
+    assert_eq!(show("a\u{200c}\u{301}"), "0:1+307 4+0_ 2+0@-297,300");
+    assert_eq!(show("a\u{301}\u{200c}\u{301}"), "0:1+307 2+0@-297,300 4+0_ 2+0@-292,400");
+}
+
+/// 並びの始めの記号は、`GDEF` が記号と分けていなければ送りを残す。前の字と組になる異体字セレクタは記号とみないので、その後ろの記号は始めに続く
+/// 記号ではなくなる（`hb-shape` 15.2.0）。
+#[test]
+fn a_paired_selector_ends_the_leading_marks() {
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 1), (3, 1)]), ..Spec::default() };
+    let list = [Some([100, 550, 200, 700]), Some([60, 560, 260, 680]), None];
+    let show = |text| plain(spec.tables(boxes("\u{301}\u{302}\u{fe0f}", &list)), text);
+    assert_eq!(show("\u{301}\u{302}"), "0:1+307 2+314");
+    assert_eq!(show("\u{301}\u{fe0f}\u{302}"), "0:1+307 3+0_ 2+0@0,-249");
+    assert_eq!(show("\u{fe0f}\u{302}"), "0:3+0_ 2+314");
+}
+
+/// 書体が約物の詰める幅を持てば、`font-feature-settings: "halt" 0` でも詰める（Chrome 159。日中の 4 書体と自作の書体）。
+#[test]
+fn turning_halt_off_does_not_stop_the_trimming() {
+    let list = [Some([0, 0, 100, 100]); 2];
+    let spec = Spec { gpos: layout(&[(b"halt", 0)], vec![widen(1, -100)]), ..Spec::default() };
+    let set = font_set(&[spec.tables(boxes("、」", &list))]);
+    let show = |value| {
+        let mut doc = one("、」", |s| s.features = TextRange { from: 0, to: 1 });
+        doc.features = vec![FeatureValue { tag: Tag(*b"halt"), value }];
+        show(&doc, &set)
+    };
+    assert_eq!((show(0), show(1)), ("0:1+207 2+314".into(), "0:1+207 2+314".into()));
 }
