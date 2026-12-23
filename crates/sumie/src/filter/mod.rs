@@ -628,33 +628,39 @@ pub(crate) fn local_out(zone: PixelBox, r: &Transform, need: PixelBox) -> PixelB
 /// ユーザー単位の矩形 [x0, y0, x1, y1] を、軸に平行な変形 `m`（線形の部分は a・d だけ）で画素へ写して外へ丸め、幾何の決まった
 /// 箱で切る。写した座標は外へ丸める前に f32 に丸める（Chrome の f32 の写しと同じく、整数の縁が変形の丸めの残り
 /// （`hypot(cos, sin)` = 1 − 2⁻⁵³ の回転の列の長さ、viewBox の 10⁻¹⁵ のずらしなど）で 1 画素外へ出ない。D2b1 の 3 回目の
-/// レビュー）。
+/// レビュー）。辺が整数の外へ [`EDGE_SLACK`] 画素までしか出ていなければ、その整数に置く（桁の切れた小数の領域・部分領域。M4 の
+/// 共有の直し）。
 fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
-    norm(to_px_slack(r, m, 0.0))
+    norm(to_px_raw(r, m))
 }
 
-/// [`to_px`] の空を直さない箱。辺が整数の外へ `slack` 画素までしか出ていなければ、その整数に置く（照明の中身の箱。M4 の単位 E2d）。
-fn to_px_slack(r: [f64; 4], m: &Transform, slack: f64) -> PixelBox {
+/// 箱を画素に直すとき、整数からこれだけまでのはみ出し（外への丸め）と不足（内への丸め）を整数とみる（画素。版に入る定数。Chrome 159
+/// の出力：領域・部分領域・タイルの折り返す矩形・照明の中身の箱のどれも、.0009 は整数、.0011 は次の画素。照明の中身の箱は
+/// .00095 と .00105 でも：ADR-215 (3)(イ)）。
+const EDGE_SLACK: f64 = 1e-3;
+
+/// [`to_px`] の空を直さない箱（照明の中身の箱。M4 の単位 E2d）。
+fn to_px_raw(r: [f64; 4], m: &Transform) -> PixelBox {
     let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
     let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
     let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
-    let x0 = (lim(crate::math::min(xa, xb)) + slack).floor();
-    let x1 = (lim(crate::math::max(xa, xb)) - slack).ceil();
-    let y0 = (lim(crate::math::min(ya, yb)) + slack).floor();
-    let y1 = (lim(crate::math::max(ya, yb)) - slack).ceil();
+    let x0 = (lim(crate::math::min(xa, xb)) + EDGE_SLACK).floor();
+    let x1 = (lim(crate::math::max(xa, xb)) - EDGE_SLACK).ceil();
+    let y0 = (lim(crate::math::min(ya, yb)) + EDGE_SLACK).floor();
+    let y1 = (lim(crate::math::max(ya, yb)) - EDGE_SLACK).ceil();
     PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 }
 }
 
 /// ユーザー単位の矩形を [`to_px`] と同じに写し、内へ丸める（feTile のタイル：Chrome は入力の部分領域を内へ丸めた整数の矩形を
-/// 折り返す。M4 の単位 E1b）。
+/// 折り返す。M4 の単位 E1b。辺が整数に [`EDGE_SLACK`] 画素まで足りなければ、その整数に置く）。
 fn to_px_in(r: [f64; 4], m: &Transform) -> PixelBox {
     let (xa, xb) = (m.a * r[0] + m.e, m.a * r[2] + m.e);
     let (ya, yb) = (m.d * r[1] + m.f, m.d * r[3] + m.f);
     let lim = |v: f64| f64::from(crate::math::clamp(v, -BOX, BOX) as f32);
-    let x0 = lim(crate::math::min(xa, xb)).ceil();
-    let x1 = lim(crate::math::max(xa, xb)).floor();
-    let y0 = lim(crate::math::min(ya, yb)).ceil();
-    let y1 = lim(crate::math::max(ya, yb)).floor();
+    let x0 = (lim(crate::math::min(xa, xb)) - EDGE_SLACK).ceil();
+    let x1 = (lim(crate::math::max(xa, xb)) + EDGE_SLACK).floor();
+    let y0 = (lim(crate::math::min(ya, yb)) - EDGE_SLACK).ceil();
+    let y1 = (lim(crate::math::max(ya, yb)) + EDGE_SLACK).floor();
     norm(PixelBox { x0: x0 as i64, y0: y0 as i64, x1: x1 as i64, y1: y1 as i64 })
 }
 

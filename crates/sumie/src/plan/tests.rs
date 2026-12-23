@@ -23,6 +23,7 @@ mod filter_chain;
 mod filter_colors;
 mod filter_conv;
 mod filter_disp;
+mod filter_edges;
 mod filter_image;
 mod filter_kinds;
 mod filter_light;
