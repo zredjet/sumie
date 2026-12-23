@@ -89,7 +89,9 @@ fn indexed_pairs() {
     assert_eq!(at(no_value, "ab"), "1+503 2+506");
     let KernPairs::Raw(form, mut body) = whole() else { panic!() };
     body.pop();
-    assert_eq!(at(KernPairs::Raw(form, body), "ab"), "1+503 2+506");
+    // 残っている番号を使う組も動かさない
+    assert_eq!(at(KernPairs::Raw(form, body.clone()), "ab"), "1+503 2+506");
+    assert_eq!(at(KernPairs::Raw(form, body), "cb"), "3+509 2+506");
 }
 
 /// 副表の値は足し合わせる（横の並びのものだけ。「最小の値」「上書き」の旗は見ない）。
