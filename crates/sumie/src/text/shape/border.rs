@@ -3,7 +3,7 @@
 //! Chrome 159 は、並びの前の書体で続きの全部を組んでから、足りない字（.notdef）のあるまとまりだけを後ろの書体で組み直す。合字がまとまりを
 //! 1 つにしていれば、足りない字と同じ合字の字も、後ろの書体になる（`f` と `i` ＋ U+0323：書体が U+0323 を持たず、`fi` の合字を持てば、`f` も
 //! 後ろの書体）。区切り（[`super::super::item`]）は組む前に決めるので、ここで 1 度組んでみて、境を動かす。後ろの書体がその字を持たなければ、合字に
-//! せずに、前の書体で描く。
+//! せずに、前の書体で描く（移す字が長すぎるとき〔[`MOST_MOVED`]〕も同じ）。
 
 use super::{Error, FaceNo, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
 use crate::cost;
@@ -16,6 +16,10 @@ use crate::unicode::props;
 
 /// どの字も残す範囲。
 const ALL: TextRange = TextRange { from: 0, to: u32::MAX };
+
+/// 1 度に移す字の数の上限。書体が 1 つずつ違う区切りが続くと、移した字ごと次の区切りへ移っていくので、上限がなければ手間が字の数 × 区切りの数に
+/// なる。
+const MOST_MOVED: u32 = 32;
 
 impl<'a, 'b> Shaper<'a, 'b> {
     /// 区切りごとの、描く字の範囲を決める。境をまたぐ合字があれば、足りない字のある側の区切りを広げる。
@@ -56,7 +60,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 } else {
                     TextRange { from: own.from, to: border }
                 };
-                if !(missing && self.can_draw(input, other.face, moved)?) {
+                let short = moved.to.saturating_sub(moved.from) <= MOST_MOVED;
+                if !(missing && short && self.can_draw(input, other.face, moved)?) {
                     // 合字が隣の字も描いてしまうので、隣とは一緒に組まない
                     if let Some(item) = items.items.get_mut(k) {
                         item.beside &= !side;

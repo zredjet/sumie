@@ -494,6 +494,21 @@ fn ligatures_across_a_font_border_go_to_the_other_font() {
     assert_eq!(show(front, fall("\u{323}fia"), "a\u{323}if"), "1:4+328 1+0@-164,-62 3+321|0:1+307");
 }
 
+/// 境を越えて移すのは 32 字まで（書体が 1 つずつ違う区切りが続いても、手間が字の数に比例する）。
+#[test]
+fn long_groups_stay_on_their_side_of_the_border() {
+    // f 1・i 2・U+0307 3・合字 4（記号を飛ばす）
+    let skip = Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(4, vec![2])])])]) };
+    let spec = Spec { gsub: layout(&[(b"liga", 0)], vec![skip]), ..Spec::default() };
+    let set = font_set(&[spec.tables(main("fi\u{307}")), char_font("Fall", "Regular", 400, "fi\u{307}\u{323}")]);
+    let runs = |marks: usize| {
+        let doc = one(&format!("f{}i\u{323}", "\u{307}".repeat(marks)), |_| {});
+        with(&doc, &set, |out| out.runs.as_slice().iter().map(|r| (r.face.0, r.chars.to)).collect::<Vec<_>>())
+    };
+    assert_eq!(runs(31), [(1, 34)]);
+    assert_eq!(runs(32), [(0, 33), (1, 35)]);
+}
+
 /// 絵の表（`sbix`）を持つ書体は、合字を使わず 1 字ずつ組む：国旗は国の 2 文字（間に U+FE0F・U+200D があっても、国旗にならない組でも同じ）、
 /// キーキャップはほかの書体の数字と囲み。
 #[test]
