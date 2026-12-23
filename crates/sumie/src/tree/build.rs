@@ -489,7 +489,7 @@ pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<
 /// 木の置き場を重みの分だけ前もって確保する（組み立てる関数の積み上げの枠を小さくするため分ける）。
 #[inline(never)]
 fn reserve<'b>(out: &mut Out<'b>, w: &crate::doc::weights::BuildWeights, budget: &'b Budget<'b>) -> Result<(), Error> {
-    out.nodes = MVec::with_capacity(budget, cap(w.shapes)?)?;
+    out.nodes = MVec::with_capacity(budget, cap(w.nodes)?)?;
     out.groups = MVec::with_capacity(budget, cap(w.groups)?)?;
     out.templates = MVec::with_capacity(budget, cap(w.templates)?)?;
     // clip・mask の効果の分だけを前もって確保する（filter の効果は並びの長さの上限で大きく見積もるので、積むたびに伸ばす。M4 の

@@ -9081,3 +9081,104 @@ fn filters_cut_on_a_use_are_cut_in_its_content() {
     // 使わなければ描く
     assert!(build(&mixed("")).is_ok());
 }
+
+/// 型紙の中身の節の写し（平らにする段が足す）と、中身のない filter の群に置く描かない節も、木の大きさの見積もりに入る。型紙の
+/// 種類・入れ子 × 中身 × 参照の数 × 中身の数（置き場の伸ばしの前後）で確かめる（M5 の単位 S が見つけた不足。ADR-247 (3)）。
+#[test]
+fn template_copies_are_in_the_result_estimate() {
+    let defs = "<linearGradient id=\"k\"><stop/><stop offset=\"1\" stop-color=\"red\"/></linearGradient>\
+                <filter id=\"e\"><feFlood/></filter><defs><path id=\"s\" d=\"M1 1h3v4h-3z\"/></defs>\
+                <pattern id=\"q\" width=\"9\" height=\"9\"><path d=\"M0 0h5v5z\"/></pattern>\
+                <mask id=\"n\"><rect width=\"9\" height=\"9\" fill=\"#fff\"/></mask>\
+                <clipPath id=\"d\"><rect width=\"9\" height=\"9\"/></clipPath>";
+    let contents = [
+        "<path d=\"M1 1h3v4h-3z\"/>",
+        "<path d=\"M1 1h3v4h-3z\" fill=\"url(#k)\" stroke=\"url(#k)\"/>",
+        "<path d=\"M1 1h3v4h-3z\" fill=\"url(#q)\"/>",
+        "<use href=\"#s\"/>",
+        "<use href=\"#s\" fill=\"url(#q)\"/>",
+        "<g filter=\"url(#e)\"/>",
+        "<g filter=\"url(#e) blur(1px)\"/>",
+        "<rect width=\"4\" height=\"4\" mask=\"url(#n)\"/>",
+        "<rect width=\"4\" height=\"4\" clip-path=\"url(#d)\"/>",
+        "<rect width=\"4\" height=\"4\" style=\"clip-path:inset(1px)\"/>",
+    ];
+    // （中身の入れ物, 使う要素 1 つ）
+    let holders = [
+        (
+            "<pattern id=\"o\" width=\"8\" height=\"20\">@</pattern>",
+            "<rect width=\"17\" height=\"14\" fill=\"url(#o)\"/>",
+        ),
+        (
+            "<pattern id=\"p\" width=\"8\" height=\"20\">@</pattern><pattern id=\"o\" href=\"#p\"/>",
+            "<rect width=\"17\" height=\"14\" stroke=\"url(#o)\"/>",
+        ),
+        (
+            "<pattern id=\"p\" width=\"8\" height=\"20\">@</pattern>\
+             <pattern id=\"o\" width=\"8\" height=\"8\"><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></pattern>",
+            "<rect width=\"17\" height=\"14\" fill=\"url(#o)\"/>",
+        ),
+        (
+            "<marker id=\"o\" markerWidth=\"9\" markerHeight=\"9\">@</marker>",
+            "<path d=\"M1 1h9\" marker-start=\"url(#o)\"/>",
+        ),
+        (
+            "<marker id=\"o\" markerWidth=\"9\" markerHeight=\"9\">@</marker>",
+            "<use href=\"#n\" marker-end=\"url(#o)\"/>",
+        ),
+        (
+            "<defs><rect id=\"t\" width=\"9\" height=\"9\"/></defs><marker id=\"o\" markerWidth=\"9\" markerHeight=\"9\">@</marker>",
+            "<use href=\"#t\" marker-start=\"url(#o)\"/>",
+        ),
+        ("<mask id=\"o\">@</mask>", "<rect width=\"17\" height=\"14\" mask=\"url(#o)\"/>"),
+        ("<clipPath id=\"o\">@</clipPath>", "<rect width=\"17\" height=\"14\" clip-path=\"url(#o)\"/>"),
+        (
+            "<defs><g id=\"i\">@</g></defs><filter id=\"o\"><feImage href=\"#i\"/></filter>",
+            "<rect width=\"17\" height=\"14\" filter=\"url(#o)\"/>",
+        ),
+        (
+            "<mask id=\"m\">@</mask><pattern id=\"o\" width=\"8\" height=\"8\"><rect width=\"9\" height=\"9\" mask=\"url(#m)\"/></pattern>",
+            "<rect width=\"17\" height=\"14\" fill=\"url(#o)\"/>",
+        ),
+        (
+            "<pattern id=\"p\" width=\"8\" height=\"8\">@</pattern><mask id=\"o\"><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></mask>",
+            "<rect width=\"17\" height=\"14\" mask=\"url(#o)\"/>",
+        ),
+    ];
+    let (mut n, mut bad) = (0u32, Vec::new());
+    for (h, (holder, user)) in holders.iter().enumerate() {
+        for (c, content) in contents.iter().enumerate() {
+            for refs in [1usize, 2, 3] {
+                for count in [1usize, 2, 3, 4, 5, 7, 8, 9, 16, 17, 33, 65, 130] {
+                    let src =
+                        svg(&format!("{defs}{}{}", holder.replace('@', &content.repeat(count)), user.repeat(refs)));
+                    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+                    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+                    let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+                    let Ok(t) = super::build_tree(&d, &crate::Resources::NONE, &b) else { continue };
+                    let w = Watch::of(&b);
+                    n += 1;
+                    let nodes = t.nodes.len() as u64;
+                    assert!(nodes <= d.refs.weights.nodes, "節 {nodes} > {}: {src}", d.refs.weights.nodes);
+                    if t.held_bytes() > e.result_bytes || w.peak > e.peak_bytes || w.work > e.work {
+                        bad.push((
+                            h,
+                            c,
+                            refs,
+                            count,
+                            t.held_bytes(),
+                            e.result_bytes,
+                            w.peak,
+                            e.peak_bytes,
+                            w.work,
+                            e.work,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(n >= 4000, "{n}");
+    let kinds: std::collections::BTreeSet<_> = bad.iter().map(|b| (b.0, b.1)).collect();
+    assert!(bad.is_empty(), "{} / {n} 件 {kinds:?} {:?}", bad.len(), bad.iter().take(6).collect::<Vec<_>>());
+}

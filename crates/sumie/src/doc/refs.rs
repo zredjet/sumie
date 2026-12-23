@@ -2067,8 +2067,14 @@ fn count_instances<'b>(
     let reached = |i: usize| drawn(i) || (views.split && counted(views.as_shape(i as u32)));
     // 型紙そのものの節（型紙ごとに 1 度。中の参照の写しを含む数えでも、型紙の数だけ足すので指数にならない）
     let mut template_paints = 0u64;
-    let tally_paints =
-        |t: u32| second.as_slice().get(t as usize).map_or(0, |x| if x.count == NOT_YET { 0 } else { x.paints });
+    // 平らにする段が足す節の写しのうち、上の数に入らないもの：pattern と marker の型紙は、使われれば付ける数に依らず中身の並びを
+    // 1 度作る（中身の節の写しが 1 組）。型紙の中の中身のない filter の群に置く描かない節は、参照ごとの写しだけが展開した数に入り、
+    // 型紙そのものの分が入らない（M5 の単位 S が見つけた不足。ADR-247 (3)）
+    let mut copies = 0u64;
+    let tally_of = |t: u32| second.as_slice().get(t as usize).copied().filter(|x| x.count != NOT_YET);
+    let tally_paints = |t: u32| tally_of(t).map_or(0, |x| x.paints);
+    let blanks = |t: u32| tally_of(t).map_or(0, |x| x.filtered);
+    let copied = |t: u32| tally_of(t).map_or(0, |x| cap_add(x.paints, x.filtered));
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
         if !reached(i) {
@@ -2084,6 +2090,7 @@ fn count_instances<'b>(
             if (e.target as usize) < n {
                 if mark_want(nodes, &mut wants, e.target, budget)? {
                     template_paints = cap_add(template_paints, tally_paints(e.target));
+                    copies = cap_add(copies, blanks(e.target));
                 }
                 continue;
             }
@@ -2093,6 +2100,7 @@ fn count_instances<'b>(
                 budget.spend(cost::OP_STEP)?;
                 if f.removed == 0 && mark_want(nodes, &mut wants, f.target, budget)? {
                     template_paints = cap_add(template_paints, tally_paints(f.target));
+                    copies = cap_add(copies, blanks(f.target));
                 }
             }
         }
@@ -2117,6 +2125,7 @@ fn count_instances<'b>(
             let mut cur = e.target;
             while mark_want(nodes, &mut wants, cur, budget)? {
                 template_paints = cap_add(template_paints, tally_paints(cur));
+                copies = cap_add(copies, copied(cur));
                 let ca = start.get(cur as usize).copied().unwrap_or(0) as usize;
                 let cb = start.get((cur as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
                 let mut next = None;
@@ -2154,6 +2163,7 @@ fn count_instances<'b>(
                 && mark_want(nodes, &mut wants, e.target, budget)?
             {
                 template_paints = cap_add(template_paints, tally_paints(e.target));
+                copies = cap_add(copies, copied(e.target));
             }
         }
     }
@@ -2192,6 +2202,7 @@ fn count_instances<'b>(
                 )?
             {
                 template_paints = cap_add(template_paints, tally_paints(e.target));
+                copies = cap_add(copies, blanks(e.target));
             }
         }
     }
@@ -2211,6 +2222,7 @@ fn count_instances<'b>(
         instances: root.count,
         work: root.work,
         shapes: cap_add(root.paints, template_paints),
+        copies,
         groups: root.groups,
         clip_shapes: root.shaped,
         filtered: root.filtered,

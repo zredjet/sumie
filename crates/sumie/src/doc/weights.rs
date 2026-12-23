@@ -88,8 +88,8 @@ pub(crate) struct BuildWeights {
     pub(crate) work: u64,
     pub(crate) peak_bytes: u64,
     pub(crate) result_bytes: u64,
-    /// 作るパスの節・命令・座標・破線の数の上限と、宣言の鍵の数の上限（木を作る段が容量に使う）
-    pub(crate) shapes: u64,
+    /// 木の節（平らにする段の写し込み）・命令・座標・破線の数の上限と、宣言の鍵の数の上限（木を作る段が容量に使う）
+    pub(crate) nodes: u64,
     pub(crate) verbs: u64,
     pub(crate) coords: u64,
     pub(crate) dashes: u64,
@@ -1361,6 +1361,9 @@ pub(crate) struct Expanded {
     /// 図形の節の数の上限（塗る要素の数）と、節ごとに書く図形の数
     pub(crate) shapes: u64,
     pub(crate) basic: u64,
+    /// 平らにする段が足す節の写しのうち、`shapes` に入らないもの（pattern と marker の型紙ごとの中身の 1 組と、型紙の中の描かない
+    /// 節の、型紙そのものの分。木の節の置き場だけに効く。ADR-247 (3)）
+    pub(crate) copies: u64,
     /// たどる段の積み上げの深さの上限（use の中身は use の段と参照先の段で 2 つ深くなる）
     pub(crate) depth: u64,
     /// 群になりうる要素の数（木の群の表の上限。ADR-117）
@@ -1463,7 +1466,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(filter_fx.saturating_mul(2))
         .saturating_add(image_layers.saturating_mul(2));
     let fuses = filter_fx;
-    let out_bytes = shapes
+    // 木の節の置き場の上限：図形の節と、平らにする段が足す写しの残り
+    let tree_nodes = shapes.saturating_add(e.copies);
+    let out_bytes = tree_nodes
         .saturating_mul(node_size)
         .saturating_add(groups.saturating_mul(GROUP_BYTES))
         .saturating_add(all_effects.saturating_mul(EFFECT_BYTES))
@@ -1772,7 +1777,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         work,
         peak_bytes: peak,
         result_bytes: out_bytes.saturating_add(report_bytes),
-        shapes,
+        nodes: tree_nodes,
         verbs,
         coords,
         dashes,
