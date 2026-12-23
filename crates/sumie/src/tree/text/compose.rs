@@ -21,6 +21,7 @@ use crate::font::OutlineKey;
 use crate::font::fallback::FontSelector;
 use crate::font::name::NameKind;
 use crate::font::set::{FaceId, FontSet};
+use crate::font::sfnt::Table;
 use crate::font::var::Variations;
 use crate::geom::{Point, Rect};
 use crate::math;
@@ -593,8 +594,11 @@ impl<'b> TextMaker<'_, '_, 'b> {
             return Ok(None);
         }
         let round = |v: f64| (v + 0.5).floor();
-        // 高さは、先に 1 em の 16.16 の固定小数に丸める（Chrome と同じ。大きさを掛けてちょうど .5 になる所の向きが決まる）
-        let tall = |v: i32| round(round(f64::from(v) * 65536.0 / upem) / 65536.0 * px);
+        // TrueType の書体の高さは、先に 1 em の 16.16 の固定小数に丸める。CFF の書体は丸めない（Chrome と同じ。大きさを掛けてちょうど .5 に
+        // なる所の向きが決まる）
+        let fixed = face_data.table(Table::Glyf).is_some();
+        let em = |v: i32| if fixed { round(f64::from(v) * 65536.0 / upem) / 65536.0 } else { f64::from(v) / upem };
+        let tall = |v: i32| round(em(v) * px);
         let (mut up, down) = (tall(heights.ascent), tall(heights.descent));
         if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
             up += round((up + down) * 0.15);

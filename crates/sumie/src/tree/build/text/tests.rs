@@ -213,10 +213,14 @@ fn text_in_templates() {
 
 /// 文書の `text` ごとの外接矩形（たどる順）。
 fn boxes(src: &str) -> Vec<Rect> {
+    boxes_with(&noto(), src)
+}
+
+fn boxes_with(set: &FontSet, src: &str) -> Vec<Rect> {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let mut out = Vec::new();
-    d.each_text_box(&noto(), &budget, &mut |_, [b, _]| out.push(b)).unwrap();
+    d.each_text_box(set, &budget, &mut |_, [b, _]| out.push(b)).unwrap();
     out
 }
 
@@ -301,12 +305,17 @@ fn small_letters_far_from_the_origin_have_boxes() {
     assert!(b.x0 < 500_002.01 && b.x1 > 500_002.1 && b.y0 < 4_649_775.9 && b.y1 > 4_649_776.0, "{b:?}");
 }
 
-/// 箱の高さは、1 em の 16.16 の固定小数に丸めてから大きさを掛け、画面の px で四捨五入する：ちょうど .5 になる所の向きが決まる
-/// （Chrome と同じ。Noto Sans は上 1.069・下 0.293）。
+/// 箱の高さは、TrueType の書体では 1 em の 16.16 の固定小数に丸めてから大きさを掛け、画面の px で四捨五入する。CFF の書体では丸めない：
+/// ちょうど .5 になる所の向きが決まる（Chrome と同じ。Noto Sans は上 1.069・下 0.293、CFF の試験の書体は上 1・下 0.2）。
 #[test]
 fn box_heights_round_from_the_fixed_point_of_the_em() {
     let b = boxes(&svg("<text y='600' font-size='500'>a</text>"))[0];
     assert_eq!((b.y0, b.y1), (600.0 - 535.0, 600.0 + 146.0));
+    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/CFF-and-SBIX.otf")).unwrap();
+    let source = FontSource { key: FontKey([9; 32]), data: Arc::new(data) };
+    let cff = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
+    let b = boxes_with(&cff, &svg("<text y='600' font-size='62.5' font-family='CFF Outlines and SBIX'>A</text>"))[0];
+    assert_eq!((b.y0, b.y1), (600.0 - 63.0, 600.0 + 13.0));
 }
 
 /// 文字の中の要素の mix-blend-mode は、外の群を隔てる印にならない（外の群は背景と混ざる）。図形の混ぜ方と、文字の `text` 自身の混ぜ方は隔てる。
