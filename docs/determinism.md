@@ -387,7 +387,8 @@ clippy の `disallowed-methods` で禁じる。
     ふつうの字と同じに扱うもの（ハングルの埋め草 4 字と速記の制御 4 字。`font::fallback::counts`）、タイ文字の下の母音を並べるクラス 3、字形の `cluster` の番号の決まり、
     古いタイ文字の書体の形の表（`thai_form`。27 組 × 2）と替える順・
     空白とハイフン 16 字の幅（`space`。1/3 em などを割り切るため em を 720 に分ける）・約物の分類の字と、墨の箱の境（1/2 と 1/4）、4 字をそろえる決まり、組の表、
-    `trim-start` の頭の決まり、分類の `locl` を引く種類（`trim::locl_script`）・
+    `trim-start` の頭の決まり、分類の `locl` を引く種類（`trim::locl_script`）、詰めをやめる feature の 9 つの名前（`trim::OWN_WIDTHS`）と
+    `proportional-width`・
     小型の大文字の倍率 0.7 と値ごとの扱い（`CapsWay` の表と、`unicase` を `smcp` で代えずに合成することも）・小型の大文字の書体の選び（`FontSelector::pick_by`）と大小の境の決まり・続けて組む並びの頭の結合の記号の扱い・ギリシャ語の大文字の決まり（落とす記号・分音記号を足す所・`ή` 1 字）
 
   - 組版の上限（M5 の単位 O・K・H）：まだ

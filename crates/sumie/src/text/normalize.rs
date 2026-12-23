@@ -275,7 +275,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     /// - 分けなかった「ำ」（U+0E33・U+0EB3。AAT の書体と、「า」か輪を持たない書体）は、自分の番号で始まる
     /// - U+200B のような、まとまりが必ず切れる字の後ろの結合の記号は、前の番号を続ける
     ///
-    /// `letter-spacing` だけは、番号の最初の字が BMP の Default_Ignorable か U+FFFC なら足さない（L が見る）。
+    /// `letter-spacing` だけは、番号の最初の字が BMP の Default_Ignorable か U+FFFC なら足さず、つながる文字の区切り
+    /// （[`marks::CURSIVE`](super::shaped::marks::CURSIVE)）では、語の間も入る空白の番号にだけ足す（L が見る）。
     pub(crate) fn put_cluster(
         &mut self,
         chars: &[CasedChar],

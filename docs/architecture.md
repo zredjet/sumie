@@ -1378,10 +1378,16 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 字形の `cluster`（`RunGlyph::cluster`。位置と回転を一緒に受け、`textLength` の配りと字の間の単位になる続きの番号）は、書体を選ぶまとまり
     （UAX #29）とは少し違う：U+200C、ハングルの音節、AAT の書体の「ำ」は自分の番号で始まり、U+200B などの後ろの結合の記号は前の番号を
     続ける（`Normalizer::put_cluster`。Chrome の `textLength` の配りの実測）。`textLength` は、どの番号にも同じに配る。`letter-spacing` は、番号の
-    最初の字が BMP の見えない字（Default_Ignorable。U+200C も、幅のあるハングルの埋め草も）か U+FFFC なら、足さない（幅が 0 かは見ない）
+    最初の字が BMP の見えない字（Default_Ignorable。U+200C も、幅のあるハングルの埋め草も）か U+FFFC なら、足さない（幅が 0 かは見ない）。つながる文字の区切り
+    （`marks::CURSIVE`。`10` ＋ U+202F ＋ `000` のような、U+202F と数字だけの続きも、モンゴル文字の区切りになって入る）では、語の間も入る空白の
+    番号にだけ足す（`textLength` は、この区切りでも全部の番号に配る）
   - 約物の詰め（`text::trim`）は、字の分類と、前後の組の表だけで印を付ける。`、。，．：；` と引用符の分類は、書体の字形の墨の箱（`locl` と合成の
     太字・斜体と、可変の差分のあと）で決まる。その `locl` は、区切りの種類でなく、言語の札で決まる種類で引く（`trim::locl_script`）。隣の字の
-    分類も、詰める字を描く書体で見る。`tspan` と `apart` の境はまたぎ、`x`・`y` の付いた字の前ではまたがない
+    分類も、詰める字を描く書体で見る。`tspan` と `apart` の境はまたぎ、`x`・`y` の付いた字の前ではまたがない。詰める字の値の組が、字の
+    幅を自分で決めていれば（`font-feature-settings` の `halt`・`hwid`・`palt`・`pwid`・`qwid`・`twid`・`valt`・`vhal`・`vpal` のどれかが、
+    後に書いた値で 0 でないか、`font-variant-east-asian` に `proportional-width` があれば）、印を付けない（`trim-start` の頭も）。隣の字の
+    組と、書体がその feature を持つかは見ない。書体の `GPOS` に `chws` があるときの決まり（Chrome は `halt` で詰めずに `chws` を当てる）は、
+    `halt` を当てる側（H の後半）が見る
   - 小型の大文字（`text::caps`）：書体の feature で 3 つに分かれる（`CapsWay`）。値の feature があれば全部の字に当て、なくても代わりの feature
     （`petite-caps` の `smcp` など）があれば、それを当てて、大文字にすると変わる字の境で切る。どちらもなければ、大文字に写した字を
     0.7 倍で組む（値によっては、写さずに 0.7 倍だけ、またはそのまま）。あるかは、`GSUB` の文字の種類の既定の LangSys で見る（`morx` で組む書体でも）。

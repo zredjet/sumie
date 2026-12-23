@@ -27,7 +27,8 @@ pub(crate) mod marks {
     /// 警告：カラーの絵文字がある（色の絵は描かない）
     pub(crate) const WARN_EMOJI: u32 = 1 << 6;
     /// つながる文字（アラビア・シリア・モンゴル・パスパ・ンコ・マンダ・ロヒンギャ）の区切り。字の間（`letter-spacing`）を入れるのは、
-    /// 語の間（`word-spacing`）も入る空白の後ろだけ（Chrome 159 の実測。数字や記号の後ろにも入らない）
+    /// 語の間（`word-spacing`）も入る空白の後ろだけ（Chrome 159 の実測。数字や記号の後ろにも入らない）。`10` ＋ U+202F ＋ `000` のような、U+202F と
+    /// 数字だけの続きも、モンゴル文字の区切りになるので、ここに入る
     pub(crate) const CURSIVE: u32 = 1 << 7;
 }
 
@@ -79,7 +80,8 @@ pub(crate) struct RunGlyph {
     /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受け、
     /// `textLength` の配りと字の間の単位になる）。UAX #29 のまとまりとは少し違う（U+200C は自分の番号で始まるなど。
     /// `text::normalize::Normalizer::put_cluster`）。`textLength` はどの番号にも配る。`letter-spacing` は、番号の最初の字が BMP の
-    /// Default_Ignorable か U+FFFC なら足さない（字形の幅は見ない。Chrome 159）
+    /// Default_Ignorable か U+FFFC なら足さない（字形の幅は見ない。Chrome 159）。[`marks::CURSIVE`] の区切りでは、語の間も入る空白の
+    /// 番号にだけ足す
     pub(crate) cluster: u32,
     /// 字形を作った字（同じく、もとの字の番号）
     pub(crate) source: u32,
