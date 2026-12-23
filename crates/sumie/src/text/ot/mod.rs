@@ -6,7 +6,8 @@
 //! 3. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
 //! 4. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → GPOS に `kern` がなければ `kern` →
 //!    `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、`kern` の
-//!    後、`drop_mark_advances` の前：後に置くと、送りのない記号にも足してしまう。`finish` の後では、記号の位置がずれる
+//!    後、`drop_mark_advances` の前：後に置くと、送りのない記号にも足してしまう。`finish` の後では、記号の位置がずれる。文字の種類によっては、
+//!    `drop_mark_advances` を `place` の前に呼ぶ（[`gpos::MarkWidths`]）
 //!
 //! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
 //! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。

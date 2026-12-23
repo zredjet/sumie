@@ -198,15 +198,16 @@ impl<'a> LayoutTable<'a> {
     }
 }
 
-/// 名前（4 バイト）と `Offset16` の記録の並び（`at` に数）から、`tags` の順に探し、初めに見つかったものの指す所。位置は `d` の頭から。
+/// 名前（4 バイト）と `Offset16` の記録の並び（`at` に数）から、`tags` の順に探し、初めに見つかったものの指す所。位置は `d` の頭から。指す所が
+/// 0 か表の外なら空：名前があればそこで決まり、次の名前には進まない（HarfBuzz と同じ）。
 fn first_tagged<'a>(budget: &Budget<'_>, d: &'a [u8], at: usize, tags: &[Tag]) -> Result<Option<&'a [u8]>, Error> {
     let records = Records::new(d, at.saturating_add(2), u16_at(d, at).map_or(0, usize::from), 6);
     for tag in tags {
         budget.spend(cost::OP_STEP)?;
         let i = search_records(budget, &records, |r| r.first_chunk::<4>().is_some_and(|t| *t < tag.0))?;
         let own = records.get(i).filter(|r| r.first_chunk::<4>() == Some(&tag.0));
-        if let Some(found) = own.and_then(|r| tail(d, offset16_at(r, 4)?)) {
-            return Ok(Some(found));
+        if let Some(r) = own {
+            return Ok(Some(offset16_at(r, 4).and_then(|to| tail(d, to)).unwrap_or(&[])));
         }
     }
     Ok(None)

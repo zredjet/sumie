@@ -388,11 +388,27 @@ fn block_end(lines: &[&str], at: usize) -> usize {
 }
 
 /// `src` のループと、並びを順に見る口のうち、中で手間も歩数も払わず、すぐ上に「手間：」の注（だれが払うか・なぜ払わなくてよいか）もない
-/// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。
+/// ものの行。`text::ot` の外の 2 分の探索（`lower_bound`）も拾う。書き忘れを拾う目安で、払いがまれな枝の中だけにあるものや、ここにない口は
+/// 見逃す：足りているかは、手間の控えと `searches_pay_first` などが見る。
 fn unpaid(src: &str) -> Vec<String> {
     const PAYS: [&str; 5] = [".spend(", "steps.take", "take_steps(", "take_light(", "take_subtable("];
-    const WALKS: [&str; 8] =
-        [".any(", ".all(", ".find(", ".find_map(", ".position(", ".for_each(", ".fold(", ".rposition("];
+    const WALKS: [&str; 15] = [
+        ".any(",
+        ".all(",
+        ".find(",
+        ".find_map(",
+        ".position(",
+        ".rposition(",
+        ".for_each(",
+        ".try_for_each(",
+        ".fold(",
+        ".try_fold(",
+        ".count()",
+        ".max_by_key(",
+        ".min_by_key(",
+        ".max_by(",
+        ".min_by(",
+    ];
     let lines: Vec<&str> = src.lines().take_while(|l| *l != "#[cfg(test)]").collect();
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {

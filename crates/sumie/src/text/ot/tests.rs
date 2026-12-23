@@ -327,6 +327,8 @@ fn combining_characters_lose_their_advance_without_gpos() {
         if matches!(c, '\u{fe0f}' | '\u{e0100}') {
             let after = seen(format!("b{c}{c}\u{301}"));
             assert_eq!(after, [b, (4, 512, [0, 0]), (4, 0, [-512, 0]), gone]);
+            let third = seen(format!("b{c}{c}{c}\u{301}"));
+            assert_eq!(third, [b, (4, 512, [0, 0]), (4, 0, [-512, 0]), (4, 0, [-512, 0]), gone]);
         }
     }
     let joined = |rest: Vec<u16>| {

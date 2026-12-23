@@ -1,14 +1,14 @@
 //! 計画の試験：文字の種類・言語の選び方、いつも当てる feature、可変の条件、字の範囲、段、頭打ち。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
-use sumie_testkit::font_gen::ot::{KernPairs, LangSys, LayoutSpec, Lookup, Script, Spec, Sub, VariationRow};
+use sumie_testkit::font_gen::ot::{KernPairs, LangSys, LayoutSpec, Lookup, Script, Spec, Sub, VariationRow, lettered};
 
 use super::{FontFeature, wanted};
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::error::Stage;
 use crate::font::sfnt::Tag;
-use crate::text::ot::tests::{PLAIN, TEST, Try, glyphs, glyphs_by, shape, single};
+use crate::text::ot::tests::{CHARS, PLAIN, TEST, Try, glyphs, glyphs_by, shape, shape_font, single};
 
 fn lang(required: Option<u16>, features: &[u16]) -> LangSys {
     LangSys { required, features: features.to_vec() }
@@ -63,6 +63,25 @@ fn scripts_and_languages_fall_back() {
     for default in [None, Some(lang(None, &[1]))] {
         let s = spec(vec![named(default)]);
         assert_eq!((by(&s, &[*b"grek"], &[]), by(&s, &[*b"grek"], &[*b"ELL "])), ("13.0".into(), "12.0".into()));
+    }
+}
+
+/// 名前が一覧にあれば、指す所がなくても（0 か表の外）そこで決まり、次の名前には進まない（0 の値は `hb-shape` 15.2.0 と同じ。表の外なら、本家は
+/// 表を丸ごと使わない）。
+#[test]
+fn a_name_that_points_nowhere_applies_nothing() {
+    let script = |tag, langs| Script { tag, default: Some(lang(None, &[0])), langs };
+    let named = script(*b"DFLT", vec![(*b"dflt", lang(None, &[0]))]);
+    let spec = table(vec![named, script(*b"latn", vec![])], &[(TEST, vec![0])], marked(1));
+    let font = spec.tables(lettered(&CHARS, 24)).build();
+    assert_eq!(shape_font(font.clone(), "a", false)[0].0, 10);
+    for tag in [b"DFLT", b"dflt"] {
+        for to in [0u16, 60_000] {
+            let mut broken = font.clone();
+            let at = broken.windows(4).position(|w| w == tag).unwrap();
+            broken[at + 4..at + 6].copy_from_slice(&to.to_be_bytes());
+            assert_eq!(shape_font(broken, "a", false)[0].0, 1, "{} → {to}", String::from_utf8_lossy(tag));
+        }
     }
 }
 

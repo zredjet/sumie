@@ -38,8 +38,9 @@ struct Link {
 
 impl Plain for Link {}
 
-/// どの字形を、送りを 0 にする記号とみるか（文字の種類ごとに H が決める。`hb-shape` 15.2.0 の動き：タイ・チベット・ミャンマー・シンハラ・
-/// ジャワは `by_class` だけ、ハングルは `by_char` だけ、デーヴァナーガリー・クメールはどちらもしない。ラテン・ラオなどは両方）。
+/// どの字形を、送りを 0 にする記号とみるか（文字の種類ごとに H が決める。`hb-shape` 15.2.0 の動き：ラテン・ギリシャ・漢字などは両方、ハングルは
+/// `by_char` だけ、デーヴァナーガリー・クメールなどはどちらもしない、タイ・ラオ・チベット・ミャンマー・シンハラ・ジャワなどは `by_class` だけ）。
+/// `by_class` だけの種類のうち、タイとラオのほかは、[`Placing::place`] の前に 0 にする（GPOS が足した送りは残る）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkWidths {
     /// GDEF の分類が記号の字形
@@ -140,7 +141,8 @@ impl<'g, 'b> Placing<'g, 'b> {
 
     /// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
     /// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの
-    /// 始めのものも 0 にする（HarfBuzz を動かした結果と同じ）。
+    /// 始めのものも 0 にする（HarfBuzz を動かした結果と同じ）。ふつうは [`Placing::kern`] のあとに、文字の種類によっては
+    /// [`Placing::place`] の前に呼ぶ（[`MarkWidths`]）。
     pub(crate) fn drop_mark_advances(
         &mut self,
         budget: &Budget<'_>,
