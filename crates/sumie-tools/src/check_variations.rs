@@ -37,7 +37,7 @@ use sumie::fuzzing::{Check, GlyphState, VarAsk, VarGlyph, font_variations};
 use sumie::{FontKey, FontSource};
 use sumie_testkit::font_gen::naive::{Answer, varied};
 use sumie_testkit::font_gen::naive_var::{Ask, Counts, Style, VarFace};
-use sumie_testkit::font_gen::var_mix::{Mixed, mixed};
+use sumie_testkit::font_gen::var_mix::{Mixed, PLACE, TABLE, excluded, mixed};
 use sumie_testkit::jsonl::Line;
 
 use crate::check_outlines::{Builder, Contour, Point, from_sumie};
@@ -52,6 +52,11 @@ const NEAR_MIXED: f64 = 0.06;
 
 /// 丸めの分かれ目とみる、差分の半分からの近さ（単位）。重みは 16.16 なので、差分 900 で 0.014 までずれる。
 const TIE: f64 = 0.02;
+
+/// 受ける分かれ目の数：この数の字形に 1 つと、あと [`FEW_TIES`]（乱数の形で見た割合は 30 万字形に 1 つほど。それより多ければ、丸めの順の差でなく、
+/// 半分のきわだけの誤りを疑う）。
+const GLYPHS_PER_TIE: usize = 100_000;
+const FEW_TIES: usize = 2;
 
 fn near_half(v: f64) -> bool {
     (v - v.floor() - 0.5).abs() <= TIE
@@ -308,6 +313,9 @@ impl Tally {
             if samples.len() < 4 {
                 samples.push(format!("{at}（{place}）{detail}"));
             }
+        }
+        // 分かれ目は、あとから 1 つずつ見られるように一覧に残す
+        if !kind.explained() || kind == Kind::Tie {
             self.line(at, place, kind, detail);
         }
     }
@@ -346,7 +354,11 @@ impl Tally {
             return Err("読んだ字形が 1 つもない（--fonts・--list・--filter を確かめる）".into());
         }
         let unexplained: usize = self.kinds.iter().filter(|(k, _)| !k.explained()).map(|(_, n)| n).sum();
+        let ties = self.kinds.get(&Kind::Tie).copied().unwrap_or(0);
         match (unexplained, self.errors.len()) {
+            (0, 0) if ties > self.glyphs / GLYPHS_PER_TIE + FEW_TIES => {
+                Err(format!("丸めの分かれ目が多すぎる：字形 {} に {ties}（--out の一覧を見る）", self.glyphs))
+            }
             (0, 0) => Ok(()),
             (n, e) => Err(format!("理由の分からない違い {n}・誤り {e}")),
         }
@@ -357,7 +369,10 @@ impl Tally {
 fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most: u32, near: f64) -> Tally {
     let mut t = Tally { places: 1, ..Tally::default() };
     let face = format!("{name}#{index}");
-    let Ok(font) = FontRef::from_index(data, index) else { return t };
+    let Ok(font) = FontRef::from_index(data, index) else {
+        t.errors.push(format!("{face}：skrifa が開けない"));
+        return t;
+    };
     let source = FontSource { key: FontKey([0; 32]), data: data.clone() };
     let settings = place.1.iter().map(|(tag, v)| (Tag::new(tag), *v as f32));
     let location: Location = font.axes().location(settings);
@@ -380,6 +395,10 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
         optical: ask.optical,
         settings: &ask.settings,
     }];
+    let read_again = naive.as_ref().map(|n| n.coords(&ask));
+    if read_again.as_ref() != Some(&coords) {
+        t.add(&face, &place.0, Kind::Coords, format!("{coords:?} と、読み直しの {read_again:?}"));
+    }
     let mut first = true;
     let read = font_variations(&source, Some(index), &list, 0..glyphs.min(most), &sumie::Never, &mut |g: &VarGlyph<
         '_,
@@ -495,8 +514,13 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
     t.glyphs = read.glyphs;
     if let Check::Violation(what) = read.check {
         t.errors.push(format!("{face}（{}）：{what}", place.0));
-    } else if read.glyphs == 0 {
-        t.errors.push(format!("{face}（{}）：sumie は読まない", place.0));
+    } else if read.glyphs != glyphs.min(most) as usize {
+        t.errors.push(format!(
+            "{face}（{}）：字形 {} のうち、sumie が読んだのは {}",
+            place.0,
+            glyphs.min(most),
+            read.glyphs
+        ));
     }
     t
 }
@@ -541,7 +565,7 @@ impl Spread {
     fn add(&mut self, m: &Mixed) {
         for place in &m.places {
             let mut all = m.traits.clone();
-            all.push(("当てる値", place.0));
+            all.push((PLACE, place.0));
             all.sort_unstable();
             for (k, a) in all.iter().enumerate() {
                 *self.values.entry(a.0).or_default().entry(a.1).or_default() += 1;
@@ -552,18 +576,14 @@ impl Spread {
         }
     }
 
-    /// 2 軸の掛け合わせのうち、1 度も出なかったもの（出しようのないものは除く）。
+    /// 軸の表の全部の値の、2 軸の掛け合わせのうち、1 度も出なかったもの（一緒に出ようのないものは除く）。
     fn missing(&self) -> Vec<String> {
-        let all: Vec<_> = self.values.iter().flat_map(|(a, v)| v.keys().map(move |v| (*a, *v))).collect();
+        let mut all: Vec<_> = TABLE.iter().flat_map(|(a, v)| v.iter().map(move |v| (*a, *v))).collect();
+        all.sort_unstable();
         let mut out = Vec::new();
         for (k, a) in all.iter().enumerate() {
-            for b in all[k + 1..].iter().filter(|b| b.0 != a.0) {
-                let never = |x: &str, y: &str| [a.1, b.1] == [x, y] || [a.1, b.1] == [y, x];
-                let none = a.1 == "ない" || b.1 == "ない";
-                // 折れ点は avar の、実体は名前つきの実体のある書体にだけある
-                let bends = none && [a.0, b.0].contains(&"avar") && [a.1, b.1].contains(&"折れ点の両側");
-                let instance = never("ない", "実体") && [a.0, b.0].contains(&"実体");
-                if !self.pairs.contains_key(&[*a, *b]) && !bends && !instance {
+            for b in all[k + 1..].iter().filter(|b| b.0 != a.0 && !excluded(*a, **b)) {
+                if !self.pairs.contains_key(&[*a, *b]) {
                     out.push(format!("{}={} × {}={}", a.0, a.1, b.0, b.1));
                 }
             }
@@ -644,14 +664,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         files.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(part)));
     }
     let most = num_arg::<u32>(args, "--glyphs", 65_536)?;
-    let (jobs, mut faces) = (num_arg::<usize>(args, "--jobs", 4)?.max(1), 0usize);
+    let (jobs, mut faces, mut closed) = (num_arg::<usize>(args, "--jobs", 4)?.max(1), 0usize, 0usize);
     // 仕事は（書体, 軸の値の組）ごとに分ける
     let mut work = Vec::new();
     for path in &files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let data = Arc::new(std::fs::read(path).map_err(|e| format!("{name}：{e}"))?);
         for index in 0..face_count(&data) {
-            let Ok(font) = FontRef::from_index(&data, index) else { continue };
+            let Ok(font) = FontRef::from_index(&data, index) else {
+                closed += 1;
+                continue;
+            };
             if font.fvar().is_err() || font.glyf().is_err() {
                 continue;
             }
@@ -659,6 +682,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             work.extend(places(&font).into_iter().map(|p| (name.clone(), data.clone(), index, p)));
         }
     }
+    println!("skrifa が開けない書体 {closed}（照らさない）");
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..jobs {
@@ -752,23 +776,28 @@ mod tests {
         assert!(mixed(7).data == mixed(7).data && mixed(7).data != mixed(8).data);
     }
 
-    /// 出なかった掛け合わせを見つける。折れ点と実体は、`avar` と名前つきの実体のない書体では出ようがない。
+    /// 軸の表の値が 1 つも出なければ、その値の掛け合わせが全部「出なかったもの」になる。一緒に出ようのないものは数えない。
     #[test]
-    fn missing_pairs_are_found() {
-        let of = |traits: Vec<(&'static str, &'static str)>, places: &[&'static str]| Mixed {
-            data: Vec::new(),
-            traits,
-            places: places.iter().map(|p| (*p, Vec::new())).collect(),
-            css: Vec::new(),
+    fn missing_values_are_found() {
+        let of = |keep: &dyn Fn(&str, &str) -> bool| {
+            let mut s = Spread::default();
+            let all: Vec<_> = TABLE.iter().flat_map(|(a, v)| v.iter().map(move |v| (*a, *v))).collect();
+            for (k, a) in all.iter().enumerate() {
+                for b in all[k + 1..].iter().filter(|b| b.0 != a.0 && keep(a.0, a.1) && keep(b.0, b.1)) {
+                    let mut pair = [*a, *b];
+                    pair.sort_unstable();
+                    s.pairs.insert(pair, 1);
+                }
+            }
+            s.missing()
         };
-        let mut s = Spread::default();
-        s.add(&of(vec![("avar", "ない"), ("実体", "ある")], &["端", "実体"]));
-        s.add(&of(vec![("avar", "曲げる"), ("実体", "ない")], &["端", "折れ点の両側"]));
-        let missing = s.missing();
-        assert_eq!(missing.len(), 4, "{missing:?}");
-        s.add(&of(vec![("avar", "曲げる"), ("実体", "ある")], &["実体", "折れ点の両側"]));
-        s.add(&of(vec![("avar", "ない"), ("実体", "ない")], &["端"]));
-        assert_eq!(s.missing(), Vec::<String>::new());
+        assert_eq!(of(&|_, _| true), Vec::<String>::new());
+        let missing = of(&|axis, v| (axis, v) != ("HVAR", "短い写し"));
+        assert!(missing.len() > 30 && missing.iter().all(|m| m.contains("HVAR=短い写し")), "{missing:?}");
+        let missing = of(&|axis, v| (axis, v) != (PLACE, "折れ点の両側"));
+        assert!(!missing.iter().any(|m| m.contains("avar=ない")) && missing.iter().any(|m| m.contains("avar=曲げる")));
+        // 組む側も、表の値を全部出す（1 度も出ない値があれば、`mixed_fonts_match_skrifa` が落ちる）
+        assert!(!Spread::default().missing().is_empty());
     }
 
     #[test]
@@ -802,6 +831,16 @@ mod tests {
         assert_eq!((t.verdict(), t.lines.len()), (Ok(()), 0));
         t.add("a", "b", Kind::Advance, String::new());
         assert!(t.verdict().is_err() && t.lines.len() == 1);
+        // 分かれ目は、字形の数に見合う数までだけ受け、一覧に書く
+        let ties = |glyphs: usize, n: usize| {
+            let mut t = Tally { glyphs, ..Tally::default() };
+            (0..n).for_each(|_| t.add("a", "b", Kind::Tie, String::new()));
+            (t.verdict().is_ok(), t.lines.len())
+        };
+        assert_eq!(
+            [ties(1, 2), ties(1, 3), ties(200_000, 4), ties(200_000, 5)],
+            [(true, 2), (false, 3), (true, 4), (false, 5)]
+        );
         // 受けたずれの大きさは、字形ごとの最大を残す
         let of = |by: f64| Tally { shifted: BTreeMap::from([("a".into(), by)]), ..Tally::default() };
         [2.0, 5.5, 3.0].map(of).into_iter().for_each(|o| t.join(o));
