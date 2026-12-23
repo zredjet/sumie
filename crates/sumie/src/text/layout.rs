@@ -353,10 +353,10 @@ struct Advance {
     words: u32,
 }
 
-/// 区切りの、長さの物差し（ユーザー単位）。
+/// 区切りの、長さの物差し（`unit` だけがユーザー単位で、ほかは画面の px）。
 #[derive(Debug, Clone, Copy)]
 struct Ruler {
-    /// 書体の単位 1 つ
+    /// 書体の単位 1 つ（ユーザー単位）
     unit: f64,
     /// 1 em の大きさ（画面の px。f32）と、1 em の単位の数
     px: f64,
