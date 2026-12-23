@@ -9,7 +9,7 @@
 //! - `font-family` に書いた 2 つ目からの書体は、自分の寸法でなく、主な書体の寸法で決まる。代わりの書体は自分の寸法で決まる
 //! - `opsz` と `trak` は、倍率を掛ける前の大きさで決まる（[`super::Shaper`] が `font-size` をそのまま渡す）
 
-use super::{SYNTH, Shaper, TextDocs, TextInput, TextItem, TextStyle, single, synth_marks};
+use super::{MainFont, SYNTH, Shaper, TextDocs, TextInput, TextItem, TextStyle, single, synth_marks};
 use crate::error::Error;
 use crate::font::outline::Outlines;
 use crate::font::var::Variations;
@@ -39,8 +39,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let first = if main == item.face {
             own
         } else {
-            let main_item = TextItem { face: main, substitute: false, ..*item };
-            let at = self.item_coords((docs.book, docs.variations), input, &main_item, style, &numbers)?;
+            let at = self.item_coords((docs.book, docs.variations), input, (main, false), style, &numbers)?;
             let synth = synth_marks(docs.selector.style(main, &font), style);
             self.aspect(docs.variations, (main, at, synth), metric)?
         };
@@ -48,6 +47,29 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let value = if style.adjust_from_font { first } else { f64::from(single(style.adjust)) };
         let scale = value / used;
         Ok(if scale < MOST { scale } else { MOST })
+    }
+
+    /// 値の組 `style` の主な書体。字を描くかによらない（外接矩形の高さと、`font-size-adjust: from-font` の受け継ぎに使う）。書体が 1 つもない集まりでは、番号に意味はない。
+    pub(crate) fn main_font(
+        &mut self,
+        docs: &mut TextDocs<'_, 'a, 'b>,
+        input: &TextInput<'_>,
+        style: &TextStyle,
+    ) -> Result<MainFont, Error> {
+        let numbers = docs.book.numbers(input, docs.selector, style)?;
+        let font = numbers.font(input, docs.selector, style)?;
+        let face = font.main;
+        let coords = self.item_coords((docs.book, docs.variations), input, (face, false), style, &numbers)?;
+        let metric = style.adjust_metric;
+        let (mut scale, mut aspect) = (1.0, 1.0);
+        if metric != AdjustMetric::None {
+            let synth = synth_marks(docs.selector.style(face, &font), style);
+            aspect = self.aspect(docs.variations, (face, coords, synth), metric)?;
+            if !style.adjust_from_font {
+                scale = f64::from(single(style.adjust)) / aspect;
+            }
+        }
+        Ok(MainFont { face, coords, scale: if scale < MOST { scale } else { MOST }, aspect })
     }
 
     /// 書体の寸法（1 em に対する比。いつも正）。

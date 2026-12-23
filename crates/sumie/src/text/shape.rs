@@ -113,6 +113,17 @@ struct Advances<'b> {
 /// 頁の大きさ。
 const PAGE: usize = 256;
 
+/// 値の組の、主な書体（[`Shaper::main_font`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MainFont {
+    pub(crate) face: FaceNo,
+    pub(crate) coords: CoordsNo,
+    /// 文字の大きさに掛ける倍率（`font-size-adjust`）
+    pub(crate) scale: f64,
+    /// `font-size-adjust` の計量の、1 em に対する値（計量がなければ 1）
+    pub(crate) aspect: f64,
+}
+
 /// 組版が読み書きする、文書に 1 つの相手（渡す [`TextInput`] の置き場も、文書に 1 組）。
 pub(crate) struct TextDocs<'r, 'a, 'b> {
     pub(crate) selector: &'r mut FontSelector<'a, 'b>,
@@ -258,7 +269,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 None => None,
             };
             coords.push(match numbers {
-                Some((style, numbers)) => self.item_coords((book, variations), input, item, style, &numbers)?,
+                Some((style, numbers)) => {
+                    self.item_coords((book, variations), input, (item.face, item.substitute), style, &numbers)?
+                }
                 None => CoordsNo(0),
             })?;
         }
@@ -285,7 +298,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
             budget.spend(cost::ITEM)?;
             let Some(style) = input.style(item.style) else { break };
             let numbers = docs.book.numbers(input, docs.selector, style)?;
-            let coords = self.item_coords((docs.book, docs.variations), input, item, style, &numbers)?;
+            let coords =
+                self.item_coords((docs.book, docs.variations), input, (item.face, item.substitute), style, &numbers)?;
             self.shape_item(docs, input, &items, (item, coords, item.chars), &[], &mut out)?;
         }
         Ok(out)
@@ -301,25 +315,25 @@ impl<'a, 'b> Shaper<'a, 'b> {
         &mut self,
         (book, variations): (&StyleBook<'b>, &mut Variations<'b>),
         input: &TextInput<'_>,
-        item: &TextItem,
+        (face, substitute): (FaceNo, bool),
         style: &TextStyle,
         numbers: &StyleNumbers,
     ) -> Result<CoordsNo, Error> {
-        let Some(parts) = self.parts(item.face)? else { return Ok(CoordsNo(0)) };
+        let Some(parts) = self.parts(face)? else { return Ok(CoordsNo(0)) };
         // 文字の大きさで変わるのは `opsz` の軸だけ
         let optical = style.optical && parts.optical;
         if !parts.varies {
             return Ok(CoordsNo(0));
         }
-        let kinds = (style.posture as u32) << 2 | u32::from(optical) << 1 | u32::from(item.substitute);
+        let kinds = (style.posture as u32) << 2 | u32::from(optical) << 1 | u32::from(substitute);
         let [weight, stretch, angle, size] =
             [style.weight, style.stretch, style.angle, style.size].map(|n| (single(n) + 0.0).to_bits());
-        let key = [item.face.0, numbers.axes, kinds, weight, stretch, angle, if optical { size } else { 0 }];
+        let key = [face.0, numbers.axes, kinds, weight, stretch, angle, if optical { size } else { 0 }];
         if let Some(known) = self.places.get(&key)? {
             return Ok(known);
         }
         let spec = FontSpec { variations: book.axis_values(numbers), ..input.spec(style, numbers.fallback) };
-        let no = variations.locate(item.face, parts.face, &spec, item.substitute)?;
+        let no = variations.locate(face, parts.face, &spec, substitute)?;
         self.places.put(no)?;
         Ok(no)
     }

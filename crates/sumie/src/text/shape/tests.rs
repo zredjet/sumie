@@ -1136,6 +1136,53 @@ fn size_adjust_of_later_families_follows_the_main_font() {
     assert_eq!((small.first(), small.last()), (Some(&(0, 0.7)), Some(&(0, 2.5))));
 }
 
+/// 主な書体の口：字を描かない書体でも、番号・座標・倍率・寸法を答える（外接矩形の高さと、`from-font` の受け継ぎに使う）。
+#[test]
+fn the_main_font_answers_without_a_run() {
+    use sumie_testkit::font_gen::{VarData, fvar, hvar, var_store};
+    let store = var_store(
+        1,
+        &[vec![[0, 1 << 14, 1 << 14]]],
+        &[VarData { regions: vec![0], words: 1, long: false, rows: vec![vec![0]; 8] }],
+    );
+    let varying = |font: FontBuilder| {
+        font.table(b"fvar", fvar(&[(*b"wght", [400 << 16, 400 << 16, 900 << 16])], &[])).table(b"HVAR", hvar(&store))
+    };
+    let next = char_font("Next", "Regular", 400, "bx").with_glyf(
+        &[vec![], boxed(Some([0, 0, 500, 700])), boxed(Some([0, 0, 500, 800])), vec![], vec![], vec![]],
+        false,
+    );
+    let set = font_set(&[varying(boxes("ax", &[Some([0, 0, 500, 700]), Some([0, 0, 500, 400])])), next]);
+    let main = |families: &[&str], set_style: &dyn Fn(&mut TextStyle)| {
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", |s| set_style(s));
+        doc.text(s, "b");
+        let b = budget();
+        let none = FamilyNames::new(&b);
+        let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+        let mut docs = TextDocs {
+            selector: &mut FontSelector::new(&b, &set, fallbacks),
+            book: &mut StyleBook::new(&b),
+            variations: &mut Variations::new(&b),
+        };
+        let input = doc.input();
+        let m = Shaper::new(&b, &set).main_font(&mut docs, &input, input.style(s).unwrap()).unwrap();
+        (m.face.0, m.coords.0, m.scale, m.aspect)
+    };
+    let adjust = |value: f64| move |s: &mut TextStyle| (s.adjust_metric, s.adjust) = (AdjustMetric::ExHeight, value);
+    let from = |s: &mut TextStyle| (s.adjust_metric, s.adjust_from_font) = (AdjustMetric::ExHeight, true);
+    // 文の「b」は 2 つ目の書体が描くが、主な書体は並びの初めのまま
+    assert_eq!(main(&["Main", "Next"], &|_| ()), (0, 0, 1.0, 1.0));
+    assert_eq!(main(&["Main", "Next"], &adjust(1.0)), (0, 0, 2.5, 0.4));
+    assert_eq!(main(&["Next", "Main"], &adjust(1.0)), (1, 0, 1.25, 0.8));
+    assert_eq!(main(&["Main"], &adjust(0.0)), (0, 0, 0.0, 0.4));
+    assert_eq!(main(&["Main"], &adjust(1e30)), (0, 0, 65_536.0, 0.4));
+    // `from-font` は、倍率は 1 で、寸法だけを答える
+    assert_eq!(main(&["Main", "Next"], &from), (0, 0, 1.0, 0.4));
+    // 可変の書体は、太さの座標で答える
+    assert_eq!(main(&["Main"], &|s| s.weight = 900.0), (0, 1, 1.0, 1.0));
+}
+
 /// 書体の境をまたぐ合字（Chrome 159 の Gill Sans・Optima など）：足りない字と 1 つのまとまりになった字は、足りない字の書体で描く。
 #[test]
 fn ligatures_across_a_font_border_go_to_the_other_font() {

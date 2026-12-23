@@ -140,7 +140,7 @@ pub fn shape_spans(
 /// - 並びは、字の順に隙間も重なりもなく、字の全部を覆う（書体が 1 つもなければ、並びはない）。まとまりは小さい順で、自分の並びの字を指し、
 ///   初めの字形は並びの初めの字から始まる。もとの字は、全体の字の中
 /// - M6 で描く並びには、字形がない。書体の持たない字の印は、.notdef にだけ付く
-/// - 字形の数は頭打ちの内。1 em・倍率・量も決まった範囲
+/// - 字形の数は頭打ちの内。1 em・倍率・量も決まった範囲。主な書体で描く並びの座標と倍率は、[`Shaper::main_font`] の答えと同じ
 /// - 覚えがあってもなくても、答えは同じ
 /// - 勘定が崩れない・1 回の払いが中止の間隔の内
 pub fn shape_texts(set: &crate::FontSet, style: &crate::StyleDefaults<'_>, spans: &[ItemSpan<'_>]) -> ShapeOutcome {
@@ -203,6 +203,18 @@ fn run_shape_texts<'b>(
         out.work = budget.work().saturating_sub(before);
         if let Some(what) = broken(set, &input, &shaped, out) {
             return Ok(Check::Violation(what));
+        }
+        for r in shaped.runs.as_slice() {
+            let Some(style) = input.style(r.style) else { continue };
+            let main = shaper.main_font(docs, &input, style)?;
+            if !(main.scale >= 0.0 && main.scale <= MOST_SCALE && main.aspect > 0.0 && main.aspect.is_finite()) {
+                return Ok(Check::Violation("主な書体の倍率か寸法がおかしい"));
+            }
+            // 縮めた大文字の倍率は、いつも 0.7
+            let small = r.marks & marks::SMALL != 0;
+            if r.face == main.face && (r.coords != main.coords || !small && r.scale.to_bits() != main.scale.to_bits()) {
+                return Ok(Check::Violation("主な書体の並びの座標か倍率が、主な書体の口の答えと違う"));
+            }
         }
         let again = shaper.shape_text(docs, &input)?;
         if again.glyphs.as_slice() != shaped.glyphs.as_slice() || again.runs.as_slice() != shaped.runs.as_slice() {
