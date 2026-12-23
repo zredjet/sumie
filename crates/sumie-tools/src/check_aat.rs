@@ -216,7 +216,7 @@ struct Job<'a> {
 
 /// 記号のある入力で hb-shape が送りを 0 にした字形は、位置を比べない（書体に記号の位置がなければ、hb-shape は字形の箱で置く。並べ替えと挿入で、
 /// 記号の字形は、もとの字と違うまとまりにも入る）。見えない字の空白の字形 `blank` は、記号のあるまとまりでだけ除く（ほかでは、見えない字の送りが
-/// 0 かを見る）。書体の GDEF が記号とする字形（`classes` が 3）も、送りが 0 なら除く。ほかの字形の送りとずれは比べる：対のカーニングが記号を
+/// 0 かを見る）。書体の GDEF（`classes`）に記号の字形があれば、送りが 0 の字形を全部除く：挿入で、どの字形も記号のクラスに替わりうる。ほかの字形の送りとずれは比べる：対のカーニングが記号を
 /// 飛ばすかは、そこに出る。
 fn drop_marks(got: &mut [Shaped], hb: &[Shaped], text: &str, blank: Option<u32>, classes: &[u8]) {
     let marks: Vec<bool> = text.chars().map(|c| aat_mark(c, false) || aat_mark(c, true)).collect();
@@ -225,11 +225,9 @@ fn drop_marks(got: &mut [Shaped], hb: &[Shaped], text: &str, blank: Option<u32>,
         let to = starts.range(from + 1..).next().copied().unwrap_or(marks.len());
         marks.get(from..to).is_some_and(|m| m.contains(&true))
     };
-    let any = marks.contains(&true);
-    let dropped = |h: &Shaped| {
-        let named = any && (Some(h.glyph) != blank || marked(h.cluster as usize));
-        h.advance[0] == 0 && (named || classes.get(h.glyph as usize) == Some(&3))
-    };
+    let (named, any) = (classes.contains(&3), marks.contains(&true));
+    let dropped =
+        |h: &Shaped| h.advance[0] == 0 && (named || any && (Some(h.glyph) != blank || marked(h.cluster as usize)));
     for (g, h) in got.iter_mut().zip(hb).filter(|(_, h)| dropped(h)) {
         (g.advance, g.offset) = (h.advance, h.offset);
     }
