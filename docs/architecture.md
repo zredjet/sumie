@@ -1490,9 +1490,11 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - 書体にない斜体と太字（合成）は、記号の箱・約物の分類の箱・`font-size-adjust: ex-height` の `x` の上の端に入れる：点（操作点も）ごとに、縦の
     1/4 だけ右へ傾け、太字は傾けたあとの輪郭に太さ 1/32 em の線（角は尖らせ、比の上限 4）を足した箱にする。操作点は太らせない。文字の大きさには
     依らない（Chrome 159 で、手作りの書体の箱の端を 1/1000 em ずつ動かして測った。描くときの太さは大きさで変わる。L）。`cap-height` は合成を見ない
-  - feature の組（`shape::wish`）は、いつも当てる 17 個・`font-kerning`・`optimizeSpeed`・`chws`・`font-variant-*`・`letter-spacing`・小型の大文字・
-    `font-feature-settings` の順に並べ、同じ名前は後のものが勝つ。`letter-spacing` が 0 でなければ `liga`・`clig`・`calt`・`dlig`・`hlig` をやめ、
-    `font-variant-ligatures` に書いた値にも勝つ（`font-feature-settings` だけが勝つ）。`optimizeSpeed` も同じ 5 つをやめるが、書いた値に負ける。
+  - feature の組（`shape::wish`）は、いつも当てる 17 個・`font-kerning`・`chws`・`font-variant-*`・小型の大文字・`font-feature-settings`（名前の順。同じ
+    名前は後の値だけ）・`font-variant-position` の順に並べる。同じものを 2 度求めたら、OpenType の表では後のものが勝ち、`morx` では先のものが勝つ
+    （Chrome 159。`hb-shape` 15.2.0 は、`morx` でも後のもの）。だから `morx` の書体では、値で点けたものは設定で消えず、値で切ったものは設定で戻らない。
+    `letter-spacing` が 0 でなければ `liga`・`clig`・`calt` を切り、`dlig`・`hlig` を点けず、`font-variant-ligatures` に書いた値にも勝つ。
+    `optimizeSpeed` は `liga`・`clig`・`calt` を切るが、書いた値に負ける。もとから当てない `dlig`・`hlig` を「切る」とは求めない
     `frac`・`numr`・`dnom` は両側に数字のある U+2044 だけ、`ljmo`・`vjmo`・`tjmo` は 1 字の音節にならなかった字母の続きだけに当てる
   - 区切りの途中の値：小型の大文字の合成は 0.7 倍（`ShapedRun::scale`）。`font-size-adjust` の倍率も `scale` に入る（`shape::adjust`。縮めた大文字は
     見ない）。`opsz` と `trak` は、倍率を掛ける前の大きさで決まる。`trak` の量は字形の送りに足さず、`ShapedRun::track` と、字形ごとの「自分の後ろに足すか」・

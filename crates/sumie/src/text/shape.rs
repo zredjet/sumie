@@ -547,7 +547,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let mut stopped = false;
         let first = way.parts.first();
         if let Some(morx) = way.parts.morx {
-            let asked = room.asked.as_slice().iter().map(|f| (f.tag.0, f.value));
+            // `wanted` は後のものを残すが、Chrome 159 は、`morx` では先に求めたものを残す（`hb-shape` 15.2.0 は後のもの）
+            let asked = room.asked.as_slice().iter().rev().map(|f| (f.tag.0, f.value));
             let wanted = aat::feature::wanted(budget, asked, way.parts.feat)?;
             let asked = aat::feature::Asked { wanted: wanted.as_slice(), lang: way.lang, ltag: way.parts.ltag };
             let count = way.parts.face.record().glyphs;

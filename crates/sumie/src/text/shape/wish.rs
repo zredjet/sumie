@@ -1,6 +1,7 @@
 //! 区切りに求める feature の組：いつも当てる組・値の組（`font-variant-*`・`font-feature-settings` など）が足すもの・字の範囲だけに当てるもの。
 //!
-//! 同じ名前は後のものが勝つので、この順に並べる。`font-variant-*` と `font-kerning` は `font-feature-settings` より前（CSS Fonts 4 の順）。
+//! Chrome 159 が渡す順に並べる：`font-kerning`・`font-variant-*`・`font-feature-settings`（名前の順。同じ名前は後の値だけ）・`font-variant-position`。
+//! 同じものを 2 度求めたら、OpenType の表では後のものが勝ち、`morx` では先のものが勝つ。
 
 use super::super::caps::CapsWay;
 use super::super::input::{CapsVariant, FeatureValue, Kerning, TextInput, TextRendering, TextStyle, single, variants};
@@ -12,7 +13,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::font::sfnt::Tag;
-use crate::mem::MVec;
+use crate::mem::{MVec, stable_sort};
 use crate::unicode::{Break, Category, Script, props};
 
 /// いつも当てる組（横書きの左から右。HarfBuzz の既定の組のうち、`rand` を除く。`hb-shape` 15.2.0 の動き）。名前の順。
@@ -36,24 +37,32 @@ static ALWAYS_ON: [Tag; 17] = [
     Tag(*b"rvrn"),
 ];
 
-/// `font-variant-ligatures`・`-numeric`・`-east-asian`・`-position` のビットと、当てる feature。
-#[rustfmt::skip]
-static VARIANTS: [(u32, Tag, u32); 29] = [
-    (variants::COMMON_LIGATURES, Tag(*b"liga"), 1), (variants::COMMON_LIGATURES, Tag(*b"clig"), 1),
-    (variants::NO_COMMON_LIGATURES, Tag(*b"liga"), 0), (variants::NO_COMMON_LIGATURES, Tag(*b"clig"), 0),
-    (variants::DISCRETIONARY_LIGATURES, Tag(*b"dlig"), 1), (variants::NO_DISCRETIONARY_LIGATURES, Tag(*b"dlig"), 0),
-    (variants::HISTORICAL_LIGATURES, Tag(*b"hlig"), 1), (variants::NO_HISTORICAL_LIGATURES, Tag(*b"hlig"), 0),
-    (variants::CONTEXTUAL, Tag(*b"calt"), 1), (variants::NO_CONTEXTUAL, Tag(*b"calt"), 0),
-    (variants::LINING_NUMS, Tag(*b"lnum"), 1), (variants::OLDSTYLE_NUMS, Tag(*b"onum"), 1),
-    (variants::PROPORTIONAL_NUMS, Tag(*b"pnum"), 1), (variants::TABULAR_NUMS, Tag(*b"tnum"), 1),
-    (variants::DIAGONAL_FRACTIONS, Tag(*b"frac"), 1), (variants::STACKED_FRACTIONS, Tag(*b"afrc"), 1),
-    (variants::ORDINAL, Tag(*b"ordn"), 1), (variants::SLASHED_ZERO, Tag(*b"zero"), 1),
-    (variants::JIS78, Tag(*b"jp78"), 1), (variants::JIS83, Tag(*b"jp83"), 1),
-    (variants::JIS90, Tag(*b"jp90"), 1), (variants::JIS04, Tag(*b"jp04"), 1),
-    (variants::SIMPLIFIED, Tag(*b"smpl"), 1), (variants::TRADITIONAL, Tag(*b"trad"), 1),
-    (variants::FULL_WIDTH, Tag(*b"fwid"), 1), (variants::PROPORTIONAL_WIDTH, Tag(*b"pwid"), 1),
-    (variants::RUBY, Tag(*b"ruby"), 1), (variants::SUB, Tag(*b"subs"), 1), (variants::SUPER, Tag(*b"sups"), 1),
+/// `font-variant-ligatures` の組：点けるビット・切るビット・feature・もとから当てるか（当てるものは切るときだけ、当てないものは点けるときだけ求める。
+/// `morx` では先に求めたものが勝つので、求めない所を設定が決める）。
+static LIGATURES: [(u32, u32, Tag, bool); 5] = [
+    (variants::COMMON_LIGATURES, variants::NO_COMMON_LIGATURES, Tag(*b"liga"), true),
+    (variants::COMMON_LIGATURES, variants::NO_COMMON_LIGATURES, Tag(*b"clig"), true),
+    (variants::DISCRETIONARY_LIGATURES, variants::NO_DISCRETIONARY_LIGATURES, Tag(*b"dlig"), false),
+    (variants::HISTORICAL_LIGATURES, variants::NO_HISTORICAL_LIGATURES, Tag(*b"hlig"), false),
+    (variants::CONTEXTUAL, variants::NO_CONTEXTUAL, Tag(*b"calt"), true),
 ];
+
+/// `font-variant-numeric`・`-east-asian` のビットと、点ける feature。
+#[rustfmt::skip]
+static VARIANTS: [(u32, Tag); 17] = [
+    (variants::LINING_NUMS, Tag(*b"lnum")), (variants::OLDSTYLE_NUMS, Tag(*b"onum")),
+    (variants::PROPORTIONAL_NUMS, Tag(*b"pnum")), (variants::TABULAR_NUMS, Tag(*b"tnum")),
+    (variants::DIAGONAL_FRACTIONS, Tag(*b"frac")), (variants::STACKED_FRACTIONS, Tag(*b"afrc")),
+    (variants::ORDINAL, Tag(*b"ordn")), (variants::SLASHED_ZERO, Tag(*b"zero")),
+    (variants::JIS78, Tag(*b"jp78")), (variants::JIS83, Tag(*b"jp83")),
+    (variants::JIS90, Tag(*b"jp90")), (variants::JIS04, Tag(*b"jp04")),
+    (variants::SIMPLIFIED, Tag(*b"smpl")), (variants::TRADITIONAL, Tag(*b"trad")),
+    (variants::FULL_WIDTH, Tag(*b"fwid")), (variants::PROPORTIONAL_WIDTH, Tag(*b"pwid")),
+    (variants::RUBY, Tag(*b"ruby")),
+];
+
+/// `font-variant-position` のビットと、点ける feature。
+static POSITIONS: [(u32, Tag); 2] = [(variants::SUB, Tag(*b"subs")), (variants::SUPER, Tag(*b"sups"))];
 
 /// `font-variant-caps` の値に当てる feature（`way` が [`CapsWay::Borrowed`] なら代わりのもの）。
 fn caps_features(caps: CapsVariant, way: CapsWay) -> &'static [Tag] {
@@ -85,40 +94,65 @@ pub(super) fn asked_features(
     out: &mut MVec<'_, FeatureValue>,
 ) -> Result<(), Error> {
     out.clear();
-    budget.spend(cost::OP_STEP.saturating_mul(VARIANTS.len() as u64))?;
+    budget.spend(cost::OP_STEP.saturating_mul((LIGATURES.len() + VARIANTS.len() + POSITIONS.len()) as u64))?;
     let mut add = |tag: Tag, value: u32| out.push(FeatureValue { tag, value });
     match style.kerning {
         Kerning::Auto => {}
         Kerning::Normal => add(Tag(*b"kern"), 1)?,
         Kerning::None => add(Tag(*b"kern"), 0)?,
     }
-    let ligatures = [*b"liga", *b"clig", *b"dlig", *b"hlig", *b"calt"].map(Tag);
-    // 速さを求めれば、合字をやめる（`font-variant-ligatures` に書いた値が勝つ）
-    if style.rendering == TextRendering::OptimizeSpeed {
-        // 手間：決まった数
-        for tag in ligatures {
-            add(tag, 0)?;
-        }
-    }
     add(Tag(*b"chws"), chws.into())?;
-    // 手間：決まった数（上で払った）
-    for &(bit, tag, value) in &VARIANTS {
-        if style.variants & bit != 0 {
-            add(tag, value)?;
+    let has = |bit: u32| style.variants & bit != 0;
+    let (spaced, fast) = (single(style.letter_spacing) != 0.0, style.rendering == TextRendering::OptimizeSpeed);
+    // 手間：決まった数（上で払った。下の 2 つのループも同じ）
+    for &(on, off, tag, usual) in &LIGATURES {
+        // 字の間があれば、書いた値に依らずやめる。速さを求めれば、値を書いていないときだけやめる
+        let stops = spaced || has(off) || fast && !has(on);
+        match (usual, stops) {
+            (true, true) => add(tag, 0)?,
+            (false, false) if has(on) => add(tag, 1)?,
+            _ => {}
         }
     }
-    // 字の間があれば、`font-variant-ligatures` に書いた値に依らずやめる
-    if single(style.letter_spacing) != 0.0 {
-        // 手間：決まった数
-        for tag in ligatures {
-            add(tag, 0)?;
-        }
+    for &(_, tag) in VARIANTS.iter().filter(|v| has(v.0)) {
+        add(tag, 1)?;
     }
     // 手間：多くて 2 つ
     for &tag in caps_features(style.caps, way) {
         add(tag, 1)?;
     }
-    out.append_slice(input.features(style))
+    append_settings(budget, input.features(style), out)?;
+    for &(_, tag) in POSITIONS.iter().filter(|v| has(v.0)) {
+        out.push(FeatureValue { tag, value: 1 })?;
+    }
+    Ok(())
+}
+
+/// `font-feature-settings` の並びを、名前の順に `out` の後ろに足す（同じ名前は後の値だけ。Chrome 159）。
+fn append_settings(
+    budget: &Budget<'_>,
+    settings: &[FeatureValue],
+    out: &mut MVec<'_, FeatureValue>,
+) -> Result<(), Error> {
+    let from = out.len();
+    out.append_slice(settings)?;
+    let own = out.as_mut_slice().get_mut(from..).unwrap_or(&mut []);
+    stable_sort(budget, own, |a, b| a.tag.0 < b.tag.0)?;
+    // 残すものを前へ詰める
+    let mut kept = 0usize;
+    let mut before = None;
+    for k in 0..own.len() {
+        budget.spend(1)?;
+        let Some(&f) = own.get(k) else { break };
+        if before.replace(f.tag) != Some(f.tag) {
+            kept = kept.saturating_add(1);
+        }
+        if let Some(slot) = kept.checked_sub(1).and_then(|k| own.get_mut(k)) {
+            *slot = f;
+        }
+    }
+    out.truncate(from.saturating_add(kept));
+    Ok(())
 }
 
 /// 並び `asked` の、`tag` の終わりの値。

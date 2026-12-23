@@ -400,6 +400,9 @@ fn features_of_each_value_match_chrome() {
         (|s| s.kerning = Kerning::Normal, &[(b"kern", 0)], "-kern"),
         (|s| s.variants = v::TABULAR_NUMS, &[(b"tnum", 0)], ""),
         (|s| s.variants = v::SUPER | v::SLASHED_ZERO, &[], "+zero +sups"),
+        // `font-variant-position` だけは、`font-feature-settings` より後
+        (|s| s.variants = v::SUPER, &[(b"sups", 0), (b"zero", 1)], "+zero +sups"),
+        (|s| s.variants = v::SUB | v::SLASHED_ZERO, &[(b"subs", 0), (b"zero", 0)], "+subs"),
         (|s| s.caps = CapsVariant::SmallCaps, &[], "+smcp"),
         (|s| s.caps = CapsVariant::AllSmallCaps, &[], "+smcp +c2sc"),
         (|s| s.caps = CapsVariant::PetiteCaps, &[], "+pcap"),
@@ -426,6 +429,68 @@ fn features_of_each_value_match_chrome() {
     assert_eq!(both(v::COMMON_LIGATURES), "-calt");
     assert_eq!(both(v::CONTEXTUAL), "-liga -clig");
     assert_eq!(both(v::DISCRETIONARY_LIGATURES), "-liga -clig -calt +dlig");
+}
+
+/// `morx` の書体では、同じ種類の設定は先に求めたものが勝つ：値・設定（名前の順）・`font-variant-position` の順（Chrome 159 で、Hoefler Text・
+/// Apple Chancery・Skia・Zapfino などに同じ組を当てて読んだ。`hb-shape` 15.2.0 は後のものが勝つ）。
+#[test]
+fn earlier_requests_win_in_apple_fonts() {
+    use crate::text::input::variants as v;
+    // 字形 1〜6 は、`liga`（既定で入る）・`dlig`・`tnum`・`pnum`・`sups`・`ordn` が効いていれば 7〜12 になる
+    let one_of = |kind, setting, bit: u32, all: u32| (kind, setting, bit, !all);
+    let features = vec![
+        (1, 2, 1, !0),
+        (1, 3, 0, !1),
+        (1, 4, 2, !0),
+        (1, 5, 0, !2),
+        one_of(6, 0, 4, 12),
+        one_of(6, 1, 8, 12),
+        one_of(10, 0, 0, 48),
+        one_of(10, 1, 16, 48),
+        one_of(10, 3, 32, 48),
+    ];
+    let turn = |g: u16| (aat::BOTH | 4, 1 << (g - 1), aat::lookup(6, &[(g, u32::from(g) + 6)], 2, 16));
+    let morx = aat::morx(&[Chain { default: 1, features, subtables: (1..7).map(turn).collect() }]);
+    let feat = aat::feat(&[(1, 0, vec![2, 3, 4, 5]), (6, 0x8000, vec![0, 1]), (10, 0x8000, vec![0, 1, 3])]);
+    let font = main("abcdef\u{e000}\u{e001}\u{e002}\u{e003}\u{e004}\u{e005}");
+    let set = font_set(&[font.table(b"morx", morx).table(b"feat", feat)]);
+    let on = |bits: u32, spacing: f64, settings: &[(&[u8; 4], u32)]| {
+        let mut doc = Doc::default();
+        doc.features = settings.iter().map(|f| FeatureValue { tag: Tag(*f.0), value: f.1 }).collect();
+        let all = TextRange { from: 0, to: settings.len() as u32 };
+        let s = doc.style(&["Main"], "", |s| (s.features, s.variants, s.letter_spacing) = (all, bits, spacing));
+        doc.text(s, "abcdef");
+        with(&doc, &set, |out| {
+            let names = ["liga", "dlig", "tnum", "pnum", "sups", "ordn"];
+            let shown = out.glyphs.as_slice().iter().zip(names).filter(|(g, _)| g.id.0 > 6);
+            shown.map(|(_, name)| name).collect::<Vec<_>>().join(" ")
+        })
+    };
+    type Row = (u32, f64, &'static [(&'static [u8; 4], u32)], &'static str);
+    let rows: &[Row] = &[
+        (0, 0.0, &[], "liga"),
+        (0, 0.0, &[(b"liga", 0), (b"liga", 1)], "liga"),
+        (0, 0.0, &[(b"liga", 1), (b"liga", 0)], ""),
+        // 字の間・値が切った合字は、設定で戻らない（OpenType の書体では戻る）
+        (0, 2.0, &[(b"liga", 1)], ""),
+        (v::NO_COMMON_LIGATURES, 0.0, &[(b"liga", 1)], ""),
+        (v::COMMON_LIGATURES, 0.0, &[(b"liga", 0)], ""),
+        // もとから当てない合字を「切る」とは求めない
+        (0, 2.0, &[(b"dlig", 1)], "dlig"),
+        (v::NO_DISCRETIONARY_LIGATURES, 0.0, &[(b"dlig", 1)], "liga dlig"),
+        (v::DISCRETIONARY_LIGATURES, 0.0, &[(b"dlig", 0)], "liga dlig"),
+        (v::DISCRETIONARY_LIGATURES, 2.0, &[], ""),
+        // 1 つしか選べない種類。設定どうしは、名前の順で先のもの
+        (v::TABULAR_NUMS, 0.0, &[(b"pnum", 1)], "liga tnum"),
+        (0, 0.0, &[(b"tnum", 1), (b"pnum", 1)], "liga pnum"),
+        (0, 0.0, &[(b"tnum", 1), (b"pnum", 0)], "liga"),
+        (v::SUPER, 0.0, &[], "liga sups"),
+        (v::SUPER, 0.0, &[(b"sups", 0)], "liga"),
+        (v::SUPER | v::ORDINAL, 0.0, &[], "liga ordn"),
+    ];
+    for (k, (bits, spacing, settings, want)) in rows.iter().enumerate() {
+        assert_eq!(on(*bits, *spacing, settings), *want, "{k}");
+    }
 }
 
 /// 両側に数字のある U+2044 だけが分数で、続く分数は間の数字をどちらも使う。初声と中声の続きだけが字母の形になる（`hb-shape` 15.2.0）。
