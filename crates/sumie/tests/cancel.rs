@@ -47,11 +47,15 @@ impl Cancel for From {
     }
 }
 
-/// 太い破線・round の継ぎ目と端・曲線と弧のパスを並べ、use で写した文書（どの段も印を何度も読む重さ）。
-fn heavy_svg() -> String {
+/// 太い破線・round の継ぎ目と端・曲線と弧のパスを並べ、use で写した文書（どの段も印を何度も読む重さ）。`head` は `defs` の前に、`tail` は
+/// 終わりに足す。
+fn heavy_svg(head: &str, tail: &str) -> String {
     let mut s = String::from(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"240\" height=\"180\">\
-         <defs><g id=\"cell\" stroke=\"navy\" stroke-width=\"3\" stroke-dasharray=\"8 5\" stroke-linejoin=\"round\" \
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"240\" height=\"180\">",
+    );
+    s.push_str(head);
+    s.push_str(
+        "<defs><g id=\"cell\" stroke=\"navy\" stroke-width=\"3\" stroke-dasharray=\"8 5\" stroke-linejoin=\"round\" \
          stroke-linecap=\"round\" fill=\"green\" fill-opacity=\"0.5\">",
     );
     for i in 0..60 {
@@ -63,8 +67,21 @@ fn heavy_svg() -> String {
         let (x, y) = ((i % 4) * 60, (i / 4) * 45);
         let _ = write!(s, "<use xlink:href=\"#cell\" x=\"{x}\" y=\"{y}\" transform=\"rotate({} 120 90)\"/>", i * 7);
     }
+    s.push_str(tail);
     s.push_str("</svg>");
     s
+}
+
+/// [`heavy_svg`] に、回した filter の大きな面（最後の写し）と、`use` から `inherit` で受け継ぐ filter（参照の輪の印）を足した文書。
+fn filter_svg() -> String {
+    let head = "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"240\" height=\"180\"><feTurbulence \
+                baseFrequency=\".2\"/><feGaussianBlur stdDeviation=\"2\"/><feBlend in2=\"SourceGraphic\"/></filter>";
+    let mut tail = String::from("<g transform=\"rotate(9 120 90)\"><use xlink:href=\"#cell\" filter=\"url(#f)\"/></g>");
+    let _ = write!(tail, "<g id=\"i\"><rect width=\"9\" height=\"9\" filter=\"inherit\"/></g>");
+    for i in 0..40 {
+        let _ = write!(tail, "<use xlink:href=\"#i\" x=\"{}\" y=\"{}\" filter=\"url(#f)\"/>", i * 5, i * 3);
+    }
+    heavy_svg(head, &tail)
 }
 
 /// 計画を全体（`rect` が None）か範囲で描いた画素。
@@ -118,7 +135,16 @@ fn check_stage(name: &str, run: Stage<'_>) {
 
 #[test]
 fn stages_stop_when_cancelled() {
-    let svg = heavy_svg();
+    stages_stop(&heavy_svg("", ""));
+}
+
+/// filter のある文書でも（層・面の写し・filter の参照のたどり）。
+#[test]
+fn filter_stages_stop_when_cancelled() {
+    stages_stop(&filter_svg());
+}
+
+fn stages_stop(svg: &str) {
     let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let opts = RenderOptions::DEFAULT;
     let tree: Tree = doc.build(&sumie::Resources::NONE, &Never).unwrap();

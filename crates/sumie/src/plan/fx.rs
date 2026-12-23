@@ -264,11 +264,16 @@ pub(super) fn fx_geo(tree: &Tree, fuse: u32, frame: &DrawFrame, budget: &Budget<
     Ok(FxGeo::Local { d, pre, base: u.transform, inv, r, ms })
 }
 
+/// [`fx_caps`] の、型紙ごとの数の一時の表のバイト（どこかの要素が参照する filter の型紙は、描かれなくても載る）。
+pub(super) fn caps_bytes(tree: &Tree) -> u64 {
+    if tree.fuses.is_empty() { 0 } else { (tree.filters.len() as u64).saturating_mul(16) }
+}
+
 /// 層 1 つのプリミティブの数と入力の数の最大（filter の幾何の一時の置き場の容量）：層ごとに、区間（[`crate::tree::FilterUse`]。
 /// 頭の `segs` 個）の型紙のプリミティブと入力の数の和（M4 の単位 E1d。ADR-210 (1)）。feDropShadow は計画の 3 つのプリミティブ
 /// （入力は 4 つ）に広げるので、1 つにつきプリミティブ 2 つと入力 3 つを足す（M4 の単位 E1b）。前に url の filter の区間がある、
 /// SourceAlpha を読む url の filter の区間は、前の結果の α を作る色の段（プリミティブ 1 つと入力 1 つ）を足す。型紙ごとの数は
-/// 1 度だけ数えて一時の表（型紙 1 つに 16 バイト）に置き、使いは 1 つに 1 歩で足す（手間は型紙・プリミティブ・使いの数に
+/// 1 度だけ数えて一時の表（型紙 1 つに 16 バイト。[`caps_bytes`]）に置き、使いは 1 つに 1 歩で足す（手間は型紙・プリミティブ・使いの数に
 /// 比例する：使いごとに型紙のプリミティブをなめない）。
 pub(super) fn fx_caps<'b>(tree: &Tree, budget: &'b Budget<'b>) -> Result<[u64; 2], Error> {
     if tree.fuses.is_empty() {

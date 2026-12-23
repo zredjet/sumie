@@ -2825,7 +2825,9 @@ impl Tree {
                 .saturating_add(level_tables)
                 .saturating_add(level_peak)
                 // filter の層の一時の置き場（見積もりの段の幾何の置き場 ⊇ 計画の置き場。M4 の単位 D2）
-                .saturating_add(fx::fx_scratch_bytes(fx_caps, u64::from(self.group_depth), !self.fuses.is_empty())),
+                .saturating_add(fx::fx_scratch_bytes(fx_caps, u64::from(self.group_depth), !self.fuses.is_empty()))
+                // その容量を数える間の、型紙ごとの表（見積もりの段）
+                .saturating_add(fx::caps_bytes(self)),
             result_bytes: held,
         };
         // 描く段：出力を透明にする手間と、行の置き場（セルの cover と area）と行にかかる辺の番号（描く木の要る範囲の全体：

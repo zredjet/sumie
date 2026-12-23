@@ -1243,7 +1243,8 @@ fn review_fuzz_inputs_stay_within_the_estimates() {
 
 /// 1 つずつ足して伸ばす置き場は、伸ばす間に古い領域と新しい領域の両方が生きる：計画の見積もりは両方を数える（2ᵏ ＋ 1 個で
 /// 最大の約 3 倍）。描かれない所の clip-path の群（据える被覆の矩形と、入れ子の深さの積み上げ）を並べる・入れ子にする・filter の
-/// 中に置く文書を、個数を 2 の冪の前後で振って、見積もりが通れば計画も通ることを確かめる（単位 E2d のレビューの札の 16）。
+/// 中に置く文書と、参照されるが描かれない filter の型紙を並べる文書を、個数を 2 の冪の前後で振って、見積もりが通れば計画も通る
+/// ことを確かめる（単位 E2d のレビューの札の 16）。
 #[test]
 fn growing_lists_count_both_copies_in_the_plan_estimate() {
     let clip = "<clipPath id=\"c\"><circle cx=\"3\" cy=\"3\" r=\"2\"/></clipPath>";
@@ -1257,9 +1258,21 @@ fn growing_lists_count_both_copies_in_the_plan_estimate() {
                 "<g clip-path=\"url(#c)\">".repeat(n.min(200)),
                 "</g>".repeat(n.min(200))
             );
+            // 参照されるが描かれない filter の型紙と、描く 1 つ（見積もりの段の、型紙ごとの数の表。共有の直しの 2 回目のレビュー）
+            let unused: String = (0..n.max(1) * 4)
+                .map(|i| {
+                    format!(
+                        "<filter id=\"z{i}\"><feOffset/></filter><rect filter=\"url(#z{i})\" width=\"3\" height=\"3\"/>"
+                    )
+                })
+                .collect();
             let docs = [
                 ("並べる", far(one.repeat(n))),
                 ("入れ子", far(nest)),
+                (
+                    "描かれない filter",
+                    format!("<defs>{unused}</defs><rect width=\"5\" height=\"5\" filter=\"url(#z0)\"/>"),
+                ),
                 (
                     "filter の中",
                     format!(
