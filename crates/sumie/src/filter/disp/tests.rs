@@ -125,7 +125,7 @@ fn prim(kind: u8, sub: PixelBox) -> PlanPrim {
     let mut p = PRIM_ZERO;
     (p.kind, p.sub) = (kind, sub);
     if kind == super::super::K_DISP {
-        content(&mut p, None, PixelBox::EMPTY);
+        content(&mut p, (None, false), PixelBox::EMPTY);
     }
     p
 }
@@ -761,12 +761,21 @@ fn undecided_contents_use_the_drawn_box() {
     assert_eq!([at(0, 11), at(-1, 12), at(2, 11)], [geom, bx(-1, 0, 11, 10), geom]);
     assert_eq!([at(0, 10), at(0, 12), at(-1, 11), at(-2, 11)].map(|b| b.x1), [10, 12, 11, 11]);
     assert_eq!([snug(PixelBox::EMPTY, geom), snug(geom, PixelBox::EMPTY)], [geom; 2]);
+    // 描かれる図形の箱は、要る範囲の外へ出る辺だけを外接矩形まで広げる
+    let (src, out) = (bx(10, 10, 20, 20), bx(0, 0, 40, 40));
+    let to = |g: PixelBox| beyond(src, g, out);
+    assert_eq!([to(PixelBox::EMPTY), to(bx(0, 0, 40, 40))], [src; 2]);
+    assert_eq!([to(bx(-1, 5, 30, 30)), to(bx(5, -1, 30, 30))], [bx(-1, 10, 20, 20), bx(10, -1, 20, 20)]);
+    assert_eq!([to(bx(5, 5, 41, 30)), to(bx(5, 5, 30, 41))], [bx(10, 10, 41, 20), bx(10, 10, 20, 41)]);
+    assert_eq!(to(bx(-9, 12, -5, 18)), bx(-9, 10, 20, 20));
+    let none = |g: PixelBox| beyond(PixelBox::EMPTY, g, out);
+    assert_eq!([none(bx(-9, 2, -5, 8)), none(bx(5, 5, 30, 30))], [bx(-9, 2, -5, 8), PixelBox::EMPTY]);
     // 左へ 90 動いて終わる filter：層の右の辺は、描く範囲の右の辺から決まる
     let sub = bx(-200, -100, 300, 300);
     let base = |src: PixelBox, boxes: Option<[PixelBox; 2]>| {
         let (mut p, mut o) = (prim(super::super::K_DISP, sub), prim(K_SHIFT, sub));
         (p.inputs, p.frac, p.d) = ([0, 2], [20.0; 2], [reach(20.0); 2]);
-        content(&mut p, boxes, geom);
+        content(&mut p, (boxes, false), geom);
         (o.inputs, o.shift, o.frac) = ([2, 1], [-90, 0], [-90.0, 0.0]);
         settle(&mut [p, o], &[IN_SOURCE_GRAPHIC, IN_SOURCE_GRAPHIC, 0], sub, (src, false), &budget()).unwrap().0
     };
@@ -790,6 +799,28 @@ fn only_plain_tiles_of_the_source_are_the_source_itself() {
     // 要る範囲が空のタイルも同じ
     assert_eq!([0, 1].map(|linear| read(PixelBox::EMPTY, 0, linear, IN_SOURCE_GRAPHIC)), [true, false]);
     assert_eq!([IN_SOURCE_GRAPHIC, IN_SOURCE_ALPHA].map(|j| own_map(&[], &[], j)), [true, false]);
+}
+
+/// 層のただ 1 つの中身は、要る範囲を、図形すべての箱を filter の終わりまで進めた箱で切る。
+#[test]
+fn an_only_content_is_cut_by_its_layer() {
+    let at = |x0: i64, x1: i64| bx(x0, 0, x1, 40);
+    let sub = bx(-100, -100, 300, 300);
+    // 描かれる図形は 20〜28、数える図形は 16〜28、E = 20：進めた箱は 6〜38、地図を読む箱は切らなければ −4〜48
+    let reaches = |x: i64, one: bool, wide: bool| {
+        let mut f = prim(K_FLOOD, at(x, x + 1));
+        f.color = [0.5, 0.5, 0.5, 1.0];
+        let mut p = prim(super::super::K_DISP, sub);
+        (p.inputs, p.frac) = ([0, 2], [20.0, 0.0]);
+        content(&mut p, (Some([at(16, 28), at(20, 28)]), one), PixelBox::EMPTY);
+        let ps = &mut [f, p];
+        settle(ps, &[IN_SOURCE_GRAPHIC, 0], sub, (at(20, 28), wide), &budget()).unwrap();
+        ps[1].kind == super::super::K_DISP
+    };
+    assert_eq!([-5, -4, 47, 48].map(|x| reaches(x, false, false)), [false, true, true, false]);
+    assert_eq!([5, 6, 37, 38].map(|x| reaches(x, true, false)), [false, true, true, false]);
+    // 見積もりは替えない
+    assert_eq!([5, 6, 37, 38].map(|x| reaches(x, true, true)), [true; 4]);
 }
 
 /// 透明な層は中身を置く層の箱で切られる：かからなければ、ずらしても地図は届かない。色のある層は切られない。

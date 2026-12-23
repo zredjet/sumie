@@ -315,6 +315,7 @@ pub(crate) fn build_tree_with(
         // 根の CSS の箱（大きさの決まる文書だけ。根の clip-path・mask の座標系と objectBoundingBox の箱。ADR-126）
         root_box: d.size.known().map_or(Rect::EMPTY, |s| Rect { x0: 0.0, y0: 0.0, x1: s.width, y1: s.height }),
         root_blend: false,
+        sole: [crate::xml::NONE, 0],
         bbox_need: 0,
         vbox_need: 0,
         lit: lit::Lit::new(budget),
@@ -1532,6 +1533,21 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         chrome_layer = (count > 0 || held_filter || o.held != 0)
             && !yields
             && (live_fx || g.opacity < 1.0 || blend || ((g.isolate != 0 || has_fx) && style_blend));
+        // 中身がただ 1 つの filter の要素の層：filter の要る範囲を切る印を付ける（M4 の単位 E2c）
+        let masked = o.fx[1] != crate::xml::NONE && o.fx[1] != FX_DEAD;
+        if keep && has_filter {
+            let seen = o.filters[0].saturating_add(o.filters[1]);
+            out.sole = [if o.filt & FILT_VISIBLE != 0 { seen } else { crate::xml::NONE }, o.nodes];
+        }
+        if keep
+            && (has_filter || o.held != 0)
+            && !masked
+            && (g.opacity < 1.0 || blend)
+            && out.sole[1] == o.nodes
+            && let Some(e) = out.effects.get_mut(out.sole[0] as usize)
+        {
+            e.single = 1;
+        }
         layered = keep;
         inner_up = gone;
         // clip-path・mask：要素の中身の座標系（入れ子の svg・symbol は x・y と viewBox のあと。Chrome と同じ）の外接矩形と
@@ -1650,6 +1666,10 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
         }
         // 中身の節がなくても残す群があることを、外の群まで伝える（M4 の単位 C）
         if (held_filter && layered) || o.held != 0 {
+            // 外の要素の中に先に描くものがあるか、mask を掛けたか、型紙の中なら、外の層のただ 1 つの中身ではない（M4 の単位 E2c）
+            if o.kind != 0 || o.fx[1] != crate::xml::NONE || p.nodes > 0 || p.held != 0 {
+                out.sole = [crate::xml::NONE, 0];
+            }
             p.held = 1;
         }
         // 持ち主の同じ節の数と最後の節、型紙が入ったことを外へ伝える
@@ -1997,7 +2017,7 @@ fn open_filters(
     if single && count == 1 && d.refs.weights.lights && out.effects.get(first as usize).is_some_and(|e| lit(e.template))
     {
         for _ in 0..2 {
-            out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, ..effect(crate::xml::NONE) })?;
+            out.effects.push(Effect { own: crate::tree::EFFECT_VISIBLE, single: 0, ..effect(crate::xml::NONE) })?;
         }
         moves |= FILT_VISIBLE;
     }
@@ -2333,6 +2353,9 @@ struct Out<'b> {
     root_box: Rect,
     /// 根の要素の群の外に、層に隔てられない混ぜ方の群がある（[`Tree::root_blend`]）
     root_blend: bool,
+    /// 最後に閉じた filter の要素：中身の見える矩形の効果の番号（なければ NONE）と、中の節の数。前にも外にもほかに描くものがない間だけ
+    /// 残す（層のただ 1 つの中身かを、層を閉じるときに決める。M4 の単位 E2c）
+    sole: [u32; 2],
     /// 外接矩形の要る開いた要素の数（clip-path・mask の群。0 なら図形の外接矩形を求めない）
     bbox_need: u32,
     /// 線の箱の要る開いた要素の数（CSS の基本の形の clip-path の群。0 なら線の箱を求めない。ADR-133）

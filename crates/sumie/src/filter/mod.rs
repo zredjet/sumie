@@ -1096,7 +1096,8 @@ pub(crate) fn geometry(
                     if q.kind == K_DISP {
                         let [x, y, w, h] = un.frame(UNITS_OBB);
                         let near = if w > 0.0 { to_px([x, y, x + w, y + h], m) } else { PixelBox::EMPTY };
-                        disp::content(&mut q, light::content_box(tree, fuse, m), near);
+                        let boxes = (light::content_box(tree, fuse, m), disp::alone(tree, fuse));
+                        disp::content(&mut q, boxes, near);
                     }
                 }
                 // 2 つの入りを重ねる（M4 の単位 E1b）。arithmetic の k1〜k4 は f32 で読んだ有限の値（壊れた値は既定の 0）

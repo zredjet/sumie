@@ -136,7 +136,7 @@ pub(super) fn layer(kind: u8, q: &mut PlanPrim, boxes: &[PixelBox; 3]) {
     q.zone = if q.kind == super::K_CONV { q.sub } else { span(q, boxes) };
     // 替えた feOffset に、中身の箱（[`content`]）は要らない
     if q.kind == K_SHIFT {
-        (q.place, q.tile) = ([0.0; 4], PixelBox::EMPTY);
+        (q.place, q.tile, q.clear) = ([0.0; 4], PixelBox::EMPTY, 0);
     }
 }
 
@@ -353,6 +353,8 @@ pub(super) const F_LAID_LINEAR: u8 = 8;
 /// - 中身を置く層の箱は、描かれる図形だけの箱（透明な図形・clip-path で切れた分も。塗りも線もない図形・visibility: hidden の図形は
 ///   除く）と、図形すべての箱を filter の終わりまで前向きに進めた箱の和（透明な層は数えない。feConvolveMatrix は部分領域の全体に
 ///   広がる）。2 つの箱は木の段が集める（[`content`]。照明の枠と同じ箱。M4 の単位 E2d）
+/// - 要る範囲は、filter の要素が層（不透明度・混ぜ方）の中のただ 1 つの中身なら（[`alone`]）、図形すべての箱を filter の終わりまで
+///   前向きに進めた箱で切る（Chrome の層はその箱までしか描かない。mask は切らない）
 /// - 出る箱（[`PlanPrim::tile`]）は、自分の部分領域 ∩ 要る範囲。結果をほかの feDisplacementMap が地図に読むなら（間に何を挟んでも）、
 ///   その地図を読む箱から戻した範囲（[`wants`]）まで狭まる
 /// - 重ね（feMerge・feBlend・feComposite）の入りのうち、層の箱が読み手の要る範囲（地図なら [`read_box`]、`in` なら出る箱を
@@ -384,12 +386,12 @@ pub(super) fn settle(
     (src, wide): (PixelBox, bool),
     budget: &Budget<'_>,
 ) -> Result<(PixelBox, PixelBox, bool), Error> {
-    let mut maps = false;
+    let (mut maps, mut one) = (false, false);
     let (mut geom, mut drawn) = (PixelBox::EMPTY, ALL);
     for p in prims.iter() {
         budget.spend(cost::FILTER_ZONE)?;
         if p.kind == super::K_DISP {
-            maps = true;
+            (maps, one) = (true, p.clear != 0);
             (geom, drawn) = (boxed(p.place), p.tile);
         }
     }
@@ -399,11 +401,13 @@ pub(super) fn settle(
     // 数える図形の箱と、描かれる図形の箱
     let (all, drawn) = if drawn == ALL {
         let b = snug(src, geom);
-        (b, PixelBox { x1: src.x1.min(b.x1), ..src })
+        (b, beyond(PixelBox { x1: src.x1.min(b.x1), ..src }, geom, out))
     } else {
         (geom, drawn)
     };
-    let base = drawn.union(&forward(prims, inputs, (all, all, false), Turn::Base, budget)?);
+    let ends = forward(prims, inputs, (all, all, false), Turn::Base, budget)?;
+    let base = drawn.union(&ends);
+    let out = if one { meet(out, ends) } else { out };
     forward(prims, inputs, (base, base, false), Turn::Boxes, budget)?;
     let (low, seen) = wants(prims, inputs, (out, base), budget)?;
     let at = if low.is_empty() {
@@ -416,10 +420,18 @@ pub(super) fn settle(
 }
 
 /// 中身の 2 つの箱を [`settle`] へ渡す：木の段が集めた、数える図形の全体の箱と、描かれる図形だけの箱（[`super::light::content_box`]）。
-/// 決められない中身では、外接矩形 `near` だけを渡す（描かれる図形の箱は [`ALL`]：[`snug`] が描く範囲から決める）。
-pub(super) fn content(q: &mut PlanPrim, boxes: Option<[PixelBox; 2]>, near: PixelBox) {
+/// 決められない中身では、外接矩形 `near` だけを渡す（描かれる図形の箱は [`ALL`]：[`snug`] が描く範囲から決める）。`one`：層の中の
+/// ただ 1 つの中身（[`alone`]）。
+pub(super) fn content(q: &mut PlanPrim, (boxes, one): (Option<[PixelBox; 2]>, bool), near: PixelBox) {
     let [all, drawn] = boxes.unwrap_or([near, ALL]);
-    (q.place, q.tile) = (corners(all), drawn);
+    (q.place, q.tile, q.clear) = (corners(all), drawn, u8::from(one));
+}
+
+/// 使い `fuse` の filter の要素が、Chrome の層にする群（不透明度・混ぜ方。自分も）のただ 1 つの中身か（木の段が決める：
+/// [`crate::tree::EFFECT_VISIBLE`]）。
+pub(super) fn alone(tree: &crate::tree::Tree, fuse: u32) -> bool {
+    let vis = tree.fuses.as_slice().get(fuse as usize).map(|u| u.vis);
+    vis.and_then(|v| tree.effects.as_slice().get(v as usize)).is_some_and(|e| e.single != 0)
 }
 
 /// 木の段が箱を決められない中身の箱：描く範囲 `src` と、中身の外接矩形 `geom`（空のこともある）の和。描く範囲は右の辺が整数でも
@@ -433,6 +445,26 @@ fn snug(src: PixelBox, geom: PixelBox) -> PixelBox {
         b.x1 = b.x1.saturating_sub(1);
     }
     b
+}
+
+/// 木の段が箱を決められない中身の、描かれる図形の箱：描く範囲 `src` を、要る範囲 `out` の外へ出る辺だけ、外接矩形 `geom` まで広げる
+/// （描く範囲は要る範囲の近くで切られているので、外にある中身はこの箱でしか分からない）。
+fn beyond(src: PixelBox, geom: PixelBox, out: PixelBox) -> PixelBox {
+    let past = [geom.x0 < out.x0, geom.y0 < out.y0, geom.x1 > out.x1, geom.y1 > out.y1];
+    if geom.is_empty() || past == [false; 4] {
+        return src;
+    }
+    if src.is_empty() {
+        return geom;
+    }
+    let all = src.union(&geom);
+    let [l, t, r, b] = past;
+    PixelBox {
+        x0: if l { all.x0 } else { src.x0 },
+        y0: if t { all.y0 } else { src.y0 },
+        x1: if r { all.x1 } else { src.x1 },
+        y1: if b { all.y1 } else { src.y1 },
+    }
 }
 
 /// [`settle`] の前向きの回。
@@ -522,6 +554,8 @@ fn forward(
             p.sub
         } else if ends && p.kind == super::K_CONV && !biased(&p) && meet(b[0], p.crop).is_empty() {
             speck(&p, at)
+        } else if p.pass != 0 && of_source(&p, inputs) {
+            b[0]
         } else {
             span(&p, &b)
         };
@@ -588,17 +622,15 @@ fn wants(
             let c = [wide(p.tile), read_box(&p)];
             (c, [wide(out), out], c)
         } else {
-            let [mut c, all, mut near] =
+            let [mut c, mut all, mut near] =
                 [back(&p, p.crop, budget)?, back(&p, p.zone, budget)?, back(&p, p.mid, budget)?];
             if p.kind == K_TILE {
-                let (all, some) = (one_turn(&p.tile, p.crop), one_turn(&p.tile, meet(p.sub, p.mid)));
-                (p.edge, p.shift) = (all.0.saturating_add(some.0), some.1);
+                let (turn, some) = (one_turn(&p.tile, p.crop), one_turn(&p.tile, meet(p.sub, p.mid)));
+                (p.edge, p.shift) = (turn.0.saturating_add(some.0), some.1);
                 // 層の箱は、折り返す矩形の全体を求める。値は、折り返すときだけ
-                if !c.is_empty() {
-                    c = p.tile;
-                }
-                if some.0 == 0 && !near.is_empty() {
-                    near = p.tile;
+                (c, all) = (entire(&p.tile, c), entire(&p.tile, all));
+                if some.0 == 0 {
+                    near = entire(&p.tile, near);
                 }
             }
             ([c; 2], [all; 2], [near; 2])
@@ -784,13 +816,18 @@ fn wraps(p: &PlanPrim) -> bool {
 /// 入り `j` の地図が中身そのものか：SourceGraphic か、それをじかに読む折り返さない feTile（Chrome は、同じ空間の中身を読むこの
 /// feTile を切らない。ADR-208 (6)(p)）。要る範囲が空なら、折り返すものがない。
 fn own_map(prims: &[PlanPrim], inputs: &[u32], j: u32) -> bool {
-    j == IN_SOURCE_GRAPHIC
-        || prims.get(j as usize).is_some_and(|q| {
-            q.kind == K_TILE
-                && (q.edge == 2 || q.crop.is_empty())
-                && q.linear == 0
-                && super::inputs_of(q, inputs).first() == Some(&IN_SOURCE_GRAPHIC)
-        })
+    let tile = |q: &PlanPrim| (q.edge == 2 || q.crop.is_empty()) && of_source(q, inputs);
+    j == IN_SOURCE_GRAPHIC || prims.get(j as usize).is_some_and(tile)
+}
+
+/// 同じ空間（sRGB）の中身をじかに読む feTile か。
+fn of_source(q: &PlanPrim, inputs: &[u32]) -> bool {
+    q.kind == K_TILE && q.linear == 0 && super::inputs_of(q, inputs).first() == Some(&IN_SOURCE_GRAPHIC)
+}
+
+/// 空でない要る範囲 `need` を、折り返す矩形 `tile` の全体にする。
+fn entire(tile: &PixelBox, need: PixelBox) -> PixelBox {
+    if need.is_empty() { need } else { *tile }
 }
 
 /// feDisplacementMap `p` が地図を読む箱（[`settle`] の決め）：出る箱と、`in` の層の箱を ⌈|E|/2⌉ だけ広げた箱との交わり。
