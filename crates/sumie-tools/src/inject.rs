@@ -29,7 +29,7 @@ use crate::image::Rgba;
 use crate::oracle::{Chrome, FontFile, file_url};
 
 /// 注ぎ込み方の版。写しの作り方か撮り方を変えたら上げる（前の回の絵を写しから使わないように、印に入れる）。
-const VERSION: &str = "inject/3";
+const VERSION: &str = "inject/4";
 
 /// 確かめの升の大きさと、書体ごとの升の数（書体＋Courier・書体＋Papyrus・Courier だけ・Papyrus だけ）。
 const CELL: u32 = 160;
@@ -121,7 +121,8 @@ impl WebFace {
         let post_script = name(&[StringId::POSTSCRIPT_NAME]).unwrap_or_default();
         let a = font.attributes();
         let axis = |tag: &[u8; 4]| font.axes().get_by_tag(Tag::new(tag)).map(|x| (x.min_value(), x.max_value()));
-        // CSS の太さは 1〜1000、幅は % （軸の範囲が外なら切る）
+        // CSS の太さは 1〜1000、幅は 200% まで（軸の範囲が外なら切る）。幅の下は切らない：`50%` から書くと、`font-stretch: 30%` が
+        // 書体の軸の 30 でなく 50 で止まる
         let clamp = |(lo, hi): (f32, f32), min: f32, max: f32| (lo.max(min), hi.min(max));
         let weight = a.weight.value();
         let range = axis(b"wght").map(|r| clamp(r, 1.0, 1000.0)).filter(|(lo, hi)| lo < hi);
@@ -130,9 +131,13 @@ impl WebFace {
             None => format!("font-weight:{weight}"),
         };
         let slanted = !matches!(a.style, Style::Normal);
-        descriptors.push_str(if slanted { ";font-style:italic" } else { ";font-style:normal" });
+        // 傾きの軸を持つ書体には傾きを書かない：`normal` と書くと、Chrome は軸を動かさずに合成で傾ける（書かなければ、システムの
+        // 書体と同じに `italic` で軸が動く）
+        if axis(b"slnt").is_none() && axis(b"ital").is_none() {
+            descriptors.push_str(if slanted { ";font-style:italic" } else { ";font-style:normal" });
+        }
         let stretch = a.stretch.percentage();
-        let _ = match axis(b"wdth").map(|r| clamp(r, 50.0, 200.0)).filter(|(lo, hi)| lo < hi) {
+        let _ = match axis(b"wdth").map(|r| clamp(r, 1.0, 200.0)).filter(|(lo, hi)| lo < hi) {
             Some((lo, hi)) => write!(descriptors, ";font-stretch:{lo}% {hi}%"),
             None => write!(descriptors, ";font-stretch:{stretch}%"),
         };
@@ -464,6 +469,18 @@ mod tests {
             assert!(at(bad).is_err(), "{bad}");
         }
         assert!(root_at(&[0xff, 0xfe, b'<', 0]).is_err());
+    }
+
+    /// 傾きの軸を持つ書体には傾きを書かず、幅の下を切らない（書くと Chrome が軸を動かさない・50% で止まる）。
+    #[test]
+    fn descriptors_let_the_axes_move() {
+        let face = |name: &str| {
+            let bytes = std::fs::read(crate::corpus::workspace_root().join("tests/fonts/resvg").join(name)).unwrap();
+            WebFace::new(&bytes, 0).unwrap().descriptors
+        };
+        assert_eq!(face("RobotoFlex.subset.ttf"), "font-weight:100 1000;font-stretch:25% 151%");
+        assert_eq!(face("NotoSans-Italic.ttf"), "font-weight:400;font-style:italic;font-stretch:100%");
+        assert_eq!(face("NotoSans-Bold.ttf"), "font-weight:700;font-style:normal;font-stretch:100%");
     }
 
     #[test]
