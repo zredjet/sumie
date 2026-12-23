@@ -274,10 +274,10 @@ impl Greek {
             (self.in_letter, self.accent) = (false, Accent::None);
             return Ok(Emit::all(root(c).as_slice()));
         }
-        let has = |f: fn(char) -> bool| marks.iter().any(|&m| f(m));
-        let own_accent = has(is_accent);
-        let dialytika = has(|m| m == DIAERESIS);
-        let iota = has(|m| m == YPOGEGRAMMENI);
+        let any_mark = |f: fn(char) -> bool| marks.iter().any(|&m| f(m));
+        let own_accent = any_mark(is_accent);
+        let dialytika = any_mark(|m| m == DIAERESIS);
+        let iota = any_mark(|m| m == YPOGEGRAMMENI);
         let big = root(base).as_slice().first().copied().unwrap_or(base);
         // 前の母音のアクセントは、`x`・`y` の境を越えない
         let before = if placed && i > 0 { Accent::None } else { self.accent };

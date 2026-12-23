@@ -173,7 +173,7 @@ impl<'b> TextItems<'b> {
         // 文字の種類の並びの番号と、次の並びが始まる字
         let mut run = 0usize;
         let edge = |run: usize| scripts.get(run).and_then(|r| usize::try_from(r.end).ok()).unwrap_or(usize::MAX);
-        let script = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
+        let kind_of = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
         // 今のまとまりの始まり
         let mut start = ClusterStart { at: 0, cut: true };
         for (i, c) in input.chars.iter().enumerate() {
@@ -188,7 +188,7 @@ impl<'b> TextItems<'b> {
             let next_script = splits && i >= edge(run);
             if splits && i > 0 {
                 let cut = fresh || next_script;
-                work.add_cluster(start, i, (!cut).then_some(c.c), script(run))?;
+                work.add_cluster(start, i, (!cut).then_some(c.c), kind_of(run))?;
                 start = ClusterStart { at: i, cut };
             }
             // 種類の境はまとまりの頭にあり、ずれるのは国旗の組だけなので、1 度に進むのは 1 つか 2 つ
@@ -198,7 +198,7 @@ impl<'b> TextItems<'b> {
             work.now = entered;
         }
         if !input.chars.is_empty() {
-            work.add_cluster(start, input.chars.len(), None, script(run))?;
+            work.add_cluster(start, input.chars.len(), None, kind_of(run))?;
         }
         find_joins(budget, work.out.items.as_mut_slice(), work.rows.as_slice())?;
         Ok(work.out)
