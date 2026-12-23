@@ -6785,8 +6785,6 @@ pub struct TextCase<'a> {
     pub precise: bool,
     /// 送りを少しだけ変えるまとまり：頭の字の番号（小さい順。字の間の入る字）と、足す長さ（ユーザー単位）
     pub nudges: &'a [(u32, f64)],
-    /// 切れるはずの所を続けて組む U+200C（書体が後から読まれて、Chrome が並べ直した形）
-    pub joined: &'a [u32],
 }
 
 /// まとまり 1 つの答え。
@@ -6894,25 +6892,7 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
     }
     let scale = text_scale(case.linear);
     let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
-    let mut places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
-    if !case.joined.is_empty() {
-        // その字だけを、空白をまとめる書き方の答えに替える
-        for s in spans.as_mut_slice() {
-            s.keeps = KeptSpaces::None;
-        }
-        let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
-        let mut plain = MVec::new(budget);
-        plain.append_slice(chars.as_slice())?;
-        let bare = assign_places(budget, &place, styles.as_slice(), plain.as_mut_slice())?;
-        for &i in case.joined {
-            let i = i as usize;
-            if let (Some(c), Some(p)) = (chars.get_mut(i), places.get_mut(i)) {
-                c.apart = plain.get(i).is_some_and(|c| c.apart);
-                *p = bare.get(i).copied().unwrap_or(*p);
-            }
-        }
-    }
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
+    let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
     let (mut cluster, mut small) = (0u32, false);
     // いまの合字の終わりと、いまの区切りに足した長さ
