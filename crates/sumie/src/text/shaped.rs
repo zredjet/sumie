@@ -29,6 +29,8 @@ pub(crate) mod marks {
     /// 語の間（`word-spacing`）も入る空白の後ろだけ（Chrome 159 の実測。数字や記号の後ろにも入らない）。`10` ＋ U+202F ＋ `000` のような、U+202F と
     /// 数字だけの続きも、モンゴル文字の区切りになるので、ここに入る
     pub(crate) const CURSIVE: u32 = 1 << 7;
+    /// 警告：組版の歩数か字形の数の頭打ちに当たり、当てはめを途中でやめた（字形はそこまでのもの）
+    pub(crate) const CAPPED: u32 = 1 << 8;
 }
 
 /// 字形の旗（[`RunGlyph::flags`] のビット）。
@@ -38,6 +40,8 @@ pub(crate) mod glyph_flags {
     pub(crate) const MISSING: u16 = 1 << 0;
     /// 描くものがない（見えない字・空白の幅だけの字）。輪郭を読まなくてよい
     pub(crate) const BLANK: u16 = 1 << 1;
+    /// この字形の後ろに [`super::ShapedRun::track`] を足す
+    pub(crate) const TRACKED: u16 = 1 << 2;
 }
 
 /// 区切り 1 つ。並びは、もとの字の順（左から右だけ。M6 で、見た目の順にする）。
@@ -86,7 +90,8 @@ pub(crate) struct RunGlyph {
     pub(crate) source: u32,
     /// 送りとずれ（[`ShapedRun::em`] の単位）
     pub(crate) pos: GlyphPos,
-    /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から数える）
+    /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から数える）。ほかの字形に付く字形（記号）では、付いた先の字形の前までの
+    /// 回数：`pos` のずれは書体の単位だけなので、間に足した分だけ相手から離れないように戻してある
     pub(crate) tracks: u32,
 }
 
