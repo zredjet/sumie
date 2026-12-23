@@ -921,7 +921,8 @@ fn check_glyphs<'b>(
             if here.is_empty() {
                 // 足さないのは、この書体が 1 字も描けないときだけ
                 for c in range.of(input.chars) {
-                    if set.has(budget, item.face, c.c)? && !props(c.c).ignorable() && !item.upper {
+                    if set.has(budget, item.face, c.c)? && (!props(c.c).ignorable() || c.c == '\u{3164}') && !item.upper
+                    {
                         let p = props(c.c).category();
                         if !matches!(p, Category::Cc | Category::Zl | Category::Zp) {
                             return Ok(Some("この書体が描ける隣のまとまりを足していない"));
@@ -1113,7 +1114,9 @@ fn check_glyph(
         Ok(if set.has(budget, no, c)? { face.glyph(budget, c)? } else { None })
     };
     let p = props(g.c);
-    let unseen = p.ignorable() || matches!(p.category(), Category::Cc | Category::Zl | Category::Zp);
+    // ハングルの埋め草と速記の制御は、見える字と同じ
+    let filler = [0x115f, 0x1160, 0x3164, 0xffa0, 0x1bca0, 0x1bca1, 0x1bca2, 0x1bca3].contains(&u32::from(g.c));
+    let unseen = p.ignorable() && !filler || matches!(p.category(), Category::Cc | Category::Zl | Category::Zp);
     if missing == Missing::Base {
         let want = (GlyphId(0), if unseen { norm_flags::HIDDEN } else { norm_flags::MISSING });
         return Ok(((g.glyph, g.flags) != want).then_some("基の字のないまとまりの字形が .notdef でない"));

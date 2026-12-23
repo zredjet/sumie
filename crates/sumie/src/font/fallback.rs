@@ -359,9 +359,11 @@ struct ClusterRow {
 
 impl Plain for ClusterRow {}
 
-/// 書体が持つかを見る字か（見えない字・制御文字・行と段落の区切りの字は描かないので、数えない）。
-fn counts(p: Props) -> bool {
-    !p.ignorable() && !matches!(p.category(), Category::Cc | Category::Zl | Category::Zp)
+/// 書体が持つかを見る字か（見えない字・制御文字・行と段落の区切りの字は描かないので、数えない）。見えない字でも、ハングルの埋め草 4 字と
+/// 速記の制御 4 字は、Chrome 159 がふつうの字と同じに描くので、数える（正規化も、この答えに従う）。
+pub(crate) fn counts(c: char, p: Props) -> bool {
+    let drawn = matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{1bca0}'..='\u{1bca3}');
+    (drawn || !p.ignorable()) && !matches!(p.category(), Category::Cc | Category::Zl | Category::Zp)
 }
 
 /// 私用の字か。
@@ -776,7 +778,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 pair = before.map(|b: char| [b.into(), c.into()]);
             }
             before = Some(c);
-            if !counts(p) {
+            if !counts(c, p) {
                 continue;
             }
             private |= is_private(c);
@@ -796,7 +798,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             nfc(budget, chars.iter().copied(), &mut all)?;
             for &c in all.as_slice() {
                 budget.spend(cost::UNICODE_PROPS)?;
-                if counts(props(c)) {
+                if counts(c, props(c)) {
                     composed.push(c)?;
                 }
             }

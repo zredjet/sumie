@@ -464,6 +464,35 @@ fn line_separators() {
     }
 }
 
+/// ハングルの区切りだけの正規化の決まり（声点の点線の丸・合わせ直さない記号）は、文字の種類の区切りに従う。埋め草は、持つ書体で描く。
+#[test]
+fn hangul_items() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "가a=\u{338}≠\u{302e}\u{25cc} "),
+        char_font("Korean", "Regular", 400, "가\u{3164}"),
+    ]);
+    let look = |text: &str| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main", "Korean"], "", |_| {});
+        doc.text(s, text);
+        with(&doc, &set, false, |items, b| {
+            let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
+            let mut faces = Vec::new();
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                faces.resize(out.len(), i.face.0);
+            }
+            assert!(out.as_slice().iter().all(|g| g.flags == 0), "{text:?}");
+            let one = |(g, f): (&crate::text::normalize::NormChar, &u32)| format!("{:X}@{f}", u32::from(g.c));
+            out.as_slice().iter().zip(&faces).map(one).collect::<Vec<_>>().join(" ")
+        })
+    };
+    assert_eq!(look("가 \u{302e}"), "AC00@0 20@0 302E@0 25CC@0");
+    assert_eq!(look("가=\u{338}"), "AC00@0 3D@0 338@0");
+    assert_eq!(look("a=\u{338}"), "61@0 2260@0");
+    assert_eq!(look("가\u{3164}가"), "AC00@0 3164@1 AC00@0");
+}
+
 /// 合成済みの字だけを持つ書体は、分けて書いた字でも替わらず、合成済みの字で組む（Chrome 159。手元の書体の 86 組で同じ）。代わりの
 /// 書体は記号も持つ。
 #[test]

@@ -26,13 +26,13 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::basic::Face;
 use crate::font::cmap::Variant;
-use crate::font::fallback::Missing;
+use crate::font::fallback::{Missing, counts};
 use crate::font::set::FontSet;
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Break, Category, props};
+use crate::unicode::{Break, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
@@ -94,15 +94,9 @@ impl NormPart {
     }
 }
 
-/// 書体が持つかを見る字か（見えない字・制御文字・行と段落の区切りの字は見ない。`font::fallback` と同じ）。
-fn counts(c: char) -> bool {
-    let p = props(c);
-    !p.ignorable() && !matches!(p.category(), Category::Cc | Category::Zl | Category::Zp)
-}
-
-/// 見えない字のうち、書体が字形を持てば描くもの（ハングルの字母の埋め草。Chrome と同じ）。
-fn is_filler(c: char) -> bool {
-    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+/// 書体が持つかを見る字か（書体の選びと同じ）。
+fn is_seen(c: char) -> bool {
+    counts(c, props(c))
 }
 
 /// ハングルの声点（傍点）と、付く音節がないときの点線の丸。
@@ -336,7 +330,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 if (is_hangul(t.c) && !joined) || am_parts(t.c).is_some() {
                     self.cluster = t.source;
                 }
-                let flags = if counts(t.c) { norm_flags::MISSING } else { norm_flags::HIDDEN };
+                let flags = if is_seen(t.c) { norm_flags::MISSING } else { norm_flags::HIDDEN };
                 out.push(NormChar { c: t.c, glyph: GlyphId(0), flags, source: t.source, cluster: self.cluster })?;
             }
             return Ok(());
@@ -736,7 +730,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     fn complete(&self) -> Result<bool, Error> {
         for p in self.parts.as_slice() {
             self.budget.spend(cost::NORM_CHAR)?;
-            if !p.fixed && counts(p.c) && self.held(p.c)?.is_none() && self.borrowed(p.c)?.is_none() {
+            if !p.fixed && is_seen(p.c) && self.held(p.c)?.is_none() && self.borrowed(p.c)?.is_none() {
                 return Ok(false);
             }
         }
@@ -779,11 +773,11 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             } else {
                 let own = self.held(p.c)?;
                 match own {
-                    Some(g) if counts(p.c) || is_filler(p.c) || is_line(p.c) && self.item.opens => (g, 0),
-                    _ if !counts(p.c) && !is_line(p.c) => (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN),
+                    Some(g) if is_seen(p.c) || is_line(p.c) && self.item.opens => (g, 0),
+                    _ if !is_seen(p.c) && !is_line(p.c) => (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN),
                     _ => match self.borrowed(p.c)? {
                         Some(g) => (g, norm_flags::STAND_IN),
-                        None if counts(p.c) => (GlyphId(0), norm_flags::MISSING),
+                        None if is_seen(p.c) => (GlyphId(0), norm_flags::MISSING),
                         None => (own.unwrap_or(GlyphId(0)), norm_flags::HIDDEN),
                     },
                 }

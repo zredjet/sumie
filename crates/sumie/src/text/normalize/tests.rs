@@ -333,6 +333,14 @@ fn hangul_tones_without_a_syllable() {
     }
 }
 
+/// 音節の字と終声が離れて組まれるときは、後ろの声点は音節に付かない（点線の丸を添える）。
+#[test]
+fn tones_after_a_loose_tail() {
+    let run = |held: &str| show(&parts(char_font("A", "Regular", 400, held), "가\u{11a8}\u{302e}", Missing::Marks));
+    assert_eq!(run("가\u{11a8}\u{302e}\u{25cc}"), "AC00=1 11A8=2 302E=3 25CC=4");
+    assert_eq!(run("가\u{11a8}\u{302e}\u{25cc}각"), "302E=3 AC01=5");
+}
+
 /// ハングルの区切りでは、記号を並べ替えるが、合わせ直さない（AAT の書体なら、ほかと同じに合わせる）。
 #[test]
 fn hangul_items_do_not_compose() {
@@ -506,7 +514,7 @@ fn missing_characters() {
     assert_eq!(parts(f(), "", Missing::Nothing), []);
 }
 
-/// 見えない字と制御文字は、書体が持つ字形のまま幅 0 の印を付ける。ハングルの埋め草は、持てば描く。
+/// 見えない字と制御文字は、書体が持つ字形のまま幅 0 の印を付ける。ハングルの埋め草と速記の制御は、ふつうの字と同じ。
 #[test]
 fn invisible_characters() {
     for (held, c, want) in [
@@ -522,8 +530,10 @@ fn invisible_characters() {
         ("a\u{1160}", '\u{1160}', "1160=2"),
         ("a\u{3164}", '\u{3164}', "3164=2"),
         ("a\u{ffa0}", '\u{ffa0}', "FFA0=2"),
-        ("a", '\u{115f}', "115F=0~"),
-        ("a", '\u{3164}', "3164=0~"),
+        ("a\u{1bca3}", '\u{1bca3}', "1BCA3=2"),
+        ("a", '\u{115f}', "115F=0!"),
+        ("a", '\u{3164}', "3164=0!"),
+        ("a", '\u{1bca0}', "1BCA0=0!"),
         // 行と段落の区切りは、書体の字形か、空白の幅
         ("a ", '\u{2028}', "2028=2_"),
         ("a \u{2028}", '\u{2028}', "2028=3"),
@@ -636,14 +646,14 @@ fn long_clusters_are_not_quadratic() {
     assert!(large < small * 10, "{small} {large}");
 }
 
-/// 版に入る表を凍らせる：書体が持つかを見る字・ハングルの埋め草・異体字セレクタ・上の記号。
+/// 版に入る表を凍らせる：書体が持つかを見る字・異体字セレクタ・上の記号。
 #[test]
 fn tables_are_frozen() {
     let words = every_char().map(|c| {
-        let bits = [counts(c), is_filler(c), is_selector(c), is_above(c)];
+        let bits = [is_seen(c), is_selector(c), is_above(c)];
         bits.iter().fold(0, |w, &b| w << 1 | u32::from(b))
     });
-    assert_eq!(digest(words), 18_014_897_072_169_093_253);
+    assert_eq!(digest(words), 1_234_333_237_037_662_329);
 }
 
 /// 異体字の組にした記号も、結合のクラスで並ぶ。
@@ -686,5 +696,5 @@ fn work_of_small_clusters() {
         n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
         b.work() - before
     });
-    assert_eq!(got, [689, 484, 461, 1_723, 957, 1_643, 1_348, 1_317]);
+    assert_eq!(got, [689, 484, 1_272, 1_723, 957, 1_643, 1_348, 1_317]);
 }
