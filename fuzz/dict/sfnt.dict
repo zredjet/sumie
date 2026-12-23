@@ -1,10 +1,16 @@
-# sfnt の辞書（対象 font_sfnt）：表の名前・入れ物の頭・端の数・F2DOT14 の 1 と −1
+# sfnt の辞書（書体を読む対象）：表の名前・入れ物の頭・端の数・F2DOT14 の 1 と −1
 "head"
 "hhea"
 "hmtx"
 "maxp"
 "GDEF"
 "HVAR"
+"fvar"
+"avar"
+"gvar"
+"glyf"
+"loca"
+"name"
 "morx"
 "kerx"
 "ankr"

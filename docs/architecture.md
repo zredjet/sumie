@@ -1034,7 +1034,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     `select` の 1 か所だけに置き、照合・選び直し・合成（単位 L。`select::face_style`）のすべてがこれを見る。例外の表（14 書体）は、
     旗とも名前とも太さとも食い違って macOS が扱う書体で、PostScript の名前で当て、集まりを作り終えるときに印を付ける
   - `wght` の軸の範囲が 1〜1000 の外に出る書体（Skia）は、目盛りが CSS と違うとみて、300・400・700・900 の段から、家の中の照合と同じ
-    CSS Fonts の順で選ぶ（幅を 100% のほかに求めれば、700 の段はない）。V が軸の値に使う段と同じで、Chrome の答えとも同じ
+    CSS Fonts の順で選ぶ（幅を 100% のほかに求めれば、700 の段はない）。V が軸の値に使う段は書体の名前つきの実体から選ぶが、Skia では同じになり、Chrome の答えとも同じ
   - 傾きの軸で求めた向きに傾くか（`FaceStyle::slants`）：`italic` は `slnt` か `ital`（1 に届くもの）、`oblique` は `slnt` だけで見る（V の軸の動かし方と同じ）
   - 総称は、引用符のない `serif`・`sans-serif`・`cursive`・`fantasy`・`monospace`・`math` と、引用符があっても効く `system-ui`（どれも大文字と
     小文字は同じ）・`BlinkMacSystemFont`（書いたままの形だけ）。呼び手の並びに置き換えるだけで、言語では替えない。`emoji`・
@@ -1126,7 +1126,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     （Chrome で、macOS の 9 つの書体の 100〜900 の 9 段と同じ。SF Compact の Regular は `wght` 457.9）
   - 上の 2 つに当たらない書体で、太さ（16.16 に丸めた値）が 600 以上なら、登録していない軸だけを、幅 100% の Bold の実体の値に
     する（なければ既定の値。Chrome で届くのは `system-ui` の斜体の `YAXS` だけ）
-  - 座標：正規化 → `avar`（版 1）→ F2DOT14。計算は 16.16 の整数。`avar` の軸の写しは、−1→−1・0→0・1→1 の 3 つの組がなければ使わない
+  - 座標：正規化 → `avar`（版 1）→ F2DOT14。計算は 16.16 の整数。`avar` の軸の写しは、−1→−1・0→0・1→1 の 3 つの組がなければ使わない。途中で切れた
+    `avar` は、読めた軸だけ写す。元が増えない組と先が減る組は読み飛ばす
   - 点の差分：組ごとの重みと、触れていない点の補いを 16.16 の整数で求め、和を点に足す。丸めない。複合の字形は、部品のずらしと仮の点に
     足す（補わない）。差分が原点（仮の点の 1 つ目）を動かした分は、単純な字形も複合の字形も、入れ子の中でも、それぞれ逆へずらす
     （CoreText と同じ。輪郭の向きは変えない）
@@ -1357,7 +1358,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 | 巨大な数・座標 | 数は有限の `f64` だけ（FR-ST-15）。変形のあとの点が有限でない節は描かない。決まった箱の外の片側にある曲線は平坦化しない。決まった箱で切ってから固定小数にする。平坦化の点の数は見積もりで抑える（§6.1。ADR-32） |
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
-`mutate_unicode.rs`・`mutate_font_index.rs`・`mutate_outline.rs`・`mutate_font_var.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
+`mutate_unicode.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・`mutate_shape_ot.rs`・
+`mutate_shape_aat.rs`。種と回数を固定。`sumie-testkit` の ChaCha8）を持つ。
 
 ---
 

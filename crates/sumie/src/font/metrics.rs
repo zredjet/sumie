@@ -181,14 +181,12 @@ pub(crate) struct Axis {
 
 /// 名前つきの実体 1 つ。
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code, reason = "V が、目盛りが 1〜1000 でない書体の段を選ぶ")]
 pub(crate) struct Instance<'a> {
     /// 名前の番号（`name` の ID）
     pub(crate) name: u16,
     coords: Records<'a>,
 }
 
-#[allow(dead_code, reason = "V が使う")]
 impl Instance<'_> {
     /// `axis` 番目の軸の値（16.16。`fvar` の単位）。
     pub(crate) fn coord(&self, axis: usize) -> Option<i32> {
@@ -239,12 +237,10 @@ impl<'a> Fvar<'a> {
     }
 
     /// 名前つきの実体の数。
-    #[allow(dead_code, reason = "V が使う")]
     pub(crate) fn instances(&self) -> usize {
         self.instances.len()
     }
 
-    #[allow(dead_code, reason = "V が使う")]
     pub(crate) fn instance(&self, i: usize) -> Option<Instance<'a>> {
         let row = self.instances.get(i)?;
         Some(Instance { name: u16_at(row, 0)?, coords: Records::new(row, 4, self.axes.len(), 4) })

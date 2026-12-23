@@ -204,14 +204,12 @@ impl<'a> Face<'a> {
     }
 
     /// 字 `c` と異体字セレクタの組。
-    #[allow(dead_code, reason = "F の 2 本目と H が使う")]
     pub(crate) fn variant(&self, budget: &Budget<'_>, c: char, selector: char) -> Result<Variant, Error> {
         let Some(d) = self.table(Table::Cmap) else { return Ok(Variant::None) };
         self.record.cmap.variant_of(budget, d, self.record.glyphs, c, selector)
     }
 
     /// 可変の軸と、名前つきの実体（可変の書体でなければ `None`）。
-    #[allow(dead_code, reason = "V が座標を作る")]
     pub(crate) fn fvar(&self) -> Option<Fvar<'a>> {
         Fvar::read(self.table(Table::Fvar)?)
     }

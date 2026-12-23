@@ -106,7 +106,8 @@ impl Want {
 /// 書体が、求めた値に対してどうなるか。合成（太らせ・傾け）をするかは、これを見て位置の単位が決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FaceStyle {
-    /// 太さ（16.16）。可変の書体は、`wght` の軸で届くいちばん近い値
+    /// 太さ（16.16）。可変の書体は、`wght` の軸で届くいちばん近い値（CSS の目盛り。代わりの書体が実際に描く `wght` は、
+    /// 名前つきの実体の値なので、これと違う）
     pub(crate) weight: i32,
     /// 求めた太さに `wght` の軸が届いたか（軸のない書体は偽）。届いたなら太らせない
     pub(crate) reached: bool,

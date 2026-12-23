@@ -471,7 +471,7 @@ fn data_url_survives_seeded_mutations() {
     }
 }
 
-/// フォントの字句（表の名前・入れ物の頭・端の数・F2DOT14 の 1 と −1。`fuzz/dict/sfnt.dict` と同じ）。
+/// フォントの字句（表の名前・入れ物の頭・端の数・F2DOT14 の 1 と −1。`fuzz/dict/sfnt.dict` の、集まりを作る段が読む分）。
 const SFNT_DICT: &[&[u8]] = &[
     b"head",
     b"hhea",
