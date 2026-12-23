@@ -4,7 +4,8 @@
 //! - 前の字に付く字（Grapheme_Extend：結合の記号・異体字の指定・半角の濁点・U+200C など。文の頭のものを除く）には位置を付けない。書いた
 //!   `x`・`y`・`rotate` は読み飛ばし、`dx`・`dy` は次の字に足す
 //! - 倍率が 1 でなければ、直の親が前の字と違う節の頭で、組みを切る（[`TextChar::apart`]。カーニングと合字は続かず、約物の詰めは続く。同じ値の
-//!   `tspan` が並んでいても切れる。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision`・大きさ 0 の字では続けて組む）。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
+//!   `tspan` が並んでいても切れる）。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision`・大きさ 0 の字では
+//!   続けて組む。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
 //! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字で切れる
 
 use super::{ChunkAnchor, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
@@ -92,8 +93,8 @@ impl Plain for OpenSpan {}
 /// 開いている要素 1 つの大きさ（見積もりの式が読む）。
 pub(super) const OPEN_SIZE: u64 = size_of::<OpenSpan>() as u64;
 
-/// 字に位置を割り当て、`chars` の `placed`（頭の字と、`x` か `y` を書いた字）と `apart`（倍率が 1 でないときの、直の親が替わる節の頭）を立てる。どちらの字でも組みを切る。
-/// 答えの並びは `chars` と同じ長さ。
+/// 字に位置を割り当て、`chars` の `placed`（頭の字と、`x` か `y` を書いた字）と `apart`（倍率が 1 でないときの、直の親が替わる節の頭）を
+/// 立てる。どちらの字でも組みを切る。答えの並びは `chars` と同じ長さ。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn assign_places<'b>(
     budget: &'b Budget<'b>,
@@ -140,8 +141,8 @@ pub(crate) fn assign_places<'b>(
             }
         }
         // 節の頭で組みが切れるか
-        let whole = |s: &TextStyle| s.rendering == TextRendering::GeometricPrecision || bounded(s.size) == 0.0;
-        let whole = styles.get(at(c.style)).is_some_and(whole);
+        let unscaled = |s: &TextStyle| s.rendering == TextRendering::GeometricPrecision || bounded(s.size) == 0.0;
+        let whole = styles.get(at(c.style)).is_some_and(unscaled);
         let apart = no > 0 && node && owner != owner_before && scaled && !whole;
         c.apart = apart;
         if no > 0 && follows(c.c) {

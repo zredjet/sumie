@@ -140,6 +140,8 @@ struct Laid {
     glyphs: Vec<PlacedGlyph>,
     cells: Vec<PlacedCell>,
     work: u64,
+    /// 並べる手間の見積もりの余り
+    slack: u64,
 }
 
 impl Laid {
@@ -243,6 +245,7 @@ fn lay(c: &Case) -> Laid {
         glyphs: out.glyphs.as_slice().to_vec(),
         cells: out.cells.as_slice().to_vec(),
         work: budget.work(),
+        slack: est.0 - (budget.work() - work),
     }
 }
 
@@ -511,9 +514,6 @@ fn inner_shifts_move_the_hidden_ends() {
     assert_heads(&lay(&[0.0, -5.0, -5.0, -5.0], start, 50.0), &[(0, 320.0, 0.0), (3, 320.0, 0.0)]);
 }
 
-/// 合字の途中に `x` があれば、組版がほどけるように `placed` が立ち、ほどいた形なら書いた位置に来る。
-#[test]
-fn x_inside_a_ligature_splits_it() {
 /// まとまりの途中の字に書いた `dx`・`dy` は、次のまとまりの頭が `x`・`y` を持てば、その向きだけ消える。前の字に付く字に書いたものは、次の字に
 /// `x` があっても足される（Chrome の実測）。
 #[test]
@@ -531,6 +531,9 @@ fn written_positions_drop_the_shifts_before_them() {
     assert_heads(&lay("f\u{323}bc", joined, &[200.0], &[90.0]), &[(0, 50.0, 50.0), (2, 230.0, 97.0)]);
 }
 
+/// 合字の途中に `x` があれば、組版がほどけるように `placed` が立ち、ほどいた形なら書いた位置に来る。
+#[test]
+fn x_inside_a_ligature_splits_it() {
     let l = lay(&Case::new("ffi", &[at_chars(0, 3).x(&[0.0, 40.0])]));
     assert_eq!(l.placed, [true, true, false]);
     assert_heads(&l, &[(0, 0.0, 0.0), (1, 40.0, 0.0)]);
@@ -734,6 +737,9 @@ fn sizes_are_cut_on_screen() {
     assert_eq!((bold(9.0, 1.0, false), bold(9.0, 4.0, false), bold(9.0, 4.0, true)), (2731, 2048, 2731));
     assert_eq!(size(20.0, 1.0, marks::SLANT, false).synth, Synth { slant: 16384, bold: 0 });
     assert_eq!(text_scale([3.0, 4.0, -4.0, 3.0]), 5.0);
+    // 縦横で違う拡大と歪み：4 つの成分の二乗の和の半分
+    assert!(near(text_scale([2.0, 0.0, 0.0, 5.0]), 14.5f64.sqrt()));
+    assert!(near(text_scale([1.0, 2.0, 0.5, 3.0]), 7.125f64.sqrt()));
     // 変形の数は f32 に丸める
     assert!(near(text_scale([0.1, 0.0, 0.0, 0.1]), f64::from(0.1f32)));
     // 書体の大きさの調整は、切り捨てる前の大きさに掛ける（先に切り捨てると 18.51）
@@ -742,7 +748,8 @@ fn sizes_are_cut_on_screen() {
     assert!(near(lay(&c).runs[0].size, 18.52));
 }
 
-/// 版に入る端の値：位置は 2⁹⁶ で頭打ち、`spacingAndGlyphs` の倍率は 2⁶⁰ まで、幅の切り上げは 2²⁵ px まで。
+/// 版に入る端の値：位置は 2⁹⁶ で頭打ち、`spacingAndGlyphs` の倍率は 2⁶⁰ まで、幅の切り上げは 2²⁵ px まで、画面への倍率は 2^±60 まで（外は 1）で、1 との
+/// 差が 4.3 × 10⁻⁸ までなら 1、`spacingAndGlyphs` の今の長さは、両端の和の 2⁻³⁰ より大きいときだけ使う。
 #[test]
 fn limits_are_fixed() {
     let two = |n: i32| 2.0f64.powi(n);
@@ -753,6 +760,66 @@ fn limits_are_fixed() {
     assert_eq!((k(5.0 * two(60)), k(5.0 * two(61))), (two(60), 1.0));
     let width = |size: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = size)).pieces[0].width;
     assert_eq!((width(two(25) + 8.0), width(two(26) + 0.25)), (two(24) + 4.0, two(25)));
+    // 字の幅 5 と字の間。単精度に丸めてから切り上げるか、そのままか
+    let width = |v: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.letter_spacing = v - 5.0)).pieces[0].width;
+    assert_eq!((width(two(25) - 2.5), width(two(25) + 1.0)), (two(25) - 2.0, two(25) + 1.0));
+    let scale = |v: f64| {
+        let mut c = Case::new("a", &[at_chars(0, 1)]);
+        c.scale = v;
+        lay(&c).runs[0].scale
+    };
+    assert_eq!([two(60), two(61), two(-60), two(-61), -1.0].map(scale), [two(60), 1.0, two(-60), 1.0, 1.0]);
+    assert_eq!([1.0 + 4.2e-8, 1.0 - 4.2e-8].map(scale), [1.0; 2]);
+    assert!([1.0 + 4.4e-8, 1.0 - 4.4e-8].iter().all(|&v| scale(v) == v));
+    // 始めが v・幅 5 のかけら
+    let at = |v: f64| {
+        let e = at_chars(0, 1).dx(Box::leak(Box::new([v]))).length(10.0, LengthFit::SpacingAndGlyphs);
+        lay(&Case::new("a", &[e])).pieces[0].stretch
+    };
+    assert_eq!((at(5.0 * two(29) * 0.99), at(5.0 * two(29) * 1.01)), (2.0, 1.0));
+}
+
+/// 1 字ずつ回って寄せて広げる、いちばん重い形では、手間の見積もりの余りは 1 字あたり 2 度の書き直しより小さい（式の数を減らせば、見積もりを超える）。
+#[test]
+fn the_estimate_is_tight() {
+    let n = 2049u32;
+    let text: &'static str = Box::leak("a".repeat(n as usize).into_boxed_str());
+    let one = |from| at_chars(from, n).rotate(&[1.0]).length(100.0, LengthFit::Spacing).anchor(ChunkAnchor::End);
+    for spans in [vec![one(0)], (0..n).map(one).collect()] {
+        let slack = lay(&Case::new(text, &spans)).slack;
+        assert!(slack < 2 * u64::from(n) * cost::LENGTH_STEP, "{slack}");
+    }
+}
+
+/// 字形の伸びる段と伸びない段が交互の深い入れ子でも、手間は見積もりの内（段の数は、伸びない要素をまたいで数える。[`lay`] が確かめる）。
+#[test]
+fn mixed_nests_stay_within_the_estimate() {
+    let text: &'static str = Box::leak("a".repeat(402).into_boxed_str());
+    let spans: Vec<At> = (0..400)
+        .map(|i| {
+            let fit = if i % 2 == 0 { LengthFit::Spacing } else { LengthFit::SpacingAndGlyphs };
+            at_chars(i, 402).dx(&[1.0]).length(500.0 + f64::from(i % 3), fit)
+        })
+        .collect();
+    lay(&Case::new(text, &spans));
+}
+
+/// 16 段より外の近似でも、1 つ目のかけらの端は、外の `spacing` で残りと別に動く。中のかけらに幅がなければ、近似は正確なので、段を重ねても 1 段と同じ。
+#[test]
+fn deep_stretches_keep_the_first_piece_apart() {
+    let glyphs: Glyphs = (0..5).map(|i| (i, if i < 3 { 0 } else { 500 }, [0, 0])).collect();
+    let heads = |levels: u32| {
+        let deep = (0..levels).map(|i| at_chars(0, 3).length(40.0 + f64::from(i), LengthFit::SpacingAndGlyphs));
+        let outer = [
+            at_chars(0, 5).dx(&[0.0, 10.0, 10.0]).length(500.0, LengthFit::SpacingAndGlyphs),
+            at_chars(0, 5).length(300.0, LengthFit::Spacing),
+            at_chars(0, 4).length(200.0, LengthFit::Spacing),
+        ];
+        let spans: Vec<At> = outer.into_iter().chain(deep).collect();
+        lay(&Case::new("abcde", &spans).glyphs(&glyphs)).heads()
+    };
+    let (one, many) = (heads(1), heads(20));
+    assert!(one.iter().zip(&many).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-9), "{one:?}\n{many:?}");
 }
 
 /// `spacingAndGlyphs` の入れ子は、16 段より外では、内側の端が同じ割合で動くとみなす（版に入る近似）。
@@ -865,7 +932,25 @@ fn doubling_lengths_stay_finite() {
         let l = lay(&Case::new(text, &spans));
         assert!(l.pieces.iter().all(|p| [p.x, p.y, p.stretch, p.width].iter().all(|v| v.is_finite())));
         assert!(l.cells.iter().all(|c| c.from.is_finite() && c.to.is_finite()));
+        // 途中の端が有限でなくなると、端の値が 0 とみなされ、伸びが 1 のままになる
+        let (first, last) = (&l.pieces[0], &l.pieces[l.pieces.len() - 1]);
+        if fit == LengthFit::SpacingAndGlyphs {
+            assert!(first.x == 0.0 && last.stretch > 0.0 && last.stretch < 1e-28, "{} {}", first.x, last.stretch);
+        }
     }
+}
+
+/// 倍率の積が f64 の範囲を出る深さでも、動かし方の途中の値は頭打ちで止まる。
+#[test]
+fn deep_stretches_stay_finite() {
+    // 段ごとに 2⁵⁰ 倍に伸ばす
+    let spans: Vec<At> = (0..40)
+        .map(|k| at_chars(0, 2).length(2f64.powi(50 * (40 - k)).min(1e300), LengthFit::SpacingAndGlyphs))
+        .collect();
+    let l = lay(&Case::new("ab", &spans));
+    let far = 2f64.powi(96);
+    let p = &l.pieces[0];
+    assert!(p.x.abs() <= far && p.stretch > 1.0 && p.stretch <= far, "{} {}", p.x, p.stretch);
 }
 
 /// 手間は字の数と要素の数の和に比例し、段 × 字にならない。

@@ -1,7 +1,8 @@
 //! 字の位置（SVG 2 の「文字の位置を決める手順」と、Chrome の実測）。木も計算した値も知らない：T が S の値を写して渡す。
 //!
 //! 順は「S の節のたどり → **割り当て**（[`assign_places`]）→ 組版（H）→ **並べ方**（[`arrange_text`]）」。割り当ては書体を知らず、並べ方は
-//! 組んだ結果の数だけを使う。組んだ結果は、拡大の倍率にも字の位置にも依らない（例外は `TextChar::placed` 1 つで、割り当てが立てる）。
+//! 組んだ結果の数だけを使う。組んだ結果が拡大の倍率と字の位置に依るのは、割り当ての立てる 2 つの印だけを通して：`TextChar::placed`（`x`・`y`
+//! を書いた字）と `TextChar::apart`（倍率が 1 でないときの節の境）。倍率が違えば、組んだ結果も使い回せない。
 //!
 //! 言葉：
 //! - **かけら**（[`TextPiece`]）：位置と回転を 1 度に受ける、続きの字。塗りと線を重ねる順の区切りでもある（P が、かけらごとに塗りの全部 →
@@ -34,7 +35,8 @@ pub(crate) const fn places_bound(chars: u64, spans: u64, numbers: u64, nodes: u6
     cost::text_places(chars, spans, numbers, nodes, (size_of::<CharPlace>() as u64, assign::OPEN_SIZE))
 }
 
-/// [`arrange_text`] の手間と確保の上限（区切りの字と字形の範囲は、互いに重ならないこと）。`n.levels` には `spacingAndGlyphs` の要素の数を渡す（ここで段の上限に切る）。
+/// [`arrange_text`] の手間と確保の上限（区切りの字と字形の範囲は、互いに重ならないこと）。`n.levels` には `spacingAndGlyphs` の要素の数を
+/// 渡す（ここで段の上限に切る）。
 #[allow(dead_code, reason = "T が見積もりに使う")]
 pub(crate) const fn arrange_bound(mut n: ArrangeSize) -> (u64, u64) {
     let sizes = [
@@ -104,7 +106,8 @@ impl Plain for PlaceSpan {}
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code, reason = "T が作り、L が読む")]
 pub(crate) struct PlaceInput<'a> {
-    /// 要素（行きがけの順。1 つ目は `text` 自身）。位置の指定がなくても、直の子に文字の節のある要素はすべて並べる（直の親が替わる所で組みが切れるため）
+    /// 要素（行きがけの順。1 つ目は `text` 自身）。位置の指定がなくても、直の子に文字の節のある要素はすべて並べる（直の親が替わる所で組みが
+    /// 切れるため。`display: contents` の要素も）
     pub(crate) spans: &'a [PlaceSpan],
     /// 並びの置き場
     pub(crate) numbers: &'a [f64],
@@ -119,7 +122,8 @@ pub(crate) struct PlaceInput<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code, reason = "L が作り、T が読む")]
 pub(crate) struct RunLook {
-    /// 1 em の大きさ（ユーザー単位。切り捨て・縮めた大文字の倍率まで掛けたもの）
+    /// 1 em の大きさ（ユーザー単位。書体の大きさの調整か縮めた大文字の倍率を掛け、画面の px で切り捨てか四捨五入をしたもの）。0 にもなる
+    /// （負の大きさ・小さな縮めた大文字など）
     pub(crate) size: f64,
     /// 使った画面への倍率（`geometricPrecision` は 1）。`size` に掛けると、画面の px の大きさになる
     pub(crate) scale: f64,
@@ -185,7 +189,8 @@ pub(crate) struct PlacedCell {
 
 impl Plain for PlacedCell {}
 
-/// `text` 要素 1 つ分の並べた結果。
+/// `text` 要素 1 つ分の並べた結果。かけら・まとまり・字形は、それぞれ字の全部・まとまりの全部・字形の全部を、順にすき間なく覆う（組んだ結果が
+/// [`arrange_text`] の前提を守るとき）。数はどれも有限で、大きさ・位置・幅は ±2⁹⁶ の内。
 #[allow(dead_code, reason = "L が作り、T が読む")]
 pub(crate) struct TextLayout<'b> {
     /// `ShapedText::runs` と同じ並び
@@ -251,7 +256,7 @@ pub(crate) fn text_scale(linear: [f64; 4]) -> f64 {
 }
 
 /// 倍率 1 とみなす、1 との差。回転の成分を f32 に丸めたときの倍率の誤差の上限（√2 × 2⁻²⁵ ≒ 4.215 × 10⁻⁸）のすぐ上。これより広げない：
-/// 6 桁で書いた回転の行列（1 との差は 10⁻⁷ ほど）は、Chrome でも 1 にならない。
+/// 桁を落として書いた回転の行列（6 桁なら 1 との差は 10⁻⁷ ほど）は、ふつう Chrome でも 1 にならない。
 const SCALE_NOISE: f64 = 4.3e-8;
 
 /// 倍率を使える範囲に直す。回転の丸めの誤差は 1 にする：倍率がちょうど 1 かどうかで、節の境で組みが切れるかが変わる（[`assign_places`]）。
@@ -279,7 +284,7 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
 }
 
 /// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
-/// 積もって見える）。2²⁵ px 以上は、単精度の刻みが 1/64 より粗いので、そのまま。
+/// 積もって見える）。2²⁵ px 以上（1/64 px を単位とする 32 ビットの整数に入らない長さ）は、そのまま。
 fn cut_width(px: f64) -> f64 {
     let narrow = f64::from(px as f32);
     if math::max(narrow, -narrow) < (1u32 << 25) as f64 { (narrow * 64.0).ceil() / 64.0 } else { px }
@@ -424,7 +429,8 @@ struct Builder<'a, 'b> {
 }
 
 /// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
-/// 区切り（[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。
+/// 区切り（[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。区切りは、字も字形も、
+/// 0 から終わりまで順にすき間なく並ぶこと：そうでなければ、答えにもすき間や重なりができる（重なりで見積もりを超えれば `Limit` で止まる）。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn arrange_text<'b>(
     budget: &'b Budget<'b>,
@@ -459,7 +465,7 @@ pub(crate) fn arrange_text<'b>(
         let precise = style.is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
         let s = if precise { 1.0 } else { screen };
         let px = run_px(style.map_or(0.0, |s| s.size), s, run);
-        let look = RunLook { size: px / s, scale: s, synth: synth_amount(run.marks, px) };
+        let look = RunLook { size: bounded(px / s), scale: s, synth: synth_amount(run.marks, px) };
         b.out.runs.push(look)?;
         let ruler = Ruler::new(run, style, look.size, s);
         b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
@@ -531,8 +537,8 @@ impl<'b> Builder<'_, 'b> {
                 chars: TextRange { from, to },
                 run: no,
                 piece,
-                from: start,
-                to: self.length,
+                from: bounded(start),
+                to: bounded(self.length),
             })?;
             tail = to < next;
             from = to;
@@ -563,13 +569,13 @@ impl<'b> Builder<'_, 'b> {
         if head.set & place_bits::Y != 0 {
             (self.carry.dy, self.sunk.dy) = (0.0, 0.0);
         }
+        head.take_shift(&self.carry);
         head.take_shift(&self.sunk);
         (self.carry, self.sunk) = (CharPlace::EMPTY, CharPlace::EMPTY);
         if s != self.scale {
             self.pen += self.pen_px / self.scale;
             (self.pen_px, self.scale) = (0.0, s);
         }
-        head.take_shift(&self.carry);
         if head.set & place_bits::X != 0 {
             self.drift_x = 0.0;
         }
@@ -611,7 +617,7 @@ impl<'b> Builder<'_, 'b> {
         let (Some(work), Some(piece)) = (self.works.last_mut(), self.out.pieces.last_mut()) else { return Ok(()) };
         let px = cut_width(self.length * self.scale);
         work.width = px / self.scale;
-        piece.width = work.width;
+        piece.width = bounded(work.width);
         piece.glyphs.to = glyphs;
         piece.cells.to = cells;
         self.pen_px += px;
@@ -709,7 +715,7 @@ impl<'b> Builder<'_, 'b> {
 }
 
 /// 回転（度）の (cos, sin)。
-fn turn_of(degrees: f64) -> (f64, f64) {
+pub(crate) fn turn_of(degrees: f64) -> (f64, f64) {
     if degrees == 0.0 {
         return (1.0, 0.0);
     }
@@ -719,8 +725,8 @@ fn turn_of(degrees: f64) -> (f64, f64) {
 
 #[allow(dead_code, reason = "T が呼ぶ")]
 impl TextPiece {
-    /// かけらの中の点をユーザー単位の座標にする。
-    fn point(&self, (cos, sin): (f64, f64), u: f64, v: f64) -> (f64, f64) {
+    /// かけらの中の点 (u, v) をユーザー単位の座標にする（(cos, sin) は `rotate` の [`turn_of`]）。
+    pub(crate) fn point(&self, (cos, sin): (f64, f64), u: f64, v: f64) -> (f64, f64) {
         (bounded(self.x + self.stretch * (u * cos - v * sin)), bounded(self.y + (u * sin + v * cos)))
     }
 
