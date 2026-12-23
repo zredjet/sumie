@@ -1,10 +1,10 @@
 //! `shape-diff`：組版の照らし（m5-plan.md §5.3・A4）。書体・字の並び・feature・軸・大きさを与え、2 つの組版の、字形の番号・
-//! まとまり・送り・ずれを全部比べる。軸と大きさ（`trak`）は [`Input`] に口があるだけで、`run` の入力はまだ渡さない（可変と `trak` を
-//! 作る単位が足す）。
+//! まとまり・送り・ずれを全部比べる。軸は [`Input`] に口があるだけで、`run` の入力は渡さない（可変の書体は、既定の座標で照らす）。
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
-//! [--jobs N] [--out <file>] [--text <文>] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb]
-//! [--against-direction <向き>]`（`--text` は、その文だけを組んで両方の並びを出す。`--all-faces` は、相手が扱わない書体も誤りにする）
+//! [--jobs N] [--out <file>] [--text <文>] [--texts <file>] [--size <px>] [--base harfrust|hb] [--all-faces]
+//! [--direction auto|ltr|rtl|ttb] [--against-direction <向き>]`（`--text` は、その文だけを組んで両方の並びを出す。`--texts` は、入力を作らずに、
+//! ファイルの 1 行を 1 つの文として組む。`--size` は `trak` に渡す大きさ。`--all-faces` は、相手が扱わない書体も誤りにする）
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
@@ -31,7 +31,7 @@
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
 //!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
 //!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べず、`aat` で
-//!   `kerx` のない書体では、GDEF の記号の字形の送りとずれを比べない（どちらも、記号を形の大きさから置くのは単位 H）。
+//!   `kerx` のない書体では、GDEF の記号の字形の送りとずれを比べない（どちらも、記号を形の大きさから置くのは組む本体。`auto` が比べる）。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 書体の写しを一時フォルダに作る（終われば消す）。途中で落とすと残るので、手で消す。
@@ -614,8 +614,8 @@ struct Job {
     no: usize,
 }
 
-/// 1 書体の結果：名前・入力の数（`--filter` で外した書体は None）・違い（種類と行）。
-type Done = Result<(String, Option<usize>, Vec<(&'static str, String)>), String>;
+/// 1 書体の結果：名前・組んだ入力の数と断った数（`--filter` で外した書体と相手が扱わない書体は None）・違い（種類と行）。
+type Done = Result<(String, Option<[usize; 2]>, Vec<(&'static str, String)>), String>;
 
 /// 照らしの組み立て。
 struct Plan<'a> {
@@ -634,6 +634,8 @@ struct Plan<'a> {
     directions: [Direction; 2],
     /// 入力を作らずに、このファイルの行ごとの文を組む
     lines: Option<&'a [String]>,
+    /// `trak` に渡す大きさ
+    size: Option<f32>,
 }
 
 fn one(job: &Job, plan: &Plan<'_>) -> Done {
@@ -668,7 +670,7 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
 }
 
 fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Done {
-    // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（H が作る。ここでは送りまでを比べる）
+    // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（組む本体の仕事なので、`ot` では送りまでを比べる）
     let unplaced = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_none();
     // AAT の方式で `kerx` がなければ、本家は GDEF の記号の字形（ArialMT の U+02DE など）の送りを 0 にして、形の大きさから置く（H が作る）
     let aat = plan.method == ShapeMethod::Aat && font.table_data(Tag::new(b"kerx")).is_none();
@@ -682,11 +684,12 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         all.iter().map(one).collect()
     };
     let line = |t: &str| Input { text: t.into(), ..Input::default() };
-    let inputs = match (plan.text, plan.lines) {
+    let mut inputs = match (plan.text, plan.lines) {
         (Some(t), _) => vec![line(t)],
         (None, Some(all)) => all.iter().map(|t| line(t)).collect(),
         (None, None) => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0]),
     };
+    inputs.iter_mut().for_each(|i| i.point_size = plan.size);
     let shaped = |e: &dyn Engine, direction: Direction| {
         let inputs: Vec<Input> = inputs.iter().map(|i| Input { direction, ..i.clone() }).collect();
         e.shape(face, &inputs).map_err(|e| format!("{at}：{e}"))
@@ -721,7 +724,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     if later > 0 {
         println!("{name}：{later} / {} は M6 の分なので組まない", inputs.len());
     }
-    Ok((name, Some(inputs.len() - later), bad))
+    Ok((name, Some([inputs.len() - later, later]), bad))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -739,6 +742,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--jobs",
             "--text",
             "--texts",
+            "--size",
             "--base",
             "--direction",
             "--against-direction",
@@ -803,6 +807,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         text: arg(args, "--text"),
         directions,
         lines: lines.as_deref(),
+        size: arg(args, "--size").map(|s| s.parse().map_err(|_| format!("--size は数（{s}）"))).transpose()?,
     };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
@@ -828,7 +833,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     results.sort_by_key(|(k, _)| *k);
     let mut lines = String::new();
     let (mut faces, mut empty, mut inputs, mut failed) = (0usize, 0usize, 0usize, 0usize);
-    let mut left_out = 0usize;
+    let (mut left_out, mut refused, mut all_refused) = (0usize, 0usize, 0usize);
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, r) in results {
         match r {
@@ -837,9 +842,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("読めない：{e}");
             }
             Ok((name, None, _)) => left_out += usize::from(plan.filter.is_none_or(|f| name.contains(f))),
-            Ok((name, Some(n), bad)) => {
+            Ok((name, Some([n, later]), bad)) => {
                 faces += usize::from(n > 0);
-                empty += usize::from(n == 0);
+                empty += usize::from(n + later == 0);
+                all_refused += usize::from(n == 0 && later > 0);
+                refused += later;
                 inputs += n;
                 if !bad.is_empty() {
                     println!("{name}：{} / {n} が違う", bad.len());
@@ -854,7 +861,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let wrong: usize = kinds.values().sum();
     println!(
-        "正 {}（{:?}）・相手 {}（{:?}）・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}",
+        "正 {}（{:?}）・相手 {}（{:?}）・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}・M6 の分で断った入力 {refused}（全部を断った書体 {all_refused}）",
         names[0], directions[0], names[1], directions[1]
     );
     if let Some(out) = arg(args, "--out") {

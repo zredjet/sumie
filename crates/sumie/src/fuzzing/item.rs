@@ -450,10 +450,11 @@ fn show_glyphs(
             let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
             return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
         }
-        if run.marks & marks::CAPPED != 0 {
+        let fine = f64::from(run.em) / f64::from(upem);
+        // `trak` の量は、大きさを渡したときだけ `hb-shape` と同じになる
+        if run.marks & marks::CAPPED != 0 || size.is_some() && run.track != own_track(own, size) * fine {
             return Ok(false);
         }
-        let fine = f64::from(run.em) / f64::from(upem);
         let whole = |x: i32| (f64::from(x) / fine + 0.5).floor() as i32;
         let track = (own_track(own, size) + 0.5).floor() as i32;
         let mut before = 0i32;
