@@ -261,6 +261,9 @@ fn synthesized_ink_decides_the_halves() {
         (&hull, [500, 425, 500, 425]),
         (&round, [500, 375, 484, 375]),
     ];
+    // 1/4 単位の端数も見る：右の端は 375 ＋ 上の端の 1/4
+    let top = |t| simple(&[&[on(100, 100), on(100, t), on(375, t), on(375, 100)]]);
+    assert_eq!((closes(top(500), slanted), closes(top(501), slanted)), (true, false));
     for (k, (glyph, rights)) in rows.iter().enumerate() {
         for (set, &right) in [|_: &mut TextStyle| {}, slanted, bold, both].into_iter().zip(rights) {
             assert_eq!((closes(glyph(right), set), closes(glyph(right + 1), set)), (true, false), "{k} {right}");
@@ -429,6 +432,158 @@ fn features_of_each_value_match_chrome() {
     assert_eq!(both(v::COMMON_LIGATURES), "-calt");
     assert_eq!(both(v::CONTEXTUAL), "-liga -clig");
     assert_eq!(both(v::DISCRETIONARY_LIGATURES), "-liga -clig -calt +dlig");
+}
+
+/// 1 字を、字形の番号に 1 つずつ写す `GPOS` の値の表。
+fn widen(g: u16, by: i16) -> Lookup {
+    Lookup::new(1, vec![Sub::Values(4, vec![(g, Value::advance(by))])])
+}
+
+fn marked(classes: &[(u16, u16)]) -> Option<GdefSpec> {
+    Some(GdefSpec { classes: Some(Classes::of(classes)), ..GdefSpec::default() })
+}
+
+/// 結合の記号の送りを 0 にする時：ジャワなどは `GPOS` の前なので、足した送りが残る。ふつうの文字の種類は後。
+#[test]
+fn marks_lose_their_width_before_or_after_placing() {
+    let show = |chars: &str| {
+        let spec =
+            Spec { gdef: marked(&[(2, 3)]), gpos: layout(&[(b"dist", 0)], vec![widen(2, 50)]), ..Spec::default() };
+        plain(spec.tables(main(chars)), chars)
+    };
+    assert_eq!(show("a\u{301}"), "0:1+307 2+0");
+    assert_eq!(show("\u{a98f}\u{a980}"), "0:1+307 2+50");
+}
+
+/// `morx` で置き換える書体は、`GDEF` で記号の字形だけを 0 にし、左へはずらさない（行と交わる向きの `kern` があり、箱から置かないとき）。タイ文字は
+/// どれも残す。
+#[test]
+fn marks_of_apple_fonts_lose_their_width_by_class() {
+    let show = |chars: &str, class: u16| {
+        let same = aat::morx(&[Chain { default: 1, ..Chain::default() }]);
+        let cross = aat::kern(&[(0x4000, aat::kern0(&[(1, 1, 5)]))]);
+        let spec = Spec { gdef: marked(&[(1, 1), (2, class)]), ..Spec::default() };
+        plain(spec.tables(main(chars)).table(b"morx", same).table(b"kern", cross), chars)
+    };
+    assert_eq!(show("a\u{301}", 3), "0:1+307 2+0");
+    assert_eq!(show("a\u{301}", 1), "0:1+307 2+314");
+    assert_eq!(show("ก\u{e48}", 3), "0:1+307 2+314");
+}
+
+/// 見えない字のうち、置き換えの照合で飛ばさないもの：モンゴル文字の選び・旗のタグと、記号の並べ替えを止めている U+034F。
+#[test]
+fn some_hidden_characters_are_not_skipped() {
+    // 字形 1・2 の合字（間に見えない字）
+    let joined = |first: char, hidden: char, last: char| {
+        let pair = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(3, vec![2])])])]);
+        let spec = Spec { gsub: layout(&[(b"ccmp", 0)], vec![pair]), ..Spec::default() };
+        let font = spec.tables(main(&format!("{first}{last}\u{e000}")));
+        let doc = one(&format!("{first}{hidden}{last}"), |_| {});
+        with(&doc, &font_set(&[font]), |out| out.glyphs.as_slice()[0].id == GlyphId(3))
+    };
+    for skipped in ['\u{200b}', '\u{2060}', '\u{34f}'] {
+        assert!(joined('a', skipped, 'b'), "{skipped:?}");
+    }
+    for seen in ['\u{180b}', '\u{180d}', '\u{180f}', '\u{e0020}', '\u{e007f}'] {
+        assert!(!joined('a', seen, 'b'), "{seen:?}");
+    }
+    // U+034F が、上の記号（230）を下の記号（220）の前に留めている
+    assert!(!joined('\u{301}', '\u{34f}', '\u{323}'));
+    assert!(joined('\u{323}', '\u{34f}', '\u{301}'));
+    // タイ文字の U+0E38（103）は、並べ替えでは 3 とみる（U+0E3A は 9）
+    assert!(joined('\u{e38}', '\u{34f}', '\u{e3a}'));
+    assert!(!joined('\u{e3a}', '\u{34f}', '\u{e38}'));
+}
+
+/// ほかの字形を借りる空白は、合字に入ったら自分の幅を失う。付いた記号は、1/720 em の端数まで空白の頭に戻る。
+#[test]
+fn borrowed_spaces_carry_their_fractions() {
+    let font = |spec: Spec| spec.tables(main("a b\u{301}"));
+    // U+2009 は 1/5 em
+    assert_eq!(plain(font(Spec::default()), "a\u{2009}b"), "0:1+221040 2+144000 3+231120");
+    let pair = Lookup::new(4, vec![Sub::Ligatures(vec![(2, vec![(4, vec![3])])])]);
+    let joined = Spec { gsub: layout(&[(b"liga", 0)], vec![pair]), ..Spec::default() };
+    assert_eq!(plain(font(joined), "a\u{2009}b"), "0:1+221040 4+236160");
+    let marks = Sub::Marks(1, vec![(4, 0, Anchor::new(0, 0))], vec![(2, vec![Some(Anchor::new(10, 20))])]);
+    let on = Spec {
+        gdef: marked(&[(2, 1), (4, 3)]),
+        gpos: layout(&[(b"mark", 0)], vec![Lookup::new(4, vec![marks])]),
+        ..Spec::default()
+    };
+    // U+2006 は 1/6 em（166 と 2/3 単位）
+    assert_eq!(plain(font(on), "a\u{2006}\u{301}"), "0:1+221040 2+120000 4+0@-112800,14400");
+}
+
+/// 記号の箱の端は、1 em の座標との行き来の誤差で 1 単位ずれない。
+#[test]
+fn box_edges_are_whole_units() {
+    for low in 1..300 {
+        let font = boxes("a\u{301}", &[Some([0, 0, 500, 700 + low]), Some([0, low, 100, 720])]);
+        assert_eq!(plain(font, "a\u{301}"), "0:1+307 2+0@-204,762", "{low}");
+    }
+}
+
+/// 頭で消えた字形のまとまりは、次の字形が引き受ける。
+#[test]
+fn a_deleted_head_hands_over_its_cluster() {
+    let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(1, 0xffff)], 2, 6));
+    let font = main("ab").table(b"morx", aat::morx(&[Chain { default: 1, subtables: vec![gone], ..Chain::default() }]));
+    let seen = |text: &str| {
+        with(&one(text, |_| {}), &font_set(core::slice::from_ref(&font)), |out| {
+            out.glyphs.as_slice().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(seen("aabb"), [(2, 0), (2, 3)]);
+    assert_eq!(seen("bab"), [(2, 0), (2, 2)]);
+}
+
+/// 合字に入って消えた記号の抜けがらは、対のカーニングが飛ばす。
+#[test]
+fn kerning_skips_marks_taken_into_ligatures() {
+    // `a`（1）＋ U+0301（2）→ 4、`b`（3）
+    let machine = Machine {
+        classes: 6,
+        glyphs: vec![(1, 4), (2, 5)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1, 0], vec![0, 0, 0, 0, 1, 0], vec![0, 0, 0, 0, 1, 2]],
+        entries: vec![(0, 0, vec![0]), (2, 0x8000, vec![0]), (0, 0xa000, vec![0])],
+    };
+    let actions = [aat::action(0, -2), aat::action(0xc000_0000, -1)];
+    let made = aat::ligature(&machine, &actions, &[0, 0, 0], &[4], 8);
+    let chain = Chain { default: 1, subtables: vec![(aat::BOTH | 2, 1, made)], ..Chain::default() };
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 3), (3, 1), (4, 2)]), ..Spec::default() };
+    let font = spec.tables(main("a\u{301}b\u{e000}")).table(b"morx", aat::morx(&[chain]));
+    let font = font.table(b"kerx", aat::kerx(2, &[(0, aat::kerx0(&[(4, 3, -30)]))]));
+    assert_eq!(plain(font, "a\u{301}b"), "0:4+313 3+306@-15,0");
+}
+
+/// `chws` を持つ書体では、範囲の中の約物は `chws` だけが詰める（`halt` を重ねない）。
+#[test]
+fn chws_replaces_halt_inside_a_run() {
+    let show = |features: &[(&[u8; 4], u16)]| {
+        let lookups = vec![pairs(&[(1, 2, -40)]), widen(1, -100)];
+        let spec = Spec { gpos: layout(features, lookups), ..Spec::default() };
+        plain(spec.tables(boxes("、」", &[Some([0, 0, 100, 100]), Some([0, 0, 100, 100])])), "、」")
+    };
+    assert_eq!(show(&[(b"halt", 1)]), "0:1+207 2+314");
+    assert_eq!(show(&[(b"chws", 0), (b"halt", 1)]), "0:1+267 2+314");
+}
+
+/// `trak` は、旗の組の 2 つ目と、つないだ絵文字の後ろの字の前では足さない。
+#[test]
+fn track_counts_treat_flags_and_joined_pictures_as_one() {
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
+    let font =
+        main("\u{1f1ef}\u{2603}\u{200d}\u{1f3fb}").table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let seen = |text: &str| {
+        with(&one(text, |s| s.size = 12.0), &font_set(core::slice::from_ref(&font)), |out| {
+            out.glyphs.as_slice().iter().map(|g| g.flags & glyph_flags::TRACKED != 0).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(seen("\u{1f1ef}\u{1f1ef}\u{1f1ef}\u{1f1ef}"), [true, false, true, false]);
+    assert_eq!(seen("\u{2603}\u{200d}\u{2603}\u{2603}"), [true, false, false, true]);
+    // 肌の色の印は、頭にあれば足す
+    assert_eq!(seen("\u{1f3fb}\u{2603}\u{1f3fb}"), [true, true, false]);
 }
 
 /// `morx` の書体では、同じ種類の設定は先に求めたものが勝つ：値・設定（名前の順）・`font-variant-position` の順（Chrome 159 で、Hoefler Text・
@@ -713,6 +868,22 @@ fn words_that_need_reordering_are_refused() {
     assert_eq!(seen("\u{e33}ก"), [(false, 2)]);
     // 断るのは、その語のある区切りだけ
     assert_eq!(seen("ก\u{e33}漢กา"), [(true, 0), (false, 1), (false, 2)]);
+}
+
+/// 計画を作る歩数も、区切りの持ち分から引く。計画の頭打ちを超えた書体は、何も当てずに印を付ける。
+#[test]
+fn plans_count_against_the_quota() {
+    use sumie_testkit::font_gen::ot::Cover;
+    // 2 段の入れ子で、1 字を 64² 回見る
+    let call = |to: Vec<(u16, u16)>| Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], to)]);
+    let seen = |repeats: usize| {
+        let lookups = vec![call(vec![(0, 1); 64]), call(vec![(0, 2); 64]), singles(&[(2, 2)])];
+        let on = LayoutSpec::simple(&[(*b"liga", vec![0; repeats])], lookups);
+        let font = Spec { gsub: Some(on), ..Spec::default() }.tables(main("ab"));
+        with(&one("a", |_| {}), &font_set(&[font]), |out| out.runs.as_slice()[0].marks & marks::CAPPED != 0)
+    };
+    // 持ち分は 1,024 ＋ 16,384。当てるのに 8,000 歩ほど、計画に 16,384 歩まで
+    assert_eq!([1, 5_000, 15_000, 17_000].map(seen), [false, false, true, true]);
 }
 
 /// 持ち分を使い切った区切りと、字形の数の頭打ちに当たった区切りは、そこまでの字形のまま印を付ける。ほかの区切りには効かない。

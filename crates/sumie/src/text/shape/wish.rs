@@ -94,7 +94,8 @@ pub(super) fn asked_features(
     out: &mut MVec<'_, FeatureValue>,
 ) -> Result<(), Error> {
     out.clear();
-    budget.spend(cost::OP_STEP.saturating_mul((LIGATURES.len() + VARIANTS.len() + POSITIONS.len()) as u64))?;
+    let rows = VARIANTS.len().saturating_add(LIGATURES.len()).saturating_add(POSITIONS.len());
+    budget.spend(cost::OP_STEP.saturating_mul(rows as u64))?;
     let mut add = |tag: Tag, value: u32| out.push(FeatureValue { tag, value });
     match style.kerning {
         Kerning::Auto => {}

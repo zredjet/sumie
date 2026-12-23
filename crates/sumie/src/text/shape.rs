@@ -544,7 +544,6 @@ impl<'a, 'b> Shaper<'a, 'b> {
         put_glyphs(budget, &way.parts.layout, norm, part.from, &mut buffer)?;
 
         // 置き換え
-        let mut stopped = false;
         let first = way.parts.first();
         if let Some(morx) = way.parts.morx {
             // `wanted` は後のものを残すが、Chrome 159 は、`morx` では先に求めたものを残す（`hb-shape` 15.2.0 は後のもの）
@@ -553,8 +552,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let asked = aat::feature::Asked { wanted: wanted.as_slice(), lang: way.lang, ltag: way.parts.ltag };
             let count = way.parts.face.record().glyphs;
             match aat::morx::substitute(morx, count, &asked, &mut buffer, &mut steps, budget)? {
-                aat::morx::Done::All => {}
-                aat::morx::Done::Stopped => stopped = true,
+                aat::morx::Done::All | aat::morx::Done::Stopped => {}
                 aat::morx::Done::Later => return Ok(marks::LATER_REORDER),
             }
             if first == FirstWay::Gpos {
@@ -616,16 +614,12 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 skip: IGNORABLE | MARK,
                 count: way.parts.face.record().glyphs,
             };
-            let whole = if first == FirstWay::Kerx {
+            if first == FirstWay::Kerx {
                 let kerx = way.parts.kerx.unwrap_or(&[]);
-                aat::kerx::apply_kerx(kerx, way.parts.ankr, &mut placing, &mut steps, budget)?
-            } else {
-                match way.parts.apple_kern.filter(|_| way.ways.kern) {
-                    Some(d) => aat::kern::apply_kern(d, &mut placing, &mut steps, budget)?,
-                    None => true,
-                }
-            };
-            stopped |= !whole;
+                aat::kerx::apply_kerx(kerx, way.parts.ankr, &mut placing, &mut steps, budget)?;
+            } else if let Some(d) = way.parts.apple_kern.filter(|_| way.ways.kern) {
+                aat::kern::apply_kern(d, &mut placing, &mut steps, budget)?;
+            }
             let links = placing.links;
             if let Some((widths, pull)) = way.zeroed(first) {
                 gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, |k| forget(owns_out, k))?;
@@ -658,14 +652,11 @@ impl<'a, 'b> Shaper<'a, 'b> {
                         skip: IGNORABLE | MARK,
                         count: way.parts.face.record().glyphs,
                     };
-                    let whole = if let Some(d) = way.parts.kerx {
-                        aat::kerx::apply_kerx(d, way.parts.ankr, &mut second, &mut steps, budget)?
+                    if let Some(d) = way.parts.kerx {
+                        aat::kerx::apply_kerx(d, way.parts.ankr, &mut second, &mut steps, budget)?;
                     } else if let Some(d) = way.parts.apple_kern.filter(|_| way.ways.kern) {
-                        aat::kern::apply_kern(d, &mut second, &mut steps, budget)?
-                    } else {
-                        true
-                    };
-                    stopped |= !whole;
+                        aat::kern::apply_kern(d, &mut second, &mut steps, budget)?;
+                    }
                 } else if way.ways.kern {
                     placing.kern(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice(), gpos_on)?;
                 }
@@ -690,8 +681,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         } else {
             roots
         };
-        // `morx` で置き換える書体では、置き換えの計画は使わないが、位置の計画と同じ 1 つなので、頭打ちは分けずに見る
-        let capped = stopped || steps.exhausted() || buffer.capped() || plan.complex();
+        // 組み手が途中で止まるのは、持ち分を使い切ったときと、字形の数の頭打ちだけ。`morx` で置き換える書体では、置き換えの計画は使わないが、位置の
+        // 計画と同じ 1 つなので、頭打ちは分けずに見る
+        let capped = steps.exhausted() || buffer.capped() || plan.complex();
         let done = Placed {
             glyphs: buffer.glyphs(),
             pos: pos.as_slice(),
