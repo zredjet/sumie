@@ -29,7 +29,7 @@ pub(super) fn select<'a>(
         let fits = match u32_at(row, 0) {
             Some(0) => true,
             _ => match pointed32(d, row, 0) {
-                Some(set) => holds(budget, steps, set, coords)?,
+                Some(set) => conditions_met(budget, steps, set, coords)?,
                 None => false,
             },
         };
@@ -41,7 +41,7 @@ pub(super) fn select<'a>(
 }
 
 /// 条件の組 `set` の条件が、座標ですべて成り立つか（条件がなければ成り立つ。途中で切れた組は成り立たない）。
-fn holds(budget: &Budget<'_>, steps: &mut Steps, set: &[u8], coords: &[Coord]) -> Result<bool, Error> {
+fn conditions_met(budget: &Budget<'_>, steps: &mut Steps, set: &[u8], coords: &[Coord]) -> Result<bool, Error> {
     let Some(count) = u16_at(set, 0).map(usize::from) else { return Ok(false) };
     let conditions = Records::new(set, 2, count, 4);
     for k in 0..conditions.len() {

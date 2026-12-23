@@ -105,14 +105,14 @@ impl Plain for Planned {}
 /// 集めている途中の 1 組（段・lookup・feature の順に並べる）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
+struct Gathered {
     stage: u32,
     index: u16,
     /// 求めた feature の番号（[`REQUIRED`] は、言語の系がいつも当てる feature）
     wanted: u32,
 }
 
-impl Plain for Entry {}
+impl Plain for Gathered {}
 
 /// 言語の系がいつも当てる feature の印（番号として最後に並ぶ）。
 const REQUIRED: u32 = u32::MAX;
@@ -200,7 +200,7 @@ impl<'b> Plan<'b> {
                     break;
                 }
                 let Some(index) = lookups.get(k).and_then(|r| u16_at(r, 0)) else { break };
-                entries.push(Entry { stage, index, wanted })?;
+                entries.push(Gathered { stage, index, wanted })?;
             }
             Ok(())
         };
@@ -234,7 +234,7 @@ impl<'b> Plan<'b> {
     }
 
     /// 並べた組を、lookup ごとにまとめる。
-    fn group(&mut self, side: Side, entries: &[Entry]) -> Result<(), Error> {
+    fn group(&mut self, side: Side, entries: &[Gathered]) -> Result<(), Error> {
         let Plan { wanted, lookups, links, .. } = self;
         let Some(out) = lookups.get_mut(side as usize) else { return Ok(()) };
         let mut before = None;

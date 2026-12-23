@@ -217,8 +217,8 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         ranges: &'c [FeatureRange],
         now: Planned,
     ) -> Cx<'c, 'b, 'a> {
-        let (spots, frames) = (MVec::new(budget), MVec::new(budget));
-        Cx { budget, steps, gdef, table, side, plan: whole, ranges, now, spots, frames }
+        let (spots, stack) = (MVec::new(budget), MVec::new(budget));
+        Cx { budget, steps, gdef, table, side, plan: whole, ranges, now, spots, frames: stack }
     }
 
     /// `n` 歩を引く。
