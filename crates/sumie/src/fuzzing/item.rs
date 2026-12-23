@@ -919,7 +919,7 @@ fn check_items<'b>(
             cased_chars.append_slice(chars.as_slice())?;
         }
         let texts = [chars.as_slice(), cased_chars.as_slice()];
-        let (face, _, missing) = fonts.pick_by(texts, &|f| way_in(f) == CapsWay::Synthetic)?;
+        let (face, substitute, missing) = fonts.pick_by(texts, &|f| way_in(f) == CapsWay::Synthetic)?;
         let way = way_in(face);
         // （大文字に写す、縮める）
         let own = turns.filter(|_| way == CapsWay::Synthetic);
@@ -1009,6 +1009,9 @@ fn check_items<'b>(
         }
         if (item.face, c.missing()) != (face, missing) {
             return Ok(Some("区切りの書体が、覚えを捨てて選んだ答えと違う"));
+        }
+        if item.substitute != substitute {
+            return Ok(Some("代わりの書体かの印が、まとまりごとに探した答えと違う"));
         }
         // 区切りの値の組は、初めの字のもの
         let head = usize::try_from(item.chars.from).ok().and_then(|k| input.chars.get(k));

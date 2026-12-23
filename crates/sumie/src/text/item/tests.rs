@@ -900,6 +900,46 @@ fn picks_are_remembered_by_weight_width_and_slope() {
     }
 }
 
+/// 代わりの書体の印：`font-family` の並びの書体と主な書体は偽、代わりの並びと集まりの順で見つけた、ほかの書体は真。書体ごとに描き方を試す
+/// 小型の大文字の選びでも同じ。
+#[test]
+fn substitutes_are_marked() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "aA"),
+        char_font("Fall", "Regular", 400, "жЖ"),
+        char_font("Far", "Regular", 400, "яЯ"),
+    ]);
+    let look = |families: &[&str], caps: CapsVariant, way: CapsWay| {
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", |s| s.caps = caps);
+        doc.text(s, "aжя");
+        with_way(&doc, &set, way, |items, _| {
+            items.items.as_slice().iter().map(|i| (i.face.0, i.substitute)).collect::<Vec<_>>()
+        })
+    };
+    for (caps, way) in [
+        (CapsVariant::Normal, CapsWay::Synthetic),
+        (CapsVariant::SmallCaps, CapsWay::Synthetic),
+        (CapsVariant::SmallCaps, CapsWay::Own),
+    ] {
+        let what = format!("{caps:?} {way:?}");
+        assert_eq!(look(&["Main"], caps, way), [(0, false), (1, true), (2, true)], "{what}");
+        assert_eq!(look(&["Main", "Fall"], caps, way), [(0, false), (1, false), (2, true)], "{what}");
+        assert_eq!(look(&["Main", "Far", "Fall"], caps, way), [(0, false), (1, false), (2, false)], "{what}");
+        // 代わりの並びから取った主な書体は、代わりの書体とみない
+        assert_eq!(look(&[], caps, way), [(0, true), (1, false), (2, true)], "{what}");
+        assert_eq!(look(&["Nowhere"], caps, way), [(0, true), (1, false), (2, true)], "{what}");
+    }
+    // どこにもない字を描く主な書体も
+    let mut doc = Doc::default();
+    let s = doc.style(&["Nowhere"], "", |_| {});
+    doc.text(s, "☃");
+    with(&doc, &set, false, |items, _| {
+        let all: Vec<_> = items.items.as_slice().iter().map(|i| (i.face.0, i.substitute)).collect();
+        assert_eq!(all, [(1, false)]);
+    });
+}
+
 /// 小型の大文字の書体の選びの覚えは、もとの字・写した字・家の並び・`font-variant-caps` の値ごと：1 つだけが違う 2 つを続けて選ぶ。
 #[test]
 fn small_caps_picks_are_remembered_by_everything() {
