@@ -21,7 +21,7 @@ use crate::geom::{Rect, Transform};
 use crate::mem::MVec;
 use crate::style::computed::{Base, Computed, FX_CLIP, FX_MASK, PAINT_NONE, VISIBLE};
 use crate::tree::filter::image_targets;
-use crate::tree::text::compose::{BlockPart, Composed, TextMaker, with_maker};
+use crate::tree::text::compose::{BlockPart, Composed, TextMaker, TextOut, with_maker};
 use crate::tree::{PathNode, SHAPE_GLYPHS};
 use crate::values::Color;
 use crate::xml::{KIND_ELEMENT, NS_SVG};
@@ -114,13 +114,43 @@ pub(super) struct TextCost {
     pub(super) warns: u64,
 }
 
-/// 文字を実際に組んで、払った手間と確保を見積もりにする（作ったものは捨てる。`tree::image::estimate` と同じ考え）。
-///
-/// 木を作る段と同じ順に、文字のある部分木と `use` だけをたどる（大きな図に題字が 1 つあるだけで、図の全部をたどらない）。組む道具・覚え・
-/// 表は同じ関数なので、組む分は木を作る段とちょうど同じ。たどる分は重みの和にも入っているので、二重に数える（文字の近くの要素だけ）。
+/// 文字を実際に組んで、払った手間と確保を見積もりにする（作ったものは捨てる。`tree::image::estimate` と同じ考え）。組む道具・覚え・表は
+/// 同じ関数なので、組む分は木を作る段とちょうど同じ。たどる分は重みの和にも入っているので、二重に数える（文字の近くの要素だけ）。
 #[inline(never)]
 pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> Result<TextCost, Error> {
     let budget = budget_ref(budget);
+    let mut placed = 0u64;
+    let (out, [work, bytes]) = compose_all(d, set, budget, &mut |item, made, parts| {
+        if let Some((l, node)) = refused(item, made)
+            && !in_template(item.mode)
+        {
+            return later_in(&mut [], None, l, d.xml.node(node).map_or(0, |n| n.pos));
+        }
+        let steps = (made.flow.elems.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2));
+        let parts = (parts.len() as u64).saturating_mul(cost::TEXT_PART);
+        placed = placed.saturating_add(steps).saturating_add(parts);
+        Ok(())
+    })?;
+    Ok(TextCost {
+        work: budget.work().saturating_sub(work).saturating_add(placed),
+        peak: budget.peak().saturating_sub(bytes),
+        held: out.held_bytes(),
+        warns: out.added().iter().fold(0, |n, (_, at)| n.saturating_add(at.len() as u64)),
+    })
+}
+
+/// 組んだ `text` 1 つを受け取る（たどった要素・組んだ結果・部分）。
+type OnText<'f, 'b> = &'f mut dyn FnMut(&WalkItem, &Composed<'b>, &[BlockPart]) -> Result<(), Error>;
+
+/// 木を作る段と同じ順に、文字のある部分木と `use` だけをたどって（大きな図に題字が 1 つあるだけで、図の全部をたどらない）、`text` を組んで
+/// `f` に渡す。返すのは、木の表と報告の中身と、組み始める前の手間と確保。
+#[inline(never)]
+fn compose_all<'b>(
+    d: &Document<'_>,
+    set: &FontSet,
+    budget: &'b Budget<'b>,
+    f: OnText<'_, 'b>,
+) -> Result<(TextOut<'b>, [u64; 2]), Error> {
     let holds = text_holders(d, budget)?;
     let wants = d.refs.wants.as_slice();
     let mut image = false;
@@ -129,32 +159,37 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
         image |= w & WANT_IMAGE != 0 && *h != 0;
     }
     let targets = if image { image_targets(d, budget)? } else { MVec::new(budget) };
-    let (work, bytes) = (budget.work(), budget.bytes());
+    let before = [budget.work(), budget.bytes()];
     let goals = Goals { wants, images: targets.as_slice(), only: holds.as_slice() };
     let start = core::cell::Cell::new(None);
-    let mut placed = 0u64;
     let out = with_maker(d, set, budget, &mut |maker| {
         walk_text(d, &goals, budget, &start, &mut |item| {
             let Some(start) = start.take().filter(|_| item.ctm_known) else { return Ok(()) };
             let made = maker.compose_text(d, item, &start, &item.ctm)?;
-            if let Some((l, node)) = refused(item, &made)
-                && !in_template(item.mode)
-            {
-                return later_in(&mut [], None, l, d.xml.node(node).map_or(0, |n| n.pos));
-            }
-            let steps = (made.flow.elems.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2));
-            let parts = (maker.parts_of(&made.block).len() as u64).saturating_mul(cost::TEXT_PART);
-            placed = placed.saturating_add(steps).saturating_add(parts);
-            Ok(())
+            f(item, &made, maker.parts_of(&made.block))
         })?;
         maker.finish()
     })?;
-    Ok(TextCost {
-        work: budget.work().saturating_sub(work).saturating_add(placed),
-        peak: budget.peak().saturating_sub(bytes),
-        held: out.held_bytes(),
-        warns: out.added().iter().fold(0, |n, (_, at)| n.saturating_add(at.len() as u64)),
-    })
+    Ok((out, before))
+}
+
+impl Document<'_> {
+    /// 描く木に入りうる `text` を木を作る段と同じ順に組み、要素（たどった形）・全体の外接矩形・送りの箱を `f` に渡す（照合の道具が、Chrome の
+    /// getBBox と照らす。箱がなければ空の矩形）。
+    pub(crate) fn each_text_box(
+        &self,
+        set: &FontSet,
+        budget: &Budget<'_>,
+        f: &mut dyn FnMut(&WalkItem, [Rect; 2]),
+    ) -> Result<(), Error> {
+        compose_all(self, set, budget_ref(budget), &mut |item, made, _| {
+            if refused(item, made).is_none() {
+                f(item, [made.block.bounds, made.block.advance_box]);
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
 }
 
 /// 組んでわかった、まだ描かない機能と、使う要素。

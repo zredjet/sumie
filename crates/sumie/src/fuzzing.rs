@@ -8223,3 +8223,29 @@ pub fn glyph_shape(
     }
     Ok(r)
 }
+
+/// 描く `text` 1 つの箱（照合の道具が Chrome の getBBox と照らす。M5 の単位 T）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextBox {
+    /// 要素の位置（入力のバイト）
+    pub position: u64,
+    /// `use` で写した木の中
+    pub copy: bool,
+    /// 型紙（clipPath・mask・pattern・marker・feImage の参照先）の中
+    pub template: bool,
+    /// 全体の外接矩形（`text` の座標系の左・上・右・下。箱がなければ None）
+    pub bounds: Option<[f64; 4]>,
+    /// 送りの箱（大きさを中身で決める文書だけが使う）
+    pub advance: Option<[f64; 4]>,
+}
+
+/// 描く木に入りうる `text` を木を作る段と同じ順に組んで、箱を `f` に渡す。
+pub fn text_boxes(d: &crate::Document<'_>, set: &crate::FontSet, f: &mut dyn FnMut(TextBox)) -> Result<(), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    d.each_text_box(set, &budget, &mut |item, boxes| {
+        let [bounds, advance] = boxes.map(|r| (!r.is_empty()).then_some([r.x0, r.y0, r.x1, r.y1]));
+        let position = d.xml.node(item.node).map_or(0, |n| u64::from(n.pos));
+        let template = item.mode != crate::doc::walk::MODE_MAIN;
+        f(TextBox { position, copy: item.shadow != crate::xml::NONE, template, bounds, advance });
+    })
+}
