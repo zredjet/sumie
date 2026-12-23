@@ -134,7 +134,11 @@ pub enum ColorScheme { Light, Dark }
 impl Report {
     pub fn warnings(&self) -> impl ExactSizeIterator<Item = Warning> + '_;      // 位置の順（同じ位置は足した順、位置なしは最後。D2）
     pub fn unread_refs(&self) -> impl ExactSizeIterator<Item = UnreadRef<'_>> + '_;   // 位置の順
+    pub fn fonts(&self) -> &[FaceId];                   // 文字を組むのに使った書体（FontSet::faces の順。版に入る）
+    pub fn missing_chars(&self) -> &[MissingChar];      // どの書体にもなかった文字（符号位置の順。4,096 種類まで。版に入る）
+    pub fn image_decoder(&self) -> Option<&str>;        // 使った画像のデコーダの識別子（版に入る）
 }
+pub struct MissingChar { pub c: char, pub count: u64 }                         // 欄はほかに詰め物だけ。返すだけの型
 pub struct Warning { pub kind: WarningKind, pub position: Option<u64> }        // #[non_exhaustive]
 pub struct UnreadRef<'a> { pub href: &'a [u8], pub position: u64 }            // #[non_exhaustive]
 pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, …, BrokenImage,   // 壊れた画像（ADR-180）
@@ -145,14 +149,14 @@ impl<'s> Document<'s> {
     pub fn pixel_size(&self, scale: f64) -> Result<Option<PixelSize>, Error>;
     pub fn needs(&self) -> Needs;                       // 文字があるか・描く木に入りうる <image> の種類（§3.1）
     pub fn report(&self) -> &Report;                    // この段までの警告・読まなかった参照
-    pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）。文字は M5
+    pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error>;   // M3 から画像のデコーダ（ADR-172）、M5 から文字（実際に組む。§4.4）
     pub fn build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Tree, Error>;
 }
 #[non_exhaustive]                                      // 外では Resources::NONE・with_images・with_fonts・default で作り、もう片方を
                                                        // and_images・and_fonts で継ぎ足す
 pub struct Resources<'a> {                             // 層 4 の tree::resources に置く（font の型を持つため）
     pub fonts: Option<&'a FontSet>,                    // ないか、書体が 1 つもなければ、文字のある文書は Unsupported（TextWithoutFonts）。
-                                                       // あっても、文字を描けるようになるまで（M5）は NotYet（Text）
+                                                       // あれば木を作れる。描く段（Tree::estimate・plan）は、字形を描けるようになるまで（M5）は NotYet（Text）
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01。href が # で始まるものは壊れた画像の警告：ADR-180）
 }
 
@@ -225,7 +229,8 @@ pub enum Error {
 
 - Kura の今の見積もりの口（`Plan::Tree`・`Plan::Render`）に当たるのは `estimate_build` と `Tree::estimate`。Kura はフックを
   渡す代わりに、段ごとに見積もりを読んで予算を確保してから次の段を呼ぶ（待つのは呼び手の側。ライブラリは待たない）
-- 見積もりの関数は、値を変えない決定的な関数。中で要る小さな確保と手間は、上限の「見積もりの手間」の中で数え、中止の印も見る
+- 見積もりの関数は、値を変えない決定的な関数。中で要る小さな確保と手間は、上限の「見積もりの手間」の中で数え、中止の印も見る。
+  その段の本物の道を走らせる見積もり（読む段の全体。`estimate_build` の文字を組む分）だけは、その段の上限（`parse_*`・`build_*`）で払う
 - 読む段は 1 本の道（XML を数える → XML の節を作る → `<style>` を規則の並びに読む → 条件を照らしてカスケードする → 報告）で、
   道の全体を `parse_work`・`parse_bytes` を上限にした 1 つの `Budget` で払う。`estimate_parse` は同じ道を同じ上限で走らせ、
   払った手間・確保の山・持ち続ける量を返す（見積もりは実際とぴったり同じ）。`parse` は同じ道を 1 度走らせて結果を持つ。
@@ -481,11 +486,30 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
 - 文字は「字形の並び」の節（`SHAPE_GLYPHS`）になる（M5 の単位 T）。節は図形と同じ `PathNode`：塗り・線・変形・破線は節に 1 つで、型紙の
   写し・群・グラデーションの道も同じ。`verbs`・`coords` の 2 つの範囲だけを読み替え、中身は `Tree::text`（`tree::text::TextParts`）に置く：
   - 字形の項目（`text::GlyphItem`）：輪郭の番号・線形の変形の番号・原点。輪郭の表は書体・可変の座標・合成の量・字形の番号ごとに 1 つで、
-    輪郭は 1 em の座標で図形の置き場（`verbs`・`coords`）に 1 度だけ書く。合成（傾き・太らせ）は掛けずに量だけを持ち、描く段が掛ける
+    輪郭は 1 em の座標で、図形とは別の置き場（`TextParts` の `verbs`・`coords`）に 1 度だけ書く。合成（傾き・太らせ）は掛けずに量だけを持ち、描く段が掛ける
   - かけら（`GlyphPiece`）：塗りと線を重ねる順の区切り。1 つのかけらの塗りの全部 → 線の全部 → 次のかけら
   - 飾りの線（M6）は節にせず、かけらの中の線の項目（`TextLine`。何番目の字形の前に描くか）にする。描く段は
     `GlyphRun::piece_items` で、字形の並びと線を描く順に読む。M5 では線の項目を作らない
-- 報告（使ったフォント・見つからなかった文字・使った画像のデコーダ・警告）は木と一緒に持つ
+  - 節の分け方：同じ要素の直の字の続きごとに 1 つ。描く字形がない・見えない・塗りも線もない続きは節を作らない。描く節の数の上限には、
+    節でなく字形と線の項目の数で数える（`Tree::drawn_count`。`use` の写しは項目を分け合う）
+  - 組む順（`tree::text::compose` の `TextMaker`）：字のたどり（`doc::textflow`）→ 位置の割り当て → 組版 → 並べ方（§7.2）→ 輪郭 → 箱。
+    見積もりの段と木を作る段が同じ関数を同じ順に呼ぶ。覚えは 2 段で、組んだ形の全部（鍵は字・要素の形と位置の数・値の組・画面への倍率）と、
+    組版の結果（鍵は字・位置の割り当てが付けた印・値の組。位置の数と倍率に依らない）。鍵は、結果を決めるものの全部を値のまま比べる
+  - 値の写し（`tree::text::values`）：書体の名前・言語・軸・feature は宣言ごとに 1 度だけ読み、同じ中身なら同じ範囲を指す。総称の書体は
+    呼び手の割り当ての並びに置き換える（空なら次の名前へ）。祖先が書いた `font-size-adjust: from-font` は、書いた要素の書体の計量の
+    数に直してから受け継ぐ
+  - 箱：`text` 全体の外接矩形（かけらごとの送りの幅 × 主な書体の高さと、描く字の形の和）を 1 つ持ち、clip-path・mask・filter・
+    グラデーション・pattern の割合の基準、線の箱、feImage の参照先の見える矩形、照明の中身の箱は、`tspan` のものもこれから決める。
+    高さは上と下を画面の px で別々に四捨五入して倍率で割る（Times・Helvetica・Courier の家は、足した高さの 15% を上に足す）。大きさを
+    中身で決める文書（ADR-58）だけは、送り × その字の書体の高さの箱（丸めない）で決める
+  - 文字の中の効果：`tspan` と文字の中の `a` の不透明度・混ぜ方・clip-path・mask・filter は、図形の要素と同じ群にする（箱は `text` 全体）
+  - 見積もり：木を作る段と同じ順に、文字のある節（`use`・feImage の参照先まで含めて `text` に届く節）だけをたどって実際に組み、払った
+    手間・確保の山・持ち続ける量を足す。作ったものは捨てる。文字のほかの分だけで上限を超える文書では組まない
+  - 断る所：まだ描かない書き方（textPath・飾りの線・基準線・縦書き・右から左・`morx` の並べ替え）は、見積もりの段で断る。使われない
+    型紙の中のものでは断らない
+- 報告（使ったフォント・見つからなかった文字・使った画像のデコーダ・警告）は木と一緒に持つ。文字の警告（壊れた字形・組版の上限・
+  対応しない文字体系）は `text` の要素ごとに種類 1 つにつき 1 度（`use` の写しでも足さない）。見つからなかった文字の数は、描く木に
+  入りうる写しの数だけ数える
 - 入れ子の `Box` を持つ型を作らない（捨てるとき・`derive` の `Debug`・`Clone`・`PartialEq` で再帰する）。平らな配列と番号だけ
 
 ### 4.5 計画と描画（段 5・6。ADR-38）
