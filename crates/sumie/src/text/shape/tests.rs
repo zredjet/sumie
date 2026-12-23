@@ -1724,3 +1724,16 @@ fn marks_without_their_base_lose_only_plain_widths() {
         ["0:3+0 4+328 5+335 6+0 2+314", "0:2+314 3+0@-262,102 3+0@-262,304"]
     );
 }
+
+/// `GDEF` がふつうの字に分けた、結合のクラスが 0 の記号（U+0941）は、基の字形があれば送りを残す。続く記号は、その分だけ左へ戻って基に付く
+/// （`hb-shape` 15.2.0）。
+#[test]
+fn classless_marks_keep_their_width_after_a_base() {
+    let list = [Some([20, 0, 250, 600]), Some([5, 560, 205, 700]), Some([5, -90, 205, -10])];
+    let show = |class: u16| {
+        let spec = Spec { gdef: marked(&[(1, 1), (2, class), (3, class)]), ..Spec::default() };
+        ["b\u{941}", "b\u{941}\u{301}b"].map(|text| plain(spec.tables(boxes("b\u{301}\u{941}", &list)), text))
+    };
+    assert_eq!(show(1), ["0:1+307 3+321", "0:1+307 3+321 2+0@-580,102 1+307"]);
+    assert_eq!(show(3), ["0:1+307 3+0@-321,0", "0:1+307 3+0@-321,0 2+0@-259,102 1+307"]);
+}

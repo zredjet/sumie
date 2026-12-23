@@ -23,7 +23,7 @@ mod wish;
 
 use super::aat::{self, DELETED, classed};
 use super::book::{StyleBook, StyleNumbers};
-use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, UNSEEN, ZWJ, ZWNJ};
+use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, WIDE, ZWJ, ZWNJ};
 use super::caps::CapsWay;
 use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange, TextStyle, single};
 use super::item::{CapsQuery, TextItem, TextItems, synth_marks};
@@ -759,12 +759,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
         };
         // 位置を決める表がなければ、結合の記号を箱から置く
         let roots = if way.ways.by_char && !way.parts.places_marks(first, way.ways) {
+            // 送りを 0 にするとき左へずらすのは、`RunWay::zeroed` と同じ
+            let pull = way.parts.morx.is_none();
             let gap = i32::from(way.parts.face.record().upem).checked_div(16).unwrap_or(0);
             let class = |g: &Glyph| {
                 let k = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
                 k.map_or(0, |n| props(n.c).ccc())
             };
-            place::set_marks(budget, glyphs, pos.as_mut_slice(), gap, class, |id| {
+            place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull), class, |id| {
                 boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords, way.synth), id)
             })?
         } else {
@@ -972,7 +974,7 @@ fn put_glyphs(
             let after = next.map_or(0, |n| mark_order(n.c));
             let stops = n.c == '\u{34f}' && after != 0 && before.is_some_and(|b| mark_order(b.c) > after);
             g.flags = IGNORABLE
-                | UNSEEN
+                | WIDE
                 | match n.c {
                     '\u{200c}' => ZWNJ,
                     '\u{200d}' => ZWJ,
@@ -980,6 +982,9 @@ fn put_glyphs(
                     _ if stops => HIDDEN,
                     _ => 0,
                 };
+        }
+        if own.ccc() == 0 {
+            g.flags |= WIDE;
         }
         // 国旗の組の 2 つ目
         let regional = own.grapheme_break() == Break::RegionalIndicator;

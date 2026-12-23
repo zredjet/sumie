@@ -4,7 +4,7 @@
 //!
 //! - 基の字形は、前にある初めの、もとの字が結合の記号でない字形（見えない字の後ろでは替わらない。旗のタグとモンゴル文字の選びは、
 //!   置き換えて見えるようになっても同じ）。横の幅は、箱でなく送り
-//! - 基の字形を `morx` が消していれば置かず、もとの字が Mn の字形の送りだけを 0 にする
+//! - 基の字形の箱が読めなければ（`morx` が消した字形・輪郭の表のない書体）置かず、もとの字が Mn の字形の送りだけを、結合のクラスが 0 でも 0 にする
 //! - 合字（`GDEF` に分類があれば、その分類が合字のもの）では、記号の付く部分の幅だけを使う（部分の幅は、送りを部分の数で割ったもの。付く部分が分からなければ、終わりの部分）
 //! - 基の字形がカーニングで横にずれていても、記号はずらさない（Chrome 159 の絵。`hb-shape` は同じだけずらす）
 //! - 縦は 1/16 em 離して、同じ置き場の記号を外へ積む。置き場か部分が替わると、基の字形の箱から積み直す
@@ -87,7 +87,7 @@ struct Stack {
     bottom: i32,
 }
 
-/// 記号を置く。`gap` は積む間、`class` は字形のもとの字の結合のクラス、`size` は字形の箱（読めなければ `None`。その字形には置かず、置かない）。
+/// 記号を置く。`gap` は積む間、`pull` は、箱の読めない基の後ろの記号を、0 にした送りの分だけ左へずらすか、`class` は字形のもとの字の結合のクラス、`size` は字形の箱（読めなければ `None`。その字形には置かず、置かない）。
 /// 送りは、カーニングと見えない字の分まで決まっていること。
 ///
 /// 返すのは、字形ごとの、置いた先の字形の番号（置かなければ自分。1 つも置かなければ空。[`super::Placed`] の `roots`）。
@@ -95,7 +95,7 @@ pub(super) fn set_marks<'b>(
     budget: &'b Budget<'b>,
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
-    gap: i32,
+    (gap, pull): (i32, bool),
     class: impl Fn(&Glyph) -> u8,
     mut size: impl FnMut(GlyphId) -> Result<Option<GlyphBox>, Error>,
 ) -> Result<MVec<'b, u32>, Error> {
@@ -133,6 +133,9 @@ pub(super) fn set_marks<'b>(
         }
         let Some(stack) = now.as_mut() else {
             if lost && g.flags & Combining::Spaceless as u16 != 0 {
+                if pull {
+                    p.x_offset = p.x_offset.saturating_sub(p.x_advance);
+                }
                 (p.x_advance, p.y_advance) = (0, 0);
             }
             continue;
