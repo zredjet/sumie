@@ -50,6 +50,7 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             spacing: s.spacing,
             synthesis: s.synthesis,
             placed: &s.placed,
+            apart: &s.apart,
         })
         .collect();
     let style = StyleDefaults {
@@ -90,41 +91,35 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
     out
 }
 
-/// 書体の集まりと文の種つきの組（6,000 件を、並べて流せるように 3 つに分ける）。どの道（縮めた大文字・詰める約物・分けるか合わせた字）も通る。
+/// 書体の集まりと文の種つきの組（6,000 件を、並べて流せるように 3 つに分ける）。答えの数を凍らせる：字・まとまり・区切り・正規化のあとの字、
+/// 縮めた大文字の区切り・詰める約物・替わった字・U+3000 と組む区切り・古いタイ文字の形。
 #[test]
 fn items_match_the_plain_reading_1() {
-    plain_reading(0x5eed_0a11);
+    assert_eq!(plain_reading(0x5eed_0a11), [60_118, 50_000, 24_041, 60_861, 4_571, 2_196, 759, 59, 15]);
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    plain_reading(0x5eed_0a21);
+    assert_eq!(plain_reading(0x5eed_0a21), [60_470, 50_158, 24_178, 61_182, 4_508, 2_213, 685, 51, 27]);
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    plain_reading(0x5eed_0a31);
+    assert_eq!(plain_reading(0x5eed_0a31), [60_220, 49_909, 24_086, 60_938, 4_238, 2_207, 758, 65, 20]);
 }
 
-fn plain_reading(seed: u64) {
+fn plain_reading(seed: u64) -> [usize; 9] {
     let mut rng = ChaCha::from_u64(seed);
-    let n = 2_000;
-    let (mut chars, mut items, mut clusters, mut small, mut trimmed, mut changed) = (0, 0, 0, 0, 0, 0);
-    for k in 0..n {
+    let mut all = [0; 9];
+    for k in 0..2_000 {
         let case = item_case(&bytes(&mut rng, 500));
-        let out = check_case(&format!("{k} 件目"), &font_set(&case.files), &case);
-        chars += out.chars;
-        items += out.items;
-        clusters += out.clusters;
-        small += out.small;
-        trimmed += out.trimmed;
-        changed += out.changed;
+        let o = check_case(&format!("{k} 件目"), &font_set(&case.files), &case);
+        let one = [o.chars, o.clusters, o.items, o.glyphs, o.small, o.trimmed, o.changed, o.blanks, o.thai];
+        for (sum, n) in all.iter_mut().zip(one) {
+            *sum += n;
+        }
     }
-    let what = format!(
-        "字 {chars}・まとまり {clusters}・区切り {items}・縮めた大文字 {small}・詰め {trimmed}・替わった字 {changed}"
-    );
-    assert!(chars > 20 * n && items > 5 * n && clusters > items, "{what}");
-    assert!(small > n / 2 && trimmed > n / 2 && changed > n / 4, "{what}");
+    all
 }
 
 /// 壊れた書体の集まりでも同じ（読めたものだけが集まりに入る。2,000 件を 2 つに分ける）。
@@ -196,6 +191,7 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
         synthesis: [true; 3],
         text: unit.chars().cycle().take(n).collect(),
         placed: vec![],
+        apart: vec![],
     };
     let fonts = [
         char_font("Alpha", "Regular", 400, "aeé\u{301}\u{323}άυΑΥ1 (「).").build(),

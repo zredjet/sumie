@@ -6,18 +6,20 @@ use crate::cancel::{Cancel, Never};
 use crate::error::{Error, Resource, Stage};
 use crate::font::fallback::{Fallbacks, FontSelector, Missing};
 use crate::font::select::FamilyNames;
+use crate::font::spec::cjk_lang;
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
+use crate::text::book::StyleBook;
 use crate::text::caps::CasedText;
 use crate::text::input::{
     AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange, TextRendering, TextStyle,
 };
-use crate::text::item::{TextItem, TextItems};
+use crate::text::item::{COMPLEX, CURSIVE, TextItems, in_color};
 use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
 use crate::text::script::{MAX_BRACKETS, ORDER, ScriptRun, bracket, script_runs, wide_open};
 use crate::text::shaped::marks;
 use crate::text::space::stand_in;
-use crate::text::trim::{Ink, Punct, classify, trimmed};
+use crate::text::trim::{Ink, Punct, PunctShapes, trimmed};
 use crate::unicode::case::{CaseLang, upper};
 use crate::unicode::cluster::clusters;
 use crate::unicode::norm::nfd;
@@ -38,6 +40,8 @@ pub struct ItemSpan<'a> {
     pub synthesis: [bool; 3],
     /// `x` か `y` の付いた字（この続きの中の番号）
     pub placed: &'a [u32],
+    /// 倍率が 1 でない文字の節の頭の字（同じ）
+    pub apart: &'a [u32],
 }
 
 /// 字のまとまり 1 つの答え。
@@ -58,6 +62,8 @@ pub struct ItemPart {
     /// 大文字に写した字で組む・1 字ずつ組む
     pub upper: bool,
     pub single: bool,
+    /// 隣の U+3000 を、空白の字形で一緒に組む（1 前・2 後ろ）
+    pub blanks: u8,
 }
 
 /// 組む前の字 1 つ。
@@ -83,11 +89,11 @@ pub struct ItemOutcome {
     pub clusters: usize,
     pub items: usize,
     pub glyphs: usize,
-    /// 縮めた大文字の区切り・詰める約物・合わせたか分けた字のあるまとまりの数
+    /// 縮めた大文字の区切り・詰める約物・合わせたか分けた字のあるまとまり・U+3000 と組む区切り・古いタイ文字の形の数
     pub small: usize,
     pub trimmed: usize,
     pub changed: usize,
-    /// 古いタイ文字の形の数
+    pub blanks: usize,
     pub thai: usize,
     /// 数えた確保の山・合計・回数（照らしのために作った分を含む）
     pub counted_peak: u64,
@@ -122,12 +128,30 @@ impl<'b> Text<'b> {
             langs: MVec::new(budget),
         };
         let at = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
+        let mut before: Option<(&ItemSpan<'_>, [TextRange; 3])> = None;
         for (no, s) in (0u32..).zip(spans) {
-            let families = query_families(budget, s.font.families, &style.generic)?;
-            let (names, ends, langs) = (at(t.names.len())?, at(t.ends.len())?, at(t.langs.len())?);
-            t.names.append_slice(families.families().names)?;
-            t.ends.append_slice(families.families().ends)?;
-            t.langs.append_slice(s.font.language.as_bytes())?;
+            // 前の組と同じ名前と札は、同じ範囲を分け合う（3 つに 1 つは、中身の同じ写しにする）
+            let shared = before.filter(|(b, _)| {
+                no % 3 != 2 && b.font.families == s.font.families && b.font.language == s.font.language
+            });
+            let ranges = match shared {
+                Some((_, ranges)) => ranges,
+                None => {
+                    let families = query_families(budget, s.font.families, &style.generic)?;
+                    let from = [at(t.names.len())?, at(t.ends.len())?, at(t.langs.len())?];
+                    t.names.append_slice(families.families().names)?;
+                    t.ends.append_slice(families.families().ends)?;
+                    t.langs.append_slice(s.font.language.as_bytes())?;
+                    let [names, ends, langs] = from;
+                    [
+                        TextRange { from: names, to: at(t.names.len())? },
+                        TextRange { from: ends, to: at(t.ends.len())? },
+                        TextRange { from: langs, to: at(t.langs.len())? },
+                    ]
+                }
+            };
+            before = Some((s, ranges));
+            let [names, name_ends, lang] = ranges;
             let (posture, angle) = match s.font.slope {
                 FontSlope::Normal => (Posture::Normal, 0.0),
                 FontSlope::Italic => (Posture::Italic, 0.0),
@@ -135,9 +159,9 @@ impl<'b> Text<'b> {
             };
             let [synth_weight, synth_style, synth_caps] = s.synthesis;
             t.styles.push(TextStyle {
-                names: TextRange { from: names, to: at(t.names.len())? },
-                name_ends: TextRange { from: ends, to: at(t.ends.len())? },
-                lang: TextRange { from: langs, to: at(t.langs.len())? },
+                names,
+                name_ends,
+                lang,
                 axes: TextRange::default(),
                 features: TextRange::default(),
                 weight: s.font.weight,
@@ -175,6 +199,8 @@ impl<'b> Text<'b> {
             })?;
             for (k, &c) in (0u32..).zip(s.font.text) {
                 t.chars.push(TextChar { c, style: no, placed: s.placed.contains(&k), pad: [0; 3] })?;
+                let (placed, apart) = (s.placed.contains(&k), s.apart.contains(&k));
+                t.chars.push(TextChar { c, style: no, placed, apart, pad: [0; 2] })?;
             }
         }
         Ok(t)
@@ -239,8 +265,8 @@ fn build_items<'b>(
     caps: fn(FaceNo, Script) -> bool,
     ways: fn(FaceNo) -> Ways,
 ) -> Result<Built<'b>, Error> {
-    let mut selector = FontSelector::new(budget, set, lists.all());
-    let items = TextItems::new(budget, input, set, &mut selector, |face, script, _| Ok(caps(face, script)))?;
+    let (mut selector, mut book) = (FontSelector::new(budget, set, lists.all()), StyleBook::new(budget));
+    let items = TextItems::new(budget, input, set, &mut selector, &mut book, |q| Ok(caps(q.face, q.script)))?;
     let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget) };
     let mut normalizer = Normalizer::new(budget, set);
     for i in out.items.items.as_slice() {
@@ -281,6 +307,7 @@ pub fn text_items(
                 marks: item.marks,
                 upper: item.upper,
                 single: item.single,
+                blanks: item.blanks,
             });
             start = c.end;
         }
@@ -305,7 +332,7 @@ pub fn text_items(
 ///
 /// - 文字の種類の区切り・まとまりごとの書体・区切りの境・詰める約物が、別の書き方の答えと同じ
 /// - 正規化のあとの字は、分解すると元の字と同じで、字形は書体の `cmap` のもの（なければ印が付いている）
-/// - 勘定が崩れない・1 回の払いが中止の間隔の内・手間が、字の数に比例する上限（と書体を選ぶ手間）の内
+/// - 勘定が崩れない・1 回の払いが中止の間隔の内・手間が上限（[`item_work_limit`]）の内
 pub fn shape_items(set: &crate::FontSet, style: &crate::StyleDefaults<'_>, spans: &[ItemSpan<'_>]) -> ItemOutcome {
     shape_items_with(set, style, spans, &Never)
 }
@@ -328,6 +355,7 @@ pub fn shape_items_with(
         small: 0,
         trimmed: 0,
         changed: 0,
+        blanks: 0,
         thai: 0,
         counted_peak: 0,
         charged_total: 0,
@@ -358,6 +386,16 @@ pub fn shape_items_with(
     }
 }
 
+/// 区切り・正規化・約物の印の手間の上限：字と値の組の数（書体の数だけ、選ぶ手間が増える）と、置き場の長さの和。置き場は 1 度しか読まない。係数は、
+/// 乱数の文での最大の 1.5 倍ほど。
+fn item_work_limit(input: &TextInput<'_>, faces: usize) -> u64 {
+    let units = (input.chars.len() as u64).saturating_add(input.styles.len() as u64).saturating_add(1);
+    let bytes = [input.names.len(), input.name_ends.len().saturating_mul(4), input.langs.len()];
+    let bytes = bytes.into_iter().fold(0u64, |sum, n| sum.saturating_add(n as u64));
+    let each = 4_000u64.saturating_add((faces as u64).saturating_mul(200));
+    units.saturating_mul(each).saturating_add(bytes.saturating_mul(60))
+}
+
 fn run_shape_items<'b>(
     budget: &'b Budget<'b>,
     again: &'b Budget<'b>,
@@ -369,13 +407,16 @@ fn run_shape_items<'b>(
     let (text, lists) = (Text::new(again, style, spans)?, FallbackLists::new(again, style)?);
     let input = text.input();
     let built = build_items(budget, set, &lists, &input, pretend_caps, pretend_ways)?;
-    let marks = classes_and_marks(budget, again, &input, out)?;
+    let marks = check_trims(budget, &input, out)?;
     out.chars = input.chars.len();
     out.clusters = built.items.clusters.len();
     out.items = built.items.items.len();
     out.glyphs = built.glyphs.len();
     if let Some(what) = marks {
         return Ok(Check::Violation(what));
+    }
+    if budget.work() > item_work_limit(&input, set.faces().len()) {
+        return Ok(Check::Violation("組版の区切りの手間が、字と名前の長さに比例する上限を超えた"));
     }
     let scripts = naive_scripts(again, input.chars)?;
     let mut real: MVec<'b, ScriptRun> = MVec::new(again);
@@ -522,46 +563,69 @@ struct OpenMark {
 
 impl Plain for OpenMark {}
 
-/// 約物の分類（墨の箱と引用符の形は、字の番号から決めた試しの値）と、詰める印の照らし。
-fn classes_and_marks<'b>(
+/// 試しの書体の表：字 `i` を描く書体は、3 字ごとに替わる。句読点の寄り・引用符の形・持たない字を、書体ごとに変える。
+fn pretend_shapes(i: usize) -> Result<PunctShapes, Error> {
+    let kind = i / 3 % 7;
+    PunctShapes::new(|c| {
+        let left = match (kind, c) {
+            (0, _) => return Ok(None),
+            (1, '。' | '，' | '“') => return Ok(None),
+            (2, '：' | '“' | '‘') | (3, '、' | '。' | '，' | '．' | '“' | '‘') => 580,
+            (2, '，') | (4, '：' | '；') => 300,
+            (5, '、' | '。' | '，' | '．') => 300,
+            _ => 20,
+        };
+        Ok(Some(Ink { left, right: left.saturating_add(400), advance: 1000 }))
+    })
+}
+
+/// 詰める印を、字ごとに隣を見た答えと照らす。
+fn check_trims<'b>(
     budget: &'b Budget<'b>,
-    again: &'b Budget<'b>,
     input: &TextInput<'_>,
     out: &mut ItemOutcome,
 ) -> Result<Option<&'static str>, Error> {
-    let mut classes: MVec<'b, Punct> = MVec::new(again);
-    for (i, c) in input.chars.iter().enumerate() {
-        let left = i32::try_from(i % 3).unwrap_or(0).saturating_mul(280).saturating_add(20);
-        let ink = Ink { left, right: left.saturating_add(400), advance: 1000 };
-        classes.push(classify(c.c, Some(ink), input.chars.len().is_multiple_of(2)))?;
-    }
-    let marks = trimmed(budget, input, classes.as_slice())?;
+    let marks = trimmed(budget, input, pretend_shapes)?;
     if marks.len() != input.chars.len() {
         return Ok(Some("詰める印の数が、字の数と違う"));
     }
-    let class = |i: Option<usize>| i.and_then(|i| classes.get(i)).copied().unwrap_or(Punct::None);
-    let placed = |i: Option<usize>| i.and_then(|i| input.chars.get(i)).is_some_and(|c| c.placed);
     let later = input.chars.iter().skip(1).any(|c| c.placed);
-    for (i, &mark) in marks.as_slice().iter().enumerate() {
-        let (before, after) = (i.checked_sub(1), i.checked_add(1).filter(|&k| k < input.chars.len()));
-        let value = input.chars.get(i).and_then(|c| input.style(c.style)).map(|s| s.trim);
+    for (i, (&mark, c)) in marks.as_slice().iter().zip(input.chars).enumerate() {
+        let shapes = pretend_shapes(i)?;
+        // 隣の字の、この字の書体での分類（`x`・`y` の境の向こうは見ない）
+        let seen = |k: Option<usize>, edge: Option<usize>| {
+            let edge = edge.and_then(|e| input.chars.get(e)).is_none_or(|e| e.placed);
+            let c = k.and_then(|k| input.chars.get(k)).filter(|_| !edge);
+            c.map_or(Punct::None, |c| shapes.classify(c.c))
+        };
+        let (before, after) = (seen(i.checked_sub(1), Some(i)), seen(i.checked_add(1), i.checked_add(1)));
+        let value = input.style(c.style).map(|s| s.trim);
+        let head = i == 0
+            && value == Some(SpacingTrim::TrimStart)
+            && !later
+            && (matches!(c.c, '“' | '‘') || Punct::WideOpen == pretend_shapes(0)?.classify(c.c));
         let want = value != Some(SpacingTrim::SpaceAll)
-            && match class(Some(i)) {
-                Punct::WideOpen => match before {
-                    Some(_) => !placed(Some(i)) && !matches!(class(before), Punct::None | Punct::NarrowClose),
-                    None => value == Some(SpacingTrim::TrimStart) && !later,
-                },
-                Punct::WideClose => {
-                    !placed(after) && matches!(class(after), Punct::WideClose | Punct::Middle | Punct::NarrowClose)
-                }
+            && match shapes.classify(c.c) {
+                Punct::WideOpen => !matches!(before, Punct::None | Punct::NarrowClose),
+                Punct::WideClose => matches!(after, Punct::WideClose | Punct::Middle | Punct::NarrowClose),
                 _ => false,
             };
-        if mark != want {
-            return Ok(Some("詰める約物が、組の表を字ごとに見た答えと違う"));
+        if mark != (want || head) {
+            return Ok(Some("詰める約物が、字ごとに隣を見た答えと違う"));
         }
         out.trimmed = out.trimmed.saturating_add(usize::from(mark));
     }
     Ok(None)
+}
+
+/// 値の組の中身が同じか（番号を付けずに、中身を直に比べる）。
+fn same_content(input: &TextInput<'_>, a: &TextStyle, b: &TextStyle) -> bool {
+    a.fixed() == b.fixed()
+        && input.lang(a).eq_ignore_ascii_case(input.lang(b))
+        && a.names.of(input.names) == b.names.of(input.names)
+        && a.name_ends.of(input.name_ends) == b.name_ends.of(input.name_ends)
+        && input.axes(a) == input.axes(b)
+        && input.features(a) == input.features(b)
 }
 
 /// 区切りを、まとまりごとに覚えを捨てて選び直した答えと照らす。
@@ -577,15 +641,16 @@ fn check_items<'b>(
     let cased = CasedText::new(budget, input)?;
     let style_at = |i: usize| input.chars.get(i).map(|c| c.style);
     let same_style = |a: usize, b: usize| match style_at(a).zip(style_at(b)) {
-        Some((a, b)) => input.alike(budget, a, b),
-        None => Ok(false),
+        Some((a, b)) => a == b || input.style(a).zip(input.style(b)).is_some_and(|(a, b)| same_content(input, a, b)),
+        None => false,
     };
-    // 値の組の中身が同じ続きを、`placed` の字の前でも切ってから、まとまりに分ける
+    let split = |c: &TextChar| c.placed || c.apart;
+    // 値の組の中身が同じ続きを、`placed` と `apart` の字の前でも切ってから、まとまりに分ける
     let mut want: MVec<'b, u32> = MVec::new(budget);
     let mut from = 0usize;
     while from < input.chars.len() {
         let mut to = from.saturating_add(1);
-        while input.chars.get(to).is_some_and(|c| !c.placed) && same_style(from, to)? {
+        while input.chars.get(to).is_some_and(|c| !split(c)) && same_style(from, to) {
             to = to.saturating_add(1);
         }
         let mut found = MVec::new(budget);
@@ -599,6 +664,15 @@ fn check_items<'b>(
     if all.len() != want.len() || all.iter().zip(want.as_slice()).any(|(c, &w)| c.end != w) {
         return Ok(Some("まとまりが、切れ目ごとに UAX #29 で分けた答えと違う"));
     }
+    // 続けて組まない字か（全体の頭も）
+    let is_cut = |i: usize| {
+        i.checked_sub(1).is_none_or(|before| !same_style(before, i))
+            || input.chars.get(i).is_none_or(split)
+            || scripts.iter().any(|r| usize::try_from(r.end) == Ok(i))
+    };
+    // 区切りごとの、まとまりの印を合わせたものと、U+3000 の印
+    let mut wanted: MVec<'b, u32> = MVec::new(budget);
+    let mut blanks: MVec<'b, u8> = MVec::new(budget);
     // 前のまとまりの、書体・縮めるか・大文字か・種類と、区切りの番号
     let mut last: Option<(usize, FaceNo, bool, bool, Script)> = None;
     let (mut start, mut item_no, mut chars) = (0usize, 0usize, MVec::new(budget));
@@ -606,9 +680,8 @@ fn check_items<'b>(
         let end = usize::try_from(c.end).unwrap_or(usize::MAX);
         let script = scripts.iter().find(|r| usize::try_from(r.end).is_ok_and(|e| e > start)).map(|r| r.script);
         let script = script.unwrap_or(Script::COMMON);
-        let new_script = scripts.iter().any(|r| usize::try_from(r.end) == Ok(start));
         let group = input.chars.get(start..end).unwrap_or(&[]);
-        let Some((first, style)) = group.first().and_then(|c| Some((c, input.style(c.style)?))) else {
+        let Some(style) = group.first().and_then(|c| input.style(c.style)) else {
             return Ok(Some("まとまりの字か値の組が引けない"));
         };
         chars.clear();
@@ -616,16 +689,20 @@ fn check_items<'b>(
             chars.push(c.c)?;
         }
         let mut selector = FontSelector::new(budget, set, lists.all());
-        let font = selector.font(&input.spec(budget, style)?)?;
+        let font = selector.font(&input.spec(style, cjk_lang(budget, input.lang(style))?))?;
         let mut pick = selector.pick(&font, chars.as_slice())?;
         let lang = CaseLang::of(input.lang(style));
-        let changes = upper(first.c, lang).as_slice() != [first.c];
-        // 前の字とつながらない結合の記号は、従う字がないので替えない
-        let run_head = match last {
-            Some((before, ..)) => first.placed || !same_style(before, start)?,
-            None => true,
-        };
-        let own = style.synth_caps && !pretend_caps(pick.face, script) && !(run_head && props(first.c).ccc() > 0);
+        // 頭の結合の記号は、続けて組む字のうち、初めの記号でない字に従う
+        let mut lead = start;
+        while is_cut(start) && input.chars.get(lead).is_some_and(|c| props(c.c).ccc() > 0) {
+            lead = lead.saturating_add(1);
+            if is_cut(lead) {
+                lead = usize::MAX;
+            }
+        }
+        let lead = input.chars.get(lead).map(|c| c.c);
+        let changes = lead.is_some_and(|c| upper(c, lang).as_slice() != [c]);
+        let own = style.synth_caps && !pretend_caps(pick.face, script) && lead.is_some();
         // （大文字に写す、縮める）
         let (big, small) = match style.caps {
             CapsVariant::SmallCaps | CapsVariant::PetiteCaps if own => (changes, changes),
@@ -655,17 +732,32 @@ fn check_items<'b>(
             }
             pick = selector.pick(&font, chars.as_slice())?;
         }
-        let joined = match last {
-            Some((before, face, s, b, sc)) => {
-                same_style(before, start)?
-                    && !first.placed
-                    && !new_script
-                    && (face, s, b, sc) == (pick.face, small, big, script)
-            }
-            None => true,
-        };
+        // 書体のほかは続けて組める、前のまとまり
+        let near = last.filter(|&(_, _, s, b, sc)| !is_cut(start) && (s, b, sc) == (small, big, script));
+        let joined = last.is_none() || near.is_some_and(|l| l.1 == pick.face);
         if !joined {
             item_no = item_no.saturating_add(1);
+        }
+        if let Some((before, face, ..)) = near.filter(|_| !joined) {
+            // 主な書体が描くか、U+3000 の書体も持つまとまりなら、空白の字形と一緒に組む
+            let first = |face: FaceNo, blank: FaceNo, from: usize, to: usize| -> Result<bool, Error> {
+                let mut all = true;
+                for c in input.chars.get(from..to).unwrap_or(&[]) {
+                    all &= set.has(budget, blank, c.c)?;
+                }
+                Ok(all || face == font.main)
+            };
+            let blank = |i: Option<usize>| i.and_then(|i| input.chars.get(i)).is_some_and(|c| c.c == '\u{3000}');
+            if blank(Some(start)) && first(face, pick.face, before, start)? {
+                match blanks.last_mut() {
+                    Some(b) => *b |= 2,
+                    None => return Ok(Some("前の区切りがない")),
+                }
+            }
+            let two = blank(start.checked_sub(1)) && first(pick.face, face, start, end)?;
+            blanks.push(u8::from(two))?;
+        } else if blanks.len() <= item_no {
+            blanks.push(0)?;
         }
         let Some(item) = built.items.items.get(item_no) else { return Ok(Some("区切りの数が足りない")) };
         let inside = usize::try_from(item.clusters.from).is_ok_and(|a| a <= k)
@@ -676,11 +768,25 @@ fn check_items<'b>(
         if (item.face, c.missing()) != (pick.face, pick.missing) {
             return Ok(Some("区切りの書体が、覚えを捨てて選んだ答えと違う"));
         }
-        if (item.script, item.upper, item.marks & marks::SMALL != 0) != (script, big, small) {
+        if (item.script, item.upper) != (script, big) {
             return Ok(Some("区切りの種類か、大文字の扱いが違う"));
         }
-        if let Some(what) = check_synthesis(item, style, &selector, &font, pick.face) {
-            return Ok(Some(what));
+        let mut found = synthesis(style, &selector, &font, pick.face);
+        for (mark, on) in [
+            (marks::SMALL, small),
+            (marks::WARN_COMPLEX, COMPLEX.contains(&script)),
+            (marks::CURSIVE, CURSIVE.contains(&script)),
+            (marks::LATER_BIDI, group.iter().any(|c| props(c.c).rtl())),
+        ] {
+            found |= if on { mark } else { 0 };
+        }
+        for (k, c) in (1usize..).zip(group) {
+            let color = in_color(c.c, props(c.c).pictographic(), group.get(k).map(|n| n.c));
+            found |= if color { marks::WARN_EMOJI } else { 0 };
+        }
+        match wanted.get_mut(item_no) {
+            Some(all) => *all |= found,
+            None => wanted.push(found)?,
         }
         last = Some((start, pick.face, small, big, script));
         start = end;
@@ -688,27 +794,30 @@ fn check_items<'b>(
     if item_no.saturating_add(usize::from(!all.is_empty())) != built.items.items.len() {
         return Ok(Some("区切りの数が多い"));
     }
+    if built.items.items.as_slice().iter().zip(wanted.as_slice()).any(|(i, &w)| i.marks != w) {
+        return Ok(Some("区切りの印が、まとまりごとに見た印を合わせたものと違う"));
+    }
+    if !built.items.items.as_slice().iter().map(|i| i.blanks).eq(blanks.as_slice().iter().copied()) {
+        return Ok(Some("U+3000 の隣の印が、まとまりごとに見た答えと違う"));
+    }
     let small = built.items.items.as_slice().iter().filter(|i| i.marks & marks::SMALL != 0).count();
     out.small = out.small.saturating_add(small);
+    out.blanks = out.blanks.saturating_add(blanks.as_slice().iter().filter(|&&b| b != 0).count());
     Ok(None)
 }
 
 /// 合成の印。
-fn check_synthesis(
-    item: &TextItem,
+fn synthesis(
     style: &TextStyle,
     selector: &FontSelector<'_, '_>,
     font: &crate::font::fallback::Font,
     face: FaceNo,
-) -> Option<&'static str> {
-    let has = |m: u32| item.marks & m != 0;
-    let Some(f) = selector.style(face, font) else {
-        return (has(marks::EMBOLDEN) || has(marks::SLANT)).then_some("書体がないのに、合成の印がある");
-    };
+) -> u32 {
+    let Some(f) = selector.style(face, font) else { return 0 };
     let bold = style.synth_weight && style.weight > 500.0 && !(f.bold || f.reached);
     let leans = style.posture == Posture::Italic || (style.posture == Posture::Oblique && style.angle != 0.0);
     let slant = style.synth_style && leans && !(f.sloped || f.slants);
-    (has(marks::EMBOLDEN) != bold || has(marks::SLANT) != slant).then_some("合成の印が違う")
+    (if bold { marks::EMBOLDEN } else { 0 }) | if slant { marks::SLANT } else { 0 }
 }
 
 /// 正規化のあとの字：もとの字と正準に同じ・字形と印が書体のとおり・もとの字の番号がまとまりの中。

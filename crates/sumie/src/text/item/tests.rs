@@ -16,7 +16,7 @@ use crate::budget::CANCEL_INTERVAL;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
 use crate::text::input::{AdjustMetric, Kerning, SpacingTrim, TextRendering};
-use crate::text::tests::{Doc, budget, font_set};
+use crate::text::tests::{Doc, budget, digest, every_char, font_set};
 
 /// 区切って、`f` に渡す。`caps` は、書体が大文字の feature を持つか。代わりの並びは「Fall」。
 fn with<T>(doc: &Doc, set: &FontSet, caps: bool, f: impl FnOnce(&TextItems<'_>, &Budget<'_>) -> T) -> T {
@@ -24,7 +24,8 @@ fn with<T>(doc: &Doc, set: &FontSet, caps: bool, f: impl FnOnce(&TextItems<'_>, 
     let (usual, none) = (FamilyNames::of(&b, &["Fall"]).unwrap(), FamilyNames::new(&b));
     let fallbacks = Fallbacks { usual: usual.families(), by_language: [none.families(); 4] };
     let mut selector = FontSelector::new(&b, set, fallbacks);
-    let items = TextItems::new(&b, &doc.input(), set, &mut selector, |_, _, _| Ok(caps)).unwrap();
+    let mut book = StyleBook::new(&b);
+    let items = TextItems::new(&b, &doc.input(), set, &mut selector, &mut book, |_| Ok(caps)).unwrap();
     // 隙間も重なりもない
     let (mut chars, mut clusters) = (0, 0);
     for i in items.items.as_slice() {
@@ -95,6 +96,10 @@ fn boundaries_in_one_style() {
         ("กำ", "0:กำ"),
         ("ก|ำa", "0:ก|0:ำ|0:a"),
         ("\u{1f1ef}|\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
+        // 倍率が 1 でない文字の節の頭の前も、同じ
+        ("a¦a", "0:a|0:a"),
+        ("e¦\u{301}a", "0:e|0:\u{301}a"),
+        ("\u{1f1ef}¦\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
         // タイ文字の組（区切りの切り方で、AAT の書体の字の形が変わる）
         ("ก่ ป่", "0:ก่ ป่"),
         ("ก่aป่", "0:ก่|0:a|0:ป่"),
@@ -208,20 +213,6 @@ fn small_capitals() {
         ];
         assert_eq!(got, want);
     });
-    // 基の字のない、値の組の頭の記号は縮めない（結合クラスが 0 の記号は、ふつうの字と同じ。Chrome 159）
-    for caps in [CapsVariant::AllSmallCaps, CapsVariant::Unicase] {
-        let mut doc = Doc::default();
-        let (plain, s) = (doc.style(&["Main"], "", |_| {}), doc.style(&["Main"], "", |s| s.caps = caps));
-        doc.text(s, "\u{301}\u{323}1");
-        doc.text(plain, "1");
-        doc.text(s, "\u{301}1\u{301}");
-        doc.text(plain, "1");
-        doc.text(s, "\u{fe0f}\u{301}\u{ad}\u{301}|\u{301}1");
-        assert_eq!(
-            show(&doc, &fonts()),
-            "0:\u{301}\u{323}|0~:1|0:1|0:\u{301}|0~:1\u{301}|0:1|0~:\u{fe0f}\u{301}\u{ad}\u{301}|0:\u{301}|0~:1"
-        );
-    }
     // `font-synthesis` が許さなければ、そのまま
     let mut doc = Doc::default();
     let s = doc.style(&["Main"], "", |s| (s.caps, s.synth_caps) = (CapsVariant::SmallCaps, false));
@@ -236,12 +227,135 @@ fn small_capitals() {
     let mut selector =
         FontSelector::new(&b, &set, Fallbacks { usual: names.families(), by_language: [names.families(); 4] });
     let mut asked = vec![];
-    TextItems::new(&b, &doc.input(), &set, &mut selector, |face, script, style| {
-        asked.push((face.0, script, style));
+    TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |q| {
+        asked.push((q.face.0, q.script, q.caps));
         Ok(true)
     })
     .unwrap();
-    assert_eq!(asked, [(0, Script::LATN, 0), (0, Script::KANA, 0), (1, Script::HANI, 0)]);
+    let caps = CapsVariant::AllSmallCaps;
+    assert_eq!(asked, [(0, Script::LATN, caps), (0, Script::KANA, caps), (1, Script::HANI, caps)]);
+}
+
+/// 続けて組む並びの頭の結合の記号は、後ろの初めの、記号でない字の扱いに従う。なければ、どの値でもそのままの大きさ（Chrome 159 で、記号の
+/// 送りを 0 にしない書体の幅を読んだ）。
+#[test]
+fn marks_at_the_head() {
+    let (small, all, uni) = (CapsVariant::SmallCaps, CapsVariant::AllSmallCaps, CapsVariant::Unicase);
+    for (text, wants) in [
+        ("\u{301}", ["0:\u{301}"; 3]),
+        ("\u{301}a", ["0~:\u{301}a", "0~:\u{301}a", "0:\u{301}a"]),
+        ("\u{301}A", ["0:\u{301}A", "0~:\u{301}A", "0~:\u{301}A"]),
+        ("\u{301}\u{323}1", ["0:\u{301}\u{323}1", "0~:\u{301}\u{323}1", "0~:\u{301}\u{323}1"]),
+        (
+            "\u{301}\u{ad}\u{301}a",
+            ["0:\u{301}\u{ad}\u{301}|0~:a", "0~:\u{301}\u{ad}\u{301}|0~:a", "0~:\u{301}\u{ad}\u{301}|0:a"],
+        ),
+        // 結合クラスが 0 の記号は、ふつうの字と同じ
+        ("\u{fe0f}\u{301}a", ["0:\u{fe0f}\u{301}|0~:a", "0~:\u{fe0f}\u{301}|0~:a", "0~:\u{fe0f}\u{301}|0:a"]),
+        // 続けて組まない字には従わない：`x` の字・倍率が 1 でない節の頭・文字の種類の境
+        ("\u{301}|1", ["0:\u{301}|0:1", "0:\u{301}|0~:1", "0:\u{301}|0~:1"]),
+        ("\u{301}¦a", ["0:\u{301}|0~:a", "0:\u{301}|0~:a", "0:\u{301}|0:a"]),
+        ("1|\u{301}1", ["0:1|0:\u{301}1", "0~:1|0~:\u{301}1", "0~:1|0~:\u{301}1"]),
+        // 文字の種類の境の向こう（U+0E48 はタイ文字の記号）
+        ("\u{e48}E", ["0:\u{e48}|0:E", "0:\u{e48}|0~:E", "0:\u{e48}|0~:E"]),
+    ] {
+        for (caps, want) in [small, all, uni].into_iter().zip(wants) {
+            let mut doc = Doc::default();
+            let s = doc.style(&["Main"], "", |s| s.caps = caps);
+            doc.text(s, text);
+            assert_eq!(show(&doc, &fonts()), want, "{caps:?} {text:?}");
+        }
+    }
+    // 値の違う字には従わない
+    let mut doc = Doc::default();
+    let styles = [16.0, 17.0].map(|size| doc.style(&["Main"], "", |s| (s.caps, s.size) = (all, size)));
+    for (style, text) in [(styles[0], "\u{301}"), (styles[1], "1"), (styles[0], "\u{301}1")] {
+        doc.text(style, text);
+    }
+    assert_eq!(show(&doc, &fonts()), "0:\u{301}|0~:1|0~:\u{301}1");
+}
+
+/// 並びの後ろの書体が描く U+3000 の隣（Chrome 159。Arial の `A` は、後ろがほかの書体の U+3000 でも、空白との組の分だけ詰まる）。
+#[test]
+fn ideographic_space_of_another_font() {
+    let set = font_set(&[
+        char_font("Latin", "Regular", 400, "AaéΩ\u{301}Q "),
+        char_font("Kanji", "Regular", 400, "AaΩ漢 \u{3000}"),
+        char_font("Space", "Regular", 400, "\u{3000}"),
+        char_font("Fall", "Regular", 400, "é\u{3000}"),
+    ]);
+    // 後ろの U+3000 と組む区切りの字は `字>`、前なら `<字`
+    let look = |families: &[&str], caps: CapsVariant, text: &str| {
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", |s| s.caps = caps);
+        let red = doc.style(families, "", |s| s.caps = caps);
+        let bold = doc.style(families, "", |s| (s.caps, s.weight) = (caps, 700.0));
+        for part in text.split_inclusive(['[', '{', ']']) {
+            let before = text.as_bytes()[..part.as_ptr() as usize - text.as_ptr() as usize].last();
+            let style = match before {
+                Some(b'[') => red,
+                Some(b'{') => bold,
+                _ => s,
+            };
+            doc.text(style, part.trim_end_matches(['[', '{', ']']));
+        }
+        with(&doc, &set, false, |items, _| {
+            let one = |i: &TextItem| {
+                let of: String = i.chars.of(&doc.chars).iter().map(|c| c.c).collect();
+                let (a, b) = (i.blanks & BLANK_BEFORE != 0, i.blanks & BLANK_AFTER != 0);
+                format!("{}{of}{}", if a { "<" } else { "" }, if b { ">" } else { "" })
+            };
+            items.items.as_slice().iter().map(one).collect::<Vec<_>>().join("|")
+        })
+    };
+    let plain = CapsVariant::Normal;
+    for (families, text, want) in [
+        (&["Latin", "Kanji"][..], "A\u{3000}", "A>|\u{3000}"),
+        (&["Latin", "Kanji"], "\u{3000}A", "\u{3000}|<A"),
+        (&["Latin", "Kanji"], "A\u{3000}\u{3000}A", "A>|\u{3000}\u{3000}|<A"),
+        (&["Latin", "Kanji"], "A\u{3000}Q\u{3000}", "A>|\u{3000}|<Q>|\u{3000}"),
+        (&["Latin", "Kanji"], "A \u{3000}", "A >|\u{3000}"),
+        (&["Latin", "Kanji"], "é\u{3000}", "é>|\u{3000}"),
+        (&["Latin", "Kanji"], "Aa", "Aa"),
+        (&["Latin"], "A\u{3000}", "A>|\u{3000}"),
+        // U+3000 の書体が前にあるか、同じ書体
+        (&["Kanji", "Latin"], "Q\u{3000}é", "Q|\u{3000}|é"),
+        (&["Kanji", "Latin"], "A\u{3000}A", "A\u{3000}A"),
+        (&["Space", "Latin"], "A\u{3000}A", "A|\u{3000}|A"),
+        // 主な書体でなくても、U+3000 の書体が字を持てば、前にある
+        (&["Fall", "Latin", "Kanji"], "A\u{3000}", "A|\u{3000}"),
+        (&["Nowhere", "Latin", "Kanji"], "A\u{3000}", "A>|\u{3000}"),
+        // 続けて組まない所
+        (&["Latin", "Kanji"], "A|\u{3000}", "A|\u{3000}"),
+        (&["Latin", "Kanji"], "A¦\u{3000}¦A", "A|\u{3000}|A"),
+        (&["Latin", "Kanji"], "A[\u{3000}]A", "A>|\u{3000}|<A"),
+        (&["Latin", "Kanji"], "A{\u{3000}]A", "A|\u{3000}|A"),
+    ] {
+        assert_eq!(look(families, plain, text), want, "{families:?} {text:?}");
+    }
+    // 縮める字とは続かない
+    let small = CapsVariant::SmallCaps;
+    assert_eq!(look(&["Latin", "Kanji"], small, "a\u{3000}A\u{3000}a"), "a|\u{3000}|<A>|\u{3000}|a");
+    let all = CapsVariant::AllSmallCaps;
+    assert_eq!(look(&["Latin", "Kanji"], all, "a\u{3000}A\u{3000}a"), "a|\u{3000}|<A>|\u{3000}|a");
+}
+
+/// 主な書体でない 2 つの書体の前後：U+3000 の書体が隣の字を持てば、隣の字の書体が前。
+#[test]
+fn the_order_of_two_later_fonts() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "x"),
+        char_font("Latin", "Regular", 400, "AQe\u{301}"),
+        char_font("Kanji", "Regular", 400, "Ae\u{3000}"),
+    ]);
+    for (text, want) in [("A\u{3000}", 2), ("Q\u{3000}", 0), ("e\u{301}\u{3000}", 0), ("\u{3000}A", 0)] {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main", "Latin", "Kanji"], "", |_| {});
+        doc.text(s, text);
+        let got = with(&doc, &set, false, |i, _| i.items.as_slice().iter().map(|i| i.blanks).collect::<Vec<_>>());
+        let want = if text.starts_with('\u{3000}') { vec![0, 1] } else { vec![want, 0] };
+        assert_eq!(got, want, "{text:?}");
+    }
 }
 
 /// 合成済みの字だけを持つ書体は、分けて書いた字でも替わらず、合成済みの字で組む（Chrome 159。手元の書体の 86 組で同じ）。代わりの
@@ -373,7 +487,10 @@ fn bad_input() {
     for set in [fonts(), font_set(&[])] {
         let mut selector =
             FontSelector::new(&b, &set, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
-        TextItems::new(&b, &doc.input(), &set, &mut selector, |_, _, _| Ok(false)).unwrap();
+        let items =
+            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(false)).unwrap();
+        // 番号の外れた字は、区切りに入らない
+        assert_eq!(items.items.as_slice().iter().map(|i| i.chars).collect::<Vec<_>>(), [TextRange { from: 0, to: 2 }]);
     }
 }
 
@@ -401,4 +518,80 @@ fn work_is_linear() {
         assert!(large < small * 9 / 2, "{kind}：{small} {large}");
         assert!(small < 6_000 * 2_500, "{kind}：1 字あたり {}", small / 6_000);
     }
+}
+
+/// 手間は、書体の名前と言語の札の長さには比例しない：1 つの範囲を分け合う値の組・中身の同じ 2 つの範囲が交互に来る文・`text` が多い文書。
+#[test]
+fn work_does_not_follow_the_names() {
+    let work = |kind: usize, long: usize| {
+        let name = "n".repeat(long);
+        let mut doc = Doc::default();
+        let a = doc.style(&[&name, "Main"], &name, |_| {});
+        let b = doc.style(&[&name, "Main"], &name, |_| {});
+        let n = 2_000;
+        for k in 0..n {
+            let from = if kind == 1 { [a, b][k % 2] } else { a };
+            let mut style = doc.styles[from as usize];
+            if kind == 0 {
+                style.weight = 1.0 + (k % 1000) as f64;
+            }
+            doc.styles.push(style);
+            doc.text(doc.styles.len() as u32 - 1, "a");
+        }
+        let (budget, set) = (budget(), fonts());
+        let none = FamilyNames::new(&budget);
+        let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+        let mut selector = FontSelector::new(&budget, &set, fallbacks);
+        let mut book = StyleBook::new(&budget);
+        let input = doc.input();
+        // `text` が 1 つか、1 字ずつの 2,000 個
+        for chars in doc.chars.chunks(if kind == 2 { 1 } else { n }) {
+            let one = TextInput { chars, ..input };
+            let items = TextItems::new(&budget, &one, &set, &mut selector, &mut book, |_| Ok(false)).unwrap();
+            assert_eq!(items.items.len(), if kind == 0 { n } else { 1 });
+        }
+        assert!(budget.max_spend() < CANCEL_INTERVAL);
+        budget.work()
+    };
+    for kind in 0..3 {
+        // 名前と札を読むのは、範囲の数（2 つまで）の分だけ
+        let (short, long) = (work(kind, 100), work(kind, 100_000));
+        assert!(long - short < 2 * 100_000 * 30, "{kind}：{short} {long}");
+        assert!(short < 2_000 * 3_000, "{kind}：1 字あたり {}", short / 2_000);
+    }
+}
+
+/// 小さな文の手間を、数のまま照らす（払いの抜けを見つけるため）。
+#[test]
+fn work_of_small_items() {
+    let got = ["", "a", "a漢a", "A\u{301}|a", "漢\u{3000}a", "a\u{3000}漢"].map(|text| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "ja", |s| s.caps = CapsVariant::SmallCaps);
+        doc.text(s, text);
+        let (b, set) = (budget(), fonts());
+        let none = FamilyNames::new(&b);
+        let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+        let mut selector = FontSelector::new(&b, &set, fallbacks);
+        let items =
+            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |_| Ok(false)).unwrap();
+        let split = b.work();
+        let (mut n, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
+        for i in items.items.as_slice() {
+            items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+        }
+        (split, b.work() - split)
+    });
+    assert_eq!(got, [(0, 0), (3_113, 611), (5_551, 1_550), (5_215, 1_700), (6_436, 1_157), (6_387, 1_157)]);
+}
+
+/// 版に入る表を凍らせる：並べ替えの要る種類・つながる種類・色の絵で描かれるはずの字。
+#[test]
+fn tables_are_frozen() {
+    let tags = |list: &[Script]| digest(list.iter().map(|s| u32::from_be_bytes(s.tag())));
+    assert_eq!((tags(&COMPLEX), tags(&CURSIVE)), (4_296_603_893_187_192_420, 1_698_539_093_172_139_212));
+    let color = every_char().map(|c| {
+        let of = |next| u32::from(in_color(c, props(c).pictographic(), next));
+        of(None) | of(Some('\u{fe0e}')) << 1 | of(Some('\u{fe0f}')) << 2
+    });
+    assert_eq!(digest(color), 9_130_607_290_098_971_817);
 }

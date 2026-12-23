@@ -18,12 +18,21 @@ use crate::font::outline::{Fixed, Outlines, Scratch};
 use crate::font::set::{FontKey, FontSet, FontSource};
 use crate::limits::FontLimits;
 use crate::mem::MVec;
-use crate::text::tests::{Doc, budget};
+use crate::text::tests::{Doc, budget, digest, every_char};
 
 use Punct::{Middle, NarrowClose, NarrowOpen, None as No, WideClose, WideOpen};
 
 fn ink(left: i32, right: i32, advance: i32) -> Ink {
     Ink { left, right, advance }
+}
+
+/// 全角の引用符の字形。
+const FULL_QUOTES: [(char, Ink); 2] =
+    [('“', Ink { left: 600, right: 900, advance: 1000 }), ('”', Ink { left: 100, right: 400, advance: 1000 })];
+
+/// `held` の字だけを持つ書体の表。
+fn shapes(held: &[(char, Ink)]) -> PunctShapes {
+    PunctShapes::new(|c| Ok(held.iter().find(|h| h.0 == c).map(|h| h.1))).unwrap()
 }
 
 /// 字だけで決まる分類の、全部の字（Chrome 159。101 字と、珍しい括弧）。
@@ -39,17 +48,23 @@ fn fixed_characters() {
     ];
     for (want, chars) in rows {
         for c in chars.chars() {
-            assert!(!needs_ink(c) && !is_quote(c));
-            for quotes in [false, true] {
-                assert_eq!(classify(c, None, quotes), want, "{c} U+{:04X}", u32::from(c));
-                assert_eq!(classify(c, Some(ink(0, 1, 1000)), quotes), want, "{c}");
+            for held in [&[][..], &FULL_QUOTES] {
+                assert_eq!(shapes(held).classify(c), want, "{c} U+{:04X}", u32::from(c));
             }
         }
     }
     // 表の字のほかに、全角の開き・閉じ・中点になる字はない
-    let wide = |c: char| matches!(classify(c, None, false), WideOpen | WideClose | Middle);
-    let all: String = ('\0'..=char::MAX).filter(|&c| wide(c)).collect();
+    let none = shapes(&[]);
+    let wide = |c: char| matches!(none.classify(c), WideOpen | WideClose | Middle);
+    let all: String = every_char().filter(|&c| wide(c)).collect();
     assert_eq!(all.chars().count(), 14 + 15 + 4, "{all}");
+    // 詰めうる字は、全角の開きか閉じになりうる字の全部
+    let filled = [('、', ink(0, 400, 1000)), ('：', ink(0, 400, 1000)), ('；', ink(0, 400, 1000))];
+    let full = shapes(&[&filled[..], &FULL_QUOTES].concat());
+    for c in every_char() {
+        assert_eq!(may_trim(c), matches!(full.classify(c), WideOpen | WideClose), "{c}");
+    }
+    assert_eq!(digest(every_char().map(|c| none.classify(c) as u32)), 1_578_597_680_656_272_092);
 }
 
 /// 墨の箱で決まる字：箱の左（行）と右（列）を振って、Chrome 159 で読んだ格子（送り 1,000）。`、` と `：` で同じだった。
@@ -110,14 +125,45 @@ fn ink_decides_stops() {
             _ => No,
         };
         for c in "、。，．：；".chars() {
-            assert!(needs_ink(c));
-            assert_eq!(classify(c, Some(ink(left, right, advance)), false), want, "{c} {left} {right} {advance}");
+            let class = shapes(&[(c, ink(left, right, advance))]).classify(c);
+            assert_eq!(class, want, "{c} {left} {right} {advance}");
         }
     }
-    assert_eq!(classify('、', None, true), No);
     // 端の値でもあふれない
-    assert_eq!(classify('、', Some(ink(i32::MIN, i32::MAX, i32::MAX)), false), No);
-    assert_eq!(classify('、', Some(ink(i32::MAX, i32::MIN, i32::MIN)), false), WideClose);
+    assert_eq!(shapes(&[('、', ink(i32::MIN, i32::MAX, i32::MAX))]).classify('、'), No);
+    assert_eq!(shapes(&[('、', ink(i32::MAX, i32::MIN, i32::MIN))]).classify('、'), WideClose);
+}
+
+/// `、。，．` は 4 字で 1 つに決まり、`：` と `；` は 1 字ずつ（Chrome 159 で、手作りの書体の字を減らしたり、形を変えたりして読んだ）。
+#[test]
+fn stops_are_decided_together() {
+    let (left, middle, right, wide) =
+        (ink(50, 350, 1000), ink(350, 650, 1000), ink(650, 950, 1000), ink(100, 900, 1000));
+    let narrow = ink(50, 350, 800);
+    for (held, stops, colons) in [
+        (vec![('、', left)], WideClose, [No, No]),
+        (vec![('．', left)], WideClose, [No, No]),
+        (vec![('、', left), ('。', left)], WideClose, [No, No]),
+        (vec![('，', middle)], Middle, [No, No]),
+        (vec![('、', right), ('。', right), ('，', right), ('．', right)], WideOpen, [No, No]),
+        (vec![('、', left), ('。', left), ('，', middle), ('．', left)], No, [No, No]),
+        (vec![('、', left), ('。', left), ('，', left), ('．', wide)], No, [No, No]),
+        (vec![('、', left), ('。', left), ('，', left), ('．', narrow)], No, [No, No]),
+        // 分類がそろわなくなったあとで、もとの形が続いても戻らない
+        (vec![('、', left), ('。', middle), ('，', left), ('．', left)], No, [No, No]),
+        (vec![('、', wide), ('。', left), ('，', left), ('．', left)], No, [No, No]),
+        // 墨のない字形は、左寄りと同じ
+        (vec![('、', left), ('。', ink(0, 0, 1000))], WideClose, [No, No]),
+        (vec![('：', middle), ('；', left)], No, [Middle, WideClose]),
+        (vec![('、', left), ('：', wide), ('；', middle)], WideClose, [No, Middle]),
+        (vec![], No, [No, No]),
+    ] {
+        let s = shapes(&held);
+        assert_eq!("、。，．".chars().map(|c| s.classify(c)).collect::<Vec<_>>(), [stops; 4], "{held:?}");
+        assert_eq!(['：', '；'].map(|c| s.classify(c)), colons, "{held:?}");
+    }
+    let failed = PunctShapes::new(|c| if c == '；' { Err(crate::error::Error::Cancelled) } else { Ok(None) });
+    assert!(failed.is_err());
 }
 
 /// 引用符は、書体の 4 つの字形の組で決まる（Chrome 159 で、手作りの書体 31 通りを読んだ）。
@@ -178,37 +224,33 @@ fn quotes_are_decided_by_the_font() {
         let s: Vec<_> = shapes.chars().map(shape).collect();
         assert_eq!(wide_quotes([s[0], s[2]], [s[1], s[3]]), wide, "{shapes}");
     }
-    for (c, narrow, full) in [
-        ('“', NarrowOpen, WideOpen),
-        ('‘', NarrowOpen, WideOpen),
-        ('”', NarrowClose, WideClose),
-        ('’', NarrowClose, WideClose),
-    ] {
-        assert!(is_quote(c));
-        assert_eq!((classify(c, None, false), classify(c, None, true)), (narrow, full));
-    }
+    let (narrow, full) = (shapes(&[]), shapes(&FULL_QUOTES));
+    assert_eq!(['“', '‘', '”', '’'].map(|c| narrow.classify(c)), [NarrowOpen, NarrowOpen, NarrowClose, NarrowClose]);
+    assert_eq!(['“', '‘', '”', '’'].map(|c| full.classify(c)), [WideOpen, WideOpen, WideClose, WideClose]);
 }
 
-/// 組の表の全部の枡。
+/// 組の表の全部の枡：`1` は前の字、`2` は後ろの字を詰める。
 #[test]
 fn every_pair() {
     let all = [WideOpen, WideClose, Middle, NarrowOpen, NarrowClose, No];
     let table = ["2-----", "211-1-", "2-----", "2-----", "------", "------"];
     for (first, row) in all.into_iter().zip(table) {
         for (second, want) in all.into_iter().zip(row.chars()) {
-            let want = match want {
-                '1' => Pair::First,
-                '2' => Pair::Second,
-                _ => Pair::Neither,
-            };
-            assert_eq!(pair(first, second), want, "{first:?} {second:?}");
+            let got = (first == WideClose && second.trims_before(), second == WideOpen && first.trims_next());
+            assert_eq!(got, (want == '1', want == '2'), "{first:?} {second:?}");
         }
     }
 }
 
-/// ヒラギノの形の字形で分けた印（詰める字を `[ ]` で囲んで返す）。値の組は、`<` から `>` までが `space-all`、`{` から `}` までが
+/// ヒラギノの形の書体。
+fn hiragino() -> PunctShapes {
+    let (left, middle) = (ink(50, 350, 1000), ink(350, 650, 1000));
+    shapes(&[('、', left), ('。', left), ('，', left), ('．', left), ('：', middle), ('；', middle)])
+}
+
+/// `font` の書体で組んだ印（詰める字を `[ ]` で囲んで返す）。値の組は、`<` から `>` までが `space-all`、`{` から `}` までが
 /// `trim-start`、ほかが `normal`。`|` の次の字は `x` つき。
-fn marked(text: &str) -> String {
+fn marked_in(text: &str, font: impl Fn(char) -> PunctShapes) -> String {
     let mut doc = Doc::default();
     let styles = [SpacingTrim::Normal, SpacingTrim::SpaceAll, SpacingTrim::TrimStart]
         .map(|t| doc.style(&[], "", |s| s.trim = t));
@@ -221,16 +263,42 @@ fn marked(text: &str) -> String {
             _ => styles[0],
         };
     }
-    let class = |c: char| {
-        let shape = if matches!(c, '：' | '；') { ink(350, 650, 1000) } else { ink(50, 350, 1000) };
-        classify(c, needs_ink(c).then_some(shape), false)
-    };
-    let classes: Vec<_> = doc.chars.iter().map(|c| class(c.c)).collect();
     let b = budget();
-    let out = trimmed(&b, &doc.input(), &classes).unwrap();
+    let mut asked = vec![];
+    let out = trimmed(&b, &doc.input(), |i| {
+        asked.push(i);
+        Ok(font(doc.chars[i].c))
+    })
+    .unwrap();
     assert_eq!(out.len(), doc.chars.len());
+    // 書体を聞くのは、詰めうる字に 1 度ずつ
+    assert!(asked.is_sorted_by(|a, b| a < b) && asked.iter().all(|&i| may_trim(doc.chars[i].c)), "{asked:?}");
     let one = |(c, &t): (&crate::text::input::TextChar, &bool)| if t { format!("[{}]", c.c) } else { c.c.into() };
     doc.chars.iter().zip(out.as_slice()).map(one).collect()
+}
+
+fn marked(text: &str) -> String {
+    marked_in(text, |_| hiragino())
+}
+
+/// 隣の字の分類は、詰める字を描く書体で見る（Chrome 159。欧文の書体が引用符を描き、中文の書体が括弧を描く形など）。
+#[test]
+fn neighbours_are_seen_by_the_trimmed_font() {
+    let (left, right) = (ink(50, 350, 1000), ink(650, 950, 1000));
+    let latin = shapes(&[('“', ink(50, 300, 350)), ('”', ink(50, 300, 350))]);
+    let chinese = shapes(&FULL_QUOTES);
+    // 引用符は欧文の書体、ほかは、全角の引用符も持つ中文の書体
+    let mixed = |c: char| if matches!(c, '“' | '”') { latin } else { chinese };
+    assert_eq!(marked_in("”（", mixed), "”[（]");
+    assert_eq!(marked_in("”（", |_| latin), "”（");
+    assert_eq!(marked_in("（“", mixed), "（“");
+    assert_eq!(marked_in("（“", |_| chinese), "（[“]");
+    assert_eq!(marked_in("）“", mixed), "）“");
+    assert_eq!(marked_in("）“", |c| if c == '“' { chinese } else { latin }), "）[“]");
+    // 句読点の寄りが違う 2 つの書体：両方が詰まるか、どちらも詰まらない
+    let (low, high) = (shapes(&[('、', left)]), shapes(&[('、', right)]));
+    assert_eq!(marked_in("」、", |c| if c == '」' { low } else { high }), "[」][、]");
+    assert_eq!(marked_in("」、", |c| if c == '」' { high } else { low }), "」、");
 }
 
 #[test]
@@ -272,25 +340,34 @@ fn runs_of_punctuation() {
         ("{」あ}", "」あ"),
         ("{・あ}", "・あ"),
         ("{(「}", "([「]"),
+        // 引用符は、書体が全角の形でなくても
+        ("{“あ}", "[“]あ"),
+        ("{‘「}", "[‘][「]"),
+        ("{”あ}", "”あ"),
+        ("“あ", "“あ"),
         ("", ""),
     ] {
         assert_eq!(marked(text), want, "{text}");
     }
 }
 
-/// 分類の並びが足りなくても落ちず、手間は字の数に比例する。
+/// 手間は字の数に比例する。番号の外れた値の組の字は詰めず、書体も聞かない。
 #[test]
-fn short_classes_and_work() {
+fn work_and_bad_styles() {
     let mut doc = Doc::default();
     let s = doc.style(&[], "", |_| {});
     doc.text(s, &"「".repeat(6_000));
     let b = budget();
-    let out = trimmed(&b, &doc.input(), &[WideOpen; 3]).unwrap();
-    assert_eq!(out.as_slice().iter().filter(|&&t| t).count(), 2);
+    let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+    assert_eq!(out.as_slice().iter().filter(|&&t| t).count(), 5_999);
     let work = b.work();
     assert!(work < 6_000 * 30 && b.max_spend() < CANCEL_INTERVAL, "{work}");
     let small = Budget::new(crate::error::Stage::Build, 1_000, u64::MAX, &crate::cancel::Never);
-    assert!(trimmed(&small, &doc.input(), &[WideOpen; 3]).is_err());
+    assert!(trimmed(&small, &doc.input(), |_| Ok(hiragino())).is_err());
+    doc.chars.truncate(2);
+    doc.chars[1].style = 9;
+    let out = trimmed(&b, &doc.input(), |i| if i == 0 { Ok(hiragino()) } else { Err(crate::error::Error::Cancelled) });
+    assert_eq!(out.unwrap().as_slice(), [false, false]);
 }
 
 /// 実際の書体（M PLUS 1p）の字形の箱を読んで分類するまで。この書体は `halt` を持たないので Chrome は詰めない：Chrome との照らしは
@@ -315,11 +392,12 @@ fn classes_in_a_real_font() {
     // 箱そのもの（書体の `glyf` の点から、別の道具で読んだ値）
     assert_eq!(read('、'), Some(ink(58, 319, 1000)));
     assert_eq!(read('：'), Some(ink(453, 547, 1000)));
-    for (chars, want) in [("、。，．", WideClose), ("：；", Middle)] {
+    let s = PunctShapes::new(|c| Ok(read(c))).unwrap();
+    for (chars, want) in [("、。，．", WideClose), ("：；", Middle), ("“‘", NarrowOpen), ("”’", NarrowClose)]
+    {
         for c in chars.chars() {
-            assert_eq!(classify(c, read(c), false), want, "{c}");
+            // 引用符は欧文の幅の形
+            assert_eq!(s.classify(c), want, "{c}");
         }
     }
-    // 引用符は欧文の幅の形
-    assert!(!wide_quotes([read('“'), read('‘')], [read('”'), read('’')]));
 }

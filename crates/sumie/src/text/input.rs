@@ -3,15 +3,15 @@
 //! - 並びは `text` 要素の全体を 1 度に渡す。約物の詰めと続けて組む範囲は、`tspan` の境をまたぐ（Chrome と同じ）
 //! - 値の組（[`TextStyle`]）は平らな表に置き、字は番号で指す。長さの決まらない値（書体の名前・言語の札・軸・feature）は、共有の
 //!   置き場（[`TextInput`] の並び）の範囲で持つ（借りた並びは `mem` の入れ物に入らない）
-//! - 組版を分けるかは、値の組の番号でなく中身で決める（[`TextInput::alike`]）。色だけが違う `tspan` のように、組版に効く値が同じなら、
-//!   番号が違っても続けて組む。だから T は、要素ごとに値の組を作ってよい
+//! - 組版を分けるかは、値の組の番号でなく中身で決める（[`StyleNumbers::alike`](super::book::StyleNumbers::alike)）。色だけが違う `tspan` の
+//!   ように、組版に効く値が同じなら、番号が違っても続けて組む。だから T は、要素ごとに値の組を作ってよい
+//! - 長さの決まらない値の置き場は、文書に 1 組で、後ろに足すだけにする（同じ範囲は、いつも同じ中身）。2 つの範囲は、同じか、重ならない
+//!   かのどちらか。受け継いだ値は同じ範囲を指す。範囲ごとに 1 度だけ読むので（[`super::book`]）、長い名前を多くの要素が受け継いでも、手間は
+//!   要素の数と置き場の長さの和に比例する（範囲をずらして重ねると、重なりの分だけ読み直す）
 //! - 数はすべて有限（S が確かめる）
 
-use crate::budget::Budget;
-use crate::cost;
-use crate::error::Error;
 use crate::font::sfnt::Tag;
-use crate::font::spec::{AxisValue, Families, FontSpec, Slope, cjk_lang};
+use crate::font::spec::{AxisValue, CjkLang, Families, FontSpec, Slope};
 use crate::mem::Plain;
 
 /// 並びの中の範囲（始まりと、終わりの次）。
@@ -40,11 +40,11 @@ pub(crate) struct TextChar {
     pub(crate) c: char,
     /// 値の組の番号（[`TextInput::styles`]）
     pub(crate) style: u32,
-    /// この字の前で、いつも切るか：`x` か `y` を書いた字と頭の字、画面への倍率が 1 でないときの文字の節の頭など（立てる所は L が決める。
-    /// 結合の記号に書いた `x`・`y` は数えない）。ここで区切り、まとまりも切り、合字をほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
+    /// `x` か `y` を書いた字か（頭の字も。立てる所は L が決める。結合の記号に書いた `x`・`y` は数えない）。ここで区切り、まとまりも切り、合字を
+    /// ほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
     pub(crate) placed: bool,
-    /// 倍率が 1 でない文字の節の頭の字か（L が立てる）。ここで組みを切る（カーニングと合字は続かない）が、[`TextChar::placed`] と違って、
-    /// 約物は境をまたいで詰める
+    /// 倍率が 1 でない文字の節の頭の字か（L が立てる）。ここで組みを切る（まとまりも切れ、カーニングと合字は続かない）が、
+    /// [`TextChar::placed`] と違って、約物は境をまたいで詰める
     pub(crate) apart: bool,
     pub(crate) pad: [u8; 2],
 }
@@ -260,9 +260,14 @@ impl<'a> TextInput<'a> {
         style.features.of(self.features)
     }
 
-    /// 書体の指定。
-    pub(crate) fn spec(&self, budget: &Budget<'_>, style: &TextStyle) -> Result<FontSpec<'a>, Error> {
-        Ok(FontSpec {
+    /// `font-variation-settings` の並び。
+    pub(crate) fn axes(&self, style: &TextStyle) -> &'a [AxisValue] {
+        style.axes.of(self.axes)
+    }
+
+    /// 書体の指定。`language` は、言語の札が当たる代わりの並び（[`StyleNumbers::fallback`](super::book::StyleNumbers)）。
+    pub(crate) fn spec(&self, style: &TextStyle, language: Option<CjkLang>) -> FontSpec<'a> {
+        FontSpec {
             families: self.families(style),
             weight: style.weight,
             stretch: style.stretch,
@@ -273,54 +278,26 @@ impl<'a> TextInput<'a> {
             },
             size: style.size,
             optical: style.optical,
-            variations: style.axes.of(self.axes),
-            language: cjk_lang(budget, self.lang(style))?,
-        })
-    }
-
-    /// 2 つの値の組の中身が同じか（境をまたいで続けて組むか）。どれか 1 つでも違えば、そこで区切る：`font-kerning` の `auto` と
-    /// `normal`、`letter-spacing` の値、言語の札の違いでも切れる（Chrome 159 の実測。色・`opacity`・`dx`・`rotate` は組に入らない）。
-    pub(crate) fn alike(&self, budget: &Budget<'_>, a: u32, b: u32) -> Result<bool, Error> {
-        if a == b {
-            return Ok(true);
+            variations: self.axes(style),
+            language,
         }
-        budget.spend(cost::STYLE_ALIKE)?;
-        let (Some(x), Some(y)) = (self.style(a), self.style(b)) else { return Ok(false) };
-        let plain = |s: &TextStyle| {
-            let numbers = [s.weight, s.stretch, s.angle, s.size, s.letter_spacing, s.word_spacing, s.adjust];
-            let kinds = (s.variants, s.posture, s.kerning, s.caps, s.rendering, s.trim, s.adjust_metric);
-            (numbers, kinds, [s.adjust_from_font, s.optical, s.synth_weight, s.synth_style, s.synth_caps])
-        };
-        Ok(plain(x) == plain(y)
-            && same(budget, x.lang, y.lang, self.langs)?
-            && same(budget, x.name_ends, y.name_ends, self.name_ends)?
-            && same(budget, x.names, y.names, self.names)?
-            && same(budget, x.axes, y.axes, self.axes)?
-            && same(budget, x.features, y.features, self.features)?)
     }
 }
 
-/// 1 度に払って比べる要素の数。
-const SAME_CHUNK: usize = 1 << 12;
+/// 値の組の、長さの決まった欄（[`TextStyle::fixed`]）。
+type FixedValues =
+    ([f64; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric), [bool; 5]);
 
-/// 置き場の 2 つの範囲の中身が同じか（同じ範囲なら読まない）。
-fn same<T: Plain + PartialEq>(budget: &Budget<'_>, a: TextRange, b: TextRange, all: &[T]) -> Result<bool, Error> {
-    if a == b {
-        return Ok(true);
+impl TextStyle {
+    /// 長さの決まった欄の全部（中身が同じかを比べる）。
+    pub(crate) fn fixed(&self) -> FixedValues {
+        let numbers =
+            [self.weight, self.stretch, self.angle, self.size, self.letter_spacing, self.word_spacing, self.adjust];
+        let kinds =
+            (self.variants, self.posture, self.kerning, self.caps, self.rendering, self.trim, self.adjust_metric);
+        let flags = [self.adjust_from_font, self.optical, self.synth_weight, self.synth_style, self.synth_caps];
+        (numbers, kinds, flags)
     }
-    let (mut a, mut b) = (a.of(all), b.of(all));
-    if a.len() != b.len() {
-        return Ok(false);
-    }
-    while !a.is_empty() {
-        let n = a.len().min(SAME_CHUNK);
-        budget.spend(cost::copy((n as u64).saturating_mul(size_of::<T>() as u64)))?;
-        if a.get(..n) != b.get(..n) {
-            return Ok(false);
-        }
-        (a, b) = (a.get(n..).unwrap_or(&[]), b.get(n..).unwrap_or(&[]));
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

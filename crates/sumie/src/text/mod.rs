@@ -2,7 +2,7 @@
 //! `tree`）。
 //!
 //! 中のモジュール：[`input`]（組版の入力）・[`shaped`]（L に渡す出力）・[`buffer`]（字形の並び）・[`steps`]（歩数の数え方）。組む前の段は
-//! [`item`]（区切り）が、[`script`]（文字の種類）・[`caps`]（大文字の写し）・[`normalize`]（正規化。[`space`] の代わりの空白を使う）を
+//! [`item`]（区切り）が、[`book`]（値の組の中身の番号）・[`script`]（文字の種類）・[`caps`]（大文字の写し）・[`normalize`]（正規化。[`space`] の代わりの空白を使う）を
 //! 順に呼ぶ。[`lang`]（言語から書体の札）・[`trim`]（約物の詰めの印）は、組む側が使う。M5 の単位 O（`ot/`）・K（`aat/`）・
 //! H の後半（`shape`）・L（`layout`・`synth`）が足す。
 //!
@@ -10,6 +10,8 @@
 //! 「大きさ ÷ upem」を掛ける。
 
 pub(crate) mod aat;
+#[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
+pub(crate) mod book;
 pub(crate) mod buffer;
 pub(crate) mod ot;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]

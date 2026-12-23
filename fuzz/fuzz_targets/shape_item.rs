@@ -39,6 +39,7 @@ fuzz_target!(|data: &[u8]| {
             spacing: s.spacing,
             synthesis: s.synthesis,
             placed: &s.placed,
+            apart: &s.apart,
         })
         .collect();
     let style = StyleDefaults {

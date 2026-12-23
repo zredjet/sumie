@@ -54,13 +54,14 @@ pub struct ItemCaseSpan {
     pub spacing: f64,
     pub synthesis: [bool; 3],
     pub text: Vec<char>,
-    /// `x` か `y` の付いた字
+    /// `x` か `y` の付いた字と、倍率が 1 でない文字の節の頭の字
     pub placed: Vec<u32>,
+    pub apart: Vec<u32>,
 }
 
 /// 文に出す字（[`item_case`]）。並びは、近くの番号が 1 つのまとまりや対になりやすいように置く。
 #[rustfmt::skip]
-const ITEM_CHARS: [char; 192] = [
+const ITEM_CHARS: [char; 200] = [
     // ラテン・ギリシャ・キリル文字と記号
     'A', 'e', '\u{301}', '\u{323}', '\u{302}', '\u{308}', '\u{e9}', '\u{1ec7}', '\u{1eb9}', 'ß', 'ﬁ', 'i', 'ı', 'я', '\u{483}', 'α',
     'ή', 'ά', 'υ', 'ϊ', 'ΐ', 'ᾳ', 'ς', '\u{342}', '\u{345}', '\u{344}', '\u{313}', '\u{307}', 'Ή', '1', '2', '.',
@@ -78,6 +79,8 @@ const ITEM_CHARS: [char; 192] = [
     // ほかの文字：並べ替えの要るもの・右から左・つながるもの・タイ文字
     'ก', '\u{e48}', 'ป', '\u{e31}', 'क', '\u{93f}', '\u{94d}', '\u{951}', '।', 'க', '\u{bc6}', 'ས', 'ש', '\u{5b0}', 'ب', '\u{64b}',
     '،', 'ᠠ', 'ꡀ', 'Ꭰ', 'Ⲁ', 'ա', 'ა', '\u{1cd0}', '\u{20f0}', '\u{485}', '𐀀', '\u{10100}', '\u{16fe4}', '\u{1d165}', '\u{e000}', '\u{378}',
+    // タイ文字と、古い書体の私用領域の形
+    'ฐ', '\u{e38}', '\u{f700}', '\u{f705}', '\u{f70a}', '\u{f713}', '\u{f718}', '\u{f88b}',
     // 絵文字
     '☺', '⌚', '\u{1f469}', '\u{1f3fb}', '\u{1f1ef}', '\u{1f1f5}', '\u{20e3}', '©', '€', '☃', '\u{fffc}', '\u{212b}', '\u{30a}', '\u{e0020}', '\u{e007f}', '\u{10ffff}',
 ];
@@ -154,6 +157,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             synthesis: [true; 3],
             text: vec![],
             placed: vec![],
+            apart: vec![],
         });
         let all = change == 0 || case.spans.is_empty();
         if all || change == 1 {
@@ -183,14 +187,16 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             s.synthesis = [bits & 1 == 0, bits & 2 == 0, bits & 12 != 12];
         }
         // 字は、今いる所のまわりから選ぶ（ときどき跳ぶ）
-        (s.text, s.placed) = (vec![], vec![]);
+        (s.text, s.placed, s.apart) = (vec![], vec![], vec![]);
         let mut at = d.below(ITEM_CHARS.len());
         for k in 0..u32::try_from(d.below(24)).expect("少ない") {
             let b = usize::from(d.byte());
-            at = if b & 3 == 0 { b * 3 / 4 } else { (at & !7) + (b >> 2 & 7) };
+            at = if b & 3 == 0 { b * 25 / 32 } else { (at & !7) + (b >> 2 & 7) };
             s.text.push(ITEM_CHARS[at % ITEM_CHARS.len()]);
-            if b >= 0xf4 {
-                s.placed.push(k);
+            match b {
+                0xf4.. => s.placed.push(k),
+                0xec..=0xf3 => s.apart.push(k),
+                _ => {}
             }
         }
         case.spans.push(s);
