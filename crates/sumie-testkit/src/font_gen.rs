@@ -1111,6 +1111,7 @@ pub mod glyph;
 pub mod item;
 pub mod naive;
 pub mod outline_seeds;
+pub mod shape;
 
 // O：GDEF・GSUB・GPOS・kern（OpenType の形）
 

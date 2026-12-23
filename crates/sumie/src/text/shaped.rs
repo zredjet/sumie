@@ -77,6 +77,7 @@ impl Plain for ShapedRun {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code, reason = "H が作り、L が読む")]
 pub(crate) struct RunGlyph {
+    /// 組版の表が書いたとおりの番号。壊れた書体では、書体の字形の数の外のことがある（輪郭はない）
     pub(crate) id: GlyphId,
     /// [`glyph_flags`] のビット
     pub(crate) flags: u16,

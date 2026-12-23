@@ -52,6 +52,26 @@ pub struct ItemSpan<'a> {
     pub placed: &'a [u32],
     /// 倍率が 1 でない文字の節の頭の字（同じ）
     pub apart: &'a [u32],
+    /// 組みにだけ効くほかの値
+    pub values: ItemValues,
+}
+
+/// 区切りの場所を（違いのほかでは）変えない、組みにだけ効く値。`Default` は、どれも初めの値。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ItemValues {
+    /// `font-size`（0 なら 16）
+    pub size: f64,
+    pub word_spacing: f64,
+    /// `font-variant` の値（`text::input::variants` のビット）
+    pub variants: u32,
+    /// `font-kerning`（0 auto・1 normal・2 none）
+    pub kerning: u8,
+    /// `text-rendering`（0 auto・1 optimizeSpeed・2 optimizeLegibility・3 geometricPrecision）
+    pub rendering: u8,
+    /// `font-optical-sizing: none` か
+    pub fixed_optical: bool,
+    /// `font-size-adjust` の寸法（0 none・1 ex-height・2 cap-height・3 ch-width・4 ic-width・5 ic-height）と値（負なら `from-font`）
+    pub adjust: (u8, f64),
 }
 
 /// 字のまとまり 1 つの答え。
@@ -118,7 +138,7 @@ pub struct ItemOutcome {
 }
 
 /// `text` 1 つ分の入力の置き場。
-struct Text<'b> {
+pub(super) struct Text<'b> {
     chars: MVec<'b, TextChar>,
     styles: MVec<'b, TextStyle>,
     names: MVec<'b, u8>,
@@ -129,7 +149,7 @@ struct Text<'b> {
 }
 
 impl<'b> Text<'b> {
-    fn new(
+    pub(super) fn new(
         budget: &'b Budget<'b>,
         style: &crate::StyleDefaults<'_>,
         spans: &[ItemSpan<'_>],
@@ -187,6 +207,7 @@ impl<'b> Text<'b> {
                 FontSlope::Oblique(a) => (Posture::Oblique, a),
             };
             let [synth_weight, synth_style, synth_caps] = s.synthesis;
+            let v = &s.values;
             t.styles.push(TextStyle {
                 names,
                 name_ends,
@@ -196,13 +217,17 @@ impl<'b> Text<'b> {
                 weight: s.font.weight,
                 stretch: s.font.stretch,
                 angle,
-                size: 16.0,
+                size: if v.size == 0.0 { 16.0 } else { v.size },
                 letter_spacing: s.spacing,
-                word_spacing: 0.0,
-                adjust: 0.0,
-                variants: if s.proportional { variants::PROPORTIONAL_WIDTH } else { 0 },
+                word_spacing: v.word_spacing,
+                adjust: if v.adjust.1 < 0.0 { 0.0 } else { v.adjust.1 },
+                variants: v.variants | if s.proportional { variants::PROPORTIONAL_WIDTH } else { 0 },
                 posture,
-                kerning: Kerning::Auto,
+                kerning: match v.kerning {
+                    1 => Kerning::Normal,
+                    2 => Kerning::None,
+                    _ => Kerning::Auto,
+                },
                 caps: match s.caps {
                     1 => CapsVariant::SmallCaps,
                     2 => CapsVariant::AllSmallCaps,
@@ -212,15 +237,27 @@ impl<'b> Text<'b> {
                     6 => CapsVariant::TitlingCaps,
                     _ => CapsVariant::Normal,
                 },
-                rendering: TextRendering::Auto,
+                rendering: match v.rendering {
+                    1 => TextRendering::OptimizeSpeed,
+                    2 => TextRendering::OptimizeLegibility,
+                    3 => TextRendering::GeometricPrecision,
+                    _ => TextRendering::Auto,
+                },
                 trim: match s.trim {
                     1 => SpacingTrim::SpaceAll,
                     2 => SpacingTrim::TrimStart,
                     _ => SpacingTrim::Normal,
                 },
-                adjust_metric: AdjustMetric::None,
-                adjust_from_font: false,
-                optical: true,
+                adjust_metric: match v.adjust.0 {
+                    1 => AdjustMetric::ExHeight,
+                    2 => AdjustMetric::CapHeight,
+                    3 => AdjustMetric::ChWidth,
+                    4 => AdjustMetric::IcWidth,
+                    5 => AdjustMetric::IcHeight,
+                    _ => AdjustMetric::None,
+                },
+                adjust_from_font: v.adjust.1 < 0.0,
+                optical: !v.fixed_optical,
                 synth_weight,
                 synth_style,
                 synth_caps,
@@ -243,7 +280,7 @@ impl<'b> Text<'b> {
         Ok(t)
     }
 
-    fn input(&self) -> TextInput<'_> {
+    pub(super) fn input(&self) -> TextInput<'_> {
         TextInput {
             chars: self.chars.as_slice(),
             styles: self.styles.as_slice(),
@@ -257,13 +294,13 @@ impl<'b> Text<'b> {
 }
 
 /// 代わりの並び（[`FontSelector`] に渡す）。
-struct FallbackLists<'b> {
+pub(super) struct FallbackLists<'b> {
     usual: FamilyNames<'b>,
     by_language: [FamilyNames<'b>; 4],
 }
 
 impl<'b> FallbackLists<'b> {
-    fn new(budget: &'b Budget<'b>, style: &crate::StyleDefaults<'_>) -> Result<FallbackLists<'b>, Error> {
+    pub(super) fn new(budget: &'b Budget<'b>, style: &crate::StyleDefaults<'_>) -> Result<FallbackLists<'b>, Error> {
         let named = |l| FamilyNames::of(budget, l);
         let usual = named(style.fallback)?;
         let [ja, hans] = [named(style.fallback_ja)?, named(style.fallback_zh_hans)?];
@@ -271,7 +308,7 @@ impl<'b> FallbackLists<'b> {
         Ok(FallbackLists { usual, by_language: [ja, hans, hant, ko] })
     }
 
-    fn all(&self) -> Fallbacks<'_> {
+    pub(super) fn all(&self) -> Fallbacks<'_> {
         Fallbacks { usual: self.usual.families(), by_language: self.by_language.each_ref().map(FamilyNames::families) }
     }
 }

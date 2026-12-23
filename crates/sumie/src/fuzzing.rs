@@ -6729,7 +6729,9 @@ fn run_font_variations(
 // H：組版の全体（`shape_run` の中身も）
 
 mod item;
-pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, shape_items, shape_items_with, text_items};
+mod shape;
+pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, ItemValues, shape_items, shape_items_with, text_items};
+pub use shape::{ShapeOutcome, SpanGlyph, SpanRun, shape_spans, shape_texts, shape_texts_with};
 
 // L：位置
 

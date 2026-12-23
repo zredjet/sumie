@@ -142,8 +142,8 @@ const ITEM_CHARS: [char; 208] = [
 /// 書体の家の名前と、当たらない名前。
 const ITEM_NAMES: [&str; 6] = ["Alpha", "Beta", "Gamma", "Alpha", "serif", "Nowhere"];
 
-/// 試しの書体 1 つ。
-fn item_face(d: &mut Dice<'_>) -> FontBuilder {
+/// 試しの書体 1 つと、字形の数。
+fn item_face(d: &mut Dice<'_>) -> (FontBuilder, usize) {
     let family = d.pick(&["Alpha", "Beta", "Alpha", "Gamma"]);
     let (style, weight) = d.pick(&[("Regular", 400), ("Regular", 400), ("Bold", 700), ("Light", 300)]);
     let shape = d.byte();
@@ -197,7 +197,7 @@ fn item_face(d: &mut Dice<'_>) -> FontBuilder {
         _ => font,
     };
     let one = 1 << 16;
-    match shape >> 6 {
+    let font = match shape >> 6 {
         0 => font.table(b"sbix", sbix(u16::try_from(held.chars().count() + 4).expect("少ない"), &[vec![2, 5]])),
         // `ital` の軸は、`italic` のときだけ使う（正の角度の `oblique` では使わない）
         1 if shape & 4 != 0 => {
@@ -206,15 +206,25 @@ fn item_face(d: &mut Dice<'_>) -> FontBuilder {
         1 => font
             .table(b"fvar", fvar(&[(*b"wght", [100 * one, 400 * one, 900 * one]), (*b"slnt", [-10 * one, 0, 0])], &[])),
         _ => font,
-    }
+    };
+    (font, held.chars().count() + 4)
 }
 
 /// `data` から、書体の集まり・代わりの並び・文を作る（どんなバイト列でも作れる）。
 pub fn item_case(data: &[u8]) -> ItemCase {
+    item_case_with(data, &mut |_, font, _| font.build()).0
+}
+
+/// [`item_case`] の、書体をファイルにする所（字形の数も渡す）を替えたもの。使い残したバイトも返す。
+pub(super) fn item_case_with<'x>(
+    data: &'x [u8],
+    build: &mut dyn FnMut(&mut Dice<'x>, FontBuilder, usize) -> Vec<u8>,
+) -> (ItemCase, &'x [u8]) {
     let mut d = Dice(data);
     let mut case = ItemCase::default();
     for _ in 0..d.below(5) {
-        case.files.push(item_face(&mut d).build());
+        let (font, glyphs) = item_face(&mut d);
+        case.files.push(build(&mut d, font, glyphs));
     }
     let list = |d: &mut Dice<'_>| -> Vec<&'static str> { (0..d.below(3)).map(|_| d.pick(&ITEM_NAMES)).collect() };
     case.fallback = list(&mut d);
@@ -284,7 +294,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
         }
         case.spans.push(s);
     }
-    case
+    (case, d.0)
 }
 
 /// ファズの対象 `shape_item` の種。

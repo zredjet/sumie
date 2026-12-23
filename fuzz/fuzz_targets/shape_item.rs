@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
-use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemSpan, shape_items};
+use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemSpan, ItemValues, shape_items};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::font_gen::SelectSlope;
 use sumie_testkit::font_gen::item::item_case;
@@ -43,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            values: ItemValues::default(),
         })
         .collect();
     let style = StyleDefaults {

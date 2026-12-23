@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemOutcome, ItemSpan, shape_items_with};
+use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemOutcome, ItemSpan, ItemValues, shape_items_with};
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
@@ -54,6 +54,7 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            values: ItemValues::default(),
         })
         .collect();
     let style = StyleDefaults {

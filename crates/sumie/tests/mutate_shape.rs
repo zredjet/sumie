@@ -1,0 +1,270 @@
+//! 組版の通し（M5 の単位 H）の、種つきの試験・中止・小さいスタック・手間の比例の試験。確かめの中身は `sumie::fuzzing::shape_texts`。
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemSpan, ItemValues, ShapeOutcome, shape_texts_with};
+use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
+use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
+use sumie_testkit::chacha::ChaCha;
+use sumie_testkit::font_gen::SelectSlope;
+use sumie_testkit::font_gen::item::{ItemCase, ItemCaseSpan, char_font};
+use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Spec, Sub, Value};
+use sumie_testkit::font_gen::shape::{ShapeCase, ShapeValues, shape_case, shape_seeds};
+use sumie_testkit::stack::on_small_stack;
+
+fn font_set(files: &[Vec<u8>]) -> FontSet {
+    let sources: Vec<_> =
+        (0u8..).zip(files).map(|(k, f)| FontSource { key: FontKey([k; 32]), data: Arc::new(f.clone()) }).collect();
+    FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap()
+}
+
+/// 試しの組を、集まりと一緒に回す（測りの中では、試験の側は確保しない）。
+fn run(set: &FontSet, case: &ShapeCase, cancel: &dyn Cancel) -> (ShapeOutcome, Heap) {
+    let spans: Vec<ItemSpan<'_>> = case
+        .item
+        .spans
+        .iter()
+        .zip(&case.values)
+        .map(|(s, v)| ItemSpan {
+            font: FontQuery {
+                families: &s.families,
+                weight: s.weight,
+                stretch: s.stretch(),
+                slope: match s.slope {
+                    SelectSlope::Normal => FontSlope::Normal,
+                    SelectSlope::Italic => FontSlope::Italic,
+                    SelectSlope::Oblique(a) => FontSlope::Oblique(a),
+                },
+                language: s.language,
+                text: &s.text,
+            },
+            caps: s.caps,
+            trim: s.trim,
+            features: s.features,
+            proportional: s.proportional,
+            spacing: s.spacing,
+            axes: s.axes,
+            synthesis: s.synthesis,
+            placed: &s.placed,
+            apart: &s.apart,
+            values: ItemValues {
+                size: v.size,
+                word_spacing: v.word_spacing,
+                variants: v.variants,
+                kerning: v.kerning,
+                rendering: v.rendering,
+                fixed_optical: v.fixed_optical,
+                adjust: v.adjust,
+            },
+        })
+        .collect();
+    let style = StyleDefaults {
+        fallback: &case.item.fallback,
+        fallback_ja: &case.item.languages[0],
+        fallback_zh_hans: &case.item.languages[1],
+        fallback_zh_hant: &case.item.languages[2],
+        fallback_ko: &case.item.languages[3],
+        ..StyleDefaults::USVG
+    };
+    measure(|| shape_texts_with(set, &style, &spans, cancel))
+}
+
+/// 数えた確保 = ヒープの確保、返し忘れなし。
+fn check(what: &str, out: &ShapeOutcome, heap: &Heap) {
+    assert_eq!(out.check, Check::Ok, "{what}");
+    assert_eq!(heap.current, 0, "{what}：返していない確保");
+    assert_heap_within(heap, out.counted_peak, 0, what);
+    assert_eq!(heap.total, out.charged_total, "{what}：数えない確保");
+    assert!(heap.count <= out.charges, "{what}：確保の回数 {} > 数えた {}", heap.count, out.charges);
+}
+
+fn bytes(rng: &mut ChaCha, most: u64) -> Vec<u8> {
+    (0..rng.range(60, most)).map(|_| rng.next_u32() as u8).collect()
+}
+
+/// 1 件を回して確かめる（崩れたら、組を出して落とす）。
+fn check_case(what: &str, set: &FontSet, case: &ShapeCase) -> ShapeOutcome {
+    let (out, heap) = run(set, case, &Never);
+    if out.check != Check::Ok {
+        eprintln!("{} 書体 {out:?}", set.faces().len());
+        for (s, v) in case.item.spans.iter().zip(&case.values) {
+            let text: Vec<String> = s.text.iter().map(|&c| format!("{:X}", u32::from(c))).collect();
+            eprintln!("{:?} {} {:?} {v:?} {}", s.families, s.caps, s.features, text.join(" "));
+        }
+    }
+    check(what, &out, &heap);
+    out
+}
+
+fn many(seed: u64) -> ([usize; 7], u64) {
+    let mut rng = ChaCha::from_u64(seed);
+    let (mut all, mut work) = ([0; 7], 0);
+    for k in 0..1_000 {
+        let case = shape_case(&bytes(&mut rng, 600));
+        let o = check_case(&format!("{k} 件目"), &font_set(&case.item.files), &case);
+        for (sum, n) in all.iter_mut().zip([o.chars, o.runs, o.glyphs, o.capped, o.later, o.missing, o.shifted]) {
+            *sum += n;
+        }
+        work += o.work;
+    }
+    (all, work)
+}
+
+/// 書体の集まりと文の種つきの組。答えの数を凍らせる：字・並び・字形・頭打ちの並び・M6 で描く並び・足りない字・ずらした字形と、手間（払いの抜けを
+/// 見つける）。
+#[test]
+fn texts_keep_the_rules_1() {
+    assert_eq!(many(0x5eed_0a51), ([31_134, 10_180, 23_785, 0, 148, 6_684, 1_593], 86_117_420));
+}
+
+#[test]
+fn texts_keep_the_rules_2() {
+    assert_eq!(many(0x5eed_0a61), ([32_891, 10_504, 25_189, 0, 132, 7_326, 1_569], 88_541_574));
+}
+
+fn seeds_dir() -> String {
+    format!("{}/../../fuzz/seeds/shape", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// ファズの種が、組み立て器の出すものと同じ（ずれない）で、確かめが通る。書き直すのは `write_shape_seeds`。
+#[test]
+fn fuzz_seeds_match_the_builder() {
+    let mut glyphs = 0;
+    for (name, data) in shape_seeds() {
+        let file = std::fs::read(format!("{}/{name}", seeds_dir())).unwrap_or_else(|e| panic!("{name}：{e}"));
+        assert!(file == data, "{name}");
+        let case = shape_case(&data);
+        glyphs += check_case(&name, &font_set(&case.item.files), &case).glyphs;
+    }
+    assert!(glyphs > 200, "{glyphs}");
+}
+
+#[test]
+#[ignore = "手で回す：組み立て器を変えたときに、種を書き直す"]
+fn write_shape_seeds() {
+    std::fs::create_dir_all(seeds_dir()).unwrap();
+    for (name, data) in shape_seeds() {
+        std::fs::write(format!("{}/{name}", seeds_dir()), data).unwrap();
+    }
+}
+
+/// 組版の表を持つ書体 2 つと、`unit` をくり返した `n` 字の文。
+fn long_case(unit: &str, n: usize) -> (FontSet, ShapeCase) {
+    let span = ItemCaseSpan {
+        families: vec![("Alpha", false)],
+        weight: 400.0,
+        slope: SelectSlope::Normal,
+        language: "",
+        caps: 0,
+        trim: 0,
+        features: &[],
+        proportional: false,
+        spacing: 0.0,
+        axes: &[],
+        synthesis: [true; 3],
+        text: unit.chars().cycle().take(n).collect(),
+        placed: vec![],
+        apart: vec![],
+    };
+    // f 1・i 2・記号 3・4、合字 `fi` と、`f` の対のカーニング
+    let ligature = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(5, vec![2])])])]);
+    let kerning = vec![(1, vec![(1, Value::advance(-30), Value::default())])];
+    let spec = Spec {
+        gsub: Some(LayoutSpec::simple(&[(*b"liga", vec![0])], vec![ligature])),
+        gpos: Some(LayoutSpec::simple(&[(*b"kern", vec![0])], vec![Lookup::new(2, vec![Sub::Pairs([4, 0], kerning)])])),
+        ..Spec::default()
+    };
+    let fonts = [
+        spec.tables(char_font("Alpha", "Regular", 400, "fi\u{301}\u{323}aA1⁄2 (「).")).build(),
+        char_font("Beta", "Regular", 400, "fi\u{302}漢かก\u{e48}」、\u{1f1ef}\u{1f1f5}").build(),
+    ];
+    let item = ItemCase { fallback: vec!["Beta"], spans: vec![span], ..ItemCase::default() };
+    (font_set(&fonts), ShapeCase { item, values: vec![ShapeValues::default()] })
+}
+
+/// 手間と確保の山は字の数に比例する（同じ字・合字・記号の山・書体が毎字替わる文・境をまたぐ合字・分数・書体にない空白・国旗・字母）。
+#[test]
+fn work_is_proportional_to_the_characters() {
+    let units = [
+        "f",
+        "fi",
+        "a漢",
+        "f\u{301}\u{323}",
+        "\u{301}",
+        "\u{302}",
+        "fi\u{302}",
+        "1⁄2",
+        "1⁄1",
+        "a\u{2003}\u{2009}",
+        "\u{1f1ef}\u{1f1f5}",
+        "\u{1f1ef}",
+        "(「",
+        "、」「",
+        "ก\u{e48}",
+        "\u{200d}",
+        "\u{1112}\u{1161}\u{11ab}",
+        "Aa",
+    ];
+    for (unit, caps) in units.into_iter().flat_map(|u| [(u, 0), (u, 1)]) {
+        let work = |n: usize| {
+            let (set, mut case) = long_case(unit, n);
+            case.item.spans[0].caps = caps;
+            let (out, heap) = run(&set, &case, &Never);
+            check(unit, &out, &heap);
+            assert_eq!(out.chars, n);
+            (out.work, out.counted_peak)
+        };
+        let (small, large) = (work(1_500), work(6_000));
+        assert!(large.0 < small.0 * 9 / 2, "{unit} {caps}：{small:?} {large:?}");
+        assert!(large.0 < 6_000 * 6_000, "{unit} {caps}：1 字あたり {}", large.0 / 6_000);
+        assert!(large.1 < small.1 * 9 / 2 && large.1 < 6_000 * 1_000, "{unit}：確保の山 {small:?} {large:?}");
+    }
+}
+
+/// 途中のどこで中止しても、勘定が崩れず、確保をすべて返す。中止は、印が立った最初の確かめで返る。
+#[test]
+fn texts_survive_cancellation() {
+    let (set, case) = long_case("fi\u{302}漢「(a\u{301}1⁄2", 6_000);
+    let (full, _) = run(&set, &case, &Never);
+    let checks = u32::try_from(full.work >> 16).unwrap();
+    assert!(checks > 8, "{checks}");
+    for calls in (0..checks).step_by(usize::try_from(checks / 40 + 1).unwrap()) {
+        let c = AfterCalls { left: AtomicU32::new(calls) };
+        let (out, heap) = run(&set, &case, &c);
+        assert_eq!((out.check, out.cancelled, heap.current), (Check::Ok, true, 0), "{calls} 回で中止");
+        assert!(out.work < (u64::from(calls) + 2) << 16, "{calls} 回で {} 単位まで回った", out.work);
+    }
+}
+
+/// 決まった回数だけ読んだら立つ中止の印。
+struct AfterCalls {
+    left: AtomicU32,
+}
+
+impl Cancel for AfterCalls {
+    fn cancelled(&self) -> bool {
+        self.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_err()
+    }
+}
+
+/// 種と長い文を、128 KiB のスタックで組む。
+#[test]
+fn texts_on_a_small_stack() {
+    let long = long_case("fi\u{302}漢「(a\u{301}1⁄2", 6_000);
+    let cases = shape_seeds().into_iter().map(|(_, data)| shape_case(&data));
+    let cases: Vec<_> = cases.map(|c| (font_set(&c.item.files), c)).chain([long]).collect();
+    for (set, case) in cases {
+        let (out, _) = on_small_stack(move || run(&set, &case, &Never));
+        assert_eq!(out.check, Check::Ok);
+    }
+}
