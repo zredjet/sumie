@@ -8,12 +8,12 @@
 )]
 
 use sumie_testkit::font_gen::aat::{
-    Chain, DESCENDING, LAST, STORE, action, contextual, insertion, letters, ligature, lookup, morx, rearrangement,
-    shorten,
+    Chain, DESCENDING, LAST, STORE, action, contextual, insertion, letters, letters_and_others, ligature, lookup, morx,
+    rearrangement, shorten,
 };
 
 use crate::fuzzing::AatInput;
-use crate::text::aat::tests::{ALL, N, line, machine, only, shape};
+use crate::text::aat::tests::{ALL, N, line, machine, only, places, shape};
 
 type Entries<'a> = &'a [(u16, u16, &'a [u16])];
 
@@ -532,6 +532,24 @@ fn rearrangements_take_the_clusters_at_the_ends() {
     assert_eq!([run(false), run(true)], ["2=0 3=0 5=0 1=0 4=0", "5=0 1=0 2=0 3=0 4=3"]);
 }
 
+/// 向きが文字の種類と逆の区切りでは、まとまりの番号が小さくなっていく：並べ替えのまとまりは、どちらの向きの副表でも、進む向きの始めの側の外を
+/// 入れず、先の側の外を入れる。
+#[test]
+fn rearrangements_in_a_turned_run() {
+    // 組む順は C、A ＋ U+0305、B。U+0305 と B を入れ替える
+    let run = |back: bool| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+        let glyphs = if back { [(2, 4), (9, 5)] } else { [(2, 5), (9, 4)] };
+        let states = [start, start, &[2, 2, 2, 2, 2, 3]];
+        let entries: Entries<'_> = &[(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2001, &[])];
+        let body = rearrangement(&machine(6, &glyphs, &states, entries), ALL);
+        let font = letters_and_others().table(b"morx", only(if back { DESCENDING } else { 0 }, body));
+        let input = AatInput { text: "BA\u{305}C", turned: true, ..AatInput::default() };
+        clusters(&places(&shape(font.build(), &input).1))
+    };
+    assert_eq!([run(false), run(true)], ["3=3 1=1 2=0 9=0", "3=3 1=0 2=0 9=0"]);
+}
+
 /// 並べ替えと挿入の歩の数え方（determinism.md §8.1 の M）。
 #[test]
 fn steps_of_rearrangements_and_insertions() {
@@ -553,6 +571,9 @@ fn steps_of_rearrangements_and_insertions() {
     let quiet = steps(5, put(4, 1), "AAAAC") - 5;
     let all = [added(1, "CAAAA", 1), added(1, "AAAAC", 5), added(3, "AAAAC", 5), added(1, "CAAAC", 1)];
     assert_eq!(all.map(|n| n - quiet), [1, 1 + 4, 3 + 4, 2 + 3]);
+    // 終わりから当てる副表では、終わりから探す
+    let back = |text: &str| steps(5 | DESCENDING, put(3, 1), text);
+    assert_eq!(back("CAAAA") - back("AAAAC"), 4 + 4);
 }
 
 /// 終わりの印のあとに進んでから動かすと、動かす範囲の外でも、今の字形までが 1 つのまとまりになる。その先と、文の終わりの動きは、並びの

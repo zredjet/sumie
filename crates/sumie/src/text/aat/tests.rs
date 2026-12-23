@@ -667,6 +667,26 @@ fn roots_of_the_links() {
     assert_eq!(roots(&[NONE; 4]), []);
 }
 
+/// 後ろへ連なる結びは、64 個までたどる：65 個目を持つ字形は、結びのないものとして残り、その次から新しく始まる。期待値は hb-shape の出力。
+/// 前へ連なる結びは、いくつでもつながる。
+#[test]
+fn links_are_followed_sixty_four_deep() {
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let m = machine(5, &[(1, 4)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[0])]);
+    let hook = kerx4(&m, &Attach::Places(vec![[100, 50, 10, 5]]), ALL);
+    let run = |back: u32, n: usize| {
+        let font = letters(ALL).table(b"kerx", kerx(2, &[(4 | back, hook.clone())]));
+        let text = "A".repeat(n);
+        let glyphs = shape(font.build(), &AatInput { text: &text, ..AatInput::default() }).1;
+        glyphs.iter().map(|g| g.offset[0]).collect::<Vec<_>>()
+    };
+    assert_eq!(run(0, 200)[199], -420 * 199);
+    // どの字形も次の字形に結ばれる（1 つにつき 600）
+    assert_eq!(run(0x1000_0000, 65)[..2], [600 * 64, 600 * 63]);
+    let long = run(0x1000_0000, 67);
+    assert_eq!((long[0], &long[62..]), (90 + 600 * 64, &[90 + 600 * 2, 90 + 600, 90, 600, 0][..]));
+}
+
 /// 長い連なりでもスタックを使わず、手間は字形の数に比例する。
 #[test]
 fn long_chains_are_linear() {
@@ -680,11 +700,11 @@ fn long_chains_are_linear() {
     let before = b.work();
     let mut pos = vec![at(1, 0, 1); n];
     let roots = links.settle(&mut pos).unwrap();
-    assert_eq!((pos[0].x_offset, pos[0].y_offset), (n as i32 - 1, 1));
-    assert!(roots.as_slice().iter().all(|&r| r as usize == n - 1));
+    assert_eq!((pos[0].x_offset, pos[0].y_offset), (64, 1));
+    assert!(roots.as_slice().iter().enumerate().all(|(k, &r)| r as usize == (k / 65 * 65 + 64).min(n - 1)));
     let each = (b.work() - before) as f64 / n as f64;
     // どの段の払いが抜けても、1 字形の分（`OP_STEP`）だけ減る
-    assert!((36.0..37.0).contains(&each), "{each}");
+    assert!((35.5..36.0).contains(&each), "{each}");
 }
 
 /// 位置が 32 ビットを超えれば、端の値。

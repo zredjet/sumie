@@ -236,7 +236,8 @@ impl Line<'_, '_, '_> {
     }
 
     /// `a` 番目から `b` 番目までを 1 つのまとまりにする。`outer` なら、端の字形と同じまとまりの、外の字形も（合字）。並べ替えでは、
-    /// 進む向きの始めの側の外は、もとのまま残る（後ろから当てる副表だけで違いが出る。HarfBuzz）。見た字形 1 つが 1 歩。歩数を使い切ったら偽。
+    /// 進む向きの始めの側の外は、もとのまま残る（後ろから当てる副表か、向きが文字の種類と逆の区切りで違いが出る。HarfBuzz）。見た字形
+    /// 1 つが 1 歩。歩数を使い切ったら偽。
     fn merge(
         &mut self,
         (a, b): (usize, usize),
@@ -244,7 +245,8 @@ impl Line<'_, '_, '_> {
         steps: &mut Steps,
         budget: &Budget<'_>,
     ) -> Result<bool, Error> {
-        let outer = outer || !self.order.back;
+        // 進む向きの先の側の外と、始めの側の外
+        let (after, before) = (outer || !self.order.back, outer || self.order.back);
         let (Some(a), Some(b)) = (self.order.place(a), self.order.place(b)) else { return Ok(true) };
         let (from, to) = (a.min(b), a.max(b));
         let cluster = |s: &Self, k: usize| s.buffer.ahead(k).map(|g| g.cluster);
@@ -257,7 +259,7 @@ impl Line<'_, '_, '_> {
             low = low.min(cluster(self, k).unwrap_or(low));
         }
         let mut k = from;
-        while k <= to || (outer && last != low && cluster(self, k) == Some(last)) {
+        while k <= to || (after && last != low && cluster(self, k) == Some(last)) {
             if k > to && !steps.take(budget, 1)? {
                 return Ok(false);
             }
@@ -267,15 +269,14 @@ impl Line<'_, '_, '_> {
             k = k.saturating_add(1);
         }
         let mut k = from;
-        while let Some(before) = k.checked_sub(1).filter(|&k| outer && first != low && cluster(self, k) == Some(first))
-        {
+        while let Some(prev) = k.checked_sub(1).filter(|&k| before && first != low && cluster(self, k) == Some(first)) {
             if !steps.take(budget, 1)? {
                 return Ok(false);
             }
-            if let Some(g) = self.buffer.ahead_mut(before) {
+            if let Some(g) = self.buffer.ahead_mut(prev) {
                 g.cluster = low;
             }
-            k = before;
+            k = prev;
         }
         Ok(true)
     }
