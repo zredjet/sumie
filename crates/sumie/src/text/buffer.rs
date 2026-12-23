@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 
-/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にして、字形も描かない。置き換えた字形
-/// からは外れる（[`GlyphBuffer::replace`]）。
+/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にして、字形も描かない。GSUB が置き換えた
+/// 字形からは外れ（[`GlyphBuffer::replace`]）、`morx` が置き換えた字形には残る。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
@@ -133,8 +133,8 @@ impl<'b> GlyphBuffer<'b> {
     }
 
     /// 次の `n` 個（1 以上）を `with` に置き換えて書く。もとの字はいちばん小さいもの（同じ字に当たる前後の字形まで広げるなら、先に
-    /// [`GlyphBuffer::merge`]）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・K・H
-    /// が harfrust の出力と照らして確かめる。AAT で旗を残す決めになれば、K が [`GlyphBuffer::ahead_mut`] で番号だけを書き換える）。字形を
+    /// [`GlyphBuffer::merge`]）。旗は 1 つ目のものから [`IGNORABLE`] を除いたもの：書体が置き換えて選んだ字形は、見えない字として扱わない（O・H が
+    /// 照らして確かめる。`morx` では旗が残るので、K は [`GlyphBuffer::ahead_mut`] で番号だけを書き換える）。字形を
     /// 作った字は 1 つ目のもの、合字の結びは消える。`with` が空なら消す。
     ///
     /// 残りが足りないか、字形を増やす置き換えが頭打ちに当たれば、何もせずに偽（後ろの方は [`GlyphBuffer::capped`] で見分ける）。
