@@ -8,7 +8,9 @@
 //!
 //! 違いが出たら、違いが残る間だけ書体の表と字の並びを小さくしてから出す（`--save` で、その書体も書く）。まとまりは字ごとに数え、見えない字は、半分の入力で
 //! 残し、半分で消す。向きは `--direction`（ふつうは左から右）。sumie の `ot_shape` は向きをまだ受け取らないので、ほかの向きは誤りになる
-//! （黙って左から右に組まない）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
+//! （黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
+//! 替えて組む：左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを裏返して左から右に組むだけで、右から左の道を通らない（残りの
+//! 1 件は、その道を見る）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
 //! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,6 +42,28 @@ struct Case {
     coords: [i16; 2],
     /// 見えない字を消すか（HarfBuzz の既定。書体に空白の字形がないので、並びから消える）。でなければ、ふつうの字形と同じに残す
     hide: bool,
+    /// 右から左に書く文字（ターナ）として組むか。でなければラテン
+    thaana: bool,
+}
+
+impl Case {
+    /// 組むときの文字の種類（ISO 15924）と、表の中の名前。
+    fn script(&self) -> ([u8; 4], [u8; 4]) {
+        if self.thaana { (*b"Thaa", *b"thaa") } else { (*b"Latn", *b"latn") }
+    }
+
+    /// 表の `latn` を `thaa` に替えて、ターナとして組む形にする。
+    fn into_thaana(mut self) -> Self {
+        self.thaana = true;
+        rename_script(&mut self.spec, *b"latn", *b"thaa");
+        self
+    }
+}
+
+fn rename_script(spec: &mut Spec, from: [u8; 4], to: [u8; 4]) {
+    for t in [&mut spec.gsub, &mut spec.gpos].into_iter().flatten() {
+        t.scripts.iter_mut().filter(|s| s.tag == from).for_each(|s| s.tag = to);
+    }
 }
 
 /// いつも当てる feature（harfrust の既定の組のうち、乱数の表に出るもの）。
@@ -62,7 +86,7 @@ fn random_case(r: &mut ChaCha, want: &Want<'_>) -> Case {
         });
         features.push((t, value, range));
     }
-    let mut case = Case { spec, text, german: r.chance(1, 3), features, coords, hide: r.chance(1, 2) };
+    let mut case = Case { spec, text, german: r.chance(1, 3), features, coords, hide: r.chance(1, 2), thaana: false };
     plain_alternates(r, &mut case);
     case
 }
@@ -99,7 +123,7 @@ fn harfrust(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
     for (c, i) in case.text.chars().zip(0u32..) {
         buffer.add(c, i);
     }
-    buffer.set_script(Script::from_iso15924_tag(Tag::new(b"Latn")).expect("Latn"));
+    buffer.set_script(Script::from_iso15924_tag(Tag::new(&case.script().0)).expect("文字の種類"));
     buffer.set_direction(direction.harfrust().expect("向きを決めて呼ぶ"));
     buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
     if !case.hide {
@@ -140,7 +164,7 @@ fn hb_shape(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
     if !case.hide {
         c.arg("--preserve-default-ignorables");
     }
-    c.arg("--script=latn").arg(direction.hb().expect("向きを決めて呼ぶ"));
+    c.arg(format!("--script={}", tag(&case.script().0))).arg(direction.hb().expect("向きを決めて呼ぶ"));
     if case.german {
         c.arg("--language=de");
     }
@@ -179,10 +203,16 @@ fn hb_shape(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
         .collect()
 }
 
-fn sumie(bytes: &Arc<Vec<u8>>, case: &Case, direction: Direction) -> Result<Vec<Shaped>, String> {
-    if direction != Direction::Ltr {
-        return Err(format!("sumie の ot_shape は、向き {direction:?} をまだ受け取らない"));
+/// sumie が組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。
+fn sumie_takes(direction: Direction) -> Result<(), String> {
+    if direction == Direction::Ltr {
+        return Ok(());
     }
+    Err(format!("sumie の ot_shape は、向き {direction:?} をまだ受け取らない"))
+}
+
+fn sumie(bytes: &Arc<Vec<u8>>, case: &Case, direction: Direction) -> Result<Vec<Shaped>, String> {
+    sumie_takes(direction)?;
     let source = FontSource { key: FontKey([0; 32]), data: Arc::clone(bytes) as _ };
     let set = FontSet::new(&[source], &FontLimits::DEFAULT, &sumie::Never).map_err(|e| format!("集まり：{e:?}"))?;
     let mut features: Vec<([u8; 4], u32, u32, bool)> =
@@ -207,7 +237,7 @@ fn sumie(bytes: &Arc<Vec<u8>>, case: &Case, direction: Direction) -> Result<Vec<
     let langs: &[[u8; 4]] = if case.german { &[*b"DEU "] } else { &[] };
     let input = OtInput {
         text: &case.text,
-        scripts: &[*b"latn"],
+        scripts: &[case.script().1],
         langs,
         features: &features,
         ranges: &ranges,
@@ -499,7 +529,7 @@ fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, pair: Pai
         for _ in 0..jobs {
             s.spawn(|| {
                 while let Some(&k) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if compare(&case_of(seed, k, want), pair).is_some() {
+                    if compare(&case_of(seed, k, want, pair.directions[1]), pair).is_some() {
                         bad.lock().unwrap_or_else(|e| e.into_inner()).push(k);
                     }
                 }
@@ -511,8 +541,9 @@ fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, pair: Pai
     bad
 }
 
-fn case_of(seed: u64, k: usize, want: &Want<'_>) -> Case {
-    random_case(&mut ChaCha::from_u64(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ k as u64), want)
+fn case_of(seed: u64, k: usize, want: &Want<'_>, direction: Direction) -> Case {
+    let case = random_case(&mut ChaCha::from_u64(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ k as u64), want);
+    if direction == Direction::Rtl && !k.is_multiple_of(4) { case.into_thaana() } else { case }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -565,8 +596,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let first = direction("--direction", Direction::Ltr)?;
     let pair = Pair { own, others, directions: [first, direction("--against-direction", first)?] };
     let confirm = args.iter().any(|a| a == "--confirm");
-    if confirm && arg(args, "--against") != Some("harfrust") {
-        return Err("--confirm は --against harfrust と使う".into());
+    if confirm && (arg(args, "--against") != Some("harfrust") || arg(args, "--own") == Some("hb")) {
+        return Err("--confirm は --against harfrust と使う（--own hb は、本家と必ず同じになるので使えない）".into());
+    }
+    if arg(args, "--own").is_none_or(|o| o == "sumie") {
+        sumie_takes(pair.directions[0])?;
     }
     let jobs = num_arg::<usize>(args, "--jobs", 4)?.max(1);
     let mut bad = differing(&(0..count).collect::<Vec<_>>(), seed, &want, jobs, pair);
@@ -584,9 +618,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let pair = Pair { others: if confirm { BOTH } else { others }, ..pair };
     for &k in bad.iter().take(num_arg::<usize>(args, "--show", 3)?) {
-        let case = shrink(case_of(seed, k, &want), pair);
+        let case = shrink(case_of(seed, k, &want, pair.directions[1]), pair);
         let (kind, a, b) = compare(&case, pair).unwrap_or_default();
-        println!("---- {k} 件目：{kind}\n{:?}（独 {}・座標 {:?}）", case.text, case.german, case.coords);
+        println!(
+            "---- {k} 件目：{kind}\n{:?}（{}・独 {}・座標 {:?}）",
+            case.text,
+            tag(&case.script().0),
+            case.german,
+            case.coords
+        );
         println!("feature {:?}", case.features.iter().map(|f| (tag(&f.0), f.1, f.2)).collect::<Vec<_>>());
         print_spec(&case.spec);
         if let Some(dir) = arg(args, "--save") {
@@ -595,7 +635,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         println!("相手  {a}\n自分  {b}");
     }
-    println!("入力 {count}・違い {}", bad.len());
+    println!("向き {:?}・相手 {:?}・入力 {count}・違い {}", pair.directions[0], pair.directions[1], bad.len());
     if bad.is_empty() { Ok(()) } else { Err(format!("違い {}", bad.len())) }
 }
 
@@ -641,7 +681,7 @@ mod tests {
         let mut all = blake3::Hasher::new();
         let pair = Pair { own: sumie, others: HARFRUST, directions: [Direction::Ltr; 2] };
         for k in 0..4000 {
-            let case = case_of(7, k, &ALL);
+            let case = case_of(7, k, &ALL, Direction::Ltr);
             for g in sumie(&Arc::new(font(&case.spec).build()), &case, Direction::Ltr).expect("頭打ちに当たらない")
             {
                 let cluster = if case.hide { 0 } else { g.cluster as i32 };
@@ -670,13 +710,36 @@ mod tests {
         }
     }
 
+    /// 右から左の道を持たない組版（字の並びを裏返して、左から右に組むだけ）を見つける。ラテンとして頼むと、harfrust は裏返すだけなので、
+    /// それを「自分の側」に置く（表の名前も `latn` に戻す）。
+    #[test]
+    fn a_run_that_is_only_reversed_is_found() {
+        let own = |_: &Arc<Vec<u8>>, c: &Case, d: Direction| {
+            let mut c = Case { thaana: false, ..c.clone() };
+            rename_script(&mut c.spec, *b"thaa", *b"latn");
+            Ok(harfrust(&font(&c.spec).build(), &c, d))
+        };
+        let n = |direction, step: usize| {
+            let cases: Vec<usize> = (0..400usize).filter(|k| k.is_multiple_of(4) == (step == 0)).collect();
+            differing(&cases, 7, &ALL, 4, Pair { own, others: HARFRUST, directions: [direction; 2] }).len()
+        };
+        assert_eq!([n(Direction::Rtl, 0), n(Direction::Ltr, 0), n(Direction::Ltr, 1)], [0; 3]);
+        let found = n(Direction::Rtl, 1);
+        assert!(found > 100, "{found}");
+    }
+
     /// sumie に渡せない向きは、左から右に組まずに誤りにする。
     #[test]
     fn sumie_refuses_directions_it_cannot_take() {
-        let case = case_of(7, 0, &ALL);
+        let case = case_of(7, 0, &ALL, Direction::Ltr);
         let bytes = Arc::new(font(&case.spec).build());
         for d in [Direction::Rtl, Direction::Ttb] {
             assert!(sumie(&bytes, &case, d).is_err(), "{d:?}");
+        }
+        for list in ["--direction rtl", "--direction ttb", "--own hb --against harfrust --confirm"] {
+            // 1 件も組まずに断る（0 件なら、違いも 0）
+            let args: Vec<String> = format!("--count 0 {list}").split(' ').map(String::from).collect();
+            assert!(run(&args).is_err(), "{list}");
         }
     }
 }

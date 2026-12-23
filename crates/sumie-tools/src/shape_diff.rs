@@ -10,10 +10,11 @@
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
 //! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
 //!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。sumie の `shape_run` は向きをまだ受け取らないので、`--against sumie`
-//!   と合わせると誤りになる（黙って左から右に組まない）。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
+//!   と合わせると誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
+//!   裏返して左から右に組むだけなので、方式を決めた照らしの `rtl` には、右から左に書く字（[`RTL_PLAIN`]）の並びも足す。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
 //!   見つけることを確かめるのに使う。
-//!   縦は `--base hb` を正にする：縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
-//!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置くヘブライ文字の記号の横のずれも違う（M PLUS 1p）。
+//!   右から左と縦は `--base hb` を正にする：右から左では、マラヤーラムの記号の並ぶ順が harfrust だけ違う（NotoSansMalayalam）。縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
+//!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置く結合の記号の横のずれも違う（ヘブライ・キリルの文字。M PLUS 1p・NotoMono）。
 //! - 相手は 3 つ。`--against harfrust`：正と同じもの（上の確かめ用）。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
@@ -257,6 +258,16 @@ pub struct Sumie {
     pub method: ShapeMethod,
 }
 
+impl Sumie {
+    /// 組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。
+    fn takes(direction: Direction) -> Result<(), String> {
+        if matches!(direction, Direction::Auto | Direction::Ltr) {
+            return Ok(());
+        }
+        Err(format!("sumie の shape_run は、向き {direction:?} をまだ受け取らない"))
+    }
+}
+
 impl Engine for Sumie {
     fn shape(&self, face: &Face<'_>, inputs: &[Input]) -> Result<Option<Vec<Vec<Shaped>>>, String> {
         let source = FontSource { key: FontKey([0; 32]), data: Arc::clone(face.bytes) as _ };
@@ -266,9 +277,7 @@ impl Engine for Sumie {
             return Ok(None);
         };
         let one = |input: &Input| {
-            if !matches!(input.direction, Direction::Auto | Direction::Ltr) {
-                return Err(format!("sumie の shape_run は、向き {:?} をまだ受け取らない", input.direction));
-            }
+            Self::takes(input.direction)?;
             let features: Vec<([u8; 4], u32)> = input.features.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let variations: Vec<([u8; 4], f32)> = input.variations.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let input = ShapeInput {
@@ -405,6 +414,9 @@ const PLAIN: &[(u32, u32)] = &[
     (0xac00, 0xd7a3),
 ];
 
+/// 右から左に書く字の範囲（方式を決めて `rtl` で照らすとき、[`PLAIN`] に足す。結合の記号のない所だけ）：ヘブライ・ターナ。
+const RTL_PLAIN: &[(u32, u32)] = &[(0x5d0, 0x5ea), (0x780, 0x7a5)];
+
 fn is_plain(c: char) -> bool {
     c == ' ' || (0x3001..=0x3029).contains(&(c as u32)) || PLAIN.iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
 }
@@ -449,7 +461,7 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
 }
 
 /// 書体 1 つの入力：文と乱数の並び（`marked` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked: bool) -> Vec<Input> {
+fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked: bool, rtl: bool) -> Vec<Input> {
     let map = font.charmap();
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
@@ -457,7 +469,8 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked:
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
-    for (lo, hi) in if plain { PLAIN } else { RANGES } {
+    let ranges = if plain { PLAIN } else { RANGES };
+    for (lo, hi) in ranges.iter().chain(if plain && rtl { RTL_PLAIN } else { &[] }) {
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
@@ -577,7 +590,10 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     };
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
-        None => inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked),
+        None => {
+            let rtl = plan.directions[0] == Direction::Rtl;
+            inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked, rtl)
+        }
     };
     let shaped = |e: &dyn Engine, direction: Direction| {
         let inputs: Vec<Input> = inputs.iter().map(|i| Input { direction, ..i.clone() }).collect();
@@ -599,6 +615,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
             let features: Vec<String> = input.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
             let line = Line::new()
                 .str("face", name.as_str())
+                .str("directions", format!("{own:?}・{against:?}"))
                 .str("kind", kind)
                 .str("text", input.text.as_str())
                 .str("lang", input.lang.as_str())
@@ -656,6 +673,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(d) => [direction, Direction::parse("--against-direction", d)?],
         None => [direction; 2],
     };
+    if arg(args, "--against") == Some("sumie") {
+        Sumie::takes(directions[1])?;
+    }
     let base: Box<dyn Engine> = match arg(args, "--base").unwrap_or("harfrust") {
         "harfrust" => Box::new(Harfrust),
         "hb" => Box::new(HbShape),
@@ -722,7 +742,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let wrong: usize = kinds.values().sum();
     println!(
-        "書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}"
+        "向き {:?}・相手 {:?}・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}",
+        directions[0], directions[1]
     );
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;
@@ -873,12 +894,41 @@ mod tests {
         assert!(ttb.iter().all(|g| g.advance[0] == 0 && g.advance[1] < 0), "{ttb:?}");
     }
 
+    /// `hb-shape` に渡す向きの引数（手元に `hb-shape` がなくても確かめられる分）。
+    #[test]
+    fn directions_have_the_names_of_hb_shape() {
+        let names = [Direction::Auto, Direction::Ltr, Direction::Rtl, Direction::Ttb].map(Direction::hb);
+        assert_eq!(names, [None, Some("--direction=ltr"), Some("--direction=rtl"), Some("--direction=ttb")]);
+    }
+
+    /// 方式を決めた `rtl` の入力には、右から左に書く字の並びも入る（左から右の字だけでは、裏返して左から右に組む道しか通らない）。
+    #[test]
+    fn right_to_left_inputs_have_right_to_left_letters() {
+        let bytes = std::fs::read(TEST_FONTS.to_string() + "/MPLUS1p-Regular.ttf").unwrap();
+        let font = FontRef::from_index(&bytes, 0).unwrap();
+        let count = |rtl| {
+            let hebrew = |i: &Input| i.text.chars().all(|c| ('\u{5d0}'..='\u{5ea}').contains(&c));
+            inputs_for(&font, 2, 1, true, false, rtl).iter().filter(|i| hebrew(i)).count()
+        };
+        assert_eq!(count(false), 0);
+        assert!(count(true) >= 9);
+    }
+
     /// sumie に渡せない向きは、左から右に組まずに誤りにする。
     #[test]
     fn sumie_refuses_directions_it_cannot_take() {
-        let base = ["--fonts", TEST_FONTS, "--filter", "NotoSans-Regular", "--random", "1", "--against", "sumie"];
-        for d in ["rtl", "ttb"] {
-            assert!(run(&args(&[&base[..], &["--direction", d]].concat())).is_err(), "{d}");
+        let bytes = Arc::new(std::fs::read(TEST_FONTS.to_string() + "/NotoSans-Regular.ttf").unwrap());
+        let face = Face { file: Path::new(""), index: 0, bytes: &bytes };
+        let shape = |direction| {
+            Sumie { method: ShapeMethod::OpenType }
+                .shape(&face, &[Input { text: "Hamlet".into(), direction, ..Input::default() }])
+        };
+        assert_eq!(shape(Direction::Ltr).unwrap().unwrap()[0].len(), 6);
+        for (d, name) in [(Direction::Rtl, "rtl"), (Direction::Ttb, "ttb")] {
+            assert!(shape(d).is_err_and(|e| e.contains("向き")), "{d:?}");
+            // 道具としても、組む前に断る
+            let list = ["--fonts", TEST_FONTS, "--method", "ot", "--against", "sumie", "--direction", name];
+            assert!(run(&args(&list)).is_err_and(|e| e.contains("向き")), "{d:?}");
         }
         assert!(Direction::parse("--direction", "up").is_err());
     }

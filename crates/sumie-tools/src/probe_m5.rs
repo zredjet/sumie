@@ -80,7 +80,7 @@ struct Seen {
     dom: DomDoc,
 }
 
-fn document(body: &str, root: &str, (w, h): (u32, u32)) -> String {
+pub(crate) fn document(body: &str, root: &str, (w, h): (u32, u32)) -> String {
     let sp = if root.is_empty() { "" } else { " " };
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\"{sp}{root}>\n\
@@ -360,11 +360,18 @@ pub(crate) fn run(set: &Set, out: &Path, root: &Path, filter: Option<&str>) -> R
         return Err("当てはまる試しがない".into());
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let imgs = root.join("local/decide").join(set.id);
     let work = root.join(format!("local/probe/work-{}-{}", set.id, std::process::id()));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let (seen, version) = draw(set, &cases, out, &work)?;
-    write_all(&cases, &seen, &imgs)?;
+    // 書体の写しがあるので、途中で誤りになっても作業フォルダを残さない
+    let done = run_in(set, &cases, out, root, filter, &work);
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
+fn run_in(set: &Set, cases: &[Case], out: &Path, root: &Path, filter: Option<&str>, work: &Path) -> Result<(), String> {
+    let imgs = root.join("local/decide").join(set.id);
+    let (seen, version) = draw(set, cases, out, work)?;
+    write_all(cases, &seen, &imgs)?;
     // m6 は書体が決まっているので、箱と、測って決めた式（問いの説明）も表に載せる
     let more = !set.faces.is_empty();
     let mut md = set.head.replace("{version}", &version);
@@ -404,7 +411,6 @@ pub(crate) fn run(set: &Set, out: &Path, root: &Path, filter: Option<&str>) -> R
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&work);
     if filter.is_some() {
         let part = root.join(format!("local/probe/{}-filter.md", set.id));
         std::fs::write(&part, md).map_err(|e| e.to_string())?;

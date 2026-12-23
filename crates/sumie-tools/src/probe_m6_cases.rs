@@ -389,6 +389,7 @@ pub(crate) fn cases() -> Vec<Case> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe_m5::document;
 
     #[test]
     fn names_are_unique_and_every_question_has_cases() {
@@ -404,16 +405,27 @@ mod tests {
         assert!(all.iter().all(|c| QUESTIONS.iter().any(|q| q.0 == c.q)));
     }
 
-    /// 書いた SVG が、置いてある形と同じ（形を変えたのに流し直していない、を見つける）。
+    /// 置いてある SVG が、ここの形から書くものと全文で同じで、表の頭・問い・試しの行も今のもの（変えたのに流し直していない、を見つける）。
+    /// 表の測った列（書体・位置・箱）は、Chrome が要るので見ない。
     #[test]
     fn the_files_in_the_repository_are_these_cases() {
         let dir = crate::corpus::workspace_root().join("tests/svg/m6-probe");
-        let mut want: Vec<String> = cases().iter().map(|c| format!("{}.svg", c.name)).collect();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let readme = read("README.md");
+        let mut parts: Vec<String> = M6.head.split("{version}").map(String::from).collect();
+        assert_eq!(parts.len(), 2);
+        parts.extend(QUESTIONS.iter().map(|(q, title, note)| format!("\n## {q} {title}\n\n{note}\n\n| 試し |")));
+        let mut want = Vec::new();
         for c in cases() {
-            let file = dir.join(format!("{}.svg", c.name));
-            let have = std::fs::read_to_string(&file).unwrap_or_default();
-            assert!(have.contains(&c.body), "{}：probe --set m6 を流し直す", file.display());
+            let name = format!("{}.svg", c.name);
+            assert_eq!(read(&name), document(&c.body, c.root, c.size), "{name}：probe --set m6 を流し直す");
+            parts.push(format!("\n| `{}` | {} | ", c.name, c.label.replace('|', "\\|")));
+            want.push(name);
         }
+        for p in &parts {
+            assert!(readme.contains(p.as_str()), "README.md に「{p}」がない：probe --set m6 を流し直す");
+        }
+        assert_eq!(readme.lines().filter(|l| l.starts_with("| `")).count(), want.len());
         let mut have: Vec<String> = std::fs::read_dir(&dir)
             .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
