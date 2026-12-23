@@ -1598,7 +1598,7 @@ impl<'a> Views<'a> {
 
     /// 図の節 `s` から、辺 `e` の先へ。形では、塗りと線をたどらず、use の中身へは形のまま、ほかの参照先へは絵として入る。形の
     /// marker・mask・filter も切り抜きには効かないが、Chrome は輪とみることがある（marker はいつも、mask と filter は書いた順に
-    /// よる）ので、たどる（輪なら切って警告する。たどらないと、違う絵を黙って描く）。
+    /// よる）ので、たどる（輪なら切って警告するか、断る。たどらないと、違う絵を黙って描く）。
     fn follow(self, s: u32, e: &Edge) -> Option<u32> {
         if !self.shape(s) {
             return Some(e.target);

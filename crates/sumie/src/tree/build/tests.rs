@@ -8709,6 +8709,29 @@ fn clip_shape_masks_and_filters_count_as_cycles() {
     assert!(alone.iter().any(|&x| x != 0) && alone == pixels(&svg(&format!("{other}{marked}"))));
 }
 
+/// 切り抜きの形だけに書いた mask・filter の中身も見積もりに数える（mask の型紙は、形だけに使っても作る）：中身が多くても、
+/// 見積もりの内で木を作れる。clipPath の中の塗りがある文書（節を絵と形に分けて数える）とない文書で見る。
+#[test]
+fn effects_of_clip_shapes_are_counted() {
+    let many = "<rect width=\"9\" height=\"9\" fill=\"white\"/>".repeat(400);
+    let split = "<clipPath><rect id=\"z\" width=\"4\" height=\"4\" fill=\"url(#q)\"/></clipPath><use href=\"#z\"/><pattern id=\"q\" width=\"8\" height=\"8\"/>";
+    for other in ["", split] {
+        for (attr, def) in [
+            ("mask", format!("<mask id=\"m\">{many}</mask>")),
+            ("filter", format!("<filter id=\"m\"><feImage href=\"#g\"/></filter><defs><g id=\"g\">{many}</g></defs>")),
+        ] {
+            let doc = |effect: &str| {
+                svg(&format!(
+                    "{other}{def}<clipPath id=\"c\"><rect width=\"20\" height=\"20\" {effect}/></clipPath><rect width=\"40\" height=\"40\" clip-path=\"url(#c)\"/>"
+                ))
+            };
+            let with = doc(&format!("{attr}=\"url(#m)\""));
+            build(&with).unwrap();
+            assert!(pixels(&with) == pixels(&doc("")), "{attr}");
+        }
+    }
+}
+
 /// 写しに現れない要素（mask の中身など）の値は、写しの中では「書いていない」のでなく「ない」：外側から受け継ぐ塗りの辺を張らず、
 /// 描かない画像の印も失わない。
 #[test]
