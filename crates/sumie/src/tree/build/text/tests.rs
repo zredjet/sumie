@@ -271,6 +271,9 @@ fn a_turned_letter_turns_its_whole_box() {
     let want = Rect { x0: -flat.y1, y0: flat.x0, x1: -flat.y0, y1: flat.x1 };
     let off = [turned.x0 - want.x0, turned.y0 - want.y0, turned.x1 - want.x1, turned.y1 - want.y1];
     assert!(off.iter().all(|d| d.abs() < 1e-9), "{turned:?} {want:?}");
+    // 横の伸びは、回す前の箱に掛かる（描く字は、回してから伸びる）
+    let wide = one(" rotate='90' textLength='26' lengthAdjust='spacingAndGlyphs'");
+    assert!((wide.x1 - turned.x1).abs() < 1e-9 && wide.y1 > flat.x1 * 1.9, "{wide:?}");
 }
 
 /// 大きさを中身で決める文書は、送りの箱の右下で決まる（字の形でも、丸めた高さでもない）。

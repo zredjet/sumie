@@ -536,12 +536,15 @@ impl<'b> TextMaker<'_, '_, 'b> {
             let turn = turn_of(piece.rotate);
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
             let tall = self.piece_height(rows, style, scale)?;
-            let shape = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
-            // 回すのは、送りの箱と字の形を足した箱（Chrome と同じ。別々に回して足すより広い）
-            add_box(&mut block.bounds, piece, turn, &advance(0.0, piece.width, tall).union(&shape));
+            let (shape, reach) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
+            // 基準の箱は、送りの箱と字の形を足した箱を、横に伸ばしてから回す（Chrome の getBBox と同じ。描く字は回してから伸ばす）
+            let wide = |x: f64| x * piece.stretch;
+            let own = advance(0.0, piece.width, tall).union(&shape);
+            let unstretched = TextPiece { stretch: 1.0, ..*piece };
+            add_box(&mut block.bounds, &unstretched, turn, &Rect { x0: wide(own.x0), x1: wide(own.x1), ..own });
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
             if let Some(p) = &mut part {
-                add_box(&mut p.bounds, piece, turn, &shape);
+                add_box(&mut p.bounds, piece, turn, &reach);
             }
         }
         self.close_part(part)
@@ -606,17 +609,17 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(())
     }
 
-    /// かけらの字形を項目にして、字の形の箱（かけらの中の u・v）を返す。
+    /// かけらの字形を項目にして、字の形の箱と、描きうる所の箱（どちらもかけらの中の u・v）を返す。
     fn add_glyphs(
         &mut self,
         piece: &TextPiece,
         turn: (f64, f64),
         (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
         warned: &mut u32,
-    ) -> Result<Rect, Error> {
+    ) -> Result<(Rect, Rect), Error> {
         let budget = self.budget;
         let from = self.index(self.glyphs.len())?;
-        let mut bounds = Rect::EMPTY;
+        let (mut bounds, mut reach) = (Rect::EMPTY, Rect::EMPTY);
         let mut linear: Option<(u32, LinearNo)> = None;
         for placed in piece.glyphs.of(layout.glyphs.as_slice()) {
             budget.spend(cost::TEXT_GLYPH)?;
@@ -644,14 +647,18 @@ impl<'b> TextMaker<'_, '_, 'b> {
                     no
                 }
             };
-            bounds = bounds.union(&shape_box(piece, turn, (placed.x, placed.y), look.size, &rec));
+            let shape = |grow| shape_box(piece, turn, (placed.x, placed.y), look.size, &rec, grow);
+            bounds = bounds.union(&shape(1.0));
+            if rec.synth.bold != 0 {
+                reach = reach.union(&shape(BOLD_MITER));
+            }
             self.glyphs.push(GlyphItem { outline, linear: no, x: placed.x, y: placed.y })?;
         }
         let n = self.index(self.glyphs.len())?.saturating_sub(from);
         if n != 0 {
             self.pieces.push(GlyphPiece { glyphs: [from, n], lines: [0; 2] })?;
         }
-        Ok(bounds)
+        Ok((bounds, bounds.union(&reach)))
     }
 
     fn linear_no(&mut self, m: [f64; 4]) -> Result<LinearNo, Error> {
@@ -700,8 +707,18 @@ fn advance(from: f64, to: f64, (up, down): (f64, f64)) -> Rect {
     if to > from && up + down > 0.0 { Rect { x0: from, y0: -up, x1: to, y1: down } } else { Rect::EMPTY }
 }
 
-/// 原点が `at`（ユーザー単位）の字形の、字の形の箱をかけらの中の u・v で返す（合成の太字は、線の幅の半分だけ広げる）。
-fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f64, rec: &super::OutlineRec) -> Rect {
+/// 合成の太字の線の角（miter）の限り（ADR-227 (1)）：角は、線の幅の半分のこの倍まで出る。
+const BOLD_MITER: f64 = 4.0;
+
+/// 原点が `at`（ユーザー単位）の字形の、字の形の箱をかけらの中の u・v で返す（合成の太字は、線の幅の半分の `grow` 倍だけ広げる）。
+fn shape_box(
+    piece: &TextPiece,
+    (cos, sin): (f64, f64),
+    at: (f64, f64),
+    size: f64,
+    rec: &super::OutlineRec,
+    grow: f64,
+) -> Rect {
     let b = rec.bounds;
     if b.is_empty() {
         return Rect::EMPTY;
@@ -710,7 +727,7 @@ fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f6
     let along = if piece.stretch == 0.0 { 0.0 } else { (at.0 - piece.x) / piece.stretch };
     let down = at.1 - piece.y;
     let (u, v) = (along * cos + down * sin, down * cos - along * sin);
-    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0;
+    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0 * grow;
     Rect {
         x0: u + size * (b.x0 - bold),
         y0: v - size * (b.y1 + bold),
