@@ -16,13 +16,13 @@ pub struct Limits {
     /// 展開したあとの要素の数（use・marker・複製。木を作る前に見る）
     pub instances: u64,
     /// 見積もり自身の手間と確保（`estimate_build`。`estimate_parse` は読む段と同じ道を走らせるので、読む段の上限で払う。
-    /// ADR-70。`estimate_build` のうち文字を組む分も、木を作る段と同じ関数を走らせるので、木を作る段の上限で払う）
+    /// ADR-70。`estimate_build` のうち文字を組む分は、木を作る段と同じ関数を走らせるので、手間を `build_work` で払う。確保はこの上限）
     pub estimate_work: u64,
     pub estimate_bytes: u64,
     /// 読む段の手間と確保の山
     pub parse_work: u64,
     pub parse_bytes: u64,
-    /// 木を作る段の手間と確保の山（文字を組む見積もりも、この上限で払う）
+    /// 木を作る段の手間と確保の山（文字を組む見積もりの手間も、この上限で払う）
     pub build_work: u64,
     pub build_bytes: u64,
 }

@@ -77,7 +77,8 @@ pub(crate) struct PathNode {
     pub(crate) line_height: f64,
     pub(crate) viewport: [f64; 2],
     /// 置き場の範囲（始めと長さ）：命令・座標・破線。[`SHAPE_GLYPHS`] の節では、`verbs` は字形の項目、`coords` はかけらの範囲
-    /// （[`text::TextParts`]。パスとして読まない：[`Tree::path`] は空を返す）
+    /// （[`text::TextParts`]。パスとして読まない：[`Tree::path`] は空を返す）。項目の数は輪郭の命令の数より少ないので、字形の輪郭を
+    /// たどる手間を `verbs[1]` で見積もらない
     pub(crate) verbs: [u32; 2],
     pub(crate) coords: [u32; 2],
     pub(crate) dashes: [u32; 2],

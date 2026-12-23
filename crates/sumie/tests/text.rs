@@ -361,7 +361,8 @@ impl Cancel for From {
     }
 }
 
-/// 文字の見積もりと木を作る段は、印が立てばすぐ `Cancelled` を返し、印を読み直さず、確保をすべて返す。
+/// 文字の見積もりと木を作る段は、印が立てばすぐ `Cancelled` を返し、印を読み直さず、確保をすべて返す。組版の間も、払った手間が
+/// `CANCEL_INTERVAL`（2¹⁶）の倍数を越えるたびに印を読む（1 度に払う手間が 2¹⁶ 未満なのは `text_ops` が見る）。
 #[test]
 fn text_stages_stop_when_cancelled() {
     let set = noto();
@@ -374,6 +375,7 @@ fn text_stages_stop_when_cancelled() {
             .collect();
     let src = svg(&body);
     let d = sumie::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
+    let work = d.estimate_build(&res, &Never).unwrap().work;
     type Run<'a> = &'a dyn Fn(&dyn Cancel) -> Result<(), Error>;
     let stages: [(&str, Run<'_>); 2] =
         [("見積もり", &|c| d.estimate_build(&res, c).map(drop)), ("木を作る段", &|c| d.build(&res, c).map(drop))];
@@ -382,6 +384,8 @@ fn text_stages_stop_when_cancelled() {
         run(&whole).unwrap();
         let polls = u32::MAX - whole.left.load(Ordering::Relaxed);
         assert!(polls > 20, "{name}：印を読んだ回数 {polls}");
+        // 見積もりの手間のほとんどは文字を組む分なので、見積もりの段（木を作る段はその中でも走らせる）で払った量に近い
+        assert!(u64::from(polls) << 17 > work, "{name}：手間 {work} で、印を読んだ回数 {polls}");
         for at in (0..polls).step_by((polls / 24).max(1) as usize) {
             let flag = From::new(at);
             let (r, heap) = measure(|| run(&flag));

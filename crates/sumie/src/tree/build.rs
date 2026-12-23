@@ -24,7 +24,7 @@ use crate::doc::walk::{
     WalkItem, used_paint, walk_build,
 };
 use crate::doc::{Document, Size};
-use crate::error::{Error, Feature, Later, Stage, Unsupported};
+use crate::error::{Error, Feature, Later, LimitError, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
@@ -101,7 +101,7 @@ impl<'s> Document<'s> {
     /// 使われる pattern・marker・feImage の参照先の中のものは `build` が `NotYet` にする）、展開の数を
     /// `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。手間と確保は、次の和：展開した要素ごとの重み（`doc::refs` が
     /// 展開の数と同じ数え方で足したもの）、宣言ごとに 1 度だけ読む分、文字を組む分（木を作る段と同じ関数で実際に組んで数える。
-    /// `Limits::build_work`・`build_bytes` で払う）、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：
+    /// 手間は `Limits::build_work`、確保は `estimate_bytes` で払う）、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：
     /// 見積もりの段で読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・
     /// `Memory`。段は `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じ
     /// デコーダと同じフォントの集まりの `build` は `Limit` にならない（確保器の失敗と中止とデコーダの誤りを除く））。
@@ -118,9 +118,10 @@ impl<'s> Document<'s> {
         watch: &mut crate::doc::Watch,
     ) -> Result<Estimate, Error> {
         let budget = Budget::new(Stage::EstimateBuild, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
-        // 文字は木を作る段と同じ関数で組むので、木を作る段の上限で払う（読む段の見積もりと同じ考え。ADR-70）：見積もりの段の上限で払うと、
-        // 作れる木を見積もりだけで断る
-        let texts = Budget::new(Stage::Build, self.limits.build_work, self.limits.build_bytes, cancel);
+        // 文字は木を作る段と同じ関数で組むので、手間は木を作る段の上限で払う（読む段の見積もりと同じ考え。ADR-70）：見積もりの段の上限で
+        // 払うと、作れる木を見積もりだけで断る。確保は見積もりの段の上限のまま：呼び手がメモリを予約する前に走り、手間と違って、取った
+        // 確保は止めても戻せない
+        let texts = Budget::new(Stage::Build, self.limits.build_work, self.limits.estimate_bytes, cancel);
         let r = self.estimate_build_in(res, &budget, &texts);
         *watch = crate::doc::Watch::of(&texts).then(&crate::doc::Watch::of(&budget));
         r
@@ -176,7 +177,13 @@ impl<'s> Document<'s> {
         if let Some(set) = res.fonts.filter(|_| self.needs.text) {
             // 文字のほかの分だけで上限を超える文書では、組まずに断る
             self.check_limits(sum(&text, &img))?;
-            text = text::estimate(self, set, texts)?;
+            text = text::estimate(self, set, texts).map_err(|e| match e {
+                // 確保の上限は見積もりの段のもの
+                Error::Limit(l) if l.resource == crate::error::Resource::Memory => {
+                    Error::Limit(LimitError { stage: Stage::EstimateBuild, ..l })
+                }
+                e => e,
+            })?;
         }
         if !self.images.is_empty() {
             img = crate::tree::image::estimate(self, res.images, budget)?;

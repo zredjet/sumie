@@ -818,9 +818,10 @@ fn shaping_is_done_once_for_equal_text() {
     }
 }
 
-/// 文字を組む見積もりは、木を作る段の上限で払う：見積もりの段の上限では断らず、木を作る段の上限を超えれば `Limit`（`build` も同じに断る）。
+/// 文字を組む見積もりは、手間を木を作る段の上限で、確保を見積もりの段の上限で払う：見積もりの段の手間の上限では断らない。どちらの段の
+/// 上限を超えても `Limit`（`build` も同じに断る）。
 #[test]
-fn text_estimate_pays_from_the_build_limits() {
+fn text_estimate_pays_work_from_the_build_limit_and_memory_from_its_own() {
     let src = svg(&format!("<text y='9'>{}</text>", "a長い文 ".repeat(200)));
     let set = noto();
     let res = Resources::with_fonts(&set);
@@ -833,17 +834,27 @@ fn text_estimate_pays_from_the_build_limits() {
     };
     let full = limited(Limits::DEFAULT).unwrap();
     assert!(full.work > 100_000);
-    assert_eq!(limited(Limits { estimate_work: 1 << 12, estimate_bytes: 1 << 12, ..Limits::DEFAULT }), Ok(full));
-    let exact = Limits { build_work: full.work, build_bytes: full.peak_bytes, ..Limits::DEFAULT };
+    assert_eq!(limited(Limits { estimate_work: 1 << 12, ..Limits::DEFAULT }), Ok(full));
+    // 文字を組む見積もりの確保の山は、木を作る段の見積もりの内
+    let exact = Limits {
+        build_work: full.work,
+        build_bytes: full.peak_bytes,
+        estimate_bytes: full.peak_bytes,
+        ..Limits::DEFAULT
+    };
     assert_eq!(limited(exact), Ok(full));
-    for (limits, resource) in [
-        (Limits { build_work: full.work - 1, ..exact }, Resource::Work),
-        (Limits { build_work: full.work / 2, ..exact }, Resource::Work),
-        (Limits { build_bytes: full.peak_bytes - 1, ..exact }, Resource::Memory),
-        (Limits { build_bytes: full.peak_bytes / 2, ..exact }, Resource::Memory),
+    for (limits, resource, stage) in [
+        (Limits { build_work: full.work - 1, ..exact }, Resource::Work, Stage::Build),
+        (Limits { build_work: full.work / 2, ..exact }, Resource::Work, Stage::Build),
+        (Limits { build_bytes: full.peak_bytes - 1, ..exact }, Resource::Memory, Stage::Build),
+        (Limits { build_bytes: full.peak_bytes / 2, ..exact }, Resource::Memory, Stage::Build),
+        (Limits { estimate_bytes: 1 << 12, ..exact }, Resource::Memory, Stage::EstimateBuild),
     ] {
         match limited(limits) {
-            Err(Error::Limit(l)) => assert_eq!((l.resource, l.stage), (resource, Stage::Build)),
+            Err(Error::Limit(l)) => {
+                assert_eq!((l.resource, l.stage), (resource, stage));
+                assert!(l.needed > l.allowed, "{l:?}");
+            }
             r => panic!("{r:?}"),
         }
     }
