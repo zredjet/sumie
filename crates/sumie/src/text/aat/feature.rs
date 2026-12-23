@@ -193,6 +193,8 @@ pub(crate) struct Asked<'a> {
     pub(crate) lang: &'a [u8],
     /// 書体の `ltag`
     pub(crate) ltag: Option<&'a [u8]>,
+    /// 右から左の区切りか（副表の進む向きだけに効く）
+    pub(crate) rtl: bool,
 }
 
 /// 言語で字形を選ぶ種類。設定は、`ltag` の札の番号（1 から）。

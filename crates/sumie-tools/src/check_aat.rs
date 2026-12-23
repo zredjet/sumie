@@ -10,6 +10,8 @@
 //! - 見えない字の入力：書体の見えない字（Default_Ignorable。異体字の印を除く）を混ぜた並びも、字ごとのまとまりで組んだ hb-shape とだけ比べる
 //!   （hb-shape は見えない字を空白の字形に替えるので、空白のない書体は除く）。乱数の書体では、絵文字・国旗・肌の色・半角の濁点と、`kerx` が
 //!   あれば結合の記号も混ぜる
+//! - 右から左の入力：右から左の字（ヘブライ文字・アラビア文字など）を持つ書体では、その字だけの並びと「字＋記号」の並びも、右から左に組んだ
+//!   hb-shape とだけ比べる。乱数の書体では、ヘブライ文字に見えない字・絵文字などを混ぜた並び
 //! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並び（記号はときどき 2 つ以上続く）も、字ごとの
 //!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` を当てる書体だけ。ほかの書体の記号の置き方は H）
 //! - `trak` だけの書体（SF など。`GSUB` がある）は、合字のない 1 字の並びで、大きさを変えて送りだけを見る
@@ -19,9 +21,7 @@
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
 //! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で置き換えるので比べない（飛ばした数を出す）
-//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。書体のファイルの 1 つの書体で、入力の全部を断れば誤り。書体が 100 を超えるときは、
-//!   断る割合が全体で [`LATER_MOST`] を超えても誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、`--filter` で絞らず、
-//!   書体が 30 を超えるのに、1 つも比べていなければ誤り
+//! - 途中でやめた（終わらない挿入）入力は比べられない。その割合が [`STOPPED_MOST`] を超えたら誤り。見えない字の入力を比べた数も出し、`--filter` で絞らず、書体が 30 を超えるのに、1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -35,12 +35,12 @@ use std::sync::{Arc, Mutex};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef, GlyphId16, MetadataProvider as _, Tag};
 use sumie::fuzzing::{
-    AatInput, Check, aat_hidden, aat_mark, aat_plain, aat_shape, aat_tracking, font_face_info, unicode_describe,
-    unicode_normalize,
+    AatInput, Check, aat_hidden, aat_mark, aat_plain, aat_rtl, aat_shape, aat_tracking, font_face_info,
+    unicode_describe, unicode_normalize,
 };
 use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::aat::{LANGS, OTHERS, RANDOM_GLYPHS, random, table_of};
+use sumie_testkit::font_gen::aat::{LANGS, OTHERS, RANDOM_GLYPHS, RTL, random, table_of};
 use sumie_testkit::jsonl::Line;
 
 use crate::inject::face_count;
@@ -94,8 +94,8 @@ const SIZES: [f32; 16] = [1.0, 5.0, 6.5, 8.0, 9.0, 11.0, 12.0, 13.25, 17.0, 20.0
 /// macOS があとから落とす書体の置き場（この下の `*.asset/AssetData`）。Chrome も使う。
 const ASSETS: &str = "/System/Library/AssetsV2";
 
-/// 断る入力（M6 が要る）の割合の上限（%）。システムの書体の全部で約 4、乱数の書体で約 5。
-const LATER_MOST: usize = 8;
+/// 途中でやめて比べられない入力の割合の上限（%）。乱数の書体で約 0.1（挿した字形がまた挿す書体）。
+const STOPPED_MOST: usize = 1;
 
 /// 言語を言わない入力に渡す言語（hb-shape は、言わなければ動かす所のロケールを使う）。
 const LANG: &str = "en-US";
@@ -104,12 +104,15 @@ const LANG: &str = "en-US";
 struct Tally {
     faces: usize,
     inputs: usize,
-    later: usize,
-    /// 見えない字の入力のうち、比べた（断らなかった）もの
+    /// 見えない字の入力のうち、比べたもの
     hidden: usize,
     /// `kerx` があっても OpenType の表で置き換えるので、比べなかった書体
     skipped: usize,
     stopped: usize,
+    /// そのうち、字形の数の頭打ちに当たったもの
+    capped: usize,
+    /// 途中でやめた入力の例
+    stopped_at: String,
     /// harfrust とだけ違うもの（種類ごと）と、その書体
     rust_only: BTreeMap<&'static str, usize>,
     rust_faces: BTreeSet<String>,
@@ -129,10 +132,11 @@ impl Tally {
     fn add(&mut self, other: Tally) {
         self.faces += other.faces;
         self.inputs += other.inputs;
-        self.later += other.later;
         self.hidden += other.hidden;
         self.skipped += other.skipped;
         self.stopped += other.stopped;
+        self.capped += other.capped;
+        self.stopped_at.push_str(if self.stopped_at.is_empty() { &other.stopped_at } else { "" });
         self.rust_faces.extend(other.rust_faces);
         self.rust_panics += other.rust_panics;
         self.rounding += other.rounding;
@@ -162,6 +166,8 @@ struct Job<'a> {
     marks: bool,
     /// 歩数切れを誤りにするか（システムの書体）
     whole: bool,
+    /// 右から左に組むか（`marks` の入力だけ）
+    rtl: bool,
 }
 
 /// 書体の GDEF の字形のクラス（字形の番号の順。なければ空）。
@@ -223,7 +229,9 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             }
         };
     let (hb, rust) = if job.marks {
-        let hb = hb_shape(&job.face, inputs, &["--cluster-level=1"]).map_err(|e| format!("{}：{e}", job.name))?;
+        let direction = if job.rtl { "--direction=rtl" } else { "--direction=ltr" };
+        let hb = hb_shape(&job.face, inputs, &["--cluster-level=1", direction]);
+        let hb = hb.map_err(|e| format!("{}：{e}", job.name))?;
         (hb.clone(), hb)
     } else {
         let hb = shaped(&HbShape)?;
@@ -242,7 +250,14 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         let r = aat_shape(
             &set,
             no,
-            &AatInput { text: &input.text, features: &features, lang: &input.lang, classes: &classes, point_size },
+            &AatInput {
+                text: &input.text,
+                features: &features,
+                lang: &input.lang,
+                classes: &classes,
+                point_size,
+                rtl: job.rtl,
+            },
             &sumie::Never,
             &mut |g| got.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset }),
         );
@@ -252,12 +267,13 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             continue;
         }
         // 途中までの組版は、比べる相手がない
-        out.later += usize::from(r.later);
         out.stopped += usize::from(r.stopped);
+        out.capped += usize::from(r.capped);
         if r.stopped && job.whole {
             out.bad.push(format!("歩数を使い切った：{what}"));
         }
-        if r.later || r.stopped {
+        if r.stopped {
+            out.stopped_at = if out.stopped_at.is_empty() { what } else { std::mem::take(&mut out.stopped_at) };
             continue;
         }
         out.hidden += usize::from(input.text.chars().any(aat_hidden));
@@ -423,6 +439,27 @@ fn hidden(rng: &mut ChaCha, all: &[char], chars: &[char], count: u64) -> Vec<Str
     (0..if none { 0 } else { count }).map(one).collect()
 }
 
+/// 右から左の字だけの乱数の並びと、「字＋記号」の並び（書体に字がなければ、どちらも空）。
+fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 2] {
+    let chars: Vec<char> = all.iter().copied().filter(|&c| aat_rtl(c)).collect();
+    let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c, true)).collect();
+    if chars.is_empty() {
+        return Default::default();
+    }
+    let near = 60.min(chars.len());
+    let one = |rng: &mut ChaCha| {
+        let from = (rng.below(chars.len() as u64) as usize).min(chars.len() - near);
+        let mut text = String::new();
+        for _ in 0..rng.range(2, 14) {
+            text.extend(rng.pick(&chars[from..from + near]));
+            text.extend(Some(' ').filter(|c| rng.chance(1, 8) && all.contains(c)));
+        }
+        text
+    };
+    let words = (0..count).map(|_| one(rng)).collect();
+    [words, marked(rng, &chars, &marks, count)]
+}
+
 /// ファイルの中の、AAT の表で置き換える書体の全部。
 fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Result<(), String> {
     let bytes = Arc::new(std::fs::read(path).map_err(|e| format!("{}：{e}", path.display()))?);
@@ -444,7 +481,8 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             let one = ['n', 'A', 'あ', '一'].into_iter().find(|c| chars.contains(c));
             if let Some(c) = one.filter(|_| has(b"trak") && has(b"STAT") && !has(b"kerx") && kern.is_none()) {
                 let inputs: Vec<Input> = SIZES.iter().map(|&s| input(c.into(), &[], Some(s))).collect();
-                let job = |marks| Job { name: name.clone(), face: face(), positions: true, marks, whole: true };
+                let job =
+                    |marks| Job { name: name.clone(), face: face(), positions: true, marks, whole: true, rtl: false };
                 compare(&job(false), &inputs, out)?;
                 // 記号の字形には足さない（合成した字も、記号の位置の表もない組）
                 if c == 'n' && chars.contains(&MARK) && !places_marks(&font) {
@@ -456,10 +494,20 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             continue;
         }
         let positions = has(b"kerx") || (!has(b"GPOS") && kern != Some(false));
-        let (inputs_before, later_before) = (out.inputs, out.later);
+        let kerx = has(b"kerx");
+        let job =
+            |positions, marks| Job { name: name.clone(), face: face(), positions, marks, whole: true, rtl: false };
         let all: Vec<char> = font.charmap().mappings().filter_map(|m| char::from_u32(m.0)).collect();
+        // 右から左の字だけの並びと、「字＋記号」の並び
+        let [words, with_marks] =
+            turned(&mut ChaCha::from_u64(seed ^ u64::from(index) << 32 ^ 1 << 63), &all, texts * 3);
+        for (words, positions) in [(words, positions), (with_marks, kerx)].iter().filter(|w| !w.0.is_empty()) {
+            let inputs: Vec<Input> =
+                SETS.iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
+            compare(&Job { rtl: true, ..job(*positions, true) }, &inputs, out)?;
+        }
         let chars: Vec<char> = all.iter().copied().filter(|&c| aat_plain(c)).collect();
-        let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c)).collect();
+        let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c, false)).collect();
         if chars.is_empty() {
             continue;
         }
@@ -484,8 +532,9 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         }
         // めずらしい所に当たる入力。記号があれば、記号の入力といっしょに
         let cases = CASES.iter().filter(|c| file == c.0 && c.1.chars().all(|c| all.contains(&c)));
-        let (with_marks, plain): (Vec<_>, Vec<_>) =
-            cases.map(|c| input(c.1.to_owned(), c.2, Some(SIZE))).partition(|i| i.text.chars().any(aat_mark));
+        let (with_marks, plain): (Vec<_>, Vec<_>) = cases
+            .map(|c| input(c.1.to_owned(), c.2, Some(SIZE)))
+            .partition(|i| i.text.chars().any(|c| aat_mark(c, false)));
         out.cases += with_marks.len() + plain.len();
         inputs.extend(plain);
         let feature_tags = tags;
@@ -494,8 +543,6 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         for lang in tags.iter().flat_map(|t| [t.clone(), format!("{t}-XX")]) {
             inputs.extend(words.iter().map(|w| Input { lang: lang.clone(), ..input(w.clone(), &[], Some(SIZE)) }));
         }
-        let kerx = has(b"kerx");
-        let job = |positions, marks| Job { name: name.clone(), face: face(), positions, marks, whole: true };
         compare(&job(positions, false), &inputs, out)?;
         // 記号の入力は、カーニングなし・合字なしなどと、乱数の組でも
         let words = marked(&mut rng, &chars, &marks, texts * 3);
@@ -513,10 +560,6 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             SETS[..2].iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
         if !hidden.is_empty() {
             compare(&job(positions, true), &hidden, out)?;
-        }
-        let inputs = out.inputs - inputs_before;
-        if inputs > 0 && out.later - later_before == inputs {
-            out.bad.push(format!("入力の全部を断った：{name}"));
         }
     }
     Ok(())
@@ -551,27 +594,36 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     // 持たない）だけに入れる。
     // U+3164 はハングルの字なので、頭に置くと組み方が変わる
     let marks = table_of(&bytes, b"kerx").is_some();
-    let mut word = || {
+    let mut word = |rtl: bool| {
         let mut text = String::new();
+        // 右から左では、頭に右から左の字を置く（ない並びは、`--direction=rtl` でも、裏返した字を左から右に組む）
+        let turn = |c: char| char::from_u32(u32::from(RTL) + u32::from(c) - u32::from('A')).expect("ヘブライ文字");
+        let own = |rng: &mut ChaCha| if rtl { turn(word_char(rng)) } else { word_char(rng) };
+        text.extend(rtl.then(|| own(&mut rng)));
         for _ in 0..rng.range(1, 12) {
-            let c = if rng.chance(1, 2) { rng.pick(&OTHERS).map_or('A', |c| c.0) } else { word_char(&mut rng) };
-            let latin = text.contains(|c: char| c.is_ascii_uppercase());
-            if (marks || !aat_mark(c)) && (latin || c != '\u{3164}') {
+            let c = if rng.chance(1, 2) { rng.pick(&OTHERS).map_or('A', |c| c.0) } else { own(&mut rng) };
+            let letter = rtl || text.contains(|c: char| c.is_ascii_uppercase());
+            if (marks || !aat_mark(c, false)) && (letter || c != '\u{3164}') {
                 text.push(c);
             }
         }
         text
     };
-    let mixed: Vec<String> = (0..6).map(|_| word()).filter(|w| !w.is_empty()).collect();
-    let mixed: Vec<Input> = SETS[..2].iter().flat_map(|s| mixed.iter().map(|w| input(w.clone(), s, size))).collect();
+    let mut mixed = |rtl: bool| -> Vec<Input> {
+        let words: Vec<String> = (0..6).map(|_| word(rtl)).filter(|w| !w.is_empty()).collect();
+        SETS[..2].iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, size))).collect()
+    };
+    let (mixed, turned) = (mixed(false), mixed(true));
     let file = dir.join(format!("{seed}.ttf"));
     std::fs::write(&file, &bytes[..]).map_err(|e| format!("{}：{e}", file.display()))?;
-    let mut one = |marks: bool, inputs: &[Input]| {
+    let mut one = |marks: bool, rtl: bool, inputs: &[Input]| {
         let face = Face { file: &file, index: 0, bytes: &bytes };
-        compare(&Job { name: format!("乱数の書体 {seed}"), face, positions: true, marks, whole: false }, inputs, out)
+        let name = format!("乱数の書体 {seed}{}", if rtl { "（右から左）" } else { "" });
+        compare(&Job { name, face, positions: true, marks, whole: false, rtl }, inputs, out)
     };
-    let r = one(false, &inputs).and_then(|()| one(true, &mixed));
-    if r.is_ok() {
+    let r = one(false, false, &inputs).and_then(|()| one(true, false, &mixed)).and_then(|()| one(true, true, &turned));
+    // 誤りの出た書体は残す（[`run`] が置き場を言う）
+    if r.is_ok() && out.bad.is_empty() {
         let _ = std::fs::remove_file(&file);
     }
     r
@@ -619,20 +671,21 @@ fn in_parallel(n: usize, threads: usize, one: impl Fn(usize, &mut Tally) -> Resu
 }
 
 fn report(what: &str, whole: bool, t: &mut Tally) {
-    // 書体が少ないと、断る割合も書体しだいなので見ない
-    if t.faces > 100 && t.later * 100 > t.inputs * LATER_MOST {
-        t.bad.push(format!("断る入力が多すぎる：{what}：{} のうち {}", t.inputs, t.later));
+    // 途中でやめた入力は比べられない。書体が少ないと、割合も書体しだいなので見ない
+    if t.faces > 100 && t.stopped * 100 > t.inputs * STOPPED_MOST {
+        t.bad.push(format!("途中でやめた入力が多すぎる：{what}：{} のうち {}", t.inputs, t.stopped));
     }
     if whole && t.faces > 30 && t.hidden == 0 {
         t.bad.push(format!("見えない字の入力を 1 つも比べていない：{what}"));
     }
     println!(
-        "{what}：書体 {}・入力 {}（見えない字 {}）・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
+        "{what}：書体 {}・入力 {}（見えない字 {}）・途中でやめた {}（字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
         t.hidden,
-        t.later,
         t.stopped,
+        t.capped,
+        if t.stopped_at.is_empty() { "なし" } else { &t.stopped_at },
         t.rust_only,
         t.rust_faces.len(),
         t.rust_panics,
@@ -686,7 +739,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("sumie-check-aat-{}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
         let mut t = in_parallel(count, threads, |k, t| made(seed.wrapping_mul(1 << 20) + k as u64, &dir, t));
-        let _ = std::fs::remove_dir(&dir);
+        // 誤りの出た書体が残っていれば、消えない
+        if std::fs::remove_dir(&dir).is_err() {
+            println!("誤りの出た書体：{}", dir.display());
+        }
         report("乱数の書体", true, &mut t);
         inputs += t.inputs;
         bad.extend(t.bad);

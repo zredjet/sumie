@@ -1,6 +1,6 @@
 //! AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。sumie::fuzzing::aat_shape）を、組み立て器の書体の種から通す。頭の 3 バイトで
-//! 求める feature・大きさ・字の数と言語を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えたり、消した字形が残ったり、
-//! まとまりの順が崩れたり、手間が見積もりの式を超えたり、同じ入力で違う結果になったりしたら落とす（M5 の単位 K）。
+//! 求める feature・大きさ・字の数と言語と向きを選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が頭打ちより増えたり、
+//! 消した字形が残ったり、まとまりが入力の外を指したり、手間が見積もりの式を超えたり、同じ入力で違う結果になったりしたら落とす（M5 の単位 K）。
 #![no_main]
 
 use std::sync::Arc;
@@ -20,6 +20,7 @@ fuzz_target!(|data: &[u8]| {
         lang: case.lang,
         classes: &case.classes,
         point_size: Some(case.size),
+        rtl: case.rtl,
     };
     let one = || {
         let mut glyphs = Vec::new();

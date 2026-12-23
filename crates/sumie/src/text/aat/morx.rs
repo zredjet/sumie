@@ -1,26 +1,28 @@
 //! `morx`：字形の置き換え。鎖ごとに、効く旗を feature から決め、旗の当たる副表を順に当てる。
 //!
-//! 字形の並びはその場で書き換え、数を変えない：消した字形は [`DELETED`] の印のまま次の副表へ渡し、全部のあとで取り除く。並べ替え
-//! （種類 0）と挿入（種類 5）は M6：ここでは何も動かさずに状態機械だけを走らせ、本当に字形が動く所があれば [`Done::Later`] を返す。
+//! 字形の並びは、もとの字の順のまま、その場で書き換える。数を変えるのは挿入（種類 5）だけで、消した字形は [`DELETED`] の印のまま次の
+//! 副表へ渡し、全部のあとで取り除く。右から左の区切りでも並びは裏返さず、副表の進む向きだけを替える。
 //!
-//! どの置き換えも、字形の旗を変えない（見えない字を置き換えた字形は、見えないまま）。
+//! どの置き換えも、字形の旗を変えない（見えない字を置き換えた字形は、見えないまま。見えない字のそばに挿した字形も見えない）。
 
 use super::feature::{Asked, chain_flags};
 use super::lookup::Lookup;
-use super::state::{Act, Entry, MANY, Machine, index, run_machine};
-use super::{DELETED, Order, SET_MARK, VERTICAL, next_subtable};
+use super::state::{Act, Entry, MANY, Machine, any_start, drive, index, run_machine};
+use super::{COPIED, DELETED, DONT_ADVANCE, GONE, Order, SET_MARK, VERTICAL, classed, gone, next_subtable};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::GlyphId;
-use crate::font::bytes::{Records, tail, u16_at, u32_at};
+use crate::font::bytes::{Records, cut, tail, u16_at, u32_at};
 use crate::mem::MVec;
-use crate::text::buffer::GlyphBuffer;
+use crate::text::buffer::{Glyph, GlyphBuffer};
 use crate::text::steps::Steps;
 
-/// 終わりの字形から当てる。
+/// 終わりの字形から当てる（[`LOGICAL`] がなければ、見た目の終わり）。
 const DESCENDING: u32 = 0x4000_0000;
 /// 横書きにも縦書きにも効く。
 const BOTH: u32 = 0x2000_0000;
+/// 進む向きを、見た目の順でなく、もとの字の順で数える。
+const LOGICAL: u32 = 0x1000_0000;
 
 /// 合字：積んだ字形に動きを当てる。
 const PERFORM: u16 = 0x2000;
@@ -34,19 +36,9 @@ const STORE: u32 = 0x4000_0000;
 /// 合字の部品を積む深さ。これを超えたら、古いものから落ちる。
 const DEPTH: usize = 64;
 
-/// [`substitute`] の結果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Done {
-    /// 終わりまで当てた
-    All,
-    /// 歩数を使い切って、途中でやめた
-    Stopped,
-    /// 並べ替えか挿入が要る（M6。字形の並びは途中のまま）
-    Later,
-}
-
 /// `morx` を当てる。`glyphs` は書体の字形の数、`asked` は求める feature の設定と言語（既定なら空）。消した字形は [`DELETED`] のまま並びに
-/// 残る（[`super::finish`] で取り除く）。
+/// 残る（[`super::finish`] で取り除く）。挿入で字形の数が増えることがある。歩数を使い切ったか、挿す字形が数の頭打ち
+/// （[`GlyphBuffer::capped`]）に当たって、途中でやめたら偽。
 pub(crate) fn substitute(
     morx: &[u8],
     glyphs: u16,
@@ -54,16 +46,17 @@ pub(crate) fn substitute(
     buffer: &mut GlyphBuffer<'_>,
     steps: &mut Steps,
     budget: &Budget<'_>,
-) -> Result<Done, Error> {
+) -> Result<bool, Error> {
     if u16_at(morx, 0).is_none_or(|v| v == 0) {
-        return Ok(Done::All);
+        return Ok(true);
     }
-    let mut old = Replaced { list: MVec::new(budget), seen: MVec::new(budget) };
+    let many = buffer.rest() >= MANY;
+    let mut old = Replaced { list: MVec::new(budget), seen: MVec::new(budget), many };
     let mut rest = tail(morx, 8).unwrap_or(&[]);
     for _ in 0..u32_at(morx, 4).unwrap_or(0) {
         // 副表のない鎖だけを並べた表でも、鎖の数だけ引く
         if !steps.take(budget, 1)? {
-            return Ok(Done::Stopped);
+            return Ok(false);
         }
         // 鎖の頭は 16 バイト：既定の旗・長さ・feature の数・副表の数
         let (Some(default), Some(len)) = (u32_at(rest, 0), u32_at(rest, 4).and_then(|l| usize::try_from(l).ok()))
@@ -74,11 +67,11 @@ pub(crate) fn substitute(
         let (Some(features), Some(subtables)) = (u32_at(chain, 8), u32_at(chain, 12)) else { break };
         let features = usize::try_from(features).unwrap_or(usize::MAX);
         let rows = Records::new(chain, 16, features, 12);
-        let Some(flags) = chain_flags(default, rows, asked, steps, budget)? else { return Ok(Done::Stopped) };
+        let Some(flags) = chain_flags(default, rows, asked, steps, budget)? else { return Ok(false) };
         let mut sub = features.checked_mul(12).and_then(|n| tail(chain, n.checked_add(16)?)).unwrap_or(&[]);
         for _ in 0..subtables {
             if !steps.take(budget, 1)? {
-                return Ok(Done::Stopped);
+                return Ok(false);
             }
             // 副表の始めの、表の頭からの位置
             let start = chain.len().saturating_sub(sub.len()).saturating_add(morx.len().saturating_sub(rest.len()));
@@ -90,76 +83,67 @@ pub(crate) fn substitute(
             // 副表の中の位置は、副表の外も指せる：`morx` の終わりまで読む（HarfBuzz）。Thonburi などの合字の表は、思わぬ並びで部品の番号が
             // 大きくなると、後ろの副表の中身を値として読む
             let body = tail(morx, start.saturating_add(12)).unwrap_or(&[]);
-            let done = subtable(body, coverage, glyphs, buffer, &mut old, steps, budget)?;
-            if done != Done::All {
-                return Ok(done);
+            let order = Order { len: buffer.rest(), back: backwards(coverage, asked.rtl) };
+            if !subtable(body, coverage, glyphs, Line { buffer, old: &mut old, order }, steps, budget)? {
+                return Ok(false);
             }
         }
         rest = next;
     }
-    Ok(Done::All)
+    Ok(true)
 }
 
-/// 副表 1 つを当てる。読めない副表と知らない種類は、何もしない。
+/// もとの字の順の、終わりの字形から当てるか。旗は見た目の順で書いてあるので、右から左では逆になる。
+fn backwards(coverage: u32, rtl: bool) -> bool {
+    (coverage & DESCENDING != 0) != (rtl && coverage & LOGICAL == 0)
+}
+
+/// 副表 1 つを当てる。読めない副表と知らない種類は、何もしない。歩数を使い切ったか、字形の数の頭打ちに当たったら偽。
 fn subtable(
     d: &[u8],
     coverage: u32,
     glyphs: u16,
-    buffer: &mut GlyphBuffer<'_>,
-    old: &mut Replaced<'_>,
+    mut line: Line<'_, '_, '_>,
     steps: &mut Steps,
     budget: &Budget<'_>,
-) -> Result<Done, Error> {
+) -> Result<bool, Error> {
     let machine = |more: usize| Machine::wide(d, more, glyphs);
     let part = |at: usize| usize::try_from(u32_at(d, at)?).ok().and_then(|o| tail(d, o));
-    let order = Order { len: buffer.rest(), back: coverage & DESCENDING != 0 };
-    let mut line = Line { buffer, old, order };
-    let whole = match coverage & 0xff {
+    match coverage & 0xff {
         0 => {
-            let Some(m) = machine(0) else { return Ok(Done::All) };
-            let mut a = Rearrangement { line, first: 0, last: 0, later: false };
-            let whole = run_machine(&m, &mut a, steps, budget)?;
-            if a.later {
-                return Ok(Done::Later);
-            }
-            whole
+            let Some(m) = machine(0) else { return Ok(true) };
+            run_machine(&m, &mut Rearrangement { line, first: 0, last: 0 }, steps, budget)
         }
         1 => {
-            let (Some(m), Some(tables)) = (machine(4), part(16)) else { return Ok(Done::All) };
-            run_machine(&m, &mut Contextual { line, tables, glyphs, mark: None }, steps, budget)?
+            let (Some(m), Some(tables)) = (machine(4), part(16)) else { return Ok(true) };
+            run_machine(&m, &mut Contextual { line, tables, glyphs, mark: None }, steps, budget)
         }
         2 => {
             let (Some(m), Some(actions), Some(components), Some(ligatures)) =
                 (machine(2), part(16), part(20), part(24))
             else {
-                return Ok(Done::All);
+                return Ok(true);
             };
             let stack = Stack { at: [0; DEPTH], top: 0, len: 0 };
-            run_machine(&m, &mut Ligature { line, actions, components, ligatures, stack }, steps, budget)?
+            run_machine(&m, &mut Ligature { line, actions, components, ligatures, stack }, steps, budget)
         }
         4 => {
-            let Some(table) = Lookup::new(d, 2, glyphs) else { return Ok(Done::All) };
+            let Some(table) = Lookup::new(d, 2, glyphs) else { return Ok(true) };
             let each = table.search().saturating_add(1);
             for at in 0..line.order.len {
                 if !steps.take(budget, each)? {
-                    return Ok(Done::Stopped);
+                    return Ok(false);
                 }
                 line.replace(at, &table)?;
             }
-            true
+            Ok(true)
         }
         5 => {
-            let Some(m) = machine(4) else { return Ok(Done::All) };
-            let mut a = Insertion { line, later: false };
-            let whole = run_machine(&m, &mut a, steps, budget)?;
-            if a.later {
-                return Ok(Done::Later);
-            }
-            whole
+            let (Some(m), Some(with)) = (machine(4), part(16)) else { return Ok(true) };
+            insert(&m, Insertion { line, with, now: 0, mark: 0 }, steps, budget)
         }
-        _ => true,
-    };
-    Ok(if whole { Done::All } else { Done::Stopped })
+        _ => Ok(true),
+    }
 }
 
 /// 置き換えて、並びから消えた字形（重なりなし。[`super::state::Act::replaced`]）。使うまで場所を取らない。
@@ -167,6 +151,8 @@ struct Replaced<'b> {
     list: MVec<'b, u16>,
     /// 字形の番号ごとの、もう入れた印
     seen: MVec<'b, u64>,
+    /// 覚えるか：`morx` を当てる前の字形の数で決まり、挿入で増えても変わらない（HarfBuzz）
+    many: bool,
 }
 
 impl Replaced<'_> {
@@ -183,7 +169,7 @@ impl Replaced<'_> {
     }
 }
 
-/// 副表の進む向きに数えた、字形の並び。置き換えても数は変わらない。
+/// 副表の進む向きに数えた、字形の並び。数は変わらない（変える挿入は [`Insertion`]）。
 struct Line<'r, 'b, 'o> {
     buffer: &'r mut GlyphBuffer<'b>,
     old: &'r mut Replaced<'o>,
@@ -195,17 +181,29 @@ impl Line<'_, '_, '_> {
         self.buffer.ahead(self.order.place(at)?).map(|g| g.id)
     }
 
+    fn whole(&self, at: usize) -> Option<Glyph> {
+        self.buffer.ahead(self.order.place(at)?).copied()
+    }
+
+    /// 並べ替えで、字形を丸ごと置く。
+    fn overwrite(&mut self, at: usize, with: Glyph) {
+        if let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k)) {
+            *g = with;
+        }
+    }
+
     /// 前の副表までに消えた字形の `k` 番目。
     fn replaced(&self, k: usize) -> Option<GlyphId> {
         self.old.list.get(k).copied().map(GlyphId)
     }
 
     fn set(&mut self, at: usize, id: GlyphId) -> Result<(), Error> {
-        if let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k)).filter(|g| g.id != id) {
-            if self.order.len >= MANY {
+        if let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k)) {
+            if g.id != id && self.old.many {
                 self.old.add(g.id)?;
             }
             g.id = id;
+            g.lig.part &= !COPIED;
         }
         Ok(())
     }
@@ -213,7 +211,7 @@ impl Line<'_, '_, '_> {
     /// 合字の部品を消す。消える前の番号を残す（[`super::classed`]）。
     fn consume(&mut self, at: usize) -> Result<(), Error> {
         if let Some(g) = self.order.place(at).and_then(|k| self.buffer.ahead_mut(k)).filter(|g| g.id != DELETED) {
-            g.lig.no = g.id.0;
+            g.lig.no = classed(g).0;
         }
         self.set(at, DELETED)
     }
@@ -268,7 +266,6 @@ impl Line<'_, '_, '_> {
             }
             k = k.saturating_add(1);
         }
-        // M5 の左から右では、まとまりはいつも小さい順なので、`first` が `low` と違うことはない（M6 の並べ替えのあとで通る）
         let mut k = from;
         while let Some(before) = k.checked_sub(1).filter(|&k| outer && first != low && cluster(self, k) == Some(first))
         {
@@ -284,23 +281,55 @@ impl Line<'_, '_, '_> {
     }
 }
 
-/// 並べ替え（種類 0）。動かさずに、動く所があるかだけを見る。
+/// 並べ替え（種類 0）：印を付けた範囲の、始めと終わりの 2 つまでの字形を、反対の端へ動かす。
 struct Rearrangement<'r, 'b, 'o> {
     line: Line<'r, 'b, 'o>,
     /// 範囲の始めと、終わりの次
     first: usize,
     last: usize,
-    later: bool,
 }
 
-/// 並べ替えの種類。
+/// 動きの種類。
 const VERB: u16 = 0xf;
 
 /// これより長い範囲は、並べ替えない（HarfBuzz）。
 const LONGEST: usize = 64;
 
-/// 並べ替えの種類ごとの、範囲の両端で動かす字形の数。
-const MOVED: [usize; 16] = [0, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4];
+/// 動きの種類ごとの、範囲の始め・終わりから反対の端へ動かす字形の数。
+const MOVED: [(usize, usize); 16] = [
+    (0, 0),
+    (1, 0),
+    (0, 1),
+    (1, 1),
+    (2, 0),
+    (2, 0),
+    (0, 2),
+    (0, 2),
+    (1, 2),
+    (1, 2),
+    (2, 1),
+    (2, 1),
+    (2, 2),
+    (2, 2),
+    (2, 2),
+    (2, 2),
+];
+
+/// 始めの 2 つ・終わりの 2 つを、動かしたあとで入れ替える動きの種類（ビットの番号が種類）。
+const FIRST_SWAPPED: u16 = 1 << 5 | 1 << 11 | 1 << 13 | 1 << 15;
+const LAST_SWAPPED: u16 = 1 << 7 | 1 << 9 | 1 << 14 | 1 << 15;
+
+/// 長さ `n` の範囲を並べ替えたあとの `k` 番目に来る字形の、もとの番号。
+fn moved_from(verb: u16, (left, right): (usize, usize), n: usize, k: usize) -> usize {
+    let swapped = |set: u16, k: usize| if set.wrapping_shr(verb.into()) & 1 != 0 { k ^ 1 } else { k };
+    if k < right {
+        return n.saturating_sub(right).saturating_add(swapped(LAST_SWAPPED, k));
+    }
+    match k.checked_sub(n.saturating_sub(left)) {
+        Some(k) => swapped(FIRST_SWAPPED, k),
+        None => k.saturating_add(left).saturating_sub(right),
+    }
+}
 
 impl Act for Rearrangement<'_, '_, '_> {
     fn glyph(&self, at: usize) -> Option<GlyphId> {
@@ -330,18 +359,26 @@ impl Act for Rearrangement<'_, '_, '_> {
             self.last = self.line.order.len.min(at.saturating_add(1));
         }
         let verb = e.flags & VERB;
-        let moved = MOVED.get(usize::from(verb)).copied().unwrap_or(0);
+        let ends = MOVED.get(usize::from(verb)).copied().unwrap_or((0, 0));
         let range = self.last.saturating_sub(self.first);
-        if moved == 0 || !(moved..=LONGEST).contains(&range) {
+        if verb == 0 || !(ends.0.saturating_add(ends.1)..=LONGEST).contains(&range) {
             return Ok(true);
         }
-        // 動かす字形しかない範囲を、そのままの順で反対の端へ送る動きは、まとまりを 1 つにするだけ
-        if matches!((verb, range), (1 | 2, 1) | (4 | 6, 2)) {
-            let end = self.line.order.len.saturating_sub(1).min(at);
-            return self.line.merge((self.first, end), false, steps, budget);
+        // 今の字形までを 1 つのまとまりにしてから動かす。動かす範囲の字形 1 つも 1 歩
+        let end = self.line.order.len.saturating_sub(1).min(at);
+        if !self.line.merge((self.first, end), false, steps, budget)? || !steps.take(budget, range as u64)? {
+            return Ok(false);
         }
-        self.later = true;
-        Ok(false)
+        let mut old = [Glyph::new(DELETED, 0); LONGEST];
+        for (k, slot) in old.iter_mut().enumerate().take(range) {
+            *slot = self.line.whole(self.first.saturating_add(k)).unwrap_or(*slot);
+        }
+        for k in 0..range {
+            if let Some(&g) = old.get(moved_from(verb, ends, range, k)) {
+                self.line.overwrite(self.first.saturating_add(k), g);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -539,18 +576,122 @@ impl Act for Ligature<'_, '_, '_, '_> {
     }
 }
 
-/// 挿入の、挿す数（今の字形のそばと、印の字形のそば）。
-const INSERTED: u16 = 0x3ff;
+/// 挿入の旗：今の字形・印の字形の前に挿す（なければ後ろ）。
+const BEFORE: u16 = 0x800;
+const MARK_BEFORE: u16 = 0x400;
+/// 挿す数（下の 10 ビット：今の字形のそばと、印の字形のそば。どちらも 31 まで）。
+const INSERTED: u16 = 0x1f;
+const INSERTED_SHIFT: u32 = 5;
+const MOST: usize = 31;
 
-/// 挿入（種類 5）。動かさずに、挿す所があるかだけを見る。
-struct Insertion<'r, 'b, 'o> {
-    line: Line<'r, 'b, 'o>,
-    later: bool,
+/// 挿入の副表 1 つの決まった歩数：書く側と、戻るときの置き場の確保の分。
+const INSERT_STEPS: usize = 64;
+
+/// 挿入（種類 5）を当てる。字形の数が変わるので、動き出す字形があれば、進む向きにそろえた並びを読む側から書く側へ移しながら動かす。
+/// 並びの全部を写すので、字形 1 つが 1 歩と、[`INSERT_STEPS`]。歩数を引くだけで、手間は並びの口が、写した分だけ払う（[`Insertion::put`] も）。
+fn insert(
+    m: &Machine<'_>,
+    mut a: Insertion<'_, '_, '_, '_>,
+    steps: &mut Steps,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    match any_start(m, &a, steps, budget)? {
+        None => return Ok(false),
+        Some(false) => return Ok(true),
+        Some(true) if !steps.take_remembered(a.line.order.len.saturating_add(INSERT_STEPS) as u64) => return Ok(false),
+        Some(true) => {}
+    }
+    let back = core::mem::replace(&mut a.line.order.back, false);
+    if back {
+        a.line.buffer.reverse()?;
+    }
+    let whole = drive(m, &mut a, steps, budget)?;
+    a.line.buffer.rewind()?;
+    if back {
+        a.line.buffer.reverse()?;
+    }
+    Ok(whole)
 }
 
-impl Act for Insertion<'_, '_, '_> {
+/// 挿入の途中。字形の番号は、挿した字形も数える（書いた分の後ろに、まだ読んでいない分が続く 1 本の並びの番号）。
+struct Insertion<'r, 'b, 'o, 'a> {
+    line: Line<'r, 'b, 'o>,
+    /// 挿す字形の番号の並び
+    with: &'a [u8],
+    /// 今の字形（[`Act::now`]）
+    now: usize,
+    mark: usize,
+}
+
+impl Insertion<'_, '_, '_, '_> {
+    /// `at` 番目の字形の前か後ろに、表の `first` 番目からの `n` 個を挿す。挿した数を返す：表が足りなければ 0、歩数か字形の数の頭打ちに
+    /// 当たれば `None`。挿す字形 1 つと、`at` まで戻って進む字形 1 つが、それぞれ 1 歩。
+    fn put(
+        &mut self,
+        at: usize,
+        before: bool,
+        (first, n): (Option<usize>, usize),
+        steps: &mut Steps,
+    ) -> Result<Option<usize>, Error> {
+        let Some(row) = first.and_then(|k| cut(self.with, k.checked_mul(2)?, n.checked_mul(2)?)) else {
+            return Ok(Some(0));
+        };
+        if n == 0 {
+            return Ok(Some(0));
+        }
+        let buffer = &mut *self.line.buffer;
+        let far = buffer.written().abs_diff(at);
+        if !steps.take_remembered(far.saturating_add(n) as u64) {
+            return Ok(None);
+        }
+        let mut with = [GlyphId(0); MOST];
+        for (k, slot) in with.iter_mut().enumerate().take(n) {
+            *slot = GlyphId(u16_at(row, k.saturating_mul(2)).unwrap_or(0));
+        }
+        let end = buffer.written();
+        match end.checked_sub(at) {
+            Some(back) => buffer.back(back)?,
+            None => buffer.keep(far)?,
+        }
+        // 終わりのあとに挿すときは、最後の字形のそば
+        let Some(like) = buffer.ahead(0).or_else(|| buffer.behind(0)).copied() else { return Ok(Some(0)) };
+        if !before {
+            buffer.keep(1)?;
+        }
+        if !buffer.add_new(with.get(..n).unwrap_or(&[]), like)? {
+            return Ok(None);
+        }
+        // 「消した」印と、GDEF のクラスは、そばの字形から、挿した字形の並びに沿って伝わる（前に挿すなら、終わりはそばの字形）。クラスは、
+        // 0xFFFF でない字形を挿すたびに、その字形のものになる
+        let (mut lost, mut class) = (gone(&like), classed(&like));
+        for k in (0..n).rev() {
+            let Some(g) = buffer.behind_mut(k) else { break };
+            if g.id == DELETED {
+                (lost, g.lig.no) = (true, class.0);
+            } else {
+                class = g.id;
+            }
+            g.lig.part = if lost { GONE } else { 0 };
+        }
+        if let Some(g) = buffer.ahead_mut(0).filter(|_| before) {
+            g.lig.no = class.0;
+            g.lig.part = if lost { GONE | COPIED } else { COPIED };
+        }
+        Ok(Some(n))
+    }
+}
+
+impl Act for Insertion<'_, '_, '_, '_> {
     fn glyph(&self, at: usize) -> Option<GlyphId> {
-        self.line.glyph(at)
+        let written = self.line.buffer.written();
+        if self.line.order.back {
+            return self.line.glyph(at);
+        }
+        match written.checked_sub(at) {
+            Some(back @ 1..) => self.line.buffer.behind(back.saturating_sub(1)),
+            _ => self.line.buffer.ahead(at.saturating_sub(written)),
+        }
+        .map(|g| g.id)
     }
 
     fn replaced(&self, k: usize) -> Option<GlyphId> {
@@ -558,13 +699,30 @@ impl Act for Insertion<'_, '_, '_> {
     }
 
     fn moves(&self, e: &Entry<'_>) -> bool {
-        e.flags & INSERTED != 0 && (index(e, 0).is_some() || index(e, 1).is_some())
+        e.flags & (INSERTED << INSERTED_SHIFT | INSERTED) != 0 && (index(e, 0).is_some() || index(e, 1).is_some())
     }
 
-    fn act(&mut self, _: usize, e: &Entry<'_>, _: bool, _: &mut Steps, _: &Budget<'_>) -> Result<bool, Error> {
-        // 下の 10 ビットは、今の字形のそばに挿す数と、印の字形のそばに挿す数
-        self.later = (e.flags & 0x3e0 != 0 && index(e, 0).is_some()) || (e.flags & 0x1f != 0 && index(e, 1).is_some());
-        Ok(!self.later)
+    fn act(&mut self, at: usize, e: &Entry<'_>, _: bool, steps: &mut Steps, _: &Budget<'_>) -> Result<bool, Error> {
+        let count = |flags: u16| usize::from(flags & INSERTED);
+        // 印の字形のそばに挿すと、今の字形は、挿した分だけ後ろへずれる
+        let marked = (index(e, 1), count(e.flags));
+        let Some(n) = self.put(self.mark, e.flags & MARK_BEFORE != 0, marked, steps)? else {
+            return Ok(false);
+        };
+        // 印は、挿す前の番号のまま付ける（ずれた分だけ、今の字形より前に付く。HarfBuzz）
+        if e.flags & SET_MARK != 0 {
+            self.mark = at;
+        }
+        let at = at.saturating_add(n);
+        let here = (index(e, 0), count(e.flags >> INSERTED_SHIFT));
+        let Some(n) = self.put(at, e.flags & BEFORE != 0, here, steps)? else { return Ok(false) };
+        // 留まるなら、挿す前に今の字形があった所から（前に挿していれば、挿した字形から）続ける
+        self.now = if e.flags & DONT_ADVANCE != 0 { at } else { at.saturating_add(n) };
+        Ok(true)
+    }
+
+    fn now(&self, _: usize) -> usize {
+        self.now
     }
 }
 

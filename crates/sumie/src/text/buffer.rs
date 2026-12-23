@@ -28,7 +28,7 @@ pub(crate) const ZWJ: u16 = 4;
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const HIDDEN: u16 = 8;
 
-/// 合字の部分への結び（O が付ける。AAT では、`morx` が消した字形の、消える前の番号を `no` に置く。ほかは 0 のまま）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
+/// 合字の部分への結び（O が付ける。AAT では別の使い方をする：`aat::classed`・`aat::gone`）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Lig {

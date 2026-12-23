@@ -497,10 +497,13 @@ pub const OTHERS: [(char, u16); 16] = [
     ('\u{e0061}', 19),
 ];
 
-/// [`letters`] に [`OTHERS`] を足したもの。
+/// 右から左の字の始め（א）。
+pub const RTL: char = '\u{5d0}';
+
+/// [`letters`] に、同じ字形になる右から左の字（[`RTL`] から）と [`OTHERS`] を足したもの。
 pub fn letters_and_others() -> FontBuilder {
-    let latin = [[0x41, 0x41 + u32::from(RANDOM_GLYPHS) - 2, 1]];
-    let mut groups: Vec<[u32; 3]> = OTHERS.iter().map(|&(c, g)| [c.into(), c.into(), g.into()]).chain(latin).collect();
+    let runs = ['A', RTL].map(|c| [u32::from(c), u32::from(c) + u32::from(RANDOM_GLYPHS) - 2, 1]);
+    let mut groups: Vec<[u32; 3]> = OTHERS.iter().map(|&(c, g)| [c.into(), c.into(), g.into()]).chain(runs).collect();
     groups.sort_by_key(|g| g[0]);
     letters(RANDOM_GLYPHS).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))]))
 }
@@ -579,16 +582,19 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
             let m = machine(rng, &[0x8000], &[0xffff, 0xffff], &mut |rng| vec![pick(rng), pick(rng)]);
             (1, contextual(&m, &tables, all))
         }
-        // 並べ替えと挿入（字形が動く並びは M6）
         5 => {
             let verb = 1 << rng.below(4) | 1 << rng.below(4);
             let m = machine(rng, &[0x8000, 0x2000, 0x2000, verb], &[], &mut |_| vec![]);
             (0, rearrangement(&m, all))
         }
         6 => {
-            let pick = |rng: &mut ChaCha| if rng.chance(3, 4) { 0xffff } else { 0 };
-            let m = machine(rng, &[0x8000, 0x20, 1], &[0xffff, 0xffff], &mut |rng| vec![pick(rng), pick(rng)]);
-            (5, insertion(&m, &[1, 2], all))
+            // 挿す所・前か後ろか・数（ときどき、並びが表の外）。挿す字形には、消す印もある
+            let with: Vec<u16> = (0..6).map(|_| to(rng) as u16).collect();
+            let pick = |rng: &mut ChaCha| if rng.chance(1, 2) { 0xffff } else { rng.below(7) as u16 };
+            let some = |rng: &mut ChaCha| 1 << rng.below(2) | u16::from(rng.chance(1, 3));
+            let flags = [0x8000, 0x800, 0x400, some(rng) << 5, some(rng)];
+            let m = machine(rng, &flags, &[0xffff, 0xffff], &mut |rng| vec![pick(rng), pick(rng)]);
+            (5, insertion(&m, &with, all))
         }
         2 | 3 | 8 => {
             let actions: Vec<u32> = (0..rng.range(1, 8))
@@ -909,13 +915,15 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     f.build()
 }
 
-/// 1 つの区切りを組む入力：頭の 3 バイトは、求める feature の旗・大きさ・字の数（下の 5 ビット）と言語（上の 3 ビット。[`LANGS`]）、続く字の数だけのバイトが字、残りが書体。
+/// 1 つの区切りを組む入力：頭の 3 バイトは、求める feature の旗・大きさ（下の 7 ビット）と右から左の印（いちばん上のビット）・字の数（下の 5 ビット）と
+/// 言語（上の 3 ビット。[`LANGS`]）、続く字の数だけのバイトが字、残りが書体。
 /// 種つきの変異の試験とファズの対象 `shape_aat` が使う。
 #[derive(Debug, Clone)]
 pub struct Case<'a> {
     pub text: String,
     pub features: Vec<([u8; 4], u32)>,
     pub size: f64,
+    pub rtl: bool,
     pub lang: &'static str,
     /// 書体の GDEF の字形のクラス（字形の番号の順。なければ空）。組み立て器の [`gdef`] の形だけを読む
     pub classes: Vec<u8>,
@@ -950,14 +958,15 @@ impl<'a> Case<'a> {
         Some(Case {
             text: text.iter().map(one).collect(),
             features,
-            size: f64::from(size) / 2.0,
+            size: f64::from(size & 127) / 2.0,
+            rtl: size > 127,
             lang: LANGS[usize::from(count >> 5)],
             classes: table_of(font, b"GDEF").map(classes_of).unwrap_or_default(),
             font,
         })
     }
 
-    /// `lang` は [`LANGS`] の番号、`text` は字の番号（0 が A。0xC0 からは記号など）。
+    /// `size` のいちばん上のビットは右から左の印、`lang` は [`LANGS`] の番号、`text` は字の番号（0 が A。0xC0 からは記号など）。
     pub fn write(flags: u8, size: u8, lang: u8, text: &[u8], font: &[u8]) -> Vec<u8> {
         let count = u8::try_from(text.len()).ok().filter(|&n| n < 32).expect("字は 31 まで");
         [&[flags, size, lang << 5 | count], text, font].concat()
@@ -1000,7 +1009,8 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut add = |name: &str, flags: u8, text: &[u8], font: Vec<u8>| {
         let lang = u8::from(name.starts_with("lang"));
-        out.push((name.to_owned(), Case::write(flags, 24, lang, text, &font)));
+        let size = if name.starts_with("rtl") { 24 | 128 } else { 24 };
+        out.push((name.to_owned(), Case::write(flags, size, lang, text, &font)));
     };
     let words: Vec<Vec<u8>> = {
         let mut rng = ChaCha::from_u64(7);
@@ -1048,7 +1058,17 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
     add("stuck-kerx", 0, &abc, letters(all).table(b"kerx", shifts).build());
     let narrow = kern(&[(1, kern1(&stuck(&[0], 0x8000), &[2, 4, 7]))]);
     add("stuck-kern", 0, &abc, letters(all).table(b"kern", narrow).build());
-    // 並べ替え・挿入（M6）
+    // 今の字形のそばに 31 字形ずつ（字形の数の頭打ち）と、今の字形と遠い印のそばに 1 字形ずつ（歩数の頭打ち）
+    for (name, flags) in [("stuck-insert", 31 << 5), ("stuck-insert-far", 1 << 5 | 1)] {
+        let put = insertion(&stuck(&[0, 0], flags), &[3; 31], all);
+        add(name, 0, &abc, letters(all).table(b"morx", one(5, put)).build());
+    }
+    // 右から左
+    let mut turned = ChaCha::from_u64(9);
+    for (k, word) in words.iter().enumerate() {
+        add(&format!("rtl-{k}"), 0, word, random(&mut turned));
+    }
+    // 並べ替え・挿入
     let turn = Machine {
         states: vec![vec![0, 0, 0, 0, 1], vec![0, 0, 0, 0, 1], vec![0, 2, 0, 0, 1]],
         entries: vec![(0, 0, vec![]), (2, 0x8000, vec![]), (0, 0x2001, vec![])],
@@ -1058,6 +1078,8 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
         Machine { entries: vec![(0, 0, vec![0xffff; 2]), (1, 0x8000 | 1 << 5, vec![0, 0xffff])], ..stuck(&[], 0) };
     add("rearrange", 0, &abc, letters(all).table(b"morx", one(0, rearrangement(&turn, all))).build());
     add("insert", 0, &abc, letters(all).table(b"morx", one(5, insertion(&put, &[1, 2], all))).build());
+    // 同じことを終わりから（`DESCENDING`）
+    add("insert-back", 0, &abc, letters(all).table(b"morx", one(5 | 1 << 30, insertion(&put, &[1, 2], all))).build());
     // 記号・見えない字と、結び
     let hook = Machine {
         classes: 6,

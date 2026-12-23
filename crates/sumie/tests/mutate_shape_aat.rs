@@ -32,6 +32,7 @@ fn shape(set: &FontSet, case: &Case<'_>, cancel: &dyn Cancel, out: &mut dyn FnMu
         lang: case.lang,
         classes: &case.classes,
         point_size: Some(case.size),
+        rtl: case.rtl,
     };
     aat_shape(set, 0, &input, cancel, out)
 }
@@ -92,24 +93,23 @@ fn write_shape_aat_seeds() {
     }
 }
 
-/// 種そのもの：どれも組めて、留まり続ける機械だけが歩数を使い切り、並べ替えと挿入だけが M6 の印を返す。
+/// 種そのもの：どれも組めて、留まり続ける機械だけが途中でやめる。
 #[test]
 fn seeds_reach_every_path() {
-    let (mut stopped, mut later) = (Vec::new(), Vec::new());
+    let (mut stopped, mut capped) = (Vec::new(), Vec::new());
     for (name, data) in seeds() {
         let out = run(&name, &data).unwrap();
         assert!(out.shaped, "{name}");
         if out.stopped {
             stopped.push(name.clone());
         }
-        if out.later {
-            later.push(name);
+        if out.capped {
+            capped.push(name);
         }
     }
     let named = |all: &[String], prefix: &str| all.iter().filter(|n| n.starts_with(prefix)).count();
-    assert_eq!(named(&stopped, "stuck-"), 5, "{stopped:?}");
-    assert!(later.iter().any(|n| n == "rearrange") && later.iter().any(|n| n == "insert"), "{later:?}");
-    println!("歩数切れ {stopped:?}・M6 {later:?}");
+    assert_eq!((named(&stopped, "stuck-"), named(&capped, "stuck-insert")), (7, 1), "{stopped:?}・{capped:?}");
+    println!("途中でやめた {stopped:?}・そのうち字形の数 {capped:?}");
 }
 
 /// 組んだ結果が、どのターゲットでも同じ（D1）：種の全部の、字形・まとまり・位置・印と、歩数のダイジェスト。値を変える変更をしたら、版の
@@ -120,10 +120,10 @@ fn shapes_have_the_pinned_values() {
     for (_, data) in seeds() {
         let case = Case::read(&data).unwrap();
         let out = shape(&set_of(case.font), &case, &Never, &mut |g| shapes.glyph(g));
-        shapes.eat(u32::from(out.later) | u32::from(out.stopped) << 1);
+        shapes.eat(u32::from(out.capped) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "a8c397ac10c1cad2 6d803804da24ff5e");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "4c2626a274a5f2cd d1b44cb2f88ba42b");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、
@@ -162,21 +162,21 @@ fn mutated(rng: &mut ChaCha, seed: &[u8], tags: &[&[u8; 4]]) -> Vec<u8> {
     f
 }
 
-/// 種を `n` 件に変えて組む。組めたもの・歩数切れ・M6 の印のどれもが出ること。
+/// 種を `n` 件に変えて組む。組めたもの・途中でやめたもののどちらも出ること。
 fn mutate(n: usize, seed: u64, tags: &[&[u8; 4]]) {
     let seeds = seeds();
     let mut rng = ChaCha::from_u64(seed);
-    let (mut shaped, mut stopped, mut later) = (0usize, 0usize, 0usize);
+    let (mut shaped, mut stopped, mut capped) = (0usize, 0usize, 0usize);
     for k in 0..n {
         let (name, seed) = &seeds[k % seeds.len()];
         let case = mutated(&mut rng, seed, tags);
         let Some(out) = run(&format!("{k} 件目（{name}）"), &case) else { continue };
         shaped += usize::from(out.shaped);
         stopped += usize::from(out.stopped);
-        later += usize::from(out.later);
+        capped += usize::from(out.capped);
     }
-    println!("組めた {shaped}・歩数切れ {stopped}・M6 {later} / {n}");
-    assert!(shaped > n / 2 && stopped > n / 100 && later > n / 100, "{shaped} {stopped} {later} / {n}");
+    println!("組めた {shaped}・途中でやめた {stopped}（字形の数 {capped}） / {n}");
+    assert!(shaped > n / 2 && stopped > n / 100 && capped > n / 200, "{shaped} {stopped} {capped} / {n}");
 }
 
 const SUBSTITUTION: &[&[u8; 4]] = &[b"morx", b"morx", b"morx", b"feat", b"ltag", b"cmap"];
@@ -215,7 +215,8 @@ fn stuck_machines_end_at_the_step_limit() {
             assert_eq!(out.check, Check::Ok, "{name}・{chars}");
             // 初めの字 A にもクラスがあるのは `stuck-replaced` だけ
             assert_eq!(out.stopped, chars > 1 || name == "stuck-replaced", "{name}・{chars}");
-            assert!(glyphs > 0 && glyphs <= chars, "{name}・{chars}：{glyphs}");
+            let most = if name.starts_with("stuck-insert") { chars * 32 + 1024 } else { chars };
+            assert!(glyphs > 0 && glyphs <= most, "{name}・{chars}：{glyphs}");
         }
     }
 }

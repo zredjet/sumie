@@ -113,8 +113,8 @@ fn a_machine_that_never_moves_is_stopped() {
     assert_eq!([glyphs[0].glyph, glyphs[1].glyph, glyphs[3].glyph], [1, 2, 5]);
 }
 
-/// 始まりの状態から何かを始められる字形が並びに 1 つもなければ、副表ごと飛ばす（期待値は HarfBuzz の出力）。4 字形以上なら、もう
-/// 置き換わった字形も数える。
+/// 始まりの状態から何かを始められる字形が並びに 1 つもなければ、副表ごと飛ばす（期待値は HarfBuzz の出力）。覚えてあれば、
+/// もう置き換わった字形も数える（いつ覚えるかは `morx` の試験）。
 #[test]
 fn a_machine_starts_only_with_a_glyph_that_can_start() {
     // 字形 3 がクラス 4、字形 5 がクラス 9（行の幅の外）、字形 6 がクラス 1。クラス 1 は、いつも動く
@@ -131,11 +131,7 @@ fn a_machine_starts_only_with_a_glyph_that_can_start() {
     assert_eq!([(0, 0), (0, 0x4000), (0, 0x2000)].map(|e| run(e, &[1, 3], &[])), [false; 3]);
     // 表にない字形と、行の幅を超えるクラスの字形は、クラス 1 が動いても数えない。クラス 1 と書いてある字形は数える
     assert_eq!([&[1, 2][..], &[1, 5], &[1, 6]].map(|g| run((0, 0), g, &[])), [false, false, true]);
-    // 置き換わった字形は、4 字形から
-    for (n, want) in [(1, false), (3, false), (4, true), (9, true)] {
-        assert_eq!(run((1, 0), &vec![1; n], &[2, 3]), want, "{n}");
-        assert!(!run((1, 0), &vec![1; n], &[2, 5]), "{n}");
-    }
+    assert_eq!([&[2, 3][..], &[2, 5]].map(|old| run((1, 0), &[1, 1], old)), [true, false]);
 }
 
 /// 続きの欄：0xFFFF は「ない」、欄の外も「ない」。

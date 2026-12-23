@@ -6,17 +6,19 @@
 //! [`kern`]・[`ankr`]・[`trak`]。
 //!
 //! 使い方（H）。どれも HarfBuzz の出力で決めた：
-//! 1. 字を並べて [`morx::substitute`]。並べ替えと挿入（M6）が要れば、そう返す。区切りの切り方で結果が変わる書体がある
-//!    （[`state`] の「動き出す字形がなければ飛ばす」）ので、Chrome と同じ所で区切る
+//! 1. 字を、もとの字の順に並べて（右から左でも）[`morx::substitute`]。挿入で字形が増えるので、位置の並びは、このあとの字形の数で作る。
+//!    区切りの切り方で結果が変わる書体がある（[`state`] の「動き出す字形がなければ飛ばす」）ので、Chrome と同じ所で区切る
 //! 2. 書体の GDEF に字形のクラスがあれば、**置き換えたあとの字形**（[`classed`]）のクラスで、結合の記号の旗（[`Placing::skip`]）を
 //!    付け直す。なければ、字の性質で付けた旗のまま（見えない字の旗は、どちらでも残す）
 //! 3. 位置（どの表を当てるかは H が決める。architecture.md §7.1）：
-//!    - GPOS を当てないとき（`kerx` か `kern`）：消した字形を並びに残したまま（送りは 0 で始める）、字形ごとの送りを
+//!    - GPOS を当てないとき（`kerx` か `kern`）：右から左なら、ここで並びを見た目の順（左から右）に裏返す
+//!      （[`GlyphBuffer::reverse`]）：あとは左から右と同じで、できた並びも見た目の順。消した字形を並びに残したまま、字形ごとの送り（番号が
+//!      [`DELETED`] なら 0）を
 //!      [`super::buffer::GlyphPos`] に書き、[`kerx::apply_kerx`] か [`kern::apply_kern`]。ほかの字形に結ぶ字形と、行から離れる動きは
 //!      [`Links`] に貯め、[`Links::settle`] で位置に直し、[`finish`] で消した字形を取り除く。`kern` が **OpenType の形でも**（当てるのは
 //!      単位 O の口）、消した字形を残したまま当てる：Helvetica Neue の「ff!」、Athelas の「fl,」の間は詰まらない
-//!    - GPOS を当てるとき：**先に** [`finish`] で消した字形を取り除き（位置は空の並びを渡す）、GPOS を当てる。そのあとで `kerx` か
-//!      `kern`（OpenType の形でも）を当てるときも、取り除いた並びに当てる。このとき hb-shape が当てる `kerx` と Apple の `kern` は、行に沿う
+//!    - GPOS を当てるとき：**先に**、もとの字の順のまま [`finish`] で消した字形を取り除き（位置は空の並びを渡す）、GPOS を当てる。そのあとで
+//!      `kerx` か `kern`（OpenType の形でも）を当てるときも、取り除いた並びに当てる。このとき hb-shape が当てる `kerx` と Apple の `kern` は、行に沿う
 //!      対の副表（形 0・2・3・6）だけ（それだけを当てる口は、まだない）
 //! 4. 見えない字（[`super::buffer::invisible`]。Default_Ignorable の全部ではない）は、字形も描かない。`morx` が別の字形に置き換えたあとでも
 //!    同じ（旗で決める）で、書体に輪郭があっても描かない（Helvetica の U+00AD はハイフンの字形）。カーニングのあと、**結びを位置に直す前**
@@ -24,7 +26,7 @@
 //!    直すときはまだ並びにある。結合の記号の送りを 0 にするかと、その順（GPOS と `trak` の前か、見えない字と同じ所か）と、0 にする分だけ左へ
 //!    ずらすかは、文字の種類・書体の持つ表・feature で違うので、H が Chrome と照らして決める
 //! 5. `trak` と `STAT` を持つ書体では、[`trak::tracking`] の量（端数のまま）を字形の送りに足す。**足さないのは、次の字から来た字形**
-//!    （並びの 1 つ目の字形には、それでも足す）：
+//!    （もとの字の順で 1 つ目の字形には、それでも足す。右から左なら、見た目の並びの終わり）：
 //!    - 一般の分類が Mn・Mc・Me の字（結合の記号）
 //!    - ZWJ と、ZWJ のすぐ後ろの絵文字（Extended_Pictographic。© も入り、# や数字は入らない）、国旗の組の 2 つ目、肌の色
 //!      （U+1F3FB〜1F3FF）、半角の濁点と半濁点（U+FF9E・FF9F）
@@ -36,12 +38,12 @@
 //!    - 送りの個数は、量を足す字形で 1、ほかは 0。量を足したあとで送りを 0 にする字形（見えない字と、4 の所で 0 にする記号）は、個数も
 //!      0（左へずらすなら、その個数もずれに移す）
 //!    - 結びを位置に直すとき、ずれの個数は「結びの元（[`Links::settle`] が返す。GPOS の記号でも同じ）より前の個数の和 − 自分より前の
-//!      個数の和」。結ばれていなければ 0。この和には、消した字形の 1 も入る
+//!      個数の和」（「前」は見た目の順）。結ばれていなければ 0。この和には、消した字形の 1 も入る
 //!    - 字形の位置は（それより前の送りの和 ＋ 自分のずれ, それより前の送りの個数の和 ＋ 自分のずれの個数）。こちらの和は、消した字形を
 //!      取り除いた並びで数える。画面の px に直して足すのは字の位置の段（`text::layout`）で、[`trak::reach`] は試験の照らし用
 //!
-//! M5 では横書きの左から右だけを組む（縦だけの副表は飛ばす）。どの段も、歩数を使い切ったらそこでやめて偽を返す：呼び手は今の字形の
-//! まま続ける（ADR-34）。
+//! 横書きだけを組む（縦だけの副表は飛ばす）。どの段も、歩数を使い切るか、字形の数の頭打ちに当たったら、そこでやめて偽を返す：呼び手は今の
+//! 字形のまま続ける（ADR-34）。
 
 pub(crate) mod ankr;
 pub(crate) mod feature;
@@ -65,11 +67,22 @@ use crate::mem::MVec;
 /// `morx` で作った合字とその次の字形は、対のカーニングでは隣り合わない（Chrome で、Hoefler Text の「fly」が詰まらないのはこのため）。
 pub(crate) const DELETED: GlyphId = GlyphId(0xffff);
 
+/// 番号があっても、消した字形とみなす印（AAT では使わない `Glyph::lig` の `part` に置く。[`gone`]）。
+const GONE: u8 = 1;
+/// GDEF のクラスを、自分の番号でなく `Glyph::lig` の `no` で引く印（同じ所に置く。[`classed`]）。
+const COPIED: u8 = 2;
+
+/// [`finish`] で取り除く字形か：[`DELETED`] のほかに、消した字形のそばに挿した字形も（[`morx`] の挿入）。状態機械と対のカーニングは、それを
+/// ふつうの字形として見る（HarfBuzz）。
+pub(crate) fn gone(g: &Glyph) -> bool {
+    g.id == DELETED || g.lig.part & GONE != 0
+}
+
 /// GDEF のクラスを引く字形。合字の部品として消えた字形は、消える前の字形のクラスのまま（HarfBuzz）：記号が合字に入ったあとも、対の
-/// カーニングは、その抜けがらを飛ばす。置き換えで消した字形は、どのクラスでもない（表にない番号を返す）。消える前の番号は、AAT の組版では
-/// 使わない `Glyph::lig` に置く。
+/// カーニングは、その抜けがらを飛ばす。置き換えで消した字形は、どのクラスでもない（表にない番号を返す）。前に字形を挿された字形のクラスは、
+/// 挿した最後の字形のものになる（[`morx`] の挿入。どれも HarfBuzz）。クラスを引く番号は、AAT の組版では使わない `Glyph::lig` に置く。
 pub(crate) fn classed(g: &Glyph) -> GlyphId {
-    if g.id == DELETED { GlyphId(g.lig.no) } else { g.id }
+    if g.id == DELETED || g.lig.part & COPIED != 0 { GlyphId(g.lig.no) } else { g.id }
 }
 
 /// 遷移の旗：次の字形へ進まない（どの種類の副表でも同じ）。
@@ -87,10 +100,11 @@ const CROSS_STREAM: u32 = 0x4000_0000;
 /// 呼び手が足す）。歩数の持ち分が 1 つの区切りの全部の段に効くので、書体の中身に依らない。
 ///
 /// `chars` は、並べた字形の数で、歩数の持ち分（[`Steps::new`]）に渡すのと同じ数：書体にない合成済みの字を分けて並べるなら、分けたあとの数。
+/// `glyphs` は、置き換えたあとの字形の数（消した字形も数える。挿入がなければ `chars` と同じ）で、[`super::steps::glyph_limit`] まで。
 ///
 /// 確保の式は持たない：文字の見積もりは、木を作る前に実際に組んで数える（M5 の計画）ので、要るのは止まることの保証だけ。山は、置き換わった
 /// 字形の番号（65,536 個で頭打ち。約 200 KiB まで）と、字形の数に比例する並びと、求める feature の数に比例する並びの和。
-pub(crate) const fn work(chars: u64, features: u64) -> u64 {
+pub(crate) const fn work(chars: u64, glyphs: u64, features: u64) -> u64 {
     let share = chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE);
     let steps = share.saturating_mul(cost::SHAPE_STEP);
     let fixed = cost::ALLOC_STEP.saturating_mul(64);
@@ -102,7 +116,7 @@ pub(crate) const fn work(chars: u64, features: u64) -> u64 {
     // 置き換わった字形を覚える分：歩数 1 つで増えるのは 1 つまで。数は書体の字形の番号の数で頭打ちなので、短い並びほど重い
     let old = if chars < state::MANY as u64 { 0 } else { cost::aat_replaced(share) };
     steps
-        .saturating_add(chars.saturating_mul(cost::AAT_GLYPH))
+        .saturating_add(glyphs.saturating_mul(cost::AAT_GLYPH))
         .saturating_add(asked)
         .saturating_add(old)
         .saturating_add(fixed)
@@ -311,17 +325,18 @@ impl Placing<'_, '_> {
     }
 }
 
-/// 消した字形を、位置といっしょに取り除く（[`Links::settle`] のあと）。まとまりが消えて字の置き場がなくならないよう、並びの頭で
-/// 消した字形のまとまりは次の字形に移す（途中のものは、前の字形のまとまりに入る）。
+/// 消した字形を、位置といっしょに取り除く（[`Links::settle`] のあと）。まとまりが消えて字の置き場がなくならないよう、続けて消した字形の
+/// まとまりは、前に残る字形のまとまりが大きければそこへ（裏返した並び）、並びの頭なら次の字形へ移す（左から右の途中のものは、番号の順で前の
+/// 字形のまとまりに入る）。まとまりは、並びの中で大きくなり続けるか、小さくなり続けるかのどちらか。
 ///
 /// GPOS を当てるときは、位置を決める前に、空の `pos` で呼ぶ（使い方の 3）。
 pub(crate) fn finish(buffer: &mut GlyphBuffer<'_>, pos: &mut MVec<'_, GlyphPos>) -> Result<(), Error> {
-    // 残す字形の数と、並びの頭で消した字形の数
-    let (mut to, mut head) = (0usize, 0usize);
+    let budget = pos.budget();
+    // 残す字形の数
+    let mut to = 0usize;
     for (k, g) in buffer.glyphs().iter().enumerate() {
-        pos.budget().spend(cost::OP_STEP)?;
-        if g.id == DELETED {
-            head = if to == 0 { head.saturating_add(1) } else { head };
+        budget.spend(cost::OP_STEP)?;
+        if gone(g) {
             continue;
         }
         let p = pos.get(k).copied().unwrap_or_default();
@@ -334,30 +349,42 @@ pub(crate) fn finish(buffer: &mut GlyphBuffer<'_>, pos: &mut MVec<'_, GlyphPos>)
         return Ok(());
     }
     pos.truncate(to);
-    // 残す初めの字形のまとまりの全部を、並びの頭のまとまりに移す。消すたびに移すと 2 乗になる
-    if head > 0
-        && let (Some(first), Some(next)) = (buffer.ahead(0).map(|g| g.cluster), buffer.ahead(head).map(|g| g.cluster))
-    {
-        let mut k = head;
-        while let Some(g) = buffer.ahead_mut(k).filter(|g| g.cluster == next) {
-            pos.budget().spend(cost::OP_STEP)?;
-            g.cluster = first.min(next);
-            k = k.saturating_add(1);
-        }
-    }
     while buffer.rest() > 0 {
         let mut live = 0usize;
-        while buffer.ahead(live).is_some_and(|g| g.id != DELETED) {
-            pos.budget().spend(1)?;
+        while buffer.ahead(live).is_some_and(|g| !gone(g)) {
+            budget.spend(1)?;
             live = live.saturating_add(1);
         }
         buffer.keep(live)?;
-        buffer.replace(1, &[])?;
+        // 続けて消した字形のうち、次の字形と違うまとまりの、いちばん小さいもの
+        let (mut lost, mut low) = (0usize, u32::MAX);
+        while let Some(g) = buffer.ahead(lost).filter(|g| gone(g)) {
+            budget.spend(1)?;
+            lost = lost.saturating_add(1);
+            if buffer.ahead(lost).is_none_or(|next| next.cluster != g.cluster) {
+                low = low.min(g.cluster);
+            }
+        }
+        // 移す先の字形と同じまとまりの全部を、まとめて移す（消すたびに移すと 2 乗になる）
+        let before = buffer.behind(0).map(|g| g.cluster);
+        let own = before.or_else(|| buffer.ahead(lost).map(|g| g.cluster)).filter(|&c| low < c);
+        let mut k = 0usize;
+        while let Some(own) = own {
+            let g = match before {
+                Some(_) => buffer.behind_mut(k),
+                None => buffer.ahead_mut(lost.saturating_add(k)),
+            };
+            let Some(g) = g.filter(|g| g.cluster == own) else { break };
+            budget.spend(cost::OP_STEP)?;
+            g.cluster = low;
+            k = k.saturating_add(1);
+        }
+        buffer.replace(lost, &[])?;
     }
     buffer.rewind()
 }
 
-/// 進む向きに数えた番号と、並びの番号（終わりから当てる副表は、逆に数える）。
+/// 副表の進む向きに数えた番号と、並びの番号（並びの終わりから当てる副表は、逆に数える）。
 #[derive(Debug, Clone, Copy)]
 struct Order {
     len: usize,

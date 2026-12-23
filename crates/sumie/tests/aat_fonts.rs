@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use sumie::fuzzing::{AatInput, AatOutcome, Check, ShapeInput, ShapeMethod, ShapedGlyph, aat_shape, shape_run};
-use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
+use sumie::fuzzing::{AatInput, Check, ShapedGlyph, aat_shape};
+use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 struct Font(FontSet);
 
@@ -25,17 +25,16 @@ fn font(name: &str) -> Font {
 }
 
 impl Font {
-    fn shape(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> (AatOutcome, Vec<ShapedGlyph>) {
+    fn shape(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> Vec<ShapedGlyph> {
         let mut glyphs = Vec::new();
         let input = AatInput { text, features, point_size: Some(size), ..AatInput::default() };
         let out = aat_shape(&self.0, 0, &input, &Never, &mut |g| glyphs.push(g));
         assert_eq!((out.check, out.stopped), (Check::Ok, false), "{text}");
-        (out, glyphs)
+        glyphs
     }
 
     fn line(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> String {
-        let (out, glyphs) = self.shape(text, size, features);
-        assert!(!out.later, "{text}");
+        let glyphs = self.shape(text, size, features);
         let one = |g: &ShapedGlyph| {
             assert_eq!(g.advance[1], 0);
             let at = if g.offset == [0, 0] { String::new() } else { format!("@{},{}", g.offset[0], g.offset[1]) };
@@ -112,19 +111,15 @@ fn apple_kern() {
     assert_eq!(f.line("x^2 y^10z", 12.0, &[(*b"kern", 0)]), raised, "行から離れる動きは残る");
 }
 
-/// 並べ替えと挿入（M6）が起きる並びだけを断り、起きない並びは組む。
+/// 並べ替えと挿入。
 #[test]
-fn rearrangement_and_insertion_are_later() {
+fn rearrangement_and_insertion() {
     let f = font("AATLater");
-    assert_eq!(f.line("Hello skun", 12.0, &[]).split(' ').count(), 10);
-    assert_eq!(f.line("spy k", 12.0, &[]).split(' ').count(), 5);
-    for text in ["a=b", "kick"] {
-        assert!(f.shape(text, 12.0, &[]).0.later, "{text}");
-        let input =
-            ShapeInput { text, lang: "", features: &[], variations: &[], point_size: None, method: ShapeMethod::Aat };
-        let refused = Unsupported { feature: Feature::NotYet(Later::AatReorder), position: None };
-        assert_eq!(shape_run(&f.0, 0, &input, &mut |_| {}), Err(Error::Unsupported(refused)), "{text}");
-    }
+    let line = |t| f.line(t, 12.0, &[]);
+    assert_eq!(line("a=b"), "66=0+561 14=1+322 30=1+572 67=2+615");
+    assert_eq!(line("kick"), "74=0+258 76=0+534 68=2+480 76=3+534");
+    assert_eq!(line("skunk =k"), "84=0+479 76=1+534 86=2+618 79=3+618 76=4+534 1=5+260 14=6+322 30=6+572 76=7+534");
+    assert_eq!(line("spy k"), "84=0+479 81=1+615 90=2+510 1=3+260 76=4+534");
 }
 
 /// 置き換えだけ・字の間だけが AAT の書体（位置と置き換えの残りは OpenType。H が合わせる）の、AAT の分。

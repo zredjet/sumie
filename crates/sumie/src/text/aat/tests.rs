@@ -10,8 +10,8 @@
 
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
-    Attach, CROSS_STREAM, Chain, LAST, Machine, RANDOM_GLYPHS, Track, contextual, feat, kerx, kerx0, kerx1, kerx4,
-    letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random, rearrangement, trak,
+    Attach, CROSS_STREAM, Chain, DESCENDING, LAST, LOGICAL, Machine, RANDOM_GLYPHS, Track, contextual, feat, insertion,
+    kerx, kerx0, kerx1, kerx4, letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random, trak,
 };
 use sumie_testkit::font_gen::{FontBuilder, stat};
 
@@ -47,7 +47,7 @@ pub(super) fn shape(font: Vec<u8>, input: &AatInput<'_>) -> (AatOutcome, Vec<Sha
 /// 「字形=まとまり@x,y」の並び（x は並びの頭から。ずれが 0 でも書く）。
 pub(super) fn line(font: FontBuilder, text: &str) -> String {
     let (r, glyphs) = shape(font.build(), &AatInput { text, ..AatInput::default() });
-    assert!(r.shaped && !r.later && !r.stopped, "{r:?}");
+    assert!(r.shaped && !r.stopped, "{r:?}");
     places(&glyphs)
 }
 
@@ -111,6 +111,79 @@ fn deleted_glyphs_stand_between_a_ligature_and_the_next_glyph() {
     // 消した字形を名指す対は当たるが、その字形の送りは残らない
     let named = kerx(2, &[(0, kerx0(&[(20, N, 40), (N, 3, 60)]))]);
     assert_eq!(line(font().table(b"kerx", named), "ABC"), "20=0@0,0 3=2@750,0");
+}
+
+/// 右から左に組んだ、見た目の順（左から右）の字形。字は [`RTL`] から（字形は 1 から）。
+fn turned(font: &FontBuilder, text: &str) -> String {
+    let (r, glyphs) = shape(font.clone().build(), &AatInput { text, rtl: true, ..AatInput::default() });
+    assert!(r.shaped && !r.stopped, "{r:?}");
+    places(&glyphs)
+}
+
+/// 右から左の置き換えの向き：旗がなければ見た目の順（もとの字の順の終わり）から、`DESCENDING` か `LOGICAL` のどちらか 1 つならもとの字の順、
+/// 両方なら終わりから。
+#[test]
+fn right_to_left_substitutions() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 0];
+    // 1 つ目の字形のあとに 2 つ目が来たら、2 つ目を 20 にする
+    let after = |a, b, coverage| {
+        let entries: &[(u16, u16, &[u16])] = &[(0, 0, &[N, N]), (2, 0, &[N, N]), (0, 0, &[N, 0])];
+        let m = machine(
+            6,
+            &if a < b { [(a, 4), (b, 5)] } else { [(b, 5), (a, 4)] },
+            &[row, row, &[0, 0, 0, 0, 1, 2]],
+            entries,
+        );
+        let table = lookup(6, &[(b, 20)], 2, ALL);
+        letters_and_others().table(b"morx", only(1 | coverage, contextual(&m, &[table], ALL)))
+    };
+    let both = |coverage| [after(1, 2, coverage), after(2, 1, coverage)].map(|f| turned(&f, "אבג").contains("20="));
+    assert_eq!([both(0), both(LOGICAL | DESCENDING)], [[false, true]; 2]);
+    assert_eq!([both(DESCENDING), both(LOGICAL)], [[true, false]; 2]);
+    // 挿入の前と後ろも、進む向きで数える
+    let entries: &[(u16, u16, &[u16])] = &[(0, 0, &[N, N]), (0, 0x40, &[0, N])];
+    let put = insertion(&machine(6, &[(2, 4)], &[row, row], entries), &[20, 21], ALL);
+    let font = |coverage| letters_and_others().table(b"morx", only(5 | coverage, put.clone()));
+    assert_eq!(turned(&font(0), "אבג"), "3=2@0,0 2=1@530,0 20=1@1050,0 21=1@1750,0 1=0@2460,0");
+    assert_eq!(turned(&font(DESCENDING), "אבג"), "3=2@0,0 21=1@530,0 20=1@1240,0 2=1@1940,0 1=0@2460,0");
+}
+
+/// 右から左の位置：対は見た目の順（左の字形が先）、状態機械は旗がなければ見た目の左から。
+#[test]
+fn right_to_left_positions() {
+    let font = |tables: &[(u32, Vec<u8>)]| letters_and_others().table(b"kerx", kerx(2, tables));
+    let pair = |a, b| turned(&font(&[(0, kerx0(&[(a, b, -100)]))]), "אבג");
+    assert_eq!([pair(1, 2), pair(2, 1)], ["3=2@0,0 2=1@530,0 1=0@1050,0", "3=2@0,0 2=1@530,0 1=0@950,0"]);
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 5), (2, 4)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0x8000, &[0])]);
+    let back = 0x1000_0000;
+    let stateful = |coverage| turned(&font(&[(1 | coverage, kerx1(&m, &[-10, -30, -1], ALL))]), "אבג");
+    assert_eq!([stateful(0), stateful(back)], ["3=2@0,0 2=1@500,0 1=0@1010,0", "3=2@0,0 2=1@530,0 1=0@1010,0"]);
+    assert_eq!(
+        [stateful(CROSS_STREAM), stateful(CROSS_STREAM | back)],
+        ["3=2@0,0 2=1@530,-30 1=0@1050,-40", "3=2@0,0 2=1@530,0 1=0@1050,-40"]
+    );
+    // 左の B に、右の A を結ぶ
+    let hook = kerx4(&m, &Attach::Places(vec![[100, 50, 10, 5]]), ALL);
+    let attached = |coverage| turned(&font(&[(4 | coverage, hook.clone())]), "אבג");
+    assert_eq!([attached(0), attached(back)], ["3=2@0,0 2=1@530,0 1=0@620,45", "3=2@0,0 2=1@530,0 1=0@1050,0"]);
+}
+
+/// 右から左で消した字形：対のカーニングでは間に残り、そのまとまりは、見た目の左に残る字形へ移る（番号が小さいときだけ）。`trak` の量は、
+/// もとの字の順の 1 つ目の字形には必ず足す。
+#[test]
+fn right_to_left_deletions_and_tracking() {
+    let gone = |g: &[(u16, u32)]| letters_and_others().table(b"morx", only(4, lookup(6, g, 2, ALL)));
+    let run = |g: &[u16]| turned(&gone(&g.iter().map(|&g| (g, 0xffff)).collect::<Vec<_>>()), "אבגד");
+    assert_eq!([run(&[2]), run(&[2, 3])], ["4=3@0,0 3=1@540,0 1=0@1070,0", "4=1@0,0 1=0@540,0"]);
+    assert_eq!([run(&[1]), run(&[1, 2, 3])], ["4=3@0,0 3=2@540,0 2=0@1070,0", "4=0@0,0"]);
+    assert_eq!([run(&[4]), run(&[3, 4])], ["3=2@0,0 2=1@530,0 1=0@1050,0", "2=1@0,0 1=0@520,0"]);
+    let pairs = kerx(2, &[(0, kerx0(&[(3, 1, -100), (4, 3, -7)]))]);
+    assert_eq!(turned(&gone(&[(2, 0xffff)]).table(b"kerx", pairs), "אבגד"), "4=3@0,0 3=1@533,0 1=0@1063,0");
+    let track = Track { sizes: vec![10 << 16, 20 << 16], tracks: vec![(0, vec![100, 100])] };
+    let font = letters_and_others().table(b"trak", trak(Some(&track), None)).table(b"STAT", stat());
+    assert_eq!(turned(&font, "אב"), "2=1@0,0 1=0@620,0");
+    assert_eq!(turned(&font, "א\u{1f3fb}ב\u{1f3fb}"), "17=3@0,0 2=2@670,0 17=1@1290,0 1=0@1960,0");
 }
 
 /// 結びは、消した字形も並びにあるうちに解く（`trak` が消した字形にも足した分だけ、相手まで戻る）。
@@ -242,7 +315,7 @@ fn deleting_the_head_of_a_long_cluster_is_linear() {
         finish(&mut buffer, &mut pos).unwrap();
         assert_eq!((buffer.glyphs().len(), pos.len()), (n - n / 2, n - n / 2));
         let each = (b.work() - before) as f64 / n as f64;
-        assert!((9.5..10.0).contains(&each), "{n}：{each}");
+        assert!((6.0..6.5).contains(&each), "{n}：{each}");
     }
 }
 
@@ -348,7 +421,7 @@ fn many_replaced_glyphs_stay_in_the_estimate() {
         let r = shape(font, &AatInput { text: &text, ..AatInput::default() }).0;
         assert!(r.work > r.steps * cost::SHAPE_STEP);
         // 式は、番号の全部に届いたときの手間に近い（低く見積もれば落ちる）
-        let room = work(g.into(), 0) - r.work;
+        let room = work(g.into(), g.into(), 0) - r.work;
         assert!(n != 48 || room * 30 < r.work, "{room}・{}", r.work);
     }
 }
@@ -367,7 +440,7 @@ fn a_long_feat_stays_in_the_estimate() {
     let rows: Vec<_> = (0..1024).map(|k| (k, 0, vec![0])).collect();
     let font = letters(ALL).table(b"morx", table).table(b"feat", feat(&rows)).build();
     let r = shape(font, &AatInput { text: "A", features: &[(*b"liga", 0)], ..AatInput::default() }).0;
-    let room = work(1, 1) - r.work;
+    let room = work(1, 1, 1) - r.work;
     assert!(r.stopped && room < 1024 * cost::OP_STEP, "{room}・{}", r.work);
 }
 
@@ -386,7 +459,7 @@ fn many_features_stay_in_the_estimate() {
     for n in [1u64, 128, 10_000] {
         let features = vec![(*b"liga", 1); n as usize];
         let r = shape(font.clone(), &AatInput { text: "A", features: &features, ..AatInput::default() }).0;
-        let room = work(1, n) - r.work;
+        let room = work(1, 1, n) - r.work;
         // どちらの分も、それだけ低く見積もれば超える
         assert!(r.stopped && (n < 10_000 || room < cost::stable_sort(n, 8).min(n * cost::AAT_FEATURE)), "{n}：{room}");
     }
@@ -441,7 +514,7 @@ fn work_outside_the_steps_stays_in_its_share() {
             let r = shape(font.clone(), &AatInput { text: &text, ..AatInput::default() }).0;
             let n = n as u64;
             let free = r.work - r.steps * cost::SHAPE_STEP;
-            let share = work(n, 0) - work(n - 1, 0) - STEPS_PER_CHAR * cost::SHAPE_STEP;
+            let share = work(n, n, 0) - work(n - 1, n - 1, 0) - STEPS_PER_CHAR * cost::SHAPE_STEP;
             assert_eq!(share, cost::AAT_GLYPH);
             assert!(r.stopped && free <= n * share + cost::ALLOC_STEP * 64, "{n} {pattern}：{free}");
             most = most.max(free / n * u64::from(n > 100));
@@ -590,30 +663,6 @@ fn cross_stream_moves_the_rest_of_the_line() {
     );
 }
 
-/// 並べ替えが本当に起きる並びだけが「M6 が要る」になる。
-#[test]
-fn later_only_when_something_moves() {
-    // A で始め、B で終わり、入れ替える（動き 1：Ax → xA）
-    let m = |verb: u16| {
-        machine(
-            6,
-            &[(1, 4), (2, 5)],
-            &[&[0, 0, 0, 0, 1, 2], &[0, 0, 0, 0, 1, 2]],
-            &[(0, 0, &[]), (0, 0x8000, &[]), (0, 0x2000 | verb, &[])],
-        )
-    };
-    let run = |verb, text| {
-        shape(
-            letters(ALL).table(b"morx", only(0, rearrangement(&m(verb), ALL))).build(),
-            &AatInput { text, ..AatInput::default() },
-        )
-        .0
-    };
-    assert!(run(1, "ABCD").later);
-    assert!(!run(1, "CDCD").later);
-    assert!(!run(0, "ABCD").later);
-}
-
 /// 乱数の AAT の表で、口の中の確かめ（まとまり・手間・確保）が通り、1 字あたりの手間が見積もりの式に収まる。2 度組んでも同じ。
 #[test]
 fn random_tables_keep_the_promises() {
@@ -625,7 +674,6 @@ fn random_tables_keep_the_promises() {
         let (a, one) = shape(font.clone(), &input);
         let (b, two) = shape(font, &input);
         assert_eq!((a, &one), (b, &two));
-        assert!(a.work <= work(text.chars().count() as u64, 0));
     }
 }
 

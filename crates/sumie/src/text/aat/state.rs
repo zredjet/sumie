@@ -14,7 +14,7 @@ const END: u16 = 0;
 const OUTSIDE: u16 = 1;
 const GONE: u16 = 2;
 
-/// 並びがこの数の字形以上なら、もう置き換わった字形も、動き出す字形とみなす（[`any_start`]）。
+/// `morx` を当てる前の並びがこの数の字形以上なら、もう置き換わった字形も、動き出す字形とみなす（[`any_start`]）。
 pub(super) const MANY: usize = 4;
 
 /// 字形のクラスの引き方。
@@ -154,14 +154,23 @@ pub(super) trait Act {
         steps: &mut Steps,
         budget: &Budget<'_>,
     ) -> Result<bool, Error>;
+    /// 動きのあとの、今の字形の番号（挿入だけが動かす）
+    fn now(&self, at: usize) -> usize {
+        at
+    }
 }
 
 /// 並びに、始まりの状態から何かを始められる字形があるか。見る字形 1 つが、遷移 1 つと同じ歩数。歩数を使い切ったら `None`。
 ///
 /// 1 つもなければ、HarfBuzz（Chrome）は副表ごと飛ばす。仕様と CoreText は飛ばさないので、「表にない字形」のクラスで動き出す副表では
-/// 結果が変わる：Ayuthaya などのタイ文字の書体で、声調の記号の形が、同じ区切りのほかの字で変わる。並びが 4 字形以上のときは、`morx` の
-/// 初めから現れた字形の全部（もう置き換わったものも）で見る。
-fn any_start(m: &Machine<'_>, a: &dyn Act, steps: &mut Steps, budget: &Budget<'_>) -> Result<Option<bool>, Error> {
+/// 結果が変わる：Ayuthaya などのタイ文字の書体で、声調の記号の形が、同じ区切りのほかの字で変わる。`morx` を当てる前の並びが
+/// 4 字形以上のときは、初めから現れた字形の全部（もう置き換わったものも）で見る。
+pub(super) fn any_start(
+    m: &Machine<'_>,
+    a: &dyn Act,
+    steps: &mut Steps,
+    budget: &Budget<'_>,
+) -> Result<Option<bool>, Error> {
     let each = m.each();
     let mut len = 0usize;
     while let Some(g) = a.glyph(len) {
@@ -174,7 +183,7 @@ fn any_start(m: &Machine<'_>, a: &dyn Act, steps: &mut Steps, budget: &Budget<'_
         len = len.saturating_add(1);
     }
     let mut k = 0usize;
-    while let Some(g) = a.replaced(k).filter(|_| len >= MANY) {
+    while let Some(g) = a.replaced(k) {
         if !steps.take(budget, each)? {
             return Ok(None);
         }
@@ -186,8 +195,7 @@ fn any_start(m: &Machine<'_>, a: &dyn Act, steps: &mut Steps, budget: &Budget<'_
     Ok(Some(false))
 }
 
-/// 初めの字形から終わりまで動かす（動き出す字形がなければ、何もしない：[`any_start`]）。1 つの遷移が 1 歩と、クラスの表を探す分（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりの
-/// クラスで 1 度だけ動く。行か遷移が表の外なら、そこで終わる。歩数を使い切ったら偽。
+/// 動き出す字形があれば（[`any_start`]）、初めの字形から終わりまで動かす（[`drive`]）。歩数を使い切ったら偽。
 pub(super) fn run_machine(
     m: &Machine<'_>,
     a: &mut dyn Act,
@@ -195,10 +203,15 @@ pub(super) fn run_machine(
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     match any_start(m, a, steps, budget)? {
-        None => return Ok(false),
-        Some(false) => return Ok(true),
-        Some(true) => {}
+        None => Ok(false),
+        Some(false) => Ok(true),
+        Some(true) => drive(m, a, steps, budget),
     }
+}
+
+/// 初めの字形から終わりまで動かす。1 つの遷移が 1 歩と、クラスの表を探す分（同じ字形に留まる遷移も）。全部の字形のあとに、文の終わりの
+/// クラスで 1 度だけ動く。行か遷移が表の外なら、そこで終わる。歩数を使い切ったら偽。
+pub(super) fn drive(m: &Machine<'_>, a: &mut dyn Act, steps: &mut Steps, budget: &Budget<'_>) -> Result<bool, Error> {
     let (mut state, mut at) = (0usize, 0usize);
     let each = m.each();
     loop {
@@ -210,10 +223,15 @@ pub(super) fn run_machine(
         if !a.act(at, &e, g.is_none(), steps, budget)? {
             return Ok(false);
         }
-        let (Some(next), Some(_)) = (e.next, g) else { return Ok(true) };
+        let Some(next) = e.next else { return Ok(true) };
         state = next;
+        at = a.now(at);
         if e.flags & DONT_ADVANCE == 0 {
             at = at.saturating_add(1);
+        }
+        // 文の終わりで挿して留まれば、挿した字形から続ける
+        if g.is_none() && a.glyph(at).is_none() {
+            return Ok(true);
         }
     }
 }

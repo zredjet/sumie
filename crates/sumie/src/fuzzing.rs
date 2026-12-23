@@ -2444,14 +2444,10 @@ pub fn shape_run(
         // K
         ShapeMethod::Aat => {
             let ShapeInput { text, lang, features, point_size, .. } = *input;
-            let input = AatInput { text, features, lang, classes: &[], point_size: point_size.map(f64::from) };
-            let r = aat_shape(fonts, face, &input, &Never, out);
-            if r.later {
-                let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
-                return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
-            }
+            let point_size = point_size.map(f64::from);
+            let input = AatInput { text, features, lang, classes: &[], point_size, rtl: false };
             // AAT の表のない書体は、字ごとの字形と送りのまま
-            Ok(r.check == Check::Ok)
+            Ok(aat_shape(fonts, face, &input, &Never, out).check == Check::Ok)
         }
         // H
         ShapeMethod::Auto => Ok(false),
@@ -6141,6 +6137,8 @@ pub struct AatInput<'a> {
     pub classes: &'a [u8],
     /// `trak` に使う大きさ
     pub point_size: Option<f64>,
+    /// 右から左に組むか
+    pub rtl: bool,
 }
 
 /// [`aat_shape`] の結果。
@@ -6149,10 +6147,10 @@ pub struct AatOutcome {
     pub check: Check,
     /// 組んだか（書体が読めなかったか、AAT の表が 1 つもなければ偽）
     pub shaped: bool,
-    /// 並べ替えか挿入（M6）が要るので、組まなかったか
-    pub later: bool,
-    /// 歩数を使い切って、途中でやめたか
+    /// 歩数か字形の数の頭打ちに当たって、途中でやめたか
     pub stopped: bool,
+    /// 挿入で、字形の数の頭打ちに当たったか
+    pub capped: bool,
     /// 使った歩数（置き換えと位置）と、組んだ字形の数
     pub steps: u64,
     pub glyphs: usize,
@@ -6173,23 +6171,39 @@ const AAT_INNER: u16 = 0x4000;
 /// 組む前の仕事（正規化・並べ替え・記号と見えない字の扱い・向き。単位 H）が何もかからない字か：[`aat_shape`] を、書体の全部の字を見る組版と
 /// 照らせる字。
 pub fn aat_plain(c: char) -> bool {
+    // 向きを持たない数字と記号だけの並びも、右から左の文字の種類の区画の字なら、照らす相手は右から左とみなす
+    c == ' ' || !crate::unicode::props(c).rtl() && !aat_rtl_block(c) && aat_alone(c)
+}
+
+/// [`aat_plain`] と同じく、組む前の仕事がかからない、右から左の字か（向きで字形が替わる括弧などは除く）。
+pub fn aat_rtl(c: char) -> bool {
+    use crate::unicode::{Category, props};
+    let p = props(c);
+    let letter = matches!(p.category(), Category::Lo | Category::Lu | Category::Ll | Category::Lm);
+    p.rtl() && letter && aat_alone(c)
+}
+
+/// 右から左の文字の種類の区画の字か。
+fn aat_rtl_block(c: char) -> bool {
+    matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff)
+}
+
+/// 前後の字と関わらず、分解もしない、見える字か。
+fn aat_alone(c: char) -> bool {
     use crate::unicode::{Break, Category, norm::decompose_step, props};
     let p = props(c);
     let odd =
         matches!(p.category(), Category::Cf | Category::Zs | Category::Zl | Category::Zp | Category::Co | Category::Cn);
     // 前後の字と 1 つに見えうる字（記号・国旗・肌の色・ハングル）と、分解する字
     let joined = p.category().is_mark() || p.ignorable() || p.grapheme_break() != Break::Other;
-    // 右から左の文字の種類の区画。向きを持たない数字と記号だけの並びも、照らす相手は右から左とみなす
-    let rtl = p.rtl()
-        || matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff);
-    c == ' ' || !(odd || joined || rtl || decompose_step(c).is_some())
+    !(odd || joined || decompose_step(c).is_some())
 }
 
-/// 前の字に付く記号（左から右の文字の種類の、見えない字でないもの）か。分解・合成・並べ替えのかからない並びかは、照らす側が
-/// [`unicode_normalize`] で確かめる。
-pub fn aat_mark(c: char) -> bool {
+/// 前の字に付く記号（見えない字でないもの）か。`rtl` なら右から左の文字の種類の、でなければ左から右の。分解・合成・並べ替えのかからない
+/// 並びかは、照らす側が [`unicode_normalize`] で確かめる。
+pub fn aat_mark(c: char, rtl: bool) -> bool {
     let p = crate::unicode::props(c);
-    p.category().is_mark() && !p.ignorable() && !p.rtl() && !matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfb4f)
+    p.category().is_mark() && !p.ignorable() && aat_rtl_block(c) == rtl && (rtl || !p.rtl())
 }
 
 /// 幅のない見えない字と、それと間違えやすい、幅を残す字か（Default_Ignorable の全部）。
@@ -6208,8 +6222,9 @@ fn aat_inner(before: Option<char>, flag: &mut bool, c: char) -> bool {
         || second && p.grapheme_break() == Break::RegionalIndicator
 }
 
-/// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを左から右に組む（単位 K の照らしと変異の試験の口）。確かめること：字形が増えない・消した
-/// 字形が残らない・まとまりが小さい順で、入力の字を指す・手間が見積もりの式の内・歩数が持ち分の内。
+/// 1 つの書体（集まりの `face` 番目）の AAT の表だけで、1 つの区切りを組む（単位 K・M の照らしと変異の試験の口）。字形は、左から順に渡す（右から
+/// 左でも）。確かめること：字形の数が頭打ちの内・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内・歩数が
+/// 持ち分の内。
 pub fn aat_shape(
     fonts: &crate::FontSet,
     face: usize,
@@ -6221,8 +6236,8 @@ pub fn aat_shape(
     let mut r = AatOutcome {
         check: Check::Ok,
         shaped: false,
-        later: false,
         stopped: false,
+        capped: false,
         steps: 0,
         glyphs: 0,
         counted_peak: 0,
@@ -6262,8 +6277,8 @@ pub fn aat_tracking(fonts: &crate::FontSet, face: usize, size: Option<f64>) -> O
 }
 
 /// 払った手間が、見積もりの式の内か。
-fn aat_within(work: u64, chars: u64, input: &AatInput<'_>) -> Check {
-    if work > crate::text::aat::work(chars, input.features.len() as u64) {
+fn aat_within(work: u64, chars: u64, glyphs: u64, input: &AatInput<'_>) -> Check {
+    if work > crate::text::aat::work(chars, glyphs, input.features.len() as u64) {
         return Check::Violation("AAT の組版の手間が見積もりを超えた");
     }
     Check::Ok
@@ -6278,7 +6293,7 @@ fn run_aat(
 ) -> Result<Check, Error> {
     use crate::font::GlyphId;
     use crate::font::sfnt::Table;
-    use crate::text::aat::{DELETED, Links, Placing, classed, feature, finish, kern, kerx, morx, trak};
+    use crate::text::aat::{Links, Placing, classed, feature, finish, gone, kern, kerx, morx, trak};
     use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE, invisible};
     use crate::text::steps::{Steps, glyph_limit};
 
@@ -6302,18 +6317,18 @@ fn run_aat(
     if let Some(d) = face.table(Table::Morx) {
         r.shaped = true;
         let wanted = feature::wanted(budget, input.features, face.table(Table::Feat))?;
-        let asked =
-            feature::Asked { wanted: wanted.as_slice(), lang: input.lang.as_bytes(), ltag: face.table(Table::Ltag) };
-        match morx::substitute(d, glyphs, &asked, &mut buffer, &mut steps, budget)? {
-            morx::Done::All => {}
-            morx::Done::Stopped => r.stopped = true,
-            morx::Done::Later => {
-                r.later = true;
-                r.steps = whole.saturating_sub(steps.left());
-                r.work = budget.work().saturating_sub(start);
-                return Ok(aat_within(r.work, chars, input));
-            }
-        }
+        let asked = feature::Asked {
+            wanted: wanted.as_slice(),
+            lang: input.lang.as_bytes(),
+            ltag: face.table(Table::Ltag),
+            rtl: input.rtl,
+        };
+        r.stopped = !morx::substitute(d, glyphs, &asked, &mut buffer, &mut steps, budget)?;
+        r.capped = buffer.capped();
+    }
+    // 「使い方」の 3：位置は、見た目の順の並びで決める
+    if input.rtl {
+        buffer.reverse()?;
     }
     // 対のカーニングが飛ばす記号は、GDEF に分類の表があれば、置き換えたあとの字形で決める
     for k in 0..if input.classes.is_empty() { 0 } else { buffer.rest() } {
@@ -6324,9 +6339,10 @@ fn run_aat(
         }
     }
     let line = buffer.glyphs();
-    if line.len() != count {
-        return Ok(Check::Violation("AAT の置き換えで字形の数が変わった"));
+    if line.len() < count || line.len() > glyph_limit(chars) {
+        return Ok(Check::Violation("AAT の置き換えで、字形の数が減ったか、頭打ちを超えた"));
     }
+    let shaped = line.len() as u64;
     let mut pos: MVec<'_, GlyphPos> = MVec::with_capacity(budget, line.len())?;
     for g in line {
         budget.spend(cost::OP_STEP)?;
@@ -6368,7 +6384,8 @@ fn run_aat(
         for (k, g) in line.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             before.push(count)?;
-            let takes = (k == 0 || g.flags & AAT_INNER == 0) && g.flags & IGNORABLE == 0;
+            let first = if input.rtl { line.len().saturating_sub(1) } else { 0 };
+            let takes = (k == first || g.flags & AAT_INNER == 0) && g.flags & IGNORABLE == 0;
             count = count.saturating_add(takes.into());
         }
         let roots = links.settle(pos.as_mut_slice())?;
@@ -6385,19 +6402,24 @@ fn run_aat(
     }
     finish(&mut buffer, &mut pos)?;
     let line = buffer.glyphs();
-    if line.len() != pos.len() || line.iter().any(|g| g.id == DELETED) {
+    if line.len() != pos.len() || line.iter().any(gone) {
         return Ok(Check::Violation("消した字形が残ったか、位置の数が字形の数と違う"));
     }
-    if line.iter().zip(line.iter().skip(1)).any(|(a, b)| a.cluster > b.cluster)
-        || line.last().is_some_and(|g| u64::from(g.cluster) >= chars)
-        || line.first().is_some_and(|g| g.cluster != 0)
+    // もとの字の順の、始めの字形と終わりの字形
+    let ends = if input.rtl { [line.last(), line.first()] } else { [line.first(), line.last()] };
+    if line
+        .iter()
+        .zip(line.iter().skip(1))
+        .any(|(a, b)| if input.rtl { a.cluster < b.cluster } else { a.cluster > b.cluster })
+        || ends[1].is_some_and(|g| u64::from(g.cluster) >= chars)
+        || ends[0].is_some_and(|g| g.cluster != 0)
     {
         return Ok(Check::Violation("AAT の置き換えで、まとまりの順が崩れたか、入力の外を指した"));
     }
     r.work = budget.work().saturating_sub(start);
     r.steps = whole.saturating_sub(steps.left());
     r.glyphs = line.len();
-    let within = aat_within(r.work, chars, input);
+    let within = aat_within(r.work, chars, shaped, input);
     if within != Check::Ok {
         return Ok(within);
     }

@@ -223,19 +223,145 @@ fn direction_flags() {
     assert_eq!(ids(4 | 0xa000_0000, to(), "ABC"), "1=0 2=1 20=2");
 }
 
-/// 挿入が本当に起きる並びだけが「M6 が要る」になる（消した字形・歩数とは別）。
+/// 挿入：A に印を置き、C で `flags` の挿入（今の字形のそばに 20 から、印の字形のそばに 22 から）。
+fn puts(flags: u16, text: &str) -> String {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 5), (3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, 2]), (0, 0x8000, &[N, N])]);
+    ids(5, insertion(&m, &[20, 21, 22, 19], ALL), text)
+}
+
+/// 挿す所（今の字形・印の字形の、前か後ろ）と数。挿した字形のまとまりは、そばの字形と同じ。延ばしの旗は効かない。
 #[test]
-fn insertion_is_for_later() {
-    let m = |count: u16| {
-        machine(5, &[(3, 4)], &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 1]], &[(0, 0, &[N, N]), (0, count << 5, &[0, N])])
+fn insertions() {
+    let current = |flags| puts(flags, "BACD");
+    assert_eq!([current(0x3000), current(0x20)], ["2=0 1=1 3=2 4=3", "2=0 1=1 3=2 20=2 4=3"]);
+    assert_eq!([current(0x40), current(0x840)], ["2=0 1=1 3=2 20=2 21=2 4=3", "2=0 1=1 20=2 21=2 3=2 4=3"]);
+    assert_eq!([current(1), current(2)], ["2=0 1=1 22=1 3=2 4=3", "2=0 1=1 22=1 19=1 3=2 4=3"]);
+    assert_eq!([current(0x402), current(0xc22)], ["2=0 22=1 19=1 1=1 3=2 4=3", "2=0 22=1 19=1 1=1 20=2 3=2 4=3"]);
+    assert_eq!(current(0x3022), "2=0 1=1 22=1 19=1 3=2 20=2 4=3");
+    // 印を置いていなければ、印は 1 つ目の字形
+    assert_eq!(puts(1, "BDC"), "2=0 22=0 4=1 3=2");
+    // 並びの外まで数えるなら、1 つも挿さない
+    assert_eq!([current(0x80), current(0xa0), current(0x23)].map(|s| s.split(' ').count()), [8, 4, 5]);
+}
+
+/// 続きの字形：進むなら、挿した字形を飛ばす。留まるなら、後ろに挿したときは同じ字形、前に挿したときは挿した 1 つ目の字形から。
+#[test]
+fn insertions_go_on_from() {
+    // 状態 2：C なら 21、20 なら 22 を後ろに挿して、状態 3（何もしない）
+    let run = |flags: u16, text: &str| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+        let states: [&[u16]; 4] = [start, start, &[4, 4, 4, 4, 2, 3], &[4, 4, 4, 4, 4, 4]];
+        let entries: Entries<'_> =
+            &[(0, 0, &[N, N]), (2, flags, &[0, N]), (3, 0x20, &[1, N]), (3, 0x20, &[2, N]), (3, 0, &[N, N])];
+        ids(5, insertion(&machine(6, &[(3, 4), (20, 5)], &states, entries), &[20, 21, 22], ALL), text)
     };
-    let run = |count, text| {
-        let font = letters(ALL).table(b"morx", only(5, insertion(&m(count), &[7, 8], ALL))).build();
-        shape(font, &AatInput { text, ..AatInput::default() }).0.later
+    assert_eq!([run(0x20, "ACCB"), run(0x820, "ACCB")], ["1=0 3=1 20=1 3=2 21=2 2=3", "1=0 20=1 3=1 3=2 21=2 2=3"]);
+    assert_eq!([run(0x4020, "ACB"), run(0x4820, "ACB")], ["1=0 3=1 21=1 20=1 2=2", "1=0 20=1 22=1 3=1 2=2"]);
+}
+
+/// 文の終わりで、最後の字形のそばに挿して留まれば、挿した 1 つ目の字形から続ける。印のそばに挿しただけなら、そこで終わる。
+#[test]
+fn insertions_at_the_end_go_on() {
+    let start: &[u16] = &[1, 0, 0, 0, 3, 0];
+    let run = |flags: u16, more: &[u16]| {
+        let states: [&[u16]; 4] = [start, start, &[4, 4, 4, 4, 4, 2], &[4; 6]];
+        let entries: Entries<'_> =
+            &[(0, 0, &[N, N]), (2, flags, more), (3, 0x20, &[2, N]), (0, 0x8000, &[N, N]), (3, 0, &[N, N])];
+        ids(5, insertion(&machine(6, &[(1, 4), (20, 5)], &states, entries), &[20, 20, 21], ALL), "ABC")
     };
-    assert!(run(1, "ABC"));
-    assert!(!run(1, "ABD"));
-    assert!(!run(0, "ABC"));
+    assert_eq!([run(0x4020, &[0, N]), run(0x20, &[0, N])], ["1=0 2=1 3=2 20=2 21=2", "1=0 2=1 3=2 20=2"]);
+    assert_eq!([run(0x4840, &[0, N]), run(0x840, &[0, N])], ["1=0 2=1 3=2 20=2 21=2 20=2", "1=0 2=1 3=2 20=2 20=2"]);
+    assert_eq!(run(0x4001, &[N, 0]), "1=0 20=0 2=1 3=2");
+}
+
+/// 動き出す字形に、もう置き換わった字形も数えるかは、挿入の前の字形の数（4 から）で決まる。
+#[test]
+fn insertions_do_not_make_a_run_long() {
+    // C のあとに 20 を挿す → A を 19 にする → 2 つ目からの字形を 21 にする（A にだけクラスがあり、表にない字形でも動く）
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let put = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 0x20, &[0, N])]);
+    let row: &[u16] = &[0, 1, 1, 1, 1];
+    let entries: Entries<'_> = &[(0, 0, &[N, N]), (2, 0, &[N, N]), (2, 0, &[N, 0])];
+    let turn = machine(5, &[(1, 4)], &[row, row, &[0, 2, 2, 2, 2]], entries);
+    let subtables = vec![
+        (5, 1, insertion(&put, &[20], ALL)),
+        (4, 1, lookup(6, &[(1, 19)], 2, ALL)),
+        (1, 1, contextual(&turn, &[every(21)], ALL)),
+    ];
+    let font = letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }]));
+    let run = |text| clusters(&line(font.clone(), text));
+    assert_eq!([run("ABC"), run("ABCD")], ["19=0 2=1 3=2 20=2", "19=0 21=1 21=2 21=2 21=3"]);
+}
+
+/// 印は、印のそばに挿す前の番号に付く：挿した分だけ、今の字形より前になる。
+#[test]
+fn a_mark_does_not_move_with_the_insertion() {
+    let row: &[u16] = &[1, 0, 0, 0, 1];
+    let m = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 0x8001, &[N, 0])]);
+    let run = |text| ids(5, insertion(&m, &[20], ALL), text);
+    // 2 つ目の C は、1 つ目の C（番号 0）のあとに挿す。その次からの印は、1 つ前の字形の番号
+    assert_eq!(
+        [run("C"), run("CC"), run("CCC")],
+        ["3=0 20=0 20=0", "3=0 20=0 20=0 20=0 3=1", "3=0 20=0 20=0 20=0 3=1 20=1 3=2"]
+    );
+}
+
+/// 消した字形のそばに挿した字形は、状態機械には見えるが、終わりに消える。0xFFFF を挿すと、続けて挿した字形と、（前に挿すなら）そばの
+/// 字形も消える。
+#[test]
+fn insertions_beside_deleted_glyphs() {
+    // C を消し、消した字形（クラス 2）のそばに 20 を挿し、20 の次の字形を 19 にする
+    let run = |flags: u16| {
+        let gone: &[u16] = &[0, 0, 1, 0];
+        let put = machine(4, &[(3, 3)], &[gone, gone], &[(0, 0, &[N, N]), (0, flags, &[0, N])]);
+        let start: &[u16] = &[0, 0, 0, 0, 1];
+        let next = machine(
+            5,
+            &[(20, 4)],
+            &[start, start, &[2, 2, 2, 2, 2]],
+            &[(0, 0, &[N, N]), (2, 0, &[N, N]), (0, 0, &[N, 0])],
+        );
+        let subtables = vec![
+            (4, 1, lookup(6, &[(3, 0xffff)], 2, ALL)),
+            (5, 1, insertion(&put, &[20], ALL)),
+            (1, 1, contextual(&next, &[every(19)], ALL)),
+        ];
+        clusters(&line(letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])), "ACB"))
+    };
+    assert_eq!([run(0), run(0x20), run(0x820)], ["1=0 2=2", "1=0 19=2", "1=0 2=2"]);
+    let insert = |flags: u16, with: &[u16]| {
+        let row: &[u16] = &[0, 0, 0, 0, 1];
+        let m = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, N])]);
+        ids(5, insertion(&m, with, ALL), "ACB")
+    };
+    assert_eq!([insert(0x60, &[20, N, 21]), insert(0x860, &[20, N, 21])], ["1=0 3=1 20=1 2=2", "1=0 20=1 2=2"]);
+}
+
+/// 終わりから当てる副表では、前と後ろも逆になる。
+#[test]
+fn insertions_from_the_end() {
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let m = |flags| machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, N])]);
+    let run = |flags| ids(5 | DESCENDING, insertion(&m(flags), &[20, 21], ALL), "ACB");
+    assert_eq!([run(0x40), run(0x840)], ["1=0 21=1 20=1 3=1 2=2", "1=0 3=1 21=1 20=1 2=2"]);
+}
+
+/// 終わらずに挿し続ける機械は、字形の数の頭打ちか歩数で止まる。止まるまでに挿した字形は残る。
+#[test]
+fn endless_insertions_stop() {
+    let endless = |flags: u16| {
+        let row: &[u16] = &[0, 0, 0, 0, 1];
+        let m = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, 0])]);
+        let font = letters(ALL).table(b"morx", only(5, insertion(&m, &[3; 31], ALL))).build();
+        shape(font, &AatInput { text: "ABC", ..AatInput::default() })
+    };
+    // 今の字形のそばに 31 字形ずつ：字形の数の頭打ち（3 × 32 ＋ 1,024）の手前まで
+    let (r, glyphs) = endless(0x4000 | 31 << 5);
+    assert_eq!((r.stopped, r.capped, glyphs.len()), (true, true, 3 + 31 * 36));
+    // 今の字形と、遠い印のそばに 1 字形ずつ：戻って進む字形も歩数に数える
+    let (r, glyphs) = endless(0x4000 | 1 << 5 | 1);
+    assert!(r.stopped && !r.capped && glyphs.len() < 400, "{r:?} {}", glyphs.len());
 }
 
 /// 途中で切れた表・知らない種類でも、落ちずに続ける。
@@ -337,23 +463,39 @@ fn between(verb: u16) -> Vec<u8> {
     rearrangement(&m, ALL)
 }
 
-/// 並べ替えのうち、動かす字形しかない範囲を反対の端へ送るものは、字形が動かず、まとまりだけが 1 つになる。本当に動く並びと、64 字形を
-/// 超える範囲（動かさない）の境目。
+/// 並べ替えの 16 通り。範囲の全部が 1 つのまとまりになる。動かす数より短い範囲と、64 字形を超える範囲は、そのまま。
 #[test]
-fn rearrangements_that_move_nothing() {
-    for verb in [4, 6] {
-        assert_eq!(ids(0, between(verb), "ABC"), "1=0 2=0 3=2");
-    }
-    let later = |verb: u16, text: &str| {
-        let input = AatInput { text, ..AatInput::default() };
-        shape(letters(ALL).table(b"morx", only(0, between(verb))).build(), &input).0.later
-    };
-    assert!(later(1, "AB") && later(2, "AB") && later(4, "ACB") && later(6, "ACB"));
-    // 動かす数より短い範囲は、何も起きない
-    assert!(!later(12, "ACB") && later(12, "ACCB"));
-    let long = |n: usize| "A".to_owned() + &"C".repeat(n - 2) + "B";
-    assert!(later(1, &long(64)) && !later(1, &long(65)));
-    // 重なる範囲：後ろから当てると、始めの側の外（D）は、もとのまとまりに残る
+fn rearrangements() {
+    let all: Vec<String> = (0..16).map(|verb| clusters(&ids(0, between(verb), "FACDEBF"))).collect();
+    let moved = [
+        "1=1 3=2 4=3 5=4 2=5", // 動かさない
+        "3=1 4=1 5=1 2=1 1=1", // Ax → xA
+        "2=1 1=1 3=1 4=1 5=1", // xD → Dx
+        "2=1 3=1 4=1 5=1 1=1", // AxD → DxA
+        "4=1 5=1 2=1 1=1 3=1", // ABx → xAB
+        "4=1 5=1 2=1 3=1 1=1", // ABx → xBA
+        "5=1 2=1 1=1 3=1 4=1", // xCD → CDx
+        "2=1 5=1 1=1 3=1 4=1", // xCD → DCx
+        "5=1 2=1 3=1 4=1 1=1", // AxCD → CDxA
+        "2=1 5=1 3=1 4=1 1=1", // AxCD → DCxA
+        "2=1 4=1 5=1 1=1 3=1", // ABxD → DxAB
+        "2=1 4=1 5=1 3=1 1=1", // ABxD → DxBA
+        "5=1 2=1 4=1 1=1 3=1", // ABxCD → CDxAB
+        "5=1 2=1 4=1 3=1 1=1", // ABxCD → CDxBA
+        "2=1 5=1 4=1 1=1 3=1", // ABxCD → DCxAB
+        "2=1 5=1 4=1 3=1 1=1", // ABxCD → DCxBA
+    ];
+    assert_eq!(all, moved.map(|m| format!("6=0 {m} 6=6")));
+    let run = |verb, text: &str| ids(0, between(verb), text);
+    assert_eq!([run(12, "ACB"), run(12, "ACCB")], ["1=0 3=1 2=2", "3=0 2=0 1=0 3=0"]);
+    let long = |n: usize| run(1, &("A".to_owned() + &"C".repeat(n - 2) + "B"));
+    assert!(long(64).ends_with(" 2=0 1=0") && long(65).ends_with(" 3=63 2=64"));
+}
+
+/// 重なる範囲のまとまり。
+#[test]
+fn overlapping_rearrangements() {
+    // 後ろから当てると、始めの側の外（D）は、もとのまとまりに残る
     let overlap = |back: bool| {
         let start: &[u16] = &[0, 0, 0, 0, 1, 0, 0];
         let glyphs = if back { [(2, 6), (3, 5), (4, 4)] } else { [(1, 4), (2, 5), (3, 6)] };
