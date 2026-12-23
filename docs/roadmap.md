@@ -209,7 +209,7 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
 - [ ] 可変フォント（`wght`・`wdth`・`slnt`・`ital`・`opsz`・`font-variation-settings`。CFF2 は v1 の外。ADR-219 (1)）
 - [ ] 太字・斜体・small-caps の合成（ADR-219 (7)）
 - [ ] 字形の位置の寄せと曲線の粗さ（macOS の Chrome と同じ。ADR-219 (9)）
-- [ ] `white-space` のまとめの新しい値（`collapse`・`preserve nowrap` など。M2 は壊れた値。ADR-107 (5)）
+- [x] `white-space` のまとめの新しい値（`collapse`・`preserve nowrap` など。M2 は壊れた値。ADR-107 (5)。ADR-251）
 - [ ] M6 の機能（`textPath`・双方向・縦書きなど）を含む文字は `NotYet` で断る（ADR-219 (13)(c)）。断りは、M6 の単位が m0 に入る時に外す
   （M5 の終わりを待たない。M5 の締めは、M6 の機能を使う文書を除いて測る。ADR-240 (2)）
 - [ ] 字形ごとの上限と組版の上限（版に入る定数）。字形ごとの上限を超えた字形・壊れた字形は輪郭を空にして警告、組版の上限を
@@ -222,8 +222,8 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
   AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（木を作る前に、実際に組んで
   数える。ADR-219 (13)(a)）
 - [ ] 和文の横書きとラテン系（FR-TX-09・10）
-- [ ] 縦書き（`writing-mode` の vertical-*・sideways-*・tb・tb-rl）の rect・image の論理の大きさ（inline-size が高さになる組）を
-  描く（M3 では `NotYet(WritingMode)`。単位 B の 2 回目のレビュー）
+- [x] 縦書き（`writing-mode` の vertical-*・sideways-*・tb・tb-rl）の rect・image の論理の大きさ（inline-size が高さになる組）を
+  描く（M3 では `NotYet(WritingMode)`。単位 B の 2 回目のレビュー。ADR-251 (9)）
 - [ ] Unicode の表の生成（`gen-unicode`）
 - [ ] ファズの対象：フォントの各表・CFF・`morx`・`kerx`・組版
 
@@ -290,7 +290,7 @@ textPath）をかならず描く／文字の `Later` 6 つ（`TextPath`・`TextD
   switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）。
   前からの違いとして一覧にしたもの：use の影の木の中の `:host`・`:host()`・`:host-context()`（Chrome は use を主として当てる。
   M3 は当てない）、use・入れ子の svg の CSS の width・height と論理の大きさを子の `width: inherit` などが受け継ぐ形（Chrome は
-  受け継ぐ。M3 は捨てる。単位 B の 4 回目のレビュー）
+  受け継ぐ。M3 は捨てる。単位 B の 4 回目のレビュー。M5 の単位 S で受け継ぐようにした：ADR-251 (9)）
 - [ ] ファズ：全部の対象の時間の合計で 24 時間以上（文書の全体を描く対象は、そのうち 8 時間以上）
 - [ ] Kura に渡す口の確定と、Kura の側の変更の案（`docs/kura-integration.md`：Kura の今の SVG の呼び出しの一覧と、そのすべての
   置き換え先の口。Kura のリポジトリには書かない）
