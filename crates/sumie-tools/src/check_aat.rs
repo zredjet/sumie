@@ -11,14 +11,15 @@
 //!   （hb-shape は見えない字を空白の字形に替えるので、空白のない書体は除く）。乱数の書体では、絵文字・国旗・肌の色・半角の濁点と、`kerx` が
 //!   あれば結合の記号も混ぜる
 //! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並び（記号はときどき 2 つ以上続く）も、字ごとの
-//!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` のある書体だけ。ほかの書体の記号の置き方は H）
+//!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` を当てる書体だけ。ほかの書体の記号の置き方は H）
 //! - `trak` だけの書体（SF など。`GSUB` がある）は、合字のない 1 字の並びで、大きさを変えて送りだけを見る
 //! - 書体に OpenType の表もあるときは、AAT の表で組む分だけを比べる：置き換えは `morx` があるか、`GSUB` がないとき。位置は `kerx` があるか、
 //!   `GPOS` がなく、`kern` が Apple の形か、ないとき
 //! - 正は hb-shape（Chrome の組版。architecture.md §7.2 の K）。harfrust とだけ違うものは数を出す（どちらとも違うもの・hb-shape とだけ違うものは誤り）。
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
-//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。断る割合が [`LATER_MOST`] を超えたら誤り（何でも断って合格にしない）
+//! - M6 が要る（並べ替え・挿入）と断った入力は比べられない。断る割合が全体で [`LATER_MOST`] を超えるか、システムの書体の 1 つで入力の全部を
+//!   断れば誤り（何でも断って合格にしない）。見えない字の入力を比べた数も出し、書体を絞らないときに 1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -102,6 +103,8 @@ struct Tally {
     faces: usize,
     inputs: usize,
     later: usize,
+    /// 見えない字の入力のうち、比べた（断らなかった）もの
+    hidden: usize,
     stopped: usize,
     /// harfrust とだけ違うもの（種類ごと）と、その書体
     rust_only: BTreeMap<&'static str, usize>,
@@ -123,6 +126,7 @@ impl Tally {
         self.faces += other.faces;
         self.inputs += other.inputs;
         self.later += other.later;
+        self.hidden += other.hidden;
         self.stopped += other.stopped;
         self.rust_faces.extend(other.rust_faces);
         self.rust_panics += other.rust_panics;
@@ -251,6 +255,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         if r.later || r.stopped {
             continue;
         }
+        out.hidden += usize::from(input.text.chars().any(aat_hidden));
         let run = got.chunk_by(|a, b| a.cluster == b.cluster).map(<[_]>::len).max().unwrap_or(0) as u64;
         let chars = input.text.chars().count().max(1) as u64;
         for (most, n) in out.most.iter_mut().zip([r.steps, r.steps * 1000 / chars, run]) {
@@ -445,6 +450,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             continue;
         }
         let positions = has(b"kerx") || (!has(b"GPOS") && kern != Some(false));
+        let (inputs_before, later_before) = (out.inputs, out.later);
         let all: Vec<char> = font.charmap().mappings().filter_map(|m| char::from_u32(m.0)).collect();
         let chars: Vec<char> = all.iter().copied().filter(|&c| aat_plain(c)).collect();
         let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c)).collect();
@@ -502,6 +508,9 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         if !hidden.is_empty() {
             compare(&job(positions, true), &hidden, out)?;
         }
+        if out.later - later_before == out.inputs - inputs_before {
+            out.bad.push(format!("入力の全部を断った：{name}"));
+        }
     }
     Ok(())
 }
@@ -531,7 +540,8 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
         let set = if rng.chance(1, 4) { Vec::new() } else { random_set(&mut rng, &tags) };
         inputs.extend(words.iter().map(|w| Input { lang: lang.clone(), ..input(w.clone(), &set, size) }));
     }
-    // 見えない字・記号・前の字に続く字を混ぜた並び。記号の送りを 0 にするかは H の仕事なので、0 にしない `kerx` のある書体だけに入れる。
+    // 見えない字・記号・前の字に続く字を混ぜた並び。記号の送りを 0 にするかは H の仕事なので、0 にしない書体（`kerx` を当てるもの。GSUB と GPOS は
+    // 持たない）だけに入れる。
     // U+3164 はハングルの字なので、頭に置くと組み方が変わる
     let marks = table_of(&bytes, b"kerx").is_some();
     let mut word = || {
@@ -606,10 +616,14 @@ fn report(what: &str, t: &mut Tally) {
     if t.faces > 100 && t.later * 100 > t.inputs * LATER_MOST {
         t.bad.push(format!("断る入力が多すぎる：{what}：{} のうち {}", t.inputs, t.later));
     }
+    if t.faces > 100 && t.hidden == 0 {
+        t.bad.push(format!("見えない字の入力を 1 つも比べていない：{what}"));
+    }
     println!(
-        "{what}：書体 {}・入力 {}・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
+        "{what}：書体 {}・入力 {}（見えない字 {}）・M6 が要る {}・歩数切れ {}・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
+        t.hidden,
         t.later,
         t.stopped,
         t.rust_only,
