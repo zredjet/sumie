@@ -21,7 +21,7 @@
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
 //! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で置き換えるので比べない（飛ばした数を出す）
-//! - 途中でやめた（終わらない挿入）入力は比べられない。その割合が [`STOPPED_MOST`] を超えたら誤り。見えない字の入力を比べた数も出し、`--filter` で絞らず、書体が 30 を超えるのに、1 つも比べていなければ誤り
+//! - 途中でやめた（終わらない挿入）入力は比べられない。その割合が [`STOPPED_MOST`] を超えたら誤り。見えない字と右から左の入力を比べた数も出し、`--filter` で絞らず、書体が 30 を超えるのに、1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -80,7 +80,15 @@ const CASES: &[(&str, &str, Set)] = &[
     ("DevanagariMT.ttc", "क ख ग अ आ झ ण", &[("aalt", 1), ("aalt", 70_000)]),
     // 合字の部品の番号が、副表の外（後ろの副表の中身）を指す
     ("Thonburi.ttc", "\u{e2c}\u{e36}\u{e4c} \u{e2c}\u{e36}\u{e4d} \u{e2c}\u{e36}\u{e34}", &[]),
+    // 「ำ」を、挿入の副表で 2 つに分ける
+    ("Ayuthaya.ttf", AM, &[]),
+    ("Krungthep.ttf", AM, &[]),
+    ("Sathu.ttf", AM, &[]),
+    ("Silom.ttf", AM, &[]),
 ];
+
+/// タイ文字の「น้ำ กำ ปำ ทำ จำนำ」。
+const AM: &str = "\u{e19}\u{e49}\u{e33} \u{e01}\u{e33} \u{e1b}\u{e33} \u{e17}\u{e33} \u{e08}\u{e33}\u{e19}\u{e33}";
 
 /// `trak` だけの書体で、字に付ける記号（分解も合成もしない組になる字は `n`）。
 const MARK: char = '\u{308}';
@@ -106,6 +114,8 @@ struct Tally {
     inputs: usize,
     /// 見えない字の入力のうち、比べたもの
     hidden: usize,
+    /// 右から左の入力のうち、比べたもの
+    turned: usize,
     /// `kerx` があっても OpenType の表で置き換えるので、比べなかった書体
     skipped: usize,
     stopped: usize,
@@ -133,6 +143,7 @@ impl Tally {
         self.faces += other.faces;
         self.inputs += other.inputs;
         self.hidden += other.hidden;
+        self.turned += other.turned;
         self.skipped += other.skipped;
         self.stopped += other.stopped;
         self.capped += other.capped;
@@ -277,6 +288,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             continue;
         }
         out.hidden += usize::from(input.text.chars().any(aat_hidden));
+        out.turned += usize::from(job.rtl);
         let run = got.chunk_by(|a, b| a.cluster == b.cluster).map(<[_]>::len).max().unwrap_or(0) as u64;
         let chars = input.text.chars().count().max(1) as u64;
         for (most, n) in out.most.iter_mut().zip([r.steps, r.steps * 1000 / chars, run]) {
@@ -457,7 +469,9 @@ fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 2] {
         text
     };
     let words = (0..count).map(|_| one(rng)).collect();
-    [words, marked(rng, &chars, &marks, count)]
+    // U+0640 は文字の種類が Common：それと記号だけの並びは、hb-shape が左から右の文とみなす
+    let strong = |w: &String| w.chars().any(|c| c != '\u{640}' && aat_rtl(c));
+    [words, marked(rng, &chars, &marks, count)].map(|w: Vec<String>| w.into_iter().filter(strong).collect())
 }
 
 /// ファイルの中の、AAT の表で置き換える書体の全部。
@@ -675,14 +689,15 @@ fn report(what: &str, whole: bool, t: &mut Tally) {
     if t.faces > 100 && t.stopped * 100 > t.inputs * STOPPED_MOST {
         t.bad.push(format!("途中でやめた入力が多すぎる：{what}：{} のうち {}", t.inputs, t.stopped));
     }
-    if whole && t.faces > 30 && t.hidden == 0 {
-        t.bad.push(format!("見えない字の入力を 1 つも比べていない：{what}"));
+    if whole && t.faces > 30 && (t.hidden == 0 || t.turned == 0) {
+        t.bad.push(format!("見えない字か右から左の入力を、1 つも比べていない：{what}"));
     }
     println!(
-        "{what}：書体 {}・入力 {}（見えない字 {}）・途中でやめた {}（字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
+        "{what}：書体 {}・入力 {}（見えない字 {}、右から左 {}）・途中でやめた {}（字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
         t.hidden,
+        t.turned,
         t.stopped,
         t.capped,
         if t.stopped_at.is_empty() { "なし" } else { &t.stopped_at },
