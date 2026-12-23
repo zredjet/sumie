@@ -87,7 +87,7 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
             let text: Vec<String> = s.text.iter().map(|&c| format!("{:X}", u32::from(c))).collect();
             let values =
                 (&s.families, s.weight, s.slope, s.language, s.caps, s.trim, s.features, s.proportional, s.spacing);
-            eprintln!("{values:?} {:?} {}", s.placed, text.join(" "));
+            eprintln!("{values:?} {:?} {:?} {}", s.synthesis, s.placed, text.join(" "));
         }
     }
     check(what, &out, &heap);

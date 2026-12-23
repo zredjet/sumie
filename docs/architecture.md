@@ -1386,8 +1386,11 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     分類も、詰める字を描く書体で見る。`tspan` と `apart` の境はまたぎ、`x`・`y` の付いた字の前ではまたがない。詰める字の値の組が、字の
     幅を自分で決めていれば（`font-feature-settings` の `halt`・`hwid`・`palt`・`pwid`・`qwid`・`twid`・`valt`・`vhal`・`vpal` のどれかが、
     後に書いた値で 0 でないか、`font-variant-east-asian` に `proportional-width` があれば）、印を付けない（`trim-start` の頭も）。隣の字の
-    組と、書体がその feature を持つかは見ない。書体の `GPOS` に `chws` があるときの決まり（Chrome は `halt` で詰めずに `chws` を当てる）は、
-    `halt` を当てる側（H の後半）が見る
+    組と、書体がその feature を持つかは見ない。書体の `GPOS` に `chws` があるときは、
+    `halt` を当てる側（H の後半）が分ける：続けて組む範囲の中の組は `chws` が詰め、範囲の端（書体・値の組の境）と `trim-start` の頭だけを、
+    印のとおりに `halt` で詰める。`chws` を当てるのは、`text-spacing-trim` が `space-all` でなく、`palt` も `halt` も 0 でない値で書いて
+    いないとき（ほかの 7 つの feature と `proportional-width` では止まらない）で、`font-feature-settings` に `chws` を書けば、その値が勝つ
+    （Chrome 159 の実測。自作の書体）
   - 小型の大文字（`text::caps`）：書体の feature で 3 つに分かれる（`CapsWay`）。値の feature があれば全部の字に当て、なくても代わりの feature
     （`petite-caps` の `smcp` など）があれば、それを当てて、大文字にすると変わる字の境で切る。どちらもなければ、大文字に写した字を
     0.7 倍で組む（値によっては、写さずに 0.7 倍だけ、またはそのまま）。あるかは、`GSUB` の文字の種類の既定の LangSys で見る（`morx` で組む書体でも）。
