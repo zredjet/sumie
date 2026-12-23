@@ -8,16 +8,23 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use sumie_testkit::font_gen::item::{char_font, char_font_with};
-use sumie_testkit::font_gen::{cmap, cmap12, fvar, sbix};
+use sumie_testkit::font_gen::{FontBuilder, Os2, cmap, cmap12, fvar, os2, sbix};
 
 use super::*;
 use crate::budget::CANCEL_INTERVAL;
+use crate::cancel::Cancel;
+use crate::error::Stage;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
+use crate::font::sfnt::Tag;
 use crate::font::spec::CjkLang;
-use crate::text::input::{AdjustMetric, Kerning, SpacingTrim, TextRendering};
+use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, TextRendering};
 use crate::text::tests::{Doc, budget, digest, every_char, font_set};
+use crate::text::trim::{PunctShapes, trimmed};
 
 /// 区切って、`f` に渡す。`caps` は、書体が大文字の feature を持つか。代わりの並びは「Fall」。
 fn with<T>(doc: &Doc, set: &FontSet, caps: bool, f: impl FnOnce(&TextItems<'_>, &Budget<'_>) -> T) -> T {
@@ -845,33 +852,93 @@ fn small_caps_and_the_last_resort() {
     }
 }
 
-/// 書体の選びと並びの順の覚えは、太さと、もとの字ごと。
+/// 太さ・幅・傾きの印だけを替えた書体。
+fn styled_font(family: &str, style: &str, (weight, width, italic): (u16, u16, bool), chars: &str) -> FontBuilder {
+    let selection = if italic { 0x01 } else { 0x40 };
+    let table = Os2 { weight, width, selection, x_height: 500, cap_height: 700, ..Os2::default() };
+    char_font(family, style, weight, chars).table(b"OS/2", os2(&table))
+}
+
+/// 書体の選びと並びの順の覚えは、太さ・幅・傾きごと。
 #[test]
-fn picks_are_remembered_by_weight_and_letters() {
+fn picks_are_remembered_by_weight_width_and_slope() {
+    type Change = ((u16, u16, bool), fn(&mut TextStyle));
+    let changes: [Change; 3] = [
+        ((700, 5, false), |s| s.weight = 700.0),
+        ((400, 3, false), |s| s.stretch = 75.0),
+        ((400, 5, true), |s| s.posture = Posture::Italic),
+    ];
+    for (other, change) in changes {
+        let set = font_set(&[
+            char_font("Main", "Regular", 400, "a"),
+            styled_font("Fall", "Regular", (400, 5, false), "漢Ж"),
+            styled_font("Fall", "Other", other, "x"),
+            char_font("Other", "Regular", 400, "字жЖ"),
+        ]);
+        let look = |changed: [bool; 2], caps: CapsVariant, text: &str| {
+            let mut doc = Doc::default();
+            for changed in changed {
+                let s = doc.style(&["Main", "Fall"], "", |s| {
+                    s.caps = caps;
+                    if changed {
+                        change(s);
+                    }
+                });
+                doc.text(s, text);
+            }
+            let all = |i: &TextItems<'_>, _: &Budget<'_>| {
+                i.items.as_slice().iter().map(|i| (i.face.0, i.beside)).collect::<Vec<_>>()
+            };
+            with(&doc, &set, false, all)
+        };
+        // 替えた方の家族の書体は「漢」を持たないので、「漢」を描くふつうの書体は、並びの外
+        let (first, then) = ([(1, beside::AFTER), (3, 0)], [(1, 0), (3, 0)]);
+        assert_eq!(look([false, true], CapsVariant::Normal, "漢字"), [first, then].concat(), "{other:?}");
+        assert_eq!(look([true, false], CapsVariant::Normal, "漢字"), [then, first].concat(), "{other:?}");
+        assert_eq!(look([false, true], CapsVariant::SmallCaps, "ж"), [(1, 0), (3, 0)], "{other:?}");
+        assert_eq!(look([true, false], CapsVariant::SmallCaps, "ж"), [(3, 0), (1, 0)], "{other:?}");
+    }
+}
+
+/// 小型の大文字の書体の選びの覚えは、もとの字・写した字・家の並び・`font-variant-caps` の値ごと：1 つだけが違う 2 つを続けて選ぶ。
+#[test]
+fn small_caps_picks_are_remembered_by_everything() {
     let set = font_set(&[
-        char_font("Main", "Regular", 400, "aσ"),
-        char_font("Fall", "Regular", 400, "漢Ж"),
-        char_font("Fall", "Bold", 700, "x"),
-        char_font("Other", "Regular", 400, "字жЖς"),
+        char_font("Main", "Regular", 400, "a"),
+        char_font("Fall", "Regular", 400, "σIЖ"),
+        char_font("Other", "Regular", 400, "ςİЖΣ"),
     ]);
-    let look = |weights: [f64; 2], caps: CapsVariant, way: CapsWay, text: &str| {
+    // 家の並び・言語・値・字
+    type Side<'a> = (&'a [&'a str], &'a str, CapsVariant, &'a str);
+    let look = |sides: [Side<'_>; 2], way: fn(CapsQuery) -> CapsWay| {
         let mut doc = Doc::default();
-        for weight in weights {
-            let s = doc.style(&["Main", "Fall"], "", |s| (s.weight, s.caps) = (weight, caps));
+        for (families, lang, caps, text) in sides {
+            let s = doc.style(families, lang, |s| s.caps = caps);
             doc.text(s, text);
         }
-        with_way(&doc, &set, way, |i, _| i.items.as_slice().iter().map(|i| (i.face.0, i.beside)).collect::<Vec<_>>())
+        let b = budget();
+        let none = FamilyNames::new(&b);
+        let mut selector =
+            FontSelector::new(&b, &set, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
+        let items =
+            TextItems::new(&b, &doc.input(), &set, &mut selector, &mut StyleBook::new(&b), |q| Ok(way(q))).unwrap();
+        items.items.as_slice().iter().map(|i| i.face.0).collect::<Vec<_>>()
     };
-    // 太字の家族の書体は「漢」を持たないので、「漢」を描く細い書体は、並びの外
-    let usual = look([400.0, 700.0], CapsVariant::Normal, CapsWay::Own, "漢字");
-    assert_eq!(usual, [(1, beside::AFTER), (3, 0), (1, 0), (3, 0)]);
-    let small = look([400.0, 700.0], CapsVariant::SmallCaps, CapsWay::Synthetic, "ж");
-    assert_eq!(small, [(1, 0), (3, 0)]);
-    let small = look([700.0, 400.0], CapsVariant::SmallCaps, CapsWay::Synthetic, "ж");
-    assert_eq!(small, [(3, 0), (1, 0)]);
-    // 大文字は同じでも、もとの字が違えば別に選ぶ
-    let greek = look([400.0, 400.0], CapsVariant::SmallCaps, CapsWay::Own, "σς");
-    assert_eq!(greek.iter().map(|i| i.0).collect::<Vec<_>>(), [0, 3, 0, 3]);
+    let (small, all) = (CapsVariant::SmallCaps, CapsVariant::AllSmallCaps);
+    let (fall, both): (&[&str], &[&str]) = (&["Main", "Fall"], &["Main", "Fall", "Other"]);
+    let other: &[&str] = &["Main", "Other"];
+    let own: fn(CapsQuery) -> CapsWay = |_| CapsWay::Own;
+    let made: fn(CapsQuery) -> CapsWay = |_| CapsWay::Synthetic;
+    let by_caps = |q: CapsQuery| if q.caps == CapsVariant::SmallCaps { CapsWay::Own } else { CapsWay::Synthetic };
+    for (what, a, b, way, [x, y]) in [
+        ("もとの字", (both, "", small, "σ"), (both, "", small, "ς"), own, [1, 2]),
+        ("写した字", (both, "", small, "i"), (both, "tr", small, "i"), made, [1, 2]),
+        ("並び", (fall, "", small, "ж"), (other, "", small, "ж"), made, [1, 2]),
+        ("値", (both, "", small, "σ"), (both, "", all, "σ"), by_caps, [1, 2]),
+    ] {
+        assert_eq!(look([a, b], way), [x, y], "{what}");
+        assert_eq!(look([b, a], way), [y, x], "{what}");
+    }
 }
 
 /// 太さと角度の境は、続けて組むかと同じく f32 で見る（500.00001 は 500 と同じ）。
@@ -981,6 +1048,113 @@ fn work_does_not_follow_the_names() {
         assert!(long - short < 2 * 100_000 * 30, "{kind}：{short} {long}");
         assert!(short < 2_000 * 3_000, "{kind}：1 字あたり {}", short / 2_000);
     }
+}
+
+/// 中止の印。見られるたびに時計を読み、前に見られてからの間を並べる。
+struct Gaps {
+    all: Mutex<(Instant, Vec<Duration>)>,
+}
+
+impl Gaps {
+    fn new() -> Gaps {
+        Gaps { all: Mutex::new((Instant::now(), Vec::with_capacity(1 << 14))) }
+    }
+}
+
+impl Cancel for Gaps {
+    fn cancelled(&self) -> bool {
+        let mut all = self.all.lock().unwrap();
+        let gap = all.0.elapsed();
+        all.1.push(gap);
+        all.0 = Instant::now();
+        false
+    }
+}
+
+/// 中止を見ずに回る間が、入力の長さで延びない。払い忘れたループは手間の数にも [`Budget::max_spend`] にも出ないので、時計で見る（時計に依るので、
+/// ふだんは回さない。区切り・正規化・約物の印の払いを変えたら、手で回す）。
+#[test]
+#[ignore = "手で回す：cargo test -p sumie --lib -- --ignored text::item::tests::gaps_between_checks --nocapture --test-threads 1"]
+fn gaps_between_checks() {
+    let marks = "\u{301}";
+    let units = [
+        "a",
+        "a漢",
+        marks,
+        "\u{200b}",
+        "\u{3164}",
+        "\u{1100}",
+        "가\u{302e}",
+        "\u{e48}",
+        "\u{e33}",
+        "「",
+        "」、",
+        "(",
+        ")",
+        "\u{1f1e6}",
+        "\u{200d}",
+        "\u{3b7}\u{301}",
+        "\u{fb01}",
+        " ",
+        "\u{2009}",
+    ];
+    let set = fonts();
+    // 字・大文字の値・feature の並び（同じ名前か、違う名前か）
+    let longest = |unit: &str, last: &str, caps: CapsVariant, list: Option<bool>, n: usize, enough: Duration| {
+        let mut doc = Doc::default();
+        if let Some(same) = list {
+            let tag = |k: usize| if same { *b"kern" } else { (k as u32).to_be_bytes() };
+            doc.features = (0..n).map(|k| FeatureValue { tag: Tag(tag(k)), value: 1 }).collect();
+        }
+        let to = doc.features.len() as u32;
+        let s = doc.style(&["Main", "Fall"], "", |s| (s.caps, s.features) = (caps, TextRange { from: 0, to }));
+        let count = if list.is_some() { 1 } else { n / unit.chars().count() };
+        doc.text(s, &(unit.repeat(count) + last));
+        let one = || {
+            let gaps = Gaps::new();
+            let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &gaps);
+            let none = FamilyNames::new(&b);
+            let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+            let (mut selector, mut book) = (FontSelector::new(&b, &set, fallbacks), StyleBook::new(&b));
+            let input = doc.input();
+            let way = |_| Ok(CapsWay::Synthetic);
+            let items = TextItems::new(&b, &input, &set, &mut selector, &mut book, way).unwrap();
+            let (mut normalizer, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
+            for i in items.items.as_slice() {
+                let _ = items.normalize(&input, i, OPEN_TYPE, &mut normalizer, &mut out).unwrap();
+            }
+            trimmed(&b, &input, &mut book, |_| PunctShapes::new(|_| Ok(None))).unwrap();
+            gaps.cancelled();
+            gaps.all.lock().unwrap().1.clone()
+        };
+        // 同じ入力なら、k 番目の間はいつも同じ仕事。機械の混みを除くため、間ごとに、何度か回したうちのいちばん短いものを取る。`enough` を
+        // 切るまで回す（ほんとうに長ければ、何度回しても切らない）
+        let mut best = one();
+        for run in 1..15 {
+            if run >= 4 && best.iter().all(|&gap| gap < enough) {
+                break;
+            }
+            let next = one();
+            assert_eq!(best.len(), next.len());
+            best.iter_mut().zip(next).for_each(|(a, b)| *a = (*a).min(b));
+        }
+        best.into_iter().max().unwrap()
+    };
+    let small = CapsVariant::SmallCaps;
+    let texts = units.iter().flat_map(|&u| [(u, "", CapsVariant::Normal, None), (u, "a", small, None)]);
+    let lists = [true, false].map(|same| ("「", "", CapsVariant::Normal, Some(same)));
+    let mut long = vec![];
+    for (unit, last, caps, list) in lists.into_iter().chain(texts) {
+        let n = if list.is_some() { 200_000 } else { 50_000 };
+        let short = longest(unit, last, caps, list, n, Duration::from_millis(2));
+        let enough = short * 3 / 2 + Duration::from_micros(500);
+        let more = longest(unit, last, caps, list, 4 * n, enough);
+        println!("{unit:?} {last:?} {caps:?} {list:?}：{short:?} {more:?}");
+        if more >= enough {
+            long.push((unit, last, caps, list, short, more));
+        }
+    }
+    assert!(long.is_empty(), "{long:#?}");
 }
 
 /// 小さな文の手間を、数のまま照らす（払いの抜けを見つけるため）。
