@@ -21,7 +21,7 @@ use crate::error::Stage;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
 use crate::font::sfnt::Tag;
-use crate::font::spec::CjkLang;
+use crate::font::spec::{AxisValue, CjkLang};
 use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, TextRendering};
 use crate::text::tests::{Doc, budget, digest, every_char, font_set};
 use crate::text::trim::{PunctShapes, trimmed};
@@ -1071,45 +1071,58 @@ impl Cancel for Gaps {
     }
 }
 
+/// [`gaps_between_checks`] の、長くする所：字か、置き場の並び（同じものの続きか、違うものか）。
+#[derive(Debug, Clone, Copy)]
+enum Long {
+    Chars,
+    Features { same: bool },
+    Axes { same: bool },
+    Names { same: bool },
+    Lang,
+}
+
 /// 中止を見ずに回る間が、入力の長さで延びない。払い忘れたループは手間の数にも [`Budget::max_spend`] にも出ないので、時計で見る（時計に依るので、
 /// ふだんは回さない。区切り・正規化・約物の印の払いを変えたら、手で回す）。
+///
+/// 見つかるのは、長い方（字 200,000・並び 800,000）で、短い方の間の 1.5 倍 ＋ 0.5 ms を超えて延びる忘れだけ。1 字に 1 ns ほどの軽いループの
+/// 忘れは、この長さでは 1 ms に満たないので見つからない。
 #[test]
 #[ignore = "手で回す：cargo test -p sumie --lib -- --ignored text::item::tests::gaps_between_checks --nocapture --test-threads 1"]
 fn gaps_between_checks() {
-    let marks = "\u{301}";
+    #[rustfmt::skip]
     let units = [
-        "a",
-        "a漢",
-        marks,
-        "\u{200b}",
-        "\u{3164}",
-        "\u{1100}",
-        "가\u{302e}",
-        "\u{e48}",
-        "\u{e33}",
-        "「",
-        "」、",
-        "(",
-        ")",
-        "\u{1f1e6}",
-        "\u{200d}",
-        "\u{3b7}\u{301}",
-        "\u{fb01}",
-        " ",
-        "\u{2009}",
+        "a", "a漢", "\u{301}", "\u{200b}", "\u{3164}", "\u{1100}", "가\u{302e}", "\u{e48}", "\u{e33}", "「", "」、", "(", ")", "\u{1f1e6}",
+        "\u{200d}", "\u{3b7}\u{301}", "\u{fb01}", " ", "\u{2009}", "|a", "¦a", "\u{3b1}\u{301}\u{3b9}",
     ];
     let set = fonts();
-    // 字・大文字の値・feature の並び（同じ名前か、違う名前か）
-    let longest = |unit: &str, last: &str, caps: CapsVariant, list: Option<bool>, n: usize, enough: Duration| {
+    let longest = |unit: &str, lang: &str, caps: CapsVariant, aat: bool, long: Long, n: usize, enough: Duration| {
         let mut doc = Doc::default();
-        if let Some(same) = list {
-            let tag = |k: usize| if same { *b"kern" } else { (k as u32).to_be_bytes() };
-            doc.features = (0..n).map(|k| FeatureValue { tag: Tag(tag(k)), value: 1 }).collect();
+        let name = |same: bool, k: usize| if same { *b"wght" } else { (k as u32).to_be_bytes() };
+        match long {
+            Long::Features { same } => {
+                doc.features = (0..n).map(|k| FeatureValue { tag: Tag(name(same, k)), value: 1 }).collect();
+            }
+            Long::Axes { same } => {
+                let axis = |k| AxisValue { axis: Tag(name(same, k)), pad: [0; 4], value: 1.0 };
+                doc.axes = (0..n).map(axis).collect();
+            }
+            _ => {}
         }
-        let to = doc.features.len() as u32;
-        let s = doc.style(&["Main", "Fall"], "", |s| (s.caps, s.features) = (caps, TextRange { from: 0, to }));
-        let count = if list.is_some() { 1 } else { n / unit.chars().count() };
-        doc.text(s, &(unit.repeat(count) + last));
+        // 名前と札は、長さをバイトでそろえる
+        let families: Vec<String> = match long {
+            Long::Names { same } => {
+                (0..n / 8).map(|k| if same { "Nowhere".into() } else { format!("n{k:07}") }).collect()
+            }
+            _ => vec!["Main".into(), "Fall".into()],
+        };
+        let families: Vec<&str> = families.iter().map(String::as_str).collect();
+        let lang = if matches!(long, Long::Lang) { "ab-".repeat(n / 3) } else { lang.into() };
+        let whole = |n: usize| TextRange { from: 0, to: n as u32 };
+        let (axes, features) = (whole(doc.axes.len()), whole(doc.features.len()));
+        let s = doc.style(&families, &lang, |s| (s.caps, s.axes, s.features) = (caps, axes, features));
+        let count = if matches!(long, Long::Chars) { n / unit.chars().count() } else { 1 };
+        doc.text(s, &unit.repeat(count));
+        doc.text(s, "a");
         let one = || {
             let gaps = Gaps::new();
             let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &gaps);
@@ -1121,7 +1134,7 @@ fn gaps_between_checks() {
             let items = TextItems::new(&b, &input, &set, &mut selector, &mut book, way).unwrap();
             let (mut normalizer, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&input, i, OPEN_TYPE, &mut normalizer, &mut out).unwrap();
+                let _ = items.normalize(&input, i, Ways { aat, thai: !aat }, &mut normalizer, &mut out).unwrap();
             }
             trimmed(&b, &input, &mut book, |_| PunctShapes::new(|_| Ok(None))).unwrap();
             gaps.cancelled();
@@ -1140,21 +1153,26 @@ fn gaps_between_checks() {
         }
         best.into_iter().max().unwrap()
     };
-    let small = CapsVariant::SmallCaps;
-    let texts = units.iter().flat_map(|&u| [(u, "", CapsVariant::Normal, None), (u, "a", small, None)]);
-    let lists = [true, false].map(|same| ("「", "", CapsVariant::Normal, Some(same)));
-    let mut long = vec![];
-    for (unit, last, caps, list) in lists.into_iter().chain(texts) {
-        let n = if list.is_some() { 200_000 } else { 50_000 };
-        let short = longest(unit, last, caps, list, n, Duration::from_millis(2));
+    let (usual, small) = (CapsVariant::Normal, CapsVariant::SmallCaps);
+    let lists = [true, false].into_iter().flat_map(|same| {
+        [Long::Features { same }, Long::Axes { same }, Long::Names { same }].map(|long| ("「", "", usual, false, long))
+    });
+    let texts = units.iter().flat_map(|&u| {
+        [(u, "", usual, false), (u, "el", small, false), (u, "", usual, true)]
+            .map(|(u, l, c, a)| (u, l, c, a, Long::Chars))
+    });
+    let mut bad = vec![];
+    for (unit, lang, caps, aat, long) in lists.chain([("「", "", usual, false, Long::Lang)]).chain(texts) {
+        let n = if matches!(long, Long::Chars) { 50_000 } else { 200_000 };
+        let short = longest(unit, lang, caps, aat, long, n, Duration::from_millis(2));
         let enough = short * 3 / 2 + Duration::from_micros(500);
-        let more = longest(unit, last, caps, list, 4 * n, enough);
-        println!("{unit:?} {last:?} {caps:?} {list:?}：{short:?} {more:?}");
+        let more = longest(unit, lang, caps, aat, long, 4 * n, enough);
+        println!("{unit:?} {lang:?} {caps:?} {aat} {long:?}：{short:?} {more:?}");
         if more >= enough {
-            long.push((unit, last, caps, list, short, more));
+            bad.push((unit, lang, caps, aat, long, short, more));
         }
     }
-    assert!(long.is_empty(), "{long:#?}");
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// 小さな文の手間を、数のまま照らす（払いの抜けを見つけるため）。

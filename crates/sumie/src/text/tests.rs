@@ -13,6 +13,7 @@ use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::error::Stage;
 use crate::font::set::{FontKey, FontSet, FontSource};
+use crate::font::spec::AxisValue;
 use crate::limits::FontLimits;
 
 pub(crate) fn budget() -> Budget<'static> {
@@ -76,6 +77,7 @@ pub(crate) struct Doc {
     names: Vec<u8>,
     name_ends: Vec<u32>,
     langs: Vec<u8>,
+    pub(crate) axes: Vec<AxisValue>,
     pub(crate) features: Vec<FeatureValue>,
 }
 
@@ -122,7 +124,7 @@ impl Doc {
             names: &self.names,
             name_ends: &self.name_ends,
             langs: &self.langs,
-            axes: &[],
+            axes: &self.axes,
             features: &self.features,
         }
     }
