@@ -14,10 +14,11 @@ use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
-/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数。仮の値で、O・K・H が 787 書体の最大に余裕を付けて決め直す）。
+/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数）。手元の 787 書体の最大は、1 字あたり
+/// 1,093 歩（8 字の区切り。DecoType Nastaleeq Urdu）と 729 歩（200 字）で、AAT は 429 歩。
 pub(crate) const STEPS_PER_CHAR: u64 = 1024;
 pub(crate) const STEPS_BASE: u64 = 1 << 14;
-/// 字形の数の頭打ち：字の数 × これ ＋ [`GLYPHS_BASE`]（同じく版に入る仮の値）。
+/// 字形の数の頭打ち：字の数 × これ ＋ [`GLYPHS_BASE`]（同じく版に入る）。
 pub(crate) const GLYPHS_PER_CHAR: u64 = 32;
 pub(crate) const GLYPHS_BASE: u64 = 1 << 10;
 
