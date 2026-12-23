@@ -150,7 +150,8 @@ fn tables_are_exact_and_built_in_the_frame_of_the_geometry() {
                 if later {
                     // 中身の外接矩形は (9, 8)〜(39, 33)、filter の領域は既定（−10%・120%）
                     let unit = if obb { [9.0, 8.0, 30.0, 25.0] } else { [0.0, 0.0, 1.0, 1.0] };
-                    assert!(near(cx.unit, unit), "{name}：{:?}", cx.unit);
+                    // 表を持たない feDisplacementMap は、単位の欄を区域を決める段で使い回す（`filter::disp`）
+                    assert!(p.kind == filter::K_DISP || near(cx.unit, unit), "{name}：{:?}", cx.unit);
                     assert!(near(cx.region, [6.0, 5.5, 42.0, 35.5]), "{name}：{:?}", cx.region);
                 }
                 if p.kind == filter::K_LIGHT {

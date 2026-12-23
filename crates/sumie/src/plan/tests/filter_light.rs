@@ -311,7 +311,8 @@ fn deciding_the_frames_restores_what_it_borrows() {
             lit += 1;
             most = most.max(paid * 100 / bound);
             for (p, q) in ps.iter().zip(&before) {
-                let mut p = PlanPrim { crop: q.crop, ..*p };
+                // `zone` は幾何の段の層の箱（[`crate::filter::disp::layer`]）で、このあとはどの段も読まない
+                let mut p = PlanPrim { crop: q.crop, zone: q.zone, ..*p };
                 match p.kind {
                     K_LIGHT => p.tile = q.tile,
                     K_RASTER => p.sample = q.sample,
