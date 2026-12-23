@@ -6,7 +6,7 @@
 //!
 //! - `gen-unicode`：書き出す。書いたあと、組み直して `--check` を流す（照らすのは組み込んだライブラリなので）
 //! - `gen-unicode --check`：コミットした表が作り直したものと同じか。さらに、組み込んだライブラリの答えを、全部の字の属性・公式の
-//!   試験（GraphemeBreakTest・NormalizationTest の全件）と照らす
+//!   試験（GraphemeBreakTest・NormalizationTest・BidiTest・BidiCharacterTest の全件）と照らす
 //!
 //! 表は使うものだけを出す。元のデータは手元にしかないので、CI では、書いたファイルのダイジェストと
 //! 全部の字の属性のダイジェスト（`DIGESTS.txt`）を、ライブラリの試験が照らす。
@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sumie::fuzzing::{unicode_clusters, unicode_describe, unicode_normalize};
+use sumie::fuzzing::{BidiBase, bidi_levels, bidi_order, unicode_clusters, unicode_describe, unicode_normalize};
 
 use crate::corpus::{arg, check_args, workspace_root};
 
@@ -1258,6 +1258,32 @@ fn bidi_excerpt(src: &Sources) -> Result<String, String> {
     Ok(s)
 }
 
+/// 双方向の公式の試験の全件を、ライブラリと照らす。
+fn check_bidi(src: &Sources) -> Result<(), String> {
+    for (name, tests) in
+        [("BidiTest.txt", bidi_class_tests(src)?), ("BidiCharacterTest.txt", bidi_character_tests(src)?)]
+    {
+        for t in &tests {
+            let base = [BidiBase::Ltr, BidiBase::Rtl, BidiBase::Auto][t.base as usize];
+            let (mut levels, mut order) = (Vec::new(), Vec::new());
+            let paragraph = bidi_levels(&chars_of(&t.chars)?, base, &mut |l| levels.push(l));
+            let paragraph = paragraph.map_err(|e| format!("{e:?}"))?;
+            bidi_order(&levels, &mut |i| order.push(i)).map_err(|e| format!("{e:?}"))?;
+            let shown: Vec<Option<u8>> = levels.iter().zip(&t.levels).map(|(&l, w)| w.map(|_| l)).collect();
+            order.retain(|&i| t.levels.get(i as usize).is_some_and(Option::is_some));
+            if levels.len() != t.levels.len()
+                || shown != t.levels
+                || order != t.order
+                || t.paragraph.is_some_and(|p| p != u32::from(paragraph))
+            {
+                return t.line.bad(format!("{}：段落 {paragraph}・段 {levels:?}・順 {order:?}", t.row()));
+            }
+        }
+        println!("{name} の {} 件が全部合った", tests.len());
+    }
+    Ok(())
+}
+
 fn chars_of(v: &[u32]) -> Result<Vec<char>, String> {
     v.iter().map(|&x| char::from_u32(x).ok_or_else(|| format!("代用符号位置 {x:04X}"))).collect()
 }
@@ -1332,7 +1358,7 @@ fn check_library(src: &Sources, ucd: &Ucd) -> Result<(), String> {
         others += 1;
     }
     println!("NormalizationTest.txt の {} 件（NFC・NFD）と、部 1 にない {others} 字が全部合った", tests.len());
-    Ok(())
+    check_bidi(src)
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {

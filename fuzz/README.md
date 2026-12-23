@@ -26,6 +26,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `shape_item` | 組版の区切りと、組む前の正規化。入力のバイトから、書体の集まり（多くて 4）・代わりの並び・`text` 1 つ分の文（値の組 1〜6 つ。名前・太さ・傾き・言語・小型の大文字・約物の詰め・字間・`x` の付いた字・倍率が 1 でない節の頭）を組む（`sumie_testkit::font_gen::item::item_case`）。文字の種類の区切り・まとまりごとの書体と足りないもの・区切りの境・隣のまとまりも組む印・合わせ直すかの印・詰める約物（幅を決める feature も）・合成の印が、別の書き方の答えと同じ・正規化のあとの字がもとの字と正準に同じで、字形が書体の `cmap`（か、古いタイ文字の形）のとおり（なければ印つき）・1 回の払い・返しすぎ | `sumie::fuzzing::shape_items` |
 | `font_var` | 可変の書体の座標・高さ・送り・点の差分（`fvar`・`avar`・`gvar`・`HVAR`・`MVAR`）。入力の終わりの 20 バイトが書体の指定（太さ・幅・傾き・大きさ・代わりの書体か・`font-variation-settings` 2 つまで）で、1 件で最初の書体の 24 字形まで。座標の番号が（書体, 座標）と 1 対 1・指定を逆の順に読んでも同じ答え・既定の実体が差分なしと同じ・1 回の払い・返しすぎ・1 字形の手間が上限の内・どの答えも仕様から別に書いた読み（`sumie_testkit::font_gen::naive_var`）と同じ | `sumie::fuzzing::font_variations` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
+| `bidi` | 双方向（UAX #9）の段と見た目の順（M6 の単位 B）。頭の 2 バイトは旗（手間の上限・読み方・段落の向き）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びか、段の並びとして読む。段が、規則を逐語に当てる別の口と同じ（192 字まで）・見た目の順が並べ替えになっていて、段ごとに裏返す別の口と同じ（512 個まで）・段の深さ・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::bidi_ops` |
 | `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K）。頭の 3 バイトで求める feature・大きさ・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形が増えない・消した字形が残らない・まとまりが順に並び、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
 | `text_layout` | 字の位置（割り当て・並べ方・`text-anchor`・`textLength`）。入力のバイトから、字・要素の入れ子と位置の並び・組んだ結果（合字・記号・負の送りを含む）を作る。頭の 1 バイトは旗（手間の上限・でたらめな数・長い文・深い入れ子・前提を破った範囲）で、2 バイト目は手間の上限か、文の頭の空白の形。かけらとまとまりがすき間なく全部を覆うこと・数が有限・1 回の払い・手間と確保が見積もりの内・くり返しても位置と印のビットまで同じ・段 × 字の素朴な求め方と同じかけら・まとまり・字形の位置・区切りの大きさ（ふつうの大きさの数で、512 字・96 要素・`spacingAndGlyphs` 16 個・1 万倍の伸びまで。手間の上限で止まったものと、前提を破った範囲は照らさない。後のほうは、数が有限・払い・返しすぎだけを見る） | `sumie::fuzzing::text_layout_ops` |
 
@@ -48,6 +49,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 `cargo test -p sumie --test mutate_font_var -- --ignored write_var_seeds`）。
 `unicode` の種は `crates/sumie/tests/mutate_unicode.rs` の `seeds` と同じにする（`fuzz_seeds_match_unicode_seeds` が照らす。書き直すのは
 `cargo test -p sumie --test mutate_unicode -- --ignored`）。
+`bidi` の種は `crates/sumie/tests/mutate_bidi.rs` の `seeds` と同じにする（書き直すのは `cargo test -p sumie --test mutate_bidi -- --ignored`）。
 `xml`・`dtd`・`css`・`values`・`document`・`path`・`stroke`・`tree`・`render`・`render_gen`・`font_sfnt` の種は `crates/sumie/tests/mutate.rs` の種つきの変異の試験も使う（`dtd` は DTD の、`css` は
 CSS の目印の字句で変異させる）。`tree`・`render`・`render_gen` の種は、上限を狙って安全に断る種として名前を挙げたもの（`TREE_UNREACHED`・`RENDER_UNREACHED`。いまは無い）を除いて、確かめの終わりまで届く。libFuzzer の既定の長さ（4096 バイト）
 では、長い名前・大きな実体のような長い入力の場合に届かないので、それは `crates/sumie/src/xml/tests.rs` の試験が受け持つ。
@@ -97,6 +99,8 @@ mkdir -p corpus/font_var
 cargo fuzz run -s none font_var corpus/font_var seeds/font_var -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/unicode
 cargo fuzz run -s none unicode corpus/unicode seeds/unicode -- -dict=dict/unicode.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/bidi
+cargo fuzz run -s none bidi corpus/bidi seeds/bidi -- -dict=dict/bidi.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/shape_aat
 cargo fuzz run -s none shape_aat corpus/shape_aat seeds/shape_aat -- -dict=dict/sfnt.dict -max_len=8192 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 ```

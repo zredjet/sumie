@@ -680,8 +680,60 @@ pub(crate) const TEXT_SHARE: u64 = 48;
 
 // B：双方向の段と見た目の順
 /// 右から左の鏡の字を引く手間（字の属性と 2 分の探索。仮。R で校正する）。1 字ずつ引く口は払わないので、呼び手がこれで払う。
-#[allow(dead_code, reason = "B の計算と J が使う")]
 pub(crate) const UNICODE_MIRROR: u64 = 24;
+/// 双方向の計算の、1 字の手間（仮。R で校正する）：種類を引いて囲みの対を見る・制御の字から段を決める・同じ段の区切り 1 つを見る・囲みで
+/// つながった並びに集める・規則を 1 つ当てる（括弧 1 つと比べる手間は 1）・中立の字を決めて段を書く・見た目の順につなぐ。
+pub(crate) const BIDI_CLASS: u64 = 8;
+pub(crate) const BIDI_EXPLICIT: u64 = 8;
+pub(crate) const BIDI_RUN: u64 = 8;
+pub(crate) const BIDI_GATHER: u64 = 8;
+pub(crate) const BIDI_STEP: u64 = 4;
+pub(crate) const BIDI_NEUTRAL: u64 = 8;
+pub(crate) const BIDI_ORDER: u64 = 8;
+
+/// `n` 字の段落の段を決める手間と確保の上限（[`crate::unicode::bidi::levels`]。空の並びに書くとき）。最悪は、どの字も別の段の区切りに
+/// なる並び（囲みの始めと終わり）と、開く括弧が [`crate::unicode::bidi::MAX_BRACKETS`] 個開いたまま、合わない閉じる括弧が続く並び。
+pub(crate) const fn bidi_levels(n: u64) -> (u64, u64) {
+    if n == 0 {
+        return (OP_STEP, 0);
+    }
+    use crate::unicode::bidi::{CHAR_BYTES, MAX_BRACKETS, RUN_BYTES};
+    let brackets = MAX_BRACKETS as u64;
+    let bracket = if UNICODE_MIRROR > brackets { UNICODE_MIRROR } else { brackets };
+    // 規則を当てるのは、結合の記号とアラビア文字・数字・括弧と、終わりの 2 度
+    let each = BIDI_CLASS + BIDI_EXPLICIT + BIDI_RUN + BIDI_GATHER + 5 * BIDI_STEP + 2 * BIDI_NEUTRAL + 3 * OP_STEP;
+    let each = each
+        .saturating_add(bracket)
+        .saturating_add(copy(1))
+        .saturating_add(copy(RUN_BYTES))
+        .saturating_add(copy(CHAR_BYTES));
+    let (open_work, _) = pushes(n, 4);
+    let work = n
+        .saturating_mul(each)
+        .saturating_add(open_work)
+        .saturating_add(fill(n))
+        .saturating_add(4 * ALLOC_STEP + OP_STEP);
+    // 種類・段・段の区切り・並び。開いている囲み（1 字 4 バイトを倍々に）は、種類のほかを取る前に返す
+    let bytes = n.saturating_mul(1 + RUN_BYTES + CHAR_BYTES).saturating_add(grow_cap(0, n));
+    (work, bytes)
+}
+
+/// `n` 個の段から見た目の順を作る手間と確保の上限（[`crate::unicode::bidi::visual_order`]。空の並びに書くとき）。積み上げは、段が必ず
+/// 増えていくので 256 個まで。
+pub(crate) const fn bidi_order(n: u64) -> (u64, u64) {
+    if n == 0 {
+        return (OP_STEP, 0);
+    }
+    use crate::unicode::bidi::GROUP_BYTES;
+    let (_, open) = pushes(if n < 256 { n } else { 256 }, GROUP_BYTES);
+    let each = (2 * BIDI_ORDER + BIDI_STEP + 2 * OP_STEP).saturating_add(copy(GROUP_BYTES).saturating_mul(2));
+    let work = n
+        .saturating_mul(each)
+        .saturating_add(fill(n.saturating_mul(4)).saturating_mul(2))
+        .saturating_add(copy(512 * GROUP_BYTES))
+        .saturating_add(12 * ALLOC_STEP + 2 * OP_STEP);
+    (work, grow_cap(0, n).saturating_mul(8).saturating_add(open))
+}
 
 // M：AAT の並べ替え・挿入・右から左
 

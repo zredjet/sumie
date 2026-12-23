@@ -8,10 +8,13 @@
 //! - 字のまとまりの区切り：[`cluster::clusters`]（UAX #29 の拡張書記素クラスタ）
 //! - 正準の分解と合成・結合の記号の並べ替え：[`norm`]（UAX #15。互換の分解はしない）
 //! - 大文字への写し：[`case::upper`]（1 → 多と、トルコ語・アゼルバイジャン語の i）・小文字 [`case::lower`]・語頭の大文字 [`case::title`]
+//! - 双方向の段と見た目の順：[`bidi`]（UAX #9）
 //!
 //! 長さに比例する仕事をする口（区切り・並べ替え・文字列の分解と合成）は自分で手間を払う。字 1 つを引く口は払わないので、呼び手が
 //! `cost` の係数（「U」・「S」の `UNICODE_CASE`・「B」の `UNICODE_MIRROR`）で払う。
 
+#[allow(dead_code, reason = "Y が使う")]
+pub(crate) mod bidi;
 pub(crate) mod case;
 pub(crate) mod cluster;
 pub(crate) mod norm;

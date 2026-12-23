@@ -12,6 +12,7 @@
     clippy::cast_possible_truncation
 )]
 
+use super::bidi::{Base, CHAR_BYTES, GROUP_BYTES, MAX_BRACKETS, MAX_DEPTH, RUN_BYTES, levels, visual_order};
 use super::case::{CaseLang, MAX_UPPER, lower, title, upper};
 use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
@@ -132,6 +133,174 @@ fn official_normalization_tests() {
         n += 1;
     }
     assert!(n > 500, "{n}");
+}
+
+/// 段落の段と、字ごとの段。
+fn bidi_of(text: &[char], base: Base) -> (u8, Vec<u8>) {
+    let b = budget();
+    let mut out = MVec::new(&b);
+    let paragraph = levels(&b, text, base, &mut out).unwrap();
+    (paragraph, out.as_slice().to_vec())
+}
+
+fn order_of(levels: &[u8]) -> Vec<u32> {
+    let b = budget();
+    let mut out = MVec::new(&b);
+    visual_order(&b, levels, &mut out).unwrap();
+    out.as_slice().to_vec()
+}
+
+#[test]
+fn official_bidi_tests() {
+    let mut n = 0;
+    for l in BIDI.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = l.split(';').collect();
+        let [text, base, paragraph, want, order] = f[..] else { panic!("{l}") };
+        let base = [Base::Ltr, Base::Rtl, Base::Auto][base.parse::<usize>().unwrap()];
+        let (got_paragraph, got) = bidi_of(&codes(text), base);
+        assert!(paragraph.is_empty() || paragraph.parse() == Ok(got_paragraph), "{l}");
+        // `x` は取り除く字
+        let want: Vec<Option<u8>> = want.split(' ').map(|x| x.parse().ok()).collect();
+        assert_eq!(got.len(), want.len(), "{l}");
+        assert!(got.iter().zip(&want).all(|(g, w)| w.is_none_or(|w| w == *g)), "{l}：{got:?}");
+        let order: Vec<u32> = order.split_ascii_whitespace().map(|x| x.parse().unwrap()).collect();
+        let kept: Vec<u32> = order_of(&got).into_iter().filter(|&i| want[i as usize].is_some()).collect();
+        assert_eq!(kept, order, "{l}");
+        n += 1;
+    }
+    assert!(n > 900, "{n}");
+}
+
+/// 公式の試験にない決め（取り除く字の段・途中の段落の区切り・上限）と、規則ごとの例。大文字はヘブライ文字、
+/// `0`〜`9` は数字のまま、決まった記号は制御の字。
+#[test]
+fn bidi_rules() {
+    let text = |t: &str| -> Vec<char> {
+        t.chars()
+            .map(|c| match c {
+                'A'..='Z' => char::from_u32(0x5d0 + u32::from(c) - 0x41).unwrap(),
+                '«' => '\u{202b}', // RLE
+                '‹' => '\u{202a}', // LRE
+                '¤' => '\u{202e}', // RLO
+                '»' => '\u{202c}', // PDF
+                '<' => '\u{2067}', // RLI
+                '>' => '\u{2066}', // LRI
+                '?' => '\u{2068}', // FSI
+                '=' => '\u{2069}', // PDI
+                '~' => '\u{200d}', // ZWJ（BN）
+                '^' => '\u{301}',  // NSM
+                '¶' => '\u{2029}',
+                c => c,
+            })
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    for (t, base, want) in [
+        ("", Base::Auto, "0:"),
+        ("ab 12", Base::Auto, "0:00000"),
+        ("ab 12", Base::Rtl, "1:22222"),
+        ("AB 12, c", Base::Auto, "1:11122112"),
+        // P2：囲みの中は見ない。FSI は中の強い字で決まる（なければ左から右）
+        ("<a=B", Base::Auto, "1:1411"),
+        ("?A=a", Base::Auto, "0:0100"),
+        ("?1=a", Base::Auto, "0:0200"),
+        ("?>A=a=A", Base::Auto, "1:1252211"),
+        // L1：終わりと区切りの前の空白
+        ("aB ", Base::Rtl, "1:211"),
+        ("Ab ", Base::Rtl, "1:121"),
+        ("aB<c >", Base::Rtl, "1:211411"),
+        ("a «B »", Base::Ltr, "0:000100"),
+        ("aB «C ", Base::Ltr, "0:011110"),
+        ("aB \tC ", Base::Ltr, "0:010010"),
+        // `x` か `y` で改行した塊は、囲みで包んで渡す（行の端の約物が反対の端へ移らない）
+        ("<AB !=<cd ,=", Base::Rtl, "1:133331144331"),
+        // X9：取り除く字は、前の残る字の段、頭では次の残る字の段、それもなければ段落の段
+        ("~A~b~", Base::Ltr, "0:11100"),
+        ("«»~", Base::Rtl, "1:111"),
+        ("«~A»b", Base::Ltr, "0:11110"),
+        // N0：括弧の中の段落の向きの字・前の文脈・付いた記号・正準に同じ括弧・囲みをまたぐ対
+        ("a(B)c", Base::Rtl, "1:21112"),
+        ("A (b) c", Base::Ltr, "0:1000000"),
+        ("A(b)^ C", Base::Rtl, "1:1121111"),
+        ("a(<B=)C", Base::Rtl, "1:2113111"),
+        ("A\u{2329}b\u{3009}", Base::Ltr, "0:1000"),
+        // 途中の段落の区切りは、開いているものを全部閉じる
+        ("a¤b¶c=d", Base::Ltr, "0:0010000"),
+    ] {
+        let (paragraph, got) = bidi_of(&text(t), base);
+        let got = format!("{paragraph}:{}", got.iter().map(u8::to_string).collect::<String>());
+        if got != want {
+            wrong.push(format!("{t}：{got}（{want} のはず）"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // 深さの上限：62 回の RLE で段は 123、もう 1 回で 125、その先は変わらない。数字は 1 つ深くなる
+    for (n, want) in [(62, 124), (63, MAX_DEPTH + 1), (64, MAX_DEPTH + 1), (1000, MAX_DEPTH + 1)] {
+        let t = "«".repeat(n) + "1" + &"»".repeat(n) + "a";
+        let got = bidi_of(&text(&t), Base::Ltr).1;
+        assert_eq!((got[n], got[2 * n + 1]), (want, 0), "{n}");
+    }
+    // 括弧の積み上げ：63 個の入れ子までは対を使い、64 個では 1 つも使わない
+    for (n, want) in [(MAX_BRACKETS, 0), (MAX_BRACKETS + 1, 1)] {
+        let t = "A".to_string() + &"(".repeat(n) + "b" + &")".repeat(n) + "C";
+        assert_eq!(bidi_of(&text(&t), Base::Ltr).1[1], 0, "{n}");
+        let t = "A".to_string() + &"(".repeat(n) + "bC" + &")".repeat(n) + "D";
+        assert_eq!(bidi_of(&text(&t), Base::Ltr).1[n + 3], want, "{n}");
+    }
+}
+
+#[test]
+fn visual_orders() {
+    for (levels, want) in [
+        (&[][..], &[][..]),
+        (&[0, 0, 0], &[0, 1, 2]),
+        (&[1, 1, 1], &[2, 1, 0]),
+        (&[0, 1, 1, 0], &[0, 2, 1, 3]),
+        (&[1, 2, 2, 1], &[3, 1, 2, 0]),
+        (&[0, 2, 1, 2, 0], &[0, 3, 2, 1, 4]),
+        (&[2, 2, 3, 3, 2], &[0, 1, 3, 2, 4]),
+        (&[3, 0, 3, 3], &[0, 1, 3, 2]),
+        (&[5, 4, 2, 5, 5], &[0, 1, 2, 4, 3]),
+        (&[1, 3, 2, 3, 1], &[4, 1, 2, 3, 0]),
+    ] {
+        assert_eq!(order_of(levels), want, "{levels:?}");
+    }
+}
+
+/// 手間と確保が、どの長さでも `cost` の式の内（短い並びの、最小の容量や決まった分を含む）。
+#[test]
+fn bidi_within_estimates() {
+    // 大きさが変わると、見積もりが変わる（D2）
+    assert_eq!((size_of::<Bidi>(), RUN_BYTES, CHAR_BYTES, GROUP_BYTES), (1, 16, 12, 12));
+    let scan = "(".repeat(MAX_BRACKETS) + &"]".repeat(200);
+    let isolates = "\u{2067}\u{2069}\u{2068}a".repeat(60);
+    let texts = [scan, "\u{2068}".repeat(200), isolates, "(".repeat(200), "\u{5d0}\u{202a}a\u{202c}".repeat(60)];
+    for t in &texts {
+        let t: Vec<char> = t.chars().collect();
+        for n in (0..=20).chain([63, 64, 65, 200]) {
+            for base in [Base::Ltr, Base::Auto] {
+                let b = budget();
+                let mut out = MVec::new(&b);
+                levels(&b, &t[..n], base, &mut out).unwrap();
+                let (work, bytes) = cost::bidi_levels(n as u64);
+                assert!(b.work() <= work && b.peak() <= bytes, "{n}：{}・{} > {work}・{bytes}", b.work(), b.peak());
+                let b2 = budget();
+                let mut order = MVec::new(&b2);
+                visual_order(&b2, out.as_slice(), &mut order).unwrap();
+                let (work, bytes) = cost::bidi_order(n as u64);
+                assert!(b2.work() <= work && b2.peak() <= bytes, "{n}：{}・{} > {work}・{bytes}", b2.work(), b2.peak());
+            }
+        }
+    }
+    // 段が行き来する並び
+    let zigzag: Vec<u8> = (0..=255).chain((0..=255).rev()).cycle().take(2000).collect();
+    for n in (0..=20).chain([255, 256, 257, 511, 512, 2000]) {
+        let b = budget();
+        let mut order = MVec::new(&b);
+        visual_order(&b, &zigzag[..n], &mut order).unwrap();
+        let (work, bytes) = cost::bidi_order(n as u64);
+        assert!(b.work() <= work && b.peak() <= bytes, "{n}：{}・{} > {work}・{bytes}", b.work(), b.peak());
+    }
 }
 
 /// 規則ごとの例。GB9c は 18.0.0 で、前の子音が要らなくなった（17 までは「つながりの記号・子音」だけでは切れた）。
@@ -636,5 +805,57 @@ fn calibrate() {
                 })
             );
         }
+    }
+}
+
+/// 双方向の手間の係数の目安（1 単位 ≈ 1 ns）：いちばん重い並びごとの、1 字あたりの時間と払った手間。
+#[test]
+#[ignore = "手で回す：cargo test -p sumie --release --lib -- --ignored unicode::tests::calibrate_bidi --nocapture"]
+fn calibrate_bidi() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    const N: usize = 1 << 16;
+    let time = |f: &dyn Fn() -> u64| {
+        let mut best = (f64::MAX, 0);
+        for _ in 0..15 {
+            let t = Instant::now();
+            let work = f();
+            best = (best.0.min(t.elapsed().as_nanos() as f64), work);
+        }
+        format!("{:6.1} ns（払い {:5.1}）", best.0 / N as f64, best.1 as f64 / N as f64)
+    };
+    let scan: String = "(".repeat(MAX_BRACKETS) + &"]".repeat(N);
+    let dive: String = "\u{2067}".repeat(62) + "a" + &"\u{2069}".repeat(62);
+    for (name, t) in [
+        ("英字", "ab "),
+        ("ヘブライ文字", "\u{5d0}\u{5d1} "),
+        ("アラビア文字と数字", "\u{627}1,2% (\u{661}) "),
+        ("囲みの始めだけ", "\u{2068}"),
+        ("囲みの始めと終わり", "\u{2067}\u{2069}"),
+        ("1 字ごとの段", "\u{202b}a\u{202c}b"),
+        ("深い囲み", &dive),
+        ("括弧の対", "(a\u{5d0})"),
+        ("合わない閉じる括弧", &scan),
+        ("結合の記号", "\u{301}"),
+    ] {
+        let text: Vec<char> = t.chars().cycle().take(N).collect();
+        let level = bidi_of(&text, Base::Rtl).1;
+        println!(
+            "{name}\n  段  {}\n  順  {}",
+            time(&|| {
+                let b = budget();
+                let mut out = MVec::new(&b);
+                levels(&b, &text, Base::Rtl, &mut out).unwrap();
+                black_box(out.len());
+                b.work()
+            }),
+            time(&|| {
+                let b = budget();
+                let mut out = MVec::new(&b);
+                visual_order(&b, &level, &mut out).unwrap();
+                black_box(out.len());
+                b.work()
+            })
+        );
     }
 }

@@ -28,6 +28,7 @@ cargo run -p sumie-tools --release -- gen-unicode --check --ucd local/unicode-18
 - 作り直したものが、コミットしたものと同じ
 - 全部の字（1,112,064）の属性が、読んだ元のデータと同じ（表への詰め方と引き方の照らし。元のデータの読みは、作る道と共通）
 - 公式の試験 `GraphemeBreakTest.txt` の全件と、`NormalizationTest.txt` の全件（NFC・NFD の分）に合う。部 1 に載らない字は変わらない
+- 双方向の公式の試験 `BidiTest.txt`（種類の並びを、種類ごとに決めた字に直す）と `BidiCharacterTest.txt` の全件に、段・段落の段・見た目の順が合う
 
 元のデータの読みの取り違えは、書く前に、元のデータの中の別の欄とで照らす：双方向の種類（UnicodeData.txt と DerivedBidiClass.txt）・
 合成の除外（UAX #15 の決めから求めたものと DerivedNormalizationProps.txt）・大文字・小文字・語頭の大文字（写しのある字と

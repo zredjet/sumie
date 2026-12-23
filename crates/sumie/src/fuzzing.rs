@@ -2462,6 +2462,680 @@ pub fn shape_run(
 
 // B：双方向の段と見た目の順
 
+/// [`bidi_ops`] の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BidiOutcome {
+    pub check: Check,
+    /// 数えた確保の山・合計・回数（試験で、ヒープの実際の値と比べる）
+    pub counted_peak: u64,
+    pub charged_total: u64,
+    pub charges: u64,
+    pub work: u64,
+    pub limited: bool,
+    pub cancelled: bool,
+    /// 字（段だけのときは段）の数・いちばん深い段・見た目の順で場所の変わった数・逐語の書き方と照らしたか
+    pub chars: usize,
+    pub deepest: u8,
+    pub moved: usize,
+    pub compared: bool,
+}
+
+/// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・残りを文字列でなく [`BIDI_PICKS`] の番号の並びとして読む・残りを段の並びと
+/// して読む（見た目の順だけを試す）。下の 2 ビットは段落の向き（0：左から右・1：右から左・ほかは初めの強い字）。
+const BIDI_LIMIT: u8 = 0x80;
+const BIDI_PICK: u8 = 0x40;
+const BIDI_LEVELS: u8 = 0x20;
+
+/// 双方向の規則に当たりやすい字（番号で選ぶ）。
+static BIDI_PICKS: [char; 64] = [
+    // 強い字：L・R・AL（多めに）
+    'a', 'b', '漢', '\u{200e}', '\u{5d0}', '\u{5d1}', '\u{200f}', '\u{627}', '\u{628}', '\u{61c}',
+    // 数字と、数字の間・前後の記号
+    '1', '2', '\u{6f1}', '\u{661}', '\u{662}', '\u{66b}', '+', '-', ',', '.', ':', '/', '%', '$', '#',
+    // 結合の記号・何もしない制御の字
+    '\u{301}', '\u{5b0}', '\u{64b}', '\u{200d}', '\u{200b}', '\u{ad}', // 空白・区切り・中立の字
+    ' ', ' ', '\u{3000}', '\t', '\n', '\u{2029}', '!', '&', '\u{fffc}',
+    // 向きを変える制御の字（囲みは多めに）
+    '\u{202a}', '\u{202b}', '\u{202d}', '\u{202e}', '\u{202c}', '\u{202c}', '\u{2066}', '\u{2067}', '\u{2068}',
+    '\u{2069}', '\u{2069}',
+    // 括弧（正準に同じ組・対でない組・鏡になるが括弧でない字を含む）
+    '(', ')', '(', ')', '[', ']', '{', '}', '\u{2329}', '\u{232a}', '\u{3008}', '\u{3009}', '<',
+];
+
+/// 双方向の段と見た目の順（`unicode::bidi`）。頭の 2 バイトは旗と手間の上限、残りは UTF-8（壊れた所は U+FFFD）か、決まった字の番号の
+/// 並びか、段の並び。確かめること：段と順が、UAX #9 の規則を 1 つずつその場で探しながら当てる書き方と同じ・順が並べ替えになっている・
+/// 段が上限を超えない・手間と確保が `cost` の式の内・1 回の払い・返しすぎ。
+pub fn bidi_ops(data: &[u8]) -> BidiOutcome {
+    bidi_ops_with(data, &Never)
+}
+
+/// [`bidi_ops`] を、渡した中止の印で回す。
+pub fn bidi_ops_with(data: &[u8], cancel: &dyn Cancel) -> BidiOutcome {
+    let flags = data.first().copied().unwrap_or(0);
+    let limit = if flags & BIDI_LIMIT != 0 {
+        1u64.checked_shl(u32::from(data.get(1).copied().unwrap_or(0) % 24)).unwrap_or(u64::MAX)
+    } else {
+        1 << 40
+    };
+    let budget = Budget::new(Stage::Build, limit, 1 << 40, cancel);
+    let mut out = BidiOutcome {
+        check: Check::Ok,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        limited: false,
+        cancelled: false,
+        chars: 0,
+        deepest: 0,
+        moved: 0,
+        compared: false,
+    };
+    let r = run_bidi_ops(&budget, data.get(2..).unwrap_or(&[]), flags, &mut out);
+    out.check = match r {
+        Ok(Check::Violation(v)) => Check::Violation(v),
+        Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
+        _ if budget.over_released() || budget.bytes() != 0 => Check::Violation("数えた確保を返し違えた"),
+        _ if budget.max_spend() >= CANCEL_INTERVAL => Check::Violation("1 回の払いが中止の間隔を超えた"),
+        Err(Error::Limit(_)) => {
+            out.limited = true;
+            Check::Ok
+        }
+        Err(Error::Cancelled) => {
+            out.cancelled = true;
+            Check::Ok
+        }
+        Err(_) => Check::Violation("Limit・Cancelled でない誤り"),
+        Ok(c) => c,
+    };
+    (out.charged_total, out.charges) = budget.charged();
+    (out.counted_peak, out.work) = (budget.peak(), budget.work());
+    out
+}
+
+fn run_bidi_ops<'b>(budget: &'b Budget<'b>, data: &[u8], flags: u8, out: &mut BidiOutcome) -> Result<Check, Error> {
+    use crate::unicode::bidi::{Base, MAX_DEPTH, levels, visual_order};
+    let mut found: MVec<'_, u8> = MVec::new(budget);
+    if flags & BIDI_LEVELS != 0 {
+        found.append_slice(data)?;
+    } else {
+        let mut text: MVec<'_, char> = MVec::new(budget);
+        if flags & BIDI_PICK != 0 {
+            for &b in data {
+                text.push(BIDI_PICKS.get(usize::from(b % 64)).copied().unwrap_or('a'))?;
+            }
+        } else {
+            for chunk in data.utf8_chunks() {
+                for c in chunk.valid().chars() {
+                    text.push(c)?;
+                }
+                if !chunk.invalid().is_empty() {
+                    text.push(char::REPLACEMENT_CHARACTER)?;
+                }
+            }
+        }
+        let text = text.as_slice();
+        let base = match flags & 3 {
+            0 => Base::Ltr,
+            1 => Base::Rtl,
+            _ => Base::Auto,
+        };
+        let before = Before::of(budget);
+        let paragraph = levels(budget, text, base, &mut found)?;
+        if !before.within(budget, cost::bidi_levels(text.len() as u64)) {
+            return Ok(Check::Violation("段を決める手間か確保が見積もりを超えた"));
+        }
+        if found.len() != text.len() || paragraph > 1 || found.as_slice().iter().any(|&l| l > MAX_DEPTH + 1) {
+            return Ok(Check::Violation("段の数か、段の深さ"));
+        }
+        if text.len() <= 192 {
+            out.compared = true;
+            let (naive_paragraph, naive) = naive_bidi(budget, text, base)?;
+            if naive_paragraph != paragraph || naive.as_slice() != found.as_slice() {
+                return Ok(Check::Violation("段が、規則を逐語に当てる書き方と違う"));
+            }
+        }
+    }
+    let found = found.as_slice();
+    out.chars = found.len();
+    out.deepest = found.iter().copied().max().unwrap_or(0);
+
+    let mut order = MVec::new(budget);
+    let before = Before::of(budget);
+    visual_order(budget, found, &mut order)?;
+    if !before.within(budget, cost::bidi_order(found.len() as u64)) {
+        return Ok(Check::Violation("見た目の順の手間か確保が見積もりを超えた"));
+    }
+    let mut seen: MVec<'_, bool> = MVec::new(budget);
+    seen.resize_to(found.len(), false)?;
+    for (k, &at) in order.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        match seen.get_mut(at as usize) {
+            Some(x) if !*x => *x = true,
+            _ => return Ok(Check::Violation("見た目の順に、同じ番号が 2 度出るか、範囲の外の番号がある")),
+        }
+        out.moved = out.moved.saturating_add(usize::from(k != at as usize));
+    }
+    if order.len() != found.len() {
+        return Ok(Check::Violation("見た目の順の数"));
+    }
+    if found.len() <= 512 && naive_order(budget, found)?.as_slice() != order.as_slice() {
+        return Ok(Check::Violation("見た目の順が、段ごとに裏返す書き方と違う"));
+    }
+    Ok(Check::Ok)
+}
+
+use crate::unicode::Bidi;
+
+/// 規則を逐語に当てる書き方で、X9 で取り除いた字の段。
+const NAIVE_REMOVED: u8 = u8::MAX;
+
+/// 囲みの始めか（BD8）。
+fn naive_initiator(b: Bidi) -> bool {
+    use Bidi as B;
+    matches!(b, B::Lri | B::Rli | B::Fsi)
+}
+
+/// BD9：囲みの始め `i` と対の PDI の番号を、後ろへ数えながら探す。
+fn naive_matching_pdi(budget: &Budget<'_>, types: &[Bidi], i: usize) -> Result<Option<usize>, Error> {
+    use Bidi as B;
+    let mut open = 1u32;
+    for (k, &b) in types.iter().enumerate().skip(i.saturating_add(1)) {
+        budget.spend(1)?;
+        match b {
+            B::B => break,
+            B::Lri | B::Rli | B::Fsi => open = open.saturating_add(1),
+            B::Pdi => {
+                open = open.saturating_sub(1);
+                if open == 0 {
+                    return Ok(Some(k));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// P2・P3：`from` から `to` の前までの、囲みの外の初めの強い字が右から左か。`stop` なら段落の区切りで止まる（FSI の中）。
+fn naive_first_strong(budget: &Budget<'_>, types: &[Bidi], from: usize, to: usize, stop: bool) -> Result<bool, Error> {
+    use Bidi as B;
+    let mut i = from;
+    while i < to {
+        budget.spend(1)?;
+        let Some(&b) = types.get(i) else { break };
+        match b {
+            B::L => return Ok(false),
+            B::R | B::Al => return Ok(true),
+            B::B if stop => return Ok(false),
+            B::Lri | B::Rli | B::Fsi => {
+                // 対の PDI まで（なければ段落の終わりまで）飛ばす
+                let next = types.iter().skip(i).position(|&b| b == B::B).and_then(|k| k.checked_add(i));
+                match naive_matching_pdi(budget, types, i)?.or(next) {
+                    Some(k) => i = k,
+                    None => break,
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i = i.saturating_add(1);
+    }
+    Ok(false)
+}
+
+/// 積み上げの 1 段（X1）：段・上書きの向き（しなければ ON）・囲みか。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NaiveStatus {
+    level: u8,
+    forced: Bidi,
+    isolate: bool,
+}
+
+impl crate::mem::Plain for NaiveStatus {}
+
+/// 閉じるのを待つ開く括弧（BD16）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NaiveOpen {
+    close: char,
+    at: u32,
+}
+
+impl crate::mem::Plain for NaiveOpen {}
+
+/// 括弧の対（並びの中の番号）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NaivePair {
+    open: u32,
+    close: u32,
+}
+
+impl crate::mem::Plain for NaivePair {}
+
+/// UAX #9 の P2〜L1 を、規則 1 つにつき 1 度ずつ、その場で前後を探しながら当てる（`unicode::bidi::levels` を照らす相手）。段落の途中の
+/// 段落の区切りと、取り除いた字の段は、`unicode::bidi` の頭に書いた決めのとおり。
+fn naive_bidi<'b>(
+    budget: &'b Budget<'b>,
+    text: &[char],
+    base: crate::unicode::bidi::Base,
+) -> Result<(u8, MVec<'b, u8>), Error> {
+    use crate::unicode::{bidi::Base, props};
+    use Bidi as B;
+    let mut original: MVec<'b, B> = MVec::new(budget);
+    for &c in text {
+        budget.spend(cost::UNICODE_PROPS)?;
+        original.push(props(c).bidi())?;
+    }
+    let original = original.as_slice();
+    let paragraph = match base {
+        Base::Ltr => 0,
+        Base::Rtl => 1,
+        Base::Auto => u8::from(naive_first_strong(budget, original, 0, original.len(), false)?),
+    };
+
+    // X1〜X8
+    let mut types: MVec<'b, B> = MVec::new(budget);
+    types.append_slice(original)?;
+    let mut level: MVec<'b, u8> = MVec::new(budget);
+    level.resize_to(text.len(), NAIVE_REMOVED)?;
+    let ground = NaiveStatus { level: paragraph, forced: B::On, isolate: false };
+    let mut stack: MVec<'b, NaiveStatus> = MVec::new(budget);
+    stack.push(ground)?;
+    let (mut overflow_isolates, mut overflow_embeddings, mut valid_isolates) = (0u32, 0u32, 0u32);
+    for (i, &b) in original.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let last = stack.last().copied().unwrap_or(ground);
+        let least = |odd: bool| {
+            let next = last.level.saturating_add(1);
+            if (next % 2 == 1) == odd { next } else { next.saturating_add(1) }
+        };
+        let rtl = match b {
+            B::Fsi => {
+                let end = naive_matching_pdi(budget, original, i)?.unwrap_or(original.len());
+                naive_first_strong(budget, original, i.saturating_add(1), end, true)?
+            }
+            _ => matches!(b, B::Rle | B::Rlo | B::Rli),
+        };
+        let new = least(rtl);
+        let valid = new <= crate::unicode::bidi::MAX_DEPTH && overflow_isolates == 0 && overflow_embeddings == 0;
+        match b {
+            // X2〜X5
+            B::Rle | B::Lre | B::Rlo | B::Lro => {
+                let forced = match b {
+                    B::Rlo => B::R,
+                    B::Lro => B::L,
+                    _ => B::On,
+                };
+                if valid {
+                    stack.push(NaiveStatus { level: new, forced, isolate: false })?;
+                } else if overflow_isolates == 0 {
+                    overflow_embeddings = overflow_embeddings.saturating_add(1);
+                }
+                continue;
+            }
+            // X7
+            B::Pdf => {
+                if overflow_isolates > 0 {
+                } else if overflow_embeddings > 0 {
+                    overflow_embeddings = overflow_embeddings.saturating_sub(1);
+                } else if !last.isolate && stack.len() >= 2 {
+                    stack.pop();
+                }
+                continue;
+            }
+            B::Bn => continue,
+            // X6a
+            B::Pdi => {
+                if overflow_isolates > 0 {
+                    overflow_isolates = overflow_isolates.saturating_sub(1);
+                } else if valid_isolates > 0 {
+                    overflow_embeddings = 0;
+                    while stack.last().is_some_and(|s| !s.isolate) {
+                        stack.pop();
+                    }
+                    stack.pop();
+                    valid_isolates = valid_isolates.saturating_sub(1);
+                }
+            }
+            // X8
+            B::B => {
+                stack.clear();
+                stack.push(ground)?;
+                (overflow_isolates, overflow_embeddings, valid_isolates) = (0, 0, 0);
+            }
+            _ => {}
+        }
+        // X5a〜X6a
+        let last = stack.last().copied().unwrap_or(ground);
+        if let (Some(l), Some(t)) = (level.get_mut(i), types.get_mut(i)) {
+            *l = last.level;
+            if last.forced != B::On {
+                *t = last.forced;
+            }
+        }
+        if naive_initiator(b) {
+            if valid {
+                valid_isolates = valid_isolates.saturating_add(1);
+                stack.push(NaiveStatus { level: new, forced: B::On, isolate: true })?;
+            } else {
+                overflow_isolates = overflow_isolates.saturating_add(1);
+            }
+        }
+    }
+
+    // BD13：字ごとに、並びの番号（対の始めのある PDI は始めと同じ並び、ほかは、前の残る字と段が同じなら同じ並び）
+    let mut sequence: MVec<'b, u32> = MVec::new(budget);
+    sequence.resize_to(text.len(), u32::MAX)?;
+    let mut count = 0u32;
+    let mut previous: Option<usize> = None;
+    for (i, &b) in original.iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(&l) = level.get(i).filter(|&&l| l != NAIVE_REMOVED) else { continue };
+        let mut from = previous.filter(|&p| level.get(p) == Some(&l));
+        if b == B::Pdi {
+            for j in 0..i {
+                if original.get(j).is_some_and(|&b| naive_initiator(b))
+                    && naive_matching_pdi(budget, original, j)? == Some(i)
+                {
+                    from = Some(j);
+                }
+            }
+        }
+        let id = match from.and_then(|p| sequence.get(p)) {
+            Some(&id) => id,
+            None => {
+                count = count.saturating_add(1);
+                count.saturating_sub(1)
+            }
+        };
+        if let Some(s) = sequence.get_mut(i) {
+            *s = id;
+        }
+        previous = Some(i);
+    }
+
+    let explicit = {
+        let mut v: MVec<'b, u8> = MVec::new(budget);
+        v.append_slice(level.as_slice())?;
+        v
+    };
+    let kept = |i: &usize| explicit.get(*i).copied().filter(|&l| l != NAIVE_REMOVED);
+    for id in 0..count {
+        let mut at: MVec<'b, u32> = MVec::new(budget);
+        for (i, &s) in (0u32..).zip(sequence.as_slice()) {
+            budget.spend(1)?;
+            if s == id {
+                at.push(i)?;
+            }
+        }
+        let (Some(&first), Some(&last)) = (at.as_slice().first(), at.last()) else { continue };
+        let (first, last) = (first as usize, last as usize);
+        let own = kept(&first).unwrap_or(paragraph);
+        // X10
+        budget.spend(text.len() as u64)?;
+        let before = (0..first).rev().find_map(|i| kept(&i)).unwrap_or(paragraph);
+        let open = original.get(last).is_some_and(|&b| naive_initiator(b))
+            && naive_matching_pdi(budget, original, last)?.is_none();
+        let after = (last.saturating_add(1)..text.len()).find_map(|i| kept(&i)).filter(|_| !open);
+        let side = |l: u8| if own.max(l) % 2 == 0 { B::L } else { B::R };
+        let ends = (side(before), side(after.unwrap_or(paragraph)));
+        naive_sequence(budget, text, at.as_slice(), types.as_mut_slice(), own, ends)?;
+        // I1・I2
+        for &i in at.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            if let (Some(l), Some(&t)) = (level.get_mut(i as usize), types.get(i as usize)) {
+                *l = own.saturating_add(match (own % 2, t) {
+                    (0, B::R) => 1,
+                    (0, B::An | B::En) => 2,
+                    (1, B::L | B::An | B::En) => 1,
+                    _ => 0,
+                });
+            }
+        }
+    }
+
+    // L1：空白と囲みの字は、後ろを見て、区切りか行の終わりまで同じ種類だけなら
+    for (i, &b) in original.iter().enumerate() {
+        let blank = |b: B| matches!(b, B::Ws | B::Lri | B::Rli | B::Fsi | B::Pdi);
+        let reset = matches!(b, B::S | B::B)
+            || (blank(b) && {
+                budget.spend(text.len() as u64)?;
+                let mut rest = original
+                    .iter()
+                    .skip(i)
+                    .filter(|&&b| !blank(b) && !matches!(b, B::Lre | B::Rle | B::Lro | B::Rlo | B::Pdf | B::Bn));
+                rest.next().is_none_or(|&b| matches!(b, B::S | B::B))
+            });
+        if reset && let Some(l) = level.get_mut(i) {
+            *l = paragraph;
+        }
+    }
+    // 取り除いた字：前の残る字、なければ次の残る字
+    let mut all: MVec<'b, u8> = MVec::new(budget);
+    for i in 0..text.len() {
+        budget.spend(text.len() as u64)?;
+        let shown = |i: usize| level.get(i).copied().filter(|&l| l != NAIVE_REMOVED);
+        let near = (0..=i).rev().find_map(shown).or_else(|| (i..text.len()).find_map(shown));
+        all.push(near.unwrap_or(paragraph))?;
+    }
+    Ok((paragraph, all))
+}
+
+/// 並び 1 つ（`at` は字の番号）に W1〜W7・N0〜N2 を当てて、`types` を書き換える。
+fn naive_sequence(
+    budget: &Budget<'_>,
+    text: &[char],
+    at: &[u32],
+    types: &mut [Bidi],
+    own: u8,
+    (sos, eos): (Bidi, Bidi),
+) -> Result<(), Error> {
+    use crate::unicode::{mirror, props};
+    use Bidi as B;
+    let n = at.len();
+    let get = |types: &[B], k: usize| at.get(k).and_then(|&i| types.get(i as usize)).copied();
+    let put = |types: &mut [B], k: usize, b: B| {
+        if let Some(t) = at.get(k).and_then(|&i| types.get_mut(i as usize)) {
+            *t = b;
+        }
+    };
+    // `k` より前で、`want` に当たる初めの種類（なければ sos）
+    let back = |types: &[B], k: usize, want: fn(B) -> bool| {
+        budget.spend(k as u64)?;
+        Ok::<B, Error>((0..k).rev().filter_map(|j| get(types, j)).find(|&b| want(b)).unwrap_or(sos))
+    };
+    let mut marks: MVec<'_, bool> = MVec::new(budget);
+    for k in 0..n {
+        marks.push(get(types, k) == Some(B::Nsm))?;
+    }
+    // W1
+    for k in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if get(types, k) == Some(B::Nsm) {
+            let prev = k.checked_sub(1).and_then(|p| get(types, p)).unwrap_or(sos);
+            put(types, k, if naive_initiator(prev) || prev == B::Pdi { B::On } else { prev });
+        }
+    }
+    // W2
+    for k in 0..n {
+        if get(types, k) == Some(B::En) && back(types, k, |b| matches!(b, B::L | B::R | B::Al))? == B::Al {
+            put(types, k, B::An);
+        }
+    }
+    // W3
+    for k in 0..n {
+        if get(types, k) == Some(B::Al) {
+            put(types, k, B::R);
+        }
+    }
+    // W4
+    for k in 1..n {
+        budget.spend(cost::OP_STEP)?;
+        let (a, c) = (get(types, k.saturating_sub(1)), get(types, k.saturating_add(1)));
+        match get(types, k) {
+            Some(B::Es) if a == Some(B::En) && c == a => put(types, k, B::En),
+            Some(B::Cs) if matches!(a, Some(B::En | B::An)) && c == a => put(types, k, a.unwrap_or(B::On)),
+            _ => {}
+        }
+    }
+    // W5：数字の後ろを前から、数字の前を後ろから
+    for k in 1..n {
+        budget.spend(cost::OP_STEP)?;
+        if get(types, k) == Some(B::Et) && get(types, k.saturating_sub(1)) == Some(B::En) {
+            put(types, k, B::En);
+        }
+    }
+    for k in (0..n).rev() {
+        budget.spend(cost::OP_STEP)?;
+        if get(types, k) == Some(B::Et) && get(types, k.saturating_add(1)) == Some(B::En) {
+            put(types, k, B::En);
+        }
+    }
+    // W6
+    for k in 0..n {
+        budget.spend(cost::OP_STEP)?;
+        if matches!(get(types, k), Some(B::Es | B::Et | B::Cs)) {
+            put(types, k, B::On);
+        }
+    }
+    // W7
+    for k in 0..n {
+        if get(types, k) == Some(B::En) && back(types, k, |b| matches!(b, B::L | B::R))? == B::L {
+            put(types, k, B::L);
+        }
+    }
+
+    // BD16
+    let folded = |c: char| match c {
+        '\u{2329}' => '\u{3008}',
+        '\u{232a}' => '\u{3009}',
+        c => c,
+    };
+    let mut stack: MVec<'_, NaiveOpen> = MVec::new(budget);
+    let mut pairs: MVec<'_, NaivePair> = MVec::new(budget);
+    for (k, &i) in (0u32..).zip(at) {
+        budget.spend(cost::OP_STEP)?;
+        let Some(&c) = text.get(i as usize).filter(|_| types.get(i as usize) == Some(&B::On)) else { continue };
+        match props(c).bracket() {
+            Some(true) if stack.len() == 63 => {
+                pairs.clear();
+                break;
+            }
+            Some(true) => stack.push(NaiveOpen { close: folded(mirror(c).unwrap_or(c)), at: k })?,
+            Some(false) => {
+                for depth in (0..stack.len()).rev() {
+                    budget.spend(1)?;
+                    if let Some(open) = stack.get(depth).filter(|s| s.close == folded(c)).map(|s| s.at) {
+                        pairs.push(NaivePair { open, close: k })?;
+                        stack.truncate(depth);
+                        break;
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    crate::mem::stable_sort(budget, pairs.as_mut_slice(), |a, b| a.open < b.open)?;
+    // N0
+    let direction = if own & 1 == 0 { B::L } else { B::R };
+    let strong = |b: B| match b {
+        B::En | B::An => B::R,
+        b => b,
+    };
+    for &NaivePair { open, close } in pairs.as_slice() {
+        let (open, close) = (open as usize, close as usize);
+        budget.spend(n as u64)?;
+        let has = |want: B| (open.saturating_add(1)..close).any(|k| get(types, k).map(strong) == Some(want));
+        let set = if has(direction) {
+            direction
+        } else if has(B::L) || has(B::R) {
+            strong(back(types, open, |b| matches!(b, B::L | B::R | B::En | B::An))?)
+        } else {
+            continue;
+        };
+        for k in [open, close] {
+            put(types, k, set);
+            let mut k = k.saturating_add(1);
+            while marks.get(k) == Some(&true) {
+                budget.spend(1)?;
+                put(types, k, set);
+                k = k.saturating_add(1);
+            }
+        }
+    }
+    // N1・N2
+    let neutral = |b: Option<B>| matches!(b, Some(B::B | B::S | B::Ws | B::On | B::Lri | B::Rli | B::Fsi | B::Pdi));
+    let mut k = 0usize;
+    while k < n {
+        budget.spend(cost::OP_STEP)?;
+        let mut end = k;
+        while neutral(get(types, end)) {
+            budget.spend(1)?;
+            end = end.saturating_add(1);
+        }
+        let before = k.checked_sub(1).and_then(|p| get(types, p)).map_or(sos, strong);
+        let after = get(types, end).map_or(eos, strong);
+        for j in k..end {
+            put(types, j, if before == after { before } else { direction });
+        }
+        k = end.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// L2 を逐語に：いちばん深い段から、いちばん浅い奇数の段まで、その段以上の続く並びを裏返す（`unicode::bidi::visual_order` を照らす相手）。
+fn naive_order<'b>(budget: &'b Budget<'b>, levels: &[u8]) -> Result<MVec<'b, u32>, Error> {
+    let mut order: MVec<'b, u32> = MVec::new(budget);
+    for (i, _) in (0u32..).zip(levels) {
+        order.push(i)?;
+    }
+    let deepest = levels.iter().copied().max().unwrap_or(0);
+    let Some(lowest) = levels.iter().copied().filter(|l| l % 2 == 1).min() else { return Ok(order) };
+    for level in (lowest..=deepest).rev() {
+        budget.spend(levels.len() as u64)?;
+        let deep = |at: &u32| levels.get(*at as usize).is_some_and(|&l| l >= level);
+        for part in order.as_mut_slice().split_mut(|at| !deep(at)) {
+            part.reverse();
+        }
+    }
+    Ok(order)
+}
+
+/// 段落の向き（[`bidi_levels`] の引数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BidiBase {
+    Ltr,
+    Rtl,
+    Auto,
+}
+
+/// `text`（段落 1 つ）の段落の段を返し、字ごとの段を順に渡す（`gen-unicode --check` が双方向の公式の試験と照らす）。
+pub fn bidi_levels(text: &[char], base: BidiBase, out: &mut dyn FnMut(u8)) -> Result<u8, Error> {
+    use crate::unicode::bidi::{Base, levels};
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let base = match base {
+        BidiBase::Ltr => Base::Ltr,
+        BidiBase::Rtl => Base::Rtl,
+        BidiBase::Auto => Base::Auto,
+    };
+    let mut found = MVec::new(&budget);
+    let paragraph = levels(&budget, text, base, &mut found)?;
+    found.as_slice().iter().for_each(|&l| out(l));
+    Ok(paragraph)
+}
+
+/// 段の並びの見た目の順を、左から渡す。
+pub fn bidi_order(levels: &[u8], out: &mut dyn FnMut(u32)) -> Result<(), Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let mut order = MVec::new(&budget);
+    crate::unicode::bidi::visual_order(&budget, levels, &mut order)?;
+    order.as_slice().iter().for_each(|&i| out(i));
+    Ok(())
+}
+
 // X1：弧長と、道の上の置き方
 
 // V1：縦の書体の表
