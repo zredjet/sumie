@@ -14,7 +14,10 @@ position-chained 25038
 kern 5382
 substitution-kern 20374
 all-1 153542
-all-2 48476
+all-2 48480
+odd-1 41430
+odd-2 91980
+odd-kern 7628
 bomb-doubling 131649
 bomb-nested-doubling 328296
 bomb-nested-growth 1264187

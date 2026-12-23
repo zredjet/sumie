@@ -16,10 +16,11 @@ pub const TAIL: usize = 20;
 pub type Part = ([u8; 4], u16);
 
 /// 型ごとの乱数の表の、名前・作るもの・結果に効くはずのもの。
-pub const KINDS: [(&str, Want<'static>, &[Part]); 17] = {
+pub const KINDS: [(&str, Want<'static>, &[Part]); 20] = {
     const fn one(gsub: &'static [u16], gpos: &'static [u16], kern: bool) -> Want<'static> {
-        Want { gsub, gpos, kern, varied: true }
+        Want { gsub, gpos, kern, varied: true, odd: false }
     }
+    const TIDY: Want<'static> = Want { odd: false, ..ALL };
     const SUBST: [u8; 4] = *b"GSUB";
     const PLACE: [u8; 4] = *b"GPOS";
     [
@@ -38,8 +39,11 @@ pub const KINDS: [(&str, Want<'static>, &[Part]); 17] = {
         ("position-chained", one(&[], &[1, 4, 8], false), &[(PLACE, 8)]),
         ("kern", one(&[], &[], true), &[(*b"kern", 0)]),
         ("substitution-kern", one(&[1, 2, 4], &[], true), &[(SUBST, 0), (*b"kern", 0)]),
-        ("all-1", ALL, &[(SUBST, 5), (PLACE, 8)]),
-        ("all-2", ALL, &[(SUBST, 6), (PLACE, 7)]),
+        ("all-1", TIDY, &[(SUBST, 5), (PLACE, 8)]),
+        ("all-2", TIDY, &[(SUBST, 6), (PLACE, 7)]),
+        ("odd-1", ALL, &[(SUBST, 4), (PLACE, 2)]),
+        ("odd-2", ALL, &[(SUBST, 1), (PLACE, 1)]),
+        ("odd-kern", Want { odd: true, ..one(&[], &[], true) }, &[(*b"kern", 0)]),
     ]
 };
 

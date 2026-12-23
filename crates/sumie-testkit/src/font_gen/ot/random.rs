@@ -3,7 +3,7 @@
 
 use super::{
     Anchor, Bases, Classes, Cover, GdefSpec, KernPairs, KernSub, LangSys, LayoutSpec, Lookup, Marks, Rule, Script,
-    Spec, Sub, Value, VariationRow, lettered,
+    Spec, Sub, Value, VariationRow, kern_indexed, kern_offsets, lettered,
 };
 use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
@@ -45,11 +45,13 @@ pub struct Want<'a> {
     pub kern: bool,
     /// 可変の条件と、可変の差分
     pub varied: bool,
+    /// ときどき、同じ鍵が 2 つある並び・順の崩れた並びと、`kern` の形 2 の端の値・形 3 も作る
+    pub odd: bool,
 }
 
 /// 何でも作る。
 pub const ALL: Want<'static> =
-    Want { gsub: &[1, 2, 3, 4, 5, 6, 8], gpos: &[1, 2, 3, 4, 5, 6, 7, 8], kern: true, varied: true };
+    Want { gsub: &[1, 2, 3, 4, 5, 6, 8], gpos: &[1, 2, 3, 4, 5, 6, 7, 8], kern: true, varied: true, odd: true };
 
 /// 合字の組：作る字形と、2 つ目からの部分。
 type Join = (u16, Vec<u16>);
@@ -74,15 +76,15 @@ pub fn spec(r: &mut ChaCha, want: &Want<'_>) -> Spec {
     let gsub = (!want.gsub.is_empty()).then(|| g.layout(want.gsub, false));
     // GPOS のない書体は、記号の送りの決めが違う
     let gpos = (!want.gpos.is_empty() && g.r.chance(5, 6)).then(|| g.layout(want.gpos, true));
-    let mut kern = if want.kern && g.r.chance(1, 3) { g.kern() } else { Vec::new() };
-    // GPOS と、並びと交わる向きの `kern` の重なりは作らない：字形を結ぶ lookup や、選んだ言語が使わない `kern` の feature があるときの
-    // 値が HarfBuzz と harfrust でも違い、実際の書体にもない（手元の 1,331 書体に、交わる向きの副表が 1 つもない）
-    if gpos.is_some() {
-        for k in &mut kern {
-            k.0 &= !4;
+    let kern = if want.kern && g.r.chance(1, 3) { g.kern() } else { Vec::new() };
+    let mut out = Spec { gdef, gsub, gpos, kern };
+    if want.odd {
+        g.odd_kern(&mut out.kern);
+        if g.r.chance(1, 3) {
+            g.disorder(&mut out);
         }
     }
-    Spec { gdef, gsub, gpos, kern }
+    out
 }
 
 /// 乱数の表を持つ書体。軸は 2 つ（既定は 0、-1〜1）。
@@ -426,6 +428,121 @@ impl Gen<'_> {
                 let lists = [covers(0, 2), covers(1, 3), covers(0, 2)];
                 let len = lists[1].len() as u16;
                 Sub::Covers(lists, self.records(count, len))
+            }
+        }
+    }
+
+    /// `kern` の副表のいくつかを、形 2 の端の値（奇数の位置・値 1・並びの外）か、形 3 に替える。
+    fn odd_kern(&mut self, subs: &mut [KernSub]) {
+        for k in subs {
+            if self.r.chance(1, 2) {
+                continue;
+            }
+            let count = self.r.range(1, 8) as usize;
+            let values: Vec<i16> = (0..count).map(|_| self.number()).collect();
+            k.1 = if self.r.chance(1, 2) {
+                let near = [0, 1, 2, 3, 4, 5, 14, 14, 15, 16, 18, 20, 14 + 2 * count as u16, 60, 65_535];
+                let side = |s: &mut Self| -> Vec<u16> {
+                    (0..s.r.range(1, 7)).map(|_| *s.r.pick(&near).expect("空でない")).collect()
+                };
+                let (left, right) = (side(self), side(self));
+                kern_offsets((1 + self.below(4), &left), (1 + self.below(4), &right), &values)
+            } else {
+                let glyphs = *self.r.pick(&[3u16, 6, GLYPHS]).expect("空でない");
+                let mut small = |n: u16, most: u16| -> Vec<u8> { (0..n).map(|_| self.below(most) as u8).collect() };
+                let (left, right) = (small(glyphs, 4), small(glyphs, 4));
+                let (rows, columns) = (1 + small(1, 3)[0], 1 + small(1, 3)[0]);
+                let index = small(u16::from(rows * columns), count as u16 + 1);
+                kern_indexed(&left, &right, &values, columns, &index)
+            };
+        }
+    }
+
+    /// 並びのいくつかで、同じ鍵をもう 1 つ書くか、隣と入れ替える。
+    fn disorder(&mut self, spec: &mut Spec) {
+        if let Some(d) = &mut spec.gdef {
+            for c in d.classes.iter_mut().chain(&mut d.mark_classes) {
+                self.shuffle(&mut c.list, |x, y| x.0 = y.0);
+            }
+            // 記号の組は作らない：本家は、順の崩れた組でも、入っているかだけで見る（重なりは結果に出ない）
+        }
+        for l in spec.gsub.iter_mut().chain(&mut spec.gpos) {
+            self.shuffle(&mut l.scripts, |x, y| x.tag = y.tag);
+            for s in &mut l.scripts {
+                self.shuffle(&mut s.langs, |x, y| x.0 = y.0);
+            }
+            // 可変の差し替えは、重なりだけ作る：順の崩れた並びは、本家が頭から順に見るので、2 分で探す sumie と違う（わざと壊した表）
+            for v in l.variations.iter_mut().filter(|v| !v.swaps.is_empty()) {
+                if self.r.chance(1, 2) {
+                    let i = self.r.below(v.swaps.len() as u64) as usize;
+                    let lookups = self.r.pick(&v.swaps).expect("空でない").1.clone();
+                    v.swaps.insert(i, (v.swaps[i].0, lookups));
+                }
+            }
+            for s in l.lookups.iter_mut().flat_map(|l| &mut l.subs) {
+                self.disorder_sub(s);
+            }
+        }
+        for k in &mut spec.kern {
+            if let KernPairs::Sorted(p) = &mut k.1 {
+                self.shuffle(p, |x, y| (x.0, x.1) = (y.0, y.1));
+            }
+        }
+    }
+
+    fn disorder_sub(&mut self, sub: &mut Sub) {
+        let covers: Vec<&mut Cover> = match sub {
+            Sub::Shift(c, _) | Sub::Value(c, ..) => vec![c],
+            Sub::Single(l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Lists(l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Ligatures(l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Glyphs(l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Values(_, l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Cursive(l) => return self.shuffle(l, |x, y| x.0 = y.0),
+            Sub::Pairs(_, l) => {
+                for set in &mut *l {
+                    self.shuffle(&mut set.1, |x, y| x.0 = y.0);
+                }
+                return self.shuffle(l, |x, y| x.0 = y.0);
+            }
+            Sub::PairClasses(_, c, classes, _) => {
+                classes.iter_mut().for_each(|c| self.shuffle(&mut c.list, |x, y| x.0 = y.0));
+                vec![c]
+            }
+            Sub::Classes(c, classes, _) => {
+                classes.iter_mut().for_each(|c| self.shuffle(&mut c.list, |x, y| x.0 = y.0));
+                vec![c]
+            }
+            Sub::Marks(_, marks, bases) => {
+                self.shuffle(marks, |x, y| x.0 = y.0);
+                return self.shuffle(bases, |x, y| x.0 = y.0);
+            }
+            Sub::MarkLigatures(_, marks, parts) => {
+                self.shuffle(marks, |x, y| x.0 = y.0);
+                return self.shuffle(parts, |x, y| x.0 = y.0);
+            }
+            Sub::Reverse(back, map, ahead) => {
+                self.shuffle(map, |x, y| x.0 = y.0);
+                back.iter_mut().chain(ahead).collect()
+            }
+            Sub::Covers(lists, _) => lists.iter_mut().flatten().collect(),
+            Sub::Raw(_) => return,
+        };
+        for c in covers {
+            self.shuffle(&mut c.glyphs, |x, y| *x = *y);
+        }
+    }
+
+    /// `same(x, y)` は、`x` の鍵を `y` と同じにする。
+    fn shuffle<T: Clone>(&mut self, list: &mut Vec<T>, same: impl Fn(&mut T, &T)) {
+        while !list.is_empty() && self.r.chance(1, 3) {
+            let i = self.r.below(list.len() as u64) as usize;
+            if self.r.chance(3, 4) {
+                let mut one = self.r.pick(list).expect("空でない").clone();
+                same(&mut one, &list[i]);
+                list.insert(i, one);
+            } else if i > 0 {
+                list.swap(i - 1, i);
             }
         }
     }
