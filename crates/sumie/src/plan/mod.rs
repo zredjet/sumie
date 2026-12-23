@@ -1510,8 +1510,8 @@ fn ink_work(n: &PathNode) -> u64 {
 }
 
 /// 局所の面の filter の中身の箱に足す、節 1 つの箱（局所の画素。描く範囲で切らない）：`t`（節 → 局所の画素）で写したパスの外接
-/// 矩形を、線があれば Chrome の線の箱（太さの半分を、パスは角が miter なら miterlimit 倍、四角い端なら √2 倍に広げたもの。基本の
-/// 図形は 1 倍で、直線 1 本は端だけを見る）まで広げ、部分領域と同じに外へ丸める。画素の値でなく、縮む面の最後の写しの縁の見分け
+/// 矩形を、線があれば Chrome の線の箱（太さの半分を、rect・circle・ellipse は 1 倍。ほかは角が miter なら miterlimit 倍
+/// 〔直線 1 本には掛けない〕、四角い端なら √2 倍に広げたもの）まで広げ、部分領域と同じに外へ丸める。画素の値でなく、縮む面の最後の写しの縁の見分け
 /// だけに使う（[`crate::filter::light::last_box`]。ADR-246 (4)）。
 fn ink_box(n: &PathNode, path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<PixelBox, Error> {
     budget.spend(cost::OP_STEP)?;
