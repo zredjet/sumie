@@ -81,6 +81,8 @@ struct Sample {
     precise: bool,
     /// 書体 P の要素で、`f` の合字を切らないか
     ligatures: bool,
+    /// [`aimed_line`] の、見分けたい間違い方の番号と、見分けられる文が見つかったか
+    aim: Option<(u64, bool)>,
 }
 
 /// 合字の字形を U+FB00〜U+FB04 に持つ書体（P）。
@@ -306,47 +308,89 @@ fn own_ticks(way: u64, [units, em, px]: [f64; 3], gaps: [f64; 2], scale: f64) ->
         (false, 7) => units * single(px) / em,
         (false, _) => units * (single(px) / em),
     };
-    let gaps = gaps.map(|v| if way == 5 { v * scale } else { single(v) * single(scale) });
+    let gaps = gaps.map(|v| match way {
+        5 => v * scale,
+        8 => single(v) * scale,
+        _ => single(v) * single(scale),
+    });
     let gaps = if way == 6 { cut(single(gaps[0]) + single(gaps[1])) } else { cut(gaps[0]) + cut(gaps[1]) };
-    (single(cut(step) + gaps) * 64.0).ceil()
+    // 9 は、倍率で割って掛け戻す誤差
+    let sum = cut(step) + gaps;
+    (single(if way == 9 { sum / scale * scale } else { sum }) * 64.0).ceil()
 }
 
-/// 1 字ごとに切れる同じ字の並びで、送り・字の間・語の間の丸め方が少しでも違えば、かけらの幅が 1 目盛り変わるように、大きさと間を選んだもの
-/// （差は、字の数だけ積もる。乱数だけの文では、1/64 px の境の 1/65,536 px となりに来る幅は、ほとんど出ない）。
-fn aimed_line(fonts: &FontSet, r: &mut ChaCha, name: String) -> Result<Sample, String> {
+/// [`own_ticks`] の、間違い方の数。
+const WAYS: u64 = 9;
+
+/// 1 字ごとに切れる同じ字の並びで、`way` の丸め方の違いがあれば、かけらの幅が 1 目盛り変わるように、大きさと間を選んだもの（差は、字の数だけ
+/// 積もる。乱数だけの文では、1/64 px の境の 1/65,536 px となりに来る幅は、ほとんど出ない）。変形は、[`chrome_number`] で読んでも変わらない
+/// 数だけで書く：違いが [`Reason::Matrix`] に紛れない。
+fn aimed_line(fonts: &FontSet, r: &mut ChaCha, name: String, way: u64) -> Result<Sample, String> {
     const EMS: [f64; 4] = [1000.0, 2048.0, 1000.0, 1000.0];
-    let way = r.range(1, 7);
-    let s = *r.pick(&[1.0, 1.0, 2.0, 3.5, 16.0, 0.25, 1.7, 3.1, 0.37]).unwrap();
-    let (space, face) = (way == 6 || r.chance(1, 4), r.below(4) as usize);
-    let one =
-        if space { ' ' } else { char::from(*r.pick(b"abcdeghknopqrsuvwxyzABCDEGHKNORSUVXYZ0123456789").unwrap()) };
-    let kids = vec![node(&one.to_string().repeat(r.range(10, 30) as usize))];
-    let mut e = Elem { size: Some(EMS[face] / s), face: Some(face), kids, ..Elem::default() };
-    (e.lists[0], e.lists[1], e.lists[4]) = (vec![10.0], vec![100.0], vec![0.0]);
-    (e.keeps, e.anchor) = (Some(1), Some(0));
-    let mut out = Sample { name, root: e, matrix: [s, 0.0, 0.0, s], precise: false, ligatures: false };
-    // 1 em が upem と同じ px のときの送りは、書体の単位
-    let units = lay(fonts, &out, &walk(&out.root), out.matrix)?.first().map_or(0.0, |c| (c.to * s).round());
-    for _ in 0..50_000 {
-        let on_screen = if way == 4 { number(r, 200.0, 320.0) } else { number(r, 6.0, 400.0) };
-        let size = ((on_screen + 0.003) / s * 1e5).round() / 1e5;
-        let step = [units, EMS[face], own_px(size, s)];
-        let other = if way == 6 || (space && r.chance(1, 2)) { (r.unit_f64() * 6e6).round() / 1e6 } else { 0.0 };
-        // 境のすぐ近くへ行く間。端数は、1/65,536 px ほどか、単精度の終わりの桁ほど
-        let wide = own_ticks(0, step, [other, 0.0], s) / 64.0;
-        let gap = (r.range(0, 900) as f64 / 64.0 - 6.0) + wide - units * step[2] / step[1] - other * s;
-        let noise = if r.chance(1, 2) { 1.5 / 65536.0 } else { gap.abs() * 1.2e-7 };
-        let near = (gap * 65536.0).round() / 65536.0 + (r.unit_f64() * 2.0 - 1.0) * noise;
-        let gap = (near / s * 1e10).round() / 1e10;
-        let ticks = |way| own_ticks(way, step, [other, gap], s);
-        if ticks(0) > 64.0 && ticks(way) != ticks(0) {
-            out.root.size = Some(size);
-            (out.root.letter, out.root.word) = match (space, other != 0.0) {
-                (true, true) => (Some(other), Some(gap)),
-                (true, false) => (None, Some(gap)),
-                _ => (Some(gap), None),
+    const FLAT: [f64; 9] = [1.0, 1.0, 2.0, 3.5, 16.0, 0.25, 1.7, 3.1, 0.37];
+    // 縦横で違う拡大・回転つきの拡大・斜め：倍率は、単精度でちょうどの数にならない
+    const SKEW: [[f64; 4]; 6] = [
+        [1.0, 0.0, 0.0, 0.8],
+        [2.5, 0.0, 0.0, 1.5],
+        [0.5, 0.0, 0.0, 3.0],
+        [1.5, 0.5, -0.5, 1.5],
+        [0.0, 1.25, -2.0, 0.0],
+        [1.0, 0.0, 0.5, 1.0],
+    ];
+    let mut out = Sample {
+        name,
+        root: Elem::default(),
+        matrix: [1.0, 0.0, 0.0, 1.0],
+        precise: false,
+        ligatures: false,
+        aim: Some((way, false)),
+    };
+    // 見つからない組（その間違い方では値の変わらない書体と倍率など）もあるので、字と変形から選び直す
+    for _ in 0..400 {
+        let s = *r.pick(&FLAT).unwrap();
+        out.matrix = if way == 8 || r.chance(1, 4) { *r.pick(&SKEW).unwrap() } else { [s, 0.0, 0.0, s] };
+        if out.matrix.iter().any(|&v| chrome_number(v) != f64::from(v as f32)) {
+            continue;
+        }
+        let s = own_scale(&out);
+        let (space, face) = (way == 6 || r.chance(1, 4), r.below(4) as usize);
+        let one =
+            if space { ' ' } else { char::from(*r.pick(b"abcdeghknopqrsuvwxyzABCDEGHKNORSUVXYZ0123456789").unwrap()) };
+        let kids = vec![node(&one.to_string().repeat(r.range(10, 30) as usize))];
+        let mut e = Elem { size: Some(EMS[face] / s), face: Some(face), kids, ..Elem::default() };
+        (e.lists[0], e.lists[1], e.lists[4]) = (vec![10.0], vec![100.0], vec![0.0]);
+        (e.keeps, e.anchor) = (Some(1), Some(0));
+        out.root = e;
+        // 1 em が upem と同じ px のときの送りは、書体の単位
+        let units = lay(fonts, &out, &walk(&out.root), out.matrix)?.first().map_or(0.0, |c| (c.to * s).round());
+        for _ in 0..5_000 {
+            // 割る順の違いは、送りが大きい所に出やすい（f32 の終わりの桁が、1/65,536 px に近い）
+            let on_screen = match way {
+                4 => number(r, 200.0, 320.0),
+                7 => number(r, 100.0, 256.0),
+                9 => number(r, 300.0, 900.0),
+                _ => number(r, 6.0, 400.0),
             };
-            break;
+            let size = ((on_screen + 0.003) / s * 1e5).round() / 1e5;
+            let step = [units, EMS[face], own_px(size, s)];
+            let other = if way == 6 || (space && r.chance(1, 2)) { (r.unit_f64() * 6e6).round() / 1e6 } else { 0.0 };
+            // 境のすぐ近くへ行く間。端数は、1/65,536 px ほどか、単精度の終わりの桁ほど
+            let wide = own_ticks(0, step, [other, 0.0], s) / 64.0;
+            let gap = (r.range(0, 900) as f64 / 64.0 - 6.0) + wide - units * step[2] / step[1] - other * s;
+            let noise = if r.chance(1, 2) { 1.5 / 65536.0 } else { gap.abs() * 1.2e-7 };
+            let near = (gap * 65536.0).round() / 65536.0 + (r.unit_f64() * 2.0 - 1.0) * noise;
+            let gap = (near / s * 1e10).round() / 1e10;
+            let ticks = |way| own_ticks(way, step, [other, gap], s);
+            if ticks(0) > 64.0 && ticks(way) != ticks(0) {
+                out.root.size = Some(size);
+                (out.root.letter, out.root.word) = match (space, other != 0.0) {
+                    (true, true) => (Some(other), Some(gap)),
+                    (true, false) => (None, Some(gap)),
+                    _ => (Some(gap), None),
+                };
+                out.aim = Some((way, true));
+                return Ok(out);
+            }
         }
     }
     Ok(out)
@@ -360,7 +404,7 @@ fn leftover(r: &mut ChaCha) -> Elem {
         e.lists[at] = v.to_vec();
         e
     };
-    let mut kids = match r.below(12) {
+    let mut kids = match r.below(14) {
         0 => vec![node("e"), nest(of("\u{323}"))],
         1 => vec![node("e"), nest(of("\u{323}\u{200c}"))],
         2 => vec![node("f"), nest(of("fi"))],
@@ -372,6 +416,9 @@ fn leftover(r: &mut ChaCha) -> Elem {
         8 => vec![node("f"), nest(list(2, &[3.0], "ib"))],
         9 => vec![node("f"), nest(list(3, &[4.0, 2.0], "fi"))],
         10 => vec![node("f"), nest(list(4, &[20.0], "ib"))],
+        // 残りの 2 字目と、残りに続くまとまりに書いた `dx`・`dy` は、その次の字へ行く
+        11 => vec![node("f"), nest(list(2, &[0.0, 5.0], "fib"))],
+        12 => vec![node("f"), nest(list(r.range(2, 3) as usize, &[0.0, -60.0], "ib"))],
         _ => vec![nest(list(4, &[20.0], "f")), node("i")],
     };
     let long = |length, glyphs| Elem { length: Some(length), glyphs, ..of("xyz") };
@@ -442,7 +489,7 @@ fn sample(fonts: &FontSet, seed: u64, no: usize) -> Result<Sample, String> {
     let name = format!("種 {seed} の {no}");
     // 20 文に 1 つずつは、形の決まった文
     if no % 20 == 15 {
-        return aimed_line(fonts, r, name);
+        return aimed_line(fonts, r, name, (no / 20) as u64 % WAYS + 1);
     }
     if let Some(root) = match no % 20 {
         0 => Some(long_line(r)),
@@ -453,7 +500,7 @@ fn sample(fonts: &FontSet, seed: u64, no: usize) -> Result<Sample, String> {
         let matrix = if r.chance(1, 2) { [1.0, 0.0, 0.0, 1.0] } else { transform(r) };
         let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
         let matrix = if singular.abs() > 0.01 { matrix } else { [1.0, 0.0, 0.0, 1.0] };
-        return Ok(Sample { name, root, matrix, precise: false, ligatures: no % 20 == 10 });
+        return Ok(Sample { name, root, matrix, precise: false, ligatures: no % 20 == 10, aim: None });
     }
     loop {
         let mix = Mix {
@@ -477,7 +524,7 @@ fn sample(fonts: &FontSet, seed: u64, no: usize) -> Result<Sample, String> {
         // 英字・U+200B・点は、U+200B をまたいで 1 つの字形に合成される（1 字 1 字形の仮の組みでは作れない）
         let joined = chars.windows(2).any(|c| c == ['\u{200b}', '\u{323}']);
         if !chars.is_empty() && !joined && singular.abs() > 0.01 {
-            return Ok(Sample { name, root, matrix, precise, ligatures: mix.ligatures });
+            return Ok(Sample { name, root, matrix, precise, ligatures: mix.ligatures, aim: None });
         }
     }
 }
@@ -723,7 +770,7 @@ fn read_svg(path: &Path) -> Result<Sample, String> {
         }
     }
     let ligatures = walk(&root).spans.iter().any(|s| s.elem.kept);
-    Ok(Sample { name, root, matrix, precise, ligatures })
+    Ok(Sample { name, root, matrix, precise, ligatures, aim: None })
 }
 
 /// sumie の答え：まとまりごと。`nudges` は、送りを少しだけ変えるまとまり（[`edges`]）。
@@ -799,10 +846,10 @@ enum Reason {
 /// 理由つきの文の、ふだんの割合（種 1〜50 の 60,000 文での数）。規則が壊れると、違いがこれらの理由に紛れて増えることがあるので、[`most`] を
 /// 超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
 const USUAL: [(Reason, f64); 6] = [
-    (Reason::Matrix, 466.0 / 6e4),
+    (Reason::Matrix, 461.0 / 6e4),
     (Reason::Edge, 1.0 / 6e4),
-    (Reason::Shifted, 296.0 / 6e4),
-    (Reason::Pulled, 91.0 / 6e4),
+    (Reason::Shifted, 251.0 / 6e4),
+    (Reason::Pulled, 88.0 / 6e4),
     (Reason::Renumbered, 26.0 / 6e4),
     (Reason::Neighbor, 10.0 / 6e4),
 ];
@@ -1163,7 +1210,8 @@ fn uneven(cells: &[TextCell], s: &Sample, w: &Walked) -> Option<usize> {
         let size = w.spans[w.owners[c.chars[0] as usize] as usize].size;
         let small = f64::from(size as f32 * scale as f32 * 0.7).round();
         let px = if c.small { small } else { own_px(size, scale) };
-        let wide = f64::from((c.to * scale) as f32);
+        // 送りと間は 1/65,536 px の倍数なので、倍率で割って掛け戻した誤差は、ここで消える
+        let wide = f64::from(((c.to * scale * 65536.0).round() / 65536.0) as f32);
         let (sin, cos) = c.rotate.to_radians().sin_cos();
         let start = [c.origin[0] + c.stretch * c.from * cos, c.origin[1] + c.from * sin];
         close(c.scale, scale)
@@ -1195,7 +1243,11 @@ fn judge(fonts: &FontSet, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     if (scales.0 / scales.1 - 1.0).abs() > 1e-6 {
         return Ok(Verdict::Bad(v, at));
     }
-    if worst(&read, w, d, Look::Strict, 0.0).0 < near {
+    // 変形の数を Chrome の読み方で読んでも、倍率が 1 かどうかも、字の大きさも変わらないなら、読み方のせいにはできない
+    let moved = s.matrix.iter().any(|&v| chrome_number(v) != f64::from(v as f32));
+    let other = |a: &TextCell, b: &TextCell| a.px != b.px || (a.scale == 1.0) != (b.scale == 1.0);
+    let moved = moved || cells.len() != read.len() || cells.iter().zip(&read).any(|(a, b)| other(a, b));
+    if moved && worst(&read, w, d, Look::Strict, 0.0).0 < near {
         return Ok(Verdict::Known(Reason::Matrix, v));
     }
     for matrix in [s.matrix, chrome_matrix(s.matrix)] {
@@ -1316,6 +1368,7 @@ fn joins(chrome: &Chrome, fonts: &FontSet, seed: u64, count: usize, style: &str,
             matrix: transform(r),
             precise: r.chance(1, 8),
             ligatures: false,
+            aim: None,
         }
     };
     let samples: Vec<Sample> = (0..count).map(|no| make(&mut r, no)).collect();
@@ -1514,8 +1567,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         println!();
     }
-    let (mut apart, mut many) = (0, 0usize);
+    let (mut apart, mut many, mut blind) = (0, 0usize, 0usize);
     if arg(args, "--svg").is_none() {
+        // 丸めの間違い方ごとの、見分けられる文の数。どれかが 0 なら、その間違いは見えていない
+        let mut aims = [0usize; WAYS as usize];
+        for (way, hit) in samples.iter().filter_map(|s| s.aim) {
+            aims[way as usize - 1] += usize::from(hit);
+        }
+        println!("丸め方の違いが見える文（間違い方ごと）：{aims:?}");
+        if count >= 20 * aims.len() {
+            blind = aims.iter().filter(|&&n| n == 0).count();
+        }
         apart = joins(&chrome, &fonts, seed, count / 4, &style, &work.join("joins"))?;
         for (reason, rate) in USUAL {
             let (found, most) = (known.get(&reason).map_or(0, |k| k.0), most(rate, count));
@@ -1526,11 +1588,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_dir_all(&work);
-    if left.is_empty() && outside + skipped + apart + many == 0 {
+    if left.is_empty() && outside + skipped + apart + many + blind == 0 {
         Ok(())
     } else {
         Err(format!(
-            "理由の分からない違いが {} 文、箱のはみ出しが {outside} 文、節の境の違いが {apart}、多すぎる理由が {many}、読めずに飛ばしたものが {skipped}",
+            "理由の分からない違いが {} 文、箱のはみ出しが {outside} 文、節の境の違いが {apart}、多すぎる理由が {many}、見えていない丸めの間違い方が {blind}、読めずに飛ばしたものが {skipped}",
             left.len()
         ))
     }
