@@ -1023,6 +1023,14 @@ fn sizes_are_cut_on_screen() {
     let mut c = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = 12.349);
     c.adjust = 1.5;
     assert!(near(lay(&c).runs[0].size, 18.52));
+    // 0.01 px の境では、f32 の積の順で変わる：画面の px に、f32 に丸めた調整を掛ける（x の高さが 1120 ÷ 2048 の Menlo での、Chrome の実測）
+    for (v, scale, adjust, px) in
+        [(42.0, 1.0, 0.45f32, 34.56), (75.0, 1.0, 0.21, 28.79), (46.0, 3.0, 0.35, 88.32), (65.1, 1.5, 0.5, 89.27)]
+    {
+        let mut c = Case::new("a", &[at_chars(0, 1)]).style(|s| s.size = v);
+        (c.scale, c.adjust) = (scale, f64::from(adjust) / 0.546875);
+        assert_eq!(lay(&c).runs[0].px, px, "{v} {scale} {adjust}");
+    }
 }
 
 /// 字形の送りと字の間・語の間は、別々に、画面の px を f32 に丸めてから 1/65,536 px の 0 の側へ切り捨てる。1/64 px の境のすぐ上に来る字では、

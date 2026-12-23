@@ -289,10 +289,11 @@ pub(crate) fn usable_scale(s: f64) -> f64 {
     if turn || !(SCALE_MIN..=SCALE_MAX).contains(&s) { 1.0 } else { s }
 }
 
-/// 文字の大きさ `size`（ユーザー単位）を、画面の px に直して 0.01 px の下へ切り捨てる（B4。積も、100 を掛けた積も f32 に丸める）。
-fn cut_px(size: f64, s: f64) -> f64 {
-    let hundredths = f64::from(size as f32 * s as f32 * 100.0_f32);
-    if hundredths.is_finite() { hundredths.floor() / 100.0 } else { size * s }
+/// 文字の大きさ `size`（ユーザー単位）を、画面の px に直し、書体の大きさの調整 `scale` を掛けて、0.01 px の下へ切り捨てる（B4）。数も、積も、100 を
+/// 掛けた積も f32 に丸める。掛ける順は Chrome の実測：0.01 px の境に来る 40 形（Menlo の `font-size-adjust`）の全部で、この順だけが合う。
+fn cut_px(size: f64, s: f64, scale: f64) -> f64 {
+    let hundredths = f64::from(size as f32 * s as f32 * scale as f32 * 100.0_f32);
+    if hundredths.is_finite() { hundredths.floor() / 100.0 } else { size * s * scale }
 }
 
 /// 区切りの 1 em の大きさ（画面の px）：書体の大きさの調整を掛けてから、0.01 px へ切り捨てる。縮めた大文字だけは、整数の px へ四捨五入する（.5 は
@@ -302,7 +303,7 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
     let size = math::max(bounded(size), 0.0);
     let scale = math::max(bounded(run.scale), 0.0);
     if run.marks & marks::SMALL == 0 {
-        return cut_px(size * scale, s);
+        return cut_px(size, s, scale);
     }
     let small = f64::from(size as f32 * s as f32 * scale as f32);
     if small.is_finite() { (small + 0.5).floor() } else { size * s * scale }
@@ -312,8 +313,8 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
 /// `font-size-adjust` の倍率、`scale` は [`PlaceInput::scale`]）。縮めた大文字の区切りでも、箱の高さは縮めない大きさで決まる。
 pub(crate) fn main_px(style: &TextStyle, adjust: f64, scale: f64) -> (f64, f64) {
     let s = if style.rendering == TextRendering::GeometricPrecision { 1.0 } else { usable_scale(scale) };
-    let size = math::max(bounded(style.size), 0.0) * math::max(bounded(adjust), 0.0);
-    (bounded(cut_px(size, s)), s)
+    let (size, adjust) = (math::max(bounded(style.size), 0.0), math::max(bounded(adjust), 0.0));
+    (bounded(cut_px(size, s, adjust)), s)
 }
 
 /// f32 に丸めた値（あふれれば、そのまま）。
