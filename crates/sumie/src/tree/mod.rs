@@ -591,8 +591,11 @@ pub(crate) struct FilterUse {
     /// 連鎖の頭の区間：層の区間がみな色の関数だけの CSS の型紙（1。回転・斜めの下でも描く先の画素ごとに求める。ADR-207 (8)）。
     /// 続きの区間は 0
     pub(crate) pixel: u8,
-    pub(crate) pad: [u8; 2],
-    /// 中身の箱（見える矩形。[`EFFECT_VISIBLE`] の 2 つの効果の 1 つめ）の [`Tree::effects`] の番号。照明のない使いは NONE（M4 の単位 E2d）
+    /// この区間が読む SourceGraphic が汚れた値（同じ並びの前の型紙の結果。`filter::Prim::taint`）なら 1（M4 の単位 E2c）
+    pub(crate) dirty: u8,
+    pub(crate) pad: u8,
+    /// 中身の箱（見える矩形。[`EFFECT_VISIBLE`] の 2 つの効果の 1 つめ）の [`Tree::effects`] の番号。照明も feDisplacementMap もない使いは
+    /// NONE（M4 の単位 E2d）
     pub(crate) vis: u32,
 }
 

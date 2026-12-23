@@ -43,13 +43,16 @@ struct ImageEntry {
     rep: u32,
     /// 画像の番号（[`ImageRec`]。読むまでと、大きさの分からない壊れた画像は NONE）
     rec: u32,
-    /// 壊れた画像なら 1（同じ値の続きは先頭と同じ。描かずに警告。`decode` が壊れていると言った画像は `rec` の大きさを外接
-    /// 矩形に使う）
+    /// 壊れた画像なら 1、data: の URL そのものが壊れていれば [`BAD_URL`]（同じ値の続きは先頭と同じ。描かずに警告。`decode` が
+    /// 壊れていると言った画像は `rec` の大きさを外接矩形に使う）
     broken: u32,
     pad: u32,
 }
 
 impl Plain for ImageEntry {}
+
+/// [`ImageEntry::broken`]：data: の URL を読めない（画像の中身まで届かない）。
+const BAD_URL: u32 = 2;
 
 /// 並べる鍵（値の鍵と、記録の番号）。
 #[repr(C)]
@@ -104,6 +107,14 @@ impl Images<'_> {
     /// 要素 `node` の画像の番号（読んでいない・壊れた画像なら None）。
     pub(crate) fn of(&self, node: u32) -> Option<u32> {
         self.entry(node).filter(|x| x.broken == 0).map(|x| x.rec).filter(|&r| r != NONE)
+    }
+
+    /// feImage の要素 `node` の画像の番号（[`Images::of`]。なければ NONE）と、href が読めた data: の URL か（中身の画像が壊れて
+    /// いてもよい：Chrome はそれを同じ生成元の透明な画像とみて、feDisplacementMap の地図に使う。外を指す・`#` の参照・読めない
+    /// data: の URL は偽。M4 の単位 E2c）。
+    pub(crate) fn of_filter(&self, node: u32) -> (u32, bool) {
+        let Some(e) = self.entry(node) else { return (NONE, false) };
+        (if e.broken == 0 { e.rec } else { NONE }, e.broken != BAD_URL)
     }
 
     /// 要素 `node` の、大きさの分かる壊れた画像（デコーダが大きさを言い、`decode` で壊れていると言った）の大きさ（Chrome は
@@ -323,10 +334,13 @@ pub(crate) fn decode_all<'b>(
         if e.rep as usize != i {
             continue;
         }
-        let size = first_read(d, dec, e.node, &mut used, budget)?;
+        // デコーダに渡さずに壊れていると決まったのは、URL そのものを読めないもの
+        let mut asked = false;
+        let size = first_read(d, dec, e.node, &mut asked, budget)?;
+        used |= asked;
         let Some((w, h)) = size else {
             if let Some(x) = list.get_mut(i) {
-                x.broken = 1;
+                x.broken = if asked { 1 } else { BAD_URL };
             }
             continue;
         };
@@ -387,7 +401,7 @@ pub(crate) fn decode_all<'b>(
             x.rec = rec;
             x.broken = broken;
         }
-        n_broken = n_broken.saturating_add(broken as usize);
+        n_broken = n_broken.saturating_add(usize::from(broken != 0));
     }
     let mut broken: MVec<'b, u64> = MVec::with_capacity(budget, n_broken)?;
     for e in list.as_slice() {

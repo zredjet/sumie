@@ -38,7 +38,8 @@ use crate::tree::{Op, Tree};
 
 /// filter の層の積み上げの 1 段（外の要る範囲と格子・外の枠・画像の 1 行の見分けの箱・頭の使い・計画の filter と FB の項目の
 /// 番号・残した feImage の層の数とバイト（バイトは見積もりだけ。M4 の単位 E1c）・次の feImage の層を探し始めるプリミティブの
-/// 番号（[`filter::image_zone`]。M4 の単位 E1d））。
+/// 番号（[`filter::image_zone`]。M4 の単位 E1d）・自分か外の filter に feDisplacementMap が
+/// あるか（見積もりだけ。1 なら走査の幅を中身の層の幅で数える。M4 の単位 E2c））。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FxFrame {
@@ -52,7 +53,7 @@ pub(super) struct FxFrame {
     layers: u32,
     parked: u64,
     cursor: u32,
-    pad: u32,
+    maps: u32,
 }
 
 impl Plain for FxFrame {}
@@ -126,6 +127,15 @@ impl FxGeo {
                 (self.frame(frame), filter::local_need(need, inv), filter::local_bound(need, inv))
             }
             FxGeo::Skip => (*frame, PixelBox::EMPTY, PixelBox::EMPTY),
+        }
+    }
+
+    /// 外の要る範囲 `need` に対するプリミティブの座標系の出力の要る範囲の、余白も丸めの残りもないもの（[`filter::local_edge`]）。
+    fn edge(&self, need: PixelBox) -> PixelBox {
+        match self {
+            FxGeo::Grid { .. } => need,
+            FxGeo::Local { inv, .. } => filter::local_edge(need, inv),
+            FxGeo::Skip => PixelBox::EMPTY,
         }
     }
 
@@ -458,6 +468,11 @@ impl Tree {
         let geo = fx_geo(self, op.a, frame, budget)?;
         let (inner, need, bound) = geo.inner(frame, area.need);
         let (_, s, _) = source(self, op.a, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let mut maps = fx.stack.as_slice().last().map_or(0, |f| f.maps);
+        for p in fx.prims.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            maps |= u32::from(filter::disp::spreading(p));
+        }
         fx.stack.push(FxFrame {
             prev: area.need,
             grid: area.grid,
@@ -469,7 +484,7 @@ impl Tree {
             layers: 0,
             parked: 0,
             cursor: 0,
-            pad: 0,
+            maps,
         })?;
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: s })?;
@@ -477,7 +492,6 @@ impl Tree {
         tot.layer_items = tot.layer_items.saturating_add(2);
         tot.layer_depth = tot.layer_depth.max(depth);
         tot.filter_depth = tot.filter_depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
-        tot.scan_width = tot.scan_width.max(s.width());
         Ok((Area::new(geo.grid(area.grid), s), inner))
     }
 
@@ -512,7 +526,10 @@ impl Tree {
         tot.layer_items = tot.layer_items.saturating_add(2);
         tot.layer_depth = tot.layer_depth.max(depth);
         tot.filter_depth = tot.filter_depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
-        tot.scan_width = tot.scan_width.max(z.width());
+        // 走査の幅：feDisplacementMap のある filter の中（自分か外）なら、層の和の幅を終わりで数える（M4 の単位 E2c）
+        if f.maps == 0 {
+            tot.scan_width = tot.scan_width.max(z.width());
+        }
         // 描く段：要る範囲を求め直し、層を積む（透明にする分は層の和が決まる終わりで足す）
         let region = filter::region_work(n, ni);
         tot.layer_work = tot.layer_work.saturating_add(FB_WORK).saturating_add(region);
@@ -541,6 +558,7 @@ impl Tree {
         let Some(l) = open.pop() else { return area };
         fx.images_open = fx.images_open.saturating_sub(1);
         let bytes = l.union.area().saturating_mul(4);
+        tot.scan_width = tot.scan_width.max(l.union.width());
         // 描く段が層を透明にする分
         tot.layer_work = tot.layer_work.saturating_add(cost::fill(bytes));
         let before = fx.stack.as_slice().last().map_or(0, |f| f.parked);
@@ -580,10 +598,16 @@ impl Tree {
         fx.inputs.clear();
         let geo = fx_geo(self, f.fuse, &f.frame, budget)?;
         let (_, need, bound) = geo.inner(&f.frame, f.prev);
-        source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
+        let (_, s, _) = source(self, f.fuse, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
         let n = fx.prims.len() as u64;
         let ni = fx.inputs.len() as u64;
-        filter::zones(fx.prims.as_mut_slice(), fx.inputs.as_slice(), u, fx.needs.as_slice(), budget)?;
+        filter::zones_est(
+            fx.prims.as_mut_slice(),
+            fx.inputs.as_slice(),
+            (u, geo.edge(f.prev)),
+            fx.needs.as_slice(),
+            budget,
+        )?;
         let slots = filter::assign_slots(fx.prims.as_mut_slice(), fx.inputs.as_slice(), &mut fx.free, budget)?;
         let prims = fx.prims.as_slice();
         let inputs = fx.inputs.as_slice();
@@ -613,13 +637,18 @@ impl Tree {
             .saturating_add(n.saturating_mul(3).saturating_add(ni).saturating_mul(filter::LAYOUT_STEP))
             .saturating_add(cost::OP_STEP.saturating_mul(4));
         // 計画の段の手間と表
-        tot.plan_work = tot.plan_work.saturating_add(plan_work(n, ni));
+        let maps = prims.iter().any(|p| p.kind == filter::K_DISP);
+        tot.plan_work = tot.plan_work.saturating_add(plan_work(n, ni)).saturating_add(filter::settle_work(maps, n, ni));
         // 照明の法線の枠（FB と FE で 2 度。M4 の単位 E2d）
         let frames = filter::light::frames_work(prims, ni).saturating_mul(2);
         tot.plan_work = tot.plan_work.saturating_add(frames);
         // 色の段の表（計画の FE が作る。M4 の単位 E1a）
         let nc = prims.iter().filter(|p| p.kind == filter::K_COLOR).count() as u64;
         tot.fcolors = tot.fcolors.saturating_add(nc);
+        // 描く段の走査の幅は中身の要る範囲の幅。feDisplacementMap は大きな scale で要る範囲がいくらでも広くなるので、中身の層
+        // （要る範囲 ∩ 中身の和。描く段が走査するのはこの幅まで）の幅で数える。外の filter の feDisplacementMap も、
+        // 中の要る範囲を広げる（M4 の単位 E2c）
+        tot.scan_width = tot.scan_width.max(if f.maps != 0 { u.width() } else { s.width() });
         tot.plan_work = tot
             .plan_work
             .saturating_add(n.saturating_mul(cost::OP_STEP))
@@ -789,7 +818,7 @@ impl Tree {
             layers: 0,
             parked: 0,
             cursor: 0,
-            pad: 0,
+            maps: 0,
         })?;
         fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         let a = Area::new(geo.grid(area.grid), s);
@@ -885,7 +914,7 @@ impl Tree {
         let n = fx.prims.len().saturating_sub(at);
         let ninputs = u32::try_from(fx.inputs.len().saturating_sub(il)).map_err(|_| too_many())?;
         let prims = fx.prims.as_mut_slice().get_mut(at..).unwrap_or(&mut []);
-        filter::zones(prims, fx.inputs.as_slice(), u, fx.needs.as_slice(), b)?;
+        filter::zones(prims, fx.inputs.as_slice(), (u, geo.edge(f.prev)), fx.needs.as_slice(), b)?;
         let slots = filter::assign_slots(prims, fx.inputs.as_slice(), &mut fx.free, b)?;
         // 色の段の表を作り、プリミティブの番号を表の番号に置き換える（M4 の単位 E1a）
         for p in prims.iter_mut() {

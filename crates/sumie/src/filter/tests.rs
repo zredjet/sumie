@@ -310,9 +310,25 @@ fn run_at(c: &Chain, u: PixelBox, need: PixelBox, wide: bool, loc: Option<Loc>) 
     let mut needs = vec![PixelBox::EMPTY; n];
     let plan_need = loc.map_or(c.fr, |l| local_need(l.n, &l.inv));
     let bound = loc.map_or(c.fr, |l| local_bound(l.n, &l.inv));
+    let edge = loc.map_or(c.fr, |l| local_edge(l.n, &l.inv));
     plan_back(&mut prims, &c.inputs, plan_need, bound, needs.as_mut_slice(), &bp).unwrap();
-    let src = if wide { GEOM } else { u };
-    zones(&mut prims, &c.inputs, src, &needs, &bp).unwrap();
+    if wide {
+        // feDisplacementMap の地図が届くか・層の原点・地図の読み方・途中で 8 ビットに置く色の段（[`disp`]）は値の一部で、中身の箱で
+        // 決まる：区域だけを広げる
+        let mut base = prims.clone();
+        zones(&mut base, &c.inputs, (u, edge), &needs, &bp).unwrap();
+        for (p, q) in prims.iter_mut().zip(&base).filter(|(p, q)| (p.kind, q.kind) == (K_DISP, K_SHIFT)) {
+            (p.kind, p.inputs, p.shift, p.frac) = (q.kind, q.inputs, q.shift, q.frac);
+            (p.edge, p.keep, p.aux) = (q.edge, q.keep, q.aux);
+        }
+        zones(&mut prims, &c.inputs, (GEOM, edge), &needs, &bp).unwrap();
+        for (p, q) in prims.iter_mut().zip(&base) {
+            p.place = if p.kind == K_DISP { q.place } else { p.place };
+            p.flat = if matches!(p.kind, K_DISP | K_COLOR) { q.flat } else { p.flat };
+        }
+    } else {
+        zones(&mut prims, &c.inputs, (u, edge), &needs, &bp).unwrap();
+    }
     let mut free: MVec<'_, u32> = MVec::with_capacity(&bp, 2 * n + 2).unwrap();
     let slots = assign_slots(&mut prims, &c.inputs, &mut free, &bp).unwrap();
     let b = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
@@ -422,7 +438,7 @@ fn flat_lights_pay_within_the_work() {
         let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
         let (mut prims, mut needs) = (c.prims.clone(), vec![PixelBox::EMPTY; c.prims.len()]);
         plan_back(&mut prims, &c.inputs, fr, fr, needs.as_mut_slice(), &b).unwrap();
-        zones(&mut prims, &c.inputs, fr, &needs, &b).unwrap();
+        zones(&mut prims, &c.inputs, (fr, fr), &needs, &b).unwrap();
         assert!(prims.last().unwrap().flat != 0, "α を 1 つの値で読まない（{linear}・{tiled}・{edge}）");
         let all = run(&c, fr, fr, false);
         let part = bx(5, 4, 9, 11);
@@ -469,6 +485,109 @@ fn zones_are_sound_and_regions_match() {
             }
         }
     }
+}
+
+/// 鎖 `c` の区画の数・区画と行の置き場の大きさ・描く手間（描く先が格子のときと局所の面のとき）。`est` なら見積もりの数え方で。
+fn counted(c: &Chain, u: PixelBox, est: bool) -> ([u64; 5], Vec<PlanPrim>) {
+    let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let mut prims = c.prims.clone();
+    let n = prims.len();
+    let mut needs = vec![PixelBox::EMPTY; n];
+    plan_back(&mut prims, &c.inputs, c.fr, c.fr, needs.as_mut_slice(), &b).unwrap();
+    let zones = if est { zones_est } else { zones };
+    zones(&mut prims, &c.inputs, (u, c.fr), &needs, &b).unwrap();
+    let mut free: MVec<'_, u32> = MVec::with_capacity(&b, 2 * n + 2).unwrap();
+    let slots = assign_slots(&mut prims, &c.inputs, &mut free, &b).unwrap();
+    let (bytes, rows) = layout(&prims, prims.as_slice());
+    let out = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
+    let work =
+        [None, Some(Transform::IDENTITY)].map(|inv| work_of(&prims, &c.inputs, prims.as_slice(), &Final { out, inv }));
+    ([u64::from(slots), bytes, rows, work[0], work[1]], prims)
+}
+
+/// 見積もりの数え方（広い中身の箱。地図の届かない feDisplacementMap も残す）は、狭い箱の計画の区画・置き場・手間を下回らない：
+/// feDisplacementMap が計画で feOffset に替わり、読み手が `in` の連鎖をじかに読むことになっても（M4 の単位 E2c。ADR-214）。
+#[test]
+fn estimated_zones_bound_every_plan() {
+    let mut r = Rng(0x00e2_c0e5_7100_0003);
+    let (mut stills, mut chained) = (0, 0);
+    for case in 0..5000 {
+        let mut c = random_chain(&mut r);
+        // feDisplacementMap と色の段を足す：間に長い連鎖を挟む形も（深さの上限をまたぐ）
+        for _ in 0..r.i(4) {
+            let k = c.prims.len() as u32;
+            let pick = |r: &mut Rng| if r.i(4) == 0 { IN_SOURCE_GRAPHIC } else { r.i(u64::from(k)) as u32 };
+            let mut flood = PRIM_ZERO;
+            (flood.kind, flood.color, flood.sub) = (K_FLOOD, [0.2, 0.7, 0.4, 1.0], bx(-30, -30, -24, 60));
+            flood.linear = r.i(2) as u8;
+            c.prims.push(flood);
+            let mut p = PRIM_ZERO;
+            // 狭い部分領域も（自分の手間が小さく、あとのタイルの読む手間が効く）
+            let (x0, y0) = (r.s(-10, 20), r.s(-10, 20));
+            let sub = if r.i(2) == 0 { c.fr } else { meet(bx(x0, y0, x0 + 4, y0 + 4), c.fr) };
+            (p.kind, p.sub, p.linear) = (K_DISP, sub, r.i(2) as u8);
+            let e = r.s(-40, 40) as f64;
+            (p.frac, p.d) = ([e; 2], [(e.abs() / 2.0) as u32 + 1; 2]);
+            p.inputs = [c.inputs.len() as u32, 2];
+            let map = if r.i(4) == 0 { pick(&mut r) } else { k };
+            let from = match r.i(5) {
+                0 => IN_SOURCE_ALPHA,
+                _ if k == 0 => IN_SOURCE_GRAPHIC,
+                _ => pick(&mut r),
+            };
+            c.inputs.extend([from, map]);
+            c.prims.push(p);
+            let long = [0, 0, r.i(4), 20 + r.i(30)][r.i(4) as usize];
+            for _ in 0..long {
+                let mut q = PRIM_ZERO;
+                (q.kind, q.clear, q.sub, q.linear) = (K_COLOR, u8::from(r.i(5) != 0), c.fr, r.i(2) as u8);
+                (q.aux, q.inputs) = (0, [c.inputs.len() as u32, 1]);
+                c.inputs.push(c.prims.len() as u32 - 1);
+                c.prims.push(q);
+            }
+            // 折り返すタイルの連なり（空間を変えながら）で終わるか、feMerge で終わる
+            if r.i(2) == 0 {
+                for _ in 0..1 + r.i(3) {
+                    let mut q = PRIM_ZERO;
+                    let (x0, y0) = (r.s(-10, 20), r.s(-10, 20));
+                    (q.kind, q.sub, q.linear) = (K_TILE, c.fr, r.i(2) as u8);
+                    q.tile = bx(x0, y0, x0 + r.s(1, 14), y0 + r.s(1, 14));
+                    q.spill = u8::from(!contains(&c.fr, &q.tile));
+                    q.inputs = [c.inputs.len() as u32, 1];
+                    c.inputs.push(c.prims.len() as u32 - 1);
+                    c.prims.push(q);
+                }
+                continue;
+            }
+            let mut m = PRIM_ZERO;
+            (m.kind, m.sub, m.linear) = (K_MERGE, c.fr, r.i(2) as u8);
+            m.inputs = [c.inputs.len() as u32, 3];
+            let last = c.prims.len() as u32 - 1;
+            c.inputs.extend([last, k + 1, last]);
+            c.prims.push(m);
+        }
+        let wide = bx(r.s(-16, 10), r.s(-16, 10), r.s(11, 46), r.s(11, 44));
+        let (est, seen) = counted(&c, wide, true);
+        assert_eq!(
+            seen.iter().filter(|p| p.kind == K_DISP).count(),
+            c.prims.iter().filter(|p| p.kind == K_DISP).count(),
+            "{case}：見積もりでは feOffset に替えない"
+        );
+        chained += u32::from(seen.iter().any(|p| p.kind == K_DISP && p.vbase == V_CHAIN));
+        for _ in 0..4 {
+            let (x0, y0) = (r.s(wide.x0, wide.x1), r.s(wide.y0, wide.y1));
+            let u = bx(x0, y0, r.s(x0, wide.x1), r.s(y0, wide.y1));
+            let (plan, got) = counted(&c, u, false);
+            stills += u32::from(got.iter().zip(&c.prims).any(|(a, b)| a.kind != b.kind));
+            assert!(
+                plan.iter().zip(&est).all(|(p, e)| p <= e),
+                "{case}：計画 {plan:?} > 見積もり {est:?}（中身 {u:?} ⊆ {wide:?}）\n{:?}\n{:?}",
+                got.iter().map(|p| (p.kind, p.linear, p.vbase, p.vdepth, p.slot, p.zone)).collect::<Vec<_>>(),
+                seen.iter().map(|p| (p.kind, p.linear, p.vbase, p.vdepth, p.slot, p.zone)).collect::<Vec<_>>(),
+            );
+        }
+    }
+    assert!(stills > 500 && chained > 250, "{stills} {chained}");
 }
 
 /// 値：feOffset は整数のずらし、feFlood は部分領域の決まった色、ぼかしは対称で α の和をおおよそ保つ。

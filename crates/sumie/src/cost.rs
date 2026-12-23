@@ -151,8 +151,11 @@ pub(crate) const CONV_TAP_KEEP: u64 = 8;
 pub(crate) const CONV_OUT: u64 = 16;
 pub(crate) const CONV_BUILD: u64 = 16;
 
-/// feDisplacementMap（M4 の単位 E2c。仮）：画素 1 つの地図の色から読む位置を求める手間（読む手間と置く手間は別）。
-pub(crate) const DISP_PIXEL: u64 = 16;
+/// feDisplacementMap（M4 の単位 E2c。仮。G で校正する）：画素 1 つの地図の色から読む位置を求める手間（読む手間と置く手間は別）。
+/// M4 Max・release で、読む手間と置く手間を合わせて 1 画素 16.5 ns（2000 × 2000 の sRGB の地図。式では 26）。
+pub(crate) const DISP_PIXEL: u64 = 10;
+/// 途中の色の段の入りを 8 ビットに置いて読み直す手間（1 画素・1 段。空間を直す手間は別。M4 の単位 E2c。仮）。
+pub(crate) const DISP_LAY: u64 = 16;
 
 /// 照明（M4 の単位 E2d。仮。G で校正する）：画素 1 つの法線と光を求める手間（鏡面とスポットの冪 [`POW`] と置く手間は別）・計画の
 /// FE が表を求める手間（三角関数 4 つと色の直し 3 つ。表に積む手間は別）。

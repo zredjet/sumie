@@ -25,7 +25,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain};
-use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim, READS_ALPHA};
+use crate::tree::filter::{FILTER_ELEMENT, FilterDef, Prim, READS_ALPHA, filter_tainted};
 use crate::tree::{
     CLIP_BEGIN_SET, CLIP_EACH, CLIP_SUM, CRISP, EFFECT_VISIBLE, Effect, FilterUse, Group, MarkerRec, MarkerUse,
     MaskInfo, OP_CLIP_BEGIN, OP_CLIP_CHILD_BEGIN, OP_CLIP_CHILD_END, OP_CLIP_END, OP_CLIP_PAINT, OP_CLIP_POP,
@@ -515,6 +515,7 @@ fn filter_begins(
     let vis = if seen { after } else { crate::xml::NONE };
     let mut w = ListWalk { k: 0, state: WALK_NONE };
     let mut head = start;
+    let mut dirty = false;
     while let Some((k, is_head)) = walk_next(&mut w, g, effects, fo.filters, budget)? {
         let Some(e) = effects.get(g.filters[0].saturating_add(k) as usize) else { continue };
         let at = fo.fuses.len();
@@ -531,9 +532,14 @@ fn filter_begins(
             segs: 0,
             vp_known: e.mode,
             pixel: u8::from(is_head && pixel),
-            pad: [0; 2],
+            dirty: u8::from(dirty),
+            pad: 0,
             vis,
         })?;
+        if let Some(d) = fo.filters.get(e.template as usize) {
+            // 層の頭になるのは、初めの区間と色の関数の CSS の型紙のあとだけ（中身の空間は sRGB。区間の内は計画が受け継ぐ）
+            dirty |= filter_tainted(d, fo.prims, dirty, 0);
+        }
         if let Some(h) = fo.fuses.as_mut_slice().get_mut(head) {
             h.segs = h.segs.saturating_add(1);
             if !pixel {

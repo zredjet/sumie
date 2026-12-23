@@ -1073,7 +1073,7 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
             }
             if node.kind == KIND_ELEMENT
                 && node.ns == NS_SVG
-                && matches!(node.local.of(input), b"feDiffuseLighting" | b"feSpecularLighting")
+                && matches!(node.local.of(input), b"feDiffuseLighting" | b"feSpecularLighting" | b"feDisplacementMap")
             {
                 g.lights = g.lights.saturating_add(1);
             }

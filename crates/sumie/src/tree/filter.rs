@@ -28,7 +28,9 @@ use crate::doc::refs::{EDGE_FILTER, EDGE_USE, HIDDEN_SELF, HIDDEN_SWITCH};
 use crate::error::Error;
 use crate::geom::Transform;
 use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
-use crate::style::computed::{Axis, Base, Computed, FX_CONTENTS, FX_CV_HIDDEN, resolve};
+use crate::style::computed::{
+    Axis, Base, Computed, FE_FLOOD_CURRENT, FE_LIGHTING_CURRENT, FX_CONTENTS, FX_CV_HIDDEN, resolve,
+};
 use crate::tree::image::Images;
 use crate::tree::pattern::align_index;
 use crate::values::filter::{Amount, FilterFn};
@@ -101,7 +103,7 @@ pub(crate) fn drawn(kind: u8) -> bool {
         P_FLOOD | P_OFFSET | P_MERGE | P_BLUR | P_COLOR_MATRIX | P_COMPONENT_TRANSFER | P_COMPOSITE | P_BLEND
         | P_DROP_SHADOW | P_TILE | P_IMAGE | P_MORPHOLOGY | P_CONVOLVE => true,
         // E2c：feDisplacementMap
-        P_DISPLACEMENT => false,
+        P_DISPLACEMENT => true,
         // E2d：照明
         P_DIFFUSE | P_SPECULAR => true,
         // E2e：feTurbulence
@@ -154,6 +156,45 @@ impl Plain for FilterDef {}
 /// [`FilterDef::reads`] の印。
 pub(crate) const READS_ALPHA: u8 = 1;
 pub(crate) const HAS_LIGHT: u8 = 2;
+/// [`Prim::taint`]：値が汚れている（Filter Effects 1 の tainted filter primitives。色に currentColor を使う feFlood・feDropShadow・
+/// 照明、読めた data: の URL でない feImage（要素を指すもの・参照先のないもの）と、それを読むプリミティブ）。data: の壊れた画像は
+/// 汚れていない透明な絵。
+pub(crate) const TAINT_SELF: u8 = 1;
+/// [`Prim::taint`]：SourceGraphic・SourceAlpha を読む（前の区間の結果が汚れていれば汚れる。中身は汚れない）。
+pub(crate) const TAINT_SRC: u8 = 2;
+/// [`Prim::taint`]：feDisplacementMap の地図（`in2`）の [`TAINT_SELF`]・[`TAINT_SRC`] をこの桁だけ左に置いたもの。
+pub(crate) const TAINT_MAP: u32 = 2;
+/// [`Prim::taint`]：汚れた地図の feDisplacementMap（と、そのあとの feTile）だけを通った SourceGraphic そのもの（sRGB のものだけを
+/// 通った。linearRGB だけなら 1 つ左の桁）。前の区間の結果がこの空間なら、Chrome は次の filter の中身を汚れていないとみる。
+const TAINT_PASS: u8 = 16;
+
+/// 印 `t`（[`TAINT_SELF`]・[`TAINT_SRC`]）の値が汚れているか（`src`：前の区間の結果が汚れているか）。
+pub(crate) fn tainted(t: u8, src: bool) -> bool {
+    t & TAINT_SELF != 0 || (src && t & TAINT_SRC != 0)
+}
+
+/// 型紙 `d` の結果（最後のプリミティブの値。プリミティブがなければ SourceGraphic）が汚れているか（`src`：SourceGraphic が
+/// 汚れているか。`space`：SourceGraphic の空間（1：linearRGB）。汚れた地図の素通しが SourceGraphic をそのまま返したなら、
+/// SourceGraphic のまま（空間の変換を挟むと汚れる）。
+pub(crate) fn filter_tainted(d: &FilterDef, prims: &[Prim], src: bool, space: u8) -> bool {
+    let own = pass_bit(space);
+    last_prim(d, prims).map_or(src, |p| if p.taint & own != 0 { src } else { tainted(p.taint, src) })
+}
+
+/// 空間 `linear` の [`TAINT_PASS`] の桁。
+fn pass_bit(linear: u8) -> u8 {
+    if linear != 0 { TAINT_PASS << 1 } else { TAINT_PASS }
+}
+
+/// 型紙 `d` の最後のプリミティブ。
+fn last_prim<'a>(d: &FilterDef, prims: &'a [Prim]) -> Option<&'a Prim> {
+    d.prims[1].checked_sub(1).and_then(|l| prims.get(d.prims[0].saturating_add(l) as usize))
+}
+
+/// filter の要素の型紙 `d` の結果の空間（最後のプリミティブの空間。feFlood は sRGB。ADR-207 (17)）。
+pub(crate) fn result_space(d: &FilterDef, prims: &[Prim]) -> u8 {
+    last_prim(d, prims).map_or(0, |p| if p.kind == P_FLOOD { 0 } else { p.linear })
+}
 
 /// filter のプリミティブ。
 #[repr(C)]
@@ -184,7 +225,9 @@ pub(crate) struct Prim {
     pub(crate) sub_set: u8,
     pub(crate) sub_bad: u8,
     pub(crate) sub_pct: u8,
-    pub(crate) pad: [u8; 3],
+    /// 値が「汚れた」入りに依るか（[`TAINT_SELF`] など。feDisplacementMap が地図を使わずに `in` を通すかの決め。M4 の単位 E2c）
+    pub(crate) taint: u8,
+    pub(crate) pad: [u8; 2],
     /// feImage の data: のラスターの画像（`tree::image::Images::recs` の番号。href が data: のラスターの画像でない・壊れた画像・
     /// 描く木に入らない filter（どの描く要素の filter の並びにもない）の中のものは NONE で、透明に描く。display: none・条件が偽の
     /// feImage も読む：Chrome と同じ。M4 の単位 C3）
@@ -337,7 +380,7 @@ const CONVOLVE: &[NumSpec] = &[
 ];
 
 /// feDisplacementMap（M4 の単位 E2c）
-const DISPLACE: &[NumSpec] = &[num(b"scale", 0, 0.0)];
+const DISPLACE: &[NumSpec] = &[num32(b"scale", 0, 0.0)];
 
 /// feTurbulence（M4 の単位 E2e）
 const TURB: &[NumSpec] = &[num2_32(b"baseFrequency", 0, 0.0, 0.0), int(b"numOctaves", 2, 1.0), num32(b"seed", 3, 0.0)];
@@ -524,6 +567,9 @@ const LOOK_KIDS_STYLED: u8 = 2;
 const LOOK_LAYOUT: u8 = 4;
 const LOOK_KIDS_LAYOUT: u8 = 8;
 const LOOK_LINEAR: u8 = 16;
+/// 計算した flood-color・lighting-color が currentColor（[`Prim::taint`] の元）。
+const LOOK_FLOOD_CURRENT: u8 = 32;
+const LOOK_LIGHT_CURRENT: u8 = 64;
 
 /// たどる段の積み上げの 1 段（要素ごとの印）。
 #[repr(C)]
@@ -786,13 +832,15 @@ fn image_drawn(local: &[u8], layout: bool, none: bool, contents: bool, parent: u
 fn look(c: &Computed, node: u32, flags: u8) -> Look {
     let fl = c.fe.used_flood(c.color);
     let li = c.fe.used_lighting(c.color);
+    let on = |bit: u8, look: u8| if c.fe.current & bit != 0 { look } else { 0 };
+    let current = on(FE_FLOOD_CURRENT, LOOK_FLOOD_CURRENT) | on(FE_LIGHTING_CURRENT, LOOK_LIGHT_CURRENT);
     Look {
         flood: [f64::from(fl.r), f64::from(fl.g), f64::from(fl.b), f64::from(fl.a) * c.fe.flood_opacity],
         lighting: [f64::from(li.r), f64::from(li.g), f64::from(li.b), f64::from(li.a)],
         font: c.font_size,
         line: c.line_height,
         node,
-        flags,
+        flags: flags | current,
         pad: [0; 3],
     }
 }
@@ -1031,7 +1079,8 @@ fn prim(
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,
-        pad: [0; 3],
+        taint: 0,
+        pad: [0; 2],
         raster: NONE,
         modes: [0; 4],
         next_image: NONE,
@@ -1104,7 +1153,9 @@ fn prim(
     // ADR-197 (1)・M4 の単位 C3）
     if kind == P_IMAGE {
         budget.spend(cost::search(cx.images.count() as u64))?;
-        p.raster = cx.images.of(node).unwrap_or(NONE);
+        let (raster, same_origin) = cx.images.of_filter(node);
+        p.raster = raster;
+        p.taint = if same_origin { 0 } else { TAINT_SELF };
         for e in d.refs.of(node) {
             budget.spend(cost::OP_STEP)?;
             if e.kind == EDGE_USE {
@@ -1163,6 +1214,15 @@ fn prim(
             P_DIFFUSE | P_SPECULAR => p.color = l.lighting,
             _ => {}
         }
+    }
+    // 自分だけで汚れるもの（feImage は画像を引いたときに決めた。入りから受け継ぐ分は [`resolve_inputs`] が足す）
+    let current = match kind {
+        P_FLOOD | P_DROP_SHADOW => flags & LOOK_FLOOD_CURRENT != 0,
+        P_DIFFUSE | P_SPECULAR => flags & LOOK_LIGHT_CURRENT != 0,
+        _ => false,
+    };
+    if current {
+        p.taint = TAINT_SELF;
     }
     if result != NONE {
         names.push(ResultName { attr: result, prim: k })?;
@@ -1368,9 +1428,11 @@ fn resolve_inputs(
         budget.spend(cost::OP_STEP)?;
         let Some(p) = set.prims.get(first.saturating_add(k) as usize).copied() else { break };
         let default = if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) };
-        if matches!(p.kind, P_DIFFUSE | P_SPECULAR) {
+        if matches!(p.kind, P_DIFFUSE | P_SPECULAR | P_DISPLACEMENT) {
             reads |= HAS_LIGHT;
         }
+        let mut taint = p.taint;
+        let mut pass = 0u8;
         for j in 0..p.inputs[1] {
             budget.spend(cost::OP_STEP)?;
             let slot_at = p.inputs[0].saturating_add(j) as usize;
@@ -1406,6 +1468,32 @@ fn resolve_inputs(
             if let Some(x) = set.inputs.get_mut(slot_at) {
                 *x = resolved;
             }
+            let bits = match resolved {
+                IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA => TAINT_SRC,
+                at => {
+                    set.prims.get(first.saturating_add(at) as usize).map_or(0, |o| o.taint & (TAINT_SELF | TAINT_SRC))
+                }
+            };
+            taint |= bits;
+            if p.kind == P_DISPLACEMENT && j == 1 {
+                taint |= bits.checked_shl(TAINT_MAP).unwrap_or(0);
+                // 地図が中身に依らずに汚れていなければ、値を通すだけにはならない
+                if bits & TAINT_SELF == 0 {
+                    pass = 0;
+                }
+            }
+            if j == 0 && matches!(p.kind, P_DISPLACEMENT | P_TILE) {
+                pass = pass_bit(p.linear)
+                    & match resolved {
+                        IN_SOURCE_GRAPHIC if p.kind == P_DISPLACEMENT => u8::MAX,
+                        IN_SOURCE_GRAPHIC | IN_SOURCE_ALPHA => 0,
+                        at => set.prims.get(first.saturating_add(at) as usize).map_or(0, |o| o.taint),
+                    };
+            }
+        }
+        taint |= pass;
+        if let Some(q) = set.prims.get_mut(first.saturating_add(k) as usize) {
+            q.taint = taint;
         }
     }
     Ok(reads)
@@ -1461,6 +1549,8 @@ pub(crate) fn push_css(
         crate::math::clamp(x, -CSS_LEN_MAX, CSS_LEN_MAX)
     };
     let nums_first = set.nums.len();
+    // currentColor の drop-shadow()（色を書かないものも）は汚れた値（[`Prim::taint`]）
+    let mut taint = 0u8;
     let (kind, modes, color) = match *f {
         FilterFn::Url { .. } => return Ok(()),
         FilterFn::Blur(l) => {
@@ -1477,7 +1567,10 @@ pub(crate) fn push_css(
             set.nums.append_slice(&[len(dx), len(dy), s, s])?;
             let c = match c {
                 Some(ColorValue::Color(c)) => c,
-                _ => color,
+                _ => {
+                    taint = TAINT_SELF;
+                    color
+                }
             };
             (P_DROP_SHADOW, [0u8; 4], [f64::from(c.r), f64::from(c.g), f64::from(c.b), f64::from(c.a)])
         }
@@ -1502,6 +1595,10 @@ pub(crate) fn push_css(
     let count = set.nums.len().saturating_sub(nums_first);
     let input_at = u32::try_from(set.inputs.len()).map_err(|_| budget.too_large())?;
     set.inputs.push(if k == 0 { IN_SOURCE_GRAPHIC } else { k.saturating_sub(1) })?;
+    taint |= match k.checked_sub(1) {
+        None => TAINT_SRC,
+        Some(j) => set.prims.get(dd.prims[0].saturating_add(j) as usize).map_or(0, |o| o.taint),
+    };
     // 書いた印は決まった欄すべて
     let fixed = slots(kind);
     let set_bits = if fixed == 0 { 0 } else { u32::MAX.checked_shr(32u32.saturating_sub(fixed as u32)).unwrap_or(0) };
@@ -1522,7 +1619,8 @@ pub(crate) fn push_css(
         sub_set: 0,
         sub_bad: 0,
         sub_pct: 0,
-        pad: [0; 3],
+        taint,
+        pad: [0; 2],
         raster: NONE,
         modes,
         next_image: NONE,
