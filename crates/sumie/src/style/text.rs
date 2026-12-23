@@ -1,7 +1,8 @@
 //! 文字だけに効く値の読み（FR-TX-03・04・07・09。ADR-223 (6)(8)(9)・ADR-227）。
 //!
 //! 続けて書く言葉の並び（`font-variant`・`white-space` など）は、カスケードが宣言ごとに 1 度だけ読んで 1 バイトにし、指定の値の
-//! `pad[0]` に置く（[`ByteRule`]）：要素ごとに読み直さない。長さの決まらない並び（`font-family`・`font-feature-settings`・
+//! `pad[0]` に置く（[`ByteRule`]）：要素ごとに読み直さない。長さか数 1 つの値（`letter-spacing`・`font-weight` など）は、`stroke-width` と
+//! 同じに要素ごとに読む（規則の長い値の手間は、重み（`doc::weights`）の「指定の値のバイト数」が数える）。長さの決まらない並び（`font-family`・`font-feature-settings`・
 //! `font-variation-settings`）は宣言の場所のまま持ち、組版の前に [`families`]・[`features`]・[`variations`] で読む。
 //! 受ける形は Chrome 159 と同じ（`calc()` などの関数は読まない。ADR-74 (2)）。
 
@@ -38,6 +39,8 @@ pub(crate) enum ByteRule {
     Decoration,
     /// `text-decoration-line`
     DecorationLine,
+    /// `text-shadow`（描かない影があれば 1）
+    Shadow,
 }
 
 /// 空白をまとめる（`normal`・`nowrap`・`pre-line`・`collapse`・`preserve-breaks`）。
@@ -182,7 +185,8 @@ const VARIANT_WORDS: &[Word] = &[
     w(b"ruby", 3, 1 << 5, EA_RUBY),
     w(b"sub", 4, 0xFF, POS_SUB),
     w(b"super", 4, 0xFF, POS_SUPER),
-    w(b"historical-forms", IGNORED, 1, 0),
+    // 重ねて書ける（Chrome と同じ）
+    w(b"historical-forms", IGNORED, 0, 0),
     w(b"text", IGNORED, 2, 0),
     w(b"emoji", IGNORED, 2, 0),
     w(b"unicode", IGNORED, 2, 0),
@@ -322,6 +326,42 @@ pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budg
             Ok(if v.at_end()? { line } else { None })
         }
         ByteRule::Decoration => decoration(&mut v, cx),
+        ByteRule::Shadow => shadow(&mut v, cx),
+    }
+}
+
+/// `text-shadow`（CSS Text Decoration 4）：`none`（0）か、影の並び（1）。影は、続いた 2 つか 3 つの長さ（3 つ目はぼかしで、負は
+/// 書けない）と、その前か後ろの色。描かずに警告する（`IgnoredProperty`）。
+fn shadow(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
+    if v.eat_ident(b"none")? {
+        return Ok(v.at_end()?.then_some(0));
+    }
+    loop {
+        let (mut lengths, mut color) = (0u32, false);
+        while !v.at_end()? && v.peek()?.kind != Tk::Comma {
+            v.budget().spend(cost::OP_STEP)?;
+            if lengths == 0 && matches!(v.peek()?.kind, Tk::Number | Tk::Dimension) {
+                while lengths < 3 && matches!(v.peek()?.kind, Tk::Number | Tk::Dimension) {
+                    let ok = v
+                        .length(cx.unitless)?
+                        .is_some_and(|l| (cx.viewport || !l.unit.viewport()) && (lengths < 2 || l.value >= 0.0));
+                    if !ok {
+                        return Ok(None);
+                    }
+                    lengths = lengths.saturating_add(1);
+                }
+            } else if color || !super::valid::any_color(v)? {
+                return Ok(None);
+            } else {
+                color = true;
+            }
+        }
+        if lengths < 2 {
+            return Ok(None);
+        }
+        if !v.eat(Tk::Comma)? {
+            return Ok(Some(1));
+        }
     }
 }
 
@@ -470,7 +510,7 @@ fn decoration(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
             continue;
         }
         // 線の言葉でなければ読み進めていないので、色として読む（2 度書いた線の言葉は読み進めたので壊れた値）
-        if color || v.peek()?.span.start != before || v.color()?.is_none() {
+        if color || v.peek()?.span.start != before || !super::valid::any_color(v)? {
             return Ok(None);
         }
         color = true;

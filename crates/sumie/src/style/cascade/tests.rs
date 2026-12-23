@@ -448,3 +448,55 @@ fn mask_shorthand_expands() {
     assert_eq!((get(&out, "k", "mask-image"), get(&out, "k", "mask-mode")), (Some("url(#m)"), Some("alpha")));
     assert_eq!(get(&out, "l", "mask-mode"), Some("luminance"));
 }
+
+/// 描かない `text-shadow` は、宣言した要素ごとに 1 度だけ警告する（文字のない文書では知らない名前）。
+#[test]
+fn text_shadow_is_ignored_with_a_warning() {
+    let count = |body: &str| {
+        let svg = format!("<svg {SVG} width=\"9\" height=\"9\">{body}</svg>");
+        let d = crate::doc::parse(svg.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        d.report().warnings().filter(|w| w.kind == WarningKind::IgnoredProperty).count()
+    };
+    let on = "text-shadow:1px 1px red";
+    assert_eq!(count(&format!("<text style=\"{on}\">a</text>")), 1);
+    assert_eq!(count(&format!("<g style=\"{on}\"><text>a<tspan style=\"{on}\">b</tspan></text></g>")), 2);
+    assert_eq!(count(&format!("<style>text{{{on}}}</style><text style=\"{on};outline:1px solid red\">a</text>")), 1);
+    for body in [
+        "<text style=\"text-shadow:none\">a</text>".to_string(),
+        "<text style=\"text-shadow:initial\">a</text>".to_string(),
+        format!("<text style=\"{on};text-shadow:none\">a</text>"),
+        "<text style=\"text-shadow:1px\">a</text>".to_string(),
+        "<text text-shadow=\"1px 1px\">a</text>".to_string(),
+        format!("<g style=\"{on}\"><rect width=\"5\" height=\"5\"/></g>"),
+    ] {
+        assert_eq!(count(&body), 0, "{body}");
+    }
+}
+
+/// 文字の名前の別名（Chrome が同じプロパティとして読むもの。属性の名前では引かない）。
+#[test]
+fn text_names_have_aliases() {
+    let get = |style: &str, name: &str| {
+        let svg = format!("<svg {SVG}><text id=\"a\" style=\"{style}\">x</text></svg>");
+        get(&run(&svg, ""), "a", name).map(str::to_string)
+    };
+    let smcp = "'smcp'";
+    assert_eq!(get(&format!("-webkit-font-feature-settings:{smcp}"), "font-feature-settings").as_deref(), Some(smcp));
+    let last = format!("font-feature-settings:'kern';-webkit-font-feature-settings:{smcp}");
+    assert_eq!(get(&last, "font-feature-settings").as_deref(), Some(smcp));
+    assert_eq!(get("-epub-text-transform:uppercase", "text-transform").as_deref(), Some("uppercase"));
+    assert_eq!(get("-webkit-text-decoration:underline", "text-decoration-line"), None);
+}
+
+/// 値の分からない `@supports` の中の論理の大きさも、分からない宣言として数える（縦書きの勝ちに写したあとも）。
+#[test]
+fn unsure_logical_sizes_are_counted() {
+    let unsure = |decl: &str| {
+        let svg = format!(
+            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (width: calc(1px + 1%)) {{ rect {{ {decl} }} }}</style><rect/></svg>"
+        );
+        let d = crate::doc::parse(svg.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        d.styles().unsure != NONE
+    };
+    assert!(unsure("fill: red") && unsure("inline-size: 5px") && unsure("block-size: 5px"));
+}

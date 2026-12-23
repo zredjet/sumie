@@ -1305,6 +1305,7 @@ impl Out<'_, '_> {
             _ => 0,
         };
         let mut bits = 0u8;
+        let mut shadow = false;
         for k in 0..self.touched.len() {
             self.budget.spend(cost::OP_STEP)?;
             let Some(&id) = self.touched.get(k) else { continue };
@@ -1324,6 +1325,11 @@ impl Out<'_, '_> {
                         bits |= scope & parent_bits;
                     }
                 }
+                // 文字の影（描かない。宣言した要素で 1 度だけ警告する）
+                shadow |= spec.pad[0] != 0
+                    && spec.wide == WIDE_NONE
+                    && prop(spec.prop)
+                        .is_some_and(|p| p.kind == crate::style::props::Kind::Byte(text::ByteRule::Shadow));
                 self.specs.push(spec)?;
             }
         }
@@ -1333,7 +1339,8 @@ impl Out<'_, '_> {
         }
         // 描かずに警告する（根の箱は根でだけ効き、outline はどの要素にも効く。要素ごとに 1 度。ADR-113 (2)）
         let applies = bits & crate::style::props::BOX_OUTLINE != 0
-            || (bits & crate::style::props::BOX_ROOT != 0 && n.parent == NONE);
+            || (bits & crate::style::props::BOX_ROOT != 0 && n.parent == NONE)
+            || shadow;
         if n.ns == NS_SVG && applies {
             self.warns.push(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
         }

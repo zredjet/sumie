@@ -787,3 +787,46 @@ fn filter_colors_and_interpolation() {
     assert_eq!(fe("j"), FeColors::INITIAL);
     assert_eq!(rgb(fe("i").used_flood(color("i"))), (255.0, 0.0, 0.0, 1.0));
 }
+
+/// 文字の大きさの言葉：既定が 9〜16 なら Chrome の表、ほかは CSS Fonts 4 の倍率。
+#[test]
+fn font_size_keywords() {
+    let words = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+    for (default, want) in [
+        (12.0, [9.0, 9.0, 10.0, 12.0, 14.0, 18.0, 24.0, 36.0]),
+        (16.0, [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0]),
+        (9.0, [9.0, 9.0, 9.0, 9.0, 11.0, 14.0, 18.0, 27.0]),
+        (20.0, [12.0, 15.0, 160.0 / 9.0, 20.0, 24.0, 30.0, 40.0, 60.0]),
+        (12.5, [7.5, 9.375, 100.0 / 9.0, 12.5, 15.0, 18.75, 25.0, 37.5]),
+    ] {
+        let rects: String = words.iter().map(|w| format!("<rect font-size=\"{w}\"/>")).collect();
+        let svg = format!("<svg {X} width=\"10\" height=\"10\" font-size=\"50\">{rects}</svg>");
+        let style = crate::style::StyleDefaults { font_size: default, ..crate::style::StyleDefaults::USVG };
+        let opts = ParseOptions { style, ..ParseOptions::DEFAULT };
+        let d = crate::doc::parse(svg.as_bytes(), &opts, &Never).unwrap();
+        let b = Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+        let mut got = Vec::new();
+        walk(&d, &b, &mut |v| {
+            got.push(v.computed.font_size);
+            Ok(())
+        })
+        .unwrap();
+        let got: Vec<f64> = got.into_iter().filter(|&x| x != 50.0).collect();
+        assert!(got.len() == 8 && got.iter().zip(want).all(|(&a, b)| close(a, b)), "{default}：{got:?}");
+    }
+}
+
+/// `vi`・`vb` は要素の書字の向きで読む：線の様式の長さと、たどる段が読む属性。
+#[test]
+fn inline_units_in_strokes_and_attributes() {
+    let rows = run(&format!(
+        "<svg {X} width=\"200\" height=\"100\"><rect id=\"h\" style=\"stroke-dashoffset:10vi\"/>\
+         <g writing-mode=\"vertical-rl\"><rect id=\"v\" style=\"stroke-dashoffset:10vi\"/>\
+         <rect id=\"i\" style=\"writing-mode:initial;stroke-dashoffset:10vi\"/>\
+         <svg x=\"10vi\" y=\"10vb\" width=\"50\" height=\"50\"><rect id=\"n\"/></svg></g></svg>"
+    ));
+    let offset = |id: &str| get(&rows, id).1.computed.line.dash_offset;
+    assert!(offset("h").value != offset("v").value || offset("h").unit != offset("v").unit);
+    assert_eq!(offset("h"), offset("i"));
+    ctm_is(get(&rows, "n"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+}

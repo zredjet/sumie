@@ -488,6 +488,46 @@ const SYSTEM_COLORS: &[&[u8]] = &[
     b"windowtext",
 ];
 
+/// 色を 1 つ読む。sumie が読まない色（システムの色と、新しい色の関数）は、名前だけを見て読み飛ばす（色を使わず、値の形だけを見る所。
+/// 新しい関数の引数は確かめない）。
+pub(crate) fn any_color(v: &mut Values<'_, '_>) -> Result<bool, Error> {
+    const WORDS: &[&[u8]] = &[b"-webkit-link", b"-webkit-activelink", b"-webkit-text", b"-webkit-focus-ring-color"];
+    const NEW: &[&[u8]] =
+        &[b"lab", b"lch", b"oklab", b"oklch", b"color", b"color-mix", b"light-dark", b"contrast-color"];
+    // 元の色から作る形（`rgb(from …)`）
+    const FROM: &[&[u8]] = &[b"rgb", b"rgba", b"hsl", b"hsla", b"hwb"];
+    let mut known = *v;
+    if known.color()?.is_some() {
+        *v = known;
+        return Ok(true);
+    }
+    let s = v.s;
+    let t = v.next()?;
+    let is = |words: &[&[u8]]| words.iter().any(|w| ident_is(s, t.inner, t.escaped, w));
+    if t.kind == Tk::Ident {
+        return Ok(is(SYSTEM_COLORS) || is(WORDS));
+    }
+    if t.kind != Tk::Function || !(is(NEW) || (is(FROM) && v.eat_ident(b"from")?)) {
+        return Ok(false);
+    }
+    let mut depth = 1u32;
+    loop {
+        v.budget().spend(cost::OP_STEP)?;
+        match v.next()?.kind {
+            Tk::Eof => return Ok(true),
+            Tk::Function | Tk::LParen | Tk::LBracket | Tk::LBrace => depth = depth.saturating_add(1),
+            Tk::RParen | Tk::RBracket | Tk::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Ok(true);
+                }
+            }
+            Tk::BadString | Tk::BadUrl => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
 /// 値に `url()` でない関数があるか。字句ごとに払う。
 fn has_function(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
@@ -822,7 +862,12 @@ fn display(v: &mut Values<'_, '_>, budget: &Budget<'_>) -> Result<bool, Error> {
 }
 
 /// 書体の名前に使えない言葉（CSS の全体の言葉と `default`。CSS Fonts 4 §2.1）。
-const RESERVED_FAMILY: &[&[u8]] = &[b"inherit", b"initial", b"unset", b"revert", b"revert-layer", b"default"];
+const RESERVED_FAMILY: &[&[u8]] =
+    &[b"inherit", b"initial", b"unset", b"revert", b"revert-layer", b"revert-rule", b"default"];
+
+/// 後ろに言葉を続けて名前にできない総称の言葉（`serif bold` は壊れた値。`emoji One`・`ui-serif x` は名前になる。Chrome と同じ）。
+const LONE_FAMILY: &[&[u8]] =
+    &[b"serif", b"sans-serif", b"cursive", b"fantasy", b"monospace", b"system-ui", b"math", b"-webkit-body"];
 
 /// 書体の名前の並び（文字列か、ident の続き。`,` で区切る）。ident 1 つだけの名前に全体の言葉は書けない。
 fn font_family(v: &mut Values<'_, '_>, budget: &Budget<'_>) -> Result<bool, Error> {
@@ -830,10 +875,12 @@ fn font_family(v: &mut Values<'_, '_>, budget: &Budget<'_>) -> Result<bool, Erro
     let mut state = 0u8;
     let mut idents = 0u32;
     let mut reserved = false;
+    let mut lone = false;
     let mut any = false;
     while !v.at_end()? {
         budget.spend(crate::cost::OP_STEP)?;
         let t = v.next()?;
+        let is = |words: &[&[u8]]| words.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w));
         match (t.kind, state) {
             (Tk::Str, 0) => {
                 state = 1;
@@ -843,9 +890,12 @@ fn font_family(v: &mut Values<'_, '_>, budget: &Budget<'_>) -> Result<bool, Erro
                 if state == 0 {
                     idents = 0;
                     reserved = false;
+                    lone = is(LONE_FAMILY);
+                } else if lone {
+                    return Ok(false);
                 }
                 idents = idents.saturating_add(1);
-                reserved |= RESERVED_FAMILY.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w));
+                reserved |= is(RESERVED_FAMILY);
                 state = 2;
                 any = true;
             }
@@ -1014,8 +1064,10 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
             v.next()?;
             let mut span = t.span;
             if is(b"oblique") {
+                // 次が角度なら `oblique` の角度、ほかの長さなら文字の大きさ
                 let a = v.peek()?;
-                if a.kind == Tk::Dimension {
+                let angle = [b"deg".as_slice(), b"grad", b"rad", b"turn"];
+                if a.kind == Tk::Dimension && angle.iter().any(|w| ident_is(s, a.inner, a.escaped, w)) {
                     match v.angle(false)? {
                         Some(d) if (-90.0..=90.0).contains(&d) => span.end = a.span.end,
                         _ => return Ok(None),

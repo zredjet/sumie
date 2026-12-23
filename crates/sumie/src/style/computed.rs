@@ -1270,7 +1270,19 @@ pub(crate) fn unitless_of(s: &Specified) -> bool {
     prop(s.prop).is_some_and(|p| p.unitless_in(s.origin))
 }
 
-/// 文字の大きさの言葉の倍率（CSS Fonts 4 §2.5 の表。`medium` は既定の文字の大きさ）。
+/// 文字の大きさの言葉の、既定の文字の大きさ（9〜16）ごとの大きさ（Chrome 159 の既定の大きさを替えて測った）。
+const FONT_SIZES: [[f64; 8]; 8] = [
+    [9.0, 9.0, 9.0, 9.0, 11.0, 14.0, 18.0, 27.0],
+    [9.0, 9.0, 9.0, 10.0, 12.0, 15.0, 20.0, 30.0],
+    [9.0, 9.0, 10.0, 11.0, 13.0, 17.0, 22.0, 33.0],
+    [9.0, 9.0, 10.0, 12.0, 14.0, 18.0, 24.0, 36.0],
+    [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0],
+    [9.0, 10.0, 12.0, 14.0, 17.0, 21.0, 28.0, 42.0],
+    [9.0, 10.0, 13.0, 15.0, 18.0, 23.0, 30.0, 45.0],
+    [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0],
+];
+
+/// 文字の大きさの言葉の倍率（CSS Fonts 4 §2.5 の表。`medium` は既定の文字の大きさ）。既定が [`FONT_SIZES`] にないときに使う。
 const FONT_SIZE_SCALE: &[(&[u8], f64)] = &[
     (b"xx-small", 3.0 / 5.0),
     (b"x-small", 3.0 / 4.0),
@@ -1308,11 +1320,14 @@ fn font_size(
         if is(b"math") {
             return Ok(Some(parent.font_size));
         }
-        return Ok(FONT_SIZE_SCALE
-            .iter()
-            .find(|(w, _)| is(w))
-            .map(|&(_, k)| k * base.default_font)
-            .filter(|x| x.is_finite()));
+        let Some(at) = FONT_SIZE_SCALE.iter().position(|(w, _)| is(w)) else { return Ok(None) };
+        // 表の行は、`medium`（4 つ目）が既定の大きさのもの
+        let row = FONT_SIZES.iter().find(|r| r[3] == base.default_font);
+        let size = match row {
+            Some(r) => r.get(at).copied(),
+            None => FONT_SIZE_SCALE.get(at).map(|&(_, k)| k * base.default_font),
+        };
+        return Ok(size.filter(|x| x.is_finite()));
     }
     let unitless = unitless_of(s);
     let Some(l) = v.length(unitless)? else { return Ok(None) };
