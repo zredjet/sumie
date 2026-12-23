@@ -265,7 +265,8 @@ pub struct Plan {
     /// filter の色の段の表（M4 の単位 E1a）
     pub(crate) fcolors: Frozen<crate::filter::ColorOp>,
     /// プリミティブの f32 の表（[`crate::filter::PlanPrim::aux`] の位置から [`crate::filter::table_len`] 個。feConvolveMatrix は
-    /// gain・bias・走査の順の核（M4 の単位 E2b）、feTurbulence は写し・周波数・格子の表（M4 の単位 E2e））
+    /// gain・bias・走査の順の核（M4 の単位 E2b）、照明は surfaceScale・定数・光の色・光源（E2d）、feTurbulence は写し・
+    /// 周波数・格子の表（E2e））
     pub(crate) fkernels: Frozen<f32>,
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,

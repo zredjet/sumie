@@ -589,7 +589,6 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m4/e2c/known.svg", DISP_KNOWN, 0.06934, 0.04239, 255, 1057),
     // 照明を描くようになって集まりに入った（M4 の E2d）
     rule("tests/svg/m4/e2d/known.svg", LIGHT_KNOWN, 0.03101, 0.20744, 0, 598),
-    // feTurbulenceを描くようになって集まりに入った（M4 の E2e）
     // E2 の締めで足した既知の差の枚
     rule("tests/svg/m4/e2/feimage-shrunk.svg", FEIMAGE_SHRUNK, 0.23916, 0.78328, 0, 0),
 ];
@@ -629,8 +628,6 @@ const DISP_KNOWN: &str = "ADR-214 (6)：地図が届くかの決めが Chrome �
 // 照明の既知の差（M4 の E2d）
 /// 照明の既知の差を集めた 1 枚（ADR-215 (8)）。
 const LIGHT_KNOWN: &str = "ADR-215 (8)：照明の既知の差を集めた 1 枚。`b-filtered`・`l-*` は中身の箱を決められない形（filter を掛けた子・filter の並び）、`clip-*`・`input-visible*` は照明の入りの箱の辺か、照明のあとの feOffset・erode で動いた辺が、切り抜きか枚の縁とちょうど重なる形、`post-*`・`two-readers`・`t-shadow-in` は照明の結果を 2 つの読み手が違う範囲で読む形、`image-*` は描く範囲からはみ出したか、拡大してからずらした feImage、`down-*` は縮めた feImage を縮小の平均を使う読み手と使わない読み手の両方が読む形（縁の 1 画素か、画像の細かい模様の中）、`box-*` は中身の箱の f32 の丸めの残り（inherit）と、Chrome と数え方の違う中身（大きさのない入れ子の svg と逆にできない変形の中・sumie が読まないプロパティ・空の pattern・切り抜きで消える図形。(8)(o)(q)(r)(s)）。どれも縁の 1 画素の線。`b-stroke-round` は見える矩形の丸い角の倍（ADR-209 (2)(b)）、`exp-128-*` は Chrome の冪の近似";
-
-// feTurbulenceの既知の差（M4 の E2e）
 
 /// 端数の feOffset（ADR-198 (3)）。
 const FRAC_OFFSET: &str = "ADR-198 (3)：端数の feOffset は局所の面の画素で ⌊dx + 0.5⌋ の整数でずらす（Chrome は動く向きの後ろの縁の 1 列を端数の位置で覆う。その 1 列で最大 63〜128）";
