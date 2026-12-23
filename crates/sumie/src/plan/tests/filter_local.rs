@@ -68,13 +68,13 @@ fn copies_close_to_whole_moves_take_the_pixels_as_they_are() {
     assert_eq!(off, [("linear-in", 1), ("image-in", 6)]);
 }
 
-/// 中身を読む値で、窓に入るかが点（Chrome が写す層の左上）しだいのものは、実数の重みで写す：影の並び（途中の値の箱）・画面の縁に
+/// 窓に入るかが点（Chrome が写す層の左上）しだいのもの（中身を読む値と、端数の feOffset を通った値）は、実数の重みで写す：影の並び（途中の値の箱）・画面の縁に
 /// 近い中身と画面の外まで広がる中身・外の切り抜き・回す中心のどれでも、Chrome との差は 1/16 の重みの内（窓の中と決めてしまうと、
 /// 外れたときの差は隣の画素との差そのものになる）。
 #[test]
 fn copies_whose_window_depends_on_the_layer_keep_real_weights() {
     let bad = check(data::MAYBE);
     assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!(data::MAYBE.len(), 16);
+    assert_eq!(data::MAYBE.len(), 18);
     assert!(data::MAYBE.iter().all(|c| c.4 <= 16));
 }
