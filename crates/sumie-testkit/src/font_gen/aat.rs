@@ -889,7 +889,8 @@ fn shorten_chains(rng: &mut ChaCha, table: &mut [u8]) {
 /// 乱数の AAT の書体（`morx`・`kerx` と `ankr` か `kern`・`trak` と `STAT` を、それぞれ半分ほどの割合で持つ）。
 pub fn random(rng: &mut ChaCha) -> Vec<u8> {
     let mut f = letters_and_others();
-    if rng.chance(2, 3) {
+    let morx = rng.chance(2, 3);
+    if morx {
         let mut d = random_morx(rng);
         // ときどき、副表の書いてある長さより後ろを読ませる
         if rng.chance(1, 6) {
@@ -903,7 +904,8 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
             f = f.table(b"ltag", random_ltag(rng));
         }
     }
-    match rng.below(4) {
+    let place = rng.below(4);
+    match place {
         0 | 1 => {
             let mut d = random_kerx(rng);
             if rng.chance(1, 6) {
@@ -911,10 +913,6 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
                 shorten(&mut d, 8, count, 12, rng.below(120) as u32);
             }
             f = f.table(b"kerx", d).table(b"ankr", random_ankr(rng));
-            if rng.chance(1, 4) {
-                let classes: Vec<_> = (1..RANDOM_GLYPHS).map(|g| (g, if rng.chance(1, 4) { 3 } else { 1 })).collect();
-                f = f.table(b"GDEF", gdef(&classes));
-            }
         }
         2 => {
             let mut d = random_kern(rng);
@@ -926,7 +924,12 @@ pub fn random(rng: &mut ChaCha) -> Vec<u8> {
         }
         _ => {}
     }
-    if rng.chance(1, 3) {
+    if rng.chance(1, 4) {
+        let classes: Vec<_> = (1..RANDOM_GLYPHS).map(|g| (g, if rng.chance(1, 4) { 3 } else { 1 })).collect();
+        f = f.table(b"GDEF", gdef(&classes));
+    }
+    // AAT の表が 1 つもない書体は作らない
+    if rng.chance(1, 3) || !morx && place > 2 {
         f = f.table(b"trak", random_trak(rng)).table(b"STAT", stat());
     }
     f.build()

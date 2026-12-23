@@ -30,7 +30,8 @@
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
 //!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
-//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べない（形の
+//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べず、`aat` で
+//!   `kerx` のない書体では、GDEF の記号の字形の送りとずれを比べない（形の
 //!   大きさから置くのは単位 H）。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
@@ -53,6 +54,7 @@ use sumie::{FontKey, FontLimits, FontSet, FontSource};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::jsonl::Line;
 
+use crate::check_aat::glyph_classes;
 use crate::inject::face_count;
 use crate::json::Json;
 use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
@@ -662,8 +664,16 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     let marked = plan.method == ShapeMethod::OpenType;
     // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（H が作る。ここでは送りまでを比べる）
     let unplaced = marked && font.table_data(Tag::new(b"GPOS")).is_none();
+    // AAT の方式で `kerx` がなければ、本家は GDEF の記号の字形（ArialMT の U+02DE など）の送りを 0 にして、形の大きさから置く（H が作る）
+    let aat = plan.method == ShapeMethod::Aat && font.table_data(Tag::new(b"kerx")).is_none();
+    let classes = if aat { glyph_classes(font) } else { Vec::new() };
     let seen = |all: &[Shaped]| -> Vec<Shaped> {
-        all.iter().map(|g| if unplaced && g.advance == [0, 0] { Shaped { offset: [0, 0], ..*g } } else { *g }).collect()
+        let one = |g: &Shaped| match classes.get(g.glyph as usize) {
+            Some(3) => Shaped { advance: [0, 0], offset: [0, 0], ..*g },
+            _ if unplaced && g.advance == [0, 0] => Shaped { offset: [0, 0], ..*g },
+            _ => *g,
+        };
+        all.iter().map(one).collect()
     };
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],

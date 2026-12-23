@@ -216,25 +216,27 @@ struct Job<'a> {
 
 /// 記号のある入力で hb-shape が送りを 0 にした字形は、位置を比べない（書体に記号の位置がなければ、hb-shape は字形の箱で置く。並べ替えと挿入で、
 /// 記号の字形は、もとの字と違うまとまりにも入る）。見えない字の空白の字形 `blank` は、記号のあるまとまりでだけ除く（ほかでは、見えない字の送りが
-/// 0 かを見る）。ほかの字形の送りとずれは比べる：対のカーニングが記号を飛ばすかは、そこに出る。
-fn drop_marks(got: &mut [Shaped], hb: &[Shaped], text: &str, blank: Option<u32>) {
+/// 0 かを見る）。書体の GDEF が記号とする字形（`classes` が 3）も、送りが 0 なら除く。ほかの字形の送りとずれは比べる：対のカーニングが記号を
+/// 飛ばすかは、そこに出る。
+fn drop_marks(got: &mut [Shaped], hb: &[Shaped], text: &str, blank: Option<u32>, classes: &[u8]) {
     let marks: Vec<bool> = text.chars().map(|c| aat_mark(c, false) || aat_mark(c, true)).collect();
-    if !marks.contains(&true) {
-        return;
-    }
     let starts: BTreeSet<usize> = hb.iter().map(|h| h.cluster as usize).collect();
     let marked = |from: usize| {
         let to = starts.range(from + 1..).next().copied().unwrap_or(marks.len());
         marks.get(from..to).is_some_and(|m| m.contains(&true))
     };
-    let dropped = |h: &Shaped| h.advance[0] == 0 && (Some(h.glyph) != blank || marked(h.cluster as usize));
+    let any = marks.contains(&true);
+    let dropped = |h: &Shaped| {
+        let named = any && (Some(h.glyph) != blank || marked(h.cluster as usize));
+        h.advance[0] == 0 && (named || classes.get(h.glyph as usize) == Some(&3))
+    };
     for (g, h) in got.iter_mut().zip(hb).filter(|(_, h)| dropped(h)) {
         (g.advance, g.offset) = (h.advance, h.offset);
     }
 }
 
 /// 書体の GDEF の字形のクラス（字形の番号の順。なければ空）。
-fn glyph_classes(font: &FontRef<'_>) -> Vec<u8> {
+pub fn glyph_classes(font: &FontRef<'_>) -> Vec<u8> {
     let Some(Ok(classes)) = font.gdef().ok().and_then(|g| g.glyph_class_def()) else { return Vec::new() };
     let count = font.maxp().map_or(0, |m| m.num_glyphs());
     (0..count).map(|g| classes.get(GlyphId16::new(g)) as u8).collect()
@@ -348,7 +350,7 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         out.inputs += 1;
         let point_size = input.point_size.map(f64::from);
         if job.drops && !r.stopped {
-            drop_marks(&mut got, hb, &input.text, font.charmap().map(' ').map(|g| g.to_u32()));
+            drop_marks(&mut got, hb, &input.text, font.charmap().map(' ').map(|g| g.to_u32()), &classes);
         }
         let what = format!("{} {:?} {:?} {}", job.name, input.text, input.features, input.lang);
         if let Check::Violation(v) = r.check {
@@ -762,7 +764,9 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     let bytes = Arc::new(random(&mut rng));
     let word_char = |rng: &mut ChaCha| char::from(b'A' + rng.below(u64::from(RANDOM_GLYPHS) - 1) as u8);
     let mut word = || (0..rng.range(1, 14)).map(|_| word_char(&mut rng)).collect();
-    let words: Vec<String> = (0..4).map(|_| word()).collect();
+    let mut words: Vec<String> = (0..4).map(|_| word()).collect();
+    // 並べ替えの範囲の頭打ち（64）をまたぐ、長い並び
+    words.push((0..rng.range(60, 90)).map(|_| word_char(&mut rng)).collect());
     // 大きさは整数（端数だと、hb-shape の単精度の計算と、ちょうど .5 の境目で違いうる）
     let size = Some(rng.range(3, 100) as f32);
     let mut inputs: Vec<Input> =
