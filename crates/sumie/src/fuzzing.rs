@@ -6294,7 +6294,7 @@ fn run_aat(
     use crate::font::GlyphId;
     use crate::font::sfnt::Table;
     use crate::text::aat::{Links, Placing, classed, feature, finish, gone, kern, kerx, morx, trak};
-    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE, invisible};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, IGNORABLE, Lig, invisible};
     use crate::text::steps::{Steps, glyph_limit};
 
     let count = input.text.chars().count();
@@ -6326,10 +6326,6 @@ fn run_aat(
         r.stopped = !morx::substitute(d, glyphs, &asked, &mut buffer, &mut steps, budget)?;
         r.capped = buffer.capped();
     }
-    // 「使い方」の 3：位置は、見た目の順の並びで決める
-    if input.rtl {
-        buffer.reverse()?;
-    }
     // 対のカーニングが飛ばす記号は、GDEF に分類の表があれば、置き換えたあとの字形で決める
     for k in 0..if input.classes.is_empty() { 0 } else { buffer.rest() } {
         budget.spend(cost::OP_STEP)?;
@@ -6338,11 +6334,18 @@ fn run_aat(
             g.flags = g.flags & !AAT_MARK | if mark { AAT_MARK } else { 0 };
         }
     }
-    let line = buffer.glyphs();
-    if line.len() < count || line.len() > glyph_limit(chars) {
+    let shaped = buffer.rest();
+    if shaped < count || shaped > glyph_limit(chars) {
         return Ok(Check::Violation("AAT の置き換えで、字形の数が減ったか、頭打ちを超えた"));
     }
-    let shaped = line.len() as u64;
+    // 「使い方」の 3：GPOS を当てる書体なら、消した字形を先に取り除く。位置は、見た目の順の並びで決める
+    if face.table(Table::Gpos).is_some() && face.table(Table::Kerx).is_none() {
+        finish(&mut buffer, &mut MVec::new(budget))?;
+    }
+    if input.rtl {
+        buffer.reverse()?;
+    }
+    let line = buffer.glyphs();
     let mut pos: MVec<'_, GlyphPos> = MVec::with_capacity(budget, line.len())?;
     for g in line {
         budget.spend(cost::OP_STEP)?;
@@ -6402,8 +6405,8 @@ fn run_aat(
     }
     finish(&mut buffer, &mut pos)?;
     let line = buffer.glyphs();
-    if line.len() != pos.len() || line.iter().any(gone) {
-        return Ok(Check::Violation("消した字形が残ったか、位置の数が字形の数と違う"));
+    if line.len() != pos.len() || line.iter().any(|g| gone(g) || g.lig != Lig::default()) {
+        return Ok(Check::Violation("消した字形か、その印が残ったか、位置の数が字形の数と違う"));
     }
     // もとの字の順の、始めの字形と終わりの字形
     let ends = if input.rtl { [line.last(), line.first()] } else { [line.first(), line.last()] };
@@ -6419,7 +6422,7 @@ fn run_aat(
     r.work = budget.work().saturating_sub(start);
     r.steps = whole.saturating_sub(steps.left());
     r.glyphs = line.len();
-    let within = aat_within(r.work, chars, shaped, input);
+    let within = aat_within(r.work, chars, shaped as u64, input);
     if within != Check::Ok {
         return Ok(within);
     }

@@ -583,15 +583,18 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
             (1, contextual(&m, &tables, all))
         }
         5 => {
-            let verb = 1 << rng.below(4) | 1 << rng.below(4);
+            let verb = rng.range(1, 15) as u16;
             let m = machine(rng, &[0x8000, 0x2000, 0x2000, verb], &[], &mut |_| vec![]);
             (0, rearrangement(&m, all))
         }
         6 => {
-            // 挿す所・前か後ろか・数（ときどき、並びが表の外）。挿す字形には、消す印もある
-            let with: Vec<u16> = (0..6).map(|_| to(rng) as u16).collect();
+            // 挿す所・前か後ろか・数（ときどき、並びが表の外）。挿す字形には、消す印もある。ときどき、数は 31 まで
+            let many = rng.chance(1, 8);
+            let with: Vec<u16> = (0..if many { 36 } else { 6 }).map(|_| to(rng) as u16).collect();
             let pick = |rng: &mut ChaCha| if rng.chance(1, 2) { 0xffff } else { rng.below(7) as u16 };
-            let some = |rng: &mut ChaCha| 1 << rng.below(2) | u16::from(rng.chance(1, 3));
+            let some = |rng: &mut ChaCha| {
+                if many { rng.range(1, 31) as u16 } else { 1 << rng.below(2) | u16::from(rng.chance(1, 3)) }
+            };
             let flags = [0x8000, 0x800, 0x400, some(rng) << 5, some(rng)];
             let m = machine(rng, &flags, &[0xffff, 0xffff], &mut |rng| vec![pick(rng), pick(rng)]);
             (5, insertion(&m, &with, all))
@@ -684,7 +687,8 @@ pub fn random_morx(rng: &mut ChaCha) -> Vec<u8> {
                     let (kind, body) = random_subtable(rng);
                     let back = if rng.chance(1, 3) { DESCENDING } else { 0 };
                     let both = if rng.chance(1, 2) { BOTH } else { 0 };
-                    (kind | back | both, 1 << rng.below(3), body)
+                    let logical = if rng.chance(1, 3) { LOGICAL } else { 0 };
+                    (kind | back | both | logical, 1 << rng.below(3), body)
                 })
                 .collect(),
         })
@@ -1016,7 +1020,7 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
         let mut rng = ChaCha::from_u64(7);
         (0..6).map(|_| (0..rng.range(4, 28)).map(|_| rng.below(all.into()) as u8).collect()).collect()
     };
-    let mut rng = ChaCha::from_u64(8);
+    let mut rng = ChaCha::from_u64(11);
     for (k, word) in words.iter().enumerate() {
         add(&format!("morx-{k}"), 0, word, letters(all).table(b"morx", random_morx(&mut rng)).build());
         let kerx = letters(all).table(b"kerx", random_kerx(&mut rng)).table(b"ankr", random_ankr(&mut rng));

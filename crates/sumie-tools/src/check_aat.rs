@@ -11,9 +11,10 @@
 //!   （hb-shape は見えない字を空白の字形に替えるので、空白のない書体は除く）。乱数の書体では、絵文字・国旗・肌の色・半角の濁点と、`kerx` が
 //!   あれば結合の記号も混ぜる
 //! - 右から左の入力：右から左の字（ヘブライ文字・アラビア文字など）を持つ書体では、その字だけの並びと「字＋記号」の並びも、右から左に組んだ
-//!   hb-shape とだけ比べる。乱数の書体では、ヘブライ文字に見えない字・絵文字などを混ぜた並び
+//!   hb-shape とだけ比べる。Apple Color Emoji は、絵文字をヘブライ文字の区切りとして。乱数の書体では、ヘブライ文字に見えない字・絵文字などを混ぜた並び
 //! - 記号の入力：結合の記号を持つ書体では、分解・合成・並べ替えのかからない「字＋記号」の並び（記号はときどき 2 つ以上続く）も、字ごとの
-//!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（位置は `kerx` を当てる書体だけ。ほかの書体の記号の置き方は H）
+//!   まとまり（`--cluster-level=1`）で組んだ hb-shape とだけ比べる（`kerx` を当てない書体では、記号の位置は H の仕事なので、
+//!   ほかの字形の位置だけ：[`drop_marks`]）
 //! - `trak` だけの書体（SF など。`GSUB` がある）は、合字のない 1 字の並びで、大きさを変えて送りだけを見る
 //! - 書体に OpenType の表もあるときは、AAT の表で組む分だけを比べる：置き換えは `morx` があるか、`GSUB` がないとき。位置は `kerx` があるか、
 //!   `GPOS` がなく、`kern` が Apple の形か、ないとき
@@ -90,6 +91,15 @@ const CASES: &[(&str, &str, Set)] = &[
 /// タイ文字の「น้ำ กำ ปำ ทำ จำนำ」。
 const AM: &str = "\u{e19}\u{e49}\u{e33} \u{e01}\u{e33} \u{e1b}\u{e33} \u{e17}\u{e33} \u{e08}\u{e33}\u{e19}\u{e33}";
 
+/// 1 つの絵にまとまる絵文字の並び。
+const FAMILIES: [&str; 5] = [
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    "\u{1f467}\u{200d}\u{1f469}\u{200d}\u{1f468}",
+    "\u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}",
+    "\u{1f1ef}\u{1f1f5}",
+    "\u{1f44d}\u{1f3fb}",
+];
+
 /// `trak` だけの書体で、字に付ける記号（分解も合成もしない組になる字は `n`）。
 const MARK: char = '\u{308}';
 
@@ -121,8 +131,9 @@ struct Tally {
     stopped: usize,
     /// そのうち、字形の数の頭打ちに当たったもの
     capped: usize,
-    /// 途中でやめた入力の例
+    /// 途中でやめた入力の例と、その書体
     stopped_at: String,
+    stopped_faces: BTreeSet<String>,
     /// harfrust とだけ違うもの（種類ごと）と、その書体
     rust_only: BTreeMap<&'static str, usize>,
     rust_faces: BTreeSet<String>,
@@ -148,6 +159,7 @@ impl Tally {
         self.stopped += other.stopped;
         self.capped += other.capped;
         self.stopped_at.push_str(if self.stopped_at.is_empty() { &other.stopped_at } else { "" });
+        self.stopped_faces.extend(other.stopped_faces);
         self.rust_faces.extend(other.rust_faces);
         self.rust_panics += other.rust_panics;
         self.rounding += other.rounding;
@@ -179,6 +191,18 @@ struct Job<'a> {
     whole: bool,
     /// 右から左に組むか（`marks` の入力だけ）
     rtl: bool,
+    /// hb-shape が、記号の送りを 0 にして置き直す書体か（`kerx` のない書体。その分の違いは H の仕事：[`drop_marks`]）
+    drops: bool,
+    /// hb-shape に言う文字の種類（`marks` の入力だけ。言わなければ、字から決まる）
+    script: Option<&'static str>,
+}
+
+/// hb-shape が送りを 0 にした字形（記号）は、位置を比べない（書体に記号の位置がなければ、hb-shape は字形の箱で置く）。ほかの字形の送りとずれは
+/// 比べる：対のカーニングが記号を飛ばすかは、そこに出る。
+fn drop_marks(got: &mut [Shaped], hb: &[Shaped]) {
+    for (g, h) in got.iter_mut().zip(hb).filter(|(_, h)| h.advance[0] == 0) {
+        (g.advance, g.offset) = (h.advance, h.offset);
+    }
 }
 
 /// 書体の GDEF の字形のクラス（字形の番号の順。なければ空）。
@@ -241,7 +265,8 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         };
     let (hb, rust) = if job.marks {
         let direction = if job.rtl { "--direction=rtl" } else { "--direction=ltr" };
-        let hb = hb_shape(&job.face, inputs, &["--cluster-level=1", direction]);
+        let args: Vec<&str> = ["--cluster-level=1", direction].into_iter().chain(job.script).collect();
+        let hb = hb_shape(&job.face, inputs, &args);
         let hb = hb.map_err(|e| format!("{}：{e}", job.name))?;
         (hb.clone(), hb)
     } else {
@@ -272,6 +297,9 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
             &sumie::Never,
             &mut |g| got.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset }),
         );
+        if job.drops && !r.stopped && input.text.chars().any(|c| aat_mark(c, false) || aat_mark(c, true)) {
+            drop_marks(&mut got, hb);
+        }
         let what = format!("{} {:?} {:?} {}", job.name, input.text, input.features, input.lang);
         if let Check::Violation(v) = r.check {
             out.bad.push(format!("検査：{v}：{what}"));
@@ -279,6 +307,9 @@ fn compare(job: &Job<'_>, inputs: &[Input], out: &mut Tally) -> Result<(), Strin
         }
         // 途中までの組版は、比べる相手がない
         out.stopped += usize::from(r.stopped);
+        if r.stopped {
+            out.stopped_faces.insert(job.name.clone());
+        }
         out.capped += usize::from(r.capped);
         if r.stopped && job.whole {
             out.bad.push(format!("歩数を使い切った：{what}"));
@@ -465,7 +496,13 @@ fn turned(rng: &mut ChaCha, all: &[char], count: u64) -> [Vec<String>; 3] {
         let mut text = String::new();
         for _ in 0..rng.range(2, 14) {
             text.extend(rng.pick(&chars[from..from + near]));
-            text.extend(Some(' ').filter(|c| rng.chance(1, 8) && all.contains(c)));
+            // 空白・数字・鏡にしない約物も、向きが同じ区切りに入りうる
+            let other = if rng.chance(1, 2) {
+                ' '
+            } else {
+                char::from(*rng.pick(b"0123456789.,:;!?-*").expect("空でない"))
+            };
+            text.extend(Some(other).filter(|c| rng.chance(1, 5) && all.contains(c)));
         }
         text
     };
@@ -497,8 +534,16 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             let one = ['n', 'A', 'あ', '一'].into_iter().find(|c| chars.contains(c));
             if let Some(c) = one.filter(|_| has(b"trak") && has(b"STAT") && !has(b"kerx") && kern.is_none()) {
                 let inputs: Vec<Input> = SIZES.iter().map(|&s| input(c.into(), &[], Some(s))).collect();
-                let job =
-                    |marks| Job { name: name.clone(), face: face(), positions: true, marks, whole: true, rtl: false };
+                let job = |marks| Job {
+                    name: name.clone(),
+                    face: face(),
+                    positions: true,
+                    marks,
+                    whole: true,
+                    rtl: false,
+                    drops: false,
+                    script: None,
+                };
                 compare(&job(false), &inputs, out)?;
                 // 記号の字形には足さない（合成した字も、記号の位置の表もない組）
                 if c == 'n' && chars.contains(&MARK) && !places_marks(&font) {
@@ -511,20 +556,43 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
         }
         let positions = has(b"kerx") || (!has(b"GPOS") && kern != Some(false));
         let kerx = has(b"kerx");
-        let job =
-            |positions, marks| Job { name: name.clone(), face: face(), positions, marks, whole: true, rtl: false };
+        let job = |positions, marks| Job {
+            name: name.clone(),
+            face: face(),
+            positions,
+            marks,
+            whole: true,
+            rtl: false,
+            drops: !kerx,
+            script: None,
+        };
         let all: Vec<char> = font.charmap().mappings().filter_map(|m| char::from_u32(m.0)).collect();
         let feature_tags: Vec<&str> = TAGS.split(' ').collect();
         // 右から左の字だけの並びと、「字＋記号」・見えない字の並び
         let mut rng = ChaCha::from_u64(seed ^ u64::from(index) << 32 ^ 1 << 63);
         let [words, with_marks, with_hidden] = turned(&mut rng, &all, texts * 3);
-        let kinds = [(words, positions), (with_marks, kerx), (with_hidden, positions)];
+        let kinds = [(words, positions), (with_marks, positions), (with_hidden, positions)];
         for (words, positions) in kinds.iter().filter(|w| !w.0.is_empty()) {
             let extra: Vec<_> = (0..sets).map(|_| random_set(&mut rng, &feature_tags)).collect();
             let every = SETS.iter().copied().chain(extra.iter().map(Vec::as_slice));
             let inputs: Vec<Input> =
                 every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
             compare(&Job { rtl: true, ..job(*positions, true) }, &inputs, out)?;
+        }
+        // 絵文字を右から左に：右から左の並びで、消した字形を GPOS の前に取り除く書体は、これだけ
+        if file == "Apple Color Emoji.ttc" {
+            let pool: Vec<char> = all.iter().copied().filter(|&c| u32::from(c) >= 0x1f300).collect();
+            let one = |rng: &mut ChaCha| {
+                let mut text = String::new();
+                for _ in 0..rng.range(1, 8) {
+                    text.extend(rng.pick(&pool));
+                    text.extend(rng.chance(1, 2).then_some('\u{200d}'));
+                }
+                text.extend(FAMILIES.iter().filter(|_| rng.chance(1, 3)).copied());
+                text
+            };
+            let words: Vec<Input> = (0..texts * 3).map(|_| input(one(&mut rng), &[], Some(SIZE))).collect();
+            compare(&Job { rtl: true, script: Some("--script=Hebr"), ..job(positions, true) }, &words, out)?;
         }
         let chars: Vec<char> = all.iter().copied().filter(|&c| aat_plain(c)).collect();
         let marks: Vec<char> = all.iter().copied().filter(|&c| aat_mark(c, false)).collect();
@@ -571,7 +639,7 @@ fn system(path: &Path, texts: u64, sets: u64, seed: u64, out: &mut Tally) -> Res
             every.flat_map(|s| words.iter().map(|w| input(w.clone(), s, Some(SIZE)))).collect();
         marked.extend(with_marks);
         if !marked.is_empty() {
-            compare(&job(kerx, true), &marked, out)?;
+            compare(&job(positions, true), &marked, out)?;
         }
         let words = hidden(&mut rng, &all, &chars, texts * 2);
         let hidden: Vec<Input> =
@@ -608,10 +676,9 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
         let set = if rng.chance(1, 4) { Vec::new() } else { random_set(&mut rng, &tags) };
         inputs.extend(words.iter().map(|w| Input { lang: lang.clone(), ..input(w.clone(), &set, size) }));
     }
-    // 見えない字・記号・前の字に続く字を混ぜた並び。記号の送りを 0 にするかは H の仕事なので、0 にしない書体（`kerx` を当てるもの。GSUB と GPOS は
-    // 持たない）だけに入れる。
-    // U+3164 はハングルの字なので、頭に置くと組み方が変わる
-    let marks = table_of(&bytes, b"kerx").is_some();
+    // 見えない字・記号・前の字に続く字を混ぜた並び。U+3164 はハングルの字なので、頭に置くと組み方が変わる
+    let drops = table_of(&bytes, b"kerx").is_none();
+    let some = random_set(&mut rng, &tags);
     let mut word = |rtl: bool| {
         let mut text = String::new();
         // 右から左では、頭に右から左の字を置く（ない並びは、`--direction=rtl` でも、裏返した字を左から右に組む）
@@ -621,7 +688,7 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
         for _ in 0..rng.range(1, 12) {
             let c = if rng.chance(1, 2) { rng.pick(&OTHERS).map_or('A', |c| c.0) } else { own(&mut rng) };
             let letter = rtl || text.contains(|c: char| c.is_ascii_uppercase());
-            if (marks || !aat_mark(c, false)) && (letter || c != '\u{3164}') {
+            if letter || c != '\u{3164}' {
                 text.push(c);
             }
         }
@@ -629,7 +696,8 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     };
     let mut mixed = |rtl: bool| -> Vec<Input> {
         let words: Vec<String> = (0..6).map(|_| word(rtl)).filter(|w| !w.is_empty()).collect();
-        SETS[..2].iter().flat_map(|s| words.iter().map(|w| input(w.clone(), s, size))).collect()
+        let sets = SETS[..2].iter().copied().chain([some.as_slice()]);
+        sets.flat_map(|s| words.iter().map(|w| input(w.clone(), s, size))).collect()
     };
     let (mixed, turned) = (mixed(false), mixed(true));
     let file = dir.join(format!("{seed}.ttf"));
@@ -637,7 +705,7 @@ fn made(seed: u64, dir: &Path, out: &mut Tally) -> Result<(), String> {
     let mut one = |marks: bool, rtl: bool, inputs: &[Input]| {
         let face = Face { file: &file, index: 0, bytes: &bytes };
         let name = format!("乱数の書体 {seed}{}", if rtl { "（右から左）" } else { "" });
-        compare(&Job { name, face, positions: true, marks, whole: false, rtl }, inputs, out)
+        compare(&Job { name, face, positions: true, marks, whole: false, rtl, drops, script: None }, inputs, out)
     };
     let r = one(false, false, &inputs).and_then(|()| one(true, false, &mixed)).and_then(|()| one(true, true, &turned));
     // 誤りの出た書体は残す（[`run`] が置き場を言う）
@@ -698,12 +766,13 @@ fn report(what: &str, whole: bool, t: &mut Tally) {
         t.bad.push(format!("見えない字か右から左の入力を、1 つも比べていない：{what}"));
     }
     println!(
-        "{what}：書体 {}・入力 {}（見えない字 {}、右から左 {}）・途中でやめた {}（字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
+        "{what}：書体 {}・入力 {}（見えない字 {}、右から左 {}）・途中でやめた {}（書体 {}、字形の数 {}。例 {}）・harfrust とだけ違う {:?}（書体 {}、落ちた書体 {}）・丸めの端 {}・決まった例 {}・誤り {}",
         t.faces,
         t.inputs,
         t.hidden,
         t.turned,
         t.stopped,
+        t.stopped_faces.len(),
         t.capped,
         if t.stopped_at.is_empty() { "なし" } else { &t.stopped_at },
         t.rust_only,

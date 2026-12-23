@@ -240,7 +240,7 @@ def usual_chains(font):
 
 
 def later_chain():
-    """M6 の副表：「k」のあとの「i」を前へ動かし、「=」の前に「-」を入れる。"""
+    """並べ替えと挿入の副表：「k」のあとの「i」を前へ動かし、「=」の前に「-」を入れる。"""
     r, i = ot.RearrangementMorphAction, ot.InsertionMorphAction
     move, insert = ot.RearrangementMorph(), ot.InsertionMorph()
     move.StateTable = machine(
