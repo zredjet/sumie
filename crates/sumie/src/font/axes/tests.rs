@@ -424,6 +424,16 @@ fn other_axes_follow_the_step() {
         .table(b"name", name(&[en(300, "Bold")]));
     assert_eq!(read(&f, &FontSpec { optical: false, ..PLAIN }), [3.0, 30.0, 7.0]);
     assert_eq!(read(&f, &PLAIN), [3.0, 16.0, 7.0]);
+    // `ital` で傾けるときの `slnt` も
+    let axes = [
+        (*b"wght", [0.5, 1.0, 9.9].map(fixed)),
+        (*b"ital", [0.0, 0.0, 1.0].map(fixed)),
+        (*b"slnt", [-20.0, 0.0, 0.0].map(fixed)),
+    ];
+    let f = FontBuilder::new(1000, &[(500, 0)])
+        .table(b"fvar", fvar(&axes, &[(300, [3.0, 0.5, -7.0].map(fixed).to_vec())]))
+        .table(b"name", name(&[en(300, "Bold")]));
+    assert_eq!(read(&f, &FontSpec { slope: Slope::Italic, ..PLAIN }), [3.0, 1.0, -7.0]);
 }
 
 /// ちょうど 100% を求めて 100% の段がなければ、狭い方から探す（CSS Fonts）。

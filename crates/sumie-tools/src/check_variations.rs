@@ -15,7 +15,8 @@
 //! - 送りで受ける違いも 2 つだけ：skrifa は負の送りを 0 で止めず、`HVAR` のない書体では USE_MY_METRICS の部品の差分を使う（Chrome は
 //!   使わない）。別に書いた読みで両方の答えを計算し、そのとおりのときだけ受ける。
 //! - 半分のきわの丸めの分かれ目は別に数える：skrifa が整数に丸める差分が半分から [`TIE`] の内にあって、1 単位（輪郭は、外の部品の
-//!   行列を通した分）だけ違うもの。
+//!   行列を通した分）だけ違うもの。ちょうど半分（[`HALF`]）は入れない。乱数の形では字形の数に見合う数まで、本物の書体では [`FEW_TIES`]
+//!   までしか受けない（手元の書体では 0 件）。
 //!
 //! `check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]`：軸の表（`font_gen::var_mix`）の値を種つきの乱数で混ぜて
 //! 作った書体を、軸の境の両側・`avar` の折れ点の両側・頂点の両側・乱数の値で同じように照らす。CSS の指定からの座標は、別に書いた読みと
@@ -53,10 +54,11 @@ const NEAR_MIXED: f64 = 0.06;
 /// 丸めの分かれ目とみる、差分の半分からの近さ（単位）。重みは 16.16 なので、差分 900 で 0.014 までずれる。
 const TIE: f64 = 0.02;
 
-/// 差分がちょうど半分とみる近さ。丸めの順で分かれようがなく、向き（半分は大きい方へ）の誤りなので、分かれ目としては受けない。
+/// 差分がちょうど半分とみる近さ。向き（半分は大きい方へ）の誤りとみて、分かれ目としては受けない。まれに（送りの差分 33 万に 2 件）、本当は
+/// ちょうど半分でも 16.16 の丸めで反対側に落ちるので、不合格になったら手で計算して見る。
 const HALF: f64 = 1e-7;
 
-/// 受ける分かれ目の数：この数の字形に 1 つと、あと [`FEW_TIES`]（乱数の形で見た割合は 5 万字形に 1 つほど。それより多ければ、丸めの順の差でなく、
+/// 乱数の形で受ける分かれ目の数：この数の字形に 1 つと、あと [`FEW_TIES`]（乱数の形で見た割合は 5 万字形に 1 つほど。それより多ければ、丸めの順の差でなく、
 /// 半分のきわだけの誤りを疑う）。
 const GLYPHS_PER_TIE: usize = 25_000;
 const FEW_TIES: usize = 2;
@@ -354,14 +356,15 @@ impl Tally {
         self.errors.extend(other.errors);
     }
 
-    fn verdict(&self) -> Result<(), String> {
+    /// `per_tie`：この数の字形に 1 つ（と [`FEW_TIES`]）まで、分かれ目を受ける。
+    fn verdict(&self, per_tie: usize) -> Result<(), String> {
         if self.glyphs == 0 {
             return Err("読んだ字形が 1 つもない（--fonts・--list・--filter を確かめる）".into());
         }
         let unexplained: usize = self.kinds.iter().filter(|(k, _)| !k.explained()).map(|(_, n)| n).sum();
         let ties = self.kinds.get(&Kind::Tie).copied().unwrap_or(0);
         match (unexplained, self.errors.len()) {
-            (0, 0) if ties > self.glyphs / GLYPHS_PER_TIE + FEW_TIES => {
+            (0, 0) if ties > self.glyphs / per_tie + FEW_TIES => {
                 Err(format!("丸めの分かれ目が多すぎる：字形 {} に {ties}（--out の一覧を見る）", self.glyphs))
             }
             (0, 0) => Ok(()),
@@ -467,6 +470,8 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
         let mut pen = Builder::new(16.0);
         let theirs =
             outlines.get(id).is_some_and(|v| v.draw(DrawSettings::unhinted(size, &location), &mut pen).is_ok());
+        // 分かれ目の中身（差と、半分のきわの動き）
+        let mut detail = String::new();
         let kind = match (o.state, theirs) {
             (GlyphState::TooComplex, _) => Kind::TooComplex,
             (GlyphState::Broken, true) => Kind::Broken,
@@ -496,17 +501,20 @@ fn check_place(name: &str, data: &Arc<Vec<u8>>, index: u32, place: &Place, most:
                         }
                         // skrifa が整数に丸める動きが半分のきわにあって、1 単位だけ違う（外の部品の行列で広がる。乱数の形の
                         // 行列は 1 段で 1.5 倍まで）
-                        Some((d, _))
-                            if d <= 1.5 + near && rounded_moves(&font, &fine_moves()).into_iter().any(near_half) =>
-                        {
-                            Kind::Tie
+                        far => {
+                            let mut close = rounded_moves(&font, &fine_moves());
+                            close.retain(|v| near_half(*v));
+                            detail = format!("差 {far:?}・半分のきわの動き {close:?}");
+                            match far {
+                                Some((d, _)) if d <= 1.5 + near && !close.is_empty() => Kind::Tie,
+                                _ => return t.add(&at, &place.0, Kind::Outline, detail),
+                            }
                         }
-                        far => return t.add(&at, &place.0, Kind::Outline, format!("差 {far:?}")),
                     }
                 }
             }
         };
-        t.add(&at, &place.0, kind, String::new());
+        t.add(&at, &place.0, kind, detail);
         let (ours, theirs) = (g.advance.map(f64::from), metrics.advance_width(id).map(f64::from));
         if ours != theirs {
             // skrifa の送りが、0 で止めず、`HVAR` がなければ差分だけを USE_MY_METRICS の部品から取ったとおりか
@@ -664,7 +672,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         report(&t, arg(args, "--out"))?;
         return match missing.first() {
             Some(first) => Err(format!("出なかった掛け合わせ {}（{first} など。--random を増やす）", missing.len())),
-            None => t.verdict(),
+            None => t.verdict(GLYPHS_PER_TIE),
         };
     }
     check_args(args, &["--fonts", "--list", "--filter", "--jobs", "--glyphs", "--out"], &[], 0)?;
@@ -728,7 +736,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         t.join(one);
     }
     report(&t, arg(args, "--out"))?;
-    t.verdict()
+    t.verdict(usize::MAX)
 }
 
 /// 数と例を出し、`out` に違いの一覧を書く。
@@ -783,7 +791,7 @@ mod tests {
     fn built_fonts_match_skrifa() {
         for name in ["plain", "phantom", "map-1"] {
             let t = seed(name);
-            assert_eq!(t.verdict(), Ok(()), "{name}：{:?}", t.samples);
+            assert_eq!(t.verdict(usize::MAX), Ok(()), "{name}：{:?}", t.samples);
             let n = |k| t.kinds.get(&k).copied().unwrap_or(0);
             assert!(n(Kind::Same) >= 40 && n(Kind::Shifted) >= 4, "{name}：{:?}", t.kinds);
         }
@@ -793,12 +801,30 @@ mod tests {
     #[test]
     fn mixed_fonts_match_skrifa() {
         let (t, spread) = random(0, 200, 2);
-        assert_eq!(t.verdict(), Ok(()), "{:?}", t.samples);
+        assert_eq!(t.verdict(GLYPHS_PER_TIE), Ok(()), "{:?}", t.samples);
+        // 頂点のほとんどは、座標の動ける側にある
+        let [stuck, able] = (0..200).map(|s| mixed(s).peaks).fold([0; 2], |a, p| [a[0] + p[0], a[1] + p[1]]);
+        assert!(stuck > 0 && able > 10 * stuck, "{stuck} と {able}");
         assert_eq!(spread.missing(), Vec::<String>::new());
         let n = |k| t.kinds.get(&k).copied().unwrap_or(0);
         assert!(n(Kind::Same) > 5_000 && n(Kind::Shifted) > 1_000 && n(Kind::AdvanceRule) > 20, "{:?}", t.kinds);
         assert_eq!(n(Kind::BothBroken), 0);
         assert!(mixed(7).data == mixed(7).data && mixed(7).data != mixed(8).data);
+    }
+
+    /// 細かい計算の読みは、16.16 の丸めで半分から外れる差分も、ちょうど半分と見る：重み 2048/16384 × 3/16384 = 1.5/65536 と、差分 65,536。
+    #[test]
+    fn the_fine_reading_sees_exact_halves() {
+        use sumie_testkit::font_gen::{FontBuilder, VarData, fvar, hvar, var_store};
+        const D: i16 = 1 << 14;
+        let data = VarData { regions: vec![0], words: 1, long: true, rows: vec![vec![65_536]] };
+        let axes = [(*b"wght", [0, 0, 1 << 16]), (*b"wdth", [0, 0, 1 << 16])];
+        let f = FontBuilder::new(1000, &[(500, 0)])
+            .table(b"fvar", fvar(&axes, &[]))
+            .table(b"HVAR", hvar(&var_store(2, &[vec![[0, D, D]; 2]], &[data])))
+            .build();
+        let n = VarFace::open(&f, 0).expect("可変の書体");
+        assert_eq!([n.exact_advance(0, &[2048, 3]), n.fine().exact_advance(0, &[2048, 3])], [Some(2.0), Some(1.5)]);
     }
 
     /// 軸の表の値が 1 つも出なければ、その値の掛け合わせが全部「出なかったもの」になる。一緒に出ようのないものは数えない。
@@ -852,17 +878,17 @@ mod tests {
     /// 理由の分からない違いが 1 つでもあれば、また 1 つも読まなければ誤り。
     #[test]
     fn verdict_fails_on_unexplained() {
-        assert!(Tally::default().verdict().is_err());
+        assert!(Tally::default().verdict(9).is_err());
         let mut t = Tally { glyphs: 1, ..Tally::default() };
         t.add("a", "b", Kind::Shifted, String::new());
-        assert_eq!((t.verdict(), t.lines.len()), (Ok(()), 0));
+        assert_eq!((t.verdict(9), t.lines.len()), (Ok(()), 0));
         t.add("a", "b", Kind::Advance, String::new());
-        assert!(t.verdict().is_err() && t.lines.len() == 1);
+        assert!(t.verdict(9).is_err() && t.lines.len() == 1);
         // 分かれ目は、字形の数に見合う数までだけ受け、一覧に書く
         let ties = |glyphs: usize, n: usize| {
             let mut t = Tally { glyphs, ..Tally::default() };
             (0..n).for_each(|_| t.add("a", "b", Kind::Tie, String::new()));
-            (t.verdict().is_ok(), t.lines.len())
+            (t.verdict(25_000).is_ok(), t.lines.len())
         };
         assert_eq!(
             [ties(1, 2), ties(1, 3), ties(50_000, 4), ties(50_000, 5)],

@@ -85,6 +85,8 @@ pub struct Mixed {
     pub places: Vec<(&'static str, Values)>,
     /// CSS の指定（座標だけを、別に書いた読みと照らす）
     pub css: Vec<Ask>,
+    /// 頂点の数：座標の動けない側（効かない）・動ける側
+    pub peaks: [usize; 2],
 }
 
 struct Mix {
@@ -92,6 +94,8 @@ struct Mix {
     traits: Vec<(&'static str, &'static str)>,
     /// 軸ごとの、既定の値から動ける側（負・正）
     sides: Vec<[bool; 2]>,
+    /// 置いた頂点（0 でないもの）の数：動けない側・動ける側
+    peaks: [usize; 2],
 }
 
 impl Mix {
@@ -145,7 +149,12 @@ impl Mix {
     }
 
     fn reachable(&mut self, k: usize, p: i16) -> i16 {
-        if self.sides[k][usize::from(p > 0)] || self.rng.chance(1, 8) { p } else { -p }
+        let able = |p: i16| self.sides[k][usize::from(p > 0)];
+        let p = if able(p) || self.rng.chance(1, 8) { p } else { -p };
+        if p != 0 {
+            self.peaks[usize::from(self.sides[k][usize::from(p > 0)])] += 1;
+        }
+        p
     }
 
     fn peaks(&mut self, axes: usize) -> Vec<i16> {
@@ -195,7 +204,7 @@ impl Mix {
 
 /// 種 `seed` の形。
 pub fn mixed(seed: u64) -> Mixed {
-    let mut m = Mix { rng: ChaCha::from_u64(seed), traits: Vec::new(), sides: Vec::new() };
+    let mut m = Mix { rng: ChaCha::from_u64(seed), traits: Vec::new(), sides: Vec::new(), peaks: [0; 2] };
     let fixed = |v: f64| (v * 65_536.0).round() as i32;
 
     // 軸
@@ -474,5 +483,5 @@ pub fn mixed(seed: u64) -> Mixed {
             settings: if m.rng.chance(1, 3) { vec![(m.pick(&axes).0, f64::from(m.int(-20, 950)))] } else { Vec::new() },
         })
         .collect();
-    Mixed { data: f.build(), traits: m.traits, places, css }
+    Mixed { data: f.build(), traits: m.traits, places, css, peaks: m.peaks }
 }

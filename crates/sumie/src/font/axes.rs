@@ -32,7 +32,7 @@ use crate::error::Error;
 use crate::mem::MVec;
 
 /// 名前つきの段を探すとき、前から見る実体の数と名前の記録の数（版に入る定数。Skia は 10 個と 1,032 個で、使う名前は 56 番目まで。
-/// macOS でいちばん多いのは ADTNumeric の 369 個で、段の名前は 205 番から）。
+/// macOS でいちばん多いのは SFNS と ADTNumeric の 369 個で、ADTNumeric の段の名前は 205 番から）。
 pub(crate) const MAX_STEPS: usize = 512;
 pub(crate) const MAX_STEP_NAMES: usize = 4096;
 
