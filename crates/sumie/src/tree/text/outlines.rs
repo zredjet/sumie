@@ -87,14 +87,12 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
             let mut deltas = variations.deltas(face, key.coords);
             let (verbs, coords) = (&mut self.verbs, &mut self.coords);
             let drawn = outlines.draw(budget, &mut self.scratch, key.glyph, &mut deltas, verbs, coords)?;
-            (bounds, broken) = (drawn.bounds, drawn.state != State::Read);
-        }
-        if key.synth.slant != 0 {
+            broken = drawn.state != State::Read;
             let path = PathRef {
                 verbs: self.verbs.as_slice().get(v0..).unwrap_or(&[]),
                 coords: self.coords.as_slice().get(c0..).unwrap_or(&[]),
             };
-            bounds = slanted_bounds(budget, path, f64::from(key.synth.slant) / 65536.0)?;
+            bounds = control_box(budget, path, f64::from(key.synth.slant) / 65536.0)?;
         }
         self.rows.push(OutlineRec {
             verbs: [place(v0)?, place(self.verbs.len().saturating_sub(v0))?],
@@ -123,9 +121,9 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
     }
 }
 
-/// 横に `slant` × 高さだけずらした輪郭の、制御点まで含めた外接矩形（字形の輪郭は直線と曲線だけ）。傾けない字の箱は曲線の端までなので、曲がった
-/// 所では少し広い（Chrome の getBBox と同じ）。
-fn slanted_bounds(budget: &Budget<'_>, path: PathRef<'_>, slant: f64) -> Result<Rect, Error> {
+/// 横に `slant` × 高さだけずらした輪郭の、制御点まで含めた外接矩形（字形の輪郭は直線と曲線だけ）。Chrome の getBBox と同じ：曲線の端に
+/// 点のない輪郭（斜体の書体など）では、線の端までの箱より少し広い。
+fn control_box(budget: &Budget<'_>, path: PathRef<'_>, slant: f64) -> Result<Rect, Error> {
     let mut out = Rect::EMPTY;
     for seg in path.segments() {
         budget.spend(cost::GLYPH_POINT)?;
