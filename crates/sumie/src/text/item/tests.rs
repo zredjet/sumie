@@ -995,6 +995,42 @@ fn nearly_equal_values_are_drawn_alike() {
     assert_eq!(look(500.001, 1e-30), marks::EMBOLDEN | marks::SLANT);
 }
 
+/// f32 に丸めて同じ値の組は、書体の選びでも同じ指定：続けて組み、どちらの順でも、別々に見た答えと同じ。
+#[test]
+fn nearly_equal_values_choose_alike() {
+    let set = font_set(&[
+        styled_font("Fall", "Regular", (400, 5, false), "a"),
+        styled_font("Fall", "Bold", (700, 5, false), "aжЖ"),
+        styled_font("Lean", "Regular", (400, 5, false), "a"),
+        styled_font("Lean", "Italic", (400, 5, true), "aжЖ"),
+    ]);
+    let look = |family: &str, caps: CapsVariant, values: &[(f64, f64)]| {
+        let mut doc = Doc::default();
+        for &(weight, angle) in values {
+            let s = doc.style(&[family], "", |s| {
+                (s.caps, s.weight, s.posture, s.angle) = (caps, weight, Posture::Oblique, angle);
+            });
+            doc.text(s, "ж");
+        }
+        with(&doc, &set, false, |items, _| {
+            let one = |i: &TextItem| (i.face.0, i.substitute, i.chars.of(&doc.chars).len());
+            items.items.as_slice().iter().map(one).collect::<Vec<_>>()
+        })
+    };
+    for caps in [CapsVariant::Normal, CapsVariant::SmallCaps] {
+        for (family, a, b) in [("Fall", (500.0, 0.0), (500.000_01, 0.0)), ("Lean", (400.0, 0.0), (400.0, 1e-60))] {
+            let [one, other] = [look(family, caps, &[a]), look(family, caps, &[b])];
+            assert_eq!(one, other, "{family} {caps:?}");
+            let both = vec![(one[0].0, one[0].1, 2)];
+            assert_eq!(
+                [look(family, caps, &[a, b]), look(family, caps, &[b, a])],
+                [both.clone(), both],
+                "{family} {caps:?}"
+            );
+        }
+    }
+}
+
 /// 誤った入力（番号の外れた値の組・書体のない集まり）でも落ちない。
 #[test]
 fn bad_input() {

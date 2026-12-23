@@ -199,6 +199,10 @@ fn item_face(d: &mut Dice<'_>) -> FontBuilder {
     let one = 1 << 16;
     match shape >> 6 {
         0 => font.table(b"sbix", sbix(u16::try_from(held.chars().count() + 4).expect("少ない"), &[vec![2, 5]])),
+        // `ital` の軸は、`italic` のときだけ使う（正の角度の `oblique` では使わない）
+        1 if shape & 4 != 0 => {
+            font.table(b"fvar", fvar(&[(*b"wght", [300 * one, 400 * one, 500 * one]), (*b"ital", [0, 0, one])], &[]))
+        }
         1 => font
             .table(b"fvar", fvar(&[(*b"wght", [100 * one, 400 * one, 900 * one]), (*b"slnt", [-10 * one, 0, 0])], &[])),
         _ => font,
@@ -241,11 +245,13 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             s.families = (0..d.below(4)).map(|_| (d.pick(&ITEM_NAMES), false)).collect();
         }
         if all || change == 2 {
-            s.weight = d.pick(&[400.0, 400.0, 500.0, 501.0, 700.0, 900.0, 100.0]);
+            // 500.00001 は、f32 では 500 と同じ
+            s.weight = d.pick(&[400.0, 400.0, 500.0, 500.000_01, 501.0, 700.0, 900.0, 100.0]);
         }
         if all || change == 3 {
             let (up, italic, oblique) = (SelectSlope::Normal, SelectSlope::Italic, SelectSlope::Oblique);
-            s.slope = d.pick(&[up, up, italic, oblique(0.0), oblique(14.0), oblique(-14.0)]);
+            // 1e-60 は、f32 では 0 と同じ
+            s.slope = d.pick(&[up, up, italic, oblique(0.0), oblique(1e-60), oblique(14.0), oblique(-14.0)]);
         }
         if all || change == 4 {
             s.language = d.pick(&["", "", "el", "EL-gr", "ja", "tr", "ell", "zh-Hant", "ko", "lt"]);

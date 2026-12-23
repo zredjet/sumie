@@ -39,9 +39,6 @@ pub(crate) struct TextItem {
     /// まとまり（[`TextItems::clusters`] の範囲）
     pub(crate) clusters: TextRange,
     pub(crate) face: FaceNo,
-    /// 代わりの書体として選んだか（[`Pick::substitute`](crate::font::fallback::Pick::substitute)。可変の軸の値が変わる）。値の組の中身が同じなら
-    /// 書体だけで決まるので、書体の境のほかに切る所は増えない
-    pub(crate) substitute: bool,
     /// 初めの字の値の組の番号
     pub(crate) style: u32,
     /// [`marks`] のビット（合成・縮めた大文字・右から左・2 つの警告）
@@ -64,6 +61,9 @@ pub(crate) struct TextItem {
     /// 書体で続きの全部を組んでから、足りないまとまりだけを後ろの書体で描き直すので、隣の字との組で変わった送りが残る（記号だけがない
     /// `To` ＋ U+0323 の `T`、U+3000 の前の `A`）。組む前の字は [`TextItems::normalize`] が足す
     pub(crate) beside: u8,
+    /// 代わりの書体として選んだか（[`Pick::substitute`](crate::font::fallback::Pick::substitute)。可変の軸の値が変わる）。値の組の中身が同じなら
+    /// 書体だけで決まるので、書体の境のほかに切る所は増えない
+    pub(crate) substitute: bool,
 }
 
 impl Plain for TextItem {}
@@ -561,7 +561,6 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
             chars: range,
             clusters: TextRange { from: at, to: end },
             face: pick.face,
-            substitute: pick.substitute,
             style: first.style,
             marks: found,
             script,
@@ -571,6 +570,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
             opens,
             joins: false,
             beside: sides,
+            substitute: pick.substitute,
         })?;
         self.rows.push(row)
     }

@@ -15,7 +15,7 @@ use crate::text::book::StyleBook;
 use crate::text::caps::{CapsWay, CasedText};
 use crate::text::input::{
     AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
-    TextRendering, TextStyle, variants,
+    TextRendering, TextStyle, single, variants,
 };
 use crate::text::item::{Beside, COMPLEX, CURSIVE, CapsQuery, TextItem, TextItems, in_color};
 use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
@@ -61,6 +61,8 @@ pub struct ItemPart {
     /// 区切りの番号
     pub item: u32,
     pub face: u32,
+    /// 代わりの書体として選んだか
+    pub substitute: bool,
     /// 足りないもの（0 はない・1 は記号・2 は基の字）
     pub missing: u8,
     /// 区切りの文字の種類（ISO 15924 の名前）
@@ -349,6 +351,7 @@ pub fn text_items(
                 end: c.end,
                 item: no,
                 face: item.face.0,
+                substitute: item.substitute,
                 missing: c.missing() as u8,
                 script: item.script.tag(),
                 marks: item.marks,
@@ -745,9 +748,9 @@ fn last_value(input: &TextInput<'_>, style: &TextStyle, tag: Tag) -> Option<u32>
     input.features(style).iter().rev().find(|f| f.tag == tag).map(|f| f.value)
 }
 
-/// 値の組に当たる軸の値（同じ）。f32 で比べる（負の 0 は 0 と同じ）。
+/// 値の組に当たる軸の値（同じ）。f32 に丸めて比べる（負の 0 は 0 と同じ）。
 fn last_axis(input: &TextInput<'_>, style: &TextStyle, axis: Tag) -> Option<f32> {
-    input.axes(style).iter().rev().find(|a| a.axis == axis).map(|a| a.value as f32)
+    input.axes(style).iter().rev().find(|a| a.axis == axis).map(|a| single(a.value))
 }
 
 /// 値の組が、字の幅を自分で決めているか（約物を詰めない）。
@@ -1085,8 +1088,8 @@ fn synthesis(
     face: FaceNo,
 ) -> u32 {
     let Some(f) = selector.style(face, font) else { return 0 };
-    let bold = style.synth_weight && style.weight > 500.0 && !(f.bold || f.reached);
-    let leans = style.posture == Posture::Italic || (style.posture == Posture::Oblique && style.angle != 0.0);
+    let bold = style.synth_weight && single(style.weight) > 500.0 && !(f.bold || f.reached);
+    let leans = style.posture == Posture::Italic || (style.posture == Posture::Oblique && single(style.angle) != 0.0);
     let slant = style.synth_style && leans && !(f.sloped || f.slants);
     (if bold { marks::EMBOLDEN } else { 0 }) | if slant { marks::SLANT } else { 0 }
 }

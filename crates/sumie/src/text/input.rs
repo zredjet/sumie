@@ -274,17 +274,20 @@ impl<'a> TextInput<'a> {
     }
 
     /// 書体の指定。`language` は、言語の札が当たる代わりの並び（[`StyleNumbers::fallback`](super::book::StyleNumbers)）。
+    ///
+    /// 数は、続けて組むかの比べと同じく f32 に丸めて渡す（[`single`]）：続けて組む 2 つの値の組は、書体の選びでも同じ指定になる。
     pub(crate) fn spec(&self, style: &TextStyle, language: Option<CjkLang>) -> FontSpec<'a> {
+        let rounded = |n: f64| f64::from(single(n));
         FontSpec {
             families: self.families(style),
-            weight: style.weight,
-            stretch: style.stretch,
+            weight: rounded(style.weight),
+            stretch: rounded(style.stretch),
             slope: match style.posture {
                 Posture::Normal => Slope::Normal,
                 Posture::Italic => Slope::Italic,
-                Posture::Oblique => Slope::Oblique(style.angle),
+                Posture::Oblique => Slope::Oblique(rounded(style.angle)),
             },
-            size: style.size,
+            size: rounded(style.size),
             optical: style.optical,
             variations: self.axes(style),
             language,
