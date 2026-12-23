@@ -222,10 +222,6 @@ impl<'b> Text<'b> {
                 synth_caps,
                 pad: 0,
             })?;
-            for (k, &c) in (0u32..).zip(s.font.text) {
-                t.chars.push(TextChar { c, style: no, placed: s.placed.contains(&k), pad: [0; 3] })?;
-                let (placed, apart) = (s.placed.contains(&k), s.apart.contains(&k));
-                t.chars.push(TextChar { c, style: no, placed, apart, pad: [0; 2] })?;
             let from = t.chars.len();
             for &c in s.font.text {
                 t.chars.push(TextChar { c, style: no, placed: false, apart: false, pad: [0; 2] })?;
@@ -879,7 +875,7 @@ fn check_items<'b>(
             Slope::Italic => 1,
             Slope::Oblique(a) => i8::from(a > 0.0).saturating_sub(i8::from(a < 0.0)),
         };
-        let asked = (spec.weight, spec.stretch, lean);
+        let asked = (spec.weight, spec.stretch, lean, matches!(spec.slope, Slope::Italic));
         let fonts = NaiveFonts::asked_for(budget, set, defaults, &spec.families, asked, spec.language)?;
         let lang = CaseLang::of(input.lang(style));
         // 頭の結合の記号は、続けて組む字のうち、初めの記号でない字に従う
@@ -923,7 +919,7 @@ fn check_items<'b>(
             cased_chars.append_slice(chars.as_slice())?;
         }
         let texts = [chars.as_slice(), cased_chars.as_slice()];
-        let (face, missing) = fonts.pick_by(texts, &|f| way_in(f) == CapsWay::Synthetic)?;
+        let (face, _, missing) = fonts.pick_by(texts, &|f| way_in(f) == CapsWay::Synthetic)?;
         let way = way_in(face);
         // （大文字に写す、縮める）
         let own = turns.filter(|_| way == CapsWay::Synthetic);

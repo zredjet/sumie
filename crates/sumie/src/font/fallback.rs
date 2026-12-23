@@ -546,20 +546,20 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             && self.set.record(font.main).is_some_and(usable)
             && self.set.has(self.budget, font.main, *c)?
         {
-            return Ok(Pick { face: font.main, missing: Missing::Nothing });
+            return Ok(Pick { face: font.main, substitute: false, missing: Missing::Nothing });
         }
         let rows = [self.cluster(plain)?, self.cluster(cased)?];
         for (round, missing) in
             [(Round::Variant, Missing::Nothing), (Round::Whole, Missing::Nothing), (Round::Base, Missing::Marks)]
         {
-            if let Some(face) = self.search_by(font, &rows, round, tag, &mut turns)? {
-                return Ok(Pick { face, missing });
+            if let Some((face, substitute)) = self.search_by(font, &rows, round, tag, &mut turns)? {
+                return Ok(Pick { face, substitute, missing });
             }
         }
-        Ok(Pick { face: font.main, missing: Missing::Base })
+        Ok(Pick { face: font.main, substitute: false, missing: Missing::Base })
     }
 
-    /// [`FontSelector::pick_by`] の 1 回り。
+    /// [`FontSelector::pick_by`] の 1 回り（書体と、[`Pick::substitute`]）。
     fn search_by(
         &mut self,
         font: &Font,
@@ -567,7 +567,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         round: Round,
         tag: u32,
         turns: &mut impl FnMut(FaceNo) -> Result<bool, Error>,
-    ) -> Result<Option<FaceNo>, Error> {
+    ) -> Result<Option<(FaceNo, bool)>, Error> {
         // 組のないまとまりに 1 回り目はなく、要る字が 1 つなら、基の字で探しても同じ
         let asks = |row: &ClusterRow| match round {
             Round::Variant => row.pair[0] != NONE,
@@ -600,21 +600,22 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             }
         };
         if own != NONE {
-            return Ok(Some(FaceNo(own)));
+            return Ok(Some((FaceNo(own), false)));
         }
         // 並びの後ろだけを探す（主な書体は、上で見ている）
         let list = self.list(Families { names: &[], ends: &[] })?;
         let rest = Font { main: FaceNo(NONE), list, ..*font };
         for (turned, (no, row)) in [(false, plain), (true, cased)] {
             if asks(row)
-                && let Some(face) = self.search(&rest, *no, row, round)?
+                && let Some((face, _)) = self.search(&rest, *no, row, round)?
             {
                 let fits = match (turns(face)?, self.set.record(face)) {
                     (true, Some(r)) if !turned => asks(&cased.1) && self.holds(face, r, &cased.1, round)?,
                     (turns, _) => turns == turned,
                 };
                 if fits {
-                    return Ok(Some(face));
+                    // 主な書体は上で見ているので、ここでは見つからないが、`search` と同じ式にそろえる
+                    return Ok(Some((face, face != font.main)));
                 }
             }
         }

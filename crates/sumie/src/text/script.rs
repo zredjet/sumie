@@ -57,35 +57,35 @@ pub(crate) const MAX_BRACKETS: usize = 32;
 
 /// 種類の集まり（番号のビット）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Set([u64; 4]);
+struct ScriptSet([u64; 4]);
 
-impl Set {
-    const EMPTY: Set = Set([0; 4]);
+impl ScriptSet {
+    const EMPTY: ScriptSet = ScriptSet([0; 4]);
 
     fn bit(s: Script) -> (usize, u64) {
         let n = s.number();
         (usize::from(n >> 6), 1u64.checked_shl(u32::from(n & 63)).unwrap_or(0))
     }
 
-    fn one(s: Script) -> Set {
-        let mut out = Set::EMPTY;
+    fn one(s: Script) -> ScriptSet {
+        let mut out = ScriptSet::EMPTY;
         out.add(s);
         out
     }
 
     fn add(&mut self, s: Script) {
-        let (word, bit) = Set::bit(kana(s));
+        let (word, bit) = ScriptSet::bit(kana(s));
         if let Some(w) = self.0.get_mut(word) {
             *w |= bit;
         }
     }
 
     fn has(self, s: Script) -> bool {
-        let (word, bit) = Set::bit(s);
+        let (word, bit) = ScriptSet::bit(s);
         self.0.get(word).is_some_and(|w| w & bit != 0)
     }
 
-    fn both(self, other: Set) -> Set {
+    fn both(self, other: ScriptSet) -> ScriptSet {
         let mut out = self;
         for (a, b) in out.0.iter_mut().zip(other.0) {
             *a &= b;
@@ -94,7 +94,7 @@ impl Set {
     }
 
     fn is_empty(self) -> bool {
-        self == Set::EMPTY
+        self == ScriptSet::EMPTY
     }
 }
 
@@ -169,7 +169,7 @@ impl Opens {
 /// 今の並びの途中の状態。
 struct Current {
     /// 残っている候補（空は、まだ決まらない）
-    set: Set,
+    set: ScriptSet,
     /// 種類の決まった字があれば、その種類（候補に残っている間、これを選ぶ）
     own: Option<Script>,
     /// 使う種類が 1 つだけの、共通の字（`〆`・`㍻`）の種類。ほかに手がかりがなければ、これにする
@@ -177,7 +177,7 @@ struct Current {
 }
 
 impl Current {
-    const NEW: Current = Current { set: Set::EMPTY, own: None, hint: None };
+    const NEW: Current = Current { set: ScriptSet::EMPTY, own: None, hint: None };
 
     /// 候補から 1 つ選ぶ。
     fn pick(&self) -> Script {
@@ -237,7 +237,7 @@ pub(crate) fn script_runs<T>(
             continue;
         }
         let mut own = Some(kana(p.script())).filter(|&s| s != Script::COMMON);
-        let mut set = Set::EMPTY;
+        let mut set = ScriptSet::EMPTY;
         let mut matched = None;
         match bracket(c, p) {
             Some((false, key)) => {
@@ -251,10 +251,10 @@ pub(crate) fn script_runs<T>(
                     let picked = now.pick();
                     if !now.set.is_empty() && east_asian(s) && east_asian(picked) {
                         now.own = Some(picked);
-                        now.set = Set::one(picked);
+                        now.set = ScriptSet::one(picked);
                         continue;
                     }
-                    (set, own) = (Set::one(s), Some(s));
+                    (set, own) = (ScriptSet::one(s), Some(s));
                 }
             }
             open => opened = open.map(|(_, key)| key),
@@ -265,7 +265,7 @@ pub(crate) fn script_runs<T>(
         if own.is_none() && (set.is_empty() || p.scripts().nth(1).is_none()) {
             // 使う種類が決まっていない共通の字：すぐ後ろに記号が付いていれば、記号を使う種類の字とみる
             let hint = set;
-            set = Set::EMPTY;
+            set = ScriptSet::EMPTY;
             if let Some(mark) = next.map(|c| props(letter(c))).filter(|p| p.script() == Script::INHERITED) {
                 set_of(budget, mark, &mut set)?;
             }
@@ -300,7 +300,7 @@ pub(crate) fn script_runs<T>(
 }
 
 /// 属性 `p` の字を使う種類の集まり（共通・継承だけなら空のまま）。
-fn set_of(budget: &Budget<'_>, p: Props, set: &mut Set) -> Result<(), Error> {
+fn set_of(budget: &Budget<'_>, p: Props, set: &mut ScriptSet) -> Result<(), Error> {
     for (k, s) in p.scripts().enumerate() {
         if k == 1 {
             budget.spend(cost::SCRIPT_SET)?;

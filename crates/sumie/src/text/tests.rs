@@ -110,8 +110,6 @@ impl Doc {
                 (placed, apart) = (placed || c == '|', apart || c == '¦');
                 continue;
             }
-            self.chars.push(TextChar { c, style, placed, pad: [0; 3] });
-            placed = false;
             self.chars.push(TextChar { c, style, placed, apart, pad: [0; 2] });
             (placed, apart) = (false, false);
         }

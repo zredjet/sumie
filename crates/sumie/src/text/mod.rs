@@ -13,7 +13,6 @@ pub(crate) mod aat;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod book;
 pub(crate) mod buffer;
-pub(crate) mod ot;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod caps;
 pub(crate) mod input;
@@ -23,6 +22,7 @@ pub(crate) mod item;
 pub(crate) mod lang;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod normalize;
+pub(crate) mod ot;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod script;
 pub(crate) mod shaped;
