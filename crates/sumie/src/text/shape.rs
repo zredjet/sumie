@@ -553,12 +553,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 縮めた大文字は `font-size-adjust` を見ない
         let small = item.marks & marks::SMALL != 0;
         let scale = if small { SMALL_SCALE } else { self.size_scale(docs, input, (item, coords), style)? };
+        // 書体の境をまたぐ合字で頭が動くと、初めの字の値の組は、区切りのものと番号だけが違うことがある
+        let first = usize::try_from(keep.from).ok().and_then(|k| input.chars.get(k));
         out.runs.push(ShapedRun {
             chars: keep,
             glyphs: TextRange { from: place(glyphs_from)?, to: place(out.glyphs.len())? },
             face: item.face,
             coords,
-            style: item.style,
+            style: first.map_or(item.style, |c| c.style),
             marks: found,
             em: u32::from(upem).saturating_mul(way.fine.unsigned_abs()),
             pad: 0,

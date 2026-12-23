@@ -107,20 +107,21 @@ fn check_case(what: &str, set: &FontSet, case: &ShapeCase) -> ShapeOutcome {
 }
 
 /// ファズで落ちた入力（`fuzz/fuzz_targets/shape.rs` と同じ読み方）：大文字にすると落ちる記号が並びの頭に来る形、字母に分かれる音節 1 字が頭打ちまで
-/// 増える形、1 字ずつ組む書体で、字ごとの頭打ちの和が全体の 1 度の頭打ちを超える形。
+/// 増える形、1 字ずつ組む書体で、字ごとの頭打ちの和が全体の 1 度の頭打ちを超える形、値の組の境のある区切りが、合字で丸ごと後ろの書体へ移る形。
 #[test]
 fn inputs_found_by_fuzzing_keep_the_rules() {
-    let found: [&[u8]; 3] = [
+    let found: [&[u8]; 4] = [
         include_bytes!("data/shape_found_1.bin"),
         include_bytes!("data/shape_found_2.bin"),
         include_bytes!("data/shape_found_3.bin"),
+        include_bytes!("data/shape_found_4.bin"),
     ];
     let seen = found.map(|data| {
         let case = shape_case(data);
         let o = check_case("ファズの入力", &font_set(&case.item.files), &case);
         (o.runs, o.glyphs, o.capped)
     });
-    assert_eq!(seen, [(4, 18, 0), (19, 1_116, 1), (18, 23_239, 11)]);
+    assert_eq!(seen, [(4, 18, 0), (19, 1_116, 1), (18, 23_239, 11), (2, 31, 0)]);
 }
 
 fn many(seed: u64) -> ([usize; 7], u64, u64) {
