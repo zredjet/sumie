@@ -28,7 +28,7 @@ impl Plain for LangTags {}
 pub(crate) const MAX_LANG_TAGS: usize = 3;
 
 impl LangTags {
-    const NONE: LangTags = LangTags { tags: [Tag(*b"dflt"); MAX_LANG_TAGS], len: 0 };
+    pub(crate) const NONE: LangTags = LangTags { tags: [Tag(*b"dflt"); MAX_LANG_TAGS], len: 0 };
 
     /// 4 バイトずつ続けて書いた札から。
     fn of(tags: &[u8]) -> LangTags {

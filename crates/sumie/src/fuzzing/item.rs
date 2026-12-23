@@ -1,14 +1,15 @@
 //! 組版の区切りと正規化（M5 の単位 H）の確かめ（[`shape_items`]）と、道具が答えを読む口（[`text_items`]）。
 
-use super::{Check, FontQuery, FontSlope, NaiveFonts, naive_seen, query_families};
+use super::{Check, FontQuery, FontSlope, NaiveFonts, ShapeInput, ShapedGlyph, naive_seen, query_families};
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::{Cancel, Never};
 use crate::cost;
 use crate::error::{Error, Resource, Stage};
 use crate::font::fallback::{Fallbacks, FontSelector, Missing};
 use crate::font::select::FamilyNames;
-use crate::font::sfnt::Tag;
+use crate::font::sfnt::{Table, Tag};
 use crate::font::spec::{AxisValue, Slope, cjk_lang};
+use crate::font::var::Variations;
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::text::book::StyleBook;
@@ -20,7 +21,8 @@ use crate::text::input::{
 use crate::text::item::{Beside, COMPLEX, CURSIVE, CapsQuery, TextItem, TextItems, in_color};
 use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
 use crate::text::script::{MAX_BRACKETS, ORDER, ScriptRun, bracket, script_runs, wide_open};
-use crate::text::shaped::marks;
+use crate::text::shape::{Shaper, TextDocs};
+use crate::text::shaped::{ShapedText, glyph_flags, marks};
 use crate::text::space::stand_in;
 use crate::text::trim::{Ink, Punct, PunctShapes, trimmed};
 use crate::unicode::case::{CaseLang, upper};
@@ -313,6 +315,172 @@ fn build_items<'b>(
         out.ends.push(u32::try_from(out.glyphs.len()).map_err(|_| budget.too_large())?)?;
     }
     Ok(out)
+}
+
+/// [`super::shape_run`] の、方式を選ぶ枝：書体を選ばずに、全体を 1 つの区切りにして、描くときと同じ組み手（[`Shaper`]）で組む。文字の種類は、
+/// 種類の決まった初めの字のもの（`hb-shape` と同じ）。可変の軸は、書いたもののほかは既定の値。
+///
+/// 照らす相手の `hb-shape` に揃えて、`trak` の量と空白の幅は書体の単位に丸め、見えない字は空白の字形で渡す。右から左の字のある文と、
+/// `morx` の並べ替えに当たった文は、[`Later::AatReorder`](crate::error::Later::AatReorder) で断る。
+pub(super) fn shape_auto(
+    fonts: &crate::FontSet,
+    face: usize,
+    ask: &ShapeInput<'_>,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> Result<bool, Error> {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let budget = &budget;
+    let no = FaceNo(u32::try_from(face).map_err(|_| budget.too_large())?);
+    let Some(own) = fonts.face(no) else { return Ok(false) };
+    let mut text: MVec<'_, char> = MVec::new(budget);
+    for c in ask.text.chars() {
+        text.push(c)?;
+    }
+    let mut axes: MVec<'_, AxisSetting> = MVec::new(budget);
+    if let Some(fvar) = own.fvar() {
+        for axis in (0..fvar.axes()).filter_map(|k| fvar.axis(k)) {
+            axes.push(AxisSetting(axis.tag.0, f64::from(axis.range.default) / 65536.0))?;
+        }
+    }
+    for &(tag, value) in ask.variations {
+        axes.push(AxisSetting(tag, f64::from(value)))?;
+    }
+    let mut style = plain_style();
+    style.size = ask.point_size.map_or(16.0, f64::from);
+    let mut chars: MVec<'_, TextChar> = MVec::new(budget);
+    let mut script = Script::COMMON;
+    for &c in text.as_slice() {
+        budget.spend(cost::UNICODE_PROPS)?;
+        chars.push(TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] })?;
+        let own = props(c).script();
+        if [Script::COMMON, Script::INHERITED, Script::UNKNOWN].contains(&script) {
+            script = own;
+        }
+    }
+    let mut settings: MVec<'_, AxisValue> = MVec::new(budget);
+    for a in axes.as_slice() {
+        settings.push(AxisValue { axis: Tag(a.0), pad: [0; 4], value: a.1 })?;
+    }
+    let mut features: MVec<'_, FeatureValue> = MVec::new(budget);
+    for &(tag, value) in ask.features {
+        features.push(FeatureValue { tag: Tag(tag), value })?;
+    }
+    let all = |n: usize| TextRange { from: 0, to: u32::try_from(n).unwrap_or(u32::MAX) };
+    (style.lang, style.axes, style.features) = (all(ask.lang.len()), all(settings.len()), all(features.len()));
+    let styles = [style];
+    let input = TextInput {
+        chars: chars.as_slice(),
+        styles: &styles,
+        names: &[],
+        name_ends: &[],
+        langs: ask.lang.as_bytes(),
+        axes: settings.as_slice(),
+        features: features.as_slice(),
+    };
+    let shaped = whole_text(budget, fonts, &input, no, script)?;
+    show_glyphs(budget, &own, ask.point_size, &shaped, out)
+}
+
+/// `input` の全体を、書体 `no` の 1 つの区切りとして組む。
+fn whole_text<'b>(
+    budget: &'b Budget<'b>,
+    fonts: &crate::FontSet,
+    input: &TextInput<'_>,
+    no: FaceNo,
+    script: Script,
+) -> Result<ShapedText<'b>, Error> {
+    let lists = FallbackLists::new(budget, &crate::StyleDefaults::USVG)?;
+    let mut docs = TextDocs {
+        selector: &mut FontSelector::new(budget, fonts, lists.all()),
+        book: &mut StyleBook::new(budget),
+        variations: &mut Variations::new(budget),
+    };
+    Shaper::new(budget, fonts).shape_whole(&mut docs, input, no, script)
+}
+
+/// 組んだ字形を、`hb-shape` の出し方に揃えて渡す。
+fn show_glyphs(
+    budget: &Budget<'_>,
+    own: &crate::font::basic::Face<'_>,
+    size: Option<f32>,
+    shaped: &ShapedText<'_>,
+    out: &mut dyn FnMut(ShapedGlyph),
+) -> Result<bool, Error> {
+    let blank = own.glyph(budget, ' ')?.filter(|g| g.0 != 0);
+    let upem = u32::from(own.record().upem);
+    for run in shaped.runs.as_slice() {
+        if run.marks & (marks::LATER_BIDI | marks::LATER_REORDER) != 0 {
+            let feature = crate::error::Feature::NotYet(crate::error::Later::AatReorder);
+            return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
+        }
+        if run.marks & marks::CAPPED != 0 {
+            return Ok(false);
+        }
+        let fine = f64::from(run.em) / f64::from(upem);
+        let whole = |x: i32| (f64::from(x) / fine + 0.5).floor() as i32;
+        let track = (own_track(own, size) + 0.5).floor() as i32;
+        let mut before = 0i32;
+        for g in run.glyphs.of(shaped.glyphs.as_slice()) {
+            let on = i32::from(g.flags & glyph_flags::TRACKED != 0);
+            let back = i32::try_from(g.tracks).unwrap_or(0).saturating_sub(before);
+            // 見えない字は空白の字形で出し、空白のない書体では出さない
+            let id = if g.flags & glyph_flags::BLANK == 0 { Some(g.id) } else { blank };
+            let Some(id) = id else { continue };
+            out(ShapedGlyph {
+                glyph: u32::from(id.0),
+                cluster: g.cluster,
+                advance: [whole(g.pos.x_advance).saturating_add(track.saturating_mul(on)), whole(g.pos.y_advance)],
+                offset: [whole(g.pos.x_offset).saturating_add(track.saturating_mul(back)), whole(g.pos.y_offset)],
+            });
+            before = before.saturating_add(on);
+        }
+    }
+    Ok(true)
+}
+
+/// `hb-shape` と同じ大きさの、`trak` の量（書体の単位）。
+fn own_track(face: &crate::font::basic::Face<'_>, size: Option<f32>) -> f64 {
+    let stat = face.table(Table::Stat).is_some();
+    let trak = face.table(Table::Trak).filter(|_| stat);
+    trak.map_or(0.0, |d| crate::text::aat::trak::tracking(d, size.map(f64::from)))
+}
+
+/// 軸の名前と値。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct AxisSetting([u8; 4], f64);
+
+impl Plain for AxisSetting {}
+
+/// 何も書いていない値の組。
+fn plain_style() -> TextStyle {
+    TextStyle {
+        names: TextRange::default(),
+        name_ends: TextRange::default(),
+        lang: TextRange::default(),
+        axes: TextRange::default(),
+        features: TextRange::default(),
+        weight: 400.0,
+        stretch: 100.0,
+        angle: 0.0,
+        size: 16.0,
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        adjust: 0.0,
+        variants: 0,
+        posture: Posture::Normal,
+        kerning: Kerning::Auto,
+        caps: CapsVariant::Normal,
+        rendering: TextRendering::Auto,
+        trim: SpacingTrim::SpaceAll,
+        adjust_metric: AdjustMetric::None,
+        adjust_from_font: false,
+        optical: true,
+        synth_weight: false,
+        synth_style: false,
+        synth_caps: false,
+        pad: 0,
+    }
 }
 
 /// 区切って正規化し、まとまりごとの答えと、組む前の字を渡す（道具と、手元の照らしが読む）。`caps` は、書体（番号）が文字の種類（名前）の

@@ -129,6 +129,10 @@ pub(crate) struct PunctShapes {
 impl Plain for PunctShapes {}
 
 impl PunctShapes {
+    /// 詰めない書体。
+    pub(crate) const NONE: PunctShapes =
+        PunctShapes { stops: Punct::None, colon: Punct::None, semicolon: Punct::None, wide_quotes: false };
+
     /// `ink` は、10 字の約物の字形の箱を返す：言語で替える feature（`locl`。[`locl_script`]）と可変の差分を当て、太字と斜体の合成を掛けたあとの、
     /// 輪郭の箱（書体にない字は `None`）。
     pub(crate) fn new(mut ink: impl FnMut(char) -> Result<Option<Ink>, Error>) -> Result<PunctShapes, Error> {

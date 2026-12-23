@@ -574,6 +574,8 @@ pub(crate) const NORM_CHAR: u64 = 12;
 /// 区切り 1 つ（書体の太さと傾きを見る）。
 pub(crate) const ITEM_CHAR: u64 = UNICODE_CLUSTER + UNICODE_UPPER;
 pub(crate) const ITEM: u64 = 32;
+/// 組む区切りの字か字形 1 つを、1 度なめる手間（属性を引き、旗を付けるか、出力に写す）。
+pub(crate) const SHAPE_CHAR: u64 = 2 * UNICODE_PROPS;
 /// ギリシャ語の大文字への写しの、字 1 つ（分解・属性・写しと合成）。
 pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UNICODE_UPPER + 4 * UNICODE_PROPS;
 

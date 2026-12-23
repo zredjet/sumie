@@ -2450,7 +2450,7 @@ pub fn shape_run(
             Ok(aat_shape(fonts, face, &input, &Never, out).check == Check::Ok)
         }
         // H
-        ShapeMethod::Auto => Ok(false),
+        ShapeMethod::Auto => item::shape_auto(fonts, face, input, out),
     }
 }
 

@@ -208,6 +208,49 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
+    /// 書体を選ばずに、全体を書体 `face` の 1 つの区切りにする（組み手だけを照らす口が使う）。
+    pub(crate) fn whole_text(
+        budget: &'b Budget<'b>,
+        input: &TextInput<'_>,
+        set: &FontSet,
+        face: FaceNo,
+        script: Script,
+    ) -> Result<TextItems<'b>, Error> {
+        let mut out = TextItems { items: MVec::new(budget), clusters: MVec::new(budget), cased: None };
+        let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
+        let mut found = if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 };
+        let mut breaker = Breaker::new();
+        let mut no_marks = false;
+        for (i, c) in input.chars.iter().enumerate() {
+            budget.spend(cost::ITEM_CHAR)?;
+            let p = props(c.c);
+            if breaker.next(p) && i > 0 {
+                let missing = core::mem::take(&mut no_marks);
+                out.clusters.push(TextCluster { end: number(i)?, no_base: false, no_marks: missing, pad: [0; 2] })?;
+            }
+            no_marks |= counts(c.c, p) && !set.has(budget, face, c.c)?;
+            found |= if p.rtl() { marks::LATER_BIDI } else { 0 };
+        }
+        let end = number(input.chars.len())?;
+        out.clusters.push(TextCluster { end, no_base: false, no_marks, pad: [0; 2] })?;
+        out.items.push(TextItem {
+            chars: TextRange { from: 0, to: end },
+            clusters: TextRange { from: 0, to: number(out.clusters.len())? },
+            face,
+            style: 0,
+            marks: found,
+            script,
+            caps: CapsWay::Own,
+            upper: false,
+            single: false,
+            opens: true,
+            joins: true,
+            beside: 0,
+            substitute: false,
+        })?;
+        Ok(out)
+    }
+
     /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_item`] でここが替える）。`ways` は、その
     /// 書体の組み方。
     ///

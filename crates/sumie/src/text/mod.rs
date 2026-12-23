@@ -25,6 +25,8 @@ pub(crate) mod normalize;
 pub(crate) mod ot;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod script;
+#[allow(dead_code, reason = "T が使う")]
+pub(crate) mod shape;
 pub(crate) mod shaped;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
 pub(crate) mod space;
