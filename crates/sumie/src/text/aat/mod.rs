@@ -6,6 +6,12 @@
 //! [`kern`]・[`ankr`]・[`trak`]。
 //!
 //! 使い方（H）。どれも HarfBuzz の出力で決めた：
+//! 0. 区切りの向きが、文字の種類の本来の向きと違えば（`unicode-bidi: bidi-override` のラテン文字を右から左に、など）、先に字の並びを
+//!    まとまり（正規化の段が付ける番号）ごとに裏返し（まとまりの中の順と、付いた番号はそのまま）、**本来の向きで**組む。できた並びは、
+//!    そのまま見た目の順になる。AAT だけでなく、どの方式でも同じ。下の「右から左」「もとの字の順」は、裏返したあとのもの
+//!    - 本来の向き：右から左の文字の種類（アラビア・ヘブライ・シリア・ターナ・ンコなど）は右から左、ほか（Common も）は左から右。
+//!      Hung・Ital・Runr・Tfng は決まっておらず、どちらの向きでも裏返さない
+//!    - 右から左の文字の種類を左から右に組む区切りに、十進の数字（Nd）があって字（L の分類）がなければ、裏返さず、左から右のまま組む
 //! 1. 字を、もとの字の順に並べて（右から左でも）[`morx::substitute`]。挿入で字形が増えるので、位置の並びは、このあとの字形の数で作る。
 //!    区切りの切り方で結果が変わる書体がある（[`state`] の「動き出す字形がなければ飛ばす」）ので、Chrome と同じ所で区切る
 //! 2. 書体の GDEF に字形のクラスがあれば、**置き換えたあとの字形**（[`classed`]）のクラスで、結合の記号の旗（[`Placing::skip`]）を
@@ -17,8 +23,10 @@
 //!      [`super::buffer::GlyphPos`] に書き、[`kerx::apply_kerx`] か [`kern::apply_kern`]。ほかの字形に結ぶ字形と、行から離れる動きは
 //!      [`Links`] に貯め、[`Links::settle`] で位置に直し、[`finish`] で消した字形を取り除く。`kern` が **OpenType の形でも**（当てるのは
 //!      単位 O の口）、消した字形を残したまま当てる：Helvetica Neue の「ff!」、Athelas の「fl,」の間は詰まらない
-//!    - GPOS を当てるとき：**先に**、もとの字の順のまま [`finish`] で消した字形を取り除き（位置は空の並びを渡す）、GPOS を当てる。そのあとで
-//!      `kerx` か `kern`（OpenType の形でも）を当てるときも、取り除いた並びに当てる。このとき hb-shape が当てる `kerx` と Apple の `kern` は、行に沿う
+//!    - GPOS を当てるとき：**先に**、もとの字の順のまま [`finish`] で消した字形を取り除き（位置は空の並びを渡す。2 の旗を付け直したあと
+//!      で：クラスの写しと、GPOS が合字の結びと読む欄を空にする）、GPOS を、もとの字の順のまま当てる。右から左なら、**そのあとで**字形と
+//!      位置を裏返す（[`GlyphBuffer::reverse`]・[`super::buffer::reversed`]。結びの相手の番号も写し替える）。そのあとで
+//!      `kerx` か `kern`（OpenType の形でも）を当てるときは、取り除いて裏返した並びに当てる：対は、見た目の左の字形が先。このとき hb-shape が当てる `kerx` と Apple の `kern` は、行に沿う
 //!      対の副表（形 0・2・3・6）だけ（それだけを当てる口は、まだない）
 //! 4. 見えない字（[`super::buffer::invisible`]。Default_Ignorable の全部ではない）は、字形も描かない。`morx` が別の字形に置き換えたあとでも
 //!    同じ（旗で決める）で、書体に輪郭があっても描かない（Helvetica の U+00AD はハイフンの字形）。カーニングのあと、**結びを位置に直す前**
@@ -26,7 +34,8 @@
 //!    直すときはまだ並びにある。結合の記号の送りを 0 にするかと、その順（GPOS と `trak` の前か、見えない字と同じ所か）と、0 にする分だけ左へ
 //!    ずらすかは、文字の種類・書体の持つ表・feature で違うので、H が Chrome と照らして決める
 //! 5. `trak` と `STAT` を持つ書体では、[`trak::tracking`] の量（端数のまま）を字形の送りに足す。**足さないのは、次の字から来た字形**
-//!    （もとの字の順で 1 つ目の字形には、それでも足す。右から左なら、見た目の並びの終わり）：
+//!    （もとの字の順で 1 つ目の字形には、それでも足す。右から左なら、見た目の並びの終わり。GPOS を当てるときは、取り除いたあとの
+//!    1 つ目）：
 //!    - 一般の分類が Mn・Mc・Me の字（結合の記号）
 //!    - ZWJ と、ZWJ のすぐ後ろの絵文字（Extended_Pictographic。© も入り、# や数字は入らない）、国旗の組の 2 つ目、肌の色
 //!      （U+1F3FB〜1F3FF）、半角の濁点と半濁点（U+FF9E・FF9F）
@@ -54,7 +63,7 @@ pub(crate) mod morx;
 pub(crate) mod state;
 pub(crate) mod trak;
 
-use super::buffer::{Glyph, GlyphBuffer, GlyphPos};
+use super::buffer::{Glyph, GlyphBuffer, GlyphPos, Lig};
 use super::steps::{STEPS_BASE, STEPS_PER_CHAR, Steps};
 use crate::budget::Budget;
 use crate::cost;
@@ -329,16 +338,15 @@ impl Placing<'_, '_> {
 /// まとまりは、前に残る字形のまとまりが大きければそこへ（裏返した並び）、並びの頭なら次の字形へ移す（左から右の途中のものは、番号の順で前の
 /// 字形のまとまりに入る）。まとまりは、並びの中で大きくなり続けるか、小さくなり続けるかのどちらか。
 ///
-/// GPOS を当てるときは、位置を決める前に、空の `pos` で呼ぶ（使い方の 3）。
+/// GPOS を当てるときは、位置を決める前に、空の `pos` で呼ぶ（使い方の 3）。残す字形の `Glyph::lig` は空にする：GPOS は、合字の結びと読む。
 pub(crate) fn finish(buffer: &mut GlyphBuffer<'_>, pos: &mut MVec<'_, GlyphPos>) -> Result<(), Error> {
     let budget = pos.budget();
     // 残す字形の数
     let mut to = 0usize;
-    for (k, g) in buffer.glyphs().iter().enumerate() {
+    for k in 0..buffer.rest() {
         budget.spend(cost::OP_STEP)?;
-        if gone(g) {
-            continue;
-        }
+        let Some(g) = buffer.ahead_mut(k).filter(|g| !gone(g)) else { continue };
+        g.lig = Lig::default();
         let p = pos.get(k).copied().unwrap_or_default();
         if let Some(slot) = pos.get_mut(to) {
             *slot = p;

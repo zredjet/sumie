@@ -8,23 +8,33 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::sync::Arc;
+
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
     Attach, CROSS_STREAM, Chain, DESCENDING, LAST, LOGICAL, Machine, RANDOM_GLYPHS, Track, contextual, feat, insertion,
-    kerx, kerx0, kerx1, kerx4, letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random, trak,
+    kerx, kerx0, kerx1, kerx4, letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random,
+    rearrangement, trak,
 };
+use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Sub};
 use sumie_testkit::font_gen::{FontBuilder, stat};
 
-use super::{DELETED, Links, NONE, PREVIOUS, finish, work};
+use super::{DELETED, Links, NONE, PREVIOUS, classed, feature, finish, work};
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::cost;
 use crate::error::Stage;
-use crate::font::GlyphId;
+use crate::font::sfnt::{Table, Tag};
+use crate::font::{FaceNo, GlyphId};
 use crate::fuzzing::{AatInput, AatOutcome, Check, ShapedGlyph, aat_shape};
 use crate::mem::MVec;
 use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos};
-use crate::text::steps::STEPS_PER_CHAR;
+use crate::text::ot::Layout;
+use crate::text::ot::gdef::Combining;
+use crate::text::ot::gpos::{self, MarkWidths};
+use crate::text::ot::plan::{Ask, FontFeature, Plan};
+use crate::text::steps::{STEPS_PER_CHAR, Steps, glyph_limit};
+use crate::unicode::props;
 use crate::{FontKey, FontLimits, FontSet, FontSource};
 
 pub(super) const N: u16 = 0xffff;
@@ -36,7 +46,7 @@ pub(super) fn budget() -> Budget<'static> {
 
 /// 書体 1 つで組む。照らしの口の中の確かめ（手間・確保・まとまりの順など）も通ること。
 pub(super) fn shape(font: Vec<u8>, input: &AatInput<'_>) -> (AatOutcome, Vec<ShapedGlyph>) {
-    let source = FontSource { key: FontKey([1; 32]), data: std::sync::Arc::new(font) };
+    let source = FontSource { key: FontKey([1; 32]), data: Arc::new(font) };
     let set = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
     let mut out = Vec::new();
     let r = aat_shape(&set, 0, input, &Never, &mut |g| out.push(g));
@@ -184,6 +194,27 @@ fn right_to_left_deletions_and_tracking() {
     let font = letters_and_others().table(b"trak", trak(Some(&track), None)).table(b"STAT", stat());
     assert_eq!(turned(&font, "אב"), "2=1@0,0 1=0@620,0");
     assert_eq!(turned(&font, "א\u{1f3fb}ב\u{1f3fb}"), "17=3@0,0 2=2@670,0 17=1@1290,0 1=0@1960,0");
+}
+
+/// 右から左で消した字形のまとまりは、同じまとまりの字形が次に残っていれば移さず、移すときは、前のまとまりの全部を小さくする。
+#[test]
+fn right_to_left_clusters_of_deleted_glyphs() {
+    // `from` から `to` までの並びの頭を終わりへ動かして 1 つのまとまりにし、`gone` を消す
+    let run = |from: u16, to: u16, gone: u16| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+        let turn = machine(
+            6,
+            &[(from, 4), (to, 5)],
+            &[start, start, &[2, 2, 2, 2, 2, 3]],
+            &[(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2001, &[])],
+        );
+        let subtables = vec![(LOGICAL, 1, rearrangement(&turn, ALL)), (4, 1, lookup(6, &[(gone, 0xffff)], 2, ALL))];
+        let morx = morx(&[Chain { default: 1, features: vec![], subtables }]);
+        turned(&letters_and_others().table(b"morx", morx), "אבגד")
+    };
+    assert_eq!(run(2, 3, 2), "4=3@0,0 3=1@540,0 1=0@1070,0");
+    assert_eq!(run(2, 3, 3), "4=3@0,0 2=1@540,0 1=0@1060,0");
+    assert_eq!(run(3, 4, 2), "3=1@0,0 4=1@530,0 1=0@1070,0");
 }
 
 /// 結びは、消した字形も並びにあるうちに解く（`trak` が消した字形にも足した分だけ、相手まで戻る）。
@@ -360,6 +391,48 @@ fn marks_are_classified_after_the_substitutions() {
     assert_eq!(run(joining(), &[21]), "20=0@0,0 3=2@700,0");
 }
 
+/// 挿した字形と、前に挿したそばの字形の GDEF のクラス：そばの字形は、置き換わるまで、挿した終わりの字形のクラスになる。0xFFFF を挿すと、
+/// 挿した所のもとの字形のクラスのまま。
+#[test]
+fn classes_beside_insertions() {
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    // 字形 `on` の前に挿す
+    let put = |on: u16, with: &[u16]| {
+        let entries: &[(u16, u16, &[u16])] = &[(0, 0, &[N, N]), (0, 0x800 | (with.len() as u16) << 5, &[0, N])];
+        (5, 1, insertion(&machine(5, &[(on, 4)], &[row, row], entries), with, ALL))
+    };
+    let to = |g: u16, v: u32| (4, 1, lookup(6, &[(g, v)], 2, ALL));
+    // A と C を、間の字形を残して合字 20 にする
+    let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+    let over = machine(
+        6,
+        &[(1, 4), (3, 5)],
+        &[start, start, &[0, 3, 3, 0, 1, 2]],
+        &[(0, 0, &[0]), (2, 0x8000, &[0]), (0, 0xa000, &[0]), (2, 0, &[0])],
+    );
+    let join = || (2, 1, ligature(&over, &[0, LAST], &(0..ALL).collect::<Vec<_>>(), &[0, 0, 0, 0, 20], ALL));
+    let mut classes = vec![0u8; ALL.into()];
+    [1, 2, 3, 4, 20].iter().for_each(|&g: &usize| classes[g] = 1);
+    classes[9] = 3;
+    let gdef = [(1, 1), (2, 1), (3, 1), (4, 1), (9, 3), (20, 1)];
+    let gdef = GdefSpec { classes: Some(Classes::of(&gdef)), ..GdefSpec::default() }.build();
+    let pairs: Vec<_> =
+        [(1, 2), (1, 3), (1, 4), (3, 2), (4, 2), (20, 2)].iter().zip(1..).map(|(&(a, b), k)| (a, b, -k * 10)).collect();
+    let run = |subtables, text: &str| {
+        let font = letters_and_others()
+            .table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }]))
+            .table(b"kerx", kerx(2, &[(0, kerx0(&pairs))]))
+            .table(b"GDEF", gdef.clone());
+        places(&shape(font.build(), &AatInput { text, classes: &classes, ..AatInput::default() }).1)
+    };
+    assert_eq!(run(vec![put(3, &[9])], "ACB"), "1=0@0,0 9=1@505,0 3=1@1095,0 2=2@1620,0");
+    assert_eq!(run(vec![put(3, &[9]), to(3, 4)], "ACB"), "1=0@0,0 9=1@495,0 4=1@1070,0 2=2@1560,0");
+    assert_eq!(run(vec![put(3, &[9]), join()], "ACB"), "20=0@0,0 9=0@670,0 2=2@1230,0");
+    assert_eq!(run(vec![put(9, &[N])], "A\u{305}B"), "1=0@0,0 2=2@500,0");
+    assert_eq!(run(vec![put(9, &[4, N])], "A\u{305}B"), "1=0@0,0 4=1@480,0 2=2@1020,0");
+    assert_eq!(run(vec![put(3, &[N])], "ACB"), "1=0@0,0 2=2@490,0");
+}
+
 /// 合字の値で消した字形も、どのクラスでもない（字形 0 のクラスにならない）：間に残るので、D と C の対は当たらない。
 #[test]
 fn a_ligature_can_delete_itself() {
@@ -424,6 +497,26 @@ fn many_replaced_glyphs_stay_in_the_estimate() {
         let room = work(g.into(), g.into(), 0) - r.work;
         assert!(n != 48 || room * 30 < r.work, "{room}・{}", r.work);
     }
+}
+
+/// 挿した字形の分の手間（送りを読む・始末する）は、字の数の式には入らない：字形の数で見積もる。
+#[test]
+fn inserted_glyphs_stay_in_the_estimate() {
+    // 1 字ごとに挿した 31 字形を消し、`kerx` の形 1 は、同じ字形に留まって歩数を使い切る
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let put = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 31 << 5, &[0, N])]);
+    let stay = machine(5, &[(3, 4), (20, 4)], &[&[1; 5], &[1; 5]], &[(0, 0, &[N]), (0, 0xc000, &[0])]);
+    let gone = lookup(6, &[(20, 0xffff)], 2, ALL);
+    let subtables = vec![(5, 1, insertion(&put, &[20; 31], ALL)), (4, 1, gone)];
+    let kerned = [(CROSS_STREAM, kerx0(&[(23, 23, 1)])), (1, kerx1(&stay, &[1, -1], ALL))];
+    let font = letters(ALL)
+        .table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }]))
+        .table(b"kerx", kerx(2, &kerned));
+    let n = 400;
+    let (r, glyphs) = shape(font.build(), &AatInput { text: &"C".repeat(n), ..AatInput::default() });
+    assert!(r.stopped && !r.capped && glyphs.len() == n, "{r:?}");
+    let within = |glyphs| work(n as u64, glyphs, 0);
+    assert!((within(n as u64)..=within(n as u64 * 32)).contains(&r.work), "{r:?}・{}", within(n as u64));
 }
 
 /// `feat` の行を上限まで読み、歩数を使い切っても、手間は見積もりの式の内。
@@ -683,4 +776,85 @@ fn marks_are_skipped_by_pairs() {
     let pairs = kerx0(&[(1, 2, -50), (2, 3, -31)]);
     let font = letters_and_marks(ALL).table(b"kerx", kerx(2, &[(0, pairs)]));
     assert_eq!(line(font, "A\u{300}BC"), "1=0@0,0 20=1@485,0 2=2@1160,0 3=3@1649,0");
+}
+
+/// `morx` のあとに GPOS を当てた並び（使い方の 1〜3。GDEF に字形のクラスのある書体）。
+fn with_gpos(font: Vec<u8>, text: &str) -> String {
+    let set = FontSet::new(&[FontSource { key: FontKey([1; 32]), data: Arc::new(font) }], &FontLimits::DEFAULT, &Never)
+        .unwrap();
+    let face = set.face(FaceNo(0)).unwrap();
+    let b = budget();
+    let layout = Layout::for_face(&face, &b).unwrap();
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len() as u64;
+    let mut steps = Steps::new(n);
+    let mut buffer = GlyphBuffer::new(&b, glyph_limit(n));
+    for (k, &c) in chars.iter().enumerate() {
+        buffer.push(Glyph::new(face.glyph(&b, c).unwrap().unwrap(), k as u32)).unwrap();
+    }
+    let morx = face.table(Table::Morx).unwrap();
+    let asked = feature::Asked::default();
+    assert!(super::morx::substitute(morx, face.record().glyphs, &asked, &mut buffer, &mut steps, &b).unwrap());
+    for k in 0..buffer.rest() {
+        let g = buffer.ahead_mut(k).unwrap();
+        let mut own = Glyph { id: classed(g), ..*g };
+        layout.classify(&b, &mut own, Combining::of(props(chars[g.source as usize]).category())).unwrap();
+        g.flags = own.flags;
+    }
+    finish(&mut buffer, &mut MVec::new(&b)).unwrap();
+    let line = buffer.glyphs();
+    let advance = |g: &Glyph| GlyphPos { x_advance: face.advance(g.id).unwrap().into(), ..GlyphPos::default() };
+    let mut pos: Vec<GlyphPos> = line.iter().map(advance).collect();
+    let on = |tag: &[u8; 4]| FontFeature {
+        tag: Tag(*tag),
+        value: 1,
+        stage: 0,
+        ranged: false,
+        keep_zwj: true,
+        keep_zwnj: true,
+    };
+    let features = [on(b"mark"), on(b"mkmk")];
+    let plan = Plan::new(&b, &layout, &Ask { scripts: &[], langs: &[], features: &features, coords: &[] }).unwrap();
+    let mut placing = gpos::Placing::new(&b, line, &mut pos).unwrap();
+    placing.place(&b, &mut steps, &layout, &plan, &[]).unwrap();
+    placing.drop_mark_advances(&b, MarkWidths { by_class: true, by_char: true }, false).unwrap();
+    placing.finish(&b).unwrap();
+    let glyphs = line.iter().zip(&pos).map(|(g, p)| ShapedGlyph {
+        glyph: g.id.0.into(),
+        cluster: g.cluster,
+        advance: [p.x_advance, p.y_advance],
+        offset: [p.x_offset, p.y_offset],
+    });
+    places(&glyphs.collect::<Vec<_>>())
+}
+
+/// 挿入の印（[`super::COPIED`] など）は、GPOS には残らない：記号の前に記号を挿す書体で、挿した記号も、もとの記号も、字か前の記号に付く。
+#[test]
+fn insertions_leave_nothing_for_gpos() {
+    let at = |x, y| Some(Anchor::new(x, y));
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let marks = vec![(9, 0, Anchor::new(10, 20)), (20, 0, Anchor::new(30, 40)), (21, 0, Anchor::new(3, 4))];
+    let base = Sub::Marks(1, marks.clone(), vec![(1, vec![at(250, 700)])]);
+    let mark = Sub::Marks(1, marks, vec![(9, vec![at(11, 300)]), (20, vec![at(12, 310)]), (21, vec![at(13, 320)])]);
+    let gpos = LayoutSpec::simple(
+        &[(*b"mark", vec![0]), (*b"mkmk", vec![1])],
+        vec![Lookup::new(4, vec![base]), Lookup::new(6, vec![mark])],
+    )
+    .build(true);
+    let gdef = GdefSpec { classes: Some(Classes::of(&[(1, 1), (9, 3), (20, 3), (21, 3)])), ..GdefSpec::default() };
+    let run = |flags: u16, with: &[u16], text: &str| {
+        let m = machine(5, &[(9, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, N])]);
+        let font = letters_and_others()
+            .table(b"morx", only(5, insertion(&m, with, ALL)))
+            .table(b"GPOS", gpos.clone())
+            .table(b"GDEF", gdef.build())
+            .build();
+        with_gpos(font, text)
+    };
+    assert_eq!(run(0x820, &[20], "A\u{305}"), "1=0@0,0 20=1@220,660 9=1@222,950");
+    assert_eq!(run(0x20, &[20], "A\u{305}"), "1=0@0,0 9=1@240,680 20=1@221,940");
+    assert_eq!(
+        run(0x840, &[20, 21], "A\u{305}\u{305}"),
+        "1=0@0,0 20=1@220,660 21=1@229,966 9=1@232,1266 20=2@213,1526 21=2@222,1832 9=2@225,2132"
+    );
 }

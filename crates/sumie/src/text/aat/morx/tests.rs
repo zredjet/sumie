@@ -509,6 +509,30 @@ fn overlapping_rearrangements() {
     assert_eq!(overlap(true), "1=0 2=1 3=1 4=2 5=4");
 }
 
+/// 終わりの印のあとに進んでから動かすと、動かす範囲の外でも、今の字形までが 1 つのまとまりになる。その先と、文の終わりの動きは、並びの
+/// 終わりまで。後ろから当てても、進む向きの先の側は、もとのまとまりの全部を入れる。
+#[test]
+fn rearrangements_after_the_last_mark() {
+    // A で始め、B で終わり、`at` の字形（なければ文の終わり）で動かす
+    let run = |back: bool, at: Option<u16>, text: &str| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0, 0];
+        let mut glyphs = vec![(1, 4), (2, 5)];
+        glyphs.extend(at.map(|g| (g, 6)));
+        let wait: &[u16] = if at.is_some() { &[3, 3, 3, 3, 3, 3, 4] } else { &[4, 3, 3, 3, 3, 3, 3] };
+        let m = machine(
+            7,
+            &glyphs,
+            &[start, start, &[2, 2, 2, 2, 2, 5, 2], wait],
+            &[(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (3, 0, &[]), (0, 1, &[]), (3, 0x2000, &[])],
+        );
+        ids(if back { DESCENDING } else { 0 }, rearrangement(&m, ALL), text)
+    };
+    assert_eq!(run(false, Some(4), "EACBCDE"), "5=0 3=1 2=1 1=1 3=1 4=1 5=6");
+    assert_eq!(run(true, Some(4), "EDCBCAE"), "5=0 4=1 3=1 1=1 2=1 3=1 5=6");
+    assert_eq!(run(false, None, "EACBCDE"), "5=0 3=1 2=1 1=1 3=1 4=1 5=1");
+    assert_eq!(run(true, None, "EDCBCAE"), "5=0 4=0 3=0 1=0 2=0 3=0 5=6");
+}
+
 /// 4 字形からの並びでは、置き換わった字形しか動き出せない機械も流す（期待値は HarfBuzz の出力）。並びにはもう A がないので、3 字形までは
 /// 副表ごと飛ばす。
 #[test]
