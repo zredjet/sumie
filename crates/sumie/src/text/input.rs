@@ -43,7 +43,10 @@ pub(crate) struct TextChar {
     /// この字の前で、いつも切るか：`x` か `y` を書いた字と頭の字、画面への倍率が 1 でないときの文字の節の頭など（立てる所は L が決める。
     /// 結合の記号に書いた `x`・`y` は数えない）。ここで区切り、まとまりも切り、合字をほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
     pub(crate) placed: bool,
-    pub(crate) pad: [u8; 3],
+    /// 倍率が 1 でない文字の節の頭の字か（L が立てる）。ここで組みを切る（カーニングと合字は続かない）が、[`TextChar::placed`] と違って、
+    /// 約物は境をまたいで詰める
+    pub(crate) apart: bool,
+    pub(crate) pad: [u8; 2],
 }
 
 impl Plain for TextChar {}
