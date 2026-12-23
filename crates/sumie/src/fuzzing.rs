@@ -6049,6 +6049,8 @@ fn run_text_layout<'b>(
     // 組み結果：区切りの境・合字（前の字に入る）・2 つと 5 つの字形・字形のない字（区切りの頭も）を混ぜる。`placed`・`apart` の字は、
     // 必ず区切りの頭
     let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
+    // 区切りの頭から、`trak` を足した回数
+    let mut tracks = 0u32;
     for (i, (c, &k)) in chars.as_slice().iter().zip(kinds.as_slice()).enumerate() {
         let i = no(i);
         let glyphs = no(shaped.glyphs.len());
@@ -6064,7 +6066,7 @@ fn run_text_layout<'b>(
                     0 => 0,
                     1 => marks::EMBOLDEN | marks::SLANT,
                     2 => marks::SMALL,
-                    _ => crate::text::layout::JOINED_SCRIPT,
+                    _ => marks::CURSIVE,
                 },
                 em: if wild && k & 3 == 3 { 0 } else { 1000 },
                 pad: 0,
@@ -6076,6 +6078,7 @@ fn run_text_layout<'b>(
                 },
                 track: if k & 1 == 0 { 0.0 } else { -12.25 },
             })?;
+            tracks = 0;
         }
         let Some(run) = shaped.runs.last_mut() else { continue };
         let joined = matches!(kind, 10 | 11) || (matches!(c.c, '\u{301}' | '\u{ff9e}') && kind < 8);
@@ -6093,16 +6096,25 @@ fn run_text_layout<'b>(
             2 if wild && kind == 14 => 0,
             _ => i,
         };
+        // 前の字のまとまりに入る記号の字形（ほかは、字形のない字）
+        let before = shaped.glyphs.as_slice().get(run.glyphs.from as usize..).and_then(|g| g.last());
+        let mark = before.filter(|_| kind == 10 && run.chars.from != i).map(|g| g.cluster);
         for &(x_offset, y_offset) in shifts {
-            if joined && (kind == 11 || run.chars.from != i) {
+            if joined && mark.is_none() && (kind == 11 || run.chars.from != i) {
                 break;
             }
+            // 記号と見えない字には足さない。前の字に結ばれた記号は、前の字の分だけ戻る
+            let own = u32::from(mark.is_none() && !crate::text::buffer::invisible(c.c));
+            let count = if mark.is_some() && k & 1 == 1 { tracks.saturating_sub(1) } else { tracks };
+            tracks = tracks.saturating_add(own);
+            let cluster = mark.unwrap_or(cluster);
             shaped.glyphs.push(RunGlyph {
                 id: GlyphId(1),
                 flags: 0,
                 cluster,
                 source: i,
                 pos: GlyphPos { x_advance: wide, y_advance: 7, x_offset, y_offset },
+                tracks: if wild && kind == 9 { u32::MAX.wrapping_mul(k.into()) } else { count },
             })?;
         }
         run.chars.to = i.saturating_add(1);
@@ -6492,7 +6504,7 @@ fn naive_layout<'b>(
 ) -> Result<Option<NaiveLayout<'b>>, Error> {
     use crate::text::input::{TextRange, TextRendering};
     use crate::text::layout::{LengthFit, PlaceSpan};
-    use crate::text::shaped::marks;
+    use crate::text::shaped::{RunGlyph, marks};
     let count = u32::try_from(input.chars.len()).unwrap_or(u32::MAX);
     let around = |i: u32| place.spans.iter().rev().filter(move |s| s.chars.from <= i && i < s.chars.to);
     let written = |i: u32, list: fn(&PlaceSpan) -> TextRange| {
@@ -6553,6 +6565,8 @@ fn naive_layout<'b>(
         sizes.push(px / s)?;
         let mine = || run.glyphs.of(glyphs).iter();
         let mut from = run.chars.from;
+        // 区切りの頭から、`trak` を足した回数
+        let mut tracks = 0u32;
         // いまのまとまりの終わり（節の頭で切る前）
         let mut whole = from;
         while from < run.chars.to {
@@ -6631,16 +6645,24 @@ fn naive_layout<'b>(
                 let own = || mine().filter(|g| !tail && from <= g.cluster && g.cluster < whole);
                 let unit = px / s / f64::from(run.em);
                 let (start, mut gone) = (p.length, 0.0);
+                let track = |n: u32| (f64::from(n) - f64::from(tracks)) * run.track * unit;
                 for g in own() {
-                    let u = start + gone / s + f64::from(g.pos.x_offset) * unit;
+                    let u = start + gone / s + track(g.tracks) + f64::from(g.pos.x_offset) * unit;
                     points.push(NaivePoint { u, v: -f64::from(g.pos.y_offset) * unit })?;
                     // 1 em が 256 px を超えると、1 em に対する比を先に f32 に丸める
                     let (units, em) = (f64::from(g.pos.x_advance), f64::from(run.em));
                     let of_px = f64::from(px as f32);
                     gone += fixed(if px > 256.0 { f64::from((units / em) as f32) * of_px } else { of_px / em * units });
                 }
-                if own().next().is_some() {
-                    gone += run.track * unit * s;
+                if let Some(first) = own().next() {
+                    // 次の字形の前まで。区切りの終わりでは、まとまりの初めの字の字形（見えない字を除く）に、もう 1 度ずつ足した所まで
+                    let hidden =
+                        input.chars.get(first.source as usize).is_none_or(|c| crate::text::buffer::invisible(c.c));
+                    let adds = |g: &RunGlyph| u32::from(!hidden && g.source == first.source);
+                    let all = own().map(|g| g.tracks.saturating_add(adds(g))).fold(tracks, u32::max);
+                    let next = mine().find(|g| g.cluster >= whole).map_or(all, |g| g.tracks);
+                    gone += track(next) * s;
+                    tracks = next;
                 }
                 let c = input.chars.get(from as usize).map_or('a', |c| c.c);
                 // 大きさ 0 の字の間は、倍率を掛けない
@@ -6650,9 +6672,7 @@ fn naive_layout<'b>(
                     // 字の間は、まとまりに 1 度だけ（前の部分で足した）
                 } else if matches!(c, ' ' | '\u{a0}') {
                     gone += space(style.letter_spacing) + space(style.word_spacing);
-                } else if !matches!(c, '\u{200b}'..='\u{200d}' | '\u{fffc}')
-                    && run.marks & crate::text::layout::JOINED_SCRIPT == 0
-                {
+                } else if !matches!(c, '\u{200b}'..='\u{200d}' | '\u{fffc}') && run.marks & marks::CURSIVE == 0 {
                     gone += space(style.letter_spacing);
                 }
                 p.length += gone / s;
@@ -6996,7 +7016,8 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
         let wide = fonts.face(run.face).and_then(|f| f.advance(GlyphId(id))).unwrap_or(0);
         let x_advance = if mark || props(c.c).ignorable() { 0 } else { i32::from(wide) };
         let pos = GlyphPos { x_advance, y_advance: 0, x_offset: 0, y_offset: 0 };
-        shaped.glyphs.push(RunGlyph { id: GlyphId(id), flags: 0, cluster, source: i, pos })?;
+        // 照らしの書体に `trak` はない
+        shaped.glyphs.push(RunGlyph { id: GlyphId(id), flags: 0, cluster, source: i, pos, tracks: 0 })?;
         run.chars.to = i.saturating_add(1);
         run.glyphs.to = no(shaped.glyphs.len());
     }
