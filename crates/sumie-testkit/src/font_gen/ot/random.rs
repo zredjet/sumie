@@ -8,12 +8,28 @@ use super::{
 use crate::chacha::ChaCha;
 use crate::font_gen::{FontBuilder, VarData, fvar, var_store};
 
-/// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、終わりの 5 つは
-/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字・結合の記号でもある U+17B4）。
-pub const CHARS: [char; 13] =
-    ['a', 'b', 'c', 'd', 'e', 'f', '\u{301}', '\u{302}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{e0041}', '\u{17b4}'];
+/// 字の並びに使う字（字形 1 から後ろの順）。7・8 番目は結合の記号（GDEF に分類がなければ、字から記号と決まる）、次の 6 つは
+/// 見えない字（ZWNJ・ZWJ・単語をつなぐ字・タグの字・結合の記号でもある U+17B4 と CGJ）、終わりの 2 つはハングルの埋め字（見える）と囲む記号。
+pub const CHARS: [char; 16] = [
+    'a',
+    'b',
+    'c',
+    'd',
+    'e',
+    'f',
+    '\u{301}',
+    '\u{302}',
+    '\u{200c}',
+    '\u{200d}',
+    '\u{2060}',
+    '\u{e0041}',
+    '\u{17b4}',
+    '\u{34f}',
+    '\u{3164}',
+    '\u{20dd}',
+];
 /// 字形の数（`cmap` にない字形は、置き換えた先だけに出る）。
-pub const GLYPHS: u16 = 16;
+pub const GLYPHS: u16 = 18;
 /// 可変の軸の数。
 pub const AXES: u16 = 2;
 
@@ -407,7 +423,7 @@ impl Gen<'_> {
 
     fn kern(&mut self) -> Vec<KernSub> {
         let one = |s: &mut Self| {
-            let flags = *s.r.pick(&[1u8, 1, 1, 5, 3, 9, 0]).expect("空でない");
+            let flags = *s.r.pick(&[1u8, 1, 1, 5, 3, 9, 0, 4, 12]).expect("空でない");
             let pairs = if s.r.chance(1, 2) {
                 let mut p: Vec<(u16, u16, i16)> = Vec::new();
                 for a in s.glyphs(1, 2) {

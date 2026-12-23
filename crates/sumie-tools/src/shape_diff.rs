@@ -11,7 +11,7 @@
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
 //!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
-//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号のずれだけは比べない（形の
+//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べない（形の
 //!   大きさから置くのは単位 H）。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
@@ -509,7 +509,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（H が作る。ここでは送りまでを比べる）
     let unplaced = marked && font.table_data(Tag::new(b"GPOS")).is_none();
     let seen = |all: &[Shaped]| -> Vec<Shaped> {
-        all.iter().map(|g| if unplaced { Shaped { offset: [0, 0], ..*g } } else { *g }).collect()
+        all.iter().map(|g| if unplaced && g.advance == [0, 0] { Shaped { offset: [0, 0], ..*g } } else { *g }).collect()
     };
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
@@ -607,6 +607,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     results.sort_by_key(|(k, _)| *k);
     let mut lines = String::new();
     let (mut faces, mut empty, mut inputs, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    let mut left_out = 0usize;
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, r) in results {
         match r {
@@ -614,7 +615,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 failed += 1;
                 println!("読めない：{e}");
             }
-            Ok((_, None, _)) => {}
+            Ok((name, None, _)) => left_out += usize::from(plan.filter.is_none_or(|f| name.contains(f))),
             Ok((name, Some(n), bad)) => {
                 faces += usize::from(n > 0);
                 empty += usize::from(n == 0);
@@ -632,7 +633,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let wrong: usize = kinds.values().sum();
     println!(
-        "書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}"
+        "書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}"
     );
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;

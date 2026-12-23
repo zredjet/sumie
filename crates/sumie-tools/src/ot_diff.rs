@@ -44,15 +44,9 @@ struct Case {
 const DEFAULT: [[u8; 4]; 8] = [*b"ccmp", *b"curs", *b"dist", *b"kern", *b"liga", *b"mark", *b"mkmk", *b"rvrn"];
 
 fn random_case(r: &mut ChaCha, want: &Want<'_>) -> Case {
-    let mut spec = spec(r, want);
+    let spec = spec(r, want);
     let text = text(r);
     let coords = coords(r);
-    if coords == [0; 2] {
-        // harfrust は、座標がすべて既定なら可変の条件を見ない（条件が既定の座標を含む書体は、実際にはない）
-        for t in [&mut spec.gsub, &mut spec.gpos].into_iter().flatten() {
-            t.variations.clear();
-        }
-    }
     let n = text.chars().count() as u64;
     let mut features = Vec::new();
     for t in [*b"ss01", *b"ss02", *b"liga", *b"kern", *b"ccmp"] {
@@ -598,7 +592,7 @@ mod tests {
 
     /// 乱数の表の結果が変わらない。この 4,000 件が本家の HarfBuzz（`hb-shape` 15.2.0）と全部同じことは、手元で確かめた
     /// （`ot-diff --seed 7 --count 4000`）。乱数の表の作り方を変えたら、そこで確かめ直してから書き換える。harfrust とは、記号の縦の位置・
-    /// 切った字・ちょうど半分の差分の丸めなど、本家と harfrust の違う所だけが違う。
+    /// 切った字・ちょうど半分の差分の丸め・座標がすべて既定のときの可変の条件（harfrust は見ない）など、本家と harfrust の違う所だけが違う。
     #[test]
     fn random_tables_keep_their_results() {
         let mut all = blake3::Hasher::new();
@@ -612,7 +606,7 @@ mod tests {
             }
             all.update(b"/");
         }
-        assert_eq!(all.finalize().to_hex()[..16], *"8ae85fd98dce4098");
-        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 444);
+        assert_eq!(all.finalize().to_hex()[..16], *"ec83cae79c30f709");
+        assert_eq!(differing(&(0..4000).collect::<Vec<_>>(), 7, &ALL, 4, HARFRUST).len(), 478);
     }
 }
