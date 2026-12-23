@@ -16,6 +16,7 @@ use crate::cancel::Never;
 use crate::font::FaceNo;
 use crate::font::outline::{Fixed, Outlines, Scratch};
 use crate::font::set::{FontKey, FontSet, FontSource};
+use crate::font::spec::cjk_lang;
 use crate::limits::FontLimits;
 use crate::mem::MVec;
 use crate::text::tests::{Doc, budget, digest, every_char};
@@ -33,6 +34,25 @@ const FULL_QUOTES: [(char, Ink); 2] =
 /// `held` の字だけを持つ書体の表。
 fn shapes(held: &[(char, Ink)]) -> PunctShapes {
     PunctShapes::new(|c| Ok(held.iter().find(|h| h.0 == c).map(|h| h.1))).unwrap()
+}
+
+/// 分類の字形に `locl` を引く文字の種類：言語の札だけで決まる（Chrome 159 で、26 の札と前の字 6 通り）。
+#[test]
+fn scripts_for_local_forms() {
+    let b = budget();
+    for (langs, want) in [
+        (&["", "ja", "ja-JP", "JA", "ja_JP", "ja-Hira", "ja-Kana"][..], Script::KANA),
+        (&["ko", "ko-KR", "ko-Kore", "ko-Hang"], Script::HANG),
+        (
+            &["zh", "zh-Hans", "zh-Hant", "zh-TW", "zh-HK", "en", "fr", "vi", "th", "yue", "ja-Latn", "ko-Latn"],
+            Script::HANI,
+        ),
+    ] {
+        for lang in langs {
+            let lang = lang.as_bytes();
+            assert_eq!(locl_script(lang, cjk_lang(&b, lang).unwrap()), want, "{lang:?}");
+        }
+    }
 }
 
 /// 字だけで決まる分類の、全部の字（Chrome 159。101 字と、珍しい括弧）。
@@ -400,4 +420,27 @@ fn classes_in_a_real_font() {
             assert_eq!(s.classify(c), want, "{c}");
         }
     }
+}
+
+/// 約物 1 つごとに払う。
+#[test]
+fn work_is_paid() {
+    let mut doc = Doc::default();
+    let s = doc.style(&[], "", |_| {});
+    doc.text(s, &"「".repeat(6_000));
+    let b = budget();
+    trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+    assert!(b.work() >= 6_000 * crate::cost::PUNCT);
+}
+
+/// `trim-start` で頭を詰めるのは、開き括弧だけ（右に寄った形の句読点は詰めない）。
+#[test]
+fn only_brackets_are_trimmed_at_the_start() {
+    let mut doc = Doc::default();
+    let s = doc.style(&[], "", |s| s.trim = SpacingTrim::TrimStart);
+    doc.text(s, "、「");
+    let b = budget();
+    let open = Ink { left: 600, right: 900, advance: 1000 };
+    let out = trimmed(&b, &doc.input(), |_| PunctShapes::new(|_| Ok::<_, crate::error::Error>(Some(open)))).unwrap();
+    assert!(!out.as_slice()[0]);
 }

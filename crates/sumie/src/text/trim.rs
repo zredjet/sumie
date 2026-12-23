@@ -16,8 +16,9 @@ use super::input::{SpacingTrim, TextInput};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
+use crate::font::spec::CjkLang;
 use crate::mem::{MVec, Plain};
-use crate::unicode::{Category, props};
+use crate::unicode::{Category, Script, props};
 
 /// 約物の分類。
 #[repr(u8)]
@@ -49,7 +50,8 @@ impl Punct {
     }
 }
 
-/// 字形の墨の左右の端と、送り（書体の単位）。描くもののない字形は、箱を 0 とする。
+/// 字形の墨の左右の端と、送り。描くもののない字形は、箱を 0 とする。単位は、3 つと 10 字でそろっていればよい：可変の差分や合成で端数が出る
+/// ときは、丸めずに、どれも同じ倍にした整数で渡す（境は、ちょうど半分・4 分の 1 で比べるため）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ink {
     pub(crate) left: i32,
@@ -92,7 +94,22 @@ impl Ink {
     }
 }
 
-/// 書体 1 つの、約物の字形で決まる分類。書体と、字形を変えるもの（`locl` を替える言語・合成の太字と斜体）ごとに 1 度作る。
+/// 分類のための字形に、`locl` を引く文字の種類。言語の札だけで決まり、区切りの種類は見ない（Chrome 159。PingFang SC の `zh-Hant` の
+/// `他說「OK。」` では、`。` の区切りの種類は注音で、`locl` は漢字の記録にしかない）。LangSys は、同じ言語のもの
+/// （[`super::lang::font_langs`]）。言語の札がなければ、Chrome は OS の言語で決めるので、日本語とみて固定する。
+///
+/// 描く字形の `locl` と、詰める `halt` は、どちらも区切りの種類で引く。
+pub(crate) fn locl_script(lang: &[u8], cjk: Option<CjkLang>) -> Script {
+    match cjk {
+        Some(CjkLang::Japanese) => Script::KANA,
+        Some(CjkLang::Korean) => Script::HANG,
+        None if lang.is_empty() => Script::KANA,
+        Some(CjkLang::Simplified | CjkLang::Traditional) | None => Script::HANI,
+    }
+}
+
+/// 書体 1 つの、約物の字形で決まる分類。書体と、字形を変えるもの（可変の座標・[`locl_script`] と言語の LangSys・合成の太字と斜体）ごとに
+/// 1 度作る。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PunctShapes {
@@ -107,8 +124,8 @@ pub(crate) struct PunctShapes {
 impl Plain for PunctShapes {}
 
 impl PunctShapes {
-    /// `ink` は、10 字の約物の字形の箱を返す：言語で替える feature（`locl`）を当て、太字と斜体の合成を掛けたあとの、輪郭の箱（書体にない字は
-    /// `None`）。
+    /// `ink` は、10 字の約物の字形の箱を返す：言語で替える feature（`locl`。[`locl_script`]）と可変の差分を当て、太字と斜体の合成を掛けたあとの、
+    /// 輪郭の箱（書体にない字は `None`）。
     pub(crate) fn new(mut ink: impl FnMut(char) -> Result<Option<Ink>, Error>) -> Result<PunctShapes, Error> {
         // 4 字は、書体が持つものの分類と送りが 1 つにそろうときだけ、その分類になる（書体にない字も）
         let (mut stops, mut advance) = (None, None);
