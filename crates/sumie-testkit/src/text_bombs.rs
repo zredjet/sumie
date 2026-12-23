@@ -348,7 +348,7 @@ fn texts(size: Size) -> Vec<Input> {
         [3, 2, 1, 0].map(digit).iter().collect()
     };
     // 機能の札だけで断ることがあるので、軸の札とは別の文書にする。軸の札は、可変の書体でなければ見ない
-    for (name, params, expect, look, family, property, n) in [
+    for (name, params, expect, look, family, property, n, spans) in [
         (
             "text-settings-inherited",
             "200×100・機能の札 10 万個の font-feature-settings を、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
@@ -357,19 +357,21 @@ fn texts(size: Size) -> Vec<Input> {
             LATIN,
             "font-feature-settings",
             size.of(100_000, 100),
+            size.of(1000, 20),
         ),
         (
             "text-axes-inherited",
-            "200×100・軸の札 1 万個の font-variation-settings を、可変の書体（Roboto Flex・SF）の、大きさ 97 通りの tspan 1,000 個が受け継ぐ",
+            "200×100・軸の札 1 万個の font-variation-settings を、可変の書体（Roboto Flex・SF）の、大きさ 97 通りの tspan 2,000 個が受け継ぐ",
             Either,
-            "座標を求めるのは書体と指定と大きさの組ごとに 1 度（1 回が約 59 万。97 通りで約 5,700 万、区切りごとなら約 5.9 億で断る）",
+            "座標を求めるのは書体と指定と大きさの組ごとに 1 度（1 回が Roboto Flex で約 59 万・SF で約 23 万。97 通りで約 5,700 万・2,200 万、区切りごとなら約 11.8 億・4.6 億で断る）",
             "'Roboto Flex',system-ui",
             "font-variation-settings",
             size.of(10_000, 100),
+            size.of(2000, 20),
         ),
     ] {
         let list = each(n, |k| format!("{}'{}' 1", if k == 0 { "" } else { "," }, tag(k)));
-        let tspans = each(size.of(1000, 20), |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97));
+        let tspans = each(spans, |i| format!("<tspan font-size=\"{}\">ab</tspan>\n", 10 + i % 97));
         let body = format!("<text y=\"50\" style=\"{property}:{list}\">{tspans}</text>");
         put(name, params, expect, look, document(200, 100, family, "", &body));
     }
@@ -382,10 +384,17 @@ fn texts(size: Size) -> Vec<Input> {
             size.of(100_000, 200),
         ),
         (
+            "text-missing-30000",
+            "1000×1000・同じ字の初めの 3 万字",
+            Draw,
+            "見つからない字は集めてから並べる（差し込みながら並べると、2 乗の約 4.5 億）。見込みは試験の書体のとき（選びは上限の約 26%。システムの書体では、選びだけで断る）",
+            size.of(30_000, 150),
+        ),
+        (
             "text-missing-3000",
             "1000×1000・同じ字の初めの 3,000 字",
             Draw,
-            "見つからない字は集めてから並べる（システムの書体でも、選びは上限の約 44%。10 万字の方で断られても、こちらは描く）",
+            "見つからない字の報告（システムの書体でも、選びは上限の約 44% で、描く）",
             size.of(3000, 100),
         ),
     ] {
@@ -399,22 +408,23 @@ fn texts(size: Size) -> Vec<Input> {
         put(name, params, expect, look, document(1000, 1000, LATIN, "", &lines.collect::<String>()));
     }
     let depth = size.of(1000, 30);
-    let nested = |open: &str| {
+    let nested = |opens: &str| {
         let text = "Nested text ".repeat(size.of(1000, 10));
-        document(
-            400,
-            200,
-            LATIN,
-            "",
-            &format!("<text y=\"100\">{}{text}{}</text>", open.repeat(depth), "</tspan>".repeat(depth)),
-        )
+        document(400, 200, LATIN, "", &format!("<text y=\"100\">{}{text}{}</text>", opens, "</tspan>".repeat(depth)))
     };
     put(
         "text-nested-rotate-1000",
         "400×200・rotate=\"5\" の tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
-        "回す角度を引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（2 乗でも上限の内で、描ける）",
-        nested("<tspan rotate=\"5\">"),
+        "回す角度を引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（2 乗でも上限の内で、描ける）。どの段も外側の角度を上書きする",
+        nested(&"<tspan rotate=\"5\">".repeat(depth)),
+    );
+    put(
+        "text-nested-rotate-outer-1000",
+        "400×200・いちばん外だけに rotate=\"5\" のある tspan の入れ子 1,000 段の中の 12,000 字",
+        Draw,
+        "回す角度を、字ごとに内側から外へ探さない（約 1,200 万）。数えた手間で見る",
+        nested(&format!("<tspan rotate=\"5\">{}", "<tspan>".repeat(depth - 1))),
     );
     put(
         "text-nested-length-1000",
@@ -423,14 +433,14 @@ fn texts(size: Size) -> Vec<Input> {
         "字の間を合わせる手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る（字は段ごとにあり、どの段も内側の全部をずらす。\
          ADR-227 (2)）",
         // 段に字がないと、項目は内側の 1 つだけで、ずらすものがない
-        nested("<tspan textLength=\"5000\">a"),
+        nested(&"<tspan textLength=\"5000\">a".repeat(depth)),
     );
     put(
         "text-nested-shift-1000",
         "400×200・dx=\"1\" dy=\".1\" と 1 字のある tspan の入れ子 1,000 段の中の 12,000 字",
         Draw,
         "位置の並びを引く手間が 段の数 × 字の数（約 1,200 万）にならない。数えた手間で見る",
-        nested("<tspan dx=\"1\" dy=\".1\">a"),
+        nested(&"<tspan dx=\"1\" dy=\".1\">a".repeat(depth)),
     );
     put(
         "text-length-glyphs-10000",
@@ -450,16 +460,25 @@ fn texts(size: Size) -> Vec<Input> {
         }),
     );
     // 空白だけで上限を超えて断ることがあるので、空の tspan とは別の文書にする（1 つにすると、後ろの text まで届かない）
-    put(
-        "text-spaces-1000000",
-        "200×100・xml:space=\"preserve\" の空白 100 万字と A",
-        Either,
-        "描くもののない字の手間（空白にも字形の幅がある）",
-        document(200, 100, LATIN, "", &{
-            let spaces = " ".repeat(size.of(1_000_000, 300));
-            format!("<text xml:space=\"preserve\" y=\"50\">{spaces}A</text>")
-        }),
-    );
+    for (name, params, expect, look, n) in [
+        (
+            "text-spaces-1000000",
+            "200×100・xml:space=\"preserve\" の空白 100 万字と A",
+            Either,
+            "描くもののない字の手間（空白にも字形の幅がある）。書体の選びだけで上限を超える",
+            size.of(1_000_000, 300),
+        ),
+        (
+            "text-spaces-200000",
+            "200×100・xml:space=\"preserve\" の空白 20 万字と A",
+            Draw,
+            "描くもののない字の、組版より後ろの手間（選びと組版は上限の約 5 割）",
+            size.of(200_000, 200),
+        ),
+    ] {
+        let body = format!("<text xml:space=\"preserve\" y=\"50\">{}A</text>", " ".repeat(n));
+        put(name, params, expect, look, document(200, 100, LATIN, "", &body));
+    }
     put(
         "text-empty-tspans-100000",
         "200×100・A と B の間に、中身のない tspan 10 万個",
@@ -470,12 +489,22 @@ fn texts(size: Size) -> Vec<Input> {
             format!("<text y=\"80\">A{empty}B</text>")
         }),
     );
+    // 図の中に置く（基線が 0 のままだと、字はほぼ全部が図の上に出て、描く段が飛ばす）
+    let extreme = |names: &[&str], numbers: &[&str]| {
+        let all = names.iter().flat_map(|a| numbers.iter().map(move |v| (a, v)));
+        let body = all.map(|(a, v)| {
+            let place = if *a == "y" { "" } else { " y=\"100\"" };
+            format!("<text{place} {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")
+        });
+        document(400, 200, LATIN, "font-size=\"20\"", &body.collect::<String>())
+    };
+    let stroke = "stroke=\"red\" stroke-width";
     put(
         "text-extreme-numbers",
-        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さ・線の太さを、±1e38・3.4e38・1e-38・0・-1 にした text 1 つずつ（y のほかは y=\"100\"）",
-        Either,
-        "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）",
-        document(400, 200, LATIN, "font-size=\"20\"", &{
+        "400×200・位置・ずれ・角度・字の間・語の間・大きさ・長さを ±1e38・3.4e38・1e-38・0・-1 に、線の太さを -1e38・1e-38・0・-1 にした text 1 つずつ（y のほかは y=\"100\"）",
+        Draw,
+        "あふれと 0 での割り算（NaN・∞ を値に入れない。負の大きさと長さは無いものとする）。どれも図形の道なら描けるので、1 つでも文書を断らせたら、残りの値は計画の段（ずらしの整数・字の型の箱）に届かない",
+        {
             let names = [
                 "x",
                 "y",
@@ -486,18 +515,20 @@ fn texts(size: Size) -> Vec<Input> {
                 "word-spacing",
                 "font-size",
                 "textLength",
-                "stroke=\"red\" stroke-width",
                 "lengthAdjust=\"spacingAndGlyphs\" textLength",
             ];
-            let numbers = ["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"];
-            let all = names.iter().flat_map(|a| numbers.iter().map(move |v| (a, v)));
-            all.map(|(a, v)| {
-                // 図の中に置く（基線が 0 のままだと、字はほぼ全部が図の上に出て、描く段が飛ばす）
-                let place = if *a == "y" { "" } else { " y=\"100\"" };
-                format!("<text{place} {a}=\"{v}\">A bc<tspan {a}=\"{v}\">d</tspan></text>\n")
-            })
-            .collect::<String>()
-        }),
+            let rest = extreme(&[stroke], &["-1e38", "1e-38", "0", "-1"]);
+            let rest = rest.split_once('\n').map_or("", |r| r.1);
+            extreme(&names, &["1e38", "-1e38", "3.4e38", "1e-38", "0", "-1"]).replace("\n</svg>\n", rest)
+        },
+    );
+    // 図形の道では、計画の手間が張り付いて文書ごと断るので、ほかの極端な数とは別の文書にする
+    put(
+        "text-extreme-strokes",
+        "400×200・線の太さを 1e38・3.4e38 にした text 1 つずつ",
+        Either,
+        "線の広がりの箱と手間のあふれ（図形の道なら、計画の手間が上限に張り付いて断る）",
+        extreme(&[stroke], &["1e38", "3.4e38"]),
     );
     put(
         "text-x-list-1000000",
@@ -607,23 +638,26 @@ fn texts(size: Size) -> Vec<Input> {
             )
         }),
     );
-    for (name, params, attrs) in [
-        ("text-hair-strokes", "1000×1000・大きさ 8 の 6,000 字 × 20 に、太さ 0.01 の線", "stroke-width=\".01\""),
+    for (name, params, look, attrs, (words, rows)) in [
+        (
+            "text-hair-strokes",
+            "1000×1000・大きさ 8 の 240 字 × 200 行に、太さ 0.01 の線（全部の字が図の中にある）",
+            "字ごとに描く道（線）の見積もり",
+            "stroke-width=\".01\"",
+            size.of((16, 200), (2, 2)),
+        ),
         (
             "text-fine-dashes",
-            "1000×1000・大きさ 8 の 6,000 字 × 20 に、太さ 0.5・破線 0.01 の線",
+            "1000×1000・大きさ 8 の 6,000 字 × 20 に、太さ 0.5・破線 0.01 の線（図の中は約 5,000 字）",
+            "字ごとに描く道（線と破線）の見積もり",
             "stroke-width=\".5\" stroke-dasharray=\".01\"",
+            size.of((400, 20), (2, 2)),
         ),
     ] {
-        let line = "Dashed outline ".repeat(size.of(400, 2));
-        let body = each(size.of(20, 2), |i| format!("<text y=\"{}\">{line}</text>\n", 20 + i * 40));
-        put(
-            name,
-            params,
-            Either,
-            "字ごとに描く道（線と破線）の見積もり",
-            document(1000, 1000, LATIN, &format!("font-size=\"8\" fill=\"none\" stroke=\"#000\" {attrs}"), &body),
-        );
+        let line = "Dashed outline ".repeat(words);
+        let body = each(rows, |i| format!("<text y=\"{}\">{line}</text>\n", 10 + i * (980 / rows)));
+        let attrs = format!("font-size=\"8\" fill=\"none\" stroke=\"#000\" {attrs}");
+        put(name, params, Either, look, document(1000, 1000, LATIN, &attrs, &body));
     }
     out
 }
@@ -784,7 +818,11 @@ mod tests {
             ("text-settings-inherited", "' 1", 100_000),
             ("text-axes-inherited", "' 1", 10_000),
             ("text-nested-rotate-1000", " rotate=\"5\"", 1000),
+            ("text-nested-rotate-outer-1000", " rotate=\"5\"", 1),
+            ("text-nested-rotate-outer-1000", "<tspan>", 999),
             ("text-nested-length-1000", " textLength=\"5000\">a<", 999),
+            ("text-extreme-numbers", "<text", 64),
+            ("text-extreme-strokes", "<text", 2),
             ("text-nested-shift-1000", " dx=\"1\" dy=\".1\">a<", 999),
             ("text-x-list-1000000", "9 ", 999_999),
             ("text-marker-10000", "L", 10_001),
@@ -803,6 +841,81 @@ mod tests {
         assert_eq!([faces("font-same-family-4096"), faces("font-faces-4097")], [4096, 4097]);
         let names: Vec<&str> = all.iter().map(|i| i.name).collect();
         assert_eq!(distinct(names.clone()), names.len(), "名前が重なる");
+    }
+
+    /// 狙いを決める属性と値（名前の頭が合う入力の、大きい版と小さい版の両方にある）。個数と形が同じでも、値だけで弱くなる。
+    const KEEP: [(&str, &[&str]); 27] = [
+        ("text-redraw-", &["<text y=\"8\" fill=\"#fff\">AAAAA"]),
+        ("text-usual-english", &["font-size=\"12\"", "font-size=\"20\" stroke=\"#c00\" stroke-width=\".4\""]),
+        ("text-usual-japanese", &["font-size=\"12\"", "font-size=\"20\" stroke=\"#c00\" stroke-width=\".4\""]),
+        ("text-use-doubling-style", &["\"bold\"", "\"italic\"", "\"condensed\"", "letter-spacing=\"1\""]),
+        ("text-optical-sizes-", &["font-family=\"'Roboto Flex',system-ui\""]),
+        ("text-settings-inherited", &["style=\"font-feature-settings:'aaaa' 1,'aaab' 1"]),
+        ("text-axes-inherited", &["font-family=\"'Roboto Flex',system-ui\"", ":'aaaa' 1,'aaab' 1"]),
+        ("text-nested-rotate-1000", &["<tspan rotate=\"5\"><tspan rotate=\"5\">"]),
+        ("text-nested-rotate-outer-1000", &["<text y=\"100\"><tspan rotate=\"5\"><tspan><tspan>"]),
+        ("text-length-glyphs-", &[" lengthAdjust=\"spacingAndGlyphs\" textLength=\"15."]),
+        ("text-spaces-", &["<text xml:space=\"preserve\" y=\"50\">          "]),
+        ("text-empty-tspans-", &["<text y=\"80\">A<tspan/><tspan/>", "<tspan/>B</text>"]),
+        (
+            "text-extreme-numbers",
+            &[
+                " y=\"100\" x=\"1e38\"",
+                "<text y=\"-1e38\"",
+                " y=\"100\" dy=\"3.4e38\"",
+                " y=\"100\" rotate=\"1e38\"",
+                " y=\"100\" letter-spacing=\"3.4e38\"",
+                " y=\"100\" font-size=\"3.4e38\"",
+                " y=\"100\" font-size=\"1e-38\"",
+                " y=\"100\" textLength=\"0\"",
+                " lengthAdjust=\"spacingAndGlyphs\" textLength=\"3.4e38\"",
+                " stroke=\"red\" stroke-width=\"-1e38\"",
+            ],
+        ),
+        ("text-extreme-strokes", &[" y=\"100\" stroke=\"red\" stroke-width=\"1e38\"", "stroke-width=\"3.4e38\""]),
+        (
+            "text-marker-",
+            &["<marker id=\"m\" orient=\"auto\"", " marker-mid=\"url(#m)\"", "<text y=\"8\" font-size=\"10\">L"],
+        ),
+        ("text-tref-", &["<text y=\"50\"><tref xlink:href=\"#t\"/></text>"]),
+        ("text-fe-image", &["<g id=\"t\"><text y=\"20\">F", "<feImage xlink:href=\"#t\"/>", " filter=\"url(#f)\""]),
+        ("text-filtered-tile", &[" height=\"200\"><text y=\"20\">F", " fill=\"url(#p)\" filter=\"url(#f)\""]),
+        ("text-hair-strokes", &[" font-size=\"8\" fill=\"none\" stroke=\"#000\" stroke-width=\".01\""]),
+        ("text-fine-dashes", &[" stroke=\"#000\" stroke-width=\".5\" stroke-dasharray=\".01\""]),
+        ("text-bench-large", &[" font-size=\"320\""]),
+        ("text-bench-small", &[" font-size=\"6\""]),
+        ("text-bench-variable", &["'Roboto Flex'", " font-weight=\"100\"", " font-weight=\"300\"", ":ultra-condensed"]),
+        ("text-bench-aat", &["'Sumie Test AAT'"]),
+        ("font-gvar-", &[" font-weight=\"900\"", "<text x=\"4\" y=\"24\">A"]),
+        ("font-var-regions", &["font-variation-settings:'wght'"]),
+        ("font-huge-glyphs", &[" fill-opacity=\".01\""]),
+    ];
+
+    #[test]
+    fn inputs_keep_the_values_that_matter() {
+        for size in [Size::Full, Size::Small] {
+            let all = [bombs(size), benches(size)].concat();
+            for (name, wants) in KEEP {
+                let mut found = all.iter().filter(|i| i.name.starts_with(name)).peekable();
+                assert!(found.peek().is_some(), "{name} がない");
+                for (i, want) in found.flat_map(|i| wants.iter().map(move |w| (i, w))) {
+                    assert!(i.svg.contains(want), "{size:?} の {} に {want} がない", i.name);
+                }
+            }
+            // 指す先のない参照は、狙いの中身を使わない
+            for i in &all {
+                for id in ["url(#", "href=\"#"].iter().flat_map(|r| i.svg.split(r).skip(1)) {
+                    let id = id.split([')', '"']).next().unwrap_or_default();
+                    assert!(i.svg.contains(&format!(" id=\"{id}\"")), "{size:?} の {}：#{id} がない", i.name);
+                }
+            }
+        }
+        // 小さい版は、初めの 4 段だけ
+        let all = bombs(Size::Full);
+        let styles = &all.iter().find(|i| i.name == "text-use-doubling-style").expect("爆弾").svg;
+        for want in ["\"2\"", "\"small-caps\"", ":none\"", ":'liga' 0\"", "=\"ja\"", "=\"'Noto Serif',Times\""] {
+            assert!(styles.contains(want), "{want}");
+        }
     }
 
     /// 入力 1 つの形：字の数・要素の数・違う要素（名前と属性）の数・いちばん長い属性の値・書体の数とバイト数・根の家の並び（頭の

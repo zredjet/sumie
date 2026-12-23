@@ -4,6 +4,10 @@
 //! 今は文字を木に入れない（M5 の単位 T の前）ので、文字のある文書はどれも木を作る前に断る。ここでは、断り方がどの入力でも
 //! 同じこと（書体を渡さなければ `TextWithoutFonts`、渡せば `NotYet(Text)`）と、書体の集まりが見込みどおりに作れるか（飛ばす・
 //! 断る）を確かめる。T が、見込み（[`Expect`]）どおりに描くか断るかの照らしに替える。
+//!
+//! 見込みは大きい版のもの。文字の爆弾（`text-*`）の小さい版は、`text-extreme-strokes` のほかは量が少ないので、「描くか断る」のものも
+//! 描けるはず（大きい版が見積もりの段で断られても、計画と描く段はここで通す）。`text-extreme-*` は、1 つの値が文書を断らせると
+//! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_macros, clippy::disallowed_methods)]
 
@@ -38,16 +42,30 @@ fn refused(name: &str, svg: &str, res: &Resources<'_>, why: Feature) {
     assert_eq!(doc.build(res, &Never).err(), Some(expected), "{name}");
 }
 
-/// 全部の入力の小さい版。書体の爆弾は自分の書体を、ほかは Noto Sans を渡す。
+/// 文字の爆弾と計測の文が名指しする試験の書体（`tests/fonts/resvg` と `tests/fonts/aat` の全部。ファイルの名前つき）。
+fn test_fonts() -> Vec<(String, Vec<u8>)> {
+    let folders = ["resvg", "aat"].map(|f| format!("{}/../../tests/fonts/{f}", env!("CARGO_MANIFEST_DIR")));
+    let files = folders.iter().flat_map(|f| std::fs::read_dir(f).unwrap()).map(|e| e.unwrap().path());
+    let mut files: Vec<_> = files.filter(|p| p.extension().is_some_and(|e| e == "ttf" || e == "otf")).collect();
+    files.sort();
+    files.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into(), std::fs::read(p).unwrap())).collect()
+}
+
+/// text を 1 つずつの文書に分ける（`text-extreme-*`）。
+fn one_by_one(svg: &str) -> Vec<String> {
+    let (head, body) = svg.split_once('\n').unwrap();
+    body.lines().filter(|l| l.starts_with("<text")).map(|l| format!("{head}{l}</svg>")).collect()
+}
+
+/// 全部の入力の小さい版。書体の爆弾は自分の書体を、ほかは試験の書体の全部を渡す。
 #[test]
 fn every_text_input_is_refused_until_text_is_drawn() {
-    let noto = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/NotoSans-Regular.ttf"));
-    let noto = [noto.unwrap()];
+    let ours: Vec<Vec<u8>> = test_fonts().into_iter().map(|f| f.1).collect();
     let inputs: Vec<Input> = [bombs(Size::Small), benches(Size::Small)].concat();
     on_small_stack(move || {
         for i in &inputs {
             refused(i.name, &i.svg, &Resources::NONE, Feature::TextWithoutFonts);
-            let set = font_set(if i.fonts.is_empty() { &noto } else { &i.fonts });
+            let set = font_set(if i.fonts.is_empty() { &ours } else { &i.fonts });
             let set = match (i.expect, set) {
                 (Expect::NoSet, Err(e)) => {
                     let Error::Limit(l) = e else { panic!("{}：{e:?}", i.name) };
@@ -61,8 +79,58 @@ fn every_text_input_is_refused_until_text_is_drawn() {
             let skipped: Vec<SkipReason> = set.report().skipped().map(|s| s.reason).collect();
             assert_eq!(skipped.is_empty(), i.expect != Expect::Skipped, "{}：{skipped:?}", i.name);
             refused(i.name, &i.svg, &Resources::with_fonts(&set), Feature::NotYet(Later::Text));
+            if i.name.starts_with("text-extreme-") {
+                let all = one_by_one(&i.svg);
+                assert_eq!(all.len(), i.svg.matches("<text").count());
+                for svg in all {
+                    refused(&svg, &svg, &Resources::with_fonts(&set), Feature::NotYet(Later::Text));
+                }
+            }
         }
     });
+}
+
+/// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は `text-missing-*` だけ。
+#[test]
+fn texts_use_the_fonts_they_name() {
+    let (names, files): (Vec<String>, Vec<Vec<u8>>) = test_fonts().into_iter().unzip();
+    let set = font_set(&files).unwrap();
+    let (noto, mplus) = ("NotoSans-Regular.ttf", "MPLUS1p-Regular.ttf");
+    for i in [bombs(Size::Small), benches(Size::Small)].concat().iter().filter(|i| i.fonts.is_empty()) {
+        let wanted: &[&str] = match i.name {
+            "text-optical-sizes-10000" | "text-axes-inherited" | "text-bench-variable" => &["RobotoFlex.subset.ttf"],
+            "text-usual-japanese" | "text-bench-japanese" | "text-bench-large" => &[mplus],
+            "text-bench-mixed" => &[mplus, noto],
+            "text-bench-aat" => &["SumieTestAAT-Regular.ttf"],
+            _ => &[noto],
+        };
+        let (_, family) = i.svg.split_once(" font-family=\"").unwrap();
+        // `F0,F1,…` は、ない名前
+        let families =
+            family.split_once('"').unwrap().0.split(',').map(|n| (n.trim_matches('\''), n.starts_with('\'')));
+        let families: Vec<(&str, bool)> = families.collect();
+        let text: String = i.svg.split('<').skip(1).map(|p| p.split_once('>').unwrap().1.trim_matches('\n')).collect();
+        let text: Vec<char> = text.chars().collect();
+        let query = FontQuery {
+            families: &families,
+            weight: 400.0,
+            stretch: 100.0,
+            slope: FontSlope::Normal,
+            language: "",
+            text: &text,
+        };
+        let (mut used, mut missing) = (Vec::new(), false);
+        font_picks(&set, &StyleDefaults::USVG, &[query], &mut |_, p| {
+            missing |= p.missing == 2;
+            let file = set.faces().get(p.face as usize).unwrap().key.0.first().copied().unwrap();
+            used.push(names.get(usize::from(file)).unwrap().as_str());
+        })
+        .unwrap();
+        used.sort_unstable();
+        used.dedup();
+        assert_eq!(missing, i.name.starts_with("text-missing-"), "{}：足りない字", i.name);
+        assert!(missing || used == wanted, "{}：{used:?}", i.name);
+    }
 }
 
 /// 飛ばす理由と、残る書体の数（理由の `TooComplex` は、長さで止まっても歩数で止まっても同じ）。
