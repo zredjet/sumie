@@ -263,7 +263,8 @@ impl crate::cancel::Cancel for Once {
 /// 印を立てる口を受けて試し、途中で止まったかを返す。
 type Try<'t> = &'t dyn Fn(&mut Variations<'_>, Face<'_>, &dyn Fn()) -> bool;
 
-/// 途中のどこで止まっても、続けて使えば答えは同じ：番号は座標ごとに 1 つのまま、持ち出した置き場も戻っている。
+/// 途中のどこで止まっても、数えた量は合い、続けて呼んでも落ちない（止まったあとの番号は決めない：使う側は文書ごとやめる）。持ち出した
+/// 置き場は戻っている。
 #[test]
 fn interrupted_calls_leave_the_tables_whole() {
     let dots: Vec<(i16, i16, bool)> = (0..60).map(|k| (k * 3, k % 7, true)).collect();
@@ -304,9 +305,8 @@ fn interrupted_calls_leave_the_tables_whole() {
         if locate(vars, face, 700.0).is_ok() {
             return false;
         }
-        let mut all = || [500.0, 600.0, 700.0, 800.0].map(|w| locate(vars, face, w).unwrap());
-        let again = all();
-        assert_eq!((&again[..2], all()), (&first[..], again));
+        let again = [500.0, 600.0, 700.0, 800.0].map(|w| locate(vars, face, w).unwrap());
+        assert_eq!(again[..2], first);
         true
     });
     assert!(stopped > 50, "{stopped}");
@@ -335,15 +335,16 @@ fn located(f: FontBuilder, first: &[f64], last: f64) -> (u32, u64) {
     })
 }
 
-/// 番号を引く手間：軸のない書体は 1 歩で 0 番。組があれば、木の分かれ目ごとと、鍵の語ごと。
+/// 番号を引く手間：軸のない書体は 1 歩で 0 番。組があれば、鍵の語を並べる分・木の分かれ目ごと・鍵の語を比べる分。
 #[test]
 fn pays_for_the_numbers() {
     assert_eq!(located(FontBuilder::new(1000, &[(500, 0)]), &[], 900.0), (0, cost::OP_STEP));
     let base = located(light_to_black(), &[400.0], 400.0).1;
-    // 組が 1 つ：分かれ目はなく、鍵の 2 語（書体と座標）を比べる
-    assert_eq!(located(light_to_black(), &[900.0], 900.0), (1, base + 2 * cost::OP_STEP));
+    // 組が 1 つ：分かれ目はなく、鍵の 2 語（書体と座標）を並べて比べる（比べの始めに 1）
+    let key = 2 * (cost::OP_STEP + cost::copy(4)) + 1 + 2;
+    assert_eq!(located(light_to_black(), &[900.0], 900.0), (1, base + key));
     // 900 は 0x4000、650 は 0x2000、525 は 0x1000：上のビットから分かれる
-    let deep = |w| located(light_to_black(), &[900.0, 650.0, 525.0], w).1 - base - 2 * cost::OP_STEP;
+    let deep = |w| located(light_to_black(), &[900.0, 650.0, 525.0], w).1 - base - key;
     assert_eq!([900.0, 650.0, 525.0].map(deep), [1, 2, 2].map(|n| n * cost::SEARCH_STEP));
     // 新しい組を挟む所まで下りる分：900・650 のあとの 525 は分かれ目 1 つの下、650・525 のあとの 900 は根の上に入る
     let under = located(light_to_black(), &[900.0, 650.0], 525.0).1;

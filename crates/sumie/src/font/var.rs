@@ -25,7 +25,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
 use crate::geom::Point;
-use crate::mem::{MVec, Plain};
+use crate::mem::{Interner, MVec, Plain};
 
 /// 16.16 の 1。
 const ONE: i32 = 1 << 16;
@@ -56,7 +56,6 @@ impl FaceHeights {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Set {
-    face: FaceNo,
     /// 座標の並びの中の始まりと数
     at: u32,
     axes: u32,
@@ -67,20 +66,6 @@ struct Set {
 }
 impl Plain for Set {}
 
-/// 番号を引く木の分かれ目：鍵の `word` 番目の語の `mask` のビットで分かれる。
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-struct Fork {
-    word: u32,
-    mask: u32,
-    /// ビットが 0・1 のときの行き先（[`LEAF`] の印が立てば、組の番号）
-    next: [u32; 2],
-}
-impl Plain for Fork {}
-
-/// 行き先が組である印。
-const LEAF: u32 = 1 << 31;
-
 /// 文書で使う可変の座標の組。
 ///
 /// どの口も、誤り（中止・上限）を返したら、呼び手は文書ごとやめ、そのあとは使わない。
@@ -90,12 +75,12 @@ pub(crate) struct Variations<'b> {
     scalars: MVec<'b, i32>,
     /// 番号 1 からの組
     sets: MVec<'b, Set>,
-    forks: MVec<'b, Fork>,
-    /// 木の根（組が 1 つもなければ使わない）
-    root: u32,
-    /// 作業の置き場：軸の値・いま作っている座標・`gvar` の差分・送りを `gvar` から出すときの読み
+    /// 組の番号（0 から）を引く表。鍵は、書体の番号と、軸ごとの座標（同じ書体なら、長さは同じ）
+    numbers: Interner<'b, u32>,
+    /// 作業の置き場：軸の値・いま作っている座標とその鍵・`gvar` の差分・送りを `gvar` から出すときの読み
     values: MVec<'b, i32>,
     now: MVec<'b, Coord>,
+    key: MVec<'b, u32>,
     room: Room<'b>,
     scratch: Scratch<'b>,
     verbs: MVec<'b, u8>,
@@ -109,10 +94,10 @@ impl<'b> Variations<'b> {
             coords: MVec::new(budget),
             scalars: MVec::new(budget),
             sets: MVec::new(budget),
-            forks: MVec::new(budget),
-            root: LEAF,
+            numbers: Interner::new(budget),
             values: MVec::new(budget),
             now: MVec::new(budget),
+            key: MVec::new(budget),
             room: Room::new(budget),
             scratch: Scratch::new(budget),
             verbs: MVec::new(budget),
@@ -146,77 +131,31 @@ impl<'b> Variations<'b> {
         if self.now.as_slice().iter().all(|c| c.0 == 0) {
             return Ok(CoordsNo(0));
         }
-        let new = u32::try_from(self.sets.len()).ok().filter(|&n| n < LEAF).ok_or_else(|| budget.too_large())?;
-        let key = Key { face: face_no, coords: self.now.as_slice() };
-        // たどって着いた組と違えば、違いの場所。同じなら、その番号
-        let mut fork = None;
-        if let Some((near, known)) = self.nearest(&key)? {
-            fork = known.first_difference(budget, &key)?;
-            if fork.is_none() {
-                return Ok(CoordsNo(near.saturating_add(1)));
+        self.key.clear();
+        self.key.push(face_no.0)?;
+        for c in self.now.as_slice() {
+            // 手間は push が払う
+            self.key.push(u32::from(c.0.cast_unsigned()))?;
+        }
+        let (no, new) = self.numbers.number(self.key.as_slice())?;
+        if new {
+            let coords = self.now.as_slice();
+            let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
+            let scalars_at = place(self.scalars.len())?;
+            if let Some(store) = face.table(Table::Hvar).and_then(hvar_store) {
+                let scalars = store.scalars(budget, coords)?;
+                self.scalars.append_slice(scalars.as_slice())?;
             }
+            self.sets.push(Set {
+                at: place(self.coords.len())?,
+                axes: place(coords.len())?,
+                scalars_at,
+                scalars: place(self.scalars.len())?.saturating_sub(scalars_at),
+                heights: heights(budget, face, coords)?,
+            })?;
+            self.coords.append_slice(coords)?;
         }
-        let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
-        let scalars_at = place(self.scalars.len())?;
-        if let Some(store) = face.table(Table::Hvar).and_then(hvar_store) {
-            let scalars = store.scalars(budget, key.coords)?;
-            self.scalars.append_slice(scalars.as_slice())?;
-        }
-        let set = Set {
-            face: face_no,
-            at: place(self.coords.len())?,
-            axes: place(key.coords.len())?,
-            scalars_at,
-            scalars: place(self.scalars.len())?.saturating_sub(scalars_at),
-            heights: heights(budget, face, key.coords)?,
-        };
-        // 組は、木につなぐ前に足す（誤りで止まっても、木がない組を指さない）
-        self.coords.append_slice(self.now.as_slice())?;
-        self.sets.push(set)?;
-        match fork {
-            None => self.root = new | LEAF,
-            Some((word, mask)) => {
-                // 根からの道の、違うビットより手前の分かれ目の次に、新しい分かれ目を挟む
-                let (mut at, mut before) = (self.root, None);
-                while let Some(f) = self.fork(at)
-                    && (f.word < word || f.word == word && f.mask > mask)
-                {
-                    budget.spend(cost::SEARCH_STEP)?;
-                    before = Some(at);
-                    at = f.follow(&key);
-                }
-                let place = u32::try_from(self.forks.len()).map_err(|_| budget.too_large())?;
-                let next = if key.word(word) & mask == 0 { [new | LEAF, at] } else { [at, new | LEAF] };
-                self.forks.push(Fork { word, mask, next })?;
-                let slot = before.and_then(|b| usize::try_from(b).ok()).and_then(|b| self.forks.get_mut(b));
-                match slot {
-                    Some(f) => {
-                        let side = usize::from(key.word(f.word) & f.mask != 0);
-                        if let Some(to) = f.next.get_mut(side) {
-                            *to = place;
-                        }
-                    }
-                    None => self.root = place,
-                }
-            }
-        }
-        Ok(CoordsNo(new.saturating_add(1)))
-    }
-
-    fn fork(&self, at: u32) -> Option<&Fork> {
-        usize::try_from(at).ok().and_then(|k| self.forks.get(k))
-    }
-
-    /// 木をたどって着く組の番号（0 から）と、その鍵（`key` と同じ組があれば、それに着く）。組が 1 つもなければ `None`。
-    fn nearest(&self, key: &Key<'_>) -> Result<Option<(u32, Key<'_>)>, Error> {
-        let mut at = self.root;
-        while let Some(f) = self.fork(at) {
-            self.budget.spend(cost::SEARCH_STEP)?;
-            at = f.follow(key);
-        }
-        let near = at ^ LEAF;
-        let set = usize::try_from(near).ok().and_then(|k| self.sets.get(k));
-        Ok(set.map(|s| (near, Key { face: s.face, coords: piece(self.coords.as_slice(), s.at, s.axes) })))
+        Ok(CoordsNo(no.saturating_add(1)))
     }
 
     fn set(&self, no: CoordsNo) -> Option<&Set> {
@@ -313,42 +252,6 @@ impl Vary for Probe<'_, '_, '_> {
 fn piece<T>(all: &[T], at: u32, len: u32) -> &[T] {
     let (Ok(at), Ok(len)) = (usize::try_from(at), usize::try_from(len)) else { return &[] };
     all.get(at..at.saturating_add(len)).unwrap_or(&[])
-}
-
-/// 座標の組の鍵：書体の番号と、軸ごとの座標（同じ書体なら、長さは同じ）。
-struct Key<'k> {
-    face: FaceNo,
-    coords: &'k [Coord],
-}
-
-impl Key<'_> {
-    /// 鍵の `k` 番目の語：0 は書体の番号、後ろは 1 軸ずつ。
-    fn word(&self, k: u32) -> u32 {
-        let Some(axis) = k.checked_sub(1) else { return self.face.0 };
-        let coord = usize::try_from(axis).ok().and_then(|a| self.coords.get(a));
-        coord.map_or(0, |c| u32::from(c.0.cast_unsigned()))
-    }
-
-    /// 最初に違う語と、その中のいちばん上の違うビット。同じ鍵なら `None`。
-    fn first_difference(&self, budget: &Budget<'_>, other: &Key<'_>) -> Result<Option<(u32, u32)>, Error> {
-        let words = u32::try_from(self.coords.len().max(other.coords.len())).unwrap_or(u32::MAX).saturating_add(1);
-        budget.spend(u64::from(words).saturating_mul(cost::OP_STEP))?;
-        for k in 0..words {
-            let different = self.word(k) ^ other.word(k);
-            if different != 0 {
-                return Ok(Some((k, (LEAF).wrapping_shr(different.leading_zeros()))));
-            }
-        }
-        Ok(None)
-    }
-}
-
-impl Fork {
-    /// 鍵の行き先。
-    fn follow(&self, key: &Key<'_>) -> u32 {
-        let [zero, one] = self.next;
-        if key.word(self.word) & self.mask == 0 { zero } else { one }
-    }
 }
 
 /// 軸の値（`fvar` の目盛り。16.16）を正規化して `avar` を通し、座標を軸の順に `out` に入れる（前の中身は消す）。

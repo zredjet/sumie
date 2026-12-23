@@ -19,6 +19,7 @@
 //!
 //! このモジュールの中だけは、std の確保の口と、範囲を確かめて使う口を、理由を書いて許す（`#[expect(…, reason)]`）。
 
+mod intern;
 mod shares;
 mod sort;
 mod sorted;
@@ -27,6 +28,7 @@ use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
+pub(crate) use intern::{Interner, Memo};
 pub(crate) use shares::FrozenShares;
 pub use shares::SharedBytes;
 pub(crate) use sort::{stable_sort, stable_sort_try};
