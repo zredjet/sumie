@@ -246,7 +246,7 @@ fn deleting_the_head_of_a_long_cluster_is_linear() {
     }
 }
 
-/// GPOS のある書体の使い方：位置を決める前に、空の `pos` で消した字形を取り除く。全部が消えても、残っても、まとまりは同じに移る。
+/// GPOS を当てるときの使い方：位置を決める前に、空の `pos` で消した字形を取り除く。全部が消えても、残っても、まとまりは同じに移る。
 #[test]
 fn glyphs_can_be_removed_before_positions() {
     let b = budget();
