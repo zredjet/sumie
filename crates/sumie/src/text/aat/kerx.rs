@@ -62,6 +62,9 @@ fn subtable(
     let cross = coverage & CROSS_STREAM != 0;
     let order = Order { len: p.glyphs.len(), back: coverage & BACKWARDS != 0 };
     let body = tail(s, 12).unwrap_or(&[]);
+    if p.pairs_only && (cross || !matches!(form, 0 | 2 | 6)) {
+        return Ok(true);
+    }
     if cross {
         p.links.cross_stream(order.len)?;
     }

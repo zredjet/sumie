@@ -6,6 +6,7 @@ use super::lookup::search_steps;
 use super::state::{Act, Entry, Machine, run_machine};
 use super::{CROSS_STREAM, Order, Placing, SET_MARK, VERTICAL, next_subtable};
 use crate::budget::Budget;
+use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::font::bytes::{Records, clipped, cut, i16_at, tail, u16_at, u32_at};
@@ -23,6 +24,20 @@ const DEPTH: usize = 8;
 /// Apple の形の `kern` か（頭の 32 ビットの版が 1.0）。
 pub(crate) fn is_apple(kern: &[u8]) -> bool {
     u32_at(kern, 0) == Some(0x0001_0000)
+}
+
+/// Apple の形の `kern` に、並びと交わる向きの副表があるか（あれば、結合の記号の位置を決める表とみる。`hb-shape` 15.2.0）。
+pub(crate) fn crosses(kern: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    let mut rest = tail(kern, 8).unwrap_or(&[]);
+    let count = u32_at(kern, 4).unwrap_or(0);
+    for k in 1..=count {
+        budget.spend(cost::SHAPE_STEP)?;
+        let Some(s) = next_subtable(&mut rest, 8, k == count) else { break };
+        if u32::from(u16_at(s, 4).unwrap_or(0)) << 16 & CROSS_STREAM != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Apple の形の `kern` を当てる。歩数を使い切ったら偽（当てた分は残る）。
@@ -62,6 +77,9 @@ fn subtable(
     steps: &mut Steps,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
+    if p.pairs_only && (cross || form == 1) {
+        return Ok(true);
+    }
     if cross {
         p.links.cross_stream(p.glyphs.len())?;
     }

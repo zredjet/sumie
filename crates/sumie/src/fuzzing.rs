@@ -6355,7 +6355,7 @@ fn run_aat(
     let glyphs = face.record().glyphs;
     if let Some(d) = face.table(Table::Morx) {
         r.shaped = true;
-        let wanted = feature::wanted(budget, input.features, face.table(Table::Feat))?;
+        let wanted = feature::wanted(budget, input.features.iter().copied(), face.table(Table::Feat))?;
         let asked = feature::Asked {
             wanted: wanted.as_slice(),
             lang: input.lang.as_bytes(),
@@ -6395,6 +6395,7 @@ fn run_aat(
         pos: pos.as_mut_slice(),
         links: Links::new(budget),
         kern: input.features.iter().rev().find(|f| &f.0 == b"kern").is_none_or(|f| f.1 != 0),
+        pairs_only: false,
         skip: IGNORABLE | AAT_MARK,
         count: glyphs,
     };

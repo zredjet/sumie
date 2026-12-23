@@ -149,27 +149,28 @@ fn exposed(rows: Records<'_>, kind: u16) -> Option<u16> {
 /// ない種類は求めても効かない。
 pub(crate) fn wanted<'b>(
     budget: &'b Budget<'b>,
-    features: &[([u8; 4], u32)],
+    features: impl Iterator<Item = ([u8; 4], u32)>,
     feat: Option<&[u8]>,
 ) -> Result<MVec<'b, Wanted>, Error> {
     let mut all: MVec<'b, Wanted> = MVec::new(budget);
-    let Some(feat) = feat.filter(|_| !features.is_empty()) else { return Ok(all) };
+    let mut features = features.peekable();
+    let Some(feat) = feat.filter(|_| features.peek().is_some()) else { return Ok(all) };
     let Some(feat) = kinds(feat, budget)? else { return Ok(all) };
     for (name, value) in features {
         budget.spend(cost::AAT_FEATURE)?;
-        let Some(&(tag, kind, on, off)) = NAMES.get(lower_bound(&NAMES, |n| n.0 < name)) else { continue };
-        if tag != name {
+        let Some(&(tag, kind, on, off)) = NAMES.get(lower_bound(&NAMES, |n| *n.0 < name)) else { continue };
+        if *tag != name {
             continue;
         }
-        let (setting, never) = match (name, value) {
-            (b"aalt", &v) => u16::try_from(v).map_or((0, 1), |v| (v, 0)),
+        let (setting, never) = match (&name, value) {
+            (b"aalt", v) => u16::try_from(v).map_or((0, 1), |v| (v, 0)),
             (_, 0) => (off, 0),
             _ => (on, 0),
         };
         let old = || if (kind, on) == (LOWER_CASE, SMALL_CAPS) { exposed(feat, LETTER_CASE) } else { None };
         let Some(flags) = exposed(feat, kind).or_else(old) else { continue };
         // `aalt` は、書体の旗に依らず 1 つしか選べない（HarfBuzz）
-        let group = if flags & EXCLUSIVE != 0 || name == b"aalt" { 0 } else { setting & !1 };
+        let group = if flags & EXCLUSIVE != 0 || &name == b"aalt" { 0 } else { setting & !1 };
         all.push(Wanted { kind, setting, group, never })?;
     }
     stable_sort(budget, all.as_mut_slice(), |a, b| key(a) < key(b))?;
@@ -182,6 +183,29 @@ pub(crate) fn wanted<'b>(
         }
     }
     Ok(out)
+}
+
+/// `feat` が、小型の大文字を持つか：種類 37（小文字）の値 1 か、種類 3（大文字と小文字）の値 3（`CapsQuery` の決まり）。
+pub(crate) fn has_small_caps(feat: &[u8], budget: &Budget<'_>) -> Result<bool, Error> {
+    let Some(rows) = kinds(feat, budget)? else { return Ok(false) };
+    for k in 0..rows.len() {
+        budget.spend(cost::OP_STEP)?;
+        let Some(r) = rows.get(k) else { break };
+        let wanted = match u16_at(r, 0) {
+            Some(LOWER_CASE) => SMALL_CAPS,
+            Some(LETTER_CASE) => OLD_SMALL_CAPS,
+            _ => continue,
+        };
+        let (count, at) = (u16_at(r, 2).unwrap_or(0), u32_at(r, 4).and_then(|o| usize::try_from(o).ok()));
+        let settings = Records::new(feat, at.unwrap_or(usize::MAX), count.into(), 4);
+        for i in 0..settings.len() {
+            budget.spend(cost::OP_STEP)?;
+            if settings.get(i).and_then(|s| u16_at(s, 0)) == Some(wanted) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// 鎖に求めるもの。

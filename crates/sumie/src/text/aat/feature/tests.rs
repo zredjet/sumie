@@ -9,7 +9,7 @@
 
 use sumie_testkit::font_gen::aat::{Chain, feat, letters, lookup, ltag, morx};
 
-use super::{NAMES, wanted};
+use super::{NAMES, has_small_caps, wanted};
 use crate::fuzzing::AatInput;
 use crate::text::aat::tests::{ALL, budget, shape};
 
@@ -103,11 +103,11 @@ fn values_and_unknown_names() {
     let b = budget();
     let table = feat(&[(1, 0, vec![0])]);
     let ask = [(*b"liga", 0)];
-    assert_eq!(wanted(&b, &ask, Some(&table)).unwrap().len(), 1);
-    assert_eq!(wanted(&b, &ask, None).unwrap().len(), 0);
+    assert_eq!(wanted(&b, ask.iter().copied(), Some(&table)).unwrap().len(), 1);
+    assert_eq!(wanted(&b, ask.iter().copied(), None).unwrap().len(), 0);
     let mut two = table.clone();
     two[1] = 2;
-    assert_eq!(wanted(&b, &ask, Some(&two)).unwrap().len(), 0);
+    assert_eq!(wanted(&b, ask.iter().copied(), Some(&two)).unwrap().len(), 0);
 }
 
 /// 1 つでも行か設定の並びが表の外なら、`feat` の全部がないものとみなす（Devanagari Sangam MN・Gujarati Sangam MN）。設定が 1 つもない種類は、
@@ -122,7 +122,7 @@ fn feat_is_used_only_when_whole() {
         let head = [&[0, 1, 0, 0][..], &count.to_be_bytes(), &[0; 6]].concat();
         [head, rows.iter().flat_map(row).collect(), vec![0; 12]].concat()
     };
-    let asked = |d: &[u8]| wanted(&b, &[(*b"liga", 0)], Some(d)).unwrap().len();
+    let asked = |d: &[u8]| wanted(&b, [(*b"liga", 0)].into_iter(), Some(d)).unwrap().len();
     let ends = 12 + 24;
     for (rows, count, want) in [
         ([(1, 1, ends), (17, 2, ends + 4)], 2, 1),
@@ -212,4 +212,19 @@ fn broken_language_tables() {
         let got = flags_in(0, &[(39, 1, 1, KEEP), (39, 2, 2, KEEP)], &[], &[], "de", Some(&whole[..n]));
         assert!(got.is_empty(), "{n}");
     }
+}
+
+/// 小型の大文字：種類 37 の値 1 か、種類 3 の値 3（設定の番号で見る。種類だけでは足りない）。
+#[test]
+fn small_caps_by_setting() {
+    let b = budget();
+    let has = |rows: &[(u16, u16, Vec<u16>)]| has_small_caps(&feat(rows), &b).unwrap();
+    assert!(has(&[(1, 0, vec![2]), (37, 0, vec![0, 1])]));
+    assert!(has(&[(3, 0x8000, vec![0, 3])]));
+    assert!(!has(&[(37, 0, vec![0, 2])]));
+    assert!(!has(&[(3, 0x8000, vec![1])]));
+    assert!(!has(&[(38, 0, vec![1, 3])]));
+    // 途中で切れた表は、ないものとみなす
+    let whole = feat(&[(37, 0, vec![0, 1])]);
+    assert!(!has_small_caps(&whole[..whole.len() - 1], &b).unwrap());
 }

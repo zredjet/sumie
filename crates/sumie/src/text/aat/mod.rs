@@ -37,7 +37,7 @@
 //!      2. GPOS を、もとの字の順のまま当てる
 //!      3. 右から左なら、字形と位置を裏返す（[`GlyphBuffer::reverse`]・[`super::buffer::reversed`]。GPOS の結びの相手の番号も写し替える）
 //!      4. `kerx` か `kern`（OpenType の形でも）を当てるなら、その並びに当てる：対は、見た目の左の字形が先。このとき hb-shape が当てる
-//!         `kerx` と Apple の `kern` は、行に沿う対の副表（形 0・2・3・6）だけ（それだけを当てる口は、まだない）
+//!         `kerx` と Apple の `kern` は、行に沿う対の副表（形 0・2・3・6）だけ（[`Placing::pairs_only`]）
 //!      5. 下の 4・5 のあと、最後に GPOS の結びを位置に足す（記号は、`kern` で動いた字にも付いたままになる）
 //! 4. 見えない字（[`super::buffer::invisible`]。Default_Ignorable の全部ではない）は、字形も描かない。`morx` が別の字形に置き換えたあとでも
 //!    同じ（旗で決める）で、書体に輪郭があっても描かない（Helvetica の U+00AD はハイフンの字形）。カーニングのあと、**結びを位置に直す前**
@@ -269,6 +269,8 @@ pub(crate) struct Placing<'r, 'b> {
     pub(crate) links: Links<'b>,
     /// カーニングを効かせるか（`font-kerning: none` なら偽。`kerx` の形 4 の結びと、行から離れる形 1 は、いつも効く）
     pub(crate) kern: bool,
+    /// 行に沿う対の副表（形 0・2・3・6）だけを当てるか（GPOS を当てたあとの 2 段目。`hb-shape` 15.2.0）
+    pub(crate) pairs_only: bool,
     /// 対のカーニングで、右の字形を探すときに飛ばす字形の旗。HarfBuzz が飛ばすのは、GDEF に字形のクラスがなければ、一般の分類が Mn の字
     /// （Mc・Me は飛ばさない）と、見えない字（[`super::buffer::invisible`]）
     pub(crate) skip: u16,
