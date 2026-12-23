@@ -9,7 +9,7 @@
 )]
 
 use sumie_testkit::font_gen::item::{char_font, char_font_with};
-use sumie_testkit::font_gen::{fvar, sbix};
+use sumie_testkit::font_gen::{cmap, cmap12, fvar, sbix};
 
 use super::*;
 use crate::budget::CANCEL_INTERVAL;
@@ -787,6 +787,12 @@ fn warnings_and_missing() {
         ("aשa", bidi),
         ("م", bidi | cursive),
         ("ᠠ1", cursive),
+        // U+202F は、使う種類が限られる
+        ("10\u{202f}000", cursive),
+        ("100\u{202f}%", cursive),
+        ("руб\u{202f}10", cursive),
+        ("a\u{202f}10", 0),
+        ("10 000", 0),
         ("ꡀ", cursive),
         ("क", complex),
         ("ம", complex),
@@ -823,6 +829,65 @@ fn warnings_and_missing() {
     });
 }
 
+/// どの字にも箱を返す書体は、小型の大文字でも、名指ししたときだけ使う。
+#[test]
+fn small_caps_and_the_last_resort() {
+    let every =
+        char_font("LastResort", "Regular", 400, "").table(b"cmap", cmap(&[(3, 10, cmap12(13, &[[0, 0x10_ffff, 1]]))]));
+    let set = font_set(&[every]);
+    for (family, want) in [("Nowhere", Missing::Base), ("LastResort", Missing::Nothing)] {
+        for text in ["a", "a\u{301}", "漢"] {
+            let mut doc = Doc::default();
+            let s = doc.style(&[family], "", |s| s.caps = CapsVariant::SmallCaps);
+            doc.text(s, text);
+            with(&doc, &set, false, |i, _| assert_eq!(i.clusters.as_slice()[0].missing(), want, "{family} {text}"));
+        }
+    }
+}
+
+/// 書体の選びと並びの順の覚えは、太さと、もとの字ごと。
+#[test]
+fn picks_are_remembered_by_weight_and_letters() {
+    let set = font_set(&[
+        char_font("Main", "Regular", 400, "aσ"),
+        char_font("Fall", "Regular", 400, "漢Ж"),
+        char_font("Fall", "Bold", 700, "x"),
+        char_font("Other", "Regular", 400, "字жЖς"),
+    ]);
+    let look = |weights: [f64; 2], caps: CapsVariant, way: CapsWay, text: &str| {
+        let mut doc = Doc::default();
+        for weight in weights {
+            let s = doc.style(&["Main", "Fall"], "", |s| (s.weight, s.caps) = (weight, caps));
+            doc.text(s, text);
+        }
+        with_way(&doc, &set, way, |i, _| i.items.as_slice().iter().map(|i| (i.face.0, i.beside)).collect::<Vec<_>>())
+    };
+    // 太字の家族の書体は「漢」を持たないので、「漢」を描く細い書体は、並びの外
+    let usual = look([400.0, 700.0], CapsVariant::Normal, CapsWay::Own, "漢字");
+    assert_eq!(usual, [(1, beside::AFTER), (3, 0), (1, 0), (3, 0)]);
+    let small = look([400.0, 700.0], CapsVariant::SmallCaps, CapsWay::Synthetic, "ж");
+    assert_eq!(small, [(1, 0), (3, 0)]);
+    let small = look([700.0, 400.0], CapsVariant::SmallCaps, CapsWay::Synthetic, "ж");
+    assert_eq!(small, [(3, 0), (1, 0)]);
+    // 大文字は同じでも、もとの字が違えば別に選ぶ
+    let greek = look([400.0, 400.0], CapsVariant::SmallCaps, CapsWay::Own, "σς");
+    assert_eq!(greek.iter().map(|i| i.0).collect::<Vec<_>>(), [0, 3, 0, 3]);
+}
+
+/// 太さと角度の境は、続けて組むかと同じく f32 で見る（500.00001 は 500 と同じ）。
+#[test]
+fn nearly_equal_values_are_drawn_alike() {
+    let set = fonts();
+    let look = |weight: f64, angle: f64| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Fall"], "", |s| (s.weight, s.posture, s.angle) = (weight, Posture::Oblique, angle));
+        doc.text(s, "a");
+        with(&doc, &set, false, |i, _| i.items.as_slice()[0].marks & (marks::EMBOLDEN | marks::SLANT))
+    };
+    assert_eq!(look(500.000_01, 1e-60), 0);
+    assert_eq!(look(500.001, 1e-30), marks::EMBOLDEN | marks::SLANT);
+}
+
 /// 誤った入力（番号の外れた値の組・書体のない集まり）でも落ちない。
 #[test]
 fn bad_input() {
@@ -854,6 +919,13 @@ fn work_is_linear() {
             1 => (0..n).for_each(|k| doc.text(styles[k % 8], "a")),
             2 => doc.text(styles[0], &"aあ漢я".repeat(n / 4)),
             3 => doc.text(styles[0], &format!("a{}", "\u{301}".repeat(n - 1))),
+            // 小型の大文字：毎字書体が替わる文・記号だけのまとまり・記号の並ぶまとまり
+            5..=7 => {
+                let small = doc.style(&["Main", "Fall"], "", |s| s.caps = CapsVariant::SmallCaps);
+                let marks = "\u{301}".repeat(n - 1);
+                let texts = ["a漢é字".repeat(n / 4), format!("\u{301}{marks}"), format!("a{marks}")];
+                doc.text(small, &texts[kind - 5]);
+            }
             _ => doc.text(styles[0], &format!("{}{}", "(「".repeat(n / 4), "」]".repeat(n / 4))),
         }
         assert_eq!(doc.chars.len(), n);
@@ -862,7 +934,7 @@ fn work_is_linear() {
             b.work()
         })
     };
-    for kind in 0..5 {
+    for kind in 0..8 {
         let (small, large) = (work(kind, 6_000), work(kind, 24_000));
         assert!(large < small * 9 / 2, "{kind}：{small} {large}");
         assert!(small < 6_000 * 2_500, "{kind}：1 字あたり {}", small / 6_000);

@@ -15,7 +15,7 @@
 
 use super::book::{StyleBook, StyleNumbers};
 use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
-use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle};
+use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle, single};
 use super::normalize::{ItemWays, NormChar, Normalizer, Ways};
 use super::script::{ScriptRun, script_runs};
 use super::shaped::marks;
@@ -28,7 +28,7 @@ use crate::font::set::FontSet;
 use crate::mem::{MVec, Plain};
 use crate::unicode::case::CaseLang;
 use crate::unicode::cluster::Breaker;
-use crate::unicode::{Script, props};
+use crate::unicode::{Category, Script, props};
 
 /// 区切り 1 つ。
 #[repr(C)]
@@ -412,16 +412,22 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
             found |= marks::CURSIVE;
         }
         // 結合の記号（種類 M）の数と、頭が結合の記号か
-        let count = |(n, head): &mut (u32, u32), first: bool, c: char| {
-            if props(c).category().is_mark() {
+        let count = |(n, head): &mut (u32, u32), first: bool, category: Category| {
+            if category.is_mark() {
                 *n = n.saturating_add(1);
                 *head |= u32::from(first);
             }
         };
         let mut joining = (0, 0);
+        // 結合の記号でない、初めの字（中止を見ずになめるループを作らないよう、この 1 回りで見つける）
+        let mut base = None;
         for (k, c) in chars.iter().enumerate() {
+            budget.spend(cost::UNICODE_PROPS)?;
             let p = props(c.c);
-            count(&mut joining, k == 0, c.c);
+            count(&mut joining, k == 0, p.category());
+            if p.ccc() == 0 {
+                base = base.or(Some(c.c));
+            }
             let next = k.checked_add(1).and_then(|k| chars.get(k)).map(|n| n.c);
             if p.rtl() {
                 found |= marks::LATER_BIDI;
@@ -434,12 +440,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let range = TextRange { from: number(start.at)?, to: number(to)? };
         // 結合の記号は基の字の扱いに従う。続けて組む並びの頭の記号は、後ろの初めの、記号でない字に従い、なければ、そのままの大きさ
-        let is_mark = |c: char| props(c).ccc() != 0;
-        let lead = if start.cut && is_mark(first.c) {
-            chars.iter().map(|c| c.c).find(|&c| !is_mark(c)).or(next)
-        } else {
-            Some(first.c)
-        };
+        let lead = if start.cut { base.or(next) } else { Some(first.c) };
         // 大文字にすると変わるかで描き方が分かれる値なら、変わる字か
         let turning = style.synth_caps && !matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
         let lead = lead.filter(|_| turning);
@@ -450,7 +451,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         let cased = self.out.cased.as_ref().filter(|_| turns == Some(true) && treat(style.caps, true).upper);
         for c in cased.map_or(&[][..], |cased| cased.within(range)) {
             budget.spend(cost::OP_STEP)?;
-            count(&mut cased_joining, self.cased.is_empty(), c.c);
+            count(&mut cased_joining, self.cased.is_empty(), props(c.c).category());
             self.cased.push(c.c)?;
         }
         let (caps_way, selector) = (&mut self.caps_way, &mut *self.selector);
@@ -493,7 +494,8 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         let last = core::mem::replace(&mut self.last, LastCluster { chars: range, changes: turns, place });
         let (mut sides, mut opens) = (0, true);
         if let Some((item, before)) = near {
-            // 大文字にすると変わる字と変わらない字の境：先に決まった書体までに試した書体のどれかが、値の feature を持たなければ切れる
+            // 大文字にすると変わる字と変わらない字の境：先に決まった書体までに試した書体のどれかが、値の feature を持たなければ切れる。
+            // 続けて組む 2 つのまとまりは、値の組も文字の種類も同じなので、変わるかも書体も同じなら、描き方も同じ
             let cut = if last.changes.zip(turns).is_some_and(|(before, now)| before != now) {
                 let known = place.min(last.place);
                 let cut = selector.listed(&font, [NO_PLACE, kind], |face| {
@@ -502,8 +504,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
                 cut.is_some_and(|cut| cut <= known)
                     || known == NO_PLACE && (way != CapsWay::Own || item.caps != CapsWay::Own)
             } else {
-                // 記号だけの並びの頭で、描き方が分かれるとき
-                same.is_some() && (item.upper != how.upper || (item.marks & marks::SMALL != 0) != how.small)
+                false
             };
             if !cut {
                 if same.is_some()
@@ -534,13 +535,14 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
             }
         }
         if let Some(face) = self.selector.style(pick.face, &font) {
-            if style.synth_weight && style.weight > BOLD_ABOVE && !face.bold && !face.reached {
+            // 続けて組むかと同じく、f32 に丸めて比べる
+            if style.synth_weight && f64::from(single(style.weight)) > BOLD_ABOVE && !face.bold && !face.reached {
                 found |= marks::EMBOLDEN;
             }
             let leans = match style.posture {
                 Posture::Normal => false,
                 Posture::Italic => true,
-                Posture::Oblique => style.angle != 0.0,
+                Posture::Oblique => single(style.angle) != 0.0,
             };
             if style.synth_style && leans && !face.sloped && !face.slants {
                 found |= marks::SLANT;
