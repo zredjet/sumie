@@ -52,6 +52,8 @@ const STRAIGHT: f64 = 1.0 / 1_048_576.0;
 /// 曲線の途中の継ぎ目を丸める、向きの違いの余弦（これより大きく曲がれば丸める。版に入る定数）。約 26° で、切り落としたままの欠けは
 /// 太さの半分の 2.5%。丸めた欠けは、行って戻る向きでも 7.6% まで。
 const ROUND: f64 = 0.9;
+/// 曲線の途中で行って戻るとみなす、向きの違いの正弦（版に入る定数）。これより小さければ、曲がる側を計算の丸めと区別しない。
+const BACK: f64 = 1.0 / 1024.0;
 /// 計算の丸めの残りとみなす、座標に対する比（版に入る定数）。
 const NOISE: f64 = 1.0 / 1_099_511_627_776.0;
 /// 型の箱の余白（画素）。太字の点が輪郭の箱（太さの尖りの限りまで広げたもの）から出るのは、位相 0.75・縦の丸め 0.125・広げた曲線を
@@ -226,8 +228,8 @@ pub(crate) struct GlyphShape<'a> {
 impl<'a> GlyphShape<'a> {
     /// 輪郭 `path`（em の座標）・合成の量・線形の変形から、型の元を作る。区間の数の上限は、位相に依らない。
     ///
-    /// 輪郭はどれも閉じている（`CLOSE` で終わる。`font::outline` はいつも閉じる）。閉じていない輪郭も落ちず、上限も守るが、太字の点が
-    /// 型の箱を出うる。負の太字の量は 0 とみなす。
+    /// 輪郭はどれも移動で始まり、閉じている（`CLOSE` で終わる。`font::outline` の輪郭はいつもそう）。そうでない輪郭も落ちず、上限も
+    /// 守るが、太字の点が型の箱を出うる。負の太字の量は 0 とみなす。
     pub(crate) fn new(
         budget: &'a Budget<'a>,
         path: PathRef<'a>,
@@ -240,7 +242,7 @@ impl<'a> GlyphShape<'a> {
             slant: ratio(synth.slant),
             half: math::max(ratio(synth.bold) / 2.0, 0.0),
             left: true,
-            l: Transform { e: 0.0, f: 0.0, ..*l },
+            l: *l,
             loops: 0,
             points: 0,
             work: 0,
@@ -427,20 +429,21 @@ impl<'a> GlyphShape<'a> {
         budget.spend(cost::GLYPH_WIDEN)?;
         let (a, b) = (start_point(part), end_point(part));
         let (wa, wb) = (pen.off(a, u), pen.off(b, v));
-        if dot(u, v) > 0.0 {
+        if dot(u, v) > 0.0 && onward(part, u, v) {
             if let Some(c) = meet(wa, u, wb, v)
                 && self.close_enough(part, pen, wa, c, wb)
             {
                 return self.bend(budget, &PathSeg::Quad(wa, c, wb), out);
             }
-            // まっすぐな部分
+            // まっすぐな部分（戻らないことは上で見た）
             let along = Point::new(b.x - a.x, b.y - a.y);
             let flat = STRAIGHT * math::hypot(along.x, along.y);
-            if cross(u, v).abs() <= STRAIGHT && cross(u, along).abs() <= flat && dot(u, along) > 0.0 {
+            if cross(u, v).abs() <= STRAIGHT && cross(u, along).abs() <= flat {
                 return out.point(wb);
             }
         }
-        // 広げた曲線が裏返る（曲がりの半径が広げる幅より小さい）か、向きが 90° 以上変わるか、2 次で足りない：元の曲線の弦ごとに広げる
+        // 広げた曲線が裏返る（曲がりの半径が広げる幅より小さい）か、向きが 90° 以上変わるか、途中で戻るか、2 次で足りない：元の曲線の
+        // 弦ごとに広げる
         let Some(h) = Halves::of(part, &self.l) else { return out.point(wb) };
         out.chords(part, &h, pen, u, v)
     }
@@ -584,7 +587,8 @@ impl Loops for Placed<'_, '_> {
             at = h.after(at);
             let to = if at >= all { end_point(seg) } else { point_at(seg, f64::from(at) / f64::from(all)) };
             let along = Point::new(to.x - from.x, to.y - from.y);
-            if along.x != 0.0 || along.y != 0.0 {
+            // 行って戻る先をまたぐ弦は、長さがほとんど 0 になりうる：丸めの残りを向きとして読まない
+            if wide(along) > NOISE * (wide(from) + wide(to)) {
                 let along = unit(along);
                 pen.turn(from, last, along, false, self)?;
                 self.point(pen.off(to, along))?;
@@ -627,7 +631,9 @@ impl Side {
         if bend.abs() <= STRAIGHT && along > 0.0 {
             return Ok(());
         }
-        if bend * self.h > 0.0 {
+        // ほぼ行って戻る曲線の先は、曲がる側が計算の丸めで決まる（外と内の輪で食い違いうる）ので、どちらの輪でも丸める
+        let back = !sharp && along < 0.0 && bend.abs() <= BACK;
+        if bend * self.h > 0.0 && !back {
             // 広げる側へ曲がる（内側の角）：帯が裏返らないように、頂点を通す
             out.point(p)?;
         } else if sharp && (1.0 + along) * (MITER_LIMIT * MITER_LIMIT) >= 2.0 {
@@ -691,6 +697,13 @@ fn meet(a: Point, u: Point, b: Point, v: Point) -> Option<Point> {
     let ab = Point::new(b.x - a.x, b.y - a.y);
     let (s, t) = (cross(ab, v) / c, cross(u, ab) / c);
     (s > 0.0 && t > 0.0).then(|| Point::new(a.x + u.x * s, a.y + u.y * s))
+}
+
+/// 部分の制御点の間が、始めと終わりのどちらの向きにも戻らないか（戻る 3 次は、端の向きだけでは途中の形が分からない）。
+fn onward(part: &PathSeg, u: Point, v: Point) -> bool {
+    let PathSeg::Cubic(_, b, c, _) = *part else { return true };
+    let leg = Point::new(c.x - b.x, c.y - b.y);
+    dot(leg, u) >= 0.0 && dot(leg, v) >= 0.0
 }
 
 fn cross(u: Point, v: Point) -> f64 {

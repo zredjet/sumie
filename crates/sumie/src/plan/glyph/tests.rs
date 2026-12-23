@@ -176,6 +176,8 @@ fn grid_follows_the_line_of_text() {
         (turn(edge * 0.99999), Grid::Across),
         (turn(-edge * 0.99999), Grid::Across),
         (turn(edge * 1.0001), Grid::Both),
+        // 境は f32 に丸めて比べる：f64 ではわずかに超える
+        (turn(edge * (1.0 + 7e-8)), Grid::Across),
         (turn(-edge * 1.0001), Grid::Both),
         (turn(0.5), Grid::Both),
         (turn(std::f64::consts::FRAC_PI_2), Grid::Down),
@@ -730,7 +732,7 @@ fn simple(r: &Rings) -> bool {
 fn odd_outlines_are_handled() {
     let s = synth(0.25, 0.04);
     let p = Point::new;
-    let cases: [&dyn Fn(&mut PathWriter<'_, '_>); 7] = [
+    let cases: [&dyn Fn(&mut PathWriter<'_, '_>); 8] = [
         // 空
         &|_| {},
         // 1 点だけ・長さ 0 の線と曲線
@@ -755,6 +757,12 @@ fn odd_outlines_are_handled() {
             w.quad_to(p(0.9, 0.0), p(0.1, 0.0)).unwrap();
             w.cubic_to(p(0.9, 0.9), p(0.0, 0.9), p(0.8, 0.0)).unwrap();
             w.cubic_to(p(-0.9, 0.9), p(2.0, 0.9), p(0.3, 0.0)).unwrap();
+            w.close().unwrap();
+        },
+        // 始めの点と真ん中の点が重なる（長さ 0 の弦ができる）小さい輪
+        &|w| {
+            w.move_to(p(0.0, 0.0)).unwrap();
+            w.cubic_to(p(0.01, 0.0), p(-0.01, 0.01), p(0.0, -0.03)).unwrap();
             w.close().unwrap();
         },
         // 太さよりずっと小さい波
@@ -935,6 +943,65 @@ fn a_cusp_in_the_middle_of_a_curve_keeps_both_bands() {
     }
 }
 
+/// 一直線の上で行って戻る曲線は、先が曲線のどこにあっても丸まり、欠けない（曲がる側が計算の丸めだけで決まる所でも）。
+#[test]
+fn folded_curves_keep_their_round_tips() {
+    let p = Point::new;
+    let mut r = ChaCha::from_u64(0x666f_6c64);
+    let size = 256.0;
+    let l = Transform { a: size, b: 0.0, c: 0.0, d: size, e: 0.0, f: 0.0 };
+    let mut tips = 0;
+    for k in 0..1_600 {
+        // 1000 単位の格子の、向き (x, y) の直線の上の位置。1 つおきの 3 次は、線からわずかに外す
+        let mut int = |lo: i32, n: u32| f64::from(lo) + (r.unit_f64() * f64::from(n)).floor();
+        let (a, d) = (p(int(300, 200), int(300, 200)), p(int(-12, 25), int(-12, 25)));
+        let even = d.x.abs().max(d.y.abs()) >= 4.0;
+        let len = d.x.hypot(d.y);
+        if len < 3.0 {
+            continue;
+        }
+        let (u, reach) = (p(d.x / len, d.y / len), (300.0 / len).floor());
+        let on = |t: f64, side: f64| p((a.x + d.x * t - u.y * side) / 1000.0, (a.y + d.y * t + u.x * side) / 1000.0);
+        let mut at = |lo: f64, hi: f64| (reach * (lo + (hi - lo) * r.unit_f64())).round();
+        let seg = match k % 4 {
+            // 先（t = 7/16）が、弦の両端（3/8 と 1/2）の真ん中：弦の長さがほとんど 0 になる
+            0 if even => PathSeg::Quad(on(0.0, 0.0), on(7.0, 0.0), on(-2.0, 0.0)),
+            0 | 1 => PathSeg::Quad(on(0.0, 0.0), on(at(0.5, 1.0), 0.0), on(at(-0.2, 0.4), 0.0)),
+            n => {
+                let off = if n == 2 { 0.0 } else { 0.5 };
+                PathSeg::Cubic(on(0.0, 0.0), on(at(0.02, 0.1), off), on(at(-0.6, -0.3), -off), on(reach, 0.0))
+            }
+        };
+        let build = |w: &mut PathWriter<'_, '_>| {
+            w.move_to(start_point(&seg)).unwrap();
+            match seg {
+                PathSeg::Quad(_, b, c) => w.quad_to(b, c).unwrap(),
+                PathSeg::Cubic(_, b, c, d) => w.cubic_to(b, c, d).unwrap(),
+                _ => panic!("曲線だけ"),
+            }
+            // 先を隠さないように、横から閉じる
+            w.line_to(on(0.3 * reach, 300.0)).unwrap();
+            w.close().unwrap();
+        };
+        let (bold, _) = rings(&build, synth(0.0, 1.0 / 32.0), &l, NONE);
+        // 曲線の、線の向きに一番遠い点（3 次は後ろ）
+        let sign = if k % 4 < 2 { 1.0 } else { -1.0 };
+        let far = |q: &Point| sign * dot(*q, u);
+        let tip = (0..=4_000).map(|i| point_at(&seg, f64::from(i) / 4000.0)).max_by(|a, b| far(a).total_cmp(&far(b)));
+        let tip = tip.unwrap();
+        // 端と重なる先は、輪郭の角
+        if (far(&tip) - far(&start_point(&seg)).max(far(&end_point(&seg)))) * size < 1.5 {
+            continue;
+        }
+        tips += 1;
+        for (out, side) in [(3.2, 0.0), (2.1, 2.3), (2.1, -2.3), (1.0, 3.2), (1.0, -3.2)] {
+            let q = p(tip.x * size + sign * u.x * out - u.y * side, tip.y * size + sign * u.y * out + u.x * side);
+            assert!(bold.winding(q) != 0, "{k} {seg:?} {tip:?} の先 {out} {side}");
+        }
+    }
+    assert!(tips > 700, "{tips}");
+}
+
 /// 後ろか前の 3 点が重なる 3 次曲線（まっすぐな辺）の四角は、線で書いた四角と同じに太る（角の向きを丸めの残りから読まない）。
 #[test]
 fn cubics_with_three_equal_points_widen_like_lines() {
@@ -957,7 +1024,7 @@ fn cubics_with_three_equal_points_widen_like_lines() {
                 w.close().unwrap();
             }
         };
-        // 分けた部分の制御点は、端にちょうど重なる
+        // 分けた部分の制御点は、端にちょうど重なる（丸めの残りより離れていれば、重ねない）
         let (a, b) = (v[0], v[2]);
         assert!(
             matches!(parts(&PathSeg::Cubic(a, a, a, b)).next(), Some(PathSeg::Cubic(p, q, r, _)) if p == q && p == r)
@@ -965,6 +1032,8 @@ fn cubics_with_three_equal_points_widen_like_lines() {
         assert!(
             matches!(parts(&PathSeg::Cubic(a, b, b, b)).last(), Some(PathSeg::Cubic(_, p, q, r)) if p == q && p == r)
         );
+        let near = Point::new(a.x + 1e-9, a.y);
+        assert!(matches!(parts(&PathSeg::Cubic(a, near, b, b)).next(), Some(PathSeg::Cubic(p, q, ..)) if p != q));
         let draw = |cubic| rings(&square(cubic), synth(0.0, 1.0 / 32.0), &upright(size), NONE).0;
         let (want, got) = (draw(false), draw(true));
         for c in v {
@@ -1083,5 +1152,49 @@ fn widened_cubics_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "fc7aec657622430d");
+    assert_eq!(format!("{h:016x}"), "898613e4e1a77532");
+}
+
+/// 弦ごとに広げる曲線の点の数は、上限（弦 1 本に 5 つと 4 つ）に近づいても超えない。
+#[test]
+fn chords_come_close_to_the_point_limit() {
+    let p = |x: f64, y: f64| Point::new(x / 1000.0, y / 1000.0);
+    let build = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(5.0, 22.0)).unwrap();
+        w.cubic_to(p(10.0, -30.0), p(7.0, -8.0), p(8.0, -11.0)).unwrap();
+        w.close().unwrap();
+    };
+    let (r, [_, points, _]) = rings(&build, Synth { slant: 0, bold: 2_731 }, &upright(16.0), NONE);
+    assert_eq!((r.count(), points), (71, 75));
+}
+
+/// 手間の内訳：区間・曲線・点ごとに払う（式は `cost`）。
+#[test]
+fn shapes_pay_for_every_step() {
+    let build = |w: &mut PathWriter<'_, '_>| {
+        // 移動・線・2 次・閉じる線
+        w.move_to(Point::new(0.1, 0.1)).unwrap();
+        w.line_to(Point::new(0.7, 0.1)).unwrap();
+        w.quad_to(Point::new(0.7, 0.6), Point::new(0.2, 0.6)).unwrap();
+        w.close().unwrap();
+    };
+    for bold in [0.0, 0.04] {
+        let b = budget();
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        build(&mut PathWriter::new(&mut verbs, &mut coords));
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let shape = GlyphShape::new(&b, path, synth(0.0, bold), &upright(EM)).unwrap();
+        let (start, mut out) = (b.work(), Rings::default());
+        shape.draw(&b, NONE, &mut out).unwrap();
+        let points = (out.count() + out.0.len() as u64) * cost::FLATTEN_POINT;
+        let want = if bold == 0.0 {
+            4 * cost::OP_STEP + cost::FLATTEN_CURVE
+        } else {
+            // 命令 4 つを数え、輪ごとに、区間（移動を除く）3 つの向きと、2 次の 2 つの部分
+            let ring = 3 * cost::JOIN_TANGENT + 2 * (cost::GLYPH_WIDEN + cost::FLATTEN_CURVE);
+            let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
+            4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring)
+        };
+        assert_eq!(b.work() - start, want + points, "{bold}");
+    }
 }
