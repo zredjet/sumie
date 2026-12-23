@@ -649,6 +649,13 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     gap(a[2], b[0]) && gap(b[2], a[0]) && gap(a[3], b[1]) && gap(b[3], a[1])
 }
 
+/// プリミティブ `p`（既定の部分領域は `base`：ユーザー単位の x0・y0・x1・y1）の部分領域が、型紙 `def` の領域と重ならないか。
+fn apart(un: &Units, def: &crate::tree::filter::FilterDef, p: &Prim, base: Option<[f64; 4]>) -> bool {
+    let own = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
+    let own = un.single(def.prim_units, p.sub_pct, p.sub_set & !p.sub_bad, p.sub, own);
+    !overlaps(own, un.single(def.units, def.pct, 15, def.region, [0.0; 4]))
+}
+
 /// 箱を画素に直すとき、整数からこれだけまでのはみ出し（外への丸め）と不足（内への丸め）を整数とみる（画素。版に入る定数。Chrome 159
 /// の出力：領域・部分領域・タイルの折り返す矩形・照明の中身の箱のどれも、.0009 は整数、.0011 は次の画素。照明の中身の箱は
 /// .00095 と .00105 でも：ADR-215 (3)(イ)）。
@@ -1051,12 +1058,11 @@ pub(crate) fn geometry(
                     q.user = [x, y, x + w, y + h];
                     q.user_ok = 1;
                     // 部分領域と filter の領域がユーザー単位で交わらなければ、同じ画素に掛かっていても空（feTile のほか。M4 の共有の直し）
-                    let apart = p.kind != P_TILE && {
-                        let own = base.map_or([0.0; 4], |u| [u[0], u[1], u[2] - u[0], u[3] - u[1]]);
-                        let own = un.single(def.prim_units, p.sub_pct, p.sub_set & !p.sub_bad, p.sub, own);
-                        !overlaps(own, un.single(def.units, def.pct, 15, def.region, [0.0; 4]))
+                    q.sub = if p.kind != P_TILE && apart(&un, &def, &p, base) {
+                        PixelBox::EMPTY
+                    } else {
+                        meet(to_px(q.user, m), fr)
                     };
-                    q.sub = if apart { PixelBox::EMPTY } else { meet(to_px(q.user, m), fr) };
                 }
             }
             // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）
