@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="100">
+<rect width="320" height="100" fill="#fff"/>
+<path id="p" d="M20 88A200 200 0 0 1 300 88" fill="none" stroke="#ccc"/>
+<text font-family="'Source Sans Pro'" font-size="26"><textPath href="#p" textLength="220">office</textPath></text>
+</svg>

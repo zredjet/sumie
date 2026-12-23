@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="330" height="60">
+<rect width="330" height="60" fill="#fff"/>
+<path d="M0 30H330" stroke="#f99"/>
+<text x="8" y="30" font-family="'Noto Sans'" font-size="30" dominant-baseline="middle">xHg</text>
+<text x="88" y="30" font-family="'Source Sans Pro'" font-size="30" dominant-baseline="middle">xHg</text>
+<text x="168" y="30" font-family="'Amiri'" font-size="30" dominant-baseline="middle">xHg</text>
+<text x="248" y="30" font-family="'Mplus 1p'" font-size="30" dominant-baseline="middle">xHg</text>
+
+</svg>

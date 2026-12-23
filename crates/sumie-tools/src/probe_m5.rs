@@ -8,15 +8,18 @@
 //! `--dir <フォルダ>` は、試しの組の代わりに、そのフォルダの SVG を同じように描いて測る（調べもの用。書く所もそのフォルダ）。
 //!
 //! 使うのはシステムの書体なので、結果は macOS と Chrome の版に結びつく。
+//!
+//! `--set m6`（[`crate::probe_m6_cases`]）も同じ道で描く。こちらは `tests/fonts/` の書体だけを使い、Chrome には注ぎ込んで渡す
+//! （[`Set::faces`]）。書いた SVG は書体を名前で指すだけで、書体そのものは持たない。
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::chrome_dom::{DomDoc, doc_json, in_parallel, measure};
 use crate::image::{Rgba, write_png};
-use crate::inject::{Inject, Shot};
+use crate::inject::{Inject, Shot, faces_from};
 use crate::json::quote;
-use crate::oracle::{Chrome, Fonts, PlacedGlyph, Resvg, file_url, placed_glyphs};
+use crate::oracle::{Chrome, FontFile, Fonts, PlacedGlyph, Resvg, file_url, placed_glyphs};
 
 /// 「推奨」の列に置く絵。
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +48,30 @@ pub(crate) struct Case {
     pub(crate) size: (u32, u32),
 }
 
+/// 試しの組（`m5`・`m6`）。
+pub(crate) struct Set {
+    pub(crate) id: &'static str,
+    /// 表の頭（題と説明）。`{version}` は Chrome の版
+    pub(crate) head: &'static str,
+    /// 問いの番号・題・説明
+    pub(crate) questions: &'static [(&'static str, &'static str, &'static str)],
+    pub(crate) cases: fn() -> Vec<Case>,
+    /// 使う書体（`tests/fonts/resvg/` のファイルの名前）。空ならシステムの書体
+    pub(crate) faces: &'static [&'static str],
+}
+
+pub(crate) const M5: Set = Set {
+    id: "m5",
+    head: "# M5 の照らし（試しの SVG）\n\n`cargo run -p sumie-tools --release -- probe --set m5` が作って描いた結果（m5-plan.md §7 の B 群）。\
+           resvg は Kura の設定の 0.48.1、Chrome は\nヘッドレス（{version}）。どちらも macOS のシステムの書体で描く（書体はこのリポジトリに入れない。結果は OS と\n\
+           Chrome の版に結びつく）。試しの SVG はこのリポジトリのために書いたもの（MIT OR Apache-2.0）。\n\n\
+           「書体」は使った書体と字形の数（Chrome は名前の順、resvg は置いた順）、「位置」は字ごとの始めの位置（Chrome は DOM の字、resvg は\n\
+           字形の原点）。「推奨」は、問いの推奨の描き方がどちらと同じか。\n",
+    questions: crate::probe_m5_cases::QUESTIONS,
+    cases: crate::probe_m5_cases::cases,
+    faces: &[],
+};
+
 /// 1 つの SVG の結果。
 struct Seen {
     resvg: Result<(Rgba, Vec<Vec<PlacedGlyph>>), String>,
@@ -69,6 +96,12 @@ fn dom_fonts(d: &DomDoc) -> String {
         .map(|t| t.fonts.iter().map(|f| format!("{}×{}", f.post_script, f.glyphs)).collect::<Vec<_>>().join(" "))
         .collect();
     all.join(" ／ ")
+}
+
+/// `getBBox` の箱（[左, 上, 幅, 高さ]）。
+fn dom_boxes(d: &DomDoc) -> String {
+    let one = |b: &[f64; 4]| b.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" ");
+    d.texts.iter().map(|t| one(&t.bbox)).collect::<Vec<_>>().join(" ／ ")
 }
 
 /// 使った書体（resvg。置いた順に、続く同じ書体はまとめる）。
@@ -117,16 +150,32 @@ fn resvg_starts(g: &[Vec<PlacedGlyph>]) -> String {
 }
 
 /// `cases` を描いて測る。SVG は `<dir>/<名前>.svg` に書く。
-fn draw(cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), String> {
+fn draw(set: &Set, cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), String> {
     let chrome = Chrome::find()?;
-    let inject = Inject { antialiased: true, ..Inject::default() };
+    let mut fonts: Vec<FontFile> = Vec::new();
+    for name in set.faces {
+        let file = crate::corpus::workspace_root().join("tests/fonts/resvg").join(name);
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}：{e}", file.display()))?;
+        fonts.push((file, std::sync::Arc::new(bytes)));
+    }
+    let inject = Inject { faces: faces_from(&fonts)?, antialiased: true, ..Inject::default() };
+    let web = !fonts.is_empty();
+    // DOM の測りは、注ぎ込んだ写しを開く（注ぎ込む書体がなければ、書いた SVG そのもの）
+    let copies = work.join("copies");
+    std::fs::create_dir_all(&copies).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     let mut shots = Vec::new();
     for c in cases {
         let svg = document(&c.body, c.root, c.size);
         let file = dir.join(format!("{}.svg", c.name));
         std::fs::write(&file, &svg).map_err(|e| format!("{}：{e}", file.display()))?;
-        files.push(file);
+        if web {
+            let copy = copies.join(format!("{}.svg", c.name));
+            std::fs::write(&copy, inject.insert(svg.as_bytes())?).map_err(|e| format!("{}：{e}", copy.display()))?;
+            files.push(copy);
+        } else {
+            files.push(file);
+        }
         let css = (c.size.0 as f32, c.size.1 as f32);
         shots.push(Shot { svg: inject.insert(svg.as_bytes())?, px: c.size, css });
         if let Rec::Body(b) = &c.rec {
@@ -138,7 +187,12 @@ fn draw(cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), 
         let resvg = std::thread::Builder::new()
             .stack_size(256 << 20)
             .spawn_scoped(s, || {
-                let resvg = Resvg::new(&Fonts::System);
+                let resvg = if web {
+                    let generic = [("", "Noto Sans"); 5];
+                    Resvg::with_fonts(fonts.iter().map(|(_, b)| b.clone()), &generic, "Noto Sans")
+                } else {
+                    Resvg::new(&Fonts::System)
+                };
                 let one = |c: &Case| {
                     let svg = document(&c.body, c.root, c.size);
                     let tree = resvg.tree(svg.as_bytes())?;
@@ -154,14 +208,20 @@ fn draw(cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), 
         let resvg = resvg.join().map_err(|_| "働き手が落ちた".to_string())?;
         let mut images = images.into_iter();
         let mut next = || images.next().ok_or("絵の数が合わない");
-        let mut out = Vec::new();
+        let (mut out, mut strangers) = (Vec::new(), Vec::new());
         for ((c, resvg), dom) in cases.iter().zip(resvg).zip(doms) {
+            for f in dom.texts.iter().flat_map(|t| &t.fonts).filter(|f| web && !f.web) {
+                strangers.push(format!("{}：{}", c.name, f.post_script));
+            }
             let chrome = next()?;
             let rec = match c.rec {
                 Rec::Body(_) => Some(next()?),
                 _ => None,
             };
             out.push(Seen { resvg, chrome, rec, dom });
+        }
+        if !strangers.is_empty() {
+            return Err(format!("Chrome が、注ぎ込んでいない書体で描いた：{}", strangers.join("・")));
         }
         Ok((out, chrome.version.clone()))
     })
@@ -294,34 +354,34 @@ pub fn run_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> {
-    let cases: Vec<Case> =
-        crate::probe_m5_cases::cases().into_iter().filter(|c| filter.is_none_or(|f| c.name.contains(f))).collect();
+pub(crate) fn run(set: &Set, out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> {
+    let cases: Vec<Case> = (set.cases)().into_iter().filter(|c| filter.is_none_or(|f| c.name.contains(f))).collect();
     if cases.is_empty() {
         return Err("当てはまる試しがない".into());
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let imgs = root.join("local/decide/m5");
-    let work = root.join(format!("local/probe/work-m5-{}", std::process::id()));
+    let imgs = root.join("local/decide").join(set.id);
+    let work = root.join(format!("local/probe/work-{}-{}", set.id, std::process::id()));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let (seen, version) = draw(&cases, out, &work)?;
+    let (seen, version) = draw(set, &cases, out, &work)?;
     write_all(&cases, &seen, &imgs)?;
-    let mut md = format!(
-        "# M5 の照らし（試しの SVG）\n\n`cargo run -p sumie-tools --release -- probe --set m5` が作って描いた結果（m5-plan.md §7 の B 群）。\
-         resvg は Kura の設定の 0.48.1、Chrome は\nヘッドレス（{version}）。どちらも macOS のシステムの書体で描く（書体はこのリポジトリに入れない。結果は OS と\n\
-         Chrome の版に結びつく）。試しの SVG はこのリポジトリのために書いたもの（MIT OR Apache-2.0）。\n\n\
-         「書体」は使った書体と字形の数（Chrome は名前の順、resvg は置いた順）、「位置」は字ごとの始めの位置（Chrome は DOM の字、resvg は\n\
-         字形の原点）。「推奨」は、問いの推奨の描き方がどちらと同じか。\n"
-    );
-    for (q, title, note) in crate::probe_m5_cases::QUESTIONS {
+    // m6 は書体が決まっているので、箱と、測って決めた式（問いの説明）も表に載せる
+    let more = !set.faces.is_empty();
+    let mut md = set.head.replace("{version}", &version);
+    for (q, title, note) in set.questions {
         let group: Vec<(&Case, &Seen)> = cases.iter().zip(&seen).filter(|(c, _)| c.q == *q).collect();
         if group.is_empty() {
             continue;
         }
         sheet(&format!("{q}：{title}"), note, &group, &imgs, &imgs.join(format!("{q}.png")), &work.join("sheet"))?;
-        let _ = write!(
+        let _ = write!(md, "\n## {q} {title}\n\n");
+        if more && !note.is_empty() {
+            let _ = write!(md, "{note}\n\n");
+        }
+        let _ = writeln!(
             md,
-            "\n## {q} {title}\n\n| 試し | 何を見るか | 推奨 | resvg：書体 ｜ 位置 | Chrome：書体 ｜ 位置 |\n|---|---|---|---|---|\n"
+            "| 試し | 何を見るか | 推奨 | resvg：書体 ｜ 位置 | Chrome：書体 ｜ 位置{} |\n|---|---|---|---|---|",
+            if more { " ｜ 箱" } else { "" }
         );
         for (c, s) in group {
             let r = match &s.resvg {
@@ -333,9 +393,10 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
                 Rec::Resvg => "resvg",
                 Rec::Body(_) => "どちらとも違う",
             };
+            let boxes = if more { format!(" ｜ {}", dom_boxes(&s.dom)) } else { String::new() };
             let _ = writeln!(
                 md,
-                "| `{}` | {} | {rec} | {r} | {} ｜ {} |",
+                "| `{}` | {} | {rec} | {r} | {} ｜ {}{boxes} |",
                 c.name,
                 c.label.replace('|', "\\|"),
                 dom_fonts(&s.dom),
@@ -345,7 +406,7 @@ pub fn run(out: &Path, root: &Path, filter: Option<&str>) -> Result<(), String> 
     }
     let _ = std::fs::remove_dir_all(&work);
     if filter.is_some() {
-        let part = root.join("local/probe/m5-filter.md");
+        let part = root.join(format!("local/probe/{}-filter.md", set.id));
         std::fs::write(&part, md).map_err(|e| e.to_string())?;
         println!("{} を書いた（絞り込み）", part.display());
         return Ok(());

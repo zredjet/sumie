@@ -743,15 +743,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             return crate::probe_m5::run_dir(Path::new(d));
         }
         let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m5-probe"));
-        return crate::probe_m5::run(&out, &root, arg(args, "--filter"));
+        return crate::probe_m5::run(&crate::probe_m5::M5, &out, &root, arg(args, "--filter"));
+    }
+    if set == "m6" {
+        // M6 の照らし（文字の残り。m6-plan.md §5 の「C」の行）
+        let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join("tests/svg/m6-probe"));
+        return crate::probe_m5::run(&crate::probe_m6_cases::M6, &out, &root, arg(args, "--filter"));
     }
     if arg(args, "--filter").is_some() {
-        return Err("--filter は m3・m4・m5 の組だけで使える".into());
+        return Err("--filter は m3・m4・m5・m6 の組だけで使える".into());
     }
     let (list, default_out, title) = match set {
         "m1" => (probes(), "tests/svg/m1-probe", "# M1 の照らし（試しの SVG）"),
         "m2" => (crate::probe_m2::probes(), "tests/svg/m2-probe", "# M2 の照らし（試しの SVG）"),
-        other => return Err(format!("知らない組：{other}（m1・m2・m3・m4・m5）")),
+        other => return Err(format!("知らない組：{other}（m1・m2・m3・m4・m5・m6）")),
     };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join(default_out));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;

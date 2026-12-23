@@ -1633,6 +1633,7 @@ regenerate_renders`）が受け持つ。
 | `ot-diff` | 乱数の GDEF・GSUB・GPOS・`kern` の表を持つ書体を作り、OpenType の組版を、手元の本家の `hb-shape`（`--against harfrust` なら harfrust）と照らす。違いは、違いが残る間だけ小さくして出す。`--confirm` は、harfrust と違うもののうち `hb-shape` とも違うものだけを残す。`--direction`・`--against-direction` は `shape-diff` と同じ。`--own` で、sumie の代わりに harfrust か `hb-shape` を自分の側に置く |
 | `ot-max` | OpenType の組版が実際の書体で使う量（1 字あたりの歩数・持ち分に対する割合・計画の歩数・字形の伸び・時間）の最大を測る。乱数の字の並びと、記号や字のくり返しを、既定と端の座標で組む |
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
+| `probe --set m6` | M6 の単位 C が測った値の端の場合（`tests/svg/m6-probe/`。絵は `local/decide/m6/`）。`tests/fonts/resvg/` の書体だけを使い、resvg に渡して Chrome に注ぎ込む。Chrome がほかの書体で描いたら誤り |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 
 **Chrome の置き方**（ADR-236）：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。
