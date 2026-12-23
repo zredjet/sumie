@@ -8,8 +8,16 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+
 use super::*;
 use crate::budget::CANCEL_INTERVAL;
+use crate::cancel::Never;
+use crate::font::FaceNo;
+use crate::font::outline::{Fixed, Outlines, Scratch};
+use crate::font::set::{FontKey, FontSet, FontSource};
+use crate::limits::FontLimits;
+use crate::mem::MVec;
 use crate::text::tests::{Doc, budget};
 
 use Punct::{Middle, NarrowClose, NarrowOpen, None as No, WideClose, WideOpen};
@@ -283,4 +291,35 @@ fn short_classes_and_work() {
     assert!(work < 6_000 * 30 && b.max_spend() < CANCEL_INTERVAL, "{work}");
     let small = Budget::new(crate::error::Stage::Build, 1_000, u64::MAX, &crate::cancel::Never);
     assert!(trimmed(&small, &doc.input(), &[WideOpen; 3]).is_err());
+}
+
+/// 実際の書体（M PLUS 1p）の字形の箱を読んで分類するまで。この書体は `halt` を持たないので Chrome は詰めない：Chrome との照らしは
+/// [`ink_decides_stops`] の格子の方。
+#[test]
+fn classes_in_a_real_font() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/MPLUS1p-Regular.ttf");
+    let source = FontSource { key: FontKey([0; 32]), data: Arc::new(std::fs::read(file).unwrap()) };
+    let set = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
+    let b = budget();
+    let face = set.face(FaceNo(0)).unwrap();
+    let upem = f64::from(face.record().upem);
+    let outlines = Outlines::open(&b, face).unwrap().unwrap();
+    let mut scratch = Scratch::new(&b);
+    let mut read = |c: char| {
+        let g = face.glyph(&b, c).unwrap()?;
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        let drawn = outlines.draw(&b, &mut scratch, g, &mut Fixed, &mut verbs, &mut coords).unwrap();
+        let unit = |x: f64| (x * upem).round() as i32;
+        Some(ink(unit(drawn.bounds.x0), unit(drawn.bounds.x1), i32::from(face.advance(g).unwrap())))
+    };
+    // 箱そのもの（書体の `glyf` の点から、別の道具で読んだ値）
+    assert_eq!(read('、'), Some(ink(58, 319, 1000)));
+    assert_eq!(read('：'), Some(ink(453, 547, 1000)));
+    for (chars, want) in [("、。，．", WideClose), ("：；", Middle)] {
+        for c in chars.chars() {
+            assert_eq!(classify(c, read(c), false), want, "{c}");
+        }
+    }
+    // 引用符は欧文の幅の形
+    assert!(!wide_quotes([read('“'), read('‘')], [read('”'), read('’')]));
 }
