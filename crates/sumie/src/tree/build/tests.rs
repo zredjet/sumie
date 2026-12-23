@@ -8298,3 +8298,56 @@ fn only_the_sole_content_of_a_layer_is_marked() {
         assert_eq!(marks(&body), want, "{body}");
     }
 }
+
+/// `vi`・`vb` は、図形の属性でも要素の書字の向きで読む（500 × 300 の文書）。
+#[test]
+fn inline_units_in_shape_attributes() {
+    let x = |mode: &str, unit: &str| {
+        let t = build(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"300\"><line writing-mode=\"{mode}\" x1=\"10{unit}\" \
+             x2=\"90\" y1=\"5\" y2=\"9\" stroke=\"red\"/></svg>"
+        ))
+        .unwrap();
+        let n = t.nodes.as_slice()[0];
+        n.bounds.x0
+    };
+    let (v, h) = ("vertical-rl", "horizontal-tb");
+    assert_eq!((x(h, "vi"), x(h, "vb")), (x(h, "vw"), x(h, "vh")));
+    assert_eq!((x(v, "vi"), x(v, "vb")), (x(h, "vh"), x(h, "vw")));
+    assert!(x(h, "vw") != x(h, "vh"));
+}
+
+/// 型紙の印の符号は、並びを変えない（印を持つ木の値が版の中で変わらないように、足すのは末だけ）。
+#[test]
+fn later_codes_keep_their_order() {
+    use crate::error::Later::*;
+    let order = [
+        Gradient,
+        Pattern,
+        Opacity,
+        Clip,
+        Mask,
+        Blend,
+        Marker,
+        Viewport,
+        Filter,
+        TransformBox,
+        CssTransform,
+        BackgroundImage,
+        Supports,
+        DisplayContents,
+        WritingMode,
+        Text,
+        AatReorder,
+        TextPath,
+        TextDecoration,
+        Baseline,
+        VerticalText,
+        Direction,
+    ];
+    for (i, l) in order.into_iter().enumerate() {
+        assert_eq!(crate::tree::code_later(i as u8 + 1), Some(l));
+        assert_eq!(crate::tree::later_code(l), Some(i as u8 + 1));
+    }
+    assert_eq!(crate::tree::code_later(order.len() as u8 + 1), None);
+}

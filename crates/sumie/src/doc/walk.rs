@@ -918,9 +918,10 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             let Some(frame) = self.stack.get(i) else { break };
             let v = match d.xml.node(frame.node) {
                 // 1 つだけを見る段は、すぐ下の段と同じ要素
-                Some(a) if frame.single == 0 => {
+                Some(_) if frame.single == 0 => {
                     let specs = d.styles.of_in(frame.shadow, frame.node);
-                    text_values(&cx, &parent, specs, a, frame.node, Role::Outer, &frame.computed, i as u32, budget)?
+                    let attrs = d.styles.attrs.of(frame.node);
+                    text_values(&cx, &parent, specs, attrs, Role::Outer, &frame.computed, i as u32, budget)?
                 }
                 _ => parent,
             };
@@ -929,7 +930,8 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let parent = t.values.last().copied().unwrap_or(initial);
         let own = t.values.len() as u32;
         let specs = d.styles.of_in(item.shadow, item.node);
-        let values = text_values(&cx, &parent, specs, n, item.node, Role::Text, &item.computed, own, budget)?;
+        let attrs = d.styles.attrs.of(item.node);
+        let values = text_values(&cx, &parent, specs, attrs, Role::Text, &item.computed, own, budget)?;
         let owner = if values.adjust_from != 0 && values.adjust_owner != own {
             t.values.get(values.adjust_owner as usize).copied()
         } else {

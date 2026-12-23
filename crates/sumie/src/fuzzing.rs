@@ -4782,6 +4782,7 @@ pub enum FlowPart<'a> {
         text_length: f64,
         glyphs: bool,
         boxless: bool,
+        visible: bool,
     },
     /// 直前の要素の文字の値（名前と数）と、宣言のままの値・言語
     Value {
@@ -4803,22 +4804,59 @@ pub enum FlowPart<'a> {
         what: crate::error::Later,
         node: u32,
     },
+    /// 解けない長さがあった
+    Unsure,
 }
 
 /// 描く木の `text` を文書の順にたどり（use は展開する）、中の要素・値・字を `f` に渡す。
 pub fn text_flows(d: &crate::Document<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> Result<(), Error> {
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    flow_parts(d, &budget, f)
+    flow_parts(d, &budget, &core::cell::Cell::new(false), f)
 }
 
 /// [`text_flows`] の手間と確保の山（計測用）。
 pub fn text_flows_cost(d: &crate::Document<'_>) -> Result<(u64, u64), Error> {
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    flow_parts(d, &budget, &mut |_| {})?;
+    flow_parts(d, &budget, &core::cell::Cell::new(false), &mut |_| {})?;
     Ok((budget.work(), budget.peak()))
 }
 
-fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(FlowPart<'_>)) -> Result<(), Error> {
+/// たどりの結果の番号と範囲が合っているか：親は前の番号で、中の範囲は親の範囲の中・値と並びの番号が表の中・箱のある祖先が箱を
+/// 持つ・字は持ち主の範囲の中・`text` の範囲が字の全部。
+fn flow_holds(t: &crate::doc::textflow::TextFlow<'_>) -> bool {
+    let (elems, chars) = (t.elems.as_slice(), t.chars.as_slice());
+    let (values, styles, nums) = (t.values.len() as u32, t.styles.len() as u32, t.nums.len() as u32);
+    let whole = elems
+        .first()
+        .is_some_and(|e| e.parent == crate::xml::NONE && e.boxless == 0 && (e.from, e.to) == (0, chars.len() as u32));
+    whole
+        && elems.iter().enumerate().all(|(i, e)| {
+            let up = elems.get(e.parent as usize);
+            let owned = |v: &crate::style::text_values::TextValues| v.adjust_from == 0 || v.adjust_owner < values;
+            (i == 0 || ((e.parent as usize) < i && up.is_some_and(|u| u.from <= e.from && e.to <= u.to)))
+                && e.from <= e.to
+                && t.values.get(e.values as usize).is_some_and(owned)
+                && e.style < styles
+                && e.own_style < styles
+                && elems.get(e.boxed as usize).is_some_and(|b| b.boxless == 0)
+                && (e.boxed as usize == i) == (e.boxless == 0)
+                && [e.x, e.y, e.dx, e.dy, e.rotate].iter().all(|r| {
+                    r.from <= r.to && r.to <= nums && r.to.saturating_sub(r.from) <= e.to.saturating_sub(e.from)
+                })
+        })
+        && chars
+            .iter()
+            .enumerate()
+            .all(|(i, c)| elems.get(c.elem as usize).is_some_and(|e| (e.from as usize) <= i && i < e.to as usize))
+}
+
+/// 番号か範囲の崩れがあれば `bad` に印を付ける。
+fn flow_parts(
+    d: &crate::Document<'_>,
+    budget: &Budget<'_>,
+    bad: &core::cell::Cell<bool>,
+    f: &mut dyn FnMut(FlowPart<'_>),
+) -> Result<(), Error> {
     use crate::doc::textflow::{FlowIds, NumRange, text_flow};
     let ids = FlowIds::new();
     let start = core::cell::Cell::new(None);
@@ -4827,6 +4865,7 @@ fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(Fl
     crate::doc::walk::walk_build_text(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(d, item, &s, &ids, budget)?;
+        bad.set(bad.get() || !flow_holds(&t));
         f(FlowPart::Text { node: item.node });
         for e in t.elems.as_slice() {
             let of = |r: NumRange| t.nums.as_slice().get(r.from as usize..r.to as usize).unwrap_or(&[]);
@@ -4843,6 +4882,7 @@ fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(Fl
                 text_length: e.text_length,
                 glyphs: e.glyphs != 0,
                 boxless: e.boxless != 0,
+                visible: e.visible != 0,
             });
             let Some(v) = t.values.get(e.values as usize) else { continue };
             for (name, value) in [
@@ -4886,7 +4926,7 @@ fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(Fl
                     f(FlowPart::Raw { name, value: x.span.of(bufs.of(x.src)) });
                 }
             }
-            f(FlowPart::Raw { name: "lang", value: v.lang(&d.xml, d.input, budget)? });
+            f(FlowPart::Raw { name: "lang", value: v.lang(&d.xml, d.input) });
         }
         for c in t.chars.as_slice() {
             f(FlowPart::Char { c: c.c, elem: c.elem, first: c.first != 0 });
@@ -4894,40 +4934,28 @@ fn flow_parts(d: &crate::Document<'_>, budget: &Budget<'_>, f: &mut dyn FnMut(Fl
         if let Some((what, node)) = t.later {
             f(FlowPart::Later { what, node });
         }
+        if t.unsure {
+            f(FlowPart::Unsure);
+        }
         Ok(())
     })
 }
 
 /// 文字のたどりの勘定と形を確かめる（[`document_parse`] が、木の見積もりの通った文書で呼ぶ）：払いが中止の間隔を超えない・値が
-/// 有限・字の範囲が親の中・並びが字の数まで・同じ文書なら同じ手間。
+/// 有限・番号と範囲が合う（[`flow_holds`]）・同じ文書なら同じ手間。
 fn check_flows(d: &crate::Document<'_>, cancel: &dyn Cancel) -> Result<u64, &'static str> {
     // 展開の数は見積もりが抑えるが、`text` の写しごとに中をたどるので、ファズが長くならないよう手間を抑える
     const WORK: u64 = 1 << 26;
     let run = |bad: &core::cell::Cell<bool>| {
         let budget = Budget::new(Stage::Build, WORK, u64::MAX, cancel);
-        let sizes = core::cell::Cell::new((0u32, 0u32));
-        let r = flow_parts(d, &budget, &mut |p| match p {
-            FlowPart::Text { .. } => sizes.set((0, 0)),
-            FlowPart::Elem { parent, from, to, x, y, dx, dy, rotate, text_length, .. } => {
-                let (all, _) = sizes.get();
-                if parent.is_none() {
-                    sizes.set((to, 0));
-                }
-                let max = to.saturating_sub(from) as usize;
-                let lists = [x, y, dx, dy, rotate];
-                let ok = from <= to
-                    && (parent.is_none() || to <= all)
-                    && lists.iter().all(|l| l.len() <= max && l.iter().all(|v| v.is_finite()))
-                    && text_length.is_finite();
+        let r = flow_parts(d, &budget, bad, &mut |p| match p {
+            FlowPart::Elem { x, y, dx, dy, rotate, text_length, .. } => {
+                let ok =
+                    [x, y, dx, dy, rotate].iter().all(|l| l.iter().all(|v| v.is_finite())) && text_length.is_finite();
                 bad.set(bad.get() || !ok);
             }
             FlowPart::Value { value, .. } => bad.set(bad.get() || !value.is_finite()),
-            FlowPart::Char { .. } => {
-                let (all, n) = sizes.get();
-                sizes.set((all, n.saturating_add(1)));
-                bad.set(bad.get() || n >= all);
-            }
-            FlowPart::Raw { .. } | FlowPart::Later { .. } => {}
+            _ => {}
         });
         (r, budget.work(), budget.peak(), budget.over_released() || budget.max_spend() >= CANCEL_INTERVAL)
     };

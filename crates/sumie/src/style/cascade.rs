@@ -24,6 +24,7 @@ use crate::style::props::{
 };
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
 use crate::style::text;
+use crate::style::text_values::TextAttrTable;
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, NS_NONE, NS_SVG, Node, XmlDoc};
@@ -71,6 +72,8 @@ pub(crate) struct Styles {
     pub(crate) shadow: Shadow,
     /// 文字だけに効くプロパティ（[`TEXT_PROPS`]）と、まとめから分けた文字の長い名前を持つか（`text` の要素のある文書）
     pub(crate) text: bool,
+    /// 文字の段が読む属性の場所（`text` でなければ空）
+    pub(crate) attrs: TextAttrTable,
 }
 
 impl Styles {
@@ -80,6 +83,7 @@ impl Styles {
             .saturating_add(self.index.bytes())
             .saturating_add(self.warnings.bytes())
             .saturating_add(self.shadow.bytes())
+            .saturating_add(self.attrs.bytes())
     }
 
     /// 影の根 `root`（NONE なら文書）の文脈の、節の指定の値（部分木の外の節は文書のもの）。
@@ -425,6 +429,7 @@ pub(crate) fn cascade(
     exact.append_slice(out.specs.as_slice())?;
     let mut w: MVec<'_, Warn> = MVec::with_capacity(budget, out.warns.len())?;
     w.append_slice(out.warns.as_slice())?;
+    let attrs = if text { TextAttrTable::read(doc, input, budget)? } else { TextAttrTable::empty(budget) };
     Ok(Styles {
         specs: exact.freeze(),
         index: out.index.freeze(),
@@ -432,6 +437,7 @@ pub(crate) fn cascade(
         unsure: out.unsure,
         shadow: Shadow::empty(budget),
         text,
+        attrs,
     })
 }
 

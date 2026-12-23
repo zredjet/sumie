@@ -27,6 +27,8 @@ struct Flow {
     styles: Vec<Computed>,
     nums: Vec<f64>,
     later: Option<Later>,
+    /// `later` の節の名前
+    later_at: String,
     unsure: bool,
     lang: Vec<String>,
 }
@@ -53,7 +55,7 @@ fn flows(svg: &str) -> Vec<Flow> {
         let mut lang = Vec::new();
         for e in t.elems.as_slice() {
             let v = t.values.get(e.values as usize).unwrap();
-            lang.push(String::from_utf8(v.lang(&d.xml, d.input, &b)?.to_vec()).unwrap());
+            lang.push(String::from_utf8(v.lang(&d.xml, d.input).to_vec()).unwrap());
         }
         out.push(Flow {
             text: t.chars.as_slice().iter().map(|c| c.c).collect(),
@@ -64,6 +66,9 @@ fn flows(svg: &str) -> Vec<Flow> {
             styles: t.styles.as_slice().to_vec(),
             nums: t.nums.as_slice().to_vec(),
             later: t.later.map(|l| l.0),
+            later_at: t.later.map_or(String::new(), |l| {
+                String::from_utf8(d.xml.node(l.1).unwrap().local.of(d.input).to_vec()).unwrap()
+            }),
             unsure: t.unsure,
             lang,
         });
@@ -151,7 +156,7 @@ fn white_space_does_not_reach_text_by_inheritance() {
         // CSS が勝つ
         (format!("<text xml:space='preserve' style='white-space:normal'>{T}</text>"), false),
         (format!("<text xml:space='preserve' style='white-space:nowrap'>{T}</text>"), false),
-        // 属性の white-space は効く（表示の属性）が、祖先のものは届かない
+        // 祖先のものは、CSS でも `xml:space` でも届かない（`white-space` の属性はない）
         (format!("<g xml:space='preserve'><text>{T}</text></g>"), false),
         (format!("<g style='white-space:pre'><text>{T}</text></g>"), false),
         (format!("<g style='white-space:pre'><text style='white-space:inherit'>{T}</text></g>"), true),
@@ -311,6 +316,22 @@ fn position_lists() {
     assert!(!f.unsure);
     assert_eq!((f.list(f.elems[0].y), f.list(f.elems[0].dy)), (&[50.0][..], &[20.0][..]));
     assert_eq!(f.list(f.elems[0].dx), [20.0, 1.0]);
+    // 縦の % は高さ、lh は要素の行の高さ、vi・vb は要素の書字の向き
+    let f = one("<text dy='10%' y='1lh' x='10vi 10vb' style='line-height:3'>ab</text>");
+    assert_eq!((f.list(f.elems[0].dy), f.list(f.elems[0].y)), (&[10.0][..], &[60.0][..]));
+    assert_eq!(f.list(f.elems[0].x), [20.0, 10.0]);
+    let f = one("<text writing-mode='vertical-rl' x='10vi 10vb'>ab</text>");
+    assert_eq!(f.list(f.elems[0].x), [10.0, 20.0]);
+    // `textPath` は `textLength` だけが効く
+    let f = one(
+        "<text x='1'>a<textPath href='#p' x='30' y='1' dx='4' dy='2' rotate='20' textLength='9'>b</textPath></text>",
+    );
+    let e = &f.elems[1];
+    assert!([e.x, e.y, e.dx, e.dy, e.rotate].iter().all(|&r| f.list(r).is_empty()) && e.text_length == 9.0);
+    // 大きさの決まらない文書の vw は解けない
+    let f = flows("<svg xmlns='http://www.w3.org/2000/svg'><text x='10vw' y='5'>a</text><text x='5'>a</text></svg>");
+    assert_eq!((f[0].unsure, f[0].list(f[0].elems[0].x), f[0].list(f[0].elems[0].y)), (true, &[][..], &[5.0][..]));
+    assert!(!f[1].unsure);
     // em は要素の大きさ。字のない要素は読まない。文字の中の a と箱のない tspan の並びは効かない
     let f = one("<text>a<tspan font-size='5' x='1em 2 3'>b</tspan><tspan x='9'/><a x='7' rotate='1'>c</a>\
                  <tspan style='display:contents' x='8' textLength='5'>d</tspan></text>");
@@ -358,11 +379,12 @@ fn text_length() {
 #[test]
 fn trailing_space_cuts_the_lists() {
     let f = one(
-        "<text x='1 2 3' rotate='1 2'>a<tspan x='5 6' dy='1' textLength='9' lengthAdjust='spacingAndGlyphs'> </tspan></text>",
+        "<text x='1 2 3' y='1 2' dx='1 2' dy='1 2' rotate='1 2'>a<tspan x='5 6' dy='1' textLength='9' lengthAdjust='spacingAndGlyphs'> </tspan></text>",
     );
     assert_eq!((f.text.as_str(), f.elems.len()), ("a", 2));
     let (t, e) = (f.elems[0], f.elems[1]);
     assert_eq!((t.from, t.to, f.list(t.x), f.list(t.rotate)), (0, 1, &[1.0][..], &[1.0][..]));
+    assert!([t.y, t.dx, t.dy].iter().all(|&r| f.list(r) == [1.0]));
     assert_eq!((e.from, e.to, e.x.from == e.x.to, e.dy.from == e.dy.to), (1, 1, true, true));
     assert_eq!((e.text_length, e.glyphs), (0.0, 0));
 }
@@ -432,6 +454,30 @@ fn text_transform() {
         ("<tspan display='none'>a</tspan>b", "B"),
         ("a <tspan>b</tspan>", "A B"),
         ("HELLO", "HELLO"),
+        // 節の頭は、直前に出した字が文字なら語の続き、ほかなら語の頭
+        ("1<tspan>st</tspan>", "1St"),
+        ("H<tspan>2</tspan><tspan>o</tspan>", "H2O"),
+        ("l’<tspan>été</tspan> don'<!-- -->t", "L’Été Don'T"),
+        ("1<desc/>b a<tspan/>b _<tspan>b</tspan>", "1B Ab _B"),
+        ("東京<tspan>tower</tspan> 東京tower", "東京tower 東京Tower"),
+        ("カ<tspan>a</tspan> 한<tspan>a</tspan> ʼ<tspan>b</tspan>", "カa 한a ʼb"),
+        ("\u{20000}<tspan>a</tspan> \u{1b001}<tspan>a</tspan>", "\u{20000}A \u{1b001}A"),
+        ("\u{10400}<tspan>a</tspan> e\u{301}<tspan>a</tspan>", "\u{10400}a E\u{301}A"),
+        (
+            "\u{10140}<tspan>a</tspan> Ⅷ<tspan>a</tspan> \u{1f170}<tspan>a</tspan> ⓐ<tspan>a</tspan> \u{11700}<tspan>a</tspan>",
+            "\u{10140}a ⅧA \u{1f170}a ⒶA \u{11700}A",
+        ),
+        // 字母と注音は語をつなぎ、西夏文字と補助の漢字は切る
+        ("\u{1100}a ㄱa ㄅa", "\u{1100}a ㄱa ㄅa"),
+        ("\u{17000}a \u{20000}a a\u{17000}", "\u{17000}A \u{20000}A A\u{17000}"),
+        // 前の字に付く字
+        ("a\u{ff9e}b \u{ff9e}b a\u{1f3fb}b", "A\u{ff9e}b \u{ff9e}B A\u{1f3fb}b"),
+        ("か\u{3099}b a\u{3099}b", "か\u{3099}B A\u{3099}b"),
+        // 桁の区切り・語の中の約物
+        ("a\u{202f}b \u{202f}b a\u{66b}b", "A\u{202f}b \u{202f}B A\u{66b}b"),
+        ("ա՚ա ՚ա a\u{fe13}b \u{fe13}b", "Ա՚ա ՚Ա A\u{fe13}b \u{fe13}B"),
+        // 修飾の字と記号
+        ("ˆb aˆb ˂b a˂b ˘b a˘b ⓐb", "ˆB Aˆb ˂b A˂b ˘B A˘B Ⓐb"),
     ] {
         assert_eq!(t("capitalize", body), want, "{body}");
     }
@@ -440,6 +486,9 @@ fn text_transform() {
         ("ΟΔΟΣ ΣΑ", "οδος σα"),
         ("Σ ΑΣ. ΑΣ.Α Α\u{301}Σ\u{301} 1Σ", "σ ας. ασ.α α\u{301}ς\u{301} 1σ"),
         ("ΑΣ<tspan>Α</tspan>", "αςα"),
+        ("Α Σ Α\tΣ", "α σ α σ"),
+        ("ⅯΣ ⓂΣ ªΣ ʰΣ", "ⅿς ⓜς ªς ʰσ"),
+        ("ΑΣⅯ ΑΣ'ª", "ασⅿ ασ'ª"),
         ("İ", "i\u{307}"),
     ] {
         assert_eq!(t("lowercase", body), want, "{body}");
@@ -516,6 +565,135 @@ fn wide_words() {
     assert_eq!(f.v(2).bidi, 0);
 }
 
+/// どの値も、祖先のものを受け継ぎ、`initial` で初期の値に戻る（受け継がないものは `inherit` のときだけ写す）。
+#[test]
+fn every_value_inherits_and_resets() {
+    let mut decls = vec![
+        ("font-weight", "700"),
+        ("font-stretch", "condensed"),
+        ("font-style", "italic"),
+        ("font-style", "oblique 20deg"),
+        ("font-family", "\"A\""),
+        ("font-feature-settings", "\"smcp\""),
+        ("font-variation-settings", "\"wght\" 5"),
+        ("font-size-adjust", "0.5"),
+        ("font-size-adjust", "cap-height 1"),
+        ("font-size-adjust", "from-font"),
+        ("letter-spacing", "3px"),
+        ("letter-spacing", "10%"),
+        ("word-spacing", "3px"),
+        ("word-spacing", "10%"),
+        ("font-variant-caps", "small-caps"),
+        ("font-variant-ligatures", "none"),
+        ("font-variant-numeric", "ordinal"),
+        ("font-variant-east-asian", "ruby"),
+        ("font-variant-position", "sub"),
+        ("font-synthesis-weight", "none"),
+        ("font-synthesis-style", "none"),
+        ("font-synthesis-small-caps", "none"),
+        ("font-optical-sizing", "none"),
+        ("font-kerning", "none"),
+        ("text-spacing-trim", "space-all"),
+        ("text-rendering", "optimizeSpeed"),
+        ("text-anchor", "middle"),
+        ("direction", "rtl"),
+        ("text-transform", "uppercase"),
+        ("dominant-baseline", "middle"),
+    ];
+    let inherited = decls.len();
+    decls.extend([("unicode-bidi", "embed"), ("alignment-baseline", "middle"), ("baseline-shift", "5px")]);
+    for (i, (name, value)) in decls.into_iter().enumerate() {
+        let of = |v: &str| format!("<text style='{name}:{v}'>a</text>");
+        let all = doc(&format!(
+            "<text>a</text><g style='{name}:{value}'><text>a</text>{}{}{}{}</g>",
+            of("initial"),
+            of("inherit"),
+            of("unset"),
+            of("revert")
+        ));
+        let v: Vec<TextValues> = all.iter().map(|f| *f.v(0)).collect();
+        assert!(v[0] == v[2] && v[0] != v[3], "{name}: {value}");
+        let plain = if i < inherited { v[3] } else { v[0] };
+        assert!(v[1] == plain && v[4] == plain && v[5] == plain, "{name}: {value}");
+    }
+}
+
+/// 宣言から読む値（言葉の番号・数）。
+#[test]
+fn values_read_from_declarations() {
+    let v = |decl: &str| *one(&format!("<text style='{decl}'>a</text>")).v(0);
+    for (i, w) in ["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"].iter().enumerate() {
+        assert_eq!(usize::from(v(&format!("text-rendering:{w}")).rendering), i, "{w}");
+    }
+    for (w, n) in [
+        ("normal", 0),
+        ("embed", 1),
+        ("isolate", 2),
+        ("bidi-override", 3),
+        ("isolate-override", 4),
+        ("plaintext", 5),
+        ("-webkit-isolate", 2),
+        ("-webkit-isolate-override", 4),
+        ("-webkit-plaintext", 5),
+    ] {
+        assert_eq!(v(&format!("unicode-bidi:{w}")).bidi, n, "{w}");
+    }
+    for (w, n) in [
+        ("ultra-condensed", 50.0),
+        ("extra-condensed", 62.5),
+        ("condensed", 75.0),
+        ("semi-condensed", 87.5),
+        ("normal", 100.0),
+        ("semi-expanded", 112.5),
+        ("expanded", 125.0),
+        ("extra-expanded", 150.0),
+        ("ultra-expanded", 200.0),
+        ("33%", 33.0),
+    ] {
+        assert_eq!(v(&format!("font-stretch:{w}")).stretch, n, "{w}");
+    }
+    for (w, slant, angle) in [
+        ("normal", 0, 0.0),
+        ("italic", SLANT_ITALIC, 0.0),
+        ("oblique", SLANT_OBLIQUE, 14.0),
+        ("oblique 0deg", 0, 0.0),
+        ("oblique -20deg", SLANT_OBLIQUE, -20.0),
+    ] {
+        assert_eq!((v(&format!("font-style:{w}")).slant, v(&format!("font-style:{w}")).angle), (slant, angle), "{w}");
+    }
+    for (w, anchor) in [("start", 0), ("middle", 1), ("end", ANCHOR_END)] {
+        assert_eq!(v(&format!("text-anchor:{w}")).anchor, anchor, "{w}");
+    }
+    for (w, kern) in [("auto", 0), ("normal", 1), ("none", KERN_NONE)] {
+        assert_eq!(v(&format!("font-kerning:{w}")).kerning, kern, "{w}");
+    }
+    let x = v("font-synthesis-weight:none");
+    let y = v("font-synthesis-style:none");
+    let z = v("font-synthesis-small-caps:none");
+    assert_eq!((x.synth, y.synth, z.synth, x.optical), ([0, 1, 1], [1, 0, 1], [1, 1, 0], 1));
+    let x =
+        v("font-variant:small-caps none lining-nums ruby sub;font-optical-sizing:none;text-spacing-trim:trim-start");
+    assert_eq!(x.variant, crate::style::text::VariantSet::default(), "font-variant の none は単独だけ");
+    assert_eq!((x.optical, x.trim), (0, crate::style::text::TRIM_START));
+    let x = v("font-variant:all-small-caps no-contextual lining-nums ruby sub").variant;
+    use crate::style::text as t;
+    let ligatures = t::LIG_OFF << t::LIG_CONTEXTUAL;
+    assert_eq!((x.caps, x.ligatures, x.numeric), (t::CAPS_ALL_SMALL, ligatures, t::NUM_LINING));
+    assert_eq!((x.east_asian, x.position), (t::EA_RUBY, t::POS_SUB));
+    let metrics: Vec<u8> = ["none", "0.5", "cap-height .5", "ch-width .5", "ic-width .5", "ic-height .5"]
+        .iter()
+        .map(|w| v(&format!("font-size-adjust:{w}")).adjust_metric)
+        .collect();
+    let mut kinds = metrics.clone();
+    kinds.dedup();
+    assert_eq!(kinds.len(), 6, "{metrics:?}");
+    // 長さ：`style` 属性は単位のない数も受ける。em は自分の大きさ、vi は自分の書字の向き
+    assert_eq!((v("letter-spacing:3").letter_spacing(), v("word-spacing:-3").word_spacing()), (3.0, -3.0));
+    let x = v("font-size:10px;letter-spacing:2em;word-spacing:10vi");
+    assert_eq!((x.letter_spacing(), x.word_spacing()), (20.0, 20.0));
+    assert_eq!(v("writing-mode:vertical-rl;letter-spacing:10vi").letter_spacing(), 10.0);
+}
+
 /// `font-size-adjust: from-font` は、書いた要素の値の番号を指す（書いた要素の書体で数に直してから受け継ぐ）。
 #[test]
 fn from_font_points_at_its_element() {
@@ -530,6 +708,8 @@ fn from_font_points_at_its_element() {
     let f = one("<text>a<tspan style='font-size-adjust:from-font'>b<tspan>c</tspan></tspan></text>");
     let own = f.elems[1].values;
     assert_eq!((f.v(0).adjust_from, f.v(1).adjust_owner, f.v(2).adjust_owner), (0, own, own));
+    let f = one("<g><g><text style='font-size-adjust:from-font'>a</text></g></g>");
+    assert_eq!((f.values.len(), f.v(0).adjust_from, f.v(0).adjust_owner), (1, 1, 0));
     let f = one("<g style='font-size-adjust:from-font'><text style='font-size-adjust:0.5'>a</text></g>");
     assert_eq!((f.values.len(), f.v(0).adjust, f.v(0).adjust_from), (1, 0.5, 0));
 }
@@ -545,6 +725,15 @@ fn display_contents_uses_the_box_above() {
     // 中の要素は、箱のない要素から受け継ぐ
     assert!(style(2).fill != style(0).fill && style(2).opacity == 1.0);
     assert_eq!(f.list(f.elems[2].x), [5.0]);
+    // 可視だけは、箱のない要素のもの
+    let f = one(
+        "<text visibility='hidden'>a<tspan style='display:contents;visibility:visible'>b<tspan>c</tspan></tspan></text>",
+    );
+    assert_eq!(f.elems.iter().map(|e| e.visible).collect::<Vec<_>>(), [0, 1, 1]);
+    let f = one(
+        "<text>a<tspan style='display:contents;visibility:hidden'>b</tspan><tspan visibility='hidden'>c</tspan></text>",
+    );
+    assert_eq!(f.elems.iter().map(|e| e.visible).collect::<Vec<_>>(), [1, 0, 0]);
 }
 
 /// M6 の機能の印：絵の変わるものだけ（Chrome 159 で絵を比べた）。
@@ -575,16 +764,67 @@ fn later_features() {
         ("<text>a<tspan baseline-shift='10%'>b</tspan></text>", Some(Later::Baseline)),
         ("<text>a<a baseline-shift='5'>b</a></text>", Some(Later::Baseline)),
         ("<text>a<tspan style='display:contents;baseline-shift:5px'>b</tspan></text>", None),
-        ("<text>a<tspan style='display:contents;dominant-baseline:middle'>b</tspan></text>", Some(Later::Baseline)),
+        // 箱のない要素の線と基準線は、直の字には効かない。基準線は中の要素が受け継ぐ
+        ("<text>a<tspan style='display:contents;dominant-baseline:middle'>b</tspan></text>", None),
+        (
+            "<text>a<tspan style='display:contents;dominant-baseline:middle'><tspan>b</tspan></tspan></text>",
+            Some(Later::Baseline),
+        ),
+        ("<text>a<tspan style='display:contents;text-decoration:underline'>b<tspan>c</tspan></tspan></text>", None),
+        (
+            "<text visibility='hidden' text-decoration='underline'>a\
+             <tspan style='display:contents;visibility:visible'>b</tspan></text>",
+            Some(Later::TextDecoration),
+        ),
+        (
+            "<text visibility='hidden' dominant-baseline='hanging'>a\
+             <tspan style='display:contents;visibility:visible'>b</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        (
+            "<text dominant-baseline='middle'><tspan style='display:contents;dominant-baseline:alphabetic'>b</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        // 中の `auto` は `text` の基準線に従う（途中の tspan のものではない）
+        ("<text dominant-baseline='hanging'><tspan dominant-baseline='auto'>a</tspan></text>", Some(Later::Baseline)),
+        (
+            "<text dominant-baseline='hanging'><tspan style='dominant-baseline:initial'>a</tspan></text>",
+            Some(Later::Baseline),
+        ),
+        (
+            "<text dominant-baseline='hanging'><tspan dominant-baseline='alphabetic'>\
+             <tspan dominant-baseline='auto'>a</tspan></tspan></text>",
+            Some(Later::Baseline),
+        ),
+        ("<text dominant-baseline='hanging'><tspan dominant-baseline='alphabetic'>a</tspan></text>", None),
+        ("<text>a<tspan dominant-baseline='hanging'><tspan dominant-baseline='auto'>b</tspan></tspan></text>", None),
         ("<g writing-mode='tb'><text>a</text></g>", Some(Later::VerticalText)),
         ("<text writing-mode='vertical-rl' visibility='hidden'>a</text>", Some(Later::VerticalText)),
         ("<text writing-mode='rl'>a</text>", None),
         ("<text direction='rtl'>a</text>", Some(Later::Direction)),
         ("<text unicode-bidi='bidi-override'>a</text>", None),
         ("<text direction='rtl'> </text>", None),
+        // 段落の向きと、行の中に作った右から左の部分は、中の字の値に依らない
+        ("<text direction='rtl'><tspan direction='ltr'>a</tspan></text>", Some(Later::Direction)),
+        ("<text writing-mode='tb'><tspan writing-mode='lr'>a</tspan></text>", Some(Later::VerticalText)),
+        (
+            "<text><tspan style='direction:rtl;unicode-bidi:embed'><tspan direction='ltr'>a</tspan></tspan></text>",
+            Some(Later::Direction),
+        ),
+        ("<text><tspan style='direction:rtl'><tspan direction='ltr'>a</tspan></tspan></text>", None),
+        (
+            "<text><tspan style='display:contents;direction:rtl;unicode-bidi:embed'>\
+             <tspan direction='ltr'>a</tspan></tspan></text>",
+            None,
+        ),
+        ("<text>a<tspan style='direction:rtl;unicode-bidi:embed'/></text>", None),
     ] {
         assert_eq!(one(body).later, want, "{body}");
     }
+    // 印の要素は、その機能を使う最初の字の要素
+    let f = one("<text>a<tspan>b</tspan><a baseline-shift='5'>c</a><tspan baseline-shift='5'>d</tspan></text>");
+    assert_eq!(f.later_at, "a");
+    assert_eq!(one("<text direction='rtl'><tspan>a</tspan></text>").later_at, "text");
 }
 
 /// `use` で写した文字：受け継ぎは使う側から（言語も。ADR-225）。
@@ -596,6 +836,10 @@ fn text_in_use() {
     assert_eq!((all[0].text.as_str(), &all[0].lang[..]), ("a b", &["ja".to_string(), "de".to_string()][..]));
     assert_eq!((all[0].v(0).weight, all[1].v(0).weight), (300.0, 400.0));
     assert_eq!(all[1].lang, ["", "de"]);
+    // `use` に書いた相対の値は 1 度だけ効く
+    let all = doc("<defs><text id='t'>a</text><g id='g'><text>a</text></g></defs>\
+         <use href='#t' font-weight='bolder'/><g font-weight='300'><use href='#g' font-weight='bolder'/></g>");
+    assert_eq!(all.iter().map(|f| f.v(0).weight).collect::<Vec<_>>(), [700.0, 400.0]);
 }
 
 /// 深い入れ子・長い文・たくさんの並びでも、払いが中止の間隔を超えず、手間が大きさに比例する。
@@ -614,7 +858,9 @@ fn work_is_linear() {
         b.work()
     };
     let doc = |body: String| format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{body}</svg>");
-    let shapes: [&dyn Fn(usize) -> String; 6] = [
+    let attrs = |n: usize| (0..n).map(|i| format!("a{i}='' ")).collect::<String>();
+    let used = |n: usize| "<use href='#t'/>".repeat(n);
+    let shapes: [&dyn Fn(usize) -> String; 11] = [
         &|n| doc(format!("<text>{}</text>", "a ".repeat(n))),
         &|n| doc(format!("<text>{}</text>", " ".repeat(n))),
         &|n| doc(format!("<text x='{}'>a</text>", "1 ".repeat(n))),
@@ -622,6 +868,17 @@ fn work_is_linear() {
         &|n| doc(format!("<text style='text-transform:lowercase'>{}</text>", "ΑΣ'".repeat(n))),
         // 後ろの字を探す所：`Σ` と飛ばす字だけの並び
         &|n| doc(format!("<text style='text-transform:lowercase'>Α{}</text>", "Σ''''".repeat(n))),
+        // 属性の多い要素と、たくさんの文字の節・要素・`use` の写し
+        &|n| {
+            doc(format!("<text {}lang='tr' style='text-transform:uppercase'>{}</text>", attrs(n), "a<!---->".repeat(n)))
+        },
+        &|n| {
+            doc(format!("<g {}lang='tr' style='text-transform:uppercase'>{}</g>", attrs(n), "<text>a</text>".repeat(n)))
+        },
+        &|n| doc(format!("<defs><g id='t' {}><text>a</text></g></defs>{}", attrs(n), used(n))),
+        &|n| doc(format!("<defs><text id='t' {}x='1'>a</text></defs>{}", attrs(n), used(n))),
+        // 描かない要素
+        &|n| doc(format!("<text>a{}</text>", "<tspan display='none'/>".repeat(n))),
     ];
     for (i, f) in shapes.iter().enumerate() {
         let (a, b) = (work(&f(1000)), work(&f(4000)));

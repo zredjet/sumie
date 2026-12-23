@@ -665,6 +665,8 @@ pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) 
 pub(crate) const UNICODE_CASE: u64 = 40;
 /// 要素 1 つの文字の計算した値の、宣言の数に依らない分（親の値の写しと、言語・空白の決まり）。
 pub(crate) const TEXT_VALUES: u64 = 64;
+/// `text` の中の要素 1 つの、計算した値（`style::computed::compute`）の宣言の数に依らない分（描かない要素でも払う）。
+pub(crate) const TEXT_ELEM: u64 = 160;
 /// 文字の節の字 1 つを読む手間（符号の解き・空白のまとめ・語の境の状態）。
 pub(crate) const TEXT_CHAR: u64 = 16;
 /// 計算した値を、親のものと最後に置いたものの 2 つと比べて使い回す手間。

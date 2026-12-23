@@ -19,22 +19,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}：{e}"))?;
     let doc = sumie::parse(&data, &opts, &sumie::Never).map_err(|e| format!("{e:?}"))?;
     let nums = |v: &[f64]| format!("[{}]", v.iter().map(f64::to_string).collect::<Vec<_>>().join(","));
-    // `text` ごとの（要素, 字の符号位置と要素と節の頭か, 印）
-    let mut texts: Vec<(Vec<String>, Vec<String>, String)> = Vec::new();
+    // `text` ごとの（要素, 字の符号位置と要素と節の頭か, 印, 解けない長さがあったか）
+    let mut texts: Vec<(Vec<String>, Vec<String>, String, bool)> = Vec::new();
     text_flows(&doc, &mut |p| {
         if matches!(p, FlowPart::Text { .. }) {
-            texts.push((Vec::new(), Vec::new(), "null".into()));
+            texts.push((Vec::new(), Vec::new(), "null".into(), false));
         }
-        let Some((elems, chars, later)) = texts.last_mut() else { return };
+        let Some((elems, chars, later, unsure)) = texts.last_mut() else { return };
         match p {
             FlowPart::Text { .. } => {}
-            FlowPart::Elem { parent, local, from, to, x, y, dx, dy, rotate, text_length, glyphs, boxless } => {
+            FlowPart::Elem { parent, local, from, to, x, y, dx, dy, rotate, text_length, glyphs, boxless, visible } => {
                 let parent = parent.map_or("null".into(), |p| p.to_string());
                 let lists = [("x", x), ("y", y), ("dx", dx), ("dy", dy), ("rotate", rotate)];
                 let lists: String = lists.iter().map(|(k, v)| format!("\"{k}\":{},", nums(v))).collect();
                 elems.push(format!(
                     "\"local\":{},\"parent\":{parent},\"from\":{from},\"to\":{to},{lists}\"textLength\":{text_length},\
-                     \"glyphs\":{glyphs},\"boxless\":{boxless}",
+                     \"glyphs\":{glyphs},\"boxless\":{boxless},\"visible\":{visible}",
                     quote(&String::from_utf8_lossy(local)),
                 ));
             }
@@ -50,15 +50,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             FlowPart::Char { c, elem, first } => chars.push(format!("[{},{elem},{}]", c as u32, u8::from(first))),
             FlowPart::Later { what, .. } => *later = quote(&format!("{what:?}")),
+            FlowPart::Unsure => *unsure = true,
         }
     })
     .map_err(|e| format!("{e:?}"))?;
     let texts: Vec<String> = texts
         .iter()
-        .map(|(elems, chars, later)| {
+        .map(|(elems, chars, later, unsure)| {
             let elems: Vec<String> = elems.iter().map(|e| format!("{{{e}}}")).collect();
             let (n, chars) = (chars.len(), chars.join(","));
-            format!("{{\"n\":{n},\"later\":{later},\"elems\":[{}],\"chars\":[{chars}]}}", elems.join(","))
+            format!(
+                "{{\"n\":{n},\"later\":{later},\"unsure\":{unsure},\"elems\":[{}],\"chars\":[{chars}]}}",
+                elems.join(",")
+            )
         })
         .collect();
     println!("{{\"texts\":[{}]}}", texts.join(","));

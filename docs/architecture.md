@@ -385,9 +385,14 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   （`FlowChar`：符号位置・要素・文字の節の頭か）、要素の並び（`FlowElem`：字の範囲・`x`・`y`・`dx`・`dy`・`rotate` の並び・
   `textLength`・計算した値の番号）、計算した値の表を得る。空白のまとめ（要素の境をまたぐ）・`text-transform`・長さの解きは
   ここまでに済ませ、位置を字に割り当てる仕事は L が持つ。M6 の機能（textPath・装飾・基線・縦書き・右から左）は
-  `TextFlow::later` に印を残すだけで、断るのは木を作る段。1 つの `text` の仕事は中身の節と字の数に比例する
+  `TextFlow::later` に印を残すだけで、断るのは木を作る段。大きさの決まらない文書の vw などの解けない長さは `TextFlow::unsure` に
+  印を残し、変形の解けない要素と同じに断る。箱のない `tspan`（`display: contents`）の直の字は、塗り・線・不透明度・飾りの線・基準線を
+  箱のある祖先から（`FlowElem::style`・`boxed`）、可視とほかの文字の値を自分から取る（`FlowElem::visible`・`values`）。
+  1 つの `text` の仕事は、中身の節・字・位置の並び・指定の値のバイトの数に比例する（`use` の写しは、写しごとに同じだけかかる）。
+  文字の段が読む属性（`lang`・`xml:space`・位置の並びなど）の場所は、カスケードのあとに文書で 1 度だけ集める
+  （`style::text_values::TextAttrTable`。写しや字の節の数だけ属性をなめ直さない）
 - 型紙の中の `text` の写しの上限のために、読む段の重みに「文字の節の数 ＋ `text` の中の tspan と `a` の数 ＋ 1」を持つ
-  （`Weights` の `text_parts`）
+  （`doc::weights::text_parts`）
 - ここまでで `estimate_build` が返せる：展開の数・文字の数（とフォントの索引から決まる組版の手間の上限。§7.1）・パスの量
 
 ### 4.4 木（段 4）

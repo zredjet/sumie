@@ -5,7 +5,7 @@
 //!
 //! - 長さの決まらない値（書体の並び・feature・軸）は、宣言の場所（[`TextDecl`]）のまま持つ。読むのは組版の前（`style::text` の口）
 //! - 字の間・語の間の % は割合のまま受け継ぎ、使う要素の文字の大きさで解く（[`TextValues::letter_spacing`]。B10。Chrome と同じ）
-//! - 言語は、いちばん近い `xml:lang` か `lang` を書いた要素の番号（同じ要素に両方あれば `xml:lang`。空なら言語なし）
+//! - 言語は、いちばん近い `xml:lang` か `lang` の属性の番号（同じ要素に両方あれば `xml:lang`。空なら言語なし）
 //! - 空白の扱いだけは要素の種類（[`Role`]）で決まりが違う：`text` は親から受け継がず、`xml:space` か `collapse` に戻る（Chrome の既定の
 //!   規則。CSS の `white-space` が勝つ）。`xml:space` が効くのは `text` と `tspan` だけ
 
@@ -13,14 +13,14 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, ident_is};
 use crate::error::Error;
-use crate::mem::Plain;
+use crate::mem::{Frozen, MVec, Plain};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
 use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, unitless_of, upright};
 use crate::style::props::{FONT_STRETCH, PROPS, PropertyId, TEXT_PROPS, lookup, prop};
 use crate::style::text::{self, TRANSFORM_NONE, TRIM_NORMAL, VariantSet, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
 use crate::values::{Unit, Values};
 use crate::xml::lex::Span;
-use crate::xml::{NONE, NS_NONE, NS_XML, Node, XmlDoc};
+use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XML, Node, XmlDoc};
 
 /// 宣言の場所（置き場 `src` の中の範囲）。`set` が 0 なら初期の値。
 #[repr(C)]
@@ -79,9 +79,8 @@ pub(crate) struct TextValues {
     word: f64,
     /// `font-size-adjust: from-font` を書いた要素（値を持つ並びの中の番号。書いた要素の書体で数に直してから受け継ぐ）
     pub(crate) adjust_owner: u32,
-    /// 言語を書いた要素（節の番号。なければ NONE）と、`xml:lang` か
-    pub(crate) lang_node: u32,
-    pub(crate) lang_xml: u8,
+    /// 言語を書いた属性（`XmlDoc::attrs` の番号。なければ NONE）
+    lang_at: u32,
     letter_pct: u8,
     word_pct: u8,
     /// [`SLANT_NORMAL`] など
@@ -117,6 +116,8 @@ pub(crate) struct TextValues {
     /// 基準線の動く印（[`BASE_DOMINANT`] など）と、受け継がない 2 つの自分の値
     pub(crate) baseline: u8,
     base_own: u8,
+    /// `text` 自身の `dominant-baseline` が基準線を動かすか（中の `auto` は `text` の基準線に従う。`text` の外では 0）
+    base_text: u8,
     /// 縦書きか（[`Computed::vertical`] と同じ）
     pub(crate) vertical: u8,
     pad: [u8; 1],
@@ -139,8 +140,7 @@ impl TextValues {
             letter: 0.0,
             word: 0.0,
             adjust_owner: NONE,
-            lang_node: NONE,
-            lang_xml: 0,
+            lang_at: NONE,
             letter_pct: 0,
             word_pct: 0,
             slant: SLANT_NORMAL,
@@ -161,6 +161,7 @@ impl TextValues {
             lines: 0,
             baseline: 0,
             base_own: 0,
+            base_text: 0,
             vertical: 0,
             pad: [0; 1],
         }
@@ -181,16 +182,16 @@ impl TextValues {
         if v.is_finite() { v } else { 0.0 }
     }
 
-    /// 箱のない要素（`display: contents`）：自分の `alignment-baseline`・`baseline-shift` は効かず、親 `parent` までの分だけが残る。
-    pub(crate) fn unshift(&mut self, parent: &TextValues) {
+    /// 箱のない要素（`display: contents`）：自分の飾りの線と `alignment-baseline`・`baseline-shift` は効かず、親 `parent` までの分だけが残る
+    /// （`dominant-baseline` は中の要素が受け継ぐ）。
+    pub(crate) fn unbox(&mut self, parent: &TextValues) {
         self.baseline = (self.baseline & BASE_DOMINANT) | (parent.baseline & (BASE_ALIGNMENT | BASE_SHIFT));
+        self.lines = parent.lines;
     }
 
     /// 言語の札（書いていないか空なら空）。
-    pub(crate) fn lang<'a>(&self, doc: &'a XmlDoc, input: &'a [u8], budget: &Budget<'_>) -> Result<&'a [u8], Error> {
-        let Some(n) = doc.node(self.lang_node) else { return Ok(b"") };
-        let ns = if self.lang_xml != 0 { NS_XML } else { NS_NONE };
-        Ok(doc.attr(input, n, ns, b"lang", budget)?.unwrap_or(b""))
+    pub(crate) fn lang<'a>(&self, doc: &'a XmlDoc, input: &'a [u8]) -> &'a [u8] {
+        attr_at(doc, input, self.lang_at).unwrap_or(b"")
     }
 }
 
@@ -301,6 +302,116 @@ impl TextIds {
     }
 }
 
+/// 文字の段が読む属性の場所（`XmlDoc::attrs` の番号。なければ NONE）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextAttrs {
+    /// 言語（同じ要素に両方あれば `xml:lang`。どの要素でも）
+    lang: u32,
+    /// `xml:space`（ここから先は `text`・`tspan`・`textPath` だけ）
+    space: u32,
+    /// `x`・`y`・`dx`・`dy`（`textPath` では効かないので NONE）
+    pub(crate) places: [u32; 4],
+    pub(crate) rotate: u32,
+    pub(crate) length: u32,
+    pub(crate) adjust: u32,
+}
+
+impl Plain for TextAttrs {}
+
+impl TextAttrs {
+    const NONE: TextAttrs =
+        TextAttrs { lang: NONE, space: NONE, places: [NONE; 4], rotate: NONE, length: NONE, adjust: NONE };
+
+    /// 要素の属性から集める（見た属性ごとに払う）。
+    fn from_attrs(doc: &XmlDoc, input: &[u8], n: &Node, budget: &Budget<'_>) -> Result<TextAttrs, Error> {
+        let mut out = TextAttrs::NONE;
+        let local = n.local.of(input);
+        let path = local == b"textPath";
+        let holds = path || matches!(local, b"text" | b"tspan");
+        let mut lang = NS_NONE;
+        for (i, a) in (n.attrs.start..).zip(doc.attrs_of(n)) {
+            budget.spend(cost::OP_STEP)?;
+            let [x, y, dx, dy] = &mut out.places;
+            let to = match (a.ns, a.local.of(input)) {
+                (NS_XML | NS_NONE, b"lang") => {
+                    if a.ns != NS_XML && lang == NS_XML {
+                        continue;
+                    }
+                    lang = a.ns;
+                    &mut out.lang
+                }
+                _ if !holds => continue,
+                (NS_XML, b"space") => &mut out.space,
+                (NS_NONE, b"textLength") => &mut out.length,
+                (NS_NONE, b"lengthAdjust") => &mut out.adjust,
+                _ if path => continue,
+                (NS_NONE, b"x") => x,
+                (NS_NONE, b"y") => y,
+                (NS_NONE, b"dx") => dx,
+                (NS_NONE, b"dy") => dy,
+                (NS_NONE, b"rotate") => &mut out.rotate,
+                _ => continue,
+            };
+            *to = i;
+        }
+        Ok(out)
+    }
+}
+
+/// 節ごとの [`TextAttrs`]（文字のある文書だけが持つ）。`use` の写しの数だけ祖先と文字の要素の値を求め直すので、属性は文書で 1 度だけ
+/// なめておく。
+#[derive(Debug)]
+pub(crate) struct TextAttrTable {
+    /// 節ごとの `rows` の番号（なければ NONE）
+    at: Frozen<u32>,
+    rows: Frozen<TextAttrs>,
+}
+
+impl TextAttrTable {
+    pub(crate) fn empty(budget: &Budget<'_>) -> TextAttrTable {
+        TextAttrTable { at: MVec::new(budget_ref(budget)).freeze(), rows: MVec::new(budget_ref(budget)).freeze() }
+    }
+
+    pub(crate) fn read(doc: &XmlDoc, input: &[u8], budget: &Budget<'_>) -> Result<TextAttrTable, Error> {
+        let budget = budget_ref(budget);
+        let mut at = MVec::with_capacity(budget, doc.nodes.len())?;
+        let mut rows = MVec::new(budget);
+        for n in doc.nodes.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            let row = if n.kind == KIND_ELEMENT && n.ns == NS_SVG {
+                TextAttrs::from_attrs(doc, input, n, budget)?
+            } else {
+                TextAttrs::NONE
+            };
+            if row == TextAttrs::NONE {
+                at.push(NONE)?;
+            } else {
+                at.push(rows.len() as u32)?;
+                rows.push(row)?;
+            }
+        }
+        // ぴったりの容量に写す
+        let mut exact = MVec::with_capacity(budget, rows.len())?;
+        exact.append_slice(rows.as_slice())?;
+        Ok(TextAttrTable { at: at.freeze(), rows: exact.freeze() })
+    }
+
+    pub(crate) fn of(&self, node: u32) -> TextAttrs {
+        let row = self.at.as_slice().get(node as usize).copied().unwrap_or(NONE);
+        self.rows.as_slice().get(row as usize).copied().unwrap_or(TextAttrs::NONE)
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.at.bytes().saturating_add(self.rows.bytes())
+    }
+}
+
+/// 番号の属性の値。
+pub(crate) fn attr_at<'a>(doc: &'a XmlDoc, input: &'a [u8], at: u32) -> Option<&'a [u8]> {
+    doc.attrs.as_slice().get(at as usize).map(|a| doc.value(input, a))
+}
+
 /// 計算に要る、要素の外のもの。
 #[derive(Clone, Copy)]
 pub(crate) struct TextCx<'a> {
@@ -317,8 +428,7 @@ pub(crate) fn text_values(
     cx: &TextCx<'_>,
     parent: &TextValues,
     specs: &[Specified],
-    n: &Node,
-    node: u32,
+    attrs: TextAttrs,
     role: Role,
     c: &Computed,
     own: u32,
@@ -326,8 +436,8 @@ pub(crate) fn text_values(
 ) -> Result<TextValues, Error> {
     let budget = budget_ref(budget);
     budget.spend(cost::TEXT_VALUES)?;
-    let input = cx.bufs.input;
-    let init = TextValues::initial(cx.base.default_font);
+    // 中の `dominant-baseline` の `auto`（初期の値）は、`text` の基準線
+    let init = TextValues { baseline: parent.base_text, ..TextValues::initial(cx.base.default_font) };
     // 受け継がないものは初期の値から
     let mut v = TextValues { size: c.font_size, vertical: c.vertical, bidi: 0, base_own: 0, ..*parent };
     let (mut space, mut wrap) = (None, None);
@@ -367,15 +477,16 @@ pub(crate) fn text_values(
         Role::Text => dominant | v.base_own,
         Role::Span | Role::Link => dominant | v.base_own | (parent.baseline & (BASE_ALIGNMENT | BASE_SHIFT)),
     };
+    v.base_text = match role {
+        Role::Outer => 0,
+        Role::Text => dominant,
+        Role::Span | Role::Link => parent.base_text,
+    };
     // 言語
-    for (ns, xml) in [(NS_XML, 1), (NS_NONE, 0)] {
-        if cx.doc.find_attr(input, n, ns, b"lang", budget)?.is_some() {
-            v.lang_node = node;
-            v.lang_xml = xml;
-            break;
-        }
+    if attrs.lang != NONE {
+        v.lang_at = attrs.lang;
     }
-    (v.space, v.wrap) = ws_pair(cx, parent, space, wrap, n, role, budget)?;
+    (v.space, v.wrap) = ws_pair(cx, parent, space, wrap, attrs, role);
     Ok(v)
 }
 
@@ -385,10 +496,9 @@ fn ws_pair(
     parent: &TextValues,
     space: Option<Specified>,
     wrap: Option<Specified>,
-    n: &Node,
+    attrs: TextAttrs,
     role: Role,
-    budget: &Budget<'_>,
-) -> Result<(u8, u8), Error> {
+) -> (u8, u8) {
     // 宣言の値（`text` には受け継ぎより強い既定の規則（`collapse nowrap`）がある）
     let declared = |s: Specified, initial: u8, ruled: u8, parent: u8| match s.wide {
         WIDE_NONE => s.pad[0],
@@ -397,7 +507,7 @@ fn ws_pair(
         _ => parent,
     };
     let attr = match role {
-        Role::Text | Role::Span => cx.doc.attr(cx.bufs.input, n, NS_XML, b"space", budget)?,
+        Role::Text | Role::Span => attr_at(cx.doc, cx.bufs.input, attrs.space),
         Role::Outer | Role::Link => None,
     };
     let unset = match (attr, role) {
@@ -405,10 +515,10 @@ fn ws_pair(
         (Some(_), _) | (None, Role::Text) => (WS_COLLAPSE, 0),
         (None, _) => (parent.space, parent.wrap),
     };
-    Ok((
+    (
         space.map_or(unset.0, |s| declared(s, WS_COLLAPSE, WS_COLLAPSE, parent.space)),
         wrap.map_or(unset.1, |s| declared(s, WS_WRAP, 0, parent.wrap)),
-    ))
+    )
 }
 
 /// 欄の値を `from` から写す。
@@ -539,9 +649,13 @@ fn read_slot(
             };
         }
         Slot::Dominant => {
-            const STILL: &[&[u8]] = &[b"auto", b"alphabetic", b"use-script", b"no-change", b"reset-size"];
-            let moved = !is_word(buf, s.value, STILL, budget)?;
-            v.baseline = (v.baseline & !BASE_DOMINANT) | flag(moved, BASE_DOMINANT);
+            const STILL: &[&[u8]] = &[b"alphabetic", b"use-script", b"no-change", b"reset-size"];
+            let moved = if is_word(buf, s.value, &[b"auto"], budget)? {
+                parent.base_text
+            } else {
+                flag(!is_word(buf, s.value, STILL, budget)?, BASE_DOMINANT)
+            };
+            v.baseline = (v.baseline & !BASE_DOMINANT) | moved;
         }
         Slot::Alignment => {
             let moved = !is_word(buf, s.value, &[b"auto", b"baseline", b"alphabetic"], budget)?;

@@ -6,8 +6,10 @@
 //! - 空白のまとめは `text` の全体で 1 度に（要素の境・注釈・描かない要素をまたぐ）。まとめる空白は空白・タブ・LF・CR で、前の字がまとめる
 //!   空白なら捨てる。頭と終わりのまとめる空白も捨てる。残す空白（`white-space: pre` など）は、改行もタブもそれぞれ空白 1 つ。残す空白でも
 //!   折り返す値（`pre-wrap`・`break-spaces`）なら、空白だけの文字の節はないのと同じ（Chrome と同じ）
-//! - `text-transform` は文字の節ごとに写す（語の境は節と要素をまたいで見る。語の終わりの `Σ` は節の中だけで決まる）。字の数は写したあとの数
-//! - `display: contents` の `tspan` は、位置・`textLength`・箱に効く値（塗り・効果・基準線のずらし）を使わず、文字の値だけが中の字に効く
+//! - `text-transform` は文字の節ごとに写す（語の境も節ごとに切り直し、節の頭だけは直前に出した字とつなぐ。語の終わりの `Σ` は節の中だけで
+//!   決まる）。字の数は写したあとの数
+//! - `display: contents` の `tspan` は、位置・`textLength`・箱に効く値（塗り・効果・飾りの線・基準線）を使わず、可視と文字の値だけが中の
+//!   字に効く
 //! - 位置の並び（`x`・`y`・`dx`・`dy`・`rotate`）は、書いたとおりの並びを、その要素の字の数まで持つ（字への割り当て（内側の勝ち・結合する
 //!   記号の読み飛ばし）は `text` の段）
 
@@ -20,13 +22,13 @@ use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
 use crate::style::text::{TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_UPPER, WS_PRESERVE, WS_WRAP};
-use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
+use crate::style::text_values::{Role, TextCx, TextIds, TextValues, attr_at, text_values};
 use crate::unicode::case::{CaseLang, lower, title, upper};
 use crate::unicode::{Category, props};
 use crate::values::svgnum::number_list_f32;
 use crate::values::{Unit, Values};
 use crate::xml::lex::Span;
-use crate::xml::{KIND_TEXT, NONE, NS_NONE, NS_SVG, Node};
+use crate::xml::{KIND_TEXT, NONE, NS_SVG, Node};
 
 /// 数の並びの中の範囲（[`TextFlow::nums`]）。
 #[repr(C)]
@@ -67,9 +69,11 @@ pub(crate) struct FlowElem {
     pub(crate) node: u32,
     /// 親の要素（[`TextFlow::elems`] の番号。`text` は NONE）
     pub(crate) parent: u32,
-    /// 文字の値（[`TextFlow::values`] の番号。親か直前に置いたものと同じ値なら、番号も同じ）
+    /// 文字の値（[`TextFlow::values`] の番号。親か直前に置いたものと同じ値なら、番号も同じ）。箱のない `tspan` でも自分の値が効くが、直の字の
+    /// 飾りの線と基準線だけは `boxed` の要素の値（Chrome と同じ）
     pub(crate) values: u32,
-    /// 描くのに使う計算した値（[`TextFlow::styles`] の番号。箱のない `tspan` は、箱のある親のもの）
+    /// 塗りと線と不透明度などの計算した値（[`TextFlow::styles`] の番号。箱のない `tspan` は、箱のある親のもの。可視だけは自分の
+    /// もの：[`FlowElem::visible`]）
     pub(crate) style: u32,
     /// 自分の計算した値（中の要素が受け継ぐ。箱のある要素なら `style` と同じ）。値が親か直前に置いたものと同じなら、番号も同じ
     pub(crate) own_style: u32,
@@ -92,7 +96,8 @@ pub(crate) struct FlowElem {
     pub(crate) boxless: u8,
     /// `textPath` か、その中か
     pub(crate) on_path: u8,
-    pub(crate) pad: [u8; 1],
+    /// 直の字を描くか（`visibility`。箱のない `tspan` でも自分の値）
+    pub(crate) visible: u8,
 }
 
 impl Plain for FlowElem {}
@@ -106,7 +111,8 @@ pub(crate) struct TextFlow<'b> {
     pub(crate) chars: MVec<'b, FlowChar>,
     /// まだ描かない機能（M6）を使う最初の字の種類と、その要素の節
     pub(crate) later: Option<(Later, u32)>,
-    /// 解けない長さがあった（% の基準がない）
+    /// 解けない長さがあった（大きさの決まらない文書の、表示の領域の単位と %）。その値は書いていないとみてある。木を作る段が、変形の
+    /// 解けない要素（`WalkItem::ctm_known`）と同じに断る
     pub(crate) unsure: bool,
 }
 
@@ -229,6 +235,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         (style, own_style): (u32, u32),
         (boxless, on_path): (bool, bool),
     ) -> Result<u32, Error> {
+        let visible = self.out.styles.get(own_style as usize).is_some_and(|c| c.visibility == VISIBLE);
         let id = self.out.elems.len() as u32;
         let from = self.out.chars.len() as u32;
         let above = self.out.elems.get(parent as usize).map_or(id, |e| e.boxed);
@@ -251,7 +258,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             glyphs: 0,
             boxless: u8::from(boxless),
             on_path: u8::from(on_path),
-            pad: [0; 1],
+            visible: u8::from(visible),
         })?;
         Ok(id)
     }
@@ -282,10 +289,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             b"a" if !self.is_link(up.boxed) => Role::Link,
             _ => return Ok(None),
         };
-        let in_use = self.item.context.is_some();
-        if in_use && !crate::css::matcher::kept_in_use_shadow(n, d.input) {
-            return Ok(None);
-        }
+        budget.spend(cost::TEXT_ELEM)?;
         let specs = d.styles.of_in(self.item.shadow, node);
         let Some(outer) = self.out.styles.get(up.own_style as usize) else { return Ok(None) };
         let c = compute(outer, specs, &self.ids.props, &self.bufs, &self.base, budget)?;
@@ -298,10 +302,10 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let own = self.out.values.len() as u32;
         let Some(before) = self.out.values.get(up.values as usize).copied() else { return Ok(None) };
         let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: &self.ids.text, base: self.base };
-        let mut values = text_values(&cx, &before, specs, n, node, role, &c, own, budget)?;
+        let mut values = text_values(&cx, &before, specs, d.styles.attrs.of(node), role, &c, own, budget)?;
         let own_style = shared(&mut self.out.styles, up.own_style, c, budget)?;
         let style = if contents {
-            values.unshift(&before);
+            values.unbox(&before);
             up.style
         } else {
             own_style
@@ -318,7 +322,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let Some(at) = self.out.elems.get(elem as usize).map(|e| e.values) else { return Ok(()) };
         let Some(v) = self.out.values.get(at as usize).copied() else { return Ok(()) };
         let keep = v.space == WS_PRESERVE;
-        let lang = if v.transform == 0 { CaseLang::Root } else { CaseLang::of(v.lang(&d.xml, d.input, budget)?) };
+        let lang = if v.transform == 0 { CaseLang::Root } else { CaseLang::of(v.lang(&d.xml, d.input)) };
         let text = d.xml.text(d.input, n);
         if keep
             && v.wrap == WS_WRAP
@@ -327,6 +331,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             return Ok(());
         }
         let (mut at, mut first) = (0usize, true);
+        self.word = WordState::after(self.out.chars.as_slice().last().map(|x| x.c));
         // 語の終わりの `Σ` を決める、前の字
         let mut cased = false;
         while let Some((c, next)) = char_at(text, at) {
@@ -395,28 +400,26 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let to = self.out.chars.len() as u32;
         let Some(mut e) = self.out.elems.get(elem as usize).copied() else { return Ok(()) };
         e.to = to;
-        let n = d.xml.node(e.node).filter(|n| n.local.of(d.input) != b"a");
-        if let Some(n) = n
-            && e.boxless == 0
-            && e.from < to
-        {
+        // `a` の並びと、`textPath` の位置の並びは効かない（[`TextAttrTable`] が持たない。Chrome と同じ）
+        if e.boxless == 0 && e.from < to {
+            let attrs = d.styles.attrs.of(e.node);
             let max = to.saturating_sub(e.from);
             let Some(size) = self.out.values.get(e.values as usize).map(|v| v.size) else { return Ok(()) };
             let own = self.out.styles.get(e.own_style as usize);
             let (line, vertical) = own.map_or((0.0, 0), |c| (c.line_height, c.vertical));
             let unit = LengthCx { size, line, max, vertical };
-            e.x = self.lengths(n, b"x", Axis::X, unit)?;
-            e.y = self.lengths(n, b"y", Axis::Y, unit)?;
-            e.dx = self.lengths(n, b"dx", Axis::X, unit)?;
-            e.dy = self.lengths(n, b"dy", Axis::Y, unit)?;
-            e.rotate = self.rotations(n, max)?;
-            if let Some(v) = d.xml.attr(d.input, n, NS_NONE, b"textLength", self.budget)?
+            let [x, y, dx, dy] = attrs.places;
+            e.x = self.lengths(x, Axis::X, unit)?;
+            e.y = self.lengths(y, Axis::Y, unit)?;
+            e.dx = self.lengths(dx, Axis::X, unit)?;
+            e.dy = self.lengths(dy, Axis::Y, unit)?;
+            e.rotate = self.rotations(attrs.rotate, max)?;
+            if let Some(v) = attr_at(&d.xml, d.input, attrs.length)
                 && let Some(l) = self.one_length(v, Span::new(0, v.len()), Axis::X, unit)?
                 && l > 0.0
             {
                 e.text_length = l;
-                let adjust = d.xml.attr(d.input, n, NS_NONE, b"lengthAdjust", self.budget)?;
-                e.glyphs = u8::from(adjust == Some(b"spacingAndGlyphs"));
+                e.glyphs = u8::from(attr_at(&d.xml, d.input, attrs.adjust) == Some(b"spacingAndGlyphs"));
             }
         }
         if let Some(x) = self.out.elems.get_mut(elem as usize) {
@@ -441,9 +444,9 @@ impl<'b> FlowWalk<'_, '_, 'b> {
 
     /// 長さの並び（`x`・`y`・`dx`・`dy`。Chrome と同じ読み方）：空白か `,` までを 1 つの値として読み、後ろの「空白* `,`? 空白*」を飛ばす。
     /// 値が空ならそこで終わる（頭の空白・`,,`）。長さとして読めない値が 1 つでもあれば、並びの全体を捨てる。
-    fn lengths(&mut self, n: &Node, name: &[u8], axis: Axis, unit: LengthCx) -> Result<NumRange, Error> {
+    fn lengths(&mut self, attr: u32, axis: Axis, unit: LengthCx) -> Result<NumRange, Error> {
         let d = self.d;
-        let Some(s) = d.xml.attr(d.input, n, NS_NONE, name, self.budget)? else { return Ok(NumRange::default()) };
+        let Some(s) = attr_at(&d.xml, d.input, attr) else { return Ok(NumRange::default()) };
         let from = self.out.nums.len();
         let mut at = 0usize;
         while at < s.len() {
@@ -476,9 +479,9 @@ impl<'b> FlowWalk<'_, '_, 'b> {
     }
 
     /// `rotate`（数の並び。壊れた値が 1 つでもあれば全体を捨てる）。
-    fn rotations(&mut self, n: &Node, max: u32) -> Result<NumRange, Error> {
+    fn rotations(&mut self, attr: u32, max: u32) -> Result<NumRange, Error> {
         let d = self.d;
-        let Some(s) = d.xml.attr(d.input, n, NS_NONE, b"rotate", self.budget)? else { return Ok(NumRange::default()) };
+        let Some(s) = attr_at(&d.xml, d.input, attr) else { return Ok(NumRange::default()) };
         let from = self.out.nums.len();
         let nums = &mut self.out.nums;
         let ok = number_list_f32(s, Span::new(0, s.len()), self.budget, &mut |x| {
@@ -514,6 +517,21 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                 }
             }
         }
+        // 段落と、行の中に作った右から左の部分は、字の要素の向きに依らず、中の字の全部の並びを変える
+        for (i, e) in self.out.elems.as_slice().iter().enumerate() {
+            budget.spend(cost::OP_STEP)?;
+            let Some(v) = self.out.values.get(e.values as usize).filter(|_| e.from < e.to) else { continue };
+            let what = if i == 0 && v.vertical != 0 {
+                Later::VerticalText
+            } else if v.rtl != 0 && (i == 0 || (v.bidi != 0 && e.boxless == 0)) {
+                Later::Direction
+            } else {
+                continue;
+            };
+            self.out.later = Some((what, e.node));
+            return Ok(());
+        }
+        // 字ごとの機能。線と基準線は、箱のある要素の値で見る（箱のない `tspan` に書いた線と基準線は、直の字には効かない）
         let mut seen = NONE;
         for c in self.out.chars.as_slice() {
             budget.spend(cost::OP_STEP)?;
@@ -523,8 +541,8 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             seen = c.elem;
             let Some(e) = self.out.elems.get(seen as usize) else { continue };
             let Some(v) = self.out.values.get(e.values as usize) else { continue };
-            let visible = self.out.styles.get(e.style as usize).is_some_and(|c| c.visibility == VISIBLE);
-            if let Some(l) = later_of(v, e.on_path != 0, visible) {
+            let up = self.out.elems.get(e.boxed as usize).and_then(|b| self.out.values.get(b.values as usize));
+            if let Some(l) = later_of(v, up.unwrap_or(v), e.on_path != 0, e.visible != 0) {
                 self.out.later = Some((l, e.node));
                 break;
             }
@@ -558,18 +576,18 @@ struct LengthCx {
     vertical: u8,
 }
 
-/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
+/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は、箱のある要素の値 `up` で決まり、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
 /// 印を付ける）。
-fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
+fn later_of(v: &TextValues, up: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
     if on_path {
         Some(Later::TextPath)
     } else if v.vertical != 0 {
         Some(Later::VerticalText)
     } else if v.rtl != 0 {
         Some(Later::Direction)
-    } else if visible && v.baseline != 0 {
+    } else if visible && up.baseline != 0 {
         Some(Later::Baseline)
-    } else if visible && v.lines != 0 {
+    } else if visible && up.lines != 0 {
         Some(Later::TextDecoration)
     } else {
         None
@@ -597,8 +615,8 @@ fn char_at(s: &[u8], at: usize) -> Option<(char, usize)> {
 }
 
 /// 語の境（`text-transform: capitalize`）の状態。Chrome の動きに合わせた、UAX #29 の語の区切りの一部：文字と数字と `_` の続きが 1 つの語で、
-/// 語の中の `'`・`’`・`·` などは語を切らず、`.`・`:`・`-` は切る。漢字・かな・ハングルは語を切る（大文字のない字なので、後ろの字だけに
-/// 効く）。
+/// 語の中の `'`・`’`・`·` などは語を切らず、`.`・`:`・`-` は切る。漢字・かな・ハングルの音節は語を切る（大文字のない字なので、後ろの字だけに
+/// 効く）。文字の節の頭では、直前に出した字だけを見て置き直す（[`WordState::after`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WordState {
     /// 語の外
@@ -614,36 +632,61 @@ enum WordState {
 }
 
 impl WordState {
+    /// 文字の節の頭の状態：直前に出した字 `c` が文字なら語の続き、ほか（数字・記号・結合の記号・なし）なら語の外。
+    fn after(c: Option<char>) -> WordState {
+        let Some(c) = c else { return WordState::Out };
+        // BMP の外の字：文字のほかに数の文字と囲んだ英字もつながり、漢字・かなとアーホム文字は切れる（U+16FE3 だけはつながる）
+        let wide = u32::from(c) >= 0x1_0000;
+        let cut = wide && (matches!(c, '\u{11700}'..='\u{11746}') || (breaks_words(c) && c != '\u{16fe3}'));
+        match props(c).category() {
+            _ if cut => WordState::Out,
+            // 漢字・かなは、節の中では語を切るが、節の境ではつながる
+            Category::Lu | Category::Ll | Category::Lt | Category::Lm | Category::Lo => WordState::Letter,
+            Category::Nl if wide => WordState::Letter,
+            _ if wide && letter_symbol(c) => WordState::Letter,
+            _ => WordState::Out,
+        }
+    }
+
     /// 字 `c` に進む。`c` が語の最初の文字なら真（大文字にする字）。
     fn advance(&mut self, c: char) -> bool {
         use WordState::*;
-        let p = props(c);
-        let (next, head) = match p.category() {
-            // 結合する記号と見えない字は、前の字に付く（ZWSP だけは語を切る）
-            Category::Mn | Category::Mc | Category::Me | Category::Cf if c != '\u{200b}' => return false,
+        // 語に入るが、頭の字にはならない字（後ろの字が頭になる）
+        let joined = match *self {
+            Letter | Digit | Middle => Letter,
+            Out | Head => Head,
+        };
+        let (next, head) = match props(c).category() {
+            // 結合する記号と見えない字は、前の字に付く（ZWSP と、漢字の読みの記号だけは語を切る）
+            Category::Mn | Category::Mc | Category::Me | Category::Cf
+                if !matches!(c, '\u{200b}' | '\u{16ff0}'..='\u{16ff1}') =>
+            {
+                return false;
+            }
+            _ if extends_words(c) => return false,
+            _ if breaks_words(c) => (Out, false),
             Category::Nd => (Digit, false),
             Category::Pc => match *self {
                 Letter | Digit => (Digit, false),
                 _ => (Head, false),
             },
-            // 後ろの字に付けて書く修飾の記号は、語の頭では飛ばす
-            Category::Lm | Category::Sk if matches!(c, '\u{2b9}'..='\u{2df}') => match *self {
-                Letter | Digit | Middle => (Letter, false),
+            // 桁の区切りの記号と、狭い切れない空白
+            _ if matches!(c, '\u{66b}' | '\u{202f}') => match *self {
+                Letter | Digit => (Digit, false),
                 _ => (Head, false),
             },
-            _ if breaks_words(c) => (Out, false),
+            Category::Lm if !cased_modifier(c) => (joined, false),
+            // 語の中の約物（アルメニア語のアクセントと疑問符・ヘブライ語のゲレシュなど）
+            _ if matches!(c, '\u{55a}'..='\u{55c}' | '\u{55e}' | '\u{58a}' | '\u{5f3}') => (joined, false),
             Category::Lu | Category::Ll | Category::Lt | Category::Lm | Category::Lo | Category::Nl => {
                 (Letter, matches!(*self, Out | Head))
             }
-            // 丸や四角で囲んだ英字
-            Category::So if matches!(c, 'Ⓐ'..='ⓩ' | '\u{1f130}'..='\u{1f149}' | '\u{1f150}'..='\u{1f169}' | '\u{1f170}'..='\u{1f189}') => {
-                (Letter, matches!(*self, Out | Head))
-            }
+            _ if letter_symbol(c) => (Letter, matches!(*self, Out | Head)),
             _ => match (*self, c) {
                 (
                     Letter,
                     '\'' | '\u{b7}' | '\u{387}' | '\u{55f}' | '\u{5f4}' | '\u{2018}' | '\u{2019}' | '\u{2024}'
-                    | '\u{2027}' | '\u{ff07}',
+                    | '\u{2027}' | '\u{fe13}' | '\u{fe52}' | '\u{ff07}',
                 ) => (Middle, false),
                 _ => (Out, false),
             },
@@ -653,26 +696,107 @@ impl WordState {
     }
 }
 
-/// 語の区切りで、隣の文字とつながらない文字（漢字・かな・ハングル）。
+/// 語の区切りで、隣の文字とつながらない文字（漢字・かな・ハングルの音節・西夏文字など。ハングルの字母と注音はつながる）。
 fn breaks_words(c: char) -> bool {
     matches!(
         c,
-        '\u{1100}'..='\u{11ff}'
-            | '\u{2e80}'..='\u{31ff}'
+        '\u{2e80}'..='\u{303b}'
+            | '\u{303d}'..='\u{3104}'
+            | '\u{3130}'
+            | '\u{318f}'..='\u{319f}'
+            | '\u{31c0}'..='\u{31ff}'
             | '\u{3400}'..='\u{4dbf}'
             | '\u{4e00}'..='\u{9fff}'
-            | '\u{a960}'..='\u{a97f}'
-            | '\u{ac00}'..='\u{d7ff}'
+            | '\u{ac00}'..='\u{d7af}'
             | '\u{f900}'..='\u{faff}'
-            | '\u{ff66}'..='\u{ffdc}'
-            | '\u{1b000}'..='\u{1b16f}'
+            | '\u{ff66}'..='\u{ff9d}'
+            | '\u{16fe3}'
+            | '\u{16ff0}'..='\u{1b2ff}'
             | '\u{20000}'..='\u{3ffff}'
     )
 }
 
-/// 大文字か小文字の区別のある字か（Unicode の Cased。修飾の字の一部は数えない）。
+/// 結合の記号のほかに、前の字に付く字（半角の濁点・肌の色・タイ・タムの約物など）。
+fn extends_words(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1aa0}'..='\u{1aa6}'
+            | '\u{1aa8}'..='\u{1aad}'
+            | '\u{aade}'..='\u{aadf}'
+            | '\u{ff9e}'..='\u{ff9f}'
+            | '\u{1f3fb}'..='\u{1f3ff}'
+    )
+}
+
+/// 文字と同じに働く記号（声調の記号・囲んだ英字・ビルマ文字の記号など）。
+fn letter_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '\u{b8}'
+            | '\u{2c2}'..='\u{2c5}'
+            | '\u{2d2}'..='\u{2d7}'
+            | '\u{2de}'..='\u{2df}'
+            | '\u{2e5}'..='\u{2eb}'
+            | '\u{2ed}'
+            | '\u{2ef}'..='\u{2ff}'
+            | '\u{109e}'..='\u{109f}'
+            | '\u{19da}'..='\u{19df}'
+            | 'Ⓐ'..='ⓩ'
+            | '\u{a708}'..='\u{a716}'
+            | '\u{a720}'..='\u{a721}'
+            | '\u{a789}'..='\u{a78a}'
+            | '\u{aa77}'..='\u{aa79}'
+            | '\u{ab5b}'
+            | '\u{1173a}'..='\u{1173b}'
+            | '\u{1173f}'
+            | '\u{1f130}'..='\u{1f149}'
+            | '\u{1f150}'..='\u{1f169}'
+            | '\u{1f170}'..='\u{1f189}'
+    )
+}
+
+/// 大文字か小文字とみる修飾の字（Unicode の Cased の Lm。ほかの修飾の字は、語の頭では飛ばす）。
+fn cased_modifier(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2b0}'..='\u{2b8}'
+            | '\u{2c0}'..='\u{2c1}'
+            | '\u{2e0}'..='\u{2e4}'
+            | '\u{37a}'
+            | '\u{10fc}'
+            | '\u{1d2c}'..='\u{1d6a}'
+            | '\u{1d78}'
+            | '\u{1d9b}'..='\u{1dbf}'
+            | '\u{2071}'
+            | '\u{207f}'
+            | '\u{2090}'..='\u{209c}'
+            | '\u{2c7c}'..='\u{2c7d}'
+            | '\u{a69c}'..='\u{a69d}'
+            | '\u{a770}'
+            | '\u{a7f1}'..='\u{a7f4}'
+            | '\u{a7f8}'..='\u{a7f9}'
+            | '\u{ab5c}'..='\u{ab5f}'
+            | '\u{ab69}'
+            | '\u{10780}'
+            | '\u{10783}'..='\u{10785}'
+            | '\u{10787}'..='\u{107b0}'
+            | '\u{107b2}'..='\u{107ba}'
+            | '\u{1e030}'..='\u{1e06d}'
+    )
+}
+
+/// 大文字か小文字の区別のある字か（Unicode の Cased。修飾の字は、先に [`case_ignorable`] で飛ばすので見ない）。
 fn is_cased(c: char) -> bool {
     matches!(props(c).category(), Category::Lu | Category::Ll | Category::Lt)
+        || matches!(
+            c,
+            'ª' | 'º'
+                | 'Ⅰ'..='ⅿ'
+                | 'Ⓐ'..='ⓩ'
+                | '\u{1f130}'..='\u{1f149}'
+                | '\u{1f150}'..='\u{1f169}'
+                | '\u{1f170}'..='\u{1f189}'
+        )
 }
 
 /// 大文字小文字の文脈で飛ばす字か（Unicode の Case_Ignorable）。
