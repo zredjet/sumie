@@ -73,7 +73,20 @@ pub(super) struct TextRows<'b> {
     pub(super) nodes: MVec<'b, u32>,
     /// `styles` の、文書で 1 つの番号
     pub(super) style_nos: MVec<'b, u32>,
+    /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組
+    borrowed: MVec<'b, Borrowed>,
 }
+
+/// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
+/// 数に直してから使う（[`TextRows::set_adjust`]）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Borrowed {
+    pub(super) style: u32,
+    pub(super) owner: u32,
+}
+
+impl Plain for Borrowed {}
 
 /// 宣言の場所の鍵（書いていなければ、どの場所とも違う鍵）。
 fn decl_key(d: &TextDecl) -> [u32; 3] {
@@ -239,10 +252,18 @@ impl<'b> ValueStore<'b> {
         let budget = self.budget;
         let mut styles = MVec::with_capacity(budget, flow.values.len())?;
         let mut style_nos = MVec::with_capacity(budget, flow.values.len())?;
-        for v in flow.values.as_slice() {
+        let mut borrowed = MVec::new(budget);
+        for (i, v) in (0u32..).zip(flow.values.as_slice()) {
             let style = self.copy_style(d, v)?;
+            // 受け継ぐ数は、書いた要素の値の組で決まる
+            let mut owner = u32::MAX;
+            if v.adjust_from != 0 && v.adjust_owner != i {
+                owner = style_nos.get(v.adjust_owner as usize).copied().unwrap_or(u32::MAX);
+                borrowed.push(Borrowed { style: i, owner: v.adjust_owner })?;
+            }
             self.key.clear();
             style_words(&style, &mut self.key)?;
+            self.key.push(owner)?;
             style_nos.push(self.style_keys.number(self.key.as_slice())?.0)?;
             styles.push(style)?;
         }
@@ -264,7 +285,7 @@ impl<'b> ValueStore<'b> {
         for e in elems {
             spans.push(place_span(e, flow.values.get(e.values as usize)))?;
         }
-        Ok(TextRows { styles, chars, spans, nodes, style_nos })
+        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed })
     }
 
     /// 組版の入力。
@@ -457,6 +478,18 @@ impl TextRows<'_> {
 
     pub(super) fn styles(&self) -> &[TextStyle] {
         self.styles.as_slice()
+    }
+
+    /// `i` 番目の、数に直す値の組。
+    pub(super) fn borrowed(&self, i: usize) -> Option<Borrowed> {
+        self.borrowed.get(i).copied()
+    }
+
+    /// 受け継いだ `from-font` を、書いた要素の書体の計量の数にする。
+    pub(super) fn set_adjust(&mut self, style: u32, value: f64) {
+        if let Some(s) = self.styles.get_mut(style as usize) {
+            (s.adjust, s.adjust_from_font) = (value, false);
+        }
     }
 }
 

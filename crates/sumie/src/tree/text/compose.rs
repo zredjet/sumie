@@ -457,9 +457,26 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(out)
     }
 
+    /// 祖先が書いた `font-size-adjust: from-font` を、書いた要素の書体の計量の数に直す。
+    fn settle_adjust(&mut self, rows: &mut TextRows<'_>) -> Result<(), Error> {
+        let mut i = 0usize;
+        while let Some(b) = rows.borrowed(i) {
+            self.budget.spend(cost::OP_STEP)?;
+            i = i.saturating_add(1);
+            let aspect = {
+                let input = self.values.input(rows);
+                let Some(style) = input.style(b.owner) else { continue };
+                self.shaper.main_font(&mut self.fonts.docs(), &input, style)?.aspect
+            };
+            rows.set_adjust(b.style, aspect);
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn build_block(&mut self, flow: &TextFlow<'_>, rows: &mut TextRows<'b>, scale: f64) -> Result<TextBlock, Error> {
         let budget = self.budget;
+        self.settle_adjust(rows)?;
         // 字の印を書くので、字だけを取り出して渡す
         let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
         let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice())?;
@@ -542,7 +559,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
     fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<(f64, f64), Error> {
         let input = self.values.input(rows);
         let Some(style) = input.style(style) else { return Ok((0.0, 0.0)) };
-        let MainFont { face, coords, scale: adjust } = self.shaper.main_font(&mut self.fonts.docs(), &input, style)?;
+        let MainFont { face, coords, scale: adjust, .. } =
+            self.shaper.main_font(&mut self.fonts.docs(), &input, style)?;
         let Some(face_data) = self.set.face(face) else { return Ok((0.0, 0.0)) };
         let heights = self.fonts.variations.heights(face_data, coords);
         let (px, s) = main_px(style, adjust, scale);

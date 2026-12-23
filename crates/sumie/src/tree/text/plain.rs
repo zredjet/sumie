@@ -12,7 +12,7 @@ use crate::mem::MVec;
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
 use crate::text::caps::CapsWay;
-use crate::text::input::{TextInput, TextStyle};
+use crate::text::input::{AdjustMetric, TextInput, TextStyle};
 use crate::text::item::TextItems;
 use crate::text::normalize::{Normalizer, Ways, norm_flags};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
@@ -32,6 +32,8 @@ pub(super) struct MainFont {
     pub(super) coords: CoordsNo,
     /// 文字の大きさに掛ける倍率（`font-size-adjust`）
     pub(super) scale: f64,
+    /// `font-size-adjust` の計量の、1 em に対する値（計量がなければ 1）
+    pub(super) aspect: f64,
 }
 
 /// 仮の組み手。
@@ -115,6 +117,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
             Some(face) => docs.variations.locate(main, face, &input.spec(style, numbers.fallback), false)?,
             None => CoordsNo(0),
         };
-        Ok(MainFont { face: main, coords, scale: 1.0 })
+        let aspect = match self.set.face(main).filter(|_| style.adjust_metric != AdjustMetric::None) {
+            Some(face) => {
+                f64::from(docs.variations.heights(face, coords).x_height) / f64::from(face.record().upem.max(1))
+            }
+            None => 1.0,
+        };
+        let scaled = style.adjust_metric != AdjustMetric::None && !style.adjust_from_font && aspect > 0.0;
+        Ok(MainFont { face: main, coords, scale: if scaled { style.adjust / aspect } else { 1.0 }, aspect })
     }
 }

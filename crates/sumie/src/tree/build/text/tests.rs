@@ -350,3 +350,33 @@ fn estimate_walks_only_where_text_is() {
         assert!(!t.text.glyphs.is_empty(), "{body}");
     }
 }
+
+/// `font-size-adjust: from-font` は、書いた要素の書体で数に直してから受け継ぐ：違う書体の子は、書いた要素の書体の計量（Noto Sans の
+/// x の高さ 0.536）を数で書いたのと同じ大きさになる。同じ文でも、書いた要素の書体が違えば組み直す。
+#[test]
+fn from_font_is_settled_where_it_is_written() {
+    let set = fonts(&["NotoSans-Regular", "SedgwickAveDisplay-Regular"]);
+    let grad = "<linearGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>";
+    // 塗りの箱の高さと、字の位置
+    let of = |body: &str| {
+        let t = build_with(&set, &svg(&format!("{grad}<g fill='url(#g)'>{body}</g>"))).unwrap();
+        let n = texts(&t);
+        let heights: Vec<f64> = t.paints.as_slice().iter().map(|p| p.to_node.d).collect();
+        let xs: Vec<Vec<f64>> = n.iter().map(|n| glyphs(&t, n).iter().map(|g| g.x).collect()).collect();
+        (heights, xs)
+    };
+    let hand = "font-size:40px;font-family:Sedgwick Ave Display";
+    let text = |style: &str| format!("<text y='50' style='{hand};{style}'>nnn</text>");
+    let number = of(&text("font-size-adjust:0.536"));
+    assert_ne!(number.0, of(&text("")).0);
+    let from = "font-family:Noto Sans;font-size-adjust:from-font";
+    // 祖先に書いた形・`text` に書いた形・間の要素を挟んだ形
+    assert_eq!(of(&format!("<g style='{from}'>{}</g>", text(""))), number);
+    assert_eq!(of(&format!("<text y='50' style='{from}'><tspan style='{hand}'>nnn</tspan></text>")), number);
+    assert_eq!(of(&format!("<g style='{from}'><g style='{hand}'>{}</g></g>", text(""))), number);
+    // 自分で書けば、自分の書体の計量なので変わらない
+    assert_eq!(of(&text("font-size-adjust:from-font")), of(&text("")));
+    let both = of(&format!("{}<g style='{from}'>{}</g>{}", text(""), text(""), text("font-size-adjust:from-font")));
+    let usual = of(&text(""));
+    assert_eq!(both.0, [usual.0[0], number.0[0], usual.0[0]]);
+}
