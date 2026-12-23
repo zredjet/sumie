@@ -1007,6 +1007,22 @@ fn deep_stretches_keep_the_first_piece_apart() {
     assert!(one.iter().zip(&many).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-9), "{one:?}\n{many:?}");
 }
 
+/// 16 段より外の近似でも、合字の途中の字の見えない位置（`dx` の和）も一緒に広がり、塊の右の端を決める。
+#[test]
+fn deep_stretches_carry_the_hidden_places() {
+    let heads = |levels: u32| {
+        let inner = |v: f64| at_chars(0, 3).length(v, LengthFit::SpacingAndGlyphs).anchor(ChunkAnchor::End);
+        let deep = (0..levels).map(|i| inner(100.0 + f64::from(i % 3)));
+        let text = at_chars(0, 5).dx(&[0.0, 0.0, 40.0, -60.0]);
+        let spans: Vec<At> = [text, inner(90.0)].into_iter().chain(deep).collect();
+        lay(&Case::new("abcde", &spans).glyphs(&[(0, 0, [0, 0]), (3, 500, [0, 0]), (4, 500, [0, 0])])).heads()
+    };
+    for levels in [1, 20] {
+        let h = heads(levels);
+        assert!((h[0].1 + 90.0).abs() < 1e-9 && (h[1].1 + 60.0).abs() < 1e-9, "{levels}：{h:?}");
+    }
+}
+
 /// `spacingAndGlyphs` の入れ子は、16 段より外では、内側の端が同じ割合で動くとみなす（版に入る近似）。
 #[test]
 fn deep_stretches_approximate_the_inner_ends() {
