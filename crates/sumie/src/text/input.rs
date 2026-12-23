@@ -43,8 +43,12 @@ pub(crate) struct TextChar {
     /// `x` か `y` を書いた字か（頭の字も。立てる所は L が決める。結合の記号に書いた `x`・`y` は数えない）。ここで区切り、まとまりも切り、合字を
     /// ほどき、約物を詰めない。`dx`・`dy`・`rotate` は数えない
     pub(crate) placed: bool,
-    /// 倍率が 1 でない文字の節の頭の字か（L が立てる）。ここで組みを切る（まとまりも切れ、カーニングと合字は続かない）が、
-    /// [`TextChar::placed`] と違って、約物は境をまたいで詰める
+    /// ここで組みを切る字か（L が立てる）。まとまりも切れ、カーニングと合字は続かないが、[`TextChar::placed`] と違って、約物は境をまたいで
+    /// 詰める。立てるのは次の 2 つ（Chrome 159 の実測）：
+    ///
+    /// - 画面への倍率（√((a²+b²+c²+d²)/2)。回転・反転・移動では 1 のまま）が 1 でなく、`text-rendering` が `geometricPrecision` でないとき、
+    ///   前に残った字と直の親の要素が違う、文字の節の頭の字（注釈や、字の残らない `tspan` をはさんだ同じ親の続きは切れない）
+    /// - 空白を残す書き方（`xml:space="preserve"`、`white-space` の `pre`・`pre-wrap`・`break-spaces`）の字の、U+200C
     pub(crate) apart: bool,
     pub(crate) pad: [u8; 2],
 }
@@ -187,7 +191,7 @@ pub(crate) struct TextStyle {
     pub(crate) lang: TextRange,
     /// `font-variation-settings`（[`TextInput::axes`] の範囲）
     pub(crate) axes: TextRange,
-    /// `font-feature-settings`（[`TextInput::features`] の範囲。書いた順）
+    /// `font-feature-settings`（[`TextInput::features`] の範囲。書いた順。同じ名前は後のものが効く）
     pub(crate) features: TextRange,
     /// 太さ（1〜1000）
     pub(crate) weight: f64,
@@ -286,13 +290,14 @@ impl<'a> TextInput<'a> {
 
 /// 値の組の、長さの決まった欄（[`TextStyle::fixed`]）。
 type FixedValues =
-    ([f64; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric), [bool; 5]);
+    ([f32; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric), [bool; 5]);
 
 impl TextStyle {
-    /// 長さの決まった欄の全部（中身が同じかを比べる）。
+    /// 長さの決まった欄の全部（中身が同じかを比べる）。数は f32 に丸める（14 px の `0.1em` と `1.4px` の境では、Chrome 159 は切れない）。
     pub(crate) fn fixed(&self) -> FixedValues {
         let numbers =
-            [self.weight, self.stretch, self.angle, self.size, self.letter_spacing, self.word_spacing, self.adjust];
+            [self.weight, self.stretch, self.angle, self.size, self.letter_spacing, self.word_spacing, self.adjust]
+                .map(|n| n as f32);
         let kinds =
             (self.variants, self.posture, self.kerning, self.caps, self.rendering, self.trim, self.adjust_metric);
         let flags = [self.adjust_from_font, self.optical, self.synth_weight, self.synth_style, self.synth_caps];

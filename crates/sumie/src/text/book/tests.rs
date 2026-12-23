@@ -70,7 +70,7 @@ fn styles_are_compared_by_content() {
         TextStyle { lang: range(0, 0), ..copy },
         TextStyle { axes: range(2, 3), ..copy },
         TextStyle { features: range(2, 3), ..copy },
-        TextStyle { features: range(0, 2), ..copy },
+        TextStyle { features: range(0, 3), ..copy },
     ];
     let input = TextInput {
         chars: &[],
@@ -85,6 +85,47 @@ fn styles_are_compared_by_content() {
     assert!(alike(0, 0) && alike(0, 1) && alike(1, 0));
     for other in 2..styles.len() {
         assert!(!alike(0, other) && !alike(other, 1), "{other}");
+    }
+}
+
+/// 軸と feature は計算した値で比べる：順は見ず、同じ名前は後のもの。軸の値は f32 に丸め、負の 0 は 0 と同じ（どれも Chrome 159 の実測）。
+#[test]
+fn settings_are_compared_as_computed() {
+    let (a, b) = (Tag(*b"slnt"), Tag(*b"wght"));
+    let axis = |axis, value| AxisValue { axis, pad: [0; 4], value };
+    let feature = |tag, value| FeatureValue { tag, value };
+    type Set<'a> = &'a [(Tag, f64)];
+    let sets: [(Set<'_>, Set<'_>, bool); 9] = [
+        (&[(a, 1.0), (b, 400.0)], &[(b, 400.0), (a, 1.0)], true),
+        (&[(b, 400.0), (b, 500.0)], &[(b, 500.0)], true),
+        (&[(b, 500.0), (b, 400.0)], &[(b, 500.0)], false),
+        (&[(b, 1.0), (a, 0.0), (b, 2.0)], &[(a, 0.0), (b, 2.0)], true),
+        (&[(a, 0.0)], &[(a, -0.0)], true),
+        (&[(a, 0.1)], &[(a, 0.1 + 1e-12)], true),
+        (&[(a, 0.1)], &[(a, 0.1 + 1e-7)], false),
+        (&[(a, 1.0)], &[(b, 1.0)], false),
+        (&[(a, 0.0)], &[], false),
+    ];
+    for (x, y, want) in sets {
+        let all = || x.iter().chain(y).copied();
+        let axes: Vec<_> = all().map(|(t, v)| axis(t, v)).collect();
+        let features: Vec<_> = all().map(|(t, v)| feature(t, v as u32)).collect();
+        let (n, end) = (u32::try_from(x.len()).unwrap(), u32::try_from(axes.len()).unwrap());
+        let styles = [(0, n), (n, end)];
+        let input = TextInput {
+            chars: &[],
+            styles: &styles.map(|(from, to)| TextStyle { axes: range(from, to), ..plain() }),
+            names: b"",
+            name_ends: &[],
+            langs: b"",
+            axes: &axes,
+            features: &features,
+        };
+        assert_eq!(compare(&input)(0, 1), want, "軸 {x:?} {y:?}");
+        if all().all(|(_, v)| v.fract() == 0.0) {
+            let styles = styles.map(|(from, to)| TextStyle { features: range(from, to), ..plain() });
+            assert_eq!(compare(&TextInput { styles: &styles, ..input })(0, 1), want, "feature {x:?} {y:?}");
+        }
     }
 }
 
@@ -118,8 +159,8 @@ fn every_field_separates() {
         change(&mut s);
         styles.push(s);
     }
-    // 負の 0 は 0 と同じ
-    styles.push(TextStyle { letter_spacing: -0.0, ..plain() });
+    // 負の 0 は 0 と同じ。f32 に丸めて同じ値も同じ
+    styles.push(TextStyle { letter_spacing: -0.0, weight: plain().weight + 1e-9, ..plain() });
     let input =
         TextInput { chars: &[], styles: &styles, names: b"", name_ends: &[], langs: b"", axes: &[], features: &[] };
     let (alike, last) = (compare(&input), styles.len() - 1);

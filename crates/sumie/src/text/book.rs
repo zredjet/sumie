@@ -6,6 +6,7 @@
 //!
 //! 呼び手は、文書に 1 つだけ作り、同じ [`FontSelector`] といっしょに使う。範囲で覚えるので、文書の中では、同じ範囲はいつも同じ中身を指す
 //! こと（置き場は文書に 1 組で、後ろに足すだけにする）。値を受け継ぐ要素には、同じ範囲を渡す（写しを作ると、写した長さだけ読む）。
+//! 誤り（中止・上限）を返したあとは、[`FontSelector`] と同じく、もう使わない（番号と答えがずれうる）。
 
 use super::input::{TextInput, TextRange, TextStyle};
 use super::lang::{LangTags, font_langs, lower as ascii_lower};
@@ -15,7 +16,7 @@ use crate::error::Error;
 use crate::font::fallback::{FamilyList, Font, FontSelector, Interner, Memo};
 use crate::font::select::Want;
 use crate::font::spec::{CjkLang, cjk_lang};
-use crate::mem::{MVec, Plain};
+use crate::mem::{MVec, Plain, stable_sort};
 
 /// 言語の札から決まるもの。
 #[repr(C)]
@@ -102,13 +103,13 @@ impl<'b> StyleBook<'b> {
         let axes = match self.axes.get(&words(style.axes))? {
             Some(known) => known,
             None => {
-                let mut key: MVec<'b, u32> = MVec::new(budget);
+                let mut key: MVec<'b, Setting> = MVec::new(budget);
                 for a in input.axes(style) {
                     // 負の 0 は 0 と同じ
-                    let bits = (a.value + 0.0).to_bits();
-                    key.append_slice(&[u32::from_be_bytes(a.axis.0), (bits >> 32) as u32, bits as u32])?;
+                    let (name, value) = (u32::from_be_bytes(a.axis.0), (a.value as f32 + 0.0).to_bits());
+                    key.push(Setting { name, value })?;
                 }
-                let no = self.axis_words.number(key.as_slice())?.0;
+                let no = self.axis_words.number(settle(budget, &mut key)?.as_slice())?.0;
                 self.axes.put(no)?;
                 no
             }
@@ -116,11 +117,11 @@ impl<'b> StyleBook<'b> {
         let features = match self.features.get(&words(style.features))? {
             Some(known) => known,
             None => {
-                let mut key: MVec<'b, u32> = MVec::new(budget);
+                let mut key: MVec<'b, Setting> = MVec::new(budget);
                 for f in input.features(style) {
-                    key.append_slice(&[u32::from_be_bytes(f.tag.0), f.value])?;
+                    key.push(Setting { name: u32::from_be_bytes(f.tag.0), value: f.value })?;
                 }
-                let no = self.feature_words.number(key.as_slice())?.0;
+                let no = self.feature_words.number(settle(budget, &mut key)?.as_slice())?.0;
                 self.features.put(no)?;
                 no
             }
@@ -160,6 +161,29 @@ impl StyleNumbers {
     pub(crate) fn alike(&self, x: &TextStyle, other: &StyleNumbers, y: &TextStyle) -> bool {
         self == other && x.fixed() == y.fixed()
     }
+}
+
+/// 軸か feature の 1 組。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Setting {
+    name: u32,
+    value: u32,
+}
+
+impl Plain for Setting {}
+
+/// 計算した値の形にする：名前の順に並べ、同じ名前は後に書いたものだけを残す（CSS Fonts 4。Chrome 159 も、順と重なりだけの違いでは切れない）。
+fn settle<'b>(budget: &'b Budget<'b>, all: &mut MVec<'b, Setting>) -> Result<MVec<'b, u32>, Error> {
+    stable_sort(budget, all.as_mut_slice(), |a, b| a.name < b.name)?;
+    let mut out: MVec<'b, u32> = MVec::new(budget);
+    let nexts = all.as_slice().iter().skip(1).map(Some).chain(core::iter::once(None));
+    for (one, next) in all.as_slice().iter().zip(nexts) {
+        if next.is_none_or(|n| n.name != one.name) {
+            out.append_slice(&[one.name, one.value])?;
+        }
+    }
+    Ok(out)
 }
 
 /// 範囲の、覚えの鍵。
