@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::font::bytes::{Records, i16_at, offset16_at, tail, u16_at};
 use crate::font::varstore::round_delta;
 use crate::mem::{MVec, Plain};
-use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, ZWJ};
+use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, UNSEEN, ZWJ};
 use crate::text::steps::Steps;
 
 /// 値の記録の形のうち、意味のある桁。
@@ -49,7 +49,7 @@ pub(crate) struct MarkWidths {
     /// GDEF の分類が記号の字形
     pub(crate) by_class: bool,
     /// 位置を決める表のない書体で、もとの字が結合の記号（Mn）の字形（GDEF がふつうの字に分類していても）。並びの始めに続くもの（重ねる字が
-    /// ない）は除く。輪郭のある書体では、HarfBuzz は結合のクラスが 0 の Mn（U+FE0F・U+034F など）の送りを残す：字形の大きさから置くときに
+    /// ない）と、もとが見えない字（置き換えて見えるもの。`hb-shape` 15.2.0・Chrome 159）は除く。輪郭のある書体では、HarfBuzz は結合のクラスが 0 の Mn（U+FE0F・U+034F など）の送りを残す：字形の大きさから置くときに
     /// H が分ける
     pub(crate) by_char: bool,
 }
@@ -67,7 +67,7 @@ pub(crate) fn drop_marks(
     let mut based = false;
     for (k, (g, p)) in glyphs.iter().zip(pos).enumerate() {
         budget.spend(1)?;
-        let combining = g.flags & COMBINING != 0;
+        let combining = g.flags & (COMBINING | UNSEEN) == COMBINING;
         based |= g.flags & (COMBINING | SPACING) == 0;
         if (widths.by_class && g.flags & MARK != 0) || (widths.by_char && pull && combining && based) {
             if pull {

@@ -14,7 +14,7 @@ use crate::mem::MVec;
 use crate::text::buffer::Glyph;
 use crate::unicode::Category;
 
-/// 字形の旗（[`Glyph::flags`]。下の 4 つの桁は `buffer` のもの）：基本の字形・合字・結合の記号（GDEF の分類の 1・2・3）。
+/// 字形の旗（[`Glyph::flags`]。下の 4 つの桁と 0x800 は `buffer` のもの）：基本の字形・合字・結合の記号（GDEF の分類の 1・2・3）。
 pub(crate) const BASE: u16 = 0x10;
 pub(crate) const LIGATURE: u16 = 0x20;
 pub(crate) const MARK: u16 = 0x40;

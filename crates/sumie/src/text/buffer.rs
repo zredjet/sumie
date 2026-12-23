@@ -23,6 +23,9 @@ pub(crate) const IGNORABLE: u16 = 1;
 pub(crate) const ZWNJ: u16 = 2;
 pub(crate) const ZWJ: u16 = 4;
 pub(crate) const HIDDEN: u16 = 8;
+/// もとの字が見えない字（[`IGNORABLE`] と違い、置き換えても残る）。置き換えて見えるようになった字形は、もとの字が結合の記号でも、送りを残す。
+/// H が付け、`ot::gpos` が見る。
+pub(crate) const UNSEEN: u16 = 0x800;
 
 /// 合字の部分への結び（O が付ける。AAT では別の使い方をする：`aat::classed`・`aat::gone`）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
 #[repr(C)]

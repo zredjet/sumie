@@ -1654,3 +1654,57 @@ fn turning_halt_off_does_not_stop_the_trimming() {
     };
     assert_eq!((show(0), show(1)), ("0:1+207 2+314".into(), "0:1+207 2+314".into()));
 }
+
+/// 合字の部分に記号を置くのは、合字の字形を `GDEF` が合字に分けているか、`GDEF` の分類がないときだけ（`hb-shape` 15.2.0 と Chrome 159）。
+#[test]
+fn marks_seat_on_parts_of_classed_ligatures_only() {
+    let list = [Some([10, 0, 300, 700]), Some([20, 0, 250, 600]), Some([30, 0, 430, 700]), Some([5, -100, 105, -20])];
+    let show = |class: Option<u16>| {
+        let classes: Vec<(u16, u16)> =
+            [(1, 1), (2, 1)].into_iter().chain(class.map(|c| (3, c))).chain([(4, 3)]).collect();
+        let liga = Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(3, vec![2])])])]) };
+        let spec = Spec { gdef: marked(&classes), gsub: layout(&[(b"liga", 0)], vec![liga]), ..Spec::default() };
+        ["fi\u{323}", "f\u{323}i"].map(|text| plain(spec.tables(boxes("fi\u{e000}\u{323}", &list)), text))
+    };
+    assert_eq!(
+        [Some(2), Some(1), None].map(show),
+        [["0:3+321 4+0@-136,-42", "0:3+321 4+0@-296,-42"], ["0:3+321 4+0@-216,-42"; 2], ["0:3+321 4+0@-216,-42"; 2]]
+    );
+}
+
+/// 見えない字を `GSUB` が見える字形に替えると、もとの字が結合の記号でも送りが残る。旗のタグは、替えても記号の基にならない（`hb-shape` 15.2.0）。
+#[test]
+fn hidden_characters_that_become_visible_keep_their_width() {
+    let list = [Some([10, 0, 300, 700]), Some([20, 0, 250, 600]), Some([5, 560, 205, 700]), None, None];
+    let swap = singles(&[(4, 2), (5, 2)]);
+    let spec = Spec { gsub: layout(&[(b"ccmp", 0)], vec![swap]), ..Spec::default() };
+    let show = |text| plain(spec.tables(boxes("ab\u{301}\u{34f}\u{e0041}", &list)), text);
+    assert_eq!(
+        ["a\u{34f}b", "a\u{34f}\u{301}b", "a\u{e0041}\u{301}b"].map(show),
+        ["0:1+307 2+314 2+314", "0:1+307 2+314 3+0@-573,202 2+314", "0:1+307 2+314 3+0@-573,202 2+314"]
+    );
+}
+
+/// 基の字形を `morx` が消していれば、記号は置かず、もとの字が Mn の字形だけ送りを 0 にする（囲みの記号 Me と、送りのある Mc は残す。`hb-shape`
+/// 15.2.0）。
+#[test]
+fn marks_without_their_base_lose_only_plain_widths() {
+    let list = [
+        [10, 0, 300, 700],
+        [20, 0, 250, 600],
+        [5, 560, 205, 700],
+        [5, -60, 205, 700],
+        [5, 10, 205, 700],
+        [5, -90, 205, -10],
+    ];
+    let del = (aat::BOTH | 4, 1, aat::lookup(6, &[(1, 0xffff)], 2, 9));
+    let morx = aat::morx(&[Chain { default: 1, subtables: vec![del], ..Chain::default() }]);
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1)]), ..Spec::default() };
+    let show = |text| {
+        plain(spec.tables(boxes("ab\u{301}\u{20dd}\u{903}\u{941}", &list.map(Some))).table(b"morx", morx.clone()), text)
+    };
+    assert_eq!(
+        ["a\u{301}\u{20dd}\u{903}\u{941}b", "ba\u{301}\u{301}"].map(show),
+        ["0:3+0 4+328 5+335 6+0 2+314", "0:2+314 3+0@-262,102 3+0@-262,304"]
+    );
+}

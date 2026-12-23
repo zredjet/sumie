@@ -2,8 +2,10 @@
 //!
 //! 仕様はない。結合のクラスを 1 つずつ持つ手作りの書体を `hb-shape` 15.2.0 に組ませて読んだ（カーニングのずれのほかは、Chrome 159 の絵も同じ）：
 //!
-//! - 基の字形は、前にある初めの、もとの字が結合の記号でない字形（見えない字の後ろでは替わらない）。横の幅は、箱でなく送り
-//! - 合字では、記号の付く部分の幅だけを使う（部分の幅は、送りを部分の数で割ったもの。付く部分が分からなければ、終わりの部分）
+//! - 基の字形は、前にある初めの、もとの字が結合の記号でない字形（見えない字の後ろでは替わらない。旗のタグとモンゴル文字の選びは、
+//!   置き換えて見えるようになっても同じ）。横の幅は、箱でなく送り
+//! - 基の字形を `morx` が消していれば置かず、もとの字が Mn の字形の送りだけを 0 にする
+//! - 合字（`GDEF` に分類があれば、その分類が合字のもの）では、記号の付く部分の幅だけを使う（部分の幅は、送りを部分の数で割ったもの。付く部分が分からなければ、終わりの部分）
 //! - 基の字形がカーニングで横にずれていても、記号はずらさない（Chrome 159 の絵。`hb-shape` は同じだけずらす）
 //! - 縦は 1/16 em 離して、同じ置き場の記号を外へ積む。置き場か部分が替わると、基の字形の箱から積み直す
 //! - 上に置く記号が、箱の置き場より上にもとから描いてあれば、下げる量を半分にする。下に置く記号は、上げない
@@ -14,8 +16,8 @@ use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 use crate::text::aat::DELETED;
-use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE};
-use crate::text::ot::gdef::Combining;
+use crate::text::buffer::{Glyph, GlyphPos, HIDDEN, IGNORABLE};
+use crate::text::ot::gdef::{Combining, LIGATURE};
 
 /// 字形の箱と送り（書体の単位）。
 #[repr(C)]
@@ -115,7 +117,7 @@ pub(super) fn set_marks<'b>(
         // 消した字形（`morx` の合字の 2 つ目からの部品など）は、もとの字が記号でも、見えない字と同じに扱う
         let gone = g.id == DELETED;
         let mark = is_combining(g) && !gone;
-        let hidden = gone || g.flags & IGNORABLE != 0;
+        let hidden = gone || g.flags & (IGNORABLE | HIDDEN) != 0;
         if !mark && (!hidden || (now.is_none() && !lost)) {
             let found = size(g.id)?;
             lost = found.is_none();
@@ -129,7 +131,12 @@ pub(super) fn set_marks<'b>(
                 bottom: size.bottom,
             });
         }
-        let Some(stack) = now.as_mut() else { continue };
+        let Some(stack) = now.as_mut() else {
+            if lost && g.flags & Combining::Spaceless as u16 != 0 {
+                (p.x_advance, p.y_advance) = (0, 0);
+            }
+            continue;
+        };
         let ccc = class(g);
         if mark
             && ccc != 0
@@ -161,7 +168,8 @@ impl Stack {
     fn seat(&mut self, g: &Glyph, own: GlyphBox, ccc: u8, gap: i32) -> (i32, i32) {
         let (across, along) = seat_of(ccc);
         // 付く部分（1 から。合字でなければ 0）と、その始まりと幅
-        let (parts, whole) = (self.glyph.lig.parts, self.size.advance);
+        let parts = if self.glyph.flags & LIGATURE != 0 { self.glyph.lig.parts } else { 0 };
+        let whole = self.size.advance;
         let part = match parts {
             0 => 0,
             n if self.glyph.lig.no != 0 && g.lig.no == self.glyph.lig.no && (1..=n).contains(&g.lig.part) => g.lig.part,

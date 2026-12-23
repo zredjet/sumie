@@ -23,7 +23,7 @@ mod wish;
 
 use super::aat::{self, DELETED, classed};
 use super::book::{StyleBook, StyleNumbers};
-use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ};
+use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, UNSEEN, ZWJ, ZWNJ};
 use super::caps::CapsWay;
 use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange, TextStyle, single};
 use super::item::{CapsQuery, TextItem, TextItems, synth_marks};
@@ -972,6 +972,7 @@ fn put_glyphs(
             let after = next.map_or(0, |n| mark_order(n.c));
             let stops = n.c == '\u{34f}' && after != 0 && before.is_some_and(|b| mark_order(b.c) > after);
             g.flags = IGNORABLE
+                | UNSEEN
                 | match n.c {
                     '\u{200c}' => ZWNJ,
                     '\u{200d}' => ZWJ,
