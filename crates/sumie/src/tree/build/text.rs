@@ -48,7 +48,7 @@ pub(super) fn visit_text<'b>(
     to: &mut TextPlace<'_, 'b>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let made = maker.compose_text(d, item, start, &item.ctm)?;
+    let made = maker.compose_text(d, item, start)?;
     if let Some((l, node)) = refused(item, &made) {
         let t = if in_template(item.mode) { to.out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
         let pos = d.xml.node(node).map_or(0, |n| n.pos);
@@ -165,7 +165,7 @@ fn compose_all<'b>(
     let out = with_maker(d, set, budget, &mut |maker| {
         walk_text(d, &goals, budget, &start, &mut |item| {
             let Some(start) = start.take().filter(|_| item.ctm_known) else { return Ok(()) };
-            let made = maker.compose_text(d, item, &start, &item.ctm)?;
+            let made = maker.compose_text(d, item, &start)?;
             f(item, &made, maker.parts_of(&made.block))
         })?;
         maker.finish()

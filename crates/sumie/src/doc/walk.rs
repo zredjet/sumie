@@ -193,6 +193,21 @@ struct Frame {
 
 impl Plain for Frame {}
 
+impl Frame {
+    /// `ctm_children` が恒等から始まる段か：型紙の根・feImage の参照先をもう 1 度見る段・型紙への道の marker。
+    fn starts_over(&self, d: &Document<'_>) -> bool {
+        if self.single != 0 {
+            return self.single == SINGLE_IMAGE;
+        }
+        let pass = matches!(self.mode, MODE_PASS | MODE_IMAGE_PASS);
+        match d.xml.node(self.node).map(|n| n.local.of(d.input)) {
+            Some(b"marker") => true,
+            Some(b"clipPath" | b"mask" | b"pattern") => !pass,
+            _ => false,
+        }
+    }
+}
+
 /// たどる段の積み上げの 1 段と use の文脈の大きさ（木を作る段の見積もり）。
 pub(crate) const FRAME_BYTES: usize = size_of::<Frame>();
 pub(crate) const CONTEXT_BYTES: usize = size_of::<UseContext>();
@@ -215,6 +230,9 @@ pub(crate) struct TextStart {
     pub(crate) owner: Option<TextValues>,
     /// `text` の中の長さの文脈
     pub(crate) base: Base,
+    /// [`WalkItem::ctm`] の元の座標系（根か、いちばん内側の型紙の中身）から、文書の画素までの変形。型紙の中では、型紙を**置いた場所**の
+    /// もの：文字の大きさの倍率は、使う側でなく置いた場所で決まる（Chrome と同じ）
+    pub(crate) place: Transform,
 }
 
 /// 木を作るたどり方で、参照される clipPath・mask の中身（型紙）にも降りる（`wants` は要素ごとの [`WANT_PATH`]・
@@ -264,15 +282,26 @@ pub(crate) fn walk_text(
     let budget = budget_ref(budget);
     let Some(mut w) = Walker::start(d, WalkOptions { build: true }, goals, budget, f)? else { return Ok(()) };
     let ids = TextIds::new();
-    w.text = Some(TextStack { ids: &ids, values: MVec::new(budget), out });
+    w.text = Some(TextStack { ids: &ids, levels: MVec::new(budget), out });
     while w.step(f)? {}
     Ok(())
 }
 
-/// 文字の値の積み上げ（`values` の番号は [`Walker::stack`] と同じ。`text` に着くまでは空のまま）。
+/// 文字の値の 1 段。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct TextLevel {
+    values: TextValues,
+    /// `ctm_children` の元の座標系から文書の画素までの変形（[`TextStart::place`]）
+    place: Transform,
+}
+
+impl Plain for TextLevel {}
+
+/// 文字の値の積み上げ（`levels` の番号は [`Walker::stack`] と同じ。`text` に着くまでは空のまま）。
 struct TextStack<'a, 'b> {
     ids: &'a TextIds,
-    values: MVec<'b, TextValues>,
+    levels: MVec<'b, TextLevel>,
     out: &'a core::cell::Cell<Option<TextStart>>,
 }
 
@@ -826,10 +855,16 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             // 中身は marker の中身の座標系（頂点ごとの変形は計画が掛ける）。content-visibility: hidden の marker は中身を描かない
             // （Chrome と同じ。C5 の照らし）
             (MODE_MARKER, u8::from(!cv_hidden), Transform::IDENTITY, true)
-        } else if pass {
-            (MODE_PASS, 0, child_ctm, known_ctm)
-        } else if image_pass {
-            (MODE_IMAGE_PASS, 0, child_ctm, known_ctm)
+        } else if pass || image_pass {
+            // 道の変形は、中の型紙の文字の大きさだけに効く。描かない入れ物（defs・symbol・display: none の g など）の変形は数えず、
+            // marker は viewBox だけを数える（[`TextStart::place`]。Chrome と同じ）
+            let counted = matches!(local, b"g" | b"a" | b"switch" | b"svg") && comp.display_none == 0;
+            let ctm = match local {
+                b"marker" => Transform::IDENTITY,
+                _ if counted => child_ctm,
+                _ => top.ctm_children,
+            };
+            (if pass { MODE_PASS } else { MODE_IMAGE_PASS }, 0, ctm, known_ctm)
         } else {
             (
                 top.mode,
@@ -905,7 +940,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     /// 段が外れた祖先の文字の値を捨てる。
     fn trim_text(&mut self) {
         if let Some(t) = self.text.as_mut() {
-            t.values.truncate(self.stack.len());
+            t.levels.truncate(self.stack.len());
         }
     }
 
@@ -921,32 +956,38 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             return Ok(());
         }
         let cx = TextCx { doc: &d.xml, bufs: self.bufs, ids: t.ids, base: *base };
-        let initial = TextValues::initial(base.default_font);
-        for i in t.values.len()..self.stack.len() {
-            let parent = t.values.last().copied().unwrap_or(initial);
+        let initial = TextLevel { values: TextValues::initial(base.default_font), place: Transform::IDENTITY };
+        for i in t.levels.len()..self.stack.len() {
+            let parent = t.levels.last().copied().unwrap_or(initial);
             let Some(frame) = self.stack.get(i) else { break };
-            let v = match d.xml.node(frame.node) {
+            let values = match d.xml.node(frame.node) {
                 // 1 つだけを見る段は、すぐ下の段と同じ要素
                 Some(_) if frame.single == 0 => {
                     let specs = d.styles.of_in(frame.shadow, frame.node);
                     let attrs = d.styles.attrs.of(frame.node);
-                    text_values(&cx, &parent, specs, attrs, Role::Outer, &frame.computed, i as u32, budget)?
+                    text_values(&cx, &parent.values, specs, attrs, Role::Outer, &frame.computed, i as u32, budget)?
                 }
-                _ => parent,
+                _ => parent.values,
             };
-            t.values.push(v)?;
+            let mut place = parent.place;
+            if frame.starts_over(d)
+                && let Some(outer) = i.checked_sub(1).and_then(|k| self.stack.get(k))
+            {
+                place = place.then(&outer.ctm_children).then(&marker_view(d, frame, base, budget)?);
+            }
+            t.levels.push(TextLevel { values, place: if place.finite() { place } else { Transform::IDENTITY } })?;
         }
-        let parent = t.values.last().copied().unwrap_or(initial);
-        let own = t.values.len() as u32;
+        let TextLevel { values: parent, place } = t.levels.last().copied().unwrap_or(initial);
+        let own = t.levels.len() as u32;
         let specs = d.styles.of_in(item.shadow, item.node);
         let attrs = d.styles.attrs.of(item.node);
         let values = text_values(&cx, &parent, specs, attrs, Role::Text, &item.computed, own, budget)?;
         let owner = if values.adjust_from != 0 && values.adjust_owner != own {
-            t.values.get(values.adjust_owner as usize).copied()
+            t.levels.get(values.adjust_owner as usize).map(|l| l.values)
         } else {
             None
         };
-        t.out.set(Some(TextStart { values, owner, base: *base }));
+        t.out.set(Some(TextStart { values, owner, base: *base, place }));
         Ok(())
     }
 
@@ -1121,6 +1162,35 @@ fn filter_links(
         }
     }
     Ok(())
+}
+
+/// marker の幅か高さ（`markerWidth`・`markerHeight`。書いていないか、解けない % なら 3）。
+pub(crate) fn marker_side(
+    d: &Document<'_>,
+    n: &Node,
+    name: &[u8],
+    (c, base): (&Computed, &Base),
+    axis: Axis,
+    budget: &Budget<'_>,
+) -> Result<f64, Error> {
+    Ok(attr_len(&d.xml, d.input, n, name, c, base, axis, budget)?.flatten().unwrap_or(3.0))
+}
+
+/// 段の要素が marker なら、viewBox の変形（使わない・解けないときと、ほかの要素では恒等）。
+#[inline(never)]
+fn marker_view(d: &Document<'_>, frame: &Frame, base: &Base, budget: &Budget<'_>) -> Result<Transform, Error> {
+    let Some(n) = d.xml.node(frame.node).filter(|n| frame.single == 0 && n.local.of(d.input) == b"marker") else {
+        return Ok(Transform::IDENTITY);
+    };
+    let base = Base { viewport: (frame.has_vp != 0).then_some((frame.vp_w, frame.vp_h)), ..*base };
+    let cx = (&frame.computed, &base);
+    let w = marker_side(d, n, b"markerWidth", cx, Axis::X, budget)?;
+    let h = marker_side(d, n, b"markerHeight", cx, Axis::Y, budget)?;
+    if !(w > 0.0 && h > 0.0) {
+        return Ok(Transform::IDENTITY);
+    }
+    let view = view_box_of(&d.xml, d.input, n, budget)?;
+    Ok(view.and_then(|(vb, aspect)| view_box_transform(&vb, aspect, w, h)).unwrap_or(Transform::IDENTITY))
 }
 
 /// 入れ子の svg・use の中の symbol の表示の領域（[`viewport_of`]）。

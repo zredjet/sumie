@@ -27,7 +27,7 @@ pub(crate) struct OutlineRec {
     /// 命令と座標の範囲（[`TextParts::verbs`]・[`TextParts::coords`]。1 em の座標。縦は上向き。壊れた字形は空）
     pub(crate) verbs: [u32; 2],
     pub(crate) coords: [u32; 2],
-    /// 傾けたあとの輪郭の外接矩形（同じ座標。太らせる幅は含まない。空の輪郭は [`Rect::EMPTY`]）
+    /// 傾けたあとの輪郭の外接矩形（同じ座標。傾けた字は制御点まで含む。太らせる幅は含まない。空の輪郭は [`Rect::EMPTY`]）
     pub(crate) bounds: Rect,
     /// 合成の量。輪郭には掛けていない：描く段が、傾けてから太らせる
     pub(crate) synth: Synth,

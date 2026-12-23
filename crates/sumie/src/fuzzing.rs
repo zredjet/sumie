@@ -8246,6 +8246,6 @@ pub fn text_boxes(d: &crate::Document<'_>, set: &crate::FontSet, f: &mut dyn FnM
         let [bounds, advance] = boxes.map(|r| (!r.is_empty()).then_some([r.x0, r.y0, r.x1, r.y1]));
         let position = d.xml.node(item.node).map_or(0, |n| u64::from(n.pos));
         let template = item.mode != crate::doc::walk::MODE_MAIN;
-        f(TextBox { position, copy: item.shadow != crate::xml::NONE, template, bounds, advance });
+        f(TextBox { position, copy: item.context.is_some(), template, bounds, advance });
     })
 }

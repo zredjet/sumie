@@ -40,12 +40,7 @@ pub(crate) fn marker_root(
     };
     let Some(n) = doc.node(item.node) else { return Ok((rec, None)) };
     // markerWidth・markerHeight（既定 3。0 以下は描かない。解けない % は既定）
-    let side = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        Ok(match crate::doc::walk::attr_len(doc, input, n, name, c, base, axis, budget)? {
-            Some(Some(v)) => v,
-            _ => 3.0,
-        })
-    };
+    let side = |name: &[u8], axis: Axis| crate::doc::walk::marker_side(d, n, name, (c, base), axis, budget);
     let (mw, mh) = (side(b"markerWidth", Axis::X)?, side(b"markerHeight", Axis::Y)?);
     // markerUnits（既定 strokeWidth。前後の空白は許さない：Chrome と同じ。C5 の 2 回目のレビュー）
     if let Some(v) = doc.attr(input, n, NS_NONE, b"markerUnits", budget)?

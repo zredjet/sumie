@@ -22,7 +22,7 @@ use crate::font::fallback::FontSelector;
 use crate::font::name::NameKind;
 use crate::font::set::{FaceId, FontSet};
 use crate::font::var::Variations;
-use crate::geom::{Point, Rect, Transform};
+use crate::geom::{Point, Rect};
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
@@ -278,13 +278,12 @@ const EMPTY_BLOCK: TextBlock =
     TextBlock { parts: [0; 2], lost: [0; 2], bounds: Rect::EMPTY, advance_box: Rect::EMPTY, warn: 0, later: 0 };
 
 impl<'b> TextMaker<'_, '_, 'b> {
-    /// 描く `text`（`item`）を組む。`ctm` は、`text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）。
+    /// 描く `text`（`item`）を組む。
     pub(in crate::tree) fn compose_text(
         &mut self,
         d: &Document<'_>,
         item: &WalkItem,
         start: &TextStart,
-        ctm: &Transform,
     ) -> Result<Composed<'b>, Error> {
         let budget = self.budget;
         let flow = text_flow(d, item, start, &self.ids, budget)?;
@@ -293,6 +292,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
             return Ok(Composed { flow, block: EMPTY_BLOCK, later });
         }
         let mut rows = self.values.copy_text(d, &flow)?;
+        // `text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）
+        let ctm = start.place.then(&item.ctm);
         let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
         self.write_key(&flow, &rows, scale)?;
         let block = match self.blocks.get(self.key.as_slice())? {
@@ -526,7 +527,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
             budget.spend(cost::TEXT_PIECE)?;
             let Some(head) = flow.chars.get(piece.chars.from as usize) else { continue };
             if part.is_none_or(|p| p.elem != head.elem) {
-                self.close_part(part.take(), block)?;
+                self.close_part(part.take())?;
                 let (glyphs, pieces) = (self.index(self.glyphs.len())?, self.index(self.pieces.len())?);
                 let (elem, from) = (head.elem, piece.chars.from);
                 let bounds = Rect::EMPTY;
@@ -535,20 +536,20 @@ impl<'b> TextMaker<'_, '_, 'b> {
             let turn = turn_of(piece.rotate);
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
             let tall = self.piece_height(rows, style, scale)?;
-            add_box(&mut block.bounds, piece, turn, (0.0, piece.width), tall);
+            let shape = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
+            // 回すのは、送りの箱と字の形を足した箱（Chrome と同じ。別々に回して足すより広い）
+            add_box(&mut block.bounds, piece, turn, &advance(0.0, piece.width, tall).union(&shape));
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
-            let shape = self.add_glyphs(piece, (shaped, layout), &mut block.warn)?;
             if let Some(p) = &mut part {
-                p.bounds = p.bounds.union(&shape);
+                add_box(&mut p.bounds, piece, turn, &shape);
             }
         }
-        self.close_part(part, block)
+        self.close_part(part)
     }
 
     /// 続きを閉じて、部分に足す（描く字形がなくても足す：群の順は、字形のない部分でも決まる）。
-    fn close_part(&mut self, part: Option<BlockPart>, block: &mut TextBlock) -> Result<(), Error> {
+    fn close_part(&mut self, part: Option<BlockPart>) -> Result<(), Error> {
         let Some(mut p) = part else { return Ok(()) };
-        block.bounds = block.bounds.union(&p.bounds);
         p.glyphs[1] = self.index(self.glyphs.len())?.saturating_sub(p.glyphs[0]);
         p.pieces[1] = self.index(self.pieces.len())?.saturating_sub(p.pieces[0]);
         self.parts.push(p)
@@ -600,22 +601,23 @@ impl<'b> TextMaker<'_, '_, 'b> {
                     })
                     .unwrap_or((0.0, 0.0));
             }
-            add_box(out, piece, turn, (cell.from, cell.to), tall);
+            add_box(out, piece, turn, &advance(cell.from, cell.to, tall));
         }
         Ok(())
     }
 
-    /// かけらの字形を項目にして、字の形の箱を返す。
+    /// かけらの字形を項目にして、字の形の箱（かけらの中の u・v）を返す。
     fn add_glyphs(
         &mut self,
         piece: &TextPiece,
+        turn: (f64, f64),
         (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
         warned: &mut u32,
     ) -> Result<Rect, Error> {
         let budget = self.budget;
         let from = self.index(self.glyphs.len())?;
         let mut bounds = Rect::EMPTY;
-        let mut linear: Option<(u32, LinearNo, [f64; 4])> = None;
+        let mut linear: Option<(u32, LinearNo)> = None;
         for placed in piece.glyphs.of(layout.glyphs.as_slice()) {
             budget.spend(cost::TEXT_GLYPH)?;
             let (Some(glyph), Some(run), Some(look)) = (
@@ -634,16 +636,15 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 *warned |= warn::BROKEN;
             }
             let Some(rec) = self.outlines.row(outline).copied().filter(|r| r.verbs[1] != 0) else { continue };
-            let (no, m) = match linear {
-                Some((run, no, m)) if run == placed.run => (no, m),
+            let no = match linear {
+                Some((run, no)) if run == placed.run => no,
                 _ => {
-                    let m = piece.linear(look.size);
-                    let no = self.linear_no(m)?;
-                    linear = Some((placed.run, no, m));
-                    (no, m)
+                    let no = self.linear_no(piece.linear(look.size))?;
+                    linear = Some((placed.run, no));
+                    no
                 }
             };
-            add_shape(&mut bounds, &rec, m, (placed.x, placed.y));
+            bounds = bounds.union(&shape_box(piece, turn, (placed.x, placed.y), look.size, &rec));
             self.glyphs.push(GlyphItem { outline, linear: no, x: placed.x, y: placed.y })?;
         }
         let n = self.index(self.glyphs.len())?.saturating_sub(from);
@@ -694,27 +695,37 @@ fn packed(b: [u8; 4]) -> u32 {
     u32::from_le_bytes(b)
 }
 
-/// かけらの中の箱（u は `from` から `to`、上に `up`・下に `down`）を、外接矩形に足す（幅か高さがなければ足さない）。
-fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), (from, to): (f64, f64), (up, down): (f64, f64)) {
-    if !(to > from && up + down > 0.0) {
-        return;
+/// かけらの中の送りの箱：u は `from` から `to`、v は基準線の `up` 上から `down` 下（幅か高さがなければ空）。
+fn advance(from: f64, to: f64, (up, down): (f64, f64)) -> Rect {
+    if to > from && up + down > 0.0 { Rect { x0: from, y0: -up, x1: to, y1: down } } else { Rect::EMPTY }
+}
+
+/// 原点が `at`（ユーザー単位）の字形の、字の形の箱をかけらの中の u・v で返す（合成の太字は、線の幅の半分だけ広げる）。
+fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f64, rec: &super::OutlineRec) -> Rect {
+    let b = rec.bounds;
+    if b.is_empty() {
+        return Rect::EMPTY;
     }
-    for (u, v) in [(from, -up), (to, -up), (from, down), (to, down)] {
-        let (x, y) = piece.point(turn, u, v);
-        out.add(Point { x, y });
+    // 伸びが 0 なら、どの u も同じ所に来る
+    let along = if piece.stretch == 0.0 { 0.0 } else { (at.0 - piece.x) / piece.stretch };
+    let down = at.1 - piece.y;
+    let (u, v) = (along * cos + down * sin, down * cos - along * sin);
+    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0;
+    Rect {
+        x0: u + size * (b.x0 - bold),
+        y0: v - size * (b.y1 + bold),
+        x1: u + size * (b.x1 + bold),
+        y1: v - size * (b.y0 - bold),
     }
 }
 
-/// 字の形の箱を足す（合成の太字は、線の幅の半分だけ広げる）。
-fn add_shape(out: &mut Rect, rec: &super::OutlineRec, m: [f64; 4], (x, y): (f64, f64)) {
-    let b = rec.bounds;
+/// かけらの中の箱を、回して伸ばして、`text` の座標系の外接矩形に足す（空なら足さない）。
+fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), b: &Rect) {
     if b.is_empty() {
         return;
     }
-    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0;
-    let at = Transform { a: m[0], b: m[1], c: m[2], d: m[3], e: x, f: y };
-    let (x0, y0, x1, y1) = (b.x0 - bold, b.y0 - bold, b.x1 + bold, b.y1 + bold);
-    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-        out.add(at.apply(Point { x, y }));
+    for (u, v) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
+        let (x, y) = piece.point(turn, u, v);
+        out.add(Point { x, y });
     }
 }

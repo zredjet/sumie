@@ -12,7 +12,7 @@ use crate::font::outline::{Outlines, Scratch, State};
 use crate::font::set::FontSet;
 use crate::font::var::Variations;
 use crate::font::{FaceNo, OutlineKey};
-use crate::geom::{self, PathRef, PathSeg, Point, Rect};
+use crate::geom::{PathRef, PathSeg, Point, Rect};
 use crate::mem::{Interner, MVec};
 use crate::text::OutlineNo;
 
@@ -123,21 +123,22 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
     }
 }
 
-/// 横に `slant` × 高さだけずらした輪郭の外接矩形（字形の輪郭は直線と曲線だけ）。
+/// 横に `slant` × 高さだけずらした輪郭の、制御点まで含めた外接矩形（字形の輪郭は直線と曲線だけ）。傾けない字の箱は曲線の端までなので、曲がった
+/// 所では少し広い（Chrome の getBBox と同じ）。
 fn slanted_bounds(budget: &Budget<'_>, path: PathRef<'_>, slant: f64) -> Result<Rect, Error> {
-    let lean = |p: Point| Point::new(p.x + slant * p.y, p.y);
     let mut out = Rect::EMPTY;
     for seg in path.segments() {
         budget.spend(cost::GLYPH_POINT)?;
-        let seg = match seg {
-            PathSeg::Move(p) => PathSeg::Move(lean(p)),
-            PathSeg::Line(a, b) => PathSeg::Line(lean(a), lean(b)),
-            PathSeg::Quad(a, b, c) => PathSeg::Quad(lean(a), lean(b), lean(c)),
-            PathSeg::Cubic(a, b, c, d) => PathSeg::Cubic(lean(a), lean(b), lean(c), lean(d)),
-            PathSeg::Close(a, b) => PathSeg::Close(lean(a), lean(b)),
-            PathSeg::ArcTo(..) => continue,
+        let points: &[Point] = match &seg {
+            PathSeg::Move(p) => &[*p],
+            PathSeg::Line(_, b) | PathSeg::Close(_, b) => &[*b],
+            PathSeg::Quad(_, b, c) => &[*b, *c],
+            PathSeg::Cubic(_, b, c, d) => &[*b, *c, *d],
+            PathSeg::ArcTo(..) => &[],
         };
-        geom::add_bounds(&mut out, &seg);
+        for p in points {
+            out.add(Point::new(p.x + slant * p.y, p.y));
+        }
     }
     Ok(out)
 }
