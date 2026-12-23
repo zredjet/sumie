@@ -876,8 +876,8 @@ fn the_layer_is_cut_in_the_target_space() {
 fn a_map_that_never_reaches_still_widens_the_source_layer() {
     let at = |x0: i64, x1: i64| bx(x0, 0, x1, 40);
     let sub = bx(-100, -100, 300, 300);
-    let base = |never: bool| {
-        let mut p = prim(super::super::K_DISP, sub);
+    let base = |own: PixelBox, never: bool| {
+        let mut p = prim(super::super::K_DISP, own);
         (p.inputs, p.frac, p.d) = ([0, 2], [-20.0, 7.0], [reach(-20.0), reach(7.0)]);
         if never {
             still(&mut p);
@@ -890,7 +890,9 @@ fn a_map_that_never_reaches_still_widens_the_source_layer() {
         settle(&mut prims, &[IN_SOURCE_GRAPHIC, IN_SOURCE_ALPHA, 0, 1], sub, (at(20, 28), false), &budget()).unwrap().0
     };
     // 20〜28 を 10 と 6、縦は 4 と 0 だけ広げる
-    assert_eq!([base(false), base(true)], [bx(4, -4, 44, 44); 2]);
+    assert_eq!([base(sub, false), base(sub, true)], [bx(4, -4, 44, 44); 2]);
+    // 替わった段の部分領域が狭ければ、そこで切る
+    assert_eq!([false, true].map(|never| base(bx(-100, -100, 30, 300), never)), [bx(4, -4, 36, 44); 2]);
 }
 
 /// 透明な層は中身を置く層の箱で切られる：かからなければ、ずらしても地図は届かない。色のある層は切られない。
