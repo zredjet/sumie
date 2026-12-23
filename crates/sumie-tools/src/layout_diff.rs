@@ -975,6 +975,13 @@ fn widest(cells: &[TextCell]) -> f64 {
     cells.iter().map(|c| c.stretch).fold(1.0, f64::max)
 }
 
+/// 単精度の誤差が `textLength` で伸びたときの、差の上限。伸びの倍率と、伸ばした字の位置の大きさ（負の字の間で、今の長さより遠くへ出た字は、
+/// 倍率よりさらに広がる）で決める。
+fn widened(cells: &[TextCell]) -> f64 {
+    let stretched = cells.iter().filter(|c| c.stretch > 1.0);
+    stretched.map(|c| (c.stretch * 2.5e-4).max(c.origin[0].abs() * 1e-5)).fold(0.0, f64::max)
+}
+
 fn sides(cells: &[TextCell], w: &Walked, d: &DomText) -> Sides {
     let tiny = |s: &Span| s.from < s.to && s.size * cells[0].scale < 2.0;
     if cells.iter().any(|c| c.rotate != 0.0) || w.spans.iter().any(tiny) {
@@ -1040,7 +1047,7 @@ fn judge_with(fonts: &FontSet, s: &Sample, w: &Walked, d: &DomText, joined: &[u3
     let cells = lay(s.matrix)?;
     let (v, at) = worst(&cells, w, d, Look::Strict, 0.0);
     // Chrome の位置は単精度なので（400 px で 3e-5）、`textLength` で伸ばすと、その倍率だけ誤差も広がる
-    let near = NEAR.max(widest(&cells) * 2.5e-4);
+    let near = NEAR.max(widened(&cells));
     let read = lay(chrome_matrix(s.matrix))?;
     if v < near {
         let found = [&cells, &read].map(|cells| sides(cells, w, d));
