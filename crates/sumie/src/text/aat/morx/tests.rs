@@ -509,6 +509,52 @@ fn overlapping_rearrangements() {
     assert_eq!(overlap(true), "1=0 2=1 3=1 4=2 5=4");
 }
 
+/// 前の副表で範囲の端の字形と 1 つのまとまりになった、範囲の外の字形も、同じまとまりに入る。後ろから当てる副表の、始めの側の外だけは残る。
+#[test]
+fn rearrangements_take_the_clusters_at_the_ends() {
+    let run = |back: bool| {
+        let swap = |from: u16, to: u16| {
+            let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+            let mut glyphs = [(from, 4), (to, 5)];
+            glyphs.sort_by_key(|g| g.0);
+            let states = [start, start, &[2, 2, 2, 2, 2, 3]];
+            let entries: Entries<'_> = &[(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2001, &[])];
+            rearrangement(&machine(6, &glyphs, &states, entries), ALL)
+        };
+        // DE を ED にしてから、A と E を両端にして動かす
+        let next = if back { (DESCENDING, 1, swap(5, 1)) } else { (0, 1, swap(1, 5)) };
+        let subtables = vec![(0, 1, swap(4, 5)), next];
+        clusters(&line(
+            letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])),
+            "ABCDE",
+        ))
+    };
+    assert_eq!([run(false), run(true)], ["2=0 3=0 5=0 1=0 4=0", "5=0 1=0 2=0 3=0 4=3"]);
+}
+
+/// 並べ替えと挿入の歩の数え方（determinism.md §8.1 の M）。
+#[test]
+fn steps_of_rearrangements_and_insertions() {
+    let steps = |kind: u32, body: Vec<u8>, text: &str| {
+        let font = letters(ALL).table(b"morx", only(kind, body)).build();
+        shape(font, &AatInput { text, ..AatInput::default() }).0.steps
+    };
+    // 範囲の字形 1 つと、まとめる字形 1 つ
+    let turned = |text: &str| steps(0, between(1), text) - steps(0, between(0), text);
+    assert_eq!([turned("ACB"), turned("ACCCCCB")], [6, 14]);
+    // 挿す字形 1 つと、前に挿した所（初めは並びの頭）から挿す所までの字形 1 つ。動き出す字形（C）があれば、並びの字形 1 つと 64
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    let put = |on: u16, count: u16| {
+        let m = machine(5, &[(on, 4)], &[row, row], &[(0, 0, &[N, N]), (0, count << 5, &[0, N])]);
+        insertion(&m, &[20; 3], ALL)
+    };
+    // 動き出す字形を探す 1〜5・写す 5 ＋ 64・遷移 6 のほか
+    let added = |count, text: &str, found: u64| steps(5, put(3, count), text) - (found + 5 + 64 + 6);
+    let quiet = steps(5, put(4, 1), "AAAAC") - 5;
+    let all = [added(1, "CAAAA", 1), added(1, "AAAAC", 5), added(3, "AAAAC", 5), added(1, "CAAAC", 1)];
+    assert_eq!(all.map(|n| n - quiet), [1, 1 + 4, 3 + 4, 2 + 3]);
+}
+
 /// 終わりの印のあとに進んでから動かすと、動かす範囲の外でも、今の字形までが 1 つのまとまりになる。その先と、文の終わりの動きは、並びの
 /// 終わりまで。後ろから当てても、進む向きの先の側は、もとのまとまりの全部を入れる。
 #[test]
