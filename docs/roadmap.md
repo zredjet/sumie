@@ -228,8 +228,8 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
 
 **完了条件**：文字の集まりで基準（ADR-219 (11)）を満たす（試験用のフォントと、手元の macOS のシステムのフォントの両方。
 AAT だけの Times・Helvetica・Apple Chancery のカーニング、Courier などの `morx` の合字、SF の `trak` を含む）／New York の `trak` は、照らせる
-Chrome の絵がないので `hb-shape` と照らす（ADR-219 (12)）／AAT の試験用のフォントは harfrust と resvg で照らす（Chrome は
-ウェブの書体の AAT の表を読まない。ADR-219 (13)(e)）／Kura の文字の
+Chrome の絵がないので `hb-shape` と照らす（ADR-219 (12)）／AAT の試験用のフォントは `hb-shape`・harfrust・resvg で照らし、
+食い違えば `hb-shape` に合わせる（Chrome はウェブの書体の AAT の表を読まない。ADR-219 (13)(e)・ADR-234 (1)）／Kura の文字の
 攻撃の例（6,000 字の塊・100 字の text × 400・1,000 字の text を use で 400 回・1 字の tspan × 1,000・1,000 字の text を
 pattern・clipPath・mask の中身にして 3,000 回参照）を上限の内で描くか断る／壊れたフォントで panic しない／フォントのファズを各 1 時間
 
