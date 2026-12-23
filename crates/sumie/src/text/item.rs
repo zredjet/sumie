@@ -13,7 +13,7 @@
 
 use super::caps::{CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle};
-use super::normalize::{NormChar, Normalizer};
+use super::normalize::{NormChar, Normalizer, Ways};
 use super::script::{ScriptRun, script_runs};
 use super::shaped::marks;
 use crate::budget::Budget;
@@ -167,18 +167,18 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
-    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_face`] でここが替える）。`aat` は、その
-    /// 区切りを AAT の組版（`morx`）で組むか。
+    /// 区切り `item` の字を、書体に合わせて正規化し、`out` の後ろに足す（書体は [`Normalizer::use_face`] でここが替える）。`ways` は、その
+    /// 書体の組み方。
     pub(crate) fn normalize(
         &self,
         input: &TextInput<'_>,
         item: &TextItem,
-        aat: bool,
+        ways: Ways,
         normalizer: &mut Normalizer<'_, 'b>,
         out: &mut MVec<'_, NormChar>,
     ) -> Result<(), Error> {
         let budget = self.clusters.budget();
-        normalizer.use_face(item.face, aat);
+        normalizer.use_face(item.face, Ways { thai: ways.thai || item.script.tag() != *b"Thai", ..ways });
         let mut plain: MVec<'b, CasedChar> = MVec::new(budget);
         let mut from = item.chars.from;
         for cluster in item.clusters.of(self.clusters.as_slice()) {

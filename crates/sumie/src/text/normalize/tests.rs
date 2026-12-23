@@ -7,15 +7,19 @@ use sumie_testkit::font_gen::{FontBuilder, Os2, Selector, cmap14, sbix};
 use super::norm_flags::{HIDDEN, MISSING, STAND_IN};
 use super::*;
 use crate::text::tests::{budget, font_set};
+use crate::text::tests::{digest, every_char};
 
 fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
-    parts_with(font, text, missing, false)
+    parts_with(font, text, missing, PLAIN)
 }
 
-fn parts_with(font: FontBuilder, text: &str, missing: Missing, aat: bool) -> Vec<NormChar> {
+/// ふつうの OpenType の書体。
+const PLAIN: Ways = Ways { aat: false, thai: true };
+
+fn parts_with(font: FontBuilder, text: &str, missing: Missing, ways: Ways) -> Vec<NormChar> {
     let (b, set) = (budget(), font_set(&[font]));
     let mut n = Normalizer::new(&b, &set);
-    n.use_face(FaceNo(0), aat);
+    n.use_face(FaceNo(0), ways);
     let chars: Vec<_> = (10..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
     let mut out = MVec::new(&b);
     n.put_cluster(&chars, missing, &mut out).unwrap();
@@ -140,12 +144,12 @@ fn hangul_syllables() {
 #[test]
 fn hangul_tone_marks() {
     let all = [('L', '\u{1112}'), ('V', '\u{1161}'), ('T', '\u{11ab}'), ('O', '하'), ('C', '한')];
-    let more = [('X', '\u{11d9}'), ('M', '\u{302f}'), ('Y', '\u{119e}'), ('Z', '\u{a960}')];
+    let more = [('X', '\u{11d9}'), ('M', '\u{302f}'), ('Y', '\u{119e}'), ('Z', '\u{a960}'), ('W', '\u{d7cb}')];
     let letters: Vec<_> = all.into_iter().chain(more).collect();
     let real = |s: &str| s.chars().map(|k| letters.iter().find(|a| a.0 == k).unwrap().1).collect::<String>();
     for bits in 0u32..32 {
         let mut h: String = (0..).zip(all).filter(|(k, _)| bits >> k & 1 != 0).map(|(_, a)| a.0).collect();
-        h.push_str("XMYZ");
+        h.push_str("XMYZW");
         let has = |s: &str| s.chars().all(|c| h.contains(c));
         for (text, before) in [
             ("OM", true),
@@ -154,6 +158,8 @@ fn hangul_tone_marks() {
             ("LVXM", true),
             ("LYM", true),
             ("ZVXM", true),
+            ("LVWM", true),
+            ("ZVWM", true),
             ("CM", has("C") || has("LVT")),
             ("OTM", has("C") || has("LVO")),
             ("OXM", has("LVO")),
@@ -173,7 +179,7 @@ fn hangul_tone_marks() {
 /// タイ文字の「ำ」とラオ文字の U+0EB3：2 つに分け、輪を上の記号の前へ置く（`hb-shape` 15.2.0 の実測）。
 #[test]
 fn sara_am() {
-    let thai = "ก\u{e4d}\u{e32}\u{e33}\u{e48}\u{e34}\u{e38}\u{e3a}";
+    let thai = "ก\u{e4d}\u{e32}\u{e33}\u{e48}\u{e34}\u{e38}\u{e3a}\u{e31}";
     let lao = "ກ\u{ecd}\u{eb2}\u{eb3}\u{ec8}\u{eb8}";
     for (held, text, want) in [
         (thai, "ก\u{e33}", "E01=1 E4D=2 E32=3"),
@@ -183,10 +189,13 @@ fn sara_am() {
         (thai, "ก\u{e38}\u{e48}\u{e33}", "E01=1 E38=7 E4D=2 E48=5 E32=3"),
         (thai, "ก\u{e48}\u{e38}\u{e33}", "E01=1 E38=7 E48=5 E4D=2 E32=3"),
         (thai, "ก\u{e33}\u{e33}", "E01=1 E4D=2 E32=3 E4D=2 E32=3"),
+        (thai, "ก\u{e31}\u{e33}", "E01=1 E4D=2 E31=9 E32=3"),
+        (thai, "ก\u{e48}\u{e4d}\u{e33}", "E01=1 E4D=2 E48=5 E4D=2 E32=3"),
         (thai, "ก\u{e48}\u{e4d}\u{e32}", "E01=1 E48=5 E4D=2 E32=3"),
         // 下の母音は U+0E3A の前
         (thai, "ก\u{e3a}\u{e38}", "E01=1 E38=7 E3A=8"),
         (lao, "ກ\u{ec8}\u{eb3}", "E81=1 ECD=2 EC8=5 EB2=3"),
+        (lao, "ກ\u{ec8}\u{ecd}\u{eb3}", "E81=1 ECD=2 EC8=5 ECD=2 EB2=3"),
         (lao, "ກ\u{eb8}\u{eb3}", "E81=1 EB8=6 ECD=2 EB2=3"),
         // 2 つを持たない書体では分けない
         ("ก\u{e4d}\u{e33}", "ก\u{e33}", "E01=1 E33=3"),
@@ -196,6 +205,93 @@ fn sara_am() {
     }
     let out = parts(char_font("A", "Regular", 400, thai), "ก\u{e48}\u{e33}", Missing::Nothing);
     assert_eq!(out.iter().map(|n| (n.source, n.cluster)).collect::<Vec<_>>(), [(10, 10), (12, 10), (11, 10), (12, 10)]);
+}
+
+/// 古いタイ文字の書体：記号と子音を、私用領域に置かれた、ぶつからない形の字形に替える（`hb-shape` 15.2.0。乱数の書体と文 18,693 件でも、輪のない
+/// 書体の「ำ」のほかは同じ）。
+#[test]
+fn old_thai_fonts() {
+    let letters: String = ('\u{e01}'..='\u{e3a}').chain('\u{e40}'..='\u{e5b}').chain(['\u{200d}']).collect();
+    let windows: String = ('\u{f700}'..='\u{f71a}').collect();
+    let mac: String = ('\u{f884}'..='\u{f89e}').collect();
+    let old = Ways { aat: false, thai: false };
+    let look = |held: &str, text: &str, ways: Ways| {
+        let out = parts_with(char_font("A", "Regular", 400, held), text, Missing::Nothing, ways);
+        let one = |n: &NormChar| match usize::from(n.glyph.0).checked_sub(1).and_then(|k| held.chars().nth(k)) {
+            Some(c) => format!("{:04X}", u32::from(c)),
+            None => "-".to_string(),
+        };
+        // 字は元のまま
+        assert!(out.iter().all(|n| !('\u{e000}'..='\u{f8ff}').contains(&n.c)), "{text}");
+        out.iter().map(one).collect::<Vec<_>>().join(" ")
+    };
+    let both = format!("{letters}{mac}{windows}");
+    for (text, want) in [
+        ("\u{e1b}\u{e48}", "0E1B F705"),
+        ("\u{e1b}\u{e35}", "0E1B F702"),
+        ("\u{e1b}\u{e31}", "0E1B F710"),
+        ("\u{e1b}\u{e47}", "0E1B F712"),
+        ("\u{e1b}\u{e4d}", "0E1B F711"),
+        // 上の記号の 2 つ目・3 つ目
+        ("\u{e1b}\u{e35}\u{e48}", "0E1B F702 F713"),
+        ("\u{e1b}\u{e48}\u{e49}", "0E1B F705 F714"),
+        ("\u{e1b}\u{e35}\u{e48}\u{e49}", "0E1B F702 F713 0E49"),
+        ("\u{e1b}\u{e4e}\u{e48}", "0E1B 0E4E F713"),
+        ("\u{e1f}\u{e37}\u{e49}", "0E1F F704 F714"),
+        // ふつうの子音
+        ("\u{e01}\u{e48}", "0E01 F70A"),
+        ("\u{e01}\u{e35}", "0E01 0E35"),
+        ("\u{e01}\u{e35}\u{e48}", "0E01 0E35 0E48"),
+        ("\u{e01}\u{e48}\u{e49}", "0E01 F70A 0E49"),
+        // 下の記号
+        ("\u{e0d}\u{e38}", "F70F 0E38"),
+        ("\u{e0d}\u{e3a}", "F70F 0E3A"),
+        ("\u{e0d}\u{e48}\u{e38}", "F70F 0E38 F70A"),
+        ("\u{e10}\u{e38}\u{e39}", "F700 0E38 F719"),
+        ("\u{e0e}\u{e38}", "0E0E F718"),
+        ("\u{e0f}\u{e39}", "0E0F F719"),
+        ("\u{e01}\u{e38}", "0E01 0E38"),
+        ("\u{e01}\u{e38}\u{e39}", "0E01 0E38 F719"),
+        ("\u{e01}\u{e3a}\u{e38}", "0E01 F718 0E3A"),
+        // 子音のないもの・母音のあと・見えない字のあと
+        ("\u{e38}", "F718"),
+        ("\u{e48}", "0E48"),
+        ("\u{e40}\u{e48}", "0E40 0E48"),
+        ("\u{e1b}\u{200d}\u{e48}", "0E1B 200D 0E48"),
+        ("\u{e24}\u{e38}", "0E24 0E38"),
+        // 分けた「ำ」
+        ("\u{e1b}\u{e33}", "0E1B F711 0E32"),
+        ("\u{e1b}\u{e48}\u{e33}", "0E1B F711 F713 0E32"),
+        ("\u{e01}\u{e48}\u{e33}", "0E01 0E4D 0E48 0E32"),
+    ] {
+        assert_eq!(look(&format!("{letters}{windows}"), text, old), want, "{text:?}");
+        assert_eq!(look(&both, text, old), want, "{text:?}");
+        // `GSUB` に `thai` のある書体と、AAT の書体では替えない
+        for ways in [PLAIN, Ways { aat: true, thai: false }] {
+            assert!(look(&both, text, ways).split(' ').all(|w| !w.starts_with('F')), "{text:?}");
+        }
+    }
+    for (text, want) in [
+        ("\u{e1b}\u{e35}\u{e48}", "0E1B F886 F88A"),
+        ("\u{e01}\u{e48}", "0E01 F88B"),
+        ("\u{e10}\u{e38}\u{e39}", "F89E 0E38 F89C"),
+        ("\u{e0d}\u{e48}\u{e38}", "F89A 0E38 F88B"),
+    ] {
+        assert_eq!(look(&format!("{letters}{mac}"), text, old), want, "{text:?}");
+    }
+    // 替える先を持たない字は替えないが、数には入れる
+    assert_eq!(look(&format!("{letters}\u{f713}"), "\u{e1b}\u{e35}\u{e48}", old), "0E1B 0E35 F713");
+    assert_eq!(look(&format!("{letters}\u{f705}\u{f88a}"), "\u{e1b}\u{e48}\u{e48}", old), "0E1B F705 F88A");
+    // 異体字の組にした子音のあとは、子音がないのと同じ
+    let sets = cmap14(&[Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0xe1b, 3)] }]);
+    let held = "\u{e1b}\u{e48}\u{f705}";
+    let font = char_font_with("A", "Regular", 400, held, Os2::default().selection, vec![(0, 5, sets)]);
+    let out = parts_with(font, "\u{e1b}\u{fe00}\u{e48}", Missing::Nothing, old);
+    assert_eq!(show(&out), "E1B=3 E48=2");
+    let words = every_char().flat_map(|c| {
+        ThaiForm::ALL.map(|f| thai_form(c, f).map_or(0, |t| t.iter().fold(0, |w, &c| w << 16 | u32::from(c))))
+    });
+    assert_eq!(digest(words), 2_928_810_720_347_629_346);
 }
 
 /// AAT の組版（`morx`）で組む書体では、ハングルとタイ文字の特別な決まりを使わない（`morx` が分けて合わせる）。
@@ -208,7 +304,8 @@ fn letters_are_left_to_morx() {
         ("\u{1112}\u{1161}하한\u{11ab}", "\u{1112}\u{1161}\u{11ab}", "1112=1 1161=2 11AB=5"),
         ("e\u{301}é", "e\u{301}", "E9=3"),
     ] {
-        let out = parts_with(char_font("A", "Regular", 400, held), text, Missing::Marks, true);
+        let out =
+            parts_with(char_font("A", "Regular", 400, held), text, Missing::Marks, Ways { aat: true, thai: false });
         assert_eq!(show(&out), want, "{text:?}");
     }
 }
@@ -334,13 +431,25 @@ fn variation_sequences() {
         ("漢\u{fe00}\u{fe00}", "6F22=9 FE00=0~"),
         ("漢\u{301}\u{fe00}", "6F22=1 301=2 FE00=0~"),
         ("字\u{fe00}", "5B57=5 FE00=0~"),
-        // 組の字形は、分けも合わせもしない
+        // 組の字形は分けない
         ("é\u{e0100}\u{301}", "E9=8 301=2"),
         ("e\u{e0100}", "e=4 E0100=0~"),
         // モンゴル文字の形の選びは、書体の置き換えの規則に任せる
         ("漢\u{180b}", "6F22=1 180B=0~"),
     ] {
         assert_eq!(show(&parts(font(), text, Missing::Nothing)), want, "{text:?}");
+    }
+    // 組のあとに記号が続けば、合成済みの字に合わせる（`hb-shape` 15.2.0。異体の形は消える）
+    let sets = cmap14(&[Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x65, 9)] }]);
+    for (held, text, want) in [
+        ("eé\u{301}12345", "e\u{fe00}\u{301}", "E9=2"),
+        ("eé\u{301}12345", "e\u{fe01}\u{301}", "e=1 FE01=0~ 301=3"),
+        ("e\u{301}123456", "e\u{fe00}\u{301}", "e=9 301=2"),
+        ("eéẹ\u{301}12345", "e\u{fe00}\u{323}\u{301}", "1EB9=3 301=4"),
+    ] {
+        let tables = vec![(0, 5, sets.clone())];
+        let font = char_font_with("A", "Regular", 400, held, Os2::default().selection, tables);
+        assert_eq!(show(&parts(font, text, Missing::Marks)), want, "{held} {text:?}");
     }
 }
 
@@ -352,7 +461,7 @@ fn without_a_face() {
     let mut out = MVec::new(&b);
     for pass in 0..2 {
         n.put_cluster(&[CasedChar { c: 'é', source: pass }], Missing::Nothing, &mut out).unwrap();
-        n.use_face(FaceNo(9), false);
+        n.use_face(FaceNo(9), PLAIN);
     }
     assert_eq!(show(out.as_slice()), "E9=0! E9=0!");
 }
@@ -363,7 +472,7 @@ fn long_clusters_are_not_quadratic() {
     let work = |n: usize| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, "e\u{301}\u{323}")]));
         let mut x = Normalizer::new(&b, &set);
-        x.use_face(FaceNo(0), false);
+        x.use_face(FaceNo(0), PLAIN);
         let marks = ['\u{301}', '\u{323}'].into_iter().cycle().take(n);
         let chars: Vec<_> =
             (0..).zip(['e'].into_iter().chain(marks)).map(|(source, c)| CasedChar { c, source }).collect();
@@ -376,4 +485,14 @@ fn long_clusters_are_not_quadratic() {
     };
     let (small, large) = (work(3_000), work(24_000));
     assert!(large < small * 10, "{small} {large}");
+}
+
+/// 版に入る表を凍らせる：書体が持つかを見る字・ハングルの埋め草・異体字セレクタ・上の記号。
+#[test]
+fn tables_are_frozen() {
+    let words = every_char().map(|c| {
+        let bits = [counts(c), is_filler(c), is_selector(c), is_above(c)];
+        bits.iter().fold(0, |w, &b| w << 1 | u32::from(b))
+    });
+    assert_eq!(digest(words), 18_014_897_072_169_093_253);
 }

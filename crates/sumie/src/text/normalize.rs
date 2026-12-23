@@ -6,10 +6,11 @@
 //!    限り深く分解する（記号の中に異体字セレクタがあれば、付かない字と同じ）
 //! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。それで足りない字があれば、まとまりの全部を合成した形
 //!    （NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
-//! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）：
+//! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）。
 //!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。タイ文字の「ำ」（U+0E33）とラオ文字の
-//!    U+0EB3 は、上の輪と「า」の 2 つに分け、輪を声調などの記号の前に置く（[`Normalizer::am`]）
-//! 4. 異体字セレクタは、書体がその組を持てば、組の字形にして消す
+//!    U+0EB3 は、上の輪と「า」の 2 つに分け、輪を声調などの記号の前に置く（[`Normalizer::am`]）。タイ文字の記号は、`GSUB` に `thai` の
+//!    ない古い書体では、私用領域に置かれた、ずらした形の字形に替える（[`Normalizer::old_thai`]）
+//! 4. 異体字セレクタは、書体がその組を持てば、組の字形にして消す。続く記号と合わせた合成済みの字を書体が持てば、その字の、ふつうの字形になる
 //! 5. 見えない字（Default_Ignorable）と制御文字は、幅 0 の印を付ける。書体の置き換えの規則（ZWJ など）が見るので、並びには残す
 //! 6. 書体が持たない空白とハイフンは、[`super::space`] の代わりで描く印を付ける
 //! 7. それでもない字は .notdef。何が足りないかは書体の選びの答え（[`Missing`]）に従う：基の字がなければ、`cmap` を引き直さず全部を
@@ -65,7 +66,7 @@ struct NormPart {
     glyph: GlyphId,
     /// 結合のクラス
     ccc: u8,
-    /// 異体字の組で、字形が決まっているか
+    /// 異体字の組か、タイ文字の替えで、字形が決まっているか
     fixed: bool,
     /// ほかの字と合わせないか
     alone: bool,
@@ -101,10 +102,75 @@ fn is_selector(c: char) -> bool {
     matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
-/// タイ文字とラオ文字の、上に付く母音と声調（[`Normalizer::am`] の輪が前に出るもの。`hb-shape` 15.2.0 の実測）。
+/// タイ文字とラオ文字の、上に付く母音・声調・輪（[`Normalizer::am`] の輪が前に出るもの。`hb-shape` 15.2.0 の実測）。
 fn is_above(c: char) -> bool {
-    matches!(c, '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4c}' | '\u{e4e}')
-        || matches!(c, '\u{eb1}' | '\u{eb4}'..='\u{eb7}' | '\u{ebb}' | '\u{ec8}'..='\u{ecc}' | '\u{ece}')
+    matches!(c, '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4e}')
+        || matches!(c, '\u{eb1}' | '\u{eb4}'..='\u{eb7}' | '\u{ebb}' | '\u{ec8}'..='\u{ece}')
+}
+
+/// 区切りの組み方のうち、正規化が見るもの（組む側が、書体と区切りごとに決める）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ways {
+    /// AAT の組版（`morx`）で組む
+    pub(crate) aat: bool,
+    /// 書体の `GSUB` の ScriptList に、タイ文字（`thai`）の記録がある
+    pub(crate) thai: bool,
+}
+
+/// 古いタイ文字の書体の、ずらした形。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThaiForm {
+    /// 背の高い子音の上で、左へ
+    Left,
+    /// 背の高い子音の、上の記号のさらに上で、左へ
+    LeftHigh,
+    /// ふつうの子音のすぐ上で、下へ
+    Low,
+    /// 下に伸びた子音か、下の記号のさらに下で、下へ
+    Down,
+    /// 下を切った子音
+    Cut,
+}
+
+impl ThaiForm {
+    pub(crate) const ALL: [ThaiForm; 5] =
+        [ThaiForm::Left, ThaiForm::LeftHigh, ThaiForm::Low, ThaiForm::Down, ThaiForm::Cut];
+}
+
+/// 元の字と形から、その字形を置く私用領域の字（Windows の書体のもの、Mac の書体のものの順。`hb-shape` 15.2.0 と Chrome 159 の実測）。
+pub(crate) fn thai_form(c: char, form: ThaiForm) -> Option<[char; 2]> {
+    use ThaiForm::{Cut, Down, Left, LeftHigh, Low};
+    Some(match (form, c) {
+        (Left, '\u{e31}') => ['\u{f710}', '\u{f884}'],
+        (Left, '\u{e34}') => ['\u{f701}', '\u{f885}'],
+        (Left, '\u{e35}') => ['\u{f702}', '\u{f886}'],
+        (Left, '\u{e36}') => ['\u{f703}', '\u{f887}'],
+        (Left, '\u{e37}') => ['\u{f704}', '\u{f888}'],
+        (Left, '\u{e47}') => ['\u{f712}', '\u{f889}'],
+        (Left, '\u{e4d}') => ['\u{f711}', '\u{f899}'],
+        (Left, '\u{e48}') => ['\u{f705}', '\u{f88c}'],
+        (Left, '\u{e49}') => ['\u{f706}', '\u{f88f}'],
+        (Left, '\u{e4a}') => ['\u{f707}', '\u{f892}'],
+        (Left, '\u{e4b}') => ['\u{f708}', '\u{f895}'],
+        (Left, '\u{e4c}') => ['\u{f709}', '\u{f898}'],
+        (LeftHigh, '\u{e48}') => ['\u{f713}', '\u{f88a}'],
+        (LeftHigh, '\u{e49}') => ['\u{f714}', '\u{f88d}'],
+        (LeftHigh, '\u{e4a}') => ['\u{f715}', '\u{f890}'],
+        (LeftHigh, '\u{e4b}') => ['\u{f716}', '\u{f893}'],
+        (LeftHigh, '\u{e4c}') => ['\u{f717}', '\u{f896}'],
+        (Low, '\u{e48}') => ['\u{f70a}', '\u{f88b}'],
+        (Low, '\u{e49}') => ['\u{f70b}', '\u{f88e}'],
+        (Low, '\u{e4a}') => ['\u{f70c}', '\u{f891}'],
+        (Low, '\u{e4b}') => ['\u{f70d}', '\u{f894}'],
+        (Low, '\u{e4c}') => ['\u{f70e}', '\u{f897}'],
+        (Down, '\u{e38}') => ['\u{f718}', '\u{f89b}'],
+        (Down, '\u{e39}') => ['\u{f719}', '\u{f89c}'],
+        (Down, '\u{e3a}') => ['\u{f71a}', '\u{f89d}'],
+        (Cut, '\u{e0d}') => ['\u{f70f}', '\u{f89a}'],
+        (Cut, '\u{e10}') => ['\u{f700}', '\u{f89e}'],
+        _ => return None,
+    })
 }
 
 /// 1 つの書体の正規化。作業の並びを使い回す。
@@ -113,19 +179,19 @@ pub(crate) struct Normalizer<'a, 'b> {
     set: &'a FontSet,
     no: FaceNo,
     face: Option<Face<'a>>,
-    /// AAT の組版（`morx`）で組む書体か
-    aat: bool,
+    ways: Ways,
     parts: MVec<'b, NormPart>,
 }
 
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
-        Normalizer { budget, set, no: FaceNo(0), face: None, aat: false, parts: MVec::new(budget) }
+        let ways = Ways { aat: false, thai: true };
+        Normalizer { budget, set, no: FaceNo(0), face: None, ways, parts: MVec::new(budget) }
     }
 
-    /// 書体を替える。`aat` は、その書体を AAT の組版（`morx`）で組むか。
-    pub(crate) fn use_face(&mut self, no: FaceNo, aat: bool) {
-        self.aat = aat;
+    /// 区切りを替える：書体と、その組み方（[`Ways::thai`] は、区切りがタイ文字でなければ `true` にする）。
+    pub(crate) fn use_face(&mut self, no: FaceNo, ways: Ways) {
+        self.ways = ways;
         if self.face.is_none() || no != self.no {
             (self.no, self.face) = (no, self.set.face(no));
         }
@@ -164,7 +230,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             if from == 0 || !props(t.c).category().is_mark() {
                 deep = !is_selector(t.c) && self.marked(rest)?;
             }
-            let used = if self.aat { 0 } else { self.hangul(*t, rest)? };
+            let used = if self.ways.aat { 0 } else { self.hangul(*t, rest)? };
             if used > 0 {
                 from = from.saturating_add(used);
                 continue;
@@ -180,15 +246,18 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                     glyph,
                     ccc,
                     fixed: true,
-                    alone: true,
+                    alone: false,
                     pad: [0; 3],
                 })?;
                 from = from.saturating_add(1);
                 continue;
             }
-            if self.aat || !self.am(*t)? {
+            if self.ways.aat || !self.am(*t)? {
                 self.split(*t, deep)?;
             }
+        }
+        if self.ways == (Ways { aat: false, thai: false }) {
+            self.old_thai()?;
         }
         canonical_order(self.budget, self.parts.as_mut_slice(), |p| p.ccc)?;
         self.recompose()?;
@@ -344,6 +413,67 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         Ok(true)
     }
 
+    /// 古いタイ文字の書体の替え：子音と、その上と下の記号の数を見て、ぶつからない形の字形に替える。字は元のまま（後の段が、記号とみる）。
+    /// 書体が替える先を持たなければ替えないが、記号の数には数える。並べ替える前に行う。
+    fn old_thai(&mut self) -> Result<(), Error> {
+        /// 次の上の記号の形と、次の下の記号で替わるもの。
+        #[derive(Clone, Copy)]
+        struct Next {
+            above: Option<ThaiForm>,
+            below: Option<ThaiForm>,
+        }
+        const START: Next = Next { above: None, below: Some(ThaiForm::Down) };
+        let (mut next, mut base) = (START, 0usize);
+        for i in 0..self.parts.len() {
+            self.budget.spend(cost::NORM_CHAR)?;
+            let Some(&p) = self.parts.get(i) else { break };
+            let (at, form) = match p.c {
+                // 異体字の組にした字の後ろには、消したセレクタがある
+                _ if p.fixed => {
+                    next = START;
+                    continue;
+                }
+                '\u{e01}'..='\u{e2e}' => {
+                    base = i;
+                    next.above = Some(match p.c {
+                        '\u{e1b}' | '\u{e1d}' | '\u{e1f}' => ThaiForm::Left,
+                        _ => ThaiForm::Low,
+                    });
+                    next.below = match p.c {
+                        '\u{e0d}' | '\u{e10}' => Some(ThaiForm::Cut),
+                        '\u{e0e}' | '\u{e0f}' => Some(ThaiForm::Down),
+                        _ => None,
+                    };
+                    continue;
+                }
+                '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4e}' => {
+                    let now = next.above;
+                    next.above = (now == Some(ThaiForm::Left)).then_some(ThaiForm::LeftHigh);
+                    (i, now)
+                }
+                '\u{e38}'..='\u{e3a}' => {
+                    let now = next.below;
+                    next.below = Some(ThaiForm::Down);
+                    (if now == Some(ThaiForm::Cut) { base } else { i }, now)
+                }
+                _ => {
+                    next = START;
+                    continue;
+                }
+            };
+            let shaped = form.zip(self.parts.get(at)).and_then(|(form, p)| thai_form(p.c, form));
+            for to in shaped.iter().flatten().copied() {
+                if let Some(glyph) = self.held(to)?
+                    && let Some(p) = self.parts.get_mut(at)
+                {
+                    (p.glyph, p.fixed) = (glyph, true);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 音節の字か字母を、ほかと合わせない字として足す。
     fn jamo(&mut self, c: char, source: u32) -> Result<(), Error> {
         self.put_part(c, source)?;
@@ -420,7 +550,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 && self.held(c)?.is_some()
             {
                 if let Some(slot) = self.parts.get_mut(at) {
-                    slot.c = c;
+                    // 異体字の組の字形だった字も、合成済みの字の、ふつうの字形になる
+                    (slot.c, slot.fixed) = (c, false);
                 }
                 continue;
             }

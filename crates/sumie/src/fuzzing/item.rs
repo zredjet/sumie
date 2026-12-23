@@ -13,7 +13,7 @@ use crate::text::input::{
     AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange, TextRendering, TextStyle,
 };
 use crate::text::item::{TextItem, TextItems};
-use crate::text::normalize::{NormChar, Normalizer, norm_flags};
+use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
 use crate::text::script::{MAX_BRACKETS, ORDER, ScriptRun, bracket, script_runs, wide_open};
 use crate::text::shaped::marks;
 use crate::text::space::stand_in;
@@ -87,6 +87,8 @@ pub struct ItemOutcome {
     pub small: usize,
     pub trimmed: usize,
     pub changed: usize,
+    /// 古いタイ文字の形の数
+    pub thai: usize,
     /// 数えた確保の山・合計・回数（照らしのために作った分を含む）
     pub counted_peak: u64,
     pub charged_total: u64,
@@ -223,26 +225,26 @@ struct Built<'b> {
     ends: MVec<'b, u32>,
 }
 
-/// 試しの「書体を AAT の組版で組むか」（本物は、書体の表と文字の種類が決める）。
-fn pretend_aat(face: FaceNo) -> bool {
-    face.0 % 4 == 3
+/// 試しの書体の組み方（本物は、書体の表と文字の種類が決める）。
+fn pretend_ways(face: FaceNo) -> Ways {
+    Ways { aat: face.0 % 4 == 3, thai: face.0 % 2 == 1 }
 }
 
-/// 区切って正規化する。`caps` は書体が大文字の feature を持つか、`aat` は AAT の組版で組むか。
+/// 区切って正規化する。`caps` は書体が大文字の feature を持つか、`ways` は書体の組み方。
 fn build_items<'b>(
     budget: &'b Budget<'b>,
     set: &crate::FontSet,
     lists: &FallbackLists<'_>,
     input: &TextInput<'_>,
     caps: fn(FaceNo, Script) -> bool,
-    aat: fn(FaceNo) -> bool,
+    ways: fn(FaceNo) -> Ways,
 ) -> Result<Built<'b>, Error> {
     let mut selector = FontSelector::new(budget, set, lists.all());
     let items = TextItems::new(budget, input, set, &mut selector, |face, script, _| Ok(caps(face, script)))?;
     let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget) };
     let mut normalizer = Normalizer::new(budget, set);
     for i in out.items.items.as_slice() {
-        out.items.normalize(input, i, aat(i.face), &mut normalizer, &mut out.glyphs)?;
+        out.items.normalize(input, i, ways(i.face), &mut normalizer, &mut out.glyphs)?;
         out.ends.push(u32::try_from(out.glyphs.len()).map_err(|_| budget.too_large())?)?;
     }
     Ok(out)
@@ -261,7 +263,10 @@ pub fn text_items(
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let (text, lists) = (Text::new(&budget, style, spans)?, FallbackLists::new(&budget, style)?);
     let input = text.input();
-    let built = build_items(&budget, set, &lists, &input, if caps { |_, _| true } else { |_, _| false }, |_| false)?;
+    let built = build_items(&budget, set, &lists, &input, if caps { |_, _| true } else { |_, _| false }, |_| Ways {
+        aat: false,
+        thai: true,
+    })?;
     let mut from = 0u32;
     for ((no, item), &to) in (0u32..).zip(built.items.items.as_slice()).zip(built.ends.as_slice()) {
         let mut start = item.chars.from;
@@ -323,6 +328,7 @@ pub fn shape_items_with(
         small: 0,
         trimmed: 0,
         changed: 0,
+        thai: 0,
         counted_peak: 0,
         charged_total: 0,
         charges: 0,
@@ -362,7 +368,7 @@ fn run_shape_items<'b>(
 ) -> Result<Check, Error> {
     let (text, lists) = (Text::new(again, style, spans)?, FallbackLists::new(again, style)?);
     let input = text.input();
-    let built = build_items(budget, set, &lists, &input, pretend_caps, pretend_aat)?;
+    let built = build_items(budget, set, &lists, &input, pretend_caps, pretend_ways)?;
     let marks = classes_and_marks(budget, again, &input, out)?;
     out.chars = input.chars.len();
     out.clusters = built.items.clusters.len();
@@ -759,7 +765,7 @@ fn check_glyphs<'b>(
                 if g.cluster != first || !(range.from..range.to).contains(&g.source) || first > g.source {
                     return Ok(Some("もとの字の番号が、まとまりの外"));
                 }
-                if let Some(what) = check_glyph(budget, set, item.face, &face, c.missing(), g)? {
+                if let Some(what) = check_glyph(budget, set, item.face, &face, c.missing(), g, &mut out.thai)? {
                     return Ok(Some(what));
                 }
             }
@@ -790,6 +796,7 @@ fn check_glyph(
     face: &crate::font::basic::Face<'_>,
     missing: Missing,
     g: &NormChar,
+    old_thai: &mut usize,
 ) -> Result<Option<&'static str>, Error> {
     let glyph = |c: char| -> Result<Option<GlyphId>, Error> {
         Ok(if set.has(budget, no, c)? { face.glyph(budget, c)? } else { None })
@@ -813,7 +820,20 @@ fn check_glyph(
                 }
                 Ok::<_, Error>(false)
             };
-            (own != Some(g.glyph) && !sequence()?).then_some("字形が、書体の `cmap` と違う")
+            // 古いタイ文字の書体（替えるのは、タイ文字の区切りだけ）
+            let mut thai = || {
+                let ways = pretend_ways(no);
+                for form in ThaiForm::ALL.into_iter().filter(|_| !ways.aat && !ways.thai) {
+                    for c in thai_form(g.c, form).into_iter().flatten() {
+                        if glyph(c)? == Some(g.glyph) {
+                            *old_thai = old_thai.saturating_add(1);
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok::<_, Error>(false)
+            };
+            (own != Some(g.glyph) && !sequence()? && !thai()?).then_some("字形が、書体の `cmap` と違う")
         }
         norm_flags::MISSING => {
             let lent = stand_in(g.c)

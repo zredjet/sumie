@@ -37,6 +37,9 @@ fn with<T>(doc: &Doc, set: &FontSet, caps: bool, f: impl FnOnce(&TextItems<'_>, 
     f(&items, &b)
 }
 
+/// ふつうの OpenType の書体。
+const OPEN_TYPE: Ways = Ways { aat: false, thai: true };
+
 /// 区切りを「書体の番号:字」で並べる。
 fn show(doc: &Doc, set: &FontSet) -> String {
     with(doc, set, false, |items, _| {
@@ -187,7 +190,7 @@ fn small_capitals() {
         let mut n = Normalizer::new(b, &set);
         let mut out = MVec::new(b);
         for i in items.items.as_slice() {
-            items.normalize(&doc.input(), i, false, &mut n, &mut out).unwrap();
+            items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
         }
         let got: Vec<_> = out.as_slice().iter().map(|c| (c.c, c.source, c.cluster)).collect();
         let want = [
@@ -259,7 +262,7 @@ fn composed_letters_keep_the_font() {
                 assert!(items.clusters.as_slice().iter().all(|c| c.missing() == Missing::Nothing), "{apart}");
                 let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
                 for i in items.items.as_slice() {
-                    items.normalize(&doc.input(), i, false, &mut n, &mut out).unwrap();
+                    items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
                 }
                 let got: String = out.as_slice().iter().map(|c| c.c).collect();
                 assert_eq!(got, format!("{around}{whole}{around}"));
