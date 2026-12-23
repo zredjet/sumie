@@ -963,6 +963,17 @@ pub(crate) fn resolve(l: Length, font: f64, line: f64, base: &Base, axis: Axis) 
     out.filter(|x| x.is_finite())
 }
 
+/// `vi`・`vb` を、要素の書字の向き（[`Computed::vertical`]）で `vw`・`vh` に読み替える：縦書きの要素では `vi` が高さ、`vb` が幅の
+/// 割合（要素自身の `writing-mode` で決まる。Chrome と同じ）。長さを解く前に通す。
+pub(crate) fn upright(l: Length, vertical: u8) -> Length {
+    let unit = match l.unit {
+        Unit::Vi if vertical != 0 => Unit::Vh,
+        Unit::Vb if vertical != 0 => Unit::Vw,
+        x => x,
+    };
+    Length::new(l.value, unit)
+}
+
 /// 要素の計算した値を求める（`specs` は要素の指定の値。プロパティの番号の順）。
 pub(crate) fn compute(
     parent: &Computed,
@@ -1031,7 +1042,7 @@ pub(crate) fn compute(
         c.font_size = match wide(s) {
             Some(true) => parent.font_size,
             Some(false) => base.default_font,
-            None => font_size(s, parent, bufs, base, budget)?.unwrap_or(parent.font_size),
+            None => font_size(s, parent, c.vertical, bufs, base, budget)?.unwrap_or(parent.font_size),
         };
     }
     if let Some(s) = p.line_height.as_ref() {
@@ -1047,7 +1058,7 @@ pub(crate) fn compute(
                 c.lh_factor = NORMAL_LINE;
             }
             None => {
-                if let Some((num, v)) = line_height(s, c.font_size, parent, bufs, base, budget)? {
+                if let Some((num, v)) = line_height(s, (c.font_size, c.vertical), parent, bufs, base, budget)? {
                     c.lh_number = u8::from(num);
                     if num {
                         c.lh_factor = v;
@@ -1161,7 +1172,7 @@ pub(crate) fn compute(
                         }
                     }
                     Some(l) => {
-                        if let Some(v) = resolve(l, font, line, base, Axis::Diag) {
+                        if let Some(v) = resolve(upright(l, c.vertical), font, line, base, Axis::Diag) {
                             from_parent = false;
                             c.stroke_width = v;
                             c.sw_is_pct = 0;
@@ -1277,6 +1288,7 @@ const FONT_SIZE_STEP: f64 = 1.2;
 fn font_size(
     s: &Specified,
     parent: &Computed,
+    vertical: u8,
     bufs: &Bufs<'_>,
     base: &Base,
     budget: &Budget<'_>,
@@ -1307,7 +1319,7 @@ fn font_size(
     // em・% などは親の文字の大きさと行の高さに対して
     let out = match l.unit {
         Unit::Percent => Some(l.value * parent.font_size / 100.0),
-        _ => resolve(l, parent.font_size, parent.line_height, base, Axis::Diag),
+        _ => resolve(upright(l, vertical), parent.font_size, parent.line_height, base, Axis::Diag),
     };
     // 有限でない大きさは書かなかったものとする（NaN・±∞ を値に入れない。文書の 3 回目のレビュー）
     Ok(out.filter(|&x| x >= 0.0 && x.is_finite()))
@@ -1316,7 +1328,7 @@ fn font_size(
 /// `line-height`：（数か, 値）。数は子が受け継いで子の文字の大きさに掛ける。
 fn line_height(
     s: &Specified,
-    font: f64,
+    (font, vertical): (f64, u8),
     parent: &Computed,
     bufs: &Bufs<'_>,
     base: &Base,
@@ -1334,7 +1346,7 @@ fn line_height(
         Unit::Percent => Some(l.value * font / 100.0).filter(|x| x.is_finite()),
         // lh は親の行の高さ
         Unit::Lh => Some(l.value * parent.line_height).filter(|x| x.is_finite()),
-        _ => resolve(l, font, parent.line_height, base, Axis::Diag),
+        _ => resolve(upright(l, vertical), font, parent.line_height, base, Axis::Diag),
     };
     Ok(out.filter(|&x| x >= 0.0).map(|x| (false, x)))
 }
@@ -1451,7 +1463,9 @@ fn line_style(
             Some(false) => init.dash_offset,
             None => {
                 let unitless = unitless_of(s);
-                Values::new(bufs.of(s.src), s.value, budget).length(unitless)?.unwrap_or(pl.dash_offset)
+                Values::new(bufs.of(s.src), s.value, budget)
+                    .length(unitless)?
+                    .map_or(pl.dash_offset, |l| upright(l, c.vertical))
             }
         };
     }
@@ -1656,7 +1670,7 @@ fn geometry(
                 let val = if l.unit == Unit::Percent {
                     Some((l.value, true))
                 } else {
-                    resolve(l, font, line, base, Axis::X).map(|x| (x, false))
+                    resolve(upright(l, c.vertical), font, line, base, Axis::X).map(|x| (x, false))
                 };
                 let Some((x, is_pct)) = val else { continue };
                 if let Some(d) = c.geo.v.get_mut(k) {
@@ -2075,7 +2089,7 @@ fn transform(
         };
     }
     let view_box = c.box_vb == TBOX_VIEW || base.outermost;
-    let font = c.font_size;
+    let (font, vertical) = (c.font_size, c.vertical);
     let line = c.line_height;
     // 変形の原点の計算した値（長さと割合。受け継がない。inherit は親の計算した値で、割合はこの要素の参照の箱で解く。
     // CSS Transforms 1・Chrome と同じ。文書の 6 回目のレビュー）。既定は UA の規則の 0 0、根の svg は 50% 50%（ADR-85 (1)）
@@ -2094,7 +2108,7 @@ fn transform(
             }
             // revert は既定の規則（根でない要素の 0 0、根は初期の値）：書いていないときと同じ（ADR-116 (1)）
             crate::style::cascade::WIDE_REVERT => {}
-            WIDE_NONE => match origin(o, bufs, font, line, base, budget)? {
+            WIDE_NONE => match origin(o, bufs, (font, line, vertical), base, budget)? {
                 Some((v, z)) => {
                     og = v;
                     c.origin_z = z;
@@ -2165,7 +2179,7 @@ fn transform(
                                 }
                                 return Some(0.0);
                             }
-                            resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
+                            resolve(upright(l, vertical), font, line, base, if horizontal { Axis::X } else { Axis::Y })
                         };
                         if let Some((Some(t), ok)) =
                             values::translate_prop(buf, sp.value, base.doc.is_some(), &mut res, budget)?
@@ -2279,7 +2293,7 @@ fn transform(
                                 return None;
                             }
                         }
-                        resolve(l, font, line, base, axis)
+                        resolve(upright(l, vertical), font, line, base, axis)
                     };
                     let (m, ok) = values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut res, budget)?
                         .unwrap_or((values::CssTransform::IDENTITY, true));
@@ -2296,7 +2310,13 @@ fn transform(
                                     let k = if horizontal { wx } else { hy };
                                     return Some(l.value * k / 100.0);
                                 }
-                                resolve(l, font, line, base, if horizontal { Axis::X } else { Axis::Y })
+                                resolve(
+                                    upright(l, vertical),
+                                    font,
+                                    line,
+                                    base,
+                                    if horizontal { Axis::X } else { Axis::Y },
+                                )
                             };
                             values::transform_css(bufs.of(s.src), s.value, base.doc.is_some(), &mut r, budget)
                         };
@@ -2408,7 +2428,13 @@ pub(crate) fn chained_transform(
         }
         Some(s) => {
             let mut res = |l: Length, horizontal: bool| {
-                resolve(l, c.font_size, c.line_height, base, if horizontal { Axis::X } else { Axis::Y })
+                resolve(
+                    upright(l, c.vertical),
+                    c.font_size,
+                    c.line_height,
+                    base,
+                    if horizontal { Axis::X } else { Axis::Y },
+                )
             };
             let viewport = base.doc.is_some();
             values::transform_css_as(bufs.of(s.src), s.value, viewport, &mut res, Some(&mut chain), budget)?;
@@ -2611,8 +2637,7 @@ fn place(o: [f64; 4], viewport: Option<(f64, f64)>) -> Option<(f64, f64)> {
 fn origin(
     s: &Specified,
     bufs: &Bufs<'_>,
-    font: f64,
-    line: f64,
+    (font, line, vertical): (f64, f64, u8),
     base: &Base,
     budget: &Budget<'_>,
 ) -> Result<Option<([f64; 4], f64)>, Error> {
@@ -2629,7 +2654,7 @@ fn origin(
         // 3 つめは z の長さ（割合と言葉は書けない。確かめは valid が済ませている）
         if n == 2 {
             match v.length(unitless)? {
-                Some(l) if l.unit != Unit::Percent => match resolve(l, font, line, base, Axis::X) {
+                Some(l) if l.unit != Unit::Percent => match resolve(upright(l, vertical), font, line, base, Axis::X) {
                     Some(x) => z = x,
                     None => return Ok(None),
                 },
@@ -2673,7 +2698,7 @@ fn origin(
         if l.unit == Unit::Percent {
             return Some((0.0, l.value));
         }
-        resolve(l, font, line, base, axis).map(|a| (a, 0.0))
+        resolve(upright(l, vertical), font, line, base, axis).map(|a| (a, 0.0))
     };
     Ok(split(x, Axis::X).zip(split(y, Axis::Y)).map(|((ax, px), (ay, py))| ([ax, px, ay, py], z)))
 }

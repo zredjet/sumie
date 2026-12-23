@@ -367,6 +367,28 @@ fn trailing_space_cuts_the_lists() {
     assert_eq!((e.text_length, e.glyphs), (0.0, 0));
 }
 
+/// 入れ子の `a` と `textPath` を描くかは、箱のある祖先で決まる（Chrome 159 の DOM の字の数）。
+#[test]
+fn links_and_paths_look_at_boxes() {
+    for (body, want) in [
+        ("<a>x<tspan C>y<a>z</a></tspan></a>", "xy"),
+        ("<a>x<tspan C><tspan C>y<a>z</a></tspan></tspan></a>", "xy"),
+        ("<a>x<tspan C><tspan>y<a>z</a></tspan></tspan></a>", "xyz"),
+        ("<a>x<tspan>y<a>z</a></tspan></a>", "xyz"),
+        ("<tspan C>y<a>z</a></tspan>", "yz"),
+        ("x<tspan C><tspan C><a>u<tspan C><a>v</a></tspan></a></tspan></tspan>", "xu"),
+        ("x<textPath>y<a>z<tspan C><a>w</a></tspan></a></textPath>", "xyz"),
+        ("x<tspan C><textPath>y</textPath></tspan>", "x"),
+        ("x<tspan C><a><textPath>y</textPath></a></tspan>", "xy"),
+        ("x<tspan><a><textPath>y</textPath></a></tspan>", "x"),
+        ("x<a><textPath>y<a>w</a></textPath></a>", "xyw"),
+        ("x<a><tspan C><textPath>y</textPath></tspan></a>", "x"),
+        ("x<textPath>y<textPath>w</textPath></textPath>", "xy"),
+    ] {
+        assert_eq!(text(&body.replace(" C>", " style='display:contents'>")), want, "{body}");
+    }
+}
+
 /// 同じ計算した値は番号を使い回す（`from-font` を書いた要素だけは、書体を選ぶ要素が違うので別に持つ）。
 #[test]
 fn equal_values_are_shared() {

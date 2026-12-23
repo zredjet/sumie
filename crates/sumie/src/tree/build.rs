@@ -4067,6 +4067,7 @@ fn attr_length(
     if !vals.at_end()? {
         return Ok((None, false));
     }
+    let l = crate::style::computed::upright(l, c.vertical);
     Ok((resolve(l, c.font_size, c.line_height, base, axis), l.unit == crate::values::Unit::Percent))
 }
 

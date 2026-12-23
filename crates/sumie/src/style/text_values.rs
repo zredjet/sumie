@@ -15,7 +15,7 @@ use crate::css::lex::{Kind as Tk, ident_is};
 use crate::error::Error;
 use crate::mem::Plain;
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
-use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, unitless_of};
+use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, unitless_of, upright};
 use crate::style::props::{FONT_STRETCH, PROPS, PropertyId, TEXT_PROPS, lookup, prop};
 use crate::style::text::{self, TRANSFORM_NONE, TRIM_NORMAL, VariantSet, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
 use crate::values::{Unit, Values};
@@ -640,7 +640,7 @@ fn spacing(
     let Some(l) = v.length(unitless_of(s))? else { return Ok(None) };
     Ok(match l.unit {
         Unit::Percent => Some((l.value, 1)),
-        _ => resolve(l, c.font_size, c.line_height, base, Axis::Diag).map(|x| (x, 0)),
+        _ => resolve(upright(l, c.vertical), c.font_size, c.line_height, base, Axis::Diag).map(|x| (x, 0)),
     })
 }
 

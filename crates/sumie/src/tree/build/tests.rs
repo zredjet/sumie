@@ -1893,6 +1893,40 @@ fn vertical_logical_sizes_cascade_with_physical() {
     assert_eq!(rect_size(g), (9.0, 9.0));
 }
 
+/// `vi`・`vb` は、長さを書いた要素自身の書字の向きで決まる：縦書きなら `vi` が高さ、`vb` が幅の割合（Chrome 159 の絵）。
+#[test]
+fn inline_units_follow_the_writing_mode() {
+    // 500 × 300 の文書で、10vi は横書きなら 50、縦書きなら 30（10vb はその逆）
+    let doc = |outer: &str, body: &str| {
+        let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"300\">";
+        let t = build(&format!("{head}<g writing-mode=\"{outer}\">{body}</g></svg>")).unwrap();
+        let n = t.nodes.as_slice().iter().find(|n| n.owner == 0).unwrap();
+        [n.bounds.x0, n.bounds.x1 - n.bounds.x0, n.stroke_width]
+    };
+    let (v, h) = ("vertical-rl", "horizontal-tb");
+    // （要素, 値の出る所：0 左の端・1 幅・2 線の太さ）。{} は単位、# は要素の書字の向き
+    let cases = [
+        ("<rect # x=\"10{}\" width=\"5\" height=\"5\"/>", 0),
+        ("<rect # width=\"10{}\" height=\"5\"/>", 1),
+        ("<rect # height=\"5\" style=\"width:10{}\"/>", 1),
+        ("<rect # width=\"1em\" height=\"5\" style=\"font-size:10{}\"/>", 1),
+        ("<rect # width=\"1lh\" height=\"5\" style=\"line-height:10{}\"/>", 1),
+        ("<path # d=\"M0 0H9\" stroke=\"red\" style=\"stroke-width:10{}\"/>", 2),
+        ("<rect # width=\"5\" height=\"5\" style=\"transform:translate(10{})\"/>", 0),
+        ("<rect # width=\"5\" height=\"5\" style=\"translate:10{}\"/>", 0),
+        ("<rect # x=\"-5\" width=\"5\" height=\"5\" style=\"transform:scale(-1,1);transform-origin:5{} 0\"/>", 0),
+        ("<use # x=\"10{}\" href=\"#r\"/><defs><rect id=\"r\" width=\"5\" height=\"5\"/></defs>", 0),
+    ];
+    for (body, at) in cases {
+        for (own, outer, vi, vb) in [(v, v, 30.0, 50.0), (v, h, 30.0, 50.0), (h, v, 50.0, 30.0)] {
+            for (unit, want) in [("vi", vi), ("vb", vb), ("vw", 50.0), ("vh", 30.0)] {
+                let body = body.replace("{}", unit).replace("# ", &format!("writing-mode=\"{own}\" "));
+                assert_eq!(doc(outer, &body)[at], want, "{outer} {body}");
+            }
+        }
+    }
+}
+
 /// 単位 B の 4 回目のレビュー：接頭辞つきの writing-mode の言葉・根の svg の論理の大きさ・contents の use の url の効果・
 /// `-webkit-transform-origin-x` の全体の言葉・条件の偽の contents の use と入れ子の svg。
 #[test]

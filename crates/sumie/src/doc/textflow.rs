@@ -18,7 +18,7 @@ use crate::doc::refs::HIDDEN_SELF;
 use crate::doc::walk::{TextStart, WalkItem};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
-use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve};
+use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
 use crate::style::text::{TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_UPPER, WS_PRESERVE, WS_WRAP};
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::unicode::case::{CaseLang, lower, title, upper};
@@ -73,6 +73,8 @@ pub(crate) struct FlowElem {
     pub(crate) style: u32,
     /// 自分の計算した値（中の要素が受け継ぐ。箱のある要素なら `style` と同じ）。値が親か直前に置いたものと同じなら、番号も同じ
     pub(crate) own_style: u32,
+    /// 自分か、箱のあるいちばん近い祖先（[`TextFlow::elems`] の番号。[`FlowElem::boxless`] でなければ自分）
+    pub(crate) boxed: u32,
     /// 字の範囲（中の要素の字も）
     pub(crate) from: u32,
     pub(crate) to: u32,
@@ -229,6 +231,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
     ) -> Result<u32, Error> {
         let id = self.out.elems.len() as u32;
         let from = self.out.chars.len() as u32;
+        let above = self.out.elems.get(parent as usize).map_or(id, |e| e.boxed);
         let none = NumRange::default();
         self.out.elems.push(FlowElem {
             node,
@@ -236,6 +239,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             values,
             style,
             own_style,
+            boxed: if boxless { above } else { id },
             from,
             to: from,
             x: none,
@@ -252,18 +256,30 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         Ok(id)
     }
 
+    /// 要素が `a` か。
+    fn is_link(&self, elem: u32) -> bool {
+        let n = self.out.elems.get(elem as usize).and_then(|e| self.d.xml.node(e.node));
+        n.is_some_and(|n| n.local.of(self.d.input) == b"a")
+    }
+
+    /// 要素の、箱のあるいちばん近い要素（自分も）。
+    fn boxed(&self, elem: u32) -> u32 {
+        self.out.elems.get(elem as usize).map_or(NONE, |e| e.boxed)
+    }
+
     /// 子の要素に入る（字にならない要素なら None）。
     fn enter_elem(&mut self, node: u32, n: &Node, parent: u32) -> Result<Option<u32>, Error> {
         let d = self.d;
         let budget = self.budget;
         let local = n.local.of(d.input);
         let Some(up) = self.out.elems.get(parent as usize).copied() else { return Ok(None) };
-        let above = d.xml.node(up.node).map_or(b"".as_slice(), |p| p.local.of(d.input));
+        // `a` の中の `a` は描かない。見るのは箱のある祖先（`display: contents` の `tspan` は飛ばす）。`textPath` は、`text` の子か、箱の上で
+        // `text` のすぐ下の `a` の子だけ（どちらも Chrome と同じ）
         let role = match local {
             _ if n.ns != NS_SVG => return Ok(None),
             b"tspan" => Role::Span,
-            b"textPath" if above == b"text" || above == b"a" => Role::Span,
-            b"a" if above != b"a" => Role::Link,
+            b"textPath" if parent == 0 || (self.is_link(parent) && self.boxed(up.parent) == 0) => Role::Span,
+            b"a" if !self.is_link(up.boxed) => Role::Link,
             _ => return Ok(None),
         };
         let in_use = self.item.context.is_some();
@@ -386,8 +402,9 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         {
             let max = to.saturating_sub(e.from);
             let Some(size) = self.out.values.get(e.values as usize).map(|v| v.size) else { return Ok(()) };
-            let line = self.out.styles.get(e.own_style as usize).map_or(0.0, |c| c.line_height);
-            let unit = LengthCx { size, line, max };
+            let own = self.out.styles.get(e.own_style as usize);
+            let (line, vertical) = own.map_or((0.0, 0), |c| (c.line_height, c.vertical));
+            let unit = LengthCx { size, line, max, vertical };
             e.x = self.lengths(n, b"x", Axis::X, unit)?;
             e.y = self.lengths(n, b"y", Axis::Y, unit)?;
             e.dx = self.lengths(n, b"dx", Axis::X, unit)?;
@@ -415,8 +432,8 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         if !v.at_end()? {
             return Ok(None);
         }
-        let out = resolve(l, unit.size, unit.line, &self.base, axis);
-        if out.is_none() && matches!(l.unit, Unit::Percent | Unit::Vw | Unit::Vh | Unit::Vmin | Unit::Vmax) {
+        let out = resolve(upright(l, unit.vertical), unit.size, unit.line, &self.base, axis);
+        if out.is_none() && (l.unit == Unit::Percent || l.unit.viewport()) {
             self.out.unsure = true;
         }
         Ok(out)
@@ -537,6 +554,8 @@ struct LengthCx {
     size: f64,
     line: f64,
     max: u32,
+    /// 縦書きか（`vi`・`vb` の向き）
+    vertical: u8,
 }
 
 /// 字の要素の、まだ描かない機能（M6）。飾りと基準線は見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が

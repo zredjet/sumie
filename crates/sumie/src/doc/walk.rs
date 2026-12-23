@@ -25,7 +25,7 @@ use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{
     Axis, Base, Bufs, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE, FX_MASK,
-    G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds, compute, resolve,
+    G_X, G_Y, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds, compute, resolve, upright,
 };
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
@@ -1363,6 +1363,7 @@ pub(crate) fn attr_len_read(
     if !vals.at_end()? {
         return Ok(AttrLen::Bad);
     }
+    let l = upright(l, c.vertical);
     Ok(AttrLen::Len(resolve(l, c.font_size, c.line_height, base, axis), l.unit == Unit::Percent))
 }
 
