@@ -774,3 +774,195 @@ fn odd_outlines_are_handled() {
         }
     }
 }
+
+/// 字形の一部だけが逆を向き、逆向きの輪郭どうし（か、1 つの輪郭の 2 周）が重なる字：元の塗りも、縁から太さの半分までの帯も抜けない。
+/// システムの書体では、隸變の 韡（U+97E1）や Damascus の ﷻ がこの形。
+#[test]
+fn overlapping_reversed_contours_leave_no_gaps_in_bold() {
+    let half = 1.0 / 64.0;
+    let l = Transform { a: 512.0, b: 0.0, c: 0.0, d: 512.0, e: 0.0, f: 0.0 };
+    for ccw in [true, false] {
+        // 大きい体と、離れた所の逆向きの重なる 2 つ
+        let two = |w: &mut PathWriter<'_, '_>| {
+            square(w, 0.0, 0.0, 0.6, ccw);
+            square(w, 0.7, 0.0, 0.2, !ccw);
+            square(w, 0.8, 0.1, 0.2, !ccw);
+        };
+        // 逆向きの 1 つの輪郭が 2 周して、自分と重なる
+        let twice = |w: &mut PathWriter<'_, '_>| {
+            square(w, 0.0, 0.0, 0.6, ccw);
+            let mut v = [
+                (0.7, 0.0),
+                (0.95, 0.0),
+                (0.95, 0.25),
+                (0.75, 0.25),
+                (0.75, 0.05),
+                (0.9, 0.05),
+                (0.9, 0.2),
+                (0.7, 0.2),
+            ];
+            if ccw {
+                v.reverse();
+            }
+            polygon(w, &v);
+        };
+        for (name, build) in [("2 つ", &two as &dyn Fn(&mut PathWriter<'_, '_>)), ("2 周", &twice)] {
+            let plain = rings(build, PLAIN, &l, NONE).0;
+            let bold = rings(build, synth(0.0, 2.0 * half), &l, NONE).0;
+            // 逆向きに 2 重の所がある（試験の形の確かめ）
+            let mut deep = 0;
+            for i in 0..160 {
+                for j in 0..160 {
+                    let q = Point::new(340.3 + f64::from(i), f64::from(j) - 9.6);
+                    let w = plain.winding(q);
+                    deep += i32::from(w.abs() == 2);
+                    let near = plain.0.iter().map(|r| distance(r, q)).fold(f64::MAX, f64::min);
+                    if w != 0 || near < half * 512.0 - 0.3 {
+                        assert!(bold.winding(q) != 0, "{name} {ccw} {q:?} が抜けた（元の巻き数 {w}）");
+                    }
+                }
+            }
+            assert!(deep > 500, "{name} {deep}");
+        }
+    }
+}
+
+/// 真ん中に尖点のある曲線（3 次の尖点・行って戻る 2 次）でも、両側の帯が先まで続く。
+#[test]
+fn a_cusp_in_the_middle_of_a_curve_keeps_both_bands() {
+    let p = Point::new;
+    let size = 256.0;
+    let cusp = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(0.1, 0.1)).unwrap();
+        w.cubic_to(p(0.9, 0.7), p(0.1, 0.7), p(0.9, 0.1)).unwrap();
+        w.close().unwrap();
+    };
+    let fold = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(0.1, 0.1)).unwrap();
+        w.quad_to(p(0.9, 0.5), p(0.1, 0.1)).unwrap();
+        w.close().unwrap();
+    };
+    for (name, build, tip, back) in [
+        ("3 次", &cusp as &dyn Fn(&mut PathWriter<'_, '_>), p(0.5, 0.55), p(0.0, -1.0)),
+        ("2 次", &fold, p(0.5, 0.3), p(-0.894_427_19, -0.447_213_6)),
+    ] {
+        let l = Transform { a: size, b: 0.0, c: 0.0, d: size, e: 0.0, f: 0.0 };
+        let (r, _) = rings(build, synth(0.0, 1.0 / 32.0), &l, NONE);
+        // 先から少し戻った所の、両側（太さの半分は 4 画素）
+        for at in [0.6, 1.0, 2.0, 4.0] {
+            for side in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+                let q = p(tip.x * size + back.x * at - back.y * side, tip.y * size + back.y * at + back.x * side);
+                assert!(r.winding(q) != 0, "{name} {at} {side}");
+            }
+        }
+    }
+}
+
+/// 縦に並ぶ字の 3 次曲線で、広げた曲線のずれと縦の丸めと位相が重なっても、点は型の箱を出ない（箱は曲線そのものの箱から作る）。
+#[test]
+fn bold_points_stay_in_the_frame_of_the_curve() {
+    let p = |x: f64, y: f64| Point::new(x / 100.0, y / 100.0);
+    let c = [p(-13321.0, -11439.0), p(-148.0, -21333.0), p(7887.0, -3221.0), p(1192.0, 4534.0)];
+    let b = budget();
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    let mut w = PathWriter::new(&mut verbs, &mut coords);
+    w.move_to(c[0]).unwrap();
+    w.cubic_to(c[1], c[2], c[3]).unwrap();
+    w.close().unwrap();
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let mut bounds = Rect::EMPTY;
+    (0..=20_000).for_each(|i| bounds.add(cubic_at(c[0], c[1], c[2], c[3], f64::from(i) / 20_000.0)));
+    let mut most = f64::MIN;
+    for k in 0..800 {
+        let size = 0.02 + f64::from(k) * 0.0001;
+        let l = Transform { a: 0.0, b: size, c: size, d: 0.0, e: 0.0, f: 0.0 };
+        let shape = GlyphShape::new(&b, path, Synth { slant: 0, bold: 2731 }, &l).unwrap();
+        let f = shape.frame(&bounds);
+        for y in 0..4 {
+            let mut out = Rings::default();
+            shape.draw(&b, GlyphPhase { x: 0, y }, &mut out).unwrap();
+            for q in out.0.iter().flatten() {
+                most = [q.x - f.x1, f.x0 - q.x, q.y - f.y1, f.y0 - q.y].into_iter().fold(most, f64::max);
+            }
+        }
+    }
+    // 余白が 1 画素では足りない例なので、箱の縁の近くまで来る
+    assert!(most <= 0.0 && most > -0.25, "{most}");
+}
+
+/// とても大きな字形の曲線は、決まった深さまで割る。
+#[test]
+fn huge_curves_split_down_to_the_depth_limit() {
+    for (height, want) in [(900.0, 1024), (40.0, 256), (9_000.0, 1024)] {
+        let build = |w: &mut PathWriter<'_, '_>| {
+            w.move_to(Point::new(0.0, 0.0)).unwrap();
+            w.quad_to(Point::new(1.0, height), Point::new(2.0, 0.0)).unwrap();
+            w.close().unwrap();
+        };
+        assert_eq!(rings(&build, PLAIN, &upright(256.0), NONE).0.0[0].len(), want + 1, "{height}");
+    }
+}
+
+/// 閉じたあとの暗黙の移動も、輪郭の区切り。
+#[test]
+fn an_implicit_move_starts_a_new_contour() {
+    let build = |w: &mut PathWriter<'_, '_>| {
+        square(w, 0.0, 0.0, 0.5, true);
+        w.move_implicit().unwrap();
+        w.line_to(Point::new(-0.5, 0.0)).unwrap();
+        w.line_to(Point::new(-0.5, -0.5)).unwrap();
+        w.close().unwrap();
+    };
+    assert_eq!(rings(&build, PLAIN, &upright(EM), NONE).0.0.len(), 2);
+    let (bold, bound) = rings(&build, synth(0.0, 0.04), &upright(EM), NONE);
+    assert_eq!((bold.0.len() as u64, bound[0]), (u64::from(2 * (OUTER + INNER)), u64::from(2 * (OUTER + INNER))));
+}
+
+/// 払いは仕事の前：手間の上限をどこに置いても、足りなければ止まり、足りれば終わる。太字の塗る側を決める分も払う。
+#[test]
+fn shapes_stop_at_the_work_limit() {
+    let make = |b: &Budget<'_>, bold: f64| -> Result<(u64, u64, u64), Error> {
+        let free = budget();
+        let (mut verbs, mut coords) = (MVec::new(&free), MVec::new(&free));
+        let mut w = PathWriter::new(&mut verbs, &mut coords);
+        circle(&mut w, (0.4, 0.4), 0.35, true);
+        square(&mut w, 0.3, 0.3, 0.2, false);
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let shape = GlyphShape::new(b, path, synth(0.0, bold), &upright(EM))?;
+        let made = b.work();
+        shape.draw(b, NONE, &mut Rings::default())?;
+        let counted = shape.work - (shape.points + shape.loops) * cost::FLATTEN_POINT;
+        Ok((made - counted, path.segments().count() as u64, b.work()))
+    };
+    for bold in [0.0, 0.04] {
+        let (area, segments, total) = make(&budget(), bold).unwrap();
+        assert_eq!(area, if bold > 0.0 { segments * cost::GLYPH_AREA } else { 0 });
+        for limit in (0..total).step_by(13).chain([total - 1]) {
+            assert!(make(&Budget::new(Stage::Plan, limit, u64::MAX, &Never), bold).is_err(), "{bold} {limit}");
+        }
+        assert!(make(&Budget::new(Stage::Plan, total, u64::MAX, &Never), bold).is_ok());
+    }
+}
+
+/// 太らせた 3 次曲線の点のビット（D1。FNV-1a）。広げ方の場合分けは、どれを通っても許しの内に収まるので、点の値で見張る。
+#[test]
+fn widened_cubics_have_the_pinned_bits() {
+    let mut r = ChaCha::from_u64(0x3363_7562);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for k in 0..6_000 {
+        let size = [16.0, 60.0, 256.0][k % 3];
+        let mut p = || Point::new(r.unit_f64() * 1.4 - 0.2, r.unit_f64() * 1.4 - 0.2);
+        let c = [p(), p(), p(), p()];
+        let build = |w: &mut PathWriter<'_, '_>| {
+            w.move_to(c[0]).unwrap();
+            w.cubic_to(c[1], c[2], c[3]).unwrap();
+            w.close().unwrap();
+        };
+        for q in rings(&build, synth(0.0, 0.04), &upright(size), NONE).0.0.iter().flatten() {
+            for b in q.x.to_bits().to_le_bytes().into_iter().chain(q.y.to_bits().to_le_bytes()) {
+                h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(format!("{h:016x}"), "f5f86cb4472ae0b7");
+}

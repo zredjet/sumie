@@ -108,8 +108,12 @@ fn phases_shift_the_same_shape() {
 fn shapes_have_the_pinned_bits() {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut eat = |v: u64| v.to_le_bytes().iter().for_each(|&b| h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    for (name, set) in fonts() {
-        for (n, glyph) in (1..900).step_by(29).enumerate() {
+    // 3 次曲線は、CFF の種の書体から（programs の 33〜52 番）
+    let cubic = cff_seeds().into_iter().filter(|(name, _)| ["programs", "programs-2048", "accents"].contains(name));
+    let cubic: Vec<_> = cubic.map(|(name, data)| (name.to_owned(), set(data).unwrap(), (1..56).step_by(1))).collect();
+    assert_eq!(cubic.len(), 3);
+    for (name, set, glyphs) in fonts().into_iter().map(|(name, set)| (name, set, (1..900).step_by(29))).chain(cubic) {
+        for (n, glyph) in glyphs.enumerate() {
             let size = [9.5, 16.0, 40.0, 256.0][n % 4];
             for (k, linear) in linears(size).into_iter().enumerate() {
                 let (slant, bold) = SYNTHS[(n / 4 + k) % 4];
@@ -124,7 +128,7 @@ fn shapes_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "89165cbfc11df045");
+    assert_eq!(format!("{h:016x}"), "94d60bf67d553dec");
 }
 
 fn number(rng: &mut ChaCha) -> f64 {
@@ -149,7 +153,8 @@ fn broken_outlines_and_extreme_transforms() {
             data[at] = [0, 0x7f, 0x80, 0xff, rng.next_u32().to_le_bytes()[0]][usize::try_from(rng.below(5)).unwrap()];
         }
         let Some(set) = set(data) else { continue };
-        for glyph in 0..6 {
+        // 曲線のある字形（CFF の種の 33〜52 番）も通す
+        for glyph in (0..3).chain([(); 3].map(|()| u16::try_from(rng.below(56)).unwrap())) {
             let usual = rng.chance(1, 2);
             let synth = |rng: &mut ChaCha| match rng.below(5) {
                 0 => i32::MAX,
@@ -184,7 +189,7 @@ fn shapes_on_a_small_stack() {
     for (name, data) in glyf_seeds().into_iter().chain(cff_seeds()) {
         let Some(set) = set(data) else { continue };
         on_small_stack(move || {
-            for glyph in 0..20 {
+            for glyph in 0..56 {
                 let input = GlyphShapeInput {
                     face: 0,
                     glyph,

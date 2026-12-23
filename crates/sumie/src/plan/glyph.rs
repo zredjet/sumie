@@ -10,8 +10,8 @@
 //! - 合成の斜体は `l` に混ぜずに [`Synth`] で渡す：太字の線は、傾けたあとの輪郭に、傾けない丸いペンで足す（Chrome と同じ）
 //! - 曲線は、弦からのずれが縦横それぞれ [`TOL`] 画素以下になるまで半分に割る。2 次は一様に、3 次は割った先ごとに止める（2 階の
 //!   差は t の 1 次式なので、割った先の値も閉じた式で決まる）。分ける所は線形の変形だけで決め、位相で変わらない
-//! - 合成の太字は、元の塗りと、輪郭の両側の太さの半分ずつの帯の和。輪郭 1 つを、外側へ広げた輪 2 重と、内側へ広げた逆向きの輪
-//!   1 重で渡す（[`GlyphShape::draw_bold`]）。曲線は、先に広げた曲線にしてから割る（Chrome と同じ順。割ってから広げると、割った分の
+//! - 合成の太字は、元の塗りと、輪郭の両側の太さの半分ずつの帯の和。輪郭 1 つを、外側へ広げた輪 [`OUTER`] 重と、内側へ広げた逆向きの
+//!   輪 [`INNER`] 重で渡す（[`GlyphShape::draw_bold`]）。曲線は、先に広げた曲線にしてから割る（Chrome と同じ順。割ってから広げると、割った分の
 //!   ずれが 2 度入る）。角は尖らせる（限り 4）。頂点の縦の位置は 1/4 画素に四捨五入する（Chrome は、太字を合成した字だけ、そう
 //!   してから面積で塗る。合成しない字は丸めない）
 
@@ -30,15 +30,16 @@ use crate::mem::Plain;
 
 /// 寄せる字の曲線の許し：弦からのずれの、縦と横のそれぞれ（画素。版に入る定数。ADR-219 (9)）。
 pub(crate) const TOL: f64 = 0.2;
-/// 許しちょうどの曲線を割るための引き（2 次の曲線の 2 階の差で。画素。版に入る定数）。1 em が 1000 の書体の 20・32・40 px などでは
-/// 許しちょうどの曲線がよくあり、そのまま比べると f64 の丸めで割ったり割らなかったりする。Chrome も丸めで決まり、割る方が合う
-/// 数が多い（境の両側の 1,894 本では、割った最小 0.8005・割らない最大 0.7997）。
+/// 許しちょうどの曲線を割るための引き（2 次の曲線の 2 階の差で。画素。版に入る定数）。2 次の曲線の弦からのずれは 2 階の差の 1/4 なので、
+/// 境は 4 × [`TOL`] = 0.8 画素（Chrome で測った境も 0.7997 と 0.8005 の間）。1 em が 1000 の書体の 20・32・40 px などでは、ちょうど
+/// 0.8 の曲線がよくあり、そのまま比べると f64 の丸めで割ったり割らなかったりする。Chrome でも丸めで決まり、割る側に倒すと合う数が多い。
 const TIE: f64 = 1.0 / 16_384.0;
 /// 寄せる字の、描く大きさ（1 em の画素）の上限（版に入る定数。ADR-228 (2)）。
 const MAX_SIZE: f32 = 256.0;
 /// 文字の並ぶ向きが軸に沿うとみなす傾き（倍率に対する比。版に入る定数。ADR-228 (1)）。
 const ALONG: f32 = 1.0 / 2048.0;
-/// 曲線を半分に割る深さの上限（版に入る定数）。寄せる字の箱（[`MAX_SPAN`]）の内では当たらない。
+/// 曲線を半分に割る深さの上限（版に入る定数）。256 px 以下の字で当たるのは、1 辺が 100 em を超える字形の曲線だけ（当たれば、弦からの
+/// ずれが [`TOL`] を超えたままになる）。
 const MAX_DEPTH: u32 = 10;
 /// 型の箱の幅と高さの上限（画素。版に入る定数）。
 const MAX_SPAN: f64 = 65_536.0;
@@ -48,8 +49,14 @@ const MITER_LIMIT: f64 = 4.0;
 const PARTS: u32 = 2;
 /// まっすぐとみなす、向きの違いの正弦（版に入る定数）。
 const STRAIGHT: f64 = 1.0 / 1_048_576.0;
-/// 型の箱の余白（画素）：位相（1 画素未満）と、固定小数への丸め。
-const MARGIN: f64 = 1.0;
+/// 計算の丸めの残りとみなす、座標に対する比（版に入る定数）。
+const NOISE: f64 = 1.0 / 1_099_511_627_776.0;
+/// 型の箱の余白（画素）。太字の点が輪郭の箱（太さの尖りの限りまで広げたもの）から出るのは、位相 0.75・縦の丸め 0.125・広げた曲線を
+/// 2 次で置いたずれ [`TOL`] の和の 1.075 まで。
+const MARGIN: f64 = 1.25;
+/// 合成の太字の、外側へ広げた輪と、内側へ広げた輪の重なりの数（版に入る定数。[`GlyphShape::draw_bold`]）。
+const OUTER: u32 = 3;
+const INNER: u32 = 2;
 
 /// 字の位置を寄せる刻み。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +88,10 @@ pub(crate) struct GlyphPlace {
 }
 
 impl Grid {
-    /// 線形の変形 `l`（文字の大きさを含む。大きさは、Chrome と同じく描く大きさを 0.01 px に切り捨てたもの）の字を寄せる刻み。寄せない字（[`MAX_SIZE`] を超える・大きさがない・有限でない）は
-    /// `None`。境は f32 に丸めて比べる（大きさと倍率の積の f64 の丸めの差で、256 px ちょうどの字が外れない）。
+    /// 線形の変形 `l`（文字の大きさを含む）の字を寄せる刻み。寄せない字（[`MAX_SIZE`] を超える・大きさがない・有限でない）は `None`。
+    ///
+    /// 文字の大きさは、呼び手が描く大きさで 0.01 px に切り捨てておく（ADR-228 (4)。Chrome はその大きさで境を決める）。境は f32 に
+    /// 丸めて比べる（大きさと倍率の積の f64 の丸めの差で、256 px ちょうどの字が外れない）。
     pub(crate) fn of(l: &Transform) -> Option<Grid> {
         let size = math::max(math::hypot(l.a, l.b), math::hypot(l.c, l.d));
         let scale = math::hypot(math::hypot(l.a, l.b), math::hypot(l.c, l.d)) / core::f64::consts::SQRT_2;
@@ -206,7 +215,7 @@ pub(crate) struct GlyphShape<'a> {
     pub(crate) loops: u64,
     /// 輪の点の数の上限（輪は閉じるので、辺の数の上限も同じ）
     pub(crate) points: u64,
-    /// [`GlyphShape::draw`] 1 回が払う手間の上限（受け取る口の中の手間を除く）
+    /// [`GlyphShape::draw`] 1 回が払う手間の上限（受け取る口の中の手間と、[`GlyphShape::new`] の手間を除く）
     pub(crate) work: u64,
 }
 
@@ -316,28 +325,41 @@ impl<'a> GlyphShape<'a> {
         }
     }
 
-    /// 輪郭ごとに、外側へ広げた輪を 2 重と、内側へ広げた逆向きの輪を渡す（外側は、字形全体の向きで決める）。
+    /// 輪郭ごとに、外側へ広げた輪を [`OUTER`] 重と、内側へ広げた逆向きの輪を [`INNER`] 重、渡す（外側は、字形全体の向きで決める）。
     ///
     /// 広げた輪 1 つの巻き数は、輪郭そのものに、区間ごとの片側の帯と、継ぎ目の三角・尖りを、いつも同じ符号で足したもの。だから和は
-    /// 「元の巻き数 + 外側の帯 × 2 + 内側の帯」（字形全体が逆向きなら符号が逆）で、元の塗り（1 以上）でも帯でも正になる。1 つの
-    /// 字形の中で一部だけが逆を向く所（システムの書体の字形の約 0.5% で、アクセントや点が逆を向く。1 つの輪郭が 8 の字に交わる字形も
-    /// ある）は、元の巻き数が −1 で、帯は逆の側から見るので外側と内側が入れ替わる：中は −1、中の側の帯は −1 + 2 = 1、外の側の帯は 1。
-    /// どこも 0 にならない。どちらの輪も 1 重だと、中の側の帯が 0 になって抜ける。帯が裏返らないように、内側の角は頂点を通し、
-    /// 広げた曲線が元と逆に進む所は弦ごとに広げる。
+    /// 「元の巻き数 + 外側の帯 × 3 + 内側の帯 × 2」（字形全体が逆向きなら符号が逆）で、元の巻き数が 0 以上なら、元の塗りでも帯でも
+    /// 正になる。
+    ///
+    /// 字形の中で一部だけが逆を向く所では、元の巻き数が負になる（システムの書体の字形の約 0.8%。アクセントや点が逆を向く・1 つの
+    /// 輪郭が 8 の字に交わる・逆を向く画が重なる）。帯の足す数は 2・3・4 …なので、−1 の所は 0 に戻らない。−2 の所（逆向きの 2 つの
+    /// 重なり）は、どちらの輪郭から見ても中なので、縁の帯は外側の 3 になり、やはり 0 に戻らない。0 に戻りうるのは、逆向きの 3 つ
+    /// 以上が重なる所だけ（−2 に、3 つ目の外の縁の 2）。帯が裏返らないように、内側の角は頂点を通し、広げた曲線が元と逆に進む所は
+    /// 弦ごとに広げる。
     fn draw_bold(&self, budget: &Budget<'_>, out: &mut dyn Loops) -> Result<(), Error> {
         let (mut verbs, mut coords) = (self.path.verbs, self.path.coords);
         while !verbs.is_empty() {
             // 次の輪郭：移動から、次の移動の前まで
-            let len = verbs.iter().skip(1).take_while(|&&v| v != MOVE && v != MOVE_IMPLICIT).count().saturating_add(1);
-            let n = verbs.iter().take(len).fold(0usize, |n, &v| n.saturating_add(coords_of(v)));
+            let (mut len, mut n) = (0usize, 0usize);
+            for &v in verbs {
+                if len > 0 && (v == MOVE || v == MOVE_IMPLICIT) {
+                    break;
+                }
+                budget.spend(cost::OP_STEP)?;
+                len = len.saturating_add(1);
+                n = n.saturating_add(coords_of(v));
+            }
             let (Some((v, rest)), Some((c, after))) = (verbs.split_at_checked(len), coords.split_at_checked(n)) else {
                 return Ok(());
             };
             (verbs, coords) = (rest, after);
             let one = PathRef { verbs: v, coords: c };
-            self.ring(budget, self.slanted(one.segments()), out)?;
-            self.ring(budget, self.slanted(one.segments()), out)?;
-            self.ring(budget, self.slanted(Backwards::of(one)), out)?;
+            for _ in 0..OUTER {
+                self.ring(budget, self.slanted(one.segments()), out)?;
+            }
+            for _ in 0..INNER {
+                self.ring(budget, self.slanted(Backwards::of(one)), out)?;
+            }
         }
         Ok(())
     }
@@ -366,9 +388,16 @@ impl<'a> GlyphShape<'a> {
             pen.last = Some(v);
             match seg {
                 PathSeg::Quad(..) | PathSeg::Cubic(..) => {
+                    let mut last = u;
                     for part in parts(&seg) {
-                        self.widen(budget, &pen, &part, out)?;
+                        let Some((s, e)) = seg_tangents(&part) else { continue };
+                        let (s, e) = (unit(s), unit(e));
+                        // 部分の間で向きが飛ぶのは、曲線の真ん中に尖点があるときだけ
+                        pen.turn(start_point(&part), last, s, false, out)?;
+                        self.widen(budget, &pen, &part, (s, e), out)?;
+                        last = e;
                     }
+                    pen.last = Some(last);
                 }
                 _ => out.point(pen.off(end_point(&seg), v))?,
             }
@@ -379,11 +408,16 @@ impl<'a> GlyphShape<'a> {
         Ok(())
     }
 
-    /// 曲線の 1 部分を広げた、始めの点を除く点を渡す。
-    fn widen(&self, budget: &Budget<'_>, pen: &Side, part: &PathSeg, out: &mut dyn Loops) -> Result<(), Error> {
+    /// 曲線の 1 部分（始めと終わりの向き `u`・`v`）を広げた、始めの点を除く点を渡す。
+    fn widen(
+        &self,
+        budget: &Budget<'_>,
+        pen: &Side,
+        part: &PathSeg,
+        (u, v): (Point, Point),
+        out: &mut dyn Loops,
+    ) -> Result<(), Error> {
         budget.spend(cost::GLYPH_WIDEN)?;
-        let Some((u, v)) = seg_tangents(part) else { return Ok(()) };
-        let (u, v) = (unit(u), unit(v));
         let (a, b) = (start_point(part), end_point(part));
         let (wa, wb) = (pen.off(a, u), pen.off(b, v));
         if dot(u, v) > 0.0 {
@@ -597,6 +631,11 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
         let (s, e) = (f64::from(i) * step, f64::from(i.saturating_add(1)) * step);
         let (p, q) =
             (point_at(&seg, s), if i.saturating_add(1) == PARTS { end_point(&seg) } else { point_at(&seg, e) });
+        // 端とほとんど同じ制御点（真ん中の尖点）は、端に重ねる：丸めの残りを向きとして読まない
+        let snap = |k: Point, end: Point| {
+            let off = wide(Point::new(k.x - end.x, k.y - end.y));
+            if off <= NOISE * (wide(p) + wide(k) + wide(q)) { end } else { k }
+        };
         match seg {
             // 部分の制御点は、始めの点から、始めの傾き × 幅 / 次数だけ進んだ点（終わりからも同じ）
             PathSeg::Quad(a, b, c) => {
@@ -604,7 +643,7 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
                     (1.0 - s) * ((1.0 - e) * a.x + e * b.x) + s * ((1.0 - e) * b.x + e * c.x),
                     (1.0 - s) * ((1.0 - e) * a.y + e * b.y) + s * ((1.0 - e) * b.y + e * c.y),
                 );
-                PathSeg::Quad(p, k, q)
+                PathSeg::Quad(p, snap(snap(k, p), q), q)
             }
             PathSeg::Cubic(a, b, c, d) => {
                 let slope = |t: f64| {
@@ -613,7 +652,8 @@ fn parts(seg: &PathSeg) -> impl Iterator<Item = PathSeg> + use<> {
                     Point::new(f(a.x, b.x, c.x, d.x) * step, f(a.y, b.y, c.y, d.y) * step)
                 };
                 let (u, v) = (slope(s), slope(e));
-                PathSeg::Cubic(p, Point::new(p.x + u.x, p.y + u.y), Point::new(q.x - v.x, q.y - v.y), q)
+                let (b, c) = (Point::new(p.x + u.x, p.y + u.y), Point::new(q.x - v.x, q.y - v.y));
+                PathSeg::Cubic(p, snap(b, p), snap(c, q), q)
             }
             _ => seg,
         }

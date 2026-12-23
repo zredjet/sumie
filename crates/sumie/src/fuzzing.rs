@@ -8073,7 +8073,7 @@ pub struct GlyphShapeOutcome {
     pub check: Check,
     /// 寄せた字の置き方（位相の x・y、整数のずれの x・y）。寄せない字は `None`（何も渡さない）
     pub place: Option<[i32; 4]>,
-    /// 輪・輪の点・[`crate::fuzzing`] の外の手間の、実際と上限
+    /// 輪・輪の点・型を描く手間（受け取る口の手間を除く）の、実際と上限
     pub loops: [u64; 2],
     pub points: [u64; 2],
     pub work: [u64; 2],
