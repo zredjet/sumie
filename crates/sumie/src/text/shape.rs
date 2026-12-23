@@ -14,6 +14,7 @@
 //! 覚え（[`Shaper`]）は、書体の表・計画（多くて [`PLANS`] 個）・可変の送り・座標の番号・約物の分類。どれも、覚えていてもいなくても答えは同じで、
 //! 歩数も同じだけ引く。
 
+mod adjust;
 mod place;
 mod ways;
 mod wish;
@@ -120,6 +121,8 @@ pub(crate) struct Shaper<'a, 'b> {
     caps: Memo<'b, CapsWay>,
     places: Memo<'b, CoordsNo>,
     puncts: Memo<'b, PunctShapes>,
+    /// `font-size-adjust` の、書体の寸法
+    aspects: Memo<'b, f64>,
     room: Room<'b>,
 }
 
@@ -172,6 +175,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             caps: Memo::new(budget),
             places: Memo::new(budget),
             puncts: Memo::new(budget),
+            aspects: Memo::new(budget),
             room: Room {
                 norm: MVec::new(budget),
                 asked: MVec::new(budget),
@@ -450,6 +454,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let track = parts.trak.map_or(0.0, |d| aat::trak::tracking(d, Some(style.size)));
+        // 縮めた大文字は `font-size-adjust` を見ない
+        let small = item.marks & marks::SMALL != 0;
+        let scale = if small { SMALL_SCALE } else { self.size_scale(docs, input, (item, coords), style)? };
         out.runs.push(ShapedRun {
             chars: item.chars,
             glyphs: TextRange { from: place(glyphs_from)?, to: place(out.glyphs.len())? },
@@ -459,7 +466,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             marks: found,
             em: u32::from(upem).saturating_mul(way.fine.unsigned_abs()),
             pad: 0,
-            scale: if item.marks & marks::SMALL != 0 { SMALL_SCALE } else { 1.0 },
+            scale,
             track: track * f64::from(way.fine),
         })
     }

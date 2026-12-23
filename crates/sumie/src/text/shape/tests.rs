@@ -11,12 +11,12 @@ use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
 use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value};
-use sumie_testkit::font_gen::{Be, FontBuilder, stat};
+use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, stat};
 
 use super::*;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
-use crate::text::input::{Kerning, TextRendering};
+use crate::text::input::{AdjustMetric, Kerning, TextRendering};
 use crate::text::tests::{Doc, budget, font_set};
 
 /// 組んで `f` に渡す。代わりの並びは「Fall」。
@@ -396,4 +396,76 @@ fn fractions_and_jamo_take_whole_groups() {
     ] {
         assert_eq!(jamo(text), want, "{text}");
     }
+}
+
+/// 書体の寸法（1 em に対する比）：同じ形の書体を Chrome 159 に組ませて、倍率の逆数を測ったもの。
+#[test]
+fn size_adjust_measures_match_chrome() {
+    use AdjustMetric::{CapHeight, ChWidth, ExHeight, IcHeight, IcWidth};
+    const UP: [i16; 4] = [0, 0, 500, 400];
+    let font = |chars: &str, tops: &[i16], x_height: i16, cap_height: i16| {
+        let list: Vec<_> = tops.iter().map(|&t| (t != 0).then_some([0, t.min(0) - 50, 500, t])).collect();
+        boxes(chars, &list).table(b"OS/2", os2(&Os2 { x_height, cap_height, ..Os2::default() }))
+    };
+    let scale = |font: &FontBuilder, metric: AdjustMetric, value: f64| {
+        let doc = one("a", |s| (s.adjust_metric, s.adjust) = (metric, value));
+        with(&doc, &font_set(core::slice::from_ref(font)), |out| out.runs.as_slice()[0].scale)
+    };
+    let all = font("axHO0水", &[UP[3], 400, 650, 661, 600, 800], 500, 700);
+    // `x` の上の端（表の 500 でなく）、表の 700、`0` と `水` の送り、いつも 1
+    for (metric, aspect) in [(ExHeight, 0.4), (CapHeight, 0.7), (ChWidth, 0.335), (IcWidth, 0.342), (IcHeight, 1.0)] {
+        assert_eq!(scale(&all, metric, 1.0), 1.0 / aspect, "{metric:?}");
+        assert_eq!(scale(&all, metric, 0.5), 0.5 / aspect, "{metric:?}");
+        assert_eq!(scale(&all, metric, 0.0), 0.0, "{metric:?}");
+    }
+    assert_eq!(scale(&all, AdjustMetric::None, 3.0), 1.0);
+    let rows = [
+        // 表に大文字の高さがなければ、`H` と `O` の平均（切り捨て。片方だけなら、もう片方は 0）
+        (font("aHO", &[400, 650, 661], 0, 0), CapHeight, 0.655),
+        (font("aH", &[400, 650], 0, 0), CapHeight, 0.325),
+        (font("aO", &[400, 661], 0, 0), CapHeight, 0.33),
+        (font("aH", &[400, -50], 0, 0), CapHeight, 1.0),
+        // どちらもなければ、上の高さから
+        (font("a", &[400], 0, 0), CapHeight, 0.711),
+        (font("a", &[400], 500, 0), ExHeight, 0.5),
+        (font("a", &[400], 0, 0), ExHeight, 0.533),
+        // 描くもののない `x`、上の端が負の `x`
+        (font("ax", &[400, 0], 500, 0), ExHeight, 1.0),
+        (font("ax", &[400, -100], 500, 0), ExHeight, 1.0),
+        (font("a", &[400], 0, 0), ChWidth, 0.5),
+        (font("a", &[400], 0, 0), IcWidth, 1.0),
+    ];
+    for (k, (font, metric, aspect)) in rows.iter().enumerate() {
+        assert_eq!(scale(font, *metric, 1.0), 1.0 / aspect, "{k}");
+    }
+    assert_eq!(scale(&all, ExHeight, 1e30), 65_536.0);
+}
+
+/// どの書体の寸法で決まるか（Chrome 159）：`font-family` の 2 つ目からの書体は主な書体の寸法、代わりの書体は自分の寸法。縮めた大文字は見ない。
+#[test]
+fn size_adjust_of_later_families_follows_the_main_font() {
+    let font = |family: &str, chars: &str, top: i16| {
+        let glyphs: Vec<_> = chars.chars().map(|_| boxed(Some([0, 0, 500, top]))).collect();
+        let none = [const { Vec::new() }; 3];
+        let all: Vec<_> = none.iter().take(1).chain(&glyphs).chain(&none).cloned().collect();
+        char_font(family, "Regular", 400, chars).with_glyf(&all, false)
+    };
+    let set = font_set(&[font("Main", "axA", 400), font("Next", "bx", 800), font("Fall", "cx", 200)]);
+    let scales = |families: &[&str], set_style: fn(&mut TextStyle)| {
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", set_style);
+        doc.text(s, "abcA");
+        with(&doc, &set, |out| out.runs.as_slice().iter().map(|r| (r.face.0, r.scale)).collect::<Vec<_>>())
+    };
+    let one = |s: &mut TextStyle| (s.adjust_metric, s.adjust) = (AdjustMetric::ExHeight, 1.0);
+    let from = |s: &mut TextStyle| (s.adjust_metric, s.adjust_from_font) = (AdjustMetric::ExHeight, true);
+    assert_eq!(scales(&["Main", "Next"], one), [(0, 2.5), (1, 2.5), (2, 5.0), (0, 2.5)]);
+    assert_eq!(scales(&["Next", "Main"], one), [(0, 1.25), (1, 1.25), (2, 5.0), (0, 1.25)]);
+    assert_eq!(scales(&["Main", "Next"], from), [(0, 1.0), (1, 1.0), (2, 2.0), (0, 1.0)]);
+    // 当たる名前がなければ、代わりの書体が主な書体
+    assert_eq!(scales(&["Nope"], one)[2], (2, 5.0));
+    let small =
+        |s: &mut TextStyle| (s.adjust_metric, s.adjust, s.caps) = (AdjustMetric::ExHeight, 1.0, CapsVariant::SmallCaps);
+    let small = scales(&["Main", "Next"], small);
+    assert_eq!((small.first(), small.last()), (Some(&(0, 0.7)), Some(&(0, 2.5))));
 }

@@ -127,7 +127,7 @@ impl Plain for SpacingTrim {}
 /// `font-size-adjust` の、合わせる寸法。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T が作り、H が読む")]
+#[allow(dead_code, reason = "T が作る")]
 pub(crate) enum AdjustMetric {
     /// `none`
     None,
