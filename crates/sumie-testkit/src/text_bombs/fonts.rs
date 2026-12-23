@@ -123,7 +123,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "cursive-swing",
             "font-gpos-cursive-swing",
             "向きが行き来する筆記体のつなぎの lookup 600 個（結びの根が並びの端から端へ移る）",
-            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪と、記号の高さのたどりの歩数は font-gpos-ring）。根の移し替えの歩数の数え漏れは、頭打ちに隠れてここでは見えない（font-gpos-cursive-few で見る）",
+            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪と、記号の高さのたどりの歩数は font-gpos-ring）。根の移し替えの歩数を払いごと数え漏らしても、頭打ちに隠れてここでは見えない（font-gpos-cursive-few で見る）",
         ),
         (
             "mark-chain",
