@@ -266,6 +266,52 @@ fn text_bombs_are_built_within_estimates() {
     }
 }
 
+/// `tests/svg/` と `corpus/` の、文字のある SVG。名前の順。
+fn documents_with_text() -> Vec<(String, Vec<u8>)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut stack = vec![root.join("tests/svg"), root.join("corpus")];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for p in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "svg") {
+                let b = std::fs::read(&p).unwrap();
+                if b.windows(5).any(|w| w == b"<text") {
+                    out.push((p.strip_prefix(&root).unwrap().display().to_string(), b));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 照合の集まりの、文字のある SVG を全部、試験の書体で木にする。上限で断るものはない（木ができないのは、
+/// まだ描かない機能のあるもの）。
+#[test]
+fn comparison_documents_with_text_are_built() {
+    let set = Arc::new(noto());
+    let files = documents_with_text();
+    let (n, mut reached) = (files.len(), 0usize);
+    for (name, src) in files {
+        let set = Arc::clone(&set);
+        let shown = name.clone();
+        let (out, heap) = on_small_stack(move || {
+            let opts = ParseOptions { style: STYLE, ..ParseOptions::DEFAULT };
+            let res = sumie::fuzzing::fuzz_resources().and_fonts(&set);
+            let e = sumie::parse(&src, &opts, &Never).and_then(|d| d.estimate_build(&res, &Never).map(drop));
+            assert!(!matches!(e, Err(Error::Limit(_))), "{shown}：{e:?}");
+            measure(|| text_ops_limited(&src, &res, &opts))
+        });
+        assert_eq!(out.check, Check::Ok, "{name}");
+        assert_stage_heap(&heap, &out, &name);
+        reached += usize::from(out.reached);
+    }
+    eprintln!("照合の集まり：木ができた {reached}/{n}");
+    assert!(n > 600 && reached * 2 > n, "木ができた {reached}/{n}");
+}
+
 /// `left` 回読まれたあとから立つ中止の印（`tests/cancel.rs` と同じ）。
 struct From {
     left: AtomicU32,
