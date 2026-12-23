@@ -39,6 +39,7 @@ fuzz_target!(|data: &[u8]| {
             features: s.features,
             proportional: s.proportional,
             spacing: s.spacing,
+            axes: s.axes,
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,

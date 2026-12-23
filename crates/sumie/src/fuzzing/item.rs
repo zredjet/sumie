@@ -3,11 +3,12 @@
 use super::{Check, FontQuery, FontSlope, NaiveFonts, naive_seen, query_families};
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::{Cancel, Never};
+use crate::cost;
 use crate::error::{Error, Resource, Stage};
 use crate::font::fallback::{Fallbacks, FontSelector, Missing};
 use crate::font::select::FamilyNames;
 use crate::font::sfnt::Tag;
-use crate::font::spec::{Slope, cjk_lang};
+use crate::font::spec::{AxisValue, Slope, cjk_lang};
 use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::text::book::StyleBook;
@@ -39,6 +40,8 @@ pub struct ItemSpan<'a> {
     /// `font-feature-settings`（名前と値。書いた順）と、`font-variant-east-asian: proportional-width` か
     pub features: &'a [([u8; 4], u32)],
     pub proportional: bool,
+    /// `font-variation-settings`（名前と値。書いた順）
+    pub axes: &'a [([u8; 4], f64)],
     /// 組版に効くほかの値の代わり（`letter-spacing`）
     pub spacing: f64,
     /// `font-synthesis` が許すもの（太字・斜体・小型の大文字）
@@ -117,6 +120,7 @@ struct Text<'b> {
     names: MVec<'b, u8>,
     ends: MVec<'b, u32>,
     langs: MVec<'b, u8>,
+    axes: MVec<'b, AxisValue>,
     features: MVec<'b, FeatureValue>,
 }
 
@@ -132,10 +136,11 @@ impl<'b> Text<'b> {
             names: MVec::new(budget),
             ends: MVec::new(budget),
             langs: MVec::new(budget),
+            axes: MVec::new(budget),
             features: MVec::new(budget),
         };
         let at = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
-        let mut before: Option<(&ItemSpan<'_>, [TextRange; 4])> = None;
+        let mut before: Option<(&ItemSpan<'_>, [TextRange; 5])> = None;
         for (no, s) in (0u32..).zip(spans) {
             // 前の組と同じ名前と札は、同じ範囲を分け合う（3 つに 1 つは、中身の同じ写しにする）
             let shared = before.filter(|(b, _)| {
@@ -143,12 +148,17 @@ impl<'b> Text<'b> {
                     && b.font.families == s.font.families
                     && b.font.language == s.font.language
                     && b.features == s.features
+                    && b.axes == s.axes
             });
             let ranges = match shared {
                 Some((_, ranges)) => ranges,
                 None => {
                     let families = query_families(budget, s.font.families, &style.generic)?;
                     let from = [at(t.names.len())?, at(t.ends.len())?, at(t.langs.len())?, at(t.features.len())?];
+                    let axes = at(t.axes.len())?;
+                    for &(axis, value) in s.axes {
+                        t.axes.push(AxisValue { axis: Tag(axis), pad: [0; 4], value })?;
+                    }
                     t.names.append_slice(families.families().names)?;
                     t.ends.append_slice(families.families().ends)?;
                     t.langs.append_slice(s.font.language.as_bytes())?;
@@ -161,11 +171,12 @@ impl<'b> Text<'b> {
                         TextRange { from: ends, to: at(t.ends.len())? },
                         TextRange { from: langs, to: at(t.langs.len())? },
                         TextRange { from: features, to: at(t.features.len())? },
+                        TextRange { from: axes, to: at(t.axes.len())? },
                     ]
                 }
             };
             before = Some((s, ranges));
-            let [names, name_ends, lang, features] = ranges;
+            let [names, name_ends, lang, features, axes] = ranges;
             let (posture, angle) = match s.font.slope {
                 FontSlope::Normal => (Posture::Normal, 0.0),
                 FontSlope::Italic => (Posture::Italic, 0.0),
@@ -176,7 +187,7 @@ impl<'b> Text<'b> {
                 names,
                 name_ends,
                 lang,
-                axes: TextRange::default(),
+                axes,
                 features,
                 weight: s.font.weight,
                 stretch: s.font.stretch,
@@ -239,7 +250,7 @@ impl<'b> Text<'b> {
             names: self.names.as_slice(),
             name_ends: self.ends.as_slice(),
             langs: self.langs.as_slice(),
-            axes: &[],
+            axes: self.axes.as_slice(),
             features: self.features.as_slice(),
         }
     }
@@ -426,18 +437,23 @@ pub fn shape_items_with(
     }
 }
 
-/// 区切り・正規化・約物の印の手間の上限：字と値の組の数（書体の数だけ、選ぶ手間が増える）と、置き場の長さの和。置き場は 1 度しか読まない。係数は、
-/// 乱数の文での最大の 1.5 倍ほど。
-fn item_work_limit(input: &TextInput<'_>, faces: usize) -> u64 {
+/// 区切り・正規化・約物の印の手間の目安の上限：字と値の組の数と、置き場の長さの和。置き場は 1 度しか読まない。字ごとの手間は、書体ごとに、持つかを
+/// 見る手間（書体の持つ範囲の数の対数）だけ増える。係数は、わざと重くした文（いくつにも分かれる字の一部だけを、多くの書体が持つ）での最大
+/// （書体 1 つに、持つかを見る手間の 30 倍）の 1.5 倍ほどで、証明した上限ではない。
+fn item_work_limit(input: &TextInput<'_>, set: &crate::FontSet) -> u64 {
     let units = (input.chars.len() as u64).saturating_add(input.styles.len() as u64).saturating_add(1);
     let bytes = [
         input.names.len(),
         input.name_ends.len().saturating_mul(4),
         input.langs.len(),
+        input.axes.len().saturating_mul(8),
         input.features.len().saturating_mul(8),
     ];
     let bytes = bytes.into_iter().fold(0u64, |sum, n| sum.saturating_add(n as u64));
-    let each = 4_000u64.saturating_add((faces as u64).saturating_mul(200));
+    let faces = (0u32..)
+        .zip(set.faces())
+        .fold(0u64, |sum, (no, _)| sum.saturating_add(cost::search(set.ranges(FaceNo(no)).len() as u64)));
+    let each = 4_000u64.saturating_add(faces.saturating_mul(45));
     units.saturating_mul(each).saturating_add(bytes.saturating_mul(60))
 }
 
@@ -672,11 +688,11 @@ fn build_twice<'b>(
     let (mut selector, mut book) = (FontSelector::new(budget, set, lists.all()), StyleBook::new(budget));
     let built = build_items(budget, set, (&mut selector, &mut book), input, &pretend_caps, pretend_ways)?;
     let mut wrong = check_trims(budget, input, &mut book, out)?;
-    if wrong.is_none() && budget.work() > item_work_limit(input, set.faces().len()) {
+    if wrong.is_none() && budget.work() > item_work_limit(input, set) {
         wrong = Some("組版の区切りの手間が、字と名前の長さに比例する上限を超えた");
     }
     if wrong.is_none() {
-        wrong = check_later(budget, again, set, lists, input, (&mut selector, &mut book))?;
+        wrong = check_later(budget, again, set, lists, input, (&mut selector, &mut book), &built)?;
     }
     Ok((built, wrong))
 }
@@ -690,6 +706,7 @@ fn check_later<'b>(
     lists: &FallbackLists<'_>,
     input: &TextInput<'_>,
     (selector, book): (&mut FontSelector<'_, '_>, &mut StyleBook<'_>),
+    built: &Built<'_>,
 ) -> Result<Option<&'static str>, Error> {
     let later = TextInput { chars: input.chars.get(input.chars.len() / 2..).unwrap_or(&[]), ..*input };
     let before = budget.work();
@@ -704,8 +721,24 @@ fn check_later<'b>(
     {
         return Ok(Some("前の `text` の覚えで、後の `text` の答えが変わった"));
     }
-    let unread = TextInput { names: &[], name_ends: &[], langs: &[], features: &[], ..later };
-    if spent > item_work_limit(&unread, set.faces().len()) {
+    // 正規化も：前の `text` を通したものと、区切りごとに作り直したもの
+    let (mut used, mut known, mut want) = (Normalizer::new(again, set), MVec::new(again), MVec::new(again));
+    for i in built.items.items.as_slice() {
+        let _ = built.items.normalize(input, i, pretend_ways(i.face), &mut used, &mut known)?;
+    }
+    for i in items.items.as_slice() {
+        known.clear();
+        want.clear();
+        let ways = pretend_ways(i.face);
+        let beside = items.normalize(&later, i, ways, &mut used, &mut known)?;
+        if beside != items.normalize(&later, i, ways, &mut Normalizer::new(again, set), &mut want)?
+            || known.as_slice() != want.as_slice()
+        {
+            return Ok(Some("前の `text` を通した正規化で、後の `text` の答えが変わった"));
+        }
+    }
+    let unread = TextInput { names: &[], name_ends: &[], langs: &[], axes: &[], features: &[], ..later };
+    if spent > item_work_limit(&unread, set) {
         return Ok(Some("後の `text` の手間に、読み終えた置き場の長さが入っている"));
     }
     Ok(None)
@@ -714,6 +747,11 @@ fn check_later<'b>(
 /// 値の組に当たる feature の値（同じ名前は、いちばん後ろのもの）。
 fn last_value(input: &TextInput<'_>, style: &TextStyle, tag: Tag) -> Option<u32> {
     input.features(style).iter().rev().find(|f| f.tag == tag).map(|f| f.value)
+}
+
+/// 値の組に当たる軸の値（同じ）。f32 で比べる（負の 0 は 0 と同じ）。
+fn last_axis(input: &TextInput<'_>, style: &TextStyle, axis: Tag) -> Option<f32> {
+    input.axes(style).iter().rev().find(|a| a.axis == axis).map(|a| a.value as f32)
 }
 
 /// 値の組が、字の幅を自分で決めているか（約物を詰めない）。
@@ -730,7 +768,7 @@ fn same_content(input: &TextInput<'_>, a: &TextStyle, b: &TextStyle) -> bool {
         && input.lang(a).eq_ignore_ascii_case(input.lang(b))
         && a.names.of(input.names) == b.names.of(input.names)
         && a.name_ends.of(input.name_ends) == b.name_ends.of(input.name_ends)
-        && input.axes(a) == input.axes(b)
+        && input.axes(a).iter().chain(input.axes(b)).all(|x| last_axis(input, a, x.axis) == last_axis(input, b, x.axis))
         && input.features(a).iter().all(|f| last_value(input, a, f.tag) == last_value(input, b, f.tag))
         && input.features(b).iter().all(|f| last_value(input, a, f.tag) == last_value(input, b, f.tag))
 }

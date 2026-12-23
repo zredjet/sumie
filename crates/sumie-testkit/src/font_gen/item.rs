@@ -63,6 +63,25 @@ const ITEM_TRIMS: [(u8, Features, bool); 15] = [
     (2, &[(*b"twid", 1)], false),
 ];
 
+/// `font-variation-settings` の並び。
+type Axes = &'static [([u8; 4], f64)];
+
+/// `letter-spacing` と軸の組。軸の順・重なり・負の 0 だけの違いは、同じ値。
+const ITEM_SPACINGS: [(f64, Axes); 12] = [
+    (0.0, &[]),
+    (0.0, &[]),
+    (-0.0, &[]),
+    (1.5, &[]),
+    (0.0, &[(*b"wght", 700.0)]),
+    (0.0, &[(*b"wght", 700.0), (*b"slnt", -0.0)]),
+    (-0.0, &[(*b"slnt", 0.0), (*b"wght", 700.0)]),
+    (1.5, &[]),
+    (0.0, &[(*b"wght", 300.0), (*b"wght", 700.0)]),
+    (0.0, &[(*b"wght", 700.0), (*b"wght", 300.0)]),
+    (-0.0, &[(*b"XXXX", 0.1)]),
+    (1.5, &[(*b"XXXX", 0.100_000_000_1)]),
+];
+
 /// 値の組 1 つと、その字。
 #[derive(Debug, Clone)]
 pub struct ItemCaseSpan {
@@ -77,6 +96,8 @@ pub struct ItemCaseSpan {
     pub features: Features,
     pub proportional: bool,
     pub spacing: f64,
+    /// `font-variation-settings`（名前と値）
+    pub axes: Axes,
     pub synthesis: [bool; 3],
     pub text: Vec<char>,
     /// `x` か `y` の付いた字と、倍率が 1 でない文字の節の頭の字
@@ -209,6 +230,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             features: &[],
             proportional: false,
             spacing: 0.0,
+            axes: &[],
             synthesis: [true; 3],
             text: vec![],
             placed: vec![],
@@ -235,7 +257,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             (s.trim, s.features, s.proportional) = d.pick(&ITEM_TRIMS);
         }
         if all || change == 7 {
-            s.spacing = d.pick(&[0.0, 0.0, -0.0, 1.5]);
+            (s.spacing, s.axes) = d.pick(&ITEM_SPACINGS);
         }
         if all || change == 8 {
             let bits = d.byte();

@@ -50,6 +50,7 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             features: s.features,
             proportional: s.proportional,
             spacing: s.spacing,
+            axes: s.axes,
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
@@ -85,8 +86,18 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
     if out.check != Check::Ok {
         for s in &case.spans {
             let text: Vec<String> = s.text.iter().map(|&c| format!("{:X}", u32::from(c))).collect();
-            let values =
-                (&s.families, s.weight, s.slope, s.language, s.caps, s.trim, s.features, s.proportional, s.spacing);
+            let values = (
+                &s.families,
+                s.weight,
+                s.slope,
+                s.language,
+                s.caps,
+                s.trim,
+                s.features,
+                s.proportional,
+                s.spacing,
+                s.axes,
+            );
             eprintln!("{values:?} {:?} {:?} {}", s.synthesis, s.placed, text.join(" "));
         }
     }
@@ -98,17 +109,17 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 /// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_173, 23_512, 60_775, 3_421, 1_602, 936, 230, 20], 100_858_232));
+    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_197, 23_575, 60_776, 3_430, 1_602, 936, 230, 20], 105_688_702));
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_406, 23_687, 61_253, 3_349, 1_716, 941, 222, 22], 100_986_761));
+    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_437, 23_752, 61_250, 3_356, 1_716, 940, 222, 22], 105_822_662));
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_719, 23_865, 61_901, 3_429, 1_547, 967, 258, 29], 102_049_240));
+    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_750, 23_924, 61_892, 3_433, 1_547, 965, 255, 29], 106_944_401));
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {
@@ -182,6 +193,37 @@ fn write_shape_item_seeds() {
     }
 }
 
+/// わざと重くした文でも、手間は確かめの口の上限の内：字の数より、書体・並び・分かれる字の数が効く短い文と、書体の持つ範囲が多い集まり。
+#[test]
+fn heavy_choices_are_within_the_limit() {
+    // 2 字（`ϊΐ`）・書体 3・小型の大文字。並びと代わりに、同じ家が重なる
+    let data = [
+        153, 0, 0, 247, 57, 85, 0, 131, 204, 33, 19, 180, 14, 167, 0, 115, 67, 203, 0, 0, 131, 91, 0, 0, 0, 195, 0, 0,
+        194, 0, 0, 218, 0, 0, 0, 74, 0, 79, 0, 119, 0, 0, 0, 0, 136, 226, 21, 157, 0, 5, 91, 0, 19, 0, 107, 0, 0, 191,
+        0, 0, 43, 0, 0, 126, 0, 0, 0, 0, 0, 0, 23, 0, 199, 0, 0, 0, 130, 0, 119, 0, 155, 0, 0, 0, 0, 176, 109, 53, 0,
+        2, 0, 0, 86, 0, 114, 0, 143, 0, 0, 218, 0, 0, 0, 0, 22, 0, 0, 0, 42, 0, 0, 67, 0, 87, 0, 0, 0, 95, 0, 194, 0,
+        106, 0, 42, 0, 56, 0, 0, 157, 0, 223, 0, 134, 0, 0, 230, 0, 0, 0, 0, 87, 0, 0, 0, 0, 0, 37, 102, 0, 0, 0, 0,
+        146, 24, 18,
+    ];
+    let case = item_case(&data);
+    check_case("短い文", &font_set(&case.files), &case);
+    // どの書体も持つのは、記号と飛び飛びの漢字だけ。4 段に分かれる字を、並びの全部の書体に、分け方ごとに尋ねる
+    let marks = || ('\u{300}'..='\u{36f}').chain('\u{20d0}'..='\u{20dc}');
+    let deep = || ('\u{1f80}'..='\u{1faf}').filter(|&c| u32::from(c) & 7 >= 2);
+    // どのまとまりも違う（同じまとまりは、2 度目から覚えで済む）
+    let text: Vec<char> = marks().step_by(9).flat_map(|m| deep().flat_map(move |c| [c, m])).take(300).collect();
+    for (faces, gaps) in [(4, 0), (4, 300), (60, 0), (60, 300)] {
+        let held: String = marks().chain((0..gaps).filter_map(|k| char::from_u32(0x4e00 + 2 * k))).collect();
+        let names: Vec<&'static str> = (0..faces).map(|k| &*format!("Font{k}").leak()).collect();
+        let files: Vec<Vec<u8>> = names.iter().map(|n| char_font(n, "Regular", 400, &held).build()).collect();
+        let (_, case) = long_case("a", 1);
+        let families = names.iter().map(|&n| (n, false)).collect();
+        let span = ItemCaseSpan { families, language: "", caps: 1, text: text.clone(), ..case.spans[0].clone() };
+        let case = ItemCase { spans: vec![span], fallback: names, ..case };
+        check_case(&format!("書体 {faces}・飛び飛びの字 {gaps}"), &font_set(&files), &case);
+    }
+}
+
 /// 国旗の 2 字の組が境でずれて、文字の種類の境がまとまりの途中に来る文。
 #[test]
 fn odd_flags_before_marks() {
@@ -215,6 +257,7 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
         features: &[],
         proportional: false,
         spacing: 0.0,
+        axes: &[],
         synthesis: [true; 3],
         text: unit.chars().cycle().take(n).collect(),
         placed: vec![],
