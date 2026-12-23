@@ -136,7 +136,7 @@ check() {
 # 新しい版）は追記だけか、それより古い版のファイルは変えていない（追記もしていない）かを確かめる。版 0 のファイルは、
 # 親と子の両方で今の版が 0 のコミット（凍結の前）だけ外す。
 history_check() {
-  local bad=0 c p st f name old n v0_open vc vn
+  local bad=0 c p st f name old new n v0_open vc vn
   version_order || bad=1
   while IFS= read -r c; do
     [[ -z "$c" ]] && continue
@@ -168,17 +168,19 @@ history_check() {
             bad=1
             continue
           fi
+          # 今の側もファイルに置いてから比べる（`git show` を `head` につなぐと、追記が大きいときに `git show` が途中で切られて誤りになる）
           old="$(mktemp)"
-          if ! git show "$p:$f" > "$old"; then
-            rm -f "$old"
+          new="$(mktemp)"
+          if ! git show "$p:$f" > "$old" || ! git show "$c:$f" > "$new"; then
+            rm -f "$old" "$new"
             return 2
           fi
           n="$(wc -c < "$old" | tr -d ' ')"
-          if ! git show "$c:$f" | head -c "$n" | cmp -s - "$old"; then
+          if ! head -c "$n" "$new" | cmp -s - "$old"; then
             echo "$(git rev-parse --short "$c") で書き換えた：$f" >&2
             bad=1
           fi
-          rm -f "$old"
+          rm -f "$old" "$new"
           ;;
       esac
     done < <(git diff --no-renames --name-status "$p" "$c" -- "$dir/")
@@ -255,6 +257,11 @@ self_test_of() {
     printf '{"name":"b"}\n' >> "$dir/$kind-v2.jsonl"
     git commit -qam append
     history_check 2>/dev/null || { echo "self-test（$kind）：履歴の追記を誤って断った" >&2; exit 1; }
+    # 大きな追記（管のたまりを越える大きさ）
+    head -c 1000000 /dev/zero | tr '\0' x >> "$dir/$kind-v2.jsonl"
+    git commit -qam big-append
+    history_check 2>/dev/null || { echo "self-test（$kind）：履歴の大きな追記を誤って断った" >&2; exit 1; }
+    git reset -q --hard HEAD~1
     printf '{"name":"Z"}\n' > "$dir/$kind-v2.jsonl"
     git commit -qam rewrite
     if history_check 2>/dev/null; then echo "self-test（$kind）：履歴の書き換えを見逃した" >&2; exit 1; fi
