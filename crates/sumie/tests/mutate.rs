@@ -1018,8 +1018,9 @@ const TREE_UNREACHED: &[&str] = &["images-decode-limit", "patterns-href-loops", 
 
 /// 描く段の種のうち、確かめの終わりまで届かないもの（見積もりが上限で安全に断る種と、塗る項目のない種）。use-pattern-no-content
 /// は塗る中身のない use の pattern の塗りで、木を作る段が型紙だけを作る（見積もり ≥ 実際を木を作る段で見る。描く図形を足すと
-/// 見積もりのゆとりで漏れが隠れる。ADR-194 (1)）。
-const RENDER_UNREACHED: &[&str] = &["use-pattern-no-content"];
+/// 見積もりのゆとりで漏れが隠れる。ADR-194 (1)）。far-clips-17 はキャンバスの外に並べた clip-path の群（計画の置き場の伸ばし。
+/// ADR-247 (2)）。
+const RENDER_UNREACHED: &[&str] = &["far-clips-17", "use-pattern-no-content"];
 
 /// 木を作る段（`fuzzing::build_ops`）の種と種つきの変異：見積もり ≥ 実際・勘定・同じ結果・断りが見積もりと同じ・
 /// ヒープの山 ≤ 数えた山・返していない確保がないこと。

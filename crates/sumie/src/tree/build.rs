@@ -205,8 +205,8 @@ impl<'s> Document<'s> {
         r
     }
 
-    /// [`Document::build`] と同じに、見積もりの上限を外して作り、勘定の見張りの値を `watch` に書く（試験とファズが
-    /// 見積もり ≥ 実際を確かめる）。
+    /// [`Document::build`] と同じに、見積もりでなく文書の上限（[`crate::limits::Limits`]）を上限にして作り、勘定の見張りの値を
+    /// `watch` に書く（試験とファズが見積もり ≥ 実際を確かめる。上限をなくすと、終わらない輪が、断られずにメモリを取り続ける）。
     pub(crate) fn build_watch(
         &self,
         res: &Resources<'_>,
@@ -214,7 +214,7 @@ impl<'s> Document<'s> {
         watch: &mut crate::doc::Watch,
     ) -> Result<Tree, Error> {
         self.check_build(res)?;
-        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
+        let budget = Budget::new(Stage::Build, self.limits.build_work, self.limits.build_bytes, cancel);
         let r = build_tree(self, res, &budget);
         *watch = crate::doc::Watch::of(&budget);
         r
