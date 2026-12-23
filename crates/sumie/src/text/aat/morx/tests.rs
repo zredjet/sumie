@@ -717,13 +717,18 @@ fn rearrangements_after_the_last_mark() {
 /// 文の終わりで終わりの印が付けば、範囲は並びの最後の字形まで（期待値は HarfBuzz の出力）。
 #[test]
 fn rearrangements_ending_at_the_end_of_the_text() {
-    let run = |verb: u16| {
+    let run = |back: bool, text: &str, verb: u16| {
         let start: &[u16] = &[0, 0, 0, 0, 1];
         let entries: [(u16, u16, &[u16]); 4] = [(0, 0, &[]), (2, 0x8000, &[]), (2, 0, &[]), (0, 0x2000 | verb, &[])];
         let m = machine(5, &[(1, 4)], &[start, start, &[3, 2, 2, 2, 2]], &entries);
-        ids(0, rearrangement(&m, ALL), "ABC")
+        ids(if back { DESCENDING } else { 0 }, rearrangement(&m, ALL), text)
     };
-    assert_eq!([1, 2, 3, 5].map(run), ["2=0 3=0 1=0", "3=0 1=0 2=0", "3=0 2=0 1=0", "3=0 2=0 1=0"]);
+    let short = [1, 2, 3, 5].map(|v| run(false, "ABC", v));
+    assert_eq!(short, ["2=0 3=0 1=0", "3=0 1=0 2=0", "3=0 2=0 1=0", "3=0 2=0 1=0"]);
+    let long = [1, 3, 5].map(|v| run(false, "BACDE", v));
+    assert_eq!(long, ["2=0 3=1 4=1 5=1 1=1", "2=0 5=1 3=1 4=1 1=1", "2=0 4=1 5=1 3=1 1=1"]);
+    let back = [1, 3, 5].map(|v| run(true, "EDCAB", v));
+    assert_eq!(back, ["1=0 5=0 4=0 3=0 2=4", "1=0 4=0 3=0 5=0 2=4", "1=0 3=0 5=0 4=0 2=4"]);
 }
 
 /// 4 字形からの並びでは、置き換わった字形しか動き出せない機械も流す（期待値は HarfBuzz の出力）。並びにはもう A がないので、3 字形までは
@@ -742,6 +747,19 @@ fn replaced_glyphs_can_start_a_machine_from_four() {
     };
     assert_eq!(run("AAA"), "5=0 5=1 5=2");
     assert_eq!(run("AAAA"), "20=0 20=1 20=2 20=3");
+}
+
+/// 合字の部品が足りなければ、積み上げを空にする：A と B のどちらでも積んで動く機械では、A で足りずに空になるので、B でも合字にならない
+/// （期待値は HarfBuzz の出力）。
+#[test]
+fn missing_components_empty_the_stack() {
+    let components: Vec<u16> = (0..ALL).collect();
+    let run = |first: u16| {
+        let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+        let m = machine(6, &[(1, 4), (2, 5)], &[row, row], &[(0, 0, &[0]), (0, first, &[0]), (0, 0xa000, &[0])]);
+        ids(2, ligature(&m, &[0, LAST], &components, &[0, 0, 0, 20], ALL), "AB")
+    };
+    assert_eq!([0x8000, 0xa000].map(run), ["20=0", "1=0 2=1"]);
 }
 
 /// 歩の数え方のうち、種の固定値に出ないもの：非文脈の副表は、見る字形ごとに、1 歩と、値の表を探す分（並びの長さの 2 進の桁数 ÷ 3）。

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::aat::{
     Attach, CROSS_STREAM, Chain, DESCENDING, LAST, LOGICAL, Machine, RANDOM_GLYPHS, Track, contextual, feat, insertion,
-    kerx, kerx0, kerx1, kerx4, letters, letters_and_marks, letters_and_others, ligature, lookup, morx, random,
-    rearrangement, trak,
+    kern, kern0, kern1, kerx, kerx0, kerx1, kerx4, letters, letters_and_marks, letters_and_others, ligature, lookup,
+    morx, random, rearrangement, trak,
 };
 use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Sub};
 use sumie_testkit::font_gen::{FontBuilder, stat};
@@ -648,6 +648,57 @@ fn steps_of_quiet_paths() {
     assert_eq!(of(|g| g.into()) + 6, of(|g| u32::from(g) + 1), "同じ番号への置き換え");
     let many = run((0..20_000).map(|_| turn(|g| g.into())).collect(), "ABCDEF");
     assert!(many.stopped && many.steps <= STEPS_PER_CHAR * 6 + (1 << 14), "{many:?}");
+}
+
+/// 歩数の数え方そのもの（種の固定値を書き直すときに、引き忘れがいっしょに通らないように、数で書く）。探す分は、並びの長さの 2 進の桁数 ÷ 3。
+#[test]
+fn steps_are_counted_one_by_one() {
+    let steps = |tag: &[u8; 4], table: Vec<u8>, text: &str| {
+        shape(letters(ALL).table(tag, table).build(), &AatInput { text, ..AatInput::default() }).0.steps
+    };
+    // 使わない副表も 1 つ 1 歩（どちらも、縦だけの旗）
+    let apart = |n: usize| {
+        let wide = kerx(2, &vec![(0x8000_0000, kerx0(&[(1, 2, 1)])); n]);
+        let narrow = kern(&vec![(0x8000, kern0(&[(1, 2, 1)])); n]);
+        [steps(b"kerx", wide, "AB"), steps(b"kern", narrow, "AB")]
+    };
+    assert_eq!([1, 3].map(apart), [[1; 2], [3; 2]]);
+    // 対：副表・見る字形 3 つ・対 2 つの、値を探す分
+    let pairs = |n: u16| {
+        let all: Vec<_> = (1..=n).map(|g| (g, g, 1)).collect();
+        [steps(b"kerx", kerx(2, &[(0, kerx0(&all))]), "ABC"), steps(b"kern", kern(&[(0, kern0(&all))]), "ABC")]
+    };
+    assert_eq!([1, 4].map(pairs), [[4; 2], [6; 2]]);
+    let row: &[u16] = &[0, 0, 0, 0, 1];
+    // 状態機械：副表・動き出す字形を見る 1 つ・遷移 3 つ（A・B・文の終わり）・値
+    let each = |rows: u16| {
+        machine(
+            5,
+            &(0..rows).map(|k| (1 + 2 * k, 4)).collect::<Vec<_>>(),
+            &[row, row],
+            &[(0, 0, &[N]), (0, 0x8000, &[0])],
+        )
+    };
+    let wide = |rows, values: &[i16]| steps(b"kerx", kerx(2, &[(1, kerx1(&each(rows), values, ALL))]), "AB");
+    assert_eq!([wide(1, &[-1]), wide(1, &[5, -1]), wide(1, &[5, 6, 7, -1])], [5, 6, 8]);
+    assert_eq!(wide(4, &[-1]), 5 + 4, "クラスを探す分");
+    // `kern` の値は、積んだ字形の数だけか、1 の位の立った値まで
+    let both = machine(
+        5,
+        &[(1, 4), (2, 4)],
+        &[&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 2]],
+        &[(0, 0, &[N]), (1, 0x8000, &[N]), (0, 0x8000, &[0])],
+    );
+    let narrow = |values: &[i16]| steps(b"kern", kern(&[(1, kern1(&both, values))]), "AB");
+    assert_eq!([narrow(&[3, 2]), narrow(&[2, 2])], [6, 7]);
+    // 文脈の置き換え：鎖・副表・動き出す字形を見る 1 つ・遷移 3 つと、置き換えの 1 歩・値の表を探す分。同じ番号への置き換えなので、覚える
+    // 分はない
+    let swap = |rows: u16| {
+        let map: Vec<_> = (0..rows).map(|k| (1 + 2 * k, u32::from(1 + 2 * k))).collect();
+        let m = machine(5, &[(1, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 0, &[N, 0])]);
+        steps(b"morx", only(1, contextual(&m, &[lookup(6, &map, 2, ALL)], ALL)), "AB")
+    };
+    assert_eq!([1, 4].map(swap), [7, 8]);
 }
 
 /// 歩数を使い切り、結び・消去・`trak` を重ねても、歩数の外の手間は 1 字あたりの分（[`cost::AAT_GLYPH`]）に収まる。
