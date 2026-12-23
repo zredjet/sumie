@@ -1145,7 +1145,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     M6 までは断る印に使う
   - 字 1 つを引く口は手間を払わない。呼び手が `cost` の「U」の係数で払う
 
-- O（OpenType の組版）：`text/ot/`（表の読み `table`・分類 `gdef`・計画 `plan`・可変の条件 `variations`・照合と文脈の lookup `context`・置き換え
+- O（OpenType の組版。ADR-237）：`text/ot/`（表の読み `table`・分類 `gdef`・計画 `plan`・可変の条件 `variations`・照合と文脈の lookup `context`・置き換え
   `gsub`・位置 `gpos`・`kern` 表 `kern`）。左から右の横書きだけ（右から左と縦書きは M6）。仕様で決まらない所は、本家の HarfBuzz（手元の
   `hb-shape` 15.2.0。Chrome 159 で描いた結果と同じ）を動かした結果に合わせる。harfrust は、本家の古い動きを残す所がある。方式の選び方・既定の feature の組・字の正規化・
   見えない字・記号の送りを 0 にするかは H が決め、O は渡されたとおりに当てる
