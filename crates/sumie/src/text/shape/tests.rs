@@ -182,6 +182,26 @@ fn marks_are_placed_from_glyph_boxes() {
     assert_eq!(show("\u{301}a"), "0:2+0@-314,0 1+307");
 }
 
+/// `morx` が消した字形（合字の 2 つ目からの部品など）をまたいで、前の字形に記号を置く。先頭のまとまりの始まりが消えた字形なら、置かない
+/// （`hb-shape` 15.2.0 の答え。手元の Times などの `fi` の後ろの記号も同じ）。
+#[test]
+fn marks_reach_over_deleted_glyphs() {
+    let list = [[10, 0, 300, 700], [20, 0, 250, 600], [30, 550, 130, 640], [5, 560, 205, 700]];
+    let show = |gone: u16, text| {
+        let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(gone, 0xffff)], 2, 8));
+        let morx = aat::morx(&[Chain { default: 1, subtables: vec![gone], ..Chain::default() }]);
+        plain(boxes("ab\u{301}\u{302}", &list.map(Some)).table(b"morx", morx), text)
+    };
+    for text in ["ab\u{302}", "abb\u{302}"] {
+        assert_eq!(show(2, text), "0:1+307 4+0@-259,202", "{text}");
+    }
+    // 消えた記号は、積む数に入らない
+    assert_eq!(show(3, "a\u{301}\u{302}"), "0:1+307 4+0@-259,202");
+    // 消えた基の後ろ
+    assert_eq!(show(2, "b\u{302}a"), "0:4+0 1+307");
+    assert_eq!(show(1, "a\u{200d}\u{302}"), "0:0+0_ 4+0");
+}
+
 /// 結合のクラスごとの置き場（`hb-shape` 15.2.0 の答え。基は送り 307・箱 0〜500、記号の箱は 10〜110・300〜380）。
 #[test]
 fn every_class_has_its_seat() {

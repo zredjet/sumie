@@ -13,6 +13,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
+use crate::text::aat::DELETED;
 use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE};
 use crate::text::ot::gdef::Combining;
 
@@ -111,7 +112,11 @@ pub(super) fn set_marks<'b>(
     for (k, (g, p)) in glyphs.iter().zip(pos.iter_mut()).enumerate() {
         budget.spend(cost::SHAPE_CHAR)?;
         roots.push(u32::try_from(k).unwrap_or(u32::MAX))?;
-        if !is_combining(g) && (g.flags & IGNORABLE == 0 || (now.is_none() && !lost)) {
+        // 消した字形（`morx` の合字の 2 つ目からの部品など）は、もとの字が記号でも、見えない字と同じに扱う
+        let gone = g.id == DELETED;
+        let mark = is_combining(g) && !gone;
+        let hidden = gone || g.flags & IGNORABLE != 0;
+        if !mark && (!hidden || (now.is_none() && !lost)) {
             let found = size(g.id)?;
             lost = found.is_none();
             now = found.map(|size| Stack {
@@ -126,7 +131,7 @@ pub(super) fn set_marks<'b>(
         }
         let Some(stack) = now.as_mut() else { continue };
         let ccc = class(g);
-        if is_combining(g)
+        if mark
             && ccc != 0
             && let Some(own) = size(g.id)?
         {
