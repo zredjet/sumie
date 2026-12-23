@@ -6079,7 +6079,8 @@ fn run_text_layout<'b>(
     let owner = |i: u32| place.spans.iter().rposition(|s| s.chars.from <= i && i < s.chars.to);
     for (i, c) in (0u32..).zip(chars.as_slice()) {
         let inner = i > 0 && place.nodes.contains(&i) && owner(i) != owner(i.saturating_sub(1));
-        let auto = input.style(c.style).is_some_and(|s| s.rendering != TextRendering::GeometricPrecision);
+        let auto =
+            input.style(c.style).is_some_and(|s| s.rendering != TextRendering::GeometricPrecision && s.size != 0.0);
         if c.apart != (inner && auto && scale != 1.0) {
             return Ok(Check::Violation("組みを切る印が、素朴な求め方と違う"));
         }

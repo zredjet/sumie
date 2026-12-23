@@ -329,8 +329,8 @@ fn a_cluster_across_nodes_starts_an_empty_piece() {
     assert_eq!(l.pieces.iter().map(|p| p.rotate).collect::<Vec<_>>(), [0.0, 40.0, 20.0]);
 }
 
-/// 倍率が 1 でなければ、直の親が替わる節の頭で、組みだけを切る印が立つ（記号でも。`x`・`y` の印は立たない）。`geometricPrecision` と、倍率 1 の回転では
-/// 立たない。
+/// 倍率が 1 でなければ、直の親が替わる節の頭で、組みだけを切る印が立つ（記号でも。`x`・`y` の印は立たない）。`geometricPrecision` と、大きさがちょうど 0
+/// の字と、倍率 1 の回転では立たない。
 #[test]
 fn nodes_break_shaping_when_scaled() {
     let apart = |scale: f64, precise: bool| {
@@ -365,6 +365,13 @@ fn nodes_break_shaping_when_scaled() {
         assert_eq!(apart(text_scale([cos, sin, -sin, cos]), false)[4], cut, "{cos}");
     }
     assert!(apart(1.00001, false)[4]);
+    // 大きさがちょうど 0 なら切れず、0.001 px なら切れる（Chrome の実測）
+    let zero = |size: f64| {
+        let mut c = Case::new("ab", &[at_chars(0, 2), at_chars(1, 2)]).style(|s| s.size = size);
+        (c.nodes, c.scale) = (vec![0, 1], 2.0);
+        lay(&c).apart[1]
+    };
+    assert_eq!([0.0, 0.001].map(zero), [false, true]);
 }
 
 /// 組みが切れるのは、直の親が替わる節の境だけ：コメント・CDATA・空の要素で分かれた同じ親の節では続く（Chrome の実測：カーニングを入れた

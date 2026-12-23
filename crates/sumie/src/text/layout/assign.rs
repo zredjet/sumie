@@ -4,7 +4,7 @@
 //! - 前の字に付く字（Grapheme_Extend：結合の記号・異体字の指定・半角の濁点・U+200C など。文の頭のものを除く）には位置を付けない。書いた
 //!   `x`・`y`・`rotate` は読み飛ばし、`dx`・`dy` は次の字に足す
 //! - 倍率が 1 でなければ、直の親が前の字と違う節の頭で、組みを切る（[`TextChar::apart`]。カーニングと合字は続かず、約物の詰めは続く。同じ値の
-//!   `tspan` が並んでいても切れる。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision` では続けて組む）。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
+//!   `tspan` が並んでいても切れる。同じ親の節（コメント・CDATA・空の要素で分かれたもの）と、倍率 1・`geometricPrecision`・大きさ 0 の字では続けて組む）。まとまりが節の境をまたぐときの扱いは、組んだあと（[`super::arrange_text`]）
 //! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字で切れる
 
 use super::{ChunkAnchor, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
@@ -140,8 +140,9 @@ pub(crate) fn assign_places<'b>(
             }
         }
         // 節の頭で組みが切れるか
-        let precise = styles.get(at(c.style)).is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
-        let apart = no > 0 && node && owner != owner_before && scaled && !precise;
+        let whole = |s: &TextStyle| s.rendering == TextRendering::GeometricPrecision || bounded(s.size) == 0.0;
+        let whole = styles.get(at(c.style)).is_some_and(whole);
+        let apart = no > 0 && node && owner != owner_before && scaled && !whole;
         c.apart = apart;
         if no > 0 && follows(c.c) {
             carry.take_shift(p);
