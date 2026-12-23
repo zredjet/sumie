@@ -11,6 +11,7 @@ use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::cancel::Never;
 use crate::error::Stage;
+use crate::text::tests::{digest, every_char};
 
 fn budget(work: u64) -> Budget<'static> {
     Budget::new(Stage::Build, work, 1 << 30, &Never)
@@ -337,4 +338,36 @@ fn work_is_linear_and_paid() {
     let b = budget(100);
     let mut out = MVec::new(&b);
     assert!(script_runs(&b, &['漢'; 1000], |&c| c, &mut out).is_err());
+}
+
+/// 版に入る表を凍らせる：括弧の対・全角の開き・種類の順と札。
+#[test]
+fn tables_are_frozen() {
+    let brackets = every_char().flat_map(|c| {
+        let word = bracket(c, props(c)).map_or(0, |(open, key)| u32::from(key) << 1 | u32::from(open));
+        [word, u32::from(wide_open(c)), u32::from(plain_latin(c))]
+    });
+    assert_eq!(digest(brackets), 15_092_634_260_514_413_762, "括弧");
+    let order = ORDER.iter().map(|s| u32::from_be_bytes(s.tag()));
+    assert_eq!(digest(order), 2_956_612_762_724_609_720, "順");
+    let mut all: Vec<_> = every_char().map(|c| props(c).script()).collect();
+    all.sort_by_key(|s| s.number());
+    all.dedup();
+    let tags = all.into_iter().flat_map(|s| {
+        let tags: Vec<_> = font_scripts(s).as_slice().iter().map(|t| u32::from_be_bytes(t.0)).collect();
+        [u32::from_be_bytes(s.tag())].into_iter().chain(tags)
+    });
+    assert_eq!(digest(tags), 3_030_446_164_825_456_821, "札");
+}
+
+/// 小さな文の手間を、数のまま照らす（払いの抜けを見つけるため）。
+#[test]
+fn work_of_small_texts() {
+    let got = ["abc", "漢", "漢A", "(漢)", "A(漢)", "漢))))", "、。", "\u{965}"].map(|text| {
+        let b = budget(1 << 40);
+        let mut out = MVec::new(&b);
+        script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, &mut out).unwrap();
+        b.work()
+    });
+    assert_eq!(got, [81, 185, 306, 321, 607, 585, 269, 209]);
 }

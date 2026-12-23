@@ -10,6 +10,7 @@
 use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::text::tests::{Doc, budget};
+use crate::text::tests::{digest, every_char};
 
 /// `el` の `small-caps` の文を写したもの（`<` から `>` までは言語が英語、`{` から `}` までは `font-variant-caps: normal`、`|` の次の字は `x`
 /// つき）。
@@ -437,4 +438,21 @@ fn work_is_linear_and_paid() {
         assert!(b <= a * 2 + 20_000, "{unit}: {a} {b}");
         assert!(b < 6_000 * 600, "{unit}: {b}");
     }
+}
+
+/// 版に入る表を凍らせる：大文字の写しで変わる字と、ギリシャ語の写しが見る字の種類。
+#[test]
+fn tables_are_frozen() {
+    let words = every_char().map(|c| {
+        let bits = [
+            changes(c, CaseLang::Root),
+            changes(c, CaseLang::Turkic),
+            is_accent(c),
+            is_dropped(c),
+            is_cased(c),
+            is_skipped(c),
+        ];
+        bits.iter().fold(0, |w, &b| w << 1 | u32::from(b))
+    });
+    assert_eq!(digest(words), 8_640_509_794_358_197_565);
 }

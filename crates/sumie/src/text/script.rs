@@ -241,9 +241,11 @@ pub(crate) fn script_runs<T>(
                 let run = out.len().saturating_sub(base);
                 let outer = matched.filter(|o| o.run != run).and_then(|o| out.get(base.saturating_add(o.run)));
                 if let Some(s) = outer.map(|r| r.script).filter(|&s| s != Script::COMMON) {
-                    if !now.set.is_empty() && east_asian(s) && east_asian(now.pick()) {
-                        now.own = Some(now.pick());
-                        now.set = Set::one(now.pick());
+                    budget.spend(cost::SCRIPT_PICK)?;
+                    let picked = now.pick();
+                    if !now.set.is_empty() && east_asian(s) && east_asian(picked) {
+                        now.own = Some(picked);
+                        now.set = Set::one(picked);
                         continue;
                     }
                     (set, own) = (Set::one(s), Some(s));
@@ -282,10 +284,12 @@ pub(crate) fn script_runs<T>(
             now.set = both;
             now.own = now.own.filter(|&s| both.has(s)).or(own.filter(|&s| both.has(s)));
         } else if whole {
+            budget.spend(cost::SCRIPT_PICK)?;
             out.push(ScriptRun { end: i, script: now.pick(), pad: [0; 3] })?;
             now = Current { set, own, hint: None };
         }
     }
+    budget.spend(cost::SCRIPT_PICK)?;
     out.push(ScriptRun { end: n, script: now.pick(), pad: [0; 3] })
 }
 

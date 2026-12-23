@@ -79,9 +79,14 @@ impl<'b> CasedText<'b> {
     /// 大文字に写す字があれば、写したものを作る（なければ `None`：もとの字をそのまま使えばよい）。手間は字の数に比例する。
     pub(crate) fn new(budget: &'b Budget<'b>, input: &TextInput<'_>) -> Result<Option<CasedText<'b>>, Error> {
         let (mut any, mut greek) = (false, false);
-        for s in input.styles {
+        let mut before = None::<u32>;
+        for c in input.chars {
             budget.spend(cost::OP_STEP)?;
-            if uppercases(s) {
+            // 値の組の表には、ほかの `text` の組もありうるので、字の使う組だけを見る
+            if before.replace(c.style) == Some(c.style) {
+                continue;
+            }
+            if let Some(s) = input.style(c.style).filter(|s| uppercases(s)) {
                 any = true;
                 greek |= is_greek(input.lang(s));
             }

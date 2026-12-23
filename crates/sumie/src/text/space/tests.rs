@@ -8,6 +8,7 @@
 )]
 
 use super::*;
+use crate::text::tests::{digest, every_char};
 
 /// 1 em を 1,000 画素にして Chrome 159 で読んだ幅（空白 222・`0` 556・`.` 278・`,` 250・`-` 333 の書体）。
 fn px(c: char, held: &str) -> i64 {
@@ -57,6 +58,13 @@ fn widths_match_chrome() {
     for c in ['\u{3000}', ' ', '-', 'a', '\u{200b}', '\u{2012}'] {
         assert_eq!(stand_in(c), None, "{c:?}");
     }
+}
+
+/// 版に入る表を凍らせる：代わりで描く字と、字形を借りる字。
+#[test]
+fn table_is_frozen() {
+    let words = every_char().flat_map(|c| stand_in(c).map_or([0; 2], |s| s.glyph.map(u32::from)));
+    assert_eq!(digest(words), 9_886_772_743_119_466_816);
 }
 
 /// どの幅も、刻みで割り切れる。
