@@ -292,6 +292,89 @@ fn a_letter_without_width_counts_only_when_turned() {
     assert!(turned.x1 > alone("").x1 + 7.0 && turned.y1 > 42.0, "{turned:?}");
 }
 
+/// 原点から遠い小さい字にも箱がある（測地の座標など。Chrome も 500002.031〜500002.298 × 4649776.000〜4649776.533）。
+#[test]
+fn small_letters_far_from_the_origin_have_boxes() {
+    let src = "<svg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='500000 4649770 10 10'>\
+               <text x='500002' y='4649776' font-size='0.2'>a</text></svg>";
+    let b = boxes(src)[0];
+    assert!(b.x0 < 500_002.01 && b.x1 > 500_002.1 && b.y0 < 4_649_775.9 && b.y1 > 4_649_776.0, "{b:?}");
+}
+
+/// 箱の高さは、1 em の 16.16 の固定小数に丸めてから大きさを掛け、画面の px で四捨五入する：ちょうど .5 になる所の向きが決まる
+/// （Chrome と同じ。Noto Sans は上 1.069・下 0.293）。
+#[test]
+fn box_heights_round_from_the_fixed_point_of_the_em() {
+    let b = boxes(&svg("<text y='600' font-size='500'>a</text>"))[0];
+    assert_eq!((b.y0, b.y1), (600.0 - 535.0, 600.0 + 146.0));
+}
+
+/// 文字の中の要素の mix-blend-mode は、外の群を隔てる印にならない（外の群は背景と混ざる）。図形の混ぜ方と、文字の `text` 自身の混ぜ方は隔てる。
+#[test]
+fn blending_inside_text_does_not_isolate_the_outside() {
+    let groups = |body: &str| {
+        let t = tree(body);
+        (t.ops.as_slice().iter().filter(|o| o.kind == crate::tree::OP_PUSH).count(), t.root_blend)
+    };
+    let (iso, mix) = ("style='isolation:isolate'", "style='mix-blend-mode:multiply'");
+    for (body, want) in [
+        (format!("<g {iso}><text>a<tspan {mix}>b</tspan></text></g>"), 1),
+        (format!("<text {iso}>a<tspan {mix}>b</tspan></text>"), 1),
+        (format!("<text>a<tspan {iso}>c<tspan {mix}>b</tspan></tspan></text>"), 1),
+        (format!("<text>a<a {mix}>b</a></text>"), 1),
+        (format!("<text opacity='.5'>a<tspan {mix}>b</tspan></text>"), 2),
+    ] {
+        assert_eq!(groups(&body), (want, false), "{body}");
+    }
+    for (body, want) in [
+        (format!("<g {iso}><text>a<tspan {mix}>b</tspan></text><rect width='9' height='9' {mix}/></g>"), 3),
+        (format!("<g {iso}><text {mix}>a</text></g>"), 2),
+    ] {
+        assert_eq!(groups(&body).0, want, "{body}");
+    }
+    assert!(groups(&format!("<text {mix}>a</text>")).1);
+}
+
+/// clipPath の中の見えない `text` は、中の見える要素も切り抜きに入らない（mask では入る）。
+#[test]
+fn hidden_text_in_a_clip_path_holds_nothing() {
+    let letters = |tag: &str, outer: &str, inner: &str| {
+        let t = tree(&format!(
+            "<{tag} id='c'><text y='9' visibility='{outer}'>A<tspan visibility='{inner}'>ip</tspan></text></{tag}>\
+             <rect width='9' height='9' {}='url(#c)'/>",
+            if tag == "mask" { "mask" } else { "clip-path" }
+        ));
+        texts(&t).iter().map(|n| glyphs(&t, n).len()).sum::<usize>()
+    };
+    for (tag, outer, inner, want) in [
+        ("clipPath", "hidden", "visible", 0),
+        ("clipPath", "collapse", "visible", 0),
+        ("clipPath", "visible", "hidden", 1),
+        ("clipPath", "visible", "visible", 3),
+        ("mask", "hidden", "visible", 2),
+    ] {
+        // 節は、型紙のものと写しの 2 つずつ
+        assert_eq!(letters(tag, outer, inner), want * 2, "{tag} {outer} {inner}");
+    }
+}
+
+/// 型紙の写しで、掛けた変形が有限でなくなった節は木に入らない。
+#[test]
+fn copies_that_overflow_are_dropped() {
+    for body in
+        ["<rect transform='translate(1e300)' width='1' height='1'/>", "<text transform='translate(1e300)'>a</text>"]
+    {
+        let t = tree(&format!(
+            "<mask id='m' maskContentUnits='objectBoundingBox'>{body}<rect width='.5' height='.5'/></mask>\
+             <rect width='1e20' height='9' mask='url(#m)'/>"
+        ));
+        let bad = |n: &&PathNode| {
+            !n.transform.finite() || !(n.bounds.is_empty() || n.bounds.x0.is_finite() && n.bounds.x1.is_finite())
+        };
+        assert_eq!(t.nodes.as_slice().iter().filter(bad).count(), 0, "{body}");
+    }
+}
+
 /// 画面の単位の線は、画面への倍率 1 つで割った太さ・破線・位相のふつうの線になる。`text` の値は、中の要素の字には効かない。
 #[test]
 fn non_scaling_strokes_are_divided_by_the_scale() {
@@ -415,6 +498,7 @@ fn filters_of_empty_letters_follow_the_boxes() {
         ("<text>a<tspan F font-size='0'><tspan font-size='9'>b</tspan></tspan></text>", 1),
         ("<text>a<tspan F><tspan/></tspan></text>", 0),
         ("<text>a<tspan F><tspan>b</tspan></tspan></text>", 1),
+        ("<text>a<tspan F><tspan>\u{ad}</tspan></tspan></text>", 1),
         ("<text>a<tspan F><tspan visibility='hidden'>b</tspan></tspan></text>", 0),
         ("<text>a<tspan F visibility='hidden'><tspan visibility='visible'>b</tspan></tspan></text>", 1),
         ("<text>a<tspan F>b<tspan visibility='hidden'>c</tspan></tspan></text>", 1),
@@ -461,6 +545,18 @@ fn text_holds_no_templates() {
     ] {
         let t = tree(body);
         assert_eq!((t.templates.len(), texts(&t).len()), (0, if body.contains(">b<") { 2 } else { 1 }), "{body}");
+    }
+    // グラデーション・pattern は代わりの色になり、marker は描かない
+    let stop = "<stop stop-color='red'/>";
+    for server in [
+        format!("<linearGradient id='c'>{stop}</linearGradient>"),
+        "<pattern id='c' width='1' height='1'><rect width='9' height='9'/></pattern>".to_string(),
+        "<marker id='c' markerWidth='9' markerHeight='9'><rect width='9' height='9'/></marker>".to_string(),
+    ] {
+        let used = "<path d='M0 0H9V9' fill='url(#c) blue' marker-start='url(#c)'/>";
+        let t = tree(&format!("<text>a<tspan>{server}</tspan></text>{used}"));
+        let n = *t.nodes.as_slice().last().unwrap();
+        assert_eq!((n.fill, t.paints.len(), t.markers.len()), ([0.0, 0.0, 255.0, 1.0], 0, 0), "{server}");
     }
 }
 
@@ -530,6 +626,23 @@ fn report_warns_once_per_element() {
     assert_eq!(warned(&noto(), emoji).0, [(WarningKind::UnsupportedScript, true)]);
     let mask = "<mask id='m'><text y='9'>\u{e000}</text></mask><rect width='9' height='9' mask='url(#m)'/>";
     assert_eq!(warned(&noto(), &format!("{mask}<rect width='8' height='9' mask='url(#m)'/>")).1, [('\u{e000}', 1)]);
+    // `CFF ` の頭が読めない書体（絵の表は外す）：どの字形も壊れている。後ろの書体には回さない
+    let mut data =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/CFF-and-SBIX.otf")).unwrap();
+    let row =
+        |data: &[u8], tag: &[u8]| (0..usize::from(data[5])).map(|k| 12 + 16 * k).find(|&at| &data[at..at + 4] == tag);
+    let sbix = row(&data, b"sbix").unwrap();
+    data[sbix] = b'x';
+    let cff = row(&data, b"CFF ").unwrap() + 8;
+    let cff = u32::from_be_bytes(data[cff..cff + 4].try_into().unwrap()) as usize;
+    let letter = "<text y='20' font-family='CFF Outlines and SBIX'>A</text>";
+    let with = |data: &Vec<u8>| {
+        let source = FontSource { key: FontKey([9; 32]), data: Arc::new(data.clone()) };
+        FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap()
+    };
+    assert_eq!(warned(&with(&data), letter), (vec![], vec![]));
+    data[cff] = 9;
+    assert_eq!(warned(&with(&data), letter), (vec![(WarningKind::BrokenGlyph, true)], vec![]));
     // 断る `text`（使われない型紙の中）の書体と字は載せない
     let later = "<pattern id='p' width='9' height='9'><text>\u{5d0}\u{e000}a</text></pattern><rect width='0' height='9' fill='url(#p)'/>";
     let t = tree(later);
@@ -610,6 +723,11 @@ fn known_blocks_are_told_apart() {
         (t("font-style='italic'", "abc"), t("", "abc")),
         (t("font-weight='700'", "abc"), t("", "abc")),
         (t("", "abc"), t("", "abd")),
+        // 展開で増えた字は、もとの字 1 つとして位置の値を受ける
+        (
+            t("x='5 30 60' style='text-transform:uppercase'", "ßa"),
+            t("x='5 30 60' style='text-transform:uppercase'", "ssa"),
+        ),
     ];
     // 節ごとの、箱と、字の形・線形の変形・位置
     let look = |t: &Tree, n: &PathNode| {

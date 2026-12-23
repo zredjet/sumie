@@ -593,8 +593,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
             return Ok(None);
         }
         let round = |v: f64| (v + 0.5).floor();
-        let (mut up, down) =
-            (round(f64::from(heights.ascent) / upem * px), round(f64::from(heights.descent) / upem * px));
+        // 高さは、先に 1 em の 16.16 の固定小数に丸める（Chrome と同じ。大きさを掛けてちょうど .5 になる所の向きが決まる）
+        let tall = |v: i32| round(round(f64::from(v) * 65536.0 / upem) / 65536.0 * px);
+        let (mut up, down) = (tall(heights.ascent), tall(heights.descent));
         if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
             up += round((up + down) * 0.15);
         }
@@ -731,8 +732,7 @@ fn advance(from: f64, to: f64, (up, down): (f64, f64)) -> Rect {
 /// 伸ばす）。幅のないかけら（見えない字だけのもの）も、回して幅が出れば入る。
 fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), shape: &Rect) -> Rect {
     let line = Rect { x0: 0.0, y0: -up, x1: math::max(piece.width, 0.0), y1: down };
-    // 辺は f32 で比べる：直角に回した幅 0 の箱に、計算の誤差の幅を持たせない
-    let sized = |r: &Rect| r.x1 as f32 > r.x0 as f32 && r.y1 as f32 > r.y0 as f32;
+    let sized = |r: &Rect| r.x1 > r.x0 && r.y1 > r.y0;
     let own = match (sized(&line), shape.is_empty()) {
         (true, _) => line.union(shape),
         (false, false) => *shape,
@@ -740,9 +740,20 @@ fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), sh
     };
     let own = Rect { x0: own.x0 * piece.stretch, x1: own.x1 * piece.stretch, ..own };
     let mut out = Rect::EMPTY;
-    add_box(&mut out, &TextPiece { stretch: 1.0, ..*piece }, turn, &own);
-    if sized(&out) { out } else { Rect::EMPTY }
+    let own_size = TextPiece { stretch: 1.0, ..*piece };
+    add_box(&mut out, &TextPiece { x: 0.0, y: 0.0, ..own_size }, turn, &own);
+    // 直角に回した幅 0 の箱に、計算の誤差の幅を持たせない（置く前に比べるので、原点から遠い小さい字の箱は残る）
+    let (w, h) = (out.x1 - out.x0, out.y1 - out.y0);
+    if !(w > h * THINNEST && h > w * THINNEST) {
+        return Rect::EMPTY;
+    }
+    let at = |x, y| own_size.point((1.0, 0.0), x, y);
+    let ((x0, y0), (x1, y1)) = (at(out.x0, out.y0), at(out.x1, out.y1));
+    Rect { x0, y0, x1, y1 }
 }
+
+/// 箱の短い辺が、長い辺のこの割合までなら、幅のない箱を回した計算の誤差とみる（2⁻⁴⁰）。
+const THINNEST: f64 = 1.0 / 1_099_511_627_776.0;
 
 /// 合成の太字の線の角（miter）の限り（ADR-227 (1)）：角は、線の幅の半分のこの倍まで出る。
 const BOLD_MITER: f64 = 4.0;

@@ -887,12 +887,13 @@ fn run_seq<'b>(
             // 和の型の clip の子は shape-rendering を見ずに反エイリアスで切る（Chrome と同じ。子ごとの型は crispEdges も使う。
             // ADR-125）
             let flags = if t.seq == SEQ_CLIP && t.mode == CLIP_SUM { n.flags & !CRISP } else { n.flags };
-            nodes.push(PathNode {
-                transform: t.xform.then(&n.transform),
-                bounds: n.bounds.transformed(&t.xform),
-                flags,
-                ..n
-            })?;
+            let (transform, bounds) = (t.xform.then(&n.transform), n.bounds.transformed(&t.xform));
+            // 掛けた変形か範囲が有限でなくなった節は描かない（箱の割合 × 大きい移動など。NaN・±∞ を木に入れない）
+            let edges = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
+            if !(transform.finite() && (bounds.is_empty() || edges.iter().all(|v| v.is_finite()))) {
+                continue;
+            }
+            nodes.push(PathNode { transform, bounds, flags, ..n })?;
             at
         };
         if t.seq != SEQ_CLIP {

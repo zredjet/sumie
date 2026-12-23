@@ -73,7 +73,8 @@ pub(super) fn visit_text<'b>(
     if !area {
         mark_empty(to.out, item.node);
     }
-    if to.out.bbox_only {
+    // clipPath の中の見えない `text` は、中に見える要素があっても切り抜きに入らない（Chrome と同じ）
+    if to.out.bbox_only || (item.mode == MODE_CLIP && item.computed.visibility != VISIBLE) {
         return Ok(());
     }
     let base = to.out.open.len();
@@ -323,10 +324,16 @@ fn set_seen(out: &mut Out<'_>) {
     }
 }
 
-/// 文字の中の要素の群を閉じ、見える字があったことを外の要素へ伝える。
+/// 文字の中の要素の群を閉じ、見える字があったことを外の要素へ伝える。混ぜ方は外へ伝えない：文字の中の要素の mix-blend-mode は、外の
+/// 群を隔てる印にならない（Chrome と同じ。外の群が不透明度などで層になれば、そこで止まる）。
 fn close_span(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let seen = out.open.last().is_some_and(|o| o.filt & FILT_EMPTY == 0);
+    let outer = out.open.len().checked_sub(2);
+    let mixed = outer.and_then(|k| out.open.get(k)).map_or(0, |o| o.style_blend);
     close_open(d, out, budget)?;
+    if let Some(o) = outer.and_then(|k| out.open.get_mut(k)) {
+        o.style_blend = mixed;
+    }
     if seen {
         set_seen(out);
     }

@@ -10,6 +10,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::outline::{Outlines, Scratch, State};
 use crate::font::set::FontSet;
+use crate::font::sfnt::Table;
 use crate::font::var::Variations;
 use crate::font::{FaceNo, OutlineKey};
 use crate::geom::{PathRef, PathSeg, Point, Rect};
@@ -80,9 +81,11 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let (v0, c0) = (self.verbs.len(), self.coords.len());
         let mut bounds = Rect::EMPTY;
-        let mut broken = false;
+        // 頭の読めない輪郭の表の書体の字形は、どれも壊れている（輪郭の表のない書体の字形は、空なだけ）
+        let face = self.set.face(key.face);
+        let mut broken = face.is_some_and(|f| [Table::Glyf, Table::Cff].iter().any(|&t| f.table(t).is_some()));
         if let Some(outlines) = self.outlines(key.face)?
-            && let Some(face) = self.set.face(key.face)
+            && let Some(face) = face
         {
             let mut deltas = variations.deltas(face, key.coords);
             let (verbs, coords) = (&mut self.verbs, &mut self.coords);
