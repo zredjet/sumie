@@ -314,33 +314,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         // 大きさを中身で決める文書（幅・高さ・viewBox のない根）の表示の領域は、書いた幅・高さ（% は 100 に対する割合）、
         // なければ 100（usvg の既定の大きさ。% の長さを解く基準。大きさそのものは中身の外接矩形で決める。ADR-99 (1)・ADR-102）
         let size = Some(d.size.viewport());
-        let mut initial = Computed::initial(d.font_size);
-        // 照明のある文書だけ、光の色の α の書き方を見る（M4 の単位 E2d）
-        if d.refs.weights.lights {
-            initial.fe.current |= crate::style::computed::FE_LIT;
-        }
-        let mut base = Base {
-            default_font: d.font_size,
-            root_font: d.font_size,
-            root_line: initial.line_height,
-            viewport: size,
-            // vw などは `@media` と同じ文書の大きさ（既定の文字の大きさで解いたもの。ADR-74 (7)）
-            doc: d.media_size,
-            outermost: true,
-            content_sized: false,
-        };
-        budget.spend(cost::OP_STEP)?;
-        // 中身で大きさを決める文書の根の変形の原点の既定は 0 0（usvg と同じ。書いた % は表示の領域で解く。ADR-101 (1)・ADR-102）
-        let root_base = Base { content_sized: known.is_none(), ..base };
-        let mut c0 = compute(&initial, d.styles.of(0), &ids, &bufs, &root_base, budget)?;
-        // 根の `display: contents` は block になる（CSS Display 3 §2.5。Chrome も根の箱を作る）。受け継ぐ子にも渡さない
-        c0.fx &= !crate::style::computed::FX_CONTENTS;
-        if opts.build && c0.filter.set != 0 {
-            filter_links(d, 0, false, &mut c0.filter, budget)?;
-        }
-        base.root_font = c0.font_size;
-        base.root_line = c0.line_height;
-        base.outermost = false;
+        let (c0, base) = root_values(d, opts.build, &ids, &bufs, budget)?;
         // 根の viewBox の変形と、子の表示の領域
         // 幅か高さが 0 の viewBox の根は描かない（大きさは viewBox がないものとして決める。ADR-78 (7)）
         let mut root_drawn = true;
@@ -1061,6 +1035,45 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         })?;
         Ok(())
     }
+}
+
+/// 根の計算した値と、子の値を解く基準（[`Walker::start`] の積み上げの大きさを抑えるために分けた）。
+#[inline(never)]
+fn root_values(
+    d: &Document<'_>,
+    build: bool,
+    ids: &PropIds,
+    bufs: &Bufs<'_>,
+    budget: &Budget<'_>,
+) -> Result<(Computed, Base), Error> {
+    let mut initial = Computed::initial(d.font_size);
+    // 照明のある文書だけ、光の色の α の書き方を見る（M4 の単位 E2d）
+    if d.refs.weights.lights {
+        initial.fe.current |= crate::style::computed::FE_LIT;
+    }
+    let mut base = Base {
+        default_font: d.font_size,
+        root_font: d.font_size,
+        root_line: initial.line_height,
+        viewport: Some(d.size.viewport()),
+        // vw などは `@media` と同じ文書の大きさ（既定の文字の大きさで解いたもの。ADR-74 (7)）
+        doc: d.media_size,
+        outermost: true,
+        content_sized: false,
+    };
+    budget.spend(cost::OP_STEP)?;
+    // 中身で大きさを決める文書の根の変形の原点の既定は 0 0（usvg と同じ。書いた % は表示の領域で解く。ADR-101 (1)・ADR-102）
+    let root_base = Base { content_sized: d.size.known().is_none(), ..base };
+    let mut c0 = compute(&initial, d.styles.of(0), ids, bufs, &root_base, budget)?;
+    // 根の `display: contents` は block になる（CSS Display 3 §2.5。Chrome も根の箱を作る）。受け継ぐ子にも渡さない
+    c0.fx &= !crate::style::computed::FX_CONTENTS;
+    if build && c0.filter.set != 0 {
+        filter_links(d, 0, false, &mut c0.filter, budget)?;
+    }
+    base.root_font = c0.font_size;
+    base.root_line = c0.line_height;
+    base.outermost = false;
+    Ok((c0, base))
 }
 
 /// 要素 `node` の none でない filter の値（`decl`）に、参照の辺の印を入れる：自分の値と、辺を持つ親から受け継いだ値は、要素の
