@@ -11,7 +11,8 @@
 //! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
 //!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。sumie の `shape_run` は向きをまだ受け取らないので、`--against sumie`
 //!   と合わせると誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
-//!   裏返して左から右に組むだけなので、方式を決めた照らしの `rtl` には、右から左に書く字（[`RTL_PLAIN`]）の並びも足す。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
+//!   裏返して左から右に組むだけなので、方式を決めた照らしの `rtl` には、右から左に書く字（[`RTL_PLAIN`]。`morx` のある書体には
+//!   アラビア文字も）の並びも足す。OpenType のつながる字（J）は、この口の入力に出ない：`--method auto` か、J が足す口で照らす。`--against-direction` は相手だけの向き：わざと違えて、この照らしが向きの違いを
 //!   見つけることを確かめるのに使う。
 //!   右から左と縦は `--base hb` を正にする：右から左では、マラヤーラムの記号の並ぶ順が harfrust だけ違う（NotoSansMalayalam）。縦の送りの表（`vmtx`）のない書体の送りを、harfrust は 1 em、`hb-shape` は「上 ＋ 下」にする
 //!   （`tests/fonts/resvg/` では Yellowtail と CFF-and-SBIX）。縦に置く結合の記号の横のずれも違う（ヘブライ・キリルの文字。M PLUS 1p・NotoMono）。
@@ -417,6 +418,17 @@ const PLAIN: &[(u32, u32)] = &[
 /// 右から左に書く字の範囲（方式を決めて `rtl` で照らすとき、[`PLAIN`] に足す。結合の記号のない所だけ）：ヘブライ・ターナ。
 const RTL_PLAIN: &[(u32, u32)] = &[(0x5d0, 0x5ea), (0x780, 0x7a5)];
 
+/// つながる字（アラビア文字）の範囲。`morx` のある書体にだけ足す：つなぎの形は書体の表が決めるので、方式の照らしだけで比べられる。macOS の
+/// 書体のヘブライ・ターナの `morx`・`kerx` には向きで結果の変わるものがなく、この字がないと、表を逆に読む組版でも違いが出ない。
+/// `morx` のない書体では、組む側がつなぎの形を決めるので、方式の照らしには入れない。
+const RTL_JOINED: &[(u32, u32)] = &[(0x621, 0x63a), (0x641, 0x64a), (0x671, 0x6d3)];
+
+/// 方式を決めた照らしで [`PLAIN`] に足す範囲。
+fn extra_ranges(rtl: bool, morx: bool) -> Vec<(u32, u32)> {
+    let joined = if morx { RTL_JOINED } else { &[] };
+    if rtl { [RTL_PLAIN, joined].concat() } else { Vec::new() }
+}
+
 fn is_plain(c: char) -> bool {
     c == ' ' || (0x3001..=0x3029).contains(&(c as u32)) || PLAIN.iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
 }
@@ -461,7 +473,14 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
 }
 
 /// 書体 1 つの入力：文と乱数の並び（`marked` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked: bool, rtl: bool) -> Vec<Input> {
+fn inputs_for(
+    font: &FontRef<'_>,
+    random: usize,
+    seed: u64,
+    plain: bool,
+    marked: bool,
+    extra: &[(u32, u32)],
+) -> Vec<Input> {
     let map = font.charmap();
     let mut texts: Vec<(String, String)> = SAMPLES
         .iter()
@@ -469,8 +488,7 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, plain: bool, marked:
         .map(|(l, t)| (l.to_string(), t.to_string()))
         .collect();
     let mut rng = ChaCha::from_u64(seed);
-    let ranges = if plain { PLAIN } else { RANGES };
-    for (lo, hi) in ranges.iter().chain(if plain && rtl { RTL_PLAIN } else { &[] }) {
+    for (lo, hi) in if plain { PLAIN } else { RANGES }.iter().chain(extra) {
         let has: Vec<char> = (*lo..=*hi).filter_map(char::from_u32).filter(|c| map.map(*c).is_some()).collect();
         if has.len() < 2 {
             continue;
@@ -591,8 +609,10 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     let inputs = match plan.text {
         Some(t) => vec![Input { text: t.into(), ..Input::default() }],
         None => {
-            let rtl = plan.directions[0] == Direction::Rtl;
-            inputs_for(font, plan.random, plan.seed, plan.method != ShapeMethod::Auto, marked, rtl)
+            let plain = plan.method != ShapeMethod::Auto;
+            let rtl = plain && plan.directions[0] == Direction::Rtl;
+            let extra = extra_ranges(rtl, font.table_data(Tag::new(b"morx")).is_some());
+            inputs_for(font, plan.random, plan.seed, plain, marked, &extra)
         }
     };
     let shaped = |e: &dyn Engine, direction: Direction| {
@@ -901,17 +921,24 @@ mod tests {
         assert_eq!(names, [None, Some("--direction=ltr"), Some("--direction=rtl"), Some("--direction=ttb")]);
     }
 
-    /// 方式を決めた `rtl` の入力には、右から左に書く字の並びも入る（左から右の字だけでは、裏返して左から右に組む道しか通らない）。
+    /// 方式を決めた `rtl` の入力には、右から左に書く字の並びも入る（左から右の字だけでは、裏返して左から右に組む道しか通らない）。`morx` の
+    /// ある書体には、つながる字も入る。
     #[test]
     fn right_to_left_inputs_have_right_to_left_letters() {
-        let bytes = std::fs::read(TEST_FONTS.to_string() + "/MPLUS1p-Regular.ttf").unwrap();
-        let font = FontRef::from_index(&bytes, 0).unwrap();
-        let count = |rtl| {
-            let hebrew = |i: &Input| i.text.chars().all(|c| ('\u{5d0}'..='\u{5ea}').contains(&c));
-            inputs_for(&font, 2, 1, true, false, rtl).iter().filter(|i| hebrew(i)).count()
+        let count = |file: &str, letters: core::ops::RangeInclusive<char>, extra: &[(u32, u32)]| {
+            let bytes = std::fs::read(format!("{TEST_FONTS}/{file}")).unwrap();
+            let font = FontRef::from_index(&bytes, 0).unwrap();
+            let all = |i: &Input| i.text.chars().all(|c| letters.contains(&c));
+            inputs_for(&font, 2, 1, true, false, extra).iter().filter(|i| all(i)).count()
         };
-        assert_eq!(count(false), 0);
-        assert!(count(true) >= 9);
+        let hebrew = |extra: &[_]| count("MPLUS1p-Regular.ttf", '\u{5d0}'..='\u{5ea}', extra);
+        let arabic = |extra: &[_]| count("Amiri-Regular.ttf", '\u{621}'..='\u{6d3}', extra);
+        for morx in [false, true] {
+            assert_eq!((hebrew(&extra_ranges(false, morx)), arabic(&extra_ranges(false, morx))), (0, 0));
+            assert!(hebrew(&extra_ranges(true, morx)) >= 9);
+        }
+        assert_eq!(arabic(&extra_ranges(true, false)), 0);
+        assert!(arabic(&extra_ranges(true, true)) >= 27);
     }
 
     /// sumie に渡せない向きは、左から右に組まずに誤りにする。
