@@ -385,7 +385,7 @@ fn text_content_edges() {
 fn text_parts_count_nodes() {
     let shapes = |body: &str| {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">{body}</svg>");
-        crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap().refs().weights.shapes
+        crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap().refs().weights.nodes
     };
     assert_eq!(shapes("<text>a</text>"), 2);
     assert_eq!(shapes("<text>a<tspan>b</tspan>c<a>d<!-- -->e</a></text>"), 4 + 1 + 2 + 1);
