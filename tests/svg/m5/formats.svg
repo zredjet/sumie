@@ -2,7 +2,7 @@
   <text x="10" y="70">BB</text>
   <text x="130" y="70" font-size="30.5" fill="#c00">BB</text>
   <text x="220" y="70" fill="#06c" opacity=".5">B</text>
-  <text x="10" y="150" font-weight="bold">B</text>
-  <text x="80" y="150" font-style="italic">B</text>
-  <text x="150" y="150" font-size="30.5"><tspan font-family="Noto Sans">glyf </tspan>B<tspan font-family="Noto Sans"> CFF</tspan></text>
+  <text x="10" y="150" letter-spacing="-8">BB</text>
+  <text x="95" y="150" font-style="italic">B</text>
+  <text x="165" y="150" font-size="30.5"><tspan font-family="Noto Sans">glyf </tspan>B<tspan font-family="Noto Sans"> CFF</tspan></text>
 </svg>

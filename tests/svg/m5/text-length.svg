@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="330" font-family="Noto Sans" font-size="20.5">
-  <path d="M10 0V330M250 0V330" stroke="#ccc"/>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="360" font-family="Noto Sans" font-size="20.5">
+  <path d="M10 0V360M250 0V360" stroke="#ccc"/>
   <text x="10" y="30" textLength="240">stretched to 240</text>
   <text x="10" y="60" textLength="240">squeezed down to the length 240</text>
   <text x="10" y="90" textLength="240" lengthAdjust="spacingAndGlyphs">stretched</text>
@@ -11,4 +11,5 @@
   <text x="250" y="270" textLength="240" text-anchor="end">anchored end</text>
   <text x="10" y="300" textLength="240">two <tspan x="150">chunks</tspan></text>
   <text x="10" y="325" textLength="240" lengthAdjust="spacingAndGlyphs" letter-spacing="3" font-family="Noto Serif">office</text>
+  <text x="10" y="352" textLength="60%">60% of 400</text>
 </svg>

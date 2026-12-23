@@ -1,12 +1,16 @@
 # M5（文字）の例
 
-FR-TX の項目ごとの例（手で書いたもの）。書体は `tests/fonts/` のものだけを名指しするので、どの OS でも同じ書体で描ける。使うのは
-M5 で描く機能だけで、`textPath`・飾りの線・基線は `../m6/`。縦書きと右から左の文字（FR-TX-11・12）は M6 の計画で作る。
+FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書体を渡せば、どの OS でも同じ書体で描ける（`tests/fonts/resvg`。`aat.svg` だけは
+`tests/fonts/aat` も）。使うのは M5 で描く機能だけで、`textPath`・飾りの線・基線は `../m6/`。縦書きと右から左の文字（FR-TX-11・12）は M6 の計画で
+作る。システムの書体を名指しする例（X2）は、まだない。
 
 - 今（M5 の単位 T の前）は、文字のある文書としてどれも断る。描けるようになったら、照合の関門とゴールデン（`render-v0.jsonl`）の入力に使う
 - 「見込み」は、Chrome for Testing 159.0.8154.113 の絵を目で見て確かめた形。撮り方は、`sumie-tools oracle chrome <in.svg> <out.png>
-  --fonts tests/fonts/resvg`（文字の関門と同じ注ぎ込み）。絵そのものは置かない。`aat.svg` だけは、Chrome がウェブの書体の AAT の表を
-  読まないので、resvg の絵と `crates/sumie/tests/aat_fonts.rs` の期待値で確かめた
+  --fonts tests/fonts/resvg`（文字の関門と同じ注ぎ込み）。絵そのものは置かない
+- `aat.svg` は、`tests/fonts/resvg` だけを渡すと名指しの書体がなく、Noto Sans で描けてしまう（AAT を試したことにならない）。2 つのフォルダの書体を
+  1 つのフォルダに並べて渡す（`tests/fonts/aat` だけでは、総称に当てる書体がなく `oracle chrome` が受けない）
+- 書体の指定で、注ぎ込みの Chrome では試せないもの：PostScript の名前（`NotoSans-Bold` など。ウェブの書体は家の名前でしか引けない）と、どの書体にもない
+  字（Chrome はシステムの書体で描く）。どちらも単位の試験か、システムの書体で見る
 - 描く大きさが整数で 18 px 以下の字は、Chrome が高さを合わせるので既知の差になる（ADR-228 (5)）。それを避けるため、`small.svg` と、
   大きさを試す行のほかは、大きさに端数を付けてある
 - `font-size-words.svg` は、この表に入らない（文字のない、実装の端の場合。`../README.md`）
@@ -14,29 +18,33 @@ M5 で描く機能だけで、`textPath`・飾りの線・基線は `../m6/`。�
 | ファイル | 項目 | 見込み |
 |---|---|---|
 | `elements.svg` | FR-TX-01 | tspan の入れ子の色と太さ。`display: none` は詰め、`visibility: hidden` は幅を残す。実体と CDATA は字になる。`title`・`desc`・図形・`g`・入れ子の `text` と、`tref` の中身は出ない。text の外の tspan も出ない |
-| `positions.svg` | FR-TX-02 | `x`・`y`・`dx`・`dy`・`rotate` の並びが符号位置ごとに当たる。`rotate` の最後の値は続く。畳んだ空白は数えない。結合の記号は位置の値を使うが、前の字に付いたまま。`x` が途中にある合字（ffi）はほどける。子の tspan の値が親より優先。% と em・ex |
+| `positions.svg` | FR-TX-02 | `x`・`y`・`dx`・`dy`・`rotate` の並びが符号位置ごとに当たる。`rotate` の最後の値は続く。畳んだ空白は数えない。結合の記号は位置の値を使うが、前の字に付いたまま。`x` が途中にある合字（ffi）はほどけ、`dx`・`dy`・`rotate` だけならほどけない。子の tspan の値が親より優先。% と em |
 | `anchor.svg` | FR-TX-02 | 塊ごとの `text-anchor`。塊の中の tspan に書いても効かない。続く空白は幅に入らず、`letter-spacing` の最後の間は入る |
-| `family.svg` | FR-TX-03 | 指定なしは serif、総称 5 つ（Noto Serif・Noto Sans・Noto Mono・Yellowtail・Sedgwick Ave Display）。名前の大文字と小文字・続く空白・ない名前。字ごとの代わりの書体（和文だけ M PLUS 1p、C と : だけ Noto Serif）。壊れた宣言は捨てる |
+| `family.svg` | FR-TX-03 | 指定なしは serif、総称 5 つ（Noto Serif・Noto Sans・Noto Mono・Yellowtail・Sedgwick Ave Display）。名前の大文字と小文字・続く空白・ない名前。`system-ui` は、試験の書体では Noto Serif に落ちる。字ごとの代わりの書体（和文だけ M PLUS 1p。`BCB: …` の行は、B と空白だけが CFF の書体で、ほかは Noto Serif）。壊れた宣言は捨てる |
 | `weight.svg` | FR-TX-03 | Noto Sans の 5 つの太さへの割り当て（200 は 100、500 は 400、600 は 700、800 は 900 の書体）と `bolder`・`lighter`。範囲の外の 0 は捨てる。傾きと、300 の斜体（斜体の書体は 1 つ） |
 | `size.svg` | FR-TX-03 | 単位と名前の大きさ。負の大きさは捨てて受け継ぎ、0 は出ない。`font` の一括（書かないものは戻る・家がなければ全部捨てる）。`font-size-adjust`。`scale` と viewBox の下 |
+| `ex.svg` | FR-TX-02・03 | **既知の差**：Chrome の ex は書体の x の高さ（Noto Sans で 0.536em）、sumie は 0.5em（ADR-219 (10)）。大きさ・`dx`・`letter-spacing` の ex。ほかの例には ex を使わない |
 | `variant.svg` | FR-TX-03 | Source Sans Pro の小型の大文字・数字の形・分数・序数・上付きと下付き・合字を止める。M PLUS 1p は東アジアの feature を持たないので変わらない。壊れた値は捨てる |
-| `features.svg` | FR-TX-03 | `font-kerning: none` で間が広がる。`font-feature-settings` は `font-variant`・`font-kerning` より後に当たる。知らない札（zzzz）と壊れた宣言は何も変えない |
+| `features.svg` | FR-TX-03 | `font-kerning: none` で間が広がる。`font-feature-settings` は `font-variant`・`font-kerning` より後に当たる。`font-kerning: none` でも `'kern' 1` を書けば詰まる。知らない札（zzzz）と壊れた宣言は何も変えない |
 | `spacing.svg` | FR-TX-04 | `letter-spacing` が 0 でなければ合字をほどく（0 と `normal` は残す）。em は px で、% は割合のまま受け継ぐ（% は文字の大きさに対する）。`word-spacing` は切れない空白にも当たる。結合の記号は離れない |
-| `text-length.svg` | FR-TX-04 | 左右の線に合う（字の間を伸ばす・縮める、字ごと伸ばす・縮める）。0 と負は無視。tspan だけ・入れ子・`text-anchor: end`・塊 2 つ |
-| `white-space.svg` | FR-TX-07 | 畳む・残す。空白は tspan の境をまたいで畳む。改行とタブは空白 1 つ。`white-space`・`white-space-collapse` が `xml:space` に勝つ。切れない空白・全角の空白・em 空白は畳まない |
+| `text-length.svg` | FR-TX-04 | 左右の線に合う（字の間を伸ばす・縮める、字ごと伸ばす・縮める）。0 と負は無視。tspan だけ・入れ子・`text-anchor: end`・% 。線に合わないのは 2 行：塊 2 つ（`x` で 2 つ目が動くので、右の線を越える）と、`letter-spacing` つきの `spacingAndGlyphs`（最後の字の後ろの間も長さに数えるので、字は右の線の手前で終わる。`letter-spacing` のため合字もほどける） |
+| `white-space.svg` | FR-TX-07 | 畳む・残す。空白は tspan の境をまたいで畳む。改行とタブは空白 1 つ。`white-space`・`white-space-collapse` が `xml:space` に勝つ。切れない空白・全角の空白・em 空白は畳まない（全角の空白だけは M PLUS 1p から来る） |
+| `style.svg` | FR-TX-03・07 | 根の `xml:space` と `g` の `white-space` は text に届かず、空白は畳む。`text-transform`（CSS だけ。属性は効かない）の大文字（ß は SS、ﬁ は FI、ŉ は ʼN）・語頭だけ・小文字（語の終わりの Σ は ς）。`style` 属性の `font-size`・`letter-spacing` は単位のない数を受ける。`display: contents` の tspan は、書いた色と `x` を無視して中の字を描く。text に付けたら何も描かない |
+| `empty.svg` | FR-TX-08 | 塗りつぶす filter を、字のある text（A）・空（B）・畳まれて消える空白（C）・残した空白（D）・大きさ 0（E）・`display: none` の tspan だけ（F）に掛ける。塗られるのは A と D だけ（resvg は 6 つとも塗る） |
 | `paint.svg` | FR-TX-08 | グラデーションと pattern の箱は text 全体。線・`paint-order`・破線・継ぎ目。半透明の塗りと線は字ごとに重なって濃くなり、`opacity` では濃くならない。反転 |
-| `tspan-effects.svg` | FR-TX-08 | tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` が、その字だけに効く |
+| `overlap.svg` | FR-TX-08 | 詰めて重ねた太い線つきの字。塗りと線の順は、`letter-spacing` だけなら字の並び全体で「塗り → 線」、tspan の境・`x`・`dx`・`rotate` で分かれた区切りの境では、後の区切りの塗りが前の区切りの線に重なる（ADR-227 (4)）。`paint-order: stroke` ではその逆 |
+| `tspan-effects.svg` | FR-TX-08 | tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` が、その字だけに効く。割合で書いた範囲（objectBoundingBox の clipPath）は、tspan でなく text 全体の箱で解く |
 | `placement.svg` | FR-TX-08 | 1/8 画素ずつずらした字（横は 1/4 画素・縦は整数に寄せる）、回転・傾き・反転・拡大、256 px を超える字、図の端で切れる字 |
 | `small.svg` | FR-TX-08 | 0.8〜18 px の字・細い線・縮める変形。整数の大きさは既知の差 |
-| `containers.svg` | FR-TX-08 | clipPath・mask・pattern・marker・symbol・`use`（文脈から書体と大きさを受け継ぐ）・filter・入れ子の svg・`switch`・objectBoundingBox の clipPath・群の不透明度・tspan に付けたグラデーション（箱は text 全体） |
-| `fe-image.svg` | FR-TX-08 | feImage の参照先の文字。**Chrome は、参照先に文字があると、参照先の全体を「プリミティブの領域 ÷ 図の大きさ」の比（この例は 0.75 × 0.4）で縮める**（図形だけなら縮めない。resvg はどちらも縮めない）。描き方は決めていない |
+| `containers.svg` | FR-TX-08 | clipPath・mask・pattern・marker・symbol（viewBox の幅で字が切れる）・`use`（文脈から書体と大きさを受け継ぐ）・filter・入れ子の svg・`switch`・objectBoundingBox の clipPath・群の不透明度・tspan に付けたグラデーション（箱は text 全体） |
+| `fe-image.svg` | FR-TX-08 | feImage の参照先の文字。**Chrome は、参照先に文字があると、参照先の全体を「プリミティブの領域 ÷ 図の大きさ」の比（この例は 0.75 × 0.4）で縮める**（図形だけなら縮めない。resvg はどちらも縮めない）。文字があれば、% の長さを書いた参照先と同じ道（ADR-209 (e)）を通る形 |
 | `japanese.svg` | FR-TX-09 | かな・漢字・約物・半角と全角・濁点の合成・異体字（右の字だけ形が違う 5 組）・英文との混ざり・合成の太字の線 |
 | `japanese-trim.svg` | FR-TX-09 | 約物の並び。試験の書体は `halt` を持たないので、`text-spacing-trim` のどの値でも**詰まらない**（ADR-226 (3)）。詰まる例は、システムの書体か組み立て器の書体で作る |
-| `latin.svg` | FR-TX-10 | カーニング・合字・分数・合成済みの字と結合の記号（2 つ重ね・ベトナム語）・ギリシャ・キリル・`locl`（セルビア語の斜体・ルーマニア語のコンマ。`lang` と `xml:lang`）・見えない字（ソフトハイフンなど） |
-| `aat.svg` | FR-TX-10 | `tests/fonts/aat/` の書体の `morx`（序数・時刻・矢・合字・消す ~）・`kerx`（対・記号の結び）・Apple の `kern`（上がる数字）・`trak`（大きさで変わる字の間）。Chrome では AAT の表が効かず、ふつうの Noto Sans の並びになる |
-| `variable.svg` | FR-TX-14 | Roboto Flex の `wght`・`wdth`（25〜151 に収まる）・`slnt`・`opsz`（大きさで変わる。`font-optical-sizing: none` で止まる）。`font-variation-settings` が太さの指定に勝つ。知らない軸は無視。Chrome では `oblique 5deg` は立ったまま |
-| `formats.svg` | FR-TX-15 | CFF の字（この書体の B は、下に小さな「CFF」の字がある）の塗り・合成の斜体・glyf の書体との混ざり。TTC は試験の書体にない |
-| `sbix-stroke.svg` | FR-TX-15 | 上と同じ CFF の書体は `sbix` も持つ。**Chrome は、`sbix` を持つ書体の字の線を引かず、線の色で字を塗る**（`fill: none` でも塗る）。合成の太字にもならない。描き方は決めていない |
-| `rendering.svg` | FR-TX-16 | `optimizeSpeed` は合字だけをやめる（`letter-spacing`・合字の指定との組も）。塗り方はどれも同じ。`geometricPrecision` は縮める変形の下で送りが変わりうる |
-| `synthesis.svg` | FR-TX-17 | 太字・斜体・両方の合成と `font-synthesis` で止めること。600 から太字にする。小型の大文字の合成（é は É、ß は SS、合字の ﬁ は FI）。合成の太字の線・角度つきの傾き |
+| `latin.svg` | FR-TX-10 | カーニング・合字・分数・合成済みの字と結合の記号（2 つ重ね・ベトナム語）・ギリシャ・キリル・`locl`（セルビア語の斜体・ルーマニア語のコンマ。`lang` と `xml:lang`）・見えない字（ソフトハイフンなど）。点線の丸 ◌ だけは Amiri から来る |
+| `aat.svg` | FR-TX-10 | `tests/fonts/aat/` の書体の `morx`（序数・時刻・矢・合字・消す ~）・`kerx`（対・記号の結び）・Apple の `kern`（上がる数字）・`trak`（大きさで変わる字の間）。resvg の絵と `crates/sumie/tests/aat_fonts.rs` の期待値で確かめた：Chrome はウェブの書体の AAT の表を読まず、この書体は GSUB・GPOS も持たないので、カーニングも合字もない素の並びになる |
+| `variable.svg` | FR-TX-14 | Roboto Flex の `wght`・`wdth`（25〜151 に収まる。`30%` は 30、`180%` は 151）・`slnt`（`italic` と `oblique` は軸の端の −10、`5deg` は −5。`-5deg` は軸が正に動かないので立ったまま。軸で傾くので合成では傾けない）・`opsz`（大きさで変わる。`font-optical-sizing: none` で止まる）。`font-variation-settings` が太さの指定に勝つ。知らない軸は無視 |
+| `formats.svg` | FR-TX-15 | CFF の字（この書体の B は、下に小さな「CFF」の字がある）の塗り・詰めた字・合成の斜体・glyf の書体との混ざり。TTC は試験の書体にない |
+| `sbix-stroke.svg` | FR-TX-15 | 上と同じ CFF の書体は `sbix` も持つ。**Chrome は、`sbix` を持つ書体の字の線を引かず、線の色で字を塗る**（`fill: none` でも塗る）。合成の太字にもならない（斜体の合成はする）。sumie がどう描くかの決めは、まだない |
+| `rendering.svg` | FR-TX-16 | `optimizeSpeed` は合字だけをやめる。`font-variant-ligatures: common-ligatures` か `'liga' 1` も書けば、合字は残る（`speed, liga on` の行）。塗り方はどれも同じ。`geometricPrecision` は縮める変形の下で送りが変わりうる |
+| `synthesis.svg` | FR-TX-17 | 太字・斜体・両方の合成と `font-synthesis` で止めること。500 は太らせず、600 は太らせる（間の 501〜599 は、Chrome はウェブの書体では太らせず、sumie は太らせる既知の差。ADR-227 (1)）。小型の大文字の合成（é は É、ß は SS、合字の ﬁ は FI）。`el` ではアクセントを落とす。合成の太字の線・`oblique 30deg`（傾きは角度に依らず `italic` と同じ） |
 | `chart.svg` | 全体 | よくある棒グラフ（題・目盛り・値・回した軸の名前・指数・出どころ）。和文と英文の混ざった太字の題 |

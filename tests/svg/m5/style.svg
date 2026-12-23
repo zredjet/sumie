@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="280" font-family="Noto Sans" font-size="20.5" xml:space="preserve">
+  <text x="10" y="30">root   keeps   nothing</text>
+  <g style="white-space:pre"><text x="10" y="60">nor   does   a   g</text></g>
+  <text x="10" y="95" style="text-transform:uppercase">upper straße <tspan style="text-transform:none">none</tspan></text>
+  <text x="250" y="95" text-transform="uppercase">attribute</text>
+  <text x="10" y="130" style="text-transform:capitalize">each word's first letter</text>
+  <text x="250" y="130" style="text-transform:lowercase">LOWER ΟΔΟΣ</text>
+  <text x="10" y="170" style="font-size:30.5">unitless style</text>
+  <text x="250" y="170" style="letter-spacing:4">spaced</text>
+  <text x="10" y="205" fill="#06c">a <tspan style="display:contents" fill="#c00" x="200">contents</tspan> b</text>
+  <text x="10" y="235" style="display:contents">NOT SHOWN</text>
+  <text x="10" y="265" style="text-transform:uppercase">ﬁ ŉ ǰ ΐ</text>
+</svg>

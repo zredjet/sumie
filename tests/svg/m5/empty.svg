@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="140" font-family="Noto Sans" font-size="20.5" fill="#06c">
+  <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="400" height="140"><feFlood flood-color="#c00"/></filter>
+  <clipPath id="a"><rect x="10" y="10" width="40" height="40"/></clipPath><clipPath id="b"><rect x="70" y="10" width="40" height="40"/></clipPath>
+  <clipPath id="c"><rect x="130" y="10" width="40" height="40"/></clipPath><clipPath id="d"><rect x="190" y="10" width="40" height="40"/></clipPath>
+  <clipPath id="e"><rect x="250" y="10" width="40" height="40"/></clipPath><clipPath id="g"><rect x="310" y="10" width="40" height="40"/></clipPath></defs>
+  <g clip-path="url(#a)"><text x="10" y="40" filter="url(#f)">A</text></g>
+  <g clip-path="url(#b)"><text x="70" y="40" filter="url(#f)"/></g>
+  <g clip-path="url(#c)"><text x="130" y="40" filter="url(#f)">   </text></g>
+  <g clip-path="url(#d)"><text x="190" y="40" filter="url(#f)" xml:space="preserve">   </text></g>
+  <g clip-path="url(#e)"><text x="250" y="40" filter="url(#f)" font-size="0">A</text></g>
+  <g clip-path="url(#g)"><text x="310" y="40" filter="url(#f)"><tspan display="none">A</tspan></text></g>
+  <text x="10 70 130 190 250 310" y="80">ABCDEF</text>
+  <text x="10" y="120">after <tspan></tspan>the <tspan font-size="0">none</tspan>empty ones</text>
+</svg>

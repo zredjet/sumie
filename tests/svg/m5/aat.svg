@@ -7,7 +7,7 @@
   <text x="200" y="150" letter-spacing="2">spaced office</text>
   <text x="10" y="175" font-size="6.5">trak at a small size: Hamburgefonts</text>
   <text x="10" y="220" font-size="48.5">Hamburg</text>
-  <text x="10" y="250" font-family="'Sumie Test AAT Kern','Noto Sans'">AVATAR Ty P. LT x^2 y^10z</text>
-  <text x="10" y="280" font-family="'Sumie Test AAT Mixed','Noto Sans'">1st office AVATA LVY e&#x301;</text>
-  <text x="10" y="310" font-family="'Sumie Test AAT Track','Noto Sans'">office AVATA <tspan font-size="10.5">small AVATA</tspan></text>
+  <text x="10" y="256" font-family="'Sumie Test AAT Kern','Noto Sans'">AVATAR Ty P. LT x^2 y^10z</text>
+  <text x="10" y="285" font-family="'Sumie Test AAT Mixed','Noto Sans'">1st office AVATA LVY e&#x301;</text>
+  <text x="10" y="313" font-family="'Sumie Test AAT Track','Noto Sans'">office AVATA <tspan font-size="10.5">small AVATA</tspan></text>
 </svg>

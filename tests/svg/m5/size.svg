@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" font-family="Noto Sans" font-size="20.5">
-  <text x="10" y="30">px <tspan font-size="1.5em">1.5em</tspan> <tspan font-size="150%">150%</tspan> <tspan font-size="3ex">3ex</tspan> <tspan font-size="2rem">2rem</tspan></text>
+  <text x="10" y="30">px <tspan font-size="1.5em">1.5em</tspan> <tspan font-size="150%">150%</tspan> <tspan font-size="2rem">2rem</tspan></text>
   <text x="10" y="70"><tspan font-size="15pt">15pt</tspan> <tspan font-size="5mm">5mm</tspan> <tspan font-size=".25in">.25in</tspan> <tspan font-size="2pc">2pc</tspan></text>
   <text x="10" y="110"><tspan font-size="xx-small">xx-small</tspan> <tspan font-size="medium">medium</tspan> <tspan font-size="x-large">x-large</tspan> <tspan font-size="xx-large">xx-large</tspan></text>
   <text x="10" y="140"><tspan font-size="larger">larger</tspan> <tspan font-size="smaller">smaller</tspan> <tspan font-size="-5">negative</tspan> <tspan font-size="0">zero</tspan>.</text>

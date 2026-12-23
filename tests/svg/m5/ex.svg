@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" font-family="Noto Sans" font-size="20.5">
+  <text x="10" y="35">ex <tspan font-size="3ex">3ex Hxg</tspan></text>
+  <text x="10" y="80">dx<tspan dx="2ex">2ex</tspan> <tspan letter-spacing="1ex">spaced</tspan></text>
+</svg>
