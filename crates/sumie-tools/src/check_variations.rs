@@ -667,6 +667,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let most = num_arg::<u32>(args, "--glyphs", 65_536)?;
     let (jobs, mut faces, mut closed) = (num_arg::<usize>(args, "--jobs", 4)?.max(1), 0usize, 0usize);
+    // 可変だが、輪郭が `glyf` でない書体（CFF2・`hvgl` など）
+    let mut others = Vec::new();
     // 仕事は（書体, 軸の値の組）ごとに分ける
     let mut work = Vec::new();
     for path in &files {
@@ -677,7 +679,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 closed += 1;
                 continue;
             };
-            if font.fvar().is_err() || font.glyf().is_err() {
+            if font.fvar().is_err() {
+                continue;
+            }
+            if font.glyf().is_err() {
+                others.push(format!("{name}#{index}"));
                 continue;
             }
             faces += 1;
@@ -685,6 +691,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     println!("skrifa が開けない書体 {closed}（照らさない）");
+    println!("可変だが glyf のない書体 {}（照らさない）：{}", others.len(), others.join("・"));
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..jobs {

@@ -119,6 +119,8 @@ fn fuzz_seeds_match_the_builder() {
         let file = files.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("font_var/{name} がない"));
         assert!(file.1 == data, "font_var/{name}");
     }
+    // 組み立て器にない、古い種が残っていない
+    assert_eq!(files.len(), var_seeds().len());
 }
 
 #[test]

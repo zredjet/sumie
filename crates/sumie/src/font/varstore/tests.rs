@@ -9,6 +9,7 @@
 )]
 
 use sumie_testkit::chacha::ChaCha;
+use sumie_testkit::font_gen::var::index_map;
 use sumie_testkit::font_gen::{VarData, var_store};
 
 use super::*;
@@ -238,4 +239,17 @@ fn pays_by_the_counts() {
     let before = b.work();
     s.delta(&b, 0, 0, k.as_slice()).unwrap();
     assert_eq!(b.work() - before, cost::OP_STEP + 4 * cost::VAR_DELTA);
+}
+
+/// 番号の写し：16 ビットに入らない差分の表の番号は、回さず「ない表」。形 1 の項の数は 32 ビット。写しの外は最後の項。
+#[test]
+fn index_maps_with_large_numbers() {
+    let wide = index_map(1, 4, 4, &[(0x1_0001, 2), (0xffff, 15), (1, 3)]);
+    let map = IndexMap::read(&wide).unwrap();
+    assert_eq!([0, 1, 2, 9].map(|k| map.get(k).unwrap()), [(0xffff, 2), (0xffff, 15), (1, 3), (1, 3)]);
+    let mut entries = vec![(1, 0); 0x1_0002];
+    entries[0x1_0001] = (2, 5);
+    let long = index_map(1, 1, 4, &entries);
+    let map = IndexMap::read(&long).unwrap();
+    assert_eq!([1, 2, 0x1_0000, 0x1_0001].map(|k| map.get(k).unwrap()), [(1, 0), (1, 0), (1, 0), (2, 5)]);
 }

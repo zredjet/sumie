@@ -90,6 +90,8 @@ pub struct Mixed {
 struct Mix {
     rng: ChaCha,
     traits: Vec<(&'static str, &'static str)>,
+    /// 軸ごとの、既定の値から動ける側（負・正）
+    sides: Vec<[bool; 2]>,
 }
 
 impl Mix {
@@ -131,21 +133,27 @@ impl Mix {
         (self.delta(), self.delta())
     }
 
-    /// 頂点 1 つ（1 軸の分）。
-    fn peak(&mut self) -> i16 {
-        match self.int(0, 6) {
+    /// 頂点 1 つ（`k` 番目の軸の分）。座標が動けない側の頂点は、効かないので 8 つに 1 つだけにする。
+    fn peak(&mut self, k: usize) -> i16 {
+        let p = match self.int(0, 6) {
             0 | 1 => 0,
             2 | 3 => D,
             4 => -D,
             _ => self.i16(-D, D),
-        }
+        };
+        self.reachable(k, p)
+    }
+
+    fn reachable(&mut self, k: usize, p: i16) -> i16 {
+        if self.sides[k][usize::from(p > 0)] || self.rng.chance(1, 8) { p } else { -p }
     }
 
     fn peaks(&mut self, axes: usize) -> Vec<i16> {
-        let mut p: Vec<i16> = (0..axes).map(|_| self.peak()).collect();
+        let mut p: Vec<i16> = (0..axes).map(|k| self.peak(k)).collect();
         if p.iter().all(|v| *v == 0) {
             let k = self.int(0, axes as i32 - 1) as usize;
-            p[k] = self.pick(&[D, -D]);
+            let top = self.pick(&[D, -D]);
+            p[k] = self.reachable(k, top);
         }
         p
     }
@@ -187,7 +195,7 @@ impl Mix {
 
 /// 種 `seed` の形。
 pub fn mixed(seed: u64) -> Mixed {
-    let mut m = Mix { rng: ChaCha::from_u64(seed), traits: Vec::new() };
+    let mut m = Mix { rng: ChaCha::from_u64(seed), traits: Vec::new(), sides: Vec::new() };
     let fixed = |v: f64| (v * 65_536.0).round() as i32;
 
     // 軸
@@ -221,6 +229,7 @@ pub fn mixed(seed: u64) -> Mixed {
             (tag, [lo, default, hi].map(fixed))
         })
         .collect();
+    m.sides = axes.iter().map(|a| [a.1[0] < a.1[1], a.1[1] < a.1[2]]).collect();
     let value = |v: i32| f64::from((f64::from(v) / 65_536.0) as f32);
 
     // 名前つきの実体
