@@ -1512,7 +1512,9 @@ fn node_box(n: &PathNode, f: &DrawFrame, reach_dev: f64, need: PixelBox) -> Pixe
     pixel_box(x0, y0, x1, y1, reach_dev, need)
 }
 
-/// 描く座標系の矩形を届く幅と 1 画素の余白で広げた画素の箱と要る範囲の交わり。
+/// 描く座標系の矩形を届く幅と 1 画素の余白で広げた画素の箱と要る範囲の交わり。右の端は幾何の箱の左の縁（−[`BOX`]）より左に
+/// しない：計画は、箱の左の外の辺を縁に寄せて残す（`raster::push_segment`）ので、縁にかかる要る範囲（filter の広い層）では、左の外の
+/// 図形も縁の 1 列を塗る。右の外の辺を寄せる縁は、要る範囲（箱の内）の外の列で、上と下の外の辺は捨てる。
 fn pixel_box(x0: f64, y0: f64, x1: f64, y1: f64, reach_dev: f64, need: PixelBox) -> PixelBox {
     let lo = |v: f64| {
         let f = (v - reach_dev).floor() - 1.0;
@@ -1522,7 +1524,8 @@ fn pixel_box(x0: f64, y0: f64, x1: f64, y1: f64, reach_dev: f64, need: PixelBox)
         let f = (v + reach_dev).ceil() + 1.0;
         if f.is_nan() { i64::MAX } else { f as i64 }
     };
-    PixelBox { x0: lo(x0), y0: lo(y0), x1: hi(x1), y1: hi(y1) }.intersect(&need)
+    let right = if x1 < -BOX { -BOX } else { x1 };
+    PixelBox { x0: lo(x0), y0: lo(y0), x1: hi(right), y1: hi(y1) }.intersect(&need)
 }
 
 /// 数えた区間の外接矩形（[`Counts`] の `ext_*`。計画の点と同じ変形で写し、丸めの余白を足したもの）の画素の箱（描く段の行と

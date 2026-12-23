@@ -1241,6 +1241,40 @@ fn review_fuzz_inputs_stay_within_the_estimates() {
     }
 }
 
+/// 幾何の箱（±2²²）の左と右の外にある図形は、計画が辺を箱の縁に寄せて 1 列を塗る：要る範囲が縁まで届く filter の層（極端な斜めの下の
+/// ぼかし・大きなずらしの影）で、見積もりもその列を数え、見積もりが通れば計画と描く段が断らない（共有の直しの 3 回目のレビュー）。
+#[test]
+fn shapes_beyond_the_geometry_box_are_counted_on_its_edge() {
+    let docs = [
+        "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"2000\" height=\"2000\"><path d=\"M5 5h900v900z\"/></pattern>\
+         <g transform=\"rotate(-31.5687 30 25)\"><rect x=\"21.5\" y=\"-5.8\" width=\"28\" height=\"45.9\" \
+         transform=\"skewX(89.99999)\" filter=\"blur(2px)\" fill=\"url(#p)\"/></g>",
+        "<pattern id=\"p\" width=\"300\" height=\"200\" patternTransform=\"skewX(89.999)\"><circle/></pattern>\
+         <g transform=\"skewY(89.99999)\"><g transform=\"translate(0 10000040)\"><g transform=\"skewX(89.999)\" \
+         filter=\"blur(200px)\"><ellipse ry=\"10000000\" fill=\"url(#p)\"/></g></g></g>",
+        "<g transform=\"translate(-4194604 0) rotate(0.00004402516102091512) translate(4194604 0)\" \
+         filter=\"drop-shadow(4194304px 0 1px red)\"><g transform=\"skewX(89.999999)\" filter=\"blur(200px)\">\
+         <rect width=\"60\" height=\"10000000\"/></g></g>",
+    ];
+    for (i, body) in docs.iter().enumerate() {
+        for size in [[84, 70], [58, 69], [78, 61]] {
+            let [w, h] = size;
+            let mut data = vec![8u8, 128, 128, 0];
+            data.extend_from_slice(
+                format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">{body}</svg>")
+                    .as_bytes(),
+            );
+            let out = crate::fuzzing::render_ops_limited(
+                &data,
+                &crate::Resources::NONE,
+                &crate::limits::Limits::DEFAULT,
+                &crate::limits::RenderLimits::DEFAULT,
+            );
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{i} {size:?}");
+        }
+    }
+}
+
 /// 1 つずつ足して伸ばす置き場は、伸ばす間に古い領域と新しい領域の両方が生きる：計画の見積もりは両方を数える（2ᵏ ＋ 1 個で
 /// 最大の約 3 倍）。描かれない所の clip-path の群（据える被覆の矩形と、入れ子の深さの積み上げ）を並べる・入れ子にする・filter の
 /// 中に置く文書と、参照されるが描かれない filter の型紙を並べる文書を、個数を 2 の冪の前後で振って、見積もりが通れば計画も通る
