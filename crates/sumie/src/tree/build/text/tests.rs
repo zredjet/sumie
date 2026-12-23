@@ -16,12 +16,12 @@ use std::sync::Arc;
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::Never;
 use crate::doc::Watch;
-use crate::error::{Error, Feature, Later, Stage};
+use crate::error::{Error, Feature, Later, Resource, Stage};
 use crate::geom::Rect;
 use crate::style::{ParseOptions, StyleDefaults};
 use crate::text::GlyphItem;
 use crate::tree::{HAS_FILL, HAS_STROKE, OP_PAINT, OP_POP, OP_PUSH, PathNode, SHAPE_GLYPHS, Tree};
-use crate::{FontKey, FontLimits, FontSet, FontSource, Resources};
+use crate::{FontKey, FontLimits, FontSet, FontSource, Limits, Resources};
 
 /// Noto Sans（1 em は 1000。上 1069・下 293）など。
 fn fonts(names: &[&str]) -> FontSet {
@@ -281,5 +281,72 @@ fn shaping_is_done_once_for_equal_text() {
     assert_eq!(last(&both).len(), last(&alone).len());
     for (a, b) in last(&both).iter().zip(last(&alone)) {
         assert_eq!((a.x, a.y), (b.x, b.y));
+    }
+}
+
+/// 文字を組む見積もりは、木を作る段の上限で払う：見積もりの段の上限では断らず、木を作る段の上限を超えれば `Limit`（`build` も同じに断る）。
+#[test]
+fn text_estimate_pays_from_the_build_limits() {
+    let src = svg(&format!("<text y='9'>{}</text>", "a長い文 ".repeat(200)));
+    let set = noto();
+    let res = Resources::with_fonts(&set);
+    let limited = |limits: Limits| {
+        let opts = ParseOptions { style: STYLE, limits };
+        let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
+        let e = d.estimate_build(&res, &Never);
+        assert_eq!(d.build(&res, &Never).err(), e.err());
+        e
+    };
+    let full = limited(Limits::DEFAULT).unwrap();
+    assert!(full.work > 100_000);
+    assert_eq!(limited(Limits { estimate_work: 1 << 12, estimate_bytes: 1 << 12, ..Limits::DEFAULT }), Ok(full));
+    let exact = Limits { build_work: full.work, build_bytes: full.peak_bytes, ..Limits::DEFAULT };
+    assert_eq!(limited(exact), Ok(full));
+    for (limits, resource) in [
+        (Limits { build_work: full.work - 1, ..exact }, Resource::Work),
+        (Limits { build_work: full.work / 2, ..exact }, Resource::Work),
+        (Limits { build_bytes: full.peak_bytes - 1, ..exact }, Resource::Memory),
+        (Limits { build_bytes: full.peak_bytes / 2, ..exact }, Resource::Memory),
+    ] {
+        match limited(limits) {
+            Err(Error::Limit(l)) => assert_eq!((l.resource, l.stage), (resource, Stage::Build)),
+            r => panic!("{r:?}"),
+        }
+    }
+}
+
+/// 文字を組む見積もりは、文字のある所だけをたどる：大きな図に題字を 1 つ足しても、図の分の手間は増えない。輪になる参照・型紙の中の
+/// 文字・`use` の先の文字は、木を作る段と同じにたどる（漏れがあれば [`build_with`] が見つける）。
+#[test]
+fn estimate_walks_only_where_text_is() {
+    let work = |body: &str| {
+        let src = svg(body);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never);
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        super::estimate(&d.unwrap(), &noto(), &budget).unwrap().work
+    };
+    // 2^12 個に展開する図（節は 30 個ほど）
+    let mut picture = String::from("<defs><g id='g0'><rect width='1' height='1'/></g>");
+    for i in 1..=12 {
+        let to = i - 1;
+        picture += &format!("<g id='g{i}'><use href='#g{to}'/><use href='#g{to}'/></g>");
+    }
+    picture += "</defs><use href='#g12'/>";
+    let title = "<text y='9'>title</text>";
+    let (with, alone) = (work(&format!("{title}{picture}")), work(title));
+    assert!(with < alone + 60_000, "{with} {alone}");
+    for body in [
+        "<g id='a'><use href='#b'/><text y='9'>x</text></g><g id='b'><use href='#a'/><text y='9'>y</text></g>",
+        "<defs><text id='t' y='9'>x</text><g id='u'><use href='#t'/></g></defs><g><use href='#u'/></g>",
+        "<filter id='f'><feImage href='#t'/></filter><defs><text id='t' y='9'>x</text></defs>\
+         <rect width='9' height='9' filter='url(#f)'/>",
+        "<filter id='f'><feImage href='#u'/></filter><defs><g id='u'><use href='#t'/></g><text id='t' y='9'>x</text></defs>\
+         <rect width='9' height='9' filter='url(#f)'/>",
+        "<pattern id='p' width='9' height='9' patternUnits='userSpaceOnUse'><use href='#t'/></pattern>\
+         <defs><text id='t' y='9' fill='url(#q)'>x</text></defs><rect width='9' height='9' fill='url(#p)'/>",
+        "<symbol id='s'><switch><text y='9'>x</text><text y='9'>y</text></switch></symbol><use href='#s'/>",
+    ] {
+        let t = tree(body);
+        assert!(!t.text.glyphs.is_empty(), "{body}");
     }
 }

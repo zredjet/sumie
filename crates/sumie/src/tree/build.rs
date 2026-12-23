@@ -97,12 +97,13 @@ const SLOT_EMPTY: DeclSlot = DeclSlot { a: [0, 0], b: [0, 0], done: 0, pct: 0, p
 impl<'s> Document<'s> {
     /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（ラスターの画像は
     /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は
-    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、あっても今はまだ描かない（`NotYet`））、展開の数を
-    /// `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。手間と確保は、展開した要素ごとの重みの和（`doc::refs` が展開の数と同じ数え方で足したもの）と、
-    /// 宣言ごとに 1 度だけ読む分の和と、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：見積もりの段で
-    /// 読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・`Memory`。段は
-    /// `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じデコーダの `build`
-    /// は `Limit` にならない（確保器の失敗と中止とデコーダの誤りを除く））。
+    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、まだ描かない書き方があれば `NotYet`）、展開の数を
+    /// `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。手間と確保は、次の和：展開した要素ごとの重み（`doc::refs` が
+    /// 展開の数と同じ数え方で足したもの）、宣言ごとに 1 度だけ読む分、文字を組む分（木を作る段と同じ関数で実際に組んで数える。
+    /// `Limits::build_work`・`build_bytes` で払う）、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：
+    /// 見積もりの段で読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・
+    /// `Memory`。段は `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じ
+    /// デコーダと同じフォントの集まりの `build` は `Limit` にならない（確保器の失敗と中止とデコーダの誤りを除く））。
     pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error> {
         self.estimate_build_watch(res, cancel, &mut crate::doc::Watch::default())
     }
@@ -116,12 +117,20 @@ impl<'s> Document<'s> {
         watch: &mut crate::doc::Watch,
     ) -> Result<Estimate, Error> {
         let budget = Budget::new(Stage::EstimateBuild, self.limits.estimate_work, self.limits.estimate_bytes, cancel);
-        let r = self.estimate_build_in(res, &budget);
-        *watch = crate::doc::Watch::of(&budget);
+        // 文字は木を作る段と同じ関数で組むので、木を作る段の上限で払う（読む段の見積もりと同じ考え。ADR-70）：見積もりの段の上限で払うと、
+        // 作れる木を見積もりだけで断る
+        let texts = Budget::new(Stage::Build, self.limits.build_work, self.limits.build_bytes, cancel);
+        let r = self.estimate_build_in(res, &budget, &texts);
+        *watch = crate::doc::Watch::of(&texts).then(&crate::doc::Watch::of(&budget));
         r
     }
 
-    fn estimate_build_in(&self, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Estimate, Error> {
+    fn estimate_build_in(
+        &self,
+        res: &Resources<'_>,
+        budget: &Budget<'_>,
+        texts: &Budget<'_>,
+    ) -> Result<Estimate, Error> {
         let budget = budget_ref(budget);
         budget.spend(cost::OP_STEP)?;
         self.check_build(res)?;
@@ -164,9 +173,9 @@ impl<'s> Document<'s> {
         };
         let (mut text, mut img) = (text::TextCost::default(), crate::tree::image::ImageCost::default());
         if let Some(set) = res.fonts.filter(|_| self.needs.text) {
-            // 文字のほかの分だけで上限を超える文書では、組まずに断る。画像より先に組む（組む分の山を、画像の読みの山と分けて測る）
+            // 文字のほかの分だけで上限を超える文書では、組まずに断る
             self.check_limits(sum(&text, &img))?;
-            text = text::estimate(self, set, budget)?;
+            text = text::estimate(self, set, texts)?;
         }
         if !self.images.is_empty() {
             img = crate::tree::image::estimate(self, res.images, budget)?;
