@@ -341,13 +341,14 @@ pub const CHROME_VERSION: &str = "159.0.8154.113";
 /// 本体のリポジトリの `local/chrome/<版>/` からの道（macOS の arm64）。
 const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 
-/// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を
-/// 止める。見張りは、端末が閉じたとき（組への HUP）や `timeout`（組への TERM）に先に死なないように、その 2 つを無視する
-/// （だから止めるのも KILL）。`$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
+/// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を子ごと
+/// 止める。台本は自分の組で動く（[`Chrome::command`]）ので、道具の組への信号（Ctrl-C・端末が閉じた・`timeout`）は、見張りが
+/// 立つ前でも台本に届かない。止めるのは組ごと（`-$$`。前に `--` を置くと dash で効かない）。
+/// `$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
 const LAUNCH: &str = r#"exec 9<&0 </dev/null
 if [ -n "$0" ]; then "$@" 9<&- 3<"$0/to" 4>"$0/from" & else "$@" 9<&- & fi
 c=$!
-{ trap '' HUP TERM; read -r _ <&9; kill -9 "$c"; } >/dev/null 2>&1 &
+{ read -r _ <&9; kill -9 "-$$"; } >/dev/null 2>&1 &
 w=$!
 exec 9<&-
 wait "$c"; s=$?
@@ -374,7 +375,13 @@ impl Chrome {
         c.arg("--version");
         let o = output(c)?;
         if !o.status.success() {
-            return Err(format!("照合用の Chrome を起動できない（{}）：{}", o.status, chrome.exe.display()));
+            let why = String::from_utf8_lossy(&o.stderr);
+            return Err(format!(
+                "照合用の Chrome を起動できない（{}）：{}：{}",
+                o.status,
+                chrome.exe.display(),
+                why.lines().next().unwrap_or("")
+            ));
         }
         chrome.version = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if chrome.version.rsplit(' ').next() != Some(CHROME_VERSION) {
@@ -392,6 +399,7 @@ impl Chrome {
     pub(crate) fn command(&self, pipes: Option<&Path>) -> Command {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", LAUNCH]).arg(pipes.unwrap_or(Path::new(""))).arg(&self.exe).stdin(std::process::Stdio::piped());
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c
     }
 
@@ -503,13 +511,31 @@ pub(crate) fn spawn(c: &mut Command) -> Result<std::process::Child, String> {
     c.spawn().map_err(|e| format!("Chrome を起動できない：{e}"))
 }
 
-/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるまで開けておく）。
-pub(crate) fn output(mut c: Command) -> Result<std::process::Output, String> {
-    let mut child = spawn(c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()))?;
+/// [`output`] の時間の上限（`css-sweep` の 1 回の起動は、混んだ機械でもこの内に終わる）。
+const OUTPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるか `limit` まで開けておく）。
+pub(crate) fn output(c: Command) -> Result<std::process::Output, String> {
+    output_within(c, OUTPUT_TIMEOUT)
+}
+
+fn output_within(mut c: Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let mut child = spawn(c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()))?;
     let alive = child.stdin.take();
-    let o = child.wait_with_output().map_err(|e| format!("Chrome の出力を読めない：{e}"))?;
-    drop(alive);
-    Ok(o)
+    let (done, wait) = channel::<()>();
+    // 時間が過ぎたら標準の入力を閉じる：台本が Chrome を止め、下の読みが終わる
+    let watch = std::thread::spawn(move || {
+        let late = wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+        drop(alive);
+        late
+    });
+    let o = child.wait_with_output().map_err(|e| format!("Chrome の出力を読めない：{e}"));
+    drop(done);
+    if watch.join().unwrap_or(false) {
+        return Err(format!("Chrome が {} 秒で終わらない", limit.as_secs()));
+    }
+    o
 }
 
 /// 照合用の Chrome と起動の枠を置くフォルダ（本体のリポジトリの `local/chrome`。どの worktree からも同じ所）。
@@ -534,20 +560,34 @@ fn find_chrome_home() -> Result<PathBuf, String> {
     }
 }
 
+/// 起動の枠を待つ時間の上限。
+const SLOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// Chrome の起動の枠（機械の上のほかの仕事と合わせて 8 まで）。環境変数 `SUMIE_CHROME_LOCKS` のフォルダの
 /// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ本体のリポジトリの `local/chrome/locks`。
 /// 台本（共有のメモの `m4-par-tools/lib.py`）の `flock` と同じファイルを見る。
-/// フォルダがないか書けなければ誤り（黙って枠なしで走らない）。
+/// フォルダがないか書けなければ誤り（黙って枠なしで走らない）。枠を持ったまま道具を起こす台本は、枠を 2 つずつ取って
+/// 互いに待つことがあるので、待ちが長ければ知らせ、[`SLOT_TIMEOUT`] で誤りにする。
 pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
     let dir = match std::env::var_os("SUMIE_CHROME_LOCKS") {
+        Some(d) if d.is_empty() => return Err("SUMIE_CHROME_LOCKS が空（別の枠の組になる）".into()),
         Some(d) => PathBuf::from(d),
-        // 作るのは既定の所だけ：書き間違えた道に作ると、別の枠の組になる
+        // 作るのは既定の所の `locks` だけ：書き間違えた道や、Chrome を置いていない写しのリポジトリに作ると、別の枠の組になる
         None => {
             let dir = chrome_home()?.join("locks");
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
-            dir
+            match std::fs::create_dir(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(format!(
+                        "Chrome の起動の枠を作れない（SUMIE_CHROME_LOCKS で渡せる）：{}：{e}",
+                        dir.display()
+                    ));
+                }
+                _ => dir,
+            }
         }
     };
+    let start = std::time::Instant::now();
+    let mut told = false;
     loop {
         for i in 0..8 {
             let lock = dir.join(format!("chrome-{i}.lock"));
@@ -555,6 +595,13 @@ pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
             if f.try_lock().is_ok() {
                 return Ok(f);
             }
+        }
+        if !told && start.elapsed().as_secs() >= 60 {
+            told = true;
+            eprintln!("Chrome の起動の枠を 60 秒待っている（枠を持ったまま道具を起こしていないか）：{}", dir.display());
+        }
+        if start.elapsed() > SLOT_TIMEOUT {
+            return Err(format!("Chrome の起動の枠が {} 分空かない：{}", SLOT_TIMEOUT.as_secs() / 60, dir.display()));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -585,19 +632,32 @@ mod tests {
         c.args(["-c", "cat; echo \"$1 $2\"; exit 3", "x", "a b", "$0"]);
         let o = output(c).unwrap();
         assert_eq!((o.stdout.as_slice(), o.status.code()), (&b"a b $0\n"[..], Some(3)));
-        // 標準の入力を閉じると（道具が落ちたときも同じ）、起こしたものが止まる
+        // 時間の上限を過ぎたら止める
         let mut c = sh.command(None);
-        c.args(["-c", "echo $$; exec sleep 60"]).stdout(std::process::Stdio::piped());
+        c.args(["-c", "sleep 60"]);
+        let start = std::time::Instant::now();
+        assert!(output_within(c, std::time::Duration::from_millis(100)).is_err());
+        assert!(start.elapsed().as_secs() < 50, "時間の上限で止まらない");
+        // 標準の入力を閉じると（道具が落ちたときも同じ）、起こしたものが、その子も止まる
+        let mut c = sh.command(None);
+        c.args(["-c", "ps -o pgid= -p $$; sleep 60 & echo $!; echo $$; wait"]).stdout(std::process::Stdio::piped());
         let start = std::time::Instant::now();
         let mut child = spawn(&mut c).unwrap();
-        let mut pid = String::new();
-        let mut from = std::io::BufReader::new(child.stdout.take().unwrap());
-        std::io::BufRead::read_line(&mut from, &mut pid).unwrap();
-        assert!(pid.trim().parse::<u32>().is_ok(), "番号を読めない：{pid}");
+        let mut from = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        let mut number = || from.next().unwrap().unwrap().trim().parse::<u32>().unwrap();
+        // 道具とは別の組で動く：道具の組への信号が、見張りの立つ前の台本に届かない
+        assert_eq!(number(), child.id());
+        let pids = [number(), number()].map(|p| p.to_string());
         child.wait().unwrap();
-        assert!(start.elapsed().as_secs() < 50, "起こしたものが止まらない");
-        let alive = Command::new("/bin/sh").args(["-c", "kill -0 \"$0\" 2>/dev/null", pid.trim()]).status().unwrap();
-        assert!(!alive.success(), "{pid} が残っている");
+        // 止まった孫を片づけるのは init なので、少し待つ
+        let gone = |p: &String| {
+            let alive = Command::new("/bin/sh").args(["-c", "kill -0 \"$0\" 2>/dev/null", p]).status().unwrap();
+            !alive.success()
+        };
+        while !pids.iter().all(gone) {
+            assert!(start.elapsed().as_secs() < 50, "起こしたものが残っている：{pids:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
