@@ -7,8 +7,8 @@
 //! 描く分の最小（`--repeat` 回）、確保の山は 1 回目の木を作る・描くの間の山（allocation-counter。スレッドごと。ADR-46）。
 //! `--timeout` は 1 回あたりの秒（子は `--repeat` 倍で止める）。フォントの集まりを作る時間と量は数えない（Kura の集まりは
 //! プロセスで 1 つ）。一覧の行に `fonts` があれば（`gen-heavy` の書体の爆弾）、`--fonts` でなくそのフォルダの書体を渡し、結果の行にも
-//! 書く。文字のある件には、resvg が使った書体の数（`fonts_used`）も書く（0 なら、字を 1 つも描いていない）。一覧と中身の違う入力（作り直して
-//! いない `local/heavy` など）は測らずに誤りにする。
+//! 書く。文字のある件には、resvg が使った書体の数（`fonts_used`。0 なら、字を 1 つも描いていない）と名前（`used`。8 つまで）も書く。
+//! 一覧と中身（SVG と書体）の違う入力（作り直していない `local/heavy` など）は測らずに誤りにする。
 //!
 //! 計り方の違い（ADR-57 (4)）：時間は数える確保器（allocation-counter。確保ごとに数え、`alloc_zeroed`・`realloc` は既定の
 //! 写しになる）のもとで測り、道具の release の設定（workspace の既定）は Kura の設定（codegen-units = 1・thin LTO）と違う。
@@ -108,8 +108,8 @@ fn fresh(line: &Line, file: &Path) -> Result<(), String> {
     if line.get_str("blake3").is_some_and(|b| *b != *blake3::hash(&bytes).to_hex()) {
         return Err(format!("{} が一覧（index.jsonl）と違う（作り直すか、一覧を作り直す）", file.display()));
     }
-    if line.get_str("source") == Some("gen-heavy") && !crate::gen_heavy::is_current(line) {
-        return Err(format!("{} は古い作り手のもの（gen-heavy で作り直す）", file.display()));
+    if line.get_str("source") == Some("gen-heavy") && !crate::gen_heavy::is_current(line, &bytes, file)? {
+        return Err(format!("{} か、その書体は、今の作り手の作るものと違う（gen-heavy で作り直す）", file.display()));
     }
     Ok(())
 }
@@ -161,6 +161,7 @@ pub fn one(args: &[String]) -> Result<(), String> {
     let (mut best_parse, mut best_render) = (u128::MAX, u128::MAX);
     let mut size = (0, 0);
     let mut peak = 0u64;
+    let mut last = None;
     for k in 0..repeat {
         let mut err = None;
         let info = allocation_counter::measure(|| {
@@ -183,6 +184,10 @@ pub fn one(args: &[String]) -> Result<(), String> {
             let render = t.elapsed().as_micros();
             best_parse = best_parse.min(parse);
             best_render = best_render.min(render);
+            // 使った書体は、最後の回の木から読む（木をもう 1 度作ると、その分も `--timeout` に入る。途中の回の木は、次の回の前に捨てる）
+            if k + 1 == repeat {
+                last = Some(tree);
+            }
         });
         if let Some(e) = err {
             println!("{}", Line::new().str("error", e).to_json());
@@ -200,8 +205,9 @@ pub fn one(args: &[String]) -> Result<(), String> {
         .int("peak_bytes", peak)
         .bool("text", has_text)
         .int("faces", resvg.faces() as u64);
-    if has_text {
-        line = line.int("fonts_used", crate::oracle::faces_used(&resvg.tree(&svg)?).len() as u64);
+    if let Some(tree) = last.filter(|_| has_text) {
+        let used: Vec<String> = crate::oracle::faces_used(&tree).into_iter().map(|(family, _)| family).collect();
+        line = line.int("fonts_used", used.len() as u64).str("used", used[..used.len().min(8)].join("・"));
     }
     println!("{}", line.to_json());
     Ok(())

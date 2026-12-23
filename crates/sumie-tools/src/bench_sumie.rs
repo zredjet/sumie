@@ -113,6 +113,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     for f in files {
         let svg = std::fs::read(f).map_err(|e| format!("{f}：{e}"))?;
+        if let Some(note) = crate::gen_heavy::other_fonts(std::path::Path::new(f), from) {
+            eprintln!("注意：{note}");
+        }
         let mut l = Line::new().str("file", f.as_str());
         let popts = input.parse;
         let pe = sumie::estimate_parse(&svg, &popts, &sumie::Never);

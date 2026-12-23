@@ -1766,10 +1766,10 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 （大きい版は `--ignored`）。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
 `index.jsonl` の `params`・`expect`・`look` に書く。書体の爆弾は、渡す書体を `local/heavy/fonts/<名前>/` に並べる（`index.jsonl` の
 `fonts`。記録したダイジェスト（`DIGESTS`）は SVG と書体の全部から、`index.jsonl` の `blake3` は SVG だけから）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る（`bench` は一覧の
-`fonts` を自分で使い、一覧と違う入力や古い作り手の入力は測らずに誤りにする）。resvg との比（NFR-07）は
+`fonts` を自分で使い、SVG か書体が一覧と違う入力や古い作り手の入力は測らずに誤りにする。`bench-sumie` は、一覧と違う書体を渡すと知らせる）。resvg との比（NFR-07）は
 `bench --root local/heavy --filter text-bench- --without mixed,aat --fonts tests/fonts/resvg` と、`bench-sumie` に同じファイルと同じ `--fonts` で取る
-（総称と「指定がないときの書体」は、どちらも文字の関門の割り当て。`bench` の結果の `fonts_used` が 0 なら、resvg は字を描いていない）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
-**`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、resvg は字を 1 つも描かず、誤りにもならない）。
+（総称と「指定がないときの書体」は、どちらも文字の関門の割り当て。`bench` の結果の `used` に、resvg が使った書体の名前を書く。`fonts_used` が 0 なら、字を描いていない）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
+**`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、名指しの書体がないので Noto Serif で描き、誤りにもならない）。
 `text-bench-mixed` は sumie だけの計測に使い、resvg との比（NFR-07）には入れない（resvg は家の並びの
 とおりには書体を引かず、システムの書体では Songti でなく Apple SD Gothic Neo などで描く）。`--small` の版は同じ名前なので別のフォルダに出し、`params` の頭に「小さい版」と書く。
 resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも約 20 秒かかるか終わらず（`bench` の `--timeout` で切る）、`text-extreme-numbers` では panic する：
@@ -1782,7 +1782,7 @@ resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さ
 | `text-use-doubling-size`・`-style`、`text-use-contexts-10000`・`-scales-10000`、`text-optical-sizes-10000`、`text-rotate-list-100000`、`text-marker-10000` | 覚えの鍵（書体・大きさ・計算した値・線形の変形）の数を増やすもの | 描くか断る |
 | `text-families-100000`・`-inherited`、`text-settings-inherited`、`text-missing-100000`、`text-length-glyphs-10000`、`text-spaces-1000000`、`text-extreme-numbers`、`text-hair-strokes`、`text-fine-dashes` | 家の名前・機能と軸の札・見つからない字・横だけの倍率・空白・極端な数・字ごとの線と破線 | 描くか断る |
 | `text-marks-100000`・`-sorted-100000`、`text-nested-rotate-1000`・`-length-`・`-shift-`、`text-x-list-1000000`、`text-tref-10000`、`text-fe-image`、`text-filtered-tile` | 2 乗になりやすい並びと、見積もりの漏れやすい入れ物 | 描く |
-| `font-gsub-*`・`font-gpos-*`・`font-kern-wide`（単位 O の爆弾 14 と、つなぎの輪の `font-gpos-ring`）、`font-morx-*`・`font-kerx-stuck`・`font-kern-stuck`（単位 K の種 6） | 組版の歩数・字形の伸び・当てはめの計画を使い切る書体と 6,000 字（`font-gsub-many-subtables` は 3,000 字。6,000 字では、頭打ちより先に見積もりの段の手間の上限を超える。`font-gsub-doubling-short`・`-plans-10000` は 1 字の text × 1 万、`-cluster-positions` は位置の並びのある 6,000 字 × 4） | 頭打ちで続けて描く（`far-pairs`・`one-cluster`・`kern-wide`・`morx-chains` は歩数の頭打ちに届かない。`kern` は副表 64 個までしか見ない。`-cluster-positions` は描く。`-short`・`-plans-10000` は描くか断る） |
+| `font-gsub-*`・`font-gpos-*`・`font-kern-wide`（単位 O の爆弾 14 と、つなぎの輪の `font-gpos-ring`）、`font-morx-*`・`font-kerx-stuck`・`font-kern-stuck`（単位 K の種 6） | 組版の歩数・字形の伸び・当てはめの計画を使い切る書体と 6,000 字（`font-gsub-many-subtables` は 3,000 字。6,000 字では、頭打ちより先に見積もりの段の手間の上限を超える。`font-gsub-doubling-short`・`-plans-10000` は 1 字の text × 1 万、`-cluster-positions` は、全部の字が 1 つのまとまりになる 6,000 字 × 5） | 頭打ちで続けて描く（`far-pairs`・`one-cluster`・`kern-wide`・`morx-chains` は歩数の頭打ちに届かない。`kern` は副表 64 個までしか見ない。`-cluster-positions` は描く。`-short`・`-plans-10000` は描くか断る） |
 | `font-huge-glyphs`・`-256`・`-20`、`font-far-positions` | 1 em の 2,048 倍の字の、字の型に寄せない大きさ（1000）と寄せうる大きさ（256・20）、±2²² の境に掛かる位置 | 描くか断る |
 | `font-cff-curves`・`-rolls`・`-curves-bold`、`font-var-regions`、`font-glyf-turned-each`・`-flags`、`font-gvar-heavy` | 1 字形の手間の上限に近い字形と、その合成の太字と傾き、領域の多い可変の書体 | 描くか断る（`-flags` は描く） |
 | `font-glyf-self`・`-doubling`・`-points`、`font-cff-calls`、`font-gvar-tuples`、`font-loca-reversed`、`font-cff-fdselect` | 字形ごとの上限を超えるか、壊れている字形 | 輪郭を空にして警告 |

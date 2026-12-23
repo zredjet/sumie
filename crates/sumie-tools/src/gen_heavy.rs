@@ -137,9 +137,9 @@ fn texts(size: Size) -> Vec<Input> {
 }
 
 /// 入力の印：SVG の BLAKE3。渡す書体があれば、長さと中身を続けたもの。
-fn digest(svg: &str, fonts: &[Vec<u8>]) -> String {
+fn digest(svg: &[u8], fonts: &[Vec<u8>]) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(svg.as_bytes());
+    h.update(svg);
     for f in fonts {
         h.update(&(f.len() as u64).to_le_bytes());
         h.update(f);
@@ -169,7 +169,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut index = String::new();
     let mut changed = Vec::new();
     let mut add = |name: &'static str, svg: &str, fonts: &[Vec<u8>], params: &str, notes: Option<(&str, &str)>| {
-        let now = digest(svg, fonts);
+        let now = digest(svg.as_bytes(), fonts);
         if !small && recorded(name) != Some(now.as_str()) {
             changed.push(format!("    (\"{name}\", \"{now}\"),\n"));
         }
@@ -234,10 +234,33 @@ fn write_fonts(out: &Path, name: &str, fonts: &[Vec<u8>]) -> Result<String, Stri
     Ok(folder)
 }
 
-/// 一覧の行が、今の作り手の作るものか（書体も合わせた印 `made` を、記録と照らす。小さい版は記録がないので見ない）。
-pub fn is_current(line: &Line) -> bool {
+/// SVG（`svg` は `file` の中身）と渡す書体のフォルダが、一覧の行の印 `made` のままで、今の作り手の作るものか（後ろは記録と照らす。
+/// 小さい版は記録がないので、一覧とだけ照らす）。
+pub fn is_current(line: &Line, svg: &[u8], file: &Path) -> Result<bool, String> {
+    let mut fonts = Vec::new();
+    if let Some(folder) = line.get_str("fonts") {
+        let dir = file.with_file_name(folder);
+        let list = std::fs::read_dir(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
+        let mut files = list.map(|f| f.map(|f| f.path())).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        files.sort();
+        for f in files {
+            fonts.push(std::fs::read(&f).map_err(|e| format!("{}：{e}", f.display()))?);
+        }
+    }
+    let made = line.get_str("made");
     let small = line.get_str("params").is_some_and(|p| p.starts_with(SMALL));
-    small || line.get_str("made") == line.get_str("category").and_then(recorded)
+    let known = small || made == line.get_str("category").and_then(recorded);
+    Ok(known && made == Some(digest(svg, &fonts).as_str()))
+}
+
+/// `gen-heavy` の書体の爆弾に、一覧と違う書体を渡そうとしていれば、その説明（[`crate::bench_sumie`] が知らせる）。
+pub fn other_fonts(file: &Path, from: &str) -> Option<String> {
+    let index = std::fs::read_to_string(file.with_file_name("index.jsonl")).ok()?;
+    let name = file.file_name()?.to_str()?;
+    let line = index.lines().filter_map(|l| Line::parse(l).ok()).find(|l| l.get_str("path") == Some(name))?;
+    let own = file.with_file_name(line.get_str("fonts")?);
+    let same = std::fs::canonicalize(from).ok().is_some_and(|f| std::fs::canonicalize(&own).ok() == Some(f));
+    (!same).then(|| format!("{} は {} の書体で測る入力（いまは --fonts {from}）", file.display(), own.display()))
 }
 
 /// 記録した BLAKE3。
@@ -643,8 +666,8 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-gsub-long-joins", "7bae7ae2561c2b086ae8df8d4e2bce4a575ff0362503153339fa8d8259ffb8c9"),
     ("font-gpos-ring", "854887c3badb2c18b815c7415190a4368919c955416ee48af3faec01c738a676"),
     ("font-gsub-doubling-short", "7b6846fdb3e90996d70fcf515e5b884188dd3aa365e4074f5d791b5735f55e4a"),
-    ("font-gsub-plans-10000", "5297ff13b9e9ab9a7a25596fa44ed001e1d3626572a3a5ac694bab93e7488d37"),
-    ("font-gsub-cluster-positions", "dc4bf1045c62c4d21b4aeabf479d661b2582f7d51dc0345eefa0dc2363bc7ab5"),
+    ("font-gsub-plans-10000", "a71374cfc61b2b30ead5425bdf21ff6c1300a229b0a9a04f1442c0af20856a05"),
+    ("font-gsub-cluster-positions", "35beb888bd6ebd6d132a99980f2d27f97b5486e1f5b7605b6b588003eeb0bf58"),
     ("font-morx-stuck", "e5798b1a4813b5b696569658387c67d160a53e9df6453718530091e2d867fab6"),
     ("font-morx-stuck-replacing", "e2ed2276d2ee164153056ae36379eb04ab83d1be39a96b4d471e2272a878848b"),
     ("font-morx-stuck-ligature", "659d883f2ae0917e7768507de0cd6d9056a48e11677f41590af50a4c8cc56373"),
@@ -695,10 +718,31 @@ const DIGESTS: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    /// 書体を足す・変える・欠くと、一覧の印と違う。
+    #[test]
+    fn changed_fonts_are_not_current() {
+        let dir = std::env::temp_dir().join(format!("sumie-heavy-{}", std::process::id()));
+        let fonts = [b"one".to_vec(), b"OTTO two".to_vec()];
+        let folder = write_fonts(&dir, "x", &fonts).unwrap();
+        let line =
+            Line::new().str("params", SMALL).str("made", digest(b"<svg/>", &fonts)).str("fonts", folder.as_str());
+        let current = |svg: &[u8]| is_current(&line, svg, &dir.join("x.svg")).unwrap();
+        assert!(current(b"<svg/>") && !current(b"<svg />"));
+        for (name, bytes) in [("001.otf", &b"OTTO two!"[..]), ("002.ttf", b"three")] {
+            write_fonts(&dir, "x", &fonts).unwrap();
+            std::fs::write(dir.join(&folder).join(name), bytes).unwrap();
+            assert!(!current(b"<svg/>"), "{name}");
+        }
+        write_fonts(&dir, "x", &fonts[..1]).unwrap();
+        assert!(!current(b"<svg/>"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn digests_are_fixed() {
-        let mut got: Vec<(&str, String)> = shapes().into_iter().map(|(n, _, svg)| (n, digest(&svg, &[]))).collect();
-        got.extend(texts(Size::Full).into_iter().map(|i| (i.name, digest(&i.svg, &i.fonts))));
+        let mut got: Vec<(&str, String)> =
+            shapes().into_iter().map(|(n, _, svg)| (n, digest(svg.as_bytes(), &[]))).collect();
+        got.extend(texts(Size::Full).into_iter().map(|i| (i.name, digest(i.svg.as_bytes(), &i.fonts))));
         assert_eq!(got.len(), DIGESTS.len());
         for ((n, d), (en, ed)) in got.iter().zip(DIGESTS) {
             assert_eq!(n, en);
