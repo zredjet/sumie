@@ -1,9 +1,11 @@
 //! `font-size-adjust`：書体の寸法から、文字の大きさに掛ける倍率を決める。
 //!
-//! 決まりは Chrome 159 の実測（手作りの書体 28 個と、macOS の書体 480 面）：
+//! 決まりは Chrome 159 の実測（手作りの書体 76 個と、macOS の書体 480 面）：
 //!
-//! - `ex-height`：字形 `x` の上の端（太字の合成のあと。ほかの寸法は合成に依らない）。`x` がなければ `OS/2` の x の高さ、それもなければ上の高さの 2/3
-//! - `cap-height`：`OS/2` の大文字の高さ。なければ `H` と `O` の上の端の平均（片方がなければ 0 とみる）、どちらもなければ上の高さの 8/9
+//! - `ex-height`：字形 `x` の上の端（太字の合成のあと。ほかの寸法は合成に依らない）。`x` がなければ `OS/2` の x の高さ、それもなければ `x` と `o`
+//!   の上の端の平均、それもなければ上の高さの 2/3
+//! - `cap-height`：`OS/2` の大文字の高さ。なければ `H` と `O` の上の端の平均、それもなければ上の高さの 8/9
+//! - 上の端の平均は、`x`・`o`・`H`・`O` のどれかがある書体でだけ見て、ない字は「ない字」の字形で測る。0 なら、平均もないとみる
 //! - `ch-width`：`0` の送り（なければ 0.5 em）、`ic-width`：`水` の送り（なければ 1 em）、`ic-height`：1 em（縦の送りの表は読まない）
 //! - 0 以下になったら 1 em。表から作る値は、書体の単位に切り捨てる
 //! - `font-family` に書いた 2 つ目からの書体は、自分の寸法でなく、主な書体の寸法で決まる。代わりの書体は自分の寸法で決まる
@@ -11,9 +13,11 @@
 
 use super::{MainFont, SYNTH, Shaper, TextDocs, TextInput, TextItem, TextStyle, single, synth_marks};
 use crate::error::Error;
+use crate::font::bytes::{i16_at, u16_at};
 use crate::font::outline::Outlines;
+use crate::font::sfnt::Table;
 use crate::font::var::Variations;
-use crate::font::{CoordsNo, FaceNo};
+use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::text::input::AdjustMetric;
 
 /// 倍率の上限（[`super::ShapedRun::scale`] を、どの値でも描ける大きさの内に置く。Chrome 159 は、送りを 32,768 px で止める）。
@@ -85,29 +89,36 @@ impl<'a, 'b> Shaper<'a, 'b> {
             return Ok(known);
         }
         let heights = variations.heights(parts.face, coords);
+        // 負の値は、書いていない（0）とみずに、そのまま使う（macOS の Corsiva Hebrew・Raanana など 5 書体。答えは 1 em になる）
+        let os2 = parts.face.table(Table::Os2).filter(|d| u16_at(d, 0).is_some_and(|version| version >= 2));
+        let below = |at: usize| os2.and_then(|d| i16_at(d, at)).is_some_and(|h| h < 0);
+        let written = |height: i32, at: usize| if height == 0 && below(at) { -1 } else { height };
+        let (x_height, cap_height) = (written(heights.x_height, 86), written(heights.cap_height, 88));
         let upem = f64::from(parts.face.record().upem);
         let Shaper { advances, boxes, .. } = self;
         let mut top = |variations: &mut Variations<'b>, c: char, synth: u32| {
-            let Some(id) = parts.face.glyph(budget, c)? else { return Ok(None) };
-            let Some(outlines) = Outlines::open(budget, parts.face)? else { return Ok(Some(0.0)) };
+            let id = parts.face.glyph(budget, c)?.unwrap_or(GlyphId(0));
+            let Some(outlines) = Outlines::open(budget, parts.face)? else { return Ok(0.0) };
             let drawn = boxes.trace_box(budget, variations, (parts.face, &outlines), (coords, synth), id)?;
-            Ok::<_, Error>(Some(if drawn.is_empty() { 0.0 } else { drawn.y1 * upem }))
+            Ok::<_, Error>(if drawn.is_empty() { 0.0 } else { drawn.y1 * upem })
+        };
+        let has = |c: char| Ok::<bool, Error>(parts.face.glyph(budget, c)?.is_some());
+        // 上の端の平均（どの字もないか 0 なら、上の高さの `share` 倍）
+        let mut mean = |variations: &mut Variations<'b>, [a, b]: [char; 2], share: f64| {
+            let some = has('x')? || has('o')? || has('H')? || has('O')?;
+            let mean = if some { ((top(variations, a, 0)? + top(variations, b, 0)?) / 2.0).floor() } else { 0.0 };
+            Ok::<_, Error>(if mean != 0.0 { mean } else { (f64::from(heights.ascent) * share).floor() })
         };
         let mut advance = |variations: &mut Variations<'b>, c: char| {
             let Some(id) = parts.face.glyph(budget, c)? else { return Ok(None) };
             Ok::<_, Error>(Some(f64::from(advances.advance_at(budget, variations, &parts, coords, id)?)))
         };
         let units = match metric {
-            AdjustMetric::ExHeight => match top(variations, 'x', synth)? {
-                Some(top) => top,
-                None if heights.x_height > 0 => heights.x_height.into(),
-                None => (f64::from(heights.ascent) * 2.0 / 3.0).floor(),
-            },
-            AdjustMetric::CapHeight if heights.cap_height > 0 => heights.cap_height.into(),
-            AdjustMetric::CapHeight => match (top(variations, 'H', 0)?, top(variations, 'O', 0)?) {
-                (None, None) => (f64::from(heights.ascent) * 8.0 / 9.0).floor(),
-                (h, o) => ((h.unwrap_or(0.0) + o.unwrap_or(0.0)) / 2.0).floor(),
-            },
+            AdjustMetric::ExHeight if has('x')? => top(variations, 'x', synth)?,
+            AdjustMetric::ExHeight if x_height != 0 => x_height.into(),
+            AdjustMetric::ExHeight => mean(variations, ['x', 'o'], 2.0 / 3.0)?,
+            AdjustMetric::CapHeight if cap_height != 0 => cap_height.into(),
+            AdjustMetric::CapHeight => mean(variations, ['H', 'O'], 8.0 / 9.0)?,
             AdjustMetric::ChWidth => advance(variations, '0')?.unwrap_or(upem / 2.0),
             AdjustMetric::IcWidth => advance(variations, '水')?.unwrap_or(upem),
             AdjustMetric::None | AdjustMetric::IcHeight => upem,

@@ -1202,6 +1202,46 @@ fn size_adjust_measures_match_chrome() {
     assert_eq!(synth(&font("aHO", &[400, 650, 661], 0, 0), CapHeight), 1.0 / 0.655);
 }
 
+/// 表に高さのない書体の、`x`・`o`・`H`・`O` のうち、ない字は「ない字」の字形で測る（Chrome 159 で、持ち方 16 通りと「ない字」の 3 通りを測った）。
+#[test]
+fn heights_of_missing_letters_come_from_the_missing_glyph() {
+    use AdjustMetric::{CapHeight, ExHeight};
+    let scale = |none: i16, letters: &[(char, i16)], (x_height, cap_height): (i16, i16), metric: AdjustMetric| {
+        let square = |t: i16| if t == 0 { boxed(None) } else { boxed(Some([0, 0, 500, t])) };
+        let chars: String = letters.iter().map(|l| l.0).chain(['a']).collect();
+        let tops = letters.iter().map(|l| l.1).chain([600, 0, 0, 0]);
+        let glyphs: Vec<_> = core::iter::once(none).chain(tops).map(square).collect();
+        let font = main(&chars).with_glyf(&glyphs, false);
+        let font = font.table(b"OS/2", os2(&Os2 { x_height, cap_height, ..Os2::default() }));
+        let doc = one("a", |s| (s.adjust_metric, s.adjust) = (metric, 1.0));
+        with(&doc, &font_set(&[font]), |out| out.runs.as_slice()[0].scale)
+    };
+    type Row<'a> = (i16, &'a [(char, i16)], (i16, i16), AdjustMetric, f64);
+    let rows: [Row<'_>; 15] = [
+        (400, &[('H', 700)], (0, 0), CapHeight, 0.55),
+        (400, &[('O', 900)], (0, 0), CapHeight, 0.65),
+        (400, &[('x', 500)], (0, 0), CapHeight, 0.4),
+        (400, &[('o', 555)], (0, 0), CapHeight, 0.4),
+        (400, &[('H', 700)], (0, 0), ExHeight, 0.4),
+        (400, &[('o', 555)], (0, 0), ExHeight, 0.477),
+        (0, &[('o', 555)], (0, 0), ExHeight, 0.277),
+        // どの字もなければ見ない。ほかの字は引き金にならない
+        (400, &[('E', 700)], (0, 0), CapHeight, 0.711),
+        (400, &[('E', 700)], (0, 0), ExHeight, 0.533),
+        // 平均が 0 なら、上の高さから
+        (400, &[('H', 0), ('O', 0)], (0, 0), CapHeight, 0.711),
+        (400, &[('H', 0)], (0, 0), CapHeight, 0.2),
+        // 表の値が先。負の値は 1 em（macOS の Corsiva Hebrew・Raanana など）
+        (400, &[('H', 700)], (300, 650), CapHeight, 0.65),
+        (400, &[('H', 700)], (300, 650), ExHeight, 0.3),
+        (400, &[('H', 700)], (-300, -650), CapHeight, 1.0),
+        (400, &[('H', 700)], (-300, -650), ExHeight, 1.0),
+    ];
+    for (k, (none, letters, table, metric, aspect)) in rows.into_iter().enumerate() {
+        assert_eq!(scale(none, letters, table, metric), 1.0 / aspect, "{k}");
+    }
+}
+
 /// どの書体の寸法で決まるか（Chrome 159）：`font-family` の 2 つ目からの書体は主な書体の寸法、代わりの書体は自分の寸法。縮めた大文字は見ない。
 #[test]
 fn size_adjust_of_later_families_follows_the_main_font() {
