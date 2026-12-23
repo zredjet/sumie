@@ -515,6 +515,26 @@ fn text_length_stretches_own_pieces() {
     assert!((m[1] - 1.0).abs() < 1e-9 && (m[2] - 10.0).abs() < 1e-9, "{m:?}");
 }
 
+/// 打ち消し合って 0 になる長さは、丸めの誤差が残っても割らない（書いていないのと同じ）。
+#[test]
+fn text_length_ignores_widths_that_cancel_out() {
+    // 1 字目のかけらが左へ進み、残りの字のかけらが続く：左の端も右の端も、2 つ目のかけらの始め
+    let stretched = LengthFit::SpacingAndGlyphs;
+    for scale in [1.0, 0.3, 1.7, 3.1] {
+        for from in 1..6 {
+            let mut c =
+                Case::new("abcdefgh", &[at_chars(0, 8), at_chars(from, 8).dx(&[0.3, 0.0]).length(100.0, stretched)]);
+            c.glyphs = Some((0..8).map(|i| (i, 0, [0, 0])).collect());
+            c.styles[0].letter_spacing = -6.77;
+            c.scale = scale;
+            let first = lay(&c);
+            c.spans[1] = c.spans[1].length(0.0, stretched);
+            assert_heads(&first, &lay(&c).heads());
+            assert!(first.pieces.iter().all(|p| p.stretch == 1.0), "{scale} {from} {:?}", first.pieces);
+        }
+    }
+}
+
 /// 文字の大きさ：画面の px で 0.01 の下へ切り捨て（`geometricPrecision` は倍率を見ない）、縮めた大文字は整数へ四捨五入。
 #[test]
 fn sizes_are_cut_on_screen() {
@@ -533,11 +553,29 @@ fn sizes_are_cut_on_screen() {
     assert!(near(size(15.0, 1.0, marks::SMALL, false).size, 11.0));
     assert!(near(size(15.0, 2.0, marks::SMALL, false).size, 10.5));
     assert!(near(size(0.6, 1.0, marks::SMALL, false).size, 0.0));
+    assert!(near(size(15.0, 2.0, marks::SMALL, true).size, 11.0));
+    // 先に 0.01 px へ切り捨てると 12.495 → 12 になる
+    assert!(near(size(17.8589, 1.0, marks::SMALL, false).size, 13.0));
     // 合成の太字の量も、画面の大きさで決まる（9 px 以下 1/24、36 px 以上 1/32）
     let bold = |v, scale, precise| size(v, scale, marks::EMBOLDEN, precise).synth.bold;
     assert_eq!((bold(9.0, 1.0, false), bold(9.0, 4.0, false), bold(9.0, 4.0, true)), (2731, 2048, 2731));
     assert_eq!(size(20.0, 1.0, marks::SLANT, false).synth, Synth { slant: 16384, bold: 0 });
     assert_eq!(text_scale([3.0, 4.0, -4.0, 3.0]), 5.0);
+}
+
+/// 大きさがちょうど 0 の字の間と語の間は、倍率で割れる（`geometricPrecision` は割れない）。
+#[test]
+fn spacing_of_empty_text_shrinks_with_the_scale() {
+    let end = |size: f64, rendering: TextRendering| {
+        let mut c = Case::new("a b", &[at_chars(0, 3)]).style(|s| {
+            (s.size, s.letter_spacing, s.word_spacing, s.rendering) = (size, 10.0, 4.0, rendering);
+        });
+        c.scale = 2.0;
+        lay(&c).cells[2].to
+    };
+    assert_eq!(end(0.0, TextRendering::Auto), 17.0);
+    assert_eq!(end(0.0, TextRendering::GeometricPrecision), 34.0);
+    assert_eq!(end(0.004, TextRendering::Auto), 34.0);
 }
 
 /// かけらの幅は、画面の 1/64 px の上へ切り上げて次へ積む。
@@ -590,6 +628,19 @@ fn extreme_numbers_stay_finite() {
     }
     let all: Vec<f64> = BAD.iter().map(|&v| text_scale([v, 0.0, 0.0, v])).map(usable_scale).collect();
     assert!(all.iter().all(|s| *s > 0.0 && s.is_finite()), "{all:?}");
+}
+
+/// 1 字ずつ短くなる `textLength`（`spacing`）の入れ子は、今の長さが段ごとに倍になる。千段を超えても、途中の値まで有限。
+#[test]
+fn doubling_lengths_stay_finite() {
+    let text: &'static str = Box::leak("a".repeat(1500).into_boxed_str());
+    for fit in [LengthFit::Spacing, LengthFit::SpacingAndGlyphs] {
+        let mut spans: Vec<At> = (2..1500).rev().map(|to| at_chars(0, to).length(1.0, LengthFit::Spacing)).collect();
+        spans.insert(0, at_chars(0, 1500).length(1.0, fit));
+        let l = lay(&Case::new(text, &spans));
+        assert!(l.pieces.iter().all(|p| [p.x, p.y, p.stretch, p.width].iter().all(|v| v.is_finite())));
+        assert!(l.cells.iter().all(|c| c.from.is_finite() && c.to.is_finite()));
+    }
 }
 
 /// 手間は字の数と要素の数の和に比例し、段 × 字にならない。

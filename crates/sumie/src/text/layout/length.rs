@@ -16,10 +16,14 @@ use super::{Extent, LengthFit, PlaceSpan, Work, bounded, place_bits};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
+use crate::math;
 use crate::mem::{MVec, Plain};
 
 /// 内側のかけらをなめて端を求め直す、`spacingAndGlyphs` の入れ子の段の数（版に入る定数）。
 pub(crate) const STRETCH_LEVELS: u32 = 16;
+
+/// 今の長さが、端の位置に対してこの割合までなら 0 とみなす（単精度で持つ Chrome には見分けられない小ささ）。
+const NOISE: f64 = 1.0 / (1u32 << 30) as f64;
 
 /// 横の動かし方：x → scale × x ＋ add。要素の 1 つ目のかけらの頭は `head`、残り（1 つ目のかけらの見えない字を含む）は `rest`。
 #[repr(C)]
@@ -85,9 +89,11 @@ pub(super) const FITTED_SIZE: u64 = size_of::<Fitted>() as u64;
 
 impl Fitted {
     fn set_extent(&mut self, head: Extent, rest: Extent) {
-        (self.head_lo, self.head_hi) = head.0.unwrap_or((0.0, 0.0));
+        // `spacing` は、入れ子の段ごとに長さを倍にしうるので、段ごとに頭打ちにする
+        let ends = |e: Extent| e.0.map_or((0.0, 0.0), |(lo, hi)| (bounded(lo), bounded(hi)));
+        (self.head_lo, self.head_hi) = ends(head);
         self.has_rest = rest.0.is_some();
-        (self.rest_lo, self.rest_hi) = rest.0.unwrap_or((0.0, 0.0));
+        (self.rest_lo, self.rest_hi) = ends(rest);
     }
 
     fn head(&self) -> Extent {
@@ -272,7 +278,9 @@ fn close(
     let now = hi - lo;
     if f.stretch {
         let k = f.length / now;
-        if !(now > 0.0 && k <= super::SCALE_MAX) {
+        // 打ち消し合ってちょうど 0 になる長さに、丸めの誤差が残っても割らない
+        let noise = (math::max(lo, -lo) + math::max(hi, -hi)) * NOISE;
+        if !(now > noise && k <= super::SCALE_MAX) {
             if let Some(f) = fitted.get_mut(super::at(no)) {
                 (f.ignored, f.levels, f.count) = (true, levels, count);
                 f.set_extent(extent, Extent::default());
@@ -307,8 +315,7 @@ fn spread(
         match item {
             Item::TextPiece(p) => {
                 if let Some(w) = works.get_mut(super::at(p)) {
-                    w.x += own;
-                    w.rest += after;
+                    (w.x, w.rest) = (bounded(w.x + own), bounded(w.rest + after));
                     start.add_piece(w);
                     rest.add_rest(w);
                 }

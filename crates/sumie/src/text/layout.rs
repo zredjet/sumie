@@ -27,13 +27,14 @@ use crate::unicode;
 pub(crate) use length::STRETCH_LEVELS;
 use length::settle_lengths;
 
-/// [`assign_places`] の手間と確保の上限：`chars` 字・`spans` 要素・並びの数の合計 `numbers`・文字の節 `nodes`。
+/// [`assign_places`] の手間と確保の上限：`chars` 字・`spans` 要素・`x`・`y`・`dx`・`dy` の並びの長さの合計 `numbers`（同じ範囲を 2 つの
+/// 並びが指せば 2 度数える）・文字の節 `nodes`。
 #[allow(dead_code, reason = "T が見積もりに使う")]
 pub(crate) const fn places_bound(chars: u64, spans: u64, numbers: u64, nodes: u64) -> (u64, u64) {
     cost::text_places(chars, spans, numbers, nodes, (size_of::<CharPlace>() as u64, assign::OPEN_SIZE))
 }
 
-/// [`arrange_text`] の手間と確保の上限。`n.levels` には `spacingAndGlyphs` の要素の数を渡す（ここで段の上限に切る）。
+/// [`arrange_text`] の手間と確保の上限（区切りの字と字形の範囲は、互いに重ならないこと）。`n.levels` には `spacingAndGlyphs` の要素の数を渡す（ここで段の上限に切る）。
 #[allow(dead_code, reason = "T が見積もりに使う")]
 pub(crate) const fn arrange_bound(mut n: ArrangeSize) -> (u64, u64) {
     let sizes = [
@@ -259,16 +260,16 @@ fn cut_px(size: f64, s: f64) -> f64 {
     if hundredths.is_finite() { hundredths.floor() / 100.0 } else { size * s }
 }
 
-/// 区切りの 1 em の大きさ（画面の px）。縮めた大文字は、切り捨てた大きさに倍率を掛けて、整数の px へ四捨五入する（.5 は上。Chrome の
-/// 実測。積は f32）。
+/// 区切りの 1 em の大きさ（画面の px）。縮めた大文字だけは、切り捨てる前の大きさに倍率を掛けて、整数の px へ四捨五入する（.5 は上。
+/// 0 にもなる。積は f32。Chrome の実測）。
 fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
-    let px = cut_px(math::max(bounded(size), 0.0), s);
+    let size = math::max(bounded(size), 0.0);
     let scale = math::max(bounded(run.scale), 0.0);
     if run.marks & marks::SMALL == 0 {
-        return px * scale;
+        return cut_px(size, s) * scale;
     }
-    let small = f64::from(px as f32 * scale as f32);
-    if small.is_finite() { (small + 0.5).floor() } else { px * scale }
+    let small = f64::from(size as f32 * s as f32 * scale as f32);
+    if small.is_finite() { (small + 0.5).floor() } else { size * s * scale }
 }
 
 /// かけらの幅（画面の px）を、1/64 px の上へ切り上げる（Chrome は、かけらごとに切り上げた幅で次のかけらを置く。1 字ずつ切れる文では
@@ -311,12 +312,15 @@ struct Ruler {
 }
 
 impl Ruler {
-    fn new(run: &ShapedRun, style: Option<&TextStyle>, size: f64) -> Ruler {
+    /// `size` は 1 em の大きさ（ユーザー単位）、`s` は画面への倍率。文字の大きさがちょうど 0 のときだけ、字の間と語の間は倍率で割れる
+    /// （Chrome の実測）。
+    fn new(run: &ShapedRun, style: Option<&TextStyle>, size: f64, s: f64) -> Ruler {
+        let gap = |v: f64| if style.is_some_and(|s| bounded(s.size) == 0.0) { bounded(v) / s } else { bounded(v) };
         Ruler {
             unit: if run.em == 0 { 0.0 } else { size / f64::from(run.em) },
             track: bounded(run.track),
-            letter: style.map_or(0.0, |s| bounded(s.letter_spacing)),
-            word: style.map_or(0.0, |s| bounded(s.word_spacing)),
+            letter: style.map_or(0.0, |s| gap(s.letter_spacing)),
+            word: style.map_or(0.0, |s| gap(s.word_spacing)),
         }
     }
 
@@ -404,7 +408,8 @@ struct Builder<'a, 'b> {
     length: f64,
 }
 
-/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。
+/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed` の字は、必ず区切り
+/// （[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。
 #[allow(dead_code, reason = "T が呼ぶ")]
 pub(crate) fn arrange_text<'b>(
     budget: &'b Budget<'b>,
@@ -442,7 +447,7 @@ pub(crate) fn arrange_text<'b>(
         let px = run_px(style.map_or(0.0, |s| s.size), s, run);
         let look = RunLook { size: px / s, synth: synth_amount(run.marks, px) };
         b.out.runs.push(look)?;
-        let ruler = Ruler::new(run, style, look.size);
+        let ruler = Ruler::new(run, style, look.size, s);
         b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
     }
     b.close_piece()?;
@@ -604,7 +609,7 @@ impl<'b> Builder<'_, 'b> {
     }
 
     /// まとまりの字 [from, next) をかけらに入れる。途中に節の頭があれば、その手前まで。入れた終わりの次の字を返す。2 字目より後ろの字に
-    /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` は、割り当てが `placed` を立てて組版がほどくので、ここには来ない）。
+    /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` を書いた字は、必ず区切りの頭なので、ここには来ない）。
     fn pass_chars(&mut self, from: u32, next: u32, toll: &mut Toll) -> Result<u32, Error> {
         let mut to = from;
         while to < next {

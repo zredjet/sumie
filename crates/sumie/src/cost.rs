@@ -574,9 +574,10 @@ pub(crate) const GREEK_UPPER: u64 = UNICODE_DECOMPOSE + UNICODE_COMPOSE + 2 * UN
 
 // L：位置
 
-/// 要素 1 つの並びを引く・要素を開いて閉じる（仮。R で校正する）。
+/// 要素 1 つの並びを引く・要素を開く・閉じる（仮。R で校正する）。
 pub(crate) const PLACE_SPAN: u64 = 32;
-pub(crate) const PLACE_OPEN: u64 = 16;
+pub(crate) const PLACE_OPEN: u64 = 12;
+pub(crate) const PLACE_CLOSE: u64 = 4;
 /// 並びの数 1 つを字に書く・文字の節の境 1 つを見る・字 1 つの割り当て（属性を引く分を含む）。
 pub(crate) const PLACE_NUMBER: u64 = 4;
 pub(crate) const PLACE_NODE: u64 = 4;
@@ -604,7 +605,7 @@ pub(crate) const fn text_places(
     let (open_work, open_bytes) = pushes(spans, open);
     let work = work
         .saturating_add(open_work)
-        .saturating_add(spans.saturating_mul(PLACE_SPAN + PLACE_OPEN))
+        .saturating_add(spans.saturating_mul(PLACE_SPAN + PLACE_OPEN + PLACE_CLOSE))
         .saturating_add(numbers.saturating_mul(PLACE_NUMBER))
         .saturating_add(nodes.saturating_mul(PLACE_NODE))
         .saturating_add(chars.saturating_mul(PLACE_CHAR));

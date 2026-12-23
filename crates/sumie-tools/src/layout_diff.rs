@@ -47,6 +47,8 @@ struct Elem {
     word: Option<f64>,
     face: Option<usize>,
     anchor: Option<u8>,
+    /// `font-variant-caps` を書いたか、`small-caps` か
+    small: Option<bool>,
     kids: Vec<Kid>,
 }
 
@@ -84,6 +86,8 @@ struct Mix {
     marks: bool,
     odd: bool,
     faces: bool,
+    /// 縮めた大文字（書体は、`smcp` を持たない M と P だけ）
+    small: bool,
 }
 
 fn text(r: &mut ChaCha, mix: Mix) -> String {
@@ -143,7 +147,12 @@ fn element(r: &mut ChaCha, depth: u32, mix: Mix) -> Elem {
         e.glyphs = r.chance(1, 2);
     }
     if top || r.chance(1, 5) {
-        e.size = Some(number(r, 6.0, 60.0));
+        e.size = Some(match r.below(8) {
+            // 0.7 倍して .5 になる大きさのすぐ近くと、0 になる大きさ
+            0 | 1 if mix.small => ((r.below(40) as f64 + 0.5) / 0.7 * 1e4).round() / 1e4,
+            2 if mix.small => number(r, 0.1, 3.0),
+            _ => number(r, 6.0, 60.0),
+        });
     }
     if mix.spacing && r.chance(3, 10) {
         e.letter = Some(if r.chance(1, 2) { number(r, -30.0, 20.0) } else { number(r, 0.0, 8.0) });
@@ -152,7 +161,10 @@ fn element(r: &mut ChaCha, depth: u32, mix: Mix) -> Elem {
         e.word = Some(number(r, -20.0, 30.0));
     }
     if top || (mix.faces && r.chance(3, 10)) {
-        e.face = Some(r.below(3) as usize);
+        e.face = Some(if mix.small { r.range(1, 2) } else { r.below(3) } as usize);
+    }
+    if mix.small && (top || r.chance(1, 5)) {
+        e.small = Some(r.chance(3, 4));
     }
     if top || r.chance(2, 5) {
         e.anchor = Some(r.below(3) as u8);
@@ -186,6 +198,7 @@ fn sample(seed: u64, no: usize) -> Sample {
             marks: flag(r),
             odd: flag(r),
             faces: flag(r),
+            small: r.chance(1, 4),
         };
         let root = element(r, 0, mix);
         let plus = |r: &mut ChaCha| ((0.2 + r.unit_f64() * 4.0) * 100.0).round() / 100.0;
@@ -228,6 +241,7 @@ struct Span {
     word: f64,
     face: usize,
     anchor: u8,
+    small: bool,
 }
 
 /// 木をたどって、続く空白を 1 つにまとめ（頭と終わりは捨てる）、要素の範囲と文字の節の境を出す。
@@ -244,6 +258,7 @@ fn walk(root: &Elem) -> Walked {
             word: 0.0,
             face: 0,
             anchor: 0,
+            small: false,
         });
         let me = w.spans.len();
         w.spans.push(Span {
@@ -255,6 +270,7 @@ fn walk(root: &Elem) -> Walked {
             word: e.word.unwrap_or(base.word),
             face: e.face.unwrap_or(base.face),
             anchor: e.anchor.unwrap_or(base.anchor),
+            small: e.small.unwrap_or(base.small),
         });
         for k in &e.kids {
             match k {
@@ -287,9 +303,13 @@ fn walk(root: &Elem) -> Walked {
     w
 }
 
-/// 要素を SVG に書く。
-fn write_elem(e: &Elem, tag: &str, extra: &str, out: &mut String) {
-    let _ = write!(out, "<{tag}{extra}");
+/// 要素を SVG に書く。`style` は、書く宣言の初め。
+fn write_elem(e: &Elem, tag: &str, style: &str, out: &mut String) {
+    let caps = e.small.map_or("", |v| if v { "font-variant-caps:small-caps" } else { "font-variant-caps:normal" });
+    let _ = write!(out, "<{tag}");
+    if !style.is_empty() || !caps.is_empty() {
+        let _ = write!(out, " style=\"{style}{caps}\"");
+    }
     for (name, v) in LISTS.iter().zip(&e.lists) {
         if !v.is_empty() {
             let v: Vec<String> = v.iter().map(f64::to_string).collect();
@@ -339,7 +359,7 @@ impl Sample {
             out.push_str(" text-rendering=\"geometricPrecision\"");
         }
         out.push('>');
-        let off = " style=\"font-kerning:none;font-variant-ligatures:none;text-spacing-trim:space-all\"";
+        let off = "font-kerning:none;font-variant-ligatures:none;text-spacing-trim:space-all;";
         write_elem(&self.root, "text", off, &mut out);
         out.push_str("</g>");
         out
@@ -375,6 +395,7 @@ fn read_svg(path: &Path) -> Result<Sample, String> {
                 "word-spacing" => e.word = Some(one(v)?),
                 "text-anchor" => e.anchor = ANCHORS.iter().position(|a| a == v).map(|a| a as u8),
                 "font-family" => e.face = Some(FACES.iter().position(|f| f.0 == v).unwrap_or(0)),
+                "font-variant-caps" => e.small = Some(v == "small-caps"),
                 "font-kerning" | "font-variant-ligatures" | "text-spacing-trim" => {}
                 _ => {
                     let list = LISTS.iter().position(|l| l == k).ok_or_else(|| format!("知らない属性 {k}"))?;
@@ -426,6 +447,7 @@ fn lay(fonts: &FontSet, s: &Sample, w: &Walked, matrix: [f64; 4]) -> Result<Vec<
             size: s.size,
             letter: s.letter,
             word: s.word,
+            small: s.small,
         })
         .collect();
     let case = TextCase {
@@ -451,6 +473,9 @@ enum Reason {
     /// 節の境をまたぐまとまりの残りが前にあると、Chrome は `dx`・`dy`・`rotate` の切れ目を、残りの数だけ後ろの字にずらす。残りが 1 つなら幅の切り上げが
     /// 1 回増えるだけで、2 つ以上なら、書いた値がずれた先の字へ動く
     Shifted,
+    /// 結合の記号で始まる文字の節で、記号のすぐ後ろの字から縮めた大文字に替わる（か、戻る）と、DOM の答えが、そのかけらの終わりまで 1 字ずれた字の
+    /// ものになる。描いた位置は合っている（絵で確かめた）ので、その字だけを比べない
+    Renumbered,
     /// 1 文だけの文書で測れば合う：Chrome は、同じ文書のほかの文が作った、ごく近い大きさの書体を使い回す
     Neighbor,
 }
@@ -469,16 +494,16 @@ fn chrome_number(v: f64) -> f64 {
     f64::from(whole + sum).copysign(v)
 }
 
-/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。
-fn gap(c: &TextCell, first: bool, d: &DomChar) -> f64 {
+/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`first` はかけらの頭の字、`alone` は 1 字だけのかけら。
+fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool) -> f64 {
     let s = c.scale;
     let floor = |v: f64| (f64::from((v * s) as f32) * 64.0).floor() / 64.0 / s;
     let ceil = |v: f64| (f64::from((v * s) as f32) * 64.0).ceil() / 64.0 / s;
-    let (a, b) = match (c.to < c.from, c.piece_chars) {
+    let (a, b) = match (c.to < c.from, alone) {
         (false, _) => (c.from, c.to),
         // 負の幅：1 字だけのかけらは点、2 字以上は左右を入れ替える
-        (true, 1) => (c.from, c.from),
-        (true, _) => (c.to, c.from),
+        (true, true) => (c.from, c.from),
+        (true, false) => (c.to, c.from),
     };
     let (from, to) = (floor(a), if a == b { floor(a) } else { ceil(b) });
     let (cos, sin) = (c.rotate.to_radians().cos(), c.rotate.to_radians().sin());
@@ -496,17 +521,49 @@ fn gap(c: &TextCell, first: bool, d: &DomChar) -> f64 {
     .fold(0.0, |m, v| if v.is_nan() { f64::INFINITY } else { m.max(v) })
 }
 
+/// 比べ方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Strict,
+    /// 負の幅の字は、1 字だけのかけらとしても、続きの字としてもよい（かけらの切れ目がずれているとき）
+    Loose,
+    /// [`Reason::Renumbered`] の字を比べない
+    Skip,
+}
+
+/// [`Reason::Renumbered`] の起きるまとまり：残りのすぐ後ろで縮めた大文字の区切りが替わるかけらの、残りから終わりまで。
+fn renumbered(cells: &[TextCell]) -> Vec<bool> {
+    let mut on = false;
+    let mut out = Vec::new();
+    for (i, c) in cells.iter().enumerate() {
+        if c.head {
+            on = c.tail && !c.last && cells.get(i + 1).is_some_and(|n| n.small != c.small);
+        }
+        out.push(on);
+    }
+    out
+}
+
 /// 文 1 つの、いちばん大きい差と、その字。
-fn worst(cells: &[TextCell], w: &Walked, d: &DomText) -> (f64, usize) {
+fn worst(cells: &[TextCell], w: &Walked, d: &DomText, look: Look) -> (f64, usize) {
     let units: usize = w.chars.iter().map(|c| c.len_utf16()).sum();
     if units != d.chars.len() {
         return (f64::INFINITY, 0);
     }
+    let skip = if look == Look::Skip { renumbered(cells) } else { vec![false; cells.len()] };
     let mut out = (0.0, 0);
     let mut unit = 0;
     for (i, c) in w.chars.iter().enumerate() {
-        let found = cells.iter().find(|x| x.chars[0] as usize <= i && i < x.chars[1] as usize);
-        let v = found.map_or(f64::INFINITY, |x| gap(x, x.head && x.chars[0] as usize == i, &d.chars[unit]));
+        let found = cells.iter().position(|x| x.chars[0] as usize <= i && i < x.chars[1] as usize);
+        let v = found.map_or(f64::INFINITY, |no| {
+            let (x, d) = (&cells[no], &d.chars[unit]);
+            let (first, alone) = (x.head && x.chars[0] as usize == i, x.piece_chars == 1);
+            match look {
+                Look::Skip if skip[no] => 0.0,
+                Look::Loose => gap(x, d, first, true).min(gap(x, d, first, false)),
+                _ => gap(x, d, first, alone),
+            }
+        });
         if v > out.0 {
             out = (v, i);
         }
@@ -542,7 +599,7 @@ enum Verdict {
 /// 送りの箱の左右と、Chrome の外接の箱の左右の比べ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Sides {
-    /// 回転がある（箱に高さがいる）か、幅のあるかけらがない
+    /// 回転がある（箱に高さがいる）か、幅のあるかけらがないか、2 px より小さい字がある（Chrome の箱の高さは丸めた px なので、0 になって箱が消える）
     Skipped,
     Same,
     /// Chrome の箱の方が広い。Chrome の箱は送りの箱と字の形の和なので、`f`・`j`・記号・負の間の文でふつうに起きる（和を取るのは木の仕事）
@@ -556,8 +613,9 @@ fn widest(cells: &[TextCell]) -> f64 {
     cells.iter().map(|c| c.stretch).fold(1.0, f64::max)
 }
 
-fn sides(cells: &[TextCell], d: &DomText) -> Sides {
-    if cells.iter().any(|c| c.rotate != 0.0) {
+fn sides(cells: &[TextCell], w: &Walked, d: &DomText) -> Sides {
+    let tiny = |s: &Span| s.from < s.to && s.size * cells[0].scale < 2.0;
+    if cells.iter().any(|c| c.rotate != 0.0) || w.spans.iter().any(tiny) {
         return Sides::Skipped;
     }
     let boxes = cells.iter().filter(|c| c.head && c.width > 0.0);
@@ -578,23 +636,27 @@ fn sides(cells: &[TextCell], d: &DomText) -> Sides {
 fn judge(fonts: &FontSet, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     let w = walk(&s.root);
     let cells = lay(fonts, s, &w, s.matrix)?;
-    let (v, at) = worst(&cells, &w, d);
+    let (v, at) = worst(&cells, &w, d, Look::Strict);
     // Chrome の位置は単精度なので（400 px で 3e-5）、`textLength` で伸ばすと、その倍率だけ誤差も広がる
     let near = NEAR.max(widest(&cells) * 2.5e-4);
-    if v < near {
-        return Ok(Verdict::Near(v, sides(&cells, d)));
-    }
     let read = lay(fonts, s, &w, s.matrix.map(chrome_number))?;
-    if worst(&read, &w, d).0 < near {
+    if v < near {
+        let found = [&cells, &read].map(|cells| sides(cells, &w, d));
+        return Ok(Verdict::Near(v, if matches!(found[0], Sides::Outside(_)) { found[1] } else { found[0] }));
+    }
+    if worst(&read, &w, d, Look::Strict).0 < near {
         return Ok(Verdict::Known(Reason::Matrix));
     }
     // 1 目盛りずつのずれより大きければ、別の理由がある
     let pieces = cells.iter().filter(|c| c.last).count() as f64;
-    let ticks = v < 2.0 * pieces * widest(&cells) / 64.0 / cells[0].scale + NEAR;
+    let ticks = |v: f64| v < 2.0 * pieces * widest(&cells) / 64.0 / cells[0].scale + NEAR;
     let tails = cells.iter().filter(|c| c.tail).count();
-    Ok(if ticks && (on_edge(&cells) || on_edge(&read)) {
+    let renumbered = renumbered(&cells).contains(&true);
+    Ok(if ticks(v) && (on_edge(&cells) || on_edge(&read)) {
         Verdict::Known(Reason::Edge)
-    } else if tails > 1 || (ticks && tails > 0) {
+    } else if renumbered && ticks(worst(&cells, &w, d, Look::Skip).0) {
+        Verdict::Known(Reason::Renumbered)
+    } else if tails > 1 || (tails > 0 && ticks(worst(&cells, &w, d, Look::Loose).0)) {
         Verdict::Known(Reason::Shifted)
     } else {
         Verdict::Bad(v, at)
@@ -670,8 +732,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut known: BTreeMap<Reason, usize> = BTreeMap::new();
     let (mut near, mut bad) = (0.0f64, Vec::new());
     let (mut same, mut wider, mut outside) = (0usize, 0usize, 0usize);
+    // 縮めた大文字の字が入る文：全部・合った数
+    let has_small = |s: &Sample| {
+        let w = walk(&s.root);
+        w.chars.iter().zip(&w.owners).any(|(c, &o)| c.is_ascii_lowercase() && w.spans[o as usize].small)
+    };
+    let mut small = [0usize; 2];
     for (s, d) in samples.iter().zip(&texts) {
-        match judge(&fonts, s, d)? {
+        let verdict = judge(&fonts, s, d)?;
+        if has_small(s) {
+            small[0] += 1;
+            small[1] += usize::from(matches!(verdict, Verdict::Near(..)));
+        }
+        match verdict {
             Verdict::Near(v, b) => {
                 near = near.max(v);
                 match b {
@@ -701,11 +774,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     left.sort_by_key(|b| b.0.svg().len());
     println!(
-        "文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・合わない {}。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
+        "文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・合わない {}。縮めた大文字の入る文は {}（そのうち合った {}）。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
         samples.len(),
         samples.iter().map(|s| walk(&s.root).chars.len()).sum::<usize>(),
         samples.len() - known.values().sum::<usize>() - left.len(),
-        left.len()
+        left.len(),
+        small[0],
+        small[1]
     );
     for (s, d, v, at) in left.iter().take(list) {
         let w = walk(&s.root);

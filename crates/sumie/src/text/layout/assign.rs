@@ -113,6 +113,7 @@ pub(crate) fn assign_places<'b>(
     for ((no, c), p) in (0..count).zip(chars.iter_mut()).zip(out.as_mut_slice()) {
         toll.step(budget)?;
         while open.last().is_some_and(|o| o.to <= no) {
+            budget.spend(cost::PLACE_CLOSE)?;
             open.pop();
         }
         while let Some(span) = spans.next_if(|s| s.chars.from <= no) {
