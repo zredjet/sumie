@@ -1301,7 +1301,7 @@ regenerate_renders`）が受け持つ。
 | `probe --set m5` | M5 の描き方を決める照らし（`tests/svg/m5-probe/`。絵は `local/decide/m5/`）。`--dir` で、好きなフォルダの SVG を 1 枚ずつ別の Chrome で描いて測り、`result.jsonl` に書く |
 | `compare-sumie --fonts` | 関門に書体を渡す：`none`（既定。前と同じ）・`system`（X2）・フォルダ（X1）。sumie・resvg・Chrome に同じ書体と総称の割り当てを渡し、Chrome には書体の指定を書き換えた写しを撮らせて、使った書体を DOM で確かめる（渡していない書体で描いたら誤り。resvg と違う書体なら要約に並べる）。書体と設定の印を `report.jsonl` の `fonts` に書き、写しは印の同じものだけを使う |
 
-**Chrome の置き方**（ADR-@@）：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。
+**Chrome の置き方**（ADR-236）：照合に使う Chrome は、ふだん使うブラウザーでなく Chrome for Testing（`com.google.chrome.for.testing`）。
 版は道具の定数 `oracle::CHROME_VERSION` で決め、本体のリポジトリの `local/chrome/<版>/chrome-mac-arm64/`（git の外。どの
 worktree からも同じ所）に、Google の配布元（`storage.googleapis.com/chrome-for-testing-public/<版>/mac-arm64/chrome-mac-arm64.zip`）の
 zip を展開して置く。出どころ・大きさ・SHA-256 は ADR と `local/chrome/README.md` に書く。置いた物がないか、`--version` の版が
