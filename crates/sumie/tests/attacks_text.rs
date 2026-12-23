@@ -136,7 +136,7 @@ const STOPS: [(&str, &str); 19] = [
 
 /// 頭打ちに当たらない爆弾が、それでも使う歩数（小さい版での下限。ふつうの書体なら 0 歩）。
 const STEPS: [(&str, u64); 5] = [
-    ("font-gsub-cluster-positions", 6000),
+    ("font-gsub-cluster-positions", 60),
     ("font-gpos-far-pairs", 6000),
     ("font-gsub-one-cluster", 6000),
     ("font-kern-wide", 700),
@@ -211,6 +211,7 @@ fn hostile_fonts_do_what_is_expected() {
 #[ignore = "大きい版（debug では長い）"]
 fn large_hostile_fonts_do_what_is_expected() {
     hit_their_marks(Size::Full);
+    have_the_sizes_they_say(Size::Full);
 }
 
 fn hit_their_marks(size: Size) {
@@ -279,6 +280,52 @@ fn hit_their_marks(size: Size) {
         }
         assert!(!seen.is_empty(), "{}", i.name);
     }
+}
+
+/// 頭打ちに当たらない爆弾も、説明に書いた大きさの中身を持つ：領域の数・まとまりの数・持つ字の範囲・text の指定。
+fn have_the_sizes_they_say(size: Size) {
+    let inputs = bombs(size);
+    let input = |name: &str| inputs.iter().find(|i| i.name == name).unwrap();
+    let shape = |name: &str, coords: &[i16]| {
+        let i = input(name);
+        let text = first_text(&i.svg);
+        let text = if text.contains('<') { "A" } else { text };
+        let features = [(*b"ccmp", 1, 0, false)];
+        let base = OtInput {
+            text,
+            scripts: &[*b"latn"],
+            langs: &[],
+            features: &features,
+            ranges: &[],
+            coords,
+            join_marks: true,
+            hide: false,
+        };
+        let mut clusters = Vec::new();
+        let done = ot_shape(&font_set(&i.fonts).unwrap(), 0, &base, &Never, &mut |g| clusters.push(g.cluster));
+        clusters.dedup();
+        (done, text.chars().count(), clusters.len())
+    };
+    let mut coords = [0; 64];
+    coords[0] = 8192;
+    assert_eq!(shape("font-var-regions", &coords).0.regions, size.of(2048, 64));
+    assert_eq!(shape("font-gsub-cluster-positions", &[]).1, size.of(6000, 60));
+    assert_eq!(shape("font-gsub-cluster-positions", &[]).2, 1);
+    for what in [" x=\"0 1 ", " rotate=\"0 1 ", " dx=\"0 1 ", " letter-spacing=\"1\"", " textLength=\"400\""] {
+        assert!(input("font-gsub-cluster-positions").svg.contains(what), "{what}");
+    }
+    let bold = ["font-weight=\"700\"", "font-style=\"italic\"", "stroke=\"red\""];
+    assert!(bold.iter().all(|a| input("font-cff-curves-bold").svg.contains(a)));
+    let set = |name: &str| font_set(&input(name).fonts).unwrap();
+    assert!(['A', '\u{ffff}', '\u{10ffff}'].iter().all(|&c| font_has(&set("font-cmap13-all"), 0, c)));
+    // 重なる区切り 8,000 個（小さい版は 200 個）。形 4 の区切りは 1 つ 8 バイト
+    let cmap = table_of(input("font-cmap4-overlap").fonts.first().unwrap(), b"cmap").unwrap();
+    assert!(cmap.len() >= size.of(64_000, 1600), "{}", cmap.len());
+}
+
+#[test]
+fn hostile_fonts_have_the_sizes_they_say() {
+    have_the_sizes_they_say(Size::Small);
 }
 
 /// 数の嘘は、本物の行も巻き込む：絵の表では、絵のない A まで「絵がある」（字の書体としては持たない字）になり、異体字の表では、本物の

@@ -25,7 +25,7 @@ pub enum Size {
 }
 
 impl Size {
-    fn of<T>(self, full: T, small: T) -> T {
+    pub fn of<T>(self, full: T, small: T) -> T {
         match self {
             Size::Full => full,
             Size::Small => small,
@@ -431,7 +431,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-spaces-1000000",
         "200×100・xml:space=\"preserve\" の空白 100 万字と、中身のない tspan 10 万個",
         Either,
-        "描くもののない字と区切りの手間（空白にも字形の幅がある・空の tspan は区切りを作らない）",
+        "描くもののない字と区切りの手間（空白にも字形の幅がある・空の tspan 10 万個は自分の区切りを持たない。それでも A と B は別の区切り：ADR-227 (4)）",
         document(200, 100, LATIN, "", &{
             let spaces = " ".repeat(size.of(1_000_000, 300));
             let empty = "<tspan/>".repeat(size.of(100_000, 50));

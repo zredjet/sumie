@@ -135,8 +135,8 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         (
             "one-cluster",
             "font-gsub-one-cluster",
-            "1 字を 16 の字形に増やし、同じまとまりの長い並びで合字を重ねる GSUB",
-            "まとまりを合わせる手間が 2 乗にならない",
+            "1 字を 16 の字形に増やし、増えた字形どうしで合字を重ねる GSUB（まとまりは 1 字のまま。字をまたぐのは font-gsub-cluster-positions）",
+            "増やすのと合字をくり返す歩数・同じまとまりの字形どうしの合字",
         ),
         (
             "wide-kern",
@@ -160,7 +160,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         Size::Small => hostile::SMALL.iter().find(|s| s.0 == name).expect("爆弾の名前").1,
     };
     let mut full = if size == Size::Full { hostile::bombs(1000) } else { Vec::new() };
-    let (mut short, mut plans, mut cluster) = (None, None, None);
+    let (mut short, mut plans) = (None, None);
     for (from, name, params, look) in NOTES {
         let mut all = if size == Size::Full { std::mem::take(&mut full) } else { hostile::bombs(sized(from)) };
         let at = all.iter().position(|b| b.0 == from).expect("爆弾の名前");
@@ -186,7 +186,6 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         match from {
             "doubling" => short = Some(font.clone()),
             "shared-features" => plans = Some(font.clone()),
-            "one-cluster" => cluster = Some(font.clone()),
             _ => {}
         }
         let params = format!("400×200・{count} 字の text 1 つ・{params}");
@@ -231,7 +230,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
     ));
     out.push(one(
         "font-gsub-plans-10000",
-        "400×200・1 字の text × 1 万（font-feature-settings の値がどれも違う）・font-gsub-shared-features と同じ書体",
+        "400×200・1 字の text × 1 万（font-feature-settings の札 2 つの値の組がどれも違う）・font-gsub-shared-features と同じ書体",
         Expect::Either,
         "当てはめの計画の手間（1 つが頭打ちまで） × 区切りの鍵の数",
         page("", &[]).replace(
@@ -239,30 +238,40 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             &format!(
                 "{}</svg>",
                 each(size.of(10_000, 5), |i| format!(
-                    "<text x=\"{}\" y=\"{}\" style=\"font-feature-settings:'ss01' {i}\">a</text>\n",
+                    "<text x=\"{}\" y=\"{}\" style=\"font-feature-settings:'ss01' {},'ss02' {}\">a</text>\n",
                     i % 40 * 10,
                     10 + i / 1000 * 20,
+                    // 値は下の 8 桁しか効かない（ADR-237 (6)）ので、2 つの札で分ける
+                    1 + i % 100,
+                    1 + i / 100,
                 ))
             ),
         ),
         plans.expect("shared-features の書体"),
     ));
+    // 同じ字の組を 1 つにする合字を重ねて、全部の字を 1 つのまとまりにする。`letter-spacing` で切れない feature（`ccmp`）に付ける
     let list = |f: &dyn Fn(usize) -> usize| each(length, |k| format!("{} ", f(k)));
+    let pair = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(1, vec![1])])])]);
+    let steps = size.of(13, 6);
+    let gsub = LayoutSpec::simple(&[(*b"ccmp", (0..steps).collect())], vec![pair; usize::from(steps)]);
+    let spec = Spec { gsub: Some(gsub), ..Spec::default() };
+    let font = spec.tables(short_font(&['a', 'b', 'c', 'd', 'e'], glyphs));
     let many = "a".repeat(length);
     let lines = [
-        format!("x=\"{}\" y=\"40\"", list(&|k| k % 400).trim_end()),
-        format!("rotate=\"{}\" y=\"80\"", list(&|k| k % 360).trim_end()),
-        "letter-spacing=\"1\" y=\"120\"".to_string(),
-        "textLength=\"400\" lengthAdjust=\"spacingAndGlyphs\" y=\"160\"".to_string(),
+        format!("x=\"{}\" y=\"30\"", list(&|k| k % 400).trim_end()),
+        format!("rotate=\"{}\" y=\"65\"", list(&|k| k % 360).trim_end()),
+        format!("dx=\"{}\" y=\"100\"", list(&|k| k % 2).trim_end()),
+        "letter-spacing=\"1\" y=\"135\"".to_string(),
+        "textLength=\"400\" lengthAdjust=\"spacingAndGlyphs\" y=\"170\"".to_string(),
     ];
     let lines = lines.iter().map(|a| format!("<text {a}>{many}</text>\n")).collect::<String>();
     out.push(one(
         "font-gsub-cluster-positions",
-        "400×200・6,000 字の text 4 つ（字ごとの x・字ごとの rotate・letter-spacing・textLength）・font-gsub-one-cluster と同じ書体",
+        "400×200・6,000 字の text 5 つ（字ごとの x・字ごとの rotate・字ごとの dx・letter-spacing・textLength）・組の合字を 13 段重ねて全部の字を 1 つのまとまりにする GSUB（ccmp）",
         Expect::Draw,
-        "まとまりの途中の字の位置を探す手間が 2 乗にならない",
+        "まとまりの途中の字の位置を探す手間と、まとまりを合わせる手間が 2 乗にならない（x の行は、合字をどの字の前でもほどく）",
         page("", &[]).replace("</svg>", &format!("{lines}</svg>")),
-        cluster.expect("one-cluster の書体"),
+        named(boxes(font, usize::from(glyphs))).build(),
     ));
     const STUCK: [(&str, &str, &str, &[u8; 4], &str); 6] = [
         ("stuck-morx", "font-morx-stuck", "同じ字形に留まり続ける morx の文脈の副表", b"morx", "歩数の頭打ち"),
@@ -412,7 +421,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         "font-glyf-flags",
         "400×200・旗のくり返しだけで 65,535 点を持つ（512 バイトの）字形・1 万字",
         Expect::Draw,
-        "点の数の上限の内の、中身の小さい字形の確保と手間",
+        "点の数の上限の内の、中身の小さい字形の確保と、輪郭を読む手間（全部の点が同じ所にあり、塗るものはない）",
         page("", &text("A")),
         lettered(1000, &[vec![], many(points)]).build(),
     ));
@@ -442,7 +451,7 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
             "font-gvar-heavy",
             "同じ字形の、組 15 個の gvar（差分の数の頭打ちのすぐ下）・太さ 900 の 1 万字",
             Expect::Either,
-            "可変の 1 字形の手間の上限の近く",
+            "可変の 1 字形の手間の上限の近く（全部の点が同じ所にあり、塗るものはない）",
         ),
     ] {
         let font = lettered(1000, &[vec![], many(points)]).table(b"fvar", fvar(&axis, &[]));
