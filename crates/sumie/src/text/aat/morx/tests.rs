@@ -654,18 +654,31 @@ fn steps_of_rearrangements_and_insertions() {
     assert_eq!([turned("ACB"), turned("ACCCCCB")], [6, 14]);
     // 挿す字形 1 つと、前に挿した所（初めは並びの頭）から挿す所までの字形 1 つ。動き出す字形（C）があれば、並びの字形 1 つと 64
     let row: &[u16] = &[0, 0, 0, 0, 1];
-    let put = |on: u16, count: u16| {
+    let put = |on: u16, count: u16, most: usize| {
         let m = machine(5, &[(on, 4)], &[row, row], &[(0, 0, &[N, N]), (0, count << 5, &[0, N])]);
-        insertion(&m, &[20; 3], ALL)
+        insertion(&m, &vec![20; most], ALL)
     };
     // 動き出す字形を探す 1〜5・写す 5 ＋ 64・遷移 6 のほか
-    let added = |count, text: &str, found: u64| steps(5, put(3, count), text) - (found + 5 + 64 + 6);
-    let quiet = steps(5, put(4, 1), "AAAAC") - 5;
+    let added = |count, text: &str, found: u64| steps(5, put(3, count, 3), text) - (found + 5 + 64 + 6);
+    let quiet = steps(5, put(4, 1, 3), "AAAAC") - 5;
     let all = [added(1, "CAAAA", 1), added(1, "AAAAC", 5), added(3, "AAAAC", 5), added(1, "CAAAC", 1)];
     assert_eq!(all.map(|n| n - quiet), [1, 1 + 4, 3 + 4, 2 + 3]);
     // 終わりから当てる副表では、終わりから探す
-    let back = |text: &str| steps(5 | DESCENDING, put(3, 1), text);
+    let back = |text: &str| steps(5 | DESCENDING, put(3, 1, 3), text);
     assert_eq!(back("CAAAA") - back("AAAAC"), 4 + 4);
+    // 合字の両端がもう前の字形のまとまりに入っていれば、外は見ない（C のあとに 20 を `count` 個挿し、C と 1 つ目の 20 を合わせる：まとめる
+    // 字形 2 つと、動き 2 つ）
+    let join = |count: u16, perform: u16| {
+        let start: &[u16] = &[0, 0, 0, 0, 1, 0];
+        let entries: [(u16, u16, &[u16]); 3] = [(0, 0, &[0]), (2, 0x8000, &[0]), (0, perform, &[0])];
+        let m = machine(6, &[(3, 4), (20, 5)], &[start, start, &[0, 0, 0, 0, 0, 2]], &entries);
+        let subtables = vec![(5, 1, put(3, count, 31)), (2, 1, ligature(&m, &[0, LAST], &[0; 32], &[22, 22], ALL))];
+        let font = letters(ALL).table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }])).build();
+        let (r, glyphs) = shape(font, &AatInput { text: "C", ..AatInput::default() });
+        assert_eq!(glyphs.len(), usize::from(count) + if perform & 0x2000 != 0 { 0 } else { 1 });
+        r.steps
+    };
+    assert_eq!([3, 30].map(|n| join(n, 0xa000) - join(n, 0x8000)), [4; 2]);
 }
 
 /// 終わりの印のあとに進んでから動かすと、動かす範囲の外でも、今の字形までが 1 つのまとまりになる。その先と、文の終わりの動きは、並びの
