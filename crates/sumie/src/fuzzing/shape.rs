@@ -290,9 +290,9 @@ fn broken(
             out.missing = out.missing.saturating_add(usize::from(g.flags & glyph_flags::MISSING != 0));
             out.shifted = out.shifted.saturating_add(usize::from(g.pos.x_offset != 0 || g.pos.y_offset != 0));
         }
-        // 1 字ずつ組む並びは、字ごとに頭打ちがある
+        // 1 字ずつ組む並びは、字ごとに頭打ちがある。1 字は、大文字に写して 3 字まで、それぞれ分解して 4 字まで（音節は字母 3 つまで）になる
         let each = usize::try_from(r.chars.to.saturating_sub(r.chars.from)).unwrap_or(usize::MAX);
-        if count > glyph_limit(1).saturating_mul(each) {
+        if count > glyph_limit(12).saturating_mul(each) {
             return Some("字形の数が、頭打ちを超えた");
         }
         // 付いた先が、隣の書体の側の字形（この並びにない）のこともある
