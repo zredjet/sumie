@@ -305,6 +305,32 @@ fn small_letters_far_from_the_origin_have_boxes() {
     assert!(b.x0 < 500_002.01 && b.x1 > 500_002.1 && b.y0 < 4_649_775.9 && b.y1 > 4_649_776.0, "{b:?}");
 }
 
+/// 輪になる filter は、文字の中の要素でも図形と同じに切る（輪のまま平らにする段へ渡さない）。`use` の中で受け継いだ値も同じ。
+#[test]
+fn filter_loops_through_letters_are_cut() {
+    let count = |body: &str| {
+        tree(&format!("<filter id='f'><feImage href='#t'/></filter><filter id='k'><feFlood/></filter>{body}"))
+            .ops
+            .as_slice()
+            .iter()
+            .filter(|o| o.kind == OP_FILTER_BEGIN)
+            .count()
+    };
+    for (letters, shapes) in [
+        ("<text id='t'>a<tspan F>b</tspan></text>", "<g id='t'><g F><rect width='9' height='9'/></g></g>"),
+        (
+            "<g id='t'><use href='#x' F/></g><defs><text id='x'>a<tspan filter='inherit'>b</tspan></text></defs>",
+            "<g id='t'><use href='#x' F/></g><defs><g id='x'><g filter='inherit'><rect width='9' height='9'/></g></g></defs>",
+        ),
+    ] {
+        for f in ["url(#f)", "url(#k)"] {
+            let with = |body: &str| count(&body.replace(" F", &format!(" filter='{f}'")));
+            assert_eq!(with(letters), with(shapes), "{f} {letters}");
+        }
+        assert_eq!(count(&letters.replace(" F", " filter='url(#f)'")), 0, "{letters}");
+    }
+}
+
 /// 箱の高さは、TrueType の書体では 1 em の 16.16 の固定小数に丸めてから大きさを掛け、画面の px で四捨五入する。CFF の書体では丸めない：
 /// ちょうど .5 になる所の向きが決まる（Chrome と同じ。Noto Sans は上 1.069・下 0.293、CFF の試験の書体は上 1・下 0.2）。
 #[test]

@@ -17,7 +17,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
 use crate::doc::refs::HIDDEN_SELF;
-use crate::doc::walk::{TextStart, WalkItem};
+use crate::doc::walk::{TextStart, WalkItem, filter_links};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
@@ -300,7 +300,11 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         budget.spend(cost::TEXT_ELEM)?;
         let specs = d.styles.of_in(self.item.shadow, node);
         let Some(outer) = self.out.styles.get(up.own_style as usize) else { return Ok(None) };
-        let c = compute(outer, specs, &self.ids.props, &self.bufs, &self.base, budget)?;
+        let mut c = compute(outer, specs, &self.ids.props, &self.bufs, &self.base, budget)?;
+        if c.filter.set != 0 {
+            // たどる段は `text` の中に降りないので、輪として取り除いた参照の印はここで入れる（`text` の中の要素は use の直の中身でない）
+            filter_links(d, node, false, &mut c.filter, budget)?;
+        }
         let contents = c.fx & FX_CONTENTS != 0;
         let hidden = d.refs.hidden.as_slice().get(node as usize).copied().unwrap_or(0) & HIDDEN_SELF != 0;
         // `display: contents` は `tspan` だけが中の字を残し、自分の条件も見ない（Chrome と同じ）

@@ -1150,7 +1150,7 @@ fn root_values(
 /// 受け継いだ値と、それをまた受け継いだ値は、中身の要素が辺を持たないので、use の側で見た印のまま（輪として切った use の filter
 /// を、`inherit` の中身が掛けない）。
 #[inline(never)]
-fn filter_links(
+pub(super) fn filter_links(
     d: &Document<'_>,
     node: u32,
     content: bool,
