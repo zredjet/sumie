@@ -136,8 +136,8 @@ impl<'b> TextItems<'b> {
         let mut run = 0usize;
         let edge = |run: usize| scripts.get(run).and_then(|r| usize::try_from(r.end).ok()).unwrap_or(usize::MAX);
         let script = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
-        // 今のまとまりの始まりと、そこで区切りを切るか
-        let (mut start, mut cut) = (0usize, true);
+        // 今のまとまりの始まり
+        let mut start = ClusterStart { at: 0, cut: true, fresh: true };
         let mut before = None::<u32>;
         for (i, c) in input.chars.iter().enumerate() {
             budget.spend(cost::ITEM_CHAR)?;
@@ -152,15 +152,15 @@ impl<'b> TextItems<'b> {
             let next_script = i >= edge(run);
             let splits = breaker.next(props(c.c)) || next_script;
             if splits && i > 0 {
-                work.add_cluster(start, i, script(run), cut)?;
-                (start, cut) = (i, !same || next_script || c.placed);
+                work.add_cluster(start, i, script(run))?;
+                start = ClusterStart { at: i, cut: !same || next_script || c.placed, fresh: !same };
             }
             if next_script {
                 run = run.saturating_add(1);
             }
         }
         if !input.chars.is_empty() {
-            work.add_cluster(start, input.chars.len(), script(run), cut)?;
+            work.add_cluster(start, input.chars.len(), script(run))?;
         }
         Ok(work.out)
     }
@@ -199,6 +199,17 @@ impl<'b> TextItems<'b> {
     }
 }
 
+/// まとまりの始まり。
+#[derive(Clone, Copy)]
+struct ClusterStart {
+    /// 初めの字の番号
+    at: usize,
+    /// ここで区切りを切る
+    cut: bool,
+    /// 値の組の続きの頭
+    fresh: bool,
+}
+
 /// 区切りを作る途中。
 struct Itemizer<'i, 'x, 'f, 's, 'b, F> {
     budget: &'b Budget<'b>,
@@ -213,11 +224,11 @@ struct Itemizer<'i, 'x, 'f, 's, 'b, F> {
 }
 
 impl<F: FnMut(FaceNo, Script, u32) -> Result<bool, Error>> Itemizer<'_, '_, '_, '_, '_, F> {
-    /// まとまり `from..to` の書体を選び、前の区切りに続けるか、新しい区切りにする（`cut` なら、いつも新しく）。
-    fn add_cluster(&mut self, from: usize, to: usize, script: Script, cut: bool) -> Result<(), Error> {
+    /// まとまり `start.at..to` の書体を選び、前の区切りに続けるか、新しい区切りにする。
+    fn add_cluster(&mut self, start: ClusterStart, to: usize, script: Script) -> Result<(), Error> {
         let budget = self.budget;
         budget.spend(cost::ITEM)?;
-        let chars = self.input.chars.get(from..to).unwrap_or(&[]);
+        let chars = self.input.chars.get(start.at..to).unwrap_or(&[]);
         // 番号の外れた字（入力の誤り）は、区切りに入れない
         let Some((first, style)) = chars.first().and_then(|c| Some((c, self.input.style(c.style)?))) else {
             return Ok(());
@@ -243,8 +254,10 @@ impl<F: FnMut(FaceNo, Script, u32) -> Result<bool, Error>> Itemizer<'_, '_, '_, 
         let mut how = Treat { upper: false, small: false };
         let synthetic = style.synth_caps && !matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
-        let range = TextRange { from: number(from)?, to: number(to)? };
-        if synthetic && !(self.has_caps)(pick.face, script, first.style)? {
+        let range = TextRange { from: number(start.at)?, to: number(to)? };
+        // 結合の記号は基の字の扱いに従う。基の字のない、値の組の頭の記号は、そのままの大きさ
+        let alone = start.fresh && props(first.c).ccc() != 0;
+        if synthetic && !alone && !(self.has_caps)(pick.face, script, first.style)? {
             how = treat(style.caps, changes(first.c, CaseLang::of(self.input.lang(style))));
             if let Some(cased) = self.out.cased.as_ref().filter(|_| how.upper) {
                 self.buffer.clear();
@@ -265,7 +278,7 @@ impl<F: FnMut(FaceNo, Script, u32) -> Result<bool, Error>> Itemizer<'_, '_, '_, 
             marks: pick.missing == Missing::Marks,
             pad: [0; 2],
         })?;
-        if !cut
+        if !start.cut
             && let Some(item) = self.out.items.last_mut()
             && item.face == pick.face
             && item.upper == how.upper

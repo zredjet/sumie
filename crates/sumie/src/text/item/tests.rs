@@ -202,6 +202,20 @@ fn small_capitals() {
         ];
         assert_eq!(got, want);
     });
+    // 基の字のない、値の組の頭の記号は縮めない（結合クラスが 0 の記号は、ふつうの字と同じ。Chrome 159）
+    for caps in [CapsVariant::AllSmallCaps, CapsVariant::Unicase] {
+        let mut doc = Doc::default();
+        let (plain, s) = (doc.style(&["Main"], "", |_| {}), doc.style(&["Main"], "", |s| s.caps = caps));
+        doc.text(s, "\u{301}\u{323}1");
+        doc.text(plain, "1");
+        doc.text(s, "\u{301}1\u{301}");
+        doc.text(plain, "1");
+        doc.text(s, "\u{fe0f}\u{301}\u{ad}\u{301}");
+        assert_eq!(
+            show(&doc, &fonts()),
+            "0:\u{301}\u{323}|0~:1|0:1|0:\u{301}|0~:1\u{301}|0:1|0~:\u{fe0f}\u{301}\u{ad}\u{301}"
+        );
+    }
     // `font-synthesis` が許さなければ、そのまま
     let mut doc = Doc::default();
     let s = doc.style(&["Main"], "", |s| (s.caps, s.synth_caps) = (CapsVariant::SmallCaps, false));

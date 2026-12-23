@@ -614,7 +614,12 @@ fn check_items<'b>(
         let mut pick = selector.pick(&font, chars.as_slice())?;
         let lang = CaseLang::of(input.lang(style));
         let changes = upper(first.c, lang).as_slice() != [first.c];
-        let own = style.synth_caps && !pretend_caps(pick.face, script);
+        // 値の組の続きの頭にある結合の記号は、従う字がないので替えない
+        let run_head = match last {
+            Some((before, ..)) => !same_style(before, start)?,
+            None => true,
+        };
+        let own = style.synth_caps && !pretend_caps(pick.face, script) && !(run_head && props(first.c).ccc() > 0);
         // （大文字に写す、縮める）
         let (big, small) = match style.caps {
             CapsVariant::SmallCaps | CapsVariant::PetiteCaps if own => (changes, changes),
