@@ -1766,13 +1766,13 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 （大きい版は `--ignored`）。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
 `index.jsonl` の `params`・`expect`・`look` に書く。書体の爆弾は、渡す書体を `local/heavy/fonts/<名前>/` に並べる（`index.jsonl` の
 `fonts`。記録したダイジェスト（`DIGESTS`）は SVG と書体の全部から、`index.jsonl` の `blake3` は SVG だけから）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る（`bench` は一覧の
-`fonts` を自分で使い、SVG か書体が一覧と違う入力や古い作り手の入力は測らずに誤りにする。`bench-sumie` は、一覧と違う書体を渡すと知らせる）。resvg との比（NFR-07）は
+`fonts` を自分で使い、SVG か書体が一覧と違う入力や古い作り手の入力は測らずに誤りにする。`bench-sumie` は、それらと、別のフォルダの書体を渡したときに、知らせてから測る）。resvg との比（NFR-07）は
 `bench --root local/heavy --filter text-bench- --without mixed,aat --fonts tests/fonts/resvg` と、`bench-sumie` に同じファイルと同じ `--fonts` で取る
 （総称と「指定がないときの書体」は、どちらも文字の関門の割り当て。`bench` の結果の `used` に、resvg が使った書体の名前を書く。`fonts_used` が 0 なら、字を描いていない）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
 **`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、名指しの書体がないので Noto Serif で描き、誤りにもならない）。
 `text-bench-mixed` は sumie だけの計測に使い、resvg との比（NFR-07）には入れない（resvg は家の並びの
 とおりには書体を引かず、システムの書体では Songti でなく Apple SD Gothic Neo などで描く）。`--small` の版は同じ名前なので別のフォルダに出し、`params` の頭に「小さい版」と書く。
-resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも約 20 秒かかるか終わらず（`bench` の `--timeout` で切る）、`text-extreme-numbers` では panic する：
+resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さい版でも約 20 秒かかるか終わらず（`bench` の `--timeout` で切る）、`text-extreme-numbers` を試験の書体で描くと panic する：
 
 | 名前 | 中身 | 見込み |
 |---|---|---|

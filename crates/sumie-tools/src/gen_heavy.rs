@@ -247,11 +247,18 @@ pub fn is_current(line: &Line, svg: &[u8], file: &Path) -> Result<bool, String> 
     Ok(known && made == Some(digest(svg, &fonts).as_str()))
 }
 
-/// `gen-heavy` の書体の爆弾に、一覧と違う書体を渡そうとしていれば、その説明（[`crate::bench_sumie`] が知らせる）。
-pub fn other_fonts(file: &Path, from: &str) -> Option<String> {
+/// `gen-heavy` の入力が一覧と違えば、その説明（[`crate::bench_sumie`] が知らせる）：SVG か書体が今の作り手の作るものと違う・書体の爆弾に
+/// 別のフォルダの書体を渡している。
+pub fn differs(file: &Path, svg: &[u8], from: &str) -> Option<String> {
     let index = std::fs::read_to_string(file.with_file_name("index.jsonl")).ok()?;
     let name = file.file_name()?.to_str()?;
     let line = index.lines().filter_map(|l| Line::parse(l).ok()).find(|l| l.get_str("path") == Some(name))?;
+    if line.get_str("source") != Some("gen-heavy") {
+        return None;
+    }
+    if !is_current(&line, svg, file).unwrap_or(false) {
+        return Some(format!("{} か、その書体は、今の作り手の作るものと違う", file.display()));
+    }
     let own = file.with_file_name(line.get_str("fonts")?);
     let same = std::fs::canonicalize(from).ok().is_some_and(|f| std::fs::canonicalize(&own).ok() == Some(f));
     (!same).then(|| format!("{} は {} の書体で測る入力（いまは --fonts {from}）", file.display(), own.display()))
@@ -733,6 +740,40 @@ mod tests {
         write_fonts(&dir, "x", &fonts[..1]).unwrap();
         assert!(!current(b"<svg/>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一覧と違う SVG・書体と、別のフォルダの書体を知らせる。`gen-heavy` のものでない一覧は見ない。
+    #[test]
+    fn changed_inputs_are_told() {
+        let dir = std::env::temp_dir().join(format!("sumie-heavy-differs-{}", std::process::id()));
+        let fonts = [b"one".to_vec()];
+        let folder = write_fonts(&dir, "x", &fonts).unwrap();
+        let (file, own) = (dir.join("x.svg"), dir.join(&folder));
+        let index = |source: &str| {
+            let line = Line::new().str("path", "x.svg").str("source", source).str("params", SMALL);
+            let line = line.str("made", digest(b"<svg/>", &fonts)).str("fonts", folder.as_str());
+            std::fs::write(dir.join("index.jsonl"), line.to_json()).unwrap();
+        };
+        let told = |svg: &[u8], from: &Path| differs(&file, svg, from.to_str().unwrap());
+        index("gen-heavy");
+        assert_eq!(told(b"<svg/>", &own), None);
+        assert!(told(b"<svg/>", &dir).unwrap().contains("--fonts"));
+        assert!(told(b"<svg />", &own).unwrap().contains("作り手"));
+        std::fs::write(own.join("000.ttf"), b"one!").unwrap();
+        assert!(told(b"<svg/>", &own).unwrap().contains("作り手"));
+        index("w3c");
+        assert_eq!(told(b"<svg />", &dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
+    const SMALL_DIGEST: &str = "baa8ff84e18e5c1476e826366110e9e79a8eddde26c378bddd2b0b441c986efa";
+
+    #[test]
+    fn small_versions_are_fixed() {
+        let line = |i: Input| format!("{} {}\n", i.name, digest(i.svg.as_bytes(), &i.fonts));
+        let all = digest(texts(Size::Small).into_iter().map(line).collect::<String>().as_bytes(), &[]);
+        assert_eq!(all, SMALL_DIGEST, "小さい版が変わった（作り方を変えたなら、弱くなっていないかを見て直す）");
     }
 
     #[test]

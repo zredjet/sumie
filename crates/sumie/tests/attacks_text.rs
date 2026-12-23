@@ -65,13 +65,13 @@ fn every_text_input_is_refused_until_text_is_drawn() {
     });
 }
 
-/// 飛ばす理由と、残る書体の数。
-#[test]
-fn hostile_faces_are_skipped_one_by_one() {
-    let inputs = bombs(Size::Small);
+/// 飛ばす理由と、残る書体の数（理由の `TooComplex` は、長さで止まっても歩数で止まっても同じ）。
+fn faces_are_skipped(size: Size) {
+    let inputs = bombs(size);
+    let ranges = size.of(&[SkipReason::TooComplex; 2][..], &[SkipReason::TooComplex]);
     for (name, faces, reasons) in [
         ("font-cmap4-overlap", 2, &[][..]),
-        ("font-cmap12-ranges", 1, &[SkipReason::TooComplex]),
+        ("font-cmap12-ranges", 1, ranges),
         ("font-name-records", 1, &[SkipReason::TooComplex]),
         ("font-name-same", 1, &[SkipReason::TooComplex]),
         ("font-name-many", 1, &[SkipReason::TooComplex]),
@@ -85,7 +85,18 @@ fn hostile_faces_are_skipped_one_by_one() {
     let set = font_set(&inputs.iter().find(|i| i.name == "font-ttc-truncated").unwrap().fonts).unwrap();
     assert!(set.faces().len() >= 2);
     let broken = set.report().skipped().filter(|s| s.reason == SkipReason::BrokenFace).count();
-    assert!(set.faces().len() + broken == 256 && broken > 200, "{broken}");
+    assert!(set.faces().len().checked_add(broken) == Some(256) && broken > 200, "{broken}");
+}
+
+#[test]
+fn hostile_faces_are_skipped_one_by_one() {
+    faces_are_skipped(Size::Small);
+}
+
+#[test]
+#[ignore = "大きい版（debug では長い）"]
+fn hostile_faces_are_skipped_one_by_one_at_full_size() {
+    faces_are_skipped(Size::Full);
 }
 
 /// 入れ子の tspan が既定の深さの上限（1,024）を超えれば、読む段が断る。

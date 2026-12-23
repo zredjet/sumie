@@ -129,9 +129,24 @@ fn run_child(exe: &Path, file: &Path, repeat: u32, fonts: &str, timeout: Duratio
         .arg(file)
         .args(["--repeat", &repeat.to_string(), "--fonts", fonts])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    // 誤りの出力は、子が詰まらないように別のスレッドで読む
+    let told = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut b = Vec::new();
+            let _ = e.read_to_end(&mut b);
+            String::from_utf8_lossy(&b)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    });
     let start = Instant::now();
     loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
@@ -141,7 +156,8 @@ fn run_child(exe: &Path, file: &Path, repeat: u32, fonts: &str, timeout: Duratio
                 let _ = o.read_to_string(&mut s);
             }
             if !st.success() {
-                return Ok(Line::new().str("error", format!("子が終わった：{st}")).to_json());
+                let why = told.and_then(|t| t.join().ok()).unwrap_or_default();
+                return Ok(Line::new().str("error", format!("子が終わった：{st}：{why}")).to_json());
             }
             return Ok(s.trim().to_string());
         }
@@ -237,9 +253,9 @@ mod tests {
             let _ = Command::new("chmod").arg("+x").arg(&p).status();
             p
         };
-        let fail = script("fail.sh", "exit 3");
+        let fail = script("fail.sh", "echo 書体がない >&2; exit 3");
         let r = run_child(&fail, Path::new("x.svg"), 1, "none", Duration::from_secs(60)).unwrap();
-        assert!(Line::parse(&r).unwrap().get_str("error").is_some(), "{r}");
+        assert!(Line::parse(&r).unwrap().get_str("error").is_some_and(|e| e.contains("3：書体がない")), "{r}");
         let slow = script("slow.sh", "sleep 5");
         let r = run_child(&slow, Path::new("x.svg"), 1, "none", Duration::from_millis(300)).unwrap();
         assert_eq!(Line::parse(&r).unwrap().get_bool("timeout"), Some(true), "{r}");

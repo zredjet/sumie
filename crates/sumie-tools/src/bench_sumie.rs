@@ -113,7 +113,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     for f in files {
         let svg = std::fs::read(f).map_err(|e| format!("{f}：{e}"))?;
-        if let Some(note) = crate::gen_heavy::other_fonts(std::path::Path::new(f), from) {
+        if let Some(note) = crate::gen_heavy::differs(std::path::Path::new(f), &svg, from) {
             eprintln!("注意：{note}");
         }
         let mut l = Line::new().str("file", f.as_str());
