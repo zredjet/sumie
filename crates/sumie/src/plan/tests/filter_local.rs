@@ -336,6 +336,47 @@ fn the_box_of_the_content_keeps_the_room_for_corners() {
     assert_eq!(at(thin), at(whole));
     let [x0, y0, x1, y1] = at(whole);
     assert_eq!([x1 - x0, y1 - y0], [50, 36]);
+    // 裏返しと 90° の回しは、箱の辺を入れ替えて写す
+    let turned = |t: &str| tight_of(LEAN, MERGE, &format!("<g transform=\"{t}\">{PLATE}</g>"));
+    assert_eq!(turned("scale(-1 1)"), [-34, 7, -10, 24]);
+    assert_eq!(turned("scale(1 -1)"), [10, -24, 34, -7]);
+    assert_eq!(turned("matrix(0 1 -1 0 0 0)"), [-24, 10, -7, 34]);
+    // 大きさが 0 に丸まるまで縮めた中身と、幾何の箱の外へ出た中身は絵のない箱。箱より広い中身は部分領域まで
+    assert_eq!(turned("scale(1e-30)"), [none.x0, none.y0, none.x1, none.y1]);
+    assert_eq!(turned("scale(1e30)"), [none.x0, none.y0, none.x1, none.y1]);
+    assert_eq!(turned("scale(1e30) translate(-20 -15)"), ALL);
+}
+
+/// 中身の箱は、節の変形と利用者の座標がどれだけ大きくても小さくても（割り算の商が ∞ や NaN になっても）、幾何の箱の内の、裏返らない箱
+/// になる。
+#[test]
+fn the_box_of_the_content_stays_in_order_under_extreme_frames() {
+    let src = doc64("", "<path d=\"M10 7H34V24H-10Z\" stroke=\"#000\" stroke-width=\"4\"/>");
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let tree = d.build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+    let n = &tree.nodes.as_slice()[0];
+    let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let g = crate::filter::GEOM;
+    let sizes = [f64::from_bits(1), f64::MIN_POSITIVE, 1e-300, 1e-160, 1e-9, 1.0, 1e9, 1e160, 1e300, f64::MAX];
+    let mut lost = 0;
+    for kx in sizes {
+        for ky in sizes {
+            for a in sizes {
+                for (c, e) in [(0.0, 0.0), (a, -a), (-a, f64::MAX), (1.0, f64::MIN)] {
+                    for s in [1.0, -1.0] {
+                        let t = Transform { a: s * a, b: c, c: -c, d: a, e, f: -e };
+                        let user = Transform { a: kx, b: 0.0, c: 0.0, d: ky, e: -e, f: e };
+                        let r = ink_box(n, tree.path(n), &t, &user, &b).unwrap();
+                        assert!(g.x0 <= r.x0 && r.x0 <= r.x1 && r.x1 <= g.x1, "{r:?} {t:?} {user:?}");
+                        assert!(g.y0 <= r.y0 && r.y0 <= r.y1 && r.y1 <= g.y1, "{r:?} {t:?} {user:?}");
+                        lost += usize::from(!(a / kx).is_finite());
+                    }
+                }
+            }
+        }
+    }
+    // 商があふれる組も本当に通っている
+    assert!(lost > 500, "{lost}");
 }
 
 /// 最後の値の箱（`light::last_box`）：中身の箱を前向きに運ぶ。最後の出力が中身からはみ出せば、中身の絵もそこまで広がる（ずらし・
