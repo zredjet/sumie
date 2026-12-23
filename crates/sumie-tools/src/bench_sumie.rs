@@ -137,6 +137,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let be = match doc.estimate_build(&input.resources, &sumie::Never) {
             Ok(e) => e,
             Err(e) => {
+                if let sumie::Error::Limit(le) = &e {
+                    l = l.int("build_needed", le.needed);
+                }
                 println!("{}", l.str("refused", format!("estimate_build：{e:?}")).to_json());
                 continue;
             }
@@ -151,6 +154,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
         l = l
             .int("build_work", be.work)
+            .int("build_peak", be.peak_bytes)
+            .int("build_held", be.result_bytes)
             .str("build_ms", format!("{build_ms:.3}"))
             .str("build_ns_per_unit", format!("{:.3}", build_ms * 1e6 / be.work.max(1) as f64));
         let ropts = sumie::RenderOptions { scale, ..sumie::RenderOptions::DEFAULT };
