@@ -431,6 +431,10 @@ pub(crate) struct FontSelector<'a, 'b> {
     far: Memo<'b, u32>,
     /// 家の中の照合の答え
     matched: Memo<'b, u32>,
+    /// [`FontSelector::pick_by`] の、`font-family` の並びの答え
+    turned: Memo<'b, u32>,
+    /// [`FontSelector::listed`] の答え
+    listed: Memo<'b, u32>,
 }
 
 impl<'a, 'b> FontSelector<'a, 'b> {
@@ -453,6 +457,8 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             near: Memo::new(budget),
             far: Memo::new(budget),
             matched: Memo::new(budget),
+            turned: Memo::new(budget),
+            listed: Memo::new(budget),
         }
     }
 
@@ -523,6 +529,137 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             return Ok(Pick { face, substitute, missing: Missing::Marks });
         }
         Ok(Pick { face: font.main, substitute: false, missing: Missing::Base })
+    }
+
+    /// 書体によって見る字が違うまとまりを描く書体：`turns` が偽の書体は `plain`、真の書体は `cased` を持つかで選ぶ（小型の大文字。Chrome 159 は、
+    /// 並びの書体を前から 1 つずつ、その書体の描き方で試す）。`tag` は `turns` の答えを決めるもの（`tag` と書体が同じなら、答えも同じ）。
+    ///
+    /// 代わりの書体は、`plain` で探す。見つけた書体の `turns` が真なら、`cased` も持つときだけ、それ。なければ `cased` で探し、`turns` が真のものだけを使う。
+    pub(crate) fn pick_by(
+        &mut self,
+        font: &Font,
+        [plain, cased]: [&[char]; 2],
+        tag: u32,
+        mut turns: impl FnMut(FaceNo) -> Result<bool, Error>,
+    ) -> Result<Pick, Error> {
+        if let [c] = if turns(font.main)? { cased } else { plain }
+            && self.set.record(font.main).is_some_and(usable)
+            && self.set.has(self.budget, font.main, *c)?
+        {
+            return Ok(Pick { face: font.main, missing: Missing::Nothing });
+        }
+        let rows = [self.cluster(plain)?, self.cluster(cased)?];
+        for (round, missing) in
+            [(Round::Variant, Missing::Nothing), (Round::Whole, Missing::Nothing), (Round::Base, Missing::Marks)]
+        {
+            if let Some(face) = self.search_by(font, &rows, round, tag, &mut turns)? {
+                return Ok(Pick { face, missing });
+            }
+        }
+        Ok(Pick { face: font.main, missing: Missing::Base })
+    }
+
+    /// [`FontSelector::pick_by`] の 1 回り。
+    fn search_by(
+        &mut self,
+        font: &Font,
+        rows: &[(u32, ClusterRow); 2],
+        round: Round,
+        tag: u32,
+        turns: &mut impl FnMut(FaceNo) -> Result<bool, Error>,
+    ) -> Result<Option<FaceNo>, Error> {
+        // 組のないまとまりに 1 回り目はなく、要る字が 1 つなら、基の字で探しても同じ
+        let asks = |row: &ClusterRow| match round {
+            Round::Variant => row.pair[0] != NONE,
+            Round::Whole => true,
+            Round::Base => row.whole.n > 1,
+        };
+        let [plain, cased] = rows;
+        if !asks(&plain.1) && !asks(&cased.1) {
+            return Ok(None);
+        }
+        let ([weight, stretch, lean], main) = (font.want.words(), font.main.0);
+        let key = [plain.0, cased.0, round as u32, font.list, main, weight, stretch, lean, tag];
+        let own = match self.turned.get(&key)? {
+            Some(face) => face,
+            None => {
+                let mut answer = NONE;
+                for k in 0..self.listed_count(font) {
+                    let Some(face) = self.listed_face(font, k)? else { continue };
+                    let (_, row) = if turns(face)? { cased } else { plain };
+                    if asks(row)
+                        && let Some(r) = self.set.record(face)
+                        && self.holds(face, r, row, round)?
+                    {
+                        answer = face.0;
+                        break;
+                    }
+                }
+                self.turned.put(answer)?;
+                answer
+            }
+        };
+        if own != NONE {
+            return Ok(Some(FaceNo(own)));
+        }
+        // 並びの後ろだけを探す（主な書体は、上で見ている）
+        let list = self.list(Families { names: &[], ends: &[] })?;
+        let rest = Font { main: FaceNo(NONE), list, ..*font };
+        for (turned, (no, row)) in [(false, plain), (true, cased)] {
+            if asks(row)
+                && let Some(face) = self.search(&rest, *no, row, round)?
+            {
+                let fits = match (turns(face)?, self.set.record(face)) {
+                    (true, Some(r)) if !turned => asks(&cased.1) && self.holds(face, r, &cased.1, round)?,
+                    (turns, _) => turns == turned,
+                };
+                if fits {
+                    return Ok(Some(face));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `font-family` の並びの家の数（どれも当たらなければ、主な書体だけの並びとみるので 1）。
+    fn listed_count(&self, font: &Font) -> usize {
+        self.hits_of(font.list).of(self.hits.as_slice()).len().max(1)
+    }
+
+    /// `font-family` の並びの、`k` 番目に当たった家で選ぶ書体。
+    fn listed_face(&mut self, font: &Font, k: usize) -> Result<Option<FaceNo>, Error> {
+        self.budget.spend(cost::TRY_FACE)?;
+        let hits = self.hits_of(font.list).of(self.hits.as_slice());
+        if hits.is_empty() {
+            return Ok(Some(font.main).filter(|&main| self.set.record(main).is_some_and(usable)));
+        }
+        let Some(place) = hits.get(k).map(|hit| hit.place(self.set, &font.want)) else { return Ok(None) };
+        self.matching(NONE, Round::Whole, Found { place, substitute: false, pad: [0; 3] }, &font.want)
+    }
+
+    /// `font-family` の並びの書体（当たった家ごとに 1 つ。主な書体が 0 番）のうち、`test` が真の、最初のものの順。なければ `None`。`tag` は
+    /// `test` の答えを決めるもの。
+    pub(crate) fn listed(
+        &mut self,
+        font: &Font,
+        tag: [u32; 2],
+        mut test: impl FnMut(FaceNo) -> Result<bool, Error>,
+    ) -> Result<Option<u32>, Error> {
+        let ([weight, stretch, lean], [a, b]) = (font.want.words(), tag);
+        if let Some(no) = self.listed.get(&[font.list, font.main.0, weight, stretch, lean, a, b])? {
+            return Ok((no != NONE).then_some(no));
+        }
+        let mut found = None;
+        for (no, k) in (0u32..).zip(0..self.listed_count(font)) {
+            if let Some(face) = self.listed_face(font, k)?
+                && test(face)?
+            {
+                found = Some(no);
+                break;
+            }
+        }
+        self.listed.put(found.unwrap_or(NONE))?;
+        Ok(found)
     }
 
     /// 名前の並びを解いた番号（同じ並びは 1 度だけ解く）。同じ当たりは 1 度だけ残す。
