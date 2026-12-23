@@ -58,7 +58,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   oracle chrome <in.svg> <out.png> [--fonts system|<dir>]                Chrome のヘッドレスで描く（大きさは resvg と同じ。<dir> の書体は
                                                                          文字の関門と同じように注ぎ込む）
   dom <in.svg>… [--props 名,名[,@spans]] [--chars]                       Chrome の DOM の測り（字の数・位置・箱・計算した値・使った書体）を JSON の行で出す
-  shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against harfrust|hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb] [--against-direction 向き]
+  shape-diff [--fonts system|<dir>] [--filter 名の一部] [--random N] [--seed N] [--against harfrust|hb|sumie] [--method auto|ot|aat] [--jobs N] [--out <file>] [--text 文 | --texts <行ごとの文>] [--base harfrust|hb] [--all-faces] [--direction auto|ltr|rtl|ttb] [--against-direction 向き]
                                                                          正（harfrust か手元の hb-shape）と、字形の番号・まとまり・送り・ずれを照らす（m5-plan.md §5.3）
   ot-diff [--count N] [--seed N] [--jobs N] [--gsub 型,…] [--gpos 型,…] [--kern] [--show N] [--save <dir>] [--against hb|harfrust [--confirm]] [--direction ltr|rtl|ttb] [--own sumie|harfrust|hb] [--against-direction 向き]
                                                                          乱数の GDEF・GSUB・GPOS・kern の書体で、手元の hb-shape（か harfrust）と照らす

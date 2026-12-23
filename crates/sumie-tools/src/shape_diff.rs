@@ -268,6 +268,9 @@ pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec
     Ok(out)
 }
 
+/// sumie がまだ組まない文（M6）の印。比べずに数える。
+const LATER: Shaped = Shaped { glyph: u32::MAX, cluster: 0, advance: [0; 2], offset: [0; 2] };
+
 /// sumie の組版（`fuzzing::shape_run`）。方式を選べる。登録で飛ばす書体は扱わない。
 pub struct Sumie {
     pub method: ShapeMethod,
@@ -322,6 +325,8 @@ impl Engine for Sumie {
             };
             match shaped {
                 Ok(true) => Ok(out),
+                // 右から左の字と、`morx` の並べ替えは M6
+                Err(sumie::Error::Unsupported(_)) if self.method == ShapeMethod::Auto => Ok(vec![LATER]),
                 Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めないか、組版の頭打ちに当たった", self.method)),
                 Err(e) => Err(format!("sumie の組版：{e:?}")),
             }
@@ -536,7 +541,7 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
 /// 書体 1 つの入力：文と乱数の並び（`ot` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
 fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod, direction: Direction) -> Vec<Input> {
     let map = font.charmap();
-    let (plain, marked) = (method != ShapeMethod::Auto, method == ShapeMethod::OpenType);
+    let (plain, marked) = (method != ShapeMethod::Auto, method != ShapeMethod::Aat);
     let extra = extra_ranges(method, direction, font.table_data(Tag::new(b"morx")).is_some());
     let fits = |c: char| !plain || is_plain(c) || extra.iter().any(|r| (r.0..=r.1).contains(&(c as u32)));
     let more = if direction == Direction::Rtl { RTL_SAMPLES } else { &[] };
@@ -627,6 +632,8 @@ struct Plan<'a> {
     text: Option<&'a str>,
     /// 正と相手の向き（ふだんは同じ）
     directions: [Direction; 2],
+    /// 入力を作らずに、このファイルの行ごとの文を組む
+    lines: Option<&'a [String]>,
 }
 
 fn one(job: &Job, plan: &Plan<'_>) -> Done {
@@ -661,9 +668,8 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
 }
 
 fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Done {
-    let marked = plan.method == ShapeMethod::OpenType;
     // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（H が作る。ここでは送りまでを比べる）
-    let unplaced = marked && font.table_data(Tag::new(b"GPOS")).is_none();
+    let unplaced = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_none();
     // AAT の方式で `kerx` がなければ、本家は GDEF の記号の字形（ArialMT の U+02DE など）の送りを 0 にして、形の大きさから置く（H が作る）
     let aat = plan.method == ShapeMethod::Aat && font.table_data(Tag::new(b"kerx")).is_none();
     let classes = if aat { glyph_classes(font) } else { Vec::new() };
@@ -675,9 +681,11 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         };
         all.iter().map(one).collect()
     };
-    let inputs = match plan.text {
-        Some(t) => vec![Input { text: t.into(), ..Input::default() }],
-        None => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0]),
+    let line = |t: &str| Input { text: t.into(), ..Input::default() };
+    let inputs = match (plan.text, plan.lines) {
+        (Some(t), _) => vec![line(t)],
+        (None, Some(all)) => all.iter().map(|t| line(t)).collect(),
+        (None, None) => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0]),
     };
     let shaped = |e: &dyn Engine, direction: Direction| {
         let inputs: Vec<Input> = inputs.iter().map(|i| Input { direction, ..i.clone() }).collect();
@@ -694,7 +702,8 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         }
     }
     let mut bad = Vec::new();
-    for ((input, a), b) in inputs.iter().zip(&a).zip(&b) {
+    let later = b.iter().filter(|b| b.as_slice() == [LATER]).count();
+    for ((input, a), b) in inputs.iter().zip(&a).zip(&b).filter(|(_, b)| b.as_slice() != [LATER]) {
         if let Some(kind) = difference(&seen(a), &seen(b)) {
             let features: Vec<String> = input.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
             let line = Line::new()
@@ -709,7 +718,10 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
             bad.push((kind, line.to_json()));
         }
     }
-    Ok((name, Some(inputs.len()), bad))
+    if later > 0 {
+        println!("{name}：{later} / {} は M6 の分なので組まない", inputs.len());
+    }
+    Ok((name, Some(inputs.len() - later), bad))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -726,6 +738,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--out",
             "--jobs",
             "--text",
+            "--texts",
             "--base",
             "--direction",
             "--against-direction",
@@ -772,6 +785,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             names[0]
         ));
     }
+    let lines = match arg(args, "--texts") {
+        Some(p) => {
+            let all = std::fs::read_to_string(p).map_err(|e| format!("{p}：{e}"))?;
+            Some(all.lines().map(String::from).collect::<Vec<_>>())
+        }
+        None => None,
+    };
     let plan = Plan {
         hb_reads_copy: method != ShapeMethod::Auto && arg(args, "--base") == Some("hb"),
         base,
@@ -782,6 +802,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         other,
         text: arg(args, "--text"),
         directions,
+        lines: lines.as_deref(),
     };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
