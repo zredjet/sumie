@@ -185,7 +185,8 @@ impl WebFace {
         }
     }
 
-    fn css(&self) -> String {
+    /// `@font-face` の規則。
+    pub fn css(&self) -> String {
         format!(
             "@font-face{{font-family:{};src:url(data:font/ttf;base64,{});{}}}",
             css_string(&self.family),

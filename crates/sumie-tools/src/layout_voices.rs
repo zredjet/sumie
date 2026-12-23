@@ -1,0 +1,269 @@
+//! `layout-diff` の、本物の組みで照らす文の材料：書体の並びと、その書体（か、並びの後ろの書体）が持つ字の言葉と、組みに効く宣言。
+//!
+//! 右から左の文字と、字形の並べ替えの要る文字は入れない（M6）。
+
+use sumie_testkit::chacha::ChaCha;
+
+/// 書体の並び 1 つ。
+#[derive(Debug)]
+pub struct Voice {
+    /// `font-family` の値（中の引用符は `'`）
+    pub families: &'static str,
+    /// 言葉の組（組を選んでから、言葉を選ぶ）
+    pub words: &'static [&'static [&'static str]],
+}
+
+/// カーニングのある並び・`f` の合字・数字・記号。
+const LATIN: &[&str] = &[
+    "AVATAR", "To", "Ty.", "Wa", "P.", "LT", "Yo", "r.", "f.", "11", "Aw", "VA", "T-shirt", "RT", "xo", "kv", "office",
+    "affine", "fluffy", "first", "flat", "fi", "ff", "fjord", "The", "act", "star", "(AV)", "f)", "Qu", "gj", "50%",
+    "3/4", "1/2", "2026", "A", "b", "i", "l", "&", "W,",
+];
+/// ASCII の外の英字と記号。
+const SIGNS: &[&str] = &[
+    "\u{201c}T\u{201d}",
+    "\u{2018}A\u{2019}",
+    "x\u{2013}y",
+    "A\u{2014}V",
+    "\u{c9}t\u{e9}",
+    "na\u{ef}ve",
+    "\u{df}",
+    "\u{f8}",
+    "\u{a9}",
+    "50\u{a0}%",
+    "\u{b7}",
+    "\u{fb01}",
+    "\u{2026}",
+    "\u{a7}3",
+];
+/// 結合の記号（合成済みの字になるもの・重なるもの・前の字だけでは決まらないもの）。
+const MARKS: &[&str] = &[
+    "e\u{301}",
+    "A\u{30a}",
+    "n\u{303}",
+    "a\u{323}\u{302}",
+    "o\u{302}\u{301}",
+    "q\u{301}",
+    "x\u{323}",
+    "f\u{308}",
+    "i\u{308}",
+    "T\u{323}V",
+    "\u{ea}\u{301}",
+    "u\u{31b}\u{323}",
+];
+const VIETNAMESE: &[&str] = &["Vi\u{1ec7}t", "\u{1ea9}m", "\u{1b0}\u{1edb}c", "\u{110}\u{1ed3}ng", "Ph\u{1edf}"];
+const GREEK: &[&str] = &[
+    "\u{391}\u{3cd}\u{3c4}\u{3b7}",
+    "\u{3a4}\u{391}",
+    "\u{3ce}",
+    "\u{3b1}\u{301}",
+    "\u{393}.",
+    "\u{39f}\u{3b4}\u{3cc}\u{3c2}",
+];
+const CYRILLIC: &[&str] = &[
+    "\u{410}\u{442}\u{443}",
+    "\u{413}\u{410}\u{417}",
+    "\u{415}\u{308}",
+    "\u{438}\u{306}",
+    "\u{422}\u{430}",
+    "\u{443}.",
+    "\u{416}\u{443}\u{43a}",
+];
+/// 和文：約物・かな・漢字・半角カナ・全角の英数字。
+const JAPANESE: &[&str] = &[
+    "\u{300c}\u{6f22}\u{5b57}\u{300d}",
+    "\u{ff08}\u{4e00}\u{ff09}",
+    "\u{3002}\u{300d}\u{300c}",
+    "\u{3001}\u{ff08}",
+    "\u{3002}",
+    "\u{3001}",
+    "\u{30fb}",
+    "\u{30fc}",
+    "\u{304b}\u{3099}",
+    "\u{304c}",
+    "\u{30ab}\u{30bf}\u{30ab}\u{30ca}",
+    "\u{ff76}\u{ff9e}",
+    "\u{ff8a}\u{ff9f}\u{ff70}",
+    "\u{ff11}\u{ff12}",
+    "\u{ff21}\u{ff36}",
+    "\u{ff01}\u{ff1f}",
+    "\u{3000}",
+    "\u{6771}\u{4eac}",
+    "\u{306e}",
+    "\u{300e}\u{672c}\u{300f}",
+    "\u{301c}",
+    "\u{3005}",
+    "\u{ff09}\u{ff08}",
+    "\u{ff1a}",
+];
+const KOREAN: &[&str] =
+    &["\u{d55c}\u{ad6d}\u{c5b4}", "\u{ac00}", "\u{1112}\u{1161}\u{11ab}", "\u{ac12}.", "\u{c11c}\u{c6b8}"];
+const CHINESE: &[&str] = &[
+    "\u{4f60}\u{597d}\u{ff0c}",
+    "\u{4e16}\u{754c}\u{3002}",
+    "\u{300a}\u{4e66}\u{300b}",
+    "\u{ff1b}",
+    "\u{5317}\u{4eac}",
+];
+/// タイ文字：声調と母音の重なり・「ำ」。
+const THAI: &[&str] = &[
+    "\u{e44}\u{e17}\u{e22}",
+    "\u{e01}\u{e35}\u{e48}",
+    "\u{e1b}\u{e39}\u{e48}",
+    "\u{e19}\u{e49}\u{e33}",
+    "\u{e17}\u{e35}\u{e48}\u{e19}\u{e35}\u{e48}",
+    "\u{e0d}\u{e38}",
+    "\u{e1b}\u{e49}\u{e32}",
+];
+/// 楽譜の記号（基の字と、上下に付く記号）。
+const NEUMES: &[&str] = &[
+    "\u{1cf50}",
+    "\u{1cf50}\u{1cf00}",
+    "\u{1cf51}\u{1cf01}\u{1cf30}",
+    "\u{1cf60}\u{1cf42}",
+    "\u{1cf55}\u{1cf33}\u{1cf00}",
+    "\u{1cf70}\u{1cf05}",
+];
+
+const WESTERN: &[&[&str]] = &[LATIN, LATIN, SIGNS, MARKS, GREEK, CYRILLIC, VIETNAMESE];
+const EUROPEAN: &[&[&str]] = &[LATIN, LATIN, SIGNS];
+const ENGLISH: &[&[&str]] = &[LATIN];
+const EASTERN: &[&[&str]] = &[JAPANESE, JAPANESE, LATIN];
+
+/// 埋め込む書体（`tests/fonts/`）の並び。どれも、終わりの 2 つがほとんどの字を持つ。
+pub const EMBEDDED: &[Voice] = &[
+    Voice { families: "'Noto Sans','Mplus 1p'", words: WESTERN },
+    Voice { families: "'Noto Serif','Noto Sans','Mplus 1p'", words: WESTERN },
+    Voice { families: "'Source Sans Pro','Noto Sans','Mplus 1p'", words: WESTERN },
+    Voice { families: "'Source Sans Pro','Noto Sans','Mplus 1p'", words: &[LATIN, JAPANESE, CYRILLIC] },
+    Voice { families: "'Mplus 1p','Noto Sans'", words: EASTERN },
+    Voice { families: "'Mplus 1p','Noto Sans'", words: &[JAPANESE] },
+    Voice { families: "'Noto Mono','Noto Sans','Mplus 1p'", words: EUROPEAN },
+    Voice { families: "'Roboto Flex','Noto Sans','Mplus 1p'", words: ENGLISH },
+    Voice { families: "'Sedgwick Ave Display','Noto Sans','Mplus 1p'", words: EUROPEAN },
+    Voice { families: "Yellowtail,'Noto Sans','Mplus 1p'", words: ENGLISH },
+    Voice { families: "Amiri,'Noto Sans','Mplus 1p'", words: EUROPEAN },
+    Voice { families: "'Sumie Test Chws','Mplus 1p','Noto Sans'", words: EASTERN },
+    Voice { families: "'Sumie Test Halt','Mplus 1p','Noto Sans'", words: EASTERN },
+    Voice { families: "'Noto Znamenny Musical Notation','Noto Sans','Mplus 1p'", words: &[NEUMES, NEUMES, LATIN] },
+];
+
+/// macOS のシステムの書体の並び（手元だけ）。
+pub const SYSTEM: &[Voice] = &[
+    Voice { families: "Times", words: WESTERN },
+    Voice { families: "Helvetica", words: WESTERN },
+    Voice { families: "Courier", words: EUROPEAN },
+    Voice { families: "'Hoefler Text'", words: EUROPEAN },
+    Voice { families: "'STIX Two Text'", words: WESTERN },
+    Voice { families: "system-ui", words: WESTERN },
+    Voice { families: "system-ui", words: &[LATIN, MARKS] },
+    Voice { families: "Arial", words: WESTERN },
+    Voice { families: "'Times New Roman'", words: WESTERN },
+    Voice { families: "'Helvetica Neue'", words: WESTERN },
+    Voice { families: "Georgia", words: WESTERN },
+    Voice { families: "Verdana", words: WESTERN },
+    Voice { families: "'Avenir Next'", words: EUROPEAN },
+    Voice { families: "Palatino", words: EUROPEAN },
+    Voice { families: "Baskerville", words: EUROPEAN },
+    Voice { families: "Didot", words: EUROPEAN },
+    Voice { families: "Futura", words: EUROPEAN },
+    Voice { families: "'Gill Sans'", words: EUROPEAN },
+    Voice { families: "Optima", words: EUROPEAN },
+    Voice { families: "'Apple Chancery'", words: EUROPEAN },
+    Voice { families: "Zapfino", words: ENGLISH },
+    Voice { families: "Menlo", words: EUROPEAN },
+    Voice { families: "'Hiragino Sans'", words: EASTERN },
+    Voice { families: "'Hiragino Mincho ProN'", words: EASTERN },
+    Voice { families: "'Hiragino Maru Gothic ProN'", words: EASTERN },
+    Voice { families: "Helvetica,'Hiragino Sans'", words: EASTERN },
+    Voice { families: "system-ui,'Hiragino Sans'", words: EASTERN },
+    Voice { families: "'Hoefler Text','Hiragino Mincho ProN'", words: EASTERN },
+    Voice { families: "Thonburi", words: &[THAI, THAI, LATIN] },
+    Voice { families: "Helvetica,Thonburi", words: &[THAI, LATIN] },
+    Voice { families: "Tahoma", words: &[THAI, LATIN] },
+    Voice { families: "'Apple SD Gothic Neo'", words: &[KOREAN, KOREAN, LATIN] },
+    Voice { families: "'Songti SC'", words: &[CHINESE, CHINESE, LATIN] },
+];
+
+/// 組みに効く宣言と、その値。`opsz` は軸の範囲の中の値だけ（画面の 100 px を超える `system-ui` の字に、範囲の外の値を書くと、Chrome はその指定を捨てて
+/// 文字の大きさに合わせる）。`unicase` は入れない（`smcp` だけを持つ書体の大文字が違う。ADR-249 の既知の差）。`oblique` の角度は書かない：家に斜体の
+/// 書体があるとき、Chrome は、ウェブの書体では角度に近い方（立体のこともある）を、システムの書体では斜体を選ぶ（sumie は後の方）。
+const VALUES: &[(&str, &[&str])] = &[
+    ("font-kerning", &["none", "normal", "auto"]),
+    (
+        "font-variant-ligatures",
+        &[
+            "none",
+            "no-common-ligatures",
+            "common-ligatures",
+            "discretionary-ligatures",
+            "historical-ligatures",
+            "no-contextual",
+        ],
+    ),
+    ("text-spacing-trim", &["space-all", "trim-start", "normal"]),
+    (
+        "font-feature-settings",
+        &[
+            "'kern' 0", "'liga' 0", "'palt'", "'halt'", "'pwid'", "'hwid'", "'smcp'", "'c2sc'", "'onum'", "'tnum'",
+            "'frac'", "'dlig'", "'ss01'", "'zero'", "'chws' 0", "'chws'", "'calt' 0", "'swsh'", "'salt'", "'sups'",
+            "'ccmp' 0", "'mark' 0", "'dist' 0",
+        ],
+    ),
+    (
+        "font-variant-numeric",
+        &[
+            "oldstyle-nums",
+            "tabular-nums",
+            "proportional-nums",
+            "diagonal-fractions",
+            "slashed-zero",
+            "ordinal",
+            "lining-nums",
+        ],
+    ),
+    ("font-variant-east-asian", &["proportional-width", "full-width", "jis78", "traditional", "ruby"]),
+    ("font-variant-position", &["sub", "super"]),
+    ("font-variant-caps", &["small-caps", "all-small-caps", "petite-caps", "titling-caps"]),
+    ("font-weight", &["100", "300", "500", "550", "600", "700", "900"]),
+    ("font-weight", &["700", "300"]),
+    ("font-style", &["italic", "oblique"]),
+    ("font-stretch", &["75%", "125%"]),
+    ("font-size-adjust", &["0.5", "0.6", "cap-height 0.7", "ch-width 0.6", "ex-height 0.45"]),
+    ("font-synthesis", &["none", "weight", "style", "small-caps"]),
+    ("font-optical-sizing", &["none"]),
+    ("font-variation-settings", &["'wght' 550", "'wdth' 80", "'opsz' 24", "'wght' 720.5"]),
+    ("text-rendering", &["optimizeLegibility", "optimizeSpeed", "geometricPrecision", "auto"]),
+    ("letter-spacing", &["0", "0.5px", "-1px"]),
+];
+const LANGUAGES: &[&str] = &["en", "ja", "zh-Hans", "zh-Hant", "ko", "tr", "sr", "el", "vi", "nl", "de", "ro"];
+
+/// 宣言 1 つ。
+pub fn declaration(r: &mut ChaCha) -> (&'static str, &'static str) {
+    let (name, values) = r.pick(VALUES).unwrap();
+    (name, r.pick(values).unwrap())
+}
+
+pub fn language(r: &mut ChaCha) -> &'static str {
+    r.pick(LANGUAGES).unwrap()
+}
+
+/// `count` 個までの言葉をつないだ文（ときどき空白・U+200C・U+200B をはさむ）。
+pub fn line(r: &mut ChaCha, voice: &Voice, count: u64) -> String {
+    let mut out = String::new();
+    for _ in 0..r.range(1, count) {
+        match r.below(20) {
+            0..6 => out.push(' '),
+            // 空白の字形を持たない書体では、Chrome は見えない字の字形を消し、前の字とひとまとまりにする（既知の差）
+            6 if !voice.families.contains("Sumie Test") => out.push('\u{200c}'),
+            7 if !voice.families.contains("Sumie Test") => out.push('\u{200b}'),
+            _ => {}
+        }
+        let words = r.pick(voice.words).unwrap();
+        out.push_str(r.pick(words).unwrap());
+    }
+    if r.chance(1, 8) {
+        out.push(' ');
+    }
+    out
+}

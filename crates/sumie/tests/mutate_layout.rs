@@ -12,8 +12,11 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::Cancel;
-use sumie::fuzzing::{Check, TextLayoutOutcome, text_layout_ops, text_layout_ops_with};
+use sumie::fuzzing::{
+    Check, FontQuery, FontSlope, ItemSpan, ItemValues, TextCase, TextElement, TextLayoutOutcome, text_cells,
+    text_layout_ops, text_layout_ops_with,
+};
+use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::mutate::cases;
 use sumie_testkit::stack::on_small_stack;
@@ -210,4 +213,127 @@ fn layout_runs_on_a_small_stack() {
             assert_eq!(text_layout_ops(d).check, Check::Ok);
         }
     });
+}
+
+/// 本物の書体（カーニング・合字・記号・約物・小型の大文字のあるもの）の集まり。
+fn real_fonts() -> FontSet {
+    let read = |name: &str| {
+        let path = format!("{}/../../tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"));
+        FontSource { key: FontKey([0; 32]), data: std::sync::Arc::new(std::fs::read(path).unwrap()) }
+    };
+    let names = ["resvg/NotoSans-Regular.ttf", "resvg/MPLUS1p-Regular.ttf", "made/SumieTestHalt-Regular.ttf"];
+    FontSet::new(&names.map(read), &FontLimits::DEFAULT, &Never).unwrap()
+}
+
+/// 位置の指定の書き方。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Placed {
+    Plain,
+    /// 字ごとの `x`・`dy`・`rotate`
+    Lists,
+    /// 字の間と `textLength`
+    Fitted,
+    /// 字ごとに別の `tspan`（字の間がどれも違う）
+    Split,
+    /// 途中までの入れ子（`textLength` つき）
+    Nested,
+}
+
+/// `unit` を繰り返した `n` 字の文を、割り当て・組版・並べ方まで通した手間と、確保の山。
+fn through(fonts: &FontSet, unit: &str, caps: u8, placed: Placed, n: usize) -> (u64, u64) {
+    let chars: Vec<char> = unit.chars().cycle().take(n).collect();
+    let all: Vec<f64> = (0..n).map(|i| i as f64 * 7.3).collect();
+    let empty: &[f64] = &[];
+    let root = TextElement {
+        chars: [0, n as u32],
+        lists: [empty; 5],
+        length: 0.0,
+        stretch: false,
+        anchor: 1,
+        keeps: 0,
+        size: 13.3,
+        letter: 0.0,
+        word: 0.0,
+    };
+    let mut spans = vec![root];
+    let (mut owners, mut nodes) = (vec![0u32; n], vec![0u32]);
+    match placed {
+        Placed::Plain => {}
+        Placed::Lists => spans[0].lists = [&all, empty, empty, &all, &all],
+        Placed::Fitted => (spans[0].letter, spans[0].length) = (1.5, 9_000.0),
+        Placed::Split => {
+            for i in 0..n as u32 {
+                spans.push(TextElement { chars: [i, i + 1], letter: f64::from(i % 7), ..root });
+                owners[i as usize] = i + 1;
+            }
+            nodes = (0..n as u32).collect();
+        }
+        Placed::Nested => {
+            for i in 1..40u32 {
+                let stretch = i % 2 == 0;
+                spans.push(TextElement { chars: [i, n as u32], length: 5_000.0 + f64::from(i), stretch, ..root });
+                owners[i as usize..].fill(i);
+                nodes.push(i);
+            }
+        }
+    }
+    let look = ItemSpan {
+        font: FontQuery {
+            families: &[("Noto Sans", false), ("Sumie Test Halt", false), ("Mplus 1p", false)],
+            weight: 400.0,
+            stretch: 100.0,
+            slope: FontSlope::Normal,
+            language: "",
+            text: &[],
+        },
+        caps,
+        trim: 0,
+        features: &[],
+        proportional: false,
+        spacing: 0.0,
+        axes: &[],
+        synthesis: [true; 3],
+        placed: &[],
+        apart: &[],
+        values: ItemValues::default(),
+    };
+    let looks = vec![look; spans.len()];
+    let case = TextCase {
+        chars: &chars,
+        owners: &owners,
+        nodes: &nodes,
+        spans: &spans,
+        looks: &looks,
+        linear: [1.7, 0.0, 0.0, 1.7],
+        nudges: &[],
+    };
+    let mut seen = 0;
+    let done = text_cells(fonts, &StyleDefaults::USVG, &case, &mut |c| seen = c.chars[1]).unwrap();
+    assert!(done.drawn && seen == n as u32, "{unit} {placed:?}");
+    (done.work, done.peak)
+}
+
+/// 割り当てから組版・並べ方まで通した手間と確保の山は、字の数に比例する（本物の書体。合字・記号の山・書体が毎字替わる文・約物・縮めた大文字を、
+/// 字ごとの位置・`textLength`・字ごとの要素・入れ子と掛け合わせる）。
+#[test]
+fn shaping_and_layout_work_is_proportional() {
+    let fonts = real_fonts();
+    let units = [
+        ("AVATAR office ", 0),
+        ("e\u{301}\u{323}", 0),
+        ("a\u{3042}", 0),
+        ("\u{3002}\u{300d}\u{300c}", 0),
+        ("Aa\u{200c}", 1),
+    ];
+    for (unit, caps) in units {
+        for placed in [Placed::Plain, Placed::Lists, Placed::Fitted, Placed::Split, Placed::Nested] {
+            let [small, large] = [1_500, 6_000].map(|n| through(&fonts, unit, caps, placed, n));
+            assert!(large.0 < small.0 * 17 / 4, "{unit} {placed:?}：{small:?} {large:?}");
+            assert!(large.0 < 6_000 * 4_500, "{unit} {placed:?}：1 字あたり {}", large.0 / 6_000);
+            assert!(
+                large.1 < small.1 * 17 / 4 && large.1 < 6_000 * 1_000,
+                "{unit} {placed:?}：確保の山 {small:?} {large:?}"
+            );
+        }
+    }
 }

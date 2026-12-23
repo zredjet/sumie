@@ -71,11 +71,16 @@ pub struct DomDoc {
     pub embedded: u64,
 }
 
+/// `props` に書くと、書体を読み終えてから `text` を作り直して測る。Chrome は、並べたあとに書体が読まれて並べ直すとき、空白を残す書き方の U+200C の
+/// 前で切らなくなることがあり、同じ文でも測るたびに答えが変わる。
+pub const FRESH: &str = "@fresh";
+
 /// 台本：`text` ごとに測って JSON の文字列で返す。例外になる測り（空の文字など）は null。
 const SCRIPT: &str = r#"(async props => {
   const bad = document.querySelector('parsererror');
   if (bad) return JSON.stringify({ error: bad.textContent.trim().replace(/\s+/g, ' ') });
   await document.fonts.ready;
+  if (props.includes('@fresh')) for (const e of [...document.querySelectorAll('text')]) e.replaceWith(e.cloneNode(true));
   const t = f => { try { return f(); } catch (e) { return null; } };
   const n = x => Number.isFinite(x) ? x : null;
   const p = q => q ? [n(q.x), n(q.y)] : [null, null];
@@ -83,7 +88,7 @@ const SCRIPT: &str = r#"(async props => {
   const inline = /^(tspan|a|textPath)$/;
   const boxed = (x, e) => { for (; x !== e; x = x.parentNode)
     if (!inline.test(x.localName) || getComputedStyle(x).display === 'none') return false; return true; };
-  const names = props.filter(k => k !== '@spans');
+  const names = props.filter(k => k[0] !== '@');
   const spans = e => !props.includes('@spans') ? [] : [...e.querySelectorAll('tspan,a,textPath')].filter(x => boxed(x, e))
     .flatMap(x => { const c = getComputedStyle(x); return [x.localName, ...names.map(k => c.getPropertyValue(k))]; });
   const texts = [...document.querySelectorAll('text')].map(e => {

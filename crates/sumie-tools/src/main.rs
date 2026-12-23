@@ -32,6 +32,8 @@ mod json;
 mod kura_compat;
 mod latency;
 mod layout_diff;
+mod layout_flow;
+mod layout_voices;
 mod lint_probe;
 mod oracle;
 mod oracle_lock;
@@ -66,7 +68,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          乱数の GDEF・GSUB・GPOS・kern の書体で、手元の hb-shape（か harfrust）と照らす
   ot-max [--fonts system|<dir>] [--filter ファイル名の一部] [--jobs N] [--top N]
                                                                          OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
-  layout-diff [--count N] [--seed N] [--svg <file>,…] [--list N] [--keep <dir>]   種つきの乱数の文の字の位置を Chrome の DOM と照らす（M5 の単位 L。理由の分からない違いがあれば誤り）
+  layout-diff [--count N] [--seed N] [--fonts embedded|system] [--svg <file>,…] [--list N] [--shrink] [--keep <dir>]   種つきの乱数の文の字の位置を Chrome の DOM と照らす（M5 の単位 L。理由の分からない違いがあれば誤り）
   box-diff <in.svg>… | --axes | --random N [--seed N] [--fonts system|<dir>] [--list N] [--keep <dir>]   text の外接矩形を Chrome の getBBox と照らす（M5 の単位 T。違いがあれば誤り）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--fonts none|system|<フォルダ>] [--repeat N] [--scale s] [--tile N]
