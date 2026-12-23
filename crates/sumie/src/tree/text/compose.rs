@@ -1,0 +1,647 @@
+//! `text` 1 つを組む：字のたどり（S）→ 位置の割り当て（L）→ 組版（H）→ 並べ方（L）→ 輪郭 → 外接矩形。見積もりの段と木を作る段の両方が、
+//! この [`TextMaker`] を同じ順に呼ぶ。だから、払う手間と確保は 2 つの段で同じになる。
+//!
+//! 同じ中身の `text` は 1 度だけ組む（[`TextMaker::blocks`]）。鍵は、組んだ結果を決めるものの全部（字・要素の形と位置の数・値の組・
+//! 画面への倍率）で、値をそのまま比べる。`use` の写しでも、影の木の中で当たる規則や % の基準が違えば値が変わるので、別の組になる。
+
+use super::plain::{MainFont, Shaper, TextDocs};
+use super::values::{TextRows, ValueStore, fallbacks};
+use super::{GlyphPiece, LinearRec, TextParts, outlines::OutlineTable};
+use crate::budget::Budget;
+use crate::cost;
+use crate::doc::Document;
+use crate::doc::textflow::{FlowIds, TextFlow, text_flow};
+use crate::doc::walk::{TextStart, WalkItem};
+use crate::error::{Error, Later};
+use crate::font::OutlineKey;
+use crate::font::fallback::FontSelector;
+use crate::font::name::NameKind;
+use crate::font::set::{FaceId, FontSet};
+use crate::font::var::Variations;
+use crate::geom::{Point, Rect, Transform};
+use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
+use crate::report::{Added, MissingChar, WarningKind};
+use crate::text::book::StyleBook;
+use crate::text::layout::{TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of};
+use crate::text::shaped::{ShapedText, glyph_flags, marks};
+use crate::text::{GlyphItem, LinearNo};
+
+/// 組んだ `text` 1 つ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::tree) struct TextBlock {
+    /// 部分の範囲（[`TextMaker::parts`]。始めと数）
+    parts: [u32; 2],
+    /// 見つからなかった字の範囲（[`TextMaker::lost`]。始めと数）
+    lost: [u32; 2],
+    /// `text` 全体の外接矩形（`text` の座標系。空なら箱がない）
+    pub(in crate::tree) bounds: Rect,
+    /// 大きさを中身で決める文書の箱（送り × 書体の高さ。ADR-58）
+    pub(in crate::tree) advance_box: Rect,
+    /// 警告の印（[`warn`]）
+    warn: u32,
+    /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
+    later: u32,
+}
+
+impl Plain for TextBlock {}
+
+/// 組んだ `text` の中の、同じ要素の直の字の続き（節 1 つになる）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::tree) struct BlockPart {
+    /// 要素（[`TextFlow::elems`] の番号）と、頭の字（[`TextFlow::chars`] の番号）
+    pub(in crate::tree) elem: u32,
+    pub(in crate::tree) from: u32,
+    /// 字形の項目とかけら（[`TextParts`] の範囲。始めと数。描く字形がなければ数が 0）
+    pub(in crate::tree) glyphs: [u32; 2],
+    pub(in crate::tree) pieces: [u32; 2],
+    /// 描く字の形の外接矩形（`text` の座標系）
+    pub(in crate::tree) bounds: Rect,
+}
+
+impl Plain for BlockPart {}
+
+/// 組んで初めてわかる、まだ描かない機能。
+const BLOCK_LATERS: [(u32, Later); 2] =
+    [(marks::LATER_BIDI, Later::Direction), (marks::LATER_REORDER, Later::AatReorder)];
+
+/// 組んだ `text` の警告の印（要素ごとに 1 度ずつ報告に載せる）。
+mod warn {
+    pub(super) const BROKEN: u32 = 1 << 0;
+    pub(super) const LIMIT: u32 = 1 << 1;
+    pub(super) const SCRIPT: u32 = 1 << 2;
+}
+
+/// 印と、報告の種類。
+const WARNS: [(u32, WarningKind); 3] = [
+    (warn::BROKEN, WarningKind::BrokenGlyph),
+    (warn::LIMIT, WarningKind::ShapingLimit),
+    (warn::SCRIPT, WarningKind::UnsupportedScript),
+];
+
+/// 報告に載せる、見つからなかった字の種類の頭打ち（版に入る定数。符号位置の小さい方から残す）。
+const MOST_MISSING: usize = 4096;
+
+/// 見つからなかった字 1 つと、その数。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LostChar {
+    c: char,
+    count: u32,
+}
+
+impl Plain for LostChar {}
+
+/// 上の高さに 15% を足す書体の家（Chrome が macOS でだけ足す。B13）。
+const TALLER: [&[u8]; 3] = [b"Times", b"Helvetica", b"Courier"];
+
+/// `text` を組む道具。文書に 1 つ作って（[`with_maker`]）、描く順に使い回す。誤り（中止・上限）を返したら、そのあとは使わない。
+pub(in crate::tree) struct TextMaker<'r, 'a, 'b> {
+    budget: &'b Budget<'b>,
+    set: &'a FontSet,
+    ids: FlowIds,
+    values: ValueStore<'b>,
+    fonts: &'r mut FontParts<'a, 'b>,
+    shaper: &'r mut Shaper<'a, 'b>,
+    /// [`TALLER`] の家の番号
+    taller: [Option<u32>; 3],
+    outlines: OutlineTable<'a, 'b>,
+    linear_keys: Interner<'b, u32>,
+    linears: MVec<'b, LinearRec>,
+    glyphs: MVec<'b, GlyphItem>,
+    pieces: MVec<'b, GlyphPiece>,
+    parts: MVec<'b, BlockPart>,
+    /// 鍵ごとの、組んだ結果
+    blocks: Memo<'b, TextBlock>,
+    key: MVec<'b, u32>,
+    /// 組んだ結果ごとの、見つからなかった字
+    lost: MVec<'b, LostChar>,
+    /// 書体ごとの、使った印（[`FontSet::faces`] の並び）
+    used: MVec<'b, bool>,
+    /// 見つからなかった字の、文書の全部での数
+    missing_keys: Interner<'b, u32>,
+    missing: MVec<'b, MissingChar>,
+    /// 警告の種類ごとの、`text` の位置（同じ要素は 1 度。`use` の写しでも足さない）
+    warned: Interner<'b, u32>,
+    warns: [MVec<'b, u64>; WARNS.len()],
+    /// 開いた要素の、字の範囲の終わりの積み上げ（木に入れる段が借りる。[`TextMaker::lend_ends`]）
+    ends: MVec<'b, u32>,
+}
+
+/// [`TextMaker::finish`] の答え。
+pub(in crate::tree) struct TextOut<'b> {
+    pub(in crate::tree) parts: TextParts,
+    pub(in crate::tree) fonts: Frozen<FaceId>,
+    pub(in crate::tree) missing: Frozen<MissingChar>,
+    warns: [MVec<'b, u64>; WARNS.len()],
+}
+
+impl<'b> TextOut<'b> {
+    /// 文字のない文書。
+    pub(in crate::tree) fn none(budget: &'b Budget<'b>) -> TextOut<'b> {
+        TextOut {
+            parts: TextParts::EMPTY,
+            fonts: Frozen::empty(),
+            missing: Frozen::empty(),
+            warns: WARNS.map(|_| MVec::new(budget)),
+        }
+    }
+
+    /// 報告に足す警告。
+    pub(in crate::tree) fn added(&self) -> [Added<'_>; WARNS.len()] {
+        let [a, b, c] = &self.warns;
+        let [x, y, z] = WARNS.map(|(_, kind)| kind);
+        [(x, a.as_slice()), (y, b.as_slice()), (z, c.as_slice())]
+    }
+
+    /// 木と報告が持ち続ける量。
+    pub(in crate::tree) fn held_bytes(&self) -> u64 {
+        self.parts.table_bytes().saturating_add(self.fonts.bytes()).saturating_add(self.missing.bytes())
+    }
+}
+
+/// 書体を選ぶ道具（組み手に渡す [`TextDocs`] の中身）。
+struct FontParts<'a, 'b> {
+    selector: FontSelector<'a, 'b>,
+    book: StyleBook<'b>,
+    variations: Variations<'b>,
+}
+
+impl<'a, 'b> FontParts<'a, 'b> {
+    fn docs(&mut self) -> TextDocs<'_, 'a, 'b> {
+        TextDocs { selector: &mut self.selector, book: &mut self.book, variations: &mut self.variations }
+    }
+}
+
+/// [`TextMaker`] を作って `f` に渡す。覚えが大きいので、段ごとに別の関数の枠に置く。
+#[inline(never)]
+pub(in crate::tree) fn with_maker<'a, 'b, R>(
+    d: &'a Document<'_>,
+    set: &'a FontSet,
+    budget: &'b Budget<'b>,
+    f: &mut dyn FnMut(&mut TextMaker<'_, 'a, 'b>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let mut fonts = FontParts {
+        selector: FontSelector::new(budget, set, fallbacks(&d.fonts)),
+        book: StyleBook::new(budget),
+        variations: Variations::new(budget),
+    };
+    with_shaper(set, budget, &mut fonts, f)
+}
+
+#[inline(never)]
+fn with_shaper<'a, 'b, R>(
+    set: &'a FontSet,
+    budget: &'b Budget<'b>,
+    fonts: &mut FontParts<'a, 'b>,
+    f: &mut dyn FnMut(&mut TextMaker<'_, 'a, 'b>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let mut shaper = Shaper::new(budget, set);
+    with_tables(set, budget, fonts, &mut shaper, f)
+}
+
+#[inline(never)]
+fn with_tables<'a, 'b, R>(
+    set: &'a FontSet,
+    budget: &'b Budget<'b>,
+    fonts: &mut FontParts<'a, 'b>,
+    shaper: &mut Shaper<'a, 'b>,
+    f: &mut dyn FnMut(&mut TextMaker<'_, 'a, 'b>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let mut taller = [None; 3];
+    for (slot, name) in taller.iter_mut().zip(TALLER) {
+        *slot = set.find(budget, NameKind::Family, name)?;
+    }
+    let mut used = MVec::new(budget);
+    used.resize_to(set.faces().len(), false)?;
+    let mut maker = TextMaker {
+        budget,
+        set,
+        ids: FlowIds::new(),
+        values: ValueStore::new(budget),
+        fonts,
+        shaper,
+        taller,
+        outlines: OutlineTable::new(budget, set),
+        linear_keys: Interner::new(budget),
+        linears: MVec::new(budget),
+        glyphs: MVec::new(budget),
+        pieces: MVec::new(budget),
+        parts: MVec::new(budget),
+        blocks: Memo::new(budget),
+        key: MVec::new(budget),
+        lost: MVec::new(budget),
+        used,
+        missing_keys: Interner::new(budget),
+        missing: MVec::new(budget),
+        warned: Interner::new(budget),
+        warns: WARNS.map(|_| MVec::new(budget)),
+        ends: MVec::new(budget),
+    };
+    f(&mut maker)
+}
+
+/// 組んだ `text`：字のたどりの結果（写しごとの値）と、組んだ形（写しで分け合う）。
+pub(in crate::tree) struct Composed<'b> {
+    pub(in crate::tree) flow: TextFlow<'b>,
+    pub(in crate::tree) block: TextBlock,
+    /// まだ描かない機能と、使う要素の節
+    pub(in crate::tree) later: Option<(Later, u32)>,
+}
+
+const EMPTY_BLOCK: TextBlock =
+    TextBlock { parts: [0; 2], lost: [0; 2], bounds: Rect::EMPTY, advance_box: Rect::EMPTY, warn: 0, later: 0 };
+
+impl<'b> TextMaker<'_, '_, 'b> {
+    /// 描く `text`（`item`）を組む。`ctm` は、`text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）。
+    pub(in crate::tree) fn compose(
+        &mut self,
+        d: &Document<'_>,
+        item: &WalkItem,
+        start: &TextStart,
+        ctm: &Transform,
+    ) -> Result<Composed<'b>, Error> {
+        let budget = self.budget;
+        let flow = text_flow(d, item, start, &self.ids, budget)?;
+        if flow.later.is_some() || flow.chars.is_empty() {
+            let later = flow.later;
+            return Ok(Composed { flow, block: EMPTY_BLOCK, later });
+        }
+        let mut rows = self.values.rows(d, &flow)?;
+        let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
+        self.write_key(&flow, &rows, scale)?;
+        let block = match self.blocks.get(self.key.as_slice())? {
+            Some(known) => known,
+            None => {
+                let block = self.build_block(&flow, &mut rows, scale)?;
+                self.blocks.put(block)?;
+                block
+            }
+        };
+        self.note(d, item.node, &block)?;
+        if self.ends.capacity() < flow.elems.len() {
+            self.ends = MVec::with_capacity(budget, flow.elems.len())?;
+        }
+        let later = (block.later as usize).checked_sub(1).and_then(|k| BLOCK_LATERS.get(k));
+        Ok(Composed { flow, block, later: later.map(|&(_, l)| (l, item.node)) })
+    }
+
+    /// 要素の数だけの容量のある、空の積み上げを貸す（使い終わったら [`TextMaker::take_back`] で返す。見積もりの段でも同じ確保になるよう、
+    /// 組む所で取っておく）。
+    pub(in crate::tree) fn lend_ends(&mut self) -> MVec<'b, u32> {
+        core::mem::replace(&mut self.ends, MVec::new(self.budget))
+    }
+
+    pub(in crate::tree) fn take_back(&mut self, mut ends: MVec<'b, u32>) {
+        ends.clear();
+        self.ends = ends;
+    }
+
+    /// 組んだ結果の、見つからなかった字と警告を、文書の分に足す。
+    fn note(&mut self, d: &Document<'_>, node: u32, block: &TextBlock) -> Result<(), Error> {
+        let budget = self.budget;
+        for l in super::part(self.lost.as_slice(), block.lost) {
+            budget.spend(cost::OP_STEP)?;
+            let count = u64::from(l.count);
+            let (no, new) = self.missing_keys.number(&[u32::from(l.c)])?;
+            if new {
+                self.missing.push(MissingChar::new(l.c, count))?;
+            } else if let Some(m) = self.missing.get_mut(no as usize) {
+                m.count = m.count.saturating_add(count);
+            }
+        }
+        for ((bit, _), at) in WARNS.iter().zip(&mut self.warns) {
+            if block.warn & bit != 0 && self.warned.number(&[node, *bit])?.1 {
+                at.push(d.xml.node(node).map_or(0, |n| u64::from(n.pos)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 組んだ `text` の部分（描く順）。
+    pub(in crate::tree) fn parts_of(&self, block: &TextBlock) -> &[BlockPart] {
+        super::part(self.parts.as_slice(), block.parts)
+    }
+
+    /// 木の表と報告の中身にする（道具の表は空になる）。
+    #[inline(never)]
+    pub(in crate::tree) fn finish(&mut self) -> Result<TextOut<'b>, Error> {
+        let budget = self.budget;
+        let parts = TextParts {
+            glyphs: fitted(&mut self.glyphs)?,
+            pieces: fitted(&mut self.pieces)?,
+            lines: Frozen::empty(),
+            outlines: fitted(&mut self.outlines.rows)?,
+            linears: fitted(&mut self.linears)?,
+            verbs: fitted(&mut self.outlines.verbs)?,
+            coords: fitted(&mut self.outlines.coords)?,
+        };
+        budget.spend(cost::OP_STEP)?;
+        stable_sort(budget, self.missing.as_mut_slice(), |x, y| x.c < y.c)?;
+        self.missing.truncate(MOST_MISSING);
+        let mut count = 0usize;
+        for &used in self.used.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            count = count.saturating_add(usize::from(used));
+        }
+        let mut fonts = MVec::with_capacity(budget, count)?;
+        for (face, &used) in self.set.faces().iter().zip(self.used.as_slice()) {
+            budget.spend(cost::OP_STEP)?;
+            if used {
+                fonts.push(*face)?;
+            }
+        }
+        let warns = core::mem::replace(&mut self.warns, WARNS.map(|_| MVec::new(budget)));
+        Ok(TextOut { parts, fonts: fonts.freeze(), missing: fitted(&mut self.missing)?, warns })
+    }
+
+    /// 組んだ結果を決めるものの全部を、語の並びにする。
+    fn write_key(&mut self, flow: &TextFlow<'_>, rows: &TextRows<'_>, scale: f64) -> Result<(), Error> {
+        let key = &mut self.key;
+        key.clear();
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let counts = [flow.chars.len(), rows.styles().len(), rows.spans.len(), flow.nums.len()];
+        key.append_slice(&counts.map(count))?;
+        key.append_slice(&number(scale))?;
+        for c in flow.chars.as_slice() {
+            key.append_slice(&[u32::from(c.c), c.elem.wrapping_shl(1) | u32::from(c.first != 0)])?;
+        }
+        for s in rows.styles() {
+            for r in [s.names, s.name_ends, s.lang, s.axes, s.features] {
+                key.append_slice(&[r.from, r.to])?;
+            }
+            for x in [s.weight, s.stretch, s.angle, s.size, s.letter_spacing, s.word_spacing, s.adjust] {
+                key.append_slice(&number(x))?;
+            }
+            let kinds = [s.posture as u8, s.kerning as u8, s.caps as u8, s.rendering as u8];
+            let more = [s.trim as u8, s.adjust_metric as u8, u8::from(s.adjust_from_font), u8::from(s.optical)];
+            let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), 0];
+            key.append_slice(&[s.variants, word(kinds), word(more), word(synth)])?;
+        }
+        for (s, e) in rows.spans.as_slice().iter().zip(flow.elems.as_slice()) {
+            for r in [s.chars, s.x, s.y, s.dx, s.dy, s.rotate] {
+                key.append_slice(&[r.from, r.to])?;
+            }
+            key.append_slice(&number(s.length))?;
+            key.append_slice(&[word([s.fit as u8, s.anchor as u8, s.keeps as u8, 0]), e.values])?;
+        }
+        for &x in flow.nums.as_slice() {
+            key.append_slice(&number(x))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn build_block(&mut self, flow: &TextFlow<'_>, rows: &mut TextRows<'b>, scale: f64) -> Result<TextBlock, Error> {
+        let budget = self.budget;
+        // 字の印を書くので、字だけを取り出して渡す
+        let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
+        let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice())?;
+        rows.chars = chars;
+        let shaped = {
+            let input = self.values.input(rows);
+            self.shaper.shape_text(&mut self.fonts.docs(), &input)?
+        };
+        let mut found = 0u32;
+        for run in shaped.runs.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            found |= run.marks;
+            if let Some(u) = self.used.get_mut(run.face.0 as usize) {
+                *u = true;
+            }
+        }
+        if let Some(k) = BLOCK_LATERS.iter().position(|(bit, _)| found & bit != 0) {
+            return Ok(TextBlock { later: (k as u32).saturating_add(1), ..EMPTY_BLOCK });
+        }
+        let layout =
+            arrange_text(budget, &self.values.input(rows), &shaped, &rows.place(flow, scale), places.as_slice())?;
+        let lost = self.lost_chars(&shaped, rows)?;
+        let from = self.count(self.parts.len())?;
+        let mut block = TextBlock { lost, ..EMPTY_BLOCK };
+        if found & (marks::WARN_COMPLEX | marks::WARN_EMOJI) != 0 {
+            block.warn |= warn::SCRIPT;
+        }
+        self.place_pieces(flow, rows, (&shaped, &layout), scale, &mut block)?;
+        block.parts = [from, self.count(self.parts.len())?.saturating_sub(from)];
+        Ok(block)
+    }
+
+    fn count(&self, n: usize) -> Result<u32, Error> {
+        u32::try_from(n).map_err(|_| self.budget.too_large())
+    }
+
+    /// かけらごとに、字形の項目を並べて、箱を足す。
+    #[inline(never)]
+    fn place_pieces(
+        &mut self,
+        flow: &TextFlow<'_>,
+        rows: &TextRows<'_>,
+        (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
+        scale: f64,
+        block: &mut TextBlock,
+    ) -> Result<(), Error> {
+        let budget = self.budget;
+        let mut part: Option<BlockPart> = None;
+        for piece in layout.pieces.as_slice() {
+            budget.spend(cost::TEXT_PIECE)?;
+            let Some(head) = flow.chars.get(piece.chars.from as usize) else { continue };
+            if part.is_none_or(|p| p.elem != head.elem) {
+                self.close_part(part.take(), block)?;
+                let (glyphs, pieces) = (self.count(self.glyphs.len())?, self.count(self.pieces.len())?);
+                let (elem, from) = (head.elem, piece.chars.from);
+                let bounds = Rect::EMPTY;
+                part = Some(BlockPart { elem, from, glyphs: [glyphs, 0], pieces: [pieces, 0], bounds });
+            }
+            let turn = turn_of(piece.rotate);
+            let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
+            let tall = self.piece_height(rows, style, scale)?;
+            add_box(&mut block.bounds, piece, turn, (0.0, piece.width), tall);
+            self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
+            let shape = self.add_glyphs(piece, (shaped, layout), &mut block.warn)?;
+            if let Some(p) = &mut part {
+                p.bounds = p.bounds.union(&shape);
+            }
+        }
+        self.close_part(part, block)
+    }
+
+    /// 続きを閉じて、部分に足す（描く字形がなくても足す：群の順は、字形のない部分でも決まる）。
+    fn close_part(&mut self, part: Option<BlockPart>, block: &mut TextBlock) -> Result<(), Error> {
+        let Some(mut p) = part else { return Ok(()) };
+        block.bounds = block.bounds.union(&p.bounds);
+        p.glyphs[1] = self.count(self.glyphs.len())?.saturating_sub(p.glyphs[0]);
+        p.pieces[1] = self.count(self.pieces.len())?.saturating_sub(p.pieces[0]);
+        self.parts.push(p)
+    }
+
+    /// かけらの箱の高さ（基準線から上と下。ユーザー単位）：要素の値の主な書体の高さに、画面での大きさを掛けて別々に四捨五入し、画面への
+    /// 倍率で割る（B13）。代わりの書体で描く字や、縮めた大文字でも変わらない。
+    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<(f64, f64), Error> {
+        let input = self.values.input(rows);
+        let Some(style) = input.style(style) else { return Ok((0.0, 0.0)) };
+        let MainFont { face, coords, scale: adjust } = self.shaper.main_font(&mut self.fonts.docs(), &input, style)?;
+        let Some(face_data) = self.set.face(face) else { return Ok((0.0, 0.0)) };
+        let heights = self.fonts.variations.heights(face_data, coords);
+        let (px, s) = main_px(style, adjust, scale);
+        let upem = f64::from(face_data.record().upem);
+        if !(px > 0.0 && upem > 0.0) {
+            return Ok((0.0, 0.0));
+        }
+        let round = |v: f64| (v + 0.5).floor();
+        let (mut up, down) =
+            (round(f64::from(heights.ascent) / upem * px), round(f64::from(heights.descent) / upem * px));
+        if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
+            up += round((up + down) * 0.15);
+        }
+        Ok((up / s, down / s))
+    }
+
+    /// 送りの箱（まとまりごとの送り × その書体の高さ。丸めない）を足す。
+    fn add_cells(
+        &mut self,
+        piece: &TextPiece,
+        turn: (f64, f64),
+        (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
+        out: &mut Rect,
+    ) -> Result<(), Error> {
+        let (mut seen, mut tall) = (u32::MAX, (0.0, 0.0));
+        for cell in piece.cells.of(layout.cells.as_slice()) {
+            self.budget.spend(cost::TEXT_CELL)?;
+            if cell.run != seen {
+                seen = cell.run;
+                let run = shaped.runs.get(cell.run as usize).zip(layout.runs.get(cell.run as usize));
+                tall = run
+                    .and_then(|(run, look)| {
+                        let face = self.set.face(run.face)?;
+                        let heights = self.fonts.variations.heights(face, run.coords);
+                        let em = look.size / f64::from(face.record().upem);
+                        Some((f64::from(heights.ascent) * em, f64::from(heights.descent) * em))
+                    })
+                    .unwrap_or((0.0, 0.0));
+            }
+            add_box(out, piece, turn, (cell.from, cell.to), tall);
+        }
+        Ok(())
+    }
+
+    /// かけらの字形を項目にして、字の形の箱を返す。
+    fn add_glyphs(
+        &mut self,
+        piece: &TextPiece,
+        (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
+        warned: &mut u32,
+    ) -> Result<Rect, Error> {
+        let budget = self.budget;
+        let from = self.count(self.glyphs.len())?;
+        let mut bounds = Rect::EMPTY;
+        let mut linear: Option<(u32, LinearNo, [f64; 4])> = None;
+        for placed in piece.glyphs.of(layout.glyphs.as_slice()) {
+            budget.spend(cost::TEXT_GLYPH)?;
+            let (Some(glyph), Some(run), Some(look)) = (
+                shaped.glyphs.get(placed.glyph as usize),
+                shaped.runs.get(placed.run as usize),
+                layout.runs.get(placed.run as usize),
+            ) else {
+                continue;
+            };
+            if glyph.flags & glyph_flags::BLANK != 0 || look.size <= 0.0 {
+                continue;
+            }
+            let key = OutlineKey { face: run.face, coords: run.coords, synth: look.synth, glyph: glyph.id };
+            let outline = self.outlines.number(&key, &mut self.fonts.variations)?;
+            if self.outlines.is_broken(outline) {
+                *warned |= warn::BROKEN;
+            }
+            let Some(rec) = self.outlines.row(outline).copied().filter(|r| r.verbs[1] != 0) else { continue };
+            let (no, m) = match linear {
+                Some((run, no, m)) if run == placed.run => (no, m),
+                _ => {
+                    let m = piece.linear(look.size);
+                    let no = self.linear_no(m)?;
+                    linear = Some((placed.run, no, m));
+                    (no, m)
+                }
+            };
+            add_shape(&mut bounds, &rec, m, (placed.x, placed.y));
+            self.glyphs.push(GlyphItem { outline, linear: no, x: placed.x, y: placed.y })?;
+        }
+        let n = self.count(self.glyphs.len())?.saturating_sub(from);
+        if n != 0 {
+            self.pieces.push(GlyphPiece { glyphs: [from, n], lines: [0; 2] })?;
+        }
+        Ok(bounds)
+    }
+
+    fn linear_no(&mut self, m: [f64; 4]) -> Result<LinearNo, Error> {
+        let [a, b, c, d] = m.map(number);
+        let (no, new) = self.linear_keys.number(&[a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]])?;
+        if new {
+            self.linears.push(LinearRec(m))?;
+        }
+        Ok(LinearNo(no))
+    }
+
+    /// 書体が見つからなかった字を、字ごとにまとめる。
+    fn lost_chars(&mut self, shaped: &ShapedText<'_>, rows: &TextRows<'_>) -> Result<[u32; 2], Error> {
+        let from = self.lost.len();
+        for g in shaped.glyphs.as_slice() {
+            self.budget.spend(cost::OP_STEP)?;
+            if g.flags & glyph_flags::MISSING == 0 {
+                continue;
+            }
+            let Some(c) = rows.chars.get(g.source as usize).map(|c| c.c) else { continue };
+            match self.lost.last_mut() {
+                Some(last) if last.c == c => last.count = last.count.saturating_add(1),
+                _ => self.lost.push(LostChar { c, count: 1 })?,
+            }
+        }
+        let start = self.count(from)?;
+        Ok([start, self.count(self.lost.len())?.saturating_sub(start)])
+    }
+}
+
+/// 使った長さに詰めて写し、元を捨てる（木が持ち続ける量を、実際の量にする）。
+fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
+    let empty = MVec::new(from.budget());
+    let v = core::mem::replace(from, empty);
+    let mut out: MVec<'_, T> = MVec::with_capacity(v.budget(), v.len())?;
+    out.append_slice(v.as_slice())?;
+    Ok(out.freeze())
+}
+
+/// 数の鍵（負の 0 は 0 と同じ）。
+fn number(x: f64) -> [u32; 2] {
+    let bits = (x + 0.0).to_bits();
+    [bits as u32, bits.wrapping_shr(32) as u32]
+}
+
+fn word(b: [u8; 4]) -> u32 {
+    u32::from_le_bytes(b)
+}
+
+/// かけらの中の箱（u は `from` から `to`、上に `up`・下に `down`）を、外接矩形に足す（幅か高さがなければ足さない）。
+fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), (from, to): (f64, f64), (up, down): (f64, f64)) {
+    if !(to > from && up + down > 0.0) {
+        return;
+    }
+    for (u, v) in [(from, -up), (to, -up), (from, down), (to, down)] {
+        let (x, y) = piece.point(turn, u, v);
+        out.add(Point { x, y });
+    }
+}
+
+/// 字の形の箱を足す：合成の太字は線の幅の半分だけ広げ、斜体は横にずらす。
+fn add_shape(out: &mut Rect, rec: &super::OutlineRec, m: [f64; 4], (x, y): (f64, f64)) {
+    let b = rec.bounds;
+    if b.is_empty() {
+        return;
+    }
+    let slant = f64::from(rec.synth.slant) / 65536.0;
+    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0;
+    let at = Transform { a: m[0], b: m[1], c: m[2], d: m[3], e: x, f: y };
+    for (px, py) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
+        let grow = |v: f64, lo: f64| if v == lo { v - bold } else { v + bold };
+        out.add(at.apply(Point { x: grow(px, b.x0) + slant * py, y: grow(py, b.y0) }));
+    }
+}

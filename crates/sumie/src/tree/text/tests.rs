@@ -92,7 +92,9 @@ fn glyph_nodes_are_not_paths() {
 
     let bounds = Rect { x0: 1.0, y0: 2.0, x1: 3.0, y1: 4.0 };
     tree.text.outlines =
-        frozen(&[OutlineRec { verbs: shape.verbs, coords: shape.coords, bounds, synth: Synth { slant: 0, bold: 0 } }]);
+        frozen(&[OutlineRec { verbs: [0, 2], coords: [0, 4], bounds, synth: Synth { slant: 0, bold: 0 } }]);
+    tree.text.verbs = frozen(tree.verbs.as_slice());
+    tree.text.coords = frozen(&[5.0, 6.0, 7.0, 8.0]);
     tree.text.linears = frozen(&[LinearRec([10.0, 0.0, 0.0, -10.0])]);
     tree.text.glyphs = frozen(&[glyph(0), glyph(1)]);
     tree.text.pieces = frozen(&[GlyphPiece { glyphs: [0, 2], lines: [0, 0] }]);
@@ -101,7 +103,7 @@ fn glyph_nodes_are_not_paths() {
     let run = tree.glyph_run(&node).unwrap();
     assert_eq!((run.glyphs.len(), run.pieces.len(), run.line_count()), (2, 1, 0));
     let (rec, path) = tree.outline(run.glyphs[0].outline).unwrap();
-    assert_eq!((rec.bounds, path.coords), (bounds, &[1.0, 2.0, 3.0, 4.0][..]));
+    assert_eq!((rec.bounds, path.coords), (bounds, &[5.0, 6.0, 7.0, 8.0][..]));
     assert!(tree.outline(run.glyphs[1].outline).is_none(), "表の外の番号");
     assert_eq!(tree.linear(run.glyphs[0].linear), Some([10.0, 0.0, 0.0, -10.0]));
     assert_eq!(tree.linear(LinearNo(1)), None);
@@ -110,6 +112,8 @@ fn glyph_nodes_are_not_paths() {
         tree.text.table_bytes(),
         (size_of::<OutlineRec>() + size_of::<LinearRec>() + 2 * size_of::<GlyphItem>() + size_of::<GlyphPiece>())
             as u64
+            + 2
+            + 4 * 8
     );
 }
 

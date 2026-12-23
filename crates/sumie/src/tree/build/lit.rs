@@ -683,6 +683,22 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
     add(&mut out.lit, at, b)
 }
 
+/// 文字の続き 1 つを E に足す：箱は `text` 全体の外接矩形 `whole`（線があれば太さの半分だけ広げる）。
+pub(super) fn text(out: &mut Out<'_>, whole: &Rect, c: &Computed) -> Result<(), Error> {
+    let Some(b) = path_box(whole) else {
+        out.lit.last = Rect::EMPTY;
+        return Ok(());
+    };
+    let grown = if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 {
+        widened(b, near(f64::from(near(c.stroke_width)) / 2.0))
+    } else {
+        b
+    };
+    let at = depth(out);
+    (out.lit.last, out.lit.fill) = (round_out(&grown), b);
+    add(&mut out.lit, at, grown)
+}
+
 /// 線の端の点の箱（line の要素）。
 pub(super) fn line_box(p1: crate::geom::Point, p2: crate::geom::Point) -> Option<Box32> {
     let mut r = Rect::EMPTY;

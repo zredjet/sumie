@@ -34,6 +34,8 @@ use crate::style::computed::{
 };
 use crate::style::props::lookup;
 use crate::tree::resources::Resources;
+use crate::tree::text::TextParts;
+use crate::tree::text::compose::{TextMaker, TextOut, with_maker};
 use crate::tree::{
     CAP_BUTT, CAP_ROUND, CAP_SQUARE, CRISP, EVEN_ODD, Effect, Group, HAS_FILL, HAS_STROKE, HAS_VP, JOIN_BEVEL,
     JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PaintRec, PathNode, STROKE_FIRST,
@@ -44,6 +46,7 @@ use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, KIND_ELEMENT, NS_NONE, NS_SVG};
 
 mod lit;
+mod text;
 
 /// 宣言ごとに 1 度だけ読むものの種類。
 const KEY_D_ATTR: u8 = 0;
@@ -122,42 +125,57 @@ impl<'s> Document<'s> {
         let budget = budget_ref(budget);
         budget.spend(cost::OP_STEP)?;
         self.check_build(res)?;
-        let w = &self.refs.weights;
         let r = self.report.bytes();
-        let img = if self.images.is_empty() {
-            crate::tree::image::ImageCost::default()
-        } else {
-            crate::tree::image::estimate(self, res.images, budget)?
+        let sum = |text: &text::TextCost, img: &crate::tree::image::ImageCost| {
+            let w = &self.refs.weights;
+            // 報告のデコーダの識別子（デコーダに画像を渡したときだけ）と、足す警告（壊れた画像は要素ごと。ADR-180）
+            let id = match res.images {
+                Some(dec) if img.used => dec.id().len() as u64,
+                _ => 0,
+            };
+            let warns = img.warns.saturating_add(text.warns);
+            let (warn_held, warn_sort) = self.report.extra_bytes(warns);
+            let work = w
+                .work
+                .saturating_add(self.report.copy_work(warns))
+                .saturating_add(BUILD_FIXED)
+                .saturating_add(img.work)
+                .saturating_add(text.work)
+                .saturating_add(cost::copy(id).saturating_add(cost::ALLOC_STEP));
+            Estimate {
+                work,
+                peak_bytes: w
+                    .peak_bytes
+                    .saturating_add(r)
+                    .saturating_add(BUILD_FIXED_BYTES)
+                    .saturating_add(img.peak)
+                    .saturating_add(text.peak)
+                    .saturating_add(id)
+                    .saturating_add(warn_held)
+                    .saturating_add(warn_sort),
+                result_bytes: w
+                    .result_bytes
+                    .saturating_add(r)
+                    .saturating_add(img.held)
+                    .saturating_add(text.held)
+                    .saturating_add(id)
+                    .saturating_add(warn_held),
+            }
         };
-        // 報告のデコーダの識別子（デコーダに画像を渡したときだけ）と、壊れた画像の警告（要素ごと。ADR-180）
-        let id = match res.images {
-            Some(dec) if img.used => dec.id().len() as u64,
-            _ => 0,
-        };
-        let (warn_held, warn_sort) = self.report.extra_bytes(img.warns);
-        let work = w
-            .work
-            .saturating_add(self.report.copy_work(img.warns))
-            .saturating_add(BUILD_FIXED)
-            .saturating_add(img.work)
-            .saturating_add(cost::copy(id).saturating_add(cost::ALLOC_STEP));
-        let est = Estimate {
-            work,
-            peak_bytes: w
-                .peak_bytes
-                .saturating_add(r)
-                .saturating_add(BUILD_FIXED_BYTES)
-                .saturating_add(img.peak)
-                .saturating_add(id)
-                .saturating_add(warn_held)
-                .saturating_add(warn_sort),
-            result_bytes: w
-                .result_bytes
-                .saturating_add(r)
-                .saturating_add(img.held)
-                .saturating_add(id)
-                .saturating_add(warn_held),
-        };
+        let (mut text, mut img) = (text::TextCost::default(), crate::tree::image::ImageCost::default());
+        if let Some(set) = res.fonts.filter(|_| self.needs.text) {
+            // 文字のほかの分だけで上限を超える文書では、組まずに断る。画像より先に組む（組む分の山を、画像の読みの山と分けて測る）
+            self.check_limits(sum(&text, &img))?;
+            text = text::estimate(self, set, budget)?;
+        }
+        if !self.images.is_empty() {
+            img = crate::tree::image::estimate(self, res.images, budget)?;
+        }
+        self.check_limits(sum(&text, &img))
+    }
+
+    /// 見積もりが、木を作る段の上限の内か。
+    fn check_limits(&self, est: Estimate) -> Result<Estimate, Error> {
         let limits = &self.limits;
         if est.work > limits.build_work {
             return Err(Error::limit(crate::error::Resource::Work, est.work, limits.build_work, Stage::Build));
@@ -239,11 +257,10 @@ impl<'s> Document<'s> {
             return unsupported(Feature::Image);
         }
         if self.needs.text {
-            // フォントを渡しても、文字を木に入れる単位（M5 の T）まではまだ描かない
-            return unsupported(match res.fonts {
-                Some(f) if !f.is_empty() => Feature::NotYet(Later::Text),
-                _ => Feature::TextWithoutFonts,
-            });
+            match res.fonts {
+                Some(f) if !f.is_empty() => {}
+                _ => return unsupported(Feature::TextWithoutFonts),
+            }
         }
         Ok(())
     }
@@ -256,6 +273,21 @@ const BUILD_FIXED_BYTES: u64 = 4096;
 /// 木を作る（`budget` は見積もりの値を上限にしたもの）。
 pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
+    match res.fonts {
+        // 文字を組む道具は、文字のある文書でだけ作る
+        Some(set) if d.needs.text => with_maker(d, set, budget, &mut |maker| build_with(d, res, Some(maker), budget)),
+        _ => build_with(d, res, None, budget),
+    }
+}
+
+/// [`build_tree`] の本体。
+#[inline(never)]
+fn build_with<'b>(
+    d: &Document<'_>,
+    res: &Resources<'_>,
+    mut maker: Option<&mut TextMaker<'_, '_, 'b>>,
+    budget: &'b Budget<'b>,
+) -> Result<Tree, Error> {
     // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
     let unsure = d.styles.unsure;
     if unsure != crate::xml::NONE {
@@ -315,7 +347,10 @@ pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<
     let mut image_tmpl: MVec<'_, u32> = MVec::with_capacity(budget, targets.len())?;
     image_tmpl.resize_to(targets.len(), crate::xml::NONE)?;
     // 参照される clipPath・mask（型紙の根）と、そこへの道は文書の段が数えた（ADR-123）
-    walk_build(d, d.refs.wants.as_slice(), targets.as_slice(), budget, &mut |item| {
+    // 描く `text` に着いたときの、文字の値の始まり
+    let start = core::cell::Cell::new(None);
+    walk_build(d, d.refs.wants.as_slice(), targets.as_slice(), budget, &start, &mut |item| {
+        let text_start = start.take();
         if item.node == 0 {
             out.root = Some(item.computed);
             paint_background = d
@@ -430,6 +465,12 @@ pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<
         }
         open_group(d, item, &mut out, budget)?;
         visit(d, item, keys.as_slice(), &mut slots, &mut out, budget)?;
+        if let (Some(start), Some(maker)) = (&text_start, &mut maker)
+            && item.ctm_known
+        {
+            let mut to = text::TextPlace { keys: keys.as_slice(), slots: &mut slots, out: &mut out };
+            return text::visit_text(d, item, start, maker, &mut to, budget);
+        }
         // 入れ子の svg・use の中の symbol の表示の領域で子を切る（自分の効果の群の内側）。自分に効く clip-path（url か基本の形）か
         // mask があれば切らない（Chrome と同じ。引けない url・型紙にならない clipPath・mask は効かないので切る：参照先は木の終わりに
         // 引くので、切り取りの群はいつも開き、自分の効果が生き残れば `resolve_effects` が切り取りを外す。C6・C6 の 3 回目のレビュー）
@@ -483,7 +524,11 @@ pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<
         }
     }
     drop((targets, image_tmpl));
-    finish_tree(d, res, out, paint_background, budget)
+    let mut text = match maker {
+        Some(m) => m.finish()?,
+        None => TextOut::none(budget),
+    };
+    finish_tree(d, res, out, &mut text, paint_background, budget)
 }
 
 /// 木の置き場を重みの分だけ前もって確保する（組み立てる関数の積み上げの枠を小さくするため分ける）。
@@ -512,6 +557,7 @@ fn finish_tree<'b>(
     d: &Document<'_>,
     res: &Resources<'_>,
     mut out: Out<'b>,
+    text: &mut TextOut<'b>,
     paint_background: bool,
     budget: &'b Budget<'b>,
 ) -> Result<Tree, Error> {
@@ -570,6 +616,7 @@ fn finish_tree<'b>(
         out.fset.prims.clear();
         out.fset.inputs.clear();
         out.fset.nums.clear();
+        text.parts = TextParts::EMPTY;
     }
     // 表示の並びに平らにする（型紙の写しの節は節の置き場の後ろ。ADR-123）
     let w = &d.refs.weights;
@@ -605,12 +652,7 @@ fn finish_tree<'b>(
     let background = if paint_background { root_background(d, out.root.as_ref(), budget)? } else { [0.0; 4] };
     let (root_font, root_line) =
         out.root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
-    let mut report = d.report.copy_in(budget, out.images.broken.as_slice(), crate::report::WarningKind::BrokenImage)?;
-    if out.images.used
-        && let Some(dec) = res.images
-    {
-        report.set_decoder(dec.id(), budget)?;
-    }
+    let report = report_of(d, res, &out.images, text, budget)?;
     let crate::tree::image::Images { recs: image_recs, px: image_px, .. } = out.images;
     Ok(Tree {
         size,
@@ -633,7 +675,7 @@ fn finish_tree<'b>(
         images: exact(image_recs)?,
         // 画素の置き場は読む前に大きさの和で 1 度だけ取った（詰めて写さない：写すと画素が 2 倍の山になる）
         image_px: image_px.freeze(),
-        text: crate::tree::text::TextParts::EMPTY,
+        text: core::mem::replace(&mut text.parts, TextParts::EMPTY),
         group_depth: flat.depth,
         verbs: exact(out.verbs)?,
         coords: exact(out.coords)?,
@@ -645,6 +687,28 @@ fn finish_tree<'b>(
         root_blend: out.root_blend && !out.bbox_only,
         report,
     })
+}
+
+/// 木の報告：読む段の報告に、壊れた画像と文字の警告・使った書体・見つからなかった字・画像のデコーダを足す。
+#[inline(never)]
+fn report_of(
+    d: &Document<'_>,
+    res: &Resources<'_>,
+    images: &crate::tree::image::Images<'_>,
+    text: &mut TextOut<'_>,
+    budget: &Budget<'_>,
+) -> Result<crate::report::Report, Error> {
+    let [glyph, limit, script] = text.added();
+    let broken = (crate::report::WarningKind::BrokenImage, images.broken.as_slice());
+    let mut report = d.report.copy_in(budget, &[broken, glyph, limit, script])?;
+    let fonts = core::mem::replace(&mut text.fonts, crate::mem::Frozen::empty());
+    report.set_text(fonts, core::mem::replace(&mut text.missing, crate::mem::Frozen::empty()));
+    if images.used
+        && let Some(dec) = res.images
+    {
+        report.set_decoder(dec.id(), budget)?;
+    }
+    Ok(report)
 }
 
 /// 根の背景（根の要素を通らなかった木は初期値で読む。初期値の `Computed` を [`finish_tree`] の積み上げの枠に置かないため分ける）。

@@ -1,5 +1,6 @@
 //! 報告（requirements.md FR-REP-03・04）：警告（種類と位置）と、読まなかった参照（href と要素の位置）と、使った画像のデコーダの
-//! 識別子（デコーダに画像を 1 つでも渡したときだけ。版に入る。M3 の C7・ADR-180）。使ったフォント・見つからなかった文字は M5 で足す。
+//! 識別子（デコーダに画像を 1 つでも渡したときだけ。版に入る。M3 の C7・ADR-180）と、使った書体・見つからなかった文字（どちらも版に
+//! 入る。M5 の単位 T）。
 //!
 //! - 並びは入力の位置の順（同じ位置は足した順、位置のない警告は最後。D2。determinism.md §1.1）。段は足す順を気にしなくて
 //!   よい（終わりに並べる）
@@ -9,6 +10,7 @@
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::{Error, Resource};
+use crate::font::set::FaceId;
 use crate::mem::{Frozen, MVec, Plain, stable_sort};
 
 /// 警告の種類（版に入らない。足してよい。determinism.md §8）。
@@ -67,6 +69,28 @@ pub struct UnreadRef<'a> {
     pub position: u64,
 }
 
+/// 渡したどの書体にもなかった文字 1 つと、その数。
+#[non_exhaustive]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingChar {
+    pub c: char,
+    pad: u32,
+    /// 描く木に入りうる文字の中での数（`use` の写しの数だけ数える。型紙（clipPath・mask・pattern など）の中は、使う数に依らず 1 度）
+    pub count: u64,
+}
+
+impl Plain for MissingChar {}
+
+impl MissingChar {
+    pub(crate) fn new(c: char, count: u64) -> MissingChar {
+        MissingChar { c, pad: 0, count }
+    }
+}
+
+/// 足す警告（種類ごとの、要素の位置の並び）。
+pub(crate) type Added<'a> = (WarningKind, &'a [u64]);
+
 /// 位置がないことの印。
 const NO_POSITION: u64 = u64::MAX;
 
@@ -99,6 +123,8 @@ pub struct Report {
     store: Frozen<u8>,
     /// 使った画像のデコーダの識別子（UTF-8。なければ空）
     decoder: Frozen<u8>,
+    fonts: Frozen<FaceId>,
+    missing: Frozen<MissingChar>,
 }
 
 impl Report {
@@ -119,7 +145,17 @@ impl Report {
         })
     }
 
-    // M5：使ったフォント・見つからなかった文字（FR-REP-03）は、T がここに足す
+    /// 文字を組むのに使った書体（登録した順（[`crate::FontSet::faces`]）。版に入る）。描く木に入りうる文字で数えるので、
+    /// `visibility: hidden` の文字の書体も入る。
+    pub fn fonts(&self) -> &[FaceId] {
+        self.fonts.as_slice()
+    }
+
+    /// 渡したどの書体にもなかった文字（符号位置の順。版に入る）。種類が多すぎるときは、符号位置の小さい方から
+    /// [`MissingChar`] 4,096 種類まで。
+    pub fn missing_chars(&self) -> &[MissingChar] {
+        self.missing.as_slice()
+    }
 
     /// 使った画像のデコーダの識別子（デコーダに画像を 1 つでも渡したときだけ：壊れていると言われても。版に入る。
     /// determinism.md §8.1・ADR-180 (4)）。
@@ -135,6 +171,8 @@ impl Report {
             .saturating_add(self.unread.bytes())
             .saturating_add(self.store.bytes())
             .saturating_add(self.decoder.bytes())
+            .saturating_add(self.fonts.bytes())
+            .saturating_add(self.missing.bytes())
     }
 
     /// 使った画像のデコーダの識別子を書く（木を作る段。`budget` で取る）。
@@ -146,18 +184,26 @@ impl Report {
         Ok(())
     }
 
-    /// 写し（次の段の報告の始まり。`budget` で取る。手間は [`Report::copy_work`]）。`extra` の位置ごとに種類 `kind` の警告を
-    /// 足し、警告を位置の順に並べ直す（同じ位置は写した警告が先で、足した警告は `extra` の順）。
-    pub(crate) fn copy_in(&self, budget: &Budget<'_>, extra: &[u64], kind: WarningKind) -> Result<Report, Error> {
+    /// 使った書体と、見つからなかった文字を入れる（木を作る段。並べ終わったもの）。
+    pub(crate) fn set_text(&mut self, fonts: Frozen<FaceId>, missing: Frozen<MissingChar>) {
+        (self.fonts, self.missing) = (fonts, missing);
+    }
+
+    /// 写し（次の段の報告の始まり。`budget` で取る。手間は [`Report::copy_work`]）。`extra` の警告を足し、警告を位置の順に並べ直す
+    /// （同じ位置は写した警告が先で、足した警告は `extra` の順）。書体と文字は写さない（読む段の報告にはない）。
+    pub(crate) fn copy_in(&self, budget: &Budget<'_>, extra: &[Added<'_>]) -> Result<Report, Error> {
         let budget = budget_ref(budget);
-        let warnings = self.warnings.len().saturating_add(extra.len());
+        let added = extra.iter().fold(0usize, |n, (_, at)| n.saturating_add(at.len()));
+        let warnings = self.warnings.len().saturating_add(added);
         let mut r = ReportBuilder::with_capacity(budget, warnings, self.unread.len(), self.store.len())?;
         r.warnings.append_slice(self.warnings.as_slice())?;
         // 1 つずつ足す（push が 1 つずつ払う）
-        for &position in extra {
-            r.warnings.push(WarningEntry { position, kind, pad: [0; 6] })?;
+        for &(kind, at) in extra {
+            for &position in at {
+                r.warnings.push(WarningEntry { position, kind, pad: [0; 6] })?;
+            }
         }
-        if !extra.is_empty() {
+        if added != 0 {
             stable_sort(budget, r.warnings.as_mut_slice(), |x, y| x.position < y.position)?;
         }
         r.unread.append_slice(self.unread.as_slice())?;
@@ -169,6 +215,8 @@ impl Report {
             unread: r.unread.freeze(),
             store: r.store.freeze(),
             decoder: decoder.freeze(),
+            fonts: Frozen::empty(),
+            missing: Frozen::empty(),
         })
     }
 
@@ -259,6 +307,8 @@ impl<'b> ReportBuilder<'b> {
             unread: self.unread.freeze(),
             store: self.store.freeze(),
             decoder: MVec::new(self.budget).freeze(),
+            fonts: Frozen::empty(),
+            missing: Frozen::empty(),
         })
     }
 }

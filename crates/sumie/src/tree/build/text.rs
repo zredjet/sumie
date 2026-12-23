@@ -1,0 +1,389 @@
+//! 文字の要素を木に入れる（FR-TX-08・architecture.md §4.4）：`text` 1 つを組み（[`TextMaker`]）、同じ要素の直の字の続きごとに
+//! 「字形の並び」の節を 1 つ作る。`tspan` と文字の中の `a` の効果（不透明度・混ぜ方・clip-path・mask・filter）は、図形と同じ群にする。
+//!
+//! 箱（clip-path・mask・filter・グラデーション・pattern の割合の基準、線の箱、feImage の参照先の見える矩形、照明の中身の箱）は、どれも
+//! `text` 全体の外接矩形から決める。`tspan` の塗りと効果でも同じ（Chrome と同じ）。
+
+use super::{
+    DeclKey, DeclSlot, Out, Painted, VALL_MARKER, attach_marks, budget_ref, cap_of, close_open, f32x, in_template,
+    join_of, later_in, line_flags, lit, mark_empty, node_paints, open_group, paint, pend_paints, too_big, used_dash,
+    visible_union,
+};
+use crate::budget::Budget;
+use crate::cost;
+use crate::doc::Document;
+use crate::doc::refs::{EDGE_HREF, EDGE_USE, Edge};
+use crate::doc::textflow::{FlowElem, TextFlow};
+use crate::doc::walk::{Goals, MODE_CLIP, MODE_MAIN, TextStart, WANT_IMAGE, WalkItem, walk_text};
+use crate::error::{Error, Later};
+use crate::font::set::FontSet;
+use crate::geom::{Rect, Transform};
+use crate::mem::MVec;
+use crate::style::computed::{Base, Computed, FX_CLIP, FX_MASK, PAINT_NONE, VISIBLE};
+use crate::tree::filter::image_targets;
+use crate::tree::text::compose::{BlockPart, Composed, TextMaker, with_maker};
+use crate::tree::{PathNode, SHAPE_GLYPHS};
+use crate::values::Color;
+use crate::xml::{KIND_ELEMENT, NS_SVG};
+
+/// 節を作るのに要る、文書と置き場。
+pub(super) struct TextPlace<'r, 'b> {
+    pub(super) keys: &'r [DeclKey],
+    pub(super) slots: &'r mut MVec<'b, DeclSlot>,
+    pub(super) out: &'r mut Out<'b>,
+}
+
+/// 箱の辺がどれも有限で、空でないか。
+fn usable(r: &Rect) -> bool {
+    !r.is_empty() && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
+}
+
+/// `text`（`item`）を組んで節にする。`text` の群は開いてある（開いた要素の積み上げのいちばん上）。
+#[inline(never)]
+pub(super) fn visit_text<'b>(
+    d: &Document<'_>,
+    item: &WalkItem,
+    start: &TextStart,
+    maker: &mut TextMaker<'_, '_, 'b>,
+    to: &mut TextPlace<'_, 'b>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let made = maker.compose(d, item, start, &item.ctm)?;
+    if let Some((l, node)) = refused(item, &made) {
+        let t = if in_template(item.mode) { to.out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+        let pos = d.xml.node(node).map_or(0, |n| n.pos);
+        return later_in(to.out.templates.as_mut_slice(), t, l, pos);
+    }
+    let Composed { flow, block, .. } = &made;
+    if flow.chars.is_empty() {
+        // 描く字がない（畳まれて消える空白だけのものも）：filter も描かない
+        mark_empty(to.out, item.node);
+        return Ok(());
+    }
+    if item.mode == MODE_MAIN && usable(&block.advance_box) {
+        let seen = block.advance_box.transformed(&item.ctm);
+        if usable(&seen) {
+            to.out.bbox = to.out.bbox.union(&seen);
+        }
+    }
+    let whole = if usable(&block.bounds) { block.bounds } else { Rect::EMPTY };
+    add_boxes(to.out, &whole, &item.computed);
+    if to.out.bbox_only {
+        return Ok(());
+    }
+    let base = to.out.open.len();
+    // 開いた要素の、字の範囲の終わり（積み上げの `base` から上と同じ並び）と、次に見る要素
+    let mut ends = maker.lend_ends();
+    let mut next = 1u32;
+    for part in maker.parts_of(block) {
+        budget.spend(cost::TEXT_PART)?;
+        while ends.last().is_some_and(|&end| end <= part.from) {
+            ends.pop();
+            close_open(d, to.out, budget)?;
+        }
+        // 要素は行きがけの順：まだ見ていないもののうち、この字を中に持つものが、外から順に祖先になる
+        while next <= part.elem {
+            budget.spend(cost::OP_STEP)?;
+            if let Some(e) = flow.elems.get(next as usize)
+                && e.from <= part.from
+                && part.from < e.to
+                && e.boxless == 0
+            {
+                ends.push(e.to)?;
+                open_span(d, &inner_item(item, flow, e), &whole, to.out, budget)?;
+            }
+            next = next.saturating_add(1);
+        }
+        put_part(d, item, flow, part, &whole, to, budget)?;
+    }
+    while to.out.open.len() > base {
+        budget.spend(cost::OP_STEP)?;
+        close_open(d, to.out, budget)?;
+    }
+    maker.take_back(ends);
+    Ok(())
+}
+
+/// 文字の見積もり（木を作る段の、重みの和に入っていない分）。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TextCost {
+    pub(super) work: u64,
+    pub(super) peak: u64,
+    pub(super) held: u64,
+    /// 報告に足す警告の数
+    pub(super) warns: u64,
+}
+
+/// 文字を実際に組んで、払った手間と確保を見積もりにする（作ったものは捨てる。`tree::image::estimate` と同じ考え）。
+///
+/// 木を作る段と同じ順に、文字のある部分木と `use` だけをたどる（大きな図に題字が 1 つあるだけで、図の全部をたどらない）。組む道具・覚え・
+/// 表は同じ関数なので、組む分は木を作る段とちょうど同じ。たどる分は重みの和にも入っているので、二重に数える（文字の近くの要素だけ）。
+#[inline(never)]
+pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> Result<TextCost, Error> {
+    let budget = budget_ref(budget);
+    let holds = text_holders(d, budget)?;
+    let wants = d.refs.wants.as_slice();
+    let mut image = false;
+    for (w, h) in wants.iter().zip(holds.as_slice()) {
+        budget.spend(cost::OP_STEP)?;
+        image |= w & WANT_IMAGE != 0 && *h != 0;
+    }
+    let targets = if image { image_targets(d, budget)? } else { MVec::new(budget) };
+    let (work, bytes) = (budget.work(), budget.bytes());
+    let goals = Goals { wants, images: targets.as_slice(), only: holds.as_slice() };
+    let start = core::cell::Cell::new(None);
+    let mut placed = 0u64;
+    let out = with_maker(d, set, budget, &mut |maker| {
+        walk_text(d, &goals, budget, &start, &mut |item| {
+            let Some(start) = start.take().filter(|_| item.ctm_known) else { return Ok(()) };
+            let made = maker.compose(d, item, &start, &item.ctm)?;
+            if let Some((l, node)) = refused(item, &made)
+                && !in_template(item.mode)
+            {
+                return later_in(&mut [], None, l, d.xml.node(node).map_or(0, |n| n.pos));
+            }
+            let steps = (made.flow.elems.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2));
+            let parts = (maker.parts_of(&made.block).len() as u64).saturating_mul(cost::TEXT_PART);
+            placed = placed.saturating_add(steps).saturating_add(parts);
+            Ok(())
+        })?;
+        maker.finish()
+    })?;
+    Ok(TextCost {
+        work: budget.work().saturating_sub(work).saturating_add(placed),
+        peak: budget.peak().saturating_sub(bytes),
+        held: out.held_bytes(),
+        warns: out.added().iter().fold(0, |n, (_, at)| n.saturating_add(at.len() as u64)),
+    })
+}
+
+/// 組んでわかった、まだ描かない機能と、使う要素。
+fn refused(item: &WalkItem, made: &Composed<'_>) -> Option<(Later, u32)> {
+    // 解けない長さ（表示の領域の決まらない単位）は、変形の解けない要素と同じに断る
+    made.later.or(made.flow.unsure.then_some((Later::TransformBox, item.node)))
+}
+
+/// 自分か子孫に、`use`・feImage の参照先まで含めて `text` のある節の印（取り除いた輪の辺も通るので、広めの印）。
+fn text_holders<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, Error> {
+    let nodes = d.xml.nodes.as_slice();
+    let mut holds: MVec<'b, u8> = MVec::with_capacity(budget, nodes.len())?;
+    let mut stack: MVec<'b, u32> = MVec::new(budget);
+    for (i, n) in (0u32..).zip(nodes) {
+        budget.spend(cost::OP_STEP)?;
+        let text = n.kind == KIND_ELEMENT && n.ns == NS_SVG && n.local.of(d.input) == b"text";
+        holds.push(u8::from(text))?;
+        if text {
+            stack.push(i)?;
+        }
+    }
+    // 参照先の節ごとに、参照する節の並び（数えてから並べる）
+    let copies = |e: &Edge| matches!(e.kind, EDGE_USE | EDGE_HREF);
+    let mut ends: MVec<'b, u32> = MVec::with_capacity(budget, nodes.len())?;
+    ends.resize_to(nodes.len(), 0)?;
+    for e in d.refs.edges.as_slice().iter().filter(|e| copies(e)) {
+        budget.spend(cost::OP_STEP)?;
+        if let Some(x) = ends.get_mut(e.target as usize) {
+            *x = x.saturating_add(1);
+        }
+    }
+    let mut total = 0u32;
+    for x in ends.as_mut_slice() {
+        budget.spend(cost::OP_STEP)?;
+        total = total.saturating_add(*x);
+        *x = total;
+    }
+    let mut from: MVec<'b, u32> = MVec::with_capacity(budget, total as usize)?;
+    from.resize_to(total as usize, 0)?;
+    for i in 0..nodes.len() {
+        budget.spend(cost::OP_STEP)?;
+        let no = u32::try_from(i).map_err(|_| budget.too_large())?;
+        for e in d.refs.of(no).iter().filter(|e| copies(e)) {
+            budget.spend(cost::OP_STEP)?;
+            // 後ろから詰めるので、終わったあとの `ends` は並びの頭になる
+            if let Some(x) = ends.get_mut(e.target as usize) {
+                *x = x.saturating_sub(1);
+                if let Some(slot) = from.get_mut(*x as usize) {
+                    *slot = no;
+                }
+            }
+        }
+    }
+    let mut mark = |i: u32, stack: &mut MVec<'b, u32>| -> Result<(), Error> {
+        match holds.get_mut(i as usize) {
+            Some(h) if *h == 0 => {
+                *h = 1;
+                stack.push(i)
+            }
+            _ => Ok(()),
+        }
+    };
+    while let Some(i) = stack.pop() {
+        budget.spend(cost::OP_STEP)?;
+        if let Some(n) = nodes.get(i as usize) {
+            mark(n.parent, &mut stack)?;
+        }
+        let at = ends.get(i as usize).copied().unwrap_or(0) as usize;
+        let end = ends.get((i as usize).saturating_add(1)).copied().unwrap_or(total) as usize;
+        for &user in from.as_slice().get(at..end).unwrap_or(&[]) {
+            budget.spend(cost::OP_STEP)?;
+            mark(user, &mut stack)?;
+        }
+    }
+    Ok(holds)
+}
+
+/// 文字の中の要素を、たどりの要素の形にしたもの：座標系は `text` と同じ（変形は効かない）。
+fn inner_item(text: &WalkItem, flow: &TextFlow<'_>, e: &FlowElem) -> WalkItem {
+    let up = flow.elems.get(e.parent as usize).map_or(text.node, |p| p.node);
+    let mut computed: Computed = flow.styles.get(e.style as usize).copied().unwrap_or(text.computed);
+    computed.transform = Transform::IDENTITY;
+    WalkItem { node: e.node, parent: up, computed, parent_ctm: text.ctm, parent_known: text.ctm_known, ..*text }
+}
+
+/// 文字の中の要素の群を開き、箱に `text` 全体の外接矩形を入れておく。
+fn open_span(
+    d: &Document<'_>,
+    item: &WalkItem,
+    whole: &Rect,
+    out: &mut Out<'_>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let c = &item.computed;
+    let pos = d.xml.node(item.node).map_or(0, |n| n.pos);
+    let t = if in_template(item.mode) { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+    open_group(d, item, out, budget)?;
+    // まだ描かない形の clip-path・mask（図形と同じ決め。[`super::visit`]）
+    let shaped = out.open.last().is_some_and(|o| o.shaped != 0);
+    let unseen = item.mode == MODE_CLIP && c.visibility != VISIBLE;
+    if c.fx & FX_CLIP != 0 && !shaped && !unseen {
+        later_in(out.templates.as_mut_slice(), t, Later::Clip, pos)?;
+    } else if c.fx & FX_MASK != 0 {
+        later_in(out.templates.as_mut_slice(), t, Later::Mask, pos)?;
+    }
+    add_boxes(out, whole, c);
+    Ok(())
+}
+
+/// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。
+fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed) {
+    let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
+    if !(boxes || visible) || whole.is_empty() {
+        return;
+    }
+    let Some(o) = out.open.as_mut_slice().last_mut() else { return };
+    // 線があれば、太さの半分だけ四方へ広げる
+    let grown = if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 {
+        let h = c.stroke_width / 2.0;
+        Rect { x0: whole.x0 - h, y0: whole.y0 - h, x1: whole.x1 + h, y1: whole.y1 + h }
+    } else {
+        *whole
+    };
+    if boxes {
+        o.bbox = o.bbox.union(whole);
+        if usable(&grown) {
+            o.sbox = o.sbox.union(&grown);
+        }
+    }
+    if visible {
+        if usable(&grown) {
+            o.vbox = visible_union(o.vbox, grown);
+        } else {
+            o.vall |= VALL_MARKER;
+        }
+    }
+}
+
+/// 同じ要素の直の字の続き 1 つを節にする（描く字形がないか、見えないか、塗りも線もなければ作らない）。
+#[inline(never)]
+fn put_part(
+    d: &Document<'_>,
+    text: &WalkItem,
+    flow: &TextFlow<'_>,
+    part: &BlockPart,
+    whole: &Rect,
+    to: &mut TextPlace<'_, '_>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let Some(e) = flow.elems.get(part.elem as usize) else { return Ok(()) };
+    let item = &inner_item(text, flow, e);
+    let c = &item.computed;
+    let out = &mut *to.out;
+    if out.lit.need > 0 {
+        lit::text(out, whole, c)?;
+    }
+    let bounds = part.bounds.transformed(&item.ctm);
+    if e.visible == 0 || part.glyphs[1] == 0 || !usable(&bounds) {
+        return Ok(());
+    }
+    // clipPath の中身は形だけ（塗り・線・不透明度を見ない）
+    let (fill, stroke) = if item.mode == MODE_CLIP {
+        (Painted::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), Painted::None)
+    } else {
+        let stroke = if c.stroke_width > 0.0 { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
+        (paint(d, item, c.fill, true, budget)?, stroke)
+    };
+    let p = node_paints(d, item, fill, stroke)?;
+    let paints = p.fill.is_some() || p.stroke.is_some();
+    if out.lit.need > 0 {
+        lit::drawn(&mut out.lit, out.open.as_mut_slice(), &item.ctm, paints, budget)?;
+    }
+    if !paints {
+        return Ok(());
+    }
+    let (dashes, dash_offset) = if p.stroke.is_some() {
+        let base = Base {
+            default_font: d.font_size,
+            root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
+            root_line: out.root.as_ref().map_or(c.line_height, |r| r.line_height),
+            viewport: item.viewport,
+            doc: d.media_size,
+            outermost: false,
+            content_sized: false,
+        };
+        used_dash(d, item, to.keys, to.slots, out, &base, None, budget)?
+    } else {
+        ([0, 0], 0.0)
+    };
+    if p.grads.iter().any(Option::is_some) {
+        let b = if whole.is_empty() { Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { *whole };
+        let (x0, y0) = (f32x(b.x0), f32x(b.y0));
+        pend_paints(out, &p.grads, b, [x0, y0, f32x(b.x1) - x0, f32x(b.y1) - y0])?;
+    }
+    let (w, h) = item.viewport.unwrap_or((0.0, 0.0));
+    out.nodes.push(PathNode {
+        transform: item.ctm,
+        bounds,
+        fill: p.fill.unwrap_or([0.0; 4]),
+        stroke: p.stroke.unwrap_or([0.0; 4]),
+        stroke_width: c.stroke_width,
+        miter_limit: c.line.miter_limit,
+        dash_offset,
+        path_length: 0.0,
+        font_size: c.font_size,
+        line_height: c.line_height,
+        viewport: [w, h],
+        verbs: part.glyphs,
+        coords: part.pieces,
+        dashes,
+        // 字形はいつも非ゼロの規則で塗る
+        flags: line_flags(item, p.fill.is_some(), p.stroke.is_some()) & !crate::tree::EVEN_ODD,
+        cap: cap_of(c.line.cap),
+        join: join_of(c.line.join),
+        shape: SHAPE_GLYPHS,
+        owner: out.open.last().map_or(0, |o| o.owner),
+        paints: p.marks,
+        marks: crate::tree::NO_MARKS,
+        pad: u32::from(c.line.dash_vertical),
+        ctx_opacity: p.ctx_opacity,
+    })?;
+    attach_marks(out, p.ctx_bits, [crate::xml::NONE; 3], None, c)?;
+    let at = u32::try_from(out.nodes.len().saturating_sub(1)).map_err(|_| too_big())?;
+    if let Some(o) = out.open.last_mut() {
+        o.nodes = o.nodes.saturating_add(1);
+        o.last = at;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

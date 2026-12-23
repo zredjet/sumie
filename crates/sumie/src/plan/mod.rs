@@ -22,7 +22,7 @@ use crate::budget::{Budget, Estimate};
 use crate::cancel::Cancel;
 use crate::cost;
 use crate::doc::PixelSize;
-use crate::error::{Error, Invalid, InvalidReason, Resource, Stage};
+use crate::error::{Error, Feature, Invalid, InvalidReason, Later, Resource, Stage, Unsupported};
 use crate::geom::flatten::{BOX, Flat, flatten_seg_with, pieces};
 use crate::geom::hairline::{
     HAIR_ARC_PART_WORK, HAIR_CONIC_NODE, HAIR_CUBIC_SPLIT_WORK, HairCurve, HairCurves, HairEnds, hair_caps,
@@ -2668,6 +2668,11 @@ impl Tree {
         main: Area,
         budget: &Budget<'_>,
     ) -> Result<(RenderEstimate, Totals), Error> {
+        // 字形の並びは、単位 P までは描かない（木・大きさ・報告は作れる）
+        if !self.text.glyphs.is_empty() {
+            let feature = Feature::NotYet(Later::Text);
+            return Err(Error::Unsupported(Unsupported { feature, position: None }));
+        }
         let scale = opts.scale;
         let lim = &opts.limits;
         let mut tot = Totals::default();

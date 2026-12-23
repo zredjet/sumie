@@ -1558,6 +1558,18 @@ pub fn fuzz_resources() -> crate::Resources<'static> {
 pub(crate) const FUZZ_LIMITS: crate::limits::Limits =
     crate::limits::Limits { build_work: 1 << 24, estimate_work: 1 << 21, ..crate::limits::Limits::DEFAULT };
 
+/// 見積もりが断ったら `build` も同じ誤りで断るか（D2）。
+#[inline(never)]
+fn build_refuses(d: &crate::doc::Document<'_>, res: &crate::Resources<'_>, e: &Error, m: &mut Live) -> Check {
+    let mut w = crate::doc::Watch::default();
+    let r = d.build_limited(res, &Never, &mut w);
+    m.stage(&w, 0);
+    match r {
+        Err(x) if &x == e => Check::Ok,
+        _ => Check::Violation("見積もりが断ったのに build が同じに断らない"),
+    }
+}
+
 /// 木を作る段を通す（ファズの `tree` の対象）。入力を SVG として読み、読めたら `estimate_build` を呼ぶ。確かめること：
 /// 読む段の勘定が崩れない。見積もりが断れば `build` も同じ誤りで断る（D2・architecture.md §3.1）。見積もりが通れば、
 /// 見張りつきの `build` を 2 度呼び、見積もり ≥ 実際（手間・確保の山・持ち続ける量）・1 回の払いが中止の間隔を超えない・
@@ -1590,13 +1602,7 @@ pub fn build_ops_with(data: &[u8], res: &crate::Resources<'_>) -> StageOutcome {
     let est = match estimated {
         Ok(e) => e,
         Err(e) => {
-            let mut w = Watch::default();
-            let r = d.build_limited(res, &Never, &mut w);
-            m.stage(&w, 0);
-            let c = match r {
-                Err(x) if x == e => Check::Ok,
-                _ => Check::Violation("見積もりが断ったのに build が同じに断らない"),
-            };
+            let c = build_refuses(&d, res, &e, &mut m);
             return out(c, &m, false);
         }
     };
@@ -5571,7 +5577,7 @@ fn flow_parts(
     let start = core::cell::Cell::new(None);
     let bufs =
         crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
-    crate::doc::walk::walk_build_text(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
+    crate::doc::walk::walk_build(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(d, item, &s, &ids, budget)?;
         bad.set(bad.get() || !flow_holds(&t));

@@ -309,6 +309,14 @@ fn run_px(size: f64, s: f64, run: &ShapedRun) -> f64 {
     if small.is_finite() { (small + 0.5).floor() } else { size * s * scale }
 }
 
+/// 値の組 `style` の主な書体の、1 em の大きさ（画面の px）と、使った画面への倍率（外接の箱の高さを決める。`adjust` は、主な書体の
+/// `font-size-adjust` の倍率、`scale` は [`PlaceInput::scale`]）。縮めた大文字の区切りでも、箱の高さは縮めない大きさで決まる。
+pub(crate) fn main_px(style: &TextStyle, adjust: f64, scale: f64) -> (f64, f64) {
+    let s = if style.rendering == TextRendering::GeometricPrecision { 1.0 } else { usable_scale(scale) };
+    let size = math::max(bounded(style.size), 0.0) * math::max(bounded(adjust), 0.0);
+    (bounded(cut_px(size, s)), s)
+}
+
 /// f32 に丸めた値（あふれれば、そのまま）。
 fn narrow(v: f64) -> f64 {
     let narrow = f64::from(v as f32);

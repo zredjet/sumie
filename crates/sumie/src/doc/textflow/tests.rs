@@ -9,7 +9,7 @@
 use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::cancel::Never;
-use crate::doc::walk::walk_build_text;
+use crate::doc::walk::walk_build;
 use crate::error::Stage;
 use crate::style::ParseOptions;
 use crate::style::text_values::{ANCHOR_END, KERN_NONE, SLANT_ITALIC, SLANT_OBLIQUE};
@@ -49,7 +49,7 @@ fn flows(svg: &str) -> Vec<Flow> {
     let ids = FlowIds::new();
     let start = core::cell::Cell::new(None);
     let mut out = Vec::new();
-    walk_build_text(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
+    walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(&d, item, &s, &ids, &b)?;
         let mut lang = Vec::new();
@@ -1093,7 +1093,7 @@ fn work_is_linear() {
         let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
         let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
         let (ids, start) = (FlowIds::new(), core::cell::Cell::new(None));
-        walk_build_text(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
+        walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
             let Some(s) = start.take() else { return Ok(()) };
             text_flow(&d, item, &s, &ids, &b).map(|_| ())
         })

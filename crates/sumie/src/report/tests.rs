@@ -70,7 +70,7 @@ fn copy_merges_extra_warnings() {
     let report = r.finish().unwrap();
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let extra = [20, 3, 40, 20];
-    let c = report.copy_in(&b, &extra, WarningKind::BrokenImage).unwrap();
+    let c = report.copy_in(&b, &[(WarningKind::BrokenImage, &extra)]).unwrap();
     let w: Vec<(WarningKind, Option<u64>)> = c.warnings().map(|w| (w.kind, w.position)).collect();
     assert_eq!(
         w,
@@ -91,7 +91,7 @@ fn copy_merges_extra_warnings() {
     assert_eq!(c.bytes(), report.bytes() + held);
     // 足さなければ並べ直さない
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    let c = report.copy_in(&b, &[], WarningKind::BrokenImage).unwrap();
+    let c = report.copy_in(&b, &[]).unwrap();
     assert!(c.warnings().eq(report.warnings()));
     assert!(b.work() <= report.copy_work(0));
 }

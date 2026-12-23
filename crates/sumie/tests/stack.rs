@@ -265,17 +265,22 @@ fn render_small(src: String, limits: Limits) -> Result<usize, sumie::Error> {
         let d = sumie::parse(src.as_bytes(), &opts, &sumie::Never)?;
         d.estimate_build(&sumie::Resources::NONE, &sumie::Never)?;
         let t = d.build(&sumie::Resources::NONE, &sumie::Never)?;
-        let plan = t.plan(&sumie::RenderOptions::DEFAULT, &sumie::Never)?;
-        let size = plan.pixel_size();
-        let mut px = vec![0u8; size.width as usize * size.height as usize * 4];
-        let mut out = sumie::PixmapMut::new(&mut px, size.width, size.height, size.width as usize * 4)?;
-        plan.render(&mut out, &sumie::Never)?;
-        let half = sumie::PixelRect { x: 0, y: 0, width: size.width / 2, height: size.height };
-        let mut part = vec![0u8; half.width as usize * half.height as usize * 4];
-        let mut out = sumie::PixmapMut::new(&mut part, half.width, half.height, half.width as usize * 4)?;
-        plan.render_region(half, &mut out, &sumie::Never)?;
-        Ok(px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count())
+        draw_all_and_half(&t)
     })
+}
+
+/// 全体と左の半分を描き、全体の不透明の画素の数を返す（1 つの関数の積み上げの枠を小さく保つため分ける）。
+fn draw_all_and_half(t: &sumie::Tree) -> Result<usize, sumie::Error> {
+    let plan = t.plan(&sumie::RenderOptions::DEFAULT, &sumie::Never)?;
+    let size = plan.pixel_size();
+    let mut px = vec![0u8; size.width as usize * size.height as usize * 4];
+    let mut out = sumie::PixmapMut::new(&mut px, size.width, size.height, size.width as usize * 4)?;
+    plan.render(&mut out, &sumie::Never)?;
+    let half = sumie::PixelRect { x: 0, y: 0, width: size.width / 2, height: size.height };
+    let mut part = vec![0u8; half.width as usize * half.height as usize * 4];
+    let mut out = sumie::PixmapMut::new(&mut part, half.width, half.height, half.width as usize * 4)?;
+    plan.render_region(half, &mut out, &sumie::Never)?;
+    Ok(px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count())
 }
 
 /// 描く段の例（M2）：太い破線の長いパス（2 次曲線・弧・round の継ぎ目と端）と、1 万段の入れ子の g の中の破線の角の丸い

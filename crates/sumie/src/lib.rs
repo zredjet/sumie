@@ -49,7 +49,7 @@ pub use crate::limits::{FontLimits, Limits, RenderLimits};
 pub use crate::pixmap::PixmapMut;
 pub use crate::plan::{Plan, RenderEstimate, RenderOptions};
 pub use crate::render::PixelRect;
-pub use crate::report::{Report, UnreadRef, Warning, WarningKind};
+pub use crate::report::{MissingChar, Report, UnreadRef, Warning, WarningKind};
 pub use crate::style::{ColorScheme, GenericFamilies, ParseOptions, StyleDefaults};
 pub use crate::tree::Tree;
 pub use crate::tree::resources::Resources;

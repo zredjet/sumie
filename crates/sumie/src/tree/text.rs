@@ -4,8 +4,8 @@
 //!   `verbs`・`coords` の 2 つの範囲だけは読み替える：字形の項目（[`TextParts::glyphs`]）と、かけら（[`TextParts::pieces`]）の範囲
 //! - かけらは、塗りと線を重ねる順の区切り：1 つのかけらの字の塗りの全部 → 線の全部 → 次のかけら。節のかけらは、節の字形の項目を
 //!   順にすき間なく覆う（線の項目も、かけらの順に続けて並ぶ）
-//! - 字形の項目は、輪郭（1 em の座標。縦は上向き）の番号・線形の変形の番号・原点。輪郭は置き場 [`Tree::verbs`]・
-//!   [`Tree::coords`] を図形と分け合う
+//! - 字形の項目は、輪郭（1 em の座標。縦は上向き）の番号・線形の変形の番号・原点。輪郭の命令と座標は、図形とは別の置き場に置く
+//!   （[`TextParts::verbs`]・[`TextParts::coords`]。見積もりの段で同じ表を作って数えるので、図形の量に依らせない）
 //! - 飾りの線（M6）は節にせず、かけらの中の線の項目（[`TextLine`]）にする。M5 では 0 個
 
 use super::{PathNode, SHAPE_GLYPHS, Tree};
@@ -14,12 +14,17 @@ use crate::geom::{PathRef, Rect};
 use crate::mem::{Frozen, Plain};
 use crate::text::{GlyphItem, LinearNo, OutlineNo};
 
+pub(super) mod compose;
+mod outlines;
+mod plain;
+mod values;
+
 /// 輪郭の表の 1 つ（[`OutlineNo`] が指す。鍵は `font::OutlineKey`）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code, reason = "木を作る段が作り、P が読む")]
 pub(crate) struct OutlineRec {
-    /// 命令と座標の範囲（[`Tree::verbs`]・[`Tree::coords`]。1 em の座標。縦は上向き。壊れた字形は空）
+    /// 命令と座標の範囲（[`TextParts::verbs`]・[`TextParts::coords`]。1 em の座標。縦は上向き。壊れた字形は空）
     pub(crate) verbs: [u32; 2],
     pub(crate) coords: [u32; 2],
     /// 輪郭の外接矩形（同じ座標。合成を含まない。空の輪郭は [`Rect::EMPTY`]）
@@ -61,7 +66,7 @@ pub(crate) struct TextLine {
     pub(crate) look: u32,
     /// この番号の字形の項目の前に描く（[`TextParts::glyphs`] の番号。かけらの字形の終わりなら、字のあと）
     pub(crate) before: u32,
-    /// 形（[`Tree::verbs`]・[`Tree::coords`] の範囲。節の座標）
+    /// 形（[`TextParts::verbs`]・[`TextParts::coords`] の範囲。節の座標）
     pub(crate) verbs: [u32; 2],
     pub(crate) coords: [u32; 2],
 }
@@ -77,6 +82,9 @@ pub(crate) struct TextParts {
     pub(crate) lines: Frozen<TextLine>,
     pub(crate) outlines: Frozen<OutlineRec>,
     pub(crate) linears: Frozen<LinearRec>,
+    /// 輪郭の命令と座標
+    pub(crate) verbs: Frozen<u8>,
+    pub(crate) coords: Frozen<f64>,
 }
 
 impl TextParts {
@@ -87,13 +95,27 @@ impl TextParts {
         lines: Frozen::empty(),
         outlines: Frozen::empty(),
         linears: Frozen::empty(),
+        verbs: Frozen::empty(),
+        coords: Frozen::empty(),
     };
 
     /// 持ち続ける量（[`Tree::held_bytes`] に入る）。
     pub(super) fn table_bytes(&self) -> u64 {
-        [self.glyphs.bytes(), self.pieces.bytes(), self.lines.bytes(), self.outlines.bytes(), self.linears.bytes()]
-            .iter()
-            .fold(0u64, |a, &b| a.saturating_add(b))
+        [
+            self.glyphs.bytes(),
+            self.pieces.bytes(),
+            self.lines.bytes(),
+            self.outlines.bytes(),
+            self.linears.bytes(),
+            self.verbs.bytes(),
+            self.coords.bytes(),
+        ]
+        .iter()
+        .fold(0u64, |a, &b| a.saturating_add(b))
+    }
+
+    fn path(&self, verbs: [u32; 2], coords: [u32; 2]) -> PathRef<'_> {
+        PathRef { verbs: part(self.verbs.as_slice(), verbs), coords: part(self.coords.as_slice(), coords) }
     }
 
     /// 中身が同じか（[`Frozen`] は比べを持たない）。
@@ -103,6 +125,8 @@ impl TextParts {
             && self.lines.as_slice() == o.lines.as_slice()
             && self.outlines.as_slice() == o.outlines.as_slice()
             && self.linears.as_slice() == o.linears.as_slice()
+            && self.verbs.as_slice() == o.verbs.as_slice()
+            && self.coords.as_slice() == o.coords.as_slice()
     }
 }
 
@@ -197,9 +221,7 @@ impl Tree {
     /// 輪郭（表の外なら None）。
     pub(crate) fn outline(&self, no: OutlineNo) -> Option<(&OutlineRec, PathRef<'_>)> {
         let rec = self.text.outlines.as_slice().get(no.0 as usize)?;
-        let path =
-            PathRef { verbs: part(self.verbs.as_slice(), rec.verbs), coords: part(self.coords.as_slice(), rec.coords) };
-        Some((rec, path))
+        Some((rec, self.text.path(rec.verbs, rec.coords)))
     }
 
     /// 線形の変形（表の外なら None）。
@@ -209,7 +231,7 @@ impl Tree {
 
     /// 飾りの線の形。
     pub(crate) fn line_path(&self, l: &TextLine) -> PathRef<'_> {
-        PathRef { verbs: part(self.verbs.as_slice(), l.verbs), coords: part(self.coords.as_slice(), l.coords) }
+        self.text.path(l.verbs, l.coords)
     }
 }
 

@@ -395,7 +395,7 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   塗りの倍率に子は入れない（子は自分の辺で数える）。use から付く marker の中の `context-fill` は中身の要素が自分で持つ
   塗りも使うので、marker を付ける要素の自分の塗りの参照先の数の和も数える（ADR-81 (1)・ADR-82 (1)・ADR-84 (1)・
   ADR-86 (2)(3)。素朴に展開した数と乱数の文書で照らす試験がある）
-- 文字のたどり（`doc::textflow`）：木を作る段は `walk_build_text` でたどり、描く `text` ごとに `text_flow` を呼んで、字の並び
+- 文字のたどり（`doc::textflow`）：木を作る段は `walk_build` でたどり、描く `text` ごとに `text_flow` を呼んで、字の並び
   （`FlowChar`：符号位置・要素・文字の節の頭か）、要素の並び（`FlowElem`：字の範囲・`x`・`y`・`dx`・`dy`・`rotate` の並び・
   `textLength`・計算した値の番号）、計算した値の表を得る。空白のまとめ（要素の境をまたぐ）・`text-transform`・長さの解きは
   ここまでに済ませ、位置を字に割り当てる仕事は L が持つ。M6 の機能（textPath・装飾・基線・縦書き・右から左）は

@@ -681,6 +681,14 @@ pub(crate) const TEXT_SHARE: u64 = 48;
 
 // T：文字を木に入れる
 
+/// 組んだ `text` の、かけら 1 つ（節を分けて、箱の高さを引いて足す）・まとまりの箱 1 つ・字形の項目 1 つ（箱を足す。輪郭を引く手間は別に
+/// 払う）。
+pub(crate) const TEXT_PIECE: u64 = 64;
+pub(crate) const TEXT_CELL: u64 = 32;
+pub(crate) const TEXT_GLYPH: u64 = 48;
+/// 同じ要素の直の字の続き 1 つを節にする（塗りと破線を解く手間は別に払う）。
+pub(crate) const TEXT_PART: u64 = 256;
+
 // P：字の型（平坦化）と置く手間
 
 /// 合成の太字の塗る側を決めるための、区間 1 つの面積（`plan::glyph`）。

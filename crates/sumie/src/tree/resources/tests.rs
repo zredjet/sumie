@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 
 use super::*;
-use crate::error::{Error, Feature, Later, Unsupported};
+use crate::error::{Error, Feature, Unsupported};
 use crate::fuzzing::FuzzDecoder;
 use crate::{FontKey, FontLimits, FontSource, Never, ParseOptions};
 
@@ -38,8 +38,7 @@ fn chained_resources_keep_both() {
     assert!(Resources::default().fonts.is_none() && Resources::default().images.is_none());
 }
 
-/// 文字のある文書：フォントがないか空なら `TextWithoutFonts`、あればまだ描かない印。文字のない文書はフォントに依らない。
-/// 見積もりと `build` は同じに断る。
+/// 文字のある文書：フォントがないか空なら `TextWithoutFonts`。文字のない文書はフォントに依らない。見積もりと `build` は同じに断る。
 #[test]
 fn text_is_refused_by_what_was_given() {
     let (some, none) = (some_fonts(), no_fonts());
@@ -54,7 +53,7 @@ fn text_is_refused_by_what_was_given() {
     let text = "<text>a</text>";
     assert_eq!(refused(text, &Resources::NONE), because(Feature::TextWithoutFonts));
     assert_eq!(refused(text, &Resources::with_fonts(&none)), because(Feature::TextWithoutFonts));
-    assert_eq!(refused(text, &Resources::with_fonts(&some)), because(Feature::NotYet(Later::Text)));
+    assert_eq!(refused(text, &Resources::with_fonts(&some)), None);
     for r in [Resources::NONE, Resources::with_fonts(&none), Resources::with_fonts(&some)] {
         assert_eq!(refused("<rect width=\"5\" height=\"5\"/>", &r), None);
     }

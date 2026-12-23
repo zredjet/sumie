@@ -206,24 +206,7 @@ pub(crate) fn walk(
     walk_with(d, WalkOptions::default(), budget, f)
 }
 
-/// 木を作るたどり方で、参照される clipPath・mask の中身（型紙）にも降りる（`wants` は要素ごとの [`WANT_PATH`]・
-/// [`WANT_ROOT`]・[`WANT_IMAGE`]。ADR-123）。`images` は feImage の参照先のうち描くもの（節の昇順。[`WANT_IMAGE`] の印の
-/// 節を文書の位置で見たあと、型紙 [`MODE_IMAGE`] の根としてもう 1 度渡す。M4 の単位 C2）。
-pub(crate) fn walk_build(
-    d: &Document<'_>,
-    wants: &[u8],
-    images: &[u32],
-    budget: &Budget<'_>,
-    f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, wants, budget, f)? else { return Ok(()) };
-    w.images = images;
-    while w.step(f)? {}
-    Ok(())
-}
-
-/// 描く `text` に着いたときに渡す、文字の値の始まり（[`walk_build_text`]）。
+/// 描く `text` に着いたときに渡す、文字の値の始まり（[`walk_build`]）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TextStart {
     /// `text` の値（[`TextValues::adjust_owner`] は [`TextStart::owner`] を指すときも、たどりの中の番号のまま）
@@ -234,9 +217,13 @@ pub(crate) struct TextStart {
     pub(crate) base: Base,
 }
 
-/// [`walk_build`] に、描く `text`（[`WalkItem::rendered`]）の値を添えたもの：`f` を呼ぶ前に `out` へ置く（ほかの要素では空）。
-/// 祖先の値は、初めて `text` に着いたときに求めて、段が外れるまで持つ（`text` のない所では何も払わない）。
-pub(crate) fn walk_build_text(
+/// 木を作るたどり方で、参照される clipPath・mask の中身（型紙）にも降りる（`wants` は要素ごとの [`WANT_PATH`]・
+/// [`WANT_ROOT`]・[`WANT_IMAGE`]。ADR-123）。`images` は feImage の参照先のうち描くもの（節の昇順。[`WANT_IMAGE`] の印の
+/// 節を文書の位置で見たあと、型紙 [`MODE_IMAGE`] の根としてもう 1 度渡す。M4 の単位 C2）。
+///
+/// 描く `text`（[`WalkItem::rendered`]）では、その値を `f` を呼ぶ前に `out` へ置く（ほかの要素では空）。祖先の値は、初めて `text` に
+/// 着いたときに求めて、段が外れるまで持つ（`text` のない所では何も払わない）。
+pub(crate) fn walk_build(
     d: &Document<'_>,
     wants: &[u8],
     images: &[u32],
@@ -244,9 +231,38 @@ pub(crate) fn walk_build_text(
     out: &core::cell::Cell<Option<TextStart>>,
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    walk_text(d, &Goals { wants, images, only: &[] }, budget, out, f)
+}
+
+/// 木を作るたどり方の、降りる先（どれも空なら、文書の木だけを全部見る）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Goals<'a> {
+    /// 要素ごとの [`WANT_PATH`]・[`WANT_ROOT`]・[`WANT_IMAGE`]（空なら型紙に降りない）
+    pub(crate) wants: &'a [u8],
+    /// feImage の参照先のうち描くもの（節の昇順。[`walk_build`]）
+    pub(crate) images: &'a [u32],
+    /// 節ごとの、降りるかの印（0 の部分木を見ない。根はいつも見る。空なら全部を見る）
+    pub(crate) only: &'a [u8],
+}
+
+impl Goals<'_> {
+    const NONE: Goals<'static> = Goals { wants: &[], images: &[], only: &[] };
+
+    fn skips(&self, node: u32) -> bool {
+        self.only.get(node as usize) == Some(&0)
+    }
+}
+
+/// [`walk_build`] の、[`Goals::only`] まで渡せるもの。
+pub(crate) fn walk_text(
+    d: &Document<'_>,
+    goals: &Goals<'_>,
+    budget: &Budget<'_>,
+    out: &core::cell::Cell<Option<TextStart>>,
+    f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
+) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, wants, budget, f)? else { return Ok(()) };
-    w.images = images;
+    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, goals, budget, f)? else { return Ok(()) };
     let ids = TextIds::new();
     w.text = Some(TextStack { ids: &ids, values: MVec::new(budget), out });
     while w.step(f)? {}
@@ -268,7 +284,7 @@ pub(crate) fn walk_with(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, opts, &[], budget, f)? else { return Ok(()) };
+    let Some(mut w) = Walker::start(d, opts, &Goals::NONE, budget, f)? else { return Ok(()) };
     while w.step(f)? {}
     Ok(())
 }
@@ -287,11 +303,9 @@ struct Walker<'a, 'd, 'b> {
     /// use の文脈の積み上げ
     ctx: MVec<'b, UseContext>,
     overflow_ids: [Option<crate::style::props::PropertyId>; 3],
-    /// 要素ごとの [`WANT_PATH`]・[`WANT_ROOT`]・[`WANT_IMAGE`]（木を作るたどり方だけ。空なら型紙に降りない）
-    wants: &'a [u8],
-    /// feImage の参照先のうち描くもの（節の昇順。[`walk_build`]）
-    images: &'a [u32],
-    /// 文字の値（[`walk_build_text`] だけ）
+    /// 木を作るたどり方だけ
+    goals: &'a Goals<'a>,
+    /// 文字の値（[`walk_build`] だけ）
     text: Option<TextStack<'a, 'b>>,
 }
 
@@ -300,7 +314,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     fn start(
         d: &'a Document<'d>,
         opts: WalkOptions,
-        wants: &'a [u8],
+        goals: &'a Goals<'a>,
         budget: &'b Budget<'b>,
         f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
     ) -> Result<Option<Walker<'a, 'd, 'b>>, Error> {
@@ -385,8 +399,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             ctx: MVec::new(budget),
             overflow_ids: [b"overflow".as_slice(), b"overflow-x", b"overflow-y"]
                 .map(|n| crate::style::props::lookup(n, false)),
-            wants,
-            images: &[],
+            goals,
             text: None,
         };
         if opts.build {
@@ -423,6 +436,20 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         Ok(Some(w))
     }
 
+    /// いちばん上の段を外す。
+    fn leave(&mut self) {
+        if let Some(done) = self.stack.pop() {
+            if done.single == 0 {
+                if let Some(x) = self.on_stack.get_mut(done.node as usize) {
+                    *x = x.saturating_sub(1);
+                }
+            } else if done.single == SINGLE_USE {
+                self.ctx.truncate(done.ctx as usize);
+            }
+            self.trim_text();
+        }
+    }
+
     /// 次の要素を 1 つ見る（積み上げが空なら偽）。
     fn step(&mut self, f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>) -> Result<bool, Error> {
         let budget = self.budget;
@@ -455,19 +482,13 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             t.child = c;
         }
         if next == NONE {
-            if let Some(done) = self.stack.pop() {
-                if done.single == 0 {
-                    if let Some(x) = self.on_stack.get_mut(done.node as usize) {
-                        *x = x.saturating_sub(1);
-                    }
-                } else if done.single == SINGLE_USE {
-                    self.ctx.truncate(done.ctx as usize);
-                }
-                self.trim_text();
-            }
+            self.leave();
             return Ok(true);
         }
         let Some(n) = nodes.get(next as usize) else { return Ok(true) };
+        if self.goals.skips(next) {
+            return Ok(true);
+        }
         // 自分の条件が偽なら描かない。親の switch が選ばない印は、use の参照先として入ったときは効かない（Chrome・usvg と
         // 同じ。refs の HIDDEN_SWITCH。単位 3 のレビュー）
         let mark = d.refs.hidden.as_slice().get(next as usize).copied().unwrap_or(0);
@@ -615,7 +636,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let context = if top.ctx == NONE { None } else { self.ctx.get(top.ctx as usize).copied() };
         // 型紙（参照される clipPath・mask の中身）と、描かない入れ物の中のそこへの道。use の中身（影の木）では作らない。道は
         // Chrome が箱を作る要素だけ（display: none・偽の条件・知らない要素の中の clipPath・mask は参照がないのと同じ。ADR-123）
-        let wanted = self.wants.get(next as usize).copied().unwrap_or(0);
+        let wanted = self.goals.wants.get(next as usize).copied().unwrap_or(0);
         // 親が SVG の子を置く入れ物（Chrome が子の clipPath・mask を作る要素。図形・use・グラデーション・title などの子は
         // 作らない。ADR-127）。foreignObject の中は使わない（foreignObject は対象外。Chrome は直下の svg を外側の根として
         // 作るが、既知の差。ユーザーの判断。ADR-129）
@@ -931,9 +952,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
 
     /// `node` が feImage の参照先のうち描くものか（[`walk_build`] の `images`）。
     fn is_image(&self, node: u32) -> Result<bool, Error> {
-        self.budget.spend(cost::search(self.images.len() as u64))?;
-        let i = crate::mem::lower_bound(self.images, |&x| x < node);
-        Ok(self.images.get(i) == Some(&node))
+        self.budget.spend(cost::search(self.goals.images.len() as u64))?;
+        let i = crate::mem::lower_bound(self.goals.images, |&x| x < node);
+        Ok(self.goals.images.get(i) == Some(&node))
     }
 
     /// 子の段を積む（use なら参照先の段も。`step` の積み上げの大きさを抑えるために分けた）。

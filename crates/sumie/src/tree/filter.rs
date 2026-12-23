@@ -616,6 +616,18 @@ pub(crate) fn gather<'b>(
     Ok(set)
 }
 
+/// feImage の参照先のうち描くもの（[`FilterSet::targets`] と同じもの）だけを、画像を読まずに得る（文字の見積もりが、木を作る段と同じ順に
+/// たどるため）。
+pub(crate) fn image_targets<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, u32>, Error> {
+    if !d.refs.weights.filter_gather {
+        return Ok(MVec::new(budget));
+    }
+    match wanted(d, budget)? {
+        Some(wants) => Ok(looks(d, wants.as_slice(), budget)?.2),
+        None => Ok(MVec::new(budget)),
+    }
+}
+
 /// 参照の辺（取り除いていないもの）の先の SVG の filter の要素の印（なければ None）。
 fn wanted<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<Option<MVec<'b, u8>>, Error> {
     let nodes = d.xml.nodes.as_slice();
