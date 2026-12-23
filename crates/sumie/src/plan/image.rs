@@ -972,25 +972,9 @@ fn chunk_start(x: i64, first: i64, end: i64) -> i64 {
     first.saturating_add(k.saturating_mul(STEP_CHUNK))
 }
 
-/// 1/16 の重みの双線形（左上の画素 (x0, y0) と重み sx・sy（0〜15））。
+/// 1/16 の重みの双線形（[`crate::paint::mix16`]。縁は延ばす）。
 fn bilinear16(s: &[u8], w: u32, h: u32, x0: i64, y0: i64, sx: u32, sy: u32) -> [u32; 4] {
-    let mut acc = [0u32; 4];
-    let (rx, ry) = (16u32.saturating_sub(sx), 16u32.saturating_sub(sy));
-    for (dx, dy, wt) in [
-        (0i64, 0i64, rx.saturating_mul(ry)),
-        (1, 0, sx.saturating_mul(ry)),
-        (0, 1, rx.saturating_mul(sy)),
-        (1, 1, sx.saturating_mul(sy)),
-    ] {
-        if wt == 0 {
-            continue;
-        }
-        let p = texel(s, w, h, x0.saturating_add(dx), y0.saturating_add(dy));
-        for (c, v) in acc.iter_mut().zip(p) {
-            *c = c.saturating_add(v.saturating_mul(wt));
-        }
-    }
-    acc.map(|c| c.wrapping_shr(8))
+    crate::paint::mix16(|x, y| texel(s, w, h, x, y), x0, y0, sx, sy)
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

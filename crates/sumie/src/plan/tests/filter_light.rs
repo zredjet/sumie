@@ -39,7 +39,7 @@ const GROUPS: [(&str, &[Case], u8); 15] = [
     ("space", data::SPACE, 1),
     ("chain", data::CHAIN, 1),
     ("units", data::UNITS, 2),
-    ("local", data::LOCAL, 16),
+    ("local", data::LOCAL, 1),
     ("flat", data::FLAT, 1),
     ("special", data::SPECIAL, 1),
     ("content", data::CONTENT, 2),
@@ -52,7 +52,7 @@ const GROUPS: [(&str, &[Case], u8); 15] = [
 
 /// 照明は Chrome と同じ（ADR-215）：値（`VALUE`）・法線の枠（`EDGE`）・文法と光源の選び方（`SYNTAX`）・変形と単位（`UNITS`）・
 /// 決まった色の α（`FLAT`）・光源が面に触れる形とあふれる大きさ（`SPECIAL`）・linearRGB（`SPACE`）・連鎖（`CHAIN`）は ±1
-/// （指数の大きい冪とちょうど半分の丸め。縮小の下は ±2）の内。回した・斜めの群の下（`LOCAL`）は局所の面の縁の差だけ。
+/// （指数の大きい冪とちょうど半分の丸め。縮小の下は ±2）の内。回した・斜めの群の下（`LOCAL`）も ±1。
 /// 中身の箱（`CONTENT`）とその積み方（`BOXES`：f32 の丸めの分だけ画素の境から出る辺）・後ろの段が要る範囲を狭める形（`NARROW`）・段ごとの値の箱（`REACH`）は、どの辺で縁の画素を
 /// くり返すかまで同じ。feImage（`IMAGE`）は写しの丸めの差だけ。既知の差は `KNOWN`（ADR-215 (8)）。
 #[test]

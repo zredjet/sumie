@@ -180,7 +180,10 @@ pub(crate) struct PlanFilter {
     pub(crate) ninputs: u32,
     /// 局所の面（回転・斜めの下。ADR-198 (4)(a)・M4 の単位 D2b）なら 1
     pub(crate) local: u32,
-    pub(crate) pad: u32,
+    /// 局所の面の最後の写しを、実数の重みの双線形にする（1）か、1/16 の重みにする（0）か。Chrome は、pattern のタイルに直に
+    /// 置くもの（群・mask・clip・marker・要素を指す feImage を挟んでも）を実数の重みで、それ以外（タイルの中でも、外に filter の
+    /// 中身の層があるもの）を画像と同じ 1/16 の重みで写す
+    pub(crate) fine: u32,
 }
 
 impl PlanFilter {
@@ -193,7 +196,7 @@ impl PlanFilter {
         slots: 0,
         ninputs: 0,
         local: 0,
-        pad: 0,
+        fine: 0,
     };
 }
 
@@ -2417,20 +2420,22 @@ const fn line_work(p: &PlanPrim, n_in: u64, n_out: u64, rc: u64) -> u64 {
     if p.kind == K_MORPH { morph_line_work(n_in, n_out, rc) } else { blur_line_work(n_in, n_out, rc) }
 }
 
-/// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形で引く）。
+/// 最後の写し：描く座標系の矩形（下の層の矩形と交わる所に写す）と、局所の面なら描く先 → 局所の変形（双線形で引く）、
+/// [`PlanFilter::fine`]。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Final {
     pub(crate) out: PixelBox,
     pub(crate) inv: Option<Transform>,
+    pub(crate) fine: bool,
 }
 
 /// filter `f` の最後の写し（格子なら最後のプリミティブの区域 `work`、局所の面なら出力の矩形 ∩ 外の要る範囲 `outer`）。
 pub(crate) fn final_of<Z: ZoneArr + ?Sized>(f: &PlanFilter, n: usize, work: &Z, outer: PixelBox) -> Final {
     if f.local != 0 {
-        return Final { out: meet(f.out, outer), inv: Some(f.inv) };
+        return Final { out: meet(f.out, outer), inv: Some(f.inv), fine: f.fine != 0 };
     }
     let out = n.checked_sub(1).map_or(PixelBox::EMPTY, |l| work.zm(l).0);
-    Final { out, inv: None }
+    Final { out, inv: None, fine: false }
 }
 
 /// プリミティブを求めて最後の値を下の層へ写す手間（範囲の見積もりと全体の見積もりが同じ式を払う。描く段はこの内で払う）。
@@ -4228,24 +4233,50 @@ pub(crate) fn execute(
     // 局所の面：最後の区域の外は透明として 4 画素を読み、双線形で混ぜる（M4 の単位 D2b。ADR-198 (4)(a)）
     let zone = work.get(last).map_or(PixelBox::EMPTY, |w| w.zone);
     let per = local_copy_cost(rd.cost(), vlin).saturating_add(cost::FILTER_PUT);
+    // 1/16 の重みは、sRGB に置いた画素（SourceGraphic か区画。タイルなら折り返す元）をそのまま写すときだけ（空間の違う値を通した
+    // もの・色の段・α だけのもの・決まった色・linearRGB の値と、data: の画像の feImage は、どこでも実数の重み）
+    let head = prims.get(v.2 as usize).filter(|_| v.0 == V_CHAIN);
+    let src = head.map_or(v.2, |h| h.bsrc);
+    let kind = if rd.base == V_SLOT { prims.get(src as usize).map_or(K_EMPTY, |p| p.kind) } else { K_EMPTY };
+    let stored = matches!(rd.base, V_SOURCE | V_SLOT) && kind != K_RASTER;
+    let how = if !fin.fine && vlin == 0 && !rd.ops && !rd.cross && stored {
+        // ぼかしとタイルの縁は、どの変形でも矩形の被覆で切られる
+        let cut = head.is_some() || matches!(kind, K_BLUR | K_TILE) || inv.max_scale() > SQUEEZED;
+        Mix::Coarse(if cut { prims.get(last).map_or(PixelBox::EMPTY, |p| p.sub) } else { GEOM })
+    } else {
+        Mix::Fine(vlin != 0)
+    };
     for y in out.y0..out.y1 {
         budget.spend(cost::OP_STEP)?;
         let mut pay = Payer::new(budget, out.width(), per);
         for x in out.x0..out.x1 {
             pay.step()?;
-            put(t.data, &t.b, t.stride, x, y, bilinear(&rd, vlin != 0, &zone, &inv, x, y));
+            put(t.data, &t.b, t.stride, x, y, bilinear(&rd, how, &zone, &inv, x, y));
         }
     }
     Ok(())
 }
 
+/// 局所の面が描く先でいちばん縮む向きの倍率がこの逆数（0.8）を下回るとき、Chrome は最後の写しの縁を、部分領域の矩形を塗る被覆で切る
+/// （斜めなら 21.1002° から。Chrome 159 の照らし。[`Mix::Coarse`]。版に入る定数）。
+const SQUEEZED: f64 = 1.25;
+
+/// 局所の面の最後の写しの重み：画像の写しと同じ 1/16 の重みの整数の双線形（重みも和も切り捨て。[`crate::paint::mix16`]。
+/// 4 画素のどれかが中身の矩形（最後の部分領域。描く範囲にも中身の大きさにも依らない）の外なら実数の重み：Chrome が縁を、双線形で
+/// なく矩形を塗る被覆で切る所。1/16 より実数の重みのほうが近い）か、実数の重み（中身は、値を置いた空間が linearRGB か）。
+#[derive(Clone, Copy)]
+enum Mix {
+    Coarse(PixelBox),
+    Fine(bool),
+}
+
 /// 局所の面の最後の写しの画素 (x, y)：中心を `inv` で局所へ写した点 q の 4 画素（[⌊q − 0.5⌋, ⌊q − 0.5⌋ + 1]。区域 `zone` の外は
-/// 透明）の、最後の値を置いた空間（`rd` の空間。`lin` なら linearRGB）の乗算済み 8 ビットを、重み (1−fx)(1−fy)・fx(1−fy)・
-/// (1−fx)fy・fx·fy で f64 のまま決めた順に足す。linearRGB なら乗算を外して sRGB に戻し、混ぜた α を掛ける。1 度だけ丸める
+/// 透明）の、最後の値を置いた空間の乗算済み 8 ビットを、`how` の重みで混ぜる。実数の重みは (1−fx)(1−fy)・fx(1−fy)・
+/// (1−fx)fy・fx·fy で、f64 のまま決めた順に足す。linearRGB なら乗算を外して sRGB に戻し、混ぜた α を掛ける。1 度だけ丸める
 /// （α を先に丸め、色は α で頭打ち）。混ぜる空間は Chrome と同じ（区画に置いた値は置いた空間で混ぜてから戻す：linearRGB の
 /// feMerge の白と黒の縁が Chrome と同じ。SourceGraphic・feFlood を通した値は sRGB のまま混ぜる。D2b1 の 3 回目のレビュー）。
 /// 値は画素の位置と局所の値だけで決まる（範囲の一致）。
-fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
+fn bilinear(rd: &Reader<'_>, how: Mix, zone: &PixelBox, inv: &Transform, x: i64, y: i64) -> [u8; 4] {
     let q = inv.apply(crate::geom::Point { x: x as f64 + 0.5, y: y as f64 + 0.5 });
     // 写した点が有限でなければ 4 画素はどの区域よりも外（透明。極端な斜め：D2b1 の 1 回目のレビュー）
     if !(q.x.is_finite() && q.y.is_finite()) {
@@ -4255,7 +4286,19 @@ fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64
     let (fu, fv) = (u.floor(), v.floor());
     let (fx, fy) = (u - fu, v - fv);
     let (i0, j0) = (fu as i64, fv as i64);
+    // 4 画素は置いた空間の乗算済み 8 ビット（feFlood の決まった色も丸めた値：丸めない値だと α × 255 が x.5 ちょうどの所で
+    // 重みの和の ulp の揺れが平らな所に ±1 の斑を出す。格子の道と同じ値。D2b1 の 4 回目のレビュー）
+    let read = |i: i64, j: i64| if holds(zone, i, j) { rd.q8(i, j) } else { [0; 4] };
     let (i1, j1) = (i0.saturating_add(1), j0.saturating_add(1));
+    let lin = match how {
+        Mix::Fine(lin) => lin,
+        Mix::Coarse(b) if !(holds(&b, i0, j0) && holds(&b, i1, j1)) => false,
+        Mix::Coarse(_) => {
+            let k = |f: f64| (f * 16.0) as u32;
+            let p = crate::paint::mix16(|i, j| read(i, j).map(u32::from), i0, j0, k(fx), k(fy));
+            return p.map(|v| u8::try_from(v).unwrap_or(u8::MAX));
+        }
+    };
     let w = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
     if rd.ops {
         // 色の段の連鎖：4 画素の元を混ぜてから段を当てる。透明を塗る連鎖で区域の縁にかかれば、4 画素それぞれに段を当てた頭の
@@ -4274,11 +4317,7 @@ fn bilinear(rd: &Reader<'_>, lin: bool, zone: &PixelBox, inv: &Transform, x: i64
         });
         return color::store8(if lin { color::convert_premul(p, 2) } else { p });
     }
-    // 4 画素は置いた空間の乗算済み 8 ビット（feFlood の決まった色も丸めた値：丸めない値だと α × 255 が x.5 ちょうどの所で
-    // 重みの和の ulp の揺れが平らな所に ±1 の斑を出す。格子の道と同じ値。D2b1 の 4 回目のレビュー）
-    let read = |i: i64, j: i64| {
-        if holds(zone, i, j) { rd.q8(i, j).map(f64::from) } else { [0.0; 4] }
-    };
+    let read = |i: i64, j: i64| read(i, j).map(f64::from);
     let taps = [(w[0], read(i0, j0)), (w[1], read(i1, j0)), (w[2], read(i0, j1)), (w[3], read(i1, j1))];
     let mut acc = [0.0f64; 4];
     for (w, p) in taps {

@@ -505,8 +505,8 @@ fn counted(c: &Chain, u: PixelBox, est: bool) -> ([u64; 5], Vec<PlanPrim>) {
     let slots = assign_slots(&mut prims, &c.inputs, &mut free, &b).unwrap();
     let (bytes, rows) = layout(&prims, prims.as_slice());
     let out = prims.last().map_or(PixelBox::EMPTY, |p| p.zone);
-    let work =
-        [None, Some(Transform::IDENTITY)].map(|inv| work_of(&prims, &c.inputs, prims.as_slice(), &Final { out, inv }));
+    let work = [None, Some(Transform::IDENTITY)]
+        .map(|inv| work_of(&prims, &c.inputs, prims.as_slice(), &Final { out, inv, fine: false }));
     ([u64::from(slots), bytes, rows, work[0], work[1]], prims)
 }
 

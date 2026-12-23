@@ -27,6 +27,7 @@ mod filter_edges;
 mod filter_image;
 mod filter_kinds;
 mod filter_light;
+mod filter_local;
 mod filter_mix;
 mod filter_morph;
 mod filter_turb;

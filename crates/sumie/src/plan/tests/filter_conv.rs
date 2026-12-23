@@ -66,7 +66,7 @@ fn convolution_matches_chrome() {
     }
     // 既知の差の組：あふれうる大きさの値の 14 形（sumie では透明：`invalid_and_overflowing_kernels_draw_nothing` が確かめる。
     // Chrome と違う絵になる 10 形は許す差が 255 で、ここの照らしは値を見ていない。Chrome も透明の 4 形は許す差 0）と、sRGB の
-    // filter の回した・斜めの局所の面の縁の 10 形と、決まった色を丸めずに読むかの決めが Chrome の中の要る範囲（filter を掛けた
+    // filter の回した・斜めの局所の面の 10 形（最後の写しを Chrome と同じ重みにしてからは ±1 まで）と、決まった色を丸めずに読むかの決めが Chrome の中の要る範囲（filter を掛けた
     // 要素の箱・あとに続くプリミティブ）に依る 5 形（Chrome は 8 ビットに置いて読み、sumie は丸めない：行の成分（乗算済み）で 4）と、
     // 整数に近いずらしの境の 3 形（`flat-frac-*`：Chrome は読み手の側の箱の縁の座標に足した値で比べる。ADR-213 (4)(j)。
     // `flat-frac-tiny-far-wrap` は Chrome 159 では sumie と同じ絵）。許す差 4 は 2 つの読みの差そのものなので、この 8 形の
@@ -78,6 +78,9 @@ fn convolution_matches_chrome() {
     for c in &flat {
         assert!((1..=4).contains(&c.4), "{}：許す差 {}", c.0, c.4);
     }
+    let turned: Vec<_> = data::KNOWN.iter().filter(|c| c.0.ends_with("-srgb")).collect();
+    assert_eq!(turned.len(), 10);
+    assert!(turned.iter().all(|c| c.4 <= 1));
     let over: Vec<_> = data::KNOWN.iter().filter(|c| !c.0.ends_with("-srgb") && !c.0.starts_with("flat-")).collect();
     assert_eq!(over.len(), 14);
     assert_eq!(over.iter().filter(|c| c.4 == 255).count(), 10);

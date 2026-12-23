@@ -53,10 +53,18 @@ pub(super) struct FxFrame {
     layers: u32,
     parked: u64,
     cursor: u32,
-    maps: u32,
+    /// [`F_MAPS`]・[`F_FINE`]・[`F_IMAGE`]
+    flags: u32,
 }
 
 impl Plain for FxFrame {}
+
+/// 自分か外の filter に、要る範囲を広げる feDisplacementMap がある（見積もりだけが見る。M4 の単位 E2c）。
+const F_MAPS: u32 = 1;
+/// 最後の写しの重みを実数にする（計画だけが見る。[`PlanFilter::fine`]）。
+const F_FINE: u32 = 2;
+/// 要素を指す feImage の層を開いている（計画だけが見る）。
+const F_IMAGE: u32 = 4;
 
 /// [`FxFrame`] の大きさ。
 pub(super) const FX_FRAME_BYTES: u64 = size_of::<FxFrame>() as u64;
@@ -147,12 +155,15 @@ impl FxGeo {
         }
     }
 
-    /// 最後の写し（最後の区域 `o` と外の要る範囲 `need` から。局所の面は描く先へ写した矩形と R⁻¹）。
+    /// 最後の写し（最後の区域 `o` と外の要る範囲 `need` から。局所の面は描く先へ写した矩形と R⁻¹。重みの選び方は、手間も
+    /// 矩形も変えないので、ここでは決めない）。
     fn fin(&self, o: PixelBox, need: PixelBox) -> filter::Final {
         match self {
-            FxGeo::Local { r, inv, .. } => filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv) },
-            FxGeo::Grid { .. } => filter::Final { out: o, inv: None },
-            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None },
+            FxGeo::Local { r, inv, .. } => {
+                filter::Final { out: filter::local_out(o, r, need), inv: Some(*inv), fine: false }
+            }
+            FxGeo::Grid { .. } => filter::Final { out: o, inv: None, fine: false },
+            FxGeo::Skip => filter::Final { out: PixelBox::EMPTY, inv: None, fine: false },
         }
     }
 }
@@ -468,10 +479,12 @@ impl Tree {
         let geo = fx_geo(self, op.a, frame, budget)?;
         let (inner, need, bound) = geo.inner(frame, area.need);
         let (_, s, _) = source(self, op.a, &geo, need, bound, &mut fx.prims, &mut fx.inputs, &mut fx.needs, budget)?;
-        let mut maps = fx.stack.as_slice().last().map_or(0, |f| f.maps);
+        let mut flags = fx.stack.as_slice().last().map_or(0, |f| f.flags);
         for p in fx.prims.as_slice() {
             budget.spend(cost::OP_STEP)?;
-            maps |= u32::from(filter::disp::spreading(p));
+            if filter::disp::spreading(p) {
+                flags |= F_MAPS;
+            }
         }
         fx.stack.push(FxFrame {
             prev: area.need,
@@ -484,7 +497,7 @@ impl Tree {
             layers: 0,
             parked: 0,
             cursor: 0,
-            maps,
+            flags,
         })?;
         let depth = open.last().map_or(0, |l| l.depth).saturating_add(1);
         open.push(EstLayer { union: PixelBox::EMPTY, child_peak: 0, depth, bpp: 0, active: 0, pad: [0; 6], limit: s })?;
@@ -527,7 +540,7 @@ impl Tree {
         tot.layer_depth = tot.layer_depth.max(depth);
         tot.filter_depth = tot.filter_depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         // 走査の幅：feDisplacementMap のある filter の中（自分か外）なら、層の和の幅を終わりで数える（M4 の単位 E2c）
-        if f.maps == 0 {
+        if f.flags & F_MAPS == 0 {
             tot.scan_width = tot.scan_width.max(z.width());
         }
         // 描く段：要る範囲を求め直し、層を積む（透明にする分は層の和が決まる終わりで足す）
@@ -648,7 +661,7 @@ impl Tree {
         // 描く段の走査の幅は中身の要る範囲の幅。feDisplacementMap は大きな scale で要る範囲がいくらでも広くなるので、中身の層
         // （要る範囲 ∩ 中身の和。描く段が走査するのはこの幅まで）の幅で数える。外の filter の feDisplacementMap も、
         // 中の要る範囲を広げる（M4 の単位 E2c）
-        tot.scan_width = tot.scan_width.max(if f.maps != 0 { u.width() } else { s.width() });
+        tot.scan_width = tot.scan_width.max(if f.flags & F_MAPS != 0 { u.width() } else { s.width() });
         tot.plan_work = tot
             .plan_work
             .saturating_add(n.saturating_mul(cost::OP_STEP))
@@ -736,6 +749,13 @@ impl<'b> PlanFx<'b> {
         self.images_open > 0
     }
 
+    /// いま開いている所で始まる filter の、局所の面の最後の写しを実数の重みにするか（[`PlanFilter::fine`]）。いちばん内側の
+    /// ものが pattern のタイルなら（`tile`：タイルの仕事か）真、filter の中身の層なら偽。要素を指す feImage の層の中は、その
+    /// filter の外と同じ。
+    fn fine(&self, tile: bool) -> bool {
+        self.stack.as_slice().last().map_or(tile, |f| f.flags & F_IMAGE != 0 && f.flags & F_FINE != 0)
+    }
+
     /// 空の置き場（取らない）。
     pub(super) fn empty(b: &'b Budget<'b>) -> PlanFx<'b> {
         PlanFx {
@@ -784,16 +804,18 @@ fn too_many() -> Error {
 
 impl Tree {
     /// 計画の FB：中身の要る範囲 S を求め（幾何は表の後ろに一時に置いて捨てる）、filter の表に場所を取り、FB の項目と中身の
-    /// 層（上限 S）を積む。中の箱と枠を返す。
+    /// 層（上限 S）を積む。中の箱と枠を返す。`tile` は pattern のタイルの仕事か。
     pub(super) fn plan_fx_begin(
         &self,
         cx: &mut PlanCx<'_, '_>,
         op: &Op,
         frame: &DrawFrame,
         area: Area,
+        tile: bool,
         b: &Budget<'_>,
     ) -> Result<(Area, DrawFrame), Error> {
         let fx = &mut *cx.fx;
+        let flags = if fx.fine(tile) { F_FINE } else { 0 };
         let (pl, il) = (fx.prims.len(), fx.inputs.len());
         let geo = fx_geo(self, op.a, frame, b)?;
         let (inner, need, bound) = geo.inner(frame, area.need);
@@ -818,7 +840,7 @@ impl Tree {
             layers: 0,
             parked: 0,
             cursor: 0,
-            maps: 0,
+            flags,
         })?;
         fx.depth = fx.depth.max((fx.stack.len() as u64).saturating_add(fx.images_open));
         let a = Area::new(geo.grid(area.grid), s);
@@ -856,6 +878,9 @@ impl Tree {
         if let Some(top) = fx.stack.as_mut_slice().last_mut().filter(|_| j != u32::MAX) {
             top.cursor = j.saturating_add(1);
         }
+        if let Some(top) = fx.stack.as_mut_slice().last_mut() {
+            top.flags |= F_IMAGE;
+        }
         let item = u32::try_from(cx.items.len()).map_err(|_| too_many())?;
         let mut it = layer_item(ITEM_IMAGE_BEGIN, PixelBox::EMPTY, 255, 0);
         it.edges = [f.fi, j];
@@ -887,6 +912,7 @@ impl Tree {
         fx.images_open = fx.images_open.saturating_sub(1);
         if let Some(f) = fx.stack.as_mut_slice().last_mut() {
             f.layers = f.layers.saturating_add(1);
+            f.flags &= !F_IMAGE;
         }
         let s = cx.layers.last().map_or(PixelBox::EMPTY, |c| c.limit);
         Ok(Area::new(area.grid, s))
@@ -963,7 +989,7 @@ impl Tree {
                 slots,
                 ninputs,
                 local: u32::from(fin.inv.is_some()),
-                pad: 0,
+                fine: u32::from(f.flags & F_FINE != 0),
             };
         }
         fx.max_prims = fx.max_prims.max(n as u64);

@@ -2267,7 +2267,8 @@ impl marks::MarkVisit for PlanMarks<'_, '_, '_> {
     ) -> Result<(), Error> {
         // 型紙の中の filter の層（見積もりと同じ歩き。M4 の単位 D2b2）
         if op.kind == OP_FILTER_BEGIN {
-            (self.area, *frame) = self.tree.plan_fx_begin(self.cx, op, frame, self.area, self.b)?;
+            (self.area, *frame) =
+                self.tree.plan_fx_begin(self.cx, op, frame, self.area, self.tile.is_some(), self.b)?;
             return Ok(());
         }
         if op.kind == OP_FILTER_END {
@@ -3129,7 +3130,7 @@ impl Tree {
             }
             // filter の層（見積もりと同じ歩き。M4 の単位 D2）
             if op.kind == OP_FILTER_BEGIN {
-                (job.area, job.frame) = self.plan_fx_begin(cx, op, &job.frame, job.area, b)?;
+                (job.area, job.frame) = self.plan_fx_begin(cx, op, &job.frame, job.area, job.tile.is_some(), b)?;
                 continue;
             }
             if op.kind == OP_FILTER_END {

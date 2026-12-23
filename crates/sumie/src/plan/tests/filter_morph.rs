@@ -14,7 +14,7 @@ mod data;
 /// 切る（`EDGE`）。半径は 256 画素で頭打ち（`CAP`）。どれも画素まで同じ。連鎖（`CHAIN`）はぼかしの縁の ±1 を除いて同じ。
 /// 回した・斜めの群の下（`LOCAL`）は局所の面の縁の反エイリアスの差だけ（半径に掛ける倍率は Chrome の f32 の式：`f32-rot*`。回した
 /// 要素の filter の層の中の子は外の層の倍率を受け継ぐ：`f32-layer-*`。marker の二等分の向きの中身：`f32-marker-mid-*`）。
-/// 既知の差は `KNOWN`（ADR-212 (4)：Chrome の erode の見切り・局所の面の縁・Chrome の f32 の幾何（入れ子の変形の積・外接矩形）の
+/// 既知の差は `KNOWN`（ADR-212 (4)：Chrome の erode の見切り・Chrome の f32 の幾何（入れ子の変形の積・外接矩形）の
 /// 誤差で決まる丸めの向き・合成の層の中の広がりを Chrome が切る形）。
 #[test]
 fn morphology_matches_chrome() {
@@ -50,6 +50,10 @@ fn morphology_matches_chrome() {
     for c in data::LOCAL {
         assert!(c.4 <= 2, "{}：許す差 {}", c.0, c.4);
     }
+    // sRGB の回した形は画素まで同じ（最後の写しの重みが Chrome と同じ）
+    let turned: Vec<_> = data::KNOWN.iter().filter(|c| c.0.starts_with("rot30-srgb-")).collect();
+    assert_eq!(turned.len(), 2);
+    assert!(turned.iter().all(|c| c.4 == 0));
 }
 
 /// 120 × 80 の文書：中身（グラデーションの矩形・半透明の円・線）に `attr`（filter の並び）を掛ける（群の変形 `t`）。

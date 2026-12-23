@@ -11,6 +11,27 @@ pub(crate) fn div255(x: u32) -> u32 {
     y.saturating_add(y >> 8) >> 8
 }
 
+/// 1/16 の重みの双線形（左上の画素 (x0, y0) と重み sx・sy（0〜15）。`read` は画素の 4 成分（0〜255）を返し、重み 0 の画素は
+/// 読まない）。重みの積の和は 256 なので、足してから 8 ビット切り捨てる（0〜255）。
+pub(crate) fn mix16(read: impl Fn(i64, i64) -> [u32; 4], x0: i64, y0: i64, sx: u32, sy: u32) -> [u32; 4] {
+    let mut acc = [0u32; 4];
+    let (rx, ry) = (16u32.saturating_sub(sx), 16u32.saturating_sub(sy));
+    for (dx, dy, wt) in [
+        (0i64, 0i64, rx.saturating_mul(ry)),
+        (1, 0, sx.saturating_mul(ry)),
+        (0, 1, rx.saturating_mul(sy)),
+        (1, 1, sx.saturating_mul(sy)),
+    ] {
+        if wt == 0 {
+            continue;
+        }
+        for (c, v) in acc.iter_mut().zip(read(x0.saturating_add(dx), y0.saturating_add(dy))) {
+            *c = c.saturating_add(v.saturating_mul(wt));
+        }
+    }
+    acc.map(|c| c.wrapping_shr(8))
+}
+
 /// 単色（r・g・b は 0〜255、α は 0〜1。乗算しない）を乗算済みの 8 ビットにする（α は `round(255 α)`、色は
 /// `round(c · α)`。どれも 0〜255 に切り詰める。色の成分は α 以下になる）。
 pub(crate) fn premultiply(c: [f64; 4]) -> [u8; 4] {

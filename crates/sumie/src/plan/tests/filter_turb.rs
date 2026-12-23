@@ -9,7 +9,7 @@ mod data;
 
 /// feTurbulence は Chrome と同じ（ADR-216）：値・種の端・大きな周波数・点の写し・つなぎ目・層の原点・丸めの順は、sRGB の filter の
 /// 格子でどれも画素まで同じ。色の空間とつなぎは feTurbulence に固有でない ±1（linearRGB の 8 ビットの変換・ぼかし）まで、局所の面（回転・斜め）は
-/// 最後の写しの双線形の差（sRGB で最大 8、linearRGB で ±1）まで。
+/// sRGB なら画素まで同じ、linearRGB で ±1。
 #[test]
 fn turbulence_matches_chrome() {
     let exact = [data::VALUE, data::SEED, data::BIG, data::POINT, data::STITCH, data::ORIGIN, data::ROUND];
@@ -23,16 +23,15 @@ fn turbulence_matches_chrome() {
         assert_eq!(c.4, 0, "{}", c.0);
     }
     for c in data::CHAIN {
-        // 既定の linearRGB と、書いた色の空間の混ざるもの・ぼかしだけが ±1（linearRGB のぼかしは 2）
+        // 既定の linearRGB と、書いた色の空間の混ざるもの・ぼかしだけが ±1（linearRGB のぼかしも）
         let most = match c.0 {
-            "l-blur" => 2,
             n if n.starts_with("l-") || n == "blur" || n == "mix-ls" => 1,
             _ => 0,
         };
         assert!(c.4 <= most, "{}：許す差 {}", c.0, c.4);
     }
     for c in data::LOCAL {
-        let most = if c.0.ends_with("-l") { 1 } else { 8 };
+        let most = u8::from(c.0.ends_with("-l"));
         assert!(c.4 <= most, "{}：許す差 {}", c.0, c.4);
     }
 }
