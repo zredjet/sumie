@@ -379,14 +379,14 @@ impl Ruler {
     /// （Chrome の実測）。間も倍率も、f32 に丸めてから掛ける。
     fn new(run: &ShapedRun, style: Option<&TextStyle>, px: f64, s: f64) -> Ruler {
         let thin = style.is_some_and(|s| bounded(s.size) == 0.0);
-        let gap = |v: f64| cut_step(narrow(bounded(v)) * if thin { 1.0 } else { narrow(s) });
+        let space = |v: f64| cut_step(narrow(bounded(v)) * if thin { 1.0 } else { narrow(s) });
         Ruler {
             unit: if run.em == 0 { 0.0 } else { px / s / f64::from(run.em) },
             px: narrow(px),
             em: run.em,
             track: if run.em == 0 { 0.0 } else { bounded(run.track) * (px / f64::from(run.em)) },
-            letter: style.map_or(0.0, |s| gap(s.letter_spacing)),
-            word: style.map_or(0.0, |s| gap(s.word_spacing)),
+            letter: style.map_or(0.0, |s| space(s.letter_spacing)),
+            word: style.map_or(0.0, |s| space(s.word_spacing)),
         }
     }
 
