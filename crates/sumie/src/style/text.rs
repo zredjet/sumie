@@ -60,11 +60,12 @@ pub(crate) const TRIM_NORMAL: u8 = 0;
 pub(crate) const TRIM_SPACE_ALL: u8 = 1;
 pub(crate) const TRIM_START: u8 = 2;
 
-/// `text-transform`。`math-auto` は 1 字だけの数式の変数を斜めの字に替える値で、SVG の文字では持たない（`none` と同じ。既知の差）。
+/// `text-transform`（`math-auto` は、1 字だけの文字の節を数式の斜体の字に替える）。
 pub(crate) const TRANSFORM_NONE: u8 = 0;
 pub(crate) const TRANSFORM_UPPER: u8 = 1;
 pub(crate) const TRANSFORM_LOWER: u8 = 2;
 pub(crate) const TRANSFORM_CAPITALIZE: u8 = 3;
+pub(crate) const TRANSFORM_MATH: u8 = 4;
 
 /// 飾りの線の種類の位（`blink` は描かないので 0。綴りの誤りの印（`spelling-error`・`grammar-error`）も線を引く）。
 pub(crate) const LINE_UNDER: u8 = 1;
@@ -321,7 +322,7 @@ pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budg
                 (b"uppercase", TRANSFORM_UPPER),
                 (b"lowercase", TRANSFORM_LOWER),
                 (b"capitalize", TRANSFORM_CAPITALIZE),
-                (b"math-auto", TRANSFORM_NONE),
+                (b"math-auto", TRANSFORM_MATH),
             ],
         ),
         ByteRule::DecorationLine => {

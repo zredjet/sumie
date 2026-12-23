@@ -153,6 +153,7 @@ fn space_only_nodes_after_a_space_vanish() {
         ("a <!-- --><title>t</title><g>x</g><c> </c>b", "a b"),
         ("a <c><tspan display='none'>x</tspan> </c>b", "a b"),
         ("a <c><![CDATA[]]> </c>b", "a b"),
+        ("a <![CDATA[]]><c> </c>b", "a b"),
         // 空白で終わらない節・箱のある要素の後ろと中・ほかの字のある節・改行を残す値では残る
         ("a\u{a0}<c> </c>b", "a\u{a0} b"),
         ("a <tspan/><c> </c>b", "a  b"),
@@ -530,6 +531,10 @@ fn text_transform() {
     assert_eq!(tr("uppercase", "iı"), "İI");
     assert_eq!(tr("lowercase", "Iİ I\u{307}a"), "ıi ia");
     assert_eq!(tr("capitalize", "in"), "İn");
+    // 要素ごとの言語（`a` と `textPath` のものも）
+    let up = |body: &str| one(&format!("<text style='text-transform:uppercase'>i{body}</text>")).text;
+    assert_eq!(up("<a lang='tr'>i</a>i"), "IİI");
+    assert_eq!(up("<textPath lang='tr'>i<tspan xml:lang='en'>i</tspan></textPath>"), "IİI");
     // 属性では効かない。g からは受け継ぐ。tspan の分だけ
     assert_eq!(one("<text text-transform='uppercase'>a</text>").text, "a");
     assert_eq!(one("<g style='text-transform:uppercase'><text>a</text></g>").text, "A");
@@ -537,6 +542,50 @@ fn text_transform() {
     // 位置の並びは、写したあとの字の数まで
     let f = one("<text style='text-transform:uppercase' x='1 2 3 4'>ßa</text>");
     assert_eq!((f.text.as_str(), f.list(f.elems[0].x)), ("SSA", &[1.0, 2.0, 3.0][..]));
+}
+
+/// `text-transform: math-auto`：文字の節が 1 字だけなら、数式の斜体の字に替える（字の対応は 808 字を、節の切れ方は字の数を、Chrome 159 と
+/// 照らした）。
+#[test]
+fn single_char_nodes_become_math_italic() {
+    let t = |body: &str| one(&format!("<text style='text-transform:math-auto'>{body}</text>")).text;
+    for (from, to) in [
+        ("A", '\u{1d434}'),
+        ("Z", '\u{1d44d}'),
+        ("a", '\u{1d44e}'),
+        ("g", '\u{1d454}'),
+        ("h", '\u{210e}'),
+        ("i", '\u{1d456}'),
+        ("z", '\u{1d467}'),
+        ("ı", '\u{1d6a4}'),
+        ("ȷ", '\u{1d6a5}'),
+        ("Α", '\u{1d6e2}'),
+        ("Ρ", '\u{1d6f2}'),
+        ("ϴ", '\u{1d6f3}'),
+        ("Σ", '\u{1d6f4}'),
+        ("Ω", '\u{1d6fa}'),
+        ("∇", '\u{1d6fb}'),
+        ("α", '\u{1d6fc}'),
+        ("ς", '\u{1d70d}'),
+        ("ω", '\u{1d714}'),
+        ("∂", '\u{1d715}'),
+        ("ϵ", '\u{1d716}'),
+        ("ϑ", '\u{1d717}'),
+        ("ϰ", '\u{1d718}'),
+        ("ϕ", '\u{1d719}'),
+        ("ϱ", '\u{1d71a}'),
+        ("ϖ", '\u{1d71b}'),
+        ("&#x78;", '\u{1d465}'),
+        ("<![CDATA[x]]>", '\u{1d465}'),
+    ] {
+        assert_eq!(t(from), to.to_string(), "{from}");
+    }
+    for same in ["@", "[", "`", "{", "1", "é", "\u{390}", "\u{3a2}", "Ϊ", "ϊ", "\u{3b0}", "あ", "\u{1d465}", "xy"] {
+        assert_eq!(t(same), same);
+    }
+    assert_eq!((t(" x ").as_str(), t("x ").as_str(), t("x\u{301}").as_str()), ("x", "x", "x\u{301}"));
+    assert_eq!(t("x<!-- -->y<tspan>h</tspan>"), "\u{1d465}\u{1d466}\u{210e}");
+    assert_eq!(t("<tspan style='text-transform:none'>x</tspan>y"), "x\u{1d466}");
 }
 
 /// 受け継ぎと、要素ごとの値。
@@ -652,6 +701,10 @@ fn every_value_inherits_and_resets() {
 #[test]
 fn values_read_from_declarations() {
     let v = |decl: &str| *one(&format!("<text style='{decl}'>a</text>")).v(0);
+    // 割合を掛けて有限でなくなる字の間は 0
+    let far = v("font-size:1e30px;letter-spacing:1e300%;word-spacing:-1e300%");
+    assert_eq!((far.letter_spacing(), far.word_spacing()), (0.0, 0.0));
+    assert!(v("font-size:16px;letter-spacing:1e300%").letter_spacing() > 1e290 && far.size > 1e20);
     for (i, w) in ["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"].iter().enumerate() {
         assert_eq!(usize::from(v(&format!("text-rendering:{w}")).rendering), i, "{w}");
     }
@@ -813,6 +866,10 @@ fn later_features() {
         ("<text alignment-baseline='middle'>a</text>", Some(Later::Baseline)),
         ("<text>a<tspan baseline-shift='super'>b</tspan></text>", Some(Later::Baseline)),
         ("<text>a<tspan baseline-shift='super'><tspan>b</tspan></tspan></text>", Some(Later::Baseline)),
+        // 揃えとずらしは別々に効く（打ち消さない）
+        ("<text>a<tspan alignment-baseline='middle' baseline-shift='0'>b</tspan></text>", Some(Later::Baseline)),
+        ("<text>a<tspan alignment-baseline='middle' baseline-shift='inherit'>b</tspan></text>", Some(Later::Baseline)),
+        ("<text>a<tspan alignment-baseline='alphabetic' baseline-shift='0'>b</tspan></text>", None),
         ("<text>a<tspan baseline-shift='0%'>b</tspan></text>", None),
         ("<text>a<tspan baseline-shift='10%'>b</tspan></text>", Some(Later::Baseline)),
         ("<text>a<a baseline-shift='5'>b</a></text>", Some(Later::Baseline)),
@@ -824,6 +881,26 @@ fn later_features() {
             Some(Later::Baseline),
         ),
         ("<text>a<tspan style='display:contents;text-decoration:underline'>b<tspan>c</tspan></tspan></text>", None),
+        // 線は受け継がないが、`inherit` は親の書いた線を写す（箱のない親のものも）
+        (
+            "<g style='display:contents;text-decoration:underline'><text style='text-decoration:inherit'>a</text></g>",
+            Some(Later::TextDecoration),
+        ),
+        (
+            "<text><tspan style='display:contents;text-decoration:underline'>\
+             <tspan style='text-decoration-line:inherit'>b</tspan></tspan></text>",
+            Some(Later::TextDecoration),
+        ),
+        (
+            "<text><tspan style='display:contents;text-decoration:underline'><tspan style='display:contents;text-decoration:inherit'>\
+             <a style='text-decoration:inherit'>b</a></tspan></tspan></text>",
+            Some(Later::TextDecoration),
+        ),
+        (
+            "<text><tspan style='display:contents;text-decoration:underline'><tspan>\
+             <tspan style='text-decoration:inherit'>b</tspan></tspan></tspan></text>",
+            None,
+        ),
         (
             "<text visibility='hidden' text-decoration='underline'>a\
              <tspan style='display:contents;visibility:visible'>b</tspan></text>",
@@ -1055,16 +1132,29 @@ fn work_is_linear() {
     let n = 1000u64;
     let of = |attrs: &str, body: &str| work(&doc(format!("<text {attrs}>{}</text>", body.repeat(1000))));
     let (none, upper) = (of("", "a"), of("style='text-transform:uppercase'", "a"));
-    assert!(none > n * cost::TEXT_CHAR && upper - none >= n * cost::UNICODE_UPPER);
+    // 字を読む・置く・出した字を見る、の 1 度ずつ（置き場の伸びの分は 1 字ごとの限りに入れない）
+    let chars = |k: usize| work(&doc(format!("<text>{}</text>", "a".repeat(k))));
+    assert!(chars(2000) - chars(1100) >= 900 * (cost::TEXT_CHAR + 2 * cost::OP_STEP));
+    assert!(upper - none >= n * cost::UNICODE_UPPER);
     let lower = of("style='text-transform:lowercase'", "a");
     assert!(lower - none >= n * cost::UNICODE_CASE);
     let sigma = of("style='text-transform:lowercase'", "Σ'''");
     assert!(sigma >= n * (4 * (cost::TEXT_CHAR + cost::UNICODE_CASE) + 3 * cost::TEXT_CHAR));
+    // 点を探す所は、間の記号を 1 つずつ見る
+    let dots = |lang: &str| of(&format!("lang='{lang}' style='text-transform:lowercase'"), "I\u{327}\u{327}\u{327}");
+    assert!(dots("tr") - dots("en") >= (n - 1) * 4 * cost::TEXT_CHAR, "{} {}", dots("tr"), dots("en"));
     // 閉じた数：たどりの 1 歩ずつ（要素と終わり）・要素・計算した値・文字の値・2 つの使い回し・印の確かめ
     let spans = of("", "<tspan/>");
     let hidden = of("", "<tspan display='none'/>");
     assert!(hidden >= n * cost::TEXT_ELEM);
     assert!(spans - hidden >= n * (cost::TEXT_VALUES + 2 * cost::TEXT_SHARE), "{spans} {hidden}");
+    // 文字の値の読みは、文字でない宣言も 1 つずつ見る（描かない要素は読まない）
+    let set = "fill:red;stroke:red;opacity:1;fill-opacity:1;stroke-width:1;stroke-opacity:1;stroke-linecap:butt;cx:1";
+    let read = |style: &str| {
+        let on = of("", &format!("<tspan style='{style}'/>"));
+        on - of("", &format!("<tspan style='display:none;{style}'/>"))
+    };
+    assert!(read(set) - read("") >= 8 * n * cost::OP_STEP, "{} {}", read(set), read(""));
     let list = |k: usize| work(&doc(format!("<text x='{}'>a</text>", "1 ".repeat(k))));
     assert!(list(2000) - list(1000) >= 2 * n * cost::OP_STEP);
     let gap = |k: usize| work(&doc(format!("<text x='1{}'>a</text>", " ".repeat(k))));

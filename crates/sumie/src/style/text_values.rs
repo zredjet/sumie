@@ -130,6 +130,8 @@ pub(crate) struct TextValues {
     pub(crate) transform: u8,
     /// 自分と祖先の飾りの線（`style::text::LINE_UNDER` など。中の `none` では消えない）
     pub(crate) lines: u8,
+    /// 自分の `text-decoration-line`（受け継がないが、`inherit` が写す。箱のない要素のものも）
+    own_lines: u8,
     /// 直の字の基準線が動く印（[`BASE_DOMINANT`] など。箱のない要素では、箱のある親のもの。`text` の外では 0）
     pub(crate) baseline: u8,
     /// `dominant-baseline` の言葉（[`WORD_AUTO`] など）
@@ -141,7 +143,7 @@ pub(crate) struct TextValues {
     base_text: u8,
     /// 縦書きか（[`Computed::vertical`] と同じ）
     pub(crate) vertical: u8,
-    pad: [u8; 7],
+    pad: [u8; 6],
 }
 
 impl Plain for TextValues {}
@@ -180,13 +182,14 @@ impl TextValues {
             wrap: WS_WRAP,
             transform: TRANSFORM_NONE,
             lines: 0,
+            own_lines: 0,
             baseline: 0,
             base_word: WORD_AUTO,
             base_own: 0,
             base_box: 0,
             base_text: 0,
             vertical: 0,
-            pad: [0; 7],
+            pad: [0; 6],
         }
     }
 
@@ -213,7 +216,7 @@ impl TextValues {
             (self.base_box, self.base_text) = (parent.base_box, parent.base_text);
             return;
         }
-        self.lines |= parent.lines;
+        self.lines = self.own_lines | parent.lines;
         let inside = matches!(role, Role::Span | Role::Link);
         let dominant = match self.base_word {
             WORD_MOVES => 1,
@@ -491,7 +494,7 @@ pub(crate) fn text_values(
     budget.spend(cost::TEXT_VALUES)?;
     let init = TextValues::initial(cx.base.default_font);
     // 受け継がないものは初期の値から
-    let mut v = TextValues { size: c.font_size, vertical: c.vertical, bidi: 0, base_own: 0, lines: 0, ..*parent };
+    let mut v = TextValues { size: c.font_size, vertical: c.vertical, bidi: 0, base_own: 0, own_lines: 0, ..*parent };
     let (mut space, mut wrap) = (None, None);
     for s in specs {
         budget.spend(cost::OP_STEP)?;
@@ -604,8 +607,8 @@ fn copy_slot(v: &mut TextValues, slot: Slot, from: &TextValues) {
         Slot::Direction => v.rtl = from.rtl,
         Slot::Bidi => v.bidi = from.bidi,
         Slot::Transform => v.transform = from.transform,
-        // 親の線は要素の値に依らず足す
-        Slot::Lines => {}
+        // 祖先の線は要素の値に依らず足す（[`TextValues::settle`]）
+        Slot::Lines => v.own_lines = from.own_lines,
         Slot::Dominant => v.base_word = from.base_word,
         Slot::Alignment => v.base_own = (v.base_own & OWN_SHIFT) | (from.base_own & !OWN_SHIFT),
         Slot::Shift => v.base_own = (v.base_own & !OWN_SHIFT) | (from.base_own & OWN_SHIFT),
@@ -666,7 +669,7 @@ fn read_slot(
         Slot::Optical => v.optical = byte,
         Slot::Trim => v.trim = byte,
         Slot::Transform => v.transform = byte,
-        Slot::Lines => v.lines = byte,
+        Slot::Lines => v.own_lines = byte,
         Slot::Kerning => v.kerning = word_of(buf, s.value, &[b"auto", b"normal", b"none"], budget)?,
         Slot::Rendering => {
             const WORDS: &[&[u8]] = &[b"auto", b"optimizespeed", b"optimizelegibility", b"geometricprecision"];

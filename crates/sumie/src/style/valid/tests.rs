@@ -194,6 +194,9 @@ fn attributes_and_viewport() {
     assert!(!check("width", "10vw", false, false));
     assert!(!check("x", "5vmin", true, false));
     assert!(!check("font", "1vh serif", false, false));
+    for (name, value) in [("text-decoration", "underline 1vw"), ("text-shadow", "1px 2vb red")] {
+        assert!(check(name, value, false, true) && !check(name, value, false, false), "{name}");
+    }
     // 関数の引数の vw も大きさの決まらない文書では壊れた値
     assert!(!check("clip-path", "circle(10vw)", false, false));
     assert!(check("clip-path", "circle(10vw)", false, true));

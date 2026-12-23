@@ -123,7 +123,7 @@ fn one_byte_values_match_chrome() {
         ),
         (
             "text-transform",
-            &[("none", 0), ("math-auto", 0), ("uppercase", 1), ("lowercase", 2), ("CAPITALIZE", 3)],
+            &[("none", 0), ("uppercase", 1), ("lowercase", 2), ("CAPITALIZE", 3), ("math-auto", 4)],
             &["full-width", "full-size-kana", "uppercase full-width", "math-auto none", "auto"],
         ),
         ("font-variant-position", &[("normal", 0), ("sub", 1), ("super", 2)], &["none", "sub super"]),
@@ -233,6 +233,9 @@ fn one_byte_values_match_chrome() {
                 "underline foo(1)",
                 "underline from",
                 "underline lab(1 2 3) red",
+                "underline rgb(red r g b)",
+                "underline rgb(from red r \"a\n g b)",
+                "underline rgb(from red r url(a b) g b)",
                 "",
             ],
         ),

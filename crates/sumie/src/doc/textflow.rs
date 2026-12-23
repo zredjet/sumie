@@ -21,12 +21,14 @@ use crate::doc::walk::{TextStart, WalkItem};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
-use crate::style::text::{TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
+use crate::style::text::{
+    TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_MATH, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP,
+};
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, attr_at, text_values};
 use crate::unicode::case::{CaseLang, lower, title, upper};
 use crate::unicode::{Category, props};
-use crate::values::svgnum::number_list_f32;
 use crate::values::Values;
+use crate::values::svgnum::number_list_f32;
 use crate::xml::lex::Span;
 use crate::xml::{KIND_TEXT, NONE, NS_SVG, Node};
 
@@ -360,6 +362,10 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                         self.emit(x, elem, &mut first)?;
                     }
                 }
+                // 斜体の字に替えるのは、文字の節がその 1 字だけのとき（空白があっても替えない。Chrome と同じ）
+                TRANSFORM_MATH if text.len() == c.len_utf8() => {
+                    self.emit(math_italic(c), elem, &mut first)?;
+                }
                 TRANSFORM_CAPITALIZE if head => {
                     budget.spend(cost::UNICODE_CASE)?;
                     for &x in title(c, lang).as_slice() {
@@ -615,6 +621,32 @@ fn char_at(s: &[u8], at: usize) -> Option<(char, usize)> {
         code = (code << 6) | u32::from(x & 0x3f);
     }
     Some((char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER), end))
+}
+
+/// 数式の斜体の字（`text-transform: math-auto`。MathML Core の italic の対応。ないものはそのまま）。
+fn math_italic(c: char) -> char {
+    let at = |base: u32, from: char| u32::from(c).wrapping_sub(u32::from(from)).wrapping_add(base);
+    let x = match c {
+        // 斜体の h は、数式の字の並びでは欠番で、プランク定数の字を使う
+        'h' => 0x210e,
+        'A'..='Z' => at(0x1d434, 'A'),
+        'a'..='z' => at(0x1d44e, 'a'),
+        'ı' => 0x1d6a4,
+        'ȷ' => 0x1d6a5,
+        'Α'..='Ρ' | 'Σ'..='Ω' => at(0x1d6e2, 'Α'),
+        'ϴ' => 0x1d6f3,
+        '∇' => 0x1d6fb,
+        'α'..='ω' => at(0x1d6fc, 'α'),
+        '∂' => 0x1d715,
+        'ϵ' => 0x1d716,
+        'ϑ' => 0x1d717,
+        'ϰ' => 0x1d718,
+        'ϕ' => 0x1d719,
+        'ϱ' => 0x1d71a,
+        'ϖ' => 0x1d71b,
+        _ => return c,
+    };
+    char::from_u32(x).unwrap_or(c)
 }
 
 /// 語の境（`text-transform: capitalize`）の状態。Chrome の動きに合わせた、UAX #29 の語の区切りの一部：文字と数字と `_` の続きが 1 つの語で、
