@@ -13,10 +13,10 @@
 
 use std::sync::Arc;
 
-use crate::budget::CANCEL_INTERVAL;
+use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::Never;
 use crate::doc::Watch;
-use crate::error::{Error, Feature, Later};
+use crate::error::{Error, Feature, Later, Stage};
 use crate::geom::Rect;
 use crate::style::{ParseOptions, StyleDefaults};
 use crate::text::GlyphItem;
@@ -245,4 +245,41 @@ fn report_lists_fonts_and_missing_letters() {
     assert_eq!(r.warnings().collect::<Vec<_>>(), []);
     let none = tree("<rect width='9' height='9'/>");
     assert!(none.report().fonts().is_empty() && none.report().missing_chars().is_empty());
+}
+
+/// 組版の結果は、場所と倍率だけが違う同じ文で使い回す（組み直した木と、形も報告も同じ）。
+#[test]
+fn shaping_is_done_once_for_equal_text() {
+    let work = |body: &str| {
+        let src = svg(body);
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never);
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        super::estimate(&d.unwrap(), &noto(), &budget).unwrap().work
+    };
+    let text = "長い文 ".repeat(200);
+    let label = |x: usize, more: &str| format!("<text x='{x}' y='{x}' {more}>{text}</text>");
+    let one = work(&label(1, ""));
+    let many = |more: &dyn Fn(usize) -> String| work(&(0..20).map(|i| label(i, &more(i))).collect::<String>());
+    for more in [
+        &(|_: usize| String::new()) as &dyn Fn(usize) -> String,
+        &|i| format!("transform='scale({})'", 1.0 + i as f64 / 7.0),
+        &|_| "font-family='Noto Sans'".to_string(),
+    ] {
+        let same = many(more);
+        assert!(same < one * 13, "{same} {one}");
+    }
+    // 大きさが違えば組み直す（書体の座標が替わりうる）
+    let sizes = many(&|i| format!("font-size='{}'", 10 + i));
+    assert!(sizes > one * 16, "{sizes} {one}");
+    // 使い回しても、1 つずつの木と同じ字形と位置
+    let both = tree(&format!("{}{}", label(1, ""), label(3, "transform='scale(2)'")));
+    let alone = tree(&label(3, "transform='scale(2)'"));
+    let last = |t: &Tree| {
+        let n = *texts(t).last().unwrap();
+        glyphs(t, &n)
+    };
+    assert_eq!(last(&both).len(), last(&alone).len());
+    for (a, b) in last(&both).iter().zip(last(&alone)) {
+        assert_eq!((a.x, a.y), (b.x, b.y));
+    }
 }

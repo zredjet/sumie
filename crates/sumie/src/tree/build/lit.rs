@@ -684,7 +684,7 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
 }
 
 /// 文字の続き 1 つを E に足す：箱は `text` 全体の外接矩形 `whole`（線があれば太さの半分だけ広げる）。
-pub(super) fn text(out: &mut Out<'_>, whole: &Rect, c: &Computed) -> Result<(), Error> {
+pub(super) fn lit_text(out: &mut Out<'_>, whole: &Rect, c: &Computed) -> Result<(), Error> {
     let Some(b) = path_box(whole) else {
         out.lit.last = Rect::EMPTY;
         return Ok(());

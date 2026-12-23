@@ -71,7 +71,7 @@ fn rows_with(body: &str, style: StyleDefaults<'_>) -> Vec<Row> {
     walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let flow = text_flow(&d, item, &s, &ids, &b)?;
-        let rows = store.rows(&d, &flow)?;
+        let rows = store.copy_text(&d, &flow)?;
         let input = store.input(&rows);
         let mut row = Row {
             chars: rows.chars.as_slice().to_vec(),
@@ -141,27 +141,40 @@ fn unset_family_is_the_usual_font() {
     assert_eq!(bare(StyleDefaults { font_family: "cursive", ..STYLE }), [""; 0]);
 }
 
-/// 同じ宣言の値は 1 度だけ読んで、同じ範囲を指す（use の写しでも）。違う宣言は、中身が同じでも別の範囲。
+/// 同じ宣言の値は 1 度だけ読んで、同じ範囲を指す（use の写しでも）。違う場所の宣言も、中身が同じなら同じ範囲で、番号も同じ。
 #[test]
 fn one_declaration_is_copied_once() {
     let r = rows(
         "<defs><text id='t' style='font-family:A,serif;font-variation-settings:\"wght\" 1;font-feature-settings:\"liga\"' \
          xml:lang='ja'>a<tspan font-size='3'>b</tspan></text></defs>\
-         <use href='#t'/><use href='#t' x='9'/><text style='font-family:A,serif'>c</text>",
+         <use href='#t'/><use href='#t' x='9'/><text style='font-family:A,serif'>c</text>\
+         <text font-family='A, serif'>d</text><text font-family='A,serif,B'>e</text><text font-family='AS1,B'>f</text>\
+         <text xml:lang='ja' style='font-family:A,serif;font-feature-settings:\"liga\" 1;font-variation-settings:\"wght\" 1.0'>g\
+         </text><text xml:lang='j' style='font-feature-settings:\"liga\" 0;font-variation-settings:\"wght\" 1.5'>h</text>",
     );
-    assert_eq!(r.len(), 3);
+    assert_eq!(r.len(), 8);
     let (a, b, copy) = (r[0].style(0), r[0].style(1), r[1].style(0));
     assert_ne!(r[0].of(0), r[0].of(1), "大きさが違うので別の組");
     for s in [b, copy] {
         assert_eq!((s.names, s.name_ends, s.lang), (a.names, a.name_ends, a.lang));
         assert_eq!((s.axes, s.features), (a.axes, a.features));
     }
-    let other = r[2].style(0);
-    assert_ne!(other.names, a.names);
-    assert_eq!(r[2].names[0], ["A", "S1", "S 2"]);
-    assert_eq!((other.lang, other.axes, other.features), Default::default());
-    // 2 つ目の並びの終わりの位置は、自分の範囲の頭から数える
-    assert_eq!((other.names.from, a.names.from), (a.names.to, 0));
+    for k in [2, 3] {
+        let same = r[k].style(0);
+        assert_eq!((same.names, same.name_ends), (a.names, a.name_ends));
+        assert_eq!(r[k].names[0], ["A", "S1", "S 2"]);
+        assert_eq!((same.lang, same.axes, same.features), Default::default());
+    }
+    // 中身の違う並び（区切りの所だけ違うものも）は別の範囲。終わりの位置は、自分の範囲の頭から数える
+    let (longer, joined) = (r[4].style(0), r[5].style(0));
+    assert_eq!((longer.names.from, a.names.from), (a.names.to, 0));
+    assert_eq!((r[4].names[0].len(), r[5].names[0].clone()), (4, vec!["AS1".to_string(), "B".to_string()]));
+    assert_ne!(joined.name_ends, a.name_ends);
+    let (same, other) = (r[6].style(0), r[7].style(0));
+    assert_eq!((same.lang, same.axes, same.features), (a.lang, a.axes, a.features));
+    assert_ne!(other.lang, a.lang);
+    assert_ne!(other.axes, a.axes);
+    assert_ne!(other.features, a.features);
 }
 
 /// 軸・feature・言語。負の feature の値は 2 の補数のまま。

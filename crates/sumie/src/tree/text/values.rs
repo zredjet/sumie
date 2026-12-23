@@ -1,7 +1,9 @@
 //! 文字の値（S のたどり [`TextFlow`]）を、組版の入力（[`TextInput`]）と位置の指定（[`PlaceInput`]）に写す。
 //!
 //! - 長さの決まらない値（書体の名前・言語・軸・feature）の置き場は文書に 1 組で、後ろに足すだけ。宣言の場所ごとに 1 度だけ読んで、
-//!   同じ範囲を指す（`text::input` の約束）。`use` の写しの数だけ読み直すことはない
+//!   同じ範囲を指す（`text::input` の約束）。`use` の写しの数だけ読み直すことはない。違う場所に同じ中身を書いたもの（要素ごとに
+//!   `font-family` を書き出す道具が多い）も、同じ範囲にする
+//! - 値の組は、中身ごとに文書で 1 つの番号を付ける（組んだ結果を使い回す鍵になる）
 //! - 総称の書体は、呼び手の割り当て（[`FontList`]）の名前の並びに置き換える。割り当てが空なら、何も足さない（次の名前へ進む）。
 //!   `font-family` を書いていない字は、書体の既定の名前
 
@@ -14,7 +16,7 @@ use crate::font::fallback::Fallbacks;
 use crate::font::select::{Generic, generic};
 use crate::font::sfnt::Tag;
 use crate::font::spec::{AxisValue, Families};
-use crate::mem::{MVec, Memo, Plain};
+use crate::mem::{Interner, MVec, Memo, Plain};
 use crate::style::computed::Bufs;
 use crate::style::text::{self, FamilyPart, VariantSet, WS_PRESERVE, WS_WRAP};
 use crate::style::text_values::{
@@ -50,6 +52,14 @@ pub(super) struct ValueStore<'b> {
     feature_ranges: Memo<'b, TextRange>,
     /// 言語を書いた属性ごとの範囲
     lang_ranges: Memo<'b, TextRange>,
+    /// 中身ごとの範囲
+    name_texts: Memo<'b, NameRanges>,
+    axis_texts: Memo<'b, TextRange>,
+    feature_texts: Memo<'b, TextRange>,
+    lang_texts: Memo<'b, TextRange>,
+    /// 値の組の中身ごとの番号
+    style_keys: Interner<'b, u32>,
+    key: MVec<'b, u32>,
 }
 
 /// `text` 1 つ分の、写した値。
@@ -61,6 +71,8 @@ pub(super) struct TextRows<'b> {
     pub(super) spans: MVec<'b, PlaceSpan>,
     /// 文字の節の始めの字
     pub(super) nodes: MVec<'b, u32>,
+    /// `styles` の、文書で 1 つの番号
+    pub(super) style_nos: MVec<'b, u32>,
 }
 
 /// 宣言の場所の鍵（書いていなければ、どの場所とも違う鍵）。
@@ -79,10 +91,10 @@ struct NameReader<'r, 'b> {
 
 impl NameReader<'_, '_> {
     /// 読み終わった名前を閉じる。総称なら、割り当ての並びに置き換える。
-    fn close(&mut self, fonts: &FontDefaults) -> Result<(), Error> {
+    fn close_name(&mut self, fonts: &FontDefaults) -> Result<(), Error> {
         let Some((at, quoted)) = self.open.take() else { return Ok(()) };
         let Some(which) = generic(self.names.as_slice().get(at..).unwrap_or(&[]), quoted) else {
-            return self.end();
+            return self.end_name();
         };
         self.names.truncate(at);
         self.add_list(fonts.list(match which {
@@ -101,20 +113,20 @@ impl NameReader<'_, '_> {
         let list = Families { names, ends };
         for i in 0..ends.len() {
             self.names.append_slice(list.get(i).unwrap_or(&[]))?;
-            self.end()?;
+            self.end_name()?;
         }
         Ok(())
     }
 
-    fn end(&mut self) -> Result<(), Error> {
-        let end = place(self.names.budget(), self.names.len().saturating_sub(self.from))?;
+    fn end_name(&mut self) -> Result<(), Error> {
+        let end = index_of(self.names.budget(), self.names.len().saturating_sub(self.from))?;
         self.ends.push(end)
     }
 
-    fn part(&mut self, part: FamilyPart, fonts: &FontDefaults) -> Result<(), Error> {
+    fn take_part(&mut self, part: FamilyPart, fonts: &FontDefaults) -> Result<(), Error> {
         match part {
             FamilyPart::Start { quoted } => {
-                self.close(fonts)?;
+                self.close_name(fonts)?;
                 self.open = Some((self.names.len(), quoted));
                 Ok(())
             }
@@ -127,14 +139,64 @@ impl NameReader<'_, '_> {
 }
 
 /// 並びの位置を番号にする。
-fn place(budget: &Budget<'_>, n: usize) -> Result<u32, Error> {
+fn index_of(budget: &Budget<'_>, n: usize) -> Result<u32, Error> {
     u32::try_from(n).map_err(|_| budget.too_large())
 }
 
 /// 並びの `from` から今の終わりまで。
 fn since<T: Plain>(all: &MVec<'_, T>, from: usize) -> Result<TextRange, Error> {
     let budget = all.budget();
-    Ok(TextRange { from: place(budget, from)?, to: place(budget, all.len())? })
+    Ok(TextRange { from: index_of(budget, from)?, to: index_of(budget, all.len())? })
+}
+
+/// `all` の `from` から後ろの範囲。前に同じ中身（`key`）があれば、足した分を捨てて、その範囲を返す。
+fn one_copy<T: Plain>(
+    all: &mut MVec<'_, T>,
+    from: usize,
+    known: &mut Memo<'_, TextRange>,
+    key: &[u32],
+) -> Result<TextRange, Error> {
+    if let Some(same) = known.get(key)? {
+        all.truncate(from);
+        return Ok(same);
+    }
+    let new = since(all, from)?;
+    known.put(new)?;
+    Ok(new)
+}
+
+/// 数の鍵（負の 0 は 0 と同じ）。
+pub(super) fn number_words(x: f64) -> [u32; 2] {
+    let bits = (x + 0.0).to_bits();
+    [bits as u32, bits.wrapping_shr(32) as u32]
+}
+
+/// バイト列を鍵に足す（長さと、4 バイトずつの語）。
+fn put_bytes(key: &mut MVec<'_, u32>, bytes: &[u8]) -> Result<(), Error> {
+    key.push(index_of(key.budget(), bytes.len())?)?;
+    let (mut word, mut n) = (0u32, 0u8);
+    for b in bytes {
+        (word, n) = (word.wrapping_shl(8) | u32::from(*b), n.saturating_add(1));
+        if n == 4 {
+            key.push(word)?;
+            (word, n) = (0, 0);
+        }
+    }
+    key.push(word)
+}
+
+/// 値の組の中身の全部を鍵にする（長さの決まらない値は、中身ごとに 1 つの範囲なので、範囲で比べる）。
+fn style_words(s: &TextStyle, key: &mut MVec<'_, u32>) -> Result<(), Error> {
+    for r in [s.names, s.name_ends, s.lang, s.axes, s.features] {
+        key.append_slice(&[r.from, r.to])?;
+    }
+    for x in [s.weight, s.stretch, s.angle, s.size, s.letter_spacing, s.word_spacing, s.adjust] {
+        key.append_slice(&number_words(x))?;
+    }
+    let kinds = [s.posture as u8, s.kerning as u8, s.caps as u8, s.rendering as u8];
+    let more = [s.trim as u8, s.adjust_metric as u8, u8::from(s.adjust_from_font), u8::from(s.optical)];
+    let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), 0];
+    key.append_slice(&[s.variants, u32::from_le_bytes(kinds), u32::from_le_bytes(more), u32::from_le_bytes(synth)])
 }
 
 /// 代わりの書体の並び（[`crate::font::fallback::FontSelector`] に渡す）。
@@ -163,15 +225,26 @@ impl<'b> ValueStore<'b> {
             axis_ranges: Memo::new(budget),
             feature_ranges: Memo::new(budget),
             lang_ranges: Memo::new(budget),
+            name_texts: Memo::new(budget),
+            axis_texts: Memo::new(budget),
+            feature_texts: Memo::new(budget),
+            lang_texts: Memo::new(budget),
+            style_keys: Interner::new(budget),
+            key: MVec::new(budget),
         }
     }
 
     /// `text` 1 つ分の値を写す。
-    pub(super) fn rows(&mut self, d: &Document<'_>, flow: &TextFlow<'_>) -> Result<TextRows<'b>, Error> {
+    pub(super) fn copy_text(&mut self, d: &Document<'_>, flow: &TextFlow<'_>) -> Result<TextRows<'b>, Error> {
         let budget = self.budget;
         let mut styles = MVec::with_capacity(budget, flow.values.len())?;
+        let mut style_nos = MVec::with_capacity(budget, flow.values.len())?;
         for v in flow.values.as_slice() {
-            styles.push(self.style(d, v)?)?;
+            let style = self.copy_style(d, v)?;
+            self.key.clear();
+            style_words(&style, &mut self.key)?;
+            style_nos.push(self.style_keys.number(self.key.as_slice())?.0)?;
+            styles.push(style)?;
         }
         let elems = flow.elems.as_slice();
         let mut chars = MVec::with_capacity(budget, flow.chars.len())?;
@@ -189,9 +262,9 @@ impl<'b> ValueStore<'b> {
         }
         let mut spans = MVec::with_capacity(budget, elems.len())?;
         for e in elems {
-            spans.push(span(e, flow.values.get(e.values as usize)))?;
+            spans.push(place_span(e, flow.values.get(e.values as usize)))?;
         }
-        Ok(TextRows { styles, chars, spans, nodes })
+        Ok(TextRows { styles, chars, spans, nodes, style_nos })
     }
 
     /// 組版の入力。
@@ -207,12 +280,12 @@ impl<'b> ValueStore<'b> {
         }
     }
 
-    fn style(&mut self, d: &Document<'_>, v: &TextValues) -> Result<TextStyle, Error> {
+    fn copy_style(&mut self, d: &Document<'_>, v: &TextValues) -> Result<TextStyle, Error> {
         let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
-        let NameRanges { names, ends } = self.families(&bufs, &v.family, &d.fonts)?;
+        let NameRanges { names, ends } = self.copy_families(&bufs, &v.family, &d.fonts)?;
         let axes = self.axis_values(&bufs, &v.variations)?;
         let features = self.feature_values(&bufs, &v.features)?;
-        let lang = self.lang(v.lang_attr(), v.lang(&d.xml, d.input))?;
+        let lang = self.copy_lang(v.lang_attr(), v.lang(&d.xml, d.input))?;
         let [synth_weight, synth_style, synth_caps] = v.synth.map(|s| s != 0);
         Ok(TextStyle {
             names,
@@ -276,7 +349,7 @@ impl<'b> ValueStore<'b> {
     }
 
     /// `font-family` の名前の範囲。
-    fn families(&mut self, bufs: &Bufs<'_>, decl: &TextDecl, fonts: &FontDefaults) -> Result<NameRanges, Error> {
+    fn copy_families(&mut self, bufs: &Bufs<'_>, decl: &TextDecl, fonts: &FontDefaults) -> Result<NameRanges, Error> {
         if let Some(known) = self.name_ranges.get(&decl_key(decl))? {
             return Ok(known);
         }
@@ -287,11 +360,27 @@ impl<'b> ValueStore<'b> {
             reader.open = Some((names_from, false));
             reader.names.append_slice(fonts.list(FontList::Usual).0)?;
         } else {
-            let mut take = |p: FamilyPart| reader.part(p, fonts);
+            let mut take = |p: FamilyPart| reader.take_part(p, fonts);
             text::families(bufs.of(decl.src), decl.span, self.budget, &mut take)?;
         }
-        reader.close(fonts)?;
-        let ranges = NameRanges { names: since(&self.names, names_from)?, ends: since(&self.ends, ends_from)? };
+        reader.close_name(fonts)?;
+        let ends = self.ends.as_slice().get(ends_from..).unwrap_or(&[]);
+        self.key.clear();
+        self.key.push(index_of(self.budget, ends.len())?)?;
+        self.key.append_slice(ends)?;
+        put_bytes(&mut self.key, self.names.as_slice().get(names_from..).unwrap_or(&[]))?;
+        let ranges = match self.name_texts.get(self.key.as_slice())? {
+            Some(same) => {
+                self.names.truncate(names_from);
+                self.ends.truncate(ends_from);
+                same
+            }
+            None => {
+                let new = NameRanges { names: since(&self.names, names_from)?, ends: since(&self.ends, ends_from)? };
+                self.name_texts.put(new)?;
+                new
+            }
+        };
         self.name_ranges.put(ranges)?;
         Ok(ranges)
     }
@@ -309,7 +398,12 @@ impl<'b> ValueStore<'b> {
         text::variations(bufs.of(decl.src), decl.span, self.budget, &mut |axis, value| {
             axes.push(AxisValue { axis: Tag(axis), pad: [0; 4], value })
         })?;
-        let range = since(&self.axes, from)?;
+        self.key.clear();
+        for a in self.axes.as_slice().get(from..).unwrap_or(&[]) {
+            let [low, high] = number_words(a.value);
+            self.key.append_slice(&[u32::from_be_bytes(a.axis.0), low, high])?;
+        }
+        let range = one_copy(&mut self.axes, from, &mut self.axis_texts, self.key.as_slice())?;
         self.axis_ranges.put(range)?;
         Ok(range)
     }
@@ -328,13 +422,17 @@ impl<'b> ValueStore<'b> {
             // 負の数は、2 の補数のまま（Chrome と同じ）
             features.push(FeatureValue { tag: Tag(tag), value: value.cast_unsigned() })
         })?;
-        let range = since(&self.features, from)?;
+        self.key.clear();
+        for f in self.features.as_slice().get(from..).unwrap_or(&[]) {
+            self.key.append_slice(&[u32::from_be_bytes(f.tag.0), f.value])?;
+        }
+        let range = one_copy(&mut self.features, from, &mut self.feature_texts, self.key.as_slice())?;
         self.feature_ranges.put(range)?;
         Ok(range)
     }
 
     /// 言語の札の範囲（`attr` は書いた属性の番号）。
-    fn lang(&mut self, attr: u32, tag: &[u8]) -> Result<TextRange, Error> {
+    fn copy_lang(&mut self, attr: u32, tag: &[u8]) -> Result<TextRange, Error> {
         if tag.is_empty() {
             return Ok(TextRange::default());
         }
@@ -343,7 +441,9 @@ impl<'b> ValueStore<'b> {
         }
         let from = self.langs.len();
         self.langs.append_slice(tag)?;
-        let range = since(&self.langs, from)?;
+        self.key.clear();
+        put_bytes(&mut self.key, tag)?;
+        let range = one_copy(&mut self.langs, from, &mut self.lang_texts, self.key.as_slice())?;
         self.lang_ranges.put(range)?;
         Ok(range)
     }
@@ -361,7 +461,7 @@ impl TextRows<'_> {
 }
 
 /// 要素 1 つの位置の指定。
-fn span(e: &FlowElem, v: Option<&TextValues>) -> PlaceSpan {
+fn place_span(e: &FlowElem, v: Option<&TextValues>) -> PlaceSpan {
     let range = |r: NumRange| TextRange { from: r.from, to: r.to };
     PlaceSpan {
         chars: TextRange { from: e.from, to: e.to },

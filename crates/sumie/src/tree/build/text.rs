@@ -48,7 +48,7 @@ pub(super) fn visit_text<'b>(
     to: &mut TextPlace<'_, 'b>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let made = maker.compose(d, item, start, &item.ctm)?;
+    let made = maker.compose_text(d, item, start, &item.ctm)?;
     if let Some((l, node)) = refused(item, &made) {
         let t = if in_template(item.mode) { to.out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
         let pos = d.xml.node(node).map_or(0, |n| n.pos);
@@ -94,7 +94,7 @@ pub(super) fn visit_text<'b>(
             }
             next = next.saturating_add(1);
         }
-        put_part(d, item, flow, part, &whole, to, budget)?;
+        add_text_part(d, item, flow, part, &whole, to, budget)?;
     }
     while to.out.open.len() > base {
         budget.spend(cost::OP_STEP)?;
@@ -136,7 +136,7 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
     let out = with_maker(d, set, budget, &mut |maker| {
         walk_text(d, &goals, budget, &start, &mut |item| {
             let Some(start) = start.take().filter(|_| item.ctm_known) else { return Ok(()) };
-            let made = maker.compose(d, item, &start, &item.ctm)?;
+            let made = maker.compose_text(d, item, &start, &item.ctm)?;
             if let Some((l, node)) = refused(item, &made)
                 && !in_template(item.mode)
             {
@@ -295,7 +295,7 @@ fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed) {
 
 /// 同じ要素の直の字の続き 1 つを節にする（描く字形がないか、見えないか、塗りも線もなければ作らない）。
 #[inline(never)]
-fn put_part(
+fn add_text_part(
     d: &Document<'_>,
     text: &WalkItem,
     flow: &TextFlow<'_>,
@@ -309,7 +309,7 @@ fn put_part(
     let c = &item.computed;
     let out = &mut *to.out;
     if out.lit.need > 0 {
-        lit::text(out, whole, c)?;
+        lit::lit_text(out, whole, c)?;
     }
     let bounds = part.bounds.transformed(&item.ctm);
     if e.visible == 0 || part.glyphs[1] == 0 || !usable(&bounds) {

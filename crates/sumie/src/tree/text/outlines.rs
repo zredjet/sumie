@@ -51,7 +51,7 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
     }
 
     /// 鍵の輪郭の番号（初めて見た鍵なら読む）。
-    pub(super) fn number(&mut self, key: &OutlineKey, variations: &mut Variations<'b>) -> Result<OutlineNo, Error> {
+    pub(super) fn outline_no(&mut self, key: &OutlineKey, variations: &mut Variations<'b>) -> Result<OutlineNo, Error> {
         let words = [
             key.face.0,
             key.coords.0,
@@ -61,7 +61,7 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
         ];
         let (no, new) = self.keys.number(&words)?;
         if new {
-            self.read(key, variations)?;
+            self.read_outline(key, variations)?;
         }
         Ok(OutlineNo(no))
     }
@@ -75,7 +75,7 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
         self.broken.get(no.0 as usize).copied().unwrap_or(false)
     }
 
-    fn read(&mut self, key: &OutlineKey, variations: &mut Variations<'b>) -> Result<(), Error> {
+    fn read_outline(&mut self, key: &OutlineKey, variations: &mut Variations<'b>) -> Result<(), Error> {
         let budget = self.budget;
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let (v0, c0) = (self.verbs.len(), self.coords.len());
