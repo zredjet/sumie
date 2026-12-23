@@ -329,7 +329,9 @@ textPath）をかならず描く／文字の `Later` 6 つ（`TextPath`・`TextD
   （線と marker。M3 は参照する要素の変形込みで割る：Chrome は mask の要素の置き場所の CTM）も同じ形で直す（ADR-164 (1)・ADR-165 (3)）
 - [ ] M4 の E2 の締めから移した項（ADR-248 (4)）：filter に関わる前からの差 11（等倍の画像の 1/16 画素のずれ・8 ビットに置く丸めの向き・片側だけの arithmetic・
   折り返しのあとの端数のずらし・marker の中身の箱・transform の数の f32・領域の外の feTile・とても長い pattern のタイル・`use` の中身の
-  `clip-path`・`mask` の inherit・縮む面の縁・画像の feImage を次の段が直に読む形）を、直すか既知の差にするかを決める
+  `clip-path`・`mask` の inherit・縮む面の縁・画像の feImage を次の段が直に読む形）を、直すか既知の差にするかを決める。
+  最後の 1 つは**ユーザーに問う**（いまは既知の差。合わせるなら層の描き方・見積もり・範囲の 3 か所の仕事で、縮めた画像はいまの
+  sumie のほうが滑らかに見える。ADR-248 (3)(b)）
 
 **完了条件**：requirements.md の A-01〜A-09
 
