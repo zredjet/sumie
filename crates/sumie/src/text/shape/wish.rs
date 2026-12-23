@@ -14,7 +14,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::sfnt::Tag;
 use crate::mem::{MVec, stable_sort};
-use crate::unicode::{Break, Category, Script, props};
+use crate::unicode::{Break, Category, props};
 
 /// いつも当てる組（横書きの左から右。HarfBuzz の既定の組のうち、`rand` を除く。`hb-shape` 15.2.0 の動き）。名前の順。
 static ALWAYS_ON: [Tag; 17] = [
@@ -199,13 +199,12 @@ pub(super) fn ranged_features(
     // 初声・中声の続きの、初声の番号
     let syllable =
         |k: Option<usize>| kind(k) == Some(Break::L) && kind(k.and_then(|k| k.checked_add(1))) == Some(Break::V);
-    let hangul = item.script == Script::HANG;
     let (mut halt, mut slash, mut jamo) = (false, false, false);
     for (k, n) in norm.iter().enumerate() {
         budget.spend(cost::SHAPE_CHAR)?;
         halt |= halts(n);
         slash |= n.c == '\u{2044}';
-        jamo |= hangul && syllable(Some(k));
+        jamo |= syllable(Some(k));
     }
     let tests: [(bool, Tag); 7] = [
         (slash, Tag(*b"dnom")),

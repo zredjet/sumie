@@ -181,6 +181,29 @@ fn marks_are_placed_from_glyph_boxes() {
     assert_eq!(show("\u{301}a"), "0:2+0@-314,0 1+307");
 }
 
+/// 結合のクラスごとの置き場（`hb-shape` 15.2.0 の答え。基は送り 307・箱 0〜500、記号の箱は 10〜110・300〜380）。
+#[test]
+fn every_class_has_its_seat() {
+    let rows = [
+        ('\u{1dce}', "-214,200"),
+        ('\u{302b}', "-317,262"),
+        ('\u{35c}', "-60,-442"),
+        ('\u{361}', "-60,262"),
+        ('\u{302d}', "-110,-442"),
+        ('\u{302a}', "-317,-442"),
+        ('\u{327}', "-214,-380"),
+        ('\u{31b}', "-110,200"),
+        ('\u{302c}', "-110,262"),
+        ('\u{345}', "-214,0"),
+        ('\u{301}', "-214,262"),
+        ('\u{323}', "-214,-442"),
+    ];
+    for (mark, want) in rows {
+        let font = boxes(&format!("a{mark}"), &[Some([0, 0, 500, 500]), Some([10, 300, 110, 380])]);
+        assert_eq!(plain(font, &format!("a{mark}")), format!("0:1+307 2+0@{want}"), "{mark:?}");
+    }
+}
+
 /// 箱は、描く点のすべてから作る：曲線の操作点は数え、1 点だけの輪郭は数えない（Chrome 159）。
 #[test]
 fn mark_boxes_count_control_points_but_not_lone_points() {
@@ -286,6 +309,12 @@ fn marks_follow_ligature_parts_and_kerned_bases() {
     };
     // 合字の送りは 321。1 つ目の部分は 0〜160、2 つ目は 160〜320
     assert_eq!(plain(spec.tables(font()), "a\u{334}b\u{334}"), "0:3+321 4+0@-291,0 4+0@-131,0");
+    // 置き場が同じでも、部分が替われば積み直す
+    let high = [[0, 0, 300, 500], [0, 0, 300, 500], [0, 0, 300, 500], [0, 600, 100, 700]].map(Some);
+    assert_eq!(
+        plain(spec.tables(boxes("ab\u{e000}\u{301}", &high)), "a\u{301}\u{301}b\u{301}"),
+        "0:3+321 4+0@-291,-19 4+0@-291,143 4+0@-131,-19"
+    );
     // `kern` 表は、量を前後の字形に半分ずつ分け、後ろの字形はその分ずれる。記号も付いていく
     let kern = Spec { kern: vec![(1, KernPairs::Sorted(vec![(1, 2, -40)]))], ..Spec::default() };
     assert_eq!(plain(kern.tables(font()), "ab\u{334}"), "0:1+287 2+294@-20,0 4+0@-207,0");
@@ -560,13 +589,19 @@ fn kerning_skips_marks_taken_into_ligatures() {
 /// `chws` を持つ書体では、範囲の中の約物は `chws` だけが詰める（`halt` を重ねない）。
 #[test]
 fn chws_replaces_halt_inside_a_run() {
-    let show = |features: &[(&[u8; 4], u16)]| {
-        let lookups = vec![pairs(&[(1, 2, -40)]), widen(1, -100)];
+    let show = |features: &[(&[u8; 4], u16)], text: &str| {
+        let lookups = vec![pairs(&[(1, 2, -40)]), widen(1, -100), widen(2, -100)];
+        // 閉じは左、開きは右に寄せた墨
+        let ink = if text.starts_with('、') { [0, 0, 100, 100] } else { [200, 0, 300, 100] };
+        let list = [Some(ink), Some(ink)];
         let spec = Spec { gpos: layout(features, lookups), ..Spec::default() };
-        plain(spec.tables(boxes("、」", &[Some([0, 0, 100, 100]), Some([0, 0, 100, 100])])), "、」")
+        plain(spec.tables(boxes(text, &list)), text)
     };
-    assert_eq!(show(&[(b"halt", 1)]), "0:1+207 2+314");
-    assert_eq!(show(&[(b"chws", 0), (b"halt", 1)]), "0:1+267 2+314");
+    assert_eq!(show(&[(b"halt", 1)], "、」"), "0:1+207 2+314");
+    assert_eq!(show(&[(b"chws", 0), (b"halt", 1)], "、」"), "0:1+267 2+314");
+    // 開きは、範囲の頭だけが端
+    assert_eq!(show(&[(b"halt", 2)], "（「"), "0:1+307 2+214");
+    assert_eq!(show(&[(b"chws", 0), (b"halt", 2)], "（「"), "0:1+267 2+314");
 }
 
 /// `trak` は、旗の組の 2 つ目と、つないだ絵文字の後ろの字の前では足さない。
