@@ -6,8 +6,7 @@
 //! 順に呼ぶ。[`lang`]（言語から書体の札）・[`trim`]（約物の詰めの印）は、組む側が使う。M5 の単位 O（`ot/`）・K（`aat/`）・
 //! H の後半（`shape`）・L（`layout`・`synth`）が足す。
 //!
-//! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32、足し上げは i64。最後に 1 度だけ f64 で
-//! 「大きさ ÷ upem」を掛ける。
+//! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32。画面の px にして足すのは L（`text::layout`）。
 
 pub(crate) mod aat;
 #[allow(dead_code, reason = "組版の本体（H の後半）が使う")]
