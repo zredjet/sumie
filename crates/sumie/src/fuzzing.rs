@@ -5020,7 +5020,11 @@ fn ot_run<'b>(
     if !plan.has(budget, Side::Gpos, Tag(*b"kern"))? {
         placing.kern(budget, &mut steps, &layout, &plan, ranges.as_slice(), true)?;
     }
-    placing.drop_mark_advances(budget, MarkWidths { by_class: true, by_char: true }, !layout.places_marks(true))?;
+    placing.drop_mark_advances(
+        budget,
+        MarkWidths { by_class: true, by_char: true },
+        !layout.places_marks(true, true),
+    )?;
     if input.hide {
         placing.drop_hidden(budget)?;
     }

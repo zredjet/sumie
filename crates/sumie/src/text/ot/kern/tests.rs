@@ -87,6 +87,15 @@ fn indexed_pairs() {
     assert_eq!(at(missing, "ab"), "1+503 2+506");
     let no_value = kern_indexed(&[0, 1, 0], &[0, 0, 1], &[20, -100], 2, &[0, 0, 0, 2]);
     assert_eq!(at(no_value, "ab"), "1+503 2+506");
+    // 列の数以上の分類は、次の行の値を読まない。行の数以上の分類は、後ろの余りを読まない
+    let wide = kern_indexed(&[0, 0, 0], &[0, 0, 2], &[20, -100], 2, &[0, 0, 1, 1]);
+    assert_eq!(at(wide, "ab"), "1+503 2+506");
+    let KernPairs::Raw(form, mut body) = kern_indexed(&[0, 1, 0], &[0, 0, 0], &[20, -100], 1, &[0]) else { panic!() };
+    body.extend([1, 1]);
+    assert_eq!(at(KernPairs::Raw(form, body), "ab"), "1+503 2+506");
+    // 字形の数が 0 の副表は使わない。1 なら使う
+    assert_eq!(at(kern_indexed(&[], &[], &[100], 1, &[0]), "ab"), "1+503 2+506");
+    assert_eq!(at(kern_indexed(&[0], &[0], &[100], 1, &[0]), "ab"), "1+553 2+556@50,0");
     let KernPairs::Raw(form, mut body) = whole() else { panic!() };
     body.pop();
     // 残っている番号を使う組も動かさない
@@ -183,12 +192,18 @@ fn cross_stream_needs_no_gpos() {
         let mut placing = Placing::new(&budget, &glyphs, &mut pos).unwrap();
         placing.kern(&budget, &mut Steps::new(3), &layout, &plan, &[], gpos).unwrap();
         placing.finish(&budget).unwrap();
-        (pos.map(|p| p.y_offset), layout.places_marks(gpos))
+        (pos.map(|p| p.y_offset), layout.places_marks(gpos, true))
     };
     assert_eq!(layout_of(&by(*b"zzzz"), true), ([0; 3], true));
     assert_eq!(layout_of(&by(*b"zzzz"), false), ([0, 50, 50], true));
     let along = Spec { kern: vec![(1, sorted(&[(1, 2, 20)]))], ..by(*b"zzzz") };
     assert_eq!([true, false].map(|gpos| layout_of(&along, gpos).1), [true, false]);
+    // `kern` 表を当てない文字の種類では、交わる向きの副表も、記号の位置を決める表に数えない
+    let data = Arc::new(spec(subs()).tables(lettered(&CHARS, 24)).build());
+    let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+    assert_eq!([true, false].map(|kern| layout.places_marks(true, kern)), [true, false]);
 }
 
 /// 記号は組の間に入らない。

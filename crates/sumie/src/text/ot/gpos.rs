@@ -116,9 +116,10 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// `kern` 表を当てる（GPOS のあと。GPOS に `kern` がないとき、H が呼ぶ）。計画が頭打ちを超えていれば当てない（GPOS に `kern` が
+    /// `kern` 表を当てる（GPOS のあと。この区切りで当てた GPOS に `kern` がないとき、H が呼ぶ）。計画が頭打ちを超えていれば当てない（GPOS に `kern` が
     /// あるかを見終えていない）。並びと交わる向きの副表は、この区切りで GPOS を当てた（`gpos`）なら当てない（ADR-235 (4)）。書体の GPOS を
-    /// 当てない区切り（`hebr` の組のない書体のヘブライ文字など）は、[`Placing::place`] を呼ばずに、`gpos` を偽にする。
+    /// 当てない区切り（`hebr` の組のない書体のヘブライ文字など）は、[`Placing::place`] を呼ばずに、`gpos` を偽にする。そういう区切りでは、
+    /// 書体の GPOS に `kern` があっても呼ぶ。
     pub(crate) fn kern(
         &mut self,
         budget: &Budget<'_>,

@@ -3,7 +3,7 @@
 //! 副表は形 0（組の表）・形 2（行と列の表）・形 3（行と列の、値の番号の表。OpenType の仕様にはないが、HarfBuzz は当てる）。横書きの副表を
 //! 順に当てて足し、縦書きのものは当てない。「最小の値」「上書き」の旗は見ずに足す（HarfBuzz と同じ）。形 1（状態機械）は当てない：HarfBuzz は
 //! 版 0 でも当てるが、仕様になく、手元の 1,676 書体にもない。
-//! 途中で切れた表でも、読める所を当てる（形 3 は、切れた副表だけを当てない。HarfBuzz は `kern` 表を丸ごと使わない）。
+//! 長さや数の欄が中身と合わない表でも、読める所を当てる（形 3 は、切れた副表だけを当てない。HarfBuzz は `kern` 表を丸ごと使わない）。
 //! 詰める量は 2 つに分け、前の字形の送りと、後ろの字形の送り・ずれに足す（HarfBuzz と同じ）。
 
 use super::Layout;
@@ -167,7 +167,8 @@ impl<'a> Pairs<'a> {
                 Some(Pairs::Classes { d, left: part(8)?, right: part(10)?, array: usize::from(u16_at(d, 12)?) })
             }
             3 => {
-                let glyphs = usize::from(u16_at(d, 6)?);
+                // 字形の数が 0 の副表は使わない（HarfBuzz を動かした結果と同じ）
+                let glyphs = usize::from(u16_at(d, 6).filter(|&n| n > 0)?);
                 let count = |at: usize| d.get(at).map(|&n| usize::from(n));
                 let (own, rows, columns) = (count(8)?, count(9)?, count(10)?);
                 let values = Records::new(d, 12, own, 2);

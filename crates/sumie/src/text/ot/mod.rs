@@ -4,8 +4,8 @@
 //! 1. [`Layout::for_face`]（書体ごと）→ [`Plan::new`]（書体・文字の種類・言語・feature の組・座標ごと。覚えてよい）
 //! 2. 区切りごとに、歩数の持ち分から [`Plan::steps`] を引く（計画を作ったときも、覚えに当たったときも）
 //! 3. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
-//! 4. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → GPOS に `kern` がなければ `kern` →
-//!    `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、`kern` の
+//! 4. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → この区切りで当てた GPOS に
+//!    `kern` がなければ `kern`（GPOS を当てない区切りでは、`place` を呼ばず、書体の GPOS に `kern` があっても呼ぶ） → `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、`kern` の
 //!    後、`drop_mark_advances` の前：後に置くと、送りのない記号にも足してしまう。`finish` の後では、記号の位置がずれる。文字の種類によっては、
 //!    `drop_mark_advances` を `place` の前に呼ぶ（[`gpos::MarkWidths`]）
 //!
@@ -77,10 +77,11 @@ impl<'a> Layout<'a> {
     }
 
     /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）があるか。`gpos` は、この区切りで GPOS を当てるか（書体が持っていても、
-    /// H が当てないと決める区切りがある）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
+    /// H が当てないと決める区切りがある）。`kern` は、この区切りの文字の種類が `kern` 表を許すか（architecture.md §7.1。タイなどでは
+    /// 許さない。feature の値は見ない）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
     /// （[`gpos::Placing::drop_mark_advances`]）。
-    pub(crate) fn places_marks(&self, gpos: bool) -> bool {
-        gpos && self.has(Side::Gpos) || self.crosses
+    pub(crate) fn places_marks(&self, gpos: bool, kern: bool) -> bool {
+        gpos && self.has(Side::Gpos) || kern && self.crosses
     }
 
     /// 組む前の字形に、分類の旗を付ける（見えない字の旗を付けたあとに呼ぶ）。`combining` は、もとの字の記号の種類

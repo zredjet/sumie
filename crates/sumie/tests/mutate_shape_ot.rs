@@ -456,7 +456,7 @@ fn the_scan_sees_loops_and_walks() {
 }
 
 /// `text::ot`（中のフォルダも）と、その使う `buffer`・`steps` のループは、中で払うか、だれが払うかを「手間：」の注に書く。2 分の探索は、払う口
-/// （`table::search`）だけに書く。
+/// （`table::search`・`table::find_record`）だけに書く。
 #[test]
 fn loops_pay_or_say_why() {
     let text = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/text"));

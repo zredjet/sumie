@@ -36,14 +36,27 @@ fn searches_pay_first() {
         let records = Records::new(&list, 0, usize::from(n), 2);
         let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
         let place = |key: u16| move |r: &[u8]| Some(key.cmp(&u16_at(r, 0)?));
-        for (k, key) in [(None, 0), (None, 2), (None, 2 * n), ((n > 0).then_some(0), 1), (n.checked_sub(1), 2 * n - 1)]
-        {
+        for (k, key) in [
+            (None, 0),
+            (None, 2),
+            (None, 2 * n),
+            ((n > 0).then_some(0), 1),
+            (n.checked_sub(1), (2 * n).saturating_sub(1)),
+        ] {
             assert_eq!(find_record(&b, &records, place(key)).unwrap(), k.map(usize::from), "{n} {key}");
         }
         assert_eq!(b.work(), 5 * cost::ot_search(u64::from(n)), "{n}");
         let none = Budget::new(Stage::Build, 0, u64::MAX, &Never);
         assert_eq!(find_record(&none, &records, |_| (n <= 1).then_some(Ordering::Less)).is_err(), n > 1, "{n}");
     }
+}
+
+/// 始めが終わりより後ろの範囲には、どの字形も入らない（わざと壊した並び。`hb-shape` と同じ）。隣の範囲は、探す道にあれば見つかる。
+#[test]
+fn backward_ranges_hold_nothing() {
+    let d = [[3, 4, 1], [9, 6, 2], [12, 13, 3]];
+    let d = d.iter().flatten().fold(Node::new().u16(2).u16(3), |n, &v| n.u16(v)).build();
+    assert_eq!([3, 6, 7, 9, 12].map(|g| find_class(&d, GlyphId(g))), [1, 0, 0, 0, 3]);
 }
 
 /// 同じ鍵がいくつもあれば、両端を含む範囲の真ん中から探して、初めに当たったもの：カバレッジ・分類の範囲・名前（`hb-shape` 15.2.0 で、前後の
