@@ -11,7 +11,7 @@ use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
 use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value};
-use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, stat};
+use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, sbix, stat};
 
 use super::*;
 use crate::font::fallback::Fallbacks;
@@ -492,4 +492,87 @@ fn ligatures_across_a_font_border_go_to_the_other_font() {
     let spec = Spec { gsub: layout(&[(b"liga", 0)], vec![skip]), ..Spec::default() };
     let front = spec.tables(main("fia"));
     assert_eq!(show(front, fall("\u{323}fia"), "a\u{323}if"), "1:4+328 1+0@-164,-62 3+321|0:1+307");
+}
+
+/// 絵の表（`sbix`）を持つ書体は、合字を使わず 1 字ずつ組む：国旗は国の 2 文字（間に U+FE0F・U+200D があっても、国旗にならない組でも同じ）、
+/// キーキャップはほかの書体の数字と囲み。
+#[test]
+fn picture_fonts_shape_one_char_at_a_time() {
+    // J・P・Q・U+FE0F・U+200D・`1`・U+20E3 が 1〜7、J と P の合字が 8、数字と囲みの合字が 9
+    let chars = "\u{1f1ef}\u{1f1f5}\u{1f1f6}\u{fe0f}\u{200d}1\u{20e3}";
+    let flags =
+        vec![(1, vec![(8, vec![2]), (8, vec![4, 2]), (8, vec![5, 2])]), (6, vec![(9, vec![7]), (9, vec![4, 7])])];
+    let ligatures = Lookup::new(4, vec![Sub::Ligatures(flags)]);
+    let spec = Spec { gsub: layout(&[(b"ccmp", 0)], vec![ligatures]), ..Spec::default() };
+    let emoji = |pictures: &[Vec<u16>]| {
+        spec.tables(char_font("Fall", "Regular", 400, chars)).table(b"sbix", sbix(11, pictures))
+    };
+    let set = |pictures| font_set(&[main("1\u{20e3}"), emoji(pictures)]);
+    let seen = |pictures, text: &str| show(&one(text, |_| {}), &set(pictures));
+    let pictures: &[Vec<u16>] = &[vec![8, 9]];
+    for (text, want) in [
+        ("\u{1f1ef}\u{1f1f5}", "1:1+307 2+314"),
+        ("\u{1f1ef}\u{fe0f}\u{1f1f5}", "1:1+307 4+0_ 2+314"),
+        ("\u{1f1ef}\u{200d}\u{1f1f5}", "1:1+307 5+0_ 2+314"),
+        ("\u{1f1ef}\u{1f1f6}", "1:1+307 3+321"),
+        ("1\u{20e3}", "0:1+307 2+314"),
+        ("1\u{fe0f}\u{20e3}", "0:1+307 0+0_ 2+314"),
+    ] {
+        assert_eq!(seen(pictures, text), want, "{text:?}");
+    }
+    // 絵のない同じ書体なら、合字になる
+    assert_eq!(seen(&[], "\u{1f1ef}\u{1f1f5}"), "1:8+356");
+}
+
+/// `morx` の並べ替えが要る語（Ayuthaya・Silom・Sathu・Krungthep の「ำ」）は、区切りごと断る。動かすもののない語は組む。
+#[test]
+fn words_that_need_reordering_are_refused() {
+    // `ก`（クラス 4）で始め、`ำ`（クラス 5）で終わって、2 つを入れ替える
+    let start = vec![0, 0, 0, 0, 1, 0];
+    let machine = Machine {
+        classes: 6,
+        glyphs: vec![(1, 4), (2, 5)],
+        form: 6,
+        states: vec![start.clone(), start, vec![2, 2, 2, 2, 1, 3]],
+        entries: [(0, 0), (2, 0x8000), (2, 0), (0, 0x2001)].map(|(to, flags)| (to, flags, vec![])).to_vec(),
+    };
+    let chain =
+        Chain { default: 1, subtables: vec![(aat::BOTH, 1, aat::rearrangement(&machine, 9))], ..Chain::default() };
+    let set =
+        font_set(&[main("ก\u{e33}าa ").table(b"morx", aat::morx(&[chain])), char_font("Fall", "Regular", 400, "漢")]);
+    let seen = |text: &str| {
+        with(&one(text, |_| {}), &set, |out| {
+            let one = |r: &ShapedRun| (r.marks & marks::LATER_REORDER != 0, r.glyphs.to - r.glyphs.from);
+            out.runs.as_slice().iter().map(one).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(seen("กา"), [(false, 2)]);
+    assert_eq!(seen("ก\u{e33}"), [(true, 0)]);
+    assert_eq!(seen("\u{e33}ก"), [(false, 2)]);
+    // 断るのは、その語のある区切りだけ
+    assert_eq!(seen("ก\u{e33}漢กา"), [(true, 0), (false, 1), (false, 2)]);
+}
+
+/// 持ち分を使い切った区切りと、字形の数の頭打ちに当たった区切りは、そこまでの字形のまま印を付ける。ほかの区切りには効かない。
+#[test]
+fn runs_that_hit_a_limit_are_marked() {
+    use sumie_testkit::font_gen::ot::Cover;
+    let gsub =
+        |on: Vec<u16>, lookups| Spec { gsub: Some(LayoutSpec::simple(&[(*b"liga", on)], lookups)), ..Spec::default() };
+    let call = |to: Vec<(u16, u16)>| Lookup::new(5, vec![Sub::Covers([vec![], vec![Cover::of(&[1])], vec![]], to)]);
+    // 1 字を 64 字に増やすのを、2 度くり返す（64 × 64 は、1 字の頭打ち 32 ＋ 1,024 を超える）
+    let grow = Lookup::new(2, vec![Sub::Lists(vec![(1, vec![1; 64])])]);
+    let glyphs = gsub(vec![0, 1], vec![grow.clone(), grow]);
+    // 4 段の入れ子で、1 字を 64⁴ 回見る（持ち分は 1,024 ＋ 16,384）
+    let deep = (1..5).map(|k| call(vec![(0, k); 64])).chain([singles(&[(2, 2)])]).collect();
+    let steps = gsub(vec![0], deep);
+    for (spec, most) in [(glyphs, 1056), (steps, 1)] {
+        let set = font_set(&[spec.tables(main("ab")), char_font("Fall", "Regular", 400, "漢")]);
+        let seen = with(&one("a漢b", |_| {}), &set, |out| {
+            let one = |r: &ShapedRun| (r.marks & marks::CAPPED != 0, r.glyphs.to - r.glyphs.from);
+            out.runs.as_slice().iter().map(one).collect::<Vec<_>>()
+        });
+        let [(true, n), (false, 1), (false, 1)] = seen[..] else { panic!("{seen:?}") };
+        assert!((1..=most).contains(&n), "{n}");
+    }
 }

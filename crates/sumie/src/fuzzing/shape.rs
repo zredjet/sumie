@@ -235,14 +235,13 @@ fn broken(
         let later = marks::LATER_BIDI | marks::LATER_REORDER;
         out.later = out.later.saturating_add(usize::from(r.marks & later != 0));
         let mut cluster = r.chars.from;
-        let (mut count, mut tracks) = (0usize, 0u32);
+        let mut count = 0usize;
         for g in r.glyphs.of(shaped.glyphs.as_slice()) {
             if g.cluster < cluster || g.cluster >= r.chars.to {
                 return Some("字形のまとまりが、小さい順でないか、並びの外");
             }
             cluster = g.cluster;
             count = count.saturating_add(1);
-            tracks = tracks.saturating_add(u32::from(g.flags & glyph_flags::TRACKED != 0));
             out.missing = out.missing.saturating_add(usize::from(g.flags & glyph_flags::MISSING != 0));
             out.shifted = out.shifted.saturating_add(usize::from(g.pos.x_offset != 0 || g.pos.y_offset != 0));
         }
@@ -251,8 +250,10 @@ fn broken(
         if count > glyph_limit(1).saturating_mul(each) {
             return Some("字形の数が、頭打ちを超えた");
         }
-        if r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| g.tracks > tracks) {
-            return Some("`trak` の量を足す回数が、足す字形の数より多い");
+        // 付いた先が、隣の書体の側の字形（この並びにない）のこともある
+        let all = glyph_limit(input.chars.len().try_into().unwrap_or(u64::MAX));
+        if r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > all)) {
+            return Some("`trak` の量を足す回数が、ありうる字形の数より多い");
         }
     }
     // 書体が 1 つもなければ、並びは出ない
