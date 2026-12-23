@@ -1,17 +1,21 @@
-//! 実際の文に近い字の並び（種つき）。自作の語と、よく使う字をおよそ頻度の順に並べた表から引く。どの字も `tests/fonts/resvg/` の
+//! 実際の文に近い字の並び（種つき）。語と字の表は自作（よその頻度の表は使わない）。どの字も `tests/fonts/resvg/` の
 //! Noto Sans（英文）と M PLUS 1p（和文）にある。
 
 use crate::chacha::ChaCha;
 
-/// よく使う英語の語（およそ頻度の順）。
-const WORDS: &str = "the of and to in is that for it as was with be by on not he his but at are this have from or had an \
-    they which one you were all her she there would their we him been has when who will no more if out so up said what \
-    its about than into them can only other time new some could these two may first then do any like my now over such \
-    our man me even most made after also did many off before must well back through years where much your way down \
-    should because long each just state those people too mr how little good world make very year still see own work men \
-    day get here old life both between being under three never know same last another while us might great go come since \
-    against right came take used himself few house use place during high without again home around small however found \
-    mrs part school thought went say general once upon war every left does got united number hand course water until";
+/// 英語の語（図や地図の説明に出そうなものを自分で選び、つなぎの語を前に置いた）。
+const WORDS: &str = "the of and a to in is for on with from at by as are or not this it be that an all one two each into over \
+    under between across along map line river road bridge station north south east west city town park lake \
+    coast hill valley border harbour island chart axis value scale label title legend figure table row column \
+    total average share rate growth sales cost price month year week day spring summer autumn winter morning \
+    evening early late first second third next last new old small large long short high low wide narrow red blue \
+    green black white grey light dark colour shape circle square curve point edge corner centre left right upper \
+    lower middle water energy power steam engine wheel motor signal sensor switch valve pump pipe tank filter \
+    layer frame panel screen button window paper print ink letter word page book draw paint write read count \
+    measure compare move turn open close start stop join split school market office garden kitchen library \
+    museum theatre hospital airport platform ticket passenger driver teacher student children family bread fruit \
+    apple orange coffee tea sugar salt rice fish bird horse forest flower stone iron copper glass wood cotton \
+    wool";
 
 /// ひらがな（よく出る字は何度も書く）。
 const HIRAGANA: &str = "のののにににはははをををたたたがががでででてててとととししいいいるるるなななれれさささっっこここかかかもも\
@@ -20,16 +24,17 @@ const HIRAGANA: &str = "のののにににはははをををたたたががが�
 /// カタカナ。
 const KATAKANA: &str = "ーーーンンンススルルトトリリアアイイクララテレロフドシジタマコムメキカサプバグデビニナパエオウセソダチツネノハブヘベペボポミモヤユワヴァィェォッャュョ";
 
-/// 漢字（新聞などでよく使う字を、およそ頻度の順に）。
-const KANJI: &str = "日一国会人年大十二本中長出三同時政事自行社見月分議後前民生連五発間対上部東者党地合市業内相方四定今回新場金員\
-    九入選立開手米力学問高代明実円関決子動京全目表戦経通外最言氏現理調体化田当八六約主題下首意法不来作性的要用制治度務強気小七成\
-    期公持野協取都和統以機平総加山思家話世受区領多県続進正安設保改数記院女初北午指権心界支第産結百派点教報済書府活原先共得解名交\
-    資予川向際査勝面委告軍文反元重近千考判認画海参売利組知案道信策集在件団別物側任引使求所次水半品昨論計死官増係感特情投示変打男\
-    基私各始島直両朝革価式確村提運終挙果西勢減台広容必応演電歳住争談能無再位置企真流格有疑口過局少放税検藤町常校料沢裁状工建語球\
-    営空職証土与急止送援供可役構木割聞身費付施切由説転食比難防補車優夫研収断井何南石足違消境神番規術護展態導鮮備宅害配副算視条幹\
-    独警宮究育席輸訪楽起万着乗店述残想線率病農州武声質念待試族象銀域助労例衛然早張映限親額監環験追審商葉義伝働形景落欧担好退準賀\
-    訴辺造英被株頭技低毎医復仕去姿味負閣渡失移差衆個門写評課末守若脳極種美影命含福蔵量望松非撃佐核観察整段横融型白深字答夜製票況\
-    音申様財港識注呼渉達";
+/// 漢字。このリポジトリの文書（docs/ の 5 つと CLAUDE.md。`5ba2237d`）で数えた回数の多い順（同じ回数なら符号位置の順）の、
+/// M PLUS 1p にある 500 字。
+const KANJI: &str = "数形画素同書中大描分照入前回見文字値読線間体決段外合要目積変切位子上方直置差部域違最重単手点領身並表層度作定箱区参丸使囲色範\
+    断倍全足明持計当確群端限行木出型写先既所空件通名像後長矩下透試式実絵輪面組塗版標列紙側内引関辺知験以言取算力残小頭座縁順自補\
+    道軸一率節半超求改性向不太壊結返幅鎖境整指受比和含本軽微記保角次種果図開属依号曲今効根動細印規掛畳集別正対成測破元影平広接告\
+    則歩除格選両戻続何終判示連拡近付継解始割飛仕具類初局有乗払捨例条転脈量白様基閉原替化高寄場時折番左径誤語口移核換項理約警宣準\
+    覧枚送止際代負録窓系呼斜落塊覆展弧由万打葉門郭似副個扱縦済候問探縮反込用走注渡逆共物混消相多横深詰増満食安頂無円届未真右固幾\
+    装令命複可報推立擬係査存家心旗秒鍵交等乱四坦山延生被親設認余新的双機法答弦張承束校隔傾摘者索周奨桁許片主枠致針器仮偽象異祖符\
+    非利撮載事公源地句否収品役刻演案欄黙光抜穴絶越途制容二三御揃械申起崩流進減傍古孫巨極沿五勝各帯末狭黒総能追伸億完拾来辞遠離音\
+    再期波雑互状視頼了守意態更冪均提配鏡凍勘考人国据業漏兄奇登称締識退失弟復必振添禁運優待景枝背布帰浮緩触質偶応挟短遅降包厳埋抑\
+    挿日札現";
 
 /// 初めの方ほど出やすい 1 つ。
 fn common<T: Copy>(r: &mut ChaCha, from: &[T]) -> T {

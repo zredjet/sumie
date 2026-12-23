@@ -1766,7 +1766,9 @@ Kura の試験の入力（`SLOW_SHAPE`・`SLOW_DECODE`・`nested_pattern_clones_
 （大きい版は `--ignored`）。引数・見込み（文字を描く単位が入ったあと、既定の上限で）・見る所は
 `index.jsonl` の `params`・`expect`・`look` に書く。書体の爆弾は、渡す書体を `local/heavy/fonts/<名前>/` に並べる（`index.jsonl` の
 `fonts`。記録したダイジェスト（`DIGESTS`）は SVG と書体の全部から、`index.jsonl` の `blake3` は SVG だけから）ので、`bench-sumie local/heavy/<名前>.svg --fonts local/heavy/fonts/<名前>` で測る（`bench` は一覧の
-`fonts` を自分で使う）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
+`fonts` を自分で使い、一覧と違う入力や古い作り手の入力は測らずに誤りにする）。resvg との比（NFR-07）は
+`bench --root local/heavy --filter text-bench- --without mixed,aat --fonts tests/fonts/resvg` と、`bench-sumie` に同じファイルと同じ `--fonts` で取る
+（総称と「指定がないときの書体」は、どちらも文字の関門の割り当て。`bench` の結果の `fonts_used` が 0 なら、resvg は字を描いていない）。`text-*` は試験の書体（`--fonts tests/fonts/resvg`）とシステムの書体（`--fonts system`）のどちらでも測れる。
 **`text-bench-aat` だけは別に、`tests/fonts/aat` で測る**（`tests/fonts/resvg` で流すと、resvg は字を 1 つも描かず、誤りにもならない）。
 `text-bench-mixed` は sumie だけの計測に使い、resvg との比（NFR-07）には入れない（resvg は家の並びの
 とおりには書体を引かず、システムの書体では Songti でなく Apple SD Gothic Neo などで描く）。`--small` の版は同じ名前なので別のフォルダに出し、`params` の頭に「小さい版」と書く。
@@ -1793,7 +1795,7 @@ resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さ
 組み立てなどを止めた機械で測った。重い入力は 1 回、集まりは 3 回の最小。時間は木を作る分 ＋ 描く分、確保の山は 1 回目の
 山。山は出力の画像（幅 × 高さ × 4 バイト。`s5` の 64 MB の大半・`map-lines` の 72 MB のうち 67 MB）を含む（sumie の
 `peak_bytes` は出力のバッファを除くので、比べるときは引く）。フォントの集まりを作る分は数えない。ADR-57 (4)。生の結果は
-`local/bench/`（`heavy-resvg.jsonl`：`bench --root local/heavy --repeat 1 --timeout 900`。M0 の一覧は図形の 26 件だけだった。文字の入力が入ったあとは `--filter` で絞る、`corpus-resvg.jsonl`：`bench --root
+`local/bench/`（`heavy-resvg.jsonl`：`bench --root local/heavy --repeat 1 --timeout 900`。M0 の一覧は図形の 14 件だけだった。いまの図形の 26 件だけを測るなら `--without text-,font-` を足す。`corpus-resvg.jsonl`：`bench --root
 corpus --repeat 3 --timeout 30`。どちらも道具は 3c6233e。`real-resvg.jsonl`：`bench --root corpus --filter real/ --repeat 3
 --timeout 30`。道具の bench は 3c6233e と同じ）。確保の山は allocation-counter が realloc を
 「新しく確保 → 写す → 古いものを放す」として数えるので、伸ばす瞬間の新旧の和を数える。Vec を伸ばしながら使う resvg は、

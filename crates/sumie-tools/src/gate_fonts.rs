@@ -110,6 +110,21 @@ impl SumieFonts {
     }
 }
 
+/// 1 枚だけ描く・測るときの resvg。フォルダの書体なら、総称と「指定がないときの書体」を文字の関門・sumie と同じに当てる（Kura の割り当ての
+/// ままでは、Times も Arial もないフォルダで、名指しのない字を黙って描かない）。
+pub fn resvg_for(fonts: &Fonts) -> Result<Resvg, String> {
+    match fonts {
+        Fonts::Dir(_) => {
+            let files = read_files(&fonts.dirs())?;
+            if files.is_empty() {
+                return Err("--fonts：書体がない".into());
+            }
+            Ok(Resvg::with_fonts(files.into_iter().map(|(_, b)| b), &TEST_GENERIC, TEST_GENERIC[0].1))
+        }
+        _ => Ok(Resvg::new(fonts)),
+    }
+}
+
 /// 関門に渡す書体。
 pub struct GateFonts {
     /// 報告と写しの鍵に入れる印
@@ -238,10 +253,13 @@ fn without_axes(name: &str) -> &str {
     name.match_indices('_').find(|(i, _)| name[i + 1..].split('_').all(axis)).map_or(name, |(i, _)| &name[..i])
 }
 
-/// 家の名前（大文字と小文字を区別しない）と記述子の同じ 2 つの書体。
+/// 家の名前（大文字と小文字を区別しない）と記述子の同じ 2 つの書体。傾きを書いていない書体（傾きの軸を持つ）は `normal` とみなす。
 fn same_key(faces: &[WebFace]) -> Option<(&str, &str)> {
-    let same =
-        |a: &WebFace, b: &WebFace| a.family.to_lowercase() == b.family.to_lowercase() && a.descriptors == b.descriptors;
+    let key = |f: &WebFace| {
+        let kept: Vec<&str> = f.descriptors.split(';').filter(|d| *d != "font-style:normal").collect();
+        (f.family.to_lowercase(), kept.join(";"))
+    };
+    let same = |a: &WebFace, b: &WebFace| key(a) == key(b);
     faces.iter().enumerate().find_map(|(i, a)| {
         faces[i + 1..].iter().find(|b| same(a, b)).map(|b| (a.post_script.as_str(), b.post_script.as_str()))
     })

@@ -72,7 +72,8 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
       [--fonts none|system|<フォルダ>] [--out …]
                                                                          sumie を resvg・Chrome と比べ、NFR-11 の合否を出す（ADR-199）
   css-sweep [--out local/css-sweep]                                      CSS のどのプロパティが Chrome の絵を変えるかを洗い出し、sumie と照らす
-  bench [--root corpus|local/heavy] [--repeat N] [--timeout 秒] [--out …]  resvg 単体の時間と確保の山
+  bench [--root corpus|local/heavy] [--filter 道の一部] [--without 道の一部,…] [--all] [--fonts system|none|<dir>] [--repeat N] [--timeout 秒]
+      [--out …]                                                          resvg 単体の時間と確保の山（<dir> の書体は、総称も文字の関門と同じ）
   corpus import-resvg|fetch-w3c|fetch-real|index …                       照合の集まり（ADR-21・ADR-59。取ったものは照らしてから写す）
   gen-heavy [--small] [--out local/heavy]                                重い入力を作る（architecture.md §10。--small は文字の入力の
                                                                          小さい版だけ）
@@ -183,10 +184,10 @@ fn oracle_cmd(args: &[String]) -> Result<(), String> {
     let svg = std::fs::read(&input).map_err(|e| e.to_string())?;
     // 文字のない SVG ではシステムのフォント（約 840 MB）を読まない（大きさも値もフォントに依らない）
     let has_text = corpus::features(&svg).contains(&"text");
-    let resvg = oracle::Resvg::new(if has_text { &fonts } else { &oracle::Fonts::None });
+    let resvg = || gate_fonts::resvg_for(if has_text { &fonts } else { &oracle::Fonts::None });
     match which {
         "resvg" => {
-            let out = resvg.render(&svg, scale)?;
+            let out = resvg()?.render(&svg, scale)?;
             image::write_png(&output, &out.img)?;
             println!("{}×{}・使った書体：{:?}", out.img.w, out.img.h, out.fonts_used);
             Ok(())
@@ -197,13 +198,20 @@ fn oracle_cmd(args: &[String]) -> Result<(), String> {
                     "Chrome はいつもシステムの書体を見るので、文字のある文書を --fonts none では撮れない".into()
                 );
             }
-            let tree = resvg.tree(&svg)?;
-            let (w, h) = oracle::Resvg::size(&tree);
-            let css = oracle::Resvg::css_size(&tree);
-            let chrome = oracle::Chrome::find()?;
+            if scale != 1.0 {
+                return Err("oracle chrome は等倍だけ（--scale は oracle resvg に渡す）".into());
+            }
             // フォルダの書体は、文字の関門と同じように注ぎ込む
             let folder = has_text && matches!(fonts, oracle::Fonts::Dir(_));
             let given = if folder { gate_fonts::GateFonts::load(&fonts).map(Some) } else { Ok(None) }?;
+            // 大きさの書いていない文書は、字の幅で大きさが決まる。注ぎ込む書体と同じ書体で測る
+            let tree = match &given {
+                Some(g) => g.resvg.tree(&svg),
+                None => resvg()?.tree(&svg),
+            }?;
+            let (w, h) = oracle::Resvg::size(&tree);
+            let css = oracle::Resvg::css_size(&tree);
+            let chrome = oracle::Chrome::find()?;
             let work = std::env::temp_dir().join(format!("sumie-chrome-{}", std::process::id()));
             let shot = match &given {
                 Some(g) => g.shoot(&chrome, &svg, (w, h), css, &work).map(|(img, n, used)| (img, n, Some(used))),

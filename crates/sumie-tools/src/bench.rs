@@ -1,12 +1,14 @@
 //! `bench`：resvg 単体の時間と確保の山を測る（ADR-19・ADR-35 (2)・NFR-07。M2 から sumie と並べる）。
 //!
-//! `bench [--root corpus|local/heavy] [--filter <道の一部>] [--all] [--repeat N] [--timeout 秒] [--fonts system] [--out <file>]`
+//! `bench [--root corpus|local/heavy] [--filter <道の一部>] [--without <道の一部>,…] [--all] [--repeat N]
+//! [--timeout 秒] [--fonts system|none|<フォルダ>] [--out <file>]`
 //!
 //! 1 件ずつ子のプロセス（`bench-one`）で測る（遅い入力を時間で止め、確保の山をほかの件と混ぜない）。時間は木を作る分と
 //! 描く分の最小（`--repeat` 回）、確保の山は 1 回目の木を作る・描くの間の山（allocation-counter。スレッドごと。ADR-46）。
 //! `--timeout` は 1 回あたりの秒（子は `--repeat` 倍で止める）。フォントの集まりを作る時間と量は数えない（Kura の集まりは
 //! プロセスで 1 つ）。一覧の行に `fonts` があれば（`gen-heavy` の書体の爆弾）、`--fonts` でなくそのフォルダの書体を渡し、結果の行にも
-//! 書く。
+//! 書く。文字のある件には、resvg が使った書体の数（`fonts_used`）も書く（0 なら、字を 1 つも描いていない）。一覧と中身の違う入力（作り直して
+//! いない `local/heavy` など）は測らずに誤りにする。
 //!
 //! 計り方の違い（ADR-57 (4)）：時間は数える確保器（allocation-counter。確保ごとに数え、`alloc_zeroed`・`realloc` は既定の
 //! 写しになる）のもとで測り、道具の release の設定（workspace の既定）は Kura の設定（codegen-units = 1・thin LTO）と違う。
@@ -23,7 +25,7 @@ use crate::corpus::{arg, check_args, num_arg, workspace_root};
 use crate::oracle::{Fonts, Resvg};
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--root", "--repeat", "--timeout", "--fonts", "--out", "--filter"], &["--all"], 0)?;
+    check_args(args, &["--root", "--repeat", "--timeout", "--fonts", "--out", "--filter", "--without"], &["--all"], 0)?;
     let ws = workspace_root();
     let root = arg(args, "--root").map(PathBuf::from).unwrap_or_else(|| ws.join("corpus"));
     let repeat = num_arg::<u32>(args, "--repeat", 3)?.max(1);
@@ -35,6 +37,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("{}/index.jsonl：{e}（先に corpus index）", root.display()))?;
     let all = args.iter().any(|a| a == "--all");
     let filter = arg(args, "--filter");
+    let without: Vec<&str> = arg(args, "--without").unwrap_or("").split(',').filter(|w| !w.is_empty()).collect();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -63,7 +66,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if (!all && line.get_str("scope") != Some("in")) || filter.is_some_and(|f| !path.contains(f)) {
             continue;
         }
+        if without.iter().any(|w| path.contains(w)) {
+            continue;
+        }
         let file = root.join(path);
+        fresh(&line, &file)?;
         // 書体の爆弾は、自分の書体で測る
         let own = line.get_str("fonts").map(|f| root.join(f).to_string_lossy().into_owned());
         let r = run_child(&exe, &file, repeat, own.as_deref().unwrap_or(fonts), timeout.saturating_mul(repeat))?;
@@ -92,6 +99,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         crate::corpus::cpu_name(),
         out.display()
     );
+    Ok(())
+}
+
+/// 一覧に書いた中身のままか。`gen-heavy` の入力は、作り手が今作るものと同じかも見る。
+fn fresh(line: &Line, file: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}：{e}", file.display()))?;
+    if line.get_str("blake3").is_some_and(|b| *b != *blake3::hash(&bytes).to_hex()) {
+        return Err(format!("{} が一覧（index.jsonl）と違う（作り直すか、一覧を作り直す）", file.display()));
+    }
+    if line.get_str("source") == Some("gen-heavy") && !crate::gen_heavy::is_current(line) {
+        return Err(format!("{} は古い作り手のもの（gen-heavy で作り直す）", file.display()));
+    }
     Ok(())
 }
 
@@ -135,9 +154,9 @@ pub fn one(args: &[String]) -> Result<(), String> {
     let svg = std::fs::read(&file).map_err(|e| e.to_string())?;
     // 文字を含むときだけフォントを読む（Kura もフォントの集まりは文字のある SVG で初めて作る）
     let has_text = crate::corpus::features(&svg).contains(&"text");
-    let resvg = Resvg::new(if has_text { &fonts } else { &Fonts::None });
+    let resvg = crate::gate_fonts::resvg_for(if has_text { &fonts } else { &Fonts::None })?;
     if has_text && matches!(fonts, Fonts::Dir(_)) && resvg.faces() == 0 {
-        return Err("--fonts のフォルダに書体がない（文字を書体 0 で描いてしまう）".into());
+        return Err("--fonts のフォルダに読める書体がない（文字を書体 0 で描いてしまう）".into());
     }
     let (mut best_parse, mut best_render) = (u128::MAX, u128::MAX);
     let mut size = (0, 0);
@@ -173,18 +192,18 @@ pub fn one(args: &[String]) -> Result<(), String> {
             peak = info.bytes_max;
         }
     }
-    println!(
-        "{}",
-        Line::new()
-            .int("w", size.0)
-            .int("h", size.1)
-            .int("parse_us", best_parse as u64)
-            .int("render_us", best_render as u64)
-            .int("peak_bytes", peak)
-            .bool("text", has_text)
-            .int("faces", resvg.faces() as u64)
-            .to_json()
-    );
+    let mut line = Line::new()
+        .int("w", size.0)
+        .int("h", size.1)
+        .int("parse_us", best_parse as u64)
+        .int("render_us", best_render as u64)
+        .int("peak_bytes", peak)
+        .bool("text", has_text)
+        .int("faces", resvg.faces() as u64);
+    if has_text {
+        line = line.int("fonts_used", crate::oracle::faces_used(&resvg.tree(&svg)?).len() as u64);
+    }
+    println!("{}", line.to_json());
     Ok(())
 }
 

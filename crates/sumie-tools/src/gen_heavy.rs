@@ -155,13 +155,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let small = args.iter().any(|a| a == "--small");
     let folder = if small { "local/heavy-small" } else { "local/heavy" };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| workspace_root().join(folder));
-    // 大きい版と小さい版は名前が同じなので、片方の置き場をもう片方で上書きしない
+    // 大きい版と小さい版は名前が同じなので、片方の置き場をもう片方で上書きしない。途中で止まって一覧のない置き場でも分かるように、
+    // 書き始める前に印を置く
+    let (kind, other) = if small { ("小さい版", "大きい版") } else { ("大きい版", "小さい版") };
+    let mark = out.join("size.txt");
     let old = std::fs::read_to_string(out.join("index.jsonl")).unwrap_or_default();
-    if !old.is_empty() && old.contains(SMALL) != small {
-        let (is, now) = if small { ("大きい版", "小さい版") } else { ("小さい版", "大きい版") };
-        return Err(format!("{} には{is}がある。{now}は別のフォルダに出す（--out）", out.display()));
+    let marked = std::fs::read_to_string(&mark).unwrap_or_default();
+    if marked == other || (!old.is_empty() && old.contains(SMALL) != small) {
+        return Err(format!("{} には{other}がある。{kind}は別のフォルダに出す（--out）", out.display()));
     }
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    std::fs::write(&mark, kind).map_err(|e| e.to_string())?;
     let mut index = String::new();
     let mut changed = Vec::new();
     let mut add = |name: &'static str, svg: &str, fonts: &[Vec<u8>], params: &str, notes: Option<(&str, &str)>| {
@@ -178,6 +182,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .str("scope", "in")
             .int("bytes", svg.len() as u64)
             .str("blake3", blake3::hash(svg.as_bytes()).to_hex().to_string())
+            .str("made", now.as_str())
             .str("features", crate::corpus::features(svg.as_bytes()).join(","))
             .str("params", if small { format!("{SMALL}{params}") } else { params.to_string() });
         if let Some((expect, look)) = notes {
@@ -227,6 +232,12 @@ fn write_fonts(out: &Path, name: &str, fonts: &[Vec<u8>]) -> Result<String, Stri
         std::fs::write(dir.join(format!("{k:03}.{kind}")), f).map_err(|e| e.to_string())?;
     }
     Ok(folder)
+}
+
+/// 一覧の行が、今の作り手の作るものか（書体も合わせた印 `made` を、記録と照らす。小さい版は記録がないので見ない）。
+pub fn is_current(line: &Line) -> bool {
+    let small = line.get_str("params").is_some_and(|p| p.starts_with(SMALL));
+    small || line.get_str("made") == line.get_str("category").and_then(recorded)
 }
 
 /// 記録した BLAKE3。
@@ -588,8 +599,8 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-redraw-mask-3000", "c9a5013cf088e50a3c9e58eabd69d84aa2da79416d499a32bc19240614450545"),
     ("text-usual-labels-200", "010805dde8b550075b09976ff5162bdf2367d9bbf0246a5b429c8445fb02e667"),
     ("text-usual-rows-300", "64364bcdd26bf2fc23b239c9428a33ac8d77dca61dc17a51185b60e5d017c50d"),
-    ("text-usual-english", "1d87fec222215acb003eaba482a25b629e32598c1f5dd027b23802ee85427565"),
-    ("text-usual-japanese", "5081bbf533c4fa7b86865e28dfd9248ee06615c1e3c13c5b1d1cba016848669a"),
+    ("text-usual-english", "6d00433924a0430925f6978ea60dfaac199b3502e48c36037d1dfd71eb7b1867"),
+    ("text-usual-japanese", "ccf496011e6e47decc64a6238c7fcbd6b8c95be42ce8119d47599537befa9c77"),
     ("text-title-on-a-figure", "ed0b69c1a7f6407633ed3815466d59109a951a3b1cd8e83bc308f9cdcdf22b98"),
     ("text-use-doubling-size", "3ca1c5c868a9fb8e3de2a5e195dd196979e5e29e654ae1a08b04f4dcb9e9e23f"),
     ("text-use-doubling-style", "c83d7f0bcf33595bc51efb93c3013dca3de42ecc81ff918b9c516ac392d4502c"),
@@ -663,13 +674,13 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-ttc-truncated", "3f5acdf91b70e6b83545fef0d3f1026656e4b24bd909a2bef338a7ba88e3bb6c"),
     ("font-same-family-4096", "e11ff1a588c714b1b88db12f15d957eab26a1448ece32d75ff03165868a6768b"),
     ("font-faces-4097", "ed4d0c134ccf2918596d22f4167de76557ab5aa34d05d659b44fb84021bd126b"),
-    ("text-bench-english", "9f1dca724d54ec3c5218c3688a1845b4a3018a80547db4604396018fed09233d"),
-    ("text-bench-japanese", "9f18eb99cf3cc07635506feb872b106328bbbedf57fd7fc399ecd9bac282d0b6"),
-    ("text-bench-mixed", "6f6f84be9e922bddc8d908d06c221bb5abe01e0c3daf13136d08156fdd938714"),
-    ("text-bench-large", "26f8ae993d4da709ca0bf26ffd5a2f91ff78b7715cd6db28477ceb149b9590ca"),
-    ("text-bench-small", "d326e3adb8d434fa9b578a11e84f106acf3928d030768e2ea91d09e7644339bc"),
-    ("text-bench-variable", "17d4a31a4b6983132e5a767a63dbfb927ffa4dd9d0236108081748f7d7034a7b"),
-    ("text-bench-aat", "bd5d433a27e7333023c618b976c321782cedb42b9e176352273299e6307885ac"),
+    ("text-bench-english", "cb2da3982577865c9da25be5c8c46f6377118f21b4dc328b4aae335785c1275b"),
+    ("text-bench-japanese", "a2d2904133b72a16616ba1f9768feafec9d5adcbd833dd0c0cc7585841871164"),
+    ("text-bench-mixed", "a726c588c4e19da4aa706801efd27dd73915bee193ff56af3fde05c4e89b2bbb"),
+    ("text-bench-large", "7ae8c220ca9348ac7b56ecd520f9fbe0edb3a610002610c70f7ff932ddc2e209"),
+    ("text-bench-small", "23f48868fa492b5430154ddfc3ba0e8200b63386b48406b4574c7bd840522163"),
+    ("text-bench-variable", "a5f6f752c430a4c7a04d8db2f839a7747e27bd42d652cc257ccbf655f1c638d9"),
+    ("text-bench-aat", "a26007c46da4838168ad5062dab58dbd0f97adf16668a278284d74f283803278"),
 ];
 
 #[cfg(test)]
