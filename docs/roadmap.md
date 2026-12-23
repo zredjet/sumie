@@ -182,9 +182,11 @@ S2（stop の多いグラデーション）・S3（同じ offset の stop）・S
 
 ## M4　フィルタ
 
-- [ ] filter の領域・部分領域・`primitiveUnits`・`in`・`result`・`color-interpolation-filters`
-- [ ] プリミティブのすべて（FR-FI-01）と CSS の filter 関数
-- [ ] 範囲の描画の reach
+- [x] filter の領域・部分領域・`primitiveUnits`・`in`・`result`・`color-interpolation-filters`（ADR-198・ADR-205〜ADR-211）
+- [x] プリミティブのすべて（FR-FI-01）と CSS の filter 関数（ADR-207〜ADR-216。単位どうしの組と締めは ADR-248）
+- [x] 範囲の描画の reach
+- [ ] 単位 F：爆弾と S7 の時間 ≤ 手間 × 2 ns の計測と手間の校正（feDisplacementMap の画素の払いを含む）・攻撃の例の試験・ファズの
+  対象と長い回・M4 の完了条件の確かめ
 
 **完了条件**：フィルタの集まりで基準を満たす／Kura の資源の爆弾（feFlood × 2 万・半径 10⁶ の feMorphology・
 numOctaves 4e9 の feTurbulence・1e30 のぼかし・order 200 の feConvolveMatrix）を描く前に断るか、上限の内で描く／Kura の S7（オクターブの多い
