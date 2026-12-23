@@ -1298,7 +1298,7 @@ fn wants_follow_the_bound_of_chrome() {
     let need = bx(90, 0, 130, 40);
     let mut p = prim(super::super::K_SHADOW, bx(-100, -100, 300, 300));
     (p.inputs, p.frac, p.shift) = ([0, 1], [9.4, 0.0], [9, 0]);
-    let b = back(&p, need, &budget()).unwrap();
+    let b = need_behind(&p, need, &budget()).unwrap();
     assert_eq!((b.x0, b.x1), (80, 121));
 }
 

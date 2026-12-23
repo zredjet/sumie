@@ -629,7 +629,7 @@ fn wants(
             (c, [wide(out), out], c)
         } else {
             let [mut c, mut all, mut near] =
-                [back(&p, p.crop, budget)?, back(&p, p.zone, budget)?, back(&p, p.mid, budget)?];
+                [need_behind(&p, p.crop, budget)?, need_behind(&p, p.zone, budget)?, need_behind(&p, p.mid, budget)?];
             if p.kind == K_TILE {
                 let (turn, some) = (one_turn(&p.tile, p.crop), one_turn(&p.tile, meet(p.sub, p.mid)));
                 (p.edge, p.shift) = (turn.0.saturating_add(some.0), some.1);
@@ -684,7 +684,7 @@ fn one_turn(t: &PixelBox, out: PixelBox) -> (u8, [i64; 2]) {
 }
 
 /// プリミティブ `p`（feDisplacementMap のほか）の出力の箱 `need` のために入りに要る範囲（Chrome の境。払いは 2 回）。
-fn back(p: &PlanPrim, need: PixelBox, budget: &Budget<'_>) -> Result<PixelBox, Error> {
+fn need_behind(p: &PlanPrim, need: PixelBox, budget: &Budget<'_>) -> Result<PixelBox, Error> {
     let mut q = *p;
     q.inputs = [0, 1];
     let mut one = [PixelBox::EMPTY];
