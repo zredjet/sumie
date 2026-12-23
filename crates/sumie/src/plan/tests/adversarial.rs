@@ -1275,6 +1275,32 @@ fn shapes_beyond_the_geometry_box_are_counted_on_its_edge() {
     }
 }
 
+/// 範囲の見積もりの段は、入れ子の filter の深さだけ、残した層のバイトの積み上げを取る：描く段の確保の見積もりに入る。pattern の中だけが
+/// 深い文書では、ほかの層の余りに隠れない（ADR-247 (7)）。
+#[test]
+fn deep_filters_in_a_pattern_count_the_kept_layers() {
+    let filters = ["<filter id=\"f\"/>", "<filter id=\"f\"><feOffset/></filter>"];
+    for filter in filters {
+        for depth in [1usize, 8, 63, 64, 65, 66, 129, 300, 900] {
+            let (open, close) = ("<g filter=\"url(#f)\">".repeat(depth), "</g>".repeat(depth));
+            let src = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\">{filter}<pattern id=\"p\" \
+                 patternUnits=\"userSpaceOnUse\" width=\"9\" height=\"9\">{open}<rect width=\"5\" height=\"5\"/>{close}\
+                 </pattern><rect width=\"40\" height=\"40\" fill=\"url(#p)\"/></svg>"
+            );
+            let mut data = vec![8u8, 128, 128, 0];
+            data.extend_from_slice(src.as_bytes());
+            let out = crate::fuzzing::render_ops_limited(
+                &data,
+                &crate::Resources::NONE,
+                &crate::limits::Limits::DEFAULT,
+                &crate::limits::RenderLimits::DEFAULT,
+            );
+            assert_eq!(out.check, crate::fuzzing::Check::Ok, "{filter} {depth}");
+        }
+    }
+}
+
 /// 1 つずつ足して伸ばす置き場は、伸ばす間に古い領域と新しい領域の両方が生きる：計画の見積もりは両方を数える（2ᵏ ＋ 1 個で
 /// 最大の約 3 倍）。描かれない所の clip-path の群（据える被覆の矩形と、入れ子の深さの積み上げ）を並べる・入れ子にする・filter の
 /// 中に置く文書と、参照されるが描かれない filter の型紙を並べる文書を、個数を 2 の冪の前後で振って、見積もりが通れば計画も通る

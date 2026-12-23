@@ -1698,26 +1698,6 @@ fn remove_cycles(
     };
     let edge_start = |i: u32| start.get(i as usize).copied().unwrap_or(0);
     let first_edge = |s: u32| edge_start(views.doc_node(s));
-    // 自分の要素の子を持つ pattern の href は属性だけを受け継ぐ（中身は自分の子）ので、描くときの輪を作らない：辺を張らない
-    // （上書きした鎖の元の中身が自分を指しても輪でない。Chrome と同じに描く。href だけの輪は鎖を解く段が見る。ADR-150）
-    let attrs_only = |src: usize, e: &Edge| -> Result<bool, Error> {
-        if e.kind != EDGE_USE {
-            return Ok(false);
-        }
-        let Some(x) = nodes.get(src) else { return Ok(false) };
-        if !(x.kind == KIND_ELEMENT && x.ns == NS_SVG && x.local.of(input) == b"pattern") {
-            return Ok(false);
-        }
-        let mut ch = x.first_child;
-        while let Some(c) = nodes.get(ch as usize) {
-            budget.spend(cost::OP_STEP)?;
-            if c.kind == KIND_ELEMENT {
-                return Ok(true);
-            }
-            ch = c.next_sibling;
-        }
-        Ok(false)
-    };
     let mut index: MVec<'_, u32> = MVec::with_capacity(budget, views.len())?;
     index.resize_to(views.len(), NONE)?;
     let mut low: MVec<'_, u32> = MVec::with_capacity(budget, views.len())?;
@@ -1763,7 +1743,7 @@ fn remove_cycles(
                     if let Some(e) = edges.get(k as usize)
                         && e.removed == 0
                         && e.kind != EDGE_TEXT
-                        && !attrs_only(node as usize, e)?
+                        && !attrs_only(nodes, input, node as usize, e, budget)?
                         && let Some(t) = views.follow(top.node, e)
                     {
                         next = t;
@@ -1852,7 +1832,7 @@ fn remove_cycles(
                     cyclic |= in_cycle(views.as_shape(src as u32), &e);
                 }
                 let t = e.target as usize;
-                if !cyclic || attrs_only(src, &e)? || src >= n || !(t >= n || t <= src) {
+                if !cyclic || attrs_only(nodes, input, src, &e, budget)? || src >= n || !(t >= n || t <= src) {
                     continue;
                 }
                 if let Some(x) = edges.get_mut(k) {
@@ -1866,6 +1846,28 @@ fn remove_cycles(
         }
     }
     Ok(())
+}
+
+/// 節 `src` の辺 `e` が、属性だけを受け継ぐ pattern の href か：自分の要素の子を持つ pattern の href は、先の中身を使わないので、
+/// 描くときの輪を作らない（上書きした鎖の元の中身が自分を指しても輪でない。Chrome と同じに描く。href だけの輪は鎖を解く段が
+/// 見る。ADR-150）。
+fn attrs_only(nodes: &[Node], input: &[u8], src: usize, e: &Edge, budget: &Budget<'_>) -> Result<bool, Error> {
+    if e.kind != EDGE_USE {
+        return Ok(false);
+    }
+    let Some(x) = nodes.get(src) else { return Ok(false) };
+    if !(x.kind == KIND_ELEMENT && x.ns == NS_SVG && x.local.of(input) == b"pattern") {
+        return Ok(false);
+    }
+    let mut ch = x.first_child;
+    while let Some(c) = nodes.get(ch as usize) {
+        budget.spend(cost::OP_STEP)?;
+        if c.kind == KIND_ELEMENT {
+            return Ok(true);
+        }
+        ch = c.next_sibling;
+    }
+    Ok(false)
 }
 
 /// 数えた量（展開したあとの要素の数・その中の塗る要素の数・marker を付ける要素の数）。
@@ -2482,8 +2484,14 @@ fn count_pass<'b>(
     // いない辺で届かないことがある）
     let mut s0: u32 = 0;
     let mut scan = 0usize;
+    // 属性だけを受け継ぐ href の先の pattern（2 度目だけ）：輪を切る段はこの辺を輪とみないので、降りると開いている途中の節に
+    // 戻り、先の数が欠けたまま決まる。中身は使い手の数に依らず型紙として 1 度だけ作るので、根のあとに 1 組ずつ数えて足す
+    // （ADR-247 (6)）
+    let mut later: MVec<'_, u32> = MVec::new(budget);
+    let mut apart = Tally::ZERO;
     loop {
-        if done.get(s0 as usize).is_some_and(|t| t.count == NOT_YET) {
+        let fresh = done.get(s0 as usize).is_some_and(|t| t.count == NOT_YET);
+        if fresh {
             stack.push(CountFrame {
                 node: s0,
                 child: first_child(s0),
@@ -2537,6 +2545,12 @@ fn count_pass<'b>(
                             continue;
                         }
                         let Some(target) = views.follow(top.node, e) else { continue };
+                        if attrs_only(nodes, input, node as usize, e, budget)? {
+                            if prev.is_some() && e.removed == 0 {
+                                later.push(target)?;
+                            }
+                            continue;
+                        }
                         let from_use = is_use(top.node);
                         // 輪として取り除いた辺：1 度目は飛ばす。2 度目は、本当の輪でなければ先の 1 度目の数を足す（行き先へは
                         // 入らない。本当の輪は M2 も描かない。ADR-87 (1)）。取り除いた clip-path・mask・marker の参照は、木を
@@ -2665,7 +2679,14 @@ fn count_pass<'b>(
             }
         }
         if prev.is_some() {
-            break;
+            if fresh && s0 != 0 {
+                add(&mut apart, done.get(s0 as usize).copied().unwrap_or(Tally::ZERO), 4, 1, 0, 0);
+            }
+            match later.pop() {
+                Some(t) => s0 = t,
+                None => break,
+            }
+            continue;
         }
         let mut found = None;
         // 見方を分けた文書では、辺ごとに 2 度（絵と形）見る
@@ -2682,6 +2703,9 @@ fn count_pass<'b>(
             Some(t) => s0 = t,
             None => break,
         }
+    }
+    if let Some(root) = done.get_mut(0) {
+        add(root, apart, 4, 1, 0, 0);
     }
     Ok(done)
 }

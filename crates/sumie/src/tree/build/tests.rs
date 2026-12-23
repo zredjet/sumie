@@ -9182,3 +9182,53 @@ fn template_copies_are_in_the_result_estimate() {
     let kinds: std::collections::BTreeSet<_> = bad.iter().map(|b| (b.0, b.1)).collect();
     assert!(bad.is_empty(), "{} / {n} 件 {kinds:?} {:?}", bad.len(), bad.iter().take(6).collect::<Vec<_>>());
 }
+
+/// 自分の子を持つ pattern が属性だけを受け継ぐ href の先の中身も、型紙として 1 度作るので、木を作る段の見積もりに入る。先の中身が、
+/// その pattern で塗った図形を参照していても（輪とみない辺なので、数えの途中の節に戻る）欠けない（ADR-247 (6)）。
+#[test]
+fn contents_behind_attribute_only_hrefs_are_counted() {
+    let holders = [
+        // 1 段・2 段続く・途中の pattern が先の中身を受け継ぐ
+        "<pattern id=\"a\" @>%</pattern><pattern id=\"o\" href=\"#a\"><rect/></pattern>",
+        "<pattern id=\"a\" @>%</pattern><pattern id=\"b\" href=\"#a\">%</pattern><pattern id=\"o\" href=\"#b\"><rect/></pattern>",
+        "<pattern id=\"a\" @>%</pattern><pattern id=\"b\" href=\"#a\"/><pattern id=\"o\" href=\"#b\"><rect/></pattern>",
+    ];
+    let users = [
+        "<rect width=\"20\" height=\"20\" fill=\"url(#o)\"/>",
+        "<g filter=\"url(#f)\"><rect width=\"20\" height=\"20\" stroke=\"url(#o)\"/></g>",
+    ];
+    let mut n = 0u32;
+    for holder in holders {
+        for user in users {
+            for count in [1usize, 2, 8, 30, 100] {
+                // 中身が使い手の群を参照する（輪に見える形）・しない
+                for inner in ["<use href=\"#g\"/>", "<rect width=\"3\" height=\"3\" filter=\"url(#f)\"/>"] {
+                    let defs = holder
+                        .replace('@', "patternUnits=\"userSpaceOnUse\" width=\"9\" height=\"9\"")
+                        .replace('%', &inner.repeat(count));
+                    let rects = "<rect width=\"3\" height=\"3\"/>".repeat(count);
+                    let src = svg(&format!(
+                        "<filter id=\"f\"><feOffset/></filter><defs>{defs}</defs><g id=\"g\">{user}{rects}</g>"
+                    ));
+                    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+                    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+                    let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
+                    let t = super::build_tree(&d, &crate::Resources::NONE, &b).unwrap();
+                    let w = Watch::of(&b);
+                    n += 1;
+                    let nodes = t.nodes.len() as u64;
+                    assert!(nodes <= d.refs.weights.nodes, "節 {nodes} > {}: {holder} {count}", d.refs.weights.nodes);
+                    assert!(
+                        t.held_bytes() <= e.result_bytes,
+                        "{} > {}: {holder} {count}",
+                        t.held_bytes(),
+                        e.result_bytes
+                    );
+                    assert!(w.peak <= e.peak_bytes, "{} > {}: {holder} {count}", w.peak, e.peak_bytes);
+                    assert!(w.work <= e.work, "{} > {}: {holder} {count}", w.work, e.work);
+                }
+            }
+        }
+    }
+    assert_eq!(n, 3 * 2 * 5 * 2);
+}

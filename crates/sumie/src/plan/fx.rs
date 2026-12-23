@@ -412,8 +412,8 @@ pub(crate) const FE_WORK: u64 = cost::OP_STEP * 8;
 /// 描く段が FE で残した feImage の層 1 つに払う手間（数えて下ろす。M4 の単位 E1c）。
 pub(crate) const IMAGE_KEEP_WORK: u64 = cost::OP_STEP * 2;
 
-/// 描く段の filter の層の一時の置き場（行の置き場 2 本・プリミティブの箱・色の段の並び・要る範囲の積み上げ）の手間と確保。範囲の見積もりと
-/// 全体の見積もりが同じ式。
+/// 描く段の filter の層の一時の置き場（行の置き場 2 本・プリミティブの箱・色の段の並び・要る範囲の積み上げと、範囲の見積もりが
+/// 並べて持つ残した層のバイトの積み上げ）の手間と確保。範囲の見積もりと全体の見積もりが同じ式。
 pub(crate) fn filter_frame(row_len: u64, max_prims: u64, depth: u64) -> (u64, u64) {
     if row_len == 0 && max_prims == 0 && depth == 0 {
         return (0, 0);
@@ -423,7 +423,8 @@ pub(crate) fn filter_frame(row_len: u64, max_prims: u64, depth: u64) -> (u64, u6
     let bytes = rows
         .saturating_add(max_prims.saturating_mul(filter::WORK_BYTES))
         .saturating_add(max_prims.saturating_mul(filter::LEVEL_BYTES))
-        .saturating_add(depth.saturating_mul(size_of::<PixelBox>() as u64));
+        .saturating_add(depth.saturating_mul(size_of::<PixelBox>() as u64))
+        .saturating_add(depth.saturating_mul(size_of::<u64>() as u64));
     (work, bytes)
 }
 
