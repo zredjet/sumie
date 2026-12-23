@@ -8,7 +8,7 @@
 //! こと（置き場は文書に 1 組で、後ろに足すだけにする）。値を受け継ぐ要素には、同じ範囲を渡す（写しを作ると、写した長さだけ読む）。
 //! 誤り（中止・上限）を返したあとは、[`FontSelector`] と同じく、もう使わない（番号と答えがずれうる）。
 
-use super::input::{TextInput, TextRange, TextStyle};
+use super::input::{TextInput, TextRange, TextStyle, single};
 use super::lang::{LangTags, font_langs, lower as ascii_lower};
 use crate::budget::Budget;
 use crate::cost;
@@ -106,7 +106,7 @@ impl<'b> StyleBook<'b> {
                 let mut key: MVec<'b, Setting> = MVec::new(budget);
                 for a in input.axes(style) {
                     // 負の 0 は 0 と同じ
-                    let (name, value) = (u32::from_be_bytes(a.axis.0), (a.value as f32 + 0.0).to_bits());
+                    let (name, value) = (u32::from_be_bytes(a.axis.0), (single(a.value) + 0.0).to_bits());
                     key.push(Setting { name, value })?;
                 }
                 let no = self.axis_words.number(settle(budget, &mut key)?.as_slice())?.0;

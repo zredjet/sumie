@@ -33,7 +33,7 @@ use crate::unicode::{Category, Script, props};
 /// | `all-petite-caps` | `pcap`・`c2pc` の両方 | `smcp`・`c2sc` の両方 | 合成 |
 /// | `unicase` | `unic` | `smcp` | 合成 |
 ///
-/// `normal` は何も当てず、`titling-caps` は `titl` を当てる（なければ素のまま）。どちらも [`CapsWay::Own`] とみる。
+/// 持つかの見方は [`CapsQuery`](super::item::CapsQuery)。`normal` は何も当てず、`titling-caps` は `titl` を当てる（なければ素のまま）。どちらも [`CapsWay::Own`] とみる。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapsWay {

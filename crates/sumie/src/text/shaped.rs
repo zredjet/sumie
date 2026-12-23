@@ -59,7 +59,8 @@ pub(crate) struct ShapedRun {
     /// 字形の送りとずれの単位で測った 1 em。ふつうは書体の upem で、割り切れない幅の空白が入る区切りだけ、その決まった倍
     pub(crate) em: u32,
     pub(crate) pad: u32,
-    /// 文字の大きさに掛ける倍率（縮めた大文字の 0.7 と、`font-size-adjust`）
+    /// 文字の大きさに掛ける倍率。縮めた大文字（[`marks::SMALL`]）の区切りでは 0.7 だけ、ほかの区切りでは `font-size-adjust` の倍率（合成の縮めた
+    /// 大文字は `font-size-adjust` を見ない。Chrome 159 の実測）。丸めずに渡す（L が、大きさを 0.01 px に切り捨てる前に掛ける）
     pub(crate) scale: f64,
     /// 1 つの字に見える並びごとに 1 度足す、書体の `trak` の量（[`ShapedRun::em`] の単位。端数のまま）
     pub(crate) track: f64,
@@ -77,7 +78,8 @@ pub(crate) struct RunGlyph {
     pub(crate) flags: u16,
     /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受け、
     /// `textLength` の配りと字の間の単位になる）。UAX #29 のまとまりとは少し違う（U+200C は自分の番号で始まるなど。
-    /// `text::normalize::Normalizer::put_cluster`）
+    /// `text::normalize::Normalizer::put_cluster`）。`textLength` はどの番号にも配る。`letter-spacing` は、番号の最初の字が BMP の
+    /// Default_Ignorable か U+FFFC なら足さない（字形の幅は見ない。Chrome 159）
     pub(crate) cluster: u32,
     /// 字形を作った字（同じく、もとの字の番号）
     pub(crate) source: u32,
