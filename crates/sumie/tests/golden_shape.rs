@@ -216,8 +216,46 @@ fn shapes_match_the_goldens() {
             bad.push(format!("{l}\n  → {now}"));
         }
     }
-    assert!(names.len() >= 100, "{}", names.len());
     assert!(bad.is_empty(), "組みが変わった行 {}：\n{}", bad.len(), bad.join("\n"));
+}
+
+/// ファイルの例は、一覧（[`cases`]）と同じ名前・同じ順（例が黙って減らない・足し忘れない）。
+#[test]
+fn the_file_has_every_case() {
+    let text = std::fs::read_to_string(file()).unwrap();
+    let name = |l: &str| Line::parse(l).unwrap().get_str("name").unwrap().to_owned();
+    let have: Vec<String> = text.lines().map(name).collect();
+    assert_eq!(have, cases().into_iter().map(|c| c.0).collect::<Vec<_>>());
+}
+
+/// 版の順のファイルの中身から、次の版に受け継いでいない例を並べる（名前・書体・代わりの並び・値の組。結果は変わってよい）。
+fn lost_cases(versions: &[String]) -> Vec<String> {
+    let rows = |text: &String| -> BTreeSet<Vec<String>> {
+        let row = |l: &str| {
+            let line = Line::parse(l).unwrap();
+            ["name", "fonts", "fallback", "spans"].iter().map(|k| line.get_str(k).unwrap().to_owned()).collect()
+        };
+        text.lines().map(row).collect()
+    };
+    let pairs = versions.iter().zip(versions.iter().skip(1));
+    pairs.flat_map(|(a, b)| rows(a).difference(&rows(b)).map(|r| r[0].clone()).collect::<Vec<_>>()).collect()
+}
+
+/// 版は 0 から切れ目なくあり、古い版の例は、次の版にも同じ入力である（ADR-41 (7)）。
+#[test]
+fn old_cases_stay_in_later_versions() {
+    let current: u32 = sumie::RENDERER.rsplit('/').next().unwrap().parse().unwrap();
+    let folder = file().parent().unwrap().to_owned();
+    let read = |v| std::fs::read_to_string(folder.join(format!("shape-v{v}.jsonl"))).unwrap();
+    assert_eq!(lost_cases(&(0..=current).map(read).collect::<Vec<_>>()), Vec::<String>::new());
+    // 確かめる関数の自己試験
+    let row = |name: &str, spans: &str| {
+        format!("{{\"name\":\"{name}\",\"fonts\":\"\",\"fallback\":\"\",\"spans\":\"{spans}\"}}\n")
+    };
+    let first = row("a", "x") + &row("b", "y");
+    assert_eq!(lost_cases(&[first.clone(), first.clone() + &row("c", "z")]), Vec::<String>::new());
+    assert_eq!(lost_cases(&[first.clone(), row("a", "x")]), ["b"]);
+    assert_eq!(lost_cases(&[first, row("a", "x") + &row("b", "z")]), ["b"]);
 }
 
 /// 版 0 の間だけ：例の一覧から、ファイルを作り直す（版 1 からは、行を後ろに足すだけにする）。
@@ -338,6 +376,47 @@ fn cases() -> Vec<Case> {
         let v = format!("font=Sumie Test AAT Track;{v}");
         add(name, &["aat/SumieTestAATTrack-Regular.ttf"], "", &[(&v, "Track e\u{301}a fi")]);
     }
+    // Apple の表と値（`kerx` と `morx`・状態機械の `kern`・足す量）
+    for (short, file, family) in [
+        ("aat", "aat/SumieTestAAT-Regular.ttf", "Sumie Test AAT"),
+        ("aat-kern", "aat/SumieTestAATKern-Regular.ttf", "Sumie Test AAT Kern"),
+        ("aat-mixed", "aat/SumieTestAATMixed-Regular.ttf", "Sumie Test AAT Mixed"),
+        ("aat-track", "aat/SumieTestAATTrack-Regular.ttf", "Sumie Test AAT Track"),
+    ] {
+        for (name, v) in [
+            ("no-kerning", "kerning=2"),
+            ("letter-spacing", "letter-spacing=2"),
+            ("features", "features=liga 0,smcp 1,dlig 1,kern 256"),
+            ("small-caps", "caps=1"),
+            ("variants", "variants=2"),
+            ("adjusted", "size=12;adjust=1 0.9"),
+            ("synthetic", "weight=700;italic=1"),
+        ] {
+            let v = format!("font={family};{v}");
+            add(&format!("{short}/{name}"), &[file], "", &[(&v, "AVA office fi\u{301} e\u{301}x To 1\u{2044}2")]);
+        }
+    }
+    // `font-variant-*`（ビット 1 つずつ。この書体で字形の替わるもの）
+    for bit in [1, 9, 10, 12, 14, 15, 25, 26] {
+        let v = source(&format!(";variants={}", 1u32 << bit));
+        add(&format!("source/variants-{bit}"), &[SOURCE], "", &[(&v, "Office fjord 0123 1\u{2044}2 1st H2O a")]);
+    }
+    for (name, v) in [("other-tables", "frac 0"), ("off", "frac 0,numr 0")] {
+        let v = format!("font=Noto Sans;features={v}");
+        add(&format!("noto-sans/fraction-{name}"), &[SANS], "", &[(&v, "1\u{2044}2 13\u{2044}40")]);
+    }
+    // 書体にない太字・斜体の、記号の置き場（位置の表のない書体）
+    for (name, v) in
+        [("plain", ""), ("bold", ";weight=700"), ("slanted", ";italic=1"), ("both", ";weight=700;italic=1")]
+    {
+        let v = format!("font=Noto Mono{v}");
+        add(
+            &format!("noto-mono/marks-{name}"),
+            &["resvg/NotoMono-Regular.ttf"],
+            "",
+            &[(&v, "a\u{301} b\u{323} x\u{302}\u{327}")],
+        );
+    }
     // 約物の詰め
     for trim in 0..4 {
         let v = format!("font=Mplus 1p;lang=ja;trim={trim}");
@@ -364,6 +443,19 @@ fn cases_of_many_fonts(add: Add<'_>) {
     let same = [("font=Noto Sans", "A"), ("font=Noto Sans;size=16", "V e"), ("font=Noto Sans", "\u{301}")];
     add("mixed/same-values", weights, "", &same);
     add("mixed/synthetic", &[SANS], "", &[("font=Noto Sans;weight=700;italic=1", "Bold")]);
+    // 書体の境をまたぐ合字と、境が動いて続いた区切り（1 つ目の書体は U+0331・U+0323 を持たない）
+    let across = &["aat/SumieTestAAT-Regular.ttf", SANS];
+    for (name, t) in
+        [("one", "affi\u{323}n"), ("touching", "f\u{331}fi\u{331} T\u{331}o"), ("apart", "f\u{331}afi\u{331}")]
+    {
+        add(&format!("border/{name}"), across, "", &[("font=Sumie Test AAT,Noto Sans", t)]);
+    }
+    add(
+        "mixed/languages",
+        &[SANS],
+        "",
+        &[("font=Noto Sans;lang=tr", "fi iI"), ("font=Noto Sans;lang=ro", "ş fi"), ("font=Noto Sans", "ş fi")],
+    );
     // 絵の書体は 1 字ずつ・M6 で描くもの・並べ替えの要る文字
     let sbix = &["resvg/CFF-and-SBIX.otf", SANS];
     add("sbix/letters", sbix, "", &[("font=CFF Outlines and SBIX,Noto Sans", "ABAB fi")]);
