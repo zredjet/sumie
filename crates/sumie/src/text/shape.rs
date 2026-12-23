@@ -15,6 +15,7 @@
 //! 歩数も同じだけ引く。
 
 mod adjust;
+mod border;
 mod place;
 mod ways;
 mod wish;
@@ -194,7 +195,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let budget = self.budget;
         let mut out = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
         let TextDocs { selector, book, variations } = docs;
-        let items = {
+        let mut items = {
             let Shaper { faces, caps, set, .. } = self;
             let mut way = |q: CapsQuery| caps_way(budget, set, faces, caps, q);
             TextItems::new(budget, input, set, selector, book, &mut way)?
@@ -212,9 +213,10 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 None => CoordsNo(0),
             })?;
         }
+        let keeps = self.settle_borders(docs, input, &mut items, coords.as_slice())?;
         let trims = self.trims(docs, input, &items, coords.as_slice())?;
-        for (item, &at) in items.items.as_slice().iter().zip(coords.as_slice()) {
-            self.shape_item(docs, input, &items, (item, at), trims.as_slice(), &mut out)?;
+        for ((item, &at), &keep) in items.items.as_slice().iter().zip(coords.as_slice()).zip(keeps.as_slice()) {
+            self.shape_item(docs, input, &items, (item, at, keep), trims.as_slice(), &mut out)?;
         }
         Ok(out)
     }
@@ -235,7 +237,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let Some(style) = input.style(item.style) else { break };
             let numbers = docs.book.numbers(input, docs.selector, style)?;
             let coords = self.item_coords(docs.variations, input, item, style, &numbers)?;
-            self.shape_item(docs, input, &items, (item, coords), &[], &mut out)?;
+            self.shape_item(docs, input, &items, (item, coords, item.chars), &[], &mut out)?;
         }
         Ok(out)
     }
@@ -389,17 +391,20 @@ impl<'a, 'b> Shaper<'a, 'b> {
         Ok(self.plans.remember(KnownPlan { face: no, coords, script, langs, features, plan }))
     }
 
-    /// 区切り 1 つを組んで、`out` の後ろに足す。
+    /// 区切り 1 つを組んで、字 `keep` の字形を `out` の後ろに足す。
     fn shape_item(
         &mut self,
         docs: &mut TextDocs<'_, 'a, 'b>,
         input: &TextInput<'_>,
         items: &TextItems<'b>,
-        (item, coords): (&TextItem, CoordsNo),
+        (item, coords, keep): (&TextItem, CoordsNo, TextRange),
         trims: &[bool],
         out: &mut ShapedText<'b>,
     ) -> Result<(), Error> {
         let budget = self.budget;
+        if keep.from >= keep.to {
+            return Ok(());
+        }
         let (Some(style), Some(parts)) = (input.style(item.style), self.parts(item.face)?) else { return Ok(()) };
         let row = punct_row(input, docs.selector, docs.book, item)?;
         self.room.norm.clear();
@@ -448,7 +453,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 右から左の字のある区切りは、描かずに断る（M6）
         while from < len && found & marks::LATER_BIDI == 0 {
             let to = from.saturating_add(each).min(len);
-            let part = RunPart { from, to, keep: item.chars };
+            let part = RunPart { from, to, keep };
             found |= self.shape_part(docs.variations, &way, plan, part, &mut tracks, &mut out.glyphs)?;
             from = to;
         }
@@ -458,7 +463,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let small = item.marks & marks::SMALL != 0;
         let scale = if small { SMALL_SCALE } else { self.size_scale(docs, input, (item, coords), style)? };
         out.runs.push(ShapedRun {
-            chars: item.chars,
+            chars: keep,
             glyphs: TextRange { from: place(glyphs_from)?, to: place(out.glyphs.len())? },
             face: item.face,
             coords,

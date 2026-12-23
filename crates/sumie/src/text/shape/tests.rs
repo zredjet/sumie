@@ -469,3 +469,27 @@ fn size_adjust_of_later_families_follows_the_main_font() {
     let small = scales(&["Main", "Next"], small);
     assert_eq!((small.first(), small.last()), (Some(&(0, 0.7)), Some(&(0, 2.5))));
 }
+
+/// 書体の境をまたぐ合字（Chrome 159 の Gill Sans・Optima など）：足りない字と 1 つのまとまりになった字は、足りない字の書体で描く。
+#[test]
+fn ligatures_across_a_font_border_go_to_the_other_font() {
+    // f 1・i 2・a 3・合字 4
+    let joined = |ligatures| {
+        let spec = Spec { gsub: layout(&[(b"liga", 0)], vec![Lookup::new(4, vec![ligatures])]), ..Spec::default() };
+        spec.tables(main("fia"))
+    };
+    let usual = || joined(Sub::Ligatures(vec![(1, vec![(4, vec![2])])]));
+    let fall = |chars: &str| char_font("Fall", "Regular", 400, chars);
+    let show = |first: FontBuilder, fall: FontBuilder, text: &str| show(&one(text, |_| {}), &font_set(&[first, fall]));
+    // 記号は合字に入る字に付く：`fi` ＋ U+0323 の全部が、代わりの書体になる
+    assert_eq!(show(usual(), fall("\u{323}fi"), "afi\u{323}"), "0:3+321|1:2+314 3+321 1+0@-161,-62");
+    // 合字がなければ、足りない字のまとまりだけ
+    assert_eq!(show(usual(), fall("\u{323}fi"), "aai\u{323}"), "0:3+321 3+321|1:3+321 1+0@-161,-62");
+    // 代わりの書体が `f` を持たなければ、境を動かさない
+    assert_eq!(show(usual(), fall("\u{323}i"), "afi\u{323}"), "0:3+321 1+307|1:2+314 1+0@-157,-62");
+    // 前の境：記号を飛ばす合字で、`a` ＋ U+0323 と 1 つになった `i`
+    let skip = Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(3, vec![(4, vec![2])])])]) };
+    let spec = Spec { gsub: layout(&[(b"liga", 0)], vec![skip]), ..Spec::default() };
+    let front = spec.tables(main("fia"));
+    assert_eq!(show(front, fall("\u{323}fia"), "a\u{323}if"), "1:4+328 1+0@-164,-62 3+321|0:1+307");
+}
