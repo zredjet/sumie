@@ -972,6 +972,32 @@ fn words_that_need_reordering_are_refused() {
     assert_eq!(seen("ก\u{e33}漢กา"), [(true, 0), (false, 1), (false, 2)]);
 }
 
+/// 1 字ずつ組む書体でも、断る区切りには、断る前と後ろの字形を残さない。
+#[test]
+fn refused_picture_fonts_leave_no_glyphs() {
+    // `b` の後ろに `a` を挟む
+    let put = Machine {
+        classes: 5,
+        glyphs: vec![(2, 4)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![0xffff; 2]), (0, 1 << 5, vec![0, 0xffff])],
+    };
+    let chain =
+        Chain { default: 1, subtables: vec![(aat::BOTH | 5, 1, aat::insertion(&put, &[1], 7))], ..Chain::default() };
+    let font = || main("abc").table(b"morx", aat::morx(core::slice::from_ref(&chain)));
+    for font in [font(), font().table(b"sbix", sbix(7, &[]))] {
+        let set = font_set(&[font]);
+        let seen = |text: &str| {
+            with(&one(text, |_| {}), &set, |out| {
+                (out.runs.as_slice()[0].marks & marks::LATER_REORDER != 0, out.glyphs.len())
+            })
+        };
+        assert_eq!(seen("abc"), (true, 0));
+        assert_eq!(seen("ac"), (false, 2));
+    }
+}
+
 /// 計画を作る歩数も、区切りの持ち分から引く。計画の頭打ちを超えた書体は、何も当てずに印を付ける。
 #[test]
 fn plans_count_against_the_quota() {

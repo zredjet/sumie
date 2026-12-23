@@ -460,12 +460,16 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let each = if item.single { 1 } else { len.max(1) };
         let mut from = 0usize;
         let mut tracks = 0u32;
-        // 右から左の字のある区切りは、描かずに断る（M6）
-        while from < len && found & marks::LATER_BIDI == 0 {
+        // 右から左の字と、`morx` の並べ替え・挿入のある区切りは、描かずに断る（M6）
+        const REFUSED: u32 = marks::LATER_BIDI | marks::LATER_REORDER;
+        while from < len && found & REFUSED == 0 {
             let to = from.saturating_add(each).min(len);
             let part = RunPart { from, to, keep };
             found |= self.shape_part(docs.variations, &way, plan, part, &mut tracks, &mut out.glyphs)?;
             from = to;
+        }
+        if found & REFUSED != 0 {
+            out.glyphs.truncate(glyphs_from);
         }
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let track = parts.trak.map_or(0.0, |d| aat::trak::tracking(d, Some(style.size)));
