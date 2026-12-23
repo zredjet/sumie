@@ -36,8 +36,8 @@ pub(crate) struct Layout<'a> {
     gdef: Gdef<'a>,
     tables: [Option<LayoutTable<'a>>; 2],
     kern: Option<&'a [u8]>,
-    /// [`Layout::places_marks`]
-    places_marks: bool,
+    /// 並びと交わる向きの `kern` の副表があるか
+    crosses: bool,
 }
 
 /// 結合の記号ではない字のうち、壊れた GDEF を見分けるのに見るもの：引用符・Ƃ・ː（長音の印）・༼（チベット文字のかっこ）（版に入る）。
@@ -63,9 +63,8 @@ impl<'a> Layout<'a> {
         }
         let tables = [Table::Gsub, Table::Gpos].map(|t| read(t).and_then(LayoutTable::read));
         let kern = read(Table::Kern).filter(|d| kern::is_open_type(d));
-        let mut out = Layout { gdef, tables, kern, places_marks: false };
-        out.places_marks = out.has(Side::Gpos) || kern.map_or(Ok(false), |d| kern::has_cross_stream(budget, d))?;
-        Ok(out)
+        let crosses = kern.map_or(Ok(false), |d| kern::has_cross_stream(budget, d))?;
+        Ok(Layout { gdef, tables, kern, crosses })
     }
 
     fn side_table(&self, side: Side) -> Option<LayoutTable<'a>> {
@@ -77,10 +76,11 @@ impl<'a> Layout<'a> {
         self.side_table(side).is_some()
     }
 
-    /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）を持つか。持たない書体では、もとの字が結合の記号なら、
-    /// GDEF の分類によらず送りを 0 にし、その分だけ左へずらす（[`gpos::Placing::drop_mark_advances`]）。
-    pub(crate) fn places_marks(&self) -> bool {
-        self.places_marks
+    /// 記号の位置を決めうる表（GPOS か、並びと交わる向きの `kern`）があるか。`gpos` は、この区切りで GPOS を当てるか（書体が持っていても、
+    /// H が当てないと決める区切りがある）。なければ、もとの字が結合の記号なら、GDEF の分類によらず送りを 0 にし、その分だけ左へずらす
+    /// （[`gpos::Placing::drop_mark_advances`]）。
+    pub(crate) fn places_marks(&self, gpos: bool) -> bool {
+        gpos && self.has(Side::Gpos) || self.crosses
     }
 
     /// 組む前の字形に、分類の旗を付ける（見えない字の旗を付けたあとに呼ぶ）。`combining` は、もとの字の記号の種類

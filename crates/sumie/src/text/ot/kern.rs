@@ -1,7 +1,9 @@
 //! OpenType の形の `kern` 表（版 0）：字形の組の間を詰める。Apple の形（版 1.0）は AAT の組版（K）が読む。
 //!
-//! 副表は形 0（組の表）と形 2（分類の表）だけ。横書きの副表を順に当てて足し、縦書きのものは当てない。「最小の値」「上書き」の旗は
-//! 見ずに足す（HarfBuzz と同じ）。
+//! 副表は形 0（組の表）・形 2（行と列の表）・形 3（行と列の、値の番号の表。OpenType の仕様にはないが、HarfBuzz は当てる）。横書きの副表を
+//! 順に当てて足し、縦書きのものは当てない。「最小の値」「上書き」の旗は見ずに足す（HarfBuzz と同じ）。形 1（状態機械）は当てない：HarfBuzz は
+//! 版 0 でも当てるが、仕様になく、手元の 1,676 書体にもない。
+//! 途中で切れた表でも、読める所を当てる（形 3 は、切れた副表だけを当てない。HarfBuzz は `kern` 表を丸ごと使わない）。
 //! 詰める量は 2 つに分け、前の字形の送りと、後ろの字形の送り・ずれに足す（HarfBuzz と同じ）。
 
 use super::Layout;
@@ -64,14 +66,15 @@ pub(super) fn has_cross_stream(budget: &Budget<'_>, d: &[u8]) -> Result<bool, Er
 /// `kern` 表を当てる。計画の feature `kern` の値が 0 の字は詰めない。1 歩は、副表 1 つに
 /// 入る・副表 1 つごとに字形 1 つを見る（組を引くのを含む。大きな表の探索の手間は別に払う）。
 ///
-/// 並びと交わる向きの副表が字形を動かしたら、`chain` を呼んで（1 度だけ）、まだ結びのない字形をすぐ前の字形に連ねる：ずれが、次の
-/// 字形にも残る。動かしたら真。GPOS の記号やつなぎの結びは残す（この重なりは、HarfBuzz と harfrust でも値が違う。手元の 1,331 書体に
-/// 交わる向きの副表はない）。
+/// 並びと交わる向きの副表は、`cross` のときだけ当てる。字形を動かしたら、`chain` を呼んで（1 度だけ）、どの字形もすぐ前の字形に
+/// 連ねる：ずれが、次の字形にも残る。動かしたら真。
+#[allow(clippy::too_many_arguments, reason = "表を当てる仕事の、読むものと書くもの")]
 pub(super) fn apply(
     budget: &Budget<'_>,
     steps: &mut Steps,
     layout: &Layout<'_>,
     (plan, ranges): (&Plan<'_>, &[FeatureRange]),
+    cross: bool,
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
     mut chain: impl FnMut() -> Result<(), Error>,
@@ -83,12 +86,12 @@ pub(super) fn apply(
         if !steps.take(budget, 1)? {
             break;
         }
-        if coverage & HORIZONTAL == 0 {
+        let across = coverage & CROSS_STREAM != 0;
+        if coverage & HORIZONTAL == 0 || across && !cross {
             continue;
         }
-        let cross = coverage & CROSS_STREAM != 0;
         if let Some(pairs) = Pairs::read(sub, coverage >> 8)
-            && run_subtable(budget, steps, layout, &pairs, cross, (wanted, ranges), glyphs, pos)?
+            && run_subtable(budget, steps, layout, &pairs, across, (wanted, ranges), glyphs, pos)?
             && !moved
         {
             moved = true;
@@ -149,8 +152,10 @@ fn run_subtable(
 enum Pairs<'a> {
     /// 形 0：組（2 つの字形の番号）の順に並ぶ、組と値
     Sorted(Records<'a>),
-    /// 形 2：左右の字形の分類の値（位置の形で書いてある）の和が、値の位置
+    /// 形 2：左右の字形の値の和が、副表の頭からの、組の値の位置。値の並びは `array` から
     Classes { d: &'a [u8], left: &'a [u8], right: &'a [u8], array: usize },
+    /// 形 3：字形ごとの左右の分類（1 バイトずつ。書いていない字形は 0）と、分類の組ごとの、値の番号
+    Indexed { values: Records<'a>, left: &'a [u8], right: &'a [u8], index: &'a [u8], columns: usize },
 }
 
 impl<'a> Pairs<'a> {
@@ -161,6 +166,16 @@ impl<'a> Pairs<'a> {
                 let part = |at: usize| tail(d, usize::from(u16_at(d, at)?));
                 Some(Pairs::Classes { d, left: part(8)?, right: part(10)?, array: usize::from(u16_at(d, 12)?) })
             }
+            3 => {
+                let glyphs = usize::from(u16_at(d, 6)?);
+                let count = |at: usize| d.get(at).map(|&n| usize::from(n));
+                let (own, rows, columns) = (count(8)?, count(9)?, count(10)?);
+                let values = Records::new(d, 12, own, 2);
+                // 途中で切れた副表は使わない
+                let (left, rest) = tail(d, own.checked_mul(2)?.checked_add(12)?)?.split_at_checked(glyphs)?;
+                let (right, rest) = rest.split_at_checked(glyphs)?;
+                Some(Pairs::Indexed { values, left, right, index: rest.get(..rows.checked_mul(columns)?)?, columns })
+            }
             _ => None,
         }
     }
@@ -169,8 +184,17 @@ impl<'a> Pairs<'a> {
         let found = match self {
             Pairs::Sorted(pairs) => sorted_pair(budget, pairs, u32::from(a.0) << 16 | u32::from(b.0))?,
             Pairs::Classes { d, left, right, array } => {
-                let at = class(left, a).zip(class(right, b)).map(|(l, r)| l.saturating_add(r));
-                at.filter(|at| at >= array).and_then(|at| i16_at(d, at))
+                class_pair(left, a).zip(class_pair(right, b)).and_then(|(l, r)| {
+                    // 値の並びの始めから数えて奇数の位置なら、1 つ前の値（HarfBuzz を動かした結果と同じ。AAT の `kern` の形 2 も）
+                    let from = l.checked_add(r)?.checked_sub(*array)?;
+                    i16_at(d, array.checked_add(from & !1)?)
+                })
+            }
+            Pairs::Indexed { values, left, right, index, columns } => {
+                let class = |d: &[u8], g: GlyphId| d.get(usize::from(g.0)).map_or(0, |&c| usize::from(c));
+                let (row, column) = (class(left, a), class(right, b));
+                let at = row.checked_mul(*columns).filter(|_| column < *columns).and_then(|at| at.checked_add(column));
+                at.and_then(|at| index.get(at)).and_then(|&k| i16_at(values.get(k.into())?, 0))
             }
         };
         Ok(found.unwrap_or(0))
@@ -183,10 +207,11 @@ fn sorted_pair(budget: &Budget<'_>, pairs: &Records<'_>, key: u32) -> Result<Opt
     Ok(i.and_then(|i| i16_at(pairs.get(i)?, 4)))
 }
 
-/// 形 2 の分類の表での、字形の値（表の範囲の外なら `None`）。
-fn class(d: &[u8], g: GlyphId) -> Option<usize> {
+/// 形 2 の片側の表での、字形の値。表の範囲の外の字形と、値が 1 の字形は `None`（その組は動かさない。HarfBuzz を動かした結果と同じ）。
+fn class_pair(d: &[u8], g: GlyphId) -> Option<usize> {
     let values = Records::new(d, 4, usize::from(u16_at(d, 2)?), 2);
-    u16_at(values.get(usize::from(g.0.checked_sub(u16_at(d, 0)?)?))?, 0).map(usize::from)
+    let value = u16_at(values.get(usize::from(g.0.checked_sub(u16_at(d, 0)?)?))?, 0)?;
+    (value != 1).then_some(usize::from(value))
 }
 
 #[cfg(test)]

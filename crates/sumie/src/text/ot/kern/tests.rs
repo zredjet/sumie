@@ -3,11 +3,14 @@
 
 use std::sync::Arc;
 
-use sumie_testkit::font_gen::ot::{Classes, KernPairs, KernSub, LayoutSpec, Spec, kern, lettered};
+use sumie_testkit::font_gen::ot::{
+    Classes, KernPairs, KernSub, LayoutSpec, Spec, kern, kern_indexed, kern_offsets, lettered,
+};
 
 use super::*;
 use crate::error::Stage;
 use crate::font::FaceNo;
+use crate::text::ot::gpos::Placing;
 use crate::text::ot::plan::{Ask, FontFeature};
 use crate::text::ot::tests::{CHARS, PLAIN, Try, classes, places, places_by};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Never};
@@ -57,6 +60,38 @@ fn repeated_pairs_stop_at_the_middle() {
     assert_eq!([1, 2, 3, 4].map(|n| many(3, n)), [10, 10, 20, 10]);
 }
 
+/// 形 2 の端：値の並びの始めから数えて奇数の位置は 1 つ前の値、左か右の値が 1 の組と、並びの外の組は動かさない（`hb-shape` で測った）。
+#[test]
+fn class_pairs_at_the_edges() {
+    let one = |left: u16, right: u16| {
+        let values = [-100, -200, -300, -400];
+        places_by(&spec(vec![(1, kern_offsets((1, &[left]), (2, &[right]), &values))]), "ab", ON)
+    };
+    let by = |v: i32| format!("1+{} 2+{}@{},0", 503 + v / 2, 506 + v / 2, v / 2);
+    assert_eq!([one(14, 2), one(18, 2), one(16, 0)], [by(-200), by(-400), by(-200)]);
+    assert_eq!([one(14, 3), one(2, 15), one(15, 0)], [by(-200), by(-200), by(-100)]);
+    let still = "1+503 2+506";
+    assert_eq!([one(14, 1), one(1, 15), one(1, 1), one(2, 3), one(13, 0)], [still; 5]);
+}
+
+/// 形 3：字形ごとの分類と、値の番号。書いていない字形は分類 0。数の外の分類・番号と、途中で切れた副表は動かさない。
+#[test]
+fn indexed_pairs() {
+    let at = |s: KernPairs, text: &str| places_by(&spec(vec![(1, s)]), text, ON);
+    let whole = || kern_indexed(&[0, 1, 2], &[0, 0, 1], &[20, -100, 60], 2, &[0, 2, 0, 1]);
+    assert_eq!(at(whole(), "ab"), "1+453 2+456@-50,0");
+    assert_eq!(at(whole(), "cb"), "3+539 2+536@30,0");
+    assert_eq!(at(whole(), "ca"), "3+519 1+513@10,0");
+    assert_eq!(at(whole(), "bb"), "2+506 2+506");
+    let missing = kern_indexed(&[0, 1, 0], &[0, 0, 2], &[20, -100], 2, &[0, 0, 0, 1]);
+    assert_eq!(at(missing, "ab"), "1+503 2+506");
+    let no_value = kern_indexed(&[0, 1, 0], &[0, 0, 1], &[20, -100], 2, &[0, 0, 0, 2]);
+    assert_eq!(at(no_value, "ab"), "1+503 2+506");
+    let KernPairs::Raw(form, mut body) = whole() else { panic!() };
+    body.pop();
+    assert_eq!(at(KernPairs::Raw(form, body), "ab"), "1+503 2+506");
+}
+
 /// 副表の値は足し合わせる（横の並びのものだけ。「最小の値」「上書き」の旗は見ない）。
 #[test]
 fn subtables_add_up() {
@@ -100,7 +135,7 @@ fn kerning_stops_when_the_steps_run_out() {
     let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));
     let run = |n: u64| {
         let (mut steps, mut pos) = (Steps::fixed(n), [GlyphPos::default(); 3]);
-        apply(&budget, &mut steps, &layout, (&plan, &[]), &glyphs, &mut pos, || Ok(())).unwrap();
+        apply(&budget, &mut steps, &layout, (&plan, &[]), true, &glyphs, &mut pos, || Ok(())).unwrap();
         (pos.map(|p| p.x_advance), steps.exhausted())
     };
     assert_eq!(
@@ -122,6 +157,36 @@ fn kerning_stops_when_the_steps_run_out() {
 fn cross_stream_shifts_the_rest() {
     let cross = spec(vec![(5, sorted(&[(1, 2, 30), (3, 1, -10)]))]);
     assert_eq!(places_by(&cross, "abca", ON), "1+503 2+506@0,30 3+509@0,30 1+503@0,20");
+}
+
+/// GPOS を当てる区切りでは、並びと交わる向きの副表を当てない（行に沿うものは当てる）。書体が GPOS を持っていても、その区切りで当てなければ当てる。
+#[test]
+fn cross_stream_needs_no_gpos() {
+    let subs = || vec![(1, sorted(&[(1, 2, 20)])), (5, sorted(&[(1, 2, 50)]))];
+    let by = |tag: [u8; 4]| Spec { gpos: Some(LayoutSpec::simple(&[(tag, vec![])], vec![])), ..spec(subs()) };
+    assert_eq!(places_by(&spec(subs()), "aba", ON), "1+513 2+516@10,50 1+503@0,50");
+    for tag in [*b"mark", *b"zzzz"] {
+        assert_eq!(places_by(&by(tag), "aba", ON), "1+513 2+516@10,0 1+503");
+    }
+    let layout_of = |spec: &Spec, gpos: bool| {
+        let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+        let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
+        let feature = FontFeature { tag: KERN, value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+        let ask = Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] };
+        let plan = Plan::new(&budget, &layout, &ask).unwrap();
+        let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));
+        let mut pos = [GlyphPos::default(); 3];
+        let mut placing = Placing::new(&budget, &glyphs, &mut pos).unwrap();
+        placing.kern(&budget, &mut Steps::new(3), &layout, &plan, &[], gpos).unwrap();
+        placing.finish(&budget).unwrap();
+        (pos.map(|p| p.y_offset), layout.places_marks(gpos))
+    };
+    assert_eq!(layout_of(&by(*b"zzzz"), true), ([0; 3], true));
+    assert_eq!(layout_of(&by(*b"zzzz"), false), ([0, 50, 50], true));
+    let along = Spec { kern: vec![(1, sorted(&[(1, 2, 20)]))], ..by(*b"zzzz") };
+    assert_eq!([true, false].map(|gpos| layout_of(&along, gpos).1), [true, false]);
 }
 
 /// 記号は組の間に入らない。

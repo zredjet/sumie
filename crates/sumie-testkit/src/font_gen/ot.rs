@@ -120,7 +120,7 @@ impl Cover {
     }
 }
 
-/// 分類の定義（字形の番号の順。`ranges` なら範囲の形）。
+/// 分類の定義（字形の番号の順。`ranges` か、わざと順を崩した一覧なら、範囲の形）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Classes {
     pub list: Vec<(u16, u16)>,
@@ -137,7 +137,7 @@ impl Classes {
     }
 
     pub fn build(&self) -> Vec<u8> {
-        if self.ranges || self.list.is_empty() {
+        if self.ranges || self.list.is_empty() || !self.list.is_sorted_by_key(|x| x.0) {
             let runs = runs(&self.list);
             let n = Node::new().u16(2).count(runs.len());
             return runs.iter().fold(n, |n, r| n.u16(r.0).u16(r.1).u16(r.2)).build();
@@ -551,6 +551,27 @@ pub enum KernPairs {
     Sorted(Vec<(u16, u16, i16)>),
     /// 形 2（左の分類・右の分類・行ごとの値。分類は 0 から）
     Classes(Classes, Classes, Vec<Vec<i16>>),
+    /// 形の番号と、副表の頭（6 バイト）から後ろのそのままのバイト列
+    Raw(u8, Vec<u8>),
+}
+
+/// `kern` の形 2 の中身：左の表・右の表（初めの字形と、そこから順に並ぶ値。値は、副表の頭からの位置の片割れ）・組の値（14 から並ぶ）。
+pub fn kern_offsets(left: (u16, &[u16]), right: (u16, &[u16]), values: &[i16]) -> KernPairs {
+    let at = |n: usize| u16::try_from(n).expect("位置");
+    let table = |t: (u16, &[u16])| t.1.iter().fold(Be::new().u16(t.0).u16(at(t.1.len())), |b, &v| b.u16(v)).0;
+    let (l, r) = (table(left), table(right));
+    let left_at = 14 + values.len() * 2;
+    let head = Be::new().u16(0).u16(at(left_at)).u16(at(left_at + l.len())).u16(14);
+    KernPairs::Raw(2, values.iter().fold(head, |b, &v| b.i16(v)).bytes(&l).bytes(&r).0)
+}
+
+/// `kern` の形 3 の中身：字形ごとの左右の分類（同じ長さ）・値・分類の組ごとの値の番号（`columns` ずつ）。
+pub fn kern_indexed(left: &[u8], right: &[u8], values: &[i16], columns: u8, index: &[u8]) -> KernPairs {
+    let small = |n: usize| u8::try_from(n).expect("数");
+    let rows = if columns == 0 { 0 } else { index.len() / usize::from(columns) };
+    let head = Be::new().u16(u16::try_from(left.len()).expect("数"));
+    let head = head.bytes(&[small(values.len()), small(rows), columns, 0]);
+    KernPairs::Raw(3, values.iter().fold(head, |b, &v| b.i16(v)).bytes(left).bytes(right).bytes(index).0)
 }
 
 /// `kern`（OpenType の形）の副表：旗（横書きなら 1）と組の値。
@@ -582,6 +603,7 @@ pub fn kern(subs: &[KernSub]) -> Vec<u8> {
                 let b = Be::new().u16(count(width)).u16(count(left_at)).u16(count(left_at + l.len())).u16(count(array));
                 (2, b.bytes(&values).bytes(&l).bytes(&r))
             }
+            KernPairs::Raw(form, body) => (u16::from(*form), Be::new().bytes(body)),
         };
         // 長さの欄は 2 バイト（大きな副表では桁が落ちる。実際の書体もそう書く）
         let length = (body.len() + 6) as u16;

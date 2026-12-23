@@ -117,7 +117,8 @@ impl<'g, 'b> Placing<'g, 'b> {
     }
 
     /// `kern` 表を当てる（GPOS のあと。GPOS に `kern` がないとき、H が呼ぶ）。計画が頭打ちを超えていれば当てない（GPOS に `kern` が
-    /// あるかを見終えていない）。
+    /// あるかを見終えていない）。並びと交わる向きの副表は、この区切りで GPOS を当てた（`gpos`）なら当てない（ADR-235 (4)）。書体の GPOS を
+    /// 当てない区切り（`hebr` の組のない書体のヘブライ文字など）は、[`Placing::place`] を呼ばずに、`gpos` を偽にする。
     pub(crate) fn kern(
         &mut self,
         budget: &Budget<'_>,
@@ -125,17 +126,18 @@ impl<'g, 'b> Placing<'g, 'b> {
         layout: &Layout<'_>,
         plan: &Plan<'_>,
         ranges: &[FeatureRange],
+        gpos: bool,
     ) -> Result<(), Error> {
         if plan.complex() {
             return Ok(());
         }
         let links = &mut self.links;
-        let moved = super::kern::apply(budget, steps, layout, (plan, ranges), self.glyphs, self.pos, || {
+        let cross = !(gpos && layout.has(Side::Gpos));
+        let moved = super::kern::apply(budget, steps, layout, (plan, ranges), cross, self.glyphs, self.pos, || {
+            // 交わる向きに動かすのは GPOS を当てないときだけなので、ほかの結びはない
             for (k, l) in links.as_mut_slice().iter_mut().enumerate() {
                 budget.spend(1)?;
-                if l.to == 0 {
-                    *l = Link { to: short(k), mark: false };
-                }
+                *l = Link { to: short(k), mark: false };
             }
             Ok(())
         })?;
