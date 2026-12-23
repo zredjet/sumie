@@ -6823,10 +6823,15 @@ pub struct TextCell {
     pub tail: bool,
     /// 縮めた大文字の区切りか
     pub small: bool,
-    /// ここで組みが切れるか（倍率が 1 でないときの直の親が替わる節の頭と、一部の U+200C）
+    /// ここで組みが切れるか（`x`・`y` を書いた字と、倍率が 1 でないときの直の親が替わる節の頭と、一部の U+200C）
     pub apart: bool,
-    /// 幅を切り上げる単位の倍率
+    /// 使った画面への倍率（幅を切り上げる単位）
     pub scale: f64,
+    /// 1 em の大きさ（ユーザー単位）と、画面の px のもの
+    pub size: f64,
+    pub px: f64,
+    /// 頭の字形の原点（回して伸ばしたあと）。字形がなければ、ない
+    pub glyph: Option<[f64; 2]>,
 }
 
 /// `chars` の頭から始まる `f` の合字：その字と、覆う字の数（あいだの U+200B と U+200D は飛ばす）。
@@ -6994,7 +6999,12 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
     };
     let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
     for (i, c) in laid.cells.as_slice().iter().enumerate() {
-        let Some(p) = laid.pieces.get(c.piece as usize) else { continue };
+        let (Some(p), Some(look)) = (laid.pieces.get(c.piece as usize), laid.runs.get(c.run as usize)) else {
+            continue;
+        };
+        let first = |g: &&crate::text::layout::PlacedGlyph| {
+            shaped.glyphs.get(g.glyph as usize).is_some_and(|s| s.cluster == c.chars.from)
+        };
         out(TextCell {
             chars: [c.chars.from, c.chars.to],
             from: c.from,
@@ -7008,8 +7018,11 @@ pub fn text_cells(fonts: &crate::FontSet, case: &TextCase<'_>, out: &mut dyn FnM
             last: p.cells.to == no(i).saturating_add(1),
             tail: shaped.glyphs.as_slice().iter().all(|g| g.cluster != c.chars.from),
             small: shaped.runs.get(c.run as usize).is_some_and(|r| r.marks & marks::SMALL != 0),
-            apart: chars.get(c.chars.from as usize).is_some_and(|c| c.apart),
-            scale: if case.precise { 1.0 } else { scale },
+            apart: chars.get(c.chars.from as usize).is_some_and(|c| c.placed || c.apart),
+            scale: look.scale,
+            size: look.size,
+            px: look.px,
+            glyph: laid.glyphs.as_slice().iter().find(first).map(|g| [g.x, g.y]),
         });
     }
     Ok(())
