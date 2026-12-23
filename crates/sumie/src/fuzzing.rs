@@ -4897,6 +4897,7 @@ fn run_aat(
     }
     // 対のカーニングが飛ばす記号は、GDEF に分類の表があれば、置き換えたあとの字形で決める
     for k in 0..if input.classes.is_empty() { 0 } else { buffer.rest() } {
+        budget.spend(cost::OP_STEP)?;
         if let Some(g) = buffer.ahead_mut(k) {
             let mark = input.classes.get(usize::from(classed(g).0)) == Some(&3);
             g.flags = g.flags & !AAT_MARK | if mark { AAT_MARK } else { 0 };

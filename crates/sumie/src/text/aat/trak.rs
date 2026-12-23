@@ -14,6 +14,8 @@ const DEFAULT_SIZE: f64 = 12.0;
 
 /// 横書きの字の間に足す量（書体の単位。端数を持つ。有限で、絶対値は 2¹⁵ を超えない）。`trak` を使うのは、`STAT` も持つ書体だけ（呼び手が確かめる）。`size` は SVG に書いた
 /// `font-size`。トラックは 0（ふつう）を使い、なければ、並びの中で 0 をはさむ 2 本の間を補う。
+///
+/// 手間は、短い並びを数回 2 分で探す決まった分だけなので、払わない（書体と大きさごとに 1 度呼ぶ。`text::aat::work` の決まった分に入る）。
 pub(crate) fn tracking(trak: &[u8], size: Option<f64>) -> f64 {
     let size = size.filter(|&s| s.is_finite() && s > 0.0).unwrap_or(DEFAULT_SIZE);
     amount(trak, size).unwrap_or(0.0)

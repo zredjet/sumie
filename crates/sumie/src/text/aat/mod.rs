@@ -85,6 +85,9 @@ const CROSS_STREAM: u32 = 0x4000_0000;
 /// 呼び手が足す）。歩数の持ち分が 1 つの区切りの全部の段に効くので、書体の中身に依らない。
 ///
 /// `chars` は、並べた字形の数で、歩数の持ち分（[`Steps::new`]）に渡すのと同じ数：書体にない合成済みの字を分けて並べるなら、分けたあとの数。
+///
+/// 確保の式は持たない：文字の見積もりは、木を作る前に実際に組んで数える（M5 の計画）ので、要るのは止まることの保証だけ。山は、置き換わった
+/// 字形の番号（65,536 個で頭打ち。約 200 KiB まで）と、字形の数に比例する並びの和。
 pub(crate) const fn work(chars: u64, features: u64) -> u64 {
     let share = chars.saturating_mul(STEPS_PER_CHAR).saturating_add(STEPS_BASE);
     let steps = share.saturating_mul(cost::SHAPE_STEP);

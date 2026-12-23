@@ -371,6 +371,27 @@ fn a_long_feat_stays_in_the_estimate() {
     assert!(r.stopped && room < 1024 * cost::OP_STEP, "{room}・{}", r.work);
 }
 
+/// feature を多く求め、歩数を使い切っても、手間は見積もりの式の内（写す分と、並べ替える分のどちらが欠けても超える）。
+#[test]
+fn many_features_stay_in_the_estimate() {
+    let stay = Machine {
+        classes: 5,
+        glyphs: vec![(1, 4)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![N, N]), (0, 0x4000, vec![N, 0])],
+    };
+    let table = only(1, contextual(&stay, &[lookup(6, &[(1, 1)], 2, ALL)], ALL));
+    let font = letters(ALL).table(b"morx", table).table(b"feat", feat(&[(1, 0, vec![0])])).build();
+    for n in [1u64, 128, 10_000] {
+        let features = vec![(*b"liga", 1); n as usize];
+        let r = shape(font.clone(), &AatInput { text: "A", features: &features, ..AatInput::default() }).0;
+        let room = work(1, n) - r.work;
+        // どちらの分も、それだけ低く見積もれば超える
+        assert!(r.stopped && (n < 10_000 || room < cost::stable_sort(n, 8).min(n * cost::AAT_FEATURE)), "{n}：{room}");
+    }
+}
+
 /// 歩数の数え方のうち、種の固定値に出ないもの：同じ番号への置き換えは、置き換わった字形に数えない・非文脈の副表の途中で
 /// 使い切っても止まる。
 #[test]
@@ -500,6 +521,14 @@ fn long_chains_are_linear() {
     assert!((36.0..37.0).contains(&each), "{each}");
 }
 
+/// 位置が 32 ビットを超えれば、端の値。
+#[test]
+fn offsets_stop_at_the_ends() {
+    let big = i32::MAX;
+    assert_eq!(resolved(&[NONE, 0], &[at(big, big, 0), at(0, big, 0)])[1].0, big);
+    assert_eq!(resolved(&[NONE, NONE, 0], &[at(big, 0, 0), at(big, 0, 0), at(0, 0, 0)])[2].0, i32::MIN);
+}
+
 /// 行から離れる動きの初めの副表で、前の結びは外れる。あとの結びは、その字形だけ引き継ぎを切る。
 #[test]
 fn cross_stream_and_attachments() {
@@ -518,6 +547,24 @@ fn a_later_cross_stream_value_replaces() {
     let cross = |p: &[_]| (CROSS_STREAM, kerx0(p));
     let font = letters(ALL).table(b"kerx", kerx(2, &[cross(&[(1, 2, 30)]), cross(&[(1, 2, 70), (2, 3, 5)])]));
     assert_eq!(line(font, "ABC"), "1=0@0,0 2=1@510,70 3=2@1030,75");
+}
+
+/// 字形をつなぎ直すのは、行から離れる動きの初めの副表だけ：行に戻した字形は、次の副表でも前の字形から離れたまま。
+#[test]
+fn only_the_first_cross_stream_links_the_line() {
+    let row: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let m = machine(6, &[(1, 4), (2, 5)], &[row, row], &[(0, 0, &[N]), (0, 0x8000, &[N]), (0, 0x8000, &[0])]);
+    // −32768 は行に戻す印
+    let back = || (1 | CROSS_STREAM, kerx1(&m, &[i16::MIN, 20, -1], ALL));
+    let pairs = || (CROSS_STREAM, kerx0(&[(3, 4, 7)]));
+    let run = |tables: &[(u32, Vec<u8>)]| line(letters(ALL).table(b"kerx", kerx(2, tables)), "CABCDA");
+    let want = "3=0@0,0 1=1@530,20 2=2@1040,0 3=3@1560,0 4=4@2090,7 1=5@2630,7";
+    assert_eq!([run(&[back(), pairs()]), run(&[pairs(), back()])], [want, want]);
+    // 副表が多くても、歩数の外の手間は、字形の数の分だけ
+    let many = kerx(2, &vec![(5 | CROSS_STREAM, vec![]); 3000]);
+    let r =
+        shape(letters(ALL).table(b"kerx", many).build(), &AatInput { text: &"A".repeat(400), ..AatInput::default() }).0;
+    assert!(r.work - r.steps * cost::SHAPE_STEP < 400 * cost::AAT_GLYPH, "{r:?}");
 }
 
 /// 行から離れる動きは、そこから後ろの字形に続く。
