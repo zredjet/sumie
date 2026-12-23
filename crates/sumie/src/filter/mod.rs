@@ -634,6 +634,12 @@ fn to_px(r: [f64; 4], m: &Transform) -> PixelBox {
     norm(to_px_raw(r, m))
 }
 
+/// ユーザー単位の矩形 2 つ（x0・y0・x1・y1。f32 に丸めて比べる）が重なるか（辺が触れるだけなら重ならない）。
+fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
+    let [a, b] = [a, b].map(|r| r.map(|v| v as f32));
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
 /// 箱を画素に直すとき、整数からこれだけまでのはみ出し（外への丸め）と不足（内への丸め）を整数とみる（画素。版に入る定数。Chrome 159
 /// の出力：領域・部分領域・タイルの折り返す矩形・照明の中身の箱のどれも、.0009 は整数、.0011 は次の画素。照明の中身の箱は
 /// .00095 と .00105 でも：ADR-215 (3)(イ)）。
@@ -1034,7 +1040,9 @@ pub(crate) fn geometry(
                 if w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() {
                     q.user = [x, y, x + w, y + h];
                     q.user_ok = 1;
-                    q.sub = meet(to_px(q.user, m), fr);
+                    // 部分領域と filter の領域がユーザー単位で交わらなければ、同じ画素に掛かっていても空（feTile のほか。M4 の共有の直し）
+                    let apart = p.kind != P_TILE && !overlaps(q.user, fr_user);
+                    q.sub = if apart { PixelBox::EMPTY } else { meet(to_px(q.user, m), fr) };
                 }
             }
             // 数：objectBoundingBox の primitiveUnits は箱の幅・高さを掛け、描く変形の拡大を掛ける（σ は大きさ、ずらしは符号つき）

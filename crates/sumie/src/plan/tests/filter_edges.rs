@@ -25,3 +25,32 @@ fn offsets_near_halves_match_chrome() {
     assert_eq!(near, ["exact-scaled", "digits"]);
     assert!(data::TIE.iter().all(|c| c.4 <= 1));
 }
+
+/// 部分領域が filter の領域とユーザー単位で交わらない（触れるだけも。f32 で比べる）プリミティブは、同じ画素に掛かっていても
+/// 何も出さない：塗るもの（feFlood・feTurbulence・照明・偏りのある feConvolveMatrix）も、中身を読むものも、x・y のどちらが離れていても。
+#[test]
+fn subregions_apart_from_the_region_match_chrome() {
+    let bad = check(data::APART);
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert_eq!(data::APART.len(), 24);
+    assert!(data::APART.iter().all(|c| c.4 == 0));
+}
+
+/// feTile だけは、部分領域がユーザー単位で交わらなくても空にしない（Chrome も領域の外まで敷く。領域で切るのは ADR-208 (6)(h)）。
+#[test]
+fn tiles_apart_from_the_region_still_paint() {
+    let doc = |fill: &str| {
+        super::filter_image::doc64(
+            "",
+            &format!(
+                "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"10.2\" y=\"6\" width=\"20.4\" height=\"24\" \
+                 color-interpolation-filters=\"sRGB\"><feOffset x=\"14\" y=\"8\" width=\"6\" height=\"6\"/>{fill}</filter>\
+                 <rect width=\"64\" height=\"40\" fill=\"#c30\" filter=\"url(#f)\"/>"
+            ),
+        )
+    };
+    let at = "x=\"30.6\" y=\"4\" width=\"20\" height=\"30\"";
+    let painted = |s: &str| super::filter_image::draw(s).0.chunks(4).filter(|p| p[3] != 0).count();
+    assert_eq!(painted(&doc(&format!("<feTile {at}/>"))), 24);
+    assert_eq!(painted(&doc(&format!("<feOffset {at}/>"))), 0);
+}
