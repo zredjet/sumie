@@ -1,6 +1,7 @@
 //! 組版の出力：L（位置）が読む、区切りごとの書体と字形の並び。木も計算した値も知らない。
 //!
-//! 画素の位置は、区切りの中の送りの和（i64）に「大きさ × [`ShapedRun::scale`] ÷ [`ShapedRun::em`]」を最後に 1 度だけ掛けて作る。
+//! 画素の位置は、区切りの中の送りの和（i64）に「1 em の大きさ ÷ [`ShapedRun::em`]」を最後に 1 度だけ掛けて作る。1 em の大きさは L が決める
+//! （`layout::RunLook::size`。文字の大きさ × [`ShapedRun::scale`] を、画面の px で切り捨てたり四捨五入したりしたもの）。
 
 use super::buffer::GlyphPos;
 use super::input::TextRange;
@@ -21,7 +22,7 @@ pub(crate) mod marks {
     pub(crate) const LATER_BIDI: u32 = 1 << 3;
     /// M6 で描くもの：`morx` の並べ替え・挿入が本当に起きた
     pub(crate) const LATER_REORDER: u32 = 1 << 4;
-    /// 警告：並べ替えの要るインド系の字がある（並べ替えずに描く）
+    /// 警告：並べ替えの要る文字の種類（[`super::super::item::COMPLEX`]）の字がある（並べ替えずに描く）
     pub(crate) const WARN_COMPLEX: u32 = 1 << 5;
     /// 警告：カラーの絵文字がある（色の絵は描かない）
     pub(crate) const WARN_EMOJI: u32 = 1 << 6;
@@ -74,7 +75,9 @@ pub(crate) struct RunGlyph {
     pub(crate) id: GlyphId,
     /// [`glyph_flags`] のビット
     pub(crate) flags: u16,
-    /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受ける）
+    /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受け、
+    /// `textLength` の配りと字の間の単位になる）。UAX #29 のまとまりとは少し違う（U+200C は自分の番号で始まるなど。
+    /// `text::normalize::Normalizer::put_cluster`）
     pub(crate) cluster: u32,
     /// 字形を作った字（同じく、もとの字の番号）
     pub(crate) source: u32,

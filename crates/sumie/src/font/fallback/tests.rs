@@ -719,6 +719,8 @@ fn remembered_lists_give_the_same_fonts() {
         face("Alpha", "Bold", 700, "ab"),
         face("Beta", "Light", 300, "b"),
         face("Beta", "Black", 900, "c漢"),
+        face("Beta", "Condensed", 300, "b").table(b"OS/2", os2(&Os2 { weight: 300, width: 3, ..Os2::default() })),
+        face("Alpha", "Italic", 400, "a"),
         face("Gamma", "Regular", 400, ""),
         face("Fall", "Regular", 500, "漢字"),
         face("Delta", "Regular", 400, "が"),

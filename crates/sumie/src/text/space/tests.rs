@@ -94,3 +94,11 @@ fn every_width_is_exact() {
     assert_eq!(advance(Width::Em(EM_PARTS), u16::MAX, 0, |_| Ok::<_, ()>(None)), Ok(65_535 * 720));
     assert!(advance(Width::Same, 1, i32::MAX, |_| Ok::<_, ()>(None)).unwrap() > 0);
 }
+
+/// em を 720 に分けるのは、割り切れないことのある幅だけ。
+#[test]
+fn halves_need_the_fine_unit() {
+    let half = advance(Width::Half, 1000, 333, |_| Ok::<_, ()>(None)).unwrap();
+    assert!(half % i64::from(EM_PARTS) != 0 && is_fine(Width::Half));
+    assert!(!is_fine(Width::Same) && !is_fine(Width::Digit) && !is_fine(Width::Period));
+}
