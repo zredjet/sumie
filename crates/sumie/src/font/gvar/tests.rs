@@ -247,3 +247,14 @@ fn packed_numbers() {
     }
     assert_eq!((v.next(), v.at), (None, d.len()));
 }
+
+/// 組の頭の、決まりのないビット（0x1000）は、頂点の番号に混ぜない。
+#[test]
+fn the_reserved_tuple_bit_is_ignored() {
+    let plain = glyph_variations(None, &[Tuple::some(&[], &[(0, 9, 0)])]);
+    let mut flagged = plain.clone();
+    flagged[6] |= 0x10;
+    let read = |d: &[u8]| moved(d, D, &[(0.0, 0.0), (9.0, 0.0)], &[2]);
+    assert_eq!(read(&plain).1[0].0, 9.0);
+    assert_eq!(read(&flagged), read(&plain));
+}

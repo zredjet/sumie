@@ -239,3 +239,53 @@ fn pays_by_the_counts() {
     let set = |k: usize| counted(&axes(5), &FontSpec { variations: &list[..k], ..PLAIN }).1;
     assert_eq!(set(3) - set(1), 2 * 5 * cost::OP_STEP);
 }
+
+/// 指定の数は、四捨五入して 16.16 にする。
+#[test]
+fn settings_are_rounded() {
+    let f = font(&[(b"ital", [0.0, 0.0, 1.0])]);
+    let of = |v: f64| {
+        let list = [AxisValue { axis: Tag(*b"ital"), pad: [0; 4], value: v / 65_536.0 }];
+        read(&f, &FontSpec { variations: &list, ..PLAIN })[0] * 65_536.0
+    };
+    assert_eq!([of(100.4), of(100.6)], [100.0, 101.0]);
+}
+
+/// 同じ名前の軸が 2 つあれば、`font-variation-settings` は両方に当たる。
+#[test]
+fn settings_reach_every_axis_of_the_name() {
+    let f = font(&[(b"GRAD", [0.0, 0.0, 9.0]), (b"GRAD", [0.0, 1.0, 5.0])]);
+    let list = [AxisValue { axis: Tag(*b"GRAD"), pad: [0; 4], value: 8.0 }];
+    assert_eq!(read(&f, &FontSpec { variations: &list, ..PLAIN }), [8.0, 5.0]);
+}
+
+/// 目盛りの違う書体では、登録していない軸と `font-optical-sizing: none` の `opsz` も、選んだ段の値。
+#[test]
+fn other_axes_follow_the_step() {
+    let axes = [
+        (*b"wght", [0.5, 1.0, 9.9].map(fixed)),
+        (*b"opsz", [8.0, 14.0, 144.0].map(fixed)),
+        (*b"GRAD", [0.0, 0.0, 9.0].map(fixed)),
+    ];
+    let f = FontBuilder::new(1000, &[(500, 0)])
+        .table(b"fvar", fvar(&axes, &[(300, vec![fixed(3.0), fixed(30.0), fixed(7.0)])]))
+        .table(b"name", name(&[en(300, "Bold")]));
+    assert_eq!(read(&f, &FontSpec { optical: false, ..PLAIN }), [3.0, 30.0, 7.0]);
+    assert_eq!(read(&f, &PLAIN), [3.0, 16.0, 7.0]);
+}
+
+/// ちょうど 100% を求めて 100% の段がなければ、狭い方から探す（CSS Fonts）。
+#[test]
+fn normal_width_prefers_the_narrow_step() {
+    let f = stepped(&[en(301, "Extended"), en(302, "Condensed")]);
+    assert_eq!(read(&f, &PLAIN)[0], 1.0 + 2.0 / 8.0);
+}
+
+/// Unicode（platform 0）の名前は、符号の番号に依らず読む。
+#[test]
+fn unicode_names_of_any_encoding() {
+    let pick = |encoding: u16| {
+        read(&stepped(&[(0, encoding, 0, 303, utf16("Bold"))]), &FontSpec { weight: 700.0, ..PLAIN })[0]
+    };
+    assert_eq!([0, 1, 3, 4].map(pick), [1.0 + 3.0 / 8.0; 4]);
+}

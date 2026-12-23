@@ -306,3 +306,88 @@ fn interrupted_calls_leave_the_tables_whole() {
     });
     assert!(stopped > 300, "{stopped}");
 }
+
+/// `f` の書体に、太さ `first` の番号を作ったあと、`last` の番号と、それを引く手間。
+fn located(f: FontBuilder, first: &[f64], last: f64) -> (u32, u64) {
+    with(&[f], |b, set, vars| {
+        let face = set.face(FaceNo(0)).unwrap();
+        for &w in first {
+            vars.locate(FaceNo(0), face, &weight(w)).unwrap();
+        }
+        let before = b.work();
+        let no = vars.locate(FaceNo(0), face, &weight(last)).unwrap();
+        (no.0, b.work() - before)
+    })
+}
+
+/// 番号を引く手間：軸のない書体は 1 歩で 0 番。組があれば、木の分かれ目ごとと、鍵の語ごと。
+#[test]
+fn pays_for_the_numbers() {
+    assert_eq!(located(FontBuilder::new(1000, &[(500, 0)]), &[], 900.0), (0, cost::OP_STEP));
+    let base = located(light_to_black(), &[400.0], 400.0).1;
+    // 組が 1 つ：分かれ目はなく、鍵の 2 語（書体と座標）を比べる
+    assert_eq!(located(light_to_black(), &[900.0], 900.0), (1, base + 2 * cost::OP_STEP));
+    // 900 は 0x4000、650 は 0x2000、525 は 0x1000：上のビットから分かれる
+    let deep = |w| located(light_to_black(), &[900.0, 650.0, 525.0], w).1 - base - 2 * cost::OP_STEP;
+    assert_eq!([900.0, 650.0, 525.0].map(deep), [1, 2, 2].map(|n| n * cost::SEARCH_STEP));
+    // 新しい組を挟む所まで下りる分：900・650 のあとの 525 は分かれ目 1 つの下、650・525 のあとの 900 は根の上に入る
+    let under = located(light_to_black(), &[900.0, 650.0], 525.0).1;
+    assert_eq!(under - located(light_to_black(), &[650.0, 525.0], 900.0).1, cost::SEARCH_STEP);
+}
+
+/// 送りの口は 1 歩から。高さは、4 つの名前のそれぞれを二分探索で探す（記録がなくても、見終わるまでの歩数を払う）。
+#[test]
+fn pays_for_advances_and_heights() {
+    with(&[light_to_black()], |b, set, vars| {
+        let face = set.face(FaceNo(0)).unwrap();
+        let before = b.work();
+        vars.glyph_advance(face, CoordsNo(0), GlyphId(0)).unwrap();
+        assert_eq!(b.work() - before, cost::OP_STEP);
+    });
+    let none = located(light_to_black(), &[], 900.0).1;
+    let empty = located(light_to_black().table(b"MVAR", mvar_records(&store(), &[])), &[], 900.0).1;
+    assert!(empty - none >= 4 * 16 * cost::SEARCH_STEP + cost::VAR_AXIS, "{}", empty - none);
+}
+
+/// 版の違う `MVAR`・`HVAR` と、記録の大きさが 8 バイトに満たない `MVAR` は、ないのと同じ。項が 0 個の写しも、ないのと同じ。
+#[test]
+fn heads_of_other_versions() {
+    let ascent = |at: usize, v: u8| {
+        let mut d = mvar_records(&store(), &[(b"hasc", 0, 0)]);
+        d[at] = v;
+        with(&[light_to_black().table(b"MVAR", d)], |_, set, vars| {
+            let face = set.face(FaceNo(0)).unwrap();
+            let no = vars.locate(FaceNo(0), face, &weight(900.0)).unwrap();
+            vars.heights(face, no).ascent - vars.heights(face, CoordsNo(0)).ascent
+        })
+    };
+    assert_ne!(ascent(1, 1), 0);
+    assert_eq!([ascent(1, 2), ascent(7, 6)], [0, 0]);
+
+    let mut d = hvar(&store());
+    d[1] = 2;
+    assert_eq!(advances(&light_to_black().table(b"HVAR", d), 900.0), [Some(500), Some(600), None]);
+    let empty = light_to_black().table(b"HVAR", hvar_mapped(&store(), &index_map(0, 1, 1, &[])));
+    assert_eq!(advances(&empty, 900.0), advances(&light_to_black().table(b"HVAR", hvar(&store())), 900.0));
+}
+
+/// 送りを `gvar` から読む置き場は使い回す：2 度目からは確保の手間がなく、同じ手間になる。
+#[test]
+fn the_room_for_advances_is_reused() {
+    let square = simple(&[&[(0, 0, true), (9, 0, true), (9, 9, true)]]);
+    let data = [glyph_variations(None, &[Tuple::some(&[D], &[(4, 50, 0)])]), vec![]];
+    let f = light_to_black().with_glyf(&[square, vec![]], true).table(b"gvar", gvar(1, &[], &data, true));
+    with(&[f], |b, set, vars| {
+        let face = set.face(FaceNo(0)).unwrap();
+        let no = vars.locate(FaceNo(0), face, &weight(900.0)).unwrap();
+        let mut read = || {
+            let (work, bytes) = (b.work(), b.bytes());
+            assert_eq!(vars.glyph_advance(face, no, GlyphId(0)).unwrap(), Some(550));
+            (b.work() - work, b.bytes() - bytes)
+        };
+        let [first, second, third] = [read(), read(), read()];
+        // 手間の半分より多くが、初めの確保の 0 埋め
+        assert!(second.0 * 2 < first.0 && first.1 > 0, "{first:?} {second:?}");
+        assert_eq!((second.1, third), (0, second));
+    });
+}
