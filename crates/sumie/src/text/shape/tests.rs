@@ -45,6 +45,11 @@ fn with<T>(doc: &Doc, set: &FontSet, f: impl FnOnce(&ShapedText<'_>) -> T) -> T 
     // 覚えのある組み手で、もう 1 度組んでも同じ
     let again = shaper.shape_text(&mut docs, &doc.input()).unwrap();
     assert_eq!(again.glyphs.as_slice(), out.glyphs.as_slice());
+    // 覚えを区切りごとに捨てる組み手とも同じ
+    let mut fresh = Shaper::new(&b, set);
+    fresh.forget_always();
+    let fresh = fresh.shape_text(&mut docs, &doc.input()).unwrap();
+    assert_eq!(fresh.glyphs.as_slice(), out.glyphs.as_slice());
     f(&out)
 }
 
@@ -1270,6 +1275,60 @@ fn axis_values_are_the_compared_ones() {
     assert_eq!(coords(b"opsz", true), [1, 2, 3]);
     assert_eq!(coords(b"opsz", false), [0, 0, 0]);
     assert_eq!(coords(b"XXXX", true), [0, 0, 0]);
+}
+
+/// 同じ書体で 1 つの値だけが違う隣どうしが、どちらの順でも、1 つで組んだときと同じ形になる（覚えの鍵に、その値が入っている）。
+#[test]
+fn neighbours_that_differ_in_one_value_keep_their_own_shape() {
+    use sumie_testkit::font_gen::{VarData, fvar, hvar, var_store};
+    // トルコ語だけ、a を b にする。結合の記号は箱から置く。大きさの軸と `trak` で送りが変わる
+    let mut gsub = LayoutSpec::simple(&[(*b"locl", vec![0])], vec![singles(&[(1, 2)])]);
+    gsub.scripts[0].langs = vec![(*b"TRK ", gsub.scripts[0].default.take().unwrap())];
+    let region = vec![[0, 1 << 14, 1 << 14]];
+    let data = VarData { regions: vec![0], words: 1, long: false, rows: vec![vec![200]; 8] };
+    let track = Track { sizes: vec![12 << 16, 48 << 16], tracks: vec![(0, vec![-30, -60])] };
+    let font = boxes(
+        "ab\u{301}、A",
+        &[Some([100, 0, 500, 500]), Some([0, 0, 300, 700]), Some([0, 560, 100, 700]), Some([0, 0, 497, 100])],
+    )
+    .table(b"fvar", fvar(&[(*b"opsz", [16 << 16, 16 << 16, 48 << 16])], &[]))
+    .table(b"HVAR", hvar(&var_store(1, &[region], &[data])))
+    .table(b"trak", aat::trak(Some(&track), None))
+    .table(b"STAT", stat());
+    let set = font_set(&[Spec { gsub: Some(gsub), ..Spec::default() }.tables(font)]);
+    let ways: [(&str, fn(&mut TextStyle)); 9] = [
+        ("", |s| s.size = 32.0),
+        ("tr", |s| s.size = 32.0),
+        ("", |s| (s.size, s.optical) = (32.0, false)),
+        ("", |s| s.size = 48.0),
+        ("", |s| (s.size, s.weight) = (32.0, 700.0)),
+        ("", |s| (s.size, s.posture) = (32.0, Posture::Italic)),
+        ("", |s| (s.size, s.posture, s.synth_style) = (32.0, Posture::Italic, false)),
+        ("", |s| (s.size, s.caps) = (32.0, CapsVariant::SmallCaps)),
+        ("", |s| (s.size, s.adjust_metric, s.adjust) = (32.0, AdjustMetric::ExHeight, 1.0)),
+    ];
+    let shapes = |order: &[usize]| {
+        let mut doc = Doc::default();
+        for &k in order {
+            let s = doc.style(&["Main"], ways[k].0, ways[k].1);
+            doc.text(s, "|a\u{301}a、");
+        }
+        with(&doc, &set, |out| {
+            let run = |r: &ShapedRun| {
+                let own = r.glyphs.of(out.glyphs.as_slice()).iter().map(|g| (g.id, g.pos, g.flags, g.tracks));
+                (r.scale, r.track, r.marks, own.collect::<Vec<_>>())
+            };
+            out.runs.as_slice().iter().map(run).collect::<Vec<_>>()
+        })
+    };
+    let alone: Vec<_> = (0..ways.len()).map(|k| shapes(&[k])).collect();
+    for a in 0..ways.len() {
+        for b in (0..ways.len()).filter(|&b| b != a) {
+            // 合成を断った斜体は、立った字と同じ形
+            assert_eq!(alone[a] == alone[b], [a, b] == [0, 6] || [a, b] == [6, 0], "{a} {b}");
+            assert_eq!(shapes(&[a, b, a]), [&*alone[a], &*alone[b], &*alone[a]].concat(), "{a} {b}");
+        }
+    }
 }
 
 /// `kern` の値は下の 8 桁だけを見る：256 は切ったのと同じ（`hb-shape` 15.2.0。`kern` 表・`kerx`・`GPOS` とも）。
