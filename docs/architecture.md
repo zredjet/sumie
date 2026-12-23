@@ -961,9 +961,12 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
   - M6 で縦書き（vhea・vmtx・VORG）。可変フォントは fvar・gvar・avar・HVAR・MVAR（M5。ADR-219 (1)）
 - 組版の方式の選び方（HarfBuzz・harfrust と同じ。M5 で resvg の描いた結果と照らして確定する。ADR-36）：
   - 置き換え：横書きは `morx` があれば AAT（GSUB があっても）、なければ GSUB。縦書きは GSUB があれば GSUB
-  - 位置（2 段。ADR-42）：(1) `kerx` があれば `kerx`（GSUB と GPOS の両方を当てるときを除く）、なければ GPOS (2) (1) で `kerx` を
-    当てず、かつ GPOS を当てないか GPOS に `kern` の feature がないなら、`kerx` があれば `kerx`、なければ `kern` 表（OpenType の
-    形か Apple の形）。ただし (2) は、文字の種類の組版の規則が後ろ盾の位置合わせを許すときだけ（アラビア文字などでは当てない）
+  - 位置（2 段。ADR-42・ADR-235）：(1) `kerx` があれば `kerx`（GSUB と GPOS の両方を当てるときを除く）、なければ GPOS (2) (1) で
+    `kerx` を当てず、かつ GPOS を当てないか、その区切りの文字の種類と言語で選んだ GPOS の feature の組に `kern` がないなら、`kerx` が
+    あれば `kerx`、なければ `kern` 表（OpenType の形か Apple の形）。Arial の GPOS はヘブライ文字の組にだけ `kern` がないので、ヘブライ文字の
+    区切りの中の数字は `kern` 表で詰まる。GPOS を当てたあとの `kerx` と Apple の `kern` は、行に沿う対の副表だけ。`kern` 表は（`kerx` は
+    違う）、文字の種類の組版の規則が許すときだけ：タイ・ラオ・クメール・ミャンマー・チベット・モンゴル・インド系の文字では当てず、ラテン・
+    ギリシャ・キリル・漢字・かな・ハングル・アラビア・ヘブライなどでは当てる
   - `font-kerning: none` は `kern` の feature と、`kerx`・`kern` 表の、対と状態機械のカーニングを当てない（`kerx` の形 4 の結びと、行から
     離れる形 1 は残る。§7.2 の K）
   - `trak`：方式と別に、`trak` と `STAT` の両方を持つ書体だけに当てる
@@ -1141,7 +1144,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 
 - O（OpenType の組版）：まだ
 
-- K（AAT の組版）：`text::aat`。使い方と段の順は `aat/mod.rs` の頭に書く。仕様（Apple の TrueType Reference Manual）が言わない所は、harfrust・
+- K（AAT の組版。ADR-234）：`text::aat`。使い方と段の順は `aat/mod.rs` の頭に書く。仕様（Apple の TrueType Reference Manual）が言わない所は、harfrust・
   HarfBuzz・CoreText に小さな書体を組ませた出力で決めた。harfrust と HarfBuzz が食い違う所は、Chrome の中にある HarfBuzz に合わせる
   - `morx` の文脈・合字・非文脈の副表を当てる。並べ替えと挿入（M6）は、本当に字形が動く所があるときだけ印を返す（動かなければ組める）。
     縦だけの副表・知らない種類・読めない副表は飛ばす。表の版 0 は読まない
