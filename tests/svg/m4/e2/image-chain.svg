@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160">
+<!-- linearRGB（既定）の url の filter に CSS の関数が続く形。feImage と feFlood で終わる filter の結果は sRGB。列：要素の feImage・data: の feImage・feImage → feOffset・feFlood・url が 2 つで後ろが feImage で終わる、行：invert・contrast・grayscale と brightness・drop-shadow -->
+<defs><g id="pic"><rect x="12" y="8" width="8" height="8" fill="rgb(200,60,40)"/><rect x="20" y="8" width="8" height="8" fill="rgb(60,120,210)"/><rect x="28" y="8" width="8" height="8" fill="rgb(240,200,90)"/><rect x="36" y="8" width="8" height="8" fill="rgb(40,150,90)"/><rect x="44" y="8" width="8" height="8" fill="rgb(150,80,190)"/><rect x="12" y="16" width="8" height="8" fill="rgb(240,200,90)"/><rect x="20" y="16" width="8" height="8" fill="rgb(40,150,90)"/><rect x="28" y="16" width="8" height="8" fill="rgb(150,80,190)"/><rect x="36" y="16" width="8" height="8" fill="rgb(230,230,230)"/><rect x="44" y="16" width="8" height="8" fill="rgb(200,60,40)"/><rect x="12" y="24" width="8" height="8" fill="rgb(150,80,190)"/><rect x="20" y="24" width="8" height="8" fill="rgb(230,230,230)"/><rect x="28" y="24" width="8" height="8" fill="rgb(200,60,40)"/><rect x="36" y="24" width="8" height="8" fill="rgb(60,120,210)"/><rect x="44" y="24" width="8" height="8" fill="rgb(240,200,90)"/></g>
+<filter id="el" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feImage href="#pic"/></filter>
+<filter id="data" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feImage x="12" y="8" width="40" height="24" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAYCAYAAACIhL/AAAAAV0lEQVR4nGM4YaPxHx+2qbiEF384EYUXa0zDj6cF7MOLGUYdOOrAUQeOOpDGDqS1Bc+ePcOLCQXQqANHHTjqwFEH0tqBtLaA0oJ+1IGjDhx14KgDaexAAGj6DldGmb0SAAAAAElFTkSuQmCC"/></filter>
+<filter id="off" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feImage href="#pic"/><feOffset dx="0"/></filter>
+<filter id="flood" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feFlood flood-color="#4a90d9" x="12" y="8" width="40" height="24"/></filter>
+<filter id="last" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="40"><feColorMatrix type="saturate" values=".5"/><feImage href="#pic"/></filter></defs>
+<g transform="translate(0 0)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#el) invert(1)"/></g>
+<g transform="translate(64 0)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#data) invert(1)"/></g>
+<g transform="translate(128 0)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) invert(1)"/></g>
+<g transform="translate(192 0)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#flood) invert(1)"/></g>
+<g transform="translate(256 0)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) url(#last) invert(1)"/></g>
+<g transform="translate(0 40)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#el) contrast(1.6)"/></g>
+<g transform="translate(64 40)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#data) contrast(1.6)"/></g>
+<g transform="translate(128 40)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) contrast(1.6)"/></g>
+<g transform="translate(192 40)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#flood) contrast(1.6)"/></g>
+<g transform="translate(256 40)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) url(#last) contrast(1.6)"/></g>
+<g transform="translate(0 80)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#el) grayscale(.6) brightness(1.2)"/></g>
+<g transform="translate(64 80)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#data) grayscale(.6) brightness(1.2)"/></g>
+<g transform="translate(128 80)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) grayscale(.6) brightness(1.2)"/></g>
+<g transform="translate(192 80)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#flood) grayscale(.6) brightness(1.2)"/></g>
+<g transform="translate(256 80)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) url(#last) grayscale(.6) brightness(1.2)"/></g>
+<g transform="translate(0 120)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#el) drop-shadow(6px 5px 0 #0008)"/></g>
+<g transform="translate(64 120)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#data) drop-shadow(6px 5px 0 #0008)"/></g>
+<g transform="translate(128 120)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) drop-shadow(6px 5px 0 #0008)"/></g>
+<g transform="translate(192 120)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#flood) drop-shadow(6px 5px 0 #0008)"/></g>
+<g transform="translate(256 120)"><rect width="64" height="40" fill="#eee"/><rect x="4" y="4" width="20" height="20" fill="#26c" filter="url(#off) url(#last) drop-shadow(6px 5px 0 #0008)"/></g>
+</svg>

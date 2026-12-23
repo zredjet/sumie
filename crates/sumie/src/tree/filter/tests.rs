@@ -351,6 +351,25 @@ fn flat_boxes_keep_their_place() {
     }
 }
 
+/// 結果の空間は最後のプリミティブの空間。feFlood と feImage で終われば、書いた空間に依らず sRGB（続く CSS の関数の空間になる）。
+#[test]
+fn image_and_flood_results_are_srgb() {
+    for (body, want) in [
+        ("<feImage href=\"#x\"/>", 0),
+        ("<feOffset/><feImage href=\"#x\"/>", 0),
+        ("<feFlood/>", 0),
+        ("<feImage href=\"#x\"/><feOffset/>", 1),
+        ("<feImage href=\"#x\"/><feMerge><feMergeNode/></feMerge>", 1),
+        ("<feTurbulence/>", 1),
+        ("<feOffset/>", 1),
+        ("<feOffset color-interpolation-filters=\"sRGB\"/>", 0),
+        ("", 0),
+    ] {
+        let g = gathered(&format!("<g id=\"x\"/><filter id=\"f\">{body}</filter>{R}"));
+        assert_eq!(result_space(g.def("f"), &g.prims), want, "{body}");
+    }
+}
+
 #[test]
 fn flood_colors() {
     let g = gathered(&format!(

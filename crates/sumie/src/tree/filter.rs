@@ -174,9 +174,9 @@ fn last_prim<'a>(d: &FilterDef, prims: &'a [Prim]) -> Option<&'a Prim> {
     d.prims[1].checked_sub(1).and_then(|l| prims.get(d.prims[0].saturating_add(l) as usize))
 }
 
-/// filter の要素の型紙 `d` の結果の空間（最後のプリミティブの空間。feFlood は sRGB。ADR-207 (17)）。
+/// filter の要素の型紙 `d` の結果の空間（最後のプリミティブの空間。feFlood と feImage は sRGB。ADR-207 (17)・ADR-248 (2)）。
 pub(crate) fn result_space(d: &FilterDef, prims: &[Prim]) -> u8 {
-    last_prim(d, prims).map_or(0, |p| if p.kind == P_FLOOD { 0 } else { p.linear })
+    last_prim(d, prims).map_or(0, |p| if matches!(p.kind, P_FLOOD | P_IMAGE) { 0 } else { p.linear })
 }
 
 /// filter のプリミティブ。
