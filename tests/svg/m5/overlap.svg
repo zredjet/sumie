@@ -1,8 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="180" font-family="Noto Sans" font-size="45.5" font-weight="bold" fill="#fc0" stroke="#36c" stroke-width="3">
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="350" font-family="Noto Sans" font-size="45.5" font-weight="bold" fill="#fc0" stroke="#36c" stroke-width="3">
   <text x="10" y="50" letter-spacing="-9">ABCDEF</text>
   <text x="210" y="50" letter-spacing="-9">AB<tspan>CD</tspan>EF</text>
   <text x="10 34 58" y="108">ABCDEF</text>
   <text x="210" y="108" dx="0 -9 -9 -9 -9 -9">ABCDEF</text>
   <text x="10" y="164" letter-spacing="-9" paint-order="stroke">AB<tspan>CD</tspan>EF</text>
   <text x="210" y="164" letter-spacing="-9" rotate="8">ABCDEF</text>
+  <text x="10" y="220" letter-spacing="-9">AB<tspan/>CD<a>EF</a></text>
+  <text x="210" y="220" letter-spacing="-9" dy="0 0 4 0 -4">ABCDEF</text>
+  <text x="10" y="276" textLength="150">ABCDEF</text>
+  <text x="210" y="276" letter-spacing="-14">ABロロCD</text>
+  <text x="10" y="332" letter-spacing="-9" font-family="Roboto Flex" font-variant="small-caps">AbCdEf</text>
 </svg>

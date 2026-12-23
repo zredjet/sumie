@@ -4,7 +4,7 @@
   <text x="10" y="60">0123456789 <tspan style="font-variant-numeric:oldstyle-nums">0123456789</tspan></text>
   <text x="10" y="90"><tspan style="font-variant-numeric:proportional-nums">1111 77</tspan> <tspan style="font-variant-numeric:slashed-zero">1000</tspan> <tspan style="font-variant-numeric:diagonal-fractions">1/2 13/64</tspan> <tspan style="font-variant-numeric:ordinal">1a 2o</tspan></text>
   <text x="10" y="120">H<tspan style="font-variant-position:sub">2</tspan>O x<tspan style="font-variant-position:super">2</tspan> <tspan style="font-variant-position:super">abc</tspan></text>
-  <text x="10" y="150">office <tspan style="font-variant-ligatures:none">office</tspan> <tspan style="font-variant-ligatures:no-common-ligatures">office</tspan> <tspan style="font-variant:none">office</tspan></text>
+  <text x="10" y="150" font-family="Noto Serif">office <tspan style="font-variant-ligatures:none">office</tspan> <tspan style="font-variant-ligatures:no-common-ligatures">office</tspan> <tspan style="font-variant:none">office</tspan></text>
   <text x="10" y="180" style="font-variant:small-caps oldstyle-nums">Both in One 123</text>
   <text x="200" y="180" style="font:small-caps 22.5px 'Noto Serif'">In The Font</text>
   <text x="10" y="210" style="font-variant-caps:unicase">Unicase</text>

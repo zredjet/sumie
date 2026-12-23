@@ -2,7 +2,7 @@
   <text x="10" y="30">AVATo Ty <tspan style="font-kerning:none">AVATo Ty</tspan> <tspan style="font-kerning:normal">AVATo Ty</tspan></text>
   <text x="10" y="60" style="font-feature-settings:'smcp'">smcp <tspan style="font-feature-settings:normal">normal</tspan></text>
   <text x="200" y="60" style="font-feature-settings:'onum' 1">onum 1230 <tspan style="font-feature-settings:'zero' on">zero 100</tspan></text>
-  <text x="10" y="90" style="font-feature-settings:'liga' 0">office <tspan style="font-feature-settings:'kern' off">AVATo Ty</tspan></text>
+  <text x="10" y="90" style="font-feature-settings:'liga' 0"><tspan font-family="Noto Serif">office</tspan> <tspan style="font-feature-settings:'kern' off">AVATo Ty</tspan></text>
   <text x="200" y="90" style="font-feature-settings:'aalt' 2">aalt 2: agl1</text>
   <text x="10" y="120" style="font-feature-settings:'ss01'">ss01 IÏ <tspan style="font-feature-settings:'cv02' 1">cv02 agl</tspan></text>
   <text x="200" y="120" style="font-feature-settings:'zzzz',bad">bad: agl1</text>

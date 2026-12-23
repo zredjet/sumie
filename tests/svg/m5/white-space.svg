@@ -8,7 +8,7 @@
   <text x="10" y="145" xml:space="preserve">out  <tspan xml:space="default">  in   it  </tspan>  out</text>
   <text x="10" y="175" style="white-space:pre">  white   space  pre</text>
   <text x="10" y="205" xml:space="preserve" style="white-space:normal">  css   wins   here</text>
-  <text x="10" y="235" style="white-space-collapse:preserve">  white   space-collapse</text>
+  <text x="10" y="235" xml:space="default" style="white-space-collapse:preserve">  white   space-collapse</text>
   <text x="10" y="265">
     <tspan x="10">lines</tspan>
     <tspan x="100">of tspans</tspan>
