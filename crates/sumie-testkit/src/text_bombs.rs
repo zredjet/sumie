@@ -160,7 +160,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-tspans-1000",
         "64×64・1 字の tspan × 1,000（同じ試験の形）",
         Draw,
-        "tspan ごとの塗りの区切りの決まった手間。組版の区切りは、値がどれも同じなので 1 つ（ADR-227 (4)）。数えた手間で見る（全部を切っても上限の約 2% で描ける）",
+        "tspan ごとの塗りの区切りの決まった手間。組版の区切りは、値がどれも同じなので 1 つ（塗りの区切りとは別。ADR-227 (4)）。数えた手間で見る（全部を切っても上限の約 2% で描ける）",
         tiny(&format!("<text y=\"1\">{}</text>", "<tspan>A</tspan>".repeat(size.of(1000, 50)))),
     );
     for (name, params, def, attr) in [
@@ -553,7 +553,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-empty-tspans-100000",
         "200×100・A と B の間に、中身のない tspan 10 万個",
         Draw,
-        "空の tspan は自分の区切りを持たない（10 万個にならない）。数えた手間で見る（区切り 1 つの組版は、当てはめの計画を覚えていれば約 1,900 なので、10 万個に組んでも約 1.9 億で描ける。計画を毎回立てれば断る）。それでも A と B は別の区切り（ADR-227 (4)）",
+        "空の tspan は、組版の区切りも塗りの区切りも持たない（10 万個にならない）。数えた手間で見る（組版の区切り 1 つは、当てはめの計画を覚えていれば約 1,900 なので、10 万個に組んでも約 1.9 億で描ける。計画を毎回立てれば断る）。それでも A と B は、塗りでは別の区切り（組版では 1 つ。ADR-227 (4)）",
         document(200, 100, LATIN, "", &{
             let empty = "<tspan/>".repeat(size.of(100_000, 50));
             format!("<text y=\"80\">A{empty}B</text>")
@@ -672,7 +672,7 @@ fn texts(size: Size) -> Vec<Input> {
         "text-use-scales-10000",
         "1000×1000・100 字の text を、scale がどれも違う use 1 万個で参照（100 万字）",
         Either,
-        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）。覚えの組だけで断ることがあるので、字の型の側は text-rotate-list-100000 で見る。正しければ断るはず（text-use-contexts-10000 と同じ量）。描けたら、数え漏れか、鍵の切り方を見る",
+        "倍率の数だけ、覚えの組も字の型も増える（覚えの鍵に text までの倍率が入る。計画 §3.4。1/100 px に切った大きさを鍵にするなら 1,000 組）。覚えの組だけで断ることがあるので、字の型の側は text-rotate-list-100000 で見る。正しければ断るはず（text-use-contexts-10000 と同じ量。組版の覚えを倍率と分ける作りでも、字の型の輪郭だけで上限の約 1.8 倍の見積もり）。描けたら、数え漏れか、鍵の切り方を見る",
         document(1000, 1000, LATIN, "", &{
             let text = "Shadow tree context ".repeat(5);
             let uses = each(size.of(10_000, 30), |i| {
@@ -892,6 +892,17 @@ mod tests {
             assert!(letters.len() == n && letters.is_sorted_by(|a, b| a > b), "{name}：大きい順の、別々の字");
         }
         assert_eq!(distinct(letters("text-usual-japanese")), 571);
+        let english = &input("text-usual-english").svg;
+        let words = english.split('<').filter_map(|p| p.split_once('>')).flat_map(|p| p.1.split_whitespace());
+        assert_eq!(distinct(words.collect()), 727, "別々の語");
+        // 段の大きさの積がどれも違う・終わりの行まで図の中にある
+        for (name, last) in [
+            ("text-use-doubling-size", "\"102.048%\""),
+            ("text-hair-strokes", "<text y=\"806\">"),
+            ("text-length-glyphs-10000", " y=\"1004\""),
+        ] {
+            assert!(input(name).svg.contains(last), "{name} に {last} がない");
+        }
         for (name, n) in [
             ("text-settings-inherited", 100_000),
             ("text-axes-inherited", 10_000),
@@ -952,7 +963,7 @@ mod tests {
     }
 
     /// 狙いを決める属性と値（名前の頭が合う入力の、大きい版と小さい版の両方にある）。個数と形が同じでも、値だけで弱くなる。
-    const KEEP: [(&str, &[&str]); 51] = [
+    const KEEP: [(&str, &[&str]); 52] = [
         ("text-chunk-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">AAAAA"]),
         ("text-labels-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">ABABA"]),
         ("text-usual-labels-", &[" width=\"64\" height=\"64\"", " font-size=\"1\">", "<text y=\"1\">ABABA"]),
@@ -990,6 +1001,7 @@ mod tests {
             &[" width=\"1000\" height=\"700\"", "<text x=\"40\" y=\"200\" font-size=\"96\" fill=\"#fff\">Title"],
         ),
         ("text-use-doubling-", &["<text id=\"u0\" y=\"20\">Bombs", " font-size=\"10\"", " x=\"6\" y=\"0\""]),
+        ("text-use-doubling-size", &["\"100.001%\"", "\"100.002%\"", "\"100.004%\"", "\"100.008%\""]),
         ("text-use-contexts-", &["<text id=\"t\">Shadow", " y=\"29\" font-size=\"10.029\""]),
         (
             "text-use-scales-",
@@ -1056,6 +1068,7 @@ mod tests {
                 " height=\"200\"><text y=\"20\">F",
                 "<text y=\"182\">F",
                 "<rect width=\"400\" height=\"200\" fill=\"url(#p)\" filter=\"url(#f)\"",
+                "<feGaussianBlur stdDeviation=\"1\"/>",
             ],
         ),
         (

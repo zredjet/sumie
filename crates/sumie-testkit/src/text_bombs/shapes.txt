@@ -1,5 +1,5 @@
-font-cff-calls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
-font-cff-calls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1044）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-calls 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（1040）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-cff-calls 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（1040）・家 'Sumie Bomb'・見込み 輪郭を空にして警告：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-curves 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-curves 小 字 40・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-cff-curves-bold 大 字 10000・要素 2・違う要素 2・長い値 28・書体 1（65636）・家 'Sumie Bomb'・見込み 描く：@font-family @font-size @font-style @font-weight @height @width @x @xmlns @xmlns:xlink @y svg text
@@ -96,6 +96,8 @@ font-morx-stuck 大 字 6000・要素 2・違う要素 2・長い値 28・書体
 font-morx-stuck 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-ligature 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-ligature 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1568）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-quiet 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
+font-morx-stuck-quiet 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（1480）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-replacing 大 字 6000・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-morx-stuck-replacing 小 字 60・要素 2・違う要素 2・長い値 28・書体 1（5456）・家 'Sumie Bomb'・見込み 頭打ちで続ける：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text
 font-name-long 大 字 3・要素 2・違う要素 2・長い値 28・書体 2（3284）・家 'Sumie Bomb'・見込み その書体だけ飛ばす：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text

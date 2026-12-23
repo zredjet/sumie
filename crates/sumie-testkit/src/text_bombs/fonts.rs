@@ -105,7 +105,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "mutual",
             "font-gsub-mutual",
             "互いを 3 回ずつ呼ぶ文脈の lookup 2 つ",
-            "入れ子の歩数の頭打ち。深さの頭打ちは、数えた確保の山で見る（約 0.4 MB。なければ約 193 MB）",
+            "入れ子の歩数の頭打ち。深さの頭打ちは、数えた確保の山で見る（約 0.4 MB。なければ約 193 MB）。入れ子の記録 1 つの 1 歩は、数えた手間で見る（約 6,300 万。数えなければ約 1.06 億）",
         ),
         (
             "shared-features",
@@ -123,7 +123,7 @@ fn layout(size: Size, out: &mut Vec<Input>) {
             "cursive-swing",
             "font-gpos-cursive-swing",
             "向きが行き来する筆記体のつなぎの lookup 600 個（結びの根が並びの端から端へ移る）",
-            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪とたどりの歩数は font-gpos-ring）",
+            "結びの根を移し替えるときの、長い鎖のたどり・再帰しない（位置を足す仕上げの鎖は font-gpos-cursive-chain、輪と、記号の高さのたどりの歩数は font-gpos-ring）。根の移し替えの歩数は、数えた手間で見る（約 4,600 万。数えなければ約 6,100 万）",
         ),
         (
             "mark-chain",
@@ -344,8 +344,32 @@ fn layout(size: Size, out: &mut Vec<Input>) {
         page("", &[]).replace("</svg>", &format!("{lines}</svg>")),
         named(boxes(font, usize::from(glyphs))).build(),
     ));
-    const STUCK: [(&str, &str, &str, &[u8; 4], &str); 6] = [
-        ("stuck-morx", "font-morx-stuck", "同じ字形に留まり続ける morx の文脈の副表", b"morx", "歩数の頭打ち"),
+    // どの遷移も、置き換えも印も付けずに留まる（行き先が 0 だけの表は、始めに丸ごと飛ばされる）
+    let quiet = aat::Machine {
+        classes: 5,
+        glyphs: vec![(3, 4)],
+        form: 6,
+        states: vec![vec![0, 0, 0, 0, 1]; 2],
+        entries: vec![(0, 0, vec![0xffff; 2]), (1, 0x4000, vec![0xffff; 2])],
+    };
+    let swap = aat::lookup(6, &[(3, 3)], 2, aat::RANDOM_GLYPHS);
+    let quiet = vec![(1, 1, aat::contextual(&quiet, &[swap], aat::RANDOM_GLYPHS))];
+    let quiet = aat::morx(&[aat::Chain { default: 1, features: vec![], subtables: quiet }]);
+    const STUCK: [(&str, &str, &str, &[u8; 4], &str); 7] = [
+        (
+            "",
+            "font-morx-stuck-quiet",
+            "何もせずに同じ字形に留まり続ける morx の文脈の副表",
+            b"morx",
+            "留まる遷移そのものの歩数（数えなければ組版が終わらない。機械を回す所は morx・kerx・kern で同じ）",
+        ),
+        (
+            "stuck-morx",
+            "font-morx-stuck",
+            "同じ字形に留まり続ける morx の文脈の副表",
+            b"morx",
+            "歩数の頭打ち（留まるたびの置き換えも歩数を使うので、留まる遷移の数え漏れは font-morx-stuck-quiet で見る。ほかの -stuck も同じ）",
+        ),
         (
             "stuck-replaced",
             "font-morx-stuck-replacing",
@@ -372,8 +396,12 @@ fn layout(size: Size, out: &mut Vec<Input>) {
     ];
     let seeds = aat::seeds();
     for (from, name, params, tag, look) in STUCK {
-        let seed = &seeds.iter().find(|s| s.0 == from).expect("種の名前").1;
-        let table = table_of(aat::Case::read(seed).expect("種の形").font, tag).expect("種の表").to_vec();
+        let table = if from.is_empty() {
+            quiet.clone()
+        } else {
+            let seed = &seeds.iter().find(|s| s.0 == from).expect("種の名前").1;
+            table_of(aat::Case::read(seed).expect("種の形").font, tag).expect("種の表").to_vec()
+        };
         let glyphs = aat::RANDOM_GLYPHS;
         let font = named(boxes(aat::letters(glyphs), usize::from(glyphs))).table(tag, table).build();
         let text: String = ('A'..='L').cycle().take(length).collect();
@@ -469,25 +497,18 @@ fn outlines(size: Size, out: &mut Vec<Input>) {
         lettered(1000, &doubling).build(),
     ));
 
-    // 10 段の副手続きが、下の段を 20 回ずつ呼ぶ
-    let subrs: Vec<String> =
-        (0..10)
-            .map(|k| {
-                if k == 9 {
-                    "1 1 rlineto return".into()
-                } else {
-                    format!("{} callsubr ", k - 106).repeat(20) + "return"
-                }
-            })
-            .collect();
+    // 10 段の副手続きが、下の段を 20 回ずつ呼ぶ。いちばん下は何も描かない（線の数の上限に隠れない）
+    let subrs: Vec<String> = (0..10)
+        .map(|k| if k == 9 { "return".into() } else { format!("{} callsubr ", k - 106).repeat(20) + "return" })
+        .collect();
     let subrs: Vec<&str> = subrs.iter().map(String::as_str).collect();
     let calls = Cff::new(&["endchar", "0 0 rmoveto -107 callsubr endchar"]).subrs(0, &subrs);
     let calls = FontBuilder::new(1000, &[(500, 0); 2]).with_cff(&calls).table(b"cmap", latin(2));
     out.push(one(
         "font-cff-calls",
-        "400×200・下の段を 20 回ずつ呼ぶ副手続き 10 段の CFF（20^9 回）・1 万字",
+        "400×200・下の段を 20 回ずつ呼ぶ副手続き 10 段の CFF（20^9 回。何も描かない）・1 万字",
         Expect::NoOutline,
-        "命令の数の上限",
+        "命令の数の上限（呼び出しと戻りも数える。描く命令だけを数えれば終わらない）",
         page("", &text("A")),
         named(calls).build(),
     ));
@@ -785,7 +806,7 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         (
             "font-name-same",
             "400×200・同じ 1,024 バイトの名前を 60,000 回指す名前の表と、ふつうの書体",
-            "名前を読んで照らす歩数の頭打ち（書体ごとに 2^18。大きい版はファイルごとの 2^22 でも止まるので、書体ごとの分は小さい版で見る）",
+            "名前を読んで照らす歩数の頭打ち（書体ごとに 2^18。大きい版はファイルごとの 2^22 でも止まるので、書体ごとの分は小さい版で見る。同じ名前を探す照らしの分は、読む分に隠れて見えない）",
             names(size.of(60_000, 600), &|_| 1024),
         ),
         (
@@ -847,7 +868,7 @@ fn sets(size: Size, out: &mut Vec<Input>) {
         "font-same-family-4096",
         "400×200・同じ家の名前の書体 4,096 個（太さは 1〜1,000 のくり返し）と、太さの違う tspan 1,000 個（どの書体にもない字も 1 つずつ）",
         Expect::Either,
-        "選ぶ手間（家の中の太さの照らし・代わりを探す書体の数）。数えた手間で見る（選びと区切りは上限の約 37%。tspan ごとに覚えを捨てれば約 59%）。探し直しは font-same-family-repeated で見る",
+        "選ぶ手間（家の中の太さの照らし・代わりを探す書体の数）。数えた手間で見る（選びと区切りは上限の約 37%。tspan ごとに覚えを捨てれば約 58%）。探し直しは font-same-family-repeated で見る",
         page("", &[spans]),
         family(size.of(4096, 300)),
     );

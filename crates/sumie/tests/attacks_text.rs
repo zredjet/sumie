@@ -223,7 +223,7 @@ fn first_text(svg: &str) -> &str {
 }
 
 /// 組版の頭打ちに当たる爆弾と、当たる頭打ち。どれも OpenType は「計画・歩数・字形の数」、AAT は「歩数」のどれか。
-const STOPS: [(&str, &str); 20] = [
+const STOPS: [(&str, &str); 21] = [
     ("font-gsub-variations", "計画"),
     ("font-gsub-plans-10000", "計画"),
     ("font-gsub-doubling", "字形の数"),
@@ -240,6 +240,7 @@ const STOPS: [(&str, &str); 20] = [
     ("font-gsub-many-subtables", "歩数"),
     ("font-gsub-long-joins", "歩数"),
     ("font-morx-stuck", "AAT の歩数"),
+    ("font-morx-stuck-quiet", "AAT の歩数"),
     ("font-morx-stuck-replacing", "AAT の歩数"),
     ("font-morx-stuck-ligature", "AAT の歩数"),
     ("font-kerx-stuck", "AAT の歩数"),
@@ -258,12 +259,14 @@ const STEPS: [(&str, [u64; 2]); 7] = [
 ];
 
 /// 1 字形の輪郭の手間の上の限り（ほかの頭打ちで止まるか、数えるだけで描けてしまう爆弾）。
-const LIGHT: [(&str, u64); 2] = [("font-glyf-self", 20_000), ("font-cff-fdselect", 2000)];
+const LIGHT: [(&str, u64); 2] = [("font-glyf-self", 10_000), ("font-cff-fdselect", 2000)];
 
 /// 頭打ちが 1 つなくなっても、ほかの頭打ちで止まるか描けてしまう爆弾の、数の上の限り（大きい版・小さい版）。
-const MOST: [(&str, &str, [u64; 2]); 4] = [
+const MOST: [(&str, &str, [u64; 2]); 6] = [
     ("font-gsub-doubling", "字形", [200_000, 3000]),
-    ("font-gsub-mutual", "確保", [1_000_000, 10_000]),
+    ("font-gsub-mutual", "確保", [600_000, 8000]),
+    ("font-gsub-mutual", "手間", [80_000_000, 1_000_000]),
+    ("font-gpos-cursive-swing", "手間", [53_000_000, 26_000_000]),
     ("font-kern-wide", "歩数", [400_000, 4500]),
     ("font-morx-stuck-replacing", "確保", [500_000, 20_000]),
 ];
@@ -379,9 +382,10 @@ fn hit_their_marks(size: Size) {
             if let Some((_, least)) = STEPS.iter().find(|s| s.0 == i.name) {
                 assert!(ot.steps.max(aat.steps) >= size.of(least[0], least[1]), "{}：{ot:?} {aat:?}", i.name);
             }
-            if let Some((_, what, most)) = MOST.iter().find(|m| m.0 == i.name) {
+            for (_, what, most) in MOST.iter().filter(|m| m.0 == i.name) {
                 let seen = match *what {
                     "歩数" => ot.steps.max(aat.steps),
+                    "手間" => ot.work.max(aat.work),
                     "字形" => ot.glyphs.max(aat.glyphs) as u64,
                     _ => ot.counted_peak.max(aat.counted_peak),
                 };
@@ -483,6 +487,15 @@ fn have_the_sizes_they_say(size: Size) {
     };
     let ((_, first), (_, last)) = ends("font-gpos-cursive-chain");
     assert!(first[1] < -200_000 && last[1] == 0, "{first:?} {last:?}");
+    // 向きの旗は、lookup ごとに入れ替わる。根の移し替えの再帰は、小さい版でも 3,000 字で見える
+    let swing = input("font-gpos-cursive-swing");
+    assert!(first_text(&swing.svg).len() >= 3000);
+    let gpos = table_of(swing.fonts.first().unwrap(), b"GPOS").unwrap();
+    let word = |at: usize| usize::from(u16::from_be_bytes(*gpos.get(at..).unwrap().first_chunk().unwrap()));
+    let list = word(8);
+    let lookup = |k: usize| list.saturating_add(word(list.saturating_add(k.saturating_mul(2)).saturating_add(2)));
+    let flags: Vec<usize> = (0..word(list)).map(|k| word(lookup(k).saturating_add(2)) & 1).collect();
+    assert!(flags.len() >= size.of(600, 60) && flags.iter().enumerate().all(|(k, f)| *f == k & 1), "{flags:?}");
     let marks = glyphs("font-gpos-mark-chain-once");
     assert!(marks.iter().skip(1).all(|m| m.1[1] == 4), "{:?}", marks.last());
     let ((first, _), (last, _)) = ends("font-gpos-far-pairs");

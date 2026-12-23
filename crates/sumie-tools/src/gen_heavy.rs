@@ -690,6 +690,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-gsub-doubling-short", "7b6846fdb3e90996d70fcf515e5b884188dd3aa365e4074f5d791b5735f55e4a"),
     ("font-gsub-plans-10000", "a71374cfc61b2b30ead5425bdf21ff6c1300a229b0a9a04f1442c0af20856a05"),
     ("font-gsub-cluster-positions", "35beb888bd6ebd6d132a99980f2d27f97b5486e1f5b7605b6b588003eeb0bf58"),
+    ("font-morx-stuck-quiet", "142dfd6e563a59f2efc74b2ccb2e2e0d251bd6afac528ff09dec00a5a6028727"),
     ("font-morx-stuck", "e5798b1a4813b5b696569658387c67d160a53e9df6453718530091e2d867fab6"),
     ("font-morx-stuck-replacing", "e2ed2276d2ee164153056ae36379eb04ab83d1be39a96b4d471e2272a878848b"),
     ("font-morx-stuck-ligature", "659d883f2ae0917e7768507de0cd6d9056a48e11677f41590af50a4c8cc56373"),
@@ -702,7 +703,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("font-far-positions", "e505e194a5b83e62f42691f3adb2c020001f3d7ed352c42b36337e214b7a321c"),
     ("font-glyf-self", "ee3c44b43814858348d07e38d27793f22f0ffee67f7f02656b1b4cc8e2ced684"),
     ("font-glyf-doubling", "b3ef967a5290d8d79a62fceae007f2d4ae0072cb325edb237a526af1a8f93430"),
-    ("font-cff-calls", "8d7fa5196b5ba4f5d070f05b0fa09f3eb2744ef181965608359444c309c679de"),
+    ("font-cff-calls", "6876886c99191519afd1006e7af763a9912c60f52dca0823b23b8a418e7c8496"),
     ("font-glyf-flags", "214641b1c40a95bae7c0fd6b880e74e469f470537465d7a071fbe724b9dbb649"),
     ("font-glyf-points", "9299ae9bfefcb0a23f8485ac295979fa77837d5e0f12fef3fdf04f21579b9b13"),
     ("font-gvar-tuples", "df04bd9f3be01143895970da9ea8191a0207aca2130d276d68753e7922af6558"),
@@ -794,7 +795,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "db697e55a804e100d776dde64db70b104d5f025292eaf1d5df037b34c5bfd5f6";
+    const SMALL_DIGEST: &str = "964adf67e816c6b36405c63e284c1b62dd2170da5aaf5594f586f13fca3571f0";
 
     #[test]
     fn small_versions_are_fixed() {
