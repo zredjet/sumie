@@ -21,7 +21,7 @@
 //!   ほかの単位の仕事による違いは、書体と種類ごとの [`KNOWN`] にあるものだけを許す。システムの書体の歩数切れと、集まりに入らない書体も
 //!   誤り
 //! - `kerx` があっても、`morx` がなく `GSUB` がある書体（ヒラギノ角ゴシック W8）は、OpenType の表で置き換えるので比べない（飛ばした数を出す）
-//! - 途中でやめた（終わらない挿入）入力は比べられない。その割合が [`STOPPED_MOST`] を超えたら誤り。見えない字と右から左の入力を比べた数も出し、`--filter` で絞らず、書体が 30 を超えるのに、1 つも比べていなければ誤り
+//! - 途中でやめた（終わらない挿入）入力は比べられない。その割合が [`STOPPED_MOST`] を超えたら誤り。見えない字と右から左の入力を比べた数も出し、`--filter` で絞らず、書体が 30（右から左は 100）を超えるのに、1 つも比べていなければ誤り
 //! - 歩数（1 つの区切りと、1 字あたり）とまとまりの長さの最大も出す（頭打ちの値を決めるため）
 //!
 //! `hb-shape` は UTF-8 のロケールで動かす（`LC_ALL=en_US.UTF-8`）。
@@ -392,13 +392,14 @@ fn combining_class(c: char) -> u8 {
 }
 
 /// HarfBuzz が並べ替えないと分かっている並びか。HarfBuzz は、正準の順でなく、クラスを自前の番号に写した順に並べる（例：テルグ文字の
-/// U+0C4D・U+0C55 は入れ替わる。正規化は H）。写さないのは 200 からのクラス（チベット文字の U+0FC6 を除く）で、タイ文字の 103・107 は写しても
-/// 順が変わらない。
+/// U+0C4D・U+0C55 は入れ替わる。正規化は H）。写さないのは 200 からのクラス（チベット文字の U+0FC6 を除く。同じクラスの記号とも入れ替わる）で、
+/// タイ文字の 103・107 どうしは、写しても順が変わらない。
 fn keeps_order(text: &[char]) -> bool {
-    let known = |c: char, class: u8| matches!(class, 103 | 107 | 200..) && c != '\u{fc6}';
+    let moved = |c: char| c == '\u{fc6}';
+    let known = |c: char, class: u8| matches!(class, 103 | 107 | 200..) && !moved(c);
     text.windows(2).all(|w| {
         let (a, b) = (combining_class(w[0]), combining_class(w[1]));
-        a == 0 || b == 0 || a == b || known(w[0], a) && known(w[1], b)
+        a == 0 || b == 0 || a == b && moved(w[0]) == moved(w[1]) || known(w[0], a) && known(w[1], b)
     })
 }
 
@@ -689,7 +690,8 @@ fn report(what: &str, whole: bool, t: &mut Tally) {
     if t.faces > 100 && t.stopped * 100 > t.inputs * STOPPED_MOST {
         t.bad.push(format!("途中でやめた入力が多すぎる：{what}：{} のうち {}", t.inputs, t.stopped));
     }
-    if whole && t.faces > 30 && (t.hidden == 0 || t.turned == 0) {
+    // あとから落ちる書体（36）には、右から左の字を持つものがない
+    if whole && t.faces > 30 && (t.hidden == 0 || t.faces > 100 && t.turned == 0) {
         t.bad.push(format!("見えない字か右から左の入力を、1 つも比べていない：{what}"));
     }
     println!(
