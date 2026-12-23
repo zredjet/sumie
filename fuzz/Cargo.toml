@@ -198,15 +198,17 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "shape"
+path = "fuzz_targets/shape.rs"
+test = false
+doc = false
+bench = false
+
 # L（文字の位置）
 [[bin]]
 name = "text_layout"
 path = "fuzz_targets/text_layout.rs"
-
-# H（組む本体）
-[[bin]]
-name = "shape"
-path = "fuzz_targets/shape.rs"
 test = false
 doc = false
 bench = false
