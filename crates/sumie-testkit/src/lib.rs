@@ -11,6 +11,7 @@
 //! - [`rustscan`]：Rust のソースの字句（`tests/rules.rs`・`gen-disallowed`）
 //! - [`svg_gen`]：構造から整った SVG を組み立てる生成器（ファズの `render_gen` と試験。ADR-100 (3)）
 //! - [`font_gen`]：小さな書体の組み立て器（M5。試験とファズの種）
+//! - [`text_bombs`]：文字の爆弾と、文字の計測の入力（M5 の単位 R。`gen-heavy` と `tests/attacks_text.rs`）
 //! - [`png_stored`]：無圧縮の PNG だけを読み書きする試験の画像のデコーダ（M3 の C7。ADR-172）
 
 #[cfg(feature = "count-alloc")]
@@ -24,3 +25,4 @@ pub mod png_stored;
 pub mod rustscan;
 pub mod stack;
 pub mod svg_gen;
+pub mod text_bombs;
