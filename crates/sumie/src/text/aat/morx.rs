@@ -202,8 +202,9 @@ impl Line<'_, '_, '_> {
             if g.id != id && self.old.many {
                 self.old.add(g.id)?;
             }
+            // 消した字形に番号を置いても（消した字形を部品にした合字）、消したまま（HarfBuzz）
+            g.lig.part = if gone(g) { GONE } else { 0 };
             g.id = id;
-            g.lig.part &= !COPIED;
         }
         Ok(())
     }
@@ -370,12 +371,26 @@ impl Act for Rearrangement<'_, '_, '_> {
         if !self.line.merge((self.first, end), false, steps, budget)? || !steps.take(budget, range as u64)? {
             return Ok(false);
         }
-        let mut old = [Glyph::new(DELETED, 0); LONGEST];
-        for (k, slot) in old.iter_mut().enumerate().take(range) {
-            *slot = self.line.whole(self.first.saturating_add(k)).unwrap_or(*slot);
+        // 反対の端へ動かす字形（始めの 2 つまでと、終わりの 2 つまで）だけを写しておき、間は、空く側から順にずらす
+        let held = |from: usize| match from.checked_sub(range.saturating_sub(ends.1)) {
+            Some(k) => Some(k.saturating_add(2)),
+            None => Some(from).filter(|&k| k < ends.0),
+        };
+        let mut old = [Glyph::new(DELETED, 0); 4];
+        for from in (0..ends.0).chain(range.saturating_sub(ends.1)..range) {
+            let g = self.line.whole(self.first.saturating_add(from));
+            if let (Some(g), Some(slot)) = (g, held(from).and_then(|k| old.get_mut(k))) {
+                *slot = g;
+            }
         }
         for k in 0..range {
-            if let Some(&g) = old.get(moved_from(verb, ends, range, k)) {
+            let k = if ends.1 > ends.0 { range.saturating_sub(k).saturating_sub(1) } else { k };
+            let from = moved_from(verb, ends, range, k);
+            let g = match held(from) {
+                Some(k) => old.get(k).copied(),
+                None => self.line.whole(self.first.saturating_add(from)),
+            };
+            if let Some(g) = g {
                 self.line.overwrite(self.first.saturating_add(k), g);
             }
         }

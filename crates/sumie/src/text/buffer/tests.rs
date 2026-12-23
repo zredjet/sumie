@@ -186,6 +186,19 @@ fn goes_back_past_the_room() {
     assert_eq!((g.rest(), g.written()), (10, 0));
 }
 
+/// 置き場は、戻る数と残りの数の大きい方だけ空ける（書いた数に合わせると、少し戻るたびに書いた分の全部を確保する）。
+#[test]
+fn room_does_not_grow_with_the_written() {
+    let b = budget();
+    let mut g = filled(&b, 3, 100_000);
+    let many: Vec<GlyphId> = vec![GlyphId(1); 1000];
+    assert!(g.replace(1, &many).unwrap());
+    let before = b.charged().0;
+    g.back(2).unwrap();
+    assert_eq!((g.rest(), g.written()), (4, 998));
+    assert_eq!(b.charged().0 - before, 4 * size_of::<Glyph>() as u64);
+}
+
 /// 1 つの操作。
 enum Op {
     Keep(usize),

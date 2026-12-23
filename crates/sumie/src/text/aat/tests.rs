@@ -26,7 +26,7 @@ use crate::cost;
 use crate::error::Stage;
 use crate::font::sfnt::{Table, Tag};
 use crate::font::{FaceNo, GlyphId};
-use crate::fuzzing::{AatInput, AatOutcome, Check, ShapedGlyph, aat_shape};
+use crate::fuzzing::{AatInput, AatOutcome, Check, ShapedGlyph, aat_shape, aat_turns};
 use crate::mem::MVec;
 use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos};
 use crate::text::ot::Layout;
@@ -350,6 +350,27 @@ fn deleting_the_head_of_a_long_cluster_is_linear() {
     }
 }
 
+/// 片付けでまとまりを移す字形も、1 つずつ手間に数える：裏返した並びで、残る字形と消した字形が 1 つおきなら、残る字形の全部が移る。
+#[test]
+fn moving_clusters_is_paid() {
+    let work = |back: bool| {
+        let b = budget();
+        let mut buffer = GlyphBuffer::new(&b, usize::MAX);
+        let mut pos: MVec<'_, GlyphPos> = MVec::new(&b);
+        for k in 0..2000u32 {
+            let id = if k % 2 == 1 { DELETED } else { GlyphId(1) };
+            buffer.push(Glyph::new(id, if back { 1999 - k } else { k })).unwrap();
+            pos.push(GlyphPos::default()).unwrap();
+        }
+        let before = b.work();
+        finish(&mut buffer, &mut pos).unwrap();
+        let clusters = buffer.glyphs().iter().map(|g| g.cluster);
+        assert!(clusters.eq((0..1000).map(|k| if back { 1998 - 2 * k } else { 2 * k })));
+        b.work() - before
+    };
+    assert_eq!(work(true) - work(false), 1000 * cost::OP_STEP);
+}
+
 /// GPOS を当てるときの使い方：位置を決める前に、空の `pos` で消した字形を取り除く。全部が消えても、残っても、まとまりは同じに移る。
 #[test]
 fn glyphs_can_be_removed_before_positions() {
@@ -419,6 +440,7 @@ fn classes_beside_insertions() {
     let pairs: Vec<_> =
         [(1, 2), (1, 3), (1, 4), (3, 2), (4, 2), (20, 2)].iter().zip(1..).map(|(&(a, b), k)| (a, b, -k * 10)).collect();
     let run = |subtables, text: &str| {
+        let pairs = [&pairs[..], &[(1, 20, -70)]].concat();
         let font = letters_and_others()
             .table(b"morx", morx(&[Chain { default: 1, features: vec![], subtables }]))
             .table(b"kerx", kerx(2, &[(0, kerx0(&pairs))]))
@@ -431,6 +453,56 @@ fn classes_beside_insertions() {
     assert_eq!(run(vec![put(9, &[N])], "A\u{305}B"), "1=0@0,0 2=2@500,0");
     assert_eq!(run(vec![put(9, &[4, N])], "A\u{305}B"), "1=0@0,0 4=1@480,0 2=2@1020,0");
     assert_eq!(run(vec![put(3, &[N])], "ACB"), "1=0@0,0 2=2@490,0");
+    // 前に挿されてクラスの替わった字形の前に 0xFFFF を挿すと、替わったクラスを継ぐ
+    assert_eq!(run(vec![put(3, &[9]), put(3, &[N])], "ACB"), "1=0@0,0 9=1@505,0 2=2@1090,0");
+    // 消した C のそばに挿した 20（いっしょに消える）も、前に記号 9 を挿せば、位置を決める間は記号
+    let row: &[u16] = &[0, 0, 1, 0, 0];
+    let lost = || {
+        let m = machine(5, &[], &[row, row], &[(0, 0, &[N, N]), (0, 0x820, &[0, N])]);
+        vec![to(3, 0xffff), (5, 1, insertion(&m, &[20], ALL))]
+    };
+    assert_eq!(run(lost(), "ACB"), "1=0@0,0 2=2@475,0");
+    assert_eq!(run([lost(), vec![put(20, &[9])]].concat(), "ACB"), "1=0@0,0 2=2@510,0");
+}
+
+/// 右から左で GPOS のある書体は、消した字形を、裏返す前に取り除く（使い方の 3）：まとまりの移り先が違う。
+#[test]
+fn deleted_glyphs_leave_before_the_run_is_turned() {
+    let run = |gpos: bool| {
+        let to = lookup(6, &[(3, 0xffff)], 2, ALL);
+        let mut font = letters_and_others().table(b"morx", only(4, to));
+        if gpos {
+            font = font.table(b"GPOS", LayoutSpec::simple(&[], vec![]).build(true));
+        }
+        let input = AatInput { text: "\u{5d0}\u{5d2}\u{5d1}", rtl: true, ..AatInput::default() };
+        places(&shape(font.build(), &input).1)
+    };
+    assert_eq!([run(false), run(true)], ["2=1@0,0 1=0@520,0", "2=2@0,0 1=0@520,0"]);
+}
+
+/// 裏返す単位：前の字に続く字は、タグの字も、前の字から離れない。
+#[test]
+fn turned_runs_keep_following_characters() {
+    let font = || letters_and_others().table(b"morx", only(4, lookup(6, &[(5, 5)], 2, ALL))).build();
+    let run = |text: &str| {
+        let glyphs = shape(font(), &AatInput { text, turned: true, ..AatInput::default() }).1;
+        glyphs.iter().map(|g| (g.glyph, g.cluster)).collect::<Vec<_>>()
+    };
+    assert_eq!(run("A\u{e0061}B"), [(2, 2), (1, 0), (23, 0)]);
+    assert_eq!(run("A\u{305}\u{200d}B\u{200c}"), [(23, 4), (2, 3), (1, 0), (9, 0), (23, 0)]);
+    assert_eq!(run("\u{1f1e6}\u{1f1e7}\u{1f1e6}A"), [(1, 3), (15, 2), (15, 0), (16, 0)]);
+}
+
+/// 本来が右から左の文字の種類の、左から右に組む区切りを裏返すか（使い方の 0 の例外）。同じ決めを、`check-aat` が hb-shape と照らす。
+#[test]
+fn numbers_and_flags_alone_are_not_turned() {
+    for text in ["12", "\u{661}\u{662}", "1.5%", "\u{1f1ee}\u{1f1f1}", "\u{1f600}\u{1f1ee}\u{1f1f1}!", "\u{1f1ee}"] {
+        assert!(!aat_turns(text), "{text}");
+    }
+    for text in ["", "!", "\u{bd}", "\u{2163}", "\u{1f600}", "\u{5d0}1", "1a", "\u{1f1ee}\u{1f1f1}\u{5d0}", "1\u{ff9e}"]
+    {
+        assert!(aat_turns(text), "{text}");
+    }
 }
 
 /// 合字の値で消した字形も、どのクラスでもない（字形 0 のクラスにならない）：間に残るので、D と C の対は当たらない。

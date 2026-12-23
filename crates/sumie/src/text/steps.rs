@@ -63,7 +63,8 @@ impl Steps {
         Ok(self.take_remembered(steps) && pay(budget, n, cost::SHAPE_LIGHT)?)
     }
 
-    /// `n` 歩を引くだけ（覚えに当たって、仕事をしなかったとき。手間は覚えを引いた側が払う）。
+    /// `n` 歩を引くだけ。手間は、覚えに当たって仕事をしなかったときは覚えを引いた側が、AAT の挿入では、字形を写す並び
+    /// （[`super::buffer::GlyphBuffer`]）の口が払う。
     pub(crate) fn take_remembered(&mut self, n: u64) -> bool {
         match self.left.checked_sub(n) {
             Some(left) if !self.out => {

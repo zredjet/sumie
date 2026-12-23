@@ -109,7 +109,7 @@ fn seeds_reach_every_path() {
         }
     }
     let named = |all: &[String], prefix: &str| all.iter().filter(|n| n.starts_with(prefix)).count();
-    assert_eq!((named(&stopped, "stuck-"), named(&capped, "stuck-insert")), (7, 1), "{stopped:?}・{capped:?}");
+    assert_eq!((named(&stopped, "stuck-"), named(&capped, "stuck-insert")), (8, 1), "{stopped:?}・{capped:?}");
     println!("途中でやめた {stopped:?}・そのうち字形の数 {capped:?}");
 }
 
@@ -124,7 +124,7 @@ fn shapes_have_the_pinned_values() {
         shapes.eat(u32::from(out.capped) | u32::from(out.stopped) << 1);
         steps.eat(u32::try_from(out.steps).unwrap());
     }
-    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "72205c7bc8e08d6d 16e2b6088065021d");
+    assert_eq!(format!("{:016x} {:016x}", shapes.0, steps.0), "7556eeca9027206e 3977ab3bce1b4493");
 }
 
 /// 変異 1 件：3 件に 2 件は、`tags` の表のどれか 1 つの中だけに手を入れる。1〜4 か所の 1・2・4 バイトを、端の数か、小さな数か、乱数か、

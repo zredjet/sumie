@@ -8,8 +8,8 @@
 )]
 
 use sumie_testkit::font_gen::aat::{
-    Chain, DESCENDING, LAST, STORE, action, contextual, insertion, letters, letters_and_others, ligature, lookup, morx,
-    rearrangement, shorten,
+    Chain, DESCENDING, LAST, STORE, action, contextual, growing_ligature, insertion, letters, letters_and_others,
+    ligature, lookup, morx, rearrangement, shorten,
 };
 
 use crate::fuzzing::AatInput;
@@ -362,6 +362,84 @@ fn endless_insertions_stop() {
     // 今の字形と、遠い印のそばに 1 字形ずつ：戻って進む字形も歩数に数える
     let (r, glyphs) = endless(0x4000 | 1 << 5 | 1);
     assert!(r.stopped && !r.capped && glyphs.len() < 400, "{r:?} {}", glyphs.len());
+    // 印のそばへの挿入が頭打ちに当たっても、あとの副表は当てない
+    let row: &[u16] = &[0, 0, 0, 0, 0];
+    let marked = insertion(&machine(5, &[(1, 4)], &[row, row], &[(0, 31, &[N, 0])]), &[1; 31], ALL);
+    let subtables = vec![(5, 1, marked.clone()), (5, 1, marked), (4, 1, lookup(6, &[(1, 5)], 2, ALL))];
+    let table = morx(&[Chain { default: 1, features: vec![], subtables }]);
+    let text = "A".repeat(100);
+    let (r, glyphs) =
+        shape(letters(ALL).table(b"morx", table).build(), &AatInput { text: &text, ..AatInput::default() });
+    assert_eq!((r.stopped, r.capped, glyphs.len()), (true, true, 100 + 31 * 133));
+    assert!(glyphs.iter().all(|g| g.glyph == 1));
+}
+
+/// 挿入の副表は、挿す数と番号の両方がある遷移を、動き出す字形が起こすときだけ当てる：起こさなければ、並びに A（クラス 1）や、文の終わりで
+/// 挿す遷移があっても、副表ごと飛ばす。
+#[test]
+fn insertions_need_a_count_and_a_glyph_to_start() {
+    let row: &[u16] = &[1, 0, 0, 0, 2];
+    let run = |e: (u16, u16, &[u16])| {
+        let m = machine(5, &[(3, 4)], &[row, row], &[(0, 0, &[N, N]), (0, 0x20, &[0, N]), e]);
+        ids(5, insertion(&m, &[20], ALL), "ACB")
+    };
+    let ends = [(0, 0x20, &[N, N]), (0, 0, &[0, N]), (0, 1, &[N, N])].map(|e| run((e.0, e.1, e.2)));
+    assert_eq!(ends, ["1=0 3=1 2=2"; 3]);
+    let starts = [(0, 0x8000, &[N, N]), (0, 0x8000, &[0, 0]), (1, 0, &[N, N])].map(|e| run((e.0, e.1, e.2)));
+    assert_eq!(starts, ["1=0 3=1 2=2 20=2"; 3]);
+    assert_eq!(run((0, 0x20, &[0, N])), "1=0 3=1 20=1 2=2 20=2");
+}
+
+/// 消した字形のそばに挿した字形も消えるので、そのまたそばに挿しても、何も残らない。
+#[test]
+fn insertions_beside_the_lost() {
+    // 消した字形（クラス 2）のそばに 20 を、20 のそばに 21 を挿す
+    let run = |first: u16, second: u16| {
+        let on = |row: &[u16], flags: u16, with: u16| {
+            insertion(&machine(5, &[(20, 4)], &[row, row], &[(0, 0, &[N, N]), (0, flags, &[0, N])]), &[with], ALL)
+        };
+        let subtables = vec![
+            (4, 1, lookup(6, &[(3, 0xffff)], 2, ALL)),
+            (5, 1, on(&[0, 0, 1, 0, 0], first, 20)),
+            (5, 1, on(&[0, 0, 0, 0, 1], second, 21)),
+        ];
+        let table = morx(&[Chain { default: 1, features: vec![], subtables }]);
+        clusters(&line(letters(ALL).table(b"morx", table), "ACB"))
+    };
+    for (first, second) in [(0x20, 0x20), (0x20, 0x820), (0x820, 0x20), (0x820, 0x820)] {
+        assert_eq!(run(first, second), "1=0 2=2", "{first:x} {second:x}");
+    }
+}
+
+/// 消した字形を部品にして合字を作っても、消えたまま：番号は変わるので、あとの副表はふつうの字形として読み、その合字の部品にもなる。
+#[test]
+fn deleted_glyphs_stay_lost_as_ligatures() {
+    let step: &[u16] = &[0, 0, 0, 0, 1, 2];
+    let pair = |a: (u16, u16), b: (u16, u16), to: u16| {
+        let m = machine(6, &[a, b], &[step, step], &[(0, 0, &[0]), (0, 0x8000, &[0]), (0, 0xa000, &[0])]);
+        (2, 1, ligature(&m, &[0, LAST], &[0; 32], &[to], ALL))
+    };
+    // 消した字形（クラス 2）と、すぐ後ろの C を合わせる。消した字形の部品は 0 番目
+    let over = |to: u16| {
+        let states: [&[u16]; 3] = [&[0, 0, 1, 0, 0], &[0; 5], &[0, 0, 0, 0, 2]];
+        let m = machine(5, &[(3, 4)], &states, &[(0, 0, &[0]), (2, 0x8000, &[0]), (0, 0xa000, &[0])]);
+        (2, 1, ligature(&m, &[0, action(LAST, -0xffff)], &[0; 32], &[to], ALL))
+    };
+    let run = |subtables: Vec<(u32, u32, Vec<u8>)>| {
+        let table = morx(&[Chain { default: 1, features: vec![], subtables }]);
+        clusters(&line(letters(ALL).table(b"morx", table), "ABCD"))
+    };
+    let to = |g: u16, v: u32| (4, 1, lookup(6, &[(g, v)], 2, ALL));
+    // B を、合字 20 の部品として消すか、置き換えで消す
+    for (first, rest) in [(pair((1, 4), (2, 5), 20), "20=0"), (to(2, 0xffff), "1=0")] {
+        for then in [vec![], vec![to(21, 5)]] {
+            assert_eq!(run([vec![first.clone(), over(21)], then].concat()), format!("{rest} 4=3"));
+        }
+        // その合字 21 と D を 22 にしても、21 の所に置くので残らない
+        assert_eq!(run(vec![first, over(21), pair((4, 5), (21, 4), 22)]), rest);
+    }
+    // 残る字形に置いた合字は残る
+    assert_eq!(run(vec![pair((1, 4), (2, 5), 20), over(21), pair((20, 4), (21, 5), 22)]), "22=0 4=3");
 }
 
 /// 途中で切れた表・知らない種類でも、落ちずに続ける。
@@ -429,6 +507,20 @@ fn ligatures_take_whole_clusters() {
         shape(font, &AatInput { text: "ABDCE", ..AatInput::default() }).0.steps
     };
     assert_eq!([steps(join(1, 20, 21)), steps(join(1, 9, 21))], [23 + 6, 23]);
+}
+
+/// 向きが文字の種類と逆の区切りでは、合字のまとまりが、進む向きの始めの側へ伸びていく：そこを見る字形も 1 つが 1 歩（数えないと、
+/// 字の数の 2 乗のループが、手間を払わずに回る）。
+#[test]
+fn ligatures_growing_in_a_turned_run_take_steps() {
+    let font = letters(ALL).table(b"morx", only(2, growing_ligature(ALL))).build();
+    let steps = |n: usize, turned: bool| {
+        let text = "A".repeat(n);
+        let r = shape(font.clone(), &AatInput { text: &text, turned, ..AatInput::default() }).0;
+        (r.steps, r.stopped)
+    };
+    assert_eq!([100, 1000].map(|n| steps(n, false)), [(599, false), (5999, false)]);
+    assert_eq!([100, 1000, 3000].map(|n| steps(n, true)), [(5450, false), (504_500, false), (3_088_384, true)]);
 }
 
 /// 終わりから：E を積んで、D で動く。

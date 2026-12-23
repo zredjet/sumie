@@ -605,6 +605,8 @@ fn random_subtable(rng: &mut ChaCha) -> (u32, Vec<u8>) {
                     let flags = [0, 0, STORE, LAST, LAST | STORE][rng.below(5) as usize];
                     // 部品の番号が、だいたい表の中に入るように。ときどき、後ろの表の中身を部品の値として読む
                     let far = if rng.chance(1, 24) { rng.below(400) as i32 } else { 0 };
+                    // ときどき、消した字形（0xFFFF）が部品になる
+                    let far = if rng.chance(1, 8) { -0xffff } else { far };
                     let offset = far + rng.range(0, 6) as i32 - rng.range(0, 6) as i32;
                     action(if k == 7 { LAST } else { flags }, offset)
                 })
@@ -753,7 +755,7 @@ pub fn random_ankr(rng: &mut ChaCha) -> Vec<u8> {
 /// 乱数の `kerx`。
 pub fn random_kerx(rng: &mut ChaCha) -> Vec<u8> {
     let all = RANDOM_GLYPHS;
-    // 行から離れる動きと結び（形 4）は混ぜない：システムの書体に例がなく（`kerx` に行から離れる副表はない）、HarfBuzz は、動きの当たる
+    // 行から離れる動きと結び（形 4）は混ぜない（architecture.md §7.2 の K の「既知の差」）：システムの書体に例がなく（`kerx` に行から離れる副表はない）、HarfBuzz は、動きの当たる
     // 字形がなければ副表がなかったことにするなど、細かい所が違う
     let crossing = rng.chance(1, 3);
     let tables: Vec<(u32, Vec<u8>)> = (0..rng.range(1, 3))
@@ -1010,6 +1012,32 @@ fn stuck(more: &[u16], flags: u16) -> Machine {
     }
 }
 
+/// 「A」の並びを次々に合字（字形 1 のまま）にする `morx` の合字の副表：2 つ目からは、すぐ前の消した字形と次の A を合わせるので、まとめる範囲は
+/// いつも 2 字形で、同じまとまりの外の字形だけが増えていく。
+pub fn growing_ligature(all: u16) -> Vec<u8> {
+    let m = Machine {
+        classes: 5,
+        glyphs: vec![(1, 4)],
+        form: 6,
+        states: vec![
+            vec![0, 0, 0, 0, 1],
+            vec![0, 0, 0, 0, 1],
+            vec![0, 0, 0, 0, 2],
+            vec![0, 0, 3, 0, 0],
+            vec![0, 0, 0, 0, 4],
+        ],
+        entries: vec![
+            (0, 0, vec![0]),
+            (2, 0x8000, vec![0]),
+            (3, 0xe000, vec![0]),
+            (4, 0x8000, vec![0]),
+            (3, 0xe000, vec![2]),
+        ],
+    };
+    // 後の組の動きは、消した字形（0xFFFF）の部品を 0 番目から引く
+    ligature(&m, &[0, LAST, 0, action(LAST, -0xffff)], &[0; 32], &[1, 1], all)
+}
+
 /// ファズの対象 `shape_aat` の種（名前と、[`Case`] の形の入力）。
 pub fn seeds() -> Vec<(String, Vec<u8>)> {
     let all = RANDOM_GLYPHS;
@@ -1075,6 +1103,11 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
         let put = insertion(&stuck(&[0, 0], flags), &[3; 31], all);
         add(name, 0, &abc, letters(all).table(b"morx", one(5, put)).build());
     }
+    // 1 字形の範囲を並べ替え続ける
+    let still = rearrangement(&stuck(&[], 0xa001), all);
+    add("stuck-rearrange", 0, &abc, letters(all).table(b"morx", one(0, still)).build());
+    // 逆の向きの区切りで、合字のまとまりが、始めの側へ伸びていく（そのたびに全部を見る）
+    add("against-grow", 0, &[0; 31], letters(all).table(b"morx", one(2, growing_ligature(all))).build());
     // 右から左
     let mut turned = ChaCha::from_u64(9);
     for (k, word) in words.iter().enumerate() {
