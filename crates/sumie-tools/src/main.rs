@@ -4,6 +4,8 @@
 
 mod bench;
 mod bench_sumie;
+mod box_cases;
+mod box_diff;
 mod check_aat;
 mod check_fonts;
 mod check_outlines;
@@ -65,6 +67,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   ot-max [--fonts system|<dir>] [--filter ファイル名の一部] [--jobs N] [--top N]
                                                                          OpenType の組版が実際の書体で使う量（歩数・字形の伸び）の最大を測る
   layout-diff [--count N] [--seed N] [--svg <file>,…] [--list N] [--keep <dir>]   種つきの乱数の文の字の位置を Chrome の DOM と照らす（M5 の単位 L。理由の分からない違いがあれば誤り）
+  box-diff <in.svg>… | --axes | --random N [--seed N] [--fonts system|<dir>] [--list N] [--keep <dir>]   text の外接矩形を Chrome の getBBox と照らす（M5 の単位 T。違いがあれば誤り）
   compare [--root corpus] [--filter …] [--limit N] [--jobs N] [--out …]   resvg と Chrome の差の一覧（HTML）と分布
   bench-sumie <file>… [--fonts none|system|<フォルダ>] [--repeat N] [--scale s] [--tile N]
                                                                          sumie の段ごとの時間と見積もり（ns／単位）
@@ -114,6 +117,7 @@ fn main() {
         "ot-diff" => ot_diff::run(rest),
         "ot-max" => ot_max::run(rest),
         "layout-diff" => layout_diff::run(rest),
+        "box-diff" => box_diff::run(rest),
         "compare" => compare::run(rest),
         "compare-sumie" => compare_sumie::run(rest),
         "css-sweep" => css_sweep::run(rest),

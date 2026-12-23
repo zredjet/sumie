@@ -196,6 +196,11 @@ impl GateFonts {
         self.sumie.sumie()
     }
 
+    /// Chrome に渡す写し（書体を注ぎ込んだもの。絵を撮らずに DOM だけを測るときに使う）。
+    pub fn chrome_copy(&self, svg: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(self.inject.document(svg)?.0)
+    }
+
     /// Chrome で撮り、使われた書体を DOM で確かめる。文字のある文書だけに使う（ほかは、書体を渡さない関門と同じ撮り方）。
     /// 返すのは絵・撮った回数・使った書体。
     pub fn shoot(
